@@ -1,0 +1,312 @@
+package windows
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
+)
+
+// SubChooseWindow implements IINA's SubChooseViewController for choosing and
+// downloading online subtitle candidates into player.Core.
+type SubChooseWindow struct {
+	core     *player.Core
+	registry *subtitle.Registry
+	cfg      *config.Store
+	destDir  string
+
+	// Optional test/custom hook replacing registry.Get(providerID).Download(...)
+	DownloadFunc func(ctx context.Context, c subtitle.Candidate) ([]subtitle.DownloadedFile, error)
+	// Optional hook invoked for each saved subtitle file path (defaults to core.LoadExternalSubtitle).
+	OnSubtitleLoaded func(path string)
+
+	mu  sync.Mutex
+	win *mygo.Window
+
+	candidates  *ui.Signal[[]subtitle.Candidate]
+	selectedIDs *ui.Set[string]
+	downloading *ui.Signal[bool]
+	statusMsg   *ui.Signal[string]
+	poster      uiPoster
+}
+
+// NewSubChooseWindow creates an online subtitle chooser window controller.
+func NewSubChooseWindow(core *player.Core, registry *subtitle.Registry, cfg *config.Store, destDir string) *SubChooseWindow {
+	if destDir == "" {
+		destDir = filepath.Join(os.TempDir(), "beeplayer-subtitles")
+	}
+	return &SubChooseWindow{
+		core:        core,
+		registry:    registry,
+		cfg:         cfg,
+		destDir:     destDir,
+		candidates:  ui.NewSignalFunc([]subtitle.Candidate(nil), nil),
+		selectedIDs: ui.NewSet[string](),
+		downloading: ui.NewSignal(false),
+		statusMsg:   ui.NewSignal(""),
+	}
+}
+
+func candidateKey(c subtitle.Candidate) string {
+	return c.ProviderID + ":" + c.ID
+}
+
+// SetCandidates replaces the list of displayed online subtitle search results.
+func (w *SubChooseWindow) SetCandidates(list []subtitle.Candidate) {
+	cloned := slices.Clone(list)
+	w.poster.post(func() {
+		w.candidates.Set(cloned)
+		w.selectedIDs.Clear()
+		w.statusMsg.Set("")
+	})
+}
+
+// Candidates returns the current candidate slice.
+func (w *SubChooseWindow) Candidates() []subtitle.Candidate {
+	return slices.Clone(w.candidates.Peek())
+}
+
+// ToggleCandidate selects or deselects a candidate by key.
+func (w *SubChooseWindow) ToggleCandidate(c subtitle.Candidate) {
+	key := candidateKey(c)
+	if w.selectedIDs.PeekHas(key) {
+		w.selectedIDs.Delete(key)
+	} else {
+		w.selectedIDs.Add(key)
+	}
+}
+
+// SelectedCandidates returns all currently checked candidates.
+func (w *SubChooseWindow) SelectedCandidates() []subtitle.Candidate {
+	list := w.candidates.Peek()
+	out := make([]subtitle.Candidate, 0, len(list))
+	for _, c := range list {
+		if w.selectedIDs.PeekHas(candidateKey(c)) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// DownloadSelected downloads all selected candidates, writes them to destDir, and auto-loads into core.
+func (w *SubChooseWindow) DownloadSelected(ctx context.Context) ([]string, error) {
+	chosen := w.SelectedCandidates()
+	if len(chosen) == 0 {
+		err := fmt.Errorf("select at least one subtitle to download")
+		w.poster.post(func() { w.statusMsg.Set(err.Error()) })
+		return nil, err
+	}
+	if err := os.MkdirAll(w.destDir, 0o755); err != nil {
+		w.poster.post(func() { w.statusMsg.Set(err.Error()) })
+		return nil, err
+	}
+
+	w.poster.post(func() {
+		w.downloading.Set(true)
+		w.statusMsg.Set(fmt.Sprintf("Downloading %d subtitle(s)…", len(chosen)))
+	})
+	defer w.poster.post(func() { w.downloading.Set(false) })
+
+	var loadedPaths []string
+	for _, cand := range chosen {
+		files, err := w.downloadCandidate(ctx, cand)
+		if err != nil {
+			w.poster.post(func() { w.statusMsg.Set("Download failed: " + err.Error()) })
+			return loadedPaths, err
+		}
+		for i, f := range files {
+			name := filepath.Base(strings.TrimSpace(f.Name))
+			if name == "" || name == "." || name == "/" {
+				name = fmt.Sprintf("subtitle-%s-%d.srt", cand.ID, i+1)
+			}
+			dest := filepath.Join(w.destDir, name)
+			if err := os.WriteFile(dest, f.Data, 0o644); err != nil {
+				w.poster.post(func() { w.statusMsg.Set("Write failed: " + err.Error()) })
+				return loadedPaths, err
+			}
+			loadedPaths = append(loadedPaths, dest)
+			if w.OnSubtitleLoaded != nil {
+				w.OnSubtitleLoaded(dest)
+			}
+			if w.core != nil {
+				_ = w.core.LoadExternalSubtitle(dest)
+			}
+		}
+	}
+	w.poster.post(func() {
+		w.statusMsg.Set(fmt.Sprintf("Loaded %d subtitle file(s)", len(loadedPaths)))
+	})
+	return loadedPaths, nil
+}
+
+func (w *SubChooseWindow) downloadCandidate(ctx context.Context, cand subtitle.Candidate) ([]subtitle.DownloadedFile, error) {
+	if w.DownloadFunc != nil {
+		return w.DownloadFunc(ctx, cand)
+	}
+	if w.registry == nil {
+		return nil, fmt.Errorf("subtitle provider registry unavailable")
+	}
+	prov, ok := w.registry.Get(cand.ProviderID)
+	if !ok {
+		return nil, fmt.Errorf("subtitle provider %q not found", cand.ProviderID)
+	}
+	return prov.Download(ctx, cand)
+}
+
+// Show creates (if needed) and focuses SubChooseWindow.
+func (w *SubChooseWindow) Show() *mygo.Window {
+	w.mu.Lock()
+	if w.win != nil && !w.win.IsDestroyed() {
+		win := w.win
+		w.mu.Unlock()
+		win.Show()
+		win.Focus()
+		return win
+	}
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:     "Choose Online Subtitles",
+		Width:     620,
+		Height:    420,
+		MinWidth:  500,
+		MinHeight: 320,
+		StateKey:  "beeplayer.subchoose",
+		Content:   ui.View(w.View),
+	})
+	w.win = win
+	w.mu.Unlock()
+
+	win.OnClosed(func() {
+		w.mu.Lock()
+		if w.win == win {
+			w.win = nil
+		}
+		w.mu.Unlock()
+	})
+	return win
+}
+
+// Close closes the subtitle chooser window.
+func (w *SubChooseWindow) Close() {
+	w.mu.Lock()
+	win := w.win
+	w.win = nil
+	w.mu.Unlock()
+	if win != nil && !win.IsDestroyed() {
+		win.Close()
+	}
+}
+
+// IsOpen reports whether SubChooseWindow is open.
+func (w *SubChooseWindow) IsOpen() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.win != nil && !w.win.IsDestroyed()
+}
+
+// View builds the online subtitle results chooser UI.
+func (w *SubChooseWindow) View() {
+	w.poster.bind()
+	p := resolvePalette(w.cfg)
+
+	ui.Column().
+		Style(s.Of(windowRootStyle(w.cfg), s.Padding(14), s.Gap(10))).
+		Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text("Online Subtitle Results").Style(s.Grow(1), s.FontSize(14), s.FontWeight(s.Semibold))
+				ui.Button("Select All").OnClick(func() {
+					for _, c := range w.candidates.Peek() {
+						w.selectedIDs.Add(candidateKey(c))
+					}
+				})
+				ui.Button("Clear Selection").OnClick(func() { w.selectedIDs.Clear() })
+			})
+
+			ui.Show(func() bool { return len(w.candidates.Get()) == 0 }, func() {
+				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Text("No online subtitles found").Style(s.FontSize(13), s.TextColor(p.TextMuted))
+				})
+			}, func() {
+				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+					ui.Dynamic(func() {
+						list := w.candidates.Get()
+						ui.Column().Style(s.Gap(6), s.Align(s.Stretch)).Children(func() {
+							for _, item := range list {
+								cand := item
+								key := candidateKey(cand)
+								checked := ui.NewSignal(w.selectedIDs.PeekHas(key))
+								ui.Watch(func() bool { return w.selectedIDs.Has(key) }, func(v, _ bool) {
+									checked.Set(v)
+								})
+
+								lang := subtitle.LanguageName(cand.Language)
+								if lang == "" {
+									lang = cand.Language
+								}
+								if lang == "" {
+									lang = "Unknown"
+								}
+								meta := fmt.Sprintf("%s • %s • %d downloads", lang, cand.ProviderID, cand.Downloads)
+								if cand.FPS > 0 {
+									meta += fmt.Sprintf(" • %.2f fps", cand.FPS)
+								}
+								if cand.UploadDate != "" {
+									meta += " • " + cand.UploadDate
+								}
+
+								ui.Row().
+									Style(s.Of(
+										s.Padding(8, 10),
+										s.Radius(8),
+										s.Background(p.SurfaceBg),
+										s.BorderWidth(1),
+										s.BorderColor(p.BorderSubtle),
+										s.Align(s.Center),
+										s.Gap(10),
+									)).
+									Children(func() {
+										ui.Checkbox(checked, "").Label("Select " + cand.Name).OnChange(func() {
+											if checked.Peek() {
+												w.selectedIDs.Add(key)
+											} else {
+												w.selectedIDs.Delete(key)
+											}
+										})
+										ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+											ui.Text(cand.Name).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true))
+											ui.Text(meta).Style(s.FontSize(11), s.TextColor(p.TextMuted), s.SingleLine(true))
+										})
+									})
+							}
+						})
+					})
+				})
+			})
+
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(w.statusMsg.Get).Style(s.Grow(1), s.FontSize(11.5), s.TextColor(p.TextMuted), s.SingleLine(true))
+				ui.Button("Cancel").OnClick(w.Close)
+				ui.PrimaryButton(func() string {
+					if w.downloading.Get() {
+						return "Downloading…"
+					}
+					return fmt.Sprintf("Download (%d)", w.selectedIDs.Len())
+				}).Disabled(func() bool {
+					return w.downloading.Get() || w.selectedIDs.Len() == 0
+				}).OnClick(func() {
+					go func() {
+						_, _ = w.DownloadSelected(context.Background())
+					}()
+				})
+			})
+		})
+}

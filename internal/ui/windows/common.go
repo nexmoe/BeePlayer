@@ -1,0 +1,129 @@
+package windows
+
+import (
+	"fmt"
+	"sync"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ui/theme"
+)
+
+// uiPoster safely dispatches callbacks onto the mounted MyGo view's UI thread,
+// or runs them inline when running outside a mounted view (e.g., headless unit tests).
+type uiPoster struct {
+	mu sync.RWMutex
+	fn func(func())
+}
+
+func (p *uiPoster) bind() {
+	ctx := ui.Current()
+	if ctx == nil {
+		return
+	}
+	p.mu.Lock()
+	p.fn = ctx.Post
+	p.mu.Unlock()
+	ui.OnCleanup(func() {
+		p.mu.Lock()
+		p.fn = nil
+		p.mu.Unlock()
+	})
+}
+
+func (p *uiPoster) post(fn func()) {
+	p.mu.RLock()
+	post := p.fn
+	p.mu.RUnlock()
+	if post != nil {
+		post(fn)
+		return
+	}
+	fn()
+}
+
+func resolvePalette(cfg *config.Store) theme.Palette {
+	pref := config.ThemeDark
+	if cfg != nil {
+		pref = config.Theme(cfg.Int(config.KeyThemeMaterial))
+	}
+	systemDark := true
+	if ctx := ui.Current(); ctx != nil {
+		systemDark = ui.Untrack(func() bool { return ctx.Theme().Dark })
+	}
+	return theme.ResolvePalette(pref, systemDark)
+}
+
+func windowRootStyle(cfg *config.Store) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		pref := config.ThemeDark
+		if cfg != nil {
+			pref = config.Theme(cfg.Int(config.KeyThemeMaterial))
+		}
+		systemDark := true
+		if ctx := ui.Current(); ctx != nil {
+			systemDark = ctx.Theme().Dark
+		}
+		p := theme.ResolvePalette(pref, systemDark)
+		return s.Of(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(p.WindowBg),
+			s.TextColor(p.TextPrimary),
+			s.Align(s.Stretch),
+		)
+	})
+}
+
+func cardStyle(p theme.Palette) s.Attr {
+	return s.Of(
+		s.Padding(12),
+		s.Gap(8),
+		s.Radius(10),
+		s.Background(p.SurfaceBg),
+		s.BorderWidth(1),
+		s.BorderColor(p.BorderSubtle),
+		s.Align(s.Stretch),
+	)
+}
+
+func kvRow(label string, value any) {
+	ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Padding(3, 0)).Children(func() {
+		ui.Text(label).Style(s.Width(130), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		switch v := value.(type) {
+		case string:
+			ui.Text(v).Style(s.Grow(1), s.FontSize(12.5), s.SingleLine(true))
+		case func() string:
+			ui.Text(v).Style(s.Grow(1), s.FontSize(12.5), s.SingleLine(true))
+		default:
+			ui.Text(fmt.Sprint(v)).Style(s.Grow(1), s.FontSize(12.5), s.SingleLine(true))
+		}
+	})
+}
+
+func formatBytes(b int64) string {
+	if b <= 0 {
+		return "—"
+	}
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.2f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+func formatBitrate(bps int64) string {
+	if bps <= 0 {
+		return "—"
+	}
+	if bps >= 1_000_000 {
+		return fmt.Sprintf("%.2f Mbps", float64(bps)/1_000_000)
+	}
+	return fmt.Sprintf("%.0f kbps", float64(bps)/1_000)
+}

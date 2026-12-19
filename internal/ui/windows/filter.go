@@ -1,0 +1,487 @@
+package windows
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/ui/theme"
+)
+
+// FilterWindow implements IINA's FilterWindowController, reusable for both
+// Video Filters (config.VideoFilters) and Audio Filters (config.AudioFilters).
+type FilterWindow struct {
+	kind  config.FilterKind
+	core  *player.Core
+	store *config.FilterStore
+	cfg   *config.Store
+
+	mu        sync.Mutex
+	win       *mygo.Window
+	infoUnsub func()
+
+	activeFilters *ui.Signal[[]model.Filter]
+	savedFilters  *ui.Signal[[]model.SavedFilter]
+	showPresetDlg *ui.Signal[bool]
+	statusMsg     *ui.Signal[string]
+	poster        uiPoster
+}
+
+// NewFilterWindow constructs a video or audio filter manager window.
+func NewFilterWindow(kind config.FilterKind, core *player.Core, store *config.FilterStore, cfg *config.Store) *FilterWindow {
+	if store == nil && cfg != nil {
+		store = config.NewFilterStore(cfg)
+	}
+	w := &FilterWindow{
+		kind:          kind,
+		core:          core,
+		store:         store,
+		cfg:           cfg,
+		activeFilters: ui.NewSignalFunc([]model.Filter(nil), nil),
+		savedFilters:  ui.NewSignalFunc([]model.SavedFilter(nil), nil),
+		showPresetDlg: ui.NewSignal(false),
+		statusMsg:     ui.NewSignal(""),
+	}
+	w.reloadSaved()
+	if core != nil && core.Info != nil {
+		w.syncActiveFromSnapshot(core.Info.Snapshot())
+		w.infoUnsub = core.Info.OnChange(func() {
+			sn := core.Info.Snapshot()
+			w.poster.post(func() { w.syncActiveFromSnapshot(sn) })
+		})
+	}
+	return w
+}
+
+func (w *FilterWindow) isVideo() bool { return w.kind == config.VideoFilters }
+
+// Kind returns whether this window manages video or audio filters.
+func (w *FilterWindow) Kind() config.FilterKind { return w.kind }
+
+// Title returns the human-readable window title.
+func (w *FilterWindow) Title() string {
+	if w.isVideo() {
+		return "Video Filters"
+	}
+	return "Audio Filters"
+}
+
+func (w *FilterWindow) syncActiveFromSnapshot(sn player.Snapshot) {
+	if w.isVideo() {
+		w.activeFilters.Set(slices.Clone(sn.VideoFilters))
+	} else {
+		w.activeFilters.Set(slices.Clone(sn.AudioFilters))
+	}
+}
+
+func (w *FilterWindow) reloadSaved() {
+	if w.store == nil {
+		return
+	}
+	if list, err := w.store.List(w.kind); err == nil {
+		w.poster.post(func() { w.savedFilters.Set(list) })
+	}
+}
+
+// AddPresetFilter builds a filter from a config.FilterPreset and adds it to core.
+func (w *FilterWindow) AddPresetFilter(preset config.FilterPreset, values map[string]string) error {
+	f, err := preset.Build(values)
+	if err != nil {
+		w.statusMsg.Set(err.Error())
+		return err
+	}
+	w.statusMsg.Set("")
+	if w.core != nil {
+		if err := w.core.AddFilter(w.isVideo(), f); err != nil {
+			// Also mirror locally when running without an active mpv backend in tests.
+			w.appendLocalFilter(f)
+			return err
+		}
+		return nil
+	}
+	w.appendLocalFilter(f)
+	return nil
+}
+
+func (w *FilterWindow) appendLocalFilter(f model.Filter) {
+	next := append(slices.Clone(w.activeFilters.Peek()), f)
+	w.activeFilters.Set(next)
+}
+
+// SaveFilter stores a filter in the Saved Filters library.
+func (w *FilterWindow) SaveFilter(name, filterStr string) error {
+	name = strings.TrimSpace(name)
+	filterStr = strings.TrimSpace(filterStr)
+	if name == "" || filterStr == "" {
+		return fmt.Errorf("name and filter string are required")
+	}
+	list := slices.Clone(w.savedFilters.Peek())
+	list = append(list, model.SavedFilter{Name: name, FilterString: filterStr})
+	w.savedFilters.Set(list)
+	if w.store != nil {
+		return w.store.Set(w.kind, list)
+	}
+	return nil
+}
+
+// ToggleSavedFilter enables or removes a saved filter on the active filter chain.
+func (w *FilterWindow) ToggleSavedFilter(index int) {
+	list := slices.Clone(w.savedFilters.Peek())
+	if index < 0 || index >= len(list) {
+		return
+	}
+	sf := list[index]
+	active := slices.Clone(w.activeFilters.Peek())
+	matchIdx := -1
+	for i, f := range active {
+		if f.StringFormat() == sf.FilterString || f.Label == sf.Name {
+			matchIdx = i
+			break
+		}
+	}
+	if matchIdx >= 0 {
+		sf.IsEnabled = false
+		if w.core != nil {
+			_ = w.core.RemoveFilter(w.isVideo(), matchIdx)
+		}
+		active = slices.Delete(active, matchIdx, matchIdx+1)
+		w.activeFilters.Set(active)
+	} else {
+		sf.IsEnabled = true
+		f := parseSavedFilter(sf)
+		if w.core != nil {
+			_ = w.core.AddFilter(w.isVideo(), f)
+		}
+		w.activeFilters.Set(append(active, f))
+	}
+	list[index] = sf
+	w.savedFilters.Set(list)
+	if w.store != nil {
+		_ = w.store.Set(w.kind, list)
+	}
+}
+
+func parseSavedFilter(sf model.SavedFilter) model.Filter {
+	raw := strings.TrimSpace(sf.FilterString)
+	name, params, hasEq := strings.Cut(raw, "=")
+	f := model.Filter{Name: name, Label: sf.Name, Enabled: true}
+	if hasEq {
+		f.RawParamStr = params
+	}
+	return f
+}
+
+// Show opens or focuses the FilterWindow.
+func (w *FilterWindow) Show() *mygo.Window {
+	w.reloadSaved()
+	w.mu.Lock()
+	if w.win != nil && !w.win.IsDestroyed() {
+		win := w.win
+		w.mu.Unlock()
+		win.Show()
+		win.Focus()
+		return win
+	}
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:     w.Title(),
+		Width:     640,
+		Height:    460,
+		MinWidth:  520,
+		MinHeight: 380,
+		StateKey:  "beeplayer.filter." + string(w.kind),
+		Content:   ui.View(w.View),
+	})
+	w.win = win
+	w.mu.Unlock()
+
+	win.OnClosed(func() {
+		w.mu.Lock()
+		if w.win == win {
+			w.win = nil
+		}
+		w.mu.Unlock()
+	})
+	return win
+}
+
+// Close closes the FilterWindow and unsubscribes from Core.
+func (w *FilterWindow) Close() {
+	w.mu.Lock()
+	win := w.win
+	w.win = nil
+	unsub := w.infoUnsub
+	w.infoUnsub = nil
+	w.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+	if win != nil && !win.IsDestroyed() {
+		win.Close()
+	}
+}
+
+// IsOpen reports whether the window is currently open.
+func (w *FilterWindow) IsOpen() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.win != nil && !w.win.IsDestroyed()
+}
+
+// View renders the active filters list, preset sheet dialog, and saved filters library.
+func (w *FilterWindow) View() {
+	w.poster.bind()
+	p := resolvePalette(w.cfg)
+
+	ui.Row().
+		Style(s.Of(windowRootStyle(w.cfg), s.Padding(14), s.Gap(12))).
+		Children(func() {
+			// Left Pane: Active Filters Chain
+			ui.Column().Style(s.Of(cardStyle(p), s.Grow(3))).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text("Active " + w.Title()).Style(s.Grow(1), s.FontSize(13), s.FontWeight(s.Semibold))
+					ui.PrimaryButton("+ Add Filter").OnClick(func() {
+						w.statusMsg.Set("")
+						w.showPresetDlg.Set(true)
+					})
+				})
+
+				ui.Show(func() bool { return len(w.activeFilters.Get()) == 0 }, func() {
+					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						ui.Text("No active filters").Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
+					})
+				}, func() {
+					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+						ui.Dynamic(func() {
+							list := w.activeFilters.Get()
+							ui.Column().Style(s.Gap(6), s.Align(s.Stretch)).Children(func() {
+								for i, flt := range list {
+									idx := i
+									f := flt
+									enabled := ui.NewSignal(f.Enabled)
+									ui.Row().
+										Style(s.Of(
+											s.Padding(6, 8),
+											s.Radius(7),
+											s.Background(p.ControlBg),
+											s.Align(s.Center),
+											s.Gap(8),
+										)).
+										Children(func() {
+											ui.Checkbox(enabled, "").Label(fmt.Sprintf("Enable %s", f.Name)).OnChange(func() {
+												if w.core != nil {
+													_ = w.core.ToggleFilter(w.isVideo(), idx)
+												}
+												cur := slices.Clone(w.activeFilters.Peek())
+												if idx < len(cur) {
+													cur[idx].Enabled = enabled.Peek()
+													w.activeFilters.Set(cur)
+												}
+											})
+											ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+												title := f.Name
+												if f.Label != "" {
+													title = fmt.Sprintf("%s (%s)", f.Label, f.Name)
+												}
+												ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true))
+												ui.Text(f.StringFormat()).Style(s.FontSize(10.5), s.TextColor(p.TextMuted), s.SingleLine(true))
+											})
+											ui.ButtonBase().Label(fmt.Sprintf("Save filter %d", idx+1)).Tooltip("Save to Library").
+												Style(s.Padding(3, 6), s.Radius(4), s.Hover(s.Background(p.ControlHoverBg))).
+												OnClick(func() {
+													label := f.Label
+													if label == "" {
+														label = f.Name
+													}
+													_ = w.SaveFilter(label, f.StringFormat())
+												}).
+												Children(func() { ui.Text("★").Style(s.FontSize(11)) })
+											ui.ButtonBase().Label(fmt.Sprintf("Move filter %d up", idx+1)).Disabled(idx <= 0).
+												Style(s.Padding(3, 5), s.Radius(4), s.Hover(s.Background(p.ControlHoverBg))).
+												OnClick(func() {
+													if idx <= 0 {
+														return
+													}
+													if w.core != nil {
+														_ = w.core.MoveFilter(w.isVideo(), idx, idx-1)
+													}
+													cur := slices.Clone(w.activeFilters.Peek())
+													if idx < len(cur) {
+														cur[idx-1], cur[idx] = cur[idx], cur[idx-1]
+														w.activeFilters.Set(cur)
+													}
+												}).
+												Children(func() { ui.Text("↑").Style(s.FontSize(11)) })
+											ui.ButtonBase().Label(fmt.Sprintf("Move filter %d down", idx+1)).Disabled(idx+1 >= len(list)).
+												Style(s.Padding(3, 5), s.Radius(4), s.Hover(s.Background(p.ControlHoverBg))).
+												OnClick(func() {
+													if idx+1 >= len(list) {
+														return
+													}
+													if w.core != nil {
+														_ = w.core.MoveFilter(w.isVideo(), idx, idx+1)
+													}
+													cur := slices.Clone(w.activeFilters.Peek())
+													if idx+1 < len(cur) {
+														cur[idx], cur[idx+1] = cur[idx+1], cur[idx]
+														w.activeFilters.Set(cur)
+													}
+												}).
+												Children(func() { ui.Text("↓").Style(s.FontSize(11)) })
+											ui.ButtonBase().Label(fmt.Sprintf("Delete filter %d", idx+1)).Tooltip("Remove Filter").
+												Style(s.Padding(3, 5), s.Radius(4), s.Hover(s.Background(p.ControlHoverBg))).
+												OnClick(func() {
+													if w.core != nil {
+														_ = w.core.RemoveFilter(w.isVideo(), idx)
+													}
+													cur := slices.Clone(w.activeFilters.Peek())
+													if idx < len(cur) {
+														w.activeFilters.Set(slices.Delete(cur, idx, idx+1))
+													}
+												}).
+												Children(func() { ui.Icon(theme.Icon("trash")).Style(s.Width(12), s.Height(12)) })
+										})
+								}
+							})
+						})
+					})
+				})
+			})
+
+			// Right Pane: Saved Filters Library
+			ui.Column().Style(s.Of(cardStyle(p), s.Grow(2))).Children(func() {
+				ui.Text("Saved Filters").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+				ui.Show(func() bool { return len(w.savedFilters.Get()) == 0 }, func() {
+					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						ui.Text("No saved filters yet").Style(s.FontSize(12), s.TextColor(p.TextMuted))
+					})
+				}, func() {
+					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+						ui.Dynamic(func() {
+							saved := w.savedFilters.Get()
+							ui.Column().Style(s.Gap(6), s.Align(s.Stretch)).Children(func() {
+								for i, item := range saved {
+									idx := i
+									sf := item
+									ui.Row().
+										Style(s.Of(
+											s.Padding(6, 8),
+											s.Radius(7),
+											s.Background(p.ControlBg),
+											s.Align(s.Center),
+											s.Gap(6),
+										)).
+										Children(func() {
+											ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+												ui.Text(sf.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
+												ui.Text(sf.FilterString).Style(s.FontSize(10.5), s.TextColor(p.TextMuted), s.SingleLine(true))
+											})
+											label := "Apply"
+											if sf.IsEnabled {
+												label = "Remove"
+											}
+											ui.Button(label).OnClick(func() { w.ToggleSavedFilter(idx) })
+											ui.ButtonBase().Label(fmt.Sprintf("Delete saved %s", sf.Name)).
+												Style(s.Padding(3, 5), s.Radius(4)).
+												OnClick(func() {
+													next := slices.Delete(slices.Clone(w.savedFilters.Peek()), idx, idx+1)
+													w.savedFilters.Set(next)
+													if w.store != nil {
+														_ = w.store.Set(w.kind, next)
+													}
+												}).
+												Children(func() { ui.Icon(theme.Icon("trash")).Style(s.Width(12), s.Height(12)) })
+										})
+								}
+							})
+						})
+					})
+				})
+			})
+		})
+
+	// "+" Add Filter Preset Dialog Sheet
+	ui.Dialog(w.showPresetDlg, func(panel ui.Element) {
+		panel.Label("Add Filter Preset").Style(s.Width(420), s.Gap(12))
+		presets := config.FilterPresets(w.kind)
+		ids := make([]string, len(presets))
+		byID := make(map[string]config.FilterPreset, len(presets))
+		for i, pr := range presets {
+			ids[i] = pr.ID
+			byID[pr.ID] = pr
+		}
+		initialID := ""
+		if len(ids) > 0 {
+			initialID = ids[0]
+		}
+		selectedID := ui.NewSignal(initialID)
+		paramVals := map[string]*ui.Signal[string]{}
+
+		ui.Text("Add " + w.Title() + " Preset").Style(s.FontSize(15), s.FontWeight(s.Bold))
+		ui.SelectNamed(selectedID, ids, func(id string) string {
+			if pr, ok := byID[id]; ok {
+				return pr.Label
+			}
+			return id
+		}).Label("Filter Preset").Style(s.Width(s.Fill))
+
+		ui.Dynamic(func() {
+			pr, ok := byID[selectedID.Get()]
+			if !ok {
+				return
+			}
+			paramVals = make(map[string]*ui.Signal[string], len(pr.Parameters))
+			if len(pr.Parameters) == 0 {
+				ui.Text("No parameters required for this preset.").
+					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				return
+			}
+			ui.Column().Style(s.Gap(8), s.Align(s.Stretch)).Children(func() {
+				for _, param := range pr.Parameters {
+					pm := param
+					sig := ui.NewSignal(pm.Default)
+					paramVals[pm.Name] = sig
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(pm.Name).Style(s.Width(80), s.FontSize(12))
+						if len(pm.Choices) > 0 {
+							ui.Select(sig, pm.Choices).Label(pm.Name).Style(s.Grow(1))
+						} else {
+							ph := pm.Default
+							if pm.Numeric {
+								ph = fmt.Sprintf("%g..%g", pm.Min, pm.Max)
+							}
+							ui.TextInput(sig).Placeholder(ph).Label(pm.Name).Style(s.Grow(1))
+						}
+					})
+				}
+			})
+		})
+
+		ui.Show(func() bool { return w.statusMsg.Get() != "" }, func() {
+			ui.Text(w.statusMsg.Get).Style(s.FontSize(11.5), s.TextColor(s.Palette.Danger))
+		})
+
+		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			ui.Button("Cancel").OnClick(func() { w.showPresetDlg.Set(false) })
+			ui.PrimaryButton("Add").OnClick(func() {
+				pr, ok := byID[selectedID.Peek()]
+				if !ok {
+					return
+				}
+				vals := make(map[string]string, len(paramVals))
+				for k, sig := range paramVals {
+					vals[k] = sig.Peek()
+				}
+				if err := w.AddPresetFilter(pr, vals); err == nil {
+					w.showPresetDlg.Set(false)
+				}
+			})
+		})
+	})
+}

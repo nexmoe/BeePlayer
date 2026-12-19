@@ -1,0 +1,310 @@
+package windows
+
+import (
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/logger"
+)
+
+// LogWindow implements IINA's live-streaming LogWindowController.
+type LogWindow struct {
+	log *logger.Logger
+	cfg *config.Store
+
+	mu    sync.Mutex
+	win   *mygo.Window
+	unsub func()
+
+	entries    *ui.Signal[[]logger.Entry]
+	subsystem  *ui.Signal[string]
+	minLevel   *ui.Signal[int]
+	search     *ui.Signal[string]
+	autoScroll *ui.Signal[bool]
+	statusMsg  *ui.Signal[string]
+	poster     uiPoster
+}
+
+// NewLogWindow creates a live log viewer subscribed to log (defaults to logger.Default()).
+func NewLogWindow(log *logger.Logger, cfg *config.Store) *LogWindow {
+	if log == nil {
+		log = logger.Default()
+	}
+	w := &LogWindow{
+		log:        log,
+		cfg:        cfg,
+		entries:    ui.NewSignalFunc(log.Entries(), nil),
+		subsystem:  ui.NewSignal("All"),
+		minLevel:   ui.NewSignal(int(logger.LevelVerbose)),
+		search:     ui.NewSignal(""),
+		autoScroll: ui.NewSignal(true),
+		statusMsg:  ui.NewSignal(""),
+	}
+	w.unsub = log.Subscribe(func(entry logger.Entry) {
+		w.poster.post(func() {
+			cur := w.entries.Peek()
+			next := make([]logger.Entry, len(cur)+1)
+			copy(next, cur)
+			next[len(cur)] = entry
+			if len(next) > 4000 {
+				next = next[len(next)-4000:]
+			}
+			w.entries.Set(next)
+		})
+	})
+	return w
+}
+
+// SetSubsystemFilter filters displayed log lines to a specific subsystem ("All" disables filtering).
+func (w *LogWindow) SetSubsystemFilter(sub string) {
+	if sub == "" {
+		sub = "All"
+	}
+	w.subsystem.Set(sub)
+}
+
+// SetMinLevel filters displayed log lines to entries with Level >= minLevel.
+func (w *LogWindow) SetMinLevel(level logger.Level) { w.minLevel.Set(int(level)) }
+
+// SetSearch sets the case-insensitive search substring.
+func (w *LogWindow) SetSearch(q string) { w.search.Set(q) }
+
+// FilteredEntries returns all buffered entries matching current subsystem, level, and search filters.
+func (w *LogWindow) FilteredEntries() []logger.Entry {
+	return filterLogEntries(w.entries.Peek(), w.subsystem.Peek(), logger.Level(w.minLevel.Peek()), w.search.Peek())
+}
+
+func filterLogEntries(all []logger.Entry, sub string, minLevel logger.Level, query string) []logger.Entry {
+	q := strings.TrimSpace(strings.ToLower(query))
+	out := make([]logger.Entry, 0, len(all))
+	for _, e := range all {
+		if e.Level < minLevel {
+			continue
+		}
+		if sub != "" && sub != "All" && e.Subsystem != sub {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(e.Subsystem + " " + e.Message)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func collectSubsystems(all []logger.Entry) []string {
+	seen := map[string]struct{}{}
+	for _, e := range all {
+		if e.Subsystem != "" {
+			seen[e.Subsystem] = struct{}{}
+		}
+	}
+	subs := make([]string, 0, len(seen)+1)
+	for k := range seen {
+		subs = append(subs, k)
+	}
+	sort.Strings(subs)
+	return append([]string{"All"}, subs...)
+}
+
+// FormatFilteredText joins all currently filtered log lines into a single newline-delimited string.
+func (w *LogWindow) FormatFilteredText() string {
+	filtered := w.FilteredEntries()
+	var b strings.Builder
+	for _, e := range filtered {
+		b.WriteString(e.Format())
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// ExportToFile writes the currently filtered log entries to path.
+func (w *LogWindow) ExportToFile(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("export path is empty")
+	}
+	if err := os.WriteFile(path, []byte(w.FormatFilteredText()), 0o644); err != nil {
+		w.statusMsg.Set("Export failed: " + err.Error())
+		return err
+	}
+	w.statusMsg.Set("Exported log to " + path)
+	return nil
+}
+
+// Show creates (if needed) and focuses LogWindow.
+func (w *LogWindow) Show() *mygo.Window {
+	w.mu.Lock()
+	if w.win != nil && !w.win.IsDestroyed() {
+		win := w.win
+		w.mu.Unlock()
+		win.Show()
+		win.Focus()
+		return win
+	}
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:     "Log Viewer",
+		Width:     760,
+		Height:    480,
+		MinWidth:  560,
+		MinHeight: 340,
+		StateKey:  "beeplayer.log",
+		Content:   ui.View(w.View),
+	})
+	w.win = win
+	w.mu.Unlock()
+
+	win.OnClosed(func() {
+		w.mu.Lock()
+		if w.win == win {
+			w.win = nil
+		}
+		w.mu.Unlock()
+	})
+	return win
+}
+
+// Close closes the log window and unsubscribes from the logger.
+func (w *LogWindow) Close() {
+	w.mu.Lock()
+	win := w.win
+	w.win = nil
+	unsub := w.unsub
+	w.unsub = nil
+	w.mu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+	if win != nil && !win.IsDestroyed() {
+		win.Close()
+	}
+}
+
+// IsOpen reports whether LogWindow is currently open.
+func (w *LogWindow) IsOpen() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.win != nil && !w.win.IsDestroyed()
+}
+
+type indexedLogEntry struct {
+	ID    int
+	Entry logger.Entry
+}
+
+// View builds the native MyGo live log viewer UI.
+func (w *LogWindow) View() {
+	w.poster.bind()
+	p := resolvePalette(w.cfg)
+
+	subsystems := ui.NewMemoFunc(func() []string {
+		return collectSubsystems(w.entries.Get())
+	}, nil)
+
+	filtered := ui.NewMemoFunc(func() []indexedLogEntry {
+		raw := filterLogEntries(w.entries.Get(), w.subsystem.Get(), logger.Level(w.minLevel.Get()), w.search.Get())
+		out := make([]indexedLogEntry, len(raw))
+		for i, e := range raw {
+			out[i] = indexedLogEntry{ID: i, Entry: e}
+		}
+		return out
+	}, nil)
+
+	levelColor := func(lvl logger.Level) s.Color {
+		switch lvl {
+		case logger.LevelError:
+			return p.Danger
+		case logger.LevelWarning:
+			return s.RGB(255, 180, 40)
+		case logger.LevelDebug:
+			return p.Accent
+		default:
+			return p.TextMuted
+		}
+	}
+
+	ui.Column().
+		Style(s.Of(windowRootStyle(w.cfg), s.Padding(12), s.Gap(10))).
+		Children(func() {
+			// Filter toolbar
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Select(w.subsystem, subsystems).Label("Subsystem Filter").Style(s.Width(130))
+				ui.Segmented(w.minLevel, "Verbose", "Debug", "Warning", "Error").Label("Level Filter")
+				ui.SearchField(w.search).Placeholder("Search logs…").Label("Search Logs").Style(s.Grow(1))
+			})
+
+			// Live log list
+			list := ui.List(filtered, func(item indexedLogEntry) string {
+				return fmt.Sprintf("%d:%d", item.ID, item.Entry.Time.UnixNano())
+			}, func(item indexedLogEntry, _ ui.ListRow) {
+				e := item.Entry
+				ui.Row().
+					Style(s.Of(s.Width(s.Fill), s.Padding(3, 8), s.Gap(8), s.Align(s.Center))).
+					Children(func() {
+						ui.Text(e.Time.Format("15:04:05.000")).
+							Style(s.Width(82), s.FontSize(11), s.TextColor(p.TextMuted))
+						ui.Text("[" + e.Subsystem + "]").
+							Style(s.Width(74), s.FontSize(11), s.FontWeight(s.Medium), s.SingleLine(true))
+						ui.Text(strings.ToUpper(e.Level.String())).
+							Style(s.Width(20), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(levelColor(e.Level)))
+						ui.Text(e.Message).
+							Style(s.Grow(1), s.FontSize(11.5), s.SingleLine(true))
+					})
+			}).
+				RowHeight(22).
+				Label("Log Entries").
+				Style(s.Of(
+					s.Grow(1),
+					s.Width(s.Fill),
+					s.Radius(8),
+					s.Background(p.SurfaceBg),
+					s.BorderWidth(1),
+					s.BorderColor(p.BorderSubtle),
+				))
+
+			ui.Watch(func() int {
+				n := len(filtered.Get())
+				if !w.autoScroll.Get() {
+					return -1
+				}
+				return n
+			}, func(n, _ int) {
+				if n > 0 {
+					list.ScrollToEnd()
+				}
+			})
+
+			// Bottom action bar
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Checkbox(w.autoScroll, "Auto-scroll").Label("Auto-scroll")
+				ui.Text(w.statusMsg.Get).Style(s.Grow(1), s.FontSize(11.5), s.TextColor(p.TextMuted), s.SingleLine(true))
+				ui.Button("Copy").OnClick(func() {
+					if ctx := ui.Current(); ctx != nil {
+						ctx.WriteClipboard(w.FormatFilteredText())
+						w.statusMsg.Set("Copied filtered logs to clipboard")
+					}
+				})
+				ui.Button("Export…").OnClick(func() {
+					go func() {
+						dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+							Title:       "Export BeePlayer Log",
+							DefaultPath: "beeplayer.log",
+							Filters:     []mygo.FileFilter{{Name: "Log Files", Extensions: []string{"log", "txt"}}},
+						})
+						if err == nil && dest != "" {
+							_ = w.ExportToFile(dest)
+						}
+					}()
+				})
+			})
+		})
+}
