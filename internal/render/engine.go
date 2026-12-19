@@ -1,0 +1,254 @@
+package render
+
+import (
+	"errors"
+	"math"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/mpv"
+)
+
+// MPVRenderEngine adapts libmpv to MyGo's VideoEngine.
+type MPVRenderEngine struct {
+	mu                                  sync.Mutex
+	ctrl                                *mpv.Controller
+	detach                              func()
+	closeDone                           chan struct{}
+	surface                             FrameSurface
+	wake                                func()
+	dirty, have, closed                 bool
+	picture                             ui.VideoPicture
+	state                               ui.VideoState
+	err                                 error
+	position, duration                  time.Duration
+	width, height, viewportW, viewportH int
+	scale                               float64
+	hdr                                 bool
+}
+
+var _ ui.VideoEngine = (*MPVRenderEngine)(nil)
+
+func NewMPVRenderEngine() *MPVRenderEngine { return &MPVRenderEngine{state: ui.VideoLoading, scale: 1} }
+func (e *MPVRenderEngine) AttachMPV(c *mpv.Controller) error {
+	if c == nil {
+		return errors.New("nil mpv controller")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return errors.New("engine closed")
+	}
+	if e.surface != nil {
+		return errors.New("engine already attached")
+	}
+	detach, err := c.AttachNative(func(l *mpv.Library, h uintptr) error {
+		s, err := newFrameSurface(l, h, e.onUpdate)
+		if err != nil {
+			return err
+		}
+		e.surface = s
+		return nil
+	}, func() { _ = e.Close() })
+	if err != nil {
+		return err
+	}
+	e.detach = detach
+	e.ctrl = c
+	e.dirty = true
+	return nil
+}
+func (e *MPVRenderEngine) onUpdate() {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	e.dirty = true
+	wake := e.wake
+	e.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+func (e *MPVRenderEngine) SetWake(f func()) {
+	e.mu.Lock()
+	e.wake = f
+	pending := e.dirty
+	e.mu.Unlock()
+	if f != nil && pending {
+		f()
+	}
+}
+func (e *MPVRenderEngine) Frame(_ time.Time) (ui.VideoPicture, bool, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || e.surface == nil {
+		return ui.VideoPicture{}, false, false
+	}
+	if !e.dirty {
+		return e.picture, false, e.have
+	}
+	w, h := e.viewportW, e.viewportH
+	if w <= 0 || h <= 0 {
+		w, h = e.width, e.height
+	}
+	if w <= 0 || h <= 0 {
+		return e.picture, false, e.have
+	}
+	e.surface.Update()
+	pic, err := e.surface.Render(w, h)
+	if err != nil {
+		e.err = err
+		e.state = ui.VideoFailed
+		return e.picture, false, e.have
+	}
+	e.picture = pic
+	e.have = true
+	e.dirty = false
+	if e.state == ui.VideoLoading {
+		e.state = ui.VideoReady
+	}
+	return pic, true, true
+}
+func (e *MPVRenderEngine) Interval() time.Duration { return 0 }
+func (e *MPVRenderEngine) State() (ui.VideoState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.state, e.err
+}
+func (e *MPVRenderEngine) Size() (int, int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.width, e.height
+}
+func (e *MPVRenderEngine) Duration() time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.duration
+}
+func (e *MPVRenderEngine) Position() time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.position
+}
+func (e *MPVRenderEngine) controller() *mpv.Controller {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ctrl
+}
+func (e *MPVRenderEngine) Play() {
+	if c := e.controller(); c != nil {
+		_ = c.SetFlag("pause", false)
+	}
+}
+func (e *MPVRenderEngine) Pause() {
+	if c := e.controller(); c != nil {
+		_ = c.SetFlag("pause", true)
+	}
+}
+func (e *MPVRenderEngine) Seek(d time.Duration) {
+	if c := e.controller(); c != nil {
+		_ = c.SeekAbsolute(d.Seconds())
+	}
+}
+func (e *MPVRenderEngine) SetLoop(b bool) {
+	if c := e.controller(); c != nil {
+		v := "no"
+		if b {
+			v = "inf"
+		}
+		_ = c.SetString("loop-file", v)
+	}
+}
+func (e *MPVRenderEngine) SetRate(v float64) {
+	if c := e.controller(); c != nil {
+		_ = c.SetDouble("speed", v)
+	}
+}
+func (e *MPVRenderEngine) SetVolume(v float64) {
+	if c := e.controller(); c != nil {
+		_ = c.SetDouble("volume", v*100)
+	}
+}
+func (e *MPVRenderEngine) SetMuted(v bool) {
+	if c := e.controller(); c != nil {
+		_ = c.SetFlag("mute", v)
+	}
+}
+func (e *MPVRenderEngine) Close() error {
+	e.mu.Lock()
+	if e.closed {
+		done := e.closeDone
+		e.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+		return nil
+	}
+	e.closed = true
+	e.closeDone = make(chan struct{})
+	done := e.closeDone
+	s, detach := e.surface, e.detach
+	e.surface = nil
+	e.detach = nil
+	e.ctrl = nil
+	e.wake = nil
+	e.picture = ui.VideoPicture{}
+	e.have = false
+	e.mu.Unlock()
+	if detach != nil {
+		detach()
+	}
+	if s != nil {
+		s.Close()
+	}
+	close(done)
+	return nil
+}
+func (e *MPVRenderEngine) Uninit() { _ = e.Close() }
+func (e *MPVRenderEngine) SetViewportSize(w, h int, scale float64) {
+	if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		scale = 1
+	}
+	e.mu.Lock()
+	e.viewportW = int(float64(w) * scale)
+	e.viewportH = int(float64(h) * scale)
+	e.scale = scale
+	e.dirty = true
+	wake := e.wake
+	e.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+func (e *MPVRenderEngine) SetHDR(enabled bool) {
+	e.mu.Lock()
+	e.hdr = enabled
+	e.mu.Unlock()
+	e.ForceRedraw()
+}
+func (e *MPVRenderEngine) ForceRedraw() {
+	e.mu.Lock()
+	e.dirty = true
+	wake := e.wake
+	e.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+func (e *MPVRenderEngine) UpdatePlaybackMetrics(state ui.VideoState, pos, dur time.Duration, w, h int, err error) {
+	e.mu.Lock()
+	e.state = state
+	e.position = pos
+	e.duration = dur
+	e.width = w
+	e.height = h
+	e.err = err
+	wake := e.wake
+	e.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
