@@ -1,0 +1,392 @@
+package mainwin
+
+import (
+	"math"
+	"path/filepath"
+	"strings"
+
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/keybind"
+)
+
+var subtitleExtensions = map[string]bool{
+	".srt": true,
+	".ass": true,
+	".ssa": true,
+	".vtt": true,
+	".sub": true,
+	".sup": true,
+	".idx": true,
+	".smi": true,
+	".lrc": true,
+}
+
+// IsSubtitleFile reports whether path has a recognized external subtitle extension.
+func IsSubtitleFile(path string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(path)))
+	return subtitleExtensions[ext]
+}
+
+// SplitDroppedPaths separates dropped paths into subtitle files and media files/URLs.
+func SplitDroppedPaths(paths []string) (subtitles []string, media []string) {
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if IsSubtitleFile(p) {
+			subtitles = append(subtitles, p)
+		} else {
+			media = append(media, p)
+		}
+	}
+	return subtitles, media
+}
+
+// ScrollSensitivityMultiplier maps IINA's 4-level sensitivity setting (1..4) to a multiplier.
+func ScrollSensitivityMultiplier(level int) float64 {
+	switch {
+	case level <= 1:
+		return 0.25
+	case level == 2:
+		return 0.5
+	case level == 3:
+		return 1.0
+	default:
+		return 2.0
+	}
+}
+
+// ComputeScrollDelta converts a wheel/trackpad scroll distance and sensitivity level into
+// the action-specific delta (volume units, seek seconds, or speed increment).
+func ComputeScrollDelta(action config.ScrollAction, rawDelta float64, sensitivityLevel int) float64 {
+	if math.IsNaN(rawDelta) || math.IsInf(rawDelta, 0) || rawDelta == 0 {
+		return 0
+	}
+	mult := ScrollSensitivityMultiplier(sensitivityLevel)
+	switch action {
+	case config.ScrollActionVolume:
+		// 40 DIPs (1 wheel notch) -> ~5% at level 3
+		return (rawDelta / 40.0) * 5.0 * mult
+	case config.ScrollActionSeek:
+		// 40 DIPs (1 wheel notch) -> ~5s at level 3
+		return (rawDelta / 40.0) * 5.0 * mult
+	case config.ScrollActionPlaybackSpeed:
+		// 40 DIPs (1 wheel notch) -> ~0.1x at level 3
+		return (rawDelta / 40.0) * 0.1 * mult
+	default:
+		return 0
+	}
+}
+
+// KeyEventToMPVKey translates a MyGo ui.KeyEvent into an mpv/IINA normalized key binding string.
+func KeyEventToMPVKey(ev ui.KeyEvent) string {
+	base := uiKeyToMPVName(ev.Key)
+	if base == "" {
+		return ""
+	}
+	var parts []string
+	if ev.Mods&ui.Ctrl != 0 {
+		parts = append(parts, "Ctrl")
+	}
+	if ev.Mods&ui.Alt != 0 {
+		parts = append(parts, "Alt")
+	}
+	if ev.Mods&ui.Shift != 0 {
+		parts = append(parts, "Shift")
+	}
+	if ev.Mods&ui.Super != 0 {
+		parts = append(parts, "Meta")
+	}
+	parts = append(parts, base)
+	return keybind.NormalizeKey(strings.Join(parts, "+"))
+}
+
+func uiKeyToMPVName(k ui.Key) string {
+	switch k {
+	case ui.KeySpace:
+		return "SPACE"
+	case ui.KeyEnter:
+		return "ENTER"
+	case ui.KeyEscape:
+		return "ESC"
+	case ui.KeyBackspace:
+		return "BS"
+	case ui.KeyTab:
+		return "TAB"
+	case ui.KeyDelete:
+		return "DEL"
+	case ui.KeyInsert:
+		return "INS"
+	case ui.KeyHome:
+		return "HOME"
+	case ui.KeyEnd:
+		return "END"
+	case ui.KeyPageUp:
+		return "PGUP"
+	case ui.KeyPageDown:
+		return "PGDWN"
+	case ui.KeyLeft:
+		return "LEFT"
+	case ui.KeyRight:
+		return "RIGHT"
+	case ui.KeyUp:
+		return "UP"
+	case ui.KeyDown:
+		return "DOWN"
+	case ui.KeyF1:
+		return "F1"
+	case ui.KeyF2:
+		return "F2"
+	case ui.KeyF3:
+		return "F3"
+	case ui.KeyF4:
+		return "F4"
+	case ui.KeyF5:
+		return "F5"
+	case ui.KeyF6:
+		return "F6"
+	case ui.KeyF7:
+		return "F7"
+	case ui.KeyF8:
+		return "F8"
+	case ui.KeyF9:
+		return "F9"
+	case ui.KeyF10:
+		return "F10"
+	case ui.KeyF11:
+		return "F11"
+	case ui.KeyF12:
+		return "F12"
+	case ui.KeyMinus:
+		return "-"
+	case ui.KeyEqual:
+		return "="
+	case ui.KeyComma:
+		return ","
+	case ui.KeyPeriod:
+		return "."
+	case ui.KeySlash:
+		return "/"
+	case ui.KeySemicolon:
+		return ";"
+	case ui.KeyQuote:
+		return "'"
+	case ui.KeyBracketLeft:
+		return "["
+	case ui.KeyBracketRight:
+		return "]"
+	case ui.KeyBackslash:
+		return "\\"
+	case ui.KeyBackquote:
+		return "`"
+	}
+	if k >= ui.Key0 && k <= ui.Key9 {
+		return string(rune('0' + (k - ui.Key0)))
+	}
+	if k >= ui.KeyA && k <= ui.KeyZ {
+		return string(rune('a' + (k - ui.KeyA)))
+	}
+	return ""
+}
+
+func (w *MainWindow) seekStepAmount() float64 {
+	level := w.cfg.Int(config.KeyRelativeSeekAmount)
+	return 5.0 * ScrollSensitivityMultiplier(level)
+}
+
+func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
+	// Pointer movement reveals fadeable controls and resets auto-hide timer.
+	root.OnPointerMove(func(_, _ float32) {
+		if !w.cropActiveSig.Peek() {
+			w.FadeInControls()
+		}
+	})
+
+	// Single / Double / Right / Middle mouse clicks on the video stage
+	root.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind != ui.PointerPress || w.cropActiveSig.Peek() {
+			return
+		}
+		w.FadeInControls()
+		w.handleMousePress(ev)
+	})
+
+	// Vertical & horizontal scroll wheel with 4-level sensitivity and inertia filtering
+	root.OnScroll(func(ev ui.ScrollEvent) bool {
+		if w.cropActiveSig.Peek() {
+			return false
+		}
+		return w.handleScrollEvent(ev)
+	})
+
+	// Trackpad / touchscreen pinch gesture
+	root.OnPinch(func(pn ui.Pinch) {
+		if w.cropActiveSig.Peek() {
+			return
+		}
+		w.handlePinchEvent(pn)
+	})
+
+	// Keyboard events normalized & forwarded to core.HandleKeyEvent
+	root.OnKey(func(ev ui.KeyEvent) bool {
+		if c.FocusTakesText() {
+			return false
+		}
+		return w.handleKeyEvent(ev)
+	})
+
+	// File drag-and-drop (media files open/enqueue; subtitle files load immediately)
+	root.OnFileDragOver(func(over bool) {
+		w.fileDragOverSig.Set(over)
+	})
+	root.OnFileDrop(func(files []string) {
+		w.fileDragOverSig.Set(false)
+		w.HandleDroppedPaths(files)
+	})
+
+	// URL drag-and-drop via MyGo transfer.Data
+	urlOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.URIList, transfer.FileList}}
+	root.OnDataDragOver(func(_ transfer.Offer, in bool) {
+		w.fileDragOverSig.Set(in)
+	})
+	root.OnDataDrop(urlOpts, func(drop transfer.Drop) {
+		w.fileDragOverSig.Set(false)
+		if files, err := drop.Data.Files(); err == nil && len(files) > 0 {
+			w.HandleDroppedPaths(files)
+			return
+		}
+		if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
+			w.HandleDroppedPaths(urls)
+		}
+	})
+}
+
+func (w *MainWindow) handleMousePress(ev ui.PointerEvent) {
+	if w.core == nil {
+		return
+	}
+	var action config.MouseClickAction
+	switch ev.Button {
+	case 0: // Primary button
+		if ev.Clicks >= 2 {
+			action = readEnum[config.MouseClickAction](w.cfg, config.KeyDoubleClickAction, config.MouseClickActionFullscreen)
+		} else {
+			action = readEnum[config.MouseClickAction](w.cfg, config.KeySingleClickAction, config.MouseClickActionHideOSC)
+		}
+	case 1: // Secondary (right) button
+		action = readEnum[config.MouseClickAction](w.cfg, config.KeyRightClickAction, config.MouseClickActionPause)
+		if action == config.MouseClickActionNone && w.actions.ShowAppContextMenu != nil {
+			w.actions.ShowAppContextMenu(w.Window())
+			return
+		}
+	case 2: // Middle button
+		action = readEnum[config.MouseClickAction](w.cfg, config.KeyMiddleClickAction, config.MouseClickActionNone)
+	default:
+		return
+	}
+	if action != config.MouseClickActionNone {
+		w.core.HandleMouseAction(action)
+	}
+}
+
+func (w *MainWindow) handleScrollEvent(ev ui.ScrollEvent) bool {
+	if w.core == nil {
+		return false
+	}
+	// Filter trackpad momentum/inertia scroll to avoid accidental seeks/volume jumps (IINA parity).
+	if ev.Momentum {
+		return true
+	}
+	dx, dy := ev.Distance()
+	if dx == 0 && dy == 0 {
+		return false
+	}
+
+	var action config.ScrollAction
+	var raw float64
+	if math.Abs(float64(dy)) >= math.Abs(float64(dx)) {
+		action = readEnum[config.ScrollAction](w.cfg, config.KeyVerticalScrollAction, config.ScrollActionVolume)
+		raw = float64(-dy) // Scroll up -> positive (louder / forward / faster)
+	} else {
+		action = readEnum[config.ScrollAction](w.cfg, config.KeyHorizontalScrollAction, config.ScrollActionSeek)
+		raw = float64(dx)
+	}
+
+	if action == config.ScrollActionNone {
+		return false
+	}
+
+	level := 3
+	switch action {
+	case config.ScrollActionVolume:
+		level = w.cfg.Int(config.KeyVolumeScrollAmount)
+	case config.ScrollActionSeek:
+		level = w.cfg.Int(config.KeyRelativeSeekAmount)
+	case config.ScrollActionPlaybackSpeed:
+		level = w.cfg.Int(config.KeyPlaybackSpeedScrollAmount)
+	}
+
+	delta := ComputeScrollDelta(action, raw, level)
+	if delta == 0 {
+		return false
+	}
+	w.core.HandleScrollAction(action, delta)
+	return true
+}
+
+func (w *MainWindow) handlePinchEvent(pn ui.Pinch) {
+	if w.core == nil || pn.Scale <= 0 {
+		return
+	}
+	action := readEnum[config.PinchAction](w.cfg, config.KeyPinchAction, config.PinchActionWindowSize)
+	if action == config.PinchActionNone {
+		return
+	}
+	w.core.HandlePinchAction(action, float64(pn.Scale))
+}
+
+func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
+	if ev.Key == ui.KeyEscape {
+		if w.cropActiveSig.Peek() {
+			w.ExitInteractiveCrop(false)
+			return true
+		}
+		if w.isFullScreenSig.Peek() {
+			w.SetFullScreen(false)
+			return true
+		}
+	}
+	if ev.Key == ui.KeyEnter && w.cropActiveSig.Peek() {
+		w.ExitInteractiveCrop(true)
+		return true
+	}
+	if w.cropActiveSig.Peek() {
+		return false
+	}
+	if w.core == nil {
+		return false
+	}
+	keyStr := KeyEventToMPVKey(ev)
+	if keyStr == "" {
+		return false
+	}
+	return w.core.HandleKeyEvent(keyStr)
+}
+
+// HandleDroppedPaths loads any dropped subtitle files immediately via LoadExternalSubtitle
+// and opens/enqueues any remaining media files or URLs.
+func (w *MainWindow) HandleDroppedPaths(paths []string) {
+	if w.core == nil || len(paths) == 0 {
+		return
+	}
+	subs, media := SplitDroppedPaths(paths)
+	for _, sub := range subs {
+		_ = w.core.LoadExternalSubtitle(sub)
+	}
+	if len(media) > 0 {
+		w.core.OpenURLs(media)
+	}
+}
