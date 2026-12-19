@@ -97,6 +97,15 @@ func (m *Manager) instanceOptions(p *ManagedPlugin, host PlayerHost) (InstanceOp
 	opts.Hub = p.hub
 	opts.Player = host
 	opts.Label = ""
+	if host != nil {
+		opts.Label = host.Label()
+		if input, ok := host.(InputHost); ok {
+			opts.Input = input
+		}
+	}
+	if opts.HostFactory != nil {
+		opts.Overlay, opts.Sidebar, opts.Window, opts.Menu = opts.HostFactory(p.Manifest, p.Root, opts.Label)
+	}
 	opts.PreferencesPath = filepath.Join(m.dir, ".preferences", p.Manifest.Identifier+".json")
 	opts.DataDir = filepath.Join(m.dir, ".data", p.Manifest.Identifier)
 	opts.TempDir = filepath.Join(m.dir, ".tmp", p.Manifest.Identifier)
@@ -427,6 +436,15 @@ func (m *Manager) PlayerInstances(label string) []*PluginInstance {
 		}
 	}
 	return out
+}
+
+// SetOptions mutates the default InstanceOptions used for newly created plugin instances.
+func (m *Manager) SetOptions(fn func(*InstanceOptions)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if fn != nil {
+		fn(&m.opts)
+	}
 }
 
 // DispatchInput dispatches an input event ("keyDown", "keyUp", "mouseDown", etc.)

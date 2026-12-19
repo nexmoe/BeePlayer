@@ -29,6 +29,9 @@ type InstanceOptions struct {
 	Overlay         OverlayHost
 	Sidebar         SidebarHost
 	Window          StandaloneWindowHost
+	// HostFactory provides independent UI hosts for each plugin and player.
+	// An empty player label denotes the global plugin instance.
+	HostFactory     func(manifest Manifest, root, playerLabel string) (OverlayHost, SidebarHost, StandaloneWindowHost, MenuHost)
 	Hub             *MessageHub
 	Label           string
 	MutableBuiltins bool

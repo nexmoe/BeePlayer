@@ -1,6 +1,7 @@
 package player
 
 import (
+	"maps"
 	"sync"
 	"time"
 
@@ -102,6 +103,11 @@ func (m *Manager) SetActive(c *Core) {
 	}
 }
 func (m *Manager) NewPlayerCore() *Core {
+	return m.NewPlayerCoreWithOptions(nil)
+}
+
+// NewPlayerCoreWithOptions creates a session with options set before mpv starts.
+func (m *Manager) NewPlayerCoreWithOptions(options map[string]string) *Core {
 	m.mu.Lock()
 	m.nextID++
 	id := m.nextID
@@ -110,7 +116,7 @@ func (m *Manager) NewPlayerCore() *Core {
 	if m.Deps.NewMPV != nil {
 		controller = m.Deps.NewMPV()
 	}
-	c := NewCore(id, CoreDeps{MPV: controller, Config: m.Deps.Config})
+	c := NewCore(id, CoreDeps{MPV: controller, Config: m.Deps.Config, PreInitOptions: maps.Clone(options)})
 	c.manager = m
 	m.mu.Lock()
 	m.cores = append(m.cores, c)

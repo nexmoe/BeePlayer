@@ -14,8 +14,8 @@ import (
 	_ "github.com/egoist/mygo/ui/video"
 	_ "golang.org/x/image/webp"
 	_ "golang.org/x/text/encoding"
-	_ "golang.org/x/text/encoding/simplifiedchinese"
-	_ "golang.org/x/text/encoding/traditionalchinese"
 	_ "golang.org/x/text/encoding/japanese"
 	_ "golang.org/x/text/encoding/korean"
+	_ "golang.org/x/text/encoding/simplifiedchinese"
+	_ "golang.org/x/text/encoding/traditionalchinese"
 )

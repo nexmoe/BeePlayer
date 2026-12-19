@@ -204,3 +204,45 @@ func TestUserCanPauseAndContinueAnOnLoadHook(t *testing.T) {
 		}
 	}
 }
+
+func TestUserCanSetInitializationOnlyOptions(t *testing.T) {
+	// Given the real libmpv and an initialization-only option, when the player
+	// starts, then the configured value is accepted before initialization.
+	lib, err := LoadLibrary("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib")
+	if err != nil {
+		t.Skipf("IINA libmpv unavailable: %v", err)
+	}
+	c := NewNativeController(lib)
+	if err := c.SetPreInitOptions(map[string]string{"config": "no", "volume": "27"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Shutdown()
+	volume, err := c.GetDouble("volume")
+	if err != nil || volume != 27 {
+		t.Fatalf("volume=%v err=%v", volume, err)
+	}
+	if err := c.SetPreInitOptions(map[string]string{"volume": "30"}); err == nil {
+		t.Fatal("accepted new initialization options after start")
+	}
+}
+
+func TestUserReceivesErrorForInvalidInitializationOption(t *testing.T) {
+	// Given an invalid mpv option, when a user starts a real player, then startup
+	// reports the option error rather than silently ignoring it.
+	lib, err := LoadLibrary("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib")
+	if err != nil {
+		t.Skipf("IINA libmpv unavailable: %v", err)
+	}
+	c := NewNativeController(lib)
+	if err := c.SetPreInitOptions(map[string]string{"beeplayer-nonexistent-option": "yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(); err == nil {
+		c.Shutdown()
+		t.Fatal("invalid mpv option accepted")
+	}
+	c.Shutdown()
+}

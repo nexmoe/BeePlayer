@@ -10,6 +10,7 @@ const signingIdentity = process.env.BEEPLAYER_MACOS_SIGNING_IDENTITY;
 const certificate = process.env.BEEPLAYER_WINDOWS_CERTIFICATE;
 
 export default {
+  main: "./cmd/beeplayer",
   name: "BeePlayer",
   slug: "beeplayer",
   identifier: "io.beeplayer.app",

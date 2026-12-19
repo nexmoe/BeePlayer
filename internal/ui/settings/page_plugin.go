@@ -19,16 +19,16 @@ import (
 
 // PluginPageState manages installed plugins and the built-in Plugin Store catalog.
 type PluginPageState struct {
-	w             *SettingsWindow
-	installed     *ui.Signal[[]*plugin.ManagedPlugin]
-	storeEntries  *ui.Signal[[]plugin.StoreEntry]
-	storeOpen     *ui.Signal[bool]
-	storeLoading  *ui.Signal[bool]
-	storeQuery    *ui.Signal[string]
-	githubOpen    *ui.Signal[bool]
-	githubURL     *ui.Signal[string]
-	statusMsg     *ui.Signal[string]
-	errorMsg      *ui.Signal[string]
+	w            *SettingsWindow
+	installed    *ui.Signal[[]*plugin.ManagedPlugin]
+	storeEntries *ui.Signal[[]plugin.StoreEntry]
+	storeOpen    *ui.Signal[bool]
+	storeLoading *ui.Signal[bool]
+	storeQuery   *ui.Signal[string]
+	githubOpen   *ui.Signal[bool]
+	githubURL    *ui.Signal[string]
+	statusMsg    *ui.Signal[string]
+	errorMsg     *ui.Signal[string]
 }
 
 func newPluginPageState(w *SettingsWindow) *PluginPageState {
@@ -134,22 +134,31 @@ func (ps *PluginPageState) InstallFromURL(ctx context.Context, rawURL string) er
 
 // Uninstall disables a plugin and removes its installed bundle directory.
 func (ps *PluginPageState) Uninstall(p *plugin.ManagedPlugin) error {
-	if p == nil {
-		return errors.New("plugin is nil")
-	}
-	if ps.w.deps.Plugins != nil && p.Enabled {
-		_ = ps.w.deps.Plugins.Disable(p.Manifest.Identifier)
-	}
-	if !p.IsExternal && p.Root != "" {
-		if err := os.RemoveAll(p.Root); err != nil {
-			return err
-		}
+	if err := ps.uninstall(p); err != nil {
+		return err
 	}
 	if ps.w.deps.OnPluginsChanged != nil {
 		ps.w.deps.OnPluginsChanged()
 	}
 	ps.RefreshInstalled()
 	ps.statusMsg.Set("Uninstalled " + p.Manifest.Name)
+	return nil
+}
+
+func (ps *PluginPageState) uninstall(p *plugin.ManagedPlugin) error {
+	if p == nil {
+		return errors.New("plugin is nil")
+	}
+	if ps.w.deps.Plugins != nil && p.Enabled {
+		if err := ps.w.deps.Plugins.Disable(p.Manifest.Identifier); err != nil {
+			return err
+		}
+	}
+	if !p.IsExternal && p.Root != "" {
+		if err := os.RemoveAll(p.Root); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -190,6 +199,13 @@ func (w *SettingsWindow) buildPagePlugin() *Page {
 func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 	ps := w.pluginState
 	dispatch := uiDispatcher()
+	post := func(fn func()) {
+		if mygo.App.IsReady() {
+			mygo.RunOnMain(func() { dispatch(fn) })
+		} else {
+			dispatch(fn)
+		}
+	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		// Install / Store toolbar
@@ -272,25 +288,29 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 				for _, item := range list {
 					plug := item
 					enSig := ui.NewSignal(plug.Enabled)
+					busy := ui.NewSignal(false)
 					ui.Watch(enSig.Get, func(on, prev bool) {
-						if on == prev || w.deps.Plugins == nil {
+						if on == prev || w.deps.Plugins == nil || busy.Peek() {
 							return
 						}
-						var err error
-						if on {
-							err = w.deps.Plugins.Enable(plug.Manifest.Identifier)
-						} else {
-							err = w.deps.Plugins.Disable(plug.Manifest.Identifier)
-						}
-						if err != nil {
-							ps.errorMsg.Set(err.Error())
-							enSig.Set(prev)
-							return
-						}
-						if w.deps.OnPluginsChanged != nil {
-							w.deps.OnPluginsChanged()
-						}
-						ps.RefreshInstalled()
+						busy.Set(true)
+						go func() {
+							var err error
+							if on {
+								err = w.deps.Plugins.Enable(plug.Manifest.Identifier)
+							} else {
+								err = w.deps.Plugins.Disable(plug.Manifest.Identifier)
+							}
+							post(func() {
+								if err != nil {
+									ps.errorMsg.Set(err.Error())
+								} else if w.deps.OnPluginsChanged != nil {
+									w.deps.OnPluginsChanged()
+								}
+								ps.RefreshInstalled()
+								busy.Set(false)
+							})
+						}()
 					})
 
 					ui.Column().Style(
@@ -315,7 +335,7 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 										ui.Badge("Dev")
 									}
 								})
-								ui.Text(plug.Manifest.Identifier + " · " + plug.Manifest.Author.Name).Style(s.FontSize(11), s.Dynamic(func() s.Attr {
+								ui.Text(plug.Manifest.Identifier+" · "+plug.Manifest.Author.Name).Style(s.FontSize(11), s.Dynamic(func() s.Attr {
 									return s.TextColor(rc.palette().TextMuted)
 								}))
 								if plug.Manifest.Description != "" {
@@ -324,7 +344,7 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 									}))
 								}
 							})
-							ui.Switch(enSig, "").Label("Enable " + plug.Manifest.Name)
+							ui.Switch(enSig, "").Label("Enable " + plug.Manifest.Name).Disabled(busy)
 						})
 
 						// Permission badges + action buttons
@@ -341,13 +361,24 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 								}
 							})
 							ui.Row().Style(s.Gap(6)).Children(func() {
-								ui.Button("Reload").Disabled(func() bool { return !enSig.Get() }).OnClick(func() {
+								ui.Button("Reload").Disabled(func() bool { return !enSig.Get() || busy.Get() }).OnClick(func() {
 									if w.deps.Plugins != nil {
-										if err := w.deps.Plugins.Reload(plug.Manifest.Identifier); err != nil {
-											ps.errorMsg.Set(err.Error())
-										} else {
-											ps.statusMsg.Set("Reloaded " + plug.Manifest.Name)
-										}
+										busy.Set(true)
+										go func() {
+											err := w.deps.Plugins.Reload(plug.Manifest.Identifier)
+											post(func() {
+												busy.Set(false)
+												if err != nil {
+													ps.errorMsg.Set(err.Error())
+												} else {
+													ps.statusMsg.Set("Reloaded " + plug.Manifest.Name)
+													if w.deps.OnPluginsChanged != nil {
+														w.deps.OnPluginsChanged()
+													}
+												}
+												ps.RefreshInstalled()
+											})
+										}()
 									}
 								})
 								ui.Button("DevTool").OnClick(func() {
@@ -355,12 +386,25 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 										w.deps.Actions.OpenPluginDevTool(plug.Manifest.Identifier)
 									}
 								})
-								ui.Button("Uninstall").Style(s.Dynamic(func() s.Attr {
+								ui.Button("Uninstall").Disabled(busy).Style(s.Dynamic(func() s.Attr {
 									return s.TextColor(rc.palette().Danger)
 								})).OnClick(func() {
-									if err := ps.Uninstall(plug); err != nil {
-										ps.errorMsg.Set(err.Error())
-									}
+									busy.Set(true)
+									go func() {
+										err := ps.uninstall(plug)
+										post(func() {
+											busy.Set(false)
+											if err != nil {
+												ps.errorMsg.Set(err.Error())
+												return
+											}
+											if w.deps.OnPluginsChanged != nil {
+												w.deps.OnPluginsChanged()
+											}
+											ps.RefreshInstalled()
+											ps.statusMsg.Set("Uninstalled " + plug.Manifest.Name)
+										})
+									}()
 								})
 							})
 						})

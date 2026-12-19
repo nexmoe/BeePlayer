@@ -3,6 +3,7 @@ package player
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -18,9 +19,10 @@ import (
 
 // CoreDeps supplies the external resources for one playback session.
 type CoreDeps struct {
-	MPV    *mpv.Controller
-	Config *config.Store
-	Render *render.MPVRenderEngine
+	MPV            *mpv.Controller
+	Config         *config.Store
+	Render         *render.MPVRenderEngine
+	PreInitOptions map[string]string
 }
 
 // Core owns one mpv instance and its view-independent playback state.
@@ -106,6 +108,24 @@ func (c *Core) Start() error {
 			return
 		}
 		c.MPV.SetEventCallback(c.handleEvent)
+		options := make(map[string]string)
+		if c.deps.Config != nil {
+			var pairs [][]string
+			if err := c.deps.Config.JSON(config.KeyUserOptions, &pairs); err != nil {
+				c.startErr = err
+				return
+			}
+			for _, pair := range pairs {
+				if len(pair) >= 2 && pair[0] != "" {
+					options[pair[0]] = pair[1]
+				}
+			}
+		}
+		maps.Copy(options, c.deps.PreInitOptions)
+		if err := c.MPV.SetPreInitOptions(options); err != nil {
+			c.startErr = err
+			return
+		}
 		if err := c.MPV.Start(); err != nil {
 			c.startErr = err
 			return

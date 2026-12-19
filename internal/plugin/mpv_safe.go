@@ -1,5 +1,8 @@
 package plugin
 
+// IsSafeMPVOption reports whether an option is allowed from untrusted sources.
+func IsSafeMPVOption(name string) bool { return safeMPVOptions[name] }
+
 // IINA AppData safe mpv options and commands.
 var safeMPVOptions = map[string]bool{
 	"aid":                               true,

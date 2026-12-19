@@ -3,7 +3,9 @@ package mpv
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -59,6 +61,10 @@ type Backend interface {
 	Close()
 }
 
+// PreInitBackend is an optional capability for backends that accept options
+// before Start. Existing backends need not implement it.
+type PreInitBackend interface{ SetPreInitOptions(map[string]string) error }
+
 type queuedEvent struct {
 	cb    func(Event)
 	event Event
@@ -83,6 +89,24 @@ type Controller struct {
 	dispatchCond    *sync.Cond
 	dispatchQueue   []queuedEvent
 	dispatchStopped bool
+}
+
+// SetPreInitOptions configures options which libmpv must receive before initialization.
+// It must be called before Start; existing non-native backends remain compatible.
+func (c *Controller) SetPreInitOptions(options map[string]string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.started {
+		return errors.New("mpv controller already started or closed")
+	}
+	if len(options) == 0 {
+		return nil
+	}
+	b, ok := c.backend.(PreInitBackend)
+	if !ok {
+		return errors.New("mpv backend does not support initialization options")
+	}
+	return b.SetPreInitOptions(maps.Clone(options))
 }
 
 func NewController(b Backend) *Controller {
@@ -430,8 +454,14 @@ func (c *Controller) AttachNative(create func(*Library, uintptr) error, cleanup 
 }
 
 type nativeBackend struct {
-	lib    *Library
-	handle uintptr
+	lib     *Library
+	handle  uintptr
+	options map[string]string
+}
+
+func (b *nativeBackend) SetPreInitOptions(options map[string]string) error {
+	b.options = options
+	return nil
 }
 
 func (b *nativeBackend) err(rc int32) error {
@@ -458,6 +488,13 @@ func (b *nativeBackend) Start() error {
 		b.lib.TerminateDestroy(h)
 		b.handle = 0
 		return e
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.options)) {
+		if e := b.err(b.lib.SetOptionString(h, name, b.options[name])); e != nil {
+			b.lib.TerminateDestroy(h)
+			b.handle = 0
+			return fmt.Errorf("mpv option %s: %w", name, e)
+		}
 	}
 	if e := b.err(b.lib.Initialize(h)); e != nil {
 		b.lib.TerminateDestroy(h)
