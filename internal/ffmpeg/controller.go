@@ -1,0 +1,445 @@
+// Package ffmpeg provides BeePlayer's auxiliary media pipeline and thumbnail cache.
+package ffmpeg
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/draw"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/model"
+	_ "golang.org/x/image/webp"
+)
+
+var (
+	ErrNoArtwork = errors.New("media has no attached artwork")
+	ErrNoVideo   = errors.New("media has no video stream")
+)
+
+// Controller decodes local media. Its zero value discovers the tools on demand.
+// Media operations use FFmpeg's CLI so no libav structure layout crosses the Go ABI.
+type Controller struct {
+	// FFmpeg and FFprobe optionally override executable discovery.
+	FFmpeg, FFprobe string
+}
+
+func NewController() *Controller { return &Controller{} }
+
+type probeTags map[string]string
+
+func (tags probeTags) get(key string) string {
+	if value, ok := tags[key]; ok {
+		return value
+	}
+	for name, value := range tags {
+		if strings.EqualFold(name, key) {
+			return value
+		}
+	}
+	return ""
+}
+
+type stream struct {
+	Index         int
+	Codec         string `json:"codec_name"`
+	Type          string `json:"codec_type"`
+	Width, Height int
+	AverageFPS    string `json:"avg_frame_rate"`
+	BaseFPS       string `json:"r_frame_rate"`
+	Duration      string
+	Start         string `json:"start_time"`
+	Tags          probeTags
+	Disposition   struct {
+		Default  int
+		Attached int `json:"attached_pic"`
+		Timed    int `json:"timed_thumbnails"`
+	}
+}
+
+type probeResult struct {
+	Streams []stream
+	Format  struct {
+		Name           string `json:"format_name"`
+		Duration, Size string
+		Bitrate        string `json:"bit_rate"`
+		Start          string `json:"start_time"`
+		Tags           probeTags
+	}
+}
+
+func (c *Controller) probe(ctx context.Context, path string) (probeResult, error) {
+	output, err := runTool(ctx, c.FFprobe, "ffprobe", 16<<20, nil,
+		"-v", "error", "-show_format", "-show_streams", "-of", "json", "-i", path)
+	var result probeResult
+	if err == nil {
+		if err = json.Unmarshal(output, &result); err != nil {
+			err = fmt.Errorf("read ffprobe metadata: %w", err)
+		}
+	}
+	return result, err
+}
+
+func (p probeResult) tracks() (video, audio, artwork *stream) {
+	for i := range p.Streams {
+		s := &p.Streams[i]
+		switch {
+		case s.Type == "video" && s.Disposition.Attached != 0:
+			if s.Disposition.Timed == 0 && artwork == nil {
+				artwork = s
+			}
+		case s.Type == "video" && s.Disposition.Timed == 0:
+			if video == nil || (video.Disposition.Default == 0 && s.Disposition.Default != 0) {
+				video = s
+			}
+		case s.Type == "audio":
+			if audio == nil || (audio.Disposition.Default == 0 && s.Disposition.Default != 0) {
+				audio = s
+			}
+		}
+	}
+	return
+}
+
+func number(s string) float64 {
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0
+	}
+	return n
+}
+
+func rate(s string) float64 {
+	a, b, ok := strings.Cut(s, "/")
+	if !ok {
+		return max(0, number(a))
+	}
+	if number(b) <= 0 {
+		return 0
+	}
+	return max(0, number(a)/number(b))
+}
+
+func (c *Controller) ProbeVideoInfo(ctx context.Context, filePath string) (*model.VideoInfo, error) {
+	path, err := localPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	p, err := c.probe(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	video, audio, artwork := p.tracks()
+	info := &model.VideoInfo{
+		Path: filePath, Format: p.Format.Name,
+		HasVideo: video != nil, HasAudio: audio != nil, HasArtwork: artwork != nil,
+	}
+	info.FileSize, _ = strconv.ParseInt(p.Format.Size, 10, 64)
+	info.Bitrate, _ = strconv.ParseInt(p.Format.Bitrate, 10, 64)
+	duration := number(p.Format.Duration)
+	if duration <= 0 {
+		for _, track := range p.Streams {
+			duration = max(duration, number(track.Duration))
+		}
+	}
+	if duration > 0 && duration < float64(math.MaxInt64)/float64(time.Second) {
+		info.Duration = time.Duration(duration * float64(time.Second))
+	}
+	tags := func(key string) string {
+		if value := p.Format.Tags.get(key); value != "" {
+			return value
+		}
+		if audio != nil {
+			return audio.Tags.get(key)
+		}
+		return ""
+	}
+	info.Title, info.Artist, info.Album = tags("title"), tags("artist"), tags("album")
+	if info.FileSize <= 0 {
+		if stat, err := os.Stat(path); err == nil {
+			info.FileSize = stat.Size()
+		}
+	}
+	if video != nil {
+		info.Width, info.Height, info.VideoCodec = video.Width, video.Height, video.Codec
+		info.FPS = rate(video.AverageFPS)
+		if info.FPS <= 0 {
+			info.FPS = rate(video.BaseFPS)
+		}
+	}
+	if audio != nil {
+		info.AudioCodec = audio.Codec
+	}
+	return info, nil
+}
+
+func (c *Controller) ReadArtwork(ctx context.Context, filePath string) ([]byte, string, error) {
+	path, err := localPath(filePath)
+	if err != nil {
+		return nil, "", err
+	}
+	p, err := c.probe(ctx, path)
+	if err != nil {
+		return nil, "", err
+	}
+	_, _, artwork := p.tracks()
+	if artwork == nil {
+		return nil, "", ErrNoArtwork
+	}
+	data, err := c.frame(ctx, path, artwork.Index, nil, "copy", nil)
+	if err == nil && len(data) > 0 {
+		if mime := http.DetectContentType(data); mime == "image/jpeg" || mime == "image/png" ||
+			mime == "image/gif" || mime == "image/webp" || mime == "image/bmp" {
+			return data, mime, nil
+		}
+	}
+	data, err = c.frame(ctx, path, artwork.Index, nil, "png", nil)
+	if err == nil && len(data) == 0 {
+		err = errors.New("FFmpeg returned an empty artwork frame")
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return data, "image/png", nil
+}
+
+// GenerateThumbnails seeks across the selected video stream. Progress delivers
+// newly generated frames synchronously in timestamp order. The batch can be
+// empty when a seek yields the same frame or reaches the end of the video.
+func (c *Controller) GenerateThumbnails(ctx context.Context, filePath string, width, count int, onProgress func([]model.Thumbnail, float64)) ([]model.Thumbnail, error) {
+	if width <= 0 || width > 16384 || count <= 0 {
+		return nil, errors.New("thumbnail width or count is out of range")
+	}
+	path, err := localPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	p, err := c.probe(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	video, _, _ := p.tracks()
+	if video == nil {
+		return nil, ErrNoVideo
+	}
+	formatStart := number(p.Format.Start)
+	streamStart := max(0, number(video.Start)-formatStart)
+	duration := number(video.Duration)
+	if duration <= 0 {
+		duration = number(p.Format.Duration) - streamStart
+	}
+	if duration <= 0 {
+		count = 1
+	}
+	var thumbs []model.Thumbnail
+	for i := 0; i < count; i++ {
+		target := streamStart + max(0, duration)*float64(i)/float64(count)
+		filter := fmt.Sprintf("scale=w=%d:h=max(1\\,round(%d/dar)),setsar=1", width, width)
+		seek := []string{"-ss", strconv.FormatFloat(target, 'f', 6, 64)}
+		opts := append([]string{"-copyts", "-start_at_zero"}, seek...)
+		opts = append(opts, "-i", path, "-vf", "showinfo,"+filter)
+		var frameLog string
+		data, err := c.frame(ctx, path, video.Index, opts, "png", &frameLog)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) == 0 {
+			// Accurate seek can land past the last displayed frame on sparse streams.
+			// Existing previews still cover this stream's last decodable portion.
+			if len(thumbs) == 0 {
+				return nil, errors.New("FFmpeg returned no preview frames")
+			}
+			if onProgress != nil {
+				onProgress(nil, 1)
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return thumbs, nil
+		}
+		rgba, w, h, err := decodePixels(ctx, bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("decode thumbnail at %.3fs: %w", target, err)
+		}
+		timestamp := target
+		if _, field, ok := strings.Cut(frameLog, "pts_time:"); ok {
+			fields := strings.Fields(field)
+			if len(fields) > 0 {
+				if t, err := strconv.ParseFloat(fields[0], 64); err == nil && !math.IsNaN(t) && !math.IsInf(t, 0) {
+					timestamp = max(0, t)
+				}
+			}
+		}
+		var batch []model.Thumbnail
+		if len(thumbs) == 0 || timestamp > thumbs[len(thumbs)-1].RealTime {
+			thumb := model.Thumbnail{RealTime: timestamp, Width: w, Height: h, RGBA: rgba}
+			thumbs = append(thumbs, thumb)
+			if onProgress != nil {
+				thumb.RGBA = bytes.Clone(thumb.RGBA)
+				batch = []model.Thumbnail{thumb}
+			}
+		}
+		if onProgress != nil {
+			onProgress(batch, float64(i+1)/float64(count))
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return thumbs, nil
+}
+
+func (c *Controller) DecodeImage(ctx context.Context, filePath string) ([]byte, int, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, 0, err
+	}
+	path, err := localPath(filePath)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	rgba, w, h, err := decodePixels(ctx, f)
+	var signature [12]byte
+	if err != nil {
+		_, _ = f.ReadAt(signature[:], 0)
+	}
+	f.Close()
+	webp := string(signature[:4]) == "RIFF" && string(signature[8:]) == "WEBP"
+	if err == nil || (!errors.Is(err, image.ErrFormat) && !webp) || ctx.Err() != nil {
+		return rgba, w, h, err
+	}
+	data, err := c.frame(ctx, path, -1, nil, "png", nil)
+	jxl := signature[0] == 0xff && signature[1] == 0x0a || string(signature[:]) == "\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a"
+	if (err != nil || len(data) == 0) && jxl && ctx.Err() == nil {
+		// Some FFmpeg builds omit libjxl. Use the reference decoder when installed.
+		var fallbackErr error
+		data, fallbackErr = runTool(ctx, "", "djxl", 256<<20, nil, path, "-", "--output_format", "png", "--quiet")
+		err = errors.Join(err, fallbackErr)
+		if fallbackErr == nil {
+			err = nil
+		}
+	}
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return decodePixels(ctx, bytes.NewReader(data))
+}
+
+func pixelBytes(w, h int) (int, bool) {
+	const maxPixels = 64 << 20
+	if w <= 0 || h <= 0 || w > maxPixels/h {
+		return 0, false
+	}
+	return w * h * 4, true
+}
+
+func decodePixels(ctx context.Context, r io.ReadSeeker) ([]byte, int, int, error) {
+	cfg, _, err := image.DecodeConfig(r)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if _, ok := pixelBytes(cfg.Width, cfg.Height); !ok {
+		return nil, 0, 0, errors.New("unsupported image dimensions")
+	}
+	if _, err = r.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, 0, err
+	}
+	img, _, err := image.Decode(r)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, 0, err
+	}
+	bounds := img.Bounds()
+	if _, ok := pixelBytes(bounds.Dx(), bounds.Dy()); !ok {
+		return nil, 0, 0, errors.New("unsupported image dimensions")
+	}
+	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)
+	return rgba.Pix, bounds.Dx(), bounds.Dy(), ctx.Err()
+}
+
+func localPath(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("media path is empty")
+	}
+	return filepath.Abs(path)
+}
+
+func (c *Controller) frame(ctx context.Context, path string, index int, input []string, codec string, frameLog *string) ([]byte, error) {
+	if input == nil {
+		input = []string{"-i", path}
+	}
+	selector := "0:v:0"
+	if index >= 0 {
+		selector = "0:" + strconv.Itoa(index)
+	}
+	level := "error"
+	if frameLog != nil {
+		level = "info"
+	}
+	args := append([]string{"-hide_banner", "-loglevel", level, "-nostdin"}, input...)
+	args = append(args, "-map", selector, "-frames:v", "1", "-c:v", codec)
+	if codec == "png" {
+		args = append(args, "-pix_fmt", "rgba", "-threads:v", "1")
+	}
+	return runTool(ctx, c.FFmpeg, "ffmpeg", 256<<20, frameLog, append(args, "-f", "image2pipe", "pipe:1")...)
+}
+
+type limitedOutput struct {
+	buffer bytes.Buffer
+	limit  int
+}
+
+func (b *limitedOutput) Write(p []byte) (int, error) {
+	if len(p) > b.limit-b.buffer.Len() {
+		return 0, errors.New("FFmpeg output exceeds size limit")
+	}
+	return b.buffer.Write(p)
+}
+
+func runTool(ctx context.Context, override, name string, limit int, log *string, args ...string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if override == "" {
+		var err error
+		override, err = findExecutable(name)
+		if err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.CommandContext(ctx, override, args...)
+	configureCommand(cmd)
+	cmd.WaitDelay = 2 * time.Second
+	output, stderr := limitedOutput{limit: limit}, limitedOutput{limit: 1 << 20}
+	cmd.Stdout, cmd.Stderr = &output, &stderr
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(stderr.buffer.String()))
+	}
+	if log != nil {
+		*log = stderr.buffer.String()
+	}
+	return output.buffer.Bytes(), nil
+}
