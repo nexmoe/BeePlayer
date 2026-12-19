@@ -1,0 +1,162 @@
+package keybind
+
+import (
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func TestInputConf(t *testing.T) {
+	t.Run("user imports shortcuts with sections, quotes and IINA commands", func(t *testing.T) {
+		// Given bindings with an escaped hash, a quoted hash and an application action.
+		input := "# comment\r\n  #@iina Meta+Shift+v video-panel # panel\r\n" +
+			"Ctrl++ {menu} show-text \"Hello # world\" # text\n" +
+			"x show-text one\\#two ; cycle pause\nwrong\n"
+		// When they parse and export the profile.
+		bindings := ParseInputConf(input)
+		// Then commands and comments round-trip and the visible action names are readable.
+		if len(bindings) != 3 || !bindings[0].IsIINACommand || bindings[0].NormalizedKey != "Meta+V" ||
+			bindings[1].Section != "menu" || bindings[1].NormalizedKey != "Ctrl+PLUS" ||
+			!reflect.DeepEqual(bindings[1].Action, []string{"{menu}", "show-text", "Hello # world"}) ||
+			bindings[2].Action[1] != "one#two" {
+			t.Fatalf("bindings = %+v", bindings)
+		}
+		if actual := ParseInputConf(FormatInputConf(bindings)); !reflect.DeepEqual(actual, bindings) {
+			t.Fatalf("round trip = %+v", actual)
+		}
+		if got := TranslateAction(bindings[0]); got != "Video panel" {
+			t.Fatal(got)
+		}
+		if got := TranslateAction(ParseInputConf("LEFT no-osd seek -5 relative+exact")[0]); got != "Seek backward 5s (exact)" {
+			t.Fatal(got)
+		}
+	})
+	t.Run("user duplicates and shares a preset and sees conflicting shortcuts", func(t *testing.T) {
+		// Given the built-in profiles.
+		manager := NewManager(t.TempDir())
+		for _, name := range []string{"IINA Default", "mpv Default", "VLC Default", "Movist Default"} {
+			profile, err := manager.Load(name)
+			if err != nil || len(profile) < 20 {
+				t.Fatalf("%s: %d bindings, %v", name, len(profile), err)
+			}
+		}
+		// When they duplicate and export one, then import it under a new name.
+		if err := manager.Duplicate("IINA Default", "Mine"); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "export.conf")
+		if err := manager.Export("Mine", path); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.Import("Imported", path); err != nil {
+			t.Fatal(err)
+		}
+		// Then the same bindings load and canonical duplicates share a conflict.
+		original, _ := manager.Load("IINA Default")
+		imported, err := manager.Load("Imported")
+		if err != nil || !reflect.DeepEqual(imported, original) {
+			t.Fatalf("import: %v", err)
+		}
+		conflicts := FindConflicts(ParseInputConf("Shift+Ctrl+a cycle pause\nctrl+A seek 4\nCtrl+A {menu} ignore\n"))
+		if len(conflicts) != 1 || len(conflicts[0].Indices) != 2 || conflicts[0].Key != "Ctrl+A" {
+			t.Fatalf("conflicts = %+v", conflicts)
+		}
+	})
+}
+
+func TestPortableProfiles(t *testing.T) {
+	t.Run("user keeps sequence separators and literal characters on any platform", func(t *testing.T) {
+		// Given several established mpv spellings and a literal minus sequence.
+		for input, want := range map[string]string{
+			" meta+alt+Shift+k ": "Alt+Meta+K", "Shift+=": "PLUS", "ctrl+shift+#": "Ctrl+SHARP",
+			"Esc": "ESC", "axis_left": "WHEEL_LEFT", "Alt+-": "Alt+-", "Ctrl+--shift+x": "Ctrl+--X",
+			"Ctrl++-shift+esc": "Ctrl+PLUS-Shift+ESC", "-------": "-------",
+			"Ctrl+pageup": "Ctrl+PGUP", "default-bindings": "default-bindings",
+		} {
+			// When the key is normalized for conflict detection.
+			// Then equivalent spellings resolve to the same mpv key.
+			if got := NormalizeKey(input); got != want {
+				t.Errorf("%q = %q, want %q", input, got, want)
+			}
+		}
+		if got := MapKeyPlatform("Meta+x-Meta+y", "darwin", "linux"); got != "Ctrl+x-Ctrl+y" {
+			t.Fatal(got)
+		}
+		if got := MapKeyPlatform("Ctrl+x", "windows", "darwin"); got != "Meta+x" {
+			t.Fatal(got)
+		}
+		if got := MapKeyPlatform("Ctrl+Meta+x", "darwin", "windows"); got != "Ctrl+Meta+x" {
+			t.Fatal(got)
+		}
+	})
+	t.Run("user edits a profile with quoted commands and reads the translated sequence", func(t *testing.T) {
+		// Given an mpv custom quote, JSON escape, and multiple commands.
+		binding := "a ignore ; show-text `-quote # ; here-` ; show-text \"line\\n\\u732b\" # final"
+		// When parsed and translated in the shortcut editor.
+		mapping := ParseInputConf(binding)[0]
+		// Then quoted delimiters and JSON escapes stay inside the arguments.
+		want := []string{"ignore", ";", "show-text", "quote # ; here", ";", "show-text", "line\n猫"}
+		if !reflect.DeepEqual(mapping.Action, want) || mapping.Comment != "final" {
+			t.Fatalf("%+v", mapping)
+		}
+		if got := TranslateAction(mapping); got != "Ignore; show-text quote # ; here; show-text line\n猫" {
+			t.Fatal(got)
+		}
+		if got := ParseInputConf(FormatInputConf([]KeyMapping{{RawKey: "x", Action: []string{"show-text", "a\nb"}, Section: "menu"}})); len(got) != 1 || got[0].Action[2] != "a\nb" {
+			t.Fatalf("formatted arguments: %+v", got)
+		}
+	})
+	t.Run("user gets the native default while their imported bindings stay intact", func(t *testing.T) {
+		// Given a built-in profile and one named by the user.
+		manager := NewManager(t.TempDir())
+		if err := manager.Save("Mine", ParseInputConf("Meta+o loadfile myfile")); err != nil {
+			t.Fatal(err)
+		}
+		// When they open them on Windows.
+		builtin, err := manager.LoadForPlatform(IINADefault, "windows")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mine, err := manager.LoadForPlatform("Mine", "windows")
+		// Then the Video panel shortcut uses Ctrl in the default and Meta in the custom profile.
+		if err != nil || len(mine) != 1 || mine[0].NormalizedKey != "Meta+o" {
+			t.Fatalf("custom: %+v, %v", mine, err)
+		}
+		for _, binding := range builtin {
+			if binding.RawAction == "video-panel" {
+				if binding.NormalizedKey != "Ctrl+V" {
+					t.Fatalf("default: %+v", binding)
+				}
+				return
+			}
+		}
+		t.Fatal("default has no Video panel binding")
+	})
+	t.Run("user cannot replace a profile when duplicating into an occupied name", func(t *testing.T) {
+		// Given a custom shortcut profile.
+		manager := NewManager(t.TempDir())
+		original := ParseInputConf("x ignore")
+		if err := manager.Save("Mine", original); err != nil {
+			t.Fatal(err)
+		}
+		// When a duplicate, built-in overwrite, and path outside the profile directory are requested.
+		if err := manager.Duplicate(IINADefault, "Mine"); err == nil {
+			t.Fatal("duplicate overwrote an existing profile")
+		}
+		if err := manager.Save(IINADefault, original); err == nil {
+			t.Fatal("built-in profile overwritten")
+		}
+		if err := manager.Save("../other", original); err == nil {
+			t.Fatal("profile escaped its directory")
+		}
+		// Then the user's original bindings remain intact and listed.
+		got, err := manager.Load("Mine")
+		if err != nil || !reflect.DeepEqual(got, original) {
+			t.Fatalf("custom: %+v, %v", got, err)
+		}
+		names, err := manager.Names()
+		if err != nil || !reflect.DeepEqual(names, append(PresetNames(), "Mine")) {
+			t.Fatalf("%v, %v", names, err)
+		}
+	})
+}

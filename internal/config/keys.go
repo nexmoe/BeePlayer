@@ -1,0 +1,449 @@
+package config
+
+import (
+	"encoding/json"
+
+	"github.com/nexmoe/BeePlayer/internal/model"
+)
+
+// Key is the spelling stored by IINA, including historical capitalization and typos.
+type Key = string
+
+const (
+	KeyReceiveBetaUpdate                       Key = "receiveBetaUpdate"
+	KeyActionAfterLaunch                       Key = "actionAfterLaunch"
+	KeyAlwaysOpenInNewWindow                   Key = "alwaysOpenInNewWindow"
+	KeyGroupSimultaneousOpensInPlaylist        Key = "groupSimultaneousOpensInPlaylist"
+	KeyAllowDuplicatePlayers                   Key = "allowDuplicatePlayers"
+	KeyEnableCmdN                              Key = "enableCmdN"
+	KeyRecordPlaybackHistory                   Key = "recordPlaybackHistory"
+	KeyRecordRecentFiles                       Key = "recordRecentFiles"
+	KeyTrackAllFilesInRecentOpenMenu           Key = "trackAllFilesInRecentOpenMenu"
+	KeyThemeMaterial                           Key = "themeMaterial"
+	KeyUseLiquidGlassOSD                       Key = "useLiquidGlassOSD"
+	KeyUseLiquidGlassOSC                       Key = "useLiquidGlassOSC"
+	KeyUseLiquidGlassSidebar                   Key = "useLiquidGlassSidebar"
+	KeySoftVolume                              Key = "softVolume"
+	KeyPauseWhenOpen                           Key = "pauseWhenOpen"
+	KeyFullScreenWhenOpen                      Key = "fullScreenWhenOpen"
+	KeyUseLegacyFullScreen                     Key = "useLegacyFullScreen"
+	KeyBlackOutMonitor                         Key = "blackOutMonitor"
+	KeyQuitWhenNoOpenedWindow                  Key = "quitWhenNoOpenedWindow"
+	KeyKeepOpenOnFileEnd                       Key = "keepOpenOnFileEnd"
+	KeyResumeLastPosition                      Key = "resumeLastPosition"
+	KeyPreventScreenSaver                      Key = "preventScreenSaver"
+	KeyAllowScreenSaverForAudio                Key = "allowScreenSaverForAudio"
+	KeyAlwaysFloatOnTop                        Key = "alwaysFloatOnTop"
+	KeyAlwaysShowOnTopIcon                     Key = "alwaysShowOnTopIcon"
+	KeyPauseWhenMinimized                      Key = "pauseWhenMinimized"
+	KeyPauseWhenInactive                       Key = "pauseWhenInactive"
+	KeyPlayWhenEnteringFullScreen              Key = "playWhenEnteringFullScreen"
+	KeyPauseWhenLeavingFullScreen              Key = "pauseWhenLeavingFullScreen"
+	KeyPauseWhenGoesToSleep                    Key = "pauseWhenGoesToSleep"
+	KeyAutoRepeat                              Key = "autoRepeat"
+	KeyDefaultRepeatMode                       Key = "defaultRepeatMode"
+	KeyShowChapterPos                          Key = "showChapterPos"
+	KeyScreenshotSaveToFile                    Key = "screenshotSaveToFile"
+	KeyScreenshotCopyToClipboard               Key = "screenshotCopyToClipboard"
+	KeyScreenshotFolder                        Key = "screenShotFolder"
+	KeyScreenshotIncludeSubtitle               Key = "screenShotIncludeSubtitle"
+	KeyScreenshotFormat                        Key = "screenShotFormat"
+	KeyScreenshotTemplate                      Key = "screenShotTemplate"
+	KeyScreenshotShowPreview                   Key = "screenshotShowPreview"
+	KeyEnableLiveText                          Key = "enableLiveText"
+	KeyPlaylistAutoAdd                         Key = "playlistAutoAdd"
+	KeyPlaylistAutoPlayNext                    Key = "playlistAutoPlayNext"
+	KeyPlaylistShowMetadata                    Key = "playlistShowMetadata"
+	KeyPlaylistShowMetadataInMusicMode         Key = "playlistShowMetadataInMusicMode"
+	KeyControlBarPositionHorizontal            Key = "controlBarPositionHorizontal"
+	KeyControlBarPositionVertical              Key = "controlBarPositionVertical"
+	KeyControlBarStickToCenter                 Key = "controlBarStickToCenter"
+	KeyControlBarAutoHideTimeout               Key = "controlBarAutoHideTimeout"
+	KeyEnableControlBarAutoHide                Key = "enableControlBarAutoHide"
+	KeyControlBarToolbarButtons                Key = "controlBarToolbarButtons"
+	KeyEnableOSD                               Key = "enableOSD"
+	KeyDisableOSDFileStartMsg                  Key = "disableOSDFileStartMsg"
+	KeyDisableOSDPauseResumeMsgs               Key = "disableOSDPauseResumeMsgs"
+	KeyDisableOSDSeekMsg                       Key = "disableOSDSeekMsg"
+	KeyDisableOSDSpeedMsg                      Key = "disableOSDSpeedMsg"
+	KeyOsdAutoHideTimeout                      Key = "osdAutoHideTimeout"
+	KeyOsdTextSize                             Key = "osdTextSize"
+	KeyUsePhysicalResolution                   Key = "usePhysicalResolution"
+	KeyInitialWindowSizePosition               Key = "initialWindowSizePosition"
+	KeyResizeWindowTiming                      Key = "resizeWindowTiming"
+	KeyResizeWindowOption                      Key = "resizeWindowOption"
+	KeyOscPosition                             Key = "oscPosition"
+	KeyDisablePlaySliderScrolling              Key = "disablePlaySliderScrolling"
+	KeyDisableVolumeSliderScrolling            Key = "disableVolumeSliderScrolling"
+	KeyLeadingSidebarWidth                     Key = "leadingSidebarWidth"
+	KeyTrailingSidebarWidth                    Key = "trailingSidebarWidth"
+	KeyPrefetchPlaylistVideoDuration           Key = "prefetchPlaylistVideoDuration"
+	KeyEnableThumbnailPreview                  Key = "enableThumbnailPreview"
+	KeyMaxThumbnailPreviewCacheSize            Key = "maxThumbnailPreviewCacheSize"
+	KeyEnableThumbnailForRemoteFiles           Key = "enableThumbnailForRemoteFiles"
+	KeyThumbnailWidth                          Key = "thumbnailWidth"
+	KeyAutoSwitchToMusicMode                   Key = "autoSwitchToMusicMode"
+	KeyMusicModeShowPlaylist                   Key = "musicModeShowPlaylist"
+	KeyMusicModeShowAlbumArt                   Key = "musicModeShowAlbumArt"
+	KeyDisplayTimeAndBatteryInFullScreen       Key = "displayTimeAndBatteryInFullScreen"
+	KeyWindowBehaviorWhenPip                   Key = "windowBehaviorWhenPip"
+	KeyPauseWhenPip                            Key = "pauseWhenPip"
+	KeyTogglePipByMinimizingWindow             Key = "togglePipByMinimizingWindow"
+	KeyTogglePipByMinimizingWindowForVideoOnly Key = "togglePipByMinimizingWindowForVideoOnly"
+	KeyDisableAnimations                       Key = "disableAnimations"
+	KeyUnlockWindowAspectRatio                 Key = "unlockWindowAspectRatio"
+	KeyCompactUI                               Key = "compactUI"
+	KeyEdgeToEdgeVideo                         Key = "edgeToEdgeVideo"
+	KeyDockedControlBarAndTitlebar             Key = "dockedControlBarAndTitlebar"
+	KeySidebarSettingsDisplayAtLeading         Key = "sidebarSettingsDisplayAtLeading"
+	KeySidebarPlaylistDisplayAtLeading         Key = "sidebarPlaylistDisplayAtLeading"
+	KeySidebarPluginsDisplayAtLeading          Key = "sidebarPluginsDisplayAtLeading"
+	KeyVideoThreads                            Key = "videoThreads"
+	KeyHardwareDecoder                         Key = "hardwareDecoder"
+	KeyForceDedicatedGPU                       Key = "forceDedicatedGPU"
+	KeyLoadIccProfile                          Key = "loadIccProfile"
+	KeyEnableHdrSupport                        Key = "enableHdrSupport"
+	KeyEnableToneMapping                       Key = "enableToneMapping"
+	KeyToneMappingTargetPeak                   Key = "toneMappingTargetPeak"
+	KeyEnableToneMappingTargetPeakOverride     Key = "enableToneMappingTargetPeakOverride"
+	KeyToneMappingTargetPeakOverride           Key = "toneMappingTargetPeakOverride"
+	KeyToneMappingAlgorithm                    Key = "toneMappingAlgorithm"
+	KeyEnableToneMappingParamOverride          Key = "enableToneMappingParamOverride"
+	KeyToneMappingParamOverride                Key = "toneMappingParamOverride"
+	KeyAudioDriverEnableAVFoundation           Key = "audioDriverEnableAVFoundation"
+	KeyAudioThreads                            Key = "audioThreads"
+	KeyAudioLanguage                           Key = "audioLanguage"
+	KeyMaxVolume                               Key = "maxVolume"
+	KeySpdifAC3                                Key = "spdifAC3"
+	KeySpdifDTS                                Key = "spdifDTS"
+	KeySpdifDTSHD                              Key = "spdifDTSHD"
+	KeySpdifEAC3                               Key = "spdifEAC3"
+	KeySpdifTRUEHD                             Key = "spdifTRUEHD"
+	KeyAudioDevice                             Key = "audioDevice"
+	KeyAudioDeviceDesc                         Key = "audioDeviceDesc"
+	KeyEnableInitialVolume                     Key = "enableInitialVolume"
+	KeyInitialVolume                           Key = "initialVolume"
+	KeyReplayGain                              Key = "replayGain"
+	KeyReplayGainPreamp                        Key = "replayGainPreamp"
+	KeyReplayGainClip                          Key = "replayGainClip"
+	KeyReplayGainFallback                      Key = "replayGainFallback"
+	KeyGaplessAudio                            Key = "gaplessAudio"
+	KeyUserEQPresets                           Key = "userEQPresets"
+	KeySubAutoLoadIINA                         Key = "subAutoLoadIINA"
+	KeySubAutoLoadPriorityString               Key = "subAutoLoadPriorityString"
+	KeySubAutoLoadSearchPath                   Key = "subAutoLoadSearchPath"
+	KeyIgnoreAssStyles                         Key = "ignoreAssStyles"
+	KeySubOverrideLevel                        Key = "subOverrideLevel"
+	KeySecondarySubOverrideLevel               Key = "secondarySubOverrideLevel"
+	KeySubTextFont                             Key = "subTextFont"
+	KeySubTextSize                             Key = "subTextSize"
+	KeySubTextColorString                      Key = "subTextColorString"
+	KeySubBold                                 Key = "subBold"
+	KeySubItalic                               Key = "subItalic"
+	KeySubBlur                                 Key = "subBlur"
+	KeySubSpacing                              Key = "subSpacing"
+	KeySubBorderSize                           Key = "subBorderSize"
+	KeySubBorderColorString                    Key = "subBorderColorString"
+	KeySubShadowSize                           Key = "subShadowSize"
+	KeySubShadowColorString                    Key = "subShadowColorString"
+	KeySubBorderStyle                          Key = "subBorderStyle"
+	KeySubAlignX                               Key = "subAlignX"
+	KeySubAlignY                               Key = "subAlignY"
+	KeySubMarginX                              Key = "subMarginX"
+	KeySubMarginY                              Key = "subMarginY"
+	KeySubPos                                  Key = "subPos"
+	KeySubLang                                 Key = "subLang"
+	KeyLegacyOnlineSubSource                   Key = "onlineSubSource"
+	KeyOnlineSubProvider                       Key = "onlineSubProvider"
+	KeyDisplayInLetterBox                      Key = "displayInLetterBox"
+	KeySubScaleWithWindow                      Key = "subScaleWithWindow"
+	KeyOpenSubUsername                         Key = "openSubUsername"
+	KeyAssrtToken                              Key = "assrtToken"
+	KeyDefaultEncoding                         Key = "defaultEncoding"
+	KeyAutoSearchOnlineSub                     Key = "autoSearchOnlineSub"
+	KeyAutoSearchThreshold                     Key = "autoSearchThreshold"
+	KeyEnableCache                             Key = "enableCache"
+	KeyDefaultCacheSize                        Key = "defaultCacheSize"
+	KeyCachePauseInitial                       Key = "cachePauseInitial"
+	KeyCachePauseWait                          Key = "cachePauseWait"
+	KeySecPrefech                              Key = "secPrefech"
+	KeyShowBufferingThrobber                   Key = "showBufferingThrobber"
+	KeyShowSeekingThrobber                     Key = "showSeekingThrobber"
+	KeyUserAgent                               Key = "userAgent"
+	KeyTransportRTSPThrough                    Key = "transportRTSPThrough"
+	KeyYtdlEnabled                             Key = "ytdlEnabled"
+	KeyYtdlSearchPath                          Key = "ytdlSearchPath"
+	KeyYtdlRawOptions                          Key = "ytdlRawOptions"
+	KeyHttpProxy                               Key = "httpProxy"
+	KeyUseExactSeek                            Key = "useExactSeek"
+	KeyRelativeSeekAmount                      Key = "relativeSeekAmount"
+	KeyArrowButtonAction                       Key = "arrowBtnAction"
+	KeyVolumeScrollAmount                      Key = "volumeScrollAmount"
+	KeyPlaybackSpeedScrollAmount               Key = "playbackSpeedScrollAmount"
+	KeyVerticalScrollAction                    Key = "verticalScrollAction"
+	KeyHorizontalScrollAction                  Key = "horizontalScrollAction"
+	KeyVideoViewAcceptsFirstMouse              Key = "videoViewAcceptsFirstMouse"
+	KeySingleClickAction                       Key = "singleClickAction"
+	KeyDoubleClickAction                       Key = "doubleClickAction"
+	KeyRightClickAction                        Key = "rightClickAction"
+	KeyMiddleClickAction                       Key = "middleClickAction"
+	KeyPinchAction                             Key = "pinchAction"
+	KeyForceTouchAction                        Key = "forceTouchAction"
+	KeyShowRemainingTime                       Key = "showRemainingTime"
+	KeyScaleRemainingTime                      Key = "scaleRemainingTime"
+	KeyTimeDisplayPrecision                    Key = "timeDisplayPrecision"
+	KeyTouchbarShowRemainingTime               Key = "touchbarShowRemainingTime"
+	KeyFollowGlobalSeekTypeWhenAdjustSlider    Key = "followGlobalSeekTypeWhenAdjustSlider"
+	KeyUseMediaKeys                            Key = "useMediaKeys"
+	KeyUseAppleRemote                          Key = "useAppleRemote"
+	KeyCurrentInputConfigName                  Key = "currentInputConfigName"
+	KeyEnableAdvancedSettings                  Key = "enableAdvancedSettings"
+	KeyUseMpvOsd                               Key = "useMpvOsd"
+	KeyEnableLogging                           Key = "enableLogging"
+	KeyLogLevel                                Key = "logLevel"
+	KeyDisplayKeyBindingRawValues              Key = "displayKeyBindingRawValues"
+	KeyUserOptions                             Key = "userOptions"
+	KeyUseUserDefinedConfDir                   Key = "useUserDefinedConfDir"
+	KeyUserDefinedConfDir                      Key = "userDefinedConfDir"
+	KeyWatchProperties                         Key = "watchProperties"
+	KeySavedVideoFilters                       Key = "savedVideoFilters"
+	KeySavedAudioFilters                       Key = "savedAudioFilters"
+	KeyIinaEnablePluginSystem                  Key = "iinaEnablePluginSystem"
+	KeyEnableRecentDocumentsWorkaround         Key = "enableRecentDocumentsWorkaround"
+	KeyRecentDocuments                         Key = "recentDocuments"
+	KeyEnableFFmpegImageDecoder                Key = "enableFFmpegImageDecoder"
+	KeyEnableHdrWorkaround                     Key = "enableHdrWorkaround"
+	KeyEnableNowPlayingArtwork                 Key = "enableNowPlayingArtwork"
+	KeyEnableDisplayIdle                       Key = "enableDisplayIdle"
+	KeyEnableWrongScreenWorkaround             Key = "enableWrongScreenWorkaround"
+)
+
+// userEQPresets has no registered default in IINA. A missing value remains absent.
+var preferenceDefaults = encodeDefaults(map[Key]any{
+	KeyReceiveBetaUpdate:                       false,
+	KeyActionAfterLaunch:                       ActionAfterLaunchWelcomeWindow,
+	KeyAlwaysOpenInNewWindow:                   true,
+	KeyGroupSimultaneousOpensInPlaylist:        false,
+	KeyAllowDuplicatePlayers:                   false,
+	KeyEnableCmdN:                              false,
+	KeyRecordPlaybackHistory:                   true,
+	KeyRecordRecentFiles:                       true,
+	KeyTrackAllFilesInRecentOpenMenu:           true,
+	KeyThemeMaterial:                           ThemeDark,
+	KeyUseLiquidGlassOSD:                       true,
+	KeyUseLiquidGlassOSC:                       true,
+	KeyUseLiquidGlassSidebar:                   true,
+	KeySoftVolume:                              100,
+	KeyPauseWhenOpen:                           false,
+	KeyFullScreenWhenOpen:                      false,
+	KeyUseLegacyFullScreen:                     false,
+	KeyBlackOutMonitor:                         false,
+	KeyQuitWhenNoOpenedWindow:                  false,
+	KeyKeepOpenOnFileEnd:                       true,
+	KeyResumeLastPosition:                      true,
+	KeyPreventScreenSaver:                      true,
+	KeyAllowScreenSaverForAudio:                false,
+	KeyAlwaysFloatOnTop:                        false,
+	KeyAlwaysShowOnTopIcon:                     false,
+	KeyPauseWhenMinimized:                      false,
+	KeyPauseWhenInactive:                       false,
+	KeyPlayWhenEnteringFullScreen:              false,
+	KeyPauseWhenLeavingFullScreen:              false,
+	KeyPauseWhenGoesToSleep:                    true,
+	KeyAutoRepeat:                              false,
+	KeyDefaultRepeatMode:                       DefaultRepeatModePlaylist,
+	KeyShowChapterPos:                          false,
+	KeyScreenshotSaveToFile:                    true,
+	KeyScreenshotCopyToClipboard:               false,
+	KeyScreenshotFolder:                        "~/Pictures/Screenshots",
+	KeyScreenshotIncludeSubtitle:               true,
+	KeyScreenshotFormat:                        ScreenshotFormatPng,
+	KeyScreenshotTemplate:                      "%F-%n",
+	KeyScreenshotShowPreview:                   true,
+	KeyEnableLiveText:                          false,
+	KeyPlaylistAutoAdd:                         true,
+	KeyPlaylistAutoPlayNext:                    true,
+	KeyPlaylistShowMetadata:                    true,
+	KeyPlaylistShowMetadataInMusicMode:         true,
+	KeyControlBarPositionHorizontal:            float64(0.5),
+	KeyControlBarPositionVertical:              float64(0.1),
+	KeyControlBarStickToCenter:                 true,
+	KeyControlBarAutoHideTimeout:               float64(2.5),
+	KeyEnableControlBarAutoHide:                true,
+	KeyControlBarToolbarButtons:                []ToolBarButton{ToolBarButtonPlugins, ToolBarButtonPip, ToolBarButtonPlaylist, ToolBarButtonSettings},
+	KeyEnableOSD:                               true,
+	KeyDisableOSDFileStartMsg:                  false,
+	KeyDisableOSDPauseResumeMsgs:               false,
+	KeyDisableOSDSeekMsg:                       false,
+	KeyDisableOSDSpeedMsg:                      false,
+	KeyOsdAutoHideTimeout:                      float64(1),
+	KeyOsdTextSize:                             float64(20),
+	KeyUsePhysicalResolution:                   true,
+	KeyInitialWindowSizePosition:               "",
+	KeyResizeWindowTiming:                      ResizeWindowTimingOnlyWhenOpen,
+	KeyResizeWindowOption:                      ResizeWindowOptionVideoSize10,
+	KeyOscPosition:                             OSCPositionFloating,
+	KeyDisablePlaySliderScrolling:              false,
+	KeyDisableVolumeSliderScrolling:            false,
+	KeyLeadingSidebarWidth:                     360,
+	KeyTrailingSidebarWidth:                    360,
+	KeyPrefetchPlaylistVideoDuration:           true,
+	KeyEnableThumbnailPreview:                  true,
+	KeyMaxThumbnailPreviewCacheSize:            500,
+	KeyEnableThumbnailForRemoteFiles:           false,
+	KeyThumbnailWidth:                          120,
+	KeyAutoSwitchToMusicMode:                   true,
+	KeyMusicModeShowPlaylist:                   false,
+	KeyMusicModeShowAlbumArt:                   true,
+	KeyDisplayTimeAndBatteryInFullScreen:       false,
+	KeyWindowBehaviorWhenPip:                   WindowBehaviorWhenPipHide,
+	KeyPauseWhenPip:                            false,
+	KeyTogglePipByMinimizingWindow:             false,
+	KeyTogglePipByMinimizingWindowForVideoOnly: false,
+	KeyDisableAnimations:                       false,
+	KeyUnlockWindowAspectRatio:                 false,
+	KeyCompactUI:                               false,
+	KeyEdgeToEdgeVideo:                         true,
+	KeyDockedControlBarAndTitlebar:             false,
+	KeySidebarSettingsDisplayAtLeading:         false,
+	KeySidebarPlaylistDisplayAtLeading:         true,
+	KeySidebarPluginsDisplayAtLeading:          true,
+	KeyVideoThreads:                            0,
+	KeyHardwareDecoder:                         HardwareDecoderOptionAuto,
+	KeyForceDedicatedGPU:                       false,
+	KeyLoadIccProfile:                          true,
+	KeyEnableHdrSupport:                        true,
+	KeyEnableToneMapping:                       true,
+	KeyToneMappingTargetPeak:                   0,
+	KeyEnableToneMappingTargetPeakOverride:     false,
+	KeyToneMappingTargetPeakOverride:           400,
+	KeyToneMappingAlgorithm:                    ToneMappingAlgorithmOptionAuto,
+	KeyEnableToneMappingParamOverride:          false,
+	KeyToneMappingParamOverride:                float64(1),
+	KeyAudioDriverEnableAVFoundation:           false,
+	KeyAudioThreads:                            0,
+	KeyAudioLanguage:                           "",
+	KeyMaxVolume:                               100,
+	KeySpdifAC3:                                false,
+	KeySpdifDTS:                                false,
+	KeySpdifDTSHD:                              false,
+	KeySpdifEAC3:                               false,
+	KeySpdifTRUEHD:                             false,
+	KeyAudioDevice:                             "auto",
+	KeyAudioDeviceDesc:                         "Autoselect device",
+	KeyEnableInitialVolume:                     false,
+	KeyInitialVolume:                           100,
+	KeyReplayGain:                              ReplayGainOptionNo,
+	KeyReplayGainPreamp:                        0,
+	KeyReplayGainClip:                          false,
+	KeyReplayGainFallback:                      0,
+	KeyGaplessAudio:                            GaplessAudioOptionWeak,
+	KeySubAutoLoadIINA:                         IINAAutoLoadActionIina,
+	KeySubAutoLoadPriorityString:               "",
+	KeySubAutoLoadSearchPath:                   "./*",
+	KeyIgnoreAssStyles:                         false,
+	KeySubOverrideLevel:                        SubOverrideLevelScale,
+	KeySecondarySubOverrideLevel:               SubOverrideLevelScale,
+	KeySubTextFont:                             "sans-serif",
+	KeySubTextSize:                             float64(55),
+	KeySubTextColorString:                      "1.0/1.0/1.0/1.0",
+	KeySubBold:                                 false,
+	KeySubItalic:                               false,
+	KeySubBlur:                                 float64(0),
+	KeySubSpacing:                              float64(0),
+	KeySubBorderSize:                           float64(3),
+	KeySubBorderColorString:                    "0.0/0.0/0.0/1.0",
+	KeySubShadowSize:                           float64(0),
+	KeySubShadowColorString:                    "0.0/0.0/0.0/0.0",
+	KeySubBorderStyle:                          SubBorderStyleOutlineAndShadow,
+	KeySubAlignX:                               SubAlignXCenter,
+	KeySubAlignY:                               SubAlignYBottom,
+	KeySubMarginX:                              float64(25),
+	KeySubMarginY:                              float64(22),
+	KeySubPos:                                  float64(100),
+	KeySubLang:                                 "",
+	KeyLegacyOnlineSubSource:                   1,
+	KeyOnlineSubProvider:                       ":opensubtitles",
+	KeyDisplayInLetterBox:                      true,
+	KeySubScaleWithWindow:                      true,
+	KeyOpenSubUsername:                         "",
+	KeyAssrtToken:                              "",
+	KeyDefaultEncoding:                         "auto",
+	KeyAutoSearchOnlineSub:                     false,
+	KeyAutoSearchThreshold:                     20,
+	KeyEnableCache:                             true,
+	KeyDefaultCacheSize:                        153600,
+	KeyCachePauseInitial:                       false,
+	KeyCachePauseWait:                          float64(1),
+	KeySecPrefech:                              36000,
+	KeyShowBufferingThrobber:                   true,
+	KeyShowSeekingThrobber:                     true,
+	KeyUserAgent:                               "",
+	KeyTransportRTSPThrough:                    RTSPTransportationTcp,
+	KeyYtdlEnabled:                             true,
+	KeyYtdlSearchPath:                          "",
+	KeyYtdlRawOptions:                          "",
+	KeyHttpProxy:                               "",
+	KeyUseExactSeek:                            SeekOptionRelative,
+	KeyRelativeSeekAmount:                      3,
+	KeyArrowButtonAction:                       ArrowButtonActionSpeed,
+	KeyVolumeScrollAmount:                      3,
+	KeyPlaybackSpeedScrollAmount:               3,
+	KeyVerticalScrollAction:                    ScrollActionVolume,
+	KeyHorizontalScrollAction:                  ScrollActionSeek,
+	KeyVideoViewAcceptsFirstMouse:              false,
+	KeySingleClickAction:                       MouseClickActionHideOSC,
+	KeyDoubleClickAction:                       MouseClickActionFullscreen,
+	KeyRightClickAction:                        MouseClickActionPause,
+	KeyMiddleClickAction:                       MouseClickActionNone,
+	KeyPinchAction:                             PinchActionWindowSize,
+	KeyForceTouchAction:                        MouseClickActionNone,
+	KeyShowRemainingTime:                       false,
+	KeyScaleRemainingTime:                      false,
+	KeyTimeDisplayPrecision:                    0,
+	KeyTouchbarShowRemainingTime:               true,
+	KeyFollowGlobalSeekTypeWhenAdjustSlider:    false,
+	KeyUseMediaKeys:                            true,
+	KeyUseAppleRemote:                          false,
+	KeyCurrentInputConfigName:                  "IINA Default",
+	KeyEnableAdvancedSettings:                  false,
+	KeyUseMpvOsd:                               false,
+	KeyEnableLogging:                           false,
+	KeyLogLevel:                                1,
+	KeyDisplayKeyBindingRawValues:              false,
+	KeyUserOptions:                             [][]string{},
+	KeyUseUserDefinedConfDir:                   false,
+	KeyUserDefinedConfDir:                      "~/.config/mpv/",
+	KeyWatchProperties:                         []string{},
+	KeySavedVideoFilters:                       []model.SavedFilter{},
+	KeySavedAudioFilters:                       []model.SavedFilter{},
+	KeyIinaEnablePluginSystem:                  false,
+	KeyEnableRecentDocumentsWorkaround:         false,
+	KeyRecentDocuments:                         []any{},
+	KeyEnableFFmpegImageDecoder:                true,
+	KeyEnableHdrWorkaround:                     false,
+	KeyEnableNowPlayingArtwork:                 true,
+	KeyEnableDisplayIdle:                       true,
+	KeyEnableWrongScreenWorkaround:             true,
+})
+
+func encodeDefaults(values map[Key]any) map[Key]json.RawMessage {
+	defaults := make(map[Key]json.RawMessage, len(values))
+	for key, value := range values {
+		data, err := json.Marshal(value)
+		if err != nil {
+			panic(err)
+		}
+		defaults[key] = data
+	}
+	return defaults
+}
+
+// Defaults returns an independent snapshot of the registered defaults.
+func Defaults() map[Key]json.RawMessage {
+	result := make(map[Key]json.RawMessage, len(preferenceDefaults))
+	for key, data := range preferenceDefaults {
+		result[key] = append(json.RawMessage(nil), data...)
+	}
+	return result
+}
