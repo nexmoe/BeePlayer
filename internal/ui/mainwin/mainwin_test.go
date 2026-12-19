@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -16,22 +17,29 @@ import (
 
 type stubSidebarHost struct {
 	shown map[appuib.SidebarTab]bool
+	rev   *ui.Signal[int]
 }
 
 func newStubSidebarHost() *stubSidebarHost {
-	return &stubSidebarHost{shown: map[appuib.SidebarTab]bool{}}
+	return &stubSidebarHost{
+		shown: map[appuib.SidebarTab]bool{},
+		rev:   ui.NewSignal(0),
+	}
 }
 
 func (h *stubSidebarHost) Show(tab appuib.SidebarTab) {
 	h.shown[tab] = true
+	h.rev.Set(h.rev.Peek() + 1)
 }
 
 func (h *stubSidebarHost) Toggle(tab appuib.SidebarTab) {
 	h.shown[tab] = !h.shown[tab]
+	h.rev.Set(h.rev.Peek() + 1)
 }
 
 func (h *stubSidebarHost) HideAll() {
 	clear(h.shown)
+	h.rev.Set(h.rev.Peek() + 1)
 }
 
 func (h *stubSidebarHost) IsShowing(tab appuib.SidebarTab) bool {
@@ -48,15 +56,21 @@ func (h *stubSidebarHost) IsAnyShowing() bool {
 }
 
 func (h *stubSidebarHost) RenderLeading() {
-	if h.IsShowing(appuib.SidebarPlaylist) {
+	ui.Show(func() bool {
+		_ = h.rev.Get()
+		return h.IsShowing(appuib.SidebarPlaylist)
+	}, func() {
 		ui.Box().Label("Leading Sidebar").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Width(200), s.Height(s.Fill))
-	}
+	})
 }
 
 func (h *stubSidebarHost) RenderTrailing() {
-	if h.IsShowing(appuib.SidebarVideo) {
+	ui.Show(func() bool {
+		_ = h.rev.Get()
+		return h.IsAnyShowing()
+	}, func() {
 		ui.Box().Label("Trailing Sidebar").Style(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Width(200), s.Height(s.Fill))
-	}
+	})
 }
 
 func newTestMainWindow(t *testing.T) (*MainWindow, *player.Core, *config.Store, *stubSidebarHost) {
@@ -465,4 +479,146 @@ func TestToolbarButtonsAllNineAndPluginOverlayHook(t *testing.T) {
 	if !musicToggled {
 		t.Fatal("expected ToggleMusicMode called")
 	}
+}
+
+func TestInitialVideoBoundsTitlebarParityAndFloatingOSCLayout(t *testing.T) {
+	// 1. ComputeInitialVideoBounds: clamps large 1080p video to <=75% of WorkArea, preserves 16:9, centers cleanly
+	workArea := mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 875}
+	rect, ok := ComputeInitialVideoBounds(1920, 1080, workArea, config.ResizeWindowOptionVideoSize10)
+	if !ok {
+		t.Fatal("expected valid initial video bounds")
+	}
+	if rect.Width > int(float64(workArea.Width)*0.75)+1 || rect.Height > int(float64(workArea.Height)*0.75)+1 {
+		t.Fatalf("expected video bounds clamped to <=75%% of workArea, got %+v", rect)
+	}
+	aspect := float64(rect.Width) / float64(rect.Height)
+	if math.Abs(aspect-(16.0/9.0)) > 0.02 {
+		t.Fatalf("expected 16:9 aspect ratio preserved, got %.3f (%+v)", aspect, rect)
+	}
+	if rect.X != workArea.X+(workArea.Width-rect.Width)/2 || rect.Y != workArea.Y+(workArea.Height-rect.Height)/2 {
+		t.Fatalf("expected bounds centered in workArea, got %+v", rect)
+	}
+
+	// 4:3 video preserves 4:3 ratio
+	rect43, ok := ComputeInitialVideoBounds(800, 600, workArea, config.ResizeWindowOptionVideoSize10)
+	if !ok || math.Abs(float64(rect43.Width)/float64(rect43.Height)-(4.0/3.0)) > 0.02 {
+		t.Fatalf("expected 4:3 preserved, got %+v ok=%v", rect43, ok)
+	}
+
+	// 2. Titlebar metrics & middle truncation
+	macTB := ComputeTitlebarLayout(ui.TitleBar{Height: 28, Left: 72}, false, false, "darwin")
+	if macTB.Height != 38 || macTB.PadLeft < 86 {
+		t.Fatalf("expected 38px macOS titlebar with >=86px left padding, got %+v", macTB)
+	}
+	if got := TruncateMiddle("very-long-demonstration-movie-file-name-2026.mkv", 24); !math.IsNaN(0) {
+		if len([]rune(got)) != 24 || got[len(got)-4:] != ".mkv" {
+			t.Fatalf("unexpected middle truncation: %q", got)
+		}
+	}
+
+	// 3. Floating OSC exact dimensions & horizontal VolumeControl inside MainWindow
+	wStd, hStd, radStd, padT, padB, padH := FloatingOSCMetrics(false)
+	if wStd != 460 || hStd != 67 || radStd != 12 || padT != 12 || padB != 8 || padH != 12 {
+		t.Fatalf("unexpected standard FloatingOSCMetrics: %v %v %v %v %v %v", wStd, hStd, radStd, padT, padB, padH)
+	}
+	wCmp, hCmp, _, _, _, _ := FloatingOSCMetrics(true)
+	if wCmp != 420 || hCmp != 60 {
+		t.Fatalf("unexpected compact FloatingOSCMetrics: %v %v", wCmp, hCmp)
+	}
+
+	mw, _, _, _ := newTestMainWindow(t)
+	mw.goos = "darwin"
+	tt := ui.NewTester(mw.View, 800, 450)
+	t.Cleanup(tt.Close)
+
+	// Pin button should be hidden when not pinned, not alwaysShowOnTopIcon, and titlebar not hovered
+	if _, ok := tt.Find("Float on Top"); ok {
+		t.Fatal("expected Float on Top icon hidden when not pinned and not hovered")
+	}
+
+	oscBox, ok := tt.Find("Floating Playback Controls")
+	if !ok {
+		t.Fatal("Floating Playback Controls not found")
+	}
+	if math.Abs(float64(oscBox.W-460)) > 1 {
+		t.Fatalf("expected Floating OSC width 460, got %.1f", oscBox.W)
+	}
+
+	muteBox, okM := tt.Find("Toggle Mute")
+	volBox, okV := tt.Find("Volume")
+	if !okM || !okV {
+		t.Fatalf("expected Toggle Mute and Volume inside Floating OSC (okM=%v okV=%v)", okM, okV)
+	}
+	if volBox.X <= muteBox.X || math.Abs(float64((muteBox.Y+muteBox.H/2)-(volBox.Y+volBox.H/2))) > 2.5 {
+		t.Fatalf("expected horizontal VolumeControl inside Floating OSC, got mute=%+v vol=%+v", muteBox, volBox)
+	}
+}
+
+func TestUnifiedRightSidebarOnlyAndRightEdgeMediaDragOpensPlaylist(t *testing.T) {
+	mw, _, _, sidebars := newTestMainWindow(t)
+	tt := ui.NewTester(mw.View, 800, 450)
+	t.Cleanup(tt.Close)
+
+	// Show playlist tab: only Trailing Sidebar should ever render (never Leading Sidebar).
+	sidebars.Show(appuib.SidebarPlaylist)
+	tt.Frame()
+	if _, ok := tt.Find("Leading Sidebar"); ok {
+		t.Fatal("expected Leading Sidebar NOT to be rendered in unified right-sidebar layout")
+	}
+	if _, ok := tt.Find("Trailing Sidebar"); !ok {
+		t.Fatal("expected Trailing Sidebar rendered when Playlist tab is active")
+	}
+
+	// Hide sidebar, then drag media files across the window toward the right edge -> opens right playlist panel.
+	sidebars.HideAll()
+	tt.Frame()
+	if sidebars.IsShowing(appuib.SidebarPlaylist) {
+		t.Fatal("expected playlist hidden before drag")
+	}
+
+	// First drag over left/center activates fileDragOverSig without prematurely opening playlist.
+	tt.DragFiles(ui.Point{X: 200, Y: 220})
+	tt.Frame()
+	if sidebars.IsShowing(appuib.SidebarPlaylist) {
+		t.Fatal("expected dragging over center video NOT to open right playlist prematurely")
+	}
+
+	// Dragging toward the right edge reveals the unified right-side playlist panel cleanly.
+	tt.DragFiles(ui.Point{X: 760, Y: 220})
+	tt.Frame()
+	if !sidebars.IsShowing(appuib.SidebarPlaylist) {
+		t.Fatal("expected dragging media files toward right edge to open right-side playlist panel")
+	}
+	if _, ok := tt.Find("Leading Sidebar"); ok {
+		t.Fatal("expected no Leading Sidebar after right-edge drag reveal")
+	}
+	if _, ok := tt.Find("Trailing Sidebar"); !ok {
+		t.Fatal("expected Trailing Sidebar visible after right-edge drag reveal")
+	}
+	tt.DragFilesOut()
+
+	// Pure subtitle paths in offer.Files should NOT force-open playlist, whereas media paths do.
+	sidebars.HideAll()
+	tt.Frame()
+	mw.openRightPlaylistForDrag([]string{"/movies/sub.srt", "/movies/jp.ass"})
+	if sidebars.IsShowing(appuib.SidebarPlaylist) {
+		t.Fatal("expected pure subtitle drag paths not to open playlist panel")
+	}
+
+	// Media data drag toward right edge opens the right-side playlist panel cleanly.
+	mediaData, err := transfer.FileData("/movies/next_episode.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt.DragData(ui.Point{X: 200, Y: 220}, mediaData, transfer.Copy)
+	tt.Frame()
+	if sidebars.IsShowing(appuib.SidebarPlaylist) {
+		t.Fatal("expected data drag over center video not to open right playlist prematurely")
+	}
+	tt.DragData(ui.Point{X: 760, Y: 220}, mediaData, transfer.Copy)
+	tt.Frame()
+	if !sidebars.IsShowing(appuib.SidebarPlaylist) {
+		t.Fatal("expected media data drag toward right edge to open right-side playlist panel")
+	}
+	tt.DragDataOut()
 }

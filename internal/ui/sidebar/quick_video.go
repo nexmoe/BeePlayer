@@ -3,7 +3,6 @@ package sidebar
 import (
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -11,79 +10,60 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
-// VideoAspectPresets matches IINA's standard aspect ratio quick-settings presets.
-var VideoAspectPresets = []string{"Default", "4:3", "16:9", "16:10", "2.35:1"}
+// VideoAspectPresets matches IINA 1.5+'s aspect ratio quick-settings presets.
+var VideoAspectPresets = []string{"Default", "4:3", "16:9", "16:10", "21:9", "5:4"}
 
-// VideoCropPresets matches IINA's crop ratio quick-settings presets.
-var VideoCropPresets = []string{"None", "4:3", "16:9", "16:10", "1:1", "2.35:1"}
+// VideoCropPresets matches IINA 1.5+'s crop ratio quick-settings presets.
+var VideoCropPresets = []string{"None", "4:3", "16:9", "16:10", "21:9", "5:4"}
 
 // VideoRotationAngles lists IINA's 90-degree rotation stops.
 var VideoRotationAngles = []int{0, 90, 180, 270}
 
 func (c *Controller) renderVideoPane() {
-	// 1. Video Track selector
-	c.sectionCard("Video Track", "video", func() {
-		selectedTrack := ui.NewSignal(strconv.Itoa(c.snap.Peek().VID))
-		ui.Watch(func() int { return c.snap.Get().VID }, func(vid, _ int) {
-			selectedTrack.Set(strconv.Itoa(vid))
-		})
-
-		options := ui.NewMemoFunc(func() []string {
-			tracks := c.snap.Get().VideoTracks
-			out := make([]string, 0, len(tracks)+1)
-			out = append(out, "0")
-			for _, t := range tracks {
-				out = append(out, strconv.Itoa(t.ID))
+	// 1. Video Track selector card (exact IINA 1.5+ list with 3x14 blue selection bar + 1px hairlines)
+	c.trackSelectorCard(
+		"Video Track",
+		func() []model.Track { return c.snap.Get().VideoTracks },
+		func() int { return c.snap.Get().VID },
+		func(id int) {
+			if c.core != nil {
+				_ = c.core.SetTrack(model.TrackVideo, id)
 			}
-			return out
-		}, nil)
+		},
+		4,
+	)
 
-		labelFor := func(idStr string) string {
-			id, _ := strconv.Atoi(idStr)
-			if id <= 0 {
-				return "<None>"
-			}
-			for _, t := range c.snap.Peek().VideoTracks {
-				if t.ID == id {
-					return t.ReadableTitle()
+	// 2. Geometry card: Aspect Ratio + Crop + Rotation (grouped inside one translucent card like IINA 1.5+)
+	c.sectionCard("", "", func() {
+		// Aspect Ratio
+		c.sectionHeader("Aspect Ratio", "aspectratio")
+		c.connectedSegmented(
+			"Aspect Ratio",
+			VideoAspectPresets,
+			func() int {
+				cur := c.snap.Get().Aspect
+				if cur == "" || cur == "-1" || cur == "Default" {
+					return 0
 				}
-			}
-			return fmt.Sprintf("Track #%d", id)
-		}
-
-		ui.SelectNamed(selectedTrack, options, labelFor).
-			Label("Video Track").
-			Style(s.Width(s.Fill)).
-			OnChange(func() {
-				id, _ := strconv.Atoi(selectedTrack.Peek())
-				if c.core != nil {
-					_ = c.core.SetTrack(model.TrackVideo, id)
+				for i, p := range VideoAspectPresets {
+					if i > 0 && cur == p {
+						return i
+					}
 				}
-			})
-	})
-
-	// 2. Aspect Ratio presets + Custom input
-	c.sectionCard("Aspect Ratio", "video", func() {
-		ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
-			for _, preset := range VideoAspectPresets {
-				p := preset
-				c.presetButton(p, func() bool {
-					cur := c.snap.Get().Aspect
-					if p == "Default" {
-						return cur == "" || cur == "-1" || cur == "Default"
-					}
-					return cur == p
-				}, func() {
-					if c.core != nil {
-						val := p
-						if p == "Default" {
-							val = "-1"
-						}
-						_ = c.core.SetAspect(val)
-					}
-				})
-			}
-		})
+				return -1
+			},
+			func(idx int) {
+				if c.core == nil || idx < 0 || idx >= len(VideoAspectPresets) {
+					return
+				}
+				val := VideoAspectPresets[idx]
+				if val == "Default" {
+					val = "-1"
+				}
+				_ = c.core.SetAspect(val)
+			},
+			true,
+		)
 
 		customAspect := ui.NewSignal("")
 		applyCustom := func() {
@@ -97,112 +77,117 @@ func (c *Controller) renderVideoPane() {
 		}
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.TextInput(customAspect).
-				Placeholder("Custom (e.g. 21:9)").
+				Placeholder("Custom (e.g. 2.35:1)").
 				OnSubmit(applyCustom).
 				Label("Custom Aspect Ratio").
 				Style(s.Grow(1))
-			ui.Button("Apply").OnClick(applyCustom)
-		})
-	})
-
-	// 3. Crop presets + Interactive Crop button
-	c.sectionCard("Crop", "crop", func() {
-		ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
-			for _, preset := range VideoCropPresets {
-				p := preset
-				c.presetButton(p, func() bool {
-					cur := c.snap.Get().Crop
-					if p == "None" {
-						return cur == "" || cur == "None"
-					}
-					return cur == p
-				}, func() {
-					if c.core != nil {
-						val := p
-						if p == "None" {
-							val = ""
-						}
-						_ = c.core.SetCrop(val)
-					}
-				})
-			}
+			c.pillActionButton("Apply", applyCustom).Style(s.Grow(0), s.Padding(0, 12))
 		})
 
-		ui.Button("Interactive Crop").
-			Label("Interactive Crop").
-			Style(s.Width(s.Fill)).
-			OnClick(func() {
-				if c.actions.EnterInteractiveCrop != nil {
-					c.actions.EnterInteractiveCrop(c.core)
+		// Crop
+		ui.Box().Style(s.Height(2))
+		c.sectionHeader("Crop", "crop")
+		c.connectedSegmented(
+			"Crop",
+			VideoCropPresets,
+			func() int {
+				cur := c.snap.Get().Crop
+				if cur == "" || cur == "None" {
+					return 0
 				}
-			})
-	})
-
-	// 4. Rotation & Flip
-	c.sectionCard("Rotation & Flip", "settings", func() {
-		ui.Row().Style(s.Gap(4)).Children(func() {
-			for _, deg := range VideoRotationAngles {
-				angle := deg
-				label := fmt.Sprintf("%d°", angle)
-				c.presetButton(label, func() bool {
-					return c.snap.Get().Rotation == angle
-				}, func() {
-					if c.core != nil {
-						_ = c.core.SetRotation(angle)
+				for i, p := range VideoCropPresets {
+					if i > 0 && cur == p {
+						return i
 					}
-				})
+				}
+				return -1
+			},
+			func(idx int) {
+				if c.core == nil || idx < 0 || idx >= len(VideoCropPresets) {
+					return
+				}
+				val := VideoCropPresets[idx]
+				if val == "None" {
+					val = ""
+				}
+				_ = c.core.SetCrop(val)
+			},
+			true,
+		)
+		c.pillActionButton("Interactive Crop", func() {
+			if c.actions.EnterInteractiveCrop != nil {
+				c.actions.EnterInteractiveCrop(c.core)
 			}
-		})
+		}).Style(s.Width(s.Fill))
 
-		ui.Row().Style(s.Gap(6)).Children(func() {
-			ui.Button("Flip Horizontal").
-				Style(s.Grow(1)).
-				OnClick(func() {
-					if c.core != nil {
-						_ = c.core.ToggleFlipHorizontal()
+		// Rotation & Flip
+		ui.Box().Style(s.Height(2))
+		c.sectionHeader("Rotation", "rotate")
+		rotLabels := make([]string, len(VideoRotationAngles))
+		for i, deg := range VideoRotationAngles {
+			rotLabels[i] = fmt.Sprintf("%d°", deg)
+		}
+		c.connectedSegmented(
+			"Rotation",
+			rotLabels,
+			func() int {
+				cur := c.snap.Get().Rotation
+				for i, deg := range VideoRotationAngles {
+					if cur == deg {
+						return i
 					}
-				})
-			ui.Button("Flip Vertical").
-				Style(s.Grow(1)).
-				OnClick(func() {
-					if c.core != nil {
-						_ = c.core.ToggleFlipVertical()
-					}
-				})
-		})
-	})
+				}
+				return -1
+			},
+			func(idx int) {
+				if c.core != nil && idx >= 0 && idx < len(VideoRotationAngles) {
+					_ = c.core.SetRotation(VideoRotationAngles[idx])
+				}
+			},
+			false,
+		)
 
-	// 5. Deinterlace & Hardware Decoding switches
-	c.sectionCard("Decoding", "settings", func() {
-		deint := ui.NewSignal(c.snap.Peek().Deinterlace)
-		ui.Watch(func() bool { return c.snap.Get().Deinterlace }, func(v, _ bool) {
-			deint.Set(v)
-		})
-		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("Deinterlace").Style(s.Grow(1), s.FontSize(12.5))
-			ui.Switch(deint, "").Label("Deinterlace").OnChange(func() {
+		ui.Row().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+			c.pillActionButton("Flip Horizontal", func() {
 				if c.core != nil {
-					_ = c.core.ToggleDeinterlace()
+					_ = c.core.ToggleFlipHorizontal()
+				}
+			})
+			c.pillActionButton("Flip Vertical", func() {
+				if c.core != nil {
+					_ = c.core.ToggleFlipVertical()
 				}
 			})
 		})
+	})
 
+	// 3. Hardware Decoding & Deinterlace switches
+	c.sectionCard("", "", func() {
 		hwdecOn := ui.NewSignal(c.snap.Peek().HWDec != "no")
 		ui.Watch(func() string { return c.snap.Get().HWDec }, func(v, _ string) {
 			hwdecOn.Set(v != "no")
 		})
-		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("Hardware Decoding").Style(s.Grow(1), s.FontSize(12.5))
-			ui.Switch(hwdecOn, "").Label("Hardware Decoding").OnChange(func() {
-				if c.core != nil {
-					_ = c.core.ToggleHardwareDecoding()
-				}
-			})
+		c.switchRow("Hardware Decoding", "cpu", hwdecOn, func() {
+			if c.core != nil {
+				_ = c.core.ToggleHardwareDecoding()
+			}
+		})
+
+		c.cardHairline()
+
+		deint := ui.NewSignal(c.snap.Peek().Deinterlace)
+		ui.Watch(func() bool { return c.snap.Get().Deinterlace }, func(v, _ bool) {
+			deint.Set(v)
+		})
+		c.switchRow("Deinterlace", "deinterlace", deint, func() {
+			if c.core != nil {
+				_ = c.core.ToggleDeinterlace()
+			}
 		})
 	})
 
-	// 6. 5 Video Equalizer sliders (-100..100) + Reset
-	c.sectionCard("Equalizer", "video", func() {
+	// 4. 5 Video Equalizer sliders (-100..100) + Reset
+	c.sectionCard("Equalizer", "sliders", func() {
 		initEQ := c.snap.Peek().VideoEQ
 		contrast := ui.NewSignal(float64(initEQ.Contrast))
 		brightness := ui.NewSignal(float64(initEQ.Brightness))
@@ -232,12 +217,16 @@ func (c *Controller) renderVideoPane() {
 		}
 
 		eqRow := func(label string, sig *ui.Signal[float64]) {
-			ui.Column().Style(s.Gap(2), s.Align(s.Stretch)).Children(func() {
+			ui.Column().Style(s.Gap(3), s.Align(s.Stretch)).Children(func() {
 				ui.Row().Style(s.Align(s.Center)).Children(func() {
-					ui.Text(label).Style(s.Grow(1), s.FontSize(12))
+					ui.Text(label).Style(s.Grow(1), s.FontSize(12), s.Dynamic(func() s.Attr {
+						return s.TextColor(c.tokensTracked().textPrimary)
+					}))
 					ui.Text(func() string {
 						return fmt.Sprintf("%d", int(math.Round(sig.Get())))
-					}).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+					}).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
+						return s.TextColor(c.tokensTracked().textSecondary)
+					}))
 				})
 				ui.Slider(sig, -100, 100).Label(label).Style(s.Width(s.Fill)).OnChange(applyEQ)
 			})
@@ -250,7 +239,7 @@ func (c *Controller) renderVideoPane() {
 		eqRow("Hue", hue)
 
 		ui.Row().Style(s.Justify(s.End)).Children(func() {
-			ui.Button("Reset Equalizer").OnClick(func() {
+			c.pillActionButton("Reset Equalizer", func() {
 				contrast.Set(0)
 				brightness.Set(0)
 				saturation.Set(0)
@@ -259,7 +248,7 @@ func (c *Controller) renderVideoPane() {
 				if c.core != nil {
 					_ = c.core.ResetVideoEQ()
 				}
-			})
+			}).Style(s.Grow(0), s.Padding(0, 12))
 		})
 	})
 }

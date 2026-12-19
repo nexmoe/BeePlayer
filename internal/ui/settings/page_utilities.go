@@ -222,7 +222,7 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 							us.statusMsg.Set("Playback history cleared.")
 						},
 						"history", "clear",
-					),
+					).WithIcon("trash"),
 				},
 			},
 			{
@@ -264,7 +264,7 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 							us.statusMsg.Set("All preferences reset to defaults.")
 						},
 						"reset", "defaults", "factory",
-					),
+					).WithIcon("trash"),
 					CustomRow("", "", func(rc *renderCtx) {
 						ui.Show(func() bool { return us.statusMsg.Get() != "" }, func() {
 							ui.Text(us.statusMsg).Style(s.FontSize(12), s.Dynamic(func() s.Attr {

@@ -47,13 +47,13 @@ type MiniPlayerWindow struct {
 	useLiquidGlass    *ui.Signal[bool]
 
 	// Cached decoded album artwork bitmap.
-	artMu      sync.Mutex
 	artBytes   []byte
 	artworkSig *ui.Signal[ui.ImageSource]
 
-	// Optional UI thread poster bound while mounted in a view.
-	postMu sync.RWMutex
-	postFn func(func())
+	// Each signal keeps its latest update until the mounted view can apply it.
+	postMu  sync.Mutex
+	postCtx *ui.Context
+	pending map[any]func()
 
 	cleanups []func()
 	closed   bool
@@ -61,41 +61,51 @@ type MiniPlayerWindow struct {
 
 // New constructs a MiniPlayerWindow controller for core.
 func New(core *player.Core, cfg *config.Store, actions beeui.AppActions) *MiniPlayerWindow {
+	var initial player.Snapshot
+	if core != nil && core.Info != nil {
+		initial = core.Info.Snapshot()
+	}
+	videoVisible, playlistVisible := true, false
+	remainingTime, alwaysOnTop := false, false
+	themePref, liquidGlass := config.ThemeDark, true
+	if cfg != nil {
+		videoVisible = cfg.Bool(config.KeyMusicModeShowAlbumArt)
+		playlistVisible = cfg.Bool(config.KeyMusicModeShowPlaylist)
+		remainingTime = cfg.Bool(config.KeyShowRemainingTime)
+		alwaysOnTop = cfg.Bool(config.KeyAlwaysFloatOnTop)
+		themePref = config.Theme(cfg.Int(config.KeyThemeMaterial))
+		liquidGlass = cfg.Bool(config.KeyUseLiquidGlassOSC)
+	}
+
 	m := &MiniPlayerWindow{
 		core:              core,
 		cfg:               cfg,
 		actions:           actions,
-		snap:              ui.NewSignalFunc(player.Snapshot{}, nil),
-		isVideoVisible:    ui.NewSignal(true),
-		isPlaylistVisible: ui.NewSignal(false),
+		snap:              ui.NewSignalFunc(initial, nil),
+		isVideoVisible:    ui.NewSignal(videoVisible),
+		isPlaylistVisible: ui.NewSignal(playlistVisible),
 		isHovered:         ui.NewSignal(false),
 		showVolumeBar:     ui.NewSignal(false),
-		showRemainingTime: ui.NewSignal(false),
-		alwaysOnTop:       ui.NewSignal(false),
-		themePref:         ui.NewSignal(config.ThemeDark),
-		useLiquidGlass:    ui.NewSignal(true),
-		artworkSig:        ui.NewSignal[ui.ImageSource](nil),
+		showRemainingTime: ui.NewSignal(remainingTime),
+		alwaysOnTop:       ui.NewSignal(alwaysOnTop),
+		themePref:         ui.NewSignal(themePref),
+		useLiquidGlass:    ui.NewSignal(liquidGlass),
+		artBytes:          initial.Artwork,
+		artworkSig:        ui.NewSignal(decodeArtwork(initial.Artwork)),
 	}
 
 	if cfg != nil {
-		m.isVideoVisible.Set(cfg.Bool(config.KeyMusicModeShowAlbumArt))
-		m.isPlaylistVisible.Set(cfg.Bool(config.KeyMusicModeShowPlaylist))
-		m.showRemainingTime.Set(cfg.Bool(config.KeyShowRemainingTime))
-		m.alwaysOnTop.Set(cfg.Bool(config.KeyAlwaysFloatOnTop))
-		m.themePref.Set(config.Theme(cfg.Int(config.KeyThemeMaterial)))
-		m.useLiquidGlass.Set(cfg.Bool(config.KeyUseLiquidGlassOSC))
-
-		sub := func(key config.Key, fn func()) {
-			off := cfg.Subscribe(key, func(config.Key, any) { m.dispatch(fn) })
+		sub := func(key config.Key, signal any, fn func()) {
+			off := cfg.Subscribe(key, func(config.Key, any) { m.dispatch(signal, fn) })
 			m.cleanups = append(m.cleanups, off)
 		}
-		sub(config.KeyThemeMaterial, func() {
+		sub(config.KeyThemeMaterial, m.themePref, func() {
 			m.themePref.Set(config.Theme(cfg.Int(config.KeyThemeMaterial)))
 		})
-		sub(config.KeyUseLiquidGlassOSC, func() {
+		sub(config.KeyUseLiquidGlassOSC, m.useLiquidGlass, func() {
 			m.useLiquidGlass.Set(cfg.Bool(config.KeyUseLiquidGlassOSC))
 		})
-		sub(config.KeyAlwaysFloatOnTop, func() {
+		sub(config.KeyAlwaysFloatOnTop, m.alwaysOnTop, func() {
 			v := cfg.Bool(config.KeyAlwaysFloatOnTop)
 			m.alwaysOnTop.Set(v)
 			m.applyAlwaysOnTop(v)
@@ -103,52 +113,60 @@ func New(core *player.Core, cfg *config.Store, actions beeui.AppActions) *MiniPl
 	}
 
 	if core != nil && core.Info != nil {
-		initial := core.Info.Snapshot()
-		m.snap.Set(initial)
-		m.updateArtwork(initial.Artwork)
-		off := core.Info.OnChange(func() {
-			next := core.Info.Snapshot()
-			m.dispatch(func() {
+		refresh := func() {
+			m.dispatch(m.snap, func() {
+				next := core.Info.Snapshot()
 				m.snap.Set(next)
-				m.updateArtwork(next.Artwork)
+				if !bytes.Equal(m.artBytes, next.Artwork) {
+					m.artBytes = next.Artwork
+					m.artworkSig.Set(decodeArtwork(next.Artwork))
+				}
 			})
-		})
-		m.cleanups = append(m.cleanups, off)
+		}
+		m.cleanups = append(m.cleanups, core.Info.OnChange(refresh))
+		refresh()
 	}
 
 	return m
 }
 
-func (m *MiniPlayerWindow) dispatch(fn func()) {
-	m.postMu.RLock()
-	post := m.postFn
-	m.postMu.RUnlock()
-	if post != nil {
-		post(fn)
-		return
+func (m *MiniPlayerWindow) dispatch(signal any, fn func()) {
+	m.postMu.Lock()
+	schedule := len(m.pending) == 0
+	if m.pending == nil {
+		m.pending = make(map[any]func())
 	}
-	fn()
+	m.pending[signal] = fn
+	ctx := m.postCtx
+	m.postMu.Unlock()
+	if schedule && ctx != nil {
+		ctx.Post(func() { m.applyPending(ctx) })
+	}
 }
 
-func (m *MiniPlayerWindow) updateArtwork(raw []byte) {
-	m.artMu.Lock()
-	if bytes.Equal(m.artBytes, raw) {
-		m.artMu.Unlock()
+func (m *MiniPlayerWindow) applyPending(ctx *ui.Context) {
+	m.postMu.Lock()
+	if m.postCtx != ctx {
+		m.postMu.Unlock()
 		return
 	}
-	m.artBytes = append([]byte(nil), raw...)
-	m.artMu.Unlock()
+	pending := m.pending
+	m.pending = nil
+	m.postMu.Unlock()
+	for _, fn := range pending {
+		fn()
+	}
+}
 
+func decodeArtwork(raw []byte) ui.ImageSource {
 	if len(raw) == 0 {
-		m.artworkSig.Set(nil)
-		return
+		return nil
 	}
 	bmp, err := ui.DecodeBitmap(raw)
 	if err != nil {
-		m.artworkSig.Set(nil)
-		return
+		return nil
 	}
-	m.artworkSig.Set(bmp)
+	return bmp
 }
 
 // TargetHeight computes the desired window height based on visible video and playlist drawers.
@@ -364,11 +382,17 @@ func (m *MiniPlayerWindow) displaySubtitle(sn player.Snapshot) string {
 func (m *MiniPlayerWindow) View() {
 	if ctx := ui.Current(); ctx != nil {
 		m.postMu.Lock()
-		m.postFn = ctx.Post
+		m.postCtx = ctx
+		hasPending := len(m.pending) != 0
 		m.postMu.Unlock()
+		if hasPending {
+			ctx.Post(func() { m.applyPending(ctx) })
+		}
 		ui.OnCleanup(func() {
 			m.postMu.Lock()
-			m.postFn = nil
+			if m.postCtx == ctx {
+				m.postCtx = nil
+			}
 			m.postMu.Unlock()
 		})
 	}

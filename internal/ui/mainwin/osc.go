@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -14,13 +15,36 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
+func oscGlassMaterial(useLiquidGlass, isDark bool) ui.Material {
+	if useLiquidGlass {
+		tint := s.RGBA(24, 24, 28, 0.42)
+		if !isDark {
+			tint = s.RGBA(245, 245, 248, 0.52)
+		}
+		return glass.Glass{
+			Style:   glass.Regular,
+			Tint:    tint,
+			Clarity: 0.15,
+		}
+	}
+	return glass.Blur{Radius: 20}
+}
+
+// FloatingOSCMetrics returns exact IINA 1.5+ Floating OSC dimensions (standard 460x67, compact 420x60).
+func FloatingOSCMetrics(compact bool) (width, height, radius, padTop, padBottom, padH float32) {
+	if compact {
+		return 420, 60, 12, 9, 6, 10
+	}
+	return 460, 67, 12, 12, 8, 12
+}
+
 // FloatingOSCPosition calculates clamped pixel top-left coordinates for the draggable
 // floating OSC card from normalized horizontal (0..1 center) and vertical (0..1 bottom) ratios.
 func FloatingOSCPosition(normX, normY float64, cardW, cardH, winW, winH float32) (left, top float32) {
 	const (
-		marginX    = float32(10)
-		marginTop  = float32(44)
-		marginBot  = float32(10)
+		marginX   = float32(10)
+		marginTop = float32(46)
+		marginBot = float32(10)
 	)
 	if winW <= 0 || winH <= 0 {
 		return marginX, marginTop
@@ -61,10 +85,10 @@ func SnapFloatingHorizontal(left, cardW, winW, thresholdPx float32, stickToCente
 // ToolbarButtonMetrics computes OSC toolbar button dimensions, automatically shrinking
 // when 5 buttons are configured (matching IINA's floating OSC compact sizing).
 func ToolbarButtonMetrics(buttonCount int, compact bool) (btnSize, iconSize float32) {
-	m := theme.ResolveMetrics(compact)
-	btnSize = m.ToolbarBtnW
-	iconSize = 15
+	btnSize = 24
+	iconSize = 15.5
 	if compact {
+		btnSize = 20
 		iconSize = 13.5
 	}
 	if buttonCount >= 5 {
@@ -137,40 +161,56 @@ func (w *MainWindow) renderFloatingOSC(winSize ui.Reader[ui.Size]) {
 		Style(s.Of(ui.Animate(fadeTransition))).
 		Style(s.Dynamic(func() s.Attr {
 			pal := w.palette()
-			m := w.metrics()
+			dark := titlebarIsDark(pal)
+			baseW, cardH, rad, padT, padB, padH := FloatingOSCMetrics(w.compactUISig.Get())
 			sz := winSize.Get()
-			cardW := min(m.OSCFloatingW, max(240, sz.Width-24))
-			cardH := m.OSCFloatingH
+			cardW := min(baseW, max(240, sz.Width-24))
 			left, top := FloatingOSCPosition(w.floatPosXSig.Get(), w.floatPosYSig.Get(), cardW, cardH, sz.Width, sz.Height)
 
 			op := float32(0)
 			if w.shouldShowFadeableControls() {
 				op = 1
 			}
+			rim := s.RGBA(255, 255, 255, 0.14)
+			if !dark {
+				rim = s.RGBA(0, 0, 0, 0.12)
+			}
 			return s.Of(
 				s.Position(s.Absolute),
 				s.Left(left),
 				s.Top(top),
 				s.Width(cardW),
-				s.Padding(m.PadSM, m.PadMD),
-				s.Radius(m.OSCRadius),
+				s.MinHeight(cardH),
+				s.Padding(padT, padH, padB, padH),
+				s.Radius(rad),
 				s.Gap(6),
 				s.Opacity(op),
 				s.BorderWidth(1),
-				s.BorderColor(pal.BorderSubtle),
-				s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.42)}),
+				s.BorderColor(rim),
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.42)}),
 			)
 		})).
 		MaterialFunc(func() ui.Material {
-			pal := w.palette()
-			return theme.SurfaceMaterial(w.liquidGlassOSCSig.Get(), false, pal.GlassTint)
+			return oscGlassMaterial(w.liquidGlassOSCSig.Get(), titlebarIsDark(w.palette()))
 		})
+
+	card.Draw(func(p *ui.Painter, r ui.Rect) {
+		if ui.Untrack(w.liquidGlassOSCSig.Get) {
+			return
+		}
+		dark := titlebarIsDark(ui.Untrack(w.palette))
+		_, _, rad, _, _, _ := FloatingOSCMetrics(ui.Untrack(w.compactUISig.Get))
+		bg := s.RGBA(26, 26, 30, 0.68)
+		if !dark {
+			bg = s.RGBA(245, 245, 248, 0.78)
+		}
+		p.Fill(r, bg, rad)
+	})
 
 	card.OnPointer(func(ev ui.PointerEvent) {
 		sz := winSize.Peek()
-		m := theme.ResolveMetrics(w.compactUISig.Peek())
-		cardW := min(m.OSCFloatingW, max(240, sz.Width-24))
-		cardH := m.OSCFloatingH
+		baseW, cardH, _, _, _, _ := FloatingOSCMetrics(w.compactUISig.Peek())
+		cardW := min(baseW, max(240, sz.Width-24))
 
 		switch ev.Kind {
 		case ui.PointerPress:
@@ -206,25 +246,25 @@ func (w *MainWindow) renderFloatingOSC(winSize ui.Reader[ui.Size]) {
 	})
 
 	card.Children(func() {
-		// Top row: Volume (leading) | Play & Arrows (center) | Customizable Toolbar (trailing)
+		// Top row (oscTopView): Volume (leading ~94px) | Play & Arrows (center) | Customizable Toolbar (trailing)
 		ui.Row().
 			Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))).
 			Children(func() {
-				// Leading: Volume Control
-				ui.Row().Style(s.Of(s.Align(s.Center), s.MinWidth(96))).Children(func() {
-					w.renderVolumeControl(64)
+				// Leading: horizontal VolumeControl ([mute 16px] + 4px gap + [slider 70px])
+				ui.Row().Style(s.Of(s.Align(s.Center), s.MinWidth(94))).Children(func() {
+					w.renderVolumeControl(70)
 				})
 
 				// Center: Speed/Playlist/Seek arrows + Play/Pause + Speed badge
-				w.renderPlayTransport(true, false)
+				w.renderPlayTransport(true, false, true)
 
-				// Trailing: Customizable 9-button toolbar
-				ui.Row().Style(s.Of(s.Align(s.Center), s.Justify(s.End), s.MinWidth(96), s.Gap(2))).Children(func() {
+				// Trailing: Clean borderless customizable toolbar icons
+				ui.Row().Style(s.Of(s.Align(s.Center), s.Justify(s.End), s.MinWidth(94), s.Gap(2))).Children(func() {
 					w.renderToolbarButtons(true)
 				})
 			})
 
-		// Bottom row: Left time + PlaySlider + Right time
+		// Bottom row (oscBottomView): Left time (46px) + PlaySlider (Grow 1) + Right time (46px)
 		w.renderTimelineRow()
 	})
 }
@@ -243,12 +283,12 @@ func (w *MainWindow) renderTopOSC() {
 			)
 		})).
 		Children(func() {
-			w.renderPlayTransport(false, false)
+			w.renderPlayTransport(false, false, false)
 			ui.Row().Style(s.Of(s.Grow(1), s.Align(s.Center))).Children(func() {
 				w.renderTimelineRow()
 			})
 			w.renderToolbarButtons(false)
-			w.renderVolumeControl(68)
+			w.renderVolumeControl(70)
 		})
 }
 
@@ -296,18 +336,27 @@ func (w *MainWindow) renderBottomOSC(overlaid bool) {
 	if overlaid {
 		bar.IgnoreInput(func() bool { return !w.shouldShowFadeableControls() })
 		bar.MaterialFunc(func() ui.Material {
-			pal := w.palette()
-			return theme.SurfaceMaterial(w.liquidGlassOSCSig.Get(), true, pal.GlassTint)
+			return oscGlassMaterial(w.liquidGlassOSCSig.Get(), titlebarIsDark(w.palette()))
+		})
+		bar.Draw(func(p *ui.Painter, r ui.Rect) {
+			if ui.Untrack(w.liquidGlassOSCSig.Get) {
+				return
+			}
+			bg := s.RGBA(26, 26, 30, 0.68)
+			if !titlebarIsDark(ui.Untrack(w.palette)) {
+				bg = s.RGBA(245, 245, 248, 0.78)
+			}
+			p.Fill(r, bg, 0)
 		})
 	}
 
 	bar.Children(func() {
-		w.renderPlayTransport(false, false)
+		w.renderPlayTransport(false, false, false)
 		ui.Row().Style(s.Of(s.Grow(1), s.Align(s.Center))).Children(func() {
 			w.renderTimelineRow()
 		})
 		w.renderToolbarButtons(false)
-		w.renderVolumeControl(72)
+		w.renderVolumeControl(70)
 	})
 }
 
@@ -345,7 +394,7 @@ func (w *MainWindow) renderMinimalOSC(winSize ui.Reader[ui.Size]) {
 					OnHover(w.setControlsHovered).
 					Style(s.Of(s.Align(s.Center), s.Gap(20))).
 					Children(func() {
-						w.renderPlayTransport(false, true)
+						w.renderPlayTransport(false, true, false)
 					})
 			})
 
@@ -353,10 +402,14 @@ func (w *MainWindow) renderMinimalOSC(winSize ui.Reader[ui.Size]) {
 		ui.Show(func() bool {
 			return winSize.Get().Height >= 260 && len(w.effectiveToolbarButtons()) > 0
 		}, func() {
-			ui.Row().
+			pill := ui.Row().
 				OnHover(w.setControlsHovered).
 				Style(s.Dynamic(func() s.Attr {
-					pal := w.palette()
+					dark := titlebarIsDark(w.palette())
+					rim := s.RGBA(255, 255, 255, 0.14)
+					if !dark {
+						rim = s.RGBA(0, 0, 0, 0.12)
+					}
 					return s.Of(
 						s.Position(s.Absolute),
 						s.Right(14),
@@ -366,24 +419,37 @@ func (w *MainWindow) renderMinimalOSC(winSize ui.Reader[ui.Size]) {
 						s.Align(s.Center),
 						s.Gap(4),
 						s.BorderWidth(1),
-						s.BorderColor(pal.BorderSubtle),
+						s.BorderColor(rim),
 					)
 				})).
 				MaterialFunc(func() ui.Material {
-					pal := w.palette()
-					return theme.SurfaceMaterial(w.liquidGlassOSCSig.Get(), true, pal.GlassTint)
-				}).
-				Children(func() {
-					w.renderToolbarButtons(false)
+					return oscGlassMaterial(w.liquidGlassOSCSig.Get(), titlebarIsDark(w.palette()))
 				})
+			pill.Draw(func(p *ui.Painter, r ui.Rect) {
+				if ui.Untrack(w.liquidGlassOSCSig.Get) {
+					return
+				}
+				bg := s.RGBA(26, 26, 30, 0.68)
+				if !titlebarIsDark(ui.Untrack(w.palette)) {
+					bg = s.RGBA(245, 245, 248, 0.78)
+				}
+				p.Fill(r, bg, 18)
+			})
+			pill.Children(func() {
+				w.renderToolbarButtons(false)
+			})
 		})
 
 		// Sleek bottom minimal play/progress/time/volume strip
 		ui.Show(func() bool { return winSize.Get().Height >= 160 }, func() {
-			ui.Row().
+			strip := ui.Row().
 				OnHover(w.setControlsHovered).
 				Style(s.Dynamic(func() s.Attr {
-					pal := w.palette()
+					dark := titlebarIsDark(w.palette())
+					rim := s.RGBA(255, 255, 255, 0.14)
+					if !dark {
+						rim = s.RGBA(0, 0, 0, 0.12)
+					}
 					return s.Of(
 						s.Position(s.Absolute),
 						s.Left(14),
@@ -394,37 +460,35 @@ func (w *MainWindow) renderMinimalOSC(winSize ui.Reader[ui.Size]) {
 						s.Align(s.Center),
 						s.Gap(10),
 						s.BorderWidth(1),
-						s.BorderColor(pal.BorderSubtle),
+						s.BorderColor(rim),
 					)
 				})).
 				MaterialFunc(func() ui.Material {
-					pal := w.palette()
-					return theme.SurfaceMaterial(w.liquidGlassOSCSig.Get(), true, pal.GlassTint)
-				}).
-				Children(func() {
-					ui.Row().Style(s.Of(s.Grow(1), s.Align(s.Center))).Children(func() {
-						w.renderTimelineRow()
-					})
-					w.renderVolumeControl(64)
+					return oscGlassMaterial(w.liquidGlassOSCSig.Get(), titlebarIsDark(w.palette()))
 				})
+			strip.Draw(func(p *ui.Painter, r ui.Rect) {
+				if ui.Untrack(w.liquidGlassOSCSig.Get) {
+					return
+				}
+				bg := s.RGBA(26, 26, 30, 0.68)
+				if !titlebarIsDark(ui.Untrack(w.palette)) {
+					bg = s.RGBA(245, 245, 248, 0.78)
+				}
+				p.Fill(r, bg, 20)
+			})
+			strip.Children(func() {
+				ui.Row().Style(s.Of(s.Grow(1), s.Align(s.Center))).Children(func() {
+					w.renderTimelineRow()
+				})
+				w.renderVolumeControl(70)
+			})
 		})
 	})
 }
 
-func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool) {
+func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool, floatingLayout bool) {
 	isPlaying := func() bool { return w.snapSig.Get().State == model.StatePlaying }
 	arrowMode := func() config.ArrowButtonAction { return w.arrowActionSig.Get() }
-
-	playSize := float32(28)
-	playIcon := float32(18)
-	arrowSize := float32(26)
-	arrowIcon := float32(15)
-	gap := float32(10)
-	if minimalGlass {
-		playSize, playIcon = 54, 24
-		arrowSize, arrowIcon = 40, 18
-		gap = 18
-	}
 
 	leftTooltip := func() string {
 		switch arrowMode() {
@@ -447,7 +511,18 @@ func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool
 		}
 	}
 
-	ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(gap))).Children(func() {
+	ui.Row().Style(s.Dynamic(func() s.Attr {
+		gap := float32(16)
+		if minimalGlass {
+			gap = 20
+		} else if floatingLayout {
+			gap = 24
+			if w.compactUISig.Get() {
+				gap = 18
+			}
+		}
+		return s.Of(s.Align(s.Center), s.Gap(gap))
+	})).Children(func() {
 		if showSpeedLabels {
 			ui.Show(func() bool {
 				sp := w.snapSig.Get().Speed
@@ -456,12 +531,12 @@ func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool
 				ui.Text(func() string {
 					return fmt.Sprintf("%.2gx", w.snapSig.Get().Speed)
 				}).Style(s.Dynamic(func() s.Attr {
-					return s.Of(s.FontSize(10.5), s.FontFeatures("tnum"), s.TextColor(w.palette().TextSecondary))
+					return s.Of(s.FontSize(10), s.FontFeatures("tnum"), s.TextColor(w.palette().TextSecondary))
 				}))
 			})
 		}
 
-		// Left Arrow Button
+		// Left Arrow Button (20px icon in 24px button frame in Floating/Top/Bottom; 48px glass circle in Minimal)
 		components.IconButton(components.IconButtonOptions{
 			Label:       "Left Action",
 			TooltipFunc: leftTooltip,
@@ -471,8 +546,25 @@ func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool
 				}
 				return theme.Icon("backward")
 			},
-			Size:           arrowSize,
-			IconSize:       arrowIcon,
+			SizeFunc: func() float32 {
+				if minimalGlass {
+					return 46
+				}
+				if w.compactUISig.Get() {
+					return 22
+				}
+				return 24
+			},
+			IconSizeFunc: func() float32 {
+				if minimalGlass {
+					return 20
+				}
+				if w.compactUISig.Get() {
+					return 17
+				}
+				return 20
+			},
+			Borderless:     !minimalGlass,
 			Glass:          minimalGlass,
 			UseLiquidGlass: w.liquidGlassOSCSig.Get,
 			Palette:        w.palette,
@@ -480,7 +572,7 @@ func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool
 			OnClick:        func() { w.handleArrowButton(false) },
 		})
 
-		// Play / Pause Button
+		// Play / Pause Button (24px icon in 26px frame in Floating/Top/Bottom; 60px glass circle in Minimal)
 		components.IconButton(components.IconButtonOptions{
 			Label: "Play or Pause",
 			TooltipFunc: func() string {
@@ -495,8 +587,25 @@ func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool
 				}
 				return theme.Icon("play")
 			},
-			Size:           playSize,
-			IconSize:       playIcon,
+			SizeFunc: func() float32 {
+				if minimalGlass {
+					return 60
+				}
+				if w.compactUISig.Get() {
+					return 24
+				}
+				return 26
+			},
+			IconSizeFunc: func() float32 {
+				if minimalGlass {
+					return 26
+				}
+				if w.compactUISig.Get() {
+					return 20
+				}
+				return 24
+			},
+			Borderless:     !minimalGlass,
 			Glass:          minimalGlass,
 			UseLiquidGlass: w.liquidGlassOSCSig.Get,
 			Palette:        w.palette,
@@ -518,8 +627,25 @@ func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool
 				}
 				return theme.Icon("forward")
 			},
-			Size:           arrowSize,
-			IconSize:       arrowIcon,
+			SizeFunc: func() float32 {
+				if minimalGlass {
+					return 46
+				}
+				if w.compactUISig.Get() {
+					return 22
+				}
+				return 24
+			},
+			IconSizeFunc: func() float32 {
+				if minimalGlass {
+					return 20
+				}
+				if w.compactUISig.Get() {
+					return 17
+				}
+				return 20
+			},
+			Borderless:     !minimalGlass,
 			Glass:          minimalGlass,
 			UseLiquidGlass: w.liquidGlassOSCSig.Get,
 			Palette:        w.palette,
@@ -534,7 +660,7 @@ func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool
 				ui.Text(func() string {
 					return fmt.Sprintf("%.2gx", w.snapSig.Get().Speed)
 				}).Style(s.Dynamic(func() s.Attr {
-					return s.Of(s.FontSize(10.5), s.FontFeatures("tnum"), s.TextColor(w.palette().TextSecondary))
+					return s.Of(s.FontSize(10), s.FontFeatures("tnum"), s.TextColor(w.palette().TextSecondary))
 				}))
 			})
 		}
@@ -593,9 +719,9 @@ func (w *MainWindow) renderTimelineRow() {
 	var sliderEl ui.Element
 
 	ui.Row().
-		Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).
+		Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(4))).
 		Children(func() {
-			// Left time label (elapsed)
+			// Left time label (elapsed, 46px centered 12px monospace matching IINA OSCView.swift)
 			ui.Text(func() string {
 				snap := w.snapSig.Get()
 				if snap.Duration <= 0 && snap.Position <= 0 {
@@ -604,13 +730,16 @@ func (w *MainWindow) renderTimelineRow() {
 				return model.FormatVideoTime(snap.Position, false)
 			}).Style(s.Dynamic(func() s.Attr {
 				pal := w.palette()
-				m := w.metrics()
+				fs := float32(12)
+				if w.compactUISig.Get() {
+					fs = 11
+				}
 				return s.Of(
-					s.MinWidth(44),
-					s.FontSize(m.FontSmall),
+					s.MinWidth(46),
+					s.FontSize(fs),
 					s.FontFeatures("tnum"),
 					s.TextColor(pal.TextPrimary),
-					s.TextAlign(s.End),
+					s.TextAlign(s.Center),
 					s.NoWrap(true),
 				)
 			}))
@@ -675,11 +804,16 @@ func (w *MainWindow) renderTimelineRow() {
 					if ch, ok := components.ChapterAtTime(snap.Chapters, sec); ok {
 						chTitle = ch.Title
 					}
+					anchorY := bounds.Y
+					if w.oscPosSig.Peek() == config.OSCPositionFloating {
+						// Clear the Floating OSC top row so the thumbnail + time pill float cleanly above the card.
+						anchorY = max(0, bounds.Y-38)
+					}
 					w.peekStateSig.Set(components.ThumbnailPeekState{
 						Visible:      true,
 						TimeSec:      sec,
 						AnchorX:      bounds.X + relX,
-						AnchorY:      bounds.Y,
+						AnchorY:      anchorY,
 						Thumbnail:    thumb,
 						ChapterTitle: chTitle,
 					})
@@ -687,7 +821,7 @@ func (w *MainWindow) renderTimelineRow() {
 				OnHoverExit: w.clearThumbnailPeek,
 			})
 
-			// Right time label (duration / remaining — click to toggle)
+			// Right time label (duration / remaining — 46px centered 12px monospace, click to toggle)
 			ui.ButtonBase().
 				Label("Toggle Remaining Time").
 				Tooltip("Click to toggle remaining time").
@@ -706,13 +840,16 @@ func (w *MainWindow) renderTimelineRow() {
 						)
 					}).Style(s.Dynamic(func() s.Attr {
 						pal := w.palette()
-						m := w.metrics()
+						fs := float32(12)
+						if w.compactUISig.Get() {
+							fs = 11
+						}
 						return s.Of(
-							s.MinWidth(48),
-							s.FontSize(m.FontSmall),
+							s.MinWidth(46),
+							s.FontSize(fs),
 							s.FontFeatures("tnum"),
 							s.TextColor(pal.TextPrimary),
-							s.TextAlign(s.Start),
+							s.TextAlign(s.Center),
 							s.NoWrap(true),
 						)
 					}))
@@ -749,6 +886,7 @@ func (w *MainWindow) renderToolbarButtons(allowCompactFive bool) {
 						_, isz := ToolbarButtonMetrics(c, w.compactUISig.Get())
 						return isz
 					},
+					Borderless: true,
 					ActiveFunc: func() bool { return w.isToolbarButtonActive(bt) },
 					Palette:    w.palette,
 					HitSlop:    3,

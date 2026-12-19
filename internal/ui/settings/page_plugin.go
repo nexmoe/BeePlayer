@@ -178,7 +178,7 @@ func (w *SettingsWindow) buildPagePlugin() *Page {
 						"Enable IINA-compatible JavaScript plugin system",
 						"Load installed plugins in isolated pure-Go moejs runtimes.",
 						"plugins", "javascript", "moejs",
-					),
+					).WithIcon("plugins"),
 				},
 			},
 			{

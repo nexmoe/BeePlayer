@@ -127,10 +127,10 @@ func (w *SettingsWindow) Open(pageID string) {
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:         "Settings",
-		Width:         880,
+		Width:         820,
 		Height:        640,
-		MinWidth:      720,
-		MinHeight:     500,
+		MinWidth:      680,
+		MinHeight:     480,
 		StateKey:      "beeplayer-settings",
 		TitleBarStyle: mygo.TitleBarHiddenInset,
 		Content:       ui.View(w.View()),
@@ -203,6 +203,9 @@ func (w *SettingsWindow) View() func() {
 		palette := func() theme.Palette {
 			return theme.ResolvePalette(themeSig.Get(), c.Theme().Dark)
 		}
+		colors := func() settingsColors {
+			return resolveSettingsColors(themeSig.Get(), c.Theme().Dark)
+		}
 
 		pageScrolls := make(map[string]*ui.ScrollState, len(w.pages))
 		for _, p := range w.pages {
@@ -214,109 +217,69 @@ func (w *SettingsWindow) View() func() {
 			s.Height(s.Fill),
 			s.Align(s.Stretch),
 			s.Dynamic(func() s.Attr {
-				return s.Background(palette().WindowBg)
+				sc := colors()
+				return s.Of(
+					s.Background(sc.contentBg),
+					s.TextColor(sc.textPrimary),
+				)
 			}),
 		).Children(func() {
-			// Left Sidebar: Search + 11 Category Icons & Titles + Sub-section jump indicators
+			// Left Sidebar (210px wide — exact 1:1 match to /tmp/iina_settings.png)
 			ui.Column().Style(
-				s.Width(232),
+				s.Width(210),
 				s.Height(s.Fill),
 				s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
-					p := palette()
-					top := max(titleBar.Get().Bottom, float32(12))
+					sc := colors()
 					return s.Of(
-						s.Background(p.SurfaceBg),
+						s.Background(sc.sidebarBg),
 						s.BorderWidth(0, 1, 0, 0),
-						s.BorderColor(p.BorderSubtle),
-						s.Padding(top+8, 10, 12, 10),
-						s.Gap(10),
+						s.BorderColor(sc.sidebarDivider),
 					)
 				}),
 			).Children(func() {
-				ui.SearchField(w.searchQuery).
-					Placeholder("Search Settings").
-					Label("Search Settings").
-					Style(s.Width(s.Fill))
+				// Draggable top spacer clearing macOS traffic lights cleanly
+				ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
+					top := max(titleBar.Get().Bottom, float32(28))
+					return s.Of(s.Width(s.Fill), s.Height(top+10), s.NoShrink(true))
+				}))
 
-				ui.Sidebar(w.selectedPage, func() {
-					for _, p := range w.pages {
-						page := p
-						ui.SidebarItem(page.ID, theme.Icon(page.Icon), page.Title)
-					}
-				}).Label("Settings Categories").Style(s.Width(s.Fill), s.Grow(1))
+				// Rounded Search Pill (s.Radius(14))
+				ui.Box().Style(s.Width(s.Fill), s.Padding(0, 10, 10, 10)).Children(func() {
+					ui.SearchField(w.searchQuery).
+						Placeholder("Search").
+						Label("Search Settings").
+						Style(s.Width(s.Fill), s.Radius(14))
+				})
 
-				// Sub-section jump indicator under selected page
-				ui.Dynamic(func() {
-					if strings.TrimSpace(w.searchQuery.Get()) != "" {
-						return
-					}
-					cur := w.pagesByID[w.selectedPage.Get()]
-					if cur == nil || !cur.ShowSubSections || len(cur.Sections) <= 1 {
-						return
-					}
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(8, 6, 4, 6),
-						s.Gap(3),
-						s.Dynamic(func() s.Attr {
-							return s.Of(
-								s.BorderWidth(1, 0, 0, 0),
-								s.BorderColor(palette().BorderSubtle),
-							)
-						}),
-					).Children(func() {
-						ui.Text("SECTIONS").Style(
-							s.FontSize(10),
-							s.FontWeight(s.Semibold),
-							s.LetterSpacing(0.8),
-							s.Padding(0, 6, 2, 6),
-							s.Dynamic(func() s.Attr { return s.TextColor(palette().TextMuted) }),
-						)
-						for _, sec := range cur.Sections {
-							secID := sec.ID
-							secTitle := sec.Title
-							if secTitle == "" {
-								continue
-							}
-							ui.ButtonBase().Label("Jump to " + secTitle).OnClick(func() {
-								w.selectedSec.Set(secID)
-								w.highlightKey.Set("")
-							}).Style(
-								s.Width(s.Fill),
-								s.Padding(4, 8),
-								s.Radius(6),
-								s.Justify(s.Start),
-								s.Cursor(s.CursorPointer),
-								s.Dynamic(func() s.Attr {
-									p := palette()
-									if w.selectedSec.Get() == secID {
-										return s.Of(s.Background(p.Accent.Alpha(0.18)), s.TextColor(p.Accent))
-									}
-									return s.Of(s.TextColor(p.TextSecondary), s.Hover(s.Background(p.ControlHoverBg)))
-								}),
-							).Children(func() {
-								ui.Text(secTitle).Style(s.FontSize(12), s.SingleLine(true))
-							})
+				// Scrollable 11 category rows + inline vertical sub-section timeline indicator
+				ui.ScrollView().Label("Settings Categories").Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(0, 10, 14, 10), s.Gap(2)).Children(func() {
+						for _, p := range w.pages {
+							page := p
+							w.renderSidebarCategoryRow(page, colors)
 						}
 					})
 				})
 			})
 
-			// Right Content Area: Scrollable page view or instant search results
-			ui.Column().Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
-				// Draggable top title area
+			// Right Content Area: Page Title + Inset Grouped Sections or Search Results
+			ui.Column().Style(
+				s.Grow(1),
+				s.Height(s.Fill),
+				s.Dynamic(func() s.Attr {
+					return s.Background(colors().contentBg)
+				}),
+			).Children(func() {
+				// Draggable top title area (bold 20px Page Title — exact match to /tmp/iina_settings.png)
 				ui.Row().DragWindow().Style(
 					s.Width(s.Fill),
-					s.Align(s.Center),
+					s.Align(s.End),
 					s.Dynamic(func() s.Attr {
 						b := titleBar.Get()
-						p := palette()
+						topPad := max(b.Height-22, float32(22))
 						return s.Of(
-							s.Height(max(b.Height, float32(44))),
-							s.Padding(0, b.Right+20, 0, 20),
-							s.BorderWidth(0, 0, 1, 0),
-							s.BorderColor(p.BorderSubtle),
+							s.Padding(topPad, b.Right+28, 8, 28),
 						)
 					}),
 				).Children(func() {
@@ -324,9 +287,9 @@ func (w *SettingsWindow) View() func() {
 						q := strings.TrimSpace(w.searchQuery.Get())
 						if q != "" {
 							ui.Text(fmt.Sprintf("Search Results for %q", q)).Style(
-								s.FontSize(15),
-								s.FontWeight(s.Semibold),
-								s.Dynamic(func() s.Attr { return s.TextColor(palette().TextPrimary) }),
+								s.FontSize(20),
+								s.FontWeight(s.Bold),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
 							)
 							return
 						}
@@ -334,23 +297,19 @@ func (w *SettingsWindow) View() func() {
 						if cur == nil {
 							return
 						}
-						ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Icon(theme.Icon(cur.Icon)).Style(s.Width(18), s.Height(18), s.Dynamic(func() s.Attr {
-								return s.TextColor(palette().Accent)
-							}))
-							ui.Text(cur.Title).Style(
-								s.FontSize(16),
-								s.FontWeight(s.Semibold),
-								s.Dynamic(func() s.Attr { return s.TextColor(palette().TextPrimary) }),
-							)
-						})
+						ui.Text(cur.Title).Style(
+							s.FontSize(20),
+							s.FontWeight(s.Bold),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+						)
 					})
 				})
 
+				// Scrollable page content or instant search results
 				ui.Dynamic(func() {
 					q := strings.TrimSpace(w.searchQuery.Get())
 					if q != "" {
-						w.renderSearchResults(q, palette)
+						w.renderSearchResults(q, colors)
 						return
 					}
 					pageID := w.selectedPage.Get()
@@ -366,11 +325,11 @@ func (w *SettingsWindow) View() func() {
 					ui.ScrollView().TrackScroll(scroll).Style(
 						s.Grow(1),
 						s.Width(s.Fill),
-						s.Padding(18, 22, 28, 22),
-						s.Gap(18),
+						s.Padding(8, 28, 28, 28),
+						s.Gap(20),
 					).Children(func() {
 						for _, sec := range cur.Sections {
-							w.renderSectionCard(sec, palette)
+							w.renderSection(sec, palette, colors)
 						}
 					})
 				})
@@ -379,55 +338,219 @@ func (w *SettingsWindow) View() func() {
 	}
 }
 
-func (w *SettingsWindow) renderSectionCard(sec *Section, palette func() theme.Palette) {
+// renderSidebarCategoryRow renders a single Settings category row and, when active,
+// IINA's signature vertical sub-section timeline indicator directly beneath it.
+func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() settingsColors) {
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		ui.ButtonBase().
+			Label(page.Title).
+			OnClick(func() {
+				w.selectedPage.Set(page.ID)
+				w.selectedSec.Set("")
+				w.highlightKey.Set("")
+				w.searchQuery.Set("")
+			}).
+			Style(
+				s.Width(s.Fill),
+				s.Height(36),
+				s.Padding(0, 10),
+				s.Radius(8),
+				s.Align(s.Center),
+				s.Justify(s.Start),
+				s.Gap(10),
+				s.Cursor(s.CursorPointer),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					if w.selectedPage.Get() == page.ID {
+						return s.Of(
+							s.Background(sc.sidebarSelected),
+							s.TextColor(sc.textPrimary),
+						)
+					}
+					return s.Of(
+						s.TextColor(sc.textPrimary),
+						s.Hover(s.Background(sc.sidebarHover)),
+					)
+				}),
+			).
+			Children(func() {
+				ui.Box().Style(s.Width(20), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+					ui.Icon(setIcon(page.Icon)).Style(s.Width(18), s.Height(18), s.Dynamic(func() s.Attr {
+						return s.TextColor(colors().iconPrimary)
+					}))
+				})
+				ui.Text(page.Title).Style(
+					s.FontSize(13),
+					s.FontWeight(s.Bold),
+					s.SingleLine(true),
+				)
+			})
+
+		// Signature IINA Vertical Sub-Section Timeline Indicator directly below active page row!
+		if page.ShowSubSections && len(page.Sections) > 1 {
+			ui.Show(func() bool {
+				return w.selectedPage.Get() == page.ID && strings.TrimSpace(w.searchQuery.Get()) == ""
+			}, func() {
+				titled := make([]*Section, 0, len(page.Sections))
+				for _, sec := range page.Sections {
+					if sec != nil && sec.Title != "" {
+						titled = append(titled, sec)
+					}
+				}
+				if len(titled) <= 1 {
+					return
+				}
+
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(6, 6, 8, 10),
+				).Children(func() {
+					for i, sec := range titled {
+						idx := i
+						secID := sec.ID
+						secTitle := sec.Title
+						isFirst := idx == 0
+						isLast := idx == len(titled)-1
+
+						ui.ButtonBase().
+							Label("Jump to " + secTitle).
+							OnClick(func() {
+								w.selectedSec.Set(secID)
+								w.highlightKey.Set("")
+							}).
+							Style(
+								s.Width(s.Fill),
+								s.Height(24),
+								s.Radius(6),
+								s.Align(s.Center),
+								s.Justify(s.Start),
+								s.Gap(10),
+								s.Cursor(s.CursorPointer),
+								s.Dynamic(func() s.Attr {
+									return s.Hover(s.Background(colors().sidebarHover))
+								}),
+							).
+							Children(func() {
+								// Vertical 1px timeline track (20px wide, centered under the 18px icon above)
+								// with an 8px filled dot aligned with the active section!
+								ui.Box().
+									Style(s.Width(20), s.Height(24), s.NoShrink(true)).
+									Draw(func(p *ui.Painter, r ui.Rect) {
+										sc := colors()
+										curSec := w.selectedSec.Get()
+										active := curSec == secID || (curSec == "" && isFirst)
+
+										cx := r.X + r.W/2
+										cy := r.Y + r.H/2
+										lineTop := r.Y
+										lineBot := r.Y + r.H
+										if isFirst {
+											lineTop = r.Y + 4
+										}
+										if isLast {
+											lineBot = r.Y + r.H - 4
+										}
+										p.Fill(ui.Rect{X: cx - 0.5, Y: lineTop, W: 1, H: max(lineBot-lineTop, 0)}, sc.timelineLine, 0)
+										if active {
+											p.Fill(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, sc.timelineDot, 4)
+										}
+									})
+
+								ui.Text(secTitle).Style(
+									s.FontSize(12),
+									s.SingleLine(true),
+									s.Dynamic(func() s.Attr {
+										sc := colors()
+										curSec := w.selectedSec.Get()
+										active := curSec == secID || (curSec == "" && isFirst)
+										if active {
+											return s.Of(s.FontWeight(s.Semibold), s.TextColor(sc.textPrimary))
+										}
+										return s.Of(s.FontWeight(s.Regular), s.TextColor(sc.textSecondary))
+									}),
+								)
+							})
+					}
+				})
+			})
+		}
+	})
+}
+
+func (w *SettingsWindow) renderSection(sec *Section, palette func() theme.Palette, colors func() settingsColors) {
 	secID := sec.ID
 	var secElem ui.Element
-	ui.Column().Ref(&secElem).Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+
+	// Split section items into visual card groups wherever CardBreak() appears.
+	var groups [][]*Item
+	var current []*Item
+	for _, it := range sec.Items {
+		if it == nil {
+			continue
+		}
+		if it.IsCardBreak {
+			if len(current) > 0 {
+				groups = append(groups, current)
+				current = nil
+			}
+			continue
+		}
+		if it.Render == nil {
+			continue
+		}
+		current = append(current, it)
+	}
+	if len(current) > 0 {
+		groups = append(groups, current)
+	}
+
+	ui.Column().Ref(&secElem).Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		if sec.Title != "" {
 			ui.Text(sec.Title).Style(
 				s.FontSize(13),
 				s.FontWeight(s.Semibold),
-				s.Padding(0, 4),
+				s.Padding(0, 2),
 				s.Dynamic(func() s.Attr {
-					p := palette()
-					if w.selectedSec.Get() == secID && secID != "" {
-						return s.TextColor(p.Accent)
-					}
-					return s.TextColor(p.TextSecondary)
+					sc := colors()
+					return s.TextColor(sc.textSecondary)
 				}),
 			)
 		}
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(10),
-			s.BorderWidth(1),
-			s.Dynamic(func() s.Attr {
-				p := palette()
-				border := p.BorderSubtle
-				if w.selectedSec.Get() == secID && secID != "" {
-					border = p.Accent.Alpha(0.7)
-				}
-				return s.Of(
-					s.Background(p.SurfaceBg),
-					s.BorderColor(border),
-				)
-			}),
-		).Children(func() {
+
+		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 			rc := &renderCtx{
 				palette:      palette,
+				colors:       colors,
 				highlightKey: w.highlightKey,
 				disabled:     sec.Disabled,
 			}
-			for i, item := range sec.Items {
-				if item == nil || item.Render == nil {
-					continue
-				}
-				if i > 0 {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Dynamic(func() s.Attr {
-						return s.Background(palette().BorderSubtle)
-					}))
-				}
-				item.Render(rc)
+
+			for _, grp := range groups {
+				items := grp
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Radius(10),
+					s.BorderWidth(1),
+					s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						return s.Of(
+							s.Background(sc.cardBg),
+							s.BorderColor(sc.cardBorder),
+						)
+					}),
+				).Children(func() {
+					for i, item := range items {
+						if i > 0 {
+							inset := float32(14)
+							if item.Icon != "" || items[i-1].Icon != "" {
+								inset = 44
+							}
+							renderInsetHairline(rc, inset)
+						}
+						item.Render(rc)
+					}
+				})
 			}
 		})
 	})
@@ -441,17 +564,17 @@ func (w *SettingsWindow) renderSectionCard(sec *Section, palette func() theme.Pa
 	}
 }
 
-func (w *SettingsWindow) renderSearchResults(query string, palette func() theme.Palette) {
+func (w *SettingsWindow) renderSearchResults(query string, colors func() settingsColors) {
 	results := w.searchIndex.Search(query)
-	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(16, 22, 24, 22), s.Gap(10)).Children(func() {
+	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(8, 28, 28, 28), s.Gap(10)).Children(func() {
 		if len(results) == 0 {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(32, 16), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Text("No matching settings").Style(s.FontSize(14), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-					return s.TextColor(palette().TextPrimary)
+					return s.TextColor(colors().textPrimary)
 				}))
 				ui.Text("Try another keyword such as \"HDR\", \"yt-dlp\", \"screenshot\", or \"shortcut\".").Style(
 					s.FontSize(12),
-					s.Dynamic(func() s.Attr { return s.TextColor(palette().TextMuted) }),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
 				)
 			})
 			return
@@ -459,54 +582,63 @@ func (w *SettingsWindow) renderSearchResults(query string, palette func() theme.
 
 		ui.Text(fmt.Sprintf("%d matching settings", len(results))).Style(
 			s.FontSize(12),
-			s.Dynamic(func() s.Attr { return s.TextColor(palette().TextMuted) }),
+			s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
 		)
 
-		for _, entry := range results {
-			e := entry
-			ui.ButtonBase().Label(e.Title + " — " + e.PageTitle).OnClick(func() {
-				w.selectedPage.Set(e.PageID)
-				w.selectedSec.Set(sectionID(e.PageID, e.Section))
-				if e.PrefKey != "" {
-					w.highlightKey.Set(string(e.PrefKey))
-				} else {
-					w.highlightKey.Set(e.Title)
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Radius(10),
+			s.BorderWidth(1),
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				sc := colors()
+				return s.Of(s.Background(sc.cardBg), s.BorderColor(sc.cardBorder))
+			}),
+		).Children(func() {
+			for i, entry := range results {
+				if i > 0 {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Dynamic(func() s.Attr {
+						return s.Background(colors().hairline)
+					}))
 				}
-				w.searchQuery.Set("")
-			}).Style(
-				s.Width(s.Fill),
-				s.Padding(10, 14),
-				s.Radius(10),
-				s.BorderWidth(1),
-				s.Cursor(s.CursorPointer),
-				s.Dynamic(func() s.Attr {
-					p := palette()
-					return s.Of(
-						s.Background(p.SurfaceBg),
-						s.BorderColor(p.BorderSubtle),
-						s.Hover(s.Background(p.ElevatedBg), s.BorderColor(p.Accent.Alpha(0.5))),
-					)
-				}),
-			).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-					ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
-						ui.Text(e.Title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-							return s.TextColor(palette().TextPrimary)
-						}))
-						if e.Description != "" {
-							ui.Text(e.Description).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-								return s.TextColor(palette().TextSecondary)
-							}))
-						}
-					})
-					crumb := e.PageTitle
-					if e.Section != "" {
-						crumb += " › " + e.Section
+				e := entry
+				ui.ButtonBase().Label(e.Title + " — " + e.PageTitle).OnClick(func() {
+					w.selectedPage.Set(e.PageID)
+					w.selectedSec.Set(sectionID(e.PageID, e.Section))
+					if e.PrefKey != "" {
+						w.highlightKey.Set(string(e.PrefKey))
+					} else {
+						w.highlightKey.Set(e.Title)
 					}
-					ui.Badge(crumb).Style(s.NoShrink(true))
+					w.searchQuery.Set("")
+				}).Style(
+					s.Width(s.Fill),
+					s.Padding(10, 14),
+					s.Cursor(s.CursorPointer),
+					s.Dynamic(func() s.Attr {
+						return s.Hover(s.Background(colors().sidebarHover))
+					}),
+				).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+							ui.Text(e.Title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+								return s.TextColor(colors().textPrimary)
+							}))
+							if e.Description != "" {
+								ui.Text(e.Description).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
+									return s.TextColor(colors().textSecondary)
+								}))
+							}
+						})
+						crumb := e.PageTitle
+						if e.Section != "" {
+							crumb += " › " + e.Section
+						}
+						ui.Badge(crumb).Style(s.NoShrink(true))
+					})
 				})
-			})
-		}
+			}
+		})
 	})
 }
 

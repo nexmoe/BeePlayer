@@ -42,7 +42,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 						"Enable advanced settings",
 						"Unlock logging controls, custom mpv.conf directory, and raw mpv user options.",
 						"advanced", "mpv", "enable",
-					),
+					).WithIcon("advanced"),
 				},
 			},
 			{
@@ -54,7 +54,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 						"Enable logging",
 						"Write diagnostic logs to disk for troubleshooting.",
 						"logging", "log",
-					),
+					).WithIcon("terminal"),
 					SelectRow(cfg, config.KeyLogLevel,
 						"Log level",
 						"Minimum severity recorded in BeePlayer logs.",

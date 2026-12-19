@@ -46,13 +46,13 @@ type PlaySliderProps struct {
 }
 
 const (
-	playSliderKnobW     = 3.5
-	playSliderKnobH     = 14.0
-	playSliderKnobHover = 17.0
-	playSliderLoopHFrac = 0.75
-	playSliderBarH      = 4.0
-	playSliderBarHoverH = 5.5
-	playSliderHitMargin = 7.0
+	playSliderKnobW      = 3.0
+	playSliderKnobHoverW = 4.0
+	playSliderKnobH      = 15.0
+	playSliderKnobHoverH = 16.0
+	playSliderLoopHFrac  = 0.75
+	playSliderBarH       = 3.0
+	playSliderHitMargin  = 7.0
 )
 
 // SliderValueAtX maps a local X coordinate in [0, width] to a timestamp in [0, duration].
@@ -182,13 +182,13 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		Focusable().
 		Role(ui.RoleSlider).
 		Label("Playback Position").
-		BaseStyle(s.Of(
+		Style(s.Of(
 			s.Grow(1),
 			s.MinWidth(80),
 			s.Cursor(s.CursorPointer),
 		)).
 		Style(s.Dynamic(func() s.Attr {
-			h := float32(22)
+			h := float32(20)
 			if props.Compact != nil && props.Compact() {
 				h = 18
 			}
@@ -360,82 +360,101 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		}
 
 		expand := hoverScale.Peek()
-		barH := float32(playSliderBarH) + float32(playSliderBarHoverH-playSliderBarH)*expand
+		dark := isDarkPalette(pal)
+		barH := float32(playSliderBarH)
 		barY := r.Y + (r.H-barH)/2
 		barRect := ui.Rect{X: r.X, Y: barY, W: r.W, H: barH}
 		barRadius := barH / 2
 
-		// 1. Base track
-		p.Fill(barRect, pal.SliderTrack, barRadius)
+		unfilledCol := s.RGBA(255, 255, 255, 0.25)
+		filledCol := s.RGBA(255, 255, 255, 0.75)
+		bufferCol := s.RGBA(255, 255, 255, 0.40)
+		if !dark {
+			unfilledCol = s.RGBA(0, 0, 0, 0.20)
+			filledCol = s.RGBA(0, 0, 0, 0.70)
+			bufferCol = s.RGBA(0, 0, 0, 0.32)
+		}
 
-		if dur > 0 {
-			// 2. Buffered range bar
+		if dur <= 0 {
+			p.Fill(barRect, unfilledCol, barRadius)
+			return
+		}
+
+		knobW := float32(playSliderKnobW) + float32(playSliderKnobHoverW-playSliderKnobW)*expand
+		knobH := float32(playSliderKnobH) + float32(playSliderKnobHoverH-playSliderKnobH)*expand
+		playCenterX := float32(SliderXForValue(pos, dur, float64(r.W)))
+		knobX := r.X + playCenterX - knobW/2
+		knobY := r.Y + (r.H-knobH)/2
+
+		// 1. Base track (leaving a crisp 1px clearance around the vertical pill thumb in dark mode per PlaySliderCell.swift)
+		if dark {
+			leftTrackEnd := max(r.X, knobX-1)
+			rightTrackStart := min(r.X+r.W, knobX+knobW+1)
+			if leftTrackEnd > r.X {
+				p.Fill(ui.Rect{X: r.X, Y: barY, W: leftTrackEnd - r.X, H: barH}, filledCol, barRadius)
+			}
+			if rightTrackStart < r.X+r.W {
+				p.Fill(ui.Rect{X: rightTrackStart, Y: barY, W: (r.X + r.W) - rightTrackStart, H: barH}, unfilledCol, barRadius)
+			}
+			// 2. Buffered range bar (to the right of the play knob)
+			if buf > pos {
+				bufEnd := r.X + min(r.W, float32(SliderXForValue(min(dur, buf), dur, float64(r.W))))
+				if bufEnd > rightTrackStart {
+					p.Fill(ui.Rect{X: rightTrackStart, Y: barY, W: bufEnd - rightTrackStart, H: barH}, bufferCol, barRadius)
+				}
+			}
+		} else {
+			p.Fill(barRect, unfilledCol, barRadius)
 			if buf > 0 {
 				bufX := float32(SliderXForValue(min(dur, buf), dur, float64(r.W)))
 				if bufX > 0 {
-					p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, bufX), H: barH}, pal.SliderBuffer, barRadius)
+					p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, bufX), H: barH}, bufferCol, barRadius)
 				}
 			}
-
-			// 3. Played progress bar
-			playCenterX := float32(SliderXForValue(pos, dur, float64(r.W)))
 			if playCenterX > 0 {
-				p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, playCenterX), H: barH}, pal.SliderFill, barRadius)
+				p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, playCenterX), H: barH}, filledCol, barRadius)
 			}
-
-			// 4. A-B loop highlighted segment
-			if loopStatus == model.LoopBSet {
-				aX := float32(SliderXForValue(loopA, dur, float64(r.W)))
-				bX := float32(SliderXForValue(loopB, dur, float64(r.W)))
-				loX, hiX := min(aX, bX), max(aX, bX)
-				if hiX-loX > 1 {
-					p.Fill(ui.Rect{X: r.X + loX, Y: barY, W: hiX - loX, H: barH}, pal.SliderABLoop, barRadius)
-				}
-			}
-
-			// 5. Chapter tick markers
-			if showChapters && len(chapters) > 1 {
-				tickColor := pal.WindowBg.Alpha(0.75)
-				for _, ch := range chapters[1:] {
-					if ch.Time <= 0 || ch.Time >= dur {
-						continue
-					}
-					tx := r.X + float32(SliderXForValue(ch.Time, dur, float64(r.W)))
-					p.Fill(ui.Rect{X: tx - 0.75, Y: barY - 0.5, W: 1.5, H: barH + 1}, tickColor, 0.5)
-				}
-			}
-
-			// 6. A-B loop knobs (shorter than primary knob per IINA PlaySliderLoopKnob)
-			loopKnobW := float32(playSliderKnobW)
-			loopKnobH := float32(playSliderKnobH * playSliderLoopHFrac)
-			loopKnobY := r.Y + (r.H-loopKnobH)/2
-			if loopStatus == model.LoopASet || loopStatus == model.LoopBSet {
-				aX := r.X + float32(SliderXForValue(loopA, dur, float64(r.W))) - loopKnobW/2
-				p.Fill(ui.Rect{X: aX, Y: loopKnobY, W: loopKnobW, H: loopKnobH}, pal.Accent, 1.5)
-			}
-			if loopStatus == model.LoopBSet {
-				bX := r.X + float32(SliderXForValue(loopB, dur, float64(r.W))) - loopKnobW/2
-				p.Fill(ui.Rect{X: bX, Y: loopKnobY, W: loopKnobW, H: loopKnobH}, pal.Accent, 1.5)
-			}
-
-			// 7. Primary play knob (smoothly expands on hover/drag)
-			knobW := float32(playSliderKnobW) + 1.5*expand
-			knobH := float32(playSliderKnobH) + float32(playSliderKnobHover-playSliderKnobH)*expand
-			knobX := r.X + playCenterX - knobW/2
-			knobY := r.Y + (r.H-knobH)/2
-			knobRect := ui.Rect{X: knobX, Y: knobY, W: knobW, H: knobH}
-			if !p.Theme().Dark {
-				p.Shadow(knobRect, knobW/2, 0, 0.5, 2, 0, s.RGBA(0, 0, 0, 0.35))
-			}
-			knobColor := pal.SliderFill
-			if dragTarget == SliderDragPlay {
-				knobColor = pal.AccentText
-				if !p.Theme().Dark {
-					knobColor = pal.TextPrimary
-				}
-			}
-			p.Fill(knobRect, knobColor, knobW/2)
 		}
+
+		// 4. A-B loop highlighted segment
+		if loopStatus == model.LoopBSet {
+			aX := float32(SliderXForValue(loopA, dur, float64(r.W)))
+			bX := float32(SliderXForValue(loopB, dur, float64(r.W)))
+			loX, hiX := min(aX, bX), max(aX, bX)
+			if hiX-loX > 1 {
+				p.Fill(ui.Rect{X: r.X + loX, Y: barY, W: hiX - loX, H: barH}, pal.SliderABLoop, barRadius)
+			}
+		}
+
+		// 5. Chapter tick markers
+		if showChapters && len(chapters) > 1 {
+			tickColor := pal.WindowBg.Alpha(0.75)
+			for _, ch := range chapters[1:] {
+				if ch.Time <= 0 || ch.Time >= dur {
+					continue
+				}
+				tx := r.X + float32(SliderXForValue(ch.Time, dur, float64(r.W)))
+				p.Fill(ui.Rect{X: tx - 0.5, Y: barY, W: 1, H: barH}, tickColor, 0)
+			}
+		}
+
+		// 6. A-B loop knobs (shorter than primary knob per IINA PlaySliderLoopKnob)
+		loopKnobW := float32(playSliderKnobW)
+		loopKnobH := float32(playSliderKnobH * playSliderLoopHFrac)
+		loopKnobY := r.Y + (r.H-loopKnobH)/2
+		if loopStatus == model.LoopASet || loopStatus == model.LoopBSet {
+			aX := r.X + float32(SliderXForValue(loopA, dur, float64(r.W))) - loopKnobW/2
+			p.Fill(ui.Rect{X: aX, Y: loopKnobY, W: loopKnobW, H: loopKnobH}, pal.Accent, loopKnobW/2)
+		}
+		if loopStatus == model.LoopBSet {
+			bX := r.X + float32(SliderXForValue(loopB, dur, float64(r.W))) - loopKnobW/2
+			p.Fill(ui.Rect{X: bX, Y: loopKnobY, W: loopKnobW, H: loopKnobH}, pal.Accent, loopKnobW/2)
+		}
+
+		// 7. Primary play knob: iconic IINA slim white vertical capsule (3x15px, 4x16px hovered/dragged)
+		knobRect := ui.Rect{X: knobX, Y: knobY, W: knobW, H: knobH}
+		p.Shadow(knobRect, knobW/2, 0, 0.5, 2, 0, s.RGBA(0, 0, 0, 0.35))
+		p.Fill(knobRect, s.RGB(255, 255, 255), knobW/2)
 	})
 
 	// Subscribe reactively to all tracked values so the custom painter repaints on changes.

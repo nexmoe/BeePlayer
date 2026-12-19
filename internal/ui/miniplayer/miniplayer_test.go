@@ -100,17 +100,30 @@ func TestMiniPlayerRenderAndHoverControls(t *testing.T) {
 	})
 
 	returnedToMain := false
-	mp := New(core, cfg, beeui.AppActions{
-		ToggleMusicMode: func(*player.Core) { returnedToMain = true },
-	})
+	// Given a player with media loaded, when the MiniPlayer is constructed
+	// inside a view, then its initial media appears without reactive writes.
+	var mp *MiniPlayerWindow
+	tt := ui.NewTester(func() {
+		if mp == nil {
+			mp = New(core, cfg, beeui.AppActions{
+				ToggleMusicMode: func(*player.Core) { returnedToMain = true },
+			})
+			core.Info.Update(func(sn *player.Snapshot) { sn.MediaTitle = "Moonlight Sonata (Live)" })
+		}
+		mp.View()
+	}, 320, 560)
 	t.Cleanup(mp.Close)
-
-	tt := ui.NewTester(mp.View, 320, 560)
 	t.Cleanup(tt.Close)
 
 	// Default non-hovered state shows media info title + artist/album.
-	if !tt.HasText("Moonlight Sonata") || !tt.HasText("Beethoven — Piano Works") {
+	if !tt.HasText("Moonlight Sonata (Live)") || !tt.HasText("Beethoven — Piano Works") {
 		t.Fatalf("expected media info texts, got %v", tt.Texts())
+	}
+
+	core.Info.Update(func(sn *player.Snapshot) { sn.MediaTitle = "Piano Sonata" })
+	tt.Frame()
+	if !tt.HasText("Piano Sonata") {
+		t.Fatalf("expected the mounted view to show the new title, got %v", tt.Texts())
 	}
 
 	// Hover reveals transport controls, playlist toggle, and return-to-main button.

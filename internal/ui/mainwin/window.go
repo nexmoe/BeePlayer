@@ -2,6 +2,7 @@
 package mainwin
 
 import (
+	"math"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -22,11 +24,86 @@ import (
 )
 
 const (
-	defaultWindowWidth  = 960
-	defaultWindowHeight = 540
+	defaultWindowWidth  = 800
+	defaultWindowHeight = 450
 	minWindowWidth      = 320
 	minWindowHeight     = 200
 )
+
+// ComputeInitialVideoBounds computes a centered, aspect-preserving window rectangle
+// for a video of size videoW×videoH inside workArea, clamped to ~75% of workArea
+// (or 100% for ResizeWindowOptionFitScreen) matching real IINA's clean proportions.
+func ComputeInitialVideoBounds(videoW, videoH int, workArea mygo.Rectangle, option config.ResizeWindowOption) (mygo.Rectangle, bool) {
+	if videoW <= 0 || videoH <= 0 {
+		return mygo.Rectangle{}, false
+	}
+	aspect := float64(videoW) / float64(videoH)
+	if aspect <= 0 || math.IsNaN(aspect) || math.IsInf(aspect, 0) {
+		return mygo.Rectangle{}, false
+	}
+
+	targetW := float64(videoW)
+	targetH := float64(videoH)
+	clampFrac := 0.75
+
+	switch option {
+	case config.ResizeWindowOptionFitScreen:
+		clampFrac = 1.0
+		if workArea.Width > 0 && workArea.Height > 0 {
+			targetW = float64(workArea.Width)
+			targetH = targetW / aspect
+		}
+	case config.ResizeWindowOptionVideoSize05:
+		targetW *= 0.5
+		targetH *= 0.5
+	case config.ResizeWindowOptionVideoSize15:
+		targetW *= 1.5
+		targetH *= 1.5
+	case config.ResizeWindowOptionVideoSize20:
+		targetW *= 2.0
+		targetH *= 2.0
+	default: // ResizeWindowOptionVideoSize10
+	}
+
+	maxW := float64(defaultWindowWidth)
+	maxH := float64(defaultWindowHeight)
+	if workArea.Width > 0 && workArea.Height > 0 {
+		maxW = max(float64(minWindowWidth), float64(workArea.Width)*clampFrac)
+		maxH = max(float64(minWindowHeight), float64(workArea.Height)*clampFrac)
+	}
+
+	// Clamp down to maxW×maxH while preserving exact aspect ratio.
+	if targetW > maxW || targetH > maxH {
+		scale := min(maxW/targetW, maxH/targetH)
+		targetW *= scale
+		targetH *= scale
+	}
+
+	// Ensure at least minWindowWidth/minWindowHeight while keeping aspect ratio.
+	if targetW < minWindowWidth {
+		targetW = minWindowWidth
+		targetH = targetW / aspect
+	}
+	if targetH < minWindowHeight {
+		targetH = minWindowHeight
+		targetW = targetH * aspect
+	}
+	// Re-clamp inside workArea if minimum bump exceeded bounds.
+	if workArea.Width > 0 && workArea.Height > 0 && (targetW > float64(workArea.Width) || targetH > float64(workArea.Height)) {
+		scale := min(float64(workArea.Width)/targetW, float64(workArea.Height)/targetH)
+		targetW *= scale
+		targetH *= scale
+	}
+
+	w := max(minWindowWidth, int(math.Round(targetW)))
+	h := max(minWindowHeight, int(math.Round(targetH)))
+	x, y := 0, 0
+	if workArea.Width > 0 && workArea.Height > 0 {
+		x = workArea.X + (workArea.Width-w)/2
+		y = workArea.Y + (workArea.Height-h)/2
+	}
+	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}, true
+}
 
 // MainWindow is BeePlayer's 1:1 IINA MainWindowController equivalent built with MyGo native UI.
 type MainWindow struct {
@@ -38,14 +115,17 @@ type MainWindow struct {
 	pip        platform.PIPController
 	extras     platform.PlatformExtras
 
-	mu         sync.Mutex
-	win        *mygo.Window
-	blackouts  []*mygo.Window
-	unsubs     []func()
-	viewCtx    *ui.Context
-	closed     atomic.Bool
-	fadeCancel func()
-	osdCancel  func()
+	mu              sync.Mutex
+	win             *mygo.Window
+	blackouts       []*mygo.Window
+	unsubs          []func()
+	viewCtx         *ui.Context
+	closed          atomic.Bool
+	fadeCancel      func()
+	osdCancel       func()
+	resizedForVideo bool
+	lastVideoW      int
+	lastVideoH      int
 
 	// Platform flag (defaults to runtime.GOOS, overridable in tests)
 	goos string
@@ -98,6 +178,8 @@ type MainWindow struct {
 	osdPosSig         *ui.Signal[components.OSDPosition]
 	peekStateSig      *ui.Signal[components.ThumbnailPeekState]
 	fileDragOverSig   *ui.Signal[bool]
+	rootDataDragOver  bool
+	edgeDataDragOver  bool
 	cropActiveSig     *ui.Signal[bool]
 	cropStateSig      *ui.Signal[CropState]
 	wasPausedBeforeOp bool
@@ -201,6 +283,7 @@ func (w *MainWindow) Open() {
 		MinWidth:        minWindowWidth,
 		MinHeight:       minWindowHeight,
 		TitleBarStyle:   mygo.TitleBarHiddenInset,
+		TitleBarHeight:  38,
 		BackgroundColor: "#000000",
 		AlwaysOnTop:     onTop,
 		FullScreen:      w.cfg.Bool(config.KeyFullScreenWhenOpen),
@@ -237,11 +320,13 @@ func (w *MainWindow) Open() {
 		w.cleanup()
 	})
 
-	// Apply saved initial window geometry if configured.
+	// Apply saved initial window geometry if configured; otherwise fit initial video aspect cleanly.
 	if rawGeom := w.cfg.String(config.KeyInitialWindowSizePosition); rawGeom != "" {
 		if g, ok := model.ParseGeometry(rawGeom); ok {
 			w.positioner.Apply(win, g)
 		}
+	} else {
+		w.maybeResizeWindowForVideo(w.snapSig.Peek())
 	}
 }
 
@@ -532,6 +617,52 @@ func (w *MainWindow) rememberWindowPosition() {
 	w.positioner.Remember(mygo.Screen.DisplayMatching(bounds), bounds)
 }
 
+// maybeResizeWindowForVideo resizes and centers the window to match arriving video
+// dimensions (clamped cleanly to ~75% of WorkArea while preserving exact aspect ratio),
+// respecting KeyResizeWindowTiming and KeyResizeWindowOption.
+func (w *MainWindow) maybeResizeWindowForVideo(snap player.Snapshot) {
+	if snap.VideoWidth <= 0 || snap.VideoHeight <= 0 || !mygo.App.IsReady() {
+		return
+	}
+	win := w.Window()
+	if win == nil || win.IsDestroyed() || win.IsFullScreen() || win.IsMinimized() {
+		return
+	}
+	if w.cfg.String(config.KeyInitialWindowSizePosition) != "" {
+		return
+	}
+	timing := readEnum[config.ResizeWindowTiming](w.cfg, config.KeyResizeWindowTiming, config.ResizeWindowTimingOnlyWhenOpen)
+	if timing == config.ResizeWindowTimingNever {
+		return
+	}
+
+	w.mu.Lock()
+	alreadyResized := w.resizedForVideo
+	sameDims := w.lastVideoW == snap.VideoWidth && w.lastVideoH == snap.VideoHeight
+	if timing == config.ResizeWindowTimingOnlyWhenOpen && alreadyResized {
+		w.mu.Unlock()
+		return
+	}
+	if timing == config.ResizeWindowTimingAlways && alreadyResized && sameDims {
+		w.mu.Unlock()
+		return
+	}
+	w.resizedForVideo = true
+	w.lastVideoW = snap.VideoWidth
+	w.lastVideoH = snap.VideoHeight
+	w.mu.Unlock()
+
+	opt := readEnum[config.ResizeWindowOption](w.cfg, config.KeyResizeWindowOption, config.ResizeWindowOptionVideoSize10)
+	disp := mygo.Screen.DisplayMatching(win.Bounds())
+	workArea := disp.WorkArea
+	if workArea.Width <= 0 || workArea.Height <= 0 {
+		workArea = disp.Bounds
+	}
+	if rect, ok := ComputeInitialVideoBounds(snap.VideoWidth, snap.VideoHeight, workArea, opt); ok {
+		w.positioner.ApplyBounds(win, rect)
+	}
+}
+
 func (w *MainWindow) cleanup() {
 	if !w.closed.CompareAndSwap(false, true) {
 		return
@@ -599,6 +730,7 @@ func (w *MainWindow) bindSubscriptions() {
 					if title != win.Title() {
 						win.SetTitle(title)
 					}
+					w.maybeResizeWindowForVideo(snap)
 				}
 			})
 		}))
@@ -900,7 +1032,7 @@ func titleFromSnapshot(snap player.Snapshot) string {
 //  2. Plugin overlay hook (actions.RenderPluginOverlay)
 //  3. Interactive Crop overlay (when active)
 //  4. Titlebar + OSC + ThumbnailPeek + OSDView + BufferIndicator + AdditionalInfo
-//  5. Leading & Trailing Sidebars (sidebars.RenderLeading / sidebars.RenderTrailing)
+//  5. Unified Trailing (right-side) Sidebar (sidebars.RenderTrailing) + right-edge playlist drop reveal
 func (w *MainWindow) view() {
 	c := ui.Current()
 	w.mu.Lock()
@@ -923,6 +1055,19 @@ func (w *MainWindow) view() {
 			c.SetMotion(ui.MotionReduced)
 		} else {
 			c.SetMotion(ui.MotionSystem)
+		}
+	})
+
+	// Sync MyGo's context theme with BeePlayer's theme preference so Liquid Glass
+	// shaders render authentic dark glass in Dark mode even if macOS is in Light mode.
+	ui.Effect(func() {
+		switch w.themePrefSig.Get() {
+		case config.ThemeDark:
+			c.SetTheme(ui.DarkTheme())
+		case config.ThemeLight:
+			c.SetTheme(ui.LightTheme())
+		default:
+			c.SetTheme(nil)
 		}
 	})
 
@@ -1004,7 +1149,7 @@ func (w *MainWindow) view() {
 			)).
 			Children(func() {
 				// 4a. Titlebar (also integrates Top OSC when oscPosition == Top)
-				w.renderTitlebar(titleBar)
+				w.renderTitlebar(titleBar, winSize)
 
 				// 4b. Floating / Bottom-overlaid / Minimal OSC
 				w.renderOverlayOSC(winSize)
@@ -1029,11 +1174,11 @@ func (w *MainWindow) view() {
 					Palette:        w.palette,
 					TopInset: func() float32 {
 						tb := titleBar.Get()
-						base := max(tb.Height, float32(34))
+						base := max(tb.Height, float32(38))
 						if w.oscPosSig.Get() == config.OSCPositionTop {
 							base += 34
 						}
-						return base + 12
+						return base + 14
 					},
 					OnRevealFile: func(path string) {
 						if w.actions.ShowExternalFile != nil {
@@ -1095,8 +1240,60 @@ func (w *MainWindow) view() {
 				})
 			})
 
-		// Layer 5: Leading & Trailing Sidebars
+		// Layer 5: Unified right-side sidebar only (no left-side sidebar) + right-edge media drag reveal
 		if w.sidebars != nil {
+			// Right-edge drop-reveal target: PassThrough during normal playback so it never
+			// intercepts clicks/scrolls, and active while dragging transfer data across the window
+			// so dragging media files toward the right edge opens the unified right-side playlist panel.
+			// (OS file drags are also handled immediately via root.OnFileDragMove.)
+			edgeHovered := ui.NewSignal(false)
+			urlOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.URIList, transfer.FileList}}
+			ui.Box().
+				Label("Right Edge Playlist Drop Zone").
+				PassThrough(func() bool {
+					return !w.fileDragOverSig.Get() || w.cropActiveSig.Get() || w.isSidebarShowing(appuib.SidebarPlaylist)
+				}).
+				Style(s.Dynamic(func() s.Attr {
+					pal := w.palette()
+					zoneW := RightEdgeDropZoneWidth(winSize.Get().Width)
+					attrs := []s.Attr{
+						s.Position(s.Absolute),
+						s.Top(0), s.Right(0), s.Bottom(0),
+						s.Width(zoneW),
+					}
+					if edgeHovered.Get() && !w.isSidebarShowing(appuib.SidebarPlaylist) {
+						attrs = append(attrs,
+							s.Background(pal.Accent.Alpha(0.10)),
+							s.BorderWidth(0, 0, 0, 2),
+							s.BorderColor(pal.Accent.Alpha(0.55)),
+						)
+					}
+					return s.Of(attrs...)
+				})).
+				OnDataDragOver(func(offer transfer.Offer, over bool) {
+					edgeHovered.Set(over)
+					w.edgeDataDragOver = over
+					w.fileDragOverSig.Set(w.rootDataDragOver || w.edgeDataDragOver)
+					if over {
+						w.openRightPlaylistForDrag(offer.Files)
+					}
+				}).
+				OnDataDrop(urlOpts, func(drop transfer.Drop) {
+					edgeHovered.Set(false)
+					w.rootDataDragOver = false
+					w.edgeDataDragOver = false
+					w.fileDragOverSig.Set(false)
+					if files, err := drop.Data.Files(); err == nil && len(files) > 0 {
+						w.openRightPlaylistForDrag(files)
+						w.HandleDroppedPaths(files)
+						return
+					}
+					if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
+						w.openRightPlaylistForDrag(urls)
+						w.HandleDroppedPaths(urls)
+					}
+				})
+
 			ui.Box().
 				PassThrough(true).
 				Style(s.Of(
@@ -1104,11 +1301,23 @@ func (w *MainWindow) view() {
 					s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 				)).
 				Children(func() {
-					w.sidebars.RenderLeading()
 					w.sidebars.RenderTrailing()
 				})
 		}
 	})
+}
+
+func (w *MainWindow) showSidebarTab(tab appuib.SidebarTab) {
+	if w.isSidebarShowing(tab) {
+		return
+	}
+	if w.sidebars != nil {
+		w.sidebars.Show(tab)
+		return
+	}
+	if w.actions.ToggleSidebar != nil {
+		w.actions.ToggleSidebar(w.core, tab)
+	}
 }
 
 func (w *MainWindow) toggleSidebarTab(tab appuib.SidebarTab) {

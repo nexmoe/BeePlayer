@@ -10,23 +10,29 @@ import (
 
 func (c *Core) Play() error { return c.Resume() }
 func (c *Core) Resume() error {
-	if err := c.requireMPV(); err != nil {
-		return err
-	}
-	if err := c.MPV.SetFlag("pause", false); err != nil {
-		return err
-	}
-	c.osd(model.OSDResume, "")
-	return nil
+	return c.setPaused(false, model.StatePaused, model.OSDResume)
 }
 func (c *Core) Pause() error {
+	return c.setPaused(true, model.StatePlaying, model.OSDPause)
+}
+
+func (c *Core) setPaused(paused bool, from model.PlayerState, badge model.OSDType) error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	if err := c.MPV.SetFlag("pause", true); err != nil {
+	// FileLoaded initializes State before mpv starts playback. Keep transport
+	// requests during that window quiet, along with redundant pause settings.
+	showOSD := c.playbackStarted.Load() && c.Info.Snapshot().State == from
+	if showOSD {
+		current, err := c.MPV.GetFlag("pause")
+		showOSD = err == nil && current != paused
+	}
+	if err := c.MPV.SetFlag("pause", paused); err != nil {
 		return err
 	}
-	c.osd(model.OSDPause, "")
+	if showOSD {
+		c.osd(badge, "")
+	}
 	return nil
 }
 func (c *Core) TogglePause() error {

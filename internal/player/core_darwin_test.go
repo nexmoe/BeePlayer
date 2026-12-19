@@ -4,14 +4,15 @@ package player
 
 import (
 	"encoding/binary"
-	"github.com/egoist/mygo"
-	"github.com/nexmoe/BeePlayer/internal/config"
-	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
@@ -51,6 +52,123 @@ func TestUserCanControlAndShutDownRealPlayer(t *testing.T) {
 	}
 	if c.Info.Snapshot().State != model.StateShutDown {
 		t.Fatal("terminal state not published")
+	}
+}
+
+func TestUserOnlySeesPauseOSDForPlaybackChanges(t *testing.T) {
+	// Given a real player opening a video.
+	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		t.Skip("IINA libmpv unavailable")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := mpv.LoadLibrary(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCore(1, CoreDeps{
+		MPV:            mpv.NewNativeController(lib),
+		PreInitOptions: map[string]string{"pause": "no"},
+	})
+	defer c.Shutdown()
+	messages := make(chan model.OSDType, 8)
+	defer c.Info.OnOSD(func(msg model.OSDMessage) {
+		if msg.Type == model.OSDPause || msg.Type == model.OSDResume {
+			messages <- msg.Type
+		}
+	})()
+	// When startup synchronizes pause and resume as the file loads, before
+	// the mpv playback restart event has reported that frames are ready.
+	startup := make(chan error, 1)
+	changed := make(chan struct{}, 1)
+	var loaded atomic.Bool
+	defer c.Info.OnChange(func() {
+		if c.Info.Snapshot().State == model.StatePlaying && loaded.CompareAndSwap(false, true) {
+			if err := c.Pause(); err != nil {
+				startup <- err
+				return
+			}
+			startup <- c.Resume()
+		}
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})()
+	waitForState := func(want model.PlayerState, advanced bool) {
+		t.Helper()
+		timeout := time.NewTimer(5 * time.Second)
+		defer timeout.Stop()
+		for {
+			sn := c.Info.Snapshot()
+			if sn.State == want && (!advanced || sn.Position > 0) {
+				return
+			}
+			select {
+			case <-changed:
+			case <-timeout.C:
+				t.Fatalf("expected playback state %v, got %v at %.3fs", want, sn.State, sn.Position)
+			}
+		}
+	}
+	noBadge := func(stage string) {
+		t.Helper()
+		select {
+		case msg := <-messages:
+			t.Fatalf("%s displayed %q", stage, msg)
+		default:
+		}
+	}
+	if c.OpenURLs([]string{"av://lavfi:color=c=red:s=64x64:r=10"}) != 1 {
+		t.Fatal("could not open test video")
+	}
+	select {
+	case err := <-startup:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("startup controls did not run, state is %v", c.Info.Snapshot().State)
+	}
+
+	// Then startup is silent and playback advances.
+	waitForState(model.StatePlaying, true)
+	noBadge("startup")
+
+	// View lifecycle and property updates are silent even during playback.
+	c.VideoPlayer().Pause()
+	waitForState(model.StatePaused, false)
+	noBadge("view pause")
+	c.Engine.Play()
+	waitForState(model.StatePlaying, false)
+	noBadge("view resume")
+
+	// The user's transport actions each display their own badge once.
+	for _, step := range []struct {
+		action func() error
+		state  model.PlayerState
+		badge  model.OSDType
+	}{
+		{c.Pause, model.StatePaused, model.OSDPause},
+		{c.Resume, model.StatePlaying, model.OSDResume},
+	} {
+		if err := step.action(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-messages:
+			if got != step.badge {
+				t.Fatalf("expected %q badge, got %q", step.badge, got)
+			}
+		default:
+			t.Fatalf("missing %q badge", step.badge)
+		}
+		waitForState(step.state, false)
+		if err := step.action(); err != nil {
+			t.Fatal(err)
+		}
+		noBadge("repeating the command")
 	}
 }
 

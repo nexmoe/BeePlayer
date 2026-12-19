@@ -91,7 +91,7 @@ func (s *SoftwareSurface) Render(w, h int) (ui.VideoPicture, error) {
 	return video.PictureBGRA(pix, stride, w, h), nil
 }
 
-// renderInto renders into a writable, pixel-aligned BGRA target.
+// renderInto writes top-down BGRA rows for MyGo's software and IOSurface pictures.
 func (s *SoftwareSurface) renderInto(pix []byte, w, h, stride int) error {
 	wh := [2]int32{int32(w), int32(h)}
 	st := uintptr(stride)

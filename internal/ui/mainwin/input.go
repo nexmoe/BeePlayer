@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
+	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 )
 
 var subtitleExtensions = map[string]bool{
@@ -238,21 +239,36 @@ func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 		return w.handleKeyEvent(ev)
 	})
 
-	// File drag-and-drop (media files open/enqueue; subtitle files load immediately)
+	// File drag-and-drop (media files open/enqueue; subtitle files load immediately).
+	// Dragging media files toward the right edge opens the unified right-side playlist panel.
 	root.OnFileDragOver(func(over bool) {
 		w.fileDragOverSig.Set(over)
+	})
+	root.OnFileDragMove(func(at ui.Point) {
+		if IsInRightEdgeDropZone(at.X, c.Size().Peek().Width) {
+			w.openRightPlaylistForDrag(nil)
+		}
 	})
 	root.OnFileDrop(func(files []string) {
 		w.fileDragOverSig.Set(false)
 		w.HandleDroppedPaths(files)
 	})
 
-	// URL drag-and-drop via MyGo transfer.Data
+	// URL / transfer data drag-and-drop via MyGo transfer.Data
 	urlOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.URIList, transfer.FileList}}
-	root.OnDataDragOver(func(_ transfer.Offer, in bool) {
-		w.fileDragOverSig.Set(in)
+	root.OnDataDragOver(func(offer transfer.Offer, in bool) {
+		w.rootDataDragOver = in
+		w.fileDragOverSig.Set(w.rootDataDragOver || w.edgeDataDragOver)
+		if !in {
+			return
+		}
+		if len(offer.Files) > 0 && !HasMediaPath(offer.Files) {
+			return
+		}
 	})
 	root.OnDataDrop(urlOpts, func(drop transfer.Drop) {
+		w.rootDataDragOver = false
+		w.edgeDataDragOver = false
 		w.fileDragOverSig.Set(false)
 		if files, err := drop.Data.Files(); err == nil && len(files) > 0 {
 			w.HandleDroppedPaths(files)
@@ -374,6 +390,40 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 		return false
 	}
 	return w.core.HandleKeyEvent(keyStr)
+}
+
+// RightEdgeDropZoneWidth returns the right-edge reveal strip width in DIPs.
+func RightEdgeDropZoneWidth(winW float32) float32 {
+	if winW <= 0 {
+		return 96
+	}
+	return max(float32(80), min(float32(140), winW*0.22))
+}
+
+// IsInRightEdgeDropZone reports whether x lies inside the right-edge playlist reveal zone.
+func IsInRightEdgeDropZone(x, winW float32) bool {
+	if winW <= 0 {
+		return false
+	}
+	return x >= winW-RightEdgeDropZoneWidth(winW)
+}
+
+// HasMediaPath reports whether paths contains at least one non-subtitle media file or URL.
+func HasMediaPath(paths []string) bool {
+	_, media := SplitDroppedPaths(paths)
+	return len(media) > 0
+}
+
+// openRightPlaylistForDrag reveals the unified right-side playlist panel when
+// media files are dragged toward the right edge of the window (skipping pure subtitle drags).
+func (w *MainWindow) openRightPlaylistForDrag(paths []string) {
+	if w.cropActiveSig.Peek() {
+		return
+	}
+	if len(paths) > 0 && !HasMediaPath(paths) {
+		return
+	}
+	w.showSidebarTab(appuib.SidebarPlaylist)
 }
 
 // HandleDroppedPaths loads any dropped subtitle files immediately via LoadExternalSubtitle

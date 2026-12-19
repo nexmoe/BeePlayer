@@ -4,12 +4,13 @@ package render
 
 import (
 	"fmt"
-	"github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	"image/color"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
@@ -35,7 +36,7 @@ func TestUserCanRenderAFrameWithInstalledLibmpv(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	rt := e.surface.(*renderThreadSurface)
+	rt := e.surface.(*asyncSurface).thread
 	backend := make(chan string, 1)
 	rt.calls <- func() {
 		switch s := rt.surface.(type) {
@@ -46,7 +47,7 @@ func TestUserCanRenderAFrameWithInstalledLibmpv(t *testing.T) {
 		}
 	}
 	t.Logf("surface: %s", <-backend)
-	// When a user requests a software-rendered viewport.
+	// When a user requests a video viewport.
 	e.SetViewportSize(64, 64, 1)
 	_, changed, ok := e.Frame(time.Now())
 	// Then libmpv produces a picture and leaves it stable until the next frame.
@@ -59,176 +60,98 @@ func TestUserCanRenderAFrameWithInstalledLibmpv(t *testing.T) {
 	}
 }
 
-func TestUserCanSeeDecodedVideo(t *testing.T) {
-	// Given a real mpv instance and an in-memory red video source.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA is not installed")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	lib, err := mpv.LoadLibrary(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctrl := mpv.NewNativeController(lib)
-	if err = ctrl.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer ctrl.Shutdown()
-	engine := NewMPVRenderEngine()
-	if err = engine.AttachMPV(ctrl); err != nil {
-		t.Fatal(err)
-	}
-	defer engine.Close()
-	events := make(chan mpv.Event, 100)
-	ctrl.SetEventCallback(func(e mpv.Event) {
-		select {
-		case events <- e:
-		default:
-		}
-	})
-	if err = ctrl.LoadFile("av://lavfi:color=c=red:s=64x64:r=1"); err != nil {
-		t.Fatal(err)
-	}
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case ev := <-events:
-			if ev.Type == mpv.EventEndFile {
-				t.Fatalf("media failed: %d", ev.Error)
+func TestUserSeesVideoUpright(t *testing.T) {
+	for _, backend := range []string{"CGL/IOSurface", "software"} {
+		t.Run("user sees red above blue with "+backend, func(t *testing.T) {
+			// Given libmpv and a clip with a red top half and blue bottom half.
+			const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				t.Skip("IINA is not installed")
+			} else if err != nil {
+				t.Fatal(err)
 			}
-			if ev.Type == mpv.EventFileLoaded {
-				goto loaded
+			lib, err := mpv.LoadLibrary(path)
+			if err != nil {
+				t.Fatal(err)
 			}
-		case <-timer.C:
-			t.Fatal("timed out loading test video")
-		}
-	}
-loaded:
-	// When the user views the video, the UI displays red pixels.
-	engine.SetViewportSize(64, 64, 1)
-	wakes := make(chan struct{}, 1)
-	engine.SetWake(func() {
-		select {
-		case wakes <- struct{}{}:
-		default:
-		}
-	})
-	player := ui.NewEngineVideoPlayer(engine)
-	tester := ui.NewTester(func() { ui.Video(player).Fit(ui.FillBox).Style(style.Width(64), style.Height(64)) }, 64, 64)
-	defer tester.Close()
-	defer player.Close()
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		tester.Frame()
-		pixel := tester.Image().RGBAAt(32, 32)
-		if pixel.R > 200 && pixel.G < 30 && pixel.B < 30 {
-			rt := engine.surface.(*renderThreadSurface)
-			result := make(chan string, 1)
-			rt.calls <- func() {
-				switch s := rt.surface.(type) {
-				case *fallbackSurface:
-					result <- fmt.Sprintf("%T", s.primary)
-				default:
-					result <- fmt.Sprintf("%T", s)
+			ctrl := mpv.NewNativeController(lib)
+			if err := ctrl.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer ctrl.Shutdown()
+
+			engine := NewMPVRenderEngine()
+			if backend == "software" {
+				detach, err := ctrl.AttachNative(func(lib *mpv.Library, h uintptr) error {
+					surface, err := newThreadSurface(func() (FrameSurface, error) {
+						return NewSoftwareSurface(lib, h, engine.onUpdate)
+					})
+					engine.surface = surface
+					return err
+				}, func() { _ = engine.Close() })
+				if err != nil {
+					t.Fatal(err)
+				}
+				engine.detach = detach
+				engine.ctrl = ctrl
+			} else if err := engine.AttachMPV(ctrl); err != nil {
+				t.Fatal(err)
+			}
+			defer engine.Close()
+
+			// When the user opens the clip in a MyGo video view.
+			const clip = "av://lavfi:color=c=red:s=64x64:r=10,drawbox=y=32:w=64:h=32:color=blue:t=fill"
+			if err := ctrl.LoadFile(clip); err != nil {
+				t.Fatal(err)
+			}
+			engine.SetViewportSize(64, 64, 1)
+			view := ui.NewEngineVideoPlayer(engine)
+			defer view.Close()
+			tester := ui.NewTester(func() {
+				ui.Video(view).Fit(ui.FillBox).Style(style.Width(64), style.Height(64))
+			}, 64, 64)
+			defer tester.Close()
+
+			// Then the left corners display the source colors in order.
+			isRed := func(p color.RGBA) bool { return p.R > 200 && p.G < 30 && p.B < 30 }
+			isBlue := func(p color.RGBA) bool { return p.B > 200 && p.R < 30 && p.G < 30 }
+			deadline := time.NewTimer(5 * time.Second)
+			defer deadline.Stop()
+			tick := time.NewTicker(20 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				frame := tester.Image()
+				top, bottom := frame.RGBAAt(0, 0), frame.RGBAAt(0, 63)
+				if isRed(top) && isBlue(bottom) {
+					if backend == "CGL/IOSurface" {
+						rt := engine.surface.(*asyncSurface).thread
+						active := make(chan bool, 1)
+						rt.calls <- func() {
+							surface, ok := rt.surface.(*fallbackSurface)
+							if !ok {
+								active <- false
+								return
+							}
+							_, gl := surface.primary.(*glSurface)
+							active <- gl
+						}
+						if !<-active {
+							t.Fatal("expected the oriented frame to use CGL/IOSurface")
+						}
+					}
+					return
+				}
+				if isBlue(top) && isRed(bottom) {
+					t.Fatalf("video is upside down: top-left %v, bottom-left %v", top, bottom)
+				}
+				select {
+				case <-tick.C:
+					tester.Frame()
+				case <-deadline.C:
+					t.Fatalf("expected red top-left and blue bottom-left, got %v and %v", top, bottom)
 				}
 			}
-			t.Logf("video surface: %s", <-result)
-			break
-		}
-		select {
-		case <-wakes:
-		case <-tick.C:
-		case <-timer.C:
-			t.Fatalf("expected red video, got %v", pixel)
-		}
-	}
-}
-
-func TestUserCanSeeVideoWithSoftwareFallback(t *testing.T) {
-	// Given a real player and its software rendering surface.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA is not installed")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	lib, err := mpv.LoadLibrary(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctrl := mpv.NewNativeController(lib)
-	if err = ctrl.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer ctrl.Shutdown()
-	engine := NewMPVRenderEngine()
-	detach, err := ctrl.AttachNative(func(lib *mpv.Library, h uintptr) error {
-		engine.surface, err = newThreadSurface(func() (FrameSurface, error) { return NewSoftwareSurface(lib, h, engine.onUpdate) })
-		return err
-	}, func() { _ = engine.Close() })
-	if err != nil {
-		t.Fatal(err)
-	}
-	engine.detach = detach
-	engine.ctrl = ctrl
-	defer engine.Close()
-	events := make(chan mpv.Event, 100)
-	ctrl.SetEventCallback(func(e mpv.Event) {
-		select {
-		case events <- e:
-		default:
-		}
-	})
-	if err = ctrl.LoadFile("av://lavfi:color=c=red:s=64x64:r=1"); err != nil {
-		t.Fatal(err)
-	}
-	timeout := time.NewTimer(5 * time.Second)
-	defer timeout.Stop()
-	for {
-		select {
-		case ev := <-events:
-			if ev.Type == mpv.EventEndFile {
-				t.Fatalf("media failed: %d", ev.Error)
-			}
-			if ev.Type == mpv.EventFileLoaded {
-				goto loaded
-			}
-		case <-timeout.C:
-			t.Fatal("video did not load")
-		}
-	}
-loaded:
-	// When the user views it in MyGo, the CPU picture contains red pixels.
-	wakes := make(chan struct{}, 1)
-	engine.SetWake(func() {
-		select {
-		case wakes <- struct{}{}:
-		default:
-		}
-	})
-	engine.SetViewportSize(64, 64, 1)
-	player := ui.NewEngineVideoPlayer(engine)
-	tester := ui.NewTester(func() { ui.Video(player).Fit(ui.FillBox).Style(style.Width(64), style.Height(64)) }, 64, 64)
-	defer tester.Close()
-	defer player.Close()
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		tester.Frame()
-		pixel := tester.Image().RGBAAt(32, 32)
-		if pixel.R > 200 && pixel.G < 30 && pixel.B < 30 {
-			return
-		}
-		select {
-		case <-wakes:
-		case <-tick.C:
-		case <-timeout.C:
-			t.Fatalf("expected red video, got %v", pixel)
-		}
+		})
 	}
 }
 
@@ -302,5 +225,81 @@ func TestUserCanCloseViewAndPlayerAtTheSameTime(t *testing.T) {
 		case <-timer.C:
 			t.Fatal("concurrent shutdown stalled")
 		}
+	}
+}
+
+func TestUserGetsResponsiveFramesWhenRenderingRepeatedly(t *testing.T) {
+	// Given a native IOSurface player that has already drawn a frame.
+	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		t.Skip("IINA is not installed")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := mpv.LoadLibrary(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := mpv.NewNativeController(lib)
+	if err = ctrl.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Shutdown()
+	engine := NewMPVRenderEngine()
+	if err = engine.AttachMPV(ctrl); err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	engine.SetViewportSize(64, 64, 1)
+	if _, _, ok := engine.Frame(time.Now()); !ok {
+		t.Fatal("initial picture unavailable")
+	}
+	surface := engine.surface.(*asyncSurface)
+	// This checks the specific regression: IOSurface bindings were recreated every frame.
+	targets := func() [3]uint32 {
+		ch := make(chan [3]uint32, 1)
+		surface.thread.calls <- func() {
+			f := surface.thread.surface.(*fallbackSurface)
+			gl, ok := f.primary.(*glSurface)
+			if !ok {
+				ch <- [3]uint32{}
+				return
+			}
+			ch <- gl.fbos
+		}
+		return <-ch
+	}
+	before := targets()
+	if before[0] == 0 || before[1] == 0 || before[2] == 0 {
+		t.Fatal("CGL framebuffers unavailable")
+	}
+	// When mpv renders another frame, the user can still request the current picture promptly.
+	rendered := make(chan struct{}, 1)
+	engine.SetWake(func() {
+		select {
+		case rendered <- struct{}{}:
+		default:
+		}
+	})
+	surface.forceRedraw()
+	select {
+	case <-rendered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("redraw did not finish")
+	}
+	// Then the existing IOSurface targets remain usable and the caller is not GPU-bound.
+	if after := targets(); after != before {
+		t.Fatalf("framebuffers changed without resize: %v -> %v", before, after)
+	}
+	start := time.Now()
+	const count = 10000
+	for i := 0; i < count; i++ {
+		engine.onUpdate()
+		engine.Frame(time.Time{})
+	}
+	elapsed := time.Since(start)
+	t.Logf("dirty Frame plus notification average: %s (%d calls)", elapsed/count, count)
+	if elapsed/count >= 50*time.Microsecond {
+		t.Fatalf("average frame call took %s", elapsed/count)
 	}
 }

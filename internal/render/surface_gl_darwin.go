@@ -89,6 +89,8 @@ type glSurface struct {
 	wake        chan struct{}
 	stop, done  chan struct{}
 	pool        pixelBufferSurface
+	textures    [3]uint32
+	fbos        [3]uint32
 }
 
 func newGLSurface(lib *mpv.Library, handle uintptr, wake func()) (*glSurface, error) {
@@ -98,8 +100,6 @@ func newGLSurface(lib *mpv.Library, handle uintptr, wake func()) (*glSurface, er
 	if err := loadGL(); err != nil {
 		return nil, err
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	attrs := []int32{99, 0x3200, 73, 96, 0}
 	var pix uintptr
 	var count int32
@@ -115,7 +115,6 @@ func newGLSurface(lib *mpv.Library, handle uintptr, wake func()) (*glSurface, er
 		macGL.destroy(s.gl)
 		return nil, fmt.Errorf("activate CGL: %d", rc)
 	}
-	defer macGL.current(0)
 	api := []byte{'o', 'p', 'e', 'n', 'g', 'l', 0}
 	init := struct{ GetProc, Context uintptr }{glGetProc, 0}
 	params := []mpv.RenderParam{{Type: 1, Data: unsafe.Pointer(&api[0])}, {Type: 2, Data: unsafe.Pointer(&init)}, {}}
@@ -135,7 +134,7 @@ func newGLSurface(lib *mpv.Library, handle uintptr, wake func()) (*glSurface, er
 			select {
 			case <-s.wake:
 				if wake != nil {
-					go wake()
+					wake()
 				}
 			case <-s.stop:
 				return
@@ -145,53 +144,56 @@ func newGLSurface(lib *mpv.Library, handle uintptr, wake func()) (*glSurface, er
 	return s, nil
 }
 func (s *glSurface) Update() uint64 {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if macGL.current(s.gl) != 0 {
-		return 0
-	}
-	defer macGL.current(0)
 	return s.lib.RenderContextUpdate(s.context)
+}
+func (s *glSurface) freeTargets() {
+	macGL.deleteFBO(3, &s.fbos[0])
+	macGL.deleteTextures(3, &s.textures[0])
+	s.fbos = [3]uint32{}
+	s.textures = [3]uint32{}
+}
+func (s *glSurface) allocateTargets(w, h int) error {
+	s.freeTargets()
+	if err := s.pool.allocate(w, h); err != nil {
+		return err
+	}
+	const textureRect = 0x84f5
+	const framebuffer = 0x8d40
+	macGL.genTextures(3, &s.textures[0])
+	macGL.genFBO(3, &s.fbos[0])
+	for i, p := range s.pool.pool {
+		macGL.bindTexture(textureRect, s.textures[i])
+		macGL.texParameteri(textureRect, 0x2801, 0x2601)
+		macGL.texParameteri(textureRect, 0x2800, 0x2601)
+		if rc := macGL.image(s.gl, textureRect, 0x1908, int32(w), int32(h), 0x80e1, 0x8367, coreVideo.ioSurface(p), 0); rc != 0 {
+			s.freeTargets()
+			return fmt.Errorf("bind IOSurface: %d", rc)
+		}
+		macGL.bindFBO(framebuffer, s.fbos[i])
+		macGL.attach(framebuffer, 0x8ce0, textureRect, s.textures[i], 0)
+		if status := macGL.check(framebuffer); status != 0x8cd5 {
+			s.freeTargets()
+			return fmt.Errorf("incomplete framebuffer: %x", status)
+		}
+	}
+	return nil
 }
 func (s *glSurface) Render(w, h int) (ui.VideoPicture, error) {
 	if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
 		return ui.VideoPicture{}, errors.New("invalid surface size")
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if rc := macGL.current(s.gl); rc != 0 {
-		return ui.VideoPicture{}, fmt.Errorf("activate CGL: %d", rc)
-	}
-	defer macGL.current(0)
 	if s.pool.width != w || s.pool.height != h {
-		if err := s.pool.allocate(w, h); err != nil {
+		if err := s.allocateTargets(w, h); err != nil {
 			return ui.VideoPicture{}, err
 		}
 	}
 	s.pool.index = (s.pool.index + 1) % 3
 	p := s.pool.pool[s.pool.index]
-	surface := coreVideo.ioSurface(p)
-	const textureRect = 0x84f5
-	const framebuffer = 0x8d40
-	const colorAttachment = 0x8ce0
-	var tex, fbo uint32
-	macGL.genTextures(1, &tex)
-	defer macGL.deleteTextures(1, &tex)
-	macGL.bindTexture(textureRect, tex)
-	macGL.texParameteri(textureRect, 0x2801, 0x2601)
-	macGL.texParameteri(textureRect, 0x2800, 0x2601)
-	if rc := macGL.image(s.gl, textureRect, 0x1908, int32(w), int32(h), 0x80e1, 0x8367, surface, 0); rc != 0 {
-		return ui.VideoPicture{}, fmt.Errorf("bind IOSurface: %d", rc)
-	}
-	macGL.genFBO(1, &fbo)
-	defer macGL.deleteFBO(1, &fbo)
-	macGL.bindFBO(framebuffer, fbo)
-	macGL.attach(framebuffer, colorAttachment, textureRect, tex, 0)
-	if status := macGL.check(framebuffer); status != 0x8cd5 {
-		return ui.VideoPicture{}, fmt.Errorf("incomplete framebuffer: %x", status)
-	}
+	fbo := s.fbos[s.pool.index]
+	macGL.bindFBO(0x8d40, fbo)
 	target := struct{ FBO, W, H, Format int32 }{int32(fbo), int32(w), int32(h), 0}
-	flip := int32(1)
+	// Metal samples the IOSurface rows in the order mpv writes them.
+	flip := int32(0)
 	params := []mpv.RenderParam{{Type: 3, Data: unsafe.Pointer(&target)}, {Type: 4, Data: unsafe.Pointer(&flip)}, {}}
 	rc := s.lib.RenderContextRender(s.context, &params[0])
 	runtime.KeepAlive(target)
@@ -201,6 +203,7 @@ func (s *glSurface) Render(w, h int) (ui.VideoPicture, error) {
 		return ui.VideoPicture{}, fmt.Errorf("render OpenGL frame: %d", rc)
 	}
 	macGL.finish()
+	s.lib.RenderContextReportSwap(s.context)
 	return video.PicturePixelBuffer(p), nil
 }
 func (s *glSurface) Close() {
@@ -208,12 +211,9 @@ func (s *glSurface) Close() {
 	surfaceCallbacks.Delete(s.id)
 	close(s.stop)
 	<-s.done
-	runtime.LockOSThread()
-	if macGL.current(s.gl) == 0 {
-		s.lib.RenderContextFree(s.context)
-		macGL.current(0)
-	}
+	s.freeTargets()
+	s.lib.RenderContextFree(s.context)
+	macGL.current(0)
 	macGL.destroy(s.gl)
-	runtime.UnlockOSThread()
 	s.pool.freePool()
 }

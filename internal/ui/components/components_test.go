@@ -228,9 +228,22 @@ func TestVolumeControlIconsAndMaxVolume1000(t *testing.T) {
 	}
 
 	// Drag volume slider to right edge -> respects maxVolume=500
+	muteBox, ok := tt.Find("Toggle Mute")
+	if !ok {
+		t.Fatal("Toggle Mute button not found")
+	}
 	box, ok := tt.Find("Volume")
 	if !ok {
 		t.Fatal("Volume slider not found")
+	}
+	// Verify horizontal single-row layout matching IINA OSCView.swift (mute icon left of slider, vertically centered)
+	if box.X <= muteBox.X {
+		t.Fatalf("expected Volume slider to the right of Toggle Mute button, got mute=%+v slider=%+v", muteBox, box)
+	}
+	muteCenterY := muteBox.Y + muteBox.H/2
+	sliderCenterY := box.Y + box.H/2
+	if math.Abs(float64(muteCenterY-sliderCenterY)) > 2.5 {
+		t.Fatalf("expected Toggle Mute and Volume slider vertically aligned on one row, got muteY=%.1f sliderY=%.1f", muteCenterY, sliderCenterY)
 	}
 	tt.ClickAt(ui.Point{X: box.X + box.W - 2, Y: box.Y + box.H/2})
 	if vol.Peek() < 400 {

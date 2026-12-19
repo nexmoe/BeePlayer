@@ -385,7 +385,7 @@ func (w *SettingsWindow) buildPageKeyBindings() *Page {
 						"Use system media keys",
 						"Respond to hardware Play/Pause, Next, and Previous media keys.",
 						"media keys", "now playing", "keyboard",
-					),
+					).WithIcon("keybind"),
 				},
 			},
 			{

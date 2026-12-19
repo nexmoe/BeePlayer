@@ -1,18 +1,22 @@
 package player
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/render"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
@@ -53,6 +57,8 @@ type Core struct {
 	UIVisibility func(bool) error
 	Input        InputHandlers
 	workers      workerState
+
+	playbackStarted atomic.Bool
 }
 
 func NewCore(id int, deps CoreDeps) *Core {
@@ -110,6 +116,12 @@ func (c *Core) Start() error {
 		c.MPV.SetEventCallback(c.handleEvent)
 		options := make(map[string]string)
 		if c.deps.Config != nil {
+			var decoder config.HardwareDecoderOption
+			if err := c.deps.Config.JSON(config.KeyHardwareDecoder, &decoder); err != nil {
+				c.startErr = err
+				return
+			}
+			options["hwdec"] = decoder.String()
 			var pairs [][]string
 			if err := c.deps.Config.JSON(config.KeyUserOptions, &pairs); err != nil {
 				c.startErr = err
@@ -118,6 +130,16 @@ func (c *Core) Start() error {
 			for _, pair := range pairs {
 				if len(pair) >= 2 && pair[0] != "" {
 					options[pair[0]] = pair[1]
+				}
+			}
+		}
+		if c.manager != nil && c.manager.Deps.Hardware != nil {
+			caps, err := c.manager.Deps.Hardware.Probe(context.Background())
+			if err == nil {
+				if codecs := platform.HWDecCodecs(caps); codecs != "" {
+					options["hwdec-codecs"] = codecs
+				} else {
+					options["hwdec"] = "no"
 				}
 			}
 		}
@@ -224,6 +246,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 	case mpv.EventShutdown:
 		go c.Shutdown()
 	case mpv.EventStartFile:
+		c.playbackStarted.Store(false)
 		c.Info.SetState(model.StateLoading)
 	case mpv.EventFileLoaded:
 		if path, err := c.MPV.GetString("path"); err == nil && path != "" {
@@ -235,7 +258,10 @@ func (c *Core) handleEvent(e mpv.Event) {
 			c.Info.SetState(model.StatePlaying)
 		}
 		c.beginWorkers()
+	case mpv.EventPlaybackRestart:
+		c.playbackStarted.Store(true)
 	case mpv.EventEndFile:
+		c.playbackStarted.Store(false)
 		state := c.Info.Snapshot().State
 		if state != model.StateShuttingDown && state != model.StateShutDown {
 			c.cancelWorkers(false)
@@ -252,6 +278,12 @@ func (c *Core) handleEvent(e mpv.Event) {
 	}
 }
 func (c *Core) propertyChanged(name string, value any) {
+	if name == "time-pos" {
+		if pos, ok := value.(float64); ok && math.Abs(pos-c.Info.Snapshot().Position) < 0.1 {
+			return
+		}
+	}
+
 	// mpv delivers collection invalidations without a value; fetch the current node.
 	if value == nil && c.MPV != nil {
 		switch name {

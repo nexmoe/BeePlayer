@@ -4,6 +4,7 @@ package components
 import (
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
@@ -21,11 +22,11 @@ type IconButtonOptions struct {
 	Tooltip string
 	// TooltipFunc dynamically computes the tooltip text.
 	TooltipFunc func() string
-	// Size is the button width/height in DIPs (defaults to 26).
+	// Size is the button width/height in DIPs (defaults to 24).
 	Size float32
 	// SizeFunc dynamically returns the button width/height in DIPs.
 	SizeFunc func() float32
-	// IconSize is the rendered SVG width/height in DIPs (defaults to ~62% of Size).
+	// IconSize is the rendered SVG width/height in DIPs (defaults to ~64% of Size).
 	IconSize float32
 	// IconSizeFunc dynamically returns the SVG icon size in DIPs.
 	IconSizeFunc func() float32
@@ -33,6 +34,8 @@ type IconButtonOptions struct {
 	Radius float32
 	// HitSlop expands the clickable hit area around small toolbar buttons.
 	HitSlop float32
+	// Borderless keeps background completely transparent even when active (matching IINA OSC toolbar icons).
+	Borderless bool
 	// Active highlights the button with the theme accent color.
 	Active bool
 	// ActiveFunc dynamically determines whether the button is in its active state.
@@ -62,6 +65,10 @@ func resolvePalette(fn func() theme.Palette) theme.Palette {
 	return theme.Dark
 }
 
+func isDarkPalette(pal theme.Palette) bool {
+	return pal.WindowBg.R < 128
+}
+
 func resolveLiquidGlass(fn func() bool) bool {
 	if fn != nil {
 		return fn()
@@ -81,7 +88,7 @@ func IconButton(opts IconButtonOptions) ui.Element {
 		if opts.Size > 0 {
 			return opts.Size
 		}
-		return 26
+		return 24
 	}
 	iconSizeOf := func() float32 {
 		if opts.IconSizeFunc != nil {
@@ -92,7 +99,7 @@ func IconButton(opts IconButtonOptions) ui.Element {
 		if opts.IconSize > 0 {
 			return opts.IconSize
 		}
-		return max(12, sizeOf()*0.62)
+		return max(12, sizeOf()*0.64)
 	}
 	activeOf := func() bool {
 		if opts.ActiveFunc != nil {
@@ -103,7 +110,7 @@ func IconButton(opts IconButtonOptions) ui.Element {
 
 	btn := ui.ButtonBase().
 		Label(opts.Label).
-		BaseStyle(s.Of(
+		Style(s.Of(
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Cursor(s.CursorPointer),
@@ -111,6 +118,7 @@ func IconButton(opts IconButtonOptions) ui.Element {
 		)).
 		Style(s.Dynamic(func() s.Attr {
 			pal := resolvePalette(opts.Palette)
+			dark := isDarkPalette(pal)
 			sz := sizeOf()
 			active := activeOf()
 			rad := opts.Radius
@@ -124,11 +132,17 @@ func IconButton(opts IconButtonOptions) ui.Element {
 
 			fg := pal.TextPrimary
 			bg := s.Transparent
-			hoverBg := pal.ControlHoverBg
-			pressedBg := pal.ControlHoverBg
+			hoverBg := s.RGBA(255, 255, 255, 0.11)
+			pressedBg := s.RGBA(255, 255, 255, 0.18)
+			if !dark {
+				hoverBg = s.RGBA(0, 0, 0, 0.08)
+				pressedBg = s.RGBA(0, 0, 0, 0.14)
+			}
 			if active {
 				fg = pal.Accent
-				bg = pal.ControlBg
+				if !opts.Borderless && !opts.Glass {
+					bg = pal.ControlBg
+				}
 			}
 
 			attrs := []s.Attr{
@@ -141,6 +155,12 @@ func IconButton(opts IconButtonOptions) ui.Element {
 			}
 			if !opts.Glass {
 				attrs = append(attrs, s.Background(bg))
+			} else {
+				borderCol := s.RGBA(255, 255, 255, 0.16)
+				if !dark {
+					borderCol = s.RGBA(0, 0, 0, 0.12)
+				}
+				attrs = append(attrs, s.BorderWidth(1), s.BorderColor(borderCol))
 			}
 			if opts.HitSlop > 0 {
 				attrs = append(attrs, s.HitSlop(opts.HitSlop))
@@ -151,11 +171,23 @@ func IconButton(opts IconButtonOptions) ui.Element {
 	if opts.Glass {
 		btn.MaterialFunc(func() ui.Material {
 			pal := resolvePalette(opts.Palette)
-			tint := pal.GlassTint
-			if activeOf() {
-				tint = pal.Accent.Alpha(0.26)
+			dark := isDarkPalette(pal)
+			if resolveLiquidGlass(opts.UseLiquidGlass) {
+				tint := s.RGBA(24, 24, 28, 0.42)
+				if !dark {
+					tint = s.RGBA(245, 245, 248, 0.52)
+				}
+				if activeOf() {
+					tint = pal.Accent.Alpha(0.32)
+				}
+				return glass.Glass{
+					Style:       glass.Regular,
+					Tint:        tint,
+					Clarity:     0.15,
+					Interactive: true,
+				}
 			}
-			return theme.InteractiveGlassMaterial(resolveLiquidGlass(opts.UseLiquidGlass), tint)
+			return glass.Blur{Radius: 16}
 		})
 	}
 

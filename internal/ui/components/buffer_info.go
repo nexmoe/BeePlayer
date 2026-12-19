@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
@@ -83,7 +84,15 @@ func BufferIndicatorView(props BufferIndicatorProps) {
 					})).
 					MaterialFunc(func() ui.Material {
 						pal := resolvePalette(props.Palette)
-						return theme.SurfaceMaterial(resolveLiquidGlass(props.UseLiquidGlass), false, pal.GlassTint)
+						dark := isDarkPalette(pal)
+						if resolveLiquidGlass(props.UseLiquidGlass) {
+							tint := s.RGBA(20, 20, 24, 0.55)
+							if !dark {
+								tint = s.RGBA(242, 242, 247, 0.68)
+							}
+							return glass.Glass{Style: glass.Regular, Tint: tint, Clarity: 0.12}
+						}
+						return glass.Blur{Radius: 20}
 					}).
 					Children(func() {
 						// Animated circular spinner
@@ -249,7 +258,15 @@ func AdditionalInfoView(props AdditionalInfoProps) {
 			})).
 			MaterialFunc(func() ui.Material {
 				pal := resolvePalette(props.Palette)
-				return theme.SurfaceMaterial(resolveLiquidGlass(props.UseLiquidGlass), false, pal.GlassTint)
+				dark := isDarkPalette(pal)
+				if resolveLiquidGlass(props.UseLiquidGlass) {
+					tint := s.RGBA(20, 20, 24, 0.55)
+					if !dark {
+						tint = s.RGBA(242, 242, 247, 0.68)
+					}
+					return glass.Glass{Style: glass.Regular, Tint: tint, Clarity: 0.12}
+				}
+				return glass.Blur{Radius: 20}
 			}).
 			Children(func() {
 				ui.Show(func() bool {

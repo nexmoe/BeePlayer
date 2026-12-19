@@ -3,6 +3,7 @@ package components
 import (
 	"image"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -78,62 +79,96 @@ func ThumbnailToBitmap(thumb *model.Thumbnail) *ui.Bitmap {
 	return ui.NewBitmap(img)
 }
 
-// TimePreviewView renders the floating timestamp + chapter badge pill shown when
-// hovering over PlaySlider.
+// TimePreviewView renders the floating Liquid Glass timestamp + chapter capsule pill
+// centered underneath the hovered video thumbnail (matching IINA 1.5+).
 func TimePreviewView(props TimePreviewProps) ui.Element {
-	return ui.Column().
+	pill := ui.Column().
 		IgnoreInput(true).
 		Style(s.Dynamic(func() s.Attr {
 			pal := resolvePalette(props.Palette)
+			dark := isDarkPalette(pal)
+			rim := s.RGBA(255, 255, 255, 0.16)
+			if !dark {
+				rim = s.RGBA(0, 0, 0, 0.12)
+			}
 			return s.Of(
 				s.Align(s.Center),
-				s.Padding(4, 8),
-				s.Radius(6),
+				s.Padding(2, 8),
+				s.Radius(10),
 				s.BorderWidth(1),
-				s.BorderColor(pal.BorderSubtle),
-				s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.35)}),
+				s.BorderColor(rim),
+				s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.32)}),
 			)
 		})).
 		MaterialFunc(func() ui.Material {
 			pal := resolvePalette(props.Palette)
-			return theme.SurfaceMaterial(resolveLiquidGlass(props.UseLiquidGlass), false, pal.GlassTint)
-		}).
-		Children(func() {
-			ui.Text(func() string {
-				if props.TimeSec != nil {
-					return model.FormatVideoTime(props.TimeSec(), false)
+			dark := isDarkPalette(pal)
+			if resolveLiquidGlass(props.UseLiquidGlass) {
+				tint := s.RGBA(24, 24, 28, 0.46)
+				if !dark {
+					tint = s.RGBA(245, 245, 248, 0.58)
 				}
-				return "00:00"
+				return glass.Glass{
+					Style:   glass.Regular,
+					Tint:    tint,
+					Clarity: 0.15,
+				}
+			}
+			return glass.Blur{Radius: 16}
+		})
+
+	pill.Draw(func(p *ui.Painter, r ui.Rect) {
+		if ui.Untrack(func() bool { return resolveLiquidGlass(props.UseLiquidGlass) }) {
+			return
+		}
+		pal := ui.Untrack(func() theme.Palette { return resolvePalette(props.Palette) })
+		bg := s.RGBA(24, 24, 28, 0.72)
+		if !isDarkPalette(pal) {
+			bg = s.RGBA(245, 245, 248, 0.80)
+		}
+		p.Fill(r, bg, 10)
+	})
+
+	return pill.Children(func() {
+		ui.Text(func() string {
+			if props.TimeSec != nil {
+				return model.FormatVideoTime(props.TimeSec(), false)
+			}
+			return "00:00"
+		}).Style(s.Dynamic(func() s.Attr {
+			pal := resolvePalette(props.Palette)
+			fg := s.RGBA(255, 255, 255, 0.96)
+			if !isDarkPalette(pal) {
+				fg = pal.TextPrimary
+			}
+			return s.Of(
+				s.FontSize(11),
+				s.FontWeight(s.Medium),
+				s.FontFeatures("tnum"),
+				s.TextColor(fg),
+				s.NoWrap(true),
+			)
+		}))
+
+		ui.Show(func() bool {
+			return props.ChapterTitle != nil && props.ChapterTitle() != ""
+		}, func() {
+			ui.Text(func() string {
+				if props.ChapterTitle != nil {
+					return props.ChapterTitle()
+				}
+				return ""
 			}).Style(s.Dynamic(func() s.Attr {
 				pal := resolvePalette(props.Palette)
 				return s.Of(
-					s.FontSize(11.5),
-					s.FontWeight(s.Semibold),
-					s.FontFeatures("tnum"),
-					s.TextColor(pal.TextPrimary),
-					s.NoWrap(true),
+					s.FontSize(10),
+					s.TextColor(pal.TextSecondary),
+					s.MaxWidth(200),
+					s.SingleLine(true),
 				)
 			}))
-
-			ui.Show(func() bool {
-				return props.ChapterTitle != nil && props.ChapterTitle() != ""
-			}, func() {
-				ui.Text(func() string {
-					if props.ChapterTitle != nil {
-						return props.ChapterTitle()
-					}
-					return ""
-				}).Style(s.Dynamic(func() s.Attr {
-					pal := resolvePalette(props.Palette)
-					return s.Of(
-						s.FontSize(10.5),
-						s.TextColor(pal.TextSecondary),
-						s.MaxWidth(200),
-						s.SingleLine(true),
-					)
-				}))
-			})
 		})
+	})
 }
 
 // ThumbnailPeekView renders IINA's floating thumbnail + timestamp + chapter preview
@@ -185,14 +220,18 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 				st := getState()
 				hasThumb := showThumb()
 				thumbW := getThumbW()
+				pillH := float32(22)
+				if st.ChapterTitle != "" {
+					pillH = 36
+				}
 				cardW := thumbW + 4
-				cardH := float32(34)
+				cardH := pillH
 				if hasThumb && st.Thumbnail != nil && st.Thumbnail.Width > 0 {
 					aspect := float32(st.Thumbnail.Height) / float32(st.Thumbnail.Width)
 					thumbH := max(40, min(220, thumbW*aspect))
-					cardH = thumbH + 34
+					cardH = thumbH + 6 + pillH
 				} else {
-					cardW = 92
+					cardW = 72
 					if st.ChapterTitle != "" {
 						cardW = 160
 					}
@@ -202,13 +241,13 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 					containerW = props.ContainerWidth()
 				}
 				left := ClampPeekX(st.AnchorX, cardW, containerW, 10)
-				top := max(8, st.AnchorY-cardH-10)
+				top := max(8, st.AnchorY-cardH-8)
 				return s.Of(
 					s.Position(s.Absolute),
 					s.Left(left),
 					s.Top(top),
 					s.Align(s.Center),
-					s.Gap(4),
+					s.Gap(6),
 				)
 			})).
 			Children(func() {
@@ -216,7 +255,6 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 					ui.Box().
 						Style(s.Dynamic(func() s.Attr {
 							st := getState()
-							pal := resolvePalette(props.Palette)
 							thumbW := getThumbW()
 							thumbH := thumbW * 9 / 16
 							if st.Thumbnail != nil && st.Thumbnail.Width > 0 && st.Thumbnail.Height > 0 {
@@ -227,10 +265,8 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 								s.Height(thumbH),
 								s.Radius(6),
 								s.Overflow(s.Clip),
-								s.BorderWidth(1),
-								s.BorderColor(pal.BorderStrong),
 								s.Background(s.RGB(0, 0, 0)),
-								s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.5)}),
+								s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.45)}),
 							)
 						})).
 						Children(func() {

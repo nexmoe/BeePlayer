@@ -24,7 +24,7 @@ type renderThreadSurface struct {
 }
 
 func newFrameSurface(lib *mpv.Library, handle uintptr, wake func()) (FrameSurface, error) {
-	return newThreadSurface(func() (FrameSurface, error) { return newPlatformSurface(lib, handle, wake) })
+	return newAsyncSurface(lib, handle, wake)
 }
 func newThreadSurface(factory func() (FrameSurface, error)) (FrameSurface, error) {
 	s := &renderThreadSurface{calls: make(chan func()), done: make(chan struct{})}

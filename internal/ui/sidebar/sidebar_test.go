@@ -49,7 +49,7 @@ func newTestCore() *player.Core {
 	return core
 }
 
-func TestControllerTabSwitchingAndDualPlacement(t *testing.T) {
+func TestControllerUnifiedRightSidebarTabSwitching(t *testing.T) {
 	cfg := openTestConfig(t)
 	core := newTestCore()
 	ctrl := New(core, cfg, nil, beeui.AppActions{})
@@ -59,12 +59,19 @@ func TestControllerTabSwitchingAndDualPlacement(t *testing.T) {
 		t.Fatal("expected no sidebar open initially")
 	}
 
-	// Default: QuickSettings -> Trailing, Playlist -> Leading.
-	if ctrl.SideForGroup(GroupQuickSettings) != SideTrailing {
-		t.Fatalf("expected QuickSettings on Trailing, got %v", ctrl.SideForGroup(GroupQuickSettings))
+	// All panel groups resolve exclusively to the unified right (Trailing) sidebar.
+	for _, grp := range []PanelGroup{GroupQuickSettings, GroupPlaylist, GroupPlugins} {
+		if ctrl.SideForGroup(grp) != SideTrailing {
+			t.Fatalf("expected group %v on SideTrailing, got %v", grp, ctrl.SideForGroup(grp))
+		}
 	}
-	if ctrl.SideForGroup(GroupPlaylist) != SideLeading {
-		t.Fatalf("expected Playlist on Leading, got %v", ctrl.SideForGroup(GroupPlaylist))
+
+	// Even if legacy leading prefs are toggled, every panel group stays unified on SideTrailing.
+	if err := cfg.Set(config.KeySidebarPlaylistDisplayAtLeading, true); err != nil {
+		t.Fatalf("Set legacy pref: %v", err)
+	}
+	if ctrl.SideForGroup(GroupPlaylist) != SideTrailing {
+		t.Fatal("expected Playlist to remain unified on SideTrailing")
 	}
 
 	ctrl.Show(beeui.SidebarVideo)
@@ -75,41 +82,32 @@ func TestControllerTabSwitchingAndDualPlacement(t *testing.T) {
 		t.Fatal("did not expect SidebarAudio to be showing")
 	}
 
-	// Opening Playlist on Leading keeps QuickSettings open on Trailing simultaneously!
+	// Opening Playlist switches inside the single unified right sidebar (replacing Video).
 	ctrl.Show(beeui.SidebarPlaylist)
-	if !ctrl.IsShowing(beeui.SidebarVideo) || !ctrl.IsShowing(beeui.SidebarPlaylist) {
-		t.Fatal("expected both Leading Playlist and Trailing Video sidebars open")
+	if !ctrl.IsShowing(beeui.SidebarPlaylist) || ctrl.IsShowing(beeui.SidebarVideo) {
+		t.Fatal("expected Playlist to replace Video in the unified right sidebar")
 	}
 
-	// Switching quick tab replaces active tab within QuickSettings group.
+	// Switching to Subtitles replaces Playlist in the unified right sidebar.
 	ctrl.Show(beeui.SidebarSubtitles)
-	if !ctrl.IsShowing(beeui.SidebarSubtitles) || ctrl.IsShowing(beeui.SidebarVideo) {
-		t.Fatal("expected Subtitles tab active in QuickSettings")
+	if !ctrl.IsShowing(beeui.SidebarSubtitles) || ctrl.IsShowing(beeui.SidebarPlaylist) {
+		t.Fatal("expected Subtitles active in the unified right sidebar")
 	}
 
-	// Toggling an already visible tab hides that side.
+	// Toggling the currently visible tab closes the unified right sidebar.
 	ctrl.Toggle(beeui.SidebarSubtitles)
-	if ctrl.IsShowing(beeui.SidebarSubtitles) {
-		t.Fatal("expected Subtitles to hide on Toggle")
-	}
-	if !ctrl.IsShowing(beeui.SidebarPlaylist) {
-		t.Fatal("expected Leading Playlist to remain visible")
+	if ctrl.IsShowing(beeui.SidebarSubtitles) || ctrl.IsAnyShowing() {
+		t.Fatal("expected Toggle on active tab to close the unified right sidebar")
 	}
 
-	// Changing dock side preference relocates currently visible panel.
-	if err := cfg.Set(config.KeySidebarPlaylistDisplayAtLeading, false); err != nil {
-		t.Fatalf("Set dock side: %v", err)
-	}
-	if ctrl.SideForGroup(GroupPlaylist) != SideTrailing {
-		t.Fatal("expected Playlist side to move to Trailing")
-	}
-	if !ctrl.IsShowing(beeui.SidebarPlaylist) {
-		t.Fatal("expected Playlist to stay visible after relocating")
+	ctrl.Show(beeui.SidebarChapters)
+	if !ctrl.IsShowing(beeui.SidebarChapters) {
+		t.Fatal("expected Chapters to show in unified right sidebar")
 	}
 
 	ctrl.HideAll()
 	if ctrl.IsAnyShowing() {
-		t.Fatal("expected HideAll to close both sidebars")
+		t.Fatal("expected HideAll to close the unified right sidebar")
 	}
 }
 
@@ -198,23 +196,38 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 	ctrl := New(core, cfg, pm, actions)
 	t.Cleanup(ctrl.Close)
 	ctrl.Show(beeui.SidebarVideo)
-	ctrl.Show(beeui.SidebarPlaylist)
 
 	testWV := &ui.TestWebView{}
 	ctrl.AttachNativeWebView("com.bee.demo", testWV)
 
-	tt := ui.NewTester(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+	// Verify RenderLeading() is a no-op even when a sidebar tab is showing.
+	ttLeadingOnly := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ctrl.RenderLeading()
-			ui.Box().Style(s.Grow(1))
+		})
+	}, 800, 600)
+	if len(ttLeadingOnly.Texts()) != 0 {
+		t.Fatalf("expected RenderLeading() to be a no-op, got texts: %v", ttLeadingOnly.Texts())
+	}
+	ttLeadingOnly.Close()
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ctrl.RenderLeading()
 			ctrl.RenderTrailing()
 		})
 	}, 1100, 760)
 	t.Cleanup(tt.Close)
 
-	// Verify Video pane & Playlist pane rendered.
-	if !tt.HasText("Quick Settings") || !tt.HasText("Aspect Ratio") || !tt.HasText("Episode 1") {
+	// Verify Video pane rendered in unified Trailing Sidebar and Leading Sidebar is absent.
+	if tt.HasText("Leading Sidebar") {
+		t.Fatalf("did not expect Leading Sidebar to render: %v", tt.Texts())
+	}
+	if !tt.HasText("Trailing Sidebar") || !tt.HasText("Video") || !tt.HasText("<None>") || !tt.HasText("Aspect Ratio") {
 		t.Fatalf("missing expected sidebar texts: %v", tt.Texts())
+	}
+	if got := formatTrackRow(model.Track{ID: 1, Codec: "h264", DemuxW: 1280, DemuxH: 720, DemuxFPS: 30, Default: true}); got != "No Title (h264, 1280×720, 30fps, Default)" {
+		t.Fatalf("formatTrackRow = %q, want %q", got, "No Title (h264, 1280×720, 30fps, Default)")
 	}
 
 	// Click Interactive Crop button.
@@ -225,7 +238,7 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		t.Fatal("expected EnterInteractiveCrop action to fire")
 	}
 
-	// Switch to Audio tab.
+	// Switch to Audio tab via unified header pill.
 	if err := tt.Click("Audio"); err != nil {
 		t.Fatalf("Click Audio: %v", err)
 	}
@@ -247,15 +260,26 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		t.Fatal("expected ShowOnlineSubChooser action to fire")
 	}
 
-	// Switch to Layout tab.
+	// Switch to Layout tab (no Left/Right sidebar position split controls).
 	if err := tt.Click("Layout"); err != nil {
 		t.Fatalf("Click Layout: %v", err)
 	}
 	if !tt.HasText("Liquid Glass") || !tt.HasText("Compact UI") {
 		t.Fatalf("expected Layout pane controls, got %v", tt.Texts())
 	}
+	if tt.HasText("Sidebar Position") {
+		t.Fatalf("did not expect split Sidebar Position controls in unified layout pane: %v", tt.Texts())
+	}
 
-	// Switch Leading sidebar from Playlist to Chapters.
+	// Switch directly to Playlist inside the unified right sidebar via header pill.
+	if err := tt.Click("Playlist"); err != nil {
+		t.Fatalf("Click Playlist: %v", err)
+	}
+	if !tt.HasText("Episode 1") {
+		t.Fatalf("expected playlist items in unified right sidebar, got %v", tt.Texts())
+	}
+
+	// Switch directly to Chapters inside the unified right sidebar via header pill.
 	if err := tt.Click("Chapters"); err != nil {
 		t.Fatalf("Click Chapters: %v", err)
 	}
@@ -263,9 +287,10 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		t.Fatalf("expected chapter list rendered, got %v", tt.Texts())
 	}
 
-	// Show Plugins tab and verify WebView + DevTool button.
-	ctrl.Show(beeui.SidebarPlugins)
-	tt.Frame()
+	// Switch to Plugins tab via unified header pill and verify WebView + DevTool button.
+	if err := tt.Click("Plugins"); err != nil {
+		t.Fatalf("Click Plugins: %v", err)
+	}
 	if !tt.HasText("Demo Tab") {
 		t.Fatalf("expected plugin tab name, got %v", tt.Texts())
 	}

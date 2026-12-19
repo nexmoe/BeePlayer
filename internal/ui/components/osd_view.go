@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -309,7 +310,7 @@ func OSDView(props OSDProps) {
 		if props.TopInset != nil {
 			return max(12, props.TopInset())
 		}
-		return 44
+		return 52
 	}
 
 	ui.Show(getVisible, func() {
@@ -323,23 +324,24 @@ func OSDView(props OSDProps) {
 			Style(osdCardAnim).
 			Style(s.Dynamic(func() s.Attr {
 				pal := resolvePalette(props.Palette)
-				useGlass := resolveLiquidGlass(props.UseLiquidGlass)
+				dark := isDarkPalette(pal)
 				pos := getPos()
 				topInset := getTopInset()
-				radius := float32(10)
-				if useGlass {
-					radius = 16
+				const radius = float32(10)
+				rim := s.RGBA(255, 255, 255, 0.14)
+				if !dark {
+					rim = s.RGBA(0, 0, 0, 0.12)
 				}
 
 				attrs := []s.Attr{
 					s.Position(s.Absolute),
-					s.Padding(10, 16),
+					s.Padding(8, 14),
 					s.Radius(radius),
-					s.MinWidth(120),
+					s.MinWidth(100),
 					s.MaxWidth(340),
 					s.BorderWidth(1),
-					s.BorderColor(pal.BorderSubtle),
-					s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.35)}),
+					s.BorderColor(rim),
+					s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.40)}),
 					s.Gap(4),
 				}
 				switch pos {
@@ -356,29 +358,66 @@ func OSDView(props OSDProps) {
 			})).
 			MaterialFunc(func() ui.Material {
 				pal := resolvePalette(props.Palette)
-				return theme.SurfaceMaterial(resolveLiquidGlass(props.UseLiquidGlass), false, pal.GlassTint)
+				dark := isDarkPalette(pal)
+				if resolveLiquidGlass(props.UseLiquidGlass) {
+					tint := s.RGBA(20, 20, 24, 0.55)
+					if !dark {
+						tint = s.RGBA(242, 242, 247, 0.68)
+					}
+					return glass.Glass{
+						Style:   glass.Regular,
+						Tint:    tint,
+						Clarity: 0.12,
+					}
+				}
+				return glass.Blur{Radius: 20}
 			})
+
+		card.Draw(func(p *ui.Painter, r ui.Rect) {
+			pal := ui.Untrack(func() theme.Palette { return resolvePalette(props.Palette) })
+			dark := isDarkPalette(pal)
+			if ui.Untrack(func() bool { return resolveLiquidGlass(props.UseLiquidGlass) }) {
+				// Reinforce crisp dark HUD contrast over vivid video frames.
+				if dark {
+					p.Fill(r, s.RGBA(22, 22, 26, 0.34), 10)
+				}
+				return
+			}
+			bg := s.RGBA(22, 22, 26, 0.72)
+			if !dark {
+				bg = s.RGBA(242, 242, 247, 0.82)
+			}
+			p.Fill(r, bg, 10)
+		})
 
 		card.Children(func() {
 			// Icon + Primary Title
-			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(8))).Children(func() {
+			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
 				ui.Icon(func() *ui.SVG {
 					return theme.Icon(OSDIconName(getMsg().Type))
 				}).Style(s.Dynamic(func() s.Attr {
 					pal := resolvePalette(props.Palette)
-					isz := max(14, getTextSize()*0.85)
-					return s.Of(s.Width(isz), s.Height(isz), s.TextColor(pal.TextPrimary))
+					fg := s.RGBA(255, 255, 255, 0.96)
+					if !isDarkPalette(pal) {
+						fg = pal.TextPrimary
+					}
+					isz := max(14, getTextSize()*0.80)
+					return s.Of(s.Width(isz), s.Height(isz), s.TextColor(fg))
 				}))
 
 				ui.Text(func() string {
 					return OSDDisplayTitle(getMsg())
 				}).Style(s.Dynamic(func() s.Attr {
 					pal := resolvePalette(props.Palette)
+					fg := s.RGBA(255, 255, 255, 0.96)
+					if !isDarkPalette(pal) {
+						fg = pal.TextPrimary
+					}
 					return s.Of(
 						s.FontSize(getTextSize()),
 						s.FontWeight(s.Medium),
 						s.FontFeatures("tnum"),
-						s.TextColor(pal.TextPrimary),
+						s.TextColor(fg),
 						s.SingleLine(true),
 					)
 				}))

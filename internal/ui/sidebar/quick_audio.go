@@ -3,7 +3,6 @@ package sidebar
 import (
 	"fmt"
 	"math"
-	"strconv"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -29,60 +28,33 @@ var AudioEQPresets = []AudioEQPreset{
 	{Name: "Vocal", Gains: [10]float64{-1.5, -3, -3, 1.5, 3.75, 3.75, 3, 1.5, 0, -1.5}},
 }
 
-var audioEQFreqLabels = [10]string{"31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"}
+var audioEQFreqLabels = [10]string{"32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"}
 
 func (c *Controller) renderAudioPane() {
-	// 1. Audio Track selector + Load External Audio
-	c.sectionCard("Audio Track", "audio", func() {
-		selectedTrack := ui.NewSignal(strconv.Itoa(c.snap.Peek().AID))
-		ui.Watch(func() int { return c.snap.Get().AID }, func(aid, _ int) {
-			selectedTrack.Set(strconv.Itoa(aid))
-		})
-
-		options := ui.NewMemoFunc(func() []string {
-			tracks := c.snap.Get().AudioTracks
-			out := make([]string, 0, len(tracks)+1)
-			out = append(out, "0")
-			for _, t := range tracks {
-				out = append(out, strconv.Itoa(t.ID))
+	// 1. Audio Track selector list (IINA 1.5+ track table with 3x14 blue selection bar)
+	c.trackSelectorCard(
+		"Audio Track",
+		func() []model.Track { return c.snap.Get().AudioTracks },
+		func() int { return c.snap.Get().AID },
+		func(id int) {
+			if c.core != nil {
+				_ = c.core.SetTrack(model.TrackAudio, id)
 			}
-			return out
-		}, nil)
+		},
+		4,
+	)
 
-		labelFor := func(idStr string) string {
-			id, _ := strconv.Atoi(idStr)
-			if id <= 0 {
-				return "<None>"
+	// Load External Audio card
+	c.sectionCard("", "", func() {
+		c.pillActionButton("Load External Audio…", func() {
+			if c.actions.LoadExternalAudDialog != nil {
+				c.actions.LoadExternalAudDialog(c.core)
 			}
-			for _, t := range c.snap.Peek().AudioTracks {
-				if t.ID == id {
-					return t.ReadableTitle()
-				}
-			}
-			return fmt.Sprintf("Track #%d", id)
-		}
-
-		ui.SelectNamed(selectedTrack, options, labelFor).
-			Label("Audio Track").
-			Style(s.Width(s.Fill)).
-			OnChange(func() {
-				id, _ := strconv.Atoi(selectedTrack.Peek())
-				if c.core != nil {
-					_ = c.core.SetTrack(model.TrackAudio, id)
-				}
-			})
-
-		ui.Button("Load External Audio…").
-			Style(s.Width(s.Fill)).
-			OnClick(func() {
-				if c.actions.LoadExternalAudDialog != nil {
-					c.actions.LoadExternalAudDialog(c.core)
-				}
-			})
+		}).Style(s.Width(s.Fill))
 	})
 
-	// 2. Audio Output Device dropdown
-	c.sectionCard("Audio Device", "volume", func() {
+	// 2. Audio Output Device + Volume card
+	c.sectionCard("Audio Device", "speaker", func() {
 		initDev := c.snap.Peek().CurrentAudioDevice
 		if initDev == "" {
 			initDev = "auto"
@@ -130,10 +102,10 @@ func (c *Controller) renderAudioPane() {
 					_ = c.core.SetAudioDevice(selectedDev.Peek())
 				}
 			})
-	})
 
-	// 3. Volume slider + Mute
-	c.sectionCard("Volume", "volume", func() {
+		c.cardHairline()
+
+		// Volume slider + Mute
 		maxVol := 100.0
 		if c.cfg != nil {
 			if mv := c.cfg.Int(config.KeyMaxVolume); mv > 0 {
@@ -148,7 +120,16 @@ func (c *Controller) renderAudioPane() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.ButtonBase().
 				Label("Toggle Mute").
-				Style(s.Padding(5), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).
+				Style(s.Dynamic(func() s.Attr {
+					tk := c.tokensTracked()
+					return s.Of(
+						s.Padding(5),
+						s.Radius(6),
+						s.TextColor(tk.textPrimary),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(tk.pillHoverBg)),
+					)
+				})).
 				OnClick(func() {
 					if c.core != nil {
 						_ = c.core.ToggleMute()
@@ -160,7 +141,7 @@ func (c *Controller) renderAudioPane() {
 						if c.snap.Get().Muted {
 							name = "volume-mute"
 						}
-						ui.Icon(theme.Icon(name)).Style(s.Width(16), s.Height(16))
+						ui.Icon(theme.Icon(name)).Style(s.Width(15), s.Height(15))
 					})
 				})
 
@@ -175,12 +156,14 @@ func (c *Controller) renderAudioPane() {
 
 			ui.Text(func() string {
 				return fmt.Sprintf("%.0f%%", volSig.Get())
-			}).Style(s.Width(40), s.TextAlign(s.End), s.FontSize(11.5))
+			}).Style(s.Width(38), s.TextAlign(s.End), s.FontSize(11.5), s.Dynamic(func() s.Attr {
+				return s.TextColor(c.tokensTracked().textSecondary)
+			}))
 		})
 	})
 
-	// 4. Audio Delay (-12s..+12s) + Reset
-	c.sectionCard("Audio Delay", "settings", func() {
+	// 3. Audio Delay (-12s..+12s) + Stepper + Reset
+	c.sectionCard("Audio Delay", "clock-delay", func() {
 		delaySig := ui.NewSignal(c.snap.Peek().AudioDelay)
 		ui.Watch(func() float64 { return c.snap.Get().AudioDelay }, func(d, _ float64) {
 			delaySig.Set(d)
@@ -197,14 +180,16 @@ func (c *Controller) renderAudioPane() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 			ui.Text(func() string {
 				return fmt.Sprintf("%+.2fs", delaySig.Get())
-			}).Style(s.Grow(1), s.FontSize(12))
+			}).Style(s.Grow(1), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+				return s.TextColor(c.tokensTracked().textPrimary)
+			}))
 			ui.Stepper(delaySig, -12, 12, 0.05).Label("Audio Delay Stepper").OnChange(applyDelay)
-			ui.Button("Reset").OnClick(func() {
+			c.pillActionButton("Reset", func() {
 				delaySig.Set(0)
 				if c.core != nil {
 					_ = c.core.SetAudioDelay(0)
 				}
-			})
+			}).Style(s.Grow(0), s.Padding(0, 10))
 		})
 		ui.Slider(delaySig, -12, 12).
 			Label("Audio Delay").
@@ -212,8 +197,8 @@ func (c *Controller) renderAudioPane() {
 			OnChange(applyDelay)
 	})
 
-	// 5. 10-Band Audio Equalizer (-12..+12 dB) + Presets + Reset
-	c.sectionCard("Audio Equalizer", "audio", func() {
+	// 4. 10-Band Audio Equalizer (-12..+12 dB) + Presets + Reset
+	c.sectionCard("Audio Equalizer", "sliders", func() {
 		initEQ := c.snap.Peek().AudioEQ
 		presetName := initEQ.Preset
 		if presetName == "" {
@@ -266,7 +251,7 @@ func (c *Controller) renderAudioPane() {
 						}
 					}
 				})
-			ui.Button("Reset").OnClick(func() {
+			c.pillActionButton("Reset", func() {
 				presetSig.Set("Flat")
 				for i := range bandSigs {
 					bandSigs[i].Set(0)
@@ -274,11 +259,11 @@ func (c *Controller) renderAudioPane() {
 				if c.core != nil {
 					_ = c.core.ResetAudioEQ()
 				}
-			})
+			}).Style(s.Grow(0), s.Padding(0, 10))
 		})
 
-		// 10 vertical band sliders
-		ui.Row().Style(s.Gap(3), s.Justify(s.SpaceBetween), s.Align(s.End), s.Padding(4, 0, 0, 0)).Children(func() {
+		// 10 vertical band sliders + dB scale
+		ui.Row().Style(s.Gap(3), s.Justify(s.SpaceBetween), s.Align(s.End), s.Padding(6, 0, 0, 0)).Children(func() {
 			for i := 0; i < 10; i++ {
 				idx := i
 				band := bandSigs[idx]
@@ -289,24 +274,27 @@ func (c *Controller) renderAudioPane() {
 						Step:        0.5,
 					}).
 						Label(fmt.Sprintf("EQ %sHz", freqLabel)).
-						Style(s.Width(18), s.Height(96)).
+						Style(s.Width(18), s.Height(104)).
 						Draw(func(p *ui.Painter, r ui.Rect) {
+							tk := c.tokensTracked()
 							val := band.Get()
-							trackX := r.X + r.W/2 - 2
-							p.Fill(ui.Rect{X: trackX, Y: r.Y + 4, W: 4, H: r.H - 8}, s.Palette.Border, 2)
+							trackX := r.X + r.W/2 - 1.5
+							p.Fill(ui.Rect{X: trackX, Y: r.Y + 4, W: 3, H: r.H - 8}, tk.segDivider, 1.5)
 							norm := float32((val + 12.0) / 24.0)
 							thumbY := r.Y + r.H - 6 - norm*(r.H-12)
 							midY := r.Y + r.H/2
 							fillY := min(midY, thumbY)
 							fillH := max(midY, thumbY) - fillY
-							p.Fill(ui.Rect{X: trackX, Y: fillY, W: 4, H: fillH}, s.Palette.Accent, 2)
-							p.Fill(ui.Rect{X: r.X + r.W/2 - 5, Y: thumbY - 5, W: 10, H: 10}, s.Palette.Text, 5)
+							p.Fill(ui.Rect{X: trackX, Y: fillY, W: 3, H: fillH}, tk.accent, 1.5)
+							p.Fill(ui.Rect{X: r.X + r.W/2 - 5, Y: thumbY - 5, W: 10, H: 10}, tk.textPrimary, 5)
 						}).
 						OnChange(func() {
 							presetSig.Set("Custom")
 							applyBands("Custom")
 						})
-					ui.Text(freqLabel).Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted))
+					ui.Text(freqLabel).Style(s.FontSize(9.5), s.Dynamic(func() s.Attr {
+						return s.TextColor(c.tokensTracked().textSecondary)
+					}))
 				})
 			}
 		})

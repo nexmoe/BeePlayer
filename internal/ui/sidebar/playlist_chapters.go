@@ -14,38 +14,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
-func (c *Controller) renderPlaylistGroup() {
-	initTab := 0
-	if c.playlistTab.Peek() == beeui.SidebarChapters {
-		initTab = 1
-	}
-	tabIdx := ui.NewSignal(initTab)
-	ui.Watch(c.playlistTab.Get, func(t, _ beeui.SidebarTab) {
-		if t == beeui.SidebarChapters {
-			tabIdx.Set(1)
-		} else {
-			tabIdx.Set(0)
-		}
-	})
-
-	ui.Box().
-		Style(s.Dynamic(func() s.Attr {
-			m := c.metricsTracked()
-			return s.Padding(m.PadSM, m.PadMD)
-		})).
-		Children(func() {
-			ui.Segmented(tabIdx, "Playlist", "Chapters").
-				FillEqually().
-				Label("Playlist or Chapters").
-				OnChange(func() {
-					if tabIdx.Peek() == 1 {
-						c.playlistTab.Set(beeui.SidebarChapters)
-					} else {
-						c.playlistTab.Set(beeui.SidebarPlaylist)
-					}
-				})
-		})
-
+func (c *Controller) renderPlaylistBody() {
 	ui.Dynamic(func() {
 		if c.playlistTab.Get() == beeui.SidebarChapters {
 			c.renderChaptersList()
@@ -104,6 +73,18 @@ func RenderPlaylistPanel(
 	query := ui.NewSignal("")
 	selectedIdx := ui.NewSignal(-1)
 
+	tokens := func() sidebarVisualTokens {
+		pref := config.ThemeDark
+		if cfg != nil {
+			pref = config.Theme(cfg.Int(config.KeyThemeMaterial))
+		}
+		sysDark := true
+		if ctx := ui.Current(); ctx != nil {
+			sysDark = ctx.Theme().Dark
+		}
+		return resolveSidebarTokens(pref, sysDark)
+	}
+
 	filtered := ui.NewMemoFunc(func() []PlaylistEntry {
 		return FilterPlaylistItems(snap.Get().Playlist, query.Get())
 	}, nil)
@@ -112,155 +93,236 @@ func RenderPlaylistPanel(
 		Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Stretch)).
 		Children(func() {
 			// Search filter bar
-			ui.Box().Style(s.Padding(0, m.PadMD, m.PadSM, m.PadMD)).Children(func() {
+			ui.Box().Style(s.Padding(4, m.PadMD, m.PadSM, m.PadMD)).Children(func() {
 				ui.SearchField(query).
 					Placeholder("Filter playlist…").
 					Label("Filter Playlist").
-					Style(s.Width(s.Fill))
+					Style(s.Width(s.Fill), s.Radius(14))
 			})
 
-			// Playlist item list
-			ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
-				ui.Column().
-					Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(m.PadLG)).
-					Children(func() {
-						ui.Text("Playlist is empty").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-					})
-			}, func() {
-				ui.List(filtered, func(e PlaylistEntry) string {
-					return fmt.Sprintf("%d:%s", e.Index, e.Item.Filename)
-				}, func(e PlaylistEntry, row ui.ListRow) {
-					entry := e
-					ui.Row().
-						Style(s.Of(
-							s.Width(s.Fill),
-							s.Padding(6, m.PadMD),
-							s.Gap(8),
-							s.Align(s.Center),
-							s.When(entry.Item.IsCurrent || entry.Item.IsPlaying,
-								s.Background(s.Palette.Accent.Alpha(0.16)),
-							),
-						)).
-						OnPointer(func(ev ui.PointerEvent) {
-							if ev.Kind == ui.PointerPress && ev.Button == 0 {
-								selectedIdx.Set(entry.Index)
-								if ev.Clicks >= 2 && core != nil {
-									_ = core.PlayPlaylistIndex(entry.Index)
-								}
-							}
-						}).
-						Children(func() {
-							// Active / playing indicator
-							if entry.Item.IsCurrent || entry.Item.IsPlaying {
-								ui.Icon(theme.Icon("play")).
-									Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent))
-							} else {
-								ui.Text(fmt.Sprintf("%d", entry.Index+1)).
-									Style(s.Width(16), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-							}
-
-							// Title + Duration
-							ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-								titleStyle := s.Of(s.FontSize(12.5), s.SingleLine(true))
-								if entry.Item.IsCurrent || entry.Item.IsPlaying {
-									titleStyle = s.Of(titleStyle, s.FontWeight(s.Semibold))
-								}
-								ui.Text(playlistDisplayTitle(entry.Item)).Style(titleStyle)
-								if entry.Item.Duration > 0 {
-									ui.Text(model.FormatVideoTime(entry.Item.Duration, false)).
-										Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-								}
+			// Playlist item list inside translucent card
+			ui.Column().
+				Style(s.Dynamic(func() s.Attr {
+					tk := tokens()
+					return s.Of(
+						s.Grow(1),
+						s.Margin(0, m.PadMD, m.PadSM, m.PadMD),
+						s.Radius(10),
+						s.Background(tk.cardBg),
+						s.BorderWidth(1),
+						s.BorderColor(tk.cardBorder),
+						s.Overflow(s.Clip),
+					)
+				})).
+				Children(func() {
+					ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
+						ui.Column().
+							Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(m.PadLG)).
+							Children(func() {
+								ui.Text("Playlist is empty").Style(s.FontSize(12.5), s.Dynamic(func() s.Attr {
+									return s.TextColor(tokens().textMuted)
+								}))
 							})
-
-							// Quick row actions: move up, move down, remove
-							ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
-								ui.ButtonBase().
-									Label(fmt.Sprintf("Move item %d up", entry.Index+1)).
-									Tooltip("Move Up").
-									Disabled(entry.Index <= 0).
-									Style(s.Padding(3, 5), s.Radius(4), s.Hover(s.Background(s.Palette.SurfaceHover))).
-									OnClick(func() {
-										if core != nil && entry.Index > 0 {
-											_ = core.MovePlaylistItem(entry.Index, entry.Index-1)
+					}, func() {
+						ui.List(filtered, func(e PlaylistEntry) string {
+							return fmt.Sprintf("%d:%s", e.Index, e.Item.Filename)
+						}, func(e PlaylistEntry, row ui.ListRow) {
+							entry := e
+							ui.Row().
+								Style(s.Dynamic(func() s.Attr {
+									tk := tokens()
+									attrs := []s.Attr{
+										s.Width(s.Fill),
+										s.Padding(7, 10),
+										s.Gap(8),
+										s.Align(s.Center),
+										s.BorderWidth(0, 0, 1, 0),
+										s.BorderColor(tk.hairline),
+										s.Hover(s.Background(tk.pillHoverBg)),
+									}
+									if entry.Item.IsCurrent || entry.Item.IsPlaying {
+										attrs = append(attrs, s.Background(tk.accent.Alpha(0.16)))
+									}
+									return s.Of(attrs...)
+								})).
+								OnPointer(func(ev ui.PointerEvent) {
+									if ev.Kind == ui.PointerPress && ev.Button == 0 {
+										selectedIdx.Set(entry.Index)
+										if ev.Clicks >= 2 && core != nil {
+											_ = core.PlayPlaylistIndex(entry.Index)
 										}
-									}).
-									Children(func() { ui.Text("↑").Style(s.FontSize(11)) })
+									}
+								}).
+								Children(func() {
+									// Active blue bar indicator (matching IINA track selector style)
+									ui.Box().Style(s.Dynamic(func() s.Attr {
+										tk := tokens()
+										bg := s.Color{}
+										if entry.Item.IsCurrent || entry.Item.IsPlaying {
+											bg = tk.accent
+										}
+										return s.Of(s.Width(3), s.Height(14), s.Radius(1.5), s.NoShrink(true), s.Background(bg))
+									}))
 
-								ui.ButtonBase().
-									Label(fmt.Sprintf("Move item %d down", entry.Index+1)).
-									Tooltip("Move Down").
-									Style(s.Padding(3, 5), s.Radius(4), s.Hover(s.Background(s.Palette.SurfaceHover))).
-									OnClick(func() {
-										if core != nil {
-											total := len(snap.Peek().Playlist)
-											if entry.Index+1 < total {
-												_ = core.MovePlaylistItem(entry.Index, entry.Index+2)
+									// Active / playing index
+									if entry.Item.IsCurrent || entry.Item.IsPlaying {
+										ui.Icon(theme.Icon("play")).
+											Style(s.Width(11), s.Height(11), s.Dynamic(func() s.Attr {
+												return s.TextColor(tokens().accent)
+											}))
+									} else {
+										ui.Text(fmt.Sprintf("%d", entry.Index+1)).
+											Style(s.Width(14), s.FontSize(11), s.Dynamic(func() s.Attr {
+												return s.TextColor(tokens().textMuted)
+											}))
+									}
+
+									// Title + Duration
+									ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+										ui.Text(playlistDisplayTitle(entry.Item)).Style(s.Dynamic(func() s.Attr {
+											tk := tokens()
+											w := s.Regular
+											if entry.Item.IsCurrent || entry.Item.IsPlaying {
+												w = s.Semibold
 											}
+											return s.Of(s.FontSize(12.5), s.FontWeight(w), s.SingleLine(true), s.TextColor(tk.textPrimary))
+										}))
+										if entry.Item.Duration > 0 {
+											ui.Text(model.FormatVideoTime(entry.Item.Duration, false)).
+												Style(s.FontSize(10.5), s.Dynamic(func() s.Attr {
+													return s.TextColor(tokens().textSecondary)
+												}))
 										}
-									}).
-									Children(func() { ui.Text("↓").Style(s.FontSize(11)) })
-
-								ui.ButtonBase().
-									Label(fmt.Sprintf("Remove item %d", entry.Index+1)).
-									Tooltip("Remove").
-									Style(s.Padding(3, 5), s.Radius(4), s.Hover(s.Background(s.Palette.SurfaceHover))).
-									OnClick(func() {
-										if core != nil {
-											_ = core.RemovePlaylistItem(entry.Index)
-										}
-									}).
-									Children(func() {
-										ui.Icon(theme.Icon("trash")).Style(s.Width(12), s.Height(12))
 									})
-							})
-						})
-				}).
-					OnActivate(func(e PlaylistEntry) {
-						if core != nil {
-							_ = core.PlayPlaylistIndex(e.Index)
-						}
-					}).
-					RowLabel(func(e PlaylistEntry) string { return playlistDisplayTitle(e.Item) }).
-					Label("Playlist Items").
-					Style(s.Grow(1), s.Width(s.Fill))
-			})
+
+									// Quick row actions: move up, move down, remove
+									ui.Row().Style(s.Gap(2), s.Align(s.Center)).Children(func() {
+										ui.ButtonBase().
+											Label(fmt.Sprintf("Move item %d up", entry.Index+1)).
+											Tooltip("Move Up").
+											Disabled(entry.Index <= 0).
+											Style(s.Dynamic(func() s.Attr {
+												tk := tokens()
+												return s.Of(s.Padding(3, 5), s.Radius(4), s.TextColor(tk.textSecondary), s.Hover(s.Background(tk.pillHoverBg)))
+											})).
+											OnClick(func() {
+												if core != nil && entry.Index > 0 {
+													_ = core.MovePlaylistItem(entry.Index, entry.Index-1)
+												}
+											}).
+											Children(func() { ui.Text("↑").Style(s.FontSize(11)) })
+
+										ui.ButtonBase().
+											Label(fmt.Sprintf("Move item %d down", entry.Index+1)).
+											Tooltip("Move Down").
+											Style(s.Dynamic(func() s.Attr {
+												tk := tokens()
+												return s.Of(s.Padding(3, 5), s.Radius(4), s.TextColor(tk.textSecondary), s.Hover(s.Background(tk.pillHoverBg)))
+											})).
+											OnClick(func() {
+												if core != nil {
+													total := len(snap.Peek().Playlist)
+													if entry.Index+1 < total {
+														_ = core.MovePlaylistItem(entry.Index, entry.Index+2)
+													}
+												}
+											}).
+											Children(func() { ui.Text("↓").Style(s.FontSize(11)) })
+
+										ui.ButtonBase().
+											Label(fmt.Sprintf("Remove item %d", entry.Index+1)).
+											Tooltip("Remove").
+											Style(s.Dynamic(func() s.Attr {
+												tk := tokens()
+												return s.Of(s.Padding(3, 5), s.Radius(4), s.TextColor(tk.textSecondary), s.Hover(s.Background(tk.pillHoverBg)))
+											})).
+											OnClick(func() {
+												if core != nil {
+													_ = core.RemovePlaylistItem(entry.Index)
+												}
+											}).
+											Children(func() {
+												ui.Icon(theme.Icon("trash")).Style(s.Width(12), s.Height(12))
+											})
+									})
+								})
+						}).
+							OnActivate(func(e PlaylistEntry) {
+								if core != nil {
+									_ = core.PlayPlaylistIndex(e.Index)
+								}
+							}).
+							RowLabel(func(e PlaylistEntry) string { return playlistDisplayTitle(e.Item) }).
+							Label("Playlist Items").
+							Style(s.Grow(1), s.Width(s.Fill))
+					})
+				})
 
 			// Bottom toolbar
 			ui.Column().
-				Style(s.Padding(m.PadSM, m.PadMD), s.Gap(6), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).
+				Style(s.Dynamic(func() s.Attr {
+					tk := tokens()
+					return s.Of(
+						s.Padding(m.PadSM, m.PadMD, 12, m.PadMD),
+						s.Gap(6),
+						s.BorderWidth(1, 0, 0, 0),
+						s.BorderColor(tk.hairline),
+					)
+				})).
 				Children(func() {
-					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-						ui.Button("+ File").
-							Label("Add File").
-							Style(s.Grow(1)).
-							OnClick(func() {
-								if actions.OpenFileDialog != nil {
-									actions.OpenFileDialog(false)
-								}
+					actionBtn := func(label, aria string, onClick func()) {
+						ui.ButtonBase().
+							Label(aria).
+							Style(s.Dynamic(func() s.Attr {
+								tk := tokens()
+								return s.Of(
+									s.Grow(1),
+									s.Height(28),
+									s.Padding(0, 10),
+									s.Radius(7),
+									s.Background(tk.segBg),
+									s.BorderWidth(1),
+									s.BorderColor(tk.cardBorder),
+									s.TextColor(tk.textPrimary),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(tk.segHoverBg)),
+								)
+							})).
+							OnClick(onClick).
+							Children(func() {
+								ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium))
 							})
-						ui.Button("+ URL").
-							Label("Add URL").
-							Style(s.Grow(1)).
-							OnClick(func() {
-								if actions.OpenURLWindow != nil {
-									actions.OpenURLWindow(false)
-								}
-							})
+					}
+
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						actionBtn("+ File", "Add File", func() {
+							if actions.OpenFileDialog != nil {
+								actions.OpenFileDialog(false)
+							}
+						})
+						actionBtn("+ URL", "Add URL", func() {
+							if actions.OpenURLWindow != nil {
+								actions.OpenURLWindow(false)
+							}
+						})
 					})
 
-					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 						ui.ButtonBase().
 							Label("Loop Playlist").
 							Tooltip("Toggle Loop Playlist").
 							Style(s.Dynamic(func() s.Attr {
+								tk := tokens()
 								active := snap.Get().PlaylistLoop
-								bg := s.Palette.Surface
-								fg := s.Palette.Text
+								bg := tk.segBg
+								fg := tk.textPrimary
 								if active {
-									bg = s.Palette.Accent
-									fg = s.Palette.AccentText
+									bg = tk.accent
+									fg = tk.accentText
 								}
-								return s.Of(s.Padding(5, 8), s.Radius(6), s.Background(bg), s.TextColor(fg))
+								return s.Of(s.Padding(5, 9), s.Radius(7), s.Background(bg), s.TextColor(fg), s.Cursor(s.CursorPointer))
 							})).
 							OnClick(func() {
 								if core != nil {
@@ -275,14 +337,15 @@ func RenderPlaylistPanel(
 							Label("Shuffle Playlist").
 							Tooltip("Toggle Shuffle").
 							Style(s.Dynamic(func() s.Attr {
+								tk := tokens()
 								active := snap.Get().Shuffle
-								bg := s.Palette.Surface
-								fg := s.Palette.Text
+								bg := tk.segBg
+								fg := tk.textPrimary
 								if active {
-									bg = s.Palette.Accent
-									fg = s.Palette.AccentText
+									bg = tk.accent
+									fg = tk.accentText
 								}
-								return s.Of(s.Padding(5, 8), s.Radius(6), s.Background(bg), s.TextColor(fg))
+								return s.Of(s.Padding(5, 9), s.Radius(7), s.Background(bg), s.TextColor(fg), s.Cursor(s.CursorPointer))
 							})).
 							OnClick(func() {
 								if core != nil {
@@ -295,20 +358,31 @@ func RenderPlaylistPanel(
 
 						ui.Box().Style(s.Grow(1))
 
-						ui.Button("Save").
+						ui.ButtonBase().
 							Label("Save Playlist").
+							Style(s.Dynamic(func() s.Attr {
+								tk := tokens()
+								return s.Of(s.Height(26), s.Padding(0, 10), s.Radius(7), s.Background(tk.segBg), s.TextColor(tk.textPrimary), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(tk.segHoverBg)))
+							})).
 							OnClick(func() {
 								if actions.SavePlaylistDialog != nil {
 									actions.SavePlaylistDialog(core)
 								}
-							})
-						ui.Button("Clear").
+							}).
+							Children(func() { ui.Text("Save").Style(s.FontSize(12)) })
+
+						ui.ButtonBase().
 							Label("Clear Playlist").
+							Style(s.Dynamic(func() s.Attr {
+								tk := tokens()
+								return s.Of(s.Height(26), s.Padding(0, 10), s.Radius(7), s.Background(tk.segBg), s.TextColor(tk.textPrimary), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(tk.segHoverBg)))
+							})).
 							OnClick(func() {
 								if core != nil {
 									_ = core.ClearPlaylist()
 								}
-							})
+							}).
+							Children(func() { ui.Text("Clear").Style(s.FontSize(12)) })
 					})
 				})
 		})
@@ -319,53 +393,86 @@ func (c *Controller) renderChaptersList() {
 		return c.snap.Get().Chapters
 	}, nil)
 
-	ui.Show(func() bool { return len(chapters.Get()) == 0 }, func() {
-		ui.Column().
-			Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).
-			Children(func() {
-				ui.Text("No chapters available").Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
-			})
-	}, func() {
-		ui.List(chapters, func(ch model.Chapter) int { return ch.Index }, func(ch model.Chapter, _ ui.ListRow) {
-			chapter := ch
-			ui.Row().
-				Style(s.Dynamic(func() s.Attr {
-					m := c.metricsTracked()
-					active := c.snap.Get().CurrentChapterIndex == chapter.Index
-					base := s.Of(
-						s.Width(s.Fill),
-						s.Padding(8, m.PadMD),
-						s.Gap(8),
-						s.Align(s.Center),
-						s.Hover(s.Background(s.Palette.SurfaceHover)),
-					)
-					if active {
-						return s.Of(base, s.Background(s.Palette.Accent.Alpha(0.18)))
-					}
-					return base
-				})).
-				OnClick(func() {
-					if c.core != nil {
-						_ = c.core.PlayChapter(chapter.Index)
-					}
+	ui.Column().
+		Style(s.Dynamic(func() s.Attr {
+			tk := c.tokensTracked()
+			m := c.metricsTracked()
+			return s.Of(
+				s.Grow(1),
+				s.Margin(4, m.PadMD, 14, m.PadMD),
+				s.Radius(10),
+				s.Background(tk.cardBg),
+				s.BorderWidth(1),
+				s.BorderColor(tk.cardBorder),
+				s.Overflow(s.Clip),
+			)
+		})).
+		Children(func() {
+			ui.Show(func() bool { return len(chapters.Get()) == 0 }, func() {
+				ui.Column().
+					Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).
+					Children(func() {
+						ui.Text("No chapters available").Style(s.FontSize(12.5), s.Dynamic(func() s.Attr {
+							return s.TextColor(c.tokensTracked().textMuted)
+						}))
+					})
+			}, func() {
+				ui.List(chapters, func(ch model.Chapter) int { return ch.Index }, func(ch model.Chapter, _ ui.ListRow) {
+					chapter := ch
+					ui.Row().
+						Style(s.Dynamic(func() s.Attr {
+							tk := c.tokensTracked()
+							active := c.snap.Get().CurrentChapterIndex == chapter.Index
+							attrs := []s.Attr{
+								s.Width(s.Fill),
+								s.Padding(8, 10),
+								s.Gap(8),
+								s.Align(s.Center),
+								s.BorderWidth(0, 0, 1, 0),
+								s.BorderColor(tk.hairline),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(tk.pillHoverBg)),
+							}
+							if active {
+								attrs = append(attrs, s.Background(tk.accent.Alpha(0.16)))
+							}
+							return s.Of(attrs...)
+						})).
+						OnClick(func() {
+							if c.core != nil {
+								_ = c.core.PlayChapter(chapter.Index)
+							}
+						}).
+						Children(func() {
+							ui.Box().Style(s.Dynamic(func() s.Attr {
+								tk := c.tokensTracked()
+								bg := s.Color{}
+								if c.snap.Get().CurrentChapterIndex == chapter.Index {
+									bg = tk.accent
+								}
+								return s.Of(s.Width(3), s.Height(14), s.Radius(1.5), s.NoShrink(true), s.Background(bg))
+							}))
+							title := strings.TrimSpace(chapter.Title)
+							if title == "" {
+								title = fmt.Sprintf("Chapter %d", chapter.Index+1)
+							}
+							ui.Text(title).Style(s.Grow(1), s.FontSize(12.5), s.SingleLine(true), s.Dynamic(func() s.Attr {
+								return s.TextColor(c.tokensTracked().textPrimary)
+							}))
+							ui.Text(model.FormatVideoTime(chapter.Time, false)).
+								Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
+									return s.TextColor(c.tokensTracked().textSecondary)
+								}))
+						})
 				}).
-				Children(func() {
-					title := strings.TrimSpace(chapter.Title)
-					if title == "" {
-						title = fmt.Sprintf("Chapter %d", chapter.Index+1)
-					}
-					ui.Text(title).Style(s.Grow(1), s.FontSize(12.5), s.SingleLine(true))
-					ui.Text(model.FormatVideoTime(chapter.Time, false)).
-						Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
-				})
-		}).
-			OnActivate(func(ch model.Chapter) {
-				if c.core != nil {
-					_ = c.core.PlayChapter(ch.Index)
-				}
-			}).
-			RowLabel(func(ch model.Chapter) string { return ch.Title }).
-			Label("Chapters").
-			Style(s.Grow(1), s.Width(s.Fill))
-	})
+					OnActivate(func(ch model.Chapter) {
+						if c.core != nil {
+							_ = c.core.PlayChapter(ch.Index)
+						}
+					}).
+					RowLabel(func(ch model.Chapter) string { return ch.Title }).
+					Label("Chapters").
+					Style(s.Grow(1), s.Width(s.Fill))
+			})
+		})
 }

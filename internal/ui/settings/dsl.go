@@ -30,6 +30,97 @@ const (
 	PageUtilities   = "utilities"
 )
 
+// settingsColors holds pixel-matched macOS Settings light/dark appearance colors
+// matching /tmp/iina_settings.png (Light) and macOS dark mode (Dark).
+type settingsColors struct {
+	dark            bool
+	sidebarBg       s.Color
+	sidebarDivider  s.Color
+	sidebarSelected s.Color
+	sidebarHover    s.Color
+	searchBg        s.Color
+	searchBorder    s.Color
+	timelineLine    s.Color
+	timelineDot     s.Color
+	contentBg       s.Color
+	cardBg          s.Color
+	cardBorder      s.Color
+	hairline        s.Color
+	iconPrimary     s.Color
+	iconMuted       s.Color
+	textPrimary     s.Color
+	textSecondary   s.Color
+	textMuted       s.Color
+	accent          s.Color
+	accentText      s.Color
+	danger          s.Color
+	controlBg       s.Color
+}
+
+func resolveSettingsColors(pref config.Theme, systemDark bool) settingsColors {
+	isDark := true
+	switch pref {
+	case config.ThemeLight:
+		isDark = false
+	case config.ThemeSystem:
+		isDark = systemDark
+	default:
+		isDark = true
+	}
+
+	if !isDark {
+		return settingsColors{
+			dark:            false,
+			sidebarBg:       s.RGB(231, 231, 233), // #E7E7E9
+			sidebarDivider:  s.RGB(212, 212, 216),
+			sidebarSelected: s.RGBA(0, 0, 0, 0.11),
+			sidebarHover:    s.RGBA(0, 0, 0, 0.05),
+			searchBg:        s.RGB(238, 238, 240),
+			searchBorder:    s.RGB(204, 204, 210),
+			timelineLine:    s.RGB(152, 152, 157), // #98989D
+			timelineDot:     s.RGB(130, 130, 136),
+			contentBg:       s.RGB(255, 255, 255), // #FFFFFF
+			cardBg:          s.RGB(247, 247, 249), // #F7F7F9
+			cardBorder:      s.RGB(229, 229, 234), // #E5E5EA
+			hairline:        s.RGB(229, 229, 234),
+			iconPrimary:     s.RGB(28, 28, 30),
+			iconMuted:       s.RGB(110, 110, 115),
+			textPrimary:     s.RGB(28, 28, 30),
+			textSecondary:   s.RGB(110, 110, 115),
+			textMuted:       s.RGB(142, 142, 147),
+			accent:          s.RGB(0, 122, 255),
+			accentText:      s.RGB(255, 255, 255),
+			danger:          s.RGB(255, 59, 48),
+			controlBg:       s.RGBA(0, 0, 0, 0.05),
+		}
+	}
+
+	return settingsColors{
+		dark:            true,
+		sidebarBg:       s.RGB(36, 36, 38), // #242426
+		sidebarDivider:  s.RGBA(255, 255, 255, 0.10),
+		sidebarSelected: s.RGBA(255, 255, 255, 0.13),
+		sidebarHover:    s.RGBA(255, 255, 255, 0.06),
+		searchBg:        s.RGB(48, 48, 52),
+		searchBorder:    s.RGBA(255, 255, 255, 0.14),
+		timelineLine:    s.RGB(152, 152, 157), // #98989D
+		timelineDot:     s.RGB(168, 168, 174),
+		contentBg:       s.RGB(28, 28, 30), // #1C1C1E
+		cardBg:          s.RGB(44, 44, 46), // #2C2C2E
+		cardBorder:      s.RGBA(255, 255, 255, 0.09),
+		hairline:        s.RGBA(255, 255, 255, 0.08),
+		iconPrimary:     s.RGBA(255, 255, 255, 0.92),
+		iconMuted:       s.RGBA(255, 255, 255, 0.60),
+		textPrimary:     s.RGBA(255, 255, 255, 0.94),
+		textSecondary:   s.RGBA(255, 255, 255, 0.62),
+		textMuted:       s.RGBA(255, 255, 255, 0.44),
+		accent:          s.RGB(10, 132, 255),
+		accentText:      s.RGB(255, 255, 255),
+		danger:          s.RGB(255, 69, 58),
+		controlBg:       s.RGBA(255, 255, 255, 0.08),
+	}
+}
+
 // SearchEntry carries full-text search metadata for a settings item across all 11 pages.
 type SearchEntry struct {
 	PageID      string
@@ -60,7 +151,7 @@ func NewSearchIndex(pages []*Page) *SearchIndex {
 }
 
 func (idx *SearchIndex) collectItem(p *Page, sec *Section, item *Item) {
-	if item == nil {
+	if item == nil || item.IsCardBreak {
 		return
 	}
 	if item.Title != "" || item.Description != "" || len(item.Keywords) > 0 || item.PrefKey != "" {
@@ -192,16 +283,53 @@ type Section struct {
 type Item struct {
 	Title       string
 	Description string
+	Icon        string
 	Keywords    []string
 	PrefKey     config.Key
 	Children    []*Item
+	IsCardBreak bool
 	Render      func(rc *renderCtx)
+}
+
+// WithIcon attaches a monochrome leading icon (from setIcon) to a settings row.
+func (it *Item) WithIcon(icon string) *Item {
+	it.Icon = icon
+	return it
+}
+
+// WithNested attaches indented child rows cleanly nested below a parent row
+// with left indent + inset hairlines (matching /tmp/iina_settings.png).
+func (it *Item) WithNested(children ...*Item) *Item {
+	it.Children = append(it.Children, children...)
+	orig := it.Render
+	it.Render = func(rc *renderCtx) {
+		if orig != nil {
+			orig(rc)
+		}
+		childRC := *rc
+		childRC.indent = true
+		for _, ch := range children {
+			if ch == nil || ch.Render == nil {
+				continue
+			}
+			renderInsetHairline(rc, 44)
+			ch.Render(&childRC)
+		}
+	}
+	return it
+}
+
+// CardBreak splits items within a Section into separate macOS inset grouped cards.
+func CardBreak() *Item {
+	return &Item{IsCardBreak: true}
 }
 
 type renderCtx struct {
 	palette      func() theme.Palette
+	colors       func() settingsColors
 	highlightKey *ui.Signal[string]
 	disabled     func() bool
+	indent       bool
 }
 
 func (rc *renderCtx) isHighlighted(title string, key config.Key) bool {
@@ -213,6 +341,13 @@ func (rc *renderCtx) isHighlighted(title string, key config.Key) bool {
 		return false
 	}
 	return (key != "" && h == string(key)) || h == title
+}
+
+func (rc *renderCtx) sc() settingsColors {
+	if rc != nil && rc.colors != nil {
+		return rc.colors()
+	}
+	return resolveSettingsColors(config.ThemeDark, true)
 }
 
 func uiDispatcher() func(func()) {
@@ -257,36 +392,63 @@ func bindPref[T comparable](cfg *config.Store, key config.Key, read func() T, wr
 	return sig
 }
 
-func renderRowShell(rc *renderCtx, title, desc string, key config.Key, control func()) {
+func renderInsetHairline(rc *renderCtx, leftInset float32) {
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Padding(0, 0, 0, leftInset),
+	).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Dynamic(func() s.Attr {
+			return s.Background(rc.sc().hairline)
+		}))
+	})
+}
+
+func renderRowShell(rc *renderCtx, icon, title, desc string, key config.Key, control func()) {
+	leftPad := float32(14)
+	if rc.indent {
+		leftPad = 44
+	}
 	ui.Row().Style(
 		s.Width(s.Fill),
+		s.MinHeight(42),
 		s.Align(s.Center),
-		s.Gap(12),
-		s.Padding(10, 14),
+		s.Gap(10),
+		s.Padding(9, 14, 9, leftPad),
 		s.Dynamic(func() s.Attr {
-			p := rc.palette()
+			sc := rc.sc()
 			if rc.isHighlighted(title, key) {
 				return s.Of(
-					s.Background(p.Accent.Alpha(0.16)),
-					s.Radius(8),
+					s.Background(sc.accent.Alpha(0.14)),
 				)
 			}
 			return s.Attr{}
 		}),
 	).Children(func() {
+		if !rc.indent && icon != "" {
+			ui.Box().Style(s.Width(20), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+				ui.Icon(setIcon(icon)).Style(s.Width(16), s.Height(16), s.Dynamic(func() s.Attr {
+					return s.TextColor(rc.sc().iconMuted)
+				}))
+			})
+		}
+
 		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+			fontSize := float32(13)
+			if rc.indent {
+				fontSize = 12.5
+			}
 			ui.Text(title).Style(
-				s.FontSize(13),
-				s.FontWeight(s.Medium),
+				s.FontSize(fontSize),
+				s.FontWeight(s.Regular),
 				s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.palette().TextPrimary)
+					return s.TextColor(rc.sc().textPrimary)
 				}),
 			)
 			if desc != "" {
 				ui.Text(desc).Style(
 					s.FontSize(11.5),
 					s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.palette().TextSecondary)
+						return s.TextColor(rc.sc().textSecondary)
 					}),
 				)
 			}
@@ -297,24 +459,25 @@ func renderRowShell(rc *renderCtx, title, desc string, key config.Key, control f
 
 // SwitchRow creates a boolean toggle row bound live to cfg[key].
 func SwitchRow(cfg *config.Store, key config.Key, title, desc string, keywords ...string) *Item {
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    keywords,
 		PrefKey:     key,
-		Render: func(rc *renderCtx) {
-			sig := bindPref(cfg, key,
-				func() bool { return cfg.Bool(key) },
-				func(v bool) { _ = cfg.Set(key, v) },
-			)
-			renderRowShell(rc, title, desc, key, func() {
-				sw := ui.Switch(sig, "").Label(title)
-				if rc.disabled != nil {
-					sw.Disabled(rc.disabled)
-				}
-			})
-		},
 	}
+	it.Render = func(rc *renderCtx) {
+		sig := bindPref(cfg, key,
+			func() bool { return cfg.Bool(key) },
+			func(v bool) { _ = cfg.Set(key, v) },
+		)
+		renderRowShell(rc, it.Icon, title, desc, key, func() {
+			sw := ui.Switch(sig, "").Label(title)
+			if rc.disabled != nil {
+				sw.Disabled(rc.disabled)
+			}
+		})
+	}
+	return it
 }
 
 // SelectRow creates a dropdown selection row bound live to cfg[key].
@@ -323,318 +486,381 @@ func SelectRow(cfg *config.Store, key config.Key, title, desc string, options []
 	for _, opt := range options {
 		kws = append(kws, opt.Label)
 	}
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    kws,
 		PrefKey:     key,
-		Render: func(rc *renderCtx) {
-			useInt := len(options) > 0 && options[0].UseInt
-			values := make([]string, len(options))
-			labels := make(map[string]string, len(options))
-			intByVal := make(map[string]int, len(options))
-			for i, o := range options {
-				values[i] = o.Value
-				labels[o.Value] = o.Label
-				intByVal[o.Value] = o.IntValue
+	}
+	it.Render = func(rc *renderCtx) {
+		useInt := len(options) > 0 && options[0].UseInt
+		values := make([]string, len(options))
+		labels := make(map[string]string, len(options))
+		intByVal := make(map[string]int, len(options))
+		for i, o := range options {
+			values[i] = o.Value
+			labels[o.Value] = o.Label
+			intByVal[o.Value] = o.IntValue
+		}
+		read := func() string {
+			if useInt {
+				return strconv.Itoa(cfg.Int(key))
 			}
-			read := func() string {
-				if useInt {
-					return strconv.Itoa(cfg.Int(key))
-				}
-				return cfg.String(key)
-			}
-			write := func(v string) {
-				if useInt {
-					if n, ok := intByVal[v]; ok {
-						_ = cfg.Set(key, n)
-						return
-					}
-					if n, err := strconv.Atoi(v); err == nil {
-						_ = cfg.Set(key, n)
-					}
+			return cfg.String(key)
+		}
+		write := func(v string) {
+			if useInt {
+				if n, ok := intByVal[v]; ok {
+					_ = cfg.Set(key, n)
 					return
 				}
-				_ = cfg.Set(key, v)
-			}
-			sig := bindPref(cfg, key, read, write)
-			renderRowShell(rc, title, desc, key, func() {
-				sel := ui.SelectNamed(sig, values, func(v string) string {
-					if lbl, ok := labels[v]; ok {
-						return lbl
-					}
-					return v
-				}).Label(title).Style(s.MinWidth(150))
-				if rc.disabled != nil {
-					sel.Disabled(rc.disabled)
+				if n, err := strconv.Atoi(v); err == nil {
+					_ = cfg.Set(key, n)
 				}
-			})
-		},
+				return
+			}
+			_ = cfg.Set(key, v)
+		}
+		sig := bindPref(cfg, key, read, write)
+		renderRowShell(rc, it.Icon, title, desc, key, func() {
+			sel := ui.SelectNamed(sig, values, func(v string) string {
+				if lbl, ok := labels[v]; ok {
+					return lbl
+				}
+				return v
+			}).Label(title).Style(s.MinWidth(155))
+			if rc.disabled != nil {
+				sel.Disabled(rc.disabled)
+			}
+		})
 	}
+	return it
 }
 
 // IntRow creates an integer numeric input row bound live to cfg[key].
 func IntRow(cfg *config.Store, key config.Key, title, desc string, minVal, maxVal int, unit string, keywords ...string) *Item {
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    keywords,
 		PrefKey:     key,
-		Render: func(rc *renderCtx) {
-			sig := bindPref(cfg, key,
-				func() float64 { return float64(cfg.Int(key)) },
-				func(v float64) { _ = cfg.Set(key, int(math.Round(v))) },
-			)
-			renderRowShell(rc, title, desc, key, func() {
-				inp := ui.NumberInput(sig, float64(minVal), float64(maxVal), 1).Label(title).Style(s.Width(110))
-				if rc.disabled != nil {
-					inp.Disabled(rc.disabled)
-				}
-				if unit != "" {
-					ui.Text(unit).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.palette().TextSecondary)
-					}))
-				}
-			})
-		},
 	}
+	it.Render = func(rc *renderCtx) {
+		sig := bindPref(cfg, key,
+			func() float64 { return float64(cfg.Int(key)) },
+			func(v float64) { _ = cfg.Set(key, int(math.Round(v))) },
+		)
+		renderRowShell(rc, it.Icon, title, desc, key, func() {
+			inp := ui.NumberInput(sig, float64(minVal), float64(maxVal), 1).Label(title).Style(s.Width(104))
+			if rc.disabled != nil {
+				inp.Disabled(rc.disabled)
+			}
+			if unit != "" {
+				ui.Text(unit).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
+					return s.TextColor(rc.sc().textSecondary)
+				}))
+			}
+		})
+	}
+	return it
 }
 
 // FloatRow creates a floating-point numeric input row bound live to cfg[key].
 func FloatRow(cfg *config.Store, key config.Key, title, desc string, minVal, maxVal, step float64, unit string, keywords ...string) *Item {
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    keywords,
 		PrefKey:     key,
-		Render: func(rc *renderCtx) {
-			sig := bindPref(cfg, key,
-				func() float64 { return cfg.Float(key) },
-				func(v float64) { _ = cfg.Set(key, v) },
-			)
-			renderRowShell(rc, title, desc, key, func() {
-				inp := ui.NumberInput(sig, minVal, maxVal, step, ui.NumberInputOptions{KeepPrecision: true}).
-					Label(title).Style(s.Width(110))
-				if rc.disabled != nil {
-					inp.Disabled(rc.disabled)
-				}
-				if unit != "" {
-					ui.Text(unit).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.palette().TextSecondary)
-					}))
-				}
-			})
-		},
 	}
+	it.Render = func(rc *renderCtx) {
+		sig := bindPref(cfg, key,
+			func() float64 { return cfg.Float(key) },
+			func(v float64) { _ = cfg.Set(key, v) },
+		)
+		renderRowShell(rc, it.Icon, title, desc, key, func() {
+			inp := ui.NumberInput(sig, minVal, maxVal, step, ui.NumberInputOptions{KeepPrecision: true}).
+				Label(title).Style(s.Width(104))
+			if rc.disabled != nil {
+				inp.Disabled(rc.disabled)
+			}
+			if unit != "" {
+				ui.Text(unit).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
+					return s.TextColor(rc.sc().textSecondary)
+				}))
+			}
+		})
+	}
+	return it
 }
 
 // StringRow creates a text input row bound live to cfg[key].
 func StringRow(cfg *config.Store, key config.Key, title, desc, placeholder string, keywords ...string) *Item {
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    keywords,
 		PrefKey:     key,
-		Render: func(rc *renderCtx) {
-			sig := bindPref(cfg, key,
-				func() string { return cfg.String(key) },
-				func(v string) { _ = cfg.Set(key, v) },
-			)
-			renderRowShell(rc, title, desc, key, func() {
-				inp := ui.TextInput(sig).Placeholder(placeholder).Label(title).Style(s.Width(220))
-				if rc.disabled != nil {
-					inp.Disabled(rc.disabled)
-				}
-			})
-		},
 	}
+	it.Render = func(rc *renderCtx) {
+		sig := bindPref(cfg, key,
+			func() string { return cfg.String(key) },
+			func(v string) { _ = cfg.Set(key, v) },
+		)
+		renderRowShell(rc, it.Icon, title, desc, key, func() {
+			inp := ui.TextInput(sig).Placeholder(placeholder).Label(title).Style(s.Width(210))
+			if rc.disabled != nil {
+				inp.Disabled(rc.disabled)
+			}
+		})
+	}
+	return it
 }
 
 // SliderRow creates a continuous or stepped slider row bound live to cfg[key].
 func SliderRow(cfg *config.Store, key config.Key, title, desc string, minVal, maxVal, step float64, keywords ...string) *Item {
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    keywords,
 		PrefKey:     key,
-		Render: func(rc *renderCtx) {
-			useInt := step >= 1 && step == math.Floor(step)
-			sig := bindPref(cfg, key,
-				func() float64 {
-					if useInt {
-						return float64(cfg.Int(key))
-					}
-					return cfg.Float(key)
-				},
-				func(v float64) {
-					if useInt {
-						_ = cfg.Set(key, int(math.Round(v)))
-					} else {
-						_ = cfg.Set(key, v)
-					}
-				},
-			)
-			renderRowShell(rc, title, desc, key, func() {
-				ui.Text(func() string {
-					v := sig.Get()
-					if useInt {
-						return fmt.Sprintf("%.0f", v)
-					}
-					return fmt.Sprintf("%.1f", v)
-				}).Style(s.FontSize(12), s.MinWidth(24), s.TextAlign(s.End), s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.palette().TextSecondary)
-				}))
-				var sl ui.Element
-				if step > 0 {
-					sl = ui.StepSlider(sig, minVal, maxVal, step)
-				} else {
-					sl = ui.Slider(sig, minVal, maxVal)
-				}
-				sl.Label(title).Style(s.Width(150))
-				if rc.disabled != nil {
-					sl.Disabled(rc.disabled)
-				}
-			})
-		},
 	}
+	it.Render = func(rc *renderCtx) {
+		useInt := step >= 1 && step == math.Floor(step)
+		sig := bindPref(cfg, key,
+			func() float64 {
+				if useInt {
+					return float64(cfg.Int(key))
+				}
+				return cfg.Float(key)
+			},
+			func(v float64) {
+				if useInt {
+					_ = cfg.Set(key, int(math.Round(v)))
+				} else {
+					_ = cfg.Set(key, v)
+				}
+			},
+		)
+		renderRowShell(rc, it.Icon, title, desc, key, func() {
+			ui.Text(func() string {
+				v := sig.Get()
+				if useInt {
+					return fmt.Sprintf("%.0f", v)
+				}
+				return fmt.Sprintf("%.1f", v)
+			}).Style(s.FontSize(12), s.MinWidth(24), s.TextAlign(s.End), s.Dynamic(func() s.Attr {
+				return s.TextColor(rc.sc().textSecondary)
+			}))
+			var sl ui.Element
+			if step > 0 {
+				sl = ui.StepSlider(sig, minVal, maxVal, step)
+			} else {
+				sl = ui.Slider(sig, minVal, maxVal)
+			}
+			sl.Label(title).Style(s.Width(148))
+			if rc.disabled != nil {
+				sl.Disabled(rc.disabled)
+			}
+		})
+	}
+	return it
 }
 
 // PathChooserRow creates a path input paired with a native file/folder picker button.
 func PathChooserRow(cfg *config.Store, key config.Key, title, desc string, chooseDir bool, winFn func() *mygo.Window, keywords ...string) *Item {
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    keywords,
 		PrefKey:     key,
-		Render: func(rc *renderCtx) {
-			sig := bindPref(cfg, key,
-				func() string { return cfg.String(key) },
-				func(v string) { _ = cfg.Set(key, v) },
-			)
-			renderRowShell(rc, title, desc, key, func() {
-				inp := ui.TextInput(sig).Label(title).Style(s.Width(190))
-				btn := ui.Button("Choose…").OnClick(func() {
-					go func() {
-						var parent *mygo.Window
-						if winFn != nil {
-							parent = winFn()
-						}
-						paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-							Parent:    parent,
-							Title:     title,
-							Directory: chooseDir,
-						})
-						if err == nil && len(paths) > 0 && paths[0] != "" {
-							_ = cfg.Set(key, paths[0])
-						}
-					}()
-				})
-				if rc.disabled != nil {
-					inp.Disabled(rc.disabled)
-					btn.Disabled(rc.disabled)
-				}
-			})
-		},
 	}
+	it.Render = func(rc *renderCtx) {
+		sig := bindPref(cfg, key,
+			func() string { return cfg.String(key) },
+			func(v string) { _ = cfg.Set(key, v) },
+		)
+		renderRowShell(rc, it.Icon, title, desc, key, func() {
+			inp := ui.TextInput(sig).Label(title).Style(s.Width(180))
+			btn := ui.Button("Choose…").OnClick(func() {
+				go func() {
+					var parent *mygo.Window
+					if winFn != nil {
+						parent = winFn()
+					}
+					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+						Parent:    parent,
+						Title:     title,
+						Directory: chooseDir,
+					})
+					if err == nil && len(paths) > 0 && paths[0] != "" {
+						_ = cfg.Set(key, paths[0])
+					}
+				}()
+			})
+			if rc.disabled != nil {
+				inp.Disabled(rc.disabled)
+				btn.Disabled(rc.disabled)
+			}
+		})
+	}
+	return it
 }
 
 // ActionRow creates a settings row with a trailing action button.
 func ActionRow(title, desc, buttonLabel string, danger bool, onClick func(), keywords ...string) *Item {
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    keywords,
-		Render: func(rc *renderCtx) {
-			renderRowShell(rc, title, desc, "", func() {
-				btn := ui.Button(buttonLabel).OnClick(func() {
-					if onClick != nil {
-						onClick()
-					}
-				})
-				if danger {
-					btn.Style(s.Dynamic(func() s.Attr {
-						return s.Of(s.TextColor(rc.palette().Danger), s.BorderColor(rc.palette().Danger.Alpha(0.5)))
-					}))
-				}
-				if rc.disabled != nil {
-					btn.Disabled(rc.disabled)
+	}
+	it.Render = func(rc *renderCtx) {
+		renderRowShell(rc, it.Icon, title, desc, "", func() {
+			btn := ui.Button(buttonLabel).OnClick(func() {
+				if onClick != nil {
+					onClick()
 				}
 			})
-		},
+			if danger {
+				btn.Style(s.Dynamic(func() s.Attr {
+					sc := rc.sc()
+					return s.Of(s.TextColor(sc.danger), s.BorderColor(sc.danger.Alpha(0.5)))
+				}))
+			}
+			if rc.disabled != nil {
+				btn.Disabled(rc.disabled)
+			}
+		})
 	}
+	return it
 }
 
-// ExpandableSection creates a collapsible disclosure group whose children are also indexed for search.
+// ExpandableSection creates a sleek macOS disclosure row ([icon] label [>])
+// whose indented child settings reveal cleanly with inset hairlines (exact match to /tmp/iina_settings.png).
 func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, keywords ...string) *Item {
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    keywords,
 		Children:    children,
-		Render: func(rc *renderCtx) {
-			open := ui.NewSignal(defaultOpen)
-			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 14), s.Gap(4)).Children(func() {
-				ui.Collapsible(title, open, func() {
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(6, 0, 2, 12),
-						s.Gap(2),
-						s.Dynamic(func() s.Attr {
-							return s.Of(s.BorderWidth(0, 0, 0, 2), s.BorderColor(rc.palette().BorderSubtle))
-						}),
-					).Children(func() {
-						for _, child := range children {
-							if child != nil && child.Render != nil {
-								child.Render(rc)
-							}
+	}
+	it.Render = func(rc *renderCtx) {
+		open := ui.NewSignal(defaultOpen)
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			ui.ButtonBase().
+				Label(title).
+				OnClick(func() { open.Set(!open.Peek()) }).
+				Style(
+					s.Width(s.Fill),
+					s.MinHeight(42),
+					s.Padding(9, 14),
+					s.Align(s.Center),
+					s.Gap(10),
+					s.Cursor(s.CursorPointer),
+					s.Dynamic(func() s.Attr {
+						sc := rc.sc()
+						if rc.isHighlighted(title, "") {
+							return s.Background(sc.accent.Alpha(0.14))
+						}
+						return s.Hover(s.Background(sc.sidebarHover))
+					}),
+				).
+				Children(func() {
+					if it.Icon != "" {
+						ui.Box().Style(s.Width(20), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+							ui.Icon(setIcon(it.Icon)).Style(s.Width(16), s.Height(16), s.Dynamic(func() s.Attr {
+								return s.TextColor(rc.sc().iconMuted)
+							}))
+						})
+					}
+					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+						ui.Text(title).Style(
+							s.FontSize(13),
+							s.FontWeight(s.Regular),
+							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
+						)
+						if desc != "" {
+							ui.Text(desc).Style(
+								s.FontSize(11.5),
+								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+							)
 						}
 					})
+					ui.Dynamic(func() {
+						iconName := "chevron-right"
+						if open.Get() {
+							iconName = "chevron-down"
+						}
+						ui.Icon(setIcon(iconName)).Style(
+							s.Width(13),
+							s.Height(13),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
+						)
+					})
 				})
-				if desc != "" {
-					ui.Text(desc).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.palette().TextSecondary)
-					}))
+
+			ui.Show(open, func() {
+				childRC := *rc
+				childRC.indent = true
+				for _, child := range children {
+					if child == nil || child.Render == nil {
+						continue
+					}
+					renderInsetHairline(rc, 44)
+					child.Render(&childRC)
 				}
 			})
-		},
+		})
 	}
+	return it
 }
 
 // CustomRow wraps bespoke UI inside the declarative section card structure while participating in search.
 func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...string) *Item {
-	return &Item{
+	it := &Item{
 		Title:       title,
 		Description: desc,
 		Keywords:    keywords,
-		Render: func(rc *renderCtx) {
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.Padding(10, 14),
-				s.Gap(8),
-				s.Dynamic(func() s.Attr {
-					p := rc.palette()
-					if rc.isHighlighted(title, "") {
-						return s.Of(s.Background(p.Accent.Alpha(0.16)), s.Radius(8))
+	}
+	it.Render = func(rc *renderCtx) {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(11, 14),
+			s.Gap(8),
+			s.Dynamic(func() s.Attr {
+				sc := rc.sc()
+				if rc.isHighlighted(title, "") {
+					return s.Of(s.Background(sc.accent.Alpha(0.14)))
+				}
+				return s.Attr{}
+			}),
+		).Children(func() {
+			if title != "" {
+				ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+					if it.Icon != "" {
+						ui.Box().Style(s.Width(20), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+							ui.Icon(setIcon(it.Icon)).Style(s.Width(16), s.Height(16), s.Dynamic(func() s.Attr {
+								return s.TextColor(rc.sc().iconMuted)
+							}))
+						})
 					}
-					return s.Attr{}
-				}),
-			).Children(func() {
-				if title != "" {
-					ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
 						ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-							return s.TextColor(rc.palette().TextPrimary)
+							return s.TextColor(rc.sc().textPrimary)
 						}))
 						if desc != "" {
 							ui.Text(desc).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-								return s.TextColor(rc.palette().TextSecondary)
+								return s.TextColor(rc.sc().textSecondary)
 							}))
 						}
 					})
-				}
-				if render != nil {
-					render(rc)
-				}
-			})
-		},
+				})
+			}
+			if render != nil {
+				render(rc)
+			}
+		})
 	}
+	return it
 }

@@ -92,11 +92,15 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 
 	sliderW := props.SliderWidth
 	if sliderW <= 0 {
-		sliderW = 72
+		sliderW = 70
 	}
 
 	return ui.Row().
-		BaseStyle(s.Of(s.Align(s.Center), s.Gap(4))).
+		Style(s.Of(
+			s.Direction(s.Horizontal),
+			s.Align(s.Center),
+			s.Gap(4),
+		)).
 		Children(func() {
 			IconButton(IconButtonOptions{
 				Label: "Toggle Mute",
@@ -111,9 +115,9 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 				},
 				SizeFunc: func() float32 {
 					if props.Compact != nil && props.Compact() {
-						return 22
+						return 18
 					}
-					return 26
+					return 20
 				},
 				IconSizeFunc: func() float32 {
 					if props.Compact != nil && props.Compact() {
@@ -121,7 +125,7 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 					}
 					return 16
 				},
-				ActiveFunc: getMuted,
+				Borderless: true,
 				Palette:    props.Palette,
 				HitSlop:    3,
 				OnClick:    props.OnToggleMute,
@@ -132,7 +136,7 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 				Label("Volume").
 				Style(s.Of(
 					s.Width(sliderW),
-					s.Height(20),
+					s.Height(18),
 					s.Cursor(s.CursorPointer),
 				)).
 				OnPointer(func(ev ui.PointerEvent) {
@@ -174,6 +178,7 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 					return
 				}
 				pal := ui.Untrack(func() theme.Palette { return resolvePalette(props.Palette) })
+				dark := isDarkPalette(pal)
 				maxV := ui.Untrack(getMax)
 				muted := ui.Untrack(getMuted)
 				vol := sliderVal.Peek()
@@ -183,33 +188,60 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 				ratio := float32(max(0, min(1, vol/max(1, maxV))))
 
 				const (
-					barH  = float32(3.5)
-					knobD = float32(11)
+					barH  = float32(3.0)
+					knobW = float32(14.0)
+					knobH = float32(9.0)
 				)
 				barY := r.Y + (r.H-barH)/2
-				barRect := ui.Rect{X: r.X, Y: barY, W: r.W, H: barH}
-				p.Fill(barRect, pal.SliderTrack, barH/2)
+				barRadius := barH / 2
 
-				// 100% unity marker when maxVolume > 100
+				unfilledCol := s.RGBA(255, 255, 255, 0.25)
+				filledCol := s.RGBA(255, 255, 255, 0.78)
+				if !dark {
+					unfilledCol = s.RGBA(0, 0, 0, 0.20)
+					filledCol = s.RGBA(0, 0, 0, 0.70)
+				}
+				if vol > 100 && !muted {
+					filledCol = pal.Accent
+				}
+
+				usable := max(0, r.W-knobW)
+				knobX := r.X + ratio*usable
+				knobCenterX := knobX + knobW/2
+				fillW := max(0, min(r.W, knobCenterX-r.X))
+
+				// Crisp 3px track with optional 2px unity gap at 100% when maxVolume > 100
 				if maxV > 100 {
 					unityX := r.X + r.W*float32(100.0/maxV)
-					p.Fill(ui.Rect{X: unityX - 0.75, Y: barY - 2, W: 1.5, H: barH + 4}, pal.TextMuted, 0.5)
+					gapHalf := float32(1.0)
+					leftEnd := max(r.X, unityX-gapHalf)
+					rightStart := min(r.X+r.W, unityX+gapHalf)
+					if leftEnd > r.X {
+						p.Fill(ui.Rect{X: r.X, Y: barY, W: leftEnd - r.X, H: barH}, unfilledCol, barRadius)
+					}
+					if rightStart < r.X+r.W {
+						p.Fill(ui.Rect{X: rightStart, Y: barY, W: (r.X + r.W) - rightStart, H: barH}, unfilledCol, barRadius)
+					}
+					if fillW > 0 {
+						fLeft := min(fillW, leftEnd-r.X)
+						if fLeft > 0 {
+							p.Fill(ui.Rect{X: r.X, Y: barY, W: fLeft, H: barH}, filledCol, barRadius)
+						}
+						if r.X+fillW > rightStart {
+							p.Fill(ui.Rect{X: rightStart, Y: barY, W: (r.X + fillW) - rightStart, H: barH}, filledCol, barRadius)
+						}
+					}
+				} else {
+					p.Fill(ui.Rect{X: r.X, Y: barY, W: r.W, H: barH}, unfilledCol, barRadius)
+					if fillW > 0 {
+						p.Fill(ui.Rect{X: r.X, Y: barY, W: fillW, H: barH}, filledCol, barRadius)
+					}
 				}
 
-				usable := max(0, r.W-knobD)
-				knobX := r.X + ratio*usable
-				fillW := knobX - r.X + knobD/2
-				fillColor := pal.SliderFill
-				if vol > 100 && !muted {
-					fillColor = pal.Accent
-				}
-				p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, fillW), H: barH}, fillColor, barH/2)
-
-				knobRect := ui.Rect{X: knobX, Y: r.Y + (r.H-knobD)/2, W: knobD, H: knobD}
-				if !p.Theme().Dark {
-					p.Shadow(knobRect, knobD/2, 0, 0.5, 2, 0, s.RGBA(0, 0, 0, 0.3))
-				}
-				p.Fill(knobRect, pal.SliderFill, knobD/2)
+				// Authentic IINA / macOS 26 white horizontal capsule knob (14x9)
+				knobRect := ui.Rect{X: knobX, Y: r.Y + (r.H-knobH)/2, W: knobW, H: knobH}
+				p.Shadow(knobRect, knobH/2, 0, 0.5, 2.5, 0, s.RGBA(0, 0, 0, 0.30))
+				p.Fill(knobRect, s.RGB(255, 255, 255), knobH/2)
 			})
 
 			ui.Effect(func() {

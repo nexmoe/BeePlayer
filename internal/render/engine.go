@@ -20,6 +20,7 @@ type MPVRenderEngine struct {
 	wake                                func()
 	dirty, have, closed                 bool
 	picture                             ui.VideoPicture
+	generation                          uint64
 	state                               ui.VideoState
 	err                                 error
 	position, duration                  time.Duration
@@ -98,19 +99,29 @@ func (e *MPVRenderEngine) Frame(_ time.Time) (ui.VideoPicture, bool, bool) {
 		return e.picture, false, e.have
 	}
 	e.surface.Update()
-	pic, err := e.surface.Render(w, h)
+	var pic ui.VideoPicture
+	var err error
+	var generation uint64
+	async, isAsync := e.surface.(*asyncSurface)
+	if isAsync {
+		pic, generation, err = async.renderFrame(w, h)
+	} else {
+		pic, err = e.surface.Render(w, h)
+	}
 	if err != nil {
 		e.err = err
 		e.state = ui.VideoFailed
 		return e.picture, false, e.have
 	}
+	changed := !isAsync || !e.have || generation != e.generation
+	e.generation = generation
 	e.picture = pic
 	e.have = true
 	e.dirty = false
 	if e.state == ui.VideoLoading {
 		e.state = ui.VideoReady
 	}
-	return pic, true, true
+	return pic, changed, true
 }
 func (e *MPVRenderEngine) Interval() time.Duration { return 0 }
 func (e *MPVRenderEngine) State() (ui.VideoState, error) {
@@ -231,6 +242,9 @@ func (e *MPVRenderEngine) SetHDR(enabled bool) {
 }
 func (e *MPVRenderEngine) ForceRedraw() {
 	e.mu.Lock()
+	if s, ok := e.surface.(*asyncSurface); ok {
+		s.forceRedraw()
+	}
 	e.dirty = true
 	wake := e.wake
 	e.mu.Unlock()
@@ -240,6 +254,7 @@ func (e *MPVRenderEngine) ForceRedraw() {
 }
 func (e *MPVRenderEngine) UpdatePlaybackMetrics(state ui.VideoState, pos, dur time.Duration, w, h int, err error) {
 	e.mu.Lock()
+	changed := e.state != state || e.width != w || e.height != h
 	e.state = state
 	e.position = pos
 	e.duration = dur
@@ -248,7 +263,7 @@ func (e *MPVRenderEngine) UpdatePlaybackMetrics(state ui.VideoState, pos, dur ti
 	e.err = err
 	wake := e.wake
 	e.mu.Unlock()
-	if wake != nil {
+	if changed && wake != nil {
 		wake()
 	}
 }

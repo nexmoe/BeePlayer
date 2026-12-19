@@ -479,10 +479,13 @@ func (b *nativeBackend) Start() error {
 		return errors.New("mpv_create failed")
 	}
 	b.handle = h
-	if e := b.err(b.lib.SetOptionString(h, "vo", "libmpv")); e != nil {
-		b.lib.TerminateDestroy(h)
-		b.handle = 0
-		return e
+	defaults := map[string]string{"vo": "libmpv", "hwdec": "auto", "hwdec-codecs": "all", "keep-open": "yes", "idle": "yes", "vd-lavc-threads": "0"}
+	for _, name := range slices.Sorted(maps.Keys(defaults)) {
+		if e := b.err(b.lib.SetOptionString(h, name, defaults[name])); e != nil {
+			b.lib.TerminateDestroy(h)
+			b.handle = 0
+			return e
+		}
 	}
 	if e := b.err(b.lib.SetOptionString(h, "pause", "yes")); e != nil {
 		b.lib.TerminateDestroy(h)
