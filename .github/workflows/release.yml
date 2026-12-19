@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target_os: darwin
+            arch: arm64
+            mygo_platform: darwin/universal
+          - os: windows-latest
+            target_os: windows
+            arch: amd64
+            mygo_platform: windows/amd64
+          - os: ubuntu-24.04
+            target_os: linux
+            arch: amd64
+            mygo_platform: linux/amd64
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download Prebuilt libmpv & FFmpeg Libraries
+        run: go run ./scripts/download_libs.go --os=${{ matrix.target_os }} --arch=${{ matrix.arch }}
+
+      - name: Build Binaries
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -o build/beeplayer ./cmd/beeplayer
+          go build -o build/beeplayer-cli ./cmd/beeplayer-cli
+          go build -o build/beeplayer-plugin ./cmd/beeplayer-plugin
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: beeplayer-${{ matrix.target_os }}-${{ matrix.arch }}
+          path: |
+            build/
+            deps/${{ matrix.target_os }}-${{ matrix.arch }}/
+            browser/

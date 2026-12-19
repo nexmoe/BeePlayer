@@ -15,6 +15,9 @@
 # Downloaded native libraries (fetched via scripts/download_libs)
 /deps/lib/
 /deps/bin/
+/deps/darwin-*/
+/deps/windows-*/
+/deps/linux-*/
 
 # IDE & OS
 .DS_Store

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open in BeePlayer</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="common.js"></script>
+  <script defer src="popup.js"></script>
+</head>
+<body class="popup">
+  <main>
+    <form>
+      <fieldset>
+        <legend>Playback options</legend>
+        <label><input type="checkbox" name="new_window"> New window</label>
+        <label><input type="checkbox" name="enqueue"> Add to playlist</label>
+        <label><input type="checkbox" name="pip"> Picture-in-Picture</label>
+        <label><input type="checkbox" name="full_screen"> Full screen</label>
+      </fieldset>
+      <button type="submit" disabled>Open in BeePlayer</button>
+      <p role="status"></p>
+    </form>
+    <button type="button" id="settings">Settings</button>
+  </main>
+</body>
+</html>
