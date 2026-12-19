@@ -1,0 +1,29 @@
+# Build artifacts
+/build/
+/dist/
+/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.dmg
+*.app/
+*.AppImage
+*.deb
+*.rpm
+
+# Downloaded native libraries (fetched via scripts/download_libs)
+/deps/lib/
+/deps/bin/
+
+# IDE & OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Coverage & temp
+coverage.out
+*.test
+.tmp/
