@@ -388,3 +388,54 @@ func (m *Manager) SubscribeLogs(id, label string, fn func(LogEntry)) (func(), er
 	}
 	return instance.SubscribeLogs(fn), nil
 }
+
+// Plugins returns a snapshot slice of all discovered managed plugins.
+func (m *Manager) Plugins() []*ManagedPlugin {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*ManagedPlugin, 0, len(m.plugins))
+	for _, p := range m.plugins {
+		out = append(out, p)
+	}
+	return out
+}
+
+// SidebarTabPlugins returns enabled plugins that declare a sidebar tab.
+func (m *Manager) SidebarTabPlugins() []*ManagedPlugin {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*ManagedPlugin, 0)
+	for _, p := range m.plugins {
+		if p.Enabled && p.Manifest.SidebarTab["name"] != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// PlayerInstances returns active plugin instances attached to player label.
+func (m *Manager) PlayerInstances(label string) []*PluginInstance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*PluginInstance, 0)
+	for _, p := range m.plugins {
+		if !p.Enabled {
+			continue
+		}
+		if inst := p.players[label]; inst != nil {
+			out = append(out, inst)
+		}
+	}
+	return out
+}
+
+// DispatchInput dispatches an input event ("keyDown", "keyUp", "mouseDown", etc.)
+// to all active plugin instances for player label, returning true if any handled it.
+func (m *Manager) DispatchInput(label, event, key string, args ...any) bool {
+	for _, inst := range m.PlayerInstances(label) {
+		if handled, err := inst.DispatchInput(event, key, args...); err == nil && handled {
+			return true
+		}
+	}
+	return false
+}

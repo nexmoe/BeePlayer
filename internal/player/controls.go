@@ -1,0 +1,211 @@
+package player
+
+import (
+	"math"
+	"strconv"
+
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/model"
+)
+
+func (c *Core) Play() error { return c.Resume() }
+func (c *Core) Resume() error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	if err := c.MPV.SetFlag("pause", false); err != nil {
+		return err
+	}
+	c.osd(model.OSDResume, "")
+	return nil
+}
+func (c *Core) Pause() error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	if err := c.MPV.SetFlag("pause", true); err != nil {
+		return err
+	}
+	c.osd(model.OSDPause, "")
+	return nil
+}
+func (c *Core) TogglePause() error {
+	if c.Info.Snapshot().State == model.StatePaused {
+		return c.Play()
+	}
+	return c.Pause()
+}
+func (c *Core) Seek(sec float64, exact bool) error         { return c.seek(sec, "relative", exact) }
+func (c *Core) SeekAbsolute(sec float64, exact bool) error { return c.seek(sec, "absolute", exact) }
+func (c *Core) SeekTo(sec float64) error                   { return c.SeekAbsolute(sec, true) }
+func (c *Core) seek(sec float64, mode string, exact bool) error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	if exact {
+		mode += "+exact"
+	}
+	if err := c.MPV.Command("seek", number(sec), mode); err != nil {
+		return err
+	}
+	c.osd(model.OSDSeek, model.FormatVideoTime(sec, false))
+	return nil
+}
+func (c *Core) FrameStep() error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	return c.MPV.FrameStep()
+}
+func (c *Core) FrameBackStep() error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	return c.MPV.FrameBackStep()
+}
+func (c *Core) JumpToBeginning() error { return c.SeekAbsolute(0, true) }
+func (c *Core) SetSpeed(v float64) error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	v = math.Max(.01, math.Min(100, v))
+	if err := c.MPV.SetDouble("speed", v); err != nil {
+		return err
+	}
+	c.osd(model.OSDSpeed, number(v))
+	return nil
+}
+func (c *Core) SpeedUp(slightly bool) error {
+	v := 1.1
+	if slightly {
+		v = 1.01
+	}
+	return c.SetSpeed(c.Info.Snapshot().Speed * v)
+}
+func (c *Core) SpeedDown(slightly bool) error {
+	v := 1.1
+	if slightly {
+		v = 1.01
+	}
+	return c.SetSpeed(c.Info.Snapshot().Speed / v)
+}
+func (c *Core) ResetSpeed() error { return c.SetSpeed(1) }
+func (c *Core) SetVolume(v float64) error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	max := 100.0
+	if c.deps.Config != nil {
+		max = float64(c.deps.Config.Int(config.KeyMaxVolume))
+	}
+	v = math.Max(0, math.Min(max, v))
+	if err := c.MPV.SetDouble("volume", v); err != nil {
+		return err
+	}
+	c.osd(model.OSDVolume, number(v))
+	return nil
+}
+func (c *Core) ChangeVolume(v float64) error { return c.SetVolume(c.Info.Snapshot().Volume + v) }
+func (c *Core) ToggleMute() error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	v := !c.Info.Snapshot().Muted
+	if err := c.MPV.SetFlag("mute", v); err != nil {
+		return err
+	}
+	t := model.OSDMute
+	if !v {
+		t = model.OSDUnmute
+	}
+	c.osd(t, "")
+	return nil
+}
+func (c *Core) SetABLoopA(sec float64) error { return c.setLoopPoint("ab-loop-a", sec) }
+func (c *Core) SetABLoopB(sec float64) error { return c.setLoopPoint("ab-loop-b", sec) }
+func (c *Core) setLoopPoint(name string, sec float64) error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	point := math.Max(.000001, sec)
+	if err := c.MPV.SetDouble(name, point); err != nil {
+		return err
+	}
+	c.Info.Update(func(s *Snapshot) {
+		if name == "ab-loop-a" {
+			s.ABLoopA = point
+		} else {
+			s.ABLoopB = point
+		}
+		if s.ABLoopA != 0 && s.ABLoopB != 0 {
+			s.LoopStatus = model.LoopBSet
+		} else {
+			s.LoopStatus = model.LoopASet
+		}
+	})
+	return nil
+}
+func (c *Core) ABLoop() error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	s := c.Info.Snapshot()
+	var err error
+	switch s.LoopStatus {
+	case model.LoopCleared:
+		err = c.SetABLoopA(s.Position)
+	case model.LoopASet:
+		err = c.SetABLoopB(s.Position)
+	default:
+		err = c.MPV.SetString("ab-loop-a", "no")
+		if err == nil {
+			err = c.MPV.SetString("ab-loop-b", "no")
+		}
+	}
+	if err != nil {
+		return err
+	}
+	c.Info.Update(func(v *Snapshot) {
+		switch s.LoopStatus {
+		case model.LoopCleared:
+			v.LoopStatus = model.LoopASet
+			v.ABLoopA = math.Max(.000001, s.Position)
+		case model.LoopASet:
+			v.LoopStatus = model.LoopBSet
+			v.ABLoopB = math.Max(.000001, s.Position)
+		default:
+			v.LoopStatus = model.LoopCleared
+			v.ABLoopA = 0
+			v.ABLoopB = 0
+		}
+	})
+	c.osd(model.OSDABLoop, "")
+	return nil
+}
+func (c *Core) ToggleFileLoop() error {
+	return c.toggleLoop("loop-file", !c.Info.Snapshot().FileLoop, model.OSDFileLoop)
+}
+func (c *Core) TogglePlaylistLoop() error {
+	return c.toggleLoop("loop-playlist", !c.Info.Snapshot().PlaylistLoop, model.OSDPlaylistLoop)
+}
+func (c *Core) toggleLoop(name string, on bool, t model.OSDType) error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	v := "no"
+	if on {
+		v = "inf"
+	}
+	if err := c.MPV.SetString(name, v); err != nil {
+		return err
+	}
+	c.Info.Update(func(s *Snapshot) {
+		if name == "loop-file" {
+			s.FileLoop = on
+		} else {
+			s.PlaylistLoop = on
+		}
+	})
+	c.osd(t, strconv.FormatBool(on))
+	return nil
+}
