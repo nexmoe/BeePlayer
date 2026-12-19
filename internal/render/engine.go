@@ -254,7 +254,9 @@ func (e *MPVRenderEngine) ForceRedraw() {
 }
 func (e *MPVRenderEngine) UpdatePlaybackMetrics(state ui.VideoState, pos, dur time.Duration, w, h int, err error) {
 	e.mu.Lock()
-	changed := e.state != state || e.width != w || e.height != h
+	sizeChanged := e.width != w || e.height != h
+	changed := e.state != state || sizeChanged
+	e.dirty = e.dirty || sizeChanged
 	e.state = state
 	e.position = pos
 	e.duration = dur

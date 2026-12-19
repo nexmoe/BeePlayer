@@ -115,17 +115,16 @@ type MainWindow struct {
 	pip        platform.PIPController
 	extras     platform.PlatformExtras
 
-	mu              sync.Mutex
-	win             *mygo.Window
-	blackouts       []*mygo.Window
-	unsubs          []func()
-	viewCtx         *ui.Context
-	closed          atomic.Bool
-	fadeCancel      func()
-	osdCancel       func()
-	resizedForVideo bool
-	lastVideoW      int
-	lastVideoH      int
+	mu         sync.Mutex
+	win        *mygo.Window
+	blackouts  []*mygo.Window
+	unsubs     []func()
+	viewCtx    *ui.Context
+	closed     atomic.Bool
+	fadeCancel func()
+	osdCancel  func()
+
+	aspect windowAspect
 
 	// Platform flag (defaults to runtime.GOOS, overridable in tests)
 	goos string
@@ -325,9 +324,8 @@ func (w *MainWindow) Open() {
 		if g, ok := model.ParseGeometry(rawGeom); ok {
 			w.positioner.Apply(win, g)
 		}
-	} else {
-		w.maybeResizeWindowForVideo(w.snapSig.Peek())
 	}
+	w.bindAspectLock(win)
 }
 
 // Window returns the underlying *mygo.Window (nil if not yet opened).
@@ -365,9 +363,7 @@ func (w *MainWindow) Close() {
 
 // SetFullScreen enters or exits fullscreen mode, managing multi-monitor blackout windows.
 func (w *MainWindow) SetFullScreen(full bool) {
-	if win := w.Window(); win != nil && !win.IsDestroyed() {
-		win.SetFullScreen(full)
-	}
+	w.setAspectAwareFullScreen(full)
 	w.onFullScreenChanged(full)
 }
 
@@ -617,52 +613,6 @@ func (w *MainWindow) rememberWindowPosition() {
 	w.positioner.Remember(mygo.Screen.DisplayMatching(bounds), bounds)
 }
 
-// maybeResizeWindowForVideo resizes and centers the window to match arriving video
-// dimensions (clamped cleanly to ~75% of WorkArea while preserving exact aspect ratio),
-// respecting KeyResizeWindowTiming and KeyResizeWindowOption.
-func (w *MainWindow) maybeResizeWindowForVideo(snap player.Snapshot) {
-	if snap.VideoWidth <= 0 || snap.VideoHeight <= 0 || !mygo.App.IsReady() {
-		return
-	}
-	win := w.Window()
-	if win == nil || win.IsDestroyed() || win.IsFullScreen() || win.IsMinimized() {
-		return
-	}
-	if w.cfg.String(config.KeyInitialWindowSizePosition) != "" {
-		return
-	}
-	timing := readEnum[config.ResizeWindowTiming](w.cfg, config.KeyResizeWindowTiming, config.ResizeWindowTimingOnlyWhenOpen)
-	if timing == config.ResizeWindowTimingNever {
-		return
-	}
-
-	w.mu.Lock()
-	alreadyResized := w.resizedForVideo
-	sameDims := w.lastVideoW == snap.VideoWidth && w.lastVideoH == snap.VideoHeight
-	if timing == config.ResizeWindowTimingOnlyWhenOpen && alreadyResized {
-		w.mu.Unlock()
-		return
-	}
-	if timing == config.ResizeWindowTimingAlways && alreadyResized && sameDims {
-		w.mu.Unlock()
-		return
-	}
-	w.resizedForVideo = true
-	w.lastVideoW = snap.VideoWidth
-	w.lastVideoH = snap.VideoHeight
-	w.mu.Unlock()
-
-	opt := readEnum[config.ResizeWindowOption](w.cfg, config.KeyResizeWindowOption, config.ResizeWindowOptionVideoSize10)
-	disp := mygo.Screen.DisplayMatching(win.Bounds())
-	workArea := disp.WorkArea
-	if workArea.Width <= 0 || workArea.Height <= 0 {
-		workArea = disp.Bounds
-	}
-	if rect, ok := ComputeInitialVideoBounds(snap.VideoWidth, snap.VideoHeight, workArea, opt); ok {
-		w.positioner.ApplyBounds(win, rect)
-	}
-}
-
 func (w *MainWindow) cleanup() {
 	if !w.closed.CompareAndSwap(false, true) {
 		return
@@ -730,7 +680,7 @@ func (w *MainWindow) bindSubscriptions() {
 					if title != win.Title() {
 						win.SetTitle(title)
 					}
-					w.maybeResizeWindowForVideo(snap)
+					w.syncAspectLock()
 				}
 			})
 		}))
@@ -820,16 +770,7 @@ func (w *MainWindow) wireCoreHandlers() {
 			w.FadeInControls()
 		}
 	}
-	w.core.Input.WindowScale = func(scale float64) {
-		win := w.Window()
-		if win == nil || win.IsDestroyed() || win.IsFullScreen() || scale <= 0 {
-			return
-		}
-		curW, curH := win.Size()
-		nextW := max(minWindowWidth, int(float64(curW)*scale))
-		nextH := max(minWindowHeight, int(float64(curH)*scale))
-		win.SetSize(nextW, nextH)
-	}
+	w.core.Input.WindowScale = w.scaleVideoWindow
 	w.core.Input.IINACommand = func(cmd string) bool {
 		switch cmd {
 		case "toggle-fullscreen":
@@ -1115,6 +1056,8 @@ func (w *MainWindow) view() {
 						}
 					}
 				})
+
+				w.trackOutsideBar(c, videoContainer)
 
 				// Bottom OSC placed cleanly OUTSIDE video when docked/non-edge-to-edge
 				ui.Show(w.isBottomOutside, func() {

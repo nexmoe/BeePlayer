@@ -322,12 +322,6 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 		if v, e := c.MPV.GetInt("playlist-pos"); e == nil {
 			next.CurrentPlaylistIndex = int(v)
 		}
-		if v, e := c.MPV.GetInt("video-out-params/dw"); e == nil {
-			next.DisplayWidth = int(v)
-		}
-		if v, e := c.MPV.GetInt("video-out-params/dh"); e == nil {
-			next.DisplayHeight = int(v)
-		}
 		if raw, e := c.MPV.GetNode("metadata"); e == nil {
 			if m, ok := raw.(map[string]any); ok {
 				if v, ok := m["artist"].(string); ok {
@@ -362,8 +356,6 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 			s.Buffering = next.Buffering
 			s.SampleRate = next.SampleRate
 			s.CurrentPlaylistIndex = next.CurrentPlaylistIndex
-			s.DisplayWidth = next.DisplayWidth
-			s.DisplayHeight = next.DisplayHeight
 			s.Artist = next.Artist
 			s.Album = next.Album
 		})

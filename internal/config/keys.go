@@ -70,6 +70,7 @@ const (
 	KeyOsdTextSize                             Key = "osdTextSize"
 	KeyUsePhysicalResolution                   Key = "usePhysicalResolution"
 	KeyInitialWindowSizePosition               Key = "initialWindowSizePosition"
+	KeyLockViewportToVideoSize                 Key = "lockViewportToVideoSize"
 	KeyResizeWindowTiming                      Key = "resizeWindowTiming"
 	KeyResizeWindowOption                      Key = "resizeWindowOption"
 	KeyOscPosition                             Key = "oscPosition"
@@ -280,6 +281,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyOsdTextSize:                             float64(20),
 	KeyUsePhysicalResolution:                   true,
 	KeyInitialWindowSizePosition:               "",
+	KeyLockViewportToVideoSize:                 true,
 	KeyResizeWindowTiming:                      ResizeWindowTimingOnlyWhenOpen,
 	KeyResizeWindowOption:                      ResizeWindowOptionVideoSize10,
 	KeyOscPosition:                             OSCPositionFloating,

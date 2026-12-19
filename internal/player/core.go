@@ -76,7 +76,8 @@ func NewCore(id int, deps CoreDeps) *Core {
 		if s.State == model.StateShutDown {
 			state = ui.VideoEnded
 		}
-		c.Engine.UpdatePlaybackMetrics(state, time.Duration(s.Position*float64(time.Second)), time.Duration(s.Duration*float64(time.Second)), s.VideoWidth, s.VideoHeight, nil)
+		w, h := s.VideoDisplaySize()
+		c.Engine.UpdatePlaybackMetrics(state, time.Duration(s.Position*float64(time.Second)), time.Duration(s.Duration*float64(time.Second)), w, h, nil)
 	})
 	return c
 }
@@ -247,8 +248,19 @@ func (c *Core) handleEvent(e mpv.Event) {
 		go c.Shutdown()
 	case mpv.EventStartFile:
 		c.playbackStarted.Store(false)
-		c.Info.SetState(model.StateLoading)
+		c.Info.Update(func(s *Snapshot) {
+			s.State = model.StateLoading
+			s.VideoWidth, s.VideoHeight, s.DisplayWidth, s.DisplayHeight = 0, 0, 0, 0
+			s.VideoRotation, s.DisplayRotation, s.VideoAspect = 0, 0, 0
+			s.outputVideoWidth, s.outputVideoHeight, s.outputPixelAspect = 0, 0, 0
+			s.IsAudioOnly = model.MediaAudioUnknown
+		})
 	case mpv.EventFileLoaded:
+		for _, name := range []string{"video-params", "video-out-params"} {
+			if value, err := c.MPV.GetNode(name); err == nil {
+				c.propertyChanged(name, value)
+			}
+		}
 		if path, err := c.MPV.GetString("path"); err == nil && path != "" {
 			c.Info.Update(func(s *Snapshot) { s.CurrentURL = path })
 		}
@@ -375,14 +387,19 @@ func (c *Core) propertyChanged(name string, value any) {
 			s.Muted, _ = value.(bool)
 		case "media-title":
 			s.MediaTitle, _ = value.(string)
-		case "video-params/w":
-			if n, ok := value.(int64); ok {
-				s.VideoWidth = int(n)
-			}
-		case "video-params/h":
-			if n, ok := value.(int64); ok {
-				s.VideoHeight = int(n)
-			}
+		case "video-params":
+			params, _ := value.(map[string]any)
+			s.VideoWidth, s.VideoHeight = videoParamInt(params, "w"), videoParamInt(params, "h")
+			s.VideoRotation = videoParamInt(params, "rotate")
+			s.VideoAspect, _ = params["aspect"].(float64)
+		case "video-out-params":
+			params, _ := value.(map[string]any)
+			s.DisplayWidth, s.DisplayHeight = videoParamInt(params, "dw"), videoParamInt(params, "dh")
+			s.DisplayRotation = videoParamInt(params, "rotate")
+			s.outputVideoWidth, s.outputVideoHeight = videoParamInt(params, "w"), videoParamInt(params, "h")
+			s.outputPixelAspect, _ = params["par"].(float64)
+		case "video-crop":
+			s.Crop, _ = value.(string)
 		case "vid":
 			if n, ok := value.(int64); ok {
 				s.VID = int(n)
