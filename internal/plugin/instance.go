@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs"
+	"github.com/MoeForge/moejs/engine"
 	"github.com/MoeForge/moejs/eventloop"
 	"github.com/MoeForge/moejs/webapi"
 )
@@ -38,12 +39,17 @@ type InstanceOptions struct {
 	MemoryLimit     int64
 	TaskTimeout     time.Duration
 }
+
+// Instance is a running plugin script context.
+type Instance = PluginInstance
+
 type PluginInstance struct {
 	opts               InstanceOptions
 	root               *os.Root
 	rt                 *moejs.Runtime
 	loop               *eventloop.Loop
 	web                *webapi.API
+	httpClient         *http.Client
 	release            func(func(*moejs.Runtime))
 	cancel             context.CancelFunc
 	ctx                context.Context
@@ -55,7 +61,8 @@ type PluginInstance struct {
 	label              string
 	messages           map[string]moejs.Value
 	events             map[string]map[string]moejs.Value
-	inputs             map[string]inputListener
+	inputMu            sync.RWMutex
+	inputs             map[string][]inputListener
 	playlistBuilder    moejs.Value
 	menuEntries        map[uint64]*pluginMenuItem
 	menuItems          []*pluginMenuItem
@@ -90,7 +97,7 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 	if err != nil {
 		return nil, err
 	}
-	i := &PluginInstance{opts: opts, root: root, closed: make(chan struct{}), modules: map[string]moejs.Value{}, esm: map[string]*moejs.Module{}, messages: map[string]moejs.Value{}, events: map[string]map[string]moejs.Value{}, inputs: map[string]inputListener{}, menuEntries: map[uint64]*pluginMenuItem{}, subtitleProviders: map[string]moejs.Value{}, execHooks: map[uint64][]moejs.Value{}, wsHandlers: map[string]moejs.Value{}, files: map[*os.File]struct{}{}, hookPending: map[*hookContinuation]struct{}{}, viewMessages: map[string]map[string]moejs.Value{"overlay": {}, "sidebar": {}, "window": {}}}
+	i := &PluginInstance{opts: opts, root: root, closed: make(chan struct{}), modules: map[string]moejs.Value{}, esm: map[string]*moejs.Module{}, messages: map[string]moejs.Value{}, events: map[string]map[string]moejs.Value{}, inputs: map[string][]inputListener{}, menuEntries: map[uint64]*pluginMenuItem{}, subtitleProviders: map[string]moejs.Value{}, execHooks: map[uint64][]moejs.Value{}, wsHandlers: map[string]moejs.Value{}, files: map[*os.File]struct{}{}, hookPending: map[*hookContinuation]struct{}{}, viewMessages: map[string]map[string]moejs.Value{"overlay": {}, "sidebar": {}, "window": {}}}
 	if err = i.loadPreferences(); err != nil {
 		root.Close()
 		return nil, err
@@ -125,6 +132,7 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	i.cancel = cancel
 	i.ctx = ctx
+	i.httpClient = i.newHTTPClient()
 	// fetch remains disabled; IINA's HTTP bridge applies plugin permission checks.
 	i.web, err = webapi.Install(loop, webapi.Options{Context: ctx, Client: (*http.Client)(nil)})
 	if err != nil {
@@ -183,8 +191,10 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 			add(v.action)
 		}
 		add(i.playlistBuilder)
-		for _, v := range i.inputs {
-			add(v.callback)
+		for _, listeners := range i.inputs {
+			for _, v := range listeners {
+				add(v.callback)
+			}
 		}
 		for _, callbacks := range i.events {
 			for _, v := range callbacks {
@@ -195,6 +205,13 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 			add(v)
 		}
 	})
+	if err = rt.SetGlobal("global", engine.ObjectValue(rt.Realm().Global)); err != nil {
+		cancel()
+		i.web.Close()
+		loop.Terminate()
+		root.Close()
+		return nil, err
+	}
 	if opts.Hub != nil {
 		if err = opts.Hub.attach(i); err != nil {
 			cancel()
@@ -288,17 +305,19 @@ func (i *PluginInstance) Close() error {
 			}
 		}
 		i.workers.Wait()
+		i.httpClient.CloseIdleConnections()
 		if i.opts.Menu != nil {
 			err = errors.Join(err, i.opts.Menu.RemoveAllItems())
 		}
-		if i.opts.Overlay != nil {
-			err = errors.Join(err, i.opts.Overlay.Hide())
-		}
-		if i.opts.Sidebar != nil {
-			err = errors.Join(err, i.opts.Sidebar.Hide())
-		}
-		if i.opts.Window != nil {
-			err = errors.Join(err, i.opts.Window.Close())
+		for _, view := range []WebViewHost{i.opts.Overlay, i.opts.Sidebar, i.opts.Window} {
+			if view == nil {
+				continue
+			}
+			if host, ok := view.(interface{ Dispose() error }); ok {
+				err = errors.Join(err, host.Dispose())
+			} else {
+				err = errors.Join(err, view.Close())
+			}
 		}
 		for f := range i.files {
 			_ = f.Close()

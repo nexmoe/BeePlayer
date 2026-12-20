@@ -123,13 +123,8 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 			req.Header.Set(k, fmt.Sprint(v))
 		}
 	}
-	client := http.Client{Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) >= 10 || !i.opts.Manifest.AllowsNetwork(r.URL.String()) {
-			return fmt.Errorf("redirect not permitted")
-		}
-		return nil
-	}}
-	resp, err := client.Do(req)
+
+	resp, err := i.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -149,4 +144,21 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 		return nil, fmt.Errorf("HTTP %s", resp.Status)
 	}
 	return result, nil
+}
+
+func (i *PluginInstance) newHTTPClient() *http.Client {
+	transport := http.DefaultTransport
+	if base, ok := transport.(*http.Transport); ok {
+		transport = base.Clone()
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   30 * time.Second,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || !i.opts.Manifest.AllowsNetwork(r.URL.String()) {
+				return fmt.Errorf("redirect not permitted")
+			}
+			return nil
+		},
+	}
 }

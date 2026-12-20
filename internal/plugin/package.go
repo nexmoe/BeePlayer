@@ -100,6 +100,10 @@ func PackPlugin(srcDir, outPath string) (err error) {
 
 // InstallPlugin installs a package to a new directory under pluginsDir.
 func InstallPlugin(archive, pluginsDir string) (string, error) {
+	return installPlugin(archive, pluginsDir, nil)
+}
+
+func installPlugin(archive, pluginsDir string, register func(Manifest) error) (string, error) {
 	z, err := zip.OpenReader(archive)
 	if err != nil {
 		return "", err
@@ -178,6 +182,11 @@ func InstallPlugin(archive, pluginsDir string) (string, error) {
 	}
 	if !entry.Mode().IsRegular() {
 		return "", fmt.Errorf("plugin entry is not a regular file")
+	}
+	if register != nil {
+		if err = register(m); err != nil {
+			return "", err
+		}
 	}
 	dest := filepath.Join(pluginsDir, m.Identifier+".iinaplugin")
 	// Reserve the destination before moving files; never replace an existing plugin.

@@ -2,7 +2,9 @@ package windows
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,19 +18,21 @@ import (
 )
 
 // InspectorWindow implements IINA's 4-tab live InspectorWindowController.
-// Tabs: General, Tracks, Status, Watch Later. Polls core.RefreshInspectorStats() every 1s while open.
+// Tabs: General, Tracks, Status, Watch Later. Polls live libmpv properties every second while open.
 type InspectorWindow struct {
 	core *player.Core
 	cfg  *config.Store
 
-	mu          sync.Mutex
-	win         *mygo.Window
-	stopPoll    chan struct{}
-	infoUnsub   func()
+	mu           sync.Mutex
+	win          *mygo.Window
+	stopPoll     chan struct{}
 	pollInterval time.Duration
 
 	activeTab *ui.Signal[int]
-	snap      *ui.Signal[player.Snapshot]
+	track     *ui.Signal[string]
+	snap      *ui.Signal[player.InspectorSnapshot]
+	watch     *ui.Signal[[]string]
+	property  *ui.Signal[string]
 	poster    uiPoster
 }
 
@@ -39,14 +43,13 @@ func NewInspectorWindow(core *player.Core, cfg *config.Store) *InspectorWindow {
 		cfg:          cfg,
 		pollInterval: time.Second,
 		activeTab:    ui.NewSignal(0),
-		snap:         ui.NewSignalFunc(player.Snapshot{}, nil),
+		track:        ui.NewSignal(""),
+		snap:         ui.NewSignalFunc(player.InspectorSnapshot{}, nil),
+		watch:        ui.NewSignalFunc([]string{}, slices.Equal),
+		property:     ui.NewSignal(""),
 	}
 	if core != nil && core.Info != nil {
-		w.snap.Set(core.Info.Snapshot())
-		w.infoUnsub = core.Info.OnChange(func() {
-			next := core.Info.Snapshot()
-			w.poster.post(func() { w.snap.Set(next) })
-		})
+		w.snap.Set(player.InspectorSnapshot{Snapshot: core.Info.Snapshot()})
 	}
 	return w
 }
@@ -66,14 +69,11 @@ func (w *InspectorWindow) SetActiveTab(idx int) {
 
 // PollOnce triggers an immediate live stats refresh from player.Core.
 func (w *InspectorWindow) PollOnce() {
-	if w.core == nil {
+	if w.core == nil || w.core.Info == nil {
 		return
 	}
-	w.core.RefreshInspectorStats()
-	if w.core.Info != nil {
-		next := w.core.Info.Snapshot()
-		w.poster.post(func() { w.snap.Set(next) })
-	}
+	next := w.core.ReadInspector(w.watch.Peek()...)
+	w.poster.post(func() { w.snap.Set(next) })
 }
 
 func (w *InspectorWindow) startPolling() {
@@ -155,12 +155,7 @@ func (w *InspectorWindow) Close() {
 	w.mu.Lock()
 	win := w.win
 	w.win = nil
-	unsub := w.infoUnsub
-	w.infoUnsub = nil
 	w.mu.Unlock()
-	if unsub != nil {
-		unsub()
-	}
 	if win != nil && !win.IsDestroyed() {
 		win.Close()
 	}
@@ -196,12 +191,7 @@ func (w *InspectorWindow) renderGeneralTab(p theme.Palette) {
 		ui.Column().Style(s.Gap(12), s.Align(s.Stretch)).Children(func() {
 			ui.Column().Style(cardStyle(p)).Children(func() {
 				ui.Text("File Information").Style(s.FontSize(13), s.FontWeight(s.Semibold))
-				kvRow("Path", func() string {
-					if u := w.snap.Get().CurrentURL; u != "" {
-						return u
-					}
-					return "—"
-				})
+				w.inspectorTextRow("Path", func(sn player.InspectorSnapshot) string { return sn.CurrentURL })
 				kvRow("Title", func() string {
 					sn := w.snap.Get()
 					if sn.MediaTitle != "" {
@@ -219,6 +209,9 @@ func (w *InspectorWindow) renderGeneralTab(p theme.Palette) {
 					return "—"
 				})
 				kvRow("File Size", func() string { return formatBytes(w.snap.Get().FileSize) })
+				kvRow("Chapters", func() string { return strconv.FormatInt(w.snap.Get().ChapterCount, 10) })
+				kvRow("Editions", func() string { return strconv.FormatInt(w.snap.Get().EditionCount, 10) })
+				w.inspectorTextRow("Comment", func(sn player.InspectorSnapshot) string { return sn.Comment })
 				kvRow("Duration", func() string {
 					d := w.snap.Get().Duration
 					if d <= 0 {
@@ -243,6 +236,21 @@ func (w *InspectorWindow) renderGeneralTab(p theme.Palette) {
 					}
 					return fmt.Sprintf("%d × %d", sn.VideoWidth, sn.VideoHeight)
 				})
+				w.inspectorTextRow("Video Decoder", func(sn player.InspectorSnapshot) string { return sn.VideoDecoder })
+				w.inspectorTextRow("Video Output", func(sn player.InspectorSnapshot) string { return sn.VideoOutput })
+				kvRow("Container FPS", func() string { return inspectorFPS(w.snap.Get().FPS) })
+				w.inspectorTextRow("Pixel Format", func(sn player.InspectorSnapshot) string { return sn.PixelFormat })
+				w.inspectorTextRow("Hardware Pixel Format", func(sn player.InspectorSnapshot) string { return sn.HardwarePixelFormat })
+				w.inspectorTextRow("Color Primaries", func(sn player.InspectorSnapshot) string {
+					if sn.SignalPeak > 1 {
+						return sn.Primaries + " (HDR)"
+					}
+					return sn.Primaries
+				})
+				w.inspectorTextRow("Transfer / Gamma", func(sn player.InspectorSnapshot) string { return sn.Transfer })
+				w.inspectorTextRow("Color Matrix", func(sn player.InspectorSnapshot) string { return sn.ColorMatrix })
+				w.inspectorTextRow("Color Levels", func(sn player.InspectorSnapshot) string { return sn.ColorLevels })
+				w.inspectorTextRow("Output Color Space", func(sn player.InspectorSnapshot) string { return sn.OutputColorSpace })
 				kvRow("Video Bitrate", func() string { return formatBitrate(w.snap.Get().VideoBitrate) })
 				kvRow("Audio Codec", func() string {
 					if c := w.snap.Get().AudioCodec; c != "" {
@@ -250,6 +258,9 @@ func (w *InspectorWindow) renderGeneralTab(p theme.Palette) {
 					}
 					return "—"
 				})
+				w.inspectorTextRow("Audio Decoder", func(sn player.InspectorSnapshot) string { return sn.AudioDecoder })
+				w.inspectorTextRow("Audio Output", func(sn player.InspectorSnapshot) string { return sn.AudioOutput })
+				w.inspectorTextRow("Audio Sample Format", func(sn player.InspectorSnapshot) string { return sn.AudioFormat })
 				kvRow("Audio Bitrate", func() string { return formatBitrate(w.snap.Get().AudioBitrate) })
 				kvRow("Audio Format", func() string {
 					sn := w.snap.Get()
@@ -287,57 +298,131 @@ func (w *InspectorWindow) renderTracksTab(p theme.Palette) {
 			ui.Text("No media tracks loaded").Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
 		})
 	}, func() {
-		ui.Table(allTracks, func(t model.Track) string {
-			return fmt.Sprintf("%s:%d", t.Type, t.ID)
-		}, cols, func(t model.Track, col int) {
-			switch col {
-			case 0:
-				ui.Text(string(t.Type)).Style(s.FontSize(11.5))
-			case 1:
-				ui.Text(strconv.Itoa(t.ID)).Style(s.FontSize(11.5))
-			case 2:
-				title := t.Title
-				if title == "" {
-					title = t.ReadableTitle()
-				}
-				if t.Selected {
-					title = "● " + title
-				}
-				ui.Text(title).Style(s.FontSize(11.5), s.SingleLine(true))
-			case 3:
-				lang := t.Lang
-				if lang == "" {
-					lang = "—"
-				}
-				ui.Text(lang).Style(s.FontSize(11.5))
-			case 4:
-				codec := t.Codec
-				if codec == "" {
-					codec = "—"
-				}
-				ui.Text(codec).Style(s.FontSize(11.5))
-			case 5:
-				detail := "—"
-				switch t.Type {
-				case model.TrackVideo:
-					if t.DemuxW > 0 && t.DemuxH > 0 {
-						detail = fmt.Sprintf("%dx%d %.2ffps", t.DemuxW, t.DemuxH, t.DemuxFPS)
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+			ui.Table(allTracks, inspectorTrackKey, cols, func(t model.Track, col int) {
+				switch col {
+				case 0:
+					ui.Text(string(t.Type)).Style(s.FontSize(11.5))
+				case 1:
+					ui.Text(strconv.Itoa(t.ID)).Style(s.FontSize(11.5))
+				case 2:
+					title := t.Title
+					if title == "" {
+						title = t.ReadableTitle()
 					}
-				case model.TrackAudio:
-					if t.DemuxSampleRate > 0 {
-						detail = fmt.Sprintf("%dHz %s", t.DemuxSampleRate, t.DemuxChannels)
+					if t.Selected {
+						title = "● " + title
 					}
-				case model.TrackSub:
-					if t.External {
-						detail = "External"
-					} else if t.Default {
-						detail = "Default"
+					ui.Text(title).Style(s.FontSize(11.5), s.SingleLine(true))
+				case 3:
+					lang := t.Lang
+					if lang == "" {
+						lang = "—"
+					}
+					ui.Text(lang).Style(s.FontSize(11.5))
+				case 4:
+					codec := t.Codec
+					if codec == "" {
+						codec = "—"
+					}
+					ui.Text(codec).Style(s.FontSize(11.5))
+				case 5:
+					detail := "—"
+					switch t.Type {
+					case model.TrackVideo:
+						if t.DemuxW > 0 && t.DemuxH > 0 {
+							detail = fmt.Sprintf("%dx%d %.2ffps", t.DemuxW, t.DemuxH, t.DemuxFPS)
+						}
+					case model.TrackAudio:
+						if t.DemuxSampleRate > 0 {
+							detail = fmt.Sprintf("%dHz %s", t.DemuxSampleRate, t.DemuxChannels)
+						}
+					case model.TrackSub:
+						if t.External {
+							detail = "External"
+						} else if t.Default {
+							detail = "Default"
+						}
+					}
+					ui.Text(detail).Style(s.FontSize(11.5), s.SingleLine(true))
+				}
+			}).Select(w.track).Label("Media Tracks").Style(s.Grow(1), s.Width(s.Fill))
+			selected := ui.NewMemo(func() model.Track {
+				tracks := allTracks.Get()
+				for _, track := range tracks {
+					if inspectorTrackKey(track) == w.track.Get() {
+						return track
 					}
 				}
-				ui.Text(detail).Style(s.FontSize(11.5), s.SingleLine(true))
-			}
-		}).Label("Media Tracks").Style(s.Grow(1), s.Width(s.Fill))
+				if len(tracks) > 0 {
+					return tracks[0]
+				}
+				return model.Track{}
+			})
+			ui.ScrollView().Style(s.Height(174), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(cardStyle(p)).Children(func() {
+					kvRow("Source ID", func() string {
+						if n, ok := w.snap.Get().TrackSourceIDs[inspectorTrackKey(selected.Get())]; ok {
+							return strconv.FormatInt(n, 10)
+						}
+						return "—"
+					})
+					w.inspectorTextRow("External File", func(player.InspectorSnapshot) string { return selected.Get().ExternalFilename })
+					w.inspectorTextRow("Decoder", func(player.InspectorSnapshot) string { return selected.Get().DecoderDesc })
+					kvRow("Track FPS", func() string { return inspectorFPS(selected.Get().DemuxFPS) })
+					kvRow("Track Bitrate", func() string { return formatBitrate(selected.Get().DemuxBitrate) })
+					kvRow("Track Sample Rate", func() string {
+						if rate := selected.Get().DemuxSampleRate; rate > 0 {
+							return fmt.Sprintf("%d Hz", rate)
+						}
+						return "—"
+					})
+					w.inspectorTextRow("Track Channels", func(player.InspectorSnapshot) string { return selected.Get().DemuxChannels })
+					kvRow("Track Flags", func() string {
+						t := selected.Get()
+						var flags []string
+						for _, flag := range []struct {
+							active bool
+							label  string
+						}{
+							{t.Default, "Default"}, {t.Forced, "Forced"}, {t.Selected, "Selected"}, {t.External, "External"}, {t.AlbumArt, "Album art"},
+						} {
+							if flag.active {
+								flags = append(flags, flag.label)
+							}
+						}
+						if len(flags) == 0 {
+							return "—"
+						}
+						return strings.Join(flags, ", ")
+					})
+				})
+			})
+		})
 	})
+}
+
+func inspectorTrackKey(track model.Track) string {
+	return fmt.Sprintf("%s:%d", track.Type, track.ID)
+}
+
+func (w *InspectorWindow) inspectorTextRow(label string, value func(player.InspectorSnapshot) string) {
+	ui.Row().Style(s.Align(s.Start), s.Gap(12), s.Padding(3, 0)).Children(func() {
+		ui.Text(label).Style(s.Width(130), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Text(func() string {
+			if v := value(w.snap.Get()); v != "" {
+				return v
+			}
+			return "—"
+		}).Style(s.Grow(1), s.FontSize(12.5))
+	})
+}
+
+func inspectorFPS(fps float64) string {
+	if fps <= 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%.2f fps", fps)
 }
 
 func (w *InspectorWindow) renderStatusTab(p theme.Palette) {
@@ -345,41 +430,50 @@ func (w *InspectorWindow) renderStatusTab(p theme.Palette) {
 		ui.Column().Style(cardStyle(p)).Children(func() {
 			ui.Text("Live Playback Telemetry").Style(s.FontSize(13), s.FontWeight(s.Semibold))
 			kvRow("State", func() string { return w.snap.Get().State.String() })
-			kvRow("Estimated FPS", func() string {
-				fps := w.snap.Get().EstimatedFPS
-				if fps <= 0 {
-					fps = w.snap.Get().FPS
+			kvRow("Estimated Output FPS", func() string { return inspectorFPS(w.snap.Get().EstimatedFPS) })
+			kvRow("Display FPS", func() string { return inspectorFPS(w.snap.Get().DisplayFPS) })
+			kvRow("Estimated Display FPS", func() string { return inspectorFPS(w.snap.Get().EstimatedDisplayFPS) })
+			kvRow("A/V Sync", func() string { return fmt.Sprintf("%+.3f s", w.snap.Get().AVSync) })
+			kvRow("Total A/V Sync Change", func() string { return fmt.Sprintf("%+.3f s", w.snap.Get().TotalAVSync) })
+			kvRow("Dropped Frames", func() string { return strconv.FormatInt(w.snap.Get().DroppedFrames, 10) })
+			kvRow("Decoder Drops", func() string { return strconv.FormatInt(w.snap.Get().DecoderDroppedFrames, 10) })
+			kvRow("Mistimed Frames", func() string { return strconv.FormatInt(w.snap.Get().MistimedFrames, 10) })
+			kvRow("Demux Cache", func() string { return fmt.Sprintf("%.2f s", w.snap.Get().DemuxCacheDuration) })
+			kvRow("Demux Cache Size", func() string { return formatBytes(w.snap.Get().CacheBytes) })
+			kvRow("Cache Input Rate", func() string {
+				if bytes := w.snap.Get().CacheSpeed; bytes > 0 {
+					return formatBytes(bytes) + "/s"
 				}
-				return fmt.Sprintf("%.2f fps", fps)
+				return "—"
 			})
-			kvRow("A/V Sync", func() string {
-				return fmt.Sprintf("%+.3f s", w.snap.Get().AVSync)
-			})
-			kvRow("Dropped Frames", func() string {
-				return strconv.FormatInt(w.snap.Get().DroppedFrames, 10)
-			})
-			kvRow("Demux Cache", func() string {
-				return fmt.Sprintf("%.2f s", w.snap.Get().DemuxCacheDuration)
-			})
-			kvRow("Hardware Decoder", func() string {
-				sn := w.snap.Get()
-				if sn.HWDecCurrent != "" {
-					return sn.HWDecCurrent
-				}
-				if sn.HWDec != "" {
-					return sn.HWDec
-				}
-				return "none"
-			})
-			kvRow("Playback Speed", func() string {
-				return fmt.Sprintf("%.2fx", w.snap.Get().Speed)
-			})
+			w.inspectorTextRow("Hardware Decoder", func(sn player.InspectorSnapshot) string { return sn.HWDecCurrent })
+			kvRow("Playback Speed", func() string { return fmt.Sprintf("%.2fx", w.snap.Get().Speed) })
 			kvRow("Position", func() string {
 				sn := w.snap.Get()
-				return fmt.Sprintf("%s / %s",
-					model.FormatVideoTime(sn.Position, false),
-					model.FormatVideoTime(sn.Duration, false),
-				)
+				return fmt.Sprintf("%s / %s", model.FormatVideoTime(sn.Position, false), model.FormatVideoTime(sn.Duration, false))
+			})
+			ui.Text("Watched mpv Properties").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.TextInput(w.property).Label("mpv property name").Placeholder("mpv property name").Style(s.Grow(1))
+				ui.Button("Watch").OnClick(func() {
+					name := strings.TrimSpace(w.property.Peek())
+					if name == "" || slices.Contains(w.watch.Peek(), name) {
+						return
+					}
+					w.watch.Set(append(slices.Clone(w.watch.Peek()), name))
+					w.property.Set("")
+					w.PollOnce()
+				})
+			})
+			ui.For(w.watch, func(name string) string { return name }, func(name string) {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Column().Style(s.Grow(1)).Children(func() {
+						w.inspectorTextRow(name, func(sn player.InspectorSnapshot) string { return sn.Watched[name] })
+					})
+					ui.Button("Remove").Label("Remove " + name).OnClick(func() {
+						w.watch.Set(slices.DeleteFunc(slices.Clone(w.watch.Peek()), func(value string) bool { return name == value }))
+					})
+				})
 			})
 		})
 	})
@@ -390,46 +484,46 @@ func (w *InspectorWindow) renderWatchLaterTab(p theme.Palette) {
 	if w.cfg != nil {
 		resumeEnabled = w.cfg.Bool(config.KeyResumeLastPosition)
 	}
-	copied := ui.NewSignal(false)
 
-	ui.Column().Style(cardStyle(p)).Children(func() {
-		ui.Text("Watch Later Configuration").Style(s.FontSize(13), s.FontWeight(s.Semibold))
-		kvRow("Resume Playback", func() string {
-			if resumeEnabled {
-				return "Enabled"
-			}
-			return "Disabled"
-		})
-		kvRow("Watch Later MD5", func() string {
-			if h := w.snap.Get().WatchLaterHash; h != "" {
-				return h
-			}
-			if u := w.snap.Get().CurrentURL; u != "" {
-				return player.ComputeWatchLaterHash(u, false)
-			}
-			return "—"
-		})
-		kvRow("Current Position", func() string {
-			return model.FormatVideoTime(w.snap.Get().Position, false)
-		})
-
-		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(6, 0, 0, 0)).Children(func() {
-			ui.Button(func() string {
-				if copied.Get() {
-					return "Copied Hash"
+	ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+		ui.Column().Style(cardStyle(p)).Children(func() {
+			ui.Text("Watch Later Configuration").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+			kvRow("Resume Playback", func() string {
+				sn := w.snap.Get()
+				if sn.ResumePlaybackKnown {
+					if sn.ResumePlayback {
+						return "Enabled"
+					}
+					return "Disabled"
 				}
-				return "Copy MD5 Hash"
-			}).OnClick(func() {
-				h := w.snap.Peek().WatchLaterHash
-				if h == "" && w.snap.Peek().CurrentURL != "" {
-					h = player.ComputeWatchLaterHash(w.snap.Peek().CurrentURL, false)
+				if resumeEnabled {
+					return "Enabled"
 				}
-				if h != "" && ui.Current() != nil {
-					ui.Current().WriteClipboard(h)
-					copied.Set(true)
-				}
+				return "Disabled"
 			})
-			ui.Button("Refresh Now").OnClick(w.PollOnce)
+			w.inspectorTextRow("Watch Later MD5", func(sn player.InspectorSnapshot) string { return sn.WatchLaterHash })
+			w.inspectorTextRow("Resume File", func(sn player.InspectorSnapshot) string { return sn.WatchLaterFile })
+			kvRow("Current Position", func() string {
+				return model.FormatVideoTime(w.snap.Get().Position, false)
+			})
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Button("Copy MD5 Hash").OnClick(func() {
+					if h := w.snap.Peek().WatchLaterHash; h != "" && ui.Current() != nil {
+						ui.Current().WriteClipboard(h)
+					}
+				})
+				ui.Button("Refresh Now").OnClick(w.PollOnce)
+			})
+			ui.Text(func() string {
+				sn := w.snap.Get()
+				if sn.WatchLaterError != "" {
+					return sn.WatchLaterError
+				}
+				if sn.WatchLaterContents == "" {
+					return "No saved resume settings"
+				}
+				return sn.WatchLaterContents
+			}).Style(s.FontSize(12.5))
 		})
 	})
 }

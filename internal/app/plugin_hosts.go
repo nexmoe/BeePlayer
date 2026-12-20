@@ -8,12 +8,17 @@ import (
 	"html"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/protocol"
 	s "github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -39,22 +44,27 @@ type pluginWebHost struct {
 	playerLabel string
 	kind        pluginSurfaceKind
 
-	mu          sync.Mutex
-	open        bool
-	visible     bool
-	simple      bool
-	clickable   bool
-	opacity     float64
-	styleCSS    string
-	contentHTML string
-	loadedHTML  string
-	baseURL     string
-	props       map[string]any
-	frame       [4]float64
-	wv          *mygo.WebView
-	win         *mygo.Window
-	listeners   map[uint64]func(string, any)
-	nextID      uint64
+	mu           sync.Mutex
+	open         bool
+	visible      bool
+	simple       bool
+	clickable    bool
+	opacity      float64
+	styleCSS     string
+	contentHTML  string
+	loadedHTML   string
+	asset        string
+	origin       string
+	page         *mygo.Page
+	disposed     bool
+	surfaceEpoch uint64
+	baseURL      string
+	props        map[string]any
+	frame        [4]float64
+	wv           *mygo.WebView
+	win          *mygo.Window
+	listeners    map[uint64]func(string, any)
+	nextID       uint64
 }
 
 var (
@@ -62,6 +72,92 @@ var (
 	_ plugin.SidebarHost          = (*pluginWebHost)(nil)
 	_ plugin.StandaloneWindowHost = (*pluginWebHost)(nil)
 )
+
+const pluginWebScheme = "beeplayer-plugin"
+
+type pluginPageMessage struct {
+	Name string          `json:"name"`
+	Data json.RawMessage `json:"data"`
+}
+
+var (
+	pluginPageEvent     = mygo.NewEvent[pluginPageMessage]("beeplayer:plugin-message")
+	pluginPageRoutes    sync.Map
+	pluginPageNext      atomic.Uint64
+	registerPluginPages = sync.OnceValue(func() error {
+		return protocol.HandleFunc(pluginWebScheme, servePluginPage)
+	})
+)
+
+const pluginPagePreload = `
+(() => {
+	const listeners = new Map();
+	window.iina = {
+		onMessage(name, fn) { listeners.set(name, fn); },
+		postMessage(name, data = null) {
+			return fetch("/.beeplayer-message", {
+				method: "POST",
+				body: JSON.stringify({ name, data })
+			});
+		}
+	};
+	window.mygo.on("beeplayer:plugin-message", ({ name, data }) => {
+		listeners.get(name)?.(data);
+		window.dispatchEvent(new CustomEvent("iina:" + name, { detail: data }));
+	});
+})();
+`
+
+func servePluginPage(w http.ResponseWriter, r *http.Request) {
+	value, ok := pluginPageRoutes.Load(r.URL.Host)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	h := value.(*pluginWebHost)
+	h.mu.Lock()
+	page := h.page
+	h.mu.Unlock()
+	if page == nil || mygo.CallerPage(r.Context()) != page {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/.beeplayer-message":
+		var msg pluginPageMessage
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&msg); err != nil || msg.Name == "" {
+			http.Error(w, "invalid plugin message", http.StatusBadRequest)
+			return
+		}
+		var data any
+		if len(msg.Data) != 0 && json.Unmarshal(msg.Data, &data) != nil {
+			http.Error(w, "invalid plugin message payload", http.StatusBadRequest)
+			return
+		}
+		h.EmitFromPage(msg.Name, data)
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && r.URL.Path == "/.beeplayer-content":
+		doc, _ := h.renderedHTML()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, doc)
+	case r.Method == http.MethodGet || r.Method == http.MethodHead:
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		f, err := h.openAsset(name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeContent(w, r, name, info.ModTime(), f)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
 
 func newPluginWebHost(app *Application, pluginID, title, root, playerLabel string, kind pluginSurfaceKind) *pluginWebHost {
 	return &pluginWebHost{
@@ -119,9 +215,10 @@ func (h *pluginWebHost) LoadFile(name string) error {
 	h.mu.Lock()
 	h.simple = false
 	h.loadedHTML = string(data)
+	h.asset = name
 	h.baseURL = base
 	h.mu.Unlock()
-	h.syncPageHTML()
+	h.updatePage()
 	return nil
 }
 
@@ -129,7 +226,7 @@ func (h *pluginWebHost) SimpleMode() error {
 	h.mu.Lock()
 	h.simple = true
 	h.mu.Unlock()
-	h.syncPageHTML()
+	h.updatePage()
 	return nil
 }
 
@@ -137,7 +234,7 @@ func (h *pluginWebHost) SetStyle(css string) error {
 	h.mu.Lock()
 	h.styleCSS = css
 	h.mu.Unlock()
-	h.syncPageHTML()
+	h.updatePage()
 	return nil
 }
 
@@ -145,7 +242,7 @@ func (h *pluginWebHost) SetContent(body string) error {
 	h.mu.Lock()
 	h.contentHTML = body
 	h.mu.Unlock()
-	h.syncPageHTML()
+	h.updatePage()
 	return nil
 }
 
@@ -163,29 +260,61 @@ func (h *pluginWebHost) renderedHTML() (string, string) {
 	return h.loadedHTML, h.baseURL
 }
 
-func (h *pluginWebHost) syncPageHTML() {
-	doc, base := h.renderedHTML()
-	if doc == "" {
-		return
-	}
-	h.mu.Lock()
-	wv := h.wv
-	win := h.win
-	h.mu.Unlock()
-	if wv != nil && !wv.IsDestroyed() && wv.Page() != nil {
-		wv.Page().LoadHTML(doc, base)
-	}
-	if win != nil && !win.IsDestroyed() && win.Page() != nil {
-		win.Page().LoadHTML(doc, base)
+func (h *pluginWebHost) updatePage() {
+	if h.app != nil && mygo.App.IsReady() {
+		mygo.App.WhenReady(h.syncPageHTML)
 	}
 }
 
+func (h *pluginWebHost) syncPageHTML() {
+	h.mu.Lock()
+	page, origin, asset := h.page, h.origin, h.asset
+	if h.simple {
+		asset = ".beeplayer-content"
+	}
+	h.mu.Unlock()
+	if page != nil && asset != "" {
+		page.LoadURL((&url.URL{Scheme: pluginWebScheme, Host: origin, Path: "/" + asset}).String())
+	}
+}
+
+// bindPage connects an untrusted WebView to only its own plugin host.
+func (h *pluginWebHost) bindPage(wv *mygo.WebView, win *mygo.Window, epoch uint64) bool {
+	var page *mygo.Page
+	if wv != nil {
+		page = wv.Page()
+	} else {
+		page = win.Page()
+	}
+	if page == nil {
+		return false
+	}
+	origin := fmt.Sprintf("surface-%d", pluginPageNext.Add(1))
+	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
+		to, err := url.Parse(ev.URL)
+		if err != nil || to.Scheme != pluginWebScheme || to.Host != origin {
+			ev.PreventDefault()
+		}
+	})
+	h.mu.Lock()
+	if h.disposed || !h.visible || epoch != h.surfaceEpoch {
+		h.mu.Unlock()
+		return false
+	}
+	pluginPageRoutes.Delete(h.origin)
+	h.wv, h.win, h.page, h.origin = wv, win, page, origin
+	pluginPageRoutes.Store(origin, h)
+	h.mu.Unlock()
+	h.syncPageHTML()
+	return true
+}
+
 func (h *pluginWebHost) ensureNativeSurface() {
-	if h.app == nil {
+	if h.app == nil || registerPluginPages() != nil {
 		return
 	}
 	h.mu.Lock()
-	if h.wv != nil && !h.wv.IsDestroyed() {
+	if !h.visible || h.disposed || h.wv != nil && !h.wv.IsDestroyed() {
 		h.mu.Unlock()
 		return
 	}
@@ -197,8 +326,10 @@ func (h *pluginWebHost) ensureNativeSurface() {
 	playerLabel := h.playerLabel
 	title := h.title
 	frame := h.frame
+	epoch := h.surfaceEpoch
 	h.mu.Unlock()
 
+	pageOptions := mygo.PageOptions{Untrusted: true, PreloadScript: pluginPagePreload}
 	switch kind {
 	case surfaceOverlay, surfaceSidebar:
 		sess := h.app.sessionByLabel(playerLabel)
@@ -211,17 +342,18 @@ func (h *pluginWebHost) ensureNativeSurface() {
 		}
 		wv, err := mainW.NewWebView(mygo.WebViewOptions{
 			Transparent: kind == surfaceOverlay,
+			Page:        pageOptions,
 		})
 		if err != nil {
 			return
 		}
-		h.mu.Lock()
-		h.wv = wv
-		h.mu.Unlock()
+		if !h.bindPage(wv, nil, epoch) {
+			_ = wv.Close()
+			return
+		}
 		if kind == surfaceSidebar && sess.Sidebar != nil {
 			sess.Sidebar.AttachWebView(h.pluginID, wv)
 		}
-		h.syncPageHTML()
 	case surfaceStandalone:
 		w, ht := int(frame[2]), int(frame[3])
 		if w <= 0 {
@@ -235,13 +367,14 @@ func (h *pluginWebHost) ensureNativeSurface() {
 		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:  title,
+			Page:   pageOptions,
+			Hidden: true,
 			Width:  w,
 			Height: ht,
 		})
-		h.mu.Lock()
-		h.win = win
-		h.mu.Unlock()
-		h.syncPageHTML()
+		if !h.bindPage(nil, win, epoch) {
+			win.Close()
+		}
 	}
 }
 
@@ -251,8 +384,14 @@ func (h *pluginWebHost) Show() error {
 	h.visible = true
 	h.mu.Unlock()
 	if h.app != nil && h.app.uiReady {
-		mygo.RunOnMain(func() {
+		mygo.App.WhenReady(func() {
 			h.ensureNativeSurface()
+			h.mu.Lock()
+			visible := h.visible
+			h.mu.Unlock()
+			if !visible {
+				return
+			}
 			if h.kind == surfaceSidebar {
 				if sess := h.app.sessionByLabel(h.playerLabel); sess != nil && sess.Sidebar != nil {
 					sess.Sidebar.Show(beeui.SidebarPlugins)
@@ -275,7 +414,7 @@ func (h *pluginWebHost) Hide() error {
 	win := h.win
 	h.mu.Unlock()
 	if h.app != nil && h.app.uiReady {
-		mygo.RunOnMain(func() {
+		mygo.App.WhenReady(func() {
 			if win != nil && !win.IsDestroyed() {
 				win.Hide()
 			}
@@ -323,15 +462,15 @@ func (h *pluginWebHost) SetClickable(v bool) error {
 func (h *pluginWebHost) SetProperty(key string, val any) error {
 	h.mu.Lock()
 	h.props[key] = val
-	if key == "title" {
-		if t, ok := val.(string); ok {
-			h.title = t
-			if h.win != nil && !h.win.IsDestroyed() {
-				h.win.SetTitle(t)
-			}
-		}
+	title, ok := val.(string)
+	win := h.win
+	if key == "title" && ok {
+		h.title = title
 	}
 	h.mu.Unlock()
+	if key == "title" && ok && win != nil {
+		mygo.App.WhenReady(func() { win.SetTitle(title) })
+	}
 	return nil
 }
 
@@ -341,7 +480,7 @@ func (h *pluginWebHost) SetFrame(x, y, w, ht float64) error {
 	win := h.win
 	h.mu.Unlock()
 	if win != nil && !win.IsDestroyed() {
-		win.SetBounds(mygo.Rectangle{X: int(x), Y: int(y), Width: int(w), Height: int(ht)})
+		mygo.App.WhenReady(func() { win.SetBounds(mygo.Rectangle{X: int(x), Y: int(y), Width: int(w), Height: int(ht)}) })
 	}
 	return nil
 }
@@ -351,16 +490,15 @@ func (h *pluginWebHost) PostMessage(name string, payload any) error {
 	if err != nil {
 		return err
 	}
-	js := fmt.Sprintf(`window.dispatchEvent(new CustomEvent(%q, { detail: %s }));`, "iina:"+name, string(data))
-	h.mu.Lock()
-	wv := h.wv
-	win := h.win
-	h.mu.Unlock()
-	if wv != nil && !wv.IsDestroyed() && wv.Page() != nil {
-		_, _ = wv.Page().Eval(js)
-	}
-	if win != nil && !win.IsDestroyed() && win.Page() != nil {
-		_, _ = win.Page().Eval(js)
+	if mygo.App.IsReady() {
+		mygo.App.WhenReady(func() {
+			h.mu.Lock()
+			page := h.page
+			h.mu.Unlock()
+			if page != nil {
+				_ = pluginPageEvent.EmitPage(page, pluginPageMessage{Name: name, Data: data})
+			}
+		})
 	}
 	return nil
 }
@@ -401,18 +539,45 @@ func (h *pluginWebHost) Close() error {
 	h.mu.Lock()
 	h.open = false
 	h.visible = false
+	h.surfaceEpoch++
 	wv := h.wv
 	win := h.win
 	h.wv = nil
 	h.win = nil
+	h.page = nil
+	pluginPageRoutes.Delete(h.origin)
+	h.origin = ""
 	h.mu.Unlock()
-	if wv != nil && !wv.IsDestroyed() {
-		_ = wv.Close()
-	}
-	if win != nil && !win.IsDestroyed() {
-		win.Close()
+	if wv != nil || win != nil {
+		mygo.App.WhenReady(func() {
+			if wv != nil && !wv.IsDestroyed() {
+				_ = wv.Close()
+			}
+			if win != nil && !win.IsDestroyed() {
+				win.Close()
+			}
+		})
 	}
 	return nil
+}
+
+// Dispose releases a host permanently when its plugin instance unloads.
+func (h *pluginWebHost) Dispose() error {
+	h.mu.Lock()
+	h.disposed = true
+	h.mu.Unlock()
+	if h.kind == surfaceOverlay && h.app != nil {
+		h.app.overlayMu.Lock()
+		label := h.playerLabel
+		hosts := slices.DeleteFunc(h.app.overlays[label], func(other *pluginWebHost) bool { return h == other })
+		if len(hosts) == 0 {
+			delete(h.app.overlays, label)
+		} else {
+			h.app.overlays[label] = hosts
+		}
+		h.app.overlayMu.Unlock()
+	}
+	return h.Close()
 }
 
 // pluginUtilityHost implements plugin.UIUtilityHost backed by MyGo Dialog, Secrets, Shell, and PlatformExtras.

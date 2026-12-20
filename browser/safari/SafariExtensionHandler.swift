@@ -8,24 +8,12 @@ final class SafariExtensionHandler: NSObject, NSExtensionRequestHandling {
             let item = context.inputItems.first as? NSExtensionItem,
             let message = item.userInfo?[SFExtensionMessageKey] as? [String: Any],
             let source = message["url"] as? String,
-            let scheme = URLComponents(string: source)?.scheme?.lowercased(),
-            ["http", "https", "file", "ftp", "rtsp", "rtmp"].contains(scheme)
+            let destination = beePlayerURL(source)
         else {
             reply(false, to: context)
             return
         }
 
-        var components = URLComponents()
-        components.scheme = "beeplayer"
-        components.host = "weblink"
-        components.queryItems = [URLQueryItem(name: "url", value: source)]
-        // Query decoders commonly treat literal '+' as a space.
-        components.percentEncodedQuery = components.percentEncodedQuery?
-            .replacingOccurrences(of: "+", with: "%2B")
-        guard let destination = components.url else {
-            reply(false, to: context)
-            return
-        }
         DispatchQueue.main.async {
             self.reply(NSWorkspace.shared.open(destination), to: context)
         }
@@ -36,4 +24,17 @@ final class SafariExtensionHandler: NSObject, NSExtensionRequestHandling {
         response.userInfo = [SFExtensionMessageKey: ["ok": ok]]
         context.completeRequest(returningItems: [response])
     }
+}
+
+func beePlayerURL(_ source: String) -> URL? {
+    guard let scheme = URLComponents(string: source)?.scheme?.lowercased(),
+          ["http", "https", "file", "ftp", "rtsp", "rtmp"].contains(scheme) else { return nil }
+    var components = URLComponents()
+    components.scheme = "beeplayer"
+    components.host = "weblink"
+    components.queryItems = [URLQueryItem(name: "url", value: source)]
+    // URLComponents leaves '+' unescaped, while the app decodes it as a space in query values.
+    components.percentEncodedQuery = components.percentEncodedQuery?
+        .replacingOccurrences(of: "+", with: "%2B")
+    return components.url
 }

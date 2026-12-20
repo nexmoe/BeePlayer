@@ -2,7 +2,9 @@ package subtitle
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -189,10 +192,15 @@ func TestLocalSubtitlesAndYTDLP(t *testing.T) {
 		// Given a downloadable executable and an empty app data directory.
 		binary := []byte("#!/bin/sh\nprintf '2026.12.12\\n'\n")
 		if runtime.GOOS == "windows" {
-			executable, err := os.Executable()
-			if err != nil {
+			dir := t.TempDir()
+			source, executable := filepath.Join(dir, "main.go"), filepath.Join(dir, "yt-dlp.exe")
+			if err := os.WriteFile(source, []byte("package main; import \"fmt\"; func main(){fmt.Println(\"2026.12.12\")}"), 0600); err != nil {
 				t.Fatal(err)
 			}
+			if output, err := exec.Command("go", "build", "-o", executable, source).CombinedOutput(); err != nil {
+				t.Fatalf("build test executable: %v: %s", err, output)
+			}
+			var err error
 			binary, err = os.ReadFile(executable)
 			if err != nil {
 				t.Fatal(err)
@@ -206,7 +214,7 @@ func TestLocalSubtitlesAndYTDLP(t *testing.T) {
 		}))
 		defer server.Close()
 		t.Setenv("PATH", t.TempDir())
-		m := YTDLPManager{DataDir: t.TempDir(), DownloadURL: server.URL, Client: server.Client()}
+		m := YTDLPManager{DataDir: t.TempDir(), DownloadURL: server.URL, DownloadSHA256: fmt.Sprintf("%x", sha256.Sum256(binary)), Client: server.Client()}
 		if status := m.Status(); status.Installed {
 			t.Fatalf("unexpected install: %+v", status)
 		}
@@ -226,6 +234,11 @@ func TestLocalSubtitlesAndYTDLP(t *testing.T) {
 		m.DownloadURL = server.URL + "/partial"
 		if _, err := m.DownloadLatest(context.Background(), "", nil); err == nil {
 			t.Fatal("incomplete download replaced binary")
+		}
+		m.DownloadURL = server.URL
+		m.DownloadSHA256 = strings.Repeat("0", 64)
+		if _, err := m.DownloadLatest(context.Background(), "", nil); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+			t.Fatalf("checksum mismatch: %v", err)
 		}
 		if kept, err := os.ReadFile(path); err != nil || !bytes.Equal(kept, binary) {
 			t.Fatalf("previous install: %v", err)
@@ -276,9 +289,13 @@ func TestSubtitleFailuresAndPlugins(t *testing.T) {
 				w.Header().Set("Retry-After", "12")
 				http.Error(w, "quota", http.StatusTooManyRequests)
 			case "/sub/search":
-				if r.FormValue("q") == "none" {
+				switch r.FormValue("q") {
+				case "none":
 					fmt.Fprint(w, `{"status":0,"sub":{"subs":{}}}`)
-				} else {
+				case "unauthorized":
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"status":20001}`)
+				default:
 					fmt.Fprint(w, `{"status":30900}`)
 				}
 			default:
@@ -310,6 +327,10 @@ func TestSubtitleFailuresAndPlugins(t *testing.T) {
 		var assrtError *AssrtError
 		if _, err := assrt.Search(ctx, SearchRequest{Query: "Example"}); !errors.As(err, &assrtError) || assrtError.Status != 30900 {
 			t.Fatalf("assrt quota error: %v", err)
+		}
+		if _, err := assrt.Search(ctx, SearchRequest{Query: "unauthorized"}); !errors.As(err, &assrtError) ||
+			assrtError.Status != 20001 || !errors.As(err, &response) || response.Status != http.StatusBadRequest {
+			t.Fatalf("Assrt rejected token: %v", err)
 		}
 		if err := assrt.Logout(ctx); err != nil || assrt.LoggedIn() {
 			t.Fatalf("logout: %v", err)
@@ -465,6 +486,46 @@ func TestMatchingAndEncodingEdges(t *testing.T) {
 		}
 		if len(Encodings()) < 40 || len(ISO639()) < 650 || LanguageCode("ger") != "de" || LanguageName("pt-BR") != "Portuguese" {
 			t.Fatal("encoding or language catalog is incomplete")
+		}
+	})
+}
+
+func TestUserReadsRealWorldSubtitleResponseFormats(t *testing.T) {
+	t.Run("user receives no results for Shooter's binary sentinel and can read a compressed download", func(t *testing.T) {
+		// Given the binary no-match response observed in the live Shooter probe
+		// and a previously returned subtitle link serving a gzip file.
+		const contents = "1\n00:00:01,000 --> 00:00:03,000\nHello\n"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/search":
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write([]byte{0xff})
+			case "/subtitle":
+				w.Header().Set("Content-Encoding", "gzip")
+				outer := gzip.NewWriter(w)
+				inner := gzip.NewWriter(outer)
+				_, _ = io.WriteString(inner, contents)
+				_ = inner.Close()
+				_ = outer.Close()
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		path := filepath.Join(t.TempDir(), "movie.mkv")
+		if err := os.WriteFile(path, make([]byte, 12288), 0600); err != nil {
+			t.Fatal(err)
+		}
+		provider := NewShooterProvider(server.URL+"/search", server.Client())
+		// When the user searches and downloads a separate known result.
+		results, err := provider.Search(t.Context(), SearchRequest{MediaPath: path})
+		if err != nil || len(results) != 0 {
+			t.Fatalf("no-match response returned %v, %v", results, err)
+		}
+		files, err := provider.Download(t.Context(), Candidate{ProviderID: ShooterID, Files: []RemoteFile{{Name: "movie.srt.gz", URL: "/subtitle"}}})
+		// Then the plain subtitle file is returned with its playback extension.
+		if err != nil || len(files) != 1 || files[0].Name != "movie.srt" || string(files[0].Data) != contents {
+			t.Fatalf("download = %+v, %v", files, err)
 		}
 	})
 }

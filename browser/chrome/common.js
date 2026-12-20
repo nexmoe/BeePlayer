@@ -1,5 +1,4 @@
 const extension = globalThis.browser ?? globalThis.chrome;
-const action = extension.action ?? extension.browserAction;
 
 const playbackOptions = ["new_window", "enqueue", "pip", "full_screen"];
 const defaults = {
@@ -11,10 +10,8 @@ const defaults = {
   full_screen: false,
 };
 
-const preferences = extension.storage.sync ?? extension.storage.local;
-
 function getOptions() {
-  return preferences.get(defaults);
+  return (extension.storage.sync ?? extension.storage.local).get(defaults);
 }
 
 function playerURL(source, options) {

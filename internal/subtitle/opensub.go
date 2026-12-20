@@ -36,11 +36,14 @@ type openSubSession struct {
 func NewOpenSubProvider(baseURL, apiKey, userAgent string, client *http.Client) *OpenSubProvider {
 	if baseURL == "" {
 		baseURL = openSubBase
+		if strings.TrimSpace(apiKey) == "" {
+			apiKey = os.Getenv("OPENSUBTITLES_API_KEY")
+		}
 	}
-	if userAgent == "" {
+	if userAgent = strings.TrimSpace(userAgent); userAgent == "" || userAgent == "BeePlayer" {
 		userAgent = "BeePlayer v1"
 	}
-	return &OpenSubProvider{base: strings.TrimRight(baseURL, "/"), key: apiKey, userAgent: userAgent, client: client}
+	return &OpenSubProvider{base: strings.TrimRight(baseURL, "/"), key: strings.TrimSpace(apiKey), userAgent: userAgent, client: client}
 }
 
 func (*OpenSubProvider) ID() string     { return OpenSubID }
@@ -103,7 +106,7 @@ func (p *OpenSubProvider) Logout(ctx context.Context) error {
 
 func (p *OpenSubProvider) call(ctx context.Context, session openSubSession, method, endpoint string, body io.Reader, output any) error {
 	if strings.TrimSpace(p.key) == "" {
-		return errors.New("OpenSubtitles API key is required")
+		return errors.New("OpenSubtitles API key is required (OPENSUBTITLES_API_KEY)")
 	}
 	headers := make(http.Header)
 	headers.Set("Accept", "application/json")

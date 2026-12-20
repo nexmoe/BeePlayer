@@ -3,10 +3,10 @@ package player
 import (
 	"errors"
 	"fmt"
-	"github.com/nexmoe/BeePlayer/internal/config"
 	"runtime"
 	"sync"
 
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
@@ -262,3 +262,18 @@ func (c *Core) KeyBindings() map[string]any {
 }
 
 var _ plugin.InputHost = (*Core)(nil)
+
+// DispatchPluginInput gives the active plugins for this player a chance to
+// consume a keyboard, pointer or wheel event before the caller handles it.
+func (c *Core) DispatchPluginInput(ev plugin.InputEvent) bool {
+	return c.manager != nil && c.manager.Deps.Plugins != nil &&
+		c.manager.Deps.Plugins.DispatchInput(c.Label(), ev)
+}
+
+// ScopePlugin gives each plugin its own provider namespace and download roots.
+func (h *SubtitlePluginHost) ScopePlugin(id, dataDir, tempDir string) plugin.SubtitleHost {
+	if h.PluginID != "" {
+		return h
+	}
+	return &SubtitlePluginHost{Registry: h.Registry, PluginID: id, DataDir: dataDir, TempDir: tempDir}
+}

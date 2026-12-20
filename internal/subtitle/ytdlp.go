@@ -2,6 +2,8 @@ package subtitle
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -16,7 +19,8 @@ import (
 )
 
 const YTDLPPluginID = "io.iina.ytdl"
-const ytdlpRelease = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
+const ytdlpReleaseAPI = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+const ytdlpReleaseAssets = "https://github.com/yt-dlp/yt-dlp/releases/download/"
 
 var ErrYTDLPManagedByPlugin = errors.New("yt-dlp is managed by the io.iina.ytdl plugin")
 
@@ -34,9 +38,11 @@ type DownloadProgress func(downloaded, total int64)
 // YTDLPManager manages an optional binary. Set its options before use and
 // share the same manager for concurrent downloads to a given application dir.
 type YTDLPManager struct {
-	SearchPath      string
-	DataDir         string
-	DownloadURL     string
+	SearchPath  string
+	DataDir     string
+	DownloadURL string
+	// DownloadSHA256 is required with a custom DownloadURL.
+	DownloadSHA256  string
 	Client          *http.Client
 	ManagedByPlugin bool
 
@@ -153,15 +159,21 @@ func (m *YTDLPManager) download(ctx context.Context, dir string, onProgress Down
 	if dir == "" {
 		return "", errors.New("yt-dlp destination directory is required")
 	}
-	endpoint := m.DownloadURL
-	if endpoint == "" {
+	release := ytdlpReleaseAsset{url: m.DownloadURL, sha256: m.DownloadSHA256}
+	if release.url == "" {
 		asset, err := ytdlpAsset(runtime.GOOS, runtime.GOARCH)
 		if err != nil {
 			return "", err
 		}
-		endpoint = ytdlpRelease + asset
+		release, err = resolveYTDLPRelease(ctx, m.Client, asset)
+		if err != nil {
+			return "", err
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if !validYTDLPChecksum(release.sha256) {
+		return "", errors.New("yt-dlp download requires a valid SHA-256 checksum")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, release.url, nil)
 	if err != nil {
 		return "", err
 	}
@@ -187,14 +199,19 @@ func (m *YTDLPManager) download(ctx context.Context, dir string, onProgress Down
 	if err != nil {
 		return "", err
 	}
-	temp, err := os.CreateTemp(dir, ".yt-dlp-*.download")
+	suffix := ".download"
+	if runtime.GOOS == "windows" {
+		suffix += ".exe"
+	}
+	temp, err := os.CreateTemp(dir, ".yt-dlp-*"+suffix)
 	if err != nil {
 		return "", err
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
 
-	writer := &progressWriter{writer: temp, total: resp.ContentLength, notify: onProgress}
+	checksum := sha256.New()
+	writer := &progressWriter{writer: io.MultiWriter(temp, checksum), total: resp.ContentLength, notify: onProgress}
 	if onProgress != nil {
 		onProgress(0, writer.total)
 	}
@@ -215,6 +232,9 @@ func (m *YTDLPManager) download(ctx context.Context, dir string, onProgress Down
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if !strings.EqualFold(hex.EncodeToString(checksum.Sum(nil)), release.sha256) {
+		return "", errors.New("yt-dlp download failed SHA-256 verification")
+	}
 	if err := temp.Chmod(0755); err != nil {
 		return "", err
 	}
@@ -222,6 +242,25 @@ func (m *YTDLPManager) download(ctx context.Context, dir string, onProgress Down
 		return "", err
 	}
 	if err := temp.Close(); err != nil {
+		return "", err
+	}
+	versionCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	tempPath, err := filepath.Abs(temp.Name())
+	if err != nil {
+		return "", err
+	}
+	command := exec.CommandContext(versionCtx, tempPath, "--ignore-config", "--version")
+	command.WaitDelay = time.Second
+	output, err := command.Output()
+	if err != nil {
+		return "", fmt.Errorf("could not run downloaded yt-dlp: %w", err)
+	}
+	version := strings.TrimSpace(string(output))
+	if !ytdlpVersionPattern.MatchString(version) || (release.version != "" && release.version != version) {
+		return "", errors.New("downloaded yt-dlp reported an unexpected version")
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := os.Rename(temp.Name(), target); err != nil {
@@ -259,7 +298,10 @@ func ytdlpAsset(goos, goarch string) (string, error) {
 			return "yt-dlp_macos", nil
 		}
 	case "windows":
-		if goarch == "arm64" || goarch == "amd64" {
+		switch goarch {
+		case "arm64":
+			return "yt-dlp_arm64.exe", nil
+		case "amd64":
 			return "yt-dlp.exe", nil
 		}
 	case "linux":
@@ -271,4 +313,46 @@ func ytdlpAsset(goos, goarch string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no managed yt-dlp download for %s/%s", goos, goarch)
+}
+
+type ytdlpReleaseAsset struct {
+	version string
+	url     string
+	sha256  string
+}
+
+var ytdlpVersionPattern = regexp.MustCompile(`^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$`)
+
+func validYTDLPChecksum(checksum string) bool {
+	raw, err := hex.DecodeString(checksum)
+	return err == nil && len(raw) == sha256.Size
+}
+
+func resolveYTDLPRelease(ctx context.Context, client *http.Client, asset string) (ytdlpReleaseAsset, error) {
+	headers := http.Header{"Accept": {"application/vnd.github+json"}, "User-Agent": {"BeePlayer"}}
+	var response struct {
+		Version string `json:"tag_name"`
+		Assets  []struct {
+			Name   string `json:"name"`
+			URL    string `json:"browser_download_url"`
+			Digest string `json:"digest"`
+		} `json:"assets"`
+	}
+	if err := requestJSON(ctx, client, http.MethodGet, ytdlpReleaseAPI, nil, headers, &response); err != nil {
+		return ytdlpReleaseAsset{}, fmt.Errorf("resolve latest yt-dlp release: %w", err)
+	}
+	if !ytdlpVersionPattern.MatchString(response.Version) {
+		return ytdlpReleaseAsset{}, errors.New("GitHub returned an invalid yt-dlp release tag")
+	}
+	for _, file := range response.Assets {
+		if file.Name != asset {
+			continue
+		}
+		checksum, ok := strings.CutPrefix(file.Digest, "sha256:")
+		if !ok || !validYTDLPChecksum(checksum) || file.URL != ytdlpReleaseAssets+response.Version+"/"+asset {
+			return ytdlpReleaseAsset{}, errors.New("GitHub returned invalid yt-dlp download metadata")
+		}
+		return ytdlpReleaseAsset{version: response.Version, url: file.URL, sha256: checksum}, nil
+	}
+	return ytdlpReleaseAsset{}, fmt.Errorf("GitHub release %s has no %s asset", response.Version, asset)
 }

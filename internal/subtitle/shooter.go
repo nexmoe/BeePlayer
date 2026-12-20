@@ -46,7 +46,7 @@ func (p *ShooterProvider) Search(ctx context.Context, r SearchRequest) ([]Candid
 		return nil, err
 	}
 	body := formBody(url.Values{"filehash": {hash}, "pathinfo": {media}, "format": {"json"}})
-	headers := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
+	headers := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}, "Accept": {"application/json"}}
 	data, err := requestBytes(ctx, p.client, http.MethodPost, p.endpoint, body, headers)
 	if err != nil {
 		return nil, err
@@ -59,8 +59,11 @@ func (p *ShooterProvider) Search(ctx context.Context, r SearchRequest) ([]Candid
 			Link string `json:"Link"`
 		} `json:"Files"`
 	}
-	// Shooter returns a single null byte when no matching subtitle exists.
-	if text := strings.TrimSpace(string(data)); text == "" || text == "\x00" {
+	// Shooter sends a binary sentinel instead of JSON for some no-match responses.
+	if len(data) == 1 && (data[0] == 0xff || data[0] == 0) {
+		return nil, nil
+	}
+	if strings.TrimSpace(string(data)) == "" {
 		return nil, nil
 	}
 	if err := json.Unmarshal(data, &response); err != nil {

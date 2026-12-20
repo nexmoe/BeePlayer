@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"path/filepath"
 
 	"github.com/egoist/mygo"
@@ -141,20 +140,7 @@ func (a *Application) initializeWindows(version, build string) {
 			s.Sidebar.Toggle(tab)
 		}
 	}
-	a.Actions.ShowOnlineSubChooser = func(c *player.Core) {
-		go func() {
-			candidates, err := c.SearchOnlineSubtitles(context.Background())
-			if err != nil {
-				logger.Default().Logf(logger.General, logger.LevelWarning, "subtitle search: %v", err)
-				return
-			}
-			mygo.RunOnMain(func() {
-				a.SubChooseWindow = windows.NewSubChooseWindow(c, a.Subtitles, a.Config, "")
-				a.SubChooseWindow.SetCandidates(candidates)
-				a.SubChooseWindow.Show()
-			})
-		}()
-	}
+	a.Actions.ShowOnlineSubChooser = a.showOnlineSubtitleChooser
 	a.Actions.ShowAppContextMenu = func(w *mygo.Window) {
 		if a.Menu != nil && w != nil {
 			a.Menu.BuildContextMenu(a.Players.Active()).Popup(w)
@@ -165,7 +151,7 @@ func (a *Application) initializeWindows(version, build string) {
 	a.Actions.ShowExternalFile = func(path string) { _ = a.Extras.OpenInFileManager(path) }
 	a.Actions.DeleteCurrentFile = func(c *player.Core) {
 		if c != nil {
-			_ = a.Extras.MoveToTrash(c.Info.Snapshot().CurrentURL)
+			a.performCommand("delete-current-file", c.DeleteCurrentMedia(a.Extras.MoveToTrash))
 		}
 	}
 	a.Actions.SavePlaylistDialog = func(c *player.Core) {
@@ -251,106 +237,4 @@ func (a *Application) initializeWindows(version, build string) {
 		}
 	})
 	a.SystemSync = player.NewSystemSync(a.Players, mygo.Power, mygo.NowPlaying)
-}
-
-func (a *Application) handleCommand(c *player.Core, cmd string) bool {
-	switch cmd {
-	case "open-file":
-		if a.Actions.OpenFileDialog != nil {
-			a.Actions.OpenFileDialog(false)
-		}
-	case "open-url":
-		if a.Actions.OpenURLWindow != nil {
-			a.Actions.OpenURLWindow(false)
-		}
-	case "toggle-music-mode":
-		if a.Actions.ToggleMusicMode != nil {
-			a.Actions.ToggleMusicMode(c)
-		}
-	case "toggle-pip":
-		if a.Actions.TogglePIP != nil {
-			a.Actions.TogglePIP(c)
-		}
-	case "toggle-fullscreen":
-		if a.Actions.ToggleFullScreen != nil {
-			a.Actions.ToggleFullScreen(c)
-		}
-	case "video-panel":
-		if a.Actions.ToggleSidebar != nil {
-			a.Actions.ToggleSidebar(c, beeui.SidebarVideo)
-		}
-	case "audio-panel":
-		if a.Actions.ToggleSidebar != nil {
-			a.Actions.ToggleSidebar(c, beeui.SidebarAudio)
-		}
-	case "sub-panel":
-		if a.Actions.ToggleSidebar != nil {
-			a.Actions.ToggleSidebar(c, beeui.SidebarSubtitles)
-		}
-	case "playlist-panel":
-		if a.Actions.ToggleSidebar != nil {
-			a.Actions.ToggleSidebar(c, beeui.SidebarPlaylist)
-		}
-	case "chapter-panel":
-		if a.Actions.ToggleSidebar != nil {
-			a.Actions.ToggleSidebar(c, beeui.SidebarChapters)
-		}
-	case "plugin-panel":
-		if a.Actions.ToggleSidebar != nil {
-			a.Actions.ToggleSidebar(c, beeui.SidebarPlugins)
-		}
-	case "open-settings":
-		if a.Actions.OpenSettingsWindow != nil {
-			a.Actions.OpenSettingsWindow("")
-		}
-	case "show-inspector":
-		if a.Actions.OpenInspectorWindow != nil {
-			a.Actions.OpenInspectorWindow()
-		}
-	case "show-history":
-		if a.Actions.OpenHistoryWindow != nil {
-			a.Actions.OpenHistoryWindow()
-		}
-	case "show-log":
-		if a.Actions.OpenLogWindow != nil {
-			a.Actions.OpenLogWindow()
-		}
-	case "bigger-window":
-		if c.Input.WindowScale != nil {
-			c.Input.WindowScale(1.1)
-		}
-	case "smaller-window":
-		if c.Input.WindowScale != nil {
-			c.Input.WindowScale(1 / 1.1)
-		}
-	case "fit-to-screen":
-		if s := a.session(c); s != nil {
-			if w := s.Main.Window(); w != nil && !w.IsDestroyed() {
-				area := mygo.Screen.DisplayMatching(w.Bounds()).WorkArea
-				snap := c.Info.Snapshot()
-				if area.Width > 0 && area.Height > 0 && snap.VideoWidth > 0 && snap.VideoHeight > 0 {
-					scale := min(float64(area.Width)/float64(snap.VideoWidth), float64(area.Height)/float64(snap.VideoHeight))
-					width, height := int(float64(snap.VideoWidth)*scale), int(float64(snap.VideoHeight)*scale)
-					w.SetBounds(mygo.Rectangle{X: area.X + (area.Width-width)/2, Y: area.Y + (area.Height-height)/2, Width: width, Height: height})
-				}
-			}
-		}
-	case "flip", "toggle-flip":
-		_ = c.ToggleFlipVertical()
-	case "mirror", "toggle-mirror":
-		_ = c.ToggleFlipHorizontal()
-	case "save-playlist":
-		a.Actions.SavePlaylistDialog(c)
-	case "delete-current-file":
-		a.Actions.DeleteCurrentFile(c)
-	case "find-online-subs":
-		a.Actions.ShowOnlineSubChooser(c)
-	case "show-current-file-in-finder":
-		a.Actions.ShowExternalFile(c.Info.Snapshot().CurrentURL)
-	case "live-text":
-		_ = a.Config.Set(config.KeyEnableLiveText, !a.Config.Bool(config.KeyEnableLiveText))
-	default:
-		return false
-	}
-	return true
 }

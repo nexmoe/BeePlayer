@@ -41,10 +41,28 @@ func (i *PluginInstance) mpvAPI() map[string]any {
 	}
 	p := i.opts.Player
 	return map[string]any{
-		"getFlag":   bind(func(a []any) (any, error) { return p.GetFlag(str(a, 0)) }),
-		"getNumber": bind(func(a []any) (any, error) { return p.GetNumber(str(a, 0)) }),
-		"getString": bind(func(a []any) (any, error) { return p.GetString(str(a, 0)) }),
-		"getNative": bind(func(a []any) (any, error) { return p.GetNative(str(a, 0)) }),
+		"getFlag": bind(func(a []any) (any, error) {
+			value, _ := p.GetFlag(str(a, 0))
+			return value, nil
+		}),
+		"getNumber": bind(func(a []any) (any, error) {
+			value, _ := p.GetNumber(str(a, 0))
+			return value, nil
+		}),
+		"getString": bind(func(a []any) (any, error) {
+			value, err := p.GetString(str(a, 0))
+			if err != nil {
+				return moejs.Null(), nil
+			}
+			return value, nil
+		}),
+		"getNative": bind(func(a []any) (any, error) {
+			value, err := p.GetNative(str(a, 0))
+			if err != nil || value == nil {
+				return moejs.Null(), nil
+			}
+			return value, nil
+		}),
 		"set": bind(func(a []any) (any, error) {
 			name := str(a, 0)
 			if !i.opts.Manifest.HasPermission(PermissionFileSystem) && !safeMPVOptions[name] {

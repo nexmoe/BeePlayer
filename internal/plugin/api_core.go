@@ -61,6 +61,14 @@ func (i *PluginInstance) coreAPI() map[string]any {
 		return v
 	}
 	p := i.opts.Player
+	m["getVersion"] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+		var mpv string
+		if p != nil {
+			mpv, _ = p.GetString("mpv-version")
+		}
+		// BeePlayer does not advertise an IINA build number.
+		return i.rt.FromGo(map[string]any{"iina": "", "build": "0", "mpv": mpv})
+	})
 	bind("open", func(a []any) (any, error) {
 		s := str(a, 0)
 		u, e := url.Parse(s)

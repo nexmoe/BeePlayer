@@ -2,8 +2,10 @@ package plugin
 
 import (
 	"errors"
-	"fmt"
+	"strconv"
+
 	"github.com/MoeForge/moejs"
+	"github.com/MoeForge/moejs/engine"
 )
 
 type pluginMenuItem struct {
@@ -11,7 +13,6 @@ type pluginMenuItem struct {
 	object    moejs.Value
 	action    moejs.Value
 	separator bool
-	children  []*pluginMenuItem
 }
 
 func (i *PluginInstance) menuItem(v moejs.Value) (*pluginMenuItem, error) {
@@ -24,7 +25,7 @@ func (i *PluginInstance) menuItem(v moejs.Value) (*pluginMenuItem, error) {
 		return nil, e
 	}
 	n, ok := x.(int64)
-	if !ok || i.menuEntries[uint64(n)] == nil {
+	if !ok || i.menuEntries[uint64(n)] == nil || i.menuEntries[uint64(n)].object.AsObject() != v.AsObject() {
 		return nil, errors.New("invalid menu item")
 	}
 	return i.menuEntries[uint64(n)], nil
@@ -57,7 +58,6 @@ func (i *PluginInstance) newMenuItem(title string, action moejs.Value, options m
 		if child == item {
 			return moejs.Undefined(), errors.New("recursive menu")
 		}
-		item.children = append(item.children, child)
 		arr, e := i.rt.Get(obj, "items")
 		if e != nil {
 			return moejs.Undefined(), e
@@ -102,7 +102,14 @@ func (i *PluginInstance) makeHostMenu(item *pluginMenuItem, seen map[uint64]bool
 	sel, _ := i.rt.ToGo(selected)
 	on, _ := en.(bool)
 	checked, _ := sel.(bool)
+	key, e := i.rt.Get(item.object, "keyBinding")
+	if e != nil {
+		return MenuItem{}, e
+	}
 	out := MenuItem{Title: title.String(), Enabled: on, Checked: checked, Separator: item.separator}
+	if !key.IsUndefined() && !key.IsNull() {
+		out.KeyBinding = key.String()
+	}
 	if !item.action.IsUndefined() && !item.action.IsNull() {
 		out.Action = func() {
 			i.loop.RunOnLoop(func(rt *moejs.Runtime) {
@@ -112,12 +119,32 @@ func (i *PluginInstance) makeHostMenu(item *pluginMenuItem, seen map[uint64]bool
 			})
 		}
 	}
-	for _, c := range item.children {
-		x, e := i.makeHostMenu(c, seen)
+	items, e := i.rt.Get(item.object, "items")
+	if e != nil {
+		return MenuItem{}, e
+	}
+	if !engine.IsArray(items) {
+		return MenuItem{}, errors.New("menu items must be an array")
+	}
+	length, e := i.rt.Get(items, "length")
+	if e != nil {
+		return MenuItem{}, e
+	}
+	n := int(length.AsNumber())
+	for j := 0; j < n; j++ {
+		v, e := i.rt.Get(items, strconv.Itoa(j))
 		if e != nil {
 			return MenuItem{}, e
 		}
-		out.Children = append(out.Children, x)
+		child, e := i.menuItem(v)
+		if e != nil {
+			return MenuItem{}, e
+		}
+		hostChild, e := i.makeHostMenu(child, seen)
+		if e != nil {
+			return MenuItem{}, e
+		}
+		out.Children = append(out.Children, hostChild)
 	}
 	return out, nil
 }
@@ -152,7 +179,7 @@ func (i *PluginInstance) menuAPI() map[string]any {
 			for n, v := range i.menuItems {
 				items[n] = v.object
 			}
-			return i.rt.FromGo(items)
+			return engine.ObjectValue(i.rt.Realm().NewArrayFromSlice(items)), nil
 		}),
 		"removeAt": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
 			v, e := i.rt.ToGo(moejs.Arg(a, 0))
@@ -184,7 +211,26 @@ func (i *PluginInstance) menuAPI() map[string]any {
 		}),
 		"forceUpdate": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
 			if i.opts.Menu == nil {
-				return moejs.Undefined(), fmt.Errorf("menu host unavailable")
+				return moejs.Undefined(), errors.New("menu host unavailable")
+			}
+			items := make([]MenuItem, 0, len(i.menuItems))
+			for _, entry := range i.menuItems {
+				item, err := i.makeHostMenu(entry, map[uint64]bool{})
+				if err != nil {
+					return moejs.Undefined(), err
+				}
+				items = append(items, item)
+			}
+			if host, ok := i.opts.Menu.(interface{ ReplaceItems([]MenuItem) error }); ok {
+				return moejs.Undefined(), host.ReplaceItems(items)
+			}
+			if err := i.opts.Menu.RemoveAllItems(); err != nil {
+				return moejs.Undefined(), err
+			}
+			for _, item := range items {
+				if err := i.opts.Menu.AddItem(item); err != nil {
+					return moejs.Undefined(), err
+				}
 			}
 			return moejs.Undefined(), i.opts.Menu.ForceUpdate()
 		}),

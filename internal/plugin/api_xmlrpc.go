@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/MoeForge/moejs"
 )
@@ -224,13 +223,8 @@ func (i *PluginInstance) xmlrpcRequest(target string, payload []byte) (any, erro
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "text/xml")
-	client := http.Client{Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) >= 10 || !i.opts.Manifest.AllowsNetwork(r.URL.String()) {
-			return errors.New("redirect not permitted")
-		}
-		return nil
-	}}
-	resp, err := client.Do(req)
+
+	resp, err := i.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

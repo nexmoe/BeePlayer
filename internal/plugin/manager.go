@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -91,7 +92,9 @@ func NewManager(dir string, opts InstanceOptions) (*Manager, error) {
 	return m, nil
 }
 func (m *Manager) instanceOptions(p *ManagedPlugin, host PlayerHost) (InstanceOptions, error) {
+	m.mu.Lock()
 	opts := m.opts
+	m.mu.Unlock()
 	opts.Root = p.Root
 	opts.Manifest = p.Manifest
 	opts.Hub = p.hub
@@ -103,9 +106,7 @@ func (m *Manager) instanceOptions(p *ManagedPlugin, host PlayerHost) (InstanceOp
 			opts.Input = input
 		}
 	}
-	if opts.HostFactory != nil {
-		opts.Overlay, opts.Sidebar, opts.Window, opts.Menu = opts.HostFactory(p.Manifest, p.Root, opts.Label)
-	}
+
 	opts.PreferencesPath = filepath.Join(m.dir, ".preferences", p.Manifest.Identifier+".json")
 	opts.DataDir = filepath.Join(m.dir, ".data", p.Manifest.Identifier)
 	opts.TempDir = filepath.Join(m.dir, ".tmp", p.Manifest.Identifier)
@@ -114,6 +115,14 @@ func (m *Manager) instanceOptions(p *ManagedPlugin, host PlayerHost) (InstanceOp
 			return opts, err
 		}
 	}
+	if scope, ok := opts.Subtitle.(interface {
+		ScopePlugin(string, string, string) SubtitleHost
+	}); ok {
+		opts.Subtitle = scope.ScopePlugin(p.Manifest.Identifier, opts.DataDir, opts.TempDir)
+	}
+	if opts.HostFactory != nil {
+		opts.Overlay, opts.Sidebar, opts.Window, opts.Menu = opts.HostFactory(p.Manifest, p.Root, opts.Label)
+	}
 	return opts, nil
 }
 func (m *Manager) newInstance(p *ManagedPlugin, host PlayerHost) (*PluginInstance, error) {
@@ -121,7 +130,15 @@ func (m *Manager) newInstance(p *ManagedPlugin, host PlayerHost) (*PluginInstanc
 	if err != nil {
 		return nil, err
 	}
-	return NewInstance(opts)
+	instance, err := NewInstance(opts)
+	if err != nil && opts.HostFactory != nil {
+		for _, view := range []WebViewHost{opts.Overlay, opts.Sidebar, opts.Window} {
+			if host, ok := view.(interface{ Dispose() error }); ok {
+				err = errors.Join(err, host.Dispose())
+			}
+		}
+	}
+	return instance, err
 }
 func (m *Manager) saveLocked() error {
 	state := map[string]bool{}
@@ -319,6 +336,9 @@ func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {
 		_ = instance.Close()
 		return err
 	}
+	if instance.opts.Window != nil {
+		instance.Emit("iina.window-loaded")
+	}
 	return nil
 }
 func (m *Manager) RemovePlayer(id, label string) error {
@@ -422,20 +442,30 @@ func (m *Manager) SidebarTabPlugins() []*ManagedPlugin {
 	return out
 }
 
-// PlayerInstances returns active plugin instances attached to player label.
-func (m *Manager) PlayerInstances(label string) []*PluginInstance {
+// InstancesForPlayer returns active plugin instances attached to player label.
+func (m *Manager) InstancesForPlayer(label string) []*Instance {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
 	out := make([]*PluginInstance, 0)
 	for _, p := range m.plugins {
-		if !p.Enabled {
-			continue
-		}
-		if inst := p.players[label]; inst != nil {
-			out = append(out, inst)
+		if p.Enabled {
+			if inst := p.players[label]; inst != nil {
+				out = append(out, inst)
+			}
 		}
 	}
+	sort.Slice(out, func(a, b int) bool {
+		return out[a].opts.Manifest.Identifier < out[b].opts.Manifest.Identifier
+	})
 	return out
+}
+
+// PlayerInstances returns the same snapshot as InstancesForPlayer.
+func (m *Manager) PlayerInstances(label string) []*PluginInstance {
+	return m.InstancesForPlayer(label)
 }
 
 // SetOptions mutates the default InstanceOptions used for newly created plugin instances.
@@ -447,13 +477,48 @@ func (m *Manager) SetOptions(fn func(*InstanceOptions)) {
 	}
 }
 
-// DispatchInput dispatches an input event ("keyDown", "keyUp", "mouseDown", etc.)
-// to all active plugin instances for player label, returning true if any handled it.
-func (m *Manager) DispatchInput(label, event, key string, args ...any) bool {
-	for _, inst := range m.PlayerInstances(label) {
-		if handled, err := inst.DispatchInput(event, key, args...); err == nil && handled {
-			return true
+// DispatchInput routes an InputEvent to this player's active plugins. It also
+// accepts the event name, key and arguments used by existing player callers.
+func (m *Manager) DispatchInput(label string, event any, legacy ...any) bool {
+	var ev InputEvent
+	switch v := event.(type) {
+	case InputEvent:
+		ev = v
+	case string:
+		if len(legacy) == 0 {
+			return false
 		}
+		key, ok := legacy[0].(string)
+		if !ok {
+			return false
+		}
+		ev = InputEvent{Type: v, Key: key, Args: legacy[1:]}
+	default:
+		return false
 	}
-	return false
+	handled, _ := dispatchInput(m.InstancesForPlayer(label), ev)
+	return handled
+}
+
+// InstallPackage installs and discovers an IINA archive without activating it.
+func (m *Manager) InstallPackage(archive string) (*ManagedPlugin, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, errors.New("manager closed")
+	}
+	var manifest Manifest
+	root, err := installPlugin(archive, m.dir, func(candidate Manifest) error {
+		if m.plugins[candidate.Identifier] != nil {
+			return fmt.Errorf("duplicate plugin identifier %s", candidate.Identifier)
+		}
+		manifest = candidate
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	p := &ManagedPlugin{Manifest: manifest, Root: root, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
+	m.plugins[manifest.Identifier] = p
+	return p, nil
 }

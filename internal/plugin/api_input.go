@@ -2,6 +2,8 @@ package plugin
 
 import (
 	"errors"
+	"math"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -9,9 +11,34 @@ import (
 )
 
 type InputHost interface{ KeyBindings() map[string]any }
+
+// InputEvent is a player input event. Key is an mpv key code or an IINA
+// mouse button identifier. Args are passed to the JavaScript listener.
+type InputEvent struct {
+	Type string
+	Key  string
+	Args []any
+}
+
 type inputListener struct {
 	callback moejs.Value
-	priority int
+	priority float64
+}
+
+type inputDispatch struct {
+	instance *PluginInstance
+	listener inputListener
+}
+
+func (ev InputEvent) binding() string {
+	key := ev.Key
+	if strings.HasPrefix(ev.Type, "key") {
+		key = normalizeKey(key)
+	}
+	if ev.Type == "wheel" && key == "" {
+		key = "*mouse"
+	}
+	return ev.Type + "\x00" + key
 }
 
 func normalizeKey(code string) string {
@@ -57,7 +84,7 @@ func normalizeKey(code string) string {
 	return strings.Join(append(out, key), "+")
 }
 func (i *PluginInstance) inputAPI() map[string]any {
-	api := map[string]any{"PRIORITY_LOW": 100, "PRIORITY_HIGH": 200, "MOUSE": "*mouse", "RIGHT_MOUSE": "*rightMouse", "OTHER_MOUSE": "*otherMouse"}
+	api := map[string]any{"PRIORITY_LOW": 100, "PRIORITY_NORMAL": 150, "PRIORITY_HIGH": 200, "MOUSE": "*mouse", "RIGHT_MOUSE": "*rightMouse", "OTHER_MOUSE": "*otherMouse"}
 	api["normalizeKeyCode"] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
 		return moejs.String(normalizeKey(moejs.Arg(a, 0).String())), nil
 	})
@@ -67,67 +94,98 @@ func (i *PluginInstance) inputAPI() map[string]any {
 		}
 		return i.rt.FromGo(i.opts.Input.KeyBindings())
 	})
-	for method, event := range map[string]string{"onKeyDown": "keyDown", "onKeyUp": "keyUp", "onMouseDown": "mouseDown", "onMouseUp": "mouseUp", "onMouseDrag": "mouseDrag"} {
-		event := event
+	for method, event := range map[string]string{"onKeyDown": "keyDown", "onKeyUp": "keyUp", "onMouseDown": "mouseDown", "onMouseUp": "mouseUp", "onMouseDrag": "mouseDrag", "onWheel": "wheel"} {
 		api[method] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
-			key := moejs.Arg(a, 0).String()
-			if strings.HasPrefix(event, "key") {
-				key = normalizeKey(key)
-			}
+			key := moejs.Arg(a, 0)
 			fn := moejs.Arg(a, 1)
+			priority := moejs.Arg(a, 2)
+			if event == "wheel" && key.IsObject() && key.AsObject().IsCallable() {
+				fn, priority, key = key, fn, moejs.String("")
+			}
 			if !fn.IsObject() || !fn.AsObject().IsCallable() {
 				return moejs.Undefined(), errors.New("input listener must be callable")
 			}
-			prio := 100
-			if len(a) > 2 {
-				v, _ := i.rt.ToGo(a[2])
-				switch n := v.(type) {
-				case int64:
-					prio = int(n)
-				case float64:
-					prio = int(n)
+			if priority.IsObject() {
+				var err error
+				priority, err = i.rt.Get(priority, "priority")
+				if err != nil {
+					return moejs.Undefined(), err
 				}
 			}
-			i.inputs[event+"\x00"+key] = inputListener{fn, prio}
+			prio := 100.0 // IINA defaults to PRIORITY_LOW.
+			v, err := i.rt.ToGo(priority)
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			switch n := v.(type) {
+			case int64:
+				prio = float64(n)
+			case float64:
+				if !math.IsNaN(n) {
+					prio = n
+				}
+			}
+			binding := (InputEvent{Type: event, Key: key.String()}).binding()
+			i.inputMu.Lock()
+			i.inputs[binding] = append(i.inputs[binding], inputListener{fn, prio})
+			i.inputMu.Unlock()
 			return moejs.Undefined(), nil
 		})
 	}
 	return api
 }
 
-// DispatchInput dispatches on the instance loop and returns the listener's handled state.
+// DispatchInput dispatches to the listeners registered by this instance.
 func (i *PluginInstance) DispatchInput(event, key string, args ...any) (bool, error) {
-	if strings.HasPrefix(event, "key") {
-		key = normalizeKey(key)
+	return dispatchInput([]*PluginInstance{i}, InputEvent{Type: event, Key: key, Args: args})
+}
+
+func dispatchInput(instances []*PluginInstance, ev InputEvent) (bool, error) {
+	binding := ev.binding()
+	var listeners []inputDispatch
+	for _, i := range instances {
+		i.inputMu.RLock()
+		for _, l := range i.inputs[binding] {
+			listeners = append(listeners, inputDispatch{i, l})
+		}
+		i.inputMu.RUnlock()
 	}
+	sort.SliceStable(listeners, func(a, b int) bool {
+		return listeners[a].listener.priority > listeners[b].listener.priority
+	})
+	var errs error
+	for _, l := range listeners {
+		handled, err := l.instance.callInput(l.listener.callback, ev.Args)
+		errs = errors.Join(errs, err)
+		if handled {
+			return true, errs
+		}
+	}
+	return false, errs
+}
+
+func (i *PluginInstance) callInput(callback moejs.Value, args []any) (bool, error) {
 	type result struct {
 		handled bool
 		err     error
 	}
 	done := make(chan result, 1)
 	if !i.loop.RunOnLoop(func(rt *moejs.Runtime) {
-		listener, ok := i.inputs[event+"\x00"+key]
-		if !ok {
-			done <- result{}
-			return
-		}
 		values := make([]moejs.Value, len(args))
 		for n, a := range args {
-			v, e := rt.FromGo(a)
-			if e != nil {
-				done <- result{err: e}
+			v, err := rt.FromGo(a)
+			if err != nil {
+				done <- result{err: err}
 				return
 			}
 			values[n] = v
 		}
-		v, e := rt.CallFunction(listener.callback, moejs.Undefined(), values...)
-		if e != nil {
-			done <- result{err: e}
+		v, err := rt.CallFunction(callback, moejs.Undefined(), values...)
+		if err != nil {
+			done <- result{err: err}
 			return
 		}
-		x, e := rt.ToGo(v)
-		handled, _ := x.(bool)
-		done <- result{handled, e}
+		done <- result{handled: v.IsBool() && v.AsBool()}
 	}) {
 		return false, errors.New("plugin closed")
 	}

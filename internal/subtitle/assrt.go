@@ -67,10 +67,24 @@ type assrtResult struct {
 	} `json:"filelist"`
 }
 
-type AssrtError struct{ Status int }
+type AssrtError struct {
+	Status int
+	cause  error
+}
+
+func (e *AssrtError) Unwrap() error { return e.cause }
 
 func (e *AssrtError) Error() string {
-	return fmt.Sprintf("Assrt returned status %d", e.Status)
+	switch e.Status {
+	case 20001:
+		return "Assrt rejected the API token (status 20001)"
+	case 30900:
+		return "Assrt request quota exceeded (status 30900)"
+	case 30300:
+		return "Assrt is temporarily unavailable (status 30300)"
+	default:
+		return fmt.Sprintf("Assrt returned status %d", e.Status)
+	}
 }
 
 func (p *AssrtProvider) call(ctx context.Context, endpoint string, form url.Values) ([]assrtResult, error) {
@@ -79,6 +93,7 @@ func (p *AssrtProvider) call(ctx context.Context, endpoint string, form url.Valu
 		return nil, errors.New("Assrt API token is required")
 	}
 	headers := make(http.Header)
+	headers.Set("Accept", "application/json")
 	headers.Set("Content-Type", "application/x-www-form-urlencoded")
 	headers.Set("Authorization", "Bearer "+token)
 	var response struct {
@@ -88,6 +103,10 @@ func (p *AssrtProvider) call(ctx context.Context, endpoint string, form url.Valu
 		} `json:"sub"`
 	}
 	if err := requestJSON(ctx, p.client, http.MethodPost, p.base+endpoint, formBody(form), headers, &response); err != nil {
+		var upstream *HTTPError
+		if errors.As(err, &upstream) && upstream.ServiceStatus != 0 {
+			return nil, &AssrtError{Status: upstream.ServiceStatus, cause: err}
+		}
 		return nil, err
 	}
 	if response.Status == nil {

@@ -66,12 +66,13 @@ type StandaloneWindowHost interface {
 }
 
 type MenuItem struct {
-	Title     string
-	Enabled   bool
-	Checked   bool
-	Separator bool
-	Action    func()
-	Children  []MenuItem
+	Title      string
+	KeyBinding string
+	Enabled    bool
+	Checked    bool
+	Separator  bool
+	Action     func()
+	Children   []MenuItem
 }
 type MenuHost interface {
 	AddItem(MenuItem) error

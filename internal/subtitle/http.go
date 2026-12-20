@@ -2,11 +2,13 @@ package subtitle
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,12 +26,24 @@ const maxSubtitleResponse = 32 << 20
 // HTTPError describes an upstream HTTP failure. RetryAfter is set when the
 // service supplies a valid Retry-After header.
 type HTTPError struct {
-	Status     int
-	RetryAfter time.Duration
+	Status        int
+	RetryAfter    time.Duration
+	ServiceStatus int
+	Message       string
 }
 
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("subtitle service returned HTTP %d", e.Status)
+	message := fmt.Sprintf("subtitle service returned HTTP %d", e.Status)
+	if reason := http.StatusText(e.Status); reason != "" {
+		message += " (" + reason + ")"
+	}
+	if e.RetryAfter > 0 {
+		message += fmt.Sprintf(", retry in %s", e.RetryAfter.Round(time.Second))
+	}
+	if e.Message != "" {
+		message += " — " + e.Message
+	}
+	return message
 }
 
 func clientOrDefault(client *http.Client) *http.Client {
@@ -82,15 +96,52 @@ func requestBytes(ctx context.Context, client *http.Client, method, endpoint str
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, subtitleNetworkError(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &HTTPError{Status: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
+	var reader io.Reader = resp.Body
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
+		gzipReader, err := gzip.NewReader(reader)
+		if err != nil {
+			return nil, fmt.Errorf("decode gzip response: %w", subtitleNetworkError(err))
+		}
+		defer gzipReader.Close()
+		reader = gzipReader
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSubtitleResponse+1))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		serviceErr := &HTTPError{Status: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
+		var body struct {
+			Status  int    `json:"status"`
+			Message string `json:"message"`
+			Error   string `json:"error"`
+		}
+		if data, err := io.ReadAll(io.LimitReader(reader, 4096)); err == nil && json.Unmarshal(data, &body) == nil {
+			serviceErr.ServiceStatus = body.Status
+			message := strings.Join(strings.Fields(body.Message), " ")
+			if message == "" {
+				message = strings.Join(strings.Fields(body.Error), " ")
+			}
+			if len(message) <= 240 {
+				serviceErr.Message = message
+			}
+		}
+		return nil, serviceErr
+	}
+	return readSubtitleBytes(reader)
+}
+
+func subtitleNetworkError(err error) error {
+	var networkError net.Error
+	if errors.As(err, &networkError) && networkError.Timeout() {
+		return fmt.Errorf("subtitle service request timed out: %w", err)
+	}
+	return err
+}
+
+func readSubtitleBytes(reader io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, maxSubtitleResponse+1))
 	if err != nil {
-		return nil, err
+		return nil, subtitleNetworkError(err)
 	}
 	if len(data) > maxSubtitleResponse {
 		return nil, errors.New("subtitle response exceeds size limit")
@@ -156,10 +207,6 @@ func downloadFiles(ctx context.Context, client *http.Client, base string, files 
 		if len(data) == 0 {
 			return nil, errors.New("subtitle file is empty")
 		}
-		total += len(data)
-		if total > maxSubtitleResponse {
-			return nil, errors.New("subtitle files exceed size limit")
-		}
 		name := safeFileName(file.Name)
 		if name == "" {
 			resolved, _ := url.Parse(link)
@@ -167,6 +214,29 @@ func downloadFiles(ctx context.Context, client *http.Client, base string, files 
 		}
 		if name == "" {
 			name = "subtitle"
+		}
+		// Some providers return compressed subtitle files as binary downloads
+		// with no Content-Encoding header.
+		if len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b {
+			gz, err := gzip.NewReader(bytes.NewReader(data))
+			if err != nil {
+				return nil, fmt.Errorf("open compressed subtitle: %w", err)
+			}
+			data, err = readSubtitleBytes(gz)
+			_ = gz.Close()
+			if err != nil {
+				return nil, fmt.Errorf("read compressed subtitle: %w", err)
+			}
+			if len(data) == 0 {
+				return nil, errors.New("subtitle file is empty")
+			}
+			if strings.EqualFold(filepath.Ext(name), ".gz") && len(name) > 3 {
+				name = name[:len(name)-3]
+			}
+		}
+		total += len(data)
+		if total > maxSubtitleResponse {
+			return nil, errors.New("subtitle files exceed size limit")
 		}
 		result = append(result, DownloadedFile{Name: name, Data: data, Delay: delay})
 	}

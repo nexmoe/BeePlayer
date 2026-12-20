@@ -55,6 +55,7 @@ func (c *wsConn) write(op byte, payload []byte) error {
 type pluginWSServer struct {
 	instance *PluginInstance
 	port     int
+	host     string
 	mu       sync.Mutex
 	listener net.Listener
 	server   *http.Server
@@ -78,7 +79,8 @@ func (s *pluginWSServer) start() error {
 	if s.listener != nil || s.closing {
 		return errors.New("websocket server already started or closed")
 	}
-	l, e := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.port)))
+	var config net.ListenConfig
+	l, e := config.Listen(s.instance.ctx, "tcp", net.JoinHostPort(s.host, strconv.Itoa(s.port)))
 	if e != nil {
 		return e
 	}
@@ -354,10 +356,20 @@ func (i *PluginInstance) wsAPI() map[string]any {
 		if !ok || port < 0 || port > 65535 {
 			return moejs.Undefined(), errors.New("invalid server port")
 		}
+		host := "127.0.0.1"
+		if raw, exists := m["host"]; exists {
+			if !i.opts.Manifest.HasPermission(PermissionNetwork) {
+				return moejs.Undefined(), errors.New("explicit WebSocket host requires network-request permission")
+			}
+			host, ok = raw.(string)
+			if !ok || strings.TrimSpace(host) == "" {
+				return moejs.Undefined(), errors.New("invalid server host")
+			}
+		}
 		if i.wsServer != nil {
 			i.wsServer.stop()
 		}
-		i.wsServer = &pluginWSServer{instance: i, port: int(port), conns: map[string]*wsConn{}}
+		i.wsServer = &pluginWSServer{instance: i, port: int(port), host: host, conns: map[string]*wsConn{}}
 		return moejs.Undefined(), nil
 	})
 	api["startServer"] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {

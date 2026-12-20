@@ -1,6 +1,8 @@
 // Firefox loads common.js before this script through its manifest.
 if (typeof importScripts === "function") importScripts("common.js");
 
+const action = extension.action ?? extension.browserAction;
+
 async function updatePopup() {
   const options = await getOptions();
   await action.setPopup({ popup: options.show_popup ? "popup.html" : "" });

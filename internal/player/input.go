@@ -47,23 +47,7 @@ func (c *Core) HandleKeyEvent(key string) bool {
 		if len(b.Action) == 0 {
 			return false
 		}
-		switch b.Action[0] {
-		case "toggle-pip":
-			if c.Input.PIP != nil {
-				c.Input.PIP()
-				return true
-			}
-		case "reset-speed":
-			return c.ResetSpeed() == nil
-		case "ab-loop":
-			return c.ABLoop() == nil
-		case "toggle-pause":
-			return c.TogglePause() == nil
-		}
-		if c.Input.IINACommand != nil {
-			return c.Input.IINACommand(b.Action[0])
-		}
-		return false
+		return c.HandleIINACommand(b.Action[0])
 	}
 	return false
 }

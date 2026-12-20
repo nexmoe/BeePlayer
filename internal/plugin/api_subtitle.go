@@ -41,7 +41,13 @@ func (i *PluginInstance) subtitleAPI() map[string]any {
 				}
 			}
 			i.subtitleProviders[id] = provider
-			e := i.opts.Subtitle.RegisterProvider(SubtitleProvider{ID: id, Name: name, Search: func(params map[string]any) (any, error) { return i.callSubtitle(id, "search", params) }, Download: func(item any) ([]string, error) {
+			e := i.opts.Subtitle.RegisterProvider(SubtitleProvider{ID: id, Name: name, Search: func(params map[string]any) (any, error) {
+				result, err := i.callSubtitle(id, "search", params)
+				if result == "custom-implementation" {
+					return []any{}, err
+				}
+				return result, err
+			}, Download: func(item any) ([]string, error) {
 				v, e := i.callSubtitle(id, "download", item)
 				if e != nil {
 					return nil, e

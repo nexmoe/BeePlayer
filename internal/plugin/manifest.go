@@ -37,9 +37,16 @@ var identifierPattern = regexp.MustCompile(`^[\w-]+(?:\.[\w-]+)+$`)
 var githubRepoPattern = regexp.MustCompile(`^[\w-]+/[\w-]+$`)
 
 func ParseManifest(r io.Reader) (Manifest, error) {
-	var m Manifest
-	if err := json.NewDecoder(r).Decode(&m); err != nil {
-		return m, err
+	var raw struct {
+		Manifest
+		Global string `json:"global"`
+	}
+	if err := json.NewDecoder(r).Decode(&raw); err != nil {
+		return Manifest{}, err
+	}
+	m := raw.Manifest
+	if m.GlobalEntry == "" {
+		m.GlobalEntry = raw.Global
 	}
 	if m.Name == "" || m.Author.Name == "" || m.Entry == "" || m.Version == "" || !identifierPattern.MatchString(m.Identifier) {
 		return m, fmt.Errorf("invalid IINA plugin manifest")
