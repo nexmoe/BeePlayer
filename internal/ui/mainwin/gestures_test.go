@@ -64,7 +64,7 @@ func TestVideoStagePinchIsolation(t *testing.T) {
 		}
 		tt := ui.NewTester(w.View, 960, 540)
 		defer tt.Close()
-		sidebar.Show(appuib.SidebarAudio)
+		sidebar.Show(appuib.SidebarPlaylist)
 		tt.Frame()
 		body, ok := tt.Find("Sidebar Body")
 		if !ok {

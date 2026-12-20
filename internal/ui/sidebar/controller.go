@@ -1,9 +1,7 @@
 package sidebar
 
 import (
-	"fmt"
 	"math"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,7 +11,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
-	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
@@ -117,7 +114,6 @@ type PanelGroup uint8
 
 const (
 	GroupNone PanelGroup = iota
-	GroupQuickSettings
 	GroupPlaylist
 	GroupPlugins
 )
@@ -133,9 +129,7 @@ func normalizeTab(tab beeui.SidebarTab) beeui.SidebarTab {
 // TabGroup returns the PanelGroup owning tab.
 func TabGroup(tab beeui.SidebarTab) PanelGroup {
 	switch normalizeTab(tab) {
-	case beeui.SidebarVideo, beeui.SidebarAudio:
-		return GroupQuickSettings
-	case beeui.SidebarPlaylist, beeui.SidebarChapters:
+	case beeui.SidebarPlaylist:
 		return GroupPlaylist
 	case beeui.SidebarPlugins:
 		return GroupPlugins
@@ -245,7 +239,6 @@ type Controller struct {
 	// Reactive unified right sidebar visibility & active tab state.
 	trailingGroup     *ui.Signal[PanelGroup]
 	lastGroup         *ui.Signal[PanelGroup]
-	quickTab          *ui.Signal[beeui.SidebarTab]
 	playlistTab       *ui.Signal[beeui.SidebarTab]
 	activePlugin      *ui.Signal[string]
 	disableAnimations *ui.Signal[bool]
@@ -253,9 +246,6 @@ type Controller struct {
 	// Resizable widths persisted to preferences.
 	leadingWidth  *ui.Signal[float32]
 	trailingWidth *ui.Signal[float32]
-
-	// Per-tab scroll state for quick-settings panes.
-	quickScrolls map[beeui.SidebarTab]*ui.ScrollState
 
 	// Mirrored playback snapshot signal (updated via ctx.Post once mounted).
 	snap      *ui.Signal[player.Snapshot]
@@ -279,6 +269,21 @@ type Controller struct {
 	subReqMu             sync.RWMutex
 	onSubtitlesRequested func()
 
+	// Optional callback for retired SidebarChapters callers to open the
+	// bottom cinema Chapters popover instead.
+	chapReqMu           sync.RWMutex
+	onChaptersRequested func()
+
+	// Optional callback for retired SidebarAudio callers to open the
+	// Quick Settings popover's Audio Track submenu instead.
+	audioReqMu       sync.RWMutex
+	onAudioRequested func()
+
+	// Optional callback for retired SidebarVideo / SidebarLayout callers to open
+	// the global Settings → Video page instead.
+	videoReqMu       sync.RWMutex
+	onVideoRequested func()
+
 	// UI thread post callback when mounted in a view.
 	postMu sync.RWMutex
 	postFn func(func())
@@ -300,6 +305,57 @@ func (c *Controller) invokeSubtitlesRequested() {
 	c.subReqMu.RLock()
 	fn := c.onSubtitlesRequested
 	c.subReqMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// SetOnChaptersRequested registers an optional delegate invoked when legacy callers
+// request the retired SidebarChapters tab (e.g., to open the bottom Chapters popover).
+func (c *Controller) SetOnChaptersRequested(fn func()) {
+	c.chapReqMu.Lock()
+	c.onChaptersRequested = fn
+	c.chapReqMu.Unlock()
+}
+
+func (c *Controller) invokeChaptersRequested() {
+	c.chapReqMu.RLock()
+	fn := c.onChaptersRequested
+	c.chapReqMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// SetOnAudioRequested registers an optional delegate invoked when legacy callers
+// request the retired SidebarAudio tab (e.g., to open the Audio Track popover submenu).
+func (c *Controller) SetOnAudioRequested(fn func()) {
+	c.audioReqMu.Lock()
+	c.onAudioRequested = fn
+	c.audioReqMu.Unlock()
+}
+
+func (c *Controller) invokeAudioRequested() {
+	c.audioReqMu.RLock()
+	fn := c.onAudioRequested
+	c.audioReqMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// SetOnVideoRequested registers an optional delegate invoked when legacy callers
+// request the retired SidebarVideo or SidebarLayout tab (e.g., to open Settings → Video).
+func (c *Controller) SetOnVideoRequested(fn func()) {
+	c.videoReqMu.Lock()
+	c.onVideoRequested = fn
+	c.videoReqMu.Unlock()
+}
+
+func (c *Controller) invokeVideoRequested() {
+	c.videoReqMu.RLock()
+	fn := c.onVideoRequested
+	c.videoReqMu.RUnlock()
 	if fn != nil {
 		fn()
 	}
@@ -369,20 +425,15 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 		plugins:           plugins,
 		actions:           actions,
 		trailingGroup:     ui.NewSignal(GroupNone),
-		lastGroup:         ui.NewSignal(GroupQuickSettings),
-		quickTab:          ui.NewSignal(beeui.SidebarVideo),
+		lastGroup:         ui.NewSignal(GroupPlaylist),
 		playlistTab:       ui.NewSignal(beeui.SidebarPlaylist),
 		activePlugin:      ui.NewSignal(""),
 		disableAnimations: ui.NewSignal(initDisableAnim),
 		leadingWidth:      ui.NewSignal(initLeadingW),
 		trailingWidth:     ui.NewSignal(initTrailingW),
-		quickScrolls: map[beeui.SidebarTab]*ui.ScrollState{
-			beeui.SidebarVideo: ui.NewScrollState(),
-			beeui.SidebarAudio: ui.NewScrollState(),
-		},
-		snap:       ui.NewSignalFunc(initSnap, nil),
-		webViews:   make(map[string]ui.NativeWebView),
-		webViewRev: ui.NewSignal(0),
+		snap:              ui.NewSignalFunc(initSnap, nil),
+		webViews:          make(map[string]ui.NativeWebView),
+		webViewRev:        ui.NewSignal(0),
 	}
 
 	if cfg != nil {
@@ -505,12 +556,24 @@ func (c *Controller) SideForGroup(PanelGroup) Side {
 }
 
 // Show displays the requested sidebar tab in the unified right sidebar.
-// Deprecated SidebarLayout requests safely redirect to SidebarVideo.
-// Retired SidebarSubtitles requests safely delegate to the popover callback (or no-op).
+// Retired SidebarVideo, SidebarLayout, SidebarAudio, SidebarSubtitles, and SidebarChapters
+// requests safely delegate to their respective callbacks (or no-op) without opening the sidebar.
 func (c *Controller) Show(tab beeui.SidebarTab) {
 	tab = normalizeTab(tab)
+	if tab == beeui.SidebarVideo {
+		c.invokeVideoRequested()
+		return
+	}
+	if tab == beeui.SidebarAudio {
+		c.invokeAudioRequested()
+		return
+	}
 	if tab == beeui.SidebarSubtitles {
 		c.invokeSubtitlesRequested()
+		return
+	}
+	if tab == beeui.SidebarChapters {
+		c.invokeChaptersRequested()
 		return
 	}
 	group := TabGroup(tab)
@@ -518,10 +581,8 @@ func (c *Controller) Show(tab beeui.SidebarTab) {
 		return
 	}
 	switch group {
-	case GroupQuickSettings:
-		c.quickTab.Set(tab)
 	case GroupPlaylist:
-		c.playlistTab.Set(tab)
+		c.playlistTab.Set(beeui.SidebarPlaylist)
 	case GroupPlugins:
 		if c.activePlugin.Peek() == "" && c.plugins != nil {
 			if list := c.plugins.SidebarTabPlugins(); len(list) > 0 {
@@ -536,8 +597,20 @@ func (c *Controller) Show(tab beeui.SidebarTab) {
 // Toggle hides the unified right sidebar if tab is currently showing, otherwise switches to tab.
 func (c *Controller) Toggle(tab beeui.SidebarTab) {
 	tab = normalizeTab(tab)
+	if tab == beeui.SidebarVideo {
+		c.invokeVideoRequested()
+		return
+	}
+	if tab == beeui.SidebarAudio {
+		c.invokeAudioRequested()
+		return
+	}
 	if tab == beeui.SidebarSubtitles {
 		c.invokeSubtitlesRequested()
+		return
+	}
+	if tab == beeui.SidebarChapters {
+		c.invokeChaptersRequested()
 		return
 	}
 	if c.IsShowing(tab) {
@@ -559,16 +632,11 @@ func (c *Controller) HideSide(Side) {
 
 // IsShowing reports whether tab is currently displayed in the unified right sidebar.
 func (c *Controller) IsShowing(tab beeui.SidebarTab) bool {
-	if tab == beeui.SidebarLayout {
-		return false
-	}
 	group := TabGroup(tab)
 	if group == GroupNone || c.trailingGroup.Peek() != group {
 		return false
 	}
 	switch group {
-	case GroupQuickSettings:
-		return c.quickTab.Peek() == tab
 	case GroupPlaylist:
 		return c.playlistTab.Peek() == tab
 	case GroupPlugins:
@@ -667,14 +735,10 @@ func (c *Controller) currentActiveTabTracked() beeui.SidebarTab {
 		grp = c.lastGroup.Get()
 	}
 	switch grp {
-	case GroupQuickSettings:
-		return c.quickTab.Get()
-	case GroupPlaylist:
-		return c.playlistTab.Get()
 	case GroupPlugins:
 		return beeui.SidebarPlugins
 	default:
-		return beeui.SidebarVideo
+		return beeui.SidebarPlaylist
 	}
 }
 
@@ -903,12 +967,10 @@ func (c *Controller) renderTrailingPanel() {
 												grp = c.lastGroup.Get()
 											}
 											switch grp {
-											case GroupQuickSettings:
-												c.renderQuickSettingsBody()
-											case GroupPlaylist:
-												c.renderPlaylistBody()
 											case GroupPlugins:
 												c.renderPluginsPane()
+											default:
+												c.renderPlaylistBody()
 											}
 										})
 									})
@@ -1001,9 +1063,10 @@ type headerTabItem struct {
 }
 
 // renderTopHeaderBar renders the unified right sidebar top header:
-// Circular 32x32 collapse button (>) on left + single unified glass pill segmented switcher on right
-// spanning Video, Audio, Playlist, Chapters (and Plugins when plugin sidebar tabs exist).
-// ONLY the active tab displays its icon + text inside an inner highlighted capsule; inactive tabs show icons only.
+// Circular 32x32 collapse button (>) on left + adaptive right header:
+//   - When no plugin sidebar tabs exist, renders a calm minimal "Playlist" header row.
+//   - When plugin sidebar tabs exist, renders a glass 2-tab switcher (Playlist | Plugins)
+//     where only the active tab displays its icon + text inside an inner highlighted capsule.
 func (c *Controller) renderTopHeaderBar() {
 	tk := cinemaSidebarTokens
 	ui.Row().
@@ -1012,7 +1075,7 @@ func (c *Controller) renderTopHeaderBar() {
 			s.NoShrink(true),
 			s.Padding(sidebarHeaderTopPadding, 12, 8, 10),
 			s.Align(s.Center),
-			s.Gap(8),
+			s.Gap(10),
 		).
 		Children(func() {
 			// Left: Circular 32x32 glass collapse button (>)
@@ -1044,26 +1107,33 @@ func (c *Controller) renderTopHeaderBar() {
 					ui.Icon(sbIcon("chevron-right")).Style(s.Width(14), s.Height(14))
 				})
 
-			ui.Box().Style(s.Grow(1))
-
-			// Right: Unified glass segmented pill switcher across functional sidebar tabs
+			// Adaptive header: calm Playlist title when no plugin tabs exist; 2-tab glass switcher otherwise.
 			ui.Dynamic(func() {
 				_ = c.webViewRev.Get()
-				tabs := []headerTabItem{
-					{tab: beeui.SidebarVideo, label: "Video", icon: "video-frame"},
-					{tab: beeui.SidebarAudio, label: "Audio", icon: "waveform"},
-					{tab: beeui.SidebarPlaylist, label: "Playlist", icon: "playlist", dividerBefore: true},
-					{tab: beeui.SidebarChapters, label: "Chapters", icon: "chapters"},
+				if len(c.sidebarPluginsSorted()) == 0 && c.trailingGroup.Get() != GroupPlugins {
+					ui.Row().
+						Label("Sidebar Playlist Header").
+						Style(s.Grow(1), s.Align(s.Center), s.Gap(7)).
+						Children(func() {
+							ui.Icon(sbIcon("playlist")).Style(s.Width(15), s.Height(15), s.TextColor(tk.textSecondary))
+							ui.Text("Playlist").Style(
+								s.FontSize(13.5),
+								s.FontWeight(s.Semibold),
+								s.SingleLine(true),
+								s.TextColor(tk.textPrimary),
+							)
+						})
+					return
 				}
-				if len(c.sidebarPluginsSorted()) > 0 || c.trailingGroup.Get() == GroupPlugins {
-					tabs = append(tabs, headerTabItem{
-						tab:           beeui.SidebarPlugins,
-						label:         "Plugins",
-						icon:          "plugins",
-						dividerBefore: true,
+				ui.Row().
+					Style(s.Grow(1), s.Align(s.Center), s.Justify(s.End)).
+					Children(func() {
+						tabs := []headerTabItem{
+							{tab: beeui.SidebarPlaylist, label: "Playlist", icon: "playlist"},
+							{tab: beeui.SidebarPlugins, label: "Plugins", icon: "plugins", dividerBefore: true},
+						}
+						c.renderUnifiedGlassTabPill(tabs)
 					})
-				}
-				c.renderUnifiedGlassTabPill(tabs)
 			})
 		})
 }
@@ -1071,6 +1141,7 @@ func (c *Controller) renderTopHeaderBar() {
 func (c *Controller) renderUnifiedGlassTabPill(items []headerTabItem) {
 	tk := cinemaSidebarTokens
 	ui.Row().
+		Label("Sidebar Tab Switcher").
 		Material(glass.Glass{
 			Style:       glass.Regular,
 			Tint:        tk.pillTint,
@@ -1139,345 +1210,6 @@ func (c *Controller) renderUnifiedGlassTabPill(items []headerTabItem) {
 		})
 }
 
-func (c *Controller) scrollStateForQuickTab(tab beeui.SidebarTab) *ui.ScrollState {
-	if st, ok := c.quickScrolls[tab]; ok && st != nil {
-		return st
-	}
-	return c.quickScrolls[beeui.SidebarVideo]
-}
-
-func (c *Controller) renderQuickSettingsBody() {
-	ui.Dynamic(func() {
-		tab := c.quickTab.Get()
-		scroll := c.scrollStateForQuickTab(tab)
-		ui.ScrollView().
-			Label("Sidebar Quick Settings Scroll").
-			TrackScroll(scroll).
-			Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
-			Children(func() {
-				ui.Column().
-					Style(
-						s.Width(s.Fill),
-						s.Padding(4, 12, 16, 12),
-						s.Gap(12),
-						s.Align(s.Stretch),
-					).
-					Children(func() {
-						switch tab {
-						case beeui.SidebarAudio:
-							c.renderAudioPane()
-						default:
-							c.renderVideoPane()
-						}
-					})
-			})
-	})
-}
-
-// sectionCard draws a translucent grouped card inside sidebar panes.
-func (c *Controller) sectionCard(title string, iconName string, body func()) {
-	tk := cinemaSidebarTokens
-	ui.Column().
-		Style(
-			s.Padding(12),
-			s.Gap(10),
-			s.Radius(10),
-			s.Background(tk.cardBg),
-			s.BorderWidth(1),
-			s.BorderColor(tk.cardBorder),
-			s.Align(s.Stretch),
-			s.Overflow(s.Clip),
-		).
-		Children(func() {
-			if title != "" {
-				c.sectionHeader(title, iconName)
-			}
-			body()
-		})
-}
-
-func (c *Controller) sectionHeader(title, iconName string) {
-	ui.Row().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
-		if iconName != "" {
-			ui.Icon(sbIcon(iconName)).Style(s.Width(14), s.Height(14), s.Dynamic(func() s.Attr {
-				return s.TextColor(c.tokensTracked().textSecondary)
-			}))
-		}
-		ui.Text(title).Style(
-			s.FontSize(13),
-			s.FontWeight(s.Bold),
-			s.SingleLine(true),
-			s.Dynamic(func() s.Attr {
-				return s.TextColor(c.tokensTracked().textPrimary)
-			}),
-		)
-	})
-}
-
-func (c *Controller) cardHairline() {
-	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Dynamic(func() s.Attr {
-		return s.Background(c.tokensTracked().hairline)
-	}))
-}
-
-// formatTrackRow formats a track identically to real IINA's SidebarTrackSelector:
-// e.g. "No Title (h264, 1280×720, 30fps, Default)".
-func formatTrackRow(t model.Track) string {
-	name := strings.TrimSpace(t.Title)
-	if name == "" {
-		name = "No Title"
-	}
-	details := make([]string, 0, 5)
-	if t.Codec != "" {
-		details = append(details, t.Codec)
-	}
-	if t.DemuxW > 0 && t.DemuxH > 0 {
-		details = append(details, fmt.Sprintf("%d×%d", t.DemuxW, t.DemuxH))
-	}
-	if t.DemuxFPS > 0 {
-		if t.DemuxFPS == float64(int(t.DemuxFPS)) {
-			details = append(details, fmt.Sprintf("%.0ffps", t.DemuxFPS))
-		} else {
-			details = append(details, fmt.Sprintf("%.2ffps", t.DemuxFPS))
-		}
-	}
-	if t.DemuxChannels != "" {
-		details = append(details, t.DemuxChannels)
-	}
-	if t.DemuxSampleRate > 0 {
-		details = append(details, fmt.Sprintf("%.1fkHz", float64(t.DemuxSampleRate)/1000))
-	}
-	if t.Default {
-		details = append(details, "Default")
-	}
-	if t.Forced {
-		details = append(details, "Forced")
-	}
-	if t.External {
-		details = append(details, "External")
-	}
-	if len(details) > 0 {
-		return fmt.Sprintf("%s (%s)", name, strings.Join(details, ", "))
-	}
-	return name
-}
-
-// trackSelectorCard renders IINA 1.5+'s signature track list card (seen at top of /tmp/iina_sidebar.png):
-// Clean rows separated by 1px horizontal hairlines with a 3px x 14px rounded macOS blue
-// vertical indicator bar (#0A84FF) on the left of the selected track.
-func (c *Controller) trackSelectorCard(
-	label string,
-	tracksFn func() []model.Track,
-	selectedIDFn func() int,
-	onSelect func(trackID int),
-	minRows int,
-) {
-	ui.Column().
-		Label(label).
-		Style(s.Dynamic(func() s.Attr {
-			tk := c.tokensTracked()
-			return s.Of(
-				s.Width(s.Fill),
-				s.Radius(10),
-				s.Background(tk.cardBg),
-				s.BorderWidth(1),
-				s.BorderColor(tk.cardBorder),
-				s.Align(s.Stretch),
-				s.Overflow(s.Clip),
-			)
-		})).
-		Children(func() {
-			ui.Dynamic(func() {
-				tracks := tracksFn()
-				selectedID := selectedIDFn()
-				tk := c.tokensTracked()
-
-				renderRow := func(id int, title string, lang string, isNone bool, isFirst bool) {
-					if !isFirst {
-						ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tk.hairline))
-					}
-					chosen := (isNone && selectedID <= 0) || (!isNone && selectedID == id)
-					textColor := tk.textPrimary
-					if isNone {
-						textColor = tk.textSecondary
-					}
-					ui.ButtonBase().
-						Label(title).
-						Style(s.Of(
-							s.Width(s.Fill),
-							s.Height(28),
-							s.Padding(0, 10, 0, 8),
-							s.Gap(8),
-							s.Align(s.Center),
-							s.Justify(s.Start),
-							s.Cursor(s.CursorPointer),
-							ui.Animate(rowHoverTransition),
-							s.Hover(s.Background(tk.pillHoverBg)),
-							s.Pressed(s.Scale(0.985)),
-						)).
-						OnClick(func() {
-							if onSelect != nil {
-								onSelect(id)
-							}
-						}).
-						Children(func() {
-							// 3px x 14px rounded macOS blue vertical indicator bar
-							indicatorBg := s.Color{}
-							indicatorScaleY := float32(0.35)
-							if chosen {
-								indicatorBg = tk.accent
-								indicatorScaleY = 1
-							}
-							ui.Box().Style(
-								s.Width(3),
-								s.Height(14),
-								s.Radius(1.5),
-								s.NoShrink(true),
-								s.Background(indicatorBg),
-								s.ScaleY(indicatorScaleY),
-								ui.Animate(activeBarTransition),
-							)
-
-							ui.Text(title).Style(
-								s.Grow(1),
-								s.FontSize(12.5),
-								s.SingleLine(true),
-								s.TextColor(textColor),
-							)
-
-							if lang != "" {
-								ui.Box().Style(
-									s.Padding(1, 5),
-									s.Radius(4),
-									s.Background(tk.langBadgeBg),
-									s.NoShrink(true),
-								).Children(func() {
-									ui.Text(lang).Style(
-										s.FontSize(10.5),
-										s.FontWeight(s.Medium),
-										s.TextColor(tk.textSecondary),
-									)
-								})
-							}
-						})
-				}
-
-				renderRow(0, "<None>", "", true, true)
-				for _, tr := range tracks {
-					t := tr
-					renderRow(t.ID, formatTrackRow(t), t.Lang, false, false)
-				}
-
-				// Pad empty hairline rows to match IINA's minimum 4-row table aesthetic.
-				totalRows := len(tracks) + 1
-				for i := totalRows; i < minRows; i++ {
-					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(tk.hairline))
-					ui.Box().Style(s.Width(s.Fill), s.Height(26))
-				}
-			})
-		})
-}
-
-// connectedSegmented renders IINA 1.5+'s connected translucent pill segmented bar
-// (exact match to Aspect Ratio / Crop / Rotation in /tmp/iina_sidebar.png):
-// Single translucent pill bar with 1px subtle vertical dividers and vibrant macOS blue (#0A84FF) fill on selected.
-func (c *Controller) connectedSegmented(
-	groupLabel string,
-	labels []string,
-	activeIdxFn func() int,
-	onSelect func(idx int),
-	showChevron bool,
-) {
-	ui.Row().
-		Label(groupLabel).
-		Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).
-		Children(func() {
-			ui.Row().
-				Style(s.Dynamic(func() s.Attr {
-					tk := c.tokensTracked()
-					return s.Of(
-						s.Grow(1),
-						s.Height(26),
-						s.Radius(7),
-						s.Background(tk.segBg),
-						s.Align(s.Stretch),
-						s.Overflow(s.Clip),
-					)
-				})).
-				Children(func() {
-					for i, raw := range labels {
-						idx := i
-						lbl := raw
-						if idx > 0 {
-							ui.Box().Style(s.Dynamic(func() s.Attr {
-								tk := c.tokensTracked()
-								active := activeIdxFn()
-								if active == idx || active == idx-1 {
-									return s.Of(s.Width(1), s.Height(14), s.AlignSelf(s.Center))
-								}
-								return s.Of(
-									s.Width(1),
-									s.Height(14),
-									s.AlignSelf(s.Center),
-									s.Background(tk.segDivider),
-								)
-							}))
-						}
-						ui.ButtonBase().
-							Label(lbl).
-							Style(
-								s.Grow(1),
-								s.Padding(0, 6),
-								s.Radius(6),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Cursor(s.CursorPointer),
-								ui.Animate(controlPressTransition),
-								s.Pressed(s.Scale(0.96)),
-								s.Dynamic(func() s.Attr {
-									tk := c.tokensTracked()
-									selected := activeIdxFn() == idx
-									if selected {
-										return s.Of(
-											s.Background(tk.accent),
-											s.TextColor(tk.accentText),
-										)
-									}
-									return s.Of(
-										s.TextColor(tk.textPrimary),
-										s.Hover(s.Background(tk.segHoverBg)),
-									)
-								}),
-							).
-							OnClick(func() {
-								if onSelect != nil {
-									onSelect(idx)
-								}
-							}).
-							Children(func() {
-								ui.Text(lbl).Style(
-									s.FontSize(12),
-									s.FontWeight(s.Medium),
-									s.SingleLine(true),
-									s.NoWrap(true),
-								)
-							})
-					}
-				})
-
-			if showChevron {
-				ui.Icon(sbIcon("chevron-right")).Style(
-					s.Width(12),
-					s.Height(12),
-					s.NoShrink(true),
-					s.Dynamic(func() s.Attr {
-						return s.TextColor(c.tokensTracked().textSecondary)
-					}),
-				)
-			}
-		})
-}
-
 func (c *Controller) pillActionButton(label string, onClick func()) ui.Element {
 	tk := cinemaSidebarTokens
 	return ui.ButtonBase().
@@ -1501,30 +1233,5 @@ func (c *Controller) pillActionButton(label string, onClick func()) ui.Element {
 		OnClick(onClick).
 		Children(func() {
 			ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
-		})
-}
-
-func (c *Controller) switchRow(label, iconName string, sig *ui.Signal[bool], onChange func()) {
-	tk := cinemaSidebarTokens
-	ui.Row().
-		Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(3, 4),
-			s.Radius(6),
-			ui.Animate(rowHoverTransition),
-			s.Hover(s.Background(tk.pillHoverBg)),
-		).
-		Children(func() {
-			if iconName != "" {
-				ui.Icon(sbIcon(iconName)).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary))
-			}
-			ui.Text(label).Style(
-				s.Grow(1),
-				s.FontSize(12.5),
-				s.TextColor(tk.textPrimary),
-			)
-			ui.Switch(sig, "").Label(label).OnChange(onChange)
 		})
 }

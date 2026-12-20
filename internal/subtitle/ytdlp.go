@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/netutil"
 )
 
 const YTDLPPluginID = "io.iina.ytdl"
@@ -153,7 +155,7 @@ func (m *YTDLPManager) DownloadLatest(ctx context.Context, destDir string, onPro
 	return m.download(ctx, destDir, onProgress)
 }
 
-var defaultYTDLPClient = &http.Client{Timeout: 15 * time.Minute}
+var defaultYTDLPClient = netutil.NewClient(15 * time.Minute)
 
 func (m *YTDLPManager) download(ctx context.Context, dir string, onProgress DownloadProgress) (string, error) {
 	if dir == "" {

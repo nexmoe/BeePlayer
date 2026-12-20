@@ -100,6 +100,17 @@ const (
 	KeySidebarPlaylistDisplayAtLeading         Key = "sidebarPlaylistDisplayAtLeading"
 	KeySidebarPluginsDisplayAtLeading          Key = "sidebarPluginsDisplayAtLeading"
 	KeyVideoThreads                            Key = "videoThreads"
+	KeyVideoAspect                             Key = "videoAspect"
+	KeyVideoCrop                               Key = "videoCrop"
+	KeyVideoRotate                             Key = "videoRotate"
+	KeyVideoFlipHorizontal                     Key = "videoFlipHorizontal"
+	KeyVideoFlipVertical                       Key = "videoFlipVertical"
+	KeyVideoDeinterlace                        Key = "videoDeinterlace"
+	KeyVideoContrast                           Key = "videoContrast"
+	KeyVideoBrightness                         Key = "videoBrightness"
+	KeyVideoSaturation                         Key = "videoSaturation"
+	KeyVideoGamma                              Key = "videoGamma"
+	KeyVideoHue                                Key = "videoHue"
 	KeyHardwareDecoder                         Key = "hardwareDecoder"
 	KeyForceDedicatedGPU                       Key = "forceDedicatedGPU"
 	KeyLoadIccProfile                          Key = "loadIccProfile"
@@ -113,6 +124,9 @@ const (
 	KeyToneMappingParamOverride                Key = "toneMappingParamOverride"
 	KeyAudioDriverEnableAVFoundation           Key = "audioDriverEnableAVFoundation"
 	KeyAudioThreads                            Key = "audioThreads"
+	KeyAudioDelay                              Key = "audioDelay"
+	KeyAudioEQPreset                           Key = "audioEQPreset"
+	KeyAudioEQGains                            Key = "audioEQGains"
 	KeyAudioLanguage                           Key = "audioLanguage"
 	KeyMaxVolume                               Key = "maxVolume"
 	KeySpdifAC3                                Key = "spdifAC3"
@@ -134,6 +148,10 @@ const (
 	KeyGaplessAudio                            Key = "gaplessAudio"
 	KeyUserEQPresets                           Key = "userEQPresets"
 	KeySubAutoLoadIINA                         Key = "subAutoLoadIINA"
+	KeySubVisible                              Key = "subVisible"
+	KeySecondSubVisible                        Key = "secondSubVisible"
+	KeySubScale                                Key = "subScale"
+	KeySubDelay                                Key = "subDelay"
 	KeySubAutoLoadPriorityString               Key = "subAutoLoadPriorityString"
 	KeySubAutoLoadSearchPath                   Key = "subAutoLoadSearchPath"
 	KeyIgnoreAssStyles                         Key = "ignoreAssStyles"
@@ -314,6 +332,17 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeySidebarPlaylistDisplayAtLeading:         true,
 	KeySidebarPluginsDisplayAtLeading:          true,
 	KeyVideoThreads:                            0,
+	KeyVideoAspect:                             "",
+	KeyVideoCrop:                               "",
+	KeyVideoRotate:                             0,
+	KeyVideoFlipHorizontal:                     false,
+	KeyVideoFlipVertical:                       false,
+	KeyVideoDeinterlace:                        false,
+	KeyVideoContrast:                           0,
+	KeyVideoBrightness:                         0,
+	KeyVideoSaturation:                         0,
+	KeyVideoGamma:                              0,
+	KeyVideoHue:                                0,
 	KeyHardwareDecoder:                         HardwareDecoderOptionAuto,
 	KeyForceDedicatedGPU:                       false,
 	KeyLoadIccProfile:                          true,
@@ -327,6 +356,9 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyToneMappingParamOverride:                float64(1),
 	KeyAudioDriverEnableAVFoundation:           false,
 	KeyAudioThreads:                            0,
+	KeyAudioDelay:                              float64(0),
+	KeyAudioEQPreset:                           "Flat",
+	KeyAudioEQGains:                            []float64{0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
 	KeyAudioLanguage:                           "",
 	KeyMaxVolume:                               100,
 	KeySpdifAC3:                                false,
@@ -347,6 +379,10 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyReplayGainFallback:                      0,
 	KeyGaplessAudio:                            GaplessAudioOptionWeak,
 	KeySubAutoLoadIINA:                         IINAAutoLoadActionIina,
+	KeySubVisible:                              true,
+	KeySecondSubVisible:                        true,
+	KeySubScale:                                float64(1),
+	KeySubDelay:                                float64(0),
 	KeySubAutoLoadPriorityString:               "",
 	KeySubAutoLoadSearchPath:                   "./*",
 	KeyIgnoreAssStyles:                         false,

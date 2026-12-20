@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs"
+
+	"github.com/nexmoe/BeePlayer/internal/netutil"
 )
 
 func (i *PluginInstance) httpAPI() map[string]any {
@@ -147,12 +149,8 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 }
 
 func (i *PluginInstance) newHTTPClient() *http.Client {
-	transport := http.DefaultTransport
-	if base, ok := transport.(*http.Transport); ok {
-		transport = base.Clone()
-	}
 	return &http.Client{
-		Transport: transport,
+		Transport: netutil.NewTransport(),
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 10 || !i.opts.Manifest.AllowsNetwork(r.URL.String()) {

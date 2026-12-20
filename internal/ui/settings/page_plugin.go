@@ -3,9 +3,6 @@ package settings
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -66,11 +63,10 @@ func (ps *PluginPageState) FetchStore(ctx context.Context) ([]plugin.StoreEntry,
 		return nil, errors.New("plugin store client unavailable")
 	}
 	entries, err := ps.w.deps.PluginStore.Fetch(ctx)
-	if err != nil {
-		return nil, err
+	if entries != nil {
+		ps.storeEntries.Set(entries)
 	}
-	ps.storeEntries.Set(entries)
-	return entries, nil
+	return entries, err
 }
 
 // InstallLocal installs a local .iinaplgz archive into PluginsDir.
@@ -82,53 +78,37 @@ func (ps *PluginPageState) InstallLocal(archivePath string) error {
 	if err != nil {
 		return err
 	}
+	ps.pluginInstalled(dest)
+	return nil
+}
+
+// InstallFromURL installs a package from a GitHub repository or archive URL.
+func (ps *PluginPageState) InstallFromURL(ctx context.Context, rawURL string) error {
+	store := ps.w.deps.PluginStore
+	if store == nil {
+		store = &plugin.StoreClient{}
+	}
+	var dest string
+	var err error
+	if manager := ps.w.deps.Plugins; manager != nil {
+		dest, err = store.InstallManaged(ctx, rawURL, manager)
+	} else {
+		dest, err = store.Install(ctx, rawURL, ps.w.deps.PluginsDir)
+	}
+	if err != nil {
+		return err
+	}
+	ps.pluginInstalled(dest)
+	return nil
+}
+
+func (ps *PluginPageState) pluginInstalled(dest string) {
 	ps.statusMsg.Set("Installed plugin to " + dest)
 	ps.errorMsg.Set("")
 	if ps.w.deps.OnPluginsChanged != nil {
 		ps.w.deps.OnPluginsChanged()
 	}
 	ps.RefreshInstalled()
-	return nil
-}
-
-// InstallFromURL downloads a .iinaplgz archive from a GitHub/HTTPS URL and installs it.
-func (ps *PluginPageState) InstallFromURL(ctx context.Context, rawURL string) error {
-	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
-		return errors.New("plugin URL or GitHub repository is required")
-	}
-	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
-		rawURL = "https://github.com/" + strings.TrimPrefix(rawURL, "/") + "/releases/latest/download/plugin.iinaplgz"
-	}
-	client := http.DefaultClient
-	if ps.w.deps.PluginStore != nil && ps.w.deps.PluginStore.Client != nil {
-		client = ps.w.deps.PluginStore.Client
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download plugin: HTTP %s", resp.Status)
-	}
-	tmp, err := os.CreateTemp("", "beeplayer-plugin-*.iinaplgz")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := io.Copy(tmp, io.LimitReader(resp.Body, 128<<20)); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return ps.InstallLocal(tmp.Name())
 }
 
 // Uninstall disables a plugin and removes its installed bundle directory.
@@ -212,11 +192,14 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 						entries, err := ps.w.deps.PluginStore.Fetch(context.Background())
 						dispatch(func() {
 							ps.storeLoading.Set(false)
+							if entries != nil {
+								ps.storeEntries.Set(entries)
+							}
 							if err != nil {
 								ps.errorMsg.Set(err.Error())
-								return
+							} else {
+								ps.errorMsg.Set("")
 							}
-							ps.storeEntries.Set(entries)
 						})
 					}()
 				}
@@ -443,7 +426,7 @@ func (w *SettingsWindow) renderPluginStorePanel(rc *renderCtx) {
 
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Padding(14),
+		s.Padding(14, settingsCardPadX),
 		s.Radius(12),
 		s.BorderWidth(1),
 		s.Gap(12),
@@ -463,11 +446,14 @@ func (w *SettingsWindow) renderPluginStorePanel(rc *renderCtx) {
 					entries, err := ps.w.deps.PluginStore.Fetch(context.Background())
 					dispatch(func() {
 						ps.storeLoading.Set(false)
+						if entries != nil {
+							ps.storeEntries.Set(entries)
+						}
 						if err != nil {
 							ps.errorMsg.Set(err.Error())
-							return
+						} else {
+							ps.errorMsg.Set("")
 						}
-						ps.storeEntries.Set(entries)
 					})
 				}()
 			})

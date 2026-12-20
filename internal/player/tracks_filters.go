@@ -198,51 +198,87 @@ func (c *Core) MoveFilter(video bool, from, to int) error {
 
 func (c *Core) ToggleFlipHorizontal() error { return c.toggleFlip("hflip") }
 func (c *Core) ToggleFlipVertical() error   { return c.toggleFlip("vflip") }
+
+func (c *Core) SetFlipHorizontal(enabled bool) error { return c.setFlip("hflip", enabled) }
+func (c *Core) SetFlipVertical(enabled bool) error   { return c.setFlip("vflip", enabled) }
+
 func (c *Core) toggleFlip(name string) error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
 	return c.MPV.Command("vf", "toggle", "@beeplayer-"+name+":"+name)
 }
-func (c *Core) SetAudioEQ(eq model.AudioEQ) error {
-	if err := c.requireMPV(); err != nil {
-		return err
-	}
-	bands := make([]string, 0, len(eq.Gains))
-	for i, gain := range eq.Gains {
-		if math.IsNaN(gain) || math.IsInf(gain, 0) || gain < -12 || gain > 12 {
-			return fmt.Errorf("audio EQ gain out of range")
-		}
-		bands = append(bands, fmt.Sprintf("equalizer=f=%s:t=o:w=1:g=%s", number(model.AudioEQFreqs[i]), number(gain)))
-	}
-	raw, err := c.MPV.GetNode("af")
+
+func (c *Core) setFlip(name string, enabled bool) error {
+	label := "beeplayer-" + name
+	filter, err := c.labeledFilter("vf", label)
 	if err != nil {
 		return err
+	}
+	if enabled {
+		if filter.Name == name && filter.Enabled {
+			return nil
+		}
+		return c.MPV.Command("vf", "add", "@"+label+":"+name)
+	}
+	if filter.Label == label {
+		return c.MPV.Command("vf", "remove", "@"+label)
+	}
+	return nil
+}
+
+func (c *Core) labeledFilter(property, label string) (model.Filter, error) {
+	if err := c.requireMPV(); err != nil {
+		return model.Filter{}, err
+	}
+	raw, err := c.MPV.GetNode(property)
+	if err != nil {
+		return model.Filter{}, err
 	}
 	filters, err := mpv.DecodeFilters(raw)
 	if err != nil {
-		return err
+		return model.Filter{}, err
 	}
-	out := make([]model.Filter, 0, len(filters)+1)
-	for _, f := range filters {
-		if f.Label != "beeplayer-eq" {
-			out = append(out, f)
+	for _, filter := range filters {
+		if filter.Label == label {
+			return filter, nil
 		}
 	}
-	nonzero := false
-	for _, v := range eq.Gains {
-		if v != 0 {
-			nonzero = true
-			break
-		}
-	}
-	if nonzero {
-		out = append(out, model.Filter{Name: "lavfi", Label: "beeplayer-eq", RawParamStr: "[" + strings.Join(bands, ",") + "]", Enabled: true})
-	}
-	if err := c.writeFilters(false, out); err != nil {
+	return model.Filter{}, nil
+}
+
+func (c *Core) SetAudioEQ(eq model.AudioEQ) error {
+	const label = "beeplayer-eq"
+	filter, err := c.labeledFilter("af", label)
+	if err != nil {
 		return err
 	}
-	c.Info.Update(func(s *Snapshot) { s.AudioEQ = eq })
+
+	if eq.Gains == [10]float64{} {
+		if filter.Label == label {
+			err = c.MPV.Command("af", "remove", "@"+label)
+		}
+	} else {
+		var bands [10]string
+		for i, gain := range eq.Gains {
+			if math.IsNaN(gain) || gain < -12 || gain > 12 {
+				return fmt.Errorf("audio EQ gain out of range")
+			}
+			bands[i] = fmt.Sprintf("equalizer=f=%s:t=o:w=1:g=%s", number(model.AudioEQFreqs[i]), number(gain))
+		}
+		graph := strings.Join(bands[:], ",")
+		// mpv replaces a filter with the same label in place.
+		if filter.Name != "lavfi" || !filter.Enabled || filter.Params["graph"] != graph {
+			err = c.MPV.Command("af", "add", "@"+label+":lavfi=["+graph+"]")
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if c.Info.Snapshot().AudioEQ != eq {
+		c.Info.Update(func(s *Snapshot) { s.AudioEQ = eq })
+	}
 	return nil
 }
-func (c *Core) ResetAudioEQ() error { return c.SetAudioEQ(model.AudioEQ{}) }
+
+func (c *Core) ResetAudioEQ() error { return c.SetAudioEQ(model.AudioEQ{Preset: "Flat"}) }

@@ -17,9 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/netutil"
 )
 
-var defaultSubtitleClient = &http.Client{Timeout: 30 * time.Second}
+var defaultSubtitleClient = netutil.NewClient(30 * time.Second)
 
 const maxSubtitleResponse = 32 << 20
 

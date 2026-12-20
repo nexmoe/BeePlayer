@@ -1088,3 +1088,764 @@ func TestQuickSettingsPopoverCascadingSubtitles(t *testing.T) {
 		t.Errorf("owned writes: %v", ow)
 	}
 }
+
+func TestQuickSettingsPopoverCascadingTransitionAnimation(t *testing.T) {
+	open := ui.NewSignal(false)
+	page := ui.NewSignal(QuickSettingsPageRoot)
+	tracks := []model.Track{
+		{ID: 1, Type: model.TrackSub, Title: "English", Lang: "en"},
+	}
+	selectedPrimary := -1
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(s.RGB(10, 12, 16)),
+		).Children(func() {
+			gear := ui.ButtonBase().
+				Label("Quick Settings").
+				Style(s.Of(
+					s.Position(s.Absolute),
+					s.Right(24),
+					s.Bottom(18),
+					s.Width(32),
+					s.Height(32),
+				)).
+				OnClick(func() {
+					page.Set(QuickSettingsPageRoot)
+					open.Set(!open.Peek())
+				})
+
+			ui.PopoverBase(gear, open, func(panel ui.Element) {
+				QuickSettingsPopoverContent(panel, QuickSettingsPopoverProps{
+					Page:                page,
+					UseLiquidGlass:      func() bool { return false },
+					AudioSummary:        func() string { return "English" },
+					PrimarySubSummary:   func() string { return "English" },
+					SecondarySubSummary: func() string { return "Off" },
+					SubTracks:           func() []model.Track { return tracks },
+					SecondSubTracks:     func() []model.Track { return tracks },
+					SID:                 func() int { return 1 },
+					SubVisible:          func() bool { return true },
+					OnSelectPrimarySub:  func(id int) { selectedPrimary = id },
+				})
+			}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: 10})
+		})
+	}, 420, 480)
+	t.Cleanup(tt.Close)
+
+	// Open popover on Root and settle its initial entrance animation.
+	if err := tt.Click("Quick Settings"); err != nil {
+		t.Fatalf("open Quick Settings popover: %v", err)
+	}
+	tt.Advance(500 * time.Millisecond)
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatalf("expected settled idle state after open: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
+	}
+
+	rootPanel, ok := tt.Find("Quick Settings Popover")
+	if !ok {
+		t.Fatal("Quick Settings Popover not found when open")
+	}
+	rootBottom := rootPanel.Y + rootPanel.H
+	rootRowSettled, ok := tt.Find("Primary Subtitle")
+	if !ok {
+		t.Fatal("Primary Subtitle row not found on Root")
+	}
+
+	// Capture pure background sample outside left/right edges of popover to verify Overflow(Clip).
+	outsideLeftX := int(rootPanel.X) - 6
+	outsideRightX := int(rootPanel.X+rootPanel.W) + 6
+	if outsideLeftX < 2 || outsideRightX >= 418 {
+		t.Fatalf("unexpected popover X bounds for clip check: %+v", rootPanel)
+	}
+	sampleRowY := int(rootPanel.Y + rootPanel.H - 40)
+
+	// 1. Drill forward: Root -> Primary Subtitle (shorter height: no extra actions + 1 track).
+	beforeImg := tt.Image()
+	page.Set(QuickSettingsPagePrimarySub)
+	tt.Frame()
+
+	var fwdHeights []float32
+	var fwdBackXs []float32
+	var fwdMidImgChanged bool
+	var exitPeakLumaEarly, exitPeakLumaMid, exitPeakLumaLate int
+	var exitRightXEarly, exitRightXMid int
+	var enterPeakLumaEarly, enterPeakLumaMid, enterPeakLumaSettled int
+	for step := 0; step < 16; step++ {
+		pBox, ok := tt.Find("Quick Settings Popover")
+		if !ok {
+			t.Fatalf("step %d: popover missing during forward transition", step)
+		}
+		if math.Abs(float64((pBox.Y+pBox.H)-rootBottom)) > 1.0 {
+			t.Fatalf("step %d: bottom edge drifted during forward height morph: got %.2f, want %.2f (box=%+v)",
+				step, pBox.Y+pBox.H, rootBottom, pBox)
+		}
+		bBox, ok := tt.Find("Back")
+		if !ok {
+			t.Fatalf("step %d: incoming Back row missing during forward transition", step)
+		}
+		fwdHeights = append(fwdHeights, pBox.H)
+		fwdBackXs = append(fwdBackXs, bBox.X)
+
+		// Sample peak luminance and rightmost bright pixel (outgoing row chevron/summary) in the
+		// upper strip strictly above incoming Back row, where ONLY the outgoing Root page paints.
+		measureExitStrip := func() (peak int, maxX int) {
+			img := tt.Image()
+			if img == nil {
+				return 0, 0
+			}
+			y0 := int(pBox.Y) + 12
+			y1 := int(bBox.Y) - 4
+			if y1 <= y0+2 {
+				return 0, 0
+			}
+			for y := y0; y < y1; y++ {
+				for x := int(pBox.X) + 8; x < int(pBox.X+pBox.W)-8; x++ {
+					c := img.RGBAAt(x, y)
+					luma := int(c.R) + int(c.G) + int(c.B)
+					if luma > peak {
+						peak = luma
+					}
+					if luma > 130 && x > maxX {
+						maxX = x
+					}
+				}
+			}
+			return peak, maxX
+		}
+		// Sample peak luminance inside incoming Back header row to verify smooth fade-in opacity.
+		measureBackRowPeak := func() int {
+			img := tt.Image()
+			if img == nil {
+				return 0
+			}
+			peak := 0
+			x0 := max(int(pBox.X)+8, int(bBox.X))
+			x1 := min(int(pBox.X+pBox.W)-8, int(bBox.X+bBox.W))
+			for y := int(bBox.Y) + 4; y < int(bBox.Y+bBox.H)-4; y++ {
+				for x := x0; x < x1; x++ {
+					c := img.RGBAAt(x, y)
+					if luma := int(c.R) + int(c.G) + int(c.B); luma > peak {
+						peak = luma
+					}
+				}
+			}
+			return peak
+		}
+		switch step {
+		case 0:
+			exitPeakLumaEarly, exitRightXEarly = measureExitStrip()
+			enterPeakLumaEarly = measureBackRowPeak()
+		case 3:
+			exitPeakLumaMid, exitRightXMid = measureExitStrip()
+			enterPeakLumaMid = measureBackRowPeak()
+		case 11:
+			exitPeakLumaLate, _ = measureExitStrip()
+		}
+
+		if step == 2 || step == 3 {
+			midImg := tt.Image()
+			if midImg != nil && beforeImg != nil {
+				leftPx := midImg.RGBAAt(outsideLeftX, sampleRowY)
+				rightPx := midImg.RGBAAt(outsideRightX, sampleRowY)
+				// Background is RGB(10, 12, 16) plus faint popover shadow; bright row text/fill must never bleed out.
+				if leftPx.R > 40 || rightPx.R > 40 {
+					t.Fatalf("step %d: sliding page bled outside clipped popover bounds: left=%+v right=%+v", step, leftPx, rightPx)
+				}
+				diff := 0
+				for y := int(pBox.Y) + 12; y < int(pBox.Y+pBox.H)-12; y += 4 {
+					for x := int(pBox.X) + 12; x < int(pBox.X+pBox.W)-12; x += 4 {
+						if midImg.RGBAAt(x, y) != beforeImg.RGBAAt(x, y) {
+							diff++
+						}
+					}
+				}
+				if diff > 0 {
+					fwdMidImgChanged = true
+				}
+			}
+		}
+		tt.Frame()
+	}
+
+	tt.Advance(300 * time.Millisecond)
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatalf("expected zero idle animation ticks after forward transition settles: animating=%v frameReq=%v",
+			tt.Animating(), tt.FrameRequested())
+	}
+
+	subPanel, ok := tt.Find("Quick Settings Popover")
+	if !ok {
+		t.Fatal("Quick Settings Popover missing after forward transition")
+	}
+	subBackSettled, ok := tt.Find("Back")
+	if !ok {
+		t.Fatal("Back row missing after forward transition")
+	}
+	if img := tt.Image(); img != nil {
+		for y := int(subBackSettled.Y) + 4; y < int(subBackSettled.Y+subBackSettled.H)-4; y++ {
+			for x := int(subBackSettled.X); x < int(subBackSettled.X+subBackSettled.W); x++ {
+				c := img.RGBAAt(x, y)
+				if luma := int(c.R) + int(c.G) + int(c.B); luma > enterPeakLumaSettled {
+					enterPeakLumaSettled = luma
+				}
+			}
+		}
+	}
+	if rootPanel.H-subPanel.H < 40 {
+		t.Fatalf("expected noticeable height delta between Root (%.1f) and PrimarySub (%.1f)", rootPanel.H, subPanel.H)
+	}
+	if !fwdMidImgChanged {
+		t.Fatal("expected mid-transition rendered pixels to update smoothly during forward cross-slide")
+	}
+	// Verify outgoing Root page stays mounted, glides LEFT, and fades out smoothly.
+	if exitPeakLumaEarly < 350 || exitPeakLumaMid >= exitPeakLumaEarly || exitPeakLumaMid <= 90 {
+		t.Fatalf("expected outgoing Root page to fade smoothly over exit frames: earlyLuma=%d midLuma=%d lateLuma=%d",
+			exitPeakLumaEarly, exitPeakLumaMid, exitPeakLumaLate)
+	}
+	if exitRightXMid >= exitRightXEarly-2 {
+		t.Fatalf("expected outgoing Root page to glide LEFT while exiting: earlyMaxX=%d midMaxX=%d",
+			exitRightXEarly, exitRightXMid)
+	}
+	// Verify incoming PrimarySub page fades in smoothly rather than snapping opaque on frame 0.
+	if enterPeakLumaEarly >= enterPeakLumaSettled-40 || enterPeakLumaMid <= enterPeakLumaEarly {
+		t.Fatalf("expected incoming PrimarySub opacity to ramp smoothly: early=%d mid=%d settled=%d",
+			enterPeakLumaEarly, enterPeakLumaMid, enterPeakLumaSettled)
+	}
+
+	// Verify smooth intermediate heights (never instant jump, zero overshoot below subPanel.H).
+	fwdMidHeights := 0
+	for i, h := range fwdHeights {
+		if h < subPanel.H-0.5 || h > rootPanel.H+0.5 {
+			t.Fatalf("forward height overshoot at step %d: h=%.2f outside [%.2f, %.2f] (all=%v)",
+				i, h, subPanel.H, rootPanel.H, fwdHeights)
+		}
+		if h < rootPanel.H-2 && h > subPanel.H+2 {
+			fwdMidHeights++
+		}
+		if i > 0 && h > fwdHeights[i-1]+0.5 {
+			t.Fatalf("forward height not monotonically decreasing at step %d: %.2f -> %.2f", i, fwdHeights[i-1], h)
+		}
+	}
+	if fwdMidHeights < 3 {
+		t.Fatalf("expected smooth multi-frame forward height interpolation, got only %d intermediate frames: %v",
+			fwdMidHeights, fwdHeights)
+	}
+
+	// Verify incoming PrimarySub slides smoothly from right (X > settled) to settled X with zero overshoot.
+	fwdMidXs := 0
+	for i, x := range fwdBackXs {
+		if x < subBackSettled.X-0.5 {
+			t.Fatalf("forward slide X overshot left of settled X at step %d: x=%.2f settled=%.2f (all=%v)",
+				i, x, subBackSettled.X, fwdBackXs)
+		}
+		if x > subBackSettled.X+1.5 {
+			fwdMidXs++
+		}
+		if i > 0 && x > fwdBackXs[i-1]+0.5 {
+			t.Fatalf("forward slide X not monotonically moving left at step %d: %.2f -> %.2f", i, fwdBackXs[i-1], x)
+		}
+	}
+	if fwdMidXs < 3 {
+		t.Fatalf("expected smooth multi-frame forward X-slide from right, got only %d intermediate frames: settled=%.2f xs=%v",
+			fwdMidXs, subBackSettled.X, fwdBackXs)
+	}
+
+	// Verify clicks on incoming page work cleanly while outgoing page never intercepts input.
+	if err := tt.Click("Off"); err != nil {
+		t.Fatalf("click Off on PrimarySub: %v", err)
+	}
+	if selectedPrimary != 0 {
+		t.Fatalf("expected OnSelectPrimarySub(0), got %d", selectedPrimary)
+	}
+
+	// 2. Navigate back: Primary Subtitle -> Root (exact mirror reverse).
+	page.Set(QuickSettingsPageRoot)
+	tt.Frame()
+
+	var backHeights []float32
+	var backRootXs []float32
+	for step := 0; step < 16; step++ {
+		pBox, ok := tt.Find("Quick Settings Popover")
+		if !ok {
+			t.Fatalf("back step %d: popover missing", step)
+		}
+		if math.Abs(float64((pBox.Y+pBox.H)-rootBottom)) > 1.0 {
+			t.Fatalf("back step %d: bottom edge drifted during backward height morph: got %.2f, want %.2f (box=%+v)",
+				step, pBox.Y+pBox.H, rootBottom, pBox)
+		}
+		rBox, ok := tt.Find("Primary Subtitle")
+		if !ok {
+			t.Fatalf("back step %d: incoming Root row missing", step)
+		}
+		backHeights = append(backHeights, pBox.H)
+		backRootXs = append(backRootXs, rBox.X)
+		tt.Frame()
+	}
+
+	tt.Advance(300 * time.Millisecond)
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatalf("expected zero idle animation ticks after backward transition settles: animating=%v frameReq=%v",
+			tt.Animating(), tt.FrameRequested())
+	}
+
+	rootPanelBack, ok := tt.Find("Quick Settings Popover")
+	if !ok {
+		t.Fatal("Quick Settings Popover missing after back transition")
+	}
+	if math.Abs(float64(rootPanelBack.H-rootPanel.H)) > 0.5 {
+		t.Fatalf("expected Root height restored to %.1f, got %.1f", rootPanel.H, rootPanelBack.H)
+	}
+
+	// Verify smooth backward height growth (never instant jump, zero overshoot above rootPanel.H).
+	backMidHeights := 0
+	for i, h := range backHeights {
+		if h < subPanel.H-0.5 || h > rootPanel.H+0.5 {
+			t.Fatalf("backward height overshoot at step %d: h=%.2f outside [%.2f, %.2f] (all=%v)",
+				i, h, subPanel.H, rootPanel.H, backHeights)
+		}
+		if h > subPanel.H+2 && h < rootPanel.H-2 {
+			backMidHeights++
+		}
+		if i > 0 && h < backHeights[i-1]-0.5 {
+			t.Fatalf("backward height not monotonically increasing at step %d: %.2f -> %.2f", i, backHeights[i-1], h)
+		}
+	}
+	if backMidHeights < 3 {
+		t.Fatalf("expected smooth multi-frame backward height interpolation, got only %d intermediate frames: %v",
+			backMidHeights, backHeights)
+	}
+
+	// Verify incoming Root slides smoothly from left (X < settled) to settled X with zero overshoot.
+	backMidXs := 0
+	for i, x := range backRootXs {
+		if x > rootRowSettled.X+0.5 {
+			t.Fatalf("backward slide X overshot right of settled X at step %d: x=%.2f settled=%.2f (all=%v)",
+				i, x, rootRowSettled.X, backRootXs)
+		}
+		if x < rootRowSettled.X-1.5 {
+			backMidXs++
+		}
+		if i > 0 && x < backRootXs[i-1]-0.5 {
+			t.Fatalf("backward slide X not monotonically moving right at step %d: %.2f -> %.2f", i, backRootXs[i-1], x)
+		}
+	}
+	if backMidXs < 3 {
+		t.Fatalf("expected smooth multi-frame backward X-slide from left, got only %d intermediate frames: settled=%.2f xs=%v",
+			backMidXs, rootRowSettled.X, backRootXs)
+	}
+
+	// 3. Rapid mid-flight reversal: Root -> PrimarySub -> back to Root after 48ms must stay anchored and settle cleanly.
+	page.Set(QuickSettingsPagePrimarySub)
+	tt.Advance(48 * time.Millisecond)
+	page.Set(QuickSettingsPageRoot)
+	for step := 0; step < 6; step++ {
+		tt.Frame()
+		if pBox, ok := tt.Find("Quick Settings Popover"); ok {
+			if math.Abs(float64((pBox.Y+pBox.H)-rootBottom)) > 1.0 {
+				t.Fatalf("reversal step %d: bottom edge drifted: got %.2f, want %.2f", step, pBox.Y+pBox.H, rootBottom)
+			}
+		}
+	}
+	tt.Advance(400 * time.Millisecond)
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatalf("expected zero idle ticks after rapid reversal settles: animating=%v frameReq=%v",
+			tt.Animating(), tt.FrameRequested())
+	}
+	if pBox, ok := tt.Find("Quick Settings Popover"); !ok || math.Abs(float64(pBox.H-rootPanel.H)) > 0.5 {
+		t.Fatalf("expected Root height restored after rapid reversal: ok=%v box=%+v wantH=%.1f", ok, pBox, rootPanel.H)
+	}
+
+	// Closing the popover settles with zero lingering animations.
+	open.Set(false)
+	tt.Advance(300 * time.Millisecond)
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatalf("expected zero idle ticks after popover closes: animating=%v frameReq=%v",
+			tt.Animating(), tt.FrameRequested())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestQuickSettingsPopoverDirectOpenPrimaryNoSidewaysSlide(t *testing.T) {
+	open := ui.NewSignal(false)
+	page := ui.NewSignal(QuickSettingsPagePrimarySub)
+	tracks := []model.Track{
+		{ID: 1, Type: model.TrackSub, Title: "English", Lang: "en"},
+		{ID: 2, Type: model.TrackSub, Title: "Japanese", Lang: "ja"},
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ccBtn := ui.ButtonBase().
+				Label("Subtitles").
+				Style(s.Of(
+					s.Position(s.Absolute),
+					s.Right(24),
+					s.Bottom(18),
+					s.Width(32),
+					s.Height(32),
+				)).
+				OnClick(func() {
+					page.Set(QuickSettingsPagePrimarySub)
+					open.Set(true)
+				})
+
+			ui.PopoverBase(ccBtn, open, func(panel ui.Element) {
+				QuickSettingsPopoverContent(panel, QuickSettingsPopoverProps{
+					Page:           page,
+					UseLiquidGlass: func() bool { return false },
+					SubTracks:      func() []model.Track { return tracks },
+					SID:            func() int { return 1 },
+					SubVisible:     func() bool { return true },
+				})
+			}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: 10})
+		})
+	}, 420, 480)
+	t.Cleanup(tt.Close)
+
+	// Open directly on Primary Subtitle (simulating clicking the CC button).
+	if err := tt.Click("Subtitles"); err != nil {
+		t.Fatalf("click Subtitles: %v", err)
+	}
+
+	// Capture center-X of the Back row relative to the popover panel center-X on opening frames.
+	// CinemaPopoverAnim scales the panel symmetrically, so any sideways page enter slide (+24px)
+	// would show up immediately as a large positive delta between row center and panel center.
+	var openDeltas []float32
+	for step := 0; step < 6; step++ {
+		pBox, okP := tt.Find("Quick Settings Popover")
+		bBox, okB := tt.Find("Back")
+		if !okP || !okB {
+			t.Fatalf("step %d: missing popover (%v) or Back (%v) on direct open", step, okP, okB)
+		}
+		pCenterX := pBox.X + pBox.W/2
+		bCenterX := bBox.X + bBox.W/2
+		openDeltas = append(openDeltas, bCenterX-pCenterX)
+		tt.Frame()
+	}
+
+	tt.Advance(500 * time.Millisecond)
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatalf("expected idle after direct open settles: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
+	}
+
+	pSettled, _ := tt.Find("Quick Settings Popover")
+	bSettled, _ := tt.Find("Back")
+	settledDelta := (bSettled.X + bSettled.W/2) - (pSettled.X + pSettled.W/2)
+	for i, d := range openDeltas {
+		if math.Abs(float64(d-settledDelta)) > 1.5 {
+			t.Fatalf("direct open on Primary Subtitle exhibited sideways slide at step %d: centerDelta=%.2f settled=%.2f (all=%v)",
+				i, d, settledDelta, openDeltas)
+		}
+	}
+
+	// Navigating Back from a directly-opened Primary Subtitle MUST still slide Root in from the left.
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("click Back from directly-opened PrimarySub: %v", err)
+	}
+	earlyRoot, ok := tt.Find("Primary Subtitle")
+	if !ok {
+		t.Fatal("Primary Subtitle row missing right after clicking Back")
+	}
+	tt.Advance(400 * time.Millisecond)
+	settledRoot, ok := tt.Find("Primary Subtitle")
+	if !ok {
+		t.Fatal("Primary Subtitle row missing after Back settles")
+	}
+	if earlyRoot.X >= settledRoot.X-2.0 {
+		t.Fatalf("expected Root to slide in from the left when clicking Back after direct CC open: earlyX=%.2f settledX=%.2f",
+			earlyRoot.X, settledRoot.X)
+	}
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatalf("expected zero idle ticks after Back settles: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestQuickSettingsPopoverCascadingAudioTrackSubmenu(t *testing.T) {
+	open := ui.NewSignal(false)
+	page := ui.NewSignal(QuickSettingsPageRoot)
+	snap := ui.NewSignalFunc(struct {
+		Pos float64
+		AID int
+	}{
+		Pos: 10.0,
+		AID: 1,
+	}, nil)
+
+	audioTracks := []model.Track{
+		{ID: 1, Type: model.TrackAudio, Title: "English 5.1", Lang: "eng"},
+		{ID: 2, Type: model.TrackAudio, Lang: "jpn"},
+		{ID: 3, Type: model.TrackAudio},
+	}
+
+	loadExternalAudioCalled := false
+	selectedAudioID := -1
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			gear := ui.ButtonBase().
+				Label("Quick Settings").
+				Style(s.Of(
+					s.Position(s.Absolute),
+					s.Right(24),
+					s.Bottom(18),
+					s.Width(32),
+					s.Height(32),
+				)).
+				OnClick(func() {
+					page.Set(QuickSettingsPageRoot)
+					open.Set(!open.Peek())
+				})
+
+			ui.PopoverBase(gear, open, func(panel ui.Element) {
+				QuickSettingsPopoverContent(panel, QuickSettingsPopoverProps{
+					Page:           page,
+					UseLiquidGlass: func() bool { return false },
+					AudioSummary: func() string {
+						aid := snap.Get().AID
+						if aid <= 0 {
+							return "Off"
+						}
+						for _, tr := range audioTracks {
+							if tr.ID == aid {
+								return formatQuickTrackTitle(tr)
+							}
+						}
+						return "Off"
+					},
+					AudioTracks: func() []model.Track {
+						_ = snap.Get()
+						return audioTracks
+					},
+					ActiveAudioID: func() int { return snap.Get().AID },
+					OnSelectAudio: func(id int) {
+						selectedAudioID = id
+						st := snap.Peek()
+						st.AID = id
+						snap.Set(st)
+					},
+					OnLoadExternalAudio: func() { loadExternalAudioCalled = true },
+				})
+			}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: 10})
+		})
+	}, 420, 480)
+	t.Cleanup(tt.Close)
+
+	// Open popover on Root and settle entrance.
+	if err := tt.Click("Quick Settings"); err != nil {
+		t.Fatalf("open Quick Settings: %v", err)
+	}
+	tt.Advance(500 * time.Millisecond)
+	rootPanel, ok := tt.Find("Quick Settings Popover")
+	if !ok {
+		t.Fatal("Quick Settings Popover not found")
+	}
+	rootBottom := rootPanel.Y + rootPanel.H
+	rootRowSettled, ok := tt.Find("Audio Track")
+	if !ok {
+		t.Fatal("Audio Track row not found on Root")
+	}
+
+	// 1. Click Audio Track -> drills forward into QuickSettingsPageAudio with smooth X-slide + bottom-anchored height morph.
+	if err := tt.Click("Audio Track"); err != nil {
+		t.Fatalf("click Audio Track: %v", err)
+	}
+	if page.Peek() != QuickSettingsPageAudio {
+		t.Fatalf("expected QuickSettingsPageAudio, got %v", page.Peek())
+	}
+
+	var fwdHeights []float32
+	var fwdBackXs []float32
+	for step := 0; step < 14; step++ {
+		pBox, okP := tt.Find("Quick Settings Popover")
+		bBox, okB := tt.Find("Back")
+		if !okP || !okB {
+			t.Fatalf("audio forward step %d: missing popover (%v) or Back (%v)", step, okP, okB)
+		}
+		if math.Abs(float64((pBox.Y+pBox.H)-rootBottom)) > 1.0 {
+			t.Fatalf("audio forward step %d: bottom edge drifted: got %.2f, want %.2f", step, pBox.Y+pBox.H, rootBottom)
+		}
+		fwdHeights = append(fwdHeights, pBox.H)
+		fwdBackXs = append(fwdBackXs, bBox.X)
+		tt.Frame()
+	}
+	tt.Advance(300 * time.Millisecond)
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatalf("expected idle after Audio Track push settles: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
+	}
+
+	audioPanel, _ := tt.Find("Quick Settings Popover")
+	audioBackSettled, _ := tt.Find("Back")
+	fwdMidXs := 0
+	for _, x := range fwdBackXs {
+		if x < audioBackSettled.X-0.5 {
+			t.Fatalf("audio forward X overshot left: x=%.2f settled=%.2f", x, audioBackSettled.X)
+		}
+		if x > audioBackSettled.X+1.5 {
+			fwdMidXs++
+		}
+	}
+	if fwdMidXs < 3 {
+		t.Fatalf("expected smooth multi-frame push X-slide into Audio Track, got %d mid frames: %v", fwdMidXs, fwdBackXs)
+	}
+	if math.Abs(float64(rootPanel.H-audioPanel.H)) > 6 {
+		midHeights := 0
+		lo, hi := min(rootPanel.H, audioPanel.H), max(rootPanel.H, audioPanel.H)
+		for _, h := range fwdHeights {
+			if h > lo+1.5 && h < hi-1.5 {
+				midHeights++
+			}
+		}
+		if midHeights < 2 {
+			t.Fatalf("expected smooth height morph into Audio Track (root=%.1f audio=%.1f), got heights=%v",
+				rootPanel.H, audioPanel.H, fwdHeights)
+		}
+	}
+
+	// Verify crisp labels, language pill badges, Off row, and Load External Audio… footer action.
+	for _, want := range []string{"Audio Track", "Off", "English 5.1", "ENG", "Japanese", "JPN", "Track 3", "Load External Audio…"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in Audio Track submenu, texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 2. Hover Japanese row & click across 10 live Position ticks with ZERO row remakes!
+	jpBox, ok := tt.Find("Japanese")
+	if !ok {
+		t.Fatal("Japanese audio track row not found")
+	}
+	jpPt := ui.Point{X: jpBox.X + jpBox.W/2, Y: jpBox.Y + jpBox.H/2}
+	tt.MoveTo(jpPt)
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorPointer {
+		t.Fatalf("expected pointer cursor hovering Japanese audio row, got %v", got)
+	}
+
+	remakeMark := len(tt.Remakes())
+	for i := 1; i <= 5; i++ {
+		st := snap.Peek()
+		st.Pos = 10.0 + float64(i)*0.1
+		snap.Set(st)
+		tt.Frame()
+		if got := tt.Cursor(); got != s.CursorPointer {
+			t.Fatalf("tick %d: audio row hover lost during live Position tick (cursor=%v)", i, got)
+		}
+	}
+	tt.Press(jpPt, 0)
+	for i := 6; i <= 10; i++ {
+		st := snap.Peek()
+		st.Pos = 10.0 + float64(i)*0.1
+		snap.Set(st)
+		tt.Frame()
+	}
+	tt.Release(jpPt)
+	tt.Frame()
+	for _, r := range tt.Remakes()[remakeMark:] {
+		if r.Remade() {
+			t.Fatalf("audio track rows remade during 10Hz playback ticks / click: %s made %d nodes (%s)", r.At, r.Made, r.Cause)
+		}
+	}
+	if selectedAudioID != 2 || snap.Peek().AID != 2 {
+		t.Fatalf("expected audio track 2 selected after click across ticks, got selected=%d aid=%d", selectedAudioID, snap.Peek().AID)
+	}
+
+	// Select Off -> OnSelectAudio(0), and click Load External Audio…
+	if err := tt.Click("Off"); err != nil {
+		t.Fatalf("click Off in Audio Track submenu: %v", err)
+	}
+	if selectedAudioID != 0 || snap.Peek().AID != 0 {
+		t.Fatalf("expected audio Off (id=0), got selected=%d aid=%d", selectedAudioID, snap.Peek().AID)
+	}
+	if err := tt.Click("Load External Audio…"); err != nil {
+		t.Fatalf("click Load External Audio: %v", err)
+	}
+	if !loadExternalAudioCalled {
+		t.Fatal("expected OnLoadExternalAudio callback to fire")
+	}
+
+	// 3. Click Back -> pops smoothly back to Root (mirror X-slide from left + bottom-anchored height morph).
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("click Back from Audio Track: %v", err)
+	}
+	if page.Peek() != QuickSettingsPageRoot {
+		t.Fatalf("expected return to Root, got %v", page.Peek())
+	}
+	var backXs []float32
+	for step := 0; step < 14; step++ {
+		pBox, okP := tt.Find("Quick Settings Popover")
+		rBox, okR := tt.Find("Audio Track")
+		if !okP || !okR {
+			t.Fatalf("audio back step %d: missing popover (%v) or Audio Track (%v)", step, okP, okR)
+		}
+		if math.Abs(float64((pBox.Y+pBox.H)-rootBottom)) > 1.0 {
+			t.Fatalf("audio back step %d: bottom edge drifted: got %.2f, want %.2f", step, pBox.Y+pBox.H, rootBottom)
+		}
+		backXs = append(backXs, rBox.X)
+		tt.Frame()
+	}
+	tt.Advance(300 * time.Millisecond)
+	if tt.Animating() || tt.FrameRequested() {
+		t.Fatalf("expected idle after Audio Track pop settles: animating=%v frameReq=%v", tt.Animating(), tt.FrameRequested())
+	}
+	backMidXs := 0
+	for _, x := range backXs {
+		if x > rootRowSettled.X+0.5 {
+			t.Fatalf("audio back X overshot right: x=%.2f settled=%.2f", x, rootRowSettled.X)
+		}
+		if x < rootRowSettled.X-1.5 {
+			backMidXs++
+		}
+	}
+	if backMidXs < 3 {
+		t.Fatalf("expected smooth multi-frame pop X-slide from left back to Root, got %d mid frames: %v", backMidXs, backXs)
+	}
+
+	// 4. Backward compatibility: when AudioTracks and OnSelectAudio are nil, clicking Audio Track calls OnOpenAudio
+	// and omits Load External Audio… when OnLoadExternalAudio is nil.
+	legacyOpenAudioCalled := false
+	legacyPage := ui.NewSignal(QuickSettingsPageRoot)
+	ttLegacy := ui.NewTester(func() {
+		panel := ui.Column()
+		QuickSettingsPopoverContent(panel, QuickSettingsPopoverProps{
+			Page:         legacyPage,
+			AudioSummary: func() string { return "English" },
+			OnOpenAudio:  func() { legacyOpenAudioCalled = true },
+		})
+	}, 360, 460)
+	t.Cleanup(ttLegacy.Close)
+	if err := ttLegacy.Click("Audio Track"); err != nil {
+		t.Fatalf("legacy click Audio Track: %v", err)
+	}
+	if !legacyOpenAudioCalled || legacyPage.Peek() != QuickSettingsPageRoot {
+		t.Fatalf("expected legacy OnOpenAudio called on Root, called=%v page=%v", legacyOpenAudioCalled, legacyPage.Peek())
+	}
+
+	// Also verify Load External Audio… is omitted when OnLoadExternalAudio is nil.
+	legacyPage.Set(QuickSettingsPageAudio)
+	ttLegacy.Frame()
+	if ttLegacy.HasText("Load External Audio…") {
+		t.Fatalf("did not expect Load External Audio… when OnLoadExternalAudio is nil, texts=%v", ttLegacy.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}

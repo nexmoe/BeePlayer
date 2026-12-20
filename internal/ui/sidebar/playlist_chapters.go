@@ -15,13 +15,7 @@ import (
 )
 
 func (c *Controller) renderPlaylistBody() {
-	ui.Dynamic(func() {
-		if c.playlistTab.Get() == beeui.SidebarChapters {
-			c.renderChaptersList()
-		} else {
-			RenderPlaylistPanel(c.core, c.cfg, c.actions, c.snap, false)
-		}
-	})
+	RenderPlaylistPanel(c.core, c.cfg, c.actions, c.snap, false)
 }
 
 // PlaylistEntry wraps a model.PlaylistItem with its original playlist index.
@@ -442,98 +436,5 @@ func RenderPlaylistPanel(
 							Children(func() { ui.Text("Clear").Style(s.FontSize(12)) })
 					})
 				})
-		})
-}
-
-func (c *Controller) renderChaptersList() {
-	chapters := ui.NewMemoFunc(func() []model.Chapter {
-		return c.snap.Get().Chapters
-	}, nil)
-
-	tk := cinemaSidebarTokens
-	m := theme.ResolveMetrics(false)
-	ui.Column().
-		Style(
-			s.Grow(1),
-			s.MinHeight(0),
-			s.Margin(4, m.PadMD, 14, m.PadMD),
-			s.Radius(10),
-			s.Background(tk.cardBg),
-			s.BorderWidth(1),
-			s.BorderColor(tk.cardBorder),
-			s.Overflow(s.Clip),
-		).
-		Children(func() {
-			ui.Show(func() bool { return len(chapters.Get()) == 0 }, func() {
-				ui.Column().
-					Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).
-					Children(func() {
-						ui.Text("No chapters available").Style(s.FontSize(12.5), s.Dynamic(func() s.Attr {
-							return s.TextColor(c.tokensTracked().textMuted)
-						}))
-					})
-			}, func() {
-				ui.List(chapters, func(ch model.Chapter) int { return ch.Index }, func(ch model.Chapter, _ ui.ListRow) {
-					chapter := ch
-					ui.Row().
-						Style(
-							s.Width(s.Fill),
-							s.Padding(8, 10),
-							s.Gap(8),
-							s.Align(s.Center),
-							s.BorderWidth(0, 0, 1, 0),
-							s.BorderColor(tk.hairline),
-							s.Cursor(s.CursorPointer),
-							ui.Animate(rowHoverTransition),
-							s.Hover(s.Background(tk.pillHoverBg)),
-							s.Pressed(s.Scale(0.99)),
-							s.Dynamic(func() s.Attr {
-								if c.snap.Get().CurrentChapterIndex == chapter.Index {
-									return s.Background(tk.accent.Alpha(0.16))
-								}
-								return s.Attr{}
-							}),
-						).
-						OnClick(func() {
-							if c.core != nil {
-								_ = c.core.PlayChapter(chapter.Index)
-							}
-						}).
-						Children(func() {
-							ui.Box().Style(
-								s.Width(3),
-								s.Height(14),
-								s.Radius(1.5),
-								s.NoShrink(true),
-								ui.Animate(activeBarTransition),
-								s.Dynamic(func() s.Attr {
-									if c.snap.Get().CurrentChapterIndex == chapter.Index {
-										return s.Of(s.Background(tk.accent), s.ScaleY(1))
-									}
-									return s.Of(s.Background(s.Color{}), s.ScaleY(0.35))
-								}),
-							)
-							title := strings.TrimSpace(chapter.Title)
-							if title == "" {
-								title = fmt.Sprintf("Chapter %d", chapter.Index+1)
-							}
-							ui.Text(title).Style(s.Grow(1), s.FontSize(12.5), s.SingleLine(true), s.Dynamic(func() s.Attr {
-								return s.TextColor(c.tokensTracked().textPrimary)
-							}))
-							ui.Text(model.FormatVideoTime(chapter.Time, false)).
-								Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-									return s.TextColor(c.tokensTracked().textSecondary)
-								}))
-						})
-				}).
-					OnActivate(func(ch model.Chapter) {
-						if c.core != nil {
-							_ = c.core.PlayChapter(ch.Index)
-						}
-					}).
-					RowLabel(func(ch model.Chapter) string { return ch.Title }).
-					Label("Chapters").
-					Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
-			})
 		})
 }

@@ -421,6 +421,10 @@ func TestUserIINAApplicationBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = app.Shutdown() })
+	var openedSettingsPages []string
+	app.Actions.OpenSettingsWindow = func(page string) {
+		openedSettingsPages = append(openedSettingsPages, page)
+	}
 	c := player.NewCore(1, player.CoreDeps{})
 	defer c.Shutdown()
 	session := app.session(c)
@@ -429,9 +433,8 @@ func TestUserIINAApplicationBindings(t *testing.T) {
 		command string
 		tab     beeui.SidebarTab
 	}{
-		{"video-panel", beeui.SidebarVideo}, {"audio-panel", beeui.SidebarAudio},
-		{"sub-panel", beeui.SidebarSubtitles}, {"playlist-panel", beeui.SidebarPlaylist},
-		{"chapter-panel", beeui.SidebarChapters}, {"plugin-panel", beeui.SidebarPlugins},
+		{"playlist-panel", beeui.SidebarPlaylist},
+		{"plugin-panel", beeui.SidebarPlugins},
 	} {
 		t.Run("user toggles "+step.command, func(t *testing.T) {
 			// When the user invokes the binding twice, then the sidebar opens and closes.
@@ -440,6 +443,28 @@ func TestUserIINAApplicationBindings(t *testing.T) {
 			}
 			if !c.HandleIINACommand(step.command) || session.Sidebar.IsShowing(step.tab) {
 				t.Fatalf("%s did not close", step.command)
+			}
+		})
+	}
+	t.Run("video-panel delegates to Settings Video page", func(t *testing.T) {
+		before := len(openedSettingsPages)
+		if !c.HandleIINACommand("video-panel") {
+			t.Fatal("video-panel command was not handled")
+		}
+		if session.Sidebar.IsAnyShowing() {
+			t.Fatal("video-panel should not open a sidebar tab")
+		}
+		if len(openedSettingsPages) != before+1 || openedSettingsPages[before] != "video" {
+			t.Fatalf("expected OpenSettingsWindow(%q), got %v", "video", openedSettingsPages)
+		}
+	})
+	for _, retired := range []string{"audio-panel", "sub-panel", "chapter-panel"} {
+		t.Run("retired "+retired+" delegates without opening sidebar", func(t *testing.T) {
+			if !c.HandleIINACommand(retired) {
+				t.Fatalf("%s command was not handled", retired)
+			}
+			if session.Sidebar.IsAnyShowing() {
+				t.Fatalf("%s should not open a sidebar tab", retired)
 			}
 		})
 	}

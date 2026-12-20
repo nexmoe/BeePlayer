@@ -54,6 +54,7 @@ const (
 
 	cinemaSpeedPopoverDefaultW         = float32(332)
 	cinemaQuickSettingsPopoverDefaultW = float32(272)
+	cinemaChaptersPopoverDefaultW      = float32(300)
 	cinemaVolumePopoverDefaultW        = float32(190)
 	cinemaPopoverEdgeMargin            = float32(8)
 )
@@ -425,8 +426,8 @@ func (w *MainWindow) renderCinemaBottomOSC() {
 						})
 
 						w.renderCinemaVolumeControl(layout, stageWidth)
-						w.renderCinemaTimeDisplay(layout)
-						w.renderCinemaChapterButton(layout)
+						timeBtn := w.renderCinemaTimeDisplay(layout)
+						w.renderCinemaChapterButton(layout, stageWidth, timeBtn)
 					})
 
 				// Right Cluster: [1.0x Speed] -> [Subtitles (CC)] -> Settings Gear -> [PiP] -> Fullscreen -> Right Sidebar Toggle
@@ -515,8 +516,8 @@ func (w *MainWindow) renderCinemaBottomOSC() {
 	})
 }
 
-func (w *MainWindow) renderCinemaTimeDisplay(layout ui.Reader[CinemaOSCLayout]) {
-	ui.ButtonBase().
+func (w *MainWindow) renderCinemaTimeDisplay(layout ui.Reader[CinemaOSCLayout]) ui.Element {
+	return ui.ButtonBase().
 		Label("Toggle Remaining Time").
 		Tooltip("Click to toggle remaining time").
 		Style(s.Of(
@@ -590,11 +591,24 @@ func (w *MainWindow) renderCinemaTimeDisplay(layout ui.Reader[CinemaOSCLayout]) 
 		})
 }
 
-func (w *MainWindow) renderCinemaChapterButton(layout ui.Reader[CinemaOSCLayout]) {
-	ui.Show(func() bool {
-		return layout.Get().ShowChapter && len(w.snapSig.Get().Chapters) > 0
-	}, func() {
-		ui.ButtonBase().
+func (w *MainWindow) toggleChaptersPopover() {
+	w.setExclusivePopover(w.chaptersPopoverOpen, !w.chaptersPopoverOpen.Peek())
+}
+
+func (w *MainWindow) renderCinemaChapterButton(layout ui.Reader[CinemaOSCLayout], stageWidth ui.Reader[float32], fallbackAnchor ui.Element) {
+	hasChapters := ui.NewMemo(func() bool {
+		return len(w.snapSig.Get().Chapters) > 0
+	})
+	showChapterPill := ui.NewMemo(func() bool {
+		return layout.Get().ShowChapter && hasChapters.Get()
+	})
+	chapterTitle := ui.NewMemo(func() string {
+		title, _ := currentChapterTitle(w.snapSig.Get())
+		return title
+	})
+
+	ui.Show(showChapterPill.Get, func() {
+		chBtn := ui.ButtonBase().
 			Label("Current Chapter").
 			Tooltip("View Chapters").
 			Style(s.Of(
@@ -612,29 +626,65 @@ func (w *MainWindow) renderCinemaChapterButton(layout ui.Reader[CinemaOSCLayout]
 				s.Pressed(s.Scale(0.97), s.Background(s.RGBA(255, 255, 255, 0.17))),
 				ui.Animate(cinemaBtnTransition),
 			)).
-			OnClick(func() {
-				w.showSidebarTab(appuib.SidebarChapters)
-			}).
+			Style(s.Dynamic(func() s.Attr {
+				if w.chaptersPopoverOpen.Get() {
+					return s.Background(s.RGBA(255, 255, 255, 0.15))
+				}
+				return s.Attr{}
+			})).
+			OnClick(w.toggleChaptersPopover).
 			Children(func() {
-				ui.Text(func() string {
-					title, _ := currentChapterTitle(w.snapSig.Get())
-					return title
-				}).Style(s.Of(
+				ui.Text(chapterTitle.Get).Style(s.Of(
 					s.Shrink(1),
 					s.MinWidth(0),
 					s.FontSize(12.5),
 					s.FontWeight(s.Medium),
-					s.TextColor(s.RGBA(255, 255, 255, 0.88)),
 					s.SingleLine(true),
+					s.Dynamic(func() s.Attr {
+						if w.chaptersPopoverOpen.Get() {
+							return s.TextColor(s.RGBA(255, 255, 255, 0.98))
+						}
+						return s.TextColor(s.RGBA(255, 255, 255, 0.88))
+					}),
 				))
 				ui.Icon(theme.Icon("chevron-right")).Style(s.Of(
 					s.Width(12),
 					s.Height(12),
 					s.NoShrink(true),
-					s.TextColor(s.RGBA(255, 255, 255, 0.62)),
+					s.Dynamic(func() s.Attr {
+						if w.chaptersPopoverOpen.Get() {
+							return s.TextColor(s.RGBA(255, 255, 255, 0.90))
+						}
+						return s.TextColor(s.RGBA(255, 255, 255, 0.62))
+					}),
 				))
 			})
+		w.renderCinemaChaptersPopover(chBtn, stageWidth)
+	}, func() {
+		w.renderCinemaChaptersPopover(fallbackAnchor, stageWidth)
 	})
+}
+
+func (w *MainWindow) renderCinemaChaptersPopover(anchor ui.Element, stageWidth ui.Reader[float32]) {
+	ui.PopoverBase(anchor, w.chaptersPopoverOpen, func(panel ui.Element) {
+		components.ChaptersPopoverContent(panel, components.ChaptersPopoverProps{
+			Chapters:            func() []model.Chapter { return w.snapSig.Get().Chapters },
+			CurrentChapterIndex: func() int { return w.snapSig.Get().CurrentChapterIndex },
+			Position:            func() float64 { return w.snapSig.Get().Position },
+			UseLiquidGlass:      func() bool { return true },
+			Palette:             w.palette,
+			OnHover:             w.setControlsHovered,
+			MaxWidth: func() float32 {
+				return clampCinemaPopoverWidth(cinemaChaptersPopoverDefaultW, stageWidth.Get())
+			},
+			OnSelectChapter: func(idx int) {
+				if w.core != nil {
+					_ = w.core.PlayChapter(idx)
+				}
+				w.chaptersPopoverOpen.Set(false)
+			},
+		})
+	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
 }
 
 func (w *MainWindow) renderCinemaSidebarToggleButton(layout ui.Reader[CinemaOSCLayout]) {
@@ -652,13 +702,8 @@ func (w *MainWindow) renderCinemaSidebarToggleButton(layout ui.Reader[CinemaOSCL
 		})).
 		Children(func() {
 			w.cinemaIconButton(cinemaIconButtonOpts{
-				Label: "Toggle Sidebar",
-				TooltipFunc: func() string {
-					if w.isAnySidebarOpenTracked() {
-						return "Hide Sidebar"
-					}
-					return "Show Sidebar"
-				},
+				Label:    "Toggle Sidebar",
+				Tooltip:  "Playlist",
 				IconFunc: func() *ui.SVG { return theme.Icon("cinema-sidebar-right") },
 				SizeFunc: func() (float32, float32, float32) {
 					lay := layout.Get()
@@ -729,6 +774,16 @@ func (w *MainWindow) togglePrimarySubtitlePopover() {
 	}
 	w.settingsPopoverClosedPage = components.QuickSettingsPageRoot
 	w.settingsPopoverPage.Set(components.QuickSettingsPagePrimarySub)
+	w.setExclusivePopover(w.settingsPopoverOpen, true)
+}
+
+func (w *MainWindow) toggleAudioTrackPopover() {
+	if w.settingsPopoverOpen.Peek() && w.settingsPopoverPage.Peek() == components.QuickSettingsPageAudio {
+		w.closeSettingsPopover()
+		return
+	}
+	w.settingsPopoverClosedPage = components.QuickSettingsPageRoot
+	w.settingsPopoverPage.Set(components.QuickSettingsPageAudio)
 	w.setExclusivePopover(w.settingsPopoverOpen, true)
 }
 
@@ -814,6 +869,8 @@ func (w *MainWindow) renderCinemaQuickSettingsControl(layout ui.Reader[CinemaOSC
 			SecondSID:        func() int { return w.snapSig.Get().SecondSID },
 			SubVisible:       func() bool { return w.snapSig.Get().SubVisible },
 			SecondSubVisible: func() bool { return w.snapSig.Get().SecondSubVisible },
+			AudioTracks:      func() []model.Track { return w.snapSig.Get().AudioTracks },
+			ActiveAudioID:    func() int { return w.snapSig.Get().AID },
 			LoopFile: func() bool {
 				return w.snapSig.Get().FileLoop
 			},
@@ -821,13 +878,18 @@ func (w *MainWindow) renderCinemaQuickSettingsControl(layout ui.Reader[CinemaOSC
 				return w.snapSig.Get().HWDec != "no"
 			},
 			ShortcutLabel: shortcutLabel,
-			OnOpenVideo: func() {
-				w.closeSettingsPopover()
-				w.showSidebarTab(appuib.SidebarVideo)
+			OnOpenVideo:   w.openVideoSettings,
+			OnSelectAudio: func(id int) {
+				if w.core == nil {
+					return
+				}
+				_ = w.core.SetTrack(model.TrackAudio, id)
 			},
-			OnOpenAudio: func() {
+			OnLoadExternalAudio: func() {
 				w.closeSettingsPopover()
-				w.showSidebarTab(appuib.SidebarAudio)
+				if w.actions.LoadExternalAudDialog != nil {
+					w.actions.LoadExternalAudDialog(w.core)
+				}
 			},
 			OnToggleLoop: func() {
 				if w.core != nil {
@@ -1055,7 +1117,7 @@ func (w *MainWindow) setExclusivePopover(target *ui.Signal[bool], open bool) {
 		target.Set(false)
 		return
 	}
-	for _, sig := range []*ui.Signal[bool]{w.volumePopoverOpen, w.speedPopoverOpen, w.settingsPopoverOpen} {
+	for _, sig := range []*ui.Signal[bool]{w.volumePopoverOpen, w.speedPopoverOpen, w.settingsPopoverOpen, w.chaptersPopoverOpen} {
 		if sig != nil && sig != target && sig.Peek() {
 			sig.Set(false)
 		}
@@ -1125,7 +1187,7 @@ func (w *MainWindow) renderCinemaVolumeControl(layout ui.Reader[CinemaOSCLayout]
 			anchorHovered = in
 			if in {
 				cancelClose()
-				if !w.speedPopoverOpen.Peek() && !w.settingsPopoverOpen.Peek() {
+				if !w.speedPopoverOpen.Peek() && !w.settingsPopoverOpen.Peek() && !w.chaptersPopoverOpen.Peek() {
 					w.setExclusivePopover(w.volumePopoverOpen, true)
 				}
 			} else if !panelHovered {

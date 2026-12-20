@@ -310,6 +310,9 @@ func (c *Core) handleEvent(e mpv.Event) {
 		}
 	case mpv.EventPropertyChange:
 		c.syncMPVRenderPreference(e.Name)
+		if e.Name == "video-params" || e.Name == "video-out-params" {
+			c.syncMPVCropPreference()
+		}
 		c.recordHistoryProperty(e.Name, e.Value)
 		c.propertyChanged(e.Name, c.observePlaybackProperty(e.Name, e.Value))
 		if e.Name == "playlist" {

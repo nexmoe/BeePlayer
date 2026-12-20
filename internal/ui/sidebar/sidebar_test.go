@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -61,7 +62,7 @@ func TestControllerUnifiedRightSidebarTabSwitching(t *testing.T) {
 	}
 
 	// All panel groups resolve exclusively to the unified right (Trailing) sidebar.
-	for _, grp := range []PanelGroup{GroupQuickSettings, GroupPlaylist, GroupPlugins} {
+	for _, grp := range []PanelGroup{GroupPlaylist, GroupPlugins} {
 		if ctrl.SideForGroup(grp) != SideTrailing {
 			t.Fatalf("expected group %v on SideTrailing, got %v", grp, ctrl.SideForGroup(grp))
 		}
@@ -75,19 +76,70 @@ func TestControllerUnifiedRightSidebarTabSwitching(t *testing.T) {
 		t.Fatal("expected Playlist to remain unified on SideTrailing")
 	}
 
-	ctrl.Show(beeui.SidebarVideo)
-	if !ctrl.IsShowing(beeui.SidebarVideo) || !ctrl.IsAnyShowing() {
-		t.Fatal("expected SidebarVideo to be showing")
+	// Retired SidebarVideo and deprecated SidebarLayout have no sidebar TabGroup
+	// and delegate to SetOnVideoRequested without opening the sidebar.
+	if TabGroup(beeui.SidebarVideo) != GroupNone {
+		t.Fatalf("expected TabGroup(SidebarVideo) == GroupNone, got %v", TabGroup(beeui.SidebarVideo))
 	}
-	if ctrl.IsShowing(beeui.SidebarAudio) {
-		t.Fatal("did not expect SidebarAudio to be showing")
+	if TabGroup(beeui.SidebarLayout) != GroupNone {
+		t.Fatalf("expected TabGroup(SidebarLayout) == GroupNone, got %v", TabGroup(beeui.SidebarLayout))
+	}
+	videoDelegated := 0
+	ctrl.SetOnVideoRequested(func() { videoDelegated++ })
+	for _, tab := range []beeui.SidebarTab{beeui.SidebarVideo, beeui.SidebarLayout} {
+		ctrl.Show(tab)
+		if ctrl.IsShowing(tab) || ctrl.IsAnyShowing() {
+			t.Fatalf("expected Show(%q) not to open sidebar", tab)
+		}
+		ctrl.Toggle(tab)
+		if ctrl.IsShowing(tab) || ctrl.IsAnyShowing() {
+			t.Fatalf("expected Toggle(%q) not to open sidebar", tab)
+		}
+	}
+	if videoDelegated != 4 {
+		t.Fatalf("expected SidebarVideo/SidebarLayout delegate called 4 times, got %d", videoDelegated)
 	}
 
-	// Opening Playlist switches inside the single unified right sidebar (replacing Video).
+	// Opening Playlist displays Playlist cleanly inside the unified right sidebar.
 	ctrl.Show(beeui.SidebarPlaylist)
-	if !ctrl.IsShowing(beeui.SidebarPlaylist) || ctrl.IsShowing(beeui.SidebarVideo) {
-		t.Fatal("expected Playlist to replace Video in the unified right sidebar")
+	if !ctrl.IsShowing(beeui.SidebarPlaylist) || !ctrl.IsAnyShowing() {
+		t.Fatal("expected SidebarPlaylist to be showing")
 	}
+	if ctrl.IsShowing(beeui.SidebarVideo) || ctrl.IsShowing(beeui.SidebarAudio) || ctrl.IsShowing(beeui.SidebarLayout) {
+		t.Fatal("did not expect retired Video, Audio, or Layout tabs to report showing")
+	}
+
+	// Retired SidebarVideo/SidebarLayout requests while Playlist is open still delegate
+	// without disturbing the active Playlist panel.
+	ctrl.Show(beeui.SidebarVideo)
+	ctrl.Toggle(beeui.SidebarLayout)
+	if !ctrl.IsShowing(beeui.SidebarPlaylist) || ctrl.IsShowing(beeui.SidebarVideo) {
+		t.Fatal("expected Video/Layout requests not to disturb active Playlist panel")
+	}
+	if videoDelegated != 6 {
+		t.Fatalf("expected video delegate called 6 times total, got %d", videoDelegated)
+	}
+	ctrl.SetOnVideoRequested(nil)
+
+	// Retired SidebarAudio safely no-ops without opening a sidebar tab,
+	// and delegates to SetOnAudioRequested when configured.
+	if TabGroup(beeui.SidebarAudio) != GroupNone {
+		t.Fatalf("expected TabGroup(SidebarAudio) == GroupNone, got %v", TabGroup(beeui.SidebarAudio))
+	}
+	audioDelegated := 0
+	ctrl.SetOnAudioRequested(func() { audioDelegated++ })
+	ctrl.Show(beeui.SidebarAudio)
+	if ctrl.IsShowing(beeui.SidebarAudio) || !ctrl.IsShowing(beeui.SidebarPlaylist) {
+		t.Fatal("expected Show(SidebarAudio) not to open a sidebar tab or disturb Playlist")
+	}
+	ctrl.Toggle(beeui.SidebarAudio)
+	if ctrl.IsShowing(beeui.SidebarAudio) || !ctrl.IsShowing(beeui.SidebarPlaylist) {
+		t.Fatal("expected Toggle(SidebarAudio) not to open a sidebar tab or disturb Playlist")
+	}
+	if audioDelegated != 2 {
+		t.Fatalf("expected SidebarAudio delegate called twice, got %d", audioDelegated)
+	}
+	ctrl.SetOnAudioRequested(nil)
 
 	// Retired SidebarSubtitles safely no-ops without opening a broken sidebar tab,
 	// and delegates to SetOnSubtitlesRequested when configured.
@@ -109,29 +161,27 @@ func TestControllerUnifiedRightSidebarTabSwitching(t *testing.T) {
 		t.Fatal("expected Toggle on active tab to close the unified right sidebar")
 	}
 
+	// Retired SidebarChapters safely no-ops without opening a sidebar tab,
+	// and delegates to SetOnChaptersRequested when configured.
+	if TabGroup(beeui.SidebarChapters) != GroupNone {
+		t.Fatalf("expected TabGroup(SidebarChapters) == GroupNone, got %v", TabGroup(beeui.SidebarChapters))
+	}
+	chapDelegated := 0
+	ctrl.SetOnChaptersRequested(func() { chapDelegated++ })
 	ctrl.Show(beeui.SidebarChapters)
-	if !ctrl.IsShowing(beeui.SidebarChapters) {
-		t.Fatal("expected Chapters to show in unified right sidebar")
+	if ctrl.IsShowing(beeui.SidebarChapters) || ctrl.IsAnyShowing() {
+		t.Fatal("expected Show(SidebarChapters) not to open the sidebar")
 	}
+	ctrl.Toggle(beeui.SidebarChapters)
+	if ctrl.IsShowing(beeui.SidebarChapters) || ctrl.IsAnyShowing() {
+		t.Fatal("expected Toggle(SidebarChapters) not to open the sidebar")
+	}
+	if chapDelegated != 2 {
+		t.Fatalf("expected SidebarChapters delegate called twice, got %d", chapDelegated)
+	}
+	ctrl.SetOnChaptersRequested(nil)
 
-	// Deprecated SidebarLayout safely redirects to SidebarVideo.
-	ctrl.Show(beeui.SidebarLayout)
-	if !ctrl.IsShowing(beeui.SidebarVideo) {
-		t.Fatal("expected Show(SidebarLayout) to redirect to SidebarVideo")
-	}
-	if ctrl.IsShowing(beeui.SidebarLayout) {
-		t.Fatal("did not expect deprecated SidebarLayout to report showing")
-	}
-	// Toggling deprecated SidebarLayout toggles SidebarVideo cleanly.
-	ctrl.Toggle(beeui.SidebarLayout)
-	if ctrl.IsAnyShowing() {
-		t.Fatal("expected Toggle(SidebarLayout) while Video is open to close sidebar")
-	}
-	ctrl.Toggle(beeui.SidebarLayout)
-	if !ctrl.IsShowing(beeui.SidebarVideo) {
-		t.Fatal("expected Toggle(SidebarLayout) while closed to open SidebarVideo")
-	}
-
+	ctrl.Show(beeui.SidebarPlaylist)
 	ctrl.HideAll()
 	if ctrl.IsAnyShowing() {
 		t.Fatal("expected HideAll to close the unified right sidebar")
@@ -200,7 +250,7 @@ func TestDockedSplitLayoutAndDragToResize(t *testing.T) {
 	}
 
 	// Open sidebar: smoothly animates width from 0 -> SidebarDefaultWidth, then settles with zero idle timers.
-	ctrl.Show(beeui.SidebarVideo)
+	ctrl.Show(beeui.SidebarPlaylist)
 	tt.Advance(60 * time.Millisecond)
 	midRect, ok := tt.Find("Trailing Sidebar")
 	if !ok {
@@ -357,159 +407,203 @@ func TestDockedSplitLayoutAndDragToResize(t *testing.T) {
 }
 
 func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
-	cfg := openTestConfig(t)
-	core := newTestCore()
+	t.Run("playlist-only header without plugin tabs", func(t *testing.T) {
+		cfg := openTestConfig(t)
+		core := newTestCore()
+		ctrl := New(core, cfg, nil, beeui.AppActions{})
+		t.Cleanup(ctrl.Close)
 
-	// Create a real temp plugin dir with a sidebarTab plugin for Plugins pane testing.
-	plugDir := t.TempDir()
-	bundleDir := filepath.Join(plugDir, "demo.iinaplugin")
-	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	manifest := `{"name":"Demo Panel","identifier":"com.bee.demo","version":"1.0.0","author":{"name":"Bee"},"entry":"index.js","sidebarTab":{"name":"Demo Tab"}}`
-	if err := os.WriteFile(filepath.Join(bundleDir, "Info.json"), []byte(manifest), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bundleDir, "index.js"), []byte(""), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	pm, err := plugin.NewManager(plugDir, plugin.InstanceOptions{})
-	if err != nil {
-		t.Fatalf("plugin.NewManager: %v", err)
-	}
-	t.Cleanup(func() { _ = pm.Close() })
-	if err := pm.Enable("com.bee.demo"); err != nil {
-		t.Fatalf("plugin.Enable: %v", err)
-	}
+		videoRequested := 0
+		ctrl.SetOnVideoRequested(func() { videoRequested++ })
+		ctrl.Show(beeui.SidebarPlaylist)
 
-	var cropCalled, devToolCalled bool
-	var devToolPluginID string
-	actions := beeui.AppActions{
-		EnterInteractiveCrop: func(*player.Core) { cropCalled = true },
-		OpenPluginDevTool: func(id string) {
-			devToolCalled = true
-			devToolPluginID = id
-		},
-	}
-
-	ctrl := New(core, cfg, pm, actions)
-	t.Cleanup(ctrl.Close)
-	ctrl.Show(beeui.SidebarVideo)
-
-	testWV := &ui.TestWebView{}
-	ctrl.AttachNativeWebView("com.bee.demo", testWV)
-
-	// Verify RenderLeading() is a no-op even when a sidebar tab is showing.
-	ttLeadingOnly := ui.NewTester(func() {
-		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			ctrl.RenderLeading()
-		})
-	}, 800, 600)
-	if len(ttLeadingOnly.Texts()) != 0 {
-		t.Fatalf("expected RenderLeading() to be a no-op, got texts: %v", ttLeadingOnly.Texts())
-	}
-	ttLeadingOnly.Close()
-
-	tt := ui.NewTester(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-			ui.Box().Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
-			ctrl.RenderLeading()
-			ctrl.RenderTrailing()
-		})
-	}, 1100, 760)
-	t.Cleanup(tt.Close)
-
-	// Verify Video pane rendered in unified Trailing Sidebar and Leading Sidebar is absent.
-	if tt.HasText("Leading Sidebar") {
-		t.Fatalf("did not expect Leading Sidebar to render: %v", tt.Texts())
-	}
-	if !tt.HasText("Trailing Sidebar") || !tt.HasText("Video") || !tt.HasText("<None>") || !tt.HasText("Aspect Ratio") {
-		t.Fatalf("missing expected sidebar texts: %v", tt.Texts())
-	}
-	if got := formatTrackRow(model.Track{ID: 1, Codec: "h264", DemuxW: 1280, DemuxH: 720, DemuxFPS: 30, Default: true}); got != "No Title (h264, 1280×720, 30fps, Default)" {
-		t.Fatalf("formatTrackRow = %q, want %q", got, "No Title (h264, 1280×720, 30fps, Default)")
-	}
-
-	// Click Interactive Crop button.
-	if err := tt.Click("Interactive Crop"); err != nil {
-		t.Fatalf("Click Interactive Crop: %v", err)
-	}
-	if !cropCalled {
-		t.Fatal("expected EnterInteractiveCrop action to fire")
-	}
-
-	// Switch to Audio tab via unified header pill.
-	if err := tt.Click("Audio"); err != nil {
-		t.Fatalf("Click Audio: %v", err)
-	}
-	if !tt.HasText("Audio Equalizer") || !tt.HasText("Audio Delay") {
-		t.Fatalf("expected Audio pane controls, got %v", tt.Texts())
-	}
-
-	// Verify right sidebar has NO Subtitles tab (retired to Quick Settings Popover).
-	if tt.HasText("Subtitles") {
-		t.Fatalf("did not expect retired Subtitles tab in right sidebar: %v", tt.Texts())
-	}
-	if _, found := tt.Find("Subtitles"); found {
-		t.Fatal("expected no Subtitles button in right sidebar header")
-	}
-
-	// Verify deprecated Layout tab and legacy material/compact/position controls are completely gone.
-	for _, deprecated := range []string{"Layout", "Liquid Glass", "Compact UI", "Compact Interface", "OSC Layout", "Sidebar Position"} {
-		if tt.HasText(deprecated) {
-			t.Fatalf("did not expect deprecated control %q in sidebar: %v", deprecated, tt.Texts())
+		// Verify RenderLeading() is a no-op even when a sidebar tab is showing.
+		ttLeadingOnly := ui.NewTester(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ctrl.RenderLeading()
+			})
+		}, 800, 600)
+		if len(ttLeadingOnly.Texts()) != 0 {
+			t.Fatalf("expected RenderLeading() to be a no-op, got texts: %v", ttLeadingOnly.Texts())
 		}
-	}
+		ttLeadingOnly.Close()
 
-	// Legacy callers passing SidebarLayout safely redirect to the Video pane.
-	ctrl.Show(beeui.SidebarLayout)
-	tt.Frame()
-	if !tt.HasText("Aspect Ratio") || tt.HasText("Liquid Glass") {
-		t.Fatalf("expected Show(SidebarLayout) to render Video pane, got %v", tt.Texts())
-	}
+		tt := ui.NewTester(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+				ui.Box().Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+				ctrl.RenderLeading()
+				ctrl.RenderTrailing()
+			})
+		}, 1100, 760)
+		t.Cleanup(tt.Close)
 
-	// Switch directly to Playlist inside the unified right sidebar via header pill.
-	if err := tt.Click("Playlist"); err != nil {
-		t.Fatalf("Click Playlist: %v", err)
-	}
-	if !tt.HasText("Episode 1") {
-		t.Fatalf("expected playlist items in unified right sidebar, got %v", tt.Texts())
-	}
+		// Verify calm minimal Playlist header (no redundant 1-item segmented tab switcher pill).
+		if tt.HasText("Leading Sidebar") {
+			t.Fatalf("did not expect Leading Sidebar to render: %v", tt.Texts())
+		}
+		if !tt.HasText("Trailing Sidebar") || !tt.HasText("Playlist") || !tt.HasText("Episode 1") {
+			t.Fatalf("missing expected playlist sidebar texts: %v", tt.Texts())
+		}
+		if _, found := tt.Find("Sidebar Playlist Header"); !found {
+			t.Fatal("expected minimal Sidebar Playlist Header when no plugin tabs exist")
+		}
+		if _, found := tt.Find("Sidebar Tab Switcher"); found {
+			t.Fatal("did not expect redundant segmented Sidebar Tab Switcher when no plugin tabs exist")
+		}
+		if _, found := tt.Find("Plugins"); found {
+			t.Fatal("did not expect Plugins tab button when no plugin tabs exist")
+		}
 
-	// Switch directly to Chapters inside the unified right sidebar via header pill.
-	if err := tt.Click("Chapters"); err != nil {
-		t.Fatalf("Click Chapters: %v", err)
-	}
-	if !tt.HasText("Main Story") {
-		t.Fatalf("expected chapter list rendered, got %v", tt.Texts())
-	}
+		// Verify Video, Audio, Subtitles, Chapters, and deprecated Layout controls are completely gone.
+		for _, retired := range []string{"Video", "Audio", "Subtitles", "Chapters", "Layout", "Aspect Ratio", "Liquid Glass", "Compact UI", "Compact Interface", "OSC Layout", "Sidebar Position"} {
+			if tt.HasText(retired) {
+				t.Fatalf("did not expect retired text %q in right sidebar: %v", retired, tt.Texts())
+			}
+			if _, found := tt.Find(retired); found {
+				t.Fatalf("did not expect retired button %q in right sidebar", retired)
+			}
+		}
 
-	// Switch to Plugins tab via unified header pill and verify WebView + DevTool button.
-	if err := tt.Click("Plugins"); err != nil {
-		t.Fatalf("Click Plugins: %v", err)
-	}
-	if !tt.HasText("Demo Tab") {
-		t.Fatalf("expected plugin tab name, got %v", tt.Texts())
-	}
-	if err := tt.Click("DevTool"); err != nil {
-		t.Fatalf("Click DevTool: %v", err)
-	}
-	if !devToolCalled || devToolPluginID != "com.bee.demo" {
-		t.Fatalf("expected DevTool callback for com.bee.demo, got (%v, %q)", devToolCalled, devToolPluginID)
-	}
+		// Legacy callers passing SidebarVideo or SidebarLayout delegate cleanly without disturbing Playlist.
+		ctrl.Show(beeui.SidebarVideo)
+		ctrl.Show(beeui.SidebarLayout)
+		tt.Frame()
+		if videoRequested != 2 || !ctrl.IsShowing(beeui.SidebarPlaylist) || !tt.HasText("Episode 1") {
+			t.Fatalf("expected legacy Video/Layout calls to delegate cleanly: count=%d showingPlaylist=%v texts=%v",
+				videoRequested, ctrl.IsShowing(beeui.SidebarPlaylist), tt.Texts())
+		}
 
-	// Check reactive graph hygiene!
-	if u := tt.Untracked(); len(u) > 0 {
-		t.Errorf("untracked signal reads: %v", u)
-	}
-	if ow := tt.OwnedWrites(); len(ow) > 0 {
-		t.Errorf("owned signal writes: %v", ow)
-	}
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked signal reads: %v", u)
+		}
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("owned signal writes: %v", ow)
+		}
+	})
+
+	t.Run("playlist and plugins 2-tab glass switcher when plugin tabs exist", func(t *testing.T) {
+		cfg := openTestConfig(t)
+		core := newTestCore()
+
+		// Create a real temp plugin dir with a sidebarTab plugin for Plugins pane testing.
+		plugDir := t.TempDir()
+		bundleDir := filepath.Join(plugDir, "demo.iinaplugin")
+		if err := os.MkdirAll(bundleDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"name":"Demo Panel","identifier":"com.bee.demo","version":"1.0.0","author":{"name":"Bee"},"entry":"index.js","sidebarTab":{"name":"Demo Tab"}}`
+		if err := os.WriteFile(filepath.Join(bundleDir, "Info.json"), []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bundleDir, "index.js"), []byte(""), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pm, err := plugin.NewManager(plugDir, plugin.InstanceOptions{})
+		if err != nil {
+			t.Fatalf("plugin.NewManager: %v", err)
+		}
+		t.Cleanup(func() { _ = pm.Close() })
+		if err := pm.Enable("com.bee.demo"); err != nil {
+			t.Fatalf("plugin.Enable: %v", err)
+		}
+
+		var devToolCalled bool
+		var devToolPluginID string
+		actions := beeui.AppActions{
+			OpenPluginDevTool: func(id string) {
+				devToolCalled = true
+				devToolPluginID = id
+			},
+		}
+
+		ctrl := New(core, cfg, pm, actions)
+		t.Cleanup(ctrl.Close)
+		ctrl.Show(beeui.SidebarPlaylist)
+
+		testWV := &ui.TestWebView{}
+		ctrl.AttachNativeWebView("com.bee.demo", testWV)
+
+		tt := ui.NewTester(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+				ui.Box().Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+				ctrl.RenderLeading()
+				ctrl.RenderTrailing()
+			})
+		}, 1100, 760)
+		t.Cleanup(tt.Close)
+
+		// Verify 2-tab glass switcher (Playlist | Plugins) is shown and NO Video/Audio/Subtitles/Chapters tabs exist.
+		if _, found := tt.Find("Sidebar Tab Switcher"); !found {
+			t.Fatal("expected Sidebar Tab Switcher when plugin tabs exist")
+		}
+		if _, found := tt.Find("Sidebar Playlist Header"); found {
+			t.Fatal("did not expect playlist-only header when plugin tabs exist")
+		}
+		for _, retired := range []string{"Video", "Audio", "Subtitles", "Chapters", "Layout"} {
+			if tt.HasText(retired) {
+				t.Fatalf("did not expect retired %s tab in right sidebar: %v", retired, tt.Texts())
+			}
+			if _, found := tt.Find(retired); found {
+				t.Fatalf("expected no %s button in right sidebar header", retired)
+			}
+		}
+		for _, activeTab := range []string{"Playlist", "Plugins"} {
+			if _, found := tt.Find(activeTab); !found {
+				t.Fatalf("expected %s button in right sidebar header", activeTab)
+			}
+		}
+		if !tt.HasText("Episode 1") {
+			t.Fatalf("expected playlist items in unified right sidebar, got %v", tt.Texts())
+		}
+
+		// Switch to Plugins tab via unified header pill and verify WebView + DevTool button.
+		if err := tt.Click("Plugins"); err != nil {
+			t.Fatalf("Click Plugins: %v", err)
+		}
+		if !tt.HasText("Demo Tab") {
+			t.Fatalf("expected plugin tab name, got %v", tt.Texts())
+		}
+		if err := tt.Click("DevTool"); err != nil {
+			t.Fatalf("Click DevTool: %v", err)
+		}
+		if !devToolCalled || devToolPluginID != "com.bee.demo" {
+			t.Fatalf("expected DevTool callback for com.bee.demo, got (%v, %q)", devToolCalled, devToolPluginID)
+		}
+
+		// Switch back to Playlist via header pill.
+		if err := tt.Click("Playlist"); err != nil {
+			t.Fatalf("Click Playlist: %v", err)
+		}
+		if !tt.HasText("Episode 1") {
+			t.Fatalf("expected playlist items after switching back to Playlist, got %v", tt.Texts())
+		}
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked signal reads: %v", u)
+		}
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("owned signal writes: %v", ow)
+		}
+	})
 }
 
 func TestSidebarMouseWheelScrollAndTranslucentControls(t *testing.T) {
 	cfg := openTestConfig(t)
 	core := newTestCore()
+	items := make([]model.PlaylistItem, 25)
+	for i := range items {
+		items[i] = model.PlaylistItem{
+			Filename:  fmt.Sprintf("/movies/ep%02d.mkv", i+1),
+			Title:     fmt.Sprintf("Episode %02d", i+1),
+			Duration:  1440,
+			IsCurrent: i == 0,
+			IsPlaying: i == 0,
+		}
+	}
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.Playlist = items
+	})
+
 	ctrl := New(core, cfg, nil, beeui.AppActions{})
 	t.Cleanup(ctrl.Close)
 
@@ -521,9 +615,9 @@ func TestSidebarMouseWheelScrollAndTranslucentControls(t *testing.T) {
 		t.Fatalf("expected inputHoverBg more visible than inputBg: %+v vs %+v", cinemaSidebarTokens.inputHoverBg, cinemaSidebarTokens.inputBg)
 	}
 
-	ctrl.Show(beeui.SidebarAudio)
+	ctrl.Show(beeui.SidebarPlaylist)
 
-	// Render inside a short window (420px tall) so the Audio pane overflows and must scroll.
+	// Render inside a short window (420px tall) so the Playlist list overflows and must scroll.
 	tt := ui.NewTester(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
 			ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
@@ -532,62 +626,35 @@ func TestSidebarMouseWheelScrollAndTranslucentControls(t *testing.T) {
 	}, 900, 420)
 	t.Cleanup(tt.Close)
 
-	scrollRect, ok := tt.Find("Sidebar Quick Settings Scroll")
+	listRect, ok := tt.Find("Playlist Items")
 	if !ok {
-		t.Fatal("expected Sidebar Quick Settings Scroll container")
+		t.Fatal("expected Playlist Items list container")
 	}
-	if scrollRect.H <= 0 || scrollRect.H >= 420 {
-		t.Fatalf("expected scroll container height bounded below window height 420, got %+v", scrollRect)
+	if listRect.H <= 0 || listRect.H >= 420 {
+		t.Fatalf("expected playlist list height bounded below window height 420, got %+v", listRect)
 	}
-
-	scrollState := ctrl.scrollStateForQuickTab(beeui.SidebarAudio)
-	if scrollState.MaxY() <= 0 {
-		t.Fatalf("expected Audio pane to overflow vertically in 420px window, got MaxY=%v", scrollState.MaxY())
-	}
-	if scrollState.Y() != 0 {
-		t.Fatalf("expected initial scroll Y=0, got %v", scrollState.Y())
+	ep1Before, ok := tt.Find("Episode 01")
+	if !ok {
+		t.Fatalf("expected Episode 01 initially visible, texts=%v", tt.Texts())
 	}
 
-	// Send mouse wheel / trackpad scroll down over the sidebar scroll viewport.
-	center := ui.Point{X: scrollRect.X + scrollRect.W/2, Y: scrollRect.Y + scrollRect.H/2}
-	tt.Scroll(center, 0, 120)
-	if scrollState.Y() <= 0 {
-		t.Fatalf("expected mouse-wheel scroll down to advance sidebar scroll Y > 0, got %v", scrollState.Y())
+	// Send mouse wheel / trackpad scroll down over the playlist list viewport.
+	center := ui.Point{X: listRect.X + listRect.W/2, Y: listRect.Y + listRect.H/2}
+	tt.Scroll(center, 0, 240)
+	if ep1After, stillFound := tt.Find("Episode 01"); stillFound && ep1After.Y >= ep1Before.Y-10 {
+		t.Fatalf("expected mouse-wheel scroll down to move Episode 01 upward, beforeY=%v afterY=%v", ep1Before.Y, ep1After.Y)
+	}
+
+	// Scroll down further to bring late episodes into view.
+	tt.Scroll(center, 0, 900)
+	if !tt.HasText("Episode 25") {
+		t.Fatalf("expected Episode 25 visible after scrolling playlist down, texts=%v", tt.Texts())
 	}
 
 	// Scroll back up to top.
-	scrolledY := scrollState.Y()
-	tt.Scroll(center, 0, -scrolledY)
-	if scrollState.Y() >= scrolledY {
-		t.Fatalf("expected mouse-wheel scroll up to decrease sidebar scroll Y from %v, got %v", scrolledY, scrollState.Y())
-	}
-
-	// Scroll down to bring Audio Delay Stepper and Audio EQ Preset into the 420px viewport and interact with them.
-	tt.Scroll(center, 0, 360)
-
-	// Verify translucent sidebarStepper increments and decrements Audio Delay cleanly.
-	if err := tt.Click("Audio Delay Stepper Increment"); err != nil {
-		t.Fatalf("Click Audio Delay Stepper Increment: %v", err)
-	}
-	if !tt.HasText("+0.05s") {
-		t.Fatalf("expected Audio Delay to increment to +0.05s, texts=%v", tt.Texts())
-	}
-	if err := tt.Click("Audio Delay Stepper Decrement"); err != nil {
-		t.Fatalf("Click Audio Delay Stepper Decrement: %v", err)
-	}
-	if !tt.HasText("+0.00s") {
-		t.Fatalf("expected Audio Delay to decrement back to +0.00s, texts=%v", tt.Texts())
-	}
-
-	// Verify translucent sidebarSelect popup opens and updates selection cleanly.
-	if err := tt.Click("Audio EQ Preset"); err != nil {
-		t.Fatalf("Click Audio EQ Preset select: %v", err)
-	}
-	if err := tt.Click("Rock"); err != nil {
-		t.Fatalf("Click Rock option: %v", err)
-	}
-	if !tt.HasText("Rock") {
-		t.Fatalf("expected Audio EQ Preset trigger to display Rock, texts=%v", tt.Texts())
+	tt.Scroll(center, 0, -1200)
+	if !tt.HasText("Episode 01") {
+		t.Fatalf("expected Episode 01 visible again after scrolling back up, texts=%v", tt.Texts())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -631,7 +698,7 @@ func TestSidebarAlignedHeaderAndImmediateDragResize(t *testing.T) {
 
 		// When the user opens the sidebar, then its first control aligns below
 		// the titlebar and the clipped panel stays flush with the video stage.
-		ctrl.Show(beeui.SidebarVideo)
+		ctrl.Show(beeui.SidebarPlaylist)
 		tt.Frame()
 		tt.Advance(100 * time.Millisecond)
 		slot, _ := tt.Find("Sidebar Slot")

@@ -3,6 +3,8 @@ package player
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
@@ -260,24 +263,208 @@ func TestMPVPreferencesOffscreen(t *testing.T) {
 
 }
 
+func TestGlobalMediaPreferencesOffscreen(t *testing.T) {
+	settings := []struct {
+		key         config.Key
+		name        string
+		saved, live any
+		startup     string
+		updated     string
+	}{
+		{config.KeyVideoAspect, "video-aspect-override", " 2.35 : 1 ", "4:3", "2.35", "1.333333"},
+		{config.KeyVideoCrop, "video-crop", "800x600+20+10", "None", "800x600+20+10", ""},
+		{config.KeyVideoRotate, "video-rotate", 180, -90, "180", "270"},
+		{config.KeyVideoDeinterlace, "deinterlace", true, false, "yes", "no"},
+		{config.KeyVideoContrast, "contrast", 42, -101, "42", "-100"},
+		{config.KeyVideoBrightness, "brightness", -24, 101, "-24", "100"},
+		{config.KeyVideoSaturation, "saturation", 63, -37, "63", "-37"},
+		{config.KeyVideoGamma, "gamma", -81, 36, "-81", "36"},
+		{config.KeyVideoHue, "hue", 16, -27, "16", "-27"},
+		{config.KeyAudioDelay, "audio-delay", -0.25, 14.0, "-0.25", "12"},
+		{config.KeySubVisible, "sub-visibility", false, true, "no", "yes"},
+		{config.KeySecondSubVisible, "secondary-sub-visibility", false, true, "no", "yes"},
+		{config.KeySubScale, "sub-scale", 2.5, 10.0, "2.5", "4"},
+		{config.KeySubDelay, "sub-delay", 1.25, -13.0, "1.25", "-12"},
+	}
+	cfg := preferenceTestStore(t)
+	startup, updated := make(map[string]string), make(map[string]string)
+	for _, pref := range settings {
+		setTestPreference(t, cfg, pref.key, pref.saved)
+		startup[pref.name], updated[pref.name] = pref.startup, pref.updated
+	}
+	players := []*Core{startOffscreenPreferenceCore(t, cfg, nil), startOffscreenPreferenceCore(t, cfg, nil)}
+	for _, core := range players {
+		expectMPVPreferences(t, core, startup)
+	}
+	for _, pref := range settings {
+		setTestPreference(t, cfg, pref.key, pref.live)
+	}
+	for _, core := range players {
+		expectMPVPreferences(t, core, updated)
+	}
+
+	for _, aspect := range []string{"Default", "-1", "", "2:0", "NaN", "100:1"} {
+		setTestPreference(t, cfg, config.KeyVideoAspect, "2.35")
+		setTestPreference(t, cfg, config.KeyVideoAspect, aspect)
+		expectMPVPreferences(t, players[0], map[string]string{"video-aspect-override": "-1"})
+	}
+	setTestPreference(t, cfg, config.KeySubScale, 0.1)
+	expectMPVPreferences(t, players[0], map[string]string{"sub-scale": "0.25"})
+	setTestPreference(t, cfg, config.KeySubScale, -1)
+	expectMPVPreferences(t, players[0], map[string]string{"sub-scale": "1"})
+}
+
+func TestGlobalCropPresetTracksVideoSizeOffscreen(t *testing.T) {
+	cfg := preferenceTestStore(t)
+	setTestPreference(t, cfg, config.KeyPauseWhenOpen, true)
+	setTestPreference(t, cfg, config.KeyVideoCrop, "4:3")
+	core := startOffscreenPreferenceCore(t, cfg, nil)
+	expectMPVPreferences(t, core, map[string]string{"video-crop": ""})
+
+	expectNextOpenPause(t, core, "av://lavfi:color=c=red:s=160x90:r=24", true)
+	waitBehavior(t, core, func(s Snapshot) bool { return s.Crop == "120x90+20+0" })
+	setTestPreference(t, cfg, config.KeyVideoCrop, "5:4")
+	expectMPVPreferences(t, core, map[string]string{"video-crop": "113x90+23+0"})
+	expectNextOpenPause(t, core, "av://lavfi:color=c=red:s=320x160:r=24", true)
+	waitBehavior(t, core, func(s Snapshot) bool { return s.Crop == "200x160+60+0" })
+	setTestPreference(t, cfg, config.KeyVideoCrop, "")
+	expectMPVPreferences(t, core, map[string]string{"video-crop": ""})
+}
+
+func TestGlobalMediaFiltersOffscreen(t *testing.T) {
+	cfg := preferenceTestStore(t)
+	setTestPreference(t, cfg, config.KeyVideoFlipHorizontal, true)
+	setTestPreference(t, cfg, config.KeyVideoFlipVertical, true)
+	eq := model.AudioEQ{Preset: "Rock", Gains: config.AudioEQPresets[1].Gains}
+	if err := config.WriteAudioEQ(cfg, eq.Preset, eq.Gains); err != nil {
+		t.Fatal(err)
+	}
+	core := startOffscreenPreferenceCore(t, cfg, map[string]string{
+		"vf": "hflip,@user-vflip:vflip,@beeplayer-hflip:hflip",
+		"af": "@user-volume:volume=0.5",
+	})
+	checkEQ := func(want model.AudioEQ) {
+		t.Helper()
+		if got := core.Info.Snapshot().AudioEQ; got != want {
+			t.Errorf("AudioEQ = %+v, want %+v", got, want)
+		}
+	}
+	startupVF := requireMPVFilters(t, core, "vf", "hflip", "@user-vflip", "@beeplayer-hflip", "@beeplayer-vflip")
+	startupAF := requireMPVFilters(t, core, "af", "@user-volume", "@beeplayer-eq")
+	graph := startupAF[1].Params["graph"]
+	if strings.Count(graph, "equalizer=") != 10 || !strings.Contains(graph, "f=31.25:t=o:w=1:g=5") {
+		t.Fatalf("startup EQ graph = %q", graph)
+	}
+	checkEQ(eq)
+
+	for _, flip := range []struct {
+		key config.Key
+		set func(bool) error
+	}{
+		{config.KeyVideoFlipHorizontal, core.SetFlipHorizontal},
+		{config.KeyVideoFlipVertical, core.SetFlipVertical},
+	} {
+		if err := flip.set(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := requireMPVFilters(t, core, "vf", "hflip", "@user-vflip", "@beeplayer-hflip", "@beeplayer-vflip"); !reflect.DeepEqual(got, startupVF) {
+		t.Errorf("idempotent enable changed vf: %v", got)
+	}
+	setTestPreference(t, cfg, config.KeyVideoFlipHorizontal, false)
+	requireMPVFilters(t, core, "vf", "hflip", "@user-vflip", "@beeplayer-vflip")
+	if err := core.SetFlipHorizontal(false); err != nil {
+		t.Fatal(err)
+	}
+	setTestPreference(t, cfg, config.KeyVideoFlipVertical, false)
+	if err := core.SetFlipVertical(false); err != nil {
+		t.Fatal(err)
+	}
+	if got := requireMPVFilters(t, core, "vf", "hflip", "@user-vflip"); !reflect.DeepEqual(got, startupVF[:2]) {
+		t.Errorf("disabling flips changed user filters: %v", got)
+	}
+	setTestPreference(t, cfg, config.KeyVideoFlipVertical, true)
+	requireMPVFilters(t, core, "vf", "hflip", "@user-vflip", "@beeplayer-vflip")
+	setTestPreference(t, cfg, config.KeyVideoFlipHorizontal, true)
+	requireMPVFilters(t, core, "vf", "hflip", "@user-vflip", "@beeplayer-vflip", "@beeplayer-hflip")
+
+	eq.Preset = "Custom"
+	setTestPreference(t, cfg, config.KeyAudioEQPreset, eq.Preset)
+	checkEQ(eq)
+	if got := requireMPVFilters(t, core, "af", "@user-volume", "@beeplayer-eq"); !reflect.DeepEqual(got, startupAF) {
+		t.Errorf("renaming the preset changed af: %v", got)
+	}
+
+	eq.Gains[9] = -6.25
+	setTestPreference(t, cfg, config.KeyAudioEQGains, eq.Gains)
+	checkEQ(eq)
+	liveAF := requireMPVFilters(t, core, "af", "@user-volume", "@beeplayer-eq")
+	if !strings.Contains(liveAF[1].Params["graph"], "f=16000:t=o:w=1:g=-6.25") {
+		t.Errorf("live EQ graph = %q", liveAF[1].Params["graph"])
+	}
+	if err := config.WriteAudioEQ(cfg, "Flat", [10]float64{}); err != nil {
+		t.Fatal(err)
+	}
+	checkEQ(model.AudioEQ{Preset: "Flat"})
+	if err := core.ResetAudioEQ(); err != nil {
+		t.Fatal(err)
+	}
+	if got := requireMPVFilters(t, core, "af", "@user-volume"); !reflect.DeepEqual(got, startupAF[:1]) {
+		t.Errorf("resetting EQ changed user filters: %v", got)
+	}
+}
+
+func requireMPVFilters(t *testing.T, core *Core, property string, want ...string) []model.Filter {
+	t.Helper()
+	raw, err := core.MPV.GetNode(property)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filters, err := mpv.DecodeFilters(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, filter := range filters {
+		name := filter.Name
+		if filter.Label != "" {
+			name = "@" + filter.Label
+		}
+		names = append(names, name)
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("%s = %v, want %v", property, names, want)
+	}
+	return filters
+}
+
 func offscreenPreferenceCore(t *testing.T) (*Core, *config.Store) {
+	t.Helper()
+	cfg := preferenceTestStore(t)
+	return startOffscreenPreferenceCore(t, cfg, nil), cfg
+}
+
+func startOffscreenPreferenceCore(t *testing.T, cfg *config.Store, extraOptions map[string]string) *Core {
 	t.Helper()
 	lib, err := mpv.LoadLibrary()
 	if err != nil {
 		t.Skipf("libmpv unavailable: %v", err)
 	}
-	cfg := preferenceTestStore(t)
 	level, enabled := logger.Default().Level(), logger.Default().Enabled()
 	t.Cleanup(func() { logger.Default().SetLevel(level); logger.Default().SetEnabled(enabled) })
+	options := map[string]string{"vo": "null", "ao": "null", "force-window": "no"}
+	for key, value := range extraOptions {
+		options[key] = value
+	}
 	core := NewCore(1, CoreDeps{
 		Config: cfg, MPV: mpv.NewNativeController(lib),
-		PreInitOptions: map[string]string{"vo": "null", "ao": "null", "force-window": "no"},
+		PreInitOptions: options,
 	})
 	t.Cleanup(core.Shutdown)
 	if err := core.Start(); err != nil {
 		t.Fatal(err)
 	}
-	return core, cfg
+	return core
 }
 
 func expectNextOpenPause(t *testing.T, core *Core, uri string, want bool) {

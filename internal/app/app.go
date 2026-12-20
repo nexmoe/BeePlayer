@@ -11,6 +11,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
+	"github.com/nexmoe/BeePlayer/internal/netutil"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
@@ -72,6 +73,7 @@ type Application struct {
 	menuOff           func()
 	cachePrefOff      func()
 	updatePrefOff     func()
+	proxyPrefOff      func()
 	suppressedLaunch  map[string]int
 	shutdown          sync.Once
 	shutdownErr       error
@@ -97,11 +99,14 @@ func NewApplication(dir string) (*Application, error) {
 	if err != nil {
 		return nil, err
 	}
+	proxyPrefOff := netutil.BindProxyPreference(func() string { return cfg.String(config.KeyHttpProxy) })
 	plugins, err := plugin.NewManager(filepath.Join(dir, "plugins"), plugin.InstanceOptions{DataDir: filepath.Join(dir, "plugin-data"), TempDir: filepath.Join(dir, "plugin-tmp")})
 	if err != nil {
+		proxyPrefOff()
 		return nil, err
 	}
 	a := &Application{Config: cfg, History: history, Filters: config.NewFilterStore(cfg), Secrets: config.NewSecretsStore("io.beeplayer.app"), Keybinds: keybind.NewManager(filepath.Join(dir, "keybindings")), Subtitles: subtitle.NewRegistry(subtitle.NewShooterProvider("", nil), subtitle.NewAssrtProvider("", "", nil), subtitle.NewOpenSubProvider("", "", "BeePlayer", nil)), YTDLP: &subtitle.YTDLPManager{DataDir: dir}, FFmpeg: ffmpeg.NewController(), ThumbnailCache: cache, CacheManager: cache.Manager(), Hardware: platform.NewHardwareProbe(), Extras: platform.NewPlatformExtras(), Positioner: platform.NewWindowPositioner(), Plugins: plugins, Sessions: make(map[int]*PlayerSession), overlays: make(map[string][]*pluginWebHost), dataDir: dir}
+	a.proxyPrefOff = proxyPrefOff
 	a.bindThumbnailCacheLimit()
 	a.PluginMenus = menu.NewPluginMenuRegistry(func() {
 		if a.Menu != nil {
@@ -138,6 +143,9 @@ func (a *Application) Shutdown() error {
 		}
 		if a.Players != nil {
 			a.Players.ShutdownAll(10 * time.Second)
+		}
+		if a.proxyPrefOff != nil {
+			defer a.proxyPrefOff()
 		}
 		if a.Plugins != nil {
 			if err := a.Plugins.Close(); a.shutdownErr == nil {

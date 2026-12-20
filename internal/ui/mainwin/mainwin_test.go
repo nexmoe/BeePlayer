@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
@@ -301,10 +302,11 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 	if err := tt.Click("Current Chapter"); err != nil {
 		t.Fatalf("click Current Chapter: %v", err)
 	}
-	if !sidebars.IsShowing(appuib.SidebarChapters) {
-		t.Fatal("expected clicking Current Chapter to open right Sidebar on Chapters tab")
+	if !mw.chaptersPopoverOpen.Peek() || sidebars.IsShowing(appuib.SidebarChapters) {
+		t.Fatalf("expected clicking Current Chapter to open Chapters Popover (not sidebar): pop=%v sb=%v",
+			mw.chaptersPopoverOpen.Peek(), sidebars.IsShowing(appuib.SidebarChapters))
 	}
-	sidebars.HideAll()
+	mw.chaptersPopoverOpen.Set(false)
 	tt.Frame()
 
 	// 3. Hover speaker opens volume popover with Volume slider
@@ -831,7 +833,7 @@ func TestSideBySideSplitLayoutAndLiveSidebarDragResize(t *testing.T) {
 	}
 
 	// 2. Open right sidebar (300px): Video Stage shrinks to 660px side-by-side with zero overlap
-	sidebars.Show(appuib.SidebarAudio)
+	sidebars.Show(appuib.SidebarPlaylist)
 	tt.Frame()
 
 	stageBox, ok = tt.Find("Video Stage")
@@ -910,7 +912,7 @@ func TestSidebarMouseWheelAndTrackpadScrollNotSwallowedByMainWindow(t *testing.T
 	tt := ui.NewTester(mw.View, 960, 540)
 	t.Cleanup(tt.Close)
 
-	sidebars.Show(appuib.SidebarAudio)
+	sidebars.Show(appuib.SidebarPlaylist)
 	tt.Frame()
 
 	bodyBox, ok := tt.Find("Sidebar Body")
@@ -1202,7 +1204,7 @@ func TestTitlebarTitleDeadCenterWithAsymmetricInsetsAndSidebar(t *testing.T) {
 	}
 
 	// 4. Right sidebar open (300px -> Video Stage is 660px): title stays dead-center over Video Stage (330px).
-	sidebars.Show(appuib.SidebarAudio)
+	sidebars.Show(appuib.SidebarPlaylist)
 	tt.Frame()
 	headerBox, _ := tt.Find("Window Titlebar")
 	if math.Abs(float64(headerBox.W-660)) > 1.0 {
@@ -1295,7 +1297,7 @@ func TestSidebarCaseAWindowExpandZeroVideoShrinkAndSmoothOpenClose(t *testing.T)
 		}
 
 		// When the user opens the drawer, then each revealed pixel fills the new window area.
-		ctrl.Show(appuib.SidebarAudio)
+		ctrl.Show(appuib.SidebarPlaylist)
 		tt.Frame()
 		for _, width := range []int{800, 860, 950, 1040, 1100} {
 			checkFrame(width)
@@ -1320,7 +1322,7 @@ func TestSidebarCaseAWindowExpandZeroVideoShrinkAndSmoothOpenClose(t *testing.T)
 		}
 
 		// When the user changes direction mid-close, then the window reopens to the same size.
-		ctrl.Show(appuib.SidebarAudio)
+		ctrl.Show(appuib.SidebarPlaylist)
 		tt.Frame()
 		fw.FlushPendingResize()
 		ctrl.HideAll()
@@ -1359,7 +1361,7 @@ func TestSidebarFallsBackWhenWindowManagerDeclinesFrame(t *testing.T) {
 		t.Cleanup(tt.Close)
 
 		// When the user opens the sidebar but the viewport does not grow.
-		ctrl.Show(appuib.SidebarAudio)
+		ctrl.Show(appuib.SidebarPlaylist)
 		tt.Frame()
 		start, _ := tt.Find("Video Stage")
 		if start.W != 800 {
@@ -1407,7 +1409,7 @@ func TestSidebarCaseBNarrowAndFullscreenSmoothWidthTransition(t *testing.T) {
 			t.Cleanup(tt.Close)
 
 			// OPEN: Video Stage glides monotonically narrower from winW -> winW-360 with zero jump/reversal.
-			ctrl.Show(appuib.SidebarAudio)
+			ctrl.Show(appuib.SidebarPlaylist)
 			tt.Frame()
 			prevStageW := float32(tc.winW)
 			var seenMidOpen bool
@@ -1530,16 +1532,12 @@ func TestVideoElementNeverRemountsAcrossSidebarToggles(t *testing.T) {
 		t.Fatalf("expected permanently mounted Sidebar Slot with W=0 when closed, got %+v ok=%v", slotClosed, okSlot)
 	}
 
-	// Open -> switch tabs -> close -> reopen: Video Stage & ui.Video keep identical tree identity (never remounted).
-	ctrl.Show(appuib.SidebarVideo)
-	tt.Advance(300 * time.Millisecond)
-	ctrl.Show(appuib.SidebarAudio)
-	tt.Frame()
+	// Open -> close -> reopen: Video Stage & ui.Video keep identical tree identity (never remounted).
 	ctrl.Show(appuib.SidebarPlaylist)
-	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
 	ctrl.HideAll()
 	tt.Advance(300 * time.Millisecond)
-	ctrl.Show(appuib.SidebarChapters)
+	ctrl.Show(appuib.SidebarPlaylist)
 	tt.Advance(300 * time.Millisecond)
 
 	if mw.videoStage != initialStage {
@@ -1570,11 +1568,13 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 	backend := &stubSpeedMPVBackend{}
 	core.MPV = mpv.NewController(backend)
 
-	prefsOpened := false
+	var openedSettingsPages []string
 	pipToggled := false
 	loadExtCalled := false
 	searchOnlineCalled := false
-	mw.actions.OpenSettingsWindow = func(string) { prefsOpened = true }
+	mw.actions.OpenSettingsWindow = func(page string) {
+		openedSettingsPages = append(openedSettingsPages, page)
+	}
 	mw.actions.TogglePIP = func(*player.Core) { pipToggled = true }
 	mw.actions.LoadExternalSubDialog = func(*player.Core) { loadExtCalled = true }
 	mw.actions.ShowOnlineSubChooser = func(*player.Core) { searchOnlineCalled = true }
@@ -1697,18 +1697,47 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 		t.Fatalf("click Hardware Decoding: %v", err)
 	}
 
-	// 5. Navigation rows open the right Sidebar tabs and close the popover.
+	// 5. Video Settings opens global Settings -> Video and closes the popover (never opens retired Video sidebar).
 	if err := tt.Click("Video Settings"); err != nil {
 		t.Fatalf("click Video Settings: %v", err)
 	}
 	if mw.settingsPopoverOpen.Peek() {
 		t.Fatal("expected Quick Settings Popover closed after clicking Video Settings")
 	}
-	if !ctrl.IsShowing(appuib.SidebarVideo) {
-		t.Fatal("expected right Sidebar opened to Video tab")
+	if ctrl.IsAnyShowing() || ctrl.IsShowing(appuib.SidebarVideo) {
+		t.Fatal("expected Video Settings NOT to open retired right Sidebar Video tab")
 	}
-	ctrl.HideAll()
-	tt.Advance(300 * time.Millisecond)
+	if len(openedSettingsPages) != 1 || openedSettingsPages[0] != "video" {
+		t.Fatalf("expected OpenSettingsWindow(%q), got %v", "video", openedSettingsPages)
+	}
+
+	// Legacy video-panel command and SidebarVideo/SidebarLayout requests also route to Settings -> Video
+	// and close any open popovers without opening a sidebar tab.
+	if err := tt.Click("Quick Settings"); err != nil {
+		t.Fatalf("reopen Quick Settings before video-panel: %v", err)
+	}
+	if !core.HandleIINACommand("video-panel") {
+		t.Fatal("expected video-panel command handled")
+	}
+	if mw.settingsPopoverOpen.Peek() || ctrl.IsAnyShowing() {
+		t.Fatalf("expected video-panel to close popover without opening sidebar: open=%v sb=%v",
+			mw.settingsPopoverOpen.Peek(), ctrl.IsAnyShowing())
+	}
+	ctrl.Show(appuib.SidebarVideo)
+	ctrl.Toggle(appuib.SidebarVideo)
+	ctrl.Show(appuib.SidebarLayout)
+	ctrl.Toggle(appuib.SidebarLayout)
+	if ctrl.IsAnyShowing() {
+		t.Fatal("expected legacy SidebarVideo/SidebarLayout requests not to open right sidebar")
+	}
+	if len(openedSettingsPages) != 6 {
+		t.Fatalf("expected 6 OpenSettingsWindow(%q) calls total, got %v", "video", openedSettingsPages)
+	}
+	for i, page := range openedSettingsPages {
+		if page != "video" {
+			t.Fatalf("openedSettingsPages[%d] = %q, want %q", i, page, "video")
+		}
+	}
 
 	if err := tt.Click("Quick Settings"); err != nil {
 		t.Fatalf("reopen Quick Settings for Audio: %v", err)
@@ -1716,11 +1745,12 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 	if err := tt.Click("Audio Track"); err != nil {
 		t.Fatalf("click Audio Track: %v", err)
 	}
-	if !ctrl.IsShowing(appuib.SidebarAudio) || mw.settingsPopoverOpen.Peek() {
-		t.Fatal("expected right Sidebar opened to Audio tab and popover closed")
+	if !mw.settingsPopoverOpen.Peek() || mw.settingsPopoverPage.Peek() != components.QuickSettingsPageAudio || ctrl.IsAnyShowing() {
+		t.Fatalf("expected Audio Track to drill into QuickSettingsPageAudio without opening sidebar: open=%v page=%v sb=%v",
+			mw.settingsPopoverOpen.Peek(), mw.settingsPopoverPage.Peek(), ctrl.IsAnyShowing())
 	}
-	ctrl.HideAll()
-	tt.Advance(300 * time.Millisecond)
+	mw.closeSettingsPopover()
+	tt.Frame()
 
 	// 6. Clicking CC button opens Primary Subtitle directly; Load External & Search Online fire cleanly,
 	// and reopening via Quick Settings resets back to Root level.
@@ -1776,11 +1806,12 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 	if err := tt.Click("Quick Settings"); err != nil {
 		t.Fatalf("reopen Quick Settings for Preferences: %v", err)
 	}
+	beforePrefs := len(openedSettingsPages)
 	if err := tt.Click("Preferences…"); err != nil {
 		t.Fatalf("click Preferences…: %v", err)
 	}
-	if !prefsOpened || mw.settingsPopoverOpen.Peek() {
-		t.Fatalf("expected Preferences opened and popover closed: prefs=%v open=%v", prefsOpened, mw.settingsPopoverOpen.Peek())
+	if len(openedSettingsPages) != beforePrefs+1 || openedSettingsPages[beforePrefs] != "" || mw.settingsPopoverOpen.Peek() {
+		t.Fatalf("expected Preferences opened with empty page and popover closed: pages=%v open=%v", openedSettingsPages, mw.settingsPopoverOpen.Peek())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -1978,7 +2009,7 @@ func TestCinemaOSCResponsiveZeroOverlap(t *testing.T) {
 			// 5. Verify docked sidebar shrinking stage width also triggers responsive layout cleanly with zero overlap.
 			tt.Resize(680, 540)
 			tt.Frame()
-			sidebars.Show(appuib.SidebarAudio) // 300px sidebar -> 380px Video Stage (Narrow tier!)
+			sidebars.Show(appuib.SidebarPlaylist) // 300px sidebar -> 380px Video Stage (Narrow tier!)
 			tt.Frame()
 			tt.Frame()
 			stageBox, okSt := tt.Find("Video Stage")
@@ -2411,5 +2442,270 @@ func TestSubtitleSubmenuStableHoverAndClickDuringLivePlaybackTicks(t *testing.T)
 	}
 	if ow := tt.OwnedWrites(); len(ow) > 0 {
 		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+type stubPIPController struct {
+	status     platform.PIPStatus
+	pausedArgs []bool
+	exitCalls  int
+	onSetPause func(bool)
+}
+
+func (p *stubPIPController) Enter() error         { p.status = platform.PIPInPIP; return nil }
+func (p *stubPIPController) Exit()                { p.exitCalls++; p.status = platform.PIPNotInPIP }
+func (p *stubPIPController) Status() platform.PIPStatus { return p.status }
+func (p *stubPIPController) Window() *mygo.Window { return nil }
+func (p *stubPIPController) SetPaused(paused bool) {
+	p.pausedArgs = append(p.pausedArgs, paused)
+	if p.onSetPause != nil {
+		p.onSetPause(paused)
+	}
+}
+func (p *stubPIPController) Snap()             {}
+func (p *stubPIPController) Resize(int, int)   {}
+func (p *stubPIPController) SetAspect(float64) {}
+
+type stubPIPMPVBackend struct {
+	muted     bool
+	muteCalls int
+	onMute    func(bool)
+	closed    chan struct{}
+}
+
+func (b *stubPIPMPVBackend) Start() error                             { return nil }
+func (b *stubPIPMPVBackend) Observe(uint64, string, mpv.Format) error { return nil }
+func (b *stubPIPMPVBackend) Unobserve(uint64) error                   { return nil }
+func (b *stubPIPMPVBackend) Command([]string, uint64, bool) error     { return nil }
+func (b *stubPIPMPVBackend) CommandString(string) error               { return nil }
+func (b *stubPIPMPVBackend) Wake()                                    {}
+func (b *stubPIPMPVBackend) AddHook(uint64, string, int) error        { return nil }
+func (b *stubPIPMPVBackend) ContinueHook(uint64) error                { return nil }
+func (b *stubPIPMPVBackend) Poll(d time.Duration) (mpv.Event, error) {
+	select {
+	case <-b.closed:
+		return mpv.Event{Type: mpv.EventShutdown}, nil
+	case <-time.After(d):
+		return mpv.Event{}, nil
+	}
+}
+func (b *stubPIPMPVBackend) Close() {
+	select {
+	case <-b.closed:
+	default:
+		close(b.closed)
+	}
+}
+func (b *stubPIPMPVBackend) Get(prop string, _ mpv.Format) (any, error) {
+	if prop == "mute" {
+		return b.muted, nil
+	}
+	return nil, nil
+}
+func (b *stubPIPMPVBackend) Set(prop string, _ mpv.Format, val any) error {
+	if prop == "mute" {
+		if v, ok := val.(bool); ok {
+			b.muted = v
+			b.muteCalls++
+			if b.onMute != nil {
+				b.onMute(v)
+			}
+		}
+	}
+	return nil
+}
+
+func TestMainWindowRenderPIPAppleHUD(t *testing.T) {
+	const (
+		winW = 400
+		winH = 225
+	)
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatalf("open in-memory config: %v", err)
+	}
+
+	var mw *MainWindow
+	var core *player.Core
+	backend := &stubPIPMPVBackend{
+		closed: make(chan struct{}),
+		onMute: func(muted bool) {
+			core.Info.Update(func(s *player.Snapshot) { s.Muted = muted })
+			if mw != nil {
+				mw.snapSig.Set(core.Info.Snapshot())
+			}
+		},
+	}
+	mpvCtrl := mpv.NewController(backend)
+	if err := mpvCtrl.Start(); err != nil {
+		t.Fatalf("start stub mpv controller: %v", err)
+	}
+	t.Cleanup(mpvCtrl.Shutdown)
+
+	core = player.NewCore(1, player.CoreDeps{Config: cfg, MPV: mpvCtrl})
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.State = model.StatePaused // Paused at rest: unhovered video must still stay 100% unobstructed.
+		snap.Title = "Lecture.mp4"
+		snap.MediaTitle = "Full-Duplex Lecture"
+		snap.Position = 12
+		snap.Duration = 120
+		snap.Muted = false
+		snap.VideoTracks = []model.Track{{ID: 1, Type: model.TrackVideo}}
+	})
+	mw = New(core, cfg, newStubSidebarHost(), appuib.AppActions{})
+	t.Cleanup(mw.Close)
+
+	stubPIP := &stubPIPController{
+		status: platform.PIPInPIP,
+		onSetPause: func(paused bool) {
+			core.Info.Update(func(s *player.Snapshot) {
+				if paused {
+					s.State = model.StatePaused
+				} else {
+					s.State = model.StatePlaying
+				}
+			})
+			mw.snapSig.Set(core.Info.Snapshot())
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		mw.renderPIP(nil, stubPIP)
+	}, winW, winH)
+	t.Cleanup(tt.Close)
+
+	// 1. At rest (unhovered, even while paused): zero idle animation ticks, unobstructed drag surface, zero HUD painted.
+	if tt.Animating() {
+		t.Fatalf("expected zero idle animation ticks at rest")
+	}
+	if !tt.DragRegionAt(ui.Point{X: winW / 2, Y: winH / 2}) || !tt.DragRegionAt(ui.Point{X: 24, Y: 24}) {
+		t.Fatalf("expected unhovered PiP window to remain a full drag surface")
+	}
+	restImg := tt.Image()
+	for _, pt := range [][2]int{{24, 24}, {winW - 24, 24}, {winW / 2, winH / 2}, {winW / 2, winH - 20}} {
+		px := restImg.RGBAAt(pt[0], pt[1])
+		if px.R != 0 || px.G != 0 || px.B != 0 {
+			t.Fatalf("expected unhovered PiP pixel at %v to be unobstructed black, got %+v", pt, px)
+		}
+	}
+
+	// Simulate 10Hz Position ticks while unhovered — must not wake HUD or start animations.
+	for i := 1; i <= 5; i++ {
+		core.Info.Update(func(s *player.Snapshot) { s.Position = 12 + float64(i)*0.1 })
+		mw.snapSig.Set(core.Info.Snapshot())
+		tt.Frame()
+	}
+	if tt.Animating() {
+		t.Fatalf("10Hz position updates must not trigger HUD animations while unhovered")
+	}
+
+	// 2. Hover reveals Close (top-left), Mute + Return to Window (top-right), and Play/Pause (dead center).
+	tt.MoveTo(ui.Point{X: 100, Y: 100})
+	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatalf("expected zero idle animation ticks once hover fade-in settled")
+	}
+
+	closeRect, ok := tt.Find("Close Picture-in-Picture")
+	if !ok {
+		t.Fatalf("Close Picture-in-Picture button not found on hover")
+	}
+	returnRect, ok := tt.Find("Return to Window")
+	if !ok {
+		t.Fatalf("Return to Window button not found on hover")
+	}
+	muteRect, ok := tt.Find("Mute")
+	if !ok {
+		t.Fatalf("Mute button not found on hover")
+	}
+	playRect, ok := tt.Find("Play")
+	if !ok {
+		t.Fatalf("Play button not found on hover while paused")
+	}
+
+	// Verify circular icon-only button geometry & clear bottom-third subtitle zone (y >= 2*H/3 = 150).
+	bottomThirdTop := float32(winH) * 2 / 3
+	for name, r := range map[string]ui.Rect{
+		"Close":            closeRect,
+		"Mute":             muteRect,
+		"Return to Window": returnRect,
+		"Play":             playRect,
+	} {
+		if math.Abs(float64(r.W-r.H)) > 1.0 || r.W > 48 {
+			t.Fatalf("%s button should be a compact circular icon button (no wide text pill), got %+v", name, r)
+		}
+		if r.Y+r.H > bottomThirdTop {
+			t.Fatalf("%s button (bottom=%.1f) intrudes into bottom-third subtitle zone (y>=%.1f)", name, r.Y+r.H, bottomThirdTop)
+		}
+	}
+	if closeRect.X > 20 || closeRect.Y > 20 {
+		t.Fatalf("Close button should be in top-left corner, got %+v", closeRect)
+	}
+	if returnRect.X+returnRect.W < winW-20 || returnRect.Y > 20 {
+		t.Fatalf("Return to Window button should be in top-right corner, got %+v", returnRect)
+	}
+	if muteRect.X+muteRect.W > returnRect.X || muteRect.Y > 20 {
+		t.Fatalf("Mute button should sit cleanly to the left of Return to Window in top-right, got mute=%+v return=%+v", muteRect, returnRect)
+	}
+	centerX := playRect.X + playRect.W/2
+	centerY := playRect.Y + playRect.H/2
+	if math.Abs(float64(centerX-winW/2)) > 2 || math.Abs(float64(centerY-winH/2)) > 2 {
+		t.Fatalf("Play/Pause button should be dead-center, got %+v", playRect)
+	}
+
+	// 3. Verify clicking each HUD button invokes the expected MainWindow / PIPController action.
+	if err := tt.Click("Play"); err != nil {
+		t.Fatalf("click Play: %v", err)
+	}
+	if len(stubPIP.pausedArgs) != 1 || stubPIP.pausedArgs[0] != false {
+		t.Fatalf("expected SetPaused(false) on Play click, got %v", stubPIP.pausedArgs)
+	}
+	if _, ok := tt.Find("Pause"); !ok {
+		t.Fatalf("expected center button label to update to Pause after resuming")
+	}
+
+	if err := tt.Click("Mute"); err != nil {
+		t.Fatalf("click Mute: %v", err)
+	}
+	if backend.muteCalls != 1 || !backend.muted {
+		t.Fatalf("expected Core.ToggleMute() to mute audio, calls=%d muted=%v", backend.muteCalls, backend.muted)
+	}
+	if _, ok := tt.Find("Unmute"); !ok {
+		t.Fatalf("expected Mute button label to update to Unmute")
+	}
+
+	if err := tt.Click("Return to Window"); err != nil {
+		t.Fatalf("click Return to Window: %v", err)
+	}
+	if stubPIP.exitCalls != 1 || len(stubPIP.pausedArgs) != 1 {
+		t.Fatalf("Return to Window should exit PiP without pausing: exits=%d pausedArgs=%v", stubPIP.exitCalls, stubPIP.pausedArgs)
+	}
+
+	if err := tt.Click("Close Picture-in-Picture"); err != nil {
+		t.Fatalf("click Close Picture-in-Picture: %v", err)
+	}
+	if stubPIP.exitCalls != 2 || len(stubPIP.pausedArgs) != 2 || stubPIP.pausedArgs[1] != true {
+		t.Fatalf("Close should pause playback and exit PiP: exits=%d pausedArgs=%v", stubPIP.exitCalls, stubPIP.pausedArgs)
+	}
+
+	// 4. Verify audio-only title fallback renders when there are no video tracks.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.IsAudioOnly = model.MediaIsAudio
+		s.VideoTracks = nil
+	})
+	mw.snapSig.Set(core.Info.Snapshot())
+	tt.Frame()
+	if !tt.HasText("Full-Duplex Lecture") {
+		t.Fatalf("expected audio-only title fallback to render, texts=%v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
 	}
 }

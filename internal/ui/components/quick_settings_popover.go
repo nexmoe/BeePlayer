@@ -14,6 +14,10 @@ import (
 
 const (
 	quickSettingsPopoverWidth = float32(272)
+	quickSettingsSlideOffset  = float32(24)
+	quickSettingsRowPadX      = float32(10)
+	quickSettingsIconSlot     = float32(16)
+	quickSettingsRowGap       = float32(9)
 )
 
 // QuickSettingsPage identifies the active drill-down level inside QuickSettingsPopover.
@@ -23,9 +27,12 @@ const (
 	QuickSettingsPageRoot QuickSettingsPage = iota
 	QuickSettingsPagePrimarySub
 	QuickSettingsPageSecondarySub
+	QuickSettingsPageAudio
 )
 
 var (
+	quickSettingsEase = ui.CubicBezier(0.22, 1, 0.36, 1)
+
 	quickSettingsRowTransition = &ui.Transition{
 		Animation: ui.Animation{Duration: 115 * time.Millisecond, Ease: ui.EaseOut},
 		Colors:    true,
@@ -36,12 +43,44 @@ var (
 		Colors:    true,
 		Pose:      true,
 	}
+	quickSettingsStageHeightTransition = &ui.Transition{
+		Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: quickSettingsEase},
+		Height:    true,
+	}
 	quickSettingsPageTransition = &ui.Transition{
-		Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.CubicBezier(0.22, 1, 0.36, 1)},
-		Opacity:   true,
-		Pose:      true,
+		Animation:    ui.Animation{Duration: 210 * time.Millisecond, Ease: quickSettingsEase},
+		ExitDuration: 160 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+		Opacity:      true,
+		Pose:         true,
 	}
 )
+
+func quickSettingsPageDepth(page QuickSettingsPage) int {
+	switch page {
+	case QuickSettingsPagePrimarySub, QuickSettingsPageSecondarySub, QuickSettingsPageAudio:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func quickSettingsNavDirection(from, to QuickSettingsPage) float32 {
+	if from == to {
+		return 0
+	}
+	fromDepth, toDepth := quickSettingsPageDepth(from), quickSettingsPageDepth(to)
+	if toDepth > fromDepth {
+		return 1
+	}
+	if toDepth < fromDepth {
+		return -1
+	}
+	if to > from {
+		return 1
+	}
+	return -1
+}
 
 // QuickSettingsPopoverProps configures the compact frosted macOS Quick Settings Popover
 // anchored above the bottom control bar's Settings gear button, including cascading
@@ -69,6 +108,12 @@ type QuickSettingsPopoverProps struct {
 	SubVisible       func() bool
 	SecondSubVisible func() bool
 
+	// Live audio track list & active selection state for cascading Audio Track submenu.
+	AudioTracks         func() []model.Track
+	ActiveAudioID       func() int
+	OnSelectAudio       func(trackID int) // 0 disables audio
+	OnLoadExternalAudio func()
+
 	OnOpenVideo          func()
 	OnOpenAudio          func()
 	OnToggleLoop         func()
@@ -80,41 +125,88 @@ type QuickSettingsPopoverProps struct {
 	OnSearchOnlineSub    func()
 }
 
-type quickSubTrackItem struct {
+type quickTrackItem struct {
 	ID    int
 	Label string
 	Badge string
 }
 
-func buildQuickSubTrackItems(tracks []model.Track) []quickSubTrackItem {
+type quickMenuAction struct {
+	icon    string
+	title   string
+	onClick func()
+}
+
+func buildQuickTrackItems(tracks []model.Track) []quickTrackItem {
 	if len(tracks) == 0 {
 		return nil
 	}
-	items := make([]quickSubTrackItem, len(tracks))
+	items := make([]quickTrackItem, len(tracks))
 	for i, tr := range tracks {
-		items[i] = quickSubTrackItem{
+		items[i] = quickTrackItem{
 			ID:    tr.ID,
-			Label: formatQuickSubTrackTitle(tr),
-			Badge: formatQuickSubTrackBadge(tr),
+			Label: formatQuickTrackTitle(tr),
+			Badge: formatQuickTrackBadge(tr),
 		}
 	}
 	return items
 }
 
-func formatQuickSubTrackTitle(tr model.Track) string {
+func quickTrackLangName(code string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "en", "eng":
+		return "English"
+	case "ja", "jpn":
+		return "Japanese"
+	case "zh", "zho", "chi":
+		return "Chinese"
+	case "ko", "kor":
+		return "Korean"
+	case "fr", "fra", "fre":
+		return "French"
+	case "de", "deu", "ger":
+		return "German"
+	case "es", "spa":
+		return "Spanish"
+	case "it", "ita":
+		return "Italian"
+	case "pt", "por":
+		return "Portuguese"
+	case "ru", "rus":
+		return "Russian"
+	case "ar", "ara":
+		return "Arabic"
+	case "hi", "hin":
+		return "Hindi"
+	case "th", "tha":
+		return "Thai"
+	case "vi", "vie":
+		return "Vietnamese"
+	default:
+		return ""
+	}
+}
+
+func formatQuickTrackTitle(tr model.Track) string {
 	if title := strings.TrimSpace(tr.Title); title != "" {
 		return title
 	}
 	if lang := strings.TrimSpace(tr.Lang); lang != "" {
+		if name := quickTrackLangName(lang); name != "" {
+			return name
+		}
 		return strings.ToUpper(lang)
 	}
 	return fmt.Sprintf("Track %d", tr.ID)
 }
 
-func formatQuickSubTrackBadge(tr model.Track) string {
+func formatQuickTrackBadge(tr model.Track) string {
 	title := strings.TrimSpace(tr.Title)
 	lang := strings.TrimSpace(tr.Lang)
-	if title == "" || lang == "" {
+	if lang == "" {
+		return ""
+	}
+	if title == "" && quickTrackLangName(lang) == "" {
 		return ""
 	}
 	return strings.ToUpper(lang)
@@ -179,15 +271,25 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 		return false
 	})
 
+	iconSlot := func(child func()) {
+		ui.Box().Style(s.Of(
+			s.Width(quickSettingsIconSlot),
+			s.Height(quickSettingsIconSlot),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+		)).Children(child)
+	}
+
 	navRow := func(iconName, title string, detailFn func() string, onClick func()) {
 		ui.ButtonBase().
 			Label(title).
 			Style(s.Of(
 				s.Width(s.Fill),
 				s.Height(34),
-				s.Padding(0, 10),
+				s.Padding(0, quickSettingsRowPadX),
 				s.Radius(8),
-				s.Gap(9),
+				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
 				s.Background(s.Transparent),
 				s.Cursor(s.CursorPointer),
@@ -197,12 +299,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			)).
 			OnClick(onClick).
 			Children(func() {
-				ui.Icon(theme.Icon(iconName)).Style(s.Of(
-					s.Width(15),
-					s.Height(15),
-					s.NoShrink(true),
-					s.TextColor(s.RGBA(255, 255, 255, 0.84)),
-				))
+				iconSlot(func() {
+					ui.Icon(theme.Icon(iconName)).Style(s.Of(
+						s.Width(15),
+						s.Height(15),
+						s.NoShrink(true),
+						s.TextColor(s.RGBA(255, 255, 255, 0.84)),
+					))
+				})
 				ui.Text(title).Style(s.Of(
 					s.Grow(1),
 					s.MinWidth(0),
@@ -235,9 +339,9 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			Style(s.Of(
 				s.Width(s.Fill),
 				s.Height(32),
-				s.Padding(0, 10),
+				s.Padding(0, quickSettingsRowPadX),
 				s.Radius(8),
-				s.Gap(9),
+				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
 				s.Background(s.Transparent),
 				s.Cursor(s.CursorPointer),
@@ -247,12 +351,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			)).
 			OnClick(onClick).
 			Children(func() {
-				ui.Icon(theme.Icon(iconName)).Style(s.Of(
-					s.Width(15),
-					s.Height(15),
-					s.NoShrink(true),
-					s.TextColor(s.RGBA(255, 255, 255, 0.78)),
-				))
+				iconSlot(func() {
+					ui.Icon(theme.Icon(iconName)).Style(s.Of(
+						s.Width(15),
+						s.Height(15),
+						s.NoShrink(true),
+						s.TextColor(s.RGBA(255, 255, 255, 0.78)),
+					))
+				})
 				ui.Text(title).Style(s.Of(
 					s.Grow(1),
 					s.MinWidth(0),
@@ -271,9 +377,9 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			Style(s.Of(
 				s.Width(s.Fill),
 				s.Height(34),
-				s.Padding(0, 10),
+				s.Padding(0, quickSettingsRowPadX),
 				s.Radius(8),
-				s.Gap(9),
+				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
 				s.Background(s.Transparent),
 				s.Cursor(s.CursorPointer),
@@ -283,12 +389,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			)).
 			OnClick(onToggle).
 			Children(func() {
-				ui.Icon(theme.Icon(iconName)).Style(s.Of(
-					s.Width(15),
-					s.Height(15),
-					s.NoShrink(true),
-					s.TextColor(s.RGBA(255, 255, 255, 0.84)),
-				))
+				iconSlot(func() {
+					ui.Icon(theme.Icon(iconName)).Style(s.Of(
+						s.Width(15),
+						s.Height(15),
+						s.NoShrink(true),
+						s.TextColor(s.RGBA(255, 255, 255, 0.84)),
+					))
+				})
 				ui.Text(title).Style(s.Of(
 					s.Grow(1),
 					s.MinWidth(0),
@@ -355,9 +463,9 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			Style(s.Of(
 				s.Width(s.Fill),
 				s.Height(34),
-				s.Padding(0, 8),
+				s.Padding(0, quickSettingsRowPadX),
 				s.Radius(8),
-				s.Gap(8),
+				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
 				s.Background(s.Transparent),
 				s.Cursor(s.CursorPointer),
@@ -367,12 +475,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			)).
 			OnClick(func() { pageSig.Set(QuickSettingsPageRoot) }).
 			Children(func() {
-				ui.Icon(theme.Icon("chevron-left")).Style(s.Of(
-					s.Width(14),
-					s.Height(14),
-					s.NoShrink(true),
-					s.TextColor(s.RGBA(255, 255, 255, 0.80)),
-				))
+				iconSlot(func() {
+					ui.Icon(theme.Icon("chevron-left")).Style(s.Of(
+						s.Width(14),
+						s.Height(14),
+						s.NoShrink(true),
+						s.TextColor(s.RGBA(255, 255, 255, 0.80)),
+					))
+				})
 				ui.Text(title).Style(s.Of(
 					s.Grow(1),
 					s.MinWidth(0),
@@ -390,9 +500,9 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			Style(s.Of(
 				s.Width(s.Fill),
 				s.Height(32),
-				s.Padding(0, 10),
+				s.Padding(0, quickSettingsRowPadX),
 				s.Radius(8),
-				s.Gap(8),
+				s.Gap(quickSettingsRowGap),
 				s.Align(s.Center),
 				s.Background(s.Transparent),
 				s.Cursor(s.CursorPointer),
@@ -402,13 +512,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			)).
 			OnClick(onClick).
 			Children(func() {
-				ui.Box().Style(s.Of(
-					s.Width(16),
-					s.Height(16),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-				)).Children(func() {
+				iconSlot(func() {
 					ui.Icon(theme.Icon("check")).Style(
 						s.Width(14),
 						s.Height(14),
@@ -449,16 +553,30 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			})
 	}
 
-	renderSubmenu := func(title string, tracksFn func() []model.Track, activeIDFn func() int, visibleFn func() bool, onSelect func(int), showActions bool) {
+	pageStyle := func(enterDir float32) s.Attr {
+		base := s.Of(
+			s.Width(s.Fill),
+			s.Gap(2),
+			s.Align(s.Stretch),
+			ui.Animate(quickSettingsPageTransition),
+			s.Exit(s.Opacity(0), s.X(-quickSettingsSlideOffset)),
+		)
+		if enterDir != 0 {
+			return s.Of(base, s.Enter(s.Opacity(0), s.X(quickSettingsSlideOffset*enterDir)))
+		}
+		return base
+	}
+
+	renderTrackSubmenu := func(title string, enterDir float32, tracksFn func() []model.Track, activeIDFn func() int, visibleFn func() bool, onSelect func(int), actions []quickMenuAction) {
 		// Decouple structural track list from high-frequency playback snapshot updates
-		// (Position, Duration, CacheUsed) and from SID/SubVisible selection changes so
+		// (Position, Duration, CacheUsed) and from active-track selection changes so
 		// row buttons stay mounted continuously across playback ticks and clicks.
-		trackItems := ui.NewMemoFunc(func() []quickSubTrackItem {
+		trackItems := ui.NewMemoFunc(func() []quickTrackItem {
 			if tracksFn == nil {
 				return nil
 			}
-			return buildQuickSubTrackItems(tracksFn())
-		}, slices.Equal[[]quickSubTrackItem])
+			return buildQuickTrackItems(tracksFn())
+		}, slices.Equal[[]quickTrackItem])
 
 		activeID := ui.NewMemo(func() int {
 			if activeIDFn == nil {
@@ -474,20 +592,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 		})
 
 		ui.Column().
-			Style(s.Of(
-				s.Width(s.Fill),
-				s.Gap(2),
-				s.Align(s.Stretch),
-				ui.Animate(quickSettingsPageTransition),
-				s.Enter(s.Opacity(0), s.X(10)),
-			)).
+			Style(pageStyle(enterDir)).
 			Children(func() {
 				submenuHeader(title)
 				divider()
 
 				ui.ScrollView().
 					Label(title + " Tracks").
-					Style(s.Of(s.Width(s.Fill), s.MaxHeight(220))).
+					Style(s.Of(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(220))).
 					Children(func() {
 						ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(2), s.Align(s.Stretch))).Children(func() {
 							renderSubtitleTrackRow("Off", "", func() bool {
@@ -518,13 +630,10 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 						})
 					})
 
-				if showActions && (props.OnLoadExternalSub != nil || props.OnSearchOnlineSub != nil) {
+				if len(actions) > 0 {
 					divider()
-					if props.OnLoadExternalSub != nil {
-						actionRow("folder", "Load External Subtitle…", props.OnLoadExternalSub)
-					}
-					if props.OnSearchOnlineSub != nil {
-						actionRow("search", "Search Online Subtitles…", props.OnSearchOnlineSub)
+					for _, act := range actions {
+						actionRow(act.icon, act.title, act.onClick)
 					}
 				}
 			})
@@ -534,6 +643,12 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 	if shortcut == "" {
 		shortcut = "⌘,"
 	}
+
+	var (
+		mounted  bool
+		prevPage QuickSettingsPage
+		exitDir  float32
+	)
 
 	panel.
 		Label("Quick Settings Popover").
@@ -551,105 +666,169 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			)
 		})).
 		Children(func() {
-			ui.Dynamic(func() {
-				switch pageSig.Get() {
-				case QuickSettingsPagePrimarySub:
-					renderSubmenu(
-						"Primary Subtitle",
-						props.SubTracks,
-						props.SID,
-						props.SubVisible,
-						props.OnSelectPrimarySub,
-						true,
-					)
-				case QuickSettingsPageSecondarySub:
-					tracksFn := func() []model.Track {
-						if props.SecondSubTracks != nil {
-							if list := props.SecondSubTracks(); len(list) > 0 {
-								return list
-							}
+			// Clipped ZStack stage smoothly morphs height while cross-sliding outgoing
+			// and incoming pages in lockstep. Aligning to the anchored edge (End when
+			// opened above the gear button) keeps incoming rows vertically stationary
+			// while the top edge glides smoothly up/down.
+			ui.ZStack().
+				Style(
+					s.Of(
+						s.Width(s.Fill),
+						s.Justify(s.Stretch),
+						s.Overflow(s.Clip),
+						ui.Animate(quickSettingsStageHeightTransition),
+					),
+					s.Dynamic(func() s.Attr {
+						if panel.AttachedPlacement().Side == ui.SideTop {
+							return s.Align(s.End)
 						}
-						if props.SubTracks != nil {
-							return props.SubTracks()
-						}
-						return nil
+						return s.Align(s.Start)
+					}),
+				).
+				ChildExit(s.Dynamic(func() s.Attr {
+					if exitDir == 0 {
+						return s.Of(s.Opacity(0))
 					}
-					renderSubmenu(
-						"Secondary Subtitle",
-						tracksFn,
-						props.SecondSID,
-						props.SecondSubVisible,
-						props.OnSelectSecondarySub,
-						false,
-					)
-				default:
-					ui.Column().
-						Style(s.Of(
-							s.Width(s.Fill),
-							s.Gap(2),
-							s.Align(s.Stretch),
-							ui.Animate(quickSettingsPageTransition),
-							s.Enter(s.Opacity(0), s.X(-8)),
-						)).
-						Children(func() {
-							// Cascading Subtitle Submenus & Track Navigation
-							navRow("cinema-subtitles", "Primary Subtitle", primarySummary.Get, func() {
-								pageSig.Set(QuickSettingsPagePrimarySub)
-							})
-							navRow("cinema-subtitles", "Secondary Subtitle", secondarySummary.Get, func() {
-								pageSig.Set(QuickSettingsPageSecondarySub)
-							})
-							navRow("video", "Video Settings", nil, props.OnOpenVideo)
-							navRow("cinema-audio", "Audio Track", audioSummary.Get, props.OnOpenAudio)
+					return s.Of(s.Opacity(0), s.X(-quickSettingsSlideOffset*exitDir))
+				})).
+				Children(func() {
+					ui.DynamicOn(pageSig.Get, func(page QuickSettingsPage) {
+						var enterDir float32
+						if mounted {
+							enterDir = quickSettingsNavDirection(prevPage, page)
+							exitDir = enterDir
+						} else {
+							mounted = true
+							exitDir = 0
+						}
+						prevPage = page
 
-							divider()
-
-							// Compact inline macOS toggle switches
-							toggleRow("loop", "Loop File", loopFile.Get, props.OnToggleLoop)
-							toggleRow("cpu", "Hardware Decoding", hwdecEnabled.Get, props.OnToggleHWDec)
-
-							divider()
-
-							// Full Preferences window action
-							ui.ButtonBase().
-								Label("Preferences…").
-								Style(s.Of(
-									s.Width(s.Fill),
-									s.Height(34),
-									s.Padding(0, 10),
-									s.Radius(8),
-									s.Gap(9),
-									s.Align(s.Center),
-									s.Background(s.Transparent),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
-									s.Pressed(s.Scale(0.985), s.Background(s.RGBA(255, 255, 255, 0.16))),
-									ui.Animate(quickSettingsRowTransition),
-								)).
-								OnClick(props.OnOpenPreference).
+						switch page {
+						case QuickSettingsPagePrimarySub:
+							var actions []quickMenuAction
+							if props.OnLoadExternalSub != nil {
+								actions = append(actions, quickMenuAction{icon: "folder", title: "Load External Subtitle…", onClick: props.OnLoadExternalSub})
+							}
+							if props.OnSearchOnlineSub != nil {
+								actions = append(actions, quickMenuAction{icon: "search", title: "Search Online Subtitles…", onClick: props.OnSearchOnlineSub})
+							}
+							renderTrackSubmenu(
+								"Primary Subtitle",
+								enterDir,
+								props.SubTracks,
+								props.SID,
+								props.SubVisible,
+								props.OnSelectPrimarySub,
+								actions,
+							)
+						case QuickSettingsPageSecondarySub:
+							tracksFn := func() []model.Track {
+								if props.SecondSubTracks != nil {
+									if list := props.SecondSubTracks(); len(list) > 0 {
+										return list
+									}
+								}
+								if props.SubTracks != nil {
+									return props.SubTracks()
+								}
+								return nil
+							}
+							renderTrackSubmenu(
+								"Secondary Subtitle",
+								enterDir,
+								tracksFn,
+								props.SecondSID,
+								props.SecondSubVisible,
+								props.OnSelectSecondarySub,
+								nil,
+							)
+						case QuickSettingsPageAudio:
+							var actions []quickMenuAction
+							if props.OnLoadExternalAudio != nil {
+								actions = append(actions, quickMenuAction{icon: "folder", title: "Load External Audio…", onClick: props.OnLoadExternalAudio})
+							}
+							renderTrackSubmenu(
+								"Audio Track",
+								enterDir,
+								props.AudioTracks,
+								props.ActiveAudioID,
+								nil,
+								props.OnSelectAudio,
+								actions,
+							)
+						default:
+							ui.Column().
+								Style(pageStyle(enterDir)).
 								Children(func() {
-									ui.Icon(theme.Icon("cinema-settings")).Style(s.Of(
-										s.Width(15),
-										s.Height(15),
-										s.NoShrink(true),
-										s.TextColor(s.RGBA(255, 255, 255, 0.84)),
-									))
-									ui.Text("Preferences…").Style(s.Of(
-										s.Grow(1),
-										s.MinWidth(0),
-										s.FontSize(12.5),
-										s.FontWeight(s.Medium),
-										s.TextColor(s.RGBA(255, 255, 255, 0.94)),
-										s.SingleLine(true),
-									))
-									ui.Text(shortcut).Style(s.Of(
-										s.FontSize(11.5),
-										s.TextColor(s.RGBA(255, 255, 255, 0.46)),
-										s.NoWrap(true),
-									))
+									// Cascading Subtitle & Audio Track Navigation
+									navRow("cinema-subtitles", "Primary Subtitle", primarySummary.Get, func() {
+										pageSig.Set(QuickSettingsPagePrimarySub)
+									})
+									navRow("cinema-subtitles", "Secondary Subtitle", secondarySummary.Get, func() {
+										pageSig.Set(QuickSettingsPageSecondarySub)
+									})
+									navRow("video", "Video Settings", nil, props.OnOpenVideo)
+									navRow("cinema-audio", "Audio Track", audioSummary.Get, func() {
+										if props.OnSelectAudio != nil || props.AudioTracks != nil {
+											pageSig.Set(QuickSettingsPageAudio)
+											return
+										}
+										if props.OnOpenAudio != nil {
+											props.OnOpenAudio()
+										}
+									})
+
+									divider()
+
+									// Compact inline macOS toggle switches
+									toggleRow("loop", "Loop File", loopFile.Get, props.OnToggleLoop)
+									toggleRow("cpu", "Hardware Decoding", hwdecEnabled.Get, props.OnToggleHWDec)
+
+									divider()
+
+									// Full Preferences window action
+									ui.ButtonBase().
+										Label("Preferences…").
+										Style(s.Of(
+											s.Width(s.Fill),
+											s.Height(34),
+											s.Padding(0, quickSettingsRowPadX),
+											s.Radius(8),
+											s.Gap(quickSettingsRowGap),
+											s.Align(s.Center),
+											s.Background(s.Transparent),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
+											s.Pressed(s.Scale(0.985), s.Background(s.RGBA(255, 255, 255, 0.16))),
+											ui.Animate(quickSettingsRowTransition),
+										)).
+										OnClick(props.OnOpenPreference).
+										Children(func() {
+											iconSlot(func() {
+												ui.Icon(theme.Icon("cinema-settings")).Style(s.Of(
+													s.Width(15),
+													s.Height(15),
+													s.NoShrink(true),
+													s.TextColor(s.RGBA(255, 255, 255, 0.84)),
+												))
+											})
+											ui.Text("Preferences…").Style(s.Of(
+												s.Grow(1),
+												s.MinWidth(0),
+												s.FontSize(12.5),
+												s.FontWeight(s.Medium),
+												s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+												s.SingleLine(true),
+											))
+											ui.Text(shortcut).Style(s.Of(
+												s.FontSize(11.5),
+												s.TextColor(s.RGBA(255, 255, 255, 0.46)),
+												s.NoWrap(true),
+											))
+										})
 								})
-						})
-				}
-			})
+						}
+					})
+				})
 		})
 }

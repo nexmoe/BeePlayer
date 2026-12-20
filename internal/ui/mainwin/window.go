@@ -167,6 +167,7 @@ type MainWindow struct {
 	volumePopoverOpen         *ui.Signal[bool]
 	speedPopoverOpen          *ui.Signal[bool]
 	settingsPopoverOpen       *ui.Signal[bool]
+	chaptersPopoverOpen       *ui.Signal[bool]
 	settingsPopoverPage       *ui.Signal[components.QuickSettingsPage]
 	settingsPopoverClosedAt   time.Time
 	settingsPopoverClosedPage components.QuickSettingsPage
@@ -236,6 +237,7 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		volumePopoverOpen:   ui.NewSignal(false),
 		speedPopoverOpen:    ui.NewSignal(false),
 		settingsPopoverOpen: ui.NewSignal(false),
+		chaptersPopoverOpen: ui.NewSignal(false),
 		settingsPopoverPage: ui.NewSignal(components.QuickSettingsPageRoot),
 		osdVisibleSig:     ui.NewSignal(false),
 		osdMsgSig:         ui.NewSignalFunc(model.OSDMessage{}, nil),
@@ -252,6 +254,15 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 	w.bindSidebarCoordinator()
 	if subHost, ok := w.sidebars.(interface{ SetOnSubtitlesRequested(func()) }); ok {
 		subHost.SetOnSubtitlesRequested(w.togglePrimarySubtitlePopover)
+	}
+	if audioHost, ok := w.sidebars.(interface{ SetOnAudioRequested(func()) }); ok {
+		audioHost.SetOnAudioRequested(w.toggleAudioTrackPopover)
+	}
+	if chapHost, ok := w.sidebars.(interface{ SetOnChaptersRequested(func()) }); ok {
+		chapHost.SetOnChaptersRequested(w.toggleChaptersPopover)
+	}
+	if videoHost, ok := w.sidebars.(interface{ SetOnVideoRequested(func()) }); ok {
+		videoHost.SetOnVideoRequested(w.openVideoSettings)
 	}
 	return w
 }
@@ -478,35 +489,56 @@ func (w *MainWindow) renderVideoPicture() {
 }
 
 func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
-	hover := ui.NewSignal(false)
-	ui.Box().DragWindow().OnHover(hover.Set).Label("Picture-in-Picture").
-		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).
-		Children(func() {
-			ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
-			ui.Show(func() bool {
-				snap := w.snapSig.Get()
-				return snap.IsAudioOnly == model.MediaIsAudio && len(snap.VideoTracks) == 0
-			}, func() {
-				ui.Row().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(16), s.Right(16), s.Align(s.Center), s.Justify(s.Center)).
-					Children(func() { ui.Text(w.windowTitle).Style(s.TextColor(s.RGB(255, 255, 255)), s.SingleLine(true)) })
-			})
-			paused := ui.NewMemo(func() bool { return w.snapSig.Get().State == model.StatePaused })
-			ui.Show(func() bool { return hover.Get() || paused.Get() }, func() {
-				ui.Row().PassThrough(true).
-					Style(s.Position(s.Absolute), s.Left(10), s.Bottom(10), s.Right(10), s.Gap(6), s.Justify(s.SpaceBetween)).
-					Children(func() {
-						ui.Button(func() string {
-							if paused.Get() {
-								return "Play"
-							}
-							return "Pause"
-						}).OnClick(func() { pip.SetPaused(!paused.Peek()) }).
-							Style(s.Radius(12), s.Background(s.RGBA(18, 18, 20, .78)), s.TextColor(s.RGB(240, 240, 244)))
-						ui.Button("Return to Window").OnClick(pip.Exit).
-							Style(s.Radius(12), s.Background(s.RGBA(18, 18, 20, .78)), s.TextColor(s.RGB(240, 240, 244)))
-					})
-			})
-		})
+	audioOnly := ui.NewMemo(func() bool {
+		snap := w.snapSig.Get()
+		return snap.IsAudioOnly == model.MediaIsAudio && len(snap.VideoTracks) == 0
+	})
+	paused := ui.NewMemo(func() bool {
+		return w.snapSig.Get().State == model.StatePaused
+	})
+	muted := ui.NewMemo(func() bool {
+		return w.snapSig.Get().Muted
+	})
+
+	var onToggleMute func()
+	if w.core != nil {
+		onToggleMute = func() { _ = w.core.ToggleMute() }
+	}
+
+	platform.RenderPIPHUD(platform.PIPHUDProps{
+		Video:             vp,
+		Title:             w.windowTitle,
+		AudioOnly:         audioOnly.Get,
+		Paused:            paused.Get,
+		Muted:             muted.Get,
+		DisableAnimations: w.cfg != nil && w.cfg.Bool(config.KeyDisableAnimations),
+		OnTogglePlay: func() {
+			nextPaused := !paused.Peek()
+			if pip != nil {
+				pip.SetPaused(nextPaused)
+				return
+			}
+			if w.core != nil {
+				_ = w.core.TogglePause()
+			}
+		},
+		OnToggleMute: onToggleMute,
+		OnReturn: func() {
+			if pip != nil {
+				pip.Exit()
+			}
+		},
+		OnClose: func() {
+			if pip != nil {
+				pip.SetPaused(true)
+				pip.Exit()
+				return
+			}
+			if w.core != nil {
+				_ = w.core.Pause()
+			}
+		},
+	})
 }
 
 // ShowOSD displays an OSD notification message and arms the auto-fade timer.
@@ -851,10 +883,10 @@ func (w *MainWindow) wireCoreHandlers() {
 				return true
 			}
 		case "video-panel":
-			w.toggleSidebarTab(appuib.SidebarVideo)
+			w.openVideoSettings()
 			return true
 		case "audio-panel":
-			w.toggleSidebarTab(appuib.SidebarAudio)
+			w.toggleAudioTrackPopover()
 			return true
 		case "sub-panel":
 			w.togglePrimarySubtitlePopover()
@@ -862,8 +894,8 @@ func (w *MainWindow) wireCoreHandlers() {
 		case "playlist-panel":
 			w.toggleSidebarTab(appuib.SidebarPlaylist)
 			return true
-		case "chapter-panel":
-			w.toggleSidebarTab(appuib.SidebarChapters)
+		case "chapter-panel", "chapters-panel":
+			w.toggleChaptersPopover()
 			return true
 		case "interactive-crop":
 			w.EnterInteractiveCrop()
@@ -892,13 +924,15 @@ func (w *MainWindow) palette() theme.Palette {
 func (w *MainWindow) anyOSCPopoverOpen() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Get()) ||
 		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Get()) ||
-		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Get())
+		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Get()) ||
+		(w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Get())
 }
 
 func (w *MainWindow) anyOSCPopoverOpenPeek() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Peek()) ||
 		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek()) ||
-		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Peek())
+		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Peek()) ||
+		(w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Peek())
 }
 
 func (w *MainWindow) closeOSCPopovers() {
@@ -910,6 +944,19 @@ func (w *MainWindow) closeOSCPopovers() {
 	}
 	if w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Peek() {
 		w.settingsPopoverOpen.Set(false)
+	}
+	if w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Peek() {
+		w.chaptersPopoverOpen.Set(false)
+	}
+}
+
+func (w *MainWindow) openVideoSettings() {
+	if w.settingsPopoverPage != nil {
+		w.closeSettingsPopover()
+	}
+	w.closeOSCPopovers()
+	if w.actions.OpenSettingsWindow != nil {
+		w.actions.OpenSettingsWindow("video")
 	}
 }
 

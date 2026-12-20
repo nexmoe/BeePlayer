@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,7 +35,16 @@ var mpvPreferencesByOption = []mpvPreference{
 	}},
 	{"hwdec", config.KeyHardwareDecoder, enumPreference(config.HardwareDecoderOptionAuto)},
 	{"vd-lavc-threads", config.KeyVideoThreads, intPreference},
+	{"video-aspect-override", config.KeyVideoAspect, aspectPreference},
+	{"video-rotate", config.KeyVideoRotate, rotationPreference},
+	{"deinterlace", config.KeyVideoDeinterlace, boolPreference},
+	{"contrast", config.KeyVideoContrast, picturePreference},
+	{"brightness", config.KeyVideoBrightness, picturePreference},
+	{"saturation", config.KeyVideoSaturation, picturePreference},
+	{"gamma", config.KeyVideoGamma, picturePreference},
+	{"hue", config.KeyVideoHue, picturePreference},
 	{"ad-lavc-threads", config.KeyAudioThreads, intPreference},
+	{"audio-delay", config.KeyAudioDelay, delayPreference},
 	{"sub-use-margins", config.KeyDisplayInLetterBox, boolPreference},
 	{"sub-ass-force-margins", config.KeyDisplayInLetterBox, boolPreference},
 	{"alang", config.KeyAudioLanguage, (*config.Store).String},
@@ -44,6 +54,10 @@ var mpvPreferencesByOption = []mpvPreference{
 	{"replaygain-preamp", config.KeyReplayGainPreamp, floatPreference},
 	{"replaygain-fallback", config.KeyReplayGainFallback, floatPreference},
 	{"replaygain-clip", config.KeyReplayGainClip, boolPreference},
+	{"sub-visibility", config.KeySubVisible, boolPreference},
+	{"secondary-sub-visibility", config.KeySecondSubVisible, boolPreference},
+	{"sub-scale", config.KeySubScale, subScalePreference},
+	{"sub-delay", config.KeySubDelay, delayPreference},
 	{"sub-pos", config.KeySubPos, floatPreference},
 	{"sub-align-x", config.KeySubAlignX, enumPreference(config.SubAlignXCenter)},
 	{"sub-align-y", config.KeySubAlignY, enumPreference(config.SubAlignYBottom)},
@@ -85,6 +99,37 @@ func intPreference(cfg *config.Store, key config.Key) string   { return strconv.
 func floatPreference(cfg *config.Store, key config.Key) string { return number(cfg.Float(key)) }
 func roundedPreference(cfg *config.Store, key config.Key) string {
 	return strconv.FormatFloat(cfg.Float(key), 'f', 0, 64)
+}
+
+func aspectPreference(cfg *config.Store, key config.Key) string {
+	aspect, ok := model.ParseAspect(cfg.String(key))
+	ratio := aspect.Value()
+	// libmpv accepts positive aspect overrides up to 10.
+	if ok && ratio > 0 && ratio <= 10 {
+		return number(ratio)
+	}
+	return "-1"
+}
+
+func rotationPreference(cfg *config.Store, key config.Key) string {
+	angle := (cfg.Int(key)%360 + 360) % 360
+	return strconv.Itoa((angle + 45) / 90 * 90 % 360)
+}
+
+func picturePreference(cfg *config.Store, key config.Key) string {
+	return strconv.Itoa(min(100, max(-100, cfg.Int(key))))
+}
+
+func delayPreference(cfg *config.Store, key config.Key) string {
+	return number(min(12, max(-12, cfg.Float(key))))
+}
+
+func subScalePreference(cfg *config.Store, key config.Key) string {
+	scale := cfg.Float(key)
+	if scale <= 0 {
+		return "1"
+	}
+	return number(min(4, max(0.25, scale)))
 }
 
 func enumPreference[T fmt.Stringer](fallback T) func(*config.Store, config.Key) string {
@@ -150,6 +195,7 @@ func (p *playerMPVPreferences) values() map[string]string {
 	for _, pref := range mpvPreferencesByOption {
 		options[pref.option] = pref.value(cfg, pref.key)
 	}
+	options["video-crop"] = p.cropPreference()
 
 	var codecs []string
 	for _, pref := range spdifPreferences {
@@ -195,6 +241,46 @@ func (p *playerMPVPreferences) values() map[string]string {
 	}
 	options["ytdl"] = mpvFlag(p.builtinYTDL())
 	return options
+}
+
+func (p *playerMPVPreferences) cropPreference() string {
+	crop := strings.TrimSpace(p.cfg.String(config.KeyVideoCrop))
+	if crop == "None" {
+		return ""
+	}
+	if !slices.Contains(config.VideoCropPresets, crop) {
+		return crop
+	}
+	if p.core.MPV == nil {
+		return ""
+	}
+
+	// A bare W:H is a position in mpv's geometry syntax. Compute a centered
+	// rectangle in the filtered frame's coordinates once a video is available.
+	raw, err := p.core.MPV.GetNode("video-out-params")
+	if err != nil {
+		raw, _ = p.core.MPV.GetNode("video-params")
+	}
+	params, _ := raw.(map[string]any)
+	w, h := videoParamInt(params, "w"), videoParamInt(params, "h")
+	if w <= 0 || h <= 0 {
+		return ""
+	}
+	par, _ := params["par"].(float64)
+	if par <= 0 {
+		par = 1
+	}
+	aspect, _ := model.ParseAspect(crop)
+	ratio := aspect.Value() / par
+	if videoParamInt(params, "rotate")%180 != 0 {
+		ratio = 1 / aspect.Value() / par
+	}
+	width := max(1, int(math.Round(min(float64(w), float64(h)*ratio))))
+	height := max(1, int(math.Round(min(float64(h), float64(w)/ratio))))
+	if width == w && height == h {
+		return ""
+	}
+	return fmt.Sprintf("%dx%d+%d+%d", width, height, (w-width)/2, (h-height)/2)
 }
 
 func useMPVOSD(cfg *config.Store) bool {
@@ -324,6 +410,8 @@ func (c *Core) startMPVPreferences() {
 		return
 	}
 	keys := []config.Key{
+		config.KeyVideoCrop, config.KeyVideoFlipHorizontal, config.KeyVideoFlipVertical,
+		config.KeyAudioEQPreset, config.KeyAudioEQGains,
 		config.KeyAudioDevice, config.KeyAudioDeviceDesc,
 		config.KeyEnableInitialVolume, config.KeyInitialVolume,
 		config.KeyIgnoreAssStyles, config.KeySubOverrideLevel, config.KeySubTextFont, config.KeyDefaultEncoding,
@@ -373,7 +461,7 @@ func (p *playerMPVPreferences) sync(key config.Key) {
 		p.mu.Unlock()
 		return
 	}
-	errs := p.syncOptions(key)
+	errs := append(p.syncOptions(key), p.syncMediaFilters(key)...)
 	if key == "" || key == config.KeyEnableAdvancedSettings || key == config.KeyEnableLogging || key == config.KeyLogLevel {
 		if err := p.syncLogger(); err != nil {
 			errs = append(errs, err)
@@ -382,6 +470,51 @@ func (p *playerMPVPreferences) sync(key config.Key) {
 	p.mu.Unlock()
 	for _, err := range errs {
 		logger.Logf(logger.General, logger.LevelWarning, "Apply player preference: %v", err)
+	}
+}
+
+func (p *playerMPVPreferences) syncMediaFilters(key config.Key) []error {
+	var errs []error
+	for _, flip := range []struct {
+		key config.Key
+		set func(bool) error
+	}{
+		{config.KeyVideoFlipHorizontal, p.core.SetFlipHorizontal},
+		{config.KeyVideoFlipVertical, p.core.SetFlipVertical},
+	} {
+		if key != "" && key != flip.key {
+			continue
+		}
+		enabled := p.cfg.Bool(flip.key)
+		if key == flip.key || (key == "" && enabled) {
+			if err := flip.set(enabled); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", flip.key, err))
+			}
+		}
+	}
+	if key != "" && key != config.KeyAudioEQPreset && key != config.KeyAudioEQGains {
+		return errs
+	}
+
+	eq := model.AudioEQ{Preset: p.cfg.String(config.KeyAudioEQPreset), Gains: config.ReadAudioEQGains(p.cfg)}
+	var err error
+	if eq.Preset == "Flat" && eq.Gains == [10]float64{} {
+		err = p.core.ResetAudioEQ()
+	} else {
+		err = p.core.SetAudioEQ(eq)
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("audio equalizer: %w", err))
+	}
+	return errs
+}
+
+func (c *Core) syncMPVCropPreference() {
+	if p := c.mpvPrefs; p != nil {
+		crop := strings.TrimSpace(p.cfg.String(config.KeyVideoCrop))
+		if crop != "None" && slices.Contains(config.VideoCropPresets, crop) {
+			p.sync(config.KeyVideoCrop)
+		}
 	}
 }
 

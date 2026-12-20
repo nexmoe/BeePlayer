@@ -685,11 +685,12 @@ func (it *Item) WithNested(children ...*Item) *Item {
 		}
 		childRC := *rc
 		childRC.indent = true
+		inset := rc.nestedLeftInset()
 		for _, ch := range children {
 			if ch == nil || ch.Render == nil {
 				continue
 			}
-			renderInsetHairline(rc, 44)
+			renderInsetHairline(rc, inset, ch.Title)
 			ch.Render(&childRC)
 		}
 	}
@@ -725,6 +726,13 @@ func (rc *renderCtx) sc() kubaiColors {
 		return rc.colors()
 	}
 	return kubaiDarkColors
+}
+
+func (rc *renderCtx) nestedLeftInset() float32 {
+	if rc != nil && rc.iconColumn {
+		return settingsCardIconInset
+	}
+	return settingsCardPadX
 }
 
 func uiDispatcher() func(func()) {
@@ -769,28 +777,52 @@ func bindPref[T comparable](cfg *config.Store, key config.Key, read func() T, wr
 	return sig
 }
 
-func renderInsetHairline(rc *renderCtx, leftInset float32) {
+func renderInsetHairline(rc *renderCtx, leftInset float32, beforeTitle string) {
 	ui.Box().Style(
 		s.Width(s.Fill),
-		s.Padding(0, 16, 0, leftInset),
+		s.Padding(0, settingsCardPadX, 0, leftInset),
 	).Children(func() {
-		ui.Divider().Style(s.Dynamic(func() s.Attr {
+		lbl := "Settings Inset Hairline"
+		if beforeTitle != "" {
+			lbl = "Hairline before " + beforeTitle
+		}
+		ui.Divider().Role(ui.RoleNone).Label(lbl).Style(s.Dynamic(func() s.Attr {
 			return s.Background(rc.sc().hairline)
 		}))
 	})
 }
 
+func renderCardIconSlot(icon, title string) {
+	slot := ui.Box().
+		Role(ui.RoleNone).
+		Style(
+			s.Width(settingsCardIconBoxSize),
+			s.Height(settingsCardIconBoxSize),
+			s.Align(s.Start),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+		)
+	if icon != "" && title != "" {
+		slot.Label("Row Icon " + title)
+	}
+	slot.Children(func() {
+		if icon != "" {
+			kubaiLineIconView(icon, 16, 1.65, kubaiMutedIconColor)
+		}
+	})
+}
+
 func renderRowShell(rc *renderCtx, icon, title, desc string, key config.Key, control func()) {
-	leftPad := float32(16)
+	leftPad := settingsCardPadX
 	if rc.indent {
-		leftPad = 44
+		leftPad = rc.nestedLeftInset()
 	}
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.MinHeight(46),
 		s.Align(s.Center),
-		s.Gap(12),
-		s.Padding(10, 16, 10, leftPad),
+		s.Gap(settingsCardIconGap),
+		s.Padding(10, settingsCardPadX, 10, leftPad),
 		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := rc.sc()
@@ -801,20 +833,10 @@ func renderRowShell(rc *renderCtx, icon, title, desc string, key config.Key, con
 		}),
 	).Children(func() {
 		if !rc.indent && (icon != "" || rc.iconColumn) {
-			ui.Box().Style(
-				s.Width(20),
-				s.Height(20),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.NoShrink(true),
-			).Children(func() {
-				if icon != "" {
-					kubaiLineIconView(icon, 16, 1.65, kubaiMutedIconColor)
-				}
-			})
+			renderCardIconSlot(icon, title)
 		}
 
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+		ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			fontSize := float32(13)
 			if rc.indent {
 				fontSize = 12.5
@@ -1213,9 +1235,9 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 				Style(
 					s.Width(s.Fill),
 					s.MinHeight(46),
-					s.Padding(10, 16),
+					s.Padding(10, settingsCardPadX),
 					s.Align(s.Center),
-					s.Gap(12),
+					s.Gap(settingsCardIconGap),
 					s.Cursor(s.CursorPointer),
 					ui.Animate(settingsRowTransition),
 					s.Dynamic(func() s.Attr {
@@ -1228,19 +1250,9 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 				).
 				Children(func() {
 					if it.Icon != "" || rc.iconColumn {
-						ui.Box().Style(
-							s.Width(20),
-							s.Height(20),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.NoShrink(true),
-						).Children(func() {
-							if it.Icon != "" {
-								kubaiLineIconView(it.Icon, 16, 1.65, kubaiMutedIconColor)
-							}
-						})
+						renderCardIconSlot(it.Icon, title)
 					}
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						ui.Text(title).Style(
 							s.FontSize(13),
 							s.FontWeight(s.Medium),
@@ -1281,11 +1293,12 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 				)
 				childRC := *rc
 				childRC.indent = true
+				inset := rc.nestedLeftInset()
 				for _, child := range children {
 					if child == nil || child.Render == nil {
 						continue
 					}
-					renderInsetHairline(rc, 44)
+					renderInsetHairline(rc, inset, child.Title)
 					child.Render(&childRC)
 				}
 			})
@@ -1304,7 +1317,7 @@ func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...strin
 	it.Render = func(rc *renderCtx) {
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Padding(12, 16),
+			s.Padding(12, settingsCardPadX),
 			s.Gap(10),
 			s.Dynamic(func() s.Attr {
 				sc := rc.sc()
@@ -1315,21 +1328,11 @@ func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...strin
 			}),
 		).Children(func() {
 			if title != "" {
-				ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
 					if it.Icon != "" || rc.iconColumn {
-						ui.Box().Style(
-							s.Width(20),
-							s.Height(20),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.NoShrink(true),
-						).Children(func() {
-							if it.Icon != "" {
-								kubaiLineIconView(it.Icon, 16, 1.65, kubaiMutedIconColor)
-							}
-						})
+						renderCardIconSlot(it.Icon, title)
 					}
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
 							return s.TextColor(rc.sc().textPrimary)
 						}))

@@ -3,10 +3,14 @@ package platform
 import (
 	"errors"
 	"math"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/line"
 )
 
 type PIPStatus uint8
@@ -44,7 +48,10 @@ type PIPOptions struct {
 	MainWindow         *mygo.Window
 	MainWindowBehavior PIPMainWindowBehavior
 	// Window supplies shared playback content, title and initial size.
-	Window            mygo.WindowOptions
+	Window mygo.WindowOptions
+	// HUD optionally renders the built-in Apple macOS icon-only hover HUD when
+	// Window.Content is nil. Unset callbacks default to controller actions.
+	HUD               *PIPHUDProps
 	Aspect            float64
 	Margin            int
 	PauseOnEnter      bool
@@ -145,6 +152,23 @@ func (p *pipController) Enter() error {
 				Width: options.Width, Height: options.Height,
 			}, area, p.options.Margin)
 			options.Position = &mygo.Point{X: r.X, Y: r.Y}
+		}
+		if options.Content == nil && p.options.HUD != nil {
+			hud := *p.options.HUD
+			if hud.OnReturn == nil {
+				hud.OnReturn = p.Exit
+			}
+			if hud.OnClose == nil {
+				hud.OnClose = p.Exit
+			}
+			if hud.OnTogglePlay == nil && hud.Paused != nil && p.options.SetPaused != nil {
+				pausedFn := hud.Paused
+				hud.OnTogglePlay = func() { p.SetPaused(!pausedFn()) }
+			}
+			if !hud.DisableAnimations && p.options.DisableAnimations {
+				hud.DisableAnimations = true
+			}
+			options.Content = ui.View(func() { RenderPIPHUD(hud) })
 		}
 		w := mygo.NewWindow(options)
 		if w.IsDestroyed() {
@@ -368,4 +392,452 @@ func SnapPIP(bounds, area mygo.Rectangle, margin int) mygo.Rectangle {
 		r.Y = area.Y + area.Height - r.Height - insetY
 	}
 	return r
+}
+
+// PIPHUDProps configures the Apple macOS native icon-only hover HUD rendered
+// over a Picture-in-Picture window.
+type PIPHUDProps struct {
+	// Video optionally renders the shared playback surface behind the HUD.
+	Video *ui.VideoPlayer
+	// Content optionally renders custom content behind the hover HUD.
+	Content func()
+	// Title and AudioOnly optionally render a centered title fallback for
+	// audio-only media when no video track is active.
+	Title     func() string
+	AudioOnly func() bool
+
+	// Paused reports whether playback is currently paused.
+	Paused func() bool
+	// Muted optionally reports whether audio is muted. When both Muted and
+	// OnToggleMute are non-nil, a matching circular mute button is shown beside
+	// the top-right Return-to-Window button.
+	Muted func() bool
+
+	// OnTogglePlay toggles play/pause (center button and Space key).
+	OnTogglePlay func()
+	// OnReturn exits PiP back to the main window (top-right button, double-click, Esc).
+	OnReturn func()
+	// OnClose closes Picture-in-Picture (top-left button). Defaults to OnReturn.
+	OnClose func()
+	// OnToggleMute optionally toggles audio mute.
+	OnToggleMute func()
+
+	// DisableAnimations jumps opacity/scale transitions immediately.
+	DisableAnimations bool
+	// WakeDuration controls how long keyboard/touch wake keeps the HUD visible
+	// (defaults to 1800ms).
+	WakeDuration time.Duration
+	// OnHUDState is an optional hook notified when HUD visibility changes.
+	OnHUDState func(visible bool)
+}
+
+const (
+	pipHUDInset           float32 = 10
+	pipHUDCornerBtnSize   float32 = 28
+	pipHUDCornerIconSize  float32 = 14
+	pipHUDCenterBtnSize   float32 = 44
+	pipHUDCenterIconSize  float32 = 20
+	pipHUDTopScrimHeight  float32 = 44
+	pipHUDHiddenScale     float32 = 0.95
+	pipHUDLineStrokeWidth         = 1.85
+	pipHUDWakeDuration            = 1800 * time.Millisecond
+)
+
+var (
+	pipHUDShowOpacityAnim = ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true}
+	pipHUDHideOpacityAnim = ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseIn, NonMotion: true}
+	pipHUDShowScaleAnim   = ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}
+	pipHUDHideScaleAnim   = ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseIn}
+
+	pipHUDButtonTransition = &ui.Transition{
+		Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut},
+		Colors:    true,
+		Pose:      true,
+	}
+
+	pipHUDCornerBtnShadow = s.Shadow(
+		s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.28)},
+	)
+	pipHUDCenterBtnShadow = s.Shadow(
+		s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(0, 0, 0, 0.34)},
+		s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.22)},
+	)
+
+	pipHUDCornerBtnStyle = s.Of(
+		s.Width(pipHUDCornerBtnSize),
+		s.Height(pipHUDCornerBtnSize),
+		s.Radius(999),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.RGBA(20, 20, 22, 0.68)),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
+		s.TextColor(s.RGB(255, 255, 255)),
+		s.Cursor(s.CursorPointer),
+		pipHUDCornerBtnShadow,
+		s.Hover(
+			s.Background(s.RGBA(38, 38, 42, 0.84)),
+			s.Scale(1.06),
+		),
+		s.Pressed(
+			s.Background(s.RGBA(28, 28, 32, 0.90)),
+			s.Scale(0.92),
+		),
+		ui.Animate(pipHUDButtonTransition),
+	)
+
+	pipHUDCenterBtnStyle = s.Of(
+		s.Width(pipHUDCenterBtnSize),
+		s.Height(pipHUDCenterBtnSize),
+		s.Radius(999),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.RGBA(20, 20, 22, 0.72)),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(255, 255, 255, 0.18)),
+		s.TextColor(s.RGB(255, 255, 255)),
+		s.Cursor(s.CursorPointer),
+		pipHUDCenterBtnShadow,
+		s.Hover(
+			s.Background(s.RGBA(38, 38, 42, 0.86)),
+			s.Scale(1.07),
+		),
+		s.Pressed(
+			s.Background(s.RGBA(28, 28, 32, 0.92)),
+			s.Scale(0.92),
+		),
+		ui.Animate(pipHUDButtonTransition),
+	)
+
+	pipHUDTopScrimStyle = s.Of(
+		s.Position(s.Absolute),
+		s.Top(0),
+		s.Left(0),
+		s.Right(0),
+		s.Height(pipHUDTopScrimHeight),
+		ui.GradientFill(ui.LinearGradient{
+			From:  s.RGBA(0, 0, 0, 0.35),
+			To:    s.RGBA(0, 0, 0, 0),
+			Angle: 180,
+		}),
+	)
+
+	pipIconMu    sync.RWMutex
+	pipIconCache = map[string]*ui.SVG{}
+	pipIconCtors = map[string]func() *line.Icon{
+		"close":  line.CircleX,
+		"return": line.PictureInPicture,
+		"play":   line.Play,
+		"pause":  line.Pause,
+		"volume": line.Volume2,
+		"mute":   line.VolumeX,
+	}
+)
+
+func pipIcon(name string) *ui.SVG {
+	pipIconMu.RLock()
+	if svg, ok := pipIconCache[name]; ok {
+		pipIconMu.RUnlock()
+		return svg
+	}
+	pipIconMu.RUnlock()
+
+	ctor, ok := pipIconCtors[name]
+	if !ok {
+		ctor = line.Play
+	}
+	parsed := ctor().SVG(line.Options{
+		Variant:     line.Outline,
+		StrokeWidth: pipHUDLineStrokeWidth,
+	}, false)
+
+	pipIconMu.Lock()
+	pipIconCache[name] = parsed
+	pipIconMu.Unlock()
+	return parsed
+}
+
+// RenderPIPHUD renders a refined Apple macOS native icon-only hover HUD over
+// the floating Picture-in-Picture playback surface.
+//
+// When not hovered (and not briefly woken by touch or keyboard input), the HUD
+// stays completely transparent (opacity 0) and non-interactive so the video
+// plays unobstructed edge-to-edge. On hover, circular frosted glass icon
+// buttons appear at Top-Left (Close), Top-Right (Return to Window, plus an
+// optional Mute toggle), and Dead-Center (Play/Pause) with only a subtle 44px
+// top gradient scrim so bottom subtitles remain completely unobstructed.
+func RenderPIPHUD(props PIPHUDProps) {
+	isPaused := props.Paused
+	if isPaused == nil {
+		isPaused = func() bool { return false }
+	}
+	onTogglePlay := func() {
+		if props.OnTogglePlay != nil {
+			props.OnTogglePlay()
+		}
+	}
+	onReturn := func() {
+		if props.OnReturn != nil {
+			props.OnReturn()
+		}
+	}
+	onClose := func() {
+		if props.OnClose != nil {
+			props.OnClose()
+			return
+		}
+		if props.OnReturn != nil {
+			props.OnReturn()
+		}
+	}
+
+	hovered := ui.NewSignal(false)
+	woken := ui.NewSignal(false)
+	hudVisible := ui.NewMemo(func() bool {
+		return hovered.Get() || woken.Get()
+	})
+
+	wakeDuration := props.WakeDuration
+	if wakeDuration <= 0 {
+		wakeDuration = pipHUDWakeDuration
+	}
+	ctx := ui.Current()
+	var cancelWake func()
+	clearWake := func() {
+		if cancelWake != nil {
+			cancelWake()
+			cancelWake = nil
+		}
+	}
+	ui.OnCleanup(clearWake)
+	wakeHUD := func() {
+		woken.Set(true)
+		clearWake()
+		cancelWake = ctx.After(wakeDuration, func() {
+			cancelWake = nil
+			woken.Set(false)
+		})
+	}
+
+	hudOpacity := ui.NewAnimated(0, pipHUDShowOpacityAnim)
+	hudScale := ui.NewAnimated(pipHUDHiddenScale, pipHUDShowScaleAnim)
+
+	first := true
+	ui.Effect(func() {
+		show := hudVisible.Get()
+		if props.OnHUDState != nil {
+			props.OnHUDState(show)
+		}
+		if first || props.DisableAnimations {
+			first = false
+			if show {
+				hudOpacity.Jump(1)
+				hudScale.Jump(1)
+			} else {
+				hudOpacity.Jump(0)
+				hudScale.Jump(pipHUDHiddenScale)
+			}
+			return
+		}
+		if show {
+			hudOpacity.Animate(1, pipHUDShowOpacityAnim)
+			hudScale.Animate(1, pipHUDShowScaleAnim)
+		} else {
+			hudOpacity.Animate(0, pipHUDHideOpacityAnim)
+			hudScale.Animate(pipHUDHiddenScale, pipHUDHideScaleAnim)
+		}
+	})
+
+	ui.Shortcut(0, ui.KeySpace, func() {
+		onTogglePlay()
+		wakeHUD()
+	})
+	ui.Shortcut(0, ui.KeyEscape, onReturn)
+
+	onRootHover := func(in bool) {
+		hovered.Set(in)
+		if !in {
+			clearWake()
+			woken.Set(false)
+		}
+	}
+
+	hudHidden := func() bool { return !hudVisible.Get() }
+
+	ui.Box().
+		Label("Picture-in-Picture").
+		DragWindow().
+		OnWindowDoubleClick(onReturn).
+		OnHover(onRootHover).
+		OnTouch(func(t ui.Touch) {
+			if t.Phase == ui.TouchBegan {
+				wakeHUD()
+			}
+		}).
+		Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(s.RGB(0, 0, 0)),
+		).
+		Children(func() {
+			if props.Video != nil {
+				ui.Video(props.Video).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+			}
+			if props.Content != nil {
+				props.Content()
+			}
+			if props.AudioOnly != nil && props.Title != nil {
+				ui.Show(props.AudioOnly, func() {
+					ui.Row().
+						IgnoreInput(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Top(0), s.Bottom(0), s.Left(16), s.Right(16),
+							s.Align(s.Center), s.Justify(s.Center),
+						).
+						Children(func() {
+							ui.Text(props.Title).Style(
+								s.TextColor(s.RGB(255, 255, 255)),
+								s.SingleLine(true),
+							)
+						})
+				})
+			}
+
+			// Hover-only Apple macOS HUD overlay: 100% invisible and non-interactive at rest.
+			ui.Box().
+				Label("PiP Controls").
+				PassThrough(true).
+				IgnoreInput(hudHidden).
+				AccessHidden(hudHidden).
+				Style(
+					s.Position(s.Absolute),
+					s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+					ui.LiveOpacity(hudOpacity),
+				).
+				Children(func() {
+					// Subtle top gradient scrim only (44px tall) so top buttons stay crisp
+					// over bright video frames while bottom subtitles stay completely clear.
+					ui.Box().
+						IgnoreInput(true).
+						Style(pipHUDTopScrimStyle)
+
+					// Dead Center: Circular frosted Play / Pause button.
+					ui.Box().
+						PassThrough(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							ui.LivePose(ui.AnimatedPose{Scale: hudScale}),
+						).
+						Children(func() {
+							ui.ButtonBase().
+								Label(func() string {
+									if isPaused() {
+										return "Play"
+									}
+									return "Pause"
+								}).
+								Tooltip(func() string {
+									if isPaused() {
+										return "Play"
+									}
+									return "Pause"
+								}).
+								OnClick(onTogglePlay).
+								Style(pipHUDCenterBtnStyle).
+								Children(func() {
+									ui.Icon(func() *ui.SVG {
+										if isPaused() {
+											return pipIcon("play")
+										}
+										return pipIcon("pause")
+									}).Style(
+										s.Width(pipHUDCenterIconSize),
+										s.Height(pipHUDCenterIconSize),
+									)
+								})
+						})
+
+					// Top-Left: Circular frosted Close (✕) button.
+					ui.Box().
+						PassThrough(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Top(pipHUDInset),
+							s.Left(pipHUDInset),
+							ui.LivePose(ui.AnimatedPose{Scale: hudScale}),
+						).
+						Children(func() {
+							ui.ButtonBase().
+								Label("Close Picture-in-Picture").
+								Tooltip("Close Picture-in-Picture").
+								OnClick(onClose).
+								Style(pipHUDCornerBtnStyle).
+								Children(func() {
+									ui.Icon(pipIcon("close")).Style(
+										s.Width(pipHUDCornerIconSize),
+										s.Height(pipHUDCornerIconSize),
+									)
+								})
+						})
+
+					// Top-Right: Optional Mute toggle + Return-to-Window circular button.
+					ui.Row().
+						PassThrough(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Top(pipHUDInset),
+							s.Right(pipHUDInset),
+							s.Gap(6),
+							s.Align(s.Center),
+							ui.LivePose(ui.AnimatedPose{Scale: hudScale}),
+						).
+						Children(func() {
+							if props.OnToggleMute != nil && props.Muted != nil {
+								isMuted := props.Muted
+								ui.ButtonBase().
+									Label(func() string {
+										if isMuted() {
+											return "Unmute"
+										}
+										return "Mute"
+									}).
+									Tooltip(func() string {
+										if isMuted() {
+											return "Unmute"
+										}
+										return "Mute"
+									}).
+									OnClick(props.OnToggleMute).
+									Style(pipHUDCornerBtnStyle).
+									Children(func() {
+										ui.Icon(func() *ui.SVG {
+											if isMuted() {
+												return pipIcon("mute")
+											}
+											return pipIcon("volume")
+										}).Style(
+											s.Width(pipHUDCornerIconSize),
+											s.Height(pipHUDCornerIconSize),
+										)
+									})
+							}
+
+							ui.ButtonBase().
+								Label("Return to Window").
+								Tooltip("Return to Window").
+								OnClick(onReturn).
+								Style(pipHUDCornerBtnStyle).
+								Children(func() {
+									ui.Icon(pipIcon("return")).Style(
+										s.Width(pipHUDCornerIconSize),
+										s.Height(pipHUDCornerIconSize),
+									)
+								})
+						})
+				})
+		})
 }

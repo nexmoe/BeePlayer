@@ -3,7 +3,10 @@ package settings
 import (
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
 	"image/png"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
@@ -684,15 +688,552 @@ func TestKubaiIconsAndLightDarkThemes(t *testing.T) {
 				t.Errorf("[%s] Theme after clicking %q = %v, want %v", tc.name, targetLabel, got, wantTheme)
 			}
 
-			if u := tt.Untracked(); len(u) > 0 {
-				t.Errorf("[%s] unexpected untracked signal reads:\n%s", tc.name, strings.Join(u, "\n"))
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+func assertReactiveClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads:\n%s", strings.Join(u, "\n"))
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes:\n%s", strings.Join(ow, "\n"))
+	}
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("unexpected store writes:\n%s", strings.Join(sw, "\n"))
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("unexpected static effects:\n%s", strings.Join(se, "\n"))
+	}
+}
+
+func assertDIPNear(t *testing.T, name string, got, want, tol float32) {
+	t.Helper()
+	if math.Abs(float64(got-want)) > float64(tol) {
+		t.Errorf("%s = %.2f DIP, want %.2f DIP (±%.2f)", name, got, want, tol)
+	}
+}
+
+// firstInkX returns the leftmost painted DIP X coordinate inside rect whose pixel
+// differs from bg by at least minDiff in any RGB channel.
+func firstInkX(img image.Image, rect ui.Rect, scale float32, bg color.NRGBA, minDiff int) (float32, bool) {
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(math.Floor(float64(rect.X*scale))))
+	x1 := min(b.Max.X, int(math.Ceil(float64((rect.X+rect.W)*scale))))
+	y0 := max(b.Min.Y, int(math.Floor(float64(rect.Y*scale))))
+	y1 := min(b.Max.Y, int(math.Ceil(float64((rect.Y+rect.H)*scale))))
+	absDiff := func(a, c uint8) int {
+		if a > c {
+			return int(a - c)
+		}
+		return int(c - a)
+	}
+	for px := x0; px < x1; px++ {
+		for py := y0; py < y1; py++ {
+			c := color.NRGBAModel.Convert(img.At(px, py)).(color.NRGBA)
+			if absDiff(c.R, bg.R) >= minDiff || absDiff(c.G, bg.G) >= minDiff || absDiff(c.B, bg.B) >= minDiff {
+				return float32(px) / scale, true
 			}
-			if ow := tt.OwnedWrites(); len(ow) > 0 {
-				t.Errorf("[%s] unexpected owned writes:\n%s", tc.name, strings.Join(ow, "\n"))
+		}
+	}
+	return 0, false
+}
+
+func TestSettingsPixelAlignment(t *testing.T) {
+	const tol float32 = 0.5
+
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Set(config.KeyThemeMaterial, config.ThemeLight); err != nil {
+		t.Fatal(err)
+	}
+	w := New(SettingsDeps{
+		Config: cfg,
+		YTDLP:  &subtitle.YTDLPManager{ManagedByPlugin: true},
+		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras(), liveText: true, forceTouch: true},
+	})
+
+	tt := ui.NewTester(w.View(), 960, 760)
+	t.Cleanup(tt.Close)
+	tt.SetScale(2)
+
+	// Verify dynamic alignment across default macOS ControlsLeft=20, shifted ControlsLeft=22,
+	// and fullscreen / non-macOS fallback (ControlsLeft=0 -> default 20).
+	for _, tc := range []struct {
+		name           string
+		titleBar       ui.TitleBar
+		wantOuterPadX  float32
+	}{
+		{
+			name:          "macos_inset_20",
+			titleBar:      ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20},
+			wantOuterPadX: 20,
+		},
+		{
+			name:          "macos_inset_22",
+			titleBar:      ui.TitleBar{Height: 52, Left: 80, Bottom: 30, ControlsLeft: 22},
+			wantOuterPadX: 22,
+		},
+		{
+			name:          "fallback_default_20",
+			titleBar:      ui.TitleBar{Height: 48, Left: 0, Bottom: 0, ControlsLeft: 0},
+			wantOuterPadX: 20,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w.SelectPage(PageGeneral)
+			w.searchQuery.Set("")
+			tt.SetTitleBar(tc.titleBar)
+			tt.Frame()
+
+			// 1. Left Sidebar Outer Box Rail & Top Spacing:
+			// Search box Left & Right == every category pill Left & Right == ControlsLeft,
+			// and Top Y == max(tb.Bottom, 28) + settingsSidebarTopGap (20 DIP).
+			searchRect, ok := tt.Find("Search Settings")
+			if !ok {
+				t.Fatal("Search Settings input not found")
 			}
-			if se := tt.StaticEffects(); len(se) > 0 {
-				t.Errorf("[%s] unexpected static effects:\n%s", tc.name, strings.Join(se, "\n"))
+			assertDIPNear(t, "search.Left", searchRect.X, tc.wantOuterPadX, tol)
+			wantSearchTop := max(tc.titleBar.Bottom, float32(28)) + settingsSidebarTopGap
+			assertDIPNear(t, "search.Top", searchRect.Y, wantSearchTop, tol)
+			searchRight := searchRect.X + searchRect.W
+			wantRight := settingsSidebarWidth - 1 - tc.wantOuterPadX // 1px right border on sidebar
+			assertDIPNear(t, "search.Right", searchRight, wantRight, tol)
+
+			// 2. Left Sidebar Inner Icon & Label Rail: identical 10px inner left pad, 20x20 icon box, 10px gap.
+			wantIconBoxX := tc.wantOuterPadX + settingsSidebarInnerPadX
+			searchIconRect, ok := tt.Find("Settings Search Icon")
+			if !ok {
+				t.Fatal("Settings Search Icon not found")
+			}
+			assertDIPNear(t, "searchIcon.Left", searchIconRect.X, wantIconBoxX, tol)
+			assertDIPNear(t, "searchIcon.Width", searchIconRect.W, settingsSidebarIconBoxSize, tol)
+
+			wantLabelX := wantIconBoxX + settingsSidebarIconBoxSize + settingsSidebarIconGap
+			for _, page := range w.Pages() {
+				pillInfo, ok := tt.AccessByRole(ui.RoleButton, page.Title)
+				if !ok {
+					t.Fatalf("sidebar category button %q not found", page.Title)
+				}
+				pill := pillInfo.UnclippedBounds
+				assertDIPNear(t, page.Title+" pill.Left", pill.X, searchRect.X, tol)
+				assertDIPNear(t, page.Title+" pill.Right", pill.X+pill.W, searchRight, tol)
+
+				iconRect, ok := tt.Find("Sidebar Icon " + page.ID)
+				if !ok {
+					t.Fatalf("Sidebar Icon %q not found", page.ID)
+				}
+				assertDIPNear(t, page.Title+" icon.Left", iconRect.X, searchIconRect.X, tol)
+				assertDIPNear(t, page.Title+" icon.Width", iconRect.W, settingsSidebarIconBoxSize, tol)
+
+				lblRect, ok := tt.Find("Sidebar Label " + page.ID)
+				if !ok {
+					t.Fatalf("Sidebar Label %q not found", page.ID)
+				}
+				assertDIPNear(t, page.Title+" label.Left", lblRect.X, wantLabelX, tol)
+			}
+
+			// 3. Right Content Pane Rails:
+			// Card outer borders sit on the outer rail (sidebarWidth + 28 DIP).
+			// Page Title, section headers, and card inner leading content/icon rail all align
+			// on the exact same vertical inner rail (outer + 1 + 16 = sidebarWidth + 45 DIP).
+			wantContentLeft := settingsSidebarWidth + settingsContentPadX
+			wantInnerRailLeft := wantContentLeft + settingsCardInnerRailX
+			pageTitleRect, ok := tt.Find("Settings Page Title")
+			if !ok {
+				t.Fatal("Settings Page Title not found")
+			}
+			assertDIPNear(t, "pageTitle.Left", pageTitleRect.X, wantInnerRailLeft, 0.01)
+
+			secHeaderRect, ok := tt.Find("Behavior")
+			if !ok {
+				t.Fatal("Behavior section header not found")
+			}
+			assertDIPNear(t, "sectionHeader(Behavior).Left", secHeaderRect.X, wantInnerRailLeft, 0.01)
+			assertDIPNear(t, "pageTitleVsBehavior.Left", pageTitleRect.X, secHeaderRect.X, 0.01)
+
+			card0Rect, ok := tt.Find("Settings Card " + sectionID(PageGeneral, "Behavior") + " 0")
+			if !ok {
+				t.Fatal("Behavior card 0 not found")
+			}
+			card1Rect, ok := tt.Find("Settings Card " + sectionID(PageGeneral, "Behavior") + " 1")
+			if !ok {
+				t.Fatal("Behavior card 1 not found")
+			}
+			assertDIPNear(t, "card0.Left", card0Rect.X, wantContentLeft, tol)
+			assertDIPNear(t, "card1.Left", card1Rect.X, wantContentLeft, tol)
+			assertDIPNear(t, "card0.Right", card0Rect.X+card0Rect.W, 960-settingsContentPadX, tol)
+
+			// 4. Right Content Pane Card Inner Icon, Title, Nested & Hairline Rail.
+			wantIconX := wantInnerRailLeft                           // card border (1) + cardPadX (16)
+			wantTitleX := wantContentLeft + 1 + settingsCardIconInset // card border (1) + 48
+			for _, rowTitle := range []string{
+				"At launch",
+				"When media is opened",
+				"Pause/resume when",
+				"Allow multiple player windows",
+				"Quit after all windows are closed",
+				"Keep window open after playback finishes",
+			} {
+				iconRect, ok := tt.Find("Row Icon " + rowTitle)
+				if !ok {
+					t.Fatalf("Row Icon %q not found", rowTitle)
+				}
+				assertDIPNear(t, "rowIcon("+rowTitle+").Left", iconRect.X, wantIconX, tol)
+				assertDIPNear(t, "rowIcon("+rowTitle+").Width", iconRect.W, settingsCardIconBoxSize, tol)
+
+				titleRect, ok := tt.Find("Row Text " + rowTitle)
+				if !ok {
+					t.Fatalf("Row Text %q not found", rowTitle)
+				}
+				assertDIPNear(t, "rowTitle("+rowTitle+").Left", titleRect.X, wantTitleX, tol)
+			}
+
+			// 5. Painted-ink pixel verification on the 2x headless render for default ControlsLeft=20.
+			if tc.name == "macos_inset_20" {
+				img := tt.Image()
+				if img == nil {
+					t.Fatal("rendered image is nil")
+				}
+				whiteBG := color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+				sidebarBG := color.NRGBA{R: 250, G: 250, B: 250, A: 255}
+
+				// Sidebar outer left edge ink: Search box & active General pill both start at ControlsLeft (20).
+				searchInkX, ok := firstInkX(img, ui.Rect{X: searchRect.X - 2, Y: searchRect.Y + 6, W: 20, H: searchRect.H - 12}, 2, sidebarBG, 6)
+				if !ok {
+					t.Fatal("Search box left edge ink not detected")
+				}
+				genPillInfo, _ := tt.AccessByRole(ui.RoleButton, "General")
+				genPill := genPillInfo.UnclippedBounds
+				pillInkX, ok := firstInkX(img, ui.Rect{X: genPill.X - 2, Y: genPill.Y + 6, W: 20, H: genPill.H - 12}, 2, sidebarBG, 6)
+				if !ok {
+					t.Fatal("General pill left edge ink not detected")
+				}
+				assertDIPNear(t, "painted.searchOuter.Left", searchInkX, tc.wantOuterPadX, 1.0)
+				assertDIPNear(t, "painted.generalPillOuter.Left", pillInkX, tc.wantOuterPadX, 1.0)
+				assertDIPNear(t, "painted.searchVsPillOuter", searchInkX, pillInkX, 0.5)
+
+				// Right pane outer rail: card0 outer border sits at wantContentLeft (sidebarWidth + 28).
+				cardBorderInkX, ok := firstInkX(img, ui.Rect{X: card0Rect.X - 2, Y: card0Rect.Y + 20, W: 10, H: 20}, 2, whiteBG, 12)
+				if !ok {
+					t.Fatal("card0 outer left border ink not detected")
+				}
+				assertDIPNear(t, "painted.card0OuterBorder.Left", cardBorderInkX, wantContentLeft, 1.0)
+
+				// Right pane inner rail: General page title + Behavior section header + [AppWindow], [Play], [Pause] icons all align.
+				genTitleInkX, ok := firstInkX(img, pageTitleRect, 2, whiteBG, 18)
+				if !ok {
+					t.Fatal("General page title ink not detected")
+				}
+				behInkX, ok := firstInkX(img, secHeaderRect, 2, whiteBG, 18)
+				if !ok {
+					t.Fatal("Behavior text ink not detected")
+				}
+				appIconRect, _ := tt.Find("Row Icon At launch")
+				playIconRect, _ := tt.Find("Row Icon When media is opened")
+				pauseIconRect, _ := tt.Find("Row Icon Pause/resume when")
+				appInkX, ok := firstInkX(img, appIconRect, 2, whiteBG, 18)
+				if !ok {
+					t.Fatal("At launch icon ink not detected")
+				}
+				playInkX, ok := firstInkX(img, playIconRect, 2, whiteBG, 18)
+				if !ok {
+					t.Fatal("When media is opened icon ink not detected")
+				}
+				pauseInkX, ok := firstInkX(img, pauseIconRect, 2, whiteBG, 18)
+				if !ok {
+					t.Fatal("Pause/resume when icon ink not detected")
+				}
+				assertDIPNear(t, "painted.pageTitleVsBehavior", genTitleInkX, behInkX, 1.0)
+				assertDIPNear(t, "painted.pageTitleVsAppWindow", genTitleInkX, appInkX, 1.0)
+				assertDIPNear(t, "painted.pageTitleVsPause", genTitleInkX, pauseInkX, 1.5)
+				assertDIPNear(t, "painted.BehaviorVsAppWindow", behInkX, appInkX, 1.0)
+				assertDIPNear(t, "painted.BehaviorVsPause", behInkX, pauseInkX, 1.0)
+				assertDIPNear(t, "painted.BehaviorVsPlay", behInkX, playInkX, 1.5)
+			}
+
+			// Nested rows (WithNested) AND every inset hairline between parent, nested children,
+			// and sibling rows must align pixel-perfectly at 48px inside icon-column cards (0px delta).
+			parentMultiRect, ok := tt.Find("Row Text Allow multiple player windows")
+			if !ok {
+				t.Fatal("Row Text Allow multiple player windows not found")
+			}
+			siblingQuitRect, ok := tt.Find("Row Text Quit after all windows are closed")
+			if !ok {
+				t.Fatal("Row Text Quit after all windows are closed not found")
+			}
+			assertDIPNear(t, "Allow multiple vs Quit", parentMultiRect.X, siblingQuitRect.X, 0.01)
+
+			nestedAndSiblingTitles := []string{
+				"Group media in playlist when opening multiple files at once",
+				"Allow opening the same file in multiple windows",
+				"Enable New Window shortcut",
+				"Quit after all windows are closed",
+				"Keep window open after playback finishes",
+			}
+			for _, rowTitle := range nestedAndSiblingTitles {
+				textRect, ok := tt.Find("Row Text " + rowTitle)
+				if !ok {
+					t.Fatalf("Row Text %q not found", rowTitle)
+				}
+				assertDIPNear(t, "rowText("+rowTitle+").Left vs parent", textRect.X, parentMultiRect.X, 0.01)
+
+				hlRect, ok := tt.Find("Hairline before " + rowTitle)
+				if !ok {
+					t.Fatalf("Hairline before %q not found", rowTitle)
+				}
+				assertDIPNear(t, "hairline("+rowTitle+").Left vs parent", hlRect.X, parentMultiRect.X, 0.01)
+				assertDIPNear(t, "hairline("+rowTitle+").Right", hlRect.X+hlRect.W, 960-settingsContentPadX-1-settingsCardPadX, tol)
+			}
+
+			// ExpandableSection children and their inset hairlines must also align at 48px (0px delta).
+			if err := tt.Click("When media is opened"); err != nil {
+				t.Fatalf("expand When media is opened: %v", err)
+			}
+			tt.Frame()
+			expChildRect, ok := tt.Find("Row Text Pause when media is opened")
+			if !ok {
+				t.Fatal("expanded child 'Pause when media is opened' not found")
+			}
+			assertDIPNear(t, "expandedChild.Left", expChildRect.X, wantTitleX, 0.01)
+			expHairlineRect, ok := tt.Find("Hairline before Pause when media is opened")
+			if !ok {
+				t.Fatal("Hairline before Pause when media is opened not found")
+			}
+			assertDIPNear(t, "expandedHairline.Left", expHairlineRect.X, wantTitleX, 0.01)
+			// Collapse back for next subtest.
+			if err := tt.Click("When media is opened"); err != nil {
+				t.Fatalf("collapse When media is opened: %v", err)
+			}
+			tt.Frame()
+
+			// Search Results view: card aligns to 28px outer rail; count label aligns to inner rail (28 + 1 + 16).
+			w.searchQuery.Set("tone mapping")
+			tt.Frame()
+			resCountRect, ok := tt.Find("Settings Search Results Count")
+			if !ok {
+				t.Fatal("Settings Search Results Count not found")
+			}
+			resCardRect, ok := tt.Find("Settings Search Results Card")
+			if !ok {
+				t.Fatal("Settings Search Results Card not found")
+			}
+			assertDIPNear(t, "searchResultsCount.Left", resCountRect.X, wantInnerRailLeft, tol)
+			assertDIPNear(t, "searchResultsCard.Left", resCardRect.X, wantContentLeft, tol)
+			assertDIPNear(t, "searchResultsCard.Right", resCardRect.X+resCardRect.W, 960-settingsContentPadX, tol)
+
+			// Empty search state card must also share the exact same 28px outer content rail.
+			w.searchQuery.Set("zzzzzz-nonexistent-setting")
+			tt.Frame()
+			emptyCardRect, ok := tt.Find("Settings Search Empty Card")
+			if !ok {
+				t.Fatal("Settings Search Empty Card not found")
+			}
+			assertDIPNear(t, "searchEmptyCard.Left", emptyCardRect.X, wantContentLeft, tol)
+
+			// Clear button clears the search query cleanly.
+			if err := tt.Click("Clear Search"); err != nil {
+				t.Fatalf("click Clear Search: %v", err)
+			}
+			tt.Frame()
+			if got := w.searchQuery.Get(); got != "" {
+				t.Fatalf("searchQuery after Clear Search = %q, want empty", got)
+			}
+
+			// Audit ALL 11 pages: first card aligns on the 28px outer rail;
+			// every page title and section header align on the card inner leading rail (outer + 1 + 16).
+			for _, p := range w.Pages() {
+				w.SelectPage(p.ID)
+				tt.Frame()
+				pt, ok := tt.Find("Settings Page Title")
+				if !ok {
+					t.Fatalf("page %q missing Settings Page Title", p.ID)
+				}
+				assertDIPNear(t, p.ID+".pageTitle.Left", pt.X, wantInnerRailLeft, 0.01)
+				if len(p.Sections) > 0 {
+					sec := p.Sections[0]
+					if sec.Title != "" {
+						sh, ok := tt.Find(sec.Title)
+						if !ok {
+							t.Fatalf("page %q missing section header %q", p.ID, sec.Title)
+						}
+						assertDIPNear(t, p.ID+".section("+sec.Title+").Left", sh.X, wantInnerRailLeft, 0.01)
+						assertDIPNear(t, p.ID+".pageTitleVsSection("+sec.Title+")", pt.X, sh.X, 0.01)
+					}
+					c0, ok := tt.Find("Settings Card " + sec.ID + " 0")
+					if !ok {
+						t.Fatalf("page %q missing first card", p.ID)
+					}
+					assertDIPNear(t, p.ID+".card0.Left", c0.X, wantContentLeft, tol)
+					assertDIPNear(t, p.ID+".card0.Right", c0.X+c0.W, 960-settingsContentPadX, tol)
+				}
+			}
+
+			// Audit Audio page WithNested ("Set initial volume" -> "Initial volume" + hairline).
+			w.SelectPage(PageAudio)
+			tt.Frame()
+			initVolParent, ok := tt.Find("Row Text Set initial volume")
+			if !ok {
+				t.Fatal("Audio Row Text Set initial volume not found")
+			}
+			initVolChild, ok := tt.Find("Row Text Initial volume")
+			if !ok {
+				t.Fatal("Audio Row Text Initial volume not found")
+			}
+			initVolHL, ok := tt.Find("Hairline before Initial volume")
+			if !ok {
+				t.Fatal("Audio Hairline before Initial volume not found")
+			}
+			assertDIPNear(t, "audio.nestedTitle.Left", initVolChild.X, initVolParent.X, 0.01)
+			assertDIPNear(t, "audio.nestedHairline.Left", initVolHL.X, initVolParent.X, 0.01)
+
+			// Audit non-icon card (Live Text on Video page) and CustomRow cards (Interface, Key Bindings, Plugins, Utilities).
+			w.SelectPage(PageVideo)
+			tt.Frame()
+			liveHeader, ok := tt.Find("Live Text")
+			if !ok {
+				t.Fatal("Video Live Text section header not found")
+			}
+			liveCard, ok := tt.Find("Settings Card " + sectionID(PageVideo, "Live Text") + " 0")
+			if !ok {
+				t.Fatal("Video Live Text card not found")
+			}
+			assertDIPNear(t, "video.LiveTextHeader.Left", liveHeader.X, wantInnerRailLeft, 0.01)
+			assertDIPNear(t, "video.LiveTextCard.Left", liveCard.X, wantContentLeft, tol)
+			liveTitle, ok := tt.Find("Row Text Enable Live Text")
+			if !ok {
+				t.Fatal("Enable Live Text title not found")
+			}
+			assertDIPNear(t, "video.EnableLiveText.Left", liveTitle.X, wantInnerRailLeft, 0.01)
+			assertDIPNear(t, "video.LiveTextHeaderVsRowText", liveHeader.X, liveTitle.X, 0.01)
+
+			// Audit no-icon multi-row card (Position & ASS on Subtitles page): sibling hairlines align at 16px.
+			w.SelectPage(PageSubtitles)
+			tt.Frame()
+			tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 1200)
+			tt.Frame()
+			horizAlign, ok := tt.Find("Row Text Horizontal alignment")
+			if !ok {
+				t.Fatal("Subtitles Row Text Horizontal alignment not found")
+			}
+			vertAlign, ok := tt.Find("Row Text Vertical alignment")
+			if !ok {
+				t.Fatal("Subtitles Row Text Vertical alignment not found")
+			}
+			vertAlignHL, ok := tt.Find("Hairline before Vertical alignment")
+			if !ok {
+				t.Fatal("Subtitles Hairline before Vertical alignment not found")
+			}
+			wantNoIconX := wantContentLeft + 1 + settingsCardPadX
+			assertDIPNear(t, "subtitles.noIconParent.Left", horizAlign.X, wantNoIconX, 0.01)
+			assertDIPNear(t, "subtitles.noIconSibling.Left", vertAlign.X, wantNoIconX, 0.01)
+			assertDIPNear(t, "subtitles.noIconHairline.Left", vertAlignHL.X, wantNoIconX, 0.01)
+
+			for _, check := range []struct {
+				pageID  string
+				secName string
+				rowIcon string
+			}{
+				{PageUI, "Window", "Initial window size & position"},
+				{PageKeyBindings, "Configuration", "Profiles & Shortcuts"},
+				{PagePlugin, "Installed Plugins", "Manage Plugins"},
+				{PageUtilities, "Default Application", "Set BeePlayer as default player"},
+			} {
+				w.SelectPage(check.pageID)
+				tt.Frame()
+				cardRect, ok := tt.Find("Settings Card " + sectionID(check.pageID, check.secName) + " 0")
+				if !ok {
+					t.Fatalf("%s card %q not found", check.pageID, check.secName)
+				}
+				assertDIPNear(t, check.pageID+" card.Left", cardRect.X, wantContentLeft, tol)
+				iconRect, ok := tt.Find("Row Icon " + check.rowIcon)
+				if !ok {
+					t.Fatalf("%s Row Icon %q not found", check.pageID, check.rowIcon)
+				}
+				assertDIPNear(t, check.pageID+" rowIcon.Left", iconRect.X, wantIconX, tol)
+				textRect, ok := tt.Find("Row Text " + check.rowIcon)
+				if !ok {
+					t.Fatalf("%s Row Text %q not found", check.pageID, check.rowIcon)
+				}
+				assertDIPNear(t, check.pageID+" rowText.Left", textRect.X, wantTitleX, 0.01)
 			}
 		})
 	}
+
+	// Verify Escape key in the custom sidebar search field clears a non-empty query.
+	w.SelectPage(PageGeneral)
+	w.searchQuery.Set("hdr")
+	tt.Frame()
+	if err := tt.Click("Search Settings"); err != nil {
+		t.Fatalf("focus Search Settings: %v", err)
+	}
+	tt.Frame()
+	tt.KeyPress(0, ui.KeyEscape)
+	tt.Frame()
+	if got := w.searchQuery.Get(); got != "" {
+		t.Fatalf("searchQuery after Escape = %q, want empty", got)
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestNestedAlignmentWithoutIconColumn(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(SettingsDeps{Config: cfg})
+	// Render a card with NO icons containing a WithNested parent + child + sibling to prove
+	// nested titles and inset hairlines align at 16px (0px delta from parent title).
+	sec := &Section{
+		ID:    "test:no-icon-nested",
+		Title: "No-Icon Card",
+		Items: []*Item{
+			SwitchRow(cfg, config.KeyAlwaysOpenInNewWindow, "Parent Option", "").WithNested(
+				SwitchRow(cfg, config.KeyAllowDuplicatePlayers, "Nested Child Option", ""),
+			),
+			SwitchRow(cfg, config.KeyQuitWhenNoOpenedWindow, "Sibling Option", ""),
+		},
+	}
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(600), s.Padding(16, settingsContentPadX)).Children(func() {
+			w.renderSection(sec, func() kubaiColors { return kubaiLightColors })
+		})
+	}, 600, 320)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	wantX := settingsContentPadX + 1 + settingsCardPadX // 28 + 1 (border) + 16 = 45
+	parentRect, ok := tt.Find("Row Text Parent Option")
+	if !ok {
+		t.Fatal("Row Text Parent Option not found")
+	}
+	childRect, ok := tt.Find("Row Text Nested Child Option")
+	if !ok {
+		t.Fatal("Row Text Nested Child Option not found")
+	}
+	childHL, ok := tt.Find("Hairline before Nested Child Option")
+	if !ok {
+		t.Fatal("Hairline before Nested Child Option not found")
+	}
+	siblingRect, ok := tt.Find("Row Text Sibling Option")
+	if !ok {
+		t.Fatal("Row Text Sibling Option not found")
+	}
+	siblingHL, ok := tt.Find("Hairline before Sibling Option")
+	if !ok {
+		t.Fatal("Hairline before Sibling Option not found")
+	}
+
+	assertDIPNear(t, "noIcon.parent.Left", parentRect.X, wantX, 0.01)
+	assertDIPNear(t, "noIcon.child.Left", childRect.X, parentRect.X, 0.01)
+	assertDIPNear(t, "noIcon.childHairline.Left", childHL.X, parentRect.X, 0.01)
+	assertDIPNear(t, "noIcon.sibling.Left", siblingRect.X, parentRect.X, 0.01)
+	assertDIPNear(t, "noIcon.siblingHairline.Left", siblingHL.X, parentRect.X, 0.01)
+
+	assertReactiveClean(t, tt)
 }

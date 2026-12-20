@@ -2,12 +2,17 @@ package plugin
 
 import (
 	"archive/zip"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -98,6 +103,134 @@ func PackPlugin(srcDir, outPath string) (err error) {
 	return ferr
 }
 
+var githubInstallRepo = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+$`)
+
+// Install downloads a plugin from a GitHub repository or direct archive URL.
+// The archive is validated and installed without starting the plugin.
+func (s StoreClient) Install(ctx context.Context, input, pluginsDir string) (string, error) {
+	if pluginsDir == "" {
+		return "", fmt.Errorf("plugins directory is not configured")
+	}
+	return s.install(ctx, input, func(archive string) (string, error) {
+		return InstallPlugin(archive, pluginsDir)
+	})
+}
+
+// InstallManaged installs a downloaded plugin and makes it available in the
+// running manager without enabling it.
+func (s StoreClient) InstallManaged(ctx context.Context, input string, manager *Manager) (string, error) {
+	return s.install(ctx, input, func(archive string) (string, error) {
+		installed, err := manager.InstallPackage(archive)
+		if err != nil {
+			return "", err
+		}
+		return installed.Root, nil
+	})
+}
+
+func (s StoreClient) install(ctx context.Context, input string, install func(string) (string, error)) (string, error) {
+	input = strings.TrimSpace(input)
+	repo := strings.Trim(input, "/")
+	u, err := url.Parse(input)
+	if err != nil {
+		return "", fmt.Errorf("invalid plugin URL: %w", err)
+	}
+	if u.Scheme == "https" && strings.EqualFold(u.Host, "github.com") {
+		repo = strings.Trim(u.Path, "/")
+	}
+	if githubInstallRepo.MatchString(repo) && path.Clean(repo) == repo {
+		archive, err := s.releaseArchive(ctx, repo)
+		if err != nil {
+			return "", err
+		}
+		if archive == "" {
+			archive = "https://github.com/" + repo + "/archive/HEAD.zip"
+		}
+		return s.installDownload(ctx, archive, install)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return "", fmt.Errorf("enter a GitHub repository (owner/repo) or an HTTP(S) plugin archive URL")
+	}
+	return s.installDownload(ctx, u.String(), install)
+}
+
+func (s StoreClient) releaseArchive(ctx context.Context, repo string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "BeePlayer")
+	resp, err := s.client().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound, http.StatusForbidden, http.StatusTooManyRequests:
+		// A public repository can have a source archive even if it has
+		// no release, or the API limit for anonymous requests was reached.
+		return "", nil
+	case http.StatusOK:
+	default:
+		return "", fmt.Errorf("find plugin release: HTTP %s", resp.Status)
+	}
+	var release struct {
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&release); err != nil {
+		return "", fmt.Errorf("read plugin release: %w", err)
+	}
+	for _, asset := range release.Assets {
+		if strings.EqualFold(path.Ext(asset.Name), ".iinaplgz") {
+			u, err := url.Parse(asset.URL)
+			if err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, "github.com") && u.User == nil {
+				return u.String(), nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func (s StoreClient) installDownload(ctx context.Context, archive string, install func(string) (string, error)) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archive, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := s.client().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download plugin: HTTP %s", resp.Status)
+	}
+	tmp, err := os.CreateTemp("", "beeplayer-plugin-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	const maxDownload = 128 << 20
+	size, err := io.Copy(tmp, io.LimitReader(resp.Body, maxDownload+1))
+	closeErr := tmp.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if size > maxDownload {
+		return "", fmt.Errorf("plugin download too large")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return install(tmp.Name())
+}
+
 // InstallPlugin installs a package to a new directory under pluginsDir.
 func InstallPlugin(archive, pluginsDir string) (string, error) {
 	return installPlugin(archive, pluginsDir, nil)
@@ -167,6 +300,22 @@ func installPlugin(archive, pluginsDir string, register func(Manifest) error) (s
 			return "", ie
 		}
 	}
+	// GitHub source archives wrap the repository in a single directory.
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return "", err
+	}
+	if len(entries) == 1 && entries[0].IsDir() {
+		root, err = root.OpenRoot(entries[0].Name())
+		if err != nil {
+			return "", err
+		}
+		defer root.Close()
+		entries, err = fs.ReadDir(root.FS(), ".")
+		if err != nil {
+			return "", err
+		}
+	}
 	manifestFile, err := root.Open("Info.json")
 	if err != nil {
 		return "", err
@@ -199,12 +348,8 @@ func installPlugin(archive, pluginsDir string, register func(Manifest) error) (s
 			_ = os.RemoveAll(dest)
 		}
 	}()
-	entries, err := os.ReadDir(tmp)
-	if err != nil {
-		return "", err
-	}
 	for _, entry := range entries {
-		if err = os.Rename(filepath.Join(tmp, entry.Name()), filepath.Join(dest, entry.Name())); err != nil {
+		if err = os.Rename(filepath.Join(root.Name(), entry.Name()), filepath.Join(dest, entry.Name())); err != nil {
 			return "", err
 		}
 	}

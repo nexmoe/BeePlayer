@@ -6,7 +6,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -79,14 +78,61 @@ func TruncateMiddle(str string, maxRunes int) string {
 func computeTitleSafePadding(layout TitlebarLayout, stageWidth float32) float32 {
 	leftReserved := layout.PadLeft
 	if layout.ShowMenuBtn {
-		leftReserved += 32 // 24px App Menu button + 8px clearance
+		leftReserved += 36 // 28px App Menu button + 8px clearance
 	}
-	rightReserved := layout.PadRight + 32 // 24px Float-on-Top pin button + 8px clearance
+	rightReserved := layout.PadRight + 36 // 28px Float-on-Top pin button + 8px clearance
 	symPad := max(leftReserved, rightReserved)
 	if stageWidth > 0 {
 		symPad = min(symPad, max(float32(12), (stageWidth-64)/2))
 	}
 	return symPad
+}
+
+// cinemaTitlebarButton renders a uniform dark-cinema titlebar icon button using
+// kubai Line icons in crisp white (even in macOS Light Mode) and Apple Blue when active.
+func cinemaTitlebarButton(iconName, label, tooltip string, activeFn func() bool, onClick func()) ui.Element {
+	btn := ui.ButtonBase().
+		Label(label).
+		Tooltip(tooltip).
+		Style(s.Of(
+			s.Width(28),
+			s.Height(28),
+			s.Radius(7),
+			s.HitSlop(4),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.Pressed(s.Scale(0.94)),
+			ui.Animate(cinemaBtnTransition),
+		)).
+		Style(s.Dynamic(func() s.Attr {
+			if activeFn != nil && activeFn() {
+				accent := theme.Dark.Accent // #0A84FF Apple Blue
+				return s.Of(
+					s.Background(accent.Alpha(0.18)),
+					s.TextColor(accent),
+					s.Hover(s.Background(accent.Alpha(0.26)), s.TextColor(accent)),
+				)
+			}
+			return s.Of(
+				s.Background(s.Transparent),
+				s.TextColor(s.RGBA(255, 255, 255, 0.88)),
+				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14)), s.TextColor(s.RGB(255, 255, 255))),
+			)
+		}))
+
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		ui.Icon(theme.Icon(iconName)).Style(s.Of(
+			s.Width(16),
+			s.Height(16),
+			s.NoShrink(true),
+		))
+	})
+	return btn
 }
 
 func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.Reader[ui.Size]) {
@@ -196,20 +242,10 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 							// Leading slot: subtle app menu button on Windows/Linux
 							ui.Row().PassThrough(true).Style(s.Of(s.Align(s.Center), s.MinWidth(28), s.Gap(4))).Children(func() {
 								if w.goos != "darwin" {
-									components.IconButton(components.IconButtonOptions{
-										Icon:       theme.Icon("menu"),
-										Label:      "App Menu",
-										Tooltip:    "Menu",
-										Size:       24,
-										IconSize:   14,
-										Borderless: true,
-										HitSlop:    4,
-										Palette:    w.palette,
-										OnClick: func() {
-											if w.actions.ShowAppContextMenu != nil {
-												w.actions.ShowAppContextMenu(w.Window())
-											}
-										},
+									cinemaTitlebarButton("menu", "App Menu", "Menu", nil, func() {
+										if w.actions.ShowAppContextMenu != nil {
+											w.actions.ShowAppContextMenu(w.Window())
+										}
 									})
 								}
 							})
@@ -219,18 +255,7 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 								ui.Show(func() bool {
 									return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
 								}, func() {
-									components.IconButton(components.IconButtonOptions{
-										Icon:       theme.Icon("pin"),
-										Label:      "Float on Top",
-										Tooltip:    "Float on Top",
-										Size:       24,
-										IconSize:   14,
-										Borderless: true,
-										HitSlop:    4,
-										ActiveFunc: w.isOnTopSig.Get,
-										Palette:    w.palette,
-										OnClick:    w.ToggleOnTop,
-									})
+									cinemaTitlebarButton("pin", "Float on Top", "Float on Top", w.isOnTopSig.Get, w.ToggleOnTop)
 								})
 							})
 						})
