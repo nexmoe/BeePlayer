@@ -113,6 +113,19 @@ func (m *CacheManager) Cache() *ThumbnailCache    { return m.cache }
 func (m *CacheManager) SizeBytes() (int64, error) { return m.cache.SizeBytes() }
 func (m *CacheManager) Clear() error              { return m.cache.Clear() }
 
+// SetLimitMB applies a new limit to both the existing cache and future writes.
+func (c *ThumbnailCache) SetLimitMB(maxMB int) error {
+	if maxMB < 0 || uint64(maxMB) > math.MaxInt64>>20 {
+		return errors.New("invalid thumbnail cache size")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.limit = int64(maxMB) << 20
+	clear(c.memory)
+	c.memorySize = 0
+	return c.evict(0, "")
+}
+
 // SizeBytes reports the persisted size, including each entry's binary header.
 func (c *ThumbnailCache) SizeBytes() (int64, error) {
 	c.mu.Lock()
@@ -201,11 +214,11 @@ func (c *ThumbnailCache) Store(key CacheKey, thumbs []model.Thumbnail) error {
 		}
 		size += int64(frameHeaderSize + len(thumb.RGBA))
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if size > c.limit {
 		return nil // Cache disabled or this entry cannot fit.
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	f, err := os.CreateTemp(c.dir, ".beethumb-*")
 	if err != nil {
 		return err

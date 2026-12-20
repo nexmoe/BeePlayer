@@ -143,6 +143,7 @@ func (t Track) ReadableTitle() string {
 type PlaylistItem struct {
 	Filename  string  `json:"filename"`
 	Title     string  `json:"title,omitempty"`
+	Artist    string  `json:"artist,omitempty"`
 	IsCurrent bool    `json:"isCurrent"`
 	IsPlaying bool    `json:"isPlaying"`
 	IsNetwork bool    `json:"isNetwork"`
@@ -237,6 +238,8 @@ type HistoryEntry struct {
 	Progress  time.Duration `json:"progress"`
 	MPVMD5    string        `json:"mpvMd5,omitempty"`
 	IsNetwork bool          `json:"isNetwork"`
+
+	AutomaticPlaylistItem bool `json:"automaticPlaylistItem,omitempty"`
 }
 
 // VideoInfo holds metadata probed by FFmpegController or mpv.
@@ -269,6 +272,8 @@ type Thumbnail struct {
 
 // OSDType enumerates IINA's OSD notification kinds.
 type OSDType string
+
+const OSDFileStart OSDType = "fileStart"
 
 const (
 	OSDPause            OSDType = "pause"

@@ -17,7 +17,7 @@ type Snapshot struct {
 	CurrentURL, Title, MediaTitle, Artist, Album            string
 	Artwork                                                 []byte
 	Position, Duration, Remaining, CacheUsed, CacheDuration float64
-	Buffering, PausedForCache                               bool
+	Buffering, PausedForCache, Seeking                      bool
 	Volume                                                  float64
 	Muted                                                   bool
 	Speed                                                   float64

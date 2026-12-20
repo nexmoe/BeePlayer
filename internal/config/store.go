@@ -47,7 +47,20 @@ func OpenStore(path string) (*Store, error) {
 		}
 		s.values[key] = compact.Bytes()
 	}
+	// Older files may only contain one spelling of the aspect lock.
+	if lock := s.values[KeyLockViewportToVideoSize]; len(lock) != 0 {
+		s.values[KeyUnlockWindowAspectRatio] = inverseBool(lock)
+	} else if unlock := s.values[KeyUnlockWindowAspectRatio]; len(unlock) != 0 {
+		s.values[KeyLockViewportToVideoSize] = inverseBool(unlock)
+	}
 	return s, nil
+}
+
+func inverseBool(raw json.RawMessage) json.RawMessage {
+	if bytes.Equal(raw, []byte("true")) {
+		return json.RawMessage("false")
+	}
+	return json.RawMessage("true")
 }
 
 func (s *Store) raw(key Key) json.RawMessage {
@@ -120,7 +133,21 @@ func (s *Store) Set(key Key, value any) error {
 			}
 			next[key] = data
 		}
-		return next, []Key{key}
+		var alias Key
+		switch key {
+		case KeyLockViewportToVideoSize:
+			alias = KeyUnlockWindowAspectRatio
+		case KeyUnlockWindowAspectRatio:
+			alias = KeyLockViewportToVideoSize
+		default:
+			return next, []Key{key}
+		}
+		if data == nil {
+			delete(next, alias)
+		} else {
+			next[alias] = inverseBool(data)
+		}
+		return next, []Key{key, alias}
 	})
 }
 

@@ -161,9 +161,9 @@ func (mc *MenuController) BindLifecycle() func() {
 		config.KeySavedAudioFilters,
 		config.KeyOnlineSubProvider,
 		config.KeyDefaultEncoding,
-		config.KeyIinaEnablePluginSystem,
 		config.KeyEnableCmdN,
 		config.KeyRecordRecentFiles,
+		config.KeyTrackAllFilesInRecentOpenMenu,
 	} {
 		cleanups = append(cleanups, mc.deps.Config.Subscribe(key, func(config.Key, any) {
 			mc.Refresh()
@@ -478,6 +478,10 @@ func (mc *MenuController) buildAppSubmenu() *mygo.MenuItem {
 
 func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot, hasCore bool) *mygo.MenuItem {
 	hasFile := hasCore && snap.CurrentURL != ""
+	newWindowShortcut := ""
+	if mc.deps.Config.Bool(config.KeyEnableCmdN) {
+		newWindowShortcut = "CmdOrCtrl+N"
+	}
 	return &mygo.MenuItem{
 		ID:    "menu.file",
 		Label: "File",
@@ -566,7 +570,7 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 			{
 				ID:          "file.newWindow",
 				Label:       "New Window",
-				Accelerator: "CmdOrCtrl+N",
+				Accelerator: newWindowShortcut,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.NewWindow != nil {
 						mc.deps.Actions.NewWindow()
@@ -589,6 +593,9 @@ func (mc *MenuController) buildOpenRecentSubmenu() []*mygo.MenuItem {
 	var entries []model.HistoryEntry
 	if mc.deps.History != nil && mc.deps.Config.Bool(config.KeyRecordRecentFiles) {
 		entries = mc.deps.History.Entries()
+		if !mc.deps.Config.Bool(config.KeyTrackAllFilesInRecentOpenMenu) {
+			entries = slices.DeleteFunc(entries, func(e model.HistoryEntry) bool { return e.AutomaticPlaylistItem })
+		}
 	}
 	if len(entries) == 0 {
 		return []*mygo.MenuItem{

@@ -16,6 +16,7 @@ import (
 type BufferIndicatorProps struct {
 	Visible        func() bool
 	PausedForCache func() bool
+	Seeking        func() bool
 	IsNetwork      func() bool
 	CacheUsed      func() float64 // bytes
 	CacheDuration  func() float64 // seconds
@@ -130,6 +131,9 @@ func BufferIndicatorView(props BufferIndicatorProps) {
 									}
 								}
 								return "Buffering…"
+							}
+							if props.Seeking != nil && props.Seeking() {
+								return "Seeking…"
 							}
 							if props.IsNetwork != nil && props.IsNetwork() {
 								return "Opening stream…"

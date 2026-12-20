@@ -30,11 +30,18 @@ func (c *Core) AppendToPlaylist(paths ...string) error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
+	c.behavior.openMu.Lock()
+	if c.behavior.manual == nil {
+		c.behavior.manual = make(map[string]bool)
+	}
 	for _, p := range paths {
 		if err := c.MPV.Command("loadfile", p, "append"); err != nil {
+			c.behavior.openMu.Unlock()
 			return err
 		}
+		c.behavior.manual[mediaIdentity(p)] = true
 	}
+	c.behavior.openMu.Unlock()
 	c.osd(model.OSDAddToPlaylist, strconv.Itoa(len(paths)))
 	return nil
 }

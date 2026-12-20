@@ -70,6 +70,8 @@ type Application struct {
 	GuideWindow       *windows.GuideWindow
 	dataDir           string
 	menuOff           func()
+	cachePrefOff      func()
+	updatePrefOff     func()
 	suppressedLaunch  map[string]int
 	shutdown          sync.Once
 	shutdownErr       error
@@ -91,7 +93,7 @@ func NewApplication(dir string) (*Application, error) {
 	if err != nil {
 		return nil, err
 	}
-	cache, err := ffmpeg.NewThumbnailCache(filepath.Join(dir, "thumbnails"), 256)
+	cache, err := ffmpeg.NewThumbnailCache(filepath.Join(dir, "thumbnails"), cfg.Int(config.KeyMaxThumbnailPreviewCacheSize))
 	if err != nil {
 		return nil, err
 	}
@@ -100,12 +102,13 @@ func NewApplication(dir string) (*Application, error) {
 		return nil, err
 	}
 	a := &Application{Config: cfg, History: history, Filters: config.NewFilterStore(cfg), Secrets: config.NewSecretsStore("io.beeplayer.app"), Keybinds: keybind.NewManager(filepath.Join(dir, "keybindings")), Subtitles: subtitle.NewRegistry(subtitle.NewShooterProvider("", nil), subtitle.NewAssrtProvider("", "", nil), subtitle.NewOpenSubProvider("", "", "BeePlayer", nil)), YTDLP: &subtitle.YTDLPManager{DataDir: dir}, FFmpeg: ffmpeg.NewController(), ThumbnailCache: cache, CacheManager: cache.Manager(), Hardware: platform.NewHardwareProbe(), Extras: platform.NewPlatformExtras(), Positioner: platform.NewWindowPositioner(), Plugins: plugins, Sessions: make(map[int]*PlayerSession), overlays: make(map[string][]*pluginWebHost), dataDir: dir}
+	a.bindThumbnailCacheLimit()
 	a.PluginMenus = menu.NewPluginMenuRegistry(func() {
 		if a.Menu != nil {
 			a.Menu.Refresh()
 		}
 	})
-	a.Players = player.NewManager(player.ManagerDeps{Config: a.Config, History: a.History, Filters: a.Filters, Keybinds: a.Keybinds, Subtitles: a.Subtitles, YTDLP: a.YTDLP, FFmpeg: a.FFmpeg, ThumbnailCache: a.ThumbnailCache, Plugins: a.Plugins, Hardware: a.Hardware, Extras: a.Extras})
+	a.Players = player.NewManager(player.ManagerDeps{Config: a.Config, History: a.History, Filters: a.Filters, Keybinds: a.Keybinds, Subtitles: a.Subtitles, YTDLP: a.YTDLP, FFmpeg: a.FFmpeg, ThumbnailCache: a.ThumbnailCache, WatchLaterDir: filepath.Join(dir, "watch_later"), Plugins: a.Plugins, Hardware: a.Hardware, Extras: a.Extras})
 	a.Plugins.SetOptions(func(o *plugin.InstanceOptions) {
 		o.Global = a.Players
 		o.Subtitle = &player.SubtitlePluginHost{Registry: a.Subtitles}
@@ -123,6 +126,12 @@ func (a *Application) Shutdown() error {
 		}
 		if a.menuOff != nil {
 			a.menuOff()
+		}
+		if a.cachePrefOff != nil {
+			a.cachePrefOff()
+		}
+		if a.updatePrefOff != nil {
+			a.updatePrefOff()
 		}
 		if a.SystemSync != nil {
 			a.SystemSync.Close()

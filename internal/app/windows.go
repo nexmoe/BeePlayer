@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/logger"
@@ -45,6 +46,27 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 func (a *Application) openFiles(paths []string, invert bool) {
 	newWindow := a.Config.Bool(config.KeyAlwaysOpenInNewWindow) != invert
 	separate := newWindow && !a.Config.Bool(config.KeyGroupSimultaneousOpensInPlaylist)
+	if separate && !a.Config.Bool(config.KeyAllowDuplicatePlayers) {
+		pending := make([]string, 0, len(paths))
+		for _, path := range paths {
+			if core := a.Players.PlayingURL(path); core != nil {
+				a.Players.SetActive(core)
+				if session := a.Sessions[core.ID]; session != nil {
+					if core.Info.Snapshot().InMiniPlayer {
+						session.Mini.Show()
+					} else {
+						session.Main.Show()
+					}
+				}
+			} else {
+				pending = append(pending, path)
+			}
+		}
+		paths = pending
+		if len(paths) == 0 {
+			return
+		}
+	}
 	if newWindow && !separate {
 		a.Players.NewPlayerCore()
 	}
@@ -67,6 +89,10 @@ func (a *Application) initializeHistoryWindows(version string) {
 
 func (a *Application) initializeWindows(version, build string) {
 	a.uiReady = true
+	a.Players.Deps.OnAudioLoaded = a.autoEnterMusicMode
+	a.Players.Deps.CopyScreenshot = mygo.Clipboard.WriteImage
+	a.Players.Deps.PrepareSubtitleProvider = a.prepareSubtitleProvider
+	a.Players.Deps.OnAutomaticSubtitles = a.showAutomaticSubtitleResults
 	a.Actions = beeui.AppActions{}
 	a.Actions.OpenInitialWindow = func() { a.InitialWindow.Show() }
 	a.Actions.OpenFileDialog = func(newWindow bool) {
@@ -197,19 +223,21 @@ func (a *Application) initializeWindows(version, build string) {
 	a.OpenURLWindow = windows.NewOpenURLWindow(a.Config, a.Secrets)
 	a.LogWindow = windows.NewLogWindow(logger.Default(), a.Config)
 	a.AboutWindow = windows.NewAboutWindow(a.Config, version, build)
+	a.AboutWindow.OnCheckForUpdates = updater.CheckForUpdates
 	a.GuideWindow = windows.NewGuideWindow(a.Config)
 	a.SettingsWindow = settings.New(settings.SettingsDeps{Config: a.Config, Secrets: a.Secrets, History: a.History, Keybinds: a.Keybinds, KeybindsDir: filepath.Join(a.dataDir, "keybindings"), Subtitles: a.Subtitles, YTDLP: a.YTDLP, Plugins: a.Plugins, PluginsDir: filepath.Join(a.dataDir, "plugins"), ThumbCache: a.CacheManager, Logger: logger.Default(), Extras: a.Extras, Players: a.Players, Actions: a.Actions})
 	a.Menu = menu.New(menu.MenuDeps{
-		Manager:     a.Players,
-		Config:      a.Config,
-		History:     a.History,
-		OpenRecent:  a.openRecent,
-		Filters:     a.Filters,
-		Subtitles:   a.Subtitles,
-		Plugins:     a.Plugins,
-		PluginMenus: a.PluginMenus,
-		Extras:      a.Extras,
-		Actions:     a.Actions,
+		Manager:           a.Players,
+		Config:            a.Config,
+		History:           a.History,
+		OpenRecent:        a.openRecent,
+		OnCheckForUpdates: updater.CheckForUpdates,
+		Filters:           a.Filters,
+		Subtitles:         a.Subtitles,
+		Plugins:           a.Plugins,
+		PluginMenus:       a.PluginMenus,
+		Extras:            a.Extras,
+		Actions:           a.Actions,
 		OnOpenScreenshotFolder: func() {
 			folder := a.Config.String(config.KeyScreenshotFolder)
 			if folder != "" {
@@ -219,8 +247,8 @@ func (a *Application) initializeWindows(version, build string) {
 		OnSetWindowSize: func(c *player.Core, scale float64) {
 			if scale < 0 {
 				a.handleCommand(c, "fit-to-screen")
-			} else if c != nil && c.Input.WindowScale != nil {
-				c.Input.WindowScale(scale)
+			} else if s := a.session(c); s != nil {
+				s.Main.SetVideoSize(scale)
 			}
 		},
 		OnToggleFloatOnTop: func(c *player.Core) {

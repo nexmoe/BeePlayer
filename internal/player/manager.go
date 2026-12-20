@@ -1,6 +1,7 @@
 package player
 
 import (
+	"context"
 	"maps"
 	"sync"
 	"time"
@@ -17,19 +18,24 @@ import (
 
 // ManagerDeps are shared by the entire player pool. NewMPV creates one independent controller per core.
 type ManagerDeps struct {
-	Config         *config.Store
-	History        *config.HistoryStore
-	Filters        *config.FilterStore
-	Keybinds       *keybind.Manager
-	Subtitles      *subtitle.Registry
-	YTDLP          *subtitle.YTDLPManager
-	FFmpeg         *ffmpeg.Controller
-	ThumbnailCache *ffmpeg.ThumbnailCache
-	Plugins        *plugin.Manager
-	PluginIDs      []string
-	Hardware       platform.HardwareProbe
-	Extras         platform.PlatformExtras
-	NewMPV         func() *mpv.Controller
+	Config                  *config.Store
+	History                 *config.HistoryStore
+	Filters                 *config.FilterStore
+	Keybinds                *keybind.Manager
+	Subtitles               *subtitle.Registry
+	YTDLP                   *subtitle.YTDLPManager
+	FFmpeg                  *ffmpeg.Controller
+	ThumbnailCache          *ffmpeg.ThumbnailCache
+	WatchLaterDir           string
+	Plugins                 *plugin.Manager
+	PluginIDs               []string
+	Hardware                platform.HardwareProbe
+	Extras                  platform.PlatformExtras
+	NewMPV                  func() *mpv.Controller
+	OnAudioLoaded           func(*Core, string)
+	CopyScreenshot          func([]byte) error
+	PrepareSubtitleProvider func(context.Context) error
+	OnAutomaticSubtitles    func(context.Context, *Core, string, []subtitle.Candidate)
 }
 type Manager struct {
 	Deps             ManagerDeps
@@ -158,6 +164,18 @@ func (m *Manager) NonIdle() []*Core {
 	}
 	return out
 }
+
+// PlayingURL finds an existing session for an explicit media open.
+func (m *Manager) PlayingURL(location string) *Core {
+	identity := mediaIdentity(location)
+	for _, c := range m.NonIdle() {
+		if mediaIdentity(c.Info.Snapshot().CurrentURL) == identity {
+			return c
+		}
+	}
+	return nil
+}
+
 func (m *Manager) OpenURLs(urls []string, invert bool) int {
 	if len(urls) == 0 {
 		return 0
@@ -172,15 +190,8 @@ func (m *Manager) OpenURLs(urls []string, invert bool) int {
 	n := 0
 	for _, u := range urls {
 		if !m.Deps.Config.Bool(config.KeyAllowDuplicatePlayers) {
-			found := false
-			for _, c := range m.NonIdle() {
-				if c.Info.Snapshot().CurrentURL == u {
-					m.SetActive(c)
-					found = true
-					break
-				}
-			}
-			if found {
+			if existing := m.PlayingURL(u); existing != nil {
+				m.SetActive(existing)
 				continue
 			}
 		}

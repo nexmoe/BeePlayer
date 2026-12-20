@@ -18,12 +18,13 @@ import (
 )
 
 type workerState struct {
-	mu         sync.Mutex
-	generation uint64
-	cancel     context.CancelFunc
-	ctx        context.Context
-	wg         sync.WaitGroup
-	closed     bool
+	mu              sync.Mutex
+	generation      uint64
+	cancel          context.CancelFunc
+	ctx             context.Context
+	playlistChanged chan struct{}
+	wg              sync.WaitGroup
+	closed          bool
 }
 
 func (c *Core) cancelWorkers(close bool) {
@@ -56,7 +57,10 @@ func (c *Core) beginWorkers() {
 	c.workers.cancel = cancel
 	c.workers.ctx = ctx
 	path := c.Info.Snapshot().CurrentURL
-	for _, fn := range []func(context.Context, uint64, string){c.autoLoadFilesInFolder, c.generateThumbnails, c.probePlaylistMetadata, c.loadMediaMetadata, c.inspectPlayback} {
+	playlistChanged := make(chan struct{}, 1)
+	c.workers.playlistChanged = playlistChanged
+	c.workers.wg.Go(func() { c.watchPlaylistMetadata(ctx, ticket, playlistChanged) })
+	for _, fn := range []func(context.Context, uint64, string){c.loadRelatedFiles, c.generateThumbnails, c.loadMediaMetadata, c.inspectPlayback} {
 		c.workers.wg.Add(1)
 		go func(f func(context.Context, uint64, string)) { defer c.workers.wg.Done(); f(ctx, ticket, path) }(fn)
 	}
@@ -68,7 +72,7 @@ func (c *Core) ticketValid(ticket uint64) bool {
 	return !c.workers.closed && c.workers.generation == ticket
 }
 func localPath(raw string) string {
-	if runtime.GOOS == "windows" && filepath.IsAbs(raw) {
+	if filepath.IsAbs(raw) || !strings.Contains(raw, ":") {
 		return raw
 	}
 	u, err := url.Parse(raw)
@@ -78,7 +82,7 @@ func localPath(raw string) string {
 	if u.Scheme == "" {
 		return raw
 	}
-	if u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") {
+	if !strings.EqualFold(u.Scheme, "file") || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) {
 		return ""
 	}
 	path := u.Path
@@ -87,6 +91,12 @@ func localPath(raw string) string {
 	}
 	return filepath.FromSlash(path)
 }
+func (c *Core) loadRelatedFiles(ctx context.Context, ticket uint64, path string) {
+	c.autoAddSiblings(ctx, ticket, path)
+	c.autoLoadFilesInFolder(ctx, ticket, path)
+	c.autoSearchSubtitles(ctx, ticket, path)
+}
+
 func (c *Core) autoLoadFilesInFolder(ctx context.Context, ticket uint64, path string) {
 	if c.manager == nil {
 		return
@@ -105,19 +115,61 @@ func (c *Core) autoLoadFilesInFolder(ctx context.Context, ticket uint64, path st
 	if err != nil || ctx.Err() != nil || !c.ticketValid(ticket) {
 		return
 	}
-	if list := result.Subtitles[path]; len(list) > 0 {
-		_ = c.LoadExternalSubtitle(list[0])
+	if list := result.Subtitles[filepath.Clean(path)]; len(list) > 0 {
+		c.behavior.openMu.Lock()
+		defer c.behavior.openMu.Unlock()
+		if current, err := c.MPV.GetString("path"); err == nil && c.ticketValid(ticket) && mediaIdentity(current) == mediaIdentity(path) {
+			_ = c.LoadExternalSubtitle(list[0])
+		}
 	}
-	if len(c.Info.Snapshot().Playlist) > 1 {
+}
+
+func (c *Core) autoAddSiblings(ctx context.Context, ticket uint64, location string) {
+	cfg := c.deps.Config
+	path := localPath(location)
+	if cfg == nil || path == "" || !cfg.Bool(config.KeyPlaylistAutoAdd) {
 		return
 	}
-	for _, p := range result.Queue {
+	path = mediaIdentity(path)
+	c.behavior.openMu.Lock()
+	eligible := c.behavior.autoAddPath == path
+	c.behavior.openMu.Unlock()
+	if !eligible || ctx.Err() != nil {
+		return
+	}
+	siblings, err := subtitle.SiblingMedia(path)
+	c.behavior.openMu.Lock()
+	defer c.behavior.openMu.Unlock()
+	if !c.ticketValid(ticket) || c.behavior.autoAddPath != path {
+		return
+	}
+	c.behavior.autoAddPath = ""
+	if err != nil || len(siblings) < 2 || !cfg.Bool(config.KeyPlaylistAutoAdd) {
+		return
+	}
+	count, err := c.MPV.GetInt("playlist-count")
+	if err != nil || count != 1 || !c.ticketValid(ticket) {
+		return
+	}
+	current := 0
+	for _, sibling := range siblings {
 		if ctx.Err() != nil || !c.ticketValid(ticket) {
 			return
 		}
-		if p != path {
-			_ = c.AppendToPlaylist(p)
+		if sibling == path {
+			current = -1
+			continue
 		}
+		if err := c.MPV.Command("loadfile", sibling, "append"); err != nil {
+			continue
+		}
+		if current >= 0 {
+			if err := c.MovePlaylistItem(int(count), current); err != nil {
+				return
+			}
+			current++
+		}
+		count++
 	}
 }
 func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path string) {
@@ -129,16 +181,22 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 	if deps.FFmpeg == nil || !deps.Config.Bool(config.KeyEnableThumbnailPreview) {
 		return
 	}
-	path = localPath(path)
-	if path == "" {
+	local := localPath(path)
+	if local == "" && !deps.Config.Bool(config.KeyEnableThumbnailForRemoteFiles) {
 		return
 	}
 	width := deps.Config.Int(config.KeyThumbnailWidth)
-	key, err := ffmpeg.NewCacheKey(path, width)
-	if err != nil {
-		return
+	var key ffmpeg.CacheKey
+	var cacheable bool
+	if local != "" {
+		if k, err := ffmpeg.NewCacheKey(local, width); err == nil {
+			key, cacheable = k, true
+		} else {
+			return
+		}
+		path = local
 	}
-	if deps.ThumbnailCache != nil {
+	if cacheable && deps.ThumbnailCache != nil {
 		if ts, ok, _ := deps.ThumbnailCache.Lookup(key); ok && c.ticketValid(ticket) {
 			c.Info.updateThumbnails(ts, 1, false, epoch, true)
 			return
@@ -152,6 +210,22 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 		return
 	case <-timer.C:
 	}
+	if local == "" {
+		if !deps.Config.Bool(config.KeyEnableThumbnailForRemoteFiles) {
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		defer deps.Config.Subscribe(config.KeyEnableThumbnailForRemoteFiles, func(config.Key, any) {
+			if !deps.Config.Bool(config.KeyEnableThumbnailForRemoteFiles) {
+				cancel()
+			}
+		})()
+		if !deps.Config.Bool(config.KeyEnableThumbnailForRemoteFiles) {
+			return
+		}
+	}
 	thumbs, err := deps.FFmpeg.GenerateThumbnails(ctx, path, width, 100, func(ts []model.Thumbnail, progress float64) {
 		if ctx.Err() == nil && c.ticketValid(ticket) {
 			c.Info.updateThumbnails(ts, progress, true, epoch, true)
@@ -159,21 +233,21 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 	})
 	if err == nil && ctx.Err() == nil && c.ticketValid(ticket) {
 		c.Info.updateThumbnails(nil, 1, true, epoch, true)
-		if deps.ThumbnailCache != nil {
+		if cacheable && deps.ThumbnailCache != nil {
 			_ = deps.ThumbnailCache.Store(key, thumbs)
 		}
 	}
 }
 func (c *Core) schedulePlaylistProbe() {
 	c.workers.mu.Lock()
+	defer c.workers.mu.Unlock()
 	if c.workers.closed || c.workers.ctx == nil || c.workers.ctx.Err() != nil {
-		c.workers.mu.Unlock()
 		return
 	}
-	ctx, ticket := c.workers.ctx, c.workers.generation
-	c.workers.wg.Add(1)
-	go func() { defer c.workers.wg.Done(); c.probePlaylistMetadata(ctx, ticket, "") }()
-	c.workers.mu.Unlock()
+	select {
+	case c.workers.playlistChanged <- struct{}{}:
+	default:
+	}
 }
 func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string) {
 	if c.manager == nil || c.manager.Deps.FFmpeg == nil {
@@ -201,33 +275,48 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 		s.Artwork = art
 	})
 }
-func (c *Core) probePlaylistMetadata(ctx context.Context, ticket uint64, _ string) {
-	if c.manager == nil {
+func (c *Core) watchPlaylistMetadata(ctx context.Context, ticket uint64, changes <-chan struct{}) {
+	if c.manager == nil || c.manager.Deps.FFmpeg == nil {
 		return
 	}
 	ctrl := c.manager.Deps.FFmpeg
-	if ctrl == nil {
-		return
-	}
-	for _, item := range c.Info.Snapshot().Playlist {
-		path := localPath(item.Filename)
-		if path == "" {
-			continue
+	probed := make(map[string]*model.VideoInfo)
+	for {
+		for _, item := range c.Info.Snapshot().Playlist {
+			if ctx.Err() != nil {
+				return
+			}
+			path := localPath(item.Filename)
+			if path == "" {
+				continue
+			}
+			if _, ok := probed[path]; !ok {
+				info, err := ctrl.ProbeVideoInfo(ctx, path)
+				if err == nil {
+					probed[path] = info
+				}
+			}
 		}
-		info, err := ctrl.ProbeVideoInfo(ctx, path)
-		if err != nil || ctx.Err() != nil || !c.ticketValid(ticket) {
-			continue
+		if ctx.Err() != nil || !c.ticketValid(ticket) {
+			return
 		}
 		c.Info.Update(func(s *Snapshot) {
 			for i := range s.Playlist {
-				if s.Playlist[i].Filename == item.Filename {
-					s.Playlist[i].Duration = info.Duration.Seconds()
-					if s.Playlist[i].Title == "" {
-						s.Playlist[i].Title = info.Title
+				item := &s.Playlist[i]
+				if info := probed[localPath(item.Filename)]; info != nil {
+					item.Duration = info.Duration.Seconds()
+					item.Artist = info.Artist
+					if item.Title == "" {
+						item.Title = info.Title
 					}
 				}
 			}
 		})
+		select {
+		case <-ctx.Done():
+			return
+		case <-changes:
+		}
 	}
 }
 func (c *Core) subtitleProvider(id string) (subtitle.Provider, error) {
@@ -244,12 +333,21 @@ func (c *Core) subtitleProvider(id string) (subtitle.Provider, error) {
 	return p, nil
 }
 func (c *Core) SearchOnlineSubtitles(ctx context.Context) ([]subtitle.Candidate, error) {
+	return c.searchOnlineSubtitles(ctx, c.Info.Snapshot().CurrentURL, true)
+}
+
+func (c *Core) searchOnlineSubtitles(ctx context.Context, location string, showOSD bool) ([]subtitle.Candidate, error) {
 	p, err := c.subtitleProvider("")
 	if err != nil {
 		return nil, err
 	}
-	c.osd(model.OSDFindOnlineSub, "")
-	v, err := p.Search(ctx, subtitle.SearchRequest{MediaPath: c.Info.Snapshot().CurrentURL, Languages: strings.Split(c.manager.Deps.Config.String(config.KeySubLang), ",")})
+	if showOSD {
+		c.osd(model.OSDFindOnlineSub, "")
+	}
+	v, err := p.Search(ctx, subtitle.SearchRequest{MediaPath: location, Languages: strings.Split(c.manager.Deps.Config.String(config.KeySubLang), ",")})
+	if !showOSD || ctx.Err() != nil {
+		return v, err
+	}
 	if err != nil {
 		c.osd(model.OSDNetworkError, err.Error())
 	} else if len(v) == 0 {

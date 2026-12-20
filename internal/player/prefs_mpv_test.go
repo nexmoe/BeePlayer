@@ -1,0 +1,446 @@
+package player
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/mpv"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
+)
+
+func TestMPVPreferencesOffscreen(t *testing.T) {
+	t.Run("user starts playback with saved mpv preferences and edits them live", func(t *testing.T) {
+		// Given a real libmpv instance with null video and audio outputs and a saved mpv.conf.
+		lib, err := mpv.LoadLibrary()
+		if err != nil {
+			t.Skipf("libmpv unavailable: %v", err)
+		}
+		cfg := preferenceTestStore(t)
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "mpv.conf"), []byte("brightness=17\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		log := logger.Default()
+		level, enabled := log.Level(), log.Enabled()
+		t.Cleanup(func() {
+			if err := log.Close(); err != nil {
+				t.Error(err)
+			}
+			log.SetLevel(level)
+			log.SetEnabled(enabled)
+		})
+
+		settings := map[config.Key]any{
+			config.KeyEnableAdvancedSettings:              true,
+			config.KeyUseUserDefinedConfDir:               true,
+			config.KeyUserDefinedConfDir:                  dir,
+			config.KeyUseMpvOsd:                           true,
+			config.KeyUserOptions:                         [][]string{{"gamma", "9"}},
+			config.KeyEnableLogging:                       true,
+			config.KeyLogLevel:                            logger.LevelWarning,
+			config.KeyAudioLanguage:                       "jpn,eng",
+			config.KeySpdifAC3:                            true,
+			config.KeySpdifDTS:                            true,
+			config.KeySpdifDTSHD:                          true,
+			config.KeySpdifEAC3:                           true,
+			config.KeySpdifTRUEHD:                         true,
+			config.KeyReplayGain:                          config.ReplayGainOptionAlbum,
+			config.KeyGaplessAudio:                        config.GaplessAudioOptionStrong,
+			config.KeyPlaylistAutoPlayNext:                false,
+			config.KeyHttpProxy:                           "http://localhost:4711",
+			config.KeyUserAgent:                           "BeePlayer test",
+			config.KeyTransportRTSPThrough:                config.RTSPTransportationUdp,
+			config.KeySubAlignX:                           config.SubAlignXRight,
+			config.KeySubAlignY:                           config.SubAlignYTop,
+			config.KeySubBold:                             true,
+			config.KeyDisplayInLetterBox:                  false,
+			config.KeySubScaleWithWindow:                  false,
+			config.KeySubMarginX:                          30.0,
+			config.KeySubMarginY:                          12.0,
+			config.KeySubPos:                              76.0,
+			config.KeySubBorderStyle:                      config.SubBorderStyleOpaqueBox,
+			config.KeySubShadowColorString:                "0/1/0/1",
+			config.KeySecondarySubOverrideLevel:           config.SubOverrideLevelNo,
+			config.KeyReplayGainClip:                      true,
+			config.KeyReplayGainFallback:                  -6,
+			config.KeyReplayGainPreamp:                    4,
+			config.KeyUsePhysicalResolution:               false,
+			config.KeySubItalic:                           true,
+			config.KeySubBlur:                             1.25,
+			config.KeySubSpacing:                          2.5,
+			config.KeySubBorderColorString:                "1/0/0/1",
+			config.KeySubShadowSize:                       2.5,
+			config.KeyIgnoreAssStyles:                     true,
+			config.KeyLoadIccProfile:                      false,
+			config.KeyToneMappingAlgorithm:                config.ToneMappingAlgorithmOptionHable,
+			config.KeyEnableToneMappingTargetPeakOverride: true,
+			config.KeyToneMappingTargetPeakOverride:       500,
+			config.KeyEnableToneMappingParamOverride:      true,
+			config.KeyToneMappingParamOverride:            0.7,
+			config.KeyEnableInitialVolume:                 true,
+			config.KeyInitialVolume:                       37,
+			config.KeyAutoRepeat:                          true,
+			config.KeyDefaultRepeatMode:                   config.DefaultRepeatModeFile,
+		}
+		for key, value := range settings {
+			setTestPreference(t, cfg, key, value)
+		}
+		dataDir := t.TempDir()
+		manager := NewManager(ManagerDeps{
+			Config: cfg, YTDLP: &subtitle.YTDLPManager{DataDir: dataDir},
+			NewMPV: func() *mpv.Controller { return mpv.NewNativeController(lib) },
+		})
+		core := manager.NewPlayerCoreWithOptions(map[string]string{"vo": "null", "ao": "null", "force-window": "no"})
+		t.Cleanup(core.Shutdown)
+
+		// When the user starts a player.
+		if err := core.Start(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Then mpv exposes the preferences and the custom file takes effect.
+		want := map[string]string{
+			"config": "yes", "config-dir": dir, "brightness": "17", "gamma": "9", "sub-border-color": "#FFFF0000", "audio-spdif": "ac3,dts,dts-hd,eac3,truehd",
+			"alang": "jpn,eng", "replaygain": "album", "gapless-audio": "yes", "keep-open": "always",
+			"http-proxy": "http://localhost:4711", "user-agent": "BeePlayer test", "rtsp-transport": "udp",
+			"sub-align-x": "right", "sub-align-y": "top", "sub-bold": "yes", "sub-italic": "yes",
+			"sub-blur": "1.250", "sub-spacing": "2.500", "sub-shadow-offset": "2.500",
+			"sub-ass-override": "strip", "icc-profile-auto": "no", "tone-mapping": "hable",
+			"target-peak": "500", "tone-mapping-param": "0.700", "volume": "37.000",
+			"loop-file": "inf", "loop-playlist": "no", "osd-level": "1", "hidpi-window-scale": "yes",
+			"sub-use-margins": "no", "sub-ass-force-margins": "no", "sub-scale-by-window": "no",
+			"sub-margin-x": "30", "sub-margin-y": "12", "sub-pos": "76",
+			"sub-border-style": "opaque-box", "sub-back-color": "#FF00FF00", "secondary-sub-ass-override": "no",
+			"replaygain-clip": "yes", "replaygain-fallback": "-6", "replaygain-preamp": "4",
+		}
+		expectMPVPreferences(t, core, want)
+		if log.Level() != logger.LevelWarning || !log.Enabled() {
+			t.Errorf("startup logging = %v, level %v", log.Enabled(), log.Level())
+		}
+
+		log.Log(logger.General, logger.LevelDebug, "below the saved threshold")
+		log.Log(logger.General, logger.LevelWarning, "recorded at the saved threshold")
+
+		// When the user edits saved settings while the player is running.
+		setTestPreference(t, cfg, config.KeyAudioLanguage, "fra")
+		setTestPreference(t, cfg, config.KeyIgnoreAssStyles, false)
+		setTestPreference(t, cfg, config.KeySubOverrideLevel, "force")
+		setTestPreference(t, cfg, config.KeyInitialVolume, 41)
+		setTestPreference(t, cfg, config.KeyLogLevel, logger.LevelError)
+		setTestPreference(t, cfg, config.KeyEnableAdvancedSettings, false)
+		setTestPreference(t, cfg, config.KeyEnableToneMapping, false)
+		setTestPreference(t, cfg, config.KeyDefaultRepeatMode, config.DefaultRepeatModePlaylist)
+		setTestPreference(t, cfg, config.KeyUsePhysicalResolution, true)
+		setTestPreference(t, cfg, config.KeyAudioDevice, "unavailable/device")
+		setTestPreference(t, cfg, config.KeyAudioDeviceDesc, "Unavailable device label")
+
+		// Then the existing handle exposes the changed values as soon as Set returns.
+		expectMPVPreferences(t, core, map[string]string{
+			"alang": "fra", "sub-ass-override": "force", "volume": "41", "osd-level": "0", "gamma": "0",
+			"loop-file": "no", "loop-playlist": "inf", "tone-mapping": "auto", "target-peak": "auto",
+			"tone-mapping-param": "default", "audio-device": "auto", "hidpi-window-scale": "no",
+		})
+		if log.Level() != logger.LevelError || log.Enabled() {
+			t.Errorf("live logging = %v, level %v", log.Enabled(), log.Level())
+		}
+		log.Log(logger.General, logger.LevelError, "suppressed after the live toggle")
+		contents, err := os.ReadFile(filepath.Join(dataDir, "logs", "beeplayer.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(contents), "recorded at the saved threshold") ||
+			strings.Contains(string(contents), "below the saved threshold") ||
+			strings.Contains(string(contents), "suppressed after the live toggle") {
+			t.Errorf("log output did not follow the saved level and live toggle: %s", contents)
+		}
+	})
+
+	t.Run("user pauses the next open without changing the current transport", func(t *testing.T) {
+		// Given a real player with null outputs and a running transport.
+		core, cfg := offscreenPreferenceCore(t)
+		setTestPreference(t, cfg, config.KeyPauseWhenOpen, true)
+		if paused, err := core.MPV.GetFlag("pause"); err != nil || paused {
+			t.Fatalf("preference changed the current transport: pause=%v, %v", paused, err)
+		}
+
+		// When the user opens a file, then libmpv starts the file paused.
+		expectNextOpenPause(t, core, "av://lavfi:sine=frequency=440", true)
+
+		// When the user switches off pause-on-open, the next file starts playing.
+		setTestPreference(t, cfg, config.KeyPauseWhenOpen, false)
+		expectNextOpenPause(t, core, "av://lavfi:sine=frequency=660", false)
+	})
+
+	t.Run("user keeps color preferences when the renderer switches HDR output", func(t *testing.T) {
+		// Given the user's color preferences on a libmpv handle with null outputs.
+		core, cfg := offscreenPreferenceCore(t)
+		setTestPreference(t, cfg, config.KeyToneMappingAlgorithm, config.ToneMappingAlgorithmOptionHable)
+		setTestPreference(t, cfg, config.KeyEnableToneMappingTargetPeakOverride, true)
+		setTestPreference(t, cfg, config.KeyToneMappingTargetPeakOverride, 500)
+		changed := make(chan struct{}, 1)
+		defer core.Subscribe(func(event string, _ ...any) {
+			if event == "mpv.property-change" {
+				select {
+				case changed <- struct{}{}:
+				default:
+				}
+			}
+		})()
+
+		// When the renderer switches the handle to floating-point HDR output.
+		restore, err := core.MPV.ConfigureHDROutput()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Then the choices survive enabling HDR, a live edit, and restoring SDR.
+		expectColor := func(peak string) {
+			t.Helper()
+			want := map[string]string{"icc-profile-auto": "yes", "tone-mapping": "hable", "target-peak": peak}
+			timeout := time.NewTimer(5 * time.Second)
+			defer timeout.Stop()
+			for {
+				matches := true
+				for name, expected := range want {
+					got, err := core.MPV.GetString("options/" + name)
+					matches = matches && err == nil && got == expected
+				}
+				if matches {
+					return
+				}
+				select {
+				case <-changed:
+				case <-timeout.C:
+					expectMPVPreferences(t, core, want)
+					return
+				}
+			}
+		}
+		expectColor("500")
+		setTestPreference(t, cfg, config.KeyToneMappingTargetPeakOverride, 600)
+		expectColor("600")
+		if err := restore(); err != nil {
+			t.Fatal(err)
+		}
+		expectColor("600")
+	})
+
+	t.Run("user changes raw options and the yt-dlp search path while mpv runs", func(t *testing.T) {
+		// Given an offscreen player and an existing executable in a custom search path.
+		core, cfg := offscreenPreferenceCore(t)
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// When advanced settings are enabled and the user changes network and raw options.
+		setTestPreference(t, cfg, config.KeyUserOptions, [][]string{{"contrast", "8"}, {"script-opts", "test-option=keep"}})
+		expectMPVPreferences(t, core, map[string]string{"contrast": "0"})
+		setTestPreference(t, cfg, config.KeyEnableAdvancedSettings, true)
+		setTestPreference(t, cfg, config.KeyYtdlSearchPath, executable)
+		setTestPreference(t, cfg, config.KeyYtdlRawOptions, "format=best")
+		expectMPVPreferences(t, core, map[string]string{"contrast": "8", "ytdl-raw-options": "format=best"})
+		node, err := core.MPV.GetNode("options/script-opts")
+		options, _ := node.(map[string]any)
+		path, _ := options["ytdl_hook-ytdl_path"].(string)
+		if err != nil || !strings.HasPrefix(path, executable+string(os.PathListSeparator)) || options["test-option"] != "keep" {
+			t.Fatalf("yt-dlp path or existing script options lost: %v (%v)", node, err)
+		}
+
+		// Then removing the contrast option restores its value from before the edit.
+		setTestPreference(t, cfg, config.KeyUserOptions, [][]string{{"script-opts", "test-option=keep"}})
+		expectMPVPreferences(t, core, map[string]string{"contrast": "0"})
+	})
+
+}
+
+func offscreenPreferenceCore(t *testing.T) (*Core, *config.Store) {
+	t.Helper()
+	lib, err := mpv.LoadLibrary()
+	if err != nil {
+		t.Skipf("libmpv unavailable: %v", err)
+	}
+	cfg := preferenceTestStore(t)
+	level, enabled := logger.Default().Level(), logger.Default().Enabled()
+	t.Cleanup(func() { logger.Default().SetLevel(level); logger.Default().SetEnabled(enabled) })
+	core := NewCore(1, CoreDeps{
+		Config: cfg, MPV: mpv.NewNativeController(lib),
+		PreInitOptions: map[string]string{"vo": "null", "ao": "null", "force-window": "no"},
+	})
+	t.Cleanup(core.Shutdown)
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return core, cfg
+}
+
+func expectNextOpenPause(t *testing.T, core *Core, uri string, want bool) {
+	t.Helper()
+	loaded := make(chan struct{}, 1)
+	off := core.Subscribe(func(event string, _ ...any) {
+		if event == "mpv.file-loaded" {
+			select {
+			case loaded <- struct{}{}:
+			default:
+			}
+		}
+	})
+	defer off()
+	// Exercise mpv's normal load path without initializing a render surface.
+	if err := core.MPV.LoadFile(uri); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-loaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("file failed to load")
+	}
+	if paused, err := core.MPV.GetFlag("pause"); err != nil || paused != want {
+		t.Fatalf("next open pause=%v, want %v (%v)", paused, want, err)
+	}
+}
+
+func preferenceTestStore(t *testing.T) *config.Store {
+	t.Helper()
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func setTestPreference(t *testing.T, cfg *config.Store, key config.Key, value any) {
+	t.Helper()
+	if err := cfg.Set(key, value); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func expectMPVPreferences(t *testing.T, core *Core, want map[string]string) {
+	t.Helper()
+	for name, expected := range want {
+		got, err := core.MPV.GetString("options/" + name)
+		actualNumber, actualErr := strconv.ParseFloat(got, 64)
+		expectedNumber, expectedErr := strconv.ParseFloat(expected, 64)
+		sameNumber := actualErr == nil && expectedErr == nil && actualNumber == expectedNumber
+		if err != nil || (got != expected && !sameNumber) {
+			t.Errorf("%s = %q, want %q (%v)", name, got, expected, err)
+		}
+	}
+}
+
+func TestMPVPreferenceMappings(t *testing.T) {
+	t.Run("user changes how the playlist ends and repeats", func(t *testing.T) {
+		// Given the default playlist playback preferences.
+		cfg := preferenceTestStore(t)
+		prefs := &playerMPVPreferences{cfg: cfg, core: &Core{}}
+
+		// When the user chooses different end and repeat behavior.
+		for _, tc := range []struct {
+			name       string
+			keep, next bool
+			repeat     bool
+			mode       any
+			wantKeep   string
+			wantFile   string
+			wantList   string
+		}{
+			{"user closes playback at the end of the playlist", false, true, false, 0, "no", "no", "no"},
+			{"user keeps playback open at the end of the playlist", true, true, false, 0, "yes", "no", "no"},
+			{"user stops on every playlist entry", false, false, false, 0, "always", "no", "no"},
+			{"user repeats the file", true, true, true, "file", "yes", "inf", "no"},
+			{"user repeats the playlist", true, true, true, 0, "yes", "no", "inf"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// Given a playlist with the selected keep-open and next behavior.
+				setTestPreference(t, cfg, config.KeyKeepOpenOnFileEnd, tc.keep)
+				setTestPreference(t, cfg, config.KeyPlaylistAutoPlayNext, tc.next)
+				// When the user selects whether to repeat playback.
+				setTestPreference(t, cfg, config.KeyAutoRepeat, tc.repeat)
+				setTestPreference(t, cfg, config.KeyDefaultRepeatMode, tc.mode)
+				// Then the keep-open and loop settings represent that combination.
+				options := prefs.values()
+				if options["keep-open"] != tc.wantKeep || options["loop-file"] != tc.wantFile || options["loop-playlist"] != tc.wantList {
+					t.Errorf("keep-open=%s loop-file=%s loop-playlist=%s", options["keep-open"], options["loop-file"], options["loop-playlist"])
+				}
+			})
+		}
+	})
+
+	t.Run("user imports named preferences and turns off passthrough and tone overrides", func(t *testing.T) {
+		// Given named enum values from a previously saved preferences file.
+		cfg := preferenceTestStore(t)
+		prefs := &playerMPVPreferences{cfg: cfg, core: &Core{}}
+		setTestPreference(t, cfg, config.KeyGaplessAudio, "strong")
+		setTestPreference(t, cfg, config.KeyTransportRTSPThrough, "HTTP")
+		setTestPreference(t, cfg, config.KeySubOverrideLevel, "force")
+		setTestPreference(t, cfg, config.KeyToneMappingAlgorithm, "BT.2390")
+		setTestPreference(t, cfg, config.KeySpdifDTSHD, true)
+		setTestPreference(t, cfg, config.KeySpdifEAC3, true)
+		setTestPreference(t, cfg, config.KeyToneMappingTargetPeakOverride, 600)
+		setTestPreference(t, cfg, config.KeyToneMappingParamOverride, 0.5)
+
+		// When the user enables only the tone mapping overrides and strips ASS styles.
+		setTestPreference(t, cfg, config.KeyEnableToneMappingTargetPeakOverride, true)
+		setTestPreference(t, cfg, config.KeyEnableToneMappingParamOverride, true)
+		setTestPreference(t, cfg, config.KeyIgnoreAssStyles, true)
+
+		// Then the options use the normalized mpv values, and resets use mpv defaults.
+		want := map[string]string{
+			"gapless-audio": "yes", "rtsp-transport": "http", "sub-ass-override": "strip",
+			"tone-mapping": "bt.2390", "target-peak": "600", "tone-mapping-param": "0.5",
+			"audio-spdif": "dts-hd,eac3",
+		}
+		check := func() {
+			t.Helper()
+			options := prefs.values()
+			for name, expected := range want {
+				if options[name] != expected {
+					t.Errorf("%s = %q, want %q", name, options[name], expected)
+				}
+			}
+		}
+		check()
+		setTestPreference(t, cfg, config.KeyIgnoreAssStyles, false)
+		setTestPreference(t, cfg, config.KeyEnableToneMappingTargetPeakOverride, false)
+		setTestPreference(t, cfg, config.KeyEnableToneMappingParamOverride, false)
+		setTestPreference(t, cfg, config.KeySpdifDTSHD, false)
+		setTestPreference(t, cfg, config.KeySpdifEAC3, false)
+		want["sub-ass-override"], want["target-peak"], want["tone-mapping-param"], want["audio-spdif"] = "force", "auto", "default", ""
+		check()
+	})
+
+	t.Run("user starts a player with advanced settings disabled or enabled", func(t *testing.T) {
+		// Given saved startup-only preferences and a raw option.
+		cfg := preferenceTestStore(t)
+		cfgDir := t.TempDir()
+		setTestPreference(t, cfg, config.KeyUserDefinedConfDir, cfgDir)
+		setTestPreference(t, cfg, config.KeyUseUserDefinedConfDir, true)
+		setTestPreference(t, cfg, config.KeyUseMpvOsd, true)
+		setTestPreference(t, cfg, config.KeyUserOptions, [][]string{{"speed", "1.5"}})
+
+		// When the user starts players with advanced settings toggled.
+		for _, advanced := range []bool{false, true} {
+			setTestPreference(t, cfg, config.KeyEnableAdvancedSettings, advanced)
+			core := NewCore(1, CoreDeps{Config: cfg})
+			options := make(map[string]string)
+			if err := core.prepareMPVPreferences(options); err != nil {
+				t.Fatal(err)
+			}
+			// Then the startup options follow the master switch.
+			if !advanced {
+				if options["config-dir"] != "" || options["speed"] != "" || options["osd-level"] != "0" {
+					t.Fatalf("advanced options applied while disabled: %v", options)
+				}
+			} else if options["config"] != "yes" || options["config-dir"] != cfgDir || options["speed"] != "1.5" || options["osd-level"] != "1" {
+				t.Fatalf("saved startup options missing: %v", options)
+			}
+		}
+	})
+}

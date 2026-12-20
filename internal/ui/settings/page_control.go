@@ -108,11 +108,6 @@ func (w *SettingsWindow) buildPageControl() *Page {
 						allMouseActions,
 						"mouse", "middle click",
 					),
-					SwitchRow(cfg, config.KeyVideoViewAcceptsFirstMouse,
-						"Accepts first mouse click when window is inactive",
-						"Trigger click action immediately without requiring a separate focus click.",
-						"mouse", "first mouse", "focus",
-					),
 				},
 			},
 			{

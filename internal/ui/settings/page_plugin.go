@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
 
@@ -163,24 +162,12 @@ func (ps *PluginPageState) uninstall(p *plugin.ManagedPlugin) error {
 }
 
 func (w *SettingsWindow) buildPagePlugin() *Page {
-	cfg := w.deps.Config
 	return &Page{
 		ID:              PagePlugin,
 		Title:           "Plugins",
 		Icon:            "plugins",
 		ShowSubSections: false,
 		Sections: []*Section{
-			{
-				ID:    sectionID(PagePlugin, "Plugin System"),
-				Title: "Plugin System",
-				Items: []*Item{
-					SwitchRow(cfg, config.KeyIinaEnablePluginSystem,
-						"Enable IINA-compatible JavaScript plugin system",
-						"Load installed plugins in isolated pure-Go moejs runtimes.",
-						"plugins", "javascript", "moejs",
-					).WithIcon("plugins"),
-				},
-			},
 			{
 				ID:    sectionID(PagePlugin, "Installed Plugins"),
 				Title: "Installed Plugins & Store",

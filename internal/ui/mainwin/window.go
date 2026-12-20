@@ -295,11 +295,7 @@ func (w *MainWindow) Open() {
 			_ = w.core.Pause()
 		}
 	})
-	win.OnMinimize(func() {
-		if w.cfg.Bool(config.KeyPauseWhenMinimized) && w.core != nil && w.core.Info.Snapshot().State == model.StatePlaying {
-			_ = w.core.Pause()
-		}
-	})
+	win.OnMinimize(w.onMinimize)
 	win.OnClosed(func() {
 		w.cleanup()
 	})
@@ -379,7 +375,9 @@ func (w *MainWindow) ToggleOnTop() {
 }
 
 // TogglePIP toggles Picture-in-Picture mode via actions or built-in platform.PIPController.
-func (w *MainWindow) TogglePIP() {
+func (w *MainWindow) TogglePIP() { w.togglePIP(false) }
+
+func (w *MainWindow) togglePIP(fromMinimize bool) {
 	if w.actions.TogglePIP != nil {
 		w.actions.TogglePIP(w.core)
 		return
@@ -392,14 +390,19 @@ func (w *MainWindow) TogglePIP() {
 		active := w.pip
 		w.mu.Unlock()
 		if active != nil {
+			if !fromMinimize {
 			active.Exit()
+			}
 			return
 		}
 
 		snap := w.core.Info.Snapshot()
 		aspect := playbackAspect(snap, true, false)
 		if aspect <= 0 {
+			if snap.IsAudioOnly != model.MediaIsAudio || !fromMinimize {
 			return
+			}
+			aspect = 16.0 / 9
 		}
 		behavior := platform.PIPHideMainWindow
 		switch readEnum[config.WindowBehaviorWhenPip](w.cfg, config.KeyWindowBehaviorWhenPip, config.WindowBehaviorWhenPipHide) {
@@ -429,6 +432,11 @@ func (w *MainWindow) TogglePIP() {
 					w.mu.Lock()
 					w.pip = nil
 					w.mu.Unlock()
+					if fromMinimize && !w.closed.Load() {
+						if main := w.Window(); main != nil && !main.IsDestroyed() && main.IsMinimized() {
+							main.Restore()
+						}
+					}
 				}
 				w.pipStatusSig.Set(st)
 				w.core.Info.Update(func(s *player.Snapshot) { s.PIPStatus = st })
@@ -453,7 +461,11 @@ func (w *MainWindow) TogglePIP() {
 
 func (w *MainWindow) renderVideoPicture() {
 	if w.core != nil {
-		ui.Video(w.core.VideoPlayer()).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+		edgeToEdge, off := config.Signal[bool](w.cfg, config.KeyEdgeToEdgeVideo, ui.Current().Post)
+		ui.OnCleanup(off)
+		picture := ui.Video(w.core.VideoPlayer())
+		picture.Style(s.Width(s.Fill), s.Height(s.Fill))
+		ui.Effect(func() { picture.Fit(videoFit(edgeToEdge.Get())) })
 	}
 }
 
@@ -463,6 +475,13 @@ func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
 		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).
 		Children(func() {
 			ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+			ui.Show(func() bool {
+				snap := w.snapSig.Get()
+				return snap.IsAudioOnly == model.MediaIsAudio && len(snap.VideoTracks) == 0
+			}, func() {
+				ui.Row().IgnoreInput(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(16), s.Right(16), s.Align(s.Center), s.Justify(s.Center)).
+					Children(func() { ui.Text(w.windowTitle).Style(s.TextColor(s.RGB(255, 255, 255)), s.SingleLine(true)) })
+			})
 			paused := ui.NewMemo(func() bool { return w.snapSig.Get().State == model.StatePaused })
 			ui.Show(func() bool { return hover.Get() || paused.Get() }, func() {
 				ui.Row().PassThrough(true).
@@ -917,6 +936,8 @@ func (w *MainWindow) shouldDisplayOSD(msg model.OSDMessage) bool {
 		return false
 	}
 	switch msg.Type {
+	case model.OSDFileStart:
+		return !w.cfg.Bool(config.KeyDisableOSDFileStartMsg)
 	case model.OSDPause, model.OSDResume:
 		return !w.cfg.Bool(config.KeyDisableOSDPauseResumeMsgs)
 	case model.OSDSeek:
@@ -1234,18 +1255,16 @@ func (w *MainWindow) view() {
 					})
 
 					// 4e. BufferIndicatorView
+					showBuffering, offBuffering := config.Signal[bool](w.cfg, config.KeyShowBufferingThrobber, c.Post)
+					showSeeking, offSeeking := config.Signal[bool](w.cfg, config.KeyShowSeekingThrobber, c.Post)
+					ui.OnCleanup(offBuffering)
+					ui.OnCleanup(offSeeking)
 					components.BufferIndicatorView(components.BufferIndicatorProps{
 						Visible: func() bool {
-							snap := w.snapSig.Get()
-							if snap.PausedForCache && w.cfg.Bool(config.KeyShowBufferingThrobber) {
-								return true
-							}
-							if snap.State == model.StateLoading && snap.IsNetworkResource {
-								return true
-							}
-							return snap.Buffering
+							return showTransferIndicator(w.snapSig.Get(), showBuffering.Get(), showSeeking.Get())
 						},
-						PausedForCache: func() bool { return w.snapSig.Get().PausedForCache },
+						PausedForCache: func() bool { return showBuffering.Get() && w.snapSig.Get().PausedForCache },
+						Seeking:        func() bool { return showSeeking.Get() && w.snapSig.Get().Seeking },
 						IsNetwork:      func() bool { return w.snapSig.Get().IsNetworkResource },
 						CacheUsed:      func() float64 { return w.snapSig.Get().CacheUsed },
 						CacheDuration:  func() float64 { return w.snapSig.Get().CacheDuration },

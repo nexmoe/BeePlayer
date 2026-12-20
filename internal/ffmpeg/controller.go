@@ -16,6 +16,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -84,8 +85,9 @@ type probeResult struct {
 }
 
 func (c *Controller) probe(ctx context.Context, path string) (probeResult, error) {
-	output, err := runTool(ctx, c.FFprobe, "ffprobe", 16<<20, nil,
-		"-v", "error", "-show_format", "-show_streams", "-of", "json", "-i", path)
+	args := []string{"-v", "error", "-show_format", "-show_streams", "-of", "json"}
+	args = append(args, thumbnailInputOptions(path)...)
+	output, err := runTool(ctx, c.FFprobe, "ffprobe", 16<<20, nil, append(args, "-i", path)...)
 	var result probeResult
 	if err == nil {
 		if err = json.Unmarshal(output, &result); err != nil {
@@ -224,7 +226,7 @@ func (c *Controller) GenerateThumbnails(ctx context.Context, filePath string, wi
 	if width <= 0 || width > 16384 || count <= 0 || count > 10000 {
 		return nil, errors.New("thumbnail width or count is out of range")
 	}
-	path, err := localPath(filePath)
+	path, err := thumbnailInput(filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -252,8 +254,10 @@ func (c *Controller) GenerateThumbnails(ctx context.Context, filePath string, wi
 	interval := duration / float64(count)
 	maxHeight := min(16384, (64<<20)/width)
 	filter := fmt.Sprintf("select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,%s),showinfo,scale=w=%d:h=min(%d\\,max(1\\,round(%d/dar))),setsar=1", strconv.FormatFloat(interval, 'f', 9, 64), width, maxHeight, width)
-	args := []string{"-hide_banner", "-loglevel", "info", "-nostdin", "-skip_frame", "nokey", "-threads", "2", "-filter_threads", "1", "-i", path,
-		"-map", fmt.Sprintf("0:%d", video.Index), "-vf", filter, "-fps_mode", "passthrough", "-frames:v", strconv.Itoa(count), "-c:v", "png", "-threads:v", "1", "-f", "image2pipe", "pipe:1"}
+	args := []string{"-hide_banner", "-loglevel", "info", "-nostdin", "-skip_frame", "nokey", "-threads", "2", "-filter_threads", "1"}
+	args = append(args, thumbnailInputOptions(path)...)
+	args = append(args, "-i", path, "-map", fmt.Sprintf("0:%d", video.Index), "-vf", filter, "-fps_mode", "passthrough",
+		"-frames:v", strconv.Itoa(count), "-c:v", "png", "-threads:v", "1", "-f", "image2pipe", "pipe:1")
 	cmd := lowPriorityCommand(ctx, bin, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -449,6 +453,29 @@ func decodePixels(ctx context.Context, r io.ReadSeeker) ([]byte, int, int, error
 	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)
 	return rgba.Pix, bounds.Dx(), bounds.Dy(), ctx.Err()
+}
+
+func thumbnailInput(path string) (string, error) {
+	if !strings.Contains(path, "://") || filepath.IsAbs(path) {
+		return localPath(path)
+	}
+	u, err := url.Parse(path)
+	if err == nil && u.Hostname() != "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https", "rtsp", "rtsps", "rtmp", "rtmps", "ftp":
+			return path, nil
+		}
+	}
+	return "", errors.New("unsupported remote thumbnail source")
+}
+
+func thumbnailInputOptions(path string) []string {
+	if filepath.IsAbs(path) || !strings.Contains(path, "://") {
+		return nil
+	}
+	// Remote playlists can reference other inputs. Restrict nested opens
+	// to network transports and omit the local filesystem protocols.
+	return []string{"-protocol_whitelist", "http,https,tcp,tls,udp,rtp,rtsp,rtmp,rtmps,ftp,crypto"}
 }
 
 func localPath(path string) (string, error) {

@@ -378,7 +378,7 @@ func (c *Controller) RemoveHooks(ownerID string) {
 var observedProperties = map[string]Format{
 	"track-list": FormatNone, "vf": FormatNone, "af": FormatNone, "audio-device-list": FormatNone,
 	"vid": FormatInt64, "aid": FormatInt64, "sid": FormatInt64, "secondary-sid": FormatInt64, "pause": FormatFlag, "loop-playlist": FormatString, "loop-file": FormatString, "chapter": FormatInt64, "deinterlace": FormatFlag, "hwdec": FormatString, "video-rotate": FormatInt64, "mute": FormatFlag, "volume": FormatDouble, "audio-delay": FormatDouble, "speed": FormatDouble, "secondary-sub-delay": FormatDouble, "secondary-sub-pos": FormatDouble, "secondary-sub-scale": FormatDouble, "secondary-sub-visibility": FormatFlag, "sub-delay": FormatDouble, "sub-pos": FormatDouble, "sub-scale": FormatDouble, "sub-visibility": FormatFlag, "contrast": FormatInt64, "brightness": FormatInt64, "gamma": FormatInt64, "hue": FormatInt64, "saturation": FormatInt64, "fullscreen": FormatFlag, "ontop": FormatFlag, "window-scale": FormatDouble, "media-title": FormatString, "video-params/rotate": FormatInt64, "video-params/primaries": FormatString, "video-params/gamma": FormatString, "idle-active": FormatFlag, "current-ao": FormatString,
-	"time-pos": FormatDouble, "duration": FormatDouble, "playlist": FormatNone, "chapter-list": FormatNone, "video-params": FormatNode, "video-out-params": FormatNode, "video-crop": FormatString,
+	"seeking": FormatFlag, "time-pos": FormatDouble, "duration": FormatDouble, "playlist": FormatNone, "chapter-list": FormatNone, "video-params": FormatNode, "video-out-params": FormatNode, "video-crop": FormatString,
 }
 
 func (c *Controller) ObserveProperties() error {

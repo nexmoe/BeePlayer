@@ -1,0 +1,603 @@
+package player
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/mpv"
+	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
+)
+
+type mpvPreference struct {
+	option string
+	key    config.Key
+	value  func(*config.Store, config.Key) string
+}
+
+var mpvPreferencesByOption = []mpvPreference{
+	{"icc-profile-auto", config.KeyLoadIccProfile, boolPreference},
+	// mpv's HiDPI scaling makes a video pixel a logical pixel. Disable
+	// that conversion when the preference asks for physical pixels.
+	{"hidpi-window-scale", config.KeyUsePhysicalResolution, func(cfg *config.Store, key config.Key) string {
+		return mpvFlag(!cfg.Bool(key))
+	}},
+	{"hwdec", config.KeyHardwareDecoder, enumPreference(config.HardwareDecoderOptionAuto)},
+	{"vd-lavc-threads", config.KeyVideoThreads, intPreference},
+	{"ad-lavc-threads", config.KeyAudioThreads, intPreference},
+	{"sub-use-margins", config.KeyDisplayInLetterBox, boolPreference},
+	{"sub-ass-force-margins", config.KeyDisplayInLetterBox, boolPreference},
+	{"alang", config.KeyAudioLanguage, (*config.Store).String},
+	{"volume-max", config.KeyMaxVolume, intPreference},
+	{"gapless-audio", config.KeyGaplessAudio, enumPreference(config.GaplessAudioOptionWeak)},
+	{"replaygain", config.KeyReplayGain, enumPreference(config.ReplayGainOptionNo)},
+	{"replaygain-preamp", config.KeyReplayGainPreamp, floatPreference},
+	{"replaygain-fallback", config.KeyReplayGainFallback, floatPreference},
+	{"replaygain-clip", config.KeyReplayGainClip, boolPreference},
+	{"sub-pos", config.KeySubPos, floatPreference},
+	{"sub-align-x", config.KeySubAlignX, enumPreference(config.SubAlignXCenter)},
+	{"sub-align-y", config.KeySubAlignY, enumPreference(config.SubAlignYBottom)},
+	{"sub-margin-x", config.KeySubMarginX, roundedPreference},
+	{"sub-margin-y", config.KeySubMarginY, roundedPreference},
+	{"sub-font-size", config.KeySubTextSize, floatPreference},
+	{"sub-color", config.KeySubTextColorString, (*config.Store).String},
+	{"sub-bold", config.KeySubBold, boolPreference},
+	{"sub-italic", config.KeySubItalic, boolPreference},
+	{"sub-blur", config.KeySubBlur, floatPreference},
+	{"sub-spacing", config.KeySubSpacing, floatPreference},
+	{"sub-border-style", config.KeySubBorderStyle, enumPreference(config.SubBorderStyleOutlineAndShadow)},
+	{"sub-border-size", config.KeySubBorderSize, floatPreference},
+	{"sub-border-color", config.KeySubBorderColorString, (*config.Store).String},
+	{"sub-shadow-offset", config.KeySubShadowSize, floatPreference},
+	// libmpv names this color sub-back-color, also used by the box styles.
+	{"sub-back-color", config.KeySubShadowColorString, (*config.Store).String},
+	{"sub-scale-by-window", config.KeySubScaleWithWindow, boolPreference},
+	{"secondary-sub-ass-override", config.KeySecondarySubOverrideLevel, enumPreference(config.SubOverrideLevelScale)},
+	{"slang", config.KeySubLang, (*config.Store).String},
+	{"http-proxy", config.KeyHttpProxy, proxyPreference},
+	{"user-agent", config.KeyUserAgent, (*config.Store).String},
+	{"rtsp-transport", config.KeyTransportRTSPThrough, enumPreference(config.RTSPTransportationTcp)},
+	{"ytdl-raw-options", config.KeyYtdlRawOptions, (*config.Store).String},
+	{"cache", config.KeyEnableCache, boolPreference},
+	{"cache-pause-initial", config.KeyCachePauseInitial, boolPreference},
+	{"cache-pause-wait", config.KeyCachePauseWait, floatPreference},
+	{"cache-secs", config.KeySecPrefech, intPreference},
+	{"demuxer-max-bytes", config.KeyDefaultCacheSize, func(cfg *config.Store, key config.Key) string {
+		if cfg.Int(key) <= 0 {
+			return ""
+		}
+		return intPreference(cfg, key) + "KiB"
+	}},
+}
+
+func boolPreference(cfg *config.Store, key config.Key) string  { return mpvFlag(cfg.Bool(key)) }
+func intPreference(cfg *config.Store, key config.Key) string   { return strconv.Itoa(cfg.Int(key)) }
+func floatPreference(cfg *config.Store, key config.Key) string { return number(cfg.Float(key)) }
+func roundedPreference(cfg *config.Store, key config.Key) string {
+	return strconv.FormatFloat(cfg.Float(key), 'f', 0, 64)
+}
+
+func enumPreference[T fmt.Stringer](fallback T) func(*config.Store, config.Key) string {
+	return func(cfg *config.Store, key config.Key) string {
+		value := fallback
+		if err := cfg.JSON(key, &value); err != nil {
+			return fallback.String()
+		}
+		return value.String()
+	}
+}
+
+func proxyPreference(cfg *config.Store, key config.Key) string {
+	proxy := strings.TrimSpace(cfg.String(key))
+	if proxy != "" && !strings.Contains(proxy, "://") {
+		return "http://" + proxy
+	}
+	return proxy
+}
+
+var spdifPreferences = []struct {
+	option string
+	key    config.Key
+}{
+	{option: "ac3", key: config.KeySpdifAC3},
+	{option: "dts", key: config.KeySpdifDTS},
+	{option: "dts-hd", key: config.KeySpdifDTSHD},
+	{option: "eac3", key: config.KeySpdifEAC3},
+	{option: "truehd", key: config.KeySpdifTRUEHD},
+}
+
+const (
+	openPauseHook  = "beeplayer:pause-when-opening"
+	ytdlPathOption = "ytdl_hook-ytdl_path"
+)
+
+// The HDR surface applies its own defaults for these options each time it
+// switches output format. Keep the player's configured values across switches.
+var renderColorOptions = []string{"icc-profile-auto", "tone-mapping", "tone-mapping-param", "target-peak"}
+
+type playerMPVPreferences struct {
+	core *Core
+	cfg  *config.Store
+
+	mu           sync.Mutex
+	closed       bool
+	off          []func()
+	previous     map[string]string
+	rawBase      map[string]optionBaseline
+	softVolume   string
+	ytdlPath     string
+	colorOptions map[string]string
+}
+
+type optionBaseline struct {
+	value string
+	known bool
+}
+
+func (p *playerMPVPreferences) values() map[string]string {
+	cfg := p.cfg
+	options := subtitleTextOptions(cfg)
+	for _, pref := range mpvPreferencesByOption {
+		options[pref.option] = pref.value(cfg, pref.key)
+	}
+
+	var codecs []string
+	for _, pref := range spdifPreferences {
+		if cfg.Bool(pref.key) {
+			codecs = append(codecs, pref.option)
+		}
+	}
+	options["audio-spdif"] = strings.Join(codecs, ",")
+	options["audio-device"] = cfg.String(config.KeyAudioDevice)
+	if options["audio-device"] == "" {
+		options["audio-device"] = "auto"
+	}
+
+	options["volume"] = p.softVolume
+	if cfg.Bool(config.KeyEnableInitialVolume) {
+		options["volume"] = intPreference(cfg, config.KeyInitialVolume)
+	}
+	options["sub-ass-override"] = enumPreference(config.SubOverrideLevelScale)(cfg, config.KeySubOverrideLevel)
+	if cfg.Bool(config.KeyIgnoreAssStyles) {
+		options["sub-ass-override"] = "strip"
+	}
+
+	options["tone-mapping"], options["target-peak"], options["tone-mapping-param"] = "auto", "auto", "default"
+	if cfg.Bool(config.KeyEnableToneMapping) {
+		options["tone-mapping"] = enumPreference(config.ToneMappingAlgorithmOptionAuto)(cfg, config.KeyToneMappingAlgorithm)
+		if cfg.Bool(config.KeyEnableToneMappingTargetPeakOverride) {
+			options["target-peak"] = intPreference(cfg, config.KeyToneMappingTargetPeakOverride)
+		}
+		if cfg.Bool(config.KeyEnableToneMappingParamOverride) {
+			options["tone-mapping-param"] = floatPreference(cfg, config.KeyToneMappingParamOverride)
+		}
+	}
+
+	options["keep-open"] = boolPreference(cfg, config.KeyKeepOpenOnFileEnd)
+	if !cfg.Bool(config.KeyPlaylistAutoPlayNext) {
+		options["keep-open"] = "always"
+	}
+	options["loop-file"], options["loop-playlist"] = "no", "no"
+	if cfg.Bool(config.KeyAutoRepeat) {
+		mode := enumPreference(config.DefaultRepeatModePlaylist)(cfg, config.KeyDefaultRepeatMode)
+		options["loop-"+mode] = "inf"
+	}
+	options["osd-level"] = "0"
+	if useMPVOSD(cfg) {
+		options["osd-level"] = "1"
+	}
+	options["ytdl"] = mpvFlag(p.builtinYTDL())
+	return options
+}
+
+func useMPVOSD(cfg *config.Store) bool {
+	return cfg != nil && cfg.Bool(config.KeyEnableAdvancedSettings) && cfg.Bool(config.KeyUseMpvOsd)
+}
+
+func (p *playerMPVPreferences) builtinYTDL() bool {
+	managed := false
+	if p.core.manager != nil {
+		d := p.core.manager.Deps
+		managed = d.YTDLP != nil && d.YTDLP.ManagedByPlugin || slices.Contains(d.PluginIDs, subtitle.YTDLPPluginID)
+	}
+	return subtitle.ShouldUseBuiltinYTDL(p.cfg.Bool(config.KeyYtdlEnabled), managed)
+}
+
+func (p *playerMPVPreferences) userOptions() (map[string]string, error) {
+	if !p.cfg.Bool(config.KeyEnableAdvancedSettings) {
+		return nil, nil
+	}
+	var pairs [][]string
+	if err := p.cfg.JSON(config.KeyUserOptions, &pairs); err != nil {
+		return nil, err
+	}
+	options := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
+		if len(pair) >= 2 && pair[0] != "" {
+			options[pair[0]] = pair[1]
+		}
+	}
+	return options, nil
+}
+
+func (c *Core) prepareMPVPreferences(options map[string]string) error {
+	cfg := c.deps.Config
+	if cfg == nil {
+		c.applyHardwarePreference(options)
+		return nil
+	}
+	p := &playerMPVPreferences{
+		core: c, cfg: cfg, rawBase: make(map[string]optionBaseline),
+		softVolume: intPreference(cfg, config.KeySoftVolume),
+	}
+	c.mpvPrefs = p
+	p.previous = p.values()
+	p.ytdlPath = p.ytdlSearchPath()
+	for name, value := range p.previous {
+		if value == "" && (name == "user-agent" || name == "demuxer-max-bytes") {
+			continue
+		}
+		options[name] = value
+	}
+	c.applyHardwarePreference(options)
+	options["pause"] = boolPreference(cfg, config.KeyPauseWhenOpen)
+	// mpv discovers its config file and autoloaded scripts during initialization.
+	if cfg.Bool(config.KeyEnableAdvancedSettings) && cfg.Bool(config.KeyUseUserDefinedConfDir) {
+		if dir := expandPreferencePath(strings.TrimSpace(cfg.String(config.KeyUserDefinedConfDir))); dir != "" {
+			options["config"], options["config-dir"] = "yes", dir
+		}
+	}
+
+	raw, err := p.userOptions()
+	if err != nil {
+		return err
+	}
+	// Raw user options override the built-in preferences. The caller's
+	// explicit pre-init options are applied last by Core.Start.
+	for name, value := range raw {
+		if _, explicit := c.deps.PreInitOptions[name]; explicit {
+			continue
+		}
+		base, known := options[name]
+		p.rawBase[name] = optionBaseline{value: base, known: known}
+		options[name] = value
+		p.previous[name] = value
+	}
+	if p.ytdlPath != "" {
+		if options["script-opts"] != "" {
+			options["script-opts"] += ","
+		}
+		options["script-opts"] += fmt.Sprintf("%s=%%%d%%%s", ytdlPathOption, len(p.ytdlPath), p.ytdlPath)
+	}
+	return nil
+}
+
+func (c *Core) applyHardwarePreference(options map[string]string) {
+	if c.manager == nil || c.manager.Deps.Hardware == nil {
+		return
+	}
+	caps, err := c.manager.Deps.Hardware.Probe(context.Background())
+	if err != nil {
+		return
+	}
+	if codecs := platform.HWDecCodecs(caps); codecs != "" {
+		options["hwdec-codecs"] = codecs
+	} else {
+		options["hwdec"] = "no"
+	}
+}
+
+func expandPreferencePath(path string) string {
+	if home, err := os.UserHomeDir(); err == nil {
+		if path == "~" {
+			return home
+		}
+		if rest, ok := strings.CutPrefix(filepath.ToSlash(path), "~/"); ok {
+			return filepath.Join(home, rest)
+		}
+	}
+	return path
+}
+
+func (p *playerMPVPreferences) ytdlSearchPath() string {
+	manager := subtitle.YTDLPManager{SearchPath: p.cfg.String(config.KeyYtdlSearchPath)}
+	if p.core.manager != nil && p.core.manager.Deps.YTDLP != nil {
+		manager.DataDir = p.core.manager.Deps.YTDLP.DataDir
+	}
+	if executable := manager.Resolve(); executable != "" {
+		return strings.Join([]string{executable, "yt-dlp", "yt-dlp_x86", "youtube-dl"}, string(os.PathListSeparator))
+	}
+	return ""
+}
+
+func (c *Core) startMPVPreferences() {
+	p := c.mpvPrefs
+	if p == nil {
+		return
+	}
+	keys := []config.Key{
+		config.KeyAudioDevice, config.KeyAudioDeviceDesc,
+		config.KeyEnableInitialVolume, config.KeyInitialVolume,
+		config.KeyIgnoreAssStyles, config.KeySubOverrideLevel, config.KeySubTextFont, config.KeyDefaultEncoding,
+		config.KeyEnableToneMapping, config.KeyToneMappingAlgorithm,
+		config.KeyEnableToneMappingTargetPeakOverride, config.KeyToneMappingTargetPeakOverride,
+		config.KeyEnableToneMappingParamOverride, config.KeyToneMappingParamOverride,
+		config.KeyKeepOpenOnFileEnd, config.KeyPlaylistAutoPlayNext, config.KeyAutoRepeat, config.KeyDefaultRepeatMode,
+		config.KeyYtdlEnabled, config.KeyYtdlSearchPath,
+		config.KeyEnableAdvancedSettings, config.KeyUseMpvOsd, config.KeyUserOptions,
+		config.KeyEnableLogging, config.KeyLogLevel,
+	}
+	for _, pref := range mpvPreferencesByOption {
+		keys = append(keys, pref.key)
+	}
+	for _, pref := range spdifPreferences {
+		keys = append(keys, pref.key)
+	}
+	for _, key := range slices.Compact(slices.Sorted(slices.Values(keys))) {
+		p.off = append(p.off, p.cfg.Subscribe(key, func(key config.Key, _ any) { p.sync(key) }))
+	}
+	p.sync("")
+	p.observeRenderColorOptions()
+	c.MPV.AddHook(openPauseHook, "on_load", 0, func(done func()) {
+		defer done()
+		p.applyOpenPause()
+	})
+}
+
+func (c *Core) stopMPVPreferences() {
+	if p := c.mpvPrefs; p != nil {
+		p.mu.Lock()
+		p.closed = true
+		for _, off := range p.off {
+			off()
+		}
+		p.mu.Unlock()
+		c.MPV.RemoveHooks(openPauseHook)
+	}
+}
+
+func (p *playerMPVPreferences) sync(key config.Key) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	errs := p.syncOptions(key)
+	if key == "" || key == config.KeyEnableAdvancedSettings || key == config.KeyEnableLogging || key == config.KeyLogLevel {
+		if err := p.syncLogger(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	p.mu.Unlock()
+	for _, err := range errs {
+		logger.Logf(logger.General, logger.LevelWarning, "Apply player preference: %v", err)
+	}
+}
+
+func (p *playerMPVPreferences) syncOptions(key config.Key) []error {
+	controller := p.core.MPV
+	options := p.values()
+	raw, err := p.userOptions()
+	if err != nil {
+		return []error{err}
+	}
+	var errs []error
+	for name := range raw {
+		if _, explicit := p.core.deps.PreInitOptions[name]; explicit {
+			delete(raw, name)
+			continue
+		}
+		if _, known := p.rawBase[name]; !known {
+			value, err := controller.GetString("options/" + name)
+			p.rawBase[name] = optionBaseline{value: value, known: err == nil}
+		}
+	}
+	for name, base := range p.rawBase {
+		if _, exists := raw[name]; exists {
+			continue
+		}
+		if _, applied := p.previous[name]; !applied {
+			delete(p.rawBase, name)
+			continue
+		}
+		if _, managed := options[name]; managed {
+			continue
+		}
+		if !base.known {
+			base.value, _ = controller.GetString("option-info/" + name + "/default-value")
+		}
+		options[name] = base.value
+	}
+	maps.Copy(options, raw)
+
+	var scriptOptionsChanged bool
+	for _, name := range slices.Sorted(maps.Keys(options)) {
+		value := options[name]
+		previous, seen := p.previous[name]
+		_, rawOverride := raw[name]
+		if seen && previous == value {
+			if !rawOverride {
+				delete(p.rawBase, name)
+			}
+			continue
+		}
+		if _, explicit := p.core.deps.PreInitOptions[name]; explicit && key == "" {
+			continue
+		}
+		requested := value
+		if value == "" && !rawOverride && (name == "user-agent" || name == "demuxer-max-bytes") {
+			value, _ = controller.GetString("option-info/" + name + "/default-value")
+		}
+		if err := controller.SetString("options/"+name, value); err != nil {
+			errs = append(errs, fmt.Errorf("mpv option %s: %w", name, err))
+			continue
+		}
+		p.previous[name] = requested
+		if _, tracked := p.colorOptions[name]; tracked {
+			if actual, err := controller.GetString("options/" + name); err == nil {
+				p.colorOptions[name] = actual
+			}
+		}
+		if !rawOverride {
+			delete(p.rawBase, name)
+		}
+		scriptOptionsChanged = scriptOptionsChanged || name == "script-opts"
+	}
+
+	if key == "" || key == config.KeyAudioDevice || key == config.KeyAudioDeviceDesc {
+		if _, explicit := p.core.deps.PreInitOptions["audio-device"]; !explicit || key != "" {
+			if _, overridden := raw["audio-device"]; !overridden {
+				if err := p.restoreAudioDevice(options["audio-device"]); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+	}
+	if key == "" || key == config.KeyYtdlSearchPath || scriptOptionsChanged {
+		if err := p.syncYTDLSearchPath(scriptOptionsChanged); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+func (p *playerMPVPreferences) observeRenderColorOptions() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.colorOptions = make(map[string]string, len(renderColorOptions))
+	for _, name := range renderColorOptions {
+		if value, err := p.core.MPV.GetString("options/" + name); err == nil {
+			p.colorOptions[name] = value
+		}
+	}
+	_, _ = p.core.MPV.AttachNative(func(lib *mpv.Library, handle uintptr) error {
+		for name := range p.colorOptions {
+			// The controller removes userdata 0 observers on shutdown.
+			lib.ObserveProperty(handle, 0, "options/"+name, mpv.FormatNone)
+		}
+		return nil
+	}, func() {})
+}
+
+func (c *Core) syncMPVRenderPreference(property string) {
+	name, ok := strings.CutPrefix(property, "options/")
+	if !ok || c.mpvPrefs == nil || !slices.Contains(renderColorOptions, name) {
+		return
+	}
+	p := c.mpvPrefs
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	want, configured := p.colorOptions[name]
+	if p.closed || !configured {
+		return
+	}
+	if current, err := c.MPV.GetString(property); err == nil && current != want {
+		_ = c.MPV.SetString(property, want)
+	}
+}
+
+func (p *playerMPVPreferences) restoreAudioDevice(preferred string) error {
+	controller := p.core.MPV
+	node, err := controller.GetNode("audio-device-list")
+	if err != nil {
+		return err
+	}
+	devices, err := mpv.DecodeAudioDevices(node)
+	if err != nil {
+		return err
+	}
+
+	// Keep the saved name and description so an unavailable device can still
+	// be displayed in Settings and restored in a later session.
+	desc := p.cfg.String(config.KeyAudioDeviceDesc)
+	device := "auto"
+	matches := 0
+	for _, candidate := range devices {
+		if candidate.Name == preferred {
+			return controller.SetString("audio-device", preferred)
+		}
+		if preferred != "auto" && candidate.Name != "auto" && desc != "" && candidate.Desc == desc {
+			device = candidate.Name
+			matches++
+		}
+	}
+	if matches != 1 {
+		device = "auto"
+	}
+	return controller.SetString("audio-device", device)
+}
+
+func (p *playerMPVPreferences) syncYTDLSearchPath(reapply bool) error {
+	path := p.ytdlSearchPath()
+	if path == p.ytdlPath && (!reapply || path == "") {
+		return nil
+	}
+	node, err := p.core.MPV.GetNode("options/script-opts")
+	if err != nil {
+		return err
+	}
+	options, _ := node.(map[string]any)
+	if options == nil {
+		options = make(map[string]any)
+	}
+	pickedPath := path
+	if path == "" {
+		path = strings.Join([]string{"yt-dlp", "yt-dlp_x86", "youtube-dl"}, string(os.PathListSeparator))
+	}
+	options[ytdlPathOption] = path
+	if err := p.core.MPV.SetNode("options/script-opts", options); err != nil {
+		return err
+	}
+	p.ytdlPath = pickedPath
+	return nil
+}
+
+func (p *playerMPVPreferences) syncLogger() error {
+	log := logger.Default()
+	log.SetLevel(logger.Level(p.cfg.Int(config.KeyLogLevel)))
+	enabled := p.cfg.Bool(config.KeyEnableAdvancedSettings) && p.cfg.Bool(config.KeyEnableLogging)
+	log.SetEnabled(enabled)
+	if enabled && p.core.manager != nil {
+		if ytdlp := p.core.manager.Deps.YTDLP; ytdlp != nil && ytdlp.DataDir != "" {
+			return log.SetFile(filepath.Join(ytdlp.DataDir, "logs", "beeplayer.log"))
+		}
+	}
+	return nil
+}
+
+// on_load runs for explicit opens and playlist advances, before mpv can
+// start playback. Read the preference at that point so edits affect the next
+// file without touching pause on the current file.
+func (p *playerMPVPreferences) applyOpenPause() {
+	value := boolPreference(p.cfg, config.KeyPauseWhenOpen)
+	if value == "no" {
+		raw, _ := p.userOptions()
+		if option, ok := raw["pause"]; ok {
+			value = option
+		}
+		if option, ok := p.core.deps.PreInitOptions["pause"]; ok {
+			value = option
+		}
+	}
+	_ = p.core.MPV.SetString("pause", value)
+}
+
+func (c *Core) emitPlaybackOSD(kind model.OSDType, message string) {
+	if useMPVOSD(c.deps.Config) {
+		if message != "" && c.MPV != nil {
+			_ = c.MPV.Command("show-text", message)
+		}
+		return
+	}
+	c.Info.EmitOSD(model.OSDMessage{Type: kind, Text: message})
+}

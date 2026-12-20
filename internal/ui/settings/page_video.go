@@ -25,11 +25,6 @@ func (w *SettingsWindow) buildPageVideo() *Page {
 					},
 					"hwdec", "hardware", "gpu", "videotoolbox", "d3d11va", "vaapi",
 				).WithIcon("cpu"),
-				SwitchRow(cfg, config.KeyForceDedicatedGPU,
-					"Force dedicated GPU",
-					"Prefer the discrete graphics processor on dual-GPU systems.",
-					"gpu", "discrete", "dedicated",
-				).WithIcon("display-lock"),
 			},
 		},
 	}

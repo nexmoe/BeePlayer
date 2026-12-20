@@ -69,6 +69,7 @@ var General = MakeSubsystem("iina", "info.circle")
 // optional file sink, and live subscribers for the LogWindow.
 type Logger struct {
 	mu          sync.RWMutex
+	enabled     bool
 	minLevel    Level
 	entries     []Entry
 	maxEntries  int
@@ -89,12 +90,26 @@ func New(maxEntries int) *Logger {
 		maxEntries = 2000
 	}
 	return &Logger{
+		enabled:     true,
 		minLevel:    LevelDebug,
 		entries:     make([]Entry, 0, 256),
 		maxEntries:  maxEntries,
 		writer:      os.Stderr,
 		subscribers: make(map[uint64]func(Entry)),
 	}
+}
+
+// SetEnabled controls whether the logger accepts new entries.
+func (l *Logger) SetEnabled(enabled bool) {
+	l.mu.Lock()
+	l.enabled = enabled
+	l.mu.Unlock()
+}
+
+func (l *Logger) Enabled() bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.enabled
 }
 
 func (l *Logger) SetLevel(level Level) {
@@ -109,8 +124,13 @@ func (l *Logger) Level() Level {
 	return l.minLevel
 }
 
-// SetFile opens a log file under dir and tees all accepted logs to it.
+// SetFile opens the given log file and tees all accepted logs to it.
 func (l *Logger) SetFile(path string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file != nil && l.file.Name() == path {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -118,12 +138,10 @@ func (l *Logger) SetFile(path string) error {
 	if err != nil {
 		return err
 	}
-	l.mu.Lock()
 	if l.file != nil {
 		_ = l.file.Close()
 	}
 	l.file = f
-	l.mu.Unlock()
 	return nil
 }
 
@@ -169,10 +187,10 @@ func (l *Logger) Entries() []Entry {
 	return out
 }
 
-// Log records a message if level >= minLevel.
+// Log records a message when logging is enabled and the message meets the level threshold.
 func (l *Logger) Log(sub Subsystem, level Level, msg string) {
 	l.mu.Lock()
-	if level < l.minLevel {
+	if !l.enabled || level < l.minLevel {
 		l.mu.Unlock()
 		return
 	}
@@ -209,7 +227,7 @@ func (l *Logger) Log(sub Subsystem, level Level, msg string) {
 
 func (l *Logger) Logf(sub Subsystem, level Level, format string, args ...any) {
 	l.mu.RLock()
-	ok := level >= l.minLevel
+	ok := l.enabled && level >= l.minLevel
 	l.mu.RUnlock()
 	if !ok {
 		return

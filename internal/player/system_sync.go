@@ -38,6 +38,12 @@ func NewSystemSync(m *Manager, p PowerController, n NowPlayingController) *Syste
 	}
 	s := &SystemSync{manager: m, power: p, now: n, coreOffs: map[*Core]func(){}}
 	s.offs = append(s.offs, m.OnCoreCreated(s.watch), m.OnActiveChanged(func(*Core) { s.Sync() }), n.OnCommand(s.command))
+	if events, ok := p.(interface {
+		OnSuspend(func()) func()
+		OnResume(func()) func()
+	}); ok {
+		s.offs = append(s.offs, events.OnSuspend(s.suspend), events.OnResume(func() { go s.Sync() }))
+	}
 	for _, c := range m.All() {
 		s.watch(c)
 	}
@@ -47,6 +53,20 @@ func NewSystemSync(m *Manager, p PowerController, n NowPlayingController) *Syste
 	s.Sync()
 	return s
 }
+
+// The wake event only refreshes system state. Playback stays paused until
+// the user resumes it.
+func (s *SystemSync) suspend() {
+	if !s.manager.Deps.Config.Bool(config.KeyPauseWhenGoesToSleep) {
+		return
+	}
+	for _, c := range s.manager.NonIdle() {
+		if c.MPV != nil && c.Info.Snapshot().State == model.StatePlaying {
+			_ = c.MPV.SetFlag("pause", true)
+		}
+	}
+}
+
 func (s *SystemSync) watch(c *Core) {
 	s.mu.Lock()
 	if s.closed {

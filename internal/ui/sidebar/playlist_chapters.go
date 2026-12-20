@@ -47,10 +47,25 @@ func playlistDisplayTitle(it model.PlaylistItem) string {
 	if strings.TrimSpace(it.Title) != "" {
 		return it.Title
 	}
+	return playlistFilename(it)
+}
+
+func playlistFilename(it model.PlaylistItem) string {
 	if it.Filename == "" {
 		return "Untitled"
 	}
 	return filepath.Base(it.Filename)
+}
+
+func playlistMetadata(it model.PlaylistItem) string {
+	details := make([]string, 0, 2)
+	if it.Artist != "" {
+		details = append(details, it.Artist)
+	}
+	if it.Duration > 0 {
+		details = append(details, model.FormatVideoTime(it.Duration, false))
+	}
+	return strings.Join(details, " · ")
 }
 
 // RenderPlaylistPanel renders the complete reusable IINA playlist panel.
@@ -69,6 +84,22 @@ func RenderPlaylistPanel(
 		}
 	}
 
+	metadataKey := config.KeyPlaylistShowMetadata
+	if compact {
+		metadataKey = config.KeyPlaylistShowMetadataInMusicMode
+	}
+	metadata := ui.NewSignal(true)
+	if cfg != nil {
+		signal, off := config.Signal[bool](cfg, metadataKey, ui.Current().Post)
+		ui.OnCleanup(off)
+		metadata = signal
+	}
+	display := func(it model.PlaylistItem) string {
+		if metadata.Get() {
+			return playlistDisplayTitle(it)
+		}
+		return playlistFilename(it)
+	}
 	m := theme.ResolveMetrics(compact)
 	query := ui.NewSignal("")
 	selectedIdx := ui.NewSignal(-1)
@@ -78,7 +109,14 @@ func RenderPlaylistPanel(
 	}
 
 	filtered := ui.NewMemoFunc(func() []PlaylistEntry {
-		return FilterPlaylistItems(snap.Get().Playlist, query.Get())
+		items := snap.Get().Playlist
+		if !metadata.Get() {
+			items = append([]model.PlaylistItem(nil), items...)
+			for i := range items {
+				items[i].Title = ""
+			}
+		}
+		return FilterPlaylistItems(items, query.Get())
 	}, nil)
 
 	ui.Column().
@@ -175,7 +213,7 @@ func RenderPlaylistPanel(
 
 									// Title + Duration
 									ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-										ui.Text(playlistDisplayTitle(entry.Item)).Style(s.Dynamic(func() s.Attr {
+										ui.Text(func() string { return display(entry.Item) }).Style(s.Dynamic(func() s.Attr {
 											tk := tokens()
 											w := s.Regular
 											if entry.Item.IsCurrent || entry.Item.IsPlaying {
@@ -183,11 +221,12 @@ func RenderPlaylistPanel(
 											}
 											return s.Of(s.FontSize(12.5), s.FontWeight(w), s.SingleLine(true), s.TextColor(tk.textPrimary))
 										}))
-										if entry.Item.Duration > 0 {
-											ui.Text(model.FormatVideoTime(entry.Item.Duration, false)).
-												Style(s.FontSize(10.5), s.Dynamic(func() s.Attr {
+										if details := playlistMetadata(entry.Item); details != "" {
+											ui.Show(metadata.Get, func() {
+												ui.Text(details).Style(s.FontSize(10.5), s.SingleLine(true), s.Dynamic(func() s.Attr {
 													return s.TextColor(tokens().textSecondary)
 												}))
+											})
 										}
 									})
 
@@ -248,7 +287,7 @@ func RenderPlaylistPanel(
 									_ = core.PlayPlaylistIndex(e.Index)
 								}
 							}).
-							RowLabel(func(e PlaylistEntry) string { return playlistDisplayTitle(e.Item) }).
+							RowLabel(func(e PlaylistEntry) string { return display(e.Item) }).
 							Label("Playlist Items").
 							Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 					})

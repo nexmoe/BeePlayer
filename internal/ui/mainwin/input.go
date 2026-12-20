@@ -493,7 +493,7 @@ func (w *MainWindow) handleForceTouch(action forceTouchAction) {
 	case forceTouchFullscreen, forceTouchPause, forceTouchHideOSC:
 		w.core.HandleMouseAction(config.MouseClickAction(action))
 	case forceTouchWindowSize:
-		w.restoreVideoWindowSize()
+		w.SetVideoSize(1)
 	}
 }
 

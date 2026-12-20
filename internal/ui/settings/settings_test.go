@@ -116,6 +116,11 @@ func TestDeprecatedUIControlsRemoved(t *testing.T) {
 		"toolbar buttons",
 		"sidebar position",
 		"snap floating controller",
+		"arrow button action",
+		"legacy fullscreen",
+		"dedicated gpu",
+		"first mouse",
+		"enable iina-compatible javascript plugin system",
 	} {
 		if res := w.Search(query); len(res) != 0 {
 			t.Errorf("expected deprecated UI control query %q to return 0 results, got %+v", query, res)
@@ -413,4 +418,62 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 	if se := tt.StaticEffects(); len(se) > 0 {
 		t.Errorf("unexpected static effects:\n%s", strings.Join(se, "\n"))
 	}
+}
+
+func TestUserPersistsAspectAndRawBindingPreferences(t *testing.T) {
+	t.Run("user unlocks video aspect and displays raw key bindings", func(t *testing.T) {
+		// Given persisted preferences and a headless Settings view.
+		path := filepath.Join(t.TempDir(), "preferences.json")
+		cfg, err := config.OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := New(SettingsDeps{Config: cfg})
+		w.SelectPage(PageUI)
+		tt := ui.NewTester(w.View(), 960, 680)
+		defer tt.Close()
+		// When the user clicks the aspect and raw display controls.
+		if err := tt.Click("Jump to Window"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if err := tt.Click("Unlock window aspect ratio"); err != nil {
+			t.Fatal(err)
+		}
+		w.SelectPage(PageKeyBindings)
+		tt.Frame()
+		if err := tt.Click("Display raw mpv values"); err != nil {
+			t.Fatal(err)
+		}
+		// Then reloading preferences restores both choices and the runtime lock is off.
+		reloaded, err := config.OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reloaded.Bool(config.KeyDisplayKeyBindingRawValues) || !reloaded.Bool(config.KeyUnlockWindowAspectRatio) ||
+			reloaded.Bool(config.KeyLockViewportToVideoSize) {
+			t.Fatal("aspect lock or raw key binding preference did not persist")
+		}
+		if err := cfg.Set(config.KeyLockViewportToVideoSize, true); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Bool(config.KeyUnlockWindowAspectRatio) {
+			t.Fatal("relocking through the viewport preference left the unlock switch on")
+		}
+	})
+	t.Run("user starts with a legacy unlock-only configuration", func(t *testing.T) {
+		// Given a file written before the preferences were paired, When it loads,
+		// Then the runtime viewport follows the existing choice.
+		path := filepath.Join(t.TempDir(), "preferences.json")
+		if err := os.WriteFile(path, []byte(`{"unlockWindowAspectRatio":true}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.OpenStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Bool(config.KeyLockViewportToVideoSize) {
+			t.Fatal("legacy unlock setting did not turn off the viewport lock")
+		}
+	})
 }

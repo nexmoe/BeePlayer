@@ -82,6 +82,8 @@ func (h *HistoryStore) Add(entry model.HistoryEntry) error {
 		for _, old := range entries {
 			if historyIdentity(old.URL) != identity {
 				next = append(next, old)
+			} else if !old.AutomaticPlaylistItem {
+				next[0].AutomaticPlaylistItem = false
 			}
 		}
 		return next

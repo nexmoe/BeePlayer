@@ -241,7 +241,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 						props.OnScrubStart()
 					}
 					if props.OnSeek != nil {
-						props.OnSeek(sec, false)
+						props.OnSeek(sec, getExact())
 					}
 				} else if target == SliderDragLoopA && props.OnLoopAChange != nil {
 					props.OnLoopAChange(sec)
@@ -260,7 +260,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 				switch target {
 				case SliderDragPlay:
 					if props.OnSeek != nil {
-						props.OnSeek(sec, false)
+						props.OnSeek(sec, getExact())
 					}
 				case SliderDragLoopA:
 					if props.OnLoopAChange != nil {
@@ -277,9 +277,6 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 				target := dragging.Peek()
 				if target == SliderDragNone {
 					return
-				}
-				if ev.Kind == ui.PointerRelease && target == SliderDragPlay && getExact() && props.OnSeek != nil {
-					props.OnSeek(dragValue.Peek(), true)
 				}
 				dragging.Set(SliderDragNone)
 				if !hovered.Peek() {

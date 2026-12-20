@@ -725,7 +725,7 @@ func (m *MiniPlayerWindow) renderPlaySliderRow() {
 				}).
 				OnChange(func() {
 					if m.core != nil {
-						_ = m.core.SeekTo(posSig.Peek())
+						_ = m.core.SeekFromSlider(posSig.Peek())
 					}
 				})
 

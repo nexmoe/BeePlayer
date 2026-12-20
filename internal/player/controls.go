@@ -44,6 +44,12 @@ func (c *Core) TogglePause() error {
 func (c *Core) Seek(sec float64, exact bool) error         { return c.seek(sec, "relative", exact) }
 func (c *Core) SeekAbsolute(sec float64, exact bool) error { return c.seek(sec, "absolute", exact) }
 func (c *Core) SeekTo(sec float64) error                   { return c.SeekAbsolute(sec, true) }
+
+// SeekFromSlider implements the shared timeline scrub preference.
+func (c *Core) SeekFromSlider(sec float64) error {
+	return c.SeekAbsolute(sec, sliderUsesExactSeek(c.deps.Config))
+}
+
 func (c *Core) seek(sec float64, mode string, exact bool) error {
 	if err := c.requireMPV(); err != nil {
 		return err

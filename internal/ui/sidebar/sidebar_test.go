@@ -724,3 +724,43 @@ func TestSidebarAsyncExpandFallbackAndImmediateDragResize(t *testing.T) {
 		t.Errorf("owned signal writes: %v", ow)
 	}
 }
+
+func TestUserChoosesPlaylistMetadataIndependently(t *testing.T) {
+	for _, mode := range []struct {
+		name       string
+		compact    bool
+		key, other config.Key
+	}{
+		{"user hides metadata in the main playlist", false, config.KeyPlaylistShowMetadata, config.KeyPlaylistShowMetadataInMusicMode},
+		{"user hides metadata in the Music Mode playlist", true, config.KeyPlaylistShowMetadataInMusicMode, config.KeyPlaylistShowMetadata},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			// Given a playlist containing a tagged track.
+			cfg, _ := config.OpenStore("")
+			snap := ui.NewSignalFunc(player.Snapshot{Playlist: []model.PlaylistItem{
+				{Filename: "/media/track.flac", Title: "Tagged Track", Artist: "Tagged Artist", Duration: 71},
+			}}, nil)
+			tt := ui.NewTester(func() { RenderPlaylistPanel(nil, cfg, beeui.AppActions{}, snap, mode.compact) }, 360, 360)
+			defer tt.Close()
+			if !tt.HasText("Tagged Track") || !tt.HasText("Tagged Artist · 01:11") {
+				t.Fatalf("initial playlist text = %v", tt.Texts())
+			}
+			// When the other playlist's preference changes, metadata still appears here.
+			if err := cfg.Set(mode.other, false); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText("Tagged Track") {
+				t.Fatal("other playlist preference changed this playlist")
+			}
+			// Then switching this playlist to filenames hides its title, artist and duration.
+			if err := cfg.Set(mode.key, false); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText("track.flac") || tt.HasText("Tagged Track") || tt.HasText("Tagged Artist") || tt.HasText("01:11") {
+				t.Fatalf("metadata-off playlist text = %v", tt.Texts())
+			}
+		})
+	}
+}

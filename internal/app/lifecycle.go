@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/logger"
@@ -63,6 +64,8 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return a.Shutdown()
 	}
+	a.bindUpdateChannel()
+	mygo.Use(updater.Plugin)
 	logger.Default().Logf(logger.General, logger.LevelDebug, "BeePlayer %s commit %s built %s; system: %+v", Version, Commit, BuildDate, a.Extras.SystemInfo())
 	mygo.App.OnOpenFile(func(path string) {
 		if a.consumeLaunch(path) {
@@ -242,7 +245,8 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 		return ipc.Session{}, errors.New("no media specified")
 	}
 	var cores []*player.Core
-	for _, media := range req.Files {
+	for index := 0; index < len(req.Files); index++ {
+		media := req.Files[index]
 		if strings.HasPrefix(media, "beeplayer://") || strings.HasPrefix(media, "iina://") {
 			if err := a.HandleURL(media); err != nil {
 				return ipc.Session{}, err
@@ -260,15 +264,23 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 			if err := core.Start(); err != nil {
 				return ipc.Session{}, err
 			}
-			if core.OpenURLs([]string{media}) == 0 {
-				return ipc.Session{}, fmt.Errorf("could not open %q", media)
+			batch := []string{media}
+			if !req.SeparateWindows {
+				for index+1 < len(req.Files) {
+					next := req.Files[index+1]
+					if strings.HasPrefix(next, "beeplayer://") || strings.HasPrefix(next, "iina://") {
+						break
+					}
+					batch = append(batch, next)
+					index++
+				}
 			}
-			if _, specified := req.MPVOptions["pause"]; !specified {
-				_ = core.Resume()
+			if core.OpenURLs(batch) != len(batch) {
+				return ipc.Session{}, fmt.Errorf("could not open media batch beginning with %q", media)
 			}
-			if req.MusicMode {
+			if req.MusicMode && a.Actions.ToggleMusicMode != nil {
 				a.Actions.ToggleMusicMode(core)
-			} else if req.PIP {
+			} else if req.PIP && a.Actions.TogglePIP != nil {
 				a.Actions.TogglePIP(core)
 			}
 		} else {
@@ -342,9 +354,6 @@ func (a *Application) HandleURL(raw string) error {
 	} else {
 		if c.OpenURLs([]string{request.URL}) == 0 {
 			return fmt.Errorf("could not open %q", request.URL)
-		}
-		if _, specified := options["pause"]; !specified {
-			_ = c.Resume()
 		}
 	}
 	if request.FullScreen {

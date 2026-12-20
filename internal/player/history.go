@@ -33,6 +33,9 @@ func (c *Core) recordLoadedFile(location string, paused bool) {
 	if store == nil {
 		return
 	}
+	c.behavior.openMu.Lock()
+	automatic := !c.behavior.manual[mediaIdentity(location)]
+	c.behavior.openMu.Unlock()
 	h := &c.history
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -40,9 +43,10 @@ func (c *Core) recordLoadedFile(location string, paused bool) {
 		return
 	}
 	h.entry = model.HistoryEntry{
-		URL:       location,
-		Date:      time.Now(),
-		IsNetwork: localPath(location) == "",
+		URL:                   location,
+		Date:                  time.Now(),
+		IsNetwork:             localPath(location) == "",
+		AutomaticPlaylistItem: automatic,
 	}
 	h.paused = paused
 	h.lastSaved = time.Time{}

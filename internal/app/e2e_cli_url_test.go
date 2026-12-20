@@ -51,6 +51,9 @@ func TestCLIURLAndInspectorE2E(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = app.Shutdown() })
 		watchLater := t.TempDir()
+		if err := app.Config.Set(config.KeyEnableAdvancedSettings, true); err != nil {
+			t.Fatal(err)
+		}
 		if err := app.Config.Set(config.KeyUserOptions, [][]string{
 			{"config", "no"}, {"vo", "null"}, {"ao", "null"}, {"watch-later-dir", watchLater},
 		}); err != nil {

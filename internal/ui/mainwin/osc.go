@@ -888,7 +888,7 @@ func (w *MainWindow) renderCinemaTimelineRow() {
 				LoopStatus:       func() model.LoopStatus { return w.snapSig.Get().LoopStatus },
 				ABLoopA:          func() float64 { return w.snapSig.Get().ABLoopA },
 				ABLoopB:          func() float64 { return w.snapSig.Get().ABLoopB },
-				ExactSeek:        func() bool { return w.exactSeekSig.Get() == config.SeekOptionExact },
+				ExactSeek:        func() bool { return w.cfg.Bool(config.KeyFollowGlobalSeekTypeWhenAdjustSlider) && w.exactSeekSig.Get() == config.SeekOptionExact },
 				DisableScrolling: w.disablePlayScrSig.Get,
 				Palette:          func() theme.Palette { return theme.Dark },
 				OnScrubStart: func() {

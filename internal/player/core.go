@@ -1,7 +1,6 @@
 package player
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,9 +14,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
-	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/render"
-	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
 // CoreDeps supplies the external resources for one playback session.
@@ -52,11 +49,12 @@ type Core struct {
 	hookOwners   map[string]struct{}
 	pluginMu     sync.Mutex
 	pluginIDs    map[string]struct{}
-	ytdlOff      func()
+	mpvPrefs     *playerMPVPreferences
 	UIVisibility func(bool) error
 	Input        InputHandlers
 	workers      workerState
 	history      playbackHistory
+	behavior     behaviorState
 
 	seekMu      sync.Mutex
 	seekWake    chan struct{}
@@ -72,7 +70,7 @@ func NewCore(id int, deps CoreDeps) *Core {
 		engine = render.NewMPVRenderEngine()
 	}
 	c := &Core{ID: id, Info: NewPlaybackInfo(), MPV: deps.MPV, Engine: engine, deps: deps}
-	engine.SetSeekHandler(func(d time.Duration) { _ = c.SeekAbsolute(d.Seconds(), true) })
+	engine.SetSeekHandler(func(d time.Duration) { _ = c.SeekFromSlider(d.Seconds()) })
 	c.Info.OnChange(func() {
 		s := c.Info.Snapshot()
 		state := ui.VideoLoading
@@ -122,43 +120,12 @@ func (c *Core) Start() error {
 		}
 		c.MPV.SetEventCallback(c.handleEvent)
 		options := subtitleTextOptions(c.deps.Config)
-		var pairs [][]string
-		if c.deps.Config != nil {
-			var decoder config.HardwareDecoderOption
-			if err := c.deps.Config.JSON(config.KeyHardwareDecoder, &decoder); err != nil {
-				c.startErr = err
-				return
-			}
-			options["hwdec"] = decoder.String()
-			cfg := c.deps.Config
-			options["vd-lavc-threads"] = strconv.Itoa(cfg.Int(config.KeyVideoThreads))
-			options["ad-lavc-threads"] = strconv.Itoa(cfg.Int(config.KeyAudioThreads))
-			options["cache"] = mpvFlag(cfg.Bool(config.KeyEnableCache))
-			options["cache-pause-initial"] = mpvFlag(cfg.Bool(config.KeyCachePauseInitial))
-			options["cache-pause-wait"] = strconv.FormatFloat(cfg.Float(config.KeyCachePauseWait), 'f', -1, 64)
-			if size := cfg.Int(config.KeyDefaultCacheSize); size > 0 {
-				options["demuxer-max-bytes"] = strconv.Itoa(size) + "KiB"
-			}
-			options["cache-secs"] = strconv.Itoa(cfg.Int(config.KeySecPrefech))
-			if err := cfg.JSON(config.KeyUserOptions, &pairs); err != nil {
-				c.startErr = err
-				return
-			}
+		if cfg := c.deps.Config; cfg != nil {
+			c.playbackBehaviorOptions(cfg, options)
 		}
-		if c.manager != nil && c.manager.Deps.Hardware != nil {
-			caps, err := c.manager.Deps.Hardware.Probe(context.Background())
-			if err == nil {
-				if codecs := platform.HWDecCodecs(caps); codecs != "" {
-					options["hwdec-codecs"] = codecs
-				} else {
-					options["hwdec"] = "no"
-				}
-			}
-		}
-		for _, pair := range pairs {
-			if len(pair) >= 2 && pair[0] != "" {
-				options[pair[0]] = pair[1]
-			}
+		if err := c.prepareMPVPreferences(options); err != nil {
+			c.startErr = err
+			return
 		}
 		maps.Copy(options, c.deps.PreInitOptions)
 		applySubtitleFontProviders(options)
@@ -170,14 +137,13 @@ func (c *Core) Start() error {
 			c.startErr = err
 			return
 		}
-		if c.manager != nil && c.manager.Deps.Config != nil {
-			c.syncYTDL()
-			c.ytdlOff = c.manager.Deps.Config.Subscribe(config.KeyYtdlEnabled, func(config.Key, any) { c.syncYTDL() })
-		}
 		if err := c.MPV.ObserveProperties(); err != nil {
 			c.MPV.Shutdown()
 			c.startErr = err
+			return
 		}
+		c.startMPVPreferences()
+		c.bindPlaybackBehavior()
 	})
 	return c.startErr
 }
@@ -194,6 +160,10 @@ func (c *Core) OpenURLs(urls []string) int {
 	}
 	// mpv uses vo=libmpv and needs a render context before video loads.
 	_ = c.AttachRender()
+	c.behavior.openMu.Lock()
+	defer c.behavior.openMu.Unlock()
+	previousManual, previousAutoAdd := c.behavior.manual, c.behavior.autoAddPath
+	c.openBehavior(urls)
 	n := 0
 	for _, u := range urls {
 		if u == "" {
@@ -232,6 +202,9 @@ func (c *Core) OpenURLs(urls []string) int {
 		}
 		n++
 	}
+	if n == 0 {
+		c.behavior.manual, c.behavior.autoAddPath = previousManual, previousAutoAdd
+	}
 	return n
 }
 func (c *Core) OpenURLString(raw string) { c.OpenURLs([]string{raw}) }
@@ -239,6 +212,7 @@ func (c *Core) Stop() error {
 	if c.MPV == nil {
 		return errors.New("player: nil mpv controller")
 	}
+	c.saveResumePosition()
 	if err := c.MPV.Command("stop"); err != nil {
 		return err
 	}
@@ -250,6 +224,7 @@ func (c *Core) Shutdown() {
 		c.lifecycleMu.Lock()
 		c.shutting = true
 		c.lifecycleMu.Unlock()
+		c.saveResumePosition()
 		c.finishHistoryFile(true)
 		c.stopSeekWorker()
 		c.Info.clearPendingSeek()
@@ -257,8 +232,9 @@ func (c *Core) Shutdown() {
 		c.Engine.Uninit()
 		c.unloadPlugins()
 		c.RemoveHooks()
-		if c.ytdlOff != nil {
-			c.ytdlOff()
+		c.stopMPVPreferences()
+		if c.behavior.unsubscribe != nil {
+			c.behavior.unsubscribe()
 		}
 		if c.MPV != nil {
 			c.MPV.Shutdown()
@@ -285,9 +261,10 @@ func (c *Core) handleEvent(e mpv.Event) {
 			s.VideoRotation, s.DisplayRotation, s.VideoAspect = 0, 0, 0
 			s.outputVideoWidth, s.outputVideoHeight, s.outputPixelAspect = 0, 0, 0
 			s.IsAudioOnly = model.MediaAudioUnknown
+			s.Seeking, s.Buffering, s.PausedForCache = false, false, false
 		})
 	case mpv.EventFileLoaded:
-		for _, name := range []string{"video-params", "video-out-params"} {
+		for _, name := range []string{"track-list", "video-params", "video-out-params"} {
 			if value, err := c.MPV.GetNode(name); err == nil {
 				c.propertyChanged(name, value)
 			}
@@ -307,6 +284,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 			c.Info.SetState(model.StatePlaying)
 		}
 		c.Info.SetThumbnails(nil, 0)
+		c.fileLoadedBehavior(path)
 		c.beginWorkers()
 	case mpv.EventPlaybackRestart:
 		c.playbackStarted.Store(true)
@@ -322,6 +300,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 			c.Info.SetState(model.StateIdle)
 		}
 	case mpv.EventPropertyChange:
+		c.syncMPVRenderPreference(e.Name)
 		c.recordHistoryProperty(e.Name, e.Value)
 		c.propertyChanged(e.Name, e.Value)
 		if e.Name == "playlist" {
@@ -346,6 +325,8 @@ func (c *Core) propertyChanged(name string, value any) {
 	}
 	c.Info.Update(func(s *Snapshot) {
 		switch name {
+		case "seeking":
+			s.Seeking, _ = value.(bool)
 		case "pause":
 			if b, ok := value.(bool); ok && (s.State == model.StatePlaying || s.State == model.StatePaused) {
 				if b {
@@ -515,7 +496,7 @@ func (c *Core) propertyChanged(name string, value any) {
 	})
 }
 func (c *Core) osd(t model.OSDType, text string) {
-	c.Info.EmitOSD(model.OSDMessage{Type: t, Text: text})
+	c.emitPlaybackOSD(t, text)
 }
 func number(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 func (c *Core) requireMPV() error {
@@ -523,19 +504,4 @@ func (c *Core) requireMPV() error {
 		return fmt.Errorf("player: nil mpv controller")
 	}
 	return nil
-}
-
-func (c *Core) syncYTDL() {
-	if c.manager == nil || c.MPV == nil {
-		return
-	}
-	d := c.manager.Deps
-	managed := d.YTDLP != nil && d.YTDLP.ManagedByPlugin
-	for _, id := range d.PluginIDs {
-		if id == subtitle.YTDLPPluginID {
-			managed = true
-			break
-		}
-	}
-	_ = c.MPV.SetFlag("ytdl", subtitle.ShouldUseBuiltinYTDL(d.Config.Bool(config.KeyYtdlEnabled), managed))
 }

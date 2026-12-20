@@ -71,6 +71,26 @@ type AutoFileMatcher struct {
 	PriorityStrings    []string
 }
 
+// SiblingMedia returns supported regular media files in natural order.
+func SiblingMedia(mediaPath string) ([]string, error) {
+	mediaPath = localMediaPath(mediaPath)
+	if mediaPath == "" || !hasExtension(mediaPath, mediaExtensions) {
+		return nil, nil
+	}
+	files, err := scanDirectory(filepath.Dir(mediaPath))
+	if err != nil {
+		return nil, err
+	}
+	media := make([]string, 0, len(files))
+	for _, file := range files {
+		if hasExtension(file, mediaExtensions) {
+			media = append(media, file)
+		}
+	}
+	sort.Slice(media, func(i, j int) bool { return naturalCompare(media[i], media[j]) < 0 })
+	return media, nil
+}
+
 func (m AutoFileMatcher) Match(mediaPath string) (MatchResult, error) {
 	local := localMediaPath(mediaPath)
 	if local == "" {

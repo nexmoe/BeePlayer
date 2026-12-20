@@ -84,7 +84,7 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 					),
 					IntRow(cfg, config.KeyAutoSearchThreshold,
 						"Auto-search duration threshold",
-						"Only auto-search when media duration exceeds this threshold.",
+						"Only auto-search for videos at least this long.",
 						0, 360, "min",
 						"online", "threshold",
 					),
