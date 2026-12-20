@@ -20,13 +20,20 @@ const (
 	// cinema popovers (Speed, Volume, Aspect Ratio).
 	CinemaPopoverRadius = float32(16)
 
-	speedPopoverWidth   = float32(332)
-	speedPopoverPad     = float32(18)
-	speedScrubberH      = float32(40)
-	speedScrubberPadV   = float32(4)
-	speedScrubberTicks  = 41 // 40 intervals: exact ticks at every 0.025 (all 9 presets & 5 major marks)
-	speedScrubberMinW   = float32(28)
-	speedPresetGridCols = 3
+	speedPopoverWidth        = float32(332)
+	speedPopoverPad          = float32(18)
+	speedScrubberH           = float32(36)
+	speedScrubberPadV        = float32(4)
+	speedScrubberTicks       = 37 // 36 uniform intervals across the track
+	speedScrubberTickW       = float32(3.0)
+	speedScrubberTickH       = float32(28.0)
+	speedScrubberTickGap     = float32(4.0)
+	speedScrubberMinW        = float32(22)
+	speedScrubberPillRadius  = float32(10)
+	speedScrubberHandleW     = float32(2.5)
+	speedScrubberHandleH     = float32(14.0)
+	speedScrubberHandleInset = float32(9.0)
+	speedPresetGridCols      = 3
 
 	speedWheelPreciseThreshold  = 28.0
 	speedWheelDiscreteThreshold = 24.0
@@ -92,9 +99,9 @@ var (
 		s.Exit(s.Opacity(0), s.Scale(0.97), s.Y(4)),
 	)
 
-	// Signature Apple System Blue luminous pill gradient (#0A84FF -> #389BFF).
+	// Refined Apple System Blue pill gradient (#0A84FF -> #1E7CF2).
 	speedAccentBlue        = theme.Dark.Accent // #0A84FF
-	speedAccentBlueLight   = s.RGB(56, 155, 255)
+	speedAccentBlueDeep    = s.RGB(30, 124, 242)
 	speedActiveTextBlue    = s.RGB(90, 200, 250) // #5AC8FA
 	speedPresetRestingBg   = s.RGBA(255, 255, 255, 0.07)
 	speedPresetHoverBg     = s.RGBA(255, 255, 255, 0.14)
@@ -565,6 +572,25 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 	})
 }
 
+// speedPillGeometry computes the filled pill width and the X center of its white
+// vertical indicator capsule relative to the track's left edge (x = 0) so that
+// interior anchor speeds (1x, 1.5x, 2x) place the white indicator squarely at
+// 25%, 50%, 75%, while 0.5x rests cleanly at speedScrubberMinW and 3x fills trackW.
+func speedPillGeometry(trackW, pos float32) (pillW, handleCenterX float32) {
+	if trackW <= 0 {
+		return 0, 0
+	}
+	pos = max(float32(0), min(float32(1), pos))
+	handleOffset := speedScrubberHandleInset + speedScrubberHandleW/2
+	minW := min(trackW, speedScrubberMinW)
+	pillW = max(minW, min(trackW, trackW*pos+handleOffset))
+	handleX := pillW - speedScrubberHandleInset - speedScrubberHandleW
+	if handleX < 4 {
+		handleX = (pillW - speedScrubberHandleW) / 2
+	}
+	return pillW, handleX + speedScrubberHandleW/2
+}
+
 func renderSpeedTickScrubber(
 	getDisplaySpeed func() float64,
 	getAccent func() s.Color,
@@ -697,77 +723,60 @@ func renderSpeedTickScrubber(
 		}
 		hoverAmt := max(float32(0), min(float32(1), scrubberHover.Peek()))
 		dragAmt := max(float32(0), min(float32(1), dragGlow.Peek()))
-		glowBoost := max(hoverAmt*0.5, dragAmt)
 
 		trackY := r.Y + (r.H-speedScrubberH)/2
-		const (
-			tickW      = float32(2.5)
-			minorTickH = float32(30.0)
-			majorTickH = float32(36.0)
-		)
 
-		// 1. Evenly spaced vertical rounded tick bars with subtle major marks & hover proximity glow
-		if speedScrubberTicks > 1 && r.W > tickW {
-			span := r.W - tickW
-			pointerLocalX := hoverX
+		// Compute pill rect first so ticks are strictly clipped to x > pillRightX + gap
+		// and NEVER poke out above or below the pill's rounded left or right corners.
+		pos := max(float32(0), min(float32(1), pillPos.Peek()))
+		pillW, handleCenterRelX := speedPillGeometry(r.W, pos)
+		pillRect := ui.Rect{X: r.X, Y: trackY, W: pillW, H: speedScrubberH}
+		pillRightX := pillRect.X + pillRect.W
+
+		// 1. Uniform-height rounded vertical ticks strictly to the right of the filled pill
+		if speedScrubberTicks > 1 && r.W > speedScrubberTickW {
+			span := r.W - speedScrubberTickW
+			tickY := r.Y + (r.H-speedScrubberTickH)/2
+			minVisibleX := pillRightX + speedScrubberTickGap
 			for i := 0; i < speedScrubberTicks; i++ {
 				tx := r.X + span*float32(i)/float32(speedScrubberTicks-1)
-				isMajor := i%10 == 0 // exact alignment with 0.5x, 1x, 1.5x, 2x, 3x
-
-				baseH := minorTickH
-				baseAlpha := float32(0.16)
-				if isMajor {
-					baseH = majorTickH
-					baseAlpha = 0.27
+				if tx < minVisibleX {
+					continue
 				}
-
 				prox := float32(0)
 				if hasHoverX && hoverAmt > 0.001 {
-					dist := (tx + tickW/2) - (r.X + pointerLocalX)
-					prox = float32(math.Exp(-float64(dist*dist)/(2.0*26.0*26.0))) * hoverAmt
+					dist := (tx + speedScrubberTickW/2) - (r.X + hoverX)
+					prox = float32(math.Exp(-float64(dist*dist)/(2.0*24.0*24.0))) * hoverAmt
 				}
-
-				tickH := min(speedScrubberH, baseH+2.5*prox)
-				tickY := r.Y + (r.H-tickH)/2
-				alpha := min(float32(0.62), baseAlpha+0.03*hoverAmt+0.26*prox)
-				p.Fill(ui.Rect{X: tx, Y: tickY, W: tickW, H: tickH}, s.RGBA(255, 255, 255, alpha), tickW/2)
+				alpha := min(float32(0.36), float32(0.16)+0.03*hoverAmt+0.16*prox)
+				p.Fill(
+					ui.Rect{X: tx, Y: tickY, W: speedScrubberTickW, H: speedScrubberTickH},
+					s.RGBA(255, 255, 255, alpha),
+					speedScrubberTickW/2,
+				)
 			}
 		}
 
-		// 2. Signature Apple System Blue luminous filled scrubber pill (#0A84FF -> #389BFF)
-		pos := max(float32(0), min(float32(1), pillPos.Peek()))
-		pillW := max(speedScrubberMinW, min(r.W, r.W*pos))
-		pillRect := ui.Rect{X: r.X, Y: trackY, W: pillW, H: speedScrubberH}
-		const pillRadius = float32(11)
-
+		// 2. Refined Apple-native macOS blue pill (clean fill, subtle shadow, zero harsh border)
 		accent := ui.Untrack(getAccent)
-		pillGrad := ui.LinearGradient{From: accent, To: speedAccentBlueLight, Angle: 90}
-
-		p.Shadow(pillRect, pillRadius, 0, 3, 14+6*glowBoost, 0, s.RGBA(accent.R, accent.G, accent.B, 0.36+0.20*glowBoost))
-		p.Shadow(pillRect, pillRadius, 0, 0, 5+3*glowBoost, 0, s.RGBA(56, 155, 255, 0.22+0.18*glowBoost))
-		p.FillGradient(pillRect, pillGrad, pillRadius)
-		p.InsetShadow(pillRect, pillRadius, 0, 1, 0.5, 0, s.RGBA(255, 255, 255, 0.24))
-
-		// 3. Crisp white vertical indicator capsule inside right edge (16px -> 20px on hover/drag)
-		const (
-			handleW     = float32(3.0)
-			handleInset = float32(10.0)
+		pillGrad := ui.LinearGradient{From: accent, To: speedAccentBlueDeep, Angle: 180}
+		p.Shadow(
+			pillRect,
+			speedScrubberPillRadius,
+			0, 2, 6+3*dragAmt, 0,
+			s.RGBA(accent.R, accent.G, accent.B, 0.16+0.10*dragAmt),
 		)
-		handleH := float32(16.0) + 4.0*max(hoverAmt, dragAmt)
-		handleX := pillRect.X + pillRect.W - handleInset - handleW
-		if handleX < pillRect.X+4 {
-			handleX = pillRect.X + (pillRect.W-handleW)/2
-		}
+		p.FillGradient(pillRect, pillGrad, speedScrubberPillRadius)
+
+		// 3. Crisp white vertical capsule indicator inset cleanly from the pill's right edge
+		handleH := speedScrubberHandleH + 2.0*dragAmt
 		handleRect := ui.Rect{
-			X: handleX,
+			X: r.X + handleCenterRelX - speedScrubberHandleW/2,
 			Y: pillRect.Y + (pillRect.H-handleH)/2,
-			W: handleW,
+			W: speedScrubberHandleW,
 			H: handleH,
 		}
-		if dragAmt > 0.01 {
-			p.Shadow(handleRect, handleW/2, 0, 0, 6*dragAmt, 0, s.RGBA(255, 255, 255, 0.55*dragAmt))
-		}
-		p.Fill(handleRect, s.RGB(255, 255, 255), handleW/2)
+		p.Fill(handleRect, s.RGB(255, 255, 255), speedScrubberHandleW/2)
 	})
 
 	ui.Effect(func() {
@@ -779,34 +788,27 @@ func renderSpeedTickScrubber(
 }
 
 func renderSpeedScaleLabels(getDisplaySpeed func() float64) {
-	// Inner content width is speedPopoverWidth - 2*speedPopoverPad = 296px.
-	// Place the 5 scale labels aligned directly to 0%, 25%, 50%, 75%, 100%.
-	innerW := speedPopoverWidth - 2*speedPopoverPad
-	ui.Box().
-		Style(s.Of(s.Width(s.Fill), s.Height(18))).
-		Children(func() {
-			for i, mark := range SpeedScaleMarks {
-				m := mark
-				idx := i
-				attrs := []s.Attr{
-					s.Position(s.Absolute),
-					s.Top(0),
-					s.FontSize(12),
-					s.FontFeatures("tnum"),
-					s.NoWrap(true),
-				}
-				switch idx {
-				case 0:
-					attrs = append(attrs, s.Left(0))
-				case len(SpeedScaleMarks) - 1:
-					attrs = append(attrs, s.Right(0))
-				default:
-					centerX := innerW * float32(m.Pos)
-					estHalfW := float32(len(m.Label)) * 3.4
-					attrs = append(attrs, s.Left(max(0, centerX-estHalfW)))
-				}
+	// Align 0.5x flush left, 3x flush right, and center 1x / 1.5x / 2x mathematically
+	// at exact 25% / 50% / 75% of the live track width so the white pill indicator
+	// lands squarely above each scale mark.
+	fallbackW := speedPopoverWidth - 2*speedPopoverPad - 2
+	const labelBoxW = float32(44)
+
+	row := ui.Box().Style(s.Of(s.Width(s.Fill), s.Height(18)))
+	rowSize := row.Size()
+
+	row.Children(func() {
+		for i, mark := range SpeedScaleMarks {
+			m := mark
+			idx := i
+
+			renderText := func() {
 				ui.Text(m.Label).
-					Style(s.Of(attrs...)).
+					Style(s.Of(
+						s.FontSize(12),
+						s.FontFeatures("tnum"),
+						s.NoWrap(true),
+					)).
 					Style(s.Dynamic(func() s.Attr {
 						if math.Abs(getDisplaySpeed()-m.Speed) < 0.01 {
 							return s.Of(s.TextColor(s.RGBA(255, 255, 255, 0.94)), s.FontWeight(s.Medium))
@@ -814,7 +816,40 @@ func renderSpeedScaleLabels(getDisplaySpeed func() float64) {
 						return s.TextColor(s.RGBA(255, 255, 255, 0.56))
 					}))
 			}
-		})
+
+			switch idx {
+			case 0:
+				ui.Box().
+					Label("Speed Scale " + m.Label).
+					Style(s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0))).
+					Children(renderText)
+			case len(SpeedScaleMarks) - 1:
+				ui.Box().
+					Label("Speed Scale " + m.Label).
+					Style(s.Of(s.Position(s.Absolute), s.Top(0), s.Right(0))).
+					Children(renderText)
+			default:
+				ui.Box().
+					Label("Speed Scale " + m.Label).
+					Style(s.Dynamic(func() s.Attr {
+						w := rowSize.Get().Width
+						if w <= 0 {
+							w = fallbackW
+						}
+						centerX := w * float32(m.Pos)
+						return s.Of(
+							s.Position(s.Absolute),
+							s.Top(0),
+							s.Left(centerX-labelBoxW/2),
+							s.Width(labelBoxW),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+						)
+					})).
+					Children(renderText)
+			}
+		}
+	})
 }
 
 func renderSpeedPresetPill(preset float64, label string, getDisplaySpeed func() float64, onSelect func(float64)) {

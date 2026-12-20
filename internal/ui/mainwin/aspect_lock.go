@@ -14,12 +14,53 @@ import (
 
 const minVideoStageWidth = 240
 
+// aspectWindow abstracts native window geometry operations so sidebar/window
+// transition coordination can be exercised headlessly without opening GUI windows.
+type aspectWindow interface {
+	Bounds() mygo.Rectangle
+	Size() (int, int)
+	ContentSize() (int, int)
+	IsDestroyed() bool
+	IsFullScreen() bool
+	IsMinimized() bool
+	IsMaximized() bool
+	SetMinimumSize(width, height int)
+	ApplyBounds(r mygo.Rectangle)
+	WorkArea(bounds mygo.Rectangle) mygo.Rectangle
+}
+
+type mygoAspectWindow struct {
+	win *mygo.Window
+	pos *platform.WindowPositioner
+}
+
+func (m *mygoAspectWindow) Bounds() mygo.Rectangle       { return m.win.Bounds() }
+func (m *mygoAspectWindow) Size() (int, int)             { return m.win.Size() }
+func (m *mygoAspectWindow) ContentSize() (int, int)      { return m.win.ContentSize() }
+func (m *mygoAspectWindow) IsDestroyed() bool            { return m.win.IsDestroyed() }
+func (m *mygoAspectWindow) IsFullScreen() bool           { return m.win.IsFullScreen() }
+func (m *mygoAspectWindow) IsMinimized() bool            { return m.win.IsMinimized() }
+func (m *mygoAspectWindow) IsMaximized() bool            { return m.win.IsMaximized() }
+func (m *mygoAspectWindow) SetMinimumSize(w, h int)      { m.win.SetMinimumSize(w, h) }
+func (m *mygoAspectWindow) ApplyBounds(r mygo.Rectangle) { m.pos.ApplyBounds(m.win, r) }
+func (m *mygoAspectWindow) WorkArea(b mygo.Rectangle) mygo.Rectangle {
+	return displayWorkArea(b)
+}
+
+type sidebarCoordinatorHost interface {
+	SetTransitionCoordinator(sidebar.TransitionCoordinator)
+}
+
+var _ sidebar.TransitionCoordinator = (*MainWindow)(nil)
+
 // windowAspect is owned by the UI thread.
 type windowAspect struct {
 	lock                   *platform.AspectLock
+	hostWin                aspectWindow
 	suspended, applying    bool
 	ratio                  float64
 	sidebarWidth           int
+	sidebarExpanded        bool
 	sidebarRestore         SidebarToggleState
 	resizeFrame            mygo.Rectangle
 	minWidth, minHeight    int
@@ -56,6 +97,7 @@ func (w *MainWindow) bindAspectLock(win *mygo.Window) {
 	w.dispatch(func() {
 		a := &w.aspect
 		a.lock = platform.NewAspectLock(win)
+		a.hostWin = &mygoAspectWindow{win: win, pos: w.positioner}
 		a.minWidth, a.minHeight = minWindowWidth, minWindowHeight
 
 		stopEntry := platform.OnAspectLockFullScreenEntry(win, w.suspendAspectLock)
@@ -111,8 +153,25 @@ func (w *MainWindow) suspendAspectLock() {
 	}
 }
 
-// Observe the dock itself so a native resize cannot look like a sidebar toggle
-// while the video stage and window layout are catching up.
+func (w *MainWindow) hasSidebarCoordinator() bool {
+	_, ok := w.sidebars.(sidebarCoordinatorHost)
+	return ok
+}
+
+func (w *MainWindow) bindSidebarCoordinator() {
+	if host, ok := w.sidebars.(sidebarCoordinatorHost); ok {
+		host.SetTransitionCoordinator(w)
+	}
+}
+
+func (w *MainWindow) unbindSidebarCoordinator() {
+	if host, ok := w.sidebars.(sidebarCoordinatorHost); ok {
+		host.SetTransitionCoordinator(nil)
+	}
+}
+
+// Observe the dock itself as a fallback only for SidebarHost implementations
+// that do not support sidebar.TransitionCoordinator.
 func (w *MainWindow) trackDockedSidebar(c *ui.Context, dockSize ui.Reader[ui.Size]) {
 	ui.Watch(func() int {
 		return int(math.Round(float64(dockSize.Get().Width)))
@@ -135,10 +194,256 @@ func (w *MainWindow) canAdjustWindow(win *mygo.Window) bool {
 		!win.IsFullScreen() && !win.IsMinimized() && !win.IsMaximized()
 }
 
+func (w *MainWindow) canAdjustAspectWindow(win aspectWindow) bool {
+	a := &w.aspect
+	if win == nil || win.IsDestroyed() || a.applying || a.suspended {
+		return false
+	}
+	if _, isNative := win.(*mygoAspectWindow); isNative && a.lock == nil {
+		return false
+	}
+	return !win.IsFullScreen() && !win.IsMinimized() && !win.IsMaximized()
+}
+
+func aspectWindowFrameInsets(win aspectWindow) (int, int) {
+	w, h := win.Size()
+	cw, ch := win.ContentSize()
+	return max(0, w-cw), max(0, h-ch)
+}
+
+func (w *MainWindow) setAspectWindowMinimum(win aspectWindow, width, height int) {
+	a := &w.aspect
+	if a.minWidth != width || a.minHeight != height {
+		a.minWidth, a.minHeight = width, height
+		win.SetMinimumSize(width, height)
+	}
+}
+
+func (w *MainWindow) applyAspectWindowBounds(win aspectWindow, current, target mygo.Rectangle, frameW, frameH int) {
+	a := &w.aspect
+	a.resizeFrame = target
+	if a.lock != nil {
+		a.lock.ResetSize(target.Width-frameW, target.Height-frameH)
+	}
+	if target != current {
+		win.ApplyBounds(target)
+	}
+}
+
+func (w *MainWindow) applySidebarOpenFrame(
+	win aspectWindow,
+	bounds, target mygo.Rectangle,
+	saved SidebarToggleState,
+	frameW, frameH, width int,
+	snap player.Snapshot,
+) mygo.Rectangle {
+	a := &w.aspect
+	a.applying = true
+	defer func() { a.applying = false }()
+
+	if a.ratio != 0 {
+		a.ratio = 0
+		if a.lock != nil {
+			a.lock.Set(0, 0)
+		}
+	}
+
+	_, minW := effectiveWindowAspectLock(snap, false, false, width)
+	minH := minWindowHeight
+	// Lower the previous mode's minimum before applying the new frame. Install
+	// any larger minimum afterward so it cannot resize or move the window first.
+	w.setAspectWindowMinimum(win, min(minW, bounds.Width, target.Width), min(minH, bounds.Height, target.Height))
+	w.applyAspectWindowBounds(win, bounds, target, frameW, frameH)
+	applied := win.Bounds()
+	a.resizeFrame = applied
+	saved.opened = applied
+	a.sidebarRestore = saved
+	w.setAspectWindowMinimum(win, min(minW, applied.Width), min(minH, applied.Height))
+	return applied
+}
+
+func (w *MainWindow) applySidebarCloseFrame(
+	win aspectWindow,
+	bounds, area, target mygo.Rectangle,
+	saved SidebarToggleState,
+	frameW, frameH int,
+	ratio float64,
+	snap player.Snapshot,
+) {
+	a := &w.aspect
+	a.applying = true
+	defer func() { a.applying = false }()
+
+	if a.ratio != 0 {
+		a.ratio = 0
+		if a.lock != nil {
+			a.lock.Set(0, 0)
+		}
+	}
+
+	_, minW := effectiveWindowAspectLock(snap, false, false, 0)
+	minH := minWindowHeight
+	if ratio > 0 {
+		minimum := fitVideoBounds(mygo.Rectangle{Width: minWindowWidth}, area, frameW, frameH, 0, ratio, false)
+		minW, minH = minimum.Width, minimum.Height
+	}
+	w.setAspectWindowMinimum(win, min(minW, bounds.Width, target.Width), min(minH, bounds.Height, target.Height))
+	w.applyAspectWindowBounds(win, bounds, target, frameW, frameH)
+	applied := win.Bounds()
+	a.resizeFrame = applied
+	a.sidebarRestore = saved
+	w.setAspectWindowMinimum(win, min(minW, applied.Width), min(minH, applied.Height))
+	a.ratio, a.lockedURL = ratio, snap.CurrentURL
+	if a.lock != nil {
+		a.lock.Set(ratio, 0)
+	}
+	if playbackAspect(snap, true, false) > 0 {
+		// The close frame already resolved resizing for this video.
+		a.resizedForVideo = true
+		a.lastVideoW, a.lastVideoH = snap.VideoDisplaySize()
+		a.lastURL = snap.CurrentURL
+	}
+}
+
+// PrepareSidebarOpen expands the native window BEFORE revealing the sidebar slot
+// when the display has enough room (Case A: winW + S <= workW), keeping the Video
+// Stage at its exact pre-open pixel width across every frame.
+func (w *MainWindow) PrepareSidebarOpen(preferred float32) sidebar.TransitionPlan {
+	a := &w.aspect
+	if preferred <= 0 {
+		preferred = w.preferredSidebarWidth()
+	}
+	if preferred <= 0 {
+		preferred = sidebar.SidebarDefaultWidth
+	}
+	win := a.hostWin
+	if win == nil || win.IsDestroyed() {
+		return sidebar.TransitionPlan{
+			WindowExpanded:     false,
+			TargetSidebarWidth: preferred,
+		}
+	}
+
+	bounds := win.Bounds()
+	frameW, frameH := aspectWindowFrameInsets(win)
+	contentW := max(1, bounds.Width-frameW)
+
+	if !w.canAdjustAspectWindow(win) {
+		a.sidebarRestore = SidebarToggleState{}
+		a.sidebarExpanded = false
+		targetW := dockedSidebarWidth(preferred, contentW)
+		a.sidebarWidth = targetW
+		w.syncAspectLock()
+		return sidebar.TransitionPlan{
+			WindowExpanded:     false,
+			TargetSidebarWidth: float32(targetW),
+		}
+	}
+
+	area := win.WorkArea(bounds)
+	workContentW := 0
+	if area.Width > 0 {
+		workContentW = max(1, area.Width-frameW)
+	}
+	sidebarW := openingSidebarWidth(preferred, contentW, workContentW)
+	snap := w.snapSig.Peek()
+	ratio := playbackAspect(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), false)
+	target, saved := PlanSidebarToggleFrame(bounds, area, frameW, frameH, 0, sidebarW, ratio, false, a.sidebarRestore)
+
+	fullExpand := target.Width-bounds.Width >= sidebarW && target.Height == bounds.Height
+	a.sidebarWidth = sidebarW
+	a.sidebarExpanded = target != bounds
+
+	applied := w.applySidebarOpenFrame(win, bounds, target, saved, frameW, frameH, sidebarW, snap)
+	if fullExpand && applied.Width > bounds.Width && applied.Width-bounds.Width < sidebarW {
+		// Native window manager synchronously clamped below requested expansion -> Case B.
+		fullExpand = false
+	}
+
+	if fullExpand {
+		return sidebar.TransitionPlan{
+			WindowExpanded:     true,
+			TargetSidebarWidth: float32(sidebarW),
+			PreOpenVideoWidth:  float32(contentW),
+		}
+	}
+	return sidebar.TransitionPlan{
+		WindowExpanded:     false,
+		TargetSidebarWidth: float32(sidebarW),
+	}
+}
+
+// PrepareSidebarClose reports whether closing the sidebar will shrink or restore
+// the host window bounds so the sidebar keeps its layout slot steady during its
+// close transition and avoids compressing the Video Stage mid-close.
+func (w *MainWindow) PrepareSidebarClose() bool {
+	a := &w.aspect
+	win := a.hostWin
+	if win == nil || win.IsDestroyed() || a.sidebarWidth <= 0 || !w.canAdjustAspectWindow(win) {
+		return false
+	}
+	bounds := win.Bounds()
+	area := win.WorkArea(bounds)
+	frameW, frameH := aspectWindowFrameInsets(win)
+	snap := w.snapSig.Peek()
+	ratio := playbackAspect(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), false)
+	target, _ := PlanSidebarToggleFrame(bounds, area, frameW, frameH, a.sidebarWidth, 0, ratio, false, a.sidebarRestore)
+	return target.Width < bounds.Width || target.Height != bounds.Height
+}
+
+// CancelSidebarClose keeps the window expanded when the user interrupts a close animation.
+func (w *MainWindow) CancelSidebarClose() {}
+
+// FinishSidebarClose shrinks/restores the native window atomically after the
+// sidebar's close transition settles.
+func (w *MainWindow) FinishSidebarClose() {
+	a := &w.aspect
+	prev := a.sidebarWidth
+	win := a.hostWin
+	a.sidebarWidth = 0
+	a.sidebarExpanded = false
+	if prev <= 0 || a.applying || win == nil || win.IsDestroyed() {
+		return
+	}
+	if !w.canAdjustAspectWindow(win) {
+		a.sidebarRestore = SidebarToggleState{}
+		w.syncAspectLock()
+		return
+	}
+
+	bounds := win.Bounds()
+	area := win.WorkArea(bounds)
+	frameW, frameH := aspectWindowFrameInsets(win)
+	snap := w.snapSig.Peek()
+	ratio := playbackAspect(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), false)
+	target, saved := PlanSidebarToggleFrame(bounds, area, frameW, frameH, prev, 0, ratio, false, a.sidebarRestore)
+	w.applySidebarCloseFrame(win, bounds, area, target, saved, frameW, frameH, ratio, snap)
+}
+
+// SidebarWidthChanged keeps aspect-lock minimums synchronized during live drag-resize.
+func (w *MainWindow) SidebarWidthChanged(width float32) {
+	a := &w.aspect
+	win := a.hostWin
+	if win == nil || win.IsDestroyed() || a.applying || a.sidebarWidth <= 0 {
+		return
+	}
+	next := int(math.Round(float64(width)))
+	if next <= 0 || next == a.sidebarWidth {
+		return
+	}
+	a.sidebarWidth = next
+	w.syncAspectLock()
+}
+
 func (w *MainWindow) updateDockedSidebar(width int) {
 	a := &w.aspect
 	prev := a.sidebarWidth
-	win := w.Window()
+	win := a.hostWin
+	if win == nil {
+		if native := w.Window(); native != nil && !native.IsDestroyed() {
+			win = &mygoAspectWindow{win: native, pos: w.positioner}
+		}
+	}
 	if width == prev || a.applying || win == nil || win.IsDestroyed() {
 		return
 	}
@@ -147,60 +452,28 @@ func (w *MainWindow) updateDockedSidebar(width int) {
 		w.syncAspectLock()
 		return
 	}
-	if !w.canAdjustWindow(win) {
+	if !w.canAdjustAspectWindow(win) {
 		a.sidebarRestore = SidebarToggleState{}
 		w.syncAspectLock()
 		return
 	}
 
 	bounds := win.Bounds()
-	area := displayWorkArea(bounds)
-	frameW, frameH := windowFrameInsets(win)
+	area := win.WorkArea(bounds)
+	frameW, frameH := aspectWindowFrameInsets(win)
 	snap := w.snapSig.Peek()
 	ratio := playbackAspect(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), false)
 	if width > 0 {
-		// The first measured width may be a single frame of the opening animation.
 		if preferred := w.preferredSidebarWidth(); preferred > 0 {
 			width = openingSidebarWidth(preferred, bounds.Width-frameW, area.Width-frameW)
 			a.sidebarWidth = width
 		}
+		target, saved := PlanSidebarToggleFrame(bounds, area, frameW, frameH, prev, width, ratio, false, a.sidebarRestore)
+		w.applySidebarOpenFrame(win, bounds, target, saved, frameW, frameH, width, snap)
+		return
 	}
-	target, saved := PlanSidebarToggleFrame(bounds, area, frameW, frameH, prev, width, ratio, false, a.sidebarRestore)
-
-	a.applying = true
-	defer func() { a.applying = false }()
-	if a.ratio != 0 {
-		a.ratio = 0
-		a.lock.Set(0, 0)
-	}
-
-	_, minW := effectiveWindowAspectLock(snap, false, false, width)
-	minH := minWindowHeight
-	if width == 0 && ratio > 0 {
-		minimum := fitVideoBounds(mygo.Rectangle{Width: minWindowWidth}, area, frameW, frameH, 0, ratio, false)
-		minW, minH = minimum.Width, minimum.Height
-	}
-	// Lower the previous mode's minimum before applying the new frame. Install
-	// any larger minimum afterward so it cannot resize or move the window first.
-	w.setAspectMinimum(win, min(minW, bounds.Width, target.Width), min(minH, bounds.Height, target.Height))
-	w.applyAspectBounds(win, bounds, target, frameW, frameH)
-	applied := win.Bounds()
-	a.resizeFrame = applied
-	if width > 0 {
-		saved.opened = applied
-	}
-	a.sidebarRestore = saved
-	w.setAspectMinimum(win, min(minW, applied.Width), min(minH, applied.Height))
-	if width == 0 {
-		a.ratio, a.lockedURL = ratio, snap.CurrentURL
-		a.lock.Set(ratio, 0)
-		if playbackAspect(snap, true, false) > 0 {
-			// The close frame already resolved resizing for this video.
-			a.resizedForVideo = true
-			a.lastVideoW, a.lastVideoH = snap.VideoDisplaySize()
-			a.lastURL = snap.CurrentURL
-		}
-	}
+	target, saved := PlanSidebarToggleFrame(bounds, area, frameW, frameH, prev, 0, ratio, false, a.sidebarRestore)
+	w.applySidebarCloseFrame(win, bounds, area, target, saved, frameW, frameH, ratio, snap)
 }
 
 func (w *MainWindow) preferredSidebarWidth() float32 {

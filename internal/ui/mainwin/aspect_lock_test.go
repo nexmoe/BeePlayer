@@ -300,3 +300,130 @@ func TestOpeningSidebarLayoutWidth(t *testing.T) {
 		})
 	}
 }
+
+type fakeAspectWindow struct {
+	bounds      mygo.Rectangle
+	workArea    mygo.Rectangle
+	frameW      int
+	frameH      int
+	fullscreen  bool
+	minimized   bool
+	maximized   bool
+	destroyed   bool
+	minW, minH  int
+	applyCalls  []mygo.Rectangle
+	onApply     func(r mygo.Rectangle)
+	asyncResize bool
+	pending     *mygo.Rectangle
+}
+
+func (f *fakeAspectWindow) Bounds() mygo.Rectangle { return f.bounds }
+func (f *fakeAspectWindow) Size() (int, int)       { return f.bounds.Width, f.bounds.Height }
+func (f *fakeAspectWindow) ContentSize() (int, int) {
+	return max(0, f.bounds.Width-f.frameW), max(0, f.bounds.Height-f.frameH)
+}
+func (f *fakeAspectWindow) IsDestroyed() bool              { return f.destroyed }
+func (f *fakeAspectWindow) IsFullScreen() bool             { return f.fullscreen }
+func (f *fakeAspectWindow) IsMinimized() bool              { return f.minimized }
+func (f *fakeAspectWindow) IsMaximized() bool              { return f.maximized }
+func (f *fakeAspectWindow) SetMinimumSize(w, h int)        { f.minW, f.minH = w, h }
+func (f *fakeAspectWindow) WorkArea(mygo.Rectangle) mygo.Rectangle { return f.workArea }
+func (f *fakeAspectWindow) ApplyBounds(r mygo.Rectangle) {
+	f.applyCalls = append(f.applyCalls, r)
+	if f.asyncResize {
+		cp := r
+		f.pending = &cp
+		return
+	}
+	f.bounds = r
+	if f.onApply != nil {
+		f.onApply(r)
+	}
+}
+func (f *fakeAspectWindow) FlushPendingResize() {
+	if f.pending == nil {
+		return
+	}
+	r := *f.pending
+	f.pending = nil
+	f.bounds = r
+	if f.onApply != nil {
+		f.onApply(r)
+	}
+}
+
+func TestMainWindowTransitionCoordinatorCaseAAndCaseB(t *testing.T) {
+	t.Run("Case A expands before open and shrinks only on FinishSidebarClose", func(t *testing.T) {
+		mw, _, _, _ := newTestMainWindow(t)
+		fw := &fakeAspectWindow{
+			bounds:   mygo.Rectangle{X: 120, Y: 100, Width: 800, Height: 450},
+			workArea: mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+		}
+		mw.aspect.hostWin = fw
+
+		plan := mw.PrepareSidebarOpen(360)
+		if !plan.WindowExpanded || plan.TargetSidebarWidth != 360 || plan.PreOpenVideoWidth != 800 {
+			t.Fatalf("PrepareSidebarOpen plan = %+v, want WindowExpanded=true Target=360 PreOpenVideo=800", plan)
+		}
+		if fw.bounds != (mygo.Rectangle{X: 120, Y: 100, Width: 1160, Height: 450}) {
+			t.Fatalf("expanded bounds = %+v, want 1160x450 at (120,100)", fw.bounds)
+		}
+
+		// PrepareSidebarClose reports shrink needed WITHOUT shrinking window prematurely.
+		if !mw.PrepareSidebarClose() {
+			t.Fatal("expected PrepareSidebarClose to report true for Case A expanded window")
+		}
+		if fw.bounds.Width != 1160 {
+			t.Fatalf("PrepareSidebarClose must NOT shrink window early: got width=%d", fw.bounds.Width)
+		}
+
+		// FinishSidebarClose restores original bounds after close animation completes.
+		mw.FinishSidebarClose()
+		if fw.bounds != (mygo.Rectangle{X: 120, Y: 100, Width: 800, Height: 450}) {
+			t.Fatalf("restored bounds = %+v, want 800x450 at (120,100)", fw.bounds)
+		}
+	})
+
+	t.Run("Case B in fullscreen keeps window bounds untouched", func(t *testing.T) {
+		mw, _, _, _ := newTestMainWindow(t)
+		fw := &fakeAspectWindow{
+			bounds:     mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+			workArea:   mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+			fullscreen: true,
+		}
+		mw.aspect.hostWin = fw
+
+		plan := mw.PrepareSidebarOpen(360)
+		if plan.WindowExpanded || plan.TargetSidebarWidth != 360 {
+			t.Fatalf("fullscreen PrepareSidebarOpen plan = %+v, want WindowExpanded=false Target=360", plan)
+		}
+		if len(fw.applyCalls) != 0 {
+			t.Fatalf("expected no window bounds change in fullscreen, got %+v", fw.applyCalls)
+		}
+		if mw.PrepareSidebarClose() {
+			t.Fatal("expected PrepareSidebarClose=false in fullscreen")
+		}
+		mw.FinishSidebarClose()
+		if len(fw.applyCalls) != 0 {
+			t.Fatalf("expected no window bounds change on fullscreen close, got %+v", fw.applyCalls)
+		}
+	})
+
+	t.Run("Case B on narrow display cannot preserve full pre-open width", func(t *testing.T) {
+		mw, _, cfg, _ := newTestMainWindow(t)
+		_ = cfg.Set(config.KeyLockViewportToVideoSize, false)
+		fw := &fakeAspectWindow{
+			bounds:   mygo.Rectangle{X: 0, Y: 80, Width: 1000, Height: 540},
+			workArea: mygo.Rectangle{X: 0, Y: 0, Width: 1000, Height: 800},
+		}
+		mw.aspect.hostWin = fw
+
+		plan := mw.PrepareSidebarOpen(360)
+		if plan.WindowExpanded {
+			t.Fatalf("expected WindowExpanded=false on full-width narrow display, got %+v", plan)
+		}
+		if mw.PrepareSidebarClose() {
+			t.Fatal("expected PrepareSidebarClose=false when window bounds did not change")
+		}
+	})
+}

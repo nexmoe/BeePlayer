@@ -15,6 +15,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 )
 
 type stubSidebarHost struct {
@@ -1151,6 +1152,344 @@ func TestTitlebarTitleDeadCenterWithAsymmetricInsetsAndSidebar(t *testing.T) {
 	tt.Frame()
 	assertTitleDeadCenter("Windows asymmetric right controls", 32)
 
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func newRealSidebarTestMainWindow(t *testing.T) (*MainWindow, *player.Core, *config.Store, *sidebar.Controller) {
+	t.Helper()
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatalf("open in-memory config: %v", err)
+	}
+	core := player.NewCore(1, player.CoreDeps{Config: cfg})
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.State = model.StatePlaying
+		snap.Title = "DemoClip.mp4"
+		snap.MediaTitle = "Demo Clip"
+		snap.Position = 30
+		snap.Duration = 120
+		snap.Volume = 80
+		snap.Speed = 1.0
+		snap.VideoWidth = 1920
+		snap.VideoHeight = 1080
+	})
+	ctrl := sidebar.New(core, cfg, nil, appuib.AppActions{})
+	t.Cleanup(ctrl.Close)
+	mw := New(core, cfg, ctrl, appuib.AppActions{})
+	t.Cleanup(mw.Close)
+	return mw, core, cfg, ctrl
+}
+
+func TestSidebarCaseAWindowExpandZeroVideoShrinkAndSmoothOpenClose(t *testing.T) {
+	for _, asyncResize := range []bool{false, true} {
+		name := "sync_native_resize"
+		if asyncResize {
+			name = "async_native_resize"
+		}
+		t.Run(name, func(t *testing.T) {
+			mw, _, _, ctrl := newRealSidebarTestMainWindow(t)
+
+			var tt *ui.Tester
+			fw := &fakeAspectWindow{
+				bounds:      mygo.Rectangle{X: 120, Y: 100, Width: 800, Height: 450},
+				workArea:    mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+				asyncResize: asyncResize,
+				onApply: func(r mygo.Rectangle) {
+					if tt != nil {
+						tt.Resize(float32(r.Width), float32(r.Height))
+					}
+				},
+			}
+			mw.aspect.hostWin = fw
+
+			tt = ui.NewTester(mw.View, 800, 450)
+			t.Cleanup(tt.Close)
+
+			stage0, ok := tt.Find("Video Stage")
+			if !ok || math.Abs(float64(stage0.W-800)) > 0.5 {
+				t.Fatalf("initial Video Stage = %+v ok=%v, want W=800", stage0, ok)
+			}
+
+			// 1. OPEN: Video Stage must NEVER shrink below 800 on ANY frame, and slide+fade must visibly animate.
+			ctrl.Show(appuib.SidebarAudio)
+			tt.Frame()
+
+			var seenMidOpenAnim bool
+			for step := 0; step < 20; step++ {
+				if asyncResize && step == 2 {
+					fw.FlushPendingResize()
+				}
+				stage, ok := tt.Find("Video Stage")
+				if !ok {
+					t.Fatalf("open step %d: Video Stage missing", step)
+				}
+				if stage.W < 799.5 {
+					t.Fatalf("open step %d: Video Stage SHRANK to %.2f (< 800)!", step, stage.W)
+				}
+				if stage.W > 800.5 {
+					t.Fatalf("open step %d: Video Stage JUMPED wider to %.2f (> 800)!", step, stage.W)
+				}
+				snap := ctrl.TransitionSnapshot()
+				if !snap.WaitingExpand && snap.Opacity > 0.05 && snap.Opacity < 0.95 && snap.SlideX > 0.5 && snap.SlideX < 27.5 {
+					seenMidOpenAnim = true
+				}
+				tt.Advance(16 * time.Millisecond)
+			}
+			if !seenMidOpenAnim {
+				t.Fatalf("expected real mid-open slide+fade animation frames in Case A, final snap=%+v", ctrl.TransitionSnapshot())
+			}
+
+			// Settled open state: window=1160, Video Stage=800, Trailing Sidebar=360, zero idle timers.
+			tt.Advance(100 * time.Millisecond)
+			if fw.bounds.Width != 1160 {
+				t.Fatalf("settled open window width = %d, want 1160", fw.bounds.Width)
+			}
+			stageOpen, _ := tt.Find("Video Stage")
+			sbOpen, okSB := tt.Find("Trailing Sidebar")
+			if !okSB || math.Abs(float64(stageOpen.W-800)) > 0.5 || math.Abs(float64(sbOpen.W-360)) > 0.5 {
+				t.Fatalf("settled open split: stage=%+v sb=%+v ok=%v, want 800 | 360", stageOpen, sbOpen, okSB)
+			}
+			if tt.Animating() {
+				t.Fatal("expected zero animation ticks after Case A open settled")
+			}
+
+			// 2. CLOSE: Window stays at 1160 while slide-out + fade-out plays, Video Stage stays 800,
+			// then window shrinks cleanly back to 800 atomically when close completes.
+			ctrl.HideAll()
+			tt.Frame()
+
+			var seenMidCloseAnim bool
+			for step := 0; step < 18; step++ {
+				snap := ctrl.TransitionSnapshot()
+				if snap.Closing && snap.Opacity > 0.05 && snap.Opacity < 0.95 && snap.SlideX > 0.5 && snap.SlideX < 23.5 {
+					seenMidCloseAnim = true
+					if fw.bounds.Width != 1160 {
+						t.Fatalf("close step %d: window shrank prematurely to %d while close animation still running!", step, fw.bounds.Width)
+					}
+				}
+				if asyncResize && !snap.Closing && fw.pending != nil {
+					fw.FlushPendingResize()
+				}
+				stage, ok := tt.Find("Video Stage")
+				if !ok {
+					t.Fatalf("close step %d: Video Stage missing", step)
+				}
+				if stage.W < 799.5 {
+					t.Fatalf("close step %d: Video Stage SHRANK to %.2f during close!", step, stage.W)
+				}
+				tt.Advance(16 * time.Millisecond)
+			}
+			if asyncResize && fw.pending != nil {
+				fw.FlushPendingResize()
+				tt.Frame()
+			}
+			if !seenMidCloseAnim {
+				t.Fatalf("expected real mid-close slide+fade animation frames in Case A, final snap=%+v", ctrl.TransitionSnapshot())
+			}
+
+			tt.Advance(100 * time.Millisecond)
+			if fw.bounds.Width != 800 {
+				t.Fatalf("settled closed window width = %d, want 800", fw.bounds.Width)
+			}
+			if _, stillOpen := tt.Find("Trailing Sidebar"); stillOpen {
+				t.Fatal("expected Trailing Sidebar unmounted after close animation settled")
+			}
+			stageClosed, _ := tt.Find("Video Stage")
+			if math.Abs(float64(stageClosed.W-800)) > 0.5 {
+				t.Fatalf("settled closed Video Stage width = %.2f, want 800", stageClosed.W)
+			}
+			if tt.Animating() {
+				t.Fatal("expected zero animation ticks after Case A close settled")
+			}
+
+			// 3. Mid-close reopen interruption: never double-expands window beyond 1160 and keeps Video Stage at 800.
+			ctrl.Show(appuib.SidebarSubtitles)
+			tt.Frame()
+			if asyncResize {
+				fw.FlushPendingResize()
+			}
+			tt.Advance(300 * time.Millisecond)
+			ctrl.HideAll()
+			tt.Advance(64 * time.Millisecond) // mid-close
+			ctrl.Show(appuib.SidebarPlaylist) // interrupt close!
+			tt.Advance(300 * time.Millisecond)
+			if fw.bounds.Width != 1160 {
+				t.Fatalf("after mid-close reopen: window width = %d, want 1160 (must not double-expand)", fw.bounds.Width)
+			}
+			stageReopen, _ := tt.Find("Video Stage")
+			if math.Abs(float64(stageReopen.W-800)) > 0.5 {
+				t.Fatalf("after mid-close reopen: Video Stage width = %.2f, want 800", stageReopen.W)
+			}
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Errorf("untracked reads: %v", u)
+			}
+			if ow := tt.OwnedWrites(); len(ow) > 0 {
+				t.Errorf("owned writes: %v", ow)
+			}
+		})
+	}
+}
+
+func TestSidebarCaseBNarrowAndFullscreenSmoothWidthTransition(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		fullscreen bool
+		winW, winH int
+	}{
+		{name: "fullscreen", fullscreen: true, winW: 1440, winH: 900},
+		{name: "narrow_display_full_work_width", fullscreen: false, winW: 1000, winH: 540},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
+			_ = cfg.Set(config.KeyLockViewportToVideoSize, false)
+			fw := &fakeAspectWindow{
+				bounds:     mygo.Rectangle{X: 0, Y: 0, Width: tc.winW, Height: tc.winH},
+				workArea:   mygo.Rectangle{X: 0, Y: 0, Width: tc.winW, Height: tc.winH},
+				fullscreen: tc.fullscreen,
+			}
+			mw.aspect.hostWin = fw
+
+			tt := ui.NewTester(mw.View, float32(tc.winW), float32(tc.winH))
+			t.Cleanup(tt.Close)
+
+			// OPEN: Video Stage glides monotonically narrower from winW -> winW-360 with zero jump/reversal.
+			ctrl.Show(appuib.SidebarAudio)
+			tt.Frame()
+			prevStageW := float32(tc.winW)
+			var seenMidOpen bool
+			for step := 0; step < 20; step++ {
+				tt.Advance(16 * time.Millisecond)
+				stage, ok := tt.Find("Video Stage")
+				if !ok {
+					t.Fatalf("open step %d: Video Stage missing", step)
+				}
+				if stage.W > prevStageW+0.5 {
+					t.Fatalf("open step %d: Video Stage reversed/grew from %.2f to %.2f", step, prevStageW, stage.W)
+				}
+				prevStageW = stage.W
+				snap := ctrl.TransitionSnapshot()
+				if snap.SlotWidth > 10 && snap.SlotWidth < 350 && snap.Opacity > 0.05 && snap.Opacity < 0.95 {
+					seenMidOpen = true
+				}
+			}
+			if !seenMidOpen {
+				t.Fatalf("expected smooth mid-open width+opacity transition in Case B, snap=%+v", ctrl.TransitionSnapshot())
+			}
+			if math.Abs(float64(prevStageW-float32(tc.winW-360))) > 1 {
+				t.Fatalf("final open Video Stage width = %.2f, want %d", prevStageW, tc.winW-360)
+			}
+			if tt.Animating() {
+				t.Fatal("expected zero animation ticks after Case B open settled")
+			}
+
+			// CLOSE: Video Stage glides monotonically wider from winW-360 -> winW with zero jump/reversal.
+			ctrl.HideAll()
+			tt.Frame()
+			var seenMidClose bool
+			for step := 0; step < 18; step++ {
+				tt.Advance(16 * time.Millisecond)
+				stage, ok := tt.Find("Video Stage")
+				if !ok {
+					t.Fatalf("close step %d: Video Stage missing", step)
+				}
+				if stage.W < prevStageW-0.5 {
+					t.Fatalf("close step %d: Video Stage reversed/shrank from %.2f to %.2f", step, prevStageW, stage.W)
+				}
+				prevStageW = stage.W
+				snap := ctrl.TransitionSnapshot()
+				if snap.SlotWidth > 10 && snap.SlotWidth < 350 && snap.Opacity > 0.05 && snap.Opacity < 0.95 {
+					seenMidClose = true
+				}
+			}
+			if !seenMidClose {
+				t.Fatalf("expected smooth mid-close width+opacity transition in Case B, snap=%+v", ctrl.TransitionSnapshot())
+			}
+			if math.Abs(float64(prevStageW-float32(tc.winW))) > 1 {
+				t.Fatalf("final closed Video Stage width = %.2f, want %d", prevStageW, tc.winW)
+			}
+			if _, stillOpen := tt.Find("Trailing Sidebar"); stillOpen {
+				t.Fatal("expected Trailing Sidebar unmounted after Case B close settled")
+			}
+			if tt.Animating() {
+				t.Fatal("expected zero animation ticks after Case B close settled")
+			}
+			if len(fw.applyCalls) != 0 {
+				t.Fatalf("expected no window bounds changes in %s, got %+v", tc.name, fw.applyCalls)
+			}
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Errorf("untracked reads: %v", u)
+			}
+			if ow := tt.OwnedWrites(); len(ow) > 0 {
+				t.Errorf("owned writes: %v", ow)
+			}
+		})
+	}
+}
+
+func TestVideoElementNeverRemountsAcrossSidebarToggles(t *testing.T) {
+	mw, core, _, ctrl := newRealSidebarTestMainWindow(t)
+	vp := core.VideoPlayer()
+	if vp == nil {
+		t.Fatal("expected non-nil VideoPlayer from core")
+	}
+
+	var tt *ui.Tester
+	fw := &fakeAspectWindow{
+		bounds:   mygo.Rectangle{X: 120, Y: 100, Width: 800, Height: 450},
+		workArea: mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+		onApply: func(r mygo.Rectangle) {
+			if tt != nil {
+				tt.Resize(float32(r.Width), float32(r.Height))
+			}
+		},
+	}
+	mw.aspect.hostWin = fw
+
+	tt = ui.NewTester(mw.View, 800, 450)
+	t.Cleanup(tt.Close)
+
+	initialStage := mw.videoStage
+	if initialStage == (ui.Element{}) {
+		t.Fatal("expected Video Stage element mounted")
+	}
+
+	// Verify Sidebar Slot is permanently mounted even when sidebar is closed.
+	slotClosed, okSlot := tt.Find("Sidebar Slot")
+	if !okSlot || slotClosed.W != 0 {
+		t.Fatalf("expected permanently mounted Sidebar Slot with W=0 when closed, got %+v ok=%v", slotClosed, okSlot)
+	}
+
+	// Open -> switch tabs -> close -> reopen: Video Stage & ui.Video keep identical tree identity (never remounted).
+	ctrl.Show(appuib.SidebarVideo)
+	tt.Advance(300 * time.Millisecond)
+	ctrl.Show(appuib.SidebarAudio)
+	tt.Frame()
+	ctrl.Show(appuib.SidebarPlaylist)
+	tt.Frame()
+	ctrl.HideAll()
+	tt.Advance(300 * time.Millisecond)
+	ctrl.Show(appuib.SidebarSubtitles)
+	tt.Advance(300 * time.Millisecond)
+
+	if mw.videoStage != initialStage {
+		t.Fatal("expected Video Stage element identity preserved across sidebar toggles (never remounted)")
+	}
+	if core.VideoPlayer() != vp {
+		t.Fatal("expected VideoPlayer instance unchanged across sidebar toggles")
+	}
+	if _, ok := tt.Find("Sidebar Slot"); !ok {
+		t.Fatal("expected Sidebar Slot permanently mounted after toggles")
+	}
+	if stage, ok := tt.Find("Video Stage"); !ok || math.Abs(float64(stage.W-800)) > 0.5 {
+		t.Fatalf("expected Video Stage stably at 800px after toggles, got %+v ok=%v", stage, ok)
+	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
 	}

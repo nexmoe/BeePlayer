@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"maps"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -11,15 +12,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 // HistoryStore records the most recently played item first.
 type HistoryStore struct {
-	mu       sync.RWMutex
-	path     string
-	entries  []model.HistoryEntry
-	disabled bool
+	mu           sync.RWMutex
+	path         string
+	entries      []model.HistoryEntry
+	disabled     bool
+	nextListener uint64
+	listeners    map[uint64]func(recentChanged bool)
 }
 
 func OpenHistoryStore(path string) (*HistoryStore, error) {
@@ -51,11 +55,6 @@ func (h *HistoryStore) Entries() []model.HistoryEntry {
 // Add inserts or replaces the entry for the same media location. The caller
 // supplies mpv's watch-later identifier when the playback engine provides it.
 func (h *HistoryStore) Add(entry model.HistoryEntry) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.disabled {
-		return nil
-	}
 	if strings.TrimSpace(entry.URL) == "" {
 		return errors.New("history entry requires a URL or path")
 	}
@@ -73,15 +72,64 @@ func (h *HistoryStore) Add(entry model.HistoryEntry) error {
 			}
 		}
 	}
-	identity := historyLocation(entry.URL).String()
-	next := make([]model.HistoryEntry, 1, len(h.entries)+1)
-	next[0] = entry
-	for _, old := range h.entries {
-		if historyLocation(old.URL).String() != identity {
-			next = append(next, old)
+	identity := historyIdentity(entry.URL)
+	return h.change(true, func(entries []model.HistoryEntry) []model.HistoryEntry {
+		if h.disabled {
+			return nil
 		}
+		next := make([]model.HistoryEntry, 1, len(entries)+1)
+		next[0] = entry
+		for _, old := range entries {
+			if historyIdentity(old.URL) != identity {
+				next = append(next, old)
+			}
+		}
+		return next
+	})
+}
+
+// UpdateProgress updates the same playback session without changing recency.
+// A removed entry or a newer playback session must not be overwritten.
+func (h *HistoryStore) UpdateProgress(entry model.HistoryEntry) error {
+	return h.change(false, func(entries []model.HistoryEntry) []model.HistoryEntry {
+		if h.disabled {
+			return nil
+		}
+		for i, old := range entries {
+			if old.URL != entry.URL || !old.Date.Equal(entry.Date) {
+				continue
+			}
+			if old.Progress == entry.Progress && old.Duration == entry.Duration {
+				return nil
+			}
+			next := slices.Clone(entries)
+			next[i].Progress, next[i].Duration = entry.Progress, entry.Duration
+			return next
+		}
+		return nil
+	})
+}
+
+// Subscribe observes committed changes. recentChanged indicates a list change,
+// while progress-only writes leave the Open Recent menu unchanged.
+// Callbacks can read the store and may overlap for concurrent writes.
+func (h *HistoryStore) Subscribe(fn func(recentChanged bool)) func() {
+	if fn == nil {
+		return func() {}
 	}
-	return h.save(next)
+	h.mu.Lock()
+	id := h.nextListener
+	h.nextListener++
+	if h.listeners == nil {
+		h.listeners = make(map[uint64]func(bool))
+	}
+	h.listeners[id] = fn
+	h.mu.Unlock()
+	return func() {
+		h.mu.Lock()
+		delete(h.listeners, id)
+		h.mu.Unlock()
+	}
 }
 
 func (h *HistoryStore) Search(query string) []model.HistoryEntry {
@@ -129,33 +177,65 @@ func (h *HistoryStore) group(key func(model.HistoryEntry) string) map[string][]m
 }
 
 func (h *HistoryStore) Remove(locations ...string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	remove := make(map[string]bool, len(locations))
 	for _, location := range locations {
-		remove[historyLocation(location).String()] = true
+		remove[historyIdentity(location)] = true
 	}
-	next := slices.DeleteFunc(slices.Clone(h.entries), func(entry model.HistoryEntry) bool {
-		return remove[historyLocation(entry.URL).String()]
+	return h.change(true, func(entries []model.HistoryEntry) []model.HistoryEntry {
+		next := slices.DeleteFunc(slices.Clone(entries), func(entry model.HistoryEntry) bool {
+			return remove[historyIdentity(entry.URL)]
+		})
+		if len(next) == len(entries) {
+			return nil
+		}
+		return next
 	})
-	if len(next) == len(h.entries) {
-		return nil
-	}
-	return h.save(next)
 }
 
 func (h *HistoryStore) Clear() error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.save([]model.HistoryEntry{})
+	return h.change(true, func([]model.HistoryEntry) []model.HistoryEntry {
+		return []model.HistoryEntry{}
+	})
 }
 
-func (h *HistoryStore) save(next []model.HistoryEntry) error {
+func (h *HistoryStore) change(recentChanged bool, edit func([]model.HistoryEntry) []model.HistoryEntry) error {
+	h.mu.Lock()
+	next := edit(h.entries)
+	if next == nil {
+		h.mu.Unlock()
+		return nil
+	}
 	if err := writeJSON(h.path, next); err != nil {
+		h.mu.Unlock()
+		logger.Default().Logf(logger.General, logger.LevelWarning, "save playback history %s: %v", h.path, err)
 		return err
 	}
 	h.entries = next
+	listeners := maps.Clone(h.listeners)
+	h.mu.Unlock()
+	for _, notify := range listeners {
+		notify(recentChanged)
+	}
 	return nil
+}
+
+func historyIdentity(raw string) string {
+	location := historyLocation(raw)
+	if location.Scheme != "" {
+		location.Host = strings.ToLower(location.Host)
+		port := location.Port()
+		if (location.Scheme == "http" && port == "80") || (location.Scheme == "https" && port == "443") {
+			location.Host = strings.TrimSuffix(location.Host, ":"+port)
+		}
+		return location.String()
+	}
+	if absolute, err := filepath.Abs(location.Path); err == nil {
+		location.Path = absolute
+	}
+	if resolved, err := filepath.EvalSymlinks(location.Path); err == nil {
+		location.Path = resolved
+	}
+	return location.Path
 }
 
 func historyLocation(input string) *url.URL {

@@ -36,6 +36,7 @@ type MenuDeps struct {
 	PluginMenus *PluginMenuRegistry
 	Extras      platform.PlatformExtras
 	Actions     bui.AppActions
+	OpenRecent  func(string)
 
 	OnCheckForUpdates      func()
 	OnOpenScreenshotFolder func()
@@ -108,6 +109,18 @@ func (mc *MenuController) BindLifecycle() func() {
 	var haveMenuState bool
 	var watchedCore *player.Core
 
+	if mc.deps.History != nil {
+		cleanups = append(cleanups, mc.deps.History.Subscribe(func(recentChanged bool) {
+			if recentChanged {
+				if mygo.App.IsReady() {
+					mygo.App.WhenReady(mc.Refresh)
+				} else {
+					mc.Refresh()
+				}
+			}
+		}))
+	}
+
 	watchCore := func(core *player.Core) {
 		activeMu.Lock()
 		watchedCore = core
@@ -150,6 +163,7 @@ func (mc *MenuController) BindLifecycle() func() {
 		config.KeyDefaultEncoding,
 		config.KeyIinaEnablePluginSystem,
 		config.KeyEnableCmdN,
+		config.KeyRecordRecentFiles,
 	} {
 		cleanups = append(cleanups, mc.deps.Config.Subscribe(key, func(config.Key, any) {
 			mc.Refresh()
@@ -573,7 +587,7 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 
 func (mc *MenuController) buildOpenRecentSubmenu() []*mygo.MenuItem {
 	var entries []model.HistoryEntry
-	if mc.deps.History != nil {
+	if mc.deps.History != nil && mc.deps.Config.Bool(config.KeyRecordRecentFiles) {
 		entries = mc.deps.History.Entries()
 	}
 	if len(entries) == 0 {
@@ -594,7 +608,9 @@ func (mc *MenuController) buildOpenRecentSubmenu() []*mygo.MenuItem {
 			ID:    fmt.Sprintf("file.openRecent.%d", i),
 			Label: label,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				if mc.deps.Manager != nil {
+				if mc.deps.OpenRecent != nil {
+					mc.deps.OpenRecent(targetURL)
+				} else if mc.deps.Manager != nil {
 					mc.deps.Manager.OpenURLs([]string{targetURL}, false)
 				}
 			},

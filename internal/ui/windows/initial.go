@@ -52,24 +52,25 @@ func NewInitialWindow(cfg *config.Store, history *config.HistoryStore, actions b
 
 // Refresh reloads recent entries from the history store.
 func (w *InitialWindow) Refresh() {
+	w.poster.post(func() {
+		w.recentEntries.Set(w.recent())
+	})
+}
+
+func (w *InitialWindow) recent() []model.HistoryEntry {
 	if w.history == nil {
-		w.poster.post(func() { w.recentEntries.Set(nil) })
-		return
+		return nil
 	}
 	entries := w.history.Entries()
-	if len(entries) > 16 {
-		entries = entries[:16]
-	}
-	w.poster.post(func() { w.recentEntries.Set(entries) })
+	return entries[:min(len(entries), 16)]
 }
 
 // LastPlayed returns the most recent playback history entry if available.
 func (w *InitialWindow) LastPlayed() (model.HistoryEntry, bool) {
-	list := w.recentEntries.Peek()
-	if len(list) == 0 {
-		return model.HistoryEntry{}, false
+	if list := w.recent(); len(list) > 0 {
+		return list[0], true
 	}
-	return list[0], true
+	return model.HistoryEntry{}, false
 }
 
 // Show creates (if needed) and focuses the InitialWindow.
@@ -269,6 +270,10 @@ func formatRecentHint(e model.HistoryEntry) string {
 // View builds the native MyGo view for InitialWindow.
 func (w *InitialWindow) View() {
 	w.poster.bind()
+	if w.history != nil {
+		ui.OnCleanup(w.history.Subscribe(func(bool) { w.Refresh() }))
+		w.Refresh()
+	}
 	ctx := ui.Current()
 	var titleBar ui.Reader[ui.TitleBar]
 	if ctx != nil {

@@ -53,6 +53,18 @@ func (a *Application) openFiles(paths []string, invert bool) {
 	}
 }
 
+func (a *Application) openRecent(location string) {
+	a.openFiles([]string{location}, false)
+}
+
+func (a *Application) initializeHistoryWindows(version string) {
+	a.InitialWindow = windows.NewInitialWindow(a.Config, a.History, a.Actions, version)
+	a.InitialWindow.OnOpenFiles = func(paths []string) { a.openFiles(paths, false) }
+	a.InitialWindow.OnOpenURL = a.openRecent
+	a.HistoryWindow = windows.NewHistoryWindow(a.History, a.Config)
+	a.HistoryWindow.OnPlayURL = a.openRecent
+}
+
 func (a *Application) initializeWindows(version, build string) {
 	a.uiReady = true
 	a.Actions = beeui.AppActions{}
@@ -180,11 +192,7 @@ func (a *Application) initializeWindows(version, build string) {
 		}
 	}
 	a.Actions.RenderPluginOverlay = a.renderPluginOverlays
-	a.InitialWindow = windows.NewInitialWindow(a.Config, a.History, a.Actions, version)
-	a.InitialWindow.OnOpenFiles = func(paths []string) { a.openFiles(paths, false) }
-	a.InitialWindow.OnOpenURL = func(url string) { _, _ = a.openRequest(ipc.OpenRequest{Files: []string{url}}) }
-	a.HistoryWindow = windows.NewHistoryWindow(a.History, a.Config)
-	a.HistoryWindow.OnPlayURL = func(url string) { _, _ = a.openRequest(ipc.OpenRequest{Files: []string{url}}) }
+	a.initializeHistoryWindows(version)
 	a.OpenURLWindow = windows.NewOpenURLWindow(a.Config, a.Secrets)
 	a.LogWindow = windows.NewLogWindow(logger.Default(), a.Config)
 	a.AboutWindow = windows.NewAboutWindow(a.Config, version, build)
@@ -194,6 +202,7 @@ func (a *Application) initializeWindows(version, build string) {
 		Manager:     a.Players,
 		Config:      a.Config,
 		History:     a.History,
+		OpenRecent:  a.openRecent,
 		Filters:     a.Filters,
 		Subtitles:   a.Subtitles,
 		Plugins:     a.Plugins,

@@ -242,6 +242,7 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 
 	w.bindSubscriptions()
 	w.wireCoreHandlers()
+	w.bindSidebarCoordinator()
 	return w
 }
 
@@ -647,6 +648,7 @@ func (w *MainWindow) cleanup() {
 	w.closeBlackoutWindows()
 	w.cancelControlsAutoHide()
 	w.cancelOSDFade()
+	w.unbindSidebarCoordinator()
 
 	w.mu.Lock()
 	unsubs := w.unsubs
@@ -1312,7 +1314,9 @@ func (w *MainWindow) view() {
 						s.Overflow(s.Clip),
 					)
 				}))
-			w.trackDockedSidebar(c, dock.Size())
+			if !w.hasSidebarCoordinator() {
+				w.trackDockedSidebar(c, dock.Size())
+			}
 			dock.Children(func() {
 				w.sidebars.RenderTrailing()
 			})

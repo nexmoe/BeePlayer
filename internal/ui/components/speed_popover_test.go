@@ -414,3 +414,123 @@ func TestSpeedPopoverContinuousDragDeduplicationResetAndWheel(t *testing.T) {
 		t.Errorf("owned writes: %v", ow)
 	}
 }
+
+func TestSpeedScrubberAlignmentUniformTicksAndCleanPillCorners(t *testing.T) {
+	// 1. Verify mathematical alignment between pill white indicator and anchor marks.
+	const trackW = float32(296)
+	for _, tc := range []struct {
+		speed      float64
+		wantHandle float32
+		wantMinW   bool
+		wantFullW  bool
+	}{
+		{0.5, 11.75, true, false},
+		{1.0, trackW * 0.25, false, false},
+		{1.5, trackW * 0.50, false, false},
+		{2.0, trackW * 0.75, false, false},
+		{3.0, trackW - speedScrubberHandleInset - speedScrubberHandleW/2, false, true},
+	} {
+		pillW, handleX := speedPillGeometry(trackW, float32(SpeedToTrackPos(tc.speed)))
+		if math.Abs(float64(handleX-tc.wantHandle)) > 0.05 {
+			t.Fatalf("speed=%.1f: handleCenterX=%.2f, want %.2f (pillW=%.2f)", tc.speed, handleX, tc.wantHandle, pillW)
+		}
+		if tc.wantMinW && math.Abs(float64(pillW-speedScrubberMinW)) > 0.05 {
+			t.Fatalf("speed=0.5: pillW=%.2f, want minW=%.2f", pillW, speedScrubberMinW)
+		}
+		if tc.wantFullW && math.Abs(float64(pillW-trackW)) > 0.05 {
+			t.Fatalf("speed=3.0: pillW=%.2f, want trackW=%.2f", pillW, trackW)
+		}
+	}
+
+	// 2. Render SpeedPopover headlessly at 1.0x and 0.5x and inspect label alignment + rendered pixels.
+	speed := ui.NewSignal(1.0)
+	open := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Padding(20), s.Background(s.RGB(0, 0, 0))).Children(func() {
+			anchor := ui.ButtonBase().Label("Speed Trigger")
+			anchor.Children(func() { ui.Text("1.0x") })
+			ui.PopoverBase(anchor, open, func(panel ui.Element) {
+				SpeedPopoverContent(panel, SpeedPopoverProps{
+					Speed: speed.Get,
+					OnSpeedChange: func(v float64) {
+						speed.Set(v)
+					},
+				})
+			}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 10})
+		})
+	}, 420, 420)
+	t.Cleanup(tt.Close)
+	tt.Advance(400 * time.Millisecond)
+
+	scrubber, ok := tt.Find("Playback Speed Scrubber")
+	if !ok {
+		t.Fatal("Playback Speed Scrubber not found")
+	}
+
+	// Verify 1x, 1.5x, 2x label centers align squarely with 25%, 50%, 75% (where the white indicator lands).
+	for _, mark := range SpeedScaleMarks[1:4] {
+		lbl, ok := tt.Find("Speed Scale " + mark.Label)
+		if !ok {
+			t.Fatalf("scale label %q not found", mark.Label)
+		}
+		_, handleRelX := speedPillGeometry(scrubber.W, float32(mark.Pos))
+		wantCenterX := scrubber.X + handleRelX
+		gotCenterX := lbl.X + lbl.W/2
+		if math.Abs(float64(gotCenterX-wantCenterX)) > 1.0 {
+			t.Fatalf("scale label %q center=%.2f, want %.2f (scrubber=%+v lbl=%+v)",
+				mark.Label, gotCenterX, wantCenterX, scrubber, lbl)
+		}
+	}
+
+	// Pixel verification at both 1.0x and 0.5x:
+	// - No gray ticks poking out above/below the pill's rounded left corners.
+	// - Ticks in the unfilled right region stay strictly inside the centered 28px band (no tall ragged major ticks).
+	for _, sp := range []float64{1.0, 0.5} {
+		speed.Set(sp)
+		tt.Advance(500 * time.Millisecond)
+
+		img := tt.Image()
+		if img == nil {
+			t.Fatalf("speed=%v: expected rendered image", sp)
+		}
+		pillTopY := int(math.Round(float64(scrubber.Y + (scrubber.H-speedScrubberH)/2)))
+		pillMidY := int(math.Round(float64(scrubber.Y + scrubber.H/2)))
+		pillW, _ := speedPillGeometry(scrubber.W, float32(SpeedToTrackPos(sp)))
+		pillRightX := int(math.Round(float64(scrubber.X + pillW)))
+
+		// Sample background reference right above the scrubber inside the popover card.
+		bgRef := img.RGBAAt(int(scrubber.X)+4, pillTopY-3)
+
+		// Top-left corner outside the 10px rounded arc (x = scrubber.X+1, y = pillTopY+1):
+		// previously a gray major tick poked out here! Must stay close to card background (not gray tick).
+		tl := img.RGBAAt(int(math.Round(float64(scrubber.X)))+1, pillTopY+1)
+		if int(tl.R)-int(bgRef.R) > 18 && int(tl.G)-int(bgRef.G) > 18 && int(tl.B)-int(bgRef.B) > 18 {
+			t.Fatalf("speed=%v: detected gray tick poking out at top-left pill corner: pixel=%+v bg=%+v", sp, tl, bgRef)
+		}
+
+		// Check across the unfilled track to the right of pillRightX+6:
+		// Row y = pillTopY+1 is outside the centered 28px tick band (margin = 4px), so ZERO tall major ticks may appear there.
+		// Row y = pillMidY MUST contain visible gray ticks.
+		visibleTicksAtMid := 0
+		for x := pillRightX + 6; x < int(scrubber.X+scrubber.W)-2; x++ {
+			topPx := img.RGBAAt(x, pillTopY+1)
+			if int(topPx.R)-int(bgRef.R) > 20 && int(topPx.G)-int(bgRef.G) > 20 && int(topPx.B)-int(bgRef.B) > 20 {
+				t.Fatalf("speed=%v: detected uneven tall tick sticking into top margin at x=%d: pixel=%+v bg=%+v", sp, x, topPx, bgRef)
+			}
+			midPx := img.RGBAAt(x, pillMidY)
+			if int(midPx.R)-int(bgRef.R) > 15 && int(midPx.G)-int(bgRef.G) > 15 && int(midPx.B)-int(bgRef.B) > 15 {
+				visibleTicksAtMid++
+			}
+		}
+		if visibleTicksAtMid < 20 {
+			t.Fatalf("speed=%v: expected visible uniform ticks along unfilled track centerline, got %d tick pixels", sp, visibleTicksAtMid)
+		}
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}

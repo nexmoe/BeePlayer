@@ -57,6 +57,7 @@ type Core struct {
 	UIVisibility func(bool) error
 	Input        InputHandlers
 	workers      workerState
+	history      playbackHistory
 
 	playbackStarted atomic.Bool
 }
@@ -115,7 +116,7 @@ func (c *Core) Start() error {
 			return
 		}
 		c.MPV.SetEventCallback(c.handleEvent)
-		options := make(map[string]string)
+		options := subtitleTextOptions(c.deps.Config)
 		var pairs [][]string
 		if c.deps.Config != nil {
 			var decoder config.HardwareDecoderOption
@@ -155,6 +156,7 @@ func (c *Core) Start() error {
 			}
 		}
 		maps.Copy(options, c.deps.PreInitOptions)
+		applySubtitleFontProviders(options)
 		if err := c.MPV.SetPreInitOptions(options); err != nil {
 			c.startErr = err
 			return
@@ -243,6 +245,7 @@ func (c *Core) Shutdown() {
 		c.lifecycleMu.Lock()
 		c.shutting = true
 		c.lifecycleMu.Unlock()
+		c.finishHistoryFile(true)
 		c.Info.SetState(model.StateShuttingDown)
 		c.Engine.Uninit()
 		c.unloadPlugins()
@@ -263,6 +266,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 	case mpv.EventShutdown:
 		go c.Shutdown()
 	case mpv.EventStartFile:
+		c.finishHistoryFile(false)
 		c.playbackStarted.Store(false)
 		c.cancelWorkers(false)
 		c.Info.SetThumbnails(nil, 0)
@@ -280,10 +284,16 @@ func (c *Core) handleEvent(e mpv.Event) {
 				c.propertyChanged(name, value)
 			}
 		}
-		if path, err := c.MPV.GetString("path"); err == nil && path != "" {
-			c.Info.Update(func(s *Snapshot) { s.CurrentURL = path })
+		path, _ := c.MPV.GetString("path")
+		paused, _ := c.MPV.GetFlag("pause")
+		if path != "" {
+			c.recordLoadedFile(path, paused)
+			c.Info.Update(func(s *Snapshot) {
+				s.CurrentURL = path
+				s.IsNetworkResource = localPath(path) == ""
+			})
 		}
-		if paused, err := c.MPV.GetFlag("pause"); err == nil && paused {
+		if paused {
 			c.Info.SetState(model.StatePaused)
 		} else {
 			c.Info.SetState(model.StatePlaying)
@@ -293,6 +303,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 	case mpv.EventPlaybackRestart:
 		c.playbackStarted.Store(true)
 	case mpv.EventEndFile:
+		c.finishHistoryFile(false)
 		c.playbackStarted.Store(false)
 		state := c.Info.Snapshot().State
 		if state != model.StateShuttingDown && state != model.StateShutDown {
@@ -303,6 +314,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 			c.Info.SetState(model.StateIdle)
 		}
 	case mpv.EventPropertyChange:
+		c.recordHistoryProperty(e.Name, e.Value)
 		c.propertyChanged(e.Name, e.Value)
 		if e.Name == "playlist" {
 			c.schedulePlaylistProbe()

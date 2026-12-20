@@ -612,3 +612,115 @@ func TestFilterPlaylistItems(t *testing.T) {
 		t.Fatalf("FilterPlaylistItems('') len = %d, want 3", len(all))
 	}
 }
+
+type stubTransitionCoordinator struct {
+	openPlan    TransitionPlan
+	closeShrink bool
+	openCalls   int
+	closeCalls  int
+	finishCalls int
+	cancelCalls int
+	lastWidth   float32
+}
+
+func (s *stubTransitionCoordinator) PrepareSidebarOpen(float32) TransitionPlan {
+	s.openCalls++
+	return s.openPlan
+}
+func (s *stubTransitionCoordinator) PrepareSidebarClose() bool {
+	s.closeCalls++
+	return s.closeShrink
+}
+func (s *stubTransitionCoordinator) CancelSidebarClose()           { s.cancelCalls++ }
+func (s *stubTransitionCoordinator) FinishSidebarClose()           { s.finishCalls++ }
+func (s *stubTransitionCoordinator) SidebarWidthChanged(w float32) { s.lastWidth = w }
+
+func TestSidebarAsyncExpandFallbackAndImmediateDragResize(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newTestCore()
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+
+	coord := &stubTransitionCoordinator{
+		openPlan: TransitionPlan{
+			WindowExpanded:     true,
+			TargetSidebarWidth: SidebarDefaultWidth,
+			PreOpenVideoWidth:  800,
+		},
+		closeShrink: false,
+	}
+	ctrl.SetTransitionCoordinator(coord)
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+			ctrl.RenderTrailing()
+		})
+	}, 800, 450)
+	t.Cleanup(tt.Close)
+
+	// Simulate a tiling WM that never expands the window past 800px:
+	// 1. Initially Video Stage is protected at 800px while waiting.
+	ctrl.Show(beeui.SidebarVideo)
+	tt.Frame()
+	stageRect, _ := tt.Find("Video Stage")
+	if stageRect.W != 800 {
+		t.Fatalf("while waiting for expansion: Video Stage = %v, want 800", stageRect.W)
+	}
+
+	// 2. After fallback timeout (120ms), controller gracefully switches to Case B width animation and settles.
+	tt.Advance(140 * time.Millisecond)
+	snap := ctrl.TransitionSnapshot()
+	if snap.WaitingExpand {
+		t.Fatal("expected waitingExpand cleared after fallback timeout")
+	}
+	tt.Advance(300 * time.Millisecond)
+	sbRect, ok := tt.Find("Trailing Sidebar")
+	if !ok || sbRect.W != SidebarDefaultWidth {
+		t.Fatalf("after fallback open settled: sbRect=%+v ok=%v, want W=%v", sbRect, ok, SidebarDefaultWidth)
+	}
+	if tt.Timers() != 0 || tt.Animating() {
+		t.Fatalf("expected 0 timers and not animating after fallback settled, timers=%d animating=%v", tt.Timers(), tt.Animating())
+	}
+
+	// 3. Live drag-resize updates width immediately (0ms, zero animation lag) and notifies coordinator.
+	handleRect, ok := tt.Find("Resize Trailing Sidebar")
+	if !ok {
+		t.Fatal("expected Resize Trailing Sidebar handle")
+	}
+	startPt := ui.Point{X: handleRect.X + 3, Y: 225}
+	tt.PressButton(startPt, 0, 1)
+	tt.MoveTo(ui.Point{X: startPt.X - 60, Y: 225})
+	tt.Frame()
+	dragSnap := ctrl.TransitionSnapshot()
+	if !dragSnap.DraggingResize || !dragSnap.Settled || dragSnap.SlotWidth != 420 {
+		t.Fatalf("expected immediate 0ms drag-resize width=420 with settled animations, got %+v", dragSnap)
+	}
+	sbRect, _ = tt.Find("Trailing Sidebar")
+	if sbRect.W != 420 || coord.lastWidth != 420 {
+		t.Fatalf("during live drag-resize: sbW=%v coordLastW=%v, want 420", sbRect.W, coord.lastWidth)
+	}
+	tt.ReleaseButton(ui.Point{X: startPt.X - 60, Y: 225}, 0)
+	tt.Advance(200 * time.Millisecond)
+
+	// 4. Closing calls FinishSidebarClose once close animation settles, leaving 0 timers.
+	ctrl.HideAll()
+	tt.Advance(50 * time.Millisecond)
+	if coord.finishCalls != 0 {
+		t.Fatalf("expected FinishSidebarClose NOT called mid-close, got %d", coord.finishCalls)
+	}
+	tt.Advance(300 * time.Millisecond)
+	if coord.finishCalls != 1 {
+		t.Fatalf("expected FinishSidebarClose called once after close settled, got %d", coord.finishCalls)
+	}
+	if tt.Timers() != 0 || tt.Animating() {
+		t.Fatalf("expected 0 idle timers after close settled, timers=%d animating=%v", tt.Timers(), tt.Animating())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned signal writes: %v", ow)
+	}
+}

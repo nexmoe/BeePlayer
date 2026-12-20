@@ -125,7 +125,6 @@ func (w *HistoryWindow) DeleteEntry(url string) {
 		return
 	}
 	_ = w.store.Remove(url)
-	w.Refresh()
 }
 
 // ClearAll removes all playback history entries.
@@ -134,7 +133,6 @@ func (w *HistoryWindow) ClearAll() {
 		return
 	}
 	_ = w.store.Clear()
-	w.Refresh()
 }
 
 // Show creates (if needed) and focuses HistoryWindow.
@@ -191,6 +189,9 @@ func (w *HistoryWindow) IsOpen() bool {
 // View builds the native MyGo playback history viewer UI.
 func (w *HistoryWindow) View() {
 	w.poster.bind()
+	if w.store != nil {
+		ui.OnCleanup(w.store.Subscribe(func(bool) { w.Refresh() }))
+	}
 	p := resolvePalette(w.cfg)
 
 	sections := ui.NewMemoFunc(func() []HistorySection {
