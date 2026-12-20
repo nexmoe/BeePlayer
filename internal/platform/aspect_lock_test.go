@@ -2,6 +2,20 @@ package platform
 
 import "testing"
 
+func TestAspectResizeRoundingDeadband(t *testing.T) {
+	t.Run("user can resize without fighting two pixels of compositor rounding", func(t *testing.T) {
+		// Given a 16:9 window with a previous on-ratio frame.
+		var drag aspectResize
+		drag.reset(800, 450)
+		// When the desktop rounds the height by two pixels.
+		w, h, correct := drag.adjust(816, 461, 320, 200, 16.0/9)
+		// Then the measured frame is accepted without a corrective write.
+		if correct || w != 816 || h != 461 {
+			t.Fatalf("resize = %dx%d, correction=%v, want the original 816x461", w, h, correct)
+		}
+	})
+}
+
 func TestComputeAspectLockedSize(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string

@@ -154,16 +154,16 @@ func TestRemainingTimeToggleAndUnifiedCinemaOSC(t *testing.T) {
 	if _, ok := tt.Find("Bottom Playback Controls"); !ok {
 		t.Fatalf("expected Bottom Playback Controls, texts=%v", tt.Texts())
 	}
-	if !tt.HasText("00:00:30") || !tt.HasText("00:02:00") {
-		t.Fatalf("expected HH:MM:SS elapsed 00:00:30 and total 00:02:00, texts=%v", tt.Texts())
+	if !tt.HasText("0:30") || !tt.HasText("2:00") {
+		t.Fatalf("expected compact M:SS elapsed 0:30 and total 2:00, texts=%v", tt.Texts())
 	}
 
-	// Click right time label -> toggles remaining time (-00:01:30) and persists preference
+	// Click right time label -> toggles remaining time (-1:30) and persists preference
 	if err := tt.Click("Toggle Remaining Time"); err != nil {
 		t.Fatalf("click remaining time: %v", err)
 	}
-	if !tt.HasText("-00:01:30") {
-		t.Fatalf("expected remaining time -00:01:30, texts=%v", tt.Texts())
+	if !tt.HasText("-1:30") {
+		t.Fatalf("expected remaining time -1:30, texts=%v", tt.Texts())
 	}
 	if !cfg.Bool(config.KeyShowRemainingTime) {
 		t.Error("expected KeyShowRemainingTime persisted as true")
@@ -187,15 +187,30 @@ func TestRemainingTimeToggleAndUnifiedCinemaOSC(t *testing.T) {
 }
 
 func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
-	// Pure formatting helpers matching the reference UI
-	if got := FormatCinemaTime(4); got != "00:00:04" {
-		t.Fatalf("FormatCinemaTime(4) = %q, want 00:00:04", got)
+	// Smart compact time formatting helpers (M:SS under 1h, H:MM:SS at 1h+)
+	if got := FormatCinemaTime(4); got != "0:04" {
+		t.Fatalf("FormatCinemaTime(4) = %q, want 0:04", got)
 	}
-	if got := FormatCinemaRightTime(4, 446, 1.0, false, false); got != "00:07:26" {
-		t.Fatalf("FormatCinemaRightTime(dur) = %q, want 00:07:26", got)
+	if got := FormatCinemaTime(3900); got != "1:05:00" {
+		t.Fatalf("FormatCinemaTime(3900) = %q, want 1:05:00", got)
 	}
-	if got := FormatCinemaRightTime(4, 446, 1.0, true, false); got != "-00:07:22" {
-		t.Fatalf("FormatCinemaRightTime(rem) = %q, want -00:07:22", got)
+	if got := FormatCinemaRightTime(4, 446, 1.0, false, false); got != "7:26" {
+		t.Fatalf("FormatCinemaRightTime(dur) = %q, want 7:26", got)
+	}
+	if got := FormatCinemaRightTime(4, 446, 1.0, true, false); got != "-7:22" {
+		t.Fatalf("FormatCinemaRightTime(rem) = %q, want -7:22", got)
+	}
+	if p, tot := FormatCinemaTimeDisplay(11, 44, 1.0, false, false); p != "0:11" || tot != "0:44" {
+		t.Fatalf("FormatCinemaTimeDisplay(11, 44) = (%q, %q), want (0:11, 0:44)", p, tot)
+	}
+	if p, tot := FormatCinemaTimeDisplay(11, 44, 1.0, true, false); p != "-0:33" || tot != "0:44" {
+		t.Fatalf("FormatCinemaTimeDisplay(11, 44, rem) = (%q, %q), want (-0:33, 0:44)", p, tot)
+	}
+	if p, tot := FormatCinemaTimeDisplay(3900, 7800, 1.0, false, false); p != "1:05:00" || tot != "2:10:00" {
+		t.Fatalf("FormatCinemaTimeDisplay(3900, 7800) = (%q, %q), want (1:05:00, 2:10:00)", p, tot)
+	}
+	if p, tot := FormatCinemaTimeDisplay(65, 7800, 1.0, false, false); p != "0:01:05" || tot != "2:10:00" {
+		t.Fatalf("FormatCinemaTimeDisplay(65, 7800) = (%q, %q), want (0:01:05, 2:10:00)", p, tot)
 	}
 	if got := FormatCinemaSpeed(1.0); got != "1.0x" {
 		t.Fatalf("FormatCinemaSpeed(1.0) = %q, want 1.0x", got)
@@ -225,9 +240,9 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 		t.Fatalf("expected flush full-width bottom scrim bar, got %+v", barBox)
 	}
 
-	// Row 2 playback time matches HH:MM:SS / HH:MM:SS format
-	if !tt.HasText("00:00:04") || !tt.HasText("00:07:26") {
-		t.Fatalf("expected 00:00:04 and 00:07:26, texts=%v", tt.Texts())
+	// Row 2 playback time matches smart compact M:SS / M:SS format for <1h media
+	if !tt.HasText("0:04") || !tt.HasText("7:26") {
+		t.Fatalf("expected 0:04 and 7:26, texts=%v", tt.Texts())
 	}
 	if !tt.HasText("1.0x") {
 		t.Fatalf("expected 1.0x in right group, texts=%v", tt.Texts())
@@ -1689,4 +1704,317 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 	if ow := tt.OwnedWrites(); len(ow) > 0 {
 		t.Errorf("owned writes: %v", ow)
 	}
+}
+
+func TestCinemaOSCResponsiveZeroOverlap(t *testing.T) {
+	type timeScenario struct {
+		name          string
+		pos           float64
+		dur           float64
+		showRemaining bool
+		wantPrimary   string
+		wantTotal     string
+	}
+	scenarios := []timeScenario{
+		{
+			name:          "short_video_elapsed",
+			pos:           11,
+			dur:           44,
+			showRemaining: false,
+			wantPrimary:   "0:11",
+			wantTotal:     "0:44",
+		},
+		{
+			name:          "short_video_remaining",
+			pos:           11,
+			dur:           44,
+			showRemaining: true,
+			wantPrimary:   "-0:33",
+			wantTotal:     "0:44",
+		},
+		{
+			name:          "long_video_elapsed",
+			pos:           3900,
+			dur:           7800,
+			showRemaining: false,
+			wantPrimary:   "1:05:00",
+			wantTotal:     "2:10:00",
+		},
+		{
+			name:          "long_video_remaining",
+			pos:           3900,
+			dur:           7800,
+			showRemaining: true,
+			wantPrimary:   "-1:05:00",
+			wantTotal:     "2:10:00",
+		},
+	}
+
+	widths := []float32{280, 300, 359, 360, 380, 439, 440, 460, 559, 560, 640, 960}
+
+	type rowControl struct {
+		label string
+		rect  ui.Rect
+	}
+
+	allRow2Labels := []string{
+		"Play or Pause",
+		"Toggle Mute",
+		"Toggle Remaining Time",
+		"Current Chapter",
+		"Playback Speed",
+		"Subtitles",
+		"Quick Settings",
+		"Picture in Picture",
+		"Full Screen",
+		"Toggle Sidebar",
+	}
+
+	for _, sc := range scenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			mw, core, cfg, sidebars := newTestMainWindow(t)
+			_ = cfg.Set(config.KeyShowRemainingTime, sc.showRemaining)
+			mw.showRemainingSig.Set(sc.showRemaining)
+			core.Info.Update(func(snap *player.Snapshot) {
+				snap.Position = sc.pos
+				snap.Duration = sc.dur
+				snap.Speed = 1.25
+				snap.Chapters = []model.Chapter{
+					{Index: 0, Title: "An Extremely Long Chapter Title That Must Truncate Cleanly Without Ever Overlapping Right Controls", Time: 0},
+					{Index: 1, Title: "Closing Credits", Time: sc.dur / 2},
+				}
+				snap.CurrentChapterIndex = 0
+			})
+
+			tt := ui.NewTester(mw.View, 960, 540)
+			t.Cleanup(tt.Close)
+
+			for _, stageW := range widths {
+				tt.Resize(stageW, 540)
+				tt.Frame()
+				tt.Frame()
+
+				lay := ComputeCinemaOSCLayout(stageW)
+
+				// 1. Verify expected visible/hidden controls for this responsive tier.
+				wantVisible := map[string]bool{
+					"Play or Pause":         true,
+					"Toggle Mute":           true,
+					"Toggle Remaining Time": true,
+					"Current Chapter":       lay.ShowChapter,
+					"Playback Speed":        lay.ShowSpeed,
+					"Subtitles":             lay.ShowSubtitles,
+					"Quick Settings":        true,
+					"Picture in Picture":    lay.ShowPIP,
+					"Full Screen":           true,
+					"Toggle Sidebar":        true,
+				}
+
+				var visible []rowControl
+				var leftRightEdge float32
+				rightLeftEdge := float32(math.MaxFloat32)
+
+				for _, label := range allRow2Labels {
+					rect, found := tt.Find(label)
+					if found != wantVisible[label] {
+						t.Fatalf("width=%.0f: control %q visible=%v, want %v (mode=%v)",
+							stageW, label, found, wantVisible[label], lay.Mode)
+					}
+					if !found {
+						continue
+					}
+					if rect.W <= 0 || rect.H <= 0 {
+						t.Fatalf("width=%.0f: control %q has degenerate bounds %+v", stageW, label, rect)
+					}
+					// Strictly inside [0, stageWidth]
+					if rect.X < -0.5 || rect.X+rect.W > stageW+0.5 {
+						t.Fatalf("width=%.0f: control %q outside [0, %.0f]: %+v", stageW, label, stageW, rect)
+					}
+					visible = append(visible, rowControl{label: label, rect: rect})
+
+					switch label {
+					case "Play or Pause", "Toggle Mute", "Toggle Remaining Time", "Current Chapter":
+						if rect.X+rect.W > leftRightEdge {
+							leftRightEdge = rect.X + rect.W
+						}
+					default:
+						if rect.X < rightLeftEdge {
+							rightLeftEdge = rect.X
+						}
+					}
+				}
+
+				// 2. Assert ZERO overlapping bounding boxes across ALL visible Row 2 controls in strict L->R order.
+				for i := 0; i < len(visible)-1; i++ {
+					a := visible[i]
+					b := visible[i+1]
+					aRight := a.rect.X + a.rect.W
+					if aRight > b.rect.X+0.01 {
+						t.Fatalf("width=%.0f: OVERLAP between %q (right=%.2f, rect=%+v) and %q (left=%.2f, rect=%+v)",
+							stageW, a.label, aRight, a.rect, b.label, b.rect.X, b.rect)
+					}
+				}
+
+				// 3. Verify time readout texts themselves stay inside [0, stageWidth] and never overlap right cluster.
+				if !tt.HasText(sc.wantPrimary) {
+					t.Fatalf("width=%.0f: expected primary time %q, texts=%v", stageW, sc.wantPrimary, tt.Texts())
+				}
+				if pRect, ok := tt.Find(sc.wantPrimary); !ok {
+					t.Fatalf("width=%.0f: primary time rect %q not found", stageW, sc.wantPrimary)
+				} else if pRect.X < -0.5 || pRect.X+pRect.W > rightLeftEdge+0.01 || pRect.X+pRect.W > stageW+0.5 {
+					t.Fatalf("width=%.0f: primary time %q (%+v) overlaps right cluster (left=%.2f) or stage",
+						stageW, sc.wantPrimary, pRect, rightLeftEdge)
+				}
+
+				if lay.ShowTotalTime {
+					if !tt.HasText(sc.wantTotal) {
+						t.Fatalf("width=%.0f: expected total time %q in wide/medium tier, texts=%v", stageW, sc.wantTotal, tt.Texts())
+					}
+					if tRect, ok := tt.Find(sc.wantTotal); !ok {
+						t.Fatalf("width=%.0f: total time rect %q not found", stageW, sc.wantTotal)
+					} else if tRect.X < -0.5 || tRect.X+tRect.W > rightLeftEdge+0.01 || tRect.X+tRect.W > stageW+0.5 {
+						t.Fatalf("width=%.0f: total time %q (%+v) overlaps right cluster (left=%.2f) or stage",
+							stageW, sc.wantTotal, tRect, rightLeftEdge)
+					}
+				} else if sc.wantTotal != sc.wantPrimary {
+					if tt.HasText(" / ") {
+						t.Fatalf("width=%.0f: expected compact single time without ' / ' on narrow stage, texts=%v", stageW, tt.Texts())
+					}
+				}
+
+				// 4. Ultra-narrow (<= 300px) must keep a clean >= 10px center gap between left and right clusters.
+				centerGap := rightLeftEdge - leftRightEdge
+				if stageW <= 300 && centerGap < 10.0 {
+					t.Fatalf("width=%.0f: center gap %.2fpx < 10px (leftRight=%.2f, rightLeft=%.2f)",
+						stageW, centerGap, leftRightEdge, rightLeftEdge)
+				}
+			}
+
+			// 5. Verify docked sidebar shrinking stage width also triggers responsive layout cleanly with zero overlap.
+			tt.Resize(680, 540)
+			tt.Frame()
+			sidebars.Show(appuib.SidebarAudio) // 300px sidebar -> 380px Video Stage (Narrow tier!)
+			tt.Frame()
+			tt.Frame()
+			stageBox, okSt := tt.Find("Video Stage")
+			if !okSt || math.Abs(float64(stageBox.W-380)) > 1 {
+				t.Fatalf("expected 380px Video Stage with sidebar open, got %+v ok=%v", stageBox, okSt)
+			}
+			if _, found := tt.Find("Playback Speed"); found {
+				t.Fatal("expected Playback Speed hidden when sidebar narrows Video Stage to 380px")
+			}
+			if _, found := tt.Find("Picture in Picture"); found {
+				t.Fatal("expected Picture in Picture hidden from bar when sidebar narrows Video Stage to 380px")
+			}
+			if _, found := tt.Find("Subtitles"); !found {
+				t.Fatal("expected Subtitles still visible at 380px Video Stage")
+			}
+			sidebars.HideAll()
+			tt.Frame()
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Errorf("untracked reads: %v", u)
+			}
+			if ow := tt.OwnedWrites(); len(ow) > 0 {
+				t.Errorf("owned writes: %v", ow)
+			}
+		})
+	}
+
+	// Verify narrow-window popover clamping and zero lost functionality via Quick Settings Popover.
+	t.Run("narrow_popovers_clamped_and_full_access", func(t *testing.T) {
+		mw, _, _, _ := newTestMainWindow(t)
+		pipToggled := false
+		mw.actions.TogglePIP = func(*player.Core) { pipToggled = true }
+
+		const narrowW = float32(300)
+		tt := ui.NewTester(mw.View, narrowW, 540)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+
+		// Quick Settings Popover stays strictly inside [0, 300] and exposes PiP, Subtitles, and Speed.
+		if err := tt.Click("Quick Settings"); err != nil {
+			t.Fatalf("click Quick Settings at %.0fpx: %v", narrowW, err)
+		}
+		qsBox, okQS := tt.Find("Quick Settings Popover")
+		if !okQS {
+			t.Fatal("Quick Settings Popover not found at 300px")
+		}
+		if qsBox.X < -0.5 || qsBox.X+qsBox.W > narrowW+0.5 || qsBox.W > narrowW-15 {
+			t.Fatalf("Quick Settings Popover clipped at %.0fpx: %+v", narrowW, qsBox)
+		}
+		for _, want := range []string{"Subtitles", "Playback Speed", "Picture in Picture"} {
+			if !tt.HasText(want) {
+				t.Fatalf("expected %q in Quick Settings Popover on narrow stage, texts=%v", want, tt.Texts())
+			}
+		}
+
+		// Picture in Picture row inside Quick Settings triggers TogglePIP cleanly.
+		if err := tt.Click("Picture in Picture"); err != nil {
+			t.Fatalf("click Picture in Picture inside Quick Settings: %v", err)
+		}
+		if !pipToggled {
+			t.Fatal("expected Picture in Picture row inside Quick Settings to invoke TogglePIP")
+		}
+
+		// Reopen Quick Settings -> switch to Speed Popover (anchored to gear button!) -> clamped inside [0, 300]!
+		if err := tt.Click("Quick Settings"); err != nil {
+			t.Fatalf("reopen Quick Settings: %v", err)
+		}
+		if err := tt.Click("Playback Speed"); err != nil {
+			t.Fatalf("click Playback Speed row in Quick Settings: %v", err)
+		}
+		tt.Frame()
+		speedMenuBox, okSM := tt.Find("Speed Menu")
+		if !okSM {
+			t.Fatal("expected Speed Menu to open from Quick Settings on narrow stage even when 1.0x button is hidden")
+		}
+		if speedMenuBox.X < -0.5 || speedMenuBox.X+speedMenuBox.W > narrowW+0.5 || speedMenuBox.W > narrowW-15 {
+			t.Fatalf("Speed Menu clipped at %.0fpx: %+v", narrowW, speedMenuBox)
+		}
+		mw.speedPopoverOpen.Set(false)
+		tt.Frame()
+
+		// Volume Popover stays strictly inside [0, 300] too.
+		muteBox, okM := tt.Find("Toggle Mute")
+		if !okM {
+			t.Fatal("Toggle Mute not found at 300px")
+		}
+		tt.MoveTo(ui.Point{X: muteBox.X + muteBox.W/2, Y: muteBox.Y + muteBox.H/2})
+		tt.Frame()
+		volPopBox, okVP := tt.Find("Volume Popover")
+		if !okVP {
+			t.Fatal("Volume Popover not found at 300px")
+		}
+		if volPopBox.X < -0.5 || volPopBox.X+volPopBox.W > narrowW+0.5 || volPopBox.W > narrowW-15 {
+			t.Fatalf("Volume Popover clipped at %.0fpx: %+v", narrowW, volPopBox)
+		}
+		mw.volumePopoverOpen.Set(false)
+		tt.Frame()
+
+		// Even at 240px ultra-narrow width, Quick Settings (default 256px) and Speed (default 332px) clamp cleanly <= 224px.
+		const ultraW = float32(240)
+		tt.Resize(ultraW, 540)
+		tt.Frame()
+		tt.Frame()
+		if err := tt.Click("Quick Settings"); err != nil {
+			t.Fatalf("click Quick Settings at %.0fpx: %v", ultraW, err)
+		}
+		qsUltra, okQSU := tt.Find("Quick Settings Popover")
+		if !okQSU {
+			t.Fatal("Quick Settings Popover not found at 240px")
+		}
+		if qsUltra.X < -0.5 || qsUltra.X+qsUltra.W > ultraW+0.5 || qsUltra.W > ultraW-15 {
+			t.Fatalf("Quick Settings Popover not clamped at %.0fpx: %+v", ultraW, qsUltra)
+		}
+		mw.settingsPopoverOpen.Set(false)
+		tt.Frame()
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("owned writes: %v", ow)
+		}
+	})
 }

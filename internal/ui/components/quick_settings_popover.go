@@ -31,6 +31,7 @@ type QuickSettingsPopoverProps struct {
 	UseLiquidGlass func() bool
 	Palette        func() theme.Palette
 	OnHover        func(bool)
+	MaxWidth       func() float32
 
 	SpeedLabel    func() string
 	AudioSummary  func() string
@@ -38,6 +39,7 @@ type QuickSettingsPopoverProps struct {
 	LoopFile      func() bool
 	AlwaysOnTop   func() bool
 	HWDecEnabled  func() bool
+	PIPActive     func() bool
 	ShortcutLabel string // e.g. "⌘," on macOS or "Ctrl+," elsewhere
 
 	OnOpenVideo      func()
@@ -47,6 +49,7 @@ type QuickSettingsPopoverProps struct {
 	OnToggleLoop     func()
 	OnToggleOnTop    func()
 	OnToggleHWDec    func()
+	OnTogglePIP      func()
 	OnOpenPreference func()
 }
 
@@ -205,11 +208,19 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 
 	panel.
 		Label("Quick Settings Popover").
-		Style(s.Of(
-			s.Width(quickSettingsPopoverWidth),
-			s.Padding(8, 6),
-			s.Align(s.Stretch),
-		)).
+		Style(s.Dynamic(func() s.Attr {
+			w := quickSettingsPopoverWidth
+			if props.MaxWidth != nil {
+				if mw := props.MaxWidth(); mw > 0 && mw < w {
+					w = mw
+				}
+			}
+			return s.Of(
+				s.Width(w),
+				s.Padding(8, 6),
+				s.Align(s.Stretch),
+			)
+		})).
 		Children(func() {
 			ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(2), s.Align(s.Stretch))).Children(func() {
 				// Quick jump rows to Sidebar tabs & Speed Popover
@@ -224,6 +235,9 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				toggleRow("loop", "Loop File", props.LoopFile, props.OnToggleLoop)
 				toggleRow("pin", "Always on Top", props.AlwaysOnTop, props.OnToggleOnTop)
 				toggleRow("cpu", "Hardware Decoding", props.HWDecEnabled, props.OnToggleHWDec)
+				if props.OnTogglePIP != nil {
+					toggleRow("cinema-pip", "Picture in Picture", props.PIPActive, props.OnTogglePIP)
+				}
 
 				divider()
 

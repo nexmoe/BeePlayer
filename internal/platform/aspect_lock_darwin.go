@@ -5,6 +5,15 @@ import (
 	"github.com/egoist/mygo"
 )
 
+var selInLiveResize = objc.RegisterName("inLiveResize")
+
+// WindowLiveResize reports whether the native window is in a live resize
+// and whether the backend exposes that state.
+func WindowLiveResize(win *mygo.Window) (active, known bool) {
+	handle := objc.ID(win.NativeHandle())
+	return handle != 0 && objc.Send[bool](handle, selInLiveResize), true
+}
+
 // OnAspectLockFullScreenEntry observes AppKit's "will enter" notification.
 // MyGo's public callback runs after the animation, which is too late to clear
 // the constraint when AppKit's own fullscreen button initiates the transition.

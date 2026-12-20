@@ -6,6 +6,14 @@ import (
 	"github.com/egoist/mygo"
 )
 
+// WithinAspectResizeDeadband accepts up to two DIPs of rounding on either
+// axis, so native size notifications do not trigger pixel-sized corrections.
+func WithinAspectResizeDeadband(w, h int, ratio float64) bool {
+	const tolerance = 2
+	return math.Abs(float64(w)-math.Round(float64(h)*ratio)) <= tolerance ||
+		math.Abs(float64(h)-math.Round(float64(w)/ratio)) <= tolerance
+}
+
 // ComputeAspectLockedSize adjusts the axis that moved least, then grows the
 // result if either minimum would be violated. A tied drag keeps the width.
 func ComputeAspectLockedSize(prevW, prevH, nextW, nextH, minW, minH int, ratio float64) (int, int) {
@@ -45,10 +53,8 @@ func (r *aspectResize) adjust(w, h, minW, minH int, ratio float64) (int, int, bo
 	if r.applying || (w == r.lastW && h == r.lastH) {
 		return w, h, false
 	}
-	// Either rounded result is a valid fit. Keeping it avoids pixel-sized
-	// corrections when moving between horizontal and vertical drags.
-	if w >= minW && h >= minH &&
-		(w == roundedDimension(float64(h)*ratio) || h == roundedDimension(float64(w)/ratio)) {
+	// Accept compositor rounding on either axis without writing another frame.
+	if w >= minW && h >= minH && WithinAspectResizeDeadband(w, h, ratio) {
 		r.reset(w, h)
 		return w, h, false
 	}
