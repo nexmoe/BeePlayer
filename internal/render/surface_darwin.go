@@ -11,6 +11,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
+	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
@@ -89,8 +90,10 @@ type pixelBufferSurface struct {
 func newPlatformSurface(lib *mpv.Library, handle uintptr, wake func()) (FrameSurface, error) {
 	gl, err := newGLSurface(lib, handle, wake)
 	if err == nil {
+		logger.Logf(logger.General, logger.LevelDebug, "video render backend: CGL/IOSurface")
 		return &fallbackSurface{primary: gl, lib: lib, handle: handle, wake: wake}, nil
 	}
+	logger.Logf(logger.General, logger.LevelWarning, "CGL/IOSurface unavailable; using software rendering: %v", err)
 	sw, err := NewSoftwareSurface(lib, handle, wake)
 	if err != nil {
 		return nil, err
@@ -125,6 +128,7 @@ func (s *fallbackSurface) Render(w, h int) (ui.VideoPicture, error) {
 	if err == nil || s.software || w <= 0 || h <= 0 || w > 16384 || h > 16384 {
 		return pic, err
 	}
+	logger.Logf(logger.General, logger.LevelWarning, "CGL/IOSurface rendering failed; switching to software: %v", err)
 	s.primary.Close()
 	s.primary = nil
 	sw, e := NewSoftwareSurface(s.lib, s.handle, s.wake)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
@@ -120,9 +121,10 @@ func (c *Core) autoLoadFilesInFolder(ctx context.Context, ticket uint64, path st
 	}
 }
 func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path string) {
-	if c.manager == nil {
+	if c.manager == nil || !c.ticketValid(ticket) {
 		return
 	}
+	epoch := c.Info.currentThumbnailEpoch()
 	deps := c.manager.Deps
 	if deps.FFmpeg == nil || !deps.Config.Bool(config.KeyEnableThumbnailPreview) {
 		return
@@ -138,19 +140,25 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 	}
 	if deps.ThumbnailCache != nil {
 		if ts, ok, _ := deps.ThumbnailCache.Lookup(key); ok && c.ticketValid(ticket) {
-			c.Info.Update(func(s *Snapshot) { s.Thumbnails = ts; s.ThumbnailsProgress = 1 })
+			c.Info.updateThumbnails(ts, 1, false, epoch, true)
 			return
 		}
 	}
-	var accumulated []model.Thumbnail
+	// Let initial playback settle before starting a cold-cache decode pass.
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
 	thumbs, err := deps.FFmpeg.GenerateThumbnails(ctx, path, width, 100, func(ts []model.Thumbnail, progress float64) {
-		accumulated = append(accumulated, ts...)
 		if ctx.Err() == nil && c.ticketValid(ticket) {
-			c.Info.Update(func(s *Snapshot) { s.Thumbnails = accumulated; s.ThumbnailsProgress = progress })
+			c.Info.updateThumbnails(ts, progress, true, epoch, true)
 		}
 	})
 	if err == nil && ctx.Err() == nil && c.ticketValid(ticket) {
-		c.Info.Update(func(s *Snapshot) { s.Thumbnails = thumbs; s.ThumbnailsProgress = 1 })
+		c.Info.updateThumbnails(nil, 1, true, epoch, true)
 		if deps.ThumbnailCache != nil {
 			_ = deps.ThumbnailCache.Store(key, thumbs)
 		}
@@ -334,6 +342,10 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 		}
 		if ctx.Err() != nil || !c.ticketValid(ticket) {
 			return
+		}
+		if next.VideoCodec != "" && (next.VideoCodec != old.VideoCodec || next.HWDecCurrent != old.HWDecCurrent || next.DisplayWidth != old.DisplayWidth || next.DisplayHeight != old.DisplayHeight) {
+			hwdec, _ := c.MPV.GetString("hwdec")
+			logger.Logf(logger.General, logger.LevelDebug, "player %d video: codec=%s size=%dx%d hwdec=%s hwdec-current=%s fps=%.2f dropped=%d", c.ID, next.VideoCodec, next.DisplayWidth, next.DisplayHeight, hwdec, next.HWDecCurrent, next.FPS, next.DroppedFrames)
 		}
 		c.Info.Update(func(s *Snapshot) {
 			s.VideoCodec = next.VideoCodec

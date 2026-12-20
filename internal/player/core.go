@@ -182,13 +182,12 @@ func (c *Core) OpenURLs(urls []string) int {
 		previous := c.Info.Snapshot()
 		if n == 0 {
 			c.cancelWorkers(false)
+			c.Info.SetThumbnails(nil, 0)
 			c.Info.Update(func(s *Snapshot) {
 				s.CurrentURL = u
 				s.State = model.StateLoading
 				s.IsNetworkResource = localPath(u) == ""
 				s.Title = filepath.Base(u)
-				s.Thumbnails = nil
-				s.ThumbnailsProgress = 0
 			})
 		}
 		if err := c.MPV.Command("loadfile", u, mode); err != nil {
@@ -248,6 +247,8 @@ func (c *Core) handleEvent(e mpv.Event) {
 		go c.Shutdown()
 	case mpv.EventStartFile:
 		c.playbackStarted.Store(false)
+		c.cancelWorkers(false)
+		c.Info.SetThumbnails(nil, 0)
 		c.Info.Update(func(s *Snapshot) {
 			s.State = model.StateLoading
 			s.VideoWidth, s.VideoHeight, s.DisplayWidth, s.DisplayHeight = 0, 0, 0, 0
@@ -269,6 +270,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 		} else {
 			c.Info.SetState(model.StatePlaying)
 		}
+		c.Info.SetThumbnails(nil, 0)
 		c.beginWorkers()
 	case mpv.EventPlaybackRestart:
 		c.playbackStarted.Store(true)

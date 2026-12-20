@@ -3,6 +3,7 @@
 package ffmpeg
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -41,3 +42,11 @@ func libraryVersion(path, symbol string) uint32 {
 }
 
 func configureCommand(*exec.Cmd) {}
+
+func lowPriorityCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
+	if nice, err := exec.LookPath("nice"); err == nil {
+		args = append([]string{"-n", "10", bin}, args...)
+		return exec.CommandContext(ctx, nice, args...)
+	}
+	return exec.CommandContext(ctx, bin, args...)
+}

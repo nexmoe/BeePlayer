@@ -88,13 +88,13 @@ func TestUserGetsLocalSubtitlesAndTimelinePreviews(t *testing.T) {
 	defer timer.Stop()
 	for {
 		s := c.Info.Snapshot()
-		if s.ThumbnailsProgress == 1 && len(s.Thumbnails) > 0 && len(s.Playlist) >= 2 && len(s.SubTracks) > 0 {
+		if s.ThumbnailsProgress == 1 && s.ThumbnailCount > 0 && len(s.Playlist) >= 2 && len(s.SubTracks) > 0 {
 			break
 		}
 		select {
 		case <-changes:
 		case <-timer.C:
-			t.Fatalf("background work incomplete: thumbnails=%d progress=%v playlist=%d subs=%d state=%v", len(s.Thumbnails), s.ThumbnailsProgress, len(s.Playlist), len(s.SubTracks), s.State)
+			t.Fatalf("background work incomplete: thumbnails=%d progress=%v playlist=%d subs=%d state=%v", s.ThumbnailCount, s.ThumbnailsProgress, len(s.Playlist), len(s.SubTracks), s.State)
 		}
 	}
 	// Then the player exposes a preview and the matched subtitle and next episode.
@@ -122,4 +122,70 @@ func TestUserGetsLocalSubtitlesAndTimelinePreviews(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("screenshot OSD missing")
 	}
+}
+
+func TestUserDoesNotSeeOldPreviewsAfterSwitchingFiles(t *testing.T) {
+	t.Run("user switches videos while previews are being generated", func(t *testing.T) {
+		// Given two differently colored videos and the real mpv and FFmpeg.
+		lib, err := mpv.LoadLibrary("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib")
+		if err != nil {
+			t.Skipf("libmpv unavailable: %v", err)
+		}
+		bin, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			t.Skip("ffmpeg unavailable")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		makeClip := func(color string) string {
+			path := filepath.Join(t.TempDir(), color+".mp4")
+			cmd := exec.CommandContext(ctx, bin, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color="+color+":size=64x36:rate=30", "-t", "5", "-c:v", "mpeg4", "-g", "1", path)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("create video: %v %s", err, out)
+			}
+			return path
+		}
+		red, blue := makeClip("red"), makeClip("blue")
+		prefs, err := config.OpenStore("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager := NewManager(ManagerDeps{Config: prefs, FFmpeg: ffmpeg.NewController(), NewMPV: func() *mpv.Controller { return mpv.NewNativeController(lib) }})
+		core := manager.NewPlayerCore()
+		defer manager.ShutdownAll(10 * time.Second)
+		changes := make(chan struct{}, 1)
+		off := core.Info.OnChange(func() {
+			select {
+			case changes <- struct{}{}:
+			default:
+			}
+		})
+		defer off()
+		waitFor := func(predicate func(Snapshot) bool) {
+			t.Helper()
+			for !predicate(core.Info.Snapshot()) {
+				select {
+				case <-changes:
+				case <-ctx.Done():
+					t.Fatal("timed out waiting for previews")
+				}
+			}
+		}
+		if core.OpenURLs([]string{red}) != 1 {
+			t.Fatal("open red video")
+		}
+		waitFor(func(s Snapshot) bool { return s.ThumbnailCount > 0 })
+		// When the user switches before the first video's work is relevant.
+		if core.OpenURLs([]string{blue}) != 1 {
+			t.Fatal("open blue video")
+		}
+		waitFor(func(s Snapshot) bool {
+			return s.CurrentURL == blue && s.ThumbnailCount > 0 && s.ThumbnailsProgress == 1
+		})
+		// Then the visible preview belongs to the new video, not the cancelled job.
+		thumb := core.Info.ThumbnailAt(0)
+		if thumb == nil || len(thumb.RGBA) < 4 || thumb.RGBA[2] < 180 || thumb.RGBA[0] > 50 {
+			t.Fatal("the timeline did not show the blue video's preview")
+		}
+	})
 }

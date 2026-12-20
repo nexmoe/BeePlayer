@@ -2,8 +2,10 @@ package render
 
 import (
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
@@ -44,6 +46,7 @@ func (s *asyncSurface) request() {
 }
 func (s *asyncSurface) run() {
 	defer close(s.done)
+	var lastSlowLog time.Time
 	for {
 		select {
 		case <-s.signal:
@@ -62,7 +65,13 @@ func (s *asyncSurface) run() {
 			if flags&1 == 0 && !force {
 				continue
 			}
+			started := time.Now()
 			pic, err := s.thread.Render(w, h)
+			elapsed := time.Since(started)
+			if elapsed > 33*time.Millisecond && time.Since(lastSlowLog) >= 5*time.Second {
+				logger.Logf(logger.General, logger.LevelWarning, "slow video render: %s (%dx%d)", elapsed.Round(time.Millisecond), w, h)
+				lastSlowLog = time.Now()
+			}
 			s.mu.Lock()
 			s.err = err
 			alreadyHad := s.have

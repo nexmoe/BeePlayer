@@ -4,9 +4,11 @@ import (
 	"errors"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
@@ -27,6 +29,7 @@ type MPVRenderEngine struct {
 	width, height, viewportW, viewportH int
 	scale                               float64
 	hdr                                 bool
+	lastSlowFrameLog                    atomic.Int64
 }
 
 var _ ui.VideoEngine = (*MPVRenderEngine)(nil)
@@ -83,6 +86,15 @@ func (e *MPVRenderEngine) SetWake(f func()) {
 	}
 }
 func (e *MPVRenderEngine) Frame(_ time.Time) (ui.VideoPicture, bool, bool) {
+	started := time.Now()
+	defer func() {
+		elapsed := time.Since(started)
+		now := time.Now().UnixNano()
+		last := e.lastSlowFrameLog.Load()
+		if elapsed > 33*time.Millisecond && now-last >= int64(5*time.Second) && e.lastSlowFrameLog.CompareAndSwap(last, now) {
+			logger.Logf(logger.General, logger.LevelWarning, "slow video Frame: %s", elapsed.Round(time.Millisecond))
+		}
+	}()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed || e.surface == nil {

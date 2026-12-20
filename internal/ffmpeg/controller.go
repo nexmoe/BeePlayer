@@ -2,15 +2,17 @@
 package ffmpeg
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	"image/draw"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"io"
 	"math"
 	"net/http"
@@ -216,11 +218,10 @@ func (c *Controller) ReadArtwork(ctx context.Context, filePath string) ([]byte, 
 	return data, "image/png", nil
 }
 
-// GenerateThumbnails seeks across the selected video stream. Progress delivers
-// newly generated frames synchronously in timestamp order. The batch can be
-// empty when a seek yields the same frame or reaches the end of the video.
+// GenerateThumbnails decodes timeline previews in a single background pass.
+// Progress delivers newly generated frames synchronously in timestamp order.
 func (c *Controller) GenerateThumbnails(ctx context.Context, filePath string, width, count int, onProgress func([]model.Thumbnail, float64)) ([]model.Thumbnail, error) {
-	if width <= 0 || width > 16384 || count <= 0 {
+	if width <= 0 || width > 16384 || count <= 0 || count > 10000 {
 		return nil, errors.New("thumbnail width or count is out of range")
 	}
 	path, err := localPath(filePath)
@@ -235,69 +236,143 @@ func (c *Controller) GenerateThumbnails(ctx context.Context, filePath string, wi
 	if video == nil {
 		return nil, ErrNoVideo
 	}
-	formatStart := number(p.Format.Start)
-	streamStart := max(0, number(video.Start)-formatStart)
 	duration := number(video.Duration)
 	if duration <= 0 {
-		duration = number(p.Format.Duration) - streamStart
+		duration = number(p.Format.Duration)
 	}
 	if duration <= 0 {
 		count = 1
 	}
-	var thumbs []model.Thumbnail
-	for i := 0; i < count; i++ {
-		target := streamStart + max(0, duration)*float64(i)/float64(count)
-		filter := fmt.Sprintf("scale=w=%d:h=max(1\\,round(%d/dar)),setsar=1", width, width)
-		seek := []string{"-ss", strconv.FormatFloat(target, 'f', 6, 64)}
-		opts := append([]string{"-copyts", "-start_at_zero"}, seek...)
-		opts = append(opts, "-i", path, "-vf", "showinfo,"+filter)
-		var frameLog string
-		data, err := c.frame(ctx, path, video.Index, opts, "png", &frameLog)
-		if err != nil {
+	bin := c.FFmpeg
+	if bin == "" {
+		if bin, err = findExecutable("ffmpeg"); err != nil {
 			return nil, err
 		}
-		if len(data) == 0 {
-			// Accurate seek can land past the last displayed frame on sparse streams.
-			// Existing previews still cover this stream's last decodable portion.
-			if len(thumbs) == 0 {
-				return nil, errors.New("FFmpeg returned no preview frames")
+	}
+	interval := duration / float64(count)
+	maxHeight := min(16384, (64<<20)/width)
+	filter := fmt.Sprintf("select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,%s),showinfo,scale=w=%d:h=min(%d\\,max(1\\,round(%d/dar))),setsar=1", strconv.FormatFloat(interval, 'f', 9, 64), width, maxHeight, width)
+	args := []string{"-hide_banner", "-loglevel", "info", "-nostdin", "-skip_frame", "nokey", "-threads", "2", "-filter_threads", "1", "-i", path,
+		"-map", fmt.Sprintf("0:%d", video.Index), "-vf", filter, "-fps_mode", "passthrough", "-frames:v", strconv.Itoa(count), "-c:v", "png", "-threads:v", "1", "-f", "image2pipe", "pipe:1"}
+	cmd := lowPriorityCommand(ctx, bin, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.WaitDelay = 2 * time.Second
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	// showinfo emits the source timestamp before each corresponding PNG. A
+	// bounded channel keeps the pipe drained even when decoding is cancelled.
+	timestamps := make(chan float64, count+1)
+	var logText strings.Builder
+	logDone := make(chan struct{})
+	go func() {
+		defer close(logDone)
+		scanner := bufio.NewScanner(stderr)
+		scanner.Buffer(make([]byte, 4096), 1<<20)
+		sent := 0
+		for scanner.Scan() {
+			line := scanner.Text()
+			if logText.Len() < 1<<20 {
+				logText.WriteString(line)
+				logText.WriteByte('\n')
 			}
-			if onProgress != nil {
-				onProgress(nil, 1)
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return thumbs, nil
-		}
-		rgba, w, h, err := decodePixels(ctx, bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("decode thumbnail at %.3fs: %w", target, err)
-		}
-		timestamp := target
-		if _, field, ok := strings.Cut(frameLog, "pts_time:"); ok {
-			fields := strings.Fields(field)
-			if len(fields) > 0 {
-				if t, err := strconv.ParseFloat(fields[0], 64); err == nil && !math.IsNaN(t) && !math.IsInf(t, 0) {
-					timestamp = max(0, t)
+			if strings.Contains(line, "showinfo") {
+				if _, rest, ok := strings.Cut(line, "pts_time:"); ok {
+					if fields := strings.Fields(rest); len(fields) > 0 {
+						if t, e := strconv.ParseFloat(fields[0], 64); e == nil && !math.IsNaN(t) && !math.IsInf(t, 0) && sent < count {
+							timestamps <- max(0, t)
+							sent++
+						}
+					}
 				}
 			}
 		}
-		var batch []model.Thumbnail
-		if len(thumbs) == 0 || timestamp > thumbs[len(thumbs)-1].RealTime {
-			thumb := model.Thumbnail{RealTime: timestamp, Width: w, Height: h, RGBA: rgba}
-			thumbs = append(thumbs, thumb)
-			if onProgress != nil {
-				thumb.RGBA = bytes.Clone(thumb.RGBA)
-				batch = []model.Thumbnail{thumb}
+		close(timestamps)
+		// A pathological log line must not leave the child blocked on stderr.
+		_, _ = io.Copy(io.Discard, stderr)
+	}()
+	reader := bufio.NewReader(stdout)
+	var thumbs []model.Thumbnail
+	lastProgress := 0.0
+	for len(thumbs) < count {
+		if _, peekErr := reader.Peek(1); errors.Is(peekErr, io.EOF) {
+			break
+		} else if peekErr != nil {
+			err = peekErr
+			break
+		}
+		header, peekErr := reader.Peek(24)
+		if peekErr != nil || !bytes.Equal(header[:8], []byte("\x89PNG\r\n\x1a\n")) || string(header[12:16]) != "IHDR" {
+			err = errors.New("invalid thumbnail PNG header")
+			break
+		}
+		w, h := int(binary.BigEndian.Uint32(header[16:20])), int(binary.BigEndian.Uint32(header[20:24]))
+		if _, ok := pixelBytes(w, h); !ok {
+			err = errors.New("unsupported thumbnail dimensions")
+			break
+		}
+		img, readErr := png.Decode(reader)
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				err = fmt.Errorf("decode thumbnail: %w", readErr)
 			}
+			break
 		}
+		bounds := img.Bounds()
+		w, h = bounds.Dx(), bounds.Dy()
+		if _, ok := pixelBytes(w, h); !ok {
+			err = errors.New("unsupported thumbnail dimensions")
+			break
+		}
+		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)
+		timestamp, ok := <-timestamps
+		if !ok {
+			err = errors.New("ffmpeg omitted thumbnail timestamp")
+			break
+		}
+		thumb := model.Thumbnail{RealTime: timestamp, Width: w, Height: h, RGBA: rgba.Pix}
+		thumbs = append(thumbs, thumb)
 		if onProgress != nil {
-			onProgress(batch, float64(i+1)/float64(count))
+			copyThumb := thumb
+			copyThumb.RGBA = bytes.Clone(thumb.RGBA)
+			progress := float64(len(thumbs)) / float64(count)
+			if duration > 0 {
+				progress = math.Min(1, math.Max(progress, timestamp/duration))
+			}
+			onProgress([]model.Thumbnail{copyThumb}, progress)
+			lastProgress = progress
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if ctx.Err() != nil {
+			break
 		}
+	}
+	if err != nil || ctx.Err() != nil {
+		_ = cmd.Process.Kill()
+	}
+	<-logDone
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if waitErr != nil {
+		return nil, fmt.Errorf("ffmpeg thumbnails: %w: %s", waitErr, logText.String())
+	}
+	if len(thumbs) == 0 {
+		return nil, errors.New("FFmpeg returned no preview frames")
+	}
+	if onProgress != nil && lastProgress < 1 {
+		onProgress(nil, 1)
 	}
 	return thumbs, nil
 }

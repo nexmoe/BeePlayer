@@ -27,7 +27,7 @@ func TestTimeline(t *testing.T) {
 		defer cancel()
 		path := filepath.Join(t.TempDir(), "- test # clip.mp4")
 		makeMedia(t, ctx, "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=12", "-t", "1",
-			"-c:v", "mpeg4", "-metadata", "title=Test clip", path)
+			"-c:v", "mpeg4", "-g", "3", "-metadata", "title=Test clip", path)
 		c := NewController()
 		// When the user opens the file and requests timeline previews.
 		info, err := c.ProbeVideoInfo(ctx, path)
@@ -64,6 +64,20 @@ func TestTimeline(t *testing.T) {
 		}
 		if _, _, err = c.ReadArtwork(ctx, path); !errors.Is(err, ErrNoArtwork) {
 			t.Fatalf("video without artwork returned %v", err)
+		}
+	})
+	t.Run("user previews a video with sparse keyframes at their actual timestamps", func(t *testing.T) {
+		// Given a one-second video containing only its first keyframe.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		path := filepath.Join(t.TempDir(), "sparse.mp4")
+		makeMedia(t, ctx, "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=12", "-t", "1", "-c:v", "mpeg4", "-g", "120", path)
+		// When previews are extracted with bounded decoding work.
+		progress := 0.0
+		thumbs, err := NewController().GenerateThumbnails(ctx, path, 32, 4, func(_ []model.Thumbnail, p float64) { progress = p })
+		// Then the single actual keyframe is available without invented timestamps.
+		if err != nil || len(thumbs) != 1 || thumbs[0].RealTime != 0 || progress != 1 {
+			t.Fatalf("preview count=%d progress=%v err=%v", len(thumbs), progress, err)
 		}
 	})
 	t.Run("user reads audio artwork from the original attachment", func(t *testing.T) {

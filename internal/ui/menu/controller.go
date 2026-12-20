@@ -3,6 +3,7 @@ package menu
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -103,15 +104,33 @@ func (mc *MenuController) BindLifecycle() func() {
 	var cleanups []func()
 	var activeUnsub func()
 	var activeMu sync.Mutex
+	var lastMenuState player.Snapshot
+	var haveMenuState bool
+	var watchedCore *player.Core
 
 	watchCore := func(core *player.Core) {
 		activeMu.Lock()
+		watchedCore = core
+		haveMenuState = false
 		if activeUnsub != nil {
 			activeUnsub()
 			activeUnsub = nil
 		}
 		if core != nil {
-			activeUnsub = core.Info.OnChange(mc.Refresh)
+			activeUnsub = core.Info.OnChange(func() {
+				state := menuState(core.Info.Snapshot())
+				activeMu.Lock()
+				if watchedCore != core {
+					activeMu.Unlock()
+					return
+				}
+				changed := !haveMenuState || !reflect.DeepEqual(lastMenuState, state)
+				lastMenuState, haveMenuState = state, true
+				activeMu.Unlock()
+				if changed {
+					mc.Refresh()
+				}
+			})
 		}
 		activeMu.Unlock()
 		mc.Refresh()
@@ -139,6 +158,7 @@ func (mc *MenuController) BindLifecycle() func() {
 
 	return func() {
 		activeMu.Lock()
+		watchedCore = nil
 		if activeUnsub != nil {
 			activeUnsub()
 			activeUnsub = nil
@@ -149,6 +169,26 @@ func (mc *MenuController) BindLifecycle() func() {
 				fn()
 			}
 		}
+	}
+}
+
+// menuState retains only snapshot fields read while constructing the menus.
+// Position, thumbnail progress and telemetry change frequently but do not
+// affect any menu item. Keep this projection in sync with the builders.
+func menuState(s player.Snapshot) player.Snapshot {
+	return player.Snapshot{
+		State: s.State, CurrentURL: s.CurrentURL, IsNetworkResource: s.IsNetworkResource,
+		Speed: s.Speed, Volume: s.Volume, Muted: s.Muted, AudioDelay: s.AudioDelay,
+		SubDelay: s.SubDelay, SubVisible: s.SubVisible,
+		Aspect: s.Aspect, Crop: s.Crop, Rotation: s.Rotation, Deinterlace: s.Deinterlace, HWDec: s.HWDec,
+		LoopStatus: s.LoopStatus, FileLoop: s.FileLoop, PlaylistLoop: s.PlaylistLoop,
+		VideoTracks: s.VideoTracks, AudioTracks: s.AudioTracks, SubTracks: s.SubTracks, SecondSubTracks: s.SecondSubTracks,
+		VID: s.VID, AID: s.AID, SID: s.SID, SecondSID: s.SecondSID,
+		Playlist: s.Playlist, CurrentPlaylistIndex: s.CurrentPlaylistIndex,
+		Chapters: s.Chapters, CurrentChapterIndex: s.CurrentChapterIndex,
+		AudioDevices: s.AudioDevices, CurrentAudioDevice: s.CurrentAudioDevice,
+		VideoFilters: s.VideoFilters, AudioFilters: s.AudioFilters,
+		InMiniPlayer: s.InMiniPlayer, IsFullScreen: s.IsFullScreen, IsOnTop: s.IsOnTop, PIPStatus: s.PIPStatus,
 	}
 }
 

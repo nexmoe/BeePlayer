@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
@@ -121,6 +122,9 @@ func TestPluginUtilityHostAndCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Shutdown()
+	// Use the supported process-local store: native Keychain may prompt and
+	// block unattended test runs.
+	a.Secrets = config.NewMemorySecretsStore()
 
 	u := &pluginUtilityHost{app: a}
 	if locs := u.PreferredLocalizations(); len(locs) == 0 {

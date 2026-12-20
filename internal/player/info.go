@@ -48,7 +48,7 @@ type Snapshot struct {
 	AudioDevices                                            []model.AudioDevice
 	CurrentAudioDevice                                      string
 	VideoFilters, AudioFilters                              []model.Filter
-	Thumbnails                                              []model.Thumbnail
+	ThumbnailCount                                          int
 	ThumbnailsProgress                                      float64
 	IsNetworkResource                                       bool
 	IsAudioOnly                                             model.MediaAudioStatus
@@ -67,11 +67,13 @@ type Snapshot struct {
 
 // PlaybackInfo serializes updates and delivers callbacks without holding its lock.
 type PlaybackInfo struct {
-	mu           sync.RWMutex
-	state        Snapshot
-	next         uint64
-	listeners    map[uint64]func()
-	osdListeners map[uint64]func(model.OSDMessage)
+	mu             sync.RWMutex
+	state          Snapshot
+	thumbnails     []model.Thumbnail
+	thumbnailEpoch uint64
+	next           uint64
+	listeners      map[uint64]func()
+	osdListeners   map[uint64]func(model.OSDMessage)
 }
 
 func NewPlaybackInfo() *PlaybackInfo {
@@ -104,17 +106,56 @@ func cloneSnapshot(s Snapshot) Snapshot {
 	s.AudioDevices = slices.Clone(s.AudioDevices)
 	s.VideoFilters = cloneFilters(s.VideoFilters)
 	s.AudioFilters = cloneFilters(s.AudioFilters)
-	s.Thumbnails = slices.Clone(s.Thumbnails)
-	for i := range s.Thumbnails {
-		s.Thumbnails[i].RGBA = slices.Clone(s.Thumbnails[i].RGBA)
-	}
-	s.LastOSD = cloneOSD(s.LastOSD)
+	// Bitmap payloads are transient OSD events, not snapshot state.
+	s.LastOSD.ScreenshotRGBA = nil
 	return s
 }
 func (p *PlaybackInfo) Snapshot() Snapshot {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return cloneSnapshot(p.state)
+}
+
+// SetThumbnails replaces the timeline previews. Pixel buffers are copied only
+// when entering the store, and never as part of a playback snapshot.
+func (p *PlaybackInfo) SetThumbnails(thumbs []model.Thumbnail, progress float64) {
+	p.updateThumbnails(thumbs, progress, false, 0, false)
+}
+
+func (p *PlaybackInfo) currentThumbnailEpoch() uint64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.thumbnailEpoch
+}
+
+func (p *PlaybackInfo) updateThumbnails(thumbs []model.Thumbnail, progress float64, appendBatch bool, epoch uint64, checkEpoch bool) {
+	batch := slices.Clone(thumbs)
+	for i := range batch {
+		batch[i].RGBA = slices.Clone(batch[i].RGBA)
+	}
+	p.mu.Lock()
+	if checkEpoch && epoch != p.thumbnailEpoch {
+		p.mu.Unlock()
+		return
+	}
+	if !checkEpoch && !appendBatch {
+		p.thumbnailEpoch++
+	}
+	if appendBatch {
+		p.thumbnails = append(p.thumbnails, batch...)
+	} else {
+		p.thumbnails = batch
+	}
+	p.state.ThumbnailCount = len(p.thumbnails)
+	p.state.ThumbnailsProgress = math.Max(0, math.Min(1, progress))
+	callbacks := make([]func(), 0, len(p.listeners))
+	for _, f := range p.listeners {
+		callbacks = append(callbacks, f)
+	}
+	p.mu.Unlock()
+	for _, f := range callbacks {
+		f()
+	}
 }
 
 // Update applies an atomic mutation. State changes must satisfy the model's transition guard.
@@ -176,7 +217,11 @@ func (p *PlaybackInfo) OnOSD(f func(model.OSDMessage)) func() {
 	return func() { once.Do(func() { p.mu.Lock(); delete(p.osdListeners, id); p.mu.Unlock() }) }
 }
 func (p *PlaybackInfo) EmitOSD(m model.OSDMessage) {
-	p.Update(func(s *Snapshot) { s.LastOSD = cloneOSD(m) })
+	// Screenshot pixels belong to the transient OSD event, not the frequently
+	// cloned playback snapshot. Subscribers still receive detached pixels.
+	metadata := m
+	metadata.ScreenshotRGBA = nil
+	p.Update(func(s *Snapshot) { s.LastOSD = metadata })
 	p.mu.RLock()
 	fs := make([]func(model.OSDMessage), 0, len(p.osdListeners))
 	for _, f := range p.osdListeners {
@@ -188,15 +233,18 @@ func (p *PlaybackInfo) EmitOSD(m model.OSDMessage) {
 	}
 }
 func (p *PlaybackInfo) ThumbnailAt(sec float64) *model.Thumbnail {
-	s := p.Snapshot()
-	if len(s.Thumbnails) == 0 || math.IsNaN(sec) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.thumbnails) == 0 || math.IsNaN(sec) {
 		return nil
 	}
 	best := 0
-	for i := 1; i < len(s.Thumbnails); i++ {
-		if math.Abs(s.Thumbnails[i].RealTime-sec) < math.Abs(s.Thumbnails[best].RealTime-sec) {
+	for i := 1; i < len(p.thumbnails); i++ {
+		if math.Abs(p.thumbnails[i].RealTime-sec) < math.Abs(p.thumbnails[best].RealTime-sec) {
 			best = i
 		}
 	}
-	return &s.Thumbnails[best]
+	thumb := p.thumbnails[best]
+	thumb.RGBA = slices.Clone(thumb.RGBA)
+	return &thumb
 }
