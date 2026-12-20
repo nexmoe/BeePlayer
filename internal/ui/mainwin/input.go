@@ -4,11 +4,14 @@ import (
 	"math"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 )
 
@@ -262,13 +265,8 @@ func (w *MainWindow) attachStagePointerHandlers(stage ui.Element) {
 	})
 
 	// Single / Double / Right / Middle mouse clicks on the video stage
-	stage.OnPointer(func(ev ui.PointerEvent) {
-		if ev.Kind != ui.PointerPress || w.cropActiveSig.Peek() {
-			return
-		}
-		w.FadeInControls()
-		w.handleMousePress(ev)
-	})
+	w.videoStage = stage
+	stage.OnPointer(w.handleStagePointer)
 
 	// Vertical & horizontal scroll wheel with 4-level sensitivity and inertia filtering
 	stage.OnScroll(func(ev ui.ScrollEvent) bool {
@@ -360,15 +358,133 @@ func (w *MainWindow) handleScrollEvent(ev ui.ScrollEvent) bool {
 	return true
 }
 
+type stagePinch struct {
+	last          time.Time
+	native, fired bool
+	ignored       bool
+	resizing      bool
+	startBounds   mygo.Rectangle
+	action        config.PinchAction
+	scale         float64
+}
+
+func (w *MainWindow) bindTrackpad(win *mygo.Window) {
+	mygo.RunOnMain(func() {
+		stop := platform.WatchTrackpad(win, func(active bool, x, y float32) {
+			if active {
+				w.pinch = stagePinch{
+					native: true, scale: 1,
+					ignored: w.cropActiveSig.Peek() || !w.videoStage.Bounds().Contains(ui.Point{X: x, Y: y}),
+				}
+			} else {
+				w.pinch.native = false
+				w.pinch.last = time.Now()
+			}
+		}, func(stage int, x, y float32) {
+			if stage >= 2 && w.forcePress != nil && !w.forceFired && !w.cropActiveSig.Peek() &&
+				w.videoStage.Bounds().Contains(ui.Point{X: x, Y: y}) {
+				w.forceFired = true
+				w.handleForceTouch(w.forceTouchAction())
+			}
+		})
+		win.OnClosed(stop)
+		win.OnBlur(func() { w.forcePress = nil })
+	})
+}
+
+func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
+	switch ev.Kind {
+	case ui.PointerPress:
+		if w.cropActiveSig.Peek() {
+			return
+		}
+		// Defer the primary click while a deep click is possible. Otherwise
+		// a Force Touch bound to pause or fullscreen can fire both actions.
+		if ev.Button == 0 && w.goos == "darwin" && w.forceTouchAction() != forceTouchNone && w.extras.SupportsForceTouch() {
+			w.forcePress, w.forceFired = &ev, false
+			return
+		}
+		w.FadeInControls()
+		w.handleMousePress(ev)
+	case ui.PointerRelease:
+		if ev.Button == 0 && w.forcePress != nil {
+			press := *w.forcePress
+			w.forcePress = nil
+			if !w.forceFired && !w.cropActiveSig.Peek() && w.videoStage.Bounds().Contains(ev.Window) {
+				w.FadeInControls()
+				w.handleMousePress(press)
+			}
+		}
+	case ui.PointerCancel:
+		w.forcePress = nil
+	}
+}
+
+type forceTouchAction int
+
+const (
+	forceTouchNone forceTouchAction = iota
+	forceTouchFullscreen
+	forceTouchPause
+	forceTouchHideOSC
+	// The legacy mouse-action enum reserves values 4 through 6.
+	forceTouchWindowSize forceTouchAction = 7
+)
+
+func (w *MainWindow) forceTouchAction() forceTouchAction {
+	if w.cfg.String(config.KeyForceTouchAction) == "windowSize" ||
+		w.cfg.Int(config.KeyForceTouchAction) == int(forceTouchWindowSize) {
+		return forceTouchWindowSize
+	}
+	return forceTouchAction(readEnum(w.cfg, config.KeyForceTouchAction, config.MouseClickActionNone))
+}
+
+func (w *MainWindow) handleForceTouch(action forceTouchAction) {
+	if w.core == nil {
+		return
+	}
+	switch action {
+	case forceTouchFullscreen, forceTouchPause, forceTouchHideOSC:
+		w.core.HandleMouseAction(config.MouseClickAction(action))
+	case forceTouchWindowSize:
+		w.restoreVideoWindowSize()
+	}
+}
+
 func (w *MainWindow) handlePinchEvent(pn ui.Pinch) {
-	if w.core == nil || pn.Scale <= 0 {
+	w.handlePinchAt(pn, time.Now())
+}
+
+func (w *MainWindow) handlePinchAt(pn ui.Pinch, now time.Time) {
+	scale := float64(pn.Scale)
+	if w.core == nil || scale <= 0 || scale == 1 || math.IsNaN(scale) || math.IsInf(scale, 0) {
 		return
 	}
 	action := readEnum[config.PinchAction](w.cfg, config.KeyPinchAction, config.PinchActionWindowSize)
-	if action == config.PinchActionNone {
+	pinch := &w.pinch
+	if pinch.ignored && (pinch.native || now.Sub(pinch.last) <= 220*time.Millisecond) {
 		return
 	}
-	w.core.HandlePinchAction(action, float64(pn.Scale))
+	if pinch.scale == 0 || pinch.action != action || (!pinch.native && now.Sub(pinch.last) > 220*time.Millisecond) {
+		*pinch = stagePinch{native: pinch.native, action: action, scale: 1}
+	}
+	pinch.last = now
+	const fullscreenThreshold = 1.15
+	switch action {
+	case config.PinchActionWindowSize:
+		pinch.scale *= scale
+		pinch.resizing = true
+		w.core.HandlePinchAction(action, scale)
+		pinch.resizing = false
+	case config.PinchActionFullscreen:
+		pinch.scale *= scale
+		// Separate entry and exit thresholds, and latch until the next gesture.
+		full := w.isFullScreenSig.Peek()
+		if !pinch.fired && ((!full && pinch.scale >= fullscreenThreshold) || (full && pinch.scale <= 1/fullscreenThreshold)) {
+			pinch.fired = true
+			w.core.HandlePinchAction(action, scale)
+		}
+	}
 }
 
 func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {

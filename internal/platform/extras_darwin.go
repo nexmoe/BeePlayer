@@ -2,11 +2,13 @@ package platform
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"runtime"
 	"strconv"
 	"strings"
@@ -24,9 +26,15 @@ var visionAvailable = sync.OnceValue(func() bool {
 
 func (platformExtras) SupportsLiveText() bool { return visionAvailable() }
 
-// RecognizeText runs Apple's Vision recognizer. Use a worker for screenshots
-// because recognition is synchronous.
 func (p platformExtras) RecognizeText(pixels []byte, w, h int) ([]TextRegion, error) {
+	return p.RecognizeTextContext(context.Background(), pixels, w, h)
+}
+
+// RecognizeTextContext runs Vision synchronously on the calling worker.
+func (p platformExtras) RecognizeTextContext(ctx context.Context, pixels []byte, w, h int) ([]TextRegion, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !p.SupportsLiveText() {
 		return nil, ErrUnsupported
 	}
@@ -34,7 +42,11 @@ func (p platformExtras) RecognizeText(pixels []byte, w, h int) ([]TextRegion, er
 		return nil, errors.New("invalid RGBA screenshot dimensions")
 	}
 	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, &image.RGBA{Pix: pixels, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}); err != nil {
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := encoder.Encode(&encoded, &image.RGBA{Pix: pixels, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	endPool := cocoaPool()
@@ -50,31 +62,63 @@ func (p platformExtras) RecognizeText(pixels []byte, w, h int) ([]TextRegion, er
 	}
 	defer handler.Send(objc.RegisterName("release"))
 	defer request.Send(objc.RegisterName("release"))
+	// The accurate recognizer can stall while compiling its ANE model on
+	// first use. The fast recognizer avoids that path and provides line boxes.
+	const recognitionLevelFast = 1
+	request.Send(objc.RegisterName("setRecognitionLevel:"), recognitionLevelFast)
+	canceled := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		defer close(canceled)
+		endPool := cocoaPool()
+		defer endPool()
+		request.Send(objc.RegisterName("cancel"))
+	})
+	defer func() {
+		if !stopCancel() {
+			<-canceled
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	requests := objc.ID(objc.GetClass("NSArray")).Send(objc.RegisterName("arrayWithObject:"), request)
 	var nativeErr objc.ID
-	if !objc.Send[bool](handler, objc.RegisterName("performRequests:error:"), requests, &nativeErr) {
+	ok := objc.Send[bool](handler, objc.RegisterName("performRequests:error:"), requests, &nativeErr)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !ok {
 		detail := objc.Send[string](nativeErr.Send(objc.RegisterName("localizedDescription")), objc.RegisterName("UTF8String"))
 		return nil, fmt.Errorf("Vision text recognition failed: %s", detail)
 	}
 	results := request.Send(objc.RegisterName("results"))
 	count := objc.Send[uint](results, objc.RegisterName("count"))
 	var regions []TextRegion
-	type rect struct{ X, Y, W, H float64 }
+
 	for i := uint(0); i < count; i++ {
 		observation := results.Send(objc.RegisterName("objectAtIndex:"), i)
 		text := observation.Send(objc.RegisterName("topCandidates:"), uint(1)).Send(objc.RegisterName("firstObject"))
 		if text == 0 {
 			continue
 		}
-		b := objc.Send[rect](observation, objc.RegisterName("boundingBox"))
+		b := objc.Send[cocoaRect](observation, objc.RegisterName("boundingBox"))
+		x, y := clampUnit(b.X), clampUnit(1-b.Y-b.H)
+		right, bottom := clampUnit(b.X+b.W), clampUnit(1-b.Y)
+		value := strings.TrimSpace(objc.Send[string](text.Send(objc.RegisterName("string")), objc.RegisterName("UTF8String")))
+		if value == "" || !(right > x && bottom > y) {
+			continue
+		}
 		regions = append(regions, TextRegion{
-			Text: objc.Send[string](text.Send(objc.RegisterName("string")), objc.RegisterName("UTF8String")),
-			X:    b.X, Y: 1 - b.Y - b.H, Width: b.W, Height: b.H,
+			Text: value, X: x, Y: y, Width: right - x, Height: bottom - y,
 			Confidence: objc.Send[float32](text, objc.RegisterName("confidence")),
 		})
 	}
 	return regions, nil
 }
+
+type cocoaRect struct{ X, Y, W, H float64 }
+
+func clampUnit(n float64) float64 { return math.Max(0, math.Min(1, n)) }
 
 func cocoaPool() func() {
 	runtime.LockOSThread()

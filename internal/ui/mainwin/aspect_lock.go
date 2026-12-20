@@ -235,23 +235,78 @@ func (w *MainWindow) syncAspectLock() {
 }
 
 func (w *MainWindow) scaleVideoWindow(scale float64) {
+	w.resizeVideoWindow(func(_, _ int) float64 { return scale })
+}
+
+func (w *MainWindow) restoreVideoWindowSize() {
+	w.resizeVideoWindow(func(videoWidth, stageWidth int) float64 {
+		return float64(videoWidth) / float64(stageWidth)
+	})
+}
+
+func (w *MainWindow) resizeVideoWindow(scale func(videoWidth, stageWidth int) float64) {
 	w.dispatch(func() {
 		win := w.Window()
-		if win == nil || win.IsDestroyed() || win.IsFullScreen() || scale <= 0 {
+		if win == nil || win.IsDestroyed() || win.IsFullScreen() || win.IsMinimized() || win.IsMaximized() {
 			return
 		}
 		bounds := win.Bounds()
 		a := &w.aspect
-		if a.ratio == 0 {
-			win.SetSize(max(a.minWidth, int(float64(bounds.Width)*scale)), max(a.minHeight, int(float64(bounds.Height)*scale)))
+		frameW, frameH := windowFrameInsets(win)
+		snap := w.snapSig.Peek()
+		videoWidth, _ := snap.VideoDisplaySize()
+		factor := scale(videoWidth, bounds.Width-frameW-a.sidebarWidth)
+		if factor <= 0 || math.IsNaN(factor) || math.IsInf(factor, 0) {
 			return
 		}
-		frameW, frameH := windowFrameInsets(win)
-		bounds.Width = frameW + int(math.Round(float64(bounds.Width-frameW)*scale))
-		bounds = fitVideoBounds(bounds, displayWorkArea(win.Bounds()), frameW, frameH, 0, a.ratio, false)
-		a.lock.ResetSize(bounds.Width-frameW, bounds.Height-frameH)
-		w.positioner.ApplyBounds(win, bounds)
+		ratio := playbackAspect(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), false)
+		origin := bounds
+		if w.pinch.resizing {
+			if w.pinch.startBounds.Width == 0 {
+				w.pinch.startBounds = bounds
+			}
+			origin, factor = w.pinch.startBounds, w.pinch.scale
+		}
+		target, appliedScale := scaledVideoBounds(origin, displayWorkArea(origin), frameW, frameH, a.sidebarWidth, ratio, factor)
+		if w.pinch.resizing {
+			w.pinch.scale = appliedScale
+		}
+		if target == bounds {
+			return
+		}
+		if a.lock != nil {
+			a.lock.ResetSize(target.Width-frameW, target.Height-frameH)
+		}
+		a.applying = true
+		defer func() { a.applying = false }()
+		w.positioner.ApplyBounds(win, target)
 	})
+}
+
+func scaledVideoBounds(bounds, area mygo.Rectangle, frameW, frameH, sidebar int, ratio, scale float64) (mygo.Rectangle, float64) {
+	fixedW := frameW + sidebar
+	minW := minWindowWidth
+	if sidebar > 0 {
+		minW = max(minW, sidebar+minVideoStageWidth)
+	}
+	videoW, videoH := float64(max(1, bounds.Width-fixedW)), float64(max(1, bounds.Height-frameH))
+	if ratio > 0 {
+		videoH = videoW / ratio
+	}
+	minScale := max(float64(minW-fixedW)/videoW, float64(minWindowHeight-frameH)/videoH)
+	maxScale := math.Inf(1)
+	if area.Width > fixedW && area.Height > frameH {
+		maxScale = min(float64(area.Width-fixedW)/videoW, float64(area.Height-frameH)/videoH)
+	}
+	scale = min(maxScale, max(minScale, scale))
+	width := fixedW + int(math.Round(videoW*scale))
+	height := frameH + int(math.Round(videoH*scale))
+	x, y := bounds.X+(bounds.Width-width)/2, bounds.Y+(bounds.Height-height)/2
+	if area.Width >= width && area.Height >= height {
+		x = max(area.X, min(x, area.X+area.Width-width))
+		y = max(area.Y, min(y, area.Y+area.Height-height))
+	}
+	return mygo.Rectangle{X: x, Y: y, Width: width, Height: height}, scale
 }
 
 func windowFrameInsets(win *mygo.Window) (int, int) {

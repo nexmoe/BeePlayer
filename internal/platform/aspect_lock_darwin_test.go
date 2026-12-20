@@ -15,8 +15,7 @@ func TestNativeAspectLock(t *testing.T) {
 	}
 	t.Run("user can lock and unlock a native video window", func(t *testing.T) {
 		// Given a real AppKit window and an observer for its fullscreen transition.
-		win := mygo.NewWindow(mygo.WindowOptions{Width: 800, Height: 450, Hidden: true})
-		defer win.Destroy()
+		win := newParkedTestWindow(t, rightmostTestDisplay(t), 800, 450)
 		var got float64
 		type size struct{ Width, Height float64 }
 		var increments, unlocked size

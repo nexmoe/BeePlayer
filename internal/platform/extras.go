@@ -45,6 +45,7 @@ type PlatformExtras interface {
 	Capabilities() Capabilities
 	SupportsLiveText() bool
 	RecognizeText(rgba []byte, w, h int) ([]TextRegion, error)
+	RecognizeTextContext(context.Context, []byte, int, int) ([]TextRegion, error)
 	SupportsForceTouch() bool
 	SupportsTouchBar() bool
 	SupportsLegacyFullScreen() bool

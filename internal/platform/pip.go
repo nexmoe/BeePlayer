@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -43,13 +44,14 @@ type PIPOptions struct {
 	MainWindow         *mygo.Window
 	MainWindowBehavior PIPMainWindowBehavior
 	// Window supplies shared playback content, title and initial size.
-	Window          mygo.WindowOptions
-	Aspect          float64
-	Margin          int
-	PauseOnEnter    bool
-	PauseOnMinimize bool
-	PauseOnClose    bool
-	SetPaused       func(bool)
+	Window            mygo.WindowOptions
+	Aspect            float64
+	Margin            int
+	PauseOnEnter      bool
+	PauseOnMinimize   bool
+	PauseOnClose      bool
+	DisableAnimations bool
+	SetPaused         func(bool)
 	// OnStatus is called on the MyGo thread and may query the controller.
 	OnStatus func(PIPStatus)
 }
@@ -65,14 +67,21 @@ type PIPController interface {
 	SetPaused(bool)
 	Snap()
 	Resize(width, height int)
+	SetAspect(float64)
 }
 
 type pipController struct {
-	options          PIPOptions
-	positioner       *WindowPositioner
-	status           atomic.Uint32
-	window           atomic.Pointer[mygo.Window]
-	mainWindowChange PIPMainWindowBehavior // MyGo thread only
+	options    PIPOptions
+	positioner *WindowPositioner
+	layoutArea mygo.Rectangle // Optional region to use instead of the display's work area.
+	status     atomic.Uint32
+	window     atomic.Pointer[mygo.Window]
+	// Window geometry and pending snap are owned by the MyGo thread.
+	mainWindowChange PIPMainWindowBehavior
+	mainFrame        mygo.Rectangle
+	snapTimer        *time.Timer
+	applyingBounds   bool
+	settledBounds    mygo.Rectangle
 }
 
 func NewPIPController(options PIPOptions) PIPController {
@@ -111,7 +120,7 @@ func (p *pipController) Enter() error {
 		if main != nil && !main.IsDestroyed() {
 			display = mygo.Screen.DisplayMatching(main.Bounds())
 		}
-		area := workArea(display)
+		area := p.workArea(display)
 		options.Hidden, options.Frameless, options.AlwaysOnTop = true, true, true
 		options.Parent, options.Modal, options.Panel = nil, false, false
 		options.FullScreen, options.Maximized = false, false
@@ -151,19 +160,22 @@ func (p *pipController) Enter() error {
 			}
 		})
 		w.SetAspectRatio(p.options.Aspect)
-		if main != nil && !main.IsDestroyed() && !main.IsMinimized() && !main.IsFullScreen() {
-			switch p.options.MainWindowBehavior {
+		if main != nil && !main.IsDestroyed() && main.IsVisible() && !main.IsMinimized() && !main.IsFullScreen() {
+			p.mainFrame = main.Bounds()
+			p.mainWindowChange = p.options.MainWindowBehavior
+			switch p.mainWindowChange {
 			case PIPHideMainWindow:
-				if main.IsVisible() {
-					main.Hide()
-					p.mainWindowChange = PIPHideMainWindow
-				}
+				main.Hide()
 			case PIPMinimizeMainWindow:
 				main.Minimize()
-				p.mainWindowChange = PIPMinimizeMainWindow
 			}
 		}
 		w.ShowInactive()
+		p.settledBounds = w.Bounds()
+		if nativePIPAutoSnap {
+			w.OnMove(p.queueSnap)
+			w.OnResize(p.queueSnap)
+		}
 		if p.options.PauseOnEnter {
 			p.SetPaused(true)
 		}
@@ -189,16 +201,19 @@ func (p *pipController) closed() {
 		p.transition(PIPIntermediate)
 	}
 	p.window.Store(nil)
+	p.stopSnap()
 	main := p.options.MainWindow
-	if main != nil && !main.IsDestroyed() {
-		switch p.mainWindowChange {
-		case PIPHideMainWindow:
-			main.Show()
-		case PIPMinimizeMainWindow:
+	if main != nil && !main.IsDestroyed() && p.mainWindowChange != PIPKeepMainWindow {
+		if main.Bounds() != p.mainFrame {
+			p.positioner.ApplyBounds(main, p.mainFrame)
+		}
+		if p.mainWindowChange == PIPMinimizeMainWindow {
 			main.Restore()
 		}
+		main.Show()
 	}
 	p.mainWindowChange = PIPKeepMainWindow
+	p.mainFrame = mygo.Rectangle{}
 	if p.options.PauseOnClose {
 		p.SetPaused(true)
 	}
@@ -211,21 +226,104 @@ func (p *pipController) SetPaused(paused bool) {
 	}
 }
 
+func (p *pipController) stopSnap() {
+	if p.snapTimer != nil {
+		p.snapTimer.Stop()
+		p.snapTimer = nil
+	}
+}
+
+func (p *pipController) queueSnap() {
+	w := p.Window()
+	if w == nil || p.Status() != PIPInPIP || p.applyingBounds || w.Bounds() == p.settledBounds {
+		return
+	}
+	p.stopSnap()
+	var timer *time.Timer
+	timer = time.AfterFunc(90*time.Millisecond, func() {
+		mygo.RunOnMain(func() {
+			if p.Window() != w || p.snapTimer != timer {
+				return
+			}
+			p.snapTimer = nil
+			if pipMouseDown() {
+				p.queueSnap()
+				return
+			}
+			p.snap()
+		})
+	})
+	p.snapTimer = timer
+}
+
 func (p *pipController) Snap() {
-	if w := p.Window(); w != nil && !p.positioner.Wayland {
+	if p.Window() != nil {
+		mygo.RunOnMain(p.snap)
+	}
+}
+
+func (p *pipController) snap() {
+	p.stopSnap()
+	if w := p.Window(); w != nil && !w.IsMinimized() && !p.positioner.Wayland {
 		r := w.Bounds()
-		area := workArea(mygo.Screen.DisplayMatching(r))
-		w.SetBounds(SnapPIP(r, area, p.options.Margin))
+		area := p.workArea(mygo.Screen.DisplayMatching(r))
+		p.applyBounds(w, SnapPIP(r, area, p.options.Margin))
 	}
 }
 
 func (p *pipController) Resize(width, height int) {
-	if w := p.Window(); w != nil {
-		r := w.Bounds()
-		area := workArea(mygo.Screen.DisplayMatching(r))
-		r.Width, r.Height = ResizePIP(width, height, p.options.Aspect, area)
-		p.positioner.ApplyBounds(w, clampBounds(r, area))
+	if p.Window() != nil {
+		mygo.RunOnMain(func() { p.resize(width, height) })
 	}
+}
+
+func (p *pipController) SetAspect(aspect float64) {
+	if !positive(aspect) || p.Window() == nil {
+		return
+	}
+	mygo.RunOnMain(func() {
+		if w := p.Window(); w != nil && p.options.Aspect != aspect {
+			p.options.Aspect = aspect
+			w.SetAspectRatio(aspect)
+			p.resize(w.Bounds().Width, 0)
+		}
+	})
+}
+
+func (p *pipController) resize(width, height int) {
+	if w := p.Window(); w != nil {
+		p.stopSnap()
+		r := w.Bounds()
+		area := p.workArea(mygo.Screen.DisplayMatching(r))
+		docked := r == SnapPIP(r, area, p.options.Margin)
+		newW, newH := ResizePIP(width, height, p.options.Aspect, area)
+		// Keep the preview center in the same quadrant as it grows or shrinks.
+		r.X += (r.Width - newW) / 2
+		r.Y += (r.Height - newH) / 2
+		r.Width, r.Height = newW, newH
+		if docked && !p.positioner.Wayland {
+			r = SnapPIP(r, area, p.options.Margin)
+		}
+		p.applyBounds(w, clampBounds(r, area))
+	}
+}
+
+func (p *pipController) workArea(display mygo.Display) mygo.Rectangle {
+	if usable(p.layoutArea) {
+		return p.layoutArea
+	}
+	return workArea(display)
+}
+
+func (p *pipController) applyBounds(w *mygo.Window, bounds mygo.Rectangle) {
+	p.applyingBounds = true
+	defer func() { p.applyingBounds = false }()
+	if w.Bounds() != bounds {
+		if p.options.DisableAnimations || p.positioner.Wayland || !animatePIPBounds(w, bounds) {
+			p.positioner.ApplyBounds(w, bounds)
+		}
+	}
+	p.settledBounds = w.Bounds()
 }
 
 // ResizePIP fits an aspect-preserving preview inside the requested size and

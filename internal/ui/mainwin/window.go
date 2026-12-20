@@ -123,7 +123,11 @@ type MainWindow struct {
 	fadeCancel func()
 	osdCancel  func()
 
-	aspect windowAspect
+	aspect     windowAspect
+	pinch      stagePinch
+	videoStage ui.Element
+	forcePress *ui.PointerEvent
+	forceFired bool
 
 	// Platform flag (defaults to runtime.GOOS, overridable in tests)
 	goos string
@@ -219,22 +223,22 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		blackOutMonSig:    ui.NewSignal(cfg.Bool(config.KeyBlackOutMonitor)),
 		disableAnimSig:    ui.NewSignal(cfg.Bool(config.KeyDisableAnimations)),
 
-		systemDarkSig:   ui.NewSignal(extras.IsDarkSystemTheme()),
-		isFullScreenSig: ui.NewSignal(initialSnap.IsFullScreen),
-		isOnTopSig:      ui.NewSignal(initialSnap.IsOnTop || cfg.Bool(config.KeyAlwaysFloatOnTop)),
+		systemDarkSig:     ui.NewSignal(extras.IsDarkSystemTheme()),
+		isFullScreenSig:   ui.NewSignal(initialSnap.IsFullScreen),
+		isOnTopSig:        ui.NewSignal(initialSnap.IsOnTop || cfg.Bool(config.KeyAlwaysFloatOnTop)),
 		controlsVisible:   ui.NewSignal(true),
 		controlsHovered:   ui.NewSignal(false),
 		volumePopoverOpen: ui.NewSignal(false),
 		speedPopoverOpen:  ui.NewSignal(false),
 		aspectPopoverOpen: ui.NewSignal(false),
 		osdVisibleSig:     ui.NewSignal(false),
-		osdMsgSig:       ui.NewSignalFunc(model.OSDMessage{}, nil),
-		osdPosSig:       ui.NewSignal(components.OSDTopLeft),
-		peekStateSig:    ui.NewSignalFunc(components.ThumbnailPeekState{}, nil),
-		fileDragOverSig: ui.NewSignal(false),
-		cropActiveSig:   ui.NewSignal(false),
-		cropStateSig:    ui.NewSignal(defaultCropState(initialSnap.VideoWidth, initialSnap.VideoHeight)),
-		pipStatusSig:    ui.NewSignal(initialSnap.PIPStatus),
+		osdMsgSig:         ui.NewSignalFunc(model.OSDMessage{}, nil),
+		osdPosSig:         ui.NewSignal(components.OSDTopLeft),
+		peekStateSig:      ui.NewSignalFunc(components.ThumbnailPeekState{}, nil),
+		fileDragOverSig:   ui.NewSignal(false),
+		cropActiveSig:     ui.NewSignal(false),
+		cropStateSig:      ui.NewSignal(defaultCropState(initialSnap.VideoWidth, initialSnap.VideoHeight)),
+		pipStatusSig:      ui.NewSignal(initialSnap.PIPStatus),
 	}
 
 	w.bindSubscriptions()
@@ -305,6 +309,7 @@ func (w *MainWindow) Open() {
 		}
 	}
 	w.bindAspectLock(win)
+	w.bindTrackpad(win)
 }
 
 // Window returns the underlying *mygo.Window (nil if not yet opened).
@@ -377,13 +382,22 @@ func (w *MainWindow) TogglePIP() {
 		w.actions.TogglePIP(w.core)
 		return
 	}
-	w.mu.Lock()
-	pip := w.pip
-	if pip == nil && w.core != nil {
-		snap := w.snapSig.Peek()
-		aspect := 16.0 / 9.0
-		if snap.VideoWidth > 0 && snap.VideoHeight > 0 {
-			aspect = float64(snap.VideoWidth) / float64(snap.VideoHeight)
+	if !mygo.App.IsReady() || w.core == nil || w.closed.Load() {
+		return
+	}
+	w.dispatch(func() {
+		w.mu.Lock()
+		active := w.pip
+		w.mu.Unlock()
+		if active != nil {
+			active.Exit()
+			return
+		}
+
+		snap := w.core.Info.Snapshot()
+		aspect := playbackAspect(snap, true, false)
+		if aspect <= 0 {
+			return
 		}
 		behavior := platform.PIPHideMainWindow
 		switch readEnum[config.WindowBehaviorWhenPip](w.cfg, config.KeyWindowBehaviorWhenPip, config.WindowBehaviorWhenPipHide) {
@@ -393,11 +407,14 @@ func (w *MainWindow) TogglePIP() {
 			behavior = platform.PIPMinimizeMainWindow
 		}
 		vp := w.core.VideoPlayer()
+		var pip platform.PIPController
 		pip = platform.NewPIPController(platform.PIPOptions{
-			MainWindow:         w.win,
+			MainWindow:         w.Window(),
 			MainWindowBehavior: behavior,
 			Aspect:             aspect,
+			DisableAnimations:  w.cfg.Bool(config.KeyDisableAnimations),
 			PauseOnEnter:       w.cfg.Bool(config.KeyPauseWhenPip),
+			PauseOnMinimize:    w.cfg.Bool(config.KeyPauseWhenMinimized),
 			SetPaused: func(paused bool) {
 				if paused {
 					_ = w.core.Pause()
@@ -406,29 +423,55 @@ func (w *MainWindow) TogglePIP() {
 				}
 			},
 			OnStatus: func(st platform.PIPStatus) {
-				w.dispatch(func() { w.pipStatusSig.Set(st) })
-				if w.core != nil && w.core.Info != nil {
-					w.core.Info.Update(func(s *player.Snapshot) { s.PIPStatus = st })
+				if st == platform.PIPNotInPIP {
+					w.mu.Lock()
+					w.pip = nil
+					w.mu.Unlock()
 				}
+				w.pipStatusSig.Set(st)
+				w.core.Info.Update(func(s *player.Snapshot) { s.PIPStatus = st })
 			},
 			Window: mygo.WindowOptions{
-				Title: w.windowTitle(),
-				Content: ui.View(func() {
-					ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
-				}),
+				Title:     w.windowTitle(),
+				MinWidth:  160,
+				MinHeight: 90,
+				Content:   ui.View(func() { w.renderPIP(vp, pip) }),
 			},
 		})
+		w.mu.Lock()
 		w.pip = pip
-	}
-	w.mu.Unlock()
-	if pip == nil {
-		return
-	}
-	if pip.Status() == platform.PIPInPIP {
-		pip.Exit()
-	} else {
-		_ = pip.Enter()
-	}
+		w.mu.Unlock()
+		if err := pip.Enter(); err != nil {
+			w.mu.Lock()
+			w.pip = nil
+			w.mu.Unlock()
+		}
+	})
+}
+
+func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
+	hover := ui.NewSignal(false)
+	ui.Box().DragWindow().OnHover(hover.Set).Label("Picture-in-Picture").
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0))).
+		Children(func() {
+			ui.Video(vp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+			paused := ui.NewMemo(func() bool { return w.snapSig.Get().State == model.StatePaused })
+			ui.Show(func() bool { return hover.Get() || paused.Get() }, func() {
+				ui.Row().PassThrough(true).
+					Style(s.Position(s.Absolute), s.Left(10), s.Bottom(10), s.Right(10), s.Gap(6), s.Justify(s.SpaceBetween)).
+					Children(func() {
+						ui.Button(func() string {
+							if paused.Get() {
+								return "Play"
+							}
+							return "Pause"
+						}).OnClick(func() { pip.SetPaused(!paused.Peek()) }).
+							Style(s.Radius(12), s.Background(s.RGBA(18, 18, 20, .78)), s.TextColor(s.RGB(240, 240, 244)))
+						ui.Button("Return to Window").OnClick(pip.Exit).
+							Style(s.Radius(12), s.Background(s.RGBA(18, 18, 20, .78)), s.TextColor(s.RGB(240, 240, 244)))
+					})
+			})
+		})
 }
 
 // ShowOSD displays an OSD notification message and arms the auto-fade timer.
@@ -602,10 +645,14 @@ func (w *MainWindow) cleanup() {
 
 	w.mu.Lock()
 	unsubs := w.unsubs
+	pip := w.pip
 	w.unsubs = nil
 	w.viewCtx = nil
 	w.mu.Unlock()
 
+	if pip != nil {
+		pip.Exit()
+	}
 	for _, fn := range unsubs {
 		if fn != nil {
 			fn()
@@ -648,6 +695,14 @@ func (w *MainWindow) bindSubscriptions() {
 			snap := w.core.Info.Snapshot()
 			w.dispatch(func() {
 				w.snapSig.Set(snap)
+				if snap.PIPStatus == platform.PIPInPIP {
+					w.mu.Lock()
+					pip := w.pip
+					w.mu.Unlock()
+					if pip != nil {
+						pip.SetAspect(playbackAspect(snap, true, false))
+					}
+				}
 				if snap.IsFullScreen != w.isFullScreenSig.Peek() {
 					w.isFullScreenSig.Set(snap.IsFullScreen)
 				}
@@ -1088,6 +1143,8 @@ func (w *MainWindow) view() {
 						w.actions.RenderPluginOverlay(w.core, c)
 					})
 			}
+
+			w.renderLiveText(c, stageSize)
 
 			// Layer 3: Interactive Crop overlay (when active)
 			ui.Show(w.cropActiveSig.Get, func() {
