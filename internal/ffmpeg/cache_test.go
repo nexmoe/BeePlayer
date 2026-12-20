@@ -2,7 +2,12 @@ package ffmpeg
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,7 +27,16 @@ func TestCache(t *testing.T) {
 		}
 		a, b, d := CacheKey{"video-a", 384}, CacheKey{"video-a", 385}, CacheKey{"video-b", 384}
 		thumb := func(key CacheKey) []model.Thumbnail {
-			return []model.Thumbnail{{RealTime: 0.125, Width: key.Width, Height: 256, RGBA: bytes.Repeat([]byte{6, 7, 8, 255}, key.Width*256)}}
+			// High-entropy opaque pixels keep each compressed entry between
+			// one third and one half of the budget, exercising real eviction.
+			const height = 320
+			pixels := make([]byte, key.Width*height*4)
+			random := rand.NewChaCha8([32]byte{})
+			_, _ = random.Read(pixels)
+			for i := 3; i < len(pixels); i += 4 {
+				pixels[i] = 255
+			}
+			return []model.Thumbnail{{RealTime: 0.125, Width: key.Width, Height: height, RGBA: pixels}}
 		}
 		for _, k := range []CacheKey{a, b} {
 			if err := c.Store(k, thumb(k)); err != nil {
@@ -50,7 +64,7 @@ func TestCache(t *testing.T) {
 			t.Fatalf("recent width hit=%v err=%v", ok, err)
 		}
 		m := c.Manager()
-		if size, err := m.SizeBytes(); err != nil || size < 2*384*256*4 || size > 1<<20 {
+		if size, err := m.SizeBytes(); err != nil || size <= 2*(1<<20)/3 || size > 1<<20 {
 			t.Fatalf("cache size %d: %v", size, err)
 		}
 		if err := m.Clear(); err != nil {
@@ -102,7 +116,7 @@ func TestCacheRecovery(t *testing.T) {
 		}
 		c := m.Cache()
 		key := CacheKey{"recover-video", 2}
-		thumbs := []model.Thumbnail{{RealTime: 1.5, Width: 2, Height: 1, RGBA: []byte{0, 0, 0, 255, 16, 32, 64, 255}}}
+		thumbs := []model.Thumbnail{{RealTime: 1.5, Width: 2, Height: 1, RGBA: []byte{0, 0, 0, 255, 16, 32, 64, 127}}}
 		if err := c.Store(key, thumbs); err != nil {
 			t.Fatal(err)
 		}
@@ -148,6 +162,95 @@ func TestCacheLimits(t *testing.T) {
 		}
 		if _, ok, err := c.Lookup(key); ok || err != nil {
 			t.Fatalf("disabled cache hit=%v err=%v", ok, err)
+		}
+	})
+}
+
+func TestRetinaCache(t *testing.T) {
+	t.Run("user revisits a full Retina timeline within the compressed cache budget", func(t *testing.T) {
+		// Given a video with 100 keyframes and a cache far smaller than the decoded timeline.
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		dir := t.TempDir()
+		clip := filepath.Join(dir, "clip.mp4")
+		makeMedia(t, ctx, "-f", "lavfi", "-i", "testsrc2=s=640x360:r=8:d=12.5", "-c:v", "mpeg4", "-g", "1", clip)
+		cacheDir := filepath.Join(dir, "cache")
+		cache, err := NewThumbnailCache(cacheDir, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := NewCacheKey(clip, 640)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first model.Thumbnail
+		batch, err := NewController().StreamThumbnails(ctx, clip, 640, 100, func(thumbs []model.Thumbnail, _ float64) {
+			if first.RGBA == nil && len(thumbs) > 0 {
+				first = thumbs[0]
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cache.StoreBatch(key, batch); err != nil {
+			t.Fatal(err)
+		}
+		// When the user reopens the video in this session and in a new session.
+		reopened, err := NewThumbnailCache(cacheDir, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []*ThumbnailCache{cache, reopened} {
+			got, hit, err := c.Lookup(key)
+			// Then both reads return all 100 full-size previews with no re-encoding.
+			if err != nil || !hit || len(got) != 100 {
+				t.Fatalf("HD cache hit=%t previews=%d err=%v", hit, len(got), err)
+			}
+			for i, thumb := range got {
+				if thumb.Width != 640 || thumb.Height != 360 || len(thumb.RGBA) != 640*360*4 || thumb.RealTime != float64(i)/8 {
+					t.Fatalf("invalid cached preview %d: %dx%d at %f", i, thumb.Width, thumb.Height, thumb.RealTime)
+				}
+			}
+			if !bytes.Equal(got[0].RGBA, first.RGBA) {
+				t.Fatal("cache changed the original preview pixels")
+			}
+			got[0].RGBA[0] ^= 255
+		}
+		size, err := cache.SizeBytes()
+		if err != nil || size <= 0 || size >= int64(100*640*360*4)/8 {
+			t.Fatalf("compressed size=%d err=%v", size, err)
+		}
+		// Inspect the in-memory budget as well as disk size to catch RGBA retention.
+		if bytes := cache.memorySize; bytes != size || len(cache.memory) != 1 {
+			t.Fatalf("memory tier=%d bytes across %d entries, disk=%d bytes", bytes, len(cache.memory), size)
+		}
+		t.Logf("100 Retina JPEG previews occupy %d bytes", size)
+	})
+
+	t.Run("user upgrades with a matching-width cache entry from the old pipeline", func(t *testing.T) {
+		// Given the v1 on-disk format for a video with the same requested width.
+		dir := t.TempDir()
+		key := CacheKey{"existing-video", 640}
+		oldName := fmt.Sprintf("%x.beethumb", sha256.Sum256([]byte("640:existing-video")))
+		pixels := make([]byte, 640*360*4)
+		legacy := []byte("BEETHMB\x01")
+		legacy = binary.LittleEndian.AppendUint32(legacy, 1)
+		legacy = binary.LittleEndian.AppendUint32(legacy, 640)
+		legacy = binary.LittleEndian.AppendUint32(legacy, 360)
+		legacy = binary.LittleEndian.AppendUint64(legacy, 0)
+		legacy = append(legacy, pixels...)
+		if err := os.WriteFile(filepath.Join(dir, oldName), legacy, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cache, err := NewThumbnailCache(dir, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// When the upgraded player requests a preview.
+		_, hit, err := cache.Lookup(key)
+		// Then it sees a cache miss and can extract an HD replacement.
+		if err != nil || hit {
+			t.Fatalf("legacy cache hit=%t err=%v", hit, err)
 		}
 	})
 }

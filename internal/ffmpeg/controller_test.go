@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +108,98 @@ func TestTimeline(t *testing.T) {
 		// Then the original JPEG is returned without treating it as video.
 		if err != nil || mime != "image/jpeg" || !bytes.Equal(data, buf.Bytes()) {
 			t.Fatalf("artwork mime=%s bytes=%d err=%v", mime, len(data), err)
+		}
+	})
+}
+
+func TestRetinaTimeline(t *testing.T) {
+	for _, tc := range []struct {
+		name, size string
+		w, h       int
+	}{
+		{"user previews 1080p video at Retina resolution", "1920x1080", 640, 360},
+		{"user previews portrait video at Retina resolution", "1080x1920", 360, 640},
+		{"user previews a low-resolution video at its native size", "320x240", 320, 240},
+		{"user previews widescreen video with non-square source pixels", "720x480", 640, 360},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Given a real video with the specified source dimensions and a 16:9
+			// display aspect where the source uses non-square pixels.
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			path := filepath.Join(t.TempDir(), "clip.mp4")
+			args := []string{"-f", "lavfi", "-i", "testsrc2=size=" + tc.size + ":rate=1:duration=1"}
+			if tc.size == "720x480" {
+				args = append(args, "-vf", "setsar=32/27")
+			}
+			makeMedia(t, ctx, append(args, "-c:v", "mpeg4", path)...)
+			// When the user asks for a Retina timeline preview.
+			thumbs, err := NewController().GenerateThumbnails(ctx, path, 640, 1, nil)
+			// Then the preview fits the Retina target without changing the
+			// display aspect ratio or enlarging small source frames.
+			if err != nil || len(thumbs) != 1 {
+				t.Fatalf("previews=%d err=%v", len(thumbs), err)
+			}
+			if got := thumbs[0]; got.Width != tc.w || got.Height != tc.h || len(got.RGBA) != tc.w*tc.h*4 {
+				t.Fatalf("preview=%dx%d (%d bytes), want %dx%d", got.Width, got.Height, len(got.RGBA), tc.w, tc.h)
+			}
+		})
+	}
+}
+
+func TestRetinaExtractionQualityAndPriority(t *testing.T) {
+	t.Run("user gets detailed previews from one low-priority extraction", func(t *testing.T) {
+		// Given a detailed 1080p clip and a reference JPEG produced by real FFmpeg.
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		dir := t.TempDir()
+		clip, reference := filepath.Join(dir, "clip.mp4"), filepath.Join(dir, "reference.jpg")
+		makeMedia(t, ctx, "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=8:d=1", "-c:v", "mpeg4", "-g", "1", clip)
+		makeMedia(t, ctx, "-i", clip, "-vf", "scale=640:360:flags=lanczos,setsar=1", "-frames:v", "1",
+			"-c:v", "mjpeg", "-q:v", "2", "-qmin", "2", "-qmax", "3", "-pix_fmt", "yuvj444p", "-threads:v", "1", reference)
+		want, err := os.ReadFile(reference)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := NewController()
+		runs := filepath.Join(dir, "runs")
+		if runtime.GOOS != "windows" {
+			bin, err := findExecutable("ffmpeg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("BEEPLAYER_TEST_FFMPEG", bin)
+			t.Setenv("BEEPLAYER_TEST_FFMPEG_RUNS", runs)
+			c.FFmpeg = filepath.Join(dir, "ffmpeg-launcher")
+			// Observe the actual process priority before replacing this launcher
+			// with the real encoder in the same process.
+			const launcher = "#!/bin/sh\nps -o nice= -p \"$$\" >> \"$BEEPLAYER_TEST_FFMPEG_RUNS\" || exit 1\nexec \"$BEEPLAYER_TEST_FFMPEG\" \"$@\"\n"
+			if err := os.WriteFile(c.FFmpeg, []byte(launcher), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// When the user requests multiple timeline previews.
+		batch, err := c.StreamThumbnails(ctx, clip, 640, 8, nil)
+		// Then all frames arrive in one pass, with Lanczos and JPEG quality 2.
+		if err != nil || len(batch.frames) != 8 {
+			t.Fatalf("preview count=%d err=%v", len(batch.frames), err)
+		}
+		if !bytes.Equal(batch.frames[0].data, want) {
+			t.Fatal("preview JPEG differs from the Lanczos quality-2 reference")
+		}
+		if runtime.GOOS != "windows" {
+			data, err := os.ReadFile(runs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Fields(string(data))
+			if len(lines) != 1 {
+				t.Fatalf("expected one FFmpeg process, observed %d", len(lines))
+			}
+			priority, err := strconv.Atoi(lines[0])
+			if err != nil || priority < 10 {
+				t.Fatalf("FFmpeg niceness=%q, expected at least 10", lines[0])
+			}
 		}
 	})
 }

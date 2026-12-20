@@ -19,6 +19,10 @@ const (
 	thumbnailPeekPillHeight  = float32(28)
 	thumbnailPeekChapterMaxW = float32(210)
 	thumbnailPeekEdgeMargin  = float32(12)
+	thumbnailPeekDefaultW    = float32(280)
+	thumbnailPeekMaxW        = float32(360)
+	thumbnailPeekMinH        = float32(48)
+	thumbnailPeekMaxH        = float32(210)
 )
 
 var (
@@ -55,10 +59,52 @@ type ThumbnailPeekState struct {
 type ThumbnailPeekProps struct {
 	State          func() ThumbnailPeekState
 	ContainerWidth func() float32
-	ThumbWidth     func() float32 // configured thumbnail width (default 160)
+	ThumbWidth     func() float32 // configured thumbnail width (floored at 280px for crisp desktop preview)
 	ShowThumbnail  func() bool
 	UseLiquidGlass func() bool
 	Palette        func() theme.Palette
+}
+
+// ThumbnailPeekSize computes the display (width, height) of the floating thumbnail frame.
+// It uses a generous minimum display width of 280px (respecting larger configured widths
+// up to 360px), clamps width cleanly to containerWidth - 24 on narrow/portrait stages,
+// and caps height at 210px while preserving the thumbnail's aspect ratio.
+func ThumbnailPeekSize(configuredW, containerW float32, thumb *model.Thumbnail) (float32, float32) {
+	targetW := configuredW
+	if targetW < thumbnailPeekDefaultW {
+		targetW = thumbnailPeekDefaultW
+	}
+	if targetW > thumbnailPeekMaxW {
+		targetW = thumbnailPeekMaxW
+	}
+	maxStageW := float32(0)
+	if containerW > 2*thumbnailPeekEdgeMargin {
+		maxStageW = containerW - 2*thumbnailPeekEdgeMargin
+		if targetW > maxStageW {
+			targetW = maxStageW
+		}
+	}
+
+	aspect := float32(9) / float32(16)
+	if hasValidThumbnail(thumb) {
+		aspect = float32(thumb.Height) / float32(thumb.Width)
+	}
+	w := targetW
+	h := w * aspect
+	if h > thumbnailPeekMaxH {
+		h = thumbnailPeekMaxH
+		if aspect > 0 {
+			w = h / aspect
+		}
+	}
+	if h < thumbnailPeekMinH {
+		h = thumbnailPeekMinH
+	}
+	if maxStageW > 0 && w > maxStageW {
+		w = maxStageW
+		h = max(thumbnailPeekMinH, min(thumbnailPeekMaxH, w*aspect))
+	}
+	return w, h
 }
 
 // TimePreviewProps configures the standalone TimePreviewView floating pill.
@@ -203,13 +249,17 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		}
 		return ThumbnailPeekState{}
 	}
-	getThumbW := func() float32 {
+	getConfiguredThumbW := func() float32 {
 		if props.ThumbWidth != nil {
-			if w := props.ThumbWidth(); w >= 60 {
-				return min(360, w)
-			}
+			return props.ThumbWidth()
 		}
-		return 160
+		return thumbnailPeekDefaultW
+	}
+	getContainerW := func() float32 {
+		if props.ContainerWidth != nil {
+			return props.ContainerWidth()
+		}
+		return 0
 	}
 	showThumbFrame := func() bool {
 		if props.ShowThumbnail != nil && !props.ShowThumbnail() {
@@ -221,13 +271,17 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		return showThumbFrame() && hasValidThumbnail(getState().Thumbnail)
 	}
 	computeThumbSize := func(st ThumbnailPeekState) (float32, float32) {
-		thumbW := getThumbW()
-		thumbH := thumbW * 9 / 16
-		if hasValidThumbnail(st.Thumbnail) {
-			aspect := float32(st.Thumbnail.Height) / float32(st.Thumbnail.Width)
-			thumbH = max(48, min(220, thumbW*aspect))
+		w, h := ThumbnailPeekSize(getConfiguredThumbW(), getContainerW(), st.Thumbnail)
+		// Prevent clipping off the top of very short windows while preserving aspect ratio.
+		if st.AnchorY > 0 {
+			availH := st.AnchorY - thumbnailPeekStackGap - thumbnailPeekPillHeight - 18
+			if availH >= thumbnailPeekMinH && h > availH {
+				scale := availH / h
+				h = availH
+				w *= scale
+			}
 		}
-		return thumbW, thumbH
+		return w, h
 	}
 
 	var cachedThumb *model.Thumbnail

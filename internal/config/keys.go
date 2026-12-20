@@ -293,7 +293,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyEnableThumbnailPreview:                  true,
 	KeyMaxThumbnailPreviewCacheSize:            500,
 	KeyEnableThumbnailForRemoteFiles:           false,
-	KeyThumbnailWidth:                          120,
+	KeyThumbnailWidth:                          320,
 	KeyAutoSwitchToMusicMode:                   true,
 	KeyMusicModeShowPlaylist:                   false,
 	KeyMusicModeShowAlbumArt:                   true,

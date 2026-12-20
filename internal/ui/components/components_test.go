@@ -186,6 +186,188 @@ func TestPlaySliderInteractionSeekHoverAndLoopDrag(t *testing.T) {
 	}
 }
 
+func TestPlaySliderChapterSegmentsGeometryAndHoverPopUp(t *testing.T) {
+	// 1. 0 or 1 chapter, or duration <= 0 -> single continuous segment [0, trackW]
+	for _, tc := range []struct {
+		name     string
+		chapters []model.Chapter
+		dur      float64
+	}{
+		{"nil chapters", nil, 120},
+		{"single chapter", []model.Chapter{{Index: 0, Title: "Only", Time: 0}}, 120},
+		{"zero duration", []model.Chapter{{Index: 0, Time: 0}, {Index: 1, Time: 30}}, 0},
+	} {
+		segs := ChapterSegments(tc.chapters, tc.dur, 400, 3)
+		if len(segs) != 1 || segs[0].X != 0 || math.Abs(float64(segs[0].Width-400)) > 0.01 {
+			t.Fatalf("%s: expected single [0, 400] segment, got %+v", tc.name, segs)
+		}
+	}
+
+	// 2. Multiple chapters (unsorted + duplicate + out-of-range) -> crisp non-overlapping segments
+	chapters := []model.Chapter{
+		{Index: 2, Title: "Act II", Time: 60},
+		{Index: 0, Title: "Intro", Time: 0},
+		{Index: 1, Title: "Act I (old)", Time: 25},
+		{Index: 1, Title: "Act I", Time: 25},
+		{Index: 3, Title: "Past End", Time: 120},
+	}
+	segs := ChapterSegments(chapters, 100, 400, 3)
+	if len(segs) != 3 {
+		t.Fatalf("expected 3 deduplicated segments, got %d: %+v", len(segs), segs)
+	}
+	if segs[0].StartTime != 0 || segs[0].EndTime != 25 || segs[0].Title != "Intro" ||
+		segs[1].StartTime != 25 || segs[1].EndTime != 60 || segs[1].Title != "Act I" ||
+		segs[2].StartTime != 60 || segs[2].EndTime != 100 || segs[2].Title != "Act II" {
+		t.Fatalf("unexpected segment times/titles: %+v", segs)
+	}
+	if segs[0].X != 0 {
+		t.Fatalf("expected first segment X=0, got %v", segs[0].X)
+	}
+	last := segs[len(segs)-1]
+	if math.Abs(float64(last.X+last.Width-400)) > 0.05 {
+		t.Fatalf("expected last segment to reach trackW=400, got %.3f", last.X+last.Width)
+	}
+	for i := 0; i < len(segs)-1; i++ {
+		if segs[i].Width <= 0 {
+			t.Fatalf("segment %d has non-positive width: %+v", i, segs[i])
+		}
+		if segs[i].X+segs[i].Width+3 > segs[i+1].X+0.01 {
+			t.Fatalf("segments %d and %d overlap or violate gap=3: %+v vs %+v", i, i+1, segs[i], segs[i+1])
+		}
+	}
+
+	// 3. Ultra-short chapter & dense narrow track safety: no negative or zero-width segments
+	ultraShort := []model.Chapter{
+		{Index: 0, Title: "Tiny", Time: 0},
+		{Index: 1, Title: "Main", Time: 0.01},
+		{Index: 2, Title: "Outro", Time: 500},
+	}
+	shortSegs := ChapterSegments(ultraShort, 1000, 400, 3)
+	if len(shortSegs) != 3 {
+		t.Fatalf("expected 3 segments for ultra-short test, got %d", len(shortSegs))
+	}
+	for i, seg := range shortSegs {
+		if seg.Width <= 0 {
+			t.Fatalf("ultra-short segment %d disappeared: %+v", i, seg)
+		}
+		if i+1 < len(shortSegs) && seg.X+seg.Width+3 > shortSegs[i+1].X+0.01 {
+			t.Fatalf("ultra-short gap violated between %d and %d: %+v vs %+v", i, i+1, seg, shortSegs[i+1])
+		}
+	}
+
+	many := make([]model.Chapter, 40)
+	for i := range many {
+		many[i] = model.Chapter{Index: i, Time: float64(i) * 10}
+	}
+	narrowSegs := ChapterSegments(many, 400, 60, 3)
+	if len(narrowSegs) != 40 {
+		t.Fatalf("expected 40 segments on narrow track, got %d", len(narrowSegs))
+	}
+	for i, seg := range narrowSegs {
+		if seg.Width <= 0 {
+			t.Fatalf("narrow segment %d has non-positive width: %+v", i, seg)
+		}
+		if i+1 < len(narrowSegs) && seg.X+seg.Width > narrowSegs[i+1].X+0.01 {
+			t.Fatalf("narrow segments %d and %d overlap: %+v vs %+v", i, i+1, seg, narrowSegs[i+1])
+		}
+	}
+
+	// 4. Hovered chapter index detection + segment height expansion math
+	if got := HoveredChapterSegmentIndex(segs, segs[1].X+segs[1].Width/2); got != 1 {
+		t.Fatalf("expected hovered index 1, got %d", got)
+	}
+	if got := HoveredChapterSegmentIndex(segs, segs[2].X+1); got != 2 {
+		t.Fatalf("expected hovered index 2, got %d", got)
+	}
+	hoveredH := ChapterSegmentHeight(1, 3, 1, -1, 1, 1)
+	unhoveredH := ChapterSegmentHeight(2, 3, 1, -1, 1, 1)
+	if hoveredH <= unhoveredH+1.5 {
+		t.Fatalf("expected hovered chapter taller than non-hovered: hovered=%.2f unhovered=%.2f", hoveredH, unhoveredH)
+	}
+
+	// 5. Rendered verification: transparent chapter gap + taller pixel height on hovered segment
+	renderChapters := []model.Chapter{
+		{Index: 0, Title: "Part 1", Time: 0},
+		{Index: 1, Title: "Part 2", Time: 30},
+		{Index: 2, Title: "Part 3", Time: 70},
+	}
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0)), s.Padding(12)).Children(func() {
+			PlaySlider(PlaySliderProps{
+				Position:     func() float64 { return 80 },
+				Duration:     func() float64 { return 100 },
+				Buffered:     func() float64 { return 90 },
+				Chapters:     func() []model.Chapter { return renderChapters },
+				ShowChapters: func() bool { return false }, // YouTube segments render even when legacy ShowChapters is false
+				Palette:      func() theme.Palette { return theme.Dark },
+			})
+		})
+	}, 424, 64)
+	t.Cleanup(tt.Close)
+
+	box, ok := tt.Find("Playback Position")
+	if !ok {
+		t.Fatal("Playback Position slider not found")
+	}
+	rSegs := ChapterSegments(renderChapters, 100, box.W, playSliderChapterGap)
+	if len(rSegs) != 3 {
+		t.Fatalf("expected 3 rendered segments, got %d", len(rSegs))
+	}
+
+	// Hover Chapter 1 (middle segment) and let animation settle
+	ch1MidX := box.X + rSegs[1].X + rSegs[1].Width/2
+	ch0MidX := box.X + rSegs[0].X + rSegs[0].Width/2
+	gap01X := box.X + rSegs[0].X + rSegs[0].Width + (rSegs[1].X-(rSegs[0].X+rSegs[0].Width))/2
+	tt.MoveTo(ui.Point{X: ch1MidX, Y: box.Y + box.H/2})
+	tt.Advance(250 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected zero idle animation ticks after PlaySlider hover settles")
+	}
+
+	img := tt.Image()
+	if img == nil {
+		t.Fatal("expected rendered slider frame")
+	}
+	countBrightRows := func(px int) int {
+		rows := 0
+		for y := int(box.Y); y < int(box.Y+box.H); y++ {
+			c := img.RGBAAt(px, y)
+			if c.R > 40 || c.G > 40 || c.B > 40 {
+				rows++
+			}
+		}
+		return rows
+	}
+
+	// Inter-chapter gap between Chapter 0 and Chapter 1 must remain transparent (pure black bg)
+	if gapRows := countBrightRows(int(math.Round(float64(gap01X)))); gapRows != 0 {
+		t.Fatalf("expected transparent gap at x=%.1f, got %d lit rows", gap01X, gapRows)
+	}
+	// Hovered Chapter 1 must render noticeably taller than non-hovered Chapter 0
+	ch0Rows := countBrightRows(int(math.Round(float64(ch0MidX))))
+	ch1Rows := countBrightRows(int(math.Round(float64(ch1MidX))))
+	if ch1Rows <= ch0Rows+1 {
+		t.Fatalf("expected hovered chapter 1 taller than non-hovered chapter 0: ch0=%dpx ch1=%dpx", ch0Rows, ch1Rows)
+	}
+
+	// Move hover to Chapter 0 -> Chapter 0 pops up while Chapter 1 shrinks back
+	tt.MoveTo(ui.Point{X: ch0MidX, Y: box.Y + box.H/2})
+	tt.Advance(250 * time.Millisecond)
+	img = tt.Image()
+	ch0RowsAfter := countBrightRows(int(math.Round(float64(ch0MidX))))
+	ch1RowsAfter := countBrightRows(int(math.Round(float64(ch1MidX))))
+	if ch0RowsAfter <= ch1RowsAfter+1 {
+		t.Fatalf("expected hovered chapter 0 taller after hover move: ch0=%dpx ch1=%dpx", ch0RowsAfter, ch1RowsAfter)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
 func TestVolumeControlIconsAndMaxVolume1000(t *testing.T) {
 	if got := VolumeIconName(0, false); got != "volume-mute" {
 		t.Errorf("vol 0: got %q", got)
@@ -418,6 +600,119 @@ func TestThumbnailPeekClampAndRender(t *testing.T) {
 	}
 	if _, ok := tt.Find("Time Preview Pill"); !ok {
 		t.Fatal("expected standalone Time Preview Pill when ShowThumbnail is false")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestThumbnailPeekSizingLandscapePortraitAndNarrow(t *testing.T) {
+	makeThumb := func(w, h int) *model.Thumbnail {
+		rgba := make([]byte, w*h*4)
+		for i := 0; i < len(rgba); i += 4 {
+			rgba[i], rgba[i+1], rgba[i+2], rgba[i+3] = 50, 140, 200, 255
+		}
+		return &model.Thumbnail{RealTime: 42, Width: w, Height: h, RGBA: rgba}
+	}
+	landscape := makeThumb(16, 9)
+	portrait := makeThumb(9, 16)
+
+	// 1. Pure sizing math: legacy config (120/160) upgraded to ~280x158 for 16:9
+	lw, lh := ThumbnailPeekSize(120, 1280, landscape)
+	if math.Abs(float64(lw-280)) > 0.5 || math.Abs(float64(lh-157.5)) > 0.5 {
+		t.Fatalf("expected legacy landscape ~280x157.5, got %.1fx%.1f", lw, lh)
+	}
+	// Default 320px config -> 320x180
+	dw, dh := ThumbnailPeekSize(320, 1280, landscape)
+	if math.Abs(float64(dw-320)) > 0.5 || math.Abs(float64(dh-180)) > 0.5 {
+		t.Fatalf("expected 320px landscape 320x180, got %.1fx%.1f", dw, dh)
+	}
+	// Portrait 9:16 -> height capped at <= 210 while preserving portrait aspect ratio
+	pw, ph := ThumbnailPeekSize(320, 1280, portrait)
+	if ph > 210.01 || ph < 209 || pw >= ph {
+		t.Fatalf("expected portrait height capped at 210 with portrait aspect, got %.1fx%.1f", pw, ph)
+	}
+	// Narrow stage -> width clamped cleanly to <= stageW - 24
+	nw, nh := ThumbnailPeekSize(320, 240, landscape)
+	if nw > 240-24+0.01 || nw < 215 || math.Abs(float64(nh-nw*9/16)) > 0.5 {
+		t.Fatalf("expected narrow stage width <= 216 (stageW-24), got %.1fx%.1f", nw, nh)
+	}
+
+	// 2. Rendered portrait preview on tall window: height <= 210, white border + chapter pill below
+	stageW := ui.NewSignal(float32(520))
+	state := ui.NewSignalFunc(ThumbnailPeekState{
+		Visible:      true,
+		TimeSec:      524, // 08:44
+		AnchorX:      260,
+		AnchorY:      320,
+		Thumbnail:    landscape,
+		ChapterTitle: "Intro: three demos",
+	}, nil)
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(10, 10, 12))).Children(func() {
+			ThumbnailPeekView(ThumbnailPeekProps{
+				State:          state.Get,
+				ContainerWidth: stageW.Get,
+				ThumbWidth:     func() float32 { return 160 }, // legacy preference
+				ShowThumbnail:  func() bool { return true },
+			})
+		})
+	}, 520, 360)
+	t.Cleanup(tt.Close)
+
+	tt.Advance(400 * time.Millisecond)
+	frameBox, okF := tt.Find("Thumbnail Preview Frame")
+	pillBox, okP := tt.Find("Time Preview Pill")
+	if !okF || !okP {
+		t.Fatalf("missing frame (%v) or pill (%v)", okF, okP)
+	}
+	if math.Abs(float64(frameBox.W-280)) > 1.5 || math.Abs(float64(frameBox.H-157.5)) > 1.5 {
+		t.Fatalf("expected rendered landscape frame ~280x157.5, got %.1fx%.1f", frameBox.W, frameBox.H)
+	}
+	if math.Abs(float64(pillBox.Y-(frameBox.Y+frameBox.H)-thumbnailPeekStackGap)) > 1.5 {
+		t.Fatalf("expected 8px gap between frame and pill, got frame=%+v pill=%+v", frameBox, pillBox)
+	}
+
+	// Switch to portrait thumbnail -> height capped <= 210 and stays well-proportioned
+	state.Set(ThumbnailPeekState{
+		Visible:      true,
+		TimeSec:      524,
+		AnchorX:      260,
+		AnchorY:      320,
+		Thumbnail:    portrait,
+		ChapterTitle: "Portrait Clip",
+	})
+	tt.Frame()
+	pFrame, ok := tt.Find("Thumbnail Preview Frame")
+	if !ok {
+		t.Fatal("missing portrait Thumbnail Preview Frame")
+	}
+	if pFrame.H > 210.5 || pFrame.W >= pFrame.H {
+		t.Fatalf("expected portrait frame height <= 210 and W < H, got %.1fx%.1f", pFrame.W, pFrame.H)
+	}
+
+	// Switch to narrow stage width (240px) with landscape thumbnail -> clamped <= 216px
+	stageW.Set(240)
+	state.Set(ThumbnailPeekState{
+		Visible:      true,
+		TimeSec:      524,
+		AnchorX:      120,
+		AnchorY:      320,
+		Thumbnail:    landscape,
+		ChapterTitle: "Narrow",
+	})
+	tt.Frame()
+	nFrame, ok := tt.Find("Thumbnail Preview Frame")
+	if !ok {
+		t.Fatal("missing narrow Thumbnail Preview Frame")
+	}
+	if nFrame.W > 240-24+0.5 {
+		t.Fatalf("expected narrow frame width <= 216, got %.1f", nFrame.W)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

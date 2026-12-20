@@ -1238,154 +1238,134 @@ func newRealSidebarTestMainWindow(t *testing.T) (*MainWindow, *player.Core, *con
 }
 
 func TestSidebarCaseAWindowExpandZeroVideoShrinkAndSmoothOpenClose(t *testing.T) {
-	for _, asyncResize := range []bool{false, true} {
-		name := "sync_native_resize"
-		if asyncResize {
-			name = "async_native_resize"
+	t.Run("user opens and closes a drawer in lockstep with the window edge", func(t *testing.T) {
+		// Given an 800 DIP video stage and room to add a 300 DIP drawer.
+		mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
+		if err := cfg.Set(config.KeyEnableControlBarAutoHide, false); err != nil {
+			t.Fatal(err)
 		}
-		t.Run(name, func(t *testing.T) {
-			mw, _, _, ctrl := newRealSidebarTestMainWindow(t)
+		ctrl.SetTrailingWidth(300)
+		fw := &fakeAspectWindow{
+			bounds:      mygo.Rectangle{X: 120, Y: 100, Width: 800, Height: 450},
+			workArea:    mygo.Rectangle{Width: 1440, Height: 900},
+			asyncResize: true,
+			liveKnown:   true,
+		}
+		mw.aspect.hostWin = fw
+		tt := ui.NewTester(mw.View, 800, 450)
+		t.Cleanup(tt.Close)
+		fw.onApply = func(r mygo.Rectangle) { tt.Resize(float32(r.Width), float32(r.Height)) }
 
-			var tt *ui.Tester
-			fw := &fakeAspectWindow{
-				bounds:      mygo.Rectangle{X: 120, Y: 100, Width: 800, Height: 450},
-				workArea:    mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
-				asyncResize: asyncResize,
-				onApply: func(r mygo.Rectangle) {
-					if tt != nil {
-						tt.Resize(float32(r.Width), float32(r.Height))
-					}
-				},
+		checkFrame := func(width int) {
+			t.Helper()
+			// Deliver the intermediate geometry the window system reports to MyGo.
+			fw.bounds.Width = width
+			mw.handleWindowResize(fw)
+			tt.Resize(float32(width), 450)
+			stage, _ := tt.Find("Video Stage")
+			slot, _ := tt.Find("Sidebar Slot")
+			revealed := float32(width - 800)
+			if stage.W != 800 || slot.W != revealed || slot.X != stage.X+stage.W || stage.W+slot.W != float32(width) {
+				t.Fatalf("viewport %d: stage=%+v slot=%+v, want contiguous 800 | %g", width, stage, slot, revealed)
 			}
-			mw.aspect.hostWin = fw
-
-			tt = ui.NewTester(mw.View, 800, 450)
-			t.Cleanup(tt.Close)
-
-			stage0, ok := tt.Find("Video Stage")
-			if !ok || math.Abs(float64(stage0.W-800)) > 0.5 {
-				t.Fatalf("initial Video Stage = %+v ok=%v, want W=800", stage0, ok)
-			}
-
-			// 1. OPEN: Video Stage must NEVER shrink below 800 on ANY frame, and slide+fade must visibly animate.
-			ctrl.Show(appuib.SidebarAudio)
-			tt.Frame()
-
-			var seenMidOpenAnim bool
-			for step := 0; step < 20; step++ {
-				if asyncResize && step == 2 {
-					fw.FlushPendingResize()
-				}
-				stage, ok := tt.Find("Video Stage")
-				if !ok {
-					t.Fatalf("open step %d: Video Stage missing", step)
-				}
-				if stage.W < 799.5 {
-					t.Fatalf("open step %d: Video Stage SHRANK to %.2f (< 800)!", step, stage.W)
-				}
-				if stage.W > 800.5 {
-					t.Fatalf("open step %d: Video Stage JUMPED wider to %.2f (> 800)!", step, stage.W)
-				}
+			if revealed > 0 {
+				surface, ok := tt.Find("Trailing Sidebar Surface")
 				snap := ctrl.TransitionSnapshot()
-				if !snap.WaitingExpand && snap.Opacity > 0.05 && snap.Opacity < 0.95 && snap.SlideX > 0.5 && snap.SlideX < 27.5 {
-					seenMidOpenAnim = true
+				if !ok || surface.X != slot.X || surface.W != 300 ||
+					math.Abs(float64(snap.Opacity-(0.88+0.12*revealed/300))) > 0.001 {
+					t.Fatalf("viewport %d: surface=%+v transition=%+v", width, surface, snap)
 				}
-				tt.Advance(16 * time.Millisecond)
 			}
-			if !seenMidOpenAnim {
-				t.Fatalf("expected real mid-open slide+fade animation frames in Case A, final snap=%+v", ctrl.TransitionSnapshot())
-			}
+		}
 
-			// Settled open state: window=1160, Video Stage=800, Trailing Sidebar=360, zero idle timers.
-			tt.Advance(100 * time.Millisecond)
-			if fw.bounds.Width != 1160 {
-				t.Fatalf("settled open window width = %d, want 1160", fw.bounds.Width)
-			}
-			stageOpen, _ := tt.Find("Video Stage")
-			sbOpen, okSB := tt.Find("Trailing Sidebar")
-			if !okSB || math.Abs(float64(stageOpen.W-800)) > 0.5 || math.Abs(float64(sbOpen.W-360)) > 0.5 {
-				t.Fatalf("settled open split: stage=%+v sb=%+v ok=%v, want 800 | 360", stageOpen, sbOpen, okSB)
-			}
-			if tt.Animating() {
-				t.Fatal("expected zero animation ticks after Case A open settled")
-			}
+		// When the user opens the drawer, then each revealed pixel fills the new window area.
+		ctrl.Show(appuib.SidebarAudio)
+		tt.Frame()
+		for _, width := range []int{800, 860, 950, 1040, 1100} {
+			checkFrame(width)
+		}
+		fw.FlushPendingResize()
+		if fw.bounds.Width != 1100 || !ctrl.TransitionSnapshot().Settled {
+			t.Fatalf("open did not settle at 1100: bounds=%+v sidebar=%+v", fw.bounds, ctrl.TransitionSnapshot())
+		}
 
-			// 2. CLOSE: Window stays at 1160 while slide-out + fade-out plays, Video Stage stays 800,
-			// then window shrinks cleanly back to 800 atomically when close completes.
-			ctrl.HideAll()
-			tt.Frame()
+		// When the user closes it, then the same seam stays fixed until the content is hidden.
+		ctrl.HideAll()
+		tt.Frame()
+		for _, width := range []int{1100, 1000, 880, 800} {
+			checkFrame(width)
+		}
+		fw.FlushPendingResize()
+		if _, mounted := tt.Find("Trailing Sidebar"); mounted {
+			t.Fatal("closed sidebar is still mounted")
+		}
+		if fw.bounds.Width != 800 || !ctrl.TransitionSnapshot().Settled || tt.Timers() != 0 {
+			t.Fatalf("closed drawer did not go idle at 800: bounds=%+v timers=%d", fw.bounds, tt.Timers())
+		}
 
-			var seenMidCloseAnim bool
-			for step := 0; step < 18; step++ {
-				snap := ctrl.TransitionSnapshot()
-				if snap.Closing && snap.Opacity > 0.05 && snap.Opacity < 0.95 && snap.SlideX > 0.5 && snap.SlideX < 23.5 {
-					seenMidCloseAnim = true
-					if fw.bounds.Width != 1160 {
-						t.Fatalf("close step %d: window shrank prematurely to %d while close animation still running!", step, fw.bounds.Width)
-					}
-				}
-				if asyncResize && !snap.Closing && fw.pending != nil {
-					fw.FlushPendingResize()
-				}
-				stage, ok := tt.Find("Video Stage")
-				if !ok {
-					t.Fatalf("close step %d: Video Stage missing", step)
-				}
-				if stage.W < 799.5 {
-					t.Fatalf("close step %d: Video Stage SHRANK to %.2f during close!", step, stage.W)
-				}
-				tt.Advance(16 * time.Millisecond)
-			}
-			if asyncResize && fw.pending != nil {
-				fw.FlushPendingResize()
-				tt.Frame()
-			}
-			if !seenMidCloseAnim {
-				t.Fatalf("expected real mid-close slide+fade animation frames in Case A, final snap=%+v", ctrl.TransitionSnapshot())
-			}
+		// When the user changes direction mid-close, then the window reopens to the same size.
+		ctrl.Show(appuib.SidebarAudio)
+		tt.Frame()
+		fw.FlushPendingResize()
+		ctrl.HideAll()
+		tt.Frame()
+		checkFrame(1000)
+		ctrl.Show(appuib.SidebarPlaylist)
+		tt.Frame()
+		checkFrame(1000)
+		fw.FlushPendingResize()
+		checkFrame(1100)
+		if fw.bounds.Width != 1100 || !ctrl.TransitionSnapshot().Settled || tt.Timers() != 0 {
+			t.Fatalf("reopened drawer did not settle at 1100: bounds=%+v timers=%d", fw.bounds, tt.Timers())
+		}
+		tt.Advance(300 * time.Millisecond)
+		if tt.Animating() {
+			t.Fatal("drawer left animation ticks after the window and controls settled")
+		}
+		if u, ow := tt.Untracked(), tt.OwnedWrites(); len(u) > 0 || len(ow) > 0 {
+			t.Fatalf("reactive layout: untracked=%v owned writes=%v", u, ow)
+		}
+	})
+}
 
-			tt.Advance(100 * time.Millisecond)
-			if fw.bounds.Width != 800 {
-				t.Fatalf("settled closed window width = %d, want 800", fw.bounds.Width)
-			}
-			if _, stillOpen := tt.Find("Trailing Sidebar"); stillOpen {
-				t.Fatal("expected Trailing Sidebar unmounted after close animation settled")
-			}
-			stageClosed, _ := tt.Find("Video Stage")
-			if math.Abs(float64(stageClosed.W-800)) > 0.5 {
-				t.Fatalf("settled closed Video Stage width = %.2f, want 800", stageClosed.W)
-			}
-			if tt.Animating() {
-				t.Fatal("expected zero animation ticks after Case A close settled")
-			}
+func TestSidebarFallsBackWhenWindowManagerDeclinesFrame(t *testing.T) {
+	t.Run("user still sees the drawer when the window manager keeps its window tiled", func(t *testing.T) {
+		// Given a window manager that can decline the requested size.
+		mw, _, _, ctrl := newRealSidebarTestMainWindow(t)
+		ctrl.SetTrailingWidth(300)
+		fw := &fakeAspectWindow{
+			bounds:      mygo.Rectangle{Width: 800, Height: 450},
+			workArea:    mygo.Rectangle{Width: 1440, Height: 900},
+			asyncResize: true,
+		}
+		mw.aspect.hostWin = fw
+		tt := ui.NewTester(mw.View, 800, 450)
+		t.Cleanup(tt.Close)
 
-			// 3. Mid-close reopen interruption: never double-expands window beyond 1160 and keeps Video Stage at 800.
-			ctrl.Show(appuib.SidebarSubtitles)
-			tt.Frame()
-			if asyncResize {
-				fw.FlushPendingResize()
-			}
-			tt.Advance(300 * time.Millisecond)
-			ctrl.HideAll()
-			tt.Advance(64 * time.Millisecond) // mid-close
-			ctrl.Show(appuib.SidebarPlaylist) // interrupt close!
-			tt.Advance(300 * time.Millisecond)
-			if fw.bounds.Width != 1160 {
-				t.Fatalf("after mid-close reopen: window width = %d, want 1160 (must not double-expand)", fw.bounds.Width)
-			}
-			stageReopen, _ := tt.Find("Video Stage")
-			if math.Abs(float64(stageReopen.W-800)) > 0.5 {
-				t.Fatalf("after mid-close reopen: Video Stage width = %.2f, want 800", stageReopen.W)
-			}
+		// When the user opens the sidebar but the viewport does not grow.
+		ctrl.Show(appuib.SidebarAudio)
+		tt.Frame()
+		start, _ := tt.Find("Video Stage")
+		if start.W != 800 {
+			t.Fatalf("stage while waiting for the native frame = %g, want 800", start.W)
+		}
+		tt.Advance(450 * time.Millisecond)
+		tt.Advance(220 * time.Millisecond)
 
-			if u := tt.Untracked(); len(u) > 0 {
-				t.Errorf("untracked reads: %v", u)
-			}
-			if ow := tt.OwnedWrites(); len(ow) > 0 {
-				t.Errorf("owned writes: %v", ow)
-			}
-		})
-	}
+		// Then the split finishes at the same window size and closes in place.
+		stage, _ := tt.Find("Video Stage")
+		slot, _ := tt.Find("Sidebar Slot")
+		if stage.W != 500 || slot.X != stage.X+stage.W || slot.W != 300 || !ctrl.TransitionSnapshot().Settled {
+			t.Fatalf("fallback split = %+v | %+v", stage, slot)
+		}
+		ctrl.HideAll()
+		tt.Frame()
+		tt.Advance(180 * time.Millisecond)
+		stage, _ = tt.Find("Video Stage")
+		if stage.W != 800 || fw.bounds.Width != 800 || !ctrl.TransitionSnapshot().Settled {
+			t.Fatalf("fallback close: stage=%+v bounds=%+v", stage, fw.bounds)
+		}
+	})
 }
 
 func TestSidebarCaseBNarrowAndFullscreenSmoothWidthTransition(t *testing.T) {
@@ -1394,8 +1374,8 @@ func TestSidebarCaseBNarrowAndFullscreenSmoothWidthTransition(t *testing.T) {
 		fullscreen bool
 		winW, winH int
 	}{
-		{name: "fullscreen", fullscreen: true, winW: 1440, winH: 900},
-		{name: "narrow_display_full_work_width", fullscreen: false, winW: 1000, winH: 540},
+		{name: "user moves the divider in fullscreen", fullscreen: true, winW: 1440, winH: 900},
+		{name: "user moves the divider when the display cannot fit the drawer", fullscreen: false, winW: 1000, winH: 540},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
@@ -1426,7 +1406,15 @@ func TestSidebarCaseBNarrowAndFullscreenSmoothWidthTransition(t *testing.T) {
 				}
 				prevStageW = stage.W
 				snap := ctrl.TransitionSnapshot()
-				if snap.SlotWidth > 10 && snap.SlotWidth < 350 && snap.Opacity > 0.05 && snap.Opacity < 0.95 {
+				slot, _ := tt.Find("Sidebar Slot")
+				if math.Abs(float64(stage.W+slot.W-float32(tc.winW))) > 0.01 || slot.X != stage.X+stage.W {
+					t.Fatalf("split has a gap: stage=%+v slot=%+v", stage, slot)
+				}
+				if snap.SlotWidth > 10 && snap.SlotWidth < 350 {
+					surface, ok := tt.Find("Trailing Sidebar Surface")
+					if !ok || surface.X != slot.X || surface.W != 360 {
+						t.Fatalf("drawer moved relative to the divider: slot=%+v surface=%+v", slot, surface)
+					}
 					seenMidOpen = true
 				}
 			}
@@ -1455,7 +1443,15 @@ func TestSidebarCaseBNarrowAndFullscreenSmoothWidthTransition(t *testing.T) {
 				}
 				prevStageW = stage.W
 				snap := ctrl.TransitionSnapshot()
-				if snap.SlotWidth > 10 && snap.SlotWidth < 350 && snap.Opacity > 0.05 && snap.Opacity < 0.95 {
+				slot, _ := tt.Find("Sidebar Slot")
+				if math.Abs(float64(stage.W+slot.W-float32(tc.winW))) > 0.01 || slot.X != stage.X+stage.W {
+					t.Fatalf("split has a gap: stage=%+v slot=%+v", stage, slot)
+				}
+				if snap.SlotWidth > 10 && snap.SlotWidth < 350 {
+					surface, ok := tt.Find("Trailing Sidebar Surface")
+					if !ok || surface.X != slot.X || surface.W != 360 {
+						t.Fatalf("drawer moved relative to the divider: slot=%+v surface=%+v", slot, surface)
+					}
 					seenMidClose = true
 				}
 			}

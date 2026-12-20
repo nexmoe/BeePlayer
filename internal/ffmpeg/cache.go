@@ -2,6 +2,9 @@ package ffmpeg
 
 import (
 	"bufio"
+	"bytes"
+	"compress/zlib"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -19,11 +22,12 @@ import (
 )
 
 const (
-	cacheMagic      = "BEETHMB\x01"
+	cacheMagic      = "BEETHMB\x02"
+	cacheVersion    = "v2-hd"
 	cacheSuffix     = ".beethumb"
 	cacheHeaderSize = len(cacheMagic) + 4
-	frameHeaderSize = 16
-	maxMemoryCache  = 32 << 20
+	frameHeaderSize = 20
+	maxMemoryCache  = 64 << 20
 )
 
 type CacheKey struct {
@@ -60,7 +64,7 @@ func (key CacheKey) name() (string, error) {
 	if key.FileHash == "" || key.Width <= 0 || uint64(key.Width) > math.MaxUint32 {
 		return "", errors.New("invalid thumbnail cache key")
 	}
-	return fmt.Sprintf("%x%s", sha256.Sum256([]byte(fmt.Sprintf("%d:%s", key.Width, key.FileHash))), cacheSuffix), nil
+	return fmt.Sprintf("%x%s", sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s", cacheVersion, key.Width, key.FileHash))), cacheSuffix), nil
 }
 
 // ThumbnailCache stores validated entries on disk and keeps a bounded subset
@@ -75,8 +79,29 @@ type ThumbnailCache struct {
 }
 
 type memoryEntry struct {
-	thumbs []model.Thumbnail
+	frames []thumbnailFrame
 	info   os.FileInfo
+}
+
+// ThumbnailBatch holds the original compressed timeline previews for caching.
+type ThumbnailBatch struct {
+	width  int
+	frames []thumbnailFrame
+}
+
+type thumbnailFrame struct {
+	timestamp float64
+	data      []byte
+	// Dimensions are carried separately for losslessly compressed RGBA.
+	width, height int
+}
+
+func (f thumbnailFrame) decode(ctx context.Context, target int) (model.Thumbnail, error) {
+	if f.width != 0 || f.height != 0 {
+		return f.decodeRGBA(target)
+	}
+	rgba, w, h, err := decodePixels(ctx, bytes.NewReader(f.data), target)
+	return model.Thumbnail{RealTime: f.timestamp, Width: w, Height: h, RGBA: rgba}, err
 }
 
 func NewThumbnailCache(dir string, maxMB int) (*ThumbnailCache, error) {
@@ -155,12 +180,20 @@ func (c *ThumbnailCache) Clear() error {
 // Lookup returns an independent copy. A corrupt disk entry is discarded and
 // treated as a miss so callers can regenerate it.
 func (c *ThumbnailCache) Lookup(key CacheKey) ([]model.Thumbnail, bool, error) {
+	return c.LookupContext(context.Background(), key)
+}
+
+// LookupContext stops decoding cached pixels when playback moves on.
+func (c *ThumbnailCache) LookupContext(ctx context.Context, key CacheKey) ([]model.Thumbnail, bool, error) {
 	name, err := key.name()
 	if err != nil {
 		return nil, false, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	path := filepath.Join(c.dir, name)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -174,37 +207,52 @@ func (c *ThumbnailCache) Lookup(key CacheKey) ([]model.Thumbnail, bool, error) {
 		return nil, false, fmt.Errorf("invalid cache entry: %s", path)
 	}
 	entry, ok := c.memory[name]
-	thumbs := entry.thumbs
+	frames := entry.frames
 	if !ok || !os.SameFile(info, entry.info) || info.ModTime() != entry.info.ModTime() || info.Size() != entry.info.Size() {
-		thumbs, err = readCache(path, key.Width, info.Size(), c.limit)
-		if err != nil {
-			c.dropMemory(name)
-			if errors.Is(err, errInvalidCache) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-				err = os.Remove(path)
-				if err == nil || errors.Is(err, os.ErrNotExist) {
-					return nil, false, nil
-				}
+		frames, err = readCache(path, info.Size(), c.limit)
+	}
+	var thumbs []model.Thumbnail
+	if err == nil {
+		thumbs = make([]model.Thumbnail, 0, len(frames))
+		for _, frame := range frames {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
 			}
-			return nil, false, err
+			thumb, decodeErr := frame.decode(ctx, key.Width)
+			if decodeErr != nil {
+				if err := ctx.Err(); err != nil {
+					return nil, false, err
+				}
+				err = errInvalidCache
+				break
+			}
+			thumbs = append(thumbs, thumb)
 		}
+	}
+	if err != nil {
+		c.dropMemory(name)
+		if errors.Is(err, errInvalidCache) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+			err = os.Remove(path)
+			if err == nil || errors.Is(err, os.ErrNotExist) {
+				return nil, false, nil
+			}
+		}
+		return nil, false, err
 	}
 	info, err = c.touch(path)
 	if err != nil {
 		return nil, false, err
 	}
-	c.keepMemory(name, thumbs, info)
-	if _, cached := c.memory[name]; cached {
-		thumbs = copyThumbs(thumbs)
-	}
+	c.keepMemory(name, frames, info)
 	return thumbs, true, nil
 }
 
+// Store caches caller-supplied RGBA previews losslessly. For previews from
+// FFmpeg, StoreBatch keeps its original JPEGs without a second encode.
 func (c *ThumbnailCache) Store(key CacheKey, thumbs []model.Thumbnail) error {
-	name, err := key.name()
-	if err != nil {
+	if _, err := key.name(); err != nil {
 		return err
 	}
-	size := int64(cacheHeaderSize)
 	if len(thumbs) == 0 || uint64(len(thumbs)) > math.MaxUint32 {
 		return errors.New("invalid thumbnail count")
 	}
@@ -212,7 +260,47 @@ func (c *ThumbnailCache) Store(key CacheKey, thumbs []model.Thumbnail) error {
 		if !validThumb(thumb, key.Width) {
 			return errors.New("invalid thumbnail dimensions, pixels or time")
 		}
-		size += int64(frameHeaderSize + len(thumb.RGBA))
+	}
+	c.mu.Lock()
+	disabled := c.limit == 0
+	c.mu.Unlock()
+	if disabled {
+		return nil
+	}
+	batch := ThumbnailBatch{width: key.Width, frames: make([]thumbnailFrame, 0, len(thumbs))}
+	for _, thumb := range thumbs {
+		var data bytes.Buffer
+		w := zlib.NewWriter(&data)
+		_, err := w.Write(thumb.RGBA)
+		if err := errors.Join(err, w.Close()); err != nil {
+			return err
+		}
+		batch.frames = append(batch.frames, thumbnailFrame{
+			timestamp: thumb.RealTime, data: data.Bytes(), width: thumb.Width, height: thumb.Height,
+		})
+	}
+	return c.StoreBatch(key, batch)
+}
+
+// StoreBatch persists a completed extraction under its exact target width.
+func (c *ThumbnailCache) StoreBatch(key CacheKey, batch ThumbnailBatch) error {
+	name, err := key.name()
+	if err != nil {
+		return err
+	}
+	frames := batch.frames
+	if batch.width != key.Width {
+		return errors.New("cache key does not match thumbnail target width")
+	}
+	if len(frames) == 0 || uint64(len(frames)) > math.MaxUint32 {
+		return errors.New("invalid thumbnail count")
+	}
+	size := int64(cacheHeaderSize)
+	for _, frame := range frames {
+		if len(frame.data) == 0 || uint64(len(frame.data)) > math.MaxUint32 {
+			return errors.New("invalid compressed thumbnail size")
+		}
+		size += int64(frameHeaderSize) + int64(len(frame.data))
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -225,7 +313,7 @@ func (c *ThumbnailCache) Store(key CacheKey, thumbs []model.Thumbnail) error {
 	}
 	defer os.Remove(f.Name())
 	writer := bufio.NewWriter(f)
-	err = writeCache(writer, thumbs)
+	err = writeCache(writer, frames)
 	if err == nil {
 		err = writer.Flush()
 	}
@@ -250,7 +338,7 @@ func (c *ThumbnailCache) Store(key CacheKey, thumbs []model.Thumbnail) error {
 		// The persisted entry remains usable if the memory tier cannot load
 		// file metadata after the rename.
 		if info, err := os.Stat(path); err == nil {
-			c.keepMemory(name, copyThumbs(thumbs), info)
+			c.keepMemory(name, frames, info)
 		}
 	}
 	return nil
@@ -333,7 +421,7 @@ func (c *ThumbnailCache) dropMemory(name string) {
 	}
 }
 
-func (c *ThumbnailCache) keepMemory(name string, thumbs []model.Thumbnail, info os.FileInfo) {
+func (c *ThumbnailCache) keepMemory(name string, frames []thumbnailFrame, info os.FileInfo) {
 	c.dropMemory(name)
 	budget := min(c.limit, maxMemoryCache)
 	if info.Size() > budget {
@@ -348,39 +436,57 @@ func (c *ThumbnailCache) keepMemory(name string, thumbs []model.Thumbnail, info 
 		}
 		c.dropMemory(oldest)
 	}
-	c.memory[name] = memoryEntry{thumbs, info}
+	c.memory[name] = memoryEntry{frames, info}
 	c.memorySize += info.Size()
-}
-
-func copyThumbs(thumbs []model.Thumbnail) []model.Thumbnail {
-	out := slices.Clone(thumbs)
-	for i := range out {
-		out[i].RGBA = slices.Clone(out[i].RGBA)
-	}
-	return out
 }
 
 func validThumb(thumb model.Thumbnail, width int) bool {
 	n, ok := pixelBytes(thumb.Width, thumb.Height)
-	return ok && width == thumb.Width && len(thumb.RGBA) == n && thumb.RealTime >= 0 && !math.IsInf(thumb.RealTime, 0)
+	return ok && thumb.Width == width && len(thumb.RGBA) == n && validTimestamp(thumb.RealTime)
 }
 
-func writeCache(w *bufio.Writer, thumbs []model.Thumbnail) error {
+func validTimestamp(timestamp float64) bool {
+	return timestamp >= 0 && !math.IsInf(timestamp, 0)
+}
+
+func (f thumbnailFrame) decodeRGBA(target int) (model.Thumbnail, error) {
+	n, ok := pixelBytes(f.width, f.height)
+	if !ok || f.width != target {
+		return model.Thumbnail{}, errInvalidCache
+	}
+	r, err := zlib.NewReader(bytes.NewReader(f.data))
+	if err != nil {
+		return model.Thumbnail{}, err
+	}
+	defer r.Close()
+	rgba := make([]byte, n)
+	if _, err := io.ReadFull(r, rgba); err != nil {
+		return model.Thumbnail{}, err
+	}
+	var extra [1]byte
+	if n, err := io.ReadFull(r, extra[:]); n != 0 || err != io.EOF {
+		return model.Thumbnail{}, errInvalidCache
+	}
+	return model.Thumbnail{RealTime: f.timestamp, Width: f.width, Height: f.height, RGBA: rgba}, nil
+}
+
+func writeCache(w *bufio.Writer, frames []thumbnailFrame) error {
 	var header [cacheHeaderSize]byte
 	copy(header[:], cacheMagic)
-	binary.LittleEndian.PutUint32(header[len(cacheMagic):], uint32(len(thumbs)))
+	binary.LittleEndian.PutUint32(header[len(cacheMagic):], uint32(len(frames)))
 	if _, err := w.Write(header[:]); err != nil {
 		return err
 	}
 	var frame [frameHeaderSize]byte
-	for _, thumb := range thumbs {
-		binary.LittleEndian.PutUint32(frame[0:], uint32(thumb.Width))
-		binary.LittleEndian.PutUint32(frame[4:], uint32(thumb.Height))
-		binary.LittleEndian.PutUint64(frame[8:], math.Float64bits(thumb.RealTime))
+	for _, thumb := range frames {
+		binary.LittleEndian.PutUint64(frame[:], math.Float64bits(thumb.timestamp))
+		binary.LittleEndian.PutUint32(frame[8:], uint32(len(thumb.data)))
+		binary.LittleEndian.PutUint32(frame[12:], uint32(thumb.width))
+		binary.LittleEndian.PutUint32(frame[16:], uint32(thumb.height))
 		if _, err := w.Write(frame[:]); err != nil {
 			return err
 		}
-		if _, err := w.Write(thumb.RGBA); err != nil {
+		if _, err := w.Write(thumb.data); err != nil {
 			return err
 		}
 	}
@@ -389,7 +495,7 @@ func writeCache(w *bufio.Writer, thumbs []model.Thumbnail) error {
 
 var errInvalidCache = errors.New("invalid thumbnail cache file")
 
-func readCache(path string, width int, size, limit int64) ([]model.Thumbnail, error) {
+func readCache(path string, size, limit int64) ([]thumbnailFrame, error) {
 	if size < int64(cacheHeaderSize) || size > limit {
 		return nil, errInvalidCache
 	}
@@ -405,32 +511,33 @@ func readCache(path string, width int, size, limit int64) ([]model.Thumbnail, er
 	}
 	count := int64(binary.LittleEndian.Uint32(header[len(cacheMagic):]))
 	remaining := size - int64(cacheHeaderSize)
-	if string(header[:len(cacheMagic)]) != cacheMagic || count == 0 || count > remaining/(frameHeaderSize+4) {
+	if string(header[:len(cacheMagic)]) != cacheMagic || count == 0 || count > remaining/(frameHeaderSize+1) {
 		return nil, errInvalidCache
 	}
-	var thumbs []model.Thumbnail
+	var frames []thumbnailFrame
 	var frame [frameHeaderSize]byte
 	for i := int64(0); i < count; i++ {
 		if _, err := io.ReadFull(r, frame[:]); err != nil {
 			return nil, err
 		}
 		remaining -= frameHeaderSize
-		w := int(binary.LittleEndian.Uint32(frame[0:]))
-		h := int(binary.LittleEndian.Uint32(frame[4:]))
-		n, ok := pixelBytes(w, h)
-		timestamp := math.Float64frombits(binary.LittleEndian.Uint64(frame[8:]))
-		if !ok || w != width || int64(n) > remaining || timestamp < 0 || math.IsInf(timestamp, 0) || math.IsNaN(timestamp) {
+		timestamp := math.Float64frombits(binary.LittleEndian.Uint64(frame[:]))
+		n := int64(binary.LittleEndian.Uint32(frame[8:]))
+		if n == 0 || n > remaining || !validTimestamp(timestamp) {
 			return nil, errInvalidCache
 		}
-		pixels := make([]byte, n)
-		if _, err := io.ReadFull(r, pixels); err != nil {
+		data := make([]byte, n)
+		if _, err := io.ReadFull(r, data); err != nil {
 			return nil, err
 		}
-		remaining -= int64(n)
-		thumbs = append(thumbs, model.Thumbnail{RealTime: timestamp, Width: w, Height: h, RGBA: pixels})
+		remaining -= n
+		frames = append(frames, thumbnailFrame{
+			timestamp: timestamp, data: data,
+			width: int(binary.LittleEndian.Uint32(frame[12:])), height: int(binary.LittleEndian.Uint32(frame[16:])),
+		})
 	}
 	if remaining != 0 {
 		return nil, errInvalidCache
 	}
-	return thumbs, nil
+	return frames, nil
 }

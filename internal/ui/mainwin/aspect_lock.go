@@ -33,6 +33,7 @@ type aspectWindow interface {
 	SetAspectRatio(float64)
 	LiveResize() (active, known bool)
 	ApplyBounds(r mygo.Rectangle)
+	AnimateBounds(r mygo.Rectangle, duration time.Duration)
 	WorkArea(bounds mygo.Rectangle) mygo.Rectangle
 }
 
@@ -57,6 +58,14 @@ func (m *mygoAspectWindow) WorkArea(b mygo.Rectangle) mygo.Rectangle {
 	return displayWorkArea(b)
 }
 
+func (m *mygoAspectWindow) AnimateBounds(r mygo.Rectangle, duration time.Duration) {
+	if m.pos.Wayland {
+		m.ApplyBounds(r)
+		return
+	}
+	platform.AnimateWindowBounds(m.win, r.X, r.Y, r.Width, r.Height, duration)
+}
+
 type sidebarCoordinatorHost interface {
 	SetTransitionCoordinator(sidebar.TransitionCoordinator)
 }
@@ -69,7 +78,7 @@ type windowAspect struct {
 	suspended, applying    bool
 	ratio, nativeRatio     float64
 	sidebarWidth           int
-	sidebarExpanded        bool
+	drawerVideoWidth       int
 	sidebarRestore         SidebarToggleState
 	resizeFrame            mygo.Rectangle
 	lastSnapInput          mygo.Rectangle
@@ -148,7 +157,7 @@ func (w *MainWindow) bindAspectLock(win *mygo.Window) {
 		win.OnRestore(w.syncAspectLock)
 		win.OnResize(func() { w.handleWindowResize(host) })
 		win.OnMove(func() {
-			if w.canAdjustAspectWindow(host) {
+			if a.drawerVideoWidth == 0 && w.canAdjustAspectWindow(host) {
 				bounds := win.Bounds()
 				a.sidebarRestore.observe(bounds)
 				if bounds.Width == a.resizeFrame.Width && bounds.Height == a.resizeFrame.Height {
@@ -333,9 +342,8 @@ func (w *MainWindow) applySidebarCloseFrame(
 	}
 }
 
-// PrepareSidebarOpen expands the native window BEFORE revealing the sidebar slot
-// when the display has enough room (Case A: winW + S <= workW), keeping the Video
-// Stage at its exact pre-open pixel width across every frame.
+// PrepareSidebarOpen pairs the drawer with a native frame change when the
+// entire panel fits beside the current video stage.
 func (w *MainWindow) PrepareSidebarOpen(preferred float32) sidebar.TransitionPlan {
 	a := &w.aspect
 	if preferred <= 0 {
@@ -346,106 +354,105 @@ func (w *MainWindow) PrepareSidebarOpen(preferred float32) sidebar.TransitionPla
 	}
 	win := a.hostWin
 	if win == nil || win.IsDestroyed() {
-		return sidebar.TransitionPlan{
-			WindowExpanded:     false,
-			TargetSidebarWidth: preferred,
-		}
+		return sidebar.TransitionPlan{TargetSidebarWidth: preferred}
 	}
 
 	bounds := win.Bounds()
-	frameW, frameH := aspectWindowFrameInsets(win)
+	frameW, _ := aspectWindowFrameInsets(win)
 	contentW := max(1, bounds.Width-frameW)
-
-	if !w.canChangeAspectWindow(win) {
-		a.sidebarRestore = SidebarToggleState{}
-		a.sidebarExpanded = false
-		targetW := dockedSidebarWidth(preferred, contentW)
-		a.sidebarWidth = targetW
-		w.syncAspectLock()
-		return sidebar.TransitionPlan{
-			WindowExpanded:     false,
-			TargetSidebarWidth: float32(targetW),
-		}
-	}
-
 	area := win.WorkArea(bounds)
-	workContentW := 0
-	if area.Width > 0 {
-		workContentW = max(1, area.Width-frameW)
-	}
-	sidebarW := openingSidebarWidth(preferred, contentW, workContentW)
-	snap := w.snapSig.Peek()
-	ratio := playbackAspect(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), false)
-	target, saved := PlanSidebarToggleFrame(bounds, area, frameW, frameH, 0, sidebarW, ratio, false, a.sidebarRestore)
-
-	fullExpand := target.Width-bounds.Width >= sidebarW && target.Height == bounds.Height
-	a.sidebarWidth = sidebarW
-	a.sidebarExpanded = target != bounds
-
-	applied := w.applySidebarOpenFrame(win, bounds, target, saved, sidebarW, snap)
-	if fullExpand && applied.Width > bounds.Width && applied.Width-bounds.Width < sidebarW {
-		// Native window manager synchronously clamped below requested expansion -> Case B.
-		fullExpand = false
+	canExpand := w.canChangeAspectWindow(win)
+	if a.drawerVideoWidth > 0 && canExpand {
+		// Reverse a close in flight using the same divider and expanded frame.
+		return w.animateSidebarFrame(win, bounds, a.sidebarRestore.opened, a.drawerVideoWidth, a.sidebarWidth, 220*time.Millisecond)
 	}
 
-	if fullExpand {
-		return sidebar.TransitionPlan{
-			WindowExpanded:     true,
-			TargetSidebarWidth: float32(sidebarW),
-			PreOpenVideoWidth:  float32(contentW),
-		}
+	sidebarW := openingSidebarWidth(preferred, contentW, 0)
+	if canExpand && (area.Width <= 0 || bounds.Width+sidebarW <= area.Width) {
+		target, saved := PlanSidebarToggleFrame(bounds, area, frameW, 0, 0, sidebarW, 0, false, SidebarToggleState{})
+		a.sidebarRestore = saved
+		return w.animateSidebarFrame(win, bounds, target, contentW, sidebarW, 220*time.Millisecond)
 	}
-	return sidebar.TransitionPlan{
-		WindowExpanded:     false,
-		TargetSidebarWidth: float32(sidebarW),
-	}
+
+	width := float32(dockedSidebarWidth(preferred, contentW))
+	w.FinishSidebarTransition(true, false, width)
+	return sidebar.TransitionPlan{TargetSidebarWidth: width}
 }
 
-// PrepareSidebarClose reports whether closing the sidebar will shrink or restore
-// the host window bounds so the sidebar keeps its layout slot steady during its
-// close transition and avoids compressing the Video Stage mid-close.
-func (w *MainWindow) PrepareSidebarClose() bool {
+// PrepareSidebarClose starts contracting the window from its current frame.
+// The sidebar remains mounted while the window exposes any part of the slot.
+func (w *MainWindow) PrepareSidebarClose() sidebar.TransitionPlan {
 	a := &w.aspect
 	win := a.hostWin
-	if win == nil || win.IsDestroyed() || a.sidebarWidth <= 0 || !w.canChangeAspectWindow(win) {
-		return false
-	}
-	bounds := win.Bounds()
-	area := win.WorkArea(bounds)
-	frameW, frameH := aspectWindowFrameInsets(win)
-	snap := w.snapSig.Peek()
-	ratio := playbackAspect(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), false)
-	target, _ := PlanSidebarToggleFrame(bounds, area, frameW, frameH, a.sidebarWidth, 0, ratio, false, a.sidebarRestore)
-	return target.Width < bounds.Width || target.Height != bounds.Height
-}
-
-// CancelSidebarClose keeps the window expanded when the user interrupts a close animation.
-func (w *MainWindow) CancelSidebarClose() {}
-
-// FinishSidebarClose shrinks/restores the native window atomically after the
-// sidebar's close transition settles.
-func (w *MainWindow) FinishSidebarClose() {
-	a := &w.aspect
-	prev := a.sidebarWidth
-	win := a.hostWin
-	a.sidebarWidth = 0
-	a.sidebarExpanded = false
-	if prev <= 0 || a.applying || win == nil || win.IsDestroyed() {
-		return
-	}
-	if !w.canChangeAspectWindow(win) {
-		a.sidebarRestore = SidebarToggleState{}
-		w.syncAspectLock()
-		return
+	if a.sidebarRestore.before.Width == 0 || a.sidebarWidth <= 0 || !w.canChangeAspectWindow(win) {
+		a.drawerVideoWidth = 0
+		return sidebar.TransitionPlan{}
 	}
 
 	bounds := win.Bounds()
-	area := win.WorkArea(bounds)
-	frameW, frameH := aspectWindowFrameInsets(win)
+	frameW, _ := aspectWindowFrameInsets(win)
+	sidebarW := a.sidebarWidth
+	target := bounds
+	target.Width = max(minWindowWidth, bounds.Width-sidebarW)
+	if a.drawerVideoWidth > 0 {
+		// The viewport has only revealed part of the drawer so far.
+		target.Width = a.drawerVideoWidth + frameW
+	}
+	if saved := a.sidebarRestore; !saved.edited && saved.before.Width == target.Width && saved.before.Height == target.Height {
+		target = saved.before
+	}
+	// Keep the current expanded frame for a possible reversal, including any
+	// window move or edge resize the user made after opening the sidebar.
+	if a.drawerVideoWidth == 0 {
+		a.sidebarRestore.opened = bounds
+	}
+	return w.animateSidebarFrame(win, bounds, target, target.Width-frameW, sidebarW, 200*time.Millisecond)
+}
+
+func (w *MainWindow) animateSidebarFrame(win aspectWindow, bounds, target mygo.Rectangle, videoW, sidebarW int, duration time.Duration) sidebar.TransitionPlan {
+	a := &w.aspect
+	a.drawerVideoWidth, a.sidebarWidth = videoW, sidebarW
+	a.resizePending = false
+	a.lastSnapInput = mygo.Rectangle{}
+	w.setNativeAspectRatio(win, 0)
+	w.setAspectWindowMinimum(win, min(minWindowWidth, bounds.Width, target.Width), min(minWindowHeight, bounds.Height, target.Height))
+	if w.cfg.Bool(config.KeyDisableAnimations) {
+		duration = 0
+	}
+	win.AnimateBounds(target, duration)
+	return sidebar.TransitionPlan{PinnedVideoWidth: float32(videoW), TargetSidebarWidth: float32(sidebarW)}
+}
+
+// FinishSidebarTransition restores the steady-state resize constraints after
+// the layout has consumed the final viewport size.
+func (w *MainWindow) FinishSidebarTransition(open, frameReached bool, width float32) {
+	a := &w.aspect
+	a.drawerVideoWidth = 0
+	win := a.hostWin
+	if win == nil || win.IsDestroyed() {
+		return
+	}
+	bounds := win.Bounds()
+	if !open || !frameReached {
+		a.sidebarRestore = SidebarToggleState{}
+	}
+	if open {
+		a.sidebarWidth = int(math.Round(float64(width)))
+	} else {
+		a.sidebarWidth = 0
+	}
+	if !w.canChangeAspectWindow(win) {
+		w.syncAspectLock()
+		return
+	}
 	snap := w.snapSig.Peek()
+	if open {
+		w.applySidebarOpenFrame(win, bounds, bounds, a.sidebarRestore, a.sidebarWidth, snap)
+		return
+	}
+	frameW, frameH := aspectWindowFrameInsets(win)
 	ratio := playbackAspect(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), false)
-	target, saved := PlanSidebarToggleFrame(bounds, area, frameW, frameH, prev, 0, ratio, false, a.sidebarRestore)
-	w.applySidebarCloseFrame(win, bounds, area, target, saved, frameW, frameH, ratio, snap)
+	w.applySidebarCloseFrame(win, bounds, win.WorkArea(bounds), bounds, SidebarToggleState{}, frameW, frameH, ratio, snap)
 }
 
 // SidebarWidthChanged keeps aspect-lock minimums synchronized during live drag-resize.
@@ -527,7 +534,7 @@ func dockedSidebarWidth(preferred float32, contentW int) int {
 func (w *MainWindow) handleWindowResize(win aspectWindow) {
 	a := &w.aspect
 	// With a native hint installed, AppKit, WM_SIZING, or X11 owns the drag.
-	if a.applying || a.suspended || a.ratio == 0 || (a.sidebarWidth == 0 && a.nativeRatio > 0) {
+	if a.drawerVideoWidth > 0 || a.applying || a.suspended || a.ratio == 0 || (a.sidebarWidth == 0 && a.nativeRatio > 0) {
 		return
 	}
 	if !a.resizePending {
@@ -656,7 +663,7 @@ func fitSidebarResize(prev, bounds mygo.Rectangle, frameW, frameH, sidebarW int,
 func (w *MainWindow) syncAspectLock() {
 	a := &w.aspect
 	win := a.hostWin
-	if a.applying || win == nil || win.IsDestroyed() {
+	if a.drawerVideoWidth > 0 || a.applying || win == nil || win.IsDestroyed() {
 		return
 	}
 	snap := w.snapSig.Peek()

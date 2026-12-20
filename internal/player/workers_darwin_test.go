@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -15,6 +16,49 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
+
+func TestUserGetsRetinaTimelineWithSavedWidth(t *testing.T) {
+	for _, tc := range []struct{ saved, width int }{{120, 640}, {240, 640}, {360, 720}, {480, 768}} {
+		t.Run("user opens HD video with a saved width of "+strconv.Itoa(tc.saved), func(t *testing.T) {
+			// Given a saved preview width and a real 1080p clip with null video and audio outputs.
+			dir := t.TempDir()
+			m := behaviorTestManager(t)
+			prefs, err := config.OpenStore(filepath.Join(dir, "preferences.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := prefs.Set(config.KeyThumbnailWidth, tc.saved); err != nil {
+				t.Fatal(err)
+			}
+			m.Deps.Config, err = config.OpenStore(filepath.Join(dir, "preferences.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Deps.FFmpeg = ffmpeg.NewController()
+			m.Deps.ThumbnailCache, err = ffmpeg.NewThumbnailCache(filepath.Join(dir, "cache"), 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clip := behaviorTestClip(t, filepath.Join(dir, "HD.mp4"), "-f", "lavfi", "-i",
+				"testsrc2=s=1920x1080:r=2:d=1", "-c:v", "mpeg4", "-g", "1")
+			c := m.NewPlayerCoreWithOptions(map[string]string{"config": "no", "ao": "null", "vo": "null", "force-window": "no"})
+			// When the user opens the video.
+			if c.OpenURLs([]string{clip}) != 1 {
+				t.Fatal("open clip")
+			}
+			waitBehavior(t, c, func(s Snapshot) bool { return s.ThumbnailsProgress == 1 })
+			// Then scrubbing returns a Retina bitmap even with an old saved width.
+			wantHeight := (tc.width * 9 / 32) * 2
+			got := c.Info.ThumbnailAt(0)
+			if got == nil || got.Width != tc.width || got.Height != wantHeight || len(got.RGBA) != tc.width*wantHeight*4 {
+				if got == nil {
+					t.Fatal("missing timeline preview")
+				}
+				t.Fatalf("preview=%dx%d (%d bytes), want %dx%d", got.Width, got.Height, len(got.RGBA), tc.width, wantHeight)
+			}
+		})
+	}
+}
 
 func TestUserGetsLocalSubtitlesAndTimelinePreviews(t *testing.T) {
 	// Given two local episodes, an external subtitle, real FFmpeg and libmpv.

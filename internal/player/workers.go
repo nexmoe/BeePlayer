@@ -185,7 +185,8 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 	if local == "" && !deps.Config.Bool(config.KeyEnableThumbnailForRemoteFiles) {
 		return
 	}
-	width := deps.Config.Int(config.KeyThumbnailWidth)
+	// Preferences store display points, including legacy values under 280.
+	width := 2 * min(384, max(320, deps.Config.Int(config.KeyThumbnailWidth)))
 	var key ffmpeg.CacheKey
 	var cacheable bool
 	if local != "" {
@@ -197,7 +198,7 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 		path = local
 	}
 	if cacheable && deps.ThumbnailCache != nil {
-		if ts, ok, _ := deps.ThumbnailCache.Lookup(key); ok && c.ticketValid(ticket) {
+		if ts, ok, _ := deps.ThumbnailCache.LookupContext(ctx, key); ok && c.ticketValid(ticket) {
 			c.Info.updateThumbnails(ts, 1, false, epoch, true)
 			return
 		}
@@ -226,7 +227,7 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 			return
 		}
 	}
-	thumbs, err := deps.FFmpeg.GenerateThumbnails(ctx, path, width, 100, func(ts []model.Thumbnail, progress float64) {
+	batch, err := deps.FFmpeg.StreamThumbnails(ctx, path, width, 100, func(ts []model.Thumbnail, progress float64) {
 		if ctx.Err() == nil && c.ticketValid(ticket) {
 			c.Info.updateThumbnails(ts, progress, true, epoch, true)
 		}
@@ -234,7 +235,7 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 	if err == nil && ctx.Err() == nil && c.ticketValid(ticket) {
 		c.Info.updateThumbnails(nil, 1, true, epoch, true)
 		if cacheable && deps.ThumbnailCache != nil {
-			_ = deps.ThumbnailCache.Store(key, thumbs)
+			_ = deps.ThumbnailCache.StoreBatch(key, batch)
 		}
 	}
 }

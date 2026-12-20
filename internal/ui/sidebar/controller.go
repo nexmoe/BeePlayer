@@ -29,12 +29,11 @@ const (
 	// SidebarMaxWindowRatio caps the docked sidebar to at most 55% of the window width when known.
 	SidebarMaxWindowRatio float32 = 0.55
 
-	resizeHandleHitWidth float32 = 8
+	resizeHandleHitWidth    float32 = 8
+	sidebarHeaderTopPadding float32 = 10
 
-	sidebarExpandSlideOffset float32 = 28
-	sidebarCloseSlideOffset  float32 = 24
-	sidebarNarrowSlideOffset float32 = 20
-	sidebarExpandWaitTimeout         = 120 * time.Millisecond
+	// Allow the native animation and the window manager to deliver the final viewport.
+	sidebarFrameTimeout = 450 * time.Millisecond
 )
 
 var (
@@ -43,31 +42,8 @@ var (
 		Ease:     ui.EaseOut,
 	}
 	sidebarCloseWidthAnim = ui.Animation{
-		Duration: 170 * time.Millisecond,
+		Duration: 180 * time.Millisecond,
 		Ease:     ui.EaseIn,
-	}
-	sidebarOpenSlideAnim = ui.Animation{
-		Duration: 220 * time.Millisecond,
-		Ease:     ui.EaseOut,
-	}
-	sidebarCloseSlideAnim = ui.Animation{
-		Duration: 160 * time.Millisecond,
-		Ease:     ui.EaseIn,
-	}
-	sidebarOpenOpacityAnim = ui.Animation{
-		Duration:  220 * time.Millisecond,
-		Ease:      ui.EaseOut,
-		NonMotion: true,
-	}
-	sidebarCloseOpacityAnim = ui.Animation{
-		Duration:  160 * time.Millisecond,
-		Ease:      ui.EaseIn,
-		NonMotion: true,
-	}
-	sidebarCloseNarrowOpacityAnim = ui.Animation{
-		Duration:  170 * time.Millisecond,
-		Ease:      ui.EaseIn,
-		NonMotion: true,
 	}
 	tabPillTransition = &ui.Transition{
 		Animation: ui.Animation{
@@ -125,7 +101,6 @@ var (
 			Oklab:    true,
 		},
 		Colors: true,
-		Width:  true,
 	}
 )
 
@@ -202,10 +177,10 @@ type sidebarVisualTokens struct {
 }
 
 var cinemaSidebarTokens = sidebarVisualTokens{
-	panelBg:          s.RGB(20, 20, 24),
-	panelEdgeBorder:  s.RGBA(255, 255, 255, 0.12),
-	dividerHover:     s.RGBA(10, 132, 255, 0.55),
-	dividerActive:    s.RGBA(10, 132, 255, 0.90),
+	panelBg:          s.RGB(22, 22, 24),
+	panelEdgeBorder:  s.RGBA(255, 255, 255, 0.08),
+	dividerHover:     s.RGBA(255, 255, 255, 0.20),
+	dividerActive:    s.RGBA(10, 132, 255, 0.48),
 	pillTint:         s.RGBA(255, 255, 255, 0.08),
 	pillBorder:       s.RGBA(255, 255, 255, 0.18),
 	pillActiveBg:     s.RGBA(255, 255, 255, 0.22),
@@ -232,40 +207,18 @@ var cinemaSidebarTokens = sidebarVisualTokens{
 	langBadgeBg:      s.RGBA(255, 255, 255, 0.12),
 }
 
-// TransitionPlan describes how the host window coordinates a sidebar open
-// transition with native window resizing so the video stage never jumps.
+// TransitionPlan describes the panel's full width and, for a native frame
+// transition, the video width to preserve until that frame arrives.
 type TransitionPlan struct {
-	// WindowExpanded is true when the host window expanded by the full sidebar
-	// width (Case A: winW + S <= workW) to keep the video stage at PreOpenVideoWidth.
-	// When false (Case B: narrow display, fullscreen, maximized, or headless),
-	// the sidebar slot smoothly animates its layout width 0 <-> S with slide + fade.
-	WindowExpanded bool
-	// TargetSidebarWidth is the planned docked sidebar width in DIPs (> 0).
 	TargetSidebarWidth float32
-	// PreOpenVideoWidth is the Video Stage content width before expanding (> 0 in Case A).
-	// While an async native resize propagates to layout, the sidebar slot takes
-	// clamp(curWinW - PreOpenVideoWidth, 0, TargetSidebarWidth) so the Video Stage
-	// stays at PreOpenVideoWidth on every single frame without shrinking.
-	PreOpenVideoWidth float32
+	PinnedVideoWidth   float32
 }
 
-// TransitionCoordinator coordinates native window bounds expansion/shrinking
-// with the right sidebar's open and close animations.
+// TransitionCoordinator coordinates native window bounds with the right drawer.
 type TransitionCoordinator interface {
-	// PrepareSidebarOpen is invoked before revealing the sidebar slot on open.
-	// The coordinator may expand the native window immediately and return a plan.
 	PrepareSidebarOpen(preferredWidth float32) TransitionPlan
-	// PrepareSidebarClose reports whether closing the sidebar will shrink or
-	// restore the native window bounds. When true, the sidebar keeps its layout
-	// slot width steady while playing its paint-time slide-out + fade-out, then
-	// invokes FinishSidebarClose atomically upon completion.
-	PrepareSidebarClose() bool
-	// CancelSidebarClose is invoked if the user re-opens the sidebar mid-close.
-	CancelSidebarClose()
-	// FinishSidebarClose is invoked once the close animation settles (or
-	// immediately when animations are disabled) to shrink/restore window bounds.
-	FinishSidebarClose()
-	// SidebarWidthChanged notifies the host window of live width updates while open.
+	PrepareSidebarClose() TransitionPlan
+	FinishSidebarTransition(open, frameReached bool, width float32)
 	SidebarWidthChanged(width float32)
 }
 
@@ -279,7 +232,6 @@ type TransitionSnapshot struct {
 	DraggingResize bool
 	SlotWidth      float32
 	Opacity        float32
-	SlideX         float32
 	Settled        bool
 }
 
@@ -319,8 +271,8 @@ type Controller struct {
 	coord   TransitionCoordinator
 
 	// Snapshot reader bound by the mounted trailing panel view.
-	transMu      sync.RWMutex
-	transSnapFn  func() TransitionSnapshot
+	transMu     sync.RWMutex
+	transSnapFn func() TransitionSnapshot
 
 	// UI thread post callback when mounted in a view.
 	postMu sync.RWMutex
@@ -699,396 +651,220 @@ func (c *Controller) currentActiveTabTracked() beeui.SidebarTab {
 func (c *Controller) renderTrailingPanel() {
 	tk := cinemaSidebarTokens
 	ctx := ui.Current()
-	var winSize ui.Reader[ui.Size]
-	if ctx != nil {
-		winSize = ctx.Size()
+	winSize := ctx.Size()
+	titleBar := ctx.TitleBar()
+
+	initWidth := clampSidebarWidth(c.trailingWidth.Peek(), winSize.Peek().Width)
+	initSlot := float32(0)
+	if c.trailingGroup.Peek() != GroupNone {
+		initSlot = initWidth
 	}
-	currentWinW := func() float32 {
-		if winSize == nil {
-			return 0
+	animWidth := ui.NewAnimated(initSlot, sidebarOpenWidthAnim)
+	panelWidth := ui.NewSignal(initWidth)
+	pinnedVideo := ui.NewSignal(float32(0))
+	closing := ui.NewSignal(false)
+	dragging := ui.NewSignal(false)
+
+	// The main window's video stage takes the remaining width. During a
+	// native resize this leaves exactly the pinned video width on its side
+	// of the divider, even when a display frame skips an intermediate size.
+	slotWidth := ui.NewMemo(func() float32 {
+		if pin := pinnedVideo.Get(); pin > 0 {
+			return min(max(0, winSize.Get().Width-pin), panelWidth.Get())
 		}
-		return winSize.Peek().Width
+		return animWidth.Get()
+	})
+	opacity := ui.NewMemo(func() float32 {
+		return 0.88 + 0.12*min(1, slotWidth.Get()/max(1, panelWidth.Get()))
+	})
+	canResize := func() bool {
+		return c.trailingGroup.Get() != GroupNone && pinnedVideo.Get() == 0
 	}
-	targetOpenWidth := func() float32 {
-		return clampSidebarWidth(c.trailingWidth.Peek(), currentWinW())
-	}
-
-	initOpen := c.trailingGroup.Peek() != GroupNone
-	initW := float32(0)
-	initOp := float32(0)
-	if initOpen {
-		initW = targetOpenWidth()
-		initOp = 1
-	}
-
-	animW := ui.NewAnimated(initW, sidebarOpenWidthAnim)
-	animOp := ui.NewAnimated(initOp, sidebarOpenOpacityAnim)
-	animSlideX := ui.NewAnimated(0, sidebarOpenSlideAnim)
-
-	closingSig := ui.NewSignal(false)
-	waitingExpandSig := ui.NewSignal(false)
-	expandedModeSig := ui.NewSignal(false)
-	draggingSig := ui.NewSignal(false)
-
-	var lockedVideoW float32
-	var expandTargetW float32
-	var expandCancel func()
-
-	cancelExpandWait := func() {
-		if expandCancel != nil {
-			expandCancel()
-			expandCancel = nil
-		}
-	}
-
-	computeSlotWidthPeek := func() float32 {
-		open := c.trailingGroup.Peek() != GroupNone
-		closing := closingSig.Peek()
-		w := max(animW.Peek(), float32(0))
-		if !open && !closing && w <= 0.5 {
-			return 0
-		}
-		if waitingExpandSig.Peek() {
-			curWinW := currentWinW()
-			if curWinW <= 0 {
-				return 0
-			}
-			avail := max(float32(0), curWinW-lockedVideoW)
-			return min(w, avail)
-		}
-		return w
-	}
-
 	c.setTransitionSnapshotReader(func() TransitionSnapshot {
-		settled := ui.Untrack(func() bool {
-			return animW.Settled() && animOp.Settled() && animSlideX.Settled()
-		})
+		open := c.trailingGroup.Peek() != GroupNone
+		native := pinnedVideo.Peek() > 0
+		width := slotWidth.Peek()
+		alpha := opacity.Peek()
+		if width == 0 && !open {
+			alpha = 0
+		}
 		return TransitionSnapshot{
-			Open:           c.trailingGroup.Peek() != GroupNone,
-			Closing:        closingSig.Peek(),
-			WindowExpanded: expandedModeSig.Peek(),
-			WaitingExpand:  waitingExpandSig.Peek(),
-			DraggingResize: draggingSig.Peek(),
-			SlotWidth:      computeSlotWidthPeek(),
-			Opacity:        animOp.Peek(),
-			SlideX:         animSlideX.Peek(),
-			Settled:        settled && !waitingExpandSig.Peek() && !closingSig.Peek(),
+			Open:           open,
+			Closing:        closing.Peek(),
+			WindowExpanded: native,
+			WaitingExpand:  native && open,
+			DraggingResize: dragging.Peek(),
+			SlotWidth:      width,
+			Opacity:        alpha,
+			Settled:        !native && !closing.Peek() && ui.Untrack(animWidth.Settled),
 		}
 	})
 
+	var cancelDeadline func()
+	stopDeadline := func() {
+		if cancelDeadline != nil {
+			cancelDeadline()
+			cancelDeadline = nil
+		}
+	}
 	ui.OnCleanup(func() {
-		cancelExpandWait()
+		stopDeadline()
 		c.setTransitionSnapshotReader(nil)
 	})
 
-	startCaseAOpenSlide := func(targetW float32) {
-		animW.Jump(targetW)
+	setSlot := func(width float32, animation ui.Animation) {
 		if c.disableAnimations.Peek() {
-			animSlideX.Jump(0)
-			animOp.Jump(1)
-			return
+			animWidth.Jump(width)
+		} else {
+			animWidth.Animate(width, animation)
 		}
-		animSlideX.Jump(sidebarExpandSlideOffset)
-		animSlideX.Animate(0, sidebarOpenSlideAnim)
-		animOp.Jump(0)
-		animOp.Animate(1, sidebarOpenOpacityAnim)
+	}
+	finish := func(open, reached bool) {
+		stopDeadline()
+		pinnedVideo.Set(0)
+		closing.Set(false)
+		if coord := c.transitionCoordinator(); coord != nil {
+			coord.FinishSidebarTransition(open, reached, panelWidth.Peek())
+		}
 	}
 
-	startCaseBOpen := func(targetW float32, fromClosed bool) {
-		if c.disableAnimations.Peek() {
-			animW.Jump(targetW)
-			animSlideX.Jump(0)
-			animOp.Jump(1)
-			return
-		}
-		animW.Animate(targetW, sidebarOpenWidthAnim)
-		if fromClosed {
-			animSlideX.Jump(sidebarNarrowSlideOffset)
-			animOp.Jump(0)
-		}
-		animSlideX.Animate(0, sidebarOpenSlideAnim)
-		animOp.Animate(1, sidebarOpenOpacityAnim)
-	}
-
-	// Coordinate open / close transitions with the host window so Video Stage
-	// never suffers a sudden shrink-then-expand jump and animations always play cleanly.
 	ui.Watch(func() bool {
 		return c.trailingGroup.Get() != GroupNone
-	}, func(open, prev bool) {
-		if open == prev {
+	}, func(open, previous bool) {
+		if open == previous {
 			return
 		}
-		cancelExpandWait()
-		coord := c.transitionCoordinator()
-
-		if open {
-			wasClosing := closingSig.Peek()
-			closingSig.Set(false)
-
-			// Re-opening mid-close in Case A: window is still expanded, reverse smoothly.
-			if wasClosing && expandedModeSig.Peek() {
-				if coord != nil {
-					coord.CancelSidebarClose()
-				}
-				if c.disableAnimations.Peek() {
-					animSlideX.Jump(0)
-					animOp.Jump(1)
-				} else {
-					animSlideX.Animate(0, sidebarOpenSlideAnim)
-					animOp.Animate(1, sidebarOpenOpacityAnim)
-				}
-				return
-			}
-
-			// Re-opening mid-close in Case B: reverse width + slide + opacity from mid-flight.
-			if wasClosing {
-				if coord != nil {
-					coord.CancelSidebarClose()
-				}
-				startCaseBOpen(targetOpenWidth(), false)
-				return
-			}
-
-			// Fresh open from closed state: plan/expand native window BEFORE revealing slot.
-			var plan TransitionPlan
-			if coord != nil {
+		stopDeadline()
+		currentSlot := slotWidth.Peek()
+		closing.Set(!open)
+		var plan TransitionPlan
+		if coord := c.transitionCoordinator(); coord != nil {
+			if open {
 				plan = coord.PrepareSidebarOpen(c.trailingWidth.Peek())
+			} else {
+				plan = coord.PrepareSidebarClose()
 			}
-			w := plan.TargetSidebarWidth
-			if w <= 0 {
-				w = targetOpenWidth()
-			}
-
-			if plan.WindowExpanded && plan.PreOpenVideoWidth > 0 {
-				expandedModeSig.Set(true)
-				lockedVideoW = plan.PreOpenVideoWidth
-				expandTargetW = w
-				curWinW := currentWinW()
-				if curWinW <= 0 || curWinW >= lockedVideoW+expandTargetW-1 {
-					waitingExpandSig.Set(false)
-					startCaseAOpenSlide(w)
+		}
+		if open && plan.TargetSidebarWidth <= 0 {
+			plan.TargetSidebarWidth = clampSidebarWidth(c.trailingWidth.Peek(), winSize.Peek().Width)
+		}
+		if plan.TargetSidebarWidth > 0 {
+			panelWidth.Set(plan.TargetSidebarWidth)
+		}
+		pinnedVideo.Set(plan.PinnedVideoWidth)
+		if plan.PinnedVideoWidth > 0 {
+			// Stop any previous split animation while the native viewport owns the width.
+			animWidth.Jump(currentSlot)
+			cancelDeadline = ctx.After(sidebarFrameTimeout, func() {
+				// A tiling WM can refuse or clamp the frame. Continue from the
+				// width actually exposed, after releasing the native pin.
+				visible := slotWidth.Peek()
+				animWidth.Jump(visible)
+				if open {
+					panelWidth.Set(clampSidebarWidth(c.trailingWidth.Peek(), winSize.Peek().Width))
+					finish(true, false)
+					setSlot(panelWidth.Peek(), sidebarOpenWidthAnim)
 				} else {
-					// Lock Video Stage at PreOpenVideoWidth until the expanded window size arrives.
-					waitingExpandSig.Set(true)
-					animW.Jump(w)
-					animSlideX.Jump(sidebarExpandSlideOffset)
-					animOp.Jump(0)
-					if ctx != nil {
-						expandCancel = ctx.After(sidebarExpandWaitTimeout, func() {
-							expandCancel = nil
-							if !waitingExpandSig.Peek() || c.trailingGroup.Peek() == GroupNone {
-								return
-							}
-							// Safety fallback if the WM refused to expand the window (e.g. tiling WM).
-							waitingExpandSig.Set(false)
-							expandedModeSig.Set(false)
-							animW.Jump(0)
-							startCaseBOpen(targetOpenWidth(), true)
-						})
-					}
+					pinnedVideo.Set(0)
+					setSlot(0, sidebarCloseWidthAnim)
 				}
-				return
-			}
-
-			// Case B (narrow display, fullscreen, maximized, or headless):
-			expandedModeSig.Set(false)
-			waitingExpandSig.Set(false)
-			startCaseBOpen(w, animW.Peek() <= 0.5)
+			})
 			return
 		}
 
-		// Closing (open == false):
-		wasWaitingExpand := waitingExpandSig.Peek()
-		waitingExpandSig.Set(false)
-
-		if wasWaitingExpand {
-			closingSig.Set(false)
-			expandedModeSig.Set(false)
-			animW.Jump(0)
-			animSlideX.Jump(0)
-			animOp.Jump(0)
-			if coord != nil {
-				coord.FinishSidebarClose()
-			}
-			return
+		animWidth.Jump(currentSlot)
+		if open {
+			setSlot(panelWidth.Peek(), sidebarOpenWidthAnim)
+		} else {
+			setSlot(0, sidebarCloseWidthAnim)
 		}
-
-		keepSlotForWindowShrink := false
-		if coord != nil {
-			keepSlotForWindowShrink = coord.PrepareSidebarClose()
-		}
-		expandedModeSig.Set(keepSlotForWindowShrink)
-
-		if c.disableAnimations.Peek() {
-			closingSig.Set(false)
-			expandedModeSig.Set(false)
-			animW.Jump(0)
-			animSlideX.Jump(0)
-			animOp.Jump(0)
-			if coord != nil {
-				coord.FinishSidebarClose()
-			}
-			return
-		}
-
-		closingSig.Set(true)
-		if keepSlotForWindowShrink {
-			// Case A close: keep window expanded and slot width fixed while playing
-			// smooth slide-out + fade-out, then shrink window atomically when settled.
-			animSlideX.Animate(sidebarCloseSlideOffset, sidebarCloseSlideAnim)
-			animOp.Animate(0, sidebarCloseOpacityAnim)
-			return
-		}
-
-		// Case B close: smoothly collapse slot width 0 <- S with slide + fade.
-		animW.Animate(0, sidebarCloseWidthAnim)
-		animSlideX.Animate(sidebarNarrowSlideOffset, sidebarCloseWidthAnim)
-		animOp.Animate(0, sidebarCloseNarrowOpacityAnim)
 	})
 
-	// Release the Case A pre-open video width lock as soon as the expanded viewport arrives.
-	if winSize != nil {
-		ui.Watch(func() float32 {
-			if !waitingExpandSig.Get() {
-				return 0
-			}
-			return winSize.Get().Width
-		}, func(curW, _ float32) {
-			if !waitingExpandSig.Peek() || c.trailingGroup.Peek() == GroupNone {
-				return
-			}
-			if curW >= lockedVideoW+expandTargetW-1 {
-				cancelExpandWait()
-				waitingExpandSig.Set(false)
-				startCaseAOpenSlide(expandTargetW)
-			}
-		})
-	}
-
-	// Complete close transition atomically once all close animations have settled.
+	// Complete on the frame that reaches the endpoint, with no recurring
+	// timer or independent easing function in the native path.
 	ui.Watch(func() bool {
-		if !closingSig.Get() {
+		pin := pinnedVideo.Get()
+		if pin <= 0 {
 			return false
 		}
-		return animW.Settled() && animSlideX.Settled() && animOp.Settled()
+		width := winSize.Get().Width
+		if closing.Get() {
+			return width <= pin
+		}
+		return width >= pin+panelWidth.Get()
+	}, func(reached, _ bool) {
+		if !reached || pinnedVideo.Peek() <= 0 {
+			return
+		}
+		open := !closing.Peek()
+		width := float32(0)
+		if open {
+			width = panelWidth.Peek()
+		}
+		animWidth.Jump(width)
+		finish(open, true)
+	})
+	ui.Watch(func() bool {
+		return closing.Get() && pinnedVideo.Get() == 0 && animWidth.Settled()
 	}, func(done, _ bool) {
-		if !done || !closingSig.Peek() || c.trailingGroup.Peek() != GroupNone {
-			return
-		}
-		closingSig.Set(false)
-		expandedModeSig.Set(false)
-		animW.Jump(0)
-		animSlideX.Jump(0)
-		animOp.Jump(0)
-		if coord := c.transitionCoordinator(); coord != nil {
-			coord.FinishSidebarClose()
+		if done && closing.Peek() {
+			finish(false, false)
 		}
 	})
 
-	// Keep live edge-dragging and steady-state window resizing instant (0ms)
-	// without aborting an in-progress open/close transition.
+	// Dragging the divider and changing the width cap during live window
+	// resize update the settled slot immediately.
 	ui.Watch(func() float32 {
-		var winW float32
-		if winSize != nil {
-			winW = winSize.Get().Width
-		}
-		return clampSidebarWidth(c.trailingWidth.Get(), winW)
-	}, func(w, prev float32) {
-		if w == prev || c.trailingGroup.Peek() == GroupNone || closingSig.Peek() || waitingExpandSig.Peek() {
+		return clampSidebarWidth(c.trailingWidth.Get(), winSize.Get().Width)
+	}, func(width, previous float32) {
+		if width == previous || !ui.Untrack(canResize) {
 			return
 		}
-		if draggingSig.Peek() || ui.Untrack(animW.Settled) {
-			animW.Jump(w)
+		panelWidth.Set(width)
+		if dragging.Peek() || ui.Untrack(animWidth.Settled) {
+			animWidth.Jump(width)
 		} else {
-			animW.Animate(w, sidebarOpenWidthAnim)
+			setSlot(width, sidebarOpenWidthAnim)
 		}
 		if coord := c.transitionCoordinator(); coord != nil {
-			coord.SidebarWidthChanged(w)
+			coord.SidebarWidthChanged(width)
 		}
 	})
 
-	slotStyle := s.Dynamic(func() s.Attr {
-		open := c.trailingGroup.Get() != GroupNone
-		closing := closingSig.Get()
-		w := max(animW.Get(), float32(0))
-		if !open && !closing && w <= 0.5 {
-			w = 0
-		} else if waitingExpandSig.Get() {
-			var curWinW float32
-			if winSize != nil {
-				curWinW = winSize.Get().Width
-			}
-			if curWinW > 0 {
-				avail := max(float32(0), curWinW-lockedVideoW)
-				w = min(w, avail)
-			} else {
-				w = 0
-			}
-		}
-		return s.Of(
-			s.Position(s.Relative),
-			s.Width(w),
-			s.Height(s.Fill),
-			s.NoShrink(true),
-			s.Overflow(s.Clip),
-		)
-	})
-
-	// Permanently mounted right-sidebar slot inside the Row:
-	// Width(0) + PassThrough(true) when closed; cleanly clips open/close transitions.
 	ui.Box().
 		Label("Sidebar Slot").
-		PassThrough(func() bool {
-			return c.trailingGroup.Get() == GroupNone
-		}).
-		Style(slotStyle).
+		PassThrough(func() bool { return c.trailingGroup.Get() == GroupNone }).
+		Style(s.Dynamic(func() s.Attr {
+			return s.Of(s.Width(slotWidth.Get()), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+		})).
 		Children(func() {
 			ui.Show(func() bool {
-				return c.trailingGroup.Get() != GroupNone || closingSig.Get() || animW.Get() > 0.5
+				return c.trailingGroup.Get() != GroupNone || slotWidth.Get() > 0
 			}, func() {
-				surfaceStyle := s.Dynamic(func() s.Attr {
-					var winW float32
-					if winSize != nil {
-						winW = winSize.Get().Width
-					}
-					w := clampSidebarWidth(c.trailingWidth.Get(), winW)
-					return s.Of(
-						s.Position(s.Relative),
-						s.Width(w),
-						s.Height(s.Fill),
-						s.NoShrink(true),
-						s.Background(tk.panelBg),
-						s.TextColor(tk.textPrimary),
-						s.Overflow(s.Clip),
-					)
-				})
-				contentStyle := s.Of(
-					s.Width(s.Fill),
-					s.Height(s.Fill),
-					s.MinHeight(0),
-					s.Padding(0, 0, 0, 1),
-					s.Align(s.Stretch),
-				)
-
 				ui.Box().
 					Label("Trailing Sidebar").
-					Style(
-						s.Position(s.Relative),
-						s.Width(s.Fill),
-						s.Height(s.Fill),
-						s.Overflow(s.Clip),
-					).
+					Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).
 					Children(func() {
 						ui.Box().
 							Label("Trailing Sidebar Surface").
-							Style(
-								surfaceStyle,
-								ui.LiveOpacity(animOp),
-								ui.LivePose(ui.AnimatedPose{X: animSlideX}),
-							).
+							Style(s.Dynamic(func() s.Attr {
+								return s.Of(
+									s.Position(s.Relative),
+									s.Width(panelWidth.Get()),
+									s.Height(s.Fill),
+									s.NoShrink(true),
+									s.Background(tk.panelBg),
+									s.TextColor(tk.textPrimary),
+									s.Opacity(opacity.Get()),
+									s.Overflow(s.Clip),
+								)
+							})).
 							Children(func() {
 								ui.Column().
-									Style(contentStyle).
+									Style(
+										s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Align(s.Stretch),
+										s.Dynamic(func() s.Attr { return s.Padding(max(0, titleBar.Get().Height-sidebarHeaderTopPadding), 0, 0, 1) }),
+									).
 									Children(func() {
 										c.renderTopHeaderBar()
 										ui.Dynamic(func() {
@@ -1106,15 +882,14 @@ func (c *Controller) renderTrailingPanel() {
 											}
 										})
 									})
-
-								c.renderResizeHandle(winSize, draggingSig)
+								c.renderResizeHandle(winSize, dragging, panelWidth.Peek, canResize)
 							})
 					})
 			})
 		})
 }
 
-func (c *Controller) renderResizeHandle(winSize ui.Reader[ui.Size], draggingSig *ui.Signal[bool]) {
+func (c *Controller) renderResizeHandle(winSize ui.Reader[ui.Size], draggingSig *ui.Signal[bool], panelWidth func() float32, canResize func() bool) {
 	tk := cinemaSidebarTokens
 	hovered := ui.NewSignal(false)
 
@@ -1122,15 +897,9 @@ func (c *Controller) renderResizeHandle(winSize ui.Reader[ui.Size], draggingSig 
 	var startWindowX float32
 	var startWidth float32
 
-	currentWinW := func() float32 {
-		if winSize == nil {
-			return 0
-		}
-		return winSize.Peek().Width
-	}
-
 	ui.Box().
 		Label("Resize Trailing Sidebar").
+		PassThrough(func() bool { return !canResize() }).
 		Style(
 			s.Position(s.Absolute),
 			s.Left(0),
@@ -1145,19 +914,19 @@ func (c *Controller) renderResizeHandle(winSize ui.Reader[ui.Size], draggingSig 
 		OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
 			case ui.PointerPress:
-				if ev.Button != 0 {
+				if ev.Button != 0 || !ui.Untrack(canResize) {
 					return
 				}
 				dragging = true
 				draggingSig.Set(true)
 				startWindowX = ev.Window.X
-				startWidth = clampSidebarWidth(c.trailingWidth.Peek(), currentWinW())
+				startWidth = panelWidth()
 			case ui.PointerMove:
 				if !dragging || ev.Button != 0 {
 					return
 				}
 				delta := ev.Window.X - startWindowX
-				next := clampSidebarWidth(startWidth-delta, currentWinW())
+				next := clampSidebarWidth(startWidth-delta, winSize.Peek().Width)
 				c.trailingWidth.Set(next)
 			case ui.PointerRelease, ui.PointerCancel:
 				if !dragging {
@@ -1168,7 +937,7 @@ func (c *Controller) renderResizeHandle(winSize ui.Reader[ui.Size], draggingSig 
 				}
 				dragging = false
 				draggingSig.Set(false)
-				c.setTrailingWidthBounded(c.trailingWidth.Peek(), currentWinW())
+				c.setTrailingWidthBounded(c.trailingWidth.Peek(), winSize.Peek().Width)
 			}
 		}).
 		Children(func() {
@@ -1179,27 +948,16 @@ func (c *Controller) renderResizeHandle(winSize ui.Reader[ui.Size], draggingSig 
 					s.Left(0),
 					s.Top(0),
 					s.Bottom(0),
+					s.Width(1),
 					ui.Animate(dividerGlowTransition),
 					s.Dynamic(func() s.Attr {
-						active := draggingSig.Get()
-						over := hovered.Get()
-						switch {
-						case active:
-							return s.Of(
-								s.Width(2),
-								s.Background(tk.dividerActive),
-							)
-						case over:
-							return s.Of(
-								s.Width(2),
-								s.Background(tk.dividerHover),
-							)
-						default:
-							return s.Of(
-								s.Width(1),
-								s.Background(tk.panelEdgeBorder),
-							)
+						if draggingSig.Get() {
+							return s.Background(tk.dividerActive)
 						}
+						if hovered.Get() {
+							return s.Background(tk.dividerHover)
+						}
+						return s.Background(tk.panelEdgeBorder)
 					}),
 				)
 		})
@@ -1222,7 +980,7 @@ func (c *Controller) renderTopHeaderBar() {
 		Style(
 			s.Width(s.Fill),
 			s.NoShrink(true),
-			s.Padding(10, 12, 8, 10),
+			s.Padding(sidebarHeaderTopPadding, 12, 8, 10),
 			s.Align(s.Center),
 			s.Gap(8),
 		).

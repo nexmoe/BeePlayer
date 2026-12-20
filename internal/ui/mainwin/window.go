@@ -1152,7 +1152,8 @@ func (w *MainWindow) view() {
 	})
 
 	root.Children(func() {
-		// Left (Flex 1): Video Stage (ZStack) — automatically shrinks to windowWidth - sidebarWidth
+		// The stage fills the space up to the divider. A native drawer frame
+		// grows the window and slot by the same amount, keeping that edge fixed.
 		videoStage := ui.Box().
 			Label("Video Stage").
 			Style(s.Dynamic(func() s.Attr {
@@ -1348,6 +1349,7 @@ func (w *MainWindow) view() {
 
 		// Right (docked sibling): Unified Right Sidebar.
 		if w.sidebars != nil {
+			// The coordinated sidebar drives its slot width from this same viewport.
 			dock := ui.Box().
 				Label("Docked Right Sidebar").
 				Style(s.Dynamic(func() s.Attr {
@@ -1356,6 +1358,7 @@ func (w *MainWindow) view() {
 					return s.Of(
 						s.Height(s.Fill),
 						s.Shrink(0),
+						s.MinWidth(0),
 						s.MaxWidth(maxSide),
 						s.Overflow(s.Clip),
 					)

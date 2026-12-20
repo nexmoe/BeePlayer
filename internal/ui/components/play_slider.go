@@ -2,6 +2,7 @@ package components
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -19,6 +20,16 @@ const (
 	SliderDragLoopA
 	SliderDragLoopB
 )
+
+// ChapterSegment describes the layout geometry of one chapter slice along PlaySlider's track.
+type ChapterSegment struct {
+	Index     int
+	StartTime float64
+	EndTime   float64
+	X         float32
+	Width     float32
+	Title     string
+}
 
 // PlaySliderProps configures the IINA-faithful timeline progress slider.
 type PlaySliderProps struct {
@@ -46,16 +57,224 @@ type PlaySliderProps struct {
 }
 
 const (
-	playSliderKnobW      = 12.0
-	playSliderKnobHoverW = 14.0
-	playSliderKnobH      = 12.0
-	playSliderKnobHoverH = 14.0
-	playSliderLoopKnobW  = 3.0
-	playSliderLoopKnobH  = 11.0
-	playSliderBarH       = 3.0
-	playSliderBarHoverH  = 4.5
-	playSliderHitMargin  = 9.0
+	playSliderKnobW         = 12.0
+	playSliderKnobHoverW    = 14.0
+	playSliderKnobH         = 12.0
+	playSliderKnobHoverH    = 14.0
+	playSliderLoopKnobW     = 3.0
+	playSliderLoopKnobH     = 11.0
+	playSliderBarH          = 3.5
+	playSliderSingleHoverH  = 5.0
+	playSliderChapterHoverH = 6.0
+	playSliderChapterGap    = 3.0
+	playSliderMinSegW       = 2.0
+	playSliderHitMargin     = 9.0
 )
+
+// ChapterSegments splits a horizontal track [0, trackW] into discrete chapter segments
+// separated by gap. When len(chapters) <= 1 or duration <= 0, it returns a single
+// continuous segment spanning [0, trackW]. Ultra-narrow tracks or short chapters collapse
+// gaps gracefully so every segment retains positive width without overlapping.
+func ChapterSegments(chapters []model.Chapter, duration float64, trackW float32, gap float32) []ChapterSegment {
+	if trackW <= 0 || math.IsNaN(float64(trackW)) || math.IsInf(float64(trackW), 0) {
+		return nil
+	}
+	single := func(title string) []ChapterSegment {
+		endT := duration
+		if endT < 0 || math.IsNaN(endT) || math.IsInf(endT, 0) {
+			endT = 0
+		}
+		return []ChapterSegment{{
+			Index:     0,
+			StartTime: 0,
+			EndTime:   endT,
+			X:         0,
+			Width:     trackW,
+			Title:     title,
+		}}
+	}
+	if duration <= 0 || math.IsNaN(duration) || math.IsInf(duration, 0) || len(chapters) <= 1 {
+		title := ""
+		if len(chapters) == 1 {
+			title = chapters[0].Title
+		}
+		return single(title)
+	}
+
+	type chapterBoundary struct {
+		time  float64
+		title string
+	}
+	normalized := make([]chapterBoundary, 0, len(chapters))
+	for _, ch := range chapters {
+		if math.IsNaN(ch.Time) || math.IsInf(ch.Time, 0) {
+			continue
+		}
+		t := ch.Time
+		if t < 0 {
+			t = 0
+		}
+		if t >= duration {
+			continue
+		}
+		normalized = append(normalized, chapterBoundary{time: t, title: ch.Title})
+	}
+	if len(normalized) == 0 {
+		return single("")
+	}
+	slices.SortStableFunc(normalized, func(a, b chapterBoundary) int {
+		if a.time < b.time {
+			return -1
+		}
+		if a.time > b.time {
+			return 1
+		}
+		return 0
+	})
+
+	const eps = 1e-6
+	deduped := make([]chapterBoundary, 0, len(normalized)+1)
+	for _, b := range normalized {
+		if len(deduped) > 0 && b.time-deduped[len(deduped)-1].time <= eps {
+			deduped[len(deduped)-1].title = b.title
+			continue
+		}
+		deduped = append(deduped, b)
+	}
+	if deduped[0].time > eps {
+		deduped = append([]chapterBoundary{{time: 0}}, deduped...)
+	} else {
+		deduped[0].time = 0
+	}
+	if len(deduped) <= 1 {
+		return single(deduped[0].title)
+	}
+
+	n := len(deduped)
+	rawGap := max(float32(0), gap)
+	if math.IsNaN(float64(rawGap)) || math.IsInf(float64(rawGap), 0) {
+		rawGap = 0
+	}
+	minSegW := min(float32(playSliderMinSegW), trackW/float32(n))
+	maxTotalGap := max(float32(0), trackW-float32(n)*minSegW)
+	effectiveGap := min(rawGap, maxTotalGap/float32(n-1))
+	availW := trackW - float32(n-1)*effectiveGap
+
+	widths := make([]float32, n)
+	for i := range n {
+		startT := deduped[i].time
+		endT := duration
+		if i+1 < n {
+			endT = deduped[i+1].time
+		}
+		widths[i] = float32((endT-startT)/duration) * availW
+	}
+
+	// Ensure ultra-short chapters stay visible (>= minSegW) by trimming surplus proportionally.
+	for range 3 {
+		var deficit, surplus float32
+		for i := range n {
+			if widths[i] < minSegW {
+				deficit += minSegW - widths[i]
+				widths[i] = minSegW
+			} else {
+				surplus += widths[i] - minSegW
+			}
+		}
+		if deficit <= 1e-4 || surplus <= 1e-4 {
+			break
+		}
+		scale := max(float32(0), (surplus-deficit)/surplus)
+		for i := range n {
+			if widths[i] > minSegW {
+				widths[i] = minSegW + (widths[i]-minSegW)*scale
+			}
+		}
+	}
+
+	segs := make([]ChapterSegment, n)
+	curX := float32(0)
+	for i := range n {
+		startT := deduped[i].time
+		endT := duration
+		if i+1 < n {
+			endT = deduped[i+1].time
+		}
+		w := widths[i]
+		if i == n-1 {
+			w = max(minSegW, trackW-curX)
+		}
+		segs[i] = ChapterSegment{
+			Index:     i,
+			StartTime: startT,
+			EndTime:   endT,
+			X:         curX,
+			Width:     w,
+			Title:     deduped[i].title,
+		}
+		curX += w + effectiveGap
+	}
+	return segs
+}
+
+// HoveredChapterSegmentIndex returns the chapter segment index under localX,
+// snapping cleanly to the nearest segment when localX falls in an inter-chapter gap.
+func HoveredChapterSegmentIndex(segs []ChapterSegment, localX float32) int {
+	if len(segs) == 0 || math.IsNaN(float64(localX)) {
+		return -1
+	}
+	if localX <= segs[0].X {
+		return 0
+	}
+	for i, seg := range segs {
+		endX := seg.X + seg.Width
+		if localX >= seg.X && localX <= endX {
+			return i
+		}
+		if i+1 < len(segs) && localX > endX && localX < segs[i+1].X {
+			if localX-endX <= segs[i+1].X-localX {
+				return i
+			}
+			return i + 1
+		}
+	}
+	return len(segs) - 1
+}
+
+// ChapterSegmentHeight computes the vertical height of segment idx during hover/scrub,
+// expanding the hovered chapter segment (~6px) while keeping non-hovered segments slim (~3.5px).
+func ChapterSegmentHeight(idx, total, activeIdx, prevIdx int, expand, switchT float32) float32 {
+	baseH := float32(playSliderBarH)
+	e := max(float32(0), min(float32(1), expand))
+	if e <= 0 {
+		return baseH
+	}
+	if total <= 1 {
+		return baseH + float32(playSliderSingleHoverH-playSliderBarH)*e
+	}
+	st := max(float32(0), min(float32(1), switchT))
+	var factor float32
+	if idx == activeIdx {
+		factor = e * st
+	} else if idx == prevIdx && prevIdx >= 0 {
+		factor = e * (1 - st)
+	}
+	return baseH + float32(playSliderChapterHoverH-playSliderBarH)*factor
+}
+
+func segmentTimeFillWidth(seg ChapterSegment, t float64) float32 {
+	if t <= seg.StartTime || seg.Width <= 0 {
+		return 0
+	}
+	if t >= seg.EndTime {
+		return seg.Width
+	}
+	span := seg.EndTime - seg.StartTime
+	if span <= 0 {
+		return seg.Width
+	}
+	return float32((t-seg.StartTime)/span) * seg.Width
+}
 
 // SliderValueAtX maps a local X coordinate in [0, width] to a timestamp in [0, duration].
 func SliderValueAtX(x, width, duration float64) float64 {
@@ -127,14 +346,19 @@ func HitTestSliderKnob(x, width, duration, pos, loopA, loopB float64, loopStatus
 	return SliderDragPlay
 }
 
-// PlaySlider renders an IINA-faithful playback timeline with buffered range,
-// chapter tick markers, draggable A-B loop knobs + highlighted segment, hover
-// preview callbacks, and smooth hover-expanded knob.
+// PlaySlider renders a YouTube-grade chapter-segmented playback timeline with
+// buffered range, hover preview fill, hovered-chapter vertical pop-up, draggable
+// A-B loop knobs + highlighted segment, hover preview callbacks, and smooth
+// hover-expanded white circular play knob.
 func PlaySlider(props PlaySliderProps) ui.Element {
 	hovered := ui.NewSignal(false)
 	dragging := ui.NewSignal(SliderDragNone)
 	dragValue := ui.NewSignal(0.0)
+	hoverX := ui.NewSignal(float32(-1))
 	hoverScale := ui.NewAnimated(0, ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut})
+	segSwitch := ui.NewAnimated(1, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+	activeSegIdx := -1
+	prevSegIdx := -1
 
 	getPos := func() float64 {
 		if props.Position != nil {
@@ -153,6 +377,12 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			return max(0, props.Buffered())
 		}
 		return 0
+	}
+	getChapters := func() []model.Chapter {
+		if props.Chapters != nil {
+			return props.Chapters()
+		}
+		return nil
 	}
 	getLoopStatus := func() model.LoopStatus {
 		if props.LoopStatus != nil {
@@ -180,6 +410,29 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 	}
 
 	var el ui.Element
+	updateHoverSegment := func(localX float32) {
+		hoverX.Set(localX)
+		bounds := el.Bounds()
+		dur := ui.Untrack(getDur)
+		if bounds.W <= 0 || dur <= 0 {
+			return
+		}
+		chapters := ui.Untrack(getChapters)
+		segs := ChapterSegments(chapters, dur, bounds.W, playSliderChapterGap)
+		nextIdx := HoveredChapterSegmentIndex(segs, localX)
+		if nextIdx != activeSegIdx {
+			if activeSegIdx >= 0 && nextIdx >= 0 {
+				prevSegIdx = activeSegIdx
+				segSwitch.Jump(0)
+				segSwitch.Set(1)
+			} else {
+				prevSegIdx = -1
+				segSwitch.Jump(1)
+			}
+			activeSegIdx = nextIdx
+		}
+	}
+
 	el = ui.Box().
 		Focusable().
 		Role(ui.RoleSlider).
@@ -202,6 +455,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 				hoverScale.Set(1)
 			} else {
 				hoverScale.Set(0)
+				hoverX.Set(-1)
 			}
 			if !in && props.OnHoverExit != nil {
 				props.OnHoverExit()
@@ -209,8 +463,9 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			el.Repaint()
 		}).
 		OnPointerMove(func(x, _ float32) {
+			updateHoverSegment(x)
 			bounds := el.Bounds()
-			dur := getDur()
+			dur := ui.Untrack(getDur)
 			if bounds.W <= 0 || dur <= 0 {
 				return
 			}
@@ -218,10 +473,11 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			if props.OnHover != nil {
 				props.OnHover(sec, x)
 			}
+			el.Repaint()
 		}).
 		OnPointer(func(ev ui.PointerEvent) {
 			bounds := el.Bounds()
-			dur := getDur()
+			dur := ui.Untrack(getDur)
 			w := float64(bounds.W)
 			switch ev.Kind {
 			case ui.PointerPress:
@@ -230,10 +486,11 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 				}
 				target := HitTestSliderKnob(
 					float64(ev.X), w, dur,
-					getPos(), getLoopA(), getLoopB(), getLoopStatus(),
+					ui.Untrack(getPos), ui.Untrack(getLoopA), ui.Untrack(getLoopB), ui.Untrack(getLoopStatus),
 				)
 				dragging.Set(target)
 				hoverScale.Set(1)
+				updateHoverSegment(ev.X)
 				sec := SliderValueAtX(float64(ev.X), w, dur)
 				dragValue.Set(sec)
 				if target == SliderDragPlay {
@@ -241,7 +498,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 						props.OnScrubStart()
 					}
 					if props.OnSeek != nil {
-						props.OnSeek(sec, getExact())
+						props.OnSeek(sec, ui.Untrack(getExact))
 					}
 				} else if target == SliderDragLoopA && props.OnLoopAChange != nil {
 					props.OnLoopAChange(sec)
@@ -255,12 +512,13 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 				if target == SliderDragNone || dur <= 0 || w <= 0 {
 					return
 				}
+				updateHoverSegment(ev.X)
 				sec := SliderValueAtX(float64(ev.X), w, dur)
 				dragValue.Set(sec)
 				switch target {
 				case SliderDragPlay:
 					if props.OnSeek != nil {
-						props.OnSeek(sec, getExact())
+						props.OnSeek(sec, ui.Untrack(getExact))
 					}
 				case SliderDragLoopA:
 					if props.OnLoopAChange != nil {
@@ -281,6 +539,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 				dragging.Set(SliderDragNone)
 				if !hovered.Peek() {
 					hoverScale.Set(0)
+					hoverX.Set(-1)
 				}
 				if target == SliderDragPlay && props.OnScrubEnd != nil {
 					props.OnScrubEnd()
@@ -289,13 +548,13 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			}
 		}).
 		OnScroll(func(ev ui.ScrollEvent) bool {
-			if props.DisableScrolling != nil && props.DisableScrolling() {
+			if props.DisableScrolling != nil && ui.Untrack(props.DisableScrolling) {
 				return true // swallow without seeking, matching IINA
 			}
 			if props.OnScroll != nil {
 				return props.OnScroll(ev)
 			}
-			dur := getDur()
+			dur := ui.Untrack(getDur)
 			if dur <= 0 || props.OnSeek == nil {
 				return false
 			}
@@ -304,22 +563,22 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			if math.Abs(float64(dy)) > math.Abs(delta) {
 				delta = float64(-dy)
 			}
-			next := max(0, min(dur, getPos()+delta*0.15))
-			props.OnSeek(next, getExact())
+			next := max(0, min(dur, ui.Untrack(getPos)+delta*0.15))
+			props.OnSeek(next, ui.Untrack(getExact))
 			return true
 		}).
 		OnKey(func(ev ui.KeyEvent) bool {
-			dur := getDur()
+			dur := ui.Untrack(getDur)
 			if dur <= 0 || props.OnSeek == nil {
 				return false
 			}
-			pos := getPos()
+			pos := ui.Untrack(getPos)
 			switch ev.Key {
 			case ui.KeyLeft:
-				props.OnSeek(max(0, pos-5), getExact())
+				props.OnSeek(max(0, pos-5), ui.Untrack(getExact))
 				return true
 			case ui.KeyRight:
-				props.OnSeek(min(dur, pos+5), getExact())
+				props.OnSeek(min(dur, pos+5), ui.Untrack(getExact))
 				return true
 			case ui.KeyHome:
 				props.OnSeek(0, true)
@@ -342,15 +601,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		loopStatus := ui.Untrack(getLoopStatus)
 		loopA := ui.Untrack(getLoopA)
 		loopB := ui.Untrack(getLoopB)
-		showChapters := ui.Untrack(func() bool {
-			return props.ShowChapters != nil && props.ShowChapters()
-		})
-		chapters := ui.Untrack(func() []model.Chapter {
-			if props.Chapters != nil {
-				return props.Chapters()
-			}
-			return nil
-		})
+		chapters := ui.Untrack(getChapters)
 
 		dragTarget := dragging.Peek()
 		if dragTarget == SliderDragPlay {
@@ -361,72 +612,92 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			loopB = dragValue.Peek()
 		}
 
-		expand := max(0, min(1, hoverScale.Peek()))
+		expand := max(float32(0), min(float32(1), hoverScale.Peek()))
+		switchT := max(float32(0), min(float32(1), segSwitch.Peek()))
 		dark := isDarkPalette(pal)
-		barH := float32(playSliderBarH) + float32(playSliderBarHoverH-playSliderBarH)*expand
-		barY := r.Y + (r.H-barH)/2
-		barRect := ui.Rect{X: r.X, Y: barY, W: r.W, H: barH}
-		barRadius := barH / 2
 
-		unfilledCol := s.RGBA(255, 255, 255, 0.28)
+		unfilledCol := s.RGBA(255, 255, 255, 0.24)
+		bufferCol := s.RGBA(255, 255, 255, 0.42)
+		hoverCol := s.RGBA(255, 255, 255, 0.55)
 		filledCol := s.RGB(255, 255, 255)
-		bufferCol := s.RGBA(255, 255, 255, 0.44)
 		if !dark {
 			unfilledCol = s.RGBA(0, 0, 0, 0.20)
-			filledCol = s.RGBA(0, 0, 0, 0.78)
 			bufferCol = s.RGBA(0, 0, 0, 0.34)
+			hoverCol = s.RGBA(0, 0, 0, 0.46)
+			filledCol = s.RGBA(0, 0, 0, 0.78)
 		}
 
 		if dur <= 0 {
-			p.Fill(barRect, unfilledCol, barRadius)
+			barH := float32(playSliderBarH)
+			barY := r.Y + (r.H-barH)/2
+			p.Fill(ui.Rect{X: r.X, Y: barY, W: r.W, H: barH}, unfilledCol, barH/2)
 			return
 		}
 
-		knobW := float32(playSliderKnobW) + float32(playSliderKnobHoverW-playSliderKnobW)*expand
-		knobH := float32(playSliderKnobH) + float32(playSliderKnobHoverH-playSliderKnobH)*expand
-		playCenterX := float32(SliderXForValue(pos, dur, float64(r.W)))
-		knobX := r.X + playCenterX - knobW/2
-		knobY := r.Y + (r.H-knobH)/2
+		segs := ChapterSegments(chapters, dur, r.W, playSliderChapterGap)
+		hx := hoverX.Peek()
+		curActive := activeSegIdx
+		curPrev := prevSegIdx
+		if hx >= 0 && (curActive < 0 || curActive >= len(segs)) {
+			curActive = HoveredChapterSegmentIndex(segs, hx)
+			curPrev = -1
+		}
+		if curActive >= len(segs) {
+			curActive = -1
+		}
+		if curPrev >= len(segs) {
+			curPrev = -1
+		}
 
-		// 1. Base unfilled track
-		p.Fill(barRect, unfilledCol, barRadius)
-
-		// 2. Buffered range bar
-		if buf > 0 {
-			bufX := float32(SliderXForValue(min(dur, buf), dur, float64(r.W)))
-			if bufX > 0 {
-				p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, bufX), H: barH}, bufferCol, barRadius)
+		// 1–4. Render each chapter segment with clipped translucent track, buffer,
+		// hover preview, played white fill, and A-B loop highlight.
+		for i, seg := range segs {
+			if seg.Width <= 0 {
+				continue
 			}
-		}
+			segH := ChapterSegmentHeight(i, len(segs), curActive, curPrev, expand, switchT)
+			segY := r.Y + (r.H-segH)/2
+			segRect := ui.Rect{X: r.X + seg.X, Y: segY, W: seg.Width, H: segH}
+			segRadius := min(segH/2, seg.Width/2)
 
-		// 3. Crisp filled playback bar up to the circular knob center
-		if playCenterX > 0 {
-			p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, playCenterX), H: barH}, filledCol, barRadius)
-		}
+			p.Clip(segRect, segRadius, func() {
+				// Base translucent track
+				p.Fill(segRect, unfilledCol, 0)
 
-		// 4. A-B loop highlighted segment
-		if loopStatus == model.LoopBSet {
-			aX := float32(SliderXForValue(loopA, dur, float64(r.W)))
-			bX := float32(SliderXForValue(loopB, dur, float64(r.W)))
-			loX, hiX := min(aX, bX), max(aX, bX)
-			if hiX-loX > 1 {
-				p.Fill(ui.Rect{X: r.X + loX, Y: barY, W: hiX - loX, H: barH}, pal.SliderABLoop, barRadius)
-			}
-		}
-
-		// 5. Chapter tick markers
-		if showChapters && len(chapters) > 1 {
-			tickColor := pal.WindowBg.Alpha(0.75)
-			for _, ch := range chapters[1:] {
-				if ch.Time <= 0 || ch.Time >= dur {
-					continue
+				// Buffered range fill clipped to segment
+				if buf > 0 {
+					if bufW := segmentTimeFillWidth(seg, min(dur, buf)); bufW > 0 {
+						p.Fill(ui.Rect{X: segRect.X, Y: segY, W: bufW, H: segH}, bufferCol, 0)
+					}
 				}
-				tx := r.X + float32(SliderXForValue(ch.Time, dur, float64(r.W)))
-				p.Fill(ui.Rect{X: tx - 0.5, Y: barY, W: 1, H: barH}, tickColor, 0)
-			}
+
+				// Subtle hover preview fill up to hovered X
+				if hx >= 0 {
+					if hoverW := max(float32(0), min(seg.Width, hx-seg.X)); hoverW > 0 {
+						p.Fill(ui.Rect{X: segRect.X, Y: segY, W: hoverW, H: segH}, hoverCol, 0)
+					}
+				}
+
+				// Played solid white fill clipped accurately to segment
+				if playW := segmentTimeFillWidth(seg, pos); playW > 0 {
+					p.Fill(ui.Rect{X: segRect.X, Y: segY, W: playW, H: segH}, filledCol, 0)
+				}
+
+				// A-B loop highlighted segment
+				if loopStatus == model.LoopBSet {
+					loT, hiT := min(loopA, loopB), max(loopA, loopB)
+					if hiT > loT {
+						loW := segmentTimeFillWidth(seg, loT)
+						hiW := segmentTimeFillWidth(seg, hiT)
+						if hiW-loW > 0.5 {
+							p.Fill(ui.Rect{X: segRect.X + loW, Y: segY, W: hiW - loW, H: segH}, pal.SliderABLoop, 0)
+						}
+					}
+				}
+			})
 		}
 
-		// 6. A-B loop knobs
+		// 5. A-B loop knobs
 		loopKnobW := float32(playSliderLoopKnobW)
 		loopKnobH := float32(playSliderLoopKnobH)
 		loopKnobY := r.Y + (r.H-loopKnobH)/2
@@ -439,7 +710,12 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			p.Fill(ui.Rect{X: bX, Y: loopKnobY, W: loopKnobW, H: loopKnobH}, pal.Accent, loopKnobW/2)
 		}
 
-		// 7. Primary play knob: pure white circular thumb (12x12 resting, 14x14 + soft glow hovered/dragged)
+		// 6. Primary play knob: pure white circular thumb (12x12 resting, 14x14 + soft glow hovered/dragged)
+		knobW := float32(playSliderKnobW) + float32(playSliderKnobHoverW-playSliderKnobW)*expand
+		knobH := float32(playSliderKnobH) + float32(playSliderKnobHoverH-playSliderKnobH)*expand
+		playCenterX := float32(SliderXForValue(pos, dur, float64(r.W)))
+		knobX := r.X + playCenterX - knobW/2
+		knobY := r.Y + (r.H-knobH)/2
 		knobRect := ui.Rect{X: knobX, Y: knobY, W: knobW, H: knobH}
 		if expand > 0.01 {
 			p.Shadow(knobRect, knobH/2, 0, 0, 6*expand, 1.5*expand, s.RGBA(255, 255, 255, 0.30*expand))
@@ -459,13 +735,13 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		if props.ShowChapters != nil {
 			_ = props.ShowChapters()
 		}
-		if props.Chapters != nil {
-			_ = props.Chapters()
-		}
+		_ = getChapters()
 		if props.Palette != nil {
 			_ = props.Palette()
 		}
 		_ = hoverScale.Get()
+		_ = segSwitch.Get()
+		_ = hoverX.Get()
 		el.Repaint()
 	})
 
