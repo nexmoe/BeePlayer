@@ -401,7 +401,7 @@ func (w *MainWindow) renderInteractiveCropOverlay(winSize ui.Reader[ui.Size]) {
 				})).
 				MaterialFunc(func() ui.Material {
 					pal := w.palette()
-					return theme.SurfaceMaterial(w.liquidGlassOSCSig.Get(), false, pal.GlassTint)
+					return theme.SurfaceMaterial(true, false, pal.GlassTint)
 				}).
 				Children(func() {
 					// Left: Live pixel crop coordinates readout

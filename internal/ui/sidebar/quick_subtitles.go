@@ -160,7 +160,7 @@ func (c *Controller) renderSubtitlesPane() {
 				Style(s.Grow(1), s.FontSize(11.5), s.Dynamic(func() s.Attr {
 					return s.TextColor(c.tokensTracked().textSecondary)
 				}))
-			ui.Stepper(delaySig, -12, 12, 0.05).Label("Subtitle Delay Stepper").OnChange(applyDelay)
+			sidebarStepper(delaySig, -12, 12, 0.05, "Subtitle Delay Stepper", applyDelay)
 			c.pillActionButton("Reset", func() {
 				delaySig.Set(0)
 				if c.core != nil {
@@ -187,12 +187,12 @@ func (c *Controller) renderSubtitlesPane() {
 			}
 		}
 		encSig := ui.NewSignal(initEnc)
-		ui.SelectNamed(encSig, codes, func(code string) string {
+		sidebarSelectNamed(encSig, func() []string { return codes }, func(code string) string {
 			if name, ok := nameByCode[code]; ok {
 				return name
 			}
 			return code
-		}).Label("Subtitle Encoding").Style(s.Width(s.Fill)).OnChange(func() {
+		}, "Subtitle Encoding", func() {
 			code := encSig.Peek()
 			if c.cfg != nil {
 				_ = c.cfg.Set(config.KeyDefaultEncoding, code)
@@ -200,7 +200,7 @@ func (c *Controller) renderSubtitlesPane() {
 			if c.core != nil {
 				_ = c.core.SetSubEncoding(code)
 			}
-		})
+		}).Style(s.Width(s.Fill))
 	})
 
 	// 6. Quick Style Overrides (Text Size, Border, Color)
@@ -270,24 +270,23 @@ func (c *Controller) renderSubtitlesPane() {
 				ui.ButtonBase().
 					Label("Subtitle Color " + p.label).
 					Tooltip(p.label).
-					Style(s.Dynamic(func() s.Attr {
-						tk := c.tokensTracked()
-						bw := float32(1)
-						bc := tk.cardBorder
-						if colorSig.Get() == p.mpv {
-							bw = 2
-							bc = tk.accent
-						}
-						return s.Of(
-							s.Width(20),
-							s.Height(20),
-							s.Radius(10),
-							s.Background(p.color),
-							s.BorderWidth(bw),
-							s.BorderColor(bc),
-							s.Cursor(s.CursorPointer),
-						)
-					})).
+					Style(
+						s.Width(20),
+						s.Height(20),
+						s.Radius(10),
+						s.Background(p.color),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(controlPressTransition),
+						s.Hover(s.Scale(1.12)),
+						s.Pressed(s.Scale(0.92)),
+						s.Dynamic(func() s.Attr {
+							tk := c.tokensTracked()
+							if colorSig.Get() == p.mpv {
+								return s.Of(s.BorderWidth(2), s.BorderColor(tk.accent))
+							}
+							return s.Of(s.BorderWidth(1), s.BorderColor(tk.cardBorder))
+						}),
+					).
 					OnClick(func() {
 						colorSig.Set(p.mpv)
 						if c.cfg != nil {

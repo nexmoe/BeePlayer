@@ -249,7 +249,7 @@ func (w *SettingsWindow) View() func() {
 					ui.SearchField(w.searchQuery).
 						Placeholder("Search").
 						Label("Search Settings").
-						Style(s.Width(s.Fill), s.Radius(14))
+						Style(s.Width(s.Fill), settingsSearchStyle(colors))
 				})
 
 				// Scrollable 11 category rows + inline vertical sub-section timeline indicator
@@ -353,12 +353,14 @@ func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() sett
 			Style(
 				s.Width(s.Fill),
 				s.Height(36),
-				s.Padding(0, 10),
+				s.Padding(0, 10, 0, 8),
 				s.Radius(8),
 				s.Align(s.Center),
 				s.Justify(s.Start),
-				s.Gap(10),
+				s.Gap(8),
 				s.Cursor(s.CursorPointer),
+				ui.Animate(settingsNavTransition),
+				s.Pressed(s.Scale(0.97)),
 				s.Dynamic(func() s.Attr {
 					sc := colors()
 					if w.selectedPage.Get() == page.ID {
@@ -374,6 +376,20 @@ func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() sett
 				}),
 			).
 			Children(func() {
+				ui.Box().Style(
+					s.Width(3),
+					s.Height(16),
+					s.Radius(1.5),
+					s.NoShrink(true),
+					ui.Animate(settingsIndicatorTransition),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						if w.selectedPage.Get() == page.ID {
+							return s.Of(s.Background(sc.accent), s.ScaleY(1))
+						}
+						return s.Of(s.Background(s.Color{}), s.ScaleY(0.35))
+					}),
+				)
 				ui.Box().Style(s.Width(20), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 					ui.Icon(setIcon(page.Icon)).Style(s.Width(18), s.Height(18), s.Dynamic(func() s.Attr {
 						return s.TextColor(colors().iconPrimary)
@@ -426,6 +442,8 @@ func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() sett
 								s.Justify(s.Start),
 								s.Gap(10),
 								s.Cursor(s.CursorPointer),
+								ui.Animate(settingsNavTransition),
+								s.Pressed(s.Scale(0.98)),
 								s.Dynamic(func() s.Attr {
 									return s.Hover(s.Background(colors().sidebarHover))
 								}),
@@ -615,6 +633,8 @@ func (w *SettingsWindow) renderSearchResults(query string, colors func() setting
 					s.Width(s.Fill),
 					s.Padding(10, 14),
 					s.Cursor(s.CursorPointer),
+					ui.Animate(settingsNavTransition),
+					s.Pressed(s.Scale(0.99)),
 					s.Dynamic(func() s.Attr {
 						return s.Hover(s.Background(colors().sidebarHover))
 					}),

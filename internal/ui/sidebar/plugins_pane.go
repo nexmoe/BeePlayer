@@ -69,6 +69,8 @@ func (c *Controller) renderPluginsPane() {
 										s.Padding(5, 10),
 										s.Radius(7),
 										s.Cursor(s.CursorPointer),
+										ui.Animate(controlPressTransition),
+										s.Pressed(s.Scale(0.96)),
 										s.When(active, s.Background(tk.accent), s.TextColor(tk.accentText)),
 										s.When(!active, s.Background(tk.segBg), s.TextColor(tk.textPrimary), s.Hover(s.Background(tk.segHoverBg))),
 									)).

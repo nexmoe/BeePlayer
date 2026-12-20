@@ -63,7 +63,7 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		pageID string
 	}{
 		{"screenshot", PageGeneral},
-		{"liquid glass", PageUI},
+		{"remaining time", PageUI},
 		{"tone mapping", PageVideo},
 		{"live text", PageVideo},
 		{"spdif", PageAudio},
@@ -95,6 +95,57 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 
 	if empty := w.Search("   "); len(empty) != 0 {
 		t.Errorf("Search empty query returned %d entries, want 0", len(empty))
+	}
+}
+
+func TestDeprecatedUIControlsRemoved(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(SettingsDeps{
+		Config: cfg,
+		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras(), liveText: true, forceTouch: true},
+	})
+
+	// Deprecated multi-OSC layout, toolbar customization, sidebar position, Liquid Glass, and compact toggles must be gone.
+	for _, query := range []string{
+		"liquid glass",
+		"compact interface",
+		"osc layout",
+		"toolbar buttons",
+		"sidebar position",
+		"snap floating controller",
+	} {
+		if res := w.Search(query); len(res) != 0 {
+			t.Errorf("expected deprecated UI control query %q to return 0 results, got %+v", query, res)
+		}
+	}
+
+	// Useful UI settings must remain searchable on PageUI.
+	for _, query := range []string{
+		"theme",
+		"initial window size",
+		"auto-resize",
+		"unlock window aspect ratio",
+		"auto-hide timeout",
+		"remaining time",
+		"osd text size",
+		"thumbnail width",
+		"picture in picture",
+		"disable ui animations",
+	} {
+		res := w.Search(query)
+		found := false
+		for _, r := range res {
+			if r.PageID == PageUI {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected useful UI setting query %q to match %q, got %+v", query, PageUI, res)
+		}
 	}
 }
 
@@ -283,21 +334,26 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 		t.Fatalf("expected KeyQuitWhenNoOpenedWindow to become true after switch click")
 	}
 
-	// UI page: jump to On-Screen Controller section via sub-section indicator, then click OSC layout card
+	// UI page: verify deprecated controls are absent, jump to On-Screen Controller, and toggle remaining time
 	w.SelectPage(PageUI)
 	tt.Frame()
-	if !tt.HasText("Appearance") || !tt.HasText("OSC Layout") {
-		t.Fatalf("expected UI page Appearance and OSC Layout to render")
+	if !tt.HasText("Appearance") || !tt.HasText("Theme") {
+		t.Fatalf("expected UI page Appearance and Theme to render")
+	}
+	for _, deprecated := range []string{"Liquid Glass", "Compact interface", "OSC Layout", "Toolbar Buttons", "Sidebar Position"} {
+		if tt.HasText(deprecated) {
+			t.Fatalf("did not expect deprecated UI setting %q to render", deprecated)
+		}
 	}
 	if err := tt.Click("Jump to On-Screen Controller"); err != nil {
 		t.Fatalf("click Jump to On-Screen Controller: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("OSC Layout Top"); err != nil {
-		t.Fatalf("click OSC Layout Top: %v", err)
+	if err := tt.Click("Show remaining time instead of total duration"); err != nil {
+		t.Fatalf("click Show remaining time: %v", err)
 	}
-	if got := config.OSCPosition(cfg.Int(config.KeyOscPosition)); got != config.OSCPositionTop {
-		t.Fatalf("KeyOscPosition = %v, want OSCPositionTop", got)
+	if !cfg.Bool(config.KeyShowRemainingTime) {
+		t.Fatalf("expected KeyShowRemainingTime to become true after switch click")
 	}
 
 	// Network page: verify yt-dlp managed-by-plugin warning banner renders

@@ -203,8 +203,8 @@ func (w *SettingsWindow) renderUserOptionsTable(rc *renderCtx) {
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			kInp := ui.TextInput(newKey).Placeholder("Option name (e.g. profile)").Label("mpv Option Key").Style(s.Grow(1))
-			vInp := ui.TextInput(newVal).Placeholder("Value (e.g. high-quality)").Label("mpv Option Value").Style(s.Grow(1))
+			kInp := ui.TextInput(newKey).Placeholder("Option name (e.g. profile)").Label("mpv Option Key").Style(s.Grow(1), settingsInputStyle(rc.sc))
+			vInp := ui.TextInput(newVal).Placeholder("Value (e.g. high-quality)").Label("mpv Option Value").Style(s.Grow(1), settingsInputStyle(rc.sc))
 			addBtn := ui.Button("Add").OnClick(func() {
 				k := strings.TrimSpace(newKey.Peek())
 				if k == "" {
@@ -258,8 +258,8 @@ func (w *SettingsWindow) renderUserOptionsTable(rc *renderCtx) {
 						s.Align(s.Center),
 						s.Gap(8),
 					).Children(func() {
-						ki := ui.TextInput(kSig).Label("Option Key").Style(s.Grow(1))
-						vi := ui.TextInput(vSig).Label("Option Value").Style(s.Grow(1))
+						ki := ui.TextInput(kSig).Label("Option Key").Style(s.Grow(1), settingsInputStyle(rc.sc))
+						vi := ui.TextInput(vSig).Label("Option Value").Style(s.Grow(1), settingsInputStyle(rc.sc))
 						saveBtn := ui.Button("Update").OnClick(func() {
 							next := slices.Clone(optsSig.Peek())
 							if idx < len(next) {

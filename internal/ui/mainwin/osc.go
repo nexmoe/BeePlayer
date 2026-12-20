@@ -3,748 +3,361 @@ package mainwin
 import (
 	"fmt"
 	"math"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
-	"github.com/nexmoe/BeePlayer/internal/platform"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
-func oscGlassMaterial(useLiquidGlass, isDark bool) ui.Material {
-	if useLiquidGlass {
-		tint := s.RGBA(24, 24, 28, 0.42)
-		if !isDark {
-			tint = s.RGBA(245, 245, 248, 0.52)
-		}
-		return glass.Glass{
-			Style:   glass.Regular,
-			Tint:    tint,
-			Clarity: 0.15,
-		}
-	}
-	return glass.Blur{Radius: 20}
+// cinemaScrimGradient renders the smooth dark bottom-to-top cinema vignette scrim.
+// MyGo linear gradients follow CSS angles where 0deg points upward (At: 0 = bottom, At: 1 = top).
+var cinemaScrimGradient = ui.LinearGradient{
+	Angle: 0,
+	Stops: []ui.GradientStop{
+		{Color: s.RGBA(0, 0, 0, 0.72), At: 0},
+		{Color: s.RGBA(0, 0, 0, 0.36), At: 0.55},
+		{Color: s.Transparent, At: 1},
+	},
 }
 
-// FloatingOSCMetrics returns exact IINA 1.5+ Floating OSC dimensions (standard 460x67, compact 420x60).
-func FloatingOSCMetrics(compact bool) (width, height, radius, padTop, padBottom, padH float32) {
-	if compact {
-		return 420, 60, 12, 9, 6, 10
-	}
-	return 460, 67, 12, 12, 8, 12
+var cinemaBtnTransition = &ui.Transition{
+	Animation: ui.Animation{Duration: 130 * time.Millisecond, Ease: ui.EaseOut},
+	Colors:    true,
+	Pose:      true,
 }
 
-// FloatingOSCPosition calculates clamped pixel top-left coordinates for the draggable
-// floating OSC card from normalized horizontal (0..1 center) and vertical (0..1 bottom) ratios.
-func FloatingOSCPosition(normX, normY float64, cardW, cardH, winW, winH float32) (left, top float32) {
-	const (
-		marginX   = float32(10)
-		marginTop = float32(46)
-		marginBot = float32(10)
-	)
-	if winW <= 0 || winH <= 0 {
-		return marginX, marginTop
-	}
-	cx := float32(clamp01(normX)) * winW
-	left = cx - cardW/2
-	maxLeft := max(marginX, winW-cardW-marginX)
-	if left < marginX {
-		left = marginX
-	} else if left > maxLeft {
-		left = maxLeft
-	}
+var cinemaPopoverAnim = s.Of(
+	ui.Animate(&ui.Transition{
+		Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.10}},
+		ExitDuration: 130 * time.Millisecond,
+		ExitEase:     ui.EaseIn,
+		Opacity:      true,
+		Pose:         true,
+		Flip:         true,
+	}),
+	s.Enter(s.Opacity(0), s.Scale(0.94), s.Y(8)),
+	s.Exit(s.Opacity(0), s.Scale(0.96), s.Y(4)),
+)
 
-	bottomOffset := float32(clamp01(normY)) * winH
-	top = winH - cardH - bottomOffset
-	maxTop := max(marginTop, winH-cardH-marginBot)
-	if top < marginTop {
-		top = marginTop
-	} else if top > maxTop {
-		top = maxTop
-	}
-	return left, top
+// CinemaSpeedPresets lists the playback speeds exposed in the cinema speed popover.
+var CinemaSpeedPresets = components.SpeedPresets
+
+// CinemaAspectPreset describes one aspect-ratio choice in the cinema aspect popover.
+type CinemaAspectPreset struct {
+	Label string
+	Value string
 }
 
-// SnapFloatingHorizontal snaps a floating OSC normalized X coordinate to 0.5 when within
-// thresholdPx of horizontal center and stickToCenter is enabled.
-func SnapFloatingHorizontal(left, cardW, winW, thresholdPx float32, stickToCenter bool) (snappedLeft float32, normX float64) {
-	if winW <= 0 {
-		return left, 0.5
-	}
-	centerLeft := (winW - cardW) / 2
-	if stickToCenter && float32(math.Abs(float64(left-centerLeft))) <= thresholdPx {
-		return centerLeft, 0.5
-	}
-	return left, clamp01(float64(left+cardW/2) / float64(winW))
+// CinemaAspectPresets lists the aspect-ratio presets exposed in the cinema aspect popover.
+var CinemaAspectPresets = []CinemaAspectPreset{
+	{Label: "默认", Value: "-1"},
+	{Label: "16:9", Value: "16:9"},
+	{Label: "4:3", Value: "4:3"},
+	{Label: "16:10", Value: "16:10"},
+	{Label: "21:9", Value: "21:9"},
+	{Label: "1:1", Value: "1:1"},
 }
 
-// ToolbarButtonMetrics computes OSC toolbar button dimensions, automatically shrinking
-// when 5 buttons are configured (matching IINA's floating OSC compact sizing).
-func ToolbarButtonMetrics(buttonCount int, compact bool) (btnSize, iconSize float32) {
-	btnSize = 24
-	iconSize = 15.5
-	if compact {
-		btnSize = 20
-		iconSize = 13.5
+// FormatCinemaTime formats seconds as fixed-width HH:MM:SS (e.g. "00:00:04", "00:07:26").
+func FormatCinemaTime(sec float64) string {
+	if math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 {
+		sec = 0
 	}
-	if buttonCount >= 5 {
-		btnSize = max(18, btnSize-3)
-		iconSize = max(12, iconSize-1.5)
-	}
-	return btnSize, iconSize
+	total := int64(math.Floor(sec))
+	h := total / 3600
+	m := (total % 3600) / 60
+	sc := total % 60
+	return fmt.Sprintf("%02d:%02d:%02d", h, m, sc)
 }
 
-// FormatRightTimeLabel formats either total duration or remaining time (optionally
-// scaled by playback speed when scaleRemaining is true).
-func FormatRightTimeLabel(pos, dur, speed float64, showRemaining, scaleRemaining bool) string {
-	if dur <= 0 {
-		return "--:--"
+// FormatCinemaRightTime formats duration or remaining time as HH:MM:SS (e.g. "00:07:26" or "-00:07:22").
+func FormatCinemaRightTime(pos, dur, speed float64, showRemaining, scaleRemaining bool) string {
+	if dur <= 0 || math.IsNaN(dur) || math.IsInf(dur, 0) {
+		return "00:00:00"
 	}
 	if !showRemaining {
-		return model.FormatVideoTime(dur, false)
+		return FormatCinemaTime(dur)
 	}
 	rem := max(0, dur-pos)
 	if scaleRemaining && speed > 0 {
 		rem /= speed
 	}
-	return "-" + model.FormatVideoTime(rem, false)
+	return "-" + FormatCinemaTime(rem)
 }
 
-func (w *MainWindow) effectiveToolbarButtons() []config.ToolBarButton {
-	raw := w.toolbarBtnsSig.Get()
-	liveAvail := w.extras.SupportsLiveText() || w.liveTextEnabledSig.Get()
-	out := make([]config.ToolBarButton, 0, len(raw))
-	for _, b := range raw {
-		if b == config.ToolBarButtonLiveText && !liveAvail {
-			continue
-		}
-		out = append(out, b)
+// FormatCinemaSpeed formats playback speed for the cinema control bar (e.g. "1.0x", "1.25x", "2.0x").
+func FormatCinemaSpeed(speed float64) string {
+	if speed <= 0 || math.IsNaN(speed) || math.IsInf(speed, 0) {
+		speed = 1.0
 	}
-	return out
+	rounded := math.Round(speed*100) / 100
+	if math.Abs(rounded*10-math.Round(rounded*10)) < 0.001 {
+		return fmt.Sprintf("%.1fx", rounded)
+	}
+	return fmt.Sprintf("%.2fx", rounded)
 }
 
-func (w *MainWindow) renderOverlayOSC(winSize ui.Reader[ui.Size]) {
-	ui.Show(func() bool {
-		return w.oscPosSig.Get() == config.OSCPositionFloating && !w.cropActiveSig.Get()
-	}, func() {
-		w.renderFloatingOSC(winSize)
-	})
-
-	ui.Show(func() bool {
-		return w.oscPosSig.Get() == config.OSCPositionBottom && !w.isBottomOutside() && !w.cropActiveSig.Get()
-	}, func() {
-		w.renderBottomOSC(true)
-	})
-
-	ui.Show(func() bool {
-		return w.oscPosSig.Get() == config.OSCPositionMinimal && !w.cropActiveSig.Get()
-	}, func() {
-		w.renderMinimalOSC(winSize)
-	})
+// FormatCinemaAspect formats the active aspect ratio label ("画面比例" when default, or active ratio like "16:9").
+func FormatCinemaAspect(aspect string) string {
+	switch strings.TrimSpace(aspect) {
+	case "", "-1", "no", "Default", "default":
+		return "画面比例"
+	default:
+		return strings.TrimSpace(aspect)
+	}
 }
 
-// 1. Floating OSC (default IINA layout): freely draggable rounded Liquid Glass card.
-func (w *MainWindow) renderFloatingOSC(winSize ui.Reader[ui.Size]) {
-	dragging := false
-	var dragGrabDX, dragGrabDY float32
-
-	card := ui.Column().
-		Label("Floating Playback Controls").
-		IgnoreInput(func() bool { return !w.shouldShowFadeableControls() }).
-		OnHover(func(in bool) {
-			w.setControlsHovered(in)
-		}).
-		Style(s.Of(ui.Animate(fadeTransition))).
-		Style(s.Dynamic(func() s.Attr {
-			pal := w.palette()
-			dark := titlebarIsDark(pal)
-			baseW, cardH, rad, padT, padB, padH := FloatingOSCMetrics(w.compactUISig.Get())
-			sz := winSize.Get()
-			cardW := min(baseW, max(240, sz.Width-24))
-			left, top := FloatingOSCPosition(w.floatPosXSig.Get(), w.floatPosYSig.Get(), cardW, cardH, sz.Width, sz.Height)
-
-			op := float32(0)
-			if w.shouldShowFadeableControls() {
-				op = 1
-			}
-			rim := s.RGBA(255, 255, 255, 0.14)
-			if !dark {
-				rim = s.RGBA(0, 0, 0, 0.12)
-			}
-			return s.Of(
-				s.Position(s.Absolute),
-				s.Left(left),
-				s.Top(top),
-				s.Width(cardW),
-				s.MinHeight(cardH),
-				s.Padding(padT, padH, padB, padH),
-				s.Radius(rad),
-				s.Gap(6),
-				s.Opacity(op),
-				s.BorderWidth(1),
-				s.BorderColor(rim),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.42)}),
-			)
-		})).
-		MaterialFunc(func() ui.Material {
-			return oscGlassMaterial(w.liquidGlassOSCSig.Get(), titlebarIsDark(w.palette()))
-		})
-
-	card.Draw(func(p *ui.Painter, r ui.Rect) {
-		if ui.Untrack(w.liquidGlassOSCSig.Get) {
-			return
-		}
-		dark := titlebarIsDark(ui.Untrack(w.palette))
-		_, _, rad, _, _, _ := FloatingOSCMetrics(ui.Untrack(w.compactUISig.Get))
-		bg := s.RGBA(26, 26, 30, 0.68)
-		if !dark {
-			bg = s.RGBA(245, 245, 248, 0.78)
-		}
-		p.Fill(r, bg, rad)
-	})
-
-	card.OnPointer(func(ev ui.PointerEvent) {
-		sz := winSize.Peek()
-		baseW, cardH, _, _, _, _ := FloatingOSCMetrics(w.compactUISig.Peek())
-		cardW := min(baseW, max(240, sz.Width-24))
-
-		switch ev.Kind {
-		case ui.PointerPress:
-			if ev.Button != 0 {
-				return
-			}
-			dragging = true
-			curLeft, curTop := FloatingOSCPosition(w.floatPosXSig.Peek(), w.floatPosYSig.Peek(), cardW, cardH, sz.Width, sz.Height)
-			dragGrabDX = ev.Window.X - curLeft
-			dragGrabDY = ev.Window.Y - curTop
-			w.cancelControlsAutoHide()
-
-		case ui.PointerMove:
-			if !dragging || sz.Width <= 0 || sz.Height <= 0 {
-				return
-			}
-			rawLeft := ev.Window.X - dragGrabDX
-			rawTop := ev.Window.Y - dragGrabDY
-			_, normX := SnapFloatingHorizontal(rawLeft, cardW, sz.Width, 6, w.stickToCenterSig.Peek())
-			normY := clamp01(float64(sz.Height-cardH-rawTop) / float64(sz.Height))
-			w.floatPosXSig.Set(normX)
-			w.floatPosYSig.Set(normY)
-
-		case ui.PointerRelease, ui.PointerCancel:
-			if !dragging {
-				return
-			}
-			dragging = false
-			_ = w.cfg.Set(config.KeyControlBarPositionHorizontal, w.floatPosXSig.Peek())
-			_ = w.cfg.Set(config.KeyControlBarPositionVertical, w.floatPosYSig.Peek())
-			w.scheduleControlsAutoHide()
-		}
-	})
-
-	card.Children(func() {
-		// Top row (oscTopView): Volume (leading ~94px) | Play & Arrows (center) | Customizable Toolbar (trailing)
-		ui.Row().
-			Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))).
-			Children(func() {
-				// Leading: horizontal VolumeControl ([mute 16px] + 4px gap + [slider 70px])
-				ui.Row().Style(s.Of(s.Align(s.Center), s.MinWidth(94))).Children(func() {
-					w.renderVolumeControl(70)
-				})
-
-				// Center: Speed/Playlist/Seek arrows + Play/Pause + Speed badge
-				w.renderPlayTransport(true, false, true)
-
-				// Trailing: Clean borderless customizable toolbar icons
-				ui.Row().Style(s.Of(s.Align(s.Center), s.Justify(s.End), s.MinWidth(94), s.Gap(2))).Children(func() {
-					w.renderToolbarButtons(true)
-				})
-			})
-
-		// Bottom row (oscBottomView): Left time (46px) + PlaySlider (Grow 1) + Right time (46px)
-		w.renderTimelineRow()
-	})
+func cinemaVolumeIconName(volume float64, muted bool) string {
+	if muted || volume <= 0 {
+		return "cinema-volume-mute"
+	}
+	if volume < 50 {
+		return "cinema-volume-low"
+	}
+	return "cinema-volume"
 }
 
-// 2. Top OSC: integrated directly beneath the titlebar.
-func (w *MainWindow) renderTopOSC() {
-	ui.Row().
-		Label("Top Playback Controls").
-		Style(s.Dynamic(func() s.Attr {
-			m := w.metrics()
-			return s.Of(
-				s.Width(s.Fill),
-				s.Padding(4, m.PadMD, 8, m.PadMD),
-				s.Align(s.Center),
-				s.Gap(10),
-			)
-		})).
-		Children(func() {
-			w.renderPlayTransport(false, false, false)
-			ui.Row().Style(s.Of(s.Grow(1), s.Align(s.Center))).Children(func() {
-				w.renderTimelineRow()
-			})
-			w.renderToolbarButtons(false)
-			w.renderVolumeControl(70)
-		})
-}
-
-// 3. Bottom OSC: full-width bottom bar (overlaid inside video OR docked cleanly outside video).
-func (w *MainWindow) renderBottomOSC(overlaid bool) {
-	bar := ui.Row().
+// renderCinemaBottomOSC renders BeePlayer's signature bottom-scrim cinema control bar:
+//   - Smooth bottom-to-top dark gradient scrim anchored flush at bottom
+//   - Row 1: Monospace HH:MM:SS | full-width PlaySlider (circular white knob) | Monospace HH:MM:SS (click for remaining)
+//   - Row 2: [Speaker + 1.0x + 画面比例] | Dead-Center Play/Pause | [Audio + Subtitles + Fullscreen]
+func (w *MainWindow) renderCinemaBottomOSC() {
+	bar := ui.Column().
 		Label("Bottom Playback Controls").
-		OnHover(func(in bool) {
-			if overlaid {
-				w.setControlsHovered(in)
-			}
-		}).
-		Style(s.Of(ui.Animate(fadeTransition))).
-		Style(s.Dynamic(func() s.Attr {
-			pal := w.palette()
-			m := w.metrics()
-			padV := float32(10)
-			if m.Compact {
-				padV = 7
-			}
-			attrs := []s.Attr{
-				s.Width(s.Fill),
-				s.Padding(padV, m.PadMD),
-				s.Align(s.Center),
-				s.Gap(12),
-				s.BorderWidth(1, 0, 0, 0),
-				s.BorderColor(pal.BorderSubtle),
-			}
-			if overlaid {
-				op := float32(0)
-				if w.shouldShowFadeableControls() {
-					op = 1
-				}
-				attrs = append(attrs,
-					s.Position(s.Absolute),
-					s.Left(0), s.Right(0), s.Bottom(0),
-					s.Opacity(op),
-				)
-			} else {
-				attrs = append(attrs, s.Background(pal.SurfaceBg))
-			}
-			return s.Of(attrs...)
-		}))
-
-	if overlaid {
-		bar.IgnoreInput(func() bool { return !w.shouldShowFadeableControls() })
-		bar.MaterialFunc(func() ui.Material {
-			return oscGlassMaterial(w.liquidGlassOSCSig.Get(), titlebarIsDark(w.palette()))
-		})
-		bar.Draw(func(p *ui.Painter, r ui.Rect) {
-			if ui.Untrack(w.liquidGlassOSCSig.Get) {
-				return
-			}
-			bg := s.RGBA(26, 26, 30, 0.68)
-			if !titlebarIsDark(ui.Untrack(w.palette)) {
-				bg = s.RGBA(245, 245, 248, 0.78)
-			}
-			p.Fill(r, bg, 0)
-		})
-	}
-
-	bar.Children(func() {
-		w.renderPlayTransport(false, false, false)
-		ui.Row().Style(s.Of(s.Grow(1), s.Align(s.Center))).Children(func() {
-			w.renderTimelineRow()
-		})
-		w.renderToolbarButtons(false)
-		w.renderVolumeControl(70)
-	})
-}
-
-// 4. Minimal OSC: centered glass transport buttons + sleek bottom timeline pill + optional toolbar pill.
-func (w *MainWindow) renderMinimalOSC(winSize ui.Reader[ui.Size]) {
-	container := ui.Box().
-		Label("Minimal Playback Controls").
-		PassThrough(true).
 		IgnoreInput(func() bool { return !w.shouldShowFadeableControls() }).
+		OnHover(w.setControlsHovered).
 		Style(s.Of(
 			s.Position(s.Absolute),
-			s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+			s.Left(0), s.Right(0), s.Bottom(0),
+			s.Width(s.Fill),
+			s.MinHeight(106),
+			s.Justify(s.End),
+			s.Padding(28, 22, 14, 22),
+			s.Gap(12),
+			ui.GradientFill(cinemaScrimGradient),
 			ui.Animate(fadeTransition),
 		)).
 		Style(s.Dynamic(func() s.Attr {
-			op := float32(0)
 			if w.shouldShowFadeableControls() {
-				op = 1
+				return s.Of(s.Opacity(1), s.Y(0))
 			}
-			return s.Opacity(op)
+			return s.Of(s.Opacity(0), s.Y(8))
 		}))
 
-	container.Children(func() {
-		// Centered circular glass transport controls
-		ui.Box().
-			PassThrough(true).
-			Style(s.Of(
-				s.Position(s.Absolute),
-				s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-			)).
+	bar.Children(func() {
+		// Row 1: Full-width seek bar with HH:MM:SS timestamps on both sides
+		w.renderCinemaTimelineRow()
+
+		// Row 2: 3-zone mathematically centered transport bar
+		ui.Row().
+			Style(s.Of(s.Width(s.Fill), s.Align(s.Center))).
 			Children(func() {
+				// Left Zone: Outlined Speaker | 1.0x Speed | 画面比例 Aspect Ratio
 				ui.Row().
-					OnHover(w.setControlsHovered).
-					Style(s.Of(s.Align(s.Center), s.Gap(20))).
+					Style(s.Of(
+						s.Grow(1),
+						s.Basis(0),
+						s.MinWidth(0),
+						s.Align(s.Center),
+						s.Justify(s.Start),
+						s.Gap(18),
+					)).
 					Children(func() {
-						w.renderPlayTransport(false, true, false)
+						w.renderCinemaVolumeControl()
+						w.renderCinemaSpeedControl()
+						w.renderCinemaAspectControl()
+					})
+
+				// Center Zone: Mathematically centered pure white Play/Pause icon (zero box background)
+				ui.Row().
+					Style(s.Of(
+						s.Shrink(0),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+					)).
+					Children(func() {
+						isPlaying := func() bool { return w.snapSig.Get().State == model.StatePlaying }
+						w.cinemaIconButton(cinemaIconButtonOpts{
+							Label: "Play or Pause",
+							TooltipFunc: func() string {
+								if isPlaying() {
+									return "Pause"
+								}
+								return "Play"
+							},
+							IconFunc: func() *ui.SVG {
+								if isPlaying() {
+									return theme.Icon("cinema-pause")
+								}
+								return theme.Icon("cinema-play")
+							},
+							ButtonSize: 34,
+							IconSize:   25,
+							HitSlop:    6,
+							Color:      s.RGB(255, 255, 255),
+							NoHoverBg:  true,
+							OnClick: func() {
+								if w.core != nil {
+									_ = w.core.TogglePause()
+								}
+							},
+						})
+					})
+
+				// Right Zone: Audio Waveform-in-Circle | Subtitles Box | 4-Corner Fullscreen
+				ui.Row().
+					Style(s.Of(
+						s.Grow(1),
+						s.Basis(0),
+						s.MinWidth(0),
+						s.Align(s.Center),
+						s.Justify(s.End),
+						s.Gap(18),
+					)).
+					Children(func() {
+						w.cinemaIconButton(cinemaIconButtonOpts{
+							Label:      "Audio",
+							Tooltip:    "Audio Settings",
+							IconFunc:   func() *ui.SVG { return theme.Icon("cinema-audio") },
+							ButtonSize: 28,
+							IconSize:   22,
+							HitSlop:    4,
+							ActiveFunc: func() bool { return w.isSidebarShowing(appuib.SidebarAudio) },
+							Color:      s.RGBA(255, 255, 255, 0.94),
+							OnClick:    func() { w.toggleSidebarTab(appuib.SidebarAudio) },
+						})
+
+						w.cinemaIconButton(cinemaIconButtonOpts{
+							Label:      "Subtitles",
+							Tooltip:    "Subtitle Settings",
+							IconFunc:   func() *ui.SVG { return theme.Icon("cinema-subtitles") },
+							ButtonSize: 28,
+							IconSize:   22,
+							HitSlop:    4,
+							ActiveFunc: func() bool { return w.isSidebarShowing(appuib.SidebarSubtitles) },
+							Color:      s.RGBA(255, 255, 255, 0.94),
+							OnClick:    func() { w.toggleSidebarTab(appuib.SidebarSubtitles) },
+						})
+
+						w.cinemaIconButton(cinemaIconButtonOpts{
+							Label: "Full Screen",
+							TooltipFunc: func() string {
+								if w.isFullScreenSig.Get() {
+									return "Exit Full Screen"
+								}
+								return "Full Screen"
+							},
+							IconFunc: func() *ui.SVG {
+								if w.isFullScreenSig.Get() {
+									return theme.Icon("cinema-exit-fs")
+								}
+								return theme.Icon("cinema-fullscreen")
+							},
+							ButtonSize: 28,
+							IconSize:   20,
+							HitSlop:    4,
+							ActiveFunc: w.isFullScreenSig.Get,
+							Color:      s.RGBA(255, 255, 255, 0.94),
+							OnClick: func() {
+								if w.actions.ToggleFullScreen != nil {
+									w.actions.ToggleFullScreen(w.core)
+								} else {
+									w.ToggleFullScreen()
+								}
+							},
+						})
 					})
 			})
-
-		// Compact floating toolbar pill above right side of timeline (hidden on very small windows)
-		ui.Show(func() bool {
-			return winSize.Get().Height >= 260 && len(w.effectiveToolbarButtons()) > 0
-		}, func() {
-			pill := ui.Row().
-				OnHover(w.setControlsHovered).
-				Style(s.Dynamic(func() s.Attr {
-					dark := titlebarIsDark(w.palette())
-					rim := s.RGBA(255, 255, 255, 0.14)
-					if !dark {
-						rim = s.RGBA(0, 0, 0, 0.12)
-					}
-					return s.Of(
-						s.Position(s.Absolute),
-						s.Right(14),
-						s.Bottom(58),
-						s.Padding(5, 10),
-						s.Radius(18),
-						s.Align(s.Center),
-						s.Gap(4),
-						s.BorderWidth(1),
-						s.BorderColor(rim),
-					)
-				})).
-				MaterialFunc(func() ui.Material {
-					return oscGlassMaterial(w.liquidGlassOSCSig.Get(), titlebarIsDark(w.palette()))
-				})
-			pill.Draw(func(p *ui.Painter, r ui.Rect) {
-				if ui.Untrack(w.liquidGlassOSCSig.Get) {
-					return
-				}
-				bg := s.RGBA(26, 26, 30, 0.68)
-				if !titlebarIsDark(ui.Untrack(w.palette)) {
-					bg = s.RGBA(245, 245, 248, 0.78)
-				}
-				p.Fill(r, bg, 18)
-			})
-			pill.Children(func() {
-				w.renderToolbarButtons(false)
-			})
-		})
-
-		// Sleek bottom minimal play/progress/time/volume strip
-		ui.Show(func() bool { return winSize.Get().Height >= 160 }, func() {
-			strip := ui.Row().
-				OnHover(w.setControlsHovered).
-				Style(s.Dynamic(func() s.Attr {
-					dark := titlebarIsDark(w.palette())
-					rim := s.RGBA(255, 255, 255, 0.14)
-					if !dark {
-						rim = s.RGBA(0, 0, 0, 0.12)
-					}
-					return s.Of(
-						s.Position(s.Absolute),
-						s.Left(14),
-						s.Right(14),
-						s.Bottom(12),
-						s.Padding(6, 12),
-						s.Radius(20),
-						s.Align(s.Center),
-						s.Gap(10),
-						s.BorderWidth(1),
-						s.BorderColor(rim),
-					)
-				})).
-				MaterialFunc(func() ui.Material {
-					return oscGlassMaterial(w.liquidGlassOSCSig.Get(), titlebarIsDark(w.palette()))
-				})
-			strip.Draw(func(p *ui.Painter, r ui.Rect) {
-				if ui.Untrack(w.liquidGlassOSCSig.Get) {
-					return
-				}
-				bg := s.RGBA(26, 26, 30, 0.68)
-				if !titlebarIsDark(ui.Untrack(w.palette)) {
-					bg = s.RGBA(245, 245, 248, 0.78)
-				}
-				p.Fill(r, bg, 20)
-			})
-			strip.Children(func() {
-				ui.Row().Style(s.Of(s.Grow(1), s.Align(s.Center))).Children(func() {
-					w.renderTimelineRow()
-				})
-				w.renderVolumeControl(70)
-			})
-		})
 	})
 }
 
-func (w *MainWindow) renderPlayTransport(showSpeedLabels bool, minimalGlass bool, floatingLayout bool) {
-	isPlaying := func() bool { return w.snapSig.Get().State == model.StatePlaying }
-	arrowMode := func() config.ArrowButtonAction { return w.arrowActionSig.Get() }
+type cinemaIconButtonOpts struct {
+	Label       string
+	Tooltip     string
+	TooltipFunc func() string
+	IconFunc    func() *ui.SVG
+	ButtonSize  float32
+	IconSize    float32
+	HitSlop     float32
+	ActiveFunc  func() bool
+	Color       s.Color
+	NoHoverBg   bool
+	OnClick     func()
+}
 
-	leftTooltip := func() string {
-		switch arrowMode() {
-		case config.ArrowButtonActionPlaylist:
-			return "Previous Item"
-		case config.ArrowButtonActionSeek:
-			return "Seek Backward"
-		default:
-			return "Decrease Speed"
-		}
-	}
-	rightTooltip := func() string {
-		switch arrowMode() {
-		case config.ArrowButtonActionPlaylist:
-			return "Next Item"
-		case config.ArrowButtonActionSeek:
-			return "Seek Forward"
-		default:
-			return "Increase Speed"
-		}
+func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
+	hoverAttr := s.Hover(s.Scale(1.07), s.TextColor(s.RGB(255, 255, 255)), s.Background(s.RGBA(255, 255, 255, 0.11)))
+	pressAttr := s.Pressed(s.Scale(0.92), s.Background(s.RGBA(255, 255, 255, 0.18)))
+	if opts.NoHoverBg {
+		hoverAttr = s.Hover(s.Scale(1.08), s.TextColor(s.RGB(255, 255, 255)))
+		pressAttr = s.Pressed(s.Scale(0.92))
 	}
 
-	ui.Row().Style(s.Dynamic(func() s.Attr {
-		gap := float32(16)
-		if minimalGlass {
-			gap = 20
-		} else if floatingLayout {
-			gap = 24
-			if w.compactUISig.Get() {
-				gap = 18
+	btn := ui.ButtonBase().
+		Label(opts.Label).
+		Style(s.Of(
+			s.Width(opts.ButtonSize),
+			s.Height(opts.ButtonSize),
+			s.Radius(opts.ButtonSize/2),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(s.Transparent),
+			s.Cursor(s.CursorPointer),
+			hoverAttr,
+			pressAttr,
+			ui.Animate(cinemaBtnTransition),
+		)).
+		Style(s.Dynamic(func() s.Attr {
+			fg := opts.Color
+			if opts.ActiveFunc != nil && opts.ActiveFunc() {
+				fg = w.palette().Accent
 			}
-		}
-		return s.Of(s.Align(s.Center), s.Gap(gap))
-	})).Children(func() {
-		if showSpeedLabels {
-			ui.Show(func() bool {
-				sp := w.snapSig.Get().Speed
-				return sp > 0 && sp < 0.99
-			}, func() {
-				ui.Text(func() string {
-					return fmt.Sprintf("%.2gx", w.snapSig.Get().Speed)
-				}).Style(s.Dynamic(func() s.Attr {
-					return s.Of(s.FontSize(10), s.FontFeatures("tnum"), s.TextColor(w.palette().TextSecondary))
-				}))
-			})
-		}
+			if opts.HitSlop > 0 {
+				return s.Of(s.TextColor(fg), s.HitSlop(opts.HitSlop))
+			}
+			return s.TextColor(fg)
+		}))
 
-		// Left Arrow Button (20px icon in 24px button frame in Floating/Top/Bottom; 48px glass circle in Minimal)
-		components.IconButton(components.IconButtonOptions{
-			Label:       "Left Action",
-			TooltipFunc: leftTooltip,
-			IconFunc: func() *ui.SVG {
-				if arrowMode() == config.ArrowButtonActionPlaylist {
-					return theme.Icon("prev")
-				}
-				return theme.Icon("backward")
-			},
-			SizeFunc: func() float32 {
-				if minimalGlass {
-					return 46
-				}
-				if w.compactUISig.Get() {
-					return 22
-				}
-				return 24
-			},
-			IconSizeFunc: func() float32 {
-				if minimalGlass {
-					return 20
-				}
-				if w.compactUISig.Get() {
-					return 17
-				}
-				return 20
-			},
-			Borderless:     !minimalGlass,
-			Glass:          minimalGlass,
-			UseLiquidGlass: w.liquidGlassOSCSig.Get,
-			Palette:        w.palette,
-			HitSlop:        4,
-			OnClick:        func() { w.handleArrowButton(false) },
-		})
+	if opts.TooltipFunc != nil {
+		btn.Tooltip(opts.TooltipFunc)
+	} else if opts.Tooltip != "" {
+		btn.Tooltip(opts.Tooltip)
+	}
+	if opts.OnClick != nil {
+		btn.OnClick(opts.OnClick)
+	}
 
-		// Play / Pause Button (24px icon in 26px frame in Floating/Top/Bottom; 60px glass circle in Minimal)
-		components.IconButton(components.IconButtonOptions{
-			Label: "Play or Pause",
-			TooltipFunc: func() string {
-				if isPlaying() {
-					return "Pause"
-				}
-				return "Play"
-			},
-			IconFunc: func() *ui.SVG {
-				if isPlaying() {
-					return theme.Icon("pause")
-				}
-				return theme.Icon("play")
-			},
-			SizeFunc: func() float32 {
-				if minimalGlass {
-					return 60
-				}
-				if w.compactUISig.Get() {
-					return 24
-				}
-				return 26
-			},
-			IconSizeFunc: func() float32 {
-				if minimalGlass {
-					return 26
-				}
-				if w.compactUISig.Get() {
-					return 20
-				}
-				return 24
-			},
-			Borderless:     !minimalGlass,
-			Glass:          minimalGlass,
-			UseLiquidGlass: w.liquidGlassOSCSig.Get,
-			Palette:        w.palette,
-			HitSlop:        4,
-			OnClick: func() {
-				if w.core != nil {
-					_ = w.core.TogglePause()
-				}
-			},
-		})
-
-		// Right Arrow Button
-		components.IconButton(components.IconButtonOptions{
-			Label:       "Right Action",
-			TooltipFunc: rightTooltip,
-			IconFunc: func() *ui.SVG {
-				if arrowMode() == config.ArrowButtonActionPlaylist {
-					return theme.Icon("next")
-				}
-				return theme.Icon("forward")
-			},
-			SizeFunc: func() float32 {
-				if minimalGlass {
-					return 46
-				}
-				if w.compactUISig.Get() {
-					return 22
-				}
-				return 24
-			},
-			IconSizeFunc: func() float32 {
-				if minimalGlass {
-					return 20
-				}
-				if w.compactUISig.Get() {
-					return 17
-				}
-				return 20
-			},
-			Borderless:     !minimalGlass,
-			Glass:          minimalGlass,
-			UseLiquidGlass: w.liquidGlassOSCSig.Get,
-			Palette:        w.palette,
-			HitSlop:        4,
-			OnClick:        func() { w.handleArrowButton(true) },
-		})
-
-		if showSpeedLabels {
-			ui.Show(func() bool {
-				return w.snapSig.Get().Speed > 1.01
-			}, func() {
-				ui.Text(func() string {
-					return fmt.Sprintf("%.2gx", w.snapSig.Get().Speed)
-				}).Style(s.Dynamic(func() s.Attr {
-					return s.Of(s.FontSize(10), s.FontFeatures("tnum"), s.TextColor(w.palette().TextSecondary))
-				}))
-			})
-		}
+	btn.Children(func() {
+		ui.Icon(opts.IconFunc).Style(s.Of(s.Width(opts.IconSize), s.Height(opts.IconSize)))
 	})
+	return btn
 }
 
-func (w *MainWindow) handleArrowButton(forward bool) {
-	if w.core == nil {
-		return
-	}
-	switch w.arrowActionSig.Peek() {
-	case config.ArrowButtonActionPlaylist:
-		if forward {
-			_ = w.core.PlaylistNext()
-		} else {
-			_ = w.core.PlaylistPrev()
-		}
-	case config.ArrowButtonActionSeek:
-		delta := w.seekStepAmount()
-		if !forward {
-			delta = -delta
-		}
-		_ = w.core.Seek(delta, w.exactSeekSig.Peek() == config.SeekOptionExact)
-	default: // Speed
-		if forward {
-			_ = w.core.SpeedUp(false)
-		} else {
-			_ = w.core.SpeedDown(false)
-		}
-	}
-}
-
-func (w *MainWindow) renderVolumeControl(sliderWidth float32) {
-	components.VolumeControl(components.VolumeControlProps{
-		Volume:           func() float64 { return w.snapSig.Get().Volume },
-		MaxVolume:        w.maxVolumeSig.Get,
-		Muted:            func() bool { return w.snapSig.Get().Muted },
-		DisableScrolling: w.disableVolScrSig.Get,
-		Compact:          w.compactUISig.Get,
-		Palette:          w.palette,
-		SliderWidth:      sliderWidth,
-		OnToggleMute: func() {
-			if w.core != nil {
-				_ = w.core.ToggleMute()
-			}
-		},
-		OnVolumeChange: func(vol float64) {
-			if w.core != nil {
-				_ = w.core.SetVolume(vol)
-			}
-		},
-	})
-}
-
-func (w *MainWindow) renderTimelineRow() {
+func (w *MainWindow) renderCinemaTimelineRow() {
 	var sliderEl ui.Element
 
 	ui.Row().
-		Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(4))).
+		Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(12))).
 		Children(func() {
-			// Left time label (elapsed, 46px centered 12px monospace matching IINA OSCView.swift)
+			// Left timestamp: HH:MM:SS (e.g. 00:00:04)
 			ui.Text(func() string {
-				snap := w.snapSig.Get()
-				if snap.Duration <= 0 && snap.Position <= 0 {
-					return "00:00"
-				}
-				return model.FormatVideoTime(snap.Position, false)
-			}).Style(s.Dynamic(func() s.Attr {
-				pal := w.palette()
-				fs := float32(12)
-				if w.compactUISig.Get() {
-					fs = 11
-				}
-				return s.Of(
-					s.MinWidth(46),
-					s.FontSize(fs),
-					s.FontFeatures("tnum"),
-					s.TextColor(pal.TextPrimary),
-					s.TextAlign(s.Center),
-					s.NoWrap(true),
-				)
-			}))
+				return FormatCinemaTime(w.snapSig.Get().Position)
+			}).Style(s.Of(
+				s.Font("monospace"),
+				s.FontSize(12.5),
+				s.FontFeatures("tnum"),
+				s.TextColor(s.RGBA(255, 255, 255, 0.92)),
+				s.NoWrap(true),
+			))
 
-			// Custom IINA PlaySlider
+			// Full-width PlaySlider with circular white knob
 			sliderEl = components.PlaySlider(components.PlaySliderProps{
 				Position: func() float64 { return w.snapSig.Get().Position },
 				Duration: func() float64 { return w.snapSig.Get().Duration },
@@ -762,8 +375,7 @@ func (w *MainWindow) renderTimelineRow() {
 				ABLoopB:          func() float64 { return w.snapSig.Get().ABLoopB },
 				ExactSeek:        func() bool { return w.exactSeekSig.Get() == config.SeekOptionExact },
 				DisableScrolling: w.disablePlayScrSig.Get,
-				Compact:          w.compactUISig.Get,
-				Palette:          w.palette,
+				Palette:          func() theme.Palette { return theme.Dark },
 				OnScrubStart: func() {
 					w.clearThumbnailPeek()
 					if w.core != nil {
@@ -804,16 +416,11 @@ func (w *MainWindow) renderTimelineRow() {
 					if ch, ok := components.ChapterAtTime(snap.Chapters, sec); ok {
 						chTitle = ch.Title
 					}
-					anchorY := bounds.Y
-					if w.oscPosSig.Peek() == config.OSCPositionFloating {
-						// Clear the Floating OSC top row so the thumbnail + time pill float cleanly above the card.
-						anchorY = max(0, bounds.Y-38)
-					}
 					w.peekStateSig.Set(components.ThumbnailPeekState{
 						Visible:      true,
 						TimeSec:      sec,
 						AnchorX:      bounds.X + relX,
-						AnchorY:      anchorY,
+						AnchorY:      bounds.Y,
 						Thumbnail:    thumb,
 						ChapterTitle: chTitle,
 					})
@@ -821,11 +428,19 @@ func (w *MainWindow) renderTimelineRow() {
 				OnHoverExit: w.clearThumbnailPeek,
 			})
 
-			// Right time label (duration / remaining — 46px centered 12px monospace, click to toggle)
+			// Right timestamp: HH:MM:SS (e.g. 00:07:26, click toggles remaining -00:07:22)
 			ui.ButtonBase().
 				Label("Toggle Remaining Time").
 				Tooltip("Click to toggle remaining time").
-				Style(s.Of(s.Cursor(s.CursorPointer), s.Padding(2, 2), s.Radius(4))).
+				Style(s.Of(
+					s.Cursor(s.CursorPointer),
+					s.Background(s.Transparent),
+					s.Padding(2, 4),
+					s.Radius(5),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
+					s.Pressed(s.Scale(0.95), s.Background(s.RGBA(255, 255, 255, 0.17))),
+					ui.Animate(cinemaBtnTransition),
+				)).
 				OnClick(func() {
 					next := !w.showRemainingSig.Peek()
 					w.showRemainingSig.Set(next)
@@ -834,151 +449,446 @@ func (w *MainWindow) renderTimelineRow() {
 				Children(func() {
 					ui.Text(func() string {
 						snap := w.snapSig.Get()
-						return FormatRightTimeLabel(
+						return FormatCinemaRightTime(
 							snap.Position, snap.Duration, snap.Speed,
 							w.showRemainingSig.Get(), w.scaleRemainingSig.Get(),
 						)
-					}).Style(s.Dynamic(func() s.Attr {
-						pal := w.palette()
-						fs := float32(12)
-						if w.compactUISig.Get() {
-							fs = 11
-						}
-						return s.Of(
-							s.MinWidth(46),
-							s.FontSize(fs),
-							s.FontFeatures("tnum"),
-							s.TextColor(pal.TextPrimary),
-							s.TextAlign(s.Center),
-							s.NoWrap(true),
-						)
-					}))
+					}).Style(s.Of(
+						s.Font("monospace"),
+						s.FontSize(12.5),
+						s.FontFeatures("tnum"),
+						s.TextColor(s.RGBA(255, 255, 255, 0.92)),
+						s.NoWrap(true),
+					))
 				})
 		})
 }
 
-func (w *MainWindow) renderToolbarButtons(allowCompactFive bool) {
-	ui.Dynamic(func() {
-		btns := w.effectiveToolbarButtons()
-		count := len(btns)
-		ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(2))).Children(func() {
-			for _, btnType := range btns {
-				bt := btnType
-				components.IconButton(components.IconButtonOptions{
-					Label:   bt.Label(),
-					Tooltip: bt.Label(),
-					IconFunc: func() *ui.SVG {
-						return theme.Icon(w.toolbarButtonIconName(bt))
-					},
-					SizeFunc: func() float32 {
-						c := count
-						if !allowCompactFive {
-							c = min(c, 4)
-						}
-						sz, _ := ToolbarButtonMetrics(c, w.compactUISig.Get())
-						return sz
-					},
-					IconSizeFunc: func() float32 {
-						c := count
-						if !allowCompactFive {
-							c = min(c, 4)
-						}
-						_, isz := ToolbarButtonMetrics(c, w.compactUISig.Get())
-						return isz
-					},
-					Borderless: true,
-					ActiveFunc: func() bool { return w.isToolbarButtonActive(bt) },
-					Palette:    w.palette,
-					HitSlop:    3,
-					OnClick:    func() { w.handleToolbarButton(bt) },
-				})
+func (w *MainWindow) styleCinemaPopover(panel ui.Element, radius float32) {
+	panel.
+		OnHover(w.setControlsHovered).
+		Style(cinemaPopoverAnim).
+		Style(s.Of(
+			s.Radius(radius),
+			s.BorderWidth(1),
+			s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+			s.Shadow(s.BoxShadow{Y: 6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.48)}),
+		)).
+		Material(glass.Glass{
+			Style:   glass.Regular,
+			Tint:    s.RGBA(20, 20, 24, 0.58),
+			Clarity: 0.15,
+		}).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, s.RGBA(18, 18, 22, 0.42), radius)
+		})
+}
+
+func (w *MainWindow) renderCinemaVolumeControl() {
+	c := ui.Current()
+	anchorHovered := false
+	panelHovered := false
+	var closeTimer func()
+
+	cancelClose := func() {
+		if closeTimer != nil {
+			closeTimer()
+			closeTimer = nil
+		}
+	}
+	scheduleClose := func() {
+		cancelClose()
+		closeTimer = c.After(200*time.Millisecond, func() {
+			closeTimer = nil
+			if !anchorHovered && !panelHovered {
+				w.volumePopoverOpen.Set(false)
 			}
 		})
+	}
+	ui.OnCleanup(cancelClose)
+
+	getVol := func() float64 { return w.snapSig.Get().Volume }
+	getMax := func() float64 { return w.maxVolumeSig.Get() }
+	getMuted := func() bool { return w.snapSig.Get().Muted }
+
+	speakerBtn := w.cinemaIconButton(cinemaIconButtonOpts{
+		Label: "Toggle Mute",
+		TooltipFunc: func() string {
+			if getMuted() {
+				return "Unmute"
+			}
+			return fmt.Sprintf("Mute (%.0f%%)", getVol())
+		},
+		IconFunc: func() *ui.SVG {
+			return theme.Icon(cinemaVolumeIconName(getVol(), getMuted()))
+		},
+		ButtonSize: 28,
+		IconSize:   22,
+		HitSlop:    4,
+		Color:      s.RGBA(255, 255, 255, 0.94),
+		OnClick: func() {
+			if w.core != nil {
+				_ = w.core.ToggleMute()
+			}
+		},
 	})
+
+	speakerBtn.
+		OnHover(func(in bool) {
+			anchorHovered = in
+			if in {
+				cancelClose()
+				if !w.speedPopoverOpen.Peek() && !w.aspectPopoverOpen.Peek() {
+					w.volumePopoverOpen.Set(true)
+				}
+			} else if !panelHovered {
+				scheduleClose()
+			}
+		}).
+		OnScroll(func(ev ui.ScrollEvent) bool {
+			if w.disableVolScrSig.Peek() {
+				return true
+			}
+			_, dy := ev.Distance()
+			if dy == 0 {
+				return false
+			}
+			next := components.ClampVolume(w.snapSig.Peek().Volume-float64(dy)*0.15, w.maxVolumeSig.Peek())
+			if w.core != nil {
+				_ = w.core.SetVolume(next)
+			}
+			return true
+		})
+
+	ui.PopoverBase(speakerBtn, w.volumePopoverOpen, func(panel ui.Element) {
+		w.styleCinemaPopover(panel, 12)
+		panel.
+			OnHover(func(in bool) {
+				panelHovered = in
+				w.setControlsHovered(in)
+				if in {
+					cancelClose()
+				} else if !anchorHovered {
+					scheduleClose()
+				}
+			}).
+			Style(s.Of(
+				s.Padding(10, 12),
+				s.Align(s.Center),
+			)).
+			Children(func() {
+				sliderVal := ui.NewSignal(ui.Untrack(func() float64 {
+					return components.ClampVolume(getVol(), getMax())
+				}))
+				dragging := ui.NewSignal(false)
+
+				ui.Watch(func() float64 {
+					return components.ClampVolume(getVol(), getMax())
+				}, func(v, _ float64) {
+					if !dragging.Peek() && math.Abs(sliderVal.Peek()-v) > 0.01 {
+						sliderVal.Set(v)
+					}
+				})
+
+				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
+					var track ui.Element
+					track = ui.SliderBase(sliderVal, 0.0, getMax).
+						Label("Volume").
+						Style(s.Of(
+							s.Width(110),
+							s.Height(20),
+							s.Cursor(s.CursorPointer),
+						)).
+						OnPointer(func(ev ui.PointerEvent) {
+							switch ev.Kind {
+							case ui.PointerPress:
+								if ev.Button == 0 {
+									dragging.Set(true)
+								}
+							case ui.PointerRelease, ui.PointerCancel:
+								dragging.Set(false)
+							}
+						}).
+						OnScroll(func(ev ui.ScrollEvent) bool {
+							if w.disableVolScrSig.Peek() {
+								return true
+							}
+							_, dy := ev.Distance()
+							next := components.ClampVolume(getVol()-float64(dy)*0.15, getMax())
+							sliderVal.Set(next)
+							if w.core != nil {
+								_ = w.core.SetVolume(next)
+							}
+							return true
+						})
+
+					ui.Watch(sliderVal.Get, func(next, _ float64) {
+						if w.core != nil {
+							cur := ui.Untrack(func() float64 { return components.ClampVolume(getVol(), getMax()) })
+							if dragging.Peek() || math.Abs(next-cur) > 0.5 {
+								_ = w.core.SetVolume(components.ClampVolume(next, ui.Untrack(getMax)))
+							}
+						}
+					})
+
+					track.Draw(func(p *ui.Painter, r ui.Rect) {
+						if r.W <= 0 || r.H <= 0 {
+							return
+						}
+						maxV := ui.Untrack(getMax)
+						muted := ui.Untrack(getMuted)
+						vol := sliderVal.Peek()
+						if muted {
+							vol = 0
+						}
+						ratio := float32(max(0, min(1, vol/max(1, maxV))))
+						const (
+							barH     = float32(3.0)
+							knobSize = float32(12.0)
+						)
+						barY := r.Y + (r.H-barH)/2
+						barRadius := barH / 2
+						usable := max(0, r.W-knobSize)
+						knobX := r.X + ratio*usable
+						fillW := max(0, min(r.W, (knobX+knobSize/2)-r.X))
+
+						p.Fill(ui.Rect{X: r.X, Y: barY, W: r.W, H: barH}, s.RGBA(255, 255, 255, 0.28), barRadius)
+						filledCol := s.RGB(255, 255, 255)
+						if vol > 100 && !muted {
+							filledCol = ui.Untrack(w.palette).Accent
+						}
+						if fillW > 0 {
+							p.Fill(ui.Rect{X: r.X, Y: barY, W: fillW, H: barH}, filledCol, barRadius)
+						}
+						knobRect := ui.Rect{X: knobX, Y: r.Y + (r.H-knobSize)/2, W: knobSize, H: knobSize}
+						p.Shadow(knobRect, knobSize/2, 0, 1, 3, 0, s.RGBA(0, 0, 0, 0.35))
+						p.Fill(knobRect, s.RGB(255, 255, 255), knobSize/2)
+					})
+
+					ui.Effect(func() {
+						_ = sliderVal.Get()
+						_ = getMax()
+						_ = getMuted()
+						track.Repaint()
+					})
+
+					ui.Text(func() string {
+						if getMuted() {
+							return "0%"
+						}
+						return fmt.Sprintf("%.0f%%", getVol())
+					}).Style(s.Of(
+						s.MinWidth(34),
+						s.Font("monospace"),
+						s.FontSize(12),
+						s.FontFeatures("tnum"),
+						s.TextColor(s.RGBA(255, 255, 255, 0.90)),
+						s.TextAlign(s.End),
+						s.NoWrap(true),
+					))
+				})
+			})
+	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 10})
 }
 
-func (w *MainWindow) toolbarButtonIconName(bt config.ToolBarButton) string {
-	switch bt {
-	case config.ToolBarButtonSettings:
-		return "settings"
-	case config.ToolBarButtonPlaylist:
-		return "playlist"
-	case config.ToolBarButtonPip:
-		return "pip"
-	case config.ToolBarButtonFullScreen:
-		if w.isFullScreenSig.Get() {
-			return "exit-fs"
-		}
-		return "fullscreen"
-	case config.ToolBarButtonMusicMode:
-		return "music"
-	case config.ToolBarButtonSubTrack:
-		return "subtitles"
-	case config.ToolBarButtonScreenshot:
-		return "screenshot"
-	case config.ToolBarButtonPlugins:
-		return "plugins"
-	case config.ToolBarButtonLiveText:
-		return "livetext"
-	default:
-		return "circle"
-	}
+func (w *MainWindow) renderCinemaSpeedControl() {
+	speedBtn := ui.ButtonBase().
+		Label("Playback Speed").
+		Tooltip("Playback Speed").
+		Style(s.Of(
+			s.Cursor(s.CursorPointer),
+			s.Padding(3, 6),
+			s.Radius(6),
+			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13))),
+			s.Pressed(s.Scale(0.94), s.Background(s.RGBA(255, 255, 255, 0.20))),
+			ui.Animate(cinemaBtnTransition),
+		)).
+		Style(s.Dynamic(func() s.Attr {
+			if w.speedPopoverOpen.Get() {
+				return s.Background(s.RGBA(255, 255, 255, 0.14))
+			}
+			return s.Background(s.Transparent)
+		})).
+		OnClick(func() {
+			next := !w.speedPopoverOpen.Peek()
+			w.volumePopoverOpen.Set(false)
+			w.aspectPopoverOpen.Set(false)
+			w.speedPopoverOpen.Set(next)
+		})
+
+	speedBtn.Children(func() {
+		ui.Text(func() string {
+			return FormatCinemaSpeed(w.snapSig.Get().Speed)
+		}).Style(s.Dynamic(func() s.Attr {
+			col := s.RGBA(255, 255, 255, 0.94)
+			if w.speedPopoverOpen.Get() {
+				col = w.palette().Accent
+			}
+			return s.Of(
+				s.Font("monospace"),
+				s.FontSize(13.5),
+				s.FontFeatures("tnum"),
+				s.TextColor(col),
+				s.NoWrap(true),
+			)
+		}))
+	})
+
+	ui.PopoverBase(speedBtn, w.speedPopoverOpen, func(panel ui.Element) {
+		components.SpeedPopoverContent(panel, components.SpeedPopoverProps{
+			Speed:          func() float64 { return w.snapSig.Get().Speed },
+			UseLiquidGlass: func() bool { return true },
+			Palette:        w.palette,
+			OnHover:        w.setControlsHovered,
+			OnSpeedChange: func(sp float64) {
+				if w.core != nil {
+					_ = w.core.SetSpeed(sp)
+				}
+			},
+		})
+	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 14, EdgeMargin: 14})
 }
 
-func (w *MainWindow) isToolbarButtonActive(bt config.ToolBarButton) bool {
-	switch bt {
-	case config.ToolBarButtonSettings:
-		return w.isSidebarShowing(appuib.SidebarVideo) ||
-			w.isSidebarShowing(appuib.SidebarAudio) ||
-			w.isSidebarShowing(appuib.SidebarLayout)
-	case config.ToolBarButtonPlaylist:
-		return w.isSidebarShowing(appuib.SidebarPlaylist) || w.isSidebarShowing(appuib.SidebarChapters)
-	case config.ToolBarButtonPip:
-		return w.pipStatusSig.Get() == platform.PIPInPIP
-	case config.ToolBarButtonFullScreen:
-		return w.isFullScreenSig.Get()
-	case config.ToolBarButtonMusicMode:
-		return w.snapSig.Get().InMiniPlayer
-	case config.ToolBarButtonSubTrack:
-		return w.isSidebarShowing(appuib.SidebarSubtitles)
-	case config.ToolBarButtonPlugins:
-		return w.isSidebarShowing(appuib.SidebarPlugins)
-	case config.ToolBarButtonLiveText:
-		return w.liveTextEnabledSig.Get()
-	default:
-		return false
-	}
-}
+func (w *MainWindow) renderCinemaAspectControl() {
+	aspectBtn := ui.ButtonBase().
+		Label("Aspect Ratio").
+		Tooltip("Aspect Ratio").
+		Style(s.Of(
+			s.Cursor(s.CursorPointer),
+			s.Padding(3, 6),
+			s.Radius(6),
+			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13))),
+			s.Pressed(s.Scale(0.94), s.Background(s.RGBA(255, 255, 255, 0.20))),
+			ui.Animate(cinemaBtnTransition),
+		)).
+		Style(s.Dynamic(func() s.Attr {
+			if w.aspectPopoverOpen.Get() {
+				return s.Background(s.RGBA(255, 255, 255, 0.14))
+			}
+			return s.Background(s.Transparent)
+		})).
+		OnClick(func() {
+			next := !w.aspectPopoverOpen.Peek()
+			w.volumePopoverOpen.Set(false)
+			w.speedPopoverOpen.Set(false)
+			w.aspectPopoverOpen.Set(next)
+		})
 
-func (w *MainWindow) handleToolbarButton(bt config.ToolBarButton) {
-	switch bt {
-	case config.ToolBarButtonSettings:
-		w.toggleSidebarTab(appuib.SidebarVideo)
-	case config.ToolBarButtonPlaylist:
-		w.toggleSidebarTab(appuib.SidebarPlaylist)
-	case config.ToolBarButtonPip:
-		w.TogglePIP()
-	case config.ToolBarButtonFullScreen:
-		if w.actions.ToggleFullScreen != nil {
-			w.actions.ToggleFullScreen(w.core)
-		} else {
-			w.ToggleFullScreen()
-		}
-	case config.ToolBarButtonMusicMode:
-		if w.actions.ToggleMusicMode != nil {
-			w.actions.ToggleMusicMode(w.core)
-		}
-	case config.ToolBarButtonSubTrack:
-		w.toggleSidebarTab(appuib.SidebarSubtitles)
-	case config.ToolBarButtonScreenshot:
-		if w.core != nil {
-			_ = w.core.Screenshot(w.cfg.Bool(config.KeyScreenshotIncludeSubtitle))
-		}
-	case config.ToolBarButtonPlugins:
-		w.toggleSidebarTab(appuib.SidebarPlugins)
-	case config.ToolBarButtonLiveText:
-		next := !w.liveTextEnabledSig.Peek()
-		w.liveTextEnabledSig.Set(next)
-		_ = w.cfg.Set(config.KeyEnableLiveText, next)
-	}
+	aspectBtn.Children(func() {
+		ui.Text(func() string {
+			return FormatCinemaAspect(w.snapSig.Get().Aspect)
+		}).Style(s.Dynamic(func() s.Attr {
+			col := s.RGBA(255, 255, 255, 0.94)
+			if w.aspectPopoverOpen.Get() {
+				col = w.palette().Accent
+			}
+			return s.Of(
+				s.FontSize(13.5),
+				s.TextColor(col),
+				s.NoWrap(true),
+			)
+		}))
+	})
+
+	ui.PopoverBase(aspectBtn, w.aspectPopoverOpen, func(panel ui.Element) {
+		w.styleCinemaPopover(panel, 12)
+		panel.
+			Label("Aspect Ratio Menu").
+			Style(s.Of(
+				s.Padding(5),
+				s.MinWidth(100),
+				s.Overflow(s.Scroll),
+			)).
+			Children(func() {
+				ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(1))).Children(func() {
+					isPresetActive := func(p CinemaAspectPreset) bool {
+						cur := strings.TrimSpace(w.snapSig.Get().Aspect)
+						if p.Value == "-1" {
+							return cur == "" || cur == "-1" || cur == "no" || cur == "Default" || cur == "default"
+						}
+						return cur == p.Value
+					}
+					for _, preset := range CinemaAspectPresets {
+						pr := preset
+						ui.ButtonBase().
+							Label(pr.Label).
+							Style(s.Dynamic(func() s.Attr {
+								bg := s.Transparent
+								if isPresetActive(pr) {
+									bg = s.RGBA(255, 255, 255, 0.16)
+								}
+								return s.Of(
+									s.Width(s.Fill),
+									s.Padding(4, 12),
+									s.Radius(6),
+									s.Background(bg),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
+									s.Pressed(s.Scale(0.96), s.Background(s.RGBA(255, 255, 255, 0.20))),
+									ui.Animate(cinemaBtnTransition),
+								)
+							})).
+							OnClick(func() {
+								w.aspectPopoverOpen.Set(false)
+								if w.core != nil {
+									_ = w.core.SetAspect(pr.Value)
+								}
+							}).
+							Children(func() {
+								ui.Text(pr.Label).Style(s.Dynamic(func() s.Attr {
+									active := isPresetActive(pr)
+									col := s.RGBA(255, 255, 255, 0.90)
+									weight := s.Regular
+									if active {
+										col = s.RGB(255, 255, 255)
+										weight = s.Semibold
+									}
+									return s.Of(
+										s.FontSize(12.5),
+										s.FontWeight(weight),
+										s.TextColor(col),
+										s.NoWrap(true),
+									)
+								}))
+							})
+					}
+
+					// Subtle divider before interactive crop entry
+					ui.Box().Style(s.Of(
+						s.Width(s.Fill),
+						s.Height(1),
+						s.Margin(3, 0),
+						s.Background(s.RGBA(255, 255, 255, 0.12)),
+					))
+
+					ui.ButtonBase().
+						Label("裁剪…").
+						Style(s.Of(
+							s.Width(s.Fill),
+							s.Padding(4, 12),
+							s.Radius(6),
+							s.Background(s.Transparent),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
+							s.Pressed(s.Scale(0.96), s.Background(s.RGBA(255, 255, 255, 0.20))),
+							ui.Animate(cinemaBtnTransition),
+						)).
+						OnClick(func() {
+							w.aspectPopoverOpen.Set(false)
+							w.EnterInteractiveCrop()
+						}).
+						Children(func() {
+							ui.Text("裁剪…").Style(s.Of(
+								s.FontSize(12.5),
+								s.TextColor(s.RGBA(255, 255, 255, 0.90)),
+								s.NoWrap(true),
+							))
+						})
+				})
+			})
+	}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 10})
 }

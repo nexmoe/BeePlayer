@@ -81,5 +81,26 @@ func TestAspectLockedWindowBounds(t *testing.T) {
 			t.Fatalf("fitted portrait frame = %+v", r)
 		}
 	})
+}
 
+func TestEffectiveWindowAspectLockWithDockedSidebar(t *testing.T) {
+	snap := player.Snapshot{State: model.StatePlaying, VideoWidth: 1920, VideoHeight: 1080}
+
+	// Sidebar closed -> locks to 16:9 with standard minWindowWidth
+	ratio, minW := effectiveWindowAspectLock(snap, true, false, 0)
+	if ratio != 16.0/9 || minW != minWindowWidth {
+		t.Fatalf("sidebar closed: got ratio=%v minW=%d, want 16/9 and %d", ratio, minW, minWindowWidth)
+	}
+
+	// Sidebar open (360px) -> suspends native aspect ratio lock and reserves sidebar + minVideoStageWidth
+	ratio, minW = effectiveWindowAspectLock(snap, true, false, 360)
+	if ratio != 0 || minW != 360+minVideoStageWidth {
+		t.Fatalf("sidebar open: got ratio=%v minW=%d, want 0 and %d", ratio, minW, 360+minVideoStageWidth)
+	}
+
+	// Sidebar closed again -> restores 16:9 lock
+	ratio, minW = effectiveWindowAspectLock(snap, true, false, 0)
+	if ratio != 16.0/9 || minW != minWindowWidth {
+		t.Fatalf("sidebar re-closed: got ratio=%v minW=%d, want 16/9 and %d", ratio, minW, minWindowWidth)
+	}
 }

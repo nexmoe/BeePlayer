@@ -198,39 +198,9 @@ func (w *MainWindow) seekStepAmount() float64 {
 	return 5.0 * ScrollSensitivityMultiplier(level)
 }
 
+// attachRootInputHandlers binds window-wide keyboard shortcuts and file/data drag-and-drop
+// to the root HStack container without intercepting pointer/scroll events inside the docked sidebar.
 func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
-	// Pointer movement reveals fadeable controls and resets auto-hide timer.
-	root.OnPointerMove(func(_, _ float32) {
-		if !w.cropActiveSig.Peek() {
-			w.FadeInControls()
-		}
-	})
-
-	// Single / Double / Right / Middle mouse clicks on the video stage
-	root.OnPointer(func(ev ui.PointerEvent) {
-		if ev.Kind != ui.PointerPress || w.cropActiveSig.Peek() {
-			return
-		}
-		w.FadeInControls()
-		w.handleMousePress(ev)
-	})
-
-	// Vertical & horizontal scroll wheel with 4-level sensitivity and inertia filtering
-	root.OnScroll(func(ev ui.ScrollEvent) bool {
-		if w.cropActiveSig.Peek() {
-			return false
-		}
-		return w.handleScrollEvent(ev)
-	})
-
-	// Trackpad / touchscreen pinch gesture
-	root.OnPinch(func(pn ui.Pinch) {
-		if w.cropActiveSig.Peek() {
-			return
-		}
-		w.handlePinchEvent(pn)
-	})
-
 	// Keyboard events normalized & forwarded to core.HandleKeyEvent
 	root.OnKey(func(ev ui.KeyEvent) bool {
 		if c.FocusTakesText() {
@@ -277,6 +247,43 @@ func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 		if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
 			w.HandleDroppedPaths(urls)
 		}
+	})
+}
+
+// attachStagePointerHandlers binds video-area mouse, scroll, and pinch gestures strictly
+// to the left Video Stage so clicking, scrolling, or drag-resizing the docked right sidebar
+// is never swallowed or misinterpreted as a video click/scroll.
+func (w *MainWindow) attachStagePointerHandlers(stage ui.Element) {
+	// Pointer movement reveals fadeable controls and resets auto-hide timer.
+	stage.OnPointerMove(func(_, _ float32) {
+		if !w.cropActiveSig.Peek() {
+			w.FadeInControls()
+		}
+	})
+
+	// Single / Double / Right / Middle mouse clicks on the video stage
+	stage.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind != ui.PointerPress || w.cropActiveSig.Peek() {
+			return
+		}
+		w.FadeInControls()
+		w.handleMousePress(ev)
+	})
+
+	// Vertical & horizontal scroll wheel with 4-level sensitivity and inertia filtering
+	stage.OnScroll(func(ev ui.ScrollEvent) bool {
+		if w.cropActiveSig.Peek() {
+			return false
+		}
+		return w.handleScrollEvent(ev)
+	})
+
+	// Trackpad / touchscreen pinch gesture
+	stage.OnPinch(func(pn ui.Pinch) {
+		if w.cropActiveSig.Peek() {
+			return
+		}
+		w.handlePinchEvent(pn)
 	})
 }
 

@@ -432,7 +432,7 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 		ui.Text("Enter a GitHub repository (owner/repo) or direct .iinaplgz package URL.").Style(s.FontSize(12), s.Dynamic(func() s.Attr {
 			return s.TextColor(rc.palette().TextSecondary)
 		}))
-		ui.TextInput(ps.githubURL).Placeholder("iina/plugin-online-media or https://.../plugin.iinaplgz").Label("GitHub Repository or URL").Focus()
+		ui.TextInput(ps.githubURL).Placeholder("iina/plugin-online-media or https://.../plugin.iinaplgz").Label("GitHub Repository or URL").Style(s.Width(s.Fill), settingsInputStyle(rc.sc)).Focus()
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 			ui.Button("Cancel").OnClick(func() { ps.githubOpen.Set(false) })
 			ui.PrimaryButton("Install").OnClick(func() {
@@ -470,7 +470,7 @@ func (w *SettingsWindow) renderPluginStorePanel(rc *renderCtx) {
 			ui.Text("Plugin Store").Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.Dynamic(func() s.Attr {
 				return s.TextColor(rc.palette().TextPrimary)
 			}))
-			ui.SearchField(ps.storeQuery).Placeholder("Search store catalog…").Label("Search Plugin Store").Style(s.Grow(1))
+			ui.SearchField(ps.storeQuery).Placeholder("Search store catalog…").Label("Search Plugin Store").Style(s.Grow(1), settingsSearchStyle(rc.sc))
 			ui.Button("Refresh").Disabled(ps.storeLoading).OnClick(func() {
 				ps.storeLoading.Set(true)
 				go func() {

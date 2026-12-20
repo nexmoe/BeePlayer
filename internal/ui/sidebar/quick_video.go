@@ -80,7 +80,7 @@ func (c *Controller) renderVideoPane() {
 				Placeholder("Custom (e.g. 2.35:1)").
 				OnSubmit(applyCustom).
 				Label("Custom Aspect Ratio").
-				Style(s.Grow(1))
+				Style(s.Grow(1), sidebarInputStyle())
 			c.pillActionButton("Apply", applyCustom).Style(s.Grow(0), s.Padding(0, 12))
 		})
 

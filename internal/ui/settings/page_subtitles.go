@@ -252,12 +252,12 @@ func (w *SettingsWindow) renderOnlineSubtitleProvider(rc *renderCtx) {
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.SelectNamed(provSig, ids, func(id string) string {
+		settingsSelectNamed(rc.sc, provSig, func() []string { return ids }, func(id string) string {
 			if n, ok := names[id]; ok {
 				return n
 			}
 			return id
-		}).Label("Online subtitle provider").Style(s.MinWidth(220))
+		}, "Online subtitle provider").Style(s.MinWidth(220))
 	})
 }
 
@@ -288,8 +288,8 @@ func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
 			ui.Text("OpenSubtitles Account").Style(s.Width(150), s.FontSize(12), s.Dynamic(func() s.Attr {
 				return s.TextColor(rc.palette().TextSecondary)
 			}))
-			ui.TextInput(userSig).Placeholder("Username").Label("OpenSubtitles Username").Style(s.Grow(1))
-			ui.TextInput(passSig).Password(true).Placeholder("Password").Label("OpenSubtitles Password").Style(s.Grow(1))
+			ui.TextInput(userSig).Placeholder("Username").Label("OpenSubtitles Username").Style(s.Grow(1), settingsInputStyle(rc.sc))
+			ui.TextInput(passSig).Password(true).Placeholder("Password").Label("OpenSubtitles Password").Style(s.Grow(1), settingsInputStyle(rc.sc))
 			ui.Button("Save").Label("Save OpenSubtitles Credentials").OnClick(func() {
 				if err := secrets.Set(secretKeyOpenSubPassword, []byte(passSig.Peek())); err != nil {
 					statusSig.Set("Error saving password: " + err.Error())
@@ -302,7 +302,7 @@ func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
 			ui.Text("Assrt API Token").Style(s.Width(150), s.FontSize(12), s.Dynamic(func() s.Attr {
 				return s.TextColor(rc.palette().TextSecondary)
 			}))
-			ui.TextInput(tokenSig).Password(true).Placeholder("API Token").Label("Assrt API Token").Style(s.Grow(1))
+			ui.TextInput(tokenSig).Password(true).Placeholder("API Token").Label("Assrt API Token").Style(s.Grow(1), settingsInputStyle(rc.sc))
 			ui.Button("Save").Label("Save Assrt Token").OnClick(func() {
 				tok := tokenSig.Peek()
 				if err := secrets.Set(secretKeyAssrtToken, []byte(tok)); err != nil {

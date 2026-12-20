@@ -46,13 +46,15 @@ type PlaySliderProps struct {
 }
 
 const (
-	playSliderKnobW      = 3.0
-	playSliderKnobHoverW = 4.0
-	playSliderKnobH      = 15.0
-	playSliderKnobHoverH = 16.0
-	playSliderLoopHFrac  = 0.75
+	playSliderKnobW      = 12.0
+	playSliderKnobHoverW = 14.0
+	playSliderKnobH      = 12.0
+	playSliderKnobHoverH = 14.0
+	playSliderLoopKnobW  = 3.0
+	playSliderLoopKnobH  = 11.0
 	playSliderBarH       = 3.0
-	playSliderHitMargin  = 7.0
+	playSliderBarHoverH  = 4.5
+	playSliderHitMargin  = 9.0
 )
 
 // SliderValueAtX maps a local X coordinate in [0, width] to a timestamp in [0, duration].
@@ -132,7 +134,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 	hovered := ui.NewSignal(false)
 	dragging := ui.NewSignal(SliderDragNone)
 	dragValue := ui.NewSignal(0.0)
-	hoverScale := ui.NewAnimated(0, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
+	hoverScale := ui.NewAnimated(0, ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut})
 
 	getPos := func() float64 {
 		if props.Position != nil {
@@ -188,7 +190,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			s.Cursor(s.CursorPointer),
 		)).
 		Style(s.Dynamic(func() s.Attr {
-			h := float32(20)
+			h := float32(22)
 			if props.Compact != nil && props.Compact() {
 				h = 18
 			}
@@ -359,20 +361,20 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			loopB = dragValue.Peek()
 		}
 
-		expand := hoverScale.Peek()
+		expand := max(0, min(1, hoverScale.Peek()))
 		dark := isDarkPalette(pal)
-		barH := float32(playSliderBarH)
+		barH := float32(playSliderBarH) + float32(playSliderBarHoverH-playSliderBarH)*expand
 		barY := r.Y + (r.H-barH)/2
 		barRect := ui.Rect{X: r.X, Y: barY, W: r.W, H: barH}
 		barRadius := barH / 2
 
-		unfilledCol := s.RGBA(255, 255, 255, 0.25)
-		filledCol := s.RGBA(255, 255, 255, 0.75)
-		bufferCol := s.RGBA(255, 255, 255, 0.40)
+		unfilledCol := s.RGBA(255, 255, 255, 0.28)
+		filledCol := s.RGB(255, 255, 255)
+		bufferCol := s.RGBA(255, 255, 255, 0.44)
 		if !dark {
 			unfilledCol = s.RGBA(0, 0, 0, 0.20)
-			filledCol = s.RGBA(0, 0, 0, 0.70)
-			bufferCol = s.RGBA(0, 0, 0, 0.32)
+			filledCol = s.RGBA(0, 0, 0, 0.78)
+			bufferCol = s.RGBA(0, 0, 0, 0.34)
 		}
 
 		if dur <= 0 {
@@ -386,34 +388,20 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		knobX := r.X + playCenterX - knobW/2
 		knobY := r.Y + (r.H-knobH)/2
 
-		// 1. Base track (leaving a crisp 1px clearance around the vertical pill thumb in dark mode per PlaySliderCell.swift)
-		if dark {
-			leftTrackEnd := max(r.X, knobX-1)
-			rightTrackStart := min(r.X+r.W, knobX+knobW+1)
-			if leftTrackEnd > r.X {
-				p.Fill(ui.Rect{X: r.X, Y: barY, W: leftTrackEnd - r.X, H: barH}, filledCol, barRadius)
+		// 1. Base unfilled track
+		p.Fill(barRect, unfilledCol, barRadius)
+
+		// 2. Buffered range bar
+		if buf > 0 {
+			bufX := float32(SliderXForValue(min(dur, buf), dur, float64(r.W)))
+			if bufX > 0 {
+				p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, bufX), H: barH}, bufferCol, barRadius)
 			}
-			if rightTrackStart < r.X+r.W {
-				p.Fill(ui.Rect{X: rightTrackStart, Y: barY, W: (r.X + r.W) - rightTrackStart, H: barH}, unfilledCol, barRadius)
-			}
-			// 2. Buffered range bar (to the right of the play knob)
-			if buf > pos {
-				bufEnd := r.X + min(r.W, float32(SliderXForValue(min(dur, buf), dur, float64(r.W))))
-				if bufEnd > rightTrackStart {
-					p.Fill(ui.Rect{X: rightTrackStart, Y: barY, W: bufEnd - rightTrackStart, H: barH}, bufferCol, barRadius)
-				}
-			}
-		} else {
-			p.Fill(barRect, unfilledCol, barRadius)
-			if buf > 0 {
-				bufX := float32(SliderXForValue(min(dur, buf), dur, float64(r.W)))
-				if bufX > 0 {
-					p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, bufX), H: barH}, bufferCol, barRadius)
-				}
-			}
-			if playCenterX > 0 {
-				p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, playCenterX), H: barH}, filledCol, barRadius)
-			}
+		}
+
+		// 3. Crisp filled playback bar up to the circular knob center
+		if playCenterX > 0 {
+			p.Fill(ui.Rect{X: r.X, Y: barY, W: min(r.W, playCenterX), H: barH}, filledCol, barRadius)
 		}
 
 		// 4. A-B loop highlighted segment
@@ -438,9 +426,9 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			}
 		}
 
-		// 6. A-B loop knobs (shorter than primary knob per IINA PlaySliderLoopKnob)
-		loopKnobW := float32(playSliderKnobW)
-		loopKnobH := float32(playSliderKnobH * playSliderLoopHFrac)
+		// 6. A-B loop knobs
+		loopKnobW := float32(playSliderLoopKnobW)
+		loopKnobH := float32(playSliderLoopKnobH)
 		loopKnobY := r.Y + (r.H-loopKnobH)/2
 		if loopStatus == model.LoopASet || loopStatus == model.LoopBSet {
 			aX := r.X + float32(SliderXForValue(loopA, dur, float64(r.W))) - loopKnobW/2
@@ -451,10 +439,13 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			p.Fill(ui.Rect{X: bX, Y: loopKnobY, W: loopKnobW, H: loopKnobH}, pal.Accent, loopKnobW/2)
 		}
 
-		// 7. Primary play knob: iconic IINA slim white vertical capsule (3x15px, 4x16px hovered/dragged)
+		// 7. Primary play knob: pure white circular thumb (12x12 resting, 14x14 + soft glow hovered/dragged)
 		knobRect := ui.Rect{X: knobX, Y: knobY, W: knobW, H: knobH}
-		p.Shadow(knobRect, knobW/2, 0, 0.5, 2, 0, s.RGBA(0, 0, 0, 0.35))
-		p.Fill(knobRect, s.RGB(255, 255, 255), knobW/2)
+		if expand > 0.01 {
+			p.Shadow(knobRect, knobH/2, 0, 0, 6*expand, 1.5*expand, s.RGBA(255, 255, 255, 0.30*expand))
+		}
+		p.Shadow(knobRect, knobH/2, 0, 1, 4, 0, s.RGBA(0, 0, 0, 0.38))
+		p.Fill(knobRect, s.RGB(255, 255, 255), knobH/2)
 	})
 
 	// Subscribe reactively to all tracked values so the custom painter repaints on changes.

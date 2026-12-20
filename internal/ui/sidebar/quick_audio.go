@@ -94,14 +94,11 @@ func (c *Controller) renderAudioPane() {
 			return name
 		}
 
-		ui.SelectNamed(selectedDev, devOptions, devLabel).
-			Label("Audio Output Device").
-			Style(s.Width(s.Fill)).
-			OnChange(func() {
-				if c.core != nil {
-					_ = c.core.SetAudioDevice(selectedDev.Peek())
-				}
-			})
+		sidebarSelectNamed(selectedDev, devOptions.Get, devLabel, "Audio Output Device", func() {
+			if c.core != nil {
+				_ = c.core.SetAudioDevice(selectedDev.Peek())
+			}
+		}).Style(s.Width(s.Fill))
 
 		c.cardHairline()
 
@@ -120,16 +117,15 @@ func (c *Controller) renderAudioPane() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.ButtonBase().
 				Label("Toggle Mute").
-				Style(s.Dynamic(func() s.Attr {
-					tk := c.tokensTracked()
-					return s.Of(
-						s.Padding(5),
-						s.Radius(6),
-						s.TextColor(tk.textPrimary),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(tk.pillHoverBg)),
-					)
-				})).
+				Style(
+					s.Padding(5),
+					s.Radius(6),
+					s.TextColor(cinemaSidebarTokens.textPrimary),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(controlPressTransition),
+					s.Hover(s.Background(cinemaSidebarTokens.pillHoverBg)),
+					s.Pressed(s.Scale(0.92)),
+				).
 				OnClick(func() {
 					if c.core != nil {
 						_ = c.core.ToggleMute()
@@ -183,7 +179,7 @@ func (c *Controller) renderAudioPane() {
 			}).Style(s.Grow(1), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
 				return s.TextColor(c.tokensTracked().textPrimary)
 			}))
-			ui.Stepper(delaySig, -12, 12, 0.05).Label("Audio Delay Stepper").OnChange(applyDelay)
+			sidebarStepper(delaySig, -12, 12, 0.05, "Audio Delay Stepper", applyDelay)
 			c.pillActionButton("Reset", func() {
 				delaySig.Set(0)
 				if c.core != nil {
@@ -236,21 +232,18 @@ func (c *Controller) renderAudioPane() {
 		}
 
 		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Select(presetSig, presetNames).
-				Label("Audio EQ Preset").
-				Style(s.Grow(1)).
-				OnChange(func() {
-					chosen := presetSig.Peek()
-					for _, p := range AudioEQPresets {
-						if p.Name == chosen {
-							for i := range bandSigs {
-								bandSigs[i].Set(p.Gains[i])
-							}
-							applyBands(p.Name)
-							return
+			sidebarSelect(presetSig, presetNames, "Audio EQ Preset", func() {
+				chosen := presetSig.Peek()
+				for _, p := range AudioEQPresets {
+					if p.Name == chosen {
+						for i := range bandSigs {
+							bandSigs[i].Set(p.Gains[i])
 						}
+						applyBands(p.Name)
+						return
 					}
-				})
+				}
+			}).Style(s.Grow(1))
 			c.pillActionButton("Reset", func() {
 				presetSig.Set("Flat")
 				for i := range bandSigs {

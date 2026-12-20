@@ -158,12 +158,12 @@ func (w *SettingsWindow) renderAudioDeviceSelector(rc *renderCtx) {
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.SelectNamed(devSig, values, func(v string) string {
+		settingsSelectNamed(rc.sc, devSig, func() []string { return values }, func(v string) string {
 			if lbl, ok := labels[v]; ok {
 				return lbl
 			}
 			return v
-		}).Label("Preferred audio output device").Style(s.MinWidth(240))
+		}, "Preferred audio output device").Style(s.MinWidth(240))
 	})
 	ui.Watch(devSig.Get, func(v, _ string) {
 		if lbl, ok := labels[v]; ok {

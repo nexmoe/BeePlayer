@@ -50,8 +50,14 @@ type ScreenshotOSDProps struct {
 }
 
 var osdCardAnim = s.Of(
-	ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut}}),
-	s.Enter(s.Opacity(0), s.Scale(0.96)),
+	ui.Animate(&ui.Transition{
+		Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.08}},
+		ExitDuration: 140 * time.Millisecond,
+		ExitEase:     ui.EaseIn,
+		Opacity:      true,
+		Pose:         true,
+	}),
+	s.Enter(s.Opacity(0), s.Scale(0.94), s.Y(-4)),
 	s.Exit(s.Opacity(0), s.Scale(0.96)),
 )
 

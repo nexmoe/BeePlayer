@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -105,13 +106,31 @@ func TestControllerUnifiedRightSidebarTabSwitching(t *testing.T) {
 		t.Fatal("expected Chapters to show in unified right sidebar")
 	}
 
+	// Deprecated SidebarLayout safely redirects to SidebarVideo.
+	ctrl.Show(beeui.SidebarLayout)
+	if !ctrl.IsShowing(beeui.SidebarVideo) {
+		t.Fatal("expected Show(SidebarLayout) to redirect to SidebarVideo")
+	}
+	if ctrl.IsShowing(beeui.SidebarLayout) {
+		t.Fatal("did not expect deprecated SidebarLayout to report showing")
+	}
+	// Toggling deprecated SidebarLayout toggles SidebarVideo cleanly.
+	ctrl.Toggle(beeui.SidebarLayout)
+	if ctrl.IsAnyShowing() {
+		t.Fatal("expected Toggle(SidebarLayout) while Video is open to close sidebar")
+	}
+	ctrl.Toggle(beeui.SidebarLayout)
+	if !ctrl.IsShowing(beeui.SidebarVideo) {
+		t.Fatal("expected Toggle(SidebarLayout) while closed to open SidebarVideo")
+	}
+
 	ctrl.HideAll()
 	if ctrl.IsAnyShowing() {
 		t.Fatal("expected HideAll to close the unified right sidebar")
 	}
 }
 
-func TestControllerWidthPersistenceAndLiquidGlass(t *testing.T) {
+func TestControllerWidthPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "prefs.json")
 	cfg, err := config.OpenStore(path)
 	if err != nil {
@@ -120,25 +139,14 @@ func TestControllerWidthPersistenceAndLiquidGlass(t *testing.T) {
 	ctrl := New(nil, cfg, nil, beeui.AppActions{})
 	t.Cleanup(ctrl.Close)
 
-	// Width clamping & persistence.
+	// Width clamping & persistence (min: 240, max: 560).
 	ctrl.SetLeadingWidth(310)
-	ctrl.SetTrailingWidth(999) // clamped to SidebarMaxW (480)
+	ctrl.SetTrailingWidth(999) // clamped to SidebarMaxWidth (560)
 	if ctrl.LeadingWidth() != 310 {
 		t.Fatalf("leadingWidth = %v, want 310", ctrl.LeadingWidth())
 	}
-	if ctrl.TrailingWidth() != 480 {
-		t.Fatalf("trailingWidth = %v, want 480 (clamped)", ctrl.TrailingWidth())
-	}
-
-	// Liquid Glass toggle via config preference.
-	if !ctrl.UseLiquidGlass() {
-		t.Fatal("expected Liquid Glass enabled by default")
-	}
-	if err := cfg.Set(config.KeyUseLiquidGlassSidebar, false); err != nil {
-		t.Fatal(err)
-	}
-	if ctrl.UseLiquidGlass() {
-		t.Fatal("expected Liquid Glass disabled after pref update")
+	if ctrl.TrailingWidth() != SidebarMaxWidth {
+		t.Fatalf("trailingWidth = %v, want %v (clamped)", ctrl.TrailingWidth(), SidebarMaxWidth)
 	}
 
 	// Re-open store and verify widths persisted.
@@ -148,11 +156,195 @@ func TestControllerWidthPersistenceAndLiquidGlass(t *testing.T) {
 	}
 	ctrl2 := New(nil, cfg2, nil, beeui.AppActions{})
 	t.Cleanup(ctrl2.Close)
-	if ctrl2.LeadingWidth() != 310 || ctrl2.TrailingWidth() != 480 {
-		t.Fatalf("reloaded widths = (%v, %v), want (310, 480)", ctrl2.LeadingWidth(), ctrl2.TrailingWidth())
+	if ctrl2.LeadingWidth() != 310 || ctrl2.TrailingWidth() != SidebarMaxWidth {
+		t.Fatalf("reloaded widths = (%v, %v), want (310, %v)", ctrl2.LeadingWidth(), ctrl2.TrailingWidth(), SidebarMaxWidth)
 	}
-	if ctrl2.UseLiquidGlass() {
-		t.Fatal("expected Liquid Glass false after reload")
+}
+
+func TestDockedSplitLayoutAndDragToResize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prefs.json")
+	cfg, err := config.OpenStore(path)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	core := newTestCore()
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+
+	const winW float32 = 1200
+	const winH float32 = 720
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+			ctrl.RenderTrailing()
+		})
+	}, winW, winH)
+	t.Cleanup(tt.Close)
+
+	// Closed: Video Stage occupies full window width.
+	stageRect, ok := tt.Find("Video Stage")
+	if !ok {
+		t.Fatal("expected Video Stage rect")
+	}
+	if stageRect.W != winW {
+		t.Fatalf("closed Video Stage width = %v, want %v", stageRect.W, winW)
+	}
+
+	// Open sidebar: smoothly animates width from 0 -> SidebarDefaultWidth, then settles with zero idle timers.
+	ctrl.Show(beeui.SidebarVideo)
+	tt.Advance(60 * time.Millisecond)
+	midRect, ok := tt.Find("Trailing Sidebar")
+	if !ok {
+		t.Fatal("expected Trailing Sidebar during open animation")
+	}
+	if midRect.W <= 0 || midRect.W >= SidebarDefaultWidth {
+		t.Fatalf("expected mid-open animated sidebar width in (0, %v), got %v", SidebarDefaultWidth, midRect.W)
+	}
+	tt.Advance(600 * time.Millisecond)
+
+	stageRect, ok = tt.Find("Video Stage")
+	if !ok {
+		t.Fatal("expected Video Stage rect when sidebar open")
+	}
+	sbRect, ok := tt.Find("Trailing Sidebar")
+	if !ok {
+		t.Fatal("expected Trailing Sidebar rect")
+	}
+	if sbRect.W != SidebarDefaultWidth || sbRect.H != winH || sbRect.Y != 0 || sbRect.X+sbRect.W != winW {
+		t.Fatalf("docked sidebar rect = %+v, want X=%v Y=0 W=%v H=%v", sbRect, winW-SidebarDefaultWidth, SidebarDefaultWidth, winH)
+	}
+	if stageRect.W != winW-SidebarDefaultWidth {
+		t.Fatalf("open Video Stage width = %v, want %v", stageRect.W, winW-SidebarDefaultWidth)
+	}
+	if timers := tt.Timers(); timers != 0 {
+		t.Fatalf("expected 0 idle timers after open animation settled, got %d", timers)
+	}
+
+	// Hovering left-edge resize handle shows horizontal column-resize cursor.
+	handleRect, ok := tt.Find("Resize Trailing Sidebar")
+	if !ok {
+		t.Fatal("expected Resize Trailing Sidebar handle")
+	}
+	if handleRect.W < 6 || handleRect.W > 8 || handleRect.H != winH {
+		t.Fatalf("resize handle rect = %+v, want W in [6,8] and H=%v", handleRect, winH)
+	}
+	if err := tt.Hover("Resize Trailing Sidebar"); err != nil {
+		t.Fatalf("Hover resize handle: %v", err)
+	}
+	if tt.Cursor() != s.CursorResizeColumn {
+		t.Fatalf("cursor over resize handle = %v, want CursorResizeColumn", tt.Cursor())
+	}
+
+	// Drag left by 100px -> widens sidebar from 360 to 460 and shrinks Video Stage to 740,
+	// with multi-step moves verifying zero jitter.
+	startPt := ui.Point{X: handleRect.X + 3, Y: winH / 2}
+	tt.PressButton(startPt, 0, 1)
+	tt.MoveTo(ui.Point{X: startPt.X - 40, Y: winH / 2})
+	tt.Frame()
+	if got := ctrl.TrailingWidth(); got != 400 {
+		t.Fatalf("mid-drag width = %v, want 400", got)
+	}
+	tt.MoveTo(ui.Point{X: startPt.X - 100, Y: winH / 2})
+	tt.Frame()
+	if got := ctrl.TrailingWidth(); got != 460 {
+		t.Fatalf("drag-left width = %v, want 460", got)
+	}
+	tt.ReleaseButton(ui.Point{X: startPt.X - 100, Y: winH / 2}, 0)
+	tt.Frame()
+
+	stageRect, _ = tt.Find("Video Stage")
+	sbRect, _ = tt.Find("Trailing Sidebar")
+	if sbRect.W != 460 || stageRect.W != winW-460 {
+		t.Fatalf("after drag left: stageW=%v sbW=%v, want (%v, 460)", stageRect.W, sbRect.W, winW-460)
+	}
+	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != 460 {
+		t.Fatalf("persisted KeyTrailingSidebarWidth = %d, want 460", got)
+	}
+
+	// Drag right by 140px -> narrows sidebar from 460 to 320 and expands Video Stage to 880.
+	handleRect, _ = tt.Find("Resize Trailing Sidebar")
+	startPt = ui.Point{X: handleRect.X + 3, Y: winH / 2}
+	tt.Drag(startPt, ui.Point{X: startPt.X + 140, Y: winH / 2})
+	stageRect, _ = tt.Find("Video Stage")
+	sbRect, _ = tt.Find("Trailing Sidebar")
+	if ctrl.TrailingWidth() != 320 || sbRect.W != 320 || stageRect.W != winW-320 {
+		t.Fatalf("after drag right: ctrlW=%v sbW=%v stageW=%v, want (320, 320, %v)", ctrl.TrailingWidth(), sbRect.W, stageRect.W, winW-320)
+	}
+	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != 320 {
+		t.Fatalf("persisted KeyTrailingSidebarWidth = %d, want 320", got)
+	}
+
+	// Drag far left -> clamped at SidebarMaxWidth (560).
+	handleRect, _ = tt.Find("Resize Trailing Sidebar")
+	startPt = ui.Point{X: handleRect.X + 3, Y: winH / 2}
+	tt.Drag(startPt, ui.Point{X: startPt.X - 500, Y: winH / 2})
+	if ctrl.TrailingWidth() != SidebarMaxWidth {
+		t.Fatalf("drag past max width = %v, want %v", ctrl.TrailingWidth(), SidebarMaxWidth)
+	}
+	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != int(SidebarMaxWidth) {
+		t.Fatalf("persisted max width = %d, want %d", got, int(SidebarMaxWidth))
+	}
+
+	// Drag far right -> clamped at SidebarMinWidth (240).
+	handleRect, _ = tt.Find("Resize Trailing Sidebar")
+	startPt = ui.Point{X: handleRect.X + 3, Y: winH / 2}
+	tt.Drag(startPt, ui.Point{X: startPt.X + 500, Y: winH / 2})
+	if ctrl.TrailingWidth() != SidebarMinWidth {
+		t.Fatalf("drag past min width = %v, want %v", ctrl.TrailingWidth(), SidebarMinWidth)
+	}
+	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != int(SidebarMinWidth) {
+		t.Fatalf("persisted min width = %d, want %d", got, int(SidebarMinWidth))
+	}
+
+	// Narrow window (800px): dragging far left caps width at 55% of window width (440px).
+	tt.Resize(800, winH)
+	tt.Frame()
+	handleRect, _ = tt.Find("Resize Trailing Sidebar")
+	startPt = ui.Point{X: handleRect.X + 3, Y: winH / 2}
+	tt.Drag(startPt, ui.Point{X: startPt.X - 400, Y: winH / 2})
+	if ctrl.TrailingWidth() != 440 {
+		t.Fatalf("narrow window 55%% cap width = %v, want 440", ctrl.TrailingWidth())
+	}
+	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != 440 {
+		t.Fatalf("persisted 55%% capped width = %d, want 440", got)
+	}
+
+	// Close sidebar: smoothly animates shut, unmounts cleanly, restores full Video Stage width, and leaves 0 idle timers.
+	ctrl.HideAll()
+	tt.Advance(50 * time.Millisecond)
+	closingRect, ok := tt.Find("Trailing Sidebar")
+	if !ok || closingRect.W <= 0 || closingRect.W >= 440 {
+		t.Fatalf("expected mid-close animated sidebar width in (0, 440), ok=%v rect=%+v", ok, closingRect)
+	}
+	tt.Advance(400 * time.Millisecond)
+	if _, stillVisible := tt.Find("Trailing Sidebar"); stillVisible {
+		t.Fatal("expected Trailing Sidebar unmounted after close animation settled")
+	}
+	stageRect, _ = tt.Find("Video Stage")
+	if stageRect.W != 800 {
+		t.Fatalf("closed Video Stage width = %v, want 800", stageRect.W)
+	}
+	if timers := tt.Timers(); timers != 0 {
+		t.Fatalf("expected 0 idle timers after close animation settled, got %d", timers)
+	}
+
+	// Re-open config store and verify dragged width persisted on disk.
+	cfg2, err := config.OpenStore(path)
+	if err != nil {
+		t.Fatalf("reopen config: %v", err)
+	}
+	ctrl2 := New(nil, cfg2, nil, beeui.AppActions{})
+	t.Cleanup(ctrl2.Close)
+	if ctrl2.TrailingWidth() != 440 {
+		t.Fatalf("reloaded TrailingWidth = %v, want 440", ctrl2.TrailingWidth())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned signal writes: %v", ow)
 	}
 }
 
@@ -212,7 +404,8 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 	ttLeadingOnly.Close()
 
 	tt := ui.NewTester(func() {
-		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
 			ctrl.RenderLeading()
 			ctrl.RenderTrailing()
 		})
@@ -260,15 +453,18 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		t.Fatal("expected ShowOnlineSubChooser action to fire")
 	}
 
-	// Switch to Layout tab (no Left/Right sidebar position split controls).
-	if err := tt.Click("Layout"); err != nil {
-		t.Fatalf("Click Layout: %v", err)
+	// Verify deprecated Layout tab and legacy material/compact/position controls are completely gone.
+	for _, deprecated := range []string{"Layout", "Liquid Glass", "Compact UI", "Compact Interface", "OSC Layout", "Sidebar Position"} {
+		if tt.HasText(deprecated) {
+			t.Fatalf("did not expect deprecated control %q in sidebar: %v", deprecated, tt.Texts())
+		}
 	}
-	if !tt.HasText("Liquid Glass") || !tt.HasText("Compact UI") {
-		t.Fatalf("expected Layout pane controls, got %v", tt.Texts())
-	}
-	if tt.HasText("Sidebar Position") {
-		t.Fatalf("did not expect split Sidebar Position controls in unified layout pane: %v", tt.Texts())
+
+	// Legacy callers passing SidebarLayout safely redirect to the Video pane.
+	ctrl.Show(beeui.SidebarLayout)
+	tt.Frame()
+	if !tt.HasText("Aspect Ratio") || tt.HasText("Liquid Glass") {
+		t.Fatalf("expected Show(SidebarLayout) to render Video pane, got %v", tt.Texts())
 	}
 
 	// Switch directly to Playlist inside the unified right sidebar via header pill.
@@ -302,6 +498,97 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 	}
 
 	// Check reactive graph hygiene!
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned signal writes: %v", ow)
+	}
+}
+
+func TestSidebarMouseWheelScrollAndTranslucentControls(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newTestCore()
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+
+	// Verify translucent sidebar control tokens are never solid black.
+	if cinemaSidebarTokens.inputBg.A == 0 || cinemaSidebarTokens.inputBg.A >= 80 {
+		t.Fatalf("expected translucent sidebar inputBg, got %+v", cinemaSidebarTokens.inputBg)
+	}
+	if cinemaSidebarTokens.inputHoverBg.A <= cinemaSidebarTokens.inputBg.A {
+		t.Fatalf("expected inputHoverBg more visible than inputBg: %+v vs %+v", cinemaSidebarTokens.inputHoverBg, cinemaSidebarTokens.inputBg)
+	}
+
+	ctrl.Show(beeui.SidebarAudio)
+
+	// Render inside a short window (420px tall) so the Audio pane overflows and must scroll.
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+			ctrl.RenderTrailing()
+		})
+	}, 900, 420)
+	t.Cleanup(tt.Close)
+
+	scrollRect, ok := tt.Find("Sidebar Quick Settings Scroll")
+	if !ok {
+		t.Fatal("expected Sidebar Quick Settings Scroll container")
+	}
+	if scrollRect.H <= 0 || scrollRect.H >= 420 {
+		t.Fatalf("expected scroll container height bounded below window height 420, got %+v", scrollRect)
+	}
+
+	scrollState := ctrl.scrollStateForQuickTab(beeui.SidebarAudio)
+	if scrollState.MaxY() <= 0 {
+		t.Fatalf("expected Audio pane to overflow vertically in 420px window, got MaxY=%v", scrollState.MaxY())
+	}
+	if scrollState.Y() != 0 {
+		t.Fatalf("expected initial scroll Y=0, got %v", scrollState.Y())
+	}
+
+	// Send mouse wheel / trackpad scroll down over the sidebar scroll viewport.
+	center := ui.Point{X: scrollRect.X + scrollRect.W/2, Y: scrollRect.Y + scrollRect.H/2}
+	tt.Scroll(center, 0, 120)
+	if scrollState.Y() <= 0 {
+		t.Fatalf("expected mouse-wheel scroll down to advance sidebar scroll Y > 0, got %v", scrollState.Y())
+	}
+
+	// Scroll back up to top.
+	scrolledY := scrollState.Y()
+	tt.Scroll(center, 0, -scrolledY)
+	if scrollState.Y() >= scrolledY {
+		t.Fatalf("expected mouse-wheel scroll up to decrease sidebar scroll Y from %v, got %v", scrolledY, scrollState.Y())
+	}
+
+	// Scroll down to bring Audio Delay Stepper and Audio EQ Preset into the 420px viewport and interact with them.
+	tt.Scroll(center, 0, 360)
+
+	// Verify translucent sidebarStepper increments and decrements Audio Delay cleanly.
+	if err := tt.Click("Audio Delay Stepper Increment"); err != nil {
+		t.Fatalf("Click Audio Delay Stepper Increment: %v", err)
+	}
+	if !tt.HasText("+0.05s") {
+		t.Fatalf("expected Audio Delay to increment to +0.05s, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Audio Delay Stepper Decrement"); err != nil {
+		t.Fatalf("Click Audio Delay Stepper Decrement: %v", err)
+	}
+	if !tt.HasText("+0.00s") {
+		t.Fatalf("expected Audio Delay to decrement back to +0.00s, texts=%v", tt.Texts())
+	}
+
+	// Verify translucent sidebarSelect popup opens and updates selection cleanly.
+	if err := tt.Click("Audio EQ Preset"); err != nil {
+		t.Fatalf("Click Audio EQ Preset select: %v", err)
+	}
+	if err := tt.Click("Rock"); err != nil {
+		t.Fatalf("Click Rock option: %v", err)
+	}
+	if !tt.HasText("Rock") {
+		t.Fatalf("expected Audio EQ Preset trigger to display Rock, texts=%v", tt.Texts())
+	}
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked signal reads: %v", u)
 	}

@@ -11,15 +11,19 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/player"
 )
 
+const minVideoStageWidth = 240
+
 // windowAspect is owned by the UI thread.
 type windowAspect struct {
 	lock                   *platform.AspectLock
 	suspended, applying    bool
 	ratio                  float64
-	barHeight, lockedBar   int
+	sidebarWidth           int
+	wasSidebarOpen         bool
 	minWidth, minHeight    int
 	lastVideoW, lastVideoH int
 	lastURL, lockedURL     string
+	lockedVideoRatio       float64
 	resizedForVideo        bool
 }
 
@@ -33,6 +37,19 @@ func playbackAspect(snap player.Snapshot, enabled, fullscreen bool) float64 {
 		return 0
 	}
 	return float64(w) / float64(h)
+}
+
+// effectiveWindowAspectLock computes the native window content aspect ratio constraint and
+// minimum window width for the current playback and docked right-sidebar state:
+//   - Sidebar closed (sidebarWidth <= 0): lock window content aspect ratio to video's effective aspect.
+//   - Sidebar open (sidebarWidth > 0): suspend native contentAspectRatio lock so opening/resizing
+//     the docked right sidebar never jumps the window or fights the fixed-width sidebar, while
+//     ensuring the window stays at least sidebarWidth + minVideoStageWidth wide.
+func effectiveWindowAspectLock(snap player.Snapshot, enabled, fullscreen bool, sidebarWidth int) (ratio float64, minW int) {
+	if sidebarWidth > 0 {
+		return 0, max(minWindowWidth, sidebarWidth+minVideoStageWidth)
+	}
+	return playbackAspect(snap, enabled, fullscreen), minWindowWidth
 }
 
 func (w *MainWindow) bindAspectLock(win *mygo.Window) {
@@ -89,19 +106,28 @@ func (w *MainWindow) suspendAspectLock() {
 	}
 }
 
-// Measure the actual docked bar so compact mode and layout changes use the
-// same height as the video renderer.
-func (w *MainWindow) trackOutsideBar(c *ui.Context, video ui.Element) {
-	columnSize, videoSize := c.Size(), video.Size()
+// trackDockedSidebar observes the live docked right sidebar width (windowWidth - stageWidth)
+// so aspect locking smoothly suspends while the sidebar is open and re-engages without jumping
+// the window when the sidebar closes.
+func (w *MainWindow) trackDockedSidebar(c *ui.Context, stageSize ui.Reader[ui.Size]) {
+	winSize := c.Size()
 	ui.Watch(func() int {
-		if !w.isBottomOutside() {
+		ww := winSize.Get().Width
+		sw := stageSize.Get().Width
+		if ww <= 0 || sw <= 0 {
 			return 0
 		}
-		return max(0, int(math.Round(float64(columnSize.Get().Height-videoSize.Get().Height))))
-	}, func(height, _ int) {
+		diff := int(math.Round(float64(ww - sw)))
+		if diff <= 1 {
+			return 0
+		}
+		return diff
+	}, func(width, _ int) {
 		c.Post(func() {
-			w.aspect.barHeight = height
-			w.syncAspectLock()
+			if w.aspect.sidebarWidth != width {
+				w.aspect.sidebarWidth = width
+				w.syncAspectLock()
+			}
 		})
 	})
 }
@@ -114,13 +140,22 @@ func (w *MainWindow) syncAspectLock() {
 	}
 	snap := w.snapSig.Peek()
 	full := a.suspended || win.IsFullScreen()
-	ratio := playbackAspect(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), full)
-	barHeight := 0
-	if w.isBottomOutside() {
-		barHeight = a.barHeight
-		if ratio > 0 && barHeight == 0 {
-			return // wait for the docked layout's first measurement
+	sidebarW := a.sidebarWidth
+	ratio, baseMinW := effectiveWindowAspectLock(snap, w.cfg.Bool(config.KeyLockViewportToVideoSize), full, sidebarW)
+
+	// When the docked right sidebar is open, suspend native contentAspectRatio without
+	// jumping the window size, and keep a sensible minimum window width for the split view.
+	if sidebarW > 0 {
+		a.wasSidebarOpen = true
+		if a.ratio != 0 {
+			a.ratio = 0
+			a.lock.Set(0, 0)
 		}
+		if a.minWidth != baseMinW || a.minHeight != minWindowHeight {
+			a.minWidth, a.minHeight = baseMinW, minWindowHeight
+			win.SetMinimumSize(a.minWidth, a.minHeight)
+		}
+		return
 	}
 
 	if ratio == 0 && a.ratio != 0 {
@@ -136,6 +171,7 @@ func (w *MainWindow) syncAspectLock() {
 	videoW, videoH := snap.VideoDisplaySize()
 	if playbackAspect(snap, true, false) == 0 {
 		a.lastVideoW, a.lastVideoH, a.lastURL = 0, 0, ""
+		a.wasSidebarOpen = false
 		return
 	}
 
@@ -144,7 +180,11 @@ func (w *MainWindow) syncAspectLock() {
 		((timing == config.ResizeWindowTimingOnlyWhenOpen && !a.resizedForVideo) ||
 			(timing == config.ResizeWindowTimingAlways &&
 				(videoW != a.lastVideoW || videoH != a.lastVideoH || snap.CurrentURL != a.lastURL)))
-	changed := ratio > 0 && (ratio != a.ratio || barHeight != a.lockedBar || snap.CurrentURL != a.lockedURL)
+	videoChanged := ratio > 0 && (ratio != a.lockedVideoRatio || snap.CurrentURL != a.lockedURL)
+	reengageOnly := ratio > 0 && a.ratio == 0 && a.wasSidebarOpen && !auto && !videoChanged
+	changed := ratio > 0 && (ratio != a.ratio || snap.CurrentURL != a.lockedURL)
+	a.wasSidebarOpen = false
+
 	if !auto && !changed {
 		return
 	}
@@ -154,24 +194,37 @@ func (w *MainWindow) syncAspectLock() {
 	bounds := win.Bounds()
 	area := displayWorkArea(bounds)
 	frameW, frameH := windowFrameInsets(win)
+
+	// Re-engaging lock after closing the docked right sidebar should NOT abruptly jump/resize
+	// the window; simply restore the native constraint for future manual resizes.
+	if reengageOnly {
+		a.ratio, a.lockedVideoRatio, a.lockedURL = ratio, ratio, snap.CurrentURL
+		a.lock.Set(ratio, 0)
+		minimum := fitVideoBounds(mygo.Rectangle{Width: minWindowWidth}, area, frameW, frameH, 0, ratio, false)
+		a.minWidth, a.minHeight = minimum.Width, minimum.Height
+		win.SetMinimumSize(a.minWidth, a.minHeight)
+		a.lock.ResetSize(bounds.Width-frameW, bounds.Height-frameH)
+		return
+	}
+
 	if auto {
 		opt := readEnum[config.ResizeWindowOption](w.cfg, config.KeyResizeWindowOption, config.ResizeWindowOptionVideoSize10)
 		videoArea := area
-		videoArea.Width, videoArea.Height = area.Width-frameW, area.Height-frameH-barHeight
+		videoArea.Width, videoArea.Height = area.Width-frameW, area.Height-frameH
 		if target, ok := ComputeInitialVideoBounds(videoW, videoH, videoArea, opt); ok {
-			bounds.Width, bounds.Height = target.Width+frameW, target.Height+frameH+barHeight
+			bounds.Width, bounds.Height = target.Width+frameW, target.Height+frameH
 		}
 		a.resizedForVideo = true
 		a.lastVideoW, a.lastVideoH, a.lastURL = videoW, videoH, snap.CurrentURL
 	}
 
 	videoRatio := float64(videoW) / float64(videoH)
-	bounds = fitVideoBounds(bounds, area, frameW, frameH, barHeight, videoRatio, auto)
+	bounds = fitVideoBounds(bounds, area, frameW, frameH, 0, videoRatio, auto)
 	if changed {
-		a.ratio, a.lockedBar, a.lockedURL = ratio, barHeight, snap.CurrentURL
-		a.lock.Set(ratio, barHeight)
+		a.ratio, a.lockedVideoRatio, a.lockedURL = ratio, ratio, snap.CurrentURL
+		a.lock.Set(ratio, 0)
 		// Give the window manager a minimum that preserves the video ratio.
-		minimum := fitVideoBounds(mygo.Rectangle{Width: minWindowWidth}, area, frameW, frameH, barHeight, ratio, false)
+		minimum := fitVideoBounds(mygo.Rectangle{Width: minWindowWidth}, area, frameW, frameH, 0, ratio, false)
 		a.minWidth, a.minHeight = minimum.Width, minimum.Height
 		win.SetMinimumSize(a.minWidth, a.minHeight)
 	}
@@ -190,12 +243,12 @@ func (w *MainWindow) scaleVideoWindow(scale float64) {
 		bounds := win.Bounds()
 		a := &w.aspect
 		if a.ratio == 0 {
-			win.SetSize(max(minWindowWidth, int(float64(bounds.Width)*scale)), max(minWindowHeight, int(float64(bounds.Height)*scale)))
+			win.SetSize(max(a.minWidth, int(float64(bounds.Width)*scale)), max(a.minHeight, int(float64(bounds.Height)*scale)))
 			return
 		}
 		frameW, frameH := windowFrameInsets(win)
 		bounds.Width = frameW + int(math.Round(float64(bounds.Width-frameW)*scale))
-		bounds = fitVideoBounds(bounds, displayWorkArea(win.Bounds()), frameW, frameH, a.lockedBar, a.ratio, false)
+		bounds = fitVideoBounds(bounds, displayWorkArea(win.Bounds()), frameW, frameH, 0, a.ratio, false)
 		a.lock.ResetSize(bounds.Width-frameW, bounds.Height-frameH)
 		w.positioner.ApplyBounds(win, bounds)
 	})

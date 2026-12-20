@@ -2,12 +2,25 @@ package components
 
 import (
 	"image"
+	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
+)
+
+var thumbnailPeekAnim = s.Of(
+	ui.Animate(&ui.Transition{
+		Animation:    ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut},
+		ExitDuration: 110 * time.Millisecond,
+		ExitEase:     ui.EaseIn,
+		Opacity:      true,
+		Pose:         true,
+	}),
+	s.Enter(s.Opacity(0), s.Y(6), s.Scale(0.96)),
+	s.Exit(s.Opacity(0), s.Y(4), s.Scale(0.97)),
 )
 
 // ThumbnailPeekState holds the live hover preview state for PlaySlider.
@@ -216,6 +229,7 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 	ui.Show(func() bool { return getState().Visible }, func() {
 		ui.Column().
 			IgnoreInput(true).
+			Style(thumbnailPeekAnim).
 			Style(s.Dynamic(func() s.Attr {
 				st := getState()
 				hasThumb := showThumb()

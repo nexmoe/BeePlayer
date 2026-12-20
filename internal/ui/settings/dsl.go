@@ -7,12 +7,60 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
+)
+
+var (
+	settingsNavTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 130 * time.Millisecond,
+			Ease:     ui.EaseOut,
+			Oklab:    true,
+		},
+		Colors: true,
+		Pose:   true,
+	}
+	settingsRowTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 120 * time.Millisecond,
+			Ease:     ui.EaseOut,
+			Oklab:    true,
+		},
+		Colors: true,
+		Pose:   true,
+	}
+	settingsIndicatorTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Spring: ui.SpringOptions{
+				Duration: 200 * time.Millisecond,
+				Bounce:   0.1,
+			},
+			Oklab: true,
+		},
+		Colors: true,
+		Pose:   true,
+	}
+	chevronRotateTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 160 * time.Millisecond,
+			Ease:     ui.EaseOut,
+		},
+		Pose: true,
+	}
+	disclosureRevealTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 150 * time.Millisecond,
+			Ease:     ui.EaseOut,
+		},
+		Opacity: true,
+		Pose:    true,
+	}
 )
 
 // Stable page identifiers matching IINA's 11 settings pages.
@@ -51,10 +99,18 @@ type settingsColors struct {
 	textPrimary     s.Color
 	textSecondary   s.Color
 	textMuted       s.Color
-	accent          s.Color
-	accentText      s.Color
-	danger          s.Color
-	controlBg       s.Color
+	accent           s.Color
+	accentText       s.Color
+	danger           s.Color
+	controlBg        s.Color
+	inputBg          s.Color
+	inputHoverBg     s.Color
+	inputPressedBg   s.Color
+	inputFocusBg     s.Color
+	inputBorder      s.Color
+	inputHoverBorder s.Color
+	popupBg          s.Color
+	popupBorder      s.Color
 }
 
 func resolveSettingsColors(pref config.Theme, systemDark bool) settingsColors {
@@ -70,55 +126,356 @@ func resolveSettingsColors(pref config.Theme, systemDark bool) settingsColors {
 
 	if !isDark {
 		return settingsColors{
-			dark:            false,
-			sidebarBg:       s.RGB(231, 231, 233), // #E7E7E9
-			sidebarDivider:  s.RGB(212, 212, 216),
-			sidebarSelected: s.RGBA(0, 0, 0, 0.11),
-			sidebarHover:    s.RGBA(0, 0, 0, 0.05),
-			searchBg:        s.RGB(238, 238, 240),
-			searchBorder:    s.RGB(204, 204, 210),
-			timelineLine:    s.RGB(152, 152, 157), // #98989D
-			timelineDot:     s.RGB(130, 130, 136),
-			contentBg:       s.RGB(255, 255, 255), // #FFFFFF
-			cardBg:          s.RGB(247, 247, 249), // #F7F7F9
-			cardBorder:      s.RGB(229, 229, 234), // #E5E5EA
-			hairline:        s.RGB(229, 229, 234),
-			iconPrimary:     s.RGB(28, 28, 30),
-			iconMuted:       s.RGB(110, 110, 115),
-			textPrimary:     s.RGB(28, 28, 30),
-			textSecondary:   s.RGB(110, 110, 115),
-			textMuted:       s.RGB(142, 142, 147),
-			accent:          s.RGB(0, 122, 255),
-			accentText:      s.RGB(255, 255, 255),
-			danger:          s.RGB(255, 59, 48),
-			controlBg:       s.RGBA(0, 0, 0, 0.05),
+			dark:             false,
+			sidebarBg:        s.RGB(231, 231, 233), // #E7E7E9
+			sidebarDivider:   s.RGB(212, 212, 216),
+			sidebarSelected:  s.RGBA(0, 0, 0, 0.11),
+			sidebarHover:     s.RGBA(0, 0, 0, 0.05),
+			searchBg:         s.RGB(238, 238, 240),
+			searchBorder:     s.RGB(204, 204, 210),
+			timelineLine:     s.RGB(152, 152, 157), // #98989D
+			timelineDot:      s.RGB(130, 130, 136),
+			contentBg:        s.RGB(255, 255, 255), // #FFFFFF
+			cardBg:           s.RGB(247, 247, 249), // #F7F7F9
+			cardBorder:       s.RGB(229, 229, 234), // #E5E5EA
+			hairline:         s.RGB(229, 229, 234),
+			iconPrimary:      s.RGB(28, 28, 30),
+			iconMuted:        s.RGB(110, 110, 115),
+			textPrimary:      s.RGB(28, 28, 30),
+			textSecondary:    s.RGB(110, 110, 115),
+			textMuted:        s.RGB(142, 142, 147),
+			accent:           s.RGB(0, 122, 255),
+			accentText:       s.RGB(255, 255, 255),
+			danger:           s.RGB(255, 59, 48),
+			controlBg:        s.RGBA(0, 0, 0, 0.05),
+			inputBg:          s.RGBA(0, 0, 0, 0.045),
+			inputHoverBg:     s.RGBA(0, 0, 0, 0.08),
+			inputPressedBg:   s.RGBA(0, 0, 0, 0.12),
+			inputFocusBg:     s.RGB(255, 255, 255),
+			inputBorder:      s.RGBA(0, 0, 0, 0.13),
+			inputHoverBorder: s.RGBA(0, 0, 0, 0.22),
+			popupBg:          s.RGB(252, 252, 254),
+			popupBorder:      s.RGBA(0, 0, 0, 0.12),
 		}
 	}
 
 	return settingsColors{
-		dark:            true,
-		sidebarBg:       s.RGB(36, 36, 38), // #242426
-		sidebarDivider:  s.RGBA(255, 255, 255, 0.10),
-		sidebarSelected: s.RGBA(255, 255, 255, 0.13),
-		sidebarHover:    s.RGBA(255, 255, 255, 0.06),
-		searchBg:        s.RGB(48, 48, 52),
-		searchBorder:    s.RGBA(255, 255, 255, 0.14),
-		timelineLine:    s.RGB(152, 152, 157), // #98989D
-		timelineDot:     s.RGB(168, 168, 174),
-		contentBg:       s.RGB(28, 28, 30), // #1C1C1E
-		cardBg:          s.RGB(44, 44, 46), // #2C2C2E
-		cardBorder:      s.RGBA(255, 255, 255, 0.09),
-		hairline:        s.RGBA(255, 255, 255, 0.08),
-		iconPrimary:     s.RGBA(255, 255, 255, 0.92),
-		iconMuted:       s.RGBA(255, 255, 255, 0.60),
-		textPrimary:     s.RGBA(255, 255, 255, 0.94),
-		textSecondary:   s.RGBA(255, 255, 255, 0.62),
-		textMuted:       s.RGBA(255, 255, 255, 0.44),
-		accent:          s.RGB(10, 132, 255),
-		accentText:      s.RGB(255, 255, 255),
-		danger:          s.RGB(255, 69, 58),
-		controlBg:       s.RGBA(255, 255, 255, 0.08),
+		dark:             true,
+		sidebarBg:        s.RGB(36, 36, 38), // #242426
+		sidebarDivider:   s.RGBA(255, 255, 255, 0.10),
+		sidebarSelected:  s.RGBA(255, 255, 255, 0.13),
+		sidebarHover:     s.RGBA(255, 255, 255, 0.06),
+		searchBg:         s.RGB(48, 48, 52),
+		searchBorder:     s.RGBA(255, 255, 255, 0.14),
+		timelineLine:     s.RGB(152, 152, 157), // #98989D
+		timelineDot:      s.RGB(168, 168, 174),
+		contentBg:        s.RGB(28, 28, 30), // #1C1C1E
+		cardBg:           s.RGB(44, 44, 46), // #2C2C2E
+		cardBorder:       s.RGBA(255, 255, 255, 0.09),
+		hairline:         s.RGBA(255, 255, 255, 0.08),
+		iconPrimary:      s.RGBA(255, 255, 255, 0.92),
+		iconMuted:        s.RGBA(255, 255, 255, 0.60),
+		textPrimary:      s.RGBA(255, 255, 255, 0.94),
+		textSecondary:    s.RGBA(255, 255, 255, 0.62),
+		textMuted:        s.RGBA(255, 255, 255, 0.44),
+		accent:           s.RGB(10, 132, 255),
+		accentText:       s.RGB(255, 255, 255),
+		danger:           s.RGB(255, 69, 58),
+		controlBg:        s.RGBA(255, 255, 255, 0.08),
+		inputBg:          s.RGBA(255, 255, 255, 0.08),
+		inputHoverBg:     s.RGBA(255, 255, 255, 0.13),
+		inputPressedBg:   s.RGBA(255, 255, 255, 0.18),
+		inputFocusBg:     s.RGBA(255, 255, 255, 0.11),
+		inputBorder:      s.RGBA(255, 255, 255, 0.14),
+		inputHoverBorder: s.RGBA(255, 255, 255, 0.24),
+		popupBg:          s.RGB(36, 36, 40),
+		popupBorder:      s.RGBA(255, 255, 255, 0.16),
 	}
+}
+
+func settingsInputStyle(colors func() settingsColors) s.Attr {
+	return s.Of(
+		s.MinHeight(28),
+		s.Padding(5, 10),
+		s.Radius(8),
+		s.BorderWidth(1),
+		ui.Animate(settingsRowTransition),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			return s.Of(
+				s.Background(sc.inputBg),
+				s.BorderColor(sc.inputBorder),
+				s.TextColor(sc.textPrimary),
+				s.Hover(s.Background(sc.inputHoverBg), s.BorderColor(sc.inputHoverBorder)),
+				s.Focused(s.Background(sc.inputFocusBg), s.BorderColor(sc.accent)),
+			)
+		}),
+	)
+}
+
+func settingsSearchStyle(colors func() settingsColors) s.Attr {
+	return s.Of(
+		s.MinHeight(28),
+		s.Padding(5, 26, 5, 28),
+		s.Radius(14),
+		s.BorderWidth(1),
+		ui.Animate(settingsRowTransition),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			return s.Of(
+				s.Background(sc.inputBg),
+				s.BorderColor(sc.inputBorder),
+				s.TextColor(sc.textPrimary),
+				s.Hover(s.Background(sc.inputHoverBg), s.BorderColor(sc.inputHoverBorder)),
+				s.Focused(s.Background(sc.inputFocusBg), s.BorderColor(sc.accent)),
+			)
+		}),
+	)
+}
+
+func settingsSelectNamed(
+	colors func() settingsColors,
+	selected *ui.Signal[string],
+	optionsFn func() []string,
+	name func(string) string,
+	label string,
+) ui.Element {
+	sel := ui.SelectBase(selected)
+	displayName := func(v string) string {
+		if name != nil {
+			return name(v)
+		}
+		return v
+	}
+
+	el := sel.Trigger.
+		Label(label).
+		Style(
+			s.Height(28),
+			s.MinHeight(28),
+			s.Padding(0, 10),
+			s.Radius(8),
+			s.BorderWidth(1),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(6),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(settingsRowTransition),
+			s.Pressed(s.Scale(0.985)),
+			s.Dynamic(func() s.Attr {
+				sc := colors()
+				return s.Of(
+					s.Background(sc.inputBg),
+					s.BorderColor(sc.inputBorder),
+					s.TextColor(sc.textPrimary),
+					s.Hover(s.Background(sc.inputHoverBg), s.BorderColor(sc.inputHoverBorder)),
+					s.Pressed(s.Background(sc.inputPressedBg)),
+					s.Focused(s.BorderColor(sc.accent)),
+				)
+			}),
+		).
+		Children(func() {
+			ui.Text(func() string { return displayName(selected.Get()) }).Style(
+				s.Grow(1),
+				s.FontSize(12.5),
+				s.SingleLine(true),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+			)
+			ui.Icon(setIcon("chevron-down")).Style(
+				s.Width(13),
+				s.Height(13),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
+			)
+		})
+
+	sel.Popup(func(panel ui.Element) {
+		panel.Style(
+			s.Padding(4),
+			s.Radius(10),
+			s.BorderWidth(1),
+			s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.32)}),
+			s.Overflow(s.Scroll),
+			s.Dynamic(func() s.Attr {
+				sc := colors()
+				return s.Of(s.Background(sc.popupBg), s.BorderColor(sc.popupBorder))
+			}),
+		)
+		for _, opt := range ui.Untrack(optionsFn) {
+			val := opt
+			lbl := displayName(val)
+			sel.Item(val).
+				Label(lbl).
+				Style(
+					s.Padding(6, 9),
+					s.Radius(6),
+					s.Gap(8),
+					s.Align(s.Center),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(settingsRowTransition),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						return s.Of(
+							s.TextColor(sc.textPrimary),
+							s.Hover(s.Background(sc.sidebarHover)),
+							s.Focused(s.Background(sc.accent), s.TextColor(sc.accentText)),
+						)
+					}),
+				).
+				Children(func() {
+					ui.Text(func() string {
+						if selected.Get() == val {
+							return "✓"
+						}
+						return ""
+					}).Style(s.Width(12), s.NoShrink(true), s.FontSize(11.5), s.FontWeight(s.Semibold))
+					ui.Text(lbl).Style(s.FontSize(12.5), s.SingleLine(true))
+				})
+		}
+	})
+
+	return el
+}
+
+func settingsNumberInput(
+	colors func() settingsColors,
+	value *ui.Signal[float64],
+	lo, hi, step float64,
+	keepPrecision bool,
+	label string,
+	disabled func() bool,
+) {
+	format := func(v float64) string {
+		if !keepPrecision {
+			return fmt.Sprintf("%.0f", math.Round(v))
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	}
+	clampVal := func(v float64) float64 {
+		v = math.Max(lo, math.Min(hi, v))
+		if step > 0 {
+			v = math.Min(hi, lo+math.Round((v-lo)/step)*step)
+			if keepPrecision {
+				v = math.Round(v*10000) / 10000
+			}
+		}
+		return v
+	}
+
+	textSig := ui.NewSignal(format(value.Peek()))
+	ui.Watch(value.Get, func(v, _ float64) {
+		want := format(v)
+		if textSig.Peek() != want {
+			textSig.Set(want)
+		}
+	})
+
+	commitText := func() {
+		raw := strings.TrimSpace(textSig.Peek())
+		if parsed, err := strconv.ParseFloat(raw, 64); err == nil {
+			v := clampVal(parsed)
+			value.Set(v)
+			textSig.Set(format(v))
+			return
+		}
+		textSig.Set(format(value.Peek()))
+	}
+	stepBy := func(delta float64) {
+		v := clampVal(value.Peek() + delta)
+		value.Set(v)
+		textSig.Set(format(v))
+	}
+
+	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+		inp := ui.TextInput(textSig).
+			OnSubmit(commitText).
+			Label(label).
+			Style(s.Width(76), s.MinWidth(76), settingsInputStyle(colors))
+		if disabled != nil {
+			inp.Disabled(disabled)
+		}
+
+		ui.Column().
+			Style(
+				s.Width(24),
+				s.Height(28),
+				s.Radius(8),
+				s.BorderWidth(1),
+				s.Overflow(s.Clip),
+				s.NoShrink(true),
+				s.Align(s.Stretch),
+				ui.Animate(settingsRowTransition),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(
+						s.Background(sc.inputBg),
+						s.BorderColor(sc.inputBorder),
+						s.Hover(s.BorderColor(sc.inputHoverBorder)),
+					)
+				}),
+			).
+			Children(func() {
+				upBtn := ui.ButtonBase().
+					Label(label + " Increment").
+					Style(
+						s.Grow(1),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(settingsRowTransition),
+						s.Disabled(s.Opacity(0.35)),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							return s.Of(
+								s.TextColor(sc.textPrimary),
+								s.Hover(s.Background(sc.inputHoverBg)),
+								s.Pressed(s.Background(sc.inputPressedBg)),
+							)
+						}),
+					).
+					OnClick(func() { stepBy(step) }).
+					Children(func() {
+						ui.Icon(setIcon("chevron-up")).Style(s.Width(10), s.Height(10))
+					})
+				if disabled != nil {
+					upBtn.Disabled(func() bool { return disabled() || value.Get() >= hi })
+				} else {
+					upBtn.Disabled(func() bool { return value.Get() >= hi })
+				}
+
+				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Dynamic(func() s.Attr {
+					return s.Background(colors().hairline)
+				}))
+
+				downBtn := ui.ButtonBase().
+					Label(label + " Decrement").
+					Style(
+						s.Grow(1),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(settingsRowTransition),
+						s.Disabled(s.Opacity(0.35)),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							return s.Of(
+								s.TextColor(sc.textPrimary),
+								s.Hover(s.Background(sc.inputHoverBg)),
+								s.Pressed(s.Background(sc.inputPressedBg)),
+							)
+						}),
+					).
+					OnClick(func() { stepBy(-step) }).
+					Children(func() {
+						ui.Icon(setIcon("chevron-down")).Style(s.Width(10), s.Height(10))
+					})
+				if disabled != nil {
+					downBtn.Disabled(func() bool { return disabled() || value.Get() <= lo })
+				} else {
+					downBtn.Disabled(func() bool { return value.Get() <= lo })
+				}
+			})
+	})
 }
 
 // SearchEntry carries full-text search metadata for a settings item across all 11 pages.
@@ -414,6 +771,7 @@ func renderRowShell(rc *renderCtx, icon, title, desc string, key config.Key, con
 		s.Align(s.Center),
 		s.Gap(10),
 		s.Padding(9, 14, 9, leftPad),
+		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := rc.sc()
 			if rc.isHighlighted(title, key) {
@@ -421,7 +779,7 @@ func renderRowShell(rc *renderCtx, icon, title, desc string, key config.Key, con
 					s.Background(sc.accent.Alpha(0.14)),
 				)
 			}
-			return s.Attr{}
+			return s.Hover(s.Background(sc.sidebarHover))
 		}),
 	).Children(func() {
 		if !rc.indent && icon != "" {
@@ -523,12 +881,12 @@ func SelectRow(cfg *config.Store, key config.Key, title, desc string, options []
 		}
 		sig := bindPref(cfg, key, read, write)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			sel := ui.SelectNamed(sig, values, func(v string) string {
+			sel := settingsSelectNamed(rc.sc, sig, func() []string { return values }, func(v string) string {
 				if lbl, ok := labels[v]; ok {
 					return lbl
 				}
 				return v
-			}).Label(title).Style(s.MinWidth(155))
+			}, title).Style(s.MinWidth(155))
 			if rc.disabled != nil {
 				sel.Disabled(rc.disabled)
 			}
@@ -551,10 +909,7 @@ func IntRow(cfg *config.Store, key config.Key, title, desc string, minVal, maxVa
 			func(v float64) { _ = cfg.Set(key, int(math.Round(v))) },
 		)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			inp := ui.NumberInput(sig, float64(minVal), float64(maxVal), 1).Label(title).Style(s.Width(104))
-			if rc.disabled != nil {
-				inp.Disabled(rc.disabled)
-			}
+			settingsNumberInput(rc.sc, sig, float64(minVal), float64(maxVal), 1, false, title, rc.disabled)
 			if unit != "" {
 				ui.Text(unit).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
 					return s.TextColor(rc.sc().textSecondary)
@@ -579,11 +934,7 @@ func FloatRow(cfg *config.Store, key config.Key, title, desc string, minVal, max
 			func(v float64) { _ = cfg.Set(key, v) },
 		)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			inp := ui.NumberInput(sig, minVal, maxVal, step, ui.NumberInputOptions{KeepPrecision: true}).
-				Label(title).Style(s.Width(104))
-			if rc.disabled != nil {
-				inp.Disabled(rc.disabled)
-			}
+			settingsNumberInput(rc.sc, sig, minVal, maxVal, step, true, title, rc.disabled)
 			if unit != "" {
 				ui.Text(unit).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
 					return s.TextColor(rc.sc().textSecondary)
@@ -608,7 +959,7 @@ func StringRow(cfg *config.Store, key config.Key, title, desc, placeholder strin
 			func(v string) { _ = cfg.Set(key, v) },
 		)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			inp := ui.TextInput(sig).Placeholder(placeholder).Label(title).Style(s.Width(210))
+			inp := ui.TextInput(sig).Placeholder(placeholder).Label(title).Style(s.Width(210), settingsInputStyle(rc.sc))
 			if rc.disabled != nil {
 				inp.Disabled(rc.disabled)
 			}
@@ -681,7 +1032,7 @@ func PathChooserRow(cfg *config.Store, key config.Key, title, desc string, choos
 			func(v string) { _ = cfg.Set(key, v) },
 		)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			inp := ui.TextInput(sig).Label(title).Style(s.Width(180))
+			inp := ui.TextInput(sig).Label(title).Style(s.Width(180), settingsInputStyle(rc.sc))
 			btn := ui.Button("Choose…").OnClick(func() {
 				go func() {
 					var parent *mygo.Window
@@ -757,6 +1108,8 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 					s.Align(s.Center),
 					s.Gap(10),
 					s.Cursor(s.CursorPointer),
+					ui.Animate(settingsRowTransition),
+					s.Pressed(s.Scale(0.99)),
 					s.Dynamic(func() s.Attr {
 						sc := rc.sc()
 						if rc.isHighlighted(title, "") {
@@ -786,30 +1139,40 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 							)
 						}
 					})
-					ui.Dynamic(func() {
-						iconName := "chevron-right"
-						if open.Get() {
-							iconName = "chevron-down"
-						}
-						ui.Icon(setIcon(iconName)).Style(
-							s.Width(13),
-							s.Height(13),
-							s.NoShrink(true),
-							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
-						)
-					})
+					ui.Icon(setIcon("chevron-right")).Style(
+						s.Width(13),
+						s.Height(13),
+						s.NoShrink(true),
+						ui.Animate(chevronRotateTransition),
+						s.Dynamic(func() s.Attr {
+							deg := float32(0)
+							if open.Get() {
+								deg = 90
+							}
+							return s.Of(
+								s.Rotate(deg),
+								s.TextColor(rc.sc().textMuted),
+							)
+						}),
+					)
 				})
 
 			ui.Show(open, func() {
-				childRC := *rc
-				childRC.indent = true
-				for _, child := range children {
-					if child == nil || child.Render == nil {
-						continue
+				ui.Column().Style(
+					s.Width(s.Fill),
+					ui.Animate(disclosureRevealTransition),
+					s.Enter(s.Opacity(0), s.Y(-4)),
+				).Children(func() {
+					childRC := *rc
+					childRC.indent = true
+					for _, child := range children {
+						if child == nil || child.Render == nil {
+							continue
+						}
+						renderInsetHairline(rc, 44)
+						child.Render(&childRC)
 					}
-					renderInsetHairline(rc, 44)
-					child.Render(&childRC)
-				}
+				})
 			})
 		})
 	}

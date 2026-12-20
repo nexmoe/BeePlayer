@@ -437,7 +437,7 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		// Profile selector + CRUD actions
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-			ui.Select(kb.activeProfile, kb.profiles).Label("Key Binding Profile").Style(s.MinWidth(180))
+			settingsSelectNamed(rc.sc, kb.activeProfile, kb.profiles.Get, nil, "Key Binding Profile").Style(s.MinWidth(180))
 			ui.Button("Duplicate…").OnClick(func() {
 				kb.dupName.Set(kb.activeProfile.Peek() + " Copy")
 				kb.dupOpen.Set(true)
@@ -506,7 +506,7 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 
 		// Search + Add/Edit/Remove toolbar
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.SearchField(kb.filterQuery).Placeholder("Filter shortcuts or actions…").Label("Filter Key Bindings").Style(s.Grow(1))
+			ui.SearchField(kb.filterQuery).Placeholder("Filter shortcuts or actions…").Label("Filter Key Bindings").Style(s.Grow(1), settingsSearchStyle(rc.sc))
 			ui.Button("+ Add").Disabled(func() bool {
 				return kb.IsBuiltin(kb.activeProfile.Get())
 			}).OnClick(func() {
@@ -573,7 +573,7 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 	ui.Dialog(kb.dupOpen, func(panel ui.Element) {
 		panel.Label("Duplicate Key Binding Profile").Style(s.Width(360), s.Gap(12))
 		ui.Text("Duplicate Key Binding Profile").Style(s.FontSize(14), s.FontWeight(s.Semibold))
-		ui.TextInput(kb.dupName).Placeholder("New profile name").Label("New Profile Name").Focus()
+		ui.TextInput(kb.dupName).Placeholder("New profile name").Label("New Profile Name").Style(s.Width(s.Fill), settingsInputStyle(rc.sc)).Focus()
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 			ui.Button("Cancel").OnClick(func() { kb.dupOpen.Set(false) })
 			ui.PrimaryButton("Duplicate").OnClick(func() {
@@ -601,8 +601,8 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 			}
 		})
 
-		ui.TextInput(kb.editorKeyText).Placeholder("mpv key (e.g. SPACE, Meta+f, Ctrl+LEFT)").Label("mpv Key")
-		ui.TextInput(kb.editorAction).Placeholder("mpv command (e.g. cycle pause, seek 5)").Label("mpv Command")
+		ui.TextInput(kb.editorKeyText).Placeholder("mpv key (e.g. SPACE, Meta+f, Ctrl+LEFT)").Label("mpv Key").Style(s.Width(s.Fill), settingsInputStyle(rc.sc))
+		ui.TextInput(kb.editorAction).Placeholder("mpv command (e.g. cycle pause, seek 5)").Label("mpv Command").Style(s.Width(s.Fill), settingsInputStyle(rc.sc))
 		ui.Checkbox(kb.editorIINA, "IINA / BeePlayer command (#@iina)")
 
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
