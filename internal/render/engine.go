@@ -18,7 +18,7 @@ type MPVRenderEngine struct {
 	ctrl                                *mpv.Controller
 	detach                              func()
 	closeDone                           chan struct{}
-	surface                             FrameSurface
+	surface                             *asyncSurface
 	wake                                func()
 	dirty, have, closed                 bool
 	picture                             ui.VideoPicture
@@ -30,6 +30,7 @@ type MPVRenderEngine struct {
 	scale                               float64
 	hdr                                 bool
 	lastSlowFrameLog                    atomic.Int64
+	frameWakePending                    atomic.Bool
 }
 
 var _ ui.VideoEngine = (*MPVRenderEngine)(nil)
@@ -48,10 +49,11 @@ func (e *MPVRenderEngine) AttachMPV(c *mpv.Controller) error {
 		return errors.New("engine already attached")
 	}
 	detach, err := c.AttachNative(func(l *mpv.Library, h uintptr) error {
-		s, err := newFrameSurface(l, h, e.onUpdate)
+		s, err := newAsyncSurface(l, h, c, e.onUpdate)
 		if err != nil {
 			return err
 		}
+		s.hdr.Store(e.hdr)
 		e.surface = s
 		return nil
 	}, func() { _ = e.Close() })
@@ -64,6 +66,9 @@ func (e *MPVRenderEngine) AttachMPV(c *mpv.Controller) error {
 	return nil
 }
 func (e *MPVRenderEngine) onUpdate() {
+	if e.frameWakePending.Swap(true) {
+		return
+	}
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
@@ -97,6 +102,9 @@ func (e *MPVRenderEngine) Frame(_ time.Time) (ui.VideoPicture, bool, bool) {
 	}()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// Clear before taking the latest frame. A later publication can schedule
+	// a new wake even if one arrived during this Frame call.
+	e.frameWakePending.Store(false)
 	if e.closed || e.surface == nil {
 		return ui.VideoPicture{}, false, false
 	}
@@ -110,30 +118,25 @@ func (e *MPVRenderEngine) Frame(_ time.Time) (ui.VideoPicture, bool, bool) {
 	if w <= 0 || h <= 0 {
 		return e.picture, false, e.have
 	}
-	e.surface.Update()
-	var pic ui.VideoPicture
-	var err error
-	var generation uint64
-	async, isAsync := e.surface.(*asyncSurface)
-	if isAsync {
-		pic, generation, err = async.renderFrame(w, h)
-	} else {
-		pic, err = e.surface.Render(w, h)
-	}
-	if err != nil {
-		e.err = err
+	e.surface.resize(w, h)
+	frame := e.surface.takeFrame()
+	e.dirty = false
+	if err := e.surface.failure.Load(); err != nil {
+		e.err = *err
 		e.state = ui.VideoFailed
 		return e.picture, false, e.have
 	}
-	changed := !isAsync || !e.have || generation != e.generation
-	e.generation = generation
-	e.picture = pic
-	e.have = true
-	e.dirty = false
-	if e.state == ui.VideoLoading {
-		e.state = ui.VideoReady
+	if frame.generation == 0 || frame.picture == (ui.VideoPicture{}) {
+		return e.picture, false, e.have
 	}
-	return pic, changed, true
+	changed := frame.generation != e.generation
+	e.generation = frame.generation
+	e.picture = frame.picture
+	e.have = true
+	if e.state == ui.VideoLoading || e.state == ui.VideoFailed {
+		e.state, e.err = ui.VideoReady, nil
+	}
+	return e.picture, changed, true
 }
 func (e *MPVRenderEngine) Interval() time.Duration { return 0 }
 func (e *MPVRenderEngine) State() (ui.VideoState, error) {
@@ -221,11 +224,11 @@ func (e *MPVRenderEngine) Close() error {
 	e.picture = ui.VideoPicture{}
 	e.have = false
 	e.mu.Unlock()
-	if detach != nil {
-		detach()
-	}
 	if s != nil {
 		s.Close()
+	}
+	if detach != nil {
+		detach()
 	}
 	close(done)
 	return nil
@@ -236,9 +239,20 @@ func (e *MPVRenderEngine) SetViewportSize(w, h int, scale float64) {
 		scale = 1
 	}
 	e.mu.Lock()
-	e.viewportW = int(float64(w) * scale)
-	e.viewportH = int(float64(h) * scale)
+	px, py := int(float64(w)*scale), int(float64(h)*scale)
+	if px == e.viewportW && py == e.viewportH && scale == e.scale {
+		e.mu.Unlock()
+		return
+	}
+	e.viewportW, e.viewportH = px, py
 	e.scale = scale
+	if e.surface != nil {
+		w, h := e.viewportW, e.viewportH
+		if w <= 0 || h <= 0 {
+			w, h = e.width, e.height
+		}
+		e.surface.resize(w, h)
+	}
 	e.dirty = true
 	wake := e.wake
 	e.mu.Unlock()
@@ -248,14 +262,19 @@ func (e *MPVRenderEngine) SetViewportSize(w, h int, scale float64) {
 }
 func (e *MPVRenderEngine) SetHDR(enabled bool) {
 	e.mu.Lock()
-	e.hdr = enabled
+	if e.hdr != enabled {
+		e.hdr = enabled
+		if e.surface != nil {
+			e.surface.hdr.Store(enabled)
+			e.surface.forceRedraw()
+		}
+	}
 	e.mu.Unlock()
-	e.ForceRedraw()
 }
 func (e *MPVRenderEngine) ForceRedraw() {
 	e.mu.Lock()
-	if s, ok := e.surface.(*asyncSurface); ok {
-		s.forceRedraw()
+	if e.surface != nil {
+		e.surface.forceRedraw()
 	}
 	e.dirty = true
 	wake := e.wake

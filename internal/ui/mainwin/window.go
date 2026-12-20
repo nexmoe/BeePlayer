@@ -123,11 +123,12 @@ type MainWindow struct {
 	fadeCancel func()
 	osdCancel  func()
 
-	aspect     windowAspect
-	pinch      stagePinch
-	videoStage ui.Element
-	forcePress *ui.PointerEvent
-	forceFired bool
+	aspect             windowAspect
+	pinch              stagePinch
+	videoStage         ui.Element
+	forcePress         *ui.PointerEvent
+	forceFired         bool
+	stagePressConsumed bool
 
 	// Platform flag (defaults to runtime.GOOS, overridable in tests)
 	goos string
@@ -447,6 +448,12 @@ func (w *MainWindow) TogglePIP() {
 	})
 }
 
+func (w *MainWindow) renderVideoPicture() {
+	if w.core != nil {
+		ui.Video(w.core.VideoPlayer()).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+	}
+}
+
 func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
 	hover := ui.NewSignal(false)
 	ui.Box().DragWindow().OnHover(hover.Set).Label("Picture-in-Picture").
@@ -679,6 +686,19 @@ func (w *MainWindow) dispatch(fn func()) {
 	fn()
 }
 
+// Player observers can run on mpv's event goroutine. Post their writes to
+// the view's host so they cannot mutate MyGo's reactive graph during a frame.
+func (w *MainWindow) postPlayerUpdate(fn func()) {
+	w.mu.Lock()
+	ctx := w.viewCtx
+	w.mu.Unlock()
+	if ctx != nil {
+		ctx.Post(fn)
+		return
+	}
+	w.dispatch(fn)
+}
+
 func (w *MainWindow) bindSubscriptions() {
 	add := func(off func()) {
 		if off != nil {
@@ -691,7 +711,7 @@ func (w *MainWindow) bindSubscriptions() {
 	if w.core != nil && w.core.Info != nil {
 		add(w.core.Info.OnChange(func() {
 			snap := w.core.Info.Snapshot()
-			w.dispatch(func() {
+			w.postPlayerUpdate(func() {
 				w.snapSig.Set(snap)
 				if snap.PIPStatus == platform.PIPInPIP {
 					w.mu.Lock()
@@ -717,7 +737,7 @@ func (w *MainWindow) bindSubscriptions() {
 			})
 		}))
 		add(w.core.Info.OnOSD(func(msg model.OSDMessage) {
-			w.ShowOSD(msg)
+			w.postPlayerUpdate(func() { w.ShowOSD(msg) })
 		}))
 	}
 
@@ -1113,14 +1133,7 @@ func (w *MainWindow) view() {
 		})
 
 		videoStage.Children(func() {
-			// Layer 1: Edge-to-edge video surface inside Video Stage
-			if w.core != nil {
-				if vp := w.core.VideoPlayer(); vp != nil {
-					ui.Video(vp).
-						Fit(ui.Contain).
-						Style(s.Of(s.Width(s.Fill), s.Height(s.Fill)))
-				}
-			}
+			w.renderStageVideo(c, stageSize)
 
 			// Layer 2: Plugin WebView / custom overlay hook
 			if w.actions.RenderPluginOverlay != nil {

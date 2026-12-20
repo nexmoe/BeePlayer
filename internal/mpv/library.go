@@ -2,8 +2,9 @@ package mpv
 
 import (
 	"fmt"
-	"github.com/ebitengine/purego"
 	"unsafe"
+
+	"github.com/ebitengine/purego"
 )
 
 // Format identifies the representation used by libmpv for a property or node.
@@ -61,35 +62,33 @@ type RawEvent struct {
 // Library is a loaded libmpv. Function pointers stay valid for the lifetime of
 // the process; the library is deliberately never unloaded while handles exist.
 type Library struct {
-	ClientAPIVersion               func() uint64
-	ErrorString                    func(int32) *byte
-	Create                         func() uintptr
-	Initialize                     func(uintptr) int32
-	TerminateDestroy               func(uintptr)
-	SetOptionString                func(uintptr, string, string) int32
-	SetProperty                    func(uintptr, string, Format, unsafe.Pointer) int32
-	SetPropertyString              func(uintptr, string, string) int32
-	SetPropertyAsync               func(uintptr, uint64, string, Format, unsafe.Pointer) int32
-	GetProperty                    func(uintptr, string, Format, unsafe.Pointer) int32
-	GetPropertyString              func(uintptr, string) uintptr
-	Free                           func(uintptr)
-	FreeNodeContents               func(*Node)
-	ObserveProperty                func(uintptr, uint64, string, Format) int32
-	UnobserveProperty              func(uintptr, uint64) int32
-	Command                        func(uintptr, uintptr) int32
-	CommandString                  func(uintptr, string) int32
-	CommandAsync                   func(uintptr, uint64, uintptr) int32
-	WaitEvent                      func(uintptr, float64) *RawEvent
-	Wakeup                         func(uintptr)
-	RequestLogMessages             func(uintptr, string) int32
-	HookAdd                        func(uintptr, uint64, string, int32) int32
-	HookContinue                   func(uintptr, uint64) int32
-	RenderContextCreate            func(*uintptr, uintptr, *RenderParam) int32
-	RenderContextSetUpdateCallback func(uintptr, uintptr, uintptr)
-	RenderContextUpdate            func(uintptr) uint64
-	RenderContextRender            func(uintptr, *RenderParam) int32
-	RenderContextReportSwap        func(uintptr)
-	RenderContextFree              func(uintptr)
+	ClientAPIVersion                 func() uint64
+	ErrorString                      func(int32) *byte
+	Create                           func() uintptr
+	Initialize                       func(uintptr) int32
+	TerminateDestroy                 func(uintptr)
+	SetOptionString                  func(uintptr, string, string) int32
+	SetProperty                      func(uintptr, string, Format, unsafe.Pointer) int32
+	SetPropertyString                func(uintptr, string, string) int32
+	SetPropertyAsync                 func(uintptr, uint64, string, Format, unsafe.Pointer) int32
+	GetProperty                      func(uintptr, string, Format, unsafe.Pointer) int32
+	GetPropertyString                func(uintptr, string) uintptr
+	Free                             func(uintptr)
+	FreeNodeContents                 func(*Node)
+	ObserveProperty                  func(uintptr, uint64, string, Format) int32
+	UnobserveProperty                func(uintptr, uint64) int32
+	Command                          func(uintptr, uintptr) int32
+	CommandString                    func(uintptr, string) int32
+	CommandAsync                     func(uintptr, uint64, uintptr) int32
+	WaitEvent                        func(uintptr, float64) *RawEvent
+	Wakeup                           func(uintptr)
+	RequestLogMessages               func(uintptr, string) int32
+	HookAdd                          func(uintptr, uint64, string, int32) int32
+	HookContinue                     func(uintptr, uint64) int32
+	RenderContextCreate              func(*uintptr, uintptr, *RenderParam) int32
+	RenderContextSetUpdateCallback   func(uintptr, uintptr, uintptr)
+	renderUpdate, render, reportSwap uintptr
+	RenderContextFree                func(uintptr)
 }
 
 func bindLibrary(resolve func(string) (uintptr, error)) (*Library, error) {
@@ -106,8 +105,7 @@ func bindLibrary(resolve func(string) (uintptr, error)) (*Library, error) {
 		{"mpv_command", &l.Command}, {"mpv_command_string", &l.CommandString}, {"mpv_command_async", &l.CommandAsync},
 		{"mpv_wait_event", &l.WaitEvent}, {"mpv_wakeup", &l.Wakeup}, {"mpv_request_log_messages", &l.RequestLogMessages},
 		{"mpv_hook_add", &l.HookAdd}, {"mpv_hook_continue", &l.HookContinue}, {"mpv_render_context_create", &l.RenderContextCreate},
-		{"mpv_render_context_set_update_callback", &l.RenderContextSetUpdateCallback}, {"mpv_render_context_update", &l.RenderContextUpdate},
-		{"mpv_render_context_render", &l.RenderContextRender}, {"mpv_render_context_report_swap", &l.RenderContextReportSwap}, {"mpv_render_context_free", &l.RenderContextFree},
+		{"mpv_render_context_set_update_callback", &l.RenderContextSetUpdateCallback}, {"mpv_render_context_free", &l.RenderContextFree},
 	}
 	for _, e := range entries {
 		p, err := resolve(e.name)
@@ -115,6 +113,20 @@ func bindLibrary(resolve func(string) (uintptr, error)) (*Library, error) {
 			return nil, fmt.Errorf("resolve %s: %w", e.name, err)
 		}
 		purego.RegisterFunc(e.fn, p)
+	}
+	for _, symbol := range []struct {
+		name string
+		addr *uintptr
+	}{
+		{"mpv_render_context_update", &l.renderUpdate},
+		{"mpv_render_context_render", &l.render},
+		{"mpv_render_context_report_swap", &l.reportSwap},
+	} {
+		p, err := resolve(symbol.name)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s: %w", symbol.name, err)
+		}
+		*symbol.addr = p
 	}
 	return l, nil
 }

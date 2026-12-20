@@ -4,8 +4,8 @@ package render
 
 import "github.com/nexmoe/BeePlayer/internal/mpv"
 
-func newPlatformSurface(lib *mpv.Library, handle uintptr, wake func()) (FrameSurface, error) {
-	return NewSoftwareSurface(lib, handle, wake)
+func newPlatformSurface(lib *mpv.Library, handle uintptr, _ *mpv.Controller, signal chan struct{}) (FrameSurface, error) {
+	return newSoftwareSurface(lib, handle, signal)
 }
 
 // DMABufPlane describes a plane owned by a future DMA-BUF producer. The file

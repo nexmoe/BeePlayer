@@ -116,6 +116,7 @@ func (c *Core) Start() error {
 		}
 		c.MPV.SetEventCallback(c.handleEvent)
 		options := make(map[string]string)
+		var pairs [][]string
 		if c.deps.Config != nil {
 			var decoder config.HardwareDecoderOption
 			if err := c.deps.Config.JSON(config.KeyHardwareDecoder, &decoder); err != nil {
@@ -123,15 +124,19 @@ func (c *Core) Start() error {
 				return
 			}
 			options["hwdec"] = decoder.String()
-			var pairs [][]string
-			if err := c.deps.Config.JSON(config.KeyUserOptions, &pairs); err != nil {
+			cfg := c.deps.Config
+			options["vd-lavc-threads"] = strconv.Itoa(cfg.Int(config.KeyVideoThreads))
+			options["ad-lavc-threads"] = strconv.Itoa(cfg.Int(config.KeyAudioThreads))
+			options["cache"] = mpvFlag(cfg.Bool(config.KeyEnableCache))
+			options["cache-pause-initial"] = mpvFlag(cfg.Bool(config.KeyCachePauseInitial))
+			options["cache-pause-wait"] = strconv.FormatFloat(cfg.Float(config.KeyCachePauseWait), 'f', -1, 64)
+			if size := cfg.Int(config.KeyDefaultCacheSize); size > 0 {
+				options["demuxer-max-bytes"] = strconv.Itoa(size) + "KiB"
+			}
+			options["cache-secs"] = strconv.Itoa(cfg.Int(config.KeySecPrefech))
+			if err := cfg.JSON(config.KeyUserOptions, &pairs); err != nil {
 				c.startErr = err
 				return
-			}
-			for _, pair := range pairs {
-				if len(pair) >= 2 && pair[0] != "" {
-					options[pair[0]] = pair[1]
-				}
 			}
 		}
 		if c.manager != nil && c.manager.Deps.Hardware != nil {
@@ -142,6 +147,11 @@ func (c *Core) Start() error {
 				} else {
 					options["hwdec"] = "no"
 				}
+			}
+		}
+		for _, pair := range pairs {
+			if len(pair) >= 2 && pair[0] != "" {
+				options[pair[0]] = pair[1]
 			}
 		}
 		maps.Copy(options, c.deps.PreInitOptions)
@@ -164,6 +174,13 @@ func (c *Core) Start() error {
 	})
 	return c.startErr
 }
+func mpvFlag(on bool) string {
+	if on {
+		return "yes"
+	}
+	return "no"
+}
+
 func (c *Core) OpenURLs(urls []string) int {
 	if len(urls) == 0 || c.Start() != nil {
 		return 0
@@ -252,6 +269,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 		c.Info.Update(func(s *Snapshot) {
 			s.State = model.StateLoading
 			s.VideoWidth, s.VideoHeight, s.DisplayWidth, s.DisplayHeight = 0, 0, 0, 0
+			s.VideoHDR = false
 			s.VideoRotation, s.DisplayRotation, s.VideoAspect = 0, 0, 0
 			s.outputVideoWidth, s.outputVideoHeight, s.outputPixelAspect = 0, 0, 0
 			s.IsAudioOnly = model.MediaAudioUnknown
@@ -394,6 +412,8 @@ func (c *Core) propertyChanged(name string, value any) {
 			s.VideoWidth, s.VideoHeight = videoParamInt(params, "w"), videoParamInt(params, "h")
 			s.VideoRotation = videoParamInt(params, "rotate")
 			s.VideoAspect, _ = params["aspect"].(float64)
+			gamma, _ := params["gamma"].(string)
+			s.VideoHDR = gamma == "pq" || gamma == "hlg"
 		case "video-out-params":
 			params, _ := value.(map[string]any)
 			s.DisplayWidth, s.DisplayHeight = videoParamInt(params, "dw"), videoParamInt(params, "dh")

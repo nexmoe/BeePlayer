@@ -21,6 +21,7 @@ type Snapshot struct {
 	Muted                                                   bool
 	Speed                                                   float64
 	VideoWidth, VideoHeight, DisplayWidth, DisplayHeight    int
+	VideoHDR                                                bool
 	outputVideoWidth, outputVideoHeight                     int
 	outputPixelAspect                                       float64
 	VideoAspect                                             float64

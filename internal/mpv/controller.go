@@ -85,6 +85,7 @@ type Controller struct {
 	eventCallback   func(Event)
 	hooks           map[uint64]hook
 	nextID          atomic.Uint64
+	videoTrack      atomic.Int64
 	dispatchMu      sync.Mutex
 	dispatchCond    *sync.Cond
 	dispatchQueue   []queuedEvent
@@ -152,6 +153,10 @@ func (c *Controller) loop(done chan struct{}) {
 				return
 			}
 			continue
+		}
+		if e.Type == EventPropertyChange && e.Name == "vid" {
+			id, _ := e.Value.(int64)
+			c.videoTrack.Store(id)
 		}
 		c.mu.RLock()
 		cb := c.eventCallback
@@ -479,7 +484,10 @@ func (b *nativeBackend) Start() error {
 		return errors.New("mpv_create failed")
 	}
 	b.handle = h
-	defaults := map[string]string{"vo": "libmpv", "hwdec": "auto", "hwdec-codecs": "all", "keep-open": "yes", "idle": "yes", "vd-lavc-threads": "0"}
+	defaults := map[string]string{
+		"vo": "libmpv", "hwdec": "auto", "gpu-hwdec-interop": "auto",
+		"keep-open": "yes", "idle": "yes", "vd-lavc-threads": "0",
+	}
 	for _, name := range slices.Sorted(maps.Keys(defaults)) {
 		if e := b.err(b.lib.SetOptionString(h, name, defaults[name])); e != nil {
 			b.lib.TerminateDestroy(h)

@@ -1,7 +1,8 @@
 package render
 
 import (
-	"sync"
+	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -9,115 +10,267 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
-// asyncSurface keeps GPU work off the caller and coalesces mpv update callbacks.
-type asyncSurface struct {
-	thread               *renderThreadSurface
-	mu                   sync.Mutex
-	width, height        int
-	renderedW, renderedH int
-	force                bool
-	picture              ui.VideoPicture
-	generation           uint64
-	have                 bool
-	err                  error
-	signal               chan struct{}
-	stop                 chan struct{}
-	done                 chan struct{}
-	first                chan struct{}
-	firstOnce            sync.Once
-	wake                 func()
+const frameSlots = 3
+
+type publishedFrame struct {
+	picture    ui.VideoPicture
+	generation uint64
 }
 
-func newAsyncSurface(lib *mpv.Library, handle uintptr, wake func()) (FrameSurface, error) {
-	s := &asyncSurface{signal: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), first: make(chan struct{}), wake: wake}
-	t, err := newThreadSurface(func() (FrameSurface, error) { return newPlatformSurface(lib, handle, s.request) })
-	if err != nil {
+// A mailbox stores two slot numbers in one atomic word. Zero means no slot
+// and real slots are numbered 1–3 in the word. A consumer racing a render
+// can only claim the latest slot, which the producer already avoids.
+type frameMailbox uint32
+
+func (m frameMailbox) latest() int { return int(m&3) - 1 }
+func (m frameMailbox) taken() int  { return int(m>>2) - 1 }
+func (m frameMailbox) next() int {
+	slot := (m.latest() + 1) % frameSlots
+	if slot == m.taken() {
+		slot = (slot + 1) % frameSlots
+	}
+	return slot
+}
+
+type frameSize struct{ w, h int }
+
+type asyncSurface struct {
+	ctrl         *mpv.Controller
+	signal       chan struct{}
+	calls        chan func(FrameSurface)
+	stop         chan struct{}
+	done         chan struct{}
+	wake         func()
+	size         atomic.Pointer[frameSize]
+	force        atomic.Bool
+	hdr          atomic.Bool
+	output       atomic.Pointer[nativePresenter]
+	hdrAvailable atomic.Bool
+	mailbox      atomic.Uint32
+	frames       [frameSlots]publishedFrame
+	failure      atomic.Pointer[error]
+}
+
+// nativePresenter reads the IOSurface on the render thread. It returns once
+// it has finished reading or reserved the buffer until its queued GPU work completes.
+type nativePresenter interface {
+	present(buffer uintptr, w, h int)
+	drain(buffer uintptr)
+	clear()
+}
+
+type hdrSurface interface {
+	supportsHDR() bool
+	setHDR(bool, *nativePresenter)
+}
+
+func newAsyncSurface(lib *mpv.Library, handle uintptr, ctrl *mpv.Controller, wake func()) (*asyncSurface, error) {
+	return startAsyncSurface(func(signal chan struct{}) (FrameSurface, error) {
+		return newPlatformSurface(lib, handle, ctrl, signal)
+	}, ctrl, wake)
+}
+
+func startAsyncSurface(factory func(chan struct{}) (FrameSurface, error), ctrl *mpv.Controller, wake func()) (*asyncSurface, error) {
+	s := &asyncSurface{ctrl: ctrl, signal: make(chan struct{}, 1), calls: make(chan func(FrameSurface)),
+		stop: make(chan struct{}), done: make(chan struct{}), wake: wake}
+	ready := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		defer close(s.done)
+		surface, err := factory(s.signal)
+		if target, ok := surface.(hdrSurface); ok {
+			s.hdrAvailable.Store(target.supportsHDR())
+		}
+		ready <- err
+		if err == nil {
+			defer surface.Close()
+			s.run(surface)
+		}
+	}()
+	if err := <-ready; err != nil {
 		return nil, err
 	}
-	s.thread = t.(*renderThreadSurface)
-	go s.run()
 	return s, nil
 }
-func (s *asyncSurface) request() {
+
+func signalFrame(signal chan struct{}) {
 	select {
-	case s.signal <- struct{}{}:
+	case signal <- struct{}{}:
 	default:
 	}
 }
-func (s *asyncSurface) run() {
-	defer close(s.done)
+
+type hdrChange struct {
+	enabled bool
+	restore func() error
+	err     error
+}
+
+func (s *asyncSurface) run(surface FrameSurface) {
+	var size frameSize
+	var hdr bool
+	var output *nativePresenter
+	var restore func() error
+	var changing chan hdrChange
+	var generation uint64
 	var lastSlowLog time.Time
+	hdrTarget, _ := surface.(hdrSurface)
 	for {
 		select {
-		case <-s.signal:
-			s.mu.Lock()
-			w, h := s.width, s.height
-			s.mu.Unlock()
-			flags := s.thread.Update()
-			if w <= 0 || h <= 0 {
-				continue
-			}
-			// A resize or the initial request requires a redraw even without a new frame.
-			s.mu.Lock()
-			force := s.force || !s.have || w != s.renderedW || h != s.renderedH
-			s.force = false
-			s.mu.Unlock()
-			if flags&1 == 0 && !force {
-				continue
-			}
-			started := time.Now()
-			pic, err := s.thread.Render(w, h)
-			elapsed := time.Since(started)
-			if elapsed > 33*time.Millisecond && time.Since(lastSlowLog) >= 5*time.Second {
-				logger.Logf(logger.General, logger.LevelWarning, "slow video render: %s (%dx%d)", elapsed.Round(time.Millisecond), w, h)
-				lastSlowLog = time.Now()
-			}
-			s.mu.Lock()
-			s.err = err
-			alreadyHad := s.have
-			if err == nil {
-				s.picture = pic
-				s.generation++
-				s.have = true
-				s.renderedW = w
-				s.renderedH = h
-			}
-			s.mu.Unlock()
-			s.firstOnce.Do(func() { close(s.first) })
-			if alreadyHad && s.wake != nil {
-				s.wake()
-			}
 		case <-s.stop:
-			s.thread.Close()
+			if changing != nil {
+				change := s.finishHDRChange(surface, changing)
+				if change.err == nil {
+					restore = change.restore
+				}
+			}
+			if restore != nil {
+				changing = make(chan hdrChange, 1)
+				go s.configureHDR(false, restore, changing)
+				s.finishHDRChange(surface, changing)
+			}
+			return
+		case call := <-s.calls:
+			call(surface)
+			continue
+		case change := <-changing:
+			changing = nil
+			if change.err != nil {
+				logger.Logf(logger.General, logger.LevelWarning, "configure video HDR: %v", change.err)
+				s.hdr.CompareAndSwap(change.enabled, hdr)
+				s.hdrAvailable.Store(false)
+			} else {
+				hdr, restore = change.enabled, change.restore
+				hdrTarget.setHDR(hdr, output)
+			}
+			s.force.Store(true)
+		case <-s.signal:
+		}
+
+		if hdrTarget != nil && hdrTarget.supportsHDR() {
+			if wanted := s.hdr.Load(); changing == nil && wanted != hdr {
+				changing = make(chan hdrChange, 1)
+				go s.configureHDR(wanted, restore, changing)
+			}
+			if target := s.output.Load(); target != output {
+				output = target
+				hdrTarget.setHDR(hdr, output)
+				s.force.Store(true)
+			}
+		}
+		// Consume the wake before Update. A callback arriving during or
+		// after Update stays queued, even if Update reports no new frame.
+		newFrame := surface.Update()&mpv.RenderUpdateFrame != 0
+		next := s.size.Load()
+		if changing != nil || next == nil || !validSurfaceSize(next.w, next.h) {
+			// Advanced control also requires servicing updates when hidden.
+			if newFrame {
+				surface.Skip()
+				surface.ReportSwap()
+			}
+			continue
+		}
+		if force := s.force.Swap(false); !force && !newFrame && size == *next {
+			continue
+		}
+		size = *next
+		slot := frameMailbox(s.mailbox.Load()).next()
+		started := time.Now()
+		pic, err := surface.Render(size.w, size.h, slot)
+		if err == nil {
+			generation++
+			s.frames[slot] = publishedFrame{picture: pic, generation: generation}
+			s.failure.Store(nil)
+			s.publish(slot)
+			surface.ReportSwap()
+			if s.hdrAvailable.Load() && !hdrTarget.supportsHDR() {
+				s.hdrAvailable.Store(false)
+			}
+		} else {
+			s.failure.Store(&err)
+			// A target failure may occur before mpv took the pending image.
+			surface.Skip()
+			surface.ReportSwap()
+			if hdr {
+				s.hdr.Store(false)
+				s.hdrAvailable.Store(false)
+				signalFrame(s.signal)
+			}
+		}
+		elapsed := time.Since(started)
+		if elapsed > 33*time.Millisecond && time.Since(lastSlowLog) >= 5*time.Second {
+			detail := ""
+			if backend, ok := surface.(interface{ timings() string }); ok {
+				detail = backend.timings()
+			}
+			logger.Logf(logger.General, logger.LevelWarning, "slow video render: %s (%dx%d) %s", elapsed.Round(time.Millisecond), size.w, size.h, detail)
+			lastSlowLog = time.Now()
+		}
+		if s.wake != nil && (pic != (ui.VideoPicture{}) || err != nil) {
+			s.wake()
+		}
+	}
+}
+
+// A synchronous mpv property command may need the advanced-control renderer
+// to service its dispatch queue even while we are closing.
+func (s *asyncSurface) finishHDRChange(surface FrameSurface, changing <-chan hdrChange) hdrChange {
+	for {
+		select {
+		case change := <-changing:
+			return change
+		case <-s.signal:
+			if surface.Update()&mpv.RenderUpdateFrame != 0 {
+				surface.Skip()
+				surface.ReportSwap()
+			}
+		}
+	}
+}
+
+func (s *asyncSurface) configureHDR(enabled bool, restore func() error, done chan<- hdrChange) {
+	change := hdrChange{enabled: enabled}
+	if enabled {
+		change.restore, change.err = s.ctrl.ConfigureHDROutput()
+	} else if restore != nil {
+		change.err = restore()
+	}
+	done <- change
+}
+
+func (s *asyncSurface) forceRedraw() {
+	s.force.Store(true)
+	signalFrame(s.signal)
+}
+
+func (s *asyncSurface) resize(w, h int) {
+	if old := s.size.Load(); old == nil || old.w != w || old.h != h {
+		s.size.Store(&frameSize{w, h})
+		signalFrame(s.signal)
+	}
+}
+
+func (s *asyncSurface) publish(slot int) {
+	for {
+		old := s.mailbox.Load()
+		if s.mailbox.CompareAndSwap(old, old&^3|uint32(slot+1)) {
 			return
 		}
 	}
 }
-func (s *asyncSurface) forceRedraw() {
-	s.mu.Lock()
-	s.force = true
-	s.mu.Unlock()
-	s.request()
-}
-func (s *asyncSurface) Update() uint64 { return 0 }
-func (s *asyncSurface) Render(w, h int) (ui.VideoPicture, error) {
-	pic, _, err := s.renderFrame(w, h)
-	return pic, err
-}
-func (s *asyncSurface) renderFrame(w, h int) (ui.VideoPicture, uint64, error) {
-	s.mu.Lock()
-	changed := s.width != w || s.height != h
-	s.width, s.height = w, h
-	have := s.have
-	s.mu.Unlock()
-	if changed || !have {
-		s.request()
+
+func (s *asyncSurface) takeFrame() publishedFrame {
+	for {
+		old := s.mailbox.Load()
+		slot := frameMailbox(old).latest()
+		if slot < 0 {
+			return publishedFrame{}
+		}
+		if frameMailbox(old).taken() == slot || s.mailbox.CompareAndSwap(old, uint32(slot+1)<<2|uint32(slot+1)) {
+			return s.frames[slot]
+		}
 	}
-	if !have {
-		<-s.first
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.picture, s.generation, s.err
 }
+
 func (s *asyncSurface) Close() { close(s.stop); <-s.done }

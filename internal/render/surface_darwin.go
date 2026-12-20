@@ -25,6 +25,13 @@ var coreVideo struct {
 	stride                       func(uintptr) uintptr
 	ioSurface                    func(uintptr) uintptr
 	release                      func(uintptr)
+	pixelFormat                  func(uintptr) uint32
+	attach                       func(uintptr, uintptr, uintptr, uint32)
+	attachment                   func(uintptr, uintptr, *uint32) uintptr
+	colorSpace                   uintptr
+	colorSpaceKey                uintptr
+	primariesKey, primaries709   uintptr
+	transferKey, transferLinear  uintptr
 	dictCreate                   func(uintptr, uintptr, uintptr, uintptr) uintptr
 	dictSet                      func(uintptr, uintptr, uintptr)
 	cfRelease                    func(uintptr)
@@ -56,6 +63,33 @@ func loadPixelBuffers() error {
 		purego.RegisterLibFunc(&coreVideo.stride, cv, "CVPixelBufferGetBytesPerRow")
 		purego.RegisterLibFunc(&coreVideo.ioSurface, cv, "CVPixelBufferGetIOSurface")
 		purego.RegisterLibFunc(&coreVideo.release, cv, "CVBufferRelease")
+		purego.RegisterLibFunc(&coreVideo.pixelFormat, cv, "CVPixelBufferGetPixelFormatType")
+		purego.RegisterLibFunc(&coreVideo.attach, cv, "CVBufferSetAttachment")
+		purego.RegisterLibFunc(&coreVideo.attachment, cv, "CVBufferGetAttachment")
+		constant := func(lib uintptr, name string) uintptr {
+			p, err := purego.Dlsym(lib, name)
+			if err != nil {
+				panic(err)
+			}
+			return *(*uintptr)(foreignPointer(p))
+		}
+		coreVideo.colorSpaceKey = constant(cv, "kCVImageBufferCGColorSpaceKey")
+		coreVideo.primariesKey = constant(cv, "kCVImageBufferColorPrimariesKey")
+		coreVideo.primaries709 = constant(cv, "kCVImageBufferColorPrimaries_ITU_R_709_2")
+		coreVideo.transferKey = constant(cv, "kCVImageBufferTransferFunctionKey")
+		coreVideo.transferLinear = constant(cv, "kCVImageBufferTransferFunction_Linear")
+		cg, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_NOW|purego.RTLD_LOCAL)
+		if err != nil {
+			coreVideo.err = err
+			return
+		}
+		var createColorSpace func(uintptr) uintptr
+		purego.RegisterLibFunc(&createColorSpace, cg, "CGColorSpaceCreateWithName")
+		coreVideo.colorSpace = createColorSpace(constant(cg, "kCGColorSpaceExtendedLinearSRGB"))
+		if coreVideo.colorSpace == 0 {
+			coreVideo.err = errors.New("create extended linear sRGB color space")
+			return
+		}
 		purego.RegisterLibFunc(&coreVideo.dictCreate, cf, "CFDictionaryCreateMutable")
 		purego.RegisterLibFunc(&coreVideo.dictSet, cf, "CFDictionarySetValue")
 		purego.RegisterLibFunc(&coreVideo.cfRelease, cf, "CFRelease")
@@ -64,7 +98,7 @@ func loadPixelBuffers() error {
 			coreVideo.err = e
 			return
 		}
-		coreVideo.surfaceKey = *(*uintptr)(*(*unsafe.Pointer)(unsafe.Pointer(&p)))
+		coreVideo.surfaceKey = *(*uintptr)(foreignPointer(p))
 		coreVideo.keyCallbacks, e = purego.Dlsym(cf, "kCFTypeDictionaryKeyCallBacks")
 		if e != nil {
 			coreVideo.err = e
@@ -79,22 +113,34 @@ func loadPixelBuffers() error {
 	return coreVideo.err
 }
 
-// pixelBufferSurface uses a triple-buffered IOSurface pool. libmpv writes via
-// its SW renderer; MyGo's Metal compositor consumes each IOSurface directly.
-type pixelBufferSurface struct {
-	sw                   *SoftwareSurface
-	pool                 [3]uintptr
-	width, height, index int
+const (
+	cvBGRA     = 0x42475241 // kCVPixelFormatType_32BGRA
+	cvRGBAHalf = 0x52476841 // kCVPixelFormatType_64RGBAHalf ('RGhA')
+)
+
+type pixelBufferPool struct {
+	pool          [frameSlots]uintptr
+	width, height int
 }
 
-func newPlatformSurface(lib *mpv.Library, handle uintptr, wake func()) (FrameSurface, error) {
-	gl, err := newGLSurface(lib, handle, wake)
+func newPlatformSurface(lib *mpv.Library, handle uintptr, ctrl *mpv.Controller, signal chan struct{}) (FrameSurface, error) {
+	gl, err := newGLSurface(lib, handle, signal)
 	if err == nil {
 		logger.Logf(logger.General, logger.LevelDebug, "video render backend: CGL/IOSurface")
-		return &fallbackSurface{primary: gl, lib: lib, handle: handle, wake: wake}, nil
+		return &fallbackSurface{primary: gl, lib: lib, handle: handle, ctrl: ctrl, signal: signal}, nil
 	}
 	logger.Logf(logger.General, logger.LevelWarning, "CGL/IOSurface unavailable; using software rendering: %v", err)
-	sw, err := NewSoftwareSurface(lib, handle, wake)
+	return newPixelBufferSurface(lib, handle, signal)
+}
+
+type pixelBufferSurface struct {
+	sw       *SoftwareSurface
+	pool     pixelBufferPool
+	pictures [frameSlots]ui.VideoPicture
+}
+
+func newPixelBufferSurface(lib *mpv.Library, handle uintptr, signal chan struct{}) (FrameSurface, error) {
+	sw, err := newSoftwareSurface(lib, handle, signal)
 	if err != nil {
 		return nil, err
 	}
@@ -104,51 +150,10 @@ func newPlatformSurface(lib *mpv.Library, handle uintptr, wake func()) (FrameSur
 	return &pixelBufferSurface{sw: sw}, nil
 }
 
-// fallbackSurface switches to software if the GL context cannot bind an
-// IOSurface or render on the active device.
-type fallbackSurface struct {
-	primary  FrameSurface
-	lib      *mpv.Library
-	handle   uintptr
-	wake     func()
-	software bool
-}
-
-func (s *fallbackSurface) Update() uint64 {
-	if s.primary == nil {
-		return 0
-	}
-	return s.primary.Update()
-}
-func (s *fallbackSurface) Render(w, h int) (ui.VideoPicture, error) {
-	if s.primary == nil {
-		return ui.VideoPicture{}, errors.New("render surface unavailable")
-	}
-	pic, err := s.primary.Render(w, h)
-	if err == nil || s.software || w <= 0 || h <= 0 || w > 16384 || h > 16384 {
-		return pic, err
-	}
-	logger.Logf(logger.General, logger.LevelWarning, "CGL/IOSurface rendering failed; switching to software: %v", err)
-	s.primary.Close()
-	s.primary = nil
-	sw, e := NewSoftwareSurface(s.lib, s.handle, s.wake)
-	if e != nil {
-		return ui.VideoPicture{}, fmt.Errorf("OpenGL render failed (%v); software fallback: %w", err, e)
-	}
-	s.primary = sw
-	s.software = true
-	s.primary.Update()
-	return s.primary.Render(w, h)
-}
-func (s *fallbackSurface) Close() {
-	if s.primary != nil {
-		s.primary.Close()
-		s.primary = nil
-	}
-}
-
 func (s *pixelBufferSurface) Update() uint64 { return s.sw.Update() }
-func (s *pixelBufferSurface) freePool() {
+func (s *pixelBufferSurface) Skip()          { s.sw.Skip() }
+func (s *pixelBufferSurface) ReportSwap()    { s.sw.ReportSwap() }
+func (s *pixelBufferPool) freePool() {
 	for i, p := range s.pool {
 		if p != 0 {
 			coreVideo.release(p)
@@ -156,7 +161,7 @@ func (s *pixelBufferSurface) freePool() {
 		}
 	}
 }
-func (s *pixelBufferSurface) allocate(w, h int) error {
+func (s *pixelBufferPool) allocate(w, h int, format uint32) error {
 	s.freePool()
 	s.width = 0
 	s.height = 0
@@ -172,33 +177,42 @@ func (s *pixelBufferSurface) allocate(w, h int) error {
 	defer coreVideo.cfRelease(surfaceAttrs)
 	coreVideo.dictSet(attrs, coreVideo.surfaceKey, surfaceAttrs)
 	for i := range s.pool {
-		rc := coreVideo.create(0, uintptr(w), uintptr(h), 0x42475241, attrs, &s.pool[i])
+		rc := coreVideo.create(0, uintptr(w), uintptr(h), format, attrs, &s.pool[i])
 		if rc != 0 || s.pool[i] == 0 || coreVideo.ioSurface(s.pool[i]) == 0 {
 			s.freePool()
 			return fmt.Errorf("create IOSurface pixel buffer: %d", rc)
+		}
+		if format == cvRGBAHalf {
+			coreVideo.attach(s.pool[i], coreVideo.primariesKey, coreVideo.primaries709, 1)
+			coreVideo.attach(s.pool[i], coreVideo.transferKey, coreVideo.transferLinear, 1)
+			coreVideo.attach(s.pool[i], coreVideo.colorSpaceKey, coreVideo.colorSpace, 1)
 		}
 	}
 	s.width = w
 	s.height = h
 	return nil
 }
-func (s *pixelBufferSurface) Render(w, h int) (ui.VideoPicture, error) {
-	if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+func (s *pixelBufferSurface) Render(w, h, slot int) (ui.VideoPicture, error) {
+	if !validSurfaceSize(w, h) {
 		return ui.VideoPicture{}, errors.New("invalid surface size")
 	}
-	if (s.width != w || s.height != h) && s.allocate(w, h) != nil {
-		return s.sw.Render(w, h)
+	if s.pool.width != w || s.pool.height != h {
+		if err := s.pool.allocate(w, h, cvBGRA); err != nil {
+			return s.sw.Render(w, h, slot)
+		}
+		for i, p := range s.pool.pool {
+			s.pictures[i] = video.PicturePixelBuffer(p)
+		}
 	}
-	s.index = (s.index + 1) % len(s.pool)
-	p := s.pool[s.index]
+	p := s.pool.pool[slot]
 	if coreVideo.lock(p, 0) != 0 {
-		return s.sw.Render(w, h)
+		return s.sw.Render(w, h, slot)
 	}
 	base := coreVideo.base(p)
 	stride := int(coreVideo.stride(p))
 	if base == nil || stride < w*4 {
 		coreVideo.unlock(p, 0)
-		return s.sw.Render(w, h)
+		return s.sw.Render(w, h, slot)
 	}
 	pix := unsafe.Slice((*byte)(base), stride*h)
 	err := s.sw.renderInto(pix, w, h, stride)
@@ -206,6 +220,11 @@ func (s *pixelBufferSurface) Render(w, h int) (ui.VideoPicture, error) {
 	if err != nil {
 		return ui.VideoPicture{}, err
 	}
-	return video.PicturePixelBuffer(p), nil
+	return s.pictures[slot], nil
 }
-func (s *pixelBufferSurface) Close() { s.freePool(); s.sw.Close() }
+
+func (s *pixelBufferSurface) Close() {
+	s.pool.freePool()
+	s.pictures = [frameSlots]ui.VideoPicture{}
+	s.sw.Close()
+}

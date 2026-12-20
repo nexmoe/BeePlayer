@@ -12,6 +12,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 )
 
@@ -212,6 +213,10 @@ func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 		return w.handleKeyEvent(ev)
 	})
 
+	root.OnKeyUp(func(ev ui.KeyEvent) bool {
+		return !c.FocusTakesText() && w.handleKeyUp(ev)
+	})
+
 	// File drag-and-drop (media files open/enqueue; subtitle files load immediately).
 	// Dragging media files toward the right edge opens the unified right-side playlist panel.
 	root.OnFileDragOver(func(over bool) {
@@ -317,11 +322,17 @@ func (w *MainWindow) handleScrollEvent(ev ui.ScrollEvent) bool {
 	if w.core == nil {
 		return false
 	}
+	dx, dy := ev.Distance()
+	if w.core.DispatchPluginInput(plugin.InputEvent{Type: "wheel", Args: []any{map[string]any{
+		"x": ev.X, "y": ev.Y, "deltaX": dx, "deltaY": dy,
+		"precise": ev.Precise, "momentum": ev.Momentum, "phase": int(ev.Phase), "modifiers": int(ev.Mods),
+	}}}) {
+		return true
+	}
 	// Filter trackpad momentum/inertia scroll to avoid accidental seeks/volume jumps (IINA parity).
 	if ev.Momentum {
 		return true
 	}
-	dx, dy := ev.Distance()
 	if dx == 0 && dy == 0 {
 		return false
 	}
@@ -393,31 +404,66 @@ func (w *MainWindow) bindTrackpad(win *mygo.Window) {
 }
 
 func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
+	if ev.Kind == ui.PointerCancel || w.cropActiveSig.Peek() {
+		w.forcePress = nil
+		w.stagePressConsumed = false
+		return
+	}
 	switch ev.Kind {
 	case ui.PointerPress:
-		if w.cropActiveSig.Peek() {
+		w.forcePress, w.forceFired = nil, false
+		w.stagePressConsumed = w.dispatchStageMouse("mouseDown", ev)
+		if w.stagePressConsumed {
 			return
 		}
-		// Defer the primary click while a deep click is possible. Otherwise
-		// a Force Touch bound to pause or fullscreen can fire both actions.
 		if ev.Button == 0 && w.goos == "darwin" && w.forceTouchAction() != forceTouchNone && w.extras.SupportsForceTouch() {
-			w.forcePress, w.forceFired = &ev, false
-			return
+			w.forcePress = &ev
 		}
 		w.FadeInControls()
-		w.handleMousePress(ev)
-	case ui.PointerRelease:
-		if ev.Button == 0 && w.forcePress != nil {
-			press := *w.forcePress
+	case ui.PointerMove:
+		// MyGo only sends PointerMove to OnPointer during a captured press.
+		if w.dispatchStageMouse("mouseDrag", ev) {
+			w.stagePressConsumed = true
 			w.forcePress = nil
-			if !w.forceFired && !w.cropActiveSig.Peek() && w.videoStage.Bounds().Contains(ev.Window) {
-				w.FadeInControls()
-				w.handleMousePress(press)
-			}
 		}
-	case ui.PointerCancel:
+	case ui.PointerRelease:
+		handled := w.dispatchStageMouse("mouseUp", ev)
+		click := !handled && !w.stagePressConsumed && !w.forceFired && w.videoStage.Bounds().Contains(ev.Window)
 		w.forcePress = nil
+		w.stagePressConsumed = false
+		w.forceFired = false
+		if click {
+			w.FadeInControls()
+			w.handleMousePress(ev)
+		}
 	}
+}
+
+func (w *MainWindow) dispatchStageMouse(event string, ev ui.PointerEvent) bool {
+	if w.core == nil {
+		return false
+	}
+	key := "*otherMouse"
+	switch ev.Button {
+	case 0:
+		key = "*mouse"
+	case 1:
+		key = "*rightMouse"
+	}
+	return w.core.DispatchPluginInput(plugin.InputEvent{Type: event, Key: key, Args: []any{map[string]any{
+		"x": ev.Window.X, "y": ev.Window.Y, "clickCount": ev.Clicks, "pressure": ev.Pressure,
+		"button": ev.Button, "modifiers": int(ev.Mods),
+	}}})
+}
+
+func (w *MainWindow) handleKeyUp(ev ui.KeyEvent) bool {
+	if w.core == nil || w.cropActiveSig.Peek() {
+		return false
+	}
+	key := KeyEventToMPVKey(ev)
+	return key != "" && w.core.DispatchPluginInput(plugin.InputEvent{Type: "keyUp", Key: key, Args: []any{map[string]any{
+		"isRepeat": ev.Repeat, "modifiers": int(ev.Mods),
+	}}})
 }
 
 type forceTouchAction int

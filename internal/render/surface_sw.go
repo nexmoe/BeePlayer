@@ -18,10 +18,7 @@ var callbackID atomic.Uint64
 var surfaceCallbacks sync.Map
 var renderCallback = purego.NewCallback(func(id uintptr) uintptr {
 	if v, ok := surfaceCallbacks.Load(id); ok {
-		select {
-		case v.(chan struct{}) <- struct{}{}:
-		default:
-		}
+		signalFrame(v.(chan struct{}))
 	}
 	return 0
 })
@@ -31,18 +28,15 @@ type SoftwareSurface struct {
 	lib     *mpv.Library
 	context uintptr
 	id      uintptr
-	wake    chan struct{}
-	stop    chan struct{}
-	done    chan struct{}
-	buffers [2][]byte
-	index   int
+	buffers [frameSlots][]byte
+	args    mpv.OpenGLRenderArgs
 }
 
-func NewSoftwareSurface(lib *mpv.Library, handle uintptr, wake func()) (*SoftwareSurface, error) {
+func newSoftwareSurface(lib *mpv.Library, handle uintptr, signal chan struct{}) (*SoftwareSurface, error) {
 	if lib == nil || handle == 0 {
 		return nil, errors.New("invalid mpv handle")
 	}
-	s := &SoftwareSurface{lib: lib, id: uintptr(callbackID.Add(1)), wake: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
+	s := &SoftwareSurface{lib: lib, id: uintptr(callbackID.Add(1))}
 	api := []byte{'s', 'w', 0}
 	params := []mpv.RenderParam{{Type: 1, Data: unsafe.Pointer(&api[0])}, {}}
 	rc := lib.RenderContextCreate(&s.context, handle, &params[0])
@@ -51,38 +45,25 @@ func NewSoftwareSurface(lib *mpv.Library, handle uintptr, wake func()) (*Softwar
 	if rc < 0 {
 		return nil, fmt.Errorf("create mpv software render context: %d", rc)
 	}
-	surfaceCallbacks.Store(s.id, s.wake)
+	s.args.Init(s.context)
+	surfaceCallbacks.Store(s.id, signal)
 	lib.RenderContextSetUpdateCallback(s.context, renderCallback, s.id)
-	go func() {
-		defer close(s.done)
-		for {
-			select {
-			case <-s.wake:
-				if wake != nil {
-					go wake()
-				}
-			case <-s.stop:
-				return
-			}
-		}
-	}()
 	return s, nil
 }
-func (s *SoftwareSurface) Update() uint64 { return s.lib.RenderContextUpdate(s.context) }
-func (s *SoftwareSurface) Render(w, h int) (ui.VideoPicture, error) {
+func (s *SoftwareSurface) Update() uint64 { return s.args.Update(s.lib) }
+func (s *SoftwareSurface) Render(w, h, slot int) (ui.VideoPicture, error) {
 	if s.context == 0 {
 		return ui.VideoPicture{}, errors.New("surface closed")
 	}
-	if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+	if !validSurfaceSize(w, h) {
 		return ui.VideoPicture{}, errors.New("invalid surface size")
 	}
 	stride := (w*4 + 63) &^ 63
 	size := stride * h
-	s.index ^= 1
-	if len(s.buffers[s.index]) != size+63 {
-		s.buffers[s.index] = make([]byte, size+63)
+	if len(s.buffers[slot]) != size+63 {
+		s.buffers[slot] = make([]byte, size+63)
 	}
-	storage := s.buffers[s.index]
+	storage := s.buffers[slot]
 	offset := int((-uintptr(unsafe.Pointer(&storage[0]))) & 63)
 	pix := storage[offset : offset+size]
 	if err := s.renderInto(pix, w, h, stride); err != nil {
@@ -113,15 +94,17 @@ func (s *SoftwareSurface) renderInto(pix []byte, w, h, stride int) error {
 	}
 	return nil
 }
+func (s *SoftwareSurface) Skip() { s.args.Skip(s.lib) }
+
+func (s *SoftwareSurface) ReportSwap() { s.args.ReportSwap(s.lib) }
+
 func (s *SoftwareSurface) Close() {
 	if s.context == 0 {
 		return
 	}
 	s.lib.RenderContextSetUpdateCallback(s.context, 0, 0)
 	surfaceCallbacks.Delete(s.id)
-	close(s.stop)
-	<-s.done
 	s.lib.RenderContextFree(s.context)
 	s.context = 0
-	s.buffers = [2][]byte{}
+	s.buffers = [frameSlots][]byte{}
 }
