@@ -50,22 +50,30 @@ func TestInitialWindow(t *testing.T) {
 		Progress: 45 * time.Minute,
 	})
 
-	var openFileClicked, openURLClicked bool
+	var openFileClicks, openURLClicks, historyClicks int
 	var dropped []string
-	var resumedURL string
+	var openedURL string
 
 	win := NewInitialWindow(cfg, hist, beeui.AppActions{
-		OpenFileDialog: func(bool) { openFileClicked = true },
-		OpenURLWindow:  func(bool) { openURLClicked = true },
-	}, "1.2.3")
+		OpenFileDialog:    func(bool) { openFileClicks++ },
+		OpenURLWindow:     func(bool) { openURLClicks++ },
+		OpenHistoryWindow: func() { historyClicks++ },
+	}, "dev")
 	win.OnOpenFiles = func(paths []string) { dropped = paths }
-	win.OnOpenURL = func(u string) { resumedURL = u }
+	win.OnOpenURL = func(u string) { openedURL = u }
 
-	tt := ui.NewTester(win.View, 680, 460)
+	if last, ok := win.LastPlayed(); !ok || last.URL != "/videos/dune.mkv" {
+		t.Fatalf("LastPlayed = (%+v, %v), want /videos/dune.mkv", last, ok)
+	}
+
+	tt := ui.NewTester(win.View, 580, 350)
 	t.Cleanup(tt.Close)
 
-	if !tt.HasText("BeePlayer") || !tt.HasText("Resume Last Playback") || !tt.HasText("Dune.mkv") {
+	if !tt.HasText("BeePlayer") || !tt.HasText("Recent") || !tt.HasText("Dune.mkv") || !tt.HasText("History") {
 		t.Fatalf("missing welcome texts: %v", tt.Texts())
+	}
+	if tt.HasText("vdev") {
+		t.Fatalf("version pill badge should not be shown: %v", tt.Texts())
 	}
 
 	if err := tt.Click("Open File…"); err != nil {
@@ -74,21 +82,72 @@ func TestInitialWindow(t *testing.T) {
 	if err := tt.Click("Open URL…"); err != nil {
 		t.Fatal(err)
 	}
-	if !openFileClicked || !openURLClicked {
-		t.Fatalf("expected open buttons fired: file=%v url=%v", openFileClicked, openURLClicked)
+	if openFileClicks != 1 || openURLClicks != 1 {
+		t.Fatalf("expected open buttons fired once: file=%d url=%d", openFileClicks, openURLClicks)
 	}
 
-	if err := tt.Click("Resume"); err != nil {
+	// Keyboard shortcuts: Cmd+O and Shift+Cmd+O.
+	tt.Key(ui.Cmd, ui.KeyO)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyO)
+	if openFileClicks != 2 || openURLClicks != 2 {
+		t.Fatalf("expected shortcuts fired: file=%d url=%d", openFileClicks, openURLClicks)
+	}
+
+	if err := tt.Click("History"); err != nil {
 		t.Fatal(err)
 	}
-	if resumedURL != "/videos/dune.mkv" {
-		t.Fatalf("resumedURL = %q, want /videos/dune.mkv", resumedURL)
+	if historyClicks != 1 {
+		t.Fatalf("historyClicks = %d, want 1", historyClicks)
 	}
 
-	// Simulate file drop onto the window.
-	tt.DropFiles(ui.Point{X: 120, Y: 220}, "/videos/dropped.mp4")
+	// Clicking a recent file row immediately opens it.
+	if err := tt.Click("Dune.mkv"); err != nil {
+		t.Fatal(err)
+	}
+	if openedURL != "/videos/dune.mkv" {
+		t.Fatalf("openedURL = %q, want /videos/dune.mkv", openedURL)
+	}
+
+	// Simulate file drag-over, drag-out, and drop onto the window.
+	tt.DragFiles(ui.Point{X: 360, Y: 180})
+	if !win.dragOver.Peek() {
+		t.Fatal("expected dragOver true during file drag")
+	}
+	tt.DragFilesOut()
+	if win.dragOver.Peek() {
+		t.Fatal("expected dragOver false after drag leaves")
+	}
+	tt.DropFiles(ui.Point{X: 360, Y: 180}, "/videos/dropped.mp4")
 	if len(dropped) != 1 || dropped[0] != "/videos/dropped.mp4" {
 		t.Fatalf("dropped = %v, want [/videos/dropped.mp4]", dropped)
+	}
+	if win.dragOver.Peek() {
+		t.Fatal("expected dragOver cleared after drop")
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestInitialWindowEmptyState(t *testing.T) {
+	cfg := openMemConfig(t)
+	hist, err := config.OpenHistoryStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	win := NewInitialWindow(cfg, hist, beeui.AppActions{}, "dev")
+	if _, ok := win.LastPlayed(); ok {
+		t.Fatal("expected no LastPlayed when history is empty")
+	}
+
+	tt := ui.NewTester(win.View, 580, 350)
+	t.Cleanup(tt.Close)
+
+	if !tt.HasText("BeePlayer") || !tt.HasText("Recent") || !tt.HasText("Drop files to play") {
+		t.Fatalf("missing empty welcome texts: %v", tt.Texts())
+	}
+	if tt.HasText("vdev") || tt.HasText("History") || tt.HasText("No recent playback history") {
+		t.Fatalf("unexpected clutter texts in empty welcome window: %v", tt.Texts())
 	}
 
 	assertReactiveClean(t, tt)

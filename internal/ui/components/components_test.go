@@ -258,7 +258,7 @@ func TestVolumeControlIconsAndMaxVolume1000(t *testing.T) {
 }
 
 func TestThumbnailPeekClampAndRender(t *testing.T) {
-	// Clamping near left and right edges
+	// Clamping near left, right, center, and narrow containers
 	if got := ClampPeekX(10, 140, 800, 10); got != 10 {
 		t.Errorf("left clamp: expected 10, got %v", got)
 	}
@@ -268,44 +268,204 @@ func TestThumbnailPeekClampAndRender(t *testing.T) {
 	if got := ClampPeekX(400, 140, 800, 10); got != 330 {
 		t.Errorf("center: expected 330, got %v", got)
 	}
-
-	// Build a tiny 4x2 decoded RGBA thumbnail
-	rgba := make([]byte, 4*2*4)
-	for i := 0; i < len(rgba); i += 4 {
-		rgba[i], rgba[i+1], rgba[i+2], rgba[i+3] = 200, 120, 80, 255
+	if got := ClampPeekX(50, 200, 180, 10); got != 0 {
+		t.Errorf("narrow container clamp: expected 0, got %v", got)
 	}
+
+	// Build a decoded 16x9 RGBA thumbnail (warm teal frame)
+	rgba := make([]byte, 16*9*4)
+	for i := 0; i < len(rgba); i += 4 {
+		rgba[i], rgba[i+1], rgba[i+2], rgba[i+3] = 40, 120, 150, 255
+	}
+	thumb := &model.Thumbnail{RealTime: 2193, Width: 16, Height: 9, RGBA: rgba}
+
+	showThumb := ui.NewSignal(true)
 	state := ui.NewSignalFunc(ThumbnailPeekState{
 		Visible:      true,
-		TimeSec:      125,
-		AnchorX:      200,
-		AnchorY:      200,
-		Thumbnail:    &model.Thumbnail{RealTime: 125, Width: 4, Height: 2, RGBA: rgba},
-		ChapterTitle: "Opening Scene",
+		TimeSec:      36*60 + 33, // 36:33
+		AnchorX:      260,
+		AnchorY:      240,
+		Thumbnail:    thumb,
+		ChapterTitle: "Scaling to thousands of PRs",
 	}, nil)
 
 	tt := ui.NewTester(func() {
-		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(12, 12, 14))).Children(func() {
 			ThumbnailPeekView(ThumbnailPeekProps{
 				State:          state.Get,
-				ContainerWidth: func() float32 { return 480 },
-				ThumbWidth:     func() float32 { return 120 },
-				ShowThumbnail:  func() bool { return true },
+				ContainerWidth: func() float32 { return 520 },
+				ThumbWidth:     func() float32 { return 160 },
+				ShowThumbnail:  showThumb.Get,
 			})
 		})
-	}, 480, 260)
+	}, 520, 280)
 	t.Cleanup(tt.Close)
 
-	if !tt.HasText("02:05") {
-		t.Errorf("expected formatted timestamp 02:05, got texts=%v", tt.Texts())
+	// Settle entrance animation and verify zero idle ticks
+	tt.Advance(400 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected zero idle animation ticks after ThumbnailPeek entrance settles")
 	}
-	if !tt.HasText("Opening Scene") {
-		t.Errorf("expected chapter title Opening Scene, got texts=%v", tt.Texts())
+
+	// 1. Thumbnail + chapter pill: borderless stack with detached pill directly below thumbnail
+	if !tt.HasText("36:33") || !tt.HasText("Scaling to thousands of PRs") {
+		t.Fatalf("expected timestamp 36:33 and chapter title, got texts=%v", tt.Texts())
 	}
-	if img := tt.Image(); img == nil {
+	if tt.HasText("Pull up for precise seeking") {
+		t.Fatal("expected mobile-only seeking hint omitted on desktop")
+	}
+	frameBox, okF := tt.Find("Thumbnail Preview Frame")
+	pillBox, okP := tt.Find("Time Preview Pill")
+	if !okF || !okP {
+		t.Fatalf("missing Thumbnail Preview Frame (%v) or Time Preview Pill (%v)", okF, okP)
+	}
+	gap := pillBox.Y - (frameBox.Y + frameBox.H)
+	if math.Abs(float64(gap-thumbnailPeekStackGap)) > 1.5 {
+		t.Fatalf("expected detached pill ~%.1fpx below thumbnail, got gap=%.2f (frame=%+v pill=%+v)",
+			thumbnailPeekStackGap, gap, frameBox, pillBox)
+	}
+	frameCenterX := frameBox.X + frameBox.W/2
+	pillCenterX := pillBox.X + pillBox.W/2
+	if math.Abs(float64(frameCenterX-pillCenterX)) > 1.5 {
+		t.Fatalf("expected pill horizontally centered beneath thumbnail: frameCenter=%.1f pillCenter=%.1f",
+			frameCenterX, pillCenterX)
+	}
+	// Timestamp and chapter title sit on one horizontal row inside the pill
+	timeBox, okT := tt.Find("36:33")
+	chapBox, okC := tt.Find("Scaling to thousands of PRs")
+	if !okT || !okC {
+		t.Fatalf("missing timestamp (%v) or chapter (%v) text boxes", okT, okC)
+	}
+	if chapBox.X <= timeBox.X {
+		t.Fatalf("expected chapter title to the right of timestamp on one row: time=%+v chap=%+v", timeBox, chapBox)
+	}
+	if math.Abs(float64((timeBox.Y+timeBox.H/2)-(chapBox.Y+chapBox.H/2))) > 2.5 {
+		t.Fatalf("expected timestamp and chapter vertically aligned on one row: time=%+v chap=%+v", timeBox, chapBox)
+	}
+
+	// Verify crisp white border pixels exist around the rendered thumbnail frame
+	img := tt.Image()
+	if img == nil {
 		t.Fatal("expected rendered frame")
 	}
+	whiteBorderPixels := 0
+	topY := int(math.Round(float64(frameBox.Y)))
+	for x := int(frameBox.X) + 12; x < int(frameBox.X+frameBox.W)-12; x++ {
+		for dy := 0; dy <= 2; dy++ {
+			c := img.RGBAAt(x, topY+dy)
+			if c.R > 210 && c.G > 210 && c.B > 210 {
+				whiteBorderPixels++
+				break
+			}
+		}
+	}
+	if whiteBorderPixels == 0 {
+		t.Fatal("expected crisp white border along thumbnail preview frame")
+	}
+	chapterPillW := pillBox.W
+
+	// 2. Timestamp-only pill (no chapter title): compact pill centered beneath thumbnail
+	state.Set(ThumbnailPeekState{
+		Visible:   true,
+		TimeSec:   125, // 02:05
+		AnchorX:   260,
+		AnchorY:   240,
+		Thumbnail: thumb,
+	})
+	tt.Frame()
+	if !tt.HasText("02:05") || tt.HasText("Scaling to thousands of PRs") {
+		t.Fatalf("expected timestamp-only 02:05, got texts=%v", tt.Texts())
+	}
+	compactPill, okP := tt.Find("Time Preview Pill")
+	frameBox, okF = tt.Find("Thumbnail Preview Frame")
+	if !okP || !okF {
+		t.Fatalf("missing pill (%v) or frame (%v) in timestamp-only state", okP, okF)
+	}
+	if compactPill.W >= chapterPillW-20 {
+		t.Fatalf("expected timestamp-only pill narrower than chapter pill: compact=%.1f chapter=%.1f",
+			compactPill.W, chapterPillW)
+	}
+	if math.Abs(float64((frameBox.X+frameBox.W/2)-(compactPill.X+compactPill.W/2))) > 1.5 {
+		t.Fatalf("expected compact pill centered under thumbnail: frame=%+v pill=%+v", frameBox, compactPill)
+	}
+
+	// 3. Decoding placeholder when ShowThumbnail=true and Thumbnail=nil: matte frame + white border + pill
+	state.Set(ThumbnailPeekState{
+		Visible:      true,
+		TimeSec:      3725, // 01:02:05
+		AnchorX:      260,
+		AnchorY:      240,
+		Thumbnail:    nil,
+		ChapterTitle: "Act II",
+	})
+	tt.Frame()
+	if _, ok := tt.Find("Thumbnail Placeholder"); !ok {
+		t.Fatal("expected Thumbnail Placeholder while thumbnail frame is decoding")
+	}
+	if !tt.HasText("1:02:05") || !tt.HasText("Act II") {
+		t.Fatalf("expected 1:02:05 and Act II during placeholder state, got texts=%v", tt.Texts())
+	}
+	tt.Advance(300 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected zero idle animation ticks in decoding placeholder state")
+	}
+
+	// 4. Thumbnails disabled (ShowThumbnail=false): renders detached TimePreviewView pill only
+	showThumb.Set(false)
+	tt.Frame()
+	if _, ok := tt.Find("Thumbnail Preview Frame"); ok {
+		t.Fatal("expected no Thumbnail Preview Frame when ShowThumbnail is false")
+	}
+	if _, ok := tt.Find("Time Preview Pill"); !ok {
+		t.Fatal("expected standalone Time Preview Pill when ShowThumbnail is false")
+	}
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestTimePreviewViewStandalonePill(t *testing.T) {
+	sec := ui.NewSignal(95.0)
+	chapter := ui.NewSignal("")
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			TimePreviewView(TimePreviewProps{
+				TimeSec:      sec.Get,
+				ChapterTitle: chapter.Get,
+			})
+		})
+	}, 360, 100)
+	t.Cleanup(tt.Close)
+
+	if !tt.HasText("01:35") {
+		t.Fatalf("expected 01:35, got texts=%v", tt.Texts())
+	}
+	pillOnly, ok := tt.Find("Time Preview Pill")
+	if !ok {
+		t.Fatal("Time Preview Pill not found")
+	}
+
+	chapter.Set("Opening Credits")
+	tt.Frame()
+	if !tt.HasText("01:35") || !tt.HasText("Opening Credits") {
+		t.Fatalf("expected 01:35 + Opening Credits, got texts=%v", tt.Texts())
+	}
+	pillWithChap, _ := tt.Find("Time Preview Pill")
+	if pillWithChap.W <= pillOnly.W+20 {
+		t.Fatalf("expected chapter pill wider than timestamp-only pill: only=%.1f withChapter=%.1f",
+			pillOnly.W, pillWithChap.W)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
 	}
 }
 

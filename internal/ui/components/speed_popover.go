@@ -5,25 +5,34 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
 const (
-	SpeedMin  = 0.5
-	SpeedMax  = 3.0
-	SpeedStep = 0.05
+	SpeedMin            = 0.5
+	SpeedMax            = 3.0
+	SpeedStep           = 0.05
+	SpeedMagneticRadius = 0.015 // 1.5% track width soft magnetic pull around landmarks
+
+	// CinemaPopoverRadius is the unified corner radius shared across BeePlayer's
+	// cinema popovers (Speed, Volume, Aspect Ratio).
+	CinemaPopoverRadius = float32(16)
 
 	speedPopoverWidth   = float32(332)
-	speedPopoverPad     = float32(20)
-	speedPopoverRadius  = float32(22)
+	speedPopoverPad     = float32(18)
 	speedScrubberH      = float32(40)
 	speedScrubberPadV   = float32(4)
-	speedScrubberTicks  = 40
+	speedScrubberTicks  = 41 // 40 intervals: exact ticks at every 0.025 (all 9 presets & 5 major marks)
 	speedScrubberMinW   = float32(28)
 	speedPresetGridCols = 3
+
+	speedWheelPreciseThreshold  = 28.0
+	speedWheelDiscreteThreshold = 24.0
+	speedWheelNotchDIPs         = 40.0
+	speedWheelMaxStepsPerEvent  = 2
+	speedWheelResetIdleGap      = 350 * time.Millisecond
 )
 
 // SpeedPresets lists the 3x3 playback speed presets shown in SpeedPopover.
@@ -47,26 +56,112 @@ var SpeedScaleMarks = []struct {
 }
 
 var (
-	speedAccentViolet    = s.RGB(139, 123, 255) // #8B7BFF
-	speedPillGradient    = ui.LinearGradient{From: s.RGB(146, 134, 255), To: s.RGB(128, 112, 255), Angle: 90}
-	speedBtnTransition   = &ui.Transition{Animation: ui.Animation{Duration: 130 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Pose: true}
-	speedPresetBorder    = s.RGBA(255, 255, 255, 0.15)
-	speedPresetHoverRim  = s.RGBA(255, 255, 255, 0.28)
-	speedPresetActiveRim = s.RGBA(139, 123, 255, 0.36)
-	speedPillGlideAnim   = ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.08}}
-	speedPopoverAnim     = s.Of(
+	// Cohesive BeePlayer macOS Apple Cinema palette tokens.
+	cinemaPopoverGlassTint   = s.RGBA(20, 20, 24, 0.62)
+	cinemaPopoverGlassFill   = s.RGBA(20, 20, 24, 0.56)
+	cinemaPopoverSolidFill   = s.RGBA(24, 24, 28, 0.90)
+	cinemaPopoverBorder      = s.RGBA(255, 255, 255, 0.14)
+	cinemaPopoverInnerSheen  = s.RGBA(255, 255, 255, 0.12)
+	cinemaPopoverShadowColor = s.RGBA(0, 0, 0, 0.50)
+
+	// MyGo linear gradients follow CSS angles: 180deg points downward (At 0 = top, At 1 = bottom).
+	cinemaPopoverTopSheen = ui.LinearGradient{
+		Angle: 180,
+		Stops: []ui.GradientStop{
+			{Color: s.RGBA(255, 255, 255, 0.065), At: 0},
+			{Color: s.Transparent, At: 1},
+		},
+	}
+
+	// CinemaPopoverAnim provides the shared critically-damped spring lift enter (~220ms)
+	// and fast clean exit (120ms EaseIn) across Speed, Volume, and Aspect popovers.
+	CinemaPopoverAnim = s.Of(
 		ui.Animate(&ui.Transition{
-			Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0.12}},
-			ExitDuration: 140 * time.Millisecond,
+			Animation: ui.Animation{
+				Spring: ui.SpringOptions{
+					Duration: 220 * time.Millisecond,
+					Bounce:   0,
+				},
+			},
+			ExitDuration: 120 * time.Millisecond,
 			ExitEase:     ui.EaseIn,
 			Opacity:      true,
 			Pose:         true,
-			Flip:         true,
 		}),
-		s.Enter(s.Opacity(0), s.Scale(0.94), s.Y(8)),
-		s.Exit(s.Opacity(0), s.Scale(0.96), s.Y(4)),
+		s.Enter(s.Opacity(0), s.Scale(0.95), s.Y(6)),
+		s.Exit(s.Opacity(0), s.Scale(0.97), s.Y(4)),
 	)
+
+	// Signature Apple System Blue luminous pill gradient (#0A84FF -> #389BFF).
+	speedAccentBlue        = theme.Dark.Accent // #0A84FF
+	speedAccentBlueLight   = s.RGB(56, 155, 255)
+	speedActiveTextBlue    = s.RGB(90, 200, 250) // #5AC8FA
+	speedPresetRestingBg   = s.RGBA(255, 255, 255, 0.07)
+	speedPresetHoverBg     = s.RGBA(255, 255, 255, 0.14)
+	speedPresetPressedBg   = s.RGBA(255, 255, 255, 0.19)
+	speedPresetBorder      = s.RGBA(255, 255, 255, 0.13)
+	speedPresetHoverBorder = s.RGBA(255, 255, 255, 0.24)
+	speedPresetActiveBg    = s.RGBA(10, 132, 255, 0.22)
+	speedPresetActiveHover = s.RGBA(10, 132, 255, 0.30)
+	speedPresetActiveRim   = s.RGBA(10, 132, 255, 0.55)
+	speedPresetActiveRimHv = s.RGBA(10, 132, 255, 0.72)
+
+	speedBtnTransition = &ui.Transition{
+		Animation: ui.Animation{Duration: 125 * time.Millisecond, Ease: ui.EaseOut},
+		Colors:    true,
+		Pose:      true,
+	}
+	speedPillGlideAnim = ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 220 * time.Millisecond,
+			Bounce:   0, // critically damped smooth glide
+		},
+	}
 )
+
+// StyleCinemaPopoverSurface applies BeePlayer's unified dark frosted glass surface,
+// hairline border, soft inner top sheen, drop shadow, and spring enter/exit animation
+// to a floating cinema popover panel.
+func StyleCinemaPopoverSurface(panel ui.Element, radius float32, useLiquidGlass func() bool) {
+	if radius <= 0 {
+		radius = CinemaPopoverRadius
+	}
+	panel.
+		Style(CinemaPopoverAnim).
+		Style(s.Of(
+			s.Radius(radius),
+			s.BorderWidth(1),
+			s.BorderColor(cinemaPopoverBorder),
+			s.Shadow(s.BoxShadow{Y: 8, Blur: 26, Color: cinemaPopoverShadowColor}),
+		)).
+		MaterialFunc(func() ui.Material {
+			return theme.SurfaceMaterial(resolveLiquidGlass(useLiquidGlass), false, cinemaPopoverGlassTint)
+		}).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			if r.W <= 0 || r.H <= 0 {
+				return
+			}
+			useGlass := ui.Untrack(func() bool { return resolveLiquidGlass(useLiquidGlass) })
+			fill := cinemaPopoverSolidFill
+			if useGlass {
+				fill = cinemaPopoverGlassFill
+			}
+			p.Fill(r, fill, radius)
+
+			// Soft inner top sheen + 1px inner top highlight matching macOS cinema cards.
+			sheenH := min(float32(34), r.H*0.35)
+			if sheenH > 2 {
+				p.Clip(r, radius, func() {
+					p.FillGradient(
+						ui.Rect{X: r.X, Y: r.Y, W: r.W, H: sheenH},
+						cinemaPopoverTopSheen,
+						0,
+					)
+				})
+			}
+			p.InsetShadow(r, radius, 0, 1, 0.5, 0, cinemaPopoverInnerSheen)
+		})
+}
 
 // SpeedToTrackPos maps a playback speed in [0.5, 3.0] to a normalized track position in [0, 1]
 // using the 4-segment piecewise scale:
@@ -119,6 +214,48 @@ func TrackPosToSpeed(pos float64) float64 {
 	return max(SpeedMin, min(SpeedMax, snapped))
 }
 
+// TrackPosToSpeedMagnetic maps a continuous normalized pointer position in [0, 1] to:
+//   - speed: applied playback speed (softly snapped to a SpeedPresets landmark when within
+//     SpeedMagneticRadius = 1.5% of track width, otherwise gently snapped to 0.05x)
+//   - visualPos: continuous visual pill position with a C0-smooth magnetic pull toward
+//     nearby landmarks so pointer dragging feels silky and landing on 1x/1.5x is effortless
+//   - snapped: true when inside a landmark's magnetic zone
+func TrackPosToSpeedMagnetic(pos float64) (speed float64, visualPos float64, snapped bool) {
+	if math.IsNaN(pos) || math.IsInf(pos, 0) {
+		return 1.0, 0.25, true
+	}
+	pos = max(0, min(1, pos))
+
+	bestDist := math.Inf(1)
+	bestLM := 1.0
+	bestLMPos := 0.25
+	for _, lm := range SpeedPresets {
+		lmPos := SpeedToTrackPos(lm)
+		d := math.Abs(pos - lmPos)
+		if d < bestDist {
+			bestDist = d
+			bestLM = lm
+			bestLMPos = lmPos
+		}
+	}
+	if bestDist <= SpeedMagneticRadius+1e-9 {
+		t := min(1.0, bestDist/SpeedMagneticRadius)
+		// Quadratic pull: settles smoothly at lmPos when centered and meets pos cleanly at radius boundary.
+		visualPos = bestLMPos + (pos-bestLMPos)*(t*t)
+		return bestLM, max(0, min(1, visualPos)), true
+	}
+	return TrackPosToSpeed(pos), pos, false
+}
+
+// ClampSpeed rounds and clamps a playback speed into [SpeedMin, SpeedMax].
+func ClampSpeed(speed float64) float64 {
+	if math.IsNaN(speed) || math.IsInf(speed, 0) {
+		return 1.0
+	}
+	rounded := math.Round(speed*100) / 100
+	return max(SpeedMin, min(SpeedMax, rounded))
+}
+
 // FormatSpeedValue formats a playback speed number without trailing ".0"
 // (e.g. 1.0 -> "1", 1.5 -> "1.5", 1.25 -> "1.25", 0.5 -> "0.5").
 func FormatSpeedValue(speed float64) string {
@@ -127,6 +264,103 @@ func FormatSpeedValue(speed float64) string {
 	}
 	rounded := math.Round(speed*100) / 100
 	return strconv.FormatFloat(rounded, 'f', -1, 64)
+}
+
+// SpeedWheelAccumulator turns fine trackpad scroll events and discrete mouse wheel notches
+// into smooth, predictable ±0.05x / ±0.10x playback speed nudges without runaway jumps.
+type SpeedWheelAccumulator struct {
+	accum  float64
+	lastAt time.Time
+}
+
+// Reset clears any accumulated sub-step scroll delta.
+func (a *SpeedWheelAccumulator) Reset() {
+	a.accum = 0
+	a.lastAt = time.Time{}
+}
+
+// Apply processes one ScrollEvent against currentSpeed and returns the next clamped speed
+// and whether the speed changed.
+func (a *SpeedWheelAccumulator) Apply(ev ui.ScrollEvent, currentSpeed float64, now time.Time) (nextSpeed float64, changed bool) {
+	cur := ClampSpeed(currentSpeed)
+	if ev.Phase == ui.ScrollBegan {
+		a.accum = 0
+	}
+	if ev.Phase == ui.ScrollEnded || ev.Phase == ui.ScrollCanceled {
+		a.accum = 0
+		return cur, false
+	}
+	// Ignore trackpad kinetic momentum tails so a gentle flick never flies to 3.0x.
+	if ev.Precise && ev.Momentum {
+		return cur, false
+	}
+
+	dx, dy := ev.Distance()
+	delta := float64(-dy)
+	if math.Abs(float64(dx)) > math.Abs(delta) {
+		delta = float64(dx)
+	}
+	if delta == 0 || math.IsNaN(delta) || math.IsInf(delta, 0) {
+		return cur, false
+	}
+
+	// Reset residual delta on direction reversal or after an idle pause between gestures.
+	if (a.accum > 0 && delta < 0) || (a.accum < 0 && delta > 0) {
+		a.accum = 0
+	}
+	if !now.IsZero() {
+		if !a.lastAt.IsZero() && now.Sub(a.lastAt) > speedWheelResetIdleGap {
+			a.accum = 0
+		}
+		a.lastAt = now
+	}
+
+	var steps int
+	if ev.Precise {
+		a.accum += delta
+		steps = int(math.Trunc(a.accum / speedWheelPreciseThreshold))
+		if steps == 0 {
+			return cur, false
+		}
+		a.accum -= float64(steps) * speedWheelPreciseThreshold
+	} else {
+		if math.Abs(delta) >= 30.0 {
+			steps = int(math.Round(delta / speedWheelNotchDIPs))
+			if steps == 0 {
+				if delta > 0 {
+					steps = 1
+				} else {
+					steps = -1
+				}
+			}
+			a.accum = 0
+		} else {
+			a.accum += delta
+			steps = int(math.Trunc(a.accum / speedWheelDiscreteThreshold))
+			if steps == 0 {
+				return cur, false
+			}
+			a.accum -= float64(steps) * speedWheelDiscreteThreshold
+		}
+	}
+
+	if steps > speedWheelMaxStepsPerEvent {
+		steps = speedWheelMaxStepsPerEvent
+	} else if steps < -speedWheelMaxStepsPerEvent {
+		steps = -speedWheelMaxStepsPerEvent
+	}
+
+	stepSize := SpeedStep
+	if ev.Mods&ui.Shift != 0 {
+		stepSize = SpeedStep * 2 // ±0.10x with Shift
+	}
+	raw := cur + float64(steps)*stepSize
+	snapped := math.Round(raw/SpeedStep) * SpeedStep
+	next := ClampSpeed(snapped)
+	if math.Abs(next-cur) < 0.001 {
+		return cur, false
+	}
+	return next, true
 }
 
 // SpeedPopoverProps configures the floating playback speed popover card.
@@ -145,46 +379,80 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 		if props.Speed != nil {
 			v := props.Speed()
 			if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
-				return v
+				return ClampSpeed(v)
 			}
 		}
 		return 1.0
 	}
 
-	applySpeed := func(next float64) {
-		clamped := max(SpeedMin, min(SpeedMax, math.Round(next*100)/100))
+	getAccent := func() s.Color {
+		if props.Palette != nil {
+			acc := props.Palette().Accent
+			if acc.A > 0 {
+				return acc
+			}
+		}
+		return speedAccentBlue
+	}
+
+	dragging := ui.NewSignal(false)
+	dragSpeed := ui.NewSignal(ui.Untrack(getSpeed))
+	pillPos := ui.NewAnimated(float32(SpeedToTrackPos(ui.Untrack(getSpeed))), speedPillGlideAnim)
+
+	lastEmitted := ui.Untrack(getSpeed)
+	var wheelAccum SpeedWheelAccumulator
+
+	getDisplaySpeed := func() float64 {
+		if dragging.Get() {
+			return dragSpeed.Get()
+		}
+		return getSpeed()
+	}
+
+	// Coalesce/deduplicate OnSpeedChange so core.SetSpeed is only called when
+	// the effective playback speed actually changes.
+	emitSpeed := func(next float64) {
+		clamped := ClampSpeed(next)
+		if math.Abs(clamped-lastEmitted) < 0.001 {
+			return
+		}
+		lastEmitted = clamped
 		if props.OnSpeedChange != nil {
 			props.OnSpeedChange(clamped)
 		}
 	}
 
+	selectSpeedSmooth := func(next float64) {
+		clamped := ClampSpeed(next)
+		dragging.Set(false)
+		dragSpeed.Set(clamped)
+		pillPos.Set(float32(SpeedToTrackPos(clamped)))
+		emitSpeed(clamped)
+	}
+
+	// Keep lastEmitted and smooth pill glide in sync with external playback speed updates.
+	ui.Watch(getSpeed, func(next, _ float64) {
+		if !dragging.Peek() {
+			lastEmitted = next
+			pillPos.Set(float32(SpeedToTrackPos(next)))
+		}
+	})
+
+	StyleCinemaPopoverSurface(panel, CinemaPopoverRadius, props.UseLiquidGlass)
 	panel.
 		Label("Speed Menu").
-		Style(speedPopoverAnim).
 		Style(s.Of(
 			s.Width(speedPopoverWidth),
 			s.Padding(speedPopoverPad),
-			s.Radius(speedPopoverRadius),
-			s.BorderWidth(1),
-			s.BorderColor(s.RGBA(255, 255, 255, 0.12)),
-			s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(0, 0, 0, 0.55)}),
 		)).
-		MaterialFunc(func() ui.Material {
-			if resolveLiquidGlass(props.UseLiquidGlass) {
-				return glass.Glass{
-					Style:   glass.Regular,
-					Tint:    s.RGBA(22, 22, 24, 0.72),
-					Clarity: 0.12,
-				}
+		OnScroll(func(ev ui.ScrollEvent) bool {
+			if dragging.Peek() {
+				return true
 			}
-			return glass.Blur{Radius: 22}
-		}).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			if ui.Untrack(func() bool { return resolveLiquidGlass(props.UseLiquidGlass) }) {
-				p.Fill(r, s.RGBA(20, 20, 22, 0.62), speedPopoverRadius)
-				return
+			if next, ok := wheelAccum.Apply(ev, lastEmitted, time.Now()); ok {
+				selectSpeedSmooth(next)
 			}
-			p.Fill(r, s.RGBA(22, 22, 24, 0.92), speedPopoverRadius)
+			return true
 		})
 
 	if props.OnHover != nil {
@@ -195,7 +463,7 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 		ui.Column().
 			Style(s.Of(s.Width(s.Fill), s.Gap(14))).
 			Children(func() {
-				// 1. Header Row: Title + Range subtitle on left | Large numeric readout + "x" on right
+				// 1. Header Row: Title + Range subtitle on left | Click-to-reset 1x readout on right
 				ui.Row().
 					Style(s.Of(
 						s.Width(s.Fill),
@@ -205,60 +473,90 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 					Children(func() {
 						ui.Column().Style(s.Of(s.Gap(3))).Children(func() {
 							ui.Text("速度").Style(s.Of(
-								s.FontSize(17),
+								s.FontSize(16),
 								s.FontWeight(s.Semibold),
-								s.TextColor(s.RGB(255, 255, 255)),
+								s.TextColor(s.RGBA(255, 255, 255, 0.95)),
 								s.NoWrap(true),
 							))
 							ui.Text("0.5x – 3x").Style(s.Of(
-								s.FontSize(13),
-								s.TextColor(s.RGBA(255, 255, 255, 0.62)),
+								s.FontSize(12.5),
+								s.TextColor(s.RGBA(255, 255, 255, 0.58)),
 								s.NoWrap(true),
 							))
 						})
 
-						ui.Row().
-							Style(s.Of(s.Align(s.End), s.Gap(4))).
+						ui.ButtonBase().
+							Label("Reset Speed to 1x").
+							Tooltip(func() string {
+								if math.Abs(getDisplaySpeed()-1.0) < 0.001 {
+									return "1x (正常速度)"
+								}
+								return "点击重置为 1x"
+							}).
+							Style(s.Of(
+								s.Cursor(s.CursorPointer),
+								s.Padding(2, 8),
+								s.Radius(10),
+								s.Background(s.Transparent),
+								s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
+								s.Pressed(s.Scale(0.95), s.Background(s.RGBA(255, 255, 255, 0.14))),
+								ui.Animate(speedBtnTransition),
+							)).
+							OnClick(func() {
+								selectSpeedSmooth(1.0)
+							}).
 							Children(func() {
-								ui.Text(func() string {
-									return FormatSpeedValue(getSpeed())
-								}).Style(s.Of(
-									s.FontSize(34),
-									s.FontWeight(s.Bold),
-									s.FontFeatures("tnum"),
-									s.TextColor(s.RGB(255, 255, 255)),
-									s.NoWrap(true),
-								))
-								ui.Text("x").Style(s.Of(
-									s.FontSize(18),
-									s.FontWeight(s.Medium),
-									s.TextColor(s.RGBA(255, 255, 255, 0.65)),
-									s.Padding(0, 0, 5, 0),
-									s.NoWrap(true),
-								))
+								ui.Row().
+									Style(s.Of(s.Align(s.End), s.Gap(3))).
+									Children(func() {
+										ui.Text(func() string {
+											return FormatSpeedValue(getDisplaySpeed())
+										}).Style(s.Of(
+											s.FontSize(32),
+											s.FontWeight(s.Bold),
+											s.FontFeatures("tnum"),
+											s.TextColor(s.RGBA(255, 255, 255, 0.96)),
+											s.NoWrap(true),
+										))
+										ui.Text("x").Style(s.Of(
+											s.FontSize(17),
+											s.FontWeight(s.Medium),
+											s.TextColor(s.RGBA(255, 255, 255, 0.62)),
+											s.Padding(0, 0, 5, 0),
+											s.NoWrap(true),
+										))
+									})
 							})
 					})
 
-				// 2. Scrubber + Scale Labels group
+				// 2. Tick-Bar Scrubber + Scale Labels group
 				ui.Column().
 					Style(s.Of(s.Width(s.Fill), s.Gap(6))).
 					Children(func() {
-						renderSpeedTickScrubber(getSpeed, applySpeed)
-						renderSpeedScaleLabels()
+						renderSpeedTickScrubber(
+							func() float64 { return lastEmitted },
+							getAccent,
+							dragging,
+							dragSpeed,
+							pillPos,
+							emitSpeed,
+							selectSpeedSmooth,
+						)
+						renderSpeedScaleLabels(getDisplaySpeed)
 					})
 
 				// 3. 3x3 Preset Pill Grid
 				ui.Column().
-					Style(s.Of(s.Width(s.Fill), s.Gap(10), s.Padding(4, 0, 0, 0))).
+					Style(s.Of(s.Width(s.Fill), s.Gap(8), s.Padding(2, 0, 0, 0))).
 					Children(func() {
 						for row := 0; row < 3; row++ {
 							ui.Row().
-								Style(s.Of(s.Width(s.Fill), s.Gap(10))).
+								Style(s.Of(s.Width(s.Fill), s.Gap(8))).
 								Children(func() {
 									for col := 0; col < speedPresetGridCols; col++ {
 										preset := SpeedPresets[row*speedPresetGridCols+col]
 										label := FormatSpeedValue(preset) + "x"
-										renderSpeedPresetPill(preset, label, getSpeed, applySpeed)
+										renderSpeedPresetPill(preset, label, getDisplaySpeed, selectSpeedSmooth)
 									}
 								})
 						}
@@ -267,19 +565,21 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 	})
 }
 
-func renderSpeedTickScrubber(getSpeed func() float64, onChange func(float64)) {
+func renderSpeedTickScrubber(
+	getDisplaySpeed func() float64,
+	getAccent func() s.Color,
+	dragging *ui.Signal[bool],
+	dragSpeed *ui.Signal[float64],
+	pillPos *ui.Animated,
+	emitSpeed func(float64),
+	selectSpeedSmooth func(float64),
+) {
 	hovered := ui.NewSignal(false)
-	dragging := ui.NewSignal(false)
-	pillPos := ui.NewAnimated(float32(SpeedToTrackPos(ui.Untrack(getSpeed))), speedPillGlideAnim)
-	scrubberHover := ui.NewAnimated(0, ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut})
+	scrubberHover := ui.NewAnimated(0, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
+	dragGlow := ui.NewAnimated(0, ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut})
 
-	// Smoothly glide the violet pill when speed changes via preset pills, scroll, or keyboard.
-	// Direct pointer drags call pillPos.Jump for zero-latency tracking.
-	ui.Watch(getSpeed, func(next, _ float64) {
-		if !dragging.Peek() {
-			pillPos.Set(float32(SpeedToTrackPos(next)))
-		}
-	})
+	var hoverX float32
+	hasHoverX := false
 
 	var scrubber ui.Element
 	scrubber = ui.Box().
@@ -293,80 +593,99 @@ func renderSpeedTickScrubber(getSpeed func() float64, onChange func(float64)) {
 		)).
 		OnHover(func(in bool) {
 			hovered.Set(in)
-			if in || dragging.Peek() {
-				scrubberHover.Set(1)
-			} else {
+			if !in && !dragging.Peek() {
 				scrubberHover.Set(0)
+			} else if in {
+				scrubberHover.Set(1)
 			}
+			scrubber.Repaint()
+		}).
+		OnPointerMove(func(x, _ float32) {
+			hoverX = x
+			hasHoverX = true
+			if !hovered.Peek() {
+				hovered.Set(true)
+			}
+			scrubberHover.Set(1)
+			scrubber.Repaint()
 		}).
 		OnPointer(func(ev ui.PointerEvent) {
 			bounds := scrubber.Bounds()
 			if bounds.W <= 0 {
 				return
 			}
-			updateAt := func(x float32) {
-				pos := float64(x) / float64(bounds.W)
-				next := TrackPosToSpeed(pos)
-				pillPos.Jump(float32(SpeedToTrackPos(next)))
-				onChange(next)
+			updateAt := func(x float32) float64 {
+				hoverX = x
+				hasHoverX = true
+				rawPos := float64(x) / float64(bounds.W)
+				next, visualPos, _ := TrackPosToSpeedMagnetic(rawPos)
+				pillPos.Jump(float32(visualPos))
+				dragSpeed.Set(next)
+				emitSpeed(next)
 				scrubber.Repaint()
+				return next
 			}
 			switch ev.Kind {
 			case ui.PointerPress:
 				if ev.Button != 0 {
 					return
 				}
+				// Double-click on the tick bar smoothly glides speed back to 1x.
+				if ev.Clicks >= 2 {
+					dragGlow.Set(0)
+					selectSpeedSmooth(1.0)
+					scrubber.Repaint()
+					return
+				}
 				dragging.Set(true)
 				scrubberHover.Set(1)
+				dragGlow.Set(1)
 				updateAt(ev.X)
+
 			case ui.PointerMove:
 				if !dragging.Peek() {
+					hoverX = ev.X
+					hasHoverX = true
+					scrubber.Repaint()
 					return
 				}
 				updateAt(ev.X)
+
 			case ui.PointerRelease, ui.PointerCancel:
 				if !dragging.Peek() {
 					return
 				}
+				finalSpeed := dragSpeed.Peek()
+				if ev.Kind == ui.PointerRelease {
+					rawPos := float64(ev.X) / float64(bounds.W)
+					finalSpeed, _, _ = TrackPosToSpeedMagnetic(rawPos)
+				}
 				dragging.Set(false)
+				dragGlow.Set(0)
 				if !hovered.Peek() {
 					scrubberHover.Set(0)
 				}
+				// Commit final speed cleanly and settle the visual pill onto the exact speed mark.
+				dragSpeed.Set(finalSpeed)
+				emitSpeed(finalSpeed)
+				pillPos.Set(float32(SpeedToTrackPos(finalSpeed)))
 				scrubber.Repaint()
 			}
 		}).
-		OnScroll(func(ev ui.ScrollEvent) bool {
-			dx, dy := ev.Distance()
-			delta := float64(-dy)
-			if math.Abs(float64(dx)) > math.Abs(delta) {
-				delta = float64(dx)
-			}
-			if delta == 0 {
-				return false
-			}
-			step := SpeedStep
-			if delta < 0 {
-				step = -SpeedStep
-			}
-			cur := getSpeed()
-			next := math.Round((cur+step)/SpeedStep) * SpeedStep
-			onChange(next)
-			return true
-		}).
 		OnKey(func(ev ui.KeyEvent) bool {
-			cur := getSpeed()
+			cur := ui.Untrack(getDisplaySpeed)
 			switch ev.Key {
 			case ui.KeyLeft:
-				onChange(cur - SpeedStep)
+				selectSpeedSmooth(cur - SpeedStep)
 				return true
 			case ui.KeyRight:
-				onChange(cur + SpeedStep)
+				selectSpeedSmooth(cur + SpeedStep)
 				return true
 			case ui.KeyHome:
-				onChange(SpeedMin)
+				selectSpeedSmooth(SpeedMin)
 				return true
 			case ui.KeyEnd:
-				onChange(SpeedMax)
+				selectSpeedSmooth(SpeedMax)
 				return true
 			}
 			return false
@@ -376,41 +695,65 @@ func renderSpeedTickScrubber(getSpeed func() float64, onChange func(float64)) {
 		if r.W <= 0 || r.H <= 0 {
 			return
 		}
-		glowBoost := max(0, min(1, scrubberHover.Peek()))
+		hoverAmt := max(float32(0), min(float32(1), scrubberHover.Peek()))
+		dragAmt := max(float32(0), min(float32(1), dragGlow.Peek()))
+		glowBoost := max(hoverAmt*0.5, dragAmt)
 
 		trackY := r.Y + (r.H-speedScrubberH)/2
 		const (
-			tickW = float32(3.0)
-			tickH = float32(36.0)
+			tickW      = float32(2.5)
+			minorTickH = float32(30.0)
+			majorTickH = float32(36.0)
 		)
-		tickY := r.Y + (r.H-tickH)/2
-		tickColor := s.RGBA(255, 255, 255, 0.16+0.04*glowBoost)
 
-		// 1. Evenly spaced vertical rounded tick bars across the full track width
+		// 1. Evenly spaced vertical rounded tick bars with subtle major marks & hover proximity glow
 		if speedScrubberTicks > 1 && r.W > tickW {
 			span := r.W - tickW
+			pointerLocalX := hoverX
 			for i := 0; i < speedScrubberTicks; i++ {
 				tx := r.X + span*float32(i)/float32(speedScrubberTicks-1)
-				p.Fill(ui.Rect{X: tx, Y: tickY, W: tickW, H: tickH}, tickColor, tickW/2)
+				isMajor := i%10 == 0 // exact alignment with 0.5x, 1x, 1.5x, 2x, 3x
+
+				baseH := minorTickH
+				baseAlpha := float32(0.16)
+				if isMajor {
+					baseH = majorTickH
+					baseAlpha = 0.27
+				}
+
+				prox := float32(0)
+				if hasHoverX && hoverAmt > 0.001 {
+					dist := (tx + tickW/2) - (r.X + pointerLocalX)
+					prox = float32(math.Exp(-float64(dist*dist)/(2.0*26.0*26.0))) * hoverAmt
+				}
+
+				tickH := min(speedScrubberH, baseH+2.5*prox)
+				tickY := r.Y + (r.H-tickH)/2
+				alpha := min(float32(0.62), baseAlpha+0.03*hoverAmt+0.26*prox)
+				p.Fill(ui.Rect{X: tx, Y: tickY, W: tickW, H: tickH}, s.RGBA(255, 255, 255, alpha), tickW/2)
 			}
 		}
 
-		// 2. Glowing vibrant periwinkle/violet pill smoothly gliding from left edge to current speed position
+		// 2. Signature Apple System Blue luminous filled scrubber pill (#0A84FF -> #389BFF)
 		pos := max(float32(0), min(float32(1), pillPos.Peek()))
 		pillW := max(speedScrubberMinW, min(r.W, r.W*pos))
 		pillRect := ui.Rect{X: r.X, Y: trackY, W: pillW, H: speedScrubberH}
-		const pillRadius = float32(12)
+		const pillRadius = float32(11)
 
-		p.Shadow(pillRect, pillRadius, 0, 4, 16+4*glowBoost, 0, s.RGBA(134, 120, 255, 0.48+0.12*glowBoost))
-		p.Shadow(pillRect, pillRadius, 0, 0, 6+2*glowBoost, 0, s.RGBA(139, 123, 255, 0.28+0.10*glowBoost))
-		p.FillGradient(pillRect, speedPillGradient, pillRadius)
+		accent := ui.Untrack(getAccent)
+		pillGrad := ui.LinearGradient{From: accent, To: speedAccentBlueLight, Angle: 90}
 
-		// 3. Crisp vertical white capsule handle inset ~10px from the pill's right edge
+		p.Shadow(pillRect, pillRadius, 0, 3, 14+6*glowBoost, 0, s.RGBA(accent.R, accent.G, accent.B, 0.36+0.20*glowBoost))
+		p.Shadow(pillRect, pillRadius, 0, 0, 5+3*glowBoost, 0, s.RGBA(56, 155, 255, 0.22+0.18*glowBoost))
+		p.FillGradient(pillRect, pillGrad, pillRadius)
+		p.InsetShadow(pillRect, pillRadius, 0, 1, 0.5, 0, s.RGBA(255, 255, 255, 0.24))
+
+		// 3. Crisp white vertical indicator capsule inside right edge (16px -> 20px on hover/drag)
 		const (
 			handleW     = float32(3.0)
-			handleH     = float32(16.0)
 			handleInset = float32(10.0)
 		)
+		handleH := float32(16.0) + 4.0*max(hoverAmt, dragAmt)
 		handleX := pillRect.X + pillRect.W - handleInset - handleW
 		if handleX < pillRect.X+4 {
 			handleX = pillRect.X + (pillRect.W-handleW)/2
@@ -421,50 +764,62 @@ func renderSpeedTickScrubber(getSpeed func() float64, onChange func(float64)) {
 			W: handleW,
 			H: handleH,
 		}
+		if dragAmt > 0.01 {
+			p.Shadow(handleRect, handleW/2, 0, 0, 6*dragAmt, 0, s.RGBA(255, 255, 255, 0.55*dragAmt))
+		}
 		p.Fill(handleRect, s.RGB(255, 255, 255), handleW/2)
 	})
 
 	ui.Effect(func() {
 		_ = pillPos.Get()
 		_ = scrubberHover.Get()
+		_ = dragGlow.Get()
 		scrubber.Repaint()
 	})
 }
 
-func renderSpeedScaleLabels() {
-	// Inner content width is speedPopoverWidth - 2*speedPopoverPad = 292px.
+func renderSpeedScaleLabels(getDisplaySpeed func() float64) {
+	// Inner content width is speedPopoverWidth - 2*speedPopoverPad = 296px.
 	// Place the 5 scale labels aligned directly to 0%, 25%, 50%, 75%, 100%.
 	innerW := speedPopoverWidth - 2*speedPopoverPad
 	ui.Box().
 		Style(s.Of(s.Width(s.Fill), s.Height(18))).
 		Children(func() {
 			for i, mark := range SpeedScaleMarks {
+				m := mark
+				idx := i
 				attrs := []s.Attr{
 					s.Position(s.Absolute),
 					s.Top(0),
-					s.FontSize(12.5),
+					s.FontSize(12),
 					s.FontFeatures("tnum"),
-					s.TextColor(s.RGBA(255, 255, 255, 0.65)),
 					s.NoWrap(true),
 				}
-				switch i {
+				switch idx {
 				case 0:
 					attrs = append(attrs, s.Left(0))
 				case len(SpeedScaleMarks) - 1:
 					attrs = append(attrs, s.Right(0))
 				default:
-					centerX := innerW * float32(mark.Pos)
-					estHalfW := float32(len(mark.Label)) * 3.5
+					centerX := innerW * float32(m.Pos)
+					estHalfW := float32(len(m.Label)) * 3.4
 					attrs = append(attrs, s.Left(max(0, centerX-estHalfW)))
 				}
-				ui.Text(mark.Label).Style(s.Of(attrs...))
+				ui.Text(m.Label).
+					Style(s.Of(attrs...)).
+					Style(s.Dynamic(func() s.Attr {
+						if math.Abs(getDisplaySpeed()-m.Speed) < 0.01 {
+							return s.Of(s.TextColor(s.RGBA(255, 255, 255, 0.94)), s.FontWeight(s.Medium))
+						}
+						return s.TextColor(s.RGBA(255, 255, 255, 0.56))
+					}))
 			}
 		})
 }
 
-func renderSpeedPresetPill(preset float64, label string, getSpeed func() float64, onSelect func(float64)) {
+func renderSpeedPresetPill(preset float64, label string, getDisplaySpeed func() float64, onSelect func(float64)) {
 	isActive := func() bool {
-		return math.Abs(getSpeed()-preset) < 0.01
+		return math.Abs(getDisplaySpeed()-preset) < 0.01
 	}
 
 	ui.ButtonBase().
@@ -472,26 +827,29 @@ func renderSpeedPresetPill(preset float64, label string, getSpeed func() float64
 		Style(s.Of(
 			s.Grow(1),
 			s.Basis(0),
-			s.Height(36),
-			s.Radius(18),
+			s.Height(34),
+			s.Radius(17),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11)), s.BorderColor(speedPresetHoverRim)),
-			s.Pressed(s.Scale(0.96), s.Background(s.RGBA(255, 255, 255, 0.16))),
 			ui.Animate(speedBtnTransition),
 		)).
 		Style(s.Dynamic(func() s.Attr {
-			bg := s.RGBA(255, 255, 255, 0.05)
-			border := speedPresetBorder
 			if isActive() {
-				bg = s.RGBA(139, 123, 255, 0.09)
-				border = speedPresetActiveRim
+				return s.Of(
+					s.Background(speedPresetActiveBg),
+					s.BorderWidth(1),
+					s.BorderColor(speedPresetActiveRim),
+					s.Hover(s.Background(speedPresetActiveHover), s.BorderColor(speedPresetActiveRimHv)),
+					s.Pressed(s.Scale(0.95), s.Background(speedPresetActiveHover)),
+				)
 			}
 			return s.Of(
-				s.Background(bg),
+				s.Background(speedPresetRestingBg),
 				s.BorderWidth(1),
-				s.BorderColor(border),
+				s.BorderColor(speedPresetBorder),
+				s.Hover(s.Background(speedPresetHoverBg), s.BorderColor(speedPresetHoverBorder)),
+				s.Pressed(s.Scale(0.95), s.Background(speedPresetPressedBg)),
 			)
 		})).
 		OnClick(func() {
@@ -499,15 +857,20 @@ func renderSpeedPresetPill(preset float64, label string, getSpeed func() float64
 		}).
 		Children(func() {
 			ui.Text(label).Style(s.Dynamic(func() s.Attr {
-				col := s.RGB(255, 255, 255)
 				if isActive() {
-					col = speedAccentViolet
+					return s.Of(
+						s.FontSize(13.5),
+						s.FontWeight(s.Bold),
+						s.FontFeatures("tnum"),
+						s.TextColor(speedActiveTextBlue),
+						s.NoWrap(true),
+					)
 				}
 				return s.Of(
-					s.FontSize(14),
+					s.FontSize(13.5),
 					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
-					s.TextColor(col),
+					s.TextColor(s.RGBA(255, 255, 255, 0.92)),
 					s.NoWrap(true),
 				)
 			}))

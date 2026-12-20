@@ -2,6 +2,7 @@ package mainwin
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 )
@@ -200,12 +202,6 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 	if got := FormatCinemaSpeed(1.25); got != "1.25x" {
 		t.Fatalf("FormatCinemaSpeed(1.25) = %q, want 1.25x", got)
 	}
-	if got := FormatCinemaAspect(""); got != "画面比例" {
-		t.Fatalf("FormatCinemaAspect(\"\") = %q, want 画面比例", got)
-	}
-	if got := FormatCinemaAspect("16:9"); got != "16:9" {
-		t.Fatalf("FormatCinemaAspect(\"16:9\") = %q, want 16:9", got)
-	}
 
 	mw, core, cfg, sidebars := newTestMainWindow(t)
 	_ = cfg.Set(config.KeyControlBarAutoHideTimeout, 0.4)
@@ -232,31 +228,37 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 	if !tt.HasText("00:00:04") || !tt.HasText("00:07:26") {
 		t.Fatalf("expected 00:00:04 and 00:07:26, texts=%v", tt.Texts())
 	}
-	if !tt.HasText("1.0x") || !tt.HasText("画面比例") {
-		t.Fatalf("expected 1.0x and 画面比例 in left group, texts=%v", tt.Texts())
+	if !tt.HasText("1.0x") {
+		t.Fatalf("expected 1.0x in left group, texts=%v", tt.Texts())
+	}
+	if tt.HasText("画面比例") {
+		t.Fatalf("expected no 画面比例 button in cinema bottom bar, texts=%v", tt.Texts())
 	}
 
-	// 2. Row 2 layout geometry: Play/Pause mathematically centered horizontally
+	// 2. Row 2 layout geometry: Play/Pause mathematically centered horizontally; left zone has only Speaker + Speed
 	playBox, okP := tt.Find("Play or Pause")
 	muteBox, okM := tt.Find("Toggle Mute")
 	speedBox, okS := tt.Find("Playback Speed")
-	aspectBox, okA := tt.Find("Aspect Ratio")
+	_, okA := tt.Find("Aspect Ratio")
 	audioBox, okAu := tt.Find("Audio")
 	subBox, okSu := tt.Find("Subtitles")
 	fsBox, okFS := tt.Find("Full Screen")
-	if !okP || !okM || !okS || !okA || !okAu || !okSu || !okFS {
-		t.Fatalf("missing Row 2 controls: play=%v mute=%v speed=%v aspect=%v audio=%v sub=%v fs=%v",
-			okP, okM, okS, okA, okAu, okSu, okFS)
+	if !okP || !okM || !okS || !okAu || !okSu || !okFS {
+		t.Fatalf("missing Row 2 controls: play=%v mute=%v speed=%v audio=%v sub=%v fs=%v",
+			okP, okM, okS, okAu, okSu, okFS)
+	}
+	if okA {
+		t.Fatal("expected Aspect Ratio button removed from cinema bottom playback bar")
 	}
 	barCenterX := barBox.X + barBox.W/2
 	playCenterX := playBox.X + playBox.W/2
 	if math.Abs(float64(playCenterX-barCenterX)) > 1.0 {
 		t.Fatalf("expected Play/Pause mathematically centered (barCenter=%.1f, playCenter=%.1f)", barCenterX, playCenterX)
 	}
-	if !(muteBox.X < speedBox.X && speedBox.X < aspectBox.X && aspectBox.X < playBox.X &&
+	if !(muteBox.X < speedBox.X && speedBox.X < playBox.X &&
 		playBox.X < audioBox.X && audioBox.X < subBox.X && subBox.X < fsBox.X) {
-		t.Fatalf("unexpected horizontal ordering in Row 2: mute=%.1f speed=%.1f aspect=%.1f play=%.1f audio=%.1f sub=%.1f fs=%.1f",
-			muteBox.X, speedBox.X, aspectBox.X, playBox.X, audioBox.X, subBox.X, fsBox.X)
+		t.Fatalf("unexpected horizontal ordering in Row 2: mute=%.1f speed=%.1f play=%.1f audio=%.1f sub=%.1f fs=%.1f",
+			muteBox.X, speedBox.X, playBox.X, audioBox.X, subBox.X, fsBox.X)
 	}
 
 	// 3. Hover speaker opens volume popover with Volume slider
@@ -304,29 +306,7 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 		t.Fatal("expected speed popover closed after clicking Playback Speed toggle")
 	}
 
-	// 5. Aspect ratio popover lists presets and 裁剪… enters interactive crop
-	if err := tt.Click("Aspect Ratio"); err != nil {
-		t.Fatalf("click Aspect Ratio: %v", err)
-	}
-	if !mw.aspectPopoverOpen.Peek() {
-		t.Fatal("expected aspect ratio popover open")
-	}
-	for _, want := range []string{"默认", "16:9", "4:3", "16:10", "21:9", "1:1", "裁剪…"} {
-		if !tt.HasText(want) {
-			t.Fatalf("expected aspect ratio option %q in popover, texts=%v", want, tt.Texts())
-		}
-	}
-	if err := tt.Click("裁剪…"); err != nil {
-		t.Fatalf("click 裁剪…: %v", err)
-	}
-	if !mw.cropActiveSig.Peek() || mw.aspectPopoverOpen.Peek() {
-		t.Fatalf("expected interactive crop active and aspect popover closed, crop=%v popover=%v",
-			mw.cropActiveSig.Peek(), mw.aspectPopoverOpen.Peek())
-	}
-	mw.ExitInteractiveCrop(false)
-	tt.Frame()
-
-	// 6. Right-group icons toggle Audio sidebar, Subtitles sidebar, and Fullscreen
+	// 5. Right-group icons toggle Audio sidebar, Subtitles sidebar, and Fullscreen
 	if err := tt.Click("Audio"); err != nil {
 		t.Fatalf("click Audio: %v", err)
 	}
@@ -686,10 +666,13 @@ func TestInitialVideoBoundsTitlebarAndCinemaOSCLayout(t *testing.T) {
 		t.Fatalf("expected full-width Bottom Playback Controls width 800, got %.1f", oscBox.W)
 	}
 
-	for _, label := range []string{"Toggle Mute", "Playback Speed", "Aspect Ratio", "Play or Pause", "Audio", "Subtitles", "Full Screen"} {
+	for _, label := range []string{"Toggle Mute", "Playback Speed", "Play or Pause", "Audio", "Subtitles", "Full Screen"} {
 		if _, found := tt.Find(label); !found {
 			t.Fatalf("expected %q inside cinema bottom OSC", label)
 		}
+	}
+	if _, found := tt.Find("Aspect Ratio"); found {
+		t.Fatal("expected Aspect Ratio not present inside cinema bottom OSC")
 	}
 }
 
@@ -905,6 +888,268 @@ func TestSidebarMouseWheelAndTrackpadScrollNotSwallowedByMainWindow(t *testing.T
 		t.Fatalf("expected scroll over Video Stage not to move sidebar scroll position, before=%.1f after=%.1f",
 			topAfterWheel.Y, topAfterVideoScroll.Y)
 	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+type stubSpeedMPVBackend struct {
+	speeds []float64
+	onSet  func(prop string, val any)
+	closed chan struct{}
+}
+
+func (b *stubSpeedMPVBackend) Start() error                             { return nil }
+func (b *stubSpeedMPVBackend) Get(string, mpv.Format) (any, error)      { return nil, nil }
+func (b *stubSpeedMPVBackend) Observe(uint64, string, mpv.Format) error { return nil }
+func (b *stubSpeedMPVBackend) Unobserve(uint64) error                   { return nil }
+func (b *stubSpeedMPVBackend) Command([]string, uint64, bool) error     { return nil }
+func (b *stubSpeedMPVBackend) CommandString(string) error               { return nil }
+func (b *stubSpeedMPVBackend) Poll(d time.Duration) (mpv.Event, error) {
+	select {
+	case <-b.closed:
+		return mpv.Event{Type: mpv.EventShutdown}, nil
+	case <-time.After(d):
+		return mpv.Event{}, nil
+	}
+}
+func (b *stubSpeedMPVBackend) Wake()                             {}
+func (b *stubSpeedMPVBackend) AddHook(uint64, string, int) error { return nil }
+func (b *stubSpeedMPVBackend) ContinueHook(uint64) error         { return nil }
+func (b *stubSpeedMPVBackend) Close() {
+	select {
+	case <-b.closed:
+	default:
+		close(b.closed)
+	}
+}
+func (b *stubSpeedMPVBackend) Set(prop string, _ mpv.Format, val any) error {
+	if prop == "speed" {
+		if v, ok := val.(float64); ok {
+			b.speeds = append(b.speeds, v)
+		}
+	}
+	if b.onSet != nil {
+		b.onSet(prop, val)
+	}
+	return nil
+}
+
+func TestCinemaPopoversMutualExclusionAndSpeedWheelScroll(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatalf("open in-memory config: %v", err)
+	}
+	_ = cfg.Set(config.KeyVerticalScrollAction, config.ScrollActionVolume)
+
+	var core *player.Core
+	backend := &stubSpeedMPVBackend{closed: make(chan struct{})}
+	backend.onSet = func(prop string, val any) {
+		if core == nil {
+			return
+		}
+		switch prop {
+		case "speed":
+			if v, ok := val.(float64); ok {
+				core.Info.Update(func(s *player.Snapshot) { s.Speed = v })
+			}
+		case "volume":
+			if v, ok := val.(float64); ok {
+				core.Info.Update(func(s *player.Snapshot) { s.Volume = v })
+			}
+		}
+	}
+	mpvCtrl := mpv.NewController(backend)
+	if err := mpvCtrl.Start(); err != nil {
+		t.Fatalf("start stub mpv controller: %v", err)
+	}
+	t.Cleanup(mpvCtrl.Shutdown)
+	core = player.NewCore(1, player.CoreDeps{Config: cfg, MPV: mpvCtrl})
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.State = model.StatePlaying
+		snap.Title = "DemoClip.mp4"
+		snap.Position = 30
+		snap.Duration = 120
+		snap.Volume = 80
+		snap.Speed = 1.0
+		snap.VideoWidth = 1920
+		snap.VideoHeight = 1080
+	})
+
+	sidebars := newStubSidebarHost()
+	mw := New(core, cfg, sidebars, appuib.AppActions{})
+	t.Cleanup(mw.Close)
+
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+
+	assertOpenPopovers := func(wantVol, wantSpeed bool, step string) {
+		t.Helper()
+		gotVol := mw.volumePopoverOpen.Peek()
+		gotSpeed := mw.speedPopoverOpen.Peek()
+		if gotVol != wantVol || gotSpeed != wantSpeed {
+			t.Fatalf("%s: popovers (vol=%v, speed=%v), want (%v, %v)",
+				step, gotVol, gotSpeed, wantVol, wantSpeed)
+		}
+	}
+
+	muteBox, okM := tt.Find("Toggle Mute")
+	speedBox, okS := tt.Find("Playback Speed")
+	if !okM || !okS {
+		t.Fatalf("missing OSC controls: mute=%v speed=%v", okM, okS)
+	}
+	if _, okA := tt.Find("Aspect Ratio"); okA {
+		t.Fatal("expected no Aspect Ratio button in cinema OSC bar")
+	}
+
+	// 1. Mutual exclusion between Volume and Speed popovers.
+	tt.MoveTo(ui.Point{X: muteBox.X + muteBox.W/2, Y: muteBox.Y + muteBox.H/2})
+	assertOpenPopovers(true, false, "hover speaker")
+
+	if err := tt.Click("Playback Speed"); err != nil {
+		t.Fatalf("click Playback Speed: %v", err)
+	}
+	assertOpenPopovers(false, true, "click speed closes volume")
+
+	// Moving cursor across speaker while speed popover is open must not open volume popover.
+	tt.MoveTo(ui.Point{X: muteBox.X + muteBox.W/2, Y: muteBox.Y + muteBox.H/2})
+	assertOpenPopovers(false, true, "hover speaker while speed open")
+
+	// 2. Scrolling over the open Speed Popover + click-to-reset 1x works end-to-end.
+	menuRect, ok := tt.Find("Speed Menu")
+	if !ok {
+		t.Fatal("Speed Menu not found")
+	}
+	tt.Wheel(ui.Point{X: menuRect.X + 24, Y: menuRect.Y + 24}, 0, -40, false, 0)
+	tt.Frame()
+	if math.Abs(core.Info.Snapshot().Speed-1.05) > 1e-6 {
+		t.Fatalf("expected wheel over Speed Menu to nudge speed to 1.05, got %v", core.Info.Snapshot().Speed)
+	}
+	if err := tt.Click("Reset Speed to 1x"); err != nil {
+		t.Fatalf("click Reset Speed to 1x: %v", err)
+	}
+	tt.Frame()
+	if math.Abs(core.Info.Snapshot().Speed-1.0) > 1e-6 {
+		t.Fatalf("expected Reset Speed to 1x to restore 1.0, got %v", core.Info.Snapshot().Speed)
+	}
+
+	// Close Speed Popover and confirm zero idle animation ticks once settled.
+	if err := tt.Click("Playback Speed"); err != nil {
+		t.Fatalf("close Playback Speed: %v", err)
+	}
+	assertOpenPopovers(false, false, "toggle speed closed")
+	tt.Advance(500 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected zero idle animation ticks after speed popover closes")
+	}
+
+	// 3. Trackpad/mouse-wheel scrolling directly over the 1.0x trigger button nudges speed cleanly
+	// without leaking to video-stage volume scrolling.
+	speedPt := ui.Point{X: speedBox.X + speedBox.W/2, Y: speedBox.Y + speedBox.H/2}
+	volBefore := core.Info.Snapshot().Volume
+	tt.Wheel(speedPt, 0, -10, true, 0)
+	tt.Wheel(speedPt, 0, -10, true, 0)
+	if math.Abs(core.Info.Snapshot().Speed-1.0) > 1e-6 {
+		t.Fatalf("expected sub-threshold trackpad scroll over 1.0x button not to step yet, got %v", core.Info.Snapshot().Speed)
+	}
+	tt.Wheel(speedPt, 0, -10, true, 0)
+	tt.Frame()
+	if math.Abs(core.Info.Snapshot().Speed-1.05) > 1e-6 {
+		t.Fatalf("expected accumulated trackpad scroll over 1.0x button to reach 1.05, got %v", core.Info.Snapshot().Speed)
+	}
+	tt.Wheel(speedPt, 0, 40, false, 0)
+	tt.Frame()
+	if math.Abs(core.Info.Snapshot().Speed-1.0) > 1e-6 {
+		t.Fatalf("expected discrete wheel down over 1.0x button to return to 1.0, got %v", core.Info.Snapshot().Speed)
+	}
+	if math.Abs(core.Info.Snapshot().Volume-volBefore) > 1e-6 {
+		t.Fatalf("expected scrolling over 1.0x button not to alter volume: before=%v after=%v",
+			volBefore, core.Info.Snapshot().Volume)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	for _, ow := range tt.OwnedWrites() {
+		if !strings.Contains(ow, "livetext_overlay.go") {
+			t.Errorf("unexpected owned write: %s", ow)
+		}
+	}
+}
+
+func TestTitlebarTitleDeadCenterWithAsymmetricInsetsAndSidebar(t *testing.T) {
+	mw, core, _, sidebars := newTestMainWindow(t)
+	mw.goos = "darwin"
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.MediaTitle = "Interstellar.2014.4K.HDR.mkv"
+	})
+
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+	// Asymmetric macOS titlebar: 78px traffic lights on left vs 0px system inset (+~32px pin slot) on right.
+	tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 78, Right: 0, Bottom: 38})
+
+	assertTitleDeadCenter := func(label string, minLeftClearance float32) {
+		t.Helper()
+		headerBox, okH := tt.Find("Window Titlebar")
+		titleBox, okT := tt.Find("Window Title")
+		if !okH || !okT {
+			t.Fatalf("%s: missing header=%v title=%v", label, okH, okT)
+		}
+		headerCenterX := headerBox.X + headerBox.W/2
+		titleCenterX := titleBox.X + titleBox.W/2
+		if math.Abs(float64(titleCenterX-headerCenterX)) > 1.0 {
+			t.Fatalf("%s: title not mathematically centered: titleCenterX=%.2f headerCenterX=%.2f (header=%+v title=%+v)",
+				label, titleCenterX, headerCenterX, headerBox, titleBox)
+		}
+		if titleBox.X < headerBox.X+minLeftClearance-0.5 {
+			t.Fatalf("%s: title overlaps left traffic-light safe zone: titleX=%.2f minLeft=%.2f",
+				label, titleBox.X, headerBox.X+minLeftClearance)
+		}
+	}
+
+	// 1. Sidebar closed (960px full window), pin hidden -> dead-center at 480px.
+	assertTitleDeadCenter("macOS full window pin hidden", 78)
+
+	// 2. Pin button visible on right -> still dead-center at 480px.
+	mw.SetOnTop(true)
+	tt.Frame()
+	assertTitleDeadCenter("macOS full window pin visible", 78)
+
+	// 3. Long filename truncates cleanly while remaining dead-center and clearing both traffic lights and pin.
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.MediaTitle = "Very.Long.Cinematic.Demonstration.Movie.Title.2026.Remastered.2160p.HEVC.10bit.HDR10Plus.Atmos.mkv"
+	})
+	tt.Frame()
+	assertTitleDeadCenter("macOS long title truncation", 78)
+	pinBox, okPin := tt.Find("Float on Top")
+	titleBox, _ := tt.Find("Window Title")
+	if okPin && titleBox.X+titleBox.W > pinBox.X-2 {
+		t.Fatalf("long title overlaps right pin button: titleRight=%.2f pinX=%.2f", titleBox.X+titleBox.W, pinBox.X)
+	}
+
+	// 4. Right sidebar open (300px -> Video Stage is 660px): title stays dead-center over Video Stage (330px).
+	sidebars.Show(appuib.SidebarAudio)
+	tt.Frame()
+	headerBox, _ := tt.Find("Window Titlebar")
+	if math.Abs(float64(headerBox.W-660)) > 1.0 {
+		t.Fatalf("expected titlebar scoped to 660px Video Stage when sidebar open, got %.1f", headerBox.W)
+	}
+	assertTitleDeadCenter("macOS with right sidebar open", 78)
+
+	// 5. Windows/Linux asymmetric right controls (Left: 0, Right: 138 + App Menu on left) -> dead-center too.
+	sidebars.HideAll()
+	mw.goos = "windows"
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.MediaTitle = "Demo Clip"
+	})
+	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 0, Right: 138, Bottom: 32})
+	tt.Frame()
+	assertTitleDeadCenter("Windows asymmetric right controls", 32)
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)

@@ -164,7 +164,6 @@ type MainWindow struct {
 	controlsHovered   *ui.Signal[bool]
 	volumePopoverOpen *ui.Signal[bool]
 	speedPopoverOpen  *ui.Signal[bool]
-	aspectPopoverOpen *ui.Signal[bool]
 	osdVisibleSig     *ui.Signal[bool]
 	osdMsgSig         *ui.Signal[model.OSDMessage]
 	osdPosSig         *ui.Signal[components.OSDPosition]
@@ -230,7 +229,6 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		controlsHovered:   ui.NewSignal(false),
 		volumePopoverOpen: ui.NewSignal(false),
 		speedPopoverOpen:  ui.NewSignal(false),
-		aspectPopoverOpen: ui.NewSignal(false),
 		osdVisibleSig:     ui.NewSignal(false),
 		osdMsgSig:         ui.NewSignalFunc(model.OSDMessage{}, nil),
 		osdPosSig:         ui.NewSignal(components.OSDTopLeft),
@@ -842,14 +840,12 @@ func (w *MainWindow) palette() theme.Palette {
 
 func (w *MainWindow) anyOSCPopoverOpen() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Get()) ||
-		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Get()) ||
-		(w.aspectPopoverOpen != nil && w.aspectPopoverOpen.Get())
+		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Get())
 }
 
 func (w *MainWindow) anyOSCPopoverOpenPeek() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Peek()) ||
-		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek()) ||
-		(w.aspectPopoverOpen != nil && w.aspectPopoverOpen.Peek())
+		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek())
 }
 
 func (w *MainWindow) closeOSCPopovers() {
@@ -858,9 +854,6 @@ func (w *MainWindow) closeOSCPopovers() {
 	}
 	if w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek() {
 		w.speedPopoverOpen.Set(false)
-	}
-	if w.aspectPopoverOpen != nil && w.aspectPopoverOpen.Peek() {
-		w.aspectPopoverOpen.Set(false)
 	}
 }
 
@@ -1010,8 +1003,7 @@ func titleFromSnapshot(snap player.Snapshot) string {
 //     4. Dark-gradient Header + Cinema Bottom Control Bar + ThumbnailPeek + OSD + BufferIndicator + AdditionalInfo
 //     5. Right-edge playlist drag-reveal drop zone (when sidebar is closed)
 //   - Right (docked sibling, width = sidebarWidth when open) — Unified Right Sidebar (sidebars.RenderTrailing)
-//     Opening or drag-resizing the right sidebar smoothly shrinks/expands the left Video Stage to fill
-//     the remaining window width without overlapping the video or expanding the window.
+//     The sidebar can expand the window to preserve the video stage size.
 func (w *MainWindow) view() {
 	c := ui.Current()
 	w.mu.Lock()
@@ -1119,7 +1111,6 @@ func (w *MainWindow) view() {
 			}
 			return sz
 		})
-		w.trackDockedSidebar(c, stageSize)
 
 		videoStage.Children(func() {
 			// Layer 1: Edge-to-edge video surface inside Video Stage
@@ -1294,23 +1285,24 @@ func (w *MainWindow) view() {
 			}
 		})
 
-		// Right (docked sibling): Unified Right Sidebar — shrinks Video Stage when open & reflows live on drag-resize
+		// Right (docked sibling): Unified Right Sidebar.
 		if w.sidebars != nil {
-			ui.Box().
+			dock := ui.Box().
 				Label("Docked Right Sidebar").
 				Style(s.Dynamic(func() s.Attr {
 					// Keep at least 240px for the Video Stage even on very narrow windows
-					maxSide := max(float32(0), winSize.Get().Width-240)
+					maxSide := max(float32(0), winSize.Get().Width-minVideoStageWidth)
 					return s.Of(
 						s.Height(s.Fill),
 						s.Shrink(0),
 						s.MaxWidth(maxSide),
 						s.Overflow(s.Clip),
 					)
-				})).
-				Children(func() {
-					w.sidebars.RenderTrailing()
-				})
+				}))
+			w.trackDockedSidebar(c, dock.Size())
+			dock.Children(func() {
+				w.sidebars.RenderTrailing()
+			})
 		}
 	})
 }

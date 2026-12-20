@@ -60,6 +60,41 @@ func TestSpeedPopoverMathAndFormatting(t *testing.T) {
 		t.Errorf("TrackPosToSpeed(1.5) = %v, want 3.0", got)
 	}
 
+	// Soft magnetic pull within ~1.5% of every landmark + continuous tracking outside magnetic zones
+	for _, lm := range SpeedPresets {
+		lmPos := SpeedToTrackPos(lm)
+		// Slightly off landmark inside SpeedMagneticRadius -> snaps cleanly to lm
+		probe := min(1.0, max(0.0, lmPos+0.008))
+		if lm == SpeedMax {
+			probe = lmPos - 0.008
+		}
+		gotSpeed, visPos, snapped := TrackPosToSpeedMagnetic(probe)
+		if !snapped || math.Abs(gotSpeed-lm) > 1e-6 {
+			t.Errorf("TrackPosToSpeedMagnetic(%.4f near %v) = (%.2f, %.4f, %v), want snapped to %v",
+				probe, lm, gotSpeed, visPos, snapped, lm)
+		}
+		// Visual position should be gently pulled closer to lmPos than raw probe
+		if math.Abs(visPos-lmPos) >= math.Abs(probe-lmPos) {
+			t.Errorf("expected magnetic pull closer to %.4f: probe=%.4f visPos=%.4f", lmPos, probe, visPos)
+		}
+	}
+
+	// Continuity at magnetic zone boundary (zero jump when leaving magnetic zone)
+	boundary := 0.25 + SpeedMagneticRadius
+	_, visAtBoundary, snappedAtBoundary := TrackPosToSpeedMagnetic(boundary)
+	if !snappedAtBoundary || math.Abs(visAtBoundary-boundary) > 1e-6 {
+		t.Errorf("expected C0 continuity at magnetic boundary: boundary=%.5f vis=%.5f snapped=%v",
+			boundary, visAtBoundary, snappedAtBoundary)
+	}
+
+	// Outside magnetic zone: visualPos tracks pointer continuously with zero discrete stepping
+	freePos := 0.303
+	gotSpeed, visPos, snapped := TrackPosToSpeedMagnetic(freePos)
+	if snapped || math.Abs(visPos-freePos) > 1e-6 || math.Abs(gotSpeed-1.10) > 1e-6 {
+		t.Errorf("TrackPosToSpeedMagnetic(%.3f) = (%.2f, %.4f, %v), want (1.10, 0.303, false)",
+			freePos, gotSpeed, visPos, snapped)
+	}
+
 	// FormatSpeedValue strips trailing .0 while keeping meaningful decimals
 	formatCases := []struct {
 		in   float64
@@ -79,6 +114,78 @@ func TestSpeedPopoverMathAndFormatting(t *testing.T) {
 		if got := FormatSpeedValue(tc.in); got != tc.want {
 			t.Errorf("FormatSpeedValue(%v) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestSpeedWheelAccumulator(t *testing.T) {
+	var acc SpeedWheelAccumulator
+	now := time.Unix(1000, 0)
+	speed := 1.0
+
+	// Fine trackpad micro-deltas below threshold accumulate without premature stepping.
+	for i := 0; i < 3; i++ {
+		now = now.Add(16 * time.Millisecond)
+		next, ok := acc.Apply(ui.ScrollEvent{DY: -8, Precise: true}, speed, now)
+		if ok || next != 1.0 {
+			t.Fatalf("micro-scroll #%d should accumulate silently: got (%v, %v)", i, next, ok)
+		}
+	}
+	// 4th micro-delta crosses 28 DIP threshold -> +0.05x
+	now = now.Add(16 * time.Millisecond)
+	next, ok := acc.Apply(ui.ScrollEvent{DY: -8, Precise: true}, speed, now)
+	if !ok || math.Abs(next-1.05) > 1e-6 {
+		t.Fatalf("expected +0.05x after crossing trackpad threshold, got (%v, %v)", next, ok)
+	}
+	speed = next
+
+	// Kinetic momentum events from trackpad flicks must not cause runaway speed jumps.
+	now = now.Add(16 * time.Millisecond)
+	if mNext, mOK := acc.Apply(ui.ScrollEvent{DY: -200, Precise: true, Momentum: true}, speed, now); mOK || mNext != speed {
+		t.Fatalf("expected momentum event ignored, got (%v, %v)", mNext, mOK)
+	}
+
+	// Direction reversal clears positive residual immediately.
+	now = now.Add(16 * time.Millisecond)
+	acc.Apply(ui.ScrollEvent{DY: -15, Precise: true}, speed, now)
+	now = now.Add(16 * time.Millisecond)
+	if rNext, rOK := acc.Apply(ui.ScrollEvent{DY: 20, Precise: true}, speed, now); rOK || rNext != speed {
+		t.Fatalf("expected residual cleared on direction reversal, got (%v, %v)", rNext, rOK)
+	}
+	now = now.Add(16 * time.Millisecond)
+	next, ok = acc.Apply(ui.ScrollEvent{DY: 12, Precise: true}, speed, now)
+	if !ok || math.Abs(next-1.0) > 1e-6 {
+		t.Fatalf("expected -0.05x after continued downward scroll, got (%v, %v)", next, ok)
+	}
+	speed = next
+
+	// Idle gap > 350ms clears residual delta cleanly.
+	now = now.Add(16 * time.Millisecond)
+	acc.Apply(ui.ScrollEvent{DY: -20, Precise: true}, speed, now)
+	now = now.Add(500 * time.Millisecond)
+	if gNext, gOK := acc.Apply(ui.ScrollEvent{DY: -10, Precise: true}, speed, now); gOK || gNext != speed {
+		t.Fatalf("expected stale residual cleared after idle gap, got (%v, %v)", gNext, gOK)
+	}
+
+	// Discrete mouse wheel notch (40 DIPs) nudges cleanly by +0.05x, and Shift nudges by +0.10x.
+	now = now.Add(20 * time.Millisecond)
+	next, ok = acc.Apply(ui.ScrollEvent{DY: -40, Precise: false}, speed, now)
+	if !ok || math.Abs(next-1.05) > 1e-6 {
+		t.Fatalf("expected discrete mouse wheel notch +0.05x, got (%v, %v)", next, ok)
+	}
+	speed = next
+
+	now = now.Add(20 * time.Millisecond)
+	next, ok = acc.Apply(ui.ScrollEvent{DY: -40, Precise: false, Mods: ui.Shift}, speed, now)
+	if !ok || math.Abs(next-1.15) > 1e-6 {
+		t.Fatalf("expected Shift+wheel notch +0.10x, got (%v, %v)", next, ok)
+	}
+
+	// Clamps at bounds without spurious change reports.
+	if cNext, cOK := acc.Apply(ui.ScrollEvent{DY: -40, Precise: false}, SpeedMax, now.Add(20*time.Millisecond)); cOK || cNext != SpeedMax {
+		t.Fatalf("expected clamp at SpeedMax without change, got (%v, %v)", cNext, cOK)
+	}
+	if cNext, cOK := acc.Apply(ui.ScrollEvent{DY: 40, Precise: false}, SpeedMin, now.Add(40*time.Millisecond)); cOK || cNext != SpeedMin {
+		t.Fatalf("expected clamp at SpeedMin without change, got (%v, %v)", cNext, cOK)
 	}
 }
 
@@ -147,15 +254,158 @@ func TestSpeedPopoverRenderScrubAndAllNinePresets(t *testing.T) {
 		t.Fatalf("dragging to right edge: got speed=%v, want 3.0", speed.Peek())
 	}
 
-	// Verify smooth preset glide animation settles cleanly with zero residual ticks
+	// Verify smooth preset glide animation settles cleanly with zero idle animation ticks
 	if err := tt.Click("1.5x"); err != nil {
 		t.Fatalf("click 1.5x for glide check: %v", err)
 	}
-	tt.Advance(500 * time.Millisecond)
+	tt.Advance(600 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected zero idle animation ticks after popover and pill glide settle")
+	}
 
-	// Verify clean render & reactive hygiene
-	if img := tt.Image(); img == nil {
+	// Verify rendered frame uses Apple System Blue palette (no clashing violet/purple pixels)
+	img := tt.Image()
+	if img == nil {
 		t.Fatal("expected non-nil rendered frame")
+	}
+	bluePixels := 0
+	violetPixels := 0
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			if c.B > 180 && c.G > 95 && c.R < 90 {
+				bluePixels++
+			}
+			if c.R > 125 && c.B > 200 && c.G < 130 {
+				violetPixels++
+			}
+		}
+	}
+	if bluePixels == 0 {
+		t.Fatal("expected Apple System Blue accent pixels in rendered SpeedPopover")
+	}
+	if violetPixels > 0 {
+		t.Fatalf("expected zero legacy violet pixels in rendered SpeedPopover, found %d", violetPixels)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestSpeedPopoverContinuousDragDeduplicationResetAndWheel(t *testing.T) {
+	speed := ui.NewSignal(1.0)
+	open := ui.NewSignal(true)
+	var emitted []float64
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Padding(20)).Children(func() {
+			anchor := ui.ButtonBase().Label("Speed Trigger").OnClick(func() {
+				open.Set(!open.Peek())
+			})
+			anchor.Children(func() { ui.Text("1.0x") })
+
+			ui.PopoverBase(anchor, open, func(panel ui.Element) {
+				SpeedPopoverContent(panel, SpeedPopoverProps{
+					Speed: speed.Get,
+					OnSpeedChange: func(v float64) {
+						emitted = append(emitted, v)
+						speed.Set(v)
+					},
+				})
+			}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 10})
+		})
+	}, 420, 420)
+	t.Cleanup(tt.Close)
+
+	scrubber, ok := tt.Find("Playback Speed Scrubber")
+	if !ok {
+		t.Fatal("Playback Speed Scrubber not found")
+	}
+	midY := scrubber.Y + scrubber.H/2
+
+	// 1. Continuous drag with sub-step movements within the same 0.05x bucket must deduplicate OnSpeedChange.
+	emitted = nil
+	tt.Press(ui.Point{X: scrubber.X + scrubber.W*0.295, Y: midY}, 0) // 1.10x
+	tt.MoveTo(ui.Point{X: scrubber.X + scrubber.W*0.300, Y: midY})   // still 1.10x
+	tt.MoveTo(ui.Point{X: scrubber.X + scrubber.W*0.304, Y: midY})   // still 1.10x
+	tt.MoveTo(ui.Point{X: scrubber.X + scrubber.W*0.325, Y: midY})   // 1.15x
+	tt.MoveTo(ui.Point{X: scrubber.X + scrubber.W*0.328, Y: midY})   // still 1.15x
+	// Drag into magnetic zone of 1.5x (0.50 + 0.008 -> snaps cleanly to 1.5)
+	tt.MoveTo(ui.Point{X: scrubber.X + scrubber.W*0.508, Y: midY}) // 1.50x (magnetic)
+	tt.Release(ui.Point{X: scrubber.X + scrubber.W*0.508, Y: midY})
+
+	wantEmitted := []float64{1.10, 1.15, 1.50}
+	if len(emitted) != len(wantEmitted) {
+		t.Fatalf("expected deduplicated emissions %v, got %v", wantEmitted, emitted)
+	}
+	for i, w := range wantEmitted {
+		if math.Abs(emitted[i]-w) > 1e-6 {
+			t.Fatalf("emitted[%d] = %v, want %v (all=%v)", i, emitted[i], w, emitted)
+		}
+	}
+
+	// 2. Clicking the big numeric speed readout smoothly resets speed back to 1.0x.
+	if err := tt.Click("Reset Speed to 1x"); err != nil {
+		t.Fatalf("click Reset Speed to 1x: %v", err)
+	}
+	if math.Abs(speed.Peek()-1.0) > 1e-6 {
+		t.Fatalf("expected click on numeric readout to reset speed to 1.0, got %v", speed.Peek())
+	}
+	tt.Advance(500 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected zero idle ticks after click-to-reset glide settles")
+	}
+
+	// 3. Double-clicking the tick bar while at 2.0x smoothly glides back to 1.0x.
+	if err := tt.Click("2x"); err != nil {
+		t.Fatalf("click 2x: %v", err)
+	}
+	if math.Abs(speed.Peek()-2.0) > 1e-6 {
+		t.Fatalf("expected 2.0x before double-click, got %v", speed.Peek())
+	}
+	scrubberPt := ui.Point{X: scrubber.X + scrubber.W*0.75, Y: midY}
+	tt.ClickCount(scrubberPt, 1)
+	tt.ClickCount(scrubberPt, 2)
+	if math.Abs(speed.Peek()-1.0) > 1e-6 {
+		t.Fatalf("expected double-clicking scrubber to reset speed to 1.0, got %v", speed.Peek())
+	}
+	tt.Advance(500 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected zero idle ticks after double-click reset settles")
+	}
+
+	// 4. Trackpad/mouse-wheel scrolling anywhere over the Speed Popover nudges speed smoothly.
+	menuRect, ok := tt.Find("Speed Menu")
+	if !ok {
+		t.Fatal("Speed Menu not found")
+	}
+	menuPt := ui.Point{X: menuRect.X + 24, Y: menuRect.Y + 24} // header area outside scrubber
+	// Small precise trackpad deltas accumulate before stepping
+	tt.Wheel(menuPt, 0, -10, true, 0)
+	tt.Wheel(menuPt, 0, -10, true, 0)
+	if math.Abs(speed.Peek()-1.0) > 1e-6 {
+		t.Fatalf("expected sub-threshold trackpad scroll not to jump prematurely, got %v", speed.Peek())
+	}
+	tt.Wheel(menuPt, 0, -10, true, 0) // total 30 >= 28 -> +0.05x
+	if math.Abs(speed.Peek()-1.05) > 1e-6 {
+		t.Fatalf("expected accumulated trackpad scroll over popover to nudge to 1.05x, got %v", speed.Peek())
+	}
+	// Discrete wheel notch down -> back to 1.00x
+	tt.Wheel(menuPt, 0, 40, false, 0)
+	if math.Abs(speed.Peek()-1.0) > 1e-6 {
+		t.Fatalf("expected discrete wheel down over popover to nudge to 1.0x, got %v", speed.Peek())
+	}
+
+	// Hover off scrubber and settle: zero idle animations & clean reactivity.
+	tt.MoveTo(ui.Point{X: 5, Y: 5})
+	tt.Advance(500 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected zero idle animation ticks after pointer leaves popover")
 	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)

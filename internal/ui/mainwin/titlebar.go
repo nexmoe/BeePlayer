@@ -72,6 +72,23 @@ func TruncateMiddle(str string, maxRunes int) string {
 	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
 }
 
+// computeTitleSafePadding returns symmetric left/right horizontal safe padding so the
+// centered title layer's midpoint always equals headerWidth / 2 while guaranteeing long
+// titles never collide with macOS traffic lights, Windows/Linux window buttons, or
+// leading/trailing titlebar controls.
+func computeTitleSafePadding(layout TitlebarLayout, stageWidth float32) float32 {
+	leftReserved := layout.PadLeft
+	if layout.ShowMenuBtn {
+		leftReserved += 32 // 24px App Menu button + 8px clearance
+	}
+	rightReserved := layout.PadRight + 32 // 24px Float-on-Top pin button + 8px clearance
+	symPad := max(leftReserved, rightReserved)
+	if stageWidth > 0 {
+		symPad = min(symPad, max(float32(12), (stageWidth-64)/2))
+	}
+	return symPad
+}
+
 func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.Reader[ui.Size]) {
 	titlebarHovered := ui.NewSignal(false)
 
@@ -112,81 +129,111 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 
 	wrapper.Children(func() {
 		ui.Show(func() bool { return !w.isFullScreenSig.Get() }, func() {
-			ui.Row().
+			ui.Box().
+				Label("Window Titlebar").
 				DragWindow().
 				Style(s.Dynamic(func() s.Attr {
 					layout := ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
 					return s.Of(
 						s.Width(s.Fill),
 						s.Height(layout.Height),
-						s.Padding(0, layout.PadRight, 0, layout.PadLeft),
-						s.Align(s.Center),
-						s.Justify(s.SpaceBetween),
-						s.Gap(8),
 					)
 				})).
 				Children(func() {
-					// Leading slot: subtle app menu button on Windows/Linux (or spacer on macOS for symmetry)
-					ui.Row().Style(s.Of(s.Align(s.Center), s.MinWidth(28), s.Gap(4))).Children(func() {
-						if w.goos != "darwin" {
-							components.IconButton(components.IconButtonOptions{
-								Icon:       theme.Icon("menu"),
-								Label:      "App Menu",
-								Tooltip:    "Menu",
-								Size:       24,
-								IconSize:   14,
-								Borderless: true,
-								HitSlop:    4,
-								Palette:    w.palette,
-								OnClick: func() {
-									if w.actions.ShowAppContextMenu != nil {
-										w.actions.ShowAppContextMenu(w.Window())
-									}
-								},
-							})
-						}
-					})
-
-					// Centered white video title text
-					ui.Row().Style(s.Of(s.Grow(1), s.Justify(s.Center), s.Align(s.Center), s.Overflow(s.Clip))).Children(func() {
-						ui.Text(func() string {
-							raw := titleFromSnapshot(w.snapSig.Get())
+					// Layer 1: Full-width mathematically centered title text with symmetric safe padding
+					// so midpoint == headerWidth/2 regardless of asymmetric left/right window controls.
+					ui.Row().
+						PassThrough(true).
+						Style(s.Dynamic(func() s.Attr {
 							layout := ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
-							avail := winSize.Get().Width - layout.PadLeft - layout.PadRight - 80
-							if avail > 80 {
-								maxChars := max(12, int(avail/7.4))
-								if utf8.RuneCountInString(raw) > maxChars {
-									return TruncateMiddle(raw, maxChars)
+							symPad := computeTitleSafePadding(layout, winSize.Get().Width)
+							return s.Of(
+								s.Position(s.Absolute),
+								s.Top(0), s.Bottom(0), s.Left(0), s.Right(0),
+								s.Padding(0, symPad),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Overflow(s.Clip),
+							)
+						})).
+						Children(func() {
+							ui.Text(func() string {
+								raw := titleFromSnapshot(w.snapSig.Get())
+								layout := ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
+								symPad := computeTitleSafePadding(layout, winSize.Get().Width)
+								avail := winSize.Get().Width - 2*symPad
+								if avail > 60 {
+									maxChars := max(10, int(avail/7.4))
+									if utf8.RuneCountInString(raw) > maxChars {
+										return TruncateMiddle(raw, maxChars)
+									}
 								}
-							}
-							return raw
-						}).Style(s.Of(
-							s.FontSize(13),
-							s.FontWeight(s.Medium),
-							s.TextColor(s.RGBA(255, 255, 255, 0.94)),
-							s.SingleLine(true),
-						))
-					})
+								return raw
+							}).
+								Label("Window Title").
+								Style(s.Of(
+									s.FontSize(13),
+									s.FontWeight(s.Medium),
+									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+									s.SingleLine(true),
+								))
+						})
 
-					// Trailing slot: subtle pin-on-top button
-					ui.Row().Style(s.Of(s.Align(s.Center), s.Justify(s.End), s.MinWidth(28), s.Gap(4))).Children(func() {
-						ui.Show(func() bool {
-							return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
-						}, func() {
-							components.IconButton(components.IconButtonOptions{
-								Icon:       theme.Icon("pin"),
-								Label:      "Float on Top",
-								Tooltip:    "Float on Top",
-								Size:       24,
-								IconSize:   14,
-								Borderless: true,
-								HitSlop:    4,
-								ActiveFunc: w.isOnTopSig.Get,
-								Palette:    w.palette,
-								OnClick:    w.ToggleOnTop,
+					// Layer 2: Leading (Win/Linux menu) & Trailing (Float on Top) titlebar controls.
+					ui.Row().
+						PassThrough(true).
+						Style(s.Dynamic(func() s.Attr {
+							layout := ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
+							return s.Of(
+								s.Position(s.Absolute),
+								s.Top(0), s.Bottom(0), s.Left(0), s.Right(0),
+								s.Padding(0, layout.PadRight, 0, layout.PadLeft),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+							)
+						})).
+						Children(func() {
+							// Leading slot: subtle app menu button on Windows/Linux
+							ui.Row().PassThrough(true).Style(s.Of(s.Align(s.Center), s.MinWidth(28), s.Gap(4))).Children(func() {
+								if w.goos != "darwin" {
+									components.IconButton(components.IconButtonOptions{
+										Icon:       theme.Icon("menu"),
+										Label:      "App Menu",
+										Tooltip:    "Menu",
+										Size:       24,
+										IconSize:   14,
+										Borderless: true,
+										HitSlop:    4,
+										Palette:    w.palette,
+										OnClick: func() {
+											if w.actions.ShowAppContextMenu != nil {
+												w.actions.ShowAppContextMenu(w.Window())
+											}
+										},
+									})
+								}
+							})
+
+							// Trailing slot: subtle pin-on-top button
+							ui.Row().PassThrough(true).Style(s.Of(s.Align(s.Center), s.Justify(s.End), s.MinWidth(28), s.Gap(4))).Children(func() {
+								ui.Show(func() bool {
+									return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
+								}, func() {
+									components.IconButton(components.IconButtonOptions{
+										Icon:       theme.Icon("pin"),
+										Label:      "Float on Top",
+										Tooltip:    "Float on Top",
+										Size:       24,
+										IconSize:   14,
+										Borderless: true,
+										HitSlop:    4,
+										ActiveFunc: w.isOnTopSig.Get,
+										Palette:    w.palette,
+										OnClick:    w.ToggleOnTop,
+									})
+								})
 							})
 						})
-					})
 				})
 		})
 	})

@@ -3,10 +3,8 @@ package mainwin
 import (
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
-	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -33,37 +31,8 @@ var cinemaBtnTransition = &ui.Transition{
 	Pose:      true,
 }
 
-var cinemaPopoverAnim = s.Of(
-	ui.Animate(&ui.Transition{
-		Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.10}},
-		ExitDuration: 130 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Opacity:      true,
-		Pose:         true,
-		Flip:         true,
-	}),
-	s.Enter(s.Opacity(0), s.Scale(0.94), s.Y(8)),
-	s.Exit(s.Opacity(0), s.Scale(0.96), s.Y(4)),
-)
-
 // CinemaSpeedPresets lists the playback speeds exposed in the cinema speed popover.
 var CinemaSpeedPresets = components.SpeedPresets
-
-// CinemaAspectPreset describes one aspect-ratio choice in the cinema aspect popover.
-type CinemaAspectPreset struct {
-	Label string
-	Value string
-}
-
-// CinemaAspectPresets lists the aspect-ratio presets exposed in the cinema aspect popover.
-var CinemaAspectPresets = []CinemaAspectPreset{
-	{Label: "默认", Value: "-1"},
-	{Label: "16:9", Value: "16:9"},
-	{Label: "4:3", Value: "4:3"},
-	{Label: "16:10", Value: "16:10"},
-	{Label: "21:9", Value: "21:9"},
-	{Label: "1:1", Value: "1:1"},
-}
 
 // FormatCinemaTime formats seconds as fixed-width HH:MM:SS (e.g. "00:00:04", "00:07:26").
 func FormatCinemaTime(sec float64) string {
@@ -104,16 +73,6 @@ func FormatCinemaSpeed(speed float64) string {
 	return fmt.Sprintf("%.2fx", rounded)
 }
 
-// FormatCinemaAspect formats the active aspect ratio label ("画面比例" when default, or active ratio like "16:9").
-func FormatCinemaAspect(aspect string) string {
-	switch strings.TrimSpace(aspect) {
-	case "", "-1", "no", "Default", "default":
-		return "画面比例"
-	default:
-		return strings.TrimSpace(aspect)
-	}
-}
-
 func cinemaVolumeIconName(volume float64, muted bool) string {
 	if muted || volume <= 0 {
 		return "cinema-volume-mute"
@@ -127,7 +86,7 @@ func cinemaVolumeIconName(volume float64, muted bool) string {
 // renderCinemaBottomOSC renders BeePlayer's signature bottom-scrim cinema control bar:
 //   - Smooth bottom-to-top dark gradient scrim anchored flush at bottom
 //   - Row 1: Monospace HH:MM:SS | full-width PlaySlider (circular white knob) | Monospace HH:MM:SS (click for remaining)
-//   - Row 2: [Speaker + 1.0x + 画面比例] | Dead-Center Play/Pause | [Audio + Subtitles + Fullscreen]
+//   - Row 2: [Speaker + 1.0x] | Dead-Center Play/Pause | [Audio + Subtitles + Fullscreen]
 func (w *MainWindow) renderCinemaBottomOSC() {
 	bar := ui.Column().
 		Label("Bottom Playback Controls").
@@ -159,7 +118,7 @@ func (w *MainWindow) renderCinemaBottomOSC() {
 		ui.Row().
 			Style(s.Of(s.Width(s.Fill), s.Align(s.Center))).
 			Children(func() {
-				// Left Zone: Outlined Speaker | 1.0x Speed | 画面比例 Aspect Ratio
+				// Left Zone: Outlined Speaker | 1.0x Speed
 				ui.Row().
 					Style(s.Of(
 						s.Grow(1),
@@ -172,7 +131,6 @@ func (w *MainWindow) renderCinemaBottomOSC() {
 					Children(func() {
 						w.renderCinemaVolumeControl()
 						w.renderCinemaSpeedControl()
-						w.renderCinemaAspectControl()
 					})
 
 				// Center Zone: Mathematically centered pure white Play/Pause icon (zero box background)
@@ -464,24 +422,22 @@ func (w *MainWindow) renderCinemaTimelineRow() {
 		})
 }
 
-func (w *MainWindow) styleCinemaPopover(panel ui.Element, radius float32) {
-	panel.
-		OnHover(w.setControlsHovered).
-		Style(cinemaPopoverAnim).
-		Style(s.Of(
-			s.Radius(radius),
-			s.BorderWidth(1),
-			s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
-			s.Shadow(s.BoxShadow{Y: 6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.48)}),
-		)).
-		Material(glass.Glass{
-			Style:   glass.Regular,
-			Tint:    s.RGBA(20, 20, 24, 0.58),
-			Clarity: 0.15,
-		}).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			p.Fill(r, s.RGBA(18, 18, 22, 0.42), radius)
-		})
+func (w *MainWindow) setExclusivePopover(target *ui.Signal[bool], open bool) {
+	if !open {
+		target.Set(false)
+		return
+	}
+	for _, sig := range []*ui.Signal[bool]{w.volumePopoverOpen, w.speedPopoverOpen} {
+		if sig != target && sig.Peek() {
+			sig.Set(false)
+		}
+	}
+	target.Set(true)
+}
+
+func (w *MainWindow) styleCinemaPopover(panel ui.Element) {
+	components.StyleCinemaPopoverSurface(panel, components.CinemaPopoverRadius, func() bool { return true })
+	panel.OnHover(w.setControlsHovered)
 }
 
 func (w *MainWindow) renderCinemaVolumeControl() {
@@ -538,8 +494,8 @@ func (w *MainWindow) renderCinemaVolumeControl() {
 			anchorHovered = in
 			if in {
 				cancelClose()
-				if !w.speedPopoverOpen.Peek() && !w.aspectPopoverOpen.Peek() {
-					w.volumePopoverOpen.Set(true)
+				if !w.speedPopoverOpen.Peek() {
+					w.setExclusivePopover(w.volumePopoverOpen, true)
 				}
 			} else if !panelHovered {
 				scheduleClose()
@@ -561,7 +517,7 @@ func (w *MainWindow) renderCinemaVolumeControl() {
 		})
 
 	ui.PopoverBase(speakerBtn, w.volumePopoverOpen, func(panel ui.Element) {
-		w.styleCinemaPopover(panel, 12)
+		w.styleCinemaPopover(panel)
 		panel.
 			OnHover(func(in bool) {
 				panelHovered = in
@@ -573,7 +529,7 @@ func (w *MainWindow) renderCinemaVolumeControl() {
 				}
 			}).
 			Style(s.Of(
-				s.Padding(10, 12),
+				s.Padding(12, 16),
 				s.Align(s.Center),
 			)).
 			Children(func() {
@@ -688,10 +644,16 @@ func (w *MainWindow) renderCinemaVolumeControl() {
 					))
 				})
 			})
-	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 10})
+	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 12, EdgeMargin: 12})
 }
 
 func (w *MainWindow) renderCinemaSpeedControl() {
+	var speedWheel components.SpeedWheelAccumulator
+	lastSpeed := components.ClampSpeed(ui.Untrack(func() float64 { return w.snapSig.Get().Speed }))
+	ui.Watch(func() float64 { return w.snapSig.Get().Speed }, func(v, _ float64) {
+		lastSpeed = components.ClampSpeed(v)
+	})
+
 	speedBtn := ui.ButtonBase().
 		Label("Playback Speed").
 		Tooltip("Playback Speed").
@@ -710,10 +672,15 @@ func (w *MainWindow) renderCinemaSpeedControl() {
 			return s.Background(s.Transparent)
 		})).
 		OnClick(func() {
-			next := !w.speedPopoverOpen.Peek()
-			w.volumePopoverOpen.Set(false)
-			w.aspectPopoverOpen.Set(false)
-			w.speedPopoverOpen.Set(next)
+			w.setExclusivePopover(w.speedPopoverOpen, !w.speedPopoverOpen.Peek())
+		}).
+		OnScroll(func(ev ui.ScrollEvent) bool {
+			if next, ok := speedWheel.Apply(ev, lastSpeed, time.Now()); ok {
+				if w.core != nil && w.core.SetSpeed(next) == nil {
+					lastSpeed = next
+				}
+			}
+			return true
 		})
 
 	speedBtn.Children(func() {
@@ -746,149 +713,5 @@ func (w *MainWindow) renderCinemaSpeedControl() {
 				}
 			},
 		})
-	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 14, EdgeMargin: 14})
-}
-
-func (w *MainWindow) renderCinemaAspectControl() {
-	aspectBtn := ui.ButtonBase().
-		Label("Aspect Ratio").
-		Tooltip("Aspect Ratio").
-		Style(s.Of(
-			s.Cursor(s.CursorPointer),
-			s.Padding(3, 6),
-			s.Radius(6),
-			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13))),
-			s.Pressed(s.Scale(0.94), s.Background(s.RGBA(255, 255, 255, 0.20))),
-			ui.Animate(cinemaBtnTransition),
-		)).
-		Style(s.Dynamic(func() s.Attr {
-			if w.aspectPopoverOpen.Get() {
-				return s.Background(s.RGBA(255, 255, 255, 0.14))
-			}
-			return s.Background(s.Transparent)
-		})).
-		OnClick(func() {
-			next := !w.aspectPopoverOpen.Peek()
-			w.volumePopoverOpen.Set(false)
-			w.speedPopoverOpen.Set(false)
-			w.aspectPopoverOpen.Set(next)
-		})
-
-	aspectBtn.Children(func() {
-		ui.Text(func() string {
-			return FormatCinemaAspect(w.snapSig.Get().Aspect)
-		}).Style(s.Dynamic(func() s.Attr {
-			col := s.RGBA(255, 255, 255, 0.94)
-			if w.aspectPopoverOpen.Get() {
-				col = w.palette().Accent
-			}
-			return s.Of(
-				s.FontSize(13.5),
-				s.TextColor(col),
-				s.NoWrap(true),
-			)
-		}))
-	})
-
-	ui.PopoverBase(aspectBtn, w.aspectPopoverOpen, func(panel ui.Element) {
-		w.styleCinemaPopover(panel, 12)
-		panel.
-			Label("Aspect Ratio Menu").
-			Style(s.Of(
-				s.Padding(5),
-				s.MinWidth(100),
-				s.Overflow(s.Scroll),
-			)).
-			Children(func() {
-				ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(1))).Children(func() {
-					isPresetActive := func(p CinemaAspectPreset) bool {
-						cur := strings.TrimSpace(w.snapSig.Get().Aspect)
-						if p.Value == "-1" {
-							return cur == "" || cur == "-1" || cur == "no" || cur == "Default" || cur == "default"
-						}
-						return cur == p.Value
-					}
-					for _, preset := range CinemaAspectPresets {
-						pr := preset
-						ui.ButtonBase().
-							Label(pr.Label).
-							Style(s.Dynamic(func() s.Attr {
-								bg := s.Transparent
-								if isPresetActive(pr) {
-									bg = s.RGBA(255, 255, 255, 0.16)
-								}
-								return s.Of(
-									s.Width(s.Fill),
-									s.Padding(4, 12),
-									s.Radius(6),
-									s.Background(bg),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
-									s.Pressed(s.Scale(0.96), s.Background(s.RGBA(255, 255, 255, 0.20))),
-									ui.Animate(cinemaBtnTransition),
-								)
-							})).
-							OnClick(func() {
-								w.aspectPopoverOpen.Set(false)
-								if w.core != nil {
-									_ = w.core.SetAspect(pr.Value)
-								}
-							}).
-							Children(func() {
-								ui.Text(pr.Label).Style(s.Dynamic(func() s.Attr {
-									active := isPresetActive(pr)
-									col := s.RGBA(255, 255, 255, 0.90)
-									weight := s.Regular
-									if active {
-										col = s.RGB(255, 255, 255)
-										weight = s.Semibold
-									}
-									return s.Of(
-										s.FontSize(12.5),
-										s.FontWeight(weight),
-										s.TextColor(col),
-										s.NoWrap(true),
-									)
-								}))
-							})
-					}
-
-					// Subtle divider before interactive crop entry
-					ui.Box().Style(s.Of(
-						s.Width(s.Fill),
-						s.Height(1),
-						s.Margin(3, 0),
-						s.Background(s.RGBA(255, 255, 255, 0.12)),
-					))
-
-					ui.ButtonBase().
-						Label("裁剪…").
-						Style(s.Of(
-							s.Width(s.Fill),
-							s.Padding(4, 12),
-							s.Radius(6),
-							s.Background(s.Transparent),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
-							s.Pressed(s.Scale(0.96), s.Background(s.RGBA(255, 255, 255, 0.20))),
-							ui.Animate(cinemaBtnTransition),
-						)).
-						OnClick(func() {
-							w.aspectPopoverOpen.Set(false)
-							w.EnterInteractiveCrop()
-						}).
-						Children(func() {
-							ui.Text("裁剪…").Style(s.Of(
-								s.FontSize(12.5),
-								s.TextColor(s.RGBA(255, 255, 255, 0.90)),
-								s.NoWrap(true),
-							))
-						})
-				})
-			})
-	}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 10})
+	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 12, EdgeMargin: 12})
 }

@@ -1,9 +1,10 @@
 package windows
 
 import (
-	"fmt"
+	"net/url"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -14,7 +15,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
-// InitialWindow implements IINA's iconic dark sleek Welcome Window (640x400).
+// InitialWindow implements BeePlayer's calm, minimal Welcome Window (580x350).
 type InitialWindow struct {
 	cfg     *config.Store
 	history *config.HistoryStore
@@ -28,7 +29,6 @@ type InitialWindow struct {
 	win *mygo.Window
 
 	recentEntries *ui.Signal[[]model.HistoryEntry]
-	selectedURL   *ui.Signal[string]
 	dragOver      *ui.Signal[bool]
 	poster        uiPoster
 }
@@ -44,7 +44,6 @@ func NewInitialWindow(cfg *config.Store, history *config.HistoryStore, actions b
 		actions:       actions,
 		version:       version,
 		recentEntries: ui.NewSignalFunc([]model.HistoryEntry(nil), nil),
-		selectedURL:   ui.NewSignal(""),
 		dragOver:      ui.NewSignal(false),
 	}
 	w.Refresh()
@@ -86,10 +85,10 @@ func (w *InitialWindow) Show() *mygo.Window {
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:         "Welcome to BeePlayer",
-		Width:         640,
-		Height:        400,
-		MinWidth:      560,
-		MinHeight:     360,
+		Width:         580,
+		Height:        350,
+		MinWidth:      520,
+		MinHeight:     320,
 		TitleBarStyle: mygo.TitleBarHiddenInset,
 		StateKey:      "beeplayer.initial",
 		Content:       ui.View(w.View),
@@ -125,36 +124,67 @@ func (w *InitialWindow) IsOpen() bool {
 	return w.win != nil && !w.win.IsDestroyed()
 }
 
-func (w *InitialWindow) openEntry(url string) {
-	if url == "" {
+func (w *InitialWindow) openEntry(u string) {
+	if u == "" {
 		return
 	}
 	if w.OnOpenURL != nil {
-		w.OnOpenURL(url)
+		w.OnOpenURL(u)
 	} else if w.OnOpenFiles != nil {
-		w.OnOpenFiles([]string{url})
+		w.OnOpenFiles([]string{u})
 	}
 }
 
 type welcomeColors struct {
-	leftBg       s.Color
-	rightBg      s.Color
-	divider      s.Color
-	cardBg       s.Color
-	cardBorder   s.Color
-	btnBg        s.Color
-	btnHoverBg   s.Color
-	btnBorder    s.Color
-	badgeBg      s.Color
-	rowHoverBg   s.Color
-	rowSelectBg  s.Color
-	textPrimary  s.Color
-	textSecondary s.Color
-	textMuted    s.Color
-	accent       s.Color
-	accentText   s.Color
-	progTrack    s.Color
+	bg                s.Color
+	dragBg            s.Color
+	dragRing          s.Color
+	divider           s.Color
+	markBg            s.Color
+	markBorder        s.Color
+	markFg            s.Color
+	actionBg          s.Color
+	actionHoverBg     s.Color
+	actionPressedBg   s.Color
+	actionBorder      s.Color
+	actionHoverBorder s.Color
+	rowHoverBg        s.Color
+	rowPressedBg      s.Color
+	textPrimary       s.Color
+	textSecondary     s.Color
+	textMuted         s.Color
+	progTrack         s.Color
+	progFill          s.Color
 }
+
+var (
+	welcomeActionTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 120 * time.Millisecond,
+			Ease:     ui.EaseOut,
+			Oklab:    true,
+		},
+		Colors: true,
+		Pose:   true,
+	}
+	welcomeRowTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 110 * time.Millisecond,
+			Ease:     ui.EaseOut,
+			Oklab:    true,
+		},
+		Colors: true,
+		Pose:   true,
+	}
+	welcomeDragTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 150 * time.Millisecond,
+			Ease:     ui.EaseOut,
+			Oklab:    true,
+		},
+		Colors: true,
+	}
+)
 
 func resolveWelcomeColors(cfg *config.Store) welcomeColors {
 	pref := config.ThemeDark
@@ -177,52 +207,66 @@ func resolveWelcomeColors(cfg *config.Store) welcomeColors {
 
 	if !isDark {
 		return welcomeColors{
-			leftBg:        s.RGB(238, 238, 241),
-			rightBg:       s.RGB(252, 252, 254),
-			divider:       s.RGBA(0, 0, 0, 0.09),
-			cardBg:        s.RGBA(0, 0, 0, 0.04),
-			cardBorder:    s.RGBA(0, 0, 0, 0.09),
-			btnBg:         s.RGBA(0, 0, 0, 0.05),
-			btnHoverBg:    s.RGBA(0, 0, 0, 0.10),
-			btnBorder:     s.RGBA(0, 0, 0, 0.10),
-			badgeBg:       s.RGBA(0, 0, 0, 0.07),
-			rowHoverBg:    s.RGBA(0, 0, 0, 0.05),
-			rowSelectBg:   s.RGBA(0, 122, 255, 0.12),
-			textPrimary:   s.RGB(28, 28, 30),
-			textSecondary: s.RGB(108, 108, 114),
-			textMuted:     s.RGB(142, 142, 148),
-			accent:        s.RGB(0, 122, 255),
-			accentText:    s.RGB(255, 255, 255),
-			progTrack:     s.RGBA(0, 0, 0, 0.10),
+			bg:                s.RGB(246, 246, 248),
+			dragBg:            s.RGB(239, 239, 242),
+			dragRing:          s.RGBA(0, 0, 0, 0.22),
+			divider:           s.RGBA(0, 0, 0, 0.07),
+			markBg:            s.RGBA(0, 0, 0, 0.045),
+			markBorder:        s.RGBA(0, 0, 0, 0.08),
+			markFg:            s.RGBA(0, 0, 0, 0.78),
+			actionBg:          s.RGBA(0, 0, 0, 0.04),
+			actionHoverBg:     s.RGBA(0, 0, 0, 0.08),
+			actionPressedBg:   s.RGBA(0, 0, 0, 0.11),
+			actionBorder:      s.RGBA(0, 0, 0, 0.08),
+			actionHoverBorder: s.RGBA(0, 0, 0, 0.12),
+			rowHoverBg:        s.RGBA(0, 0, 0, 0.045),
+			rowPressedBg:      s.RGBA(0, 0, 0, 0.08),
+			textPrimary:       s.RGBA(0, 0, 0, 0.88),
+			textSecondary:     s.RGBA(0, 0, 0, 0.56),
+			textMuted:         s.RGBA(0, 0, 0, 0.36),
+			progTrack:         s.RGBA(0, 0, 0, 0.09),
+			progFill:          s.RGBA(0, 0, 0, 0.38),
 		}
 	}
 
 	return welcomeColors{
-		leftBg:        s.RGB(26, 26, 30),
-		rightBg:       s.RGB(20, 20, 23),
-		divider:       s.RGBA(255, 255, 255, 0.08),
-		cardBg:        s.RGBA(255, 255, 255, 0.05),
-		cardBorder:    s.RGBA(255, 255, 255, 0.10),
-		btnBg:         s.RGBA(255, 255, 255, 0.08),
-		btnHoverBg:    s.RGBA(255, 255, 255, 0.15),
-		btnBorder:     s.RGBA(255, 255, 255, 0.12),
-		badgeBg:       s.RGBA(255, 255, 255, 0.09),
-		rowHoverBg:    s.RGBA(255, 255, 255, 0.07),
-		rowSelectBg:   s.RGBA(10, 132, 255, 0.18),
-		textPrimary:   s.RGBA(255, 255, 255, 0.94),
-		textSecondary: s.RGBA(255, 255, 255, 0.64),
-		textMuted:     s.RGBA(255, 255, 255, 0.42),
-		accent:        s.RGB(10, 132, 255),
-		accentText:    s.RGB(255, 255, 255),
-		progTrack:     s.RGBA(255, 255, 255, 0.14),
+		bg:                s.RGB(22, 22, 24),
+		dragBg:            s.RGB(29, 29, 31),
+		dragRing:          s.RGBA(255, 255, 255, 0.22),
+		divider:           s.RGBA(255, 255, 255, 0.06),
+		markBg:            s.RGBA(255, 255, 255, 0.06),
+		markBorder:        s.RGBA(255, 255, 255, 0.08),
+		markFg:            s.RGBA(255, 255, 255, 0.86),
+		actionBg:          s.RGBA(255, 255, 255, 0.05),
+		actionHoverBg:     s.RGBA(255, 255, 255, 0.10),
+		actionPressedBg:   s.RGBA(255, 255, 255, 0.13),
+		actionBorder:      s.RGBA(255, 255, 255, 0.08),
+		actionHoverBorder: s.RGBA(255, 255, 255, 0.12),
+		rowHoverBg:        s.RGBA(255, 255, 255, 0.06),
+		rowPressedBg:      s.RGBA(255, 255, 255, 0.10),
+		textPrimary:       s.RGBA(255, 255, 255, 0.90),
+		textSecondary:     s.RGBA(255, 255, 255, 0.56),
+		textMuted:         s.RGBA(255, 255, 255, 0.36),
+		progTrack:         s.RGBA(255, 255, 255, 0.10),
+		progFill:          s.RGBA(255, 255, 255, 0.42),
 	}
 }
 
-var welcomeIconShadow = []s.BoxShadow{
-	{Y: 6, Blur: 16, Color: s.RGBA(10, 132, 255, 0.32)},
+func formatRecentHint(e model.HistoryEntry) string {
+	if e.IsNetwork {
+		if parsed, err := url.Parse(e.URL); err == nil && parsed.Host != "" {
+			return parsed.Host
+		}
+		return e.URL
+	}
+	dir := filepath.Dir(e.URL)
+	if dir == "." || dir == "" {
+		return ""
+	}
+	return dir
 }
 
-// View builds the native MyGo view for InitialWindow (640x400 dark sleek IINA welcome).
+// View builds the native MyGo view for InitialWindow.
 func (w *InitialWindow) View() {
 	w.poster.bind()
 	ctx := ui.Current()
@@ -231,6 +275,17 @@ func (w *InitialWindow) View() {
 		titleBar = ctx.TitleBar()
 	}
 
+	ui.Shortcut(ui.Cmd, ui.KeyO, func() {
+		if w.actions.OpenFileDialog != nil {
+			w.actions.OpenFileDialog(false)
+		}
+	})
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, func() {
+		if w.actions.OpenURLWindow != nil {
+			w.actions.OpenURLWindow(false)
+		}
+	})
+
 	colors := func() welcomeColors {
 		return resolveWelcomeColors(w.cfg)
 	}
@@ -238,17 +293,22 @@ func (w *InitialWindow) View() {
 	ui.Row().
 		Style(s.Dynamic(func() s.Attr {
 			wc := colors()
-			attrs := []s.Attr{
+			bg := wc.bg
+			border := s.Transparent
+			if w.dragOver.Get() {
+				bg = wc.dragBg
+				border = wc.dragRing
+			}
+			return s.Of(
 				s.Width(s.Fill),
 				s.Height(s.Fill),
-				s.Background(wc.rightBg),
+				s.Background(bg),
+				s.BorderWidth(1),
+				s.BorderColor(border),
 				s.TextColor(wc.textPrimary),
 				s.Align(s.Stretch),
-			}
-			if w.dragOver.Get() {
-				attrs = append(attrs, s.BorderWidth(2), s.BorderColor(wc.accent))
-			}
-			return s.Of(attrs...)
+				ui.Animate(welcomeDragTransition),
+			)
 		})).
 		OnFileDragOver(func(over bool) { w.dragOver.Set(over) }).
 		OnFileDrop(func(files []string) {
@@ -258,309 +318,185 @@ func (w *InitialWindow) View() {
 			}
 		}).
 		Children(func() {
-			// Left Column (220px): Brand Emblem + Version Badge + Open Pill Buttons + Resume Card
+			// Left Column (208px): Quiet monochrome play mark, BeePlayer title, and subtle action rows.
 			ui.Column().
 				DragWindow().
 				Style(s.Dynamic(func() s.Attr {
 					wc := colors()
-					topPad := float32(34)
+					topPad := float32(36)
 					if titleBar != nil {
 						if b := titleBar.Get().Bottom; b > 0 {
-							topPad = max(b+10, float32(34))
+							topPad = max(b+10, float32(36))
 						}
 					}
 					return s.Of(
-						s.Width(220),
+						s.Width(208),
 						s.Height(s.Fill),
 						s.NoShrink(true),
-						s.Padding(topPad, 16, 16, 16),
-						s.Gap(12),
+						s.Padding(topPad, 18, 20, 18),
 						s.Align(s.Stretch),
-						s.Background(wc.leftBg),
 						s.BorderWidth(0, 1, 0, 0),
 						s.BorderColor(wc.divider),
 					)
 				})).
 				Children(func() {
-					// Brand Emblem + Title + Version Pill Badge
-					ui.Column().Style(s.Align(s.Center), s.Gap(6), s.Padding(2, 0, 4, 0)).Children(func() {
+					ui.Box().Style(s.Grow(1))
+
+					// Quiet flat monochrome play mark + BeePlayer title
+					ui.Column().Style(s.Align(s.Center), s.Gap(10), s.MarginBottom(22)).Children(func() {
 						ui.Box().
 							Style(s.Dynamic(func() s.Attr {
 								wc := colors()
 								return s.Of(
-									s.Width(52),
-									s.Height(52),
-									s.Radius(14),
-									s.Background(wc.accent),
-									s.Shadow(welcomeIconShadow),
+									s.Width(44),
+									s.Height(44),
+									s.Radius(12),
+									s.Background(wc.markBg),
+									s.BorderWidth(1),
+									s.BorderColor(wc.markBorder),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 								)
 							})).
 							Children(func() {
-								ui.Icon(theme.Icon("play")).Style(s.Width(24), s.Height(24), s.Dynamic(func() s.Attr {
-									return s.TextColor(colors().accentText)
-								}))
+								ui.Icon(theme.Icon("play")).Style(
+									s.Width(17),
+									s.Height(17),
+									s.MarginLeft(1),
+									s.Dynamic(func() s.Attr { return s.TextColor(colors().markFg) }),
+								)
 							})
 
 						ui.Text("BeePlayer").Style(
-							s.FontSize(19),
-							s.FontWeight(s.Bold),
+							s.FontSize(15.5),
+							s.FontWeight(s.Semibold),
+							s.LetterSpacing(-0.2),
 							s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
 						)
-
-						ui.Box().
-							Style(s.Dynamic(func() s.Attr {
-								wc := colors()
-								return s.Of(
-									s.Padding(2, 8),
-									s.Radius(10),
-									s.Background(wc.badgeBg),
-								)
-							})).
-							Children(func() {
-								ui.Text("v" + w.version).Style(
-									s.FontSize(10.5),
-									s.FontWeight(s.Medium),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
-								)
-							})
 					})
 
-					// Two clean full-width pill action buttons: Open… (⌘O) and Open URL… (⇧⌘O)
-					pillAction := func(displayTitle, ariaLabel, shortcut, iconName string, primary bool, onClick func()) {
+					// Matching quiet translucent action rows: Open… (⌘O) and Open URL… (⇧⌘O)
+					actionRow := func(displayTitle, ariaLabel, shortcut, iconName string, onClick func()) {
 						ui.ButtonBase().
 							Label(ariaLabel).
 							OnClick(onClick).
 							Style(s.Dynamic(func() s.Attr {
 								wc := colors()
-								bg := wc.btnBg
-								hoverBg := wc.btnHoverBg
-								fg := wc.textPrimary
-								border := wc.btnBorder
-								if primary {
-									bg = wc.accent
-									hoverBg = wc.accent.Alpha(0.88)
-									fg = wc.accentText
-									border = wc.accent
-								}
 								return s.Of(
 									s.Width(s.Fill),
 									s.Height(34),
-									s.Padding(0, 12),
-									s.Radius(10),
-									s.Background(bg),
+									s.Padding(0, 11),
+									s.Radius(8),
+									s.Background(wc.actionBg),
 									s.BorderWidth(1),
-									s.BorderColor(border),
-									s.TextColor(fg),
+									s.BorderColor(wc.actionBorder),
+									s.TextColor(wc.textPrimary),
 									s.Align(s.Center),
 									s.Gap(8),
 									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(hoverBg)),
+									ui.Animate(welcomeActionTransition),
+									s.Hover(s.Background(wc.actionHoverBg), s.BorderColor(wc.actionHoverBorder)),
+									s.Pressed(s.Scale(0.98), s.Background(wc.actionPressedBg)),
 								)
 							})).
 							Children(func() {
-								ui.Icon(theme.Icon(iconName)).Style(s.Width(14), s.Height(14))
-								ui.Text(displayTitle).Style(s.Grow(1), s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true))
+								ui.Icon(theme.Icon(iconName)).Style(
+									s.Width(13),
+									s.Height(13),
+									s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
+								)
+								ui.Text(displayTitle).Style(
+									s.Grow(1),
+									s.FontSize(12.5),
+									s.FontWeight(s.Medium),
+									s.SingleLine(true),
+									s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+								)
 								ui.Text(shortcut).Style(
 									s.FontSize(11),
-									s.FontWeight(s.Medium),
-									s.Dynamic(func() s.Attr {
-										wc := colors()
-										if primary {
-											return s.TextColor(wc.accentText.Alpha(0.78))
-										}
-										return s.TextColor(wc.textMuted)
-									}),
+									s.FontWeight(s.Regular),
+									s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
 								)
 							})
 					}
 
 					ui.Column().Style(s.Gap(8), s.Align(s.Stretch)).Children(func() {
-						pillAction("Open…", "Open File…", "⌘O", "folder", true, func() {
+						actionRow("Open…", "Open File…", "⌘O", "folder", func() {
 							if w.actions.OpenFileDialog != nil {
 								w.actions.OpenFileDialog(false)
 							}
 						})
-						pillAction("Open URL…", "Open URL…", "⇧⌘O", "network", false, func() {
+						actionRow("Open URL…", "Open URL…", "⇧⌘O", "network", func() {
 							if w.actions.OpenURLWindow != nil {
 								w.actions.OpenURLWindow(false)
 							}
 						})
 					})
 
-					ui.Box().Style(s.Grow(1))
-
-					// Resume Last Playback card (shown when history exists)
-					ui.Show(func() bool { return len(w.recentEntries.Get()) > 0 }, func() {
-						ui.Column().
-							Style(s.Dynamic(func() s.Attr {
-								wc := colors()
-								return s.Of(
-									s.Width(s.Fill),
-									s.Padding(10),
-									s.Gap(6),
-									s.Radius(10),
-									s.Background(wc.cardBg),
-									s.BorderWidth(1),
-									s.BorderColor(wc.cardBorder),
-									s.Align(s.Stretch),
-								)
-							})).
-							Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-									ui.Icon(theme.Icon("play")).Style(s.Width(11), s.Height(11), s.Dynamic(func() s.Attr {
-										return s.TextColor(colors().accent)
-									}))
-									ui.Text("Resume Last Playback").Style(
-										s.FontSize(11),
-										s.FontWeight(s.Semibold),
-										s.SingleLine(true),
-										s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
-									)
-								})
-
-								ui.Text(func() string {
-									list := w.recentEntries.Get()
-									if len(list) == 0 {
-										return ""
-									}
-									return list[0].Name
-								}).Style(
-									s.FontSize(12),
-									s.FontWeight(s.Medium),
-									s.SingleLine(true),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
-								)
-
-								ui.ProgressBar(func() float64 {
-									list := w.recentEntries.Get()
-									if len(list) == 0 || list[0].Duration <= 0 {
-										return 0
-									}
-									return float64(list[0].Progress) / float64(list[0].Duration)
-								}).Label("Last Playback Progress").Style(s.Height(4), s.Radius(2))
-
-								ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-									ui.Text(func() string {
-										list := w.recentEntries.Get()
-										if len(list) == 0 {
-											return ""
-										}
-										return fmt.Sprintf("%s / %s",
-											model.FormatVideoTime(list[0].Progress.Seconds(), false),
-											model.FormatVideoTime(list[0].Duration.Seconds(), false),
-										)
-									}).Style(
-										s.Grow(1),
-										s.FontSize(10),
-										s.SingleLine(true),
-										s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
-									)
-
-									ui.ButtonBase().
-										Label("Resume").
-										OnClick(func() {
-											if last, ok := w.LastPlayed(); ok {
-												w.openEntry(last.URL)
-											}
-										}).
-										Style(s.Dynamic(func() s.Attr {
-											wc := colors()
-											return s.Of(
-												s.Padding(4, 10),
-												s.Radius(7),
-												s.Background(wc.accent),
-												s.TextColor(wc.accentText),
-												s.Cursor(s.CursorPointer),
-												s.Hover(s.Background(wc.accent.Alpha(0.86))),
-											)
-										})).
-										Children(func() {
-											ui.Text("Resume").Style(s.FontSize(11), s.FontWeight(s.Semibold))
-										})
-								})
-							})
-					})
+					ui.Box().Style(s.Grow(1.3))
 				})
 
-			// Right Column: Recent Files list (or subtle drop-zone hint when empty)
+			// Right Column: Quiet "Recent" header + open drop surface or flat recent file rows.
 			ui.Column().
 				Style(s.Of(
 					s.Grow(1),
 					s.Height(s.Fill),
-					s.Padding(18, 18, 16, 18),
-					s.Gap(10),
+					s.Padding(16, 16, 14, 16),
+					s.Gap(8),
 					s.Align(s.Stretch),
 				)).
 				Children(func() {
-					// Draggable top header
-					ui.Row().DragWindow().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(2, 4, 2, 4)).Children(func() {
-						ui.Text("Recent Files").Style(
+					// Draggable minimal header
+					ui.Row().DragWindow().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(2, 6, 4, 6)).Children(func() {
+						ui.Text("Recent").Style(
 							s.Grow(1),
-							s.FontSize(13),
-							s.FontWeight(s.Semibold),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+							s.FontSize(11.5),
+							s.FontWeight(s.Medium),
+							s.LetterSpacing(0.2),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
 						)
-						ui.ButtonBase().
-							Label("History…").
-							OnClick(func() {
-								if w.actions.OpenHistoryWindow != nil {
-									w.actions.OpenHistoryWindow()
-								}
-							}).
-							Style(s.Dynamic(func() s.Attr {
-								wc := colors()
-								return s.Of(
-									s.Padding(4, 10),
-									s.Radius(7),
-									s.Background(wc.btnBg),
-									s.TextColor(wc.textSecondary),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(wc.btnHoverBg), s.TextColor(wc.textPrimary)),
-								)
-							})).
-							Children(func() {
-								ui.Text("History…").Style(s.FontSize(11.5), s.FontWeight(s.Medium))
-							})
+						ui.Show(func() bool { return len(w.recentEntries.Get()) > 0 }, func() {
+							ui.ButtonBase().
+								Label("History").
+								OnClick(func() {
+									if w.actions.OpenHistoryWindow != nil {
+										w.actions.OpenHistoryWindow()
+									}
+								}).
+								Style(s.Dynamic(func() s.Attr {
+									wc := colors()
+									return s.Of(
+										s.Padding(2, 4),
+										s.Radius(5),
+										s.TextColor(wc.textMuted),
+										s.Cursor(s.CursorPointer),
+										ui.Animate(welcomeActionTransition),
+										s.Hover(s.TextColor(wc.textPrimary)),
+										s.Pressed(s.Scale(0.98)),
+									)
+								})).
+								Children(func() {
+									ui.Text("History").Style(s.FontSize(11.5), s.FontWeight(s.Regular))
+								})
+						})
 					})
 
-					// Empty drop-zone hint vs Recent Files list
+					// Clean empty drop surface vs flat recent files list
 					ui.Show(func() bool { return len(w.recentEntries.Get()) == 0 }, func() {
 						ui.Column().
+							DragWindow().
 							Label("Drop Media Zone").
-							Style(s.Dynamic(func() s.Attr {
-								wc := colors()
-								border := wc.cardBorder
-								bg := wc.cardBg
-								if w.dragOver.Get() {
-									border = wc.accent
-									bg = wc.accent.Alpha(0.12)
-								}
-								return s.Of(
-									s.Grow(1),
-									s.Padding(24),
-									s.Radius(12),
-									s.Background(bg),
-									s.BorderWidth(1.5),
-									s.BorderStyle(s.Dashed),
-									s.BorderColor(border),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Gap(8),
-								)
-							})).
+							Style(s.Of(
+								s.Grow(1),
+								s.Width(s.Fill),
+								s.Padding(0, 16, 20, 16),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+							)).
 							Children(func() {
-								ui.Icon(theme.Icon("folder")).Style(s.Width(28), s.Height(28), s.Dynamic(func() s.Attr {
-									return s.TextColor(colors().textMuted)
-								}))
-								ui.Text("Drop files here to play").Style(
-									s.FontSize(13),
-									s.FontWeight(s.Medium),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
-								)
-								ui.Text("No recent playback history").Style(
-									s.FontSize(11.5),
+								ui.Text("Drop files to play").Style(
+									s.FontSize(12.5),
+									s.FontWeight(s.Regular),
 									s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
 								)
 							})
@@ -569,10 +505,7 @@ func (w *InitialWindow) View() {
 							return e.URL
 						}, func(e model.HistoryEntry, _ ui.ListRow) {
 							entry := e
-							iconName := "video"
-							if entry.IsNetwork {
-								iconName = "network"
-							}
+							hint := formatRecentHint(entry)
 							var ratio float32
 							if entry.Duration > 0 && entry.Progress > 0 {
 								ratio = float32(entry.Progress) / float32(entry.Duration)
@@ -580,90 +513,80 @@ func (w *InitialWindow) View() {
 									ratio = 1
 								}
 							}
-							ui.Row().
+							ui.ButtonBase().
+								Label(entry.Name).
+								OnClick(func() { w.openEntry(entry.URL) }).
 								Style(s.Dynamic(func() s.Attr {
 									wc := colors()
-									attrs := []s.Attr{
+									return s.Of(
 										s.Width(s.Fill),
-										s.Padding(8, 10),
+										s.Padding(7, 8),
+										s.MarginBottom(2),
 										s.Gap(10),
-										s.Radius(8),
+										s.Radius(7),
 										s.Align(s.Center),
 										s.Cursor(s.CursorPointer),
+										ui.Animate(welcomeRowTransition),
 										s.Hover(s.Background(wc.rowHoverBg)),
-									}
-									if w.selectedURL.Get() == entry.URL {
-										attrs = append(attrs, s.Background(wc.rowSelectBg))
-									}
-									return s.Of(attrs...)
+										s.Pressed(s.Background(wc.rowPressedBg)),
+									)
 								})).
-								OnPointer(func(ev ui.PointerEvent) {
-									if ev.Kind == ui.PointerPress && ev.Button == 0 {
-										w.selectedURL.Set(entry.URL)
-										if ev.Clicks >= 2 {
-											w.openEntry(entry.URL)
-										}
-									}
-								}).
 								Children(func() {
-									ui.Box().
-										Style(s.Dynamic(func() s.Attr {
-											wc := colors()
-											return s.Of(
-												s.Width(28),
-												s.Height(28),
-												s.Radius(7),
-												s.Background(wc.cardBg),
-												s.Align(s.Center),
-												s.Justify(s.Center),
-												s.NoShrink(true),
-											)
-										})).
-										Children(func() {
-											ui.Icon(theme.Icon(iconName)).Style(s.Width(15), s.Height(15), s.Dynamic(func() s.Attr {
-												return s.TextColor(colors().textSecondary)
-											}))
-										})
-
-									ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
+									ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
 										ui.Text(entry.Name).Style(
 											s.FontSize(12.5),
 											s.FontWeight(s.Medium),
 											s.SingleLine(true),
+											s.Ellipsis("…"),
 											s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
 										)
-										ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-											ui.Text(filepath.Dir(entry.URL)).Style(
-												s.Grow(1),
+										if hint != "" {
+											ui.Text(hint).Style(
 												s.FontSize(10.5),
 												s.SingleLine(true),
+												s.Ellipsis("…"),
 												s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
 											)
-											if ratio > 0 {
-												ui.Box().
-													Style(s.Width(44), s.Height(3), s.Radius(1.5), s.NoShrink(true)).
-													Draw(func(p *ui.Painter, r ui.Rect) {
-														wc := colors()
-														p.Fill(r, wc.progTrack, 1.5)
-														p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * ratio, H: r.H}, wc.accent, 1.5)
-													})
-											}
-										})
+										}
 									})
 
 									if entry.Duration > 0 {
-										ui.Text(model.FormatVideoTime(entry.Duration.Seconds(), false)).
-											Style(
-												s.FontSize(11),
-												s.NoShrink(true),
-												s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
-											)
+										ui.Column().Style(s.NoShrink(true), s.Align(s.End), s.Gap(4)).Children(func() {
+											ui.Text(model.FormatVideoTime(entry.Duration.Seconds(), false)).
+												Style(
+													s.FontSize(11),
+													s.SingleLine(true),
+													s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
+												)
+											if ratio > 0 {
+												const barW float32 = 34
+												fillW := max(barW*ratio, float32(2))
+												ui.Box().
+													Style(s.Dynamic(func() s.Attr {
+														return s.Of(
+															s.Width(barW),
+															s.Height(2),
+															s.Radius(1),
+															s.Background(colors().progTrack),
+														)
+													})).
+													Children(func() {
+														ui.Box().Style(s.Dynamic(func() s.Attr {
+															return s.Of(
+																s.Width(fillW),
+																s.Height(2),
+																s.Radius(1),
+																s.Background(colors().progFill),
+															)
+														}))
+													})
+											}
+										})
 									}
 								})
 						}).
-							OnActivate(func(e model.HistoryEntry) { w.openEntry(e.URL) }).
 							RowLabel(func(e model.HistoryEntry) string { return e.Name }).
-							Label("Recent Files").
+							Label("Recent").
 							Style(s.Grow(1), s.Width(s.Fill))
 					})
 				})
