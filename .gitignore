@@ -14,6 +14,7 @@
 *.rpm
 
 # Downloaded native libraries (fetched via scripts/download_libs)
+/deps/.lgpl-build.*/
 /deps/lib/
 /deps/bin/
 /deps/darwin-*/

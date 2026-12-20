@@ -1,14 +1,16 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/updater"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/mainwin"
 	"github.com/nexmoe/BeePlayer/internal/ui/menu"
@@ -27,9 +29,17 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 	}
 	s := &PlayerSession{Core: core}
 	s.Sidebar = sidebar.New(core, a.Config, a.Plugins, a.Actions)
+	if a.FFmpeg != nil || a.ThumbnailCache != nil {
+		s.Sidebar.SetThumbnailProvider(a.FFmpeg, a.ThumbnailCache)
+	}
 	// MainWindow supplies its built-in PiP implementation when TogglePIP is nil.
 	mainActions := a.Actions
 	mainActions.TogglePIP = nil
+	mainActions.ShowAppContextMenu = func(w *mygo.Window) {
+		if a.Menu != nil {
+			a.Menu.BuildContextMenu(core).Popup(w)
+		}
+	}
 	s.Main = mainwin.New(core, a.Config, s.Sidebar, mainActions)
 	s.Mini = miniplayer.New(core, a.Config, a.Actions)
 	oldCommand := core.Input.IINACommand
@@ -81,22 +91,45 @@ func (a *Application) openRecent(location string) {
 
 func (a *Application) initializeHistoryWindows(version string) {
 	a.InitialWindow = windows.NewInitialWindow(a.Config, a.History, a.Actions, version)
+	a.InitialWindow.SetThumbnailProvider(a.FFmpeg, a.ThumbnailCache)
 	a.InitialWindow.OnOpenFiles = func(paths []string) { a.openFiles(paths, false) }
 	a.InitialWindow.OnOpenURL = a.openRecent
 	a.HistoryWindow = windows.NewHistoryWindow(a.History, a.Config)
 	a.HistoryWindow.OnPlayURL = a.openRecent
 }
 
+func (a *Application) showSubtitleCandidates(c *player.Core, candidates []subtitle.Candidate) {
+	a.SubChooseWindow = windows.NewSubChooseWindow(c, a.Subtitles, a.Config, a.subtitleCacheDir())
+	a.SubChooseWindow.SetCandidates(candidates)
+	a.SubChooseWindow.Show()
+}
+
 func (a *Application) initializeWindows(version, build string) {
+	a.initializeWindowsWithUpdater(version, build, &UpdateController{config: a.Config, version: version})
+}
+
+func (a *Application) initializeWindowsWithUpdater(version, build string, updates *UpdateController) {
 	a.uiReady = true
 	a.Players.Deps.OnAudioLoaded = a.autoEnterMusicMode
+	a.Players.Deps.OnPlaybackClose = func(c *player.Core) {
+		mygo.App.WhenReady(func() {
+			if s := a.Sessions[c.ID]; s != nil {
+				s.Main.Close()
+				s.Mini.Close()
+			}
+		})
+	}
 	a.Players.Deps.CopyScreenshot = mygo.Clipboard.WriteImage
 	a.Players.Deps.PrepareSubtitleProvider = a.prepareSubtitleProvider
 	a.Players.Deps.OnAutomaticSubtitles = a.showAutomaticSubtitleResults
 	a.Actions = beeui.AppActions{}
 	a.Actions.OpenInitialWindow = func() { a.InitialWindow.Show() }
 	a.Actions.OpenFileDialog = func(newWindow bool) {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "Open Media", Multiple: true})
+		dir := config.ConfiguredStorageFolder(a.Config, config.StorageDefaultOpen)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			dir = ""
+		}
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: i18n.T("app.dialog.openMedia"), Multiple: true, DefaultPath: dir})
 		if err == nil && len(paths) != 0 {
 			a.openFiles(paths, newWindow)
 		}
@@ -194,17 +227,22 @@ func (a *Application) initializeWindows(version, build string) {
 		}
 	}
 	a.Actions.SavePlaylistDialog = func(c *player.Core) {
-		if p, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Title: "Save Playlist"}); err == nil && p != "" {
+		dir := config.ConfiguredStorageFolder(a.Config, config.StoragePlaylists)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			logger.Default().Logf(logger.General, logger.LevelWarning, "create playlist folder: %v", err)
+			dir = ""
+		}
+		if p, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Title: i18n.T("app.dialog.savePlaylist"), DefaultPath: dir}); err == nil && p != "" {
 			_ = c.SavePlaylist(p)
 		}
 	}
 	a.Actions.LoadExternalSubDialog = func(c *player.Core) {
-		if p, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "Open Subtitle"}); err == nil && len(p) > 0 {
+		if p, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: i18n.T("app.dialog.openSubtitle")}); err == nil && len(p) > 0 {
 			_ = c.LoadExternalSubtitle(p[0])
 		}
 	}
 	a.Actions.LoadExternalAudDialog = func(c *player.Core) {
-		if p, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "Open Audio"}); err == nil && len(p) > 0 {
+		if p, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: i18n.T("app.dialog.openAudio")}); err == nil && len(p) > 0 {
 			_ = c.LoadExternalAudio(p[0])
 		}
 	}
@@ -223,15 +261,34 @@ func (a *Application) initializeWindows(version, build string) {
 	a.OpenURLWindow = windows.NewOpenURLWindow(a.Config, a.Secrets)
 	a.LogWindow = windows.NewLogWindow(logger.Default(), a.Config)
 	a.AboutWindow = windows.NewAboutWindow(a.Config, version, build)
-	a.AboutWindow.OnCheckForUpdates = updater.CheckForUpdates
+	a.AboutWindow.OnCheckForUpdates = updates.CheckForUpdates
 	a.GuideWindow = windows.NewGuideWindow(a.Config)
-	a.SettingsWindow = settings.New(settings.SettingsDeps{Config: a.Config, Secrets: a.Secrets, History: a.History, Keybinds: a.Keybinds, KeybindsDir: filepath.Join(a.dataDir, "keybindings"), Subtitles: a.Subtitles, YTDLP: a.YTDLP, Plugins: a.Plugins, PluginsDir: filepath.Join(a.dataDir, "plugins"), ThumbCache: a.CacheManager, Logger: logger.Default(), Extras: a.Extras, Players: a.Players, Actions: a.Actions})
+	a.SettingsWindow = settings.New(settings.SettingsDeps{
+		Config:            a.Config,
+		Secrets:           a.Secrets,
+		History:           a.History,
+		Keybinds:          a.Keybinds,
+		KeybindsDir:       filepath.Join(a.dataDir, "keybindings"),
+		Subtitles:         a.Subtitles,
+		YTDLP:             a.YTDLP,
+		Plugins:           a.Plugins,
+		PluginsDir:        filepath.Join(a.dataDir, "plugins"),
+		ThumbCache:        a.CacheManager,
+		SubCacheDir:       a.subtitleCacheDir(),
+		Logger:            logger.Default(),
+		Extras:            a.Extras,
+		Players:           a.Players,
+		Actions:           a.Actions,
+		Version:           version,
+		Build:             build,
+		OnCheckForUpdates: updates.CheckForUpdates,
+	})
 	a.Menu = menu.New(menu.MenuDeps{
 		Manager:           a.Players,
 		Config:            a.Config,
 		History:           a.History,
 		OpenRecent:        a.openRecent,
-		OnCheckForUpdates: updater.CheckForUpdates,
+		OnCheckForUpdates: updates.CheckForUpdates,
 		Filters:           a.Filters,
 		Subtitles:         a.Subtitles,
 		Plugins:           a.Plugins,
@@ -239,7 +296,7 @@ func (a *Application) initializeWindows(version, build string) {
 		Extras:            a.Extras,
 		Actions:           a.Actions,
 		OnOpenScreenshotFolder: func() {
-			folder := a.Config.String(config.KeyScreenshotFolder)
+			folder := config.ConfiguredStorageFolder(a.Config, config.StorageScreenshots)
 			if folder != "" {
 				_ = a.Extras.OpenInFileManager(folder)
 			}

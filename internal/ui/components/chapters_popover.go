@@ -8,6 +8,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -58,7 +59,7 @@ func formatChapterTitle(ch model.Chapter) string {
 	if title := strings.TrimSpace(ch.Title); title != "" {
 		return title
 	}
-	return fmt.Sprintf("Chapter %d", ch.Index+1)
+	return i18n.Tf("player.chapterNumber", map[string]any{"index": ch.Index + 1})
 }
 
 // ResolveActiveChapterIndex determines the active chapter's Index from the playback
@@ -196,7 +197,7 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 										s.TextColor(s.RGBA(255, 255, 255, 0.78)),
 									))
 								})
-								ui.Text("Chapters").Style(s.Of(
+								ui.Text(i18n.T("osc.chapters")).Style(s.Of(
 									s.FontSize(13),
 									s.FontWeight(s.Semibold),
 									s.TextColor(s.RGBA(255, 255, 255, 0.95)),
@@ -290,7 +291,7 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 														}
 													}).
 													Children(func() {
-														// Fixed 16x16 leading slot centering the 3px×14px #0A84FF active pill
+														// Fixed 16x16 leading slot centering the 3px×14px Brand Blue (#5393FF) active pill
 														// on the exact same vertical centerline as the header icon.
 														ui.Box().
 															PassThrough(true).
@@ -375,7 +376,7 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 								s.Justify(s.Center),
 							)).
 							Children(func() {
-								ui.Text("No chapters available").Style(s.Of(
+								ui.Text(i18n.T("player.noChapters")).Style(s.Of(
 									s.FontSize(12.5),
 									s.TextColor(s.RGBA(255, 255, 255, 0.50)),
 									s.NoWrap(true),

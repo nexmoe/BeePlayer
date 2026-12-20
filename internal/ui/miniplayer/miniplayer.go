@@ -3,14 +3,18 @@ package miniplayer
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/line"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
@@ -19,13 +23,131 @@ import (
 )
 
 const (
-	DefaultWidth   = 300
-	BaseHeight     = 72
-	VideoHeight    = 220
-	PlaylistHeight = 260
+	DefaultWidth      = 320
+	BaseHeight        = 92
+	VideoHeight       = 220
+	VolumeStripHeight = 38
+	PlaylistHeight    = 260
+
+	miniIconStrokeWidth = 1.75
 )
 
-// MiniPlayerWindow implements IINA's 1:1 Music Mode MiniPlayer window.
+// Unified Dark Cinema surface tokens matching MainWindow, Popovers, and Right Sidebar.
+// Music Mode stays sleek dark obsidian in both macOS Light Mode and Dark Mode.
+var (
+	miniWindowBg           = s.RGB(20, 20, 22)           // #141416
+	miniMediaStageBg       = s.RGB(0, 0, 0)              // #000000
+	miniDeckBg             = s.RGB(20, 20, 22)           // #141416
+	miniVolumeStripBg      = s.RGB(24, 24, 27)           // #18181B
+	miniPlaylistBg         = s.RGB(18, 18, 20)           // #121214
+	miniHairline           = s.RGBA(255, 255, 255, 0.08) // 1px subtle divider
+	miniTextPrimary        = s.RGBA(255, 255, 255, 0.94)
+	miniTextTitle          = s.RGBA(255, 255, 255, 0.92)
+	miniTextSecondary      = s.RGBA(255, 255, 255, 0.58)
+	miniTextArtist         = s.RGBA(255, 255, 255, 0.52)
+	miniTextTime           = s.RGBA(255, 255, 255, 0.55)
+	miniTextDot            = s.RGBA(255, 255, 255, 0.30)
+	miniIconRest           = s.RGBA(255, 255, 255, 0.78)
+	miniIconBright         = s.RGBA(255, 255, 255, 0.96)
+	miniAccent             = theme.BrandBlue // #5393FF Kubai Brand Blue
+	miniOverlayPillBg      = s.RGBA(16, 16, 18, 0.72)
+	miniOverlayPillBorder  = s.RGBA(255, 255, 255, 0.16)
+	miniOverlayPillHoverBg = s.RGBA(16, 16, 18, 0.86)
+	miniPinActiveBg        = theme.BrandBlue.Alpha(0.22)
+	miniPinActiveBorder    = theme.BrandBlue.Alpha(0.48)
+	miniPlayBtnBg          = s.RGBA(255, 255, 255, 0.13)
+	miniPlayBtnHoverBg     = s.RGBA(255, 255, 255, 0.22)
+	miniPlayBtnPressBg     = s.RGBA(255, 255, 255, 0.28)
+	miniPlayBtnBorder      = s.RGBA(255, 255, 255, 0.10)
+	miniToggleActiveBg     = s.RGBA(255, 255, 255, 0.12)
+	miniHoverWash          = s.RGBA(255, 255, 255, 0.10)
+	miniPressWash          = s.RGBA(255, 255, 255, 0.16)
+	miniTrackBg            = s.RGBA(255, 255, 255, 0.20)
+	miniTrackFill          = s.RGB(255, 255, 255)
+
+	miniOverlayFadeTransition = &ui.Transition{
+		Animation: ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut, NonMotion: true},
+		Opacity:   true,
+	}
+	miniBtnTransition = &ui.Transition{
+		Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut},
+		Colors:    true,
+		Pose:      true,
+		Opacity:   true,
+	}
+	miniOverlayTopScrim = ui.LinearGradient{
+		From:  s.RGBA(0, 0, 0, 0.48),
+		To:    s.RGBA(0, 0, 0, 0),
+		Angle: 180,
+	}
+
+	miniIconMu    sync.RWMutex
+	miniIconCache = map[string]*ui.SVG{}
+	miniIconCtors = map[string]func() *line.Icon{
+		"close":       line.X,
+		"expand":      line.Maximize,
+		"pin":         line.Pin,
+		"play":        line.Play,
+		"pause":       line.Pause,
+		"prev":        line.SkipBack,
+		"next":        line.SkipForward,
+		"volume":      line.Volume2,
+		"volume-low":  line.Volume1,
+		"volume-mute": line.VolumeX,
+		"video":       line.Film,
+		"playlist":    line.Playlist,
+		"music":       line.Music,
+	}
+)
+
+func miniIcon(name string) *ui.SVG {
+	miniIconMu.RLock()
+	if svg, ok := miniIconCache[name]; ok {
+		miniIconMu.RUnlock()
+		return svg
+	}
+	miniIconMu.RUnlock()
+
+	ctor, ok := miniIconCtors[name]
+	if !ok {
+		return theme.Icon(name)
+	}
+	parsed := ctor().SVG(line.Options{
+		Variant:     line.Outline,
+		StrokeWidth: miniIconStrokeWidth,
+	}, false)
+
+	miniIconMu.Lock()
+	miniIconCache[name] = parsed
+	miniIconMu.Unlock()
+	return parsed
+}
+
+func miniVolumeIconName(vol float64, muted bool) string {
+	if muted || vol <= 0 {
+		return "volume-mute"
+	}
+	if vol < 50 {
+		return "volume-low"
+	}
+	return "volume"
+}
+
+func formatMiniTime(sec float64, includeHours bool) string {
+	if math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 {
+		sec = 0
+	}
+	total := int64(math.Floor(sec))
+	h := total / 3600
+	m := (total % 3600) / 60
+	sc := total % 60
+	if includeHours || h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, sc)
+	}
+	return fmt.Sprintf("%d:%02d", m, sc)
+}
+
+// MiniPlayerWindow implements BeePlayer's Dark Cinema Music Mode mini-player window.
 // It shares the exact *ui.VideoPlayer from player.Core for zero-interruption transitions.
 type MiniPlayerWindow struct {
 	core    *player.Core
@@ -169,13 +291,59 @@ func decodeArtwork(raw []byte) ui.ImageSource {
 	return bmp
 }
 
-// TargetHeight computes the desired window height based on visible video and playlist drawers.
+// TargetHeight computes the desired window height based on visible video, volume, and playlist drawers.
 func (m *MiniPlayerWindow) TargetHeight() int {
 	h := BaseHeight
 	if m.isVideoVisible.Peek() {
 		h += VideoHeight
 	}
+	if m.showVolumeBar.Peek() {
+		h += VolumeStripHeight
+	}
 	if m.isPlaylistVisible.Peek() {
+		h += PlaylistHeight
+	}
+	return h
+}
+
+func (m *MiniPlayerWindow) activeVideoAspect() float64 {
+	sn := m.snap.Peek()
+	if sn.IsAudioOnly == model.MediaIsAudio {
+		return 0
+	}
+	if vw, vh := sn.VideoDisplaySize(); vw > 0 && vh > 0 {
+		return float64(vw) / float64(vh)
+	}
+	if sn.VideoAspect > 0 && !math.IsNaN(sn.VideoAspect) && !math.IsInf(sn.VideoAspect, 0) {
+		return sn.VideoAspect
+	}
+	return 0
+}
+
+func (m *MiniPlayerWindow) targetHeightForWidth(width int) int {
+	h := BaseHeight
+	if m.showVolumeBar.Peek() {
+		h += VolumeStripHeight
+	}
+	videoVisible := m.isVideoVisible.Peek()
+	playlistVisible := m.isPlaylistVisible.Peek()
+	if videoVisible && !playlistVisible {
+		videoH := VideoHeight
+		if aspect := m.activeVideoAspect(); aspect > 0 && width > 0 {
+			videoH = int(math.Round(float64(width) / aspect))
+			if videoH < 160 {
+				videoH = 160
+			} else if videoH > 420 {
+				videoH = 420
+			}
+		}
+		h += videoH
+		return h
+	}
+	if videoVisible {
+		h += VideoHeight
+	}
+	if playlistVisible {
 		h += PlaylistHeight
 	}
 	return h
@@ -191,10 +359,10 @@ func (m *MiniPlayerWindow) Show() *mygo.Window {
 		w.Focus()
 		return w
 	}
-	h := m.TargetHeight()
+	h := m.targetHeightForWidth(DefaultWidth)
 	onTop := m.alwaysOnTop.Peek()
 	w := mygo.NewWindow(mygo.WindowOptions{
-		Title:             "BeePlayer Mini",
+		Title:             i18n.T("mini.windowTitle"),
 		Width:             DefaultWidth,
 		Height:            h,
 		MinWidth:          DefaultWidth,
@@ -202,12 +370,14 @@ func (m *MiniPlayerWindow) Show() *mygo.Window {
 		TitleBarStyle:     mygo.TitleBarHidden,
 		HideWindowButtons: true,
 		AlwaysOnTop:       onTop,
-		CornerRadius:      12,
+		CornerRadius:      14,
 		StateKey:          "beeplayer.miniplayer",
 		Content:           ui.View(m.View),
 	})
 	m.win = w
 	m.mu.Unlock()
+
+	m.syncWindowHeight()
 
 	if m.core != nil && m.core.Info != nil {
 		m.core.Info.Update(func(sn *player.Snapshot) { sn.InMiniPlayer = true })
@@ -258,6 +428,16 @@ func (m *MiniPlayerWindow) IsOpen() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.win != nil && !m.win.IsDestroyed()
+}
+
+// UpdateTitle updates the native MiniPlayer window title to match the active locale.
+func (m *MiniPlayerWindow) UpdateTitle() {
+	m.mu.Lock()
+	w := m.win
+	m.mu.Unlock()
+	if w != nil && !w.IsDestroyed() {
+		w.SetTitle(i18n.T("mini.windowTitle"))
+	}
 }
 
 // IsVideoVisible reports whether the video/album artwork area is visible.
@@ -338,16 +518,8 @@ func (m *MiniPlayerWindow) syncWindowHeight() {
 		if width < DefaultWidth {
 			width = DefaultWidth
 		}
-		w.SetSize(width, m.TargetHeight())
+		w.SetSize(width, m.targetHeightForWidth(width))
 	}
-}
-
-func (m *MiniPlayerWindow) paletteTracked() theme.Palette {
-	systemDark := true
-	if ctx := ui.Current(); ctx != nil {
-		systemDark = ctx.Theme().Dark
-	}
-	return theme.ResolvePalette(m.themePref.Get(), systemDark)
 }
 
 func (m *MiniPlayerWindow) displayTitle(sn player.Snapshot) string {
@@ -360,7 +532,7 @@ func (m *MiniPlayerWindow) displayTitle(sn player.Snapshot) string {
 	if sn.CurrentURL != "" {
 		return filepath.Base(sn.CurrentURL)
 	}
-	return "No Media Playing"
+	return i18n.T("mini.noMediaPlaying")
 }
 
 func (m *MiniPlayerWindow) displaySubtitle(sn player.Snapshot) string {
@@ -375,6 +547,12 @@ func (m *MiniPlayerWindow) displaySubtitle(sn player.Snapshot) string {
 		return album
 	default:
 		return ""
+	}
+}
+
+func (m *MiniPlayerWindow) returnToMainWindow() {
+	if m.actions.ToggleMusicMode != nil {
+		m.actions.ToggleMusicMode(m.core)
 	}
 }
 
@@ -398,47 +576,42 @@ func (m *MiniPlayerWindow) View() {
 	}
 
 	ui.Column().
-		Style(s.Dynamic(func() s.Attr {
-			p := m.paletteTracked()
-			return s.Of(
-				s.Width(s.Fill),
-				s.Height(s.Fill),
-				s.Background(p.WindowBg),
-				s.TextColor(p.TextPrimary),
-				s.Align(s.Stretch),
-			)
-		})).
+		Style(s.Of(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(miniWindowBg),
+			s.TextColor(miniTextPrimary),
+			s.Align(s.Stretch),
+		)).
 		OnHover(func(in bool) {
 			m.isHovered.Set(in)
 		}).
 		Children(func() {
-			// 1. Toggleable Video / Album Artwork Area
+			// 1. Toggleable Video / Album Artwork Stage
 			ui.Show(m.isVideoVisible.Get, func() {
 				m.renderMediaVisualArea()
 			})
 
-			// 2. Compact Controls + Media Info + Progress Slider (~72px)
+			// 2. Dark Cinema Control Deck (~92px)
 			m.renderControlBar()
 
-			// 3. Inline Volume Bar (toggled by volume icon)
+			// 3. Inline Dark Cinema Volume Strip (toggled by volume icon)
 			ui.Show(m.showVolumeBar.Get, func() {
 				m.renderVolumeStrip()
 			})
 
-			// 4. Expandable Playlist Drawer reusing sidebar.RenderPlaylistPanel
+			// 4. Expandable Dark Cinema Playlist Drawer reusing sidebar.RenderPlaylistPanel
 			ui.Show(m.isPlaylistVisible.Get, func() {
 				ui.Column().
-					Style(s.Dynamic(func() s.Attr {
-						p := m.paletteTracked()
-						return s.Of(
-							s.Grow(1),
-							s.MinHeight(180),
-							s.Width(s.Fill),
-							s.BorderWidth(1, 0, 0, 0),
-							s.BorderColor(p.BorderSubtle),
-							s.Background(p.SurfaceBg),
-						)
-					})).
+					Label("MiniPlayer Playlist Drawer").
+					Style(s.Of(
+						s.Grow(1),
+						s.MinHeight(120),
+						s.Width(s.Fill),
+						s.BorderWidth(1, 0, 0, 0),
+						s.BorderColor(miniHairline),
+						s.Background(miniPlaylistBg),
+					)).
 					Children(func() {
 						sidebar.RenderPlaylistPanel(m.core, m.cfg, m.actions, m.snap, true)
 					})
@@ -448,15 +621,21 @@ func (m *MiniPlayerWindow) View() {
 
 func (m *MiniPlayerWindow) renderMediaVisualArea() {
 	ui.Box().
+		Label("MiniPlayer Media Stage").
 		DragWindow().
 		Style(s.Of(
 			s.Width(s.Fill),
-			s.Height(VideoHeight),
-			s.Background(s.RGB(10, 10, 12)),
+			s.Background(miniMediaStageBg),
 			s.Overflow(s.Clip),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 		)).
+		Style(s.Dynamic(func() s.Attr {
+			if m.isPlaylistVisible.Get() {
+				return s.Of(s.Height(VideoHeight), s.NoShrink(true))
+			}
+			return s.Of(s.Grow(1), s.MinHeight(120))
+		})).
 		Children(func() {
 			ui.Dynamic(func() {
 				sn := m.snap.Get()
@@ -474,208 +653,449 @@ func (m *MiniPlayerWindow) renderMediaVisualArea() {
 				if art != nil {
 					ui.Image(m.artworkSig).
 						Fit(ui.Cover).
-						Label("Album Artwork").
+						Label(i18n.T("mini.albumArtwork")).
 						Style(s.Width(s.Fill), s.Height(s.Fill))
 					return
 				}
-				// Default music artwork icon fallback
+				// Subtle dark cinema music fallback icon
 				ui.Column().
 					Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).
 					Children(func() {
-						ui.Icon(theme.Icon("music")).Style(s.Width(52), s.Height(52), s.TextColor(s.Palette.TextMuted))
+						ui.Icon(miniIcon("music")).Style(
+							s.Width(48),
+							s.Height(48),
+							s.TextColor(s.RGBA(255, 255, 255, 0.24)),
+						)
 					})
 			})
 
-			// Floating top bar over video/artwork revealed on hover
-			ui.Show(m.isHovered.Get, func() {
-				ui.Row().
-					Style(s.Of(
-						s.Position(s.Absolute),
-						s.Top(8),
-						s.Left(8),
-						s.Right(8),
-						s.Align(s.Center),
-						s.Gap(6),
-					)).
-					Children(func() {
-						m.pillIconButton("close", "Close MiniPlayer", func() {
-							m.Close()
+			// Top Hover-Only Overlay Bar (0 opacity & non-interactive at rest; 44px dark gradient scrim on hover)
+			overlayHidden := func() bool { return !m.isHovered.Get() }
+			ui.Box().
+				PassThrough(true).
+				IgnoreInput(overlayHidden).
+				AccessHidden(overlayHidden).
+				Style(
+					s.Position(s.Absolute),
+					s.Top(0),
+					s.Left(0),
+					s.Right(0),
+					s.Height(44),
+					ui.Animate(miniOverlayFadeTransition),
+					s.Dynamic(func() s.Attr {
+						if m.isHovered.Get() {
+							return s.Opacity(1)
+						}
+						return s.Opacity(0)
+					}),
+				).
+				Children(func() {
+					// 44px subtle dark top gradient scrim
+					ui.Box().
+						IgnoreInput(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Top(0),
+							s.Left(0),
+							s.Right(0),
+							s.Height(44),
+							ui.GradientFill(miniOverlayTopScrim),
+						)
+
+					// Top-Left: Close + Back to Full Player · Top-Right: Float on Top (Pin)
+					ui.Row().
+						PassThrough(true).
+						Style(s.Of(
+							s.Position(s.Absolute),
+							s.Top(9),
+							s.Left(10),
+							s.Right(10),
+							s.Align(s.Center),
+							s.Gap(6),
+						)).
+						Children(func() {
+							m.overlayCircleButton("close", 12, i18n.T("mini.close"), nil, func() {
+								m.Close()
+							})
+							m.overlayCircleButton("expand", 13, i18n.T("mini.returnToMain"), nil, m.returnToMainWindow)
+							ui.Box().PassThrough(true).Style(s.Grow(1))
+							m.overlayCircleButton("pin", 13, i18n.T("mini.toggleAlwaysOnTop"), m.alwaysOnTop.Get, m.ToggleAlwaysOnTop)
 						})
-						m.pillIconButton("fullscreen", "Return to Main Window", func() {
-							if m.actions.ToggleMusicMode != nil {
-								m.actions.ToggleMusicMode(m.core)
-							}
-						})
-						ui.Box().Style(s.Grow(1))
-						m.pillIconButton("pin", "Toggle Always on Top", func() {
-							m.ToggleAlwaysOnTop()
-						})
-					})
-			})
+				})
 		})
 }
 
-func (m *MiniPlayerWindow) pillIconButton(iconName, label string, onClick func()) {
+func (m *MiniPlayerWindow) overlayCircleButton(iconName string, iconSize float32, label string, activeFn func() bool, onClick func()) {
 	ui.ButtonBase().
 		Label(label).
 		Tooltip(label).
 		Style(s.Of(
-			s.Width(24),
-			s.Height(24),
-			s.Radius(12),
+			s.Width(26),
+			s.Height(26),
+			s.Radius(13),
+			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.TextColor(s.RGB(255, 255, 255)),
-			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.18))),
+			s.Cursor(s.CursorPointer),
+			s.Pressed(s.Scale(0.92)),
+			ui.Animate(miniBtnTransition),
 		)).
-		MaterialFunc(func() ui.Material {
-			return theme.InteractiveGlassMaterial(m.useLiquidGlass.Get(), s.RGBA(20, 20, 24, 0.45))
-		}).
+		Style(s.Dynamic(func() s.Attr {
+			if activeFn != nil && activeFn() {
+				return s.Of(
+					s.Background(miniPinActiveBg),
+					s.BorderWidth(0.5),
+					s.BorderColor(miniPinActiveBorder),
+					s.TextColor(miniAccent),
+					s.Hover(s.Background(miniAccent.Alpha(0.30)), s.TextColor(miniAccent)),
+				)
+			}
+			return s.Of(
+				s.Background(miniOverlayPillBg),
+				s.BorderWidth(0.5),
+				s.BorderColor(miniOverlayPillBorder),
+				s.TextColor(s.RGBA(255, 255, 255, 0.92)),
+				s.Hover(s.Background(miniOverlayPillHoverBg), s.TextColor(s.RGB(255, 255, 255))),
+			)
+		})).
 		OnClick(onClick).
 		Children(func() {
-			ui.Icon(theme.Icon(iconName)).Style(s.Width(12), s.Height(12))
+			ui.Icon(miniIcon(iconName)).Style(s.Width(iconSize), s.Height(iconSize), s.NoShrink(true))
+		})
+}
+
+func (m *MiniPlayerWindow) compactHeaderButton(iconName string, iconSize float32, label string, activeFn func() bool, onClick func()) {
+	ui.ButtonBase().
+		Label(label).
+		Tooltip(label).
+		Style(s.Of(
+			s.Width(20),
+			s.Height(20),
+			s.Radius(10),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.Pressed(s.Scale(0.92)),
+			ui.Animate(miniBtnTransition),
+		)).
+		Style(s.Dynamic(func() s.Attr {
+			if activeFn != nil && activeFn() {
+				return s.Of(
+					s.Background(miniPinActiveBg),
+					s.TextColor(miniAccent),
+					s.Hover(s.Background(miniAccent.Alpha(0.30)), s.TextColor(miniAccent)),
+				)
+			}
+			return s.Of(
+				s.Background(s.Transparent),
+				s.TextColor(s.RGBA(255, 255, 255, 0.64)),
+				s.Hover(s.Background(miniHoverWash), s.TextColor(s.RGB(255, 255, 255))),
+			)
+		})).
+		OnClick(onClick).
+		Children(func() {
+			ui.Icon(miniIcon(iconName)).Style(s.Width(iconSize), s.Height(iconSize), s.NoShrink(true))
 		})
 }
 
 func (m *MiniPlayerWindow) renderControlBar() {
 	ui.Column().
+		Label("MiniPlayer Control Deck").
 		DragWindow().
 		Style(s.Dynamic(func() s.Attr {
-			p := m.paletteTracked()
+			borderTop := float32(0)
+			if m.isVideoVisible.Get() {
+				borderTop = 1
+			}
 			return s.Of(
 				s.Width(s.Fill),
 				s.MinHeight(BaseHeight),
-				s.Padding(6, 10, 8, 10),
-				s.Gap(6),
+				s.NoShrink(true),
+				s.Padding(8, 12, 8, 12),
+				s.Gap(5),
 				s.Align(s.Stretch),
-				s.Background(p.SurfaceBg),
+				s.Background(miniDeckBg),
+				s.BorderWidth(borderTop, 0, 0, 0),
+				s.BorderColor(miniHairline),
 			)
 		})).
 		Children(func() {
-			// Upper row: media info (default) OR playback transport controls (on hover)
-			ui.Show(m.isHovered.Get, func() {
-				m.renderHoverControlsRow()
-			}, func() {
-				m.renderMediaInfoRow()
-			})
+			// 1. Subtle Track Info Strip (integrates quiet Close / Expand / Pin when video is collapsed)
+			m.renderTrackInfoStrip()
 
-			// Lower row: compact PlaySlider with elapsed / total-or-remaining time
+			// 2. Sleek Cinema Seek Bar with tabular timestamps
 			m.renderPlaySliderRow()
+
+			// 3. Calm Balanced Transport Row (Volume | Prev · Play/Pause · Next | Video · Playlist)
+			m.renderTransportRow()
 		})
 }
 
-func (m *MiniPlayerWindow) renderMediaInfoRow() {
-	ui.Column().
-		Style(s.Height(36), s.Align(s.Center), s.Justify(s.Center), s.Gap(2)).
+func (m *MiniPlayerWindow) renderTrackInfoStrip() {
+	ui.Row().
+		Style(s.Of(
+			s.Width(s.Fill),
+			s.Height(18),
+			s.Align(s.Center),
+			s.Gap(6),
+		)).
 		Children(func() {
-			ui.Text(func() string {
-				return m.displayTitle(m.snap.Get())
-			}).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.SingleLine(true))
-
-			ui.Show(func() bool {
-				return m.displaySubtitle(m.snap.Get()) != ""
-			}, func() {
-				ui.Text(func() string {
-					return m.displaySubtitle(m.snap.Get())
-				}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			// Collapsed audio-bar mode: quiet integrated Close & Back-to-Full-Player on the left.
+			ui.Show(func() bool { return !m.isVideoVisible.Get() }, func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+					m.compactHeaderButton("close", 11, i18n.T("mini.close"), nil, func() {
+						m.Close()
+					})
+					m.compactHeaderButton("expand", 11.5, i18n.T("mini.returnToMain"), nil, m.returnToMainWindow)
+				})
 			})
-		})
-}
 
-func (m *MiniPlayerWindow) renderHoverControlsRow() {
-	iconBtn := func(iconName, label string, active func() bool, onClick func()) {
-		ui.ButtonBase().
-			Label(label).
-			Tooltip(label).
-			Style(s.Dynamic(func() s.Attr {
-				p := m.paletteTracked()
-				fg := p.TextPrimary
-				bg := s.Transparent
-				if active != nil && active() {
-					fg = p.AccentText
-					bg = p.Accent
-				}
-				return s.Of(
-					s.Width(28),
-					s.Height(28),
-					s.Radius(7),
+			// Centered single-line ellipsized Title + optional muted Artist/Album
+			ui.Row().
+				Style(s.Of(
+					s.Grow(1),
+					s.MinWidth(0),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Background(bg),
-					s.TextColor(fg),
-					s.Hover(s.Background(p.ControlHoverBg)),
-				)
-			})).
-			OnClick(onClick).
+					s.Gap(5),
+					s.Overflow(s.Clip),
+				)).
+				Children(func() {
+					ui.Text(func() string {
+						return m.displayTitle(m.snap.Get())
+					}).Style(s.Of(
+						s.MinWidth(0),
+						s.Shrink(1),
+						s.FontSize(12),
+						s.FontWeight(s.Medium),
+						s.TextColor(miniTextTitle),
+						s.SingleLine(true),
+					))
+
+					ui.Show(func() bool {
+						return m.displaySubtitle(m.snap.Get()) != ""
+					}, func() {
+						ui.Text("·").Style(s.Of(
+							s.NoShrink(true),
+							s.FontSize(11),
+							s.TextColor(miniTextDot),
+						))
+						ui.Text(func() string {
+							return m.displaySubtitle(m.snap.Get())
+						}).Style(s.Of(
+							s.MinWidth(0),
+							s.Shrink(1),
+							s.FontSize(11),
+							s.TextColor(miniTextArtist),
+							s.SingleLine(true),
+						))
+					})
+				})
+
+			// Collapsed audio-bar mode: quiet integrated Float-on-Top Pin on the right.
+			ui.Show(func() bool { return !m.isVideoVisible.Get() }, func() {
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.End), s.Width(42), s.NoShrink(true)).Children(func() {
+					m.compactHeaderButton("pin", 11.5, i18n.T("mini.toggleAlwaysOnTop"), m.alwaysOnTop.Get, m.ToggleAlwaysOnTop)
+				})
+			})
+		})
+}
+
+func (m *MiniPlayerWindow) renderTransportRow() {
+	iconBtn := func(iconFn func() *ui.SVG, label string, activeFn func() bool, showIndicator bool, onClick func()) {
+		ui.Box().
+			Style(s.Of(
+				s.Width(30),
+				s.Height(30),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+			)).
 			Children(func() {
-				ui.Icon(theme.Icon(iconName)).Style(s.Width(14), s.Height(14))
+				ui.ButtonBase().
+					Label(label).
+					Tooltip(label).
+					Style(s.Of(
+						s.Width(30),
+						s.Height(30),
+						s.Radius(7),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Pressed(s.Scale(0.93), s.Background(miniPressWash)),
+						ui.Animate(miniBtnTransition),
+					)).
+					Style(s.Dynamic(func() s.Attr {
+						if activeFn != nil && activeFn() {
+							return s.Of(
+								s.Background(miniToggleActiveBg),
+								s.TextColor(miniIconBright),
+								s.Hover(s.Background(s.RGBA(255, 255, 255, 0.18)), s.TextColor(s.RGB(255, 255, 255))),
+							)
+						}
+						return s.Of(
+							s.Background(s.Transparent),
+							s.TextColor(miniIconRest),
+							s.Hover(s.Background(miniHoverWash), s.TextColor(s.RGB(255, 255, 255))),
+						)
+					})).
+					OnClick(onClick).
+					Children(func() {
+						ui.Icon(iconFn).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+					})
+
+				// Subtle Brand Blue 2px bottom indicator pill (matching MainWindow OSC sidebar button)
+				if showIndicator && activeFn != nil {
+					ui.Row().
+						PassThrough(true).
+						Style(s.Of(
+							s.Position(s.Absolute),
+							s.Left(0),
+							s.Right(0),
+							s.Bottom(1.5),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+						)).
+						Children(func() {
+							ui.Box().
+								PassThrough(true).
+								Style(
+									s.Width(10),
+									s.Height(2),
+									s.Radius(1),
+									ui.Animate(miniBtnTransition),
+									s.Dynamic(func() s.Attr {
+										if activeFn() {
+											return s.Of(s.Background(miniAccent), s.Opacity(1))
+										}
+										return s.Of(s.Background(s.Transparent), s.Opacity(0))
+									}),
+								)
+						})
+				}
 			})
 	}
 
 	ui.Row().
-		Style(s.Height(36), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4)).
+		Style(s.Of(
+			s.Width(s.Fill),
+			s.Height(34),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+		)).
 		Children(func() {
-			// Volume toggle
-			iconBtn("volume", "Volume", m.showVolumeBar.Get, func() {
-				m.showVolumeBar.Set(!m.showVolumeBar.Peek())
-			})
-
-			// Transport: Prev / Play-Pause / Next
-			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-				iconBtn("prev", "Previous Track", nil, func() {
-					if m.core != nil {
-						_ = m.core.PlaylistPrev()
-					}
+			// Left slot (symmetric 64px width so center transport stays mathematically centered)
+			ui.Row().
+				Style(s.Width(64), s.Align(s.Center), s.Justify(s.Start), s.NoShrink(true)).
+				Children(func() {
+					iconBtn(
+						func() *ui.SVG {
+							sn := m.snap.Get()
+							return miniIcon(miniVolumeIconName(sn.Volume, sn.Muted))
+						},
+						i18n.T("mini.volume"),
+						m.showVolumeBar.Get,
+						true,
+						func() {
+							m.showVolumeBar.Set(!m.showVolumeBar.Peek())
+							m.syncWindowHeight()
+						},
+					)
 				})
 
-				ui.ButtonBase().
-					Label("Play or Pause").
-					Tooltip("Play / Pause").
-					Style(s.Of(
-						s.Width(32),
-						s.Height(32),
-						s.Radius(16),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Background(s.Palette.Accent),
-						s.TextColor(s.Palette.AccentText),
-					)).
-					OnClick(func() {
-						if m.core != nil {
-							_ = m.core.TogglePause()
-						}
-					}).
-					Children(func() {
-						ui.Dynamic(func() {
-							icon := "play"
-							if m.snap.Get().State == model.StatePlaying {
-								icon = "pause"
+			// Center transport cluster: Prev · Frosted Monochrome Play/Pause · Next
+			ui.Row().
+				Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.NoShrink(true)).
+				Children(func() {
+					iconBtn(
+						func() *ui.SVG { return miniIcon("prev") },
+						i18n.T("mini.previousTrack"),
+						nil,
+						false,
+						func() {
+							if m.core != nil {
+								_ = m.core.PlaylistPrev()
 							}
-							ui.Icon(theme.Icon(icon)).Style(s.Width(14), s.Height(14))
+						},
+					)
+
+					ui.ButtonBase().
+						Label(i18n.T("osc.playOrPause")).
+						Tooltip(i18n.T("mini.playPauseTooltip")).
+						Style(s.Of(
+							s.Width(34),
+							s.Height(34),
+							s.Radius(17),
+							s.NoShrink(true),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(miniPlayBtnBg),
+							s.BorderWidth(0.5),
+							s.BorderColor(miniPlayBtnBorder),
+							s.TextColor(s.RGB(255, 255, 255)),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(miniPlayBtnHoverBg)),
+							s.Pressed(s.Scale(0.94), s.Background(miniPlayBtnPressBg)),
+							ui.Animate(miniBtnTransition),
+						)).
+						OnClick(func() {
+							if m.core != nil {
+								_ = m.core.TogglePause()
+							}
+						}).
+						Children(func() {
+							ui.Icon(func() *ui.SVG {
+								if m.snap.Get().State == model.StatePlaying {
+									return miniIcon("pause")
+								}
+								return miniIcon("play")
+							}).Style(
+								s.Width(17),
+								s.Height(17),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									if m.snap.Get().State != model.StatePlaying {
+										// Optically center the Play triangle (+1px right)
+										return s.X(1)
+									}
+									return s.X(0)
+								}),
+							)
 						})
-					})
 
-				iconBtn("next", "Next Track", nil, func() {
-					if m.core != nil {
-						_ = m.core.PlaylistNext()
-					}
+					iconBtn(
+						func() *ui.SVG { return miniIcon("next") },
+						i18n.T("mini.nextTrack"),
+						nil,
+						false,
+						func() {
+							if m.core != nil {
+								_ = m.core.PlaylistNext()
+							}
+						},
+					)
 				})
-			})
 
-			// Right cluster: Toggle Video, Toggle Playlist, Return to Main Window
-			ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
-				iconBtn("video", "Toggle Video or Artwork", m.isVideoVisible.Get, func() {
-					m.ToggleVideo()
+			// Right slot (symmetric 64px width): Toggle Video · Toggle Playlist
+			ui.Row().
+				Style(s.Width(64), s.Align(s.Center), s.Justify(s.End), s.Gap(4), s.NoShrink(true)).
+				Children(func() {
+					iconBtn(
+						func() *ui.SVG { return miniIcon("video") },
+						i18n.T("mini.toggleVideoOrArtwork"),
+						m.isVideoVisible.Get,
+						true,
+						m.ToggleVideo,
+					)
+					iconBtn(
+						func() *ui.SVG { return miniIcon("playlist") },
+						i18n.T("mini.togglePlaylist"),
+						m.isPlaylistVisible.Get,
+						true,
+						m.TogglePlaylist,
+					)
 				})
-				iconBtn("playlist", "Toggle Playlist", m.isPlaylistVisible.Get, func() {
-					m.TogglePlaylist()
-				})
-				iconBtn("fullscreen", "Return to Main Window", nil, func() {
-					if m.actions.ToggleMusicMode != nil {
-						m.actions.ToggleMusicMode(m.core)
-					}
-				})
-			})
 		})
 }
 
@@ -684,6 +1104,9 @@ func (m *MiniPlayerWindow) renderPlaySliderRow() {
 	ui.Watch(func() float64 { return m.snap.Get().Position }, func(pos, _ float64) {
 		posSig.Set(pos)
 	})
+
+	seekHovered := ui.NewSignal(false)
+	seekDragging := ui.NewSignal(false)
 
 	durFn := func() float64 {
 		d := m.snap.Get().Duration
@@ -694,15 +1117,41 @@ func (m *MiniPlayerWindow) renderPlaySliderRow() {
 	}
 
 	ui.Row().
-		Style(s.Align(s.Center), s.Gap(6)).
+		Style(s.Width(s.Fill), s.Height(16), s.Align(s.Center), s.Gap(8)).
 		Children(func() {
 			ui.Text(func() string {
-				return model.FormatVideoTime(m.snap.Get().Position, false)
-			}).Style(s.Width(38), s.TextAlign(s.End), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+				sn := m.snap.Get()
+				includeHours := sn.Duration >= 3600
+				return formatMiniTime(sn.Position, includeHours)
+			}).Style(s.Of(
+				s.MinWidth(32),
+				s.NoShrink(true),
+				s.TextAlign(s.End),
+				s.FontSize(10.5),
+				s.FontFeatures("tnum"),
+				s.TextColor(miniTextTime),
+			))
 
-			ui.SliderBase(posSig, 0.0, durFn).
-				Label("Playback Progress").
-				Style(s.Grow(1), s.Height(14)).
+			var seekEl ui.Element
+			seekEl = ui.SliderBase(posSig, 0.0, durFn).
+				Label(i18n.T("mini.playbackProgress")).
+				Style(s.Grow(1), s.Height(16), s.Cursor(s.CursorPointer)).
+				OnHover(func(in bool) {
+					seekHovered.Set(in)
+					seekEl.Repaint()
+				}).
+				OnPointer(func(ev ui.PointerEvent) {
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button == 0 {
+							seekDragging.Set(true)
+							seekEl.Repaint()
+						}
+					case ui.PointerRelease, ui.PointerCancel:
+						seekDragging.Set(false)
+						seekEl.Repaint()
+					}
+				}).
 				Draw(func(p *ui.Painter, r ui.Rect) {
 					dur := durFn()
 					pos := posSig.Get()
@@ -715,13 +1164,30 @@ func (m *MiniPlayerWindow) renderPlaySliderRow() {
 							ratio = 1
 						}
 					}
-					trackY := r.Y + r.H/2 - 2
-					p.Fill(ui.Rect{X: r.X, Y: trackY, W: r.W, H: 4}, s.Palette.Border, 2)
-					if fillW := r.W * ratio; fillW > 0 {
-						p.Fill(ui.Rect{X: r.X, Y: trackY, W: fillW, H: 4}, s.Palette.Accent, 2)
+					active := seekHovered.Get() || seekDragging.Get()
+					trackH := float32(3.0)
+					if active {
+						trackH = 4.5
 					}
-					knobX := r.X + r.W*ratio - 5
-					p.Fill(ui.Rect{X: knobX, Y: r.Y + r.H/2 - 5, W: 10, H: 10}, s.Palette.Text, 5)
+					trackY := r.Y + (r.H-trackH)/2
+					trackR := trackH / 2
+					p.Fill(ui.Rect{X: r.X, Y: trackY, W: r.W, H: trackH}, miniTrackBg, trackR)
+					if fillW := r.W * ratio; fillW > 0 {
+						p.Fill(ui.Rect{X: r.X, Y: trackY, W: fillW, H: trackH}, miniTrackFill, trackR)
+					}
+					if active {
+						knobD := float32(10)
+						knobX := r.X + r.W*ratio - knobD/2
+						if knobX < r.X {
+							knobX = r.X
+						} else if knobX+knobD > r.X+r.W {
+							knobX = r.X + r.W - knobD
+						}
+						knobY := r.Y + (r.H-knobD)/2
+						// Soft dark halo so crisp white knob stays legible over any position
+						p.Fill(ui.Rect{X: knobX - 1, Y: knobY - 0.5, W: knobD + 2, H: knobD + 2}, s.RGBA(0, 0, 0, 0.35), (knobD+2)/2)
+						p.Fill(ui.Rect{X: knobX, Y: knobY, W: knobD, H: knobD}, miniTrackFill, knobD/2)
+					}
 				}).
 				OnChange(func() {
 					if m.core != nil {
@@ -730,17 +1196,28 @@ func (m *MiniPlayerWindow) renderPlaySliderRow() {
 				})
 
 			ui.ButtonBase().
-				Label("Toggle Remaining Time").
-				Style(s.Width(42)).
+				Label(i18n.T("mini.toggleRemainingTime")).
+				Style(s.Of(
+					s.MinWidth(36),
+					s.NoShrink(true),
+					s.Cursor(s.CursorPointer),
+					s.TextColor(miniTextTime),
+					s.Hover(s.TextColor(s.RGBA(255, 255, 255, 0.88))),
+				)).
 				OnClick(m.ToggleRemainingTime).
 				Children(func() {
 					ui.Text(func() string {
 						sn := m.snap.Get()
+						includeHours := sn.Duration >= 3600
 						if m.showRemainingTime.Get() {
-							return "-" + model.FormatVideoTime(sn.Remaining, false)
+							rem := sn.Remaining
+							if rem <= 0 && sn.Duration > sn.Position {
+								rem = sn.Duration - sn.Position
+							}
+							return "-" + formatMiniTime(rem, includeHours)
 						}
-						return model.FormatVideoTime(sn.Duration, false)
-					}).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						return formatMiniTime(sn.Duration, includeHours)
+					}).Style(s.FontSize(10.5), s.FontFeatures("tnum"))
 				})
 		})
 }
@@ -756,31 +1233,105 @@ func (m *MiniPlayerWindow) renderVolumeStrip() {
 	ui.Watch(func() float64 { return m.snap.Get().Volume }, func(v, _ float64) {
 		volSig.Set(v)
 	})
+	volHovered := ui.NewSignal(false)
+	volDragging := ui.NewSignal(false)
 
 	ui.Row().
-		Style(s.Padding(4, 12, 6, 12), s.Align(s.Center), s.Gap(8), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border)).
+		Label("MiniPlayer Volume Strip").
+		Style(s.Of(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Padding(6, 12, 7, 12),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Background(miniVolumeStripBg),
+			s.BorderWidth(1, 0, 0, 0),
+			s.BorderColor(miniHairline),
+		)).
 		Children(func() {
 			ui.ButtonBase().
-				Label("Mute").
-				Style(s.Padding(3), s.Radius(4)).
+				Label(i18n.T("mini.mute")).
+				Style(s.Of(
+					s.Width(24),
+					s.Height(24),
+					s.Radius(6),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.TextColor(miniIconRest),
+					s.Hover(s.Background(miniHoverWash), s.TextColor(s.RGB(255, 255, 255))),
+					s.Pressed(s.Scale(0.93)),
+					ui.Animate(miniBtnTransition),
+				)).
 				OnClick(func() {
 					if m.core != nil {
 						_ = m.core.ToggleMute()
 					}
 				}).
 				Children(func() {
-					ui.Dynamic(func() {
-						name := "volume"
-						if m.snap.Get().Muted {
-							name = "volume-mute"
-						}
-						ui.Icon(theme.Icon(name)).Style(s.Width(14), s.Height(14))
-					})
+					ui.Icon(func() *ui.SVG {
+						sn := m.snap.Get()
+						return miniIcon(miniVolumeIconName(sn.Volume, sn.Muted))
+					}).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 				})
 
-			ui.Slider(volSig, 0, maxVol).
-				Label("MiniPlayer Volume").
-				Style(s.Grow(1)).
+			var volEl ui.Element
+			volEl = ui.SliderBase(volSig, 0, maxVol).
+				Label(i18n.T("mini.volumeSlider")).
+				Style(s.Grow(1), s.Height(16), s.Cursor(s.CursorPointer)).
+				OnHover(func(in bool) {
+					volHovered.Set(in)
+					volEl.Repaint()
+				}).
+				OnPointer(func(ev ui.PointerEvent) {
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button == 0 {
+							volDragging.Set(true)
+							volEl.Repaint()
+						}
+					case ui.PointerRelease, ui.PointerCancel:
+						volDragging.Set(false)
+						volEl.Repaint()
+					}
+				}).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					vol := volSig.Get()
+					ratio := float32(0)
+					if maxVol > 0 {
+						ratio = float32(vol / maxVol)
+						if ratio < 0 {
+							ratio = 0
+						} else if ratio > 1 {
+							ratio = 1
+						}
+					}
+					active := volHovered.Get() || volDragging.Get()
+					trackH := float32(3.0)
+					if active {
+						trackH = 4.0
+					}
+					trackY := r.Y + (r.H-trackH)/2
+					trackR := trackH / 2
+					p.Fill(ui.Rect{X: r.X, Y: trackY, W: r.W, H: trackH}, miniTrackBg, trackR)
+					if fillW := r.W * ratio; fillW > 0 {
+						p.Fill(ui.Rect{X: r.X, Y: trackY, W: fillW, H: trackH}, miniTrackFill, trackR)
+					}
+					knobD := float32(9)
+					if active {
+						knobD = 10
+					}
+					knobX := r.X + r.W*ratio - knobD/2
+					if knobX < r.X {
+						knobX = r.X
+					} else if knobX+knobD > r.X+r.W {
+						knobX = r.X + r.W - knobD
+					}
+					knobY := r.Y + (r.H-knobD)/2
+					p.Fill(ui.Rect{X: knobX - 1, Y: knobY - 0.5, W: knobD + 2, H: knobD + 2}, s.RGBA(0, 0, 0, 0.35), (knobD+2)/2)
+					p.Fill(ui.Rect{X: knobX, Y: knobY, W: knobD, H: knobD}, miniTrackFill, knobD/2)
+				}).
 				OnChange(func() {
 					if m.core != nil {
 						_ = m.core.SetVolume(volSig.Peek())
@@ -789,6 +1340,13 @@ func (m *MiniPlayerWindow) renderVolumeStrip() {
 
 			ui.Text(func() string {
 				return fmt.Sprintf("%.0f%%", volSig.Get())
-			}).Style(s.Width(36), s.TextAlign(s.End), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+			}).Style(s.Of(
+				s.Width(34),
+				s.NoShrink(true),
+				s.TextAlign(s.End),
+				s.FontSize(10.5),
+				s.FontFeatures("tnum"),
+				s.TextColor(miniTextSecondary),
+			))
 		})
 }

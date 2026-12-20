@@ -2,6 +2,7 @@ package player
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -10,12 +11,76 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
+
+func TestDefaultMPVPreferencesRenderLocalVideoOffscreen(t *testing.T) {
+	lib, err := mpv.LoadLibrary()
+	if err != nil {
+		if os.Getenv("BEEPLAYER_MPV_LIB") != "" {
+			t.Fatal(err)
+		}
+		t.Skipf("libmpv unavailable: %v", err)
+	}
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip(err)
+	}
+	clip := filepath.Join(t.TempDir(), "colors.mp4")
+	const colors = "color=c=red:s=160x90:r=30:d=3,drawbox=y=45:w=160:h=45:color=blue:t=fill"
+	cmd := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", colors, "-c:v", "libx264", "-pix_fmt", "yuv420p", clip)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("encode H.264 fixture: %v: %s", err, out)
+	}
+
+	core := NewCore(1, CoreDeps{
+		MPV: mpv.NewNativeController(lib), Config: preferenceTestStore(t),
+		PreInitOptions: map[string]string{"ao": "null", "force-window": "no"},
+	})
+	t.Cleanup(core.Shutdown)
+	if err := core.AttachRender(); err != nil {
+		t.Fatal(err)
+	}
+	view := core.VideoPlayer()
+	t.Cleanup(view.Close)
+	tester := ui.NewTester(func() {
+		ui.Video(view).Fit(ui.FillBox).Style(style.Width(160), style.Height(90))
+	}, 160, 90)
+	t.Cleanup(tester.Close)
+	if core.OpenURLs([]string{clip}) != 1 {
+		t.Fatal("could not open local video")
+	}
+
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		tester.Frame()
+		img := tester.Image()
+		top, bottom := img.RGBAAt(80, 20), img.RGBAAt(80, 70)
+		s := core.Info.Snapshot()
+		if s.Duration >= 2.9 && s.Position > 0.1 && top.R > 200 && top.B < 30 && bottom.B > 200 && bottom.R < 30 {
+			version, _ := core.MPV.GetString("mpv-version")
+			hwdec, _ := core.MPV.GetString("hwdec-current")
+			t.Logf("%s decoded and rendered H.264 MP4: hwdec=%s, position=%.2fs, duration=%.2fs, red=%v, blue=%v",
+				version, hwdec, s.Position, s.Duration, top, bottom)
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatalf("video did not play with the expected pixels: position=%.2fs, duration=%.2fs, top=%v, bottom=%v",
+				s.Position, s.Duration, top, bottom)
+		}
+	}
+}
 
 func TestMPVPreferencesOffscreen(t *testing.T) {
 	t.Run("user starts playback with saved mpv preferences and edits them live", func(t *testing.T) {
@@ -147,7 +212,7 @@ func TestMPVPreferencesOffscreen(t *testing.T) {
 		expectMPVPreferences(t, core, map[string]string{
 			"alang": "fra", "sub-ass-override": "force", "volume": "41", "osd-level": "0", "gamma": "0",
 			"loop-file": "no", "loop-playlist": "inf", "tone-mapping": "auto", "target-peak": "auto",
-			"tone-mapping-param": "default", "audio-device": "auto", "hidpi-window-scale": "no",
+			"tone-mapping-param": "1", "audio-device": "auto", "hidpi-window-scale": "no",
 		})
 		if log.Level() != logger.LevelError || log.Enabled() {
 			t.Errorf("live logging = %v, level %v", log.Enabled(), log.Level())
@@ -183,6 +248,10 @@ func TestMPVPreferencesOffscreen(t *testing.T) {
 	t.Run("user keeps color preferences when the renderer switches HDR output", func(t *testing.T) {
 		// Given the user's color preferences on a libmpv handle with null outputs.
 		core, cfg := offscreenPreferenceCore(t)
+		defaultParam, err := core.MPV.GetString("option-info/tone-mapping-param/default-value")
+		if err != nil {
+			t.Fatal(err)
+		}
 		setTestPreference(t, cfg, config.KeyToneMappingAlgorithm, config.ToneMappingAlgorithmOptionHable)
 		setTestPreference(t, cfg, config.KeyEnableToneMappingTargetPeakOverride, true)
 		setTestPreference(t, cfg, config.KeyToneMappingTargetPeakOverride, 500)
@@ -203,9 +272,12 @@ func TestMPVPreferencesOffscreen(t *testing.T) {
 		}
 
 		// Then the choices survive enabling HDR, a live edit, and restoring SDR.
-		expectColor := func(peak string) {
+		expectColor := func(peak, param string) {
 			t.Helper()
-			want := map[string]string{"icc-profile-auto": "yes", "tone-mapping": "hable", "target-peak": peak}
+			want := map[string]string{
+				"icc-profile-auto": "yes", "tone-mapping": "hable", "target-peak": peak,
+				"tone-mapping-param": param,
+			}
 			timeout := time.NewTimer(5 * time.Second)
 			defer timeout.Stop()
 			for {
@@ -225,40 +297,62 @@ func TestMPVPreferencesOffscreen(t *testing.T) {
 				}
 			}
 		}
-		expectColor("500")
+		expectColor("500", defaultParam)
 		setTestPreference(t, cfg, config.KeyToneMappingTargetPeakOverride, 600)
-		expectColor("600")
+		setTestPreference(t, cfg, config.KeyToneMappingParamOverride, 0.7)
+		setTestPreference(t, cfg, config.KeyEnableToneMappingParamOverride, true)
+		param, err := core.MPV.GetString("options/tone-mapping-param")
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectMPVPreferences(t, core, map[string]string{"tone-mapping-param": "0.7"})
 		if err := restore(); err != nil {
 			t.Fatal(err)
 		}
-		expectColor("600")
+		expectColor("600", param)
+		setTestPreference(t, cfg, config.KeyToneMappingAlgorithm, config.ToneMappingAlgorithmOptionMobius)
+		setTestPreference(t, cfg, config.KeyEnableToneMappingParamOverride, false)
+		expectMPVPreferences(t, core, map[string]string{"tone-mapping-param": "0.3"})
+		setTestPreference(t, cfg, config.KeyToneMappingAlgorithm, config.ToneMappingAlgorithmOptionGamma)
+		expectMPVPreferences(t, core, map[string]string{"tone-mapping-param": "1.8"})
 	})
 
 	t.Run("user changes raw options and the yt-dlp search path while mpv runs", func(t *testing.T) {
 		// Given an offscreen player and an existing executable in a custom search path.
-		core, cfg := offscreenPreferenceCore(t)
+		cfg := preferenceTestStore(t)
 		executable, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		// When advanced settings are enabled and the user changes network and raw options.
-		setTestPreference(t, cfg, config.KeyUserOptions, [][]string{{"contrast", "8"}, {"script-opts", "test-option=keep"}})
-		expectMPVPreferences(t, core, map[string]string{"contrast": "0"})
-		setTestPreference(t, cfg, config.KeyEnableAdvancedSettings, true)
 		setTestPreference(t, cfg, config.KeyYtdlSearchPath, executable)
 		setTestPreference(t, cfg, config.KeyYtdlRawOptions, "format=best")
-		expectMPVPreferences(t, core, map[string]string{"contrast": "8", "ytdl-raw-options": "format=best"})
-		node, err := core.MPV.GetNode("options/script-opts")
-		options, _ := node.(map[string]any)
-		path, _ := options["ytdl_hook-ytdl_path"].(string)
-		if err != nil || !strings.HasPrefix(path, executable+string(os.PathListSeparator)) || options["test-option"] != "keep" {
-			t.Fatalf("yt-dlp path or existing script options lost: %v (%v)", node, err)
-		}
-
-		// Then removing the contrast option restores its value from before the edit.
-		setTestPreference(t, cfg, config.KeyUserOptions, [][]string{{"script-opts", "test-option=keep"}})
+		core := startOffscreenPreferenceCore(t, cfg, nil)
+		setTestPreference(t, cfg, config.KeyUserOptions, [][]string{{"contrast", "8"}})
 		expectMPVPreferences(t, core, map[string]string{"contrast": "0"})
+		setTestPreference(t, cfg, config.KeyEnableAdvancedSettings, true)
+		expectMPVPreferences(t, core, map[string]string{"contrast": "8"})
+		setTestPreference(t, cfg, config.KeyYtdlRawOptions, "format=worst")
+		setTestPreference(t, cfg, config.KeyYtdlEnabled, false)
+		setTestPreference(t, cfg, config.KeyYtdlSearchPath, "")
+		setTestPreference(t, cfg, config.KeyYtdlSearchPath, executable)
+		if _, err := core.MPV.GetString("option-info/ytdl/type"); err == nil {
+			expectMPVPreferences(t, core, map[string]string{"ytdl": "no", "ytdl-raw-options": "format=worst"})
+		}
+		var raw [][]string
+		if _, err := core.MPV.GetString("option-info/script-opts/type"); err == nil {
+			raw = [][]string{{"script-opts", "test-option=keep"}}
+		}
+		setTestPreference(t, cfg, config.KeyUserOptions, raw)
+		expectMPVPreferences(t, core, map[string]string{"contrast": "0"})
+		if len(raw) > 0 {
+			node, err := core.MPV.GetNode("options/script-opts")
+			options, _ := node.(map[string]any)
+			path, _ := options["ytdl_hook-ytdl_path"].(string)
+			if err != nil || !strings.HasPrefix(path, executable+string(os.PathListSeparator)) || options["test-option"] != "keep" {
+				t.Fatalf("yt-dlp path or existing script options lost: %v (%v)", node, err)
+			}
+		}
 	})
 
 }
@@ -540,7 +634,8 @@ func TestMPVPreferenceMappings(t *testing.T) {
 		}{
 			{"user closes playback at the end of the playlist", false, true, false, 0, "no", "no", "no"},
 			{"user keeps playback open at the end of the playlist", true, true, false, 0, "yes", "no", "no"},
-			{"user stops on every playlist entry", false, false, false, 0, "always", "no", "no"},
+			{"user holds each playlist entry", true, false, false, 0, "always", "no", "no"},
+			{"user closes at the end of the current entry", false, false, false, 0, "no", "no", "no"},
 			{"user repeats the file", true, true, true, "file", "yes", "inf", "no"},
 			{"user repeats the playlist", true, true, true, 0, "yes", "no", "inf"},
 		} {
@@ -599,8 +694,12 @@ func TestMPVPreferenceMappings(t *testing.T) {
 		setTestPreference(t, cfg, config.KeyEnableToneMappingParamOverride, false)
 		setTestPreference(t, cfg, config.KeySpdifDTSHD, false)
 		setTestPreference(t, cfg, config.KeySpdifEAC3, false)
-		want["sub-ass-override"], want["target-peak"], want["tone-mapping-param"], want["audio-spdif"] = "force", "auto", "default", ""
+		want["sub-ass-override"], want["target-peak"], want["audio-spdif"] = "force", "auto", ""
+		delete(want, "tone-mapping-param")
 		check()
+		if _, exists := prefs.values()["tone-mapping-param"]; exists {
+			t.Error("disabled override should leave mpv's startup default in place")
+		}
 	})
 
 	t.Run("user starts a player with advanced settings disabled or enabled", func(t *testing.T) {
@@ -617,7 +716,7 @@ func TestMPVPreferenceMappings(t *testing.T) {
 			setTestPreference(t, cfg, config.KeyEnableAdvancedSettings, advanced)
 			core := NewCore(1, CoreDeps{Config: cfg})
 			options := make(map[string]string)
-			if err := core.prepareMPVPreferences(options); err != nil {
+			if err := core.prepareMPVPreferences(options, make(map[string]string)); err != nil {
 				t.Fatal(err)
 			}
 			// Then the startup options follow the master switch.

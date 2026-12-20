@@ -15,9 +15,10 @@ const (
 	SidebarAudio     SidebarTab = "audio"
 	SidebarSubtitles SidebarTab = "subtitles"
 	SidebarLayout    SidebarTab = "layout"
-	SidebarPlaylist  SidebarTab = "playlist"
-	SidebarChapters  SidebarTab = "chapters"
-	SidebarPlugins   SidebarTab = "plugins"
+	SidebarPlaylist   SidebarTab = "playlist"
+	SidebarTranscript SidebarTab = "transcript"
+	SidebarChapters   SidebarTab = "chapters"
+	SidebarPlugins    SidebarTab = "plugins"
 )
 
 // SidebarHost is the decoupled contract implemented by internal/ui/sidebar.Controller

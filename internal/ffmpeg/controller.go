@@ -29,6 +29,11 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
+const (
+	TimelineThumbnailLogicalWidth = 320
+	TimelineThumbnailPixelWidth   = 2 * TimelineThumbnailLogicalWidth
+)
+
 var (
 	ErrNoArtwork = errors.New("media has no attached artwork")
 	ErrNoVideo   = errors.New("media has no video stream")
@@ -399,6 +404,85 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 	return batch, nil
 }
 
+// ExtractPoster fast-seeks a local media file and decodes a single scaled JPEG
+// preview frame suitable for library/recent cards, returning both the decoded
+// RGBA thumbnail and a single-frame ThumbnailBatch ready for ThumbnailCache.
+func (c *Controller) ExtractPoster(ctx context.Context, filePath string, width int, atSec float64) (model.Thumbnail, ThumbnailBatch, error) {
+	if width <= 0 || width > 16384 {
+		return model.Thumbnail{}, ThumbnailBatch{}, errors.New("poster width is out of range")
+	}
+	path, err := localPath(filePath)
+	if err != nil {
+		return model.Thumbnail{}, ThumbnailBatch{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return model.Thumbnail{}, ThumbnailBatch{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return model.Thumbnail{}, ThumbnailBatch{}, errors.New("poster extraction requires a regular media file")
+	}
+	if math.IsNaN(atSec) || math.IsInf(atSec, 0) || atSec < 0 {
+		atSec = 0
+	}
+	data, err := c.extractPosterJPEG(ctx, path, width, atSec)
+	seekUsed := atSec
+	if (err != nil || len(data) == 0) && atSec > 0 && ctx.Err() == nil {
+		seekUsed = 0
+		data, err = c.extractPosterJPEG(ctx, path, width, 0)
+	}
+	if err != nil {
+		return model.Thumbnail{}, ThumbnailBatch{}, err
+	}
+	if len(data) == 0 {
+		return model.Thumbnail{}, ThumbnailBatch{}, ErrNoVideo
+	}
+	frame := thumbnailFrame{timestamp: seekUsed, data: data}
+	thumb, err := frame.decode(ctx, width)
+	if err != nil {
+		return model.Thumbnail{}, ThumbnailBatch{}, fmt.Errorf("decode poster: %w", err)
+	}
+	return thumb, ThumbnailBatch{width: width, frames: []thumbnailFrame{frame}}, nil
+}
+
+func (c *Controller) extractPosterJPEG(ctx context.Context, path string, width int, seekSec float64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	bin := c.FFmpeg
+	if bin == "" {
+		var err error
+		if bin, err = findExecutable("ffmpeg"); err != nil {
+			return nil, err
+		}
+	}
+	maxHeight := min(width, (64<<20)/width)
+	widthLimit := fmt.Sprintf("min(iw,%d)", width)
+	heightLimit := fmt.Sprintf("min(ih,%d)", maxHeight)
+	filter := fmt.Sprintf("scale=w='max(1,trunc(min(%s,%s*dar)/2)*2)':h='max(1,trunc(min(%s,%s/dar)/2)*2)':flags=lanczos,setsar=1",
+		widthLimit, heightLimit, heightLimit, widthLimit)
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "2", "-filter_threads", "1"}
+	if seekSec > 0 {
+		args = append(args, "-ss", strconv.FormatFloat(seekSec, 'f', 3, 64))
+	}
+	args = append(args, "-i", path, "-map", "0:v:0", "-vf", filter,
+		"-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-qmin", "2", "-qmax", "4",
+		"-pix_fmt", "yuvj444p", "-threads:v", "1", "-f", "image2pipe", "pipe:1")
+	cmd := lowPriorityCommand(ctx, bin, args...)
+	configureCommand(cmd)
+	cmd.WaitDelay = 2 * time.Second
+	output, stderr := limitedOutput{limit: 32 << 20}, limitedOutput{limit: 1 << 20}
+	cmd.Stdout, cmd.Stderr = &output, &stderr
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg poster: %w: %s", err, strings.TrimSpace(stderr.buffer.String()))
+	}
+	return output.buffer.Bytes(), nil
+}
+
 func (c *Controller) DecodeImage(ctx context.Context, filePath string) ([]byte, int, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, 0, err
@@ -436,6 +520,25 @@ func (c *Controller) DecodeImage(ctx context.Context, filePath string) ([]byte, 
 		return nil, 0, 0, err
 	}
 	return decodePixels(ctx, bytes.NewReader(data), 0)
+}
+
+// ExtractSubtitleWebVTT extracts a single text subtitle stream (e.g. selector "0:2" or "0:s:0")
+// from mediaPath as WebVTT bytes via FFmpeg.
+func (c *Controller) ExtractSubtitleWebVTT(ctx context.Context, mediaPath, streamSelector string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(streamSelector) == "" {
+		return nil, errors.New("subtitle stream selector is empty")
+	}
+	inputPath, err := thumbnailInput(mediaPath)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
+	args = append(args, thumbnailInputOptions(inputPath)...)
+	args = append(args, "-i", inputPath, "-map", streamSelector, "-vn", "-an", "-dn", "-c:s", "webvtt", "-f", "webvtt", "pipe:1")
+	return runTool(ctx, c.FFmpeg, "ffmpeg", 16<<20, nil, args...)
 }
 
 func pixelBytes(w, h int) (int, bool) {

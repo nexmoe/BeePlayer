@@ -37,6 +37,18 @@ var mpvPreferencesByOption = []mpvPreference{
 	{"vd-lavc-threads", config.KeyVideoThreads, intPreference},
 	{"video-aspect-override", config.KeyVideoAspect, aspectPreference},
 	{"video-rotate", config.KeyVideoRotate, rotationPreference},
+	{"audio-pitch-correction", config.KeySpeedAudioPitchCorrection, boolPreference},
+	{"audio-file-auto", config.KeyAudioAutoLoadExternal, func(cfg *config.Store, key config.Key) string {
+		if cfg.Bool(key) {
+			return "fuzzy"
+		}
+		return "no"
+	}},
+	{"hr-seek", config.KeySeekUseKeyframes, func(cfg *config.Store, key config.Key) string {
+		return mpvFlag(!cfg.Bool(key))
+	}},
+	// SystemSync owns the application's sleep and display assertions.
+	{"stop-screensaver", config.KeyPreventScreenSaver, func(*config.Store, config.Key) string { return "no" }},
 	{"deinterlace", config.KeyVideoDeinterlace, boolPreference},
 	{"contrast", config.KeyVideoContrast, picturePreference},
 	{"brightness", config.KeyVideoBrightness, picturePreference},
@@ -112,6 +124,9 @@ func aspectPreference(cfg *config.Store, key config.Key) string {
 }
 
 func rotationPreference(cfg *config.Store, key config.Key) string {
+	if !cfg.Bool(config.KeyAutoRotateVideo) && !cfg.HasOverride(key) {
+		return "no"
+	}
 	angle := (cfg.Int(key)%360 + 360) % 360
 	return strconv.Itoa((angle + 45) / 90 * 90 % 360)
 }
@@ -168,7 +183,9 @@ const (
 
 // The HDR surface applies its own defaults for these options each time it
 // switches output format. Keep the player's configured values across switches.
-var renderColorOptions = []string{"icc-profile-auto", "tone-mapping", "tone-mapping-param", "target-peak"}
+var renderColorOptions = []string{"icc-profile-auto", "tone-mapping", "target-peak"}
+
+var optionalMPVPreferences = []string{"tone-mapping-param", "ytdl", "ytdl-raw-options", "script-opts"}
 
 type playerMPVPreferences struct {
 	core *Core
@@ -182,6 +199,8 @@ type playerMPVPreferences struct {
 	savedVolume  float64
 	ytdlPath     string
 	colorOptions map[string]string
+	media        model.MediaAudioStatus
+	unavailable  map[string]bool
 }
 
 type optionBaseline struct {
@@ -215,7 +234,7 @@ func (p *playerMPVPreferences) values() map[string]string {
 		options["sub-ass-override"] = "strip"
 	}
 
-	options["tone-mapping"], options["target-peak"], options["tone-mapping-param"] = "auto", "auto", "default"
+	options["tone-mapping"], options["target-peak"] = "auto", "auto"
 	if cfg.Bool(config.KeyEnableToneMapping) {
 		options["tone-mapping"] = enumPreference(config.ToneMappingAlgorithmOptionAuto)(cfg, config.KeyToneMappingAlgorithm)
 		if cfg.Bool(config.KeyEnableToneMappingTargetPeakOverride) {
@@ -227,14 +246,16 @@ func (p *playerMPVPreferences) values() map[string]string {
 	}
 
 	options["keep-open"] = boolPreference(cfg, config.KeyKeepOpenOnFileEnd)
-	if !cfg.Bool(config.KeyPlaylistAutoPlayNext) {
+	if cfg.Bool(config.KeyTrashFileOnFinish) {
+		// Holding a file open suppresses END_FILE. Release it so the OS
+		// can move it to Trash and we can distinguish EOF from user stops.
+		options["keep-open"] = "no"
+	} else if cfg.Bool(config.KeyKeepOpenOnFileEnd) && !cfg.Bool(config.KeyPlaylistAutoPlayNext) {
 		options["keep-open"] = "always"
 	}
-	options["loop-file"], options["loop-playlist"] = "no", "no"
-	if cfg.Bool(config.KeyAutoRepeat) {
-		mode := enumPreference(config.DefaultRepeatModePlaylist)(cfg, config.KeyDefaultRepeatMode)
-		options["loop-"+mode] = "inf"
-	}
+	mode := playbackRepeatMode(cfg, p.media)
+	options["loop-file"] = loopOption(mode == config.RepeatFile)
+	options["loop-playlist"] = loopOption(mode == config.RepeatPlaylist)
 	options["osd-level"] = "0"
 	if useMPVOSD(cfg) {
 		options["osd-level"] = "1"
@@ -313,7 +334,7 @@ func (p *playerMPVPreferences) userOptions() (map[string]string, error) {
 	return options, nil
 }
 
-func (c *Core) prepareMPVPreferences(options map[string]string) error {
+func (c *Core) prepareMPVPreferences(options, optional map[string]string) error {
 	cfg := c.deps.Config
 	if cfg == nil {
 		c.applyHardwarePreference(options)
@@ -357,11 +378,19 @@ func (c *Core) prepareMPVPreferences(options map[string]string) error {
 		options[name] = value
 		p.previous[name] = value
 	}
-	if p.ytdlPath != "" {
+	if _, explicit := c.deps.PreInitOptions["script-opts"]; p.ytdlPath != "" && !explicit {
 		if options["script-opts"] != "" {
 			options["script-opts"] += ","
 		}
 		options["script-opts"] += fmt.Sprintf("%s=%%%d%%%s", ytdlPathOption, len(p.ytdlPath), p.ytdlPath)
+	}
+	for _, name := range optionalMPVPreferences {
+		if value, exists := options[name]; exists {
+			if _, explicit := raw[name]; !explicit {
+				optional[name] = value
+				delete(options, name)
+			}
+		}
 	}
 	return nil
 }
@@ -409,6 +438,12 @@ func (c *Core) startMPVPreferences() {
 	if p == nil {
 		return
 	}
+	p.unavailable = make(map[string]bool)
+	for _, name := range optionalMPVPreferences {
+		if _, err := c.MPV.GetString("option-info/" + name + "/type"); err != nil {
+			p.unavailable[name] = true
+		}
+	}
 	keys := []config.Key{
 		config.KeyVideoCrop, config.KeyVideoFlipHorizontal, config.KeyVideoFlipVertical,
 		config.KeyAudioEQPreset, config.KeyAudioEQGains,
@@ -419,6 +454,7 @@ func (c *Core) startMPVPreferences() {
 		config.KeyEnableToneMappingTargetPeakOverride, config.KeyToneMappingTargetPeakOverride,
 		config.KeyEnableToneMappingParamOverride, config.KeyToneMappingParamOverride,
 		config.KeyKeepOpenOnFileEnd, config.KeyPlaylistAutoPlayNext, config.KeyAutoRepeat, config.KeyDefaultRepeatMode,
+		config.KeyAutoRotateVideo, config.KeyTrashFileOnFinish, config.KeyVideoRepeatMode, config.KeyAudioRepeatMode,
 		config.KeyYtdlEnabled, config.KeyYtdlSearchPath,
 		config.KeyEnableAdvancedSettings, config.KeyUseMpvOsd, config.KeyUserOptions,
 		config.KeyEnableLogging, config.KeyLogLevel,
@@ -442,7 +478,12 @@ func (c *Core) startMPVPreferences() {
 	})
 }
 
+const subtitleVisibilityHook = "beeplayer:subtitle-visibility"
+
 func (c *Core) stopMPVPreferences() {
+	if c.MPV != nil {
+		c.MPV.RemoveHooks(subtitleVisibilityHook)
+	}
 	if p := c.mpvPrefs; p != nil {
 		p.mu.Lock()
 		p.closed = true
@@ -452,6 +493,36 @@ func (c *Core) stopMPVPreferences() {
 		p.mu.Unlock()
 		c.MPV.RemoveHooks(openPauseHook)
 		c.MPV.RemoveHooks(playbackMemoryHook)
+	}
+}
+
+func (c *Core) bindSubtitleVisibility() {
+	names := []string{"sub-visibility", "secondary-sub-visibility"}
+	initial := make(map[string]string, len(names))
+	for _, name := range names {
+		c.removeWatchLaterOption(name)
+		initial[name], _ = c.MPV.GetString(name)
+	}
+	for _, hook := range []string{"on_load", "on_after_end_file"} {
+		c.MPV.AddHook(subtitleVisibilityHook, hook, 0, func(done func()) {
+			defer done()
+			values := initial
+			if p := c.mpvPrefs; p != nil {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				if p.closed {
+					return
+				}
+				values = p.previous
+			}
+			// Older resume files can still set these options before on_load.
+			for _, name := range names {
+				want := values[name]
+				if current, _ := c.MPV.GetString(name); want != "" && current != want {
+					_ = c.MPV.SetString(name, want)
+				}
+			}
+		})
 	}
 }
 
@@ -519,6 +590,7 @@ func (c *Core) syncMPVCropPreference() {
 }
 
 func (p *playerMPVPreferences) syncOptions(key config.Key) []error {
+	const toneParam = "tone-mapping-param"
 	controller := p.core.MPV
 	options := p.values()
 	raw, err := p.userOptions()
@@ -544,6 +616,9 @@ func (p *playerMPVPreferences) syncOptions(key config.Key) []error {
 			delete(p.rawBase, name)
 			continue
 		}
+		if name == toneParam && (!base.known || base.value == "default") {
+			continue // Reset to the current algorithm's default below.
+		}
 		if _, managed := options[name]; managed {
 			continue
 		}
@@ -554,18 +629,42 @@ func (p *playerMPVPreferences) syncOptions(key config.Key) []error {
 	}
 	maps.Copy(options, raw)
 
+	_, paramConfigured := options[toneParam]
+	_, paramApplied := p.previous[toneParam]
+	resetToneParam := !paramConfigured && paramApplied
+	if resetToneParam {
+		options[toneParam] = ""
+	}
+
 	var scriptOptionsChanged bool
 	for _, name := range slices.Sorted(maps.Keys(options)) {
 		value := options[name]
 		previous, seen := p.previous[name]
 		_, rawOverride := raw[name]
-		if seen && previous == value {
+		if !rawOverride && p.unavailable[name] {
+			continue
+		}
+		if name == toneParam && resetToneParam {
+			// mpv 0.41 exposes "default" but rejects writing it. Use the
+			// default for the algorithm that is now set on the player.
+			algorithm, tracked := p.colorOptions["tone-mapping"]
+			if !tracked {
+				algorithm, _ = controller.GetString("options/tone-mapping")
+			}
+			value = defaultToneMappingParam(algorithm)
+		}
+		forceRotation := name == "video-rotate" && (key == config.KeyVideoRotate ||
+			(key == config.KeyAutoRotateVideo && !p.core.manualRotation.Load()))
+		if seen && previous == value && !forceRotation {
 			if !rawOverride {
 				delete(p.rawBase, name)
 			}
 			continue
 		}
 		if _, explicit := p.core.deps.PreInitOptions[name]; explicit && key == "" {
+			continue
+		}
+		if name == "video-rotate" && key == config.KeyAutoRotateVideo && p.core.manualRotation.Load() && !rawOverride {
 			continue
 		}
 		requested := value
@@ -597,12 +696,25 @@ func (p *playerMPVPreferences) syncOptions(key config.Key) []error {
 			}
 		}
 	}
-	if key == "" || key == config.KeyYtdlSearchPath || scriptOptionsChanged {
+	if !p.unavailable["script-opts"] && (key == "" || key == config.KeyYtdlSearchPath || scriptOptionsChanged) {
 		if err := p.syncYTDLSearchPath(scriptOptionsChanged); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errs
+}
+
+func defaultToneMappingParam(algorithm string) string {
+	switch algorithm {
+	case "mobius", "spline":
+		return "0.3"
+	case "reinhard":
+		return "0.5"
+	case "gamma":
+		return "1.8"
+	default:
+		return "1"
+	}
 }
 
 func (p *playerMPVPreferences) observeRenderColorOptions() {

@@ -1,0 +1,8 @@
+{
+  "extName": { "message": "BeePlayer で開く" },
+  "extDescription": { "message": "Web ページまたはメディアリンクを BeePlayer で開きます。" },
+  "menuOpenPage": { "message": "BeePlayer で開く" },
+  "menuOpenLink": { "message": "リンクを BeePlayer で開く" },
+  "menuOpenMedia": { "message": "メディアを BeePlayer で開く" },
+  "errOpenFailed": { "message": "BeePlayer でこのアドレスを開けませんでした。" }
+}

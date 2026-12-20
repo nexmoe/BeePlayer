@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,10 +19,10 @@ import (
 )
 
 func TestUserCanControlAndShutDownRealPlayer(t *testing.T) {
-	// Given the libmpv bundled with IINA.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	// Given the libmpv bundled with BeePlayer.
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA libmpv unavailable")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +58,9 @@ func TestUserCanControlAndShutDownRealPlayer(t *testing.T) {
 
 func TestUserOnlySeesPauseOSDForPlaybackChanges(t *testing.T) {
 	// Given a real player opening a video.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA libmpv unavailable")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -174,9 +175,9 @@ func TestUserOnlySeesPauseOSDForPlaybackChanges(t *testing.T) {
 
 func TestUserCanRouteFilesAcrossPlayerWindows(t *testing.T) {
 	// Given a real libmpv player factory and two file paths.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA libmpv unavailable")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -240,9 +241,9 @@ func TestUserCanRouteFilesAcrossPlayerWindows(t *testing.T) {
 
 func TestUserCanControlPlayerWithKeysAndGestures(t *testing.T) {
 	// Given a real player with a user-defined input profile.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA libmpv unavailable")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -337,9 +338,9 @@ func TestUserCanControlPlayerWithKeysAndGestures(t *testing.T) {
 
 func TestUserCanControlPlaybackFromSystemMediaKeys(t *testing.T) {
 	// Given a real player attached to controllable media-key and power integrations.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA libmpv unavailable")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}

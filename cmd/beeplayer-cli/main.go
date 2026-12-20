@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"io"
 	"os"
 	"os/exec"
@@ -11,26 +12,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 )
-
-const usage = `Usage: beeplayer-cli [arguments] [files] [-- mpv_option [...]]
-
-  --mpv-OPTION[=VALUE]    Set an mpv option, e.g. --mpv-volume=20.
-  --separate-windows, -w Open each file in a separate window.
-  --stdin, --no-stdin    Force or disable reading media from stdin.
-  --keep-running         Wait until the playback session closes.
-  --music-mode           Enter music mode.
-  --pip                  Enter Picture-in-Picture.
-  --help, -h             Print this help.
-  --version              Print the CLI version.
-
-After --, use raw mpv options, e.g. --volume=20 --no-resume-playback.
-`
 
 var version = "0.1.0" // Override with -ldflags "-X main.version=…".
 
@@ -75,7 +63,7 @@ func parseArgs(args []string, cwd string, piped bool) (options, error) {
 				name, value = strings.TrimPrefix(name, "no-"), "no"
 			}
 			if name == "" {
-				return opts, fmt.Errorf("missing mpv option name in %q", arg)
+				return opts, errors.New(i18n.In(i18n.TerminalLocale(), "cli.missingMPVOption", map[string]any{"arg": strconv.Quote(arg)}))
 			}
 			if req.MPVOptions == nil {
 				req.MPVOptions = make(map[string]string)
@@ -105,13 +93,13 @@ func parseArgs(args []string, cwd string, piped bool) (options, error) {
 			req.PIP = true
 		default:
 			if arg != "-" && strings.HasPrefix(arg, "-") {
-				return opts, fmt.Errorf("unknown argument %q", arg)
+				return opts, errors.New(i18n.In(i18n.TerminalLocale(), "cli.unknownArgument", map[string]any{"arg": strconv.Quote(arg)}))
 			}
 			req.Files = append(req.Files, resolveMedia(cwd, arg))
 		}
 	}
 	if req.MusicMode && req.PIP {
-		return opts, errors.New("Cannot specify both --music-mode and --pip")
+		return opts, errors.New(i18n.In(i18n.TerminalLocale(), "cli.conflictingModes"))
 	}
 	return opts, nil
 }
@@ -158,7 +146,7 @@ func siblingApp() (string, error) {
 			}
 		}
 	}
-	return "", fmt.Errorf("cannot find BeePlayer executable next to %s", path)
+	return "", errors.New(i18n.In(i18n.TerminalLocale(), "cli.appNotFound", map[string]any{"path": path}))
 }
 
 func open(ctx context.Context, req ipc.OpenRequest, stdin io.Reader) error {
@@ -172,7 +160,7 @@ func open(ctx context.Context, req ipc.OpenRequest, stdin io.Reader) error {
 	}
 	app := exec.Command(exe)
 	if err := app.Start(); err != nil {
-		return fmt.Errorf("launch BeePlayer: %w", err)
+		return fmt.Errorf("%s: %w", i18n.In(i18n.TerminalLocale(), "cli.launchFailed"), err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- app.Wait() }()
@@ -186,11 +174,11 @@ func open(ctx context.Context, req ipc.OpenRequest, stdin io.Reader) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			return errors.New("BeePlayer did not register its IPC endpoint within 10 seconds")
+			return errors.New(i18n.In(i18n.TerminalLocale(), "cli.ipcTimeout"))
 		case err := <-exited:
 			exited = nil
 			if err != nil {
-				return fmt.Errorf("BeePlayer exited during startup: %w", err)
+				return fmt.Errorf("%s: %w", i18n.In(i18n.TerminalLocale(), "cli.startupFailed"), err)
 			}
 		case <-ticker.C:
 			// Only retry when dialing failed, so an open is never sent twice.
@@ -209,7 +197,7 @@ func run(ctx context.Context, args []string, cwd string, stdin io.Reader, piped 
 	}
 	switch {
 	case opts.help:
-		fmt.Fprint(stdout, usage)
+		fmt.Fprint(stdout, i18n.In(i18n.TerminalLocale(), "cli.usage"))
 	case opts.version:
 		fmt.Fprintln(stdout, "beeplayer-cli", version)
 	default:

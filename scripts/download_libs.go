@@ -31,6 +31,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nexmoe/BeePlayer/scripts/medialicense"
 )
 
 var httpClient = &http.Client{Timeout: 3 * time.Minute}
@@ -45,8 +47,8 @@ var ipv4Client = func() *http.Client {
 }()
 
 type options struct {
-	targetOS, arch, out, iinaVersion, msysMirror, ubuntuMirror string
-	fromIINA                                                   bool
+	targetOS, arch, out, msysMirror, ubuntuMirror string
+	verifyLGPL                                    bool
 }
 
 func main() {
@@ -54,8 +56,7 @@ func main() {
 	flag.StringVar(&opts.targetOS, "os", "", "target OS: darwin, windows, or linux")
 	flag.StringVar(&opts.arch, "arch", "", "target architecture: arm64 or amd64")
 	flag.StringVar(&opts.out, "out", "deps", "parent for the target library directory")
-	flag.BoolVar(&opts.fromIINA, "from-iina", false, "copy from the installed macOS IINA app without network access")
-	flag.StringVar(&opts.iinaVersion, "iina-version", "latest", "version in IINA's dylib repository")
+	flag.BoolVar(&opts.verifyLGPL, "verify-lgpl", false, "verify an existing bundle without downloading (Windows requires llvm-objdump)")
 	flag.StringVar(&opts.msysMirror, "msys2-mirror", "https://repo.msys2.org/mingw/", "MSYS2 MinGW repository base URL")
 	flag.StringVar(&opts.ubuntuMirror, "ubuntu-mirror", "", "override the Ubuntu archive or ports repository base URL")
 	flag.Parse()
@@ -79,14 +80,18 @@ func run(ctx context.Context, opts options) error {
 	if arch != "arm64" && arch != "amd64" {
 		return errors.New("--arch must be arm64 or amd64")
 	}
-	if opts.fromIINA && targetOS != "darwin" {
-		return errors.New("--from-iina requires --os=darwin")
-	}
-	if err := os.MkdirAll(out, 0755); err != nil {
-		return err
-	}
 	target := targetOS + "-" + arch
 	dest := filepath.Join(out, target)
+	if opts.verifyLGPL {
+		if err := medialicense.Verify(dest, targetOS); err != nil {
+			return err
+		}
+		if err := verifyBundle(dest, targetOS, arch); err != nil {
+			return err
+		}
+		fmt.Printf("LGPL verification passed for %s\n", dest)
+		return nil
+	}
 	if _, err := os.Lstat(dest); err == nil {
 		if err := verifyBundle(dest, targetOS, arch); err != nil {
 			return fmt.Errorf("existing bundle at %s: %w", dest, err)
@@ -94,6 +99,13 @@ func run(ctx context.Context, opts options) error {
 		fmt.Printf("Media libraries are already available in %s\n", dest)
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	if targetOS == "darwin" {
+		return fmt.Errorf("missing %s: build Apple Silicon libraries with scripts/build_lgpl_macos.sh or supply a verified matching bundle", dest)
+	}
+	if err := os.MkdirAll(out, 0755); err != nil {
 		return err
 	}
 
@@ -108,12 +120,6 @@ func run(ctx context.Context, opts options) error {
 	}
 	fmt.Printf("Preparing media libraries for %s\n", target)
 	switch targetOS {
-	case "darwin":
-		if opts.fromIINA {
-			err = localIINA(stage)
-		} else {
-			err = downloadIINA(ctx, stage, arch, opts.iinaVersion)
-		}
 	case "windows":
 		err = downloadWindows(ctx, work, stage, arch, opts.msysMirror)
 	case "linux":
@@ -162,63 +168,6 @@ func writeFile(dst string, in io.Reader) error {
 	}
 	_, copyErr := io.Copy(out, in)
 	return errors.Join(copyErr, out.Close())
-}
-
-func localIINA(stage string) error {
-	const source = "/Applications/IINA.app/Contents/Frameworks"
-	entries, err := os.ReadDir(source)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".dylib") {
-			continue
-		}
-		in, err := os.Open(filepath.Join(source, entry.Name()))
-		if err != nil {
-			return err
-		}
-		err = writeFile(filepath.Join(stage, entry.Name()), in)
-		in.Close()
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func downloadIINA(ctx context.Context, stage, arch, version string) error {
-	if version == "" || version == "." || version == ".." || strings.ContainsAny(version, "/\\?#") {
-		return fmt.Errorf("invalid IINA library version %q", version)
-	}
-	if arch == "amd64" {
-		arch = "x86_64"
-	}
-	base := "https://www.iina.io/dylibs/" + version + "/" + arch + "/"
-	list, err := fetch(ctx, base+"filelist.txt")
-	if err != nil {
-		return err
-	}
-	defer list.Close()
-	var files []string
-	scanner := bufio.NewScanner(list)
-	for scanner.Scan() {
-		name := strings.TrimSpace(scanner.Text())
-		if strings.HasSuffix(name, ".dylib") && plainName(name) {
-			files = append(files, name)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-	return parallel(ctx, files, func(ctx context.Context, name string) error {
-		in, err := fetch(ctx, base+name)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		return writeFile(filepath.Join(stage, name), in)
-	})
 }
 
 type pkg struct {

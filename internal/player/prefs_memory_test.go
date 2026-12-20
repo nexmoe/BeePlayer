@@ -85,6 +85,7 @@ func TestPlaybackMemoryOffscreen(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := openMemoryTestStore(t, filepath.Join(dir, "preferences.json"))
+		setTestPreference(t, cfg, config.KeyResumeAudioPosition, true)
 		setTestPreference(t, cfg, config.KeyRememberedVolume, 48)
 		setTestPreference(t, cfg, config.KeyRememberedMuted, true)
 		setTestPreference(t, cfg, config.KeyRememberedSpeed, 1.5)

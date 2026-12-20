@@ -6,6 +6,8 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -25,16 +27,31 @@ type TitlebarLayout struct {
 	ShowTitle   bool
 }
 
+const (
+	titlebarButtonSize    float32 = 28
+	titlebarItemGap       float32 = 8
+	titlebarActionGap     float32 = 4
+	titlebarEdgePad       float32 = 12
+	titlebarTrailingSlots float32 = 3
+	titlebarTrailingWidth float32 = titlebarTrailingSlots*titlebarButtonSize + (titlebarTrailingSlots-1)*titlebarActionGap
+)
+
+var (
+	dockedTitlebarBg     = s.Hex("#0A0A0B")
+	dockedTitlebarBorder = s.RGBA(255, 255, 255, 0.10)
+)
+
 // ComputeTitlebarLayout calculates platform-aware titlebar dimensions from MyGo's
-// c.TitleBar() metrics (macOS left traffic lights, Win/Linux right controls, fullscreen=0).
+// c.TitleBar() metrics (macOS left traffic lights, Windows right caption buttons,
+// Linux left/right/split GTK controls, and fullscreen=0).
 func ComputeTitlebarLayout(tb ui.TitleBar, fullScreen bool, goos string) TitlebarLayout {
 	const minH = float32(36)
 	h := max(tb.Height, minH)
 	if fullScreen {
 		h = minH
 	}
-	padLeft := tb.Left + 12
-	padRight := tb.Right + 12
+	padLeft := max(float32(0), tb.Left) + titlebarEdgePad
+	padRight := max(float32(0), tb.Right) + titlebarEdgePad
 	if fullScreen {
 		padLeft = 14
 		padRight = 14
@@ -71,32 +88,67 @@ func TruncateMiddle(str string, maxRunes int) string {
 	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
 }
 
-// computeTitleSafePadding returns symmetric left/right horizontal safe padding so the
-// centered title layer's midpoint always equals headerWidth / 2 while guaranteeing long
-// titles never collide with macOS traffic lights, Windows/Linux window buttons, or
-// leading/trailing titlebar controls.
-func computeTitleSafePadding(layout TitlebarLayout, stageWidth float32) float32 {
+// computeTitleAvailableWidth returns the horizontal width available to the
+// left-aligned title inside the full-width window header after reserving platform
+// window control insets and leading/trailing titlebar controls.
+func computeTitleAvailableWidth(layout TitlebarLayout, headerWidth float32) float32 {
 	leftReserved := layout.PadLeft
 	if layout.ShowMenuBtn {
-		leftReserved += 36 // 28px App Menu button + 8px clearance
+		leftReserved += titlebarButtonSize + titlebarItemGap
 	}
-	rightReserved := layout.PadRight + 36 // 28px Float-on-Top pin button + 8px clearance
-	symPad := max(leftReserved, rightReserved)
-	if stageWidth > 0 {
-		symPad = min(symPad, max(float32(12), (stageWidth-64)/2))
+	rightReserved := layout.PadRight + titlebarTrailingWidth + titlebarItemGap
+	return max(float32(0), headerWidth-leftReserved-rightReserved)
+}
+
+// truncateTitleForWidth applies middle truncation (preserving file extensions)
+// when raw is estimated to exceed avail DIPs at 13px Medium titlebar typography.
+// MyGo's SingleLine(true) still enforces exact pixel ellipsis as a final guard.
+func truncateTitleForWidth(raw string, avail float32) string {
+	if avail <= 60 {
+		return raw
 	}
-	return symPad
+	runeCount := utf8.RuneCountInString(raw)
+	if runeCount <= 7 {
+		return raw
+	}
+	var estWidth float32
+	for _, r := range raw {
+		if isWideTitleRune(r) {
+			estWidth += 13.2
+		} else {
+			estWidth += 7.4
+		}
+	}
+	if estWidth <= avail {
+		return raw
+	}
+	avgRuneWidth := estWidth / float32(runeCount)
+	maxChars := max(7, int(avail/avgRuneWidth))
+	if runeCount > maxChars {
+		return TruncateMiddle(raw, maxChars)
+	}
+	return raw
+}
+
+func isWideTitleRune(r rune) bool {
+	return (r >= 0x1100 && r <= 0x11FF) || // Hangul Jamo
+		(r >= 0x2E80 && r <= 0x9FFF) || // CJK Radicals, Ideographs, Hiragana, Katakana
+		(r >= 0xAC00 && r <= 0xD7AF) || // Hangul Syllables
+		(r >= 0xF900 && r <= 0xFAFF) || // CJK Compatibility Ideographs
+		(r >= 0xFE30 && r <= 0xFE6F) || // CJK Compatibility Forms
+		(r >= 0xFF00 && r <= 0xFF60) || // Fullwidth Forms
+		(r >= 0x20000 && r <= 0x3FFFF) // CJK Unified Ideographs Extensions
 }
 
 // cinemaTitlebarButton renders a uniform dark-cinema titlebar icon button using
-// kubai Line icons in crisp white (even in macOS Light Mode) and Apple Blue when active.
+// kubai Line icons in crisp white (even in macOS Light Mode) and Brand Blue when active.
 func cinemaTitlebarButton(iconName, label, tooltip string, activeFn func() bool, onClick func()) ui.Element {
 	btn := ui.ButtonBase().
 		Label(label).
 		Tooltip(tooltip).
 		Style(s.Of(
-			s.Width(28),
-			s.Height(28),
+			s.Width(titlebarButtonSize),
+			s.Height(titlebarButtonSize),
 			s.Radius(7),
 			s.HitSlop(4),
 			s.NoShrink(true),
@@ -108,7 +160,7 @@ func cinemaTitlebarButton(iconName, label, tooltip string, activeFn func() bool,
 		)).
 		Style(s.Dynamic(func() s.Attr {
 			if activeFn != nil && activeFn() {
-				accent := theme.Dark.Accent // #0A84FF Apple Blue
+				accent := theme.BrandBlue // #5393FF Kubai Brand Blue
 				return s.Of(
 					s.Background(accent.Alpha(0.18)),
 					s.TextColor(accent),
@@ -135,12 +187,22 @@ func cinemaTitlebarButton(iconName, label, tooltip string, activeFn func() bool,
 	return btn
 }
 
-func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.Reader[ui.Size]) {
+func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.Reader[ui.Size], headerDocked ui.Reader[bool]) {
 	titlebarHovered := ui.NewSignal(false)
+	titleLayout := ui.NewMemo(func() TitlebarLayout {
+		return ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
+	})
+
+	isDocked := func() bool {
+		return headerDocked != nil && headerDocked.Get()
+	}
 
 	isVisible := func() bool {
 		if w.cropActiveSig.Get() || w.isFullScreenSig.Get() {
 			return false
+		}
+		if isDocked() {
+			return true
 		}
 		return w.shouldShowFadeableControls()
 	}
@@ -150,6 +212,11 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 		OnHover(func(in bool) {
 			titlebarHovered.Set(in)
 			w.setControlsHovered(in)
+		}).
+		OnPointerMove(func(_, _ float32) {
+			if !w.cropActiveSig.Peek() {
+				w.FadeInControls()
+			}
 		}).
 		Style(s.Of(
 			s.Position(s.Absolute),
@@ -163,8 +230,12 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 			return s.Of(s.Opacity(0), s.Y(-6))
 		}))
 
-	// Clean dark-gradient overlay scrim blending seamlessly over the video
+	// Floating mode paints a translucent top scrim over edge-to-edge video;
+	// docked mode (sidebar open) uses a solid dark full-width top bar above both panes.
 	wrapper.Draw(func(p *ui.Painter, r ui.Rect) {
+		if headerDocked != nil && ui.Untrack(headerDocked.Get) {
+			return
+		}
 		pal := ui.Untrack(w.palette)
 		p.FillGradient(r, ui.LinearGradient{
 			From:  pal.ScrimTop,
@@ -175,49 +246,67 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 
 	wrapper.Children(func() {
 		ui.Show(func() bool { return !w.isFullScreenSig.Get() }, func() {
-			ui.Box().
+			ui.Row().
 				Label("Window Titlebar").
 				DragWindow().
+				OnWindowDoubleClick(w.toggleTitlebarMaximize).
 				Style(s.Dynamic(func() s.Attr {
-					layout := ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
-					return s.Of(
+					layout := titleLayout.Get()
+					attrs := []s.Attr{
 						s.Width(s.Fill),
 						s.Height(layout.Height),
-					)
+						s.Padding(0, layout.PadRight, 0, layout.PadLeft),
+						s.Align(s.Center),
+						s.Gap(titlebarItemGap),
+					}
+					if isDocked() {
+						attrs = append(attrs,
+							s.Background(dockedTitlebarBg),
+							s.BorderWidth(0, 0, 1, 0),
+							s.BorderColor(dockedTitlebarBorder),
+						)
+					} else {
+						attrs = append(attrs,
+							s.Background(s.Transparent),
+							s.BorderWidth(0),
+						)
+					}
+					return s.Of(attrs...)
 				})).
 				Children(func() {
-					// Layer 1: Full-width mathematically centered title text with symmetric safe padding
-					// so midpoint == headerWidth/2 regardless of asymmetric left/right window controls.
+					// Leading slot: subtle app menu button on Windows/Linux.
+					if w.goos != "darwin" {
+						cinemaTitlebarButton("menu", i18n.T("osc.titlebar.appMenu"), i18n.T("osc.titlebar.menu"), nil, func() {
+							if w.actions.ShowAppContextMenu != nil {
+								w.actions.ShowAppContextMenu(w.Window())
+							}
+						})
+					}
+
+					// Left-aligned title filling the safe horizontal band between platform window controls
+					// and leading/trailing header buttons across the full window width.
 					ui.Row().
 						PassThrough(true).
-						Style(s.Dynamic(func() s.Attr {
-							layout := ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
-							symPad := computeTitleSafePadding(layout, winSize.Get().Width)
-							return s.Of(
-								s.Position(s.Absolute),
-								s.Top(0), s.Bottom(0), s.Left(0), s.Right(0),
-								s.Padding(0, symPad),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Overflow(s.Clip),
-							)
-						})).
+						Style(s.Of(
+							s.Grow(1),
+							s.Basis(0),
+							s.Shrink(1),
+							s.MinWidth(0),
+							s.Height(s.Fill),
+							s.Align(s.Center),
+							s.Justify(s.Start),
+							s.Overflow(s.Clip),
+						)).
 						Children(func() {
 							ui.Text(func() string {
-								raw := titleFromSnapshot(w.snapSig.Get())
-								layout := ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
-								symPad := computeTitleSafePadding(layout, winSize.Get().Width)
-								avail := winSize.Get().Width - 2*symPad
-								if avail > 60 {
-									maxChars := max(10, int(avail/7.4))
-									if utf8.RuneCountInString(raw) > maxChars {
-										return TruncateMiddle(raw, maxChars)
-									}
-								}
-								return raw
+								raw := titleFromSnapshot(w.snapSig.Get(), w.useMediaTitleSig.Get())
+								avail := computeTitleAvailableWidth(titleLayout.Get(), winSize.Get().Width)
+								return truncateTitleForWidth(raw, avail)
 							}).
 								Label("Window Title").
 								Style(s.Of(
+									s.Shrink(1),
+									s.MinWidth(0),
 									s.FontSize(13),
 									s.FontWeight(s.Medium),
 									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
@@ -225,39 +314,52 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 								))
 						})
 
-					// Layer 2: Leading (Win/Linux menu) & Trailing (Float on Top) titlebar controls.
+					// Trailing action cluster anchored at the far top-right of the full-width header:
+					// [Float on Top (fixed-width hover/pinned slot)] [Screenshot] [Picture in Picture]
+					// Placing the optional Pin slot to the left keeps Screenshot and PiP flush at the
+					// far right edge with zero layout jitter when Pin toggles or header is hovered.
 					ui.Row().
 						PassThrough(true).
-						Style(s.Dynamic(func() s.Attr {
-							layout := ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
-							return s.Of(
-								s.Position(s.Absolute),
-								s.Top(0), s.Bottom(0), s.Left(0), s.Right(0),
-								s.Padding(0, layout.PadRight, 0, layout.PadLeft),
-								s.Align(s.Center),
-								s.Justify(s.SpaceBetween),
-							)
-						})).
+						Style(s.Of(
+							s.NoShrink(true),
+							s.Height(titlebarButtonSize),
+							s.Align(s.Center),
+							s.Justify(s.End),
+							s.Gap(titlebarActionGap),
+						)).
 						Children(func() {
-							// Leading slot: subtle app menu button on Windows/Linux
-							ui.Row().PassThrough(true).Style(s.Of(s.Align(s.Center), s.MinWidth(28), s.Gap(4))).Children(func() {
-								if w.goos != "darwin" {
-									cinemaTitlebarButton("menu", "App Menu", "Menu", nil, func() {
-										if w.actions.ShowAppContextMenu != nil {
-											w.actions.ShowAppContextMenu(w.Window())
-										}
+							ui.Box().
+								PassThrough(true).
+								Style(s.Of(
+									s.NoShrink(true),
+									s.Width(titlebarButtonSize),
+									s.Height(titlebarButtonSize),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+								)).
+								Children(func() {
+									ui.Show(func() bool {
+										return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
+									}, func() {
+										cinemaTitlebarButton("pin", i18n.T("osc.titlebar.floatOnTop"), i18n.T("osc.titlebar.floatOnTop"), w.isOnTopSig.Get, w.ToggleOnTop)
 									})
-								}
-							})
-
-							// Trailing slot: subtle pin-on-top button
-							ui.Row().PassThrough(true).Style(s.Of(s.Align(s.Center), s.Justify(s.End), s.MinWidth(28), s.Gap(4))).Children(func() {
-								ui.Show(func() bool {
-									return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
-								}, func() {
-									cinemaTitlebarButton("pin", "Float on Top", "Float on Top", w.isOnTopSig.Get, w.ToggleOnTop)
 								})
-							})
+
+							cinemaTitlebarButton(
+								"screenshot",
+								i18n.T("enum.toolBarButton.screenshot"),
+								i18n.T("enum.toolBarButton.screenshot"),
+								nil,
+								w.takeScreenshot,
+							)
+
+							cinemaTitlebarButton(
+								"cinema-pip",
+								i18n.T("osc.pip"),
+								i18n.T("osc.pip"),
+								func() bool { return w.pipStatusSig.Get() == platform.PIPInPIP },
+								w.TogglePIP,
+							)
 						})
 				})
 		})

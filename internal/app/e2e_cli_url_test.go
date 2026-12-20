@@ -31,11 +31,10 @@ func TestCLIURLAndInspectorE2E(t *testing.T) {
 			t.Skip("requires macOS")
 		}
 		const media = "/tmp/beeplayer-demo.mp4"
-		for _, path := range []string{media, "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"} {
-			if _, err := os.Stat(path); err != nil {
-				t.Skipf("missing E2E dependency: %s", path)
-			}
+		if _, err := os.Stat(media); err != nil {
+			t.Skipf("missing E2E media: %v", err)
 		}
+		useBundledLibMPV(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		cli := buildE2ECLI(t, ctx)
@@ -222,6 +221,20 @@ func TestCLIURLAndInspectorE2E(t *testing.T) {
 			t.Fatal("libmpv did not play the streamed WAV")
 		}
 	})
+}
+
+func useBundledLibMPV(t *testing.T) {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("..", "..", "deps", "darwin-"+runtime.GOARCH, "libmpv.2.dylib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		t.Skipf("BeePlayer's bundled libmpv is unavailable: %s", path)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEEPLAYER_MPV_LIB", path)
 }
 
 func buildE2ECLI(t *testing.T, ctx context.Context) string {

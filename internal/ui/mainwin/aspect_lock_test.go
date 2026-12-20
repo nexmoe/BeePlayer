@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 )
 
 func TestPlaybackAspectLock(t *testing.T) {
@@ -256,17 +258,17 @@ func TestSidebarResizeKeepsVideoAspect(t *testing.T) {
 		},
 		{
 			name:      "user narrows the window until the sidebar reaches its layout cap",
-			before:    mygo.Rectangle{X: 100, Y: 100, Width: 696, Height: 216},
-			drag:      mygo.Rectangle{X: 100, Y: 100, Width: 656, Height: 216},
-			want:      mygo.Rectangle{X: 100, Y: 100, Width: 656, Height: 198},
-			preferred: 360,
+			before:    mygo.Rectangle{X: 100, Y: 100, Width: 1256, Height: 306},
+			drag:      mygo.Rectangle{X: 100, Y: 100, Width: 1016, Height: 306},
+			want:      mygo.Rectangle{X: 100, Y: 100, Width: 1016, Height: 194},
+			preferred: 760,
 		},
 		{
 			name:      "user drags the bottom edge while the sidebar is capped by the window width",
-			before:    mygo.Rectangle{X: 100, Y: 100, Width: 656, Height: 198},
-			drag:      mygo.Rectangle{X: 100, Y: 100, Width: 656, Height: 216},
-			want:      mygo.Rectangle{X: 100, Y: 100, Width: 696, Height: 216},
-			preferred: 360,
+			before:    mygo.Rectangle{X: 100, Y: 100, Width: 1016, Height: 194},
+			drag:      mygo.Rectangle{X: 100, Y: 100, Width: 1016, Height: 306},
+			want:      mygo.Rectangle{X: 100, Y: 100, Width: 1256, Height: 306},
+			preferred: 760,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,10 +292,10 @@ func TestOpeningSidebarLayoutWidth(t *testing.T) {
 		preferred                        float32
 		videoWidth, workWidth, wantWidth int
 	}{
-		{name: "user opens at the preferred width", preferred: 360, videoWidth: 800, workWidth: 1440, wantWidth: 360},
-		{name: "user opens a wide sidebar next to a small video", preferred: 560, videoWidth: 320, workWidth: 1440, wantWidth: 391},
-		{name: "user opens on a display that caps the sidebar width", preferred: 560, videoWidth: 800, workWidth: 1000, wantWidth: 550},
-		{name: "user opens on a display barely wide enough for the video stage", preferred: 360, videoWidth: 320, workWidth: 440, wantWidth: 200},
+		{name: "user opens at the preferred width", preferred: 420, videoWidth: 800, workWidth: 1440, wantWidth: 420},
+		{name: "user opens a wide sidebar next to a small video", preferred: 960, videoWidth: 320, workWidth: 1440, wantWidth: 823},
+		{name: "user opens on a display that caps the sidebar width", preferred: 800, videoWidth: 800, workWidth: 1000, wantWidth: 720},
+		{name: "user opens on a display barely wide enough for the video stage", preferred: 420, videoWidth: 320, workWidth: 440, wantWidth: 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Given a preferred sidebar width and an available display.
@@ -312,23 +314,30 @@ func TestOpeningSidebarLayoutWidth(t *testing.T) {
 }
 
 type fakeAspectWindow struct {
-	bounds        mygo.Rectangle
-	workArea      mygo.Rectangle
-	frameW        int
-	frameH        int
-	fullscreen    bool
-	minimized     bool
-	maximized     bool
-	destroyed     bool
-	live          bool
-	liveKnown     bool
-	minW, minH    int
-	aspectHints   []float64
-	applyCalls    []mygo.Rectangle
-	onApply       func(r mygo.Rectangle)
-	asyncResize   bool
-	frameDuration time.Duration
-	pending       *mygo.Rectangle
+	bounds               mygo.Rectangle
+	restoredBounds       mygo.Rectangle
+	workArea             mygo.Rectangle
+	frameW               int
+	frameH               int
+	fullscreen           bool
+	minimized            bool
+	maximized            bool
+	destroyed            bool
+	live                 bool
+	liveKnown            bool
+	minW, minH           int
+	currentAspect        float64
+	aspectHints          []float64
+	aspectAtLastMaximize float64
+	maximizeCalls        int
+	unmaximizeCalls      int
+	applyCalls           []mygo.Rectangle
+	onApply              func(r mygo.Rectangle)
+	onMaximize           func()
+	onUnmaximize         func()
+	asyncResize          bool
+	frameDuration        time.Duration
+	pending              *mygo.Rectangle
 }
 
 func (f *fakeAspectWindow) Bounds() mygo.Rectangle { return f.bounds }
@@ -342,7 +351,49 @@ func (f *fakeAspectWindow) IsMinimized() bool       { return f.minimized }
 func (f *fakeAspectWindow) IsMaximized() bool       { return f.maximized }
 func (f *fakeAspectWindow) SetMinimumSize(w, h int) { f.minW, f.minH = w, h }
 func (f *fakeAspectWindow) SetAspectRatio(ratio float64) {
+	f.currentAspect = ratio
 	f.aspectHints = append(f.aspectHints, ratio)
+	// Model macOS AppKit: installing a non-zero contentAspectRatio on a non-matching
+	// maximized window invalidates NSWindow.isZoomed.
+	if f.maximized && ratio > 0 {
+		w, h := f.ContentSize()
+		if h > 0 && math.Abs(float64(w)/float64(h)-ratio) > 0.02 {
+			f.maximized = false
+		}
+	}
+}
+func (f *fakeAspectWindow) Maximize() {
+	f.maximizeCalls++
+	f.aspectAtLastMaximize = f.currentAspect
+	if f.maximized {
+		return
+	}
+	f.restoredBounds = f.bounds
+	f.maximized = true
+	if f.workArea.Width > 0 && f.workArea.Height > 0 {
+		if f.currentAspect > 0 {
+			// Model AppKit zoom: respecting contentAspectRatio if caller forgot to clear it.
+			f.bounds = fitVideoBounds(f.workArea, f.workArea, f.frameW, f.frameH, 0, f.currentAspect, false)
+		} else {
+			f.bounds = f.workArea
+		}
+	}
+	if f.onMaximize != nil {
+		f.onMaximize()
+	}
+}
+func (f *fakeAspectWindow) Unmaximize() {
+	f.unmaximizeCalls++
+	if !f.maximized {
+		return
+	}
+	f.maximized = false
+	if f.restoredBounds.Width > 0 && f.restoredBounds.Height > 0 {
+		f.bounds = f.restoredBounds
+	}
+	if f.onUnmaximize != nil {
+		f.onUnmaximize()
+	}
 }
 func (f *fakeAspectWindow) LiveResize() (bool, bool)               { return f.live, f.liveKnown }
 func (f *fakeAspectWindow) WorkArea(mygo.Rectangle) mygo.Rectangle { return f.workArea }
@@ -501,19 +552,22 @@ func TestWindowAspectChangesDuringPlayback(t *testing.T) {
 			mw.syncAspectLock()
 			assertAspect(0, 1)
 			closed := fw.bounds
+			fw.applyCalls = nil
 			mw.PrepareSidebarOpen(360)
-			mw.FinishSidebarTransition(true, true, 360)
-			assertAspect(360, 1)
+			mw.FinishSidebarTransition(true, false, 360)
+			if fw.bounds != closed || len(fw.applyCalls) != 0 {
+				t.Fatalf("opening sidebar resized window to %+v (writes=%v), want stationary %+v", fw.bounds, fw.applyCalls, closed)
+			}
 			mw.PrepareSidebarClose()
-			mw.FinishSidebarTransition(false, true, 360)
+			mw.FinishSidebarTransition(false, false, 360)
 			assertAspect(0, 1)
-			if fw.bounds != closed || len(fw.aspectHints) != 6 || fw.aspectHints[4] != 0 || fw.aspectHints[5] != 1 {
-				t.Fatalf("sidebar cycle restored frame %+v and hints %v, want %+v with the square lock restored",
-					fw.bounds, fw.aspectHints, closed)
+			if fw.bounds != closed || len(fw.applyCalls) != 0 || len(fw.aspectHints) != 6 || fw.aspectHints[4] != 0 || fw.aspectHints[5] != 1 {
+				t.Fatalf("sidebar cycle changed frame %+v (writes=%v) or hints %v, want stationary %+v with square lock restored",
+					fw.bounds, fw.applyCalls, fw.aspectHints, closed)
 			}
 
 			mw.PrepareSidebarOpen(360)
-			mw.FinishSidebarTransition(true, true, 360)
+			mw.FinishSidebarTransition(true, false, 360)
 			fw.live = true
 			fw.applyCalls = nil
 			fw.bounds.Width += 100
@@ -568,8 +622,8 @@ func (f *fakeAspectWindow) FlushPendingResize() {
 }
 
 func TestMainWindowTransitionCoordinatorCaseAAndCaseB(t *testing.T) {
-	t.Run("user opens a drawer near the right edge and closes to the original frame", func(t *testing.T) {
-		// Given a window with frame insets near the display edge.
+	t.Run("user opens and closes a drawer inward without resizing the window", func(t *testing.T) {
+		// Given a window with frame insets and plenty of room on the display.
 		mw, _, _, _ := newTestMainWindow(t)
 		original := mygo.Rectangle{X: 520, Y: 100, Width: 810, Height: 488}
 		fw := &fakeAspectWindow{
@@ -579,20 +633,18 @@ func TestMainWindowTransitionCoordinatorCaseAAndCaseB(t *testing.T) {
 		}
 		mw.aspect.hostWin = fw
 
-		// When the user opens the drawer, then the full 800 DIP stage fits beside it.
+		// When the user opens the drawer, then it expands inward and never moves/resizes the OS window.
 		open := mw.PrepareSidebarOpen(300)
-		mw.FinishSidebarTransition(true, true, 300)
-		if open.PinnedVideoWidth != 800 || open.TargetSidebarWidth != 300 ||
-			fw.bounds != (mygo.Rectangle{X: 330, Y: 100, Width: 1110, Height: 488}) ||
-			fw.frameDuration != 220*time.Millisecond {
-			t.Fatalf("open frame=%+v plan=%+v duration=%v", fw.bounds, open, fw.frameDuration)
+		if open.PinnedVideoWidth != 0 || open.TargetSidebarWidth != 300 ||
+			fw.bounds != original || len(fw.applyCalls) != 0 || fw.frameDuration != 0 {
+			t.Fatalf("open frame=%+v plan=%+v writes=%v duration=%v", fw.bounds, open, fw.applyCalls, fw.frameDuration)
 		}
 
-		// When the user closes the drawer, then the full stage and original origin return.
+		// When the user closes the drawer, then the OS window stays completely stationary.
 		close := mw.PrepareSidebarClose()
-		mw.FinishSidebarTransition(false, true, 300)
-		if close != open || fw.bounds != original || fw.frameDuration != 200*time.Millisecond {
-			t.Fatalf("close frame=%+v plan=%+v duration=%v", fw.bounds, close, fw.frameDuration)
+		mw.FinishSidebarTransition(false, false, 300)
+		if close.PinnedVideoWidth != 0 || fw.bounds != original || len(fw.applyCalls) != 0 || fw.frameDuration != 0 {
+			t.Fatalf("close frame=%+v plan=%+v writes=%v duration=%v", fw.bounds, close, fw.applyCalls, fw.frameDuration)
 		}
 	})
 
@@ -618,4 +670,153 @@ func TestMainWindowTransitionCoordinatorCaseAAndCaseB(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPlaybackWindowCentersAndResizesOncePerVideo(t *testing.T) {
+	w, frame, snap := newAspectResizeTestWindow(t)
+	for key, value := range map[config.Key]any{
+		config.KeyResizeWindowTiming:      config.ResizeWindowTimingAlways,
+		config.KeyCenterWindowOnStart:     true,
+		config.KeyResizeWindowOnceOnVideo: true,
+	} {
+		if err := w.cfg.Set(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap.PlaybackGeneration = 1
+	w.snapSig.Set(snap)
+	w.syncAspectLock()
+	first := frame.Bounds()
+	if first.Width != 1800 || first.Height != 1013 ||
+		first != centerPlaybackBounds(first, frame.workArea) {
+		t.Fatalf("first video frame = %+v", first)
+	}
+	snap = withDisplaySize(snap, 1200, 960, 0)
+	w.snapSig.Set(snap)
+	w.syncAspectLock()
+	if got := frame.Bounds(); got != first {
+		t.Fatalf("size changed during the same video: %+v", got)
+	}
+	snap.PlaybackGeneration++
+	w.snapSig.Set(snap)
+	w.syncAspectLock()
+	next := frame.Bounds()
+	if next.Width != 1200 || next.Height != 960 || next != centerPlaybackBounds(next, frame.workArea) {
+		t.Fatalf("next video frame = %+v", next)
+	}
+}
+
+func TestHeaderDoubleClickMaximizesWithoutVideoAspectAndSidebarCloseNeverResizes(t *testing.T) {
+	t.Run("double-clicking header maximizes to full work area and sidebar open/close never resizes", func(t *testing.T) {
+		mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
+		_ = cfg.Set(config.KeyLockViewportToVideoSize, true)
+		_ = cfg.Set(config.KeyResizeWindowTiming, config.ResizeWindowTimingOnlyWhenOpen)
+
+		// 16:10 MacBook display (1728x1079) playing a 16:9 video in an 800x450 window.
+		workArea := mygo.Rectangle{X: 0, Y: 25, Width: 1728, Height: 1079}
+		initial := mygo.Rectangle{X: 200, Y: 180, Width: 800, Height: 450}
+		fw := &fakeAspectWindow{
+			bounds:    initial,
+			workArea:  workArea,
+			liveKnown: true,
+		}
+		fw.onMaximize = mw.onWindowMaximized
+		fw.onUnmaximize = mw.onWindowUnmaximized
+		mw.aspect.hostWin = fw
+		mw.syncAspectLock()
+		if fw.currentAspect != 16.0/9 {
+			t.Fatalf("initial aspect lock = %v, want 16/9", fw.currentAspect)
+		}
+		preMaximized := fw.bounds
+		fw.applyCalls = nil
+
+		tt := ui.NewTester(mw.View, 800, 450)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 78})
+
+		headerBox, ok := tt.Find("Window Titlebar")
+		if !ok {
+			t.Fatal("Window Titlebar not found")
+		}
+		// Double-click empty header area -> clears video aspect lock BEFORE maximizing to full 1728x1079 work area.
+		doubleClickPt := ui.Point{X: headerBox.X + headerBox.W/2, Y: headerBox.Y + headerBox.H/2}
+		tt.ClickCount(doubleClickPt, 2)
+		if fw.maximizeCalls != 1 || !fw.maximized {
+			t.Fatalf("expected header double-click to maximize: calls=%d maximized=%v", fw.maximizeCalls, fw.maximized)
+		}
+		if fw.aspectAtLastMaximize != 0 {
+			t.Fatalf("expected native aspect lock cleared before Maximize(), got %v", fw.aspectAtLastMaximize)
+		}
+		if fw.bounds != workArea {
+			t.Fatalf("maximized bounds = %+v, want full workArea %+v (not video-aspect box)", fw.bounds, workArea)
+		}
+		tt.Resize(float32(workArea.Width), float32(workArea.Height))
+		tt.Frame()
+
+		// Subsequent playback ticks and video aspect changes (e.g. 9:16 portrait) must NOT resize or unmaximize.
+		mw.syncAspectLock()
+		mw.snapSig.Set(withDisplaySize(mw.snapSig.Peek(), 1080, 1920, 0))
+		mw.syncAspectLock()
+		if !fw.maximized || fw.bounds != workArea || fw.currentAspect != 0 || len(fw.applyCalls) != 0 {
+			t.Fatalf("maximized window altered on playback sync: max=%v bounds=%+v aspect=%v writes=%v",
+				fw.maximized, fw.bounds, fw.currentAspect, fw.applyCalls)
+		}
+
+		// Open and close sidebar while maximized: window MUST stay maximized at 1728x1079 with zero resizes,
+		// and subsequent syncAspectLock ticks MUST NOT shrink it back to video aspect ratio.
+		ctrl.Show(appuib.SidebarPlaylist)
+		tt.Advance(450 * time.Millisecond)
+		mw.syncAspectLock()
+		if !fw.maximized || fw.bounds != workArea || fw.currentAspect != 0 || len(fw.applyCalls) != 0 {
+			t.Fatalf("opening sidebar while maximized altered window: max=%v bounds=%+v aspect=%v writes=%v",
+				fw.maximized, fw.bounds, fw.currentAspect, fw.applyCalls)
+		}
+		ctrl.HideAll()
+		tt.Advance(450 * time.Millisecond)
+		mw.syncAspectLock()
+		mw.syncAspectLock()
+		if !fw.maximized || fw.bounds != workArea || fw.currentAspect != 0 || len(fw.applyCalls) != 0 {
+			t.Fatalf("closing sidebar while maximized altered window: max=%v bounds=%+v aspect=%v writes=%v",
+				fw.maximized, fw.bounds, fw.currentAspect, fw.applyCalls)
+		}
+
+		// Double-clicking header again unmaximizes back to exact pre-maximized bounds without extra resizes.
+		headerBox, _ = tt.Find("Window Titlebar")
+		tt.ClickCount(ui.Point{X: headerBox.X + headerBox.W/2, Y: headerBox.Y + headerBox.H/2}, 2)
+		if fw.unmaximizeCalls != 1 || fw.maximized || fw.bounds != preMaximized || len(fw.applyCalls) != 0 {
+			t.Fatalf("second header double-click did not cleanly restore: unmax=%d max=%v bounds=%+v want=%+v writes=%v",
+				fw.unmaximizeCalls, fw.maximized, fw.bounds, preMaximized, fw.applyCalls)
+		}
+		if fw.currentAspect == 0 {
+			t.Fatal("expected native aspect hint restored for future manual drags after unmaximizing")
+		}
+	})
+
+	t.Run("closing sidebar on a non-16:9 windowed frame or with pending settle timer never resizes window", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			mw, fw, snap := newAspectResizeTestWindow(t)
+			// Window is 1280x600 (not 16:9) with sidebar open before video started (resizedForVideo=false).
+			custom := mygo.Rectangle{X: 100, Y: 100, Width: 1280, Height: 600}
+			fw.bounds = custom
+			mw.PrepareSidebarOpen(460)
+			mw.FinishSidebarTransition(true, false, 460)
+			mw.snapSig.Set(snap)
+			mw.syncAspectLock()
+			fw.bounds = custom
+			fw.applyCalls = nil
+
+			// Simulate a pending drag settle timer when user closes the sidebar.
+			mw.aspect.resizePending = true
+			mw.queueResizeSettle(fw)
+			mw.PrepareSidebarClose()
+			mw.FinishSidebarTransition(false, false, 460)
+			time.Sleep(2 * resizeSettleDelay)
+			synctest.Wait()
+			mw.syncAspectLock()
+
+			if fw.bounds != custom || len(fw.applyCalls) != 0 {
+				t.Fatalf("closing sidebar resized window: bounds=%+v want=%+v writes=%v", fw.bounds, custom, fw.applyCalls)
+			}
+		})
+	})
 }

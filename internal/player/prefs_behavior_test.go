@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ import (
 
 func behaviorTestManager(t *testing.T) *Manager {
 	t.Helper()
-	lib, err := mpv.LoadLibrary("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib")
+	lib, err := mpv.LoadLibrary("../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib")
 	if err != nil {
 		t.Skipf("libmpv unavailable: %v", err)
 	}
@@ -268,8 +269,8 @@ func TestUserCapturesScreenshotsWithIndependentDestinations(t *testing.T) {
 	})
 }
 
-func TestUserSearchesSubtitlesAndGeneratesPreviewsForRemoteVideo(t *testing.T) {
-	t.Run("user opens remote video with background search and previews enabled", func(t *testing.T) {
+func TestThumbnailGenerationAndSubtitleSearchForRemoteVideo(t *testing.T) {
+	t.Run("user opens remote video with legacy previews disabled", func(t *testing.T) {
 		// Given a seekable HTTP video, an Assrt-compatible search endpoint and a one-minute threshold.
 		m := behaviorTestManager(t)
 		clip := behaviorTestClip(t, filepath.Join(t.TempDir(), "Feature.mp4"), "-f", "lavfi", "-i", "testsrc2=s=64x36:r=1:d=60", "-c:v", "mpeg4")
@@ -290,13 +291,14 @@ func TestUserSearchesSubtitlesAndGeneratesPreviewsForRemoteVideo(t *testing.T) {
 		setBehaviorPref(t, m, config.KeyAutoSearchThreshold, 1)
 		setBehaviorPref(t, m, config.KeyOnlineSubProvider, subtitle.AssrtID)
 		setBehaviorPref(t, m, config.KeyDisableOSDFileStartMsg, true)
-		setBehaviorPref(t, m, config.KeyEnableThumbnailForRemoteFiles, true)
-		setBehaviorPref(t, m, config.KeyThumbnailWidth, 32)
+		setBehaviorPref(t, m, config.KeyEnableThumbnailPreview, false)
+		setBehaviorPref(t, m, config.KeyEnableThumbnailForRemoteFiles, false)
+		setBehaviorPref(t, m, config.KeyThumbnailWidth, 120)
 		results := make(chan []subtitle.Candidate, 2)
 		m.Deps.OnAutomaticSubtitles = func(_ context.Context, _ *Core, _ string, matches []subtitle.Candidate) {
 			results <- matches
 		}
-		c := m.NewPlayerCoreWithOptions(map[string]string{"pause": "yes", "hwdec": "no", "ao": "null"})
+		c := m.NewPlayerCoreWithOptions(map[string]string{"pause": "yes", "hwdec": "no", "ao": "null", "vo": "null", "force-window": "no"})
 		location := srv.URL + "/Feature.mp4"
 		// When the clip loads, then search and decoder results arrive independently.
 		if c.OpenURLs([]string{location}) != 1 {
@@ -332,11 +334,10 @@ func TestUserSearchesSubtitlesAndGeneratesPreviewsForRemoteVideo(t *testing.T) {
 			t.Fatal("video with an existing subtitle was eligible")
 		}
 		setBehaviorPref(t, m, config.KeyAutoSearchThreshold, 2)
-		setBehaviorPref(t, m, config.KeyEnableThumbnailForRemoteFiles, false)
 		if c.OpenURLs([]string{location}) != 1 {
 			t.Fatal("reopen remote clip")
 		}
-		waitBehavior(t, c, func(s Snapshot) bool { return s.State == model.StatePaused && s.ThumbnailCount == 0 })
+		waitBehavior(t, c, func(s Snapshot) bool { return s.ThumbnailsProgress == 1 && s.ThumbnailCount > 0 })
 	})
 }
 
@@ -366,6 +367,12 @@ func TestUserChoosesSliderSeekAndScreenshotTimeFormat(t *testing.T) {
 	t.Run("user includes playback time, capture time and a literal percent in the filename", func(t *testing.T) {
 		// Given a fixed capture time, When the user expands a filename, Then the tokens and unsafe separators are handled.
 		now := time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC)
+		if got := screenshotName("", "Clip.mp4", 3663, 1, now); got != "beeplayer.org-Clip-0001" {
+			t.Fatalf("default screenshot name = %q", got)
+		}
+		if got := screenshotName("...", "Clip.mp4", 3663, 1, now); got != "beeplayer.org-screenshot" {
+			t.Fatalf("fallback screenshot name = %q", got)
+		}
 		if got := screenshotName("../%F-%P-%t-%%", "Clip.mp4", 3663, 1, now); got != "_Clip-01-01-03-2026-12-20_01-02-03-%" {
 			t.Fatalf("screenshot name = %q", got)
 		}

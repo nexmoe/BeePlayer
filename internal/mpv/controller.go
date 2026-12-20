@@ -95,19 +95,35 @@ type Controller struct {
 // SetPreInitOptions configures options which libmpv must receive before initialization.
 // It must be called before Start; existing non-native backends remain compatible.
 func (c *Controller) SetPreInitOptions(options map[string]string) error {
+	return c.SetPreInitOptionsWithOptional(options, nil)
+}
+
+// SetPreInitOptionsWithOptional allows BeePlayer defaults to name build-dependent
+// options. The native backend skips missing optional options. Explicit options
+// take precedence and all other errors still fail startup.
+func (c *Controller) SetPreInitOptionsWithOptional(options, optional map[string]string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed || c.started {
 		return errors.New("mpv controller already started or closed")
 	}
-	if len(options) == 0 {
+	if len(options) == 0 && len(optional) == 0 {
 		return nil
 	}
 	b, ok := c.backend.(PreInitBackend)
 	if !ok {
 		return errors.New("mpv backend does not support initialization options")
 	}
-	return b.SetPreInitOptions(maps.Clone(options))
+	merged := make(map[string]string, len(options)+len(optional))
+	maps.Copy(merged, optional)
+	maps.Copy(merged, options)
+	if native, ok := b.(*nativeBackend); ok {
+		native.optional = maps.Clone(optional)
+		for name := range options {
+			delete(native.optional, name)
+		}
+	}
+	return b.SetPreInitOptions(merged)
 }
 
 func NewController(b Backend) *Controller {
@@ -406,6 +422,13 @@ func (c *Controller) FrameStep() error         { return c.Command("frame-step") 
 func (c *Controller) FrameBackStep() error     { return c.Command("frame-back-step") }
 func (c *Controller) Screenshot() error        { return c.Command("screenshot") }
 func (c *Controller) SubAdd(path string) error { return c.Command("sub-add", path) }
+func (c *Controller) SubAddWithFlags(path, flags, title, lang string) error {
+	args := []string{"sub-add", path, flags, title, lang}
+	for len(args) > 2 && args[len(args)-1] == "" {
+		args = args[:len(args)-1]
+	}
+	return c.Command(args...)
+}
 func (c *Controller) SubRemove(id int64) error {
 	return c.Command("sub-remove", strconv.FormatInt(id, 10))
 }
@@ -459,9 +482,10 @@ func (c *Controller) AttachNative(create func(*Library, uintptr) error, cleanup 
 }
 
 type nativeBackend struct {
-	lib     *Library
-	handle  uintptr
-	options map[string]string
+	lib      *Library
+	handle   uintptr
+	options  map[string]string
+	optional map[string]string
 }
 
 func (b *nativeBackend) SetPreInitOptions(options map[string]string) error {
@@ -476,6 +500,7 @@ func (b *nativeBackend) err(rc int32) error {
 	return fmt.Errorf("libmpv: %s (%d)", readCString(b.lib.ErrorString(rc)), rc)
 }
 func (b *nativeBackend) Start() error {
+	const optionNotFound = -5 // MPV_ERROR_OPTION_NOT_FOUND
 	if b.lib == nil {
 		return errors.New("nil library")
 	}
@@ -501,7 +526,11 @@ func (b *nativeBackend) Start() error {
 		return e
 	}
 	for _, name := range slices.Sorted(maps.Keys(b.options)) {
-		if e := b.err(b.lib.SetOptionString(h, name, b.options[name])); e != nil {
+		rc := b.lib.SetOptionString(h, name, b.options[name])
+		if _, optional := b.optional[name]; optional && rc == optionNotFound {
+			continue
+		}
+		if e := b.err(rc); e != nil {
 			b.lib.TerminateDestroy(h)
 			b.handle = 0
 			return fmt.Errorf("mpv option %s: %w", name, e)

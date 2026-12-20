@@ -21,6 +21,7 @@ type LibraryVersions struct {
 func ProbeLibraryVersions() (LibraryVersions, error) {
 	var versions LibraryVersions
 	var errs []error
+	dirs := append(mediaDirs(), "")
 	for _, lib := range []struct {
 		name    string
 		majors  []int
@@ -32,7 +33,6 @@ func ProbeLibraryVersions() (LibraryVersions, error) {
 		{"swscale", []int{10, 9, 8, 7, 6}, &versions.SWScale},
 	} {
 		symbol := lib.name + "_version"
-		dirs := append(mediaDirs(), "")
 		for _, dir := range dirs {
 			for _, name := range libraryNames(lib.name, lib.majors) {
 				*lib.version = libraryVersion(filepath.Join(dir, name), symbol)
@@ -52,20 +52,59 @@ func ProbeLibraryVersions() (LibraryVersions, error) {
 }
 
 func mediaDirs() []string {
+	exePath, _ := os.Executable()
+	cwd, _ := os.Getwd()
+	return mediaSearchDirs(exePath, cwd)
+}
+
+func mediaSearchDirs(exePath, cwd string) []string {
 	var dirs []string
-	if executable, err := os.Executable(); err == nil {
-		dir := filepath.Dir(executable)
-		dirs = append(dirs, filepath.Join(filepath.Dir(dir), "Frameworks"), filepath.Join(dir, "Frameworks"), dir,
-			filepath.Join(dir, "deps", "lib"), filepath.Join(dir, "deps", runtime.GOOS+"-"+runtime.GOARCH))
+	seen := make(map[string]bool)
+	add := func(paths ...string) {
+		for _, path := range paths {
+			if !seen[path] {
+				seen[path] = true
+				dirs = append(dirs, path)
+			}
+		}
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		dirs = append(dirs, filepath.Join(cwd, "deps", "lib"), filepath.Join(cwd, "deps", runtime.GOOS+"-"+runtime.GOARCH))
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	if exePath != "" {
+		dir := filepath.Dir(exePath)
+		add(filepath.Join(filepath.Dir(dir), "Frameworks"), filepath.Join(dir, "Frameworks"), dir,
+			filepath.Join(dir, "deps", "lib"), filepath.Join(dir, "deps", platform))
 	}
+	if cwd != "" {
+		add(filepath.Join(cwd, "deps", "lib"), filepath.Join(cwd, "deps", platform))
+	}
+
+	addAncestorDeps := func(path string, levels int) {
+		for range levels {
+			parent := filepath.Dir(path)
+			if parent == path {
+				break
+			}
+			for _, subdir := range []string{platform, "lib"} {
+				dir := filepath.Join(parent, "deps", subdir)
+				if info, err := os.Stat(dir); err == nil && info.IsDir() {
+					add(dir)
+				}
+			}
+			path = parent
+		}
+	}
+	if exePath != "" {
+		addAncestorDeps(exePath, 8)
+		if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != exePath {
+			addAncestorDeps(resolved, 8)
+		}
+	}
+	if cwd != "" {
+		addAncestorDeps(cwd, 4)
+	}
+
 	if runtime.GOOS != "windows" {
-		dirs = append(dirs, "/opt/homebrew/lib", "/usr/local/lib")
-	}
-	if runtime.GOOS == "darwin" {
-		dirs = append(dirs, "/Applications/IINA.app/Contents/Frameworks")
+		add("/opt/homebrew/lib", "/usr/local/lib")
 	}
 	return dirs
 }

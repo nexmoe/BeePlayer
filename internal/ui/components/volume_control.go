@@ -6,6 +6,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -103,12 +104,12 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 		)).
 		Children(func() {
 			IconButton(IconButtonOptions{
-				Label: "Toggle Mute",
+				Label: i18n.T("osc.toggleMute"),
 				TooltipFunc: func() string {
 					if getMuted() {
-						return "Unmute"
+						return i18n.T("osc.unmute")
 					}
-					return fmt.Sprintf("Mute (%.0f%%)", getVol())
+					return i18n.Tf("osc.muteWithVol", map[string]any{"volume": fmt.Sprintf("%.0f", getVol())})
 				},
 				IconFunc: func() *ui.SVG {
 					return theme.Icon(VolumeIconName(getVol(), getMuted()))
@@ -133,7 +134,7 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 
 			var track ui.Element
 			track = ui.SliderBase(sliderVal, 0.0, getMax).
-				Label("Volume").
+				Label(i18n.T("osc.volume")).
 				Style(s.Of(
 					s.Width(sliderW),
 					s.Height(18),

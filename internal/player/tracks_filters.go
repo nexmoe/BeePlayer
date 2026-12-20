@@ -1,29 +1,37 @@
 package player
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/nexmoe/BeePlayer/internal/config"
 
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
 func (c *Core) SetTrack(t model.TrackType, id int) error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	name := ""
+	var name, other, visibility string
 	switch t {
 	case model.TrackVideo:
 		name = "vid"
 	case model.TrackAudio:
 		name = "aid"
 	case model.TrackSub:
-		name = "sid"
+		name, other, visibility = "sid", "secondary-sid", "sub-visibility"
 	case model.TrackSecondSub:
-		name = "secondary-sid"
+		name, other, visibility = "secondary-sid", "sid", "secondary-sub-visibility"
 	default:
 		return fmt.Errorf("unknown track type %q", t)
 	}
@@ -31,18 +39,128 @@ func (c *Core) SetTrack(t model.TrackType, id int) error {
 	if id <= 0 {
 		value = "no"
 	}
-	if err := c.MPV.SetString(name, value); err != nil {
+	var err error
+	if other != "" {
+		err = c.setSubtitleTrack(name, other, visibility, id, value)
+	} else {
+		err = c.MPV.SetString(name, value)
+	}
+	if err != nil {
 		return err
 	}
 	c.osd(model.OSDTrack, value)
 	return nil
 }
+
+func (c *Core) setSubtitleTrack(name, other, visibility string, id int, value string) error {
+	c.subtitleMu.Lock()
+	defer c.subtitleMu.Unlock()
+	if id <= 0 {
+		return c.MPV.SetString(name, value)
+	}
+	// mpv refuses to assign the same subtitle to both slots.
+	if selected, err := c.MPV.GetInt(other); err == nil && selected == int64(id) {
+		if err := c.MPV.SetString(other, "no"); err != nil {
+			return err
+		}
+	}
+	if err := c.MPV.SetString(name, value); err != nil {
+		return err
+	}
+	return c.MPV.SetFlag(visibility, true)
+}
+
 func (c *Core) LoadExternalSubtitle(path string) error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	return c.MPV.SubAdd(path)
+	c.subtitleMu.Lock()
+	defer c.subtitleMu.Unlock()
+	if err := c.loadExternalSubtitle(path, "select", "", ""); err != nil {
+		return err
+	}
+	return c.MPV.SetFlag("sub-visibility", true)
 }
+
+func (c *Core) loadExternalSubtitle(path, flags, title, lang string) error {
+	local := localPath(path)
+	switch strings.ToLower(filepath.Ext(local)) {
+	case ".srt", ".ass", ".ssa", ".vtt":
+		// These text formats can be decoded without altering the source file.
+	default:
+		return c.MPV.SubAddWithFlags(path, flags, title, lang)
+	}
+
+	const maxTextSubtitleSize = 8 << 20
+	info, err := os.Stat(local)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxTextSubtitleSize {
+		return c.MPV.SubAddWithFlags(path, flags, title, lang)
+	}
+	file, err := os.Open(local)
+	if err != nil {
+		return c.MPV.SubAddWithFlags(path, flags, title, lang)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxTextSubtitleSize+1))
+	_ = file.Close()
+	if err != nil || len(data) > maxTextSubtitleSize || (utf8.Valid(data) && bytes.IndexByte(data, 0) < 0) {
+		return c.MPV.SubAddWithFlags(path, flags, title, lang)
+	}
+	codepage, _ := c.MPV.GetString("sub-codepage")
+	var languages []string
+	if c.deps.Config != nil {
+		languages = strings.FieldsFunc(c.deps.Config.String(config.KeySubLang), func(ch rune) bool {
+			return ch == ',' || ch == ' '
+		})
+	}
+	decoded, err := subtitle.Decode(data, codepage, languages...)
+	if err != nil {
+		// Leave support for other formats and code pages to mpv.
+		return c.MPV.SubAddWithFlags(path, flags, title, lang)
+	}
+	return c.loadConvertedSubtitle(local, decoded, flags, title, lang)
+}
+
+func (c *Core) loadConvertedSubtitle(source string, data []byte, flags, title, lang string) error {
+	root := config.ConfiguredStorageFolder(c.deps.Config, config.StorageTemp)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(root, "beeplayer-subtitle-")
+	if err != nil {
+		return err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	path := filepath.Join(dir, filepath.Base(source))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+
+	c.lifecycleMu.Lock()
+	if c.shutting {
+		c.lifecycleMu.Unlock()
+		return fmt.Errorf("player is shutting down")
+	}
+	if c.convertedSubtitles == nil {
+		c.convertedSubtitles = make(map[string]string)
+	}
+	c.convertedSubtitles[dir] = mediaIdentity(source)
+	c.lifecycleMu.Unlock()
+
+	if err := c.MPV.SubAddWithFlags(path, flags, title, lang); err != nil {
+		c.lifecycleMu.Lock()
+		delete(c.convertedSubtitles, dir)
+		c.lifecycleMu.Unlock()
+		return err
+	}
+	keep = true
+	return nil
+}
+
 func (c *Core) LoadExternalAudio(path string) error {
 	if err := c.requireMPV(); err != nil {
 		return err
@@ -80,6 +198,7 @@ func (c *Core) SetRotation(v int) error {
 	if err := c.MPV.SetInt("video-rotate", int64(v)); err != nil {
 		return err
 	}
+	c.manualRotation.Store(true)
 	c.osd(model.OSDRotate, strconv.Itoa(v))
 	return nil
 }

@@ -24,7 +24,7 @@ func (c *Core) Screenshot(includeSub bool) error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	format, dir, template := "png", "", "%F-%n"
+	format, template := "png", config.DefaultScreenshotTemplate
 	keep, copyImage, preview := false, false, true
 	if cfg := c.deps.Config; cfg != nil {
 		var f config.ScreenshotFormat
@@ -35,25 +35,18 @@ func (c *Core) Screenshot(includeSub bool) error {
 		copyImage = cfg.Bool(config.KeyScreenshotCopyToClipboard)
 		preview = cfg.Bool(config.KeyScreenshotShowPreview)
 		template = cfg.String(config.KeyScreenshotTemplate)
-		dir = cfg.String(config.KeyScreenshotFolder)
 	}
 	if !keep && !copyImage && !preview {
 		return nil
 	}
 	var path string
 	if keep {
-		if dir == "~" || strings.HasPrefix(dir, "~/") {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return err
-			}
-			dir = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(dir, "~"), "/"))
-		}
+		snap := c.Info.Snapshot()
+		dir := config.ResolveCaptureFolder(c.deps.Config, config.StorageScreenshots, snap.CurrentURL)
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return err
 		}
 		var err error
-		snap := c.Info.Snapshot()
 		position, posErr := c.MPV.GetDouble("time-pos")
 		if posErr != nil {
 			position = snap.Position
@@ -63,7 +56,11 @@ func (c *Core) Screenshot(includeSub bool) error {
 			return err
 		}
 	} else {
-		tmp, err := os.MkdirTemp("", "beeplayer-screenshot-*")
+		dir := config.ConfiguredStorageFolder(c.deps.Config, config.StorageTemp)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+		tmp, err := os.MkdirTemp(dir, "beeplayer-screenshot-*")
 		if err != nil {
 			return err
 		}
@@ -127,19 +124,27 @@ func (c *Core) reserveScreenshot(dir, format, template, filename string, positio
 			name += fmt.Sprintf("-%04d", n)
 		}
 		path := filepath.Join(dir, name+"."+format)
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		err := reserveCaptureFile(path)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
 		if err != nil {
 			return "", err
 		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(path)
-			return "", err
-		}
 		return path, nil
 	}
+}
+
+func reserveCaptureFile(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 func screenshotName(template, filename string, position float64, sequence int, now time.Time) string {
@@ -155,13 +160,17 @@ func screenshotName(template, filename string, position float64, sequence int, n
 	}
 	seconds := int(max(0, position))
 	if template == "" {
-		template = "%F-%n"
+		template = config.DefaultScreenshotTemplate
 	}
 	name := strings.NewReplacer(
 		"%%", "%", "%f", filename, "%F", stem, "%n", fmt.Sprintf("%04d", sequence),
 		"%P", fmt.Sprintf("%02d-%02d-%02d", seconds/3600, seconds/60%60, seconds%60),
 		"%t", now.Format("2006-01-02_15-04-05"),
 	).Replace(template)
+	return safeCaptureName(name, "beeplayer.org-screenshot")
+}
+
+func safeCaptureName(name, fallback string) string {
 	name = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || strings.ContainsRune(`<>:"/\|?*`, r) {
 			return '_'
@@ -173,9 +182,9 @@ func screenshotName(template, filename string, position float64, sequence int, n
 	}
 	name = strings.Trim(name, ". ")
 	if name == "" {
-		return "screenshot"
+		return fallback
 	}
-	if !filepath.IsLocal(name + ".png") {
+	if !filepath.IsLocal(name) {
 		return "_" + name
 	}
 	return name

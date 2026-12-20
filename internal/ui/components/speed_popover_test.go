@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 func TestSpeedPopoverMathAndFormatting(t *testing.T) {
@@ -217,7 +218,7 @@ func TestSpeedPopoverRenderScrubAndAllNinePresets(t *testing.T) {
 	t.Cleanup(tt.Close)
 
 	// Verify header, scale labels, and readout
-	if !tt.HasText("速度") || !tt.HasText("0.5x – 3x") || !tt.HasText("1") {
+	if !tt.HasText("Speed") || !tt.HasText("0.5x – 3x") || !tt.HasText("1") {
 		t.Fatalf("missing header texts, got %v", tt.Texts())
 	}
 
@@ -263,7 +264,7 @@ func TestSpeedPopoverRenderScrubAndAllNinePresets(t *testing.T) {
 		t.Fatal("expected zero idle animation ticks after popover and pill glide settle")
 	}
 
-	// Verify rendered frame uses Apple System Blue palette (no clashing violet/purple pixels)
+	// Verify rendered frame uses Kubai Brand Blue (#5393FF) palette (no clashing violet/purple pixels)
 	img := tt.Image()
 	if img == nil {
 		t.Fatal("expected non-nil rendered frame")
@@ -274,7 +275,7 @@ func TestSpeedPopoverRenderScrubAndAllNinePresets(t *testing.T) {
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			c := img.RGBAAt(x, y)
-			if c.B > 180 && c.G > 95 && c.R < 90 {
+			if c.B > 180 && c.G > 100 && c.R < 110 {
 				bluePixels++
 			}
 			if c.R > 125 && c.B > 200 && c.G < 130 {
@@ -283,7 +284,7 @@ func TestSpeedPopoverRenderScrubAndAllNinePresets(t *testing.T) {
 		}
 	}
 	if bluePixels == 0 {
-		t.Fatal("expected Apple System Blue accent pixels in rendered SpeedPopover")
+		t.Fatal("expected Kubai Brand Blue (#5393FF) accent pixels in rendered SpeedPopover")
 	}
 	if violetPixels > 0 {
 		t.Fatalf("expected zero legacy violet pixels in rendered SpeedPopover, found %d", violetPixels)
@@ -532,5 +533,90 @@ func TestSpeedScrubberAlignmentUniformTicksAndCleanPillCorners(t *testing.T) {
 	}
 	if ow := tt.OwnedWrites(); len(ow) > 0 {
 		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestSpeedPopoverAndOSDLiveLocaleSwitching(t *testing.T) {
+	speed := ui.NewSignal(1.0)
+	open := ui.NewSignal(true)
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Padding(20)).Children(func() {
+			anchor := ui.ButtonBase().Label("Speed Trigger")
+			anchor.Children(func() { ui.Text("1.0x") })
+			ui.PopoverBase(anchor, open, func(panel ui.Element) {
+				SpeedPopoverContent(panel, SpeedPopoverProps{
+					Speed: speed.Get,
+					OnSpeedChange: func(v float64) {
+						speed.Set(v)
+					},
+				})
+			}, ui.Placement{Side: ui.SideTop, Align: s.Center, Offset: 10})
+		})
+	}, 420, 420)
+	t.Cleanup(tt.Close)
+
+	for _, tc := range []struct {
+		locale string
+		title  string
+	}{
+		{"en", "Speed"},
+		{"zh-Hans", "速度"},
+		{"ja", "再生速度"},
+		{"ko", "재생 속도"},
+		{"en", "Speed"},
+	} {
+		tt.SetLocale(tc.locale)
+		tt.Frame()
+		if !tt.HasText(tc.title) {
+			t.Fatalf("locale %s: expected speed popover title %q, got %v", tc.locale, tc.title, tt.Texts())
+		}
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+
+	// Verify live OSDView + OSDDisplayTitle updates across all 4 locales.
+	osdMsg := ui.NewSignalFunc(model.OSDMessage{Type: model.OSDPause}, nil)
+	ttOSD := ui.NewTester(func() {
+		OSDView(OSDProps{
+			Message: osdMsg.Get,
+			Visible: func() bool { return true },
+		})
+	}, 420, 220)
+	t.Cleanup(ttOSD.Close)
+
+	for _, tc := range []struct {
+		locale string
+		pause  string
+		vol    string
+	}{
+		{"en", "Pause", "Volume: 80%"},
+		{"zh-Hans", "暂停", "音量：80%"},
+		{"ja", "一時停止", "音量: 80%"},
+		{"ko", "일시 정지", "음량: 80%"},
+		{"en", "Pause", "Volume: 80%"},
+	} {
+		ttOSD.SetLocale(tc.locale)
+		osdMsg.Set(model.OSDMessage{Type: model.OSDPause})
+		ttOSD.Frame()
+		if !ttOSD.HasText(tc.pause) {
+			t.Fatalf("OSDView locale %s pause: want %q, got %v", tc.locale, tc.pause, ttOSD.Texts())
+		}
+		osdMsg.Set(model.OSDMessage{Type: model.OSDVolume, Text: "80"})
+		ttOSD.Frame()
+		if !ttOSD.HasText(tc.vol) {
+			t.Fatalf("OSDView locale %s volume: want %q, got %v", tc.locale, tc.vol, ttOSD.Texts())
+		}
+	}
+	if u := ttOSD.Untracked(); len(u) > 0 {
+		t.Errorf("OSDView untracked reads: %v", u)
+	}
+	if ow := ttOSD.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("OSDView owned writes: %v", ow)
 	}
 }

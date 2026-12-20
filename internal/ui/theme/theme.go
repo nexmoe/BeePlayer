@@ -37,6 +37,15 @@ type Palette struct {
 	OSDFallbackBg     s.Color
 }
 
+// Canonical Kubai Brand Blue accent tokens shared across Settings, MainWindow,
+// popovers, sidebar, Music Mode, Inspector, and auxiliary windows.
+var (
+	BrandBlue        = s.Hex("#5393FF") // Primary Brand Blue (RGB 83, 147, 255)
+	BrandBlueLight   = s.Hex("#6BA4FF") // Dark Accent Hover / Bright Blue (RGB 107, 164, 255)
+	BrandBlueDeep    = s.Hex("#3B82F6") // Light Accent Hover / Deeper Blue (RGB 59, 130, 246)
+	BrandBluePressed = s.Hex("#2563EB") // Pressed Blue (RGB 37, 99, 235)
+)
+
 var (
 	Dark = Palette{
 		WindowBg:          s.RGB(18, 18, 20),
@@ -49,13 +58,13 @@ var (
 		TextPrimary:       s.RGBA(255, 255, 255, 0.94),
 		TextSecondary:     s.RGBA(255, 255, 255, 0.68),
 		TextMuted:         s.RGBA(255, 255, 255, 0.44),
-		Accent:            s.RGB(10, 132, 255),
+		Accent:            BrandBlue,
 		AccentText:        s.RGB(255, 255, 255),
 		Danger:            s.RGB(255, 69, 58),
 		SliderTrack:       s.RGBA(255, 255, 255, 0.22),
 		SliderFill:        s.RGBA(255, 255, 255, 0.92),
 		SliderBuffer:      s.RGBA(255, 255, 255, 0.36),
-		SliderABLoop:      s.RGBA(10, 132, 255, 0.80),
+		SliderABLoop:      BrandBlue.Alpha(0.80),
 		ScrimTop:          s.RGBA(0, 0, 0, 0.55),
 		ScrimBottom:       s.RGBA(0, 0, 0, 0.65),
 		GlassTint:         s.RGBA(28, 28, 32, 0.28),
@@ -74,13 +83,13 @@ var (
 		TextPrimary:       s.RGBA(0, 0, 0, 0.90),
 		TextSecondary:     s.RGBA(0, 0, 0, 0.62),
 		TextMuted:         s.RGBA(0, 0, 0, 0.42),
-		Accent:            s.RGB(0, 122, 255),
+		Accent:            BrandBlue,
 		AccentText:        s.RGB(255, 255, 255),
 		Danger:            s.RGB(255, 59, 48),
 		SliderTrack:       s.RGBA(0, 0, 0, 0.18),
 		SliderFill:        s.RGBA(0, 0, 0, 0.82),
 		SliderBuffer:      s.RGBA(0, 0, 0, 0.30),
-		SliderABLoop:      s.RGBA(0, 122, 255, 0.75),
+		SliderABLoop:      BrandBlue.Alpha(0.75),
 		ScrimTop:          s.RGBA(0, 0, 0, 0.40),
 		ScrimBottom:       s.RGBA(0, 0, 0, 0.50),
 		GlassTint:         s.RGBA(255, 255, 255, 0.34),
@@ -242,10 +251,18 @@ func Icon(name string) *ui.SVG {
 	}
 	iconMu.RUnlock()
 
-	parsed := LineIcon(name).SVG(line.Options{
-		Variant:     line.Outline,
-		StrokeWidth: LineStrokeWidth,
-	}, false)
+	var parsed *ui.SVG
+	if name == "star-filled" {
+		parsed = line.Star().SVG(line.Options{
+			Variant:     line.Fill,
+			StrokeWidth: LineStrokeWidth,
+		}, false)
+	} else {
+		parsed = LineIcon(name).SVG(line.Options{
+			Variant:     line.Outline,
+			StrokeWidth: LineStrokeWidth,
+		}, false)
+	}
 
 	iconMu.Lock()
 	iconCache[name] = parsed
@@ -255,14 +272,14 @@ func Icon(name string) *ui.SVG {
 
 var iconCtors = map[string]func() *line.Icon{
 	// Core transport & playback
-	"play":               line.Play,
-	"pause":              line.Pause,
-	"backward":           line.Rewind,
-	"forward":            line.FastForward,
-	"prev":               line.SkipBack,
-	"next":               line.SkipForward,
-	"cinema-play":        line.Play,
-	"cinema-pause":       line.Pause,
+	"play":         line.Play,
+	"pause":        line.Pause,
+	"backward":     line.Rewind,
+	"forward":      line.FastForward,
+	"prev":         line.SkipBack,
+	"next":         line.SkipForward,
+	"cinema-play":  line.Play,
+	"cinema-pause": line.Pause,
 
 	// Volume & audio
 	"volume":             line.Volume2,
@@ -310,13 +327,19 @@ var iconCtors = map[string]func() *line.Icon{
 	"shuffle":    line.Shuffle,
 	"menu":       line.Menu,
 	"close":      line.CircleX,
+	"x":          line.X,
+	"star":       line.Star,
+	"git-branch": line.GitBranch,
 	"plus":       line.Plus,
 	"trash":      line.Trash,
 	"folder":     line.Folder,
+	"clock":      line.Clock,
 	"info":       line.Info,
 	"circle":     line.Circle,
 
 	// Navigation, speed & hardware badges
+	"arrow-up":      line.ArrowUp,
+	"arrow-down":    line.ArrowDown,
 	"chevron-right": line.ChevronRight,
 	"chevron-left":  line.ChevronLeft,
 	"chevron-up":    line.ChevronUp,

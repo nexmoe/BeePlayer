@@ -1,14 +1,15 @@
 package components
 
 import (
-	"fmt"
 	"image"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -49,17 +50,75 @@ type ScreenshotOSDProps struct {
 	OnDismiss    func()
 }
 
-var osdCardAnim = s.Of(
-	ui.Animate(&ui.Transition{
-		Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.08}},
-		ExitDuration: 140 * time.Millisecond,
-		ExitEase:     ui.EaseIn,
-		Opacity:      true,
-		Pose:         true,
-	}),
-	s.Enter(s.Opacity(0), s.Scale(0.94), s.Y(-4)),
-	s.Exit(s.Opacity(0), s.Scale(0.96)),
+const (
+	osdPillRadius    = float32(999)
+	osdCardRadius    = float32(12)
+	osdProgressH     = float32(3.5)
+	osdFontScale     = float32(0.68)
+	osdMinFontSize   = float32(12.5)
+	osdMaxFontSize   = float32(24)
+	osdDefaultRawSz  = float32(20)
+	osdThumbRadius   = float32(8)
+	osdThumbPreviewW = float32(220)
 )
+
+var (
+	// Unified Dark Cinema Frosted Obsidian tokens — invariant across macOS Dark & Light modes
+	// so video HUD toasts never flash white over playback.
+	osdGlassTint       = s.RGBA(18, 18, 22, 0.74)
+	osdFallbackBg      = s.RGBA(18, 18, 22, 0.80)
+	osdRimColor        = s.RGBA(255, 255, 255, 0.12)
+	osdShadow          = s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.36)}
+	osdTextPrimary     = s.RGBA(255, 255, 255, 0.95)
+	osdTextSecondary   = s.RGBA(255, 255, 255, 0.62)
+	osdIconColor       = s.RGBA(255, 255, 255, 0.86)
+	osdProgressTrack   = s.RGBA(255, 255, 255, 0.20)
+	osdProgressFill    = s.RGB(255, 255, 255)
+	osdThumbMatteBg    = s.RGBA(12, 12, 16, 0.90)
+	osdThumbBorder     = s.RGBA(255, 255, 255, 0.14)
+	osdRevealBg        = s.RGBA(255, 255, 255, 0.10)
+	osdRevealHoverBg   = s.RGBA(255, 255, 255, 0.18)
+	osdRevealPressedBg = s.RGBA(255, 255, 255, 0.24)
+	osdRevealBorder    = s.RGBA(255, 255, 255, 0.10)
+	osdDeleteBg        = s.RGBA(255, 69, 58, 0.16)
+	osdDeleteHoverBg   = s.RGBA(255, 69, 58, 0.28)
+	osdDeletePressedBg = s.RGBA(255, 69, 58, 0.36)
+	osdDeleteBorder    = s.RGBA(255, 69, 58, 0.24)
+	osdDeleteText      = s.RGB(255, 105, 97) // #FF6961
+
+	osdCardAnim = s.Of(
+		ui.Animate(&ui.Transition{
+			Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0.08}},
+			ExitDuration: 140 * time.Millisecond,
+			ExitEase:     ui.EaseIn,
+			Opacity:      true,
+			Pose:         true,
+		}),
+		s.Enter(s.Opacity(0), s.Scale(0.94), s.Y(-4)),
+		s.Exit(s.Opacity(0), s.Scale(0.96)),
+	)
+)
+
+// OSDEffectiveFontSize scales configured raw OSD text sizes (default 20) into sleek,
+// Apple-native cinema HUD proportions clamped to [12.5, 24] DIPs.
+func OSDEffectiveFontSize(rawSize float32) float32 {
+	if rawSize < 11 || rawSize > 48 {
+		rawSize = osdDefaultRawSz
+	}
+	return max(osdMinFontSize, min(osdMaxFontSize, rawSize*osdFontScale))
+}
+
+// OSDIsCompact reports whether msg renders as a single-line floating stadium pill
+// (no secondary detail, no progress bar, and no screenshot card accessory).
+func OSDIsCompact(msg model.OSDMessage) bool {
+	if msg.Detail != "" || msg.HasProgress {
+		return false
+	}
+	if msg.Type == model.OSDScreenshot && (len(msg.ScreenshotRGBA) > 0 || msg.ScreenshotPath != "") {
+		return false
+	}
+	return true
+}
 
 // OSDIconName maps an OSDType to a named theme icon.
 func OSDIconName(t model.OSDType) string {
@@ -68,6 +127,8 @@ func OSDIconName(t model.OSDType) string {
 		return "pause"
 	case model.OSDResume:
 		return "play"
+	case model.OSDSeek:
+		return "clock"
 	case model.OSDVolume, model.OSDUnmute:
 		return "volume"
 	case model.OSDMute:
@@ -101,55 +162,116 @@ func OSDIconName(t model.OSDType) string {
 
 // OSDDisplayTitle returns a concise, human-readable title matching IINA's OSD messages.
 func OSDDisplayTitle(msg model.OSDMessage) string {
+	switch msg.Type {
+	case model.OSDRecordingStarted:
+		return i18n.T("osd.recordingStarted")
+	case model.OSDRecordingStopped:
+		return i18n.T("osd.recordingStopped")
+	case model.OSDCopiedText:
+		return i18n.T("osd.copiedText")
+	case model.OSDShuffleOn:
+		return i18n.Tf("osd.shuffle", map[string]any{"state": i18n.T("common.on")})
+	case model.OSDShuffleOff:
+		return i18n.Tf("osd.shuffle", map[string]any{"state": i18n.T("common.off")})
+	}
 	if msg.Text != "" {
 		switch msg.Type {
 		case model.OSDVolume:
-			return fmt.Sprintf("Volume: %s%%", msg.Text)
+			return i18n.Tf("osd.volume", map[string]any{"value": msg.Text})
 		case model.OSDSpeed:
-			return fmt.Sprintf("Speed: %sx", msg.Text)
+			return i18n.Tf("osd.speed", map[string]any{"value": msg.Text})
 		case model.OSDAspect:
-			return fmt.Sprintf("Aspect Ratio: %s", msg.Text)
+			return i18n.Tf("osd.aspect", map[string]any{"value": msg.Text})
 		case model.OSDCrop:
-			return fmt.Sprintf("Crop: %s", msg.Text)
+			return i18n.Tf("osd.crop", map[string]any{"value": msg.Text})
 		case model.OSDRotate:
-			return fmt.Sprintf("Rotate: %s°", msg.Text)
+			return i18n.Tf("osd.rotate", map[string]any{"value": msg.Text})
 		case model.OSDAudioDelay:
-			return fmt.Sprintf("Audio Delay: %ss", msg.Text)
+			return i18n.Tf("osd.audioDelay", map[string]any{"value": msg.Text})
 		case model.OSDSubDelay:
-			return fmt.Sprintf("Subtitle Delay: %ss", msg.Text)
+			return i18n.Tf("osd.subDelay", map[string]any{"value": msg.Text})
 		case model.OSDSubScale:
-			return fmt.Sprintf("Subtitle Scale: %sx", msg.Text)
+			return i18n.Tf("osd.subScale", map[string]any{"value": msg.Text})
 		case model.OSDSubPos:
-			return fmt.Sprintf("Subtitle Position: %s", msg.Text)
-		case model.OSDSeek:
-			return msg.Text
-		default:
-			return msg.Text
+			return i18n.Tf("osd.subPos", map[string]any{"value": msg.Text})
+		case model.OSDDeinterlace:
+			return i18n.Tf("osd.deinterlace", map[string]any{"state": osdSwitchState(msg.Text)})
+		case model.OSDHwdec:
+			return i18n.Tf("osd.hwdec", map[string]any{"state": osdSwitchState(msg.Text)})
+		case model.OSDSubVisible:
+			return i18n.Tf("osd.subVisible", map[string]any{"state": osdSwitchState(msg.Text)})
+		case model.OSDFileLoop:
+			return i18n.Tf("osd.fileLoopState", map[string]any{"state": osdSwitchState(msg.Text)})
+		case model.OSDPlaylistLoop:
+			return i18n.Tf("osd.playlistLoopState", map[string]any{"state": osdSwitchState(msg.Text)})
+		case model.OSDContrast:
+			return i18n.Tf("osd.contrast", map[string]any{"value": msg.Text})
+		case model.OSDBrightness:
+			return i18n.Tf("osd.brightness", map[string]any{"value": msg.Text})
+		case model.OSDGamma:
+			return i18n.Tf("osd.gamma", map[string]any{"value": msg.Text})
+		case model.OSDHue:
+			return i18n.Tf("osd.hue", map[string]any{"value": msg.Text})
+		case model.OSDSaturation:
+			return i18n.Tf("osd.saturation", map[string]any{"value": msg.Text})
+		case model.OSDTrack:
+			if msg.Text == "no" {
+				return i18n.T("osd.trackOff")
+			}
+			return i18n.Tf("player.trackNumber", map[string]any{"id": msg.Text})
+		case model.OSDChapter:
+			if index, err := strconv.Atoi(msg.Text); err == nil {
+				return i18n.Tf("osd.chapter", map[string]any{"number": index + 1})
+			}
+		case model.OSDAddToPlaylist:
+			if count, err := strconv.Atoi(msg.Text); err == nil {
+				return i18n.Tf("osd.playlistAdded", map[string]any{"count": count})
+			}
+		case model.OSDDownloadedSub:
+			return i18n.Tf("osd.downloadedSubtitle", map[string]any{"name": msg.Text})
+		case model.OSDNetworkError:
+			return i18n.Tf("osd.networkError", map[string]any{"error": msg.Text})
 		}
+		return msg.Text
 	}
 	switch msg.Type {
 	case model.OSDPause:
-		return "Pause"
+		return i18n.T("osd.pause")
 	case model.OSDResume:
-		return "Resume"
+		return i18n.T("osd.resume")
 	case model.OSDMute:
-		return "Muted"
+		return i18n.T("osd.muted")
 	case model.OSDUnmute:
-		return "Unmuted"
+		return i18n.T("osd.unmuted")
 	case model.OSDScreenshot:
-		return "Screenshot Captured"
+		return i18n.T("osd.screenshotCaptured")
 	case model.OSDABLoop:
-		return "A–B Loop"
+		return i18n.T("osd.abLoop")
 	case model.OSDFileLoop:
-		return "File Loop"
+		return i18n.T("osd.fileLoop")
 	case model.OSDPlaylistLoop:
-		return "Playlist Loop"
+		return i18n.T("osd.playlistLoop")
 	case model.OSDClearPlaylist:
-		return "Playlist Cleared"
+		return i18n.T("osd.playlistCleared")
 	case model.OSDNoSubFound:
-		return "No Subtitles Found"
+		return i18n.T("osd.noSubFound")
+	case model.OSDFindOnlineSub:
+		return i18n.T("osd.findOnlineSub")
 	default:
 		return string(msg.Type)
+	}
+}
+
+func osdSwitchState(value string) string {
+	switch value {
+	case "true", "yes", "on":
+		return i18n.T("common.on")
+	case "false", "no", "off":
+		return i18n.T("common.off")
+	case "auto":
+		return i18n.T("enum.hardwareDecoder.auto")
+	default:
+		return value
 	}
 }
 
@@ -171,10 +293,10 @@ func rgbaToBitmap(rgba []byte, w, h int) *ui.Bitmap {
 }
 
 // ScreenshotOSDView renders IINA's screenshot thumbnail preview card with click-to-reveal
-// and Reveal / Delete action buttons.
+// and Reveal / Delete action buttons in BeePlayer's Dark Cinema style.
 func ScreenshotOSDView(props ScreenshotOSDProps) ui.Element {
 	bmp := rgbaToBitmap(props.RGBA, props.Width, props.Height)
-	previewW := float32(220)
+	previewW := osdThumbPreviewW
 	previewH := float32(124)
 	if props.Width > 0 && props.Height > 0 {
 		aspect := float32(props.Height) / float32(props.Width)
@@ -182,23 +304,21 @@ func ScreenshotOSDView(props ScreenshotOSDProps) ui.Element {
 	}
 
 	return ui.Column().
-		Style(s.Of(s.Gap(8), s.MarginTop(6))).
+		Style(s.Of(s.Gap(8), s.MarginTop(2))).
 		Children(func() {
 			if bmp != nil {
 				thumb := ui.Box().
-					Label("Reveal Screenshot").
-					Style(s.Dynamic(func() s.Attr {
-						pal := resolvePalette(props.Palette)
-						return s.Of(
-							s.Width(previewW),
-							s.Height(previewH),
-							s.Radius(6),
-							s.Overflow(s.Clip),
-							s.BorderWidth(1),
-							s.BorderColor(pal.BorderStrong),
-							s.Cursor(s.CursorPointer),
-						)
-					})).
+					Label(i18n.T("osd.revealScreenshot")).
+					Style(s.Of(
+						s.Width(previewW),
+						s.Height(previewH),
+						s.Radius(osdThumbRadius),
+						s.Overflow(s.Clip),
+						s.Background(osdThumbMatteBg),
+						s.BorderWidth(1),
+						s.BorderColor(osdThumbBorder),
+						s.Cursor(s.CursorPointer),
+					)).
 					OnClick(func() {
 						if props.Path != "" && props.OnRevealFile != nil {
 							props.OnRevealFile(props.Path)
@@ -213,32 +333,30 @@ func ScreenshotOSDView(props ScreenshotOSDProps) ui.Element {
 			}
 
 			if props.Path != "" {
-				ui.Text(filepath.Base(props.Path)).Style(s.Dynamic(func() s.Attr {
-					pal := resolvePalette(props.Palette)
-					return s.Of(
-						s.FontSize(11),
-						s.TextColor(pal.TextSecondary),
-						s.MaxWidth(previewW),
-						s.SingleLine(true),
-					)
-				}))
+				ui.Text(filepath.Base(props.Path)).Style(s.Of(
+					s.FontSize(11.5),
+					s.FontWeight(s.Medium),
+					s.TextColor(osdTextPrimary),
+					s.MaxWidth(previewW),
+					s.SingleLine(true),
+				))
 
-				ui.Row().Style(s.Of(s.Gap(10), s.Align(s.Center))).Children(func() {
+				ui.Row().Style(s.Of(s.Gap(8), s.Align(s.Center))).Children(func() {
 					ui.ButtonBase().
-						Label("Reveal in File Manager").
-						Style(s.Dynamic(func() s.Attr {
-							pal := resolvePalette(props.Palette)
-							return s.Of(
-								s.Padding(3, 8),
-								s.Radius(5),
-								s.Background(pal.ControlBg),
-								s.Hover(s.Background(pal.ControlHoverBg)),
-								s.TextColor(pal.TextPrimary),
-								s.FontSize(11.5),
-								s.FontWeight(s.Medium),
-								s.Cursor(s.CursorPointer),
-							)
-						})).
+						Label(i18n.T("osd.revealInFileManager")).
+						Style(s.Of(
+							s.Padding(4, 10),
+							s.Radius(6),
+							s.Background(osdRevealBg),
+							s.Hover(s.Background(osdRevealHoverBg)),
+							s.Pressed(s.Background(osdRevealPressedBg)),
+							s.BorderWidth(1),
+							s.BorderColor(osdRevealBorder),
+							s.TextColor(osdTextPrimary),
+							s.FontSize(11.5),
+							s.FontWeight(s.Medium),
+							s.Cursor(s.CursorPointer),
+						)).
 						OnClick(func() {
 							if props.OnRevealFile != nil {
 								props.OnRevealFile(props.Path)
@@ -248,25 +366,25 @@ func ScreenshotOSDView(props ScreenshotOSDProps) ui.Element {
 							}
 						}).
 						Children(func() {
-							ui.Text("Reveal")
+							ui.Text(i18n.T("common.reveal"))
 						})
 
 					if props.OnDeleteFile != nil {
 						ui.ButtonBase().
-							Label("Delete Screenshot").
-							Style(s.Dynamic(func() s.Attr {
-								pal := resolvePalette(props.Palette)
-								return s.Of(
-									s.Padding(3, 8),
-									s.Radius(5),
-									s.Background(pal.ControlBg),
-									s.Hover(s.Background(pal.Danger.Alpha(0.25))),
-									s.TextColor(pal.Danger),
-									s.FontSize(11.5),
-									s.FontWeight(s.Medium),
-									s.Cursor(s.CursorPointer),
-								)
-							})).
+							Label(i18n.T("osd.deleteScreenshot")).
+							Style(s.Of(
+								s.Padding(4, 10),
+								s.Radius(6),
+								s.Background(osdDeleteBg),
+								s.Hover(s.Background(osdDeleteHoverBg)),
+								s.Pressed(s.Background(osdDeletePressedBg)),
+								s.BorderWidth(1),
+								s.BorderColor(osdDeleteBorder),
+								s.TextColor(osdDeleteText),
+								s.FontSize(11.5),
+								s.FontWeight(s.Medium),
+								s.Cursor(s.CursorPointer),
+							)).
 							OnClick(func() {
 								props.OnDeleteFile(props.Path)
 								if props.OnDismiss != nil {
@@ -274,7 +392,7 @@ func ScreenshotOSDView(props ScreenshotOSDProps) ui.Element {
 								}
 							}).
 							Children(func() {
-								ui.Text("Delete")
+								ui.Text(i18n.T("common.delete"))
 							})
 					}
 				})
@@ -282,8 +400,8 @@ func ScreenshotOSDView(props ScreenshotOSDProps) ui.Element {
 		})
 }
 
-// OSDView renders the floating Liquid Glass / Blur notification card supporting
-// icons, text, progress bars, and interactive screenshot previews.
+// OSDView renders the floating Dark Cinema Liquid Glass / frosted obsidian notification
+// pill or card supporting icons, text, slim cinema progress bars, and screenshot previews.
 func OSDView(props OSDProps) {
 	getMsg := func() model.OSDMessage {
 		if props.Message != nil {
@@ -305,12 +423,9 @@ func OSDView(props OSDProps) {
 	}
 	getTextSize := func() float32 {
 		if props.TextSize != nil {
-			sz := props.TextSize()
-			if sz >= 11 && sz <= 48 {
-				return sz
-			}
+			return OSDEffectiveFontSize(props.TextSize())
 		}
-		return 20
+		return OSDEffectiveFontSize(osdDefaultRawSz)
 	}
 	getTopInset := func() float32 {
 		if props.TopInset != nil {
@@ -326,29 +441,33 @@ func OSDView(props OSDProps) {
 		}
 
 		card := ui.Column().
+			Label("OSD Toast").
 			IgnoreInput(func() bool { return !isInteractive() }).
 			Style(osdCardAnim).
 			Style(s.Dynamic(func() s.Attr {
-				pal := resolvePalette(props.Palette)
-				dark := isDarkPalette(pal)
 				pos := getPos()
 				topInset := getTopInset()
-				const radius = float32(10)
-				rim := s.RGBA(255, 255, 255, 0.14)
-				if !dark {
-					rim = s.RGBA(0, 0, 0, 0.12)
+				compact := OSDIsCompact(getMsg())
+
+				radius := osdCardRadius
+				padV, padH := float32(9), float32(13)
+				gap := float32(6)
+				if compact {
+					radius = osdPillRadius
+					padV, padH = 7, 13
+					gap = 7
 				}
 
 				attrs := []s.Attr{
 					s.Position(s.Absolute),
-					s.Padding(8, 14),
+					s.Padding(padV, padH),
 					s.Radius(radius),
-					s.MinWidth(100),
+					s.MinWidth(0),
 					s.MaxWidth(340),
 					s.BorderWidth(1),
-					s.BorderColor(rim),
-					s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.40)}),
-					s.Gap(4),
+					s.BorderColor(osdRimColor),
+					s.Shadow(osdShadow),
+					s.Gap(gap),
 				}
 				switch pos {
 				case OSDTopRight:
@@ -363,67 +482,61 @@ func OSDView(props OSDProps) {
 				return s.Of(attrs...)
 			})).
 			MaterialFunc(func() ui.Material {
-				pal := resolvePalette(props.Palette)
-				dark := isDarkPalette(pal)
 				if resolveLiquidGlass(props.UseLiquidGlass) {
-					tint := s.RGBA(20, 20, 24, 0.55)
-					if !dark {
-						tint = s.RGBA(242, 242, 247, 0.68)
-					}
 					return glass.Glass{
 						Style:   glass.Regular,
-						Tint:    tint,
-						Clarity: 0.12,
+						Tint:    osdGlassTint,
+						Clarity: 0.10,
 					}
 				}
 				return glass.Blur{Radius: 20}
 			})
 
 		card.Draw(func(p *ui.Painter, r ui.Rect) {
-			pal := ui.Untrack(func() theme.Palette { return resolvePalette(props.Palette) })
-			dark := isDarkPalette(pal)
-			if ui.Untrack(func() bool { return resolveLiquidGlass(props.UseLiquidGlass) }) {
-				// Reinforce crisp dark HUD contrast over vivid video frames.
-				if dark {
-					p.Fill(r, s.RGBA(22, 22, 26, 0.34), 10)
-				}
+			if r.W <= 0 || r.H <= 0 {
 				return
 			}
-			bg := s.RGBA(22, 22, 26, 0.72)
-			if !dark {
-				bg = s.RGBA(242, 242, 247, 0.82)
+			compact := ui.Untrack(func() bool { return OSDIsCompact(getMsg()) })
+			rad := osdCardRadius
+			if compact {
+				rad = min(r.W, r.H) / 2
 			}
-			p.Fill(r, bg, 10)
+			bg := osdFallbackBg
+			if ui.Untrack(func() bool { return resolveLiquidGlass(props.UseLiquidGlass) }) {
+				bg = osdGlassTint
+			}
+			p.Fill(r, bg, rad)
+		})
+
+		ui.Effect(func() {
+			_ = OSDIsCompact(getMsg())
+			_ = resolveLiquidGlass(props.UseLiquidGlass)
+			card.Repaint()
 		})
 
 		card.Children(func() {
 			// Icon + Primary Title
-			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
+			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(7))).Children(func() {
 				ui.Icon(func() *ui.SVG {
 					return theme.Icon(OSDIconName(getMsg().Type))
 				}).Style(s.Dynamic(func() s.Attr {
-					pal := resolvePalette(props.Palette)
-					fg := s.RGBA(255, 255, 255, 0.96)
-					if !isDarkPalette(pal) {
-						fg = pal.TextPrimary
-					}
-					isz := max(14, getTextSize()*0.80)
-					return s.Of(s.Width(isz), s.Height(isz), s.TextColor(fg))
+					isz := max(14, min(24, getTextSize()*1.08))
+					return s.Of(
+						s.Width(isz),
+						s.Height(isz),
+						s.TextColor(osdIconColor),
+						s.NoShrink(true),
+					)
 				}))
 
 				ui.Text(func() string {
 					return OSDDisplayTitle(getMsg())
 				}).Style(s.Dynamic(func() s.Attr {
-					pal := resolvePalette(props.Palette)
-					fg := s.RGBA(255, 255, 255, 0.96)
-					if !isDarkPalette(pal) {
-						fg = pal.TextPrimary
-					}
 					return s.Of(
 						s.FontSize(getTextSize()),
-						s.FontWeight(s.Medium),
+						s.FontWeight(s.Semibold),
 						s.FontFeatures("tnum"),
-						s.TextColor(fg),
+						s.TextColor(osdTextPrimary),
 						s.SingleLine(true),
 					)
 				}))
@@ -432,37 +545,40 @@ func OSDView(props OSDProps) {
 			// Secondary detail text
 			ui.Show(func() bool { return getMsg().Detail != "" }, func() {
 				ui.Text(func() string { return getMsg().Detail }).Style(s.Dynamic(func() s.Attr {
-					pal := resolvePalette(props.Palette)
-					sz := max(11, min(18, getTextSize()*0.62))
+					sz := max(11, min(16, getTextSize()*0.84))
 					return s.Of(
 						s.FontSize(sz),
 						s.FontFeatures("tnum"),
-						s.TextColor(pal.TextSecondary),
+						s.TextColor(osdTextSecondary),
 						s.SingleLine(true),
 					)
 				}))
 			})
 
-			// Progress bar when HasProgress is true
+			// Slim cinema progress bar when HasProgress is true
 			ui.Show(func() bool { return getMsg().HasProgress }, func() {
 				var bar ui.Element
 				bar = ui.Box().
-					Style(s.Of(s.Width(s.Fill), s.MinWidth(160), s.Height(6), s.MarginTop(4))).
+					Label("OSD Progress Bar").
+					Style(s.Of(s.Width(s.Fill), s.MinWidth(160), s.Height(osdProgressH), s.MarginTop(2))).
 					Draw(func(p *ui.Painter, r ui.Rect) {
-						pal := ui.Untrack(func() theme.Palette { return resolvePalette(props.Palette) })
+						if r.W <= 0 || r.H <= 0 {
+							return
+						}
 						prog := ui.Untrack(func() float64 { return getMsg().Progress })
 						prog = max(0, min(1, prog))
 						rad := r.H / 2
-						p.Fill(r, pal.SliderTrack, rad)
+						p.Fill(r, osdProgressTrack, rad)
 						if prog > 0 {
-							p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * float32(prog), H: r.H}, pal.SliderFill, rad)
+							fillW := max(r.H, r.W*float32(prog))
+							if fillW > r.W {
+								fillW = r.W
+							}
+							p.Fill(ui.Rect{X: r.X, Y: r.Y, W: fillW, H: r.H}, osdProgressFill, rad)
 						}
 					})
 				ui.Effect(func() {
 					_ = getMsg().Progress
-					if props.Palette != nil {
-						_ = props.Palette()
-					}
 					bar.Repaint()
 				})
 			})

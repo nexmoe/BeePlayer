@@ -10,10 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
+)
+
+const (
+	keyPreferencesSchemaVersion     Key = "_preferencesSchemaVersion"
+	currentPreferencesSchemaVersion     = 2
+	legacyScreenshotTemplate            = "%F-%n"
 )
 
 // Store persists preference overrides. A Store is safe for concurrent use.
@@ -53,7 +60,88 @@ func OpenStore(path string) (*Store, error) {
 	} else if unlock := s.values[KeyUnlockWindowAspectRatio]; len(unlock) != 0 {
 		s.values[KeyLockViewportToVideoSize] = inverseBool(unlock)
 	}
+	if migrateLegacyDefaults(s.values) {
+		_ = writeJSON(path, s.values)
+	}
 	return s, nil
+}
+
+func preferencesSchemaVersion(values map[Key]json.RawMessage) int {
+	var version int
+	if raw, ok := values[keyPreferencesSchemaVersion]; ok {
+		_ = json.Unmarshal(raw, &version)
+	}
+	return version
+}
+
+func migrateLegacyDefaults(values map[Key]json.RawMessage) bool {
+	if len(values) == 0 {
+		return false
+	}
+	version := preferencesSchemaVersion(values)
+	if version >= currentPreferencesSchemaVersion {
+		return false
+	}
+	changed := false
+	if version < 1 && migrateLegacyClickDefaults(values) {
+		changed = true
+	}
+	if version < 2 && migrateLegacyScreenshotTemplate(values) {
+		changed = true
+	}
+	if !changed {
+		return false
+	}
+	values[keyPreferencesSchemaVersion] = json.RawMessage(strconv.Itoa(currentPreferencesSchemaVersion))
+	return true
+}
+
+func migrateLegacyClickDefaults(values map[Key]json.RawMessage) bool {
+	single, okSingle := decodeMouseClickAction(values[KeySingleClickAction])
+	double, okDouble := decodeMouseClickAction(values[KeyDoubleClickAction])
+	if !okSingle || !okDouble {
+		return false
+	}
+	// Earlier builds persisted every Settings control's default value on initial
+	// mount, freezing old click defaults in preferences.json as overrides.
+	switch {
+	case single == MouseClickActionHideOSC && double == MouseClickActionPause:
+		delete(values, KeySingleClickAction)
+		delete(values, KeyDoubleClickAction)
+	default:
+		right, okRight := decodeMouseClickAction(values[KeyRightClickAction])
+		if !okRight || single != MouseClickActionHideOSC || double != MouseClickActionFullscreen || right != MouseClickActionPause {
+			return false
+		}
+		delete(values, KeySingleClickAction)
+		delete(values, KeyDoubleClickAction)
+		delete(values, KeyRightClickAction)
+	}
+	return true
+}
+
+func migrateLegacyScreenshotTemplate(values map[Key]json.RawMessage) bool {
+	raw, ok := values[KeyScreenshotTemplate]
+	if !ok {
+		return false
+	}
+	var template string
+	if err := json.Unmarshal(raw, &template); err != nil || template != legacyScreenshotTemplate {
+		return false
+	}
+	delete(values, KeyScreenshotTemplate)
+	return true
+}
+
+func decodeMouseClickAction(raw json.RawMessage) (MouseClickAction, bool) {
+	if len(raw) == 0 {
+		return MouseClickActionNone, false
+	}
+	var v MouseClickAction
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return MouseClickActionNone, false
+	}
+	return v, true
 }
 
 func inverseBool(raw json.RawMessage) json.RawMessage {
@@ -64,6 +152,9 @@ func inverseBool(raw json.RawMessage) json.RawMessage {
 }
 
 func (s *Store) raw(key Key) json.RawMessage {
+	if s == nil {
+		return preferenceDefaults[key]
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return effective(s.values, key)
@@ -74,6 +165,17 @@ func effective(values map[Key]json.RawMessage, key Key) json.RawMessage {
 		return value
 	}
 	return preferenceDefaults[key]
+}
+
+// HasOverride reports whether the preference has a saved value.
+func (s *Store) HasOverride(key Key) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.values[key]
+	return ok
 }
 
 // Get returns a detached JSON value. Numbers are returned as json.Number.
@@ -132,6 +234,10 @@ func (s *Store) Set(key Key, value any) error {
 				next = make(map[Key]json.RawMessage)
 			}
 			next[key] = data
+			if (key == KeySingleClickAction || key == KeyDoubleClickAction || key == KeyRightClickAction || key == KeyScreenshotTemplate) &&
+				preferencesSchemaVersion(next) < currentPreferencesSchemaVersion {
+				next[keyPreferencesSchemaVersion] = json.RawMessage(strconv.Itoa(currentPreferencesSchemaVersion))
+			}
 		}
 		var alias Key
 		switch key {

@@ -10,6 +10,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
@@ -68,9 +69,9 @@ func (w *FilterWindow) Kind() config.FilterKind { return w.kind }
 // Title returns the human-readable window title.
 func (w *FilterWindow) Title() string {
 	if w.isVideo() {
-		return "Video Filters"
+		return i18n.T("win.filter.videoTitle")
 	}
-	return "Audio Filters"
+	return i18n.T("win.filter.audioTitle")
 }
 
 func (w *FilterWindow) syncActiveFromSnapshot(sn player.Snapshot) {
@@ -234,6 +235,16 @@ func (w *FilterWindow) IsOpen() bool {
 	return w.win != nil && !w.win.IsDestroyed()
 }
 
+// UpdateTitle updates the native Filter window title to match the active locale.
+func (w *FilterWindow) UpdateTitle() {
+	w.mu.Lock()
+	win := w.win
+	w.mu.Unlock()
+	if win != nil && !win.IsDestroyed() {
+		win.SetTitle(w.Title())
+	}
+}
+
 // View renders the active filters list, preset sheet dialog, and saved filters library.
 func (w *FilterWindow) View() {
 	w.poster.bind()
@@ -245,8 +256,10 @@ func (w *FilterWindow) View() {
 			// Left Pane: Active Filters Chain
 			ui.Column().Style(s.Of(cardStyle(p), s.Grow(3))).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text("Active " + w.Title()).Style(s.Grow(1), s.FontSize(13), s.FontWeight(s.Semibold))
-					ui.PrimaryButton("+ Add Filter").OnClick(func() {
+					ui.Text(func() string {
+						return i18n.Tf("win.filter.activeHeading", map[string]any{"title": w.Title()})
+					}).Style(s.Grow(1), s.FontSize(13), s.FontWeight(s.Semibold))
+					ui.PrimaryButton(i18n.T("win.filter.addFilterBtn")).OnClick(func() {
 						w.statusMsg.Set("")
 						w.showPresetDlg.Set(true)
 					})
@@ -254,7 +267,7 @@ func (w *FilterWindow) View() {
 
 				ui.Show(func() bool { return len(w.activeFilters.Get()) == 0 }, func() {
 					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						ui.Text("No active filters").Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
+						ui.Text(i18n.T("win.filter.noActive")).Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
 					})
 				}, func() {
 					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
@@ -274,7 +287,7 @@ func (w *FilterWindow) View() {
 											s.Gap(8),
 										)).
 										Children(func() {
-											ui.Checkbox(enabled, "").Label(fmt.Sprintf("Enable %s", f.Name)).OnChange(func() {
+											ui.Checkbox(enabled, "").Label(i18n.Tf("win.filter.enableNamed", map[string]any{"name": f.Name})).OnChange(func() {
 												if w.core != nil {
 													_ = w.core.ToggleFilter(w.isVideo(), idx)
 												}
@@ -292,7 +305,7 @@ func (w *FilterWindow) View() {
 												ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true))
 												ui.Text(f.StringFormat()).Style(s.FontSize(10.5), s.TextColor(p.TextMuted), s.SingleLine(true))
 											})
-											ui.ButtonBase().Label(fmt.Sprintf("Save filter %d", idx+1)).Tooltip("Save to Library").
+											ui.ButtonBase().Label(i18n.Tf("win.filter.saveNumbered", map[string]any{"number": idx + 1})).Tooltip(i18n.T("win.filter.saveToLibrary")).
 												Style(s.Padding(3, 6), s.Radius(4), s.Hover(s.Background(p.ControlHoverBg))).
 												OnClick(func() {
 													label := f.Label
@@ -301,8 +314,8 @@ func (w *FilterWindow) View() {
 													}
 													_ = w.SaveFilter(label, f.StringFormat())
 												}).
-												Children(func() { ui.Text("★").Style(s.FontSize(11)) })
-											ui.ButtonBase().Label(fmt.Sprintf("Move filter %d up", idx+1)).Disabled(idx <= 0).
+												Children(func() { ui.Icon(theme.Icon("star")).Style(s.Width(12), s.Height(12)) })
+											ui.ButtonBase().Label(i18n.Tf("win.filter.moveUp", map[string]any{"number": idx + 1})).Disabled(idx <= 0).
 												Style(s.Padding(3, 5), s.Radius(4), s.Hover(s.Background(p.ControlHoverBg))).
 												OnClick(func() {
 													if idx <= 0 {
@@ -317,8 +330,8 @@ func (w *FilterWindow) View() {
 														w.activeFilters.Set(cur)
 													}
 												}).
-												Children(func() { ui.Text("↑").Style(s.FontSize(11)) })
-											ui.ButtonBase().Label(fmt.Sprintf("Move filter %d down", idx+1)).Disabled(idx+1 >= len(list)).
+												Children(func() { ui.Icon(theme.Icon("arrow-up")).Style(s.Width(12), s.Height(12)) })
+											ui.ButtonBase().Label(i18n.Tf("win.filter.moveDown", map[string]any{"number": idx + 1})).Disabled(idx+1 >= len(list)).
 												Style(s.Padding(3, 5), s.Radius(4), s.Hover(s.Background(p.ControlHoverBg))).
 												OnClick(func() {
 													if idx+1 >= len(list) {
@@ -333,8 +346,8 @@ func (w *FilterWindow) View() {
 														w.activeFilters.Set(cur)
 													}
 												}).
-												Children(func() { ui.Text("↓").Style(s.FontSize(11)) })
-											ui.ButtonBase().Label(fmt.Sprintf("Delete filter %d", idx+1)).Tooltip("Remove Filter").
+												Children(func() { ui.Icon(theme.Icon("arrow-down")).Style(s.Width(12), s.Height(12)) })
+											ui.ButtonBase().Label(i18n.Tf("win.filter.deleteNumbered", map[string]any{"number": idx + 1})).Tooltip(i18n.T("win.filter.removeFilter")).
 												Style(s.Padding(3, 5), s.Radius(4), s.Hover(s.Background(p.ControlHoverBg))).
 												OnClick(func() {
 													if w.core != nil {
@@ -356,10 +369,10 @@ func (w *FilterWindow) View() {
 
 			// Right Pane: Saved Filters Library
 			ui.Column().Style(s.Of(cardStyle(p), s.Grow(2))).Children(func() {
-				ui.Text("Saved Filters").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+				ui.Text(i18n.T("win.filter.savedFilters")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
 				ui.Show(func() bool { return len(w.savedFilters.Get()) == 0 }, func() {
 					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						ui.Text("No saved filters yet").Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						ui.Text(i18n.T("win.filter.noSaved")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 					})
 				}, func() {
 					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
@@ -382,12 +395,12 @@ func (w *FilterWindow) View() {
 												ui.Text(sf.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
 												ui.Text(sf.FilterString).Style(s.FontSize(10.5), s.TextColor(p.TextMuted), s.SingleLine(true))
 											})
-											label := "Apply"
+											label := i18n.T("common.apply")
 											if sf.IsEnabled {
-												label = "Remove"
+												label = i18n.T("common.remove")
 											}
 											ui.Button(label).OnClick(func() { w.ToggleSavedFilter(idx) })
-											ui.ButtonBase().Label(fmt.Sprintf("Delete saved %s", sf.Name)).
+											ui.ButtonBase().Label(i18n.Tf("win.filter.deleteSaved", map[string]any{"name": sf.Name})).
 												Style(s.Padding(3, 5), s.Radius(4)).
 												OnClick(func() {
 													next := slices.Delete(slices.Clone(w.savedFilters.Peek()), idx, idx+1)
@@ -408,7 +421,7 @@ func (w *FilterWindow) View() {
 
 	// "+" Add Filter Preset Dialog Sheet
 	ui.Dialog(w.showPresetDlg, func(panel ui.Element) {
-		panel.Label("Add Filter Preset").Style(s.Width(420), s.Gap(12))
+		panel.Label(i18n.T("win.filter.addPreset")).Style(s.Width(420), s.Gap(12))
 		presets := config.FilterPresets(w.kind)
 		ids := make([]string, len(presets))
 		byID := make(map[string]config.FilterPreset, len(presets))
@@ -423,13 +436,15 @@ func (w *FilterWindow) View() {
 		selectedID := ui.NewSignal(initialID)
 		paramVals := map[string]*ui.Signal[string]{}
 
-		ui.Text("Add " + w.Title() + " Preset").Style(s.FontSize(15), s.FontWeight(s.Bold))
+		ui.Text(func() string {
+			return i18n.Tf("win.filter.addPresetTitle", map[string]any{"title": w.Title()})
+		}).Style(s.FontSize(15), s.FontWeight(s.Bold))
 		ui.SelectNamed(selectedID, ids, func(id string) string {
 			if pr, ok := byID[id]; ok {
 				return pr.Label
 			}
 			return id
-		}).Label("Filter Preset").Style(s.Width(s.Fill))
+		}).Label(i18n.T("win.filter.filterPresetLabel")).Style(s.Width(s.Fill))
 
 		ui.Dynamic(func() {
 			pr, ok := byID[selectedID.Get()]
@@ -438,7 +453,7 @@ func (w *FilterWindow) View() {
 			}
 			paramVals = make(map[string]*ui.Signal[string], len(pr.Parameters))
 			if len(pr.Parameters) == 0 {
-				ui.Text("No parameters required for this preset.").
+				ui.Text(i18n.T("win.filter.noParams")).
 					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 				return
 			}
@@ -468,8 +483,8 @@ func (w *FilterWindow) View() {
 		})
 
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-			ui.Button("Cancel").OnClick(func() { w.showPresetDlg.Set(false) })
-			ui.PrimaryButton("Add").OnClick(func() {
+			ui.Button(i18n.T("common.cancel")).OnClick(func() { w.showPresetDlg.Set(false) })
+			ui.PrimaryButton(i18n.T("common.add")).OnClick(func() {
 				pr, ok := byID[selectedID.Peek()]
 				if !ok {
 					return

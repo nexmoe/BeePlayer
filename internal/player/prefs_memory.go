@@ -227,9 +227,7 @@ func (c *Core) closePlaybackMemory() {
 
 func (c *Core) bindPlaybackMemory() {
 	for name := range playbackPreferenceKeys {
-		if err := c.MPV.Command("change-list", "watch-later-options", "remove", name); err != nil {
-			logger.Logf(logger.General, logger.LevelWarning, "Remove %s from watch-later options: %v", name, err)
-		}
+		c.removeWatchLaterOption(name)
 	}
 	for _, hook := range []string{"on_before_start_file", "on_unload"} {
 		c.MPV.AddHook(playbackMemoryHook, hook, 0, func(done func()) {
@@ -241,6 +239,12 @@ func (c *Core) bindPlaybackMemory() {
 		defer done()
 		c.restorePlaybackMemory()
 	})
+}
+
+func (c *Core) removeWatchLaterOption(name string) {
+	if err := c.MPV.Command("change-list", "watch-later-options", "remove", name); err != nil {
+		logger.Logf(logger.General, logger.LevelWarning, "Remove %s from watch-later options: %v", name, err)
+	}
 }
 
 // mpv applies legacy watch-later values before on_load and reinstates its

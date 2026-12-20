@@ -1,3 +1,6 @@
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+
 const media = (ext: string[], name: string, mimeType: string) => ({
   ext,
   name,
@@ -5,17 +8,113 @@ const media = (ext: string[], name: string, mimeType: string) => ({
   role: "Viewer" as const,
 });
 
+const importedType = (
+  id: string,
+  description: string,
+  conformsTo: string[],
+  extensions: string[],
+) => ({
+  UTTypeIdentifier: id,
+  UTTypeDescription: description,
+  UTTypeConformsTo: conformsTo,
+  UTTypeTagSpecification: {
+    "public.filename-extension": extensions,
+  },
+});
+
+// Concrete UTIs for formats without built-in macOS CoreTypes declarations so
+// Launch Services does not synthesize dyn.* UTIs (which fail with status -50).
+const importedTypes = [
+  importedType("org.matroska.mkv", "Matroska Video", ["public.movie"], ["mkv"]),
+  importedType("org.matroska.mk3d", "Matroska 3D Video", ["public.movie"], ["mk3d"]),
+  importedType("io.beeplayer.moov", "QuickTime Video", ["public.movie", "com.apple.quicktime-movie"], ["moov"]),
+  importedType("io.beeplayer.divx", "DivX Video", ["public.movie"], ["divx"]),
+  importedType("io.beeplayer.xvid", "Xvid Video", ["public.movie"], ["xvid"]),
+  importedType("io.beeplayer.mpeg-stream", "MPEG Transport Stream", ["public.movie"], ["m2p", "mt2s"]),
+  importedType("io.beeplayer.wtv", "Windows Recorded TV", ["public.movie"], ["wtv"]),
+  importedType("io.beeplayer.swf", "Shockwave Flash", ["public.movie"], ["swf"]),
+  importedType("io.beeplayer.mpeg-video", "MPEG Video", ["public.movie", "public.mpeg"], ["mpeg1", "mpeg2", "m1v", "mpv"]),
+  importedType("io.beeplayer.mpeg4-video", "MPEG-4 Video Stream", ["public.movie", "public.mpeg-4"], ["mpeg4"]),
+  importedType("io.beeplayer.h264", "H.264 Video Stream", ["public.movie"], ["h264"]),
+  importedType("io.beeplayer.hevc", "HEVC Video Stream", ["public.movie"], ["h265", "hevc"]),
+  importedType("io.beeplayer.av1", "AV1 Video Stream", ["public.movie"], ["av1"]),
+  importedType("io.beeplayer.vob", "DVD Video", ["public.movie"], ["vob"]),
+  importedType("io.beeplayer.vcd", "Video CD Media", ["public.movie"], ["dat"]),
+  importedType("io.beeplayer.amv", "AMV Video", ["public.movie"], ["amv"]),
+  importedType("io.beeplayer.mcf", "Multimedia Container Video", ["public.movie"], ["mcf"]),
+  importedType("io.beeplayer.yuv", "Raw YUV Video", ["public.movie"], ["yuv"]),
+  importedType("io.beeplayer.apng", "Animated PNG", ["public.image"], ["apng"]),
+  importedType("org.xiph.ogv", "Ogg Video", ["public.movie"], ["ogv", "ogm"]),
+  importedType("io.beeplayer.mpg3", "MP3 Audio", ["public.audio", "public.mp3"], ["mpg3"]),
+  importedType("io.beeplayer.mpeg-audio", "MPEG Audio", ["public.audio"], ["mp1", "mpa", "m2a"]),
+  importedType("org.matroska.mka", "Matroska Audio", ["public.audio"], ["mka"]),
+  importedType("io.beeplayer.dts", "DTS Audio", ["public.audio"], ["dts"]),
+  importedType("io.beeplayer.dtshd", "DTS-HD Audio", ["public.audio"], ["dtshd"]),
+  importedType("io.beeplayer.dff", "DSDIFF Audio", ["public.audio"], ["dff"]),
+  importedType("io.beeplayer.dsf", "DSD Stream File", ["public.audio"], ["dsf"]),
+  importedType("io.beeplayer.mogg", "Multitrack Ogg Audio", ["public.audio"], ["mogg"]),
+  importedType("io.beeplayer.alac", "Apple Lossless Audio", ["public.audio"], ["alac"]),
+  importedType("io.beeplayer.a52", "Dolby Digital Audio", ["public.audio", "public.ac3-audio"], ["a52"]),
+  importedType("io.beeplayer.thd", "Dolby TrueHD Audio", ["public.audio"], ["thd"]),
+  importedType("io.beeplayer.wv", "WavPack Audio", ["public.audio"], ["wv"]),
+  importedType("io.beeplayer.aa3", "ATRAC Audio", ["public.audio"], ["aa3"]),
+  importedType("io.beeplayer.acm", "Interplay ACM Audio", ["public.audio"], ["acm"]),
+  importedType("io.beeplayer.pcm", "Raw PCM Audio", ["public.audio"], ["pcm"]),
+  importedType("io.beeplayer.vox", "Dialogic VOX Audio", ["public.audio"], ["vox"]),
+  importedType("io.beeplayer.ape", "Monkey's Audio", ["public.audio"], ["ape"]),
+  importedType("io.beeplayer.tta", "True Audio", ["public.audio"], ["tta"]),
+  importedType("io.beeplayer.tak", "TAK Audio", ["public.audio"], ["tak"]),
+  importedType("io.beeplayer.xm", "FastTracker Module", ["public.audio"], ["xm"]),
+  importedType("io.beeplayer.cue", "Cue Sheet", ["public.plain-text"], ["cue"]),
+  importedType("org.matroska.mks", "Matroska Subtitles", ["public.data"], ["mks"]),
+  importedType("io.beeplayer.srt", "SubRip Subtitle", ["public.plain-text"], ["srt"]),
+  importedType("io.beeplayer.ass", "SubStation Alpha Subtitle", ["public.plain-text"], ["ass", "ssa"]),
+  importedType("io.beeplayer.sub", "Subtitle File", ["public.data"], ["sub"]),
+  importedType("io.beeplayer.idx", "VobSub Index", ["public.plain-text"], ["idx"]),
+  importedType("io.beeplayer.smi", "SAMI Subtitle", ["public.plain-text"], ["smi"]),
+  importedType("io.beeplayer.aqt", "AQTitle Subtitle", ["public.plain-text"], ["aqt"]),
+  importedType("io.beeplayer.jss", "JACOSub Subtitle", ["public.plain-text"], ["jss"]),
+  importedType("io.beeplayer.lrc", "LRC Lyrics", ["public.plain-text"], ["lrc"]),
+  importedType("io.beeplayer.mpl", "MPL2 Subtitle", ["public.plain-text"], ["mpl"]),
+  importedType("io.beeplayer.rt", "RealText Subtitle", ["public.plain-text"], ["rt"]),
+  importedType("io.beeplayer.sup", "PGS Subtitle", ["public.data"], ["sup"]),
+  importedType("io.beeplayer.utf-subtitle", "UTF Subtitle", ["public.plain-text"], ["utf", "utf-8", "utf8"]),
+  importedType("io.iina.iinaplugin", "IINA Plugin", ["public.composite-content", "com.apple.package"], ["iinaplugin"]),
+  importedType("io.iina.iinaplgz", "IINA Plugin Package", ["com.pkware.zip-archive"], ["iinaplgz"]),
+];
+
 const publicKey = process.env.BEEPLAYER_UPDATE_PUBLIC_KEY?.trim();
-const signingIdentity = process.env.BEEPLAYER_MACOS_SIGNING_IDENTITY;
-const certificate = process.env.BEEPLAYER_WINDOWS_CERTIFICATE;
+const pqPublicKey = process.env.BEEPLAYER_UPDATE_PQ_PUBLIC_KEY?.trim();
+const signingIdentity = process.env.BEEPLAYER_MACOS_SIGNING_IDENTITY?.trim();
+const notaryProfile = process.env.BEEPLAYER_MACOS_NOTARY_PROFILE?.trim();
+const windowsMedia = process.env.BEEPLAYER_WINDOWS_MEDIA_DIR;
+const macMedia = process.env.BEEPLAYER_MACOS_LGPL_MEDIA === "1";
+const version = process.env.BEEPLAYER_VERSION || "0.1.0";
+const bundleVersion = version.split(/[-+]/, 1)[0];
+const resources = ["LICENSE", "THIRD_PARTY_LICENSES.md"];
+
+if (macMedia) {
+  resources.push("deps/darwin-arm64/MediaNotices");
+}
+if (windowsMedia) {
+  resources.push(join(windowsMedia, "MediaNotices"));
+  for (const entry of readdirSync(windowsMedia, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.toLowerCase().endsWith(".dll")) {
+      resources.push(join(windowsMedia, entry.name));
+    }
+  }
+}
 
 export default {
   main: "./cmd/beeplayer",
   name: "BeePlayer",
   slug: "beeplayer",
   identifier: "io.beeplayer.app",
-  version: process.env.BEEPLAYER_VERSION || "0.1.0",
+  version,
   publisher: "BeePlayer",
+  license: "MPL-2.0",
+  icon: "internal/app/assets/beeplayer.png",
+  resources,
   out: "build",
   urlSchemes: process.env.BEEPLAYER_IINA_SCHEME === "0" ? ["beeplayer"] : ["beeplayer", "iina"],
   // Packaging metadata for the format catalog in internal/model/formats.go.
@@ -88,13 +187,41 @@ export default {
     media(["iinaplugin"], "IINA Plugin", "application/x-iinaplugin"),
     media(["iinaplgz"], "IINA Plugin Package", "application/x-iinaplgz"),
   ],
-  ...(publicKey && { updates: { publicKey, github: "nexmoe/BeePlayer", tagPrefix: "v" } }),
-  ...(signingIdentity && { macos: { signingIdentity } }),
-  ...(certificate && { windows: { certificate } }),
+  ...(publicKey && {
+    updates: {
+      publicKey,
+      ...(pqPublicKey && { publicKeys: { "ml-dsa-65": pqPublicKey } }),
+      github: "nexmoe/BeePlayer",
+      tagPrefix: "v",
+      changelog: "CHANGELOG.md",
+      deltas: 3,
+    },
+  }),
+  macos: {
+    signingIdentity: signingIdentity || "-",
+    infoPlist: {
+      CFBundleDevelopmentRegion: "en",
+      CFBundleLocalizations: ["en", "zh-Hans", "ja", "ko"],
+      UTImportedTypeDeclarations: importedTypes,
+      ...(bundleVersion !== version && {
+        CFBundleShortVersionString: bundleVersion,
+        CFBundleVersion: bundleVersion,
+      }),
+    },
+    ...(macMedia && { signCommand: "bash scripts/sign_macos_release.sh %1" }),
+    ...(signingIdentity && signingIdentity !== "-" && notaryProfile && {
+      notarize: {
+        keychainProfile: notaryProfile,
+        keychain: process.env.NOTARY_KEYCHAIN || undefined,
+      },
+    }),
+  },
+  windows: { certificate: process.env.WINDOWS_CERTIFICATE_FILE || undefined },
   linux: {
     comment: "Play video and audio",
     categories: ["AudioVideo", "Player"],
     command: "beeplayer",
-    formats: ["deb", "rpm", "pkgbuild", "appimage"],
+    depends: { deb: ["libmpv2", "ffmpeg"], rpm: ["mpv-libs", "ffmpeg"] },
+    formats: ["appimage", "deb", "rpm"],
   },
 };

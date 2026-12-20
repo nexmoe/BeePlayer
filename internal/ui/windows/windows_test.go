@@ -2,12 +2,16 @@ package windows
 
 import (
 	"context"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/logger"
@@ -207,6 +211,206 @@ func TestInitialWindowEmptyState(t *testing.T) {
 	}
 
 	assertReactiveClean(t, tt)
+}
+
+func assertPixelNear(t *testing.T, name string, got, want color.NRGBA, tol uint8) {
+	t.Helper()
+	diff := func(a, b uint8) uint8 {
+		if a > b {
+			return a - b
+		}
+		return b - a
+	}
+	if diff(got.R, want.R) > tol || diff(got.G, want.G) > tol || diff(got.B, want.B) > tol {
+		t.Errorf("%s pixel = rgb(%d,%d,%d), want rgb(%d,%d,%d) (±%d)", name, got.R, got.G, got.B, want.R, want.G, want.B, tol)
+	}
+}
+
+func TestInitialWindowThemeSyncAndLightDark(t *testing.T) {
+	cfg := openMemConfig(t)
+	hist, err := config.OpenHistoryStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []model.HistoryEntry{
+		{URL: "/movies/Sci-Fi/Dune.Part.Two.4K.mkv", Name: "Dune.Part.Two.4K.mkv", Date: time.Now(), Duration: 166 * time.Minute, Progress: 62 * time.Minute},
+		{URL: "/movies/Cinema/Arrival.mkv", Name: "Arrival.mkv", Date: time.Now().Add(-time.Hour), Duration: 116 * time.Minute, Progress: 24 * time.Minute},
+		{URL: "/music/Soundtrack/Interstellar.flac", Name: "Interstellar.flac", Date: time.Now().Add(-2 * time.Hour), Duration: 4 * time.Minute, Progress: 90 * time.Second},
+		{URL: "https://streams.beeplayer.org/live/demo.m3u8", Name: "BeePlayer Demo Live", Date: time.Now().Add(-3 * time.Hour), IsNetwork: true},
+		{URL: "/movies/Shorts/BigBuckBunny.mp4", Name: "BigBuckBunny.mp4", Date: time.Now().Add(-4 * time.Hour), Duration: 10 * time.Minute},
+		{URL: "/movies/Archive/BladeRunner2049.mkv", Name: "BladeRunner2049.mkv", Date: time.Now().Add(-5 * time.Hour), Duration: 164 * time.Minute, Progress: 140 * time.Minute},
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		_ = hist.Add(entries[i])
+	}
+
+	// Synthetic warm-gradient poster for the first card so both poster and placeholder cards are verified.
+	makePoster := func() model.Thumbnail {
+		const pw, ph = 160, 90
+		rgba := make([]byte, pw*ph*4)
+		for y := 0; y < ph; y++ {
+			for x := 0; x < pw; x++ {
+				idx := (y*pw + x) * 4
+				rgba[idx] = uint8(36 + x*140/pw)
+				rgba[idx+1] = uint8(44 + y*110/ph)
+				rgba[idx+2] = uint8(64 + (pw-x)*90/pw)
+				rgba[idx+3] = 255
+			}
+		}
+		return model.Thumbnail{Width: pw, Height: ph, RGBA: rgba}
+	}
+
+	win := NewInitialWindow(cfg, hist, beeui.AppActions{}, "1.0.0")
+	win.PosterLoader = func(_ context.Context, entry model.HistoryEntry) (model.Thumbnail, bool) {
+		if entry.Name == "Dune.Part.Two.4K.mkv" {
+			return makePoster(), true
+		}
+		return model.Thumbnail{}, false
+	}
+
+	if got := windowButtonsTheme(config.ThemeDark); got != mygo.ThemeDark {
+		t.Fatalf("windowButtonsTheme(Dark) = %q, want %q", got, mygo.ThemeDark)
+	}
+	if got := windowButtonsTheme(config.ThemeLight); got != mygo.ThemeLight {
+		t.Fatalf("windowButtonsTheme(Light) = %q, want %q", got, mygo.ThemeLight)
+	}
+	if got := windowButtonsTheme(config.ThemeSystem); got != mygo.ThemeSystem {
+		t.Fatalf("windowButtonsTheme(System) = %q, want %q", got, mygo.ThemeSystem)
+	}
+
+	// Start in explicit Dark preference while OS is Light.
+	if err := cfg.Set(config.KeyThemeMaterial, config.ThemeDark); err != nil {
+		t.Fatal(err)
+	}
+
+	tt := ui.NewTester(win.View, 760, 480)
+	t.Cleanup(tt.Close)
+	tt.SetScale(2)
+	tt.SetDark(false) // OS in Light mode
+	tt.Frame()
+	// Wait briefly for the synthetic poster goroutine to finish and flush into the view.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if bmp, ok := win.peekPoster("/movies/Sci-Fi/Dune.Part.Two.4K.mkv"); ok && bmp != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	lightSidebar := color.NRGBA{R: 0xFA, G: 0xFA, B: 0xFA, A: 0xFF}
+	lightCanvas := color.NRGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 0xFF}
+	darkSidebar := color.NRGBA{R: 0x12, G: 0x12, B: 0x12, A: 0xFF}
+	darkCanvas := color.NRGBA{R: 0x0A, G: 0x0A, B: 0x0A, A: 0xFF}
+
+	sample := func(img image.Image, dipX, dipY int) color.NRGBA {
+		return color.NRGBAModel.Convert(img.At(dipX*2, dipY*2)).(color.NRGBA)
+	}
+	checkThemePixels := func(label string, expectDark bool) *image.RGBA {
+		t.Helper()
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+		img := tt.Image()
+		if img == nil {
+			t.Fatalf("[%s] nil rendered image", label)
+		}
+		wantSidebar, wantCanvas := lightSidebar, lightCanvas
+		if expectDark {
+			wantSidebar, wantCanvas = darkSidebar, darkCanvas
+		}
+		// (24, 24) is inside the 208px full-height left sidebar rail; (740, 24) is on the right canvas edge.
+		assertPixelNear(t, label+".sidebar", sample(img, 24, 24), wantSidebar, 2)
+		assertPixelNear(t, label+".canvas", sample(img, 740, 24), wantCanvas, 2)
+		return img
+	}
+
+	dumpDir := os.Getenv("BEEPLAYER_DUMP_WELCOME_PREVIEW_DIR")
+	dumpPNG := func(name string, img image.Image) {
+		if dumpDir == "" || img == nil {
+			return
+		}
+		_ = os.MkdirAll(dumpDir, 0o755)
+		f, err := os.Create(filepath.Join(dumpDir, name+".png"))
+		if err == nil {
+			_ = png.Encode(f, img)
+			_ = f.Close()
+		}
+	}
+
+	// 1. Dark preference overrides Light OS appearance.
+	darkImg := checkThemePixels("dark-over-light-os", true)
+	dumpPNG("welcome_dark_grid", darkImg)
+
+	// 2. Live switch to Light preference while Welcome window stays open.
+	if err := cfg.Set(config.KeyThemeMaterial, config.ThemeLight); err != nil {
+		t.Fatal(err)
+	}
+	lightImg := checkThemePixels("live-switch-light", false)
+	dumpPNG("welcome_light_grid", lightImg)
+
+	// Explicit Light must stay Light even if OS turns Dark.
+	tt.SetDark(true)
+	checkThemePixels("light-over-dark-os", false)
+
+	// 3. Live switch to System preference follows OS Dark mode immediately.
+	if err := cfg.Set(config.KeyThemeMaterial, config.ThemeSystem); err != nil {
+		t.Fatal(err)
+	}
+	checkThemePixels("system-follows-os-dark", true)
+
+	// Live OS transition Dark -> Light updates Welcome immediately in System mode.
+	tt.SetDark(false)
+	checkThemePixels("system-follows-os-light", false)
+
+	// 4. Live switch back to Dark preference.
+	if err := cfg.Set(config.KeyThemeMaterial, config.ThemeDark); err != nil {
+		t.Fatal(err)
+	}
+	checkThemePixels("live-switch-back-dark", true)
+
+	// Also preview empty states and hovered card when dumping previews.
+	if dumpDir != "" {
+		if rect, ok := tt.Find("Arrival.mkv"); ok {
+			tt.MoveTo(ui.Point{X: rect.X + rect.W/2, Y: rect.Y + rect.H/2})
+			tt.Advance(200 * time.Millisecond)
+			tt.Frame()
+			dumpPNG("welcome_dark_hover", tt.Image())
+
+			_ = cfg.Set(config.KeyThemeMaterial, config.ThemeLight)
+			tt.Frame()
+			tt.Advance(200 * time.Millisecond)
+			tt.Frame()
+			dumpPNG("welcome_light_hover", tt.Image())
+		}
+
+		emptyHist, _ := config.OpenHistoryStore("")
+		emptyWin := NewInitialWindow(cfg, emptyHist, beeui.AppActions{}, "1.0.0")
+		ttEmpty := ui.NewTester(emptyWin.View, 760, 480)
+		ttEmpty.SetScale(2)
+		_ = cfg.Set(config.KeyThemeMaterial, config.ThemeDark)
+		ttEmpty.Frame()
+		ttEmpty.Advance(200 * time.Millisecond)
+		ttEmpty.Frame()
+		dumpPNG("welcome_dark_empty", ttEmpty.Image())
+
+		_ = cfg.Set(config.KeyThemeMaterial, config.ThemeLight)
+		ttEmpty.Frame()
+		ttEmpty.Advance(200 * time.Millisecond)
+		ttEmpty.Frame()
+		dumpPNG("welcome_light_empty", ttEmpty.Image())
+		ttEmpty.Close()
+	}
+
+	assertReactiveClean(t, tt)
+	if sw := tt.StoreWrites(); len(sw) > 0 {
+		t.Errorf("unexpected store writes: %v", sw)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("unexpected static effects: %v", se)
+	}
 }
 
 func TestInspectorWindow(t *testing.T) {
@@ -518,7 +722,7 @@ func TestAboutWindow(t *testing.T) {
 	tt := ui.NewTester(aw.View, 460, 420)
 	t.Cleanup(tt.Close)
 
-	if !tt.HasText("BeePlayer") || !tt.HasText("GPLv3") || !tt.HasText("1.0.0-beta") {
+	if !tt.HasText("BeePlayer") || !tt.HasText("MPL-2.0") || !tt.HasText("1.0.0-beta") {
 		t.Fatalf("missing About texts: %v", tt.Texts())
 	}
 	if err := tt.Click("Check for Updates"); err != nil {
@@ -557,4 +761,75 @@ func TestGuideWindow(t *testing.T) {
 		t.Fatal("expected OnFinish callback")
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestAuxiliaryWindowsLiveLocaleSwitching(t *testing.T) {
+	cfg := openMemConfig(t)
+
+	// 1. InitialWindow (Welcome)
+	hist, err := config.OpenHistoryStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	iw := NewInitialWindow(cfg, hist, beeui.AppActions{}, "1.0.0")
+	ttInit := ui.NewTester(iw.View, 760, 480)
+	t.Cleanup(ttInit.Close)
+	for _, tc := range []struct {
+		locale string
+		drop   string
+	}{
+		{"en", "Drop files to play"},
+		{"zh-Hans", "拖放文件到此处以播放"},
+		{"ja", "ファイルをドロップして再生"},
+		{"ko", "재생할 파일을 여기에 드롭하세요"},
+	} {
+		ttInit.SetLocale(tc.locale)
+		ttInit.Frame()
+		if !ttInit.HasText(tc.drop) {
+			t.Fatalf("InitialWindow locale %s: expected %q, got %v", tc.locale, tc.drop, ttInit.Texts())
+		}
+	}
+	assertReactiveClean(t, ttInit)
+
+	// 2. AboutWindow
+	aw := NewAboutWindow(cfg, "1.0.0", "dev")
+	ttAbout := ui.NewTester(aw.View, 460, 420)
+	t.Cleanup(ttAbout.Close)
+	for _, tc := range []struct {
+		locale  string
+		credits string
+	}{
+		{"en", "Credits"},
+		{"zh-Hans", "致谢"},
+		{"ja", "クレジット"},
+		{"ko", "크레딧"},
+	} {
+		ttAbout.SetLocale(tc.locale)
+		ttAbout.Frame()
+		if !ttAbout.HasText(tc.credits) {
+			t.Fatalf("AboutWindow locale %s: expected %q, got %v", tc.locale, tc.credits, ttAbout.Texts())
+		}
+	}
+	assertReactiveClean(t, ttAbout)
+
+	// 3. GuideWindow
+	gw := NewGuideWindow(cfg)
+	ttGuide := ui.NewTester(gw.View, 580, 440)
+	t.Cleanup(ttGuide.Close)
+	for _, tc := range []struct {
+		locale string
+		title  string
+	}{
+		{"en", "Welcome to BeePlayer"},
+		{"zh-Hans", "欢迎使用 BeePlayer"},
+		{"ja", "BeePlayer へようこそ"},
+		{"ko", "BeePlayer에 오신 것을 환영합니다"},
+	} {
+		ttGuide.SetLocale(tc.locale)
+		ttGuide.Frame()
+		if !ttGuide.HasText(tc.title) {
+			t.Fatalf("GuideWindow locale %s: expected %q, got %v", tc.locale, tc.title, ttGuide.Texts())
+		}
+	}
+	assertReactiveClean(t, ttGuide)
 }

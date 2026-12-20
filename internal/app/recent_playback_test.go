@@ -38,8 +38,9 @@ func TestRecentPlayback(t *testing.T) {
 			t.Cleanup(func() { checkPluginE2E(t, a.Shutdown()) })
 			a.Players.Deps.NewMPV = func() *mpv.Controller { return mpv.NewNativeController(lib) }
 			a.Players.Deps.Hardware = nil
+			checkPluginE2E(t, a.Config.Set(config.KeyEnableAdvancedSettings, true))
 			checkPluginE2E(t, a.Config.Set(config.KeyUserOptions, [][]string{
-				{"config", "no"}, {"vo", "null"}, {"ao", "null"}, {"ytdl", "no"},
+				{"config", "no"}, {"vo", "null"}, {"ao", "null"},
 			}))
 			return a
 		}

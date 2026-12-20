@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -19,9 +20,9 @@ import (
 
 func TestUserPluginControlsRealPlayerAndRegistersSubtitleProvider(t *testing.T) {
 	// Given a real libmpv and a discovered JavaScript plugin.
-	const libpath = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const libpath = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(libpath); os.IsNotExist(err) {
-		t.Skip("IINA libmpv unavailable")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}

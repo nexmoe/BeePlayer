@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ import (
 func TestLiveTextPausedStage(t *testing.T) {
 	t.Run("user pauses on text and opens the in-video selection controls", func(t *testing.T) {
 		// Given a paused frame containing text near its top edge.
-		const libraryPath = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+		const libraryPath = "../../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 		if _, err := os.Stat(libraryPath); os.IsNotExist(err) {
 			t.Skip("requires IINA's installed libmpv")
 		}

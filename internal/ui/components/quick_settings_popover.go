@@ -1,13 +1,13 @@
 package components
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -153,35 +153,39 @@ func buildQuickTrackItems(tracks []model.Track) []quickTrackItem {
 }
 
 func quickTrackLangName(code string) string {
-	switch strings.ToLower(strings.TrimSpace(code)) {
+	code = strings.ToLower(strings.TrimSpace(code))
+	if i := strings.IndexAny(code, "-_"); i >= 0 {
+		code = code[:i]
+	}
+	switch code {
 	case "en", "eng":
-		return "English"
+		return i18n.T("player.trackLang.en")
 	case "ja", "jpn":
-		return "Japanese"
+		return i18n.T("player.trackLang.ja")
 	case "zh", "zho", "chi":
-		return "Chinese"
+		return i18n.T("player.trackLang.zh")
 	case "ko", "kor":
-		return "Korean"
+		return i18n.T("player.trackLang.ko")
 	case "fr", "fra", "fre":
-		return "French"
+		return i18n.T("player.trackLang.fr")
 	case "de", "deu", "ger":
-		return "German"
+		return i18n.T("player.trackLang.de")
 	case "es", "spa":
-		return "Spanish"
+		return i18n.T("player.trackLang.es")
 	case "it", "ita":
-		return "Italian"
+		return i18n.T("player.trackLang.it")
 	case "pt", "por":
-		return "Portuguese"
+		return i18n.T("player.trackLang.pt")
 	case "ru", "rus":
-		return "Russian"
+		return i18n.T("player.trackLang.ru")
 	case "ar", "ara":
-		return "Arabic"
+		return i18n.T("player.trackLang.ar")
 	case "hi", "hin":
-		return "Hindi"
+		return i18n.T("player.trackLang.hi")
 	case "th", "tha":
-		return "Thai"
+		return i18n.T("player.trackLang.th")
 	case "vi", "vie":
-		return "Vietnamese"
+		return i18n.T("player.trackLang.vi")
 	default:
 		return ""
 	}
@@ -197,7 +201,7 @@ func formatQuickTrackTitle(tr model.Track) string {
 		}
 		return strings.ToUpper(lang)
 	}
-	return fmt.Sprintf("Track %d", tr.ID)
+	return i18n.Tf("player.trackNumber", map[string]any{"id": tr.ID})
 }
 
 func formatQuickTrackBadge(tr model.Track) string {
@@ -458,8 +462,8 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 
 	submenuHeader := func(title string) {
 		ui.ButtonBase().
-			Label("Back").
-			Tooltip("Back to Quick Settings").
+			Label(i18n.T("common.back")).
+			Tooltip(i18n.T("osc.quick.backTooltip")).
 			Style(s.Of(
 				s.Width(s.Fill),
 				s.Height(34),
@@ -567,7 +571,8 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 		return base
 	}
 
-	renderTrackSubmenu := func(title string, enterDir float32, tracksFn func() []model.Track, activeIDFn func() int, visibleFn func() bool, onSelect func(int), actions []quickMenuAction) {
+	renderTrackSubmenu := func(titleKey string, enterDir float32, tracksFn func() []model.Track, activeIDFn func() int, visibleFn func() bool, onSelect func(int), actions []quickMenuAction) {
+		title := i18n.T(titleKey)
 		// Decouple structural track list from high-frequency playback snapshot updates
 		// (Position, Duration, CacheUsed) and from active-track selection changes so
 		// row buttons stay mounted continuously across playback ticks and clicks.
@@ -598,11 +603,13 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				divider()
 
 				ui.ScrollView().
-					Label(title + " Tracks").
+					Label(func() string {
+						return i18n.Tf("osc.quick.tracks", map[string]any{"title": i18n.T(titleKey)})
+					}).
 					Style(s.Of(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(220))).
 					Children(func() {
 						ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(2), s.Align(s.Stretch))).Children(func() {
-							renderSubtitleTrackRow("Off", "", func() bool {
+							renderSubtitleTrackRow(i18n.T("common.off"), "", func() bool {
 								return !visible.Get() || activeID.Get() <= 0
 							}, func() {
 								if onSelect != nil {
@@ -707,13 +714,13 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 						case QuickSettingsPagePrimarySub:
 							var actions []quickMenuAction
 							if props.OnLoadExternalSub != nil {
-								actions = append(actions, quickMenuAction{icon: "folder", title: "Load External Subtitle…", onClick: props.OnLoadExternalSub})
+								actions = append(actions, quickMenuAction{icon: "folder", title: i18n.T("osc.quick.loadExternalSub"), onClick: props.OnLoadExternalSub})
 							}
 							if props.OnSearchOnlineSub != nil {
-								actions = append(actions, quickMenuAction{icon: "search", title: "Search Online Subtitles…", onClick: props.OnSearchOnlineSub})
+								actions = append(actions, quickMenuAction{icon: "search", title: i18n.T("osc.quick.searchOnlineSub"), onClick: props.OnSearchOnlineSub})
 							}
 							renderTrackSubmenu(
-								"Primary Subtitle",
+								"osc.quick.primarySub",
 								enterDir,
 								props.SubTracks,
 								props.SID,
@@ -734,7 +741,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 								return nil
 							}
 							renderTrackSubmenu(
-								"Secondary Subtitle",
+								"osc.quick.secondarySub",
 								enterDir,
 								tracksFn,
 								props.SecondSID,
@@ -745,10 +752,10 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 						case QuickSettingsPageAudio:
 							var actions []quickMenuAction
 							if props.OnLoadExternalAudio != nil {
-								actions = append(actions, quickMenuAction{icon: "folder", title: "Load External Audio…", onClick: props.OnLoadExternalAudio})
+								actions = append(actions, quickMenuAction{icon: "folder", title: i18n.T("osc.quick.loadExternalAudio"), onClick: props.OnLoadExternalAudio})
 							}
 							renderTrackSubmenu(
-								"Audio Track",
+								"osc.quick.audioTrack",
 								enterDir,
 								props.AudioTracks,
 								props.ActiveAudioID,
@@ -761,14 +768,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 								Style(pageStyle(enterDir)).
 								Children(func() {
 									// Cascading Subtitle & Audio Track Navigation
-									navRow("cinema-subtitles", "Primary Subtitle", primarySummary.Get, func() {
+									navRow("cinema-subtitles", i18n.T("osc.quick.primarySub"), primarySummary.Get, func() {
 										pageSig.Set(QuickSettingsPagePrimarySub)
 									})
-									navRow("cinema-subtitles", "Secondary Subtitle", secondarySummary.Get, func() {
+									navRow("cinema-subtitles", i18n.T("osc.quick.secondarySub"), secondarySummary.Get, func() {
 										pageSig.Set(QuickSettingsPageSecondarySub)
 									})
-									navRow("video", "Video Settings", nil, props.OnOpenVideo)
-									navRow("cinema-audio", "Audio Track", audioSummary.Get, func() {
+									navRow("video", i18n.T("osc.quick.videoSettings"), nil, props.OnOpenVideo)
+									navRow("cinema-audio", i18n.T("osc.quick.audioTrack"), audioSummary.Get, func() {
 										if props.OnSelectAudio != nil || props.AudioTracks != nil {
 											pageSig.Set(QuickSettingsPageAudio)
 											return
@@ -781,14 +788,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 									divider()
 
 									// Compact inline macOS toggle switches
-									toggleRow("loop", "Loop File", loopFile.Get, props.OnToggleLoop)
-									toggleRow("cpu", "Hardware Decoding", hwdecEnabled.Get, props.OnToggleHWDec)
+									toggleRow("loop", i18n.T("osc.quick.loopFile"), loopFile.Get, props.OnToggleLoop)
+									toggleRow("cpu", i18n.T("osc.quick.hwdec"), hwdecEnabled.Get, props.OnToggleHWDec)
 
 									divider()
 
 									// Full Preferences window action
 									ui.ButtonBase().
-										Label("Preferences…").
+										Label(i18n.T("osc.quick.preferences")).
 										Style(s.Of(
 											s.Width(s.Fill),
 											s.Height(34),
@@ -812,7 +819,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 													s.TextColor(s.RGBA(255, 255, 255, 0.84)),
 												))
 											})
-											ui.Text("Preferences…").Style(s.Of(
+											ui.Text(i18n.T("osc.quick.preferences")).Style(s.Of(
 												s.Grow(1),
 												s.MinWidth(0),
 												s.FontSize(12.5),

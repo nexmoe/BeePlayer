@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
@@ -95,15 +96,15 @@ func FilterPresets(kind FilterKind) []FilterPreset {
 			}
 		}
 		return append([]FilterPreset{
-			{ID: "crop", Label: "Crop", Parameters: []FilterParameter{{Name: "w"}, {Name: "h"}, {Name: "x"}, {Name: "y"}}},
-			{ID: "expand", Label: "Expand", Parameters: []FilterParameter{{Name: "w"}, {Name: "h"}, {Name: "x"}, {Name: "y"}, {Name: "aspect", Default: "0"}, {Name: "round", Default: "1"}}},
-			{ID: "sharpen", Label: "Sharpen", Parameters: unsharp()},
-			{ID: "blur", Label: "Blur", Parameters: unsharp()},
-			{ID: "delogo", Label: "Delogo", Parameters: []FilterParameter{{Name: "x", Default: "1"}, {Name: "y", Default: "1"}, {Name: "w", Default: "1"}, {Name: "h", Default: "1"}}},
-			{ID: "negative", Label: "Negative"},
-			{ID: "vflip", Label: "Flip"},
-			{ID: "hflip", Label: "Mirror"},
-			{ID: "lut3d", Label: "3D LUT", Parameters: []FilterParameter{{Name: "file"}, {Name: "interp", Default: "nearest", Choices: []string{"nearest", "trilinear", "tetrahedral"}}}},
+			{ID: "crop", Label: i18n.T("filter.preset.crop"), Parameters: []FilterParameter{{Name: "w"}, {Name: "h"}, {Name: "x"}, {Name: "y"}}},
+			{ID: "expand", Label: i18n.T("filter.preset.expand"), Parameters: []FilterParameter{{Name: "w"}, {Name: "h"}, {Name: "x"}, {Name: "y"}, {Name: "aspect", Default: "0"}, {Name: "round", Default: "1"}}},
+			{ID: "sharpen", Label: i18n.T("filter.preset.sharpen"), Parameters: unsharp()},
+			{ID: "blur", Label: i18n.T("filter.preset.blur"), Parameters: unsharp()},
+			{ID: "delogo", Label: i18n.T("filter.preset.delogo"), Parameters: []FilterParameter{{Name: "x", Default: "1"}, {Name: "y", Default: "1"}, {Name: "w", Default: "1"}, {Name: "h", Default: "1"}}},
+			{ID: "negative", Label: i18n.T("filter.preset.negative")},
+			{ID: "vflip", Label: i18n.T("filter.preset.vflip")},
+			{ID: "hflip", Label: i18n.T("filter.preset.hflip")},
+			{ID: "lut3d", Label: i18n.T("filter.preset.lut3d"), Parameters: []FilterParameter{{Name: "file"}, {Name: "interp", Default: "nearest", Choices: []string{"nearest", "trilinear", "tetrahedral"}}}},
 		}, cloneCustomPresets()...)
 	case AudioFilters:
 		bands := make([]FilterParameter, 0, len(model.AudioEQFreqs))
@@ -113,8 +114,8 @@ func FilterPresets(kind FilterKind) []FilterPreset {
 			})
 		}
 		return append([]FilterPreset{
-			{ID: "equalizer", Label: "Audio Equalizer", Parameters: bands},
-			{ID: "dynaudnorm", Label: "Volume Normalization"},
+			{ID: "equalizer", Label: i18n.T("filter.preset.equalizer"), Parameters: bands},
+			{ID: "dynaudnorm", Label: i18n.T("filter.preset.dynaudnorm")},
 		}, cloneCustomPresets()...)
 	default:
 		return nil
@@ -125,6 +126,12 @@ func cloneCustomPresets() []FilterPreset {
 	result := slices.Clone(customPresets)
 	for i := range result {
 		result[i].Parameters = slices.Clone(result[i].Parameters)
+		switch result[i].ID {
+		case "custom_mpv":
+			result[i].Label = i18n.T("filter.preset.custom_mpv")
+		case "custom_ffmpeg":
+			result[i].Label = i18n.T("filter.preset.custom_ffmpeg")
+		}
 	}
 	return result
 }

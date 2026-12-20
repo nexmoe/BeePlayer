@@ -283,10 +283,16 @@ func TestDecodeScreenshots(t *testing.T) {
 
 func TestLibraryVersions(t *testing.T) {
 	t.Run("user can inspect packaged FFmpeg versions independently of the CLI", func(t *testing.T) {
-		// Given a macOS host with the reference package's FFmpeg libraries.
-		const bundledAVFormat = "/Applications/IINA.app/Contents/Frameworks/libavformat.63.dylib"
-		if _, err := os.Stat(bundledAVFormat); err != nil {
-			t.Skip("reference IINA FFmpeg package is unavailable")
+		if runtime.GOOS != "darwin" {
+			t.Skip("packaged macOS FFmpeg libraries required")
+		}
+		t.Chdir(filepath.Join("..", ".."))
+		bundled, err := filepath.Glob(filepath.Join("deps", "darwin-"+runtime.GOARCH, "libavformat.*.dylib"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bundled) == 0 {
+			t.Skip("BeePlayer's packaged FFmpeg libraries are unavailable")
 		}
 		// When probing library versions.
 		versions, err := ProbeLibraryVersions()
@@ -296,4 +302,44 @@ func TestLibraryVersions(t *testing.T) {
 			t.Fatalf("versions %+v: %v", versions, err)
 		}
 	})
+}
+
+func TestExtractPoster(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sample.mp4")
+	makeMedia(t, ctx, "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12", "-t", "2", "-c:v", "mpeg4", "-g", "6", path)
+
+	c := NewController()
+	thumb, batch, err := c.ExtractPoster(ctx, path, 160, 0.5)
+	if err != nil {
+		t.Fatalf("ExtractPoster: %v", err)
+	}
+	if thumb.Width != 160 || thumb.Height != 90 || len(thumb.RGBA) != 160*90*4 {
+		t.Fatalf("unexpected poster dimensions: %dx%d (%d bytes)", thumb.Width, thumb.Height, len(thumb.RGBA))
+	}
+
+	// Store batch in ThumbnailCache and verify LookupFrame returns it cleanly.
+	cache, err := NewThumbnailCache(filepath.Join(dir, "cache"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := NewCacheKey(path, 160)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.StoreBatch(key, batch); err != nil {
+		t.Fatalf("StoreBatch: %v", err)
+	}
+	cached, ok, err := cache.LookupFrame(ctx, key, 0)
+	if err != nil || !ok || cached.Width != 160 || cached.Height != 90 {
+		t.Fatalf("LookupFrame cached poster = (%dx%d, ok=%v, err=%v)", cached.Width, cached.Height, ok, err)
+	}
+
+	// Seeking past EOF gracefully falls back to frame at 0s.
+	fallback, _, err := c.ExtractPoster(ctx, path, 160, 999)
+	if err != nil || fallback.Width != 160 || fallback.Height != 90 {
+		t.Fatalf("ExtractPoster fallback = (%dx%d, err=%v)", fallback.Width, fallback.Height, err)
+	}
 }

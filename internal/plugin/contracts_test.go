@@ -6,6 +6,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -166,9 +167,9 @@ func TestPlayerPluginContracts(t *testing.T) {
 func TestPluginControlsNativeMPV(t *testing.T) {
 	t.Run("user controls playback and exposes a playlist command through a plugin", func(t *testing.T) {
 		// Given the native player, local audio, and a script using the public APIs.
-		const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+		const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 		if _, err := os.Stat(path); os.IsNotExist(err) {
-			t.Skip("IINA libmpv unavailable")
+			t.Skip("BeePlayer libmpv unavailable")
 		} else {
 			requireNoError(t, err)
 		}

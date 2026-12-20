@@ -160,3 +160,31 @@ func TestPortableProfiles(t *testing.T) {
 		}
 	})
 }
+
+func TestTranslateActionLocalized(t *testing.T) {
+	videoPanel := ParseInputConf("#@iina Meta+Shift+v video-panel")[0]
+	seekBack := ParseInputConf("LEFT no-osd seek -5 relative+exact")[0]
+
+	cases := []struct {
+		locale     string
+		videoPanel string
+		seekBack   string
+	}{
+		{"en", "Video panel", "Seek backward 5s (exact)"},
+		{"zh-Hans", "视频面板", "快退 5s（精确）"},
+		{"ja", "ビデオパネル", "5s 巻き戻し（正確）"},
+		{"ko", "비디오 패널", "5s 뒤로 탐색 (정확)"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.locale, func(t *testing.T) {
+			t.Setenv("MYGO_LOCALE", tc.locale)
+			if got := TranslateAction(videoPanel); got != tc.videoPanel {
+				t.Errorf("TranslateAction(video-panel) = %q, want %q", got, tc.videoPanel)
+			}
+			if got := TranslateAction(seekBack); got != tc.seekBack {
+				t.Errorf("TranslateAction(seek -5 exact) = %q, want %q", got, tc.seekBack)
+			}
+		})
+	}
+}

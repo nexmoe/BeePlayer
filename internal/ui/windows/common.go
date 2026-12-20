@@ -3,7 +3,9 @@ package windows
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -41,6 +43,57 @@ func (p *uiPoster) post(fn func()) {
 		return
 	}
 	fn()
+}
+
+func readThemePref(cfg *config.Store) config.Theme {
+	if cfg == nil {
+		return config.ThemeDark
+	}
+	return config.Theme(cfg.Int(config.KeyThemeMaterial))
+}
+
+func resolveDarkMode(pref config.Theme, systemDark bool) bool {
+	switch pref {
+	case config.ThemeLight:
+		return false
+	case config.ThemeSystem:
+		return systemDark
+	default:
+		return true
+	}
+}
+
+func windowButtonsTheme(pref config.Theme) mygo.ThemeSource {
+	switch pref {
+	case config.ThemeLight:
+		return mygo.ThemeLight
+	case config.ThemeSystem:
+		return mygo.ThemeSystem
+	default:
+		return mygo.ThemeDark
+	}
+}
+
+// watchThemePref mirrors config.KeyThemeMaterial into a reactive signal for a mounted window view.
+func watchThemePref(cfg *config.Store, poster *uiPoster) *ui.Signal[config.Theme] {
+	sig := ui.NewSignal(readThemePref(cfg))
+	if cfg == nil {
+		return sig
+	}
+	var disposed atomic.Bool
+	unsub := cfg.Subscribe(config.KeyThemeMaterial, func(config.Key, any) {
+		next := readThemePref(cfg)
+		poster.post(func() {
+			if !disposed.Load() {
+				sig.Set(next)
+			}
+		})
+	})
+	ui.OnCleanup(func() {
+		disposed.Store(true)
+		unsub()
+	})
+	return sig
 }
 
 func resolvePalette(cfg *config.Store) theme.Palette {

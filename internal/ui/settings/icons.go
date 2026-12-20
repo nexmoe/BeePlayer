@@ -5,14 +5,16 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
+	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
 // Kubai studio icon accent palette from icons.kubai.design.
 var (
-	kubaiBlue   = s.Hex("#5393FF")
+	kubaiBlue   = theme.BrandBlue
 	kubaiViolet = s.Hex("#8B5CF6")
 	kubaiPink   = s.Hex("#EC4899")
 	kubaiOrange = s.Hex("#F97316")
+	kubaiAmber  = s.Hex("#F59E0B")
 	kubaiGreen  = s.Hex("#22C55E")
 	kubaiSlate  = s.Hex("#64748B")
 )
@@ -23,42 +25,62 @@ type pageIconSpec struct {
 }
 
 var pageIconSpecs = map[string]pageIconSpec{
-	"settings":  {icon: kubai.Settings, color: kubaiBlue},
-	"layout":    {icon: kubai.AppWindow, color: kubaiViolet},
-	"video":     {icon: kubai.Film, color: kubaiPink},
-	"audio":     {icon: kubai.Volume, color: kubaiOrange},
-	"subtitles": {icon: kubai.Subtitles, color: kubaiGreen},
-	"network":   {icon: kubai.Globe, color: kubaiBlue},
-	"control":   {icon: kubai.Mouse, color: kubaiSlate},
-	"keybind":   {icon: kubai.Keyboard, color: kubaiViolet},
-	"advanced":  {icon: kubai.Sliders, color: kubaiOrange},
-	"plugins":   {icon: kubai.Puzzle, color: kubaiGreen},
-	"utilities": {icon: kubai.Wrench, color: kubaiSlate},
-	"search":    {icon: kubai.Search, color: kubaiBlue},
+	"settings":     {icon: kubai.Settings, color: kubaiBlue},
+	"playback":     {icon: kubai.Play, color: kubaiViolet},
+	"layout":       {icon: kubai.AppWindow, color: kubaiViolet},
+	"video":        {icon: kubai.Film, color: kubaiPink},
+	"audio":        {icon: kubai.Volume, color: kubaiOrange},
+	"subtitles":    {icon: kubai.Subtitles, color: kubaiGreen},
+	"storage":      {icon: kubai.Folder, color: kubaiOrange},
+	"associations": {icon: kubai.Link, color: kubaiViolet},
+	"network":      {icon: kubai.Globe, color: kubaiBlue},
+	"control":      {icon: kubai.Mouse, color: kubaiSlate},
+	"keybind":      {icon: kubai.Keyboard, color: kubaiViolet},
+	"advanced":     {icon: kubai.Sliders, color: kubaiOrange},
+	"plugins":      {icon: kubai.Puzzle, color: kubaiGreen},
+	"utilities":    {icon: kubai.Wrench, color: kubaiSlate},
+	"about":        {icon: kubai.Info, color: kubaiAmber},
+	"search":       {icon: kubai.Search, color: kubaiBlue},
 }
 
 var lineIconCtors = map[string]func() *line.Icon{
-	// 11 category fallbacks
-	"settings":  line.Settings,
-	"layout":    line.AppWindow,
-	"video":     line.Film,
-	"audio":     line.Volume,
-	"subtitles": line.Subtitles,
-	"network":   line.Globe,
-	"control":   line.Mouse,
-	"keybind":   line.Keyboard,
-	"advanced":  line.Sliders,
-	"plugins":   line.Puzzle,
-	"utilities": line.Wrench,
+	// 14 category fallbacks
+	"settings":     line.Settings,
+	"playback":     line.Play,
+	"layout":       line.AppWindow,
+	"video":        line.Film,
+	"audio":        line.Volume,
+	"subtitles":    line.Subtitles,
+	"storage":      line.Folder,
+	"associations": line.Link,
+	"network":      line.Globe,
+	"control":      line.Mouse,
+	"keybind":      line.Keyboard,
+	"advanced":     line.Sliders,
+	"plugins":      line.Puzzle,
+	"utilities":    line.Wrench,
+	"about":        line.Info,
 
 	// Navigation & disclosure
 	"search":        line.Search,
+	"x":             line.X,
 	"circle-x":      line.CircleX,
 	"chevron-right": line.ChevronRight,
 	"chevron-down":  line.ChevronDown,
 	"chevron-up":    line.ChevronUp,
 	"chevron-left":  line.ChevronLeft,
 	"external-link": line.ExternalLink,
+	"link":          line.Link,
+	"globe":         line.Globe,
+	"git-branch":    line.GitBranch,
+	"book-open":      line.BookOpen,
+	"mail":           line.Mail,
+	"message-square": line.MessageSquare,
+	"share-2":        line.Share2,
+	"play":           line.Play,
+	"star":          line.Star,
+	"copy":          line.Copy,
+	"rotate-cw":     line.RotateCw,
 
 	// Content row icons across all 11 settings pages
 	"launch":         line.AppWindow,
@@ -114,6 +136,14 @@ var lineIconCtors = map[string]func() *line.Icon{
 	"import":         line.Import,
 	"appearance":     line.Appearance,
 	"layers":         line.Layers,
+	"shuffle":        line.Shuffle,
+	"gauge":          line.Gauge,
+	"fast-forward":   line.FastForward,
+	"bookmark":       line.Bookmark,
+	"ratio":          line.Ratio,
+	"maximize":       line.Maximize,
+	"skip-forward":   line.SkipForward,
+	"audio-lines":    line.AudioLines,
 }
 
 func resolvePageIconSpec(name string) pageIconSpec {
@@ -174,4 +204,21 @@ func kubaiSubtleIconColor(dark bool) s.Color {
 		return kubaiDarkColors.textMuted
 	}
 	return kubaiLightColors.textMuted
+}
+
+var (
+	githubMarkSVG = line.GitBranch().SVG(line.Options{Variant: line.Outline, StrokeWidth: 1.75}, false)
+	starFilledSVG = line.Star().SVG(line.Options{Variant: line.Fill, StrokeWidth: 1.65}, false)
+)
+
+func githubMarkIconView(size float32, colorAttr s.Attr) ui.Element {
+	return ui.Icon(githubMarkSVG).
+		Role(ui.RoleNone).
+		Style(s.Width(size), s.Height(size), s.NoShrink(true), colorAttr)
+}
+
+func starFilledIconView(size float32, colorAttr s.Attr) ui.Element {
+	return ui.Icon(starFilledSVG).
+		Role(ui.RoleNone).
+		Style(s.Width(size), s.Height(size), s.NoShrink(true), colorAttr)
 }

@@ -2,6 +2,8 @@ package sidebar
 
 import (
 	"fmt"
+	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,10 +64,20 @@ func TestControllerUnifiedRightSidebarTabSwitching(t *testing.T) {
 	}
 
 	// All panel groups resolve exclusively to the unified right (Trailing) sidebar.
-	for _, grp := range []PanelGroup{GroupPlaylist, GroupPlugins} {
+	for _, grp := range []PanelGroup{GroupTranscript, GroupPlaylist, GroupPlugins} {
 		if ctrl.SideForGroup(grp) != SideTrailing {
 			t.Fatalf("expected group %v on SideTrailing, got %v", grp, ctrl.SideForGroup(grp))
 		}
+	}
+
+	// ShowLast defaults to Transcript on first open.
+	ctrl.ShowLast()
+	if !ctrl.IsShowing(beeui.SidebarTranscript) || !ctrl.IsAnyShowing() {
+		t.Fatal("expected ShowLast to open SidebarTranscript by default")
+	}
+	ctrl.Toggle(beeui.SidebarTranscript)
+	if ctrl.IsAnyShowing() {
+		t.Fatal("expected Toggle(SidebarTranscript) to close active transcript sidebar")
 	}
 
 	// Even if legacy leading prefs are toggled, every panel group stays unified on SideTrailing.
@@ -197,15 +209,22 @@ func TestControllerWidthPersistence(t *testing.T) {
 	ctrl := New(nil, cfg, nil, beeui.AppActions{})
 	t.Cleanup(ctrl.Close)
 
-	// Width clamping & persistence (min: 240, max: 560).
-	ctrl.SetLeadingWidth(310)
-	ctrl.SetTrailingWidth(999) // clamped to SidebarMaxWidth (560)
-	if ctrl.LeadingWidth() != 310 {
-		t.Fatalf("leadingWidth = %v, want 310", ctrl.LeadingWidth())
+	// Width clamping & persistence (min: 420, max: 1440).
+	ctrl.SetLeadingWidth(510)
+	ctrl.SetTrailingWidth(2000) // clamped to SidebarMaxWidth (1440)
+	if ctrl.LeadingWidth() != 510 {
+		t.Fatalf("leadingWidth = %v, want 510", ctrl.LeadingWidth())
 	}
 	if ctrl.TrailingWidth() != SidebarMaxWidth {
 		t.Fatalf("trailingWidth = %v, want %v (clamped)", ctrl.TrailingWidth(), SidebarMaxWidth)
 	}
+
+	// Below-minimum width clamps cleanly to SidebarMinWidth (460).
+	ctrl.SetLeadingWidth(310)
+	if ctrl.LeadingWidth() != SidebarMinWidth {
+		t.Fatalf("below-min leadingWidth = %v, want %v", ctrl.LeadingWidth(), SidebarMinWidth)
+	}
+	ctrl.SetLeadingWidth(510)
 
 	// Re-open store and verify widths persisted.
 	cfg2, err := config.OpenStore(path)
@@ -214,8 +233,8 @@ func TestControllerWidthPersistence(t *testing.T) {
 	}
 	ctrl2 := New(nil, cfg2, nil, beeui.AppActions{})
 	t.Cleanup(ctrl2.Close)
-	if ctrl2.LeadingWidth() != 310 || ctrl2.TrailingWidth() != SidebarMaxWidth {
-		t.Fatalf("reloaded widths = (%v, %v), want (310, %v)", ctrl2.LeadingWidth(), ctrl2.TrailingWidth(), SidebarMaxWidth)
+	if ctrl2.LeadingWidth() != 510 || ctrl2.TrailingWidth() != SidebarMaxWidth {
+		t.Fatalf("reloaded widths = (%v, %v), want (510, %v)", ctrl2.LeadingWidth(), ctrl2.TrailingWidth(), SidebarMaxWidth)
 	}
 }
 
@@ -279,13 +298,24 @@ func TestDockedSplitLayoutAndDragToResize(t *testing.T) {
 		t.Fatalf("expected 0 idle timers after open animation settled, got %d", timers)
 	}
 
-	// Hovering left-edge resize handle shows horizontal column-resize cursor.
+	// Hovering left-edge resize handle shows horizontal column-resize cursor;
+	// protruding left-rounded edge tab sits flush on the left side of the sidebar divider.
 	handleRect, ok := tt.Find("Resize Trailing Sidebar")
 	if !ok {
 		t.Fatal("expected Resize Trailing Sidebar handle")
 	}
-	if handleRect.W < 6 || handleRect.W > 8 || handleRect.H != winH {
-		t.Fatalf("resize handle rect = %+v, want W in [6,8] and H=%v", handleRect, winH)
+	if handleRect.W != resizeHandleHitWidth || handleRect.H != winH {
+		t.Fatalf("resize handle rect = %+v, want W=%v and H=%v", handleRect, resizeHandleHitWidth, winH)
+	}
+	indicatorRect, ok := tt.Find("Sidebar Resize Indicator")
+	if !ok {
+		t.Fatal("expected protruding Sidebar Resize Indicator half-tab")
+	}
+	if math.Abs(float64((indicatorRect.X+indicatorRect.W)-sbRect.X)) > 0.5 ||
+		math.Abs(float64(indicatorRect.W-collapseTabWidth)) > 0.5 ||
+		math.Abs(float64(indicatorRect.H-collapseTabHeight)) > 0.5 {
+		t.Fatalf("protruding half-tab rect = %+v, want flush left of sidebar X=%v with size %vx%v",
+			indicatorRect, sbRect.X, collapseTabWidth, collapseTabHeight)
 	}
 	if err := tt.Hover("Resize Trailing Sidebar"); err != nil {
 		t.Fatalf("Hover resize handle: %v", err)
@@ -294,60 +324,67 @@ func TestDockedSplitLayoutAndDragToResize(t *testing.T) {
 		t.Fatalf("cursor over resize handle = %v, want CursorResizeColumn", tt.Cursor())
 	}
 
-	// Drag left by 100px -> widens sidebar from 360 to 460 and shrinks Video Stage to 740,
+	// Drag left by 100px -> widens sidebar from 420 to 520 and shrinks Video Stage to 680,
 	// with multi-step moves verifying zero jitter.
 	startPt := ui.Point{X: handleRect.X + 3, Y: winH / 2}
 	tt.PressButton(startPt, 0, 1)
 	tt.MoveTo(ui.Point{X: startPt.X - 40, Y: winH / 2})
 	tt.Frame()
-	if got := ctrl.TrailingWidth(); got != 400 {
-		t.Fatalf("mid-drag width = %v, want 400", got)
+	if got := ctrl.TrailingWidth(); got != 460 {
+		t.Fatalf("mid-drag width = %v, want 460", got)
 	}
 	tt.MoveTo(ui.Point{X: startPt.X - 100, Y: winH / 2})
 	tt.Frame()
-	if got := ctrl.TrailingWidth(); got != 460 {
-		t.Fatalf("drag-left width = %v, want 460", got)
+	if got := ctrl.TrailingWidth(); got != 520 {
+		t.Fatalf("drag-left width = %v, want 520", got)
 	}
 	tt.ReleaseButton(ui.Point{X: startPt.X - 100, Y: winH / 2}, 0)
 	tt.Frame()
 
 	stageRect, _ = tt.Find("Video Stage")
 	sbRect, _ = tt.Find("Trailing Sidebar")
-	if sbRect.W != 460 || stageRect.W != winW-460 {
-		t.Fatalf("after drag left: stageW=%v sbW=%v, want (%v, 460)", stageRect.W, sbRect.W, winW-460)
+	if sbRect.W != 520 || stageRect.W != winW-520 {
+		t.Fatalf("after drag left: stageW=%v sbW=%v, want (%v, 520)", stageRect.W, sbRect.W, winW-520)
+	}
+	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != 520 {
+		t.Fatalf("persisted KeyTrailingSidebarWidth = %d, want 520", got)
+	}
+
+	// Drag right by 60px via the protruding half-tab -> narrows sidebar from 520 to 460 and expands Video Stage to 740.
+	indicatorRect, ok = tt.Find("Sidebar Resize Indicator")
+	if !ok {
+		t.Fatal("expected Sidebar Resize Indicator after widening")
+	}
+	tabPt := ui.Point{X: indicatorRect.X + indicatorRect.W/2, Y: indicatorRect.Y + indicatorRect.H/2}
+	tt.Drag(tabPt, ui.Point{X: tabPt.X + 60, Y: tabPt.Y})
+	stageRect, _ = tt.Find("Video Stage")
+	sbRect, _ = tt.Find("Trailing Sidebar")
+	if ctrl.TrailingWidth() != 460 || sbRect.W != 460 || stageRect.W != winW-460 {
+		t.Fatalf("after half-tab drag right: ctrlW=%v sbW=%v stageW=%v, want (460, 460, %v)", ctrl.TrailingWidth(), sbRect.W, stageRect.W, winW-460)
 	}
 	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != 460 {
 		t.Fatalf("persisted KeyTrailingSidebarWidth = %d, want 460", got)
 	}
 
-	// Drag right by 140px -> narrows sidebar from 460 to 320 and expands Video Stage to 880.
+	// Drag far left -> clamped at window 72% cap on 1200px window (864px).
 	handleRect, _ = tt.Find("Resize Trailing Sidebar")
 	startPt = ui.Point{X: handleRect.X + 3, Y: winH / 2}
-	tt.Drag(startPt, ui.Point{X: startPt.X + 140, Y: winH / 2})
-	stageRect, _ = tt.Find("Video Stage")
-	sbRect, _ = tt.Find("Trailing Sidebar")
-	if ctrl.TrailingWidth() != 320 || sbRect.W != 320 || stageRect.W != winW-320 {
-		t.Fatalf("after drag right: ctrlW=%v sbW=%v stageW=%v, want (320, 320, %v)", ctrl.TrailingWidth(), sbRect.W, stageRect.W, winW-320)
+	tt.Drag(startPt, ui.Point{X: startPt.X - 600, Y: winH / 2})
+	wantWideCap := float32(math.Round(float64(winW) * float64(SidebarMaxWindowRatio)))
+	if math.Abs(float64(ctrl.TrailingWidth()-wantWideCap)) > 0.5 {
+		t.Fatalf("drag past max width on 1200px window = %v, want %v", ctrl.TrailingWidth(), wantWideCap)
 	}
-	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != 320 {
-		t.Fatalf("persisted KeyTrailingSidebarWidth = %d, want 320", got)
+	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != int(wantWideCap) {
+		t.Fatalf("persisted max width = %d, want %d", got, int(wantWideCap))
 	}
 
-	// Drag far left -> clamped at SidebarMaxWidth (560).
+	// Drag far right past SidebarMinWidth -> clamps cleanly at 420 and NEVER auto-collapses!
 	handleRect, _ = tt.Find("Resize Trailing Sidebar")
 	startPt = ui.Point{X: handleRect.X + 3, Y: winH / 2}
-	tt.Drag(startPt, ui.Point{X: startPt.X - 500, Y: winH / 2})
-	if ctrl.TrailingWidth() != SidebarMaxWidth {
-		t.Fatalf("drag past max width = %v, want %v", ctrl.TrailingWidth(), SidebarMaxWidth)
+	tt.Drag(startPt, ui.Point{X: startPt.X + 600, Y: winH / 2})
+	if !ctrl.IsAnyShowing() {
+		t.Fatal("dragging past minimum width must NOT auto-collapse sidebar")
 	}
-	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != int(SidebarMaxWidth) {
-		t.Fatalf("persisted max width = %d, want %d", got, int(SidebarMaxWidth))
-	}
-
-	// Drag far right -> clamped at SidebarMinWidth (240).
-	handleRect, _ = tt.Find("Resize Trailing Sidebar")
-	startPt = ui.Point{X: handleRect.X + 3, Y: winH / 2}
-	tt.Drag(startPt, ui.Point{X: startPt.X + 500, Y: winH / 2})
 	if ctrl.TrailingWidth() != SidebarMinWidth {
 		t.Fatalf("drag past min width = %v, want %v", ctrl.TrailingWidth(), SidebarMinWidth)
 	}
@@ -355,33 +392,47 @@ func TestDockedSplitLayoutAndDragToResize(t *testing.T) {
 		t.Fatalf("persisted min width = %d, want %d", got, int(SidebarMinWidth))
 	}
 
-	// Narrow window (800px): dragging far left caps width at 55% of window width (440px).
-	tt.Resize(800, winH)
+	// Clicking the protruding '>' half-tab collapses the sidebar cleanly.
+	if err := tt.Click("Sidebar Resize Indicator"); err != nil {
+		t.Fatalf("Click Sidebar Resize Indicator: %v", err)
+	}
+	if ctrl.IsAnyShowing() {
+		t.Fatal("expected clicking protruding half-tab to collapse sidebar")
+	}
+	tt.Advance(400 * time.Millisecond)
+	if _, stillVisible := tt.Find("Trailing Sidebar"); stillVisible {
+		t.Fatal("expected Trailing Sidebar unmounted after half-tab click close settled")
+	}
+
+	// Re-open sidebar cleanly at 420px, then test narrow-window 72% cap (900px * 0.72 = 648px).
+	ctrl.Show(beeui.SidebarPlaylist)
+	tt.Advance(400 * time.Millisecond)
+	tt.Resize(900, winH)
 	tt.Frame()
 	handleRect, _ = tt.Find("Resize Trailing Sidebar")
 	startPt = ui.Point{X: handleRect.X + 3, Y: winH / 2}
 	tt.Drag(startPt, ui.Point{X: startPt.X - 400, Y: winH / 2})
-	if ctrl.TrailingWidth() != 440 {
-		t.Fatalf("narrow window 55%% cap width = %v, want 440", ctrl.TrailingWidth())
+	if math.Abs(float64(ctrl.TrailingWidth()-648)) > 0.5 {
+		t.Fatalf("narrow window 72%% cap width = %v, want 648", ctrl.TrailingWidth())
 	}
-	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != 440 {
-		t.Fatalf("persisted 55%% capped width = %d, want 440", got)
+	if got := cfg.Int(config.KeyTrailingSidebarWidth); got != 648 {
+		t.Fatalf("persisted 72%% capped width = %d, want 648", got)
 	}
 
 	// Close sidebar: smoothly animates shut, unmounts cleanly, restores full Video Stage width, and leaves 0 idle timers.
 	ctrl.HideAll()
 	tt.Advance(50 * time.Millisecond)
 	closingRect, ok := tt.Find("Trailing Sidebar")
-	if !ok || closingRect.W <= 0 || closingRect.W >= 440 {
-		t.Fatalf("expected mid-close animated sidebar width in (0, 440), ok=%v rect=%+v", ok, closingRect)
+	if !ok || closingRect.W <= 0 || closingRect.W >= 648 {
+		t.Fatalf("expected mid-close animated sidebar width in (0, 648), ok=%v rect=%+v", ok, closingRect)
 	}
 	tt.Advance(400 * time.Millisecond)
 	if _, stillVisible := tt.Find("Trailing Sidebar"); stillVisible {
 		t.Fatal("expected Trailing Sidebar unmounted after close animation settled")
 	}
 	stageRect, _ = tt.Find("Video Stage")
-	if stageRect.W != 800 {
-		t.Fatalf("closed Video Stage width = %v, want 800", stageRect.W)
+	if stageRect.W != 900 {
+		t.Fatalf("closed Video Stage width = %v, want 900", stageRect.W)
 	}
 	if timers := tt.Timers(); timers != 0 {
 		t.Fatalf("expected 0 idle timers after close animation settled, got %d", timers)
@@ -394,8 +445,8 @@ func TestDockedSplitLayoutAndDragToResize(t *testing.T) {
 	}
 	ctrl2 := New(nil, cfg2, nil, beeui.AppActions{})
 	t.Cleanup(ctrl2.Close)
-	if ctrl2.TrailingWidth() != 440 {
-		t.Fatalf("reloaded TrailingWidth = %v, want 440", ctrl2.TrailingWidth())
+	if ctrl2.TrailingWidth() != 648 {
+		t.Fatalf("reloaded TrailingWidth = %v, want 648", ctrl2.TrailingWidth())
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -407,7 +458,7 @@ func TestDockedSplitLayoutAndDragToResize(t *testing.T) {
 }
 
 func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
-	t.Run("playlist-only header without plugin tabs", func(t *testing.T) {
+	t.Run("transcript and playlist underline tab bar without plugin tabs", func(t *testing.T) {
 		cfg := openTestConfig(t)
 		core := newTestCore()
 		ctrl := New(core, cfg, nil, beeui.AppActions{})
@@ -437,31 +488,50 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		}, 1100, 760)
 		t.Cleanup(tt.Close)
 
-		// Verify calm minimal Playlist header (no redundant 1-item segmented tab switcher pill).
+		// Verify VidBee-style underline tab bar shows Transcript + Playlist (no Plugins tab when none installed).
 		if tt.HasText("Leading Sidebar") {
 			t.Fatalf("did not expect Leading Sidebar to render: %v", tt.Texts())
 		}
-		if !tt.HasText("Trailing Sidebar") || !tt.HasText("Playlist") || !tt.HasText("Episode 1") {
-			t.Fatalf("missing expected playlist sidebar texts: %v", tt.Texts())
+		if !tt.HasText("Trailing Sidebar") || !tt.HasText("Transcript") || !tt.HasText("Playlist") || !tt.HasText("Episode 1") {
+			t.Fatalf("missing expected sidebar texts: %v", tt.Texts())
 		}
-		if _, found := tt.Find("Sidebar Playlist Header"); !found {
-			t.Fatal("expected minimal Sidebar Playlist Header when no plugin tabs exist")
+		if _, found := tt.Find("Sidebar Tab Bar"); !found {
+			t.Fatal("expected VidBee-style Sidebar Tab Bar")
 		}
-		if _, found := tt.Find("Sidebar Tab Switcher"); found {
-			t.Fatal("did not expect redundant segmented Sidebar Tab Switcher when no plugin tabs exist")
+		if _, found := tt.Find("Transcript"); !found {
+			t.Fatal("expected Transcript tab button in Sidebar Tab Bar")
+		}
+		if _, found := tt.Find("Playlist"); !found {
+			t.Fatal("expected Playlist tab button in Sidebar Tab Bar")
 		}
 		if _, found := tt.Find("Plugins"); found {
 			t.Fatal("did not expect Plugins tab button when no plugin tabs exist")
 		}
 
-		// Verify Video, Audio, Subtitles, Chapters, and deprecated Layout controls are completely gone.
-		for _, retired := range []string{"Video", "Audio", "Subtitles", "Chapters", "Layout", "Aspect Ratio", "Liquid Glass", "Compact UI", "Compact Interface", "OSC Layout", "Sidebar Position"} {
+		// Verify retired tabs and unrelated VidBee AI tabs are absent.
+		for _, retired := range []string{"Video", "Audio", "Subtitles", "Chapters", "Layout", "Overview", "Bullet Points", "Ask AI", "New chat", "History", "Aspect Ratio", "Liquid Glass", "Compact UI", "Compact Interface", "OSC Layout", "Sidebar Position"} {
 			if tt.HasText(retired) {
-				t.Fatalf("did not expect retired text %q in right sidebar: %v", retired, tt.Texts())
+				t.Fatalf("did not expect retired/excluded text %q in right sidebar: %v", retired, tt.Texts())
 			}
 			if _, found := tt.Find(retired); found {
-				t.Fatalf("did not expect retired button %q in right sidebar", retired)
+				t.Fatalf("did not expect retired/excluded button %q in right sidebar", retired)
 			}
+		}
+
+		// Switch to Transcript tab via underline tab bar.
+		if err := tt.Click("Transcript"); err != nil {
+			t.Fatalf("Click Transcript: %v", err)
+		}
+		if !ctrl.IsShowing(beeui.SidebarTranscript) {
+			t.Fatal("expected SidebarTranscript active after clicking Transcript tab")
+		}
+
+		// Switch back to Playlist tab.
+		if err := tt.Click("Playlist"); err != nil {
+			t.Fatalf("Click Playlist: %v", err)
+		}
+		if !ctrl.IsShowing(beeui.SidebarPlaylist) || !tt.HasText("Episode 1") {
+			t.Fatalf("expected Playlist items after switching back, texts=%v", tt.Texts())
 		}
 
 		// Legacy callers passing SidebarVideo or SidebarLayout delegate cleanly without disturbing Playlist.
@@ -481,7 +551,7 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		}
 	})
 
-	t.Run("playlist and plugins 2-tab glass switcher when plugin tabs exist", func(t *testing.T) {
+	t.Run("transcript, playlist, and plugins underline tab bar when plugin tabs exist", func(t *testing.T) {
 		cfg := openTestConfig(t)
 		core := newTestCore()
 
@@ -532,22 +602,19 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		}, 1100, 760)
 		t.Cleanup(tt.Close)
 
-		// Verify 2-tab glass switcher (Playlist | Plugins) is shown and NO Video/Audio/Subtitles/Chapters tabs exist.
-		if _, found := tt.Find("Sidebar Tab Switcher"); !found {
-			t.Fatal("expected Sidebar Tab Switcher when plugin tabs exist")
+		// Verify 3-tab underline bar (Transcript | Playlist | Plugins) is shown and NO retired/AI tabs exist.
+		if _, found := tt.Find("Sidebar Tab Bar"); !found {
+			t.Fatal("expected Sidebar Tab Bar when plugin tabs exist")
 		}
-		if _, found := tt.Find("Sidebar Playlist Header"); found {
-			t.Fatal("did not expect playlist-only header when plugin tabs exist")
-		}
-		for _, retired := range []string{"Video", "Audio", "Subtitles", "Chapters", "Layout"} {
+		for _, retired := range []string{"Video", "Audio", "Subtitles", "Chapters", "Layout", "Overview"} {
 			if tt.HasText(retired) {
-				t.Fatalf("did not expect retired %s tab in right sidebar: %v", retired, tt.Texts())
+				t.Fatalf("did not expect retired/excluded %s tab in right sidebar: %v", retired, tt.Texts())
 			}
 			if _, found := tt.Find(retired); found {
 				t.Fatalf("expected no %s button in right sidebar header", retired)
 			}
 		}
-		for _, activeTab := range []string{"Playlist", "Plugins"} {
+		for _, activeTab := range []string{"Transcript", "Playlist", "Plugins"} {
 			if _, found := tt.Find(activeTab); !found {
 				t.Fatalf("expected %s button in right sidebar header", activeTab)
 			}
@@ -556,7 +623,7 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 			t.Fatalf("expected playlist items in unified right sidebar, got %v", tt.Texts())
 		}
 
-		// Switch to Plugins tab via unified header pill and verify WebView + DevTool button.
+		// Switch to Plugins tab via underline tab bar and verify WebView + DevTool button.
 		if err := tt.Click("Plugins"); err != nil {
 			t.Fatalf("Click Plugins: %v", err)
 		}
@@ -570,7 +637,7 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 			t.Fatalf("expected DevTool callback for com.bee.demo, got (%v, %q)", devToolCalled, devToolPluginID)
 		}
 
-		// Switch back to Playlist via header pill.
+		// Switch back to Playlist via tab bar.
 		if err := tt.Click("Playlist"); err != nil {
 			t.Fatalf("Click Playlist: %v", err)
 		}
@@ -646,13 +713,13 @@ func TestSidebarMouseWheelScrollAndTranslucentControls(t *testing.T) {
 	}
 
 	// Scroll down further to bring late episodes into view.
-	tt.Scroll(center, 0, 900)
+	tt.Scroll(center, 0, 1600)
 	if !tt.HasText("Episode 25") {
 		t.Fatalf("expected Episode 25 visible after scrolling playlist down, texts=%v", tt.Texts())
 	}
 
 	// Scroll back up to top.
-	tt.Scroll(center, 0, -1200)
+	tt.Scroll(center, 0, -2000)
 	if !tt.HasText("Episode 01") {
 		t.Fatalf("expected Episode 01 visible again after scrolling back up, texts=%v", tt.Texts())
 	}
@@ -683,7 +750,7 @@ func TestFilterPlaylistItems(t *testing.T) {
 
 func TestSidebarAlignedHeaderAndImmediateDragResize(t *testing.T) {
 	t.Run("user opens an aligned drawer and drags its divider with immediate feedback", func(t *testing.T) {
-		// Given a 38 DIP custom titlebar and an 800 DIP viewport.
+		// Given a 38 DIP custom titlebar and a 1000 DIP viewport.
 		cfg := openTestConfig(t)
 		ctrl := New(newTestCore(), cfg, nil, beeui.AppActions{})
 		t.Cleanup(ctrl.Close)
@@ -692,21 +759,25 @@ func TestSidebarAlignedHeaderAndImmediateDragResize(t *testing.T) {
 				ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
 				ctrl.RenderTrailing()
 			})
-		}, 800, 450)
+		}, 1000, 450)
 		t.Cleanup(tt.Close)
 		tt.SetTitleBar(ui.TitleBar{Height: 38})
 
-		// When the user opens the sidebar, then its first control aligns below
-		// the titlebar and the clipped panel stays flush with the video stage.
+		// When the user opens the sidebar, then the tab bar sits flush at the top
+		// of the drawer (zero empty top band) and the clipped panel stays flush with the video stage.
 		ctrl.Show(beeui.SidebarPlaylist)
 		tt.Frame()
 		tt.Advance(100 * time.Millisecond)
 		slot, _ := tt.Find("Sidebar Slot")
 		surface, _ := tt.Find("Trailing Sidebar Surface")
-		header, ok := tt.Find("Close Sidebar")
-		if !ok || (header.Y < 38 || header.Y > 42) || surface.X != slot.X || surface.W != SidebarDefaultWidth ||
-			slot.W <= 0 || slot.W >= surface.W || slot.X+slot.W != 800 {
-			t.Fatalf("partially revealed drawer: header=%+v surface=%+v slot=%+v", header, surface, slot)
+		tabBar, okTab := tt.Find("Sidebar Tab Bar")
+		playlistTab, okPL := tt.Find("Playlist")
+		if _, foundClose := tt.Find("Close Sidebar"); foundClose {
+			t.Fatal("did not expect a Close Sidebar button in the tab bar")
+		}
+		if !okTab || !okPL || tabBar.Y != 0 || playlistTab.Y != 0 || surface.X != slot.X || surface.W != SidebarDefaultWidth ||
+			slot.W <= 0 || slot.W >= surface.W || slot.X+slot.W != 1000 {
+			t.Fatalf("partially revealed drawer: tabBar=%+v playlistTab=%+v surface=%+v slot=%+v", tabBar, playlistTab, surface, slot)
 		}
 		tt.Advance(220 * time.Millisecond)
 
@@ -723,7 +794,7 @@ func TestSidebarAlignedHeaderAndImmediateDragResize(t *testing.T) {
 		tt.Frame()
 		stage, _ := tt.Find("Video Stage")
 		slot, _ = tt.Find("Sidebar Slot")
-		if stage.W != 380 || slot.X != stage.X+stage.W || slot.W != 420 {
+		if stage.W != 520 || slot.X != stage.X+stage.W || slot.W != 480 {
 			t.Fatalf("split lagged the pointer: stage=%+v slot=%+v", stage, slot)
 		}
 		tt.ReleaseButton(end, 0)
@@ -783,5 +854,215 @@ func TestUserChoosesPlaylistMetadataIndependently(t *testing.T) {
 				t.Fatalf("metadata-off playlist text = %v", tt.Texts())
 			}
 		})
+	}
+}
+
+func TestSidebarTabUnderlineGlidesAndBodyCrossfadesLikeVidBee(t *testing.T) {
+	cfg := openTestConfig(t)
+	ctrl := New(newTestCore(), cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.Show(beeui.SidebarTranscript)
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+			ctrl.RenderTrailing()
+		})
+	}, 960, 520)
+	t.Cleanup(tt.Close)
+	tt.Advance(300 * time.Millisecond)
+
+	underlineBounds := func() (minX, maxX int, count int) {
+		t.Helper()
+		bar, ok := tt.Find("Sidebar Tab Underline")
+		if !ok {
+			t.Fatal("Sidebar Tab Underline not found")
+		}
+		img := tt.Image()
+		y := int(bar.Y + bar.H/2)
+		minX = 1 << 30
+		maxX = -1
+		for x := int(bar.X); x < int(bar.X+bar.W); x++ {
+			px := img.RGBAAt(x, y)
+			if px.B > 180 && px.R < 130 {
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				count++
+			}
+		}
+		return minX, maxX, count
+	}
+
+	txRect, okTx := tt.Find("Transcript")
+	plRect, okPl := tt.Find("Playlist")
+	if !okTx || !okPl {
+		t.Fatalf("expected Transcript and Playlist tabs, got tx=%v pl=%v", okTx, okPl)
+	}
+
+	// 1. Initially snapped cleanly under Transcript tab with zero idle animations.
+	if tt.Animating() {
+		t.Fatal("expected zero idle animation ticks after initial sidebar settle")
+	}
+	txMin, txMax, txCnt := underlineBounds()
+	if txCnt == 0 || math.Abs(float64(txMin)-float64(txRect.X)) > 2 || math.Abs(float64(txMax)-float64(txRect.X+txRect.W)) > 2 {
+		t.Fatalf("initial underline span [%d,%d] (cnt=%d) did not align with Transcript tab %+v", txMin, txMax, txCnt, txRect)
+	}
+
+	// 2. Click Playlist tab -> continuous 200ms glide animation starts.
+	if err := tt.Click("Playlist"); err != nil {
+		t.Fatalf("Click Playlist tab: %v", err)
+	}
+	if !tt.Animating() {
+		t.Fatal("expected VidBee sliding underline & crossfade animation on tab switch")
+	}
+
+	// 3. Mid-flight (~100ms): underline center is strictly between Transcript and Playlist!
+	tt.Advance(100 * time.Millisecond)
+	midMin, midMax, midCnt := underlineBounds()
+	midCenter := float64(midMin+midMax) / 2
+	txCenter := float64(txRect.X + txRect.W/2)
+	plCenter := float64(plRect.X + plRect.W/2)
+	if midCnt == 0 || midCenter <= txCenter+2 || midCenter >= plCenter-2 {
+		t.Fatalf("expected gliding underline mid-flight strictly between Transcript (%.1f) and Playlist (%.1f), got [%d,%d] center=%.1f",
+			txCenter, plCenter, midMin, midMax, midCenter)
+	}
+
+	// 4. Settled (after 200ms): underline aligns flush with Playlist tab and animations go idle.
+	tt.Advance(160 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected zero idle animation ticks after tab switch settled")
+	}
+	plMin, plMax, plCnt := underlineBounds()
+	if plCnt == 0 || math.Abs(float64(plMin)-float64(plRect.X)) > 2 || math.Abs(float64(plMax)-float64(plRect.X+plRect.W)) > 2 {
+		t.Fatalf("settled underline span [%d,%d] (cnt=%d) did not align with Playlist tab %+v", plMin, plMax, plCnt, plRect)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+}
+
+func TestCollapsedSidebarExpandHandleHoverAndClick(t *testing.T) {
+	cfg := openTestConfig(t)
+	_ = cfg.Set(config.KeyDisableAnimations, true)
+	ctrl := New(newTestCore(), cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+
+	// Verify both paired Kubai Line chevron icons exist and differ cleanly.
+	rightIcon := sbIcon("chevron-right")
+	leftIcon := sbIcon("chevron-left")
+	if rightIcon == nil || leftIcon == nil || rightIcon == leftIcon {
+		t.Fatalf("expected distinct Kubai chevron-right and chevron-left icons, got right=%v left=%v", rightIcon, leftIcon)
+	}
+
+	stageClicks := 0
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().
+				Label("Video Stage").
+				Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Background(s.RGB(12, 12, 14))).
+				OnClick(func() { stageClicks++ })
+			ctrl.RenderTrailing()
+		})
+	}, 960, 520)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// 1. Collapsed & cursor not near right edge: expand handle is mounted but hidden & pass-through.
+	expRect, ok := tt.Find("Sidebar Expand Indicator")
+	if !ok {
+		t.Fatal("expected Sidebar Expand Indicator mounted when sidebar is collapsed")
+	}
+	if math.Abs(float64(expRect.W-collapseTabWidth)) > 1.5 || math.Abs(float64(expRect.H-collapseTabHeight)) > 1.5 {
+		t.Fatalf("unexpected collapsed expand tab size: %+v", expRect)
+	}
+	// Clicking on the hidden handle region passes straight through to Video Stage.
+	flushCenter := ui.Point{X: 960 - collapseTabWidth/2, Y: expRect.Y + expRect.H/2}
+	tt.ClickAt(flushCenter)
+	tt.Frame()
+	if ctrl.IsAnyShowing() {
+		t.Fatal("hidden collapsed expand handle must stay pass-through and not open sidebar")
+	}
+	if stageClicks != 1 {
+		t.Fatalf("expected click on hidden expand region to pass through to stage, stageClicks=%d", stageClicks)
+	}
+
+	// 2. Pointer moves near right edge -> expand handle glides flush against right edge with Kubai chevron-left (<).
+	ctrl.SetCollapsedEdgeHover(true, true)
+	tt.Advance(250 * time.Millisecond)
+
+	expRect, ok = tt.Find("Sidebar Expand Indicator")
+	if !ok {
+		t.Fatal("expected Sidebar Expand Indicator visible when edge-hovered")
+	}
+	if math.Abs(float64(expRect.X+expRect.W-960)) > 1.5 || math.Abs(float64(expRect.W-collapseTabWidth)) > 1.5 || math.Abs(float64(expRect.H-collapseTabHeight)) > 1.5 {
+		t.Fatalf("expected revealed expand tab flush with right edge X=938, got %+v", expRect)
+	}
+	tabCenter := ui.Point{X: expRect.X + expRect.W/2, Y: expRect.Y + expRect.H/2}
+
+	// Verify visible bright chevron pixels painted inside the tab box.
+	img := tt.Image()
+	brightPixels := 0
+	for y := int(expRect.Y) + 4; y < int(expRect.Y+expRect.H)-4; y++ {
+		for x := int(expRect.X) + 2; x < int(expRect.X+expRect.W)-2; x++ {
+			px := img.RGBAAt(x, y)
+			if px.R > 160 && px.G > 160 && px.B > 160 {
+				brightPixels++
+			}
+		}
+	}
+	if brightPixels == 0 {
+		t.Fatalf("expected visible Kubai chevron-left pixels inside revealed expand tab %+v", expRect)
+	}
+
+	// Optional visual snapshot dump for manual inspection.
+	if dumpDir := os.Getenv("BEEPLAYER_DUMP_SIDEBAR_DIR"); dumpDir != "" {
+		_ = os.MkdirAll(dumpDir, 0o755)
+		f, err := os.Create(filepath.Join(dumpDir, "05_collapsed_expand_tab.png"))
+		if err == nil {
+			_ = png.Encode(f, img)
+			_ = f.Close()
+		}
+	}
+
+	// 3. Hover handoff from stage onto the expand tab keeps it visible & clickable.
+	ctrl.SetCollapsedEdgeHover(false, false)
+	tt.MoveTo(tabCenter)
+	tt.Frame()
+	if tt.Cursor() != s.CursorPointer {
+		t.Fatalf("expected CursorPointer when hovering revealed expand tab, got %v", tt.Cursor())
+	}
+
+	// 4. Clicking the revealed expand tab opens the sidebar and swaps to the collapse handle (>).
+	tt.ClickAt(tabCenter)
+	tt.Frame()
+	if !ctrl.IsAnyShowing() {
+		t.Fatal("expected clicking Sidebar Expand Indicator to open sidebar")
+	}
+	if _, ok := tt.Find("Sidebar Resize Indicator"); !ok {
+		t.Fatal("expected Sidebar Resize Indicator (>) after expanding sidebar")
+	}
+	if _, ok := tt.Find("Sidebar Expand Indicator"); ok {
+		t.Fatal("expected Sidebar Expand Indicator (<) to unmount while sidebar is expanded")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
 	}
 }

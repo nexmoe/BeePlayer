@@ -1,6 +1,7 @@
 package player
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -11,9 +12,9 @@ import (
 func TestNativeVideoDisplayGeometry(t *testing.T) {
 	t.Run("user rotates crops and overrides the aspect of a video", func(t *testing.T) {
 		// Given a real libmpv player and a synthetic widescreen clip.
-		lib, err := mpv.LoadLibrary("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib")
+		lib, err := mpv.LoadLibrary("../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib")
 		if err != nil {
-			t.Skipf("IINA libmpv unavailable: %v", err)
+			t.Skipf("BeePlayer libmpv unavailable: %v", err)
 		}
 		core := NewCore(1, CoreDeps{
 			MPV:            mpv.NewNativeController(lib),

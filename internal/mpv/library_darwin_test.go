@@ -4,23 +4,74 @@ package mpv
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 	"unsafe"
 )
 
-func TestUserCanInitializeAndChangePlaybackProperties(t *testing.T) {
-	// Given the real libmpv distributed with IINA is installed.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA libmpv is not installed")
+func TestLibrarySearchPathsFindsDevBundleDepsFromRoot(t *testing.T) {
+	repo := t.TempDir()
+	platform := "darwin-" + runtime.GOARCH
+	deps := filepath.Join(repo, "deps", platform)
+	if err := os.MkdirAll(deps, 0755); err != nil {
+		t.Fatal(err)
+	}
+	exePath := filepath.Join(repo, ".mygo", "dev", platform, "BeePlayer Dev.app", "Contents", "MacOS", "BeePlayer Dev")
+	paths := librarySearchPaths(nil, exePath, "/")
+	want := filepath.Join(deps, "libmpv.2.dylib")
+	if index := slices.Index(paths, want); index < 0 || index >= slices.Index(paths, "/opt/homebrew/lib/libmpv.2.dylib") {
+		t.Fatalf("expected %s before system libraries in %v", want, paths)
+	}
+}
+
+func TestLoadLibraryFindsRepositoryLibmpvWithoutOverride(t *testing.T) {
+	fixture := filepath.Join("..", "..", "deps", "darwin-"+runtime.GOARCH, "libmpv.2.dylib")
+	if _, err := os.Stat(fixture); os.IsNotExist(err) {
+		t.Skipf("build the LGPL test library: %v", err)
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	lib, err := LoadLibrary(path)
+	t.Setenv("BEEPLAYER_MPV_LIB", "")
+	if err := os.Unsetenv("BEEPLAYER_MPV_LIB"); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := LoadLibrary()
 	if err != nil {
 		t.Fatal(err)
 	}
+	if version := lib.ClientAPIVersion(); version == 0 {
+		t.Fatal("mpv_client_api_version returned zero")
+	}
+}
+
+func loadTestLibrary(t *testing.T) *Library {
+	t.Helper()
+	path := os.Getenv("BEEPLAYER_MPV_LIB")
+	if path == "" {
+		path = filepath.Join("..", "..", "deps", "darwin-"+runtime.GOARCH, "libmpv.2.dylib")
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			t.Skipf("build the LGPL test library or set BEEPLAYER_MPV_LIB: %v", err)
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := openLibrary(path)
+	if err != nil {
+		t.Fatalf("load test fixture %s: %v", path, err)
+	}
+	return lib
+}
+
+func TestUserCanInitializeAndChangePlaybackProperties(t *testing.T) {
+	// Given the locally built libmpv.
+	lib := loadTestLibrary(t)
 	h := lib.Create()
 	if h == 0 {
 		t.Fatal("mpv_create returned null")
@@ -52,18 +103,9 @@ func TestUserCanInitializeAndChangePlaybackProperties(t *testing.T) {
 
 func TestUserCanObserveAndControlARealPlayer(t *testing.T) {
 	// Given a real libmpv player and a subscription to playback changes.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA is not installed")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	lib, err := LoadLibrary(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lib := loadTestLibrary(t)
 	c := NewNativeController(lib)
-	if err = c.Start(); err != nil {
+	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer c.Shutdown()
@@ -74,34 +116,34 @@ func TestUserCanObserveAndControlARealPlayer(t *testing.T) {
 		default:
 		}
 	})
-	if err = c.ObserveProperties(); err != nil {
+	if err := c.ObserveProperties(); err != nil {
 		t.Fatal(err)
 	}
 	// When the user pauses and changes the speed, those values are readable and
 	// the player reports the changed property through its event stream.
-	if err = c.SetFlag("pause", true); err != nil {
+	if err := c.SetFlag("pause", true); err != nil {
 		t.Fatal(err)
 	}
-	if err = c.SetDouble("speed", 1.5); err != nil {
+	if err := c.SetDouble("speed", 1.5); err != nil {
 		t.Fatal(err)
 	}
 	got, err := c.GetDouble("speed")
 	if err != nil || got != 1.5 {
 		t.Fatalf("speed %v, err %v", got, err)
 	}
-	if err = c.SetInt("video-rotate", 90); err != nil {
+	if err := c.SetInt("video-rotate", 90); err != nil {
 		t.Fatal(err)
 	}
 	if v, e := c.GetInt("video-rotate"); e != nil || v != 90 {
 		t.Fatalf("video rotate: %d, %v", v, e)
 	}
-	if err = c.SetString("loop-file", "inf"); err != nil {
+	if err := c.SetString("loop-file", "inf"); err != nil {
 		t.Fatal(err)
 	}
 	if v, e := c.GetString("loop-file"); e != nil || v != "inf" {
 		t.Fatalf("loop-file: %q, %v", v, e)
 	}
-	if err = c.SetNode("vf", []any{}); err != nil {
+	if err := c.SetNode("vf", []any{}); err != nil {
 		t.Fatal(err)
 	}
 	filters, err := c.GetNode("vf")
@@ -126,33 +168,15 @@ func TestUserCanObserveAndControlARealPlayer(t *testing.T) {
 }
 
 func TestUserCanControlTheRealPlayerWithTheHeadlessContract(t *testing.T) {
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA is not installed")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	lib, err := LoadLibrary(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lib := loadTestLibrary(t)
 	playerContract(t, NewNativeController(lib))
 }
 
 func TestUserCanPauseAndContinueAnOnLoadHook(t *testing.T) {
 	// Given a real player with an on-load hook registered by an owner.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA is not installed")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	lib, err := LoadLibrary(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lib := loadTestLibrary(t)
 	c := NewNativeController(lib)
-	if err = c.Start(); err != nil {
+	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer c.Shutdown()
@@ -179,7 +203,7 @@ func TestUserCanPauseAndContinueAnOnLoadHook(t *testing.T) {
 		default:
 		}
 	})
-	if err = c.LoadFile("av://lavfi:color=c=red:s=16x16:r=1"); err != nil {
+	if err := c.LoadFile("av://lavfi:color=c=red:s=16x16:r=1"); err != nil {
 		t.Fatal(err)
 	}
 	timer := time.NewTimer(5 * time.Second)
@@ -208,10 +232,7 @@ func TestUserCanPauseAndContinueAnOnLoadHook(t *testing.T) {
 func TestUserCanSetInitializationOnlyOptions(t *testing.T) {
 	// Given the real libmpv and an initialization-only option, when the player
 	// starts, then the configured value is accepted before initialization.
-	lib, err := LoadLibrary("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib")
-	if err != nil {
-		t.Skipf("IINA libmpv unavailable: %v", err)
-	}
+	lib := loadTestLibrary(t)
 	c := NewNativeController(lib)
 	if err := c.SetPreInitOptions(map[string]string{"config": "no", "volume": "27"}); err != nil {
 		t.Fatal(err)
@@ -232,10 +253,7 @@ func TestUserCanSetInitializationOnlyOptions(t *testing.T) {
 func TestUserReceivesErrorForInvalidInitializationOption(t *testing.T) {
 	// Given an invalid mpv option, when a user starts a real player, then startup
 	// reports the option error rather than silently ignoring it.
-	lib, err := LoadLibrary("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib")
-	if err != nil {
-		t.Skipf("IINA libmpv unavailable: %v", err)
-	}
+	lib := loadTestLibrary(t)
 	c := NewNativeController(lib)
 	if err := c.SetPreInitOptions(map[string]string{"beeplayer-nonexistent-option": "yes"}); err != nil {
 		t.Fatal(err)
@@ -245,4 +263,30 @@ func TestUserReceivesErrorForInvalidInitializationOption(t *testing.T) {
 		t.Fatal("invalid mpv option accepted")
 	}
 	c.Shutdown()
+}
+
+func TestOptionalInitializationOptionsOnlySkipMissingDefaults(t *testing.T) {
+	lib := loadTestLibrary(t)
+	const missing = "beeplayer-nonexistent-option"
+	for _, tc := range []struct {
+		name     string
+		explicit map[string]string
+		optional map[string]string
+		wantErr  bool
+	}{
+		{"missing optional default", nil, map[string]string{missing: "yes"}, false},
+		{"explicit option overrides optional default", map[string]string{missing: "yes"}, map[string]string{missing: "no"}, true},
+		{"invalid value for optional default", nil, map[string]string{"volume": "invalid"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewNativeController(lib)
+			t.Cleanup(c.Shutdown)
+			if err := c.SetPreInitOptionsWithOptional(tc.explicit, tc.optional); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Start(); (err != nil) != tc.wantErr {
+				t.Fatalf("Start error = %v, want error: %t", err, tc.wantErr)
+			}
+		})
+	}
 }

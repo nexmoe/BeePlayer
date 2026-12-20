@@ -13,6 +13,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
 var (
@@ -51,19 +53,23 @@ var (
 	}
 )
 
-// Stable page identifiers matching BeePlayer's 11 settings pages.
+// Stable page identifiers matching BeePlayer's 14 settings pages.
 const (
-	PageGeneral     = "general"
-	PageUI          = "ui"
-	PageVideo       = "video"
-	PageAudio       = "audio"
-	PageSubtitles   = "subtitles"
-	PageNetwork     = "network"
-	PageControl     = "control"
-	PageKeyBindings = "keybindings"
-	PageAdvanced    = "advanced"
-	PagePlugin      = "plugin"
-	PageUtilities   = "utilities"
+	PageGeneral      = "general"
+	PagePlayback     = "playback"
+	PageUI           = "ui"
+	PageVideo        = "video"
+	PageAudio        = "audio"
+	PageSubtitles    = "subtitles"
+	PageControl      = "control"
+	PageKeyBindings  = "keybindings"
+	PageStorage      = "storage"
+	PageAssociations = "associations"
+	PageNetwork      = "network"
+	PagePlugin       = "plugin"
+	PageAdvanced     = "advanced"
+	PageUtilities    = "utilities"
+	PageAbout        = "about"
 )
 
 // kubaiColors captures the exact icons.kubai.design light and dark studio palette.
@@ -109,6 +115,7 @@ type kubaiColors struct {
 	// Semantic & accent tokens
 	brand    s.Color // --brand (#5393FF)
 	positive s.Color // --positive (#00BB7F)
+	warning  s.Color // --warning / stars amber
 	danger   s.Color // --destructive
 	ring     s.Color // --ring
 	shadow   s.Color
@@ -151,8 +158,9 @@ var (
 		wellBorder:      s.Hex("#E5E5E5"),
 		wellHoverBorder: s.Hex("#CCCCCC"),
 
-		brand:    s.Hex("#5393FF"),
+		brand:    theme.BrandBlue,
 		positive: s.Hex("#00BB7F"),
+		warning:  s.Hex("#D97706"),
 		danger:   s.Hex("#E40014"),
 		ring:     s.Hex("#A1A1A1"),
 		shadow:   s.RGBA(0, 0, 0, 0.06),
@@ -194,8 +202,9 @@ var (
 		wellBorder:      s.RGBA(255, 255, 255, 0.14),
 		wellHoverBorder: s.RGBA(255, 255, 255, 0.24),
 
-		brand:    s.Hex("#5393FF"),
+		brand:    theme.BrandBlue,
 		positive: s.Hex("#00BB7F"),
+		warning:  s.Hex("#F59E0B"),
 		danger:   s.Hex("#FF6568"),
 		ring:     s.Hex("#737373"),
 		shadow:   s.RGBA(0, 0, 0, 0.40),
@@ -212,8 +221,8 @@ var (
 		Text:            kubaiLightColors.textPrimary,
 		TextMuted:       kubaiLightColors.textSecondary,
 		Accent:          kubaiLightColors.brand,
-		AccentHover:     s.Hex("#3B82F6"),
-		AccentPressed:   s.Hex("#2563EB"),
+		AccentHover:     theme.BrandBlueDeep,
+		AccentPressed:   theme.BrandBluePressed,
 		AccentText:      s.Hex("#FFFFFF"),
 		InactiveAccent:  s.Hex("#A1A1A1"),
 		Danger:          kubaiLightColors.danger,
@@ -243,8 +252,8 @@ var (
 		Text:            kubaiDarkColors.textPrimary,
 		TextMuted:       kubaiDarkColors.textSecondary,
 		Accent:          kubaiDarkColors.brand,
-		AccentHover:     s.Hex("#6BA4FF"),
-		AccentPressed:   s.Hex("#3B82F6"),
+		AccentHover:     theme.BrandBlueLight,
+		AccentPressed:   theme.BrandBlueDeep,
 		AccentText:      s.Hex("#FFFFFF"),
 		InactiveAccent:  s.Hex("#525252"),
 		Danger:          kubaiDarkColors.danger,
@@ -501,6 +510,7 @@ type SearchEntry struct {
 	PageID      string
 	PageTitle   string
 	PageIcon    string
+	SectionID   string
 	Section     string
 	Title       string
 	Description string
@@ -535,6 +545,7 @@ func (idx *SearchIndex) collectItem(p *Page, sec *Section, item *Item) {
 			PageID:      p.ID,
 			PageTitle:   p.Title,
 			PageIcon:    p.Icon,
+			SectionID:   sec.ID,
 			Section:     sec.Title,
 			Title:       item.Title,
 			Description: item.Description,
@@ -644,16 +655,18 @@ type Page struct {
 	ID              string
 	Title           string
 	Icon            string
+	Group           string
 	ShowSubSections bool
 	Sections        []*Section
 }
 
 // Section represents a titled group of settings cards within a page.
 type Section struct {
-	ID       string
-	Title    string
-	Items    []*Item
-	Disabled func() bool
+	ID        string
+	Title     string
+	Items     []*Item
+	Disabled  func() bool
+	Frameless bool
 }
 
 // Item represents one declarative row or block inside a Section.
@@ -665,12 +678,20 @@ type Item struct {
 	PrefKey     config.Key
 	Children    []*Item
 	IsCardBreak bool
+	fullWidth   bool
 	Render      func(rc *renderCtx)
 }
 
 // WithIcon attaches a crisp Kubai line icon to a settings row.
 func (it *Item) WithIcon(icon string) *Item {
 	it.Icon = icon
+	return it
+}
+
+// WithFullWidth lets a CustomRow's body span the full inner card width (e.g. wide tables)
+// instead of indenting to align with the row's text rail.
+func (it *Item) WithFullWidth() *Item {
+	it.fullWidth = true
 	return it
 }
 
@@ -753,6 +774,7 @@ func bindPref[T comparable](cfg *config.Store, key config.Key, read func() T, wr
 		return sig
 	}
 	var syncing atomic.Bool
+	initialized := false
 	dispatch := uiDispatcher()
 	unsub := cfg.Subscribe(key, func(config.Key, any) {
 		if syncing.Load() {
@@ -767,6 +789,10 @@ func bindPref[T comparable](cfg *config.Store, key config.Key, read func() T, wr
 	})
 	ui.OnCleanup(unsub)
 	ui.Watch(sig.Get, func(v, _ T) {
+		if !initialized {
+			initialized = true
+			return
+		}
 		if syncing.Load() {
 			return
 		}
@@ -813,6 +839,14 @@ func renderCardIconSlot(icon, title string) {
 }
 
 func renderRowShell(rc *renderCtx, icon, title, desc string, key config.Key, control func()) {
+	var descFn func() string
+	if desc != "" {
+		descFn = func() string { return desc }
+	}
+	renderRowShellDyn(rc, icon, title, descFn, key, control)
+}
+
+func renderRowShellDyn(rc *renderCtx, icon, title string, descFn func() string, key config.Key, control func()) {
 	leftPad := settingsCardPadX
 	if rc.indent {
 		leftPad = rc.nestedLeftInset()
@@ -848,14 +882,16 @@ func renderRowShell(rc *renderCtx, icon, title, desc string, key config.Key, con
 					return s.TextColor(rc.sc().textPrimary)
 				}),
 			)
-			if desc != "" {
-				ui.Text(desc).Style(
-					s.FontSize(11.5),
-					s.LineHeight(1.4),
-					s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textSecondary)
-					}),
-				)
+			if descFn != nil {
+				ui.Show(func() bool { return descFn() != "" }, func() {
+					ui.Text(descFn).Style(
+						s.FontSize(11.5),
+						s.LineHeight(1.4),
+						s.Dynamic(func() s.Attr {
+							return s.TextColor(rc.sc().textSecondary)
+						}),
+					)
+				})
 			}
 		})
 
@@ -1165,7 +1201,7 @@ func PathChooserRow(cfg *config.Store, key config.Key, title, desc string, choos
 		)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
 			inp := ui.TextInput(sig).Label(title).Style(s.Width(186), kubaiInputStyle(rc.sc))
-			btn := ui.Button("Choose…").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
+			btn := ui.Button(i18n.T("common.choose")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				go func() {
 					var parent *mygo.Window
 					if winFn != nil {
@@ -1307,7 +1343,44 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 	return it
 }
 
+// InlineRow creates a standard single-line settings row with custom trailing controls
+// aligned to the exact same icon, text, and right-edge rails as SwitchRow and ActionRow.
+func InlineRow(title, desc string, control func(rc *renderCtx), keywords ...string) *Item {
+	it := &Item{
+		Title:       title,
+		Description: desc,
+		Keywords:    keywords,
+	}
+	it.Render = func(rc *renderCtx) {
+		renderRowShell(rc, it.Icon, title, desc, "", func() {
+			if control != nil {
+				control(rc)
+			}
+		})
+	}
+	return it
+}
+
+// InlineRowDyn is like InlineRow with a reactive description function while keeping
+// the static desc indexed for settings search.
+func InlineRowDyn(title, desc string, descFn func() string, control func(rc *renderCtx), keywords ...string) *Item {
+	it := &Item{
+		Title:       title,
+		Description: desc,
+		Keywords:    keywords,
+	}
+	it.Render = func(rc *renderCtx) {
+		renderRowShellDyn(rc, it.Icon, title, descFn, "", func() {
+			if control != nil {
+				control(rc)
+			}
+		})
+	}
+	return it
+}
+
 // CustomRow wraps bespoke UI inside the declarative section card structure while participating in search.
+// When the row sits inside an icon-column card, the custom body aligns to the card's text rail unless WithFullWidth is set.
 func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...string) *Item {
 	it := &Item{
 		Title:       title,
@@ -1328,7 +1401,7 @@ func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...strin
 			}),
 		).Children(func() {
 			if title != "" {
-				ui.Row().Style(s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
 					if it.Icon != "" || rc.iconColumn {
 						renderCardIconSlot(it.Icon, title)
 					}
@@ -1345,7 +1418,16 @@ func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...strin
 				})
 			}
 			if render != nil {
-				render(rc)
+				if title != "" && !it.fullWidth && (it.Icon != "" || rc.iconColumn) {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Padding(0, 0, 0, settingsCardIconBoxSize+settingsCardIconGap),
+					).Children(func() {
+						render(rc)
+					})
+				} else {
+					render(rc)
+				}
 			}
 		})
 	}

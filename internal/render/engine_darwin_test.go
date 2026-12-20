@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image/color"
 	"os"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -20,10 +21,10 @@ import (
 )
 
 func TestUserCanRenderAFrameWithInstalledLibmpv(t *testing.T) {
-	// Given IINA's real libmpv and an initialized controller.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	// Given BeePlayer's bundled libmpv and an initialized controller.
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA is not installed")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -69,9 +70,9 @@ func TestUserSeesVideoUpright(t *testing.T) {
 	for _, backend := range []string{"CGL/IOSurface", "software"} {
 		t.Run("user sees red above blue with "+backend, func(t *testing.T) {
 			// Given libmpv and a clip with a red top half and blue bottom half.
-			const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+			const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 			if _, err := os.Stat(path); os.IsNotExist(err) {
-				t.Skip("IINA is not installed")
+				t.Skip("BeePlayer libmpv unavailable")
 			} else if err != nil {
 				t.Fatal(err)
 			}
@@ -162,9 +163,9 @@ func TestUserSeesVideoUpright(t *testing.T) {
 
 func TestUserCanShutdownPlayerBeforeClosingVideoView(t *testing.T) {
 	// Given a player with an attached native render context.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA is not installed")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -199,9 +200,9 @@ func TestUserCanShutdownPlayerBeforeClosingVideoView(t *testing.T) {
 
 func TestUserCanCloseViewAndPlayerAtTheSameTime(t *testing.T) {
 	// Given a player and its attached rendering view.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA is not installed")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -235,9 +236,9 @@ func TestUserCanCloseViewAndPlayerAtTheSameTime(t *testing.T) {
 
 func TestUserGetsResponsiveFramesWhenRenderingRepeatedly(t *testing.T) {
 	// Given a native IOSurface player that has already drawn a frame.
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("IINA is not installed")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +401,7 @@ func holdHDRPool(t *testing.T, e *MPVRenderEngine) func() {
 
 func offscreenEngine(t *testing.T) (*mpv.Controller, *MPVRenderEngine) {
 	t.Helper()
-	const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		t.Skip("IINA's libmpv is unavailable")
 	}

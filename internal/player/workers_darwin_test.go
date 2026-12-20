@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -17,9 +18,9 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
-func TestUserGetsRetinaTimelineWithSavedWidth(t *testing.T) {
-	for _, tc := range []struct{ saved, width int }{{120, 640}, {240, 640}, {360, 720}, {480, 768}} {
-		t.Run("user opens HD video with a saved width of "+strconv.Itoa(tc.saved), func(t *testing.T) {
+func TestThumbnailRetinaTimelineIgnoresSavedWidth(t *testing.T) {
+	for _, saved := range []int{120, 240, 360, 480} {
+		t.Run("user opens HD video with a saved width of "+strconv.Itoa(saved), func(t *testing.T) {
 			// Given a saved preview width and a real 1080p clip with null video and audio outputs.
 			dir := t.TempDir()
 			m := behaviorTestManager(t)
@@ -27,7 +28,10 @@ func TestUserGetsRetinaTimelineWithSavedWidth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := prefs.Set(config.KeyThumbnailWidth, tc.saved); err != nil {
+			if err := prefs.Set(config.KeyThumbnailWidth, saved); err != nil {
+				t.Fatal(err)
+			}
+			if err := prefs.Set(config.KeyEnableThumbnailPreview, false); err != nil {
 				t.Fatal(err)
 			}
 			m.Deps.Config, err = config.OpenStore(filepath.Join(dir, "preferences.json"))
@@ -48,13 +52,13 @@ func TestUserGetsRetinaTimelineWithSavedWidth(t *testing.T) {
 			}
 			waitBehavior(t, c, func(s Snapshot) bool { return s.ThumbnailsProgress == 1 })
 			// Then scrubbing returns a Retina bitmap even with an old saved width.
-			wantHeight := (tc.width * 9 / 32) * 2
+			const wantWidth, wantHeight = 640, 360
 			got := c.Info.ThumbnailAt(0)
-			if got == nil || got.Width != tc.width || got.Height != wantHeight || len(got.RGBA) != tc.width*wantHeight*4 {
+			if got == nil || got.Width != wantWidth || got.Height != wantHeight || len(got.RGBA) != wantWidth*wantHeight*4 {
 				if got == nil {
 					t.Fatal("missing timeline preview")
 				}
-				t.Fatalf("preview=%dx%d (%d bytes), want %dx%d", got.Width, got.Height, len(got.RGBA), tc.width, wantHeight)
+				t.Fatalf("preview=%dx%d (%d bytes), want %dx%d", got.Width, got.Height, len(got.RGBA), wantWidth, wantHeight)
 			}
 		})
 	}
@@ -62,9 +66,9 @@ func TestUserGetsRetinaTimelineWithSavedWidth(t *testing.T) {
 
 func TestUserGetsLocalSubtitlesAndTimelinePreviews(t *testing.T) {
 	// Given two local episodes, an external subtitle, real FFmpeg and libmpv.
-	const libpath = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const libpath = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(libpath); os.IsNotExist(err) {
-		t.Skip("IINA libmpv unavailable")
+		t.Skip("BeePlayer libmpv unavailable")
 	} else if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +175,7 @@ func TestUserGetsLocalSubtitlesAndTimelinePreviews(t *testing.T) {
 func TestUserDoesNotSeeOldPreviewsAfterSwitchingFiles(t *testing.T) {
 	t.Run("user switches videos while previews are being generated", func(t *testing.T) {
 		// Given two differently colored videos and the real mpv and FFmpeg.
-		lib, err := mpv.LoadLibrary("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib")
+		lib, err := mpv.LoadLibrary("../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib")
 		if err != nil {
 			t.Skipf("libmpv unavailable: %v", err)
 		}

@@ -21,6 +21,8 @@ import (
 	"github.com/egoist/mygo/protocol"
 	s "github.com/egoist/mygo/style"
 	mygoui "github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
@@ -594,7 +596,7 @@ func (u *pluginUtilityHost) Ask(title, message string) (bool, error) {
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Title:         title,
 		Message:       message,
-		Buttons:       []string{"OK", "Cancel"},
+		Buttons:       []string{i18n.T("common.ok"), i18n.T("common.cancel")},
 		DefaultButton: 0,
 		CancelButton:  1,
 	})
@@ -611,7 +613,7 @@ func (u *pluginUtilityHost) Prompt(title, message string) (string, error) {
 	_, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Title:   title,
 		Message: message,
-		Buttons: []string{"OK"},
+		Buttons: []string{i18n.T("common.ok")},
 	})
 	return "", err
 }
@@ -648,7 +650,12 @@ func (u *pluginUtilityHost) OpenExternal(raw string) error {
 }
 
 func (u *pluginUtilityHost) PreferredLocalizations() []string {
-	if u.app.uiReady {
+	if u.app != nil && u.app.Config != nil {
+		if choice := i18n.NormalizeChoice(u.app.Config.String(config.KeyAppLanguage)); choice != i18n.LangSystem {
+			return []string{choice}
+		}
+	}
+	if u.app != nil && u.app.uiReady {
 		if loc := mygo.App.Locale(); loc != "" {
 			return []string{loc}
 		}

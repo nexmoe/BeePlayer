@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/apptest"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
@@ -78,6 +79,9 @@ const nativePluginTest = "BEEPLAYER_NATIVE_PLUGIN_E2E"
 
 // Launch the real MyGo event loop on the process's main thread.
 func TestMain(m *testing.M) {
+	if os.Getenv(storageDesktopTest) == "1" {
+		os.Exit(apptest.Run(m))
+	}
 	if os.Getenv(nativePluginTest) != "1" {
 		os.Exit(m.Run())
 	}
@@ -101,10 +105,10 @@ func TestCommunityPluginE2E(t *testing.T) {
 	const ytdl = "io.iina.ytdl"
 	const opensub = "io.iina.opensub"
 	const companion = "org.beeplayer.plugin-integration"
-	libPath := iina + "/Frameworks/libmpv.2.dylib"
+	useBundledLibMPV(t)
 	ytdlPackage := iina + "/Resources/plugins/iina-plugin-ytdl-0.9.10.iinaplgz"
 	subPackage := iina + "/Resources/plugins/iina-plugin-opensub-0.9.6.iinaplgz"
-	for _, path := range []string{libPath, ytdlPackage, subPackage, iina + "/MacOS/youtube-dl"} {
+	for _, path := range []string{ytdlPackage, subPackage, iina + "/MacOS/youtube-dl"} {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			t.Skipf("IINA integration dependency unavailable: %s", path)
 		} else if err != nil {
@@ -127,7 +131,7 @@ func TestCommunityPluginE2E(t *testing.T) {
 	t.Run("user plays online media and downloads subtitles with IINA plugins", func(t *testing.T) {
 		// Given official IINA packages, libmpv and a local media/subtitle service.
 		t.Setenv("PATH", iina+"/MacOS"+string(os.PathListSeparator)+os.Getenv("PATH"))
-		lib, err := mpv.LoadLibrary(libPath)
+		lib, err := mpv.LoadLibrary()
 		checkPluginE2E(t, err)
 		a, err := NewApplication(t.TempDir())
 		checkPluginE2E(t, err)
@@ -138,7 +142,7 @@ func TestCommunityPluginE2E(t *testing.T) {
 		checkPluginE2E(t, a.Config.Set(config.KeyYtdlEnabled, false))
 		a.Actions.RenderPluginOverlay = a.renderPluginOverlays
 		a.uiReady = true
-		core := a.Players.NewPlayerCoreWithOptions(map[string]string{"ao": "null", "pause": "yes", "ytdl": "no"})
+		core := a.Players.NewPlayerCoreWithOptions(map[string]string{"ao": "null", "pause": "yes"})
 		var session *PlayerSession
 		mygo.RunOnMain(func() {
 			session = a.session(core)

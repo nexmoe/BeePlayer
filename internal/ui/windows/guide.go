@@ -1,13 +1,13 @@
 package windows
 
 import (
-	"fmt"
 	"sync"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -63,10 +63,56 @@ var DefaultGuidePages = []GuidePage{
 	},
 }
 
+func defaultGuidePages() []GuidePage {
+	return []GuidePage{
+		{
+			Icon:        "play",
+			Title:       i18n.T("win.guide.page1.title"),
+			Description: i18n.T("win.guide.page1.desc"),
+			Highlights: []string{
+				i18n.T("win.guide.page1.h1"),
+				i18n.T("win.guide.page1.h2"),
+				i18n.T("win.guide.page1.h3"),
+			},
+		},
+		{
+			Icon:        "layout",
+			Title:       i18n.T("win.guide.page2.title"),
+			Description: i18n.T("win.guide.page2.desc"),
+			Highlights: []string{
+				i18n.T("win.guide.page2.h1"),
+				i18n.T("win.guide.page2.h2"),
+				i18n.T("win.guide.page2.h3"),
+			},
+		},
+		{
+			Icon:        "music",
+			Title:       i18n.T("win.guide.page3.title"),
+			Description: i18n.T("win.guide.page3.desc"),
+			Highlights: []string{
+				i18n.T("win.guide.page3.h1"),
+				i18n.T("win.guide.page3.h2"),
+				i18n.T("win.guide.page3.h3"),
+			},
+		},
+		{
+			Icon:        "plugins",
+			Title:       i18n.T("win.guide.page4.title"),
+			Description: i18n.T("win.guide.page4.desc"),
+			Highlights: []string{
+				i18n.T("win.guide.page4.h1"),
+				i18n.T("win.guide.page4.h2"),
+				i18n.T("win.guide.page4.h3"),
+			},
+		},
+	}
+}
+
 // GuideWindow implements IINA's GuideWindowController first-run / release highlights guide.
 type GuideWindow struct {
-	cfg   *config.Store
-	pages []GuidePage
+	cfg         *config.Store
+	pages       []GuidePage
+	customPages bool
 
 	OnFinish func()
 
@@ -78,13 +124,15 @@ type GuideWindow struct {
 
 // NewGuideWindow creates a multi-page onboarding / release highlights guide window.
 func NewGuideWindow(cfg *config.Store, pages ...GuidePage) *GuideWindow {
-	if len(pages) == 0 {
+	custom := len(pages) > 0
+	if !custom {
 		pages = DefaultGuidePages
 	}
 	return &GuideWindow{
-		cfg:     cfg,
-		pages:   pages,
-		pageIdx: ui.NewSignal(0),
+		cfg:         cfg,
+		pages:       pages,
+		customPages: custom,
+		pageIdx:     ui.NewSignal(0),
 	}
 }
 
@@ -127,7 +175,7 @@ func (w *GuideWindow) Show() *mygo.Window {
 		return win
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:         "What's New in BeePlayer",
+		Title:         i18n.T("win.guide.title"),
 		Width:         560,
 		Height:        420,
 		DisableResize: true,
@@ -165,6 +213,16 @@ func (w *GuideWindow) IsOpen() bool {
 	return w.win != nil && !w.win.IsDestroyed()
 }
 
+// UpdateTitle updates the native Guide window title to match the active locale.
+func (w *GuideWindow) UpdateTitle() {
+	w.mu.Lock()
+	win := w.win
+	w.mu.Unlock()
+	if win != nil && !win.IsDestroyed() {
+		win.SetTitle(i18n.T("win.guide.title"))
+	}
+}
+
 // View builds the native MyGo multi-page guide UI.
 func (w *GuideWindow) View() {
 	p := resolvePalette(w.cfg)
@@ -173,11 +231,15 @@ func (w *GuideWindow) View() {
 		Style(s.Of(windowRootStyle(w.cfg), s.Padding(24), s.Gap(16))).
 		Children(func() {
 			ui.Dynamic(func() {
+				pages := w.pages
+				if !w.customPages {
+					pages = defaultGuidePages()
+				}
 				idx := w.pageIdx.Get()
-				if idx < 0 || idx >= len(w.pages) {
+				if idx < 0 || idx >= len(pages) {
 					return
 				}
-				page := w.pages[idx]
+				page := pages[idx]
 				ui.Column().Style(s.Grow(1), s.Gap(12), s.Align(s.Center)).Children(func() {
 					ui.Box().
 						Style(s.Of(
@@ -208,7 +270,7 @@ func (w *GuideWindow) View() {
 
 			// Page indicators + navigation buttons
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Button("Back").
+				ui.Button(i18n.T("common.back")).
 					Disabled(func() bool { return w.pageIdx.Get() == 0 }).
 					OnClick(w.Prev)
 
@@ -217,7 +279,7 @@ func (w *GuideWindow) View() {
 					for i := range w.pages {
 						pageNum := i
 						ui.ButtonBase().
-							Label(fmt.Sprintf("Page %d", pageNum+1)).
+							Label(i18n.Tf("win.guide.pageIndicator", map[string]any{"number": pageNum + 1})).
 							Style(s.Dynamic(func() s.Attr {
 								active := w.pageIdx.Get() == pageNum
 								bg := p.BorderStrong
@@ -233,9 +295,9 @@ func (w *GuideWindow) View() {
 				})
 
 				ui.Show(func() bool { return w.pageIdx.Get()+1 < len(w.pages) }, func() {
-					ui.PrimaryButton("Next").OnClick(w.Next)
+					ui.PrimaryButton(i18n.T("common.next")).OnClick(w.Next)
 				}, func() {
-					ui.PrimaryButton("Get Started").OnClick(w.Finish)
+					ui.PrimaryButton(i18n.T("win.guide.getStarted")).OnClick(w.Finish)
 				})
 			})
 		})

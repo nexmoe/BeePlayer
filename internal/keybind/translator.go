@@ -1,6 +1,10 @@
 package keybind
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/i18n"
+)
 
 var commandPrefixes = map[string]bool{
 	"no-osd": true, "osd-auto": true, "osd-bar": true, "osd-msg": true, "osd-msg-bar": true,
@@ -8,7 +12,7 @@ var commandPrefixes = map[string]bool{
 	"async": true, "sync": true,
 }
 
-// TranslateAction produces the English description used in a shortcut editor.
+// TranslateAction produces the localized description used in a shortcut editor.
 func TranslateAction(m KeyMapping) string {
 	var tokens []actionToken
 	if m.RawAction != "" {
@@ -47,14 +51,14 @@ func translateCommand(args []string, iina bool) string {
 	}
 	name := args[0]
 	if iina {
-		if label, ok := iinaLabels[name]; ok {
-			return label
+		if key, ok := iinaLabelKeys[name]; ok {
+			return i18n.T(key)
 		}
 		return strings.Join(args, " ")
 	}
 
 	if len(args) > 1 {
-		property := labelFor(propertyLabels, args[1])
+		property := labelForKey(propertyLabelKeys, args[1])
 		value := ""
 		if len(args) > 2 {
 			value = args[2]
@@ -62,7 +66,14 @@ func translateCommand(args []string, iina bool) string {
 		switch name {
 		case "set":
 			if len(args) > 2 {
-				return "Set " + property + " to " + labelFor(map[string]string{"yes": "Yes", "no": "No"}, value)
+				val := value
+				switch value {
+				case "yes":
+					val = i18n.T("common.yes")
+				case "no":
+					val = i18n.T("common.no")
+				}
+				return i18n.Tf("keybind.fmt.set", map[string]any{"property": property, "value": val})
 			}
 		case "add":
 			if value == "" {
@@ -74,41 +85,44 @@ func translateCommand(args []string, iina bool) string {
 			return property + " " + value
 		case "multiply":
 			if value != "" {
-				return "Multiply " + property + " by " + value + "x"
+				return i18n.Tf("keybind.fmt.multiply", map[string]any{"property": property, "value": value})
 			}
 		case "cycle":
 			if value == "down" {
-				return "Cycle " + property + " Downwards"
+				return i18n.Tf("keybind.fmt.cycleDown", map[string]any{"property": property})
 			}
-			return "Cycle " + property
+			return i18n.Tf("keybind.fmt.cycle", map[string]any{"property": property})
 		case "cycle-values":
 			if len(args) > 2 {
-				return "Cycle " + property + " in (" + strings.Join(args[2:], " ") + ")"
+				return i18n.Tf("keybind.fmt.cycleValues", map[string]any{
+					"property": property,
+					"values":   strings.Join(args[2:], " "),
+				})
 			}
 		case "seek":
 			return translateSeek(args[1], args[2:])
 		case "sub-seek":
 			switch args[1] {
 			case "1":
-				return "Seek to next subtitle"
+				return i18n.T("keybind.fmt.subSeekNext")
 			case "-1":
-				return "Seek to previous subtitle"
+				return i18n.T("keybind.fmt.subSeekPrev")
 			}
 		}
 	}
-	label := labelFor(commandLabels, name)
+	label := labelForKey(commandLabelKeys, name)
 	return strings.Join(append([]string{label}, args[1:]...), " ")
 }
 
-func labelFor(labels map[string]string, key string) string {
-	if label, ok := labels[key]; ok {
-		return label
+func labelForKey(keys map[string]string, name string) string {
+	if key, ok := keys[name]; ok {
+		return i18n.T(key)
 	}
-	return key
+	return name
 }
 
 func translateSeek(value string, flags []string) string {
-	direction, units, suffix := "forward", "s", ""
+	direction, units, suffixKey := "forward", "s", ""
 	if strings.HasPrefix(value, "-") {
 		direction = "backward"
 	}
@@ -121,13 +135,28 @@ func translateSeek(value string, flags []string) string {
 		case "relative-percent":
 			units = "%"
 		case "exact":
-			suffix = " (exact)"
+			suffixKey = "keybind.fmt.seekExact"
 		case "keyframe", "keyframes":
-			suffix = " (keyframe)"
+			suffixKey = "keybind.fmt.seekKeyframe"
 		}
 	}
 	if direction == "backward" {
 		value = strings.TrimPrefix(value, "-")
 	}
-	return "Seek " + direction + " " + value + units + suffix
+	suffix := ""
+	if suffixKey != "" {
+		suffix = i18n.T(suffixKey)
+	}
+	fmtKey := "keybind.fmt.seekForward"
+	switch direction {
+	case "backward":
+		fmtKey = "keybind.fmt.seekBackward"
+	case "to":
+		fmtKey = "keybind.fmt.seekTo"
+	}
+	return i18n.Tf(fmtKey, map[string]any{
+		"value":  value,
+		"units":  units,
+		"suffix": suffix,
+	})
 }

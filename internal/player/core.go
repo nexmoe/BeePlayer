@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -56,6 +56,13 @@ type Core struct {
 	workers      workerState
 	history      playbackHistory
 	behavior     behaviorState
+	playlistMeta playlistState
+
+	subtitleMu         sync.Mutex        // serializes subtitle selection and external loads
+	convertedSubtitles map[string]string // temporary directory to source path, guarded by lifecycleMu
+
+	recordingMu   sync.Mutex
+	recordingPath string
 
 	seekMu      sync.Mutex
 	seekWake    chan struct{}
@@ -63,6 +70,13 @@ type Core struct {
 	seekClosed  bool
 
 	playbackStarted atomic.Bool
+	manualRotation  atomic.Bool
+
+	loadedMediaMu     sync.Mutex
+	loadedMedia       loadedMedia
+	endFileHook       atomic.Uint64
+	endFileContinue   chan func()
+	playbackHooksDone chan struct{}
 }
 
 func NewCore(id int, deps CoreDeps) *Core {
@@ -70,7 +84,8 @@ func NewCore(id int, deps CoreDeps) *Core {
 	if engine == nil {
 		engine = render.NewMPVRenderEngine()
 	}
-	c := &Core{ID: id, Info: NewPlaybackInfo(), MPV: deps.MPV, Engine: engine, deps: deps}
+	c := &Core{ID: id, Info: NewPlaybackInfo(), MPV: deps.MPV, Engine: engine, deps: deps,
+		endFileContinue: make(chan func()), playbackHooksDone: make(chan struct{})}
 	volume, muted, speed := rememberedPlayback(deps.Config)
 	c.Info.Update(func(s *Snapshot) {
 		s.Volume, s.Muted, s.Speed = initialPlaybackVolume(deps.Config, volume), muted, speed
@@ -129,13 +144,14 @@ func (c *Core) Start() error {
 			c.playbackBehaviorOptions(cfg, options)
 			c.playbackMemoryOptions(options)
 		}
-		if err := c.prepareMPVPreferences(options); err != nil {
+		optional := make(map[string]string)
+		if err := c.prepareMPVPreferences(options, optional); err != nil {
 			c.startErr = err
 			return
 		}
 		maps.Copy(options, c.deps.PreInitOptions)
 		applySubtitleFontProviders(options)
-		if err := c.MPV.SetPreInitOptions(options); err != nil {
+		if err := c.MPV.SetPreInitOptionsWithOptional(options, optional); err != nil {
 			c.startErr = err
 			return
 		}
@@ -151,7 +167,14 @@ func (c *Core) Start() error {
 			return
 		}
 		c.startMPVPreferences()
+		c.bindSubtitleVisibility()
 		c.bindPlaybackBehavior()
+		c.bindPlaybackEnd()
+		// Clear the global output option before mpv can open the next playlist entry.
+		c.MPV.AddHook("recording", "on_unload", 0, func(done func()) {
+			defer done()
+			_, _ = c.StopRecording()
+		})
 	})
 	return c.startErr
 }
@@ -189,7 +212,8 @@ func (c *Core) OpenURLs(urls []string) int {
 				s.CurrentURL = u
 				s.State = model.StateLoading
 				s.IsNetworkResource = localPath(u) == ""
-				s.Title = filepath.Base(u)
+				s.Title = mediaFilename(u)
+				s.MediaTitle = ""
 			})
 		}
 		if err := c.MPV.Command("loadfile", u, mode); err != nil {
@@ -203,10 +227,17 @@ func (c *Core) OpenURLs(urls []string) int {
 				c.Info.Update(func(s *Snapshot) {
 					s.CurrentURL = previous.CurrentURL
 					s.Title = previous.Title
+					s.MediaTitle = previous.MediaTitle
 					s.IsNetworkResource = previous.IsNetworkResource
 				})
 			}
 			continue
+		}
+		if n == 0 {
+			c.behavior.shuffleMu.Lock()
+			c.behavior.shuffleCount = 0
+			c.Info.Update(func(s *Snapshot) { s.Shuffle = false })
+			c.behavior.shuffleMu.Unlock()
 		}
 		n++
 	}
@@ -220,24 +251,38 @@ func (c *Core) Stop() error {
 	if c.MPV == nil {
 		return errors.New("player: nil mpv controller")
 	}
+	generation := c.Info.Snapshot().PlaybackGeneration
 	c.saveResumePosition()
 	if err := c.MPV.Command("stop"); err != nil {
 		return err
 	}
-	c.Info.SetState(model.StateStopping)
+	c.Info.Update(func(s *Snapshot) {
+		if s.PlaybackGeneration == generation && s.State != model.StateIdle {
+			s.State = model.StateStopping
+		}
+	})
 	return nil
 }
 func (c *Core) Shutdown() {
 	c.shutdown.Do(func() {
 		c.lifecycleMu.Lock()
 		c.shutting = true
+		close(c.playbackHooksDone)
+		convertedSubtitles := c.convertedSubtitles
+		c.convertedSubtitles = nil
 		c.lifecycleMu.Unlock()
 		c.closePlaybackMemory()
 		c.saveResumePosition()
+		c.flushCurrentPlaylistProgress(false)
 		c.finishHistoryFile(true)
+		c.unbindPlaylistHistorySubscription()
 		c.stopSeekWorker()
 		c.Info.clearPendingSeek()
 		c.Info.SetState(model.StateShuttingDown)
+		c.recordingMu.Lock()
+		_, _ = c.stopRecording()
+		c.recordingPath = ""
+		c.recordingMu.Unlock()
 		c.Engine.Uninit()
 		c.unloadPlugins()
 		c.RemoveHooks()
@@ -249,7 +294,13 @@ func (c *Core) Shutdown() {
 			c.MPV.Shutdown()
 		}
 		c.cancelWorkers(true)
-		c.Info.SetState(model.StateShutDown)
+		for dir := range convertedSubtitles {
+			_ = os.RemoveAll(dir)
+		}
+		c.Info.Update(func(s *Snapshot) {
+			s.State = model.StateShutDown
+			s.RecordingKind = ""
+		})
 	})
 }
 func (c *Core) handleEvent(e mpv.Event) {
@@ -258,6 +309,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 	case mpv.EventShutdown:
 		go c.Shutdown()
 	case mpv.EventStartFile:
+		c.flushCurrentPlaylistProgress(false)
 		c.finishHistoryFile(false)
 		c.Info.clearPendingSeek()
 		c.playbackStarted.Store(false)
@@ -265,15 +317,20 @@ func (c *Core) handleEvent(e mpv.Event) {
 		c.Info.SetThumbnails(nil, 0)
 		c.Info.Update(func(s *Snapshot) {
 			s.State = model.StateLoading
+			s.MediaTitle = ""
 			s.VideoWidth, s.VideoHeight, s.DisplayWidth, s.DisplayHeight = 0, 0, 0, 0
 			s.VideoHDR = false
 			s.VideoRotation, s.DisplayRotation, s.VideoAspect = 0, 0, 0
 			s.outputVideoWidth, s.outputVideoHeight, s.outputPixelAspect = 0, 0, 0
 			s.IsAudioOnly = model.MediaAudioUnknown
+			s.VideoTracks, s.AudioTracks, s.SubTracks, s.SecondSubTracks = nil, nil, nil, nil
+			s.VID, s.AID, s.SID, s.SecondSID = 0, 0, 0, 0
 			s.Seeking, s.Buffering, s.PausedForCache = false, false, false
 		})
 	case mpv.EventFileLoaded:
-		for _, name := range []string{"track-list", "video-params", "video-out-params"} {
+		c.propertyChanged("track-list", nil)
+		c.syncTrackSelection()
+		for _, name := range []string{"video-params", "video-out-params"} {
 			if value, err := c.MPV.GetNode(name); err == nil {
 				c.propertyChanged(name, value)
 			}
@@ -285,20 +342,30 @@ func (c *Core) handleEvent(e mpv.Event) {
 			c.Info.Update(func(s *Snapshot) {
 				s.CurrentURL = path
 				s.IsNetworkResource = localPath(path) == ""
+				s.Title = mediaFilename(path)
 			})
 		}
-		if paused {
-			c.Info.SetState(model.StatePaused)
-		} else {
-			c.Info.SetState(model.StatePlaying)
-		}
+		// An explicit OpenURLs call may still be appending the rest of the playlist.
+		c.behavior.openMu.Lock()
+		c.syncPlaybackShuffle()
+		c.behavior.openMu.Unlock()
+		c.Info.Update(func(s *Snapshot) {
+			s.PlaybackGeneration++
+			if paused {
+				s.State = model.StatePaused
+			} else {
+				s.State = model.StatePlaying
+			}
+		})
 		c.Info.SetThumbnails(nil, 0)
 		c.fileLoadedBehavior(path)
 		c.beginWorkers()
 	case mpv.EventPlaybackRestart:
 		c.playbackStarted.Store(true)
 	case mpv.EventEndFile:
-		c.finishHistoryFile(false)
+		completedEOF := e.Reason == endFileEOF
+		c.flushCurrentPlaylistProgress(completedEOF)
+		c.finishHistoryFileWithReason(false, completedEOF)
 		c.playbackStarted.Store(false)
 		state := c.Info.Snapshot().State
 		if state != model.StateShuttingDown && state != model.StateShutDown {
@@ -306,7 +373,17 @@ func (c *Core) handleEvent(e mpv.Event) {
 			if state != model.StateStopping {
 				c.Info.SetState(model.StateStopping)
 			}
+			_, _ = c.StopRecording()
 			c.Info.SetState(model.StateIdle)
+			c.handlePlaybackEnd(e)
+		}
+	case mpv.EventHook:
+		if id := c.endFileHook.Load(); id != 0 && e.ReplyUserdata == id {
+			select {
+			case done := <-c.endFileContinue:
+				done()
+			case <-c.playbackHooksDone:
+			}
 		}
 	case mpv.EventPropertyChange:
 		c.syncMPVRenderPreference(e.Name)
@@ -320,10 +397,50 @@ func (c *Core) handleEvent(e mpv.Event) {
 		}
 	}
 }
+
+func (c *Core) syncTrackSelection() {
+	// GetInt returns zero when the property is unavailable or set to "no".
+	vid, _ := c.MPV.GetInt("vid")
+	aid, _ := c.MPV.GetInt("aid")
+	sid, _ := c.MPV.GetInt("sid")
+	secondSID, _ := c.MPV.GetInt("secondary-sid")
+	visible, visErr := c.MPV.GetFlag("sub-visibility")
+	secondVisible, secondVisErr := c.MPV.GetFlag("secondary-sub-visibility")
+	c.Info.Update(func(s *Snapshot) {
+		s.VID, s.AID, s.SID, s.SecondSID = int(vid), int(aid), int(sid), int(secondSID)
+		if visErr == nil {
+			s.SubVisible = visible
+		}
+		if secondVisErr == nil {
+			s.SecondSubVisible = secondVisible
+		}
+	})
+}
+
+func decodeTrackID(value any) (int, bool) {
+	switch v := value.(type) {
+	case int64:
+		return int(v), true
+	case nil:
+		return 0, true
+	case bool:
+		return 0, !v
+	case string:
+		return 0, v == "no"
+	default:
+		return 0, false
+	}
+}
+
 func (c *Core) propertyChanged(name string, value any) {
 	if name == "time-pos" {
 		if pos, ok := value.(float64); ok {
 			c.Info.updatePosition(pos, time.Now())
+			if pos > 0 {
+				if curURL, curDur := c.Info.currentMediaMetrics(); curURL != "" {
+					c.recordPlaylistProgress(curURL, pos, curDur, false)
+				}
+			}
 		}
 		return
 	}
@@ -334,6 +451,15 @@ func (c *Core) propertyChanged(name string, value any) {
 		case "playlist", "track-list", "chapter-list", "audio-device-list", "vf", "af":
 			value, _ = c.MPV.GetNode(name)
 		}
+	}
+	if name == "playlist" {
+		if v, err := mpv.DecodePlaylist(value); err == nil {
+			enriched := c.enrichPlaylist(v, c.Info.Snapshot().Playlist)
+			c.Info.Update(func(s *Snapshot) {
+				s.Playlist = enriched
+			})
+		}
+		return
 	}
 	c.Info.Update(func(s *Snapshot) {
 		switch name {
@@ -368,7 +494,9 @@ func (c *Core) propertyChanged(name string, value any) {
 		case "sub-scale":
 			s.SubScale, _ = value.(float64)
 		case "sub-visibility":
-			s.SubVisible, _ = value.(bool)
+			if b, ok := value.(bool); ok {
+				s.SubVisible = b
+			}
 		case "secondary-sub-delay":
 			s.SecondSubDelay, _ = value.(float64)
 		case "secondary-sub-pos":
@@ -376,7 +504,9 @@ func (c *Core) propertyChanged(name string, value any) {
 		case "secondary-sub-scale":
 			s.SecondSubScale, _ = value.(float64)
 		case "secondary-sub-visibility":
-			s.SecondSubVisible, _ = value.(bool)
+			if b, ok := value.(bool); ok {
+				s.SecondSubVisible = b
+			}
 		case "loop-file":
 			if v, ok := value.(string); ok {
 				s.FileLoop = v != "no" && v != "0"
@@ -412,7 +542,16 @@ func (c *Core) propertyChanged(name string, value any) {
 		case "time-pos":
 			s.Position, _ = value.(float64)
 		case "duration":
-			s.Duration, _ = value.(float64)
+			if dur, ok := value.(float64); ok {
+				s.Duration = dur
+				if dur > 0 {
+					for i := range s.Playlist {
+						if (s.Playlist[i].IsCurrent || s.Playlist[i].IsPlaying) && s.Playlist[i].Duration <= 0 {
+							s.Playlist[i].Duration = dur
+						}
+					}
+				}
+			}
 		case "volume":
 			if v, ok := value.(float64); ok {
 				s.Volume = v
@@ -443,24 +582,20 @@ func (c *Core) propertyChanged(name string, value any) {
 		case "video-crop":
 			s.Crop, _ = value.(string)
 		case "vid":
-			if n, ok := value.(int64); ok {
-				s.VID = int(n)
+			if id, ok := decodeTrackID(value); ok {
+				s.VID = id
 			}
 		case "aid":
-			if n, ok := value.(int64); ok {
-				s.AID = int(n)
+			if id, ok := decodeTrackID(value); ok {
+				s.AID = id
 			}
 		case "sid":
-			if n, ok := value.(int64); ok {
-				s.SID = int(n)
+			if id, ok := decodeTrackID(value); ok {
+				s.SID = id
 			}
 		case "secondary-sid":
-			if n, ok := value.(int64); ok {
-				s.SecondSID = int(n)
-			}
-		case "playlist":
-			if v, err := mpv.DecodePlaylist(value); err == nil {
-				s.Playlist = v
+			if id, ok := decodeTrackID(value); ok {
+				s.SecondSID = id
 			}
 		case "chapter-list":
 			if v, err := mpv.DecodeChapters(value); err == nil {
@@ -484,14 +619,8 @@ func (c *Core) propertyChanged(name string, value any) {
 				s.AudioTracks = nil
 				s.SubTracks = nil
 				s.SecondSubTracks = nil
-				hasVideo, hasAudio := false, false
+				s.IsAudioOnly = mediaAudioStatus(v)
 				for _, t := range v {
-					if t.Type == model.TrackVideo && !t.AlbumArt {
-						hasVideo = true
-					}
-					if t.Type == model.TrackAudio {
-						hasAudio = true
-					}
 					switch t.Type {
 					case model.TrackVideo:
 						s.VideoTracks = append(s.VideoTracks, t)
@@ -501,13 +630,6 @@ func (c *Core) propertyChanged(name string, value any) {
 						s.SubTracks = append(s.SubTracks, t)
 						s.SecondSubTracks = append(s.SecondSubTracks, t)
 					}
-				}
-				if hasVideo {
-					s.IsAudioOnly = model.MediaNotAudio
-				} else if hasAudio {
-					s.IsAudioOnly = model.MediaIsAudio
-				} else {
-					s.IsAudioOnly = model.MediaAudioUnknown
 				}
 			}
 		}

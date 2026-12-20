@@ -10,11 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"image"
-	"image/color"
-	"image/png"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/scripts/medialicense"
 )
 
 const bundleID = "io.beeplayer.app"
@@ -33,23 +30,39 @@ func main() {
 	out := flag.String("out", "build/BeePlayer.app", "output app bundle")
 	arch := flag.String("arch", runtime.GOARCH, "target architecture (arm64 or amd64)")
 	version := flag.String("version", "0.1.0", "BeePlayer version")
+	requireLGPL := flag.Bool("require-lgpl", false, "require LGPL verification when packaging (enable for release and Store builds)")
+	verifyLGPL := flag.Bool("verify-lgpl", false, "verify the target media libraries or the Frameworks of a supplied .app without building")
 	flag.Parse()
-	if flag.NArg() != 0 {
+	if flag.NArg() > 1 || (flag.NArg() == 1 && !*verifyLGPL) {
 		fmt.Fprintln(os.Stderr, "unexpected positional arguments")
 		os.Exit(2)
 	}
-	if err := buildBundle(*out, *arch, *version); err != nil {
-		fmt.Fprintln(os.Stderr, "build BeePlayer:", err)
+	if *arch != "arm64" && *arch != "amd64" {
+		fmt.Fprintln(os.Stderr, "-arch must be arm64 or amd64")
+		os.Exit(2)
+	}
+	var err error
+	if *verifyLGPL {
+		dir := filepath.Join("deps", "darwin-"+*arch)
+		if flag.NArg() == 1 {
+			dir = filepath.Join(flag.Arg(0), "Contents", "Frameworks")
+		}
+		err = medialicense.Verify(dir, "darwin")
+		if err == nil {
+			fmt.Printf("LGPL verification passed for %s\n", dir)
+		}
+	} else {
+		err = buildBundle(*out, *arch, *version, *requireLGPL)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "BeePlayer bundle:", err)
 		os.Exit(1)
 	}
 }
 
-func buildBundle(out, arch, version string) error {
+func buildBundle(out, arch, version string, requireLGPL bool) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("run this builder on macOS for iconutil and codesign")
-	}
-	if arch != "arm64" && arch != "amd64" {
-		return errors.New("-arch must be arm64 or amd64")
 	}
 	if version == "" || strings.ContainsAny(version, " \t\r\n\"'") {
 		return errors.New("-version must be a nonempty version without whitespace or quotes")
@@ -65,9 +78,20 @@ func buildBundle(out, arch, version string) error {
 	if err != nil {
 		return err
 	}
-	deps, err := mediaLibraries(arch)
+	imported, err := importedUTITypes()
 	if err != nil {
 		return err
+	}
+	mediaDir := filepath.Join("deps", "darwin-"+arch)
+	deps, err := mediaLibraries(mediaDir)
+	if err != nil {
+		return err
+	}
+
+	if requireLGPL {
+		if err := medialicense.Verify(mediaDir, "darwin"); err != nil {
+			return err
+		}
 	}
 
 	parent := filepath.Dir(out)
@@ -129,6 +153,14 @@ func buildBundle(out, arch, version string) error {
 			return fmt.Errorf("sign %s: %w", filepath.Base(dst), err)
 		}
 	}
+	if requireLGPL {
+		if err := medialicense.Verify(frameworks, "darwin"); err != nil {
+			return err
+		}
+	}
+	if err := copyNotices(resources, mediaDir); err != nil {
+		return err
+	}
 	if err := makeIcon(work, filepath.Join(resources, "AppIcon.icns")); err != nil {
 		return fmt.Errorf("generate app icon: %w", err)
 	}
@@ -136,7 +168,8 @@ func buildBundle(out, arch, version string) error {
 	if err := infoPlist.Execute(&plist, struct {
 		Identifier, Version string
 		Documents           []documentType
-	}{bundleID, version, documents}); err != nil {
+		ImportedTypes       []importedUTIType
+	}{bundleID, version, documents, imported}); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), plist.Bytes(), 0644); err != nil {
@@ -170,24 +203,34 @@ func command(cmd *exec.Cmd) error {
 	return nil
 }
 
-func mediaLibraries(arch string) ([]string, error) {
-	dir := filepath.Join("deps", "darwin-"+arch)
+func mediaLibraries(dir string) ([]string, error) {
 	mpv := filepath.Join(dir, "libmpv.2.dylib")
 	if _, err := os.Stat(mpv); errors.Is(err, os.ErrNotExist) {
-		if info, err := os.Stat("/Applications/IINA.app"); err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("missing %s. Install IINA in /Applications or run GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go run ./scripts/download_libs.go --os=darwin --arch=%s", mpv, arch)
-		}
-		fmt.Println("Copying media libraries from /Applications/IINA.app")
-		if err := runGo(runtime.GOARCH, "run", "./scripts/download_libs.go", "--os=darwin", "--arch="+arch, "--from-iina"); err != nil {
-			return nil, fmt.Errorf("prepare %s from IINA: %w", dir, err)
-		}
+		return nil, fmt.Errorf("missing %s: run scripts/build_lgpl_macos.sh on Apple Silicon or supply matching libraries", mpv)
 	} else if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(mpv); err != nil {
-		return nil, fmt.Errorf("required media library: %w", err)
-	}
 	return filepath.Glob(filepath.Join(dir, "*.dylib"))
+}
+
+func copyNotices(resources, mediaDir string) error {
+	for _, name := range []string{"LICENSE", "THIRD_PARTY_LICENSES.md"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(resources, name), data, 0644); err != nil {
+			return err
+		}
+	}
+	const folder = "MediaNotices"
+	source := filepath.Join(mediaDir, folder)
+	if _, err := os.Stat(source); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return os.CopyFS(filepath.Join(resources, folder), os.DirFS(source))
 }
 
 func copyLibrary(src, dst, arch string) error {
@@ -279,6 +322,46 @@ type documentType struct {
 	MIME       string
 }
 
+type importedUTIType struct {
+	Identifier  string
+	Description string
+	ConformsTo  []string
+	Extensions  []string
+}
+
+// Read the declarative importedType() entries from mygo.config.ts.
+func importedUTITypes() ([]importedUTIType, error) {
+	const config = "mygo.config.ts"
+	data, err := os.ReadFile(config)
+	if err != nil {
+		return nil, fmt.Errorf("read %s (run from the BeePlayer repository root): %w", config, err)
+	}
+	_, section, found := strings.Cut(string(data), "const importedTypes = [")
+	section, _, closed := strings.Cut(section, "\n];")
+	if !found || !closed {
+		return nil, fmt.Errorf("cannot find importedTypes in %s", config)
+	}
+	entry := regexp.MustCompile(`^importedType\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*(\[[^\]]+\]),\s*(\[[^\]]+\])\),?$`)
+	var types []importedUTIType
+	for line := range strings.SplitSeq(strings.TrimSpace(section), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		match := entry.FindStringSubmatch(trimmed)
+		if match == nil {
+			return nil, fmt.Errorf("unsupported importedType in %s: %s", config, trimmed)
+		}
+		var item importedUTIType
+		if err := json.Unmarshal([]byte("["+strings.Join(match[1:], ",")+"]"),
+			&[]any{&item.Identifier, &item.Description, &item.ConformsTo, &item.Extensions}); err != nil {
+			return nil, fmt.Errorf("parse importedType in %s: %w", config, err)
+		}
+		types = append(types, item)
+	}
+	return types, nil
+}
+
 // Read the declarative media() entries without requiring a JavaScript runtime.
 func documentTypes() ([]documentType, error) {
 	const config = "mygo.config.ts"
@@ -331,6 +414,14 @@ var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>{{.Identifier}}</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh-Hans</string>
+    <string>ja</string>
+    <string>ko</string>
+  </array>
   <key>CFBundleName</key><string>BeePlayer</string>
   <key>CFBundleDisplayName</key><string>BeePlayer</string>
   <key>CFBundleExecutable</key><string>BeePlayer</string>
@@ -340,7 +431,7 @@ var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1
   <key>CFBundleShortVersionString</key><string>{{.Version | html}}</string>
   <key>CFBundleVersion</key><string>{{.Version | html}}</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
@@ -364,11 +455,27 @@ var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1
       <key>CFBundleTypeMIMETypes</key><array><string>{{.MIME | html}}</string></array>
     </dict>{{end}}
   </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>{{range .ImportedTypes}}
+    <dict>
+      <key>UTTypeIdentifier</key><string>{{.Identifier | html}}</string>
+      <key>UTTypeDescription</key><string>{{.Description | html}}</string>
+      <key>UTTypeConformsTo</key><array>{{range .ConformsTo}}<string>{{. | html}}</string>{{end}}</array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array>{{range .Extensions}}<string>{{. | html}}</string>{{end}}</array>
+      </dict>
+    </dict>{{end}}
+  </array>
 </dict>
 </plist>
 `))
 
 func makeIcon(work, out string) error {
+	const sourceIcon = "internal/app/assets/beeplayer.png"
+	if _, err := os.Stat(sourceIcon); err != nil {
+		return fmt.Errorf("missing app icon source %s: %w", sourceIcon, err)
+	}
 	iconset := filepath.Join(work, "AppIcon.iconset")
 	if err := os.Mkdir(iconset, 0755); err != nil {
 		return err
@@ -379,79 +486,13 @@ func makeIcon(work, out string) error {
 			if scale == 2 {
 				suffix = "@2x"
 			}
+			px := size * scale
 			name := fmt.Sprintf("icon_%dx%d%s.png", size, size, suffix)
-			file, err := os.Create(filepath.Join(iconset, name))
-			if err != nil {
-				return err
-			}
-			err = png.Encode(file, renderIcon(size*scale))
-			if err := errors.Join(err, file.Close()); err != nil {
-				return err
+			dst := filepath.Join(iconset, name)
+			if err := command(exec.Command("sips", "-z", fmt.Sprint(px), fmt.Sprint(px), sourceIcon, "--out", dst)); err != nil {
+				return fmt.Errorf("resize %s: %w", name, err)
 			}
 		}
 	}
 	return command(exec.Command("iconutil", "-c", "icns", "-o", out, iconset))
-}
-
-func renderIcon(size int) *image.RGBA {
-	img := image.NewRGBA(image.Rect(0, 0, size, size))
-	// Box-filter subpixel samples to keep the transparent edges smooth.
-	samples := 2
-	if size <= 64 {
-		samples = 4
-	}
-	for y := range size {
-		for x := range size {
-			var r, g, b, a int
-			for sy := range samples {
-				for sx := range samples {
-					u := (float64(x)+(float64(sx)+0.5)/float64(samples))/float64(size) - 0.5
-					v := (float64(y)+(float64(sy)+0.5)/float64(samples))/float64(size) - 0.5
-					c := iconColor(u, v)
-					r, g, b, a = r+int(c.R), g+int(c.G), b+int(c.B), a+int(c.A)
-				}
-			}
-			n := samples * samples
-			img.SetRGBA(x, y, color.RGBA{R: uint8(r / n), G: uint8(g / n), B: uint8(b / n), A: uint8(a / n)})
-		}
-	}
-	return img
-}
-
-func iconColor(x, y float64) color.RGBA {
-	x2, y2 := x*x, y*y
-	edge := x2*x2 + y2*y2
-	if edge > 0.42*0.42*0.42*0.42 {
-		return color.RGBA{}
-	}
-	if edge > 0.416*0.416*0.416*0.416 {
-		return color.RGBA{R: 78, G: 88, B: 104, A: 255}
-	}
-	radius := hexRadius(x, y)
-	if radius < 0.258 {
-		if x > -0.066 && math.Abs(y) < (0.131-x)*0.58 {
-			return color.RGBA{R: 25, G: 21, B: 25, A: 255}
-		}
-		if radius > 0.248 {
-			return color.RGBA{R: 255, G: 202, B: 94, A: 255}
-		}
-		shade := (y + 0.258) / 0.516
-		return color.RGBA{R: 255, G: uint8(223 - 88*shade), B: uint8(107 - 78*shade), A: 255}
-	}
-	if hexRadius(x, y-0.018) < 0.267 {
-		return color.RGBA{R: 8, G: 10, B: 16, A: 255}
-	}
-	for _, cell := range [][2]float64{{-0.284, 0.178}, {-0.219, 0.288}, {0.284, -0.178}, {0.219, -0.288}} {
-		if math.Abs(hexRadius(x-cell[0], y-cell[1])-0.075) < 0.0025 {
-			return color.RGBA{R: 76, G: 70, B: 66, A: 255}
-		}
-	}
-	glow := math.Max(0, 1-3*((x+0.15)*(x+0.15)+(y+0.2)*(y+0.2)))
-	return color.RGBA{R: uint8(18 + 25*glow), G: uint8(23 + 28*glow), B: uint8(38 + 35*glow), A: 255}
-}
-
-// hexRadius is constant along the edges of a point-topped regular hexagon.
-func hexRadius(x, y float64) float64 {
-	x = 2 * math.Abs(x) / math.Sqrt(3)
-	return math.Max(x, x/2+math.Abs(y))
 }

@@ -3,29 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Open in BeePlayer Settings</title>
+  <title data-i18n="optionsTitle">Open in BeePlayer Settings</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="common.js"></script>
   <script defer src="options.js"></script>
 </head>
 <body>
   <main>
-    <h1>Open in BeePlayer Settings</h1>
+    <h1 data-i18n="optionsTitle">Open in BeePlayer Settings</h1>
     <form>
-      <label for="scheme">URL scheme</label>
+      <label for="scheme" data-i18n="optionsScheme">URL scheme</label>
       <select id="scheme" name="scheme">
         <option value="beeplayer">beeplayer://</option>
         <option value="iina">iina://</option>
       </select>
-      <label><input type="checkbox" name="show_popup"> Show choices on toolbar click</label>
+      <label><input type="checkbox" name="show_popup"> <span data-i18n="optionsShowPopup">Show choices on toolbar click</span></label>
       <fieldset>
-        <legend>Playback defaults</legend>
-        <label><input type="checkbox" name="new_window"> New window</label>
-        <label><input type="checkbox" name="enqueue"> Add to playlist</label>
-        <label><input type="checkbox" name="pip"> Picture-in-Picture</label>
-        <label><input type="checkbox" name="full_screen"> Full screen</label>
+        <legend data-i18n="optionsPlaybackDefaults">Playback defaults</legend>
+        <label><input type="checkbox" name="new_window"> <span data-i18n="optNewWindow">New window</span></label>
+        <label><input type="checkbox" name="enqueue"> <span data-i18n="optEnqueue">Add to playlist</span></label>
+        <label><input type="checkbox" name="pip"> <span data-i18n="optPIP">Picture-in-Picture</span></label>
+        <label><input type="checkbox" name="full_screen"> <span data-i18n="optFullScreen">Full screen</span></label>
       </fieldset>
-      <button type="submit" disabled>Save settings</button>
+      <button type="submit" disabled data-i18n="btnSaveSettings">Save settings</button>
       <p role="status"></p>
     </form>
   </main>

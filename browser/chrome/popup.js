@@ -1,3 +1,5 @@
+applyI18n();
+
 const form = document.querySelector("form");
 const status = document.querySelector("[role=status]");
 let source;

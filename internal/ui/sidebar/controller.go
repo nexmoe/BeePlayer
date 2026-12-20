@@ -7,27 +7,33 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
 const (
 	// SidebarDefaultWidth is the default width of the docked right sidebar in DIPs.
-	SidebarDefaultWidth float32 = 360
+	SidebarDefaultWidth float32 = 420
 	// SidebarMinWidth is the minimum allowed width of the docked right sidebar in DIPs.
-	SidebarMinWidth float32 = 240
+	SidebarMinWidth float32 = 420
 	// SidebarMaxWidth is the maximum allowed width of the docked right sidebar in DIPs.
-	SidebarMaxWidth float32 = 560
-	// SidebarMaxWindowRatio caps the docked sidebar to at most 55% of the window width when known.
-	SidebarMaxWindowRatio float32 = 0.55
+	SidebarMaxWidth float32 = 1440
+	// SidebarMaxWindowRatio caps the docked sidebar to at most 72% of the window width
+	// when known (mirroring VidBee's 28% minimum media stage width).
+	SidebarMaxWindowRatio float32 = 0.72
 
-	resizeHandleHitWidth    float32 = 8
-	sidebarHeaderTopPadding float32 = 10
+	resizeHandleHitWidth float32 = 8
+	collapseTabWidth     float32 = 22
+	collapseTabHeight    float32 = 54
+	collapseTabDragSlop  float32 = 4
+	sidebarTabBarHeight  float32 = 42
 
 	// Allow the native animation and the window manager to deliver the final viewport.
 	sidebarFrameTimeout = 450 * time.Millisecond
@@ -35,32 +41,40 @@ const (
 
 var (
 	sidebarOpenWidthAnim = ui.Animation{
-		Duration: 220 * time.Millisecond,
-		Ease:     ui.EaseOut,
+		Spring: ui.SpringOptions{
+			Duration:  210 * time.Millisecond,
+			Bounce:    0,
+			Precision: 0.5,
+		},
 	}
 	sidebarCloseWidthAnim = ui.Animation{
-		Duration: 180 * time.Millisecond,
-		Ease:     ui.EaseIn,
-	}
-	tabPillTransition = &ui.Transition{
-		Animation: ui.Animation{
-			Spring: ui.SpringOptions{
-				Duration: 220 * time.Millisecond,
-				Bounce:   0.08,
-			},
-			Oklab: true,
+		Spring: ui.SpringOptions{
+			Duration:  175 * time.Millisecond,
+			Bounce:    0,
+			Precision: 0.5,
 		},
-		Colors: true,
-		Pose:   true,
-		Width:  true,
 	}
+	// Mirrors VidBee's TabUnderline (agent-tab-underline.css):
+	// 200ms cubic-bezier(0.77, 0, 0.175, 1) sliding left & right clip edges.
+	vidbeeTabUnderlineAnim = ui.Animation{
+		Duration: 200 * time.Millisecond,
+		Ease:     ui.CubicBezier(0.77, 0, 0.175, 1),
+	}
+	// Mirrors VidBee's AgentWorkspaceTabs label transition-colors duration-200.
 	tabLabelTransition = &ui.Transition{
 		Animation: ui.Animation{
-			Duration: 150 * time.Millisecond,
+			Duration: 200 * time.Millisecond,
 			Ease:     ui.EaseOut,
+			Oklab:    true,
 		},
-		Opacity: true,
-		Pose:    true,
+		Colors: true,
+	}
+	// Mirrors VidBee's transcript-tab View Transition (view-transitions.css):
+	// 180ms cubic-bezier(0.22, 1, 0.36, 1) fade-in on tab switch.
+	vidbeeTabBodyFadeAnim = ui.Animation{
+		Duration:  180 * time.Millisecond,
+		Ease:      ui.CubicBezier(0.22, 1, 0.36, 1),
+		NonMotion: true,
 	}
 	controlPressTransition = &ui.Transition{
 		Animation: ui.Animation{
@@ -99,6 +113,17 @@ var (
 		},
 		Colors: true,
 	}
+	// Mirrors VidBee's ResizableHandle autoHide thumb (duration-200).
+	resizeThumbTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 200 * time.Millisecond,
+			Ease:     ui.EaseOut,
+			Oklab:    true,
+		},
+		Colors:  true,
+		Opacity: true,
+		Pose:    true,
+	}
 )
 
 // Side identifies the left (leading) or right (trailing) edge of the player window.
@@ -114,6 +139,7 @@ type PanelGroup uint8
 
 const (
 	GroupNone PanelGroup = iota
+	GroupTranscript
 	GroupPlaylist
 	GroupPlugins
 )
@@ -129,6 +155,8 @@ func normalizeTab(tab beeui.SidebarTab) beeui.SidebarTab {
 // TabGroup returns the PanelGroup owning tab.
 func TabGroup(tab beeui.SidebarTab) PanelGroup {
 	switch normalizeTab(tab) {
+	case beeui.SidebarTranscript:
+		return GroupTranscript
 	case beeui.SidebarPlaylist:
 		return GroupPlaylist
 	case beeui.SidebarPlugins:
@@ -138,22 +166,17 @@ func TabGroup(tab beeui.SidebarTab) PanelGroup {
 	}
 }
 
-// sidebarVisualTokens holds BeePlayer's cohesive dark cinema docked-sidebar tokens.
+// sidebarVisualTokens holds BeePlayer's clean flat dark sidebar tokens modeled
+// after VidBee's video detail sidebar (TranscriptSidePanel + AgentWorkspaceTabs).
 type sidebarVisualTokens struct {
 	panelBg          s.Color
 	panelEdgeBorder  s.Color
 	dividerHover     s.Color
 	dividerActive    s.Color
-	pillTint         s.Color
-	pillBorder       s.Color
-	pillActiveBg     s.Color
-	pillHoverBg      s.Color
-	cardBg           s.Color
-	cardBorder       s.Color
+	border           s.Color
 	hairline         s.Color
-	segBg            s.Color
-	segDivider       s.Color
-	segHoverBg       s.Color
+	hoverBg          s.Color
+	mutedBg          s.Color
 	inputBg          s.Color
 	inputHoverBg     s.Color
 	inputPressedBg   s.Color
@@ -164,41 +187,35 @@ type sidebarVisualTokens struct {
 	popupBorder      s.Color
 	accent           s.Color
 	accentText       s.Color
+	danger           s.Color
 	textPrimary      s.Color
 	textSecondary    s.Color
 	textMuted        s.Color
-	langBadgeBg      s.Color
 }
 
 var cinemaSidebarTokens = sidebarVisualTokens{
-	panelBg:          s.RGB(22, 22, 24),
-	panelEdgeBorder:  s.RGBA(255, 255, 255, 0.08),
-	dividerHover:     s.RGBA(255, 255, 255, 0.20),
-	dividerActive:    s.RGBA(10, 132, 255, 0.48),
-	pillTint:         s.RGBA(255, 255, 255, 0.08),
-	pillBorder:       s.RGBA(255, 255, 255, 0.18),
-	pillActiveBg:     s.RGBA(255, 255, 255, 0.22),
-	pillHoverBg:      s.RGBA(255, 255, 255, 0.12),
-	cardBg:           s.RGBA(255, 255, 255, 0.055),
-	cardBorder:       s.RGBA(255, 255, 255, 0.10),
-	hairline:         s.RGBA(255, 255, 255, 0.08),
-	segBg:            s.RGBA(255, 255, 255, 0.09),
-	segDivider:       s.RGBA(255, 255, 255, 0.15),
-	segHoverBg:       s.RGBA(255, 255, 255, 0.14),
-	inputBg:          s.RGBA(255, 255, 255, 0.08),
-	inputHoverBg:     s.RGBA(255, 255, 255, 0.14),
-	inputPressedBg:   s.RGBA(255, 255, 255, 0.19),
-	inputFocusBg:     s.RGBA(255, 255, 255, 0.12),
-	inputBorder:      s.RGBA(255, 255, 255, 0.14),
-	inputHoverBorder: s.RGBA(255, 255, 255, 0.24),
-	popupBg:          s.RGBA(30, 30, 36, 0.97),
-	popupBorder:      s.RGBA(255, 255, 255, 0.16),
-	accent:           s.RGB(10, 132, 255),
+	panelBg:          s.Hex("#0A0A0B"),
+	panelEdgeBorder:  s.RGBA(255, 255, 255, 0.11),
+	dividerHover:     s.RGBA(255, 255, 255, 0.24),
+	dividerActive:    s.RGBA(255, 255, 255, 0.42),
+	border:           s.RGBA(255, 255, 255, 0.14),
+	hairline:         s.RGBA(255, 255, 255, 0.09),
+	hoverBg:          s.RGBA(255, 255, 255, 0.06),
+	mutedBg:          s.RGBA(255, 255, 255, 0.12),
+	inputBg:          s.RGBA(255, 255, 255, 0.02),
+	inputHoverBg:     s.RGBA(255, 255, 255, 0.05),
+	inputPressedBg:   s.RGBA(255, 255, 255, 0.08),
+	inputFocusBg:     s.RGBA(255, 255, 255, 0.03),
+	inputBorder:      s.RGBA(255, 255, 255, 0.15),
+	inputHoverBorder: s.RGBA(255, 255, 255, 0.26),
+	popupBg:          s.Hex("#111113"),
+	popupBorder:      s.RGBA(255, 255, 255, 0.15),
+	accent:           theme.BrandBlue,
 	accentText:       s.RGB(255, 255, 255),
-	textPrimary:      s.RGBA(255, 255, 255, 0.95),
-	textSecondary:    s.RGBA(255, 255, 255, 0.70),
-	textMuted:        s.RGBA(255, 255, 255, 0.46),
-	langBadgeBg:      s.RGBA(255, 255, 255, 0.12),
+	danger:           s.Hex("#FF6568"),
+	textPrimary:      s.Hex("#E7E9EA"),
+	textSecondary:    s.Hex("#888E96"),
+	textMuted:        s.RGBA(231, 233, 234, 0.44),
 }
 
 // TransitionPlan describes the panel's full width and, for a native frame
@@ -229,7 +246,7 @@ type TransitionSnapshot struct {
 	Settled        bool
 }
 
-// Controller manages BeePlayer's unified right-side (trailing) cinema glass sidebar.
+// Controller manages BeePlayer's unified right-side (trailing) sidebar.
 type Controller struct {
 	core    *player.Core
 	cfg     *config.Store
@@ -237,11 +254,14 @@ type Controller struct {
 	actions beeui.AppActions
 
 	// Reactive unified right sidebar visibility & active tab state.
-	trailingGroup     *ui.Signal[PanelGroup]
-	lastGroup         *ui.Signal[PanelGroup]
-	playlistTab       *ui.Signal[beeui.SidebarTab]
-	activePlugin      *ui.Signal[string]
-	disableAnimations *ui.Signal[bool]
+	trailingGroup       *ui.Signal[PanelGroup]
+	lastGroup           *ui.Signal[PanelGroup]
+	playlistTab         *ui.Signal[beeui.SidebarTab]
+	activePlugin        *ui.Signal[string]
+	disableAnimations   *ui.Signal[bool]
+	collapsedEdgeNear   *ui.Signal[bool]
+	collapsedTabHovered *ui.Signal[bool]
+	stageHovered        atomic.Bool
 
 	// Resizable widths persisted to preferences.
 	leadingWidth  *ui.Signal[float32]
@@ -250,6 +270,12 @@ type Controller struct {
 	// Mirrored playback snapshot signal (updated via ctx.Post once mounted).
 	snap      *ui.Signal[player.Snapshot]
 	snapDirty atomic.Bool
+
+	// Transcript loader, playlist cover loader & per-media bilingual preferences.
+	transcriptLoader *transcriptLoader
+	posterLoader     *playlistPosterLoader
+	bilingualMu      sync.RWMutex
+	bilingualPrefs   map[string]bilingualPreference
 
 	// Attached plugin webviews.
 	wvMu       sync.RWMutex
@@ -260,27 +286,25 @@ type Controller struct {
 	coordMu sync.RWMutex
 	coord   TransitionCoordinator
 
-	// Snapshot reader bound by the mounted trailing panel view.
+	// Snapshot & live slot width readers bound by the mounted trailing panel view.
 	transMu     sync.RWMutex
 	transSnapFn func() TransitionSnapshot
+	slotWidthFn func() float32
 
-	// Optional callback for deprecated SidebarSubtitles callers to open the
-	// Quick Settings popover's Primary Subtitle submenu instead.
+	// True when hosted below MainWindow's full-width top header bar (so OS window
+	// buttons live in the header above rather than intruding into the tab bar).
+	belowHeader atomic.Bool
+
+	// Optional callbacks for retired sidebar tabs.
 	subReqMu             sync.RWMutex
 	onSubtitlesRequested func()
 
-	// Optional callback for retired SidebarChapters callers to open the
-	// bottom cinema Chapters popover instead.
 	chapReqMu           sync.RWMutex
 	onChaptersRequested func()
 
-	// Optional callback for retired SidebarAudio callers to open the
-	// Quick Settings popover's Audio Track submenu instead.
 	audioReqMu       sync.RWMutex
 	onAudioRequested func()
 
-	// Optional callback for retired SidebarVideo / SidebarLayout callers to open
-	// the global Settings → Video page instead.
 	videoReqMu       sync.RWMutex
 	onVideoRequested func()
 
@@ -291,6 +315,35 @@ type Controller struct {
 	cleanups []func()
 	closeMu  sync.Mutex
 	closed   bool
+}
+
+// SetFFmpeg configures the FFmpeg controller used to extract embedded text subtitles
+// and playlist cover thumbnails.
+func (c *Controller) SetFFmpeg(ff *ffmpeg.Controller) {
+	if c.transcriptLoader != nil {
+		c.transcriptLoader.setFFmpeg(ff)
+	}
+	if c.posterLoader != nil {
+		c.posterLoader.setFFmpeg(ff)
+	}
+}
+
+// SetThumbnailProvider configures FFmpeg and the shared disk thumbnail cache
+// used to load and cache playlist item cover previews.
+func (c *Controller) SetThumbnailProvider(ff *ffmpeg.Controller, cache *ffmpeg.ThumbnailCache) {
+	if c.transcriptLoader != nil && ff != nil {
+		c.transcriptLoader.setFFmpeg(ff)
+	}
+	if c.posterLoader != nil {
+		c.posterLoader.setProvider(ff, cache)
+	}
+}
+
+// SetPlaylistPosterLoader overrides playlist cover extraction (primarily for tests).
+func (c *Controller) SetPlaylistPosterLoader(fn PlaylistPosterLoaderFunc) {
+	if c.posterLoader != nil {
+		c.posterLoader.setCustom(fn)
+	}
 }
 
 // SetOnSubtitlesRequested registers an optional delegate invoked when legacy callers
@@ -361,6 +414,63 @@ func (c *Controller) invokeVideoRequested() {
 	}
 }
 
+// SetBelowWindowHeader configures whether the sidebar sits below a full-width
+// window header bar so its top tab bar does not reserve OS window-button insets.
+func (c *Controller) SetBelowWindowHeader(below bool) {
+	c.belowHeader.Store(below)
+}
+
+// SetCollapsedEdgeHover updates whether the pointer is hovering near the right edge
+// of the video stage while the sidebar is collapsed. When inStage is false (pointer
+// leaving the video stage to enter the expand tab itself or leaving the window),
+// clearing is deferred by one UI post tick so a same-tick hover handoff onto the
+// expand tab never flickers or toggles PassThrough mid-transition.
+func (c *Controller) SetCollapsedEdgeHover(near, inStage bool) {
+	c.stageHovered.Store(inStage)
+	if inStage {
+		if c.trailingGroup.Peek() != GroupNone {
+			near = false
+		}
+		if c.collapsedEdgeNear.Peek() != near {
+			c.collapsedEdgeNear.Set(near)
+		}
+		return
+	}
+	if !c.collapsedEdgeNear.Peek() {
+		return
+	}
+	c.scheduleClearCollapsedEdgeIfAway()
+}
+
+// ResetCollapsedEdgeHover immediately hides the collapsed expand handle (for example
+// when entering interactive crop mode or opening an overlay popover).
+func (c *Controller) ResetCollapsedEdgeHover() {
+	c.stageHovered.Store(false)
+	if c.collapsedEdgeNear.Peek() {
+		c.collapsedEdgeNear.Set(false)
+	}
+	if c.collapsedTabHovered.Peek() {
+		c.collapsedTabHovered.Set(false)
+	}
+}
+
+func (c *Controller) clearCollapsedEdgeIfAway() {
+	if !c.stageHovered.Load() && !c.collapsedTabHovered.Peek() && c.collapsedEdgeNear.Peek() {
+		c.collapsedEdgeNear.Set(false)
+	}
+}
+
+func (c *Controller) scheduleClearCollapsedEdgeIfAway() {
+	c.postMu.RLock()
+	post := c.postFn
+	c.postMu.RUnlock()
+	if post != nil {
+		post(c.clearCollapsedEdgeIfAway)
+		return
+	}
+	c.clearCollapsedEdgeIfAway()
+}
+
 // SetTransitionCoordinator attaches (or clears with nil) the host window coordinator.
 func (c *Controller) SetTransitionCoordinator(coord TransitionCoordinator) {
 	c.coordMu.Lock()
@@ -378,6 +488,29 @@ func (c *Controller) setTransitionSnapshotReader(fn func() TransitionSnapshot) {
 	c.transMu.Lock()
 	c.transSnapFn = fn
 	c.transMu.Unlock()
+}
+
+func (c *Controller) setSlotWidthReader(fn func() float32) {
+	c.transMu.Lock()
+	c.slotWidthFn = fn
+	c.transMu.Unlock()
+}
+
+// SlotWidthTracked reactively returns the live animated sidebar slot width in DIPs.
+func (c *Controller) SlotWidthTracked() float32 {
+	c.transMu.RLock()
+	fn := c.slotWidthFn
+	c.transMu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	// Before RenderTrailing mounts later in the same view pass, subscribe to
+	// trailingGroup (and trailingWidth when already open) so readers re-evaluate
+	// on open/close/resize and immediately bind to the live slotWidth memo.
+	if c.trailingGroup.Get() != GroupNone {
+		return c.trailingWidth.Get()
+	}
+	return 0
 }
 
 // TransitionSnapshot returns the current sidebar animation & slot state.
@@ -420,20 +553,25 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 	}
 
 	c := &Controller{
-		core:              core,
-		cfg:               cfg,
-		plugins:           plugins,
-		actions:           actions,
-		trailingGroup:     ui.NewSignal(GroupNone),
-		lastGroup:         ui.NewSignal(GroupPlaylist),
-		playlistTab:       ui.NewSignal(beeui.SidebarPlaylist),
-		activePlugin:      ui.NewSignal(""),
-		disableAnimations: ui.NewSignal(initDisableAnim),
-		leadingWidth:      ui.NewSignal(initLeadingW),
-		trailingWidth:     ui.NewSignal(initTrailingW),
-		snap:              ui.NewSignalFunc(initSnap, nil),
-		webViews:          make(map[string]ui.NativeWebView),
-		webViewRev:        ui.NewSignal(0),
+		core:                core,
+		cfg:                 cfg,
+		plugins:             plugins,
+		actions:             actions,
+		trailingGroup:       ui.NewSignal(GroupNone),
+		lastGroup:           ui.NewSignal(GroupTranscript),
+		playlistTab:         ui.NewSignal(beeui.SidebarPlaylist),
+		activePlugin:        ui.NewSignal(""),
+		disableAnimations:   ui.NewSignal(initDisableAnim),
+		collapsedEdgeNear:   ui.NewSignal(false),
+		collapsedTabHovered: ui.NewSignal(false),
+		leadingWidth:        ui.NewSignal(initLeadingW),
+		trailingWidth:       ui.NewSignal(initTrailingW),
+		snap:                ui.NewSignalFunc(initSnap, nil),
+		transcriptLoader:    newTranscriptLoader(ffmpeg.NewController()),
+		posterLoader:        newPlaylistPosterLoader(nil, nil),
+		bilingualPrefs:      make(map[string]bilingualPreference),
+		webViews:            make(map[string]ui.NativeWebView),
+		webViewRev:          ui.NewSignal(0),
 	}
 
 	if cfg != nil {
@@ -537,6 +675,9 @@ func clampSidebarWidth(w, windowWidth float32) float32 {
 		if ratioMax < maxW {
 			maxW = ratioMax
 		}
+		if stageCap := windowWidth - 240; stageCap < maxW {
+			maxW = stageCap
+		}
 	}
 	if maxW < SidebarMinWidth {
 		maxW = SidebarMinWidth
@@ -590,8 +731,26 @@ func (c *Controller) Show(tab beeui.SidebarTab) {
 			}
 		}
 	}
+	c.collapsedEdgeNear.Set(false)
+	c.collapsedTabHovered.Set(false)
 	c.lastGroup.Set(group)
 	c.trailingGroup.Set(group)
+}
+
+// ShowLast opens the sidebar on the most recently active tab (defaulting to Transcript).
+func (c *Controller) ShowLast() {
+	switch c.lastGroup.Peek() {
+	case GroupPlaylist:
+		c.Show(beeui.SidebarPlaylist)
+	case GroupPlugins:
+		if len(c.sidebarPluginsSorted()) > 0 {
+			c.Show(beeui.SidebarPlugins)
+			return
+		}
+		c.Show(beeui.SidebarTranscript)
+	default:
+		c.Show(beeui.SidebarTranscript)
+	}
 }
 
 // Toggle hides the unified right sidebar if tab is currently showing, otherwise switches to tab.
@@ -637,6 +796,8 @@ func (c *Controller) IsShowing(tab beeui.SidebarTab) bool {
 		return false
 	}
 	switch group {
+	case GroupTranscript:
+		return tab == beeui.SidebarTranscript
 	case GroupPlaylist:
 		return c.playlistTab.Peek() == tab
 	case GroupPlugins:
@@ -719,7 +880,7 @@ func (c *Controller) getWebView(pluginID string) ui.NativeWebView {
 // RenderLeading is a no-op because all sidebar panels are unified on the right (trailing) edge.
 func (c *Controller) RenderLeading() {}
 
-// RenderTrailing renders the unified right-side cinema glass sidebar into the current MyGo view.
+// RenderTrailing renders the unified right-side sidebar into the current MyGo view.
 func (c *Controller) RenderTrailing() {
 	c.bindContextPost()
 	c.renderTrailingPanel()
@@ -735,10 +896,12 @@ func (c *Controller) currentActiveTabTracked() beeui.SidebarTab {
 		grp = c.lastGroup.Get()
 	}
 	switch grp {
+	case GroupPlaylist:
+		return beeui.SidebarPlaylist
 	case GroupPlugins:
 		return beeui.SidebarPlugins
 	default:
-		return beeui.SidebarPlaylist
+		return beeui.SidebarTranscript
 	}
 }
 
@@ -761,24 +924,23 @@ func (c *Controller) renderTrailingPanel() {
 
 	// The main window's video stage takes the remaining width. During a
 	// native resize this leaves exactly the pinned video width on its side
-	// of the divider, even when a display frame skips an intermediate size.
+	// of the divider; for in-window transitions the GPU spring drives the
+	// slot directly without resizing the OS window.
 	slotWidth := ui.NewMemo(func() float32 {
 		if pin := pinnedVideo.Get(); pin > 0 {
 			return min(max(0, winSize.Get().Width-pin), panelWidth.Get())
 		}
-		return animWidth.Get()
-	})
-	opacity := ui.NewMemo(func() float32 {
-		return 0.88 + 0.12*min(1, slotWidth.Get()/max(1, panelWidth.Get()))
+		return min(max(0, animWidth.Get()), panelWidth.Get())
 	})
 	canResize := func() bool {
 		return c.trailingGroup.Get() != GroupNone && pinnedVideo.Get() == 0
 	}
+	c.setSlotWidthReader(slotWidth.Get)
 	c.setTransitionSnapshotReader(func() TransitionSnapshot {
 		open := c.trailingGroup.Peek() != GroupNone
 		native := pinnedVideo.Peek() > 0
 		width := slotWidth.Peek()
-		alpha := opacity.Peek()
+		alpha := float32(1)
 		if width == 0 && !open {
 			alpha = 0
 		}
@@ -803,6 +965,7 @@ func (c *Controller) renderTrailingPanel() {
 	}
 	ui.OnCleanup(func() {
 		stopDeadline()
+		c.setSlotWidthReader(nil)
 		c.setTransitionSnapshotReader(nil)
 	})
 
@@ -829,6 +992,7 @@ func (c *Controller) renderTrailingPanel() {
 			return
 		}
 		stopDeadline()
+		prevPinned := pinnedVideo.Peek()
 		currentSlot := slotWidth.Peek()
 		closing.Set(!open)
 		var plan TransitionPlan
@@ -847,11 +1011,8 @@ func (c *Controller) renderTrailingPanel() {
 		}
 		pinnedVideo.Set(plan.PinnedVideoWidth)
 		if plan.PinnedVideoWidth > 0 {
-			// Stop any previous split animation while the native viewport owns the width.
 			animWidth.Jump(currentSlot)
 			cancelDeadline = ctx.After(sidebarFrameTimeout, func() {
-				// A tiling WM can refuse or clamp the frame. Continue from the
-				// width actually exposed, after releasing the native pin.
 				visible := slotWidth.Peek()
 				animWidth.Jump(visible)
 				if open {
@@ -866,7 +1027,10 @@ func (c *Controller) renderTrailingPanel() {
 			return
 		}
 
-		animWidth.Jump(currentSlot)
+		// Preserve live spring velocity when reversing an in-window transition mid-flight.
+		if prevPinned > 0 {
+			animWidth.Jump(currentSlot)
+		}
 		if open {
 			setSlot(panelWidth.Peek(), sidebarOpenWidthAnim)
 		} else {
@@ -874,8 +1038,6 @@ func (c *Controller) renderTrailingPanel() {
 		}
 	})
 
-	// Complete on the frame that reaches the endpoint, with no recurring
-	// timer or independent easing function in the native path.
 	ui.Watch(func() bool {
 		pin := pinnedVideo.Get()
 		if pin <= 0 {
@@ -906,8 +1068,6 @@ func (c *Controller) renderTrailingPanel() {
 		}
 	})
 
-	// Dragging the divider and changing the width cap during live window
-	// resize update the settled slot immediately.
 	ui.Watch(func() float32 {
 		return clampSidebarWidth(c.trailingWidth.Get(), winSize.Get().Width)
 	}, func(width, previous float32) {
@@ -929,54 +1089,101 @@ func (c *Controller) renderTrailingPanel() {
 		Label("Sidebar Slot").
 		PassThrough(func() bool { return c.trailingGroup.Get() == GroupNone }).
 		Style(s.Dynamic(func() s.Attr {
-			return s.Of(s.Width(slotWidth.Get()), s.Height(s.Fill), s.NoShrink(true), s.Overflow(s.Clip))
+			return s.Of(s.Position(s.Relative), s.Width(slotWidth.Get()), s.Height(s.Fill), s.NoShrink(true))
 		})).
 		Children(func() {
-			ui.Show(func() bool {
-				return c.trailingGroup.Get() != GroupNone || slotWidth.Get() > 0
-			}, func() {
-				ui.Box().
-					Label("Trailing Sidebar").
-					Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).
-					Children(func() {
+			ui.Box().
+				Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).
+				Children(func() {
+					ui.Show(func() bool {
+						return c.trailingGroup.Get() != GroupNone || slotWidth.Get() > 0
+					}, func() {
 						ui.Box().
-							Label("Trailing Sidebar Surface").
-							Style(s.Dynamic(func() s.Attr {
-								return s.Of(
-									s.Position(s.Relative),
-									s.Width(panelWidth.Get()),
-									s.Height(s.Fill),
-									s.NoShrink(true),
-									s.Background(tk.panelBg),
-									s.TextColor(tk.textPrimary),
-									s.Opacity(opacity.Get()),
-									s.Overflow(s.Clip),
-								)
-							})).
+							Label("Trailing Sidebar").
+							Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).
 							Children(func() {
-								ui.Column().
-									Style(
-										s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Align(s.Stretch),
-										s.Dynamic(func() s.Attr { return s.Padding(max(0, titleBar.Get().Height-sidebarHeaderTopPadding), 0, 0, 1) }),
-									).
+								ui.Box().
+									Label("Trailing Sidebar Surface").
+									Style(s.Dynamic(func() s.Attr {
+										return s.Of(
+											s.Position(s.Relative),
+											s.Width(panelWidth.Get()),
+											s.Height(s.Fill),
+											s.NoShrink(true),
+											s.Background(tk.panelBg),
+											s.TextColor(tk.textPrimary),
+											s.Overflow(s.Clip),
+										)
+									})).
 									Children(func() {
-										c.renderTopHeaderBar()
-										ui.Dynamic(func() {
-											grp := c.trailingGroup.Get()
-											if grp == GroupNone {
-												grp = c.lastGroup.Get()
-											}
-											switch grp {
-											case GroupPlugins:
-												c.renderPluginsPane()
-											default:
-												c.renderPlaylistBody()
-											}
-										})
+										ui.Column().
+											Style(
+												s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Align(s.Stretch),
+												s.Padding(0, 0, 0, 1),
+											).
+											Children(func() {
+												c.renderTopTabBar(titleBar)
+
+												paneOpacity := ui.NewAnimated(1, vidbeeTabBodyFadeAnim)
+												ui.Watch(func() PanelGroup {
+													return c.trailingGroup.Get()
+												}, func(cur, prev PanelGroup) {
+													if prev == GroupNone || cur == GroupNone || cur == prev {
+														return
+													}
+													if c.disableAnimations.Peek() {
+														paneOpacity.Jump(1)
+														return
+													}
+													paneOpacity.Jump(0)
+													paneOpacity.Animate(1, vidbeeTabBodyFadeAnim)
+												})
+
+												ui.Column().
+													Label("Sidebar Tab Panel").
+													Style(
+														s.Grow(1),
+														s.MinHeight(0),
+														s.Width(s.Fill),
+														s.Align(s.Stretch),
+														ui.LiveOpacity(paneOpacity),
+													).
+													Children(func() {
+														ui.Dynamic(func() {
+															grp := c.trailingGroup.Get()
+															if grp == GroupNone {
+																grp = c.lastGroup.Get()
+															}
+															switch grp {
+															case GroupPlaylist:
+																c.renderPlaylistBody()
+															case GroupPlugins:
+																c.renderPluginsPane()
+															default:
+																c.renderTranscriptPane()
+															}
+														})
+													})
+											})
+										c.renderResizeHandle(winSize, dragging, panelWidth.Peek, canResize)
 									})
-								c.renderResizeHandle(winSize, dragging, panelWidth.Peek, canResize)
 							})
 					})
+				})
+
+			// Protruding left-rounded edge tabs flush with the sidebar boundary
+			// (rendered outside the clipped slot so they sit cleanly over the Video Stage edge):
+			//   - Expanded: Kubai chevron-right (>) to collapse / drag-resize
+			//   - Collapsed: Kubai chevron-left (<) revealed when the cursor hovers near the right edge
+			ui.Show(func() bool {
+				return c.trailingGroup.Get() != GroupNone && slotWidth.Get() > 0
+			}, func() {
+				c.renderCollapseTabHandle(winSize, dragging, panelWidth.Peek, canResize)
+			})
+			ui.Show(func() bool {
+				return c.trailingGroup.Get() == GroupNone && slotWidth.Get() == 0
+			}, func() {
+				c.renderExpandTabHandle()
 			})
 		})
 }
@@ -990,7 +1197,7 @@ func (c *Controller) renderResizeHandle(winSize ui.Reader[ui.Size], draggingSig 
 	var startWidth float32
 
 	ui.Box().
-		Label("Resize Trailing Sidebar").
+		Label(i18n.T("sidebar.resize")).
 		PassThrough(func() bool { return !canResize() }).
 		Style(
 			s.Position(s.Absolute),
@@ -1033,6 +1240,7 @@ func (c *Controller) renderResizeHandle(winSize ui.Reader[ui.Size], draggingSig 
 			}
 		}).
 		Children(func() {
+			// Crisp 1px vertical panel border hairline at left edge.
 			ui.Box().
 				PassThrough(true).
 				Style(
@@ -1055,183 +1263,536 @@ func (c *Controller) renderResizeHandle(winSize ui.Reader[ui.Size], draggingSig 
 		})
 }
 
+// renderCollapseTabHandle renders the sleek left-rounded translucent edge tab with a
+// crisp chevron protruding onto the Video Stage flush against the sidebar's left border.
+// Clicking the tab collapses the sidebar; dragging it horizontally resizes the sidebar
+// smoothly while clamping at SidebarMinWidth without auto-collapsing.
+func (c *Controller) renderCollapseTabHandle(winSize ui.Reader[ui.Size], draggingSig *ui.Signal[bool], panelWidth func() float32, canResize func() bool) {
+	hovered := ui.NewSignal(false)
+	pressed := ui.NewSignal(false)
+
+	var active bool
+	var moved bool
+	var startWindowX float32
+	var startWidth float32
+
+	ui.Box().
+		PassThrough(true).
+		Style(
+			s.Position(s.Absolute),
+			s.Left(-collapseTabWidth),
+			s.Top(0),
+			s.Bottom(0),
+			s.Width(collapseTabWidth),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+		).
+		Children(func() {
+			ui.Box().
+				Label("Sidebar Resize Indicator").
+				Tooltip(i18n.T("sidebar.close")).
+				Style(
+					s.Width(collapseTabWidth),
+					s.Height(collapseTabHeight),
+					s.Radius(8, 0, 0, 8),
+					s.BorderWidth(1, 0, 1, 1),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Shadow(s.BoxShadow{X: -2, Y: 2, Blur: 10, Color: s.RGBA(0, 0, 0, 0.28)}),
+					ui.Animate(resizeThumbTransition),
+					s.Dynamic(func() s.Attr {
+						if draggingSig.Get() {
+							return s.Of(
+								s.Cursor(s.CursorResizeColumn),
+								s.Background(s.RGBA(56, 56, 64, 0.92)),
+								s.BorderColor(s.RGBA(255, 255, 255, 0.26)),
+								s.TextColor(s.RGB(255, 255, 255)),
+							)
+						}
+						if pressed.Get() {
+							return s.Of(
+								s.Cursor(s.CursorPointer),
+								s.Background(s.RGBA(48, 48, 56, 0.90)),
+								s.BorderColor(s.RGBA(255, 255, 255, 0.24)),
+								s.TextColor(s.RGB(255, 255, 255)),
+							)
+						}
+						if hovered.Get() {
+							return s.Of(
+								s.Cursor(s.CursorPointer),
+								s.Background(s.RGBA(44, 44, 50, 0.84)),
+								s.BorderColor(s.RGBA(255, 255, 255, 0.22)),
+								s.TextColor(s.RGB(255, 255, 255)),
+							)
+						}
+						return s.Of(
+							s.Cursor(s.CursorPointer),
+							s.Background(s.RGBA(32, 32, 36, 0.68)),
+							s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+							s.TextColor(s.RGBA(255, 255, 255, 0.90)),
+						)
+					}),
+				).
+				OnHover(func(in bool) {
+					hovered.Set(in)
+				}).
+				OnPointer(func(ev ui.PointerEvent) {
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button != 0 {
+							return
+						}
+						active = true
+						moved = false
+						pressed.Set(true)
+						startWindowX = ev.Window.X
+						startWidth = panelWidth()
+					case ui.PointerMove:
+						if !active || ev.Button != 0 {
+							return
+						}
+						delta := ev.Window.X - startWindowX
+						if !moved {
+							if math.Abs(float64(delta)) < float64(collapseTabDragSlop) || !ui.Untrack(canResize) {
+								return
+							}
+							moved = true
+							draggingSig.Set(true)
+						}
+						next := clampSidebarWidth(startWidth-delta, winSize.Peek().Width)
+						c.trailingWidth.Set(next)
+					case ui.PointerRelease:
+						if !active || ev.Button != 0 {
+							return
+						}
+						wasDrag := moved
+						active = false
+						moved = false
+						pressed.Set(false)
+						if wasDrag {
+							draggingSig.Set(false)
+							c.setTrailingWidthBounded(c.trailingWidth.Peek(), winSize.Peek().Width)
+							return
+						}
+						c.HideAll()
+					case ui.PointerCancel:
+						if !active {
+							return
+						}
+						wasDrag := moved
+						active = false
+						moved = false
+						pressed.Set(false)
+						if wasDrag {
+							draggingSig.Set(false)
+							c.setTrailingWidthBounded(c.trailingWidth.Peek(), winSize.Peek().Width)
+						}
+					}
+				}).
+				Children(func() {
+					ui.Icon(sbIcon("chevron-right")).Style(
+						s.Width(15),
+						s.Height(15),
+						s.NoShrink(true),
+					)
+				})
+		})
+}
+
+// renderExpandTabHandle renders the matching collapsed-state edge tab with Kubai Icons'
+// chevron-left (<) flush against the right edge of the Video Stage. It stays completely
+// hidden and pass-through during unobstructed playback and glides smoothly into view
+// when the cursor approaches the right edge, expanding the sidebar on click.
+func (c *Controller) renderExpandTabHandle() {
+	pressed := ui.NewSignal(false)
+	var active bool
+
+	revealed := func() bool {
+		return c.collapsedEdgeNear.Get() || c.collapsedTabHovered.Get()
+	}
+
+	ui.Box().
+		PassThrough(true).
+		Style(
+			s.Position(s.Absolute),
+			s.Left(-collapseTabWidth),
+			s.Top(0),
+			s.Bottom(0),
+			s.Width(collapseTabWidth),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+		).
+		Children(func() {
+			ui.Box().
+				Label("Sidebar Expand Indicator").
+				Tooltip(i18n.T("osc.toggleSidebar")).
+				PassThrough(func() bool { return !revealed() }).
+				Style(
+					s.Width(collapseTabWidth),
+					s.Height(collapseTabHeight),
+					s.Radius(8, 0, 0, 8),
+					s.BorderWidth(1, 0, 1, 1),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Shadow(s.BoxShadow{X: -2, Y: 2, Blur: 10, Color: s.RGBA(0, 0, 0, 0.28)}),
+					ui.Animate(resizeThumbTransition),
+					s.Dynamic(func() s.Attr {
+						if !revealed() {
+							return s.Of(
+								s.Opacity(0),
+								s.Translate(6, 0),
+								s.Background(s.RGBA(32, 32, 36, 0.68)),
+								s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+								s.TextColor(s.RGBA(255, 255, 255, 0.90)),
+							)
+						}
+						if pressed.Get() {
+							return s.Of(
+								s.Opacity(1),
+								s.Translate(0, 0),
+								s.Cursor(s.CursorPointer),
+								s.Background(s.RGBA(48, 48, 56, 0.90)),
+								s.BorderColor(s.RGBA(255, 255, 255, 0.24)),
+								s.TextColor(s.RGB(255, 255, 255)),
+							)
+						}
+						if c.collapsedTabHovered.Get() {
+							return s.Of(
+								s.Opacity(1),
+								s.Translate(0, 0),
+								s.Cursor(s.CursorPointer),
+								s.Background(s.RGBA(44, 44, 50, 0.84)),
+								s.BorderColor(s.RGBA(255, 255, 255, 0.22)),
+								s.TextColor(s.RGB(255, 255, 255)),
+							)
+						}
+						return s.Of(
+							s.Opacity(1),
+							s.Translate(0, 0),
+							s.Cursor(s.CursorPointer),
+							s.Background(s.RGBA(32, 32, 36, 0.68)),
+							s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+							s.TextColor(s.RGBA(255, 255, 255, 0.90)),
+						)
+					}),
+				).
+				OnHover(func(in bool) {
+					c.collapsedTabHovered.Set(in)
+					if !in {
+						pressed.Set(false)
+						active = false
+						c.scheduleClearCollapsedEdgeIfAway()
+					}
+				}).
+				OnPointer(func(ev ui.PointerEvent) {
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button != 0 {
+							return
+						}
+						active = true
+						pressed.Set(true)
+					case ui.PointerRelease:
+						if !active || ev.Button != 0 {
+							return
+						}
+						active = false
+						pressed.Set(false)
+						c.collapsedEdgeNear.Set(false)
+						c.collapsedTabHovered.Set(false)
+						c.ShowLast()
+					case ui.PointerCancel:
+						if !active {
+							return
+						}
+						active = false
+						pressed.Set(false)
+					}
+				}).
+				Children(func() {
+					ui.Icon(sbIcon("chevron-left")).Style(
+						s.Width(15),
+						s.Height(15),
+						s.NoShrink(true),
+					)
+				})
+		})
+}
+
 type headerTabItem struct {
 	tab           beeui.SidebarTab
-	label         string
+	labelKey      string
 	icon          string
 	dividerBefore bool
 }
 
-// renderTopHeaderBar renders the unified right sidebar top header:
-// Circular 32x32 collapse button (>) on left + adaptive right header:
-//   - When no plugin sidebar tabs exist, renders a calm minimal "Playlist" header row.
-//   - When plugin sidebar tabs exist, renders a glass 2-tab switcher (Playlist | Plugins)
-//     where only the active tab displays its icon + text inside an inner highlighted capsule.
-func (c *Controller) renderTopHeaderBar() {
+// renderTopTabBar renders VidBee's video-detail underline tab bar flush at the top
+// of the sidebar: horizontal underline tabs (Transcript | Playlist [| Plugins]) with
+// icon + label and a crisp 2px bottom accent underline flush with the hairline border.
+func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 	tk := cinemaSidebarTokens
-	ui.Row().
-		Style(
+	belowHeader := c.belowHeader.Load()
+	bar := ui.Row().
+		Label("Sidebar Tab Bar")
+	if belowHeader {
+		bar.Style(
+			s.Width(s.Fill),
+			s.Height(sidebarTabBarHeight),
+			s.NoShrink(true),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(tk.hairline),
+			s.Align(s.Stretch),
+		)
+	} else {
+		bar.DragWindow().Style(
 			s.Width(s.Fill),
 			s.NoShrink(true),
-			s.Padding(sidebarHeaderTopPadding, 12, 8, 10),
-			s.Align(s.Center),
-			s.Gap(10),
-		).
-		Children(func() {
-			// Left: Circular 32x32 glass collapse button (>)
-			ui.ButtonBase().
-				Label("Close Sidebar").
-				Tooltip("Close Sidebar").
-				Material(glass.Glass{
-					Style:       glass.Regular,
-					Tint:        tk.pillTint,
-					Interactive: true,
-				}).
-				Style(
-					s.Width(32),
-					s.Height(32),
-					s.Radius(16),
-					s.NoShrink(true),
-					s.BorderWidth(1),
-					s.BorderColor(tk.pillBorder),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.TextColor(tk.textPrimary),
-					s.Cursor(s.CursorPointer),
-					ui.Animate(controlPressTransition),
-					s.Hover(s.Background(tk.pillHoverBg)),
-					s.Pressed(s.Scale(0.93)),
-				).
-				OnClick(func() { c.HideAll() }).
-				Children(func() {
-					ui.Icon(sbIcon("chevron-right")).Style(s.Width(14), s.Height(14))
-				})
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(tk.hairline),
+			s.Align(s.Stretch),
+			s.Dynamic(func() s.Attr {
+				tb := titleBar.Get()
+				h := max(sidebarTabBarHeight, tb.Height)
+				return s.Of(
+					s.Height(h),
+					s.Padding(0, max(float32(0), tb.Right), 0, 0),
+				)
+			}),
+		)
+	}
+	bar.Children(func() {
+		ctx := ui.Current()
+		tabEls := make(map[beeui.SidebarTab]ui.Element, 3)
 
-			// Adaptive header: calm Playlist title when no plugin tabs exist; 2-tab glass switcher otherwise.
-			ui.Dynamic(func() {
-				_ = c.webViewRev.Get()
-				if len(c.sidebarPluginsSorted()) == 0 && c.trailingGroup.Get() != GroupPlugins {
-					ui.Row().
-						Label("Sidebar Playlist Header").
-						Style(s.Grow(1), s.Align(s.Center), s.Gap(7)).
-						Children(func() {
-							ui.Icon(sbIcon("playlist")).Style(s.Width(15), s.Height(15), s.TextColor(tk.textSecondary))
-							ui.Text("Playlist").Style(
-								s.FontSize(13.5),
-								s.FontWeight(s.Semibold),
-								s.SingleLine(true),
-								s.TextColor(tk.textPrimary),
-							)
-						})
-					return
+		underlineX := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
+		underlineW := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
+		placed := false
+
+		// Scrollable horizontal underline tabs (px-4 horizontal padding matching VidBee AgentWorkspaceTabs).
+		var tabListEl ui.Element
+		tabListEl = ui.Row().
+			Style(
+				s.Position(s.Relative),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Padding(0, 16),
+				s.Align(s.Stretch),
+				s.Gap(4),
+				s.Overflow(s.ScrollX),
+			)
+
+		syncUnderline := func(animate bool) {
+			if !tabListEl.Valid() {
+				return
+			}
+			active := ui.Untrack(c.currentActiveTabTracked)
+			el, ok := tabEls[active]
+			if !ok || !el.Valid() {
+				return
+			}
+			listRect := tabListEl.Bounds()
+			tabRect := el.Bounds()
+			if listRect.W <= 0 || tabRect.W <= 0 {
+				return
+			}
+			targetX := max(float32(0), tabRect.X-listRect.X)
+			targetW := tabRect.W
+			shouldAnimate := animate && placed && !c.disableAnimations.Peek()
+			placed = true
+			if shouldAnimate {
+				underlineX.Animate(targetX, vidbeeTabUnderlineAnim)
+				underlineW.Animate(targetW, vidbeeTabUnderlineAnim)
+			} else {
+				underlineX.Jump(targetX)
+				underlineW.Jump(targetW)
+			}
+		}
+
+		// Snap underline on initial layout and on sidebar resize (matching VidBee TabUnderline ResizeObserver).
+		tabListSize := tabListEl.Size()
+		ui.Watch(tabListSize.Get, func(_, _ ui.Size) {
+			syncUnderline(false)
+		})
+
+		// Glide underline smoothly over 200ms cubic-bezier(0.77, 0, 0.175, 1) when switching tabs.
+		activeTab := ui.NewMemo(c.currentActiveTabTracked)
+		ui.Watch(activeTab.Get, func(cur, prev beeui.SidebarTab) {
+			if cur == prev {
+				return
+			}
+			if !placed && tabListEl.Valid() {
+				if prevEl, ok := tabEls[prev]; ok && prevEl.Valid() {
+					lb, pb := tabListEl.Bounds(), prevEl.Bounds()
+					if lb.W > 0 && pb.W > 0 {
+						underlineX.Jump(max(float32(0), pb.X-lb.X))
+						underlineW.Jump(pb.W)
+						placed = true
+					}
 				}
-				ui.Row().
-					Style(s.Grow(1), s.Align(s.Center), s.Justify(s.End)).
-					Children(func() {
-						tabs := []headerTabItem{
-							{tab: beeui.SidebarPlaylist, label: "Playlist", icon: "playlist"},
-							{tab: beeui.SidebarPlugins, label: "Plugins", icon: "plugins", dividerBefore: true},
-						}
-						c.renderUnifiedGlassTabPill(tabs)
+			}
+			if el, ok := tabEls[cur]; ok && el.Valid() && el.Bounds().W > 0 {
+				syncUnderline(true)
+				return
+			}
+			ctx.Post(func() { syncUnderline(true) })
+		})
+
+		hasPluginsTab := ui.NewMemo(func() bool {
+			_ = c.webViewRev.Get()
+			return len(c.sidebarPluginsSorted()) > 0 || c.trailingGroup.Get() == GroupPlugins
+		})
+
+		tabListEl.Children(func() {
+			ui.Dynamic(func() {
+				showPlugins := hasPluginsTab.Get()
+				clear(tabEls)
+				tabs := []headerTabItem{
+					{tab: beeui.SidebarTranscript, labelKey: "sidebar.transcript", icon: "transcript"},
+					{tab: beeui.SidebarPlaylist, labelKey: "sidebar.playlist", icon: "playlist"},
+				}
+				if showPlugins {
+					tabs = append(tabs, headerTabItem{
+						tab:           beeui.SidebarPlugins,
+						labelKey:      "sidebar.plugins",
+						icon:          "plugins",
+						dividerBefore: true,
 					})
+				}
+				for _, item := range tabs {
+					el := c.renderUnderlineTabItem(item)
+					tabEls[item.tab] = el
+					elSize := el.Size()
+					ui.Watch(elSize.Get, func(_, _ ui.Size) {
+						syncUnderline(false)
+					})
+				}
+				if placed {
+					ctx.Post(func() { syncUnderline(false) })
+				}
+			})
+
+			// Single continuous 2px bottom underline bar sliding between active tabs (VidBee TabUnderline).
+			underlineEl := ui.Box().
+				Label("Sidebar Tab Underline").
+				PassThrough(true).
+				Style(
+					s.Position(s.Absolute),
+					s.Left(0),
+					s.Right(0),
+					s.Bottom(0),
+					s.Height(2),
+				)
+			underlineEl.Draw(func(p *ui.Painter, r ui.Rect) {
+				x := ui.Untrack(underlineX.Get)
+				w := ui.Untrack(underlineW.Get)
+				if w <= 0 {
+					active := ui.Untrack(c.currentActiveTabTracked)
+					if el, ok := tabEls[active]; ok && el.Valid() && tabListEl.Valid() {
+						lb, tb := tabListEl.Bounds(), el.Bounds()
+						if tb.W > 0 {
+							x = max(float32(0), tb.X-lb.X)
+							w = tb.W
+						}
+					}
+				}
+				if w > 0 {
+					p.Fill(ui.Rect{X: r.X + x, Y: r.Y, W: w, H: r.H}, tk.accent, 0)
+				}
+			})
+			ui.Effect(func() {
+				_ = underlineX.Get()
+				_ = underlineW.Get()
+				underlineEl.Repaint()
 			})
 		})
+	})
 }
 
-func (c *Controller) renderUnifiedGlassTabPill(items []headerTabItem) {
+func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 	tk := cinemaSidebarTokens
-	ui.Row().
-		Label("Sidebar Tab Switcher").
-		Material(glass.Glass{
-			Style:       glass.Regular,
-			Tint:        tk.pillTint,
-			Interactive: true,
-		}).
+	t := item
+	if t.dividerBefore {
+		ui.Box().
+			Style(
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Padding(0, 4),
+				s.NoShrink(true),
+			).
+			Children(func() {
+				ui.Box().Style(
+					s.Width(1),
+					s.Height(14),
+					s.Background(tk.border),
+				)
+			})
+	}
+
+	return ui.Box().
 		Style(
-			s.Radius(18),
-			s.Padding(3, 3),
-			s.Gap(2),
-			s.Align(s.Center),
-			s.BorderWidth(1),
-			s.BorderColor(tk.pillBorder),
+			s.Position(s.Relative),
+			s.Height(s.Fill),
+			s.NoShrink(true),
+			s.Align(s.Stretch),
 		).
 		Children(func() {
-			for _, item := range items {
-				t := item
-				if t.dividerBefore {
-					ui.Box().Style(
-						s.Width(1),
-						s.Height(14),
-						s.Margin(0, 2),
-						s.Background(tk.segDivider),
+			ui.ButtonBase().
+				Label(i18n.T(t.labelKey)).
+				Tooltip(i18n.T(t.labelKey)).
+				Style(
+					s.Height(s.Fill),
+					s.Padding(0, 8),
+					s.Gap(6),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(s.Transparent),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(tabLabelTransition),
+					s.Dynamic(func() s.Attr {
+						if c.currentActiveTabTracked() == t.tab {
+							return s.TextColor(tk.textPrimary)
+						}
+						return s.Of(
+							s.TextColor(tk.textSecondary),
+							s.Hover(s.TextColor(tk.textPrimary)),
+						)
+					}),
+				).
+				OnClick(func() { c.Show(t.tab) }).
+				Children(func() {
+					ui.Icon(sbIcon(t.icon)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+					ui.Text(i18n.T(t.labelKey)).Style(
+						s.FontSize(14),
+						s.FontWeight(s.Medium),
+						s.SingleLine(true),
+						s.NoWrap(true),
 					)
-				}
-				ui.ButtonBase().
-					Label(t.label).
-					Tooltip(t.label).
-					Style(
-						s.Height(28),
-						s.Radius(14),
-						s.TextColor(tk.textPrimary),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						ui.Animate(tabPillTransition),
-						s.Pressed(s.Scale(0.95)),
-						s.Dynamic(func() s.Attr {
-							active := c.currentActiveTabTracked() == t.tab
-							if active {
-								return s.Of(
-									s.Padding(0, 9),
-									s.Background(tk.pillActiveBg),
-									s.Gap(5),
-								)
-							}
-							return s.Of(
-								s.Padding(0, 7),
-								s.Hover(s.Background(tk.pillHoverBg)),
-							)
-						}),
-					).
-					OnClick(func() { c.Show(t.tab) }).
-					Children(func() {
-						ui.Icon(sbIcon(t.icon)).Style(s.Width(15), s.Height(15))
-						ui.Show(func() bool { return c.currentActiveTabTracked() == t.tab }, func() {
-							ui.Text(t.label).Style(
-								s.FontSize(12),
-								s.FontWeight(s.Semibold),
-								s.SingleLine(true),
-								ui.Animate(tabLabelTransition),
-								s.Enter(s.Opacity(0), s.Scale(0.92)),
-							)
-						})
-					})
-			}
+				})
 		})
 }
 
-func (c *Controller) pillActionButton(label string, onClick func()) ui.Element {
+// outlineActionButton renders a crisp flat outline button matching VidBee's Button variant="outline".
+func (c *Controller) outlineActionButton(label string, onClick func()) ui.Element {
 	tk := cinemaSidebarTokens
 	return ui.ButtonBase().
 		Label(label).
 		Style(
-			s.Grow(1),
-			s.Height(28),
-			s.Padding(0, 10),
-			s.Radius(7),
-			s.Background(tk.segBg),
+			s.Height(30),
+			s.Padding(0, 12),
+			s.Radius(6),
+			s.Background(s.Transparent),
 			s.BorderWidth(1),
-			s.BorderColor(tk.cardBorder),
+			s.BorderColor(tk.border),
 			s.TextColor(tk.textPrimary),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Cursor(s.CursorPointer),
 			ui.Animate(controlPressTransition),
-			s.Hover(s.Background(tk.segHoverBg), s.BorderColor(tk.pillBorder)),
-			s.Pressed(s.Scale(0.96)),
+			s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder)),
+			s.Pressed(s.Scale(0.97), s.Background(tk.mutedBg)),
 		).
 		OnClick(onClick).
 		Children(func() {
-			ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
+			ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true))
 		})
 }

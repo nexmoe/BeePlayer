@@ -4,23 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
-
-const usage = `Usage: beeplayer-plugin <command> [arguments]
-
-  new <name> [--url=<template_url>]  Create a plugin project.
-  pack <dir> [-o <out.iinaplgz>]    Package a plugin.
-  link <path>                       Link a development plugin into BeePlayer.
-  unlink <path>                     Remove its development links.
-  --help, -h                        Print this help.
-`
 
 func main() {
 	cwd, err := os.Getwd()
@@ -34,12 +27,12 @@ func main() {
 func run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" {
-			fmt.Fprint(stdout, usage)
+			fmt.Fprint(stdout, i18n.In(i18n.TerminalLocale(), "cli.plugin.usage"))
 			return 0
 		}
 	}
 	if len(args) < 2 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, i18n.In(i18n.TerminalLocale(), "cli.plugin.usage"))
 		return 64
 	}
 
@@ -55,12 +48,12 @@ func run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 			case !strings.HasPrefix(arg, "-") && name == "":
 				name = arg
 			default:
-				fmt.Fprintf(stderr, "unexpected new argument %q\n", arg)
+				fmt.Fprintln(stderr, i18n.In(i18n.TerminalLocale(), "cli.plugin.unexpectedNewArgument", map[string]any{"arg": strconv.Quote(arg)}))
 				return 64
 			}
 		}
 		if !localComponent(name) {
-			fmt.Fprintln(stderr, "plugin name must be a single directory name")
+			fmt.Fprintln(stderr, i18n.In(i18n.TerminalLocale(), "cli.plugin.invalidName"))
 			return 64
 		}
 		dst := filepath.Join(cwd, name)
@@ -71,7 +64,7 @@ func run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 		if len(args) == 4 && args[2] == "-o" {
 			out = localPath(cwd, args[3])
 		} else if len(args) != 2 {
-			fmt.Fprint(stderr, usage)
+			fmt.Fprint(stderr, i18n.In(i18n.TerminalLocale(), "cli.plugin.usage"))
 			return 64
 		}
 		var result string
@@ -79,7 +72,7 @@ func run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 		paths = []string{result}
 	case "link", "unlink":
 		if len(args) != 2 {
-			fmt.Fprint(stderr, usage)
+			fmt.Fprint(stderr, i18n.In(i18n.TerminalLocale(), "cli.plugin.usage"))
 			return 64
 		}
 		if pluginsDir == "" {
@@ -99,7 +92,8 @@ func run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 			paths, err = unlink(src, pluginsDir)
 		}
 	default:
-		fmt.Fprintf(stderr, "unknown command %q\n%s", args[0], usage)
+		fmt.Fprintln(stderr, i18n.In(i18n.TerminalLocale(), "cli.plugin.unknownCommand", map[string]any{"command": strconv.Quote(args[0])}))
+		fmt.Fprint(stderr, i18n.In(i18n.TerminalLocale(), "cli.plugin.usage"))
 		return 64
 	}
 	if err != nil {

@@ -7,8 +7,8 @@ import (
 
 func TestSidebarKubaiLineIcons(t *testing.T) {
 	required := []string{
-		"chevron-right", "chevron-left", "chevron-up", "chevron-down",
-		"video-frame", "waveform", "captions-bubble",
+		"chevron-right", "chevron-left", "chevron-up", "chevron-down", "panel-right-close",
+		"video-frame", "waveform", "captions-bubble", "transcript", "captions-off", "languages",
 		"playlist", "chapters", "plugins",
 		"aspectratio", "crop", "rotate", "flip-h", "flip-v",
 		"cpu", "deinterlace", "sliders",

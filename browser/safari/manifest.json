@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Open in BeePlayer",
-  "description": "Open a web page or media link in BeePlayer.",
+  "default_locale": "en",
+  "name": "__MSG_extName__",
+  "description": "__MSG_extDescription__",
   "version": "0.1.0",
   "permissions": ["activeTab", "contextMenus", "nativeMessaging"],
   "background": { "scripts": ["background.js"], "persistent": false },
-  "action": { "default_title": "Open in BeePlayer", "default_icon": "icon.png" },
+  "action": { "default_title": "__MSG_extName__", "default_icon": "icon.png" },
   "icons": { "128": "icon.png" }
 }

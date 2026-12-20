@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -99,19 +100,19 @@ var (
 		s.Exit(s.Opacity(0), s.Scale(0.97), s.Y(4)),
 	)
 
-	// Refined Apple System Blue pill gradient (#0A84FF -> #1E7CF2).
-	speedAccentBlue        = theme.Dark.Accent // #0A84FF
-	speedAccentBlueDeep    = s.RGB(30, 124, 242)
-	speedActiveTextBlue    = s.RGB(90, 200, 250) // #5AC8FA
+	// Kubai Brand Blue pill gradient (#5393FF -> #3B82F6).
+	speedAccentBlue        = theme.BrandBlue
+	speedAccentBlueDeep    = theme.BrandBlueDeep
+	speedActiveTextBlue    = theme.BrandBlueLight
 	speedPresetRestingBg   = s.RGBA(255, 255, 255, 0.07)
 	speedPresetHoverBg     = s.RGBA(255, 255, 255, 0.14)
 	speedPresetPressedBg   = s.RGBA(255, 255, 255, 0.19)
 	speedPresetBorder      = s.RGBA(255, 255, 255, 0.13)
 	speedPresetHoverBorder = s.RGBA(255, 255, 255, 0.24)
-	speedPresetActiveBg    = s.RGBA(10, 132, 255, 0.22)
-	speedPresetActiveHover = s.RGBA(10, 132, 255, 0.30)
-	speedPresetActiveRim   = s.RGBA(10, 132, 255, 0.55)
-	speedPresetActiveRimHv = s.RGBA(10, 132, 255, 0.72)
+	speedPresetActiveBg    = theme.BrandBlue.Alpha(0.22)
+	speedPresetActiveHover = theme.BrandBlue.Alpha(0.30)
+	speedPresetActiveRim   = theme.BrandBlue.Alpha(0.55)
+	speedPresetActiveRimHv = theme.BrandBlue.Alpha(0.72)
 
 	speedBtnTransition = &ui.Transition{
 		Animation: ui.Animation{Duration: 125 * time.Millisecond, Ease: ui.EaseOut},
@@ -373,6 +374,7 @@ func (a *SpeedWheelAccumulator) Apply(ev ui.ScrollEvent, currentSpeed float64, n
 // SpeedPopoverProps configures the floating playback speed popover card.
 type SpeedPopoverProps struct {
 	Speed          func() float64
+	Step           func() float64
 	UseLiquidGlass func() bool
 	Palette        func() theme.Palette
 	OnSpeedChange  func(speed float64)
@@ -480,7 +482,7 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 					)).
 					Children(func() {
 						ui.Column().Style(s.Of(s.Gap(3))).Children(func() {
-							ui.Text("速度").Style(s.Of(
+							ui.Text(i18n.T("osc.speed.title")).Style(s.Of(
 								s.FontSize(16),
 								s.FontWeight(s.Semibold),
 								s.TextColor(s.RGBA(255, 255, 255, 0.95)),
@@ -494,12 +496,12 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 						})
 
 						ui.ButtonBase().
-							Label("Reset Speed to 1x").
+							Label(i18n.T("osc.speed.resetLabel")).
 							Tooltip(func() string {
 								if math.Abs(getDisplaySpeed()-1.0) < 0.001 {
-									return "1x (正常速度)"
+									return i18n.T("osc.speed.normalTooltip")
 								}
-								return "点击重置为 1x"
+								return i18n.T("osc.speed.resetTooltip")
 							}).
 							Style(s.Of(
 								s.Cursor(s.CursorPointer),
@@ -549,6 +551,7 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 							pillPos,
 							emitSpeed,
 							selectSpeedSmooth,
+							props.Step,
 						)
 						renderSpeedScaleLabels(getDisplaySpeed)
 					})
@@ -600,6 +603,7 @@ func renderSpeedTickScrubber(
 	pillPos *ui.Animated,
 	emitSpeed func(float64),
 	selectSpeedSmooth func(float64),
+	stepSize func() float64,
 ) {
 	hovered := ui.NewSignal(false)
 	scrubberHover := ui.NewAnimated(0, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
@@ -612,7 +616,7 @@ func renderSpeedTickScrubber(
 	scrubber = ui.Box().
 		Focusable().
 		Role(ui.RoleSlider).
-		Label("Playback Speed Scrubber").
+		Label(i18n.T("osc.speed.scrubber")).
 		Style(s.Of(
 			s.Width(s.Fill),
 			s.Height(speedScrubberH+speedScrubberPadV*2),
@@ -701,12 +705,16 @@ func renderSpeedTickScrubber(
 		}).
 		OnKey(func(ev ui.KeyEvent) bool {
 			cur := ui.Untrack(getDisplaySpeed)
+			step := SpeedStep
+			if stepSize != nil {
+				step = ui.Untrack(stepSize)
+			}
 			switch ev.Key {
-			case ui.KeyLeft:
-				selectSpeedSmooth(cur - SpeedStep)
+			case ui.KeyLeft, ui.KeyMinus:
+				selectSpeedSmooth(cur - step)
 				return true
-			case ui.KeyRight:
-				selectSpeedSmooth(cur + SpeedStep)
+			case ui.KeyRight, ui.KeyEqual:
+				selectSpeedSmooth(cur + step)
 				return true
 			case ui.KeyHome:
 				selectSpeedSmooth(SpeedMin)
@@ -758,7 +766,7 @@ func renderSpeedTickScrubber(
 			}
 		}
 
-		// 2. Refined Apple-native macOS blue pill (clean fill, subtle shadow, zero harsh border)
+		// 2. Refined Kubai Brand Blue pill (clean fill, subtle shadow, zero harsh border)
 		accent := ui.Untrack(getAccent)
 		pillGrad := ui.LinearGradient{From: accent, To: speedAccentBlueDeep, Angle: 180}
 		p.Shadow(

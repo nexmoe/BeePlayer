@@ -73,11 +73,19 @@ func TestUserChangesWindowPlaybackBehavior(t *testing.T) {
 		}
 	})
 
-	t.Run("user chooses whether the video area crops or letterboxes", func(t *testing.T) {
-		// Given a differently proportioned viewport, When the user toggles edge-to-edge,
-		// Then the renderer selects cover or contain respectively.
-		if videoFit(true) != ui.Cover || videoFit(false) != ui.Contain {
-			t.Fatal("edge-to-edge did not select the expected video fit")
+	t.Run("video area never crops original video across viewport and sidebar states", func(t *testing.T) {
+		cfg, _ := config.OpenStore("")
+		if cfg.Bool(config.KeyEdgeToEdgeVideo) {
+			t.Fatal("expected KeyEdgeToEdgeVideo to default to false so video preserves original aspect ratio")
+		}
+		// Regardless of legacy edge-to-edge preference or sidebar state, the video area
+		// must always preserve the original video aspect ratio without cropping.
+		if videoFit(true) != ui.Contain || videoFit(false) != ui.Contain {
+			t.Fatal("expected videoFit to always return ui.Contain so video is never cropped")
+		}
+		if sidebarVideoFit(true, true) != ui.Contain || sidebarVideoFit(false, true) != ui.Contain ||
+			sidebarVideoFit(true, false) != ui.Contain || sidebarVideoFit(false, false) != ui.Contain {
+			t.Fatal("expected sidebarVideoFit to always return ui.Contain across sidebar open/close")
 		}
 	})
 }

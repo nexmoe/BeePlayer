@@ -13,6 +13,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
@@ -102,7 +103,7 @@ func (w *SubChooseWindow) SelectedCandidates() []subtitle.Candidate {
 func (w *SubChooseWindow) DownloadSelected(ctx context.Context) ([]string, error) {
 	chosen := w.SelectedCandidates()
 	if len(chosen) == 0 {
-		err := fmt.Errorf("select at least one subtitle to download")
+		err := fmt.Errorf("%s", i18n.T("win.subChooser.selectAtLeastOne"))
 		w.poster.post(func() { w.statusMsg.Set(err.Error()) })
 		return nil, err
 	}
@@ -113,7 +114,7 @@ func (w *SubChooseWindow) DownloadSelected(ctx context.Context) ([]string, error
 
 	w.poster.post(func() {
 		w.downloading.Set(true)
-		w.statusMsg.Set(fmt.Sprintf("Downloading %d subtitle(s)…", len(chosen)))
+		w.statusMsg.Set(i18n.Tf("win.subChooser.downloadingCount", map[string]any{"count": len(chosen)}))
 	})
 	defer w.poster.post(func() { w.downloading.Set(false) })
 
@@ -121,7 +122,7 @@ func (w *SubChooseWindow) DownloadSelected(ctx context.Context) ([]string, error
 	for _, cand := range chosen {
 		files, err := w.downloadCandidate(ctx, cand)
 		if err != nil {
-			w.poster.post(func() { w.statusMsg.Set("Download failed: " + err.Error()) })
+			w.poster.post(func() { w.statusMsg.Set(i18n.Tf("win.subChooser.downloadFailed", map[string]any{"err": err.Error()})) })
 			return loadedPaths, err
 		}
 		for i, f := range files {
@@ -131,7 +132,7 @@ func (w *SubChooseWindow) DownloadSelected(ctx context.Context) ([]string, error
 			}
 			dest := filepath.Join(w.destDir, name)
 			if err := os.WriteFile(dest, f.Data, 0o644); err != nil {
-				w.poster.post(func() { w.statusMsg.Set("Write failed: " + err.Error()) })
+				w.poster.post(func() { w.statusMsg.Set(i18n.Tf("win.subChooser.writeFailed", map[string]any{"err": err.Error()})) })
 				return loadedPaths, err
 			}
 			loadedPaths = append(loadedPaths, dest)
@@ -144,7 +145,7 @@ func (w *SubChooseWindow) DownloadSelected(ctx context.Context) ([]string, error
 		}
 	}
 	w.poster.post(func() {
-		w.statusMsg.Set(fmt.Sprintf("Loaded %d subtitle file(s)", len(loadedPaths)))
+		w.statusMsg.Set(i18n.Tf("win.subChooser.loadedCount", map[string]any{"count": len(loadedPaths)}))
 	})
 	return loadedPaths, nil
 }
@@ -154,11 +155,11 @@ func (w *SubChooseWindow) downloadCandidate(ctx context.Context, cand subtitle.C
 		return w.DownloadFunc(ctx, cand)
 	}
 	if w.registry == nil {
-		return nil, fmt.Errorf("subtitle provider registry unavailable")
+		return nil, fmt.Errorf("%s", i18n.T("win.subChooser.providerUnavailable"))
 	}
 	prov, ok := w.registry.Get(cand.ProviderID)
 	if !ok {
-		return nil, fmt.Errorf("subtitle provider %q not found", cand.ProviderID)
+		return nil, fmt.Errorf("%s", i18n.Tf("win.subChooser.providerMissing", map[string]any{"id": cand.ProviderID}))
 	}
 	return prov.Download(ctx, cand)
 }
@@ -174,7 +175,7 @@ func (w *SubChooseWindow) Show() *mygo.Window {
 		return win
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     "Choose Online Subtitles",
+		Title:     i18n.T("win.subChooser.title"),
 		Width:     620,
 		Height:    420,
 		MinWidth:  500,
@@ -213,6 +214,16 @@ func (w *SubChooseWindow) IsOpen() bool {
 	return w.win != nil && !w.win.IsDestroyed()
 }
 
+// UpdateTitle updates the native Subtitle Chooser window title to match the active locale.
+func (w *SubChooseWindow) UpdateTitle() {
+	w.mu.Lock()
+	win := w.win
+	w.mu.Unlock()
+	if win != nil && !win.IsDestroyed() {
+		win.SetTitle(i18n.T("win.subChooser.title"))
+	}
+}
+
 // View builds the online subtitle results chooser UI.
 func (w *SubChooseWindow) View() {
 	w.poster.bind()
@@ -222,18 +233,18 @@ func (w *SubChooseWindow) View() {
 		Style(s.Of(windowRootStyle(w.cfg), s.Padding(14), s.Gap(10))).
 		Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text("Online Subtitle Results").Style(s.Grow(1), s.FontSize(14), s.FontWeight(s.Semibold))
-				ui.Button("Select All").OnClick(func() {
+				ui.Text(i18n.T("win.subChooser.heading")).Style(s.Grow(1), s.FontSize(14), s.FontWeight(s.Semibold))
+				ui.Button(i18n.T("win.subChooser.selectAll")).OnClick(func() {
 					for _, c := range w.candidates.Peek() {
 						w.selectedIDs.Add(candidateKey(c))
 					}
 				})
-				ui.Button("Clear Selection").OnClick(func() { w.selectedIDs.Clear() })
+				ui.Button(i18n.T("win.subChooser.clearSelection")).OnClick(func() { w.selectedIDs.Clear() })
 			})
 
 			ui.Show(func() bool { return len(w.candidates.Get()) == 0 }, func() {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Text("No online subtitles found").Style(s.FontSize(13), s.TextColor(p.TextMuted))
+					ui.Text(i18n.T("win.subChooser.empty")).Style(s.FontSize(13), s.TextColor(p.TextMuted))
 				})
 			}, func() {
 				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
@@ -253,9 +264,9 @@ func (w *SubChooseWindow) View() {
 									lang = cand.Language
 								}
 								if lang == "" {
-									lang = "Unknown"
+									lang = i18n.T("common.unknown")
 								}
-								meta := fmt.Sprintf("%s • %s • %d downloads", lang, cand.ProviderID, cand.Downloads)
+								meta := fmt.Sprintf("%s • %s • %s", lang, cand.ProviderID, i18n.Tf("win.subChooser.downloads", map[string]any{"count": cand.Downloads}))
 								if cand.FPS > 0 {
 									meta += fmt.Sprintf(" • %.2f fps", cand.FPS)
 								}
@@ -274,7 +285,7 @@ func (w *SubChooseWindow) View() {
 										s.Gap(10),
 									)).
 									Children(func() {
-										ui.Checkbox(checked, "").Label("Select " + cand.Name).OnChange(func() {
+										ui.Checkbox(checked, "").Label(i18n.Tf("common.selectNamed", map[string]any{"name": cand.Name})).OnChange(func() {
 											if checked.Peek() {
 												w.selectedIDs.Add(key)
 											} else {
@@ -294,12 +305,12 @@ func (w *SubChooseWindow) View() {
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Text(w.statusMsg.Get).Style(s.Grow(1), s.FontSize(11.5), s.TextColor(p.TextMuted), s.SingleLine(true))
-				ui.Button("Cancel").OnClick(w.Close)
+				ui.Button(i18n.T("common.cancel")).OnClick(w.Close)
 				ui.PrimaryButton(func() string {
 					if w.downloading.Get() {
-						return "Downloading…"
+						return i18n.T("win.subChooser.downloading")
 					}
-					return fmt.Sprintf("Download (%d)", w.selectedIDs.Len())
+					return i18n.Tf("win.subChooser.downloadBtn", map[string]any{"count": w.selectedIDs.Len()})
 				}).Disabled(func() bool {
 					return w.downloading.Get() || w.selectedIDs.Len() == 0
 				}).OnClick(func() {

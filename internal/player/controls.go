@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
@@ -40,7 +41,13 @@ func (c *Core) TogglePause() error {
 	}
 	return c.Pause()
 }
-func (c *Core) Seek(sec float64, exact bool) error         { return c.seek(sec, "relative", exact) }
+func (c *Core) Seek(sec float64, exact bool) error { return c.seek(sec, "relative", exact) }
+
+// SeekBy jumps relative to the current position using the configured seek mode.
+func (c *Core) SeekBy(seconds float64) error {
+	return c.Seek(seconds, !c.deps.Config.Bool(config.KeySeekUseKeyframes))
+}
+
 func (c *Core) SeekAbsolute(sec float64, exact bool) error { return c.seek(sec, "absolute", exact) }
 func (c *Core) SeekTo(sec float64) error                   { return c.SeekAbsolute(sec, true) }
 
@@ -88,20 +95,23 @@ func (c *Core) SetSpeed(v float64) error {
 	c.osd(model.OSDSpeed, number(v))
 	return nil
 }
-func (c *Core) SpeedUp(slightly bool) error {
-	v := 1.1
+func (c *Core) SpeedUp(slightly bool) error   { return c.adjustSpeed(1, slightly) }
+func (c *Core) SpeedDown(slightly bool) error { return c.adjustSpeed(-1, slightly) }
+
+func (c *Core) adjustSpeed(direction float64, slightly bool) error {
+	step := config.SpeedStep(c.deps.Config)
 	if slightly {
-		v = 1.01
+		step /= 10
 	}
-	return c.MultiplySpeed(v)
-}
-func (c *Core) SpeedDown(slightly bool) error {
-	v := 1.1
-	if slightly {
-		v = 1.01
+	speed := c.Info.Snapshot().Speed
+	if c.MPV != nil {
+		if current, err := c.MPV.GetDouble("speed"); err == nil && current > 0 {
+			speed = current
+		}
 	}
-	return c.MultiplySpeed(1 / v)
+	return c.SetSpeed(math.Round((speed+direction*step)*10000) / 10000)
 }
+
 func (c *Core) MultiplySpeed(factor float64) error {
 	return c.SetSpeed(c.Info.Snapshot().Speed * factor)
 }

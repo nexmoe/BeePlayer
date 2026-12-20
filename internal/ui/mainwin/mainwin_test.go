@@ -62,6 +62,11 @@ func (h *stubSidebarHost) IsAnyShowing() bool {
 	return false
 }
 
+func (h *stubSidebarHost) IsAnyShowingTracked() bool {
+	_ = h.rev.Get()
+	return h.IsAnyShowing()
+}
+
 func (h *stubSidebarHost) TrailingWidth() float32 {
 	return h.width.Get()
 }
@@ -188,6 +193,59 @@ func TestRemainingTimeToggleAndUnifiedCinemaOSC(t *testing.T) {
 	}
 }
 
+func TestSeekPreviewIgnoresLegacySettings(t *testing.T) {
+	mw, core, cfg, _ := newTestMainWindow(t)
+	for key, value := range map[config.Key]any{
+		config.KeyEnableThumbnailPreview:    false,
+		config.KeyThumbnailShowChapterTitle: false,
+		config.KeyThumbnailShowTimestamp:    false,
+		config.KeyThumbnailWidth:            120,
+		config.KeyShowChapterPos:            false,
+		config.KeySliderShowHoverTime:       false,
+	} {
+		if err := cfg.Set(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.Position = 100
+		snap.Chapters = []model.Chapter{
+			{Title: "Opening", Time: 0},
+			{Index: 1, Title: "Chapter two", Time: 60},
+		}
+	})
+	thumb := model.Thumbnail{RealTime: 90, Width: 640, Height: 360, RGBA: make([]byte, 640*360*4)}
+	core.Info.SetThumbnails([]model.Thumbnail{thumb}, 1)
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+
+	slider, ok := tt.Find("Playback Position")
+	if !ok {
+		t.Fatal("missing seek bar")
+	}
+	img := tt.Image()
+	markerX := int(slider.X + slider.W/2)
+	trackY := int(slider.Y + slider.H/2)
+	if img.RGBAAt(markerX, trackY).R >= img.RGBAAt(markerX-6, trackY).R {
+		t.Fatal("played portion of the seek bar did not show the chapter boundary")
+	}
+	tt.MoveTo(ui.Point{X: slider.X + slider.W*0.75, Y: slider.Y + slider.H/2})
+	tt.Advance(250 * time.Millisecond)
+	if state := mw.peekStateSig.Peek(); state.Thumbnail == nil || state.Thumbnail.Width != 640 {
+		t.Fatal("seek bar did not select the Retina preview")
+	}
+	chapter, hasChapter := tt.Find("Chapter Preview Pill")
+	frame, hasFrame := tt.Find("Thumbnail Preview Frame")
+	timestamp, hasTimestamp := tt.Find("Time Preview Pill")
+	if !hasChapter || !hasFrame || !hasTimestamp || !tt.HasText("Chapter two") || !tt.HasText("01:30") {
+		t.Fatalf("incomplete seek preview: chapter=%t frame=%t time=%t, texts=%q",
+			hasChapter, hasFrame, hasTimestamp, tt.Texts())
+	}
+	if frame.W != 320 || chapter.Y+chapter.H > frame.Y || frame.Y+frame.H > timestamp.Y {
+		t.Fatalf("preview layout: chapter=%+v frame=%+v time=%+v", chapter, frame, timestamp)
+	}
+}
+
 func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 	// Smart compact time formatting helpers (M:SS under 1h, H:MM:SS at 1h+)
 	if got := FormatCinemaTime(4); got != "0:04" {
@@ -253,9 +311,10 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 		t.Fatalf("expected no 画面比例 button in cinema bottom bar, texts=%v", tt.Texts())
 	}
 
-	// 2. Row 2 layout geometry: exact left-to-right ordering matching reference screenshot:
+	// 2. Row 2 layout geometry: exact left-to-right ordering:
 	//    Left:  Play/Pause -> Speaker -> Playback Time -> (Optional Chapter)
-	//    Right: 1.0x Speed -> Subtitles (CC) -> Settings Gear -> PiP -> Fullscreen -> Right Sidebar Toggle
+	//    Right: 1.0x Speed -> Subtitles (CC) -> Settings Gear -> Fullscreen -> Right Sidebar Toggle
+	//    Top-right header: Screenshot -> Picture in Picture
 	playBox, okP := tt.Find("Play or Pause")
 	muteBox, okM := tt.Find("Toggle Mute")
 	timeBox, okT := tt.Find("Toggle Remaining Time")
@@ -263,21 +322,24 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 	_, okA := tt.Find("Aspect Ratio")
 	subBox, okSu := tt.Find("Subtitles")
 	gearBox, okG := tt.Find("Quick Settings")
+	shotBox, okShot := tt.Find("Screenshot")
 	pipBox, okPiP := tt.Find("Picture in Picture")
 	fsBox, okFS := tt.Find("Full Screen")
 	sbToggleBox, okSB := tt.Find("Toggle Sidebar")
-	if !okP || !okM || !okT || !okS || !okSu || !okG || !okPiP || !okFS || !okSB {
-		t.Fatalf("missing Row 2 controls: play=%v mute=%v time=%v speed=%v sub=%v gear=%v pip=%v fs=%v sidebar=%v",
-			okP, okM, okT, okS, okSu, okG, okPiP, okFS, okSB)
+	if !okP || !okM || !okT || !okS || !okSu || !okG || !okShot || !okPiP || !okFS || !okSB {
+		t.Fatalf("missing controls: play=%v mute=%v time=%v speed=%v sub=%v gear=%v shot=%v pip=%v fs=%v sidebar=%v",
+			okP, okM, okT, okS, okSu, okG, okShot, okPiP, okFS, okSB)
 	}
 	if okA {
 		t.Fatal("expected Aspect Ratio button removed from cinema bottom playback bar")
 	}
+	if shotBox.Y > 36 || pipBox.Y > 36 || shotBox.X >= pipBox.X {
+		t.Fatalf("expected Screenshot -> Picture in Picture in top-right header, got shot=%+v pip=%+v", shotBox, pipBox)
+	}
 	if !(playBox.X < muteBox.X && muteBox.X < timeBox.X && timeBox.X < speedBox.X &&
-		speedBox.X < subBox.X && subBox.X < gearBox.X && gearBox.X < pipBox.X &&
-		pipBox.X < fsBox.X && fsBox.X < sbToggleBox.X) {
-		t.Fatalf("unexpected horizontal ordering in Row 2: play=%.1f mute=%.1f time=%.1f speed=%.1f sub=%.1f gear=%.1f pip=%.1f fs=%.1f sb=%.1f",
-			playBox.X, muteBox.X, timeBox.X, speedBox.X, subBox.X, gearBox.X, pipBox.X, fsBox.X, sbToggleBox.X)
+		speedBox.X < subBox.X && subBox.X < gearBox.X && gearBox.X < fsBox.X && fsBox.X < sbToggleBox.X) {
+		t.Fatalf("unexpected horizontal ordering in Row 2: play=%.1f mute=%.1f time=%.1f speed=%.1f sub=%.1f gear=%.1f fs=%.1f sb=%.1f",
+			playBox.X, muteBox.X, timeBox.X, speedBox.X, subBox.X, gearBox.X, fsBox.X, sbToggleBox.X)
 	}
 
 	// Optional chapter pill hidden when there are no chapters, appears once chapters are populated.
@@ -326,7 +388,7 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 		t.Fatalf("expected speed popover open and volume popover closed, speed=%v vol=%v",
 			mw.speedPopoverOpen.Peek(), mw.volumePopoverOpen.Peek())
 	}
-	if !tt.HasText("速度") || !tt.HasText("0.5x – 3x") {
+	if !tt.HasText("Speed") || !tt.HasText("0.5x – 3x") {
 		t.Fatalf("expected speed popover header texts, texts=%v", tt.Texts())
 	}
 	if _, ok := tt.Find("Playback Speed Scrubber"); !ok {
@@ -704,7 +766,7 @@ func TestInitialVideoBoundsTitlebarAndCinemaOSCLayout(t *testing.T) {
 		t.Fatalf("expected 4:3 preserved, got %+v ok=%v", rect43, ok)
 	}
 
-	// 2. Titlebar metrics & middle truncation (clean dark-gradient centered-title header)
+	// 2. Titlebar metrics & middle truncation (clean dark-gradient left-aligned-title header)
 	macTB := ComputeTitlebarLayout(ui.TitleBar{Height: 28, Left: 72}, false, "darwin")
 	if macTB.Height != 36 || macTB.PadLeft < 84 {
 		t.Fatalf("expected 36px macOS titlebar with >=84px left padding, got %+v", macTB)
@@ -733,7 +795,17 @@ func TestInitialVideoBoundsTitlebarAndCinemaOSCLayout(t *testing.T) {
 		t.Fatalf("expected full-width Bottom Playback Controls width 800, got %.1f", oscBox.W)
 	}
 
-	for _, label := range []string{"Play or Pause", "Toggle Mute", "Toggle Remaining Time", "Playback Speed", "Subtitles", "Quick Settings", "Picture in Picture", "Full Screen", "Toggle Sidebar"} {
+	for _, label := range []string{"Screenshot", "Picture in Picture"} {
+		r, found := tt.Find(label)
+		if !found {
+			t.Fatalf("expected %q inside top-right window header", label)
+		}
+		if r.Y > 36 {
+			t.Fatalf("expected %q in top titlebar, got %+v", label, r)
+		}
+	}
+
+	for _, label := range []string{"Play or Pause", "Toggle Mute", "Toggle Remaining Time", "Playback Speed", "Subtitles", "Quick Settings", "Full Screen", "Toggle Sidebar"} {
 		if _, found := tt.Find(label); !found {
 			t.Fatalf("expected %q inside cinema bottom OSC", label)
 		}
@@ -1152,82 +1224,397 @@ func TestCinemaPopoversMutualExclusionAndSpeedWheelScroll(t *testing.T) {
 	}
 }
 
-func TestTitlebarTitleDeadCenterWithAsymmetricInsetsAndSidebar(t *testing.T) {
-	mw, core, _, sidebars := newTestMainWindow(t)
-	mw.goos = "darwin"
-	core.Info.Update(func(snap *player.Snapshot) {
-		snap.MediaTitle = "Interstellar.2014.4K.HDR.mkv"
+func TestTitlebarTitleLeftAlignedWithPlatformWindowControlsAndSidebar(t *testing.T) {
+	t.Run("macOS_left_traffic_lights_and_full_width_header_above_sidebar", func(t *testing.T) {
+		mw, core, _, sidebars := newTestMainWindow(t)
+		mw.goos = "darwin"
+		core.Info.Update(func(snap *player.Snapshot) {
+			snap.MediaTitle = "Interstellar.2014.4K.HDR.mkv"
+		})
+
+		tt := ui.NewTester(mw.View, 960, 540)
+		t.Cleanup(tt.Close)
+		// macOS traffic lights occupy x=[20, 78] on the left; right inset is 0.
+		tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 78, Right: 0, Bottom: 26, ControlsLeft: 20})
+
+		assertMacHeader := func(label string, sidebarOpen bool) {
+			t.Helper()
+			headerBox, okH := tt.Find("Window Titlebar")
+			titleBox, okT := tt.Find("Window Title")
+			stageBox, okS := tt.Find("Video Stage")
+			if !okH || !okT || !okS {
+				t.Fatalf("%s: missing header=%v title=%v stage=%v", label, okH, okT, okS)
+			}
+			// Header ALWAYS spans the full 960px window width even when sidebar is expanded.
+			if math.Abs(float64(headerBox.X)) > 0.5 || math.Abs(float64(headerBox.Y)) > 0.5 || math.Abs(float64(headerBox.W-960)) > 1.0 {
+				t.Fatalf("%s: expected full-width header (0,0,960), got %+v", label, headerBox)
+			}
+			if _, hasMenu := tt.Find("App Menu"); hasMenu {
+				t.Fatalf("%s: did not expect App Menu button on macOS", label)
+			}
+			wantX := headerBox.X + 78 + titlebarEdgePad
+			if math.Abs(float64(titleBox.X-wantX)) > 0.5 {
+				t.Fatalf("%s: title not left-aligned past traffic lights: titleX=%.2f want=%.2f (header=%+v title=%+v)",
+					label, titleBox.X, wantX, headerBox, titleBox)
+			}
+			maxTitleRight := headerBox.X + headerBox.W - titlebarEdgePad - titlebarTrailingWidth - titlebarItemGap + 0.5
+			if titleBox.X+titleBox.W > maxTitleRight {
+				t.Fatalf("%s: title intrudes into right action cluster: titleRight=%.2f maxRight=%.2f",
+					label, titleBox.X+titleBox.W, maxTitleRight)
+			}
+			pipBox, okPIP := tt.Find("Picture in Picture")
+			shotBox, okShot := tt.Find("Screenshot")
+			if !okPIP || !okShot {
+				t.Fatalf("%s: expected top-right Screenshot and Picture in Picture buttons: shot=%v pip=%v", label, okShot, okPIP)
+			}
+			// Top-right cluster stays anchored flush against the far top-right edge (960-12=948).
+			if math.Abs(float64((pipBox.X+pipBox.W)-(960-titlebarEdgePad))) > 0.5 {
+				t.Fatalf("%s: PiP button did not stay at far top-right: pip=%+v header=%+v", label, pipBox, headerBox)
+			}
+			if math.Abs(float64((shotBox.X+shotBox.W)-(pipBox.X-titlebarActionGap))) > 0.5 {
+				t.Fatalf("%s: Screenshot button not directly left of PiP: shot=%+v pip=%+v", label, shotBox, pipBox)
+			}
+			if titleBox.X+titleBox.W > shotBox.X-titlebarItemGap+0.5 {
+				t.Fatalf("%s: title overlaps Screenshot button: titleRight=%.2f shotX=%.2f", label, titleBox.X+titleBox.W, shotBox.X)
+			}
+			if pinBox, okPin := tt.Find("Float on Top"); okPin {
+				if titleBox.X+titleBox.W > pinBox.X-titlebarItemGap+0.5 {
+					t.Fatalf("%s: title overlaps pin button: titleRight=%.2f pinX=%.2f",
+						label, titleBox.X+titleBox.W, pinBox.X)
+				}
+				if math.Abs(float64((pinBox.X+pinBox.W)-(shotBox.X-titlebarActionGap))) > 0.5 {
+					t.Fatalf("%s: pin button not positioned left of Screenshot in trailing cluster: pin=%+v shot=%+v", label, pinBox, shotBox)
+				}
+			}
+			if sidebarOpen {
+				sideBox, okSide := tt.Find("Trailing Sidebar")
+				if !okSide {
+					t.Fatalf("%s: expected Trailing Sidebar visible", label)
+				}
+				if math.Abs(float64(stageBox.Y-headerBox.H)) > 0.5 || math.Abs(float64(sideBox.Y-headerBox.H)) > 0.5 {
+					t.Fatalf("%s: expected Video Stage & Sidebar below docked header (y=%.1f), got stage=%+v side=%+v",
+						label, headerBox.H, stageBox, sideBox)
+				}
+				if math.Abs(float64(stageBox.W-660)) > 1.0 || math.Abs(float64(sideBox.X-660)) > 1.0 {
+					t.Fatalf("%s: expected 660|300 split below header, got stage=%+v side=%+v", label, stageBox, sideBox)
+				}
+			} else if math.Abs(float64(stageBox.Y)) > 0.5 || math.Abs(float64(stageBox.H-540)) > 1.0 {
+				t.Fatalf("%s: expected edge-to-edge full-height Video Stage when sidebar closed, got %+v", label, stageBox)
+			}
+		}
+
+		// 1. Sidebar closed, pin hidden -> left-aligned at x=90; title area stays window-draggable.
+		assertMacHeader("macOS sidebar closed pin hidden", false)
+		titleBeforePin, _ := tt.Find("Window Title")
+		if !tt.DragRegionAt(ui.Point{X: titleBeforePin.X + 10, Y: titleBeforePin.Y + titleBeforePin.H/2}) {
+			t.Fatal("expected left-aligned title text to remain part of the window drag region")
+		}
+
+		// 2. Toggling pin visible must not shift the title horizontally.
+		mw.SetOnTop(true)
+		tt.Frame()
+		assertMacHeader("macOS sidebar closed pin visible", false)
+		titleAfterPin, _ := tt.Find("Window Title")
+		if math.Abs(float64(titleAfterPin.X-titleBeforePin.X)) > 0.5 || math.Abs(float64(titleAfterPin.W-titleBeforePin.W)) > 0.5 {
+			t.Fatalf("toggling pin shifted title: before=%+v after=%+v", titleBeforePin, titleAfterPin)
+		}
+
+		// 3. Very long Latin and CJK filenames truncate cleanly without overlapping pin or traffic lights.
+		for _, longTitle := range []string{
+			"Very.Long.Cinematic.Demonstration.Movie.Title.2026.Remastered.2160p.HEVC.10bit.HDR10Plus.Atmos.mkv",
+			"星际穿越.2014.4K.HDR.中英双字.蓝光原盘典藏完整版.导演剪辑版.杜比全景声.mkv",
+		} {
+			core.Info.Update(func(snap *player.Snapshot) { snap.MediaTitle = longTitle })
+			tt.Frame()
+			assertMacHeader("macOS long title", false)
+		}
+
+		// 4. Right sidebar open (300px): header spans full 960px ABOVE both panes, pin stays at far top-right (948),
+		//    and docked header remains interactive even if bottom fadeable controls auto-hide.
+		sidebars.Show(appuib.SidebarPlaylist)
+		tt.Frame()
+		assertMacHeader("macOS right sidebar open", true)
+
+		mw.FadeOutControls()
+		tt.Advance(300 * time.Millisecond)
+		if err := tt.Click("Float on Top"); err != nil {
+			t.Fatalf("expected docked header pin button to remain interactive while sidebar is open: %v", err)
+		}
+		if mw.isOnTopSig.Peek() {
+			t.Fatal("expected clicking docked header pin button to toggle on-top off")
+		}
+		mw.SetOnTop(true)
+		tt.Frame()
+
+		// 5. Closing sidebar returns Video Stage back to full edge-to-edge height (Y=0, H=540).
+		sidebars.HideAll()
+		tt.Frame()
+		assertMacHeader("macOS sidebar re-closed", false)
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("owned writes: %v", ow)
+		}
+		if se := tt.StaticEffects(); len(se) > 0 {
+			t.Errorf("static effects: %v", se)
+		}
 	})
 
-	tt := ui.NewTester(mw.View, 960, 540)
-	t.Cleanup(tt.Close)
-	// Asymmetric macOS titlebar: 78px traffic lights on left vs 0px system inset (+~32px pin slot) on right.
-	tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 78, Right: 0, Bottom: 38})
+	t.Run("Windows_right_caption_buttons_full_width_header_and_narrow", func(t *testing.T) {
+		mw, core, _, sidebars := newTestMainWindow(t)
+		mw.goos = "windows"
+		mw.SetOnTop(true)
+		core.Info.Update(func(snap *player.Snapshot) {
+			snap.MediaTitle = "Very.Long.Windows.Playback.Window.Title.2026.4K.Remastered.HDR10.Atmos.Director.Cut.mkv"
+		})
 
-	assertTitleDeadCenter := func(label string, minLeftClearance float32) {
-		t.Helper()
-		headerBox, okH := tt.Find("Window Titlebar")
-		titleBox, okT := tt.Find("Window Title")
-		if !okH || !okT {
-			t.Fatalf("%s: missing header=%v title=%v", label, okH, okT)
+		tt := ui.NewTester(mw.View, 960, 540)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 0, Right: 138, Bottom: 38})
+
+		assertWinGeometry := func(label string, winW float32, sidebarOpen bool) {
+			t.Helper()
+			headerBox, okH := tt.Find("Window Titlebar")
+			menuBox, okM := tt.Find("App Menu")
+			titleBox, okT := tt.Find("Window Title")
+			pinBox, okP := tt.Find("Float on Top")
+			shotBox, okS := tt.Find("Screenshot")
+			pipBox, okPIP := tt.Find("Picture in Picture")
+			if !okH || !okM || !okT || !okP || !okS || !okPIP {
+				t.Fatalf("%s: missing nodes header=%v menu=%v title=%v pin=%v shot=%v pip=%v", label, okH, okM, okT, okP, okS, okPIP)
+			}
+			// Full-width header always spans [0, winW], keeping trailing cluster next to Windows caption buttons.
+			if math.Abs(float64(headerBox.W-winW)) > 1.0 {
+				t.Fatalf("%s: header width=%.1f want %.1f", label, headerBox.W, winW)
+			}
+			wantMenuX := headerBox.X + titlebarEdgePad
+			if math.Abs(float64(menuBox.X-wantMenuX)) > 0.5 {
+				t.Fatalf("%s: App Menu X=%.2f want %.2f", label, menuBox.X, wantMenuX)
+			}
+			wantTitleX := menuBox.X + menuBox.W + titlebarItemGap
+			if math.Abs(float64(titleBox.X-wantTitleX)) > 0.5 {
+				t.Fatalf("%s: title not left-aligned after App Menu: titleX=%.2f want %.2f", label, titleBox.X, wantTitleX)
+			}
+			wantClusterRight := winW - 138 - titlebarEdgePad
+			if math.Abs(float64((pipBox.X+pipBox.W)-wantClusterRight)) > 0.5 {
+				t.Fatalf("%s: PiP right=%.2f want %.2f (header=%+v pip=%+v)", label, pipBox.X+pipBox.W, wantClusterRight, headerBox, pipBox)
+			}
+			if shotBox.X+shotBox.W > pipBox.X+0.5 || pinBox.X+pinBox.W > shotBox.X+0.5 {
+				t.Fatalf("%s: trailing cluster overlap: pin=%+v shot=%+v pip=%+v", label, pinBox, shotBox, pipBox)
+			}
+			if titleBox.X+titleBox.W > pinBox.X-titlebarItemGap+0.5 {
+				t.Fatalf("%s: title overlaps pin button: titleRight=%.2f pinX=%.2f", label, titleBox.X+titleBox.W, pinBox.X)
+			}
+			if sidebarOpen {
+				sideBox, okSide := tt.Find("Trailing Sidebar")
+				if !okSide || math.Abs(float64(sideBox.Y-headerBox.H)) > 0.5 {
+					t.Fatalf("%s: expected Trailing Sidebar below full-width header (y=%.1f), got ok=%v side=%+v",
+						label, headerBox.H, okSide, sideBox)
+				}
+			}
 		}
-		headerCenterX := headerBox.X + headerBox.W/2
-		titleCenterX := titleBox.X + titleBox.W/2
-		if math.Abs(float64(titleCenterX-headerCenterX)) > 1.0 {
-			t.Fatalf("%s: title not mathematically centered: titleCenterX=%.2f headerCenterX=%.2f (header=%+v title=%+v)",
-				label, titleCenterX, headerCenterX, headerBox, titleBox)
+
+		// 1. Sidebar closed: title starts right after App Menu (x=48), pin & title clear 138px right buttons.
+		assertWinGeometry("Windows sidebar closed", 960, false)
+
+		// 2. Sidebar open (300px): header stays full 960px wide above sidebar, pin stays at far top-right (810).
+		sidebars.Show(appuib.SidebarPlaylist)
+		tt.Frame()
+		assertWinGeometry("Windows right sidebar open", 960, true)
+
+		// 3. Narrow minimum window (320px, sidebar closed): zero overlap between menu, title, pin, and caption buttons.
+		sidebars.HideAll()
+		tt.Resize(320, 480)
+		tt.Frame()
+		tt.Frame()
+		assertWinGeometry("Windows narrow 320px", 320, false)
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
 		}
-		if titleBox.X < headerBox.X+minLeftClearance-0.5 {
-			t.Fatalf("%s: title overlaps left traffic-light safe zone: titleX=%.2f minLeft=%.2f",
-				label, titleBox.X, headerBox.X+minLeftClearance)
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("owned writes: %v", ow)
 		}
-	}
-
-	// 1. Sidebar closed (960px full window), pin hidden -> dead-center at 480px.
-	assertTitleDeadCenter("macOS full window pin hidden", 78)
-
-	// 2. Pin button visible on right -> still dead-center at 480px.
-	mw.SetOnTop(true)
-	tt.Frame()
-	assertTitleDeadCenter("macOS full window pin visible", 78)
-
-	// 3. Long filename truncates cleanly while remaining dead-center and clearing both traffic lights and pin.
-	core.Info.Update(func(snap *player.Snapshot) {
-		snap.MediaTitle = "Very.Long.Cinematic.Demonstration.Movie.Title.2026.Remastered.2160p.HEVC.10bit.HDR10Plus.Atmos.mkv"
+		if se := tt.StaticEffects(); len(se) > 0 {
+			t.Errorf("static effects: %v", se)
+		}
 	})
-	tt.Frame()
-	assertTitleDeadCenter("macOS long title truncation", 78)
-	pinBox, okPin := tt.Find("Float on Top")
-	titleBox, _ := tt.Find("Window Title")
-	if okPin && titleBox.X+titleBox.W > pinBox.X-2 {
-		t.Fatalf("long title overlaps right pin button: titleRight=%.2f pinX=%.2f", titleBox.X+titleBox.W, pinBox.X)
-	}
 
-	// 4. Right sidebar open (300px -> Video Stage is 660px): title stays dead-center over Video Stage (330px).
-	sidebars.Show(appuib.SidebarPlaylist)
-	tt.Frame()
-	headerBox, _ := tt.Find("Window Titlebar")
-	if math.Abs(float64(headerBox.W-660)) > 1.0 {
-		t.Fatalf("expected titlebar scoped to 660px Video Stage when sidebar open, got %.1f", headerBox.W)
-	}
-	assertTitleDeadCenter("macOS with right sidebar open", 78)
+	t.Run("Real_sidebar_below_full_width_header_during_transition_and_fullscreen", func(t *testing.T) {
+		mw, core, cfg, ctrl := newRealSidebarTestMainWindow(t)
+		_ = cfg.Set(config.KeyLockViewportToVideoSize, false)
+		mw.goos = "windows"
+		mw.SetOnTop(true)
+		ctrl.SetTrailingWidth(sidebar.SidebarMinWidth)
+		core.Info.Update(func(snap *player.Snapshot) {
+			snap.MediaTitle = "Very.Long.Windows.Transition.Video.Title.2026.4K.HDR10.Atmos.mkv"
+		})
 
-	// 5. Windows/Linux asymmetric right controls (Left: 0, Right: 138 + App Menu on left) -> dead-center too.
-	sidebars.HideAll()
-	mw.goos = "windows"
-	core.Info.Update(func(snap *player.Snapshot) {
-		snap.MediaTitle = "Demo Clip"
+		fw := &fakeAspectWindow{
+			bounds:   mygo.Rectangle{Width: 960, Height: 540},
+			workArea: mygo.Rectangle{Width: 960, Height: 540},
+		}
+		mw.aspect.hostWin = fw
+
+		tt := ui.NewTester(mw.View, 960, 540)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 0, Right: 138, Bottom: 38})
+
+		ctrl.Show(appuib.SidebarPlaylist)
+		tt.Frame()
+
+		// Step through the sidebar open animation and assert on every single frame that
+		// the header spans all 960px, pin stays fixed at far top-right (810), and the sidebar
+		// tab bar sits cleanly below the header (y=38) without redundant right inset padding.
+		for step := 0; step < 20; step++ {
+			tt.Advance(16 * time.Millisecond)
+			headerBox, okH := tt.Find("Window Titlebar")
+			titleBox, okT := tt.Find("Window Title")
+			pinBox, okP := tt.Find("Float on Top")
+			pipBox, okPIP := tt.Find("Picture in Picture")
+			if !okH || !okT || !okP || !okPIP {
+				t.Fatalf("step %d: missing header=%v title=%v pin=%v pip=%v", step, okH, okT, okP, okPIP)
+			}
+			if math.Abs(float64(headerBox.W-960)) > 1.0 {
+				t.Fatalf("step %d: header width=%.1f want full 960", step, headerBox.W)
+			}
+			if math.Abs(float64((pipBox.X+pipBox.W)-(960-138-titlebarEdgePad))) > 0.5 {
+				t.Fatalf("step %d: trailing cluster drifted from far top-right: pip=%+v header=%+v", step, pipBox, headerBox)
+			}
+			if titleBox.X+titleBox.W > pinBox.X-titlebarItemGap+0.5 {
+				t.Fatalf("step %d: title overlapped pin: title=%+v pin=%+v", step, titleBox, pinBox)
+			}
+			if tabBar, okTab := tt.Find("Sidebar Tab Bar"); okTab {
+				if math.Abs(float64(tabBar.Y-headerBox.H)) > 0.5 {
+					t.Fatalf("step %d: Sidebar Tab Bar Y=%.1f want %.1f below header", step, tabBar.Y, headerBox.H)
+				}
+			}
+		}
+
+		// Settled open: Sidebar Tab Bar sits directly below header (y=38, h=42) and spans full sidebar width.
+		tabBar, okTab := tt.Find("Sidebar Tab Bar")
+		stageBox, okStage := tt.Find("Video Stage")
+		if !okTab || !okStage {
+			t.Fatalf("missing settled tabBar=%v stage=%v", okTab, okStage)
+		}
+		if math.Abs(float64(tabBar.Y-38)) > 0.5 || math.Abs(float64(tabBar.H-42)) > 0.5 || math.Abs(float64(tabBar.W-(sidebar.SidebarMinWidth-1))) > 2.0 {
+			t.Fatalf("settled Sidebar Tab Bar geometry wrong: %+v", tabBar)
+		}
+		if math.Abs(float64(stageBox.Y-38)) > 0.5 || math.Abs(float64(stageBox.H-502)) > 1.0 {
+			t.Fatalf("settled Video Stage geometry below docked header wrong: %+v", stageBox)
+		}
+
+		// Entering fullscreen hides the header and reclaims full height (y=0, h=540) for both panes.
+		mw.SetFullScreen(true)
+		tt.Frame()
+		stageFS, _ := tt.Find("Video Stage")
+		tabFS, _ := tt.Find("Sidebar Tab Bar")
+		if math.Abs(float64(stageFS.Y)) > 0.5 || math.Abs(float64(stageFS.H-540)) > 1.0 || math.Abs(float64(tabFS.Y)) > 0.5 {
+			t.Fatalf("fullscreen with sidebar open did not reclaim top bar height: stage=%+v tabBar=%+v", stageFS, tabFS)
+		}
+		mw.SetFullScreen(false)
+		tt.Frame()
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("untracked reads: %v", u)
+		}
+		if ow := tt.OwnedWrites(); len(ow) > 0 {
+			t.Errorf("owned writes: %v", ow)
+		}
 	})
-	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 0, Right: 138, Bottom: 32})
-	tt.Frame()
-	assertTitleDeadCenter("Windows asymmetric right controls", 32)
 
-	if u := tt.Untracked(); len(u) > 0 {
-		t.Errorf("untracked reads: %v", u)
-	}
-	if ow := tt.OwnedWrites(); len(ow) > 0 {
-		t.Errorf("owned writes: %v", ow)
-	}
+	t.Run("Linux_left_right_split_and_tiling_wm_controls", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			tb    ui.TitleBar
+			wantH float32
+		}{
+			{
+				name:  "right_controls",
+				tb:    ui.TitleBar{Height: 38, Left: 0, Right: 100, Bottom: 38},
+				wantH: 38,
+			},
+			{
+				name:  "left_controls_macos_style",
+				tb:    ui.TitleBar{Height: 38, Left: 84, Right: 0, Bottom: 38},
+				wantH: 38,
+			},
+			{
+				name:  "split_controls_elementary_style",
+				tb:    ui.TitleBar{Height: 38, Left: 36, Right: 72, Bottom: 38},
+				wantH: 38,
+			},
+			{
+				name:  "tiling_wm_no_buttons",
+				tb:    ui.TitleBar{Height: 0, Left: 0, Right: 0, Bottom: 0},
+				wantH: 36,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				mw, core, _, sidebars := newTestMainWindow(t)
+				mw.goos = "linux"
+				mw.SetOnTop(true)
+				core.Info.Update(func(snap *player.Snapshot) {
+					snap.MediaTitle = "Long.Linux.Desktop.Episode.Title.S01E01.1080p.WEB-DL.x265.mkv"
+				})
+
+				tt := ui.NewTester(mw.View, 800, 480)
+				t.Cleanup(tt.Close)
+				tt.SetTitleBar(tc.tb)
+
+				verifyLinux := func(tag string, sidebarOpen bool) {
+					t.Helper()
+					headerBox, okH := tt.Find("Window Titlebar")
+					menuBox, okM := tt.Find("App Menu")
+					titleBox, okT := tt.Find("Window Title")
+					pinBox, okP := tt.Find("Float on Top")
+					pipBox, okPIP := tt.Find("Picture in Picture")
+					if !okH || !okM || !okT || !okP || !okPIP {
+						t.Fatalf("%s: missing nodes header=%v menu=%v title=%v pin=%v pip=%v", tag, okH, okM, okT, okP, okPIP)
+					}
+					if math.Abs(float64(headerBox.W-800)) > 1.0 || math.Abs(float64(headerBox.H-tc.wantH)) > 0.5 {
+						t.Fatalf("%s: header size=%.1fx%.1f want 800x%.1f", tag, headerBox.W, headerBox.H, tc.wantH)
+					}
+					wantMenuX := tc.tb.Left + titlebarEdgePad
+					if math.Abs(float64(menuBox.X-wantMenuX)) > 0.5 {
+						t.Fatalf("%s: App Menu X=%.2f want %.2f (must clear left buttons %.0f)", tag, menuBox.X, wantMenuX, tc.tb.Left)
+					}
+					wantTitleX := menuBox.X + menuBox.W + titlebarItemGap
+					if math.Abs(float64(titleBox.X-wantTitleX)) > 0.5 {
+						t.Fatalf("%s: Window Title X=%.2f want %.2f", tag, titleBox.X, wantTitleX)
+					}
+					wantClusterRight := 800 - tc.tb.Right - titlebarEdgePad
+					if math.Abs(float64((pipBox.X+pipBox.W)-wantClusterRight)) > 0.5 {
+						t.Fatalf("%s: PiP right=%.2f want %.2f (must clear right buttons %.0f)", tag, pipBox.X+pipBox.W, wantClusterRight, tc.tb.Right)
+					}
+					if titleBox.X+titleBox.W > pinBox.X-titlebarItemGap+0.5 {
+						t.Fatalf("%s: Title overlaps Pin: titleRight=%.2f pinX=%.2f", tag, titleBox.X+titleBox.W, pinBox.X)
+					}
+					if sidebarOpen {
+						if sideBox, okSide := tt.Find("Trailing Sidebar"); !okSide || math.Abs(float64(sideBox.Y-headerBox.H)) > 0.5 {
+							t.Fatalf("%s: sidebar not below header: ok=%v side=%+v header=%+v", tag, okSide, sideBox, headerBox)
+						}
+					}
+				}
+
+				verifyLinux("sidebar closed", false)
+				sidebars.Show(appuib.SidebarPlaylist)
+				tt.Frame()
+				verifyLinux("sidebar open", true)
+
+				if u := tt.Untracked(); len(u) > 0 {
+					t.Errorf("untracked reads: %v", u)
+				}
+				if ow := tt.OwnedWrites(); len(ow) > 0 {
+					t.Errorf("owned writes: %v", ow)
+				}
+			})
+		}
+	})
 }
 
 func newRealSidebarTestMainWindow(t *testing.T) (*MainWindow, *player.Core, *config.Store, *sidebar.Controller) {
@@ -1256,89 +1643,118 @@ func newRealSidebarTestMainWindow(t *testing.T) (*MainWindow, *player.Core, *con
 }
 
 func TestSidebarCaseAWindowExpandZeroVideoShrinkAndSmoothOpenClose(t *testing.T) {
-	t.Run("user opens and closes a drawer in lockstep with the window edge", func(t *testing.T) {
-		// Given an 800 DIP video stage and room to add a 300 DIP drawer.
+	t.Run("user opens, closes, and reverses the drawer inward without resizing the OS window", func(t *testing.T) {
+		// Given an 800 DIP window with plenty of room on the display and a 460 DIP drawer.
 		mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
 		if err := cfg.Set(config.KeyEnableControlBarAutoHide, false); err != nil {
 			t.Fatal(err)
 		}
-		ctrl.SetTrailingWidth(300)
+		const drawerW = sidebar.SidebarMinWidth
+		ctrl.SetTrailingWidth(drawerW)
+		original := mygo.Rectangle{X: 120, Y: 100, Width: 800, Height: 450}
 		fw := &fakeAspectWindow{
-			bounds:      mygo.Rectangle{X: 120, Y: 100, Width: 800, Height: 450},
-			workArea:    mygo.Rectangle{Width: 1440, Height: 900},
-			asyncResize: true,
-			liveKnown:   true,
+			bounds:    original,
+			workArea:  mygo.Rectangle{Width: 1440, Height: 900},
+			liveKnown: true,
 		}
 		mw.aspect.hostWin = fw
 		tt := ui.NewTester(mw.View, 800, 450)
 		t.Cleanup(tt.Close)
-		fw.onApply = func(r mygo.Rectangle) { tt.Resize(float32(r.Width), float32(r.Height)) }
 
-		checkFrame := func(width int) {
+		checkContiguous := func(step string) (ui.Rect, ui.Rect) {
 			t.Helper()
-			// Deliver the intermediate geometry the window system reports to MyGo.
-			fw.bounds.Width = width
-			mw.handleWindowResize(fw)
-			tt.Resize(float32(width), 450)
-			stage, _ := tt.Find("Video Stage")
-			slot, _ := tt.Find("Sidebar Slot")
-			revealed := float32(width - 800)
-			if stage.W != 800 || slot.W != revealed || slot.X != stage.X+stage.W || stage.W+slot.W != float32(width) {
-				t.Fatalf("viewport %d: stage=%+v slot=%+v, want contiguous 800 | %g", width, stage, slot, revealed)
+			stage, okStage := tt.Find("Video Stage")
+			slot, okSlot := tt.Find("Sidebar Slot")
+			if !okStage || !okSlot {
+				t.Fatalf("%s: missing Video Stage (%v) or Sidebar Slot (%v)", step, okStage, okSlot)
 			}
-			if revealed > 0 {
+			if math.Abs(float64(stage.W+slot.W-800)) > 0.01 || math.Abs(float64(slot.X-(stage.X+stage.W))) > 0.01 {
+				t.Fatalf("%s: split seam mismatch stage=%+v slot=%+v", step, stage, slot)
+			}
+			if slot.W > 0 {
 				surface, ok := tt.Find("Trailing Sidebar Surface")
 				snap := ctrl.TransitionSnapshot()
-				if !ok || surface.X != slot.X || surface.W != 300 ||
-					math.Abs(float64(snap.Opacity-(0.88+0.12*revealed/300))) > 0.001 {
-					t.Fatalf("viewport %d: surface=%+v transition=%+v", width, surface, snap)
+				if !ok || math.Abs(float64(surface.X-slot.X)) > 0.01 || surface.W != drawerW || snap.Opacity != 1 {
+					t.Fatalf("%s: surface=%+v slot=%+v transition=%+v", step, surface, slot, snap)
 				}
 			}
+			return stage, slot
 		}
 
-		// When the user opens the drawer, then each revealed pixel fills the new window area.
+		// When the user opens the drawer, then it slides inward monotonically with zero OS window resize.
 		ctrl.Show(appuib.SidebarPlaylist)
 		tt.Frame()
-		for _, width := range []int{800, 860, 950, 1040, 1100} {
-			checkFrame(width)
+		prevSlotW := float32(0)
+		var seenMidOpen bool
+		for i := 0; i < 30; i++ {
+			tt.Advance(16 * time.Millisecond)
+			_, slot := checkContiguous("open")
+			if slot.W < prevSlotW-0.5 {
+				t.Fatalf("open step %d reversed slot width from %.2f to %.2f", i, prevSlotW, slot.W)
+			}
+			if slot.W > 10 && slot.W < drawerW-10 {
+				seenMidOpen = true
+			}
+			prevSlotW = slot.W
 		}
-		fw.FlushPendingResize()
-		if fw.bounds.Width != 1100 || !ctrl.TransitionSnapshot().Settled {
-			t.Fatalf("open did not settle at 1100: bounds=%+v sidebar=%+v", fw.bounds, ctrl.TransitionSnapshot())
+		if !seenMidOpen || math.Abs(float64(prevSlotW-drawerW)) > 0.5 || !ctrl.TransitionSnapshot().Settled {
+			t.Fatalf("open did not glide smoothly to %.0f: mid=%v slotW=%.2f snap=%+v", drawerW, seenMidOpen, prevSlotW, ctrl.TransitionSnapshot())
+		}
+		if fw.bounds != original || len(fw.applyCalls) != 0 {
+			t.Fatalf("open resized OS window: bounds=%+v writes=%v", fw.bounds, fw.applyCalls)
 		}
 
-		// When the user closes it, then the same seam stays fixed until the content is hidden.
+		// When the user closes it, then it slides shut smoothly inside the stationary window and unmounts cleanly.
 		ctrl.HideAll()
 		tt.Frame()
-		for _, width := range []int{1100, 1000, 880, 800} {
-			checkFrame(width)
+		var seenMidClose bool
+		for i := 0; i < 30; i++ {
+			tt.Advance(16 * time.Millisecond)
+			_, slot := checkContiguous("close")
+			if slot.W > prevSlotW+0.5 {
+				t.Fatalf("close step %d reversed slot width from %.2f to %.2f", i, prevSlotW, slot.W)
+			}
+			if slot.W > 10 && slot.W < drawerW-10 {
+				seenMidClose = true
+			}
+			prevSlotW = slot.W
 		}
-		fw.FlushPendingResize()
+		if !seenMidClose || prevSlotW != 0 {
+			t.Fatalf("close did not glide smoothly to 0: mid=%v slotW=%.2f", seenMidClose, prevSlotW)
+		}
 		if _, mounted := tt.Find("Trailing Sidebar"); mounted {
 			t.Fatal("closed sidebar is still mounted")
 		}
-		if fw.bounds.Width != 800 || !ctrl.TransitionSnapshot().Settled || tt.Timers() != 0 {
-			t.Fatalf("closed drawer did not go idle at 800: bounds=%+v timers=%d", fw.bounds, tt.Timers())
+		if fw.bounds != original || len(fw.applyCalls) != 0 || !ctrl.TransitionSnapshot().Settled || tt.Timers() != 0 {
+			t.Fatalf("closed drawer did not go idle cleanly: bounds=%+v writes=%v timers=%d", fw.bounds, fw.applyCalls, tt.Timers())
 		}
 
-		// When the user changes direction mid-close, then the window reopens to the same size.
+		// When the user reverses direction mid-close, then the spring redirects seamlessly back to drawerW without jumping.
 		ctrl.Show(appuib.SidebarPlaylist)
-		tt.Frame()
-		fw.FlushPendingResize()
+		tt.Advance(400 * time.Millisecond)
 		ctrl.HideAll()
 		tt.Frame()
-		checkFrame(1000)
+		tt.Advance(50 * time.Millisecond)
+		_, midClose := checkContiguous("mid-close")
+		if midClose.W <= 0 || midClose.W >= drawerW {
+			t.Fatalf("expected mid-close slot width in (0, %.0f), got %.2f", drawerW, midClose.W)
+		}
 		ctrl.Show(appuib.SidebarPlaylist)
 		tt.Frame()
-		checkFrame(1000)
-		fw.FlushPendingResize()
-		checkFrame(1100)
-		if fw.bounds.Width != 1100 || !ctrl.TransitionSnapshot().Settled || tt.Timers() != 0 {
-			t.Fatalf("reopened drawer did not settle at 1100: bounds=%+v timers=%d", fw.bounds, tt.Timers())
+		_, afterReverse := checkContiguous("reverse")
+		if math.Abs(float64(afterReverse.W-midClose.W)) > 25 {
+			t.Fatalf("mid-close reversal jumped abruptly from %.2f to %.2f", midClose.W, afterReverse.W)
 		}
-		tt.Advance(300 * time.Millisecond)
+		tt.Advance(450 * time.Millisecond)
+		stage, slot := checkContiguous("reopened")
+		if stage.W != 800-drawerW || slot.W != drawerW || !ctrl.TransitionSnapshot().Settled || tt.Timers() != 0 {
+			t.Fatalf("reopened drawer did not settle cleanly: stage=%+v slot=%+v timers=%d", stage, slot, tt.Timers())
+		}
 		if tt.Animating() {
-			t.Fatal("drawer left animation ticks after the window and controls settled")
+			t.Fatal("drawer left animation ticks after settling")
+		}
+		if fw.bounds != original || len(fw.applyCalls) != 0 {
+			t.Fatalf("expected zero OS window resizes across full toggle cycle, got writes=%v", fw.applyCalls)
 		}
 		if u, ow := tt.Untracked(), tt.OwnedWrites(); len(u) > 0 || len(ow) > 0 {
 			t.Fatalf("reactive layout: untracked=%v owned writes=%v", u, ow)
@@ -1347,10 +1763,11 @@ func TestSidebarCaseAWindowExpandZeroVideoShrinkAndSmoothOpenClose(t *testing.T)
 }
 
 func TestSidebarFallsBackWhenWindowManagerDeclinesFrame(t *testing.T) {
-	t.Run("user still sees the drawer when the window manager keeps its window tiled", func(t *testing.T) {
-		// Given a window manager that can decline the requested size.
+	t.Run("drawer starts gliding immediately on frame 1 without waiting for a native window resize", func(t *testing.T) {
+		// Given a tiled window manager that keeps the window fixed at 800x450.
 		mw, _, _, ctrl := newRealSidebarTestMainWindow(t)
-		ctrl.SetTrailingWidth(300)
+		const drawerW = sidebar.SidebarMinWidth
+		ctrl.SetTrailingWidth(drawerW)
 		fw := &fakeAspectWindow{
 			bounds:      mygo.Rectangle{Width: 800, Height: 450},
 			workArea:    mygo.Rectangle{Width: 1440, Height: 900},
@@ -1360,28 +1777,28 @@ func TestSidebarFallsBackWhenWindowManagerDeclinesFrame(t *testing.T) {
 		tt := ui.NewTester(mw.View, 800, 450)
 		t.Cleanup(tt.Close)
 
-		// When the user opens the sidebar but the viewport does not grow.
+		// When the user opens the sidebar, it immediately animates inward with zero 450ms stall.
 		ctrl.Show(appuib.SidebarPlaylist)
 		tt.Frame()
-		start, _ := tt.Find("Video Stage")
-		if start.W != 800 {
-			t.Fatalf("stage while waiting for the native frame = %g, want 800", start.W)
+		tt.Advance(32 * time.Millisecond)
+		mid, _ := tt.Find("Video Stage")
+		if mid.W >= 800 || mid.W <= 800-drawerW {
+			t.Fatalf("expected immediate inward animation after 32ms, got stage.W=%g", mid.W)
 		}
-		tt.Advance(450 * time.Millisecond)
-		tt.Advance(220 * time.Millisecond)
+		tt.Advance(400 * time.Millisecond)
 
-		// Then the split finishes at the same window size and closes in place.
+		// Then the split settles at 340 | 460 and closes cleanly back to 800.
 		stage, _ := tt.Find("Video Stage")
 		slot, _ := tt.Find("Sidebar Slot")
-		if stage.W != 500 || slot.X != stage.X+stage.W || slot.W != 300 || !ctrl.TransitionSnapshot().Settled {
-			t.Fatalf("fallback split = %+v | %+v", stage, slot)
+		if stage.W != 800-drawerW || slot.X != stage.X+stage.W || slot.W != drawerW || !ctrl.TransitionSnapshot().Settled {
+			t.Fatalf("settled split = %+v | %+v", stage, slot)
 		}
 		ctrl.HideAll()
 		tt.Frame()
-		tt.Advance(180 * time.Millisecond)
+		tt.Advance(400 * time.Millisecond)
 		stage, _ = tt.Find("Video Stage")
-		if stage.W != 800 || fw.bounds.Width != 800 || !ctrl.TransitionSnapshot().Settled {
-			t.Fatalf("fallback close: stage=%+v bounds=%+v", stage, fw.bounds)
+		if stage.W != 800 || fw.bounds.Width != 800 || len(fw.applyCalls) != 0 || !ctrl.TransitionSnapshot().Settled {
+			t.Fatalf("close: stage=%+v bounds=%+v writes=%v", stage, fw.bounds, fw.applyCalls)
 		}
 	})
 }
@@ -1408,12 +1825,13 @@ func TestSidebarCaseBNarrowAndFullscreenSmoothWidthTransition(t *testing.T) {
 			tt := ui.NewTester(mw.View, float32(tc.winW), float32(tc.winH))
 			t.Cleanup(tt.Close)
 
-			// OPEN: Video Stage glides monotonically narrower from winW -> winW-360 with zero jump/reversal.
+			const drawerW = sidebar.SidebarDefaultWidth
+			// OPEN: Video Stage glides monotonically narrower from winW -> winW-drawerW with zero jump/reversal.
 			ctrl.Show(appuib.SidebarPlaylist)
 			tt.Frame()
 			prevStageW := float32(tc.winW)
 			var seenMidOpen bool
-			for step := 0; step < 20; step++ {
+			for step := 0; step < 30; step++ {
 				tt.Advance(16 * time.Millisecond)
 				stage, ok := tt.Find("Video Stage")
 				if !ok {
@@ -1428,29 +1846,29 @@ func TestSidebarCaseBNarrowAndFullscreenSmoothWidthTransition(t *testing.T) {
 				if math.Abs(float64(stage.W+slot.W-float32(tc.winW))) > 0.01 || slot.X != stage.X+stage.W {
 					t.Fatalf("split has a gap: stage=%+v slot=%+v", stage, slot)
 				}
-				if snap.SlotWidth > 10 && snap.SlotWidth < 350 {
+				if snap.SlotWidth > 10 && snap.SlotWidth < drawerW-10 {
 					surface, ok := tt.Find("Trailing Sidebar Surface")
-					if !ok || surface.X != slot.X || surface.W != 360 {
+					if !ok || surface.X != slot.X || surface.W != drawerW {
 						t.Fatalf("drawer moved relative to the divider: slot=%+v surface=%+v", slot, surface)
 					}
 					seenMidOpen = true
 				}
 			}
 			if !seenMidOpen {
-				t.Fatalf("expected smooth mid-open width+opacity transition in Case B, snap=%+v", ctrl.TransitionSnapshot())
+				t.Fatalf("expected smooth mid-open width transition in Case B, snap=%+v", ctrl.TransitionSnapshot())
 			}
-			if math.Abs(float64(prevStageW-float32(tc.winW-360))) > 1 {
-				t.Fatalf("final open Video Stage width = %.2f, want %d", prevStageW, tc.winW-360)
+			if math.Abs(float64(prevStageW-(float32(tc.winW)-drawerW))) > 1 {
+				t.Fatalf("final open Video Stage width = %.2f, want %.0f", prevStageW, float32(tc.winW)-drawerW)
 			}
 			if tt.Animating() {
 				t.Fatal("expected zero animation ticks after Case B open settled")
 			}
 
-			// CLOSE: Video Stage glides monotonically wider from winW-360 -> winW with zero jump/reversal.
+			// CLOSE: Video Stage glides monotonically wider from winW-drawerW -> winW with zero jump/reversal.
 			ctrl.HideAll()
 			tt.Frame()
 			var seenMidClose bool
-			for step := 0; step < 18; step++ {
+			for step := 0; step < 26; step++ {
 				tt.Advance(16 * time.Millisecond)
 				stage, ok := tt.Find("Video Stage")
 				if !ok {
@@ -1465,9 +1883,9 @@ func TestSidebarCaseBNarrowAndFullscreenSmoothWidthTransition(t *testing.T) {
 				if math.Abs(float64(stage.W+slot.W-float32(tc.winW))) > 0.01 || slot.X != stage.X+stage.W {
 					t.Fatalf("split has a gap: stage=%+v slot=%+v", stage, slot)
 				}
-				if snap.SlotWidth > 10 && snap.SlotWidth < 350 {
+				if snap.SlotWidth > 10 && snap.SlotWidth < drawerW-10 {
 					surface, ok := tt.Find("Trailing Sidebar Surface")
-					if !ok || surface.X != slot.X || surface.W != 360 {
+					if !ok || surface.X != slot.X || surface.W != drawerW {
 						t.Fatalf("drawer moved relative to the divider: slot=%+v surface=%+v", slot, surface)
 					}
 					seenMidClose = true
@@ -1532,13 +1950,14 @@ func TestVideoElementNeverRemountsAcrossSidebarToggles(t *testing.T) {
 		t.Fatalf("expected permanently mounted Sidebar Slot with W=0 when closed, got %+v ok=%v", slotClosed, okSlot)
 	}
 
-	// Open -> close -> reopen: Video Stage & ui.Video keep identical tree identity (never remounted).
+	// Open -> close -> reopen: Video Stage & ui.Video keep identical tree identity (never remounted)
+	// while the OS window stays completely stationary.
 	ctrl.Show(appuib.SidebarPlaylist)
-	tt.Advance(300 * time.Millisecond)
+	tt.Advance(450 * time.Millisecond)
 	ctrl.HideAll()
-	tt.Advance(300 * time.Millisecond)
+	tt.Advance(450 * time.Millisecond)
 	ctrl.Show(appuib.SidebarPlaylist)
-	tt.Advance(300 * time.Millisecond)
+	tt.Advance(450 * time.Millisecond)
 
 	if mw.videoStage != initialStage {
 		t.Fatal("expected Video Stage element identity preserved across sidebar toggles (never remounted)")
@@ -1549,9 +1968,95 @@ func TestVideoElementNeverRemountsAcrossSidebarToggles(t *testing.T) {
 	if _, ok := tt.Find("Sidebar Slot"); !ok {
 		t.Fatal("expected Sidebar Slot permanently mounted after toggles")
 	}
-	if stage, ok := tt.Find("Video Stage"); !ok || math.Abs(float64(stage.W-800)) > 0.5 {
-		t.Fatalf("expected Video Stage stably at 800px after toggles, got %+v ok=%v", stage, ok)
+	if stage, ok := tt.Find("Video Stage"); !ok || math.Abs(float64(stage.W-(800-sidebar.SidebarDefaultWidth))) > 0.5 {
+		t.Fatalf("expected Video Stage stably at %.0fpx (800-%.0f inward split) after toggles, got %+v ok=%v",
+			800-sidebar.SidebarDefaultWidth, sidebar.SidebarDefaultWidth, stage, ok)
 	}
+	if len(fw.applyCalls) != 0 {
+		t.Fatalf("expected zero OS window resizes across sidebar toggles, got %v", fw.applyCalls)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestControlsAutoHideWithOpenSidebarAndIdleMouseOnControls(t *testing.T) {
+	mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
+	if err := cfg.Set(config.KeyEnableControlBarAutoHide, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Set(config.KeyControlBarAutoHideTimeout, 0.4); err != nil {
+		t.Fatal(err)
+	}
+
+	tt := ui.NewTester(mw.View, 1100, 620)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// 1. Controls auto-hide on initial open even without prior pointer movement.
+	if !mw.shouldShowFadeableControls() {
+		t.Fatal("expected controls visible immediately on initial window mount")
+	}
+	tt.Advance(600 * time.Millisecond)
+	if mw.shouldShowFadeableControls() || mw.controlsVisible.Peek() {
+		t.Fatal("expected controls to auto-hide after idle timeout on initial mount")
+	}
+
+	// 2. Moving pointer over video reveals controls; opening sidebar does NOT pin controls open forever.
+	tt.MoveTo(ui.Point{X: 300, Y: 300})
+	tt.Frame()
+	if !mw.shouldShowFadeableControls() {
+		t.Fatal("expected pointer movement to reveal controls")
+	}
+	ctrl.Show(appuib.SidebarTranscript)
+	tt.Advance(600 * time.Millisecond)
+	if !ctrl.IsAnyShowing() {
+		t.Fatal("expected sidebar still open")
+	}
+	if mw.shouldShowFadeableControls() || mw.controlsVisible.Peek() {
+		t.Fatal("expected playback controls to auto-hide when mouse is idle even while sidebar is open")
+	}
+
+	// 3. Moving pointer onto the bottom playback control bar reveals controls, and leaving mouse
+	// motionless over the bottom bar still auto-hides after timeout.
+	tt.MoveTo(ui.Point{X: 300, Y: 300})
+	tt.Frame()
+	barRect, ok := tt.Find("Bottom Playback Controls")
+	if !ok {
+		t.Fatal("expected Bottom Playback Controls")
+	}
+	tt.MoveTo(ui.Point{X: barRect.X + barRect.W/2, Y: barRect.Y + barRect.H/2})
+	tt.Frame()
+	if !mw.shouldShowFadeableControls() {
+		t.Fatal("expected controls visible while interacting with bottom bar")
+	}
+	tt.Advance(600 * time.Millisecond)
+	if mw.shouldShowFadeableControls() || mw.controlsVisible.Peek() {
+		t.Fatal("expected playback controls to auto-hide when mouse remains motionless over bottom bar")
+	}
+
+	// 4. Moving pointer again reveals controls; keeping a popover open pauses auto-hide until closed.
+	tt.MoveTo(ui.Point{X: 280, Y: 280})
+	tt.Frame()
+	if !mw.shouldShowFadeableControls() {
+		t.Fatal("expected controls to reappear on pointer movement")
+	}
+	mw.speedPopoverOpen.Set(true)
+	tt.Frame()
+	tt.Advance(600 * time.Millisecond)
+	if !mw.shouldShowFadeableControls() {
+		t.Fatal("expected controls to stay visible while an OSC popover is open")
+	}
+	mw.speedPopoverOpen.Set(false)
+	tt.Frame()
+	tt.Advance(600 * time.Millisecond)
+	if mw.shouldShowFadeableControls() || mw.controlsVisible.Peek() {
+		t.Fatal("expected controls to auto-hide after OSC popover closes and mouse stays idle")
+	}
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
 	}
@@ -1881,7 +2386,6 @@ func TestCinemaOSCResponsiveZeroOverlap(t *testing.T) {
 		"Playback Speed",
 		"Subtitles",
 		"Quick Settings",
-		"Picture in Picture",
 		"Full Screen",
 		"Toggle Sidebar",
 	}
@@ -1921,7 +2425,6 @@ func TestCinemaOSCResponsiveZeroOverlap(t *testing.T) {
 					"Playback Speed":        lay.ShowSpeed,
 					"Subtitles":             lay.ShowSubtitles,
 					"Quick Settings":        true,
-					"Picture in Picture":    lay.ShowPIP,
 					"Full Screen":           true,
 					"Toggle Sidebar":        true,
 				}
@@ -2019,8 +2522,8 @@ func TestCinemaOSCResponsiveZeroOverlap(t *testing.T) {
 			if _, found := tt.Find("Playback Speed"); found {
 				t.Fatal("expected Playback Speed hidden when sidebar narrows Video Stage to 380px")
 			}
-			if _, found := tt.Find("Picture in Picture"); found {
-				t.Fatal("expected Picture in Picture hidden from bar when sidebar narrows Video Stage to 380px")
+			if pipBox, found := tt.Find("Picture in Picture"); !found || pipBox.Y > 40 {
+				t.Fatalf("expected Picture in Picture always accessible in top-right header, found=%v rect=%+v", found, pipBox)
 			}
 			if _, found := tt.Find("Subtitles"); !found {
 				t.Fatal("expected Subtitles still visible at 380px Video Stage")
@@ -2062,7 +2565,7 @@ func TestCinemaOSCResponsiveZeroOverlap(t *testing.T) {
 				t.Fatalf("expected %q in Quick Settings Popover on narrow stage, texts=%v", want, tt.Texts())
 			}
 		}
-		for _, forbidden := range []string{"Always on Top", "Picture in Picture", "Playback Speed"} {
+		for _, forbidden := range []string{"Always on Top", "Playback Speed"} {
 			if tt.HasText(forbidden) {
 				t.Fatalf("did not expect %q in Quick Settings Popover on narrow stage, texts=%v", forbidden, tt.Texts())
 			}
@@ -2157,7 +2660,6 @@ func TestCinemaOSCIconsUniformSizeAndVerticalAlignment(t *testing.T) {
 		"Toggle Mute",
 		"Subtitles",
 		"Quick Settings",
-		"Picture in Picture",
 		"Full Screen",
 		"Toggle Sidebar",
 	}
@@ -2389,6 +2891,18 @@ func TestSubtitleSubmenuStableHoverAndClickDuringLivePlaybackTicks(t *testing.T)
 		t.Fatalf("Primary Subtitle click swallowed during ticks: lastSID=%q vis=%v snap.SID=%d",
 			lastSID, lastSubVis, core.Info.Snapshot().SID)
 	}
+	if err := tt.Click("Off"); err != nil {
+		t.Fatal(err)
+	}
+	if snap := core.Info.Snapshot(); lastSID != "no" || snap.SID != 0 || !snap.SubVisible {
+		t.Fatalf("primary Off: sid=%q snapshot sid=%d visibility=%v", lastSID, snap.SID, snap.SubVisible)
+	}
+	if err := tt.Click("Chinese (Simplified)"); err != nil {
+		t.Fatal(err)
+	}
+	if snap := core.Info.Snapshot(); snap.SID != 1 || !snap.SubVisible {
+		t.Fatalf("primary reselect: sid=%d visibility=%v", snap.SID, snap.SubVisible)
+	}
 
 	// 2. Navigate Back -> Secondary Subtitle and repeat the exact 10-tick hover + press/release test.
 	if err := tt.Click("Back"); err != nil {
@@ -2436,6 +2950,13 @@ func TestSubtitleSubmenuStableHoverAndClickDuringLivePlaybackTicks(t *testing.T)
 		t.Fatalf("Secondary Subtitle click swallowed during ticks: lastSecSID=%q vis=%v snap.SecondSID=%d",
 			lastSecSID, lastSecSubVis, core.Info.Snapshot().SecondSID)
 	}
+	if err := tt.Click("Off"); err != nil {
+		t.Fatal(err)
+	}
+	if snap := core.Info.Snapshot(); lastSecSID != "no" || snap.SecondSID != 0 || !snap.SecondSubVisible || snap.SID != 1 {
+		t.Fatalf("secondary Off: secondary-sid=%q snapshot secondary-sid=%d visibility=%v primary sid=%d",
+			lastSecSID, snap.SecondSID, snap.SecondSubVisible, snap.SID)
+	}
 
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
@@ -2452,10 +2973,10 @@ type stubPIPController struct {
 	onSetPause func(bool)
 }
 
-func (p *stubPIPController) Enter() error         { p.status = platform.PIPInPIP; return nil }
-func (p *stubPIPController) Exit()                { p.exitCalls++; p.status = platform.PIPNotInPIP }
+func (p *stubPIPController) Enter() error               { p.status = platform.PIPInPIP; return nil }
+func (p *stubPIPController) Exit()                      { p.exitCalls++; p.status = platform.PIPNotInPIP }
 func (p *stubPIPController) Status() platform.PIPStatus { return p.status }
-func (p *stubPIPController) Window() *mygo.Window { return nil }
+func (p *stubPIPController) Window() *mygo.Window       { return nil }
 func (p *stubPIPController) SetPaused(paused bool) {
 	p.pausedArgs = append(p.pausedArgs, paused)
 	if p.onSetPause != nil {
@@ -2470,17 +2991,23 @@ type stubPIPMPVBackend struct {
 	muted     bool
 	muteCalls int
 	onMute    func(bool)
+	commands  [][]string
 	closed    chan struct{}
 }
 
 func (b *stubPIPMPVBackend) Start() error                             { return nil }
 func (b *stubPIPMPVBackend) Observe(uint64, string, mpv.Format) error { return nil }
 func (b *stubPIPMPVBackend) Unobserve(uint64) error                   { return nil }
-func (b *stubPIPMPVBackend) Command([]string, uint64, bool) error     { return nil }
-func (b *stubPIPMPVBackend) CommandString(string) error               { return nil }
-func (b *stubPIPMPVBackend) Wake()                                    {}
-func (b *stubPIPMPVBackend) AddHook(uint64, string, int) error        { return nil }
-func (b *stubPIPMPVBackend) ContinueHook(uint64) error                { return nil }
+func (b *stubPIPMPVBackend) Command(args []string, _ uint64, _ bool) error {
+	cp := make([]string, len(args))
+	copy(cp, args)
+	b.commands = append(b.commands, cp)
+	return nil
+}
+func (b *stubPIPMPVBackend) CommandString(string) error        { return nil }
+func (b *stubPIPMPVBackend) Wake()                             {}
+func (b *stubPIPMPVBackend) AddHook(uint64, string, int) error { return nil }
+func (b *stubPIPMPVBackend) ContinueHook(uint64) error         { return nil }
 func (b *stubPIPMPVBackend) Poll(d time.Duration) (mpv.Event, error) {
 	select {
 	case <-b.closed:
@@ -2599,8 +3126,8 @@ func TestMainWindowRenderPIPAppleHUD(t *testing.T) {
 		t.Fatalf("10Hz position updates must not trigger HUD animations while unhovered")
 	}
 
-	// 2. Hover reveals Close (top-left), Mute + Return to Window (top-right), and Play/Pause (dead center).
-	tt.MoveTo(ui.Point{X: 100, Y: 100})
+	// 2. Hover reveals cinema top bar (Close top-left, Title, Return top-right) and bottom bar (Seek slider + Play/Pause + Mute + Time).
+	tt.MoveTo(ui.Point{X: 200, Y: 112})
 	tt.Advance(240 * time.Millisecond)
 	if tt.Animating() {
 		t.Fatalf("expected zero idle animation ticks once hover fade-in settled")
@@ -2622,35 +3149,26 @@ func TestMainWindowRenderPIPAppleHUD(t *testing.T) {
 	if !ok {
 		t.Fatalf("Play button not found on hover while paused")
 	}
-
-	// Verify circular icon-only button geometry & clear bottom-third subtitle zone (y >= 2*H/3 = 150).
-	bottomThirdTop := float32(winH) * 2 / 3
-	for name, r := range map[string]ui.Rect{
-		"Close":            closeRect,
-		"Mute":             muteRect,
-		"Return to Window": returnRect,
-		"Play":             playRect,
-	} {
-		if math.Abs(float64(r.W-r.H)) > 1.0 || r.W > 48 {
-			t.Fatalf("%s button should be a compact circular icon button (no wide text pill), got %+v", name, r)
-		}
-		if r.Y+r.H > bottomThirdTop {
-			t.Fatalf("%s button (bottom=%.1f) intrudes into bottom-third subtitle zone (y>=%.1f)", name, r.Y+r.H, bottomThirdTop)
-		}
+	seekRect, ok := tt.Find("PiP Controls Timeline")
+	if !ok {
+		t.Fatalf("PiP Controls Timeline seek bar not found on hover")
 	}
+
+	// Verify cinema top-bar and bottom-bar geometry matching MainWindow.
 	if closeRect.X > 20 || closeRect.Y > 20 {
 		t.Fatalf("Close button should be in top-left corner, got %+v", closeRect)
 	}
 	if returnRect.X+returnRect.W < winW-20 || returnRect.Y > 20 {
 		t.Fatalf("Return to Window button should be in top-right corner, got %+v", returnRect)
 	}
-	if muteRect.X+muteRect.W > returnRect.X || muteRect.Y > 20 {
-		t.Fatalf("Mute button should sit cleanly to the left of Return to Window in top-right, got mute=%+v return=%+v", muteRect, returnRect)
+	if playRect.Y < float32(winH)/2 || muteRect.Y < float32(winH)/2 || muteRect.X <= playRect.X {
+		t.Fatalf("Play/Pause and Mute should sit left-to-right in bottom cinema bar, got play=%+v mute=%+v", playRect, muteRect)
 	}
-	centerX := playRect.X + playRect.W/2
-	centerY := playRect.Y + playRect.H/2
-	if math.Abs(float64(centerX-winW/2)) > 2 || math.Abs(float64(centerY-winH/2)) > 2 {
-		t.Fatalf("Play/Pause button should be dead-center, got %+v", playRect)
+	if seekRect.Y+seekRect.H > playRect.Y+1 {
+		t.Fatalf("Seek bar should sit directly above bottom controls row, got seek=%+v play=%+v", seekRect, playRect)
+	}
+	if !tt.HasText("0:12") || !tt.HasText("2:00") {
+		t.Fatalf("expected compact cinema time readout 0:12 / 2:00 in PiP bottom bar, texts=%v", tt.Texts())
 	}
 
 	// 3. Verify clicking each HUD button invokes the expected MainWindow / PIPController action.
@@ -2697,6 +3215,273 @@ func TestMainWindowRenderPIPAppleHUD(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Full-Duplex Lecture") {
 		t.Fatalf("expected audio-only title fallback to render, texts=%v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+}
+
+func TestTitlebarScreenshotButtonCapturesImmediately(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatalf("open in-memory config: %v", err)
+	}
+	_ = cfg.Set(config.KeyScreenshotSaveToFile, true)
+	_ = cfg.Set(config.KeyScreenshotShowPreview, false)
+	_ = cfg.Set(config.KeyScreenshotCopyToClipboard, false)
+	_ = cfg.Set(config.KeyScreenshotFolder, t.TempDir())
+	_ = cfg.Set(config.KeyScreenshotIncludeSubtitle, true)
+
+	backend := &stubPIPMPVBackend{closed: make(chan struct{})}
+	mpvCtrl := mpv.NewController(backend)
+	if err := mpvCtrl.Start(); err != nil {
+		t.Fatalf("start stub mpv controller: %v", err)
+	}
+	t.Cleanup(mpvCtrl.Shutdown)
+
+	core := player.NewCore(1, player.CoreDeps{Config: cfg, MPV: mpvCtrl})
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.CurrentURL = "/movies/demo.mkv"
+		snap.MediaTitle = "demo.mkv"
+	})
+	mw := New(core, cfg, newStubSidebarHost(), appuib.AppActions{})
+	t.Cleanup(mw.Close)
+
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+
+	shotRect, ok := tt.Find("Screenshot")
+	if !ok {
+		t.Fatal("expected Screenshot button in top-right Window Titlebar")
+	}
+	if shotRect.Y > 36 || shotRect.X < 800 {
+		t.Fatalf("expected Screenshot button in top-right header, got %+v", shotRect)
+	}
+	if err := tt.Click("Screenshot"); err != nil {
+		t.Fatalf("click Screenshot: %v", err)
+	}
+
+	foundShot := false
+	for _, cmd := range backend.commands {
+		if len(cmd) >= 3 && cmd[0] == "screenshot-to-file" && cmd[2] == "subtitles" {
+			foundShot = true
+			break
+		}
+	}
+	if !foundShot {
+		t.Fatalf("expected clicking top-right Screenshot button to execute screenshot-to-file immediately, got commands=%v", backend.commands)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestScreenshotOSDPositionedTopRightWithAndWithoutSidebar(t *testing.T) {
+	const (
+		winW = 960
+		winH = 540
+	)
+	mw, _, _, sidebars := newTestMainWindow(t)
+	mw.goos = "darwin"
+
+	tt := ui.NewTester(mw.View, winW, winH)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 78})
+
+	assertScreenshotTopRight := func(tag string) {
+		t.Helper()
+		toastRect, ok := tt.Find("OSD Toast")
+		if !ok {
+			t.Fatalf("%s: expected OSD Toast visible", tag)
+		}
+		wantRight := float32(winW - 16)
+		if math.Abs(float64((toastRect.X+toastRect.W)-wantRight)) > 1.5 {
+			t.Fatalf("%s: screenshot OSD right=%.1f, want top-right %.1f (rect=%+v)",
+				tag, toastRect.X+toastRect.W, wantRight, toastRect)
+		}
+		if toastRect.Y < 40 || toastRect.Y > 60 {
+			t.Fatalf("%s: screenshot OSD top=%.1f expected cleanly below titlebar (40..60)", tag, toastRect.Y)
+		}
+	}
+
+	// 1. Sidebar closed -> compact screenshot toast renders at top-right of window.
+	mw.ShowOSD(model.OSDMessage{Type: model.OSDScreenshot})
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasText("Screenshot Captured") {
+		t.Fatalf("expected Screenshot Captured toast text, got %v", tt.Texts())
+	}
+	assertScreenshotTopRight("sidebar_closed_compact")
+
+	// 2. Sidebar open -> screenshot preview card STILL stays anchored at far top-right of window.
+	sidebars.Show(appuib.SidebarTranscript)
+	mw.ShowOSD(model.OSDMessage{
+		Type:           model.OSDScreenshot,
+		ScreenshotPath: "/tmp/shot-001.png",
+	})
+	tt.Advance(300 * time.Millisecond)
+	assertScreenshotTopRight("sidebar_open_card")
+
+	// 3. Regular playback OSD (Pause) stays at top-left of Video Stage.
+	mw.ShowOSD(model.OSDMessage{Type: model.OSDPause})
+	tt.Advance(300 * time.Millisecond)
+	pauseRect, ok := tt.Find("OSD Toast")
+	if !ok {
+		t.Fatal("expected Pause OSD Toast visible")
+	}
+	if math.Abs(float64(pauseRect.X-16)) > 1.5 {
+		t.Fatalf("expected regular Pause OSD at top-left X=16, got %+v", pauseRect)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("static effects: %v", se)
+	}
+}
+
+func TestPlaybackWindowMediaTitleAndIdleCursor(t *testing.T) {
+	w, core, cfg, _ := newTestMainWindow(t)
+	for key, value := range map[config.Key]any{
+		config.KeyEnableControlBarAutoHide:  false,
+		config.KeyControlBarAutoHideTimeout: 0.25,
+	} {
+		if err := cfg.Set(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core.Info.Update(func(s *player.Snapshot) {
+		s.Title = "filename.mp4"
+		s.MediaTitle = "Stream title"
+	})
+	tester := ui.NewTester(w.View, 960, 540)
+	t.Cleanup(tester.Close)
+	tester.Frame()
+	if got := w.windowTitle(); got != "Stream title" {
+		t.Fatalf("window title = %q, want metadata title", got)
+	}
+	if err := cfg.Set(config.KeyUseMediaTitle, false); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if got := w.windowTitle(); got != "filename.mp4" {
+		t.Fatalf("window title = %q, want filename", got)
+	}
+	tester.MoveTo(ui.Point{X: 480, Y: 220})
+	tester.Advance(400 * time.Millisecond)
+	if !w.cursorIdleSig.Peek() || !w.controlsVisible.Peek() {
+		t.Fatal("playback cursor and controls did not time out independently")
+	}
+	if got := tester.Cursor(); got != s.CursorNone {
+		t.Fatalf("cursor = %v, want hidden during idle playback", got)
+	}
+	if err := cfg.Set(config.KeyHideCursorDuringPlayback, false); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(400 * time.Millisecond)
+	if got := tester.Cursor(); got == s.CursorNone {
+		t.Fatal("cursor stayed hidden after switching off the preference")
+	}
+}
+
+func TestCollapsedSidebarExpandTabRevealsOnRightEdgeHover(t *testing.T) {
+	// 1. Unit-verify right-edge proximity zone geometry.
+	if !IsInCollapsedSidebarRevealZone(910, 270, 960, 540) {
+		t.Fatal("expected middle-right proximity point inside reveal zone")
+	}
+	if IsInCollapsedSidebarRevealZone(480, 270, 960, 540) {
+		t.Fatal("expected stage center outside reveal zone")
+	}
+	if IsInCollapsedSidebarRevealZone(930, 24, 960, 540) {
+		t.Fatal("expected top-right titlebar area outside reveal zone")
+	}
+	if IsInCollapsedSidebarRevealZone(930, 510, 960, 540) {
+		t.Fatal("expected bottom-right OSC area outside reveal zone")
+	}
+
+	// 2. End-to-end MainWindow + real sidebar.Controller interaction.
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatalf("open in-memory config: %v", err)
+	}
+	_ = cfg.Set(config.KeyDisableAnimations, true)
+	core := player.NewCore(1, player.CoreDeps{Config: cfg})
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.State = model.StatePaused
+		sn.Title = "demo.mp4"
+		sn.VideoWidth = 1920
+		sn.VideoHeight = 1080
+	})
+	sbCtrl := sidebar.New(core, cfg, nil, appuib.AppActions{})
+	t.Cleanup(sbCtrl.Close)
+	mw := New(core, cfg, sbCtrl, appuib.AppActions{})
+	t.Cleanup(mw.Close)
+
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Start collapsed: moving to center keeps expand tab pass-through.
+	tt.MoveTo(ui.Point{X: 480, Y: 270})
+	tt.Frame()
+	if sbCtrl.IsAnyShowing() {
+		t.Fatal("expected sidebar initially collapsed")
+	}
+
+	// Move pointer near the middle-right edge of Video Stage -> expand tab (<) reveals.
+	tt.MoveTo(ui.Point{X: 910, Y: 270})
+	tt.Advance(250 * time.Millisecond)
+
+	expRect, ok := tt.Find("Sidebar Expand Indicator")
+	if !ok {
+		t.Fatal("expected Sidebar Expand Indicator mounted when collapsed")
+	}
+	expCenter := ui.Point{X: expRect.X + expRect.W/2, Y: expRect.Y + expRect.H/2}
+
+	// Move cursor directly onto the revealed expand tab -> handoff stays hovered without flicker.
+	tt.MoveTo(expCenter)
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorPointer {
+		t.Fatalf("expected CursorPointer over revealed expand tab, got %v", got)
+	}
+
+	// Click expand tab -> sidebar opens to last tab and shows collapse handle (>).
+	tt.ClickAt(expCenter)
+	tt.Frame()
+	if !sbCtrl.IsAnyShowing() {
+		t.Fatal("expected clicking revealed expand tab to open sidebar")
+	}
+	colRect, ok := tt.Find("Sidebar Resize Indicator")
+	if !ok {
+		t.Fatal("expected Sidebar Resize Indicator (>) when sidebar is open")
+	}
+
+	// Click collapse tab (>) -> sidebar collapses cleanly.
+	tt.ClickAt(ui.Point{X: colRect.X + colRect.W/2, Y: colRect.Y + colRect.H/2})
+	tt.Frame()
+	if sbCtrl.IsAnyShowing() {
+		t.Fatal("expected clicking collapse tab (>) to close sidebar")
+	}
+
+	// Move pointer away to stage center -> expand tab hides and stays non-interactive.
+	tt.MoveTo(ui.Point{X: 480, Y: 270})
+	tt.Advance(250 * time.Millisecond)
+	if sbCtrl.IsAnyShowing() {
+		t.Fatal("expected sidebar to stay collapsed while cursor is away from right edge")
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

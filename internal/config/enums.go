@@ -5,16 +5,28 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
 
-type enumChoice struct{ code, label string }
+type enumChoice struct{ code, label, i18nKey string }
 
 func preferenceEnumChoice[T ~int](choices map[T]enumChoice, value T) enumChoice {
 	if choice, ok := choices[value]; ok {
 		return choice
 	}
 	raw := strconv.Itoa(int(value))
-	return enumChoice{raw, "Unknown (" + raw + ")"}
+	return enumChoice{code: raw, label: "Unknown (" + raw + ")"}
+}
+
+func preferenceEnumLabel[T ~int](choices map[T]enumChoice, value T) string {
+	if choice, ok := choices[value]; ok {
+		if choice.i18nKey != "" {
+			return i18n.T(choice.i18nKey)
+		}
+		return choice.label
+	}
+	return i18n.Tf("enum.unknown", map[string]any{"value": strconv.Itoa(int(value))})
 }
 
 func decodePreferenceEnum[T ~int](data []byte, value *T, choices map[T]enumChoice) error {
@@ -57,16 +69,16 @@ const (
 )
 
 var actionAfterLaunchChoices = map[ActionAfterLaunch]enumChoice{
-	ActionAfterLaunchWelcomeWindow: {"welcomeWindow", "Welcome Window"},
-	ActionAfterLaunchOpenPanel:     {"openPanel", "Open Panel"},
-	ActionAfterLaunchNone:          {"none", "None"},
+	ActionAfterLaunchWelcomeWindow: {"welcomeWindow", "Welcome Window", "enum.actionAfterLaunch.welcomeWindow"},
+	ActionAfterLaunchOpenPanel:     {"openPanel", "Open Panel", "enum.actionAfterLaunch.openPanel"},
+	ActionAfterLaunchNone:          {"none", "None", "enum.actionAfterLaunch.none"},
 }
 
 func (v ActionAfterLaunch) String() string {
 	return preferenceEnumChoice(actionAfterLaunchChoices, v).code
 }
 func (v ActionAfterLaunch) Label() string {
-	return preferenceEnumChoice(actionAfterLaunchChoices, v).label
+	return preferenceEnumLabel(actionAfterLaunchChoices, v)
 }
 func (v *ActionAfterLaunch) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, actionAfterLaunchChoices)
@@ -81,16 +93,16 @@ const (
 )
 
 var arrowButtonActionChoices = map[ArrowButtonAction]enumChoice{
-	ArrowButtonActionSpeed:    {"speed", "Speed"},
-	ArrowButtonActionPlaylist: {"playlist", "Playlist"},
-	ArrowButtonActionSeek:     {"seek", "Seek"},
+	ArrowButtonActionSpeed:    {"speed", "Speed", "enum.arrowButtonAction.speed"},
+	ArrowButtonActionPlaylist: {"playlist", "Playlist", "enum.arrowButtonAction.playlist"},
+	ArrowButtonActionSeek:     {"seek", "Seek", "enum.arrowButtonAction.seek"},
 }
 
 func (v ArrowButtonAction) String() string {
 	return preferenceEnumChoice(arrowButtonActionChoices, v).code
 }
 func (v ArrowButtonAction) Label() string {
-	return preferenceEnumChoice(arrowButtonActionChoices, v).label
+	return preferenceEnumLabel(arrowButtonActionChoices, v)
 }
 func (v *ArrowButtonAction) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, arrowButtonActionChoices)
@@ -105,13 +117,13 @@ const (
 )
 
 var themeChoices = map[Theme]enumChoice{
-	ThemeDark:   {"dark", "Dark"},
-	ThemeLight:  {"light", "Light"},
-	ThemeSystem: {"system", "System"},
+	ThemeDark:   {"dark", "Dark", "enum.theme.dark"},
+	ThemeLight:  {"light", "Light", "enum.theme.light"},
+	ThemeSystem: {"system", "System", "enum.theme.system"},
 }
 
 func (v Theme) String() string                   { return preferenceEnumChoice(themeChoices, v).code }
-func (v Theme) Label() string                    { return preferenceEnumChoice(themeChoices, v).label }
+func (v Theme) Label() string                    { return preferenceEnumLabel(themeChoices, v) }
 func (v *Theme) UnmarshalJSON(data []byte) error { return decodePreferenceEnum(data, v, themeChoices) }
 
 type OSCPosition int
@@ -124,14 +136,14 @@ const (
 )
 
 var oSCPositionChoices = map[OSCPosition]enumChoice{
-	OSCPositionFloating: {"floating", "Floating"},
-	OSCPositionTop:      {"top", "Top"},
-	OSCPositionBottom:   {"bottom", "Bottom"},
-	OSCPositionMinimal:  {"minimal", "Minimal"},
+	OSCPositionFloating: {"floating", "Floating", "enum.oscPosition.floating"},
+	OSCPositionTop:      {"top", "Top", "enum.oscPosition.top"},
+	OSCPositionBottom:   {"bottom", "Bottom", "enum.oscPosition.bottom"},
+	OSCPositionMinimal:  {"minimal", "Minimal", "enum.oscPosition.minimal"},
 }
 
 func (v OSCPosition) String() string { return preferenceEnumChoice(oSCPositionChoices, v).code }
-func (v OSCPosition) Label() string  { return preferenceEnumChoice(oSCPositionChoices, v).label }
+func (v OSCPosition) Label() string  { return preferenceEnumLabel(oSCPositionChoices, v) }
 func (v *OSCPosition) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, oSCPositionChoices)
 }
@@ -145,13 +157,13 @@ const (
 )
 
 var seekOptionChoices = map[SeekOption]enumChoice{
-	SeekOptionRelative: {"relative", "Relative"},
-	SeekOptionExact:    {"exact", "Exact"},
-	SeekOptionAuto:     {"auto", "Auto"},
+	SeekOptionRelative: {"relative", "Relative", "enum.seekOption.relative"},
+	SeekOptionExact:    {"exact", "Exact", "enum.seekOption.exact"},
+	SeekOptionAuto:     {"auto", "Auto", "enum.seekOption.auto"},
 }
 
 func (v SeekOption) String() string { return preferenceEnumChoice(seekOptionChoices, v).code }
-func (v SeekOption) Label() string  { return preferenceEnumChoice(seekOptionChoices, v).label }
+func (v SeekOption) Label() string  { return preferenceEnumLabel(seekOptionChoices, v) }
 func (v *SeekOption) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, seekOptionChoices)
 }
@@ -159,30 +171,32 @@ func (v *SeekOption) UnmarshalJSON(data []byte) error {
 type MouseClickAction int
 
 const (
-	MouseClickActionNone       MouseClickAction = 0
-	MouseClickActionFullscreen MouseClickAction = 1
-	MouseClickActionPause      MouseClickAction = 2
-	MouseClickActionHideOSC    MouseClickAction = 3
-	MouseClickActionTogglePIP  MouseClickAction = 4
-	MouseClickActionAbLoop     MouseClickAction = 5
-	MouseClickActionResetSpeed MouseClickAction = 6
+	MouseClickActionNone        MouseClickAction = 0
+	MouseClickActionFullscreen  MouseClickAction = 1
+	MouseClickActionPause       MouseClickAction = 2
+	MouseClickActionHideOSC     MouseClickAction = 3
+	MouseClickActionTogglePIP   MouseClickAction = 4
+	MouseClickActionAbLoop      MouseClickAction = 5
+	MouseClickActionResetSpeed  MouseClickAction = 6
+	MouseClickActionContextMenu MouseClickAction = 7
 )
 
 var mouseClickActionChoices = map[MouseClickAction]enumChoice{
-	MouseClickActionNone:       {"none", "None"},
-	MouseClickActionFullscreen: {"fullscreen", "Fullscreen"},
-	MouseClickActionPause:      {"pause", "Pause"},
-	MouseClickActionHideOSC:    {"hideOSC", "Hide Playback Controls"},
-	MouseClickActionTogglePIP:  {"togglePIP", "Toggle Picture-in-Picture"},
-	MouseClickActionAbLoop:     {"abLoop", "A–B Loop"},
-	MouseClickActionResetSpeed: {"resetSpeed", "Reset Speed"},
+	MouseClickActionNone:        {"none", "None", "enum.mouseClickAction.none"},
+	MouseClickActionFullscreen:  {"fullscreen", "Fullscreen", "enum.mouseClickAction.fullscreen"},
+	MouseClickActionPause:       {"pause", "Pause", "enum.mouseClickAction.pause"},
+	MouseClickActionHideOSC:     {"hideOSC", "Hide Playback Controls", "enum.mouseClickAction.hideOSC"},
+	MouseClickActionTogglePIP:   {"togglePIP", "Toggle Picture-in-Picture", "enum.mouseClickAction.togglePIP"},
+	MouseClickActionAbLoop:      {"abLoop", "A–B Loop", "enum.mouseClickAction.abLoop"},
+	MouseClickActionResetSpeed:  {"resetSpeed", "Reset Speed", "enum.mouseClickAction.resetSpeed"},
+	MouseClickActionContextMenu: {"contextMenu", "Show Context Menu", "enum.mouseClickAction.contextMenu"},
 }
 
 func (v MouseClickAction) String() string {
 	return preferenceEnumChoice(mouseClickActionChoices, v).code
 }
 func (v MouseClickAction) Label() string {
-	return preferenceEnumChoice(mouseClickActionChoices, v).label
+	return preferenceEnumLabel(mouseClickActionChoices, v)
 }
 func (v *MouseClickAction) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, mouseClickActionChoices)
@@ -198,14 +212,14 @@ const (
 )
 
 var scrollActionChoices = map[ScrollAction]enumChoice{
-	ScrollActionVolume:        {"volume", "Volume"},
-	ScrollActionSeek:          {"seek", "Seek"},
-	ScrollActionNone:          {"none", "None"},
-	ScrollActionPlaybackSpeed: {"playbackSpeed", "Playback Speed"},
+	ScrollActionVolume:        {"volume", "Volume", "enum.scrollAction.volume"},
+	ScrollActionSeek:          {"seek", "Seek", "enum.scrollAction.seek"},
+	ScrollActionNone:          {"none", "None", "enum.scrollAction.none"},
+	ScrollActionPlaybackSpeed: {"playbackSpeed", "Playback Speed", "enum.scrollAction.playbackSpeed"},
 }
 
 func (v ScrollAction) String() string { return preferenceEnumChoice(scrollActionChoices, v).code }
-func (v ScrollAction) Label() string  { return preferenceEnumChoice(scrollActionChoices, v).label }
+func (v ScrollAction) Label() string  { return preferenceEnumLabel(scrollActionChoices, v) }
 func (v *ScrollAction) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, scrollActionChoices)
 }
@@ -219,13 +233,13 @@ const (
 )
 
 var pinchActionChoices = map[PinchAction]enumChoice{
-	PinchActionWindowSize: {"windowSize", "Window Size"},
-	PinchActionFullscreen: {"fullscreen", "Fullscreen"},
-	PinchActionNone:       {"none", "None"},
+	PinchActionWindowSize: {"windowSize", "Window Size", "enum.pinchAction.windowSize"},
+	PinchActionFullscreen: {"fullscreen", "Fullscreen", "enum.pinchAction.fullscreen"},
+	PinchActionNone:       {"none", "None", "enum.pinchAction.none"},
 }
 
 func (v PinchAction) String() string { return preferenceEnumChoice(pinchActionChoices, v).code }
-func (v PinchAction) Label() string  { return preferenceEnumChoice(pinchActionChoices, v).label }
+func (v PinchAction) Label() string  { return preferenceEnumLabel(pinchActionChoices, v) }
 func (v *PinchAction) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, pinchActionChoices)
 }
@@ -239,16 +253,16 @@ const (
 )
 
 var iINAAutoLoadActionChoices = map[IINAAutoLoadAction]enumChoice{
-	IINAAutoLoadActionDisabled: {"disabled", "Disabled"},
-	IINAAutoLoadActionMpvFuzzy: {"mpvFuzzy", "mpv Fuzzy Match"},
-	IINAAutoLoadActionIina:     {"iina", "IINA Matching"},
+	IINAAutoLoadActionDisabled: {"disabled", "Disabled", "enum.iinaAutoLoadAction.disabled"},
+	IINAAutoLoadActionMpvFuzzy: {"mpvFuzzy", "mpv Fuzzy Match", "enum.iinaAutoLoadAction.mpvFuzzy"},
+	IINAAutoLoadActionIina:     {"iina", "BeePlayer Matching", "enum.iinaAutoLoadAction.iina"},
 }
 
 func (v IINAAutoLoadAction) String() string {
 	return preferenceEnumChoice(iINAAutoLoadActionChoices, v).code
 }
 func (v IINAAutoLoadAction) Label() string {
-	return preferenceEnumChoice(iINAAutoLoadActionChoices, v).label
+	return preferenceEnumLabel(iINAAutoLoadActionChoices, v)
 }
 func (v *IINAAutoLoadAction) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, iINAAutoLoadActionChoices)
@@ -264,14 +278,14 @@ const (
 )
 
 var autoLoadActionChoices = map[AutoLoadAction]enumChoice{
-	AutoLoadActionNo:    {"no", "No"},
-	AutoLoadActionExact: {"exact", "Exact"},
-	AutoLoadActionFuzzy: {"fuzzy", "Fuzzy"},
-	AutoLoadActionAll:   {"all", "All"},
+	AutoLoadActionNo:    {"no", "No", "enum.autoLoadAction.no"},
+	AutoLoadActionExact: {"exact", "Exact", "enum.autoLoadAction.exact"},
+	AutoLoadActionFuzzy: {"fuzzy", "Fuzzy", "enum.autoLoadAction.fuzzy"},
+	AutoLoadActionAll:   {"all", "All", "enum.autoLoadAction.all"},
 }
 
 func (v AutoLoadAction) String() string { return preferenceEnumChoice(autoLoadActionChoices, v).code }
-func (v AutoLoadAction) Label() string  { return preferenceEnumChoice(autoLoadActionChoices, v).label }
+func (v AutoLoadAction) Label() string  { return preferenceEnumLabel(autoLoadActionChoices, v) }
 func (v *AutoLoadAction) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, autoLoadActionChoices)
 }
@@ -287,18 +301,18 @@ const (
 )
 
 var subOverrideLevelChoices = map[SubOverrideLevel]enumChoice{
-	SubOverrideLevelYes:   {"yes", "Yes"},
-	SubOverrideLevelForce: {"force", "Force"},
-	SubOverrideLevelStrip: {"strip", "Strip"},
-	SubOverrideLevelScale: {"scale", "Scale"},
-	SubOverrideLevelNo:    {"no", "No"},
+	SubOverrideLevelYes:   {"yes", "Yes", "enum.subOverrideLevel.yes"},
+	SubOverrideLevelForce: {"force", "Force", "enum.subOverrideLevel.force"},
+	SubOverrideLevelStrip: {"strip", "Strip", "enum.subOverrideLevel.strip"},
+	SubOverrideLevelScale: {"scale", "Scale", "enum.subOverrideLevel.scale"},
+	SubOverrideLevelNo:    {"no", "No", "enum.subOverrideLevel.no"},
 }
 
 func (v SubOverrideLevel) String() string {
 	return preferenceEnumChoice(subOverrideLevelChoices, v).code
 }
 func (v SubOverrideLevel) Label() string {
-	return preferenceEnumChoice(subOverrideLevelChoices, v).label
+	return preferenceEnumLabel(subOverrideLevelChoices, v)
 }
 func (v *SubOverrideLevel) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, subOverrideLevelChoices)
@@ -313,13 +327,13 @@ const (
 )
 
 var subBorderStyleChoices = map[SubBorderStyle]enumChoice{
-	SubBorderStyleOutlineAndShadow: {"outline-and-shadow", "Outline And Shadow"},
-	SubBorderStyleOpaqueBox:        {"opaque-box", "Opaque Box"},
-	SubBorderStyleBackgroundBox:    {"background-box", "Background Box"},
+	SubBorderStyleOutlineAndShadow: {"outline-and-shadow", "Outline And Shadow", "enum.subBorderStyle.outlineAndShadow"},
+	SubBorderStyleOpaqueBox:        {"opaque-box", "Opaque Box", "enum.subBorderStyle.opaqueBox"},
+	SubBorderStyleBackgroundBox:    {"background-box", "Background Box", "enum.subBorderStyle.backgroundBox"},
 }
 
 func (v SubBorderStyle) String() string { return preferenceEnumChoice(subBorderStyleChoices, v).code }
-func (v SubBorderStyle) Label() string  { return preferenceEnumChoice(subBorderStyleChoices, v).label }
+func (v SubBorderStyle) Label() string  { return preferenceEnumLabel(subBorderStyleChoices, v) }
 func (v *SubBorderStyle) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, subBorderStyleChoices)
 }
@@ -333,13 +347,13 @@ const (
 )
 
 var subAlignXChoices = map[SubAlignX]enumChoice{
-	SubAlignXLeft:   {"left", "Left"},
-	SubAlignXCenter: {"center", "Center"},
-	SubAlignXRight:  {"right", "Right"},
+	SubAlignXLeft:   {"left", "Left", "enum.subAlignX.left"},
+	SubAlignXCenter: {"center", "Center", "enum.subAlignX.center"},
+	SubAlignXRight:  {"right", "Right", "enum.subAlignX.right"},
 }
 
 func (v SubAlignX) String() string { return preferenceEnumChoice(subAlignXChoices, v).code }
-func (v SubAlignX) Label() string  { return preferenceEnumChoice(subAlignXChoices, v).label }
+func (v SubAlignX) Label() string  { return preferenceEnumLabel(subAlignXChoices, v) }
 func (v *SubAlignX) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, subAlignXChoices)
 }
@@ -353,13 +367,13 @@ const (
 )
 
 var subAlignYChoices = map[SubAlignY]enumChoice{
-	SubAlignYTop:    {"top", "Top"},
-	SubAlignYCenter: {"center", "Center"},
-	SubAlignYBottom: {"bottom", "Bottom"},
+	SubAlignYTop:    {"top", "Top", "enum.subAlignY.top"},
+	SubAlignYCenter: {"center", "Center", "enum.subAlignY.center"},
+	SubAlignYBottom: {"bottom", "Bottom", "enum.subAlignY.bottom"},
 }
 
 func (v SubAlignY) String() string { return preferenceEnumChoice(subAlignYChoices, v).code }
-func (v SubAlignY) Label() string  { return preferenceEnumChoice(subAlignYChoices, v).label }
+func (v SubAlignY) Label() string  { return preferenceEnumLabel(subAlignYChoices, v) }
 func (v *SubAlignY) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, subAlignYChoices)
 }
@@ -374,17 +388,17 @@ const (
 )
 
 var rTSPTransportationChoices = map[RTSPTransportation]enumChoice{
-	RTSPTransportationLavf: {"lavf", "FFmpeg Default"},
-	RTSPTransportationTcp:  {"tcp", "TCP"},
-	RTSPTransportationUdp:  {"udp", "UDP"},
-	RTSPTransportationHttp: {"http", "HTTP"},
+	RTSPTransportationLavf: {"lavf", "FFmpeg Default", "enum.rtspTransportation.lavf"},
+	RTSPTransportationTcp:  {"tcp", "TCP", "enum.rtspTransportation.tcp"},
+	RTSPTransportationUdp:  {"udp", "UDP", "enum.rtspTransportation.udp"},
+	RTSPTransportationHttp: {"http", "HTTP", "enum.rtspTransportation.http"},
 }
 
 func (v RTSPTransportation) String() string {
 	return preferenceEnumChoice(rTSPTransportationChoices, v).code
 }
 func (v RTSPTransportation) Label() string {
-	return preferenceEnumChoice(rTSPTransportationChoices, v).label
+	return preferenceEnumLabel(rTSPTransportationChoices, v)
 }
 func (v *RTSPTransportation) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, rTSPTransportationChoices)
@@ -402,19 +416,19 @@ const (
 )
 
 var screenshotFormatChoices = map[ScreenshotFormat]enumChoice{
-	ScreenshotFormatPng:  {"png", "PNG"},
-	ScreenshotFormatJpg:  {"jpg", "JPG"},
-	ScreenshotFormatJpeg: {"jpeg", "JPEG"},
-	ScreenshotFormatWebp: {"webp", "WEBP"},
-	ScreenshotFormatJxl:  {"jxl", "JXL"},
-	ScreenshotFormatAvif: {"avif", "AVIF"},
+	ScreenshotFormatPng:  {"png", "PNG", ""},
+	ScreenshotFormatJpg:  {"jpg", "JPG", ""},
+	ScreenshotFormatJpeg: {"jpeg", "JPEG", ""},
+	ScreenshotFormatWebp: {"webp", "WEBP", ""},
+	ScreenshotFormatJxl:  {"jxl", "JXL", ""},
+	ScreenshotFormatAvif: {"avif", "AVIF", ""},
 }
 
 func (v ScreenshotFormat) String() string {
 	return preferenceEnumChoice(screenshotFormatChoices, v).code
 }
 func (v ScreenshotFormat) Label() string {
-	return preferenceEnumChoice(screenshotFormatChoices, v).label
+	return preferenceEnumLabel(screenshotFormatChoices, v)
 }
 func (v *ScreenshotFormat) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, screenshotFormatChoices)
@@ -429,16 +443,16 @@ const (
 )
 
 var hardwareDecoderOptionChoices = map[HardwareDecoderOption]enumChoice{
-	HardwareDecoderOptionDisabled: {"no", "Disabled"},
-	HardwareDecoderOptionAuto:     {"auto", "Auto"},
-	HardwareDecoderOptionAutoCopy: {"auto-copy", "Auto (Copy)"},
+	HardwareDecoderOptionDisabled: {"no", "Disabled", "enum.hardwareDecoder.disabled"},
+	HardwareDecoderOptionAuto:     {"auto", "Auto", "enum.hardwareDecoder.auto"},
+	HardwareDecoderOptionAutoCopy: {"auto-copy", "Auto (Copy)", "enum.hardwareDecoder.autoCopy"},
 }
 
 func (v HardwareDecoderOption) String() string {
 	return preferenceEnumChoice(hardwareDecoderOptionChoices, v).code
 }
 func (v HardwareDecoderOption) Label() string {
-	return preferenceEnumChoice(hardwareDecoderOptionChoices, v).label
+	return preferenceEnumLabel(hardwareDecoderOptionChoices, v)
 }
 func (v *HardwareDecoderOption) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, hardwareDecoderOptionChoices)
@@ -458,21 +472,21 @@ const (
 )
 
 var toneMappingAlgorithmOptionChoices = map[ToneMappingAlgorithmOption]enumChoice{
-	ToneMappingAlgorithmOptionAuto:     {"auto", "Auto"},
-	ToneMappingAlgorithmOptionClip:     {"clip", "Clip"},
-	ToneMappingAlgorithmOptionMobius:   {"mobius", "Mobius"},
-	ToneMappingAlgorithmOptionReinhard: {"reinhard", "Reinhard"},
-	ToneMappingAlgorithmOptionHable:    {"hable", "Hable"},
-	ToneMappingAlgorithmOptionBt_2390:  {"bt.2390", "BT.2390"},
-	ToneMappingAlgorithmOptionGamma:    {"gamma", "Gamma"},
-	ToneMappingAlgorithmOptionLinear:   {"linear", "Linear"},
+	ToneMappingAlgorithmOptionAuto:     {"auto", "Auto", "enum.toneMapping.auto"},
+	ToneMappingAlgorithmOptionClip:     {"clip", "Clip", "enum.toneMapping.clip"},
+	ToneMappingAlgorithmOptionMobius:   {"mobius", "Mobius", "enum.toneMapping.mobius"},
+	ToneMappingAlgorithmOptionReinhard: {"reinhard", "Reinhard", "enum.toneMapping.reinhard"},
+	ToneMappingAlgorithmOptionHable:    {"hable", "Hable", "enum.toneMapping.hable"},
+	ToneMappingAlgorithmOptionBt_2390:  {"bt.2390", "BT.2390", "enum.toneMapping.bt2390"},
+	ToneMappingAlgorithmOptionGamma:    {"gamma", "Gamma", "enum.toneMapping.gamma"},
+	ToneMappingAlgorithmOptionLinear:   {"linear", "Linear", "enum.toneMapping.linear"},
 }
 
 func (v ToneMappingAlgorithmOption) String() string {
 	return preferenceEnumChoice(toneMappingAlgorithmOptionChoices, v).code
 }
 func (v ToneMappingAlgorithmOption) Label() string {
-	return preferenceEnumChoice(toneMappingAlgorithmOptionChoices, v).label
+	return preferenceEnumLabel(toneMappingAlgorithmOptionChoices, v)
 }
 func (v *ToneMappingAlgorithmOption) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, toneMappingAlgorithmOptionChoices)
@@ -487,16 +501,16 @@ const (
 )
 
 var resizeWindowTimingChoices = map[ResizeWindowTiming]enumChoice{
-	ResizeWindowTimingAlways:       {"always", "Always"},
-	ResizeWindowTimingOnlyWhenOpen: {"onlyWhenOpen", "Only When Open"},
-	ResizeWindowTimingNever:        {"never", "Never"},
+	ResizeWindowTimingAlways:       {"always", "Always", "enum.resizeWindowTiming.always"},
+	ResizeWindowTimingOnlyWhenOpen: {"onlyWhenOpen", "Only When Open", "enum.resizeWindowTiming.onlyWhenOpen"},
+	ResizeWindowTimingNever:        {"never", "Never", "enum.resizeWindowTiming.never"},
 }
 
 func (v ResizeWindowTiming) String() string {
 	return preferenceEnumChoice(resizeWindowTimingChoices, v).code
 }
 func (v ResizeWindowTiming) Label() string {
-	return preferenceEnumChoice(resizeWindowTimingChoices, v).label
+	return preferenceEnumLabel(resizeWindowTimingChoices, v)
 }
 func (v *ResizeWindowTiming) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, resizeWindowTimingChoices)
@@ -513,18 +527,18 @@ const (
 )
 
 var resizeWindowOptionChoices = map[ResizeWindowOption]enumChoice{
-	ResizeWindowOptionFitScreen:   {"-1.0", "Fit Screen"},
-	ResizeWindowOptionVideoSize05: {"0.5", "50%"},
-	ResizeWindowOptionVideoSize10: {"1.0", "100%"},
-	ResizeWindowOptionVideoSize15: {"1.5", "150%"},
-	ResizeWindowOptionVideoSize20: {"2.0", "200%"},
+	ResizeWindowOptionFitScreen:   {"-1.0", "Fit Screen", "enum.resizeWindowOption.fitScreen"},
+	ResizeWindowOptionVideoSize05: {"0.5", "50%", ""},
+	ResizeWindowOptionVideoSize10: {"1.0", "100%", ""},
+	ResizeWindowOptionVideoSize15: {"1.5", "150%", ""},
+	ResizeWindowOptionVideoSize20: {"2.0", "200%", ""},
 }
 
 func (v ResizeWindowOption) String() string {
 	return preferenceEnumChoice(resizeWindowOptionChoices, v).code
 }
 func (v ResizeWindowOption) Label() string {
-	return preferenceEnumChoice(resizeWindowOptionChoices, v).label
+	return preferenceEnumLabel(resizeWindowOptionChoices, v)
 }
 func (v *ResizeWindowOption) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, resizeWindowOptionChoices)
@@ -539,16 +553,16 @@ const (
 )
 
 var windowBehaviorWhenPipChoices = map[WindowBehaviorWhenPip]enumChoice{
-	WindowBehaviorWhenPipDoNothing: {"doNothing", "Do Nothing"},
-	WindowBehaviorWhenPipHide:      {"hide", "Hide"},
-	WindowBehaviorWhenPipMinimize:  {"minimize", "Minimize"},
+	WindowBehaviorWhenPipDoNothing: {"doNothing", "Do Nothing", "enum.windowBehaviorWhenPip.doNothing"},
+	WindowBehaviorWhenPipHide:      {"hide", "Hide", "enum.windowBehaviorWhenPip.hide"},
+	WindowBehaviorWhenPipMinimize:  {"minimize", "Minimize", "enum.windowBehaviorWhenPip.minimize"},
 }
 
 func (v WindowBehaviorWhenPip) String() string {
 	return preferenceEnumChoice(windowBehaviorWhenPipChoices, v).code
 }
 func (v WindowBehaviorWhenPip) Label() string {
-	return preferenceEnumChoice(windowBehaviorWhenPipChoices, v).label
+	return preferenceEnumLabel(windowBehaviorWhenPipChoices, v)
 }
 func (v *WindowBehaviorWhenPip) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, windowBehaviorWhenPipChoices)
@@ -569,19 +583,19 @@ const (
 )
 
 var toolBarButtonChoices = map[ToolBarButton]enumChoice{
-	ToolBarButtonSettings:   {"settings", "Settings"},
-	ToolBarButtonPlaylist:   {"playlist", "Playlist"},
-	ToolBarButtonPip:        {"pip", "Picture-in-Picture"},
-	ToolBarButtonFullScreen: {"fullScreen", "Fullscreen"},
-	ToolBarButtonMusicMode:  {"musicMode", "Music Mode"},
-	ToolBarButtonSubTrack:   {"subTrack", "Subtitle Track"},
-	ToolBarButtonScreenshot: {"screenshot", "Screenshot"},
-	ToolBarButtonPlugins:    {"plugins", "Plugins"},
-	ToolBarButtonLiveText:   {"liveText", "Live Text"},
+	ToolBarButtonSettings:   {"settings", "Settings", "enum.toolBarButton.settings"},
+	ToolBarButtonPlaylist:   {"playlist", "Playlist", "enum.toolBarButton.playlist"},
+	ToolBarButtonPip:        {"pip", "Picture-in-Picture", "enum.toolBarButton.pip"},
+	ToolBarButtonFullScreen: {"fullScreen", "Fullscreen", "enum.toolBarButton.fullScreen"},
+	ToolBarButtonMusicMode:  {"musicMode", "Music Mode", "enum.toolBarButton.musicMode"},
+	ToolBarButtonSubTrack:   {"subTrack", "Subtitle Track", "enum.toolBarButton.subTrack"},
+	ToolBarButtonScreenshot: {"screenshot", "Screenshot", "enum.toolBarButton.screenshot"},
+	ToolBarButtonPlugins:    {"plugins", "Plugins", "enum.toolBarButton.plugins"},
+	ToolBarButtonLiveText:   {"liveText", "Live Text", "enum.toolBarButton.liveText"},
 }
 
 func (v ToolBarButton) String() string { return preferenceEnumChoice(toolBarButtonChoices, v).code }
-func (v ToolBarButton) Label() string  { return preferenceEnumChoice(toolBarButtonChoices, v).label }
+func (v ToolBarButton) Label() string  { return preferenceEnumLabel(toolBarButtonChoices, v) }
 func (v *ToolBarButton) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, toolBarButtonChoices)
 }
@@ -595,16 +609,16 @@ const (
 )
 
 var replayGainOptionChoices = map[ReplayGainOption]enumChoice{
-	ReplayGainOptionNo:    {"no", "No"},
-	ReplayGainOptionTrack: {"track", "Track"},
-	ReplayGainOptionAlbum: {"album", "Album"},
+	ReplayGainOptionNo:    {"no", "No", "enum.replayGain.no"},
+	ReplayGainOptionTrack: {"track", "Track", "enum.replayGain.track"},
+	ReplayGainOptionAlbum: {"album", "Album", "enum.replayGain.album"},
 }
 
 func (v ReplayGainOption) String() string {
 	return preferenceEnumChoice(replayGainOptionChoices, v).code
 }
 func (v ReplayGainOption) Label() string {
-	return preferenceEnumChoice(replayGainOptionChoices, v).label
+	return preferenceEnumLabel(replayGainOptionChoices, v)
 }
 func (v *ReplayGainOption) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, replayGainOptionChoices)
@@ -619,16 +633,16 @@ const (
 )
 
 var gaplessAudioOptionChoices = map[GaplessAudioOption]enumChoice{
-	GaplessAudioOptionDisabled: {"no", "Disabled"},
-	GaplessAudioOptionWeak:     {"weak", "Weak"},
-	GaplessAudioOptionStrong:   {"yes", "Strong"},
+	GaplessAudioOptionDisabled: {"no", "Disabled", "enum.gaplessAudio.disabled"},
+	GaplessAudioOptionWeak:     {"weak", "Weak", "enum.gaplessAudio.weak"},
+	GaplessAudioOptionStrong:   {"yes", "Strong", "enum.gaplessAudio.strong"},
 }
 
 func (v GaplessAudioOption) String() string {
 	return preferenceEnumChoice(gaplessAudioOptionChoices, v).code
 }
 func (v GaplessAudioOption) Label() string {
-	return preferenceEnumChoice(gaplessAudioOptionChoices, v).label
+	return preferenceEnumLabel(gaplessAudioOptionChoices, v)
 }
 func (v *GaplessAudioOption) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, gaplessAudioOptionChoices)
@@ -642,15 +656,15 @@ const (
 )
 
 var defaultRepeatModeChoices = map[DefaultRepeatMode]enumChoice{
-	DefaultRepeatModePlaylist: {"playlist", "Playlist"},
-	DefaultRepeatModeFile:     {"file", "File"},
+	DefaultRepeatModePlaylist: {"playlist", "Playlist", "enum.defaultRepeatMode.playlist"},
+	DefaultRepeatModeFile:     {"file", "File", "enum.defaultRepeatMode.file"},
 }
 
 func (v DefaultRepeatMode) String() string {
 	return preferenceEnumChoice(defaultRepeatModeChoices, v).code
 }
 func (v DefaultRepeatMode) Label() string {
-	return preferenceEnumChoice(defaultRepeatModeChoices, v).label
+	return preferenceEnumLabel(defaultRepeatModeChoices, v)
 }
 func (v *DefaultRepeatMode) UnmarshalJSON(data []byte) error {
 	return decodePreferenceEnum(data, v, defaultRepeatModeChoices)
@@ -669,11 +683,11 @@ func (v LiquidGlassOption) String() string { return string(v) }
 func (v LiquidGlassOption) Label() string {
 	switch v {
 	case LiquidGlassOptionOSC:
-		return "Playback Controls"
+		return i18n.T("enum.liquidGlass.osc")
 	case LiquidGlassOptionOSD:
-		return "On-Screen Display"
+		return i18n.T("enum.liquidGlass.osd")
 	case LiquidGlassOptionSidebar:
-		return "Sidebar"
+		return i18n.T("enum.liquidGlass.sidebar")
 	default:
 		return string(v)
 	}
@@ -690,3 +704,14 @@ func (v LiquidGlassOption) Key() Key {
 		return ""
 	}
 }
+
+const (
+	PlaybackErrorShow   = "show-error"
+	PlaybackErrorSkip   = "skip-next"
+	PlaybackErrorClose  = "close"
+	PlaybackErrorIgnore = "ignore"
+
+	RepeatNone     = "none"
+	RepeatFile     = "file"
+	RepeatPlaylist = "playlist"
+)

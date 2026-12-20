@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -24,13 +25,13 @@ import (
 	"golang.org/x/text/encoding/traditionalchinese"
 )
 
-// Surface: native playback (IINA libmpv, software render API, no window).
+// Surface: native playback (BeePlayer libmpv, software render API, no window).
 func TestUserReadsMultilingualSubtitles(t *testing.T) {
 	library := os.Getenv("BEEPLAYER_SUBTITLE_TEST_LIBMPV")
 	if library == "" {
-		library = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+		library = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 		if _, err := os.Stat(library); os.IsNotExist(err) {
-			t.Skip("IINA libmpv unavailable")
+			t.Skip("BeePlayer libmpv unavailable")
 		}
 	}
 
@@ -185,7 +186,7 @@ func startSubtitlePlayback(t *testing.T, lib *mpv.Library, prefs *config.Store) 
 		MPV: mpv.NewNativeController(lib), Config: prefs,
 		PreInitOptions: map[string]string{
 			"config": "no", "ao": "null", "hwdec": "no", "pause": "yes",
-			"osc": "no", "load-scripts": "no", "sub-auto": "no", "terminal": "yes",
+			"sub-auto": "no", "terminal": "yes",
 			"msg-level": "all=warn,osd/libass=v,sub=v",
 		},
 	})

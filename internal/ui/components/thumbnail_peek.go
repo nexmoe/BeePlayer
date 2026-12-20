@@ -57,12 +57,16 @@ type ThumbnailPeekState struct {
 
 // ThumbnailPeekProps configures ThumbnailPeekView.
 type ThumbnailPeekProps struct {
-	State          func() ThumbnailPeekState
-	ContainerWidth func() float32
-	ThumbWidth     func() float32 // configured thumbnail width (floored at 280px for crisp desktop preview)
-	ShowThumbnail  func() bool
-	UseLiquidGlass func() bool
-	Palette        func() theme.Palette
+	State            func() ThumbnailPeekState
+	ContainerWidth   func() float32
+	ThumbWidth       func() float32 // configured thumbnail width (floored at 280px for crisp desktop preview)
+	ShowThumbnail    func() bool
+	ShowChapterTitle func() bool
+	ShowTimestamp    func() bool
+	ShowHoverTime    func() bool
+	ShowMilliseconds func() bool
+	UseLiquidGlass   func() bool
+	Palette          func() theme.Palette
 }
 
 // ThumbnailPeekSize computes the display (width, height) of the floating thumbnail frame.
@@ -109,10 +113,11 @@ func ThumbnailPeekSize(configuredW, containerW float32, thumb *model.Thumbnail) 
 
 // TimePreviewProps configures the standalone TimePreviewView floating pill.
 type TimePreviewProps struct {
-	TimeSec        func() float64
-	ChapterTitle   func() string
-	UseLiquidGlass func() bool
-	Palette        func() theme.Palette
+	TimeSec          func() float64
+	ShowMilliseconds func() bool
+	ChapterTitle     func() string
+	UseLiquidGlass   func() bool
+	Palette          func() theme.Palette
 }
 
 // ClampPeekX clamps a floating preview of cardWidth centered on anchorX so it stays
@@ -213,19 +218,28 @@ func TimePreviewView(props TimePreviewProps) ui.Element {
 	})
 
 	return pill.Children(func() {
-		ui.Text(func() string {
-			if props.TimeSec != nil {
-				return model.FormatVideoTime(props.TimeSec(), false)
-			}
-			return "00:00"
-		}).Style(s.Of(
-			s.FontSize(12.5),
-			s.FontWeight(s.Semibold),
-			s.FontFeatures("tnum"),
-			s.TextColor(s.RGB(255, 255, 255)),
-			s.NoWrap(true),
-			s.NoShrink(true),
-		))
+		if props.TimeSec != nil {
+			ui.Text(func() string {
+				sec := props.TimeSec()
+				text := model.FormatVideoTime(sec, false)
+				if props.ShowMilliseconds != nil && props.ShowMilliseconds() {
+					// Preserve the padded minute field used in hover previews.
+					formatted := FormatPlaybackTime(sec, false, true)
+					if len(formatted) == len("0:00.000") {
+						return "0" + formatted
+					}
+					return formatted
+				}
+				return text
+			}).Style(s.Of(
+				s.FontSize(12.5),
+				s.FontWeight(s.Semibold),
+				s.FontFeatures("tnum"),
+				s.TextColor(s.RGB(255, 255, 255)),
+				s.NoWrap(true),
+				s.NoShrink(true),
+			))
+		}
 
 		ui.Show(func() bool { return getChapter() != "" }, func() {
 			ui.Text(getChapter).Style(s.Of(
@@ -240,8 +254,8 @@ func TimePreviewView(props TimePreviewProps) ui.Element {
 }
 
 // ThumbnailPeekView renders BeePlayer's borderless floating timeline hover preview:
-// a crisp white-bordered full-bleed thumbnail frame above a detached dark frosted
-// timestamp + chapter stadium pill, clamped cleanly inside the stage bounds.
+// a framed image with the chapter above it and the time below it.
+// With previews disabled, the time can appear on its own.
 func ThumbnailPeekView(props ThumbnailPeekProps) {
 	getState := func() ThumbnailPeekState {
 		if props.State != nil {
@@ -270,11 +284,31 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 	hasThumbImage := func() bool {
 		return showThumbFrame() && hasValidThumbnail(getState().Thumbnail)
 	}
+	showChapter := func() bool {
+		return showThumbFrame() && (props.ShowChapterTitle == nil || props.ShowChapterTitle()) &&
+			strings.TrimSpace(getState().ChapterTitle) != ""
+	}
+	showTimestamp := func() bool {
+		if showThumbFrame() {
+			return props.ShowTimestamp == nil || props.ShowTimestamp()
+		}
+		return props.ShowHoverTime == nil || props.ShowHoverTime()
+	}
+	labelHeight := func() float32 {
+		var height float32
+		if showChapter() {
+			height += thumbnailPeekPillHeight + thumbnailPeekStackGap
+		}
+		if showTimestamp() {
+			height += thumbnailPeekPillHeight + thumbnailPeekStackGap
+		}
+		return height
+	}
 	computeThumbSize := func(st ThumbnailPeekState) (float32, float32) {
 		w, h := ThumbnailPeekSize(getConfiguredThumbW(), getContainerW(), st.Thumbnail)
 		// Prevent clipping off the top of very short windows while preserving aspect ratio.
 		if st.AnchorY > 0 {
-			availH := st.AnchorY - thumbnailPeekStackGap - thumbnailPeekPillHeight - 18
+			availH := st.AnchorY - labelHeight() - 18
 			if availH >= thumbnailPeekMinH && h > availH {
 				scale := availH / h
 				h = availH
@@ -301,26 +335,29 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		return cachedBmp
 	}
 
-	ui.Show(func() bool { return getState().Visible }, func() {
+	ui.Show(func() bool { return getState().Visible && (showThumbFrame() || showTimestamp()) }, func() {
 		ui.Column().
 			Label("Thumbnail Peek Stack").
 			IgnoreInput(true).
 			Style(thumbnailPeekAnim).
 			Style(s.Dynamic(func() s.Attr {
 				st := getState()
-				timeStr := model.FormatVideoTime(st.TimeSec, false)
-				pillW := estimatePreviewPillWidth(timeStr, st.ChapterTitle)
-				stackW := pillW
-				stackH := thumbnailPeekPillHeight
+				var stackW, stackH float32
 				if showThumbFrame() {
-					thumbW, thumbH := computeThumbSize(st)
-					stackW = max(thumbW, pillW)
-					stackH = thumbH + thumbnailPeekStackGap + thumbnailPeekPillHeight
+					stackW, stackH = computeThumbSize(st)
+					stackH += labelHeight()
 				}
-				containerW := float32(0)
-				if props.ContainerWidth != nil {
-					containerW = props.ContainerWidth()
+				if showChapter() {
+					stackW = max(stackW, estimatePreviewPillWidth("", st.ChapterTitle))
 				}
+				if showTimestamp() {
+					timeStr := FormatPlaybackTime(st.TimeSec, false, props.ShowMilliseconds != nil && props.ShowMilliseconds())
+					stackW = max(stackW, estimatePreviewPillWidth(timeStr, ""))
+					if !showThumbFrame() {
+						stackH = thumbnailPeekPillHeight
+					}
+				}
+				containerW := getContainerW()
 				left := ClampPeekX(st.AnchorX, stackW, containerW, thumbnailPeekEdgeMargin)
 				top := max(8, st.AnchorY-stackH-10)
 				return s.Of(
@@ -333,6 +370,14 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 				)
 			})).
 			Children(func() {
+				ui.Show(showChapter, func() {
+					TimePreviewView(TimePreviewProps{
+						ChapterTitle:   func() string { return getState().ChapterTitle },
+						UseLiquidGlass: props.UseLiquidGlass,
+						Palette:        props.Palette,
+					}).Label("Chapter Preview Pill")
+				})
+
 				// 1. Crisp white-bordered full-bleed thumbnail frame (no outer card wrapper)
 				ui.Show(showThumbFrame, func() {
 					ui.Box().
@@ -388,12 +433,13 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 						})
 				})
 
-				// 2. Detached floating frosted stadium pill directly below the thumbnail
-				TimePreviewView(TimePreviewProps{
-					TimeSec:        func() float64 { return getState().TimeSec },
-					ChapterTitle:   func() string { return getState().ChapterTitle },
-					UseLiquidGlass: props.UseLiquidGlass,
-					Palette:        props.Palette,
+				ui.Show(showTimestamp, func() {
+					TimePreviewView(TimePreviewProps{
+						TimeSec:          func() float64 { return getState().TimeSec },
+						ShowMilliseconds: props.ShowMilliseconds,
+						UseLiquidGlass:   props.UseLiquidGlass,
+						Palette:          props.Palette,
+					})
 				})
 			})
 	})

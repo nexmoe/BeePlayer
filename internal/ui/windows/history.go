@@ -12,6 +12,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -96,7 +97,7 @@ func groupHistoryEntries(entries []model.HistoryEntry, mode HistoryGroupMode) []
 		if mode == HistoryGroupByFolder {
 			key = filepath.Dir(e.URL)
 			if key == "" || key == "." {
-				key = "Network / Other"
+				key = i18n.T("win.history.networkOther")
 			}
 		} else {
 			key = e.Date.In(time.Local).Format(time.DateOnly)
@@ -147,7 +148,7 @@ func (w *HistoryWindow) Show() *mygo.Window {
 		return win
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     "Playback History",
+		Title:     i18n.T("win.history.title"),
 		Width:     620,
 		Height:    480,
 		MinWidth:  480,
@@ -186,6 +187,16 @@ func (w *HistoryWindow) IsOpen() bool {
 	return w.win != nil && !w.win.IsDestroyed()
 }
 
+// UpdateTitle updates the native History window title to match the active locale.
+func (w *HistoryWindow) UpdateTitle() {
+	w.mu.Lock()
+	win := w.win
+	w.mu.Unlock()
+	if win != nil && !win.IsDestroyed() {
+		win.SetTitle(i18n.T("win.history.title"))
+	}
+}
+
 // View builds the native MyGo playback history viewer UI.
 func (w *HistoryWindow) View() {
 	w.poster.bind()
@@ -216,17 +227,17 @@ func (w *HistoryWindow) View() {
 			// Toolbar: Search + Group By + Clear All
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.SearchField(w.query).
-					Placeholder("Search history…").
-					Label("Search History").
+					Placeholder(i18n.T("win.history.searchPlaceholder")).
+					Label(i18n.T("win.history.searchLabel")).
 					Style(s.Grow(1))
-				ui.Segmented(w.groupMode, "Date", "Folder").Label("Group By")
-				ui.Button("Clear All").OnClick(w.ClearAll)
+				ui.Segmented(w.groupMode, i18n.T("win.history.groupDate"), i18n.T("win.history.groupFolder")).Label(i18n.T("win.history.groupBy"))
+				ui.Button(i18n.T("win.history.clearAll")).OnClick(w.ClearAll)
 			})
 
 			// Grouped History List
 			ui.Show(func() bool { return len(sections.Get()) == 0 }, func() {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Text("No matching playback history").Style(s.FontSize(13), s.TextColor(p.TextMuted))
+					ui.Text(i18n.T("win.history.empty")).Style(s.FontSize(13), s.TextColor(p.TextMuted))
 				})
 			}, func() {
 				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
@@ -268,7 +279,7 @@ func (w *HistoryWindow) View() {
 													ui.Text(entry.URL).Style(s.FontSize(10.5), s.TextColor(p.TextMuted), s.SingleLine(true))
 													ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 														ui.ProgressBar(progressRatio).
-															Label("Progress for " + entry.Name).
+															Label(i18n.Tf("win.history.progressFor", map[string]any{"name": entry.Name})).
 															Style(s.Grow(1), s.Height(4), s.Radius(2))
 														ui.Text(fmt.Sprintf("%s / %s",
 															model.FormatVideoTime(entry.Progress.Seconds(), false),
@@ -277,16 +288,16 @@ func (w *HistoryWindow) View() {
 													})
 												})
 
-												ui.Button("Play").
-													Label("Play " + entry.Name).
+												ui.Button(i18n.T("common.play")).
+													Label(i18n.Tf("win.history.playNamed", map[string]any{"name": entry.Name})).
 													OnClick(func() {
 														if w.OnPlayURL != nil {
 															w.OnPlayURL(entry.URL)
 														}
 													})
 												ui.ButtonBase().
-													Label("Delete " + entry.Name).
-													Tooltip("Delete from History").
+													Label(i18n.Tf("win.history.deleteNamed", map[string]any{"name": entry.Name})).
+													Tooltip(i18n.T("win.history.deleteTooltip")).
 													Style(s.Padding(5), s.Radius(6), s.Hover(s.Background(p.ControlBg))).
 													OnClick(func() { w.DeleteEntry(entry.URL) }).
 													Children(func() {

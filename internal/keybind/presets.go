@@ -17,9 +17,9 @@ const (
 	MovistDefault = "Movist Default"
 )
 
-// Bundled profiles come from IINA's iina/config directory (196d9ba). See presets/LICENSE.
+// BeePlayer profiles retain their saved names for compatibility.
 //
-//go:embed presets/*.conf presets/LICENSE
+//go:embed presets/*.conf
 var presetFiles embed.FS
 
 var presets = map[string]string{

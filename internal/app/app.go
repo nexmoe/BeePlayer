@@ -73,6 +73,9 @@ type Application struct {
 	menuOff           func()
 	cachePrefOff      func()
 	updatePrefOff     func()
+	langPrefOff       func()
+	themePrefOff      func()
+	localeOff         func()
 	proxyPrefOff      func()
 	suppressedLaunch  map[string]int
 	shutdown          sync.Once
@@ -95,7 +98,7 @@ func NewApplication(dir string) (*Application, error) {
 	if err != nil {
 		return nil, err
 	}
-	cache, err := ffmpeg.NewThumbnailCache(filepath.Join(dir, "thumbnails"), cfg.Int(config.KeyMaxThumbnailPreviewCacheSize))
+	cache, err := ffmpeg.NewConfiguredThumbnailCache(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +126,12 @@ func NewApplication(dir string) (*Application, error) {
 	return a, nil
 }
 
+func (a *Application) subtitleCacheDir() string {
+	// The Utilities page clears this directory recursively. Keep downloads in
+	// their own subdirectory even when the user selects a shared folder.
+	return filepath.Join(config.ConfiguredStorageFolder(a.Config, config.StorageSubtitles), "online")
+}
+
 // Shutdown stops IPC and playback before closing plugin instances. It is idempotent.
 func (a *Application) Shutdown() error {
 	a.shutdown.Do(func() {
@@ -137,6 +146,15 @@ func (a *Application) Shutdown() error {
 		}
 		if a.updatePrefOff != nil {
 			a.updatePrefOff()
+		}
+		if a.langPrefOff != nil {
+			a.langPrefOff()
+		}
+		if a.themePrefOff != nil {
+			a.themePrefOff()
+		}
+		if a.localeOff != nil {
+			a.localeOff()
 		}
 		if a.SystemSync != nil {
 			a.SystemSync.Close()

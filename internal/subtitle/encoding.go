@@ -2,9 +2,7 @@ package subtitle
 
 import (
 	"bytes"
-	_ "embed"
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -19,6 +17,9 @@ import (
 	"golang.org/x/text/encoding/traditionalchinese"
 	unicodeencoding "golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/language"
+	"golang.org/x/text/language/display"
+
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
 
 type EncodingInfo struct {
@@ -28,7 +29,15 @@ type EncodingInfo struct {
 }
 
 // Encodings returns IINA's selection list with local conversion availability.
-func Encodings() []EncodingInfo { return slices.Clone(encodings) }
+func Encodings() []EncodingInfo {
+	out := slices.Clone(encodings)
+	for i := range out {
+		if out[i].Code == "auto" {
+			out[i].Name = i18n.T("subtitle.encoding.auto")
+		}
+	}
+	return out
+}
 
 var legacyEncodings = map[string]encoding.Encoding{
 	"ISO-8859-2": charmap.ISO8859_2, "LATIN3": charmap.ISO8859_3, "LATIN4": charmap.ISO8859_4,
@@ -178,7 +187,7 @@ func DetectEncoding(data []byte, preferredLanguages ...string) string {
 		script *unicode.RangeTable
 	}{
 		{"SHIFT-JIS", unicode.Hiragana}, {"EUC-JP", unicode.Hiragana}, {"EUC-KR", unicode.Hangul},
-		{"GB18030", unicode.Han}, {"BIG5", unicode.Han},
+		{"GB18030", unicode.Han}, {"BIG5", unicode.Han}, {"WINDOWS-1251", unicode.Cyrillic},
 	} {
 		if points := decodedScriptScore(sample, guess.code, guess.script); points > score {
 			best, score = guess.code, points
@@ -196,10 +205,22 @@ func decodedScriptScore(data []byte, code string, script *unicode.RangeTable) in
 	for _, r := range string(decoded) {
 		switch {
 		case r == utf8.RuneError || (unicode.IsControl(r) && !strings.ContainsRune("\n\r\t", r)):
-			points -= 8
-		case unicode.Is(script, r):
-			points += 2
-		case script == unicode.Hiragana && unicode.Is(unicode.Katakana, r):
+			points -= 24
+		// Kana and Hangul give stronger evidence than Han, which many
+		// unrelated legacy byte pairs can decode to. Half-width kana occur
+		// often when a Korean byte stream is misread as Shift-JIS.
+		case script == unicode.Hiragana && (unicode.Is(unicode.Hiragana, r) ||
+			(unicode.Is(unicode.Katakana, r) && r < 0xff00)):
+			points += 5
+		case script == unicode.Hangul && unicode.Is(unicode.Hangul, r):
+			points += 5
+		case script == unicode.Hangul && r > unicode.MaxASCII && unicode.IsLetter(r):
+			points -= 5
+		case script == unicode.Cyrillic && unicode.Is(unicode.Cyrillic, r):
+			// Single-byte Cyrillic decoders can produce twice as many
+			// characters from the same number of bytes as CJK decoders.
+			points++
+		case script != unicode.Hiragana && unicode.Is(script, r):
 			points += 2
 		}
 	}
@@ -212,32 +233,50 @@ type Language struct {
 	Names []string
 }
 
-// iso639Source is IINA's ISO639.strings (196d9ba), distributed under its GPLv3
-// license in ../keybind/presets/LICENSE.
-//
-//go:embed iso639.strings
-var iso639Source string
-
 var isoLanguages, isoNames, isoCodes = loadISO639()
 
 func loadISO639() ([]Language, map[string]Language, map[string]string) {
-	pattern := regexp.MustCompile(`(?m)^"([a-z]{2,3})"\s*=\s*"([^"]+)";`)
-	matches := pattern.FindAllStringSubmatch(iso639Source, -1)
-	entries := make([]Language, 0, len(matches))
-	names := make(map[string]Language, len(matches))
-	codes := make(map[string]string, len(matches))
-	for _, match := range matches {
-		entry := Language{Code: match[1]}
-		for label := range strings.SplitSeq(match[2], ";") {
-			entry.Names = append(entry.Names, strings.TrimSpace(label))
+	var entries []Language
+	names := make(map[string]Language)
+	codes := make(map[string]string)
+	for line := range strings.SplitSeq(strings.TrimSpace(iso639Codes), "\n") {
+		fields := strings.SplitN(line, "|", 4)
+		bibliographic, terminologic, alpha2 := fields[0], fields[1], fields[2]
+		preferred := bibliographic
+		if terminologic != "" {
+			preferred = terminologic
 		}
-		entries = append(entries, entry)
-		names[entry.Code] = entry
-		for _, label := range entry.Names {
+		if alpha2 != "" {
+			preferred = alpha2
+		}
+
+		var labels []string
+		if tag, err := language.Parse(preferred); err == nil {
+			// Use the catalog's registered name where CLDR can name the language.
+			// Collective and special-use codes can fall back to the registry names.
+			if label := display.English.Languages().Name(tag); label != "" {
+				labels = append(labels, label)
+			}
+		}
+		for alias := range strings.SplitSeq(fields[3], ";") {
+			label := strings.TrimSpace(alias)
+			if !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
+		}
+		for _, code := range fields[:3] {
+			if code == "" {
+				continue
+			}
+			entry := Language{Code: code, Names: labels}
+			entries = append(entries, entry)
+			names[code] = entry
+			codes[code] = preferred
+		}
+		for _, label := range labels {
 			key := strings.ToLower(label)
-			old := codes[key]
-			if old == "" || len(entry.Code) < len(old) {
-				codes[key] = entry.Code
+			if old := codes[key]; old == "" || len(preferred) < len(old) {
+				codes[key] = preferred
 			}
 		}
 	}
@@ -274,14 +313,7 @@ func LanguageCode(name string) string {
 	if code := isoCodes[input]; code != "" {
 		return code
 	}
-	key := baseLanguage(input)
-	if entry, ok := isoNames[key]; ok {
-		if code := isoCodes[strings.ToLower(entry.Names[0])]; code != "" {
-			return code
-		}
-		return key
-	}
-	return ""
+	return isoCodes[baseLanguage(input)]
 }
 
 func baseLanguage(code string) string {

@@ -100,13 +100,14 @@ func TestPIPHUDHiddenWhenNotHovered(t *testing.T) {
 	}
 }
 
-func TestPIPHUDHoverLayoutClearSubtitlesAndFadeOut(t *testing.T) {
+func TestPIPHUDCinemaHoverLayoutAndFadeOut(t *testing.T) {
 	const (
 		winW = 400
 		winH = 225
 	)
 	slideBg := color.RGBA{R: 246, G: 245, B: 240, A: 255}
 	paused := ui.NewSignal(false)
+	muted := ui.NewSignal(false)
 
 	tt := ui.NewTester(func() {
 		RenderPIPHUD(PIPHUDProps{
@@ -117,13 +118,19 @@ func TestPIPHUDHoverLayoutClearSubtitlesAndFadeOut(t *testing.T) {
 					s.Background(s.RGB(slideBg.R, slideBg.G, slideBg.B)),
 				)
 			},
-			Paused: paused.Get,
+			Title:        func() string { return "Interstellar.mkv" },
+			Paused:       paused.Get,
+			Muted:        muted.Get,
+			Position:     func() float64 { return 30 },
+			Duration:     func() float64 { return 120 },
+			OnToggleMute: func() { muted.Set(!muted.Peek()) },
+			OnSeek:       func(float64) {},
 		})
 	}, winW, winH)
 	t.Cleanup(tt.Close)
 
-	// Hover inside PiP window (empty spot away from buttons).
-	tt.MoveTo(ui.Point{X: 100, Y: 100})
+	// Hover inside PiP window (open middle area away from buttons).
+	tt.MoveTo(ui.Point{X: 200, Y: 112})
 	if !tt.Animating() {
 		t.Fatalf("expected smooth fade-in animation to start on hover enter")
 	}
@@ -134,7 +141,7 @@ func TestPIPHUDHoverLayoutClearSubtitlesAndFadeOut(t *testing.T) {
 		t.Fatalf("expected zero idle animation ticks after fade-in settled")
 	}
 
-	// Verify the 3 Apple-positioned icon buttons are revealed.
+	// Verify cinema top bar & bottom bar controls are revealed.
 	closeRect, ok := tt.Find("Close Picture-in-Picture")
 	if !ok {
 		t.Fatalf("Close Picture-in-Picture button not found on hover")
@@ -147,69 +154,61 @@ func TestPIPHUDHoverLayoutClearSubtitlesAndFadeOut(t *testing.T) {
 	if !ok {
 		t.Fatalf("Pause button not found on hover")
 	}
-
-	// Spatial placement:
-	// - Close: Top-Left (10px inset, 28x28)
-	// - Return to Window: Top-Right (10px inset, 28x28)
-	// - Play/Pause: Dead Center (44x44)
-	assertRectNear(t, closeRect, 10, 10, 28, 28, 1.5, "Close button")
-	assertRectNear(t, returnRect, winW-10-28, 10, 28, 28, 1.5, "Return to Window button")
-	assertRectNear(t, playPauseRect, (winW-44)/2, (winH-44)/2, 44, 44, 1.5, "Play/Pause center button")
-
-	// Verify icon-only circular geometry (perfect 1:1 circles — zero wide text pills).
-	for name, r := range map[string]ui.Rect{
-		"Close":            closeRect,
-		"Return to Window": returnRect,
-		"Play/Pause":       playPauseRect,
-	} {
-		if math.Abs(float64(r.W-r.H)) > 1.0 || r.W > 48 {
-			t.Fatalf("%s button should be a compact circular icon button, got wide pill %+v", name, r)
-		}
+	muteRect, ok := tt.Find("Mute")
+	if !ok {
+		t.Fatalf("Mute button not found on hover")
+	}
+	seekRect, ok := tt.Find("PiP Controls Timeline")
+	if !ok {
+		t.Fatalf("PiP Controls Timeline seek bar not found on hover")
 	}
 
-	// Bottom third (subtitle band, y >= 2*H/3) must be 100% clear of ALL buttons and scrim!
-	bottomThirdTop := float32(winH) * 2 / 3
-	for name, r := range map[string]ui.Rect{
-		"Close":            closeRect,
-		"Return to Window": returnRect,
-		"Play/Pause":       playPauseRect,
-	} {
-		if r.Y+r.H > bottomThirdTop {
-			t.Fatalf("%s button (bottom=%.1f) intrudes into bottom-third subtitle band (y>=%.1f)", name, r.Y+r.H, bottomThirdTop)
-		}
+	// Top bar matches main window header button geometry: 28x28 at top-left & top-right.
+	assertRectNear(t, closeRect, 10, 6, 28, 28, 1.5, "Close button")
+	assertRectNear(t, returnRect, winW-10-28, 6, 28, 28, 1.5, "Return to Window button")
+	if !tt.HasText("Interstellar.mkv") {
+		t.Fatalf("expected title in top bar at 400px width, texts=%v", tt.Texts())
+	}
+
+	// Bottom bar matches main window cinema OSC: Seek bar directly above Play/Pause + Mute + Time.
+	if seekRect.Y+seekRect.H > playPauseRect.Y+1 {
+		t.Fatalf("expected seek bar above bottom controls row: seek=%+v play=%+v", seekRect, playPauseRect)
+	}
+	assertRectNear(t, playPauseRect, 10, winH-8-28, 28, 28, 1.5, "Bottom Play/Pause button")
+	assertRectNear(t, muteRect, 10+28+4, winH-8-28, 28, 28, 1.5, "Bottom Mute button")
+	if !tt.HasText("0:30") || !tt.HasText("2:00") {
+		t.Fatalf("expected cinema time readout 0:30 / 2:00 in bottom bar, texts=%v", tt.Texts())
 	}
 
 	// Check rendered pixels on hover:
 	// 1) Top scrim subtly darkens top edge over bright slide,
-	// 2) Frosted circular buttons visibly paint over bright slide,
-	// 3) Bottom third subtitle band stays 100% pure untouched slide color!
+	// 2) Bottom cinema scrim darkens bottom bar over bright slide,
+	// 3) Center of the video frame remains 100% open & untouched!
 	hoveredImg := tt.Image()
 	topScrimPx := hoveredImg.RGBAAt(winW/2, 4)
 	if topScrimPx.R >= slideBg.R-20 {
-		t.Fatalf("expected subtle top scrim darkening near top edge, got %+v vs bg %+v", topScrimPx, slideBg)
+		t.Fatalf("expected top cinema scrim darkening near top edge, got %+v vs bg %+v", topScrimPx, slideBg)
 	}
-	centerBtnEdgePx := hoveredImg.RGBAAt(winW/2-14, winH/2)
-	if centerBtnEdgePx.R >= slideBg.R-80 {
-		t.Fatalf("expected dark frosted center Play/Pause button over bright slide, got %+v", centerBtnEdgePx)
+	bottomScrimPx := hoveredImg.RGBAAt(winW-20, winH-10)
+	if bottomScrimPx.R >= slideBg.R-40 {
+		t.Fatalf("expected bottom cinema scrim darkening near bottom edge, got %+v vs bg %+v", bottomScrimPx, slideBg)
 	}
-	for _, sx := range []int{24, 100, winW / 2, winW - 100, winW - 24} {
-		for _, sy := range []int{int(bottomThirdTop) + 8, winH - 24, winH - 10} {
-			assertPixelNear(t, hoveredImg, sx, sy, slideBg, 2, "bottom subtitle band on hover")
-		}
-	}
+	assertPixelNear(t, hoveredImg, winW/2, winH/2, slideBg, 2, "open video center on hover")
 
-	// Clicking any button must NEVER start a window drag, while empty PiP background remains draggable.
-	if !tt.DragRegionAt(ui.Point{X: 100, Y: winH - 30}) {
-		t.Fatalf("expected empty PiP background to remain draggable on hover")
+	// Clicking any button or seek bar must NEVER start a window drag, while center video remains draggable.
+	if !tt.DragRegionAt(ui.Point{X: winW / 2, Y: winH / 2}) {
+		t.Fatalf("expected open PiP center to remain draggable on hover")
 	}
-	if tt.DragRegionAt(ui.Point{X: closeRect.X + closeRect.W/2, Y: closeRect.Y + closeRect.H/2}) {
-		t.Fatalf("Close button must NOT be a window drag region")
-	}
-	if tt.DragRegionAt(ui.Point{X: returnRect.X + returnRect.W/2, Y: returnRect.Y + returnRect.H/2}) {
-		t.Fatalf("Return to Window button must NOT be a window drag region")
-	}
-	if tt.DragRegionAt(ui.Point{X: playPauseRect.X + playPauseRect.W/2, Y: playPauseRect.Y + playPauseRect.H/2}) {
-		t.Fatalf("Play/Pause button must NOT be a window drag region")
+	for name, r := range map[string]ui.Rect{
+		"Close":            closeRect,
+		"Return to Window": returnRect,
+		"Play/Pause":       playPauseRect,
+		"Mute":             muteRect,
+		"Timeline":         seekRect,
+	} {
+		if tt.DragRegionAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}) {
+			t.Fatalf("%s must NOT be a window drag region", name)
+		}
 	}
 
 	// Leave PiP window -> smooth fade-out (150ms EaseIn) back to 100% pure unobstructed video.
@@ -227,6 +226,7 @@ func TestPIPHUDHoverLayoutClearSubtitlesAndFadeOut(t *testing.T) {
 	assertPixelNear(t, afterLeaveImg, winW-24, 24, slideBg, 2, "after-leave top-right")
 	assertPixelNear(t, afterLeaveImg, winW/2, winH/2, slideBg, 2, "after-leave center")
 	assertPixelNear(t, afterLeaveImg, winW/2, 4, slideBg, 2, "after-leave top scrim")
+	assertPixelNear(t, afterLeaveImg, winW/2, winH-10, slideBg, 2, "after-leave bottom scrim")
 }
 
 func TestPIPHUDButtonCallbacksAndShortcuts(t *testing.T) {
@@ -240,11 +240,14 @@ func TestPIPHUDButtonCallbacksAndShortcuts(t *testing.T) {
 	returns := 0
 	closes := 0
 	muteToggles := 0
+	var seekRatios []float64
 
 	tt := ui.NewTester(func() {
 		RenderPIPHUD(PIPHUDProps{
-			Paused: paused.Get,
-			Muted:  muted.Get,
+			Paused:   paused.Get,
+			Muted:    muted.Get,
+			Position: func() float64 { return 25 },
+			Duration: func() float64 { return 100 },
 			OnTogglePlay: func() {
 				playToggles++
 				paused.Set(!paused.Peek())
@@ -255,6 +258,9 @@ func TestPIPHUDButtonCallbacksAndShortcuts(t *testing.T) {
 				muteToggles++
 				muted.Set(!muted.Peek())
 			},
+			OnSeek: func(r float64) {
+				seekRatios = append(seekRatios, r)
+			},
 			WakeDuration: 500 * time.Millisecond,
 		})
 	}, winW, winH)
@@ -264,7 +270,7 @@ func TestPIPHUDButtonCallbacksAndShortcuts(t *testing.T) {
 	tt.MoveTo(ui.Point{X: 120, Y: 120})
 	tt.Advance(240 * time.Millisecond)
 
-	// 1. Click center Play/Pause button -> toggles playback and updates accessible label Pause -> Play.
+	// 1. Click bottom Play/Pause button -> toggles playback and updates accessible label Pause -> Play.
 	if err := tt.Click("Pause"); err != nil {
 		t.Fatalf("click Pause: %v", err)
 	}
@@ -281,13 +287,13 @@ func TestPIPHUDButtonCallbacksAndShortcuts(t *testing.T) {
 		t.Fatalf("expected playToggles=2 paused=false, got %d %v", playToggles, paused.Peek())
 	}
 
-	// 2. Click optional top-right Mute toggle button.
+	// 2. Click bottom cinema Mute toggle button beside Play/Pause.
 	muteRect, ok := tt.Find("Mute")
 	if !ok {
 		t.Fatalf("expected Mute button when OnToggleMute is provided")
 	}
-	if muteRect.Y+muteRect.H > float32(winH)/3 {
-		t.Fatalf("Mute button should sit cleanly in the top bar, got %+v", muteRect)
+	if muteRect.Y < float32(winH)/2 {
+		t.Fatalf("Mute button should sit cleanly in the bottom cinema bar, got %+v", muteRect)
 	}
 	if err := tt.Click("Mute"); err != nil {
 		t.Fatalf("click Mute: %v", err)
@@ -299,7 +305,20 @@ func TestPIPHUDButtonCallbacksAndShortcuts(t *testing.T) {
 		t.Fatalf("expected Unmute label after muting")
 	}
 
-	// 3. Click Top-Right Return-to-Window button.
+	// 3. Click/drag interactive bottom cinema seek slider.
+	seekRect, ok := tt.Find("PiP Controls Timeline")
+	if !ok {
+		t.Fatalf("expected PiP Controls Timeline seek bar")
+	}
+	targetPt := ui.Point{X: seekRect.X + seekRect.W*0.75, Y: seekRect.Y + seekRect.H/2}
+	tt.PressButton(targetPt, 0, 1)
+	tt.ReleaseButton(targetPt, 0)
+	tt.Frame()
+	if len(seekRatios) == 0 || math.Abs(seekRatios[len(seekRatios)-1]-0.75) > 0.03 {
+		t.Fatalf("expected OnSeek(~0.75), got %v", seekRatios)
+	}
+
+	// 4. Click Top-Right Return-to-Window button.
 	if err := tt.Click("Return to Window"); err != nil {
 		t.Fatalf("click Return to Window: %v", err)
 	}
@@ -307,7 +326,7 @@ func TestPIPHUDButtonCallbacksAndShortcuts(t *testing.T) {
 		t.Fatalf("expected returns=1, got %d", returns)
 	}
 
-	// 4. Click Top-Left Close button.
+	// 5. Click Top-Left Close button.
 	if err := tt.Click("Close Picture-in-Picture"); err != nil {
 		t.Fatalf("click Close Picture-in-Picture: %v", err)
 	}
@@ -319,7 +338,7 @@ func TestPIPHUDButtonCallbacksAndShortcuts(t *testing.T) {
 	tt.MoveTo(ui.Point{X: -20, Y: -20})
 	tt.Advance(220 * time.Millisecond)
 
-	// 5. Space shortcut toggles playback and briefly wakes HUD, then auto-hides with zero idle ticks.
+	// 6. Space shortcut toggles playback and briefly wakes HUD, then auto-hides with zero idle ticks.
 	tt.Key(0, ui.KeySpace)
 	if playToggles != 3 || !paused.Peek() {
 		t.Fatalf("Space key did not toggle playback: toggles=%d paused=%v", playToggles, paused.Peek())
@@ -334,16 +353,97 @@ func TestPIPHUDButtonCallbacksAndShortcuts(t *testing.T) {
 		t.Fatalf("expected zero idle animation ticks after key wake auto-hide")
 	}
 
-	// 6. Esc shortcut exits PiP (invokes OnReturn).
+	// 7. Esc shortcut exits PiP (invokes OnReturn).
 	tt.Key(0, ui.KeyEscape)
 	if returns != 2 {
 		t.Fatalf("Esc key did not exit PiP: returns=%d", returns)
 	}
 
-	// 7. Double-clicking empty PiP background exits PiP (returns to main window).
-	tt.ClickCount(ui.Point{X: 120, Y: 160}, 2)
+	// 8. Double-clicking empty PiP background exits PiP (returns to main window).
+	tt.ClickCount(ui.Point{X: 200, Y: 112}, 2)
 	if returns != 3 {
 		t.Fatalf("double-click on PiP background did not invoke OnReturn: returns=%d", returns)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestPIPHUDResponsiveTimeAndCinemaSeekSlider(t *testing.T) {
+	const (
+		winW = 400
+		winH = 225
+	)
+	progress := ui.NewSignal(0.5)
+	muted := ui.NewSignal(false)
+	paused := ui.NewSignal(true)
+
+	tt := ui.NewTester(func() {
+		RenderPIPHUD(PIPHUDProps{
+			Content: func() {
+				ui.Box().IgnoreInput(true).Style(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.Background(s.RGB(18, 22, 30)),
+				)
+			},
+			Title:        func() string { return "Demo.mp4" },
+			Paused:       paused.Get,
+			Muted:        muted.Get,
+			Progress:     progress.Get,
+			Position:     func() float64 { return 30 },
+			Duration:     func() float64 { return 60 },
+			OnToggleMute: func() { muted.Set(!muted.Peek()) },
+			OnSeek:       func(r float64) { progress.Set(r) },
+		})
+	}, winW, winH)
+	t.Cleanup(tt.Close)
+
+	// Unhovered: seek slider and scrims are completely invisible.
+	restImg := tt.Image()
+	assertPixelNear(t, restImg, 40, winH-44, color.RGBA{R: 18, G: 22, B: 30, A: 255}, 4, "unhovered bottom area")
+
+	// Hovered at 400px: full time readout (0:30 / 1:00) and white-played cinema seek bar render.
+	tt.MoveTo(ui.Point{X: 200, Y: 112})
+	tt.Advance(240 * time.Millisecond)
+
+	if !tt.HasText("0:30") || !tt.HasText("1:00") {
+		t.Fatalf("expected 0:30 / 1:00 at 400px width, texts=%v", tt.Texts())
+	}
+	seekRect, ok := tt.Find("PiP Controls Timeline")
+	if !ok {
+		t.Fatalf("expected PiP Controls Timeline seek bar")
+	}
+	hoverImg := tt.Image()
+	cy := int(seekRect.Y + seekRect.H/2)
+	playedPx := hoverImg.RGBAAt(int(seekRect.X+40), cy)
+	unplayedPx := hoverImg.RGBAAt(int(seekRect.X+seekRect.W-40), cy)
+	if playedPx.R < 200 || playedPx.G < 200 || playedPx.B < 200 {
+		t.Fatalf("expected bright white played cinema track at (%d,%d), got %+v", int(seekRect.X+40), cy, playedPx)
+	}
+	if unplayedPx.R >= playedPx.R-100 {
+		t.Fatalf("expected unplayed cinema track dimmer than played half: played=%+v unplayed=%+v", playedPx, unplayedPx)
+	}
+
+	// Compact width (280px): keeps elapsed time (0:30) and hides total duration (1:00).
+	tt.Resize(280, 158)
+	tt.Frame()
+	if !tt.HasText("0:30") || tt.HasText("1:00") {
+		t.Fatalf("expected elapsed-only time at 280px width, texts=%v", tt.Texts())
+	}
+
+	// Ultra-compact width (200px): hides title & time while preserving core icon controls.
+	tt.Resize(200, 112)
+	tt.Frame()
+	if tt.HasText("0:30") || tt.HasText("Demo.mp4") {
+		t.Fatalf("expected title & time hidden at ultra-compact 200px width, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Play"); !ok {
+		t.Fatalf("expected Play button still accessible at 200px width")
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

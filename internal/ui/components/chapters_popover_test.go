@@ -85,7 +85,7 @@ func TestChaptersPopoverRenderActiveClickEmptyClampAndZeroRemakes(t *testing.T) 
 		}
 	}
 
-	// Verify active chapter renders Apple System Blue accent pixels.
+	// Verify active chapter renders Kubai Brand Blue (#5393FF) accent pixels.
 	img := tt.Image()
 	if img == nil {
 		t.Fatal("expected non-nil rendered frame")
@@ -95,13 +95,13 @@ func TestChaptersPopoverRenderActiveClickEmptyClampAndZeroRemakes(t *testing.T) 
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
 			c := img.RGBAAt(x, y)
-			if c.B > 180 && c.G > 95 && c.R < 90 {
+			if c.B > 180 && c.G > 100 && c.R < 110 {
 				bluePixels++
 			}
 		}
 	}
 	if bluePixels == 0 {
-		t.Fatal("expected Apple System Blue active highlight pixels in ChaptersPopover")
+		t.Fatal("expected Kubai Brand Blue (#5393FF) active highlight pixels in ChaptersPopover")
 	}
 
 	// CRITICAL ZERO-FLICKER CHECK:

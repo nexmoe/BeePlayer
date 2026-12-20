@@ -1,0 +1,177 @@
+package player
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/mpv"
+)
+
+// mpv_end_file_reason values from libmpv's client API.
+const (
+	endFileEOF   = 0
+	endFileError = 4
+)
+
+type loadedMedia struct {
+	path    string
+	info    os.FileInfo
+	entryID int64
+}
+
+func captureLoadedMedia(location string) loadedMedia {
+	path := localPath(location)
+	if path == "" {
+		return loadedMedia{}
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return loadedMedia{}
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return loadedMedia{}
+	}
+	return loadedMedia{path: path, info: info}
+}
+
+// Hold mpv between files until the ordered event dispatcher has processed
+// END_FILE. mpv can then advance normally or honor a user-selected stop.
+func (c *Core) bindPlaybackEnd() {
+	c.MPV.AddHook("playback-end", "on_preloaded", 0, func(done func()) {
+		defer done()
+		// The path property may already be gone when FILE_LOADED is dispatched
+		// for very short media. Capture the file while the demuxer is ready.
+		path, _ := c.MPV.GetString("path")
+		media := captureLoadedMedia(path)
+		if media.info != nil {
+			if pos, err := c.MPV.GetInt("playlist-pos"); err == nil && pos >= 0 {
+				media.entryID, _ = c.MPV.GetInt(fmt.Sprintf("playlist/%d/id", pos))
+			}
+		}
+		c.loadedMediaMu.Lock()
+		c.loadedMedia = media
+		c.loadedMediaMu.Unlock()
+	})
+	id := c.MPV.AddHook("playback-end", "on_after_end_file", 0, func(done func()) {
+		select {
+		case c.endFileContinue <- done:
+		case <-c.playbackHooksDone:
+			done()
+		}
+	})
+	c.endFileHook.Store(id)
+}
+
+func (c *Core) handlePlaybackEnd(e mpv.Event) {
+	c.loadedMediaMu.Lock()
+	media := c.loadedMedia
+	c.loadedMedia = loadedMedia{}
+	c.loadedMediaMu.Unlock()
+	cfg := c.deps.Config
+	switch e.Reason {
+	case endFileError:
+		switch cfg.String(config.KeyOnPlaybackError) {
+		case config.PlaybackErrorSkip:
+			// mpv advances once when the failed entry is released.
+		case config.PlaybackErrorClose:
+			_ = c.MPV.Command("stop", "keep-playlist")
+			c.requestPlaybackClose()
+		case config.PlaybackErrorIgnore:
+			_ = c.MPV.Command("stop", "keep-playlist")
+		default:
+			_ = c.MPV.Command("stop", "keep-playlist")
+			name := mediaFilename(c.Info.Snapshot().CurrentURL)
+			if pos, err := c.MPV.GetInt("playlist-pos"); err == nil && pos >= 0 {
+				if path, err := c.MPV.GetString(fmt.Sprintf("playlist/%d/filename", pos)); err == nil {
+					name = mediaFilename(path)
+				}
+			}
+			message := "Playback failed"
+			if name != "" {
+				message += " — " + name
+			}
+			// The failed video may never have produced a surface for mpv OSD.
+			c.Info.EmitOSD(model.OSDMessage{Type: model.OSDCustom, Text: message})
+		}
+	case endFileEOF:
+		if cfg.Bool(config.KeyTrashFileOnFinish) && e.PlaylistEntryID != 0 && e.PlaylistEntryID == media.entryID {
+			c.trashFinishedMedia(media)
+		}
+		if !cfg.Bool(config.KeyPlaylistAutoPlayNext) {
+			_ = c.MPV.Command("stop", "keep-playlist")
+		} else {
+			pos, posErr := c.MPV.GetInt("playlist-pos")
+			count, countErr := c.MPV.GetInt("playlist-count")
+			loop, _ := c.MPV.GetString("loop-playlist")
+			if (posErr == nil && countErr == nil && pos+1 < count) ||
+				(loop != "" && loop != "no" && loop != "0" && loop != "1") {
+				return
+			}
+		}
+		if !cfg.Bool(config.KeyKeepOpenOnFileEnd) {
+			c.requestPlaybackClose()
+		}
+	}
+}
+
+func (c *Core) requestPlaybackClose() {
+	if c.manager != nil && c.manager.Deps.OnPlaybackClose != nil {
+		c.manager.Deps.OnPlaybackClose(c)
+	}
+}
+
+func (c *Core) trashFinishedMedia(media loadedMedia) {
+	if media.info == nil || c.manager == nil || c.manager.Deps.Extras == nil {
+		return
+	}
+	info, err := os.Lstat(media.path)
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(media.info, info) {
+		return
+	}
+	move := c.manager.Deps.Extras.MoveToTrash
+	if runtime.GOOS == "windows" {
+		err = recycleWithRecovery(media, move)
+	} else {
+		err = move(media.path)
+	}
+	if err != nil {
+		logger.Logf(logger.General, logger.LevelWarning, "Move finished media to Trash: %v", err)
+		c.Info.EmitOSD(model.OSDMessage{Type: model.OSDCustom, Text: "Could not move the finished file to Trash"})
+	}
+}
+
+// On Windows the shell can report that it deleted the file even when asked to
+// recycle it. Keep a hard link until the operation confirms it used the bin.
+func recycleWithRecovery(media loadedMedia, recycle func(string) error) error {
+	dir, err := os.MkdirTemp(filepath.Dir(media.path), ".beeplayer-trash-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dir)
+	recovery := filepath.Join(dir, filepath.Base(media.path))
+	if err := os.Link(media.path, recovery); err != nil {
+		return err
+	}
+	info, err := os.Lstat(recovery)
+	if err != nil || !os.SameFile(media.info, info) {
+		_ = os.Remove(recovery)
+		return errors.New("finished file changed before it could be recycled")
+	}
+	if err := recycle(media.path); err != nil {
+		original, statErr := os.Lstat(media.path)
+		if statErr != nil || !os.SameFile(original, media.info) {
+			if restoreErr := os.Link(recovery, media.path); restoreErr != nil {
+				return fmt.Errorf("recycle failed (%w), file preserved at %s after restore failed (%w)", err, recovery, restoreErr)
+			}
+		}
+		return errors.Join(err, os.Remove(recovery))
+	}
+	return os.Remove(recovery)
+}

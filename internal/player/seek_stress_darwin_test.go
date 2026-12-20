@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 func TestUserCanSeekRapidlyWithoutFreezing(t *testing.T) {
 	t.Run("user scrubs repeatedly while video frames continue to arrive", func(t *testing.T) {
 		// Given a seekable local video and a real offscreen libmpv renderer.
-		const dylib = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+		const dylib = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 		if _, err := os.Stat(dylib); err != nil {
 			t.Skip(err)
 		}

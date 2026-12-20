@@ -21,9 +21,7 @@ func TestUserOpensMediaThroughIPC(t *testing.T) {
 	// Given an isolated application and an actual local IPC server using libmpv,
 	// when the user sends a request for two media files in separate windows,
 	// then two player sessions are created and receive the selected option.
-	if _, err := os.Stat("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"); err != nil {
-		t.Skip("IINA libmpv unavailable")
-	}
+	useBundledLibMPV(t)
 	app, err := NewApplication(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -83,9 +81,7 @@ func TestUserOpensMediaThroughIPC(t *testing.T) {
 func TestUserOpensDeepLinkInRealPlayer(t *testing.T) {
 	// Given a deep link with a speed option and a fresh application, when opened,
 	// then the real player receives the media URL and the option.
-	if _, err := os.Stat("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"); err != nil {
-		t.Skip("IINA libmpv unavailable")
-	}
+	useBundledLibMPV(t)
 	app, err := NewApplication(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -114,9 +110,7 @@ func TestUserOpensDeepLinkInRealPlayer(t *testing.T) {
 func TestUserTogglesVideoFlip(t *testing.T) {
 	// Given an active libmpv player, when the user invokes IINA's flip command,
 	// then the player's video filters include the vertical flip.
-	if _, err := os.Stat("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"); err != nil {
-		t.Skip("IINA libmpv unavailable")
-	}
+	useBundledLibMPV(t)
 	app, err := NewApplication(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -138,9 +132,7 @@ func TestUserTogglesVideoFlip(t *testing.T) {
 func TestUserPreferencesAndRequestOptionsApplyBeforeInitialization(t *testing.T) {
 	// Given user preferences with initialization-only options, when a user opens
 	// a player with an overriding request option, then both settings take effect.
-	if _, err := os.Stat("/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"); err != nil {
-		t.Skip("IINA libmpv unavailable")
-	}
+	useBundledLibMPV(t)
 	app, err := NewApplication(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

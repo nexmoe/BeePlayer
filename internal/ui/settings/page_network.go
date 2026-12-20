@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
@@ -78,49 +79,49 @@ func (w *SettingsWindow) buildPageNetwork() *Page {
 
 	return &Page{
 		ID:              PageNetwork,
-		Title:           "Network",
+		Title:           i18n.T("settings.network.title"),
 		Icon:            "network",
 		ShowSubSections: true,
 		Sections: []*Section{
 			{
 				ID:    sectionID(PageNetwork, "Cache"),
-				Title: "Cache",
+				Title: i18n.T("settings.network.sec.cache"),
 				Items: []*Item{
 					SwitchRow(cfg, config.KeyEnableCache,
-						"Enable cache",
-						"Buffer network streams in memory to prevent playback stalls.",
+						i18n.T("settings.network.enableCache"),
+						i18n.T("settings.network.enableCacheDesc"),
 						"cache", "buffer", "stream",
 					).WithIcon("hard-drive"),
 					IntRow(cfg, config.KeyDefaultCacheSize,
-						"Maximum cache size",
-						"Memory budget for stream caching (mpv demuxer-max-bytes).",
+						i18n.T("settings.network.maxCache"),
+						i18n.T("settings.network.maxCacheDesc"),
 						0, 4194304, "KiB",
 						"cache", "size", "memory",
 					),
 					IntRow(cfg, config.KeySecPrefech,
-						"Seconds to prefetch",
-						"Read-ahead duration cached ahead of current playback position.",
+						i18n.T("settings.network.secPrefetch"),
+						i18n.T("settings.network.secPrefetchDesc"),
 						0, 86400, "s",
 						"prefetch", "read-ahead", "cache",
 					),
 					SwitchRow(cfg, config.KeyCachePauseInitial,
-						"Pause initially until cache fills",
+						i18n.T("settings.network.cachePauseInitial"),
 						"",
 						"cache", "pause",
 					),
 					FloatRow(cfg, config.KeyCachePauseWait,
-						"Cache pause wait",
-						"Seconds of media to buffer before resuming after a stall.",
+						i18n.T("settings.network.cachePauseWait"),
+						i18n.T("settings.network.cachePauseWaitDesc"),
 						0, 120, 0.5, "s",
 						"cache", "wait",
 					),
 					SwitchRow(cfg, config.KeyShowBufferingThrobber,
-						"Show buffering indicator",
+						i18n.T("settings.network.bufferingIndicator"),
 						"",
 						"buffering", "spinner",
 					),
 					SwitchRow(cfg, config.KeyShowSeekingThrobber,
-						"Show seeking indicator",
+						i18n.T("settings.network.seekingIndicator"),
 						"",
 						"seeking", "spinner",
 					),
@@ -128,22 +129,22 @@ func (w *SettingsWindow) buildPageNetwork() *Page {
 			},
 			{
 				ID:    sectionID(PageNetwork, "Network"),
-				Title: "Network",
+				Title: i18n.T("settings.network.sec.network"),
 				Items: []*Item{
 					StringRow(cfg, config.KeyHttpProxy,
-						"HTTP proxy",
-						"Proxy URL for network streams (e.g. http://127.0.0.1:7890).",
+						i18n.T("settings.network.httpProxy"),
+						i18n.T("settings.network.httpProxyDesc"),
 						"http://127.0.0.1:7890",
 						"proxy", "http",
 					).WithIcon("server"),
 					StringRow(cfg, config.KeyUserAgent,
-						"User agent",
-						"Custom HTTP User-Agent header sent for remote streams.",
-						"Default",
+						i18n.T("settings.network.userAgent"),
+						i18n.T("settings.network.userAgentDesc"),
+						i18n.T("common.default"),
 						"user agent", "http",
 					).WithIcon("network"),
 					SelectRow(cfg, config.KeyTransportRTSPThrough,
-						"Transport RTSP stream through",
+						i18n.T("settings.network.rtsp"),
 						"",
 						[]SelectOption{
 							IntOpt(config.RTSPTransportationLavf, config.RTSPTransportationLavf.Label()),
@@ -157,53 +158,53 @@ func (w *SettingsWindow) buildPageNetwork() *Page {
 			},
 			{
 				ID:    sectionID(PageNetwork, "yt-dlp (On-Demand)"),
-				Title: "yt-dlp (On-Demand)",
+				Title: i18n.T("settings.network.sec.ytdlp"),
 				Items: []*Item{
-					CustomRow("yt-dlp Status",
-						"yt-dlp is optional and downloaded on demand for online video URLs.",
+					CustomRow(i18n.T("settings.network.ytdlpStatus"),
+						i18n.T("settings.network.ytdlpStatusDesc"),
 						func(rc *renderCtx) { w.renderYTDLPStatusCard(rc) },
-						"yt-dlp", "youtube-dl", "download", "update", "online", "io.iina.ytdl",
+						"yt-dlp", "youtube-dl", "download", "update", "online", "online media", "plugin",
 					).WithIcon("download"),
 					&Item{
-						Title:       "Enable built-in yt-dlp hook",
-						Description: "Use yt-dlp to resolve web media URLs when io.iina.ytdl plugin is not active.",
+						Title:       i18n.T("settings.network.ytdlpEnable"),
+						Description: i18n.T("settings.network.ytdlpEnableDesc"),
 						Keywords:    []string{"yt-dlp", "ytdl", "enable"},
 						PrefKey:     config.KeyYtdlEnabled,
 						Render: func(rc *renderCtx) {
 							sub := *rc
 							sub.disabled = ytdlDisabled
 							SwitchRow(cfg, config.KeyYtdlEnabled,
-								"Enable built-in yt-dlp hook",
-								"Use yt-dlp to resolve web media URLs when io.iina.ytdl plugin is not active.",
+								i18n.T("settings.network.ytdlpEnable"),
+								i18n.T("settings.network.ytdlpEnableDesc"),
 							).Render(&sub)
 						},
 					},
 					&Item{
-						Title:       "Custom yt-dlp search path",
-						Description: "Optional directory or executable path checked before BeePlayer's managed binary and PATH.",
+						Title:       i18n.T("settings.network.ytdlpPath"),
+						Description: i18n.T("settings.network.ytdlpPathDesc"),
 						Keywords:    []string{"yt-dlp", "path", "search"},
 						PrefKey:     config.KeyYtdlSearchPath,
 						Render: func(rc *renderCtx) {
 							sub := *rc
 							sub.disabled = ytdlDisabled
 							StringRow(cfg, config.KeyYtdlSearchPath,
-								"Custom yt-dlp search path",
-								"Optional directory or executable path checked before BeePlayer's managed binary and PATH.",
+								i18n.T("settings.network.ytdlpPath"),
+								i18n.T("settings.network.ytdlpPathDesc"),
 								"/usr/local/bin",
 							).Render(&sub)
 						},
 					},
 					&Item{
-						Title:       "Raw yt-dlp options",
-						Description: "Comma-separated key=value pairs forwarded to mpv's ytdl-raw-options.",
+						Title:       i18n.T("settings.network.ytdlpRaw"),
+						Description: i18n.T("settings.network.ytdlpRawDesc"),
 						Keywords:    []string{"yt-dlp", "raw", "options", "cookies"},
 						PrefKey:     config.KeyYtdlRawOptions,
 						Render: func(rc *renderCtx) {
 							sub := *rc
 							sub.disabled = ytdlDisabled
 							StringRow(cfg, config.KeyYtdlRawOptions,
-								"Raw yt-dlp options",
-								"Comma-separated key=value pairs forwarded to mpv's ytdl-raw-options.",
+								i18n.T("settings.network.ytdlpRaw"),
+								i18n.T("settings.network.ytdlpRawDesc"),
 								"cookies-from-browser=chrome",
 							).Render(&sub)
 						},
@@ -237,7 +238,7 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 				}),
 			).Children(func() {
 				kubaiLineIconView("info", 15, 1.75, func(dark bool) s.Color { return kubaiBlue })
-				ui.Text("Online Media plugin (io.iina.ytdl) is active. Built-in yt-dlp settings are disabled to avoid conflicts.").Style(
+				ui.Text(i18n.T("settings.network.ytdlpPluginBanner")).Style(
 					s.FontSize(12),
 					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
 				)
@@ -260,13 +261,13 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 				st := ns.status.Get()
 				switch {
 				case st.ManagedByPlugin:
-					return "Managed by Plugin"
+					return i18n.T("settings.network.ytdlpManagedByPlugin")
 				case st.Installed && st.Version != "":
-					return "Installed (" + st.Version + ")"
+					return i18n.Tf("settings.network.ytdlpInstalledVer", map[string]any{"version": st.Version})
 				case st.Installed:
-					return "Installed"
+					return i18n.T("common.installed")
 				default:
-					return "Not Installed"
+					return i18n.T("common.notInstalled")
 				}
 			}).Style(
 				s.Height(22),
@@ -298,14 +299,14 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 					return st.Path
 				}
 				if st.ManagedByPlugin {
-					return "Handled by io.iina.ytdl"
+					return i18n.T("settings.network.ytdlpHandledBy")
 				}
-				return "Not bundled by default; click Download to install on demand."
+				return i18n.T("settings.network.ytdlpNotBundled")
 			}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11.5), s.SingleLine(true), s.Dynamic(func() s.Attr {
 				return s.TextColor(rc.sc().textSecondary)
 			}))
 
-			ui.Button("Check").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
+			ui.Button(i18n.T("common.check")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				go func() {
 					managed := w.hasYTDLPlugin()
 					if w.deps.YTDLP == nil {
@@ -324,12 +325,12 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 
 			ui.PrimaryButton(func() string {
 				if ns.downloading.Get() {
-					return "Downloading…"
+					return i18n.T("win.subChooser.downloading")
 				}
 				if ns.status.Get().Installed {
-					return "Update yt-dlp"
+					return i18n.T("settings.network.ytdlpUpdate")
 				}
-				return "Download yt-dlp"
+				return i18n.T("settings.network.ytdlpDownload")
 			}).Style(kubaiPrimaryBtnStyle(rc.sc)).Disabled(func() bool {
 				return ns.downloading.Get() || ns.status.Get().ManagedByPlugin || w.deps.YTDLP == nil
 			}).OnClick(func() {
@@ -338,16 +339,18 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 				}
 				ns.downloading.Set(true)
 				ns.errorMsg.Set("")
-				ns.progress.Set("Starting download…")
+				ns.progress.Set(i18n.T("settings.network.ytdlpStarting"))
 				go func() {
 					path, err := w.deps.YTDLP.DownloadLatest(context.Background(), "", func(done, total int64) {
-						msg := fmt.Sprintf("Downloaded %.1f MB", float64(done)/(1024*1024))
+						msg := i18n.Tf("settings.network.ytdlpDownloadedMB", map[string]any{
+							"mb": fmt.Sprintf("%.1f", float64(done)/(1024*1024)),
+						})
 						if total > 0 {
-							msg = fmt.Sprintf("Downloading… %.0f%% (%.1f / %.1f MB)",
-								float64(done)*100/float64(total),
-								float64(done)/(1024*1024),
-								float64(total)/(1024*1024),
-							)
+							msg = i18n.Tf("settings.network.ytdlpDownloadingPct", map[string]any{
+								"pct":   fmt.Sprintf("%.0f", float64(done)*100/float64(total)),
+								"done":  fmt.Sprintf("%.1f", float64(done)/(1024*1024)),
+								"total": fmt.Sprintf("%.1f", float64(total)/(1024*1024)),
+							})
 						}
 						dispatch(func() { ns.progress.Set(msg) })
 					})
@@ -366,7 +369,7 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 					}
 					dispatch(func() {
 						ns.downloading.Set(false)
-						ns.progress.Set("yt-dlp ready: " + path)
+						ns.progress.Set(i18n.Tf("settings.network.ytdlpReady", map[string]any{"path": path}))
 						ns.status.Set(st)
 					})
 				}()

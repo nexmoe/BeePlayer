@@ -15,12 +15,18 @@ import (
 )
 
 type behaviorState struct {
-	openMu         sync.Mutex
-	manual         map[string]bool
-	autoAddPath    string
-	unsubscribe    func()
-	screenshotMu   sync.Mutex
-	screenshotNext int
+	openMu              sync.Mutex
+	manual              map[string]bool
+	autoAddPath         string
+	shuffleMu           sync.Mutex
+	shuffleCount        int64
+	resumeMu            sync.Mutex
+	resumeStart         string
+	fillMu              sync.Mutex
+	edgeToEdgeSuspended bool
+	unsubscribe         func()
+	screenshotMu        sync.Mutex
+	screenshotNext      int
 }
 
 func (c *Core) bindPlaybackBehavior() {
@@ -28,11 +34,15 @@ func (c *Core) bindPlaybackBehavior() {
 	if cfg == nil {
 		return
 	}
-	applyResume := func(config.Key, any) { _ = c.MPV.SetFlag("resume-playback", cfg.Bool(config.KeyResumeLastPosition)) }
-	applyFill := func(config.Key, any) { _ = c.MPV.SetDouble("panscan", videoPanscan(cfg)) }
+	applyResume := func(config.Key, any) { _ = c.MPV.SetFlag("resume-playback", resumeAnyMedia(cfg)) }
+	shuffle := func(config.Key, any) { c.syncPlaybackShuffle() }
+	applyFill := func(config.Key, any) { _ = c.MPV.SetDouble("panscan", c.effectiveVideoPanscan()) }
 	applySubtitleMatching := func(config.Key, any) { _ = c.MPV.SetString("sub-auto", mpvSubtitleMatching(cfg)) }
 	offs := []func(){
 		cfg.Subscribe(config.KeyResumeLastPosition, applyResume),
+		cfg.Subscribe(config.KeyResumeAudioPosition, applyResume),
+		cfg.Subscribe(config.KeyVideoShuffle, shuffle),
+		cfg.Subscribe(config.KeyAudioShuffle, shuffle),
 		cfg.Subscribe(config.KeyEdgeToEdgeVideo, applyFill),
 		cfg.Subscribe(config.KeySubAutoLoadIINA, applySubtitleMatching),
 	}
@@ -41,13 +51,59 @@ func (c *Core) bindPlaybackBehavior() {
 			off()
 		}
 	}
+	c.MPV.AddHook("playback-behavior", "on_before_start_file", 0, func(done func()) {
+		defer done()
+		start, _ := c.MPV.GetString("options/start")
+		c.behavior.resumeMu.Lock()
+		c.behavior.resumeStart = start
+		c.behavior.resumeMu.Unlock()
+	})
+	c.MPV.AddHook("playback-behavior", "on_preloaded", 0, func(done func()) {
+		defer done()
+		node, _ := c.MPV.GetNode("track-list")
+		tracks, _ := mpv.DecodeTracks(node)
+		media := mediaAudioStatus(tracks)
+		c.applyMediaRepeatPreferences(media)
+		if resumeForMedia(cfg, media) || !resumeAnyMedia(cfg) {
+			return
+		}
+		c.behavior.resumeMu.Lock()
+		start := c.behavior.resumeStart
+		c.behavior.resumeMu.Unlock()
+		if start == "" {
+			start = "none"
+		}
+		// mpv reads watch-later before demuxing. Restore the original
+		// start option for the media type that has resume disabled.
+		_ = c.MPV.SetString("file-local-options/start", start)
+	})
 }
 
-func videoPanscan(cfg *config.Store) float64 {
-	if cfg.Bool(config.KeyEdgeToEdgeVideo) {
-		return 1
-	}
+func videoPanscan(_ *config.Store) float64 {
 	return 0
+}
+
+func (c *Core) effectiveVideoPanscan() float64 {
+	return 0
+}
+
+// SetEdgeToEdgeSuspended temporarily disables mpv panscan cropping while an
+// inward sidebar narrows the video stage, preventing side cropping without
+// changing the user's persisted KeyEdgeToEdgeVideo preference.
+func (c *Core) SetEdgeToEdgeSuspended(suspended bool) {
+	if c == nil {
+		return
+	}
+	c.behavior.fillMu.Lock()
+	if c.behavior.edgeToEdgeSuspended == suspended {
+		c.behavior.fillMu.Unlock()
+		return
+	}
+	c.behavior.edgeToEdgeSuspended = suspended
+	c.behavior.fillMu.Unlock()
+	if c.MPV != nil && c.deps.Config != nil {
+		_ = c.MPV.SetDouble("panscan", c.effectiveVideoPanscan())
+	}
 }
 
 func mpvSubtitleMatching(cfg *config.Store) string {
@@ -59,7 +115,7 @@ func mpvSubtitleMatching(cfg *config.Store) string {
 }
 
 func (c *Core) playbackBehaviorOptions(cfg *config.Store, options map[string]string) {
-	options["resume-playback"] = mpvFlag(cfg.Bool(config.KeyResumeLastPosition))
+	options["resume-playback"] = mpvFlag(resumeAnyMedia(cfg))
 	options["sub-auto"] = mpvSubtitleMatching(cfg)
 	// MyGo applies Fit to the SDR image. The native HDR layer renders to
 	// the viewport through mpv, so configure that aspect fill here too.
@@ -71,11 +127,11 @@ func (c *Core) playbackBehaviorOptions(cfg *config.Store, options map[string]str
 
 func (c *Core) saveResumePosition() {
 	cfg := c.deps.Config
-	state := c.Info.Snapshot().State
+	snap := c.Info.Snapshot()
 	hasResumeDir := c.deps.PreInitOptions["watch-later-dir"] != "" || c.deps.PreInitOptions["watch-later-directory"] != "" ||
 		(c.manager != nil && c.manager.Deps.WatchLaterDir != "")
-	if cfg != nil && hasResumeDir && cfg.Bool(config.KeyResumeLastPosition) &&
-		(state == model.StatePlaying || state == model.StatePaused) {
+	if cfg != nil && hasResumeDir && resumeForMedia(cfg, snap.IsAudioOnly) &&
+		(snap.State == model.StatePlaying || snap.State == model.StatePaused) {
 		if err := c.MPV.WriteWatchLaterConfig(); err != nil {
 			logger.Logf(logger.General, logger.LevelDebug, "save playback resume position: %v", err)
 		}
@@ -121,9 +177,11 @@ func mediaFilename(location string) string {
 func (c *Core) fileLoadedBehavior(path string) {
 	if cfg := c.deps.Config; cfg != nil {
 		if !cfg.Bool(config.KeyDisableOSDFileStartMsg) {
-			title, _ := c.MPV.GetString("media-title")
-			if strings.TrimSpace(title) == "" {
-				title = mediaFilename(path)
+			title := mediaFilename(path)
+			if cfg.Bool(config.KeyUseMediaTitle) {
+				if metadata, _ := c.MPV.GetString("media-title"); strings.TrimSpace(metadata) != "" {
+					title = metadata
+				}
 			}
 			if title != "" {
 				c.osd(model.OSDFileStart, title)
@@ -133,6 +191,82 @@ func (c *Core) fileLoadedBehavior(path string) {
 			c.manager != nil && c.manager.Deps.OnAudioLoaded != nil {
 			c.manager.Deps.OnAudioLoaded(c, path)
 		}
+	}
+}
+
+func resumeAnyMedia(cfg *config.Store) bool {
+	return cfg.Bool(config.KeyResumeLastPosition) || cfg.Bool(config.KeyResumeAudioPosition)
+}
+
+func resumeForMedia(cfg *config.Store, media model.MediaAudioStatus) bool {
+	if media == model.MediaIsAudio {
+		return cfg.Bool(config.KeyResumeAudioPosition)
+	}
+	return cfg.Bool(config.KeyResumeLastPosition)
+}
+
+func mediaAudioStatus(tracks []model.Track) model.MediaAudioStatus {
+	hasAudio := false
+	for _, track := range tracks {
+		if track.Type == model.TrackVideo && !track.AlbumArt {
+			return model.MediaNotAudio
+		}
+		hasAudio = hasAudio || track.Type == model.TrackAudio
+	}
+	if hasAudio {
+		return model.MediaIsAudio
+	}
+	return model.MediaAudioUnknown
+}
+
+func playbackRepeatMode(cfg *config.Store, media model.MediaAudioStatus) string {
+	key := config.KeyVideoRepeatMode
+	if media == model.MediaIsAudio {
+		key = config.KeyAudioRepeatMode
+	}
+	// A saved per-media selection supersedes the legacy global repeat mode.
+	if !cfg.HasOverride(key) && cfg.Bool(config.KeyAutoRepeat) {
+		return enumPreference(config.DefaultRepeatModePlaylist)(cfg, config.KeyDefaultRepeatMode)
+	}
+	return cfg.String(key)
+}
+
+func loopOption(enabled bool) string {
+	if enabled {
+		return "inf"
+	}
+	return "no"
+}
+
+func (c *Core) applyMediaRepeatPreferences(media model.MediaAudioStatus) {
+	if p := c.mpvPrefs; p != nil {
+		p.mu.Lock()
+		if !p.closed {
+			p.media = media
+			for _, name := range []string{"loop-file", "loop-playlist"} {
+				if _, explicit := c.deps.PreInitOptions[name]; !explicit {
+					delete(p.previous, name)
+				}
+			}
+			for _, err := range p.syncOptions("") {
+				logger.Logf(logger.General, logger.LevelWarning, "Apply media playback preference: %v", err)
+			}
+		}
+		p.mu.Unlock()
+	}
+}
+
+func (c *Core) syncPlaybackShuffle() {
+	snap := c.Info.Snapshot()
+	if snap.IsAudioOnly == model.MediaAudioUnknown {
+		return
+	}
+	key := config.KeyVideoShuffle
+	if snap.IsAudioOnly == model.MediaIsAudio {
+		key = config.KeyAudioShuffle
+	}
+	if err := c.setPlaylistShuffle(c.deps.Config.Bool(key)); err != nil {
+		logger.Logf(logger.General, logger.LevelWarning, "Apply playlist shuffle: %v", err)
 	}
 }
 

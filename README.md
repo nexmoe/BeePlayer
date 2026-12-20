@@ -6,13 +6,19 @@ Application integration is still in progress: the desktop lifecycle and basic pl
 
 ## Development
 
-Install Go 1.27.4 (as specified in `go.mod`) and the native libraries needed for the target platform. For example, on Apple Silicon macOS, copy the libraries from an installed IINA:
+Install Go 1.27.4 (as specified in `go.mod`) and the native libraries for your platform.
+On Apple Silicon, build the shared libraries in `deps/darwin-arm64` using the
+prerequisites in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ```sh
-GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go run scripts/download_libs.go --os=darwin --arch=arm64 --from-iina
+scripts/build_lgpl_macos.sh
 ```
 
-To download libraries instead, omit `--from-iina` and choose `--os=darwin`, `--os=windows` or `--os=linux` and the target `--arch`. Run the script with `--help` for options and platform prerequisites. It writes to `deps/<os>-<arch>` by default. Make the libraries available to the platform loader when running an unpackaged binary; the Linux loader can use `LD_LIBRARY_PATH`. The app also searches `deps/lib`, its executable directory and platform defaults.
+On Windows or Linux, `go run ./scripts/download_libs.go --help` describes the
+development downloads. The downloader writes to `deps/<os>-<arch>`. Use
+`LD_LIBRARY_PATH` on Linux or the DLL search path on Windows for an unpackaged
+binary. See [the release and store instructions](THIRD_PARTY_LICENSES.md#release-and-store-distribution)
+for verified release libraries.
 
 ```sh
 GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go run ./cmd/beeplayer
@@ -26,6 +32,11 @@ GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go vet ./...
 
 ## Building
 
+For a macOS release bundle, build the pinned libraries first and run
+`go run ./scripts/build_macos_app.go -arch arm64 -require-lgpl`. Its signing
+step uses an ad hoc signature for local packaging. Store submission uses the
+appropriate Apple distribution signing and sandbox configuration.
+
 MyGo reads `mygo.config.ts` and builds the `cmd/beeplayer` package. Use a compatible MyGo CLI to package the application with `mygo build`; platform SDKs, native libraries and signing tools may be required. For Go cross-compilation checks:
 
 ```sh
@@ -35,3 +46,9 @@ GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build
 ```
 
 To put the application and companion CLIs beside one another, build `./cmd/beeplayer`, `./cmd/beeplayer-cli` and `./cmd/beeplayer-plugin` to the same output directory. Use `-ldflags '-X main.Version=... -X main.Commit=... -X main.BuildDate=...'` to set desktop build information.
+
+## License
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. You can obtain a copy in [LICENSE](LICENSE). See
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for dependency notices.

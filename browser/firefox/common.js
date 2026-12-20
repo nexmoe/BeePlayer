@@ -1,5 +1,20 @@
 const extension = globalThis.browser ?? globalThis.chrome;
 
+function msg(key, fallback) {
+  const text = extension.i18n?.getMessage?.(key);
+  return text || fallback || key;
+}
+
+function applyI18n(root = document) {
+  const uiLang = extension.i18n?.getUILanguage?.();
+  if (uiLang && root.documentElement) {
+    root.documentElement.lang = uiLang;
+  }
+  for (const el of root.querySelectorAll("[data-i18n]")) {
+    el.textContent = msg(el.dataset.i18n, el.textContent);
+  }
+}
+
 const playbackOptions = ["new_window", "enqueue", "pip", "full_screen"];
 const defaults = {
   scheme: "beeplayer",
@@ -17,7 +32,7 @@ function getOptions() {
 function playerURL(source, options) {
   const url = new URL(source);
   if (!["http:", "https:", "file:", "ftp:", "rtsp:", "rtmp:"].includes(url.protocol)) {
-    throw new Error("This address cannot be opened in BeePlayer.");
+    throw new Error(msg("errUnsupportedURL", "This address cannot be opened in BeePlayer."));
   }
 
   const scheme = options.scheme === "iina" ? "iina" : "beeplayer";
@@ -35,7 +50,7 @@ function clickPlayerLink(destination) {
 }
 
 async function openInPlayer(tab, source) {
-  if (tab?.id == null || tab.id < 0) throw new Error("No active tab.");
+  if (tab?.id == null || tab.id < 0) throw new Error(msg("errNoActiveTab", "No active tab."));
   const destination = playerURL(source, await getOptions());
   if (extension.scripting) {
     await extension.scripting.executeScript({

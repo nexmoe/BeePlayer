@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 )
 
@@ -148,10 +149,10 @@ func (w *LogWindow) ExportToFile(path string) error {
 		return fmt.Errorf("export path is empty")
 	}
 	if err := os.WriteFile(path, []byte(w.FormatFilteredText()), 0o644); err != nil {
-		w.statusMsg.Set("Export failed: " + err.Error())
+		w.statusMsg.Set(i18n.Tf("win.log.exportFailed", map[string]any{"err": err.Error()}))
 		return err
 	}
-	w.statusMsg.Set("Exported log to " + path)
+	w.statusMsg.Set(i18n.Tf("win.log.exportedTo", map[string]any{"path": path}))
 	return nil
 }
 
@@ -166,7 +167,7 @@ func (w *LogWindow) Show() *mygo.Window {
 		return win
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     "Log Viewer",
+		Title:     i18n.T("win.log.title"),
 		Width:     760,
 		Height:    480,
 		MinWidth:  560,
@@ -208,6 +209,16 @@ func (w *LogWindow) IsOpen() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.win != nil && !w.win.IsDestroyed()
+}
+
+// UpdateTitle updates the native Log Viewer window title to match the active locale.
+func (w *LogWindow) UpdateTitle() {
+	w.mu.Lock()
+	win := w.win
+	w.mu.Unlock()
+	if win != nil && !win.IsDestroyed() {
+		win.SetTitle(i18n.T("win.log.title"))
+	}
 }
 
 type indexedLogEntry struct {
@@ -261,9 +272,20 @@ func (w *LogWindow) View() {
 		Children(func() {
 			// Filter toolbar
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Select(w.subsystem, subsystems).Label("Subsystem Filter").Style(s.Width(130))
-				ui.Segmented(w.minLevel, "Verbose", "Debug", "Warning", "Error").Label("Level Filter")
-				ui.SearchField(w.search).Placeholder("Search logs…").Label("Search Logs").Style(s.Grow(1))
+				ui.SelectNamed(w.subsystem, subsystems, func(sub string) string {
+					if sub == "All" {
+						return i18n.T("common.all")
+					}
+					return sub
+				}).Label(i18n.T("win.log.subsystemFilter")).Style(s.Width(130))
+				ui.Segmented(
+					w.minLevel,
+					i18n.T("enum.logLevel.verbose"),
+					i18n.T("enum.logLevel.debug"),
+					i18n.T("enum.logLevel.warning"),
+					i18n.T("enum.logLevel.error"),
+				).Label(i18n.T("win.log.levelFilter"))
+				ui.SearchField(w.search).Placeholder(i18n.T("win.log.searchPlaceholder")).Label(i18n.T("win.log.searchLabel")).Style(s.Grow(1))
 			})
 
 			// Live log list
@@ -309,20 +331,20 @@ func (w *LogWindow) View() {
 
 			// Bottom action bar
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Checkbox(w.autoScroll, "Auto-scroll").Label("Auto-scroll")
+				ui.Checkbox(w.autoScroll, i18n.T("win.log.autoScroll")).Label(i18n.T("win.log.autoScroll"))
 				ui.Text(w.statusMsg.Get).Style(s.Grow(1), s.FontSize(11.5), s.TextColor(p.TextMuted), s.SingleLine(true))
-				ui.Button("Copy").OnClick(func() {
+				ui.Button(i18n.T("common.copy")).OnClick(func() {
 					if ctx := ui.Current(); ctx != nil {
 						ctx.WriteClipboard(w.FormatFilteredText())
-						w.statusMsg.Set("Copied filtered logs to clipboard")
+						w.statusMsg.Set(i18n.T("win.log.copiedStatus"))
 					}
 				})
-				ui.Button("Export…").OnClick(func() {
+				ui.Button(i18n.T("common.export")).OnClick(func() {
 					go func() {
 						dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-							Title:       "Export BeePlayer Log",
+							Title:       i18n.T("win.log.exportTitle"),
 							DefaultPath: "beeplayer.log",
-							Filters:     []mygo.FileFilter{{Name: "Log Files", Extensions: []string{"log", "txt"}}},
+							Filters:     []mygo.FileFilter{{Name: i18n.T("win.log.exportFilter"), Extensions: []string{"log", "txt"}}},
 						})
 						if err == nil && dest != "" {
 							_ = w.ExportToFile(dest)

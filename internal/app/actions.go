@@ -10,11 +10,11 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
-	"github.com/nexmoe/BeePlayer/internal/ui/windows"
 )
 
 func (a *Application) handleCommand(c *player.Core, cmd string) bool {
@@ -63,6 +63,10 @@ func (a *Application) handleCommand(c *player.Core, cmd string) bool {
 	case "playlist-panel":
 		if a.Actions.ToggleSidebar != nil {
 			a.Actions.ToggleSidebar(c, beeui.SidebarPlaylist)
+		}
+	case "transcript-panel":
+		if a.Actions.ToggleSidebar != nil {
+			a.Actions.ToggleSidebar(c, beeui.SidebarTranscript)
 		}
 	case "chapter-panel":
 		if a.Actions.ToggleSidebar != nil {
@@ -163,7 +167,8 @@ func (a *Application) performCommand(command string, err error) {
 	logger.Default().Logf(logger.General, logger.LevelWarning, "%s: %v", command, err)
 	if a.uiReady {
 		_, _ = mygo.Dialog.Message(mygo.MessageOptions{
-			Type: mygo.MessageError, Title: "BeePlayer", Message: err.Error(),
+			Type: mygo.MessageError, Title: "BeePlayer",
+			Message: i18n.Tf("app.error.commandFailed", map[string]any{"error": err.Error()}),
 		})
 	}
 }
@@ -185,9 +190,7 @@ func (a *Application) showOnlineSubtitleChooser(c *player.Core) {
 			return
 		}
 		mygo.RunOnMain(func() {
-			a.SubChooseWindow = windows.NewSubChooseWindow(c, a.Subtitles, a.Config, "")
-			a.SubChooseWindow.SetCandidates(candidates)
-			a.SubChooseWindow.Show()
+			a.showSubtitleCandidates(c, candidates)
 		})
 	}()
 }

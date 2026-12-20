@@ -155,54 +155,6 @@ func (platformExtras) IsDarkSystemTheme() bool {
 	return strings.EqualFold(out, "dark")
 }
 
-func setDefaultPlayer(exts []string) error {
-	endPool := cocoaPool()
-	defer endPool()
-	bundle := objc.ID(objc.GetClass("NSBundle")).Send(objc.RegisterName("mainBundle"))
-	bundleID := bundle.Send(objc.RegisterName("bundleIdentifier"))
-	if bundleID == 0 {
-		return fmt.Errorf("BeePlayer needs a registered application bundle: %w", ErrUnsupported)
-	}
-	lib, err := purego.Dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", purego.RTLD_NOW|purego.RTLD_LOCAL)
-	if err != nil {
-		return err
-	}
-	defer purego.Dlclose(lib)
-	var preferredType func(objc.ID, objc.ID, objc.ID) objc.ID
-	var setDefault func(objc.ID, uint32, objc.ID) int32
-	for _, binding := range []struct {
-		symbol string
-		fn     any
-	}{
-		{"UTTypeCreatePreferredIdentifierForTag", &preferredType}, {"LSSetDefaultRoleHandlerForContentType", &setDefault},
-	} {
-		addr, err := purego.Dlsym(lib, binding.symbol)
-		if err != nil {
-			return fmt.Errorf("Launch Services: %w: %v", ErrUnsupported, err)
-		}
-		purego.RegisterFunc(binding.fn, addr)
-	}
-	nsstring := func(value string) objc.ID {
-		return objc.ID(objc.GetClass("NSString")).Send(objc.RegisterName("stringWithUTF8String:"), value)
-	}
-	tag := nsstring("public.filename-extension")
-	var errs []error
-	for _, ext := range exts {
-		uti := preferredType(tag, nsstring(ext), 0)
-		if uti == 0 {
-			errs = append(errs, fmt.Errorf("no content type for .%s", ext))
-			continue
-		}
-		const viewerRole = 2
-		status := setDefault(uti, viewerRole, bundleID)
-		uti.Send(objc.RegisterName("release"))
-		if status != 0 {
-			errs = append(errs, fmt.Errorf("set default viewer for .%s: Launch Services status %d", ext, status))
-		}
-	}
-	return errors.Join(errs...)
-}
-
 func readSystemDetails() SystemDetails {
 	var info SystemDetails
 	info.OSVersion, _ = commandOutput("/usr/bin/sw_vers", "-productVersion")

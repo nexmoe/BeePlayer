@@ -380,7 +380,7 @@ func TestTitlebarPinAndMenuButtonsCinemaWhiteInLightMode(t *testing.T) {
 		t.Fatalf("expected bright white pin icon pixels in Light Mode when unpinned, got 0 (rect=%+v)", pinRect)
 	}
 
-	// 2. Clicking Float on Top toggles isOnTopSig and renders crisp Apple Blue (#0A84FF).
+	// 2. Clicking Float on Top toggles isOnTopSig and renders crisp Kubai Brand Blue (#5393FF).
 	if err := tt.Click("Float on Top"); err != nil {
 		t.Fatalf("click Float on Top to pin: %v", err)
 	}
@@ -392,10 +392,10 @@ func TestTitlebarPinAndMenuButtonsCinemaWhiteInLightMode(t *testing.T) {
 	tt.Advance(300 * time.Millisecond)
 
 	bluePinned := countPixels(pinRect, func(r, g, b uint8) bool {
-		return b > 160 && g > 80 && r < 100
+		return b > 160 && g > 80 && r < 110
 	})
 	if bluePinned == 0 {
-		t.Fatalf("expected Apple Blue (#0A84FF) pin icon pixels in Light Mode when pinned, got 0 (rect=%+v)", pinRect)
+		t.Fatalf("expected Kubai Brand Blue (#5393FF) pin icon pixels in Light Mode when pinned, got 0 (rect=%+v)", pinRect)
 	}
 
 	// 3. Clicking Float on Top again unpins cleanly.

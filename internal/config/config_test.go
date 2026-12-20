@@ -32,7 +32,8 @@ func TestPreferences(t *testing.T) {
 			received = append(received, store.Int(KeyMaxVolume))
 		})
 		defer stop()
-		if signal.Get() != 100 || store.String(KeyOnlineSubProvider) != ":opensubtitles" || len(Defaults()) < 170 {
+		if signal.Get() != 100 || store.String(KeyOnlineSubProvider) != ":opensubtitles" ||
+			Theme(store.Int(KeyThemeMaterial)) != ThemeDark || len(Defaults()) < 170 {
 			t.Fatal("IINA defaults were not loaded")
 		}
 		// When the volume and typed preferences change.
@@ -80,6 +81,134 @@ func TestPreferences(t *testing.T) {
 		// Then the previous value remains visible.
 		if got := store.Int(KeyMaxVolume); got != 100 {
 			t.Fatalf("volume = %d", got)
+		}
+	})
+}
+
+func TestAutomaticUpdateDefaultsForExistingPreferences(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "preferences.json")
+	if err := os.WriteFile(file, []byte(`{"receiveBetaUpdate":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := OpenStore(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Bool(KeyAutoCheckUpdates) || !cfg.Bool(KeyAutoDownloadUpdates) || cfg.Int(KeyAutoUpdateIntervalHours) != 24 {
+		t.Fatal("existing preferences must inherit automatic updates and the daily interval")
+	}
+	if _, ok := Defaults()["receiveBetaUpdate"]; ok {
+		t.Fatal("deprecated receiveBetaUpdate preference still has a registered default")
+	}
+}
+
+func TestLegacyMouseClickDefaultsMigration(t *testing.T) {
+	t.Run("migrates legacy polluted single=hideOSC double=pause defaults", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "preferences.json")
+		if err := os.WriteFile(file, []byte(`{"singleClickAction":3,"doubleClickAction":2,"rightClickAction":7}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := OpenStore(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := MouseClickAction(cfg.Int(KeySingleClickAction)); got != MouseClickActionPause {
+			t.Fatalf("singleClickAction = %v, want %v", got, MouseClickActionPause)
+		}
+		if got := MouseClickAction(cfg.Int(KeyDoubleClickAction)); got != MouseClickActionFullscreen {
+			t.Fatalf("doubleClickAction = %v, want %v", got, MouseClickActionFullscreen)
+		}
+		if cfg.HasOverride(KeySingleClickAction) || cfg.HasOverride(KeyDoubleClickAction) {
+			t.Fatal("migrated legacy click defaults should no longer be stored as overrides")
+		}
+	})
+
+	t.Run("preserves explicit user override to single=hideOSC double=pause after migration", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "preferences.json")
+		cfg, err := OpenStore(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Set(KeySingleClickAction, MouseClickActionHideOSC); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Set(KeyDoubleClickAction, MouseClickActionPause); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := OpenStore(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := MouseClickAction(reopened.Int(KeySingleClickAction)); got != MouseClickActionHideOSC {
+			t.Fatalf("reopened singleClickAction = %v, want %v", got, MouseClickActionHideOSC)
+		}
+		if got := MouseClickAction(reopened.Int(KeyDoubleClickAction)); got != MouseClickActionPause {
+			t.Fatalf("reopened doubleClickAction = %v, want %v", got, MouseClickActionPause)
+		}
+	})
+}
+
+func TestLegacyScreenshotTemplateDefaultMigration(t *testing.T) {
+	t.Run("default screenshot template includes beeplayer.org", func(t *testing.T) {
+		cfg, err := OpenStore("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.String(KeyScreenshotTemplate); got != "beeplayer.org-%F-%n" {
+			t.Fatalf("default screenshot template = %q, want %q", got, "beeplayer.org-%F-%n")
+		}
+	})
+
+	t.Run("migrates legacy %F-%n screenshot template override without clobbering v1 click overrides", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "preferences.json")
+		if err := os.WriteFile(file, []byte(`{"_preferencesSchemaVersion":1,"singleClickAction":3,"doubleClickAction":2,"screenShotTemplate":"%F-%n"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := OpenStore(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.String(KeyScreenshotTemplate); got != DefaultScreenshotTemplate {
+			t.Fatalf("migrated screenshot template = %q, want %q", got, DefaultScreenshotTemplate)
+		}
+		if cfg.HasOverride(KeyScreenshotTemplate) {
+			t.Fatal("migrated legacy screenshot template should no longer be stored as an override")
+		}
+		if got := MouseClickAction(cfg.Int(KeySingleClickAction)); got != MouseClickActionHideOSC {
+			t.Fatalf("v1 singleClickAction = %v, want %v", got, MouseClickActionHideOSC)
+		}
+		if got := MouseClickAction(cfg.Int(KeyDoubleClickAction)); got != MouseClickActionPause {
+			t.Fatalf("v1 doubleClickAction = %v, want %v", got, MouseClickActionPause)
+		}
+	})
+
+	t.Run("preserves custom templates and explicit overrides back to %F-%n", func(t *testing.T) {
+		customFile := filepath.Join(t.TempDir(), "custom.json")
+		if err := os.WriteFile(customFile, []byte(`{"screenShotTemplate":"%F-%t"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		customCfg, err := OpenStore(customFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := customCfg.String(KeyScreenshotTemplate); got != "%F-%t" {
+			t.Fatalf("custom screenshot template = %q, want %%F-%%t", got)
+		}
+
+		explicitFile := filepath.Join(t.TempDir(), "explicit.json")
+		cfg, err := OpenStore(explicitFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Set(KeyScreenshotTemplate, "%F-%n"); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := OpenStore(explicitFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := reopened.String(KeyScreenshotTemplate); got != "%F-%n" {
+			t.Fatalf("reopened screenshot template = %q, want %%F-%%n", got)
 		}
 	})
 }
@@ -183,6 +312,7 @@ func TestPreferenceContracts(t *testing.T) {
 			{`"minimal"`, new(OSCPosition), "3", "minimal"},
 			{`"exact"`, new(SeekOption), "1", "exact"},
 			{`5`, new(MouseClickAction), "5", "abLoop"},
+			{`"contextMenu"`, new(MouseClickAction), "7", "contextMenu"},
 			{`"playbackSpeed"`, new(ScrollAction), "4", "playbackSpeed"},
 			{`"windowSize"`, new(PinchAction), "0", "windowSize"},
 			{`"iina"`, new(IINAAutoLoadAction), "2", "iina"},
@@ -324,4 +454,30 @@ func TestPreferenceContracts(t *testing.T) {
 			t.Fatalf("LUT path quoting: %q", lut.RawParamStr)
 		}
 	})
+}
+
+func TestLocalizedEnumsAndFilterPresets(t *testing.T) {
+	cases := []struct {
+		locale    string
+		themeDark string
+		cropLabel string
+	}{
+		{"en", "Dark", "Crop"},
+		{"zh-Hans", "深色", "裁剪"},
+		{"ja", "ダーク", "切り抜き"},
+		{"ko", "다크", "자르기"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.locale, func(t *testing.T) {
+			t.Setenv("MYGO_LOCALE", tc.locale)
+			if got := ThemeDark.Label(); got != tc.themeDark {
+				t.Errorf("ThemeDark.Label() = %q, want %q", got, tc.themeDark)
+			}
+			presets := FilterPresets(VideoFilters)
+			if len(presets) == 0 || presets[0].ID != "crop" || presets[0].Label != tc.cropLabel {
+				t.Errorf("FilterPresets(VideoFilters)[0] = %+v, want label %q", presets[0], tc.cropLabel)
+			}
+		})
+	}
 }

@@ -4,6 +4,7 @@ package player
 
 import (
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 func TestUserSeekingDoesNotShowStalePosition(t *testing.T) {
 	t.Run("user sees the latest seek target despite older position events", func(t *testing.T) {
 		// Given a running real libmpv client and a playback position of two seconds.
-		const path = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+		const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 		if _, err := os.Stat(path); err != nil {
 			t.Skip(err)
 		}

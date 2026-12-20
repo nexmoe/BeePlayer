@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -169,6 +170,9 @@ func (mc *MenuController) BindLifecycle() func() {
 			mc.Refresh()
 		}))
 	}
+	cleanups = append(cleanups, mygo.App.OnLocaleChanged(func(string) {
+		mc.Refresh()
+	}))
 
 	return func() {
 		activeMu.Lock()
@@ -192,8 +196,9 @@ func (mc *MenuController) BindLifecycle() func() {
 func menuState(s player.Snapshot) player.Snapshot {
 	return player.Snapshot{
 		State: s.State, CurrentURL: s.CurrentURL, IsNetworkResource: s.IsNetworkResource,
+		RecordingKind: s.RecordingKind, Shuffle: s.Shuffle,
 		Speed: s.Speed, Volume: s.Volume, Muted: s.Muted, AudioDelay: s.AudioDelay,
-		SubDelay: s.SubDelay, SubVisible: s.SubVisible,
+		SubDelay: s.SubDelay, SubVisible: s.SubVisible, SecondSubVisible: s.SecondSubVisible,
 		Aspect: s.Aspect, Crop: s.Crop, Rotation: s.Rotation, Deinterlace: s.Deinterlace, HWDec: s.HWDec,
 		LoopStatus: s.LoopStatus, FileLoop: s.FileLoop, PlaylistLoop: s.PlaylistLoop,
 		VideoTracks: s.VideoTracks, AudioTracks: s.AudioTracks, SubTracks: s.SubTracks, SecondSubTracks: s.SecondSubTracks,
@@ -250,13 +255,13 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 	}
 	snap, hasCore := mc.snapshotFor(core)
 
-	pauseLabel := "Pause"
+	pauseLabel := i18n.T("common.pause")
 	if snap.State == model.StatePaused || snap.State == model.StateIdle {
-		pauseLabel = "Play"
+		pauseLabel = i18n.T("common.play")
 	}
-	fsLabel := "Enter Full Screen"
+	fsLabel := i18n.T("menu.video.enterFullScreen")
 	if snap.IsFullScreen {
-		fsLabel = "Exit Full Screen"
+		fsLabel = i18n.T("menu.video.exitFullScreen")
 	}
 
 	return mygo.NewMenu([]*mygo.MenuItem{
@@ -272,7 +277,7 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 		},
 		{
 			ID:       "ctx.stop",
-			Label:    "Stop",
+			Label:    i18n.T("common.stop"),
 			Disabled: !hasCore,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if core != nil {
@@ -280,31 +285,32 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 				}
 			},
 		},
+		mc.buildRecordingMenu("ctx.recording", core, snap),
 		mygo.Separator(),
 		{
 			ID:      "ctx.videoTrack",
-			Label:   "Video Track",
+			Label:   i18n.T("menu.video.track"),
 			Submenu: mc.buildTrackSubmenu(core, model.TrackVideo, snap.VideoTracks, snap.VID, hasCore),
 		},
 		{
 			ID:      "ctx.audioTrack",
-			Label:   "Audio Track",
+			Label:   i18n.T("menu.audio.track"),
 			Submenu: mc.buildTrackSubmenu(core, model.TrackAudio, snap.AudioTracks, snap.AID, hasCore),
 		},
 		{
 			ID:      "ctx.subTrack",
-			Label:   "Subtitle Track",
-			Submenu: mc.buildTrackSubmenu(core, model.TrackSub, snap.SubTracks, snap.SID, hasCore),
+			Label:   i18n.T("menu.subtitles.track"),
+			Submenu: mc.buildTrackSubmenu(core, model.TrackSub, snap.SubTracks, visibleTrackID(snap.SID, snap.SubVisible), hasCore),
 		},
 		{
 			ID:      "ctx.chapters",
-			Label:   "Chapters",
+			Label:   i18n.T("menu.playback.chapters"),
 			Submenu: mc.buildChaptersSubmenu(core, snap, hasCore),
 		},
 		mygo.Separator(),
 		{
 			ID:       "ctx.screenshot",
-			Label:    "Take a Screenshot",
+			Label:    i18n.T("menu.playback.screenshot"),
 			Disabled: !hasCore,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if core != nil {
@@ -324,7 +330,7 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 		},
 		{
 			ID:       "ctx.pip",
-			Label:    "Picture in Picture",
+			Label:    i18n.T("menu.video.pip"),
 			Disabled: !hasCore,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if mc.deps.Actions.TogglePIP != nil && core != nil {
@@ -334,7 +340,7 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 		},
 		{
 			ID:       "ctx.musicMode",
-			Label:    "Music Mode",
+			Label:    i18n.T("menu.video.musicMode"),
 			Disabled: !hasCore,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if mc.deps.Actions.ToggleMusicMode != nil && core != nil {
@@ -345,7 +351,7 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:    "ctx.inspector",
-			Label: "Inspector",
+			Label: i18n.T("menu.window.inspector"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if mc.deps.Actions.OpenInspectorWindow != nil {
 					mc.deps.Actions.OpenInspectorWindow()
@@ -354,7 +360,7 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 		},
 		{
 			ID:    "ctx.settings",
-			Label: "Settings…",
+			Label: i18n.T("menu.app.settings"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				mc.openSettings("")
 			},
@@ -367,7 +373,7 @@ func (mc *MenuController) BuildDockMenu() *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{
 			ID:    "dock.open",
-			Label: "Open…",
+			Label: i18n.T("menu.file.open"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if mc.deps.Actions.OpenFileDialog != nil {
 					mc.deps.Actions.OpenFileDialog(false)
@@ -376,7 +382,7 @@ func (mc *MenuController) BuildDockMenu() *mygo.Menu {
 		},
 		{
 			ID:    "dock.openURL",
-			Label: "Open URL…",
+			Label: i18n.T("menu.file.openURL"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if mc.deps.Actions.OpenURLWindow != nil {
 					mc.deps.Actions.OpenURLWindow(false)
@@ -385,7 +391,7 @@ func (mc *MenuController) BuildDockMenu() *mygo.Menu {
 		},
 		{
 			ID:    "dock.newWindow",
-			Label: "New Window",
+			Label: i18n.T("menu.file.newWindow"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if mc.deps.Actions.NewWindow != nil {
 					mc.deps.Actions.NewWindow()
@@ -397,7 +403,7 @@ func (mc *MenuController) BuildDockMenu() *mygo.Menu {
 		mygo.Separator(),
 		{
 			ID:    "dock.history",
-			Label: "Playback History",
+			Label: i18n.T("menu.playback.history"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if mc.deps.Actions.OpenHistoryWindow != nil {
 					mc.deps.Actions.OpenHistoryWindow()
@@ -406,7 +412,7 @@ func (mc *MenuController) BuildDockMenu() *mygo.Menu {
 		},
 		{
 			ID:    "dock.settings",
-			Label: "Settings…",
+			Label: i18n.T("menu.app.settings"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				mc.openSettings("")
 			},
@@ -431,7 +437,7 @@ func (mc *MenuController) buildAppSubmenu() *mygo.MenuItem {
 		Submenu: []*mygo.MenuItem{
 			{
 				ID:    "app.about",
-				Label: "About BeePlayer",
+				Label: i18n.T("menu.app.about"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenAboutWindow != nil {
 						mc.deps.Actions.OpenAboutWindow()
@@ -440,7 +446,7 @@ func (mc *MenuController) buildAppSubmenu() *mygo.MenuItem {
 			},
 			{
 				ID:    "app.updates",
-				Label: "Check for Updates…",
+				Label: i18n.T("menu.app.updates"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.OnCheckForUpdates != nil {
 						mc.deps.OnCheckForUpdates()
@@ -450,7 +456,7 @@ func (mc *MenuController) buildAppSubmenu() *mygo.MenuItem {
 			mygo.Separator(),
 			{
 				ID:          "app.settings",
-				Label:       "Settings…",
+				Label:       i18n.T("menu.app.settings"),
 				Accelerator: "CmdOrCtrl+,",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					mc.openSettings("")
@@ -463,7 +469,7 @@ func (mc *MenuController) buildAppSubmenu() *mygo.MenuItem {
 			mygo.Separator(),
 			{
 				ID:          "app.quit",
-				Label:       "Quit BeePlayer",
+				Label:       i18n.T("menu.app.quit"),
 				Role:        mygo.RoleQuit,
 				Accelerator: "CmdOrCtrl+Q",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -484,11 +490,11 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 	}
 	return &mygo.MenuItem{
 		ID:    "menu.file",
-		Label: "File",
+		Label: i18n.T("menu.file"),
 		Submenu: []*mygo.MenuItem{
 			{
 				ID:          "file.open",
-				Label:       "Open…",
+				Label:       i18n.T("menu.file.open"),
 				Accelerator: "CmdOrCtrl+O",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenFileDialog != nil {
@@ -498,7 +504,7 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 			},
 			{
 				ID:          "file.openNewWindow",
-				Label:       "Open in New Window…",
+				Label:       i18n.T("menu.file.openNewWindow"),
 				Accelerator: "CmdOrCtrl+Alt+O",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenFileDialog != nil {
@@ -508,7 +514,7 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 			},
 			{
 				ID:          "file.openURL",
-				Label:       "Open URL…",
+				Label:       i18n.T("menu.file.openURL"),
 				Accelerator: "CmdOrCtrl+Shift+O",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenURLWindow != nil {
@@ -518,7 +524,7 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 			},
 			{
 				ID:          "file.openURLNewWindow",
-				Label:       "Open URL in New Window…",
+				Label:       i18n.T("menu.file.openURLNewWindow"),
 				Accelerator: "CmdOrCtrl+Alt+Shift+O",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenURLWindow != nil {
@@ -528,13 +534,13 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 			},
 			{
 				ID:      "file.openRecent",
-				Label:   "Open Recent",
+				Label:   i18n.T("menu.file.openRecent"),
 				Submenu: mc.buildOpenRecentSubmenu(),
 			},
 			mygo.Separator(),
 			{
 				ID:       "file.savePlaylist",
-				Label:    "Save Current Playlist…",
+				Label:    i18n.T("menu.file.savePlaylist"),
 				Disabled: !hasCore || len(snap.Playlist) == 0,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.SavePlaylistDialog != nil && core != nil {
@@ -544,7 +550,7 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 			},
 			{
 				ID:       "file.showInFinder",
-				Label:    "Show Current File in File Manager",
+				Label:    i18n.T("menu.file.showInFileManager"),
 				Disabled: !hasFile || snap.IsNetworkResource,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.ShowExternalFile != nil {
@@ -556,7 +562,7 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 			},
 			{
 				ID:       "file.deleteCurrentFile",
-				Label:    "Delete Current File",
+				Label:    i18n.T("menu.file.deleteCurrentFile"),
 				Disabled: !hasFile || snap.IsNetworkResource,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.DeleteCurrentFile != nil && core != nil {
@@ -569,7 +575,7 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 			mygo.Separator(),
 			{
 				ID:          "file.newWindow",
-				Label:       "New Window",
+				Label:       i18n.T("menu.file.newWindow"),
 				Accelerator: newWindowShortcut,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.NewWindow != nil {
@@ -581,7 +587,7 @@ func (mc *MenuController) buildFileMenu(core *player.Core, snap player.Snapshot,
 			},
 			{
 				ID:          "file.closeWindow",
-				Label:       "Close Window",
+				Label:       i18n.T("menu.file.closeWindow"),
 				Role:        mygo.RoleClose,
 				Accelerator: "CmdOrCtrl+W",
 			},
@@ -599,7 +605,7 @@ func (mc *MenuController) buildOpenRecentSubmenu() []*mygo.MenuItem {
 	}
 	if len(entries) == 0 {
 		return []*mygo.MenuItem{
-			{ID: "file.openRecent.empty", Label: "No Recent Items", Disabled: true},
+			{ID: "file.openRecent.empty", Label: i18n.T("menu.file.noRecentItems"), Disabled: true},
 		}
 	}
 	limit := min(len(entries), 15)
@@ -625,7 +631,7 @@ func (mc *MenuController) buildOpenRecentSubmenu() []*mygo.MenuItem {
 	}
 	items = append(items, mygo.Separator(), &mygo.MenuItem{
 		ID:    "file.openRecent.clear",
-		Label: "Clear Menu",
+		Label: i18n.T("menu.file.clearMenu"),
 		Click: func(*mygo.MenuItem, *mygo.Window) {
 			if mc.deps.History != nil {
 				_ = mc.deps.History.Clear()
@@ -636,16 +642,48 @@ func (mc *MenuController) buildOpenRecentSubmenu() []*mygo.MenuItem {
 	return items
 }
 
-func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snapshot, hasCore bool) *mygo.MenuItem {
-	pauseLabel := "Pause"
-	if snap.State == model.StatePaused || snap.State == model.StateIdle {
-		pauseLabel = "Play"
+func (mc *MenuController) buildRecordingMenu(id string, core *player.Core, snap player.Snapshot) *mygo.MenuItem {
+	available := core != nil && (snap.State == model.StatePlaying || snap.State == model.StatePaused)
+	entry := &mygo.MenuItem{ID: id, Label: i18n.T("menu.playback.recording"), Disabled: !available}
+	for _, option := range []struct {
+		kind  player.RecordKind
+		label string
+	}{
+		{player.RecordVideo, i18n.T("menu.playback.recordVideo")},
+		{player.RecordAudio, i18n.T("menu.playback.recordAudio")},
+		{player.RecordStream, i18n.T("menu.playback.recordStream")},
+		{player.RecordLive, i18n.T("menu.playback.recordLive")},
+	} {
+		active := snap.RecordingKind == option.kind
+		label := option.label
+		if active {
+			label = i18n.T("menu.playback.stopRecording")
+		}
+		entry.Submenu = append(entry.Submenu, &mygo.MenuItem{
+			ID: id + "." + string(option.kind), Label: label,
+			Type: mygo.MenuItemCheckbox, Checked: active,
+			Disabled: !available || (snap.RecordingKind != "" && !active),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if core != nil {
+					if _, _, err := core.ToggleRecording(option.kind); err != nil {
+						core.Info.EmitOSD(model.OSDMessage{Type: model.OSDCustom, Text: err.Error()})
+					}
+				}
+			},
+		})
 	}
-	exactSeek := config.SeekOption(mc.deps.Config.Int(config.KeyUseExactSeek)) == config.SeekOptionExact
+	return entry
+}
+
+func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snapshot, hasCore bool) *mygo.MenuItem {
+	pauseLabel := i18n.T("common.pause")
+	if snap.State == model.StatePaused || snap.State == model.StateIdle {
+		pauseLabel = i18n.T("common.play")
+	}
 
 	return &mygo.MenuItem{
 		ID:    "menu.playback",
-		Label: "Playback",
+		Label: i18n.T("menu.playback"),
 		Submenu: []*mygo.MenuItem{
 			{
 				ID:          "playback.togglePause",
@@ -660,7 +698,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.stop",
-				Label:       "Stop",
+				Label:       i18n.T("common.stop"),
 				Accelerator: "CmdOrCtrl+.",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -669,21 +707,22 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 					}
 				},
 			},
+			mc.buildRecordingMenu("playback.recording", core, snap),
 			mygo.Separator(),
 			{
 				ID:          "playback.stepForward",
-				Label:       "Step Forward 5s",
+				Label:       i18n.T("menu.playback.stepForward"),
 				Accelerator: "Right",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
-						_ = core.Seek(5, exactSeek)
+						_ = core.SeekBy(config.SeekStep(mc.deps.Config, config.KeySeekStepNormal))
 					}
 				},
 			},
 			{
 				ID:          "playback.nextFrame",
-				Label:       "Next Frame",
+				Label:       i18n.T("menu.playback.nextFrame"),
 				Accelerator: ".",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -694,18 +733,18 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.stepBackward",
-				Label:       "Step Backward 5s",
+				Label:       i18n.T("menu.playback.stepBackward"),
 				Accelerator: "Left",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
-						_ = core.Seek(-5, exactSeek)
+						_ = core.SeekBy(-config.SeekStep(mc.deps.Config, config.KeySeekStepNormal))
 					}
 				},
 			},
 			{
 				ID:          "playback.prevFrame",
-				Label:       "Previous Frame",
+				Label:       i18n.T("menu.playback.prevFrame"),
 				Accelerator: ",",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -716,7 +755,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:       "playback.jumpToBeginning",
-				Label:    "Jump to Beginning",
+				Label:    i18n.T("menu.playback.jumpToBeginning"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -726,7 +765,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.jumpTo",
-				Label:       "Jump to…",
+				Label:       i18n.T("menu.playback.jumpTo"),
 				Accelerator: "CmdOrCtrl+J",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -738,12 +777,12 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			mygo.Separator(),
 			{
 				ID:       "playback.speedIndicator",
-				Label:    fmt.Sprintf("Speed: %.2fx", snap.Speed),
+				Label:    i18n.Tf("menu.playback.speedIndicator", map[string]any{"speed": fmt.Sprintf("%.2f", snap.Speed)}),
 				Disabled: true,
 			},
 			{
 				ID:          "playback.speedUp",
-				Label:       "Speed Up",
+				Label:       i18n.T("menu.playback.speedUp"),
 				Accelerator: "CmdOrCtrl+]",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -754,7 +793,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.speedUpSlightly",
-				Label:       "Speed Up Slightly",
+				Label:       i18n.T("menu.playback.speedUpSlightly"),
 				Accelerator: "CmdOrCtrl+Alt+]",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -765,7 +804,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.speedDown",
-				Label:       "Speed Down",
+				Label:       i18n.T("menu.playback.speedDown"),
 				Accelerator: "CmdOrCtrl+[",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -776,7 +815,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.speedDownSlightly",
-				Label:       "Speed Down Slightly",
+				Label:       i18n.T("menu.playback.speedDownSlightly"),
 				Accelerator: "CmdOrCtrl+Alt+[",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -787,7 +826,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.speedReset",
-				Label:       "Reset Speed",
+				Label:       i18n.T("menu.playback.speedReset"),
 				Accelerator: "CmdOrCtrl+\\",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -799,7 +838,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			mygo.Separator(),
 			{
 				ID:          "playback.screenshot",
-				Label:       "Take a Screenshot",
+				Label:       i18n.T("menu.playback.screenshot"),
 				Accelerator: "CmdOrCtrl+S",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -810,7 +849,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.advancedScreenshot",
-				Label:       "Advanced Screenshot (Video Only)",
+				Label:       i18n.T("menu.playback.advancedScreenshot"),
 				Accelerator: "CmdOrCtrl+Alt+S",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -821,7 +860,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:    "playback.gotoScreenshotFolder",
-				Label: "Go to Screenshot Folder",
+				Label: i18n.T("menu.playback.gotoScreenshotFolder"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.OnOpenScreenshotFolder != nil {
 						mc.deps.OnOpenScreenshotFolder()
@@ -833,7 +872,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			mygo.Separator(),
 			{
 				ID:          "playback.abLoop",
-				Label:       "A-B Loop",
+				Label:       i18n.T("menu.playback.abLoop"),
 				Type:        mygo.MenuItemCheckbox,
 				Checked:     snap.LoopStatus != model.LoopCleared,
 				Accelerator: "CmdOrCtrl+L",
@@ -846,7 +885,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.fileLoop",
-				Label:       "File Loop",
+				Label:       i18n.T("menu.playback.fileLoop"),
 				Type:        mygo.MenuItemCheckbox,
 				Checked:     snap.FileLoop,
 				Accelerator: "CmdOrCtrl+Shift+L",
@@ -859,8 +898,18 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			mygo.Separator(),
 			{
+				ID:       "playback.transcriptPanel",
+				Label:    i18n.T("menu.playback.transcriptPanel"),
+				Disabled: !hasCore,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if mc.deps.Actions.ToggleSidebar != nil && core != nil {
+						mc.deps.Actions.ToggleSidebar(core, bui.SidebarTranscript)
+					}
+				},
+			},
+			{
 				ID:          "playback.playlistPanel",
-				Label:       "Playlist Panel",
+				Label:       i18n.T("menu.playback.playlistPanel"),
 				Accelerator: "CmdOrCtrl+Shift+P",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -871,12 +920,12 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:      "playback.playlist",
-				Label:   "Playlist",
+				Label:   i18n.T("menu.playback.playlist"),
 				Submenu: mc.buildPlaylistSubmenu(core, snap, hasCore),
 			},
 			{
 				ID:       "playback.playlistLoop",
-				Label:    "Playlist Loop",
+				Label:    i18n.T("menu.playback.playlistLoop"),
 				Type:     mygo.MenuItemCheckbox,
 				Checked:  snap.PlaylistLoop,
 				Disabled: !hasCore,
@@ -888,7 +937,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.nextMedia",
-				Label:       "Next Media",
+				Label:       i18n.T("menu.playback.nextMedia"),
 				Accelerator: "CmdOrCtrl+Right",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -899,7 +948,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:          "playback.prevMedia",
-				Label:       "Previous Media",
+				Label:       i18n.T("menu.playback.prevMedia"),
 				Accelerator: "CmdOrCtrl+Left",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -911,7 +960,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			mygo.Separator(),
 			{
 				ID:          "playback.chaptersPanel",
-				Label:       "Chapters Panel",
+				Label:       i18n.T("menu.playback.chaptersPanel"),
 				Accelerator: "CmdOrCtrl+Shift+C",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -922,12 +971,12 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:      "playback.chapters",
-				Label:   "Chapters",
+				Label:   i18n.T("menu.playback.chapters"),
 				Submenu: mc.buildChaptersSubmenu(core, snap, hasCore),
 			},
 			{
 				ID:       "playback.nextChapter",
-				Label:    "Next Chapter",
+				Label:    i18n.T("menu.playback.nextChapter"),
 				Disabled: !hasCore || len(snap.Chapters) == 0,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -937,7 +986,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			},
 			{
 				ID:       "playback.prevChapter",
-				Label:    "Previous Chapter",
+				Label:    i18n.T("menu.playback.prevChapter"),
 				Disabled: !hasCore || len(snap.Chapters) == 0,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -948,7 +997,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			mygo.Separator(),
 			{
 				ID:          "playback.history",
-				Label:       "Playback History",
+				Label:       i18n.T("menu.playback.history"),
 				Accelerator: "CmdOrCtrl+H",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenHistoryWindow != nil {
@@ -962,7 +1011,7 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 
 func (mc *MenuController) buildPlaylistSubmenu(core *player.Core, snap player.Snapshot, hasCore bool) []*mygo.MenuItem {
 	if !hasCore || len(snap.Playlist) == 0 {
-		return []*mygo.MenuItem{{ID: "playback.playlist.empty", Label: "<Empty>", Disabled: true}}
+		return []*mygo.MenuItem{{ID: "playback.playlist.empty", Label: i18n.T("common.emptyAngle"), Disabled: true}}
 	}
 	items := make([]*mygo.MenuItem, 0, len(snap.Playlist))
 	for i, p := range snap.Playlist {
@@ -989,14 +1038,14 @@ func (mc *MenuController) buildPlaylistSubmenu(core *player.Core, snap player.Sn
 
 func (mc *MenuController) buildChaptersSubmenu(core *player.Core, snap player.Snapshot, hasCore bool) []*mygo.MenuItem {
 	if !hasCore || len(snap.Chapters) == 0 {
-		return []*mygo.MenuItem{{ID: "playback.chapters.empty", Label: "<No Chapters>", Disabled: true}}
+		return []*mygo.MenuItem{{ID: "playback.chapters.empty", Label: i18n.T("menu.playback.noChaptersAngle"), Disabled: true}}
 	}
 	items := make([]*mygo.MenuItem, 0, len(snap.Chapters))
 	for i, ch := range snap.Chapters {
 		idx := i
 		title := ch.Title
 		if title == "" {
-			title = fmt.Sprintf("Chapter %d", i+1)
+			title = i18n.Tf("player.chapterNumber", map[string]any{"index": i + 1})
 		}
 		label := fmt.Sprintf("%s – %s", model.FormatVideoTime(ch.Time, false), title)
 		items = append(items, &mygo.MenuItem{
@@ -1015,26 +1064,26 @@ func (mc *MenuController) buildChaptersSubmenu(core *player.Core, snap player.Sn
 }
 
 func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot, hasCore bool) *mygo.MenuItem {
-	fsLabel := "Enter Full Screen"
+	fsLabel := i18n.T("menu.video.enterFullScreen")
 	if snap.IsFullScreen {
-		fsLabel = "Exit Full Screen"
+		fsLabel = i18n.T("menu.video.exitFullScreen")
 	}
-	pipLabel := "Enter Picture in Picture"
+	pipLabel := i18n.T("menu.video.enterPIP")
 	if snap.PIPStatus == platform.PIPInPIP {
-		pipLabel = "Exit Picture in Picture"
+		pipLabel = i18n.T("menu.video.exitPIP")
 	}
-	musicLabel := "Switch to Music Mode"
+	musicLabel := i18n.T("menu.video.enterMusicMode")
 	if snap.InMiniPlayer {
-		musicLabel = "Exit Music Mode"
+		musicLabel = i18n.T("menu.video.exitMusicMode")
 	}
 
 	return &mygo.MenuItem{
 		ID:    "menu.video",
-		Label: "Video",
+		Label: i18n.T("menu.video"),
 		Submenu: []*mygo.MenuItem{
 			{
 				ID:          "video.quickSettings",
-				Label:       "Quick Settings Panel",
+				Label:       i18n.T("menu.video.quickSettings"),
 				Accelerator: "CmdOrCtrl+Shift+V",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1045,34 +1094,34 @@ func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:      "video.track",
-				Label:   "Video Track",
+				Label:   i18n.T("menu.video.track"),
 				Submenu: mc.buildTrackSubmenu(core, model.TrackVideo, snap.VideoTracks, snap.VID, hasCore),
 			},
 			mygo.Separator(),
 			{
 				ID:      "video.aspect",
-				Label:   "Aspect Ratio",
+				Label:   i18n.T("menu.video.aspect"),
 				Submenu: mc.buildAspectSubmenu(core, snap, hasCore),
 			},
 			{
 				ID:      "video.crop",
-				Label:   "Crop",
+				Label:   i18n.T("menu.video.crop"),
 				Submenu: mc.buildCropSubmenu(core, snap, hasCore),
 			},
 			{
 				ID:      "video.rotation",
-				Label:   "Rotation",
+				Label:   i18n.T("menu.video.rotation"),
 				Submenu: mc.buildRotationSubmenu(core, snap, hasCore),
 			},
 			{
 				ID:      "video.flip",
-				Label:   "Flip",
+				Label:   i18n.T("menu.video.flip"),
 				Submenu: mc.buildFlipSubmenu(core, snap, hasCore),
 			},
 			mygo.Separator(),
 			{
 				ID:       "video.deinterlace",
-				Label:    "Deinterlace",
+				Label:    i18n.T("menu.video.deinterlace"),
 				Type:     mygo.MenuItemCheckbox,
 				Checked:  snap.Deinterlace,
 				Disabled: !hasCore,
@@ -1084,7 +1133,7 @@ func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:       "video.hwdec",
-				Label:    "Hardware Decoding",
+				Label:    i18n.T("menu.video.hwdec"),
 				Type:     mygo.MenuItemCheckbox,
 				Checked:  snap.HWDec != "" && snap.HWDec != "no",
 				Disabled: !hasCore,
@@ -1097,7 +1146,7 @@ func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot
 			mygo.Separator(),
 			{
 				ID:          "video.halfSize",
-				Label:       "Half Size",
+				Label:       i18n.T("menu.video.halfSize"),
 				Accelerator: "CmdOrCtrl+0",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1108,7 +1157,7 @@ func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:          "video.normalSize",
-				Label:       "Normal Size",
+				Label:       i18n.T("menu.video.normalSize"),
 				Accelerator: "CmdOrCtrl+1",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1119,7 +1168,7 @@ func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:          "video.doubleSize",
-				Label:       "Double Size",
+				Label:       i18n.T("menu.video.doubleSize"),
 				Accelerator: "CmdOrCtrl+2",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1130,7 +1179,7 @@ func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:          "video.fitToScreen",
-				Label:       "Fit to Screen",
+				Label:       i18n.T("menu.video.fitToScreen"),
 				Accelerator: "CmdOrCtrl+3",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1164,7 +1213,7 @@ func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:          "video.floatOnTop",
-				Label:       "Float on Top",
+				Label:       i18n.T("menu.video.floatOnTop"),
 				Type:        mygo.MenuItemCheckbox,
 				Checked:     snap.IsOnTop,
 				Accelerator: "CmdOrCtrl+T",
@@ -1189,7 +1238,7 @@ func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot
 			mygo.Separator(),
 			{
 				ID:          "video.filters",
-				Label:       "Video Filters…",
+				Label:       i18n.T("menu.video.filters"),
 				Accelerator: "CmdOrCtrl+Shift+F",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenVideoFilterWindow != nil {
@@ -1199,7 +1248,7 @@ func (mc *MenuController) buildVideoMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:      "video.savedFilters",
-				Label:   "Saved Video Filters",
+				Label:   i18n.T("menu.video.savedFilters"),
 				Submenu: mc.buildSavedFiltersSubmenu(core, true, snap.VideoFilters, hasCore),
 			},
 		},
@@ -1214,7 +1263,7 @@ func (mc *MenuController) buildAspectSubmenu(core *player.Core, snap player.Snap
 	items := []*mygo.MenuItem{
 		{
 			ID:       "video.aspect.default",
-			Label:    "Default",
+			Label:    i18n.T("common.default"),
 			Type:     mygo.MenuItemRadio,
 			Checked:  cur == "Default",
 			Disabled: !hasCore,
@@ -1251,7 +1300,7 @@ func (mc *MenuController) buildCropSubmenu(core *player.Core, snap player.Snapsh
 	items := []*mygo.MenuItem{
 		{
 			ID:       "video.crop.none",
-			Label:    "None",
+			Label:    i18n.T("common.none"),
 			Type:     mygo.MenuItemRadio,
 			Checked:  cur == "None",
 			Disabled: !hasCore,
@@ -1279,7 +1328,7 @@ func (mc *MenuController) buildCropSubmenu(core *player.Core, snap player.Snapsh
 	}
 	items = append(items, mygo.Separator(), &mygo.MenuItem{
 		ID:       "video.crop.interactive",
-		Label:    "Interactive Crop…",
+		Label:    i18n.T("menu.video.interactiveCrop"),
 		Disabled: !hasCore,
 		Click: func(*mygo.MenuItem, *mygo.Window) {
 			if mc.deps.Actions.EnterInteractiveCrop != nil && core != nil {
@@ -1316,7 +1365,7 @@ func (mc *MenuController) buildFlipSubmenu(core *player.Core, snap player.Snapsh
 	return []*mygo.MenuItem{
 		{
 			ID:       "video.flip.horizontal",
-			Label:    "Flip Horizontal (Mirror)",
+			Label:    i18n.T("menu.video.flipHorizontal"),
 			Type:     mygo.MenuItemCheckbox,
 			Checked:  hasHFlip,
 			Disabled: !hasCore,
@@ -1328,7 +1377,7 @@ func (mc *MenuController) buildFlipSubmenu(core *player.Core, snap player.Snapsh
 		},
 		{
 			ID:       "video.flip.vertical",
-			Label:    "Flip Vertical",
+			Label:    i18n.T("menu.video.flipVertical"),
 			Type:     mygo.MenuItemCheckbox,
 			Checked:  hasVFlip,
 			Disabled: !hasCore,
@@ -1351,17 +1400,18 @@ func hasActiveFilter(filters []model.Filter, name string) bool {
 }
 
 func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot, hasCore bool) *mygo.MenuItem {
-	volLabel := fmt.Sprintf("Volume: %.0f%%", snap.Volume)
+	volStr := fmt.Sprintf("%.0f", snap.Volume)
+	volLabel := i18n.Tf("menu.audio.volumeIndicator", map[string]any{"volume": volStr})
 	if snap.Muted {
-		volLabel += " (Muted)"
+		volLabel = i18n.Tf("menu.audio.volumeMutedIndicator", map[string]any{"volume": volStr})
 	}
 	return &mygo.MenuItem{
 		ID:    "menu.audio",
-		Label: "Audio",
+		Label: i18n.T("menu.audio"),
 		Submenu: []*mygo.MenuItem{
 			{
 				ID:          "audio.quickSettings",
-				Label:       "Quick Settings Panel",
+				Label:       i18n.T("menu.video.quickSettings"),
 				Accelerator: "CmdOrCtrl+Shift+A",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1372,12 +1422,12 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:      "audio.track",
-				Label:   "Audio Track",
+				Label:   i18n.T("menu.audio.track"),
 				Submenu: mc.buildTrackSubmenu(core, model.TrackAudio, snap.AudioTracks, snap.AID, hasCore),
 			},
 			{
 				ID:       "audio.loadExternal",
-				Label:    "Load External Audio Track…",
+				Label:    i18n.T("menu.audio.loadExternal"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.LoadExternalAudDialog != nil && core != nil {
@@ -1393,7 +1443,7 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:          "audio.volumeUp",
-				Label:       "Volume +5%",
+				Label:       i18n.T("menu.audio.volumeUp"),
 				Accelerator: "Up",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1404,7 +1454,7 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:          "audio.volumeDown",
-				Label:       "Volume -5%",
+				Label:       i18n.T("menu.audio.volumeDown"),
 				Accelerator: "Down",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1415,7 +1465,7 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:          "audio.mute",
-				Label:       "Mute",
+				Label:       i18n.T("menu.audio.mute"),
 				Type:        mygo.MenuItemCheckbox,
 				Checked:     snap.Muted,
 				Accelerator: "M",
@@ -1429,12 +1479,12 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 			mygo.Separator(),
 			{
 				ID:       "audio.delayIndicator",
-				Label:    fmt.Sprintf("Audio Delay: %+.2fs", snap.AudioDelay),
+				Label:    i18n.Tf("menu.audio.delayIndicator", map[string]any{"delay": fmt.Sprintf("%+.2f", snap.AudioDelay)}),
 				Disabled: true,
 			},
 			{
 				ID:       "audio.delayUp",
-				Label:    "Audio Delay +0.5s",
+				Label:    i18n.T("menu.audio.delayUp"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -1444,7 +1494,7 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:       "audio.delayDown",
-				Label:    "Audio Delay -0.5s",
+				Label:    i18n.T("menu.audio.delayDown"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -1454,7 +1504,7 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:       "audio.delayReset",
-				Label:    "Reset Audio Delay",
+				Label:    i18n.T("menu.audio.delayReset"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -1465,13 +1515,13 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 			mygo.Separator(),
 			{
 				ID:      "audio.device",
-				Label:   "Audio Device",
+				Label:   i18n.T("menu.audio.device"),
 				Submenu: mc.buildAudioDeviceSubmenu(core, snap, hasCore),
 			},
 			mygo.Separator(),
 			{
 				ID:    "audio.filters",
-				Label: "Audio Filters…",
+				Label: i18n.T("menu.audio.filters"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenAudioFilterWindow != nil {
 						mc.deps.Actions.OpenAudioFilterWindow()
@@ -1480,7 +1530,7 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 			},
 			{
 				ID:      "audio.savedFilters",
-				Label:   "Saved Audio Filters",
+				Label:   i18n.T("menu.audio.savedFilters"),
 				Submenu: mc.buildSavedFiltersSubmenu(core, false, snap.AudioFilters, hasCore),
 			},
 		},
@@ -1490,7 +1540,7 @@ func (mc *MenuController) buildAudioMenu(core *player.Core, snap player.Snapshot
 func (mc *MenuController) buildAudioDeviceSubmenu(core *player.Core, snap player.Snapshot, hasCore bool) []*mygo.MenuItem {
 	devices := snap.AudioDevices
 	if len(devices) == 0 {
-		devices = []model.AudioDevice{{Name: "auto", Desc: "Autoselect device"}}
+		devices = []model.AudioDevice{{Name: "auto", Desc: i18n.T("menu.audio.autoselectDevice")}}
 	}
 	cur := snap.CurrentAudioDevice
 	if cur == "" {
@@ -1503,7 +1553,9 @@ func (mc *MenuController) buildAudioDeviceSubmenu(core *player.Core, snap player
 	for i, dev := range devices {
 		d := dev
 		label := d.Desc
-		if label == "" {
+		if d.Name == "auto" && (label == "" || label == "Autoselect device") {
+			label = i18n.T("menu.audio.autoselectDevice")
+		} else if label == "" {
 			label = d.Name
 		}
 		items = append(items, &mygo.MenuItem{
@@ -1523,9 +1575,9 @@ func (mc *MenuController) buildAudioDeviceSubmenu(core *player.Core, snap player
 }
 
 func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snapshot, hasCore bool) *mygo.MenuItem {
-	hideLabel := "Hide Subtitles"
+	hideLabel := i18n.T("menu.subtitles.hide")
 	if !snap.SubVisible {
-		hideLabel = "Show Subtitles"
+		hideLabel = i18n.T("menu.subtitles.show")
 	}
 	secondTracks := snap.SecondSubTracks
 	if len(secondTracks) == 0 {
@@ -1539,11 +1591,11 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 
 	return &mygo.MenuItem{
 		ID:    "menu.subtitles",
-		Label: "Subtitles",
+		Label: i18n.T("menu.subtitles"),
 		Submenu: []*mygo.MenuItem{
 			{
 				ID:          "sub.quickSettings",
-				Label:       "Quick Settings Panel",
+				Label:       i18n.T("menu.video.quickSettings"),
 				Accelerator: "CmdOrCtrl+Shift+S",
 				Disabled:    !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -1554,13 +1606,13 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			},
 			{
 				ID:      "sub.track",
-				Label:   "Subtitle Track",
-				Submenu: mc.buildTrackSubmenu(core, model.TrackSub, snap.SubTracks, snap.SID, hasCore),
+				Label:   i18n.T("menu.subtitles.track"),
+				Submenu: mc.buildTrackSubmenu(core, model.TrackSub, snap.SubTracks, visibleTrackID(snap.SID, snap.SubVisible), hasCore),
 			},
 			{
 				ID:      "sub.secondTrack",
-				Label:   "Second Subtitle Track",
-				Submenu: mc.buildTrackSubmenu(core, model.TrackSecondSub, secondTracks, snap.SecondSID, hasCore),
+				Label:   i18n.T("menu.subtitles.secondTrack"),
+				Submenu: mc.buildTrackSubmenu(core, model.TrackSecondSub, secondTracks, visibleTrackID(snap.SecondSID, snap.SecondSubVisible), hasCore),
 			},
 			{
 				ID:       "sub.toggleVisible",
@@ -1576,7 +1628,7 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			},
 			{
 				ID:       "sub.loadExternal",
-				Label:    "Load External Subtitle…",
+				Label:    i18n.T("menu.subtitles.loadExternal"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.LoadExternalSubDialog != nil && core != nil {
@@ -1587,7 +1639,7 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			mygo.Separator(),
 			{
 				ID:       "sub.findOnline",
-				Label:    fmt.Sprintf("Find Online Subtitles (%s)…", providerName),
+				Label:    i18n.Tf("menu.subtitles.findOnline", map[string]any{"provider": providerName}),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.ShowOnlineSubChooser != nil && core != nil {
@@ -1597,23 +1649,23 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			},
 			{
 				ID:      "sub.onlineSource",
-				Label:   "Online Subtitle Source",
+				Label:   i18n.T("menu.subtitles.onlineSource"),
 				Submenu: mc.buildOnlineSubSourceSubmenu(providerID),
 			},
 			{
 				ID:      "sub.encoding",
-				Label:   "Encoding",
+				Label:   i18n.T("menu.subtitles.encoding"),
 				Submenu: mc.buildEncodingSubmenu(core),
 			},
 			mygo.Separator(),
 			{
 				ID:       "sub.delayIndicator",
-				Label:    fmt.Sprintf("Subtitle Delay: %+.2fs", snap.SubDelay),
+				Label:    i18n.Tf("menu.subtitles.delayIndicator", map[string]any{"delay": fmt.Sprintf("%+.2f", snap.SubDelay)}),
 				Disabled: true,
 			},
 			{
 				ID:       "sub.delayUp",
-				Label:    "Subtitle Delay +0.5s",
+				Label:    i18n.T("menu.subtitles.delayUp"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -1623,7 +1675,7 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			},
 			{
 				ID:       "sub.delayDown",
-				Label:    "Subtitle Delay -0.5s",
+				Label:    i18n.T("menu.subtitles.delayDown"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -1633,7 +1685,7 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			},
 			{
 				ID:       "sub.delayReset",
-				Label:    "Reset Subtitle Delay",
+				Label:    i18n.T("menu.subtitles.delayReset"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -1644,7 +1696,7 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			mygo.Separator(),
 			{
 				ID:       "sub.scaleUp",
-				Label:    "Scale Larger",
+				Label:    i18n.T("menu.subtitles.scaleUp"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -1654,7 +1706,7 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			},
 			{
 				ID:       "sub.scaleDown",
-				Label:    "Scale Smaller",
+				Label:    i18n.T("menu.subtitles.scaleDown"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -1664,7 +1716,7 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			},
 			{
 				ID:       "sub.scaleReset",
-				Label:    "Reset Scale",
+				Label:    i18n.T("menu.subtitles.scaleReset"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
@@ -1674,7 +1726,7 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			},
 			{
 				ID:       "sub.font",
-				Label:    "Font…",
+				Label:    i18n.T("menu.subtitles.font"),
 				Disabled: !hasCore,
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.OnSubFontDialog != nil && core != nil {
@@ -1775,12 +1827,19 @@ func (mc *MenuController) buildEncodingSubmenu(core *player.Core) []*mygo.MenuIt
 	return items
 }
 
+func visibleTrackID(id int, visible bool) int {
+	if !visible {
+		return 0
+	}
+	return id
+}
+
 func (mc *MenuController) buildTrackSubmenu(core *player.Core, kind model.TrackType, tracks []model.Track, selectedID int, hasCore bool) []*mygo.MenuItem {
 	prefix := fmt.Sprintf("track.%s", kind)
 	items := []*mygo.MenuItem{
 		{
 			ID:       prefix + ".none",
-			Label:    "<None>",
+			Label:    i18n.T("common.noneAngle"),
 			Type:     mygo.MenuItemRadio,
 			Checked:  selectedID <= 0,
 			Disabled: !hasCore,
@@ -1821,7 +1880,7 @@ func (mc *MenuController) buildSavedFiltersSubmenu(core *player.Core, video bool
 		saved, _ = mc.deps.Filters.List(kind)
 	}
 	if len(saved) == 0 {
-		return []*mygo.MenuItem{{ID: prefix + ".empty", Label: "<No Saved Filters>", Disabled: true}}
+		return []*mygo.MenuItem{{ID: prefix + ".empty", Label: i18n.T("menu.video.noSavedFiltersAngle"), Disabled: true}}
 	}
 	items := make([]*mygo.MenuItem, 0, len(saved))
 	for i, sf := range saved {
@@ -1877,14 +1936,14 @@ func (mc *MenuController) buildPluginMenu(core *player.Core) *mygo.MenuItem {
 	items := []*mygo.MenuItem{
 		{
 			ID:    "plugin.manage",
-			Label: "Manage Plugins…",
+			Label: i18n.T("menu.plugin.manage"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				mc.openSettings("plugin")
 			},
 		},
 		{
 			ID:       "plugin.panel",
-			Label:    "Plugins Panel",
+			Label:    i18n.T("menu.plugin.panel"),
 			Disabled: core == nil,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if mc.deps.Actions.ToggleSidebar != nil && core != nil {
@@ -1966,19 +2025,19 @@ func (mc *MenuController) buildPluginMenu(core *player.Core) *mygo.MenuItem {
 		})
 	}
 	if len(devItems) == 0 {
-		devItems = []*mygo.MenuItem{{ID: "plugin.devtool.empty", Label: "<No Active Plugins>", Disabled: true}}
+		devItems = []*mygo.MenuItem{{ID: "plugin.devtool.empty", Label: i18n.T("menu.plugin.noActivePluginsAngle"), Disabled: true}}
 	}
 
 	items = append(items,
 		mygo.Separator(),
 		&mygo.MenuItem{
 			ID:      "plugin.devtool",
-			Label:   "Developer Tool",
+			Label:   i18n.T("menu.plugin.devTool"),
 			Submenu: devItems,
 		},
 		&mygo.MenuItem{
 			ID:       "plugin.reloadAll",
-			Label:    "Reload All Plugins",
+			Label:    i18n.T("menu.plugin.reloadAll"),
 			Disabled: mc.deps.Plugins == nil,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if mc.deps.Plugins == nil {
@@ -1996,7 +2055,7 @@ func (mc *MenuController) buildPluginMenu(core *player.Core) *mygo.MenuItem {
 
 	return &mygo.MenuItem{
 		ID:      "menu.plugin",
-		Label:   "Plugin",
+		Label:   i18n.T("menu.plugin"),
 		Submenu: items,
 	}
 }
@@ -2036,14 +2095,14 @@ func convertPluginMenuItems(prefix string, src []plugin.MenuItem) []*mygo.MenuIt
 func (mc *MenuController) buildWindowMenu() *mygo.MenuItem {
 	return &mygo.MenuItem{
 		ID:    "menu.window",
-		Label: "Window",
+		Label: i18n.T("menu.window"),
 		Submenu: []*mygo.MenuItem{
 			{ID: "window.minimize", Role: mygo.RoleMinimize},
 			{ID: "window.zoom", Role: mygo.RoleZoom},
 			mygo.Separator(),
 			{
 				ID:          "window.inspector",
-				Label:       "Inspector",
+				Label:       i18n.T("menu.window.inspector"),
 				Accelerator: "CmdOrCtrl+I",
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenInspectorWindow != nil {
@@ -2053,7 +2112,7 @@ func (mc *MenuController) buildWindowMenu() *mygo.MenuItem {
 			},
 			{
 				ID:    "window.log",
-				Label: "Log Window",
+				Label: i18n.T("menu.window.log"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenLogWindow != nil {
 						mc.deps.Actions.OpenLogWindow()
@@ -2062,7 +2121,7 @@ func (mc *MenuController) buildWindowMenu() *mygo.MenuItem {
 			},
 			{
 				ID:    "window.welcome",
-				Label: "Welcome Window",
+				Label: i18n.T("menu.window.welcome"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenInitialWindow != nil {
 						mc.deps.Actions.OpenInitialWindow()
@@ -2078,11 +2137,11 @@ func (mc *MenuController) buildWindowMenu() *mygo.MenuItem {
 func (mc *MenuController) buildHelpMenu() *mygo.MenuItem {
 	return &mygo.MenuItem{
 		ID:    "menu.help",
-		Label: "Help",
+		Label: i18n.T("menu.help"),
 		Submenu: []*mygo.MenuItem{
 			{
 				ID:    "help.guide",
-				Label: "BeePlayer Highlights & Guide",
+				Label: i18n.T("menu.help.guide"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenGuideWindow != nil {
 						mc.deps.Actions.OpenGuideWindow()
@@ -2091,7 +2150,7 @@ func (mc *MenuController) buildHelpMenu() *mygo.MenuItem {
 			},
 			{
 				ID:    "help.about",
-				Label: "About BeePlayer",
+				Label: i18n.T("menu.app.about"),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if mc.deps.Actions.OpenAboutWindow != nil {
 						mc.deps.Actions.OpenAboutWindow()

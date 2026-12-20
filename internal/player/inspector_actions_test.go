@@ -33,9 +33,9 @@ func TestUserRunsIINAPlaybackBindings(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("requires native libmpv on macOS")
 	}
-	const library = "/Applications/IINA.app/Contents/Frameworks/libmpv.2.dylib"
+	const library = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
 	if _, err := os.Stat(library); err != nil {
-		t.Skip("IINA libmpv unavailable")
+		t.Skip("BeePlayer libmpv unavailable")
 	}
 	lib, err := mpv.LoadLibrary(library)
 	if err != nil {

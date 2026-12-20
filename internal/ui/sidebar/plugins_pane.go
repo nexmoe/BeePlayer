@@ -1,11 +1,11 @@
 package sidebar
 
 import (
-	"fmt"
 	"sort"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
 
@@ -22,7 +22,7 @@ func (c *Controller) sidebarPluginsSorted() []*plugin.ManagedPlugin {
 
 func (c *Controller) renderPluginsPane() {
 	ui.Column().
-		Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Stretch)).
+		Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).
 		Children(func() {
 			ui.Dynamic(func() {
 				_ = c.webViewRev.Get()
@@ -30,11 +30,11 @@ func (c *Controller) renderPluginsPane() {
 				tk := c.tokensTracked()
 				if len(list) == 0 {
 					ui.Column().
-						Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(8)).
+						Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).
 						Children(func() {
-							ui.Icon(sbIcon("plugins")).Style(s.Width(28), s.Height(28), s.TextColor(tk.textMuted))
-							ui.Text("No plugin sidebar tabs active").
-								Style(s.FontSize(12.5), s.TextColor(tk.textMuted))
+							ui.Icon(sbIcon("plugins")).Style(s.Width(26), s.Height(26), s.TextColor(tk.textMuted))
+							ui.Text(i18n.T("sidebar.noPluginTabs")).
+								Style(s.FontSize(13), s.TextColor(tk.textSecondary))
 						})
 					return
 				}
@@ -51,11 +51,18 @@ func (c *Controller) renderPluginsPane() {
 					currentID = list[0].Manifest.Identifier
 				}
 
-				// Plugin tab switcher + DevTool shortcut
+				// Clean flat plugin switcher + outline DevTool shortcut.
 				ui.Row().
-					Style(s.Padding(4, 12, 8, 12), s.Gap(6), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(tk.hairline)).
+					Style(
+						s.Padding(10, 16),
+						s.Gap(6),
+						s.Align(s.Center),
+						s.NoShrink(true),
+						s.BorderWidth(0, 0, 1, 0),
+						s.BorderColor(tk.hairline),
+					).
 					Children(func() {
-						ui.Row().Style(s.Grow(1), s.Gap(4), s.Overflow(s.ScrollX)).Children(func() {
+						ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Overflow(s.ScrollX)).Children(func() {
 							for _, mp := range list {
 								id := mp.Manifest.Identifier
 								tabName := mp.Manifest.SidebarTab["name"]
@@ -66,39 +73,43 @@ func (c *Controller) renderPluginsPane() {
 								ui.ButtonBase().
 									Label(tabName).
 									Style(s.Of(
-										s.Padding(5, 10),
-										s.Radius(7),
+										s.Height(28),
+										s.Padding(0, 10),
+										s.Radius(6),
+										s.BorderWidth(1),
+										s.Align(s.Center),
+										s.Justify(s.Center),
 										s.Cursor(s.CursorPointer),
 										ui.Animate(controlPressTransition),
 										s.Pressed(s.Scale(0.96)),
-										s.When(active, s.Background(tk.accent), s.TextColor(tk.accentText)),
-										s.When(!active, s.Background(tk.segBg), s.TextColor(tk.textPrimary), s.Hover(s.Background(tk.segHoverBg))),
+										s.When(active, s.Background(tk.accent.Alpha(0.12)), s.BorderColor(tk.accent.Alpha(0.45)), s.TextColor(tk.textPrimary)),
+										s.When(!active, s.Background(s.Transparent), s.BorderColor(s.Transparent), s.TextColor(tk.textSecondary), s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary))),
 									)).
 									OnClick(func() { c.activePlugin.Set(id) }).
 									Children(func() {
-										ui.Text(tabName).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.NoWrap(true))
+										ui.Text(tabName).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
 									})
 							}
 						})
 
-						c.pillActionButton("DevTool", func() {
+						c.outlineActionButton(i18n.T("sidebar.devTool"), func() {
 							if c.actions.OpenPluginDevTool != nil {
 								c.actions.OpenPluginDevTool(currentID)
 							}
-						}).Style(s.Grow(0), s.Padding(0, 10))
+						}).Style(s.Height(28), s.NoShrink(true))
 					})
 
 				// Plugin WebView container
 				if wv := c.getWebView(currentID); wv != nil {
 					ui.WebView(wv).
 						Label("Plugin Sidebar WebView").
-						Style(s.Grow(1), s.Width(s.Fill))
+						Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 				} else {
 					ui.Column().
-						Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Gap(8)).
+						Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).
 						Children(func() {
-							ui.Text(fmt.Sprintf("Loading plugin view (%s)…", currentID)).
-								Style(s.FontSize(12), s.TextColor(tk.textMuted))
+							ui.Text(i18n.Tf("sidebar.loadingPluginView", map[string]any{"id": currentID})).
+								Style(s.FontSize(12.5), s.TextColor(tk.textSecondary))
 						})
 				}
 			})

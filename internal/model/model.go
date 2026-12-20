@@ -102,6 +102,8 @@ type Track struct {
 	Codec            string    `json:"codec,omitempty"`
 	External         bool      `json:"external,omitempty"`
 	ExternalFilename string    `json:"externalFilename,omitempty"`
+	FFIndex          int       `json:"ffIndex,omitempty"`
+	HasFFIndex       bool      `json:"hasFfIndex,omitempty"`
 	Default          bool      `json:"default,omitempty"`
 	Forced           bool      `json:"forced,omitempty"`
 	Selected         bool      `json:"selected,omitempty"`
@@ -139,7 +141,7 @@ func (t Track) ReadableTitle() string {
 	return strings.Join(parts, " ")
 }
 
-// PlaylistItem mirrors IINA's MPVPlaylistItem.
+// PlaylistItem mirrors IINA's MPVPlaylistItem with persisted playback progress.
 type PlaylistItem struct {
 	Filename  string  `json:"filename"`
 	Title     string  `json:"title,omitempty"`
@@ -148,6 +150,42 @@ type PlaylistItem struct {
 	IsPlaying bool    `json:"isPlaying"`
 	IsNetwork bool    `json:"isNetwork"`
 	Duration  float64 `json:"duration,omitempty"` // seconds, 0 if unknown
+	Progress  float64 `json:"progress,omitempty"` // last played position in seconds
+	Watched   bool    `json:"watched,omitempty"`  // true once playback completed
+}
+
+// PlaylistProgressRatio returns the normalized playback ratio in [0, 1] for an item.
+func PlaylistProgressRatio(position, duration float64, watched bool) float64 {
+	if watched {
+		return 1
+	}
+	if duration <= 0 || math.IsNaN(duration) || math.IsInf(duration, 0) ||
+		position <= 0 || math.IsNaN(position) || math.IsInf(position, 0) {
+		return 0
+	}
+	r := position / duration
+	if r < 0 {
+		return 0
+	}
+	if r > 1 {
+		return 1
+	}
+	return r
+}
+
+// IsPlaylistProgressWatched reports whether the recorded progress qualifies as finished.
+func IsPlaylistProgressWatched(position, duration float64, watched bool) bool {
+	if watched {
+		return true
+	}
+	if duration <= 0 || position <= 0 || math.IsNaN(duration) || math.IsNaN(position) {
+		return false
+	}
+	ratio := position / duration
+	if duration >= 10 {
+		return ratio >= 0.95
+	}
+	return ratio >= 0.98
 }
 
 // Chapter mirrors IINA's MPVChapter.
@@ -244,22 +282,22 @@ type HistoryEntry struct {
 
 // VideoInfo holds metadata probed by FFmpegController or mpv.
 type VideoInfo struct {
-	Path        string        `json:"path"`
-	Title       string        `json:"title,omitempty"`
-	Format      string        `json:"format,omitempty"`
-	FileSize    int64         `json:"fileSize"`
-	Duration    time.Duration `json:"duration"`
-	Bitrate     int64         `json:"bitrate"`
-	Width       int           `json:"width"`
-	Height      int           `json:"height"`
-	FPS         float64       `json:"fps"`
-	VideoCodec  string        `json:"videoCodec,omitempty"`
-	AudioCodec  string        `json:"audioCodec,omitempty"`
-	HasVideo    bool          `json:"hasVideo"`
-	HasAudio    bool          `json:"hasAudio"`
-	HasArtwork  bool          `json:"hasArtwork"`
-	Artist      string        `json:"artist,omitempty"`
-	Album       string        `json:"album,omitempty"`
+	Path       string        `json:"path"`
+	Title      string        `json:"title,omitempty"`
+	Format     string        `json:"format,omitempty"`
+	FileSize   int64         `json:"fileSize"`
+	Duration   time.Duration `json:"duration"`
+	Bitrate    int64         `json:"bitrate"`
+	Width      int           `json:"width"`
+	Height     int           `json:"height"`
+	FPS        float64       `json:"fps"`
+	VideoCodec string        `json:"videoCodec,omitempty"`
+	AudioCodec string        `json:"audioCodec,omitempty"`
+	HasVideo   bool          `json:"hasVideo"`
+	HasAudio   bool          `json:"hasAudio"`
+	HasArtwork bool          `json:"hasArtwork"`
+	Artist     string        `json:"artist,omitempty"`
+	Album      string        `json:"album,omitempty"`
 }
 
 // Thumbnail is one decoded timeline preview frame.
@@ -310,21 +348,26 @@ const (
 	OSDAddToPlaylist    OSDType = "addToPlaylist"
 	OSDClearPlaylist    OSDType = "clearPlaylist"
 	OSDSeek             OSDType = "seek"
+	OSDRecordingStarted OSDType = "recordingStarted"
+	OSDRecordingStopped OSDType = "recordingStopped"
+	OSDCopiedText       OSDType = "copiedText"
+	OSDShuffleOn        OSDType = "shuffleOn"
+	OSDShuffleOff       OSDType = "shuffleOff"
 	OSDCustom           OSDType = "custom"
 )
 
 // OSDMessage is emitted to the UI OSDView.
 type OSDMessage struct {
-	Type            OSDType
-	Text            string
-	Detail          string
-	Progress        float64 // 0..1 when HasProgress is true
-	HasProgress     bool
-	ScreenshotPath  string
-	ScreenshotRGBA  []byte
-	ScreenshotW     int
-	ScreenshotH     int
-	Duration        time.Duration // 0 uses preference osdAutoHideTimeout
+	Type           OSDType
+	Text           string
+	Detail         string
+	Progress       float64 // 0..1 when HasProgress is true
+	HasProgress    bool
+	ScreenshotPath string
+	ScreenshotRGBA []byte
+	ScreenshotW    int
+	ScreenshotH    int
+	Duration       time.Duration // 0 uses preference osdAutoHideTimeout
 }
 
 // FormatVideoTime formats seconds as H:MM:SS or MM:SS (matching IINA's VideoTime).
@@ -387,15 +430,15 @@ func (a Aspect) Value() float64 {
 
 // GeometryDef mirrors IINA's mpv geometry specification (`WxH+X+Y` with optional `%`).
 type GeometryDef struct {
-	X          string
-	Y          string
-	W          string
-	H          string
-	XSign      string
-	YSign      string
-	HasPos     bool
-	HasSize    bool
-	Raw        string
+	X       string
+	Y       string
+	W       string
+	H       string
+	XSign   string
+	YSign   string
+	HasPos  bool
+	HasSize bool
+	Raw     string
 }
 
 // ParseGeometry parses an mpv-style geometry string like "800x600", "50%", "50%:50%", "+100-50".

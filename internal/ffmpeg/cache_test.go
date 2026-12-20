@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
@@ -253,4 +254,100 @@ func TestRetinaCache(t *testing.T) {
 			t.Fatalf("legacy cache hit=%t err=%v", hit, err)
 		}
 	})
+}
+
+func TestLookupFrame(t *testing.T) {
+	dir := t.TempDir()
+	cache, err := NewThumbnailCache(dir, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := CacheKey{"timeline-video", 4}
+	thumbs := make([]model.Thumbnail, 10)
+	for i := range thumbs {
+		pix := make([]byte, 4*2*4)
+		for p := 0; p < len(pix); p += 4 {
+			pix[p] = byte(i * 20)
+			pix[p+3] = 255
+		}
+		thumbs[i] = model.Thumbnail{RealTime: float64(i * 10), Width: 4, Height: 2, RGBA: pix}
+	}
+	if err := cache.Store(key, thumbs); err != nil {
+		t.Fatal(err)
+	}
+
+	// Target timestamp chooses nearest cached frame.
+	got, hit, err := cache.LookupFrame(context.Background(), key, 62)
+	if err != nil || !hit || got.RealTime != 60 || got.RGBA[0] != 120 {
+		t.Fatalf("LookupFrame(62) = (%+v, hit=%v, err=%v), want t=60 r=120", got, hit, err)
+	}
+
+	// Zero target picks representative frame (~20% into timeline).
+	got, hit, err = cache.LookupFrame(context.Background(), key, 0)
+	if err != nil || !hit || got.RealTime != 20 || got.RGBA[0] != 40 {
+		t.Fatalf("LookupFrame(0) = (%+v, hit=%v, err=%v), want t=20 r=40", got, hit, err)
+	}
+}
+
+func TestConfiguredThumbnailCacheFollowsTemporaryStorage(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := t.TempDir(), t.TempDir()
+	setFolder := func(dir string) {
+		t.Helper()
+		if err := cfg.Set(config.KeyTempStorageFolder, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFolder(first)
+	if err := cfg.Set(config.KeyMaxThumbnailPreviewCacheSize, 0); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewConfiguredThumbnailCache(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.limit; got != 500<<20 {
+		t.Fatalf("configured cache limit = %d bytes, want 500 MiB", got)
+	}
+	if err := c.SetLimitMB(1); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.limit; got != 500<<20 {
+		t.Fatalf("configured cache limit after setter = %d bytes, want 500 MiB", got)
+	}
+	manager := c.Manager()
+	key := CacheKey{"clip", 1}
+	preview := []model.Thumbnail{{Width: 1, Height: 1, RGBA: []byte{1, 2, 3, 255}}}
+	if err := c.Store(key, preview); err != nil {
+		t.Fatal(err)
+	}
+	setFolder(second)
+	if _, ok, err := c.Lookup(key); ok || err != nil {
+		t.Fatalf("preview carried over to the new folder: hit=%v err=%v", ok, err)
+	}
+	if size, err := manager.SizeBytes(); size != 0 || err != nil {
+		t.Fatalf("new cache size = %d, %v", size, err)
+	}
+	if err := c.Store(key, preview); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := key.name()
+	for _, dir := range []string{first, second} {
+		if _, err := os.Stat(filepath.Join(dir, "thumbnails", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := manager.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(second, "thumbnails", name)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("selected entry survived Clear: %v", err)
+	}
+	setFolder(first)
+	if _, ok, err := c.Lookup(key); !ok || err != nil {
+		t.Fatalf("old folder did not retain its preview: hit=%v err=%v", ok, err)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -127,18 +128,18 @@ func BufferIndicatorView(props BufferIndicatorProps) {
 							if paused {
 								if props.BufferPercent != nil {
 									if pct := props.BufferPercent(); pct >= 0 && pct <= 100 {
-										return fmt.Sprintf("Buffering… %d%%", pct)
+										return i18n.Tf("player.bufferingPercent", map[string]any{"percent": pct})
 									}
 								}
-								return "Buffering…"
+								return i18n.T("player.buffering")
 							}
 							if props.Seeking != nil && props.Seeking() {
-								return "Seeking…"
+								return i18n.T("player.seeking")
 							}
 							if props.IsNetwork != nil && props.IsNetwork() {
-								return "Opening stream…"
+								return i18n.T("player.openingStream")
 							}
-							return "Loading…"
+							return i18n.T("player.loading")
 						}).Style(s.Dynamic(func() s.Attr {
 							pal := resolvePalette(props.Palette)
 							return s.Of(
@@ -176,7 +177,7 @@ func BufferIndicatorView(props BufferIndicatorProps) {
 								if used > 0 {
 									return FormatByteSize(used)
 								}
-								return fmt.Sprintf("%.1fs buffered", dur)
+								return i18n.Tf("player.bufferedSeconds", map[string]any{"seconds": fmt.Sprintf("%.1f", dur)})
 							}).Style(s.Dynamic(func() s.Attr {
 								pal := resolvePalette(props.Palette)
 								return s.Of(
@@ -322,9 +323,9 @@ func AdditionalInfoView(props AdditionalInfoProps) {
 							onBat = props.OnBattery()
 						}
 						if onBat {
-							return "Battery"
+							return i18n.T("player.battery")
 						}
-						return "AC Power"
+						return i18n.T("player.acPower")
 					}).Style(s.Dynamic(func() s.Attr {
 						pal := resolvePalette(props.Palette)
 						return s.Of(

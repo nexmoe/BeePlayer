@@ -2,53 +2,412 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version of an existing tag, without the v prefix"
+        required: true
+        type: string
+      publish:
+        description: "Publish after building and verifying all assets"
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  GOPROXY: https://goproxy.cn,direct
+  CGO_ENABLED: "0"
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+      draft: ${{ steps.release.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate version and select the tagged commit
+        id: version
+        env:
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          env = os.environ
+          dispatch = env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+          version = env["DISPATCH_VERSION"] if dispatch else env["GITHUB_REF_NAME"].removeprefix("v")
+          number = r"(?:0|[1-9][0-9]*)"
+          if not re.fullmatch(rf"{number}\.{number}\.{number}", version):
+              raise SystemExit(f"Expected a stable SemVer version (MAJOR.MINOR.PATCH), got {version!r}")
+
+          tag = f"v{version}"
+          commit = subprocess.check_output(["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"], text=True).strip()
+          if not dispatch and commit != subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip():
+              raise SystemExit(f"{tag} moved after the workflow was queued.")
+          subprocess.run(["git", "checkout", "--detach", commit], check=True)
+          headings = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          section = re.compile(rf"^##\s+(?:\[{re.escape(version)}\]|{re.escape(version)})(?:\s|$)")
+          for index, heading in enumerate(headings):
+              if section.match(heading):
+                  notes = []
+                  for line in headings[index + 1 :]:
+                      if line.startswith("## "):
+                          break
+                      notes.append(line)
+                  if any(line.strip() for line in notes):
+                      break
+          else:
+              raise SystemExit(f"Add a nonempty ## [{version}] section to CHANGELOG.md before tagging.")
+          with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={version}\ntag={tag}\ncommit={commit}\n")
+          PY
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./internal/i18n/... ./scripts/medialicense/...
+      - name: Create or reuse the draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == false ]]; then
+              echo "::notice::Release $TAG is already published."
+              echo "draft=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            gh release edit "$TAG" --prerelease=false
+          else
+            gh release create "$TAG" --draft --verify-tag --generate-notes --prerelease=false
+          fi
+          echo "draft=true" >> "$GITHUB_OUTPUT"
+
   build:
+    name: Build ${{ matrix.platform }}
+    needs: prepare
+    if: needs.prepare.outputs.draft == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            target_os: darwin
-            arch: arm64
-            mygo_platform: darwin/universal
-          - os: windows-latest
-            target_os: windows
-            arch: amd64
-            mygo_platform: windows/amd64
-          - os: ubuntu-24.04
-            target_os: linux
-            arch: amd64
-            mygo_platform: linux/amd64
-
-    runs-on: ${{ matrix.os }}
+          - { runner: macos-latest, platform: darwin/arm64, target: darwin-arm64 }
+          - { runner: ubuntu-latest, platform: windows/amd64, target: windows-amd64 }
+          - { runner: ubuntu-latest, platform: linux/amd64, target: linux-amd64 }
+    env:
+      BEEPLAYER_VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-
-      - name: Download Prebuilt libmpv & FFmpeg Libraries
-        run: go run ./scripts/download_libs.go --os=${{ matrix.target_os }} --arch=${{ matrix.arch }}
-
-      - name: Build Binaries
-        env:
-          CGO_ENABLED: "0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build the pinned MyGo CLI
         run: |
-          go build -o build/beeplayer ./cmd/beeplayer
-          go build -o build/beeplayer-cli ./cmd/beeplayer-cli
-          go build -o build/beeplayer-plugin ./cmd/beeplayer-plugin
+          version=$(go list -m -f '{{.Version}}' github.com/egoist/mygo)
+          GOBIN="$RUNNER_TEMP/mygo-bin" go install "github.com/egoist/mygo/cmd/mygo@$version"
+          echo "$RUNNER_TEMP/mygo-bin" >> "$GITHUB_PATH"
 
-      - name: Upload Artifacts
+      - name: Identify the macOS toolchain
+        if: matrix.target == 'darwin-arm64'
+        id: macos-toolchain
+        run: |
+          echo "id=$(xcodebuild -version | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "BEEPLAYER_LGPL_CACHE=$RUNNER_TEMP/beeplayer-media-sources" >> "$GITHUB_ENV"
+      - name: Cache macOS media libraries and exact sources
+        if: matrix.target == 'darwin-arm64'
+        id: macos-media
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/darwin-arm64
+            ${{ runner.temp }}/beeplayer-media-sources
+          key: mac-media-${{ runner.arch }}-${{ steps.macos-toolchain.outputs.id }}-${{ hashFiles('scripts/build_lgpl_macos.sh', 'scripts/relocate_macos_dylibs.py', 'scripts/download_libs.go', 'scripts/medialicense/verify.go') }}
+      - name: Build macOS LGPL media libraries
+        if: matrix.target == 'darwin-arm64' && steps.macos-media.outputs.cache-hit != 'true'
+        run: |
+          brew install autoconf automake libtool cmake pkgconf
+          python3 -m venv "$RUNNER_TEMP/media-tools"
+          export PATH="$RUNNER_TEMP/media-tools/bin:$PATH"
+          python3 -m pip install meson==1.10.0 ninja==1.13.0 jinja2==3.1.6
+          bash scripts/build_lgpl_macos.sh
+      - name: Verify macOS media and package its corresponding sources
+        if: matrix.target == 'darwin-arm64'
+        run: |
+          go run ./scripts/build_macos_app.go -arch arm64 -verify-lgpl
+          sources="$RUNNER_TEMP/beeplayer-media-source-package"
+          mkdir -p "$sources/archives"
+          while IFS=$'\t' read -r name digest _; do
+            [[ "$name" == Component ]] && continue
+            archive="$BEEPLAYER_LGPL_CACHE/$name.tar"
+            printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
+            cp "$archive" "$sources/archives/"
+          done < deps/darwin-arm64/MediaNotices/SOURCES.tsv
+          cp -R deps/darwin-arm64/MediaNotices "$sources/"
+          mkdir "$sources/scripts"
+          cp scripts/{build_lgpl_macos.sh,relocate_macos_dylibs.py,download_libs.go} "$sources/scripts/"
+          cp -R scripts/medialicense "$sources/scripts/"
+          cp LICENSE THIRD_PARTY_LICENSES.md go.mod go.sum "$sources/"
+          mkdir -p "$sources/internal/ui/settings/kubaicompat"
+          cp internal/ui/settings/kubaicompat/go.mod "$sources/internal/ui/settings/kubaicompat/"
+          tar -czf "$RUNNER_TEMP/beeplayer-darwin-arm64-media-sources.tar.gz" -C "$sources" .
+          echo "BEEPLAYER_MACOS_LGPL_MEDIA=1" >> "$GITHUB_ENV"
+
+      - name: Configure macOS signing and notarization
+        if: matrix.target == 'darwin-arm64'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ vars.BEEPLAYER_MACOS_SIGNING_IDENTITY }}
+          MACOS_NOTARY_PROFILE: ${{ vars.BEEPLAYER_MACOS_NOTARY_PROFILE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [[ -z "$MACOS_CERTIFICATE" ]]; then
+            echo "::notice::No Developer ID certificate configured. MyGo will ad-hoc sign BeePlayer."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/beeplayer-signing.keychain-db"
+          pass=$(openssl rand -base64 32)
+          p12="$RUNNER_TEMP/beeplayer-signing.p12"
+          umask 077
+          trap 'rm -f "$p12"' EXIT
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$p12"
+          security import "$p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain
+          identity="$MACOS_SIGNING_IDENTITY"
+          if [[ -z "$identity" ]]; then
+            identity=$(security find-identity -v -p codesigning "$keychain" |
+              sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p')
+          fi
+          if [[ "$identity" != 'Developer ID Application: '* || "$identity" == *$'\n'* ]]; then
+            echo "::error::Configure one Developer ID Application identity or set BEEPLAYER_MACOS_SIGNING_IDENTITY."
+            exit 1
+          fi
+          echo "BEEPLAYER_MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          if [[ -n "$APPLE_ID$APPLE_TEAM_ID$APPLE_APP_PASSWORD" ]]; then
+            : "${APPLE_ID:?Set the APPLE_ID secret}"
+            : "${APPLE_TEAM_ID:?Set the APPLE_TEAM_ID secret}"
+            : "${APPLE_APP_PASSWORD:?Set the APPLE_APP_PASSWORD secret}"
+            profile=${MACOS_NOTARY_PROFILE:-beeplayer-notary}
+            xcrun notarytool store-credentials "$profile" --keychain "$keychain" \
+              --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+            echo "NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+            echo "BEEPLAYER_MACOS_NOTARY_PROFILE=$profile" >> "$GITHUB_ENV"
+          else
+            echo "::notice::Developer ID signing enabled. Apple notarization credentials are absent."
+          fi
+
+      - name: Install Windows packaging and verification tools
+        if: matrix.target == 'windows-amd64'
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          packages=(nsis llvm)
+          if [[ -n "$WINDOWS_CERTIFICATE" ]]; then
+            packages+=(osslsigncode)
+          fi
+          sudo apt-get update
+          sudo apt-get install -y "${packages[@]}"
+          if [[ -n "$WINDOWS_CERTIFICATE" ]]; then
+            umask 077
+            certificate="$RUNNER_TEMP/beeplayer-signing.pfx"
+            printf '%s' "$WINDOWS_CERTIFICATE" | base64 --decode > "$certificate"
+            echo "WINDOWS_CERTIFICATE_FILE=$certificate" >> "$GITHUB_ENV"
+          fi
+
+      - name: Stage verified Windows media and its corresponding sources
+        if: matrix.target == 'windows-amd64'
+        env:
+          MEDIA_URL: ${{ vars.BEEPLAYER_WINDOWS_MEDIA_URL }}
+          MEDIA_SHA256: ${{ vars.BEEPLAYER_WINDOWS_MEDIA_SHA256 }}
+        run: |
+          : "${MEDIA_URL:?Set BEEPLAYER_WINDOWS_MEDIA_URL to the verified Windows media bundle}"
+          if [[ ! "$MEDIA_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Set BEEPLAYER_WINDOWS_MEDIA_SHA256 to the bundle's SHA-256."
+            exit 1
+          fi
+          media="$RUNNER_TEMP/beeplayer-windows-media"
+          mkdir -p "$media"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            "$MEDIA_URL" -o "$media/bundle.tar.gz"
+          printf '%s  %s\n' "${MEDIA_SHA256,,}" "$media/bundle.tar.gz" | sha256sum -c -
+          tar -xzf "$media/bundle.tar.gz" -C "$media"
+          test -s "$media/windows-amd64/MediaNotices/SOURCES.tsv"
+          test -s "$media/beeplayer-windows-amd64-media-sources.tar.gz"
+          tar -tzf "$media/beeplayer-windows-amd64-media-sources.tar.gz" >/dev/null
+          go run ./scripts/download_libs.go --os=windows --arch=amd64 --out="$media" --verify-lgpl
+          echo "BEEPLAYER_WINDOWS_MEDIA_DIR=$media/windows-amd64" >> "$GITHUB_ENV"
+          cp "$media/beeplayer-windows-amd64-media-sources.tar.gz" "$RUNNER_TEMP/"
+
+      - name: Package and verify BeePlayer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEEPLAYER_UPDATE_PUBLIC_KEY: ${{ vars.BEEPLAYER_UPDATE_PUBLIC_KEY }}
+          BEEPLAYER_UPDATE_PQ_PUBLIC_KEY: ${{ vars.BEEPLAYER_UPDATE_PQ_PUBLIC_KEY }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65 }}
+          MYGO_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          BUILD_COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          signed=false
+          if [[ -n "$BEEPLAYER_UPDATE_PUBLIC_KEY$MYGO_UPDATER_PRIVATE_KEY" ]]; then
+            : "${BEEPLAYER_UPDATE_PUBLIC_KEY:?Set the update public key variable}"
+            : "${MYGO_UPDATER_PRIVATE_KEY:?Set the update private key secret}"
+            signed=true
+          fi
+          if [[ -n "$BEEPLAYER_UPDATE_PQ_PUBLIC_KEY$MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65" ]]; then
+            : "${BEEPLAYER_UPDATE_PQ_PUBLIC_KEY:?Set the ML-DSA-65 public key variable}"
+            : "${MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65:?Set the ML-DSA-65 private key secret}"
+            [[ "$signed" == true ]]
+          fi
+          if [[ "$signed" == false ]]; then
+            echo "::warning::Update keys are absent. This build has no signed update feed."
+          fi
+          date=$(git show -s --format=%cs "$BUILD_COMMIT")
+          export MYGO_LDFLAGS="-X main.Version=$BEEPLAYER_VERSION -X main.Commit=$BUILD_COMMIT -X main.BuildDate=$date"
+          mygo build -platform "$PLATFORM" -version "$BEEPLAYER_VERSION" -o "$RUNNER_TEMP/beeplayer-build"
+          dist="$RUNNER_TEMP/beeplayer-build/$TARGET"
+          mkdir release-assets
+          shopt -s nullglob
+          case "$TARGET" in
+            darwin-arm64)
+              test -f "$dist/BeePlayer.app/Contents/MacOS/BeePlayer"
+              test -x "$dist/BeePlayer.app/Contents/MacOS/beeplayer-cli"
+              test -x "$dist/BeePlayer.app/Contents/MacOS/beeplayer-plugin"
+              test -s "$dist/BeePlayer.app/Contents/Resources/AppIcon.icns"
+              plutil -lint "$dist/BeePlayer.app/Contents/Info.plist"
+              codesign --verify --deep --strict "$dist/BeePlayer.app"
+              go run ./scripts/build_macos_app.go -arch arm64 -verify-lgpl "$dist/BeePlayer.app"
+              ditto -c -k --keepParent "$dist/BeePlayer.app" "release-assets/BeePlayer-$BEEPLAYER_VERSION-macos-arm64.zip"
+              cp "$dist/"*.dmg "$RUNNER_TEMP/beeplayer-darwin-arm64-media-sources.tar.gz" release-assets/
+              ;;
+            windows-amd64)
+              test -f "$dist/libmpv-2.dll"
+              test -s "$dist/MediaNotices/SOURCES.tsv"
+              cp "$dist/"beeplayer-setup-*.exe "$RUNNER_TEMP/beeplayer-windows-amd64-media-sources.tar.gz" release-assets/
+              compgen -G 'release-assets/beeplayer-setup-*.exe' >/dev/null
+              if [[ "$signed" == true ]]; then
+                cp "$dist/install.ps1" release-assets/
+              fi
+              ;;
+            linux-amd64)
+              cp "$dist/install.sh" "$dist/beeplayer-$BEEPLAYER_VERSION-$TARGET.tar.gz" release-assets/
+              for extension in AppImage deb rpm; do
+                files=("$dist/"*."$extension")
+                if [[ ${#files[@]} != 1 ]]; then
+                  echo "::error::Expected one Linux .$extension package."
+                  exit 1
+                fi
+                cp "${files[@]}" release-assets/
+              done
+              ;;
+          esac
+          if [[ "$TARGET" == darwin-arm64 ]]; then
+            compgen -G 'release-assets/*.dmg' >/dev/null
+          fi
+          if [[ "$signed" == true ]]; then
+            cp "$dist/update-$TARGET.json" "$dist/beeplayer-$BEEPLAYER_VERSION-$TARGET.tar.gz" release-assets/
+            deltas=("$dist/"*.delta)
+            if (( ${#deltas[@]} > 0 )); then
+              cp "${deltas[@]}" release-assets/
+            fi
+            jq -e --arg version "$BEEPLAYER_VERSION" '
+              .version == $version and (.signature2 | type == "string" and length > 0)
+            ' "release-assets/update-$TARGET.json" >/dev/null
+          fi
+
+      - name: Save workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: beeplayer-${{ matrix.target_os }}-${{ matrix.arch }}
-          path: |
-            build/
-            deps/${{ matrix.target_os }}-${{ matrix.arch }}/
-            browser/
+          name: release-${{ matrix.target }}
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+      - name: Upload installers, updates, and sources to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" release-assets/* --clobber
+      - name: Remove platform signing material
+        if: always()
+        run: |
+          if [[ "$RUNNER_OS" == macOS && -f "$RUNNER_TEMP/beeplayer-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/beeplayer-signing.keychain-db"
+          fi
+          rm -f "$RUNNER_TEMP/beeplayer-signing.pfx"
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+      RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: artifacts
+      - name: Verify the draft and upload SHA256SUMS.txt
+        run: |
+          mkdir release-assets
+          for platform in darwin-arm64 windows-amd64 linux-amd64; do
+            for artifact in "artifacts/release-$platform/"*; do
+              test -f "$artifact"
+              filename=${artifact##*/}
+              test ! -e "release-assets/$filename"
+              cp "$artifact" release-assets/
+            done
+          done
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          LC_ALL=C ls -1 release-assets > expected-assets.txt
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name | select(. != "SHA256SUMS.txt")' | LC_ALL=C sort > uploaded-assets.txt
+          diff -u expected-assets.txt uploaded-assets.txt
+          (cd release-assets && LC_ALL=C sha256sum -- *) > SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Publish the release
+        if: env.PUBLISH == 'true'
+        run: |
+          tagged_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          if [[ "$tagged_commit" != "$RELEASE_COMMIT" ]]; then
+            echo "::error::$TAG no longer points to the commit that was built."
+            exit 1
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest

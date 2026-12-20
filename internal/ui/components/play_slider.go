@@ -1,6 +1,7 @@
 package components
 
 import (
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"math"
 	"slices"
 	"time"
@@ -379,6 +380,9 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		return 0
 	}
 	getChapters := func() []model.Chapter {
+		if props.ShowChapters != nil && !props.ShowChapters() {
+			return nil
+		}
 		if props.Chapters != nil {
 			return props.Chapters()
 		}
@@ -436,7 +440,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 	el = ui.Box().
 		Focusable().
 		Role(ui.RoleSlider).
-		Label("Playback Position").
+		Label(i18n.T("osc.playbackPosition")).
 		Style(s.Of(
 			s.Grow(1),
 			s.MinWidth(80),
@@ -732,9 +736,6 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		_ = getLoopStatus()
 		_ = getLoopA()
 		_ = getLoopB()
-		if props.ShowChapters != nil {
-			_ = props.ShowChapters()
-		}
 		_ = getChapters()
 		if props.Palette != nil {
 			_ = props.Palette()

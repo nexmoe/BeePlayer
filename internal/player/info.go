@@ -13,6 +13,8 @@ import (
 
 // Snapshot is an immutable-in-practice copy of a player's observable state.
 type Snapshot struct {
+	RecordingKind                                           RecordKind
+	PlaybackGeneration                                      uint64
 	State                                                   model.PlayerState
 	CurrentURL, Title, MediaTitle, Artist, Album            string
 	Artwork                                                 []byte
@@ -202,6 +204,14 @@ func (p *PlaybackInfo) Snapshot() Snapshot {
 	return cloneSnapshot(p.state)
 }
 
+func (p *PlaybackInfo) currentMediaMetrics() (url string, dur float64) {
+	p.mu.RLock()
+	url = p.state.CurrentURL
+	dur = p.state.Duration
+	p.mu.RUnlock()
+	return url, dur
+}
+
 // SetThumbnails replaces the timeline previews. Pixel buffers are copied only
 // when entering the store, and never as part of a playback snapshot.
 func (p *PlaybackInfo) SetThumbnails(thumbs []model.Thumbnail, progress float64) {
@@ -246,15 +256,25 @@ func (p *PlaybackInfo) updateThumbnails(thumbs []model.Thumbnail, progress float
 
 // Update applies an atomic mutation. State changes must satisfy the model's transition guard.
 func (p *PlaybackInfo) Update(fn func(*Snapshot)) bool {
-	if fn == nil {
+	notify := p.update(fn)
+	if notify == nil {
 		return false
+	}
+	notify()
+	return true
+}
+
+// update commits state and returns the notification to invoke outside caller locks.
+func (p *PlaybackInfo) update(fn func(*Snapshot)) func() {
+	if fn == nil {
+		return nil
 	}
 	p.mu.Lock()
 	next := cloneSnapshot(p.state)
 	fn(&next)
 	if !p.state.State.CanTransitionTo(next.State) {
 		p.mu.Unlock()
-		return false
+		return nil
 	}
 	next.Remaining = math.Max(0, next.Duration-next.Position)
 	next.ThumbnailsProgress = math.Max(0, math.Min(1, next.ThumbnailsProgress))
@@ -264,10 +284,11 @@ func (p *PlaybackInfo) Update(fn func(*Snapshot)) bool {
 		callbacks = append(callbacks, f)
 	}
 	p.mu.Unlock()
-	for _, f := range callbacks {
-		f()
+	return func() {
+		for _, f := range callbacks {
+			f()
+		}
 	}
-	return true
 }
 func (p *PlaybackInfo) SetState(s model.PlayerState) bool {
 	return p.Update(func(v *Snapshot) { v.State = s })

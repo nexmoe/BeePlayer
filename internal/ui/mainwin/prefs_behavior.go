@@ -8,10 +8,11 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/player"
 )
 
-func videoFit(fill bool) ui.Fit {
-	if fill {
-		return ui.Cover
-	}
+func videoFit(_ bool) ui.Fit {
+	return ui.Contain
+}
+
+func sidebarVideoFit(_, _ bool) ui.Fit {
 	return ui.Contain
 }
 

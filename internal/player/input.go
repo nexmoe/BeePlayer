@@ -3,6 +3,7 @@ package player
 import (
 	"math"
 	"runtime"
+	"strconv"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
@@ -19,6 +20,11 @@ type InputHandlers struct {
 }
 
 func (c *Core) HandleKeyEvent(key string) bool {
+	return c.HandleKeyEventWithDefault(key, nil)
+}
+
+// HandleKeyEventWithDefault gives plugins first access to dedicated player shortcuts.
+func (c *Core) HandleKeyEventWithDefault(key string, action func()) bool {
 	if c.Input.PluginKey != nil && c.Input.PluginKey(key) {
 		return true
 	}
@@ -26,6 +32,10 @@ func (c *Core) HandleKeyEvent(key string) bool {
 		if c.manager.Deps.Plugins.DispatchInput(c.Label(), "keyDown", key) {
 			return true
 		}
+	}
+	if action != nil {
+		action()
+		return true
 	}
 	if c.manager == nil || c.manager.Deps.Keybinds == nil {
 		return false
@@ -42,6 +52,14 @@ func (c *Core) HandleKeyEvent(key string) bool {
 			continue
 		}
 		if !b.IsIINACommand {
+			// Built-in speed steppers follow the playback preference.
+			if key == "[" || key == "]" {
+				if len(b.Action) == 3 && b.Action[0] == "add" && b.Action[1] == "speed" {
+					if step, err := strconv.ParseFloat(b.Action[2], 64); err == nil && math.Abs(step) == 0.1 {
+						return c.adjustSpeed(math.Copysign(1, step), false) == nil
+					}
+				}
+			}
 			return c.MPV != nil && c.MPV.CommandString(b.RawAction) == nil
 		}
 		if len(b.Action) == 0 {
@@ -81,7 +99,7 @@ func (c *Core) HandleScrollAction(action config.ScrollAction, delta float64) {
 	case config.ScrollActionVolume:
 		_ = c.ChangeVolume(delta)
 	case config.ScrollActionSeek:
-		_ = c.Seek(delta, false)
+		_ = c.SeekBy(delta)
 	case config.ScrollActionPlaybackSpeed:
 		_ = c.SetSpeed(c.Info.Snapshot().Speed + delta)
 	}

@@ -291,6 +291,7 @@ func TestPlaySliderChapterSegmentsGeometryAndHoverPopUp(t *testing.T) {
 		{Index: 1, Title: "Part 2", Time: 30},
 		{Index: 2, Title: "Part 3", Time: 70},
 	}
+	showChapters := ui.NewSignal(true)
 	tt := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(0, 0, 0)), s.Padding(12)).Children(func() {
 			PlaySlider(PlaySliderProps{
@@ -298,7 +299,7 @@ func TestPlaySliderChapterSegmentsGeometryAndHoverPopUp(t *testing.T) {
 				Duration:     func() float64 { return 100 },
 				Buffered:     func() float64 { return 90 },
 				Chapters:     func() []model.Chapter { return renderChapters },
-				ShowChapters: func() bool { return false }, // YouTube segments render even when legacy ShowChapters is false
+				ShowChapters: showChapters.Get,
 				Palette:      func() theme.Palette { return theme.Dark },
 			})
 		})
@@ -358,6 +359,13 @@ func TestPlaySliderChapterSegmentsGeometryAndHoverPopUp(t *testing.T) {
 	ch1RowsAfter := countBrightRows(int(math.Round(float64(ch1MidX))))
 	if ch0RowsAfter <= ch1RowsAfter+1 {
 		t.Fatalf("expected hovered chapter 0 taller after hover move: ch0=%dpx ch1=%dpx", ch0RowsAfter, ch1RowsAfter)
+	}
+
+	showChapters.Set(false)
+	tt.Frame()
+	img = tt.Image()
+	if gapRows := countBrightRows(int(math.Round(float64(gap01X)))); gapRows == 0 {
+		t.Fatal("hidden chapters left a gap in the timeline")
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -489,7 +497,7 @@ func TestThumbnailPeekClampAndRender(t *testing.T) {
 		t.Fatal("expected zero idle animation ticks after ThumbnailPeek entrance settles")
 	}
 
-	// 1. Thumbnail + chapter pill: borderless stack with detached pill directly below thumbnail
+	// 1. Chapter title above the thumbnail and timestamp below it
 	if !tt.HasText("36:33") || !tt.HasText("Scaling to thousands of PRs") {
 		t.Fatalf("expected timestamp 36:33 and chapter title, got texts=%v", tt.Texts())
 	}
@@ -512,17 +520,8 @@ func TestThumbnailPeekClampAndRender(t *testing.T) {
 		t.Fatalf("expected pill horizontally centered beneath thumbnail: frameCenter=%.1f pillCenter=%.1f",
 			frameCenterX, pillCenterX)
 	}
-	// Timestamp and chapter title sit on one horizontal row inside the pill
-	timeBox, okT := tt.Find("36:33")
-	chapBox, okC := tt.Find("Scaling to thousands of PRs")
-	if !okT || !okC {
-		t.Fatalf("missing timestamp (%v) or chapter (%v) text boxes", okT, okC)
-	}
-	if chapBox.X <= timeBox.X {
-		t.Fatalf("expected chapter title to the right of timestamp on one row: time=%+v chap=%+v", timeBox, chapBox)
-	}
-	if math.Abs(float64((timeBox.Y+timeBox.H/2)-(chapBox.Y+chapBox.H/2))) > 2.5 {
-		t.Fatalf("expected timestamp and chapter vertically aligned on one row: time=%+v chap=%+v", timeBox, chapBox)
+	if chapBox, ok := tt.Find("Chapter Preview Pill"); !ok || chapBox.Y+chapBox.H > frameBox.Y {
+		t.Fatalf("expected chapter title above the thumbnail: chapter=%+v frame=%+v", chapBox, frameBox)
 	}
 
 	// Verify crisp white border pixels exist around the rendered thumbnail frame
@@ -544,7 +543,6 @@ func TestThumbnailPeekClampAndRender(t *testing.T) {
 	if whiteBorderPixels == 0 {
 		t.Fatal("expected crisp white border along thumbnail preview frame")
 	}
-	chapterPillW := pillBox.W
 
 	// 2. Timestamp-only pill (no chapter title): compact pill centered beneath thumbnail
 	state.Set(ThumbnailPeekState{
@@ -563,10 +561,7 @@ func TestThumbnailPeekClampAndRender(t *testing.T) {
 	if !okP || !okF {
 		t.Fatalf("missing pill (%v) or frame (%v) in timestamp-only state", okP, okF)
 	}
-	if compactPill.W >= chapterPillW-20 {
-		t.Fatalf("expected timestamp-only pill narrower than chapter pill: compact=%.1f chapter=%.1f",
-			compactPill.W, chapterPillW)
-	}
+
 	if math.Abs(float64((frameBox.X+frameBox.W/2)-(compactPill.X+compactPill.W/2))) > 1.5 {
 		t.Fatalf("expected compact pill centered under thumbnail: frame=%+v pill=%+v", frameBox, compactPill)
 	}
@@ -865,6 +860,26 @@ func TestBufferIndicatorAndAdditionalInfo(t *testing.T) {
 	tt.Advance(200 * time.Millisecond)
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
+	}
+}
+
+func TestQuickSettingsPopoverLocalizesSubtitleLanguageTags(t *testing.T) {
+	tt := ui.NewTester(func() {
+		QuickSettingsPopoverContent(ui.Column(), QuickSettingsPopoverProps{
+			Page: ui.NewSignal(QuickSettingsPagePrimarySub),
+			SubTracks: func() []model.Track {
+				return []model.Track{
+					{ID: 1, Type: model.TrackSub, Lang: "zh-Hans"},
+					{ID: 2, Type: model.TrackSub, Lang: "en-US"},
+				}
+			},
+		})
+	}, 360, 460)
+	t.Cleanup(tt.Close)
+	for _, name := range []string{"Chinese", "English"} {
+		if _, ok := tt.Find(name); !ok {
+			t.Fatalf("subtitle language %q missing from %v", name, tt.Texts())
+		}
 	}
 }
 
@@ -1847,5 +1862,52 @@ func TestQuickSettingsPopoverCascadingAudioTrackSubmenu(t *testing.T) {
 	}
 	if ow := tt.OwnedWrites(); len(ow) > 0 {
 		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestThumbnailPeekHonorsPlaybackPreferences(t *testing.T) {
+	thumbnail, chapter, timestamp, hoverTime, milliseconds := ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(true), ui.NewSignal(false)
+	tester := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ThumbnailPeekView(ThumbnailPeekProps{
+				State: func() ThumbnailPeekState {
+					return ThumbnailPeekState{Visible: true, TimeSec: 65.125, AnchorX: 260, AnchorY: 270, ChapterTitle: "Opening"}
+				},
+				ContainerWidth:   func() float32 { return 520 },
+				ShowThumbnail:    thumbnail.Get,
+				ShowChapterTitle: chapter.Get,
+				ShowTimestamp:    timestamp.Get,
+				ShowHoverTime:    hoverTime.Get,
+				ShowMilliseconds: milliseconds.Get,
+			})
+		})
+	}, 520, 320)
+	t.Cleanup(tester.Close)
+
+	tester.Advance(400 * time.Millisecond)
+	if !tester.HasText("Opening") || !tester.HasText("01:05") {
+		t.Fatalf("initial preview texts = %v", tester.Texts())
+	}
+	chapter.Set(false)
+	milliseconds.Set(true)
+	tester.Frame()
+	if tester.HasText("Opening") || !tester.HasText("01:05.125") {
+		t.Fatalf("preview after changing chapter and ms options = %v", tester.Texts())
+	}
+	timestamp.Set(false)
+	tester.Frame()
+	if tester.HasText("01:05.125") {
+		t.Fatal("thumbnail time was visible with its preference off")
+	}
+	chapter.Set(true)
+	thumbnail.Set(false)
+	tester.Frame()
+	if !tester.HasText("01:05.125") || tester.HasText("Opening") {
+		t.Fatalf("timestamp-only hover = %v", tester.Texts())
+	}
+	hoverTime.Set(false)
+	tester.Advance(400 * time.Millisecond)
+	if tester.HasText("01:05.125") {
+		t.Fatal("disabled hover timestamp remained visible")
 	}
 }

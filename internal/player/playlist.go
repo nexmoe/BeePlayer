@@ -2,28 +2,36 @@ package player
 
 import (
 	"fmt"
-	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 func (c *Core) PlayPlaylistIndex(i int) error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
+	c.flushCurrentPlaylistProgress(false)
+	c.saveResumePosition()
 	return c.MPV.SetInt("playlist-pos", int64(i))
 }
 func (c *Core) PlaylistNext() error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
+	c.flushCurrentPlaylistProgress(false)
+	c.saveResumePosition()
 	return c.MPV.PlaylistNext()
 }
 func (c *Core) PlaylistPrev() error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
+	c.flushCurrentPlaylistProgress(false)
+	c.saveResumePosition()
 	return c.MPV.PlaylistPrev()
 }
 func (c *Core) AppendToPlaylist(paths ...string) error {
@@ -42,6 +50,9 @@ func (c *Core) AppendToPlaylist(paths ...string) error {
 		c.behavior.manual[mediaIdentity(p)] = true
 	}
 	c.behavior.openMu.Unlock()
+	if c.Info.Snapshot().Shuffle {
+		_ = c.setPlaylistShuffle(true)
+	}
 	c.osd(model.OSDAddToPlaylist, strconv.Itoa(len(paths)))
 	return nil
 }
@@ -84,18 +95,51 @@ func (c *Core) ToggleShuffle() error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	s := c.Info.Snapshot()
-	command := "playlist-shuffle"
-	if s.Shuffle {
-		command = "playlist-unshuffle"
-	}
-	if err := c.MPV.Command(command); err != nil {
+	on := !c.Info.Snapshot().Shuffle
+	if err := c.setPlaylistShuffle(on); err != nil {
 		return err
 	}
-	c.Info.Update(func(v *Snapshot) { v.Shuffle = !s.Shuffle })
-	c.osd(model.OSDCustom, "Shuffle: "+strconv.FormatBool(!s.Shuffle))
+	notice, state := model.OSDShuffleOff, i18n.T("common.off")
+	if on {
+		notice, state = model.OSDShuffleOn, i18n.T("common.on")
+	}
+	c.osd(notice, i18n.Tf("osd.shuffle", map[string]any{"state": state}))
 	return nil
 }
+func (c *Core) setPlaylistShuffle(on bool) error {
+	c.behavior.shuffleMu.Lock()
+	defer c.behavior.shuffleMu.Unlock()
+	count, err := c.MPV.GetInt("playlist-count")
+	if err != nil {
+		return err
+	}
+	currentlyOn := c.Info.Snapshot().Shuffle
+	if currentlyOn == on && (!on || c.behavior.shuffleCount == count) {
+		return nil
+	}
+	if on {
+		// Preserve mpv's original-order baseline when a shuffled list grows.
+		if currentlyOn {
+			if err := c.MPV.Command("playlist-unshuffle"); err != nil {
+				return err
+			}
+		}
+		pos, _ := c.MPV.GetInt("playlist-pos")
+		if err := c.MPV.Command("playlist-shuffle"); err != nil {
+			return err
+		}
+		// Start a new shuffled list with the explicitly opened item.
+		if newPos, err := c.MPV.GetInt("playlist-pos"); pos == 0 && err == nil && newPos > 0 {
+			_ = c.MovePlaylistItem(int(newPos), 0)
+		}
+	} else if err := c.MPV.Command("playlist-unshuffle"); err != nil {
+		return err
+	}
+	c.behavior.shuffleCount = count
+	c.Info.Update(func(s *Snapshot) { s.Shuffle = on })
+	return nil
+}
+
 func (c *Core) SavePlaylist(path string) error {
 	if path == "" {
 		return fmt.Errorf("empty playlist path")

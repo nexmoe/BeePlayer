@@ -14,7 +14,9 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
+	"golang.org/x/text/language"
 )
 
 type workerState struct {
@@ -72,7 +74,7 @@ func (c *Core) ticketValid(ticket uint64) bool {
 	return !c.workers.closed && c.workers.generation == ticket
 }
 func localPath(raw string) string {
-	if filepath.IsAbs(raw) || !strings.Contains(raw, ":") {
+	if filepath.IsAbs(raw) || filepath.VolumeName(raw) != "" || !strings.Contains(raw, ":") {
 		return raw
 	}
 	u, err := url.Parse(raw)
@@ -115,13 +117,98 @@ func (c *Core) autoLoadFilesInFolder(ctx context.Context, ticket uint64, path st
 	if err != nil || ctx.Err() != nil || !c.ticketValid(ticket) {
 		return
 	}
-	if list := result.Subtitles[filepath.Clean(path)]; len(list) > 0 {
-		c.behavior.openMu.Lock()
-		defer c.behavior.openMu.Unlock()
-		if current, err := c.MPV.GetString("path"); err == nil && c.ticketValid(ticket) && mediaIdentity(current) == mediaIdentity(path) {
-			_ = c.LoadExternalSubtitle(list[0])
+	list := result.Subtitles[filepath.Clean(path)]
+	if len(list) == 0 {
+		return
+	}
+	c.subtitleMu.Lock()
+	defer c.subtitleMu.Unlock()
+
+	node, _ := c.MPV.GetNode("track-list")
+	tracks, _ := mpv.DecodeTracks(node)
+	loaded := make(map[string]bool)
+	c.lifecycleMu.Lock()
+	for _, track := range tracks {
+		if track.Type != model.TrackSub || !track.External || track.ExternalFilename == "" {
+			continue
+		}
+		filename := mediaIdentity(track.ExternalFilename)
+		loaded[filename] = true
+		if source := c.convertedSubtitles[filepath.Dir(filename)]; source != "" {
+			loaded[source] = true
 		}
 	}
+	c.lifecycleMu.Unlock()
+
+	identity := mediaIdentity(path)
+	added := false
+	for _, subPath := range list {
+		if ctx.Err() != nil || !c.ticketValid(ticket) {
+			return
+		}
+		filename := mediaIdentity(subPath)
+		if loaded[filename] {
+			continue
+		}
+		title, lang := inferSubtitleLangAndTitle(path, subPath)
+
+		// Serialize each add with explicit opens, allowing a switch between files.
+		c.behavior.openMu.Lock()
+		current, err := c.MPV.GetString("path")
+		if err != nil || mediaIdentity(current) != identity || ctx.Err() != nil || !c.ticketValid(ticket) {
+			c.behavior.openMu.Unlock()
+			return
+		}
+		flags := "auto"
+		if !added {
+			if sid, err := c.MPV.GetInt("sid"); err != nil || sid <= 0 {
+				flags = "select"
+			}
+		}
+		err = c.loadExternalSubtitle(subPath, flags, title, lang)
+		c.behavior.openMu.Unlock()
+		if err == nil {
+			added = true
+			loaded[filename] = true
+		}
+	}
+}
+
+func inferSubtitleLangAndTitle(mediaPath, subPath string) (title, lang string) {
+	mediaName := filepath.Base(mediaPath)
+	mediaStem := strings.TrimSuffix(mediaName, filepath.Ext(mediaName))
+	subName := filepath.Base(subPath)
+	subExt := filepath.Ext(subName)
+	subStem := strings.TrimSuffix(subName, subExt)
+	title = subName
+	if strings.EqualFold(mediaStem, subStem) {
+		return title, ""
+	}
+	if len(subStem) > len(mediaStem) && strings.EqualFold(subStem[:len(mediaStem)], mediaStem) {
+		suffix := subStem[len(mediaStem):]
+		if trimmed := strings.TrimLeft(suffix, ".-_ "); trimmed != "" && trimmed != suffix {
+			subStem = trimmed
+			title = trimmed + subExt
+		}
+	}
+
+	parts := strings.FieldsFunc(subStem, func(r rune) bool {
+		return strings.ContainsRune(". []()", r)
+	})
+	if len(parts) == 0 {
+		return title, ""
+	}
+	// Try the complete tag first, then suffixes after labels such as "ai-".
+	for candidate := strings.ReplaceAll(parts[len(parts)-1], "_", "-"); candidate != ""; {
+		base, rest, _ := strings.Cut(candidate, "-")
+		if (len(base) == 2 || len(base) == 3) && subtitle.LanguageCode(base) != "" {
+			if tag, err := language.Parse(candidate); err == nil {
+				return title, tag.String()
+			}
+		}
+		candidate = rest
+	}
+	return title, ""
 }
 
 func (c *Core) autoAddSiblings(ctx context.Context, ticket uint64, location string) {
@@ -171,6 +258,9 @@ func (c *Core) autoAddSiblings(ctx context.Context, ticket uint64, location stri
 		}
 		count++
 	}
+	if c.Info.Snapshot().Shuffle {
+		_ = c.setPlaylistShuffle(true)
+	}
 }
 func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path string) {
 	if c.manager == nil || !c.ticketValid(ticket) {
@@ -178,15 +268,11 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 	}
 	epoch := c.Info.currentThumbnailEpoch()
 	deps := c.manager.Deps
-	if deps.FFmpeg == nil || !deps.Config.Bool(config.KeyEnableThumbnailPreview) {
+	if deps.FFmpeg == nil {
 		return
 	}
 	local := localPath(path)
-	if local == "" && !deps.Config.Bool(config.KeyEnableThumbnailForRemoteFiles) {
-		return
-	}
-	// Preferences store display points, including legacy values under 280.
-	width := 2 * min(384, max(320, deps.Config.Int(config.KeyThumbnailWidth)))
+	const width = ffmpeg.TimelineThumbnailPixelWidth
 	var key ffmpeg.CacheKey
 	var cacheable bool
 	if local != "" {
@@ -212,20 +298,9 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 	case <-timer.C:
 	}
 	if local == "" {
-		if !deps.Config.Bool(config.KeyEnableThumbnailForRemoteFiles) {
-			return
-		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		defer deps.Config.Subscribe(config.KeyEnableThumbnailForRemoteFiles, func(config.Key, any) {
-			if !deps.Config.Bool(config.KeyEnableThumbnailForRemoteFiles) {
-				cancel()
-			}
-		})()
-		if !deps.Config.Bool(config.KeyEnableThumbnailForRemoteFiles) {
-			return
-		}
 	}
 	batch, err := deps.FFmpeg.StreamThumbnails(ctx, path, width, 100, func(ts []model.Thumbnail, progress float64) {
 		if ctx.Err() == nil && c.ticketValid(ticket) {
@@ -281,8 +356,8 @@ func (c *Core) watchPlaylistMetadata(ctx context.Context, ticket uint64, changes
 		return
 	}
 	ctrl := c.manager.Deps.FFmpeg
-	probed := make(map[string]*model.VideoInfo)
 	for {
+		updated := false
 		for _, item := range c.Info.Snapshot().Playlist {
 			if ctx.Err() != nil {
 				return
@@ -291,28 +366,44 @@ func (c *Core) watchPlaylistMetadata(ctx context.Context, ticket uint64, changes
 			if path == "" {
 				continue
 			}
-			if _, ok := probed[path]; !ok {
+			if c.cachedPlaylistVideoInfo(path) == nil {
 				info, err := ctrl.ProbeVideoInfo(ctx, path)
-				if err == nil {
-					probed[path] = info
+				if err == nil && info != nil {
+					c.cachePlaylistVideoInfo(path, info)
+					updated = true
 				}
 			}
 		}
 		if ctx.Err() != nil || !c.ticketValid(ticket) {
 			return
 		}
-		c.Info.Update(func(s *Snapshot) {
-			for i := range s.Playlist {
-				item := &s.Playlist[i]
-				if info := probed[localPath(item.Filename)]; info != nil {
-					item.Duration = info.Duration.Seconds()
-					item.Artist = info.Artist
-					if item.Title == "" {
-						item.Title = info.Title
+		if updated {
+			c.Info.Update(func(s *Snapshot) {
+				for i := range s.Playlist {
+					item := &s.Playlist[i]
+					path := localPath(item.Filename)
+					if path == "" {
+						continue
+					}
+					if info := c.cachedPlaylistVideoInfo(path); info != nil {
+						if info.Duration > 0 {
+							item.Duration = info.Duration.Seconds()
+						}
+						if info.Artist != "" {
+							item.Artist = info.Artist
+						}
+						// Only populate container Title tags for audio-only tracks so
+						// local video filenames stay stable and never mutate on playback.
+						if !info.HasVideo && item.Title == "" && info.Title != "" {
+							item.Title = info.Title
+						}
+						if item.Progress > 0 && !item.Watched {
+							item.Watched = model.IsPlaylistProgressWatched(item.Progress, item.Duration, false)
+						}
 					}
 				}
-			}
-		})
+			})
+		}
 		select {
 		case <-ctx.Done():
 			return

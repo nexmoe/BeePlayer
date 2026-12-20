@@ -197,9 +197,33 @@ func uiKeyToMPVName(k ui.Key) string {
 	return ""
 }
 
-func (w *MainWindow) seekStepAmount() float64 {
-	level := w.cfg.Int(config.KeyRelativeSeekAmount)
-	return 5.0 * ScrollSensitivityMultiplier(level)
+func keyboardSeekStep(cfg *config.Store, ev ui.KeyEvent) (float64, bool) {
+	if ev.Key != ui.KeyLeft && ev.Key != ui.KeyRight {
+		return 0, false
+	}
+	// Command and Control are interchangeable for these shortcuts.
+	mods := ev.Mods
+	if mods&ui.Super != 0 {
+		mods = (mods &^ ui.Super) | ui.Ctrl
+	}
+	var key config.Key
+	switch mods {
+	case 0:
+		key = config.KeySeekStepNormal
+	case ui.Ctrl:
+		key = config.KeySeekStepMedium
+	case ui.Shift:
+		key = config.KeySeekStepLarge
+	case ui.Ctrl | ui.Alt:
+		key = config.KeySeekStepExtraLarge
+	default:
+		return 0, false
+	}
+	step := config.SeekStep(cfg, key)
+	if ev.Key == ui.KeyLeft {
+		step = -step
+	}
+	return step, true
 }
 
 // attachRootInputHandlers binds window-wide keyboard shortcuts and file/data drag-and-drop
@@ -258,14 +282,92 @@ func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 	})
 }
 
+const (
+	collapsedSidebarRevealEdgeWidth   float32 = 96
+	collapsedSidebarRevealMinHalfH    float32 = 120
+	collapsedSidebarRevealTopClear    float32 = 52
+	collapsedSidebarRevealBottomClear float32 = 84
+)
+
+// IsInCollapsedSidebarRevealZone reports whether a stage-local pointer position (x, y)
+// is near the middle-right edge of the video stage where the collapsed sidebar expand
+// tab (<) should smoothly reveal, staying clear of the top titlebar and bottom OSC.
+func IsInCollapsedSidebarRevealZone(x, y, stageW, stageH float32) bool {
+	if stageW <= 0 || stageH <= 0 {
+		return false
+	}
+	if x < stageW-collapsedSidebarRevealEdgeWidth || x > stageW {
+		return false
+	}
+	cy := stageH / 2
+	halfH := max(collapsedSidebarRevealMinHalfH, stageH*0.26)
+	minY := max(collapsedSidebarRevealTopClear, cy-halfH)
+	maxY := min(stageH-collapsedSidebarRevealBottomClear, cy+halfH)
+	if maxY < minY {
+		minY = max(0, cy-40)
+		maxY = min(stageH, cy+40)
+	}
+	return y >= minY && y <= maxY
+}
+
+type collapsedEdgeHoverHost interface {
+	SetCollapsedEdgeHover(near, inStage bool)
+	ResetCollapsedEdgeHover()
+}
+
+func (w *MainWindow) updateCollapsedSidebarEdgeHover(x, y float32, inStage bool) {
+	host, ok := w.sidebars.(collapsedEdgeHoverHost)
+	if !ok {
+		return
+	}
+	if !inStage {
+		host.SetCollapsedEdgeHover(false, false)
+		return
+	}
+	if w.cropActiveSig.Peek() || w.anyOSCPopoverOpenPeek() || w.sidebars.IsAnyShowing() {
+		host.SetCollapsedEdgeHover(false, true)
+		return
+	}
+	b := w.videoStage.Bounds()
+	stageW, stageH := b.W, b.H
+	if stageW <= 0 || stageH <= 0 {
+		w.mu.Lock()
+		ctx := w.viewCtx
+		w.mu.Unlock()
+		if ctx != nil {
+			sz := ctx.Size().Peek()
+			stageW, stageH = sz.Width, sz.Height
+		}
+	}
+	host.SetCollapsedEdgeHover(IsInCollapsedSidebarRevealZone(x, y, stageW, stageH), true)
+}
+
+func (w *MainWindow) resetCollapsedSidebarEdgeHover() {
+	if host, ok := w.sidebars.(collapsedEdgeHoverHost); ok {
+		host.ResetCollapsedEdgeHover()
+	}
+}
+
 // attachStagePointerHandlers binds video-area mouse, scroll, and pinch gestures strictly
 // to the left Video Stage so clicking, scrolling, or drag-resizing the docked right sidebar
 // is never swallowed or misinterpreted as a video click/scroll.
 func (w *MainWindow) attachStagePointerHandlers(stage ui.Element) {
-	// Pointer movement reveals fadeable controls and resets auto-hide timer.
-	stage.OnPointerMove(func(_, _ float32) {
+	// Pointer movement reveals controls and starts the stage cursor's idle timer.
+	stage.OnPointerMove(func(x, y float32) {
 		if !w.cropActiveSig.Peek() {
+			w.cursorMovedOnStage = true
 			w.FadeInControls()
+		}
+		w.updateCollapsedSidebarEdgeHover(x, y, true)
+	})
+	stage.OnHover(func(inside bool) {
+		if !inside {
+			w.cursorMovedOnStage = false
+			w.cursorIdleSig.Set(false)
+			w.updateCollapsedSidebarEdgeHover(0, 0, false)
+			if w.controlsVisible.Peek() {
+				w.scheduleControlsAutoHide()
+			}
 		}
 	})
 
@@ -290,31 +392,181 @@ func (w *MainWindow) attachStagePointerHandlers(stage ui.Element) {
 	})
 }
 
+const (
+	// singleClickActionDelay waits briefly before firing a single-click action when a
+	// distinct double-click action is also configured, so double-clicking to toggle
+	// fullscreen does not accidentally pause playback on the first click.
+	singleClickActionDelay = 250 * time.Millisecond
+	// slowDoubleClickUndoWindow covers the tail of the OS double-click interval (~500ms
+	// on macOS/Windows) so a slightly slower double-click reverses an already-fired
+	// reversible single-click toggle instead of leaving playback paused.
+	slowDoubleClickUndoWindow = 300 * time.Millisecond
+)
+
+func isReversibleClickToggle(action config.MouseClickAction) bool {
+	return action == config.MouseClickActionPause || action == config.MouseClickActionHideOSC
+}
+
+func (w *MainWindow) executeMouseClickAction(action config.MouseClickAction) {
+	if w.core == nil || action == config.MouseClickActionNone {
+		return
+	}
+	if action == config.MouseClickActionContextMenu {
+		if w.actions.ShowAppContextMenu != nil {
+			w.actions.ShowAppContextMenu(w.Window())
+		}
+		return
+	}
+	w.core.HandleMouseAction(action)
+}
+
+func (w *MainWindow) cancelPendingSingleClick() {
+	w.mu.Lock()
+	w.singleClickGen++
+	cancel := w.singleClickCancel
+	w.singleClickCancel = nil
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (w *MainWindow) clearRecentSingleClick() {
+	w.mu.Lock()
+	w.recentSingleClickGen++
+	w.recentSingleClickAction = config.MouseClickActionNone
+	cancel := w.recentSingleClickCancel
+	w.recentSingleClickCancel = nil
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (w *MainWindow) takeRecentSingleClick() config.MouseClickAction {
+	w.mu.Lock()
+	w.recentSingleClickGen++
+	action := w.recentSingleClickAction
+	w.recentSingleClickAction = config.MouseClickActionNone
+	cancel := w.recentSingleClickCancel
+	w.recentSingleClickCancel = nil
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return action
+}
+
+func (w *MainWindow) recordRecentSingleClick(action config.MouseClickAction) {
+	w.clearRecentSingleClick()
+	if !isReversibleClickToggle(action) {
+		return
+	}
+	w.mu.Lock()
+	ctx := w.viewCtx
+	w.recentSingleClickGen++
+	gen := w.recentSingleClickGen
+	w.recentSingleClickAction = action
+	w.mu.Unlock()
+	if ctx == nil {
+		return
+	}
+	cancel := ctx.After(slowDoubleClickUndoWindow, func() {
+		w.mu.Lock()
+		if w.recentSingleClickGen != gen {
+			w.mu.Unlock()
+			return
+		}
+		w.recentSingleClickAction = config.MouseClickActionNone
+		w.recentSingleClickCancel = nil
+		w.mu.Unlock()
+	})
+	w.mu.Lock()
+	if w.recentSingleClickGen == gen {
+		w.recentSingleClickCancel = cancel
+	} else if cancel != nil {
+		cancel()
+	}
+	w.mu.Unlock()
+}
+
+func (w *MainWindow) scheduleSingleClickAction(action config.MouseClickAction) {
+	w.cancelPendingSingleClick()
+	w.clearRecentSingleClick()
+	if action == config.MouseClickActionNone {
+		return
+	}
+	w.mu.Lock()
+	ctx := w.viewCtx
+	w.singleClickGen++
+	gen := w.singleClickGen
+	w.mu.Unlock()
+	if ctx == nil {
+		w.executeMouseClickAction(action)
+		return
+	}
+	cancel := ctx.After(singleClickActionDelay, func() {
+		w.mu.Lock()
+		if w.singleClickGen != gen {
+			w.mu.Unlock()
+			return
+		}
+		w.singleClickCancel = nil
+		w.mu.Unlock()
+		if w.closed.Load() || w.cropActiveSig.Peek() {
+			return
+		}
+		w.executeMouseClickAction(action)
+		w.recordRecentSingleClick(action)
+	})
+	w.mu.Lock()
+	if w.singleClickGen == gen {
+		w.singleClickCancel = cancel
+	} else if cancel != nil {
+		cancel()
+	}
+	w.mu.Unlock()
+}
+
 func (w *MainWindow) handleMousePress(ev ui.PointerEvent) {
 	if w.core == nil {
 		return
 	}
-	var action config.MouseClickAction
-	switch ev.Button {
-	case 0: // Primary button
-		if ev.Clicks >= 2 {
-			action = readEnum[config.MouseClickAction](w.cfg, config.KeyDoubleClickAction, config.MouseClickActionFullscreen)
-		} else {
-			action = readEnum[config.MouseClickAction](w.cfg, config.KeySingleClickAction, config.MouseClickActionHideOSC)
-		}
-	case 1: // Secondary (right) button
-		action = readEnum[config.MouseClickAction](w.cfg, config.KeyRightClickAction, config.MouseClickActionPause)
-		if action == config.MouseClickActionNone && w.actions.ShowAppContextMenu != nil {
-			w.actions.ShowAppContextMenu(w.Window())
+	switch {
+	case ev.Button == 1 || (w.goos == "darwin" && ev.Button == 0 && ev.Mods == ui.Ctrl && ev.Clicks == 1):
+		// Secondary (right) button, or macOS Control+Left-Click.
+		w.cancelPendingSingleClick()
+		w.clearRecentSingleClick()
+		action := readEnum[config.MouseClickAction](w.cfg, config.KeyRightClickAction, config.MouseClickActionContextMenu)
+		w.executeMouseClickAction(action)
+	case ev.Button == 0: // Primary button
+		singleAction := readEnum[config.MouseClickAction](w.cfg, config.KeySingleClickAction, config.MouseClickActionPause)
+		doubleAction := readEnum[config.MouseClickAction](w.cfg, config.KeyDoubleClickAction, config.MouseClickActionFullscreen)
+		if doubleAction == config.MouseClickActionNone || doubleAction == singleAction {
+			w.cancelPendingSingleClick()
+			w.clearRecentSingleClick()
+			w.executeMouseClickAction(singleAction)
 			return
 		}
-	case 2: // Middle button
-		action = readEnum[config.MouseClickAction](w.cfg, config.KeyMiddleClickAction, config.MouseClickActionNone)
-	default:
-		return
-	}
-	if action != config.MouseClickActionNone {
-		w.core.HandleMouseAction(action)
+		if ev.Clicks >= 2 && ev.Clicks%2 == 0 {
+			w.cancelPendingSingleClick()
+			if recent := w.takeRecentSingleClick(); recent != config.MouseClickActionNone && recent != doubleAction {
+				w.executeMouseClickAction(recent)
+			}
+			w.executeMouseClickAction(doubleAction)
+			return
+		}
+		if singleAction == config.MouseClickActionNone {
+			w.cancelPendingSingleClick()
+			w.clearRecentSingleClick()
+			return
+		}
+		w.scheduleSingleClickAction(singleAction)
+	case ev.Button == 2: // Middle button
+		w.cancelPendingSingleClick()
+		w.clearRecentSingleClick()
+		action := readEnum[config.MouseClickAction](w.cfg, config.KeyMiddleClickAction, config.MouseClickActionNone)
+		w.executeMouseClickAction(action)
 	}
 }
 
@@ -399,7 +651,11 @@ func (w *MainWindow) bindTrackpad(win *mygo.Window) {
 			}
 		})
 		win.OnClosed(stop)
-		win.OnBlur(func() { w.forcePress = nil })
+		win.OnBlur(func() {
+			w.forcePress = nil
+			w.cancelPendingSingleClick()
+			w.clearRecentSingleClick()
+		})
 	})
 }
 
@@ -407,10 +663,22 @@ func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
 	if ev.Kind == ui.PointerCancel || w.cropActiveSig.Peek() {
 		w.forcePress = nil
 		w.stagePressConsumed = false
+		w.cancelPendingSingleClick()
+		w.clearRecentSingleClick()
 		return
 	}
 	switch ev.Kind {
 	case ui.PointerPress:
+		isMacCtrlClick := w.goos == "darwin" && ev.Button == 0 && ev.Mods == ui.Ctrl && ev.Clicks == 1
+		switch {
+		case ev.Button != 0 || isMacCtrlClick:
+			w.cancelPendingSingleClick()
+			w.clearRecentSingleClick()
+		case ev.Clicks >= 2 && ev.Clicks%2 == 0:
+			w.cancelPendingSingleClick()
+		default:
+			w.clearRecentSingleClick()
+		}
 		w.forcePress, w.forceFired = nil, false
 		w.stagePressConsumed = w.dispatchStageMouse("mouseDown", ev)
 		if w.stagePressConsumed {
@@ -535,6 +803,8 @@ func (w *MainWindow) handlePinchAt(pn ui.Pinch, now time.Time) {
 
 func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 	if ev.Key == ui.KeyEscape {
+		w.cancelPendingSingleClick()
+		w.clearRecentSingleClick()
 		if w.cropActiveSig.Peek() {
 			w.ExitInteractiveCrop(false)
 			return true
@@ -558,7 +828,16 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 	if keyStr == "" {
 		return false
 	}
-	return w.core.HandleKeyEvent(keyStr)
+	var handled bool
+	if seconds, ok := keyboardSeekStep(w.cfg, ev); ok {
+		handled = w.core.HandleKeyEventWithDefault(keyStr, func() { _ = w.core.SeekBy(seconds) })
+	} else {
+		handled = w.core.HandleKeyEvent(keyStr)
+	}
+	if handled {
+		w.clearRecentSingleClick()
+	}
+	return handled
 }
 
 // RightEdgeDropZoneWidth returns the right-edge reveal strip width in DIPs.

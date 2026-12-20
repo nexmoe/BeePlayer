@@ -41,12 +41,7 @@ func setDefaultPlayer([]string) error {
 			break
 		}
 	}
-	file, err := windows.UTF16PtrFromString(uri)
-	if err != nil {
-		return err
-	}
-	const showNormal = 1
-	if err = windows.ShellExecute(0, nil, file, nil, nil, showNormal); err != nil {
+	if err := openWindowsSettingsURI(uri); err != nil {
 		return err
 	}
 	return ErrUserActionRequired

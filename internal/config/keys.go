@@ -6,11 +6,17 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
+// DefaultScreenshotTemplate is the default filename template for saved screenshots.
+const DefaultScreenshotTemplate = "beeplayer.org-%F-%n"
+
 // Key is the spelling stored by IINA, including historical capitalization and typos.
 type Key = string
 
 const (
-	KeyReceiveBetaUpdate                       Key = "receiveBetaUpdate"
+	KeyAppLanguage                             Key = "appLanguage"
+	KeyAutoCheckUpdates                        Key = "autoCheckUpdates"
+	KeyAutoDownloadUpdates                     Key = "autoDownloadUpdates"
+	KeyAutoUpdateIntervalHours                 Key = "autoUpdateIntervalHours"
 	KeyActionAfterLaunch                       Key = "actionAfterLaunch"
 	KeyAlwaysOpenInNewWindow                   Key = "alwaysOpenInNewWindow"
 	KeyGroupSimultaneousOpensInPlaylist        Key = "groupSimultaneousOpensInPlaylist"
@@ -30,6 +36,31 @@ const (
 	KeyBlackOutMonitor                         Key = "blackOutMonitor"
 	KeyQuitWhenNoOpenedWindow                  Key = "quitWhenNoOpenedWindow"
 	KeyKeepOpenOnFileEnd                       Key = "keepOpenOnFileEnd"
+	KeyResizeWindowOnceOnVideo                 Key = "resizeWindowOnceOnVideo"
+	KeyCenterWindowOnStart                     Key = "centerWindowOnStart"
+	KeySpeedAudioPitchCorrection               Key = "speedAudioPitchCorrection"
+	KeySpeedStep                               Key = "speedStep"
+	KeyOnPlaybackError                         Key = "onPlaybackError"
+	KeyVideoRepeatMode                         Key = "videoRepeatMode"
+	KeyVideoShuffle                            Key = "videoShuffle"
+	KeyAudioRepeatMode                         Key = "audioRepeatMode"
+	KeyAudioShuffle                            Key = "audioShuffle"
+	KeyAudioAutoLoadExternal                   Key = "audioAutoLoadExternal"
+	KeyAutoRotateVideo                         Key = "autoRotateVideo"
+	KeyUseMediaTitle                           Key = "useMediaTitle"
+	KeyShowTimeMilliseconds                    Key = "showTimeMilliseconds"
+	KeyResumeAudioPosition                     Key = "resumeAudioPosition"
+	KeyHideCursorDuringPlayback                Key = "hideCursorDuringPlayback"
+	KeyTrashFileOnFinish                       Key = "trashFileOnFinish"
+	KeyThumbnailShowChapterTitle               Key = "thumbnailShowChapterTitle"
+	KeyThumbnailShowTimestamp                  Key = "thumbnailShowTimestamp"
+	KeySliderShowHoverTime                     Key = "sliderShowHoverTime"
+	KeyPauseWhileSeeking                       Key = "pauseWhileSeeking"
+	KeySeekStepNormal                          Key = "seekStepNormal"
+	KeySeekStepMedium                          Key = "seekStepMedium"
+	KeySeekStepLarge                           Key = "seekStepLarge"
+	KeySeekStepExtraLarge                      Key = "seekStepExtraLarge"
+	KeySeekUseKeyframes                        Key = "seekUseKeyframes"
 	KeyResumeLastPosition                      Key = "resumeLastPosition"
 	KeyPreventScreenSaver                      Key = "preventScreenSaver"
 	KeyAllowScreenSaverForAudio                Key = "allowScreenSaverForAudio"
@@ -238,11 +269,29 @@ const (
 	KeyEnableNowPlayingArtwork                 Key = "enableNowPlayingArtwork"
 	KeyEnableDisplayIdle                       Key = "enableDisplayIdle"
 	KeyEnableWrongScreenWorkaround             Key = "enableWrongScreenWorkaround"
+
+	KeyAssocExtensions           Key = "assocExtensions"
+	KeyAssocCustomExtensions     Key = "assocCustomExtensions"
+	KeyAssocIconStyle            Key = "assocIconStyle"
+	KeyAssocOpenDialogExtensions Key = "assocOpenDialogExtensions"
+	KeyAssocFolderContextMenu    Key = "assocFolderContextMenu"
+	KeyAssocShowPlaylistMenu     Key = "assocShowPlaylistMenu"
+	KeyAssocShowPlayMenu         Key = "assocShowPlayMenu"
+	KeyAssocAutoPlayVideo        Key = "assocAutoPlayVideo"
+	KeyAssocAutoPlayAudio        Key = "assocAutoPlayAudio"
+	KeyAssocAutoPlayAudioCD      Key = "assocAutoPlayAudioCD"
+	KeyAssocAutoPlayVCD          Key = "assocAutoPlayVCD"
+	KeyAssocAutoPlaySVCD         Key = "assocAutoPlaySVCD"
+	KeyAssocAutoPlayDVD          Key = "assocAutoPlayDVD"
+	KeyAssocAutoPlayBluRay       Key = "assocAutoPlayBluRay"
 )
 
 // userEQPresets has no registered default in IINA. A missing value remains absent.
 var preferenceDefaults = encodeDefaults(map[Key]any{
-	KeyReceiveBetaUpdate:                       false,
+	KeyAppLanguage:                             "",
+	KeyAutoCheckUpdates:                        true,
+	KeyAutoDownloadUpdates:                     true,
+	KeyAutoUpdateIntervalHours:                 24,
 	KeyActionAfterLaunch:                       ActionAfterLaunchWelcomeWindow,
 	KeyAlwaysOpenInNewWindow:                   true,
 	KeyGroupSimultaneousOpensInPlaylist:        false,
@@ -262,6 +311,31 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyBlackOutMonitor:                         false,
 	KeyQuitWhenNoOpenedWindow:                  false,
 	KeyKeepOpenOnFileEnd:                       true,
+	KeyResizeWindowOnceOnVideo:                 false,
+	KeyCenterWindowOnStart:                     false,
+	KeySpeedAudioPitchCorrection:               true,
+	KeySpeedStep:                               float64(0.1),
+	KeyOnPlaybackError:                         PlaybackErrorShow,
+	KeyVideoRepeatMode:                         RepeatNone,
+	KeyVideoShuffle:                            false,
+	KeyAudioRepeatMode:                         RepeatNone,
+	KeyAudioShuffle:                            false,
+	KeyAudioAutoLoadExternal:                   false,
+	KeyAutoRotateVideo:                         true,
+	KeyUseMediaTitle:                           true,
+	KeyShowTimeMilliseconds:                    false,
+	KeyResumeAudioPosition:                     false,
+	KeyHideCursorDuringPlayback:                true,
+	KeyTrashFileOnFinish:                       false,
+	KeyThumbnailShowChapterTitle:               true,
+	KeyThumbnailShowTimestamp:                  true,
+	KeySliderShowHoverTime:                     true,
+	KeyPauseWhileSeeking:                       false,
+	KeySeekStepNormal:                          float64(5),
+	KeySeekStepMedium:                          float64(30),
+	KeySeekStepLarge:                           float64(60),
+	KeySeekStepExtraLarge:                      float64(300),
+	KeySeekUseKeyframes:                        true,
 	KeyResumeLastPosition:                      true,
 	KeyPreventScreenSaver:                      true,
 	KeyAllowScreenSaverForAudio:                false,
@@ -280,7 +354,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyScreenshotFolder:                        "~/Pictures/Screenshots",
 	KeyScreenshotIncludeSubtitle:               true,
 	KeyScreenshotFormat:                        ScreenshotFormatPng,
-	KeyScreenshotTemplate:                      "%F-%n",
+	KeyScreenshotTemplate:                      DefaultScreenshotTemplate,
 	KeyScreenshotShowPreview:                   true,
 	KeyEnableLiveText:                          false,
 	KeyPlaylistAutoAdd:                         true,
@@ -308,8 +382,8 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyOscPosition:                             OSCPositionFloating,
 	KeyDisablePlaySliderScrolling:              false,
 	KeyDisableVolumeSliderScrolling:            false,
-	KeyLeadingSidebarWidth:                     360,
-	KeyTrailingSidebarWidth:                    360,
+	KeyLeadingSidebarWidth:                     420,
+	KeyTrailingSidebarWidth:                    420,
 	KeyPrefetchPlaylistVideoDuration:           true,
 	KeyEnableThumbnailPreview:                  true,
 	KeyMaxThumbnailPreviewCacheSize:            500,
@@ -326,7 +400,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyDisableAnimations:                       false,
 	KeyUnlockWindowAspectRatio:                 false,
 	KeyCompactUI:                               false,
-	KeyEdgeToEdgeVideo:                         true,
+	KeyEdgeToEdgeVideo:                         false,
 	KeyDockedControlBarAndTitlebar:             false,
 	KeySidebarSettingsDisplayAtLeading:         false,
 	KeySidebarPlaylistDisplayAtLeading:         true,
@@ -436,9 +510,9 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyVerticalScrollAction:                    ScrollActionVolume,
 	KeyHorizontalScrollAction:                  ScrollActionSeek,
 	KeyVideoViewAcceptsFirstMouse:              false,
-	KeySingleClickAction:                       MouseClickActionHideOSC,
+	KeySingleClickAction:                       MouseClickActionPause,
 	KeyDoubleClickAction:                       MouseClickActionFullscreen,
-	KeyRightClickAction:                        MouseClickActionPause,
+	KeyRightClickAction:                        MouseClickActionContextMenu,
 	KeyMiddleClickAction:                       MouseClickActionNone,
 	KeyPinchAction:                             PinchActionWindowSize,
 	KeyForceTouchAction:                        MouseClickActionNone,
@@ -469,6 +543,21 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyEnableNowPlayingArtwork:                 true,
 	KeyEnableDisplayIdle:                       true,
 	KeyEnableWrongScreenWorkaround:             true,
+
+	KeyAssocExtensions:           nil,
+	KeyAssocCustomExtensions:     []CustomFileAssociation{},
+	KeyAssocIconStyle:            "default",
+	KeyAssocOpenDialogExtensions: []string{},
+	KeyAssocFolderContextMenu:    false,
+	KeyAssocShowPlaylistMenu:     true,
+	KeyAssocShowPlayMenu:         true,
+	KeyAssocAutoPlayVideo:        false,
+	KeyAssocAutoPlayAudio:        false,
+	KeyAssocAutoPlayAudioCD:      false,
+	KeyAssocAutoPlayVCD:          false,
+	KeyAssocAutoPlaySVCD:         false,
+	KeyAssocAutoPlayDVD:          false,
+	KeyAssocAutoPlayBluRay:       false,
 })
 
 func encodeDefaults(values map[Key]any) map[Key]json.RawMessage {

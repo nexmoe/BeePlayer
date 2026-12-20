@@ -33,6 +33,7 @@ type ManagerDeps struct {
 	Extras                  platform.PlatformExtras
 	NewMPV                  func() *mpv.Controller
 	OnAudioLoaded           func(*Core, string)
+	OnPlaybackClose         func(*Core)
 	CopyScreenshot          func([]byte) error
 	PrepareSubtitleProvider func(context.Context) error
 	OnAutomaticSubtitles    func(context.Context, *Core, string, []subtitle.Candidate)
@@ -124,6 +125,7 @@ func (m *Manager) NewPlayerCoreWithOptions(options map[string]string) *Core {
 	}
 	c := NewCore(id, CoreDeps{MPV: controller, Config: m.Deps.Config, PreInitOptions: maps.Clone(options)})
 	c.manager = m
+	c.bindPlaylistHistorySubscription()
 	m.mu.Lock()
 	m.cores = append(m.cores, c)
 	fs := make([]func(*Core), 0, len(m.created))

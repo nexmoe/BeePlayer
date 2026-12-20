@@ -11,13 +11,13 @@ async function updatePopup() {
 async function installMenus() {
   await extension.contextMenus.removeAll();
   extension.contextMenus.create({
-    id: "page", title: "Open in BeePlayer", contexts: ["page"],
+    id: "page", title: msg("menuOpenPage", "Open in BeePlayer"), contexts: ["page"],
   });
   extension.contextMenus.create({
-    id: "link", title: "Open Link in BeePlayer", contexts: ["link"],
+    id: "link", title: msg("menuOpenLink", "Open Link in BeePlayer"), contexts: ["link"],
   });
   extension.contextMenus.create({
-    id: "media", title: "Open Media in BeePlayer", contexts: ["audio", "video"],
+    id: "media", title: msg("menuOpenMedia", "Open Media in BeePlayer"), contexts: ["audio", "video"],
   });
   await updatePopup();
 }
@@ -26,7 +26,7 @@ async function openFromTab(tab, source) {
   try {
     await openInPlayer(tab, source);
     await action.setBadgeText({ tabId: tab.id, text: "" });
-    await action.setTitle({ tabId: tab.id, title: "Open in BeePlayer" });
+    await action.setTitle({ tabId: tab.id, title: msg("extName", "Open in BeePlayer") });
   } catch (error) {
     if (tab?.id == null || tab.id < 0) return;
     await action.setBadgeText({ tabId: tab.id, text: "!" });
@@ -35,7 +35,7 @@ async function openFromTab(tab, source) {
 }
 
 extension.runtime.onInstalled.addListener(() => installMenus().catch(console.error));
-extension.runtime.onStartup.addListener(() => updatePopup().catch(console.error));
+extension.runtime.onStartup.addListener(() => installMenus().catch(console.error));
 extension.storage.onChanged.addListener((changes) => {
   if (changes.show_popup) updatePopup().catch(console.error);
 });

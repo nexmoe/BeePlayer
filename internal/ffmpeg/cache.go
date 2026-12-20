@@ -18,16 +18,18 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 const (
-	cacheMagic      = "BEETHMB\x02"
-	cacheVersion    = "v2-hd"
-	cacheSuffix     = ".beethumb"
-	cacheHeaderSize = len(cacheMagic) + 4
-	frameHeaderSize = 20
-	maxMemoryCache  = 64 << 20
+	cacheMagic            = "BEETHMB\x02"
+	cacheVersion          = "v2-hd"
+	cacheSuffix           = ".beethumb"
+	cacheHeaderSize       = len(cacheMagic) + 4
+	frameHeaderSize       = 20
+	maxMemoryCache        = 64 << 20
+	thumbnailCacheLimitMB = 500
 )
 
 type CacheKey struct {
@@ -70,6 +72,7 @@ func (key CacheKey) name() (string, error) {
 // ThumbnailCache stores validated entries on disk and keeps a bounded subset
 // in memory. Share one manager per cache directory within a process.
 type ThumbnailCache struct {
+	cfg        *config.Store
 	dir        string
 	limit      int64
 	mu         sync.Mutex
@@ -122,6 +125,41 @@ func NewThumbnailCache(dir string, maxMB int) (*ThumbnailCache, error) {
 	return c, nil
 }
 
+// NewConfiguredThumbnailCache shares one cache across consumers and resolves
+// the selected temporary folder again before each disk operation.
+func NewConfiguredThumbnailCache(cfg *config.Store) (*ThumbnailCache, error) {
+	cache, err := NewThumbnailCache(thumbnailStorageDir(cfg), thumbnailCacheLimitMB)
+	if err == nil {
+		cache.cfg = cfg
+	}
+	return cache, err
+}
+
+func thumbnailStorageDir(cfg *config.Store) string {
+	return filepath.Join(config.ConfiguredStorageFolder(cfg, config.StorageTemp), "thumbnails")
+}
+
+func (c *ThumbnailCache) resolveDirLocked() error {
+	if c.cfg == nil {
+		return nil
+	}
+	dir, err := filepath.Abs(thumbnailStorageDir(c.cfg))
+	if err != nil {
+		return err
+	}
+	if dir == c.dir {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	c.dir = dir
+	clear(c.memory)
+	c.memorySize = 0
+	c.lastAccess = time.Time{}
+	return c.evict(0, "")
+}
+
 // CacheManager manages usage and eviction for a thumbnail cache.
 type CacheManager struct{ cache *ThumbnailCache }
 
@@ -138,14 +176,21 @@ func (m *CacheManager) Cache() *ThumbnailCache    { return m.cache }
 func (m *CacheManager) SizeBytes() (int64, error) { return m.cache.SizeBytes() }
 func (m *CacheManager) Clear() error              { return m.cache.Clear() }
 
-// SetLimitMB applies a new limit to both the existing cache and future writes.
+// SetLimitMB applies a new limit to a standalone cache and its future writes.
+// The shared application cache keeps its fixed limit.
 func (c *ThumbnailCache) SetLimitMB(maxMB int) error {
+	if c.cfg != nil {
+		return nil
+	}
 	if maxMB < 0 || uint64(maxMB) > math.MaxInt64>>20 {
 		return errors.New("invalid thumbnail cache size")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.limit = int64(maxMB) << 20
+	if err := c.resolveDirLocked(); err != nil {
+		return err
+	}
 	clear(c.memory)
 	c.memorySize = 0
 	return c.evict(0, "")
@@ -155,6 +200,9 @@ func (c *ThumbnailCache) SetLimitMB(maxMB int) error {
 func (c *ThumbnailCache) SizeBytes() (int64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.resolveDirLocked(); err != nil {
+		return 0, err
+	}
 	_, size, err := c.entries()
 	return size, err
 }
@@ -162,6 +210,9 @@ func (c *ThumbnailCache) SizeBytes() (int64, error) {
 func (c *ThumbnailCache) Clear() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.resolveDirLocked(); err != nil {
+		return err
+	}
 	clear(c.memory)
 	c.memorySize = 0
 	entries, _, err := c.entries()
@@ -191,60 +242,131 @@ func (c *ThumbnailCache) LookupContext(ctx context.Context, key CacheKey) ([]mod
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err := c.resolveDirLocked(); err != nil {
 		return nil, false, err
 	}
-	path := filepath.Join(c.dir, name)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		c.dropMemory(name)
-		return nil, false, nil
-	}
-	if err != nil {
+	path, frames, ok, err := c.loadFramesLocked(ctx, name)
+	if !ok || err != nil {
 		return nil, false, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("invalid cache entry: %s", path)
-	}
-	entry, ok := c.memory[name]
-	frames := entry.frames
-	if !ok || !os.SameFile(info, entry.info) || info.ModTime() != entry.info.ModTime() || info.Size() != entry.info.Size() {
-		frames, err = readCache(path, info.Size(), c.limit)
-	}
-	var thumbs []model.Thumbnail
-	if err == nil {
-		thumbs = make([]model.Thumbnail, 0, len(frames))
-		for _, frame := range frames {
+	thumbs := make([]model.Thumbnail, 0, len(frames))
+	for _, frame := range frames {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		thumb, decodeErr := frame.decode(ctx, key.Width)
+		if decodeErr != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, false, err
 			}
-			thumb, decodeErr := frame.decode(ctx, key.Width)
-			if decodeErr != nil {
-				if err := ctx.Err(); err != nil {
-					return nil, false, err
-				}
-				err = errInvalidCache
-				break
-			}
-			thumbs = append(thumbs, thumb)
+			return nil, false, c.discardCorruptLocked(name, path)
 		}
+		thumbs = append(thumbs, thumb)
 	}
-	if err != nil {
-		c.dropMemory(name)
-		if errors.Is(err, errInvalidCache) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-			err = os.Remove(path)
-			if err == nil || errors.Is(err, os.ErrNotExist) {
-				return nil, false, nil
-			}
-		}
-		return nil, false, err
-	}
-	info, err = c.touch(path)
+	info, err := c.touch(path)
 	if err != nil {
 		return nil, false, err
 	}
 	c.keepMemory(name, frames, info)
 	return thumbs, true, nil
+}
+
+// LookupFrame decodes a single representative frame from a cached thumbnail
+// entry, picking the frame nearest targetSec (or ~20% into the clip when
+// targetSec <= 0) without decoding the remaining timeline frames.
+func (c *ThumbnailCache) LookupFrame(ctx context.Context, key CacheKey, targetSec float64) (model.Thumbnail, bool, error) {
+	name, err := key.name()
+	if err != nil {
+		return model.Thumbnail{}, false, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.resolveDirLocked(); err != nil {
+		return model.Thumbnail{}, false, err
+	}
+	path, frames, ok, err := c.loadFramesLocked(ctx, name)
+	if !ok || err != nil {
+		return model.Thumbnail{}, false, err
+	}
+	frame := selectCacheFrame(frames, targetSec)
+	thumb, decodeErr := frame.decode(ctx, key.Width)
+	if decodeErr != nil {
+		if err := ctx.Err(); err != nil {
+			return model.Thumbnail{}, false, err
+		}
+		return model.Thumbnail{}, false, c.discardCorruptLocked(name, path)
+	}
+	info, err := c.touch(path)
+	if err != nil {
+		return model.Thumbnail{}, false, err
+	}
+	c.keepMemory(name, frames, info)
+	return thumb, true, nil
+}
+
+func (c *ThumbnailCache) loadFramesLocked(ctx context.Context, name string) (string, []thumbnailFrame, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, false, err
+	}
+	path := filepath.Join(c.dir, name)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		c.dropMemory(name)
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, false, fmt.Errorf("invalid cache entry: %s", path)
+	}
+	entry, ok := c.memory[name]
+	frames := entry.frames
+	if !ok || !os.SameFile(info, entry.info) || info.ModTime() != entry.info.ModTime() || info.Size() != entry.info.Size() {
+		frames, err = readCache(path, info.Size(), c.limit)
+		if err != nil {
+			c.dropMemory(name)
+			if errors.Is(err, errInvalidCache) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+				return "", nil, false, c.discardCorruptLocked(name, path)
+			}
+			return "", nil, false, err
+		}
+	}
+	if len(frames) == 0 {
+		return "", nil, false, c.discardCorruptLocked(name, path)
+	}
+	return path, frames, true, nil
+}
+
+func (c *ThumbnailCache) discardCorruptLocked(name, path string) error {
+	c.dropMemory(name)
+	err := os.Remove(path)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func selectCacheFrame(frames []thumbnailFrame, targetSec float64) thumbnailFrame {
+	if len(frames) == 1 {
+		return frames[0]
+	}
+	if targetSec > 0 && !math.IsNaN(targetSec) && !math.IsInf(targetSec, 0) {
+		best := frames[0]
+		bestDiff := math.Abs(best.timestamp - targetSec)
+		for _, f := range frames[1:] {
+			if diff := math.Abs(f.timestamp - targetSec); diff < bestDiff {
+				best = f
+				bestDiff = diff
+			}
+		}
+		return best
+	}
+	idx := len(frames) / 5
+	if idx == 0 {
+		idx = 1
+	}
+	return frames[idx]
 }
 
 // Store caches caller-supplied RGBA previews losslessly. For previews from
@@ -304,6 +426,9 @@ func (c *ThumbnailCache) StoreBatch(key CacheKey, batch ThumbnailBatch) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.resolveDirLocked(); err != nil {
+		return err
+	}
 	if size > c.limit {
 		return nil // Cache disabled or this entry cannot fit.
 	}

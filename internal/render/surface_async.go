@@ -56,6 +56,7 @@ type asyncSurface struct {
 type nativePresenter interface {
 	present(buffer uintptr, w, h int)
 	drain(buffer uintptr)
+	resetTextures()
 	clear()
 }
 

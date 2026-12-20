@@ -216,7 +216,7 @@ func (s *glSurface) replaceTargets(w, h int) error {
 		}
 	}
 	if s.output != nil {
-		(*s.output).clear()
+		(*s.output).resetTextures()
 	}
 	s.pool.close()
 	s.pool = targets

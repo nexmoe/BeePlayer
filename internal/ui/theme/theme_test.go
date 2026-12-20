@@ -108,3 +108,32 @@ func TestKubaiLineIconsRenderCrisply(t *testing.T) {
 		t.Fatalf("headless playback icon bar failed to paint")
 	}
 }
+
+func TestBrandBlueTokensUnified(t *testing.T) {
+	wantBrand := s.Hex("#5393FF")
+	wantLight := s.Hex("#6BA4FF")
+	wantDeep := s.Hex("#3B82F6")
+	wantPressed := s.Hex("#2563EB")
+
+	if BrandBlue != wantBrand || BrandBlue != s.RGB(83, 147, 255) {
+		t.Fatalf("BrandBlue = %+v, want %+v (#5393FF)", BrandBlue, wantBrand)
+	}
+	if BrandBlueLight != wantLight || BrandBlueLight != s.RGB(107, 164, 255) {
+		t.Fatalf("BrandBlueLight = %+v, want %+v (#6BA4FF)", BrandBlueLight, wantLight)
+	}
+	if BrandBlueDeep != wantDeep || BrandBlueDeep != s.RGB(59, 130, 246) {
+		t.Fatalf("BrandBlueDeep = %+v, want %+v (#3B82F6)", BrandBlueDeep, wantDeep)
+	}
+	if BrandBluePressed != wantPressed || BrandBluePressed != s.RGB(37, 99, 235) {
+		t.Fatalf("BrandBluePressed = %+v, want %+v (#2563EB)", BrandBluePressed, wantPressed)
+	}
+	if Dark.Accent != BrandBlue || Light.Accent != BrandBlue {
+		t.Fatalf("Dark.Accent=%+v Light.Accent=%+v, want both == BrandBlue (%+v)", Dark.Accent, Light.Accent, BrandBlue)
+	}
+	if Dark.SliderABLoop != BrandBlue.Alpha(0.80) {
+		t.Fatalf("Dark.SliderABLoop = %+v, want BrandBlue.Alpha(0.80) (%+v)", Dark.SliderABLoop, BrandBlue.Alpha(0.80))
+	}
+	if Light.SliderABLoop != BrandBlue.Alpha(0.75) {
+		t.Fatalf("Light.SliderABLoop = %+v, want BrandBlue.Alpha(0.75) (%+v)", Light.SliderABLoop, BrandBlue.Alpha(0.75))
+	}
+}

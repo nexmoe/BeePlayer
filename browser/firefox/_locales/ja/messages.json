@@ -1,0 +1,21 @@
+{
+  "extName": { "message": "BeePlayer で開く" },
+  "extDescription": { "message": "Web ページ、リンク、またはメディアソースを BeePlayer で開きます。" },
+  "menuOpenPage": { "message": "BeePlayer で開く" },
+  "menuOpenLink": { "message": "リンクを BeePlayer で開く" },
+  "menuOpenMedia": { "message": "メディアを BeePlayer で開く" },
+  "errUnsupportedURL": { "message": "このアドレスは BeePlayer で開けません。" },
+  "errNoActiveTab": { "message": "アクティブなタブがありません。" },
+  "popupPlaybackOptions": { "message": "再生オプション" },
+  "optNewWindow": { "message": "新しいウインドウ" },
+  "optEnqueue": { "message": "プレイリストに追加" },
+  "optPIP": { "message": "ピクチャ・イン・ピクチャ" },
+  "optFullScreen": { "message": "フルスクリーン" },
+  "btnSettings": { "message": "設定" },
+  "optionsTitle": { "message": "BeePlayer で開く — 設定" },
+  "optionsScheme": { "message": "URL スキーム" },
+  "optionsShowPopup": { "message": "ツールバーをクリックしたときに選択肢を表示" },
+  "optionsPlaybackDefaults": { "message": "デフォルトの再生オプション" },
+  "btnSaveSettings": { "message": "設定を保存" },
+  "statusSettingsSaved": { "message": "設定を保存しました。" }
+}

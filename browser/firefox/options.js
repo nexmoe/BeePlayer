@@ -1,3 +1,5 @@
+applyI18n();
+
 const form = document.querySelector("form");
 const status = document.querySelector("[role=status]");
 const save = form.querySelector("button");
@@ -25,7 +27,7 @@ form.addEventListener("submit", async (event) => {
       options[key] = values.has(key);
     }
     await preferences.set(options);
-    status.textContent = "Settings saved.";
+    status.textContent = msg("statusSettingsSaved", "Settings saved.");
   } catch (error) {
     status.textContent = error.message;
   } finally {

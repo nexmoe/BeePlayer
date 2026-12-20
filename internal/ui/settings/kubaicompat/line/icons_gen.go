@@ -54,6 +54,30 @@ Vc1UNVPVrP1qdrJnSq3y7jc=`)
 
 var iconAppearance Icon
 
+// ArrowDown returns the arrow-down icon.
+func ArrowDown() *Icon {
+	return flat.Load(&iconArrowDown, "arrow-down", `
+7ddfb4IwEADwr0LuuVQK65xVjB/AfQLggQwEZtMaqDrD+O5L/TPFbW8zmqYPJHAX0uN+D8dFLTSbAhhMCidLVeryMIaU8xhmbcp5N+3F61pu9xl9000nq1SV
+ThbG8Ep8J8DBnPgOGeEgBmdRcf2KkCKPwWlULZd5GMOsEsvvZ3dbZarU0WbbkrHXnTO8EvlbugpjqOVaZP3Eu6zEOTPLDvV8ppyPgyH2SdANerWNMHUIwS+n
+8uZPx8Aj1Dko9hcgWHwAi1pQwGCZ7xpAIAUwrQEIdM5DXoJgBywi2Eeuh4OkSxAUpWwUsChBsAEGcq304YCgAOZ3yAqbJqxPdrO1tMTGEusvsrzG8jaSV5mr
+KqFuguzRYxspvWv7hr8z+5cFHqB16BFKve00JphaaEOh+0PZSpsrfZ7NVtlc5esR/e/W9NTKuzbw+S9rclng6W+MPkSpN16ZLbSx0Febs5U2VvpigbbKxir/
+2KMx7ZIv`)
+}
+
+var iconArrowDown Icon
+
+// ArrowUp returns the arrow-up icon.
+func ArrowUp() *Icon {
+	return flat.Load(&iconArrowUp, "arrow-up", `
+7ddRb4IwEADgv0LuuVRaYcQqxh/gfgHwQAZDZtMaqDrD+O9LlSi67W1G0/SBBO5Cetz3cFzcQrMrgcGsdPJMZS6PEsg4T2DRZpx386t4Xcv9MaNvuvlsk6mV
+k0cJvBLqUA+HS0IdH4cJOO8V168IKYoEnEbVcl1ECSwqsT4/u/sqVysdbfYtmXrdJcMrUbxlmyiBWm5Ffp34kJW4ZBb5qZ6vjPPpOMSUjLvRsDYfBw6hmPbF
+LcmkDzxDmaPyeAGC909gcQsKGKyLQwMIpACmMQCBznnISxEcgMUuwRR5eJx2KYJyJRsFLE4R7ICB3Cp9OCAogdEOWWDDgPXJbr6VVthUYf1FVtdU3UbyKndV
+JdR9jCfBqY9+8ND2hb8qk0F5vbMOPUOl953EBAfW2Uzn64FsoY2Fvsxli2ws8u14/n9qv+/lQxv48gc1HZR3/hHzn6LSO6/K1tlU55uN2UKbCj1YnC2yqcg/
+9mccdOk3`)
+}
+
+var iconArrowUp Icon
+
 // AudioLines returns the audio-lines icon.
 func AudioLines() *Icon {
 	return flat.Load(&iconAudioLines, "audio-lines", `
@@ -689,6 +713,25 @@ YECegeM2nwt8A3JwXMoMyn0DluC4NjGIb8D3AhyLk8o3IE7yogTH9Q14AwfyValzBANicFhlnIPdzaqk
 
 var iconGauge Icon
 
+// GitBranch returns the git-branch icon.
+func GitBranch() *Icon {
+	return flat.Load(&iconGitBranch, "git-branch", `
+7Vpdc6IwFP0rmduX3RmIJBRUqk771ofd2Yed7kPFB1ZQWWnoCPZjXP/7TsAvlHZFEWjNdEYlAXtPcs/15CTdGQRPQzCgNUS2FVqy1zbB8jwTrmeW5807m+0P
+lst4B3+fd1qPVjhCdtuE7zpSsfZNR0TDdc0ENHA9fj/zmWMCCsKJP3baJly7bLy6lp9dOxzx1uB5Rq6U+brHc5nTtx7bJkz8KbOTHX98l617ru0omr+W510R
+iqk2r3VatWEi7N8Ti/VHPPD4UyL0Bq5riDSwdtPEVEPRixL9kUZ0VTScOMYY0CXW1BRAjHAwjCSAEI2HrmPthnJI0YuCCCKIKvxzWs/qmfuiUTISI6xjWm+m
+QaQRRJqAqPJoo7naBrKexe2e1TPFQ6QpEGvDDkgweAGjO4MQDLAn1jNI4DMwuotMhd5cijvHzmuw6mQEehL4YHRJQ9Kx1pMgAKOrYF0imPQkeAjAUKky70kw
+HPlBCEa3J8ETGOBPQx4iSDAEg/JvX5DedgZBp/VgBWPk8iEeu/LQDeU4DrmvyIoJiHffMTcM2iZMA2fy89HqOz/YXcAH8aVtgqybgF6XH5bjp/KLkeMOR+Hi
+qtOaOP0w0yPLKbsYDAYm1MrLkQtFUdJzhF4pWDssS/bMe5lQJBN6q+q/VP1WJvQ+N5jxuEZX8mTqcaTOk8N8ex1djc//O0lCqp0kRdbKopIkDVNKkuQFM5ck
+IaKSiEoSJUkt/tV5W3Dy23iGTLwvF7u/SF/59OepSj2eJUXp0niW3kFIZLJA+O5NO8NwMpV7ouF5S+euB0noXaF3D9O7PD7Znvq7glescsUq19tGlRFltcid
+L5LqcJjDO4i/p80b/r633Mptjt/6r6JWCUdOKJQPqFAC33NtOXRZmL9GoQvifzDeNxekR81NupfMdqLW96d7xGgVqUuWk60GUi6zG7hxuT+z49lYB9/cblDL
+JXECTQVsdYK1z22sH58QVXO+siM6V7v86MpWOWc8M6IzNcEF66tqbe8j887A2s4uGwsxtDeE4/6OthCQ5yUgkz51UkGKVeC5rAJP4kWfmqsnsZ0rQMm17ZyZ
+jrnlQzaP+YC5O8hOFgVF2EpCFZTgDeerC+oRjfWPtie02hLiO0KbG0LlErlJs2wHLfd8+H7Ixl5QWvPy7tJoreG60th/H2i12bMJopHevLy7NJInsFXhSPZn
+947zTo/KnaE8Et/ZHsPOtyJW7/z1cfjO9eC1qBY5VYsi/ej/C8uzOGh9iFAtxJHekKoZzlgLySoka/qparEqFavSU7nXxTL5JF52BQi7cYQ6Jy/72FzJeHr6
+2Hk9yOcWpUgYZEJtlF68dk5IY23e+wc=`)
+}
+
+var iconGitBranch Icon
+
 // Globe returns the globe icon.
 func Globe() *Icon {
 	return flat.Load(&iconGlobe, "globe", `
@@ -898,6 +941,26 @@ Pfdx0DvoT+op0MGA76yE8Rla+synlv4Kawqx3RUYiZjYbobIDKWctV5EDJXNX22NfLusoojGCCenyqT1
 
 var iconLink Icon
 
+// Mail returns the mail icon.
+func Mail() *Icon {
+	return flat.Load(&iconMail, "mail", `
+7VlLb+M4DP4rgnrZBRJWoiU/0iRo4WsGe1jMZeMcjMZJvHWdonY7U3Tz3xeU5DTtdIBJJ4+Z1hf7sySTFMmPMaPxI6/u57zH+3M2Teu0WwwSnhZFws8f06JY
+DTfHs/KexrPyfjXs36T1gk0HCf+ELIJQx8gCUJ5myDREQjGESCNTdI09M6KYNisUCyDUTI2kD1IzFcsQtE/jKEBEPgEJQoXubVyLXOuwOkeITCqQmpZI3wgh
+FBopToaM6BY70SiY00bI6EcxMvagiK19KJg1GIXbRSNjLXqtzer/J+FslhfkpHJZZglnVX27vMoGCT/Py6v1c/dLPq0XNFp9eZRnYvU0U+RldpneDBJ+u7wr
+p88n/l3m5dPM+ZRi8F9aFGe+DxLl6nTYP50/i9WsSG8oWHTfjNb5mEYmnzYdfBFBaD2KyAQTTG4G79BbI/vM3tADIfxmb6fzIe/w2VfeGz/ymvf4VfZQ8Q5f
+lrw3Ntvlkw5f8t5YYocMn3T4/IH3xl0BWk9W9LhYVjXvjScdfs97fHlXkwG8w+e8h6vONlQ4iHuLfL6oD+bglui/D9F3TwZS3p3eLb9lwzSbVcP+dVpdsZzS
+4CrvXqd50b0WCWc0/LnM62qQ8Lsqu/37Jr3M/io/V+Sar4OEd/2Es4cGNF7x6GGRUX67p2H/Nrust3qlCcTJbDZL+OlW/JSUVZoFIDB4hZ8KpHKz3w/4iRBi
+P+w8kyGgCNbRJi8P+6c2Et+vTrSM4nBb/HHyFKU/ybktubcj9zMyb0nuH+fw23ksQL5KYzL/TT9obVb8SFbQ3ZSa9gez/TJ+v1/G1bLIp906L+td1hIJgWZS
+gNCxgQEozQzSEDKEINBM0TX2IGSenVDaohCERSOpIbLQsMPNowB0SAJiIwkR0Mk3yOi00FgyctiDqFlM+bteEwI2AmVEt9gooouZ1brBxiqDR8ZWA2OzAbuC
+NmWR3aqTZ71Ceiwy2i0ko47HnwD84G30QVTG/f5FBFHkMXtt6BMEvg3OMemjBR6osZSgd95a/ryDD9Babri4rQ3vuDbsuxd9TqB32Y2iAKWYDxjiK4z2QPtm
+Uh6lF0UBcqNaHqIXbavBz1WD/XSvL0i/z+Z16x/NNpH2k0hbNrytv9tP/A/xif+yQ95VwTIpGYGv4yaXkRyKmvkgRMA8kBgxTddYmRFls5/WKfsK/V9EOSp9
+8Cw0LAoiu0DaWBmMAsJAOnloUtLqwYa+pN5gMmpkoVTgabeckjmI3BoZGNFOqgzpFjt9MnIsoOXuwRho8MiYbWBsN2OX2D1abPfupFruOn0Np8kQg8nA49FK
+gQ68t/BqIxoX5G/J7LX5DlzH/ni8QtCHO5Pdeeu8CwfvvXV+5uK2ZHy8krH3093331HLCGRIpylB4L3CdAWh9O3scc53fcCNMnqQ8922TOyhTOyn035ZDfZ6
+Ttx+uf7K+bXtiXMbhbZ/+MD9wzcn16BXk/8B`)
+}
+
+var iconMail Icon
+
 // Maximize returns the maximize icon.
 func Maximize() *Icon {
 	return flat.Load(&iconMaximize, "maximize", `
@@ -922,6 +985,27 @@ wJ0qsEtqKcB9wXXuhzs9ef0p7g+ucz/cU7J7Tu4NrjOAxZaiWlQ7BrWdt1dki2zHwPbiVRbJItkxkP3z
 }
 
 var iconMenu Icon
+
+// MessageSquare returns the message-square icon.
+func MessageSquare() *Icon {
+	return flat.Load(&iconMessageSquare, "message-square", `
+7Zpfc6M2EMC/ikZ5aWdsGS0ChM/2pMOrO33o3EtDHkjANg2xU4N910n93TsroSTOhevhgH0984JWf1cSuz+jta4eab6d0yEdzUkcFVE/G4c0yrKQXj5GWbab
+vCy/2dzcZAlWaWk3GT1ExYLE45D+CoRzBgEQyQAkAeIyW9jEZtwD4uAzEKpEEFe1EMRnQMSUCyaJCLjHPA+IINxnruMRQcBiEmTZF8yA8KRBa5xiCkxiC+6o
+MVDy1CDlEFxiEpQjg0VKZSihdrCmmPkjpGSWZrjU5WqZhJTkxXp1l4xDepku757y/U9pXCywNP/0yD9Yu+eaLF0mt9HDOKTr1WYZ71f8uUqXzzWXcbmN/0RZ
+9sF1mePBbjAZDeZ7mx5bIdW57e04pBZuf2ztbb3DHEE4/MKZcIl6WIQTTqTKf1letn+xXL28N5TzPeVcKed7yrlVoZ3bFepNj2/RD3v6QemHff1Vq+dVy+f/
+sf7BfEJ7dPaZDq8eaUGHdBut0+gmS2iPrpZ0eEVji/ZozPEB9LpH71dxQoc0LZJ1VKTbhO6ue3S+WOUFHV5d9+iWDulqU6AN0B6d0yHsenUc7zg2kKXzRXFS
+K6iewbHsoHIGHfuOxb523A/n0I83qy/9L05m+WR0H+V3JMW3eZf275M8j+ZJP/9rE62T/j26Hzb4uEyLfBzSTZ6sf3+IbpPflh9z3KvP45D23ZCSv41gtsnG
+zCJBsypzk9E6uS1qdTFv5mI2mynjfMWGFmhwYVlWFQva8f5Kja15+57GAb7gyWigzaEaytgMTWCd/XTxlqn8jG/4PMGxB4qa4KjFh5YYgcs4hA9Fx4eOD9/G
+h+Ks+YDpy8/s7gOrO1x2h8sGfrnyVZbG/SJdFgedL7/qe5x5DjqDCJQkGQggSnQZCALM9x0i8BkILLBNFWjRZ7oMfdFVknJHR+pq7jNPFxPgzLLMWAAMjAol
+asVaxulMSxGYWzZGD3WkaeLhuOWQ3Mck0LrAMvXYWGdwakqcAgMtBcAsLkwDJn33WQYbZe55ek9QtoTeFO4zX7pPsjyp30vGgR/s976jLdzGHVRP4/pgVVSZ
+Xo25v1s1CW7rojfrTL/GKOBVTkMyUTkN0++EkSbOnDZiTQ2ZxjtDTs0ZxzsjT82Zx2EBqI7RPwijjxH82kfCDxr+agZQdU+5jQGp7mG3MQCdPibWsawplrUW
+j3uNrNbjcXWRVXTI6pB1vDBdh6zGkHVwiLB7B12YogtT/I/CFK9jlrUjFV//x0D7X2B8El1Ee6oQHrGZLTD4bwsZCFUiSjfmQou+SqbcUalCgXR1FfeZ49ha
+Bou5DpQjQYkbHA8MhVBxyaZpKdhlS9x46ZpqT41aDsglJkGpCoGgUYAuqzMaSQoEpXhSFxbM5+JQF3ahNE2BK1NP48KOV1FlejX3R0PVJPC/hqpZPPVrzIVF
+5TQksyunYfqd8k5bK5HGpkzjvZfbGjOOd0YamzOPA6+6dVw9HVePcjXuDKKDDUGl9h2YpiBS96jdGDS+gxtzZ82f1iJ6rzHT/g27M4jodZj5fjBTdJipgZnD
+L+p1n4fdsbs7dh/5th9zdtf/Ag==`)
+}
+
+var iconMessageSquare Icon
 
 // Minimize returns the minimize icon.
 func Minimize() *Icon {
@@ -1464,6 +1548,26 @@ szfTZ0+fPX329NnTZ0+fPX329Nmftc/+wI1j0/dM3zN9z/Q90/dM3zN9z/Q98x/457dxH+HbuO/8TpgO
 
 var iconSettings Icon
 
+// Share2 returns the share-2 icon.
+func Share2() *Icon {
+	return flat.Load(&iconShare2, "share-2", `
+7ZtPc6M2GMa/ika5tDNGloSFwLE96W0P7fTQ2R425MAEbNNQyBicbCf1d9+R/8aOyAYjgR3r4CRIYngf8fKzXj3h9gXmTxPYh4MJCIMisJKhD4Mk8eHNS5Ak
+i9Hr9oSI5oQsRoPHoJiCcOjDPzhyqAMIRq7NfycMMd4DDnId24dgHCfivDRLIx+CvJhlD9HQhzdx+rA9tp7jsJiK1vz5hVzjxa4nidPoPngc+nCWzdNwv+Of
+LE53PTfhS0L+D5Lk2kWu6yy6o0F3sh88XQZPZcHbiDj2JnjCEbF549HTd6NPsYg+xXvRU8QBob9R5ADxwYAAAjjy3jauRn5rWlSKl6KIg2xbqmqZUOl+QhGG
+bMAQP5SAEZM0b0Y3r438RNsy31L6VhtxkS0TJ2nfjm9eHpXI605GsAPH32H/9gUWsA/DWfAMOzBLYf8WJgR2YELh3eKuAyfTLC9g//auA59gH2bzQlwGduAE
+9umis8VOGI3z0eDfIH8AsZiih9jKp8Essqh1jy3sQyD6vqZxkQ99OM+j2V+PwX30Z/o1F7PwfehDy/Eh+G/zx2YCbHEwjeLJtFgfjQaz6L6odMpmzq/G47EP
+u40+klcYY/l9pdcYsePu7AfJYhEKLEK/2M7ftvPFIvRbHWWr2VseWbN5IsRFT1GahbuAuuIul+cBOeU8aARiTWWDTIwkG2rrq5sTxLDBsGGZByfNhqYWAU0l
+hExPGR5qSvx4ZnRXi4jyCkYME5kxS365Ovhi+VXc8/dG4PUI9VVQIpKomTpo8ykXSn46FUQyFcpqKl1zQd+bC1NdmerqU1RX4hpWOM/elldmV+eSdnX2RFQU
+dSJ4USuhLYqoVaEWFiLEo0ChPFvF7w8XofUzq/Ry2rKg7IoGuWYj3Sz1zFLvCHrnWRKHVhGnhcrFntvzBHk4ZeLhtRkBDvI4a408tss/Tp5l8DaifBs84QhT
+1hp55NGXkKfHVpRxGVj+WOWri4i0fT2+NQBx5GFeAUB4g5oDGRhxec/2nNY4VCqxhEN4CxyZRmnX7qzWcLSnUpGvRxD7zM6e6if15Dbx6wq8TJ9PC+JOz+5T
+IvMiXT/DDc3cOE8PUNe64fSsQFVKz8wRrF5U6XYEXxUmzTqCR5Rouh1B6VyYYs0Ua5+3WNu3CferNbN3dIF7R1r8wlaoo8U2bAsuWtxDRQzZuYeV+aEriava
+iGoSrqqbqCw5KpqKBs9ma9+sFs1qsbbTqGq92MNUAMnreeKZ5p4LHMQZaQlIXjUgLYO3EWZkEzzhiPa8loDkVQOStwaPLVLWZtt/dHCk7evxrQGph7jDKgCJ
+bbBzIAMjKu/ZntMakEollgCJbakj0yjt2p3VGpD2VKp6h/Bze42qn9ST8wzqCrxMr1EL4k7Pa1Qi8yK9RsMNzdw4T69R17rh9LxGVUrPzGusXlTp9Rq99rzG
+I0o0vV6jd5zXaIo1U6ydb7F28Eqi2Tu69L0jLV5jK9TR4jW2BRctXqMihrx6U1GR11g7iat6jWoSrqrXqCw5KnqNBs9ma9+sFs1qsf5bjYgt7n4A`)
+}
+
+var iconShare2 Icon
+
 // Shortcut returns the shortcut icon.
 func Shortcut() *Icon {
 	return flat.Load(&iconShortcut, "shortcut", `
@@ -1669,6 +1773,32 @@ c0+CfhTr53iv4xw6cvyxgOPCkvd/dxLbbGyzsc1+9Db7w7crkB5m/wA=`)
 }
 
 var iconSquareSplitVertical Icon
+
+// Star returns the star icon.
+func Star() *Icon {
+	return flat.Load(&iconStar, "star", `
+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
+vqN8x3etZ/VLdJCnq/8D`)
+}
+
+var iconStar Icon
 
 // Subtitles returns the subtitles icon.
 func Subtitles() *Icon {
@@ -1996,3 +2126,15 @@ nf5viXtrsXPYhX8+f/hLsRNoff8n`)
 }
 
 var iconWrench Icon
+
+// X returns the x icon.
+func X() *Icon {
+	return flat.Load(&iconX, "x", `
+7ZfPjoIwEIdfpfmdC0IFd61ifAD3CYADWRBZG2qkKgnLu2/KJuufvWoU0kMn6QxJP+Y7TCZsUB1zcMxzkiYqsUQQIREiwrJJhGgXl/laZ+t2Md8lakPSIMKH
+R7wVcwhzIpB1IfRXpSyzCKRSe7nNggjLotz+3a1TkaqNzlanxp057bkiijL7THZBhL08lOl14UsW5bmyTJv6OxFi5vk28/12dInEHOKtvBdAGuXdAcW6Bg8b
+KHDspUpUBgpZgoeoEVOkWQ4+dSgkeOgy6rK4jSnyjawUeBhTHMEhD0o/C4ocnLXUmOuLOf2mlR6kUdc7dfpfjLbeaaukKFJLFaW6l7yx/eYTHVbMsZlPuvik
+rk3syWR6K1JDdXwd6UvgPXIAurZvnPbf6fVoNFIHIfU8NI3QQQi9Haf30Orptumwcqe6b118Ut/G9rvnXmv9her4OtKXwHvoRmmcDsHpza5ppA5B6sUWaoQO
+Qei//dT22/gH`)
+}
+
+var iconX Icon

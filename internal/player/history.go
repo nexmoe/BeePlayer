@@ -99,10 +99,17 @@ func (c *Core) recordHistoryProperty(name string, value any) {
 }
 
 func (c *Core) finishHistoryFile(shuttingDown bool) {
+	c.finishHistoryFileWithReason(shuttingDown, false)
+}
+
+func (c *Core) finishHistoryFileWithReason(shuttingDown, completedEOF bool) {
 	h := &c.history
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.entry.URL != "" {
+		if completedEOF && h.entry.Duration > 0 {
+			h.entry.Progress = h.entry.Duration
+		}
 		if store := c.historyStore(); store != nil {
 			h.save(store)
 		}

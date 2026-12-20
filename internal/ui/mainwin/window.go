@@ -5,6 +5,7 @@ import (
 	"math"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -114,14 +116,19 @@ type MainWindow struct {
 	pip        platform.PIPController
 	extras     platform.PlatformExtras
 
-	mu         sync.Mutex
-	win        *mygo.Window
-	blackouts  []*mygo.Window
-	unsubs     []func()
-	viewCtx    *ui.Context
-	closed     atomic.Bool
-	fadeCancel func()
-	osdCancel  func()
+	mu                      sync.Mutex
+	win                     *mygo.Window
+	blackouts               []*mygo.Window
+	unsubs                  []func()
+	viewCtx                 *ui.Context
+	closed                  atomic.Bool
+	fadeCancel              func()
+	osdCancel               func()
+	singleClickCancel       func()
+	singleClickGen          uint64
+	recentSingleClickAction config.MouseClickAction
+	recentSingleClickCancel func()
+	recentSingleClickGen    uint64
 
 	aspect             windowAspect
 	pinch              stagePinch
@@ -138,32 +145,34 @@ type MainWindow struct {
 	snapSig *ui.Signal[player.Snapshot]
 
 	// Reactive preference signals
-	themePrefSig      *ui.Signal[config.Theme]
-	showRemainingSig  *ui.Signal[bool]
-	scaleRemainingSig *ui.Signal[bool]
-	alwaysOnTopSig    *ui.Signal[bool]
-	alwaysShowPinSig  *ui.Signal[bool]
-	osdTimeoutSig     *ui.Signal[float64]
-	osdTextSizeSig    *ui.Signal[float64]
-	oscAutoHideSig    *ui.Signal[bool]
-	oscTimeoutSig     *ui.Signal[float64]
-	showFSInfoSig     *ui.Signal[bool]
-	showThumbPeekSig  *ui.Signal[bool]
-	thumbWidthSig     *ui.Signal[float64]
-	showChaptersSig   *ui.Signal[bool]
-	maxVolumeSig      *ui.Signal[float64]
-	exactSeekSig      *ui.Signal[config.SeekOption]
-	disablePlayScrSig *ui.Signal[bool]
-	disableVolScrSig  *ui.Signal[bool]
-	blackOutMonSig    *ui.Signal[bool]
-	disableAnimSig    *ui.Signal[bool]
+	themePrefSig        *ui.Signal[config.Theme]
+	showRemainingSig    *ui.Signal[bool]
+	scaleRemainingSig   *ui.Signal[bool]
+	alwaysOnTopSig      *ui.Signal[bool]
+	alwaysShowPinSig    *ui.Signal[bool]
+	osdTimeoutSig       *ui.Signal[float64]
+	osdTextSizeSig      *ui.Signal[float64]
+	oscAutoHideSig      *ui.Signal[bool]
+	oscTimeoutSig       *ui.Signal[float64]
+	showFSInfoSig       *ui.Signal[bool]
+	timeMillisecondsSig *ui.Signal[bool]
+	hideCursorSig       *ui.Signal[bool]
+	cursorIdleSig       *ui.Signal[bool]
+	cursorMovedOnStage  bool
+	useMediaTitleSig    *ui.Signal[bool]
+	maxVolumeSig        *ui.Signal[float64]
+	exactSeekSig        *ui.Signal[config.SeekOption]
+	disablePlayScrSig   *ui.Signal[bool]
+	disableVolScrSig    *ui.Signal[bool]
+	blackOutMonSig      *ui.Signal[bool]
+	disableAnimSig      *ui.Signal[bool]
 
 	// Reactive UI interaction state
-	systemDarkSig     *ui.Signal[bool]
-	isFullScreenSig   *ui.Signal[bool]
-	isOnTopSig        *ui.Signal[bool]
-	controlsVisible   *ui.Signal[bool]
-	controlsHovered   *ui.Signal[bool]
+	systemDarkSig             *ui.Signal[bool]
+	isFullScreenSig           *ui.Signal[bool]
+	isOnTopSig                *ui.Signal[bool]
+	controlsVisible           *ui.Signal[bool]
+	controlsHovered           *ui.Signal[bool]
 	volumePopoverOpen         *ui.Signal[bool]
 	speedPopoverOpen          *ui.Signal[bool]
 	settingsPopoverOpen       *ui.Signal[bool]
@@ -171,18 +180,20 @@ type MainWindow struct {
 	settingsPopoverPage       *ui.Signal[components.QuickSettingsPage]
 	settingsPopoverClosedAt   time.Time
 	settingsPopoverClosedPage components.QuickSettingsPage
-	osdVisibleSig     *ui.Signal[bool]
-	osdMsgSig         *ui.Signal[model.OSDMessage]
-	osdPosSig         *ui.Signal[components.OSDPosition]
-	peekStateSig      *ui.Signal[components.ThumbnailPeekState]
-	fileDragOverSig   *ui.Signal[bool]
-	rootDataDragOver  bool
-	edgeDataDragOver  bool
-	cropActiveSig     *ui.Signal[bool]
-	cropStateSig      *ui.Signal[CropState]
-	wasPausedBeforeOp bool
-	scrubWasPaused    bool
-	pipStatusSig      *ui.Signal[platform.PIPStatus]
+	osdVisibleSig             *ui.Signal[bool]
+	osdMsgSig                 *ui.Signal[model.OSDMessage]
+	osdPosSig                 *ui.Signal[components.OSDPosition]
+	peekStateSig              *ui.Signal[components.ThumbnailPeekState]
+	fileDragOverSig           *ui.Signal[bool]
+	rootDataDragOver          bool
+	edgeDataDragOver          bool
+	cropActiveSig             *ui.Signal[bool]
+	cropStateSig              *ui.Signal[CropState]
+	wasPausedBeforeOp         bool
+	pausedForScrub            bool
+	scrubbingTimeline         bool
+	scrubGeneration           uint64
+	pipStatusSig              *ui.Signal[platform.PIPStatus]
 }
 
 // New creates a MainWindow controller wired to the given player core, config store,
@@ -209,44 +220,45 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 
 		snapSig: ui.NewSignalFunc(initialSnap, nil),
 
-		themePrefSig:      ui.NewSignal(readEnum[config.Theme](cfg, config.KeyThemeMaterial, config.ThemeDark)),
-		showRemainingSig:  ui.NewSignal(cfg.Bool(config.KeyShowRemainingTime)),
-		scaleRemainingSig: ui.NewSignal(cfg.Bool(config.KeyScaleRemainingTime)),
-		alwaysOnTopSig:    ui.NewSignal(cfg.Bool(config.KeyAlwaysFloatOnTop)),
-		alwaysShowPinSig:  ui.NewSignal(cfg.Bool(config.KeyAlwaysShowOnTopIcon)),
-		osdTimeoutSig:     ui.NewSignal(cfg.Float(config.KeyOsdAutoHideTimeout)),
-		osdTextSizeSig:    ui.NewSignal(cfg.Float(config.KeyOsdTextSize)),
-		oscAutoHideSig:    ui.NewSignal(cfg.Bool(config.KeyEnableControlBarAutoHide)),
-		oscTimeoutSig:     ui.NewSignal(cfg.Float(config.KeyControlBarAutoHideTimeout)),
-		showFSInfoSig:     ui.NewSignal(cfg.Bool(config.KeyDisplayTimeAndBatteryInFullScreen)),
-		showThumbPeekSig:  ui.NewSignal(cfg.Bool(config.KeyEnableThumbnailPreview)),
-		thumbWidthSig:     ui.NewSignal(cfg.Float(config.KeyThumbnailWidth)),
-		showChaptersSig:   ui.NewSignal(cfg.Bool(config.KeyShowChapterPos)),
-		maxVolumeSig:      ui.NewSignal(float64(max(100, cfg.Int(config.KeyMaxVolume)))),
-		exactSeekSig:      ui.NewSignal(readEnum[config.SeekOption](cfg, config.KeyUseExactSeek, config.SeekOptionRelative)),
-		disablePlayScrSig: ui.NewSignal(cfg.Bool(config.KeyDisablePlaySliderScrolling)),
-		disableVolScrSig:  ui.NewSignal(cfg.Bool(config.KeyDisableVolumeSliderScrolling)),
-		blackOutMonSig:    ui.NewSignal(cfg.Bool(config.KeyBlackOutMonitor)),
-		disableAnimSig:    ui.NewSignal(cfg.Bool(config.KeyDisableAnimations)),
+		themePrefSig:        ui.NewSignal(readEnum[config.Theme](cfg, config.KeyThemeMaterial, config.ThemeDark)),
+		showRemainingSig:    ui.NewSignal(cfg.Bool(config.KeyShowRemainingTime)),
+		scaleRemainingSig:   ui.NewSignal(cfg.Bool(config.KeyScaleRemainingTime)),
+		alwaysOnTopSig:      ui.NewSignal(cfg.Bool(config.KeyAlwaysFloatOnTop)),
+		alwaysShowPinSig:    ui.NewSignal(cfg.Bool(config.KeyAlwaysShowOnTopIcon)),
+		osdTimeoutSig:       ui.NewSignal(cfg.Float(config.KeyOsdAutoHideTimeout)),
+		osdTextSizeSig:      ui.NewSignal(cfg.Float(config.KeyOsdTextSize)),
+		oscAutoHideSig:      ui.NewSignal(cfg.Bool(config.KeyEnableControlBarAutoHide)),
+		oscTimeoutSig:       ui.NewSignal(cfg.Float(config.KeyControlBarAutoHideTimeout)),
+		showFSInfoSig:       ui.NewSignal(cfg.Bool(config.KeyDisplayTimeAndBatteryInFullScreen)),
+		timeMillisecondsSig: ui.NewSignal(cfg.Bool(config.KeyShowTimeMilliseconds)),
+		hideCursorSig:       ui.NewSignal(cfg.Bool(config.KeyHideCursorDuringPlayback)),
+		cursorIdleSig:       ui.NewSignal(false),
+		useMediaTitleSig:    ui.NewSignal(cfg.Bool(config.KeyUseMediaTitle)),
+		maxVolumeSig:        ui.NewSignal(float64(max(100, cfg.Int(config.KeyMaxVolume)))),
+		exactSeekSig:        ui.NewSignal(readEnum[config.SeekOption](cfg, config.KeyUseExactSeek, config.SeekOptionRelative)),
+		disablePlayScrSig:   ui.NewSignal(cfg.Bool(config.KeyDisablePlaySliderScrolling)),
+		disableVolScrSig:    ui.NewSignal(cfg.Bool(config.KeyDisableVolumeSliderScrolling)),
+		blackOutMonSig:      ui.NewSignal(cfg.Bool(config.KeyBlackOutMonitor)),
+		disableAnimSig:      ui.NewSignal(cfg.Bool(config.KeyDisableAnimations)),
 
-		systemDarkSig:     ui.NewSignal(extras.IsDarkSystemTheme()),
-		isFullScreenSig:   ui.NewSignal(initialSnap.IsFullScreen),
-		isOnTopSig:        ui.NewSignal(initialSnap.IsOnTop || cfg.Bool(config.KeyAlwaysFloatOnTop)),
-		controlsVisible:   ui.NewSignal(true),
-		controlsHovered:   ui.NewSignal(false),
+		systemDarkSig:       ui.NewSignal(extras.IsDarkSystemTheme()),
+		isFullScreenSig:     ui.NewSignal(initialSnap.IsFullScreen),
+		isOnTopSig:          ui.NewSignal(initialSnap.IsOnTop || cfg.Bool(config.KeyAlwaysFloatOnTop)),
+		controlsVisible:     ui.NewSignal(true),
+		controlsHovered:     ui.NewSignal(false),
 		volumePopoverOpen:   ui.NewSignal(false),
 		speedPopoverOpen:    ui.NewSignal(false),
 		settingsPopoverOpen: ui.NewSignal(false),
 		chaptersPopoverOpen: ui.NewSignal(false),
 		settingsPopoverPage: ui.NewSignal(components.QuickSettingsPageRoot),
-		osdVisibleSig:     ui.NewSignal(false),
-		osdMsgSig:         ui.NewSignalFunc(model.OSDMessage{}, nil),
-		osdPosSig:         ui.NewSignal(components.OSDTopLeft),
-		peekStateSig:      ui.NewSignalFunc(components.ThumbnailPeekState{}, nil),
-		fileDragOverSig:   ui.NewSignal(false),
-		cropActiveSig:     ui.NewSignal(false),
-		cropStateSig:      ui.NewSignal(defaultCropState(initialSnap.VideoWidth, initialSnap.VideoHeight)),
-		pipStatusSig:      ui.NewSignal(initialSnap.PIPStatus),
+		osdVisibleSig:       ui.NewSignal(false),
+		osdMsgSig:           ui.NewSignalFunc(model.OSDMessage{}, nil),
+		osdPosSig:           ui.NewSignal(components.OSDTopLeft),
+		peekStateSig:        ui.NewSignalFunc(components.ThumbnailPeekState{}, nil),
+		fileDragOverSig:     ui.NewSignal(false),
+		cropActiveSig:       ui.NewSignal(false),
+		cropStateSig:        ui.NewSignal(defaultCropState(initialSnap.VideoWidth, initialSnap.VideoHeight)),
+		pipStatusSig:        ui.NewSignal(initialSnap.PIPStatus),
 	}
 
 	w.bindSubscriptions()
@@ -263,6 +275,9 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 	}
 	if videoHost, ok := w.sidebars.(interface{ SetOnVideoRequested(func()) }); ok {
 		videoHost.SetOnVideoRequested(w.openVideoSettings)
+	}
+	if belowHost, ok := w.sidebars.(interface{ SetBelowWindowHeader(bool) }); ok {
+		belowHost.SetBelowWindowHeader(true)
 	}
 	return w
 }
@@ -410,7 +425,7 @@ func (w *MainWindow) togglePIP(fromMinimize bool) {
 		w.mu.Unlock()
 		if active != nil {
 			if !fromMinimize {
-			active.Exit()
+				active.Exit()
 			}
 			return
 		}
@@ -419,7 +434,7 @@ func (w *MainWindow) togglePIP(fromMinimize bool) {
 		aspect := playbackAspect(snap, true, false)
 		if aspect <= 0 {
 			if snap.IsAudioOnly != model.MediaIsAudio || !fromMinimize {
-			return
+				return
 			}
 			aspect = 16.0 / 9
 		}
@@ -480,11 +495,9 @@ func (w *MainWindow) togglePIP(fromMinimize bool) {
 
 func (w *MainWindow) renderVideoPicture() {
 	if w.core != nil {
-		edgeToEdge, off := config.Signal[bool](w.cfg, config.KeyEdgeToEdgeVideo, ui.Current().Post)
-		ui.OnCleanup(off)
-		picture := ui.Video(w.core.VideoPlayer())
-		picture.Style(s.Width(s.Fill), s.Height(s.Fill))
-		ui.Effect(func() { picture.Fit(videoFit(edgeToEdge.Get())) })
+		ui.Video(w.core.VideoPlayer()).
+			Fit(ui.Contain).
+			Style(s.Width(s.Fill), s.Height(s.Fill))
 	}
 }
 
@@ -499,10 +512,41 @@ func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
 	muted := ui.NewMemo(func() bool {
 		return w.snapSig.Get().Muted
 	})
+	volume := ui.NewMemo(func() float64 {
+		return w.snapSig.Get().Volume
+	})
+	position := ui.NewMemo(func() float64 {
+		return w.snapSig.Get().Position
+	})
+	duration := ui.NewMemo(func() float64 {
+		return w.snapSig.Get().Duration
+	})
+	progress := ui.NewMemo(func() float64 {
+		snap := w.snapSig.Get()
+		if snap.Duration <= 0 || math.IsNaN(snap.Position) || math.IsNaN(snap.Duration) {
+			return 0
+		}
+		r := snap.Position / snap.Duration
+		if r < 0 {
+			return 0
+		}
+		if r > 1 {
+			return 1
+		}
+		return math.Round(r*400) / 400
+	})
 
 	var onToggleMute func()
+	var onSeek func(float64)
 	if w.core != nil {
 		onToggleMute = func() { _ = w.core.ToggleMute() }
+		onSeek = func(ratio float64) {
+			dur := duration.Peek()
+			if dur <= 0 || math.IsNaN(dur) || math.IsInf(dur, 0) {
+				return
+			}
+			_ = w.core.SeekTo(clamp01(ratio) * dur)
+		}
 	}
 
 	platform.RenderPIPHUD(platform.PIPHUDProps{
@@ -511,6 +555,10 @@ func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
 		AudioOnly:         audioOnly.Get,
 		Paused:            paused.Get,
 		Muted:             muted.Get,
+		Volume:            volume.Get,
+		Progress:          progress.Get,
+		Position:          position.Get,
+		Duration:          duration.Get,
 		DisableAnimations: w.cfg != nil && w.cfg.Bool(config.KeyDisableAnimations),
 		OnTogglePlay: func() {
 			nextPaused := !paused.Peek()
@@ -523,6 +571,7 @@ func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
 			}
 		},
 		OnToggleMute: onToggleMute,
+		OnSeek:       onSeek,
 		OnReturn: func() {
 			if pip != nil {
 				pip.Exit()
@@ -572,12 +621,12 @@ func (w *MainWindow) FadeInControls() {
 	})
 }
 
-// FadeOutControls hides the titlebar & OSC unless the pointer is hovering a control surface,
-// an OSC popover is open, or a docked outside bar is active.
+// FadeOutControls hides the titlebar & OSC unless an OSC popover is open or
+// the user is actively scrubbing the timeline.
 func (w *MainWindow) FadeOutControls() {
 	w.dispatch(func() {
 		w.cancelControlsAutoHide()
-		if w.controlsHovered.Peek() || w.anyOSCPopoverOpenPeek() {
+		if w.anyOSCPopoverOpenPeek() || w.scrubbingTimeline {
 			return
 		}
 		w.controlsVisible.Set(false)
@@ -709,6 +758,8 @@ func (w *MainWindow) cleanup() {
 	w.closeBlackoutWindows()
 	w.cancelControlsAutoHide()
 	w.cancelOSDFade()
+	w.cancelPendingSingleClick()
+	w.clearRecentSingleClick()
 	w.unbindSidebarCoordinator()
 
 	w.mu.Lock()
@@ -775,7 +826,11 @@ func (w *MainWindow) bindSubscriptions() {
 		add(w.core.Info.OnChange(func() {
 			snap := w.core.Info.Snapshot()
 			w.postPlayerUpdate(func() {
+				previous := w.snapSig.Peek()
 				w.snapSig.Set(snap)
+				if snap.State == model.StatePlaying && previous.State != model.StatePlaying {
+					w.scheduleControlsAutoHide()
+				}
 				if snap.PIPStatus == platform.PIPInPIP {
 					w.mu.Lock()
 					pip := w.pip
@@ -791,7 +846,7 @@ func (w *MainWindow) bindSubscriptions() {
 					w.isOnTopSig.Set(snap.IsOnTop)
 				}
 				if win := w.Window(); win != nil && !win.IsDestroyed() {
-					title := titleFromSnapshot(snap)
+					title := titleFromSnapshot(snap, w.useMediaTitleSig.Peek())
 					if title != win.Title() {
 						win.SetTitle(title)
 					}
@@ -823,12 +878,26 @@ func (w *MainWindow) bindSubscriptions() {
 	sub(config.KeyAlwaysShowOnTopIcon, func() { w.alwaysShowPinSig.Set(w.cfg.Bool(config.KeyAlwaysShowOnTopIcon)) })
 	sub(config.KeyOsdAutoHideTimeout, func() { w.osdTimeoutSig.Set(w.cfg.Float(config.KeyOsdAutoHideTimeout)) })
 	sub(config.KeyOsdTextSize, func() { w.osdTextSizeSig.Set(w.cfg.Float(config.KeyOsdTextSize)) })
-	sub(config.KeyEnableControlBarAutoHide, func() { w.oscAutoHideSig.Set(w.cfg.Bool(config.KeyEnableControlBarAutoHide)) })
-	sub(config.KeyControlBarAutoHideTimeout, func() { w.oscTimeoutSig.Set(w.cfg.Float(config.KeyControlBarAutoHideTimeout)) })
+	sub(config.KeyEnableControlBarAutoHide, func() {
+		w.oscAutoHideSig.Set(w.cfg.Bool(config.KeyEnableControlBarAutoHide))
+		w.scheduleControlsAutoHide()
+	})
+	sub(config.KeyControlBarAutoHideTimeout, func() {
+		w.oscTimeoutSig.Set(w.cfg.Float(config.KeyControlBarAutoHideTimeout))
+		w.scheduleControlsAutoHide()
+	})
 	sub(config.KeyDisplayTimeAndBatteryInFullScreen, func() { w.showFSInfoSig.Set(w.cfg.Bool(config.KeyDisplayTimeAndBatteryInFullScreen)) })
-	sub(config.KeyEnableThumbnailPreview, func() { w.showThumbPeekSig.Set(w.cfg.Bool(config.KeyEnableThumbnailPreview)) })
-	sub(config.KeyThumbnailWidth, func() { w.thumbWidthSig.Set(w.cfg.Float(config.KeyThumbnailWidth)) })
-	sub(config.KeyShowChapterPos, func() { w.showChaptersSig.Set(w.cfg.Bool(config.KeyShowChapterPos)) })
+	sub(config.KeyShowTimeMilliseconds, func() { w.timeMillisecondsSig.Set(w.cfg.Bool(config.KeyShowTimeMilliseconds)) })
+	sub(config.KeyHideCursorDuringPlayback, func() {
+		w.hideCursorSig.Set(w.cfg.Bool(config.KeyHideCursorDuringPlayback))
+		w.scheduleControlsAutoHide()
+	})
+	sub(config.KeyUseMediaTitle, func() {
+		w.useMediaTitleSig.Set(w.cfg.Bool(config.KeyUseMediaTitle))
+		if win := w.Window(); win != nil && !win.IsDestroyed() {
+			win.SetTitle(w.windowTitle())
+		}
+	})
 	sub(config.KeyMaxVolume, func() { w.maxVolumeSig.Set(float64(max(100, w.cfg.Int(config.KeyMaxVolume)))) })
 	sub(config.KeyUseExactSeek, func() {
 		w.exactSeekSig.Set(readEnum[config.SeekOption](w.cfg, config.KeyUseExactSeek, config.SeekOptionRelative))
@@ -894,6 +963,9 @@ func (w *MainWindow) wireCoreHandlers() {
 		case "playlist-panel":
 			w.toggleSidebarTab(appuib.SidebarPlaylist)
 			return true
+		case "transcript-panel":
+			w.toggleSidebarTab(appuib.SidebarTranscript)
+			return true
 		case "chapter-panel", "chapters-panel":
 			w.toggleChaptersPopover()
 			return true
@@ -902,12 +974,20 @@ func (w *MainWindow) wireCoreHandlers() {
 			return true
 		case "screenshot":
 			if w.core != nil {
-				_ = w.core.Screenshot(w.cfg.Bool(config.KeyScreenshotIncludeSubtitle))
+				w.takeScreenshot()
 				return true
 			}
 		}
 		return false
 	}
+}
+
+func (w *MainWindow) takeScreenshot() {
+	if w.core == nil {
+		return
+	}
+	includeSub := w.cfg != nil && w.cfg.Bool(config.KeyScreenshotIncludeSubtitle)
+	_ = w.core.Screenshot(includeSub)
 }
 
 func (w *MainWindow) palette() theme.Palette {
@@ -973,6 +1053,19 @@ func (w *MainWindow) isAnySidebarOpenTracked() bool {
 	return w.sidebars.IsAnyShowing()
 }
 
+func (w *MainWindow) isSidebarOccupyingStageTracked() bool {
+	if w.isAnySidebarOpenTracked() {
+		return true
+	}
+	type trackedSlotSidebarHost interface {
+		SlotWidthTracked() float32
+	}
+	if slotHost, ok := w.sidebars.(trackedSlotSidebarHost); ok {
+		return slotHost.SlotWidthTracked() > 0
+	}
+	return false
+}
+
 func (w *MainWindow) shouldShowFadeableControls() bool {
 	if w.cropActiveSig.Get() {
 		return false
@@ -980,10 +1073,7 @@ func (w *MainWindow) shouldShowFadeableControls() bool {
 	if w.anyOSCPopoverOpen() {
 		return true
 	}
-	if w.sidebars != nil && w.sidebars.IsAnyShowing() {
-		return true
-	}
-	return w.controlsVisible.Get() || w.controlsHovered.Get()
+	return w.controlsVisible.Get()
 }
 
 func (w *MainWindow) shouldDisplayOSD(msg model.OSDMessage) bool {
@@ -1005,7 +1095,11 @@ func (w *MainWindow) shouldDisplayOSD(msg model.OSDMessage) bool {
 
 func (w *MainWindow) scheduleControlsAutoHide() {
 	w.cancelControlsAutoHide()
-	if !w.oscAutoHideSig.Peek() || w.controlsHovered.Peek() || w.cropActiveSig.Peek() || w.anyOSCPopoverOpenPeek() {
+	if w.cursorIdleSig.Peek() {
+		w.cursorIdleSig.Set(false)
+	}
+	cursorCanHide := w.cursorMovedOnStage && w.hideCursorSig.Peek() && w.snapSig.Peek().State == model.StatePlaying
+	if (!w.oscAutoHideSig.Peek() && !cursorCanHide) || w.cropActiveSig.Peek() || w.anyOSCPopoverOpenPeek() || w.scrubbingTimeline {
 		return
 	}
 	timeout := w.oscTimeoutSig.Peek()
@@ -1019,8 +1113,12 @@ func (w *MainWindow) scheduleControlsAutoHide() {
 		return
 	}
 	cancel := ctx.After(time.Duration(timeout*float64(time.Second)), func() {
-		if !w.controlsHovered.Peek() && !w.cropActiveSig.Peek() && !w.anyOSCPopoverOpenPeek() {
-			if w.sidebars == nil || !w.sidebars.IsAnyShowing() {
+		if !w.cropActiveSig.Peek() && !w.anyOSCPopoverOpenPeek() && !w.scrubbingTimeline {
+			if w.cursorMovedOnStage && w.hideCursorSig.Peek() && w.snapSig.Peek().State == model.StatePlaying {
+				w.cursorIdleSig.Set(true)
+			}
+			w.updateCollapsedSidebarEdgeHover(0, 0, false)
+			if w.oscAutoHideSig.Peek() {
 				w.controlsVisible.Set(false)
 				w.clearThumbnailPeek()
 			}
@@ -1081,9 +1179,8 @@ func (w *MainWindow) cancelOSDFade() {
 func (w *MainWindow) setControlsHovered(in bool) {
 	w.controlsHovered.Set(in)
 	if in {
-		w.controlsVisible.Set(true)
-		w.cancelControlsAutoHide()
-	} else {
+		w.FadeInControls()
+	} else if w.controlsVisible.Peek() {
 		w.scheduleControlsAutoHide()
 	}
 }
@@ -1097,11 +1194,11 @@ func (w *MainWindow) clearThumbnailPeek() {
 }
 
 func (w *MainWindow) windowTitle() string {
-	return titleFromSnapshot(w.snapSig.Peek())
+	return titleFromSnapshot(w.snapSig.Peek(), w.useMediaTitleSig.Peek())
 }
 
-func titleFromSnapshot(snap player.Snapshot) string {
-	if snap.MediaTitle != "" {
+func titleFromSnapshot(snap player.Snapshot, useMediaTitle bool) string {
+	if useMediaTitle && strings.TrimSpace(snap.MediaTitle) != "" {
 		return snap.MediaTitle
 	}
 	if snap.Title != "" {
@@ -1131,6 +1228,8 @@ func (w *MainWindow) view() {
 	ui.OnCleanup(func() {
 		w.cancelControlsAutoHide()
 		w.cancelOSDFade()
+		w.cancelPendingSingleClick()
+		w.clearRecentSingleClick()
 		w.mu.Lock()
 		if w.viewCtx == c {
 			w.viewCtx = nil
@@ -1138,11 +1237,21 @@ func (w *MainWindow) view() {
 		w.mu.Unlock()
 	})
 
+	// Schedule initial controls auto-hide once the view context is active so
+	// idle playback controls fade out even before the first pointer event.
+	c.Post(func() {
+		if w.controlsVisible.Peek() {
+			w.scheduleControlsAutoHide()
+		}
+	})
+
 	// Pause OSC auto-hide while any OSC popover is open, and resume when closed.
 	ui.Watch(w.anyOSCPopoverOpen, func(open, _ bool) {
 		if open {
 			w.controlsVisible.Set(true)
+			w.cursorIdleSig.Set(false)
 			w.cancelControlsAutoHide()
+			w.resetCollapsedSidebarEdgeHover()
 		} else {
 			w.scheduleControlsAutoHide()
 		}
@@ -1152,6 +1261,7 @@ func (w *MainWindow) view() {
 	ui.Watch(w.cropActiveSig.Get, func(active, _ bool) {
 		if active {
 			w.closeOSCPopovers()
+			w.resetCollapsedSidebarEdgeHover()
 		}
 	})
 
@@ -1179,8 +1289,18 @@ func (w *MainWindow) view() {
 
 	winSize := c.Size()
 	titleBar := c.TitleBar()
+	sidebarActive := ui.NewMemo(w.isSidebarOccupyingStageTracked)
+	headerDocked := ui.NewMemo(func() bool {
+		return !w.isFullScreenSig.Get() && !w.cropActiveSig.Get() && sidebarActive.Get()
+	})
+	dockedHeaderHeight := ui.NewMemo(func() float32 {
+		if !headerDocked.Get() {
+			return 0
+		}
+		return ComputeTitlebarLayout(titleBar.Get(), false, w.goos).Height
+	})
 
-	root := ui.Row().
+	root := ui.Box().
 		Focusable().
 		Label("BeePlayer Main Window").
 		Style(s.Dynamic(func() s.Attr {
@@ -1207,224 +1327,312 @@ func (w *MainWindow) view() {
 	})
 
 	root.Children(func() {
-		// The stage fills the space up to the divider. A native drawer frame
-		// grows the window and slot by the same amount, keeping that edge fixed.
-		videoStage := ui.Box().
-			Label("Video Stage").
-			Style(s.Dynamic(func() s.Attr {
-				cursor := s.CursorDefault
-				if !w.shouldShowFadeableControls() && !w.cropActiveSig.Get() {
-					cursor = s.CursorNone
-				}
-				return s.Of(
-					s.Grow(1),
-					s.Basis(0),
-					s.MinWidth(0),
-					s.Height(s.Fill),
-					s.Background(s.RGB(0, 0, 0)),
-					s.Overflow(s.Clip),
-					s.Cursor(cursor),
-				)
-			}))
-
-		w.attachStagePointerHandlers(videoStage)
-
-		stageBounds := videoStage.Size()
-		stageSize := ui.NewMemo(func() ui.Size {
-			sz := stageBounds.Get()
-			if sz.Width <= 0 || sz.Height <= 0 {
-				return winSize.Get()
-			}
-			return sz
-		})
-
-		videoStage.Children(func() {
-			w.renderStageVideo(c, stageSize)
-
-			// Layer 2: Plugin WebView / custom overlay hook
-			if w.actions.RenderPluginOverlay != nil {
+		// Workspace Column reserves the full-width top header band above BOTH Video Stage
+		// and Right Sidebar whenever the sidebar is open (windowed), while collapsing to 0
+		// for edge-to-edge cinema playback when the sidebar is closed or in fullscreen.
+		ui.Column().
+			Style(s.Of(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.MinHeight(0),
+				s.Align(s.Stretch),
+			)).
+			Children(func() {
 				ui.Box().
 					PassThrough(true).
+					Style(s.Dynamic(func() s.Attr {
+						return s.Of(
+							s.Width(s.Fill),
+							s.Height(dockedHeaderHeight.Get()),
+							s.NoShrink(true),
+						)
+					}))
+
+				ui.Row().
 					Style(s.Of(
-						s.Position(s.Absolute),
-						s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+						s.Width(s.Fill),
+						s.Grow(1),
+						s.Basis(0),
+						s.MinHeight(0),
+						s.Align(s.Stretch),
 					)).
 					Children(func() {
-						w.actions.RenderPluginOverlay(w.core, c)
+						// The stage fills the space up to the divider. A native drawer frame
+						// grows the window and slot by the same amount, keeping that edge fixed.
+						videoStage := ui.Box().
+							Label("Video Stage").
+							Style(s.Dynamic(func() s.Attr {
+								cursor := s.CursorDefault
+								if w.hideCursorSig.Get() && w.snapSig.Get().State == model.StatePlaying &&
+									w.cursorIdleSig.Get() && !w.cropActiveSig.Get() {
+									cursor = s.CursorNone
+								}
+								return s.Of(
+									s.Grow(1),
+									s.Basis(0),
+									s.MinWidth(0),
+									s.Height(s.Fill),
+									s.Background(s.RGB(0, 0, 0)),
+									s.Overflow(s.Clip),
+									s.Cursor(cursor),
+								)
+							}))
+
+						w.attachStagePointerHandlers(videoStage)
+
+						stageBounds := videoStage.Size()
+						type trackedSlotSidebarHost interface {
+							SlotWidthTracked() float32
+						}
+						stageSize := ui.NewMemo(func() ui.Size {
+							topInset := dockedHeaderHeight.Get()
+							if slotHost, ok := w.sidebars.(trackedSlotSidebarHost); ok {
+								win := winSize.Get()
+								if win.Width > 0 && win.Height > 0 {
+									maxSide := max(float32(0), win.Width-minVideoStageWidth)
+									slotW := min(maxSide, max(float32(0), slotHost.SlotWidthTracked()))
+									return ui.Size{
+										Width:  max(float32(0), win.Width-slotW),
+										Height: max(float32(0), win.Height-topInset),
+									}
+								}
+							}
+							sz := stageBounds.Get()
+							if sz.Width <= 0 || sz.Height <= 0 {
+								win := winSize.Get()
+								return ui.Size{Width: win.Width, Height: max(float32(0), win.Height-topInset)}
+							}
+							return sz
+						})
+
+						videoStage.Children(func() {
+							w.renderStageVideo(c, stageSize)
+
+							// Layer 2: Plugin WebView / custom overlay hook
+							if w.actions.RenderPluginOverlay != nil {
+								ui.Box().
+									PassThrough(true).
+									Style(s.Of(
+										s.Position(s.Absolute),
+										s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+									)).
+									Children(func() {
+										w.actions.RenderPluginOverlay(w.core, c)
+									})
+							}
+
+							w.renderLiveText(c, stageSize)
+
+							// Layer 3: Interactive Crop overlay (when active)
+							ui.Show(w.cropActiveSig.Get, func() {
+								w.renderInteractiveCropOverlay(stageSize)
+							})
+
+							// Layer 4: Cinema Bottom Control Bar + ThumbnailPeek + OSD + BufferIndicator + AdditionalInfo
+							ui.Box().
+								PassThrough(true).
+								Style(s.Of(
+									s.Position(s.Absolute),
+									s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+								)).
+								Children(func() {
+									// 4a. Signature cinema bottom-scrim playback control bar
+									ui.Show(func() bool { return !w.cropActiveSig.Get() }, func() {
+										w.renderCinemaBottomOSC(stageSize)
+									})
+
+									// 4b. ThumbnailPeek + TimePreview above PlaySlider
+									components.ThumbnailPeekView(components.ThumbnailPeekProps{
+										State:            w.peekStateSig.Get,
+										ContainerWidth:   func() float32 { return stageSize.Get().Width },
+										ThumbWidth:       func() float32 { return ffmpeg.TimelineThumbnailLogicalWidth },
+										ShowMilliseconds: w.timeMillisecondsSig.Get,
+										UseLiquidGlass:   func() bool { return true },
+										Palette:          w.palette,
+									})
+
+									// 4c. Playback OSDView (top-left of Video Stage; screenshot toasts render at the window top-right)
+									components.OSDView(components.OSDProps{
+										Message: w.osdMsgSig.Get,
+										Visible: func() bool {
+											return w.osdVisibleSig.Get() && w.osdMsgSig.Get().Type != model.OSDScreenshot
+										},
+										Position:       w.osdPosSig.Get,
+										TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
+										UseLiquidGlass: func() bool { return true },
+										Palette:        w.palette,
+										TopInset: func() float32 {
+											if headerDocked.Get() {
+												return 14
+											}
+											tb := titleBar.Get()
+											return max(tb.Height, float32(36)) + 14
+										},
+										OnRevealFile: func(path string) {
+											if w.actions.ShowExternalFile != nil {
+												w.actions.ShowExternalFile(path)
+											} else {
+												_ = w.extras.OpenInFileManager(path)
+											}
+										},
+										OnDeleteFile: func(path string) {
+											_ = w.extras.MoveToTrash(path)
+										},
+										OnDismiss: w.HideOSD,
+									})
+
+									// 4d. BufferIndicatorView
+									showBuffering, offBuffering := config.Signal[bool](w.cfg, config.KeyShowBufferingThrobber, c.Post)
+									showSeeking, offSeeking := config.Signal[bool](w.cfg, config.KeyShowSeekingThrobber, c.Post)
+									ui.OnCleanup(offBuffering)
+									ui.OnCleanup(offSeeking)
+									components.BufferIndicatorView(components.BufferIndicatorProps{
+										Visible: func() bool {
+											return showTransferIndicator(w.snapSig.Get(), showBuffering.Get(), showSeeking.Get())
+										},
+										PausedForCache: func() bool { return showBuffering.Get() && w.snapSig.Get().PausedForCache },
+										Seeking:        func() bool { return showSeeking.Get() && w.snapSig.Get().Seeking },
+										IsNetwork:      func() bool { return w.snapSig.Get().IsNetworkResource },
+										CacheUsed:      func() float64 { return w.snapSig.Get().CacheUsed },
+										CacheDuration:  func() float64 { return w.snapSig.Get().CacheDuration },
+										BufferPercent: func() int {
+											snap := w.snapSig.Get()
+											if !snap.PausedForCache {
+												return -1
+											}
+											if snap.CacheDuration <= 0 {
+												return -1
+											}
+											return min(100, max(0, int(snap.CacheDuration*20)))
+										},
+										UseLiquidGlass: func() bool { return true },
+										Palette:        w.palette,
+									})
+
+									// 4e. AdditionalInfoView (fullscreen top-right clock, battery, title)
+									components.AdditionalInfoView(components.AdditionalInfoProps{
+										Visible: func() bool {
+											return w.isFullScreenSig.Get() && w.showFSInfoSig.Get() && !w.cropActiveSig.Get()
+										},
+										Title:          func() string { return titleFromSnapshot(w.snapSig.Get(), w.useMediaTitleSig.Get()) },
+										UseLiquidGlass: func() bool { return true },
+										Palette:        w.palette,
+										TopInset:       func() float32 { return 18 },
+									})
+								})
+
+							// Right-edge drop-reveal target inside Video Stage (when sidebar is closed)
+							if w.sidebars != nil {
+								edgeHovered := ui.NewSignal(false)
+								urlOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.URIList, transfer.FileList}}
+								ui.Box().
+									Label("Right Edge Playlist Drop Zone").
+									PassThrough(func() bool {
+										return !w.fileDragOverSig.Get() || w.cropActiveSig.Get() || w.isSidebarShowing(appuib.SidebarPlaylist)
+									}).
+									Style(s.Dynamic(func() s.Attr {
+										pal := w.palette()
+										zoneW := RightEdgeDropZoneWidth(stageSize.Get().Width)
+										attrs := []s.Attr{
+											s.Position(s.Absolute),
+											s.Top(0), s.Right(0), s.Bottom(0),
+											s.Width(zoneW),
+										}
+										if edgeHovered.Get() && !w.isSidebarShowing(appuib.SidebarPlaylist) {
+											attrs = append(attrs,
+												s.Background(pal.Accent.Alpha(0.10)),
+												s.BorderWidth(0, 0, 0, 2),
+												s.BorderColor(pal.Accent.Alpha(0.55)),
+											)
+										}
+										return s.Of(attrs...)
+									})).
+									OnDataDragOver(func(offer transfer.Offer, over bool) {
+										edgeHovered.Set(over)
+										w.edgeDataDragOver = over
+										w.fileDragOverSig.Set(w.rootDataDragOver || w.edgeDataDragOver)
+										if over {
+											w.openRightPlaylistForDrag(offer.Files)
+										}
+									}).
+									OnDataDrop(urlOpts, func(drop transfer.Drop) {
+										edgeHovered.Set(false)
+										w.rootDataDragOver = false
+										w.edgeDataDragOver = false
+										w.fileDragOverSig.Set(false)
+										if files, err := drop.Data.Files(); err == nil && len(files) > 0 {
+											w.openRightPlaylistForDrag(files)
+											w.HandleDroppedPaths(files)
+											return
+										}
+										if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
+											w.openRightPlaylistForDrag(urls)
+											w.HandleDroppedPaths(urls)
+										}
+									})
+							}
+						})
+
+						// Right (docked sibling): Unified Right Sidebar sitting cleanly below the full-width top header.
+						if w.sidebars != nil {
+							// The coordinated sidebar drives its slot width from this same viewport.
+							dock := ui.Box().
+								Label("Docked Right Sidebar").
+								Style(s.Dynamic(func() s.Attr {
+									// Keep at least 240px for the Video Stage even on very narrow windows
+									maxSide := max(float32(0), winSize.Get().Width-minVideoStageWidth)
+									return s.Of(
+										s.Height(s.Fill),
+										s.Shrink(0),
+										s.MinWidth(0),
+										s.MaxWidth(maxSide),
+									)
+								}))
+							if !w.hasSidebarCoordinator() {
+								w.trackDockedSidebar(c, dock.Size())
+							}
+							dock.Children(func() {
+								w.sidebars.RenderTrailing()
+							})
+						}
 					})
-			}
-
-			w.renderLiveText(c, stageSize)
-
-			// Layer 3: Interactive Crop overlay (when active)
-			ui.Show(w.cropActiveSig.Get, func() {
-				w.renderInteractiveCropOverlay(stageSize)
 			})
 
-			// Layer 4: Dark-gradient Header + Cinema Bottom Control Bar + ThumbnailPeek + OSD + BufferIndicator + AdditionalInfo
-			ui.Box().
-				PassThrough(true).
-				Style(s.Of(
-					s.Position(s.Absolute),
-					s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
-				)).
-				Children(func() {
-					// 4a. Clean dark-gradient centered-title header
-					w.renderTitlebar(titleBar, stageSize)
+		// Full-width Window Titlebar anchored across the entire window top edge [0, winWidth]:
+		//   - Sidebar closed: translucent dark-gradient overlay floating over edge-to-edge video.
+		//   - Sidebar open (windowed): solid dark docked top bar spanning above BOTH Video Stage
+		//     and Right Sidebar, keeping trailing buttons anchored at the far top-right corner.
+		w.renderTitlebar(titleBar, winSize, headerDocked)
 
-					// 4b. Signature cinema bottom-scrim playback control bar
-					ui.Show(func() bool { return !w.cropActiveSig.Get() }, w.renderCinemaBottomOSC)
-
-					// 4c. ThumbnailPeek + TimePreview above PlaySlider
-					components.ThumbnailPeekView(components.ThumbnailPeekProps{
-						State:          w.peekStateSig.Get,
-						ContainerWidth: func() float32 { return stageSize.Get().Width },
-						ThumbWidth:     func() float32 { return float32(w.thumbWidthSig.Get()) },
-						ShowThumbnail:  w.showThumbPeekSig.Get,
-						UseLiquidGlass: func() bool { return true },
-						Palette:        w.palette,
-					})
-
-					// 4d. OSDView + ScreenshotOSDView
-					components.OSDView(components.OSDProps{
-						Message:        w.osdMsgSig.Get,
-						Visible:        w.osdVisibleSig.Get,
-						Position:       w.osdPosSig.Get,
-						TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
-						UseLiquidGlass: func() bool { return true },
-						Palette:        w.palette,
-						TopInset: func() float32 {
-							tb := titleBar.Get()
-							return max(tb.Height, float32(36)) + 14
-						},
-						OnRevealFile: func(path string) {
-							if w.actions.ShowExternalFile != nil {
-								w.actions.ShowExternalFile(path)
-							} else {
-								_ = w.extras.OpenInFileManager(path)
-							}
-						},
-						OnDeleteFile: func(path string) {
-							_ = w.extras.MoveToTrash(path)
-						},
-						OnDismiss: w.HideOSD,
-					})
-
-					// 4e. BufferIndicatorView
-					showBuffering, offBuffering := config.Signal[bool](w.cfg, config.KeyShowBufferingThrobber, c.Post)
-					showSeeking, offSeeking := config.Signal[bool](w.cfg, config.KeyShowSeekingThrobber, c.Post)
-					ui.OnCleanup(offBuffering)
-					ui.OnCleanup(offSeeking)
-					components.BufferIndicatorView(components.BufferIndicatorProps{
-						Visible: func() bool {
-							return showTransferIndicator(w.snapSig.Get(), showBuffering.Get(), showSeeking.Get())
-						},
-						PausedForCache: func() bool { return showBuffering.Get() && w.snapSig.Get().PausedForCache },
-						Seeking:        func() bool { return showSeeking.Get() && w.snapSig.Get().Seeking },
-						IsNetwork:      func() bool { return w.snapSig.Get().IsNetworkResource },
-						CacheUsed:      func() float64 { return w.snapSig.Get().CacheUsed },
-						CacheDuration:  func() float64 { return w.snapSig.Get().CacheDuration },
-						BufferPercent: func() int {
-							snap := w.snapSig.Get()
-							if !snap.PausedForCache {
-								return -1
-							}
-							if snap.CacheDuration <= 0 {
-								return -1
-							}
-							return min(100, max(0, int(snap.CacheDuration*20)))
-						},
-						UseLiquidGlass: func() bool { return true },
-						Palette:        w.palette,
-					})
-
-					// 4f. AdditionalInfoView (fullscreen top-right clock, battery, title)
-					components.AdditionalInfoView(components.AdditionalInfoProps{
-						Visible: func() bool {
-							return w.isFullScreenSig.Get() && w.showFSInfoSig.Get() && !w.cropActiveSig.Get()
-						},
-						Title:          func() string { return titleFromSnapshot(w.snapSig.Get()) },
-						UseLiquidGlass: func() bool { return true },
-						Palette:        w.palette,
-						TopInset:       func() float32 { return 18 },
-					})
-				})
-
-			// Right-edge drop-reveal target inside Video Stage (when sidebar is closed)
-			if w.sidebars != nil {
-				edgeHovered := ui.NewSignal(false)
-				urlOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.URIList, transfer.FileList}}
-				ui.Box().
-					Label("Right Edge Playlist Drop Zone").
-					PassThrough(func() bool {
-						return !w.fileDragOverSig.Get() || w.cropActiveSig.Get() || w.isSidebarShowing(appuib.SidebarPlaylist)
-					}).
-					Style(s.Dynamic(func() s.Attr {
-						pal := w.palette()
-						zoneW := RightEdgeDropZoneWidth(stageSize.Get().Width)
-						attrs := []s.Attr{
-							s.Position(s.Absolute),
-							s.Top(0), s.Right(0), s.Bottom(0),
-							s.Width(zoneW),
-						}
-						if edgeHovered.Get() && !w.isSidebarShowing(appuib.SidebarPlaylist) {
-							attrs = append(attrs,
-								s.Background(pal.Accent.Alpha(0.10)),
-								s.BorderWidth(0, 0, 0, 2),
-								s.BorderColor(pal.Accent.Alpha(0.55)),
-							)
-						}
-						return s.Of(attrs...)
-					})).
-					OnDataDragOver(func(offer transfer.Offer, over bool) {
-						edgeHovered.Set(over)
-						w.edgeDataDragOver = over
-						w.fileDragOverSig.Set(w.rootDataDragOver || w.edgeDataDragOver)
-						if over {
-							w.openRightPlaylistForDrag(offer.Files)
-						}
-					}).
-					OnDataDrop(urlOpts, func(drop transfer.Drop) {
-						edgeHovered.Set(false)
-						w.rootDataDragOver = false
-						w.edgeDataDragOver = false
-						w.fileDragOverSig.Set(false)
-						if files, err := drop.Data.Files(); err == nil && len(files) > 0 {
-							w.openRightPlaylistForDrag(files)
-							w.HandleDroppedPaths(files)
-							return
-						}
-						if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
-							w.openRightPlaylistForDrag(urls)
-							w.HandleDroppedPaths(urls)
-						}
-					})
-			}
+		// Screenshot captured OSD & preview card anchored at the far top-right corner of the
+		// window, directly beneath the top-right Screenshot header button (even when sidebar is open).
+		components.OSDView(components.OSDProps{
+			Message: w.osdMsgSig.Get,
+			Visible: func() bool {
+				return w.osdVisibleSig.Get() && w.osdMsgSig.Get().Type == model.OSDScreenshot
+			},
+			Position:       func() components.OSDPosition { return components.OSDTopRight },
+			TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
+			UseLiquidGlass: func() bool { return true },
+			Palette:        w.palette,
+			TopInset: func() float32 {
+				if w.isFullScreenSig.Get() {
+					return 16
+				}
+				return ComputeTitlebarLayout(titleBar.Get(), false, w.goos).Height + 12
+			},
+			OnRevealFile: func(path string) {
+				if w.actions.ShowExternalFile != nil {
+					w.actions.ShowExternalFile(path)
+				} else {
+					_ = w.extras.OpenInFileManager(path)
+				}
+			},
+			OnDeleteFile: func(path string) {
+				_ = w.extras.MoveToTrash(path)
+			},
+			OnDismiss: w.HideOSD,
 		})
-
-		// Right (docked sibling): Unified Right Sidebar.
-		if w.sidebars != nil {
-			// The coordinated sidebar drives its slot width from this same viewport.
-			dock := ui.Box().
-				Label("Docked Right Sidebar").
-				Style(s.Dynamic(func() s.Attr {
-					// Keep at least 240px for the Video Stage even on very narrow windows
-					maxSide := max(float32(0), winSize.Get().Width-minVideoStageWidth)
-					return s.Of(
-						s.Height(s.Fill),
-						s.Shrink(0),
-						s.MinWidth(0),
-						s.MaxWidth(maxSide),
-						s.Overflow(s.Clip),
-					)
-				}))
-			if !w.hasSidebarCoordinator() {
-				w.trackDockedSidebar(c, dock.Size())
-			}
-			dock.Children(func() {
-				w.sidebars.RenderTrailing()
-			})
-		}
 	})
 }
 

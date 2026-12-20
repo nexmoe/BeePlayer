@@ -39,20 +39,26 @@ func sbIcon(name string) *ui.SVG {
 
 var sbIconCtors = map[string]func() *line.Icon{
 	// Collapse & dropdown/stepper chevrons
-	"chevron-right": line.ChevronRight,
-	"chevron-left":  line.ChevronLeft,
-	"chevron-up":    line.ChevronUp,
-	"chevron-down":  line.ChevronDown,
+	"chevron-right":     line.ChevronRight,
+	"chevron-left":      line.ChevronLeft,
+	"chevron-up":        line.ChevronUp,
+	"chevron-down":      line.ChevronDown,
+	"panel-right-close": line.PanelRightClose,
 
-	// QuickSettings top pill icons (Video, Audio, Subtitles)
+	// QuickSettings & transcript icons
 	"video-frame":     line.Film,
 	"waveform":        line.AudioLines,
 	"captions-bubble": line.Subtitles,
+	"transcript":      line.Subtitles,
+	"captions-off":    line.CaptionsOff,
+	"languages":       line.Languages,
 
-	// Playlist / Chapters / Plugins pill icons
+	// Playlist / Chapters / Plugins icons
 	"playlist": line.Playlist,
 	"chapters": line.BookOpen,
 	"plugins":  line.Puzzle,
+	"music":    line.Music,
+	"play":     line.Play,
 
 	// Video pane section icons
 	"aspectratio": line.Ratio,
@@ -71,9 +77,15 @@ var sbIconCtors = map[string]func() *line.Icon{
 	"globe":       line.Globe,
 
 	// Common sidebar utility actions
-	"search":  line.Search,
-	"trash":   line.Trash,
-	"plus":    line.Plus,
-	"shuffle": line.Shuffle,
-	"repeat":  line.Repeat,
+	"search":   line.Search,
+	"trash":    line.Trash,
+	"plus":     line.Plus,
+	"shuffle":  line.Shuffle,
+	"repeat":   line.Repeat,
+	"x":        line.X,
+	"circle-x": line.CircleX,
+	"check":    line.Check,
+	"copy":     line.Copy,
+	"rotate-cw": line.RotateCw,
+	"folder":   line.FolderOpen,
 }

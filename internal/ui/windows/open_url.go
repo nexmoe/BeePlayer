@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
 
 type savedHTTPAuth struct {
@@ -103,11 +104,11 @@ func (w *OpenURLWindow) loadSavedCredentials(raw string) {
 func (w *OpenURLWindow) ResolveURL() (string, error) {
 	raw := strings.TrimSpace(w.rawURL.Peek())
 	if raw == "" {
-		return "", fmt.Errorf("please enter a URL")
+		return "", fmt.Errorf("%s", i18n.T("win.openURL.errEmpty"))
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" {
-		return "", fmt.Errorf("invalid URL %q", raw)
+		return "", fmt.Errorf("%s", i18n.Tf("win.openURL.errInvalid", map[string]any{"url": raw}))
 	}
 
 	user := strings.TrimSpace(w.username.Peek())
@@ -151,7 +152,7 @@ func (w *OpenURLWindow) Show() *mygo.Window {
 		return win
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     "Open URL",
+		Title:     i18n.T("win.openURL.title"),
 		Width:     480,
 		Height:    260,
 		MinWidth:  420,
@@ -190,6 +191,16 @@ func (w *OpenURLWindow) IsOpen() bool {
 	return w.win != nil && !w.win.IsDestroyed()
 }
 
+// UpdateTitle updates the native Open URL window title to match the active locale.
+func (w *OpenURLWindow) UpdateTitle() {
+	w.mu.Lock()
+	win := w.win
+	w.mu.Unlock()
+	if win != nil && !win.IsDestroyed() {
+		win.SetTitle(i18n.T("win.openURL.title"))
+	}
+}
+
 // View builds the native MyGo Open URL form UI.
 func (w *OpenURLWindow) View() {
 	w.poster.bind()
@@ -198,7 +209,7 @@ func (w *OpenURLWindow) View() {
 	ui.Column().
 		Style(s.Of(windowRootStyle(w.cfg), s.Padding(18), s.Gap(12))).
 		Children(func() {
-			ui.Text("Open Network Stream or URL").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+			ui.Text(i18n.T("win.openURL.heading")).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 
 			ui.TextInput(w.rawURL).
 				Placeholder("https://example.com/video.mp4").
@@ -210,27 +221,27 @@ func (w *OpenURLWindow) View() {
 					w.loadSavedCredentials(w.rawURL.Peek())
 				})
 
-			ui.Checkbox(w.showAuth, "HTTP Basic Authentication").Label("HTTP Basic Authentication")
+			ui.Checkbox(w.showAuth, i18n.T("win.openURL.httpAuth")).Label(i18n.T("win.openURL.httpAuth"))
 
 			ui.Show(w.showAuth.Get, func() {
 				ui.Column().Style(cardStyle(p)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text("Username").Style(s.Width(76), s.FontSize(12))
+						ui.Text(i18n.T("win.openURL.username")).Style(s.Width(76), s.FontSize(12))
 						ui.TextInput(w.username).
-							Placeholder("Username").
-							Label("Username").
+							Placeholder(i18n.T("win.openURL.username")).
+							Label(i18n.T("win.openURL.username")).
 							Style(s.Grow(1))
 					})
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text("Password").Style(s.Width(76), s.FontSize(12))
+						ui.Text(i18n.T("win.openURL.password")).Style(s.Width(76), s.FontSize(12))
 						ui.TextInput(w.password).
 							Password(true).
-							Placeholder("Password").
+							Placeholder(i18n.T("win.openURL.password")).
 							OnSubmit(func() { _ = w.Submit(false) }).
-							Label("Password").
+							Label(i18n.T("win.openURL.password")).
 							Style(s.Grow(1))
 					})
-					ui.Checkbox(w.remember, "Remember in Keychain").Label("Remember Credentials")
+					ui.Checkbox(w.remember, i18n.T("win.openURL.remember")).Label(i18n.T("win.openURL.rememberLabel"))
 				})
 			})
 
@@ -241,9 +252,9 @@ func (w *OpenURLWindow) View() {
 			ui.Box().Style(s.Grow(1))
 
 			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-				ui.Button("Cancel").OnClick(w.Close)
-				ui.Button("Enqueue").OnClick(func() { _ = w.Submit(true) })
-				ui.PrimaryButton("Open").OnClick(func() { _ = w.Submit(false) })
+				ui.Button(i18n.T("common.cancel")).OnClick(w.Close)
+				ui.Button(i18n.T("common.enqueue")).OnClick(func() { _ = w.Submit(true) })
+				ui.PrimaryButton(i18n.T("common.open")).OnClick(func() { _ = w.Submit(false) })
 			})
 		})
 }

@@ -239,7 +239,8 @@ func DecodeTracks(v any) ([]model.Track, error) {
 		if m == nil {
 			return nil, errors.New("invalid track")
 		}
-		r = append(r, model.Track{ID: integer(m, "id"), Type: model.TrackType(str(m, "type")), Title: str(m, "title"), Lang: str(m, "lang"), Codec: str(m, "codec"), External: flag(m, "external"), ExternalFilename: str(m, "external-filename"), Default: flag(m, "default"), Forced: flag(m, "forced"), Selected: flag(m, "selected"), AlbumArt: flag(m, "albumart"), DemuxW: integer(m, "demux-w"), DemuxH: integer(m, "demux-h"), DemuxFPS: number(m, "demux-fps"), DemuxChannels: str(m, "demux-channels"), DemuxSampleRate: integer(m, "demux-samplerate"), DemuxBitrate: int64(number(m, "demux-bitrate")), DecoderDesc: str(m, "decoder-desc")})
+		_, hasFF := m["ff-index"]
+		r = append(r, model.Track{ID: integer(m, "id"), Type: model.TrackType(str(m, "type")), Title: str(m, "title"), Lang: str(m, "lang"), Codec: str(m, "codec"), External: flag(m, "external"), ExternalFilename: str(m, "external-filename"), FFIndex: integer(m, "ff-index"), HasFFIndex: hasFF, Default: flag(m, "default"), Forced: flag(m, "forced"), Selected: flag(m, "selected"), AlbumArt: flag(m, "albumart"), DemuxW: integer(m, "demux-w"), DemuxH: integer(m, "demux-h"), DemuxFPS: number(m, "demux-fps"), DemuxChannels: str(m, "demux-channels"), DemuxSampleRate: integer(m, "demux-samplerate"), DemuxBitrate: int64(number(m, "demux-bitrate")), DecoderDesc: str(m, "decoder-desc")})
 	}
 	return r, nil
 }

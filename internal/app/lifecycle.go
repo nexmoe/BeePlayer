@@ -13,7 +13,6 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/updater"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/logger"
@@ -26,10 +25,20 @@ var Version = "dev"
 var Commit = "unknown"
 var BuildDate = "unknown"
 
+// MyGo embeds the package version even when the build has no BeePlayer ldflags.
+func buildVersion() string {
+	if Version == "dev" && !mygo.IsDev() {
+		if version := mygo.App.Version(); version != "" {
+			return version
+		}
+	}
+	return Version
+}
+
 // RunMain creates the application and runs its event loop on the main thread.
 func RunMain(args []string) error {
 	if len(args) == 1 && (args[0] == "--version") {
-		fmt.Printf("BeePlayer %s (%s, %s)\n", Version, Commit, BuildDate)
+		fmt.Printf("BeePlayer %s (%s, %s)\n", buildVersion(), Commit, BuildDate)
 		return nil
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -59,32 +68,44 @@ func RunMain(args []string) error {
 
 // Run configures the native lifecycle and blocks in MyGo's main loop.
 func (a *Application) Run(initial ipc.OpenRequest) error {
+	version := buildVersion()
 	mygo.App.SetName("BeePlayer")
-	mygo.App.SetVersion(Version)
+	mygo.App.SetVersion(version)
+	a.bindTheme()
+	a.bindLanguage()
 	if !mygo.App.RequestSingleInstanceLock() {
 		return a.Shutdown()
 	}
-	a.bindUpdateChannel()
-	mygo.Use(updater.Plugin)
-	logger.Default().Logf(logger.General, logger.LevelDebug, "BeePlayer %s commit %s built %s; system: %+v", Version, Commit, BuildDate, a.Extras.SystemInfo())
-	mygo.App.OnOpenFile(func(path string) {
-		if a.consumeLaunch(path) {
+	updates := a.configureUpdater(version)
+	logger.Default().Logf(logger.General, logger.LevelDebug, "BeePlayer %s commit %s built %s; system: %+v", version, Commit, BuildDate, a.Extras.SystemInfo())
+	launching := true
+	var launchOpens []func()
+	openWhenReady := func(open func()) {
+		if launching {
+			launchOpens = append(launchOpens, open)
 			return
 		}
-		if a.Players != nil {
-			a.openFiles([]string{path}, false)
-		}
+		open()
+	}
+	mygo.App.OnOpenFile(func(path string) {
+		openWhenReady(func() {
+			if !a.consumeLaunch(path) {
+				a.openFiles([]string{path}, false)
+			}
+		})
 	})
 	mygo.App.OnOpenURL(func(raw string) {
-		if a.consumeLaunch(raw) {
-			return
-		}
-		if err := a.HandleURL(raw); err != nil {
-			logger.Default().Logf(logger.General, logger.LevelWarning, "open URL: %v", err)
-		}
+		openWhenReady(func() {
+			if a.consumeLaunch(raw) {
+				return
+			}
+			if err := a.HandleURL(raw); err != nil {
+				logger.Default().Logf(logger.General, logger.LevelWarning, "open URL: %v", err)
+			}
+		})
 	})
 	mygo.App.OnActivate(func(visible bool) {
-		if !visible {
+		if !launching && !visible {
 			a.activate()
 		}
 	})
@@ -106,14 +127,14 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 			if err != nil {
 				logger.Default().Logf(logger.General, logger.LevelWarning, "open: %v", err)
 			}
-		} else {
+		} else if !launching {
 			a.activate()
 		}
 	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = a.Shutdown(); _ = logger.Default().Close() })
 	var startErr error
 	mygo.App.WhenReady(func() {
-		a.initializeWindows(Version, Commit)
+		a.initializeWindowsWithUpdater(version, Commit, updates)
 		a.IPC, startErr = ipc.Listen("", func(ctx context.Context, req ipc.OpenRequest, input io.Reader) (ipc.Session, error) {
 			var stream *inputStream
 			if req.Stdin {
@@ -147,8 +168,8 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 			mygo.App.Quit()
 			return
 		}
-		// MyGo schedules launch-argument delivery after WhenReady. Queue our
-		// own processing before it and clear suppression on the following turn.
+		// MyGo delivers launch arguments after this WhenReady callback.
+		// Process CLI options first, then handle the remaining file and URL events.
 		mygo.App.WhenReady(func() {
 			var initialStream *inputStream
 			if initial.Stdin {
@@ -164,7 +185,6 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 			}
 			if len(initial.Files) > 0 {
 				a.suppressLaunch(initial.Files)
-				mygo.App.WhenReady(func() { a.suppressedLaunch = nil })
 				session, err := a.openRequest(initial)
 				if err != nil {
 					logger.Default().Logf(logger.General, logger.LevelWarning, "open: %v", err)
@@ -176,9 +196,16 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 						go func() { <-session.Done; initialStream.Close() }()
 					}
 				}
-			} else {
-				a.activate()
 			}
+			mygo.App.WhenReady(func() {
+				launching = false
+				for _, open := range launchOpens {
+					open()
+				}
+				launchOpens = nil
+				a.suppressedLaunch = nil
+				a.activate()
+			})
 		})
 	})
 	err := mygo.App.Run()
@@ -224,14 +251,13 @@ func (a *Application) activate() {
 	if a.InitialWindow == nil {
 		return
 	}
-	var action config.ActionAfterLaunch
-	_ = a.Config.JSON(config.KeyActionAfterLaunch, &action)
-	switch action {
-	case config.ActionAfterLaunchWelcomeWindow:
-		a.InitialWindow.Show()
-	case config.ActionAfterLaunchOpenPanel:
-		a.Actions.OpenFileDialog(false)
+	for _, session := range a.Sessions {
+		main := session.Main.Window()
+		if (main != nil && !main.IsDestroyed()) || session.Mini.IsOpen() {
+			return
+		}
 	}
+	a.InitialWindow.Show()
 }
 
 func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {

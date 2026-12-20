@@ -41,7 +41,8 @@ func (w *MainWindow) renderStageVideo(c *ui.Context, stageSize ui.Reader[ui.Size
 			stage, window := stageSize.Get(), c.Size().Get()
 			scale := float64(c.Scale().Get())
 			if output != nil && stage.Width > 0 && stage.Height > 0 {
-				output.Layout(0, 0, float64(stage.Width), float64(stage.Height), float64(window.Height), scale)
+				top := float64(max(float32(0), window.Height-stage.Height))
+				output.Layout(0, top, float64(stage.Width), float64(stage.Height), float64(window.Height), scale)
 			}
 		}
 		ui.Effect(layout)

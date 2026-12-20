@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="BeePlayer">
+  <defs>
+    <mask id="beeplayer-stripes">
+      <rect width="256" height="256" fill="white"/>
+      <path d="M126,18 Q94,128 126,238" fill="none" stroke="black" stroke-width="22"/>
+      <path d="M174,38 Q144,128 174,218" fill="none" stroke="black" stroke-width="21"/>
+    </mask>
+  </defs>
+  <path d="M46,56 C46,35 69,21.8 87.4,32.5 L206,101.2 C224.4,111.9 224.4,138.1 206,148.8 L87.4,217.5 C69,228.2 46,215 46,194 Z" fill="#151515" mask="url(#beeplayer-stripes)"/>
+</svg>

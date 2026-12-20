@@ -102,6 +102,8 @@ func (l *Library) CreateOpenGLRenderContext(handle, getProc uintptr) (uintptr, i
 
 // ConfigureHDROutput targets linear BT.709 RGB in a floating-point framebuffer.
 // mpv's linear output is relative to SDR reference white, as macOS EDR expects.
+// Keep the tone-mapping parameter so the unset value and user overrides survive
+// switching formats. The unset value cannot be written back on mpv 0.41.
 // Call from a client goroutine, where mpv can synchronously apply its options.
 func (c *Controller) ConfigureHDROutput() (func() error, error) {
 	options := [...]struct{ name, value string }{
@@ -110,7 +112,6 @@ func (c *Controller) ConfigureHDROutput() (func() error, error) {
 		{"target-prim", "bt.709"},
 		{"target-peak", "1000"},
 		{"tone-mapping", "mobius"},
-		{"tone-mapping-param", "default"},
 		{"icc-profile-auto", "no"},
 	}
 	var previous [len(options)]string

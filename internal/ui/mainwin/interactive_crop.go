@@ -6,6 +6,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -212,6 +213,8 @@ func (w *MainWindow) EnterInteractiveCrop() {
 	}
 	w.dispatch(func() {
 		w.cancelControlsAutoHide()
+		w.cancelPendingSingleClick()
+		w.clearRecentSingleClick()
 		w.clearThumbnailPeek()
 		w.controlsVisible.Set(false)
 		w.cropStateSig.Set(defaultCropState(snap.VideoWidth, snap.VideoHeight))
@@ -420,8 +423,12 @@ func (w *MainWindow) renderInteractiveCropOverlay(winSize ui.Reader[ui.Size]) {
 					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(4))).Children(func() {
 						for _, preset := range CropAspectPresets {
 							label := preset
+							displayLabel := label
+							if label == "Free" {
+								displayLabel = i18n.T("osc.crop.free")
+							}
 							ui.ButtonBase().
-								Label("Crop " + label).
+								Label(i18n.Tf("osc.crop.namedField", map[string]any{"field": displayLabel})).
 								Style(s.Dynamic(func() s.Attr {
 									pal := w.palette()
 									active := w.cropStateSig.Get().PresetLabel == label
@@ -446,7 +453,7 @@ func (w *MainWindow) renderInteractiveCropOverlay(winSize ui.Reader[ui.Size]) {
 									w.cropStateSig.Set(ApplyCropPreset(w.cropStateSig.Peek(), label))
 								}).
 								Children(func() {
-									ui.Text(label)
+									ui.Text(displayLabel)
 								})
 						}
 					})
@@ -454,7 +461,7 @@ func (w *MainWindow) renderInteractiveCropOverlay(winSize ui.Reader[ui.Size]) {
 					// Right: Cancel & Apply buttons
 					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(8))).Children(func() {
 						ui.ButtonBase().
-							Label("Cancel Crop").
+							Label(i18n.T("osc.crop.cancel")).
 							Style(s.Dynamic(func() s.Attr {
 								pal := w.palette()
 								return s.Of(
@@ -469,10 +476,10 @@ func (w *MainWindow) renderInteractiveCropOverlay(winSize ui.Reader[ui.Size]) {
 								)
 							})).
 							OnClick(func() { w.ExitInteractiveCrop(false) }).
-							Children(func() { ui.Text("Cancel") })
+							Children(func() { ui.Text(i18n.T("common.cancel")) })
 
 						ui.ButtonBase().
-							Label("Apply Crop").
+							Label(i18n.T("osc.crop.apply")).
 							Style(s.Dynamic(func() s.Attr {
 								pal := w.palette()
 								return s.Of(
@@ -486,7 +493,7 @@ func (w *MainWindow) renderInteractiveCropOverlay(winSize ui.Reader[ui.Size]) {
 								)
 							})).
 							OnClick(func() { w.ExitInteractiveCrop(true) }).
-							Children(func() { ui.Text("Apply") })
+							Children(func() { ui.Text(i18n.T("common.apply")) })
 					})
 				})
 		})

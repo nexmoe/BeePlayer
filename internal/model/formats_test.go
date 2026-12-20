@@ -102,6 +102,79 @@ func TestAdditionalFormats(t *testing.T) {
 	})
 }
 
+func TestDarwinImportedTypeDeclarations(t *testing.T) {
+	data, err := os.ReadFile("../../mygo.config.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(data)
+	if !strings.Contains(src, "UTImportedTypeDeclarations: importedTypes") {
+		t.Fatal("mygo.config.ts macos.infoPlist must declare UTImportedTypeDeclarations")
+	}
+	_, section, found := strings.Cut(src, "const importedTypes = [")
+	section, _, closed := strings.Cut(section, "\n];")
+	if !found || !closed {
+		t.Fatal("mygo.config.ts has no complete importedTypes array")
+	}
+	entry := regexp.MustCompile(`^importedType\(("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*"),\s*(\[[^\]]+\]),\s*(\[[^\]]+\])\),?$`)
+	catalog := make(map[string]string)
+	addUniqueExtensions(t, catalog, "video", VideoExtensions)
+	addUniqueExtensions(t, catalog, "audio", AudioExtensions)
+	addUniqueExtensions(t, catalog, "playlist", PlaylistExtensions)
+	addUniqueExtensions(t, catalog, "subtitle", SubtitleExtensions)
+	addUniqueExtensions(t, catalog, "plugin", PluginExtensions)
+
+	seenIDs := make(map[string]bool)
+	declaredExts := make(map[string]string)
+	for line := range strings.SplitSeq(strings.TrimSpace(section), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		match := entry.FindStringSubmatch(trimmed)
+		if match == nil {
+			t.Fatalf("unsupported importedType entry in mygo.config.ts: %s", trimmed)
+		}
+		var id, desc string
+		var conforms, exts []string
+		raw := "[" + strings.Join(match[1:], ",") + "]"
+		if err := json.Unmarshal([]byte(raw), &[]any{&id, &desc, &conforms, &exts}); err != nil {
+			t.Fatalf("parse importedType entry %s: %v", trimmed, err)
+		}
+		if id == "" || strings.HasPrefix(id, "public.") || strings.HasPrefix(id, "com.apple.") || strings.HasPrefix(id, "dyn.") {
+			t.Errorf("invalid imported UTI identifier %q", id)
+		}
+		if seenIDs[id] {
+			t.Errorf("duplicate imported UTI identifier %q", id)
+		}
+		seenIDs[id] = true
+		if desc == "" || len(conforms) == 0 || len(exts) == 0 {
+			t.Errorf("incomplete importedType %q", id)
+		}
+		addUniqueExtensions(t, declaredExts, id, exts)
+		for _, ext := range exts {
+			if _, ok := catalog[ext]; !ok {
+				t.Errorf("importedType %q references uncataloged extension .%s", id, ext)
+			}
+		}
+	}
+
+	// Extensions that have no built-in macOS CoreTypes UTI (including all 16
+	// extensions that fail Launch Services with status -50 without declarations).
+	required := strings.Fields(`
+		aa3 acm alac amv apng av1 cue dat dff divx dsf dts dtshd h264 h265 hevc
+		iinaplgz iinaplugin m1v m2a m2p mcf mk3d mka mks mkv mogg moov mp1 mpa
+		mpeg1 mpeg2 mpeg4 mpg3 mpv mt2s ogm ogv pcm swf tak thd tta vob vox wtv
+		wv xm xvid yuv a52 ape
+		aqt ass idx jss lrc mpl rt smi srt ssa sub sup utf utf-8 utf8
+	`)
+	for _, ext := range required {
+		if _, ok := declaredExts[ext]; !ok {
+			t.Errorf("mygo.config.ts UTImportedTypeDeclarations is missing .%s", ext)
+		}
+	}
+}
+
 func addUniqueExtensions(t *testing.T, byExtension map[string]string, source string, exts []string) {
 	t.Helper()
 	for _, ext := range exts {

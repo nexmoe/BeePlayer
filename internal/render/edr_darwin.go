@@ -32,7 +32,8 @@ var edrAPI struct {
 	once                                                          sync.Once
 	err                                                           error
 	view                                                          objc.Class
-	poolClass                                                     objc.ID
+	poolClass, caTransaction                                      objc.ID
+	gravityResizeAspect                                           uintptr
 	msgSend                                                       uintptr
 	createDevice                                                  func() objc.ID
 	drawableSize                                                  func(objc.ID, objc.SEL, edrSize)
@@ -42,6 +43,7 @@ var edrAPI struct {
 	texture                                                       func(objc.ID, objc.SEL, objc.ID, uintptr, uint) objc.ID
 	copy                                                          func(objc.ID, objc.SEL, objc.ID, objc.ID)
 	sizeSEL, frameSEL, descriptorSEL, poolSEL, drainSEL           objc.SEL
+	beginSEL, disableActionsSEL, caCommitSEL                      objc.SEL
 	nextSEL, queueSEL, commandSEL, blitSEL, textureSEL, copySEL   objc.SEL
 	endSEL, presentSEL, commitSEL, waitSEL, retainSEL, releaseSEL objc.SEL
 	descriptor                                                    func(objc.ID, objc.SEL, uint, uint, uint, bool) objc.ID
@@ -62,7 +64,7 @@ func loadEDR() error {
 			return lib
 		}
 		metal := open("/System/Library/Frameworks/Metal.framework/Metal")
-		open("/System/Library/Frameworks/QuartzCore.framework/QuartzCore")
+		qc := open("/System/Library/Frameworks/QuartzCore.framework/QuartzCore")
 		obj := open("/usr/lib/libobjc.A.dylib")
 		purego.RegisterLibFunc(&edrAPI.createDevice, metal, "MTLCreateSystemDefaultDevice")
 		purego.RegisterLibFunc(&edrAPI.drawableSize, obj, "objc_msgSend")
@@ -75,12 +77,17 @@ func loadEDR() error {
 			edrAPI.err = err
 			return
 		}
+		if p, symErr := purego.Dlsym(qc, "kCAGravityResizeAspect"); symErr == nil && p != 0 {
+			edrAPI.gravityResizeAspect = *(*uintptr)(foreignPointer(p))
+		}
 		edrAPI.poolClass = objc.ID(objc.GetClass("NSAutoreleasePool"))
+		edrAPI.caTransaction = objc.ID(objc.GetClass("CATransaction"))
 		purego.RegisterLibFunc(&edrAPI.texture, obj, "objc_msgSend")
 		purego.RegisterLibFunc(&edrAPI.copy, obj, "objc_msgSend")
 		purego.RegisterLibFunc(&edrAPI.descriptor, obj, "objc_msgSend")
 		sel := objc.RegisterName
 		edrAPI.sizeSEL, edrAPI.frameSEL = sel("setDrawableSize:"), sel("setFrame:")
+		edrAPI.beginSEL, edrAPI.disableActionsSEL, edrAPI.caCommitSEL = sel("begin"), sel("setDisableActions:"), sel("commit")
 		edrAPI.descriptorSEL = sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:")
 		edrAPI.poolSEL, edrAPI.drainSEL = sel("new"), sel("drain")
 		edrAPI.nextSEL, edrAPI.queueSEL = sel("nextDrawable"), sel("newCommandQueue")
@@ -182,6 +189,10 @@ func (e *MPVRenderEngine) NewEDROutput(window uintptr, notify func(bool)) (*EDRO
 	layer.Send(sel("setColorspace:"), coreVideo.colorSpace)
 	layer.Send(sel("setWantsExtendedDynamicRangeContent:"), uintptr(1))
 	layer.Send(sel("setFramebufferOnly:"), uintptr(0)) // The drawable is a blit destination.
+	if edrAPI.gravityResizeAspect != 0 {
+		layer.Send(sel("setContentsGravity:"), edrAPI.gravityResizeAspect)
+	}
+	layer.Send(sel("setMasksToBounds:"), uintptr(1))
 	view.Send(sel("setLayer:"), layer)
 	view.Send(sel("setWantsLayer:"), uintptr(1))
 	content.Send(sel("addSubview:positioned:relativeTo:"), view, ^uintptr(0), uintptr(0))
@@ -205,7 +216,14 @@ func (o *EDROutput) Layout(x, y, w, h, windowH, scale float64) {
 	frame := edrRect{origin: edrPoint{x: x, y: windowH - y - h}, size: edrSize{w: w, h: h}}
 	if frame != o.frame {
 		o.frame = frame
-		edrAPI.setFrame(o.view, edrAPI.frameSEL, frame)
+		if edrAPI.caTransaction != 0 {
+			edrAPI.caTransaction.Send(edrAPI.beginSEL)
+			edrAPI.caTransaction.Send(edrAPI.disableActionsSEL, uintptr(1))
+			edrAPI.setFrame(o.view, edrAPI.frameSEL, frame)
+			edrAPI.caTransaction.Send(edrAPI.caCommitSEL)
+		} else {
+			edrAPI.setFrame(o.view, edrAPI.frameSEL, frame)
+		}
 	}
 	o.engine.SetViewportSize(int(w), int(h), scale)
 }
@@ -243,8 +261,7 @@ func (o *EDROutput) drain(buffer uintptr) {
 	}
 }
 
-func (o *EDROutput) clear() {
-	o.mu.Lock()
+func (o *EDROutput) clearTexturesLocked() {
 	o.last = edrFrame{}
 	for buffer, tex := range o.textures {
 		if tex.command != 0 {
@@ -254,6 +271,20 @@ func (o *EDROutput) clear() {
 		edrRelease(tex.texture)
 		delete(o.textures, buffer)
 	}
+}
+
+// resetTextures drains in-flight blits and releases IOSurface-backed Metal
+// textures before the backing pool is reallocated, while keeping the already
+// presented CAMetalLayer drawable visible so resizes never flash black.
+func (o *EDROutput) resetTextures() {
+	o.mu.Lock()
+	o.clearTexturesLocked()
+	o.mu.Unlock()
+}
+
+func (o *EDROutput) clear() {
+	o.mu.Lock()
+	o.clearTexturesLocked()
 	if o.ready {
 		o.ready = false
 		o.notify(false)

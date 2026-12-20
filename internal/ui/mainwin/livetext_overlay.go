@@ -14,9 +14,11 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
 type liveTextFrame struct {
@@ -114,7 +116,7 @@ func (w *MainWindow) renderLiveText(c *ui.Context, stage ui.Reader[ui.Size]) {
 			Children(func() {
 				ui.For(regions.Get, func(block *platform.TextRegion) *platform.TextRegion { return block }, func(block *platform.TextRegion) {
 					hovered := ui.NewSignal(false)
-					ui.Box().Label("Copy text: " + block.Text).Role(ui.RoleButton).Focusable().
+					ui.Box().Label(i18n.Tf("osc.liveText.copy", map[string]any{"text": block.Text})).Role(ui.RoleButton).Focusable().
 						OnPointer(func(ui.PointerEvent) {}). // Keep text clicks off the playback stage.
 						OnHover(hovered.Set).
 						OnClick(func() { w.copyLiveText(block.Text) }).
@@ -127,7 +129,7 @@ func (w *MainWindow) renderLiveText(c *ui.Context, stage ui.Reader[ui.Size]) {
 								fill = s.RGBA(255, 255, 255, .10)
 							}
 							if hovered.Get() {
-								fill = s.RGBA(100, 180, 255, .35)
+								fill = theme.BrandBlue.Alpha(0.35)
 							}
 							return s.Of(s.Position(s.Absolute), s.Left(bounds.X), s.Top(bounds.Y),
 								s.Width(bounds.W), s.Height(bounds.H), s.Radius(3), s.Cursor(s.CursorText),
@@ -138,7 +140,7 @@ func (w *MainWindow) renderLiveText(c *ui.Context, stage ui.Reader[ui.Size]) {
 					Style(s.Position(s.Absolute), s.Right(14), s.Bottom(114), s.Gap(6)).
 					Children(func() {
 						ui.Show(selected.Get, func() {
-							liveTextButton("Copy All", func() {
+							liveTextButton(i18n.T("osc.liveText.copyAll"), func() {
 								blocks := regions.Peek()
 								lines := make([]string, len(blocks))
 								for i, block := range blocks {
@@ -147,7 +149,7 @@ func (w *MainWindow) renderLiveText(c *ui.Context, stage ui.Reader[ui.Size]) {
 								w.copyLiveText(strings.Join(lines, "\n"))
 							})
 						})
-						liveTextButton("Live Text", func() { selected.Set(!selected.Peek()) })
+						liveTextButton(i18n.T("osc.liveText.label"), func() { selected.Set(!selected.Peek()) })
 					})
 			})
 	})
@@ -209,6 +211,6 @@ func (w *MainWindow) captureLiveTextFrame(ctx context.Context) *image.RGBA {
 func (w *MainWindow) copyLiveText(text string) {
 	if text != "" {
 		mygo.Clipboard.WriteText(text)
-		w.ShowOSD(model.OSDMessage{Type: model.OSDCustom, Text: "Copied text"})
+		w.ShowOSD(model.OSDMessage{Type: model.OSDCopiedText})
 	}
 }
