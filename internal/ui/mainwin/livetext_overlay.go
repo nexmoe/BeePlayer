@@ -57,10 +57,16 @@ func (w *MainWindow) renderLiveText(c *ui.Context, stage ui.Reader[ui.Size]) {
 		}
 		return pausedVideoFrame(w.snapSig.Get())
 	})
+	type liveTextKey struct {
+		frame      liveTextFrame
+		generation uint64
+	}
 	worker := make(chan struct{}, 1)
-	ui.Effect(func() {
-		target := frame.Get()
-		generation := revision.Get()
+	ui.Watch(func() liveTextKey {
+		return liveTextKey{frame: frame.Get(), generation: revision.Get()}
+	}, func(key, _ liveTextKey) {
+		target := key.frame
+		generation := key.generation
 		regions.Set(nil)
 		if target.width == 0 {
 			selected.Set(false)

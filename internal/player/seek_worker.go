@@ -1,0 +1,116 @@
+package player
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/logger"
+)
+
+type seekRequest struct {
+	seconds float64
+	mode    string
+	pause   *bool
+}
+
+// enqueueSeek keeps UI input independent of libmpv's dispatch lock. Consecutive
+// absolute targets supersede older ones; relative deltas are accumulated.
+func (c *Core) enqueueSeek(req seekRequest) error {
+	c.seekMu.Lock()
+	if c.seekClosed {
+		c.seekMu.Unlock()
+		return errors.New("player is shutting down")
+	}
+	if c.seekWake == nil {
+		c.seekWake = make(chan struct{}, 1)
+		go c.runSeekWorker(c.seekWake)
+	}
+	if len(c.seekPending) > 0 && req.pause == nil {
+		last := len(c.seekPending) - 1
+		old := c.seekPending[last]
+		if old.pause == nil {
+			if strings.HasPrefix(req.mode, "relative") {
+				req.seconds += old.seconds
+				if strings.HasPrefix(old.mode, "absolute") {
+					req.mode = strings.Replace(req.mode, "relative", "absolute", 1)
+				}
+			}
+			c.seekPending[last] = req
+		} else {
+			c.seekPending = append(c.seekPending, req)
+		}
+	} else {
+		c.seekPending = append(c.seekPending, req)
+	}
+
+	var notify func()
+	if req.pause == nil && strings.HasPrefix(req.mode, "absolute") {
+		notify = c.Info.beginSeek(req.seconds)
+	} else if req.pause == nil {
+		c.Info.clearPendingSeek()
+	}
+	select {
+	case c.seekWake <- struct{}{}:
+	default:
+	}
+	c.seekMu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return nil
+}
+
+func (c *Core) runSeekWorker(wake <-chan struct{}) {
+	for range wake {
+		c.seekMu.Lock()
+		var req *seekRequest
+		if len(c.seekPending) > 0 {
+			r := c.seekPending[0]
+			c.seekPending = c.seekPending[1:]
+			req = &r
+		}
+		if len(c.seekPending) > 0 {
+			select {
+			case c.seekWake <- struct{}{}:
+			default:
+			}
+		}
+		closed := c.seekClosed
+		c.seekMu.Unlock()
+		if closed {
+			return
+		}
+		if req != nil {
+			var err error
+			if req.pause != nil {
+				v := "no"
+				if *req.pause {
+					v = "yes"
+				}
+				err = c.MPV.Command("set", "pause", v)
+			} else {
+				err = c.MPV.Command("seek", number(req.seconds), req.mode)
+			}
+			if err != nil {
+				logger.Logf(logger.General, logger.LevelWarning, "seek: %v", err)
+			}
+		}
+	}
+}
+func (c *Core) stopSeekWorker() {
+	c.seekMu.Lock()
+	defer c.seekMu.Unlock()
+	c.seekClosed = true
+	c.seekPending = nil
+	if c.seekWake != nil {
+		close(c.seekWake)
+	}
+}
+
+// SetScrubbingPaused preserves the user's pause state without blocking input.
+func (c *Core) SetScrubbingPaused(paused bool) error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	return c.enqueueSeek(seekRequest{pause: &paused})
+}

@@ -99,7 +99,8 @@ func (a *Application) initializeWindows(version, build string) {
 		a.AudioFilterWindow = windows.NewFilterWindow(config.AudioFilters, a.Players.ActiveOrNew(), a.Filters, a.Config)
 		a.AudioFilterWindow.Show()
 	}
-	a.Actions.OpenHistoryWindow = func() { a.HistoryWindow.Show() }
+	// Playback History is integrated inline inside the Welcome Window's Recent pane.
+	a.Actions.OpenHistoryWindow = func() { a.InitialWindow.Show() }
 	a.Actions.OpenLogWindow = func() { a.LogWindow.Show() }
 	a.Actions.OpenAboutWindow = func() { a.AboutWindow.Show() }
 	a.Actions.OpenGuideWindow = func() { a.GuideWindow.Show() }

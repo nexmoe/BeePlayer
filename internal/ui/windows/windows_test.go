@@ -43,6 +43,13 @@ func TestInitialWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = hist.Add(model.HistoryEntry{
+		URL:      "/videos/arrival.mkv",
+		Name:     "Arrival.mkv",
+		Date:     time.Now().Add(-time.Hour),
+		Duration: 90 * time.Minute,
+		Progress: 10 * time.Minute,
+	})
+	_ = hist.Add(model.HistoryEntry{
 		URL:      "/videos/dune.mkv",
 		Name:     "Dune.mkv",
 		Date:     time.Now(),
@@ -50,14 +57,14 @@ func TestInitialWindow(t *testing.T) {
 		Progress: 45 * time.Minute,
 	})
 
-	var openFileClicks, openURLClicks, historyClicks int
+	var openFileClicks, openURLClicks, settingsClicks int
 	var dropped []string
 	var openedURL string
 
 	win := NewInitialWindow(cfg, hist, beeui.AppActions{
-		OpenFileDialog:    func(bool) { openFileClicks++ },
-		OpenURLWindow:     func(bool) { openURLClicks++ },
-		OpenHistoryWindow: func() { historyClicks++ },
+		OpenFileDialog:     func(bool) { openFileClicks++ },
+		OpenURLWindow:      func(bool) { openURLClicks++ },
+		OpenSettingsWindow: func(string) { settingsClicks++ },
 	}, "dev")
 	win.OnOpenFiles = func(paths []string) { dropped = paths }
 	win.OnOpenURL = func(u string) { openedURL = u }
@@ -69,11 +76,16 @@ func TestInitialWindow(t *testing.T) {
 	tt := ui.NewTester(win.View, 580, 350)
 	t.Cleanup(tt.Close)
 
-	if !tt.HasText("BeePlayer") || !tt.HasText("Recent") || !tt.HasText("Dune.mkv") || !tt.HasText("History") {
+	if !tt.HasText("BeePlayer") || !tt.HasText("Recent") || !tt.HasText("Dune.mkv") || !tt.HasText("Clear") || !tt.HasText("Settings…") {
 		t.Fatalf("missing welcome texts: %v", tt.Texts())
 	}
-	if tt.HasText("vdev") {
-		t.Fatalf("version pill badge should not be shown: %v", tt.Texts())
+	// Standalone History link and version pill badge must not be shown.
+	if tt.HasText("vdev") || tt.HasText("History") {
+		t.Fatalf("did not expect version pill or standalone History link: %v", tt.Texts())
+	}
+	// Inline filter stays hidden while <= 5 items exist.
+	if _, found := tt.Find("Filter Recent"); found {
+		t.Fatal("did not expect Filter Recent input when <= 5 recent items exist")
 	}
 
 	if err := tt.Click("Open File…"); err != nil {
@@ -82,22 +94,19 @@ func TestInitialWindow(t *testing.T) {
 	if err := tt.Click("Open URL…"); err != nil {
 		t.Fatal(err)
 	}
-	if openFileClicks != 1 || openURLClicks != 1 {
-		t.Fatalf("expected open buttons fired once: file=%d url=%d", openFileClicks, openURLClicks)
-	}
-
-	// Keyboard shortcuts: Cmd+O and Shift+Cmd+O.
-	tt.Key(ui.Cmd, ui.KeyO)
-	tt.Key(ui.Cmd|ui.Shift, ui.KeyO)
-	if openFileClicks != 2 || openURLClicks != 2 {
-		t.Fatalf("expected shortcuts fired: file=%d url=%d", openFileClicks, openURLClicks)
-	}
-
-	if err := tt.Click("History"); err != nil {
+	if err := tt.Click("Settings…"); err != nil {
 		t.Fatal(err)
 	}
-	if historyClicks != 1 {
-		t.Fatalf("historyClicks = %d, want 1", historyClicks)
+	if openFileClicks != 1 || openURLClicks != 1 || settingsClicks != 1 {
+		t.Fatalf("expected action buttons fired once: file=%d url=%d settings=%d", openFileClicks, openURLClicks, settingsClicks)
+	}
+
+	// Keyboard shortcuts: Cmd+O, Shift+Cmd+O, and Cmd+, (Settings).
+	tt.Key(ui.Cmd, ui.KeyO)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyO)
+	tt.Key(ui.Cmd, ui.KeyComma)
+	if openFileClicks != 2 || openURLClicks != 2 || settingsClicks != 2 {
+		t.Fatalf("expected shortcuts fired: file=%d url=%d settings=%d", openFileClicks, openURLClicks, settingsClicks)
 	}
 
 	// Clicking a recent file row immediately opens it.
@@ -106,6 +115,53 @@ func TestInitialWindow(t *testing.T) {
 	}
 	if openedURL != "/videos/dune.mkv" {
 		t.Fatalf("openedURL = %q, want /videos/dune.mkv", openedURL)
+	}
+
+	// Clicking the subtle per-row remove (×) button removes the item without opening it.
+	openedURL = ""
+	if err := tt.Click("Remove Arrival.mkv"); err != nil {
+		t.Fatalf("click Remove Arrival.mkv: %v", err)
+	}
+	tt.Frame()
+	if openedURL != "" {
+		t.Fatalf("expected clicking Remove button NOT to open media, got %q", openedURL)
+	}
+	if len(hist.Entries()) != 1 || tt.HasText("Arrival.mkv") {
+		t.Fatalf("expected Arrival.mkv removed from history, remaining=%+v", hist.Entries())
+	}
+
+	// Adding > 5 items shows all entries in the scrollable list + minimal inline Filter Recent input.
+	for _, name := range []string{"Clip2.mkv", "Clip3.mkv", "Clip4.mkv", "Clip5.mkv", "Clip6.mkv", "Interstellar.mkv"} {
+		_ = hist.Add(model.HistoryEntry{
+			URL:      "/videos/" + name,
+			Name:     name,
+			Date:     time.Now(),
+			Duration: 10 * time.Minute,
+		})
+	}
+	tt.Frame()
+	if len(win.recent()) != 7 {
+		t.Fatalf("expected full uncapped history list of 7 entries, got %d", len(win.recent()))
+	}
+	if _, found := tt.Find("Filter Recent"); !found {
+		t.Fatal("expected subtle inline Filter Recent input when > 5 recent items exist")
+	}
+	if err := tt.Click("Filter Recent"); err != nil {
+		t.Fatalf("focus Filter Recent: %v", err)
+	}
+	tt.Type("interstellar")
+	tt.Frame()
+	if !tt.HasText("Interstellar.mkv") || tt.HasText("Dune.mkv") {
+		t.Fatalf("expected inline filter to match Interstellar.mkv only, texts=%v", tt.Texts())
+	}
+
+	// Clicking quiet Clear link clears all history and restores clean empty state.
+	if err := tt.Click("Clear Recent"); err != nil {
+		t.Fatalf("click Clear Recent: %v", err)
+	}
+	tt.Frame()
+	if len(hist.Entries()) != 0 || !tt.HasText("Drop files to play") || tt.HasText("Clear") {
+		t.Fatalf("expected Clear to empty history and show Drop files to play, len=%d texts=%v", len(hist.Entries()), tt.Texts())
 	}
 
 	// Simulate file drag-over, drag-out, and drop onto the window.
@@ -143,10 +199,10 @@ func TestInitialWindowEmptyState(t *testing.T) {
 	tt := ui.NewTester(win.View, 580, 350)
 	t.Cleanup(tt.Close)
 
-	if !tt.HasText("BeePlayer") || !tt.HasText("Recent") || !tt.HasText("Drop files to play") {
+	if !tt.HasText("BeePlayer") || !tt.HasText("Recent") || !tt.HasText("Drop files to play") || !tt.HasText("Settings…") {
 		t.Fatalf("missing empty welcome texts: %v", tt.Texts())
 	}
-	if tt.HasText("vdev") || tt.HasText("History") || tt.HasText("No recent playback history") {
+	if tt.HasText("vdev") || tt.HasText("History") || tt.HasText("Clear") || tt.HasText("No recent playback history") {
 		t.Fatalf("unexpected clutter texts in empty welcome window: %v", tt.Texts())
 	}
 
@@ -443,6 +499,12 @@ func TestLogWindow(t *testing.T) {
 	t.Cleanup(tt.Close)
 	if !tt.HasText("decoder initialized") || !tt.HasText("shader warning recovered") {
 		t.Fatalf("missing log lines in %v", tt.Texts())
+	}
+	// Live append while LogWindow view is mounted must update cleanly without reactive writes during render.
+	log.Log(subUI, logger.LevelWarning, "live appended entry")
+	tt.Frame()
+	if !tt.HasText("live appended entry") {
+		t.Fatalf("expected live appended log line in mounted LogWindow: %v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
 }

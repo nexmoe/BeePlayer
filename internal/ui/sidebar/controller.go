@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -304,8 +305,9 @@ type Controller struct {
 	// Per-tab scroll state for quick-settings panes.
 	quickScrolls map[beeui.SidebarTab]*ui.ScrollState
 
-	// Mirrored playback snapshot signal.
-	snap *ui.Signal[player.Snapshot]
+	// Mirrored playback snapshot signal (updated via ctx.Post once mounted).
+	snap      *ui.Signal[player.Snapshot]
+	snapDirty atomic.Bool
 
 	// Attached plugin webviews.
 	wvMu       sync.RWMutex
@@ -374,6 +376,19 @@ var _ beeui.SidebarHost = (*Controller)(nil)
 
 // New creates a unified right-sidebar controller wired to core, cfg, plugins, and app actions.
 func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions beeui.AppActions) *Controller {
+	initDisableAnim := false
+	initLeadingW := SidebarDefaultWidth
+	initTrailingW := SidebarDefaultWidth
+	if cfg != nil {
+		initDisableAnim = cfg.Bool(config.KeyDisableAnimations)
+		initLeadingW = clampSidebarWidth(float32(cfg.Int(config.KeyLeadingSidebarWidth)), 0)
+		initTrailingW = clampSidebarWidth(float32(cfg.Int(config.KeyTrailingSidebarWidth)), 0)
+	}
+	var initSnap player.Snapshot
+	if core != nil && core.Info != nil {
+		initSnap = core.Info.Snapshot()
+	}
+
 	c := &Controller{
 		core:              core,
 		cfg:               cfg,
@@ -384,28 +399,35 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 		quickTab:          ui.NewSignal(beeui.SidebarVideo),
 		playlistTab:       ui.NewSignal(beeui.SidebarPlaylist),
 		activePlugin:      ui.NewSignal(""),
-		disableAnimations: ui.NewSignal(false),
-		leadingWidth:      ui.NewSignal(SidebarDefaultWidth),
-		trailingWidth:     ui.NewSignal(SidebarDefaultWidth),
+		disableAnimations: ui.NewSignal(initDisableAnim),
+		leadingWidth:      ui.NewSignal(initLeadingW),
+		trailingWidth:     ui.NewSignal(initTrailingW),
 		quickScrolls: map[beeui.SidebarTab]*ui.ScrollState{
 			beeui.SidebarVideo:     ui.NewScrollState(),
 			beeui.SidebarAudio:     ui.NewScrollState(),
 			beeui.SidebarSubtitles: ui.NewScrollState(),
 		},
-		snap:              ui.NewSignalFunc(player.Snapshot{}, nil),
-		webViews:          make(map[string]ui.NativeWebView),
-		webViewRev:        ui.NewSignal(0),
+		snap:       ui.NewSignalFunc(initSnap, nil),
+		webViews:   make(map[string]ui.NativeWebView),
+		webViewRev: ui.NewSignal(0),
 	}
 
 	if cfg != nil {
-		c.syncFromConfig()
 		c.subscribeConfig()
 	}
 	if core != nil && core.Info != nil {
-		c.snap.Set(core.Info.Snapshot())
 		off := core.Info.OnChange(func() {
 			next := core.Info.Snapshot()
-			c.dispatch(func() { c.snap.Set(next) })
+			c.postMu.RLock()
+			post := c.postFn
+			c.postMu.RUnlock()
+			if post != nil {
+				post(func() { c.snap.Set(next) })
+				return
+			}
+			// Defer syncing until the sidebar view mounts so background/render-time
+			// snapshot notifications never write a signal during another view's render.
+			c.snapDirty.Store(true)
 		})
 		c.cleanups = append(c.cleanups, off)
 	}
@@ -438,6 +460,10 @@ func (c *Controller) dispatch(fn func()) {
 		post(fn)
 		return
 	}
+	if mygo.App.IsReady() {
+		mygo.RunOnMain(fn)
+		return
+	}
 	fn()
 }
 
@@ -445,6 +471,9 @@ func (c *Controller) bindContextPost() {
 	ctx := ui.Current()
 	if ctx == nil {
 		return
+	}
+	if c.snapDirty.Swap(false) && c.core != nil && c.core.Info != nil {
+		c.snap = ui.NewSignalFunc(c.core.Info.Snapshot(), nil)
 	}
 	c.postMu.Lock()
 	c.postFn = ctx.Post
@@ -454,12 +483,6 @@ func (c *Controller) bindContextPost() {
 		c.postFn = nil
 		c.postMu.Unlock()
 	})
-}
-
-func (c *Controller) syncFromConfig() {
-	c.disableAnimations.Set(c.cfg.Bool(config.KeyDisableAnimations))
-	c.leadingWidth.Set(clampSidebarWidth(float32(c.cfg.Int(config.KeyLeadingSidebarWidth)), 0))
-	c.trailingWidth.Set(clampSidebarWidth(float32(c.cfg.Int(config.KeyTrailingSidebarWidth)), 0))
 }
 
 func (c *Controller) subscribeConfig() {
@@ -576,6 +599,11 @@ func (c *Controller) IsShowing(tab beeui.SidebarTab) bool {
 // IsAnyShowing reports whether the unified right sidebar is open.
 func (c *Controller) IsAnyShowing() bool {
 	return c.trailingGroup.Peek() != GroupNone
+}
+
+// IsAnyShowingTracked reactively reports whether the unified right sidebar is open.
+func (c *Controller) IsAnyShowingTracked() bool {
+	return c.trailingGroup.Get() != GroupNone
 }
 
 // LeadingWidth returns the current Leading sidebar width in DIPs.

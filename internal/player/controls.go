@@ -50,8 +50,10 @@ func (c *Core) seek(sec float64, mode string, exact bool) error {
 	}
 	if exact {
 		mode += "+exact"
+	} else {
+		mode += "+keyframes"
 	}
-	if err := c.MPV.Command("seek", number(sec), mode); err != nil {
+	if err := c.enqueueSeek(seekRequest{seconds: sec, mode: mode}); err != nil {
 		return err
 	}
 	c.osd(model.OSDSeek, model.FormatVideoTime(sec, false))

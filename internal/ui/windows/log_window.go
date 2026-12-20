@@ -19,11 +19,12 @@ type LogWindow struct {
 	log *logger.Logger
 	cfg *config.Store
 
-	mu    sync.Mutex
-	win   *mygo.Window
-	unsub func()
+	mu       sync.Mutex
+	win      *mygo.Window
+	unsub    func()
+	buf      []logger.Entry
+	onUpdate func([]logger.Entry)
 
-	entries    *ui.Signal[[]logger.Entry]
 	subsystem  *ui.Signal[string]
 	minLevel   *ui.Signal[int]
 	search     *ui.Signal[string]
@@ -40,7 +41,7 @@ func NewLogWindow(log *logger.Logger, cfg *config.Store) *LogWindow {
 	w := &LogWindow{
 		log:        log,
 		cfg:        cfg,
-		entries:    ui.NewSignalFunc(log.Entries(), nil),
+		buf:        log.Entries(),
 		subsystem:  ui.NewSignal("All"),
 		minLevel:   ui.NewSignal(int(logger.LevelVerbose)),
 		search:     ui.NewSignal(""),
@@ -48,18 +49,31 @@ func NewLogWindow(log *logger.Logger, cfg *config.Store) *LogWindow {
 		statusMsg:  ui.NewSignal(""),
 	}
 	w.unsub = log.Subscribe(func(entry logger.Entry) {
-		w.poster.post(func() {
-			cur := w.entries.Peek()
-			next := make([]logger.Entry, len(cur)+1)
-			copy(next, cur)
-			next[len(cur)] = entry
-			if len(next) > 4000 {
-				next = next[len(next)-4000:]
-			}
-			w.entries.Set(next)
-		})
+		w.mu.Lock()
+		w.buf = append(w.buf, entry)
+		if len(w.buf) > 4000 {
+			w.buf = append([]logger.Entry(nil), w.buf[len(w.buf)-4000:]...)
+		}
+		cb := w.onUpdate
+		var snap []logger.Entry
+		if cb != nil {
+			snap = make([]logger.Entry, len(w.buf))
+			copy(snap, w.buf)
+		}
+		w.mu.Unlock()
+		if cb != nil {
+			w.poster.post(func() { cb(snap) })
+		}
 	})
 	return w
+}
+
+func (w *LogWindow) snapshotEntries() []logger.Entry {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]logger.Entry, len(w.buf))
+	copy(out, w.buf)
+	return out
 }
 
 // SetSubsystemFilter filters displayed log lines to a specific subsystem ("All" disables filtering).
@@ -78,7 +92,7 @@ func (w *LogWindow) SetSearch(q string) { w.search.Set(q) }
 
 // FilteredEntries returns all buffered entries matching current subsystem, level, and search filters.
 func (w *LogWindow) FilteredEntries() []logger.Entry {
-	return filterLogEntries(w.entries.Peek(), w.subsystem.Peek(), logger.Level(w.minLevel.Peek()), w.search.Peek())
+	return filterLogEntries(w.snapshotEntries(), w.subsystem.Peek(), logger.Level(w.minLevel.Peek()), w.search.Peek())
 }
 
 func filterLogEntries(all []logger.Entry, sub string, minLevel logger.Level, query string) []logger.Entry {
@@ -206,12 +220,22 @@ func (w *LogWindow) View() {
 	w.poster.bind()
 	p := resolvePalette(w.cfg)
 
+	entries := ui.NewSignalFunc(w.snapshotEntries(), nil)
+	w.mu.Lock()
+	w.onUpdate = entries.Set
+	w.mu.Unlock()
+	ui.OnCleanup(func() {
+		w.mu.Lock()
+		w.onUpdate = nil
+		w.mu.Unlock()
+	})
+
 	subsystems := ui.NewMemoFunc(func() []string {
-		return collectSubsystems(w.entries.Get())
+		return collectSubsystems(entries.Get())
 	}, nil)
 
 	filtered := ui.NewMemoFunc(func() []indexedLogEntry {
-		raw := filterLogEntries(w.entries.Get(), w.subsystem.Get(), logger.Level(w.minLevel.Get()), w.search.Get())
+		raw := filterLogEntries(entries.Get(), w.subsystem.Get(), logger.Level(w.minLevel.Get()), w.search.Get())
 		out := make([]indexedLogEntry, len(raw))
 		for i, e := range raw {
 			out[i] = indexedLogEntry{ID: i, Entry: e}

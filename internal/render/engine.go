@@ -3,6 +3,7 @@ package render
 import (
 	"errors"
 	"math"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,10 @@ type MPVRenderEngine struct {
 	closeDone                           chan struct{}
 	surface                             *asyncSurface
 	wake                                func()
+	seekHandler                         func(time.Duration)
+	seekWake                            chan struct{}
+	seekTarget                          time.Duration
+	seekPending                         bool
 	dirty, have, closed                 bool
 	picture                             ui.VideoPicture
 	generation                          uint64
@@ -126,7 +131,7 @@ func (e *MPVRenderEngine) Frame(_ time.Time) (ui.VideoPicture, bool, bool) {
 		e.state = ui.VideoFailed
 		return e.picture, false, e.have
 	}
-	if frame.generation == 0 || frame.picture == (ui.VideoPicture{}) {
+	if frame.generation == 0 || frame.generation < e.generation || frame.picture == (ui.VideoPicture{}) {
 		return e.picture, false, e.have
 	}
 	changed := frame.generation != e.generation
@@ -174,11 +179,49 @@ func (e *MPVRenderEngine) Pause() {
 		_ = c.SetFlag("pause", true)
 	}
 }
+
+// SetSeekHandler routes view seeks through the player's non-blocking queue.
+func (e *MPVRenderEngine) SetSeekHandler(handler func(time.Duration)) {
+	e.mu.Lock()
+	e.seekHandler = handler
+	e.mu.Unlock()
+}
 func (e *MPVRenderEngine) Seek(d time.Duration) {
-	if c := e.controller(); c != nil {
-		_ = c.SeekAbsolute(d.Seconds())
+	e.mu.Lock()
+	handler := e.seekHandler
+	if handler != nil {
+		e.mu.Unlock()
+		handler(d)
+		return
+	}
+	if e.closed || e.ctrl == nil {
+		e.mu.Unlock()
+		return
+	}
+	if e.seekWake == nil {
+		e.seekWake = make(chan struct{}, 1)
+		go e.runSeekWorker(e.seekWake)
+	}
+	e.seekTarget, e.seekPending = d, true
+	select {
+	case e.seekWake <- struct{}{}:
+	default:
+	}
+	e.mu.Unlock()
+}
+
+func (e *MPVRenderEngine) runSeekWorker(wake <-chan struct{}) {
+	for range wake {
+		e.mu.Lock()
+		target, pending, ctrl := e.seekTarget, e.seekPending, e.ctrl
+		e.seekPending = false
+		e.mu.Unlock()
+		if pending && ctrl != nil {
+			_ = ctrl.CommandAsync(0, "seek", strconv.FormatFloat(target.Seconds(), 'f', -1, 64), "absolute")
+		}
 	}
 }
+
 func (e *MPVRenderEngine) SetLoop(b bool) {
 	if c := e.controller(); c != nil {
 		v := "no"
@@ -221,6 +264,11 @@ func (e *MPVRenderEngine) Close() error {
 	e.detach = nil
 	e.ctrl = nil
 	e.wake = nil
+	e.seekHandler = nil
+	if e.seekWake != nil {
+		close(e.seekWake)
+		e.seekWake = nil
+	}
 	e.picture = ui.VideoPicture{}
 	e.have = false
 	e.mu.Unlock()

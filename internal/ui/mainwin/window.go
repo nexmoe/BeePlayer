@@ -163,8 +163,9 @@ type MainWindow struct {
 	isOnTopSig        *ui.Signal[bool]
 	controlsVisible   *ui.Signal[bool]
 	controlsHovered   *ui.Signal[bool]
-	volumePopoverOpen *ui.Signal[bool]
-	speedPopoverOpen  *ui.Signal[bool]
+	volumePopoverOpen   *ui.Signal[bool]
+	speedPopoverOpen    *ui.Signal[bool]
+	settingsPopoverOpen *ui.Signal[bool]
 	osdVisibleSig     *ui.Signal[bool]
 	osdMsgSig         *ui.Signal[model.OSDMessage]
 	osdPosSig         *ui.Signal[components.OSDPosition]
@@ -228,8 +229,9 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		isOnTopSig:        ui.NewSignal(initialSnap.IsOnTop || cfg.Bool(config.KeyAlwaysFloatOnTop)),
 		controlsVisible:   ui.NewSignal(true),
 		controlsHovered:   ui.NewSignal(false),
-		volumePopoverOpen: ui.NewSignal(false),
-		speedPopoverOpen:  ui.NewSignal(false),
+		volumePopoverOpen:   ui.NewSignal(false),
+		speedPopoverOpen:    ui.NewSignal(false),
+		settingsPopoverOpen: ui.NewSignal(false),
 		osdVisibleSig:     ui.NewSignal(false),
 		osdMsgSig:         ui.NewSignalFunc(model.OSDMessage{}, nil),
 		osdPosSig:         ui.NewSignal(components.OSDTopLeft),
@@ -862,12 +864,14 @@ func (w *MainWindow) palette() theme.Palette {
 
 func (w *MainWindow) anyOSCPopoverOpen() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Get()) ||
-		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Get())
+		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Get()) ||
+		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Get())
 }
 
 func (w *MainWindow) anyOSCPopoverOpenPeek() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Peek()) ||
-		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek())
+		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek()) ||
+		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Peek())
 }
 
 func (w *MainWindow) closeOSCPopovers() {
@@ -877,6 +881,22 @@ func (w *MainWindow) closeOSCPopovers() {
 	if w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek() {
 		w.speedPopoverOpen.Set(false)
 	}
+	if w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Peek() {
+		w.settingsPopoverOpen.Set(false)
+	}
+}
+
+func (w *MainWindow) isAnySidebarOpenTracked() bool {
+	if w.sidebars == nil {
+		return false
+	}
+	type trackedSidebarHost interface {
+		IsAnyShowingTracked() bool
+	}
+	if th, ok := w.sidebars.(trackedSidebarHost); ok {
+		return th.IsAnyShowingTracked()
+	}
+	return w.sidebars.IsAnyShowing()
 }
 
 func (w *MainWindow) shouldShowFadeableControls() bool {
@@ -1102,6 +1122,13 @@ func (w *MainWindow) view() {
 		}))
 
 	w.attachRootInputHandlers(root, c)
+	root.OnKey(func(ev ui.KeyEvent) bool {
+		if ev.Key == ui.KeyEscape && w.anyOSCPopoverOpenPeek() {
+			w.closeOSCPopovers()
+			return true
+		}
+		return false
+	})
 
 	root.Children(func() {
 		// Left (Flex 1): Video Stage (ZStack) — automatically shrinks to windowWidth - sidebarWidth

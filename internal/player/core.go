@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -59,6 +58,11 @@ type Core struct {
 	workers      workerState
 	history      playbackHistory
 
+	seekMu      sync.Mutex
+	seekWake    chan struct{}
+	seekPending []seekRequest
+	seekClosed  bool
+
 	playbackStarted atomic.Bool
 }
 
@@ -68,6 +72,7 @@ func NewCore(id int, deps CoreDeps) *Core {
 		engine = render.NewMPVRenderEngine()
 	}
 	c := &Core{ID: id, Info: NewPlaybackInfo(), MPV: deps.MPV, Engine: engine, deps: deps}
+	engine.SetSeekHandler(func(d time.Duration) { _ = c.SeekAbsolute(d.Seconds(), true) })
 	c.Info.OnChange(func() {
 		s := c.Info.Snapshot()
 		state := ui.VideoLoading
@@ -246,6 +251,8 @@ func (c *Core) Shutdown() {
 		c.shutting = true
 		c.lifecycleMu.Unlock()
 		c.finishHistoryFile(true)
+		c.stopSeekWorker()
+		c.Info.clearPendingSeek()
 		c.Info.SetState(model.StateShuttingDown)
 		c.Engine.Uninit()
 		c.unloadPlugins()
@@ -267,6 +274,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 		go c.Shutdown()
 	case mpv.EventStartFile:
 		c.finishHistoryFile(false)
+		c.Info.clearPendingSeek()
 		c.playbackStarted.Store(false)
 		c.cancelWorkers(false)
 		c.Info.SetThumbnails(nil, 0)
@@ -323,9 +331,10 @@ func (c *Core) handleEvent(e mpv.Event) {
 }
 func (c *Core) propertyChanged(name string, value any) {
 	if name == "time-pos" {
-		if pos, ok := value.(float64); ok && math.Abs(pos-c.Info.Snapshot().Position) < 0.1 {
-			return
+		if pos, ok := value.(float64); ok {
+			c.Info.updatePosition(pos, time.Now())
 		}
+		return
 	}
 
 	// mpv delivers collection invalidations without a value; fetch the current node.

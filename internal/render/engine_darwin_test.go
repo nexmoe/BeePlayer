@@ -261,13 +261,13 @@ func TestUserGetsResponsiveFramesWhenRenderingRepeatedly(t *testing.T) {
 	}
 	surface := engine.surface
 	// This checks the specific regression: IOSurface bindings were recreated every frame.
-	targets := func() [3]uint32 {
-		ch := make(chan [3]uint32, 1)
+	targets := func() [frameSlots]uint32 {
+		ch := make(chan [frameSlots]uint32, 1)
 		surface.calls <- func(backend FrameSurface) {
 			f := backend.(*fallbackSurface)
 			gl, ok := f.primary.(*glSurface)
 			if !ok {
-				ch <- [3]uint32{}
+				ch <- [frameSlots]uint32{}
 				return
 			}
 			ch <- gl.pool.fbos
@@ -275,7 +275,7 @@ func TestUserGetsResponsiveFramesWhenRenderingRepeatedly(t *testing.T) {
 		return <-ch
 	}
 	before := targets()
-	if before[0] == 0 || before[1] == 0 || before[2] == 0 {
+	if before[0] == 0 || before[1] == 0 || before[2] == 0 || before[3] == 0 {
 		t.Fatal("CGL framebuffers unavailable")
 	}
 	// When mpv renders another frame, the user can still request the current picture promptly.

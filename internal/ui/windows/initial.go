@@ -3,6 +3,7 @@ package windows
 import (
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -61,8 +62,7 @@ func (w *InitialWindow) recent() []model.HistoryEntry {
 	if w.history == nil {
 		return nil
 	}
-	entries := w.history.Entries()
-	return entries[:min(len(entries), 16)]
+	return w.history.Entries()
 }
 
 // LastPlayed returns the most recent playback history entry if available.
@@ -290,6 +290,27 @@ func (w *InitialWindow) View() {
 			w.actions.OpenURLWindow(false)
 		}
 	})
+	ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
+		if w.actions.OpenSettingsWindow != nil {
+			w.actions.OpenSettingsWindow("")
+		}
+	})
+
+	searchQuery := ui.NewSignal("")
+	filteredRecent := ui.NewMemoFunc(func() []model.HistoryEntry {
+		all := w.recentEntries.Get()
+		q := strings.TrimSpace(strings.ToLower(searchQuery.Get()))
+		if q == "" {
+			return all
+		}
+		out := make([]model.HistoryEntry, 0, len(all))
+		for _, e := range all {
+			if strings.Contains(strings.ToLower(e.Name), q) || strings.Contains(strings.ToLower(e.URL), q) {
+				out = append(out, e)
+			}
+		}
+		return out
+	}, nil)
 
 	colors := func() welcomeColors {
 		return resolveWelcomeColors(w.cfg)
@@ -436,22 +457,28 @@ func (w *InitialWindow) View() {
 								w.actions.OpenURLWindow(false)
 							}
 						})
+						actionRow("Settings…", "Settings…", "⌘,", "cinema-settings", func() {
+							if w.actions.OpenSettingsWindow != nil {
+								w.actions.OpenSettingsWindow("")
+							}
+						})
 					})
 
 					ui.Box().Style(s.Grow(1.3))
 				})
 
-			// Right Column: Quiet "Recent" header + open drop surface or flat recent file rows.
+			// Right Column: Quiet "Recent" header + inline filter (>5 items) + open drop surface or full scrollable recent list.
 			ui.Column().
 				Style(s.Of(
 					s.Grow(1),
+					s.MinWidth(0),
 					s.Height(s.Fill),
 					s.Padding(16, 16, 14, 16),
 					s.Gap(8),
 					s.Align(s.Stretch),
 				)).
 				Children(func() {
-					// Draggable minimal header
+					// Draggable minimal header with quiet Clear link when entries exist
 					ui.Row().DragWindow().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(2, 6, 4, 6)).Children(func() {
 						ui.Text("Recent").Style(
 							s.Grow(1),
@@ -462,31 +489,58 @@ func (w *InitialWindow) View() {
 						)
 						ui.Show(func() bool { return len(w.recentEntries.Get()) > 0 }, func() {
 							ui.ButtonBase().
-								Label("History").
+								Label("Clear Recent").
+								Tooltip("Clear Recent").
 								OnClick(func() {
-									if w.actions.OpenHistoryWindow != nil {
-										w.actions.OpenHistoryWindow()
+									searchQuery.Set("")
+									if w.history != nil {
+										_ = w.history.Clear()
 									}
 								}).
 								Style(s.Dynamic(func() s.Attr {
 									wc := colors()
 									return s.Of(
-										s.Padding(2, 4),
+										s.Padding(2, 5),
 										s.Radius(5),
 										s.TextColor(wc.textMuted),
 										s.Cursor(s.CursorPointer),
 										ui.Animate(welcomeActionTransition),
-										s.Hover(s.TextColor(wc.textPrimary)),
-										s.Pressed(s.Scale(0.98)),
+										s.Hover(s.Background(wc.rowHoverBg), s.TextColor(wc.textPrimary)),
+										s.Pressed(s.Scale(0.97)),
 									)
 								})).
 								Children(func() {
-									ui.Text("History").Style(s.FontSize(11.5), s.FontWeight(s.Regular))
+									ui.Text("Clear").Style(s.FontSize(11.5), s.FontWeight(s.Regular))
 								})
 						})
 					})
 
-					// Clean empty drop surface vs flat recent files list
+					// Subtle minimal inline filter (only shown when > 5 history entries exist)
+					ui.Show(func() bool { return len(w.recentEntries.Get()) > 5 }, func() {
+						ui.TextInput(searchQuery).
+							Placeholder("Filter recent…").
+							Label("Filter Recent").
+							Style(s.Dynamic(func() s.Attr {
+								wc := colors()
+								return s.Of(
+									s.Width(s.Fill),
+									s.Height(26),
+									s.MinHeight(26),
+									s.Padding(0, 9),
+									s.Radius(7),
+									s.Background(wc.actionBg),
+									s.BorderWidth(1),
+									s.BorderColor(wc.actionBorder),
+									s.TextColor(wc.textPrimary),
+									s.FontSize(11.5),
+									ui.Animate(welcomeActionTransition),
+									s.Hover(s.Background(wc.actionHoverBg), s.BorderColor(wc.actionHoverBorder)),
+									s.Focused(s.Background(wc.actionHoverBg), s.BorderColor(wc.dragRing)),
+								)
+							}))
+					})
+
+					// Clean empty drop surface vs full scrollable recent files list
 					ui.Show(func() bool { return len(w.recentEntries.Get()) == 0 }, func() {
 						ui.Column().
 							DragWindow().
@@ -506,93 +560,164 @@ func (w *InitialWindow) View() {
 								)
 							})
 					}, func() {
-						ui.List(w.recentEntries, func(e model.HistoryEntry) string {
-							return e.URL
-						}, func(e model.HistoryEntry, _ ui.ListRow) {
-							entry := e
-							hint := formatRecentHint(entry)
-							var ratio float32
-							if entry.Duration > 0 && entry.Progress > 0 {
-								ratio = float32(entry.Progress) / float32(entry.Duration)
-								if ratio > 1 {
-									ratio = 1
-								}
-							}
-							ui.ButtonBase().
-								Label(entry.Name).
-								OnClick(func() { w.openEntry(entry.URL) }).
-								Style(s.Dynamic(func() s.Attr {
-									wc := colors()
-									return s.Of(
-										s.Width(s.Fill),
-										s.Padding(7, 8),
-										s.MarginBottom(2),
-										s.Gap(10),
-										s.Radius(7),
-										s.Align(s.Center),
-										s.Cursor(s.CursorPointer),
-										ui.Animate(welcomeRowTransition),
-										s.Hover(s.Background(wc.rowHoverBg)),
-										s.Pressed(s.Background(wc.rowPressedBg)),
-									)
-								})).
+						ui.Show(func() bool { return len(filteredRecent.Get()) == 0 }, func() {
+							ui.Column().
+								Style(s.Of(
+									s.Grow(1),
+									s.Width(s.Fill),
+									s.Padding(0, 16, 20, 16),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+								)).
 								Children(func() {
-									ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-										ui.Text(entry.Name).Style(
-											s.FontSize(12.5),
-											s.FontWeight(s.Medium),
-											s.SingleLine(true),
-											s.Ellipsis("…"),
-											s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
-										)
-										if hint != "" {
-											ui.Text(hint).Style(
-												s.FontSize(10.5),
-												s.SingleLine(true),
-												s.Ellipsis("…"),
-												s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
-											)
-										}
-									})
-
-									if entry.Duration > 0 {
-										ui.Column().Style(s.NoShrink(true), s.Align(s.End), s.Gap(4)).Children(func() {
-											ui.Text(model.FormatVideoTime(entry.Duration.Seconds(), false)).
-												Style(
-													s.FontSize(11),
-													s.SingleLine(true),
-													s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
-												)
-											if ratio > 0 {
-												const barW float32 = 34
-												fillW := max(barW*ratio, float32(2))
-												ui.Box().
-													Style(s.Dynamic(func() s.Attr {
-														return s.Of(
-															s.Width(barW),
-															s.Height(2),
-															s.Radius(1),
-															s.Background(colors().progTrack),
-														)
-													})).
-													Children(func() {
-														ui.Box().Style(s.Dynamic(func() s.Attr {
-															return s.Of(
-																s.Width(fillW),
-																s.Height(2),
-																s.Radius(1),
-																s.Background(colors().progFill),
-															)
-														}))
-													})
-											}
-										})
-									}
+									ui.Text("No matching items").Style(
+										s.FontSize(12),
+										s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
+									)
 								})
-						}).
-							RowLabel(func(e model.HistoryEntry) string { return e.Name }).
-							Label("Recent").
-							Style(s.Grow(1), s.Width(s.Fill))
+						}, func() {
+							ui.List(filteredRecent, func(e model.HistoryEntry) string {
+								return e.URL
+							}, func(e model.HistoryEntry, _ ui.ListRow) {
+								entry := e
+								hint := formatRecentHint(entry)
+								var ratio float32
+								if entry.Duration > 0 && entry.Progress > 0 {
+									ratio = float32(entry.Progress) / float32(entry.Duration)
+									if ratio > 1 {
+										ratio = 1
+									}
+								}
+								rowHovered := ui.NewSignal(false)
+								ui.Row().
+									OnHover(rowHovered.Set).
+									Style(s.Dynamic(func() s.Attr {
+										wc := colors()
+										bg := s.Transparent
+										if rowHovered.Get() {
+											bg = wc.rowHoverBg
+										}
+										return s.Of(
+											s.Width(s.Fill),
+											s.Padding(0, 4, 0, 0),
+											s.MarginBottom(2),
+											s.Gap(4),
+											s.Radius(7),
+											s.Background(bg),
+											s.Align(s.Center),
+											ui.Animate(welcomeRowTransition),
+										)
+									})).
+									Children(func() {
+										ui.ButtonBase().
+											Label(entry.Name).
+											OnClick(func() { w.openEntry(entry.URL) }).
+											Style(s.Dynamic(func() s.Attr {
+												wc := colors()
+												return s.Of(
+													s.Grow(1),
+													s.MinWidth(0),
+													s.Padding(7, 4, 7, 8),
+													s.Gap(10),
+													s.Radius(7),
+													s.Align(s.Center),
+													s.Cursor(s.CursorPointer),
+													s.Pressed(s.Background(wc.rowPressedBg)),
+												)
+											})).
+											Children(func() {
+												ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+													ui.Text(entry.Name).Style(
+														s.FontSize(12.5),
+														s.FontWeight(s.Medium),
+														s.SingleLine(true),
+														s.Ellipsis("…"),
+														s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+													)
+													if hint != "" {
+														ui.Text(hint).Style(
+															s.FontSize(10.5),
+															s.SingleLine(true),
+															s.Ellipsis("…"),
+															s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
+														)
+													}
+												})
+
+												if entry.Duration > 0 {
+													ui.Column().Style(s.NoShrink(true), s.Align(s.End), s.Gap(4)).Children(func() {
+														ui.Text(model.FormatVideoTime(entry.Duration.Seconds(), false)).
+															Style(
+																s.FontSize(11),
+																s.SingleLine(true),
+																s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
+															)
+														if ratio > 0 {
+															const barW float32 = 34
+															fillW := max(barW*ratio, float32(2))
+															ui.Box().
+																Style(s.Dynamic(func() s.Attr {
+																	return s.Of(
+																		s.Width(barW),
+																		s.Height(2),
+																		s.Radius(1),
+																		s.Background(colors().progTrack),
+																	)
+																})).
+																Children(func() {
+																	ui.Box().Style(s.Dynamic(func() s.Attr {
+																		return s.Of(
+																			s.Width(fillW),
+																			s.Height(2),
+																			s.Radius(1),
+																			s.Background(colors().progFill),
+																		)
+																	}))
+																})
+														}
+													})
+												}
+											})
+
+										// Quiet remove (×) button revealed on row hover
+										ui.ButtonBase().
+											Label("Remove " + entry.Name).
+											Tooltip("Remove from Recent").
+											OnClick(func() {
+												if w.history != nil {
+													_ = w.history.Remove(entry.URL)
+												}
+											}).
+											Style(s.Dynamic(func() s.Attr {
+												wc := colors()
+												op := float32(0)
+												if rowHovered.Get() {
+													op = 1
+												}
+												return s.Of(
+													s.Width(22),
+													s.Height(22),
+													s.Radius(6),
+													s.NoShrink(true),
+													s.Align(s.Center),
+													s.Justify(s.Center),
+													s.Opacity(op),
+													s.TextColor(wc.textMuted),
+													s.Cursor(s.CursorPointer),
+													ui.Animate(welcomeActionTransition),
+													s.Hover(s.Background(wc.actionHoverBg), s.TextColor(wc.textPrimary)),
+													s.Pressed(s.Scale(0.92), s.Background(wc.actionPressedBg)),
+												)
+											})).
+											Children(func() {
+												ui.Icon(theme.Icon("close")).Style(s.Width(11), s.Height(11))
+											})
+									})
+							}).
+								RowLabel(func(e model.HistoryEntry) string { return e.Name }).
+								Label("Recent").
+								Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+						})
 					})
 				})
 		})

@@ -53,3 +53,23 @@ func TestUserRenderWakeAfterEmptyUpdate(t *testing.T) {
 		}
 	})
 }
+
+func TestUserReceivesTheNewestOfFourFrames(t *testing.T) {
+	t.Run("user sees the fourth picture after a busy renderer advances", func(t *testing.T) {
+		// Given four successive published pictures, including the fourth slot.
+		s := &asyncSurface{}
+		if len(s.frames) < 4 {
+			t.Fatalf("renderer has %d slots, want 4", len(s.frames))
+		}
+		for slot := 0; slot < 4; slot++ {
+			s.frames[slot].generation = uint64(slot + 1)
+			s.publish(slot)
+		}
+		// When the consumer takes the latest picture.
+		got := s.takeFrame()
+		// Then the most recent generation is presented.
+		if got.generation != 4 {
+			t.Fatalf("got generation %d, want 4", got.generation)
+		}
+	})
+}

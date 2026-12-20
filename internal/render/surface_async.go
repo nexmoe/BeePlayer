@@ -10,7 +10,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
-const frameSlots = 3
+const frameSlots = 4
 
 type publishedFrame struct {
 	picture    ui.VideoPicture
@@ -18,12 +18,12 @@ type publishedFrame struct {
 }
 
 // A mailbox stores two slot numbers in one atomic word. Zero means no slot
-// and real slots are numbered 1–3 in the word. A consumer racing a render
+// and real slots are numbered 1–4 in the word. A consumer racing a render
 // can only claim the latest slot, which the producer already avoids.
 type frameMailbox uint32
 
-func (m frameMailbox) latest() int { return int(m&3) - 1 }
-func (m frameMailbox) taken() int  { return int(m>>2) - 1 }
+func (m frameMailbox) latest() int { return int(m&7) - 1 }
+func (m frameMailbox) taken() int  { return int(m>>3&7) - 1 }
 func (m frameMailbox) next() int {
 	slot := (m.latest() + 1) % frameSlots
 	if slot == m.taken() {
@@ -254,7 +254,7 @@ func (s *asyncSurface) resize(w, h int) {
 func (s *asyncSurface) publish(slot int) {
 	for {
 		old := s.mailbox.Load()
-		if s.mailbox.CompareAndSwap(old, old&^3|uint32(slot+1)) {
+		if s.mailbox.CompareAndSwap(old, old&^7|uint32(slot+1)) {
 			return
 		}
 	}
@@ -267,7 +267,7 @@ func (s *asyncSurface) takeFrame() publishedFrame {
 		if slot < 0 {
 			return publishedFrame{}
 		}
-		if frameMailbox(old).taken() == slot || s.mailbox.CompareAndSwap(old, uint32(slot+1)<<2|uint32(slot+1)) {
+		if frameMailbox(old).taken() == slot || s.mailbox.CompareAndSwap(old, uint32(slot+1)<<3|uint32(slot+1)) {
 			return s.frames[slot]
 		}
 	}

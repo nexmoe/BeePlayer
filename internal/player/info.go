@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
@@ -70,11 +71,95 @@ type Snapshot struct {
 type PlaybackInfo struct {
 	mu             sync.RWMutex
 	state          Snapshot
+	pendingSeek    *optimisticSeek
 	thumbnails     []model.Thumbnail
 	thumbnailEpoch uint64
 	next           uint64
 	listeners      map[uint64]func()
 	osdListeners   map[uint64]func(model.OSDMessage)
+}
+
+type optimisticSeek struct {
+	target   float64
+	deadline time.Time
+	timer    *time.Timer
+}
+
+// beginSeek updates the observable position while the seek is enqueued.
+// Notifications run after the caller releases its queue lock.
+func (p *PlaybackInfo) beginSeek(target float64) func() {
+	if math.IsNaN(target) || math.IsInf(target, 0) {
+		return func() {}
+	}
+	p.mu.Lock()
+	target = math.Max(0, target)
+	if p.state.Duration > 0 {
+		target = math.Min(target, p.state.Duration)
+	}
+	if p.pendingSeek != nil && p.pendingSeek.timer != nil {
+		p.pendingSeek.timer.Stop()
+	}
+	pending := &optimisticSeek{target: target, deadline: time.Now().Add(750 * time.Millisecond)}
+	p.pendingSeek = pending
+	pending.timer = time.AfterFunc(750*time.Millisecond, func() {
+		p.mu.Lock()
+		if p.pendingSeek == pending {
+			p.pendingSeek = nil
+		}
+		p.mu.Unlock()
+	})
+	p.state.Position = target
+	p.state.Remaining = math.Max(0, p.state.Duration-target)
+	callbacks := make([]func(), 0, len(p.listeners))
+	for _, f := range p.listeners {
+		callbacks = append(callbacks, f)
+	}
+	p.mu.Unlock()
+	return func() {
+		for _, f := range callbacks {
+			f()
+		}
+	}
+}
+
+func (p *PlaybackInfo) clearPendingSeek() {
+	p.mu.Lock()
+	if p.pendingSeek != nil && p.pendingSeek.timer != nil {
+		p.pendingSeek.timer.Stop()
+	}
+	p.pendingSeek = nil
+	p.mu.Unlock()
+}
+
+func (p *PlaybackInfo) updatePosition(pos float64, now time.Time) {
+	if math.IsNaN(pos) || math.IsInf(pos, 0) {
+		return
+	}
+	p.mu.Lock()
+	if pending := p.pendingSeek; pending != nil {
+		if now.Before(pending.deadline) && (pos < pending.target || pos-pending.target > 0.25) {
+			p.mu.Unlock()
+			return
+		}
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
+		p.pendingSeek = nil
+	}
+	if math.Abs(pos-p.state.Position) < 0.1 {
+		p.mu.Unlock()
+		return
+	}
+	p.state.Position = pos
+	p.state.Remaining = math.Max(0, p.state.Duration-pos)
+	callbacks := make([]func(), 0, len(p.listeners))
+	for _, f := range p.listeners {
+		callbacks = append(callbacks, f)
+	}
+	p.mu.Unlock()
+	for _, f := range callbacks {
+		f()
+	}
 }
 
 func NewPlaybackInfo() *PlaybackInfo {

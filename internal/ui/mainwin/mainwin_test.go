@@ -225,42 +225,71 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 		t.Fatalf("expected flush full-width bottom scrim bar, got %+v", barBox)
 	}
 
-	// Row 1 timestamps match exact HH:MM:SS format from reference image
+	// Row 2 playback time matches HH:MM:SS / HH:MM:SS format
 	if !tt.HasText("00:00:04") || !tt.HasText("00:07:26") {
 		t.Fatalf("expected 00:00:04 and 00:07:26, texts=%v", tt.Texts())
 	}
 	if !tt.HasText("1.0x") {
-		t.Fatalf("expected 1.0x in left group, texts=%v", tt.Texts())
+		t.Fatalf("expected 1.0x in right group, texts=%v", tt.Texts())
 	}
 	if tt.HasText("画面比例") {
 		t.Fatalf("expected no 画面比例 button in cinema bottom bar, texts=%v", tt.Texts())
 	}
 
-	// 2. Row 2 layout geometry: Play/Pause mathematically centered horizontally; left zone has only Speaker + Speed
+	// 2. Row 2 layout geometry: exact left-to-right ordering matching reference screenshot:
+	//    Left:  Play/Pause -> Speaker -> Playback Time -> (Optional Chapter)
+	//    Right: 1.0x Speed -> Subtitles (CC) -> Settings Gear -> PiP -> Fullscreen -> Right Sidebar Toggle
 	playBox, okP := tt.Find("Play or Pause")
 	muteBox, okM := tt.Find("Toggle Mute")
+	timeBox, okT := tt.Find("Toggle Remaining Time")
 	speedBox, okS := tt.Find("Playback Speed")
 	_, okA := tt.Find("Aspect Ratio")
-	audioBox, okAu := tt.Find("Audio")
 	subBox, okSu := tt.Find("Subtitles")
+	gearBox, okG := tt.Find("Quick Settings")
+	pipBox, okPiP := tt.Find("Picture in Picture")
 	fsBox, okFS := tt.Find("Full Screen")
-	if !okP || !okM || !okS || !okAu || !okSu || !okFS {
-		t.Fatalf("missing Row 2 controls: play=%v mute=%v speed=%v audio=%v sub=%v fs=%v",
-			okP, okM, okS, okAu, okSu, okFS)
+	sbToggleBox, okSB := tt.Find("Toggle Sidebar")
+	if !okP || !okM || !okT || !okS || !okSu || !okG || !okPiP || !okFS || !okSB {
+		t.Fatalf("missing Row 2 controls: play=%v mute=%v time=%v speed=%v sub=%v gear=%v pip=%v fs=%v sidebar=%v",
+			okP, okM, okT, okS, okSu, okG, okPiP, okFS, okSB)
 	}
 	if okA {
 		t.Fatal("expected Aspect Ratio button removed from cinema bottom playback bar")
 	}
-	barCenterX := barBox.X + barBox.W/2
-	playCenterX := playBox.X + playBox.W/2
-	if math.Abs(float64(playCenterX-barCenterX)) > 1.0 {
-		t.Fatalf("expected Play/Pause mathematically centered (barCenter=%.1f, playCenter=%.1f)", barCenterX, playCenterX)
+	if !(playBox.X < muteBox.X && muteBox.X < timeBox.X && timeBox.X < speedBox.X &&
+		speedBox.X < subBox.X && subBox.X < gearBox.X && gearBox.X < pipBox.X &&
+		pipBox.X < fsBox.X && fsBox.X < sbToggleBox.X) {
+		t.Fatalf("unexpected horizontal ordering in Row 2: play=%.1f mute=%.1f time=%.1f speed=%.1f sub=%.1f gear=%.1f pip=%.1f fs=%.1f sb=%.1f",
+			playBox.X, muteBox.X, timeBox.X, speedBox.X, subBox.X, gearBox.X, pipBox.X, fsBox.X, sbToggleBox.X)
 	}
-	if !(muteBox.X < speedBox.X && speedBox.X < playBox.X &&
-		playBox.X < audioBox.X && audioBox.X < subBox.X && subBox.X < fsBox.X) {
-		t.Fatalf("unexpected horizontal ordering in Row 2: mute=%.1f speed=%.1f play=%.1f audio=%.1f sub=%.1f fs=%.1f",
-			muteBox.X, speedBox.X, playBox.X, audioBox.X, subBox.X, fsBox.X)
+
+	// Optional chapter pill hidden when there are no chapters, appears once chapters are populated.
+	if _, found := tt.Find("Current Chapter"); found {
+		t.Fatal("did not expect Current Chapter pill when media has no chapters")
 	}
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.Chapters = []model.Chapter{
+			{Index: 0, Title: "The trust ladder with agents", Time: 0},
+			{Index: 1, Title: "Wrap up", Time: 300},
+		}
+		snap.CurrentChapterIndex = 0
+	})
+	tt.Frame()
+	chBox, okCh := tt.Find("Current Chapter")
+	if !okCh || !tt.HasText("The trust ladder with agents") {
+		t.Fatalf("expected Current Chapter pill with title, ok=%v texts=%v", okCh, tt.Texts())
+	}
+	if !(timeBox.X < chBox.X && chBox.X < speedBox.X) {
+		t.Fatalf("expected Current Chapter pill between time (%.1f) and speed (%.1f), got %.1f", timeBox.X, speedBox.X, chBox.X)
+	}
+	if err := tt.Click("Current Chapter"); err != nil {
+		t.Fatalf("click Current Chapter: %v", err)
+	}
+	if !sidebars.IsShowing(appuib.SidebarChapters) {
+		t.Fatal("expected clicking Current Chapter to open right Sidebar on Chapters tab")
+	}
+	sidebars.HideAll()
+	tt.Frame()
 
 	// 3. Hover speaker opens volume popover with Volume slider
 	tt.MoveTo(ui.Point{X: muteBox.X + muteBox.W/2, Y: muteBox.Y + muteBox.H/2})
@@ -307,16 +336,7 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 		t.Fatal("expected speed popover closed after clicking Playback Speed toggle")
 	}
 
-	// 5. Right-group icons toggle Audio sidebar, Subtitles sidebar, and Fullscreen
-	if err := tt.Click("Audio"); err != nil {
-		t.Fatalf("click Audio: %v", err)
-	}
-	if !sidebars.IsShowing(appuib.SidebarAudio) {
-		t.Fatal("expected Audio sidebar toggled open")
-	}
-	sidebars.HideAll()
-	tt.Frame()
-
+	// 5. Right-group icons toggle Subtitles sidebar, Right Sidebar, and Fullscreen
 	if err := tt.Click("Subtitles"); err != nil {
 		t.Fatalf("click Subtitles: %v", err)
 	}
@@ -325,6 +345,19 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 	}
 	sidebars.HideAll()
 	tt.Frame()
+
+	if err := tt.Click("Toggle Sidebar"); err != nil {
+		t.Fatalf("click Toggle Sidebar: %v", err)
+	}
+	if !sidebars.IsAnyShowing() {
+		t.Fatal("expected Toggle Sidebar to open right sidebar")
+	}
+	if err := tt.Click("Toggle Sidebar"); err != nil {
+		t.Fatalf("click Toggle Sidebar closed: %v", err)
+	}
+	if sidebars.IsAnyShowing() {
+		t.Fatal("expected Toggle Sidebar second click to close right sidebar")
+	}
 
 	if err := tt.Click("Full Screen"); err != nil {
 		t.Fatalf("click Full Screen: %v", err)
@@ -600,17 +633,17 @@ func TestPluginOverlayHookAndRightSidebarToggles(t *testing.T) {
 		t.Fatal("expected RenderPluginOverlay hook rendered in Layer 2")
 	}
 
-	if err := tt.Click("Audio"); err != nil {
-		t.Fatalf("click Audio button: %v", err)
-	}
-	if !sidebars.IsShowing(appuib.SidebarAudio) {
-		t.Fatal("expected Audio sidebar toggled on")
-	}
 	if err := tt.Click("Subtitles"); err != nil {
 		t.Fatalf("click Subtitles button: %v", err)
 	}
 	if !sidebars.IsShowing(appuib.SidebarSubtitles) {
 		t.Fatal("expected Subtitles sidebar toggled on")
+	}
+	if err := tt.Click("Toggle Sidebar"); err != nil {
+		t.Fatalf("click Toggle Sidebar button: %v", err)
+	}
+	if sidebars.IsAnyShowing() {
+		t.Fatal("expected Toggle Sidebar to hide active sidebar")
 	}
 }
 
@@ -667,7 +700,7 @@ func TestInitialVideoBoundsTitlebarAndCinemaOSCLayout(t *testing.T) {
 		t.Fatalf("expected full-width Bottom Playback Controls width 800, got %.1f", oscBox.W)
 	}
 
-	for _, label := range []string{"Toggle Mute", "Playback Speed", "Play or Pause", "Audio", "Subtitles", "Full Screen"} {
+	for _, label := range []string{"Play or Pause", "Toggle Mute", "Toggle Remaining Time", "Playback Speed", "Subtitles", "Quick Settings", "Picture in Picture", "Full Screen", "Toggle Sidebar"} {
 		if _, found := tt.Find(label); !found {
 			t.Fatalf("expected %q inside cinema bottom OSC", label)
 		}
@@ -783,8 +816,12 @@ func TestSideBySideSplitLayoutAndLiveSidebarDragResize(t *testing.T) {
 	if oscBox.X+oscBox.W > sideBox.X+0.5 || math.Abs(float64(oscBox.W-660)) > 1 {
 		t.Fatalf("expected Bottom Playback Controls scoped inside Video Stage (660px), got osc=%+v side=%+v", oscBox, sideBox)
 	}
-	if math.Abs(float64((playBox.X+playBox.W/2)-330)) > 1.5 {
-		t.Fatalf("expected Play/Pause centered inside reduced Video Stage (330px), got %.1f", playBox.X+playBox.W/2)
+	sbToggleBox, okSBT := tt.Find("Toggle Sidebar")
+	if !okSBT || sbToggleBox.X+sbToggleBox.W > sideBox.X+0.5 {
+		t.Fatalf("expected right-most Toggle Sidebar button inside reduced 660px stage, got %+v ok=%v side=%+v", sbToggleBox, okSBT, sideBox)
+	}
+	if playBox.X < oscBox.X || playBox.X > oscBox.X+80 {
+		t.Fatalf("expected Play/Pause anchored on left edge of OSC, got play=%+v osc=%+v", playBox, oscBox)
 	}
 
 	// 3. Dragging sidebar's left resize border smoothly widens sidebar to 400px & shrinks Video Stage to 560px
@@ -800,12 +837,12 @@ func TestSideBySideSplitLayoutAndLiveSidebarDragResize(t *testing.T) {
 	stageBox, _ = tt.Find("Video Stage")
 	sideBox, _ = tt.Find("Trailing Sidebar")
 	oscBox, _ = tt.Find("Bottom Playback Controls")
-	playBox, _ = tt.Find("Play or Pause")
+	sbToggleBox, _ = tt.Find("Toggle Sidebar")
 	if math.Abs(float64(sideBox.W-400)) > 2 || math.Abs(float64(stageBox.W-560)) > 2 {
 		t.Fatalf("expected live drag-resize to 560 | 400 split, got stage=%+v side=%+v", stageBox, sideBox)
 	}
-	if math.Abs(float64(oscBox.W-560)) > 2 || math.Abs(float64((playBox.X+playBox.W/2)-280)) > 1.5 {
-		t.Fatalf("expected OSC & Play/Pause reflowed to 560px stage, got osc=%+v play=%+v", oscBox, playBox)
+	if math.Abs(float64(oscBox.W-560)) > 2 || sbToggleBox.X+sbToggleBox.W > sideBox.X+1 {
+		t.Fatalf("expected OSC & right controls reflowed to 560px stage, got osc=%+v sbToggle=%+v", oscBox, sbToggleBox)
 	}
 
 	// 4. Double-clicking inside the docked right sidebar must NOT trigger video fullscreen
@@ -1490,6 +1527,162 @@ func TestVideoElementNeverRemountsAcrossSidebarToggles(t *testing.T) {
 	if stage, ok := tt.Find("Video Stage"); !ok || math.Abs(float64(stage.W-800)) > 0.5 {
 		t.Fatalf("expected Video Stage stably at 800px after toggles, got %+v ok=%v", stage, ok)
 	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.T) {
+	mw, core, cfg, ctrl := newRealSidebarTestMainWindow(t)
+	_ = cfg.Set(config.KeyControlBarAutoHideTimeout, 0.35)
+	mw.goos = "darwin"
+
+	backend := &stubSpeedMPVBackend{}
+	core.MPV = mpv.NewController(backend)
+
+	prefsOpened := false
+	pipToggled := false
+	mw.actions.OpenSettingsWindow = func(string) { prefsOpened = true }
+	mw.actions.TogglePIP = func(*player.Core) { pipToggled = true }
+
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.Speed = 1.25
+		snap.AudioTracks = []model.Track{{ID: 1, Type: model.TrackAudio, Title: "English 5.1", Lang: "en"}}
+		snap.AID = 1
+		snap.SubTracks = []model.Track{{ID: 1, Type: model.TrackSub, Title: "Chinese", Lang: "zh"}}
+		snap.SID = 1
+		snap.SubVisible = true
+		snap.HWDec = "auto"
+	})
+
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+
+	// 1. Click PiP button fires TogglePIP action.
+	if err := tt.Click("Picture in Picture"); err != nil {
+		t.Fatalf("click Picture in Picture: %v", err)
+	}
+	if !pipToggled {
+		t.Fatal("expected Picture in Picture button to invoke TogglePIP")
+	}
+
+	// 2. Open Speed popover first, then click Quick Settings gear -> mutually exclusive!
+	if err := tt.Click("Playback Speed"); err != nil {
+		t.Fatalf("click Playback Speed: %v", err)
+	}
+	if !mw.speedPopoverOpen.Peek() {
+		t.Fatal("expected Speed popover open")
+	}
+	if err := tt.Click("Quick Settings"); err != nil {
+		t.Fatalf("click Quick Settings: %v", err)
+	}
+	if !mw.settingsPopoverOpen.Peek() || mw.speedPopoverOpen.Peek() || mw.volumePopoverOpen.Peek() {
+		t.Fatalf("expected only Quick Settings popover open: settings=%v speed=%v vol=%v",
+			mw.settingsPopoverOpen.Peek(), mw.speedPopoverOpen.Peek(), mw.volumePopoverOpen.Peek())
+	}
+
+	// Verify all compact macOS Quick Settings Popover rows & summaries.
+	for _, want := range []string{
+		"Video Settings", "Audio Track", "English 5.1", "Subtitles", "Chinese",
+		"Playback Speed", "1.25x", "Loop File", "Always on Top", "Hardware Decoding", "Preferences…", "⌘,",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected Quick Settings Popover text %q, texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 3. Keeps OSC visible while open (pauses auto-hide).
+	tt.MoveTo(ui.Point{X: 480, Y: 180})
+	tt.Advance(600 * time.Millisecond)
+	if !mw.shouldShowFadeableControls() || !mw.controlsVisible.Peek() {
+		t.Fatal("expected OSC to stay visible while Quick Settings Popover is open")
+	}
+
+	// 4. Inline toggle switches: Always on Top, Loop File, Hardware Decoding.
+	if err := tt.Click("Always on Top"); err != nil {
+		t.Fatalf("click Always on Top: %v", err)
+	}
+	if !mw.isOnTopSig.Peek() {
+		t.Fatal("expected Always on Top toggled on")
+	}
+	if err := tt.Click("Loop File"); err != nil {
+		t.Fatalf("click Loop File: %v", err)
+	}
+	if err := tt.Click("Hardware Decoding"); err != nil {
+		t.Fatalf("click Hardware Decoding: %v", err)
+	}
+
+	// 5. Navigation rows open the right Sidebar tabs and close the popover.
+	if err := tt.Click("Video Settings"); err != nil {
+		t.Fatalf("click Video Settings: %v", err)
+	}
+	if mw.settingsPopoverOpen.Peek() {
+		t.Fatal("expected Quick Settings Popover closed after clicking Video Settings")
+	}
+	if !ctrl.IsShowing(appuib.SidebarVideo) {
+		t.Fatal("expected right Sidebar opened to Video tab")
+	}
+	ctrl.HideAll()
+	tt.Advance(300 * time.Millisecond)
+
+	if err := tt.Click("Quick Settings"); err != nil {
+		t.Fatalf("reopen Quick Settings for Audio: %v", err)
+	}
+	if err := tt.Click("Audio Track"); err != nil {
+		t.Fatalf("click Audio Track: %v", err)
+	}
+	if !ctrl.IsShowing(appuib.SidebarAudio) || mw.settingsPopoverOpen.Peek() {
+		t.Fatal("expected right Sidebar opened to Audio tab and popover closed")
+	}
+	ctrl.HideAll()
+	tt.Advance(300 * time.Millisecond)
+
+	// 6. Clicking Playback Speed row inside Quick Settings smoothly switches to Speed Popover.
+	if err := tt.Click("Quick Settings"); err != nil {
+		t.Fatalf("reopen Quick Settings for Speed: %v", err)
+	}
+	popBox, okPop := tt.Find("Quick Settings Popover")
+	if !okPop {
+		t.Fatal("expected Quick Settings Popover mounted")
+	}
+	tt.ClickAt(ui.Point{X: popBox.X + popBox.W/2, Y: popBox.Y + 133})
+	tt.Frame()
+	if !mw.speedPopoverOpen.Peek() || mw.settingsPopoverOpen.Peek() {
+		t.Fatalf("expected switching to Speed Popover cleanly: speed=%v settings=%v",
+			mw.speedPopoverOpen.Peek(), mw.settingsPopoverOpen.Peek())
+	}
+
+	// 7. Esc closes open popover without exiting fullscreen.
+	mw.SetFullScreen(true)
+	tt.Frame()
+	if err := tt.Click("Quick Settings"); err != nil {
+		t.Fatalf("reopen Quick Settings in fullscreen: %v", err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if mw.settingsPopoverOpen.Peek() {
+		t.Fatal("expected Esc to close Quick Settings Popover")
+	}
+	if !mw.isFullScreenSig.Peek() {
+		t.Fatal("expected Esc closing popover NOT to exit fullscreen")
+	}
+	mw.SetFullScreen(false)
+	tt.Frame()
+
+	// 8. Preferences… opens full settings window and closes popover.
+	if err := tt.Click("Quick Settings"); err != nil {
+		t.Fatalf("reopen Quick Settings for Preferences: %v", err)
+	}
+	if err := tt.Click("Preferences…"); err != nil {
+		t.Fatalf("click Preferences…: %v", err)
+	}
+	if !prefsOpened || mw.settingsPopoverOpen.Peek() {
+		t.Fatalf("expected Preferences opened and popover closed: prefs=%v open=%v", prefsOpened, mw.settingsPopoverOpen.Peek())
+	}
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
 	}
