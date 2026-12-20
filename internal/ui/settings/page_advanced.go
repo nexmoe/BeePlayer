@@ -76,7 +76,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 							}
 						},
 						"log directory", "folder",
-					),
+					).WithIcon("folder-open"),
 					ActionRow("Log Window",
 						"Open the live streaming Log Window.",
 						"Open Log Window",
@@ -87,7 +87,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 							}
 						},
 						"log window",
-					),
+					).WithIcon("terminal"),
 				},
 			},
 			{
@@ -99,28 +99,28 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 						"Use mpv's built-in OSD",
 						"Prefer mpv's native on-screen display instead of BeePlayer's OSD.",
 						"mpv", "osd",
-					),
+					).WithIcon("layers"),
 					SwitchRow(cfg, config.KeyUseUserDefinedConfDir,
 						"Use custom mpv config directory",
 						"Load mpv.conf and scripts from the directory specified below.",
 						"mpv.conf", "config dir",
-					),
+					).WithIcon("file-code"),
 					PathChooserRow(cfg, config.KeyUserDefinedConfDir,
 						"Custom mpv config directory",
 						"Path containing custom mpv.conf (default ~/.config/mpv/).",
 						true, w.Window,
 						"mpv.conf", "directory",
-					),
+					).WithIcon("folder"),
 					CustomRow("Auto-load mpv Lua scripts",
 						"Controls the mpv load-scripts option in Additional mpv options.",
 						func(rc *renderCtx) { w.renderLuaScriptsToggle(rc) },
 						"lua", "scripts", "autoload", "mpv",
-					),
+					).WithIcon("file-code"),
 					CustomRow("Additional mpv options",
 						"Extra key-value options passed to libmpv on startup (userOptions).",
 						func(rc *renderCtx) { w.renderUserOptionsTable(rc) },
 						"userOptions", "mpv options", "key value",
-					),
+					).WithIcon("sliders"),
 				},
 			},
 		},
@@ -174,7 +174,7 @@ func (w *SettingsWindow) renderLuaScriptsToggle(rc *renderCtx) {
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		ui.Text("Load Lua scripts from mpv config directory").Style(s.FontSize(12), s.Dynamic(func() s.Attr {
-			return s.TextColor(rc.palette().TextSecondary)
+			return s.TextColor(rc.sc().textSecondary)
 		}))
 		sw := ui.Switch(sig, "").Label("Auto-load mpv Lua scripts")
 		if rc.disabled != nil {
@@ -201,11 +201,11 @@ func (w *SettingsWindow) renderUserOptionsTable(rc *renderCtx) {
 		optsSig.Set(next)
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			kInp := ui.TextInput(newKey).Placeholder("Option name (e.g. profile)").Label("mpv Option Key").Style(s.Grow(1), settingsInputStyle(rc.sc))
-			vInp := ui.TextInput(newVal).Placeholder("Value (e.g. high-quality)").Label("mpv Option Value").Style(s.Grow(1), settingsInputStyle(rc.sc))
-			addBtn := ui.Button("Add").OnClick(func() {
+			kInp := ui.TextInput(newKey).Placeholder("Option name (e.g. profile)").Label("mpv Option Key").Style(s.Grow(1), kubaiInputStyle(rc.sc))
+			vInp := ui.TextInput(newVal).Placeholder("Value (e.g. high-quality)").Label("mpv Option Value").Style(s.Grow(1), kubaiInputStyle(rc.sc))
+			addBtn := ui.Button("Add").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				k := strings.TrimSpace(newKey.Peek())
 				if k == "" {
 					return
@@ -227,21 +227,36 @@ func (w *SettingsWindow) renderUserOptionsTable(rc *renderCtx) {
 		ui.Dynamic(func() {
 			rows := optsSig.Get()
 			if len(rows) == 0 {
-				ui.Text("No additional mpv options configured.").Style(s.FontSize(12), s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.palette().TextMuted)
-				}))
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Padding(12, 14),
+					s.Radius(10),
+					s.BorderWidth(1),
+					s.Dynamic(func() s.Attr {
+						sc := rc.sc()
+						return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
+					}),
+				).Children(func() {
+					ui.Text("No additional mpv options configured.").Style(s.FontSize(12), s.Dynamic(func() s.Attr {
+						return s.TextColor(rc.sc().textMuted)
+					}))
+				})
 				return
 			}
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Radius(8),
+				s.Radius(10),
 				s.BorderWidth(1),
+				s.Overflow(s.Clip),
 				s.Dynamic(func() s.Attr {
-					p := rc.palette()
-					return s.Of(s.Background(p.ElevatedBg), s.BorderColor(p.BorderSubtle))
+					sc := rc.sc()
+					return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
 				}),
 			).Children(func() {
 				for i, pair := range rows {
+					if i > 0 {
+						ui.Divider().Style(s.Dynamic(func() s.Attr { return s.Background(rc.sc().hairline) }))
+					}
 					idx := i
 					k, v := "", ""
 					if len(pair) > 0 {
@@ -254,20 +269,20 @@ func (w *SettingsWindow) renderUserOptionsTable(rc *renderCtx) {
 					vSig := ui.NewSignal(v)
 					ui.Row().Style(
 						s.Width(s.Fill),
-						s.Padding(6, 10),
+						s.Padding(8, 10),
 						s.Align(s.Center),
 						s.Gap(8),
 					).Children(func() {
-						ki := ui.TextInput(kSig).Label("Option Key").Style(s.Grow(1), settingsInputStyle(rc.sc))
-						vi := ui.TextInput(vSig).Label("Option Value").Style(s.Grow(1), settingsInputStyle(rc.sc))
-						saveBtn := ui.Button("Update").OnClick(func() {
+						ki := ui.TextInput(kSig).Label("Option Key").Style(s.Grow(1), kubaiInputStyle(rc.sc))
+						vi := ui.TextInput(vSig).Label("Option Value").Style(s.Grow(1), kubaiInputStyle(rc.sc))
+						saveBtn := ui.Button("Update").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 							next := slices.Clone(optsSig.Peek())
 							if idx < len(next) {
 								next[idx] = []string{strings.TrimSpace(kSig.Peek()), strings.TrimSpace(vSig.Peek())}
 								saveOpts(next)
 							}
 						})
-						rmBtn := ui.Button("Remove").OnClick(func() {
+						rmBtn := ui.Button("Remove").Style(kubaiDangerBtnStyle(rc.sc)).OnClick(func() {
 							next := slices.Clone(optsSig.Peek())
 							if idx < len(next) {
 								next = append(next[:idx], next[idx+1:]...)

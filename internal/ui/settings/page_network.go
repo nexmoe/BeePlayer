@@ -90,7 +90,7 @@ func (w *SettingsWindow) buildPageNetwork() *Page {
 						"Enable cache",
 						"Buffer network streams in memory to prevent playback stalls.",
 						"cache", "buffer", "stream",
-					).WithIcon("download"),
+					).WithIcon("hard-drive"),
 					IntRow(cfg, config.KeyDefaultCacheSize,
 						"Maximum cache size",
 						"Memory budget for stream caching (mpv demuxer-max-bytes).",
@@ -135,13 +135,13 @@ func (w *SettingsWindow) buildPageNetwork() *Page {
 						"Proxy URL for network streams (e.g. http://127.0.0.1:7890).",
 						"http://127.0.0.1:7890",
 						"proxy", "http",
-					).WithIcon("network"),
+					).WithIcon("server"),
 					StringRow(cfg, config.KeyUserAgent,
 						"User agent",
 						"Custom HTTP User-Agent header sent for remote streams.",
 						"Default",
 						"user agent", "http",
-					),
+					).WithIcon("network"),
 					SelectRow(cfg, config.KeyTransportRTSPThrough,
 						"Transport RTSP stream through",
 						"",
@@ -152,7 +152,7 @@ func (w *SettingsWindow) buildPageNetwork() *Page {
 							IntOpt(config.RTSPTransportationHttp, config.RTSPTransportationHttp.Label()),
 						},
 						"rtsp", "tcp", "udp", "http",
-					),
+					).WithIcon("wifi"),
 				},
 			},
 			{
@@ -218,32 +218,44 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 	ns := w.networkState
 	dispatch := uiDispatcher()
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		// Warning banner when io.iina.ytdl plugin is active
 		ui.Show(func() bool { return ns.status.Get().ManagedByPlugin }, func() {
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(10, 12),
-				s.Radius(8),
+				s.Radius(10),
 				s.BorderWidth(1),
 				s.Gap(8),
 				s.Align(s.Center),
 				s.Dynamic(func() s.Attr {
-					p := rc.palette()
+					sc := rc.sc()
 					return s.Of(
-						s.Background(p.Accent.Alpha(0.14)),
-						s.BorderColor(p.Accent.Alpha(0.5)),
+						s.Background(sc.brand.Alpha(0.10)),
+						s.BorderColor(sc.brand.Alpha(0.32)),
 					)
 				}),
 			).Children(func() {
+				kubaiLineIconView("info", 15, 1.75, func(dark bool) s.Color { return kubaiBlue })
 				ui.Text("Online Media plugin (io.iina.ytdl) is active. Built-in yt-dlp settings are disabled to avoid conflicts.").Style(
 					s.FontSize(12),
-					s.Dynamic(func() s.Attr { return s.TextColor(rc.palette().TextPrimary) }),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
 				)
 			})
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(10, 12),
+			s.Radius(10),
+			s.BorderWidth(1),
+			s.Align(s.Center),
+			s.Gap(10),
+			s.Dynamic(func() s.Attr {
+				sc := rc.sc()
+				return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
+			}),
+		).Children(func() {
 			ui.Badge(func() string {
 				st := ns.status.Get()
 				switch {
@@ -256,14 +268,29 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 				default:
 					return "Not Installed"
 				}
-			}).Style(s.Dynamic(func() s.Attr {
-				p := rc.palette()
-				st := ns.status.Get()
-				if st.ManagedByPlugin || st.Installed {
-					return s.Of(s.Background(p.Accent.Alpha(0.2)), s.TextColor(p.Accent))
-				}
-				return s.Of(s.Background(p.ControlBg), s.TextColor(p.TextSecondary))
-			}))
+			}).Style(
+				s.Height(22),
+				s.Padding(0, 8),
+				s.Radius(999),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.FontSize(11.5),
+				s.FontWeight(s.Medium),
+				s.FontFeatures("tnum"),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					sc := rc.sc()
+					st := ns.status.Get()
+					switch {
+					case st.ManagedByPlugin:
+						return s.Of(s.Background(sc.brand.Alpha(0.14)), s.TextColor(sc.brand))
+					case st.Installed:
+						return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
+					default:
+						return s.Of(s.Background(sc.mutedBg), s.TextColor(sc.textSecondary))
+					}
+				}),
+			)
 
 			ui.Text(func() string {
 				st := ns.status.Get()
@@ -274,11 +301,11 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 					return "Handled by io.iina.ytdl"
 				}
 				return "Not bundled by default; click Download to install on demand."
-			}).Style(s.Grow(1), s.FontSize(11.5), s.SingleLine(true), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().TextSecondary)
+			}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11.5), s.SingleLine(true), s.Dynamic(func() s.Attr {
+				return s.TextColor(rc.sc().textSecondary)
 			}))
 
-			ui.Button("Check").OnClick(func() {
+			ui.Button("Check").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				go func() {
 					managed := w.hasYTDLPlugin()
 					if w.deps.YTDLP == nil {
@@ -303,7 +330,7 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 					return "Update yt-dlp"
 				}
 				return "Download yt-dlp"
-			}).Disabled(func() bool {
+			}).Style(kubaiPrimaryBtnStyle(rc.sc)).Disabled(func() bool {
 				return ns.downloading.Get() || ns.status.Get().ManagedByPlugin || w.deps.YTDLP == nil
 			}).OnClick(func() {
 				if w.deps.YTDLP == nil {
@@ -347,13 +374,13 @@ func (w *SettingsWindow) renderYTDLPStatusCard(rc *renderCtx) {
 		})
 
 		ui.Show(func() bool { return ns.progress.Get() != "" }, func() {
-			ui.Text(ns.progress).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().Accent)
+			ui.Text(ns.progress).Style(s.FontSize(11.5), s.FontFeatures("tnum"), s.Dynamic(func() s.Attr {
+				return s.TextColor(rc.sc().brand)
 			}))
 		})
 		ui.Show(func() bool { return ns.errorMsg.Get() != "" }, func() {
 			ui.Text(ns.errorMsg).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().Danger)
+				return s.TextColor(rc.sc().danger)
 			}))
 		})
 	})

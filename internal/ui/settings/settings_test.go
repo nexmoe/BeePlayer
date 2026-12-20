@@ -3,14 +3,18 @@ package settings
 import (
 	"context"
 	"encoding/json"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
+	"github.com/kubai087/kubai-icons/packages/mygo/line"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
@@ -339,7 +343,7 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 		t.Fatalf("expected KeyQuitWhenNoOpenedWindow to become true after switch click")
 	}
 
-	// UI page: verify deprecated controls are absent, jump to On-Screen Controller, and toggle remaining time
+	// UI page: verify deprecated controls are absent, scroll to On-Screen Controller, and toggle remaining time
 	w.SelectPage(PageUI)
 	tt.Frame()
 	if !tt.HasText("Appearance") || !tt.HasText("Theme") {
@@ -350,9 +354,7 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 			t.Fatalf("did not expect deprecated UI setting %q to render", deprecated)
 		}
 	}
-	if err := tt.Click("Jump to On-Screen Controller"); err != nil {
-		t.Fatalf("click Jump to On-Screen Controller: %v", err)
-	}
+	tt.Scroll(ui.Point{X: 600, Y: 340}, 0, 500)
 	tt.Frame()
 	if err := tt.Click("Show remaining time instead of total duration"); err != nil {
 		t.Fatalf("click Show remaining time: %v", err)
@@ -432,10 +434,8 @@ func TestUserPersistsAspectAndRawBindingPreferences(t *testing.T) {
 		w.SelectPage(PageUI)
 		tt := ui.NewTester(w.View(), 960, 680)
 		defer tt.Close()
-		// When the user clicks the aspect and raw display controls.
-		if err := tt.Click("Jump to Window"); err != nil {
-			t.Fatal(err)
-		}
+		// When the user scrolls to Window and clicks the aspect and raw display controls.
+		tt.Scroll(ui.Point{X: 600, Y: 340}, 0, 260)
 		tt.Frame()
 		if err := tt.Click("Unlock window aspect ratio"); err != nil {
 			t.Fatal(err)
@@ -476,4 +476,223 @@ func TestUserPersistsAspectAndRawBindingPreferences(t *testing.T) {
 			t.Fatal("legacy unlock setting did not turn off the viewport lock")
 		}
 	})
+}
+
+func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(SettingsDeps{
+		Config: cfg,
+		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras(), liveText: true, forceTouch: true},
+	})
+
+	tt := ui.NewTester(w.View(), 960, 680)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30})
+	tt.Frame()
+
+	// Verify compact, calm right-pane top header aligned with macOS traffic lights
+	// (no tall blank band, no redundant boxed icon badge).
+	hdrBox, okHdr := tt.Find("Settings Header")
+	if !okHdr {
+		t.Fatal("Settings Header not found")
+	}
+	if hdrBox.Y > 0.5 || hdrBox.H < 48 || hdrBox.H > 52.5 {
+		t.Fatalf("Settings Header bounds = %+v, want compact top header height in [48, 52] flush at Y=0", hdrBox)
+	}
+
+	wantCategories := []string{
+		"General", "Interface", "Video", "Audio", "Subtitles",
+		"Network", "Control", "Key Bindings", "Advanced", "Plugins", "Utilities",
+	}
+
+	// Verify across every single page that the left sidebar rail (x < 224) renders
+	// ONLY the 11 flat top-level categories and zero secondary sub-section items.
+	for _, page := range w.Pages() {
+		w.SelectPage(page.ID)
+		tt.Frame()
+
+		var sidebarButtons []string
+		for _, info := range tt.AccessAll() {
+			if strings.HasPrefix(info.Name, "Jump to ") {
+				t.Errorf("page %q rendered unexpected secondary submenu button %q", page.ID, info.Name)
+			}
+			if info.Role == ui.RoleButton && info.UnclippedBounds.X < 224 {
+				sidebarButtons = append(sidebarButtons, info.Name)
+			}
+		}
+
+		if len(sidebarButtons) != len(wantCategories) {
+			t.Fatalf("page %q sidebar buttons = %v (len %d), want flat 11 categories %v",
+				page.ID, sidebarButtons, len(sidebarButtons), wantCategories)
+		}
+		for i, want := range wantCategories {
+			if sidebarButtons[i] != want {
+				t.Errorf("page %q sidebar button[%d] = %q, want %q", page.ID, i, sidebarButtons[i], want)
+			}
+		}
+
+		// Right-pane sections must still render normally for the active page.
+		if len(page.Sections) > 0 && page.Sections[0].Title != "" && !tt.HasText(page.Sections[0].Title) {
+			t.Errorf("page %q expected first right-pane section %q to render", page.ID, page.Sections[0].Title)
+		}
+	}
+
+	// Verify search indexing and clicking a search result still jumps straight to the target page/section.
+	w.searchQuery.Set("tone mapping")
+	tt.Frame()
+	results := w.Search("tone mapping")
+	if len(results) == 0 {
+		t.Fatalf("expected search results for 'tone mapping'")
+	}
+	target := results[0]
+	if err := tt.Click(target.Title + " — " + target.PageTitle); err != nil {
+		t.Fatalf("click search result %q: %v", target.Title, err)
+	}
+	tt.Frame()
+	if got := w.selectedPage.Get(); got != target.PageID {
+		t.Fatalf("after clicking search result, selectedPage = %q, want %q", got, target.PageID)
+	}
+	if got := w.selectedSec.Get(); got != sectionID(target.PageID, target.Section) {
+		t.Fatalf("after clicking search result, selectedSec = %q, want %q", got, sectionID(target.PageID, target.Section))
+	}
+	if got := w.searchQuery.Get(); got != "" {
+		t.Fatalf("after clicking search result, searchQuery = %q, want empty", got)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked signal reads:\n%s", strings.Join(u, "\n"))
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes:\n%s", strings.Join(ow, "\n"))
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Errorf("unexpected static effects:\n%s", strings.Join(se, "\n"))
+	}
+}
+
+func TestKubaiIconsAndLightDarkThemes(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(SettingsDeps{
+		Config: cfg,
+		YTDLP:  &subtitle.YTDLPManager{ManagedByPlugin: true},
+		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras(), liveText: true, forceTouch: true},
+	})
+
+	// Verify every page icon and item icon resolves cleanly to genuine kubai / line icons.
+	for _, p := range w.Pages() {
+		spec, ok := pageIconSpecs[p.Icon]
+		if !ok || spec.icon == nil {
+			t.Fatalf("page %q icon %q missing from pageIconSpecs", p.ID, p.Icon)
+		}
+		ic := spec.icon()
+		if ic == nil || ic.SVG(kubai.Options{Color: spec.color, Variant: kubai.Soft}, false) == nil {
+			t.Fatalf("kubai icon for page %q (%q) failed to render SVG", p.ID, p.Icon)
+		}
+		var checkItems func([]*Item)
+		checkItems = func(items []*Item) {
+			for _, it := range items {
+				if it == nil {
+					continue
+				}
+				if it.Icon != "" {
+					ctor, exists := lineIconCtors[it.Icon]
+					if !exists || ctor == nil {
+						t.Errorf("page %q item %q references unknown line icon %q", p.ID, it.Title, it.Icon)
+					} else if ctor().SVG(line.Options{Color: kubaiLightColors.iconMuted, StrokeWidth: 1.65}, false) == nil {
+						t.Errorf("line icon %q failed to render SVG", it.Icon)
+					}
+				}
+				checkItems(it.Children)
+			}
+		}
+		for _, sec := range p.Sections {
+			checkItems(sec.Items)
+		}
+	}
+
+	dumpDir := os.Getenv("BEEPLAYER_DUMP_SETTINGS_PREVIEW_DIR")
+	if dumpDir != "" {
+		_ = os.MkdirAll(dumpDir, 0o755)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		theme config.Theme
+	}{
+		{"light", config.ThemeLight},
+		{"dark", config.ThemeDark},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := cfg.Set(config.KeyThemeMaterial, tc.theme); err != nil {
+				t.Fatal(err)
+			}
+			w.SelectPage(PageGeneral)
+			tt := ui.NewTester(w.View(), 880, 660)
+			defer tt.Close()
+			tt.SetScale(2)
+			tt.Frame()
+
+			previewPages := map[string]bool{
+				PageGeneral:     true,
+				PageUI:          true,
+				PageControl:     true,
+				PageKeyBindings: true,
+				PageNetwork:     true,
+				PageUtilities:   true,
+			}
+			for _, p := range w.Pages() {
+				w.SelectPage(p.ID)
+				tt.Frame()
+				tt.Advance(250 * time.Millisecond)
+				tt.Frame()
+				if !tt.HasText(p.Title) {
+					t.Errorf("[%s] page %q did not render title %q", tc.name, p.ID, p.Title)
+				}
+				img := tt.Image()
+				if img == nil || img.Bounds().Dx() == 0 || img.Bounds().Dy() == 0 {
+					t.Fatalf("[%s] page %q rendered empty image", tc.name, p.ID)
+				}
+				if dumpDir != "" && previewPages[p.ID] {
+					f, err := os.Create(filepath.Join(dumpDir, tc.name+"_"+p.ID+".png"))
+					if err == nil {
+						_ = png.Encode(f, img)
+						_ = f.Close()
+					}
+				}
+			}
+
+			// Verify theme switching via SegmentedRow on Interface page
+			w.SelectPage(PageUI)
+			tt.Frame()
+			targetLabel := "Light"
+			wantTheme := config.ThemeLight
+			if tc.theme == config.ThemeLight {
+				targetLabel = "Dark"
+				wantTheme = config.ThemeDark
+			}
+			if err := tt.Click(targetLabel); err != nil {
+				t.Fatalf("[%s] click Theme segment %q: %v", tc.name, targetLabel, err)
+			}
+			tt.Frame()
+			if got := config.Theme(cfg.Int(config.KeyThemeMaterial)); got != wantTheme {
+				t.Errorf("[%s] Theme after clicking %q = %v, want %v", tc.name, targetLabel, got, wantTheme)
+			}
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Errorf("[%s] unexpected untracked signal reads:\n%s", tc.name, strings.Join(u, "\n"))
+			}
+			if ow := tt.OwnedWrites(); len(ow) > 0 {
+				t.Errorf("[%s] unexpected owned writes:\n%s", tc.name, strings.Join(ow, "\n"))
+			}
+			if se := tt.StaticEffects(); len(se) > 0 {
+				t.Errorf("[%s] unexpected static effects:\n%s", tc.name, strings.Join(se, "\n"))
+			}
+		})
+	}
 }

@@ -23,6 +23,8 @@ import (
 	"strings"
 	"text/template"
 	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 const bundleID = "io.beeplayer.app"
@@ -291,6 +293,7 @@ func documentTypes() ([]documentType, error) {
 	}
 	entry := regexp.MustCompile(`^media\((\[[^\]]+\]),\s*("(?:[^"\\]|\\.)*"),\s*("(?:[^"\\]|\\.)*")\),?$`)
 	var documents []documentType
+	registered := make(map[string]bool)
 	for line := range strings.SplitSeq(strings.TrimSpace(section), "\n") {
 		match := entry.FindStringSubmatch(strings.TrimSpace(line))
 		if match == nil {
@@ -301,7 +304,24 @@ func documentTypes() ([]documentType, error) {
 			&[]any{&doc.Extensions, &doc.Name, &doc.MIME}); err != nil {
 			return nil, fmt.Errorf("parse file association in %s: %w", config, err)
 		}
+		for _, ext := range doc.Extensions {
+			ext = strings.ToLower(ext)
+			if registered[ext] {
+				return nil, fmt.Errorf("duplicate file association in %s: .%s", config, ext)
+			}
+			registered[ext] = true
+		}
 		documents = append(documents, doc)
+	}
+	// Every default-player extension and plugin type must be registered in the bundle.
+	for _, category := range [][]string{
+		model.VideoExtensions, model.AudioExtensions, model.PlaylistExtensions, model.PluginExtensions,
+	} {
+		for _, ext := range category {
+			if !registered[ext] {
+				return nil, fmt.Errorf("missing file association in %s: .%s", config, ext)
+			}
+		}
 	}
 	return documents, nil
 }

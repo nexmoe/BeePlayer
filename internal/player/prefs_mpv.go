@@ -134,7 +134,7 @@ type playerMPVPreferences struct {
 	off          []func()
 	previous     map[string]string
 	rawBase      map[string]optionBaseline
-	softVolume   string
+	savedVolume  float64
 	ytdlPath     string
 	colorOptions map[string]string
 }
@@ -163,10 +163,7 @@ func (p *playerMPVPreferences) values() map[string]string {
 		options["audio-device"] = "auto"
 	}
 
-	options["volume"] = p.softVolume
-	if cfg.Bool(config.KeyEnableInitialVolume) {
-		options["volume"] = intPreference(cfg, config.KeyInitialVolume)
-	}
+	options["volume"] = number(initialPlaybackVolume(cfg, p.savedVolume))
 	options["sub-ass-override"] = enumPreference(config.SubOverrideLevelScale)(cfg, config.KeySubOverrideLevel)
 	if cfg.Bool(config.KeyIgnoreAssStyles) {
 		options["sub-ass-override"] = "strip"
@@ -236,9 +233,10 @@ func (c *Core) prepareMPVPreferences(options map[string]string) error {
 		c.applyHardwarePreference(options)
 		return nil
 	}
+	volume, _, _ := rememberedPlayback(cfg)
 	p := &playerMPVPreferences{
 		core: c, cfg: cfg, rawBase: make(map[string]optionBaseline),
-		softVolume: intPreference(cfg, config.KeySoftVolume),
+		savedVolume: volume,
 	}
 	c.mpvPrefs = p
 	p.previous = p.values()
@@ -348,8 +346,10 @@ func (c *Core) startMPVPreferences() {
 	}
 	p.sync("")
 	p.observeRenderColorOptions()
+	c.bindPlaybackMemory()
 	c.MPV.AddHook(openPauseHook, "on_load", 0, func(done func()) {
 		defer done()
+		c.restorePlaybackMemory()
 		p.applyOpenPause()
 	})
 }
@@ -363,6 +363,7 @@ func (c *Core) stopMPVPreferences() {
 		}
 		p.mu.Unlock()
 		c.MPV.RemoveHooks(openPauseHook)
+		c.MPV.RemoveHooks(playbackMemoryHook)
 	}
 }
 

@@ -19,7 +19,7 @@ func (w *SettingsWindow) buildPageUI() *Page {
 				ID:    sectionID(PageUI, "Appearance"),
 				Title: "Appearance",
 				Items: []*Item{
-					SelectRow(cfg, config.KeyThemeMaterial,
+					SegmentedRow(cfg, config.KeyThemeMaterial,
 						"Theme",
 						"Choose Dark, Light, or follow the operating system appearance.",
 						[]SelectOption{
@@ -28,7 +28,7 @@ func (w *SettingsWindow) buildPageUI() *Page {
 							IntOpt(config.ThemeSystem, config.ThemeSystem.Label()),
 						},
 						"theme", "dark", "light", "system", "ui",
-					).WithIcon("sun"),
+					).WithIcon("appearance"),
 					SwitchRow(cfg, config.KeyEdgeToEdgeVideo,
 						"Edge-to-edge video",
 						"Fill the video area by cropping the picture when the aspect ratios differ.",
@@ -44,7 +44,7 @@ func (w *SettingsWindow) buildPageUI() *Page {
 						"Specify mpv-style geometry (for example 1280x720, 60%, or 800x600+100+80).",
 						func(rc *renderCtx) { w.renderGeometryEditor(rc) },
 						"geometry", "initial size", "initial position",
-					),
+					).WithIcon("layout"),
 					SelectRow(cfg, config.KeyResizeWindowTiming,
 						"Auto-resize window timing",
 						"Choose when BeePlayer resizes the window to match video dimensions.",
@@ -97,7 +97,7 @@ func (w *SettingsWindow) buildPageUI() *Page {
 						"Auto-hide on-screen controller",
 						"Fade out controls after pointer inactivity.",
 						"osc", "autohide",
-					),
+					).WithIcon("sliders"),
 					FloatRow(cfg, config.KeyControlBarAutoHideTimeout,
 						"Auto-hide timeout",
 						"Seconds of mouse inactivity before hiding the controller.",
@@ -139,7 +139,7 @@ func (w *SettingsWindow) buildPageUI() *Page {
 						"Enable On-Screen Display (OSD)",
 						"Show status messages for playback, volume, speed, and subtitle actions.",
 						"osd", "overlay",
-					),
+					).WithIcon("layers"),
 					ExpandableSection("Suppress OSD messages", "Hide specific categories of OSD notifications.", false, []*Item{
 						SwitchRow(cfg, config.KeyDisableOSDFileStartMsg, "File start / filename message", "", "osd", "filename"),
 						SwitchRow(cfg, config.KeyDisableOSDPauseResumeMsgs, "Pause / Resume messages", "", "osd", "pause"),
@@ -173,7 +173,7 @@ func (w *SettingsWindow) buildPageUI() *Page {
 						"Enable timeline thumbnail preview",
 						"Display decoded video frame previews when hovering the progress bar.",
 						"thumbnail", "preview",
-					),
+					).WithIcon("video"),
 					IntRow(cfg, config.KeyThumbnailWidth,
 						"Thumbnail width",
 						"Width in logical pixels for generated timeline thumbnails.",
@@ -250,8 +250,8 @@ func (w *SettingsWindow) renderGeometryEditor(rc *renderCtx) {
 		ui.TextInput(geoSig).
 			Placeholder("e.g. 1280x720+100+80 or 60%").
 			Label("Initial window geometry").
-			Style(s.Grow(1), settingsInputStyle(rc.sc))
-		ui.Text(func() string {
+			Style(s.Grow(1), kubaiInputStyle(rc.sc))
+		ui.Badge(func() string {
 			raw := geoSig.Get()
 			if raw == "" {
 				return "Default"
@@ -260,17 +260,27 @@ func (w *SettingsWindow) renderGeometryEditor(rc *renderCtx) {
 				return "Valid"
 			}
 			return "Invalid"
-		}).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-			p := rc.palette()
-			raw := geoSig.Get()
-			if raw == "" {
-				return s.TextColor(p.TextMuted)
-			}
-			if _, ok := model.ParseGeometry(raw); ok {
-				return s.TextColor(p.Accent)
-			}
-			return s.TextColor(p.Danger)
-		}))
-		ui.Button("Clear").OnClick(func() { geoSig.Set("") })
+		}).Style(
+			s.Height(22),
+			s.Padding(0, 8),
+			s.Radius(999),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.FontSize(11.5),
+			s.FontWeight(s.Medium),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				sc := rc.sc()
+				raw := geoSig.Get()
+				if raw == "" {
+					return s.Of(s.Background(sc.mutedBg), s.TextColor(sc.textSecondary))
+				}
+				if _, ok := model.ParseGeometry(raw); ok {
+					return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
+				}
+				return s.Of(s.Background(sc.danger.Alpha(0.14)), s.TextColor(sc.danger))
+			}),
+		)
+		ui.Button("Clear").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() { geoSig.Set("") })
 	})
 }

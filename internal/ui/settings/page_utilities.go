@@ -10,12 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-)
-
-var (
-	defaultVideoExts    = []string{"mp4", "mkv", "mov", "webm", "avi", "m4v", "ts", "flv", "wmv", "rmvb"}
-	defaultAudioExts    = []string{"mp3", "flac", "aac", "m4a", "wav", "ogg", "opus", "alac", "aiff"}
-	defaultPlaylistExts = []string{"m3u", "m3u8", "pls"}
+	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 // UtilitiesPageState tracks live cache sizes, CLI status, and utility feedback.
@@ -114,23 +109,23 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 					CustomRow("Set BeePlayer as default player",
 						"Register BeePlayer for Video, Audio, and Playlist file extensions.",
 						func(rc *renderCtx) {
-							ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 								ui.Row().Style(s.Gap(16), s.Align(s.Center), s.Wrap(true)).Children(func() {
 									ui.Checkbox(us.selectVideo, "Video")
 									ui.Checkbox(us.selectAudio, "Audio")
 									ui.Checkbox(us.selectPlaylist, "Playlist")
 								})
 								ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-									ui.PrimaryButton("Set as Default Player").OnClick(func() {
+									ui.PrimaryButton("Set as Default Player").Style(kubaiPrimaryBtnStyle(rc.sc)).OnClick(func() {
 										var exts []string
 										if us.selectVideo.Peek() {
-											exts = append(exts, defaultVideoExts...)
+											exts = append(exts, model.VideoExtensions...)
 										}
 										if us.selectAudio.Peek() {
-											exts = append(exts, defaultAudioExts...)
+											exts = append(exts, model.AudioExtensions...)
 										}
 										if us.selectPlaylist.Peek() {
-											exts = append(exts, defaultPlaylistExts...)
+											exts = append(exts, model.PlaylistExtensions...)
 										}
 										if len(exts) == 0 {
 											us.statusMsg.Set("Select at least one media category first.")
@@ -146,7 +141,7 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 							})
 						},
 						"default player", "file associations", "video", "audio", "playlist",
-					),
+					).WithIcon("toolbox"),
 				},
 			},
 			{
@@ -157,15 +152,15 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 						"Control BeePlayer from your terminal, pipe stdin, or open URLs via IPC.",
 						func(rc *renderCtx) {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
-								ui.Badge(us.cliStatus)
-								ui.Button("Check Status").OnClick(func() {
+								ui.Badge(us.cliStatus).Style(kubaiBadgeStyle(rc.sc, ""))
+								ui.Button("Check Status").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 									us.RefreshStats()
 									us.statusMsg.Set("CLI status: " + us.cliStatus.Peek())
 								})
 							})
 						},
 						"cli", "beeplayer-cli", "terminal", "path",
-					),
+					).WithIcon("terminal"),
 				},
 			},
 			{
@@ -176,8 +171,8 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 						"Delete cached timeline preview frames stored on disk.",
 						func(rc *renderCtx) {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
-								ui.Badge(us.thumbCacheMB)
-								ui.Button("Clear Thumbnail Cache").OnClick(func() {
+								ui.Badge(us.thumbCacheMB).Style(kubaiBadgeStyle(rc.sc, ""))
+								ui.Button("Clear Thumbnail Cache").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 									if w.deps.ThumbCache != nil {
 										if err := w.deps.ThumbCache.Clear(); err != nil {
 											us.statusMsg.Set("Failed to clear thumbnail cache: " + err.Error())
@@ -190,13 +185,13 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 							})
 						},
 						"thumbnail", "cache", "clear", "disk",
-					),
+					).WithIcon("hard-drive"),
 					CustomRow("Clear subtitle cache",
 						"Remove temporarily downloaded online subtitles.",
 						func(rc *renderCtx) {
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
-								ui.Badge(us.subCacheMB)
-								ui.Button("Clear Subtitle Cache").OnClick(func() {
+								ui.Badge(us.subCacheMB).Style(kubaiBadgeStyle(rc.sc, ""))
+								ui.Button("Clear Subtitle Cache").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 									if err := clearDirectoryContents(w.deps.SubCacheDir); err != nil {
 										us.statusMsg.Set("Failed to clear subtitle cache: " + err.Error())
 										return
@@ -207,7 +202,7 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 							})
 						},
 						"subtitle", "cache", "clear",
-					),
+					).WithIcon("subtitles"),
 					ActionRow("Clear playback history",
 						"Remove all saved entries from Playback History.",
 						"Clear History",
@@ -233,19 +228,19 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 						"Install the Open in BeePlayer / IINA browser extension for Safari, Chrome, or Firefox.",
 						func(rc *renderCtx) {
 							ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-								ui.Button("Safari Extension").OnClick(func() {
+								ui.Button("Safari Extension").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 									go func() { _ = mygo.Shell.OpenExternal("https://iina.io") }()
 								})
-								ui.Button("Chrome Web Store").OnClick(func() {
+								ui.Button("Chrome Web Store").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 									go func() { _ = mygo.Shell.OpenExternal("https://chrome.google.com/webstore") }()
 								})
-								ui.Button("Firefox Add-ons").OnClick(func() {
+								ui.Button("Firefox Add-ons").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 									go func() { _ = mygo.Shell.OpenExternal("https://addons.mozilla.org") }()
 								})
 							})
 						},
 						"browser", "extension", "safari", "chrome", "firefox",
-					),
+					).WithIcon("external-link"),
 				},
 			},
 			{
@@ -264,11 +259,11 @@ func (w *SettingsWindow) buildPageUtilities() *Page {
 							us.statusMsg.Set("All preferences reset to defaults.")
 						},
 						"reset", "defaults", "factory",
-					).WithIcon("trash"),
+					).WithIcon("rotate-ccw"),
 					CustomRow("", "", func(rc *renderCtx) {
 						ui.Show(func() bool { return us.statusMsg.Get() != "" }, func() {
-							ui.Text(us.statusMsg).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
-								return s.TextColor(rc.palette().Accent)
+							ui.Text(us.statusMsg).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+								return s.TextColor(rc.sc().positive)
 							}))
 						})
 					}),

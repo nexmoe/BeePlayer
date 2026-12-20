@@ -59,7 +59,7 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 						"Comma-separated ISO-639 language codes (for example eng,zho,jpn).",
 						"eng,zho,jpn",
 						"language", "iso639",
-					),
+					).WithIcon("languages"),
 					SelectRow(cfg, config.KeyDefaultEncoding,
 						"Default text encoding",
 						"Fallback character encoding for non-UTF-8 subtitle files.",
@@ -76,7 +76,7 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 						"Choose built-in or plugin-provided online subtitle search service.",
 						func(rc *renderCtx) { w.renderOnlineSubtitleProvider(rc) },
 						"opensubtitles", "shooter", "assrt", "online", "provider",
-					),
+					).WithIcon("network"),
 					SwitchRow(cfg, config.KeyAutoSearchOnlineSub,
 						"Auto-search online subtitles",
 						"Automatically query the selected provider when no local subtitle is loaded.",
@@ -92,7 +92,7 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 						"Credentials are stored securely in the system Secrets store.",
 						func(rc *renderCtx) { w.renderSubtitleCredentials(rc) },
 						"opensubtitles", "password", "assrt", "token", "account", "secrets",
-					),
+					).WithIcon("save"),
 				},
 			},
 			{
@@ -252,12 +252,12 @@ func (w *SettingsWindow) renderOnlineSubtitleProvider(rc *renderCtx) {
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		settingsSelectNamed(rc.sc, provSig, func() []string { return ids }, func(id string) string {
+		ui.SelectNamed(provSig, ids, func(id string) string {
 			if n, ok := names[id]; ok {
 				return n
 			}
 			return id
-		}, "Online subtitle provider").Style(s.MinWidth(220))
+		}).Label("Online subtitle provider").Style(s.MinWidth(220), kubaiSelectStyle(rc.sc))
 	})
 }
 
@@ -283,14 +283,14 @@ func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
 	tokenSig := ui.NewSignal(initToken)
 	statusSig := ui.NewSignal("")
 
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("OpenSubtitles Account").Style(s.Width(150), s.FontSize(12), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().TextSecondary)
+			ui.Text("OpenSubtitles Account").Style(s.Width(148), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+				return s.TextColor(rc.sc().textSecondary)
 			}))
-			ui.TextInput(userSig).Placeholder("Username").Label("OpenSubtitles Username").Style(s.Grow(1), settingsInputStyle(rc.sc))
-			ui.TextInput(passSig).Password(true).Placeholder("Password").Label("OpenSubtitles Password").Style(s.Grow(1), settingsInputStyle(rc.sc))
-			ui.Button("Save").Label("Save OpenSubtitles Credentials").OnClick(func() {
+			ui.TextInput(userSig).Placeholder("Username").Label("OpenSubtitles Username").Style(s.Grow(1), kubaiInputStyle(rc.sc))
+			ui.TextInput(passSig).Password(true).Placeholder("Password").Label("OpenSubtitles Password").Style(s.Grow(1), kubaiInputStyle(rc.sc))
+			ui.Button("Save").Label("Save OpenSubtitles Credentials").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				if err := secrets.Set(secretKeyOpenSubPassword, []byte(passSig.Peek())); err != nil {
 					statusSig.Set("Error saving password: " + err.Error())
 					return
@@ -299,11 +299,11 @@ func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
 			})
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text("Assrt API Token").Style(s.Width(150), s.FontSize(12), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().TextSecondary)
+			ui.Text("Assrt API Token").Style(s.Width(148), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+				return s.TextColor(rc.sc().textSecondary)
 			}))
-			ui.TextInput(tokenSig).Password(true).Placeholder("API Token").Label("Assrt API Token").Style(s.Grow(1), settingsInputStyle(rc.sc))
-			ui.Button("Save").Label("Save Assrt Token").OnClick(func() {
+			ui.TextInput(tokenSig).Password(true).Placeholder("API Token").Label("Assrt API Token").Style(s.Grow(1), kubaiInputStyle(rc.sc))
+			ui.Button("Save").Label("Save Assrt Token").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				tok := tokenSig.Peek()
 				if err := secrets.Set(secretKeyAssrtToken, []byte(tok)); err != nil {
 					statusSig.Set("Error saving token: " + err.Error())
@@ -313,8 +313,8 @@ func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
 			})
 		})
 		ui.Show(func() bool { return statusSig.Get() != "" }, func() {
-			ui.Text(statusSig).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().Accent)
+			ui.Text(statusSig).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+				return s.TextColor(rc.sc().positive)
 			}))
 		})
 	})

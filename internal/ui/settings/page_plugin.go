@@ -176,7 +176,7 @@ func (w *SettingsWindow) buildPagePlugin() *Page {
 						"Install from local .iinaplgz packages, GitHub repositories, or the built-in Plugin Store.",
 						func(rc *renderCtx) { w.renderPluginManager(rc) },
 						"plugin store", "iinaplgz", "github", "permissions", "devtool", "reload", "uninstall",
-					),
+					).WithIcon("plugins"),
 				},
 			},
 		},
@@ -202,7 +202,7 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 					return "Hide Plugin Store"
 				}
 				return "Browse Plugin Store…"
-			}).OnClick(func() {
+			}).Style(kubaiPrimaryBtnStyle(rc.sc)).OnClick(func() {
 				next := !ps.storeOpen.Peek()
 				ps.storeOpen.Set(next)
 				if next && len(ps.storeEntries.Peek()) == 0 {
@@ -222,7 +222,7 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 				}
 			})
 
-			ui.Button("Install from local .iinaplgz…").OnClick(func() {
+			ui.Button("Install from local .iinaplgz…").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				go func() {
 					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 						Parent:  w.Window(),
@@ -239,7 +239,7 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 				}()
 			})
 
-			ui.Button("Install from GitHub…").OnClick(func() {
+			ui.Button("Install from GitHub…").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				ps.githubURL.Set("")
 				ps.githubOpen.Set(true)
 			})
@@ -254,18 +254,22 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 		ui.Dynamic(func() {
 			list := ps.installed.Get()
 			if len(list) == 0 {
-				ui.Box().Style(
+				ui.Column().Style(
 					s.Width(s.Fill),
-					s.Padding(20, 14),
-					s.Radius(8),
+					s.Padding(24, 16),
+					s.Radius(10),
+					s.BorderWidth(1),
+					s.Align(s.Center),
+					s.Gap(6),
 					s.Dynamic(func() s.Attr {
-						p := rc.palette()
-						return s.Of(s.Background(p.ElevatedBg), s.BorderWidth(1), s.BorderColor(p.BorderSubtle))
+						sc := rc.sc()
+						return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
 					}),
 				).Children(func() {
+					kubaiPageIconView("plugins", 24, nil)
 					ui.Text("No plugins installed yet. Open the Plugin Store or install a .iinaplgz package.").Style(
 						s.FontSize(12.5),
-						s.Dynamic(func() s.Attr { return s.TextColor(rc.palette().TextSecondary) }),
+						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 					)
 				})
 				return
@@ -302,32 +306,32 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 
 					ui.Column().Style(
 						s.Width(s.Fill),
-						s.Padding(12, 14),
+						s.Padding(14, 16),
 						s.Radius(10),
 						s.BorderWidth(1),
-						s.Gap(8),
+						s.Gap(10),
 						s.Dynamic(func() s.Attr {
-							p := rc.palette()
-							return s.Of(s.Background(p.ElevatedBg), s.BorderColor(p.BorderSubtle))
+							sc := rc.sc()
+							return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
 						}),
 					).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-							ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 								ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 									ui.Text(plug.Manifest.Name).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.Dynamic(func() s.Attr {
-										return s.TextColor(rc.palette().TextPrimary)
+										return s.TextColor(rc.sc().textPrimary)
 									}))
-									ui.Badge("v" + plug.Manifest.Version)
+									ui.Badge("v" + plug.Manifest.Version).Style(kubaiBadgeStyle(rc.sc, ""))
 									if plug.IsExternal {
-										ui.Badge("Dev")
+										ui.Badge("Dev").Style(kubaiBadgeStyle(rc.sc, "brand"))
 									}
 								})
 								ui.Text(plug.Manifest.Identifier+" · "+plug.Manifest.Author.Name).Style(s.FontSize(11), s.Dynamic(func() s.Attr {
-									return s.TextColor(rc.palette().TextMuted)
+									return s.TextColor(rc.sc().textMuted)
 								}))
 								if plug.Manifest.Description != "" {
-									ui.Text(plug.Manifest.Description).Style(s.FontSize(12), s.Dynamic(func() s.Attr {
-										return s.TextColor(rc.palette().TextSecondary)
+									ui.Text(plug.Manifest.Description).Style(s.FontSize(12), s.LineHeight(1.4), s.Dynamic(func() s.Attr {
+										return s.TextColor(rc.sc().textSecondary)
 									}))
 								}
 							})
@@ -336,19 +340,16 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 
 						// Permission badges + action buttons
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
-							ui.Row().Style(s.Gap(5), s.Wrap(true)).Children(func() {
+							ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 								if len(plug.Manifest.Permissions) == 0 {
-									ui.Badge("sandboxed")
+									ui.Badge("sandboxed").Style(kubaiBadgeStyle(rc.sc, ""))
 								}
 								for _, perm := range plug.Manifest.Permissions {
-									ui.Badge(perm).Style(s.Dynamic(func() s.Attr {
-										p := rc.palette()
-										return s.Of(s.Background(p.Accent.Alpha(0.16)), s.TextColor(p.Accent))
-									}))
+									ui.Badge(perm).Style(kubaiBadgeStyle(rc.sc, "brand"))
 								}
 							})
 							ui.Row().Style(s.Gap(6)).Children(func() {
-								ui.Button("Reload").Disabled(func() bool { return !enSig.Get() || busy.Get() }).OnClick(func() {
+								ui.Button("Reload").Style(kubaiSecondaryBtnStyle(rc.sc)).Disabled(func() bool { return !enSig.Get() || busy.Get() }).OnClick(func() {
 									if w.deps.Plugins != nil {
 										busy.Set(true)
 										go func() {
@@ -368,14 +369,12 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 										}()
 									}
 								})
-								ui.Button("DevTool").OnClick(func() {
+								ui.Button("DevTool").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 									if w.deps.Actions.OpenPluginDevTool != nil {
 										w.deps.Actions.OpenPluginDevTool(plug.Manifest.Identifier)
 									}
 								})
-								ui.Button("Uninstall").Disabled(busy).Style(s.Dynamic(func() s.Attr {
-									return s.TextColor(rc.palette().Danger)
-								})).OnClick(func() {
+								ui.Button("Uninstall").Disabled(busy).Style(kubaiDangerBtnStyle(rc.sc)).OnClick(func() {
 									busy.Set(true)
 									go func() {
 										err := ps.uninstall(plug)
@@ -401,28 +400,28 @@ func (w *SettingsWindow) renderPluginManager(rc *renderCtx) {
 		})
 
 		ui.Show(func() bool { return ps.statusMsg.Get() != "" }, func() {
-			ui.Text(ps.statusMsg).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().Accent)
+			ui.Text(ps.statusMsg).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+				return s.TextColor(rc.sc().positive)
 			}))
 		})
 		ui.Show(func() bool { return ps.errorMsg.Get() != "" }, func() {
 			ui.Text(ps.errorMsg).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().Danger)
+				return s.TextColor(rc.sc().danger)
 			}))
 		})
 	})
 
 	// Modal: Install from GitHub URL / repo
 	ui.Dialog(ps.githubOpen, func(panel ui.Element) {
-		panel.Label("Install Plugin from GitHub").Style(s.Width(420), s.Gap(12))
-		ui.Text("Install from GitHub").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+		panel.Label("Install Plugin from GitHub").Style(s.Width(430), s.Padding(20), s.Radius(14), s.Gap(12))
+		ui.Text("Install from GitHub").Style(s.FontSize(15), s.FontWeight(s.Semibold))
 		ui.Text("Enter a GitHub repository (owner/repo) or direct .iinaplgz package URL.").Style(s.FontSize(12), s.Dynamic(func() s.Attr {
-			return s.TextColor(rc.palette().TextSecondary)
+			return s.TextColor(rc.sc().textSecondary)
 		}))
-		ui.TextInput(ps.githubURL).Placeholder("iina/plugin-online-media or https://.../plugin.iinaplgz").Label("GitHub Repository or URL").Style(s.Width(s.Fill), settingsInputStyle(rc.sc)).Focus()
+		ui.TextInput(ps.githubURL).Placeholder("iina/plugin-online-media or https://.../plugin.iinaplgz").Label("GitHub Repository or URL").Style(s.Width(s.Fill), kubaiInputStyle(rc.sc)).Focus()
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-			ui.Button("Cancel").OnClick(func() { ps.githubOpen.Set(false) })
-			ui.PrimaryButton("Install").OnClick(func() {
+			ui.Button("Cancel").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() { ps.githubOpen.Set(false) })
+			ui.PrimaryButton("Install").Style(kubaiPrimaryBtnStyle(rc.sc)).OnClick(func() {
 				raw := ps.githubURL.Peek()
 				ps.githubOpen.Set(false)
 				go func() {
@@ -444,21 +443,21 @@ func (w *SettingsWindow) renderPluginStorePanel(rc *renderCtx) {
 
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Padding(12),
-		s.Radius(10),
+		s.Padding(14),
+		s.Radius(12),
 		s.BorderWidth(1),
-		s.Gap(10),
+		s.Gap(12),
 		s.Dynamic(func() s.Attr {
-			p := rc.palette()
-			return s.Of(s.Background(p.WindowBg), s.BorderColor(p.BorderStrong))
+			sc := rc.sc()
+			return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
 		}),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Text("Plugin Store").Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().TextPrimary)
+				return s.TextColor(rc.sc().textPrimary)
 			}))
-			ui.SearchField(ps.storeQuery).Placeholder("Search store catalog…").Label("Search Plugin Store").Style(s.Grow(1), settingsSearchStyle(rc.sc))
-			ui.Button("Refresh").Disabled(ps.storeLoading).OnClick(func() {
+			ui.SearchField(ps.storeQuery).Placeholder("Search store catalog…").Label("Search Plugin Store").Style(s.Grow(1), kubaiSearchStyle(rc.sc))
+			ui.Button("Refresh").Style(kubaiSecondaryBtnStyle(rc.sc)).Disabled(ps.storeLoading).OnClick(func() {
 				ps.storeLoading.Set(true)
 				go func() {
 					entries, err := ps.w.deps.PluginStore.Fetch(context.Background())
@@ -477,7 +476,7 @@ func (w *SettingsWindow) renderPluginStorePanel(rc *renderCtx) {
 		ui.Dynamic(func() {
 			if ps.storeLoading.Get() {
 				ui.Text("Loading plugin catalog…").Style(s.FontSize(12), s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.palette().TextMuted)
+					return s.TextColor(rc.sc().textMuted)
 				}))
 				return
 			}
@@ -495,7 +494,7 @@ func (w *SettingsWindow) renderPluginStorePanel(rc *renderCtx) {
 			}
 			if len(shown) == 0 {
 				ui.Text("No plugins found in store catalog.").Style(s.FontSize(12), s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.palette().TextMuted)
+					return s.TextColor(rc.sc().textMuted)
 				}))
 				return
 			}
@@ -505,29 +504,30 @@ func (w *SettingsWindow) renderPluginStorePanel(rc *renderCtx) {
 					already := installedIDs[entry.ID]
 					ui.Row().Style(
 						s.Width(s.Fill),
-						s.Padding(8, 10),
-						s.Radius(8),
+						s.Padding(10, 12),
+						s.Radius(10),
+						s.BorderWidth(1),
 						s.Align(s.Center),
 						s.Gap(10),
 						s.Dynamic(func() s.Attr {
-							p := rc.palette()
-							return s.Of(s.Background(p.SurfaceBg), s.BorderWidth(1), s.BorderColor(p.BorderSubtle))
+							sc := rc.sc()
+							return s.Of(s.Background(sc.cardBg), s.BorderColor(sc.cardBorder))
 						}),
 					).Children(func() {
-						ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Text(entry.Name).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-								return s.TextColor(rc.palette().TextPrimary)
+								return s.TextColor(rc.sc().textPrimary)
 							}))
 							if entry.Description != "" {
-								ui.Text(entry.Description).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-									return s.TextColor(rc.palette().TextSecondary)
+								ui.Text(entry.Description).Style(s.FontSize(11.5), s.LineHeight(1.4), s.Dynamic(func() s.Attr {
+									return s.TextColor(rc.sc().textSecondary)
 								}))
 							}
 						})
 						if already {
-							ui.Badge("Installed")
+							ui.Badge("Installed").Style(kubaiBadgeStyle(rc.sc, "positive"))
 						} else {
-							ui.PrimaryButton("Install").Label("Install " + entry.Name).OnClick(func() {
+							ui.PrimaryButton("Install").Label("Install " + entry.Name).Style(kubaiPrimaryBtnStyle(rc.sc)).OnClick(func() {
 								go func() {
 									err := ps.InstallFromURL(context.Background(), entry.URL)
 									dispatch(func() {

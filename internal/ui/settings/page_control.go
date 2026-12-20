@@ -19,7 +19,7 @@ func (w *SettingsWindow) buildPageControl() *Page {
 				IntOpt(config.PinchActionNone, config.PinchActionNone.Label()),
 			},
 			"trackpad", "pinch", "gesture",
-		),
+		).WithIcon("trackpad"),
 	}
 	if runtime.GOOS == "darwin" || (w.deps.Extras != nil && w.deps.Extras.SupportsForceTouch()) {
 		trackpadItems = append(trackpadItems, SelectRow(cfg, config.KeyForceTouchAction,
@@ -32,7 +32,7 @@ func (w *SettingsWindow) buildPageControl() *Page {
 				IntOpt(config.MouseClickActionHideOSC, config.MouseClickActionHideOSC.Label()),
 			},
 			"trackpad", "force touch", "macos",
-		))
+		).WithIcon("trackpad"))
 	}
 
 	allMouseActions := []SelectOption{
@@ -75,7 +75,7 @@ func (w *SettingsWindow) buildPageControl() *Page {
 							IntOpt(config.MouseClickActionHideOSC, config.MouseClickActionHideOSC.Label()),
 						},
 						"mouse", "single click",
-					),
+					).WithIcon("control"),
 					SelectRow(cfg, config.KeyDoubleClickAction,
 						"Double click",
 						"",
@@ -119,7 +119,7 @@ func (w *SettingsWindow) buildPageControl() *Page {
 						"Action when scrolling up or down on the video area.",
 						scrollActions,
 						"scroll", "vertical", "wheel",
-					),
+					).WithIcon("sliders"),
 					SelectRow(cfg, config.KeyHorizontalScrollAction,
 						"Horizontal scroll",
 						"Action when scrolling left or right on the video area.",
@@ -141,7 +141,7 @@ func (w *SettingsWindow) buildPageControl() *Page {
 							IntOpt(config.SeekOptionAuto, config.SeekOptionAuto.Label()),
 						},
 						"seek", "exact", "keyframe",
-					),
+					).WithIcon("clock"),
 					SwitchRow(cfg, config.KeyFollowGlobalSeekTypeWhenAdjustSlider,
 						"Use global seek mode when dragging progress slider",
 						"",

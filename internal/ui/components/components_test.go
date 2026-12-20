@@ -867,3 +867,224 @@ func TestBufferIndicatorAndAdditionalInfo(t *testing.T) {
 		t.Errorf("untracked reads: %v", u)
 	}
 }
+
+func TestQuickSettingsPopoverCascadingSubtitles(t *testing.T) {
+	page := ui.NewSignal(QuickSettingsPageRoot)
+	snap := ui.NewSignalFunc(struct {
+		Pos    float64
+		SID    int
+		SecSID int
+		SubVis bool
+		SecVis bool
+	}{
+		Pos:    1.0,
+		SID:    1,
+		SecSID: 0,
+		SubVis: true,
+		SecVis: false,
+	}, nil)
+
+	tracks := []model.Track{
+		{ID: 1, Type: model.TrackSub, Title: "English", Lang: "en"},
+		{ID: 2, Type: model.TrackSub, Title: "Chinese", Lang: "zh"},
+	}
+
+	var loadExternalCalled, searchOnlineCalled bool
+
+	tt := ui.NewTester(func() {
+		panel := ui.Column()
+		QuickSettingsPopoverContent(panel, QuickSettingsPopoverProps{
+			Page:           page,
+			UseLiquidGlass: func() bool { return true },
+			AudioSummary:   func() string { return "English" },
+			PrimarySubSummary: func() string {
+				st := snap.Get()
+				if !st.SubVis || st.SID <= 0 {
+					return "Off"
+				}
+				for _, tr := range tracks {
+					if tr.ID == st.SID {
+						return tr.Title
+					}
+				}
+				return "Off"
+			},
+			SecondarySubSummary: func() string {
+				st := snap.Get()
+				if !st.SecVis || st.SecSID <= 0 {
+					return "Off"
+				}
+				for _, tr := range tracks {
+					if tr.ID == st.SecSID {
+						return tr.Title
+					}
+				}
+				return "Off"
+			},
+			SubTracks: func() []model.Track {
+				_ = snap.Get()
+				return tracks
+			},
+			SecondSubTracks: func() []model.Track {
+				_ = snap.Get()
+				return tracks
+			},
+			SID:              func() int { return snap.Get().SID },
+			SecondSID:        func() int { return snap.Get().SecSID },
+			SubVisible:       func() bool { return snap.Get().SubVis },
+			SecondSubVisible: func() bool { return snap.Get().SecVis },
+			OnSelectPrimarySub: func(id int) {
+				st := snap.Peek()
+				if id <= 0 {
+					st.SubVis = false
+					st.SID = 0
+				} else {
+					st.SubVis = true
+					st.SID = id
+				}
+				snap.Set(st)
+			},
+			OnSelectSecondarySub: func(id int) {
+				st := snap.Peek()
+				if id <= 0 {
+					st.SecVis = false
+					st.SecSID = 0
+				} else {
+					st.SecVis = true
+					st.SecSID = id
+				}
+				snap.Set(st)
+			},
+			OnLoadExternalSub: func() { loadExternalCalled = true },
+			OnSearchOnlineSub: func() { searchOnlineCalled = true },
+		})
+	}, 360, 460)
+	t.Cleanup(tt.Close)
+
+	// Root level displays Primary Subtitle & Secondary Subtitle, and omits Always on Top / PiP / Playback Speed.
+	if !tt.HasText("Primary Subtitle") || !tt.HasText("Secondary Subtitle") || !tt.HasText("English") {
+		t.Fatalf("expected Root subtitle entries, got %v", tt.Texts())
+	}
+	for _, forbidden := range []string{"Always on Top", "Picture in Picture", "Playback Speed"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("did not expect %q inside Quick Settings Popover, texts=%v", forbidden, tt.Texts())
+		}
+	}
+
+	// Drill down into Primary Subtitle submenu.
+	if err := tt.Click("Primary Subtitle"); err != nil {
+		t.Fatalf("click Primary Subtitle: %v", err)
+	}
+	if page.Peek() != QuickSettingsPagePrimarySub {
+		t.Fatalf("page = %v, want QuickSettingsPagePrimarySub", page.Peek())
+	}
+	if !tt.HasText("Off") || !tt.HasText("Chinese") || !tt.HasText("Load External Subtitle…") || !tt.HasText("Search Online Subtitles…") {
+		t.Fatalf("missing Primary Subtitle submenu items: %v", tt.Texts())
+	}
+
+	// Hover Chinese row and fire 10 consecutive playback Position ticks while hovering & between Press and Release.
+	chBox, ok := tt.Find("Chinese")
+	if !ok {
+		t.Fatal("Chinese subtitle row not found")
+	}
+	chPt := ui.Point{X: chBox.X + chBox.W/2, Y: chBox.Y + chBox.H/2}
+	tt.MoveTo(chPt)
+	tt.Frame()
+	remakeMark := len(tt.Remakes())
+	for i := 1; i <= 5; i++ {
+		st := snap.Peek()
+		st.Pos = 1.0 + float64(i)*0.1
+		snap.Set(st)
+		tt.Frame()
+	}
+	tt.Press(chPt, 0)
+	for i := 6; i <= 10; i++ {
+		st := snap.Peek()
+		st.Pos = 1.0 + float64(i)*0.1
+		snap.Set(st)
+		tt.Frame()
+	}
+	tt.Release(chPt)
+	tt.Frame()
+	for _, r := range tt.Remakes()[remakeMark:] {
+		if r.Remade() {
+			t.Fatalf("subtitle rows remade during 10Hz playback ticks / click: %s made %d nodes (%s)", r.At, r.Made, r.Cause)
+		}
+	}
+	if st := snap.Peek(); st.SID != 2 || !st.SubVis {
+		t.Fatalf("expected primary SID=2 visible=true after click across ticks, got SID=%d vis=%v", st.SID, st.SubVis)
+	}
+
+	if err := tt.Click("Off"); err != nil {
+		t.Fatalf("click Off: %v", err)
+	}
+	if st := snap.Peek(); st.SID != 0 || st.SubVis {
+		t.Fatalf("expected primary off, got SID=%d vis=%v", st.SID, st.SubVis)
+	}
+	if err := tt.Click("Load External Subtitle…"); err != nil {
+		t.Fatalf("click Load External Subtitle: %v", err)
+	}
+	if !loadExternalCalled {
+		t.Fatal("expected OnLoadExternalSub callback to fire")
+	}
+	if err := tt.Click("Search Online Subtitles…"); err != nil {
+		t.Fatalf("click Search Online Subtitles: %v", err)
+	}
+	if !searchOnlineCalled {
+		t.Fatal("expected OnSearchOnlineSub callback to fire")
+	}
+
+	// Click Back -> return to Root.
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("click Back from Primary Subtitle: %v", err)
+	}
+	if page.Peek() != QuickSettingsPageRoot {
+		t.Fatalf("expected return to Root, got %v", page.Peek())
+	}
+
+	// Drill down into Secondary Subtitle submenu and click Chinese across 10 playback ticks.
+	if err := tt.Click("Secondary Subtitle"); err != nil {
+		t.Fatalf("click Secondary Subtitle: %v", err)
+	}
+	if page.Peek() != QuickSettingsPageSecondarySub {
+		t.Fatalf("page = %v, want QuickSettingsPageSecondarySub", page.Peek())
+	}
+	secBox, ok := tt.Find("Chinese")
+	if !ok {
+		t.Fatal("Secondary Chinese subtitle row not found")
+	}
+	secPt := ui.Point{X: secBox.X + secBox.W/2, Y: secBox.Y + secBox.H/2}
+	tt.MoveTo(secPt)
+	tt.Frame()
+	secRemakeMark := len(tt.Remakes())
+	tt.Press(secPt, 0)
+	for i := 1; i <= 10; i++ {
+		st := snap.Peek()
+		st.Pos = 2.0 + float64(i)*0.1
+		snap.Set(st)
+		tt.Frame()
+	}
+	tt.Release(secPt)
+	tt.Frame()
+	for _, r := range tt.Remakes()[secRemakeMark:] {
+		if r.Remade() {
+			t.Fatalf("secondary subtitle rows remade during playback ticks / click: %s made %d nodes (%s)", r.At, r.Made, r.Cause)
+		}
+	}
+	if st := snap.Peek(); st.SecSID != 2 || !st.SecVis {
+		t.Fatalf("expected secondary SID=2 visible=true, got SID=%d vis=%v", st.SecSID, st.SecVis)
+	}
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("click Back from Secondary Subtitle: %v", err)
+	}
+	if !tt.HasText("Chinese") {
+		t.Fatalf("expected Root to reflect Secondary Subtitle summary Chinese, texts=%v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}

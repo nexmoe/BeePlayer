@@ -356,9 +356,9 @@ func (kb *KeyBindingsState) openEditor(idx int) {
 }
 
 func mpvKeyToAccelerator(raw string) string {
-	s := keybind.NormalizeKey(raw)
-	s = strings.ReplaceAll(s, "Meta+", "Super+")
-	return s
+	str := keybind.NormalizeKey(raw)
+	str = strings.ReplaceAll(str, "Meta+", "Super+")
+	return str
 }
 
 func acceleratorToMPVKey(acc string) string {
@@ -396,12 +396,12 @@ func (w *SettingsWindow) buildPageKeyBindings() *Page {
 						"Select a preset or duplicate to customize keyboard shortcuts.",
 						func(rc *renderCtx) { w.renderKeyBindingsEditor(rc) },
 						"keybindings", "shortcuts", "input.conf", "iina default", "mpv default", "vlc default", "movist default", "conflict",
-					),
+					).WithIcon("shortcut"),
 					SwitchRow(cfg, config.KeyDisplayKeyBindingRawValues,
 						"Display raw mpv values",
 						"Show raw input.conf command syntax instead of human-readable descriptions.",
 						"raw", "mpv", "syntax", "translate",
-					),
+					).WithIcon("file-code"),
 				},
 			},
 		},
@@ -429,7 +429,7 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 	}, nil)
 
 	cols := []ui.TableColumn{
-		{Title: "Key", Width: 150, MinWidth: 90},
+		{Title: "Key", Width: 156, MinWidth: 90},
 		{Title: "Action", MinWidth: 220},
 		{Title: "Status", Width: 96, Fixed: true},
 	}
@@ -437,12 +437,14 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		// Profile selector + CRUD actions
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-			settingsSelectNamed(rc.sc, kb.activeProfile, kb.profiles.Get, nil, "Key Binding Profile").Style(s.MinWidth(180))
-			ui.Button("Duplicate…").OnClick(func() {
+			ui.Select(kb.activeProfile, kb.profiles).
+				Label("Key Binding Profile").
+				Style(s.MinWidth(186), kubaiSelectStyle(rc.sc))
+			ui.Button("Duplicate…").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				kb.dupName.Set(kb.activeProfile.Peek() + " Copy")
 				kb.dupOpen.Set(true)
 			})
-			ui.Button("Import…").OnClick(func() {
+			ui.Button("Import…").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				go func() {
 					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 						Parent:  w.Window(),
@@ -456,7 +458,7 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 					dispatch(func() { _ = kb.ImportProfile(base, paths[0]) })
 				}()
 			})
-			ui.Button("Export…").OnClick(func() {
+			ui.Button("Export…").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
 				go func() {
 					p, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 						Parent:      w.Window(),
@@ -468,7 +470,7 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 					dispatch(func() { _ = kb.ExportProfile(p) })
 				}()
 			})
-			ui.Button("Delete").Disabled(func() bool {
+			ui.Button("Delete").Style(kubaiDangerBtnStyle(rc.sc)).Disabled(func() bool {
 				return kb.IsBuiltin(kb.activeProfile.Get())
 			}).OnClick(func() {
 				_ = kb.DeleteProfile(kb.activeProfile.Peek())
@@ -479,20 +481,17 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 		ui.Show(func() bool { return len(kb.conflicts.Get()) > 0 }, func() {
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Padding(8, 12),
-				s.Radius(8),
+				s.Padding(10, 12),
+				s.Radius(10),
 				s.BorderWidth(1),
 				s.Align(s.Center),
 				s.Gap(8),
 				s.Dynamic(func() s.Attr {
-					p := rc.palette()
-					return s.Of(s.Background(p.Danger.Alpha(0.14)), s.BorderColor(p.Danger.Alpha(0.5)))
+					sc := rc.sc()
+					return s.Of(s.Background(sc.danger.Alpha(0.10)), s.BorderColor(sc.danger.Alpha(0.32)))
 				}),
 			).Children(func() {
-				ui.Badge("Conflicts").Style(s.Dynamic(func() s.Attr {
-					p := rc.palette()
-					return s.Of(s.Background(p.Danger), s.TextColor(p.AccentText))
-				}))
+				ui.Badge("Conflicts").Style(kubaiBadgeStyle(rc.sc, "danger"))
 				ui.Text(func() string {
 					confs := kb.conflicts.Get()
 					keys := make([]string, 0, min(len(confs), 4))
@@ -500,83 +499,115 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 						keys = append(keys, c.Key)
 					}
 					return fmt.Sprintf("%d conflicting shortcut(s): %s", len(confs), strings.Join(keys, ", "))
-				}).Style(s.FontSize(12), s.Dynamic(func() s.Attr { return s.TextColor(rc.palette().TextPrimary) }))
+				}).Style(s.FontSize(12), s.FontFeatures("tnum"), s.Dynamic(func() s.Attr {
+					return s.TextColor(rc.sc().textPrimary)
+				}))
 			})
 		})
 
 		// Search + Add/Edit/Remove toolbar
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.SearchField(kb.filterQuery).Placeholder("Filter shortcuts or actions…").Label("Filter Key Bindings").Style(s.Grow(1), settingsSearchStyle(rc.sc))
-			ui.Button("+ Add").Disabled(func() bool {
+			ui.SearchField(kb.filterQuery).
+				Placeholder("Filter shortcuts or actions…").
+				Label("Filter Key Bindings").
+				Style(s.Grow(1), kubaiSearchStyle(rc.sc))
+			ui.Button("+ Add").Style(kubaiSecondaryBtnStyle(rc.sc)).Disabled(func() bool {
 				return kb.IsBuiltin(kb.activeProfile.Get())
 			}).OnClick(func() {
 				kb.openEditor(-1)
 			})
-			ui.Button("Edit").Disabled(func() bool {
+			ui.Button("Edit").Style(kubaiSecondaryBtnStyle(rc.sc)).Disabled(func() bool {
 				return kb.IsBuiltin(kb.activeProfile.Get()) || kb.selectedRow.Get() < 0
 			}).OnClick(func() {
 				kb.openEditor(kb.selectedRow.Peek())
 			})
-			ui.Button("Remove").Disabled(func() bool {
+			ui.Button("Remove").Style(kubaiDangerBtnStyle(rc.sc)).Disabled(func() bool {
 				return kb.IsBuiltin(kb.activeProfile.Get()) || kb.selectedRow.Get() < 0
 			}).OnClick(func() {
 				_ = kb.RemoveBinding(kb.selectedRow.Peek())
 			})
 		})
 
-		// Searchable virtualized table
-		ui.Table(rowsMemo, func(r BindingRow) int { return r.Index }, cols, func(r BindingRow, col int) {
-			switch col {
-			case 0:
-				ui.Text(r.Mapping.RawKey).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
-			case 1:
-				ui.Text(func() string {
-					if rawModeSig.Get() {
-						if r.Mapping.IsIINACommand {
-							return "#@iina " + r.Mapping.RawAction
+		// Bordered Kubai container around native virtualized ui.Table
+		ui.Box().Style(
+			s.Width(s.Fill),
+			s.Radius(10),
+			s.BorderWidth(1),
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				sc := rc.sc()
+				return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
+			}),
+		).Children(func() {
+			ui.Table(rowsMemo, func(r BindingRow) int { return r.Index }, cols, func(r BindingRow, col int) {
+				switch col {
+				case 0:
+					ui.Badge(r.Mapping.RawKey).Style(
+						s.Height(22),
+						s.Padding(0, 7),
+						s.Radius(6),
+						s.BorderWidth(1),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.FontSize(11.5),
+						s.FontWeight(s.Medium),
+						s.Dynamic(func() s.Attr {
+							sc := rc.sc()
+							return s.Of(
+								s.Background(sc.raisedBg),
+								s.BorderColor(sc.raisedBorder),
+								s.TextColor(sc.textPrimary),
+							)
+						}),
+					)
+				case 1:
+					ui.Text(func() string {
+						if rawModeSig.Get() {
+							if r.Mapping.IsIINACommand {
+								return "#@iina " + r.Mapping.RawAction
+							}
+							return r.Mapping.RawAction
 						}
-						return r.Mapping.RawAction
-					}
-					return r.Translated
-				}).Style(s.FontSize(12), s.SingleLine(true))
-			case 2:
-				if r.Conflict {
-					ui.Badge("Conflict").Style(s.Dynamic(func() s.Attr {
-						p := rc.palette()
-						return s.Of(s.Background(p.Danger), s.TextColor(p.AccentText))
+						return r.Translated
+					}).Style(s.FontSize(12), s.SingleLine(true), s.Dynamic(func() s.Attr {
+						return s.TextColor(rc.sc().textPrimary)
 					}))
+				case 2:
+					if r.Conflict {
+						ui.Badge("Conflict").Style(kubaiBadgeStyle(rc.sc, "danger"))
+					}
 				}
-			}
-		}).Select(kb.selectedRow).
-			RowLabel(func(r BindingRow) string { return r.Mapping.RawKey + " " + r.Translated }).
-			OnActivate(func(r BindingRow) {
-				if !kb.IsBuiltin(kb.activeProfile.Peek()) {
-					kb.openEditor(r.Index)
-				}
-			}).
-			Label("Key Bindings Table").
-			Style(s.Width(s.Fill), s.Height(280))
+			}).Select(kb.selectedRow).
+				RowLabel(func(r BindingRow) string { return r.Mapping.RawKey + " " + r.Translated }).
+				OnActivate(func(r BindingRow) {
+					if !kb.IsBuiltin(kb.activeProfile.Peek()) {
+						kb.openEditor(r.Index)
+					}
+				}).
+				Label("Key Bindings Table").
+				Style(s.Width(s.Fill), s.Height(248))
+		})
 
 		ui.Show(func() bool { return kb.statusMsg.Get() != "" }, func() {
-			ui.Text(kb.statusMsg).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().Accent)
+			ui.Text(kb.statusMsg).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+				return s.TextColor(rc.sc().positive)
 			}))
 		})
 		ui.Show(func() bool { return kb.errorMsg.Get() != "" }, func() {
 			ui.Text(kb.errorMsg).Style(s.FontSize(11.5), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.palette().Danger)
+				return s.TextColor(rc.sc().danger)
 			}))
 		})
 	})
 
 	// Modal: Duplicate profile
 	ui.Dialog(kb.dupOpen, func(panel ui.Element) {
-		panel.Label("Duplicate Key Binding Profile").Style(s.Width(360), s.Gap(12))
-		ui.Text("Duplicate Key Binding Profile").Style(s.FontSize(14), s.FontWeight(s.Semibold))
-		ui.TextInput(kb.dupName).Placeholder("New profile name").Label("New Profile Name").Style(s.Width(s.Fill), settingsInputStyle(rc.sc)).Focus()
+		panel.Label("Duplicate Key Binding Profile").Style(s.Width(380), s.Padding(20), s.Radius(14), s.Gap(12))
+		ui.Text("Duplicate Key Binding Profile").Style(s.FontSize(15), s.FontWeight(s.Semibold))
+		ui.TextInput(kb.dupName).Placeholder("New profile name").Label("New Profile Name").Style(s.Width(s.Fill), kubaiInputStyle(rc.sc)).Focus()
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-			ui.Button("Cancel").OnClick(func() { kb.dupOpen.Set(false) })
-			ui.PrimaryButton("Duplicate").OnClick(func() {
+			ui.Button("Cancel").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() { kb.dupOpen.Set(false) })
+			ui.PrimaryButton("Duplicate").Style(kubaiPrimaryBtnStyle(rc.sc)).OnClick(func() {
 				if err := kb.DuplicateProfile(kb.dupName.Peek()); err == nil {
 					kb.dupOpen.Set(false)
 				}
@@ -584,14 +615,14 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 		})
 	})
 
-	// Modal: Add / Edit keybinding with ui.ShortcutRecorder
+	// Modal: Add / Edit keybinding with native ui.ShortcutRecorder
 	ui.Dialog(kb.editorOpen, func(panel ui.Element) {
-		panel.Label("Edit Key Binding").Style(s.Width(420), s.Gap(12))
+		panel.Label("Edit Key Binding").Style(s.Width(430), s.Padding(20), s.Radius(14), s.Gap(12))
 		title := "Add Key Binding"
 		if kb.editingIndex >= 0 {
 			title = "Edit Key Binding"
 		}
-		ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+		ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 
 		rec := ui.ShortcutRecorder(kb.editorShortcut).Label("Record Shortcut")
 		rec.OnChange(func() {
@@ -601,13 +632,13 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 			}
 		})
 
-		ui.TextInput(kb.editorKeyText).Placeholder("mpv key (e.g. SPACE, Meta+f, Ctrl+LEFT)").Label("mpv Key").Style(s.Width(s.Fill), settingsInputStyle(rc.sc))
-		ui.TextInput(kb.editorAction).Placeholder("mpv command (e.g. cycle pause, seek 5)").Label("mpv Command").Style(s.Width(s.Fill), settingsInputStyle(rc.sc))
+		ui.TextInput(kb.editorKeyText).Placeholder("mpv key (e.g. SPACE, Meta+f, Ctrl+LEFT)").Label("mpv Key").Style(s.Width(s.Fill), kubaiInputStyle(rc.sc))
+		ui.TextInput(kb.editorAction).Placeholder("mpv command (e.g. cycle pause, seek 5)").Label("mpv Command").Style(s.Width(s.Fill), kubaiInputStyle(rc.sc))
 		ui.Checkbox(kb.editorIINA, "IINA / BeePlayer command (#@iina)")
 
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-			ui.Button("Cancel").OnClick(func() { kb.editorOpen.Set(false) })
-			ui.PrimaryButton("Save Binding").OnClick(func() {
+			ui.Button("Cancel").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() { kb.editorOpen.Set(false) })
+			ui.PrimaryButton("Save Binding").Style(kubaiPrimaryBtnStyle(rc.sc)).OnClick(func() {
 				var err error
 				if kb.editingIndex >= 0 {
 					err = kb.UpdateBinding(kb.editingIndex, kb.editorKeyText.Peek(), kb.editorAction.Peek(), kb.editorIINA.Peek())

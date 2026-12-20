@@ -124,6 +124,9 @@ const (
 	KeyAudioDeviceDesc                         Key = "audioDeviceDesc"
 	KeyEnableInitialVolume                     Key = "enableInitialVolume"
 	KeyInitialVolume                           Key = "initialVolume"
+	KeyRememberedVolume                        Key = "rememberedVolume"
+	KeyRememberedMuted                         Key = "rememberedMuted"
+	KeyRememberedSpeed                         Key = "rememberedSpeed"
 	KeyReplayGain                              Key = "replayGain"
 	KeyReplayGainPreamp                        Key = "replayGainPreamp"
 	KeyReplayGainClip                          Key = "replayGainClip"
@@ -335,6 +338,9 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyAudioDeviceDesc:                         "Autoselect device",
 	KeyEnableInitialVolume:                     false,
 	KeyInitialVolume:                           100,
+	KeyRememberedVolume:                        100.0,
+	KeyRememberedMuted:                         false,
+	KeyRememberedSpeed:                         1.0,
 	KeyReplayGain:                              ReplayGainOptionNo,
 	KeyReplayGainPreamp:                        0,
 	KeyReplayGainClip:                          false,

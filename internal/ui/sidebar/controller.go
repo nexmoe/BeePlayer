@@ -133,7 +133,7 @@ func normalizeTab(tab beeui.SidebarTab) beeui.SidebarTab {
 // TabGroup returns the PanelGroup owning tab.
 func TabGroup(tab beeui.SidebarTab) PanelGroup {
 	switch normalizeTab(tab) {
-	case beeui.SidebarVideo, beeui.SidebarAudio, beeui.SidebarSubtitles:
+	case beeui.SidebarVideo, beeui.SidebarAudio:
 		return GroupQuickSettings
 	case beeui.SidebarPlaylist, beeui.SidebarChapters:
 		return GroupPlaylist
@@ -274,6 +274,11 @@ type Controller struct {
 	transMu     sync.RWMutex
 	transSnapFn func() TransitionSnapshot
 
+	// Optional callback for deprecated SidebarSubtitles callers to open the
+	// Quick Settings popover's Primary Subtitle submenu instead.
+	subReqMu             sync.RWMutex
+	onSubtitlesRequested func()
+
 	// UI thread post callback when mounted in a view.
 	postMu sync.RWMutex
 	postFn func(func())
@@ -281,6 +286,23 @@ type Controller struct {
 	cleanups []func()
 	closeMu  sync.Mutex
 	closed   bool
+}
+
+// SetOnSubtitlesRequested registers an optional delegate invoked when legacy callers
+// request the retired SidebarSubtitles tab (e.g., to open the Primary Subtitle popover submenu).
+func (c *Controller) SetOnSubtitlesRequested(fn func()) {
+	c.subReqMu.Lock()
+	c.onSubtitlesRequested = fn
+	c.subReqMu.Unlock()
+}
+
+func (c *Controller) invokeSubtitlesRequested() {
+	c.subReqMu.RLock()
+	fn := c.onSubtitlesRequested
+	c.subReqMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // SetTransitionCoordinator attaches (or clears with nil) the host window coordinator.
@@ -355,9 +377,8 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 		leadingWidth:      ui.NewSignal(initLeadingW),
 		trailingWidth:     ui.NewSignal(initTrailingW),
 		quickScrolls: map[beeui.SidebarTab]*ui.ScrollState{
-			beeui.SidebarVideo:     ui.NewScrollState(),
-			beeui.SidebarAudio:     ui.NewScrollState(),
-			beeui.SidebarSubtitles: ui.NewScrollState(),
+			beeui.SidebarVideo: ui.NewScrollState(),
+			beeui.SidebarAudio: ui.NewScrollState(),
 		},
 		snap:       ui.NewSignalFunc(initSnap, nil),
 		webViews:   make(map[string]ui.NativeWebView),
@@ -485,8 +506,13 @@ func (c *Controller) SideForGroup(PanelGroup) Side {
 
 // Show displays the requested sidebar tab in the unified right sidebar.
 // Deprecated SidebarLayout requests safely redirect to SidebarVideo.
+// Retired SidebarSubtitles requests safely delegate to the popover callback (or no-op).
 func (c *Controller) Show(tab beeui.SidebarTab) {
 	tab = normalizeTab(tab)
+	if tab == beeui.SidebarSubtitles {
+		c.invokeSubtitlesRequested()
+		return
+	}
 	group := TabGroup(tab)
 	if group == GroupNone {
 		return
@@ -510,6 +536,10 @@ func (c *Controller) Show(tab beeui.SidebarTab) {
 // Toggle hides the unified right sidebar if tab is currently showing, otherwise switches to tab.
 func (c *Controller) Toggle(tab beeui.SidebarTab) {
 	tab = normalizeTab(tab)
+	if tab == beeui.SidebarSubtitles {
+		c.invokeSubtitlesRequested()
+		return
+	}
 	if c.IsShowing(tab) {
 		c.trailingGroup.Set(GroupNone)
 		return
@@ -972,7 +1002,7 @@ type headerTabItem struct {
 
 // renderTopHeaderBar renders the unified right sidebar top header:
 // Circular 32x32 collapse button (>) on left + single unified glass pill segmented switcher on right
-// spanning Video, Audio, Subtitles, Playlist, Chapters (and Plugins when plugin sidebar tabs exist).
+// spanning Video, Audio, Playlist, Chapters (and Plugins when plugin sidebar tabs exist).
 // ONLY the active tab displays its icon + text inside an inner highlighted capsule; inactive tabs show icons only.
 func (c *Controller) renderTopHeaderBar() {
 	tk := cinemaSidebarTokens
@@ -1022,7 +1052,6 @@ func (c *Controller) renderTopHeaderBar() {
 				tabs := []headerTabItem{
 					{tab: beeui.SidebarVideo, label: "Video", icon: "video-frame"},
 					{tab: beeui.SidebarAudio, label: "Audio", icon: "waveform"},
-					{tab: beeui.SidebarSubtitles, label: "Subtitles", icon: "captions-bubble"},
 					{tab: beeui.SidebarPlaylist, label: "Playlist", icon: "playlist", dividerBefore: true},
 					{tab: beeui.SidebarChapters, label: "Chapters", icon: "chapters"},
 				}
@@ -1137,8 +1166,6 @@ func (c *Controller) renderQuickSettingsBody() {
 						switch tab {
 						case beeui.SidebarAudio:
 							c.renderAudioPane()
-						case beeui.SidebarSubtitles:
-							c.renderSubtitlesPane()
 						default:
 							c.renderVideoPane()
 						}

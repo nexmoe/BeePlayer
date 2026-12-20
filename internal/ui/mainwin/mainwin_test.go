@@ -15,6 +15,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 )
 
@@ -351,15 +352,20 @@ func TestCinemaBottomOSCVisualLayoutPopoversAndAutoHide(t *testing.T) {
 		t.Fatal("expected speed popover closed after clicking Playback Speed toggle")
 	}
 
-	// 5. Right-group icons toggle Subtitles sidebar, Right Sidebar, and Fullscreen
+	// 5. Right-group icons open Primary Subtitle popover submenu, Right Sidebar, and Fullscreen
 	if err := tt.Click("Subtitles"); err != nil {
 		t.Fatalf("click Subtitles: %v", err)
 	}
-	if !sidebars.IsShowing(appuib.SidebarSubtitles) {
-		t.Fatal("expected Subtitles sidebar toggled open")
+	if !mw.settingsPopoverOpen.Peek() || mw.settingsPopoverPage.Peek() != components.QuickSettingsPagePrimarySub {
+		t.Fatalf("expected CC button to open Primary Subtitle submenu, open=%v page=%v",
+			mw.settingsPopoverOpen.Peek(), mw.settingsPopoverPage.Peek())
 	}
-	sidebars.HideAll()
-	tt.Frame()
+	if err := tt.Click("Subtitles"); err != nil {
+		t.Fatalf("click Subtitles second time to close: %v", err)
+	}
+	if mw.settingsPopoverOpen.Peek() {
+		t.Fatal("expected second CC click to close subtitle popover")
+	}
 
 	if err := tt.Click("Toggle Sidebar"); err != nil {
 		t.Fatalf("click Toggle Sidebar: %v", err)
@@ -651,11 +657,21 @@ func TestPluginOverlayHookAndRightSidebarToggles(t *testing.T) {
 	if err := tt.Click("Subtitles"); err != nil {
 		t.Fatalf("click Subtitles button: %v", err)
 	}
-	if !sidebars.IsShowing(appuib.SidebarSubtitles) {
-		t.Fatal("expected Subtitles sidebar toggled on")
+	if !mw.settingsPopoverOpen.Peek() || mw.settingsPopoverPage.Peek() != components.QuickSettingsPagePrimarySub {
+		t.Fatalf("expected CC button to open Primary Subtitle popover submenu, open=%v page=%v",
+			mw.settingsPopoverOpen.Peek(), mw.settingsPopoverPage.Peek())
+	}
+	if sidebars.IsAnyShowing() {
+		t.Fatal("did not expect Subtitles button to open retired sidebar tab")
 	}
 	if err := tt.Click("Toggle Sidebar"); err != nil {
 		t.Fatalf("click Toggle Sidebar button: %v", err)
+	}
+	if !sidebars.IsAnyShowing() {
+		t.Fatal("expected Toggle Sidebar to open right sidebar")
+	}
+	if err := tt.Click("Toggle Sidebar"); err != nil {
+		t.Fatalf("click Toggle Sidebar second click: %v", err)
 	}
 	if sidebars.IsAnyShowing() {
 		t.Fatal("expected Toggle Sidebar to hide active sidebar")
@@ -1523,7 +1539,7 @@ func TestVideoElementNeverRemountsAcrossSidebarToggles(t *testing.T) {
 	tt.Frame()
 	ctrl.HideAll()
 	tt.Advance(300 * time.Millisecond)
-	ctrl.Show(appuib.SidebarSubtitles)
+	ctrl.Show(appuib.SidebarChapters)
 	tt.Advance(300 * time.Millisecond)
 
 	if mw.videoStage != initialStage {
@@ -1556,16 +1572,26 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 
 	prefsOpened := false
 	pipToggled := false
+	loadExtCalled := false
+	searchOnlineCalled := false
 	mw.actions.OpenSettingsWindow = func(string) { prefsOpened = true }
 	mw.actions.TogglePIP = func(*player.Core) { pipToggled = true }
+	mw.actions.LoadExternalSubDialog = func(*player.Core) { loadExtCalled = true }
+	mw.actions.ShowOnlineSubChooser = func(*player.Core) { searchOnlineCalled = true }
 
 	core.Info.Update(func(snap *player.Snapshot) {
 		snap.Speed = 1.25
 		snap.AudioTracks = []model.Track{{ID: 1, Type: model.TrackAudio, Title: "English 5.1", Lang: "en"}}
 		snap.AID = 1
-		snap.SubTracks = []model.Track{{ID: 1, Type: model.TrackSub, Title: "Chinese", Lang: "zh"}}
+		snap.SubTracks = []model.Track{
+			{ID: 1, Type: model.TrackSub, Title: "Chinese", Lang: "zh"},
+			{ID: 2, Type: model.TrackSub, Title: "English", Lang: "en"},
+		}
+		snap.SecondSubTracks = snap.SubTracks
 		snap.SID = 1
 		snap.SubVisible = true
+		snap.SecondSID = 0
+		snap.SecondSubVisible = false
 		snap.HWDec = "auto"
 	})
 
@@ -1595,14 +1621,65 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 			mw.settingsPopoverOpen.Peek(), mw.speedPopoverOpen.Peek(), mw.volumePopoverOpen.Peek())
 	}
 
-	// Verify all compact macOS Quick Settings Popover rows & summaries.
+	// Verify all compact macOS Quick Settings Popover root rows & summaries,
+	// and verify Always on Top / Picture in Picture / Playback Speed are NOT inside Quick Settings.
 	for _, want := range []string{
-		"Video Settings", "Audio Track", "English 5.1", "Subtitles", "Chinese",
-		"Playback Speed", "1.25x", "Loop File", "Always on Top", "Hardware Decoding", "Preferences…", "⌘,",
+		"Primary Subtitle", "Chinese", "Secondary Subtitle", "Off",
+		"Video Settings", "Audio Track", "English 5.1",
+		"Loop File", "Hardware Decoding", "Preferences…", "⌘,",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected Quick Settings Popover text %q, texts=%v", want, tt.Texts())
 		}
+	}
+	popBox, okPop := tt.Find("Quick Settings Popover")
+	if !okPop {
+		t.Fatal("expected Quick Settings Popover mounted")
+	}
+	for _, info := range tt.AccessAll() {
+		cx := info.Bounds.X + info.Bounds.W/2
+		cy := info.Bounds.Y + info.Bounds.H/2
+		inPop := cx >= popBox.X && cx <= popBox.X+popBox.W && cy >= popBox.Y && cy <= popBox.Y+popBox.H
+		if !inPop {
+			continue
+		}
+		for _, forbidden := range []string{"Always on Top", "Picture in Picture", "Playback Speed"} {
+			if info.Name == forbidden {
+				t.Fatalf("did not expect %q inside Quick Settings Popover (bounds=%+v, pop=%+v)", forbidden, info.Bounds, popBox)
+			}
+		}
+	}
+
+	// 2b. Drill down into Primary Subtitle submenu -> select track -> Off -> Back -> Secondary Subtitle.
+	if err := tt.Click("Primary Subtitle"); err != nil {
+		t.Fatalf("click Primary Subtitle: %v", err)
+	}
+	if mw.settingsPopoverPage.Peek() != components.QuickSettingsPagePrimarySub {
+		t.Fatalf("expected Primary Subtitle submenu active, got %v", mw.settingsPopoverPage.Peek())
+	}
+	if err := tt.Click("English"); err != nil {
+		t.Fatalf("click English primary subtitle: %v", err)
+	}
+	if err := tt.Click("Off"); err != nil {
+		t.Fatalf("click Off primary subtitle: %v", err)
+	}
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("click Back from Primary Subtitle: %v", err)
+	}
+	if mw.settingsPopoverPage.Peek() != components.QuickSettingsPageRoot {
+		t.Fatalf("expected Root after Back, got %v", mw.settingsPopoverPage.Peek())
+	}
+	if err := tt.Click("Secondary Subtitle"); err != nil {
+		t.Fatalf("click Secondary Subtitle: %v", err)
+	}
+	if mw.settingsPopoverPage.Peek() != components.QuickSettingsPageSecondarySub {
+		t.Fatalf("expected Secondary Subtitle submenu active, got %v", mw.settingsPopoverPage.Peek())
+	}
+	if err := tt.Click("English"); err != nil {
+		t.Fatalf("click English secondary subtitle: %v", err)
+	}
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("click Back from Secondary Subtitle: %v", err)
 	}
 
 	// 3. Keeps OSC visible while open (pauses auto-hide).
@@ -1612,13 +1689,7 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 		t.Fatal("expected OSC to stay visible while Quick Settings Popover is open")
 	}
 
-	// 4. Inline toggle switches: Always on Top, Loop File, Hardware Decoding.
-	if err := tt.Click("Always on Top"); err != nil {
-		t.Fatalf("click Always on Top: %v", err)
-	}
-	if !mw.isOnTopSig.Peek() {
-		t.Fatal("expected Always on Top toggled on")
-	}
+	// 4. Inline toggle switches: Loop File, Hardware Decoding.
 	if err := tt.Click("Loop File"); err != nil {
 		t.Fatalf("click Loop File: %v", err)
 	}
@@ -1651,20 +1722,38 @@ func TestQuickSettingsGearPopoverMutualExclusionNavigationAndToggles(t *testing.
 	ctrl.HideAll()
 	tt.Advance(300 * time.Millisecond)
 
-	// 6. Clicking Playback Speed row inside Quick Settings smoothly switches to Speed Popover.
+	// 6. Clicking CC button opens Primary Subtitle directly; Load External & Search Online fire cleanly,
+	// and reopening via Quick Settings resets back to Root level.
+	if err := tt.Click("Subtitles"); err != nil {
+		t.Fatalf("click CC button: %v", err)
+	}
+	if !mw.settingsPopoverOpen.Peek() || mw.settingsPopoverPage.Peek() != components.QuickSettingsPagePrimarySub {
+		t.Fatalf("expected CC button to open Primary Subtitle submenu, open=%v page=%v",
+			mw.settingsPopoverOpen.Peek(), mw.settingsPopoverPage.Peek())
+	}
+	if err := tt.Click("Load External Subtitle…"); err != nil {
+		t.Fatalf("click Load External Subtitle: %v", err)
+	}
+	if !loadExtCalled || mw.settingsPopoverOpen.Peek() {
+		t.Fatalf("expected LoadExternalSubDialog fired and popover closed: called=%v open=%v", loadExtCalled, mw.settingsPopoverOpen.Peek())
+	}
+	if err := tt.Click("Subtitles"); err != nil {
+		t.Fatalf("reopen CC for Search Online: %v", err)
+	}
+	if err := tt.Click("Search Online Subtitles…"); err != nil {
+		t.Fatalf("click Search Online Subtitles: %v", err)
+	}
+	if !searchOnlineCalled || mw.settingsPopoverOpen.Peek() {
+		t.Fatalf("expected ShowOnlineSubChooser fired and popover closed: called=%v open=%v", searchOnlineCalled, mw.settingsPopoverOpen.Peek())
+	}
 	if err := tt.Click("Quick Settings"); err != nil {
-		t.Fatalf("reopen Quick Settings for Speed: %v", err)
+		t.Fatalf("reopen Quick Settings after CC close: %v", err)
 	}
-	popBox, okPop := tt.Find("Quick Settings Popover")
-	if !okPop {
-		t.Fatal("expected Quick Settings Popover mounted")
+	if mw.settingsPopoverPage.Peek() != components.QuickSettingsPageRoot {
+		t.Fatalf("expected Quick Settings to reset to Root after close, got %v", mw.settingsPopoverPage.Peek())
 	}
-	tt.ClickAt(ui.Point{X: popBox.X + popBox.W/2, Y: popBox.Y + 133})
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if !mw.speedPopoverOpen.Peek() || mw.settingsPopoverOpen.Peek() {
-		t.Fatalf("expected switching to Speed Popover cleanly: speed=%v settings=%v",
-			mw.speedPopoverOpen.Peek(), mw.settingsPopoverOpen.Peek())
-	}
 
 	// 7. Esc closes open popover without exiting fullscreen.
 	mw.SetFullScreen(true)
@@ -1917,18 +2006,16 @@ func TestCinemaOSCResponsiveZeroOverlap(t *testing.T) {
 		})
 	}
 
-	// Verify narrow-window popover clamping and zero lost functionality via Quick Settings Popover.
+	// Verify narrow-window popover clamping and clean Quick Settings contents (no Always on Top / PiP / Speed).
 	t.Run("narrow_popovers_clamped_and_full_access", func(t *testing.T) {
 		mw, _, _, _ := newTestMainWindow(t)
-		pipToggled := false
-		mw.actions.TogglePIP = func(*player.Core) { pipToggled = true }
 
 		const narrowW = float32(300)
 		tt := ui.NewTester(mw.View, narrowW, 540)
 		t.Cleanup(tt.Close)
 		tt.Frame()
 
-		// Quick Settings Popover stays strictly inside [0, 300] and exposes PiP, Subtitles, and Speed.
+		// Quick Settings Popover stays strictly inside [0, 300] and exposes Primary/Secondary Subtitles, Video/Audio, Loop, HWDec, Preferences.
 		if err := tt.Click("Quick Settings"); err != nil {
 			t.Fatalf("click Quick Settings at %.0fpx: %v", narrowW, err)
 		}
@@ -1939,36 +2026,17 @@ func TestCinemaOSCResponsiveZeroOverlap(t *testing.T) {
 		if qsBox.X < -0.5 || qsBox.X+qsBox.W > narrowW+0.5 || qsBox.W > narrowW-15 {
 			t.Fatalf("Quick Settings Popover clipped at %.0fpx: %+v", narrowW, qsBox)
 		}
-		for _, want := range []string{"Subtitles", "Playback Speed", "Picture in Picture"} {
+		for _, want := range []string{"Primary Subtitle", "Secondary Subtitle", "Video Settings", "Audio Track", "Loop File", "Hardware Decoding", "Preferences…"} {
 			if !tt.HasText(want) {
 				t.Fatalf("expected %q in Quick Settings Popover on narrow stage, texts=%v", want, tt.Texts())
 			}
 		}
-
-		// Picture in Picture row inside Quick Settings triggers TogglePIP cleanly.
-		if err := tt.Click("Picture in Picture"); err != nil {
-			t.Fatalf("click Picture in Picture inside Quick Settings: %v", err)
+		for _, forbidden := range []string{"Always on Top", "Picture in Picture", "Playback Speed"} {
+			if tt.HasText(forbidden) {
+				t.Fatalf("did not expect %q in Quick Settings Popover on narrow stage, texts=%v", forbidden, tt.Texts())
+			}
 		}
-		if !pipToggled {
-			t.Fatal("expected Picture in Picture row inside Quick Settings to invoke TogglePIP")
-		}
-
-		// Reopen Quick Settings -> switch to Speed Popover (anchored to gear button!) -> clamped inside [0, 300]!
-		if err := tt.Click("Quick Settings"); err != nil {
-			t.Fatalf("reopen Quick Settings: %v", err)
-		}
-		if err := tt.Click("Playback Speed"); err != nil {
-			t.Fatalf("click Playback Speed row in Quick Settings: %v", err)
-		}
-		tt.Frame()
-		speedMenuBox, okSM := tt.Find("Speed Menu")
-		if !okSM {
-			t.Fatal("expected Speed Menu to open from Quick Settings on narrow stage even when 1.0x button is hidden")
-		}
-		if speedMenuBox.X < -0.5 || speedMenuBox.X+speedMenuBox.W > narrowW+0.5 || speedMenuBox.W > narrowW-15 {
-			t.Fatalf("Speed Menu clipped at %.0fpx: %+v", narrowW, speedMenuBox)
-		}
-		mw.speedPopoverOpen.Set(false)
+		mw.settingsPopoverOpen.Set(false)
 		tt.Frame()
 
 		// Volume Popover stays strictly inside [0, 300] too.
@@ -2013,4 +2081,335 @@ func TestCinemaOSCResponsiveZeroOverlap(t *testing.T) {
 			t.Errorf("owned writes: %v", ow)
 		}
 	})
+}
+
+func TestCinemaOSCIconsUniformSizeAndVerticalAlignment(t *testing.T) {
+	// 1. Verify every responsive tier assigns identical button & icon sizes to Play/Pause and all Row 2 controls.
+	tierChecks := []struct {
+		name     string
+		width    float32
+		wantBtn  float32
+		wantIcon float32
+	}{
+		{"wide", 960, 32, 18},
+		{"wide_edge", 560, 32, 18},
+		{"medium", 480, 30, 17},
+		{"narrow", 380, 28, 16},
+		{"ultra_narrow", 300, 26, 16},
+	}
+
+	for _, tc := range tierChecks {
+		lay := ComputeCinemaOSCLayout(tc.width)
+		if lay.PlayBtnSize != tc.wantBtn || lay.IconBtnSize != tc.wantBtn {
+			t.Fatalf("%s (%.0fpx): PlayBtnSize=%.1f IconBtnSize=%.1f, want both %.1f",
+				tc.name, tc.width, lay.PlayBtnSize, lay.IconBtnSize, tc.wantBtn)
+		}
+		if lay.PlayIconSize != tc.wantIcon || lay.IconSize != tc.wantIcon {
+			t.Fatalf("%s (%.0fpx): PlayIconSize=%.1f IconSize=%.1f, want both %.1f",
+				tc.name, tc.width, lay.PlayIconSize, lay.IconSize, tc.wantIcon)
+		}
+	}
+
+	mw, core, _, sidebars := newTestMainWindow(t)
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.Chapters = []model.Chapter{
+			{Index: 0, Title: "Opening Scene", Time: 0},
+		}
+		snap.CurrentChapterIndex = 0
+	})
+
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+
+	iconButtons := []string{
+		"Play or Pause",
+		"Toggle Mute",
+		"Subtitles",
+		"Quick Settings",
+		"Picture in Picture",
+		"Full Screen",
+		"Toggle Sidebar",
+	}
+
+	verifyGeometry := func(tag string, wantBtn, wantIcon float32) {
+		t.Helper()
+		var refBtnCenterY, refIconCenterY float32
+		haveRef := false
+
+		for _, label := range iconButtons {
+			btnRect, found := tt.Find(label)
+			if !found {
+				continue
+			}
+			if math.Abs(float64(btnRect.W-wantBtn)) > 0.5 || math.Abs(float64(btnRect.H-wantBtn)) > 0.5 {
+				t.Errorf("%s: button %q size=(%.2f×%.2f), want uniform (%.0f×%.0f)",
+					tag, label, btnRect.W, btnRect.H, wantBtn, wantBtn)
+			}
+
+			iconEl, ok := mw.oscIconEls[label]
+			if !ok || !iconEl.Valid() {
+				t.Fatalf("%s: missing rendered ui.Icon element for %q", tag, label)
+			}
+			iconRect := iconEl.Bounds()
+			if math.Abs(float64(iconRect.W-wantIcon)) > 0.5 || math.Abs(float64(iconRect.H-wantIcon)) > 0.5 {
+				t.Errorf("%s: icon %q size=(%.2f×%.2f), want uniform (%.0f×%.0f)",
+					tag, label, iconRect.W, iconRect.H, wantIcon, wantIcon)
+			}
+
+			btnCenterY := btnRect.Y + btnRect.H/2
+			iconCenterY := iconRect.Y + iconRect.H/2
+			if math.Abs(float64(iconCenterY-btnCenterY)) > 0.5 {
+				t.Errorf("%s: icon %q centerY=%.2f not vertically centered in button centerY=%.2f",
+					tag, label, iconCenterY, btnCenterY)
+			}
+
+			if !haveRef {
+				refBtnCenterY = btnCenterY
+				refIconCenterY = iconCenterY
+				haveRef = true
+			} else {
+				if math.Abs(float64(btnCenterY-refBtnCenterY)) > 0.5 {
+					t.Errorf("%s: button %q centerY=%.2f misaligned vs Play/Pause centerY=%.2f",
+						tag, label, btnCenterY, refBtnCenterY)
+				}
+				if math.Abs(float64(iconCenterY-refIconCenterY)) > 0.5 {
+					t.Errorf("%s: icon %q centerY=%.2f misaligned vs Play/Pause centerY=%.2f",
+						tag, label, iconCenterY, refIconCenterY)
+				}
+			}
+		}
+
+		if !haveRef {
+			t.Fatalf("%s: found zero Row 2 icon buttons", tag)
+		}
+
+		// Playback time & 1.0x speed buttons must share the exact same horizontal midline.
+		for _, textBtn := range []string{"Toggle Remaining Time", "Playback Speed"} {
+			if r, ok := tt.Find(textBtn); ok {
+				cy := r.Y + r.H/2
+				if math.Abs(float64(cy-refIconCenterY)) > 0.5 {
+					t.Errorf("%s: %q centerY=%.2f misaligned vs Row 2 icon centerY=%.2f",
+						tag, textBtn, cy, refIconCenterY)
+				}
+			}
+		}
+	}
+
+	// 2. Verify all 4 responsive tiers with sidebar closed.
+	for _, tc := range tierChecks {
+		tt.Resize(tc.width, 540)
+		tt.Frame()
+		tt.Frame()
+		verifyGeometry(tc.name+"_sidebar_closed", tc.wantBtn, tc.wantIcon)
+	}
+
+	// 3. Open the right sidebar (activating the blue underline under Toggle Sidebar)
+	//    and verify Toggle Sidebar icon stays dead-center on the exact same midline.
+	tt.Resize(960, 540)
+	tt.Frame()
+	sidebars.Show(appuib.SidebarPlaylist) // 300px sidebar -> 660px stage (Wide tier)
+	tt.Frame()
+	tt.Frame()
+	verifyGeometry("wide_sidebar_open", 32, 18)
+
+	// Also verify Play <-> Pause icon swap preserves exact 18x18 size & alignment.
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.State = model.StatePaused
+	})
+	tt.Frame()
+	verifyGeometry("wide_paused_sidebar_open", 32, 18)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func TestSubtitleSubmenuStableHoverAndClickDuringLivePlaybackTicks(t *testing.T) {
+	mw, core, _, _ := newTestMainWindow(t)
+
+	var lastSID, lastSecSID string
+	var lastSubVis, lastSecSubVis bool
+	backend := &stubSpeedMPVBackend{
+		closed: make(chan struct{}),
+		onSet: func(prop string, val any) {
+			switch prop {
+			case "sid":
+				if s, ok := val.(string); ok {
+					lastSID = s
+					core.Info.Update(func(snap *player.Snapshot) {
+						switch s {
+						case "1":
+							snap.SID = 1
+						case "2":
+							snap.SID = 2
+						case "3":
+							snap.SID = 3
+						default:
+							snap.SID = 0
+						}
+					})
+				}
+			case "secondary-sid":
+				if s, ok := val.(string); ok {
+					lastSecSID = s
+					core.Info.Update(func(snap *player.Snapshot) {
+						switch s {
+						case "1":
+							snap.SecondSID = 1
+						case "2":
+							snap.SecondSID = 2
+						case "3":
+							snap.SecondSID = 3
+						default:
+							snap.SecondSID = 0
+						}
+					})
+				}
+			case "sub-visibility":
+				if b, ok := val.(bool); ok {
+					lastSubVis = b
+					core.Info.Update(func(snap *player.Snapshot) { snap.SubVisible = b })
+				}
+			case "secondary-sub-visibility":
+				if b, ok := val.(bool); ok {
+					lastSecSubVis = b
+					core.Info.Update(func(snap *player.Snapshot) { snap.SecondSubVisible = b })
+				}
+			}
+		},
+	}
+	mpvCtrl := mpv.NewController(backend)
+	if err := mpvCtrl.Start(); err != nil {
+		t.Fatalf("start stub mpv controller: %v", err)
+	}
+	t.Cleanup(mpvCtrl.Shutdown)
+	core.MPV = mpvCtrl
+
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.State = model.StatePlaying
+		snap.Position = 1.0
+		snap.Duration = 120.0
+		snap.SubTracks = []model.Track{
+			{ID: 1, Type: model.TrackSub, Title: "Chinese (Simplified)", Lang: "zho"},
+			{ID: 2, Type: model.TrackSub, Title: "English", Lang: "eng"},
+			{ID: 3, Type: model.TrackSub, Title: "en.vtt"},
+		}
+		snap.SecondSubTracks = snap.SubTracks
+		snap.SID = 3
+		snap.SubVisible = true
+		snap.SecondSID = 0
+		snap.SecondSubVisible = false
+	})
+
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+
+	// 1. Open Primary Subtitle submenu directly via CC button.
+	if err := tt.Click("Subtitles"); err != nil {
+		t.Fatalf("click Subtitles: %v", err)
+	}
+	if !mw.settingsPopoverOpen.Peek() || mw.settingsPopoverPage.Peek() != components.QuickSettingsPagePrimarySub {
+		t.Fatalf("expected Primary Subtitle submenu open, open=%v page=%v",
+			mw.settingsPopoverOpen.Peek(), mw.settingsPopoverPage.Peek())
+	}
+
+	// Hover "Chinese (Simplified)" and fire 10 consecutive 100ms Position ticks while hovering
+	// AND between PointerPress and PointerRelease!
+	rowBox, ok := tt.Find("Chinese (Simplified)")
+	if !ok {
+		t.Fatal("Chinese (Simplified) subtitle row not found")
+	}
+	pt := ui.Point{X: rowBox.X + rowBox.W/2, Y: rowBox.Y + rowBox.H/2}
+	tt.MoveTo(pt)
+	tt.Frame()
+	if got := tt.Cursor(); got != s.CursorPointer {
+		t.Fatalf("expected pointer cursor while hovering subtitle row, got %v", got)
+	}
+
+	remakeStart := len(tt.Remakes())
+	for i := 1; i <= 5; i++ {
+		pos := 1.0 + float64(i)*0.1
+		core.Info.Update(func(snap *player.Snapshot) { snap.Position = pos })
+		tt.Frame()
+		if got := tt.Cursor(); got != s.CursorPointer {
+			t.Fatalf("tick %d: hover lost during live Position tick (cursor=%v)", i, got)
+		}
+	}
+
+	// Press mouse button, fire 5 more Position ticks while held down, then Release!
+	tt.Press(pt, 0)
+	for i := 6; i <= 10; i++ {
+		pos := 1.0 + float64(i)*0.1
+		core.Info.Update(func(snap *player.Snapshot) { snap.Position = pos })
+		tt.Frame()
+	}
+	tt.Release(pt)
+	tt.Frame()
+
+	for _, r := range tt.Remakes()[remakeStart:] {
+		if r.Remade() && strings.Contains(r.At, "quick_settings_popover.go") {
+			t.Fatalf("Primary Subtitle submenu remade during live Position ticks: %s made %d nodes (%s)", r.At, r.Made, r.Cause)
+		}
+	}
+	if lastSID != "1" || !lastSubVis || core.Info.Snapshot().SID != 1 {
+		t.Fatalf("Primary Subtitle click swallowed during ticks: lastSID=%q vis=%v snap.SID=%d",
+			lastSID, lastSubVis, core.Info.Snapshot().SID)
+	}
+
+	// 2. Navigate Back -> Secondary Subtitle and repeat the exact 10-tick hover + press/release test.
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("click Back: %v", err)
+	}
+	if err := tt.Click("Secondary Subtitle"); err != nil {
+		t.Fatalf("click Secondary Subtitle: %v", err)
+	}
+	if mw.settingsPopoverPage.Peek() != components.QuickSettingsPageSecondarySub {
+		t.Fatalf("expected Secondary Subtitle submenu open, got %v", mw.settingsPopoverPage.Peek())
+	}
+
+	secRowBox, ok := tt.Find("English")
+	if !ok {
+		t.Fatal("English secondary subtitle row not found")
+	}
+	secPt := ui.Point{X: secRowBox.X + secRowBox.W/2, Y: secRowBox.Y + secRowBox.H/2}
+	tt.MoveTo(secPt)
+	tt.Frame()
+
+	secRemakeStart := len(tt.Remakes())
+	for i := 1; i <= 5; i++ {
+		pos := 2.0 + float64(i)*0.1
+		core.Info.Update(func(snap *player.Snapshot) { snap.Position = pos })
+		tt.Frame()
+		if got := tt.Cursor(); got != s.CursorPointer {
+			t.Fatalf("secondary tick %d: hover lost during live Position tick (cursor=%v)", i, got)
+		}
+	}
+	tt.Press(secPt, 0)
+	for i := 6; i <= 10; i++ {
+		pos := 2.0 + float64(i)*0.1
+		core.Info.Update(func(snap *player.Snapshot) { snap.Position = pos })
+		tt.Frame()
+	}
+	tt.Release(secPt)
+	tt.Frame()
+
+	for _, r := range tt.Remakes()[secRemakeStart:] {
+		if r.Remade() && strings.Contains(r.At, "quick_settings_popover.go") {
+			t.Fatalf("Secondary Subtitle submenu remade during live Position ticks: %s made %d nodes (%s)", r.At, r.Made, r.Cause)
+		}
+	}
+	if lastSecSID != "2" || !lastSecSubVis || core.Info.Snapshot().SecondSID != 2 {
+		t.Fatalf("Secondary Subtitle click swallowed during ticks: lastSecSID=%q vis=%v snap.SecondSID=%d",
+			lastSecSID, lastSecSubVis, core.Info.Snapshot().SecondSID)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
 }

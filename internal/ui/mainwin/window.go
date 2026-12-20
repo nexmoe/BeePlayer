@@ -126,6 +126,7 @@ type MainWindow struct {
 	aspect             windowAspect
 	pinch              stagePinch
 	videoStage         ui.Element
+	oscIconEls         map[string]ui.Element
 	forcePress         *ui.PointerEvent
 	forceFired         bool
 	stagePressConsumed bool
@@ -163,9 +164,12 @@ type MainWindow struct {
 	isOnTopSig        *ui.Signal[bool]
 	controlsVisible   *ui.Signal[bool]
 	controlsHovered   *ui.Signal[bool]
-	volumePopoverOpen   *ui.Signal[bool]
-	speedPopoverOpen    *ui.Signal[bool]
-	settingsPopoverOpen *ui.Signal[bool]
+	volumePopoverOpen         *ui.Signal[bool]
+	speedPopoverOpen          *ui.Signal[bool]
+	settingsPopoverOpen       *ui.Signal[bool]
+	settingsPopoverPage       *ui.Signal[components.QuickSettingsPage]
+	settingsPopoverClosedAt   time.Time
+	settingsPopoverClosedPage components.QuickSettingsPage
 	osdVisibleSig     *ui.Signal[bool]
 	osdMsgSig         *ui.Signal[model.OSDMessage]
 	osdPosSig         *ui.Signal[components.OSDPosition]
@@ -232,6 +236,7 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		volumePopoverOpen:   ui.NewSignal(false),
 		speedPopoverOpen:    ui.NewSignal(false),
 		settingsPopoverOpen: ui.NewSignal(false),
+		settingsPopoverPage: ui.NewSignal(components.QuickSettingsPageRoot),
 		osdVisibleSig:     ui.NewSignal(false),
 		osdMsgSig:         ui.NewSignalFunc(model.OSDMessage{}, nil),
 		osdPosSig:         ui.NewSignal(components.OSDTopLeft),
@@ -245,6 +250,9 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 	w.bindSubscriptions()
 	w.wireCoreHandlers()
 	w.bindSidebarCoordinator()
+	if subHost, ok := w.sidebars.(interface{ SetOnSubtitlesRequested(func()) }); ok {
+		subHost.SetOnSubtitlesRequested(w.togglePrimarySubtitlePopover)
+	}
 	return w
 }
 
@@ -849,7 +857,7 @@ func (w *MainWindow) wireCoreHandlers() {
 			w.toggleSidebarTab(appuib.SidebarAudio)
 			return true
 		case "sub-panel":
-			w.toggleSidebarTab(appuib.SidebarSubtitles)
+			w.togglePrimarySubtitlePopover()
 			return true
 		case "playlist-panel":
 			w.toggleSidebarTab(appuib.SidebarPlaylist)

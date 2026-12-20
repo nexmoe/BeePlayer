@@ -6,6 +6,7 @@ require (
 	github.com/MoeForge/moejs v0.2.0-alpha.6
 	github.com/ebitengine/purego v0.11.3
 	github.com/egoist/mygo v1.0.0-beta.15
+	github.com/kubai087/kubai-icons/packages/mygo v0.33.0
 	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.45.0
@@ -17,3 +18,6 @@ require (
 	github.com/go-text/typesetting v0.3.5 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
 )
+
+// Temporary MyGo v1.0.0-beta.15 compatibility adapter for kubai-icons v0.33.0 (built against mygo v0.8.3).
+replace github.com/kubai087/kubai-icons/packages/mygo => ./internal/ui/settings/kubaicompat

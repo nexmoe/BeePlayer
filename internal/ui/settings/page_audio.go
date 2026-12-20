@@ -35,7 +35,7 @@ func (w *SettingsWindow) buildPageAudio() *Page {
 						"Allow boosting volume above 100% (up to 1000%).",
 						100, 1000, "%",
 						"volume", "boost", "max", "1000",
-					).WithIcon("volume"),
+					).WithIcon("speaker"),
 				},
 			},
 			{
@@ -52,7 +52,7 @@ func (w *SettingsWindow) buildPageAudio() *Page {
 						"Select the default audio output device for playback.",
 						func(rc *renderCtx) { w.renderAudioDeviceSelector(rc) },
 						"audio device", "output", "speakers", "headphones",
-					).WithIcon("volume"),
+					).WithIcon("music"),
 					ExpandableSection("S/PDIF passthrough", "Pass compressed surround bitstreams directly to an external receiver.", false, []*Item{
 						SwitchRow(cfg, config.KeySpdifAC3, "AC3 (Dolby Digital)", "", "spdif", "ac3"),
 						SwitchRow(cfg, config.KeySpdifDTS, "DTS", "", "spdif", "dts"),
@@ -75,7 +75,7 @@ func (w *SettingsWindow) buildPageAudio() *Page {
 							IntOpt(config.ReplayGainOptionAlbum, config.ReplayGainOptionAlbum.Label()),
 						},
 						"replaygain", "loudness", "normalization",
-					),
+					).WithIcon("sliders"),
 					IntRow(cfg, config.KeyReplayGainPreamp,
 						"ReplayGain pre-amplification",
 						"Gain applied before ReplayGain adjustment.",
@@ -108,7 +108,7 @@ func (w *SettingsWindow) buildPageAudio() *Page {
 						"Comma-separated ISO-639 language codes (for example eng,jpn,zho).",
 						"eng,jpn,zho",
 						"language", "audio track",
-					),
+					).WithIcon("languages"),
 				},
 			},
 		},
@@ -158,12 +158,12 @@ func (w *SettingsWindow) renderAudioDeviceSelector(rc *renderCtx) {
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		settingsSelectNamed(rc.sc, devSig, func() []string { return values }, func(v string) string {
+		ui.SelectNamed(devSig, values, func(v string) string {
 			if lbl, ok := labels[v]; ok {
 				return lbl
 			}
 			return v
-		}, "Preferred audio output device").Style(s.MinWidth(240))
+		}).Label("Preferred audio output device").Style(s.MinWidth(240), kubaiSelectStyle(rc.sc))
 	})
 	ui.Watch(devSig.Get, func(v, _ string) {
 		if lbl, ok := labels[v]; ok {

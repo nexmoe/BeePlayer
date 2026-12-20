@@ -4,7 +4,6 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
@@ -83,7 +82,7 @@ func (c *Core) SetSpeed(v float64) error {
 		return err
 	}
 	v = math.Max(.01, math.Min(100, v))
-	if err := c.MPV.SetDouble("speed", v); err != nil {
+	if err := c.changePlaybackProperty("speed", func() error { return c.MPV.SetDouble("speed", v) }); err != nil {
 		return err
 	}
 	c.osd(model.OSDSpeed, number(v))
@@ -94,38 +93,48 @@ func (c *Core) SpeedUp(slightly bool) error {
 	if slightly {
 		v = 1.01
 	}
-	return c.SetSpeed(c.Info.Snapshot().Speed * v)
+	return c.MultiplySpeed(v)
 }
 func (c *Core) SpeedDown(slightly bool) error {
 	v := 1.1
 	if slightly {
 		v = 1.01
 	}
-	return c.SetSpeed(c.Info.Snapshot().Speed / v)
+	return c.MultiplySpeed(1 / v)
+}
+func (c *Core) MultiplySpeed(factor float64) error {
+	return c.SetSpeed(c.Info.Snapshot().Speed * factor)
 }
 func (c *Core) ResetSpeed() error { return c.SetSpeed(1) }
 func (c *Core) SetVolume(v float64) error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	max := 100.0
-	if c.deps.Config != nil {
-		max = float64(c.deps.Config.Int(config.KeyMaxVolume))
-	}
+	max := maxPlaybackVolume(c.deps.Config)
 	v = math.Max(0, math.Min(max, v))
-	if err := c.MPV.SetDouble("volume", v); err != nil {
+	if err := c.changePlaybackProperty("volume", func() error { return c.MPV.SetDouble("volume", v) }); err != nil {
 		return err
 	}
 	c.osd(model.OSDVolume, number(v))
 	return nil
 }
-func (c *Core) ChangeVolume(v float64) error { return c.SetVolume(c.Info.Snapshot().Volume + v) }
+func (c *Core) ChangeVolume(v float64) error { return c.AdjustVolume(v) }
+func (c *Core) AdjustVolume(v float64) error { return c.SetVolume(c.Info.Snapshot().Volume + v) }
 func (c *Core) ToggleMute() error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	v := !c.Info.Snapshot().Muted
-	if err := c.MPV.SetFlag("mute", v); err != nil {
+	muted, err := c.MPV.GetFlag("mute")
+	if err != nil {
+		return err
+	}
+	return c.SetMuted(!muted)
+}
+func (c *Core) SetMuted(v bool) error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	if err := c.changePlaybackProperty("mute", func() error { return c.MPV.SetFlag("mute", v) }); err != nil {
 		return err
 	}
 	t := model.OSDMute

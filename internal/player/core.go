@@ -50,6 +50,7 @@ type Core struct {
 	pluginMu     sync.Mutex
 	pluginIDs    map[string]struct{}
 	mpvPrefs     *playerMPVPreferences
+	memory       playbackMemory
 	UIVisibility func(bool) error
 	Input        InputHandlers
 	workers      workerState
@@ -70,6 +71,10 @@ func NewCore(id int, deps CoreDeps) *Core {
 		engine = render.NewMPVRenderEngine()
 	}
 	c := &Core{ID: id, Info: NewPlaybackInfo(), MPV: deps.MPV, Engine: engine, deps: deps}
+	volume, muted, speed := rememberedPlayback(deps.Config)
+	c.Info.Update(func(s *Snapshot) {
+		s.Volume, s.Muted, s.Speed = initialPlaybackVolume(deps.Config, volume), muted, speed
+	})
 	engine.SetSeekHandler(func(d time.Duration) { _ = c.SeekFromSlider(d.Seconds()) })
 	c.Info.OnChange(func() {
 		s := c.Info.Snapshot()
@@ -122,6 +127,7 @@ func (c *Core) Start() error {
 		options := subtitleTextOptions(c.deps.Config)
 		if cfg := c.deps.Config; cfg != nil {
 			c.playbackBehaviorOptions(cfg, options)
+			c.playbackMemoryOptions(options)
 		}
 		if err := c.prepareMPVPreferences(options); err != nil {
 			c.startErr = err
@@ -137,7 +143,9 @@ func (c *Core) Start() error {
 			c.startErr = err
 			return
 		}
+		c.initializePlaybackMemory()
 		if err := c.MPV.ObserveProperties(); err != nil {
+			c.closePlaybackMemory()
 			c.MPV.Shutdown()
 			c.startErr = err
 			return
@@ -224,6 +232,7 @@ func (c *Core) Shutdown() {
 		c.lifecycleMu.Lock()
 		c.shutting = true
 		c.lifecycleMu.Unlock()
+		c.closePlaybackMemory()
 		c.saveResumePosition()
 		c.finishHistoryFile(true)
 		c.stopSeekWorker()
@@ -302,7 +311,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 	case mpv.EventPropertyChange:
 		c.syncMPVRenderPreference(e.Name)
 		c.recordHistoryProperty(e.Name, e.Value)
-		c.propertyChanged(e.Name, e.Value)
+		c.propertyChanged(e.Name, c.observePlaybackProperty(e.Name, e.Value))
 		if e.Name == "playlist" {
 			c.schedulePlaylistProbe()
 		}
@@ -402,11 +411,17 @@ func (c *Core) propertyChanged(name string, value any) {
 		case "duration":
 			s.Duration, _ = value.(float64)
 		case "volume":
-			s.Volume, _ = value.(float64)
+			if v, ok := value.(float64); ok {
+				s.Volume = v
+			}
 		case "speed":
-			s.Speed, _ = value.(float64)
+			if v, ok := value.(float64); ok && v > 0 {
+				s.Speed = v
+			}
 		case "mute":
-			s.Muted, _ = value.(bool)
+			if v, ok := value.(bool); ok {
+				s.Muted = v
+			}
 		case "media-title":
 			s.MediaTitle, _ = value.(string)
 		case "video-params":

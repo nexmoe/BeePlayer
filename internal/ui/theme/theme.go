@@ -1,12 +1,13 @@
 package theme
 
 import (
-	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/kubai087/kubai-icons/packages/mygo/line"
 	"github.com/nexmoe/BeePlayer/internal/config"
 )
 
@@ -194,13 +195,45 @@ func ResolveMetrics(compact bool) Metrics {
 	}
 }
 
-// Icon cache for crisp vector SF-Symbol-inspired icons across all platforms.
+// Icon cache for crisp vector Kubai Line icons across all playback views and platforms.
 var (
 	iconMu    sync.RWMutex
 	iconCache = map[string]*ui.SVG{}
 )
 
-// Icon returns a cached *ui.SVG for a named IINA symbol (play, pause, volume, settings, playlist, etc.).
+// LineStrokeWidth is the unified stroke width used by every Kubai Line icon
+// across the playback window, popovers, OSD, and right sidebar.
+const LineStrokeWidth = 1.85
+
+// HasIcon reports whether name is explicitly registered in the playback icon registry
+// (as opposed to falling back to a default placeholder icon).
+func HasIcon(name string) bool {
+	_, ok := iconCtors[name]
+	return ok
+}
+
+// LineIcon returns the underlying Kubai Line icon descriptor for name.
+func LineIcon(name string) *line.Icon {
+	if ctor, ok := iconCtors[name]; ok {
+		return ctor()
+	}
+	return line.Circle()
+}
+
+// IconNames returns a sorted slice of all registered playback icon keys.
+func IconNames() []string {
+	names := make([]string, 0, len(iconCtors))
+	for k := range iconCtors {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Icon returns a cached *ui.SVG rendered from Kubai Icons' Line (Outline) style
+// for a named playback symbol (play, pause, volume, settings, playlist, etc.).
+// When drawn with ui.Icon(theme.Icon(name)), MyGo tints the icon dynamically
+// using the element's TextColor.
 func Icon(name string) *ui.SVG {
 	iconMu.RLock()
 	if svg, ok := iconCache[name]; ok {
@@ -209,12 +242,10 @@ func Icon(name string) *ui.SVG {
 	}
 	iconMu.RUnlock()
 
-	pathData, ok := iconPaths[name]
-	if !ok {
-		pathData = iconPaths["circle"]
-	}
-	doc := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">%s</svg>`, pathData)
-	parsed := ui.MustParseSVG([]byte(doc))
+	parsed := LineIcon(name).SVG(line.Options{
+		Variant:     line.Outline,
+		StrokeWidth: LineStrokeWidth,
+	}, false)
 
 	iconMu.Lock()
 	iconCache[name] = parsed
@@ -222,60 +253,76 @@ func Icon(name string) *ui.SVG {
 	return parsed
 }
 
-var iconPaths = map[string]string{
-	"play":        `<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>`,
-	"pause":       `<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/>`,
-	"backward":    `<polygon points="11 19 2 12 11 5 11 19" fill="currentColor" stroke="none"/><polygon points="22 19 13 12 22 5 22 19" fill="currentColor" stroke="none"/>`,
-	"forward":     `<polygon points="13 19 22 12 13 5 13 19" fill="currentColor" stroke="none"/><polygon points="2 19 11 12 2 5 2 19" fill="currentColor" stroke="none"/>`,
-	"prev":        `<polygon points="19 20 9 12 19 4 19 20" fill="currentColor" stroke="none"/><line x1="5" y1="5" x2="5" y2="19"/>`,
-	"next":        `<polygon points="5 4 15 12 5 20 5 4" fill="currentColor" stroke="none"/><line x1="19" y1="5" x2="19" y2="19"/>`,
-	"volume":      `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9.5 9.5 0 0 1 0 14"/>`,
-	"volume-low":  `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>`,
-	"volume-mute": `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>`,
-	"settings":    `<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>`,
-	"playlist":    `<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/>`,
-	"chapters":    `<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>`,
-	"pip":         `<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="6" rx="1" fill="currentColor" stroke="none"/>`,
-	"fullscreen":  `<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>`,
-	"exit-fs":     `<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>`,
-	"music":       `<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>`,
-	"subtitles":   `<rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="14" x2="14" y2="14"/><line x1="16" y1="14" x2="18" y2="14"/><line x1="6" y1="17" x2="10" y2="17"/><line x1="12" y1="17" x2="18" y2="17"/>`,
-	"screenshot":  `<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>`,
-	"plugins":     `<path d="M12 2a2 2 0 0 1 2 2v2h4a2 2 0 0 1 2 2v4h-2a2 2 0 0 0 0 4h2v4a2 2 0 0 1-2 2h-4v-2a2 2 0 0 0-4 0v2H6a2 2 0 0 1-2-2v-4H2a2 2 0 0 1 0-4h2V8a2 2 0 0 1 2-2h4V4a2 2 0 0 1 2-2z"/>`,
-	"livetext":    `<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="10" x2="17" y2="10"/><line x1="7" y1="14" x2="14" y2="14"/>`,
-	"pin":         `<line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>`,
-	"video":       `<rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/>`,
-	"audio":       `<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/>`,
-	"layout":      `<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/>`,
-	"network":     `<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>`,
-	"control":     `<rect x="5" y="2" width="14" height="20" rx="7"/><line x1="12" y1="6" x2="12" y2="10"/>`,
-	"keybind":     `<rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="9" x2="6.01" y2="9"/><line x1="10" y1="9" x2="10.01" y2="9"/><line x1="14" y1="9" x2="14.01" y2="9"/><line x1="18" y1="9" x2="18.01" y2="9"/><line x1="7" y1="15" x2="17" y2="15"/>`,
-	"advanced":    `<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>`,
-	"utilities":   `<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>`,
-	"search":      `<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>`,
-	"crop":        `<path d="M6.13 1L6 16a2 2 0 0 0 2 2h15"/><path d="M1 6.13L16 6a2 2 0 0 1 2 2v15"/>`,
-	"loop":        `<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>`,
-	"shuffle":     `<polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>`,
-	"menu":        `<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>`,
-	"close":       `<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>`,
-	"plus":        `<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>`,
-	"trash":       `<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>`,
-	"folder":      `<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>`,
-	"info":               `<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`,
-	"circle":             `<circle cx="12" cy="12" r="9"/>`,
-	"cinema-play":        `<path d="M7.2 4.6C6.1 3.95 5 4.74 5 6.02v11.96c0 1.28 1.1 2.07 2.2 1.42l10.35-5.98c1.1-.64 1.1-2.2 0-2.84L7.2 4.6z" fill="currentColor" stroke="none"/>`,
-	"cinema-pause":       `<rect x="6" y="4.5" width="4.2" height="15" rx="1.6" fill="currentColor" stroke="none"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.6" fill="currentColor" stroke="none"/>`,
-	"cinema-volume":      `<path d="M11 5.2L6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3L11 18.8V5.2z"/><path d="M15.6 8.2a5.4 5.4 0 0 1 0 7.6"/>`,
-	"cinema-volume-low":  `<path d="M11 5.2L6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3L11 18.8V5.2z"/><path d="M15 9.8a3.2 3.2 0 0 1 0 4.4"/>`,
-	"cinema-volume-mute": `<path d="M11 5.2L6.5 9H3.5a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h3L11 18.8V5.2z"/><line x1="16" y1="9.5" x2="21" y2="14.5"/><line x1="21" y1="9.5" x2="16" y2="14.5"/>`,
-	"cinema-audio":       `<circle cx="12" cy="12" r="9.5"/><line x1="6.8" y1="10.8" x2="6.8" y2="13.2"/><line x1="9.4" y1="8.8" x2="9.4" y2="15.2"/><line x1="12" y1="6.8" x2="12" y2="17.2"/><line x1="14.6" y1="8.8" x2="14.6" y2="15.2"/><line x1="17.2" y1="10.8" x2="17.2" y2="13.2"/>`,
-	"cinema-subtitles":   `<rect x="2.5" y="4.5" width="19" height="15" rx="3"/><line x1="6.5" y1="10.5" x2="9.5" y2="10.5"/><line x1="12.5" y1="10.5" x2="17.5" y2="10.5"/><line x1="6.5" y1="14.5" x2="12.5" y2="14.5"/><line x1="15.5" y1="14.5" x2="17.5" y2="14.5"/>`,
-	"cinema-fullscreen":    `<path d="M4 9V6.2A2.2 2.2 0 0 1 6.2 4H9"/><path d="M15 4h2.8A2.2 2.2 0 0 1 20 6.2V9"/><path d="M20 15v2.8A2.2 2.2 0 0 1 17.8 20H15"/><path d="M9 20H6.2A2.2 2.2 0 0 1 4 17.8V15"/>`,
-	"cinema-exit-fs":       `<path d="M9 4v2.8A2.2 2.2 0 0 1 6.8 9H4"/><path d="M15 4v2.8A2.2 2.2 0 0 0 17.2 9H20"/><path d="M20 15h-2.8A2.2 2.2 0 0 0 15 17.2V20"/><path d="M4 15h2.8A2.2 2.2 0 0 1 9 17.2V20"/>`,
-	"cinema-settings":      `<circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>`,
-	"cinema-pip":           `<rect x="2.5" y="4.5" width="19" height="15" rx="2.6"/><rect x="11.8" y="11" width="7.2" height="5.6" rx="1.2" fill="currentColor" stroke="none"/>`,
-	"cinema-sidebar-right": `<rect x="3" y="4.5" width="18" height="15" rx="2.6"/><line x1="14.5" y1="4.5" x2="14.5" y2="19.5"/><path d="M10.5 9.5L7.8 12l2.7 2.5"/>`,
-	"chevron-right":        `<polyline points="9 6 15 12 9 18"/>`,
-	"speed":                `<path d="M4.6 18a9 9 0 1 1 14.8 0"/><line x1="12" y1="13" x2="16.2" y2="8.8"/><circle cx="12" cy="13.5" r="1.4" fill="currentColor" stroke="none"/>`,
-	"cpu":                  `<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="2" x2="9" y2="6"/><line x1="15" y1="2" x2="15" y2="6"/><line x1="9" y1="18" x2="9" y2="22"/><line x1="15" y1="18" x2="15" y2="22"/><line x1="2" y1="9" x2="6" y2="9"/><line x1="2" y1="15" x2="6" y2="15"/><line x1="18" y1="9" x2="22" y2="9"/><line x1="18" y1="15" x2="22" y2="15"/>`,
+var iconCtors = map[string]func() *line.Icon{
+	// Core transport & playback
+	"play":               line.Play,
+	"pause":              line.Pause,
+	"backward":           line.Rewind,
+	"forward":            line.FastForward,
+	"prev":               line.SkipBack,
+	"next":               line.SkipForward,
+	"cinema-play":        line.Play,
+	"cinema-pause":       line.Pause,
+
+	// Volume & audio
+	"volume":             line.Volume2,
+	"volume-low":         line.Volume1,
+	"volume-mute":        line.VolumeX,
+	"cinema-volume":      line.Volume2,
+	"cinema-volume-low":  line.Volume1,
+	"cinema-volume-mute": line.VolumeX,
+	"audio":              line.AudioLines,
+	"cinema-audio":       line.AudioLines,
+	"music":              line.Music,
+
+	// Subtitles, settings, PiP, fullscreen, sidebar
+	"subtitles":            line.Subtitles,
+	"cinema-subtitles":     line.Subtitles,
+	"settings":             line.Settings,
+	"cinema-settings":      line.Settings,
+	"pip":                  line.PictureInPicture,
+	"cinema-pip":           line.PictureInPicture,
+	"fullscreen":           line.Maximize,
+	"exit-fs":              line.Minimize,
+	"cinema-fullscreen":    line.Maximize,
+	"cinema-exit-fs":       line.Minimize,
+	"cinema-sidebar-right": line.PanelRight,
+	"sidebar-right":        line.PanelRight,
+	"sidebar":              line.PanelRight,
+
+	// Playlist, chapters, plugins, media tools
+	"playlist":   line.Playlist,
+	"chapters":   line.BookOpen,
+	"screenshot": line.Camera,
+	"plugins":    line.Puzzle,
+	"livetext":   line.ScanText,
+	"pin":        line.Pin,
+	"video":      line.Film,
+	"layout":     line.LayoutPanelLeft,
+	"network":    line.Globe,
+	"control":    line.Mouse,
+	"keybind":    line.Keyboard,
+	"advanced":   line.Terminal,
+	"utilities":  line.Wrench,
+	"search":     line.Search,
+	"crop":       line.Crop,
+	"loop":       line.Repeat,
+	"shuffle":    line.Shuffle,
+	"menu":       line.Menu,
+	"close":      line.CircleX,
+	"plus":       line.Plus,
+	"trash":      line.Trash,
+	"folder":     line.Folder,
+	"info":       line.Info,
+	"circle":     line.Circle,
+
+	// Navigation, speed & hardware badges
+	"chevron-right": line.ChevronRight,
+	"chevron-left":  line.ChevronLeft,
+	"chevron-up":    line.ChevronUp,
+	"chevron-down":  line.ChevronDown,
+	"check":         line.Check,
+	"globe":         line.Globe,
+	"speed":         line.Gauge,
+	"cpu":           line.CPU,
 }

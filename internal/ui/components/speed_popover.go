@@ -382,7 +382,7 @@ type SpeedPopoverProps struct {
 // SpeedPopoverContent renders the speed adjustment popover panel contents into panel.
 // Intended to be hosted inside ui.PopoverBase anchored above the OSC speed button.
 func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
-	getSpeed := func() float64 {
+	speedMemo := ui.NewMemo(func() float64 {
 		if props.Speed != nil {
 			v := props.Speed()
 			if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
@@ -390,7 +390,8 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 			}
 		}
 		return 1.0
-	}
+	})
+	getSpeed := speedMemo.Get
 
 	getAccent := func() s.Color {
 		if props.Palette != nil {

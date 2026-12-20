@@ -89,15 +89,23 @@ func TestControllerUnifiedRightSidebarTabSwitching(t *testing.T) {
 		t.Fatal("expected Playlist to replace Video in the unified right sidebar")
 	}
 
-	// Switching to Subtitles replaces Playlist in the unified right sidebar.
+	// Retired SidebarSubtitles safely no-ops without opening a broken sidebar tab,
+	// and delegates to SetOnSubtitlesRequested when configured.
+	subDelegated := 0
+	ctrl.SetOnSubtitlesRequested(func() { subDelegated++ })
 	ctrl.Show(beeui.SidebarSubtitles)
-	if !ctrl.IsShowing(beeui.SidebarSubtitles) || ctrl.IsShowing(beeui.SidebarPlaylist) {
-		t.Fatal("expected Subtitles active in the unified right sidebar")
+	if ctrl.IsShowing(beeui.SidebarSubtitles) || !ctrl.IsShowing(beeui.SidebarPlaylist) {
+		t.Fatal("expected Show(SidebarSubtitles) not to open a sidebar tab or disturb Playlist")
 	}
+	ctrl.Toggle(beeui.SidebarSubtitles)
+	if subDelegated != 2 {
+		t.Fatalf("expected SidebarSubtitles delegate called twice, got %d", subDelegated)
+	}
+	ctrl.SetOnSubtitlesRequested(nil)
 
 	// Toggling the currently visible tab closes the unified right sidebar.
-	ctrl.Toggle(beeui.SidebarSubtitles)
-	if ctrl.IsShowing(beeui.SidebarSubtitles) || ctrl.IsAnyShowing() {
+	ctrl.Toggle(beeui.SidebarPlaylist)
+	if ctrl.IsShowing(beeui.SidebarPlaylist) || ctrl.IsAnyShowing() {
 		t.Fatal("expected Toggle on active tab to close the unified right sidebar")
 	}
 
@@ -374,11 +382,10 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		t.Fatalf("plugin.Enable: %v", err)
 	}
 
-	var cropCalled, onlineSubCalled, devToolCalled bool
+	var cropCalled, devToolCalled bool
 	var devToolPluginID string
 	actions := beeui.AppActions{
 		EnterInteractiveCrop: func(*player.Core) { cropCalled = true },
-		ShowOnlineSubChooser: func(*player.Core) { onlineSubCalled = true },
 		OpenPluginDevTool: func(id string) {
 			devToolCalled = true
 			devToolPluginID = id
@@ -439,18 +446,12 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		t.Fatalf("expected Audio pane controls, got %v", tt.Texts())
 	}
 
-	// Switch to Subtitles tab & click Search Online Subtitles.
-	if err := tt.Click("Subtitles"); err != nil {
-		t.Fatalf("Click Subtitles: %v", err)
+	// Verify right sidebar has NO Subtitles tab (retired to Quick Settings Popover).
+	if tt.HasText("Subtitles") {
+		t.Fatalf("did not expect retired Subtitles tab in right sidebar: %v", tt.Texts())
 	}
-	if !tt.HasText("Primary Subtitle") || !tt.HasText("Text Encoding") {
-		t.Fatalf("expected Subtitles pane controls, got %v", tt.Texts())
-	}
-	if err := tt.Click("Search Online Subtitles…"); err != nil {
-		t.Fatalf("Click Search Online Subtitles: %v", err)
-	}
-	if !onlineSubCalled {
-		t.Fatal("expected ShowOnlineSubChooser action to fire")
+	if _, found := tt.Find("Subtitles"); found {
+		t.Fatal("expected no Subtitles button in right sidebar header")
 	}
 
 	// Verify deprecated Layout tab and legacy material/compact/position controls are completely gone.
