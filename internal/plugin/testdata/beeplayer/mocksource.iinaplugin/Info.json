@@ -1,0 +1,11 @@
+{
+  "name": "Video API source",
+  "identifier": "io.beeplayer.example.source",
+  "version": "1.0.0",
+  "author": { "name": "BeePlayer" },
+  "entry": "main.js",
+  "beeplayerApiVersion": 1,
+  "permissions": ["beeplayer-source", "network-request"],
+  "allowedDomains": ["media.example"],
+  "preferenceDefaults": { "apiBase": "https://media.example" }
+}

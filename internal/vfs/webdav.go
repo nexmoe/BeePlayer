@@ -56,11 +56,17 @@ func (d *WebDAV) Close() error     { d.client.CloseIdleConnections(); return nil
 const davProperties = `<?xml version="1.0"?><propfind xmlns="DAV:"><prop><displayname/><resourcetype/><getcontentlength/><getlastmodified/><getetag/></prop></propfind>`
 
 func (d *WebDAV) request(ctx context.Context, method string, u *url.URL, headers http.Header) (*http.Response, error) {
+	return d.send(ctx, method, u, headers, nil, 0)
+}
+
+func (d *WebDAV) send(ctx context.Context, method string, u *url.URL, headers http.Header, payload io.ReaderAt, size int64) (*http.Response, error) {
 	for redirects := 0; redirects < 10; redirects++ {
 		send := func(auth string) (*http.Response, error) {
 			var body io.Reader
 			if method == "PROPFIND" {
 				body = strings.NewReader(davProperties)
+			} else if payload != nil && size > 0 {
+				body = io.NewSectionReader(payload, 0, size)
 			}
 			req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 			if err != nil {
@@ -71,6 +77,9 @@ func (d *WebDAV) request(ctx context.Context, method string, u *url.URL, headers
 			}
 			if method == "PROPFIND" {
 				req.Header.Set("Content-Type", "application/xml; charset=utf-8")
+			}
+			if payload != nil {
+				req.ContentLength = size
 			}
 			if sameOrigin(u, d.base) {
 				switch {
@@ -108,7 +117,8 @@ func (d *WebDAV) request(ctx context.Context, method string, u *url.URL, headers
 			next, err := resp.Location()
 			resp.Body.Close()
 			if err != nil || next.User != nil || (next.Scheme != "http" && next.Scheme != "https") ||
-				(u.Scheme == "https" && next.Scheme != "https") {
+				(u.Scheme == "https" && next.Scheme != "https") ||
+				(payload != nil && (!sameOrigin(next, d.base) || next.RawQuery != "" || resp.StatusCode == 303)) {
 				return nil, errors.New("invalid WebDAV redirect")
 			}
 			u = next

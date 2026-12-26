@@ -1,0 +1,11 @@
+{
+  "name": "Bangumi metadata",
+  "identifier": "io.beeplayer.example.bangumi",
+  "version": "1.0.0",
+  "author": { "name": "BeePlayer" },
+  "entry": "main.js",
+  "beeplayerApiVersion": 1,
+  "permissions": ["beeplayer-scraper", "network-request"],
+  "allowedDomains": ["api.bgm.tv"],
+  "preferenceDefaults": { "apiBase": "https://api.bgm.tv" }
+}

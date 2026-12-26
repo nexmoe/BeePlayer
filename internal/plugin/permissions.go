@@ -6,11 +6,17 @@ import (
 )
 
 const (
-	PermissionNetwork      = "network-request"
-	PermissionFileSystem   = "file-system"
-	PermissionVideoOverlay = "video-overlay"
-	PermissionShowOSD      = "show-osd"
-	PermissionShowAlert    = "show-alert"
+	PermissionNetwork          = "network-request"
+	PermissionFileSystem       = "file-system"
+	PermissionVideoOverlay     = "video-overlay"
+	PermissionShowOSD          = "show-osd"
+	PermissionShowAlert        = "show-alert"
+	PermissionBeePlayerScraper = "beeplayer-scraper"
+	PermissionBeePlayerSource  = "beeplayer-source"
+	PermissionBeePlayerDanmaku = "beeplayer-danmaku"
+	PermissionBeePlayerLibrary = "beeplayer-library"
+
+	BeePlayerAPIVersion = 1
 )
 
 func (m Manifest) HasPermission(permission string) bool {

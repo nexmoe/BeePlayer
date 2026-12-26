@@ -268,3 +268,23 @@ func (s *S3) OpenRange(ctx context.Context, name string, offset, length int64) (
 	u, signed := s.object(name)
 	return httpRange(ctx, s.request(signed), u, offset, length)
 }
+
+// ListFresh bypasses the browsing cache when a consumer needs to observe
+// objects created by other clients, such as device sync snapshots.
+func (s *S3) ListFresh(ctx context.Context, name string) ([]Entry, error) {
+	name, err := CleanPath(name)
+	if err != nil {
+		return nil, err
+	}
+	return s.list(ctx, name)
+}
+
+// OpenPrivateRange reads through the bucket API rather than a configured public
+// media endpoint.
+func (s *S3) OpenPrivateRange(ctx context.Context, name string, offset, length int64) (ReadSeekCloser, int64, error) {
+	name, err := CleanPath(name)
+	if err != nil || name == "" {
+		return nil, 0, fs.ErrInvalid
+	}
+	return httpRange(ctx, s.request(true), appendURL(s.base, s.key(name)), offset, length)
+}

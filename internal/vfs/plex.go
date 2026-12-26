@@ -165,10 +165,11 @@ type plexMedia struct {
 }
 
 type plexItem struct {
-	RatingKey           string
-	Title, Type         string
-	Duration, UpdatedAt int64
-	Media               []plexMedia
+	RatingKey                                           string
+	Title, Type, GrandparentTitle, GrandparentRatingKey string
+	Index, ParentIndex, Year                            int
+	Duration, UpdatedAt                                 int64
+	Media                                               []plexMedia
 }
 
 type plexContainer struct {
@@ -204,7 +205,23 @@ func plexEntry(id string, item plexItem) Entry {
 			e.MediaKind = "audio"
 		}
 	}
-	e.Meta = map[string]string{"item_id": item.RatingKey, "type": item.Type}
+	e.Meta = map[string]string{"item_id": item.RatingKey, "type": item.Type, "series_title": item.GrandparentTitle, "series_id": item.GrandparentRatingKey}
+	if item.Type == "episode" {
+		e.Meta["episode"] = strconv.Itoa(item.Index)
+		e.Meta["season"] = strconv.Itoa(item.ParentIndex)
+	}
+	if item.Year != 0 {
+		e.Meta["year"] = strconv.Itoa(item.Year)
+	}
+	for _, media := range item.Media {
+		if len(media.Part) > 0 && media.Part[0].Size > 0 {
+			e.Size = media.Part[0].Size
+			break
+		}
+	}
+	if item.UpdatedAt == 0 {
+		e.ModTime = time.Time{}
+	}
 	return e
 }
 
@@ -438,7 +455,23 @@ func (p *Plex) Stat(ctx context.Context, name string) (Entry, error) {
 		if versionErr == nil && len(versions) > 0 {
 			e.Name = versions[0].Name
 		}
-		e.Meta = map[string]string{"item_id": item.RatingKey, "type": item.Type}
+		e.Meta = map[string]string{"item_id": item.RatingKey, "type": item.Type, "series_title": item.GrandparentTitle, "series_id": item.GrandparentRatingKey}
+		if item.Type == "episode" {
+			e.Meta["episode"] = strconv.Itoa(item.Index)
+			e.Meta["season"] = strconv.Itoa(item.ParentIndex)
+		}
+		if item.Year != 0 {
+			e.Meta["year"] = strconv.Itoa(item.Year)
+		}
+		for _, media := range item.Media {
+			if len(media.Part) > 0 && media.Part[0].Size > 0 {
+				e.Size = media.Part[0].Size
+				break
+			}
+		}
+		if item.UpdatedAt == 0 {
+			e.ModTime = time.Time{}
+		}
 		e.MediaKind = plexEntry(p.ID(), *item).MediaKind
 	}
 	return e, err

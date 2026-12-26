@@ -56,6 +56,9 @@ type jellyItem struct {
 	RunTimeTicks                                           int64
 	Size                                                   int64
 	DateModified                                           time.Time
+	IndexNumber, ParentIndexNumber                         *int
+	ProductionYear                                         int
+	SeriesName, SeriesID                                   string
 	MediaSources                                           []jellySource
 }
 
@@ -101,7 +104,16 @@ func (j *Jellyfin) itemEntry(item jellyItem) Entry {
 	e := entry(j.ID(), item.ID, directory, size, item.DateModified, "")
 	e.Name = item.Name
 	e.MediaKind = strings.ToLower(item.MediaType)
-	e.Meta = map[string]string{"item_id": item.ID, "type": item.Type}
+	e.Meta = map[string]string{"item_id": item.ID, "type": item.Type, "series_title": item.SeriesName, "series_id": item.SeriesID}
+	if item.IndexNumber != nil {
+		e.Meta["episode"] = strconv.Itoa(*item.IndexNumber)
+	}
+	if item.ParentIndexNumber != nil {
+		e.Meta["season"] = strconv.Itoa(*item.ParentIndexNumber)
+	}
+	if item.ProductionYear != 0 {
+		e.Meta["year"] = strconv.Itoa(item.ProductionYear)
+	}
 	return e
 }
 

@@ -194,7 +194,11 @@ func (m *Manager) Enable(id string) (err error) {
 			}
 		}
 	}()
-	if p.Manifest.GlobalEntry != "" {
+	globalEntry := p.Manifest.GlobalEntry
+	if p.Manifest.backendOnly() {
+		globalEntry = p.Manifest.Entry
+	}
+	if globalEntry != "" {
 		instance, e := m.newInstance(p, nil)
 		if e != nil {
 			return e
@@ -207,7 +211,7 @@ func (m *Manager) Enable(id string) (err error) {
 		}
 		p.global = instance
 		m.mu.Unlock()
-		if e = instance.RunEntry(p.Manifest.GlobalEntry); e != nil {
+		if e = instance.RunEntry(globalEntry); e != nil {
 			return e
 		}
 	}
@@ -296,6 +300,10 @@ func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {
 	if m.closed || p == nil || !p.Enabled || p.stopping {
 		m.mu.Unlock()
 		return errors.New("plugin unavailable")
+	}
+	if p.Manifest.backendOnly() {
+		m.mu.Unlock()
+		return nil
 	}
 	if p.players[label] != nil || p.starting[label] != 0 {
 		m.mu.Unlock()

@@ -1,0 +1,173 @@
+package plugin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"regexp"
+
+	"github.com/MoeForge/moejs"
+	"github.com/MoeForge/moejs/engine"
+)
+
+var extensionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+
+type extensionObject struct {
+	instance   *PluginInstance
+	object     moejs.Value
+	methods    map[string]moejs.Value
+	unregister func() error
+}
+
+func (i *PluginInstance) beePlayerAPI() map[string]any {
+	return map[string]any{
+		"scraper": map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerScraper, i.registerScraper)},
+		"source":  map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerSource, i.registerSource)},
+		"danmaku": map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerDanmaku, i.registerDanmaku)},
+		"library": map[string]any{"registerDetailSection": i.extensionRegistration(PermissionBeePlayerLibrary, i.registerDetailSection)},
+	}
+}
+
+func (i *PluginInstance) extensionRegistration(permission string, register func(*extensionObject, string) (func() error, error)) moejs.NativeFunc {
+	return func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+		if !i.opts.Manifest.HasPermission(permission) {
+			return moejs.Undefined(), fs.ErrPermission
+		}
+		if i.opts.Player != nil || i.opts.Label != "" {
+			return moejs.Undefined(), errors.New("BeePlayer providers belong to the global plugin instance")
+		}
+		object := moejs.Arg(args, 0)
+		if !object.IsObject() {
+			return moejs.Undefined(), fs.ErrInvalid
+		}
+		p := &extensionObject{instance: i, object: object, methods: make(map[string]moejs.Value)}
+		id, err := p.text("id")
+		if err != nil || !extensionID.MatchString(id) {
+			return moejs.Undefined(), fs.ErrInvalid
+		}
+		p.unregister, err = register(p, id)
+		if err == nil {
+			i.extensions = append(i.extensions, p)
+		}
+		return moejs.Undefined(), err
+	}
+}
+
+func (p *extensionObject) text(property string) (string, error) {
+	value, err := p.instance.rt.Get(p.object, property)
+	if err != nil {
+		return "", err
+	}
+	if !value.IsString() || value.String() == "" {
+		return "", fmt.Errorf("%s must be a nonempty string", property)
+	}
+	return value.String(), nil
+}
+
+func (p *extensionObject) method(name string, optional bool) error {
+	value, err := p.instance.rt.Get(p.object, name)
+	if err != nil {
+		return err
+	}
+	if optional && (value.IsNull() || value.IsUndefined()) {
+		return nil
+	}
+	if !engine.IsCallable(value) {
+		return fmt.Errorf("%s must be a function", name)
+	}
+	p.methods[name] = value
+	return nil
+}
+
+func (p *extensionObject) call(ctx context.Context, method string, input, output any) error {
+	i := p.instance
+	ctx, cancel := context.WithTimeout(ctx, i.extensionTimeout)
+	defer cancel()
+	// Copy JS results on the loop. Publishing decoded Go values through the
+	// channel keeps the caller's output untouched if cancellation wins.
+	type result struct {
+		data []byte
+		err  error
+	}
+	results := make(chan result, 1)
+	send := func(value result) {
+		select {
+		case results <- value:
+		default:
+		}
+	}
+	if !i.loop.RunOnLoop(func(rt *moejs.Runtime) {
+		if err := ctx.Err(); err != nil {
+			send(result{err: err})
+			return
+		}
+		fn, ok := p.methods[method]
+		if !ok {
+			send(result{err: fs.ErrNotExist})
+			return
+		}
+		arg, err := rt.FromGo(input)
+		if err != nil {
+			send(result{err: err})
+			return
+		}
+		value, err := rt.CallFunction(fn, p.object, arg)
+		if err != nil {
+			send(result{err: fmt.Errorf("plugin callback %s failed", method)})
+			return
+		}
+		resolve := func(value moejs.Value) {
+			if ctx.Err() != nil {
+				return
+			}
+			decoded, err := rt.ToGo(value)
+			if err != nil {
+				send(result{err: errors.New("invalid plugin result")})
+				return
+			}
+			data, err := json.Marshal(decoded)
+			if err != nil {
+				err = errors.New("invalid plugin result")
+			}
+			send(result{data: data, err: err})
+		}
+		if _, _, promise := moejs.PromiseResult(value); !promise {
+			resolve(value)
+			return
+		}
+		then, err := rt.Get(value, "then")
+		if err != nil {
+			send(result{err: errors.New("invalid plugin promise")})
+			return
+		}
+		okHandler := rt.Function("resolve", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			resolve(moejs.Arg(args, 0))
+			return moejs.Undefined(), nil
+		})
+		errHandler := rt.Function("reject", 1, func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
+			send(result{err: fmt.Errorf("plugin callback %s rejected", method)})
+			return moejs.Undefined(), nil
+		})
+		if _, err := rt.CallFunction(then, value, okHandler, errHandler); err != nil {
+			send(result{err: errors.New("invalid plugin promise")})
+		}
+	}) {
+		return fs.ErrClosed
+	}
+	select {
+	case result := <-results:
+		if result.err != nil {
+			return result.err
+		}
+		if err := json.Unmarshal(result.data, output); err != nil {
+			return fmt.Errorf("invalid result for plugin callback %s: %w", method, fs.ErrInvalid)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-i.closed:
+		return fs.ErrClosed
+	}
+}

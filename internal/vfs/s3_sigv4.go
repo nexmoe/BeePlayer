@@ -61,7 +61,11 @@ func signS3(req *http.Request, region, accessKey, secretKey, sessionToken string
 	now = now.UTC()
 	day, timestamp := now.Format("20060102"), now.Format("20060102T150405Z")
 	req.Header.Set("X-Amz-Date", timestamp)
-	req.Header.Set("X-Amz-Content-Sha256", emptySHA256)
+	payloadHash := req.Header.Get("X-Amz-Content-Sha256")
+	if payloadHash == "" {
+		payloadHash = emptySHA256
+	}
+	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	if sessionToken != "" {
 		req.Header.Set("X-Amz-Security-Token", sessionToken)
 	}
@@ -94,7 +98,7 @@ func signS3(req *http.Request, region, accessKey, secretKey, sessionToken string
 	if uri == "" {
 		uri = "/"
 	}
-	canonical := strings.Join([]string{req.Method, uri, awsQuery(req.URL.Query()), canonicalHeaders.String(), signed, emptySHA256}, "\n")
+	canonical := strings.Join([]string{req.Method, uri, awsQuery(req.URL.Query()), canonicalHeaders.String(), signed, payloadHash}, "\n")
 	digest := sha256.Sum256([]byte(canonical))
 	scope := day + "/" + region + "/s3/aws4_request"
 	toSign := "AWS4-HMAC-SHA256\n" + timestamp + "\n" + scope + "\n" + hex.EncodeToString(digest[:])

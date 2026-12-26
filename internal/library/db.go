@@ -74,9 +74,10 @@ type MediaItem struct {
 	Overview                                  string
 	Rating                                    float64
 	PosterKey, BackdropKey, ExternalIDsJSON   string
-	ScrapeLocked                              bool
+	ScrapeLocked, LocalTitle                  bool
 	AddedAt, UpdatedAt                        time.Time
 	PinyinFull, PinyinInitials                string
+	scrapePending                             bool
 }
 
 type Episode struct {
@@ -89,12 +90,15 @@ type Episode struct {
 
 type MediaFile struct {
 	ID, ItemID, EpisodeID, SourceID, Path string
+	DisplayName                           string
 	Size                                  int64
+	ModTime                               time.Time
 	ETag                                  string
 	DurationSec                           float64
 	CodecSummaryJSON                      string
 	IsLocalCopy                           bool
 	OriginFileID                          string
+	scanAssets                            string
 }
 
 type WatchProgress struct {
@@ -213,16 +217,17 @@ var sources = table[Source]{
 
 var items = table[MediaItem]{
 	name:    "media_items",
-	columns: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials"),
+	columns: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending"),
 	values: func(v MediaItem) []any {
-		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials}
+		full, initials, normalized, grams := itemIndex(v)
+		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials, normalized, grams, full, initials, v.LocalTitle, v.scrapePending}
 	},
 	decode: func(r []any) MediaItem {
 		return MediaItem{
 			ID: readText(r[0]), Kind: readText(r[1]), Title: readText(r[2]), OriginalTitle: readText(r[3]), SortTitle: readText(r[4]), Year: int(r[5].(int64)),
 			Overview: readText(r[6]), Rating: r[7].(float64), PosterKey: readText(r[8]), BackdropKey: readText(r[9]), ExternalIDsJSON: readText(r[10]),
 			ScrapeLocked: r[11].(int64) != 0, AddedAt: readTime(r[12].(int64)), UpdatedAt: readTime(r[13].(int64)),
-			PinyinFull: readText(r[14]), PinyinInitials: readText(r[15]),
+			PinyinFull: readText(r[14]), PinyinInitials: readText(r[15]), LocalTitle: r[20].(int64) != 0, scrapePending: r[21].(int64) != 0,
 		}
 	},
 }
@@ -240,16 +245,16 @@ var episodes = table[Episode]{
 
 var files = table[MediaFile]{
 	name:    "media_files",
-	columns: strings.Fields("id item_id episode_id source_id path size etag duration_sec codec_summary_json is_local_copy origin_file_id file_stem"),
+	columns: strings.Fields("id item_id episode_id source_id path size etag duration_sec codec_summary_json is_local_copy origin_file_id file_stem mtime_ns display_name scan_assets"),
 	values: func(v MediaFile) []any {
-		filename := path.Base(filepath.ToSlash(v.Path))
+		filename := firstText(v.DisplayName, path.Base(filepath.ToSlash(v.Path)))
 		stem := strings.TrimSuffix(filename, path.Ext(filename))
-		return []any{v.ID, nullable(v.ItemID), nullable(v.EpisodeID), v.SourceID, v.Path, v.Size, v.ETag, v.DurationSec, v.CodecSummaryJSON, v.IsLocalCopy, nullable(v.OriginFileID), stem}
+		return []any{v.ID, nullable(v.ItemID), nullable(v.EpisodeID), v.SourceID, v.Path, v.Size, v.ETag, v.DurationSec, v.CodecSummaryJSON, v.IsLocalCopy, nullable(v.OriginFileID), stem, mtimeValue(v.ModTime), v.DisplayName, v.scanAssets}
 	},
 	decode: func(r []any) MediaFile {
 		return MediaFile{
 			ID: readText(r[0]), ItemID: readText(r[1]), EpisodeID: readText(r[2]), SourceID: readText(r[3]), Path: readText(r[4]),
-			Size: r[5].(int64), ETag: readText(r[6]), DurationSec: r[7].(float64), CodecSummaryJSON: readText(r[8]), IsLocalCopy: r[9].(int64) != 0, OriginFileID: readText(r[10]),
+			Size: r[5].(int64), ETag: readText(r[6]), DurationSec: r[7].(float64), CodecSummaryJSON: readText(r[8]), IsLocalCopy: r[9].(int64) != 0, OriginFileID: readText(r[10]), ModTime: readMtime(r[12].(int64)), DisplayName: readText(r[13]), scanAssets: readText(r[14]),
 		}
 	},
 }
@@ -298,7 +303,20 @@ func (d *DB) PutSource(ctx context.Context, v Source) error {
 	if err := validateSourceConfig(v.ConfigJSON); err != nil {
 		return err
 	}
-	return sources.put(ctx, d, v)
+	return d.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		record := SyncRecord{Kind: SyncSource, Key: v.ID, UpdatedAt: timeValue(v.UpdatedAt)}
+		if err := nextSyncStamp(tx, &record); err != nil {
+			return err
+		}
+		v.UpdatedAt = readTime(record.UpdatedAt)
+		if _, err := tx.Execute(sources.upsert(), sources.values(v)...); err != nil {
+			return err
+		}
+		if _, err := tx.Execute("UPDATE sources SET sync_rev=? WHERE id=?", record.SyncRev, v.ID); err != nil {
+			return err
+		}
+		return clearTombstone(tx, SyncSource, v.ID)
+	})
 }
 
 func (d *DB) GetSource(ctx context.Context, id string) (Source, error) {
@@ -307,7 +325,9 @@ func (d *DB) GetSource(ctx context.Context, id string) (Source, error) {
 func (d *DB) ListSources(ctx context.Context) ([]Source, error) {
 	return sources.list(ctx, d, "ORDER BY name,id")
 }
-func (d *DB) DeleteSource(ctx context.Context, id string) error { return sources.remove(ctx, d, id) }
+func (d *DB) DeleteSource(ctx context.Context, id string) error {
+	return d.deleteSyncable(ctx, SyncSource, id)
+}
 
 func (d *DB) PutMediaItem(ctx context.Context, v MediaItem) error { return items.put(ctx, d, v) }
 func (d *DB) GetMediaItem(ctx context.Context, id string) (MediaItem, error) {
@@ -350,10 +370,17 @@ func (d *DB) ListLocalCopies(ctx context.Context, originID string) ([]MediaFile,
 func (d *DB) DeleteMediaFile(ctx context.Context, id string) error { return files.remove(ctx, d, id) }
 
 func (d *DB) PutWatchProgress(ctx context.Context, v WatchProgress) error {
-	if v.UpdatedAt.IsZero() {
-		v.UpdatedAt = time.Now()
-	}
-	return progress.put(ctx, d, v)
+	return d.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		record := watchRecord(v)
+		if err := nextSyncStamp(tx, &record); err != nil {
+			return err
+		}
+		record, err := record.canonical()
+		if err != nil {
+			return err
+		}
+		return applyLiveSync(tx, record)
+	})
 }
 func (d *DB) GetWatchProgress(ctx context.Context, key string) (WatchProgress, error) {
 	return progress.get(ctx, d, key)
@@ -362,7 +389,7 @@ func (d *DB) ListWatchProgress(ctx context.Context) ([]WatchProgress, error) {
 	return progress.list(ctx, d, "ORDER BY last_played_at DESC,media_key")
 }
 func (d *DB) DeleteWatchProgress(ctx context.Context, key string) error {
-	return progress.remove(ctx, d, key)
+	return d.deleteSyncable(ctx, SyncWatch, key)
 }
 
 func (d *DB) PutDownload(ctx context.Context, v Download) error { return downloads.put(ctx, d, v) }
@@ -417,7 +444,33 @@ func (d *DB) RemoveDownloadCopy(ctx context.Context, id, copyID string) error {
 func (d *DB) RebuildFTS(ctx context.Context) error {
 	_, err := d.db.Transaction(ctx, []sqlite.Statement{
 		{SQL: "DELETE FROM media_fts"},
-		{SQL: "INSERT INTO media_fts SELECT * FROM media_fts_rows"},
+		{SQL: "INSERT INTO media_fts(rowid,item_id,title,original_title,pinyin_full,pinyin_initials,year,file_stem,normalized,grams) SELECT * FROM media_fts_rows"},
 	})
 	return err
+}
+
+func mtimeValue(value time.Time) int64 {
+	if value.IsZero() {
+		return 0
+	}
+	return value.UnixNano()
+}
+
+func readMtime(value int64) time.Time {
+	if value == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, value).UTC()
+}
+
+func txGet[T any](tx *sqlite.Tx, t table[T], suffix string, args ...any) (T, error) {
+	var zero T
+	rows, err := tx.Query("SELECT "+strings.Join(t.columns, ",")+" FROM "+t.name+" "+suffix, args...)
+	if err != nil {
+		return zero, err
+	}
+	if len(rows.Values) == 0 {
+		return zero, fs.ErrNotExist
+	}
+	return t.decode(rows.Values[0]), nil
 }

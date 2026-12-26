@@ -18,6 +18,13 @@ type MountedSidecar struct {
 }
 
 func FindSidecars(ctx context.Context, p Provider, mediaPath string) ([]Sidecar, error) {
+	if plugin, ok := p.(*PluginSource); ok && plugin.opts.GetSubtitles != nil {
+		remote, err := plugin.GetSubtitles(ctx, mediaPath)
+		if err != nil {
+			return nil, err
+		}
+		return remoteSidecars(p.ID(), remote), nil
+	}
 	if server, ok := p.(MediaServerProvider); ok {
 		parts, err := splitMediaPath(mediaPath)
 		if err != nil || len(parts) == 0 {
@@ -31,12 +38,7 @@ func FindSidecars(ctx context.Context, p Provider, mediaPath string) ([]Sidecar,
 		if err != nil {
 			return nil, err
 		}
-		out := make([]Sidecar, 0, len(remote))
-		for _, sub := range remote {
-			out = append(out, Sidecar{Entry: Entry{SourceID: p.ID(), Path: sub.Path, Name: sub.Name, Size: -1, MediaKind: "subtitle"},
-				Language: sub.Language, Forced: sub.Forced, Default: sub.Default})
-		}
-		return out, nil
+		return remoteSidecars(p.ID(), remote), nil
 	}
 	clean, err := CleanPath(mediaPath)
 	if err != nil {
@@ -106,4 +108,13 @@ func (g *Gateway) OpenSidecars(ctx context.Context, p Provider, name string) ([]
 		out = append(out, MountedSidecar{row, s})
 	}
 	return out, nil
+}
+
+func remoteSidecars(source string, remote []RemoteSubtitle) []Sidecar {
+	out := make([]Sidecar, 0, len(remote))
+	for _, sub := range remote {
+		out = append(out, Sidecar{Entry: Entry{SourceID: source, Path: sub.Path, Name: sub.Name, Size: -1, MediaKind: "subtitle"},
+			Language: sub.Language, Forced: sub.Forced, Default: sub.Default})
+	}
+	return out
 }

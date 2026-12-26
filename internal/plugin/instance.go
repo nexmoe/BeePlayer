@@ -25,6 +25,10 @@ type InstanceOptions struct {
 	Input           InputHost
 	Menu            MenuHost
 	Subtitle        SubtitleHost
+	Scraper         ScraperHost
+	Source          SourceHost
+	Danmaku         DanmakuHost
+	Library         LibraryHost
 	Utility         UIUtilityHost
 	Global          GlobalHost
 	Overlay         OverlayHost
@@ -90,6 +94,8 @@ type PluginInstance struct {
 	nextLogSubscriber  uint64
 	unsubscribe        func()
 	workers            sync.WaitGroup
+	extensions         []*extensionObject
+	extensionTimeout   time.Duration
 }
 
 func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
@@ -121,6 +127,7 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 	if opts.TaskTimeout <= 0 {
 		opts.TaskTimeout = 10 * time.Second
 	}
+	i.extensionTimeout = opts.TaskTimeout
 	rt := moejs.NewRuntime(moejs.Options{MutableIntrinsics: opts.MutableBuiltins, MemoryLimit: opts.MemoryLimit, Importer: &moejs.Importer{Resolve: i.resolveESM}})
 	i.rt = rt
 	loop, err := eventloop.New(rt, eventloop.Options{TaskTimeout: opts.TaskTimeout, OnError: func(err error) { i.log("error", err.Error()) }})
@@ -156,6 +163,15 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 		root.Close()
 		return nil, err
 	}
+	if opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersion {
+		if err = rt.SetGlobal("beeplayer", i.beePlayerAPI()); err != nil {
+			cancel()
+			i.web.Close()
+			loop.Terminate()
+			root.Close()
+			return nil, err
+		}
+	}
 	if err = rt.SetGlobal("require", moejs.NativeFunc(i.require)); err != nil {
 		cancel()
 		i.web.Close()
@@ -164,6 +180,12 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 		return nil, err
 	}
 	rt.AddLiveRoots(func(add func(moejs.Value)) {
+		for _, extension := range i.extensions {
+			add(extension.object)
+			for _, callback := range extension.methods {
+				add(callback)
+			}
+		}
 		for _, v := range i.messages {
 			add(v)
 		}
@@ -291,6 +313,9 @@ func (i *PluginInstance) Close() error {
 		i.web.Close()
 		i.release(nil)
 		i.loop.Terminate()
+		for _, extension := range i.extensions {
+			err = errors.Join(err, extension.unregister())
+		}
 		if i.wsServer != nil {
 			i.wsServer.stop()
 		}

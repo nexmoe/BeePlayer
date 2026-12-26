@@ -1,0 +1,113 @@
+package library
+
+import (
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
+)
+
+type ParsedFilename struct {
+	Title, TMDBID   string
+	Year            int
+	Season, Episode int
+	IsEpisode       bool
+}
+
+var (
+	tmdbTag         = regexp.MustCompile(`(?i)\{tmdb-(\d+)\}|\[tmdbid=(\d+)\]`)
+	yearTag         = regexp.MustCompile(`(?:^|[ ._\[(\-])((?:18|19|20|21)\d{2})(?:$|[ ._\])\-])`)
+	episodeMarker   = regexp.MustCompile(`(?i)(?:^|[ ._\[(\-])(?:s\d+[ ._-]*e\d+|\d+x\d+|(?:ep(?:isode)?|e|ch(?:apter)?)[ ._-]*\d+)|第[0-9零〇一二两兩三四五六七八九十百千]+[集話话]`)
+	seasonFolder    = regexp.MustCompile(`(?i)^(?:season[ ._-]*|s)(\d{1,3})$|^第([0-9零〇一二两兩三四五六七八九十百千]+)[季部]$`)
+	numberedStem    = regexp.MustCompile(`(?i)^\s*(\d{1,3})(?:v\d+)?(?:$|[ ._\-])`)
+	releaseSuffix   = regexp.MustCompile(`(?i)(?:^|[ ._\[(\-])(?:\d{3,4}[pi]|4k|uhd|hdr10\+?|dolby[ ._-]*vision|web[ ._-]*dl|bluray|blu[ ._-]*ray|x26[45]|hevc|remux)(?:$|[ ._\])\-])`)
+	releaseBrackets = regexp.MustCompile(`\[[^\]]*\]`)
+)
+
+func titleFromStem(name string) (string, int) {
+	name = tmdbTag.ReplaceAllString(name, "")
+	if p := releaseSuffix.FindStringIndex(name); p != nil && p[0] > 0 {
+		name = name[:p[0]]
+	}
+	year := 0
+	if p := yearTag.FindAllStringSubmatchIndex(name, -1); len(p) > 0 {
+		last := p[len(p)-1]
+		if last[0] > 0 {
+			year, _ = strconv.Atoi(name[last[2]:last[3]])
+			name = name[:last[0]]
+		}
+	}
+	name = releaseBrackets.ReplaceAllString(name, " ")
+	name = strings.NewReplacer(".", " ", "_", " ").Replace(name)
+	return strings.Trim(strings.Join(strings.Fields(name), " "), "-–— "), year
+}
+
+func ParseFilename(filename string) ParsedFilename {
+	filename = strings.ReplaceAll(filename, "\\", "/")
+	base := path.Base(filename)
+	ext := path.Ext(base)
+	if videoExtension(ext) {
+		base = strings.TrimSuffix(base, ext)
+	}
+	parsed := ParsedFilename{}
+	for _, component := range strings.Split(filename, "/") {
+		if id := tmdbTag.FindStringSubmatch(component); id != nil {
+			parsed.TMDBID = id[1] + id[2]
+		}
+	}
+	stem := tmdbTag.ReplaceAllString(base, "")
+	dir := path.Dir(filename)
+	season, inSeason := seasonNumber(path.Base(dir))
+	if inSeason {
+		dir = path.Dir(dir)
+	}
+	if tagged, ok := subtitle.ExplicitEpisode(stem + ".mkv"); ok {
+		parsed.IsEpisode, parsed.Episode = true, tagged.Episode
+		if tagged.HasSeason {
+			season, inSeason = tagged.Season, true
+		}
+		if marker := episodeMarker.FindStringIndex(stem); marker != nil {
+			stem = stem[:marker[0]]
+		}
+	} else if inSeason {
+		if match := numberedStem.FindStringSubmatch(stem); match != nil {
+			parsed.IsEpisode = true
+			parsed.Episode, _ = strconv.Atoi(match[1])
+			stem = ""
+		}
+	}
+	parsed.Title, parsed.Year = titleFromStem(stem)
+	if parsed.IsEpisode {
+		if !inSeason {
+			season = 1
+		}
+		parsed.Season = season
+		if dir != "." && dir != "/" {
+			if title, year := titleFromStem(path.Base(dir)); title != "" {
+				parsed.Title, parsed.Year = title, year
+			}
+		}
+	}
+	if parsed.Title == "" {
+		parsed.Title, _ = titleFromStem(base)
+	}
+	return parsed
+}
+
+func seasonNumber(name string) (int, bool) {
+	match := seasonFolder.FindStringSubmatch(name)
+	if match == nil {
+		return 0, false
+	}
+	return subtitle.ChineseNumber(match[1] + match[2]), true
+}
+
+func videoExtension(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".mkv", ".mp4", ".avi", ".m4v", ".mov", ".3gp", ".ts", ".mts", ".m2ts", ".wmv", ".flv", ".f4v", ".asf", ".webm", ".rm", ".rmvb", ".qt", ".dv", ".mpg", ".mpeg", ".mxf", ".vob", ".ogv", ".ogm", ".iso":
+		return true
+	}
+	return false
+}

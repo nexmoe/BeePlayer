@@ -1,0 +1,158 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"strings"
+	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/vfs"
+)
+
+// Service is constructed by the library UI path, so playback can open files
+// without opening the database or starting scans.
+type Service struct {
+	DB          *DB
+	Scanner     *Scanner
+	Scrapers    *ScraperRegistry
+	ScrapeQueue *ScrapeQueue
+	Artwork     *ArtworkCache
+	Sources     *vfs.Registry
+}
+
+func NewService(db *DB, sources *vfs.Registry, scrapers *ScraperRegistry, artwork *ArtworkCache, options ScrapeQueueOptions) *Service {
+	if sources == nil {
+		sources = &vfs.Registry{}
+	}
+	if scrapers == nil {
+		scrapers = &ScraperRegistry{}
+	}
+	return &Service{DB: db, Scanner: &Scanner{DB: db}, Scrapers: scrapers,
+		ScrapeQueue: NewScrapeQueue(db, scrapers, options), Artwork: artwork, Sources: sources}
+}
+
+func (s *Service) Scan(ctx context.Context, sourceID, root string, notify func(ScanProgress)) (ScanResult, error) {
+	source, ok := s.Sources.Get(sourceID)
+	if !ok {
+		return ScanResult{}, fs.ErrNotExist
+	}
+	result, err := s.Scanner.Scan(ctx, source, root, notify)
+	if ctx.Err() == nil && len(s.Scrapers.List()) != 0 {
+		pending, queryErr := s.DB.pendingScrapes(ctx, sourceID)
+		if queryErr != nil {
+			return result, errors.Join(err, queryErr)
+		}
+		err = errors.Join(err, s.ScrapeQueue.Run(ctx, pending...))
+	}
+	return result, err
+}
+
+func (s *Service) Search(ctx context.Context, query string, limit int) ([]SearchResult, error) {
+	return s.DB.Search(ctx, query, limit)
+}
+
+func (s *Service) Rematch(ctx context.Context, itemID, providerID, externalID string, lock bool) error {
+	return s.ScrapeQueue.Rematch(ctx, itemID, providerID, externalID, lock)
+}
+
+func (s *Service) SetScrapeLocked(ctx context.Context, itemID string, locked bool) error {
+	_, err := s.DB.db.Execute(ctx, "UPDATE media_items SET scrape_locked=?,updated_at=? WHERE id=?", locked, time.Now().UnixMicro(), itemID)
+	return err
+}
+
+type PlaybackEntry struct {
+	Item     MediaItem
+	Episode  *Episode
+	File     *MediaFile
+	Progress WatchProgress
+}
+
+func playbackLimit(limit int) int {
+	if limit <= 0 {
+		return 50
+	}
+	return min(limit, 200)
+}
+
+// ContinueWatching includes existing history rows even if the file has not
+// been scanned into the library yet.
+func (s *Service) ContinueWatching(ctx context.Context, limit int) ([]PlaybackEntry, error) {
+	rows, err := progress.list(ctx, s.DB, "WHERE watched=0 AND position_sec>0 ORDER BY last_played_at DESC,media_key LIMIT ?", playbackLimit(limit))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PlaybackEntry, 0, len(rows))
+	for _, row := range rows {
+		entry := PlaybackEntry{Progress: row}
+		file, err := s.DB.GetMediaFile(ctx, row.MediaKey)
+		if err == nil {
+			entry.File = &file
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if file.EpisodeID != "" || file.ID == "" {
+			episode, err := s.DB.GetEpisode(ctx, firstText(file.EpisodeID, row.MediaKey))
+			if err == nil {
+				entry.Episode = &episode
+				file.ItemID = episode.SeriesID
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+		}
+		entry.Item, err = s.DB.GetMediaItem(ctx, firstText(file.ItemID, row.MediaKey))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+// NextUp resolves the next available unwatched episode after the highest
+// watched episode of each series, ranked by the series' last watch time.
+func (s *Service) NextUp(ctx context.Context, limit int) ([]PlaybackEntry, error) {
+	const watched = `WITH watched AS (
+		SELECT e.id,e.series_id,e.season_num,e.episode_num,max(w.last_played_at) AS played
+		FROM watch_progress w JOIN episodes e ON e.id=w.media_key OR e.id=(SELECT episode_id FROM media_files WHERE id=w.media_key)
+		WHERE w.watched=1 GROUP BY e.id
+	), ranked AS (
+		SELECT *,row_number() OVER (PARTITION BY series_id ORDER BY season_num DESC,episode_num DESC) AS latest,
+			max(played) OVER (PARTITION BY series_id) AS recency FROM watched
+	), next AS (
+		SELECT ranked.series_id,ranked.recency,(SELECT e.id FROM episodes e WHERE e.series_id=ranked.series_id
+			AND (e.season_num,e.episode_num)>(ranked.season_num,ranked.episode_num)
+			AND EXISTS (SELECT 1 FROM media_files f WHERE f.episode_id=e.id)
+			ORDER BY e.season_num,e.episode_num LIMIT 1) AS episode_id FROM ranked WHERE latest=1
+	)`
+	query := watched + " SELECT i." + strings.Join(items.columns, ",i.") + ",e." + strings.Join(episodes.columns, ",e.") + ",f." + strings.Join(files.columns, ",f.") + `
+		FROM next JOIN episodes e ON e.id=next.episode_id JOIN media_items i ON i.id=next.series_id
+		JOIN media_files f ON f.id=(SELECT id FROM media_files WHERE episode_id=e.id ORDER BY is_local_copy DESC,id LIMIT 1)
+		ORDER BY next.recency DESC,i.id LIMIT ?`
+	rows, err := s.DB.db.Query(ctx, query, playbackLimit(limit))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PlaybackEntry, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		episode := episodes.decode(row[len(items.columns):])
+		file := files.decode(row[len(items.columns)+len(episodes.columns):])
+		out = append(out, PlaybackEntry{Item: items.decode(row), Episode: &episode, File: &file})
+	}
+	return out, nil
+}
+
+func (d *DB) pendingScrapes(ctx context.Context, source string) ([]string, error) {
+	rows, err := d.db.Query(ctx, `SELECT i.id FROM media_items i WHERE i.scrape_pending=1 AND i.scrape_locked=0
+		AND EXISTS (SELECT 1 FROM media_files f WHERE f.source_id=? AND
+			(f.item_id=i.id OR f.episode_id IN (SELECT e.id FROM episodes e WHERE e.series_id=i.id)))
+		ORDER BY i.id`, source)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(rows.Values))
+	for _, row := range rows.Values {
+		ids = append(ids, readText(row[0]))
+	}
+	return ids, nil
+}

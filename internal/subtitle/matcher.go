@@ -17,7 +17,7 @@ var (
 	seasonEpisode   = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])s([0-9]{1,3})[ ._\-]*e([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9])`)
 	crossEpisode    = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])([0-9]{1,3})x([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9a-z])`)
 	explicitEpisode = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])(?:ep(?:isode)?|e|ch(?:apter)?)[ ._\-]*([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9a-z])`)
-	chineseEpisode  = regexp.MustCompile(`第([0-9零〇一二两三四五六七八九十百千]+)[集話话]`)
+	chineseEpisode  = regexp.MustCompile(`第([0-9零〇一二两兩三四五六七八九十百千]+)[集話话]`)
 	bareEpisode     = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])([0-9]{1,4})(?:v[0-9]+)?(?:$|[^0-9a-z])`)
 	releaseTag      = regexp.MustCompile(`\[[^\]]*\]`)
 )
@@ -237,7 +237,15 @@ type episode struct {
 	tail  string
 }
 
-func parseEpisode(p string) episode {
+// ExplicitEpisode parses a season/episode or a labeled episode from a filename.
+func ExplicitEpisode(p string) (EpisodeFile, bool) {
+	e := parseEpisodeName(p, false).EpisodeFile
+	return e, e.Numbered
+}
+
+func parseEpisode(p string) episode { return parseEpisodeName(p, true) }
+
+func parseEpisodeName(p string, allowBare bool) episode {
 	name := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
 	title := cleanTitle(name)
 	found := episode{EpisodeFile: EpisodeFile{Path: p, Prefix: title}, title: title}
@@ -249,7 +257,7 @@ func parseEpisode(p string) episode {
 		part := name[match[2]:match[3]]
 		number, err := strconv.Atoi(part)
 		if re == chineseEpisode && err != nil {
-			number = chineseNumber(part)
+			number = ChineseNumber(part)
 		}
 		end := match[3]
 		if len(match) == 6 {
@@ -259,6 +267,9 @@ func parseEpisode(p string) episode {
 		}
 		found.Prefix, found.Numbered = cleanTitle(name[:match[0]]), true
 		found.Episode, found.tail = number, name[end:]
+		return found
+	}
+	if !allowBare {
 		return found
 	}
 	// Use the last standalone number after a title. Earlier numbers can be
@@ -285,16 +296,19 @@ func parseEpisode(p string) episode {
 	return found
 }
 
-func chineseNumber(raw string) int {
+// ChineseNumber converts a sequence of Chinese or decimal numerals.
+func ChineseNumber(raw string) int {
 	digits := []rune("零一二三四五六七八九")
 	total, pending := 0, 0
 	for _, r := range raw {
-		switch r {
-		case '〇':
+		switch {
+		case r >= '0' && r <= '9':
+			pending = pending*10 + int(r-'0')
+		case r == '〇':
 			pending *= 10
-		case '两':
+		case r == '两' || r == '兩':
 			pending = pending*10 + 2
-		case '十', '百', '千':
+		case r == '十' || r == '百' || r == '千':
 			unit := 10
 			if r == '百' {
 				unit = 100

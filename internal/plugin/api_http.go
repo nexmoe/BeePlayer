@@ -156,6 +156,13 @@ func (i *PluginInstance) newHTTPClient() *http.Client {
 			if len(via) >= 10 || !i.opts.Manifest.AllowsNetwork(r.URL.String()) {
 				return fmt.Errorf("redirect not permitted")
 			}
+			if i.opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersion &&
+				(r.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(r.URL.Host, via[0].URL.Host)) {
+				if via[0].URL.Scheme == "https" && r.URL.Scheme != "https" {
+					return fmt.Errorf("redirect downgraded HTTPS")
+				}
+				clear(r.Header)
+			}
 			return nil
 		},
 	}

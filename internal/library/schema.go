@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 var schema = []string{
 	`CREATE TABLE sources (
@@ -82,23 +82,24 @@ func migrateSchema(ctx context.Context, database *sqlite.DB) error {
 			return err
 		}
 		version := rows.Values[0][0].(int64)
-		switch version {
-		case schemaVersion:
-			return nil
-		case 0:
+		if version > schemaVersion {
+			return fmt.Errorf("unsupported media library schema version %d", version)
+		}
+		if version == 0 {
 			for _, query := range schema {
 				if _, err := tx.Execute(query); err != nil {
 					return err
 				}
 			}
-			if err := createFTSTriggers(tx); err != nil {
+		}
+		if version < 2 {
+			if err := migrateLibraryIndex(tx); err != nil {
 				return err
 			}
 			_, err := tx.Execute(`INSERT INTO schema_versions VALUES (?)`, schemaVersion)
 			return err
-		default:
-			return fmt.Errorf("unsupported media library schema version %d", version)
 		}
+		return nil
 	})
 }
 
@@ -120,14 +121,84 @@ func createFTSTriggers(tx *sqlite.Tx) error {
 				}
 				refs += fmt.Sprintf(table.affected, row)
 			}
+			operation := action.op
+			if table.table == "media_items" && operation == "UPDATE" {
+				operation += " OF id,title,original_title,derived_pinyin,derived_initials,year,normalized,grams"
+			}
 			sql := fmt.Sprintf(`CREATE TRIGGER fts_%s_%s AFTER %s ON %s BEGIN
-				DELETE FROM media_fts WHERE item_id IN (%s);
-				INSERT INTO media_fts SELECT * FROM media_fts_rows WHERE item_id IN (%s);
-			END`, table.table, action.op, action.op, table.table, refs, refs)
+				DELETE FROM media_fts WHERE rowid IN (SELECT rowid FROM media_items WHERE id IN (%s));
+				INSERT INTO media_fts(rowid,item_id,title,original_title,pinyin_full,pinyin_initials,year,file_stem,normalized,grams)
+				SELECT * FROM media_fts_rows WHERE item_id IN (%s);
+			END`, table.table, action.op, operation, table.table, refs, refs)
+			if table.table == "media_items" && action.op == "DELETE" {
+				sql = `CREATE TRIGGER fts_media_items_DELETE AFTER DELETE ON media_items BEGIN
+					DELETE FROM media_fts WHERE rowid=OLD.rowid; END`
+			}
 			if _, err := tx.Execute(sql); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func migrateLibraryIndex(tx *sqlite.Tx) error {
+	for _, table := range []string{"media_items", "episodes", "media_files"} {
+		for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
+			if _, err := tx.Execute("DROP TRIGGER IF EXISTS fts_" + table + "_" + op); err != nil {
+				return err
+			}
+		}
+	}
+	for _, stmt := range []string{
+		`DROP VIEW media_fts_rows`,
+		`DROP TABLE media_fts`,
+		`ALTER TABLE media_files ADD COLUMN mtime_ns INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE media_files ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE media_files ADD COLUMN scan_assets TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE media_items ADD COLUMN local_title INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE media_items ADD COLUMN scrape_pending INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE media_items ADD COLUMN normalized TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE media_items ADD COLUMN grams TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE media_items ADD COLUMN derived_pinyin TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE media_items ADD COLUMN derived_initials TEXT NOT NULL DEFAULT ''`,
+		`CREATE VIRTUAL TABLE media_fts USING fts5(item_id UNINDEXED, title, original_title,
+			pinyin_full, pinyin_initials, year, file_stem, normalized, grams, prefix='2 3 4')`,
+		`CREATE VIEW media_fts_rows AS
+			SELECT i.rowid, i.id AS item_id, i.title, i.original_title, i.derived_pinyin,
+			i.derived_initials, i.year, COALESCE((
+				SELECT group_concat(f.file_stem,' ') FROM media_files f WHERE f.item_id=i.id OR f.episode_id IN
+				(SELECT e.id FROM episodes e WHERE e.series_id=i.id)
+			),'') AS file_stem, i.normalized, i.grams FROM media_items i`,
+		`CREATE TABLE favorites (media_key TEXT PRIMARY KEY NOT NULL, updated_at INTEGER NOT NULL, sync_rev INTEGER NOT NULL)`,
+		`ALTER TABLE sources ADD COLUMN sync_rev INTEGER NOT NULL DEFAULT 0`,
+		`CREATE TABLE sync_tombstones (
+			kind TEXT NOT NULL, key TEXT NOT NULL, updated_at INTEGER NOT NULL, sync_rev INTEGER NOT NULL,
+			PRIMARY KEY(kind,key)
+		)`,
+	} {
+		if _, err := tx.Execute(stmt); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query("SELECT " + strings.Join(items.columns, ",") + " FROM media_items")
+	if err != nil {
+		return err
+	}
+	for _, row := range rows.Values {
+		item := items.decode(row)
+		full, initials, normalized, grams := itemIndex(item)
+		if _, err := tx.Execute(`UPDATE media_items SET normalized=?,grams=?,derived_pinyin=?,derived_initials=? WHERE id=?`,
+			normalized, grams, full, initials, item.ID); err != nil {
+			return err
+		}
+	}
+	if err := migrateLegacySyncKeys(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Execute(`INSERT INTO media_fts(rowid,item_id,title,original_title,pinyin_full,pinyin_initials,year,file_stem,normalized,grams)
+		SELECT * FROM media_fts_rows`); err != nil {
+		return err
+	}
+	return createFTSTriggers(tx)
 }

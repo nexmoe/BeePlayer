@@ -1,0 +1,11 @@
+{
+  "name": "TVmaze metadata",
+  "identifier": "io.beeplayer.example.tvmaze",
+  "version": "1.0.0",
+  "author": { "name": "BeePlayer" },
+  "entry": "main.js",
+  "beeplayerApiVersion": 1,
+  "permissions": ["beeplayer-scraper", "network-request"],
+  "allowedDomains": ["api.tvmaze.com", "static.tvmaze.com"],
+  "preferenceDefaults": { "apiBase": "https://api.tvmaze.com" }
+}
