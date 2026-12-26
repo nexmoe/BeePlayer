@@ -363,17 +363,18 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 			}
 
 			// Source metadata + breadcrumb + management bar
-			studio.StudioCard("Browser Breadcrumb Bar", colors, s.Padding(10, 14), func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			studio.StudioCard("Browser Breadcrumb Bar", colors, s.Padding(10, studio.CardPadX), func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8)).Children(func() {
 					// Breadcrumb trail
-					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(4)).Children(func() {
 						ui.ButtonBase().
 							Label("Breadcrumb Root "+src.Name).
 							OnClick(func() { w.openSourceDir(src.ID, "") }).
 							Style(
-								s.Padding(3, 8),
+								s.Padding(3, 8, 3, 0),
 								s.Radius(6),
 								s.Align(s.Center),
+								s.Justify(s.Start),
 								s.Gap(6),
 								s.Cursor(s.CursorPointer),
 								ui.Animate(studio.RowTransition),
@@ -386,7 +387,7 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 								}),
 							).Children(func() {
 							sourceLayeredIcon(src.Kind, 16, nil)
-							ui.Text(src.Name).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.SingleLine(true))
+							ui.Text(src.Name).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.SingleLine(true), s.TextAlign(s.Start))
 						})
 
 						for _, seg := range BreadcrumbSegments(w.browserPath.Get()) {
@@ -399,6 +400,8 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 								Style(
 									s.Padding(3, 7),
 									s.Radius(6),
+									s.Align(s.Center),
+									s.Justify(s.Start),
 									s.Cursor(s.CursorPointer),
 									ui.Animate(studio.RowTransition),
 									s.Dynamic(func() s.Attr {
@@ -409,7 +412,7 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 										)
 									}),
 								).Children(func() {
-								ui.Text(lbl).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true))
+								ui.Text(lbl).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true), s.TextAlign(s.Start))
 							})
 						}
 					})
@@ -418,7 +421,7 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 					ui.ButtonBase().
 						Label(i18n.T("welcome.sources.editBtn")).
 						OnClick(func() { w.openEditSourceModal(src) }).
-						Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9)).
+						Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
 						Children(func() {
 							ui.Text(i18n.T("welcome.sources.editBtn")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
 						})
@@ -431,17 +434,23 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 							w.SelectNav(NavHome)
 							w.Refresh()
 						}).
-						Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9)).
+						Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
 						Children(func() {
 							ui.Text(i18n.T("welcome.sources.removeBtn")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
 						})
 				})
 			})
 
+			if src.Status == SourceScanning && src.ScanProgress != nil {
+				w.renderProgressBanner("Browser Scan Progress Banner", "", *src.ScanProgress, colors)
+			}
+
 			if errStr := w.browserError.Get(); errStr != "" {
-				studio.StudioCard("Browser Error Card", colors, s.Padding(16, 18), func() {
+				studio.StudioCard("Browser Error Card", colors, s.Padding(16, studio.CardPadX), func() {
 					ui.Text(errStr).Style(
+						s.Width(s.Fill),
 						s.FontSize(12.5),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().Danger) }),
 					)
 				})
@@ -468,33 +477,45 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 					s.Width(s.Fill),
 					s.Padding(8, studio.CardPadX),
 					s.Align(s.Center),
+					s.Justify(s.Start),
 					s.Gap(12),
 					s.Dynamic(func() s.Attr {
 						return s.Background(colors().TileSurface)
 					}),
 				).Children(func() {
-					ui.Text(i18n.T("welcome.browser.colName")).Style(
-						s.Grow(1),
-						s.FontSize(11),
-						s.FontWeight(s.Semibold),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-					)
+					ui.Text(i18n.T("welcome.browser.colName")).
+						Role(ui.RoleNone).
+						Label("Browser Col Name").
+						Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.FontSize(11),
+							s.FontWeight(s.Semibold),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+						)
 					ui.Text(i18n.T("welcome.browser.colType")).Style(
 						s.Width(76),
+						s.NoShrink(true),
 						s.FontSize(11),
 						s.FontWeight(s.Semibold),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
 					)
 					ui.Text(i18n.T("welcome.browser.colSize")).Style(
 						s.Width(74),
+						s.NoShrink(true),
 						s.FontSize(11),
 						s.FontWeight(s.Semibold),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
 					)
 					ui.Text(i18n.T("welcome.browser.colDate")).Style(
 						s.Width(96),
+						s.NoShrink(true),
 						s.FontSize(11),
 						s.FontWeight(s.Semibold),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
 					)
 					ui.Box().Style(s.Width(32), s.NoShrink(true))
@@ -563,19 +584,35 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 				s.Grow(1),
 				s.MinWidth(0),
 				s.Align(s.Center),
-				s.Gap(10),
+				s.Justify(s.Start),
+				s.Gap(studio.CardIconGap),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
-			welcomeLineIcon(icon, 16, 1.65, studio.MutedIconColor)
-			ui.Text(e.Name).Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.FontSize(13),
-				s.FontWeight(s.Medium),
-				s.SingleLine(true),
-				s.Ellipsis("…"),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-			)
+			ui.Box().
+				Role(ui.RoleNone).
+				Label("Browser Row Icon " + e.Name).
+				Style(
+					s.Width(studio.CardIconBoxSize),
+					s.Height(studio.CardIconBoxSize),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+				).Children(func() {
+				welcomeLineIcon(icon, 16, 1.65, studio.MutedIconColor)
+			})
+			ui.Text(e.Name).
+				Role(ui.RoleNone).
+				Label("Browser Row Name " + e.Name).
+				Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.FontSize(13),
+					s.FontWeight(s.Medium),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+				)
 			if e.IsOffline {
 				ui.Badge(i18n.T("welcome.badge.offline")).Style(studio.BadgeStyle(colors, "positive"), s.Height(18), s.FontSize(10))
 			}
@@ -583,8 +620,10 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 
 		ui.Text(typeLabel).Style(
 			s.Width(76),
+			s.NoShrink(true),
 			s.FontSize(11.5),
 			s.SingleLine(true),
+			s.TextAlign(s.Start),
 			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 		)
 		sizeStr := "—"
@@ -593,16 +632,20 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 		}
 		ui.Text(sizeStr).Style(
 			s.Width(74),
+			s.NoShrink(true),
 			s.FontSize(11.5),
 			s.FontFeatures("tnum"),
 			s.SingleLine(true),
+			s.TextAlign(s.Start),
 			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 		)
 		ui.Text(dateStr).Style(
 			s.Width(96),
+			s.NoShrink(true),
 			s.FontSize(11.5),
 			s.FontFeatures("tnum"),
 			s.SingleLine(true),
+			s.TextAlign(s.Start),
 			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
 		)
 
@@ -633,38 +676,17 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 
 func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 	f := w.sourceForm
-	ui.Box().
-		Label("Add Source Sheet Backdrop").
-		Style(
-			s.Position(s.Absolute),
-			s.Insets(0),
-			s.ZIndex(25),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Background(s.RGBA(0, 0, 0, 0.48)),
-		).Children(func() {
-		ui.Column().
-			Label("Add Source Sheet").
-			Style(
-				s.Width(540),
-				s.MaxHeight(600),
-				s.Radius(14),
-				s.BorderWidth(1),
-				s.Overflow(s.Clip),
-				s.Dynamic(func() s.Attr {
-					sc := colors()
-					return s.Of(
-						s.Background(sc.CardBg),
-						s.BorderColor(sc.CardBorder),
-						s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: sc.Shadow}),
-					)
-				}),
-			).Children(func() {
-			// Modal Header
+	studio.Dialog(w.sourceModalOpen, colors, func(panel ui.Element) {
+		panel.Label("Add Source Sheet").Style(
+			s.Width(540),
+			s.MaxHeight(600),
+		)
+		// Modal Header
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(16, 20),
 				s.Align(s.Center),
+				s.Justify(s.Start),
 				s.Gap(10),
 				s.BorderWidth(0, 0, 1, 0),
 				s.Dynamic(func() s.Attr { return s.BorderColor(colors().Hairline) }),
@@ -676,8 +698,10 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 					return i18n.T("welcome.sourceForm.addTitle")
 				}).Style(
 					s.Grow(1),
+					s.MinWidth(0),
 					s.FontSize(15),
 					s.FontWeight(s.Semibold),
+					s.TextAlign(s.Start),
 					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 				)
 				ui.ButtonBase().
@@ -701,14 +725,17 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 				s.Grow(1),
 				s.MinHeight(0),
 				s.Width(s.Fill),
+				s.Align(s.Stretch),
 				s.Padding(16, 20),
 				s.Gap(12),
 			).Children(func() {
 				// Source Protocol / Type selector pills (wrapping grid)
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(6)).Children(func() {
 					ui.Text(i18n.T("welcome.sourceForm.typeLabel")).Style(
+						s.Width(s.Fill),
 						s.FontSize(12),
 						s.FontWeight(s.Medium),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 					)
 					ui.Box().Style(
@@ -744,17 +771,19 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 				ui.Dynamic(func() {
 					switch SourceKind(f.kind.Get()) {
 					case SourceLocal:
-						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(4)).Children(func() {
 							ui.Text(i18n.T("welcome.sourceForm.localPath")).Style(
+								s.Width(s.Fill),
 								s.FontSize(12),
 								s.FontWeight(s.Medium),
+								s.TextAlign(s.Start),
 								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 							)
-							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
 								ui.TextInput(f.localPath).
 									Label(i18n.T("welcome.sourceForm.localPath")).
 									Placeholder("/Volumes/Media/Movies").
-									Style(s.Grow(1), studio.InputStyle(colors))
+									Style(s.Grow(1), s.MinWidth(0), studio.InputStyle(colors))
 								if w.deps.Actions.ChooseFolder != nil {
 									ui.ButtonBase().
 										Label(i18n.T("common.choose")).
@@ -763,7 +792,7 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 												f.localPath.Set(p)
 											}
 										}).
-										Style(studio.SecondaryBtnStyle(colors)).
+										Style(studio.SecondaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
 										Children(func() {
 											ui.Text(i18n.T("common.choose")).Style(s.FontSize(12))
 										})
@@ -774,10 +803,10 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 					case SourceS3:
 						w.formInputRow(i18n.T("welcome.sourceForm.s3Endpoint"), "https://<account>.r2.cloudflarestorage.com", f.endpoint, false, colors)
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-							ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch)).Children(func() {
 								w.formInputRow(i18n.T("welcome.sourceForm.s3Bucket"), "my-media-bucket", f.bucket, false, colors)
 							})
-							ui.Column().Style(s.Width(130), s.NoShrink(true)).Children(func() {
+							ui.Column().Style(s.Width(130), s.NoShrink(true), s.Align(s.Stretch)).Children(func() {
 								w.formInputRow(i18n.T("welcome.sourceForm.s3Region"), "auto", f.region, false, colors)
 							})
 						})
@@ -789,10 +818,10 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 
 					case SourceSMB:
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-							ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch)).Children(func() {
 								w.formInputRow(i18n.T("welcome.sourceForm.host"), "192.168.1.10", f.host, false, colors)
 							})
-							ui.Column().Style(s.Width(100), s.NoShrink(true)).Children(func() {
+							ui.Column().Style(s.Width(100), s.NoShrink(true), s.Align(s.Stretch)).Children(func() {
 								w.formInputRow(i18n.T("welcome.sourceForm.port"), "445", f.port, false, colors)
 							})
 						})
@@ -812,10 +841,10 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 
 					case SourceSFTP:
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-							ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch)).Children(func() {
 								w.formInputRow(i18n.T("welcome.sourceForm.host"), "files.example.com", f.host, false, colors)
 							})
-							ui.Column().Style(s.Width(100), s.NoShrink(true)).Children(func() {
+							ui.Column().Style(s.Width(100), s.NoShrink(true), s.Align(s.Stretch)).Children(func() {
 								w.formInputRow(i18n.T("welcome.sourceForm.port"), "22", f.port, false, colors)
 							})
 						})
@@ -825,10 +854,10 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 
 					case SourceFTP:
 						ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-							ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch)).Children(func() {
 								w.formInputRow(i18n.T("welcome.sourceForm.host"), "ftp.example.com", f.host, false, colors)
 							})
-							ui.Column().Style(s.Width(100), s.NoShrink(true)).Children(func() {
+							ui.Column().Style(s.Width(100), s.NoShrink(true), s.Align(s.Stretch)).Children(func() {
 								w.formInputRow(i18n.T("welcome.sourceForm.port"), "21", f.port, false, colors)
 							})
 						})
@@ -849,7 +878,9 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 
 				ui.Show(func() bool { return f.errMsg.Get() != "" }, func() {
 					ui.Text(f.errMsg.Get).Style(
+						s.Width(s.Fill),
 						s.FontSize(12),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().Danger) }),
 					)
 				})
@@ -868,27 +899,28 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 				ui.ButtonBase().
 					Label(i18n.T("common.cancel")).
 					OnClick(func() { w.sourceModalOpen.Set(false) }).
-					Style(studio.SecondaryBtnStyle(colors)).
+					Style(studio.SecondaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("common.cancel")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
 					})
 				ui.ButtonBase().
 					Label(i18n.T("welcome.sourceForm.save")).
 					OnClick(func() { w.submitSourceForm() }).
-					Style(studio.PrimaryBtnStyle(colors)).
+					Style(studio.PrimaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("welcome.sourceForm.save")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
 					})
 			})
-		})
 	})
 }
 
 func (w *WelcomeWindow) formInputRow(label, placeholder string, sig *ui.Signal[string], secret bool, colors func() studio.Colors) {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(4)).Children(func() {
 		ui.Text(label).Style(
+			s.Width(s.Fill),
 			s.FontSize(12),
 			s.FontWeight(s.Medium),
+			s.TextAlign(s.Start),
 			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 		)
 		inp := ui.TextInput(sig).Placeholder(placeholder)
@@ -900,11 +932,13 @@ func (w *WelcomeWindow) formInputRow(label, placeholder string, sig *ui.Signal[s
 }
 
 func (w *WelcomeWindow) formSwitchRow(label string, sig *ui.Signal[bool], colors func() studio.Colors) {
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(4, 0)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(12), s.Padding(4, 0)).Children(func() {
 		ui.Text(label).Style(
 			s.Grow(1),
+			s.MinWidth(0),
 			s.FontSize(12.5),
 			s.FontWeight(s.Medium),
+			s.TextAlign(s.Start),
 			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 		)
 		ui.Switch(sig, "").Label(label)

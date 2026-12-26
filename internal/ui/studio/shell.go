@@ -9,6 +9,7 @@ import (
 // SidebarOptions configures the Kubai Studio left sidebar rail.
 type SidebarOptions struct {
 	ScrollLabel string
+	Header      func()
 	Search      func()
 	Footer      func()
 }
@@ -39,10 +40,25 @@ func SidebarContainer(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opt
 		}),
 	).Children(func() {
 		// Draggable top spacer clearing macOS traffic lights cleanly.
+		topGap := SidebarTopGap
+		if opts.Header != nil {
+			topGap = 10
+		}
 		ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
 			top := max(readTB().Bottom, float32(28))
-			return s.Of(s.Width(s.Fill), s.Height(top+SidebarTopGap), s.NoShrink(true))
+			return s.Of(s.Width(s.Fill), s.Height(top+topGap), s.NoShrink(true))
 		}))
+
+		if opts.Header != nil {
+			ui.Box().DragWindow().Style(
+				s.Width(s.Fill),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					padX := SidebarOuterPadLeft(readTB())
+					return s.Padding(0, padX, 12, padX)
+				}),
+			).Children(opts.Header)
+		}
 
 		if opts.Search != nil {
 			ui.Box().Style(
@@ -382,16 +398,27 @@ type HeaderBarOptions struct {
 	Title      func() string
 	Leading    func()
 	Trailing   func()
+	// FlushLeft aligns the header's leading edge directly to ContentPadX (28 DIP)
+	// instead of the card-inner rail (ContentPadX + CardInnerRailX = 45 DIP).
+	// Settings keeps the default false; Welcome enables FlushLeft so page titles
+	// align flush with section headers, filter bars, and media grids beneath them.
+	FlushLeft bool
 }
 
 // HeaderBar renders a compact, calm draggable top header bar aligned to macOS traffic lights
-// and the right-pane card inner leading rail (ContentPadX + CardInnerRailX).
+// and either the right-pane card inner leading rail (ContentPadX + CardInnerRailX) or,
+// when FlushLeft is true, directly to ContentPadX.
 func HeaderBar(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opts HeaderBarOptions) {
 	readTB := func() ui.TitleBar {
 		if titleBar == nil {
 			return ui.TitleBar{}
 		}
 		return titleBar.Get()
+	}
+
+	padLeft := ContentPadX + CardInnerRailX
+	if opts.FlushLeft {
+		padLeft = ContentPadX
 	}
 
 	row := ui.Row().
@@ -406,7 +433,7 @@ func HeaderBar(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opts Heade
 				headerH := max(b.Height, float32(48))
 				return s.Of(
 					s.Height(headerH),
-					s.Padding(0, b.Right+ContentPadX, 0, ContentPadX+CardInnerRailX),
+					s.Padding(0, b.Right+ContentPadX, 0, padLeft),
 				)
 			}),
 		)

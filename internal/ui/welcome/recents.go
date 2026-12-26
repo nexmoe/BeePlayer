@@ -116,7 +116,7 @@ func (w *WelcomeWindow) renderRecentsView(viewCtx context.Context, colors func()
 						}
 						w.Refresh()
 					}).
-					Style(studio.DangerBtnStyle(colors), s.Height(28), s.MinHeight(28), s.Padding(0, 10)).
+					Style(studio.DangerBtnStyle(colors), s.Height(28), s.MinHeight(28), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("welcome.recents.clearAll")).Style(s.FontSize(12), s.FontWeight(s.Medium))
 					})
@@ -216,16 +216,9 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 	ui.Box().
 		OnHover(cardHovered.Set).
 		Style(
+			s.Position(s.Relative),
 			s.Width(s.Fill),
 			s.MinWidth(0),
-			s.Radius(10),
-			ui.Animate(studio.RowTransition),
-			s.Dynamic(func() s.Attr {
-				if cardHovered.Get() {
-					return s.Background(colors().HoverBg)
-				}
-				return s.Background(s.Transparent)
-			}),
 		).Children(func() {
 		ui.ButtonBase().
 			Label(entry.Name).
@@ -237,28 +230,37 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 				s.Justify(s.Start),
 				s.Width(s.Fill),
 				s.MinWidth(0),
-				s.Padding(6),
 				s.Gap(6),
-				s.Radius(10),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
 			// 16:9 Thumbnail preview surface
-			ui.Box().Style(
-				s.Width(s.Fill),
-				s.AspectRatio(16.0/9.0),
-				s.Radius(8),
-				s.BorderWidth(1),
-				s.Overflow(s.Clip),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Dynamic(func() s.Attr {
-					sc := colors()
-					return s.Of(
-						s.Background(sc.TileSurface),
-						s.BorderColor(sc.CardBorder),
-					)
-				}),
-			).Children(func() {
+			ui.Box().
+				Role(ui.RoleNone).
+				Label("Recent Thumb "+entry.Name).
+				Style(
+					s.Width(s.Fill),
+					s.AspectRatio(16.0/9.0),
+					s.Radius(8),
+					s.BorderWidth(1),
+					s.Overflow(s.Clip),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					ui.Animate(studio.RowTransition),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						if cardHovered.Get() {
+							return s.Of(
+								s.Background(sc.TileSurface),
+								s.BorderColor(sc.WellHoverBorder),
+								s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: sc.Shadow}),
+							)
+						}
+						return s.Of(
+							s.Background(sc.TileSurface),
+							s.BorderColor(sc.CardBorder),
+						)
+					}),
+				).Children(func() {
 				ui.Show(func() bool { return thumbSig.Get() != nil }, func() {
 					ui.Image(func() ui.ImageSource { return thumbSig.Get() }).
 						Fit(ui.Cover).
@@ -312,20 +314,29 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 				}
 			})
 
-			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(0, 2), s.Gap(2)).Children(func() {
-				ui.Text(entry.Name).Style(
-					s.FontSize(12.5),
-					s.FontWeight(s.Medium),
-					s.LineHeight(1.32),
-					s.MaxLines(2),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-				)
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+				ui.Text(entry.Name).
+					Role(ui.RoleNone).
+					Label("Recent Grid Title " + entry.Name).
+					Style(
+						s.FontSize(12.5),
+						s.LineHeight(1.32),
+						s.MaxLines(2),
+						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
+						s.Dynamic(func() s.Attr {
+							if cardHovered.Get() {
+								return s.Of(s.FontWeight(s.Semibold), s.TextColor(colors().TextPrimary))
+							}
+							return s.Of(s.FontWeight(s.Medium), s.TextColor(colors().TextPrimary))
+						}),
+					)
 				if hint != "" {
 					ui.Text(hint).Style(
 						s.FontSize(11),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
 					)
 				}
@@ -336,8 +347,8 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 		ui.Row().
 			Style(
 				s.Position(s.Absolute),
-				s.Top(11),
-				s.Right(11),
+				s.Top(6),
+				s.Right(6),
 				s.ZIndex(2),
 				s.Gap(4),
 				ui.Animate(studio.RowTransition),
@@ -416,23 +427,40 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, colors func() st
 				s.Grow(1),
 				s.MinWidth(0),
 				s.Align(s.Center),
-				s.Gap(12),
+				s.Justify(s.Start),
+				s.Gap(studio.CardIconGap),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
-			welcomeLineIcon(recentIconName(entry), 16, 1.65, studio.MutedIconColor)
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(entry.Name).Style(
-					s.FontSize(13),
-					s.FontWeight(s.Medium),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-				)
+			ui.Box().
+				Role(ui.RoleNone).
+				Label("Recent Row Icon " + entry.Name).
+				Style(
+					s.Width(studio.CardIconBoxSize),
+					s.Height(studio.CardIconBoxSize),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+				).Children(func() {
+				welcomeLineIcon(recentIconName(entry), 16, 1.65, studio.MutedIconColor)
+			})
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+				ui.Text(entry.Name).
+					Role(ui.RoleNone).
+					Label("Recent Row Title " + entry.Name).
+					Style(
+						s.FontSize(13),
+						s.FontWeight(s.Medium),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+					)
 				if hint != "" {
 					ui.Text(hint).Style(
 						s.FontSize(11.5),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 					)
 				}

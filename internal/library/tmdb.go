@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/netutil"
+	"golang.org/x/text/language"
 )
 
 const (
@@ -30,13 +31,23 @@ type TMDBOptions struct {
 
 type TMDB struct {
 	key, language string
+	bearer        bool
 	base, image   *url.URL
 	client        *http.Client
 }
 
 func NewTMDB(options TMDBOptions) (*TMDB, error) {
-	if options.APIKey == "" {
+	key := strings.TrimSpace(options.APIKey)
+	prefix, token, hasSpace := strings.Cut(key, " ")
+	bearer := hasSpace && strings.EqualFold(prefix, "Bearer")
+	if bearer {
+		key = strings.TrimSpace(token)
+	}
+	if key == "" || strings.EqualFold(key, "Bearer") {
 		return nil, errors.New("TMDB API key required")
+	}
+	if strings.Count(key, ".") == 2 {
+		bearer = bearer || len(key) > 40 || strings.HasPrefix(key, "eyJ")
 	}
 	base, err := metadataURL(firstText(options.BaseURL, tmdbAPI))
 	if err != nil {
@@ -60,7 +71,29 @@ func NewTMDB(options TMDBOptions) (*TMDB, error) {
 		}
 		return nil
 	}
-	return &TMDB{options.APIKey, firstText(options.Language, "zh-CN"), base, image, &copy}, nil
+	return &TMDB{key: key, language: TMDBLanguage(options.Language), bearer: bearer, base: base, image: image, client: &copy}, nil
+}
+
+// TMDBLanguage converts a BeePlayer language preference to a TMDB locale.
+func TMDBLanguage(appLocale string) string {
+	locale := strings.TrimSpace(appLocale)
+	switch strings.ToLower(locale) {
+	case "", "system", "auto", "zh", "zh-hans", "zh-cn":
+		return "zh-CN"
+	case "zh-hant", "zh-tw":
+		return "zh-TW"
+	case "en":
+		return "en-US"
+	case "ja":
+		return "ja-JP"
+	case "ko":
+		return "ko-KR"
+	}
+	tag, err := language.Raw.Parse(locale)
+	if err != nil {
+		return "en-US"
+	}
+	return tag.String()
 }
 
 func metadataURL(raw string) (*url.URL, error) {
@@ -99,7 +132,11 @@ func (t *TMDB) get(ctx context.Context, route, language string, query url.Values
 	if query == nil {
 		query = make(url.Values)
 	}
-	query.Set("api_key", t.key)
+	if t.bearer {
+		query.Del("api_key")
+	} else {
+		query.Set("api_key", t.key)
+	}
 	query.Set("language", firstText(language, t.language))
 	u := t.base.JoinPath(route)
 	u.RawQuery = query.Encode()
@@ -108,6 +145,9 @@ func (t *TMDB) get(ctx context.Context, route, language string, query url.Values
 		return fs.ErrInvalid
 	}
 	req.Header.Set("Accept", "application/json")
+	if t.bearer {
+		req.Header.Set("Authorization", "Bearer "+t.key)
+	}
 	resp, err := t.client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -155,14 +195,15 @@ type tmdbTitle struct {
 	} `json:"external_ids"`
 }
 
-func (m tmdbTitle) candidate() ScrapeCandidate {
+func (m tmdbTitle) candidate(posterURL string) ScrapeCandidate {
 	year := 0
 	if date := firstText(m.ReleaseDate, m.FirstAirDate); len(date) >= 4 {
 		year, _ = strconv.Atoi(date[:4])
 	}
 	title := firstText(m.Title, m.Name)
 	original := firstText(m.OriginalTitle, m.OriginalName)
-	return ScrapeCandidate{ExternalID: strconv.FormatInt(m.ID, 10), Title: firstText(title, original), OriginalTitle: original, Year: year}
+	return ScrapeCandidate{ExternalID: strconv.FormatInt(m.ID, 10), Title: firstText(title, original),
+		OriginalTitle: original, Year: year, Overview: m.Overview, PosterURL: posterURL}
 }
 
 func (t *TMDB) Search(ctx context.Context, q ScrapeQuery) ([]ScrapeCandidate, error) {
@@ -185,7 +226,7 @@ func (t *TMDB) Search(ctx context.Context, q ScrapeQuery) ([]ScrapeCandidate, er
 	out := make([]ScrapeCandidate, 0, len(result.Results))
 	for _, title := range result.Results {
 		if title.ID > 0 {
-			out = append(out, title.candidate())
+			out = append(out, title.candidate(t.imageURL("w342", title.Poster)))
 		}
 	}
 	return out, nil
@@ -222,8 +263,8 @@ func (t *TMDB) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail, 
 	if detail.ExternalIDs.TVDB > 0 {
 		ids["tvdb"] = strconv.FormatInt(detail.ExternalIDs.TVDB, 10)
 	}
-	return ScrapeDetail{ScrapeCandidate: detail.candidate(), Overview: detail.Overview, Rating: detail.Rating,
-		PosterURL: t.imageURL("w500", detail.Poster), BackdropURL: t.imageURL("w1280", detail.Backdrop), ExternalIDs: ids}, nil
+	return ScrapeDetail{ScrapeCandidate: detail.candidate(t.imageURL("w500", detail.Poster)), Rating: detail.Rating,
+		BackdropURL: t.imageURL("w1280", detail.Backdrop), ExternalIDs: ids}, nil
 }
 
 type tmdbEpisode struct {

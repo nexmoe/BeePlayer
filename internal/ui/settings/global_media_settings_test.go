@@ -826,12 +826,15 @@ func TestGeneralAtLaunchRemovedAndControlDefaults(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// "At launch" row is removed completely from General.
+	// General exposes "When BeePlayer launches" cleanly (replacing legacy "At launch") under App & Windows.
 	if tt.HasText("At launch") {
-		t.Errorf("General page should no longer render 'At launch'")
+		t.Errorf("General page should not render legacy 'At launch' label")
 	}
-	if res := w.Search("At launch"); len(res) != 0 {
-		t.Errorf("expected 'At launch' to be removed from search index, got %+v", res)
+	if !tt.HasText("When BeePlayer launches") {
+		t.Errorf("General page should render 'When BeePlayer launches' startup selector")
+	}
+	if res := w.Search("When BeePlayer launches"); len(res) == 0 || res[0].PageID != PageGeneral {
+		t.Errorf("expected 'When BeePlayer launches' indexed on General, got %+v", res)
 	}
 	if !tt.HasText("App & Windows") {
 		t.Errorf("General page should render 'App & Windows' section")

@@ -1,0 +1,691 @@
+package settings
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
+)
+
+// LibraryPageState tracks live media library counts, manual scanning feedback,
+// keychain-backed TMDB API credentials, active scraper plugins, and artwork cache status.
+type LibraryPageState struct {
+	w *SettingsWindow
+
+	sourceCount    *ui.Signal[int]
+	movieCount     *ui.Signal[int]
+	seriesCount    *ui.Signal[int]
+	scraperPlugins *ui.Signal[[]string]
+
+	scanning   *ui.Signal[bool]
+	scanStatus *ui.Signal[string]
+	scanIsErr  *ui.Signal[bool]
+
+	scraping     *ui.Signal[bool]
+	scrapeStatus *ui.Signal[string]
+	scrapeIsErr  *ui.Signal[bool]
+
+	tmdbKey    *ui.Signal[string]
+	tmdbStatus *ui.Signal[string]
+	tmdbIsErr  *ui.Signal[bool]
+
+	cacheStatus *ui.Signal[string]
+	cacheIsErr  *ui.Signal[bool]
+}
+
+func newLibraryPageState(w *SettingsWindow) *LibraryPageState {
+	initTMDB := ""
+	if w.deps.Secrets != nil {
+		if b, err := w.deps.Secrets.Get(config.TMDBAPIKeySecret); err == nil {
+			initTMDB = strings.TrimSpace(string(b))
+		}
+	}
+	ls := &LibraryPageState{
+		w:              w,
+		sourceCount:    ui.NewSignal(0),
+		movieCount:     ui.NewSignal(0),
+		seriesCount:    ui.NewSignal(0),
+		scraperPlugins: ui.NewSignalFunc([]string{}, nil),
+		scanning:       ui.NewSignal(false),
+		scanStatus:     ui.NewSignal(""),
+		scanIsErr:      ui.NewSignal(false),
+		scraping:       ui.NewSignal(false),
+		scrapeStatus:   ui.NewSignal(""),
+		scrapeIsErr:    ui.NewSignal(false),
+		tmdbKey:        ui.NewSignal(initTMDB),
+		tmdbStatus:     ui.NewSignal(""),
+		tmdbIsErr:      ui.NewSignal(false),
+		cacheStatus:    ui.NewSignal(""),
+		cacheIsErr:     ui.NewSignal(false),
+	}
+	ls.RefreshStats()
+	return ls
+}
+
+// RefreshStats updates live source, movie, TV show, and active JS scraper plugin counts.
+func (ls *LibraryPageState) RefreshStats() {
+	sources := 0
+	movies := 0
+	series := 0
+
+	seenSourceIDs := make(map[string]struct{})
+	if ls.w.deps.Library != nil && ls.w.deps.Library.DB != nil {
+		ctx := context.Background()
+		if rows, err := ls.w.deps.Library.DB.ListSources(ctx); err == nil {
+			for _, r := range rows {
+				if r.ID == "" || r.ID == "beeplayer.offline" || r.Kind == string(vfs.SourcePlugin) {
+					continue
+				}
+				seenSourceIDs[r.ID] = struct{}{}
+			}
+		}
+		if items, err := ls.w.deps.Library.DB.ListMediaItems(ctx); err == nil {
+			for _, it := range items {
+				switch it.Kind {
+				case "movie":
+					movies++
+				case "series":
+					series++
+				}
+			}
+		}
+	}
+	if ls.w.deps.VFSRegistry != nil {
+		for _, p := range ls.w.deps.VFSRegistry.List() {
+			if p.Kind() == vfs.SourcePlugin && p.ID() != "" {
+				seenSourceIDs[p.ID()] = struct{}{}
+			}
+		}
+	}
+	sources = len(seenSourceIDs)
+
+	var scrapers []string
+	if ls.w.deps.Plugins != nil {
+		for _, p := range ls.w.deps.Plugins.Plugins() {
+			if p == nil || !p.Enabled {
+				continue
+			}
+			if slices.Contains(p.Manifest.Permissions, plugin.PermissionBeePlayerScraper) {
+				name := strings.TrimSpace(p.Manifest.Name)
+				if name == "" {
+					name = p.Manifest.Identifier
+				}
+				scrapers = append(scrapers, name)
+			}
+		}
+		slices.SortFunc(scrapers, func(a, b string) int {
+			return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+		})
+	}
+
+	ls.sourceCount.Set(sources)
+	ls.movieCount.Set(movies)
+	ls.seriesCount.Set(series)
+	ls.scraperPlugins.Set(scrapers)
+}
+
+// ScanAllNow runs an incremental library scan across all enabled sources and updates inline status feedback.
+func (ls *LibraryPageState) ScanAllNow(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var err error
+	switch {
+	case ls.w.deps.OnScanLibraryNow != nil:
+		err = ls.w.deps.OnScanLibraryNow(ctx)
+	case ls.w.deps.Library != nil && ls.w.deps.Library.DB != nil:
+		rows, listErr := ls.w.deps.Library.DB.ListSources(ctx)
+		if listErr != nil {
+			err = listErr
+			break
+		}
+		scanned := 0
+		seen := make(map[string]bool)
+		for _, src := range rows {
+			if src.ID == "" || src.ID == "beeplayer.offline" || !src.ScanEnabled {
+				continue
+			}
+			seen[src.ID] = true
+			scanned++
+			if _, scanErr := ls.w.deps.Library.Scan(ctx, src.ID, "", nil); scanErr != nil {
+				err = errors.Join(err, scanErr)
+			}
+		}
+		if ls.w.deps.VFSRegistry != nil {
+			for _, p := range ls.w.deps.VFSRegistry.List() {
+				if p.Kind() == vfs.SourcePlugin && p.ID() != "" && !seen[p.ID()] {
+					scanned++
+					if _, scanErr := ls.w.deps.Library.Scan(ctx, p.ID(), "", nil); scanErr != nil {
+						err = errors.Join(err, scanErr)
+					}
+				}
+			}
+		}
+		if scanned == 0 {
+			err = errors.New(i18n.T("settings.library.scanNoSources"))
+		}
+	default:
+		err = errors.New(i18n.T("settings.library.scanUnavailable"))
+	}
+
+	ls.RefreshStats()
+	if ls.w.utilitiesState != nil {
+		ls.w.utilitiesState.RefreshStats()
+	}
+	if err != nil {
+		ls.scanIsErr.Set(true)
+		ls.scanStatus.Set(i18n.Tf("settings.library.scanFailed", map[string]any{"err": err.Error()}))
+		return err
+	}
+	ls.scanIsErr.Set(false)
+	ls.scanStatus.Set(i18n.Tf("settings.library.scanDone", map[string]any{"time": time.Now().Format("15:04:05")}))
+	return nil
+}
+
+// ScrapePendingNow runs metadata scraping for all unmatched items and updates inline status feedback.
+func (ls *LibraryPageState) ScrapePendingNow(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var err error
+	switch {
+	case ls.w.deps.OnScrapePendingNow != nil:
+		err = ls.w.deps.OnScrapePendingNow(ctx)
+	case ls.w.deps.Library != nil:
+		if ls.w.deps.Library.Scrapers == nil || len(ls.w.deps.Library.Scrapers.List()) == 0 {
+			err = library.ErrNoScrapers
+		} else {
+			err = ls.w.deps.Library.ScrapePending(ctx, "", nil)
+		}
+	default:
+		err = errors.New(i18n.T("settings.library.scanUnavailable"))
+	}
+
+	ls.RefreshStats()
+	if ls.w.utilitiesState != nil {
+		ls.w.utilitiesState.RefreshStats()
+	}
+	if err != nil {
+		ls.scrapeIsErr.Set(true)
+		if errors.Is(err, library.ErrNoScrapers) {
+			ls.scrapeStatus.Set(i18n.T("settings.library.scrapeNoScrapers"))
+		} else {
+			ls.scrapeStatus.Set(i18n.Tf("settings.library.scrapeFailed", map[string]any{"err": err.Error()}))
+		}
+		return err
+	}
+	ls.scrapeIsErr.Set(false)
+	ls.scrapeStatus.Set(i18n.Tf("settings.library.scrapeDone", map[string]any{"time": time.Now().Format("15:04:05")}))
+	return nil
+}
+
+// SaveTMDBAPIKey persists or deletes the TMDB API key strictly via SecretsStore (never plaintext config).
+func (ls *LibraryPageState) SaveTMDBAPIKey(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	secrets := ls.w.deps.Secrets
+	if secrets == nil {
+		err := errors.New("secrets store unavailable")
+		ls.tmdbIsErr.Set(true)
+		ls.tmdbStatus.Set(err.Error())
+		return err
+	}
+	var err error
+	if trimmed == "" {
+		err = secrets.Delete(config.TMDBAPIKeySecret)
+		if errors.Is(err, mygo.ErrSecretNotFound) {
+			err = nil
+		}
+	} else {
+		err = secrets.Set(config.TMDBAPIKeySecret, []byte(trimmed))
+	}
+	if err != nil {
+		ls.tmdbIsErr.Set(true)
+		ls.tmdbStatus.Set(i18n.Tf("settings.network.tmdbSaveErr", map[string]any{"err": err.Error()}))
+		return err
+	}
+	ls.tmdbKey.Set(trimmed)
+	ls.tmdbIsErr.Set(false)
+	if trimmed == "" {
+		ls.tmdbStatus.Set(i18n.T("settings.network.tmdbCleared"))
+	} else {
+		ls.tmdbStatus.Set(i18n.T("settings.network.tmdbSaved"))
+	}
+	if ls.w.deps.OnTMDBKeyChanged != nil {
+		ls.w.deps.OnTMDBKeyChanged()
+	}
+	return nil
+}
+
+// ClearTMDBAPIKey removes the TMDB API key from the OS credential store.
+func (ls *LibraryPageState) ClearTMDBAPIKey() error {
+	return ls.SaveTMDBAPIKey("")
+}
+
+func (w *SettingsWindow) buildPageLibrary() *Page {
+	cfg := w.deps.Config
+	ls := w.libraryState
+	us := w.utilitiesState
+	const (
+		cacheBadgeMinW    = float32(72)
+		cacheClearBtnMinW = float32(68)
+	)
+
+	return &Page{
+		ID:              PageLibrary,
+		Title:           i18n.T("settings.library.title"),
+		Icon:            "library",
+		ShowSubSections: false,
+		Sections: []*Section{
+			{
+				ID:    sectionID(PageLibrary, "Scanning & Sources"),
+				Title: i18n.T("settings.library.sec.scanning"),
+				Items: []*Item{
+					CustomRow(
+						i18n.T("settings.library.overview"),
+						i18n.T("settings.library.overviewDesc"),
+						func(rc *renderCtx) { w.renderLibraryOverviewStrip(rc) },
+						"library", "sources", "movies", "tv shows", "series", "scan", "scan all", "manage sources",
+					).WithIcon("folder-open"),
+					SwitchRow(cfg, config.KeyLibraryAutoScan,
+						i18n.T("settings.general.libraryAutoScan"),
+						i18n.T("settings.general.libraryAutoScanDesc"),
+						"library", "media library", "auto-scan", "scan", "sources",
+					).WithIcon("sync"),
+				},
+			},
+			{
+				ID:    sectionID(PageLibrary, "Metadata Scraping"),
+				Title: i18n.T("settings.library.sec.metadata"),
+				Items: []*Item{
+					CustomRow(
+						i18n.T("settings.network.tmdbApiKey"),
+						i18n.T("settings.network.tmdbApiKeyDesc"),
+						func(rc *renderCtx) { w.renderTMDBKeyControl(rc) },
+						"tmdb", "api key", "metadata", "scraper", "poster", "secrets", "keychain",
+					).WithIcon("sparkles"),
+					StringRow(cfg, config.KeyTmdbMirrorURL,
+						i18n.T("settings.network.tmdbMirror"),
+						i18n.T("settings.network.tmdbMirrorDesc"),
+						"https://api.themoviedb.org/3",
+						"tmdb", "mirror", "proxy", "metadata", "scraper",
+					).WithIcon("globe"),
+					StringRow(cfg, config.KeyTmdbImageMirrorURL,
+						i18n.T("settings.network.tmdbImageMirror"),
+						i18n.T("settings.network.tmdbImageMirrorDesc"),
+						"https://image.tmdb.org/t/p",
+						"tmdb", "image", "poster", "mirror", "proxy", "metadata", "scraper",
+					).WithIcon("appearance"),
+					InlineRowDyn(
+						i18n.T("settings.library.scrapersTitle"),
+						i18n.T("settings.library.scrapersBuiltinDesc"),
+						func() string {
+							plugins := ls.scraperPlugins.Get()
+							if len(plugins) > 0 {
+								return i18n.Tf("settings.library.scrapersWithPluginsDesc", map[string]any{
+									"plugins": strings.Join(plugins, ", "),
+								})
+							}
+							return i18n.T("settings.library.scrapersBuiltinDesc")
+						},
+						func(rc *renderCtx) {
+							ui.Badge(i18n.T("settings.library.scrapersBadgeBuiltin")).Style(kubaiBadgeStyle(rc.sc, ""))
+							ui.Show(func() bool { return len(ls.scraperPlugins.Get()) > 0 }, func() {
+								ui.Badge(func() string {
+									return i18n.Tf("settings.library.scrapersBadgePlugins", map[string]any{
+										"count": len(ls.scraperPlugins.Get()),
+									})
+								}).Style(kubaiBadgeStyle(rc.sc, "brand"))
+							})
+						},
+						"scraper", "nfo", "tmdb", "plugin", "beeplayer-scraper", "metadata",
+					).WithIcon("plugins"),
+					CustomRow(
+						i18n.T("settings.library.scrapePendingTitle"),
+						i18n.T("settings.library.scrapePendingDesc"),
+						func(rc *renderCtx) { w.renderScrapePendingControl(rc) },
+						"scrape", "pending", "metadata", "poster", "tmdb", "refresh",
+					).WithIcon("sparkles"),
+				},
+			},
+			{
+				ID:    sectionID(PageLibrary, "Artwork & Poster Cache"),
+				Title: i18n.T("settings.library.sec.artworkCache"),
+				Items: []*Item{
+					InlineRow(
+						i18n.T("settings.storage.artworkCache"),
+						i18n.T("settings.storage.artworkCacheDesc"),
+						func(rc *renderCtx) {
+							ui.Badge(us.artworkCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
+							ui.Button(i18n.T("common.clear")).
+								Label(i18n.T("settings.storage.clearArtworkLabel")).
+								Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
+								OnClick(func() {
+									var err error
+									if w.deps.Library != nil && w.deps.Library.Artwork != nil {
+										err = w.deps.Library.Artwork.Clear()
+									} else if w.deps.ArtworkCacheDir != "" {
+										err = clearDirectoryContents(w.deps.ArtworkCacheDir)
+									}
+									if err != nil {
+										ls.cacheIsErr.Set(true)
+										ls.cacheStatus.Set(i18n.Tf("settings.storage.artworkClearFailed", map[string]any{"err": err.Error()}))
+										return
+									}
+									us.RefreshStats()
+									ls.cacheIsErr.Set(false)
+									ls.cacheStatus.Set(i18n.T("settings.storage.artworkCleared"))
+								})
+						},
+						"artwork", "poster", "cover", "cache", "clear", "library",
+					).WithIcon("appearance"),
+				},
+			},
+			{
+				ID:        sectionID(PageLibrary, "Status"),
+				Frameless: true,
+				Items: []*Item{
+					{
+						Render: func(rc *renderCtx) {
+							ui.Show(func() bool { return ls.cacheStatus.Get() != "" }, func() {
+								ui.Row().
+									Label("Library Status Banner").
+									Style(
+										s.Width(s.Fill),
+										s.Padding(10, 14),
+										s.Radius(10),
+										s.BorderWidth(1),
+										s.Align(s.Center),
+										s.Gap(10),
+										s.Dynamic(func() s.Attr {
+											sc := rc.sc()
+											if ls.cacheIsErr.Get() {
+												return s.Of(
+													s.Background(sc.danger.Alpha(0.10)),
+													s.BorderColor(sc.danger.Alpha(0.32)),
+												)
+											}
+											return s.Of(
+												s.Background(sc.positive.Alpha(0.10)),
+												s.BorderColor(sc.positive.Alpha(0.32)),
+											)
+										}),
+									).Children(func() {
+									ui.Text(ls.cacheStatus).Style(
+										s.Grow(1),
+										s.MinWidth(0),
+										s.FontSize(12),
+										s.FontWeight(s.Medium),
+										s.Dynamic(func() s.Attr {
+											sc := rc.sc()
+											if ls.cacheIsErr.Get() {
+												return s.TextColor(sc.danger)
+											}
+											return s.TextColor(sc.positive)
+										}),
+									)
+									ui.ButtonBase().
+										Label(i18n.T("settings.plugin.dismissNotice")).
+										OnClick(func() { ls.cacheStatus.Set("") }).
+										Style(
+											s.Width(20),
+											s.Height(20),
+											s.Radius(10),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.Cursor(s.CursorPointer),
+											s.Dynamic(func() s.Attr {
+												return s.Hover(s.Background(rc.sc().hoverBg))
+											}),
+										).Children(func() {
+										kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
+									})
+								})
+							})
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func (w *SettingsWindow) renderLibraryOverviewStrip(rc *renderCtx) {
+	ls := w.libraryState
+	dispatch := uiDispatcher()
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Row().
+			Label("Library Overview Strip").
+			Style(
+				s.Width(s.Fill),
+				s.Padding(10, 12),
+				s.Radius(10),
+				s.BorderWidth(1),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(10),
+				s.Wrap(true),
+				s.Dynamic(func() s.Attr {
+					sc := rc.sc()
+					return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
+				}),
+			).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+				ui.Badge(func() string {
+					return i18n.Tf("settings.library.sourcesCount", map[string]any{"count": ls.sourceCount.Get()})
+				}).Style(
+					s.Height(24),
+					s.Padding(0, 9),
+					s.Radius(999),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.FontSize(11.5),
+					s.FontWeight(s.Medium),
+					s.FontFeatures("tnum"),
+					s.Dynamic(func() s.Attr {
+						sc := rc.sc()
+						if ls.sourceCount.Get() > 0 {
+							return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
+						}
+						return s.Of(s.Background(sc.mutedBg), s.TextColor(sc.textSecondary))
+					}),
+				)
+
+				ui.Badge(func() string {
+					return i18n.Tf("settings.library.moviesCount", map[string]any{"count": ls.movieCount.Get()})
+				}).Style(
+					s.Height(24),
+					s.Padding(0, 9),
+					s.Radius(999),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.FontSize(11.5),
+					s.FontWeight(s.Medium),
+					s.FontFeatures("tnum"),
+					s.Dynamic(func() s.Attr {
+						sc := rc.sc()
+						if ls.movieCount.Get() > 0 {
+							return s.Of(s.Background(sc.brand.Alpha(0.14)), s.TextColor(sc.brand))
+						}
+						return s.Of(s.Background(sc.mutedBg), s.TextColor(sc.textSecondary))
+					}),
+				)
+
+				ui.Badge(func() string {
+					return i18n.Tf("settings.library.seriesCount", map[string]any{"count": ls.seriesCount.Get()})
+				}).Style(
+					s.Height(24),
+					s.Padding(0, 9),
+					s.Radius(999),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.FontSize(11.5),
+					s.FontWeight(s.Medium),
+					s.FontFeatures("tnum"),
+					s.Dynamic(func() s.Attr {
+						sc := rc.sc()
+						if ls.seriesCount.Get() > 0 {
+							return s.Of(s.Background(sc.brand.Alpha(0.14)), s.TextColor(sc.brand))
+						}
+						return s.Of(s.Background(sc.mutedBg), s.TextColor(sc.textSecondary))
+					}),
+				)
+			})
+
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				ui.Button(i18n.T("settings.library.manageSources")).
+					Label(i18n.T("settings.library.manageSources")).
+					Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+					OnClick(func() { w.openWelcomeSources() })
+
+				ui.PrimaryButton(func() string {
+					if ls.scanning.Get() {
+						return i18n.T("settings.library.scanning")
+					}
+					return i18n.T("settings.library.scanAllNow")
+				}).
+					Label(i18n.T("settings.library.scanAllNow")).
+					Style(kubaiPrimaryBtnStyle(rc.sc), s.NoShrink(true)).
+					Disabled(func() bool {
+						return ls.scanning.Get() || (w.deps.OnScanLibraryNow == nil && (w.deps.Library == nil || w.deps.Library.DB == nil))
+					}).
+					OnClick(func() {
+						if ls.scanning.Peek() {
+							return
+						}
+						ls.scanning.Set(true)
+						ls.scanIsErr.Set(false)
+						ls.scanStatus.Set(i18n.T("settings.library.scanning"))
+						if !mygo.App.IsReady() {
+							_ = ls.ScanAllNow(context.Background())
+							ls.scanning.Set(false)
+							return
+						}
+						go func() {
+							_ = ls.ScanAllNow(context.Background())
+							dispatch(func() { ls.scanning.Set(false) })
+						}()
+					})
+			})
+		})
+
+		ui.Show(func() bool { return ls.scanStatus.Get() != "" }, func() {
+			ui.Text(ls.scanStatus).Style(
+				s.FontSize(11.5),
+				s.FontWeight(s.Medium),
+				s.FontFeatures("tnum"),
+				s.Dynamic(func() s.Attr {
+					if ls.scanIsErr.Get() {
+						return s.TextColor(rc.sc().danger)
+					}
+					return s.TextColor(rc.sc().positive)
+				}),
+			)
+		})
+	})
+}
+
+func (w *SettingsWindow) renderTMDBKeyControl(rc *renderCtx) {
+	ls := w.libraryState
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.TextInput(ls.tmdbKey).
+				Password(true).
+				Placeholder(i18n.T("settings.network.tmdbApiKeyPlaceholder")).
+				Label(i18n.T("settings.network.tmdbApiKey")).
+				Style(s.Grow(1), s.MinWidth(0), kubaiInputStyle(rc.sc))
+
+			ui.Button(i18n.T("common.save")).
+				Label(i18n.T("settings.network.saveTmdbApiKey")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				OnClick(func() {
+					_ = ls.SaveTMDBAPIKey(ls.tmdbKey.Peek())
+				})
+
+			ui.Button(i18n.T("common.clear")).
+				Label(i18n.T("settings.network.clearTmdbApiKey")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				OnClick(func() {
+					_ = ls.ClearTMDBAPIKey()
+				})
+		})
+
+		ui.Show(func() bool { return ls.tmdbStatus.Get() != "" }, func() {
+			ui.Text(ls.tmdbStatus).Style(
+				s.FontSize(11.5),
+				s.FontWeight(s.Medium),
+				s.Dynamic(func() s.Attr {
+					if ls.tmdbIsErr.Get() {
+						return s.TextColor(rc.sc().danger)
+					}
+					return s.TextColor(rc.sc().positive)
+				}),
+			)
+		})
+	})
+}
+
+func (w *SettingsWindow) renderScrapePendingControl(rc *renderCtx) {
+	ls := w.libraryState
+	dispatch := uiDispatcher()
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8)).Children(func() {
+			ui.Button(func() string {
+				if ls.scraping.Get() {
+					return i18n.T("settings.library.scraping")
+				}
+				return i18n.T("settings.library.scrapePendingBtn")
+			}).
+				Label(i18n.T("settings.library.scrapePendingBtn")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				Disabled(func() bool {
+					return ls.scraping.Get() || (w.deps.OnScrapePendingNow == nil && w.deps.Library == nil)
+				}).
+				OnClick(func() {
+					if ls.scraping.Peek() {
+						return
+					}
+					ls.scraping.Set(true)
+					ls.scrapeIsErr.Set(false)
+					ls.scrapeStatus.Set(i18n.T("settings.library.scraping"))
+					if !mygo.App.IsReady() {
+						_ = ls.ScrapePendingNow(context.Background())
+						ls.scraping.Set(false)
+						return
+					}
+					go func() {
+						_ = ls.ScrapePendingNow(context.Background())
+						dispatch(func() { ls.scraping.Set(false) })
+					}()
+				})
+		})
+
+		ui.Show(func() bool { return ls.scrapeStatus.Get() != "" }, func() {
+			ui.Text(ls.scrapeStatus).Style(
+				s.FontSize(11.5),
+				s.FontWeight(s.Medium),
+				s.FontFeatures("tnum"),
+				s.Dynamic(func() s.Attr {
+					if ls.scrapeIsErr.Get() {
+						return s.TextColor(rc.sc().danger)
+					}
+					return s.TextColor(rc.sc().positive)
+				}),
+			)
+		})
+	})
+}

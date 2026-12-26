@@ -487,51 +487,86 @@ func (w *SettingsWindow) renderExtensionsCardBody(rc *renderCtx) {
 			renderPluginBanner(rc, es.errMsg, true, func() { es.errMsg.Set("") })
 		})
 
-		// 3-column horizontal tile row for the managed extensions (compact height, Kubai studio tiles)
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Stretch)).Children(func() {
-			for _, extID := range managedExtensionIDs {
+		// Full-width single-column Kubai Studio list rows separated by 1 DIP hairline dividers
+		ui.Column().
+			Role(ui.RoleNone).
+			Label("Managed Extensions List").
+			Style(
+				s.Width(s.Fill),
+				s.Radius(10),
+				s.BorderWidth(1),
+				s.Overflow(s.Clip),
+				s.Dynamic(func() s.Attr {
+					sc := rc.sc()
+					return s.Of(s.Background(sc.cardBg), s.BorderColor(sc.cardBorder))
+				}),
+			).Children(func() {
+			for i, extID := range managedExtensionIDs {
 				id := extID
 				title := extensionDisplayName(id)
 				desc := extensionDisplayDesc(id)
 
-				ui.Column().
-					Label("Extension Card " + id).
+				if i > 0 {
+					ui.Box().Style(s.Width(s.Fill), s.Padding(0, 14, 0, 58)).Children(func() {
+						ui.Divider().
+							Role(ui.RoleNone).
+							Label("Extension Hairline " + id).
+							Style(s.Dynamic(func() s.Attr {
+								return s.Background(rc.sc().hairline)
+							}))
+					})
+				}
+
+				ui.Row().
+					Role(ui.RoleNone).
+					Label("Extension Row " + id).
 					Style(
-						s.Grow(1),
-						s.Basis(0),
-						s.MinWidth(0),
-						s.Padding(10, 12),
-						s.Radius(10),
-						s.BorderWidth(1),
-						s.Gap(6),
-						s.Justify(s.SpaceBetween),
+						s.Width(s.Fill),
+						s.Padding(12, 14),
+						s.Align(s.Center),
+						s.Gap(12),
+						ui.Animate(settingsRowTransition),
 						s.Dynamic(func() s.Attr {
-							sc := rc.sc()
-							return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
+							return s.Hover(s.Background(rc.sc().hoverBg))
 						}),
 					).
 					Children(func() {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-								kubaiLineIconView(extensionIconName(id), 14, 1.65, kubaiMutedIconColor)
+						// Left: 32x32 rounded tileSurface icon box with centered Kubai line icon
+						ui.Box().
+							Role(ui.RoleNone).
+							Label("Extension Icon " + id).
+							Style(
+								s.Width(32),
+								s.Height(32),
+								s.Radius(8),
+								s.BorderWidth(1),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									sc := rc.sc()
+									return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
+								}),
+							).Children(func() {
+							kubaiLineIconView(extensionIconName(id), 16, 1.65, kubaiMutedIconColor)
+						})
+
+						// Middle: Bold name + version/ABI & status pills on line 1, clear full description on line 2
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 								ui.Text(title).Style(
-									s.Grow(1),
-									s.MinWidth(0),
-									s.FontSize(12.5),
+									s.FontSize(13),
 									s.FontWeight(s.Semibold),
-									s.SingleLine(true),
 									s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
 								)
-							})
 
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4), s.Wrap(true)).Children(func() {
 								ui.Badge(func() string {
 									it := lookup(id)
 									if it.Installed && it.InstalledVersion != "" {
 										return fmt.Sprintf("v%s · ABI %d", it.InstalledVersion, it.ABI)
 									}
 									return fmt.Sprintf("ABI %d", it.ABI)
-								}).Style(kubaiBadgeStyle(rc.sc, ""), s.Height(19), s.FontSize(10.5), s.Padding(0, 6))
+								}).Style(kubaiBadgeStyle(rc.sc, ""), s.Height(20), s.FontSize(11), s.Padding(0, 7))
 
 								ui.Badge(func() string {
 									it := lookup(id)
@@ -546,12 +581,12 @@ func (w *SettingsWindow) renderExtensionsCardBody(rc *renderCtx) {
 										return i18n.T("common.notInstalled")
 									}
 								}).Style(
-									s.Height(19),
-									s.Padding(0, 6),
+									s.Height(20),
+									s.Padding(0, 7),
 									s.Radius(999),
 									s.Align(s.Center),
 									s.Justify(s.Center),
-									s.FontSize(10.5),
+									s.FontSize(11),
 									s.FontWeight(s.Medium),
 									s.FontFeatures("tnum"),
 									s.Dynamic(func() s.Attr {
@@ -579,14 +614,20 @@ func (w *SettingsWindow) renderExtensionsCardBody(rc *renderCtx) {
 								}
 								return desc
 							}).Style(
-								s.FontSize(11),
-								s.LineHeight(1.3),
-								s.MaxLines(2),
-								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+								s.FontSize(11.5),
+								s.LineHeight(1.4),
+								s.Dynamic(func() s.Attr {
+									it := lookup(id)
+									if it.Progress != "" {
+										return s.TextColor(rc.sc().brand)
+									}
+									return s.TextColor(rc.sc().textSecondary)
+								}),
 							)
 						})
 
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						// Right: crisp primary Install/Update and danger Remove buttons
+						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 							ui.Show(func() bool {
 								it := lookup(id)
 								return !it.Installed || it.HasUpdate
@@ -603,7 +644,7 @@ func (w *SettingsWindow) renderExtensionsCardBody(rc *renderCtx) {
 										}
 										return i18n.Tf("settings.plugin.extInstallLabel", map[string]any{"name": title})
 									}).
-									Style(kubaiPrimaryBtnStyle(rc.sc), s.Height(25), s.MinHeight(25), s.Padding(0, 10), s.FontSize(11.5)).
+									Style(kubaiPrimaryBtnStyle(rc.sc), s.Height(28), s.MinHeight(28), s.Padding(0, 12), s.FontSize(12)).
 									Disabled(func() bool {
 										it := lookup(id)
 										return it.Busy || w.deps.ExtMan == nil
@@ -622,7 +663,7 @@ func (w *SettingsWindow) renderExtensionsCardBody(rc *renderCtx) {
 							ui.Show(func() bool { return lookup(id).Installed }, func() {
 								ui.Button(i18n.T("common.remove")).
 									Label(i18n.Tf("settings.plugin.extRemoveLabel", map[string]any{"name": title})).
-									Style(kubaiDangerBtnStyle(rc.sc), s.Height(25), s.MinHeight(25), s.Padding(0, 10), s.FontSize(11.5)).
+									Style(kubaiDangerBtnStyle(rc.sc), s.Height(28), s.MinHeight(28), s.Padding(0, 10), s.FontSize(12)).
 									Disabled(func() bool { return lookup(id).Busy || w.deps.ExtMan == nil }).
 									OnClick(func() {
 										_ = ps.RemoveExtension(id)

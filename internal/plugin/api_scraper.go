@@ -65,8 +65,15 @@ func (p *jsScraper) Name() string    { return p.name }
 func (p *jsScraper) Kinds() []string { return slices.Clone(p.kinds) }
 func (p *jsScraper) Search(ctx context.Context, q library.ScrapeQuery) ([]library.ScrapeCandidate, error) {
 	var out []library.ScrapeCandidate
-	err := p.call(ctx, "search", q, &out)
-	return out, err
+	if err := p.call(ctx, "search", q, &out); err != nil {
+		return nil, err
+	}
+	for _, candidate := range out {
+		if err := p.checkArtwork(candidate.PosterURL); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (p *jsScraper) checkArtwork(raw string) error {

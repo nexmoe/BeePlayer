@@ -96,6 +96,8 @@ func welcomeLineIcon(name string, size float32, stroke float64, colorFn func(dar
 		ic = line.ChevronRight()
 	case "film":
 		ic = line.Film()
+	case "tv":
+		ic = line.Monitor()
 	case "video":
 		ic = line.Video()
 	case "music":

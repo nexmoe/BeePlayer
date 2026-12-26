@@ -53,14 +53,17 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 	})
 
 	pages := w.Pages()
-	if len(pages) != 14 {
-		t.Fatalf("expected 14 settings pages, got %d", len(pages))
+	if len(pages) != 17 {
+		t.Fatalf("expected 17 settings pages, got %d", len(pages))
 	}
 	wantPages := []struct {
 		id    string
 		group string
 	}{
 		{PageGeneral, ""},
+		{PageLibrary, "Media & Sync"},
+		{PageDownloads, "Media & Sync"},
+		{PageSync, "Media & Sync"},
 		{PagePlayback, "Playback"},
 		{PageVideo, "Playback"},
 		{PageAudio, "Playback"},
@@ -108,14 +111,22 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		seenPrefPage[e.PrefKey] = e.PageID
 	}
 
-	// Verify real-time full-text search hits every single one of the 14 pages
+	// Verify real-time full-text search hits every single one of the 17 pages
 	// and reflects all relocated sections cleanly.
 	queries := []struct {
 		query  string
 		pageID string
 	}{
+		{"when beeplayer launches", PageGeneral},
 		{"allow multiple player windows", PageGeneral},
 		{"always float on top", PageGeneral},
+		{"auto-scan media library", PageLibrary},
+		{"tmdb api key", PageLibrary},
+		{"artwork & poster cache", PageLibrary},
+		{"download directory", PageDownloads},
+		{"concurrent downloads", PageDownloads},
+		{"enable cloud sync", PageSync},
+		{"snapshot path", PageSync},
 		{"seek intervals", PagePlayback},
 		{"picture in picture", PagePlayback},
 		{"tone mapping", PageVideo},
@@ -186,7 +197,6 @@ func TestDeprecatedUIControlsRemoved(t *testing.T) {
 		"dedicated gpu",
 		"first mouse",
 		"enable iina-compatible javascript plugin system",
-		"at launch",
 		"Progress Bar & Preview",
 		"Show thumbnail preview on seek bar",
 		"Show chapter title at top",
@@ -210,6 +220,7 @@ func TestDeprecatedUIControlsRemoved(t *testing.T) {
 		query  string
 		pageID string
 	}{
+		{"when beeplayer launches", PageGeneral},
 		{"theme", PageGeneral},
 		{"initial window size", PagePlayback},
 		{"auto-resize", PagePlayback},
@@ -599,15 +610,17 @@ func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
 	}
 
 	wantCategories := []string{
-		"General", "Playback", "Video", "Audio", "Subtitles",
+		"General",
+		"Library", "Downloads", "Cloud Sync",
+		"Playback", "Video", "Audio", "Subtitles",
 		"Control", "Key Bindings",
 		"Storage", "Associations", "Network",
 		"Plugins", "Advanced", "Utilities", "About",
 	}
-	wantGroups := []string{"Playback", "Controls", "System & Files", "Extensions & Tools"}
+	wantGroups := []string{"Media & Sync", "Playback", "Controls", "System & Files", "Extensions & Tools"}
 
 	// Verify across every single page that the left sidebar rail (x < 224) renders
-	// ONLY the 14 top-level categories in 4 static groups and zero secondary sub-section items.
+	// ONLY the 17 top-level categories in 5 static groups and zero secondary sub-section items.
 	for _, page := range w.Pages() {
 		w.SelectPage(page.ID)
 		tt.Frame()
@@ -629,7 +642,7 @@ func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
 		}
 
 		if len(sidebarButtons) != len(wantCategories) {
-			t.Fatalf("page %q sidebar buttons = %v (len %d), want 14 categories %v",
+			t.Fatalf("page %q sidebar buttons = %v (len %d), want 17 categories %v",
 				page.ID, sidebarButtons, len(sidebarButtons), wantCategories)
 		}
 		for i, want := range wantCategories {
@@ -916,21 +929,21 @@ func TestSettingsPixelAlignment(t *testing.T) {
 			assertDIPNear(t, "searchIcon.Width", searchIconRect.W, settingsSidebarIconBoxSize, tol)
 
 			wantLabelX := wantIconBoxX + settingsSidebarIconBoxSize + settingsSidebarIconGap
-			for _, g := range []string{"Playback", "Controls", "System & Files", "Extensions & Tools"} {
+			for _, g := range []string{"Media & Sync", "Playback", "Controls", "System & Files", "Extensions & Tools"} {
 				grpRect, ok := tt.Find("Sidebar Group Label " + g)
 				if !ok {
 					t.Fatalf("Sidebar Group Label %q not found", g)
 				}
 				assertDIPNear(t, "sidebarGroup("+g+").Left", grpRect.X, wantIconBoxX, tol)
 			}
-			// Standalone General sits above the first named group header ("Playback") with breathing room.
+			// Standalone General sits above the first named group header ("Media & Sync") with breathing room.
 			genPillInfoTop, okGen := tt.AccessByRole(ui.RoleButton, "General")
-			pbGrpTop, okPB := tt.Find("Sidebar Group Label Playback")
-			if !okGen || !okPB {
-				t.Fatal("missing General pill or Playback group header")
+			msGrpTop, okMS := tt.Find("Sidebar Group Label Media & Sync")
+			if !okGen || !okMS {
+				t.Fatal("missing General pill or Media & Sync group header")
 			}
-			if gap := pbGrpTop.Y - (genPillInfoTop.UnclippedBounds.Y + genPillInfoTop.UnclippedBounds.H); gap < 10 {
-				t.Errorf("breathing room between General pill and Playback group header = %.2f DIP, want >= 10 DIP", gap)
+			if gap := msGrpTop.Y - (genPillInfoTop.UnclippedBounds.Y + genPillInfoTop.UnclippedBounds.H); gap < 10 {
+				t.Errorf("breathing room between General pill and Media & Sync group header = %.2f DIP, want >= 10 DIP", gap)
 			}
 			for _, page := range w.Pages() {
 				pillInfo, ok := tt.AccessByRole(ui.RoleButton, page.Title)
@@ -994,6 +1007,7 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				"Theme",
 				"Edge-to-edge video",
 				"Disable UI animations",
+				"When BeePlayer launches",
 				"Allow multiple player windows",
 				"Quit after all windows are closed",
 			} {
@@ -1263,6 +1277,9 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				cardIdx string
 				rowIcon string
 			}{
+				{PageLibrary, "Scanning & Sources", "0", "Library overview"},
+				{PageDownloads, "Location & Queue", "0", "Download directory"},
+				{PageSync, "Sync Destination", "0", "Enable cloud sync"},
 				{PagePlayback, "Window & Speed", "0", "Initial window size & position"},
 				{PageKeyBindings, "Configuration", "0", "Profiles & Shortcuts"},
 				{PageStorage, "Default Folders", "0", "Default Open Folder"},
@@ -1478,7 +1495,7 @@ func TestSettingsLiveLocaleSwitchingAndLanguageSelector(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := New(SettingsDeps{Config: cfg})
-	tt := ui.NewTester(w.View(), 960, 720)
+	tt := ui.NewTester(w.View(), 960, 820)
 	t.Cleanup(tt.Close)
 	t.Cleanup(func() { tt.SetLocale("") })
 	tt.SetLocale(i18n.LangEnglish)
@@ -1514,6 +1531,7 @@ func TestSettingsLiveLocaleSwitchingAndLanguageSelector(t *testing.T) {
 		}
 
 		for _, key := range []string{
+			"settings.group.mediaSync",
 			"settings.group.playback", "settings.group.controls",
 			"settings.group.systemFiles", "settings.group.extensionsTools",
 			"settings.general.sec.appearanceLanguage",
@@ -1523,13 +1541,24 @@ func TestSettingsLiveLocaleSwitchingAndLanguageSelector(t *testing.T) {
 			}
 		}
 		for _, page := range []struct{ id, titleKey string }{
+			{PageLibrary, "settings.library.title"},
+			{PageDownloads, "settings.downloads.title"},
+			{PageSync, "settings.sync.title"},
 			{PageAssociations, "settings.associations.title"},
 			{PageAbout, "settings.about.title"},
 			{PageStorage, "settings.storage.title"},
 		} {
 			title := i18n.In(tc.locale, page.titleKey)
 			if err := tt.Click(title); err != nil {
-				t.Fatalf("locale %s: navigate to %s: %v", tc.locale, title, err)
+				tt.Scroll(ui.Point{X: 110, Y: 360}, 0, 260)
+				tt.Frame()
+				if err2 := tt.Click(title); err2 != nil {
+					tt.Scroll(ui.Point{X: 110, Y: 360}, 0, -400)
+					tt.Frame()
+					if err3 := tt.Click(title); err3 != nil {
+						t.Fatalf("locale %s: navigate to %s: %v", tc.locale, title, err3)
+					}
+				}
 			}
 			tt.Frame()
 			if w.selectedPage.Peek() != page.id || !tt.HasText(title) {
@@ -1619,15 +1648,16 @@ func TestOpeningSettingsDoesNotPersistUntouchedDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := New(SettingsDeps{Config: cfg})
-	tt := ui.NewTester(w.View(), 960, 720)
+	tt := ui.NewTester(w.View(), 960, 820)
 	t.Cleanup(tt.Close)
 
-	for _, page := range []string{PageGeneral, PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl, PageNetwork, PageAdvanced} {
+	for _, page := range []string{PageGeneral, PageLibrary, PageDownloads, PageSync, PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl, PageNetwork, PageAdvanced} {
 		w.SelectPage(page)
 		tt.Frame()
 	}
 
 	for _, key := range []config.Key{
+		config.KeyActionAfterLaunch,
 		config.KeySingleClickAction,
 		config.KeyDoubleClickAction,
 		config.KeyRightClickAction,

@@ -97,6 +97,7 @@ type WelcomeWindow struct {
 	homeDensity        *ui.Signal[ViewDensity]
 	recentsDensity     *ui.Signal[ViewDensity]
 	recentsFilter      *ui.Signal[RecentsFilter]
+	libraryCategory    *ui.Signal[LibraryCategory]
 	librarySort        *ui.Signal[LibrarySort]
 	libraryFilter      *ui.Signal[LibraryFilter]
 	browserSourceID    *ui.Signal[string]
@@ -112,8 +113,17 @@ type WelcomeWindow struct {
 	sourceModalOpen *ui.Signal[bool]
 	sourceForm      *sourceFormState
 
-	rematchOpen  *ui.Signal[bool]
-	rematchQuery *ui.Signal[string]
+	rematchOpen       *ui.Signal[bool]
+	rematchMediaID    *ui.Signal[string]
+	rematchQuery      *ui.Signal[string]
+	rematchLock       *ui.Signal[bool]
+	rematchLoading    *ui.Signal[bool]
+	rematchApplying   *ui.Signal[string]
+	rematchNoScrapers *ui.Signal[bool]
+	rematchError      *ui.Signal[string]
+	rematchSearched   *ui.Signal[bool]
+	rematchCandidates *ui.Signal[[]RematchCandidate]
+	rematchSeq        atomic.Uint64
 
 	// Optional test/integration hooks.
 	OnOpenFiles func(paths []string)
@@ -156,6 +166,7 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		homeDensity:        ui.NewSignal(DensityGrid),
 		recentsDensity:     ui.NewSignal(DensityGrid),
 		recentsFilter:      ui.NewSignal(RecentsAll),
+		libraryCategory:    ui.NewSignal(CategoryAll),
 		librarySort:        ui.NewSignal(SortRecentlyAdded),
 		libraryFilter:      ui.NewSignal(FilterAll),
 		browserSourceID:    ui.NewSignal(""),
@@ -170,7 +181,15 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		sourceModalOpen:    ui.NewSignal(false),
 		sourceForm:         newSourceFormState(),
 		rematchOpen:        ui.NewSignal(false),
+		rematchMediaID:     ui.NewSignal(""),
 		rematchQuery:       ui.NewSignal(""),
+		rematchLock:        ui.NewSignal(true),
+		rematchLoading:     ui.NewSignal(false),
+		rematchApplying:    ui.NewSignal(""),
+		rematchNoScrapers:  ui.NewSignal(false),
+		rematchError:       ui.NewSignal(""),
+		rematchSearched:    ui.NewSignal(false),
+		rematchCandidates:  ui.NewSignalFunc([]RematchCandidate(nil), nil),
 	}
 	for _, id := range []string{
 		NavHome, NavRecents, NavAllMedia, NavMovies, NavSeries, NavFavorites, NavDownloads,
@@ -270,12 +289,25 @@ func (w *WelcomeWindow) UpdateTitle() {
 }
 
 // SelectNav switches the active sidebar destination and closes any pushed detail view.
+// Legacy category nav IDs (NavMovies, NavSeries, NavFavorites) route to the unified
+// Media Library view with the corresponding in-page category selected.
 func (w *WelcomeWindow) SelectNav(navID string) {
 	if navID == "" {
 		navID = NavHome
 	}
+	switch navID {
+	case NavMovies:
+		w.libraryCategory.Set(CategoryMovies)
+		navID = NavAllMedia
+	case NavSeries:
+		w.libraryCategory.Set(CategorySeries)
+		navID = NavAllMedia
+	case NavFavorites:
+		w.libraryCategory.Set(CategoryFavorites)
+		navID = NavAllMedia
+	}
 	w.detailID.Set("")
-	w.rematchOpen.Set(false)
+	w.closeRematchDialog()
 	w.searchQuery.Set("")
 	w.selectedNav.Set(navID)
 	if srcID, ok := ParseSourceNavID(navID); ok {
@@ -295,7 +327,7 @@ func (w *WelcomeWindow) OpenDetail(mediaID string) {
 		return
 	}
 	w.detailID.Set(mediaID)
-	w.rematchOpen.Set(false)
+	w.closeRematchDialog()
 	if w.deps.Library != nil {
 		if det, ok := w.deps.Library.GetDetail(mediaID); ok && det != nil {
 			if len(det.Seasons) > 0 {
@@ -315,7 +347,7 @@ func (w *WelcomeWindow) OpenDetail(mediaID string) {
 // PopDetail returns from the detail view to the underlying navigation page, restoring scroll position.
 func (w *WelcomeWindow) PopDetail() {
 	w.detailID.Set("")
-	w.rematchOpen.Set(false)
+	w.closeRematchDialog()
 }
 
 // NavigateBack handles Back button / Esc / Cmd+[ navigation.
@@ -325,7 +357,7 @@ func (w *WelcomeWindow) NavigateBack() bool {
 		return true
 	}
 	if w.rematchOpen.Peek() {
-		w.rematchOpen.Set(false)
+		w.closeRematchDialog()
 		return true
 	}
 	if strings.TrimSpace(w.searchQuery.Peek()) != "" {
@@ -581,6 +613,15 @@ func (w *WelcomeWindow) View() func() {
 				// Left Sidebar Rail (236 DIP — pixel-aligned to Settings via internal/ui/studio)
 				studio.SidebarContainer(titleBar, colors, studio.SidebarOptions{
 					ScrollLabel: "Welcome Navigation",
+					Header: func() {
+						ui.Row().DragWindow().Style(
+							s.Width(s.Fill),
+							s.Align(s.Center),
+							s.Justify(s.Start),
+						).Children(func() {
+							studio.BrandWordmark(colors, 24)
+						})
+					},
 					Search: func() {
 						searchInput = studio.SidebarSearchField(w.searchQuery, colors, studio.SearchFieldOptions{
 							Label:       i18n.T("welcome.searchLabel"),
@@ -628,14 +669,8 @@ func (w *WelcomeWindow) View() func() {
 						switch nav {
 						case NavRecents:
 							w.renderRecentsView(viewCtx, colors)
-						case NavAllMedia:
-							w.renderLibraryGridView(viewCtx, NavAllMedia, MediaAll, false, colors)
-						case NavMovies:
-							w.renderLibraryGridView(viewCtx, NavMovies, MediaMovie, false, colors)
-						case NavSeries:
-							w.renderLibraryGridView(viewCtx, NavSeries, MediaSeries, false, colors)
-						case NavFavorites:
-							w.renderLibraryGridView(viewCtx, NavFavorites, MediaAll, true, colors)
+						case NavAllMedia, NavMovies, NavSeries, NavFavorites:
+							w.renderLibraryGridView(viewCtx, colors)
 						case NavDownloads:
 							w.renderDownloadsView(viewCtx, colors)
 						default:
@@ -645,9 +680,10 @@ func (w *WelcomeWindow) View() func() {
 				})
 
 				// Add/Edit Source modal sheet
-				ui.Show(func() bool { return w.sourceModalOpen.Get() }, func() {
-					w.renderSourceModal(colors)
-				})
+				w.renderSourceModal(colors)
+
+				// Interactive Rematch metadata dialog
+				w.renderRematchDialog(viewCtx, colors)
 
 				// Full-window drag-and-drop overlay
 				w.renderDragOverlay(colors)
@@ -677,18 +713,12 @@ func (w *WelcomeWindow) watchThemePref() *ui.Signal[config.Theme] {
 }
 
 func (w *WelcomeWindow) renderSidebarBody(colors func() studio.Colors) {
-	// 1. Top ungrouped entries: Home & Recents
+	// 1. Top ungrouped entries: Home, Recents & unified Library
 	w.renderNavItem(NavHome, i18n.T("welcome.nav.home"), nil, colors)
 	w.renderNavItem(NavRecents, i18n.T("welcome.nav.recents"), nil, colors)
+	w.renderNavItem(NavAllMedia, i18n.T("welcome.group.library"), nil, colors)
 
-	// 2. Group: Library
-	studio.SidebarGroupHeader(i18n.T("welcome.group.library"), false, colors, nil)
-	w.renderNavItem(NavAllMedia, i18n.T("welcome.nav.allMedia"), nil, colors)
-	w.renderNavItem(NavMovies, i18n.T("welcome.nav.movies"), nil, colors)
-	w.renderNavItem(NavSeries, i18n.T("welcome.nav.series"), nil, colors)
-	w.renderNavItem(NavFavorites, i18n.T("welcome.nav.favorites"), nil, colors)
-
-	// 3. Group: Sources (+ add-source button in group header)
+	// 2. Group: Sources (+ add-source button in group header)
 	studio.SidebarGroupHeader(i18n.T("welcome.group.sources"), false, colors, func() {
 		ui.ButtonBase().
 			Label(i18n.T("welcome.sources.addBtn")).
@@ -739,20 +769,29 @@ func (w *WelcomeWindow) renderSidebarBody(colors func() studio.Colors) {
 						)
 					}),
 				).Children(func() {
-				ui.Box().Style(
-					s.Width(studio.SidebarIconBoxSize),
-					s.Height(studio.SidebarIconBoxSize),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-				).Children(func() {
+				ui.Box().
+					Role(ui.RoleNone).
+					Label("Sidebar Icon empty-sources").
+					Style(
+						s.Width(studio.SidebarIconBoxSize),
+						s.Height(studio.SidebarIconBoxSize),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).Children(func() {
 					welcomeLineIcon("plus", 14, 1.75, studio.SubtleIconColor)
 				})
-				ui.Text(i18n.T("welcome.sources.emptyAdd")).Style(
-					s.FontSize(12.5),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-				)
+				ui.Text(i18n.T("welcome.sources.emptyAdd")).
+					Role(ui.RoleNone).
+					Label("Sidebar Label empty-sources").
+					Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.FontSize(12.5),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
+					)
 			})
 			return
 		}
@@ -876,14 +915,18 @@ func (w *WelcomeWindow) renderSidebarFooter(colors func() studio.Colors) {
 				).Children(func() {
 				welcomeLineIcon(iconName, 15, 1.65, studio.MutedIconColor)
 			})
-			ui.Text(title).Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.FontSize(12.5),
-				s.FontWeight(s.Medium),
-				s.SingleLine(true),
-				s.Ellipsis("…"),
-			)
+			ui.Text(title).
+				Role(ui.RoleNone).
+				Label("Footer Label " + id).
+				Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.FontSize(12.5),
+					s.FontWeight(s.Medium),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.TextAlign(s.Start),
+				)
 			ui.Text(shortcut).Style(
 				s.FontSize(11),
 				s.FontWeight(s.Regular),
@@ -904,6 +947,7 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 	studio.HeaderBar(titleBar, colors, studio.HeaderBarOptions{
 		Label:      "Welcome Header",
 		TitleLabel: "Welcome Page Title",
+		FlushLeft:  true,
 		Leading: func() {
 			ui.Show(func() bool {
 				if w.detailID.Get() != "" {
@@ -967,14 +1011,8 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 			switch nav {
 			case NavRecents:
 				return i18n.T("welcome.nav.recents")
-			case NavAllMedia:
-				return i18n.T("welcome.nav.allMedia")
-			case NavMovies:
-				return i18n.T("welcome.nav.movies")
-			case NavSeries:
-				return i18n.T("welcome.nav.series")
-			case NavFavorites:
-				return i18n.T("welcome.nav.favorites")
+			case NavAllMedia, NavMovies, NavSeries, NavFavorites:
+				return i18n.T("welcome.group.library")
 			case NavDownloads:
 				return i18n.T("welcome.nav.downloads")
 			default:
@@ -1044,9 +1082,10 @@ func (w *WelcomeWindow) renderDragOverlay(colors func() studio.Colors) {
 				s.Position(s.Absolute),
 				s.Insets(0),
 				s.ZIndex(30),
-				s.Align(s.Center),
-				s.Justify(s.Center),
 				s.BorderWidth(2),
+				ui.Animate(studio.BackdropTransition),
+				s.Enter(s.Opacity(0)),
+				s.Exit(s.Opacity(0)),
 				s.Dynamic(func() s.Attr {
 					sc := colors()
 					return s.Of(
@@ -1054,6 +1093,20 @@ func (w *WelcomeWindow) renderDragOverlay(colors func() studio.Colors) {
 						s.BorderColor(sc.Brand),
 					)
 				}),
+			)
+		ui.Box().
+			Role(ui.RoleNone).
+			Label("Welcome Drop Overlay Card").
+			PassThrough(true).
+			Style(
+				s.Position(s.Absolute),
+				s.Insets(0),
+				s.ZIndex(31),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				ui.Animate(studio.OverlayTransition),
+				s.Enter(s.Opacity(0), s.Scale(0.96)),
+				s.Exit(s.Opacity(0), s.Scale(0.97)),
 			).Children(func() {
 			ui.Column().Style(
 				s.Padding(24, 32),
@@ -1066,6 +1119,7 @@ func (w *WelcomeWindow) renderDragOverlay(colors func() studio.Colors) {
 					return s.Of(
 						s.Background(sc.CardBg),
 						s.BorderColor(sc.CardBorder),
+						s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: sc.Shadow}),
 					)
 				}),
 			).Children(func() {
@@ -1111,113 +1165,136 @@ func (w *WelcomeWindow) renderSearchResultsView(viewCtx context.Context, query s
 				return
 			}
 
-			ui.Box().Style(s.Padding(0, 0, 0, studio.CardInnerRailX)).Children(func() {
+			ui.Box().Style(s.Width(s.Fill)).Children(func() {
 				ui.Text(i18n.Tf("welcome.search.totalCount", map[string]any{"count": res.Total()})).
 					Label("Welcome Search Results Count").
 					Style(
 						s.FontSize(12),
 						s.FontWeight(s.Medium),
 						s.FontFeatures("tnum"),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 					)
 			})
 
 			// Group 1: Poster Wall Media
 			if len(res.Media) > 0 {
-				w.sectionHeader(i18n.T("welcome.search.groupMedia"), len(res.Media), "", nil, colors)
-				ui.Box().Style(
-					s.Width(s.Fill),
-					s.Columns(s.RepeatAutoFill(s.Fr(1).Min(138))),
-					s.GapX(14),
-					s.GapY(16),
-					s.Align(s.Start),
-				).Children(func() {
-					for _, m := range res.Media {
-						w.posterCard(viewCtx, m, colors)
-					}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.sectionHeader(i18n.T("welcome.search.groupMedia"), len(res.Media), "", nil, colors)
+					ui.Box().
+						Label("Search Media Grid").
+						Style(
+							s.Width(s.Fill),
+							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(138))),
+							s.GapX(14),
+							s.GapY(16),
+							s.Align(s.Start),
+						).Children(func() {
+						for _, m := range res.Media {
+							w.posterCard(viewCtx, m, colors)
+						}
+					})
 				})
 			}
 
 			// Group 2: Recent History
 			if len(res.Recents) > 0 {
-				w.sectionHeader(i18n.T("welcome.search.groupRecents"), len(res.Recents), "", nil, colors)
-				studio.StudioCard("Search Recents Card", colors, s.Attr{}, func() {
-					for i, entry := range res.Recents {
-						if i > 0 {
-							w.cardDivider(colors)
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.sectionHeader(i18n.T("welcome.search.groupRecents"), len(res.Recents), "", nil, colors)
+					studio.StudioCard("Search Recents Card", colors, s.Attr{}, func() {
+						for i, entry := range res.Recents {
+							if i > 0 {
+								w.cardDivider(colors)
+							}
+							w.recentListRow(entry, colors)
 						}
-						w.recentListRow(entry, colors)
-					}
+					})
 				})
 			}
 
 			// Group 3: Source Index Files
 			if len(res.Files) > 0 {
-				w.sectionHeader(i18n.T("welcome.search.groupFiles"), len(res.Files), "", nil, colors)
-				studio.StudioCard("Search Files Card", colors, s.Attr{}, func() {
-					for i, f := range res.Files {
-						if i > 0 {
-							w.cardDivider(colors)
-						}
-						entry := f
-						ui.ButtonBase().
-							Label(entry.Name).
-							OnClick(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.sectionHeader(i18n.T("welcome.search.groupFiles"), len(res.Files), "", nil, colors)
+					studio.StudioCard("Search Files Card", colors, s.Attr{}, func() {
+						for i, f := range res.Files {
+							if i > 0 {
+								w.cardDivider(colors)
+							}
+							entry := f
+							ui.ButtonBase().
+								Label(entry.Name).
+								OnClick(func() {
+									if entry.IsDir {
+										w.selectedNav.Set(SourceNavID(entry.SourceID))
+										w.searchQuery.Set("")
+										w.openSourceDir(entry.SourceID, entry.Path)
+									} else if entry.PlayURL != "" {
+										w.playURL(entry.PlayURL)
+									} else {
+										w.playURL(entry.Path)
+									}
+								}).
+								Style(
+									s.Width(s.Fill),
+									s.Padding(10, studio.CardPadX),
+									s.Align(s.Center),
+									s.Justify(s.Start),
+									s.Gap(studio.CardIconGap),
+									s.Cursor(s.CursorPointer),
+									ui.Animate(studio.RowTransition),
+									s.Dynamic(func() s.Attr {
+										return s.Hover(s.Background(colors().HoverBg))
+									}),
+								).Children(func() {
+								icon := "video"
 								if entry.IsDir {
-									w.selectedNav.Set(SourceNavID(entry.SourceID))
-									w.searchQuery.Set("")
-									w.openSourceDir(entry.SourceID, entry.Path)
-								} else if entry.PlayURL != "" {
-									w.playURL(entry.PlayURL)
-								} else {
-									w.playURL(entry.Path)
+									icon = "folder"
+								} else if entry.MediaKind == MediaAudio {
+									icon = "music"
+								} else if entry.MediaKind == MediaSubtitle {
+									icon = "subtitles"
 								}
-							}).
-							Style(
-								s.Width(s.Fill),
-								s.Padding(10, studio.CardPadX),
-								s.Align(s.Center),
-								s.Gap(12),
-								s.Cursor(s.CursorPointer),
-								ui.Animate(studio.RowTransition),
-								s.Dynamic(func() s.Attr {
-									return s.Hover(s.Background(colors().HoverBg))
-								}),
-							).Children(func() {
-							icon := "video"
-							if entry.IsDir {
-								icon = "folder"
-							} else if entry.MediaKind == MediaAudio {
-								icon = "music"
-							} else if entry.MediaKind == MediaSubtitle {
-								icon = "subtitles"
-							}
-							welcomeLineIcon(icon, 16, 1.65, studio.MutedIconColor)
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-								ui.Text(entry.Name).Style(
-									s.FontSize(13),
-									s.FontWeight(s.Medium),
-									s.SingleLine(true),
-									s.Ellipsis("…"),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-								)
-								ui.Text(entry.Path).Style(
-									s.FontSize(11.5),
-									s.SingleLine(true),
-									s.Ellipsis("…"),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-								)
-							})
-							if !entry.IsDir && entry.Size > 0 {
-								ui.Text(formatBytes(entry.Size)).Style(
-									s.FontSize(11.5),
-									s.FontFeatures("tnum"),
+								ui.Box().Style(
+									s.Width(studio.CardIconBoxSize),
+									s.Height(studio.CardIconBoxSize),
+									s.Align(s.Center),
+									s.Justify(s.Center),
 									s.NoShrink(true),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-								)
-							}
-						})
-					}
+								).Children(func() {
+									welcomeLineIcon(icon, 16, 1.65, studio.MutedIconColor)
+								})
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+									ui.Text(entry.Name).
+										Role(ui.RoleNone).
+										Label("Search File Title " + entry.Name).
+										Style(
+											s.FontSize(13),
+											s.FontWeight(s.Medium),
+											s.SingleLine(true),
+											s.Ellipsis("…"),
+											s.TextAlign(s.Start),
+											s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+										)
+									ui.Text(entry.Path).Style(
+										s.FontSize(11.5),
+										s.SingleLine(true),
+										s.Ellipsis("…"),
+										s.TextAlign(s.Start),
+										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+									)
+								})
+								if !entry.IsDir && entry.Size > 0 {
+									ui.Text(formatBytes(entry.Size)).Style(
+										s.FontSize(11.5),
+										s.FontFeatures("tnum"),
+										s.NoShrink(true),
+										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+									)
+								}
+							})
+						}
+					})
 				})
 			}
 		})
@@ -1498,6 +1575,116 @@ func (w *WelcomeWindow) cardDivider(colors func() studio.Colors) {
 	})
 }
 
+func (w *WelcomeWindow) activeScanProgress() (string, ScanProgressView, bool) {
+	for _, src := range w.sources() {
+		if src.Status == SourceScanning && src.ScanProgress != nil {
+			return src.Name, *src.ScanProgress, true
+		}
+	}
+	if w.deps.Library != nil {
+		if prog, ok := w.deps.Library.ScrapeProgress(); ok {
+			return "", prog, true
+		}
+	}
+	return "", ScanProgressView{}, false
+}
+
+func formatScanProgressText(p ScanProgressView) string {
+	if p.Phase == "scraping" {
+		title := strings.TrimSpace(p.CurrentTitle)
+		if p.ScrapeTotal > 0 {
+			if title != "" {
+				return i18n.Tf("welcome.progress.scrapingTitle", map[string]any{
+					"done":  p.ScrapeDone,
+					"total": p.ScrapeTotal,
+					"title": title,
+				})
+			}
+			return i18n.Tf("welcome.progress.scraping", map[string]any{
+				"done":  p.ScrapeDone,
+				"total": p.ScrapeTotal,
+			})
+		}
+		if title != "" {
+			return i18n.Tf("welcome.progress.scrapingTitleNoTotal", map[string]any{
+				"title": title,
+			})
+		}
+		return i18n.T("welcome.progress.scrapingGeneric")
+	}
+	if p.Visited > 0 || p.Updated > 0 {
+		return i18n.Tf("welcome.progress.scanningStats", map[string]any{
+			"visited": p.Visited,
+			"updated": p.Updated,
+		})
+	}
+	return i18n.T("welcome.progress.scanning")
+}
+
+func (w *WelcomeWindow) renderProgressBanner(label, sourceName string, p ScanProgressView, colors func() studio.Colors) {
+	text := formatScanProgressText(p)
+	studio.StudioCard(label, colors, s.Of(s.Padding(10, studio.CardPadX), s.Gap(8)), func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8)).Children(func() {
+			ui.Box().
+				Role(ui.RoleNone).
+				Style(
+					s.Width(6),
+					s.Height(6),
+					s.Radius(3),
+					s.NoShrink(true),
+					s.Dynamic(func() s.Attr { return s.Background(colors().Brand) }),
+				)
+			ui.Text(text).Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.FontSize(12.5),
+				s.FontWeight(s.Medium),
+				s.FontFeatures("tnum"),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
+				s.TextAlign(s.Start),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+			)
+			if sourceName != "" {
+				ui.Text(sourceName).Style(
+					s.FontSize(11.5),
+					s.NoShrink(true),
+					s.SingleLine(true),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+				)
+			}
+		})
+		if p.ScrapeTotal > 0 {
+			pct := float32(p.ScrapeDone) / float32(p.ScrapeTotal) * 100
+			if pct < 0 {
+				pct = 0
+			} else if pct > 100 {
+				pct = 100
+			}
+			if p.ScrapeDone > 0 && pct < 3 {
+				pct = 3
+			}
+			ui.Box().
+				Role(ui.RoleNone).
+				Label(label + " Bar").
+				Style(
+					s.Width(s.Fill),
+					s.Height(3),
+					s.Radius(2),
+					s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr { return s.Background(colors().MutedBg) }),
+				).Children(func() {
+				ui.Box().Style(
+					s.Width(s.Percent(pct)),
+					s.Height(3),
+					s.Radius(2),
+					s.Dynamic(func() s.Attr { return s.Background(colors().Brand) }),
+				)
+			})
+		}
+	})
+}
+
 func (w *WelcomeWindow) sectionHeader(title string, count int, actionLabel string, onAction func(), colors func() studio.Colors) {
 	ui.Row().
 		Role(ui.RoleNone).
@@ -1505,16 +1692,20 @@ func (w *WelcomeWindow) sectionHeader(title string, count int, actionLabel strin
 		Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
+			s.Justify(s.Start),
 			s.Gap(8),
-			s.Padding(0, 0, 0, studio.CardInnerRailX),
 		).Children(func() {
-		ui.Text(title).Style(
-			s.FontSize(13.5),
-			s.FontWeight(s.Semibold),
-			s.LetterSpacing(-0.1),
-			s.SingleLine(true),
-			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-		)
+		ui.Text(title).
+			Role(ui.RoleNone).
+			Label("Section Title " + title).
+			Style(
+				s.FontSize(13.5),
+				s.FontWeight(s.Semibold),
+				s.LetterSpacing(-0.1),
+				s.SingleLine(true),
+				s.TextAlign(s.Start),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+			)
 		if count > 0 {
 			ui.Text(fmt.Sprintf("%d", count)).Style(
 				s.FontSize(11.5),
@@ -1532,6 +1723,7 @@ func (w *WelcomeWindow) sectionHeader(title string, count int, actionLabel strin
 					s.Padding(3, 8),
 					s.Radius(6),
 					s.Align(s.Center),
+					s.Justify(s.Center),
 					s.Gap(3),
 					s.Cursor(s.CursorPointer),
 					ui.Animate(studio.RowTransition),

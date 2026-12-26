@@ -91,6 +91,9 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 		).Children(func() {
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
+			if srcName, prog, ok := w.activeScanProgress(); ok {
+				w.renderProgressBanner("Home Scan Progress Banner", srcName, prog, colors)
+			}
 			hasSources := w.hasConfiguredSources()
 			continueItems := w.mergedContinueItems()
 			recents := w.recentEntries()
@@ -116,7 +119,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						Label("Continue Watching Row").
 						Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).
 						Children(func() {
-							ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 2)).Children(func() {
+							ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 0)).Children(func() {
 								for _, ci := range continueItems {
 									w.continueWideCard(viewCtx, ci, colors)
 								}
@@ -170,14 +173,17 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						i18n.T("welcome.home.recentlyAdded"),
 						len(recentlyAdded),
 						i18n.T("welcome.action.viewAll"),
-						func() { w.SelectNav(NavAllMedia) },
+						func() {
+							w.libraryCategory.Set(CategoryAll)
+							w.SelectNav(NavAllMedia)
+						},
 						colors,
 					)
 					ui.Box().
 						Label("Recently Added Row").
 						Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).
 						Children(func() {
-							ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 2)).Children(func() {
+							ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 0)).Children(func() {
 								for _, card := range recentlyAdded {
 									w.posterRowItem(viewCtx, card, colors)
 								}
@@ -197,7 +203,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						colors,
 					)
 					ui.Box().Label("Movies Featured Row").Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
-						ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 2)).Children(func() {
+						ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 0)).Children(func() {
 							for _, card := range movies[:min(len(movies), 12)] {
 								w.posterRowItem(viewCtx, card, colors)
 							}
@@ -217,7 +223,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						colors,
 					)
 					ui.Box().Label("Series Featured Row").Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
-						ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 2)).Children(func() {
+						ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 0)).Children(func() {
 							for _, card := range series[:min(len(series), 12)] {
 								w.posterRowItem(viewCtx, card, colors)
 							}
@@ -253,10 +259,11 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 								OnClick(func() { w.OpenSource(item.ID) }).
 								Style(
 									s.Width(s.Fill),
-									s.Padding(12, 14),
+									s.Padding(12, studio.CardPadX),
 									s.Radius(12),
 									s.BorderWidth(studio.CardBorderWidth),
 									s.Align(s.Center),
+									s.Justify(s.Start),
 									s.Gap(12),
 									s.Cursor(s.CursorPointer),
 									ui.Animate(studio.RowTransition),
@@ -270,14 +277,18 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 									}),
 								).Children(func() {
 								sourceLayeredIcon(item.Kind, 24, nil)
-								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-									ui.Text(item.Name).Style(
-										s.FontSize(13),
-										s.FontWeight(s.Medium),
-										s.SingleLine(true),
-										s.Ellipsis("…"),
-										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-									)
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+									ui.Text(item.Name).
+										Role(ui.RoleNone).
+										Label("Source Overview Title " + item.Name).
+										Style(
+											s.FontSize(13),
+											s.FontWeight(s.Medium),
+											s.SingleLine(true),
+											s.Ellipsis("…"),
+											s.TextAlign(s.Start),
+											s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+										)
 									meta := sourceKindBadgeLabel(item.Kind)
 									if item.ItemCount > 0 {
 										meta += " · " + i18n.Tf("welcome.sources.itemCount", map[string]any{"count": item.ItemCount})
@@ -286,6 +297,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 										s.FontSize(11.5),
 										s.SingleLine(true),
 										s.Ellipsis("…"),
+										s.TextAlign(s.Start),
 										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 									)
 								})
@@ -300,24 +312,27 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 }
 
 func (w *WelcomeWindow) renderQuickOpenCard(colors func() studio.Colors) {
-	studio.StudioCard("Quick Open Card", colors, s.Padding(18, 20), func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(20)).Children(func() {
+	studio.StudioCard("Quick Open Card", colors, s.Padding(18, studio.CardPadX), func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(20)).Children(func() {
 			// Left: calm local player drop zone & immediate open actions
-			ui.Column().Style(s.Grow(1.2), s.MinWidth(0), s.Gap(10)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Grow(1.2), s.MinWidth(0), s.Align(s.Start), s.Gap(10)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.Start), s.Gap(8)).Children(func() {
 					welcomeLineIcon("film", 18, 1.65, studio.PrimaryIconColor)
 					ui.Text(i18n.T("welcome.quickOpen.title")).Style(
 						s.FontSize(14.5),
 						s.FontWeight(s.Semibold),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 					)
 				})
 				ui.Text(i18n.T("welcome.quickOpen.dropHint")).Style(
+					s.Width(s.Fill),
 					s.FontSize(12),
 					s.LineHeight(1.45),
+					s.TextAlign(s.Start),
 					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 				)
-				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.Start), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 					ui.ButtonBase().
 						Label(i18n.T("welcome.quickOpen.openFile")).
 						OnClick(w.triggerOpenFile).
@@ -338,18 +353,20 @@ func (w *WelcomeWindow) renderQuickOpenCard(colors func() studio.Colors) {
 			// Vertical hairline separator
 			ui.Box().Style(
 				s.Width(1),
-				s.Height(78),
+				s.Height(84),
 				s.NoShrink(true),
 				s.Dynamic(func() s.Attr { return s.Background(colors().Hairline) }),
 			)
 
 			// Right: dismissible callout to connect local folders / Cloudflare R2 / S3 / NAS for poster wall
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(6)).Children(func() {
 					ui.Text(i18n.T("welcome.quickOpen.libraryTitle")).Style(
 						s.Grow(1),
+						s.MinWidth(0),
 						s.FontSize(13),
 						s.FontWeight(s.Semibold),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 					)
 					ui.ButtonBase().
@@ -371,11 +388,13 @@ func (w *WelcomeWindow) renderQuickOpenCard(colors func() studio.Colors) {
 					})
 				})
 				ui.Text(i18n.T("welcome.quickOpen.libraryHint")).Style(
+					s.Width(s.Fill),
 					s.FontSize(12),
 					s.LineHeight(1.45),
+					s.TextAlign(s.Start),
 					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 				)
-				ui.Row().Style(s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.Start)).Children(func() {
 					ui.ButtonBase().
 						Label(i18n.T("welcome.quickOpen.connectSources")).
 						OnClick(func() { w.openAddSourceModal() }).
@@ -397,16 +416,20 @@ func (w *WelcomeWindow) renderHomeRecentsHeader(count int, colors func() studio.
 		Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
+			s.Justify(s.Start),
 			s.Gap(8),
-			s.Padding(0, 0, 0, studio.CardInnerRailX),
 		).Children(func() {
-		ui.Text(i18n.T("welcome.home.recentLocal")).Style(
-			s.FontSize(13.5),
-			s.FontWeight(s.Semibold),
-			s.LetterSpacing(-0.1),
-			s.SingleLine(true),
-			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-		)
+		ui.Text(i18n.T("welcome.home.recentLocal")).
+			Role(ui.RoleNone).
+			Label("Section Title " + i18n.T("welcome.home.recentLocal")).
+			Style(
+				s.FontSize(13.5),
+				s.FontWeight(s.Semibold),
+				s.LetterSpacing(-0.1),
+				s.SingleLine(true),
+				s.TextAlign(s.Start),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+			)
 		ui.Text(fmt.Sprintf("%d", count)).Style(
 			s.FontSize(11.5),
 			s.FontWeight(s.Medium),
@@ -422,6 +445,7 @@ func (w *WelcomeWindow) renderHomeRecentsHeader(count int, colors func() studio.
 				s.Padding(3, 8),
 				s.Radius(6),
 				s.Align(s.Center),
+				s.Justify(s.Center),
 				s.Gap(3),
 				s.Cursor(s.CursorPointer),
 				ui.Animate(studio.RowTransition),
@@ -539,16 +563,9 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 	ui.Box().
 		OnHover(hovered.Set).
 		Style(
-			s.Width(264),
+			s.Position(s.Relative),
+			s.Width(252),
 			s.NoShrink(true),
-			s.Radius(12),
-			ui.Animate(studio.RowTransition),
-			s.Dynamic(func() s.Attr {
-				if hovered.Get() {
-					return s.Background(colors().HoverBg)
-				}
-				return s.Background(s.Transparent)
-			}),
 		).Children(func() {
 		ui.ButtonBase().
 			Label("Continue "+item.Title).
@@ -562,29 +579,39 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 			Style(
 				s.Direction(s.Vertical),
 				s.Align(s.Stretch),
+				s.Justify(s.Start),
 				s.Width(s.Fill),
-				s.Padding(6),
 				s.Gap(8),
-				s.Radius(12),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
 			// 16:9 Wide Thumbnail Surface
-			ui.Box().Style(
-				s.Width(s.Fill),
-				s.AspectRatio(16.0/9.0),
-				s.Radius(9),
-				s.BorderWidth(1),
-				s.Overflow(s.Clip),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Dynamic(func() s.Attr {
-					sc := colors()
-					return s.Of(
-						s.Background(sc.TileSurface),
-						s.BorderColor(sc.CardBorder),
-					)
-				}),
-			).Children(func() {
+			ui.Box().
+				Role(ui.RoleNone).
+				Label("Continue Thumb "+item.Title).
+				Style(
+					s.Width(s.Fill),
+					s.AspectRatio(16.0/9.0),
+					s.Radius(9),
+					s.BorderWidth(1),
+					s.Overflow(s.Clip),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					ui.Animate(studio.RowTransition),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						if hovered.Get() {
+							return s.Of(
+								s.Background(sc.TileSurface),
+								s.BorderColor(sc.WellHoverBorder),
+								s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: sc.Shadow}),
+							)
+						}
+						return s.Of(
+							s.Background(sc.TileSurface),
+							s.BorderColor(sc.CardBorder),
+						)
+					}),
+				).Children(func() {
 				ui.Show(func() bool { return thumbSig.Get() != nil }, func() {
 					ui.Image(func() ui.ImageSource { return thumbSig.Get() }).
 						Fit(ui.Cover).
@@ -710,14 +737,18 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 			})
 
 			// Title + subtitle
-			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(2), s.Padding(0, 2)).Children(func() {
-				ui.Text(item.Title).Style(
-					s.FontSize(13),
-					s.FontWeight(s.Semibold),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-				)
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+				ui.Text(item.Title).
+					Role(ui.RoleNone).
+					Label("Continue Title " + item.Title).
+					Style(
+						s.FontSize(13),
+						s.FontWeight(s.Semibold),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+					)
 				sub := item.Subtitle
 				if item.EpisodeCode != "" {
 					if sub != "" {
@@ -731,6 +762,7 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 						s.FontSize(11.5),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 					)
 				}
@@ -741,8 +773,8 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 		ui.Row().
 			Style(
 				s.Position(s.Absolute),
-				s.Top(12),
-				s.Right(12),
+				s.Top(6),
+				s.Right(6),
 				s.ZIndex(3),
 				s.Gap(4),
 				ui.Animate(studio.RowTransition),
@@ -802,7 +834,7 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 }
 
 func (w *WelcomeWindow) posterRowItem(viewCtx context.Context, card MediaCard, colors func() studio.Colors) {
-	ui.Box().Style(s.Width(148), s.NoShrink(true)).Children(func() {
+	ui.Box().Style(s.Width(138), s.NoShrink(true)).Children(func() {
 		w.posterCard(viewCtx, card, colors)
 	})
 }
@@ -830,84 +862,82 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, card MediaCard, colo
 		Style(
 			s.Direction(s.Vertical),
 			s.Align(s.Stretch),
+			s.Justify(s.Start),
 			s.Width(s.Fill),
 			s.MinWidth(0),
-			s.Padding(5),
 			s.Gap(7),
-			s.Radius(11),
 			s.Cursor(s.CursorPointer),
-			ui.Animate(studio.RowTransition),
-			s.Dynamic(func() s.Attr {
-				if hovered.Get() {
-					return s.Background(colors().HoverBg)
-				}
-				return s.Background(s.Transparent)
-			}),
 		).Children(func() {
 		// 2:3 Vertical Poster Surface
-		ui.Box().Style(
-			s.Width(s.Fill),
-			s.AspectRatio(2.0/3.0),
-			s.Radius(8),
-			s.BorderWidth(1),
-			s.Overflow(s.Clip),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Dynamic(func() s.Attr {
-				sc := colors()
-				return s.Of(
-					s.Background(sc.TileSurface),
-					s.BorderColor(sc.CardBorder),
-				)
-			}),
-		).Children(func() {
+		ui.Box().
+			Role(ui.RoleNone).
+			Label("Poster Thumb "+card.Title).
+			Style(
+				s.Width(s.Fill),
+				s.AspectRatio(2.0/3.0),
+				s.Radius(10),
+				s.BorderWidth(1),
+				s.Overflow(s.Clip),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				ui.Animate(studio.RowTransition),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					if hovered.Get() {
+						return s.Of(
+							s.Background(sc.TileSurface),
+							s.BorderColor(sc.WellHoverBorder),
+							s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: sc.Shadow}),
+						)
+					}
+					return s.Of(
+						s.Background(sc.TileSurface),
+						s.BorderColor(sc.CardBorder),
+					)
+				}),
+			).Children(func() {
 			ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
 				ui.Image(func() ui.ImageSource { return bmpSig.Get() }).
 					Fit(ui.Cover).
 					Style(s.Width(s.Fill), s.Height(s.Fill))
 			}, func() {
-				ui.Column().Style(s.Align(s.Center), s.Gap(6), s.Padding(12)).Children(func() {
-					welcomeLineIcon("film", 24, 1.5, studio.SubtleIconColor)
-					ui.Text(card.Title).Style(
-						s.FontSize(11),
-						s.FontWeight(s.Medium),
-						s.MaxLines(2),
-						s.Ellipsis("…"),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-					)
-				})
+				placeholderIcon := "film"
+				if card.Kind == MediaSeries {
+					placeholderIcon = "tv"
+				}
+				welcomeLineIcon(placeholderIcon, 26, 1.5, studio.SubtleIconColor)
 			})
 
 			// Top-left quality micro-badges (4K / DV / HDR10+)
 			if len(card.Tags) > 0 {
 				ui.Row().
 					PassThrough(true).
-					Style(s.Position(s.Absolute), s.Top(6), s.Left(6), s.Gap(3)).
+					Style(s.Position(s.Absolute), s.Top(8), s.Left(8), s.Gap(4)).
 					Children(func() {
 						for _, tag := range card.Tags[:min(len(card.Tags), 2)] {
 							ui.Box().Style(
 								s.Padding(1.5, 5),
 								s.Radius(4),
-								s.Background(s.RGBA(0, 0, 0, 0.68)),
+								s.Background(s.RGBA(0, 0, 0, 0.62)),
 							).Children(func() {
 								ui.Text(tag).Style(
 									s.FontSize(9.5),
 									s.FontWeight(s.Semibold),
-									s.TextColor(s.RGBA(255, 255, 255, 0.95)),
+									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
 								)
 							})
 						}
 					})
 			}
 
-			// Top-right unwatched badge
-			if card.Unwatched || card.UnwatchedCount > 0 {
+			// Top-right unwatched indicator (numeric pill for series, subtle 8x8 dot for movies)
+			if card.UnwatchedCount > 0 {
 				ui.Box().
 					PassThrough(true).
 					Style(
 						s.Position(s.Absolute),
-						s.Top(6),
-						s.Right(6),
+						s.Top(8),
+						s.Right(8),
 						s.MinWidth(18),
 						s.Height(18),
 						s.Padding(0, 5),
@@ -916,29 +946,45 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, card MediaCard, colo
 						s.Justify(s.Center),
 						s.Background(studio.AccentBlue),
 					).Children(func() {
-					lbl := "•"
-					if card.UnwatchedCount > 0 {
-						lbl = fmt.Sprintf("%d", card.UnwatchedCount)
-					}
-					ui.Text(lbl).Style(
+					ui.Text(fmt.Sprintf("%d", card.UnwatchedCount)).Style(
 						s.FontSize(10),
 						s.FontWeight(s.Semibold),
 						s.FontFeatures("tnum"),
 						s.TextColor(s.Hex("#FFFFFF")),
 					)
 				})
+			} else if card.Unwatched {
+				ui.Box().
+					PassThrough(true).
+					Style(
+						s.Position(s.Absolute),
+						s.Top(8),
+						s.Right(8),
+						s.Width(8),
+						s.Height(8),
+						s.Radius(4),
+						s.Background(studio.AccentBlue),
+					)
 			}
 		})
 
 		// Title + Year & Rating
-		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(2), s.Padding(0, 2)).Children(func() {
-			ui.Text(card.Title).Style(
-				s.FontSize(12.5),
-				s.FontWeight(s.Medium),
-				s.SingleLine(true),
-				s.Ellipsis("…"),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-			)
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+			ui.Text(card.Title).
+				Role(ui.RoleNone).
+				Label("Poster Title " + card.Title).
+				Style(
+					s.FontSize(12.5),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr {
+						if hovered.Get() {
+							return s.Of(s.FontWeight(s.Semibold), s.TextColor(colors().TextPrimary))
+						}
+						return s.Of(s.FontWeight(s.Medium), s.TextColor(colors().TextPrimary))
+					}),
+				)
 			var metaParts []string
 			if card.Year > 0 {
 				metaParts = append(metaParts, fmt.Sprintf("%d", card.Year))
@@ -951,6 +997,7 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, card MediaCard, colo
 					s.FontSize(11),
 					s.FontFeatures("tnum"),
 					s.SingleLine(true),
+					s.TextAlign(s.Start),
 					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 				)
 			}

@@ -2,6 +2,7 @@ package welcome
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -77,7 +78,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				// Poster + Title + Specs + Primary Action Row
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Padding(18, 20),
+					s.Padding(18, studio.CardPadX),
 					s.Gap(20),
 					s.Align(s.Start),
 				).Children(func() {
@@ -119,17 +120,19 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 					})
 
 					// Title, Metadata Specs, Action Buttons, Version Selector
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(10)).Children(func() {
-						ui.Column().Style(s.Gap(3)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Gap(10)).Children(func() {
+						ui.Column().Style(s.Align(s.Start), s.Gap(3)).Children(func() {
 							ui.Text(det.Title).Style(
 								s.FontSize(20),
 								s.FontWeight(s.Bold),
 								s.LetterSpacing(-0.3),
+								s.TextAlign(s.Start),
 								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 							)
 							if det.OriginalTitle != "" && det.OriginalTitle != det.Title {
 								ui.Text(det.OriginalTitle).Style(
 									s.FontSize(12.5),
+									s.TextAlign(s.Start),
 									s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 								)
 							}
@@ -153,12 +156,13 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							ui.Text(strings.Join(meta, "  ·  ")).Style(
 								s.FontSize(12.5),
 								s.FontFeatures("tnum"),
+								s.TextAlign(s.Start),
 								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 							)
 						}
 
 						// Technical spec pills (4K, DV, HDR10+, Audio, Offline, Locked)
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
 							for _, tag := range det.Tags {
 								ui.Badge(tag).Style(studio.BadgeStyle(colors, ""))
 							}
@@ -174,7 +178,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						})
 
 						// Action buttons row
-						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.Start), s.Padding(4, 0, 0, 0)).Children(func() {
 							playLabel := i18n.T("welcome.detail.play")
 							if det.Position > 0 {
 								playLabel = i18n.Tf("welcome.detail.resumeAt", map[string]any{
@@ -222,10 +226,9 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							ui.ButtonBase().
 								Label(i18n.T("welcome.detail.rematch")).
 								OnClick(func() {
-									w.rematchQuery.Set(det.Title)
-									w.rematchOpen.Set(!w.rematchOpen.Peek())
+									w.openRematchDialog(viewCtx, det.ID, det.Title)
 								}).
-								Style(studio.SecondaryBtnStyle(colors)).
+								Style(studio.SecondaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
 								Children(func() {
 									ui.Text(i18n.T("welcome.detail.rematch")).Style(s.FontSize(12), s.FontWeight(s.Medium))
 								})
@@ -240,39 +243,15 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									_ = w.deps.Library.SetScrapeLocked(det.ID, !det.ScrapeLocked)
 									w.Refresh()
 								}).
-								Style(studio.SecondaryBtnStyle(colors)).
+								Style(studio.SecondaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
 								Children(func() {
 									ui.Text(lockLabel).Style(s.FontSize(12), s.FontWeight(s.Medium))
 								})
 						})
 
-						// Inline Rematch input strip when toggled
-						ui.Show(func() bool { return w.rematchOpen.Get() }, func() {
-							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
-								ui.TextInput(w.rematchQuery).
-									Label(i18n.T("welcome.detail.rematchPlaceholder")).
-									Placeholder(i18n.T("welcome.detail.rematchPlaceholder")).
-									Style(s.Grow(1), studio.InputStyle(colors))
-								ui.ButtonBase().
-									Label(i18n.T("welcome.detail.rematchApply")).
-									OnClick(func() {
-										q := strings.TrimSpace(w.rematchQuery.Peek())
-										if q != "" {
-											_ = w.deps.Library.Rematch(det.ID, q)
-											w.rematchOpen.Set(false)
-											w.Refresh()
-										}
-									}).
-									Style(studio.PrimaryBtnStyle(colors)).
-									Children(func() {
-										ui.Text(i18n.T("welcome.detail.rematchApply")).Style(s.FontSize(12))
-									})
-							})
-						})
-
 						// Multi-version selector when > 1 version exists
 						if len(det.Versions) > 1 {
-							ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 								ui.Text(i18n.T("welcome.detail.version")).Style(
 									s.FontSize(12),
 									s.FontWeight(s.Medium),
@@ -307,10 +286,12 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 			if det.Overview != "" {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					w.sectionHeader(i18n.T("welcome.detail.overview"), 0, "", nil, colors)
-					studio.StudioCard("Detail Overview Card", colors, s.Padding(16, 18), func() {
+					studio.StudioCard("Detail Overview Card", colors, s.Padding(16, studio.CardPadX), func() {
 						ui.Text(det.Overview).Style(
+							s.Width(s.Fill),
 							s.FontSize(13),
 							s.LineHeight(1.55),
+							s.TextAlign(s.Start),
 							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 						)
 					})
@@ -323,7 +304,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 					w.sectionHeader(i18n.T("welcome.detail.episodes"), 0, "", nil, colors)
 
 					// Season tabs
-					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
 						for _, season := range det.Seasons {
 							sn := season.Number
 							title := season.Title
@@ -379,7 +360,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					w.sectionHeader(i18n.T("welcome.detail.stills"), len(det.Stills), "", nil, colors)
 					ui.Box().Label("Detail Stills Row").Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
-						ui.Row().Style(s.Gap(12), s.Padding(2, 2, 6, 2)).Children(func() {
+						ui.Row().Style(s.Gap(12), s.Padding(2, 2, 6, 0)).Children(func() {
 							for idx, key := range det.Stills {
 								stBmp, stResolved := w.peekPoster("art:" + key)
 								stSig := ui.NewSignal(stBmp)
@@ -450,46 +431,61 @@ func (w *WelcomeWindow) renderEpisodeRow(det *MediaDetail, ep Episode, colors fu
 				s.Grow(1),
 				s.MinWidth(0),
 				s.Align(s.Center),
+				s.Justify(s.Start),
 				s.Gap(12),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
-			ui.Box().Style(
-				s.Width(32),
-				s.Height(32),
-				s.Radius(8),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.NoShrink(true),
-				s.Dynamic(func() s.Attr {
-					return s.Background(colors().MutedBg)
-				}),
-			).Children(func() {
+			ui.Box().
+				Role(ui.RoleNone).
+				Label("Episode Icon "+epCode).
+				Style(
+					s.Width(32),
+					s.Height(32),
+					s.Radius(8),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+					s.Dynamic(func() s.Attr {
+						return s.Background(colors().MutedBg)
+					}),
+				).Children(func() {
 				welcomeLineIcon("play", 13, 1.8, studio.PrimaryIconColor)
 			})
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(epCode).Style(
-						s.FontSize(11.5),
-						s.FontWeight(s.Semibold),
-						s.FontFeatures("tnum"),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().Brand) }),
-					)
-					ui.Text(ep.Title).Style(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.FontSize(13),
-						s.FontWeight(s.Medium),
-						s.SingleLine(true),
-						s.Ellipsis("…"),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-					)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(6)).Children(func() {
+					ui.Text(epCode).
+						Role(ui.RoleNone).
+						Label("Episode Code " + epCode).
+						Style(
+							s.FontSize(11.5),
+							s.FontWeight(s.Semibold),
+							s.FontFeatures("tnum"),
+							s.NoShrink(true),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().Brand) }),
+						)
+					ui.Text(ep.Title).
+						Role(ui.RoleNone).
+						Label("Episode Title " + epCode).
+						Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.FontSize(13),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.Ellipsis("…"),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+						)
 				})
 				if ep.Overview != "" {
 					ui.Text(ep.Overview).Style(
+						s.Width(s.Fill),
 						s.FontSize(11.5),
 						s.LineHeight(1.38),
 						s.MaxLines(2),
 						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 					)
 				}
@@ -559,4 +555,443 @@ func (w *WelcomeWindow) playDetailMedia(det *MediaDetail) {
 	if len(det.Seasons) > 0 && len(det.Seasons[0].Episodes) > 0 {
 		w.playURL(det.Seasons[0].Episodes[0].PlayURL)
 	}
+}
+
+func (w *WelcomeWindow) closeRematchDialog() {
+	w.rematchSeq.Add(1)
+	w.rematchOpen.Set(false)
+	w.rematchLoading.Set(false)
+	w.rematchApplying.Set("")
+}
+
+func (w *WelcomeWindow) openRematchDialog(viewCtx context.Context, mediaID, initialTitle string) {
+	w.rematchMediaID.Set(mediaID)
+	w.rematchQuery.Set(initialTitle)
+	w.rematchLock.Set(true)
+	w.rematchCandidates.Set(nil)
+	w.rematchError.Set("")
+	w.rematchNoScrapers.Set(false)
+	w.rematchApplying.Set("")
+	w.rematchSearched.Set(false)
+	w.rematchOpen.Set(true)
+	w.searchRematch(viewCtx)
+}
+
+func (w *WelcomeWindow) searchRematch(viewCtx context.Context) {
+	if w.deps.Library == nil {
+		return
+	}
+	mediaID := w.rematchMediaID.Peek()
+	if mediaID == "" {
+		return
+	}
+	query := strings.TrimSpace(w.rematchQuery.Peek())
+	seq := w.rematchSeq.Add(1)
+	w.rematchLoading.Set(true)
+	w.rematchError.Set("")
+	w.rematchNoScrapers.Set(false)
+	w.rematchSearched.Set(false)
+
+	go func() {
+		ctx := viewCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		candidates, err := w.deps.Library.SearchRematch(ctx, mediaID, query)
+		w.poster.post(func() {
+			if w.rematchSeq.Load() != seq || !w.rematchOpen.Peek() {
+				return
+			}
+			w.rematchLoading.Set(false)
+			w.rematchSearched.Set(true)
+			if err != nil {
+				w.rematchCandidates.Set(nil)
+				if errors.Is(err, ErrNoScrapers) {
+					w.rematchNoScrapers.Set(true)
+					return
+				}
+				w.rematchError.Set(err.Error())
+				return
+			}
+			w.rematchNoScrapers.Set(false)
+			w.rematchError.Set("")
+			w.rematchCandidates.Set(candidates)
+		})
+	}()
+}
+
+func (w *WelcomeWindow) applyRematchCandidate(viewCtx context.Context, cand RematchCandidate) {
+	if w.deps.Library == nil || w.rematchApplying.Peek() != "" {
+		return
+	}
+	mediaID := w.rematchMediaID.Peek()
+	if mediaID == "" {
+		return
+	}
+	lock := w.rematchLock.Peek()
+	candKey := cand.ProviderID + ":" + cand.ExternalID
+	seq := w.rematchSeq.Add(1)
+	w.rematchApplying.Set(candKey)
+	w.rematchError.Set("")
+
+	go func() {
+		ctx := viewCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		err := w.deps.Library.ApplyRematch(ctx, mediaID, cand.ProviderID, cand.ExternalID, lock)
+		w.poster.post(func() {
+			if w.rematchSeq.Load() != seq {
+				return
+			}
+			w.rematchApplying.Set("")
+			if err != nil {
+				if errors.Is(err, ErrNoScrapers) {
+					w.rematchNoScrapers.Set(true)
+					return
+				}
+				w.rematchError.Set(err.Error())
+				return
+			}
+			w.closeRematchDialog()
+			w.Refresh()
+		})
+	}()
+}
+
+func (w *WelcomeWindow) renderRematchDialog(viewCtx context.Context, colors func() studio.Colors) {
+	studio.Dialog(w.rematchOpen, colors, func(panel ui.Element) {
+		panel.Label("Rematch Dialog").Style(
+			s.Width(560),
+			s.MaxHeight(620),
+		)
+
+		// Modal Header
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(16, 20),
+			s.Align(s.Center),
+			s.Justify(s.Start),
+			s.Gap(10),
+			s.BorderWidth(0, 0, 1, 0),
+			s.Dynamic(func() s.Attr { return s.BorderColor(colors().Hairline) }),
+		).Children(func() {
+			ui.Text(i18n.T("welcome.rematch.title")).Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.FontSize(15),
+				s.FontWeight(s.Semibold),
+				s.TextAlign(s.Start),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+			)
+			ui.ButtonBase().
+				Label(i18n.T("welcome.rematch.close")).
+				OnClick(func() { w.closeRematchDialog() }).
+				Style(
+					s.Width(26),
+					s.Height(26),
+					s.Radius(7),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().HoverBg)) }),
+				).Children(func() {
+				welcomeLineIcon("x", 14, 1.8, studio.MutedIconColor)
+			})
+		})
+
+		// Search Bar
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(14, 20, 12, 20),
+			s.Align(s.Center),
+			s.Justify(s.Start),
+			s.Gap(8),
+			s.BorderWidth(0, 0, 1, 0),
+			s.Dynamic(func() s.Attr { return s.BorderColor(colors().Hairline) }),
+		).Children(func() {
+			ui.TextInput(w.rematchQuery).
+				Placeholder(i18n.T("welcome.detail.rematchPlaceholder")).
+				OnSubmit(func() { w.searchRematch(viewCtx) }).
+				Label(i18n.T("welcome.detail.rematchPlaceholder")).
+				Style(s.Grow(1), s.MinWidth(0), studio.InputStyle(colors))
+			ui.ButtonBase().
+				Label(i18n.T("welcome.rematch.searchBtn")).
+				OnClick(func() { w.searchRematch(viewCtx) }).
+				Style(studio.PrimaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+				Children(func() {
+					ui.Text(i18n.T("welcome.rematch.searchBtn")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+				})
+		})
+
+		// Scrollable Candidate Results & State Feedback
+		ui.ScrollView().
+			Label("Rematch Results").
+			Style(
+				s.Grow(1),
+				s.MinHeight(180),
+				s.Width(s.Fill),
+				s.Align(s.Stretch),
+				s.Padding(14, 20),
+				s.Gap(10),
+			).Children(func() {
+			ui.Dynamic(func() {
+				if w.rematchLoading.Get() {
+					studio.StudioCard("Rematch Loading Card", colors, s.Of(s.Padding(28, 20), s.Align(s.Center), s.Gap(8)), func() {
+						welcomeLineIcon("search", 20, 1.65, studio.SubtleIconColor)
+						ui.Text(i18n.T("welcome.rematch.searching")).Style(
+							s.FontSize(13),
+							s.FontWeight(s.Medium),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+						)
+					})
+					return
+				}
+
+				if w.rematchNoScrapers.Get() {
+					studio.StudioCard("Rematch No Scrapers Card", colors, s.Of(s.Padding(20, studio.CardPadX), s.Align(s.Start), s.Gap(10)), func() {
+						ui.Text(i18n.T("welcome.rematch.noScrapersTitle")).Style(
+							s.Width(s.Fill),
+							s.FontSize(13.5),
+							s.FontWeight(s.Semibold),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+						)
+						ui.Text(i18n.T("welcome.rematch.noScrapersDesc")).Style(
+							s.Width(s.Fill),
+							s.FontSize(12),
+							s.LineHeight(1.48),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+						)
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Padding(4, 0, 0, 0)).Children(func() {
+							ui.ButtonBase().
+								Label(i18n.T("welcome.rematch.openLibrarySettings")).
+								OnClick(func() {
+									w.closeRematchDialog()
+									if w.deps.Actions.OpenSettingsWindow != nil {
+										w.deps.Actions.OpenSettingsWindow("library")
+									}
+								}).
+								Style(studio.PrimaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
+								Children(func() {
+									ui.Text(i18n.T("welcome.rematch.openLibrarySettings")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+								})
+						})
+					})
+					return
+				}
+
+				if errStr := w.rematchError.Get(); errStr != "" {
+					ui.Row().
+						Label("Rematch Error Banner").
+						Style(
+							s.Width(s.Fill),
+							s.Padding(10, 14),
+							s.Radius(10),
+							s.BorderWidth(1),
+							s.Align(s.Center),
+							s.Justify(s.Start),
+							s.Dynamic(func() s.Attr {
+								sc := colors()
+								return s.Of(
+									s.Background(sc.Danger.Alpha(0.10)),
+									s.BorderColor(sc.Danger.Alpha(0.32)),
+								)
+							}),
+						).Children(func() {
+						ui.Text(errStr).Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.FontSize(12),
+							s.FontWeight(s.Medium),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().Danger) }),
+						)
+					})
+				}
+
+				candidates := w.rematchCandidates.Get()
+				if len(candidates) == 0 {
+					if w.rematchSearched.Get() && w.rematchError.Get() == "" {
+						studio.StudioCard("Rematch Empty Card", colors, s.Of(s.Padding(30, 20), s.Align(s.Center), s.Gap(6)), func() {
+							welcomeLineIcon("search", 22, 1.6, studio.SubtleIconColor)
+							ui.Text(i18n.T("welcome.rematch.noResultsTitle")).Style(
+								s.FontSize(13.5),
+								s.FontWeight(s.Semibold),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							)
+							ui.Text(i18n.T("welcome.rematch.noResultsHint")).Style(
+								s.FontSize(12),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+							)
+						})
+					}
+					return
+				}
+
+				studio.StudioCard("Rematch Candidates Card", colors, s.Attr{}, func() {
+					for i, cand := range candidates {
+						if i > 0 {
+							w.cardDivider(colors)
+						}
+						w.renderRematchCandidateRow(viewCtx, cand, colors)
+					}
+				})
+			})
+		})
+
+		// Modal Footer: Lock Toggle + Cancel
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(12, 20),
+			s.Align(s.Center),
+			s.Justify(s.Start),
+			s.Gap(12),
+			s.BorderWidth(1, 0, 0, 0),
+			s.Dynamic(func() s.Attr { return s.BorderColor(colors().Hairline) }),
+		).Children(func() {
+			ui.Checkbox(w.rematchLock, i18n.T("welcome.rematch.lockAfterApply")).
+				Label(i18n.T("welcome.rematch.lockAfterApply"))
+			ui.Box().Style(s.Grow(1))
+			ui.ButtonBase().
+				Label(i18n.T("common.cancel")).
+				OnClick(func() { w.closeRematchDialog() }).
+				Style(studio.SecondaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
+				Children(func() {
+					ui.Text(i18n.T("common.cancel")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+				})
+		})
+	})
+}
+
+func (w *WelcomeWindow) renderRematchCandidateRow(viewCtx context.Context, cand RematchCandidate, colors func() studio.Colors) {
+	candKey := cand.ProviderID + ":" + cand.ExternalID
+	providerLabel := cand.ProviderName
+	if providerLabel == "" {
+		providerLabel = cand.ProviderID
+	}
+
+	posterBmp, posterResolved := w.peekPoster("art:" + cand.PosterURL)
+	posterSig := ui.NewSignal(posterBmp)
+	if !posterResolved && cand.PosterURL != "" && w.deps.ArtworkLoader != nil {
+		disposed := false
+		ui.OnCleanup(func() { disposed = true })
+		w.requestArtwork(viewCtx, cand.PosterURL, func(bmp *ui.Bitmap) {
+			w.poster.post(func() {
+				if !disposed && bmp != nil {
+					posterSig.Set(bmp)
+				}
+			})
+		})
+	}
+
+	ui.Row().
+		Label("Rematch Candidate " + cand.Title).
+		Style(
+			s.Width(s.Fill),
+			s.Padding(12, studio.CardPadX),
+			s.Align(s.Start),
+			s.Justify(s.Start),
+			s.Gap(12),
+			ui.Animate(studio.RowTransition),
+			s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().HoverBg)) }),
+		).Children(func() {
+		// 46x68 2:3 Poster Thumbnail
+		ui.Box().
+			Role(ui.RoleNone).
+			Style(
+				s.Width(46),
+				s.Height(68),
+				s.Radius(6),
+				s.BorderWidth(1),
+				s.Overflow(s.Clip),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(s.Background(sc.TileSurface), s.BorderColor(sc.CardBorder))
+				}),
+			).Children(func() {
+			ui.Show(func() bool { return posterSig.Get() != nil }, func() {
+				ui.Image(func() ui.ImageSource { return posterSig.Get() }).
+					Fit(ui.Cover).
+					Style(s.Width(s.Fill), s.Height(s.Fill))
+			}, func() {
+				welcomeLineIcon("film", 18, 1.5, studio.SubtleIconColor)
+			})
+		})
+
+		// Candidate Metadata Column
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Gap(3)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(6), s.Wrap(true)).Children(func() {
+				ui.Text(cand.Title).Style(
+					s.FontSize(13.5),
+					s.FontWeight(s.Semibold),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+				)
+				if cand.Year > 0 {
+					ui.Text(fmt.Sprintf("%d", cand.Year)).Style(
+						s.FontSize(12),
+						s.FontFeatures("tnum"),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+					)
+				}
+				if providerLabel != "" {
+					ui.Badge(providerLabel).Style(
+						studio.BadgeStyle(colors, "brand"),
+						s.Height(18),
+						s.Padding(0, 6),
+						s.FontSize(10),
+						s.NoShrink(true),
+					)
+				}
+			})
+			if cand.OriginalTitle != "" && cand.OriginalTitle != cand.Title {
+				ui.Text(cand.OriginalTitle).Style(
+					s.Width(s.Fill),
+					s.FontSize(11.5),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+				)
+			}
+			if cand.Overview != "" {
+				ui.Text(cand.Overview).Style(
+					s.Width(s.Fill),
+					s.FontSize(11.5),
+					s.LineHeight(1.4),
+					s.MaxLines(2),
+					s.Ellipsis("…"),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+				)
+			}
+		})
+
+		// Right-aligned Apply Button
+		ui.ButtonBase().
+			Label(i18n.T("welcome.detail.rematchApply") + " " + cand.Title).
+			OnClick(func() { w.applyRematchCandidate(viewCtx, cand) }).
+			Style(
+				studio.SecondaryBtnStyle(colors),
+				s.Height(28),
+				s.MinHeight(28),
+				s.Padding(0, 12),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.NoShrink(true),
+			).Children(func() {
+			ui.Text(func() string {
+				if w.rematchApplying.Get() == candKey {
+					return i18n.T("welcome.rematch.applying")
+				}
+				return i18n.T("welcome.detail.rematchApply")
+			}).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		})
+	})
 }

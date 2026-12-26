@@ -26,6 +26,10 @@ type pageIconSpec struct {
 
 var pageIconSpecs = map[string]pageIconSpec{
 	"settings":     {icon: kubai.Settings, color: kubaiBlue},
+	"library":      {icon: kubai.FolderOpen, color: kubaiAmber},
+	"folder-open":  {icon: kubai.FolderOpen, color: kubaiAmber},
+	"download":     {icon: kubai.Download, color: kubaiGreen},
+	"sync":         {icon: kubai.Sync, color: kubaiBlue},
 	"playback":     {icon: kubai.Play, color: kubaiViolet},
 	"layout":       {icon: kubai.AppWindow, color: kubaiViolet},
 	"video":        {icon: kubai.Film, color: kubaiPink},
@@ -44,8 +48,9 @@ var pageIconSpecs = map[string]pageIconSpec{
 }
 
 var lineIconCtors = map[string]func() *line.Icon{
-	// 14 category fallbacks
+	// 17 category fallbacks
 	"settings":     line.Settings,
+	"library":      line.FolderOpen,
 	"playback":     line.Play,
 	"layout":       line.AppWindow,
 	"video":        line.Film,

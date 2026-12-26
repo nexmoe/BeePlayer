@@ -23,6 +23,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/extman"
 	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	syncpkg "github.com/nexmoe/BeePlayer/internal/sync"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -54,25 +55,29 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 	}
 	w := New(SettingsDeps{Config: cfg})
 
-	// All new v0.2 preference keys must be indexed on their respective pages with zero duplicates.
+	// All v0.2 preference keys must be indexed on their dedicated pages with zero duplicates.
 	wantKeys := map[config.Key]string{
-		config.KeyLibraryAutoScan:             PageGeneral,
-		config.KeyRenderMode:                  PageVideo,
-		config.KeyShowHdrBadge:                PageVideo,
-		config.KeyHdrScopesEnabled:            PageVideo,
-		config.KeyHdrScopesMode:               PageVideo,
-		config.KeySubHdrPeak:                  PageSubtitles,
-		config.KeyImageSubsHdrPeak:            PageSubtitles,
-		config.KeyProtectBitmapSubPos:         PageSubtitles,
-		config.KeyDownloadDir:                 PageStorage,
-		config.KeyDownloadConcurrency:         PageStorage,
-		config.KeyDownloadSpeedLimitKB:        PageStorage,
-		config.KeyDownloadPauseDuringPlayback: PageStorage,
-		config.KeyDownloadDeleteOnWatched:     PageStorage,
-		config.KeyTmdbMirrorURL:               PageNetwork,
-		config.KeyCloudSyncEnabled:            PageNetwork,
-		config.KeyCloudSyncSourceID:           PageNetwork,
-		config.KeyCloudSyncPath:               PageNetwork,
+		config.KeyActionAfterLaunch:             PageGeneral,
+		config.KeyLibraryAutoScan:               PageLibrary,
+		config.KeyTmdbMirrorURL:                 PageLibrary,
+		config.KeyTmdbImageMirrorURL:            PageLibrary,
+		config.KeyDownloadDir:                   PageDownloads,
+		config.KeyDownloadConcurrency:           PageDownloads,
+		config.KeyDownloadSpeedLimitKB:          PageDownloads,
+		config.KeyDownloadPauseDuringPlayback:   PageDownloads,
+		config.KeyDownloadDeleteOnWatched:       PageDownloads,
+		config.KeyCloudSyncEnabled:              PageSync,
+		config.KeyCloudSyncSourceID:             PageSync,
+		config.KeyCloudSyncPath:                 PageSync,
+		config.KeyRenderMode:                    PageVideo,
+		config.KeyShowHdrBadge:                  PageVideo,
+		config.KeyHdrScopesEnabled:              PageVideo,
+		config.KeyHdrScopesMode:                 PageVideo,
+		config.KeyEnableToneMapping:             PageVideo,
+		config.KeyToneMappingAlgorithm:          PageVideo,
+		config.KeySubHdrPeak:                    PageSubtitles,
+		config.KeyImageSubsHdrPeak:              PageSubtitles,
+		config.KeyProtectBitmapSubPos:           PageSubtitles,
 	}
 	indexed := make(map[config.Key]string)
 	for _, e := range w.searchIndex.Entries() {
@@ -101,32 +106,28 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 	wantContentLeft := settingsSidebarWidth + settingsContentPadX
 	wantTitleX := wantContentLeft + 1 + settingsCardIconInset
 
-	// 1. General page: Media Library Auto-Scan card aligns to exact Kubai rails and toggles cleanly.
+	// 1. General page: When BeePlayer launches selector aligns to exact Kubai rails; LibraryAutoScan moved out.
 	w.SelectPage(PageGeneral)
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Auto-scan media library sources", 6); !ok {
-		t.Fatal("Auto-scan media library sources not found on General")
+	if tt.HasText("Auto-scan media library sources") {
+		t.Fatal("Auto-scan media library sources should be on Library, not General")
 	}
-	autoScanCard, ok := tt.Find("Settings Card " + sectionID(PageGeneral, "App & Windows") + " 1")
+	launchText, ok := tt.Find("Row Text When BeePlayer launches")
 	if !ok {
-		t.Fatal("expected separate Kubai card for Media Library Auto-Scan")
+		t.Fatal("Row Text When BeePlayer launches not found on General")
 	}
-	assertDIPNear(t, "general.autoScanCard.Left", autoScanCard.X, wantContentLeft, tol)
-	autoScanText, ok := tt.Find("Row Text Auto-scan media library sources")
-	if !ok {
-		t.Fatal("Row Text Auto-scan media library sources not found")
+	assertDIPNear(t, "general.afterLaunchText.Left", launchText.X, wantTitleX, 0.01)
+	clickSelectOption(t, tt, "When BeePlayer launches", "Open File Dialog")
+	if got := config.ActionAfterLaunch(cfg.Int(config.KeyActionAfterLaunch)); got != config.ActionAfterLaunchOpenPanel {
+		t.Fatalf("KeyActionAfterLaunch = %v, want ActionAfterLaunchOpenPanel", got)
 	}
-	assertDIPNear(t, "general.autoScanText.Left", autoScanText.X, wantTitleX, 0.01)
-
-	if err := tt.Click("Auto-scan media library sources"); err != nil {
-		t.Fatalf("click Auto-scan media library sources: %v", err)
-	}
-	tt.Frame()
-	if !cfg.Bool(config.KeyLibraryAutoScan) {
-		t.Fatal("expected KeyLibraryAutoScan=true after toggle")
+	clickSelectOption(t, tt, "When BeePlayer launches", "None")
+	if got := config.ActionAfterLaunch(cfg.Int(config.KeyActionAfterLaunch)); got != config.ActionAfterLaunchNone {
+		t.Fatalf("KeyActionAfterLaunch = %v, want ActionAfterLaunchNone", got)
 	}
 
-	// 2. Video page: Render Mode, Show HDR Badge, HDR Scopes + nested Analysis Mode align at 0px delta.
+	// 2. Video page: Render Mode, Show HDR Badge, HDR Scopes + nested Analysis Mode,
+	//    and Tone Mapping in its own card with collapsible 5 nested rows at 0px delta.
 	w.SelectPage(PageVideo)
 	tt.Frame()
 	if _, ok := scrollUntilVisible(tt, "Render mode", 24); !ok {
@@ -178,7 +179,56 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 		t.Fatalf("KeyHdrScopesMode = %q, want gamut", got)
 	}
 
-	// 3. Subtitles page: Text HDR Peak, Graphic HDR Peak, Protect Bitmap Subtitle Position.
+	// Verify Tone Mapping card (CardBreak -> card 1) and its 5 collapsible nested rows.
+	if _, ok := scrollUntilVisible(tt, "Enable tone mapping", 14); !ok {
+		t.Fatal("Enable tone mapping not found on Video page")
+	}
+	tmCard, ok := tt.Find("Settings Card " + sectionID(PageVideo, "Color & HDR") + " 1")
+	if !ok {
+		t.Fatal("expected dedicated Kubai card for Tone Mapping via CardBreak()")
+	}
+	assertDIPNear(t, "video.toneMappingCard.Left", tmCard.X, wantContentLeft, tol)
+
+	tmParent, ok := tt.Find("Row Text Enable tone mapping")
+	if !ok {
+		t.Fatal("Row Text Enable tone mapping not found")
+	}
+	tmAlgo, ok := tt.Find("Row Text Tone mapping algorithm")
+	if !ok {
+		t.Fatal("nested Row Text Tone mapping algorithm not found when Tone Mapping is enabled")
+	}
+	tmAlgoHL, ok := tt.Find("Hairline before Tone mapping algorithm")
+	if !ok {
+		t.Fatal("Hairline before Tone mapping algorithm not found")
+	}
+	assertDIPNear(t, "video.toneMappingNestedText.Left", tmAlgo.X, tmParent.X, 0.01)
+	assertDIPNear(t, "video.toneMappingNestedHairline.Left", tmAlgoHL.X, tmParent.X, 0.01)
+
+	// Toggle Tone Mapping OFF -> all 5 nested sub-options collapse tidily.
+	if err := tt.Click("Enable tone mapping"); err != nil {
+		t.Fatalf("click Enable tone mapping off: %v", err)
+	}
+	tt.Frame()
+	if cfg.Bool(config.KeyEnableToneMapping) {
+		t.Fatal("expected KeyEnableToneMapping=false after toggle")
+	}
+	if _, ok := tt.Find("Row Text Tone mapping algorithm"); ok {
+		t.Fatal("expected tone mapping sub-options to collapse when KeyEnableToneMapping is off")
+	}
+
+	// Toggle Tone Mapping back ON -> nested rows reappear.
+	if err := tt.Click("Enable tone mapping"); err != nil {
+		t.Fatalf("click Enable tone mapping on: %v", err)
+	}
+	tt.Frame()
+	if !cfg.Bool(config.KeyEnableToneMapping) {
+		t.Fatal("expected KeyEnableToneMapping=true after second toggle")
+	}
+	if _, ok := tt.Find("Row Text Tone mapping algorithm"); !ok {
+		t.Fatal("expected tone mapping sub-options to reappear when KeyEnableToneMapping is on")
+	}
+
+	// 3. Subtitles page: Text HDR Peak, Graphic HDR Peak, Protect Bitmap Subtitle Position grouped in one card.
 	w.SelectPage(PageSubtitles)
 	tt.Frame()
 	if _, ok := scrollUntilVisible(tt, "Text subtitle HDR peak", 16); !ok {
@@ -187,8 +237,8 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 	if _, ok := scrollUntilVisible(tt, "Graphic subtitle HDR peak", 6); !ok {
 		t.Fatal("Graphic subtitle HDR peak not found on Subtitles page")
 	}
-	if _, ok := scrollUntilVisible(tt, "Protect bitmap subtitle position", 28); !ok {
-		t.Fatal("Protect bitmap subtitle position not found on Subtitles page")
+	if _, ok := scrollUntilVisible(tt, "Protect bitmap subtitle position", 6); !ok {
+		t.Fatal("Protect bitmap subtitle position not found in HDR & Bitmap card on Subtitles page")
 	}
 	if err := tt.Click("Protect bitmap subtitle position"); err != nil {
 		t.Fatalf("click Protect bitmap subtitle position: %v", err)
@@ -201,58 +251,202 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
-func TestV2StorageOfflineDownloadsAndArtworkCache(t *testing.T) {
+func TestV2LibraryPageOverviewTMDBAndArtworkCache(t *testing.T) {
 	storePath := filepath.Join(t.TempDir(), "prefs.json")
 	cfg, err := config.OpenStore(storePath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	secrets := config.NewMemorySecretsStore()
+
+	db, err := library.Open(t.Context(), filepath.Join(t.TempDir(), "library.sqlite"), library.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.PutSource(t.Context(), library.Source{ID: "src-1", Name: "NAS Movies", Kind: "local", Endpoint: t.TempDir(), ScanEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutMediaItem(t.Context(), library.MediaItem{ID: "m1", Kind: "movie", Title: "Dune"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutMediaItem(t.Context(), library.MediaItem{ID: "s1", Kind: "series", Title: "Severance"}); err != nil {
+		t.Fatal(err)
+	}
+
 	artDir := filepath.Join(t.TempDir(), "artwork")
 	artCache, err := library.OpenArtworkCache(library.ArtworkOptions{Directory: artDir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Seed cached artwork files to verify size readout and clearing.
 	sampleFile := filepath.Join(artDir, string(library.ArtworkOriginal), strings.Repeat("a", 64))
 	if err := os.WriteFile(sampleFile, bytes.Repeat([]byte("x"), 256*1024), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	libSvc := &library.Service{Artwork: artCache}
 
+	// Setup an enabled JS scraper plugin to verify active scraper summary row.
+	plugDir := t.TempDir()
+	scraperRoot := filepath.Join(plugDir, "bangumi.iinaplugin")
+	if err := os.MkdirAll(scraperRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plugDir, ".enabled.json"), []byte(`{"io.test.bangumi":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scraperRoot, "Info.json"), []byte(`{
+		"name":"Bangumi Scraper","identifier":"io.test.bangumi","version":"1.0.0",
+		"author":{"name":"Tests"},"entry":"main.js","beeplayerApiVersion":1,
+		"permissions":["beeplayer-scraper"]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scraperRoot, "main.js"), []byte(`// noop`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plugMgr, err := plugin.NewManager(plugDir, plugin.InstanceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = plugMgr.Close() })
+
+	var tmdbReloads atomic.Int32
+	var openedSources atomic.Int32
+	var scanCalls atomic.Int32
+	var scrapeCalls atomic.Int32
+	var scrapeErr atomic.Pointer[error]
 	w := New(SettingsDeps{
-		Config:  cfg,
-		Library: libSvc,
+		Config:               cfg,
+		Secrets:              secrets,
+		Library:              &library.Service{DB: db, Artwork: artCache},
+		Plugins:              plugMgr,
+		OnTMDBKeyChanged:     func() { tmdbReloads.Add(1) },
+		OnOpenWelcomeSources: func() { openedSources.Add(1) },
+		OnScanLibraryNow: func(context.Context) error {
+			scanCalls.Add(1)
+			return nil
+		},
+		OnScrapePendingNow: func(context.Context) error {
+			scrapeCalls.Add(1)
+			if p := scrapeErr.Load(); p != nil {
+				return *p
+			}
+			return nil
+		},
 	})
-	w.SelectPage(PageStorage)
+	w.SelectPage(PageLibrary)
 
 	tt := ui.NewTester(w.View(), 960, 760)
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	for _, title := range []string{
-		"Offline Downloads",
-		"Download directory",
-		"Concurrent downloads",
-		"Download speed limit",
-		"Pause downloads during playback",
-		"Delete offline copy when watched",
-	} {
-		if _, ok := scrollUntilVisible(tt, title, 36); !ok {
-			t.Fatalf("Storage page missing %q", title)
+	// 1. Live Library Overview counts + Manage Sources + Scan All Now + Auto-scan toggle.
+	for _, want := range []string{"1 source", "1 movie", "1 TV show", "Manage Sources…", "Scan All Now"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Library page missing overview text %q, texts=%v", want, tt.Texts())
 		}
 	}
-
-	if err := tt.Click("Delete offline copy when watched"); err != nil {
-		t.Fatalf("click Delete offline copy when watched: %v", err)
+	if err := tt.Click("Manage Sources…"); err != nil {
+		t.Fatalf("click Manage Sources…: %v", err)
+	}
+	if openedSources.Load() != 1 {
+		t.Fatalf("OnOpenWelcomeSources calls = %d, want 1", openedSources.Load())
+	}
+	if err := tt.Click("Scan All Now"); err != nil {
+		t.Fatalf("click Scan All Now: %v", err)
 	}
 	tt.Frame()
-	if !cfg.Bool(config.KeyDownloadDeleteOnWatched) {
-		t.Fatal("expected KeyDownloadDeleteOnWatched=true")
+	if scanCalls.Load() != 1 {
+		t.Fatalf("OnScanLibraryNow calls = %d, want 1", scanCalls.Load())
+	}
+	if !strings.Contains(w.Library().scanStatus.Peek(), "Library scan completed at") {
+		t.Fatalf("unexpected scan status: %q", w.Library().scanStatus.Peek())
+	}
+	if err := tt.Click("Auto-scan media library sources"); err != nil {
+		t.Fatalf("click Auto-scan media library sources: %v", err)
+	}
+	tt.Frame()
+	if !cfg.Bool(config.KeyLibraryAutoScan) {
+		t.Fatal("expected KeyLibraryAutoScan=true after toggle")
 	}
 
-	// Verify Artwork cache badge shows non-zero MB, then click Clear Artwork Cache.
-	if _, ok := scrollUntilVisible(tt, "Clear Artwork Cache", 16); !ok {
-		t.Fatal("Clear Artwork Cache button not found")
+	// 2. Metadata Scraping: TMDB API key strictly stored in SecretsStore (never prefs.json) + active JS scraper plugin readout.
+	if _, ok := scrollUntilVisible(tt, "Save TMDB API Key", 12); !ok {
+		t.Fatal("Save TMDB API Key button not found on Library page")
+	}
+	if err := tt.Click("TMDB API key"); err != nil {
+		t.Fatalf("focus TMDB API key input: %v", err)
+	}
+	tt.Type("secret-tmdb-token-123")
+	tt.Frame()
+	if err := tt.Click("Save TMDB API Key"); err != nil {
+		t.Fatalf("click Save TMDB API Key: %v", err)
+	}
+	tt.Frame()
+	gotSecret, err := secrets.Get(config.TMDBAPIKeySecret)
+	if err != nil || string(gotSecret) != "secret-tmdb-token-123" {
+		t.Fatalf("Secrets.Get(%q) = %q, err=%v", config.TMDBAPIKeySecret, string(gotSecret), err)
+	}
+	if tmdbReloads.Load() != 1 {
+		t.Fatalf("OnTMDBKeyChanged calls = %d, want 1", tmdbReloads.Load())
+	}
+	if rawPrefs, err := os.ReadFile(storePath); err == nil && strings.Contains(string(rawPrefs), "secret-tmdb-token-123") {
+		t.Fatal("TMDB API key leaked into plaintext preferences file!")
+	}
+	if err := tt.Click("Clear TMDB API Key"); err != nil {
+		t.Fatalf("click Clear TMDB API Key: %v", err)
+	}
+	tt.Frame()
+	if _, err := secrets.Get(config.TMDBAPIKeySecret); !errors.Is(err, mygo.ErrSecretNotFound) {
+		t.Fatalf("expected ErrSecretNotFound after Clear, got %v", err)
+	}
+
+	if _, ok := scrollUntilVisible(tt, "TMDB image mirror URL", 10); !ok {
+		t.Fatal("TMDB image mirror URL row not found on Library page")
+	}
+	if err := tt.Click("TMDB image mirror URL"); err != nil {
+		t.Fatalf("focus TMDB image mirror URL input: %v", err)
+	}
+	tt.Type("https://img.mirror.example/t/p")
+	tt.Frame()
+	if got := cfg.String(config.KeyTmdbImageMirrorURL); got != "https://img.mirror.example/t/p" {
+		t.Fatalf("KeyTmdbImageMirrorURL = %q, want https://img.mirror.example/t/p", got)
+	}
+
+	if _, ok := scrollUntilVisible(tt, "Metadata scrapers", 10); !ok {
+		t.Fatal("Metadata scrapers row not found on Library page")
+	}
+	if !tt.HasText("Bangumi Scraper") || !tt.HasText("+1 scraper plugin") {
+		t.Fatalf("expected active scraper plugin summary on Library page, texts=%v", tt.Texts())
+	}
+
+	// Scrape Pending action: success feedback and friendly ErrNoScrapers notice.
+	if _, ok := scrollUntilVisible(tt, "Scrape Pending", 10); !ok {
+		t.Fatal("Scrape Pending button not found on Library page")
+	}
+	if err := tt.Click("Scrape Pending"); err != nil {
+		t.Fatalf("click Scrape Pending: %v", err)
+	}
+	tt.Frame()
+	if scrapeCalls.Load() != 1 {
+		t.Fatalf("OnScrapePendingNow calls = %d, want 1", scrapeCalls.Load())
+	}
+	if !strings.Contains(w.Library().scrapeStatus.Peek(), "Metadata scrape completed at") {
+		t.Fatalf("unexpected scrape status: %q", w.Library().scrapeStatus.Peek())
+	}
+
+	noScrapersErr := library.ErrNoScrapers
+	scrapeErr.Store(&noScrapersErr)
+	if err := tt.Click("Scrape Pending"); err != nil {
+		t.Fatalf("click Scrape Pending (no scrapers): %v", err)
+	}
+	tt.Frame()
+	if !w.Library().scrapeIsErr.Peek() || !strings.Contains(w.Library().scrapeStatus.Peek(), "No metadata scrapers configured") {
+		t.Fatalf("expected friendly no-scrapers notice, got err=%v status=%q", w.Library().scrapeIsErr.Peek(), w.Library().scrapeStatus.Peek())
+	}
+
+	// 3. Artwork & Poster Cache badge shows non-zero MB and clears cleanly.
+	if _, ok := scrollUntilVisible(tt, "Clear Artwork Cache", 14); !ok {
+		t.Fatal("Clear Artwork Cache button not found on Library page")
 	}
 	if got := w.utilitiesState.artworkCacheMB.Peek(); got == "0.00 MB" {
 		t.Fatalf("expected non-zero artwork cache size before clear, got %q", got)
@@ -271,15 +465,59 @@ func TestV2StorageOfflineDownloadsAndArtworkCache(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
-func TestV2NetworkTMDBSecretAndCloudSync(t *testing.T) {
+func TestV2DownloadsPageSettingsAndStorageCleanliness(t *testing.T) {
 	storePath := filepath.Join(t.TempDir(), "prefs.json")
 	cfg, err := config.OpenStore(storePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secrets := config.NewMemorySecretsStore()
+	w := New(SettingsDeps{Config: cfg})
 
-	// Setup a real writable Local VFS source + CloudSync service.
+	tt := ui.NewTester(w.View(), 960, 760)
+	t.Cleanup(tt.Close)
+
+	// Storage must no longer contain Offline Downloads or Artwork Cache.
+	w.SelectPage(PageStorage)
+	tt.Frame()
+	if tt.HasText("Offline Downloads") || tt.HasText("Download directory") || tt.HasText("Artwork & poster cache") {
+		t.Fatal("Storage page should not contain Offline Downloads or Artwork Cache")
+	}
+
+	// Dedicated Downloads page hosts all 5 Offline Download settings cleanly.
+	w.SelectPage(PageDownloads)
+	tt.Frame()
+	for _, title := range []string{
+		"Location & Queue",
+		"Download directory",
+		"Concurrent downloads",
+		"Download speed limit",
+		"Playback Integration",
+		"Pause downloads during playback",
+		"Delete offline copy when watched",
+	} {
+		if _, ok := scrollUntilVisible(tt, title, 16); !ok {
+			t.Fatalf("Downloads page missing %q", title)
+		}
+	}
+
+	if err := tt.Click("Delete offline copy when watched"); err != nil {
+		t.Fatalf("click Delete offline copy when watched: %v", err)
+	}
+	tt.Frame()
+	if !cfg.Bool(config.KeyDownloadDeleteOnWatched) {
+		t.Fatal("expected KeyDownloadDeleteOnWatched=true")
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestV2CloudSyncPageAndNetworkCleanliness(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "prefs.json")
+	cfg, err := config.OpenStore(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	syncRoot := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(syncRoot, "beeplayer-sync"), 0o700); err != nil {
 		t.Fatal(err)
@@ -291,77 +529,66 @@ func TestV2NetworkTMDBSecretAndCloudSync(t *testing.T) {
 	t.Cleanup(func() { _ = localSrc.Close() })
 
 	var reg vfs.Registry
-	if err := reg.Register(localSrc); err != nil {
-		t.Fatal(err)
-	}
-
 	db, err := library.Open(t.Context(), filepath.Join(t.TempDir(), "library.sqlite"), library.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.PutSource(t.Context(), library.Source{ID: "nas-local", Name: "Home NAS", Kind: "local", Endpoint: syncRoot, ScanEnabled: true}); err != nil {
-		t.Fatal(err)
-	}
 	cloudSvc := syncpkg.NewService(db, &reg, "0123456789abcdef0123456789abcdef")
 
-	var tmdbReloads atomic.Int32
+	var openedSources atomic.Int32
 	w := New(SettingsDeps{
-		Config:           cfg,
-		Secrets:          secrets,
-		VFSRegistry:      &reg,
-		Library:          &library.Service{DB: db},
-		CloudSync:        cloudSvc,
-		OnTMDBKeyChanged: func() { tmdbReloads.Add(1) },
+		Config:               cfg,
+		VFSRegistry:          &reg,
+		Library:              &library.Service{DB: db},
+		CloudSync:            cloudSvc,
+		OnOpenWelcomeSources: func() { openedSources.Add(1) },
 	})
-	w.SelectPage(PageNetwork)
 
 	tt := ui.NewTester(w.View(), 960, 760)
 	t.Cleanup(tt.Close)
-	tt.Frame()
 
-	// Verify LAN proxy bypass informational row is visible.
+	// Network page keeps LAN proxy bypass and yt-dlp, without TMDB or Cloud Sync.
+	w.SelectPage(PageNetwork)
+	tt.Frame()
 	if _, ok := scrollUntilVisible(tt, "Local network direct connection", 14); !ok {
-		t.Fatal("LAN proxy bypass informational row not found")
+		t.Fatal("LAN proxy bypass informational row not found on Network page")
+	}
+	if tt.HasText("TMDB API key") || tt.HasText("Enable cloud sync") {
+		t.Fatal("Network page should not contain TMDB or Cloud Sync settings")
 	}
 
-	// Verify TMDB API Key saves strictly into SecretsStore (NOT plaintext prefs.json!) and clears cleanly.
-	if _, ok := scrollUntilVisible(tt, "Save TMDB API Key", 18); !ok {
-		t.Fatal("Save TMDB API Key button not found")
-	}
-	if err := tt.Click("TMDB API key"); err != nil {
-		t.Fatalf("focus TMDB API key input: %v", err)
-	}
-	tt.Type("secret-tmdb-token-123")
+	// Dedicated Cloud Sync page: empty writable sources shows hint + Manage Sources button.
+	w.SelectPage(PageSync)
 	tt.Frame()
-	if err := tt.Click("Save TMDB API Key"); err != nil {
-		t.Fatalf("click Save TMDB API Key: %v", err)
+	if !tt.HasText("What gets synced") || !tt.HasText("Keychain Local") {
+		t.Fatal("Cloud Sync page missing sync scope privacy row")
+	}
+	if _, ok := tt.Find("Cloud Sync Empty Sources Hint"); !ok {
+		t.Fatal("expected Cloud Sync Empty Sources Hint when no writable source exists")
+	}
+	if err := tt.Click("Manage Sources…"); err != nil {
+		t.Fatalf("click Manage Sources… on Cloud Sync page: %v", err)
+	}
+	if openedSources.Load() != 1 {
+		t.Fatalf("OnOpenWelcomeSources calls = %d, want 1", openedSources.Load())
+	}
+
+	// Register writable source and click Refresh Sync Sources button -> source shows up and hint disappears!
+	if err := reg.Register(localSrc); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutSource(t.Context(), library.Source{ID: "nas-local", Name: "Home NAS", Kind: "local", Endpoint: syncRoot, ScanEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Refresh Sync Sources"); err != nil {
+		t.Fatalf("click Refresh Sync Sources: %v", err)
 	}
 	tt.Frame()
-
-	gotSecret, err := secrets.Get(config.TMDBAPIKeySecret)
-	if err != nil || string(gotSecret) != "secret-tmdb-token-123" {
-		t.Fatalf("Secrets.Get(%q) = %q, err=%v", config.TMDBAPIKeySecret, string(gotSecret), err)
-	}
-	if tmdbReloads.Load() != 1 {
-		t.Fatalf("OnTMDBKeyChanged calls = %d, want 1", tmdbReloads.Load())
-	}
-	if rawPrefs, err := os.ReadFile(storePath); err == nil && strings.Contains(string(rawPrefs), "secret-tmdb-token-123") {
-		t.Fatal("TMDB API key leaked into plaintext preferences file!")
+	if _, ok := tt.Find("Cloud Sync Empty Sources Hint"); ok {
+		t.Fatal("expected Cloud Sync Empty Sources Hint to disappear once writable source exists")
 	}
 
-	if err := tt.Click("Clear TMDB API Key"); err != nil {
-		t.Fatalf("click Clear TMDB API Key: %v", err)
-	}
-	tt.Frame()
-	if _, err := secrets.Get(config.TMDBAPIKeySecret); !errors.Is(err, mygo.ErrSecretNotFound) {
-		t.Fatalf("expected ErrSecretNotFound after Clear, got %v", err)
-	}
-
-	// Verify Cloud Sync controls: enable, pick writable source, Sync Now -> writes snapshot & shows status.
-	if _, ok := scrollUntilVisible(tt, "Enable cloud sync", 16); !ok {
-		t.Fatal("Enable cloud sync not found")
-	}
 	if err := tt.Click("Enable cloud sync"); err != nil {
 		t.Fatalf("click Enable cloud sync: %v", err)
 	}
@@ -376,17 +603,17 @@ func TestV2NetworkTMDBSecretAndCloudSync(t *testing.T) {
 	}
 
 	if _, ok := scrollUntilVisible(tt, "Sync Now", 10); !ok {
-		t.Fatal("Sync Now button not found")
+		t.Fatal("Sync Now button not found on Cloud Sync page")
 	}
 	if err := tt.Click("Sync Now"); err != nil {
 		t.Fatalf("click Sync Now: %v", err)
 	}
 	tt.Frame()
-	if w.Network().syncIsErr.Peek() {
-		t.Fatalf("Sync Now reported error: %s", w.Network().syncStatus.Peek())
+	if w.Sync().syncIsErr.Peek() {
+		t.Fatalf("Sync Now reported error: %s", w.Sync().syncStatus.Peek())
 	}
-	if !strings.Contains(w.Network().syncStatus.Peek(), "Synced at") {
-		t.Fatalf("unexpected sync status: %q", w.Network().syncStatus.Peek())
+	if !strings.Contains(w.Sync().syncStatus.Peek(), "Synced at") {
+		t.Fatalf("unexpected sync status: %q", w.Sync().syncStatus.Peek())
 	}
 
 	assertReactiveClean(t, tt)
@@ -460,7 +687,7 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 	})
 	w.SelectPage(PagePlugin)
 
-	tt := ui.NewTester(w.View(), 960, 760)
+	tt := ui.NewTester(w.View(), 940, 760)
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
@@ -475,6 +702,38 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Fatalf("Plugins page missing managed extension UI text %q", want)
 		}
+	}
+
+	// Verify single-column full-width Kubai Studio rows separated by hairline dividers with 32x32 icons.
+	var prevY float32 = -1
+	var firstX, firstW float32
+	for i, id := range managedExtensionIDs {
+		rowRect, ok := tt.Find("Extension Row " + id)
+		if !ok {
+			t.Fatalf("missing single-column Extension Row %q", id)
+		}
+		if i == 0 {
+			firstX, firstW = rowRect.X, rowRect.W
+			if rowRect.W < 500 {
+				t.Fatalf("Extension Row %q width = %.1f DIP, expected full-width single column (>= 500 DIP)", id, rowRect.W)
+			}
+		} else {
+			assertDIPNear(t, "extRow("+id+").Left", rowRect.X, firstX, 0.5)
+			assertDIPNear(t, "extRow("+id+").Width", rowRect.W, firstW, 0.5)
+			if rowRect.Y <= prevY {
+				t.Fatalf("Extension Row %q Y=%.1f not stacked below previous row Y=%.1f", id, rowRect.Y, prevY)
+			}
+			if _, ok := tt.Find("Extension Hairline " + id); !ok {
+				t.Fatalf("missing hairline divider before Extension Row %q", id)
+			}
+		}
+		iconRect, ok := tt.Find("Extension Icon " + id)
+		if !ok {
+			t.Fatalf("missing 32x32 Extension Icon %q", id)
+		}
+		assertDIPNear(t, "extIcon("+id+").W", iconRect.W, 32, 0.5)
+		assertDIPNear(t, "extIcon("+id+").H", iconRect.H, 32, 0.5)
+		prevY = rowRect.Y
 	}
 
 	// Check Updates -> Install yt-dlp v1.0.0 via UI button.

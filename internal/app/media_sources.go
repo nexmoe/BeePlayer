@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
@@ -154,8 +155,9 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 	if err := m.ctx.Err(); err != nil {
 		return library.Source{}, err
 	}
+	isNew := id == ""
 	var old library.Source
-	if id != "" {
+	if !isNew {
 		var err error
 		old, err = a.LibraryDB.GetSource(ctx, id)
 		if err != nil {
@@ -223,8 +225,16 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 	delete(m.sourceErrors, id)
 	m.liveSources[id] = row
 	a.Downloads.Wake()
-	if a.Config.Bool(config.KeyLibraryAutoScan) {
-		a.mediaBackground(func(ctx context.Context) { _, err := a.ScanSource(ctx, id); mediaWarning("scan source", err) })
+	if row.ScanEnabled && (isNew || a.Config.Bool(config.KeyLibraryAutoScan)) {
+		scanCtx, done, err := a.startMediaWork()
+		if err == nil {
+			scan := m.beginSourceScan(id)
+			go func() {
+				defer done()
+				_, err := a.runSourceScan(scanCtx, id, scan)
+				mediaWarning("scan source", err)
+			}()
+		}
 	}
 	return row, nil
 }
@@ -440,44 +450,124 @@ func providerName(p vfs.Provider) string {
 	return p.ID()
 }
 
+type sourceScan struct {
+	done   chan struct{}
+	result library.ScanResult
+	err    error
+}
+
+// beginSourceScan reserves the run while sourceMu is held.
+func (m *mediaPlatform) beginSourceScan(id string) *sourceScan {
+	scan := &sourceScan{done: make(chan struct{})}
+	m.scans[id] = scan
+	m.scanProgress[id] = library.ScanProgress{Phase: "scanning"}
+	return scan
+}
+
 func (a *Application) ScanSource(ctx context.Context, id string) (library.ScanResult, error) {
 	ctx, done, err := a.mediaContext(ctx)
 	if err != nil {
 		return library.ScanResult{}, err
 	}
 	defer done()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	m := &a.media
+	m.sourceMu.Lock()
+	if scan := m.scans[id]; scan != nil {
+		m.sourceMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return library.ScanResult{}, ctx.Err()
+		case <-scan.done:
+			return scan.result, scan.err
+		}
+	}
+	scan := m.beginSourceScan(id)
+	m.sourceMu.Unlock()
+	m.changes.notify()
+	return a.runSourceScan(ctx, id, scan)
+}
+
+func (a *Application) runSourceScan(ctx context.Context, id string, scan *sourceScan) (result library.ScanResult, err error) {
+	m := &a.media
+	defer func() {
+		m.sourceMu.Lock()
+		if err == nil {
+			delete(m.sourceErrors, id)
+			m.scanTimes[id] = time.Now()
+		} else {
+			m.sourceErrors[id] = err
+		}
+		scan.result, scan.err = result, err
+		delete(m.scans, id)
+		delete(m.scanProgress, id)
+		close(scan.done)
+		m.sourceMu.Unlock()
+		m.changes.notify()
+	}()
 	p, err := a.sourceProvider(ctx, id)
 	if err != nil {
 		return library.ScanResult{}, err
 	}
-	m := &a.media
-	m.sourceMu.Lock()
-	if m.scans[id] != nil {
-		m.sourceMu.Unlock()
-		return library.ScanResult{}, errors.New("source scan is already in progress")
-	}
-	m.scans[id] = cancel
-	m.sourceMu.Unlock()
-	m.changes.notify()
-	defer func() {
-		m.sourceMu.Lock()
-		delete(m.scans, id)
-		m.sourceMu.Unlock()
-		m.changes.notify()
-	}()
 	if err := a.ensureProviderRow(ctx, p); err != nil {
 		return library.ScanResult{}, err
 	}
-	result, err := a.Library.Scan(ctx, id, "", nil)
+	var lastNotify time.Time
+	return a.Library.Scan(ctx, id, "", func(progress library.ScanProgress) {
+		m.sourceMu.Lock()
+		phaseChanged := m.scanProgress[id].Phase != progress.Phase
+		m.scanProgress[id] = progress
+		m.sourceMu.Unlock()
+		now := time.Now()
+		complete := progress.Phase == "scraping" && progress.ScrapeDone == progress.ScrapeTotal
+		if phaseChanged || complete || now.Sub(lastNotify) >= 150*time.Millisecond {
+			lastNotify = now
+			m.changes.notify()
+		}
+	})
+}
+
+func (a *Application) SourceScanProgress(id string) (library.ScanProgress, bool) {
+	m := &a.media
 	m.sourceMu.Lock()
-	if err == nil {
-		delete(m.sourceErrors, id)
-		m.scanTimes[id] = time.Now()
-	} else {
-		m.sourceErrors[id] = err
+	defer m.sourceMu.Unlock()
+	progress, ok := m.scanProgress[id]
+	return progress, ok
+}
+
+// ScanAllSources incrementally scans every enabled library source and plugin source.
+func (a *Application) ScanAllSources(ctx context.Context) error {
+	ctx, done, err := a.mediaContext(ctx)
+	if err != nil {
+		return err
 	}
-	m.sourceMu.Unlock()
-	return result, err
+	defer done()
+	rows, err := a.LibraryDB.ListSources(ctx)
+	if err != nil {
+		return err
+	}
+	var scanErr error
+	seen := make(map[string]bool)
+	scanned := 0
+	for _, row := range rows {
+		if row.ID == "" || row.ID == "beeplayer.offline" || !row.ScanEnabled {
+			continue
+		}
+		seen[row.ID] = true
+		scanned++
+		if _, err := a.ScanSource(ctx, row.ID); err != nil {
+			scanErr = errors.Join(scanErr, err)
+		}
+	}
+	for _, p := range a.VFSRegistry.List() {
+		if p.Kind() == vfs.SourcePlugin && p.ID() != "" && !seen[p.ID()] {
+			scanned++
+			if _, err := a.ScanSource(ctx, p.ID()); err != nil {
+				scanErr = errors.Join(scanErr, err)
+			}
+		}
+	}
+	if scanned == 0 {
+		return errors.New(i18n.T("settings.library.scanNoSources"))
+	}
+	return scanErr
 }

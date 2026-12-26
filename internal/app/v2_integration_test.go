@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/ui/settings"
 	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
@@ -164,6 +167,166 @@ func addV2Bucket(t *testing.T, a *Application, addr string) library.Source {
 	return source
 }
 
+func TestV2InitialScanAndTMDBPendingScrape(t *testing.T) {
+	const filename = "Northern Lights (2024).mp4"
+	listStarted, releaseList := make(chan struct{}), make(chan struct{})
+	unblockList := sync.OnceFunc(func() { close(releaseList) })
+	var lists atomic.Int32
+	bucket := &v2Bucket{t: t, files: map[string][]byte{filename: []byte("fixture video")}}
+	sourceServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("list-type") == "2" && lists.Add(1) == 1 {
+			close(listStarted)
+			select {
+			case <-releaseList:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		bucket.ServeHTTP(w, r)
+	}))
+	defer sourceServer.Close()
+	defer unblockList()
+
+	detailStarted, releaseDetail := make(chan struct{}), make(chan struct{})
+	unblockDetail := sync.OnceFunc(func() { close(releaseDetail) })
+	var detailCalls atomic.Int32
+	tmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.Header.Get("Authorization") != "Bearer fixture-access-token" || query.Has("api_key") {
+			t.Error("incorrect TMDB fixture authentication")
+		}
+		switch r.URL.Path {
+		case "/3/search/movie":
+			switch query.Get("query") {
+			case "Northern Lights":
+				if query.Get("language") != "ja-JP" || query.Get("year") != "2024" {
+					t.Errorf("initial scrape search parameters %s", r.URL.RawQuery)
+				}
+				io.WriteString(w, `{"results":[{"id":11,"title":"Northern Lights","release_date":"2024-01-01"}]}`)
+			case "Alternate":
+				if query.Get("language") != "ko-KR" || query.Has("year") {
+					t.Errorf("rematch search parameters %s", r.URL.RawQuery)
+				}
+				io.WriteString(w, `{"results":[{"id":12,"title":"Alternate","overview":"Candidate summary","poster_path":"/alternate.jpg"}]}`)
+			default:
+				t.Errorf("unexpected search query %q", query.Get("query"))
+				http.NotFound(w, r)
+			}
+		case "/3/movie/11":
+			if query.Get("language") != "ja-JP" {
+				t.Errorf("initial scrape detail language %q", query.Get("language"))
+			}
+			if detailCalls.Add(1) == 1 {
+				close(detailStarted)
+				select {
+				case <-releaseDetail:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			io.WriteString(w, `{"id":11,"title":"Northern Lights","overview":"Scraped without a rescan","poster_path":"/first.jpg"}`)
+		case "/3/movie/12":
+			if query.Get("language") != "ko-KR" {
+				t.Errorf("rematch detail language %q", query.Get("language"))
+			}
+			io.WriteString(w, `{"id":12,"title":"Alternate","overview":"Rematched","poster_path":"/alternate.jpg"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer tmdb.Close()
+	defer unblockDetail()
+
+	a := newV2App(t, t.TempDir())
+	ctx := t.Context()
+	checkPluginE2E(t, a.Config.Set(config.KeyLibraryAutoScan, false))
+	checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, "ja"))
+	checkPluginE2E(t, a.Config.Set(config.KeyTmdbMirrorURL, tmdb.URL+"/3"))
+	checkPluginE2E(t, a.Config.Set(config.KeyTmdbImageMirrorURL, tmdb.URL+"/first-images"))
+	source := addV2Bucket(t, a, sourceServer.URL)
+	waitForPluginSignal(t, "automatic source listing", listStarted)
+	if progress, ok := a.SourceScanProgress(source.ID); !ok || progress.Phase != "scanning" {
+		t.Fatalf("source progress %+v, active %v", progress, ok)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := a.ScanSource(cancelled, source.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting for initial scan ignored cancellation: %v", err)
+	}
+	unblockList()
+	waitForPlugin(t, "initial scan completion", func() bool {
+		_, active := a.SourceScanProgress(source.ID)
+		return !active
+	})
+	file, err := a.LibraryDB.FindMediaFile(ctx, source.ID, filename)
+	checkPluginE2E(t, err)
+	if a.HasScrapers() {
+		t.Fatal("unexpected scraper before credential save")
+	}
+	if _, err := a.SearchRematchCandidates(ctx, file.ItemID, ""); !errors.Is(err, library.ErrNoScrapers) {
+		t.Fatalf("rematch search without provider: %v", err)
+	}
+
+	completed := make(chan library.ScanProgress, 1)
+	off := a.media.changes.subscribe(func() {
+		if progress, active := a.GlobalScrapeProgress(); active && progress.ScrapeDone > 0 {
+			select {
+			case completed <- progress:
+			default:
+			}
+		}
+	})
+	defer off()
+	checkPluginE2E(t, a.SetTMDBAPIKey(" Bearer fixture-access-token "))
+	waitForPluginSignal(t, "automatic pending scrape", detailStarted)
+	if progress, active := a.GlobalScrapeProgress(); !active || progress.Phase != "scraping" ||
+		progress.ScrapeDone != 0 || progress.ScrapeTotal != 1 || !a.HasScrapers() {
+		t.Fatalf("initial global progress %+v, active %v", progress, active)
+	}
+	joined := make(chan error, 1)
+	go func() { joined <- a.ScrapePendingAll(ctx) }()
+	unblockDetail()
+	select {
+	case err := <-joined:
+		checkPluginE2E(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent pending scrape did not complete")
+	}
+	select {
+	case progress := <-completed:
+		if progress.ScrapeDone != 1 || progress.ScrapeTotal != 1 || progress.CurrentTitle != "Northern Lights" {
+			t.Fatalf("completed global progress: %+v", progress)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing global completion notification")
+	}
+	if _, active := a.GlobalScrapeProgress(); active {
+		t.Fatal("finished global scrape left progress visible")
+	}
+	item, err := a.LibraryDB.GetMediaItem(ctx, file.ItemID)
+	checkPluginE2E(t, err)
+	if item.Overview != "Scraped without a rescan" || item.PosterKey != tmdb.URL+"/first-images/w500/first.jpg" ||
+		detailCalls.Load() != 1 || lists.Load() != 1 {
+		t.Fatalf("unexpected pending scrape result %+v, detail calls %d, listings %d", item, detailCalls.Load(), lists.Load())
+	}
+
+	checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, "ko"))
+	checkPluginE2E(t, a.Config.Set(config.KeyTmdbImageMirrorURL, tmdb.URL+"/new-images"))
+	candidates, err := a.SearchRematchCandidates(ctx, item.ID, " Alternate ")
+	checkPluginE2E(t, err)
+	if len(candidates) != 1 || candidates[0].Overview != "Candidate summary" ||
+		candidates[0].PosterURL != tmdb.URL+"/new-images/w342/alternate.jpg" {
+		t.Fatalf("rematch candidates %+v", candidates)
+	}
+	checkPluginE2E(t, a.ApplyRematch(ctx, item.ID, candidates[0].ProviderID, candidates[0].ExternalID, true))
+	item, err = a.LibraryDB.GetMediaItem(ctx, item.ID)
+	checkPluginE2E(t, err)
+	if !item.ScrapeLocked || item.Title != "Alternate" || item.Overview != "Rematched" ||
+		item.PosterKey != tmdb.URL+"/new-images/w500/alternate.jpg" {
+		t.Fatalf("rematched item %+v", item)
+	}
+}
+
 func TestV2R2ScanStreamTranscriptDownloadAndProgress(t *testing.T) {
 	const filename = "Northern Lights (2024).mp4"
 	const caption = "1\n00:00:00,100 --> 00:00:01,900\nFrom the R2 subtitle\n"
@@ -280,12 +443,14 @@ func TestV2ApplicationRestoresPluginHostsBeforePlatform(t *testing.T) {
 	checkPluginE2E(t, os.WriteFile(filepath.Join(root, "Info.json"), []byte(`{
 		"name":"Runtime fixture","identifier":"io.test.platform","version":"1.0.0","author":{"name":"Tests"},
 		"entry":"main.js","beeplayerApiVersion":1,
-		"permissions":["beeplayer-scraper","beeplayer-source","beeplayer-danmaku","beeplayer-library"]
+		"permissions":["beeplayer-scraper","beeplayer-source","beeplayer-danmaku","beeplayer-library","network-request"],
+		"allowedDomains":["fixture.invalid"]
 	}`), 0600))
 	checkPluginE2E(t, os.WriteFile(filepath.Join(root, "main.js"), []byte(`
 		beeplayer.scraper.registerProvider({id:"fixture.scraper",name:"Fixture",kinds:["movie"],
-			search(){return [{externalId:"1",title:"Fixture"}]},
-			getDetail(){return {externalId:"1",title:"Fixture",overview:"From JS"}}});
+			search(query){return [{externalId:"1",title:"Fixture",overview:"JS candidate",
+				posterUrl:query.title==="Blocked"?"https://unlisted.invalid/poster.jpg":"https://fixture.invalid/preview.jpg"}]},
+			getDetail(){return {externalId:"1",title:"Fixture",overview:"From JS",posterUrl:"https://fixture.invalid/poster.jpg"}}});
 		const file = {path:"Fixture.mp4",name:"Fixture.mp4",size:128,mediaKind:"video"};
 		beeplayer.source.registerProvider({id:"fixture.source",name:"Fixture Source",
 			list(){return [file]},stat(){return file},resolveStream(){return {url:"https://fixture.invalid/video.mp4"}}});
@@ -314,8 +479,16 @@ func TestV2ApplicationRestoresPluginHostsBeforePlatform(t *testing.T) {
 	checkPluginE2E(t, err)
 	rows, err := a.Library.Search(t.Context(), "Fixture", 10)
 	checkPluginE2E(t, err)
-	if len(rows) != 1 || rows[0].Item.Overview != "From JS" {
+	if len(rows) != 1 || rows[0].Item.Overview != "From JS" || rows[0].Item.PosterKey != "https://fixture.invalid/poster.jpg" {
 		t.Fatalf("JS scrape did not update indexed item: %+v", rows)
+	}
+	candidates, err := a.SearchRematchCandidates(t.Context(), rows[0].Item.ID, "")
+	checkPluginE2E(t, err)
+	if len(candidates) != 1 || candidates[0].Overview != "JS candidate" || candidates[0].PosterURL != "https://fixture.invalid/preview.jpg" {
+		t.Fatalf("JS rematch candidate lost preview metadata: %+v", candidates)
+	}
+	if _, err := a.SearchRematchCandidates(t.Context(), rows[0].Item.ID, "Blocked"); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("JS rematch candidate bypassed artwork permissions: %v", err)
 	}
 	sections := a.welcomeDetailSections(&welcome.MediaDetail{})
 	if len(sections) != 1 || len(a.DanmakuProviders()) != 1 {
@@ -368,5 +541,58 @@ func TestV2TwoApplicationCloudSync(t *testing.T) {
 		if !strings.HasPrefix(name, "beeplayer-sync/beeplayer-sync-") {
 			t.Errorf("snapshot outside configured folder: %s", name)
 		}
+	}
+}
+
+func TestV2SettingsLazyMediaInitAndLiveSourceRefresh(t *testing.T) {
+	a := newV2App(t, t.TempDir())
+	a.SettingsWindow = settings.New(settings.SettingsDeps{
+		Config:           a.Config,
+		Secrets:          a.Secrets,
+		Plugins:          a.Plugins,
+		OnPageSelected:   a.prepareSettingsPage,
+		OnTMDBKeyChanged: a.reloadTMDB,
+		OnCloudSync:      a.SyncCloud,
+		OnScanLibraryNow: a.ScanAllSources,
+	})
+
+	if a.LibraryDB != nil || a.VFSRegistry != nil {
+		t.Fatal("media platform should remain lazy before opening v0.2 settings pages")
+	}
+
+	// Visiting PageLibrary triggers lazy media platform init and injects services into SettingsWindow.
+	a.SettingsWindow.SelectPage(settings.PageLibrary)
+	if a.LibraryDB == nil || a.Library == nil || a.VFSRegistry == nil || a.Downloads == nil || a.CloudSync == nil {
+		t.Fatal("prepareSettingsPage(PageLibrary) did not initialize media platform services")
+	}
+
+	// Adding a local source via WelcomeWindow bridge refreshes SettingsWindow live (sync sources + library scan).
+	mediaDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(mediaDir, "Arrival (2016).mp4"), pluginE2EWave(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sourcesBridge := welcomeSources{welcomeBridge{app: a}}
+	added, err := sourcesBridge.AddSource(welcome.SourceConfig{
+		Kind:      welcome.SourceLocal,
+		Name:      "Local Archive",
+		LocalPath: mediaDir,
+	})
+	checkPluginE2E(t, err)
+	if got := len(a.SettingsWindow.Sync().RefreshSyncSources()); got != 1 {
+		t.Fatalf("expected 1 writable sync source after AddSource, got %d", got)
+	}
+
+	// ScanAllSources scans enabled sources cleanly.
+	checkPluginE2E(t, a.SettingsWindow.Library().ScanAllNow(t.Context()))
+	matches, err := a.Library.Search(t.Context(), "Arrival", 10)
+	checkPluginE2E(t, err)
+	if len(matches) != 1 {
+		t.Fatalf("expected Arrival indexed by ScanAllNow, got %+v", matches)
+	}
+
+	// Removing the source via WelcomeWindow bridge refreshes SettingsWindow live.
+	checkPluginE2E(t, sourcesBridge.RemoveSource(added.ID))
+	if got := len(a.SettingsWindow.Sync().RefreshSyncSources()); got != 0 {
+		t.Fatalf("expected 0 writable sync sources after RemoveSource, got %d", got)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 const (
@@ -118,6 +119,9 @@ func (ps *PluginPageState) RefreshInstalled() {
 		return strings.Compare(strings.ToLower(a.Manifest.Name), strings.ToLower(b.Manifest.Name))
 	})
 	ps.installed.Set(list)
+	if ps.w.libraryState != nil {
+		ps.w.libraryState.RefreshStats()
+	}
 }
 
 // FetchStore loads the remote IINA plugin catalog using plugin.StoreClient.
@@ -493,8 +497,8 @@ func (w *SettingsWindow) renderPluginActionsCard(rc *renderCtx) {
 	})
 
 	// Modal: Install from GitHub URL / repo
-	ui.Dialog(ps.githubOpen, func(panel ui.Element) {
-		panel.Label(i18n.T("settings.plugin.githubModalTitle")).Style(s.Width(430), s.Padding(20), s.Radius(14), s.Gap(12))
+	studio.Dialog(ps.githubOpen, func() studio.Colors { return toStudioColors(rc.sc()) }, func(panel ui.Element) {
+		panel.Label(i18n.T("settings.plugin.githubModalTitle")).Style(s.Width(430), s.Padding(20), s.Gap(12))
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			githubMarkIconView(16, s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }))
 			ui.Text(i18n.T("settings.plugin.githubModalTitle")).Style(s.FontSize(15), s.FontWeight(s.Semibold))

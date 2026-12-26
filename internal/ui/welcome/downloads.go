@@ -155,19 +155,24 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 				s.MinWidth(0),
 				s.Direction(s.Vertical),
 				s.Align(s.Stretch),
+				s.Justify(s.Start),
 				s.Gap(6),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(task.Title).Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.FontSize(13),
-					s.FontWeight(s.Medium),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-				)
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8)).Children(func() {
+				ui.Text(task.Title).
+					Role(ui.RoleNone).
+					Label("Download Title " + task.Title).
+					Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.FontSize(13),
+						s.FontWeight(s.Medium),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+					)
 				if task.SourceName != "" {
 					ui.Badge(task.SourceName).Style(studio.BadgeStyle(colors, ""), s.Height(19), s.FontSize(10.5))
 				}
@@ -226,10 +231,12 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 			}
 
 			ui.Text(meta).Style(
+				s.Width(s.Fill),
 				s.FontSize(11.5),
 				s.FontFeatures("tnum"),
 				s.SingleLine(true),
 				s.Ellipsis("…"),
+				s.TextAlign(s.Start),
 				s.Dynamic(func() s.Attr {
 					if task.State == DownloadFailed {
 						return s.TextColor(colors().Danger)
@@ -251,7 +258,7 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 							w.Refresh()
 						}
 					}).
-					Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9)).
+					Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("welcome.downloads.pause")).Style(s.FontSize(11.5))
 					})
@@ -263,7 +270,7 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 							w.Refresh()
 						}
 					}).
-					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9)).
+					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("welcome.downloads.cancel")).Style(s.FontSize(11.5))
 					})
@@ -276,7 +283,7 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 							w.Refresh()
 						}
 					}).
-					Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9)).
+					Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("welcome.downloads.resume")).Style(s.FontSize(11.5))
 					})
@@ -288,7 +295,7 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 							w.Refresh()
 						}
 					}).
-					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9)).
+					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("welcome.downloads.delete")).Style(s.FontSize(11.5))
 					})
@@ -302,7 +309,7 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 							w.playURL(task.PlayURL)
 						}
 					}).
-					Style(studio.PrimaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 10)).
+					Style(studio.PrimaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("welcome.downloads.play")).Style(s.FontSize(11.5))
 					})
@@ -310,7 +317,7 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 					ui.ButtonBase().
 						Label(i18n.T("welcome.downloads.reveal")+" "+task.Title).
 						OnClick(func() { w.triggerReveal(task.LocalPath) }).
-						Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9)).
+						Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
 						Children(func() {
 							ui.Text(i18n.T("welcome.downloads.reveal")).Style(s.FontSize(11.5))
 						})
@@ -323,7 +330,7 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 							w.Refresh()
 						}
 					}).
-					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9)).
+					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("welcome.downloads.delete")).Style(s.FontSize(11.5))
 					})
@@ -336,7 +343,7 @@ func (w *WelcomeWindow) renderDownloadRow(task DownloadTaskView, colors func() s
 							w.Refresh()
 						}
 					}).
-					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9)).
+					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("welcome.downloads.delete")).Style(s.FontSize(11.5))
 					})

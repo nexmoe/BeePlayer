@@ -195,3 +195,120 @@ func TestStudioShellPrimitivesAlignment(t *testing.T) {
 		t.Errorf("unexpected static effects: %s", strings.Join(se, "\n"))
 	}
 }
+
+func TestHeaderBarFlushLeftOption(t *testing.T) {
+	const tol float32 = 0.5
+	colors := func() Colors { return LightColors }
+
+	view := func() {
+		c := ui.Current()
+		tb := c.TitleBar()
+		ui.Themed(LightUITheme).Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Direction(s.Horizontal),
+			s.Align(s.Stretch),
+		).Children(func() {
+			SidebarContainer(tb, colors, SidebarOptions{ScrollLabel: "Flush Nav"}, func() {})
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+				HeaderBar(tb, colors, HeaderBarOptions{
+					Label:      "Flush Header",
+					TitleLabel: "Flush Page Title",
+					Title:      func() string { return "Home" },
+					FlushLeft:  true,
+				})
+			})
+		})
+	}
+
+	tt := ui.NewTester(view, 900, 620)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	titleRect, ok := tt.Find("Flush Page Title")
+	if !ok {
+		t.Fatal("Flush Page Title not found")
+	}
+	assertNear(t, "flushTitle.Left", titleRect.X, SidebarWidth+ContentPadX, tol)
+}
+
+func TestBrandWordmarkAndSidebarHeader(t *testing.T) {
+	const tol float32 = 0.5
+	lightBmp := BrandWordmarkBitmap(false)
+	darkBmp := BrandWordmarkBitmap(true)
+	if lightBmp == nil {
+		t.Fatal("light BrandWordmarkBitmap returned nil")
+	}
+	if lw, lh := lightBmp.Size(); lw == 0 || lh == 0 {
+		t.Fatalf("light BrandWordmarkBitmap size = %dx%d, want non-zero", lw, lh)
+	}
+	if darkBmp == nil {
+		t.Fatal("dark BrandWordmarkBitmap returned nil")
+	}
+	if dw, dh := darkBmp.Size(); dw == 0 || dh == 0 {
+		t.Fatalf("dark BrandWordmarkBitmap size = %dx%d, want non-zero", dw, dh)
+	}
+	if lightBmp == darkBmp {
+		t.Fatal("expected distinct bitmaps for light and dark wordmarks")
+	}
+
+	isDark := ui.NewSignal(false)
+	colors := func() Colors {
+		if isDark.Get() {
+			return DarkColors
+		}
+		return LightColors
+	}
+	query := ui.NewSignal("")
+
+	view := func() {
+		c := ui.Current()
+		tb := c.TitleBar()
+		ui.Themed(LightUITheme).Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Direction(s.Horizontal),
+			s.Align(s.Stretch),
+		).Children(func() {
+			SidebarContainer(tb, colors, SidebarOptions{
+				ScrollLabel: "Brand Nav",
+				Header: func() {
+					ui.Row().DragWindow().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
+						BrandWordmark(colors, 24)
+					})
+				},
+				Search: func() {
+					SidebarSearchField(query, colors, SearchFieldOptions{
+						Label:       "Brand Search",
+						Placeholder: "Search",
+					})
+				},
+			}, func() {})
+		})
+	}
+
+	tt := ui.NewTester(view, 900, 620)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 22})
+	tt.Frame()
+
+	logoRect, ok := tt.Find("BeePlayer Brand Logo")
+	if !ok {
+		t.Fatal("BeePlayer Brand Logo not found")
+	}
+	searchRect, ok := tt.Find("Brand Search")
+	if !ok {
+		t.Fatal("Brand Search not found")
+	}
+	assertNear(t, "logo.Left", logoRect.X, 22, tol)
+	assertNear(t, "logo.Left == search.Left", logoRect.X, searchRect.X, tol)
+	assertNear(t, "logo.Top", logoRect.Y, 30+10, tol)
+	assertNear(t, "logo.Height", logoRect.H, 24, tol)
+
+	isDark.Set(true)
+	tt.Frame()
+	if _, ok := tt.Find("BeePlayer Brand Logo"); !ok {
+		t.Fatal("BeePlayer Brand Logo missing after switching to dark theme")
+	}
+}

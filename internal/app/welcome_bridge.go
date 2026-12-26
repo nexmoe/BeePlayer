@@ -473,6 +473,62 @@ func (b welcomeLibrary) Rematch(id, query string) error {
 	return nil
 }
 
+func toScanProgressView(p library.ScanProgress) welcome.ScanProgressView {
+	return welcome.ScanProgressView{
+		Phase:        p.Phase,
+		Path:         p.Path,
+		Directories:  p.Directories,
+		Visited:      p.Visited,
+		Updated:      p.Updated,
+		Skipped:      p.Skipped,
+		ScrapeDone:   p.ScrapeDone,
+		ScrapeTotal:  p.ScrapeTotal,
+		CurrentTitle: p.CurrentTitle,
+	}
+}
+
+func (b welcomeLibrary) SearchRematch(ctx context.Context, mediaID, query string) ([]welcome.RematchCandidate, error) {
+	candidates, err := b.app.SearchRematchCandidates(ctx, mediaID, query)
+	if err != nil {
+		if errors.Is(err, library.ErrNoScrapers) {
+			return nil, welcome.ErrNoScrapers
+		}
+		return nil, err
+	}
+	out := make([]welcome.RematchCandidate, 0, len(candidates))
+	for _, c := range candidates {
+		out = append(out, welcome.RematchCandidate{
+			ProviderID:    c.ProviderID,
+			ProviderName:  c.ProviderName,
+			ExternalID:    c.ExternalID,
+			Title:         c.Title,
+			OriginalTitle: c.OriginalTitle,
+			Year:          c.Year,
+			Overview:      c.Overview,
+			PosterURL:     c.PosterURL,
+		})
+	}
+	return out, nil
+}
+
+func (b welcomeLibrary) ApplyRematch(ctx context.Context, mediaID, providerID, externalID string, lock bool) error {
+	if err := b.app.ApplyRematch(ctx, mediaID, providerID, externalID, lock); err != nil {
+		if errors.Is(err, library.ErrNoScrapers) {
+			return welcome.ErrNoScrapers
+		}
+		return err
+	}
+	return nil
+}
+
+func (b welcomeLibrary) ScrapeProgress() (welcome.ScanProgressView, bool) {
+	progress, ok := b.app.GlobalScrapeProgress()
+	if !ok {
+		return welcome.ScanProgressView{}, false
+	}
+	return toScanProgressView(progress), true
+}
+
 func (b welcomeLibrary) SetScrapeLocked(id string, locked bool) error {
 	_, ctx, ok := b.db()
 	if !ok {

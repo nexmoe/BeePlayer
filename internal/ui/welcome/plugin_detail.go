@@ -46,8 +46,14 @@ func (w *WelcomeWindow) renderPluginDetail(parent context.Context, section Detai
 	}()
 	ui.Dynamic(func() {
 		if view := content.Get(); view != nil {
-			studio.StudioCard(section.Title, colors, s.Padding(12, 16), func() {
-				ui.Text(section.Title)
+			studio.StudioCard(section.Title, colors, s.Of(s.Padding(12, studio.CardPadX), s.Align(s.Stretch), s.Gap(8)), func() {
+				ui.Text(section.Title).Style(
+					s.Width(s.Fill),
+					s.FontSize(13),
+					s.FontWeight(s.Semibold),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+				)
 				ui.WebView(view).Style(s.Width(s.Fill), s.Height(240))
 			})
 		}

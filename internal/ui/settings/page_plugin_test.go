@@ -418,6 +418,9 @@ func TestPluginStoreConcurrentInstalls(t *testing.T) {
 	tt.Frame()
 
 	// Start installing Alpha.
+	if _, ok := scrollUntilVisible(tt, "Install Alpha", 10); !ok {
+		t.Fatal("Install Alpha button not found")
+	}
 	if err := tt.Click("Install Alpha"); err != nil {
 		t.Fatalf("click Install Alpha: %v", err)
 	}
@@ -429,6 +432,9 @@ func TestPluginStoreConcurrentInstalls(t *testing.T) {
 	tt.Frame()
 
 	// While Alpha is still installing, Beta's Install button must remain enabled and start concurrently.
+	if _, ok := scrollUntilVisible(tt, "Install Beta", 6); !ok {
+		t.Fatal("Install Beta button not found")
+	}
 	if err := tt.Click("Install Beta"); err != nil {
 		t.Fatalf("click Install Beta while Alpha is installing: %v", err)
 	}

@@ -52,50 +52,54 @@ func sidebarOuterPadLeft(tb ui.TitleBar) float32 {
 	return studio.SidebarOuterPadLeft(tb)
 }
 
-// SettingsDeps bundles all application services consumed by the 14 settings pages.
+// SettingsDeps bundles all application services consumed by the 17 settings pages.
 type SettingsDeps struct {
-	ExtMan            *extman.Manager
-	Library           *library.Service
-	VFSRegistry       *vfs.Registry
-	Downloads         *download.Manager
-	CloudSync         *syncpkg.Service
-	Config            *config.Store
-	Secrets           *config.SecretsStore
-	History           *config.HistoryStore
-	Keybinds          *keybind.Manager
-	KeybindsDir       string
-	Subtitles         *subtitle.Registry
-	YTDLP             *subtitle.YTDLPManager
-	Plugins           *plugin.Manager
-	PluginsDir        string
-	PluginStore       *plugin.StoreClient
-	ThumbCache          *ffmpeg.CacheManager
-	SubCacheDir         string
-	ArtworkCacheDir     string
-	LogDir              string
-	Logger              *logger.Logger
-	Extras              platform.PlatformExtras
-	Players             *player.Manager
-	Actions             bui.AppActions
-	Version             string
-	Build               string
-	MPVVersion          string
-	FFmpegVersion       string
-	OnCheckForUpdates   func()
-	OnPageSelected      func(string)
-	OnKeybindsChanged   func(profile string)
-	OnPluginsChanged    func()
-	OnTMDBKeyChanged    func()
-	OnCloudSync         func(context.Context) error
-	OnExtensionsChanged func()
+	ExtMan               *extman.Manager
+	Library              *library.Service
+	VFSRegistry          *vfs.Registry
+	Downloads            *download.Manager
+	CloudSync            *syncpkg.Service
+	Config               *config.Store
+	Secrets              *config.SecretsStore
+	History              *config.HistoryStore
+	Keybinds             *keybind.Manager
+	KeybindsDir          string
+	Subtitles            *subtitle.Registry
+	YTDLP                *subtitle.YTDLPManager
+	Plugins              *plugin.Manager
+	PluginsDir           string
+	PluginStore          *plugin.StoreClient
+	ThumbCache           *ffmpeg.CacheManager
+	SubCacheDir          string
+	ArtworkCacheDir      string
+	LogDir               string
+	Logger               *logger.Logger
+	Extras               platform.PlatformExtras
+	Players              *player.Manager
+	Actions              bui.AppActions
+	Version              string
+	Build                string
+	MPVVersion           string
+	FFmpegVersion        string
+	OnCheckForUpdates    func()
+	OnPageSelected       func(string)
+	OnKeybindsChanged    func(profile string)
+	OnPluginsChanged     func()
+	OnTMDBKeyChanged     func()
+	OnCloudSync          func(context.Context) error
+	OnExtensionsChanged  func()
+	OnOpenWelcomeSources func()
+	OnScanLibraryNow     func(context.Context) error
+	OnScrapePendingNow   func(context.Context) error
 }
 
-// SettingsWindow manages BeePlayer's 14-page preferences window.
+// SettingsWindow manages BeePlayer's 17-page preferences window.
 type SettingsWindow struct {
 	deps SettingsDeps
 
-	mu  sync.Mutex
-	win *mygo.Window
+	mu    sync.Mutex
+	win   *mygo.Window
+	uiCtx *ui.Context
 
 	pagesLocale string
 	pages       []*Page
@@ -108,6 +112,9 @@ type SettingsWindow struct {
 	searchQuery    *ui.Signal[string]
 	highlightKey   *ui.Signal[string]
 	advEnabled     *ui.Signal[bool]
+	libraryState   *LibraryPageState
+	downloadsState *DownloadsPageState
+	syncState      *SyncPageState
 	keybindState   *KeyBindingsState
 	pluginState    *PluginPageState
 	utilitiesState *UtilitiesPageState
@@ -117,21 +124,73 @@ type SettingsWindow struct {
 	aboutState     *AboutPageState
 }
 
-// SetMediaServices supplies the lazily opened v0.2 services on the UI thread.
-func (w *SettingsWindow) SetMediaServices(extensions *extman.Manager, lib *library.Service, sources *vfs.Registry, downloads *download.Manager, cloud *syncpkg.Service) {
-	w.deps.ExtMan, w.deps.Library, w.deps.VFSRegistry, w.deps.Downloads, w.deps.CloudSync = extensions, lib, sources, downloads, cloud
-	if w.utilitiesState != nil {
-		w.utilitiesState.RefreshStats()
+func (w *SettingsWindow) bindUIContext(c *ui.Context) {
+	if c == nil {
+		return
 	}
-	if w.networkState != nil {
-		w.networkState.RefreshSyncSources()
+	w.mu.Lock()
+	w.uiCtx = c
+	w.mu.Unlock()
+	ui.OnCleanup(func() {
+		w.mu.Lock()
+		if w.uiCtx == c {
+			w.uiCtx = nil
+		}
+		w.mu.Unlock()
+	})
+}
+
+func (w *SettingsWindow) postMain(fn func()) {
+	w.mu.Lock()
+	c := w.uiCtx
+	w.mu.Unlock()
+	if c != nil && mygo.App.IsReady() {
+		c.Post(fn)
+		return
 	}
-	if w.pluginState != nil {
-		w.pluginState.RefreshExtensions()
+	if mygo.App.IsReady() {
+		mygo.RunOnMain(fn)
+		return
+	}
+	fn()
+}
+
+func (w *SettingsWindow) openWelcomeSources() {
+	if w.deps.OnOpenWelcomeSources != nil {
+		w.deps.OnOpenWelcomeSources()
+		return
+	}
+	if w.deps.Actions.OpenInitialWindow != nil {
+		w.deps.Actions.OpenInitialWindow()
 	}
 }
 
-// New constructs a SettingsWindow with all 14 settings pages and full-text search index.
+// SetMediaServices supplies the lazily opened v0.2 services on the UI thread.
+func (w *SettingsWindow) SetMediaServices(extensions *extman.Manager, lib *library.Service, sources *vfs.Registry, downloads *download.Manager, cloud *syncpkg.Service) {
+	w.deps.ExtMan, w.deps.Library, w.deps.VFSRegistry, w.deps.Downloads, w.deps.CloudSync = extensions, lib, sources, downloads, cloud
+	w.RefreshMediaViews()
+}
+
+// RefreshMediaViews refreshes live library counts, artwork cache size, writable
+// cloud sync sources, and managed extension states whenever sources or media change.
+func (w *SettingsWindow) RefreshMediaViews() {
+	w.postMain(func() {
+		if w.utilitiesState != nil {
+			w.utilitiesState.RefreshStats()
+		}
+		if w.libraryState != nil {
+			w.libraryState.RefreshStats()
+		}
+		if w.syncState != nil {
+			w.syncState.RefreshSyncSources()
+		}
+		if w.pluginState != nil {
+			w.pluginState.RefreshExtensions()
+		}
+	})
+}
+
+// New constructs a SettingsWindow with all 17 settings pages and full-text search index.
 func New(deps SettingsDeps) *SettingsWindow {
 	if deps.Config == nil {
 		deps.Config, _ = config.OpenStore("")
@@ -148,8 +207,8 @@ func New(deps SettingsDeps) *SettingsWindow {
 
 	w := &SettingsWindow{
 		deps:         deps,
-		pagesByID:    make(map[string]*Page, 14),
-		pageScrolls:  make(map[string]*ui.ScrollState, 14),
+		pagesByID:    make(map[string]*Page, 17),
+		pageScrolls:  make(map[string]*ui.ScrollState, 17),
 		selectedPage: ui.NewSignal(PageGeneral),
 		selectedSec:  ui.NewSignal(""),
 		searchQuery:  ui.NewSignal(""),
@@ -157,7 +216,9 @@ func New(deps SettingsDeps) *SettingsWindow {
 		advEnabled:   ui.NewSignal(deps.Config.Bool(config.KeyEnableAdvancedSettings)),
 	}
 	for _, id := range []string{
-		PageGeneral, PagePlayback, PageVideo, PageAudio, PageSubtitles,
+		PageGeneral,
+		PageLibrary, PageDownloads, PageSync,
+		PagePlayback, PageVideo, PageAudio, PageSubtitles,
 		PageControl, PageKeyBindings,
 		PageStorage, PageAssociations, PageNetwork,
 		PagePlugin, PageAdvanced, PageUtilities, PageAbout,
@@ -172,6 +233,9 @@ func New(deps SettingsDeps) *SettingsWindow {
 			deps.Logger.SetLevel(logger.Level(deps.Config.Int(config.KeyLogLevel)))
 		})
 	}
+	w.libraryState = newLibraryPageState(w)
+	w.downloadsState = newDownloadsPageState()
+	w.syncState = newSyncPageState(w)
 	w.keybindState = newKeyBindingsState(w)
 	w.pluginState = newPluginPageState(w)
 	w.utilitiesState = newUtilitiesPageState(w)
@@ -194,19 +258,23 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 	pages := []*Page{
 		// Standalone ungrouped top entry
 		withGroup("", w.buildPageGeneral()),
-		// Group 1: Playback
+		// Group 1: Media & Sync
+		withGroup(i18n.T("settings.group.mediaSync"), w.buildPageLibrary()),
+		withGroup(i18n.T("settings.group.mediaSync"), w.buildPageDownloads()),
+		withGroup(i18n.T("settings.group.mediaSync"), w.buildPageSync()),
+		// Group 2: Playback
 		withGroup(i18n.T("settings.group.playback"), w.buildPagePlayback()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageVideo()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageAudio()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageSubtitles()),
-		// Group 2: Controls
+		// Group 3: Controls
 		withGroup(i18n.T("settings.group.controls"), w.buildPageControl()),
 		withGroup(i18n.T("settings.group.controls"), w.buildPageKeyBindings()),
-		// Group 3: System & Files
+		// Group 4: System & Files
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageStorage()),
 		withGroup(i18n.T("settings.group.systemFiles"), associations),
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageNetwork()),
-		// Group 4: Extensions & Tools
+		// Group 5: Extensions & Tools
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPagePlugin()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAdvanced()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageUtilities()),
@@ -260,10 +328,10 @@ func (w *SettingsWindow) Open(pageID string) {
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:         i18n.T("settings.windowTitle"),
-		Width:         880,
-		Height:        660,
-		MinWidth:      720,
-		MinHeight:     500,
+		Width:         940,
+		Height:        680,
+		MinWidth:      760,
+		MinHeight:     520,
 		StateKey:      "beeplayer-settings",
 		TitleBarStyle: mygo.TitleBarHiddenInset,
 		Content:       ui.View(w.View()),
@@ -312,22 +380,32 @@ func (w *SettingsWindow) Search(query string) []SearchEntry {
 
 // SelectPage navigates to the specified page ID if it exists.
 func (w *SettingsWindow) SelectPage(pageID string) {
-	if pageID == PageUI {
+	switch pageID {
+	case PageUI:
 		pageID = PageGeneral
+	case "cloud-sync":
+		pageID = PageSync
 	}
 	_, pagesByID, _ := w.ensurePagesLocale()
 	if _, ok := pagesByID[pageID]; ok {
 		w.setSelectedPage(pageID)
-		switch pageID {
-		case PageStorage:
-			w.utilitiesState.RefreshStats()
-		case PageNetwork:
-			w.networkState.RefreshSyncSources()
-		case PagePlugin:
-			w.pluginState.RefreshExtensions()
-		}
+		w.refreshPageState(pageID)
 		w.selectedSec.Set("")
 		w.highlightKey.Set("")
+	}
+}
+
+func (w *SettingsWindow) refreshPageState(pageID string) {
+	switch pageID {
+	case PageLibrary:
+		w.libraryState.RefreshStats()
+		w.utilitiesState.RefreshStats()
+	case PageSync:
+		w.syncState.RefreshSyncSources()
+	case PageStorage:
+		w.utilitiesState.RefreshStats()
+	case PagePlugin:
+		w.pluginState.RefreshExtensions()
 	}
 }
 
@@ -337,6 +415,15 @@ func (w *SettingsWindow) setSelectedPage(id string) {
 	}
 	w.selectedPage.Set(id)
 }
+
+// Library returns the media library page controller for testing and integration.
+func (w *SettingsWindow) Library() *LibraryPageState { return w.libraryState }
+
+// Downloads returns the offline downloads page controller for testing and integration.
+func (w *SettingsWindow) Downloads() *DownloadsPageState { return w.downloadsState }
+
+// Sync returns the cloud sync page controller for testing and integration.
+func (w *SettingsWindow) Sync() *SyncPageState { return w.syncState }
 
 // KeyBindings returns the keybinding page controller for testing and integration.
 func (w *SettingsWindow) KeyBindings() *KeyBindingsState { return w.keybindState }
@@ -360,6 +447,7 @@ func (w *SettingsWindow) About() *AboutPageState { return w.aboutState }
 func (w *SettingsWindow) View() func() {
 	return func() {
 		c := ui.Current()
+		w.bindUIContext(c)
 		titleBar := c.TitleBar()
 		// The descriptors and search index contain translated strings built together.
 		// Read the window locale even on a cache hit so MyGo refreshes them on a switch.
@@ -509,14 +597,7 @@ func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() stud
 		Selected: func() bool { return w.selectedPage.Get() == page.ID },
 		OnClick: func() {
 			w.setSelectedPage(page.ID)
-			switch page.ID {
-			case PageStorage:
-				w.utilitiesState.RefreshStats()
-			case PageNetwork:
-				w.networkState.RefreshSyncSources()
-			case PagePlugin:
-				w.pluginState.RefreshExtensions()
-			}
+			w.refreshPageState(page.ID)
 			w.selectedSec.Set("")
 			w.highlightKey.Set("")
 			w.searchQuery.Set("")

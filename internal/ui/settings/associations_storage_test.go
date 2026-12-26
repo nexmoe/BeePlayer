@@ -80,8 +80,8 @@ func TestGroupedSidebarNavigationToStorageAndAssociations(t *testing.T) {
 	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 	tt.Frame()
 
-	// All 4 macOS static sidebar groups are visible.
-	for _, g := range []string{"Playback", "Controls", "System & Files", "Extensions & Tools"} {
+	// All 5 macOS static sidebar groups are visible.
+	for _, g := range []string{"Media & Sync", "Playback", "Controls", "System & Files", "Extensions & Tools"} {
 		if !tt.HasText(g) {
 			t.Fatalf("expected sidebar group header %q", g)
 		}

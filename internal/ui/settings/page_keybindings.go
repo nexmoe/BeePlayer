@@ -17,6 +17,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 func displayProfileName(name string) string {
@@ -1163,8 +1164,8 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 	})
 
 	// Modal: Duplicate profile
-	ui.Dialog(kb.dupOpen, func(panel ui.Element) {
-		panel.Label(i18n.T("settings.keybind.dupTitle")).Style(s.Width(380), s.Padding(20), s.Radius(14), s.Gap(12))
+	studio.Dialog(kb.dupOpen, func() studio.Colors { return toStudioColors(rc.sc()) }, func(panel ui.Element) {
+		panel.Label(i18n.T("settings.keybind.dupTitle")).Style(s.Width(380), s.Padding(20), s.Gap(12))
 		ui.Text(i18n.T("settings.keybind.dupTitle")).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 		ui.TextInput(kb.dupName).Placeholder(i18n.T("settings.keybind.dupPlaceholder")).Label(i18n.T("settings.keybind.dupPlaceholder")).Style(s.Width(s.Fill), kubaiInputStyle(rc.sc)).Focus()
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
@@ -1178,8 +1179,8 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 	})
 
 	// Modal: Add / Edit keybinding with native ui.ShortcutRecorder + live keycap preview
-	ui.Dialog(kb.editorOpen, func(panel ui.Element) {
-		panel.Label(i18n.T("settings.keybind.editTitle")).Style(s.Width(430), s.Padding(20), s.Radius(14), s.Gap(12))
+	studio.Dialog(kb.editorOpen, func() studio.Colors { return toStudioColors(rc.sc()) }, func(panel ui.Element) {
+		panel.Label(i18n.T("settings.keybind.editTitle")).Style(s.Width(430), s.Padding(20), s.Gap(12))
 		title := i18n.T("settings.keybind.addTitle")
 		if kb.editingIndex >= 0 {
 			title = i18n.T("settings.keybind.editTitle")

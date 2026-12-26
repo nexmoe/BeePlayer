@@ -16,6 +16,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/download"
 	"github.com/nexmoe/BeePlayer/internal/extman"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -34,12 +35,16 @@ type mediaPlatform struct {
 	work            sync.WaitGroup
 	sources         vfs.Registry
 	scrapers        library.ScraperRegistry
+	tmdbMu          sync.Mutex
 	sourceMu        sync.Mutex
 	liveSources     map[string]library.Source
 	activity        chan struct{}
 	sourceErrors    map[string]error
-	scans           map[string]context.CancelFunc
+	scans           map[string]*sourceScan
+	scanProgress    map[string]library.ScanProgress
 	scanTimes       map[string]time.Time
+	globalScrape    *library.ScanProgress
+	globalScrapeRun *pendingScrapeRun
 	settingsOff     []func()
 	drive           *extman.ProcessRunner
 	driveExecutable string
@@ -52,6 +57,11 @@ type mediaPlatform struct {
 	pluginMu        sync.RWMutex
 	danmaku         map[string]plugin.DanmakuProvider
 	details         map[string]plugin.DetailSection
+}
+
+type pendingScrapeRun struct {
+	done chan struct{}
+	err  error
 }
 
 func (a *Application) ensureMediaPlatform() error {
@@ -109,64 +119,187 @@ func (a *Application) openMediaPlatform() (err error) {
 	}
 
 	m.ctx, m.cancel = ctx, cancel
+	m.sourceMu.Lock()
 	m.sourceErrors = make(map[string]error)
 	m.liveSources = make(map[string]library.Source)
-	m.scans = make(map[string]context.CancelFunc)
+	m.scans = make(map[string]*sourceScan)
+	m.scanProgress = make(map[string]library.ScanProgress)
 	m.scanTimes = make(map[string]time.Time)
+	m.sourceMu.Unlock()
 	a.VFSRegistry, a.LibraryDB, a.ExtMan, a.Downloads = &m.sources, db, manager, downloads
-	a.Library = library.NewService(db, a.VFSRegistry, &m.scrapers, artwork, library.ScrapeQueueOptions{})
+	a.Library = library.NewService(db, a.VFSRegistry, &m.scrapers, artwork, library.ScrapeQueueOptions{
+		LanguageFunc: a.scrapeLanguage,
+	})
 	a.DownloadResolver = &download.Resolver{DB: db}
 	a.CloudSync = syncpkg.NewService(db, a.VFSRegistry, device)
-	a.reloadTMDB()
-	m.settingsOff = append(m.settingsOff, a.Config.Subscribe(config.KeyTmdbMirrorURL, func(config.Key, any) { a.reloadTMDB() }))
+	for _, key := range []config.Key{config.KeyTmdbMirrorURL, config.KeyTmdbImageMirrorURL, config.KeyAppLanguage} {
+		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(config.Key, any) { a.configureTMDB() }))
+	}
+	m.settingsOff = append(m.settingsOff, mygo.App.OnLocaleChanged(func(string) { a.configureTMDB() }))
+	a.configureTMDB()
 	for _, key := range []config.Key{config.KeyDownloadConcurrency, config.KeyDownloadSpeedLimitKB, config.KeyDownloadPauseDuringPlayback} {
 		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(config.Key, any) {
 			downloads.SetLimits(a.Config.Int(config.KeyDownloadConcurrency), a.downloadRate())
 			a.signalMediaActivity()
 		}))
 	}
+	m.settingsOff = append(m.settingsOff, m.changes.subscribe(func() {
+		if a.SettingsWindow != nil {
+			a.SettingsWindow.RefreshMediaViews()
+		}
+	}))
 	m.work.Go(a.runMediaPlatform)
 	return nil
 }
 
-func (a *Application) reloadTMDB() {
+func (a *Application) effectiveLocale() string {
+	choice := strings.TrimSpace(a.Config.String(config.KeyAppLanguage))
+	switch strings.ToLower(choice) {
+	case "", "system", "auto":
+		return i18n.Locale()
+	default:
+		return choice
+	}
+}
+
+func (a *Application) scrapeLanguage() string {
+	return library.TMDBLanguage(a.effectiveLocale())
+}
+
+func (a *Application) configureTMDB() bool {
+	m := &a.media
+	m.tmdbMu.Lock()
+	defer m.tmdbMu.Unlock()
 	key, err := a.Secrets.Get(config.TMDBAPIKeySecret)
 	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
 		mediaWarning("read TMDB credential", err)
-		return
+		return false
 	}
-	if len(key) == 0 {
-		a.media.scrapers.UnregisterProvider(library.TMDBID)
-		return
+	if strings.TrimSpace(string(key)) == "" {
+		m.scrapers.UnregisterProvider(library.TMDBID)
+		return false
 	}
 	provider, err := library.NewTMDB(library.TMDBOptions{
-		APIKey: strings.TrimSpace(string(key)), BaseURL: a.Config.String(config.KeyTmdbMirrorURL),
+		APIKey:       string(key),
+		BaseURL:      a.Config.String(config.KeyTmdbMirrorURL),
+		ImageBaseURL: a.Config.String(config.KeyTmdbImageMirrorURL),
+		Language:     a.scrapeLanguage(),
 	})
 	if err != nil {
 		mediaWarning("configure TMDB", err)
-		return
+		return false
 	}
-	a.media.scrapers.UnregisterProvider(library.TMDBID)
-	mediaWarning("register TMDB", a.media.scrapers.RegisterProvider(provider))
+	err = m.scrapers.ReplaceProvider(provider)
+	mediaWarning("register TMDB", err)
+	return err == nil
+}
+
+// reloadTMDB also handles credential changes saved directly by Settings.
+func (a *Application) reloadTMDB() {
+	if a.configureTMDB() {
+		a.mediaBackground(func(ctx context.Context) {
+			mediaWarning("scrape pending media", a.scrapePendingAll(ctx, true))
+		})
+	}
+	a.media.changes.notify()
 }
 
 func (a *Application) SetTMDBAPIKey(key string) error {
 	if err := a.ensureMediaPlatform(); err != nil {
 		return err
 	}
+	key = strings.TrimSpace(key)
 	var err error
-	if strings.TrimSpace(key) == "" {
+	if key == "" {
 		err = a.Secrets.Delete(config.TMDBAPIKeySecret)
 		if errors.Is(err, mygo.ErrSecretNotFound) {
 			err = nil
 		}
 	} else {
-		err = a.Secrets.Set(config.TMDBAPIKeySecret, []byte(strings.TrimSpace(key)))
+		err = a.Secrets.Set(config.TMDBAPIKeySecret, []byte(key))
 	}
 	if err == nil {
 		a.reloadTMDB()
 	}
 	return err
+}
+
+func (a *Application) HasScrapers() bool {
+	return a.ensureMediaPlatform() == nil && len(a.media.scrapers.List()) > 0
+}
+
+func (a *Application) SearchRematchCandidates(ctx context.Context, itemID, query string) ([]library.RematchCandidate, error) {
+	ctx, done, err := a.mediaContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return a.Library.SearchMetadata(ctx, itemID, query)
+}
+
+func (a *Application) ApplyRematch(ctx context.Context, itemID, providerID, externalID string, lock bool) error {
+	ctx, done, err := a.mediaContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	defer a.media.changes.notify()
+	return a.Library.Rematch(ctx, itemID, providerID, externalID, lock)
+}
+
+func (a *Application) ScrapePendingAll(ctx context.Context) error {
+	ctx, done, err := a.mediaContext(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return a.scrapePendingAll(ctx, false)
+}
+
+func (a *Application) scrapePendingAll(ctx context.Context, afterCredentialChange bool) (err error) {
+	m := &a.media
+	m.sourceMu.Lock()
+	for m.globalScrapeRun != nil {
+		active := m.globalScrapeRun
+		m.sourceMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-active.done:
+			if !afterCredentialChange {
+				return active.err
+			}
+			// The previous run may have already attempted items with the old credential.
+		}
+		m.sourceMu.Lock()
+	}
+	run := &pendingScrapeRun{done: make(chan struct{})}
+	m.globalScrapeRun = run
+	m.sourceMu.Unlock()
+	defer func() {
+		m.sourceMu.Lock()
+		run.err = err
+		m.globalScrapeRun, m.globalScrape = nil, nil
+		close(run.done)
+		m.sourceMu.Unlock()
+		m.changes.notify()
+	}()
+	return a.Library.ScrapePending(ctx, "", func(progress library.ScanProgress) {
+		m.sourceMu.Lock()
+		m.globalScrape = &progress
+		m.sourceMu.Unlock()
+		m.changes.notify()
+	})
+}
+
+func (a *Application) GlobalScrapeProgress() (library.ScanProgress, bool) {
+	m := &a.media
+	m.sourceMu.Lock()
+	defer m.sourceMu.Unlock()
+	if m.globalScrape == nil {
+		return library.ScanProgress{}, false
+	}
+	return *m.globalScrape, true
 }
 
 func (a *Application) runMediaPlatform() {

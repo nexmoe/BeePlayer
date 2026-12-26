@@ -2,6 +2,7 @@ package welcome
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -75,89 +76,273 @@ func matchesLibraryFilter(card MediaCard, filter LibraryFilter) bool {
 	}
 }
 
-func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, navID string, kind MediaKind, favoritesOnly bool, colors func() studio.Colors) {
-	scroll := w.scrollFor(navID)
+func libraryCategoryQuery(cat LibraryCategory) (MediaKind, bool) {
+	switch cat {
+	case CategoryMovies:
+		return MediaMovie, false
+	case CategorySeries:
+		return MediaSeries, false
+	case CategoryFavorites:
+		return MediaAll, true
+	default:
+		return MediaAll, false
+	}
+}
+
+func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors func() studio.Colors) {
+	scroll := w.scrollFor(NavAllMedia)
 	ui.ScrollView().
 		TrackScroll(scroll).
-		Label("Library Poster Wall "+navID).
+		Label("Library Poster Wall "+NavAllMedia).
 		Style(
 			s.Grow(1),
 			s.MinHeight(0),
 			s.Width(s.Fill),
 			s.Padding(6, studio.ContentPadX, 32, studio.ContentPadX),
-			s.Gap(18),
+			s.Gap(16),
 		).Children(func() {
-		// Filter pills + Sort selector bar
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			pill := func(f LibraryFilter, label string) {
-				ui.ButtonBase().
-					Label(label).
-					OnClick(func() { w.libraryFilter.Set(f) }).
-					Style(studio.PillBtnStyle(colors, func() bool { return w.libraryFilter.Get() == f })).
-					Children(func() {
-						ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium))
+		// Unified calm toolbar row: Category segmented control (left) + Filter & Sort selects (right)
+		ui.Row().
+			Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Justify(s.Start),
+				s.Gap(10),
+				s.Wrap(true),
+			).Children(func() {
+			ui.Row().
+				Role(ui.RoleNone).
+				Label("Library Category Tabs").
+				Style(
+					s.Padding(3),
+					s.Gap(2),
+					s.Radius(10),
+					s.BorderWidth(1),
+					s.Align(s.Center),
+					s.NoShrink(true),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						return s.Of(
+							s.Background(sc.MutedBg),
+							s.BorderColor(sc.CardBorder),
+						)
+					}),
+				).Children(func() {
+				catTab := func(cat LibraryCategory, label string) {
+					kind, favOnly := libraryCategoryQuery(cat)
+					countFn := func() int {
+						if w.deps.Library == nil {
+							return 0
+						}
+						return len(w.deps.Library.ListMedia(kind, favOnly))
+					}
+					ui.ButtonBase().
+						Label(label).
+						OnClick(func() { w.libraryCategory.Set(cat) }).
+						Style(
+							s.Height(26),
+							s.Padding(0, 10),
+							s.Radius(7),
+							s.BorderWidth(1),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Gap(5),
+							s.Cursor(s.CursorPointer),
+							ui.Animate(studio.NavTransition),
+							s.Dynamic(func() s.Attr {
+								sc := colors()
+								if w.libraryCategory.Get() == cat {
+									return s.Of(
+										s.Background(sc.CardBg),
+										s.BorderColor(sc.CardBorder),
+										s.TextColor(sc.TextPrimary),
+										s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.Shadow}),
+									)
+								}
+								return s.Of(
+									s.Background(s.Transparent),
+									s.BorderColor(s.Transparent),
+									s.TextColor(sc.TextSecondary),
+									s.Hover(s.TextColor(sc.TextPrimary)),
+								)
+							}),
+						).Children(func() {
+						ui.Text(label).
+							Role(ui.RoleNone).
+							Style(
+								s.FontSize(12),
+								s.SingleLine(true),
+								s.Dynamic(func() s.Attr {
+									if w.libraryCategory.Get() == cat {
+										return s.FontWeight(s.Semibold)
+									}
+									return s.FontWeight(s.Medium)
+								}),
+							)
+						ui.Show(func() bool {
+							_ = w.dataRev.Get()
+							return countFn() > 0
+						}, func() {
+							ui.Text(func() string {
+								_ = w.dataRev.Get()
+								return fmt.Sprintf("%d", countFn())
+							}).
+								Role(ui.RoleNone).
+								Style(
+									s.FontSize(10.5),
+									s.FontWeight(s.Medium),
+									s.FontFeatures("tnum"),
+									s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+								)
+						})
 					})
-			}
-			pill(FilterAll, i18n.T("welcome.library.filterAll"))
-			pill(FilterUnwatched, i18n.T("welcome.library.filterUnwatched"))
-			pill(Filter4K, i18n.T("welcome.library.filter4K"))
-			pill(FilterHDR, i18n.T("welcome.library.filterHDR"))
+				}
+				catTab(CategoryAll, i18n.T("welcome.nav.allMedia"))
+				catTab(CategoryMovies, i18n.T("welcome.nav.movies"))
+				catTab(CategorySeries, i18n.T("welcome.nav.series"))
+				catTab(CategoryFavorites, i18n.T("welcome.nav.favorites"))
+			})
 
 			ui.Box().Style(s.Grow(1))
 
-			sortOptions := []string{
-				string(SortRecentlyAdded),
-				string(SortYear),
-				string(SortRating),
-				string(SortTitle),
-			}
-			sortLabels := map[string]string{
-				string(SortRecentlyAdded): i18n.T("welcome.library.sortAdded"),
-				string(SortYear):          i18n.T("welcome.library.sortYear"),
-				string(SortRating):        i18n.T("welcome.library.sortRating"),
-				string(SortTitle):         i18n.T("welcome.library.sortTitle"),
-			}
-			sortStr := ui.NewSignal(string(w.librarySort.Peek()))
-			ui.Watch(sortStr.Get, func(next, prev string) {
-				if next != prev && next != "" {
-					w.librarySort.Set(LibrarySort(next))
+			ui.Row().Style(s.Align(s.Center), s.Justify(s.Start), s.Gap(8), s.NoShrink(true)).Children(func() {
+				filterOptions := []string{
+					string(FilterAll),
+					string(FilterUnwatched),
+					string(Filter4K),
+					string(FilterHDR),
 				}
+				filterLabels := map[string]string{
+					string(FilterAll):       i18n.T("welcome.library.filterAll"),
+					string(FilterUnwatched): i18n.T("welcome.library.filterUnwatched"),
+					string(Filter4K):        i18n.T("welcome.library.filter4K"),
+					string(FilterHDR):       i18n.T("welcome.library.filterHDR"),
+				}
+				filterStr := ui.NewSignal(string(w.libraryFilter.Peek()))
+				ui.Watch(filterStr.Get, func(next, prev string) {
+					if next != prev && next != "" && LibraryFilter(next) != w.libraryFilter.Peek() {
+						w.libraryFilter.Set(LibraryFilter(next))
+					}
+				})
+				ui.Watch(w.libraryFilter.Get, func(next, _ LibraryFilter) {
+					if sNext := string(next); sNext != filterStr.Peek() {
+						filterStr.Set(sNext)
+					}
+				})
+				ui.SelectNamed(filterStr, filterOptions, func(v string) string {
+					if lbl, ok := filterLabels[v]; ok {
+						return lbl
+					}
+					return v
+				}).Label(i18n.T("welcome.library.filterLabel")).Style(s.MinWidth(108), studio.SelectStyle(colors))
+
+				sortOptions := []string{
+					string(SortRecentlyAdded),
+					string(SortYear),
+					string(SortRating),
+					string(SortTitle),
+				}
+				sortLabels := map[string]string{
+					string(SortRecentlyAdded): i18n.T("welcome.library.sortAdded"),
+					string(SortYear):          i18n.T("welcome.library.sortYear"),
+					string(SortRating):        i18n.T("welcome.library.sortRating"),
+					string(SortTitle):         i18n.T("welcome.library.sortTitle"),
+				}
+				sortStr := ui.NewSignal(string(w.librarySort.Peek()))
+				ui.Watch(sortStr.Get, func(next, prev string) {
+					if next != prev && next != "" && LibrarySort(next) != w.librarySort.Peek() {
+						w.librarySort.Set(LibrarySort(next))
+					}
+				})
+				ui.Watch(w.librarySort.Get, func(next, _ LibrarySort) {
+					if sNext := string(next); sNext != sortStr.Peek() {
+						sortStr.Set(sNext)
+					}
+				})
+				ui.SelectNamed(sortStr, sortOptions, func(v string) string {
+					if lbl, ok := sortLabels[v]; ok {
+						return lbl
+					}
+					return v
+				}).Label(i18n.T("welcome.library.sortLabel")).Style(s.MinWidth(124), studio.SelectStyle(colors))
 			})
-			ui.SelectNamed(sortStr, sortOptions, func(v string) string {
-				if lbl, ok := sortLabels[v]; ok {
-					return lbl
-				}
-				return v
-			}).Label(i18n.T("welcome.library.sortLabel")).Style(s.MinWidth(148), studio.SelectStyle(colors))
 		})
+
+		// Crisp 1 DIP hairline divider separating toolbar from poster gallery
+		ui.Box().
+			Role(ui.RoleNone).
+			Label("Library Toolbar Divider").
+			Style(
+				s.Width(s.Fill),
+				s.Height(1),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr { return s.Background(colors().Hairline) }),
+			)
 
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
+			if srcName, prog, ok := w.activeScanProgress(); ok {
+				w.renderProgressBanner("Library Scan Progress Banner", srcName, prog, colors)
+			}
+			kind, favoritesOnly := libraryCategoryQuery(w.libraryCategory.Get())
 			var raw []MediaCard
 			if w.deps.Library != nil {
 				raw = w.deps.Library.ListMedia(kind, favoritesOnly)
 			}
-			items := filterAndSortMedia(raw, w.libraryFilter.Get(), w.librarySort.Get())
+			activeFilter := w.libraryFilter.Get()
+			items := filterAndSortMedia(raw, activeFilter, w.librarySort.Get())
 
 			if len(items) == 0 {
-				studio.StudioCard("Library Empty Card", colors, s.Of(s.Padding(44, 24), s.Align(s.Center), s.Gap(10)), func() {
-					welcomeLineIcon("film", 28, 1.5, studio.SubtleIconColor)
-					emptyTitle := i18n.T("welcome.library.emptyTitle")
-					emptyHint := i18n.T("welcome.library.emptyHint")
-					if favoritesOnly {
+				filteredEmpty := len(raw) > 0 && activeFilter != FilterAll
+				studio.StudioCard("Library Empty Card", colors, s.Of(s.Padding(48, 24), s.Align(s.Center), s.Gap(10)), func() {
+					iconName := "film"
+					if filteredEmpty {
+						iconName = "sliders"
+					}
+					ui.Box().
+						Role(ui.RoleNone).
+						Style(
+							s.Width(48),
+							s.Height(48),
+							s.Radius(12),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Dynamic(func() s.Attr { return s.Background(colors().TileSurface) }),
+						).Children(func() {
+						welcomeLineIcon(iconName, 22, 1.55, studio.SubtleIconColor)
+					})
+
+					var emptyTitle, emptyHint string
+					switch {
+					case filteredEmpty:
+						emptyTitle = i18n.T("welcome.library.filteredEmptyTitle")
+						emptyHint = i18n.T("welcome.library.filteredEmptyHint")
+					case favoritesOnly:
 						emptyTitle = i18n.T("welcome.library.emptyFavoritesTitle")
 						emptyHint = i18n.T("welcome.library.emptyFavoritesHint")
+					default:
+						emptyTitle = i18n.T("welcome.library.emptyTitle")
+						emptyHint = i18n.T("welcome.library.emptyHint")
 					}
 					ui.Text(emptyTitle).Style(
-						s.FontSize(14.5),
+						s.FontSize(15),
 						s.FontWeight(s.Semibold),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 					)
 					ui.Text(emptyHint).Style(
-						s.FontSize(12),
+						s.FontSize(12.5),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 					)
-					if !favoritesOnly {
+
+					if filteredEmpty {
+						ui.ButtonBase().
+							Label(i18n.T("welcome.library.resetFilter")).
+							OnClick(func() { w.libraryFilter.Set(FilterAll) }).
+							Style(studio.SecondaryBtnStyle(colors), s.Gap(6), s.Align(s.Center), s.Justify(s.Center)).
+							Children(func() {
+								ui.Text(i18n.T("welcome.library.resetFilter")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+							})
+					} else if !favoritesOnly {
 						ui.ButtonBase().
 							Label(i18n.T("welcome.action.addSource")).
 							OnClick(func() { w.openAddSourceModal() }).
@@ -174,9 +359,9 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, navID str
 				Label("Poster Wall Grid").
 				Style(
 					s.Width(s.Fill),
-					s.Columns(s.RepeatAutoFill(s.Fr(1).Min(144))),
-					s.GapX(14),
-					s.GapY(18),
+					s.Columns(s.RepeatAutoFill(s.Fr(1).Min(152))),
+					s.GapX(18),
+					s.GapY(22),
 					s.Align(s.Start),
 				).Children(func() {
 				for _, card := range items {

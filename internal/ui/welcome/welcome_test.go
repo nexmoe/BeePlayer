@@ -18,14 +18,27 @@ import (
 
 // --- In-memory test doubles for LibraryProvider, SourceBrowserProvider, DownloadProvider ---
 
+type appliedRematchCall struct {
+	mediaID    string
+	providerID string
+	externalID string
+	lock       bool
+}
+
 type stubLibrary struct {
-	mu       sync.Mutex
-	cont     []ContinueItem
-	cards    []MediaCard
-	details  map[string]*MediaDetail
-	watched  []string
-	rematch  map[string]string
-	subs     []func()
+	mu              sync.Mutex
+	cont            []ContinueItem
+	cards           []MediaCard
+	details         map[string]*MediaDetail
+	watched         []string
+	rematch         map[string]string
+	searchQueries   []string
+	searchResult    []RematchCandidate
+	searchErr       error
+	appliedRematch  []appliedRematchCall
+	applyErr        error
+	scrapeProgress  *ScanProgressView
+	subs            []func()
 }
 
 func (l *stubLibrary) notify() {
@@ -130,6 +143,52 @@ func (l *stubLibrary) Rematch(id, query string) error {
 	l.mu.Unlock()
 	l.notify()
 	return nil
+}
+
+func (l *stubLibrary) SearchRematch(_ context.Context, _ string, query string) ([]RematchCandidate, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.searchQueries = append(l.searchQueries, query)
+	if l.searchErr != nil {
+		return nil, l.searchErr
+	}
+	return append([]RematchCandidate(nil), l.searchResult...), nil
+}
+
+func (l *stubLibrary) ApplyRematch(_ context.Context, mediaID, providerID, externalID string, lock bool) error {
+	l.mu.Lock()
+	if l.applyErr != nil {
+		err := l.applyErr
+		l.mu.Unlock()
+		return err
+	}
+	l.appliedRematch = append(l.appliedRematch, appliedRematchCall{
+		mediaID:    mediaID,
+		providerID: providerID,
+		externalID: externalID,
+		lock:       lock,
+	})
+	if d, ok := l.details[mediaID]; ok {
+		d.ScrapeLocked = lock
+		for _, c := range l.searchResult {
+			if c.ProviderID == providerID && c.ExternalID == externalID {
+				d.Title = c.Title
+				break
+			}
+		}
+	}
+	l.mu.Unlock()
+	l.notify()
+	return nil
+}
+
+func (l *stubLibrary) ScrapeProgress() (ScanProgressView, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.scrapeProgress == nil {
+		return ScanProgressView{}, false
+	}
+	return *l.scrapeProgress, true
 }
 
 func (l *stubLibrary) SetScrapeLocked(id string, locked bool) error {
@@ -629,9 +688,16 @@ func TestWelcomeAndSettingsSidebarPixelParity(t *testing.T) {
 			if !ok {
 				t.Fatal("Search Welcome not found")
 			}
+			wLogo, ok := wt.Find("BeePlayer Brand Logo")
+			if !ok {
+				t.Fatal("BeePlayer Brand Logo not found")
+			}
+			assertDIPNear(t, "logo.Left parity", wLogo.X, sSearch.X, tol)
 			assertDIPNear(t, "search.Left parity", wSearch.X, sSearch.X, tol)
-			assertDIPNear(t, "search.Top parity", wSearch.Y, sSearch.Y, tol)
 			assertDIPNear(t, "search.Right parity", wSearch.X+wSearch.W, sSearch.X+sSearch.W, tol)
+			if wSearch.Y <= wLogo.Y+wLogo.H {
+				t.Errorf("expected Welcome search (Y=%.1f) below brand logo (Bottom=%.1f)", wSearch.Y, wLogo.Y+wLogo.H)
+			}
 
 			sIcon, ok := st.Find("Settings Search Icon")
 			if !ok {
@@ -645,7 +711,7 @@ func TestWelcomeAndSettingsSidebarPixelParity(t *testing.T) {
 			assertDIPNear(t, "searchIcon.Width parity", wIcon.W, sIcon.W, tol)
 
 			wantLabelX := studio.SidebarOuterPadLeft(tc.titleBar) + studio.SidebarInnerPadX + studio.SidebarIconBoxSize + studio.SidebarIconGap
-			for _, navID := range []string{NavHome, NavRecents, NavAllMedia, NavMovies, NavSeries, NavFavorites, NavDownloads} {
+			for _, navID := range []string{NavHome, NavRecents, NavAllMedia, NavDownloads} {
 				iconRect, ok := wt.Find("Sidebar Icon " + navID)
 				if !ok {
 					t.Fatalf("Welcome Sidebar Icon %q not found", navID)
@@ -678,7 +744,10 @@ func TestWelcomeAndSettingsSidebarPixelParity(t *testing.T) {
 			if !ok {
 				t.Fatal("Welcome Page Title not found")
 			}
-			assertDIPNear(t, "pageTitle.Left parity", wTitle.X, sTitle.X, tol)
+			// Settings header aligns to CardInnerRailX (28 + 17 = 45 DIP);
+			// Welcome header uses FlushLeft so it aligns flush with ContentPadX (28 DIP).
+			assertDIPNear(t, "settings pageTitle.Left", sTitle.X, studio.SidebarWidth+studio.ContentPadX+studio.CardInnerRailX, tol)
+			assertDIPNear(t, "welcome pageTitle.Left", wTitle.X, studio.SidebarWidth+studio.ContentPadX, tol)
 		})
 	}
 
@@ -780,23 +849,109 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// 1. Sidebar navigation across Library & Downloads pages
-	if err := tt.Click("All Media"); err != nil {
-		t.Fatalf("click All Media: %v", err)
+	// 1. Sidebar navigation: single unified Library entry + in-page category tabs
+	if err := tt.Click("Library"); err != nil {
+		t.Fatalf("click Library: %v", err)
 	}
 	tt.Frame()
 	if got := w.selectedNav.Peek(); got != NavAllMedia {
 		t.Fatalf("selectedNav = %q, want %q", got, NavAllMedia)
 	}
+	if got := w.libraryCategory.Peek(); got != CategoryAll {
+		t.Fatalf("libraryCategory = %q, want %q", got, CategoryAll)
+	}
 	if !tt.HasText("Dune: Part Two") || !tt.HasText("Severance") {
-		t.Fatalf("All Media poster grid missing expected titles")
+		t.Fatalf("Library All Media poster grid missing expected titles")
 	}
 
-	// Filter to 4K + HDR
-	if err := tt.Click("HDR · DV"); err != nil {
-		t.Fatalf("click HDR filter: %v", err)
+	// Switch in-page category tabs: Movies -> TV Shows -> Favorites -> All Media
+	if err := tt.Click("Movies"); err != nil {
+		t.Fatalf("click Movies category tab: %v", err)
 	}
 	tt.Frame()
+	if got := w.libraryCategory.Peek(); got != CategoryMovies {
+		t.Fatalf("libraryCategory after Movies tab = %q, want %q", got, CategoryMovies)
+	}
+	if !tt.HasText("Dune: Part Two") || tt.HasText("Severance") {
+		t.Fatalf("Movies category tab should isolate movie titles")
+	}
+	if err := tt.Click("TV Shows"); err != nil {
+		t.Fatalf("click TV Shows category tab: %v", err)
+	}
+	tt.Frame()
+	if got := w.libraryCategory.Peek(); got != CategorySeries {
+		t.Fatalf("libraryCategory after TV Shows tab = %q, want %q", got, CategorySeries)
+	}
+	if !tt.HasText("Severance") || tt.HasText("Dune: Part Two") {
+		t.Fatalf("TV Shows category tab should isolate series titles")
+	}
+	if err := tt.Click("Favorites"); err != nil {
+		t.Fatalf("click Favorites category tab: %v", err)
+	}
+	tt.Frame()
+	if got := w.libraryCategory.Peek(); got != CategoryFavorites {
+		t.Fatalf("libraryCategory after Favorites tab = %q, want %q", got, CategoryFavorites)
+	}
+	if err := tt.Click("All Media"); err != nil {
+		t.Fatalf("click All Media category tab: %v", err)
+	}
+	tt.Frame()
+	if got := w.libraryCategory.Peek(); got != CategoryAll {
+		t.Fatalf("libraryCategory after All Media tab = %q, want %q", got, CategoryAll)
+	}
+
+	// Backwards-compatible SelectNav(NavMovies / NavSeries / NavFavorites) routes into unified Library
+	w.SelectNav(NavMovies)
+	tt.Frame()
+	if w.selectedNav.Peek() != NavAllMedia || w.libraryCategory.Peek() != CategoryMovies {
+		t.Fatalf("SelectNav(NavMovies) = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.libraryCategory.Peek(), NavAllMedia, CategoryMovies)
+	}
+	w.SelectNav(NavSeries)
+	tt.Frame()
+	if w.selectedNav.Peek() != NavAllMedia || w.libraryCategory.Peek() != CategorySeries {
+		t.Fatalf("SelectNav(NavSeries) = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.libraryCategory.Peek(), NavAllMedia, CategorySeries)
+	}
+	w.SelectNav(NavFavorites)
+	tt.Frame()
+	if w.selectedNav.Peek() != NavAllMedia || w.libraryCategory.Peek() != CategoryFavorites {
+		t.Fatalf("SelectNav(NavFavorites) = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.libraryCategory.Peek(), NavAllMedia, CategoryFavorites)
+	}
+
+	// Home's "View All" links route cleanly to unified Library with the matching category selected
+	w.SelectNav(NavHome)
+	tt.Resize(1080, 1400)
+	tt.Frame()
+	if err := tt.Click("View All Movies"); err != nil {
+		t.Fatalf("click Home View All Movies: %v", err)
+	}
+	tt.Frame()
+	if w.selectedNav.Peek() != NavAllMedia || w.libraryCategory.Peek() != CategoryMovies {
+		t.Fatalf("Home View All Movies = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.libraryCategory.Peek(), NavAllMedia, CategoryMovies)
+	}
+	w.SelectNav(NavHome)
+	tt.Frame()
+	if err := tt.Click("View All Recently Added"); err != nil {
+		t.Fatalf("click Home View All Recently Added: %v", err)
+	}
+	tt.Frame()
+	if w.selectedNav.Peek() != NavAllMedia || w.libraryCategory.Peek() != CategoryAll {
+		t.Fatalf("Home View All Recently Added = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.libraryCategory.Peek(), NavAllMedia, CategoryAll)
+	}
+	tt.Resize(1080, 720)
+	tt.Frame()
+
+	// Filter to HDR · DV via unified Library Filter dropdown
+	if err := tt.Click("Library Filter"); err != nil {
+		t.Fatalf("open Library Filter dropdown: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("HDR · DV"); err != nil {
+		t.Fatalf("select HDR · DV filter option: %v", err)
+	}
+	tt.Frame()
+	if got := w.libraryFilter.Peek(); got != FilterHDR {
+		t.Fatalf("libraryFilter = %q, want %q", got, FilterHDR)
+	}
 	if !tt.HasText("Dune: Part Two") {
 		t.Fatal("HDR filter should retain Dune: Part Two")
 	}
@@ -1030,4 +1185,388 @@ func TestGroupRecentsByTime(t *testing.T) {
 	if groups[2].Key != "earlier" || len(groups[2].Entries) != 1 {
 		t.Errorf("group[2] = %+v, want earlier with 1 entry", groups[2])
 	}
+}
+
+func TestWelcomeSourceModalEscapeAndMotion(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Navigate into a detail view, then open the Add Source modal over it.
+	w.OpenDetail("m-dune")
+	tt.Frame()
+	if got := w.detailID.Peek(); got != "m-dune" {
+		t.Fatalf("detailID = %q, want m-dune", got)
+	}
+
+	w.openAddSourceModal()
+	tt.Frame()
+	if _, ok := tt.Find("Add Source Sheet"); !ok {
+		t.Fatal("Add Source Sheet not rendered")
+	}
+	tt.Advance(40 * time.Millisecond)
+	if !tt.Animating() {
+		t.Error("expected Add Source Sheet enter transition to be animating")
+	}
+	tt.Advance(260 * time.Millisecond)
+
+	// Pressing Escape must close ONLY the source modal without popping detail view.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if w.sourceModalOpen.Peek() {
+		t.Fatal("Escape should close Add Source Sheet")
+	}
+	if got := w.detailID.Peek(); got != "m-dune" {
+		t.Fatalf("Escape while modal open should not pop detail view; detailID = %q", got)
+	}
+	tt.Advance(50 * time.Millisecond)
+	if !tt.Animating() {
+		t.Error("expected Add Source Sheet exit transition to be animating")
+	}
+	tt.Advance(260 * time.Millisecond)
+
+	// Inline rematch strip animates cleanly on open and close.
+	w.rematchOpen.Set(true)
+	tt.Frame()
+	tt.Advance(40 * time.Millisecond)
+	if !tt.Animating() {
+		t.Error("expected rematch strip enter transition to be animating")
+	}
+	tt.Advance(260 * time.Millisecond)
+	w.rematchOpen.Set(false)
+	tt.Frame()
+	tt.Advance(50 * time.Millisecond)
+	if !tt.Animating() {
+		t.Error("expected rematch strip exit transition to be animating")
+	}
+	tt.Advance(260 * time.Millisecond)
+
+	// Drag overlay animates cleanly on enter and exit.
+	w.dragOver.Set(true)
+	tt.Frame()
+	tt.Advance(40 * time.Millisecond)
+	if !tt.Animating() {
+		t.Error("expected drag overlay enter transition to be animating")
+	}
+	tt.Advance(260 * time.Millisecond)
+	w.dragOver.Set(false)
+	tt.Frame()
+	tt.Advance(50 * time.Millisecond)
+	if !tt.Animating() {
+		t.Error("expected drag overlay exit transition to be animating")
+	}
+	tt.Advance(260 * time.Millisecond)
+
+	// Second Escape (with modal closed) now pops detail view.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if got := w.detailID.Peek(); got != "" {
+		t.Fatalf("second Escape should pop detail view; detailID = %q", got)
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func waitUntilCondition(t *testing.T, tt *ui.Tester, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for async UI update")
+}
+
+func TestWelcomeRematchDialogSearchAndApply(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	lib.searchResult = []RematchCandidate{
+		{
+			ProviderID:    "tmdb",
+			ProviderName:  "TMDB",
+			ExternalID:    "693134",
+			Title:         "Dune: Part Two",
+			OriginalTitle: "Dune: Part Two (2024)",
+			Year:          2024,
+			Overview:      "Follow the mythic journey of Paul Atreides as he unites with Chani and the Fremen.",
+		},
+		{
+			ProviderID:   "bangumi",
+			ProviderName: "Bangumi",
+			ExternalID:   "bgm-42",
+			Title:        "Dune Messiah",
+			Year:         2026,
+			Overview:     "Alternate candidate for verifying exact providerID and externalID selection.",
+		},
+	}
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	w.OpenDetail("m-dune")
+	tt.Frame()
+
+	if err := tt.Click("Rematch"); err != nil {
+		t.Fatalf("click Rematch: %v", err)
+	}
+	waitUntilCondition(t, tt, func() bool {
+		return tt.HasText("Dune Messiah") && tt.HasText("Bangumi")
+	})
+
+	if _, ok := tt.Find("Rematch Dialog"); !ok {
+		t.Fatal("Rematch Dialog not found")
+	}
+	if got := w.rematchQuery.Peek(); got != "Dune: Part Two" {
+		t.Fatalf("rematchQuery = %q, want prefilled title Dune: Part Two", got)
+	}
+	if !w.rematchLock.Peek() {
+		t.Fatal("expected Lock match after applying to default to true")
+	}
+
+	// Apply the second candidate and verify exact providerID, externalID, lock=true.
+	if err := tt.Click("Apply Dune Messiah"); err != nil {
+		t.Fatalf("click Apply Dune Messiah: %v", err)
+	}
+	waitUntilCondition(t, tt, func() bool {
+		return !w.rematchOpen.Peek()
+	})
+	tt.Advance(260 * time.Millisecond)
+	tt.Frame()
+
+	lib.mu.Lock()
+	applied := append([]appliedRematchCall(nil), lib.appliedRematch...)
+	lib.mu.Unlock()
+	if len(applied) != 1 {
+		t.Fatalf("appliedRematch calls = %d, want 1", len(applied))
+	}
+	if applied[0].mediaID != "m-dune" || applied[0].providerID != "bangumi" || applied[0].externalID != "bgm-42" || !applied[0].lock {
+		t.Fatalf("unexpected ApplyRematch call: %+v", applied[0])
+	}
+	if !tt.HasText("Dune Messiah") || !tt.HasText("Match Locked") {
+		t.Fatalf("expected refreshed detail view with new title and Match Locked badge, texts=%v", tt.Texts())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestWelcomeRematchDialogNoScrapersCTA(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	lib.searchErr = ErrNoScrapers
+
+	var settingsPages []string
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		Actions: WelcomeActions{
+			OpenSettingsWindow: func(pageID string) {
+				settingsPages = append(settingsPages, pageID)
+			},
+		},
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	w.OpenDetail("m-dune")
+	tt.Frame()
+
+	if err := tt.Click("Rematch"); err != nil {
+		t.Fatalf("click Rematch: %v", err)
+	}
+	waitUntilCondition(t, tt, func() bool {
+		_, ok := tt.Find("Rematch No Scrapers Card")
+		return ok
+	})
+
+	if !tt.HasText("No metadata scrapers configured") {
+		t.Fatalf("expected no-scrapers message, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Open Library Settings…"); err != nil {
+		t.Fatalf("click Open Library Settings…: %v", err)
+	}
+	tt.Frame()
+
+	if w.rematchOpen.Peek() {
+		t.Fatal("expected Rematch Dialog to close after clicking Open Library Settings…")
+	}
+	if len(settingsPages) != 1 || settingsPages[0] != "library" {
+		t.Fatalf("OpenSettingsWindow calls = %v, want [library]", settingsPages)
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestWelcomeLiveScanAndScrapeProgressBanners(t *testing.T) {
+	const tol float32 = 0.5
+	wantContentX := studio.SidebarWidth + studio.ContentPadX
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+
+	// Attach live scanning progress to Home NAS (src-nas, Status == SourceScanning).
+	srcs.sources[1].ScanProgress = &ScanProgressView{
+		Phase:   "scanning",
+		Visited: 42,
+		Updated: 12,
+	}
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 720)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	// 1. Home view displays live scanning banner flush-left on the 28 DIP rail.
+	homeBanner, ok := tt.Find("Home Scan Progress Banner")
+	if !ok {
+		t.Fatal("expected Home Scan Progress Banner while source is scanning")
+	}
+	assertDIPNear(t, "homeScanBanner.X", homeBanner.X, wantContentX, tol)
+	if !tt.HasText("Scanning · 42 files (12 updated)") {
+		t.Fatalf("expected scanning progress text on Home, texts=%v", tt.Texts())
+	}
+
+	// 2. Source Browser view displays live scanning banner for the viewed source.
+	w.OpenSource("src-nas")
+	tt.Frame()
+	browserBanner, ok := tt.Find("Browser Scan Progress Banner")
+	if !ok {
+		t.Fatal("expected Browser Scan Progress Banner when viewing scanning source")
+	}
+	assertDIPNear(t, "browserScanBanner.X", browserBanner.X, wantContentX, tol)
+	if !tt.HasText("Scanning · 42 files (12 updated)") {
+		t.Fatalf("expected scanning progress text on Browser, texts=%v", tt.Texts())
+	}
+
+	// 3. Switch to global scraping progress (no active source scan) on Library view.
+	srcs.sources[1].Status = SourceOnline
+	srcs.sources[1].ScanProgress = nil
+	lib.mu.Lock()
+	lib.scrapeProgress = &ScanProgressView{
+		Phase:        "scraping",
+		ScrapeDone:   3,
+		ScrapeTotal:  18,
+		CurrentTitle: "Dune: Part Two",
+	}
+	lib.mu.Unlock()
+	w.SelectNav(NavAllMedia)
+	w.Refresh()
+	tt.Frame()
+
+	libBanner, ok := tt.Find("Library Scan Progress Banner")
+	if !ok {
+		t.Fatal("expected Library Scan Progress Banner during global scraping")
+	}
+	assertDIPNear(t, "libraryScanBanner.X", libBanner.X, wantContentX, tol)
+	if _, ok := tt.Find("Library Scan Progress Banner Bar"); !ok {
+		t.Fatal("expected progress bar when ScrapeTotal > 0")
+	}
+	if !tt.HasText("Scraping 3/18 · Dune: Part Two") {
+		t.Fatalf("expected scraping progress text on Library, texts=%v", tt.Texts())
+	}
+
+	// Empty CurrentTitle omits the separator cleanly.
+	lib.mu.Lock()
+	lib.scrapeProgress.CurrentTitle = ""
+	lib.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+	if !tt.HasText("Scraping 3/18") {
+		t.Fatalf("expected scraping progress without title separator, texts=%v", tt.Texts())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestWelcomeLibraryFilteredEmptyResetFilter(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	// Replace library items with a single watched 1080p SDR movie so HDR filter returns 0 items.
+	lib.cards = []MediaCard{
+		{
+			ID:        "m-sdr",
+			Kind:      MediaMovie,
+			Title:     "Classic Drama",
+			Year:      1999,
+			Unwatched: false,
+			Tags:      []string{"1080p"},
+		},
+	}
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 720)
+	t.Cleanup(tt.Close)
+	w.SelectNav(NavAllMedia)
+	tt.Frame()
+
+	if !tt.HasText("Classic Drama") {
+		t.Fatal("expected Classic Drama in unfiltered library")
+	}
+
+	// Select HDR · DV filter -> filtered empty state with Reset Filter button (not Add Source).
+	if err := tt.Click("Library Filter"); err != nil {
+		t.Fatalf("open Library Filter dropdown: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("HDR · DV"); err != nil {
+		t.Fatalf("select HDR · DV: %v", err)
+	}
+	tt.Frame()
+
+	if !tt.HasText("No titles match this filter") {
+		t.Fatalf("expected filtered empty state message, texts=%v", tt.Texts())
+	}
+	if tt.HasText("Your media library is empty") {
+		t.Fatal("filtered empty state should not show empty-library onboarding message")
+	}
+
+	// Clicking Reset Filter restores FilterAll and brings Classic Drama back.
+	if err := tt.Click("Reset Filter"); err != nil {
+		t.Fatalf("click Reset Filter: %v", err)
+	}
+	tt.Frame()
+
+	if got := w.libraryFilter.Peek(); got != FilterAll {
+		t.Fatalf("libraryFilter after Reset Filter = %q, want %q", got, FilterAll)
+	}
+	if !tt.HasText("Classic Drama") {
+		t.Fatalf("expected Classic Drama after Reset Filter, texts=%v", tt.Texts())
+	}
+
+	assertReactiveClean(t, tt)
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -421,7 +422,7 @@ func (w *FilterWindow) View() {
 
 	// "+" Add Filter Preset Dialog Sheet
 	ui.Dialog(w.showPresetDlg, func(panel ui.Element) {
-		panel.Label(i18n.T("win.filter.addPreset")).Style(s.Width(420), s.Gap(12))
+		panel.Label(i18n.T("win.filter.addPreset")).Style(s.Width(420), s.Gap(12), studio.DialogMotion())
 		presets := config.FilterPresets(w.kind)
 		ids := make([]string, len(presets))
 		byID := make(map[string]config.FilterPreset, len(presets))

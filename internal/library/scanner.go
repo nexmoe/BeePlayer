@@ -22,6 +22,9 @@ import (
 type ScanProgress struct {
 	Path                                   string
 	Directories, Visited, Updated, Skipped int
+	Phase                                  string // "scanning" or "scraping"
+	ScrapeDone, ScrapeTotal                int
+	CurrentTitle                           string
 }
 
 type ScanResult struct {
@@ -78,6 +81,8 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 			notify(result.ScanProgress)
 		}
 	}
+	result.Phase = "scanning"
+	publish()
 	for len(pending) > 0 {
 		if err := ctx.Err(); err != nil {
 			return result, err

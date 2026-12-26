@@ -2,6 +2,7 @@ package welcome
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -11,6 +12,10 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 )
+
+// ErrNoScrapers indicates that no metadata scrapers (e.g. TMDB or scraper plugins)
+// are configured for the requested media item.
+var ErrNoScrapers = errors.New("no metadata scrapers configured")
 
 // Navigation identifiers for the Welcome window sidebar.
 const (
@@ -110,6 +115,16 @@ type ViewDensity string
 const (
 	DensityGrid ViewDensity = "grid"
 	DensityList ViewDensity = "list"
+)
+
+// LibraryCategory classifies the active category tab inside the unified Media Library view.
+type LibraryCategory string
+
+const (
+	CategoryAll       LibraryCategory = "all"
+	CategoryMovies    LibraryCategory = "movies"
+	CategorySeries    LibraryCategory = "series"
+	CategoryFavorites LibraryCategory = "favorites"
 )
 
 // LibrarySort determines ordering on the poster wall grid.
@@ -302,16 +317,42 @@ type SourceConfig struct {
 	UserID string `json:"userID,omitempty"`
 }
 
+// RematchCandidate represents one interactive metadata match candidate returned by scrapers.
+type RematchCandidate struct {
+	ProviderID    string
+	ProviderName  string
+	ExternalID    string
+	Title         string
+	OriginalTitle string
+	Year          int
+	Overview      string
+	PosterURL     string
+}
+
+// ScanProgressView represents live file scanning or metadata scraping progress.
+type ScanProgressView struct {
+	Phase        string // "scanning" or "scraping"
+	Path         string
+	Directories  int
+	Visited      int
+	Updated      int
+	Skipped      int
+	ScrapeDone   int
+	ScrapeTotal  int
+	CurrentTitle string
+}
+
 // SourceItem represents a configured media or file source shown in the sidebar.
 type SourceItem struct {
-	ID         string
-	Name       string
-	Kind       SourceKind
-	Endpoint   string
-	Status     SourceStatus
-	ItemCount  int
-	LastScanAt time.Time
-	Config     SourceConfig
+	ID           string
+	Name         string
+	Kind         SourceKind
+	Endpoint     string
+	Status       SourceStatus
+	ItemCount    int
+	LastScanAt   time.Time
+	ScanProgress *ScanProgressView
+	Config       SourceConfig
 }
 
 // BrowserEntry represents a file or directory inside a source directory listing.
@@ -382,6 +423,9 @@ type LibraryProvider interface {
 	MarkWatched(mediaID, episodeID string, watched bool) error
 	RemoveContinue(id string) error
 	Rematch(id, query string) error
+	SearchRematch(ctx context.Context, mediaID, query string) ([]RematchCandidate, error)
+	ApplyRematch(ctx context.Context, mediaID, providerID, externalID string, lock bool) error
+	ScrapeProgress() (ScanProgressView, bool)
 	SetScrapeLocked(id string, locked bool) error
 	Search(query string) []MediaCard
 	Subscribe(fn func()) func()

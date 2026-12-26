@@ -38,18 +38,52 @@ func (s *Service) Scan(ctx context.Context, sourceID, root string, notify func(S
 		return ScanResult{}, fs.ErrNotExist
 	}
 	result, err := s.Scanner.Scan(ctx, source, root, notify)
-	if ctx.Err() == nil && len(s.Scrapers.List()) != 0 {
-		pending, queryErr := s.DB.pendingScrapes(ctx, sourceID)
-		if queryErr != nil {
-			return result, errors.Join(err, queryErr)
+	if ctx.Err() == nil {
+		var scrapeNotify func(ScanProgress)
+		if notify != nil {
+			scrapeNotify = func(progress ScanProgress) {
+				progress.Directories, progress.Visited = result.Directories, result.Visited
+				progress.Updated, progress.Skipped = result.Updated, result.Skipped
+				notify(progress)
+			}
 		}
-		err = errors.Join(err, s.ScrapeQueue.Run(ctx, pending...))
+		err = errors.Join(err, s.ScrapePending(ctx, sourceID, scrapeNotify))
 	}
 	return result, err
 }
 
+func (s *Service) ScrapePending(ctx context.Context, sourceID string, notify func(ScanProgress)) error {
+	if len(s.Scrapers.List()) == 0 {
+		return nil
+	}
+	pending, err := s.DB.pendingScrapes(ctx, sourceID)
+	if err != nil || len(pending) == 0 {
+		return err
+	}
+	var report func(int, int, string)
+	if notify != nil {
+		report = func(done, total int, title string) {
+			notify(ScanProgress{Phase: "scraping", ScrapeDone: done, ScrapeTotal: total, CurrentTitle: title})
+		}
+	}
+	return s.ScrapeQueue.RunWithProgress(ctx, report, pending...)
+}
+
 func (s *Service) Search(ctx context.Context, query string, limit int) ([]SearchResult, error) {
 	return s.DB.Search(ctx, query, limit)
+}
+
+func (s *Service) SearchMetadata(ctx context.Context, itemID, query string) ([]RematchCandidate, error) {
+	item, err := s.DB.GetMediaItem(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	title := firstText(query, item.Title)
+	year := 0
+	if strings.EqualFold(strings.TrimSpace(title), strings.TrimSpace(item.Title)) {
+		year = item.Year
+	}
+	return s.ScrapeQueue.SearchCandidates(ctx, item.Kind, title, year)
 }
 
 func (s *Service) Rematch(ctx context.Context, itemID, providerID, externalID string, lock bool) error {
@@ -143,10 +177,14 @@ func (s *Service) NextUp(ctx context.Context, limit int) ([]PlaybackEntry, error
 }
 
 func (d *DB) pendingScrapes(ctx context.Context, source string) ([]string, error) {
-	rows, err := d.db.Query(ctx, `SELECT i.id FROM media_items i WHERE i.scrape_pending=1 AND i.scrape_locked=0
-		AND EXISTS (SELECT 1 FROM media_files f WHERE f.source_id=? AND
-			(f.item_id=i.id OR f.episode_id IN (SELECT e.id FROM episodes e WHERE e.series_id=i.id)))
-		ORDER BY i.id`, source)
+	query := "SELECT i.id FROM media_items i WHERE i.scrape_pending=1 AND i.scrape_locked=0"
+	var args []any
+	if source != "" {
+		query += ` AND EXISTS (SELECT 1 FROM media_files f WHERE f.source_id=? AND
+			(f.item_id=i.id OR f.episode_id IN (SELECT e.id FROM episodes e WHERE e.series_id=i.id)))`
+		args = append(args, source)
+	}
+	rows, err := d.db.Query(ctx, query+" ORDER BY i.id", args...)
 	if err != nil {
 		return nil, err
 	}

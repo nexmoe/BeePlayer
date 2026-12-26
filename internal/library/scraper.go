@@ -1,6 +1,7 @@
 package library
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,9 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
+
+// ErrNoScrapers indicates that no provider supports the requested media kind.
+var ErrNoScrapers = errors.New("no metadata scrapers configured")
 
 type ScrapeQuery struct {
 	Kind     string `json:"kind"`
@@ -38,15 +42,27 @@ type ScrapeCandidate struct {
 	Title         string `json:"title"`
 	OriginalTitle string `json:"originalTitle,omitempty"`
 	Year          int    `json:"year,omitempty"`
+	Overview      string `json:"overview,omitempty"`
+	PosterURL     string `json:"posterUrl,omitempty"`
 }
 
 type ScrapeDetail struct {
 	ScrapeCandidate
-	Overview    string            `json:"overview,omitempty"`
 	Rating      float64           `json:"rating,omitempty"`
-	PosterURL   string            `json:"posterUrl,omitempty"`
 	BackdropURL string            `json:"backdropUrl,omitempty"`
 	ExternalIDs map[string]string `json:"externalIds,omitempty"`
+}
+
+type RematchCandidate struct {
+	ProviderID    string `json:"providerId"`
+	ProviderName  string `json:"providerName"`
+	ExternalID    string `json:"externalId"`
+	Title         string `json:"title"`
+	OriginalTitle string `json:"originalTitle,omitempty"`
+	Year          int    `json:"year,omitempty"`
+	Overview      string `json:"overview,omitempty"`
+	PosterURL     string `json:"posterUrl,omitempty"`
+	Score         int    `json:"score,omitempty"`
 }
 
 type ScrapeEpisode struct {
@@ -73,12 +89,21 @@ type ScraperRegistry struct {
 }
 
 func (r *ScraperRegistry) RegisterProvider(p ScraperProvider) error {
+	return r.setProvider(p, false)
+}
+
+// ReplaceProvider installs a provider without a gap in availability.
+func (r *ScraperRegistry) ReplaceProvider(p ScraperProvider) error {
+	return r.setProvider(p, true)
+}
+
+func (r *ScraperRegistry) setProvider(p ScraperProvider, replace bool) error {
 	if p == nil || p.ID() == "" || len(p.Kinds()) == 0 {
 		return fs.ErrInvalid
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.providers[p.ID()] != nil {
+	if !replace && r.providers[p.ID()] != nil {
 		return fs.ErrExist
 	}
 	if r.providers == nil {
@@ -115,6 +140,8 @@ type ScrapeQueueOptions struct {
 	// Interval bounds request starts per provider. A zero value defaults to 250ms.
 	Interval time.Duration
 	Language string
+	// LanguageFunc overrides Language and may be called by concurrent requests.
+	LanguageFunc func() string
 }
 
 type ScrapeQueue struct {
@@ -139,6 +166,13 @@ func NewScrapeQueue(db *DB, registry *ScraperRegistry, options ScrapeQueueOption
 		options.Interval = 250 * time.Millisecond
 	}
 	return &ScrapeQueue{db: db, registry: registry, options: options, slots: make(chan struct{}, options.Workers), gates: make(map[string]*rateGate)}
+}
+
+func (q *ScrapeQueue) language() string {
+	if q.options.LanguageFunc != nil {
+		return q.options.LanguageFunc()
+	}
+	return q.options.Language
 }
 
 func (q *ScrapeQueue) wait(ctx context.Context, providerID string) error {
@@ -174,23 +208,44 @@ func (q *ScrapeQueue) wait(ctx context.Context, providerID string) error {
 // Run scrapes the given items with bounded concurrency across simultaneous
 // batches. A failed item does not discard successful items in the batch.
 func (q *ScrapeQueue) Run(ctx context.Context, ids ...string) error {
+	return q.RunWithProgress(ctx, nil, ids...)
+}
+
+// RunWithProgress reports the initial total and each completed attempt, with
+// serialized callbacks even when items finish concurrently.
+func (q *ScrapeQueue) RunWithProgress(ctx context.Context, notify func(done, total int, title string), ids ...string) error {
 	if q == nil || q.db == nil || q.registry == nil {
 		return fs.ErrInvalid
+	}
+	total, done := len(ids), 0
+	if notify != nil {
+		notify(0, total, "")
 	}
 	jobs := make(chan string)
 	var workers sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
-	for range min(len(ids), cap(q.slots)) {
+	for range min(total, cap(q.slots)) {
 		workers.Go(func() {
 			for id := range jobs {
-				if err := q.withSlot(ctx, func() error { return q.scrape(ctx, id) }); err != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = err
+				var title string
+				err := q.withSlot(ctx, func() error {
+					item, err := q.db.GetMediaItem(ctx, id)
+					if err != nil {
+						return err
 					}
-					mu.Unlock()
+					title = item.Title
+					return q.scrape(ctx, item)
+				})
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
 				}
+				done++
+				if notify != nil {
+					notify(done, total, title)
+				}
+				mu.Unlock()
 			}
 		})
 	}
@@ -242,6 +297,55 @@ func candidateScore(query ScrapeQuery, candidate ScrapeCandidate) int {
 	return best
 }
 
+func (q *ScrapeQueue) SearchCandidates(ctx context.Context, kind, query string, year int) ([]RematchCandidate, error) {
+	if q == nil || q.registry == nil {
+		return nil, ErrNoScrapers
+	}
+	request := ScrapeQuery{Kind: kind, Title: strings.TrimSpace(query), Year: year, Language: q.language()}
+	var candidates []RematchCandidate
+	var failures []error
+	succeeded := false
+	for _, provider := range q.registry.List() {
+		if !slices.Contains(provider.Kinds(), kind) {
+			continue
+		}
+		id := provider.ID()
+		if err := q.wait(ctx, id); err != nil {
+			return nil, err
+		}
+		results, err := provider.Search(ctx, request)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s search: %w", id, err))
+			continue
+		}
+		succeeded = true
+		for _, candidate := range results {
+			if candidate.ExternalID == "" {
+				continue
+			}
+			candidates = append(candidates, RematchCandidate{
+				ProviderID: id, ProviderName: provider.Name(), ExternalID: candidate.ExternalID,
+				Title: candidate.Title, OriginalTitle: candidate.OriginalTitle, Year: candidate.Year,
+				Overview: candidate.Overview, PosterURL: candidate.PosterURL, Score: candidateScore(request, candidate),
+			})
+		}
+	}
+	if !succeeded {
+		if len(failures) == 0 {
+			return nil, ErrNoScrapers
+		}
+		return nil, errors.Join(failures...)
+	}
+	slices.SortStableFunc(candidates, func(a, b RematchCandidate) int {
+		return cmp.Or(cmp.Compare(b.Score, a.Score), strings.Compare(a.ProviderID, b.ProviderID),
+			strings.Compare(a.ExternalID, b.ExternalID))
+	})
+	return candidates, nil
+}
+
 type scrapeMatch struct {
 	provider ScraperProvider
 	request  DetailRequest
@@ -249,10 +353,9 @@ type scrapeMatch struct {
 	score    int
 }
 
-func (q *ScrapeQueue) scrape(ctx context.Context, id string) error {
-	item, err := q.db.GetMediaItem(ctx, id)
-	if err != nil || item.ScrapeLocked {
-		return err
+func (q *ScrapeQueue) scrape(ctx context.Context, item MediaItem) error {
+	if item.ScrapeLocked {
+		return nil
 	}
 	ids := decodeExternalIDs(item.ExternalIDsJSON)
 	var matches []scrapeMatch
@@ -268,7 +371,7 @@ func (q *ScrapeQueue) scrape(ctx context.Context, id string) error {
 			if err := q.wait(ctx, p.ID()); err != nil {
 				return err
 			}
-			query := ScrapeQuery{Kind: item.Kind, Title: item.Title, Year: item.Year, Language: q.options.Language}
+			query := ScrapeQuery{Kind: item.Kind, Title: item.Title, Year: item.Year, Language: q.language()}
 			candidates, err := p.Search(ctx, query)
 			if err != nil {
 				providerErr = errors.Join(providerErr, fmt.Errorf("%s search: %w", p.ID(), err))
@@ -305,7 +408,7 @@ func (q *ScrapeQueue) scrape(ctx context.Context, id string) error {
 }
 
 func (q *ScrapeQueue) detail(ctx context.Context, p ScraperProvider, kind, external string, score int) (scrapeMatch, error) {
-	request := DetailRequest{Kind: kind, ExternalID: external, Language: q.options.Language}
+	request := DetailRequest{Kind: kind, ExternalID: external, Language: q.language()}
 	if err := q.wait(ctx, p.ID()); err != nil {
 		return scrapeMatch{}, err
 	}

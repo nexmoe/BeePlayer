@@ -233,6 +233,7 @@ const (
 	KeyYtdlSearchPath                          Key = "ytdlSearchPath"
 	KeyYtdlRawOptions                          Key = "ytdlRawOptions"
 	KeyTmdbMirrorURL                           Key = "tmdbMirrorURL"
+	KeyTmdbImageMirrorURL                      Key = "tmdbImageMirrorURL"
 	KeyHdrScopesEnabled                        Key = "hdrScopesEnabled"
 	KeyHdrScopesMode                           Key = "hdrScopesMode"
 	KeyCloudSyncEnabled                        Key = "cloudSyncEnabled"
@@ -524,6 +525,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyYtdlSearchPath:                          "",
 	KeyYtdlRawOptions:                          "",
 	KeyTmdbMirrorURL:                           "",
+	KeyTmdbImageMirrorURL:                      "",
 	KeyHdrScopesEnabled:                        false,
 	KeyHdrScopesMode:                           "stats",
 	KeyCloudSyncEnabled:                        false,

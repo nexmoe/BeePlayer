@@ -53,7 +53,6 @@ func (b welcomeSources) ListSources() []welcome.SourceItem {
 func (b welcomeSources) sourceItem(row library.Source) welcome.SourceItem {
 	m := &b.app.media
 	m.sourceMu.Lock()
-	defer m.sourceMu.Unlock()
 	out := welcome.SourceItem{ID: row.ID, Name: row.Name, Kind: welcome.SourceKind(row.Kind), Endpoint: row.Endpoint,
 		Status: welcome.SourceOffline, LastScanAt: m.scanTimes[row.ID]}
 	out.Config, _ = sourceSettings(row)
@@ -65,6 +64,11 @@ func (b welcomeSources) sourceItem(row library.Source) welcome.SourceItem {
 	}
 	if m.scans[row.ID] != nil {
 		out.Status = welcome.SourceScanning
+	}
+	m.sourceMu.Unlock()
+	if progress, ok := b.app.SourceScanProgress(row.ID); ok {
+		view := toScanProgressView(progress)
+		out.ScanProgress = &view
 	}
 	return out
 }
@@ -114,6 +118,9 @@ func (b welcomeSources) AddSource(cfg welcome.SourceConfig) (welcome.SourceItem,
 	ctx, cancel := context.WithTimeout(life, 15*time.Second)
 	defer cancel()
 	row, err := b.app.AddVFSSource(ctx, cfg)
+	if err == nil && b.app.SettingsWindow != nil {
+		b.app.SettingsWindow.RefreshMediaViews()
+	}
 	return b.sourceItem(row), err
 }
 
@@ -126,6 +133,9 @@ func (b welcomeSources) UpdateSource(id string, cfg welcome.SourceConfig) (welco
 	ctx, cancel := context.WithTimeout(life, 15*time.Second)
 	defer cancel()
 	row, err := b.app.UpdateVFSSource(ctx, id, cfg)
+	if err == nil && b.app.SettingsWindow != nil {
+		b.app.SettingsWindow.RefreshMediaViews()
+	}
 	return b.sourceItem(row), err
 }
 
@@ -137,7 +147,11 @@ func (b welcomeSources) RemoveSource(id string) error {
 	defer done()
 	ctx, cancel := context.WithTimeout(life, 15*time.Second)
 	defer cancel()
-	return b.app.DeleteVFSSource(ctx, id)
+	err = b.app.DeleteVFSSource(ctx, id)
+	if err == nil && b.app.SettingsWindow != nil {
+		b.app.SettingsWindow.RefreshMediaViews()
+	}
+	return err
 }
 
 func (b welcomeSources) RescanSource(id string) error {

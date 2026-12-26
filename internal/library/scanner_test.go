@@ -152,7 +152,9 @@ func (scannerScraper) Search(context.Context, ScrapeQuery) ([]ScrapeCandidate, e
 	return nil, fs.ErrInvalid
 }
 func (scannerScraper) GetDetail(_ context.Context, request DetailRequest) (ScrapeDetail, error) {
-	return ScrapeDetail{ScrapeCandidate: ScrapeCandidate{ExternalID: request.ExternalID, Title: "Manually matched"}, Overview: "Manual plot"}, nil
+	return ScrapeDetail{ScrapeCandidate: ScrapeCandidate{
+		ExternalID: request.ExternalID, Title: "Manually matched", Overview: "Manual plot",
+	}}, nil
 }
 func (scannerScraper) GetSeason(context.Context, SeasonRequest) ([]ScrapeEpisode, error) {
 	return nil, fs.ErrInvalid

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
+	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
@@ -106,7 +108,9 @@ func (a *Application) showWelcome() {
 
 func (a *Application) prepareSettingsPage(page string) {
 	switch page {
-	case "library", "sources", "downloads", "sync", "cloud-sync", "extensions", settings.PageStorage, settings.PageNetwork, settings.PageUtilities, settings.PagePlugin:
+	case settings.PageLibrary, settings.PageDownloads, settings.PageSync,
+		"sources", "cloud-sync", "extensions",
+		settings.PageStorage, settings.PageNetwork, settings.PageUtilities, settings.PagePlugin:
 		if err := a.ensureMediaPlatform(); err != nil {
 			mediaWarning("open media settings", err)
 		} else {
@@ -286,28 +290,42 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	a.AboutWindow.OnCheckForUpdates = updates.CheckForUpdates
 	a.GuideWindow = windows.NewGuideWindow(a.Config)
 	a.SettingsWindow = settings.New(settings.SettingsDeps{
-		Config:            a.Config,
-		Secrets:           a.Secrets,
-		History:           a.History,
-		Keybinds:          a.Keybinds,
-		KeybindsDir:       filepath.Join(a.dataDir, "keybindings"),
-		Subtitles:         a.Subtitles,
-		YTDLP:             a.YTDLP,
-		Plugins:           a.Plugins,
-		PluginsDir:        filepath.Join(a.dataDir, "plugins"),
-		ThumbCache:        a.CacheManager,
-		SubCacheDir:       a.subtitleCacheDir(),
-		Logger:            logger.Default(),
-		Extras:            a.Extras,
-		Players:           a.Players,
-		Actions:           a.Actions,
-		Version:           version,
-		Build:             build,
+		Config:          a.Config,
+		Secrets:         a.Secrets,
+		History:         a.History,
+		Keybinds:        a.Keybinds,
+		KeybindsDir:     filepath.Join(a.dataDir, "keybindings"),
+		Subtitles:       a.Subtitles,
+		YTDLP:           a.YTDLP,
+		Plugins:         a.Plugins,
+		PluginsDir:      filepath.Join(a.dataDir, "plugins"),
+		ThumbCache:      a.CacheManager,
+		SubCacheDir:     a.subtitleCacheDir(),
+		ArtworkCacheDir: filepath.Join(a.dataDir, "artwork"),
+		Logger:          logger.Default(),
+		Extras:          a.Extras,
+		Players:         a.Players,
+		Actions:         a.Actions,
+		Version:         version,
+		Build:           build,
 		OnCheckForUpdates:   updates.CheckForUpdates,
 		OnPageSelected:      a.prepareSettingsPage,
 		OnTMDBKeyChanged:    a.reloadTMDB,
 		OnCloudSync:         a.SyncCloud,
 		OnExtensionsChanged: func() { _ = a.RefreshExtensions() },
+		OnOpenWelcomeSources: func() {
+			a.showWelcome()
+			if a.WelcomeWindow != nil {
+				a.WelcomeWindow.SelectNav(welcome.NavHome)
+			}
+		},
+		OnScanLibraryNow: a.ScanAllSources,
+		OnScrapePendingNow: func(ctx context.Context) error {
+			if !a.HasScrapers() {
+				return library.ErrNoScrapers
+			}
+			return a.ScrapePendingAll(ctx)
+		},
 	})
 	a.Menu = menu.New(menu.MenuDeps{
 		Manager:           a.Players,

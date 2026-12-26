@@ -18,7 +18,7 @@ func TestTMDBMirrorSearchDetailAndSeason(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		languages <- q.Get("language")
-		if q.Get("api_key") != "key-with-+&" || r.Header.Get("Accept") != "application/json" {
+		if q.Get("api_key") != "key-with-+&" || r.Header.Get("Accept") != "application/json" || r.Header.Get("Authorization") != "" {
 			t.Errorf("bad TMDB request %s", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -27,7 +27,8 @@ func TestTMDBMirrorSearchDetailAndSeason(t *testing.T) {
 			if q.Get("year") != "2020" || q.Get("query") != "北极 光" || q.Get("include_adult") != "false" {
 				t.Error("missing movie search parameters")
 			}
-			io.WriteString(w, `{"results":[{"id":8,"title":"北极光","original_title":"Northern Lights","release_date":"2020-01-04"}]}`)
+			io.WriteString(w, `{"results":[{"id":8,"title":"北极光","original_title":"Northern Lights","release_date":"2020-01-04",
+				"overview":"An expedition","poster_path":"/poster.jpg"}]}`)
 		case "/mirror/3/search/tv":
 			if q.Get("first_air_date_year") != "2021" || q.Get("query") != "Northern Lights" {
 				t.Error("missing TV search parameters")
@@ -53,13 +54,14 @@ func TestTMDBMirrorSearchDetailAndSeason(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	tmdb, err := NewTMDB(TMDBOptions{APIKey: "key-with-+&", BaseURL: server.URL + "/mirror/3", ImageBaseURL: server.URL + "/images"})
+	tmdb, err := NewTMDB(TMDBOptions{APIKey: " key-with-+&\n", BaseURL: server.URL + "/mirror/3", ImageBaseURL: server.URL + "/images"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
 	movies, err := tmdb.Search(ctx, ScrapeQuery{Kind: "movie", Title: "北极 光", Year: 2020})
-	if err != nil || len(movies) != 1 || movies[0].ExternalID != "8" || movies[0].Year != 2020 {
+	if err != nil || len(movies) != 1 || movies[0].ExternalID != "8" || movies[0].Year != 2020 ||
+		movies[0].Overview != "An expedition" || movies[0].PosterURL != server.URL+"/images/w342/poster.jpg" {
 		t.Fatalf("movie search %+v %v", movies, err)
 	}
 	if language := <-languages; language != "zh-CN" {
@@ -101,6 +103,68 @@ func TestTMDBMirrorSearchDetailAndSeason(t *testing.T) {
 	}
 	if _, err := tmdb.GetDetail(ctx, DetailRequest{Kind: "movie", ExternalID: "../../secret"}); !errors.Is(err, fs.ErrInvalid) {
 		t.Fatalf("invalid movie ID %v", err)
+	}
+}
+
+func TestTMDBBearerRequests(t *testing.T) {
+	const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.fakeSignature"
+	const opaque = "read-only-fixture"
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("TMDB followed a cross-origin redirect")
+	}))
+	defer other.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Has("api_key") {
+			t.Error("Bearer request included an API key query parameter")
+		}
+		want := jwt
+		if query.Get("query") == "prefixed" {
+			want = opaque
+		}
+		if r.Header.Get("Authorization") != "Bearer "+want {
+			t.Error("missing normalized Authorization header")
+		}
+		if query.Get("query") == "redirect" {
+			http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+			return
+		}
+		io.WriteString(w, `{"results":[]}`)
+	}))
+	defer server.Close()
+	for _, test := range []struct {
+		query, key string
+	}{
+		{"jwt", "  " + jwt + "\n"},
+		{"prefixed", "  bEaReR   " + opaque + "  "},
+		{"redirect", jwt},
+	} {
+		t.Run(test.query, func(t *testing.T) {
+			p, err := NewTMDB(TMDBOptions{APIKey: test.key, BaseURL: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = p.Search(t.Context(), ScrapeQuery{Kind: "movie", Title: test.query})
+			if test.query == "redirect" {
+				if err == nil || strings.Contains(err.Error(), jwt) {
+					t.Fatalf("expected a redacted redirect error, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestTMDBLanguage(t *testing.T) {
+	for choice, want := range map[string]string{
+		"": "zh-CN", "system": "zh-CN", "ZH-hANS": "zh-CN", "zh-CN": "zh-CN",
+		"zh-Hant": "zh-TW", "zh-TW": "zh-TW", "en": "en-US", "ja": "ja-JP", "ko": "ko-KR",
+		" fr-ca ": "fr-CA", "es-419": "es-419", "!!!": "en-US",
+	} {
+		if got := TMDBLanguage(choice); got != want {
+			t.Errorf("TMDBLanguage(%q) = %q, want %q", choice, got, want)
+		}
 	}
 }
 

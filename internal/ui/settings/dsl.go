@@ -23,9 +23,12 @@ var (
 	disclosureRevealTransition = studio.DisclosureRevealTransition
 )
 
-// Stable page identifiers matching BeePlayer's 14 settings pages.
+// Stable page identifiers matching BeePlayer's 17 settings pages.
 const (
 	PageGeneral      = "general"
+	PageLibrary      = "library"
+	PageDownloads    = "downloads"
+	PageSync         = "sync"
 	PagePlayback     = "playback"
 	PageUI           = "ui"
 	PageVideo        = "video"
@@ -573,6 +576,38 @@ func (it *Item) WithNested(children ...*Item) *Item {
 			renderInsetHairline(rc, inset, ch.Title)
 			ch.Render(&childRC)
 		}
+	}
+	return it
+}
+
+// WithNestedWhen attaches indented child rows below a parent row that stay
+// tidily collapsed while cfg[key] is false and expand with exact 0px alignment
+// and inset hairlines when true. All children remain indexed for settings search.
+func (it *Item) WithNestedWhen(cfg *config.Store, key config.Key, children ...*Item) *Item {
+	it.Children = append(it.Children, children...)
+	orig := it.Render
+	it.Render = func(rc *renderCtx) {
+		if orig != nil {
+			orig(rc)
+		}
+		showSig := bindPref(cfg, key,
+			func() bool { return cfg.Bool(key) },
+			func(bool) {},
+		)
+		ui.Show(showSig.Get, func() {
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				childRC := *rc
+				childRC.indent = true
+				inset := rc.nestedLeftInset()
+				for _, ch := range children {
+					if ch == nil || ch.Render == nil {
+						continue
+					}
+					renderInsetHairline(rc, inset, ch.Title)
+					ch.Render(&childRC)
+				}
+			})
+		})
 	}
 	return it
 }
