@@ -72,6 +72,10 @@ func doHTTP(client *http.Client, req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
+type remoteHTTPStatus int
+
+func (code remoteHTTPStatus) Error() string { return fmt.Sprintf("remote HTTP status %d", code) }
+
 func statusError(resp *http.Response) error {
 	switch resp.StatusCode {
 	case http.StatusNotFound, http.StatusGone:
@@ -79,7 +83,7 @@ func statusError(resp *http.Response) error {
 	case http.StatusForbidden, http.StatusUnauthorized:
 		return fs.ErrPermission
 	default:
-		return fmt.Errorf("remote HTTP status %d", resp.StatusCode)
+		return remoteHTTPStatus(resp.StatusCode)
 	}
 }
 

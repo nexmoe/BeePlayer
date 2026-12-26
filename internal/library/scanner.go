@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/url"
 	"path"
 	"slices"
@@ -69,12 +70,18 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 		return result, err
 	}
 	existing := make(map[string]MediaFile, len(known))
+	server, isServer := provider.(vfs.MediaServerProvider)
+	variants := make(map[string][]MediaFile)
 	for _, file := range known {
 		existing[file.Path] = file
+		if id, _, ok := strings.Cut(file.Path, "/version/"); isServer && ok && !file.IsLocalCopy {
+			variants[id] = append(variants[id], file)
+		}
 	}
 	type folder struct {
 		path, displayPath string
 		parentSidecars    []vfs.Entry
+		series            map[string]string
 	}
 	pending := []folder{{path: root}}
 	visited := map[string]bool{}
@@ -128,7 +135,11 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 				if hiddenScanDirectory(path.Base(entry.Path)) || hiddenScanDirectory(name) {
 					continue
 				}
-				pending = append(pending, folder{entry.Path, path.Join(dir.displayPath, name), sharedSidecars})
+				series := dir.series
+				if isServer && (strings.EqualFold(entry.Meta["type"], "series") || entry.Meta["type"] == "show") {
+					series = entry.Meta
+				}
+				pending = append(pending, folder{entry.Path, path.Join(dir.displayPath, name), sharedSidecars, series})
 				continue
 			}
 			if entry.MediaKind != "video" && !videoExtension(path.Ext(name)) {
@@ -144,11 +155,34 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 			stem := strings.TrimSuffix(name, path.Ext(name))
 			siblings := sidecars.forFile(stem)
 			assets := sidecarSignature(stem, siblings, seriesEntries)
-			if old.scanAssets == assets && old.ID != "" && old.Size == entry.Size && old.ETag == entry.ETag && old.ModTime.Equal(entry.ModTime) &&
+			if !isServer && old.scanAssets == assets && old.ID != "" && old.Size == entry.Size && old.ETag == entry.ETag && old.ModTime.Equal(entry.ModTime) &&
 				(entry.ETag != "" || !entry.ModTime.IsZero()) {
 				result.Skipped++
 				publish()
 				continue
+			}
+			var versions []vfs.MediaVersion
+			if isServer {
+				itemID := firstText(entry.Meta["item_id"], entry.Path)
+				versions, err = server.GetVersions(ctx, itemID)
+				if ctx.Err() != nil {
+					return result, ctx.Err()
+				}
+				if err != nil {
+					// Preserve previously indexed versions on a transient lookup failure.
+					logError(fmt.Errorf("list media versions for %s: %w", entry.Path, err))
+					if len(variants[entry.Path]) != 0 {
+						continue
+					}
+					versions = nil
+				}
+				seen := make(map[string]bool)
+				versions = slices.DeleteFunc(slices.Clone(versions), func(version vfs.MediaVersion) bool {
+					clean, err := vfs.CleanPath(version.Path)
+					invalid := err != nil || clean == "" || clean != version.Path || seen[clean]
+					seen[clean] = true
+					return invalid
+				})
 			}
 			parsed := ParseFilename(path.Join(dir.displayPath, name))
 			if dir.displayPath == "" && root != "" && provider.Kind() != vfs.SourcePlex && provider.Kind() != vfs.SourceJellyfin && provider.Kind() != vfs.SourceEmby {
@@ -233,7 +267,10 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 				art.Poster, art.Backdrop = firstText(seriesArt.Poster, art.Poster), firstText(seriesArt.Backdrop, art.Backdrop)
 			}
 			metadata := mergeScanMetadata(kind, name, dir.displayPath, parsed, web, nfo, episodeNFO, info, probed)
-			id, err := s.index(ctx, provider, entry, old, parsed, metadata, nfo, episodeNFO, art, assets)
+			if isServer {
+				metadata.applyServer(entry, dir.series)
+			}
+			id, err := s.index(ctx, provider, entry, old, parsed, metadata, nfo, episodeNFO, art, assets, versions, variants[entry.Path])
 			if err != nil {
 				return result, err
 			}
@@ -282,11 +319,32 @@ type scanMetadata struct {
 	year                                                           int
 	externalIDs                                                    map[string]string
 	duration                                                       float64
+	server                                                         bool
+	rating                                                         float64
+	episodeOverview, posterPath, backdropPath, stillPath           string
 	codecs                                                         struct {
 		VideoCodec string `json:"videoCodec,omitempty"`
 		AudioCodec string `json:"audioCodec,omitempty"`
 		Resolution string `json:"resolution,omitempty"`
 		HDRFormat  string `json:"hdrFormat,omitempty"`
+	}
+}
+
+func (m *scanMetadata) applyServer(entry vfs.Entry, series map[string]string) {
+	m.server = true
+	data := entry.Meta
+	m.posterPath, m.backdropPath, m.stillPath = data["poster_path"], data["backdrop_path"], data["still_path"]
+	if m.kind == "series" {
+		m.episodeOverview = data["overview"]
+		m.posterPath = firstText(m.posterPath, series["poster_path"])
+		m.backdropPath = firstText(m.backdropPath, series["backdrop_path"])
+		data = series
+	} else if !m.localTitle {
+		m.title = firstText(entry.Name, m.title)
+	}
+	m.overview = firstText(m.overview, data["overview"])
+	if rating, err := strconv.ParseFloat(firstText(data["rating"], entry.Meta["rating"]), 64); err == nil && rating > 0 && !math.IsInf(rating, 0) {
+		m.rating = rating
 	}
 }
 
@@ -425,6 +483,15 @@ func artworkReference(sourceID, name string, version ...string) string {
 	return ref
 }
 
+func serverArtworkReference(sourceID, name string) string {
+	clean, err := vfs.CleanPath(name)
+	if err != nil || clean == "" || clean != name || strings.ContainsAny(name, "?#") {
+		return ""
+	}
+	u := url.URL{Path: name}
+	return "vfs:" + url.PathEscape(sourceID) + "/" + u.EscapedPath()
+}
+
 func mediaArtworkReference(scheme, sourceID string, entry vfs.Entry) string {
 	version := fmt.Sprintf("%d-%d", mtimeValue(entry.ModTime), entry.Size)
 	return scheme + ":" + strings.TrimPrefix(artworkReference(sourceID, entry.Path, version), "vfs:")
@@ -449,7 +516,7 @@ func decodeExternalIDs(raw string) map[string]string {
 }
 
 func (s *Scanner) index(ctx context.Context, provider vfs.Provider, entry vfs.Entry, old MediaFile, parsed ParsedFilename,
-	meta scanMetadata, nfo, episodeNFO NFO, art SidecarArtwork, assets string) (string, error) {
+	meta scanMetadata, nfo, episodeNFO NFO, art SidecarArtwork, assets string, versions []vfs.MediaVersion, variants []MediaFile) (string, error) {
 	now := time.Now()
 	source, kind := provider.ID(), meta.kind
 	id := old.ItemID
@@ -459,6 +526,23 @@ func (s *Scanner) index(ctx context.Context, provider vfs.Provider, entry vfs.En
 		return "", err
 	}
 	err = s.DB.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		// Read the base row again in case playback remembered it during the scan.
+		if meta.server {
+			current, err := txGet(tx, files, "WHERE source_id=? AND path=?", source, entry.Path)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			old = current
+			id = old.ItemID
+			if id == "" {
+				for _, variant := range variants {
+					if variant.ItemID != "" {
+						id = variant.ItemID
+						break
+					}
+				}
+			}
+		}
 		if id == "" && old.EpisodeID != "" {
 			previous, err := txGet(tx, episodes, "WHERE id=?", old.EpisodeID)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -517,11 +601,16 @@ func (s *Scanner) index(ctx context.Context, provider vfs.Provider, entry vfs.En
 				item.SortTitle = firstText(nfo.SortTitle, firstText(item.SortTitle, item.Title))
 			}
 			item.Overview = firstText(meta.overview, item.Overview)
+			if meta.server && episodeFile {
+				item.Overview = firstText(item.Overview, meta.episodeOverview)
+			}
 			item.Creator = firstText(meta.creator, item.Creator)
 			item.Platform = firstText(meta.platform, item.Platform)
 			item.SourceURL = firstText(meta.sourceURL, item.SourceURL)
 			if nfo.Rating != 0 {
 				item.Rating = nfo.Rating
+			} else if meta.rating > 0 {
+				item.Rating = meta.rating
 			}
 			if meta.year != 0 {
 				item.Year = meta.year
@@ -542,6 +631,11 @@ func (s *Scanner) index(ctx context.Context, provider vfs.Provider, entry vfs.En
 				hasArtwork := item.PosterKey != "" && !strings.HasPrefix(item.PosterKey, "frame:")
 				complete := item.Title != "" && hasArtwork && (item.Creator != "" || item.Overview != "")
 				item.scrapePending = scrapable && !complete
+			}
+			if meta.server && (item.Overview != "" || meta.rating > 0 ||
+				serverArtworkReference(source, meta.posterPath) != "" || serverArtworkReference(source, meta.backdropPath) != "" ||
+				serverArtworkReference(source, meta.stillPath) != "") {
+				item.scrapePending = false
 			}
 		}
 		if !item.ScrapeLocked || kindChanged {
@@ -579,9 +673,10 @@ func (s *Scanner) index(ctx context.Context, provider vfs.Provider, entry vfs.En
 			}
 			if !item.ScrapeLocked {
 				episode.Title = firstText(episodeNFO.Title, episode.Title)
-				episode.Overview = firstText(episodeNFO.Plot, episode.Overview)
+				episode.Overview = firstText(episodeNFO.Plot, firstText(meta.episodeOverview, episode.Overview))
 				episode.AirDate = firstText(episodeNFO.Aired, episode.AirDate)
-				episode.StillKey = firstText(artworkReference(source, art.Still, assets), episode.StillKey)
+				still := firstText(artworkReference(source, art.Still, assets), serverArtworkReference(source, meta.stillPath))
+				episode.StillKey = firstText(still, episode.StillKey)
 				if episodeNFO.Runtime > 0 {
 					episode.RuntimeSec = episodeNFO.Runtime * 60
 				}
@@ -591,8 +686,26 @@ func (s *Scanner) index(ctx context.Context, provider vfs.Provider, entry vfs.En
 			}
 			file.EpisodeID = episode.ID
 		}
+		if len(versions) > 1 || len(versions) == 1 && len(variants) != 0 {
+			return indexServerVersions(tx, file, old, versions, variants)
+		}
+		if len(versions) == 1 {
+			version := versions[0]
+			file.DisplayName = firstText(version.Name, file.DisplayName)
+			if version.Size > 0 {
+				file.Size = version.Size
+			}
+			if version.Duration > 0 {
+				file.DurationSec = version.Duration.Seconds()
+			}
+		}
 		if _, err := tx.Execute(files.upsert(), files.values(file)...); err != nil {
 			return err
+		}
+		if len(variants) != 0 {
+			if err := retireServerVersions(tx, variants, map[string]bool{file.ID: true}); err != nil {
+				return err
+			}
 		}
 		if previousID == "" || (previousID == id && old.EpisodeID == file.EpisodeID) {
 			return nil
@@ -618,11 +731,56 @@ func (s *Scanner) index(ctx context.Context, provider vfs.Provider, entry vfs.En
 	return id, err
 }
 
+// Index the variants atomically. Reuse the original row for the default
+// version when possible so watch progress and offline copies keep their IDs.
+func indexServerVersions(tx *sqlite.Tx, base, old MediaFile, versions []vfs.MediaVersion, variants []MediaFile) error {
+	seen := make(map[string]bool, len(versions))
+	for i, version := range versions {
+		file, err := txGet(tx, files, "WHERE source_id=? AND path=?", base.SourceID, version.Path)
+		if errors.Is(err, fs.ErrNotExist) {
+			file.ID = MediaFileID(base.SourceID, version.Path)
+			if i == 0 && old.ID != "" {
+				file.ID = old.ID
+			}
+		} else if err != nil {
+			return err
+		}
+		file.ItemID, file.EpisodeID, file.SourceID = base.ItemID, base.EpisodeID, base.SourceID
+		file.Path, file.DisplayName, file.Size = version.Path, version.Name, version.Size
+		file.DurationSec, file.ModTime = version.Duration.Seconds(), base.ModTime
+		file.scanAssets = base.scanAssets
+		if _, err := tx.Execute(files.upsert(), files.values(file)...); err != nil {
+			return err
+		}
+		if _, err := tx.Execute("UPDATE media_files SET item_id=?,episode_id=? WHERE origin_file_id=?",
+			file.ItemID, nullable(file.EpisodeID), file.ID); err != nil {
+			return err
+		}
+		seen[file.ID] = true
+	}
+	return retireServerVersions(tx, append(slices.Clone(variants), old), seen)
+}
+
+// Keep retired rows addressable for progress and downloads while removing
+// them from the item's playable versions.
+func retireServerVersions(tx *sqlite.Tx, previousFiles []MediaFile, current map[string]bool) error {
+	for _, previous := range previousFiles {
+		if previous.ID != "" && !current[previous.ID] && previous.ItemID != "" {
+			if _, err := tx.Execute("UPDATE media_files SET item_id=NULL,episode_id=NULL WHERE id=?", previous.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func setScanArtwork(item *MediaItem, provider vfs.Provider, entry vfs.Entry, old MediaFile,
 	meta scanMetadata, art SidecarArtwork, assets string, hasExternalID bool) {
 	source := provider.ID()
 	poster := artworkReference(source, art.Poster, assets)
 	backdrop := artworkReference(source, art.Backdrop, assets)
+	poster = firstText(poster, serverArtworkReference(source, meta.posterPath))
+	backdrop = firstText(backdrop, serverArtworkReference(source, meta.backdropPath))
 	embedded, frame := mediaArtworkReference("embedded", source, entry), mediaArtworkReference("frame", source, entry)
 	embeddedPath, _, _ := strings.Cut(embedded, "?v=")
 	framePath, _, _ := strings.Cut(frame, "?v=")

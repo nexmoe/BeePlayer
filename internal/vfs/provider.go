@@ -64,6 +64,26 @@ type MediaServerProvider interface {
 	MarkWatched(ctx context.Context, itemID string, watched bool) error
 }
 
+type SegmentKind string
+
+const (
+	SegmentIntro      SegmentKind = "intro"
+	SegmentOutro      SegmentKind = "outro"
+	SegmentRecap      SegmentKind = "recap"
+	SegmentPreview    SegmentKind = "preview"
+	SegmentCommercial SegmentKind = "commercial"
+)
+
+type MediaSegment struct {
+	Kind             SegmentKind
+	StartSec, EndSec float64
+	Label            string
+}
+
+type SegmentProvider interface {
+	GetMediaSegments(ctx context.Context, itemID string) ([]MediaSegment, error)
+}
+
 type RemoteLibrary struct {
 	ID, Name, Kind string
 }

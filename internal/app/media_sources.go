@@ -66,7 +66,7 @@ func sourceConfig(cfg welcome.SourceConfig) (welcome.SourceConfig, sourceCredent
 	return cfg, secrets, nil
 }
 
-func providerForSource(ctx context.Context, id string, cfg welcome.SourceConfig, auth sourceCredentials) (vfs.Provider, error) {
+func (a *Application) providerForSource(ctx context.Context, id string, cfg welcome.SourceConfig, auth sourceCredentials) (vfs.Provider, error) {
 	var address string
 	if cfg.Host != "" {
 		if strings.ContainsAny(cfg.Host, "/\\@?# \x00") {
@@ -110,7 +110,8 @@ func providerForSource(ctx context.Context, id string, cfg welcome.SourceConfig,
 	case welcome.SourceFTP:
 		return vfs.NewFTP(vfs.FTPConfig{ID: id, Address: address, Root: cfg.ExportPath, Username: auth.Username, Password: auth.Password, ExplicitTLS: cfg.UseTLS})
 	case welcome.SourceJellyfin, welcome.SourceEmby:
-		server := vfs.JellyfinConfig{ID: id, URL: cfg.URL, Token: token, UserID: cfg.UserID}
+		server := vfs.JellyfinConfig{ID: id, URL: cfg.URL, Token: token, UserID: cfg.UserID,
+			MaxBitrateMbps: a.Config.Int(config.KeyMediaServerMaxBitrateMbps)}
 		if cfg.Kind == welcome.SourceEmby {
 			return vfs.NewEmby(server)
 		}
@@ -120,6 +121,51 @@ func providerForSource(ctx context.Context, id string, cfg welcome.SourceConfig,
 	default:
 		return nil, fmt.Errorf("unsupported source kind %q", cfg.Kind)
 	}
+}
+
+func (a *Application) AuthenticateJellyfinSource(ctx context.Context, kind welcome.SourceKind, serverURL, username, password string) (vfs.JellyfinAuthResult, error) {
+	if kind != welcome.SourceJellyfin && kind != welcome.SourceEmby {
+		return vfs.JellyfinAuthResult{}, fs.ErrInvalid
+	}
+	deviceID, err := a.syncDeviceID()
+	if err != nil {
+		return vfs.JellyfinAuthResult{}, err
+	}
+	return vfs.AuthenticateJellyfin(ctx, vfs.SourceKind(kind), serverURL, username, password, deviceID, nil)
+}
+
+func (a *Application) plexAuth() (*vfs.PlexAuth, error) {
+	clientID, err := a.syncDeviceID()
+	if err != nil {
+		return nil, err
+	}
+	return vfs.NewPlexAuth(clientID, "", nil)
+}
+
+func (a *Application) StartPlexAuthPIN(ctx context.Context) (vfs.PlexPIN, string, error) {
+	auth, err := a.plexAuth()
+	if err != nil {
+		return vfs.PlexPIN{}, "", err
+	}
+	pin, err := auth.CreatePIN(ctx)
+	if err != nil {
+		return vfs.PlexPIN{}, "", err
+	}
+	loginURL, err := auth.AuthorizationURL(pin, "")
+	return pin, loginURL, err
+}
+
+func (a *Application) PollPlexAuthPIN(ctx context.Context, pinID int64) (token string, servers []vfs.PlexServer, ready bool, err error) {
+	auth, err := a.plexAuth()
+	if err != nil {
+		return "", nil, false, err
+	}
+	pin, err := auth.PollPIN(ctx, pinID)
+	if err != nil || pin.AuthToken == "" {
+		return "", nil, false, err
+	}
+	servers, err = auth.ListServers(ctx, pin.AuthToken)
+	return pin.AuthToken, servers, true, err
 }
 
 func firstNonempty(values ...string) string {
@@ -187,7 +233,7 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 		}
 	}
 	auth = mergeCredentials(auth, supplied)
-	p, err := providerForSource(ctx, id, cfg, auth)
+	p, err := a.providerForSource(ctx, id, cfg, auth)
 	if err != nil {
 		return old, err
 	}
@@ -379,7 +425,7 @@ func (a *Application) restoreSource(ctx context.Context, row library.Source) {
 	}
 	var provider vfs.Provider
 	if err == nil {
-		provider, err = providerForSource(dialCtx, row.ID, cfg, auth)
+		provider, err = a.providerForSource(dialCtx, row.ID, cfg, auth)
 	}
 	m.sourceMu.Lock()
 	defer m.changes.notify()

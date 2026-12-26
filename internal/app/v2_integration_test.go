@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -44,6 +45,13 @@ func newV2App(t *testing.T, dir string) *Application {
 	return a
 }
 
+func disableV2BuiltinMetadata(t *testing.T, a *Application) {
+	t.Helper()
+	for _, key := range []config.Key{config.KeyScraperBangumiEnabled, config.KeyScraperTVmazeEnabled, config.KeyScraperITunesEnabled} {
+		checkPluginE2E(t, a.Config.Set(key, false))
+	}
+}
+
 func configureV2Player(t *testing.T, a *Application) {
 	t.Helper()
 	lib, err := mpv.LoadLibrary()
@@ -81,8 +89,8 @@ func TestV2LocalOpenKeepsMediaPlatformLazy(t *testing.T) {
 	checkPluginE2E(t, err)
 	checkPluginE2E(t, a.Secrets.Set(config.TMDBAPIKeySecret, []byte("fixture-api-key")))
 	checkPluginE2E(t, a.ensureMediaPlatform())
-	if _, ok := a.Library.Scrapers.Get(library.TMDBID); !ok {
-		t.Fatal("TMDB scraper did not load the keychain credential")
+	if !a.HasTMDB() || !slices.Equal(a.ActiveScraperNames(), []string{"TMDB", "Bangumi", "TVmaze", "Apple TV"}) {
+		t.Fatalf("unexpected provider status with a keychain credential: %v", a.ActiveScraperNames())
 	}
 	if a.Library.Scanner == nil || a.Library.Scrapers == nil || a.Downloads == nil || a.CloudSync == nil || a.VFSGateway != nil {
 		t.Fatal("lazy startup left services missing or opened a gateway without remote media")
@@ -241,6 +249,7 @@ func TestV2InitialScanAndTMDBPendingScrape(t *testing.T) {
 
 	a := newV2App(t, t.TempDir())
 	ctx := t.Context()
+	disableV2BuiltinMetadata(t, a)
 	checkPluginE2E(t, a.Config.Set(config.KeyLibraryAutoScan, false))
 	checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, "ja"))
 	checkPluginE2E(t, a.Config.Set(config.KeyTmdbMirrorURL, tmdb.URL+"/3"))
@@ -344,6 +353,7 @@ func TestV2R2ScanStreamTranscriptDownloadAndProgress(t *testing.T) {
 	}})
 	defer bucket.Close()
 	a := newV2App(t, t.TempDir())
+	disableV2BuiltinMetadata(t, a)
 	configureV2Player(t, a)
 	ctx := t.Context()
 	source := addV2Bucket(t, a, bucket.URL)
@@ -474,6 +484,10 @@ func TestV2ApplicationRestoresPluginHostsBeforePlatform(t *testing.T) {
 	if _, ok := a.Library.Scrapers.Get("fixture.scraper"); !ok {
 		t.Fatal("JS scraper missing from the application registry")
 	}
+	if got := a.ActiveScraperNames(); !slices.Equal(got, []string{"Bangumi", "TVmaze", "Apple TV", "Fixture"}) {
+		t.Fatalf("active scraper names: %v", got)
+	}
+	disableV2BuiltinMetadata(t, a)
 	source, ok := a.VFSRegistry.Get("fixture.source")
 	if !ok {
 		t.Fatal("JS source missing from the application registry")
@@ -555,6 +569,7 @@ func TestV2TwoApplicationCloudSync(t *testing.T) {
 
 func TestV2SettingsLazyMediaInitAndLiveSourceRefresh(t *testing.T) {
 	a := newV2App(t, t.TempDir())
+	disableV2BuiltinMetadata(t, a)
 	a.SettingsWindow = settings.New(settings.SettingsDeps{
 		Config:           a.Config,
 		Secrets:          a.Secrets,
@@ -614,6 +629,7 @@ func TestV2AddLocalWebVideoSourceScansAndScrapesAutomatically(t *testing.T) {
 	a := newV2App(t, t.TempDir())
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
+	disableV2BuiltinMetadata(t, a)
 	checkPluginE2E(t, a.Config.Set(config.KeyLibraryAutoScan, false))
 	checkPluginE2E(t, a.ensureMediaPlatform())
 	if a.HasScrapers() {
@@ -814,6 +830,7 @@ func TestV2OfflineLibraryVisibilityAndDownloadsEnrichment(t *testing.T) {
 	defer bucket.Close()
 
 	a := newV2App(t, t.TempDir())
+	disableV2BuiltinMetadata(t, a)
 	ctx := t.Context()
 	source := addV2Bucket(t, a, bucket.URL)
 	_, err := a.ScanSource(ctx, source.ID)
@@ -896,4 +913,168 @@ func TestV2OfflineLibraryVisibilityAndDownloadsEnrichment(t *testing.T) {
 	if remaining != 0 {
 		t.Fatalf("expected stale samples cleaned, remaining=%d", remaining)
 	}
+}
+
+func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
+	const appleMovie = `{"wrapperType":"track","kind":"feature-movie","trackId":14,"trackName":"Apple Movie",
+		"releaseDate":"2021-01-01","shortDescription":"Apple movie overview","artworkUrl100":"https://images.example/apple/100x100bb.jpg"}`
+	const appleSeries = `{"wrapperType":"collection","collectionId":28,"collectionName":"Lantern, Season 1",
+		"releaseDate":"2023-01-01","longDescription":"Apple series overview","artworkUrl100":"https://images.example/lantern/100x100.jpg"}`
+	const tvmazeSeries = `{"id":25,"name":"Lantern","premiered":"2023-01-01","summary":"<p>TVmaze overview.</p>",
+		"image":{"original":"https://images.example/tvmaze.jpg"},"rating":{"average":8.5},"externals":{"imdb":"tt125"}}`
+	const bangumiMovie = `{"id":71,"name":"パプリカ","name_cn":"红辣椒","date":"2006-11-25","summary":"Bangumi movie overview",
+		"images":{"large":"https://images.example/bangumi.jpg"},"rating":{"score":8.6}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") != "BeePlayer/0.2 (+https://beeplayer.org)" || r.Header.Get("Authorization") != "" ||
+			r.URL.Query().Has("api_key") {
+			t.Errorf("unexpected metadata request: %s %s", r.Method, r.URL)
+		}
+		params := r.URL.Query()
+		switch r.URL.Path {
+		case "/bangumi/v0/search/subjects":
+			var query struct{ Keyword string }
+			if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
+				t.Errorf("Bangumi search body: %v", err)
+			}
+			if query.Keyword == "红辣椒" {
+				io.WriteString(w, `{"data":[`+bangumiMovie+`]}`)
+			} else {
+				io.WriteString(w, `{"data":[]}`)
+			}
+		case "/bangumi/search/subject/Apple Movie", "/bangumi/search/subject/Lantern":
+			io.WriteString(w, `{"list":[]}`)
+		case "/bangumi/v0/subjects/71":
+			io.WriteString(w, bangumiMovie)
+		case "/tvmaze/search/shows":
+			if params.Get("q") != "Lantern" {
+				t.Errorf("TVmaze search query: %v", params)
+			}
+			io.WriteString(w, `[{"show":`+tvmazeSeries+`}]`)
+		case "/tvmaze/shows/25":
+			io.WriteString(w, tvmazeSeries)
+		case "/tvmaze/shows/25/episodes":
+			io.WriteString(w, `[
+				{"season":1,"number":1,"name":"TVmaze premiere","image":{"original":"https://images.example/still.jpg"}},
+				{"season":2,"number":1,"name":"TVmaze second season","runtime":50}]`)
+		case "/itunes/search":
+			switch {
+			case params.Get("term") == "Apple Movie" && params.Get("country") == "us":
+				io.WriteString(w, `{"results":[`+appleMovie+`]}`)
+			case params.Get("term") == "Lantern":
+				io.WriteString(w, `{"results":[`+appleSeries+`]}`)
+			default:
+				io.WriteString(w, `{"results":[]}`)
+			}
+		case "/itunes/lookup":
+			switch {
+			case params.Get("id") == "14" && params.Get("country") == "cn":
+				io.WriteString(w, `{"results":[]}`)
+			case params.Get("id") == "14":
+				io.WriteString(w, `{"results":[`+appleMovie+`]}`)
+			case params.Get("id") == "28" && params.Get("entity") == "":
+				io.WriteString(w, `{"results":[`+appleSeries+`]}`)
+			case params.Get("id") == "28" && params.Get("entity") == "tvEpisode":
+				io.WriteString(w, `{"results":[`+appleSeries+`,{"wrapperType":"track","kind":"tv-episode","trackNumber":1,
+					"trackName":"Apple premiere","longDescription":"Apple episode overview","trackTimeMillis":1440000}]}`)
+			default:
+				t.Errorf("iTunes lookup query: %v", params)
+				http.NotFound(w, r)
+			}
+		default:
+			t.Errorf("unexpected metadata route %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	a := newV2App(t, t.TempDir())
+	ctx := t.Context()
+	checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, "zh-CN"))
+	checkPluginE2E(t, a.ensureMediaPlatform())
+	wantNames := []string{"Bangumi", "TVmaze", "Apple TV"}
+	if a.HasTMDB() || !a.HasScrapers() || !slices.Equal(a.ActiveScraperNames(), wantNames) ||
+		!(welcomeLibrary{welcomeBridge{app: a}}).ScraperStatus().HasMovieSeriesScraper {
+		t.Fatalf("default zero-key scraper status: %v", a.ActiveScraperNames())
+	}
+	for index, key := range []config.Key{config.KeyScraperBangumiEnabled, config.KeyScraperTVmazeEnabled, config.KeyScraperITunesEnabled} {
+		checkPluginE2E(t, a.Config.Set(key, false))
+		want := slices.Delete(slices.Clone(wantNames), index, index+1)
+		if got := a.ActiveScraperNames(); !slices.Equal(got, want) {
+			t.Fatalf("active providers after disabling %s: %v, want %v", key, got, want)
+		}
+		checkPluginE2E(t, a.Config.Set(key, true))
+		if got := a.ActiveScraperNames(); !slices.Equal(got, wantNames) {
+			t.Fatalf("active providers after enabling %s: %v", key, got)
+		}
+	}
+	tvmaze, err := library.NewTVmaze(library.TVmazeOptions{BaseURL: server.URL + "/tvmaze"})
+	checkPluginE2E(t, err)
+	itunes, err := library.NewITunes(library.ITunesOptions{BaseURL: server.URL + "/itunes"})
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.Library.Scrapers.ReplaceProvider(tvmaze))
+	checkPluginE2E(t, a.Library.Scrapers.ReplaceProvider(itunes))
+	checkPluginE2E(t, a.Config.Set(config.KeyBangumiMirrorURL, server.URL+"/bangumi"))
+
+	dir := t.TempDir()
+	const paprikaFile = "红辣椒 (2006).mp4"
+	const appleFile = "Apple Movie (2021).mp4"
+	const firstEpisode = "Lantern (2023)/Season 01/Lantern S01E01.mp4"
+	const secondEpisode = "Lantern (2023)/Season 02/Lantern S02E01.mp4"
+	for _, name := range []string{paprikaFile, appleFile, firstEpisode, secondEpisode} {
+		filename := filepath.Join(dir, filepath.FromSlash(name))
+		checkPluginE2E(t, os.MkdirAll(filepath.Dir(filename), 0700))
+		checkPluginE2E(t, os.WriteFile(filename, pluginE2EWave(), 0600))
+	}
+	source, err := a.AddVFSSource(ctx, welcome.SourceConfig{Kind: welcome.SourceLocal, Name: "Offline Metadata", LocalPath: dir})
+	checkPluginE2E(t, err)
+	_, err = a.ScanSource(ctx, source.ID)
+	checkPluginE2E(t, err)
+
+	itemFor := func(path string) library.MediaItem {
+		t.Helper()
+		file, err := a.LibraryDB.FindMediaFile(ctx, source.ID, path)
+		checkPluginE2E(t, err)
+		item, err := a.LibraryDB.GetMediaItem(ctx, file.ItemID)
+		checkPluginE2E(t, err)
+		if item.ScrapePending() {
+			t.Fatalf("metadata still pending for %s: %+v", path, item)
+		}
+		return item
+	}
+
+	bangumi := itemFor(paprikaFile)
+	if bangumi.Title != "红辣椒" || bangumi.OriginalTitle != "パプリカ" || bangumi.Overview != "Bangumi movie overview" ||
+		bangumi.PosterKey != "https://images.example/bangumi.jpg" || bangumi.Rating != 8.6 {
+		t.Fatalf("Bangumi did not enrich the movie: %+v", bangumi)
+	}
+	apple := itemFor(appleFile)
+	if apple.Overview != "Apple movie overview" || apple.PosterKey != "https://images.example/apple/600x600bb.jpg" {
+		t.Fatalf("Apple TV did not enrich the movie: %+v", apple)
+	}
+	series := itemFor(firstEpisode)
+	if series.Kind != "series" || series.Overview != "TVmaze overview." ||
+		series.PosterKey != "https://images.example/tvmaze.jpg" || series.Rating != 8.5 {
+		t.Fatalf("TVmaze did not enrich the series: %+v", series)
+	}
+	episodes, err := a.LibraryDB.ListEpisodes(ctx, series.ID)
+	checkPluginE2E(t, err)
+	if len(episodes) != 2 || episodes[0].Title != "TVmaze premiere" || episodes[0].Overview != "Apple episode overview" ||
+		episodes[0].RuntimeSec != 1440 || episodes[0].StillKey != "https://images.example/still.jpg" ||
+		episodes[1].Title != "TVmaze second season" || episodes[1].RuntimeSec != 3000 || episodes[1].Overview != "" {
+		t.Fatalf("metadata did not merge by episode and season: %+v", episodes)
+	}
+
+	search := func(wantFirst string) {
+		t.Helper()
+		results, err := a.SearchRematchCandidates(ctx, series.ID, "")
+		checkPluginE2E(t, err)
+		if len(results) != 2 || results[0].ProviderID != wantFirst || results[0].Score != results[1].Score {
+			t.Fatalf("rematch order: %+v", results)
+		}
+	}
+	search(library.TVmazeID)
+	checkPluginE2E(t, a.Config.Set(config.KeyScraperPriority, " itunes , tvmaze "))
+	if got := a.ActiveScraperNames(); !slices.Equal(got, []string{"Apple TV", "TVmaze", "Bangumi"}) {
+		t.Fatalf("active providers after priority change: %v", got)
+	}
+	search(library.ITunesID)
 }

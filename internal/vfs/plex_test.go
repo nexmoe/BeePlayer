@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +91,7 @@ func TestPlexPINServersSectionsVersionsAndPlayback(t *testing.T) {
 	}
 	defer p.Close()
 	root, err := p.List(ctx, "")
-	if err != nil || len(root) != 1 || root[0].Path != "section/2" {
+	if err != nil || len(root) != 1 || root[0].Path != "section/2" || root[0].Meta["library_kind"] != "movie" {
 		t.Fatalf("sections %+v %v", root, err)
 	}
 	rows, err := p.List(ctx, root[0].Path)
@@ -128,5 +129,98 @@ func TestPlexPINServersSectionsVersionsAndPlayback(t *testing.T) {
 	}
 	if err := p.MarkWatched(ctx, "7", false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPlexMarkersAndArtwork(t *testing.T) {
+	const token = "header-token"
+	const episode = `{"ratingKey":"21","title":"Episode","type":"episode","index":3,"parentIndex":2,
+		"summary":"Episode plot","rating":7.1,"audienceRating":8.3,
+		"thumb":"/library/metadata/21/thumb/123?X-Plex-Token=old-token",
+		"art":"/library/metadata/21/art/124",
+		"grandparentThumb":"/library/metadata/20/thumb/125",
+		"grandparentArt":"/library/metadata/20/art/126"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Plex-Token") != token || strings.Contains(r.URL.RawQuery, "token") {
+			t.Error("incorrect upstream authentication")
+		}
+		switch r.URL.Path {
+		case "/library/sections/2/all":
+			fmt.Fprintf(w, `{"MediaContainer":{"Metadata":[%s]}}`, episode)
+		case "/library/metadata/21":
+			if r.URL.Query().Get("includeMarkers") == "1" {
+				fmt.Fprint(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"21","Marker":[
+					{"type":"credits","startTimeOffset":90000,"endTimeOffset":100000,"final":true},
+					{"type":"intro","startTimeOffset":1250,"endTimeOffset":18000},
+					{"type":"commercial","startTimeOffset":45000,"endTimeOffset":46000},
+					{"type":"intro","startTimeOffset":-5,"endTimeOffset":50},
+					{"type":"credits","startTimeOffset":4,"endTimeOffset":3},
+					{"type":"other","startTimeOffset":3,"endTimeOffset":10}]}]}}`)
+			} else {
+				fmt.Fprintf(w, `{"MediaContainer":{"Metadata":[%s]}}`, episode)
+			}
+		case "/library/metadata/21/thumb/123", "/library/metadata/21/art/124",
+			"/library/metadata/20/thumb/125", "/library/metadata/20/art/126":
+			if r.URL.RawQuery != "" {
+				t.Error("artwork URL retained a query")
+			}
+			http.ServeContent(w, r, "art.jpg", time.Time{}, strings.NewReader("image"))
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	p, err := NewPlex(PlexConfig{ID: "source", URL: server.URL, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	ctx := t.Context()
+	entries, err := p.List(ctx, "section/2")
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries %+v, %v", entries, err)
+	}
+	meta := entries[0].Meta
+	if meta["overview"] != "Episode plot" || meta["rating"] != "8.3" || meta["poster_path"] != "21/image/grandparent-thumb" ||
+		meta["backdrop_path"] != "21/image/grandparent-art" || meta["still_path"] != "21/image/thumb" {
+		t.Fatalf("metadata %+v", meta)
+	}
+	// Exercise an artwork lookup before requesting markers so ordinary metadata
+	// is already cached. Markers still need their own query.
+	assertMediaRange(t, p, meta["poster_path"], 1, 3, "mag")
+	segments, err := p.GetMediaSegments(ctx, "21/version/1/Episode.mkv")
+	want := []MediaSegment{{SegmentIntro, 1.25, 18, ""}, {SegmentCommercial, 45, 46, ""}, {SegmentOutro, 90, 100, ""}}
+	if err != nil || !slices.Equal(segments, want) {
+		t.Fatalf("markers %+v, %v, want %+v", segments, err, want)
+	}
+	for _, path := range []string{meta["still_path"], meta["backdrop_path"], "21/image/art"} {
+		stat, err := p.Stat(ctx, path)
+		if err != nil || stat.Size != 5 || stat.MediaKind != "image" {
+			t.Fatalf("image stat %+v, %v", stat, err)
+		}
+		assertMediaRange(t, p, path, 0, -1, "image")
+	}
+}
+
+func TestBestPlexConnectionURL(t *testing.T) {
+	relay := PlexConnection{URI: "https://relay.example:32400", Relay: true}
+	wan := PlexConnection{URI: "https://wan.example:32400"}
+	lanHTTP := PlexConnection{URI: "http://192.168.0.11:32400", Local: true}
+	lanHTTPS := PlexConnection{URI: "https://lan.example:32400", Local: true}
+	invalid := PlexConnection{URI: "https://lan.example/?token=private", Local: true}
+	for _, tc := range []struct {
+		connections []PlexConnection
+		want        string
+	}{
+		{[]PlexConnection{relay, wan, lanHTTP, invalid, lanHTTPS}, lanHTTPS.URI},
+		{[]PlexConnection{relay, wan, lanHTTP, invalid}, lanHTTP.URI},
+		{[]PlexConnection{relay, wan, invalid}, wan.URI},
+		{[]PlexConnection{invalid, relay}, relay.URI},
+		{[]PlexConnection{invalid, {URI: "ftp://example"}}, ""},
+	} {
+		if got := BestPlexConnectionURL(PlexServer{Connections: tc.connections}); got != tc.want {
+			t.Errorf("connection = %q, want %q", got, tc.want)
+		}
 	}
 }

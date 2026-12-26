@@ -1,21 +1,31 @@
 package vfs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/model"
 )
+
+const jellyTicksPerSecond = 10_000_000
+const jellyItemFields = "Path,MediaSources,DateModified,Overview,Chapters"
 
 type JellyfinConfig struct {
 	ID, URL, Token, UserID, DeviceID string
 	Client                           *http.Client
+	MaxBitrateMbps                   int
 }
 
 type Jellyfin struct {
@@ -24,6 +34,7 @@ type Jellyfin struct {
 	http       mediaHTTP
 	items      mediaCache[jellyItem]
 	versions   mediaCache[[]jellySource]
+	maxBitrate int64
 }
 
 func NewJellyfin(cfg JellyfinConfig) (*Jellyfin, error) { return newJellyfin(cfg, SourceJellyfin) }
@@ -40,9 +51,55 @@ func newJellyfin(cfg JellyfinConfig, kind SourceKind) (*Jellyfin, error) {
 	if cfg.DeviceID == "" {
 		cfg.DeviceID = "beeplayer-" + cfg.ID
 	}
-	auth := fmt.Sprintf("MediaBrowser Client=%q, Device=%q, DeviceId=%q, Version=%q", "BeePlayer", "BeePlayer", cfg.DeviceID, "0.2")
-	headers := http.Header{"X-Emby-Authorization": {auth}, "X-Emby-Token": {cfg.Token}}
-	return &Jellyfin{id: cfg.ID, userID: cfg.UserID, kind: kind, http: newMediaHTTP(base, cfg.Client, headers)}, nil
+	headers := jellyHeaders(cfg.DeviceID)
+	headers.Set("X-Emby-Token", cfg.Token)
+	maxBitrate := max(int64(0), min(int64(cfg.MaxBitrateMbps), math.MaxInt64/1_000_000)) * 1_000_000
+	return &Jellyfin{id: cfg.ID, userID: cfg.UserID, kind: kind, http: newMediaHTTP(base, cfg.Client, headers), maxBitrate: maxBitrate}, nil
+}
+
+func jellyHeaders(deviceID string) http.Header {
+	auth := fmt.Sprintf("MediaBrowser Client=%q, Device=%q, DeviceId=%q, Version=%q", "BeePlayer", "BeePlayer", deviceID, "0.2")
+	return http.Header{"X-Emby-Authorization": {auth}}
+}
+
+type JellyfinAuthResult struct {
+	UserID, AccessToken, UserName, ServerID string
+}
+
+func AuthenticateJellyfin(ctx context.Context, kind SourceKind, serverURL, username, password, deviceID string, client *http.Client) (JellyfinAuthResult, error) {
+	if kind != SourceJellyfin && kind != SourceEmby || strings.TrimSpace(username) == "" {
+		return JellyfinAuthResult{}, fs.ErrInvalid
+	}
+	base, err := endpoint(serverURL)
+	if err != nil {
+		return JellyfinAuthResult{}, err
+	}
+	if deviceID == "" {
+		deviceID = "beeplayer"
+	}
+	// A redirect with a replayable request body must stay on the login server.
+	loginClient := httpClient(client, func(req *http.Request, via []*http.Request) error {
+		if !sameOrigin(req.URL, via[0].URL) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	})
+	var result struct {
+		AccessToken, ServerID string
+		User                  struct{ ID, Name, ServerID string }
+	}
+	credentials := struct{ Username, Pw string }{username, password}
+	remote := newMediaHTTP(base, loginClient, jellyHeaders(deviceID))
+	if err := remote.json(ctx, http.MethodPost, "Users/AuthenticateByName", nil, credentials, &result); err != nil {
+		return JellyfinAuthResult{}, err
+	}
+	if !validServerID(result.User.ID) || result.AccessToken == "" {
+		return JellyfinAuthResult{}, errors.New("invalid media server sign-in response")
+	}
+	if result.ServerID == "" {
+		result.ServerID = result.User.ServerID
+	}
+	return JellyfinAuthResult{UserID: result.User.ID, UserName: result.User.Name, AccessToken: result.AccessToken, ServerID: result.ServerID}, nil
 }
 
 func (j *Jellyfin) ID() string       { return j.id }
@@ -59,7 +116,17 @@ type jellyItem struct {
 	IndexNumber, ParentIndexNumber                         *int
 	ProductionYear                                         int
 	SeriesName, SeriesID                                   string
+	Overview, SeriesPrimaryImageTag, ParentBackdropItemId  string
+	CommunityRating                                        float64
+	ImageTags                                              map[string]string
+	BackdropImageTags                                      []string
+	Chapters                                               []jellyChapter
 	MediaSources                                           []jellySource
+}
+
+type jellyChapter struct {
+	StartPositionTicks int64
+	Name, MarkerType   string
 }
 
 type jellySource struct {
@@ -105,6 +172,31 @@ func (j *Jellyfin) itemEntry(item jellyItem) Entry {
 	e.Name = item.Name
 	e.MediaKind = strings.ToLower(item.MediaType)
 	e.Meta = map[string]string{"item_id": item.ID, "type": item.Type, "series_title": item.SeriesName, "series_id": item.SeriesID}
+	if item.Overview != "" {
+		e.Meta["overview"] = item.Overview
+	}
+	if item.CommunityRating > 0 {
+		e.Meta["rating"] = fmt.Sprintf("%.1f", item.CommunityRating)
+	}
+	if item.ImageTags["Primary"] != "" {
+		e.Meta["poster_path"] = item.ID + "/image/primary"
+	}
+	if item.Type == "Episode" {
+		if poster := e.Meta["poster_path"]; poster != "" {
+			e.Meta["still_path"] = poster
+		}
+		if item.SeriesPrimaryImageTag != "" && validServerID(item.SeriesID) {
+			e.Meta["poster_path"] = item.SeriesID + "/image/primary"
+		}
+	}
+	if len(item.BackdropImageTags) > 0 {
+		e.Meta["backdrop_path"] = item.ID + "/image/backdrop"
+	} else if validServerID(item.ParentBackdropItemId) {
+		e.Meta["backdrop_path"] = item.ParentBackdropItemId + "/image/backdrop"
+	}
+	if item.CollectionType != "" || item.Type == "CollectionFolder" {
+		e.Meta["library_kind"], e.Meta["collection_type"] = item.CollectionType, item.CollectionType
+	}
 	if item.IndexNumber != nil {
 		e.Meta["episode"] = strconv.Itoa(*item.IndexNumber)
 	}
@@ -125,8 +217,13 @@ func (j *Jellyfin) List(ctx context.Context, name string) ([]Entry, error) {
 		}
 		out := make([]Entry, 0, len(libraries))
 		for _, lib := range libraries {
-			e := entry(j.ID(), lib.ID, true, 0, time.Time{}, "")
-			e.Name = lib.Name
+			item, ok := j.items.get(lib.ID)
+			if !ok {
+				item = jellyItem{ID: lib.ID, Name: lib.Name, CollectionType: lib.Kind}
+			}
+			e := j.itemEntry(item)
+			e.IsDir = true
+			e.Meta["library_kind"], e.Meta["collection_type"] = lib.Kind, lib.Kind
 			out = append(out, e)
 		}
 		return out, nil
@@ -134,7 +231,7 @@ func (j *Jellyfin) List(ctx context.Context, name string) ([]Entry, error) {
 	if !validServerID(name) {
 		return nil, fs.ErrInvalid
 	}
-	q := url.Values{"ParentId": {name}, "Fields": {"Path,MediaSources,DateModified"}, "Limit": {"200"}, "EnableTotalRecordCount": {"true"}}
+	q := url.Values{"ParentId": {name}, "Fields": {jellyItemFields}, "Limit": {"200"}, "EnableTotalRecordCount": {"true"}}
 	var out []Entry
 	seen := make(map[string]bool)
 	for start := 0; ; {
@@ -171,8 +268,12 @@ func (j *Jellyfin) item(ctx context.Context, id string) (jellyItem, error) {
 	if item, ok := j.items.get(id); ok {
 		return item, nil
 	}
+	return j.fetchItem(ctx, id)
+}
+
+func (j *Jellyfin) fetchItem(ctx context.Context, id string) (jellyItem, error) {
 	var item jellyItem
-	err := j.http.json(ctx, http.MethodGet, "Users/"+j.userID+"/Items/"+id, nil, nil, &item)
+	err := j.http.json(ctx, http.MethodGet, "Users/"+j.userID+"/Items/"+id, url.Values{"Fields": {jellyItemFields}}, nil, &item)
 	if err == nil {
 		if item.ID == "" {
 			item.ID = id
@@ -180,6 +281,96 @@ func (j *Jellyfin) item(ctx context.Context, id string) (jellyItem, error) {
 		j.items.set(id, item)
 	}
 	return item, err
+}
+
+func optionalJellySegments(err error) bool {
+	return err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, remoteHTTPStatus(http.StatusMethodNotAllowed)) ||
+		errors.Is(err, io.EOF)
+}
+
+func (j *Jellyfin) GetMediaSegments(ctx context.Context, itemID string) ([]MediaSegment, error) {
+	id, err := segmentItemID(itemID)
+	if err != nil {
+		return nil, err
+	}
+	var native struct {
+		Items []struct {
+			Type                 string
+			StartTicks, EndTicks int64
+		}
+	}
+	err = j.http.json(ctx, http.MethodGet, "MediaSegments/"+id, nil, nil, &native)
+	if !optionalJellySegments(err) {
+		return nil, err
+	}
+	var segments []MediaSegment
+	for _, item := range native.Items {
+		kind := SegmentKind(strings.ToLower(item.Type))
+		switch kind {
+		case SegmentIntro, SegmentOutro, SegmentRecap, SegmentPreview, SegmentCommercial:
+			segments = append(segments, MediaSegment{Kind: kind, StartSec: jellySeconds(item.StartTicks), EndSec: jellySeconds(item.EndTicks)})
+		}
+	}
+	if segments = normalizeSegments(segments); len(segments) != 0 {
+		return segments, nil
+	}
+
+	var plugin struct {
+		Introduction, Credits struct{ IntroStart, IntroEnd float64 }
+	}
+	err = j.http.json(ctx, http.MethodGet, "Episode/"+id+"/IntroSkipperSegments", nil, nil, &plugin)
+	if !optionalJellySegments(err) {
+		return nil, err
+	}
+	segments = normalizeSegments([]MediaSegment{
+		{Kind: SegmentIntro, StartSec: plugin.Introduction.IntroStart, EndSec: plugin.Introduction.IntroEnd},
+		{Kind: SegmentOutro, StartSec: plugin.Credits.IntroStart, EndSec: plugin.Credits.IntroEnd},
+	})
+	if len(segments) != 0 {
+		return segments, nil
+	}
+
+	item, ok := j.items.get(id)
+	if !ok || item.Chapters == nil {
+		item, err = j.fetchItem(ctx, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return jellyChapterSegments(item), nil
+}
+
+func jellySeconds(ticks int64) float64 { return float64(ticks) / jellyTicksPerSecond }
+
+func jellyChapterSegments(item jellyItem) []MediaSegment {
+	duration := jellySeconds(item.RunTimeTicks)
+	chapters := slices.Clone(item.Chapters)
+	slices.SortStableFunc(chapters, func(a, b jellyChapter) int {
+		return cmp.Compare(a.StartPositionTicks, b.StartPositionTicks)
+	})
+	var segments []MediaSegment
+	var named []model.Chapter
+	introStart := -1.0
+	for _, chapter := range chapters {
+		start := jellySeconds(chapter.StartPositionTicks)
+		switch chapter.MarkerType {
+		case "IntroStart":
+			introStart = start
+		case "IntroEnd":
+			segments = append(segments, MediaSegment{Kind: SegmentIntro, StartSec: introStart, EndSec: start})
+			introStart = -1
+		case "CreditsStart":
+			segments = append(segments, MediaSegment{Kind: SegmentOutro, StartSec: start, EndSec: duration})
+		}
+		named = append(named, model.Chapter{Title: chapter.Name, Time: start})
+	}
+	segments = normalizeSegments(segments)
+	if len(segments) == 0 {
+		for _, segment := range model.ParseChapterSegments(named, duration) {
+			segments = append(segments, MediaSegment{Kind: SegmentKind(segment.Kind), StartSec: segment.Start, EndSec: segment.End, Label: segment.Label})
+		}
+	}
+	return segments
 }
 
 func (j *Jellyfin) getSources(ctx context.Context, id string) ([]jellySource, error) {
@@ -308,6 +499,9 @@ func (j *Jellyfin) target(ctx context.Context, name string) (*url.URL, int64, er
 		return nil, 0, fs.ErrInvalid
 	}
 	id := parts[0]
+	if len(parts) == 3 && parts[1] == "image" {
+		return j.imageTarget(id, parts[2])
+	}
 	version := ""
 	switch len(parts) {
 	case 1:
@@ -338,7 +532,7 @@ func (j *Jellyfin) target(ctx context.Context, name string) (*url.URL, int64, er
 	}
 	// HTTP media sources are what Jellyfin/Emby expose after resolving .strm.
 	// The target may carry its own signed query, but it is never given to callers.
-	if external, err := url.Parse(source.Path); err == nil && external.User == nil && external.Host != "" &&
+	if external, err := url.Parse(source.Path); j.maxBitrate == 0 && err == nil && external.User == nil && external.Host != "" &&
 		(external.Scheme == "http" || external.Scheme == "https") {
 		return external, -1, nil
 	}
@@ -346,6 +540,16 @@ func (j *Jellyfin) target(ctx context.Context, name string) (*url.URL, int64, er
 	route := "Videos/" + id + "/stream"
 	if container != "" {
 		route += "." + container
+	}
+	u := appendURL(j.http.base, route)
+	query := url.Values{"Static": {"true"}, "MediaSourceId": {source.ID}}
+	if j.maxBitrate > 0 {
+		query.Set("Static", "false")
+		query.Set("MaxStreamingBitrate", strconv.FormatInt(j.maxBitrate, 10))
+		query.Set("VideoCodec", "h264,hevc")
+		query.Set("AudioCodec", "aac,ac3,opus")
+		u.RawQuery = query.Encode()
+		return u, -1, nil
 	}
 	if source.DirectStreamUrl != "" && (source.IsRemote || strings.EqualFold(path.Ext(source.Path), ".strm")) {
 		if direct, err := url.Parse(source.DirectStreamUrl); err == nil && direct.User == nil {
@@ -360,9 +564,25 @@ func (j *Jellyfin) target(ctx context.Context, name string) (*url.URL, int64, er
 			}
 		}
 	}
-	u := appendURL(j.http.base, route)
-	u.RawQuery = url.Values{"Static": {"true"}, "MediaSourceId": {source.ID}}.Encode()
+	u.RawQuery = query.Encode()
 	return u, source.Size, nil
+}
+
+func (j *Jellyfin) imageTarget(id, image string) (*url.URL, int64, error) {
+	var kind, width string
+	switch image {
+	case "primary":
+		kind, width = "Primary", "960"
+	case "backdrop":
+		kind, width = "Backdrop/0", "1280"
+	case "thumb":
+		kind, width = "Thumb", "960"
+	default:
+		return nil, 0, fs.ErrInvalid
+	}
+	u := appendURL(j.http.base, "Items/"+id+"/Images/"+kind)
+	u.RawQuery = url.Values{"maxWidth": {width}, "quality": {"90"}}.Encode()
+	return u, -1, nil
 }
 
 func (j *Jellyfin) Stat(ctx context.Context, name string) (Entry, error) {
@@ -389,7 +609,13 @@ func (j *Jellyfin) Stat(ctx context.Context, name string) (Entry, error) {
 	if err == nil && item != nil {
 		e.Name = mediaFilename(item.Name, strings.TrimPrefix(path.Ext(target.Path), "."))
 		e.MediaKind = strings.ToLower(item.MediaType)
-		e.Meta = map[string]string{"item_id": item.ID}
+		e.Meta = j.itemEntry(*item).Meta
+	}
+	if err == nil {
+		parts, _ := splitMediaPath(name)
+		if len(parts) == 3 && parts[1] == "image" {
+			e.MediaKind = "image"
+		}
 	}
 	return e, err
 }
@@ -407,15 +633,18 @@ func (j *Jellyfin) ReportProgress(ctx context.Context, id string, pos, duration 
 	if err != nil || len(parts) == 0 || !validServerID(parts[0]) {
 		return fs.ErrInvalid
 	}
-	ticks, err := mediaTime(pos, 10_000_000)
+	ticks, err := mediaTime(pos, jellyTicksPerSecond)
 	if err != nil {
 		return err
 	}
-	total, err := mediaTime(duration, 10_000_000)
+	total, err := mediaTime(duration, jellyTicksPerSecond)
 	if err != nil {
 		return err
 	}
 	body := map[string]any{"ItemId": parts[0], "PositionTicks": ticks, "RunTimeTicks": total, "IsPaused": paused, "CanSeek": true, "PlayMethod": "DirectPlay"}
+	if j.maxBitrate > 0 {
+		body["PlayMethod"] = "Transcode"
+	}
 	if len(parts) == 4 && parts[1] == "version" && validServerID(parts[2]) {
 		body["MediaSourceId"] = parts[2]
 	}
@@ -434,4 +663,7 @@ func (j *Jellyfin) MarkWatched(ctx context.Context, id string, watched bool) err
 	return j.http.json(ctx, method, "Users/"+j.userID+"/PlayedItems/"+parts[0], nil, nil, nil)
 }
 
-var _ MediaServerProvider = (*Jellyfin)(nil)
+var (
+	_ MediaServerProvider = (*Jellyfin)(nil)
+	_ SegmentProvider     = (*Jellyfin)(nil)
+)

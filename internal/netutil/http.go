@@ -44,9 +44,15 @@ type proxyTransport struct {
 
 var defaultTransport = http.DefaultTransport.(*http.Transport)
 
-func NewTransport() http.RoundTripper {
+// DirectTransport creates an HTTP transport that bypasses proxy settings.
+func DirectTransport() *http.Transport {
 	base := defaultTransport.Clone()
 	base.Proxy = nil
+	return base
+}
+
+func NewTransport() http.RoundTripper {
+	base := DirectTransport()
 	ipv4 := base.Clone()
 	ipv4.Proxy = nil
 	dialer := DirectDialer()

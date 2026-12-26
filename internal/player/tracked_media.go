@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 type TrackedSubtitle struct {
@@ -19,8 +20,11 @@ type TrackedMedia struct {
 	OfflineCopy bool
 	Resume      float64
 	Subtitles   []TrackedSubtitle
-	Progress    func(TrackedProgress)
-	Release     func()
+	Segments    []model.MediaSegment
+	// LoadSegments runs once in the background after the file has loaded.
+	LoadSegments func() []model.MediaSegment
+	Progress     func(TrackedProgress)
+	Release      func()
 }
 
 type TrackedProgress struct {

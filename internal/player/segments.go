@@ -1,0 +1,184 @@
+package player
+
+import (
+	"cmp"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/model"
+)
+
+type segmentKey struct {
+	kind       model.SegmentKind
+	start, end float64
+}
+
+type segmentPlayback struct {
+	generation uint64
+	url        string
+}
+
+func (p segmentPlayback) matches(s *Snapshot) bool {
+	return p.generation == s.PlaybackGeneration && p.url == s.CurrentURL && segmentPlaybackReady(s)
+}
+
+func segmentPlaybackReady(s *Snapshot) bool {
+	return s.State == model.StatePlaying || s.State == model.StatePaused
+}
+
+func normalizePlaybackSegments(segments []model.MediaSegment) []model.MediaSegment {
+	segments = slices.DeleteFunc(slices.Clone(segments), func(seg model.MediaSegment) bool {
+		return !(seg.Start >= 0 && seg.End > seg.Start) || math.IsInf(seg.End, 0)
+	})
+	slices.SortStableFunc(segments, func(a, b model.MediaSegment) int { return cmp.Compare(a.Start, b.Start) })
+	return segments
+}
+
+func resetSegments(s *Snapshot) {
+	s.Segments, s.ActiveSegment, s.handledSegments = nil, nil, nil
+	s.explicitSegments, s.segmentsPending = false, false
+}
+
+func setSegments(s *Snapshot, segments []model.MediaSegment) {
+	s.explicitSegments = len(segments) != 0
+	s.segmentsPending = false
+	s.Segments = segments
+	deriveChapterSegments(s)
+}
+
+func deriveChapterSegments(s *Snapshot) {
+	if !s.explicitSegments && !s.segmentsPending {
+		s.Segments = model.ParseChapterSegments(s.Chapters, s.Duration)
+	}
+}
+
+// SetMediaSegments sets explicit markers for the current file. An empty slice
+// lets the player infer segments from chapters.
+func (c *Core) SetMediaSegments(segments []model.MediaSegment) {
+	c.setMediaSegments(segments, nil)
+}
+
+func (c *Core) setMediaSegments(segments []model.MediaSegment, playback *segmentPlayback) {
+	segments = normalizePlaybackSegments(segments)
+	var skip *seekRequest
+	c.Info.Update(func(s *Snapshot) {
+		if !segmentPlaybackReady(s) || playback != nil && !playback.matches(s) {
+			return
+		}
+		if playback != nil && len(segments) == 0 && s.explicitSegments {
+			return
+		}
+		setSegments(s, segments)
+		skip = c.refreshActiveSegment(s)
+	})
+	c.queueAutomaticSegmentSkip(skip)
+}
+
+func (c *Core) loadMediaSegments(media *TrackedMedia, playback segmentPlayback) {
+	if media == nil || media.LoadSegments == nil {
+		return
+	}
+	go func() {
+		c.setMediaSegments(media.LoadSegments(), &playback)
+	}()
+}
+
+func (c *Core) segmentMode(kind model.SegmentKind) string {
+	switch kind {
+	case model.SegmentIntro:
+		return c.deps.Config.String(config.KeySkipIntroMode)
+	case model.SegmentOutro:
+		return c.deps.Config.String(config.KeySkipOutroMode)
+	default:
+		return "button"
+	}
+}
+
+func segmentContains(seg model.MediaSegment, pos float64) bool {
+	return seg.Start <= pos && pos < seg.End-0.25
+}
+
+func keyForSegment(seg model.MediaSegment) segmentKey {
+	return segmentKey{kind: seg.Kind, start: seg.Start, end: seg.End}
+}
+
+// refreshActiveSegment runs with the PlaybackInfo lock held.
+func (c *Core) refreshActiveSegment(s *Snapshot) *seekRequest {
+	if segmentPlaybackReady(s) && !s.segmentsPending {
+		for _, seg := range s.Segments {
+			if !segmentContains(seg, s.Position) || slices.Contains(s.handledSegments, keyForSegment(seg)) {
+				continue
+			}
+			switch c.segmentMode(seg.Kind) {
+			case "off":
+				continue
+			case "auto":
+				if c.MPV != nil {
+					request := takeSegment(s, seg)
+					if seg.Kind == model.SegmentIntro {
+						request.notice = "Skipped Intro"
+					} else {
+						request.notice = "Skipped Outro"
+					}
+					return &request
+				}
+			}
+			if s.ActiveSegment == nil || *s.ActiveSegment != seg {
+				s.ActiveSegment = &seg
+			}
+			return nil
+		}
+	}
+	s.ActiveSegment = nil
+	return nil
+}
+
+func takeSegment(s *Snapshot, seg model.MediaSegment) seekRequest {
+	s.handledSegments = append(s.handledSegments, keyForSegment(seg))
+	s.ActiveSegment = nil
+	return seekRequest{
+		seconds: seg.End, mode: "absolute+exact",
+		playback: &segmentPlayback{generation: s.PlaybackGeneration, url: s.CurrentURL},
+	}
+}
+
+func (c *Core) updatePosition(pos float64) {
+	var skip *seekRequest
+	c.Info.updatePositionAndSegments(pos, time.Now(), func(s *Snapshot) {
+		skip = c.refreshActiveSegment(s)
+	})
+	c.queueAutomaticSegmentSkip(skip)
+}
+
+func (c *Core) queueAutomaticSegmentSkip(skip *seekRequest) {
+	if skip != nil {
+		_ = c.enqueueSeek(*skip)
+	}
+}
+
+// SkipActiveSegment seeks past the active segment and suppresses it on revisits.
+func (c *Core) SkipActiveSegment() bool {
+	if c.MPV == nil {
+		return false
+	}
+	var skip *seekRequest
+	c.Info.Update(func(s *Snapshot) {
+		if segmentPlaybackReady(s) && s.ActiveSegment != nil {
+			request := takeSegment(s, *s.ActiveSegment)
+			skip = &request
+		}
+	})
+	return skip != nil && c.enqueueSeek(*skip) == nil
+}
+
+// DismissActiveSegment suppresses the current marker for this file.
+func (c *Core) DismissActiveSegment() {
+	c.Info.Update(func(s *Snapshot) {
+		if s.ActiveSegment != nil {
+			s.handledSegments = append(s.handledSegments, keyForSegment(*s.ActiveSegment))
+			s.ActiveSegment = nil
+		}
+	})
+}

@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -135,6 +137,23 @@ func splitMediaPath(name string) ([]string, error) {
 		return nil, nil
 	}
 	return strings.Split(clean, "/"), nil
+}
+
+func segmentItemID(name string) (string, error) {
+	parts, err := splitMediaPath(name)
+	if err != nil || len(parts) == 0 || !validServerID(parts[0]) ||
+		len(parts) > 1 && parts[1] != "version" {
+		return "", fs.ErrInvalid
+	}
+	return parts[0], nil
+}
+
+func normalizeSegments(segments []MediaSegment) []MediaSegment {
+	segments = slices.DeleteFunc(segments, func(s MediaSegment) bool {
+		return !(s.StartSec >= 0 && s.EndSec > s.StartSec) || math.IsInf(s.EndSec, 0)
+	})
+	slices.SortStableFunc(segments, func(a, b MediaSegment) int { return cmp.Compare(a.StartSec, b.StartSec) })
+	return segments
 }
 
 func mediaTime(seconds float64, units int64) (int64, error) {

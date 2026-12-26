@@ -37,7 +37,9 @@ type mediaPlatform struct {
 	sources         vfs.Registry
 	scrapers        library.ScraperRegistry
 	tmdbMu          sync.Mutex
+	builtinMu       sync.Mutex
 	sourceMu        sync.Mutex
+	syncDeviceMu    sync.Mutex
 	liveSources     map[string]library.Source
 	activity        chan struct{}
 	sourceErrors    map[string]error
@@ -177,6 +179,7 @@ func (a *Application) openMediaPlatform() (err error) {
 	a.VFSRegistry, a.LibraryDB, a.ExtMan, a.Downloads = &m.sources, db, manager, downloads
 	a.Library = library.NewService(db, a.VFSRegistry, &m.scrapers, artwork, library.ScrapeQueueOptions{
 		LanguageFunc: a.scrapeLanguage,
+		PriorityFunc: a.scraperPriority,
 	})
 	a.Library.Scanner.Probe = a.probeLibraryMedia
 	a.DownloadResolver = &download.Resolver{DB: db}
@@ -186,6 +189,19 @@ func (a *Application) openMediaPlatform() (err error) {
 	}
 	m.settingsOff = append(m.settingsOff, mygo.App.OnLocaleChanged(func(string) { a.configureTMDB() }))
 	a.configureTMDB()
+	for _, key := range []config.Key{
+		config.KeyScraperBangumiEnabled, config.KeyScraperTVmazeEnabled, config.KeyScraperITunesEnabled,
+		config.KeyBangumiMirrorURL, config.KeyScraperPriority,
+	} {
+		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(changed config.Key, _ any) {
+			// The queue reads priority directly from the current preferences.
+			if changed != config.KeyScraperPriority {
+				a.configureBuiltinScrapers(changed)
+			}
+			m.changes.notify()
+		}))
+	}
+	a.configureBuiltinScrapers()
 	for _, key := range []config.Key{config.KeyDownloadConcurrency, config.KeyDownloadSpeedLimitKB, config.KeyDownloadPauseDuringPlayback} {
 		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(config.Key, any) {
 			downloads.SetLimits(a.Config.Int(config.KeyDownloadConcurrency), a.downloadRate())
@@ -213,6 +229,46 @@ func (a *Application) effectiveLocale() string {
 
 func (a *Application) scrapeLanguage() string {
 	return library.TMDBLanguage(a.effectiveLocale())
+}
+
+func (a *Application) scraperPriority() []string {
+	return strings.Split(a.Config.String(config.KeyScraperPriority), ",")
+}
+
+func (a *Application) configureBuiltinScrapers(changed ...config.Key) {
+	m := &a.media
+	m.builtinMu.Lock()
+	defer m.builtinMu.Unlock()
+	for _, builtin := range []struct {
+		id          string
+		enabled     config.Key
+		mirror      config.Key
+		newProvider func() (library.ScraperProvider, error)
+	}{
+		{library.BangumiID, config.KeyScraperBangumiEnabled, config.KeyBangumiMirrorURL, func() (library.ScraperProvider, error) {
+			return library.NewBangumi(library.BangumiOptions{BaseURL: a.Config.String(config.KeyBangumiMirrorURL)})
+		}},
+		{library.TVmazeID, config.KeyScraperTVmazeEnabled, "", func() (library.ScraperProvider, error) {
+			return library.NewTVmaze(library.TVmazeOptions{})
+		}},
+		{library.ITunesID, config.KeyScraperITunesEnabled, "", func() (library.ScraperProvider, error) {
+			return library.NewITunes(library.ITunesOptions{})
+		}},
+	} {
+		if len(changed) > 0 && !slices.Contains(changed, builtin.enabled) && !slices.Contains(changed, builtin.mirror) {
+			continue
+		}
+		if !a.Config.Bool(builtin.enabled) {
+			_ = m.scrapers.UnregisterProvider(builtin.id)
+			continue
+		}
+		provider, err := builtin.newProvider()
+		if err != nil {
+			mediaWarning("configure "+builtin.id, err)
+			continue
+		}
+		mediaWarning("register "+builtin.id, m.scrapers.ReplaceProvider(provider))
+	}
 }
 
 func (a *Application) configureTMDB() bool {
@@ -310,16 +366,29 @@ func (a *Application) TestTMDBKey(ctx context.Context, rawKey, mirrorURL string)
 }
 
 func (a *Application) HasScrapers() bool {
+	return len(a.ActiveScraperNames()) > 0
+}
+
+func (a *Application) HasTMDB() bool {
 	if a.ensureMediaPlatform() != nil {
 		return false
 	}
-	for _, scraper := range a.media.scrapers.List() {
+	_, ok := a.media.scrapers.Get(library.TMDBID)
+	return ok
+}
+
+func (a *Application) ActiveScraperNames() []string {
+	if a.ensureMediaPlatform() != nil {
+		return nil
+	}
+	var names []string
+	for _, scraper := range a.Library.ScrapeQueue.OrderedProviders() {
 		kinds := scraper.Kinds()
 		if slices.Contains(kinds, "movie") || slices.Contains(kinds, "series") {
-			return true
+			names = append(names, scraper.Name())
 		}
 	}
-	return false
+	return names
 }
 
 func (a *Application) SearchRematchCandidates(ctx context.Context, itemID, query string) ([]library.RematchCandidate, error) {
@@ -544,6 +613,8 @@ func (a *Application) syncCloud(ctx context.Context) error {
 }
 
 func (a *Application) syncDeviceID() (string, error) {
+	a.media.syncDeviceMu.Lock()
+	defer a.media.syncDeviceMu.Unlock()
 	name := filepath.Join(a.dataDir, "sync-device")
 	data, err := os.ReadFile(name)
 	if err == nil {

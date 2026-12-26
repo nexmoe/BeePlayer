@@ -85,7 +85,7 @@ func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 		Actions: welcome.WelcomeActions{
 			OpenFileDialog: a.Actions.OpenFileDialog, OpenURLWindow: a.Actions.OpenURLWindow, OpenSettingsWindow: a.Actions.OpenSettingsWindow,
 			OpenExternalURL: a.openExternalURL,
-			PlayFiles: func(paths []string) { a.openFiles(paths, false) }, PlayURL: a.playWelcomeURL,
+			PlayFiles:       func(paths []string) { a.openFiles(paths, false) }, PlayURL: a.playWelcomeURL,
 			RevealFile: func(name string) { _ = a.Extras.OpenInFileManager(name) },
 			ChooseFolder: func() (string, bool) {
 				items, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Directory: true})
@@ -638,20 +638,14 @@ func (b welcomeLibrary) Rematch(id, query string) error {
 		return err
 	}
 	b.app.mediaBackground(func(ctx context.Context) {
-		for _, provider := range b.app.Library.Scrapers.List() {
-			if !slices.Contains(provider.Kinds(), row.Kind) {
-				continue
-			}
-			candidates, err := provider.Search(ctx, library.ScrapeQuery{Kind: row.Kind, Title: firstNonempty(query, row.Title)})
-			if err != nil || len(candidates) == 0 {
-				mediaWarning("search metadata for rematch", err)
-				continue
-			}
-			err = b.app.Library.Rematch(ctx, id, provider.ID(), candidates[0].ExternalID, row.ScrapeLocked)
-			mediaWarning("rematch media", err)
-			b.app.media.changes.notify()
+		candidates, err := b.app.Library.SearchMetadata(ctx, id, query)
+		if err != nil || len(candidates) == 0 {
+			mediaWarning("search metadata for rematch", err)
 			return
 		}
+		best := candidates[0]
+		mediaWarning("rematch media", b.app.Library.Rematch(ctx, id, best.ProviderID, best.ExternalID, row.ScrapeLocked))
+		b.app.media.changes.notify()
 	})
 	return nil
 }

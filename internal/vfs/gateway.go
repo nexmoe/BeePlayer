@@ -181,7 +181,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) serveUnknown(w http.ResponseWriter, r *http.Request, s *gatewayStream) {
-	if r.Header.Get("Range") != "" {
+	if requested := r.Header.Get("Range"); requested != "" && requested != "bytes=0-" {
 		http.Error(w, "remote media length unavailable", http.StatusRequestedRangeNotSatisfiable)
 		return
 	}

@@ -5,12 +5,15 @@ import (
 	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 type seekRequest struct {
-	seconds float64
-	mode    string
-	pause   *bool
+	seconds  float64
+	mode     string
+	pause    *bool
+	playback *segmentPlayback
+	notice   string
 }
 
 // enqueueSeek keeps UI input independent of libmpv's dispatch lock. Consecutive
@@ -21,14 +24,22 @@ func (c *Core) enqueueSeek(req seekRequest) error {
 		c.seekMu.Unlock()
 		return errors.New("player is shutting down")
 	}
+	var notify func()
+	if req.playback != nil {
+		notify = c.Info.beginSeek(req.seconds, req.playback)
+		if notify == nil {
+			c.seekMu.Unlock()
+			return errors.New("playback changed before segment seek")
+		}
+	}
 	if c.seekWake == nil {
 		c.seekWake = make(chan struct{}, 1)
 		go c.runSeekWorker(c.seekWake)
 	}
-	if len(c.seekPending) > 0 && req.pause == nil {
+	if len(c.seekPending) > 0 && req.pause == nil && req.playback == nil {
 		last := len(c.seekPending) - 1
 		old := c.seekPending[last]
-		if old.pause == nil {
+		if old.pause == nil && old.playback == nil {
 			if strings.HasPrefix(req.mode, "relative") {
 				req.seconds += old.seconds
 				if strings.HasPrefix(old.mode, "absolute") {
@@ -43,10 +54,9 @@ func (c *Core) enqueueSeek(req seekRequest) error {
 		c.seekPending = append(c.seekPending, req)
 	}
 
-	var notify func()
-	if req.pause == nil && strings.HasPrefix(req.mode, "absolute") {
-		notify = c.Info.beginSeek(req.seconds)
-	} else if req.pause == nil {
+	if req.pause == nil && req.playback == nil && strings.HasPrefix(req.mode, "absolute") {
+		notify = c.Info.beginSeek(req.seconds, nil)
+	} else if req.pause == nil && req.playback == nil {
 		c.Info.clearPendingSeek()
 	}
 	select {
@@ -82,7 +92,9 @@ func (c *Core) runSeekWorker(wake <-chan struct{}) {
 		}
 		if req != nil {
 			var err error
-			if req.pause != nil {
+			if req.playback != nil {
+				err = c.runSegmentSeek(*req)
+			} else if req.pause != nil {
 				v := "no"
 				if *req.pause {
 					v = "yes"
@@ -96,6 +108,21 @@ func (c *Core) runSeekWorker(wake <-chan struct{}) {
 			}
 		}
 	}
+}
+
+func (c *Core) runSegmentSeek(req seekRequest) error {
+	c.behavior.openMu.Lock()
+	snapshot := c.Info.Snapshot()
+	if !req.playback.matches(&snapshot) {
+		c.behavior.openMu.Unlock()
+		return nil
+	}
+	err := c.MPV.Command("seek", number(req.seconds), req.mode)
+	c.behavior.openMu.Unlock()
+	if err == nil && req.notice != "" {
+		c.osd(model.OSDCustom, req.notice)
+	}
+	return err
 }
 func (c *Core) stopSeekWorker() {
 	c.seekMu.Lock()

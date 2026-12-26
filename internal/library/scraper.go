@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -144,6 +145,10 @@ type ScrapeQueueOptions struct {
 	Language string
 	// LanguageFunc overrides Language and may be called by concurrent requests.
 	LanguageFunc func() string
+	// Priority orders providers after TMDB. Unlisted providers use the default order.
+	Priority []string
+	// PriorityFunc overrides Priority and may be called by concurrent requests.
+	PriorityFunc func() []string
 }
 
 type ScrapeQueue struct {
@@ -167,7 +172,46 @@ func NewScrapeQueue(db *DB, registry *ScraperRegistry, options ScrapeQueueOption
 	if options.Interval == 0 {
 		options.Interval = 250 * time.Millisecond
 	}
+	options.Priority = slices.Clone(options.Priority)
 	return &ScrapeQueue{db: db, registry: registry, options: options, slots: make(chan struct{}, options.Workers), gates: make(map[string]*rateGate)}
+}
+
+// OrderedProviders returns the active providers in the order used for scraping.
+func (q *ScrapeQueue) OrderedProviders() []ScraperProvider {
+	providers, _ := q.orderedProviders()
+	return providers
+}
+
+func (q *ScrapeQueue) orderedProviders() ([]ScraperProvider, map[string]int) {
+	priority := q.options.Priority
+	if q.options.PriorityFunc != nil {
+		priority = q.options.PriorityFunc()
+	}
+	providers := q.registry.List()
+	registered := make(map[string]ScraperProvider, len(providers))
+	for _, provider := range providers {
+		registered[provider.ID()] = provider
+	}
+	ordered := make([]ScraperProvider, 0, len(providers))
+	ranks := make(map[string]int, len(providers))
+	appendProvider := func(id string) {
+		if provider, ok := registered[id]; ok {
+			ranks[id] = len(ordered)
+			ordered = append(ordered, provider)
+			delete(registered, id)
+		}
+	}
+	appendProvider(TMDBID)
+	for _, id := range priority {
+		appendProvider(strings.TrimSpace(id))
+	}
+	for _, id := range []string{BangumiID, TVmazeID, ITunesID} {
+		appendProvider(id)
+	}
+	for _, provider := range providers {
+		appendProvider(provider.ID())
+	}
+	return ordered, ranks
 }
 
 func (q *ScrapeQueue) language() string {
@@ -276,14 +320,21 @@ func (q *ScrapeQueue) withSlot(ctx context.Context, run func() error) error {
 
 func candidateScore(query ScrapeQuery, candidate ScrapeCandidate) int {
 	want := normalizedText(query.Title, false)
+	wantCJK := hasCJK(want)
+	wantCompact := strings.ReplaceAll(want, " ", "")
 	best := 0
 	for _, title := range []string{candidate.Title, candidate.OriginalTitle} {
 		got := normalizedText(title, false)
+		gotCJK := hasCJK(got)
+		gotCompact := strings.ReplaceAll(got, " ", "")
 		switch {
 		case got == "" || want == "":
-		case got == want:
+		case got == want || wantCJK && gotCompact == wantCompact:
 			best = max(best, 100)
 		case strings.HasPrefix(got, want+" ") || strings.HasPrefix(want, got+" "):
+			best = max(best, 72)
+		case wantCJK && strings.HasPrefix(gotCompact, wantCompact) ||
+			gotCJK && strings.HasPrefix(wantCompact, gotCompact):
 			best = max(best, 72)
 		case oneEdit(want, got):
 			best = max(best, 75)
@@ -299,6 +350,12 @@ func candidateScore(query ScrapeQuery, candidate ScrapeCandidate) int {
 	return best
 }
 
+func hasCJK(text string) bool {
+	return strings.ContainsFunc(text, func(r rune) bool {
+		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+	})
+}
+
 func (q *ScrapeQueue) SearchCandidates(ctx context.Context, kind, query string, year int) ([]RematchCandidate, error) {
 	if q == nil || q.registry == nil {
 		return nil, ErrNoScrapers
@@ -307,7 +364,8 @@ func (q *ScrapeQueue) SearchCandidates(ctx context.Context, kind, query string, 
 	var candidates []RematchCandidate
 	var failures []error
 	succeeded := false
-	for _, provider := range q.registry.List() {
+	providers, ranks := q.orderedProviders()
+	for _, provider := range providers {
 		if !slices.Contains(provider.Kinds(), kind) {
 			continue
 		}
@@ -342,7 +400,7 @@ func (q *ScrapeQueue) SearchCandidates(ctx context.Context, kind, query string, 
 		return nil, errors.Join(failures...)
 	}
 	slices.SortStableFunc(candidates, func(a, b RematchCandidate) int {
-		return cmp.Or(cmp.Compare(b.Score, a.Score), strings.Compare(a.ProviderID, b.ProviderID),
+		return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(ranks[a.ProviderID], ranks[b.ProviderID]),
 			strings.Compare(a.ExternalID, b.ExternalID))
 	})
 	return candidates, nil
@@ -363,7 +421,8 @@ func (q *ScrapeQueue) scrape(ctx context.Context, item MediaItem) error {
 	var matches []scrapeMatch
 	var providerErr error
 	supported := false
-	for _, p := range q.registry.List() {
+	providers, ranks := q.orderedProviders()
+	for _, p := range providers {
 		if !slices.Contains(p.Kinds(), item.Kind) {
 			continue
 		}
@@ -408,7 +467,9 @@ func (q *ScrapeQueue) scrape(ctx context.Context, item MediaItem) error {
 			WHERE id=? AND updated_at=? AND scrape_locked=0`, item.ID, timeValue(item.UpdatedAt))
 		return err
 	}
-	slices.SortStableFunc(matches, func(a, b scrapeMatch) int { return b.score - a.score })
+	slices.SortStableFunc(matches, func(a, b scrapeMatch) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(ranks[a.provider.ID()], ranks[b.provider.ID()]))
+	})
 	return errors.Join(q.save(ctx, item, matches, false, false, providerErr != nil), providerErr)
 }
 

@@ -50,6 +50,8 @@ type Snapshot struct {
 	Playlist                                                []model.PlaylistItem
 	CurrentPlaylistIndex                                    int
 	Chapters                                                []model.Chapter
+	Segments                                                []model.MediaSegment
+	ActiveSegment                                           *model.MediaSegment
 	CurrentChapterIndex                                     int
 	AudioDevices                                            []model.AudioDevice
 	CurrentAudioDevice                                      string
@@ -69,6 +71,9 @@ type Snapshot struct {
 	FileSize, VideoBitrate, AudioBitrate                    int64
 	SampleRate                                              int
 	Channels, WatchLaterHash                                string
+	explicitSegments                                        bool
+	segmentsPending                                         bool
+	handledSegments                                         []segmentKey
 }
 
 // PlaybackInfo serializes updates and delivers callbacks without holding its lock.
@@ -92,11 +97,15 @@ type optimisticSeek struct {
 
 // beginSeek updates the observable position while the seek is enqueued.
 // Notifications run after the caller releases its queue lock.
-func (p *PlaybackInfo) beginSeek(target float64) func() {
+func (p *PlaybackInfo) beginSeek(target float64, playback *segmentPlayback) func() {
 	if math.IsNaN(target) || math.IsInf(target, 0) {
 		return func() {}
 	}
 	p.mu.Lock()
+	if playback != nil && !playback.matches(&p.state) {
+		p.mu.Unlock()
+		return nil
+	}
 	target = math.Max(0, target)
 	if p.state.Duration > 0 {
 		target = math.Min(target, p.state.Duration)
@@ -115,6 +124,9 @@ func (p *PlaybackInfo) beginSeek(target float64) func() {
 	})
 	p.state.Position = target
 	p.state.Remaining = math.Max(0, p.state.Duration-target)
+	if active := p.state.ActiveSegment; active != nil && !segmentContains(*active, target) {
+		p.state.ActiveSegment = nil
+	}
 	callbacks := make([]func(), 0, len(p.listeners))
 	for _, f := range p.listeners {
 		callbacks = append(callbacks, f)
@@ -137,6 +149,10 @@ func (p *PlaybackInfo) clearPendingSeek() {
 }
 
 func (p *PlaybackInfo) updatePosition(pos float64, now time.Time) {
+	p.updatePositionAndSegments(pos, now, nil)
+}
+
+func (p *PlaybackInfo) updatePositionAndSegments(pos float64, now time.Time, segments func(*Snapshot)) {
 	if math.IsNaN(pos) || math.IsInf(pos, 0) {
 		return
 	}
@@ -151,11 +167,20 @@ func (p *PlaybackInfo) updatePosition(pos float64, now time.Time) {
 		}
 		p.pendingSeek = nil
 	}
-	if math.Abs(pos-p.state.Position) < 0.1 {
+	previous := p.state.Position
+	moved := math.Abs(pos-previous) >= 0.1
+	if moved || segments != nil {
+		p.state.Position = pos
+	}
+	active := p.state.ActiveSegment
+	if segments != nil {
+		segments(&p.state)
+	}
+	if !moved && active == p.state.ActiveSegment {
+		p.state.Position = previous
 		p.mu.Unlock()
 		return
 	}
-	p.state.Position = pos
 	p.state.Remaining = math.Max(0, p.state.Duration-pos)
 	callbacks := make([]func(), 0, len(p.listeners))
 	for _, f := range p.listeners {
@@ -194,6 +219,12 @@ func cloneSnapshot(s Snapshot) Snapshot {
 	s.SecondSubTracks = slices.Clone(s.SecondSubTracks)
 	s.Playlist = slices.Clone(s.Playlist)
 	s.Chapters = slices.Clone(s.Chapters)
+	s.Segments = slices.Clone(s.Segments)
+	s.handledSegments = slices.Clone(s.handledSegments)
+	if s.ActiveSegment != nil {
+		segment := *s.ActiveSegment
+		s.ActiveSegment = &segment
+	}
 	s.AudioDevices = slices.Clone(s.AudioDevices)
 	s.VideoFilters = cloneFilters(s.VideoFilters)
 	s.AudioFilters = cloneFilters(s.AudioFilters)

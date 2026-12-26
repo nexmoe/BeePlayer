@@ -1,12 +1,19 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,5 +181,154 @@ func TestParseMediaFilenames(t *testing.T) {
 		if got := ParseFilename(test.path); got != test.want {
 			t.Errorf("%s: %+v, want %+v", test.path, got, test.want)
 		}
+	}
+}
+
+func TestScanMediaServerVersionsAndArtwork(t *testing.T) {
+	ctx := t.Context()
+	var art bytes.Buffer
+	if err := png.Encode(&art, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	var movieMulti atomic.Bool
+	var episodeSingle atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != "test-token" {
+			t.Error("missing server authentication")
+		}
+		switch r.URL.Path {
+		case "/Users/user/Views":
+			fmt.Fprint(w, `{"Items":[{"Id":"library","Name":"Library","IsFolder":true,"CollectionType":"mixed"}]}`)
+		case "/Users/user/Items":
+			switch r.URL.Query().Get("ParentId") {
+			case "library":
+				fmt.Fprint(w, `{"Items":[
+					{"Id":"movie","Name":"A Film","Type":"Movie","MediaType":"Video","Overview":"Film plot","CommunityRating":8.4,"ImageTags":{"Primary":"film"},"BackdropImageTags":["film"]},
+					{"Id":"show","Name":"A Show","Type":"Series","Overview":"Series plot","CommunityRating":7.9,"ImageTags":{"Primary":"series"},"BackdropImageTags":["series"]}]}`)
+			case "show":
+				fmt.Fprint(w, `{"Items":[{"Id":"season","Name":"Season 2","Type":"Season"}]}`)
+			case "season":
+				fmt.Fprint(w, `{"Items":[{"Id":"episode","Name":"The Third Episode","Type":"Episode","MediaType":"Video",
+					"SeriesName":"A Show","SeriesId":"show","IndexNumber":3,"ParentIndexNumber":2,
+					"Overview":"Episode plot","ImageTags":{"Primary":"still"},"SeriesPrimaryImageTag":"series"}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		case "/Items/movie/PlaybackInfo", "/Items/episode/PlaybackInfo":
+			const hd = `{"Id":"hd","Name":"HD","Container":"mkv","Size":100,"RunTimeTicks":1800000000}`
+			const sd = `{"Id":"sd","Name":"SD","Container":"mp4","Size":50,"RunTimeTicks":1795000000}`
+			if r.URL.Path == "/Items/movie/PlaybackInfo" && !movieMulti.Load() {
+				fmt.Fprintf(w, `{"MediaSources":[%s]}`, hd)
+			} else if r.URL.Path == "/Items/episode/PlaybackInfo" && episodeSingle.Load() {
+				fmt.Fprintf(w, `{"MediaSources":[%s]}`, sd)
+			} else {
+				fmt.Fprintf(w, `{"MediaSources":[%s,%s]}`, hd, sd)
+			}
+		case "/Items/movie/Images/Primary", "/Items/movie/Images/Backdrop/0", "/Items/show/Images/Primary",
+			"/Items/show/Images/Backdrop/0", "/Items/episode/Images/Primary":
+			http.ServeContent(w, r, "image.png", time.Time{}, bytes.NewReader(art.Bytes()))
+		default:
+			t.Errorf("unexpected server request: %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	newProvider := func() *vfs.Jellyfin {
+		provider, err := vfs.NewJellyfin(vfs.JellyfinConfig{ID: "source", URL: server.URL, Token: "test-token", UserID: "user"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { provider.Close() })
+		return provider
+	}
+	provider := newProvider()
+	db, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.PutSource(ctx, Source{ID: provider.ID(), Kind: string(provider.Kind())}); err != nil {
+		t.Fatal(err)
+	}
+	s := Scanner{DB: db}
+	if result, err := s.Scan(ctx, provider, "", nil); err != nil || result.Updated != 2 || len(result.ItemIDs) != 2 {
+		t.Fatalf("scan %+v, %v", result, err)
+	}
+	single, err := db.FindMediaFile(ctx, "source", "movie")
+	if err != nil || single.DisplayName != "HD" || single.DurationSec != 180 || single.Size != 100 {
+		t.Fatalf("single version %+v, %v", single, err)
+	}
+	if err := db.PutWatchProgress(ctx, WatchProgress{MediaKey: single.ID, PositionSec: 20}); err != nil {
+		t.Fatal(err)
+	}
+	movieMulti.Store(true)
+	provider = newProvider()
+	for range 2 {
+		if _, err := s.Scan(ctx, provider, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		files, err := db.ListMediaFiles(ctx, "source")
+		if err != nil || len(files) != 4 {
+			t.Fatalf("versions %+v, %v", files, err)
+		}
+		for i, file := range files {
+			_, hd := strings.CutSuffix(file.Path, "/version/hd/HD.mkv")
+			if hd && (file.DisplayName != "HD" || file.Size != 100 || file.DurationSec != 180) ||
+				!hd && (file.DisplayName != "SD" || file.Size != 50 || file.DurationSec != 179.5) {
+				t.Errorf("incorrect file metadata %+v", file)
+			}
+			if i/2 == 0 && (file.EpisodeID == "" || file.EpisodeID != files[0].EpisodeID || file.ItemID != files[0].ItemID) ||
+				i/2 == 1 && (file.EpisodeID != "" || file.ItemID != single.ItemID) {
+				t.Errorf("incorrect grouping %+v", file)
+			}
+		}
+	}
+	migrated, err := db.FindMediaFile(ctx, "source", "movie/version/hd/HD.mkv")
+	if err != nil || migrated.ID != single.ID {
+		t.Fatalf("default version lost file identity: %+v, %v", migrated, err)
+	}
+	if progress, err := db.GetWatchProgress(ctx, migrated.ID); err != nil || progress.PositionSec != 20 {
+		t.Fatalf("default version lost progress: %+v, %v", progress, err)
+	}
+	movie, err := db.GetMediaItem(ctx, single.ItemID)
+	if err != nil || movie.Overview != "Film plot" || movie.Rating != 8.4 || movie.ScrapePending() ||
+		movie.PosterKey != "vfs:source/movie/image/primary" || movie.BackdropKey != "vfs:source/movie/image/backdrop" {
+		t.Fatalf("movie %+v, %v", movie, err)
+	}
+	file, err := db.FindMediaFile(ctx, "source", "episode/version/sd/SD.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	show, err := db.GetMediaItem(ctx, file.ItemID)
+	if err != nil || show.Overview != "Series plot" || show.Rating != 7.9 || show.ScrapePending() ||
+		show.PosterKey != "vfs:source/show/image/primary" || show.BackdropKey != "vfs:source/show/image/backdrop" {
+		t.Fatalf("show %+v, %v", show, err)
+	}
+	episode, err := db.GetEpisode(ctx, file.EpisodeID)
+	if err != nil || episode.Overview != "Episode plot" || episode.SeasonNum != 2 || episode.EpisodeNum != 3 ||
+		episode.StillKey != "vfs:source/episode/image/primary" {
+		t.Fatalf("episode %+v, %v", episode, err)
+	}
+	var sources vfs.Registry
+	if err := sources.Register(provider); err != nil {
+		t.Fatal(err)
+	}
+	cache, err := OpenArtworkCache(ArtworkOptions{Directory: t.TempDir(), Sources: &sources})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{movie.PosterKey, movie.BackdropKey, show.PosterKey, show.BackdropKey, episode.StillKey} {
+		data, err := cache.Get(ctx, key, ArtworkOriginal)
+		if err != nil || !bytes.Equal(data, art.Bytes()) {
+			t.Fatalf("artwork %s: %v", key, err)
+		}
+	}
+	episodeSingle.Store(true)
+	if _, err := s.Scan(ctx, newProvider(), "", nil); err != nil {
+		t.Fatal(err)
+	}
+	retired, err := db.FindMediaFile(ctx, "source", "episode/version/hd/HD.mkv")
+	if err != nil || retired.ItemID != "" || retired.EpisodeID != "" {
+		t.Fatalf("retired version remained attached: %+v, %v", retired, err)
 	}
 }

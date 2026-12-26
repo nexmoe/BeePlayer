@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -76,6 +77,9 @@ func (a *Application) playMediaFile(ctx context.Context, file library.MediaFile)
 	media.Release = func() {
 		closeStreams()
 		closeProgress()
+	}
+	if provider, ok := origin.server.(vfs.SegmentProvider); ok {
+		a.prepareMediaSegments(&media, provider, origin.serverItem)
 	}
 	open := func() {
 		if err = ctx.Err(); err != nil {
@@ -145,6 +149,9 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 	if server, ok := p.(vfs.MediaServerProvider); ok {
 		origin.server = server
 		origin.serverItem, _, _ = strings.Cut(name, "/")
+		if strings.HasPrefix(name, origin.serverItem+"/version/") {
+			origin.serverItem = name
+		}
 	}
 	if origin.key == "" {
 		origin.key = library.MediaFileID(file.SourceID, name)
@@ -204,6 +211,49 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 		media.Resume = progress.PositionSec
 	}
 	return media, origin, nil
+}
+
+func (a *Application) prepareMediaSegments(media *player.TrackedMedia, provider vfs.SegmentProvider, itemID string) {
+	life, done, err := a.startMediaWork()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(life, 3*time.Second)
+	release := media.Release
+	media.Release = func() {
+		cancel()
+		release()
+	}
+	result := make(chan []model.MediaSegment, 1)
+	media.LoadSegments = func() []model.MediaSegment {
+		select {
+		case segments := <-result:
+			return segments
+		case <-ctx.Done():
+			select {
+			case segments := <-result:
+				return segments
+			default:
+				return nil
+			}
+		}
+	}
+	go func() {
+		defer done()
+		defer close(result)
+		defer cancel()
+		remote, err := provider.GetMediaSegments(ctx, itemID)
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		segments := make([]model.MediaSegment, 0, len(remote))
+		for _, segment := range remote {
+			segments = append(segments, model.MediaSegment{
+				Kind: model.SegmentKind(segment.Kind), Start: segment.StartSec, End: segment.EndSec, Label: segment.Label,
+			})
+		}
+		result <- segments
+	}()
 }
 
 func (a *Application) isMediaServer(ctx context.Context, id string) bool {

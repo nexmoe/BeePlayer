@@ -71,6 +71,32 @@ type PlexConnection struct {
 	Local, Relay           bool
 }
 
+// BestPlexConnectionURL prefers direct LAN connections, then direct remote
+// connections, then relays. HTTPS wins among connections of the same class.
+func BestPlexConnectionURL(server PlexServer) string {
+	best, rank := "", 6
+	for _, connection := range server.Connections {
+		u, err := endpoint(connection.URI)
+		if err != nil {
+			continue
+		}
+		score := 0
+		switch {
+		case connection.Relay:
+			score = 4
+		case !connection.Local:
+			score = 2
+		}
+		if u.Scheme == "http" {
+			score++
+		}
+		if score < rank {
+			best, rank = u.String(), score
+		}
+	}
+	return best
+}
+
 // NewPlexAuth uses Plex's account API. An explicit base URL supports
 // offline testing. clientID should be a stable installation identifier.
 func NewPlexAuth(clientID, baseURL string, client *http.Client) (*PlexAuth, error) {
@@ -165,11 +191,20 @@ type plexMedia struct {
 }
 
 type plexItem struct {
-	RatingKey                                           string
-	Title, Type, GrandparentTitle, GrandparentRatingKey string
-	Index, ParentIndex, Year                            int
-	Duration, UpdatedAt                                 int64
-	Media                                               []plexMedia
+	RatingKey                                             string
+	Title, Type, GrandparentTitle, GrandparentRatingKey   string
+	Index, ParentIndex, Year                              int
+	Duration, UpdatedAt                                   int64
+	Summary, Thumb, Art, GrandparentThumb, GrandparentArt string
+	Rating, AudienceRating                                float64
+	Media                                                 []plexMedia
+	Marker                                                []plexMarker
+}
+
+type plexMarker struct {
+	Type                           string
+	StartTimeOffset, EndTimeOffset int64
+	Final                          bool
 }
 
 type plexContainer struct {
@@ -206,7 +241,33 @@ func plexEntry(id string, item plexItem) Entry {
 		}
 	}
 	e.Meta = map[string]string{"item_id": item.RatingKey, "type": item.Type, "series_title": item.GrandparentTitle, "series_id": item.GrandparentRatingKey}
+	if item.Summary != "" {
+		e.Meta["overview"] = item.Summary
+	}
+	rating := item.Rating
+	if item.AudienceRating > 0 {
+		rating = item.AudienceRating
+	}
+	if rating > 0 {
+		e.Meta["rating"] = strconv.FormatFloat(rating, 'f', 1, 64)
+	}
+	image := item.RatingKey + "/image/"
+	if item.Thumb != "" {
+		e.Meta["poster_path"] = image + "thumb"
+	}
+	if item.Art != "" {
+		e.Meta["backdrop_path"] = image + "art"
+	}
 	if item.Type == "episode" {
+		if item.Thumb != "" {
+			e.Meta["still_path"] = image + "thumb"
+		}
+		if item.GrandparentThumb != "" {
+			e.Meta["poster_path"] = image + "grandparent-thumb"
+		}
+		if item.GrandparentArt != "" {
+			e.Meta["backdrop_path"] = image + "grandparent-art"
+		}
 		e.Meta["episode"] = strconv.Itoa(item.Index)
 		e.Meta["season"] = strconv.Itoa(item.ParentIndex)
 	}
@@ -241,6 +302,7 @@ func (p *Plex) List(ctx context.Context, name string) ([]Entry, error) {
 		for _, lib := range libraries {
 			e := entry(p.ID(), lib.ID, true, 0, time.Time{}, "")
 			e.Name = lib.Name
+			e.Meta = map[string]string{"library_kind": lib.Kind}
 			out = append(out, e)
 		}
 		return out, nil
@@ -288,17 +350,50 @@ func (p *Plex) item(ctx context.Context, id string) (plexItem, error) {
 	if item, ok := p.items.get(id); ok {
 		return item, nil
 	}
+	return p.fetchItem(ctx, id, nil)
+}
+
+func (p *Plex) fetchItem(ctx context.Context, id string, query url.Values) (plexItem, error) {
 	var result plexContainer
-	if err := p.http.json(ctx, http.MethodGet, "library/metadata/"+id, nil, nil, &result); err != nil {
+	if err := p.http.json(ctx, http.MethodGet, "library/metadata/"+id, query, nil, &result); err != nil {
 		return plexItem{}, err
 	}
 	for _, item := range result.MediaContainer.Metadata {
 		if item.RatingKey == id {
-			p.items.set(id, item)
+			if query == nil {
+				p.items.set(id, item)
+			}
 			return item, nil
 		}
 	}
 	return plexItem{}, fs.ErrNotExist
+}
+
+func (p *Plex) GetMediaSegments(ctx context.Context, itemID string) ([]MediaSegment, error) {
+	id, err := segmentItemID(itemID)
+	if err != nil {
+		return nil, err
+	}
+	item, err := p.fetchItem(ctx, id, url.Values{"includeMarkers": {"1"}})
+	if err != nil {
+		return nil, err
+	}
+	var segments []MediaSegment
+	for _, marker := range item.Marker {
+		var kind SegmentKind
+		switch marker.Type {
+		case "intro":
+			kind = SegmentIntro
+		case "credits":
+			kind = SegmentOutro
+		case "commercial":
+			kind = SegmentCommercial
+		default:
+			continue
+		}
+		segments = append(segments, MediaSegment{Kind: kind, StartSec: float64(marker.StartTimeOffset) / 1000, EndSec: float64(marker.EndTimeOffset) / 1000})
+	}
+	return normalizeSegments(segments), nil
 }
 
 func plexPartID(media plexMedia, part plexPart) string {
@@ -382,6 +477,9 @@ func (p *Plex) target(ctx context.Context, name string) (*url.URL, int64, error)
 	if err != nil || len(parts) == 0 || !validServerID(parts[0]) {
 		return nil, 0, fs.ErrInvalid
 	}
+	if len(parts) == 3 && parts[1] == "image" {
+		return p.imageTarget(ctx, parts[0], parts[2])
+	}
 	version := ""
 	switch {
 	case len(parts) == 1:
@@ -425,6 +523,39 @@ func (p *Plex) target(ctx context.Context, name string) (*url.URL, int64, error)
 	return target, size, nil
 }
 
+func (p *Plex) imageTarget(ctx context.Context, id, image string) (*url.URL, int64, error) {
+	item, err := p.item(ctx, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	var key string
+	switch image {
+	case "thumb":
+		key = item.Thumb
+	case "art":
+		key = item.Art
+	case "grandparent-thumb":
+		key = item.GrandparentThumb
+	case "grandparent-art":
+		key = item.GrandparentArt
+	default:
+		return nil, 0, fs.ErrInvalid
+	}
+	if key == "" {
+		return nil, 0, fs.ErrNotExist
+	}
+	u, err := url.Parse(key)
+	if err != nil || u.Host != "" || u.User != nil || u.Scheme != "" || !strings.HasPrefix(u.Path, "/") {
+		return nil, 0, fs.ErrInvalid
+	}
+	clean, err := CleanPath(u.Path)
+	if err != nil || clean == "" {
+		return nil, 0, fs.ErrInvalid
+	}
+	// Plex artwork keys can carry server credentials in the query string.
+	return appendURL(p.http.base, clean), -1, nil
+}
+
 func (p *Plex) Stat(ctx context.Context, name string) (Entry, error) {
 	parts, err := splitMediaPath(name)
 	if err != nil {
@@ -455,24 +586,17 @@ func (p *Plex) Stat(ctx context.Context, name string) (Entry, error) {
 		if versionErr == nil && len(versions) > 0 {
 			e.Name = versions[0].Name
 		}
-		e.Meta = map[string]string{"item_id": item.RatingKey, "type": item.Type, "series_title": item.GrandparentTitle, "series_id": item.GrandparentRatingKey}
-		if item.Type == "episode" {
-			e.Meta["episode"] = strconv.Itoa(item.Index)
-			e.Meta["season"] = strconv.Itoa(item.ParentIndex)
+		metadata := plexEntry(p.ID(), *item)
+		e.Meta, e.MediaKind = metadata.Meta, metadata.MediaKind
+		if metadata.Size > 0 {
+			e.Size = metadata.Size
 		}
-		if item.Year != 0 {
-			e.Meta["year"] = strconv.Itoa(item.Year)
+		if metadata.ModTime.IsZero() {
+			e.ModTime = metadata.ModTime
 		}
-		for _, media := range item.Media {
-			if len(media.Part) > 0 && media.Part[0].Size > 0 {
-				e.Size = media.Part[0].Size
-				break
-			}
-		}
-		if item.UpdatedAt == 0 {
-			e.ModTime = time.Time{}
-		}
-		e.MediaKind = plexEntry(p.ID(), *item).MediaKind
+	}
+	if err == nil && len(parts) == 3 && parts[1] == "image" {
+		e.MediaKind = "image"
 	}
 	return e, err
 }
@@ -519,4 +643,7 @@ func (p *Plex) MarkWatched(ctx context.Context, id string, watched bool) error {
 	return p.http.json(ctx, http.MethodGet, route, url.Values{"key": {parts[0]}, "identifier": {"com.plexapp.plugins.library"}}, nil, nil)
 }
 
-var _ MediaServerProvider = (*Plex)(nil)
+var (
+	_ MediaServerProvider = (*Plex)(nil)
+	_ SegmentProvider     = (*Plex)(nil)
+)

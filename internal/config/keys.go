@@ -234,6 +234,11 @@ const (
 	KeyYtdlRawOptions                          Key = "ytdlRawOptions"
 	KeyTmdbMirrorURL                           Key = "tmdbMirrorURL"
 	KeyTmdbImageMirrorURL                      Key = "tmdbImageMirrorURL"
+	KeyScraperBangumiEnabled                   Key = "scraperBangumiEnabled"
+	KeyScraperTVmazeEnabled                    Key = "scraperTVmazeEnabled"
+	KeyScraperITunesEnabled                    Key = "scraperITunesEnabled"
+	KeyBangumiMirrorURL                        Key = "bangumiMirrorUrl"
+	KeyScraperPriority                         Key = "scraperPriority"
 	KeyHdrScopesEnabled                        Key = "hdrScopesEnabled"
 	KeyHdrScopesMode                           Key = "hdrScopesMode"
 	KeyCloudSyncEnabled                        Key = "cloudSyncEnabled"
@@ -245,6 +250,9 @@ const (
 	KeyDownloadPauseDuringPlayback             Key = "downloadPauseDuringPlayback"
 	KeyDownloadDeleteOnWatched                 Key = "downloadDeleteOnWatched"
 	KeyLibraryAutoScan                         Key = "libraryAutoScan"
+	KeySkipIntroMode                           Key = "skipIntroMode"
+	KeySkipOutroMode                           Key = "skipOutroMode"
+	KeyMediaServerMaxBitrateMbps               Key = "mediaServerMaxBitrateMbps"
 	KeyHttpProxy                               Key = "httpProxy"
 	KeyUseExactSeek                            Key = "useExactSeek"
 	KeyRelativeSeekAmount                      Key = "relativeSeekAmount"
@@ -526,6 +534,11 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyYtdlRawOptions:                          "",
 	KeyTmdbMirrorURL:                           "",
 	KeyTmdbImageMirrorURL:                      "",
+	KeyScraperBangumiEnabled:                   true,
+	KeyScraperTVmazeEnabled:                    true,
+	KeyScraperITunesEnabled:                    true,
+	KeyBangumiMirrorURL:                        "",
+	KeyScraperPriority:                         "tmdb,bangumi,tvmaze,itunes",
 	KeyHdrScopesEnabled:                        false,
 	KeyHdrScopesMode:                           "stats",
 	KeyCloudSyncEnabled:                        false,
@@ -537,6 +550,9 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyDownloadPauseDuringPlayback:             true,
 	KeyDownloadDeleteOnWatched:                 false,
 	KeyLibraryAutoScan:                         false,
+	KeySkipIntroMode:                           "button",
+	KeySkipOutroMode:                           "button",
+	KeyMediaServerMaxBitrateMbps:               0,
 	KeyHttpProxy:                               "",
 	KeyUseExactSeek:                            SeekOptionRelative,
 	KeyRelativeSeekAmount:                      3,

@@ -224,6 +224,7 @@ func (c *Core) openURLs(urls []string, tracked *TrackedMedia) int {
 			c.Info.Update(func(s *Snapshot) {
 				s.CurrentURL = u
 				s.State = model.StateLoading
+				s.ActiveSegment = nil
 				s.IsNetworkResource = localPath(u) == ""
 				s.Title = mediaFilename(u)
 				s.MediaTitle = ""
@@ -248,6 +249,7 @@ func (c *Core) openURLs(urls []string, tracked *TrackedMedia) int {
 					s.Title = previous.Title
 					s.MediaTitle = previous.MediaTitle
 					s.IsNetworkResource = previous.IsNetworkResource
+					s.ActiveSegment = previous.ActiveSegment
 				})
 			}
 			continue
@@ -282,6 +284,7 @@ func (c *Core) Stop() error {
 	c.Info.Update(func(s *Snapshot) {
 		if s.PlaybackGeneration == generation && s.State != model.StateIdle {
 			s.State = model.StateStopping
+			resetSegments(s)
 		}
 	})
 	return nil
@@ -307,7 +310,10 @@ func (c *Core) Shutdown() {
 		c.unbindPlaylistHistorySubscription()
 		c.stopSeekWorker()
 		c.Info.clearPendingSeek()
-		c.Info.SetState(model.StateShuttingDown)
+		c.Info.Update(func(s *Snapshot) {
+			s.State = model.StateShuttingDown
+			resetSegments(s)
+		})
 		c.recordingMu.Lock()
 		_, _ = c.stopRecording()
 		c.recordingPath = ""
@@ -339,13 +345,15 @@ func (c *Core) handleEvent(e mpv.Event) {
 		go c.Shutdown()
 	case mpv.EventStartFile:
 		c.flushCurrentPlaylistProgress(false)
-		c.finishHistoryFile(false)
 		c.Info.clearPendingSeek()
 		c.playbackStarted.Store(false)
 		c.cancelWorkers(false)
 		c.Info.SetThumbnails(nil, 0)
 		c.Info.Update(func(s *Snapshot) {
 			s.State = model.StateLoading
+			resetSegments(s)
+			s.Position, s.Duration = 0, 0
+			s.Chapters, s.CurrentChapterIndex = nil, -1
 			s.MediaTitle = ""
 			s.VideoWidth, s.VideoHeight, s.DisplayWidth, s.DisplayHeight = 0, 0, 0, 0
 			s.VideoHDR = false
@@ -357,6 +365,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 			s.VID, s.AID, s.SID, s.SecondSID = 0, 0, 0, 0
 			s.Seeking, s.Buffering, s.PausedForCache = false, false, false
 		})
+		c.finishHistoryFile(false)
 	case mpv.EventFileLoaded:
 		c.propertyChanged("track-list", nil)
 		c.syncTrackSelection()
@@ -367,29 +376,54 @@ func (c *Core) handleEvent(e mpv.Event) {
 		}
 		path, _ := c.MPV.GetString("path")
 		paused, _ := c.MPV.GetFlag("pause")
+		c.propertyChanged("chapter-list", nil)
+		if duration, err := c.MPV.GetDouble("duration"); err == nil {
+			c.propertyChanged("duration", duration)
+		}
+		if position, err := c.MPV.GetDouble("time-pos"); err == nil {
+			c.updatePosition(position)
+		}
+		var tracked *TrackedMedia
 		if path != "" {
-			tracked := c.recordLoadedFile(path, paused)
+			tracked = c.recordLoadedFile(path, paused)
 			if tracked != nil {
 				c.attachTrackedMedia(tracked)
 			}
-			c.Info.Update(func(s *Snapshot) {
-				s.CurrentURL = path
-				s.IsNetworkResource = localPath(path) == ""
-				s.Title = mediaFilename(path)
-			})
 		}
 		// An explicit OpenURLs call may still be appending the rest of the playlist.
 		c.behavior.openMu.Lock()
 		c.syncPlaybackShuffle()
 		c.behavior.openMu.Unlock()
+		var playback segmentPlayback
+		var skip *seekRequest
 		c.Info.Update(func(s *Snapshot) {
+			if path != "" {
+				s.CurrentURL = path
+				s.IsNetworkResource = localPath(path) == ""
+				s.Title = mediaFilename(path)
+			}
 			s.PlaybackGeneration++
+			resetSegments(s)
 			if paused {
 				s.State = model.StatePaused
 			} else {
 				s.State = model.StatePlaying
 			}
+			if tracked != nil {
+				segments := normalizePlaybackSegments(tracked.Segments)
+				if len(segments) == 0 && tracked.LoadSegments != nil {
+					s.segmentsPending = true
+				} else {
+					setSegments(s, segments)
+				}
+			} else {
+				deriveChapterSegments(s)
+			}
+			playback = segmentPlayback{generation: s.PlaybackGeneration, url: s.CurrentURL}
+			skip = c.refreshActiveSegment(s)
 		})
+		c.queueAutomaticSegmentSkip(skip)
+		c.loadMediaSegments(tracked, playback)
 		c.Info.SetThumbnails(nil, 0)
 		if c.deps.Config != nil && c.deps.Config.Bool(config.KeyHdrScopesEnabled) {
 			c.syncHDRScopes()
@@ -401,16 +435,23 @@ func (c *Core) handleEvent(e mpv.Event) {
 	case mpv.EventEndFile:
 		completedEOF := e.Reason == endFileEOF
 		c.flushCurrentPlaylistProgress(completedEOF)
-		offline := c.finishHistoryFileWithReason(false, completedEOF)
 		c.playbackStarted.Store(false)
 		state := c.Info.Snapshot().State
-		if state != model.StateShuttingDown && state != model.StateShutDown {
+		ending := state != model.StateShuttingDown && state != model.StateShutDown
+		if ending && state != model.StateStopping {
+			c.Info.Update(func(s *Snapshot) {
+				s.State = model.StateStopping
+				resetSegments(s)
+			})
+		}
+		offline := c.finishHistoryFileWithReason(false, completedEOF)
+		if ending {
 			c.cancelWorkers(false)
-			if state != model.StateStopping {
-				c.Info.SetState(model.StateStopping)
-			}
 			_, _ = c.StopRecording()
-			c.Info.SetState(model.StateIdle)
+			c.Info.Update(func(s *Snapshot) {
+				s.State = model.StateIdle
+				resetSegments(s)
+			})
 			c.handlePlaybackEnd(e, offline)
 		}
 	case mpv.EventHook:
@@ -477,7 +518,7 @@ func decodeTrackID(value any) (int, bool) {
 func (c *Core) propertyChanged(name string, value any) {
 	if name == "time-pos" {
 		if pos, ok := value.(float64); ok {
-			c.Info.updatePosition(pos, time.Now())
+			c.updatePosition(pos)
 			if pos > 0 {
 				if curURL, curDur := c.Info.currentMediaMetrics(); curURL != "" {
 					c.recordPlaylistProgress(curURL, pos, curDur, false)
@@ -503,6 +544,7 @@ func (c *Core) propertyChanged(name string, value any) {
 		}
 		return
 	}
+	var skip *seekRequest
 	c.Info.Update(func(s *Snapshot) {
 		switch name {
 		case "seeking":
@@ -685,7 +727,12 @@ func (c *Core) propertyChanged(name string, value any) {
 				}
 			}
 		}
+		if name == "duration" || name == "chapter-list" {
+			deriveChapterSegments(s)
+			skip = c.refreshActiveSegment(s)
+		}
 	})
+	c.queueAutomaticSegmentSkip(skip)
 	if (name == "sid" || name == "track-list") && c.mpvPrefs != nil && c.deps.Config != nil && c.deps.Config.Bool(config.KeyProtectBitmapSubPos) {
 		c.mpvPrefs.sync(config.KeyProtectBitmapSubPos)
 	}

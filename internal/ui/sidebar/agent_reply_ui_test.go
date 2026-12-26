@@ -1,0 +1,839 @@
+package sidebar
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/agent"
+	"github.com/nexmoe/BeePlayer/internal/harness"
+)
+
+func writeTestPNG(t *testing.T, w, h int, c color.RGBA) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	p := filepath.Join(t.TempDir(), "frame.png")
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	return p
+}
+
+func countNonUniformPixels(img *image.RGBA, rect ui.Rect) int {
+	if img == nil {
+		return 0
+	}
+	b := img.Bounds()
+	x0 := max(b.Min.X, int(rect.X)+2)
+	y0 := max(b.Min.Y, int(rect.Y)+2)
+	x1 := min(b.Max.X, int(rect.X+rect.W)-2)
+	y1 := min(b.Max.Y, int(rect.Y+rect.H)-2)
+	if x1 <= x0 || y1 <= y0 {
+		return 0
+	}
+	base := img.RGBAAt(x0, y0)
+	diff := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			px := img.RGBAAt(x, y)
+			if px != base {
+				diff++
+			}
+		}
+	}
+	return diff
+}
+
+func clickProseSubstring(t *testing.T, tt *ui.Tester, whole, sub string, fontSize float32) {
+	t.Helper()
+	r, ok := tt.Find(whole)
+	if !ok {
+		t.Fatalf("no %q in %q", whole, tt.Texts())
+	}
+	i := strings.Index(whole, sub)
+	if i < 0 {
+		t.Fatalf("%q not found in %q", sub, whole)
+	}
+	var x float32
+	probe := ui.NewTester(func() {
+		c := ui.Current()
+		attrs := s.FontSize(fontSize)
+		x = c.ShapeText(whole[:i], attrs, 0).Width + c.ShapeText(sub, attrs, 0).Width/2
+	}, 10, 10)
+	probe.Close()
+	tt.ClickAt(ui.Point{X: r.X + x, Y: r.Y + r.H/2})
+	tt.Frame()
+}
+
+func TestActivitySegmentGroupingAndPhaseFilter(t *testing.T) {
+	// Verify deriveMessageGroups and phase clustering rules.
+	parts := []harness.Part{
+		{Type: harness.PartReasoning, Text: "First inspect the transcript and video metadata."},
+		{
+			Type:       harness.PartToolCall,
+			ToolCallID: "tc-read",
+			ToolName:   "read_transcript",
+			State:      string(harness.ToolCompleted),
+			Input:      map[string]any{"startSec": 720, "endSec": 780},
+			Output:     map[string]any{"lines": 24, "atSec": 754},
+		},
+		{
+			Type:       harness.PartToolCall,
+			ToolCallID: "tc-mcp-read",
+			ToolName:   "mcp__notion__search_pages",
+			MCPServer:  "notion",
+			MCPTool:    "search_pages",
+			State:      string(harness.ToolCompleted),
+			Input:      map[string]any{"query": "HDR tone mapping"},
+			Output:     "Found 2 matching notes",
+		},
+		{
+			Type:       harness.PartToolCall,
+			ToolCallID: "tc-skill",
+			ToolName:   "Skill",
+			SkillName:  "translate",
+			State:      string(harness.ToolCompleted),
+			Input:      map[string]any{"skill": "translate"},
+		},
+		{
+			Type:       harness.PartToolCall,
+			ToolCallID: "tc-frames",
+			ToolName:   "capture_frames",
+			State:      string(harness.ToolCompleted),
+			Input:      map[string]any{"atSec": 754},
+			Output:     map[string]any{"captured": true},
+		},
+		{
+			Type:       harness.PartToolCall,
+			ToolCallID: "tc-mcp-write",
+			ToolName:   "mcp__notion__create_page",
+			MCPServer:  "notion",
+			MCPTool:    "create_page",
+			State:      string(harness.ToolCompleted),
+		},
+		{Type: harness.PartText, Text: "Here is the summary."},
+		{
+			Type:       harness.PartToolCall,
+			ToolCallID: "tc-ui",
+			ToolName:   "show_ui",
+			UISpec:     &harness.UISpec{Type: "InfoCard", Title: "Note"},
+		},
+		{
+			Type: harness.PartCompaction,
+			Checkpoint: &harness.Checkpoint{
+				Goal:    "Summarize tone mapping section",
+				Summary: "Compacted 12 earlier turns.",
+			},
+		},
+	}
+
+	groups := deriveMessageGroups(parts)
+	if len(groups) != 4 {
+		t.Fatalf("len(groups) = %d, want 4 (activity, text, standalone, compaction)", len(groups))
+	}
+	if groups[0].Kind != agentGroupActivity {
+		t.Fatalf("group[0].Kind = %v, want agentGroupActivity", groups[0].Kind)
+	}
+	// Expect phases: thinking -> exploring (read_transcript, notion/search_pages, Skill) -> making (capture_frames) -> running (notion/create_page).
+	wantPhases := []agentPhaseKind{agentPhaseThinking, agentPhaseExploring, agentPhaseMaking, agentPhaseRunning}
+	if len(groups[0].Phases) != len(wantPhases) {
+		t.Fatalf("len(phases) = %d, want %d (%+v)", len(groups[0].Phases), len(wantPhases), groups[0].Phases)
+	}
+	for i, want := range wantPhases {
+		if groups[0].Phases[i].Kind != want {
+			t.Errorf("phase[%d] = %q, want %q", i, groups[0].Phases[i].Kind, want)
+		}
+	}
+	if groups[1].Kind != agentGroupText || groups[2].Kind != agentGroupStandaloneTool || groups[3].Kind != agentGroupCompaction {
+		t.Fatalf("unexpected trailing group kinds: %v, %v, %v", groups[1].Kind, groups[2].Kind, groups[3].Kind)
+	}
+
+	// Render in headless Tester and verify phase avatar filter, tool detail expand, seek pill, and compaction divider.
+	state := NewAgentReplyUIState()
+	var seeked []float64
+	msg := harness.Message{
+		ID:         "msg-1",
+		Role:       "assistant",
+		ThinkingMs: 4200,
+		Parts:      parts,
+	}
+
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(cinemaSidebarTokens.panelBg), s.Padding(12)).Children(func() {
+			renderAssistantMessageParts(state, msg, nil, nil, false, AgentReplyOptions{
+				SidebarWidth: 420,
+				DisableAnim:  true,
+				OnSeek:       func(sec float64) { seeked = append(seeked, sec) },
+			})
+		})
+	}, 420, 800)
+	t.Cleanup(tt.Close)
+
+	// Completed message starts collapsed; summary label shows Thinking & 5 tools.
+	if !tt.HasText("Thinking & 5 tools") {
+		t.Fatalf("expected collapsed summary 'Thinking & 5 tools', got texts: %v", tt.Texts())
+	}
+	if tt.HasText("MCP · notion / search_pages") {
+		t.Fatal("expected tool rows hidden while segment is collapsed")
+	}
+
+	// Click exploring phase avatar -> opens rail filtered ONLY to exploring tools.
+	if err := tt.Click("Filter phase: exploring"); err != nil {
+		t.Fatalf("Click exploring avatar: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Read transcript") || !tt.HasText("MCP · notion / search_pages") || !tt.HasText("Load skill · translate") {
+		t.Fatalf("expected exploring tools visible after phase filter, got texts: %v", tt.Texts())
+	}
+	if tt.HasText("Capture frames") {
+		t.Fatal("expected making tool 'Capture frames' filtered out when exploring filter is active")
+	}
+
+	// Expand Read transcript tool detail row.
+	if err := tt.Click("Read transcript"); err != nil {
+		t.Fatalf("Click Read transcript: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("INPUT") || !tt.HasText("OUTPUT") {
+		t.Fatalf("expected INPUT and OUTPUT sections after clicking tool row, got: %v", tt.Texts())
+	}
+
+	// Click [12:34 ↗] seek pill inside Read transcript row.
+	if err := tt.Click("Seek to 12:34"); err != nil {
+		t.Fatalf("Click Seek to 12:34: %v", err)
+	}
+	if len(seeked) != 1 || seeked[0] != 754 {
+		t.Fatalf("seeked = %v, want [754]", seeked)
+	}
+
+	// Click exploring avatar again to clear filter -> all phases (including Capture frames) appear.
+	if err := tt.Click("Filter phase: exploring"); err != nil {
+		t.Fatalf("Click exploring avatar to clear filter: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Capture frames") {
+		t.Fatalf("expected Capture frames visible after clearing phase filter, got: %v", tt.Texts())
+	}
+
+	// Click compaction divider pill to expand summary.
+	if err := tt.Click("Context Compacted"); err != nil {
+		t.Fatalf("Click Context Compacted: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Compacted 12 earlier turns.") {
+		t.Fatalf("expected compaction summary text after expanding, got: %v", tt.Texts())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestActivitySegmentAutoCollapseAndManualOverride(t *testing.T) {
+	state := NewAgentReplyUIState()
+	live1 := ui.NewSignal(true)
+	live2 := ui.NewSignal(true)
+
+	g1 := deriveMessageGroups([]harness.Part{
+		{Type: harness.PartReasoning, Text: "Analyzing scene transitions..."},
+		{Type: harness.PartToolCall, ToolCallID: "t1", ToolName: "get_video_info", State: string(harness.ToolCompleted)},
+	})[0]
+	g2 := deriveMessageGroups([]harness.Part{
+		{Type: harness.PartReasoning, Text: "Checking manual override..."},
+		{Type: harness.PartToolCall, ToolCallID: "t2", ToolName: "get_chapters", State: string(harness.ToolCompleted)},
+	})[0]
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderActivitySegment(state, "auto-msg", g1, 0, nil, live1, AgentReplyOptions{})
+			renderActivitySegment(state, "manual-msg", g2, 0, nil, live2, AgentReplyOptions{})
+		})
+	}, 420, 600)
+	t.Cleanup(tt.Close)
+
+	// Both segments start open while streaming.
+	if !tt.HasText("Get video info") || !tt.HasText("Get chapters") {
+		t.Fatalf("expected both streaming segments open initially, texts: %v", tt.Texts())
+	}
+
+	// User manually toggles manual-msg (close then re-open -> userToggled=true).
+	seg2 := state.segmentState("manual-msg:0", true)
+	seg2.userToggled = true
+
+	// Finish streaming on both.
+	live1.Set(false)
+	live2.Set(false)
+	tt.Frame()
+
+	// At 500ms (< 1s delay), auto-msg is STILL open.
+	tt.Advance(500 * time.Millisecond)
+	if !tt.HasText("Get video info") {
+		t.Fatal("expected auto-msg to stay open before 1s delayed auto-collapse")
+	}
+
+	// After 1s total (advance another 700ms), auto-msg auto-collapses, while manual-msg stays open!
+	tt.Advance(700 * time.Millisecond)
+	if tt.HasText("Get video info") {
+		t.Fatal("expected auto-msg to auto-collapse after 1s delay")
+	}
+	if !tt.HasText("Get chapters") {
+		t.Fatal("expected manual-msg to remain open due to userToggled override")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestInlineToolApprovalCard(t *testing.T) {
+	cases := []struct {
+		name       string
+		button     string
+		wantAction harness.ApprovalAction
+		wantRem    bool
+	}{
+		{name: "allow", button: "Allow", wantAction: harness.ApprovalAllow, wantRem: false},
+		{name: "allow_remember", button: "Allow & Remember", wantAction: harness.ApprovalAllow, wantRem: true},
+		{name: "deny", button: "Deny", wantAction: harness.ApprovalDeny, wantRem: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := NewAgentReplyUIState()
+			var got []harness.ApprovalDecision
+			msg := harness.Message{
+				ID:   "msg-app-" + tc.name,
+				Role: "assistant",
+				Parts: []harness.Part{
+					{
+						Type:       harness.PartToolCall,
+						ToolCallID: "call-clip",
+						ToolName:   "create_clip",
+						State:      string(harness.ToolPendingApproval),
+						Input:      map[string]any{"startSec": 60, "endSec": 90},
+						Approval: &harness.ApprovalRequest{
+							ID:       "req-" + tc.name,
+							ToolName: "create_clip",
+							Reason:   "Export a 30s video clip to disk",
+							Input:    map[string]any{"startSec": 60, "endSec": 90},
+						},
+					},
+				},
+			}
+
+			tt := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+					renderAssistantMessageParts(state, msg, nil, nil, false, AgentReplyOptions{
+						DisableAnim: true,
+						OnDecideTool: func(d harness.ApprovalDecision) {
+							got = append(got, d)
+						},
+					})
+				})
+			}, 420, 500)
+			t.Cleanup(tt.Close)
+
+			// Pending approval auto-opens the segment and displays the inline approval card.
+			if !tt.HasText("Export a 30s video clip to disk") {
+				t.Fatalf("expected approval reason visible, texts: %v", tt.Texts())
+			}
+			if err := tt.Click(tc.button); err != nil {
+				t.Fatalf("Click %q: %v", tc.button, err)
+			}
+			tt.Frame()
+			if len(got) != 1 {
+				t.Fatalf("got %d decisions, want 1", len(got))
+			}
+			if got[0].RequestID != "req-"+tc.name || got[0].Action != tc.wantAction || got[0].Remember != tc.wantRem {
+				t.Fatalf("decision = %+v, want requestID=%q action=%q remember=%v",
+					got[0], "req-"+tc.name, tc.wantAction, tc.wantRem)
+			}
+		})
+	}
+}
+
+func TestStandaloneUICardsChoiceAndAskUserQuestion(t *testing.T) {
+	state := NewAgentReplyUIState()
+	type respRecord struct {
+		text string
+		resp harness.UIResponse
+	}
+	var responses []respRecord
+
+	msg := harness.Message{
+		ID:   "msg-ui-cards",
+		Role: "assistant",
+		Parts: []harness.Part{
+			{
+				Type:       harness.PartToolCall,
+				ToolCallID: "ui-choice",
+				ToolName:   "show_ui",
+				UISpec: &harness.UISpec{
+					Type:        "ChoiceCard",
+					Title:       "Choose summary style",
+					Description: "Pick how detailed you want the notes.",
+					Questions: []harness.UIQuestion{
+						{
+							ID: "style",
+							Options: []harness.UIOption{
+								{Value: "concise", Label: "Concise bullets"},
+								{Value: "deep", Label: "Deep technical breakdown"},
+							},
+						},
+					},
+				},
+			},
+			{
+				Type:       harness.PartToolCall,
+				ToolCallID: "ui-ask",
+				ToolName:   "AskUserQuestion",
+				UISpec: &harness.UISpec{
+					Type:  "AskUserQuestion",
+					Title: "Subtitle Language",
+					Questions: []harness.UIQuestion{
+						{
+							ID:       "lang",
+							Question: "Which subtitle track should I translate?",
+							Options: []harness.UIOption{
+								{Value: "en", Label: "English track"},
+								{Value: "ja", Label: "Japanese track"},
+							},
+						},
+					},
+				},
+			},
+			{
+				Type:       harness.PartToolCall,
+				ToolCallID: "ui-stack",
+				ToolName:   "show_ui",
+				UISpec: &harness.UISpec{
+					Type:  "Stack",
+					Title: "Workflow Status",
+					Schema: map[string]any{
+						"children": []any{
+							map[string]any{
+								"type":        "AgentProgress",
+								"title":       "Extracting chapters",
+								"description": "2 of 3 steps complete",
+								"schema":      map[string]any{"progress": 67},
+							},
+							map[string]any{
+								"type":  "MediaSettings",
+								"title": "Playback Options",
+								"schema": map[string]any{
+									"settings": []any{
+										map[string]any{"key": "hdr", "label": "HDR Tone Map", "value": true},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderAssistantMessageParts(state, msg, nil, nil, false, AgentReplyOptions{
+				DisableAnim: true,
+				OnUIRespond: func(text string, resp harness.UIResponse) {
+					responses = append(responses, respRecord{text: text, resp: resp})
+				},
+			})
+		})
+	}, 420, 900)
+	t.Cleanup(tt.Close)
+
+	// 1. Click ChoiceCard option -> immediately invokes OnUIRespond.
+	if err := tt.Click("Deep technical breakdown"); err != nil {
+		t.Fatalf("Click ChoiceCard option: %v", err)
+	}
+	tt.Frame()
+	if len(responses) != 1 || responses[0].resp.RequestID != "ui-choice" || responses[0].resp.Action != "accept" {
+		t.Fatalf("ChoiceCard response = %+v", responses)
+	}
+	if len(responses[0].resp.Answers) != 1 || len(responses[0].resp.Answers[0].Selected) != 1 || responses[0].resp.Answers[0].Selected[0] != "deep" {
+		t.Fatalf("ChoiceCard answers = %+v, want [deep]", responses[0].resp.Answers)
+	}
+
+	// 2. Select AskUserQuestion option + click Submit.
+	if err := tt.Click("Japanese track"); err != nil {
+		t.Fatalf("Click AskUserQuestion option: %v", err)
+	}
+	if err := tt.Click("Submit"); err != nil {
+		t.Fatalf("Click Submit: %v", err)
+	}
+	tt.Frame()
+	if len(responses) != 2 || responses[1].resp.RequestID != "ui-ask" || responses[1].resp.Action != "accept" {
+		t.Fatalf("AskUserQuestion response = %+v", responses)
+	}
+	if len(responses[1].resp.Answers) != 1 || responses[1].resp.Answers[0].Selected[0] != "ja" {
+		t.Fatalf("AskUserQuestion answers = %+v, want [ja]", responses[1].resp.Answers)
+	}
+
+	// 3. Verify Stack children (AgentProgress & MediaSettings) rendered and Apply responds.
+	if !tt.HasText("Extracting chapters") || !tt.HasText("67%") || !tt.HasText("HDR Tone Map") {
+		t.Fatalf("expected Stack children rendered, texts: %v", tt.Texts())
+	}
+	if err := tt.Click("Apply"); err != nil {
+		t.Fatalf("Click MediaSettings Apply: %v", err)
+	}
+	if len(responses) != 3 || responses[2].resp.Values["hdr"] != true {
+		t.Fatalf("MediaSettings response = %+v", responses)
+	}
+}
+
+func TestAgentProseMarkdownStreamSeekTableAndArtifacts(t *testing.T) {
+	pngPath := writeTestPNG(t, 120, 80, color.RGBA{R: 48, G: 132, B: 224, A: 255})
+	state := NewAgentReplyUIState()
+
+	textSig := ui.NewSignal("")
+	doneSig := ui.NewSignal(false)
+	var seeked []float64
+	var savedCSV string
+	var savedArtifact []agent.ArtifactRef
+	revealed := false
+
+	arts := []agent.ArtifactRef{
+		{
+			ID:       "art-frame-1",
+			RunID:    "run-1",
+			Kind:     "image",
+			Name:     "HDR Comparison Frame",
+			FilePath: pngPath,
+			StartSec: 754,
+			EndSec:   760,
+			Width:    120,
+			Height:   80,
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderAgentResponseBody(state, "resp-1", textSig, doneSig, arts, "run-1", true, AgentReplyOptions{
+				SidebarWidth: 460,
+				OnSeek:       func(sec float64) { seeked = append(seeked, sec) },
+				OnSaveTableCSV: func(csvData string) {
+					savedCSV = csvData
+				},
+				OnSaveArtifact: func(a agent.ArtifactRef) {
+					savedArtifact = append(savedArtifact, a)
+				},
+				OnRevealed: func(rev bool) {
+					revealed = rev
+				},
+			})
+		})
+	}, 460, 900)
+	t.Cleanup(tt.Close)
+
+	full := strings.Join([]string{
+		"## Tone Mapping Comparison",
+		"",
+		"Jump directly to 12:34 to inspect highlight roll-off.",
+		"",
+		"| Curve | Shadow | Highlight |",
+		"| --- | --- | --- |",
+		"| Spline | Rich | Smooth |",
+		"| BT.2390 | Balanced | Crisp |",
+		"",
+		"See captured frame: artifact://art-frame-1",
+	}, "\n")
+
+	// Stream incrementally.
+	for i := 20; i <= len(full); i += 35 {
+		textSig.Set(full[:i])
+		tt.Advance(25 * time.Millisecond)
+	}
+	textSig.Set(full)
+	doneSig.Set(true)
+	tt.Advance(900 * time.Millisecond)
+
+	if !revealed {
+		t.Fatal("expected OnRevealed(true) after streaming finished and revealed")
+	}
+
+	// Click the normalized beeplayer://seek?t=754 link ("12:34") inside the prose paragraph.
+	clickProseSubstring(t, tt, "Jump directly to 12:34 to inspect highlight roll-off.", "12:34", 14)
+	if len(seeked) != 1 || seeked[0] != 754 {
+		t.Fatalf("seeked after link click = %v, want [754]", seeked)
+	}
+
+	// Hover table and test Copy Markdown + CSV export buttons.
+	if err := tt.Hover("Table"); err != nil {
+		t.Fatalf("Hover Table: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Copy table"); err != nil {
+		t.Fatalf("Click Copy table: %v", err)
+	}
+	if clip := tt.Clipboard(); !strings.Contains(clip, "| Spline | Rich | Smooth |") {
+		t.Fatalf("clipboard markdown table = %q", clip)
+	}
+	if err := tt.Click("Export table CSV"); err != nil {
+		t.Fatalf("Click Export table CSV: %v", err)
+	}
+	if !strings.Contains(savedCSV, "Curve,Shadow,Highlight") || !strings.Contains(savedCSV, "Spline,Rich,Smooth") {
+		t.Fatalf("savedCSV = %q", savedCSV)
+	}
+
+	// Wait briefly for async PNG decode and verify artifact card seek & save callbacks.
+	for i := 0; i < 20; i++ {
+		tt.Advance(15 * time.Millisecond)
+		if state.loadArtifactBitmap(pngPath).Peek() != nil {
+			break
+		}
+	}
+	if err := tt.Click("Seek artifact 12:34–12:40"); err != nil {
+		t.Fatalf("Click artifact seek button: %v", err)
+	}
+	if len(seeked) != 2 || seeked[1] != 754 {
+		t.Fatalf("seeked after artifact click = %v, want [754 754]", seeked)
+	}
+	if err := tt.Click("Save artifact"); err != nil {
+		t.Fatalf("Click Save artifact: %v", err)
+	}
+	if len(savedArtifact) != 1 || savedArtifact[0].ID != "art-frame-1" {
+		t.Fatalf("savedArtifact = %+v, want art-frame-1", savedArtifact)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestAgentMermaidFlowchartMindmapAndFallback(t *testing.T) {
+	col := merCinemaPalette()
+
+	// Verify all 7 diagram families parse into valid positive-sized diagrams.
+	diagrams := map[string]string{
+		"flowchart": "flowchart TD\n  A[Video Input] --> B{HDR?}\n  B -->|Yes| C[Tone Map]\n  B -->|No| D[Pass Through]",
+		"sequence":  "sequenceDiagram\n  participant U as User\n  participant A as Agent\n  U->>A: Summarize 12:34\n  A-->>U: Summary ready",
+		"state":     "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Streaming : send\n  Streaming --> [*]",
+		"class":     "classDiagram\n  class MediaContext {\n    +SeekTo(sec)\n    +CaptureFrame()\n  }\n  MediaContext <|-- PlayerMediaContext",
+		"er":        "erDiagram\n  THREAD ||--o{ MESSAGE : contains\n  THREAD {\n    string id\n    string media_key\n  }",
+		"xychart":   "xychart-beta\n  title \"Bitrate\"\n  x-axis [0m, 5m, 10m]\n  y-axis \"Mbps\" 0 --> 20\n  bar [8, 15, 12]\n  line [7, 14, 11]",
+		"mindmap":   "mindmap\n  root((视频核心架构))\n    硬件解码\n      VideoToolbox 零拷贝\n      Vulkan HDR 色彩映射\n    AI 助手\n      字幕检索与时间戳跳转\n      原生思维导图与摘要\n    播放体验\n      低延迟进度条",
+	}
+
+	// Render flowchart + mindmap + malformed fallback in headless Tester to verify painting & controls.
+	mdSrc := strings.Join([]string{
+		"```mermaid",
+		diagrams["flowchart"],
+		"```",
+		"",
+		"```mermaid",
+		diagrams["mindmap"],
+		"```",
+		"",
+		"```mermaid",
+		"flowchart TD",
+		"  A -->",
+		"```",
+	}, "\n")
+
+	state := NewAgentReplyUIState()
+	tt := ui.NewTester(func() {
+		// Validate all 7 diagram parsers inside a UI context where ui.ShapeText is live.
+		for name, src := range diagrams {
+			d, ok := parseAgentMermaid(src, col)
+			if !ok || d == nil || d.w <= 0 || d.h <= 0 {
+				t.Errorf("parseAgentMermaid(%s) failed: ok=%v diag=%+v", name, ok, d)
+			}
+		}
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderAgentResponseBody(state, "mer-test", ui.NewSignal(mdSrc), ui.NewSignal(true), nil, "", false, AgentReplyOptions{
+				SidebarWidth: 540,
+				DisableAnim:  true,
+			})
+		})
+	}, 540, 1000)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Verify canvas painted non-uniform pixels (nodes, edges, mindmap Bezier curves).
+	canvasRect, ok := tt.Find("Mermaid canvas")
+	if !ok {
+		t.Fatal("expected Mermaid canvas element")
+	}
+	img := tt.Image()
+	if px := countNonUniformPixels(img, canvasRect); px < 100 {
+		t.Fatalf("expected rich painted Mermaid pixels in %+v, got only %d non-uniform pixels", canvasRect, px)
+	}
+
+	// Verify malformed block fell back gracefully to highlighted code ("Code, mermaid").
+	if _, ok := tt.Find("Code, mermaid"); !ok {
+		t.Fatal("expected malformed mermaid block to fall back to highlighted code block")
+	}
+
+	// Test hover toolbar zoom-in -> 125%, zoom-out -> 100%, drag-to-pan, reset, and copy.
+	if err := tt.Hover("Mermaid diagram"); err != nil {
+		t.Fatalf("Hover Mermaid diagram: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("100%") {
+		t.Fatalf("expected initial 100%% zoom indicator, texts: %v", tt.Texts())
+	}
+	if err := tt.Click("Zoom in"); err != nil {
+		t.Fatalf("Click Zoom in: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("125%") {
+		t.Fatalf("expected 125%% after Zoom in, texts: %v", tt.Texts())
+	}
+	if err := tt.Click("Zoom out"); err != nil {
+		t.Fatalf("Click Zoom out: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("100%") {
+		t.Fatalf("expected 100%% after Zoom out, texts: %v", tt.Texts())
+	}
+	if err := tt.Click("Zoom in"); err != nil {
+		t.Fatalf("Click Zoom in again: %v", err)
+	}
+	tt.Frame()
+
+	// Drag to pan on the diagram canvas.
+	center := ui.Point{X: canvasRect.X + canvasRect.W/2, Y: canvasRect.Y + canvasRect.H/2}
+	tt.Drag(center, ui.Point{X: center.X + 40, Y: center.Y + 20})
+	tt.Frame()
+
+	if err := tt.Click("Reset view"); err != nil {
+		t.Fatalf("Click Reset view: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("100%") {
+		t.Fatalf("expected 100%% after Reset view, texts: %v", tt.Texts())
+	}
+
+	if err := tt.Click("Copy Mermaid source"); err != nil {
+		t.Fatalf("Click Copy Mermaid source: %v", err)
+	}
+	if clip := tt.Clipboard(); !strings.Contains(clip, "Video Input") {
+		t.Fatalf("expected copied Mermaid source in clipboard, got %q", clip)
+	}
+
+	// Advance past copy timer so zero dangling timers remain.
+	tt.Advance(2100 * time.Millisecond)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestAgentReplyStreamingReactiveCleanlinessAndWidths(t *testing.T) {
+	state := NewAgentReplyUIState()
+
+	// Static historical messages.
+	var history []harness.Message
+	for i := 0; i < 5; i++ {
+		history = append(history, harness.Message{
+			ID:         fmt.Sprintf("hist-%d", i),
+			Role:       "assistant",
+			ThinkingMs: 2100,
+			Parts: []harness.Part{
+				{Type: harness.PartReasoning, Text: fmt.Sprintf("Historical thought #%d", i)},
+				{Type: harness.PartToolCall, ToolCallID: fmt.Sprintf("ht-%d", i), ToolName: "get_video_info", State: string(harness.ToolCompleted)},
+				{Type: harness.PartText, Text: fmt.Sprintf("Historical reply #%d referencing 01:%02d.", i, i*10)},
+			},
+		})
+	}
+
+	activeMsgSig := ui.NewSignalFunc(harness.Message{
+		ID:   "active-1",
+		Role: "assistant",
+		Parts: []harness.Part{
+			{Type: harness.PartReasoning, Text: "Reading transcript for active question."},
+			{Type: harness.PartToolCall, ToolCallID: "act-t1", ToolName: "read_transcript", State: string(harness.ToolCompleted), Input: map[string]any{"startSec": 0, "endSec": 120}},
+			{Type: harness.PartText, Text: "Starting response..."},
+		},
+	}, nil)
+	activeStreamSig := ui.NewSignal(true)
+
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(cinemaSidebarTokens.panelBg), s.Padding(12)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+				for _, hmsg := range history {
+					renderAssistantMessageParts(state, hmsg, nil, nil, false, AgentReplyOptions{
+						SidebarWidth: 420,
+						DisableAnim:  true,
+					})
+				}
+				renderStreamingAssistantMessageParts(state, activeMsgSig, nil, nil, activeStreamSig, AgentReplyOptions{
+					SidebarWidth: 420,
+				})
+			})
+		})
+	}, 420, 820)
+	t.Cleanup(tt.Close)
+
+	// Stream 30 incremental text updates into the active message.
+	var body strings.Builder
+	body.WriteString("### Live Analysis\n\n")
+	for step := 1; step <= 30; step++ {
+		fmt.Fprintf(&body, "Chunk %d at 02:%02d explains color grading detail. ", step, step%60)
+		cur := activeMsgSig.Peek()
+		nextParts := append([]harness.Part(nil), cur.Parts...)
+		nextParts[len(nextParts)-1].Text = body.String()
+		cur.Parts = nextParts
+		activeMsgSig.Set(cur)
+		tt.Advance(30 * time.Millisecond)
+	}
+	activeStreamSig.Set(false)
+	tt.Advance(1200 * time.Millisecond)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("expected 0 Untracked reads across 30 streaming updates, got %d: %v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("expected 0 OwnedWrites across 30 streaming updates, got %d: %v", len(w), w)
+	}
+
+	// Render clean PNG at 420px and 640px widths.
+	for _, width := range []float32{420, 640} {
+		tt.Resize(width, 820)
+		tt.Frame()
+		img := tt.Image()
+		if img == nil || img.Bounds().Dx() <= 0 || img.Bounds().Dy() <= 0 {
+			t.Fatalf("invalid rendered image at width %v", width)
+		}
+		var pngBuf bytes.Buffer
+		if err := png.Encode(&pngBuf, img); err != nil {
+			t.Fatalf("png.Encode at width %v failed: %v", width, err)
+		}
+		if pngBuf.Len() < 1024 {
+			t.Fatalf("rendered PNG at width %v unexpectedly tiny (%d bytes)", width, pngBuf.Len())
+		}
+	}
+}
