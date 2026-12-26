@@ -49,7 +49,7 @@ func NewTransport() http.RoundTripper {
 	base.Proxy = nil
 	ipv4 := base.Clone()
 	ipv4.Proxy = nil
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	dialer := DirectDialer()
 	ipv4.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "tcp4", addr)
 	}

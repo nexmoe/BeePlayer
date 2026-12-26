@@ -1,0 +1,37 @@
+{
+  "extensions": [
+    {
+      "id": "beeplayer.ext.ytdlp",
+      "version": "0.0.0",
+      "abi": 1,
+      "platform": "any",
+      "size": 0,
+      "sha256": "",
+      "url": "",
+      "mirrors": [],
+      "minApp": "0.2.0"
+    },
+    {
+      "id": "beeplayer.ext.drives",
+      "version": "0.0.0",
+      "abi": 1,
+      "platform": "any",
+      "size": 0,
+      "sha256": "",
+      "url": "",
+      "mirrors": [],
+      "minApp": "0.2.0"
+    },
+    {
+      "id": "beeplayer.ext.hdr-scopes",
+      "version": "0.0.0",
+      "abi": 1,
+      "platform": "any",
+      "size": 0,
+      "sha256": "",
+      "url": "",
+      "mirrors": [],
+      "minApp": "0.2.0"
+    }
+  ]
+}

@@ -3,6 +3,7 @@ package netutil
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -37,15 +38,13 @@ func proxyForURL(target *url.URL) (*url.URL, error) {
 	if target.Scheme != "http" && target.Scheme != "https" {
 		return nil, nil
 	}
+	if directHost(target.Hostname()) {
+		return nil, nil
+	}
 	if read := proxyPreference.Load(); read != nil {
 		if override := strings.TrimSpace((*read)()); override != "" {
 			return parseProxy(override)
 		}
-	}
-	host := strings.TrimSuffix(strings.ToLower(target.Hostname()), ".")
-	ip, _ := netip.ParseAddr(host)
-	if host == "localhost" || ip.Unmap().IsLoopback() {
-		return nil, nil
 	}
 	env := proxySettings{
 		http: environment("HTTP_PROXY"), https: environment("HTTPS_PROXY"), all: environment("ALL_PROXY"),
@@ -68,6 +67,25 @@ func proxyForURL(target *url.URL) (*url.URL, error) {
 		return parseProxy(raw)
 	}
 	return nil, nil
+}
+
+// ProxyFunc honors live proxy preferences with a mandatory LAN bypass.
+func ProxyFunc(req *http.Request) (*url.URL, error) {
+	return proxyForURL(req.URL)
+}
+
+// DirectDialer is used by protocols that cannot use an HTTP proxy.
+func DirectDialer() *net.Dialer {
+	return &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+}
+
+func directHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	}
+	return host != "" && (strings.HasSuffix(host, ".local") || !strings.Contains(host, "."))
 }
 
 func environment(key string) string {

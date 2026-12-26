@@ -125,14 +125,23 @@ func TestLiveProxyChangeOnHTTP2(t *testing.T) {
 		}
 		t.Cleanup(BindProxyPreference(func() string { return prefs.String(config.KeyHttpProxy) }))
 
+		// Give the TLS fixture a public hostname while routing its direct
+		// connection to loopback. LAN URLs now always ignore explicit proxies.
+		clearProxyEnvironment(t)
+		t.Setenv("NO_PROXY", "example.com")
+		target := strings.Replace(server.URL, "127.0.0.1", "example.com", 1)
 		wire := NewTransport().(*transport)
 		wire.direct.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		wire.direct.TLSClientConfig.ServerName = "example.com"
+		wire.direct.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return DirectDialer().DialContext(ctx, network, server.Listener.Addr().String())
+		}
 		wire.direct.TLSClientConfig.NextProtos = []string{"h2"}
 		wire.direct.Protocols = new(http.Protocols)
 		wire.direct.Protocols.SetHTTP2(true)
 		client := &http.Client{Transport: wire, Timeout: 5 * time.Second}
 		t.Cleanup(client.CloseIdleConnections)
-		resp, err := client.Get(server.URL)
+		resp, err := client.Get(target)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +154,7 @@ func TestLiveProxyChangeOnHTTP2(t *testing.T) {
 		if err := prefs.Set(config.KeyHttpProxy, proxy.URL); err != nil {
 			t.Fatal(err)
 		}
-		resp, err = client.Get(server.URL)
+		resp, err = client.Get(target)
 		// Then the proxy's authentication challenge is returned for the next request.
 		if resp != nil {
 			_ = resp.Body.Close()

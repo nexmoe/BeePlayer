@@ -1,0 +1,124 @@
+package vfs
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+)
+
+type Local struct {
+	id   string
+	root *os.Root
+}
+
+func NewLocal(id, dir string) (*Local, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if id == "" {
+		id = "local"
+	}
+	return &Local{id, root}, nil
+}
+
+func (l *Local) ID() string       { return l.id }
+func (l *Local) Kind() SourceKind { return SourceLocal }
+func (l *Local) Close() error     { return l.root.Close() }
+
+func localName(name string) (string, string, error) {
+	clean, err := CleanPath(name)
+	if err != nil {
+		return "", "", err
+	}
+	if clean == "" {
+		return clean, ".", nil
+	}
+	native, err := filepath.Localize(clean)
+	return clean, native, err
+}
+
+func (l *Local) List(ctx context.Context, name string) ([]Entry, error) {
+	clean, native, err := localName(name)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := fs.ReadDir(l.root.FS(), native)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Entry, 0, len(rows))
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if row.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		child := path.Join(clean, row.Name())
+		info, err := row.Info()
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.IsDir() || info.Mode().IsRegular() {
+			out = append(out, fileEntry(l.id, child, info))
+		}
+	}
+	return out, nil
+}
+
+func fileEntry(id, name string, info os.FileInfo) Entry {
+	return entry(id, name, info.IsDir(), info.Size(), info.ModTime(), fmt.Sprintf("stat:%d:%d", info.Size(), info.ModTime().UnixNano()))
+}
+
+func (l *Local) Stat(ctx context.Context, name string) (Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return Entry{}, err
+	}
+	clean, native, err := localName(name)
+	if err != nil {
+		return Entry{}, err
+	}
+	info, err := l.root.Stat(native)
+	if err != nil {
+		return Entry{}, err
+	}
+	return fileEntry(l.id, clean, info), nil
+}
+
+func (l *Local) OpenRange(ctx context.Context, name string, offset, length int64) (ReadSeekCloser, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	_, native, err := localName(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := l.root.Stat(native)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, os.ErrInvalid
+	}
+	f, err := l.root.Open(native)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err = f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, 0, os.ErrInvalid
+	}
+	return fileRange(f, info.Size(), offset, length)
+}

@@ -1,6 +1,7 @@
 package netutil
 
 import (
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"reflect"
@@ -155,5 +156,55 @@ func assertProxy(t *testing.T, target *url.URL, want string) {
 	}
 	if got != want {
 		t.Fatalf("proxy for %s = %q, want %q", target, got, want)
+	}
+}
+
+func TestMandatoryLANBypass(t *testing.T) {
+	const configured = "http://custom.example:3128"
+	const inherited = "http://environment.example:8080"
+	clearProxyEnvironment(t)
+	t.Setenv("HTTP_PROXY", inherited)
+	t.Setenv("HTTPS_PROXY", inherited)
+	local := []string{
+		"http://LOCALHOST.:8080", "http://127.0.0.1", "http://127.255.255.254", "https://[::1]:443",
+		"http://10.255.255.255", "http://172.16.0.0", "http://172.31.255.255", "https://192.168.50.1",
+		"http://[fc00::1]", "http://[fdff::10]", "http://[fe80::1%25en0]:8080", "http://[febf::1]",
+		"http://[::ffff:172.19.4.2]", "http://[::ffff:127.8.1.2]", "http://169.254.1.2",
+		"http://LivingRoom.NAS.LOCAL.", "http://printer:9000", "http://NAS.",
+	}
+	public := []string{
+		"http://172.15.255.255", "http://172.32.0.0", "http://192.169.0.1", "http://11.0.0.1",
+		"http://128.0.0.1", "http://[fec0::1]", "https://example.local.com",
+		"https://account.r2.cloudflarestorage.com", "https://media.s3.amazonaws.com",
+		"https://api.themoviedb.org", "https://github.com",
+	}
+	for _, test := range []struct{ preference, want string }{
+		{"", inherited}, {configured, configured}, {"invalid://proxy", ""},
+	} {
+		t.Run(test.preference, func(t *testing.T) {
+			defer BindProxyPreference(func() string { return test.preference })()
+			for _, raw := range local {
+				req, err := http.NewRequest(http.MethodGet, raw, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if proxy, err := ProxyFunc(req); err != nil || proxy != nil {
+					t.Errorf("%s used proxy %v, %v", raw, proxy, err)
+				}
+			}
+			for _, raw := range public {
+				u, err := url.Parse(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if test.want == "" {
+					if _, err := proxyForURL(u); err == nil {
+						t.Errorf("%s ignored invalid custom proxy", raw)
+					}
+				} else {
+					assertProxy(t, u, test.want)
+				}
+			}
+		})
 	}
 }
