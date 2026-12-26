@@ -190,8 +190,8 @@ func formatKeyToken(tok string, isDarwin bool) string {
 func keyBindingsListHeight(winH float32) float32 {
 	const (
 		rowH          float32 = 36
-		chromeReserve float32 = 416
-		minRows               = 7  // 252 DIP
+		chromeReserve float32 = 458
+		minRows               = 6  // 216 DIP
 		maxRows               = 11 // 396 DIP
 		defaultRows           = 10 // 360 DIP
 	)
@@ -567,40 +567,34 @@ func acceleratorToMPVKey(acc string) string {
 	return keybind.NormalizeKey(acc)
 }
 
-func (w *SettingsWindow) buildPageKeyBindings() *Page {
+func (w *SettingsWindow) buildKeyBindingsSections() []*Section {
 	cfg := w.deps.Config
-	return &Page{
-		ID:              PageKeyBindings,
-		Title:           i18n.T("settings.keybind.title"),
-		Icon:            "keybind",
-		ShowSubSections: false,
-		Sections: []*Section{
-			{
-				ID:    sectionID(PageKeyBindings, "System Media Keys"),
-				Title: i18n.T("settings.keybind.sec.mediaKeys"),
-				Items: []*Item{
-					SwitchRow(cfg, config.KeyUseMediaKeys,
-						i18n.T("settings.keybind.useMediaKeys"),
-						i18n.T("settings.keybind.useMediaKeysDesc"),
-						"media keys", "now playing", "keyboard",
-					).WithIcon("keybind"),
-				},
+	return []*Section{
+		{
+			ID:    sectionID(PageKeyBindings, "System Media Keys"),
+			Title: i18n.T("settings.keybind.sec.mediaKeys"),
+			Items: []*Item{
+				SwitchRow(cfg, config.KeyUseMediaKeys,
+					i18n.T("settings.keybind.useMediaKeys"),
+					i18n.T("settings.keybind.useMediaKeysDesc"),
+					"media keys", "now playing", "keyboard",
+				).WithIcon("keybind"),
 			},
-			{
-				ID:    sectionID(PageKeyBindings, "Configuration"),
-				Title: i18n.T("settings.keybind.sec.config"),
-				Items: []*Item{
-					CustomRow(i18n.T("settings.keybind.profilesShortcuts"),
-						i18n.T("settings.keybind.profilesShortcutsDesc"),
-						func(rc *renderCtx) { w.renderKeyBindingsEditor(rc) },
-						"keybindings", "shortcuts", "input.conf", "beeplayer default", "default", "mpv default", "vlc default", "movist default", "conflict",
-					).WithIcon("shortcut").WithFullWidth(),
-					SwitchRow(cfg, config.KeyDisplayKeyBindingRawValues,
-						i18n.T("settings.keybind.rawValues"),
-						i18n.T("settings.keybind.rawValuesDesc"),
-						"raw", "mpv", "syntax", "translate",
-					).WithIcon("file-code"),
-				},
+		},
+		{
+			ID:    sectionID(PageKeyBindings, "Configuration"),
+			Title: i18n.T("settings.keybind.sec.config"),
+			Items: []*Item{
+				CustomRow(i18n.T("settings.keybind.profilesShortcuts"),
+					i18n.T("settings.keybind.profilesShortcutsDesc"),
+					func(rc *renderCtx) { w.renderKeyBindingsEditor(rc) },
+					"keybindings", "shortcuts", "input.conf", "beeplayer default", "default", "mpv default", "vlc default", "movist default", "conflict",
+				).WithIcon("shortcut").WithFullWidth(),
+				SwitchRow(cfg, config.KeyDisplayKeyBindingRawValues,
+					i18n.T("settings.keybind.rawValues"),
+					i18n.T("settings.keybind.rawValuesDesc"),
+					"raw", "mpv", "syntax", "translate",
+				).WithIcon("file-code"),
 			},
 		},
 	}

@@ -53,8 +53,8 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 	})
 
 	pages := w.Pages()
-	if len(pages) != 17 {
-		t.Fatalf("expected 17 settings pages, got %d", len(pages))
+	if len(pages) != 15 {
+		t.Fatalf("expected 15 settings pages, got %d", len(pages))
 	}
 	wantPages := []struct {
 		id    string
@@ -68,14 +68,12 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		{PageVideo, "Playback"},
 		{PageAudio, "Playback"},
 		{PageSubtitles, "Playback"},
-		{PageControl, "Controls"},
-		{PageKeyBindings, "Controls"},
+		{PageControl, "Playback"},
 		{PageStorage, "System & Files"},
 		{PageAssociations, "System & Files"},
 		{PageNetwork, "System & Files"},
 		{PagePlugin, "Extensions & Tools"},
 		{PageAdvanced, "Extensions & Tools"},
-		{PageUtilities, "Extensions & Tools"},
 		{PageAbout, "Extensions & Tools"},
 	}
 	for i, want := range wantPages {
@@ -87,11 +85,25 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		}
 	}
 
-	// Backward-compatible redirect: SelectPage(PageUI) lands on PageGeneral.
+	// Backward-compatible redirects:
+	// SelectPage(PageUI) -> PageGeneral, SelectPage(PageKeyBindings) -> PageControl,
+	// SelectPage(PageUtilities) -> PageAdvanced.
 	w.SelectPage(PageVideo)
 	w.SelectPage(PageUI)
 	if got := w.selectedPage.Peek(); got != PageGeneral {
 		t.Errorf("SelectPage(PageUI) selected %q, want %q", got, PageGeneral)
+	}
+	w.SelectPage(PageKeyBindings)
+	if got := w.selectedPage.Peek(); got != PageControl {
+		t.Errorf("SelectPage(PageKeyBindings) selected %q, want %q", got, PageControl)
+	}
+	w.SelectPage(PageUtilities)
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Errorf("SelectPage(PageUtilities) selected %q, want %q", got, PageAdvanced)
+	}
+	w.SelectPage(PageControl)
+	if got := w.selectedPage.Peek(); got != PageControl {
+		t.Errorf("SelectPage(PageControl) selected %q, want %q", got, PageControl)
 	}
 
 	// General is streamlined to ONLY 2 essential sections (Appearance & Language, App & Windows).
@@ -138,7 +150,8 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		{"pinch", PageControl},
 		{"remaining time", PageControl},
 		{"osd text size", PageControl},
-		{"media keys", PageKeyBindings},
+		{"media keys", PageControl},
+		{"profiles & shortcuts", PageControl},
 		{"default open folder", PageStorage},
 		{"screenshot", PageStorage},
 		{"playback history", PageStorage},
@@ -146,8 +159,13 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		{"autoplay", PageAssociations},
 		{"yt-dlp", PageNetwork},
 		{"plugin store", PagePlugin},
+		{"browser", PagePlugin},
+		{"safari", PagePlugin},
+		{"chrome", PagePlugin},
+		{"firefox", PagePlugin},
 		{"mpv.conf", PageAdvanced},
-		{"beeplayer-cli", PageUtilities},
+		{"beeplayer-cli", PageAdvanced},
+		{"reset", PageAdvanced},
 		{"mpl-2.0", PageAbout},
 		{"automatic updates", PageAbout},
 	}
@@ -463,11 +481,11 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 		t.Fatalf("expected Network page to show Managed by Plugin badge, texts=%v", tt.Texts())
 	}
 
-	// Smoke render every single remaining page
+	// Smoke render every single remaining page (including legacy PageKeyBindings alias -> PageControl)
 	for _, pid := range []string{PagePlayback, PageVideo, PageAudio, PageSubtitles, PageKeyBindings, PageStorage, PageAssociations, PageAdvanced, PagePlugin, PageUtilities, PageAbout} {
 		w.SelectPage(pid)
 		tt.Frame()
-		page := w.pagesByID[pid]
+		page := w.pagesByID[w.selectedPage.Peek()]
 		if !tt.HasText(page.Title) {
 			t.Errorf("page %q did not render title %q", pid, page.Title)
 		}
@@ -486,20 +504,15 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 		t.Fatalf("expected subtitle cache dir to be emptied, found %d files", len(entries))
 	}
 
-	// Utilities page: click Manage… -> Associations, and Reset All Preferences
+	// Backwards-compatible PageUtilities -> PageAdvanced redirect, plus always-enabled Reset All Preferences
 	w.SelectPage(PageUtilities)
 	tt.Frame()
-	if err := tt.Click("Manage…"); err != nil {
-		t.Fatalf("click Manage…: %v", err)
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Fatalf("SelectPage(PageUtilities) selected %q, want %q", got, PageAdvanced)
 	}
-	tt.Frame()
-	if got := w.selectedPage.Peek(); got != PageAssociations {
-		t.Fatalf("clicking Manage… selected %q, want %q", got, PageAssociations)
+	if _, ok := scrollUntilVisible(tt, "Reset All Preferences", 32); !ok {
+		t.Fatalf("Reset All Preferences not found on Advanced page")
 	}
-	w.SelectPage(PageUtilities)
-	tt.Frame()
-	tt.Scroll(ui.Point{X: 600, Y: 340}, 0, 500)
-	tt.Frame()
 	if err := tt.Click("Reset All Preferences"); err != nil {
 		t.Fatalf("click Reset All Preferences: %v", err)
 	}
@@ -612,15 +625,15 @@ func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
 	wantCategories := []string{
 		"General",
 		"Library", "Downloads", "Cloud Sync",
-		"Playback", "Video", "Audio", "Subtitles",
-		"Control", "Key Bindings",
+		"Playback", "Video", "Audio", "Subtitles", "Controls & Shortcuts",
 		"Storage", "Associations", "Network",
-		"Plugins", "Advanced", "Utilities", "About",
+		"Plugins", "Advanced", "About",
 	}
-	wantGroups := []string{"Media & Sync", "Playback", "Controls", "System & Files", "Extensions & Tools"}
+	wantGroups := []string{"Media & Sync", "Playback", "System & Files", "Extensions & Tools"}
 
 	// Verify across every single page that the left sidebar rail (x < 224) renders
-	// ONLY the 17 top-level categories in 5 static groups and zero secondary sub-section items.
+	// ONLY the 15 top-level categories in 4 static groups (no Utilities entry)
+	// and zero secondary sub-section items.
 	for _, page := range w.Pages() {
 		w.SelectPage(page.ID)
 		tt.Frame()
@@ -629,6 +642,9 @@ func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
 			if _, ok := tt.Find("Sidebar Group Label " + g); !ok {
 				t.Errorf("page %q missing sidebar group header %q", page.ID, g)
 			}
+		}
+		if _, ok := tt.Find("Sidebar Group Label Controls"); ok {
+			t.Errorf("page %q rendered unexpected orphan Controls group header", page.ID)
 		}
 
 		var sidebarButtons []string
@@ -642,7 +658,7 @@ func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
 		}
 
 		if len(sidebarButtons) != len(wantCategories) {
-			t.Fatalf("page %q sidebar buttons = %v (len %d), want 17 categories %v",
+			t.Fatalf("page %q sidebar buttons = %v (len %d), want 15 categories %v",
 				page.ID, sidebarButtons, len(sidebarButtons), wantCategories)
 		}
 		for i, want := range wantCategories {
@@ -762,7 +778,7 @@ func TestKubaiIconsAndLightDarkThemes(t *testing.T) {
 				PageAssociations: true,
 				PageKeyBindings:  true,
 				PageNetwork:      true,
-				PageUtilities:    true,
+				PageAdvanced:     true,
 				PageAbout:        true,
 			}
 			for _, p := range w.Pages() {
@@ -929,7 +945,7 @@ func TestSettingsPixelAlignment(t *testing.T) {
 			assertDIPNear(t, "searchIcon.Width", searchIconRect.W, settingsSidebarIconBoxSize, tol)
 
 			wantLabelX := wantIconBoxX + settingsSidebarIconBoxSize + settingsSidebarIconGap
-			for _, g := range []string{"Media & Sync", "Playback", "Controls", "System & Files", "Extensions & Tools"} {
+			for _, g := range []string{"Media & Sync", "Playback", "System & Files", "Extensions & Tools"} {
 				grpRect, ok := tt.Find("Sidebar Group Label " + g)
 				if !ok {
 					t.Fatalf("Sidebar Group Label %q not found", g)
@@ -1285,7 +1301,7 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				{PageStorage, "Default Folders", "0", "Default Open Folder"},
 				{PageAssociations, "File Extensions", "0", "Associated formats"},
 				{PagePlugin, "Installed Plugins", "0", "Manage Plugins"},
-				{PageUtilities, "Default Application", "0", "File Associations"},
+				{PageAdvanced, "Master Toggle", "0", "Enable advanced settings"},
 			} {
 				w.SelectPage(check.pageID)
 				tt.Frame()
@@ -1382,7 +1398,7 @@ func TestNestedAlignmentWithoutIconColumn(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
-func TestUtilitiesPageLayoutAndRails(t *testing.T) {
+func TestUtilitiesDissolvedIntoAdvancedAndPlugin(t *testing.T) {
 	const (
 		winW float32 = 960
 		winH float32 = 820
@@ -1395,12 +1411,25 @@ func TestUtilitiesPageLayoutAndRails(t *testing.T) {
 	if err := cfg.Set(config.KeyThemeMaterial, config.ThemeLight); err != nil {
 		t.Fatal(err)
 	}
+	// Ensure mpv advanced overrides are disabled by default.
+	if cfg.Bool(config.KeyEnableAdvancedSettings) {
+		t.Fatal("expected KeyEnableAdvancedSettings=false by default")
+	}
+	if err := cfg.Set(config.KeyQuitWhenNoOpenedWindow, true); err != nil {
+		t.Fatal(err)
+	}
+
 	w := New(SettingsDeps{
 		Config: cfg,
 		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras()},
 	})
 	w.utilitiesState.thumbCacheMB.Set("75.03 MB")
+
+	// Backwards-compatible SelectPage(PageUtilities) must redirect to PageAdvanced.
 	w.SelectPage(PageUtilities)
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Fatalf("SelectPage(PageUtilities) selected %q, want %q", got, PageAdvanced)
+	}
 
 	tt := ui.NewTester(w.View(), winW, winH)
 	t.Cleanup(tt.Close)
@@ -1411,62 +1440,37 @@ func TestUtilitiesPageLayoutAndRails(t *testing.T) {
 	wantTextRailX := wantCardLeft + settingsCardBorderWidth + settingsCardIconInset
 	wantBtnRight := winW - settingsContentPadX - settingsCardBorderWidth - settingsCardPadX
 
-	// 1. Default Application: single crisp ActionRow ("File Associations" -> "Manage…").
-	assocText, ok := tt.Find("Row Text File Associations")
-	if !ok {
-		t.Fatal("Row Text File Associations not found")
+	// 1. Redundant Default Application / File Associations jump button is removed.
+	if tt.HasText("Manage…") {
+		t.Fatal("redundant File Associations Manage… button should not appear on Advanced page")
 	}
-	manageBtn, ok := tt.Find("Manage…")
-	if !ok {
-		t.Fatal("Manage… button not found")
-	}
-	assertDIPNear(t, "defaultApp.rowText.Left", assocText.X, wantTextRailX, tol)
-	assertDIPNear(t, "defaultApp.manageBtn.Right", manageBtn.X+manageBtn.W, wantBtnRight, tol)
-	assertDIPNear(t, "defaultApp.inlineVerticalAlignment", assocText.Y+assocText.H/2, manageBtn.Y+manageBtn.H/2, 4.0)
 
-	// 2. Command Line Tool: single-row InlineRowDyn with Check Status button flush-right.
+	// 2. Command Line Tool on PageAdvanced: always enabled even when KeyEnableAdvancedSettings == false.
+	if _, ok := scrollUntilVisible(tt, "Check Status", 24); !ok {
+		t.Fatal("Check Status button not found on Advanced page")
+	}
 	cliText, ok := tt.Find("Row Text beeplayer-cli helper")
 	if !ok {
-		t.Fatal("Row Text beeplayer-cli helper not found")
+		t.Fatal("Row Text beeplayer-cli helper not found on Advanced page")
 	}
 	checkBtn, ok := tt.Find("Check Status")
 	if !ok {
-		t.Fatal("Check Status button not found")
+		t.Fatal("Check Status button not found on Advanced page")
 	}
 	assertDIPNear(t, "cli.rowText.Left", cliText.X, wantTextRailX, tol)
 	assertDIPNear(t, "cli.checkBtn.Right", checkBtn.X+checkBtn.W, wantBtnRight, tol)
 	assertDIPNear(t, "cli.inlineVerticalAlignment", cliText.Y+cliText.H/2, checkBtn.Y+checkBtn.H/2, 4.0)
 
-	// 3. Clear Cache & Data has moved to PageStorage and must not appear on PageUtilities.
-	if tt.HasText("Thumbnail cache") || tt.HasText("Subtitle cache") || tt.HasText("Playback history") {
-		t.Fatal("Clear Cache & Data should be in Storage, not Utilities")
-	}
-
-	// 4. Browser Extensions: buttons align with text rail (not under icon).
-	safariBtn, ok := tt.Find("Safari Extension")
-	if !ok {
-		t.Fatal("Safari Extension button not found")
-	}
-	assertDIPNear(t, "browser.safariBtn.Left", safariBtn.X, wantTextRailX, tol)
-
-	// 5. Reset Preferences: clean single-row card with no phantom hairline, and dismissible status banner when triggered.
-	resetCard, ok := tt.Find("Settings Card " + sectionID(PageUtilities, "Reset") + " 0")
-	if !ok {
-		t.Fatal("Reset card not found")
-	}
-	if resetCard.H > 72 {
-		t.Fatalf("Reset card height = %.1f DIP, expected single compact row (<= 72 DIP) with no phantom empty row", resetCard.H)
-	}
-
 	if err := tt.Click("Check Status"); err != nil {
-		t.Fatalf("click Check Status: %v", err)
+		t.Fatalf("click Check Status while KeyEnableAdvancedSettings=false: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("CLI status:") {
+	if _, ok := scrollUntilVisible(tt, "Dismiss Status", 12); !ok {
 		t.Fatalf("expected status banner after Check Status, texts=%v", tt.Texts())
 	}
-	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, 200)
-	tt.Frame()
+	if !tt.HasText("CLI status:") {
+		t.Fatalf("expected CLI status text in banner, texts=%v", tt.Texts())
+	}
 	if err := tt.Click("Dismiss Status"); err != nil {
 		t.Fatalf("click Dismiss Status: %v", err)
 	}
@@ -1475,15 +1479,41 @@ func TestUtilitiesPageLayoutAndRails(t *testing.T) {
 		t.Fatalf("expected status banner to be dismissed")
 	}
 
-	// Clicking Manage… navigates directly to PageAssociations.
-	tt.Scroll(ui.Point{X: 600, Y: 400}, 0, -400)
-	tt.Frame()
-	if err := tt.Click("Manage…"); err != nil {
-		t.Fatalf("click Manage…: %v", err)
+	// 3. Reset Preferences on PageAdvanced: always enabled even when KeyEnableAdvancedSettings == false.
+	resetCard, ok := tt.Find("Settings Card " + sectionID(PageAdvanced, "Reset") + " 0")
+	if !ok {
+		t.Fatal("Reset card not found on Advanced page")
+	}
+	if resetCard.H > 72 {
+		t.Fatalf("Reset card height = %.1f DIP, expected single compact row (<= 72 DIP) with no phantom empty row", resetCard.H)
+	}
+	if _, ok := scrollUntilVisible(tt, "Reset All Preferences", 12); !ok {
+		t.Fatal("Reset All Preferences button not found on Advanced page")
+	}
+	if err := tt.Click("Reset All Preferences"); err != nil {
+		t.Fatalf("click Reset All Preferences while KeyEnableAdvancedSettings=false: %v", err)
 	}
 	tt.Frame()
-	if got := w.selectedPage.Peek(); got != PageAssociations {
-		t.Fatalf("selectedPage after Manage… = %q, want %q", got, PageAssociations)
+	if cfg.Bool(config.KeyQuitWhenNoOpenedWindow) {
+		t.Fatal("expected Reset All Preferences to reset KeyQuitWhenNoOpenedWindow even when KeyEnableAdvancedSettings=false")
+	}
+	if !tt.HasText("All preferences reset to defaults.") {
+		t.Fatalf("expected reset confirmation banner on Advanced page, texts=%v", tt.Texts())
+	}
+
+	// 4. Browser Extensions moved to PagePlugin right after Managed Extensions, aligned to text rail.
+	w.SelectPage(PagePlugin)
+	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Safari Extension", 20); !ok {
+		t.Fatal("Safari Extension button not found on Plugin page")
+	}
+	safariBtn, ok := tt.Find("Safari Extension")
+	if !ok {
+		t.Fatal("Safari Extension button not found on Plugin page")
+	}
+	assertDIPNear(t, "browser.safariBtn.Left", safariBtn.X, wantTextRailX, tol)
+	if !tt.HasText("Chrome Web Store") || !tt.HasText("Firefox Add-ons") {
+		t.Fatalf("expected Chrome Web Store and Firefox Add-ons buttons on Plugin page, texts=%v", tt.Texts())
 	}
 
 	assertReactiveClean(t, tt)
@@ -1532,7 +1562,7 @@ func TestSettingsLiveLocaleSwitchingAndLanguageSelector(t *testing.T) {
 
 		for _, key := range []string{
 			"settings.group.mediaSync",
-			"settings.group.playback", "settings.group.controls",
+			"settings.group.playback",
 			"settings.group.systemFiles", "settings.group.extensionsTools",
 			"settings.general.sec.appearanceLanguage",
 		} {
@@ -1544,6 +1574,7 @@ func TestSettingsLiveLocaleSwitchingAndLanguageSelector(t *testing.T) {
 			{PageLibrary, "settings.library.title"},
 			{PageDownloads, "settings.downloads.title"},
 			{PageSync, "settings.sync.title"},
+			{PageControl, "settings.control.mergedTitle"},
 			{PageAssociations, "settings.associations.title"},
 			{PageAbout, "settings.about.title"},
 			{PageStorage, "settings.storage.title"},

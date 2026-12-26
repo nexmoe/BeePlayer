@@ -7,13 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
 
-// UtilitiesPageState tracks live cache sizes, CLI status, and utility feedback.
+// UtilitiesPageState tracks live cache sizes, CLI status, and utility feedback
+// shared by Storage, Library, and Advanced settings pages.
 type UtilitiesPageState struct {
 	w              *SettingsWindow
 	thumbCacheMB   *ui.Signal[string]
@@ -45,7 +44,8 @@ func (us *UtilitiesPageState) setStatus(msg string, isErr bool) {
 	us.statusMsg.Set(msg)
 }
 
-// RefreshStats recomputes thumbnail cache MB, subtitle cache MB, and beeplayer-cli PATH status.
+// RefreshStats recomputes thumbnail cache MB, subtitle cache MB, artwork cache MB,
+// and beeplayer-cli PATH status.
 func (us *UtilitiesPageState) RefreshStats() {
 	if us.w.deps.ThumbCache != nil {
 		if n, err := us.w.deps.ThumbCache.SizeBytes(); err == nil {
@@ -108,180 +108,4 @@ func clearDirectoryContents(dir string) error {
 		}
 	}
 	return nil
-}
-
-func (w *SettingsWindow) buildPageUtilities() *Page {
-	us := w.utilitiesState
-	cliDefaultDesc := i18n.T("settings.utilities.cliDesc")
-	return &Page{
-		ID:              PageUtilities,
-		Title:           i18n.T("settings.utilities.title"),
-		Icon:            "utilities",
-		ShowSubSections: false,
-		Sections: []*Section{
-			{
-				ID:    sectionID(PageUtilities, "Default Application"),
-				Title: i18n.T("settings.utilities.sec.defaultApp"),
-				Items: []*Item{
-					ActionRow(i18n.T("settings.utilities.associations"),
-						i18n.T("settings.utilities.associationsDesc"),
-						i18n.T("settings.utilities.manageAssociations"),
-						false,
-						func() { w.SelectPage(PageAssociations) },
-						"default player", "file associations", "extensions", "autoplay",
-					).WithIcon("associations"),
-				},
-			},
-			{
-				ID:    sectionID(PageUtilities, "Command Line"),
-				Title: i18n.T("settings.utilities.sec.cli"),
-				Items: []*Item{
-					InlineRowDyn(i18n.T("settings.utilities.cliTitle"),
-						cliDefaultDesc,
-						func() string {
-							if p := us.cliPath.Get(); p != "" {
-								return i18n.Tf("settings.utilities.cliInstalledAt", map[string]any{"path": p})
-							}
-							return cliDefaultDesc
-						},
-						func(rc *renderCtx) {
-							ui.Badge(func() string {
-								if us.cliPath.Get() != "" {
-									return i18n.T("common.installed")
-								}
-								return i18n.T("common.notInstalledLower")
-							}).Style(
-								s.Height(22),
-								s.Padding(0, 8),
-								s.Radius(999),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.FontSize(11.5),
-								s.FontWeight(s.Medium),
-								s.FontFeatures("tnum"),
-								s.NoShrink(true),
-								s.Dynamic(func() s.Attr {
-									sc := rc.sc()
-									if us.cliPath.Get() != "" {
-										return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
-									}
-									return s.Of(s.Background(sc.mutedBg), s.TextColor(sc.textSecondary))
-								}),
-							)
-							ui.Button(i18n.T("settings.utilities.checkStatus")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
-								us.RefreshStats()
-								us.setStatus(i18n.Tf("settings.utilities.cliStatusMsg", map[string]any{"status": us.cliStatus.Peek()}), false)
-							})
-						},
-						"cli", "beeplayer-cli", "terminal", "path",
-					).WithIcon("terminal"),
-				},
-			},
-			{
-				ID:    sectionID(PageUtilities, "Browser Extensions"),
-				Title: i18n.T("settings.utilities.sec.browserExt"),
-				Items: []*Item{
-					CustomRow(i18n.T("settings.utilities.browserTitle"),
-						i18n.T("settings.utilities.browserDesc"),
-						func(rc *renderCtx) {
-							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
-								ui.Button(i18n.T("settings.utilities.safariExt")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
-									go func() { _ = mygo.Shell.OpenExternal("https://beeplayer.org") }()
-								})
-								ui.Button(i18n.T("settings.utilities.chromeStore")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
-									go func() { _ = mygo.Shell.OpenExternal("https://chrome.google.com/webstore") }()
-								})
-								ui.Button(i18n.T("settings.utilities.firefoxAddons")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
-									go func() { _ = mygo.Shell.OpenExternal("https://addons.mozilla.org") }()
-								})
-							})
-						},
-						"browser", "extension", "safari", "chrome", "firefox",
-					).WithIcon("external-link"),
-				},
-			},
-			{
-				ID:    sectionID(PageUtilities, "Reset"),
-				Title: i18n.T("settings.utilities.sec.reset"),
-				Items: []*Item{
-					ActionRow(i18n.T("settings.utilities.resetTitle"),
-						i18n.T("settings.utilities.resetDesc"),
-						i18n.T("settings.utilities.resetBtn"),
-						true,
-						func() {
-							if err := w.deps.Config.ResetDefaults(); err != nil {
-								us.setStatus(i18n.Tf("settings.utilities.resetFailed", map[string]any{"err": err.Error()}), true)
-								return
-							}
-							us.setStatus(i18n.T("settings.utilities.resetDone"), false)
-						},
-						"reset", "defaults", "factory",
-					).WithIcon("rotate-ccw"),
-				},
-			},
-			{
-				ID:        sectionID(PageUtilities, "Status"),
-				Frameless: true,
-				Items: []*Item{
-					{
-						Render: func(rc *renderCtx) {
-							ui.Show(func() bool { return us.statusMsg.Get() != "" }, func() {
-								ui.Row().Style(
-									s.Width(s.Fill),
-									s.Padding(10, 14),
-									s.Radius(10),
-									s.BorderWidth(1),
-									s.Align(s.Center),
-									s.Gap(10),
-									s.Dynamic(func() s.Attr {
-										sc := rc.sc()
-										if us.statusIsErr.Get() {
-											return s.Of(
-												s.Background(sc.danger.Alpha(0.10)),
-												s.BorderColor(sc.danger.Alpha(0.32)),
-											)
-										}
-										return s.Of(
-											s.Background(sc.positive.Alpha(0.10)),
-											s.BorderColor(sc.positive.Alpha(0.32)),
-										)
-									}),
-								).Children(func() {
-									ui.Text(us.statusMsg).Style(
-										s.Grow(1),
-										s.MinWidth(0),
-										s.FontSize(12),
-										s.FontWeight(s.Medium),
-										s.Dynamic(func() s.Attr {
-											sc := rc.sc()
-											if us.statusIsErr.Get() {
-												return s.TextColor(sc.danger)
-											}
-											return s.TextColor(sc.positive)
-										}),
-									)
-									ui.ButtonBase().
-										Label(i18n.T("settings.utilities.dismissStatus")).
-										OnClick(func() { us.statusMsg.Set("") }).
-										Style(
-											s.Width(20),
-											s.Height(20),
-											s.Radius(10),
-											s.Align(s.Center),
-											s.Justify(s.Center),
-											s.Cursor(s.CursorPointer),
-											s.Dynamic(func() s.Attr {
-												return s.Hover(s.Background(rc.sc().hoverBg))
-											}),
-										).Children(func() {
-										kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
-									})
-								})
-							})
-						},
-					},
-				},
-			},
-		},
-	}
 }

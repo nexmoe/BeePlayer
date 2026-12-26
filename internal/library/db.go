@@ -81,6 +81,9 @@ type MediaItem struct {
 	scrapePending                             bool
 }
 
+// ScrapePending reports whether the item is still waiting for metadata scraping.
+func (m MediaItem) ScrapePending() bool { return m.scrapePending }
+
 type Episode struct {
 	ID, SeriesID              string
 	SeasonNum, EpisodeNum     int

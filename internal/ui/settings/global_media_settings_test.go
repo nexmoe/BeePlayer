@@ -790,6 +790,9 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 	if !tt.HasText("Browse the BeePlayer Plugin Store") {
 		t.Errorf("Plugin page missing rebranded 'Browse the BeePlayer Plugin Store' empty state")
 	}
+	if !tt.HasText("Install the Open in BeePlayer browser extension for Safari, Chrome, or Firefox.") {
+		t.Errorf("Plugin page missing rebranded browser extension description")
+	}
 	w.Plugins().githubOpen.Set(true)
 	tt.Frame()
 	for _, txt := range tt.Texts() {
@@ -802,8 +805,11 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 
 	w.SelectPage(PageUtilities)
 	tt.Frame()
-	if !tt.HasText("Install the Open in BeePlayer browser extension for Safari, Chrome, or Firefox.") {
-		t.Errorf("Utilities page missing rebranded browser extension description")
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Errorf("SelectPage(PageUtilities) selected %q, want %q", got, PageAdvanced)
+	}
+	if !tt.HasText("beeplayer-cli helper") {
+		t.Errorf("Advanced page missing CLI helper row after PageUtilities redirect")
 	}
 
 	assertReactiveClean(t, tt)

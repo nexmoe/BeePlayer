@@ -90,11 +90,11 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 			s.Gap(24),
 		).Children(func() {
 		w.renderProgressBannerSlot("Home Scan Progress Banner", w.activeScanProgress, colors)
+		w.renderTMDBSetupHintSlot("Home TMDB Setup Hint", nil, colors)
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
 			hasSources := w.hasConfiguredSources()
 			continueItems := w.mergedContinueItems()
-			recents := w.recentEntries()
 
 			var recentlyAdded, movies, series, videos []MediaCard
 			if w.deps.Library != nil {
@@ -133,35 +133,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				w.renderQuickOpenCard(colors)
 			}
 
-			// Section 3: Recent Local & Streams (preserved prominently in both pure-local and full-library modes)
-			if len(recents) > 0 {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-					w.sectionHeader(
-						i18n.T("welcome.home.recentLocal"),
-						len(recents),
-						i18n.T("welcome.action.viewAll"),
-						func() { w.SelectNav(NavRecents) },
-						colors,
-					)
-					limit := min(len(recents), 8)
-					shown := recents[:limit]
-					ui.Box().
-						Label("Home Recents Grid").
-						Style(
-							s.Width(s.Fill),
-							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(190))),
-							s.GapX(12),
-							s.GapY(12),
-							s.Align(s.Start),
-						).Children(func() {
-						for _, entry := range shown {
-							w.recentGridCard(viewCtx, entry, colors)
-						}
-					})
-				})
-			}
-
-			// Section 4: Recently Added (uniform aspect ratio: 16:9 when video-only, 2:3 for movies/series)
+			// Section 3: Recently Added (uniform aspect ratio: 16:9 when video-only, 2:3 for movies/series)
 			if len(recentlyAdded) > 0 {
 				var recentPosters, recentVideos []MediaCard
 				for _, card := range recentlyAdded {

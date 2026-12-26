@@ -181,16 +181,13 @@ func TestWelcomeHomeLeftAlignmentPureLocalAndFullLibrary(t *testing.T) {
 		_ = openFileBtn
 		assertDIPNear(t, "quickOpen.OpenFile.X", quickOpenFileBtn.X, wantCardInnerX, tol)
 
-		// Recent Local section header & first grid card
-		firstRecentName := hist.Entries()[0].Name
-		recHdr := findUnclipped(t, tt, "Section Title Recent Local & Streams")
-		recBtn := findButtonUnclipped(t, tt, firstRecentName)
-		recThumb := findUnclipped(t, tt, "Recent Thumb "+firstRecentName)
-		recTitle := findUnclipped(t, tt, "Recent Grid Title "+firstRecentName)
-		assertDIPNear(t, "recentHeader.X", recHdr.X, wantContentX, tol)
-		assertDIPNear(t, "recentGridCard.X", recBtn.X, wantContentX, tol)
-		assertDIPNear(t, "recentGridThumb.X", recThumb.X, wantContentX, tol)
-		assertDIPNear(t, "recentGridTitle.X", recTitle.X, wantContentX, tol)
+		// Home omits duplicate Recent Local & Streams section (dedicated Recents page handles it)
+		if _, exists := tt.Find("Home Recents Row"); exists {
+			t.Fatal("did not expect Home Recents Row on Home")
+		}
+		if _, exists := tt.Find("Section Title Recent Local & Streams"); exists {
+			t.Fatal("did not expect Section Title Recent Local & Streams on Home")
+		}
 
 		assertReactiveClean(t, tt)
 	})
@@ -220,11 +217,12 @@ func TestWelcomeHomeLeftAlignmentPureLocalAndFullLibrary(t *testing.T) {
 		assertDIPNear(t, "continueThumb.X", contThumb.X, wantContentX, tol)
 		assertDIPNear(t, "continueTitle.X", contTitle.X, wantContentX, tol)
 
-		firstRecentName := hist.Entries()[0].Name
-		recHdr := findUnclipped(t, tt, "Section Title Recent Local & Streams")
-		recBtn := findButtonUnclipped(t, tt, firstRecentName)
-		assertDIPNear(t, "recentHeader.X", recHdr.X, wantContentX, tol)
-		assertDIPNear(t, "recentGridCard.X", recBtn.X, wantContentX, tol)
+		if _, exists := tt.Find("Home Recents Row"); exists {
+			t.Fatal("did not expect Home Recents Row on full-library Home")
+		}
+		if _, exists := tt.Find("Section Title Recent Local & Streams"); exists {
+			t.Fatal("did not expect Section Title Recent Local & Streams on full-library Home")
+		}
 
 		addedHdr := findUnclipped(t, tt, "Section Title Recently Added")
 		posterBtn := findButtonUnclipped(t, tt, "Dune: Part Two")
@@ -362,29 +360,23 @@ func TestWelcomeBrowserDownloadsDetailAndSearchLeftAlignment(t *testing.T) {
 	assertDIPNear(t, "downloads.activeCard.X", activeCard.X, wantContentX, tol)
 	assertDIPNear(t, "downloads.rowTitle.X", dlRowTitle.X, wantCardInnerX, tol)
 
-	// 3. Detail view (Series with episodes + Movie with stills)
+	// 3. Detail view (Cinematic full-bleed hero + horizontal 16:9 episodes + Movie stills)
 	w.OpenDetail("s-severance")
 	tt.Frame()
 
 	detBack := findButtonUnclipped(t, tt, "Back")
-	heroCard := findUnclipped(t, tt, "Detail Hero Card")
-	ovHdr := findUnclipped(t, tt, "Section Title Overview")
-	ovCard := findUnclipped(t, tt, "Detail Overview Card")
-	epHdr := findUnclipped(t, tt, "Section Title Episodes")
-	season1Pill := findButtonUnclipped(t, tt, "Season 1")
-	epCard := findUnclipped(t, tt, "Season Episodes Card")
-	epIcon := findUnclipped(t, tt, "Episode Icon S01E01")
-	epCode := findUnclipped(t, tt, "Episode Code S01E01")
+	heroStage := findUnclipped(t, tt, "Detail Hero Stage")
+	heroTitle := findUnclipped(t, tt, "Detail Hero Title")
+	season1Tab := findButtonUnclipped(t, tt, "Season 1")
+	epThumb := findUnclipped(t, tt, "Episode Thumb S01E01")
+	epTitle := findUnclipped(t, tt, "Episode Title S01E01")
 	assertDIPNear(t, "detail.backBtn.X", detBack.X, wantContentX, tol)
-	assertDIPNear(t, "detail.heroCard.X", heroCard.X, wantContentX, tol)
-	assertDIPNear(t, "detail.overviewHdr.X", ovHdr.X, wantContentX, tol)
-	assertDIPNear(t, "detail.overviewCard.X", ovCard.X, wantContentX, tol)
-	assertDIPNear(t, "detail.episodesHdr.X", epHdr.X, wantContentX, tol)
-	assertDIPNear(t, "detail.season1Pill.X", season1Pill.X, wantContentX, tol)
-	assertDIPNear(t, "detail.episodesCard.X", epCard.X, wantContentX, tol)
-	assertDIPNear(t, "detail.epIcon.X", epIcon.X, wantCardInnerX, tol)
-	// Play icon box is 32 DIP + 12 DIP gap
-	assertDIPNear(t, "detail.epCode.X", epCode.X, wantCardInnerX+32+12, tol)
+	assertDIPNear(t, "detail.heroStage.X", heroStage.X, studio.SidebarWidth, tol)
+	assertDIPNear(t, "detail.heroTitle.X", heroTitle.X, wantContentX, tol)
+	assertDIPNear(t, "detail.season1Tab.X", season1Tab.X, wantContentX, tol)
+	assertDIPNear(t, "detail.epThumb.X", epThumb.X, wantContentX, tol)
+	assertDIPNear(t, "detail.epTitle.X", epTitle.X, wantContentX, tol)
+	assertDIPNear(t, "detail.epThumb.Aspect16x9", epThumb.W/epThumb.H, 16.0/9.0, 0.05)
 
 	// Movie detail stills flush-left check
 	w.OpenDetail("m-dune")
@@ -558,15 +550,17 @@ func TestWebVideoGridAndDetailFullBleedAndLeftAlignment(t *testing.T) {
 	assertDIPNear(t, "mixed.videosHdr.X", videosHdr.X, wantContentX, tol)
 	assertDIPNear(t, "mixed.videoGrid.X", mixedVideoGrid.X, wantContentX, tol)
 
-	// 3. MediaVideo Detail view: 16:9 Detail Video Preview (240x135) with full-bleed Detail Video Image.
+	// 3. MediaVideo Detail view: Full-bleed edge-to-edge Hero Stage (Detail Video Preview) with Detail Video Image.
 	w.OpenDetail(ytCard.ID)
 	tt.Frame()
+	heroStage := findUnclipped(t, tt, "Detail Hero Stage")
 	previewRect := findUnclipped(t, tt, "Detail Video Preview")
 	previewImg := findUnclipped(t, tt, "Detail Video Image")
-	assertDIPNear(t, "detail.videoPreview.W", previewRect.W, 240, tol)
-	assertDIPNear(t, "detail.videoPreview.H", previewRect.H, 135, 1.0)
-	assertDIPNear(t, "detail.videoImage.W", previewImg.W, previewRect.W-2, 1.0)
-	assertDIPNear(t, "detail.videoImage.H", previewImg.H, previewRect.H-2, 1.0)
+	assertDIPNear(t, "detail.heroStage.X", heroStage.X, studio.SidebarWidth, tol)
+	assertDIPNear(t, "detail.videoPreview.W", previewRect.W, 1080-studio.SidebarWidth, 1.0)
+	assertDIPNear(t, "detail.videoPreview.H", previewRect.H, 330, 1.0)
+	assertDIPNear(t, "detail.videoImage.W", previewImg.W, previewRect.W, 1.0)
+	assertDIPNear(t, "detail.videoImage.H", previewImg.H, previewRect.H, 1.0)
 
 	assertReactiveClean(t, tt)
 }

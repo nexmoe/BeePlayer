@@ -205,3 +205,103 @@ func TestTMDBFailureDoesNotDiscloseKey(t *testing.T) {
 		})
 	}
 }
+
+func TestTMDBTestConnection(t *testing.T) {
+	const v3Key = "v3-api-key-fixture"
+	const v4Token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0bWRiLXRlc3QifQ.fakeSignature"
+
+	t.Run("v3 API key success", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/3/configuration" {
+				t.Errorf("unexpected path %q, want /3/configuration", r.URL.Path)
+			}
+			if r.URL.Query().Get("api_key") != v3Key {
+				t.Errorf("api_key = %q, want %q", r.URL.Query().Get("api_key"), v3Key)
+			}
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("unexpected Authorization header on v3 request: %q", r.Header.Get("Authorization"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"images":{"secure_base_url":"https://image.tmdb.org/t/p/"}}`)
+		}))
+		defer server.Close()
+
+		tmdb, err := NewTMDB(TMDBOptions{APIKey: v3Key, BaseURL: server.URL + "/3"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := tmdb.TestConnection(t.Context())
+		if err != nil {
+			t.Fatalf("TestConnection failed: %v", err)
+		}
+		if res.AuthKind != "v3" {
+			t.Fatalf("AuthKind = %q, want v3", res.AuthKind)
+		}
+		if res.Latency < 0 {
+			t.Fatalf("Latency = %v, want >= 0", res.Latency)
+		}
+	})
+
+	t.Run("v4 Bearer token success", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/3/configuration" {
+				t.Errorf("unexpected path %q, want /3/configuration", r.URL.Path)
+			}
+			if r.URL.Query().Has("api_key") {
+				t.Error("v4 Bearer request should not include api_key query param")
+			}
+			if r.Header.Get("Authorization") != "Bearer "+v4Token {
+				t.Errorf("Authorization = %q, want Bearer token", r.Header.Get("Authorization"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"images":{"base_url":"http://image.tmdb.org/t/p/"}}`)
+		}))
+		defer server.Close()
+
+		tmdb, err := NewTMDB(TMDBOptions{APIKey: v4Token, BaseURL: server.URL + "/3"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := tmdb.TestConnection(t.Context())
+		if err != nil {
+			t.Fatalf("TestConnection failed: %v", err)
+		}
+		if res.AuthKind != "v4" {
+			t.Fatalf("AuthKind = %q, want v4", res.AuthKind)
+		}
+	})
+
+	t.Run("HTTP 401 unauthorized", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"status_code":7,"status_message":"Invalid API key"}`)
+		}))
+		defer server.Close()
+
+		tmdb, err := NewTMDB(TMDBOptions{APIKey: v3Key, BaseURL: server.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = tmdb.TestConnection(t.Context())
+		if !errors.Is(err, ErrTMDBUnauthorized) {
+			t.Fatalf("err = %v, want ErrTMDBUnauthorized", err)
+		}
+	})
+
+	t.Run("unexpected JSON response rejected", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"ok":true,"proxy":"misconfigured"}`)
+		}))
+		defer server.Close()
+
+		tmdb, err := NewTMDB(TMDBOptions{APIKey: v3Key, BaseURL: server.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = tmdb.TestConnection(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "unexpected TMDB configuration response") {
+			t.Fatalf("err = %v, want unexpected TMDB configuration response", err)
+		}
+	})
+}

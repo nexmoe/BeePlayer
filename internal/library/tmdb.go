@@ -24,6 +24,13 @@ const (
 	tmdbImageAPI = "https://image.tmdb.org/t/p"
 )
 
+var ErrTMDBUnauthorized = errors.New("TMDB authentication failed (HTTP 401)")
+
+type TMDBTestResult struct {
+	AuthKind string // "v3" (API Key) or "v4" (Bearer Read Access Token)
+	Latency  time.Duration
+}
+
 type TMDBOptions struct {
 	APIKey, BaseURL, ImageBaseURL, Language string
 	Client                                  *http.Client
@@ -156,6 +163,9 @@ func (t *TMDB) get(ctx context.Context, route, language string, query url.Values
 		return errors.New("TMDB HTTP request failed")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return ErrTMDBUnauthorized
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		return fs.ErrNotExist
 	}
@@ -174,6 +184,30 @@ func (t *TMDB) get(ctx context.Context, route, language string, query url.Values
 		return errors.New("invalid TMDB response")
 	}
 	return nil
+}
+
+func (t *TMDB) TestConnection(ctx context.Context) (TMDBTestResult, error) {
+	start := time.Now()
+	var cfg struct {
+		Images struct {
+			BaseURL       string `json:"base_url"`
+			SecureBaseURL string `json:"secure_base_url"`
+		} `json:"images"`
+	}
+	if err := t.get(ctx, "/configuration", "", nil, &cfg); err != nil {
+		return TMDBTestResult{}, err
+	}
+	if strings.TrimSpace(cfg.Images.SecureBaseURL) == "" && strings.TrimSpace(cfg.Images.BaseURL) == "" {
+		return TMDBTestResult{}, errors.New("unexpected TMDB configuration response")
+	}
+	authKind := "v3"
+	if t.bearer {
+		authKind = "v4"
+	}
+	return TMDBTestResult{
+		AuthKind: authKind,
+		Latency:  time.Since(start),
+	}, nil
 }
 
 type tmdbTitle struct {

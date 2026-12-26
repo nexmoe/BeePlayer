@@ -23,7 +23,7 @@ var (
 	disclosureRevealTransition = studio.DisclosureRevealTransition
 )
 
-// Stable page identifiers matching BeePlayer's 17 settings pages.
+// Stable page identifiers matching BeePlayer's 15 settings pages (plus legacy aliases).
 const (
 	PageGeneral      = "general"
 	PageLibrary      = "library"
@@ -367,7 +367,7 @@ func kubaiSegmentItemStyle(colors func() kubaiColors) s.Attr {
 	)
 }
 
-// SearchEntry carries full-text search metadata for a settings item across all 11 pages.
+// SearchEntry carries full-text search metadata for a settings item across all pages.
 type SearchEntry struct {
 	PageID      string
 	PageTitle   string

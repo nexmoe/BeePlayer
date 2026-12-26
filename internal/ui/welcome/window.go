@@ -104,9 +104,10 @@ type WelcomeWindow struct {
 
 	selectedNav        *ui.Signal[string]
 	searchQuery        *ui.Signal[string]
-	detailID           *ui.Signal[string]
-	detailSeason       *ui.Signal[int]
-	detailVersion      *ui.Signal[string]
+	detailID               *ui.Signal[string]
+	detailSeason           *ui.Signal[int]
+	detailVersion          *ui.Signal[string]
+	detailOverviewExpanded *ui.Signal[bool]
 	recentsFilter      *ui.Signal[RecentsFilter]
 	libraryCategory    *ui.Signal[LibraryCategory]
 	librarySort        *ui.Signal[LibrarySort]
@@ -117,6 +118,7 @@ type WelcomeWindow struct {
 	browserLoading     *ui.Signal[bool]
 	browserError       *ui.Signal[string]
 	quickOpenDismissed *ui.Signal[bool]
+	tmdbHintDismissed  *ui.Signal[bool]
 	dragOver           *ui.Signal[bool]
 	dataRev            *ui.Signal[uint64]
 	statusBanner       *ui.Signal[string]
@@ -179,9 +181,10 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		pageScrolls:        make(map[string]*ui.ScrollState),
 		selectedNav:        ui.NewSignal(NavHome),
 		searchQuery:        ui.NewSignal(""),
-		detailID:           ui.NewSignal(""),
-		detailSeason:       ui.NewSignal(1),
-		detailVersion:      ui.NewSignal(""),
+		detailID:               ui.NewSignal(""),
+		detailSeason:           ui.NewSignal(1),
+		detailVersion:          ui.NewSignal(""),
+		detailOverviewExpanded: ui.NewSignal(false),
 		recentsFilter:      ui.NewSignal(RecentsAll),
 		libraryCategory:    ui.NewSignal(CategoryAll),
 		librarySort:        ui.NewSignal(SortRecentlyAdded),
@@ -192,6 +195,7 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		browserLoading:     ui.NewSignal(false),
 		browserError:       ui.NewSignal(""),
 		quickOpenDismissed: ui.NewSignal(false),
+		tmdbHintDismissed:  ui.NewSignal(false),
 		dragOver:           ui.NewSignal(false),
 		dataRev:            ui.NewSignal(uint64(1)),
 		statusBanner:       ui.NewSignal(""),
@@ -354,6 +358,7 @@ func (w *WelcomeWindow) OpenDetail(mediaID string) {
 		return
 	}
 	w.detailID.Set(mediaID)
+	w.detailOverviewExpanded.Set(false)
 	w.closeRematchDialog()
 	if w.deps.Library != nil {
 		if det, ok := w.deps.Library.GetDetail(mediaID); ok && det != nil {
@@ -374,6 +379,7 @@ func (w *WelcomeWindow) OpenDetail(mediaID string) {
 // PopDetail returns from the detail view to the underlying navigation page, restoring scroll position.
 func (w *WelcomeWindow) PopDetail() {
 	w.detailID.Set("")
+	w.detailOverviewExpanded.Set(false)
 	w.closeRematchDialog()
 }
 
@@ -2145,6 +2151,157 @@ func (w *WelcomeWindow) renderProgressBannerSlot(label string, query func() (str
 				}, func() {
 					renderIndeterminateBar(3, colors)
 				})
+			})
+		})
+	})
+}
+
+func (w *WelcomeWindow) shouldShowTMDBSetupHint() (int, bool) {
+	if w.deps.Library == nil || w.tmdbHintDismissed.Get() {
+		return 0, false
+	}
+	st := w.deps.Library.ScraperStatus()
+	if st.HasMovieSeriesScraper || st.PendingMovieSeries <= 0 {
+		return 0, false
+	}
+	return st.PendingMovieSeries, true
+}
+
+func (w *WelcomeWindow) renderTMDBSetupHintSlot(label string, allow func() bool, colors func() studio.Colors) {
+	ui.Show(func() bool {
+		_ = w.dataRev.Get()
+		if allow != nil && !allow() {
+			return false
+		}
+		_, show := w.shouldShowTMDBSetupHint()
+		return show
+	}, func() {
+		count := 0
+		if w.deps.Library != nil {
+			count = w.deps.Library.ScraperStatus().PendingMovieSeries
+		}
+		w.renderTMDBSetupHint(label, count, true, colors)
+	})
+}
+
+func (w *WelcomeWindow) renderTMDBSetupHint(label string, pendingCount int, showDismiss bool, colors func() studio.Colors) {
+	studio.StudioCard(label, colors, s.Of(
+		s.Padding(12, studio.CardPadX),
+		ui.Animate(studio.OverlayTransition),
+		s.Enter(s.Opacity(0), s.Y(-4)),
+		s.Exit(s.Opacity(0), s.Y(-4)),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			bgAlpha := float32(0.06)
+			borderAlpha := float32(0.24)
+			if sc.Dark {
+				bgAlpha = 0.08
+				borderAlpha = 0.26
+			}
+			return s.Of(
+				s.Background(sc.Brand.Alpha(bgAlpha)),
+				s.BorderColor(sc.Brand.Alpha(borderAlpha)),
+			)
+		}),
+	), func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(12)).Children(func() {
+			ui.Box().
+				Role(ui.RoleNone).
+				Style(
+					s.Width(28),
+					s.Height(28),
+					s.Radius(8),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+					s.Dynamic(func() s.Attr {
+						return s.Background(colors().Brand.Alpha(0.14))
+					}),
+				).Children(func() {
+				welcomeLineIcon("sparkles", 15, 1.75, func(dark bool) s.Color {
+					if dark {
+						return studio.DarkColors.Brand
+					}
+					return studio.LightColors.Brand
+				})
+			})
+
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+				titleStyle := s.Of(
+					s.Width(s.Fill),
+					s.FontSize(13),
+					s.FontWeight(s.Semibold),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+				)
+				if pendingCount > 0 {
+					ui.Text(func() string {
+						_ = w.dataRev.Get()
+						n := pendingCount
+						if w.deps.Library != nil {
+							if live := w.deps.Library.ScraperStatus().PendingMovieSeries; live > 0 {
+								n = live
+							}
+						}
+						return i18n.Tf("welcome.tmdbHint.title", map[string]any{"count": n})
+					}).Style(titleStyle)
+				} else {
+					ui.Text(i18n.T("welcome.tmdbHint.detailTitle")).Style(titleStyle)
+				}
+				ui.Text(i18n.T("welcome.tmdbHint.desc")).Style(
+					s.Width(s.Fill),
+					s.FontSize(12),
+					s.LineHeight(1.4),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+				)
+			})
+
+			ui.Row().Style(s.Align(s.Center), s.Justify(s.Start), s.Gap(6), s.NoShrink(true)).Children(func() {
+				ui.ButtonBase().
+					Label(i18n.T("welcome.tmdbHint.action")).
+					OnClick(func() {
+						if w.deps.Actions.OpenSettingsWindow != nil {
+							w.deps.Actions.OpenSettingsWindow("library")
+						}
+					}).
+					Style(
+						studio.PrimaryBtnStyle(colors),
+						s.Height(28),
+						s.MinHeight(28),
+						s.Padding(0, 12),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).Children(func() {
+					ui.Text(i18n.T("welcome.tmdbHint.action")).Style(
+						s.FontSize(12),
+						s.FontWeight(s.Medium),
+						s.SingleLine(true),
+					)
+				})
+
+				if showDismiss {
+					ui.ButtonBase().
+						Label(i18n.T("welcome.tmdbHint.dismiss")).
+						Tooltip(i18n.T("welcome.tmdbHint.dismiss")).
+						OnClick(func() { w.tmdbHintDismissed.Set(true) }).
+						Style(
+							s.Width(26),
+							s.Height(26),
+							s.Radius(7),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.NoShrink(true),
+							s.Cursor(s.CursorPointer),
+							ui.Animate(studio.RowTransition),
+							s.Dynamic(func() s.Attr {
+								return s.Hover(s.Background(colors().HoverBg))
+							}),
+						).Children(func() {
+						welcomeLineIcon("x", 13, 1.75, studio.SubtleIconColor)
+					})
+				}
 			})
 		})
 	})

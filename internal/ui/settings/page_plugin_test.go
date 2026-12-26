@@ -158,6 +158,17 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
+	// Verify Browser Extensions sits cleanly right after Managed Extensions on PagePlugin.
+	pluginPage := w.pagesByID[PagePlugin]
+	if len(pluginPage.Sections) < 3 || pluginPage.Sections[2].ID != sectionID(PagePlugin, "Browser Extensions") {
+		t.Fatalf("expected Browser Extensions section at index 2 right after Managed Extensions, got %+v", pluginPage.Sections)
+	}
+	for _, want := range []string{"Browser Extensions", "Safari Extension", "Chrome Web Store", "Firefox Add-ons"} {
+		if !tt.HasText(want) {
+			t.Errorf("expected Plugins page to display %q, texts=%v", want, tt.Texts())
+		}
+	}
+
 	// Verify store grid renders 2 equal-width columns side-by-side with equal row height.
 	card0, ok := tt.Find("Store Card io.iina.ytdl")
 	if !ok {
@@ -222,6 +233,9 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	}
 
 	// Clicking a GitHub repository chip opens the canonical HTTPS GitHub URL.
+	if _, ok := scrollUntilVisible(tt, "Open github.com/mhajder/iina-jellyfin", 16); !ok {
+		t.Fatal("Open github.com/mhajder/iina-jellyfin not found on Plugins page")
+	}
 	if err := tt.Click("Open github.com/mhajder/iina-jellyfin"); err != nil {
 		t.Fatalf("click repo chip: %v", err)
 	}

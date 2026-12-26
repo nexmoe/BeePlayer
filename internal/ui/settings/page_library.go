@@ -35,9 +35,10 @@ type LibraryPageState struct {
 	scrapeStatus *ui.Signal[string]
 	scrapeIsErr  *ui.Signal[bool]
 
-	tmdbKey    *ui.Signal[string]
-	tmdbStatus *ui.Signal[string]
-	tmdbIsErr  *ui.Signal[bool]
+	tmdbKey     *ui.Signal[string]
+	tmdbTesting *ui.Signal[bool]
+	tmdbStatus  *ui.Signal[string]
+	tmdbIsErr   *ui.Signal[bool]
 
 	cacheStatus *ui.Signal[string]
 	cacheIsErr  *ui.Signal[bool]
@@ -63,6 +64,7 @@ func newLibraryPageState(w *SettingsWindow) *LibraryPageState {
 		scrapeStatus:   ui.NewSignal(""),
 		scrapeIsErr:    ui.NewSignal(false),
 		tmdbKey:        ui.NewSignal(initTMDB),
+		tmdbTesting:    ui.NewSignal(false),
 		tmdbStatus:     ui.NewSignal(""),
 		tmdbIsErr:      ui.NewSignal(false),
 		cacheStatus:    ui.NewSignal(""),
@@ -273,6 +275,72 @@ func (ls *LibraryPageState) ClearTMDBAPIKey() error {
 	return ls.SaveTMDBAPIKey("")
 }
 
+func (ls *LibraryPageState) runTMDBTest(ctx context.Context, rawKey string) (status string, isErr bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	trimmed := strings.TrimSpace(rawKey)
+	if trimmed == "" && ls.w.deps.Secrets != nil {
+		if b, getErr := ls.w.deps.Secrets.Get(config.TMDBAPIKeySecret); getErr == nil {
+			trimmed = strings.TrimSpace(string(b))
+		}
+	}
+	if trimmed == "" {
+		msg := i18n.T("settings.network.tmdbTestEmpty")
+		return msg, true, errors.New(msg)
+	}
+	mirror := ""
+	if ls.w.deps.Config != nil {
+		mirror = strings.TrimSpace(ls.w.deps.Config.String(config.KeyTmdbMirrorURL))
+	}
+	var res library.TMDBTestResult
+	if ls.w.deps.OnTestTMDBKey != nil {
+		res, err = ls.w.deps.OnTestTMDBKey(ctx, trimmed, mirror)
+	} else {
+		testCtx := ctx
+		var cancel context.CancelFunc
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			testCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+		}
+		var provider *library.TMDB
+		provider, err = library.NewTMDB(library.TMDBOptions{
+			APIKey:   trimmed,
+			BaseURL:  mirror,
+			Language: library.TMDBLanguage(i18n.Locale()),
+		})
+		if err == nil {
+			res, err = provider.TestConnection(testCtx)
+		}
+	}
+	if err != nil {
+		if errors.Is(err, library.ErrTMDBUnauthorized) {
+			return i18n.T("settings.network.tmdbTestUnauthorized"), true, err
+		}
+		return i18n.Tf("settings.network.tmdbTestFailed", map[string]any{"err": err.Error()}), true, err
+	}
+	authLabel := "v3 API Key"
+	if res.AuthKind == "v4" {
+		authLabel = "v4 Token"
+	}
+	ms := max(1, int(res.Latency.Milliseconds()))
+	return i18n.Tf("settings.network.tmdbTestOk", map[string]any{
+		"auth": authLabel,
+		"ms":   ms,
+	}), false, nil
+}
+
+// TestTMDBAPIKey verifies the typed (or saved) TMDB API key against TMDB /configuration
+// and updates inline status feedback.
+func (ls *LibraryPageState) TestTMDBAPIKey(ctx context.Context, rawKey string) error {
+	status, isErr, err := ls.runTMDBTest(ctx, rawKey)
+	ls.w.postMain(func() {
+		ls.tmdbIsErr.Set(isErr)
+		ls.tmdbStatus.Set(status)
+	})
+	return err
+}
+
 func (w *SettingsWindow) buildPageLibrary() *Page {
 	cfg := w.deps.Config
 	ls := w.libraryState
@@ -313,7 +381,7 @@ func (w *SettingsWindow) buildPageLibrary() *Page {
 						i18n.T("settings.network.tmdbApiKey"),
 						i18n.T("settings.network.tmdbApiKeyDesc"),
 						func(rc *renderCtx) { w.renderTMDBKeyControl(rc) },
-						"tmdb", "api key", "metadata", "scraper", "poster", "secrets", "keychain",
+						"tmdb", "api key", "test", "metadata", "scraper", "poster", "secrets", "keychain",
 					).WithIcon("sparkles"),
 					StringRow(cfg, config.KeyTmdbMirrorURL,
 						i18n.T("settings.network.tmdbMirror"),
@@ -599,6 +667,7 @@ func (w *SettingsWindow) renderLibraryOverviewStrip(rc *renderCtx) {
 
 func (w *SettingsWindow) renderTMDBKeyControl(rc *renderCtx) {
 	ls := w.libraryState
+	dispatch := uiDispatcher()
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -607,6 +676,38 @@ func (w *SettingsWindow) renderTMDBKeyControl(rc *renderCtx) {
 				Placeholder(i18n.T("settings.network.tmdbApiKeyPlaceholder")).
 				Label(i18n.T("settings.network.tmdbApiKey")).
 				Style(s.Grow(1), s.MinWidth(0), kubaiInputStyle(rc.sc))
+
+			ui.Button(func() string {
+				if ls.tmdbTesting.Get() {
+					return i18n.T("settings.network.tmdbTesting")
+				}
+				return i18n.T("settings.network.testTmdbApiKey")
+			}).
+				Label(i18n.T("settings.network.testTmdbApiKey")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				Disabled(func() bool { return ls.tmdbTesting.Get() }).
+				OnClick(func() {
+					if ls.tmdbTesting.Peek() {
+						return
+					}
+					rawKey := ls.tmdbKey.Peek()
+					ls.tmdbTesting.Set(true)
+					ls.tmdbIsErr.Set(false)
+					ls.tmdbStatus.Set(i18n.T("settings.network.tmdbTesting"))
+					if !mygo.App.IsReady() {
+						_ = ls.TestTMDBAPIKey(context.Background(), rawKey)
+						ls.tmdbTesting.Set(false)
+						return
+					}
+					go func() {
+						status, isErr, _ := ls.runTMDBTest(context.Background(), rawKey)
+						dispatch(func() {
+							ls.tmdbIsErr.Set(isErr)
+							ls.tmdbStatus.Set(status)
+							ls.tmdbTesting.Set(false)
+						})
+					}()
+				})
 
 			ui.Button(i18n.T("common.save")).
 				Label(i18n.T("settings.network.saveTmdbApiKey")).
@@ -627,6 +728,7 @@ func (w *SettingsWindow) renderTMDBKeyControl(rc *renderCtx) {
 			ui.Text(ls.tmdbStatus).Style(
 				s.FontSize(11.5),
 				s.FontWeight(s.Medium),
+				s.FontFeatures("tnum"),
 				s.Dynamic(func() s.Attr {
 					if ls.tmdbIsErr.Get() {
 						return s.TextColor(rc.sc().danger)

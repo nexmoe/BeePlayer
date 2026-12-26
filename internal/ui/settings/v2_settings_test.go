@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -691,12 +692,16 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Both managed extensions + offline .zip import button must render cleanly.
+	// Both managed extensions, offline .zip import button, and Browser Extensions must render cleanly.
 	for _, want := range []string{
 		"Managed Extensions",
 		"Install from .zip…",
 		"yt-dlp Resolver",
 		"HDR Analysis Scopes",
+		"Browser Extensions",
+		"Safari Extension",
+		"Chrome Web Store",
+		"Firefox Add-ons",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("Plugins page missing managed extension UI text %q", want)
@@ -789,6 +794,185 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 	}
 	if extChanges.Load() < 3 {
 		t.Fatalf("expected OnExtensionsChanged invoked for install/update/import/remove, got %d", extChanges.Load())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestV2LibraryTMDBKeyTest(t *testing.T) {
+	cfg, err := config.OpenStore(filepath.Join(t.TempDir(), "prefs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Set(config.KeyTmdbMirrorURL, "https://tmdb-mirror.example/3"); err != nil {
+		t.Fatal(err)
+	}
+	secrets := config.NewMemorySecretsStore()
+
+	var testCalls atomic.Int32
+	var gotKey, gotMirror string
+	var testRes library.TMDBTestResult
+	var testErr error
+
+	w := New(SettingsDeps{
+		Config:  cfg,
+		Secrets: secrets,
+		OnTestTMDBKey: func(_ context.Context, rawKey, mirrorURL string) (library.TMDBTestResult, error) {
+			testCalls.Add(1)
+			gotKey = rawKey
+			gotMirror = mirrorURL
+			return testRes, testErr
+		},
+	})
+	w.SelectPage(PageLibrary)
+
+	tt := ui.NewTester(w.View(), 960, 760)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	if _, ok := scrollUntilVisible(tt, "Test", 12); !ok {
+		t.Fatal("Test button not found on Library page")
+	}
+
+	// 1. Clicking "Test" with an empty key shows empty-key warning without calling OnTestTMDBKey.
+	if err := tt.Click("Test"); err != nil {
+		t.Fatalf("click Test (empty): %v", err)
+	}
+	tt.Frame()
+	if testCalls.Load() != 0 {
+		t.Fatalf("OnTestTMDBKey calls = %d, want 0 for empty key", testCalls.Load())
+	}
+	if !w.Library().tmdbIsErr.Peek() {
+		t.Fatal("expected tmdbIsErr=true for empty key")
+	}
+	if !strings.Contains(w.Library().tmdbStatus.Peek(), "Enter a TMDB API key") {
+		t.Fatalf("unexpected empty-key status: %q", w.Library().tmdbStatus.Peek())
+	}
+
+	// 2. Clicking "Test" with a typed key invokes OnTestTMDBKey with typed key + mirror URL and shows green success status.
+	testRes = library.TMDBTestResult{AuthKind: "v4", Latency: 42 * time.Millisecond}
+	testErr = nil
+	if err := tt.Click("TMDB API key"); err != nil {
+		t.Fatalf("focus TMDB API key input: %v", err)
+	}
+	tt.Type("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig")
+	tt.Frame()
+	if err := tt.Click("Test"); err != nil {
+		t.Fatalf("click Test (valid): %v", err)
+	}
+	tt.Frame()
+	if testCalls.Load() != 1 {
+		t.Fatalf("OnTestTMDBKey calls = %d, want 1", testCalls.Load())
+	}
+	if gotKey != "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig" {
+		t.Fatalf("OnTestTMDBKey key = %q, want typed key", gotKey)
+	}
+	if gotMirror != "https://tmdb-mirror.example/3" {
+		t.Fatalf("OnTestTMDBKey mirror = %q, want https://tmdb-mirror.example/3", gotMirror)
+	}
+	if w.Library().tmdbIsErr.Peek() {
+		t.Fatalf("expected tmdbIsErr=false on success, status=%q", w.Library().tmdbStatus.Peek())
+	}
+	status := w.Library().tmdbStatus.Peek()
+	if !strings.Contains(status, "v4 Token") || !strings.Contains(status, "42 ms") {
+		t.Fatalf("unexpected success status: %q", status)
+	}
+
+	// 3. Clicking "Test" when OnTestTMDBKey returns ErrTMDBUnauthorized displays 401 unauthorized error status.
+	testRes = library.TMDBTestResult{}
+	testErr = library.ErrTMDBUnauthorized
+	if err := tt.Click("Test"); err != nil {
+		t.Fatalf("click Test (401): %v", err)
+	}
+	tt.Frame()
+	if testCalls.Load() != 2 {
+		t.Fatalf("OnTestTMDBKey calls = %d, want 2", testCalls.Load())
+	}
+	if !w.Library().tmdbIsErr.Peek() {
+		t.Fatal("expected tmdbIsErr=true on 401 unauthorized")
+	}
+	if !strings.Contains(w.Library().tmdbStatus.Peek(), "HTTP 401") {
+		t.Fatalf("unexpected unauthorized status: %q", w.Library().tmdbStatus.Peek())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestMergedControlsAndShortcutsTabsAndSearch(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(SettingsDeps{Config: cfg})
+	tt := ui.NewTester(w.View(), 960, 760)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// 1. Sidebar has ONE combined "Controls & Shortcuts" entry under Playback, no separate Key Bindings row or orphan Controls group.
+	if _, ok := tt.Find("Sidebar Group Label Controls"); ok {
+		t.Fatal("orphan Controls sidebar group should not exist")
+	}
+	var foundMerged, foundSeparateKB bool
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.UnclippedBounds.X < 224 {
+			if info.Name == "Controls & Shortcuts" {
+				foundMerged = true
+			}
+			if info.Name == "Key Bindings" || info.Name == "Control" {
+				foundSeparateKB = true
+			}
+		}
+	}
+	if !foundMerged {
+		t.Fatal("expected merged Controls & Shortcuts button in sidebar")
+	}
+	if foundSeparateKB {
+		t.Fatal("did not expect separate Control or Key Bindings button in sidebar")
+	}
+
+	// 2. Navigate to Controls & Shortcuts -> renders BOTH Mouse/Trackpad and Key Bindings sections together on one scroll page with no tab switcher.
+	w.SelectPage(PageControl)
+	tt.Frame()
+	if _, ok := tt.Find("Controls Tab Switcher"); ok {
+		t.Fatal("Controls & Shortcuts page should not render a segmented tab switcher")
+	}
+	if !tt.HasText("Trackpad") || !tt.HasText("Pinch gesture") {
+		t.Fatalf("expected Mouse & Trackpad content on unified Controls & Shortcuts page, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("System Media Keys") || !tt.HasText("Profiles & Shortcuts") {
+		t.Fatalf("expected Key Bindings sections directly on unified Controls & Shortcuts page, texts=%v", tt.Texts())
+	}
+
+	// 3. Backwards-compatible SelectPage(PageKeyBindings) lands on PageControl and targets the Key Bindings section.
+	w.SelectPage(PageGeneral)
+	w.SelectPage(PageKeyBindings)
+	tt.Frame()
+	if got := w.selectedPage.Peek(); got != PageControl {
+		t.Fatalf("SelectPage(PageKeyBindings) selectedPage = %q, want %q", got, PageControl)
+	}
+	if !tt.HasText("Profiles & Shortcuts") {
+		t.Fatal("expected Key Bindings editor rendered after SelectPage(PageKeyBindings)")
+	}
+
+	// 4. Global search routes both mouse/trackpad hits and keybinding hits to PageControl cleanly.
+	w.searchQuery.Set("pinch")
+	tt.Frame()
+	if err := tt.Click("Pinch gesture — Controls & Shortcuts"); err != nil {
+		t.Fatalf("click Pinch gesture search result: %v", err)
+	}
+	tt.Frame()
+	if w.selectedPage.Peek() != PageControl {
+		t.Fatalf("pinch search hit landed on page=%q, want control", w.selectedPage.Peek())
+	}
+
+	w.searchQuery.Set("media keys")
+	tt.Frame()
+	if err := tt.Click("Use system media keys — Controls & Shortcuts"); err != nil {
+		t.Fatalf("click Use system media keys search result: %v", err)
+	}
+	tt.Frame()
+	if w.selectedPage.Peek() != PageControl {
+		t.Fatalf("media keys search hit landed on page=%q, want control", w.selectedPage.Peek())
 	}
 
 	assertReactiveClean(t, tt)

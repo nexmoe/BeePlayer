@@ -39,6 +39,7 @@ type stubLibrary struct {
 	appliedRematch  []appliedRematchCall
 	applyErr        error
 	scrapeProgress  *ScanProgressView
+	scraperStatus   *ScraperStatusView
 	subs            []func()
 }
 
@@ -190,6 +191,15 @@ func (l *stubLibrary) ScrapeProgress() (ScanProgressView, bool) {
 		return ScanProgressView{}, false
 	}
 	return *l.scrapeProgress, true
+}
+
+func (l *stubLibrary) ScraperStatus() ScraperStatusView {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.scraperStatus != nil {
+		return *l.scraperStatus
+	}
+	return ScraperStatusView{HasMovieSeriesScraper: true}
 }
 
 func (l *stubLibrary) SetScrapeLocked(id string, locked bool) error {
@@ -767,13 +777,19 @@ func TestWelcomeAdaptiveHomePureLocalVsFullLibrary(t *testing.T) {
 		t.Cleanup(tt.Close)
 		tt.Frame()
 
-		// Pure-local mode MUST show Quick Open Card and Recent Local & Streams,
-		// and hide empty library rows.
+		// Pure-local mode MUST show Quick Open Card and Continue Watching,
+		// omit the duplicate Recent Local & Streams shelf on Home, and hide empty library rows.
 		if _, ok := tt.Find("Quick Open Card"); !ok {
 			t.Fatal("expected Quick Open Card in pure-local mode")
 		}
-		if !tt.HasText("Recent Local & Streams") || !tt.HasText("LocalClip.mp4") {
-			t.Fatalf("expected Recent Local & Streams with LocalClip.mp4, texts=%v", tt.Texts())
+		if !tt.HasText("Continue Watching") || !tt.HasText("LocalClip.mp4") {
+			t.Fatalf("expected Continue Watching with LocalClip.mp4, texts=%v", tt.Texts())
+		}
+		if tt.HasText("Recent Local & Streams") {
+			t.Fatal("did not expect Recent Local & Streams section on Home")
+		}
+		if _, ok := tt.Find("Home Recents Row"); ok {
+			t.Fatal("did not expect Home Recents Row on Home")
 		}
 		if tt.HasText("Recently Added") {
 			t.Fatal("did not expect Recently Added row in pure-local mode")
@@ -788,15 +804,13 @@ func TestWelcomeAdaptiveHomePureLocalVsFullLibrary(t *testing.T) {
 			t.Fatal("Quick Open Card should hide after clicking Dismiss")
 		}
 
-		// Home Recents always uses the 16:9 card grid without a grid/list density switcher.
-		if _, ok := tt.Find("Home Recents Grid"); !ok {
-			t.Fatal("expected Home Recents Grid")
-		}
-		if _, ok := tt.Find("Home List View"); ok {
-			t.Fatal("did not expect Home List View density toggle")
-		}
-		if _, ok := tt.Find("Home Grid View"); ok {
-			t.Fatal("did not expect Home Grid View density toggle")
+		// Dedicated Recents sidebar page still renders all recent entries cleanly.
+		w.SelectNav(NavRecents)
+		tt.Frame()
+		for _, entry := range hist.Entries() {
+			if !tt.HasText(entry.Name) {
+				t.Fatalf("dedicated Recents page missing %q, texts=%v", entry.Name, tt.Texts())
+			}
 		}
 
 		assertReactiveClean(t, tt)
@@ -814,11 +828,17 @@ func TestWelcomeAdaptiveHomePureLocalVsFullLibrary(t *testing.T) {
 		t.Cleanup(tt.Close)
 		tt.Frame()
 
-		// Full-library mode MUST hide Quick Open Card automatically.
+		// Full-library mode MUST hide Quick Open Card automatically and omit Home Recents Row.
 		if _, ok := tt.Find("Quick Open Card"); ok {
 			t.Fatal("Quick Open Card should be hidden when >= 1 source is configured")
 		}
-		for _, want := range []string{"Continue Watching", "Recent Local & Streams", "Recently Added", "Dune: Part Two", "Severance"} {
+		if tt.HasText("Recent Local & Streams") {
+			t.Fatal("did not expect Recent Local & Streams section on full-library Home")
+		}
+		if _, ok := tt.Find("Home Recents Row"); ok {
+			t.Fatal("did not expect Home Recents Row on full-library Home")
+		}
+		for _, want := range []string{"Continue Watching", "Recently Added", "Dune: Part Two", "Severance"} {
 			if !tt.HasText(want) {
 				t.Errorf("full-library home missing %q", want)
 			}
@@ -972,6 +992,10 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 	if !tt.HasText("Favorited") {
 		t.Fatal("expected Favorited after toggling Favorite")
 	}
+	if err := tt.Click("More Actions"); err != nil {
+		t.Fatalf("click More Actions: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Lock Match"); err != nil {
 		t.Fatalf("click Lock Match: %v", err)
 	}
@@ -1329,6 +1353,10 @@ func TestWelcomeRematchDialogSearchAndApply(t *testing.T) {
 	w.OpenDetail("m-dune")
 	tt.Frame()
 
+	if err := tt.Click("More Actions"); err != nil {
+		t.Fatalf("click More Actions: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Rematch"); err != nil {
 		t.Fatalf("click Rematch: %v", err)
 	}
@@ -1397,6 +1425,10 @@ func TestWelcomeRematchDialogNoScrapersCTA(t *testing.T) {
 	w.OpenDetail("m-dune")
 	tt.Frame()
 
+	if err := tt.Click("More Actions"); err != nil {
+		t.Fatalf("click More Actions: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Rematch"); err != nil {
 		t.Fatalf("click Rematch: %v", err)
 	}
@@ -1956,20 +1988,28 @@ func TestWelcomeWebVideosTabSmartGridAndDetailView(t *testing.T) {
 	w.searchQuery.Set("")
 	tt.Frame()
 
-	// 5. Detail View for MediaVideo shows 16:9 Detail Video Preview, Creator, Platform, Runtime, and clickable Open Source Page button.
+	// 5. Detail View for MediaVideo shows 16:9 Detail Video Preview, Creator, Platform, Runtime, and Open Source Page inside More Actions menu.
 	w.OpenDetail(ytCard.ID)
 	tt.Frame()
 	if _, ok := tt.Find("Detail Video Preview"); !ok {
 		t.Fatal("expected Detail Video Preview box for MediaVideo detail")
 	}
-	for _, want := range []string{"How Modern GPU Shaders Work", "YouTube", "Alex Morgan  ·  2026  ·  13:45", "Open Source Page"} {
+	for _, want := range []string{"How Modern GPU Shaders Work", "YouTube", "Alex Morgan  ·  2026  ·  13:45"} {
 		if !tt.HasText(want) {
 			t.Errorf("MediaVideo Detail missing %q, texts=%v", want, tt.Texts())
 		}
 	}
+	if err := tt.Click("More Actions"); err != nil {
+		t.Fatalf("click More Actions: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Open Source Page") {
+		t.Errorf("More Actions menu missing Open Source Page, texts=%v", tt.Texts())
+	}
 	if err := tt.Click("Open Source Page"); err != nil {
 		t.Fatalf("click Open Source Page: %v", err)
 	}
+	tt.Frame()
 	if len(openedExternal) != 1 || openedExternal[0] != ytCard.SourceURL {
 		t.Fatalf("OpenExternalURL calls = %v, want [%q]", openedExternal, ytCard.SourceURL)
 	}
@@ -2150,6 +2190,437 @@ func TestHorizontalShelfNavButtons(t *testing.T) {
 	}
 	if _, ok := tt.Find("Scroll Left Detail Stills Row"); !ok {
 		t.Fatal("expected Scroll Left Detail Stills Row button after scrolling right")
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestTMDBSetupHintBanner(t *testing.T) {
+	const tol float32 = 0.5
+	wantContentX := studio.SidebarWidth + studio.ContentPadX
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+
+	// Add a matched movie (has ExternalIDs) and a web video so we can verify
+	// Detail View only hints for unmatched movies/series.
+	matchedCard := MediaCard{
+		ID:     "m-matched",
+		Kind:   MediaMovie,
+		Title:  "Paprika (Matched)",
+		Year:   2006,
+		Rating: 7.7,
+	}
+	ytCard := MediaCard{
+		ID:       "v-vidbee",
+		Kind:     MediaVideo,
+		Title:    "VidBee Clip",
+		Creator:  "Creator",
+		Platform: "youtube",
+		Duration: 8 * time.Minute,
+	}
+	lib.mu.Lock()
+	lib.cards = append(lib.cards, matchedCard, ytCard)
+	lib.details[matchedCard.ID] = &MediaDetail{
+		MediaCard:   matchedCard,
+		ExternalIDs: map[string]string{"tmdb": "4977"},
+	}
+	lib.details[ytCard.ID] = &MediaDetail{
+		MediaCard: ytCard,
+	}
+	lib.mu.Unlock()
+
+	var openedSettings []string
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		Actions: WelcomeActions{
+			OpenSettingsWindow: func(pageID string) {
+				openedSettings = append(openedSettings, pageID)
+			},
+		},
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 960)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+
+	// 1. Hidden when PendingMovieSeries == 0 (e.g. VidBee web-video-only library) even without TMDB.
+	lib.mu.Lock()
+	lib.scraperStatus = &ScraperStatusView{HasMovieSeriesScraper: false, PendingMovieSeries: 0}
+	lib.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+	if _, ok := tt.Find("Home TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Home TMDB Setup Hint when PendingMovieSeries == 0")
+	}
+	w.SelectNav(NavAllMedia)
+	tt.Frame()
+	if _, ok := tt.Find("Library TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Library TMDB Setup Hint when PendingMovieSeries == 0")
+	}
+	w.OpenSource("src-r2")
+	tt.Frame()
+	if _, ok := tt.Find("Browser TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Browser TMDB Setup Hint when PendingMovieSeries == 0")
+	}
+
+	// 2. Hidden when HasMovieSeriesScraper == true even if PendingMovieSeries > 0.
+	lib.mu.Lock()
+	lib.scraperStatus = &ScraperStatusView{HasMovieSeriesScraper: true, PendingMovieSeries: 2}
+	lib.mu.Unlock()
+	w.SelectNav(NavHome)
+	w.Refresh()
+	tt.Frame()
+	if _, ok := tt.Find("Home TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Home TMDB Setup Hint when HasMovieSeriesScraper == true")
+	}
+	w.OpenDetail("m-dune")
+	tt.Frame()
+	if _, ok := tt.Find("Detail TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Detail TMDB Setup Hint when HasMovieSeriesScraper == true")
+	}
+	w.PopDetail()
+
+	// 3. Shown flush-left on 28 DIP rail when !HasMovieSeriesScraper && PendingMovieSeries == 2.
+	lib.mu.Lock()
+	lib.scraperStatus = &ScraperStatusView{HasMovieSeriesScraper: false, PendingMovieSeries: 2}
+	lib.mu.Unlock()
+	w.SelectNav(NavHome)
+	w.Refresh()
+	tt.Frame()
+
+	homeHint := findUnclipped(t, tt, "Home TMDB Setup Hint")
+	assertDIPNear(t, "home.tmdbHint.X", homeHint.X, wantContentX, tol)
+	if !tt.HasText("2 movies & TV shows are waiting for posters & metadata") {
+		t.Fatalf("expected pending count title on Home, texts=%v", tt.Texts())
+	}
+
+	// 4. Media Library: shown on All / Movies / Series, HIDDEN on Videos and Favorites.
+	w.SelectNav(NavAllMedia)
+	tt.Frame()
+	libHint := findUnclipped(t, tt, "Library TMDB Setup Hint")
+	assertDIPNear(t, "library.all.tmdbHint.X", libHint.X, wantContentX, tol)
+
+	w.libraryCategory.Set(CategoryMovies)
+	tt.Frame()
+	moviesHint := findUnclipped(t, tt, "Library TMDB Setup Hint")
+	assertDIPNear(t, "library.movies.tmdbHint.X", moviesHint.X, wantContentX, tol)
+
+	w.libraryCategory.Set(CategorySeries)
+	tt.Frame()
+	seriesHint := findUnclipped(t, tt, "Library TMDB Setup Hint")
+	assertDIPNear(t, "library.series.tmdbHint.X", seriesHint.X, wantContentX, tol)
+
+	w.libraryCategory.Set(CategoryVideos)
+	tt.Frame()
+	if _, ok := tt.Find("Library TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Library TMDB Setup Hint on CategoryVideos")
+	}
+
+	w.libraryCategory.Set(CategoryFavorites)
+	tt.Frame()
+	if _, ok := tt.Find("Library TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Library TMDB Setup Hint on CategoryFavorites")
+	}
+
+	// 5. Source Browser: hidden while scanning, shown once scan finishes.
+	srcs.mu.Lock()
+	srcs.sources[0].Status = SourceScanning
+	srcs.mu.Unlock()
+	w.OpenSource("src-r2")
+	w.Refresh()
+	tt.Frame()
+	if _, ok := tt.Find("Browser TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Browser TMDB Setup Hint while source is actively scanning")
+	}
+
+	srcs.mu.Lock()
+	srcs.sources[0].Status = SourceOnline
+	srcs.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+	browserHint := findUnclipped(t, tt, "Browser TMDB Setup Hint")
+	assertDIPNear(t, "browser.tmdbHint.X", browserHint.X, wantContentX, tol)
+
+	// 6. Clicking "Configure TMDB…" opens Settings -> "library".
+	if err := tt.Click("Configure TMDB…"); err != nil {
+		t.Fatalf("click Configure TMDB…: %v", err)
+	}
+	if len(openedSettings) != 1 || openedSettings[0] != "library" {
+		t.Fatalf("OpenSettingsWindow calls = %v, want [\"library\"]", openedSettings)
+	}
+
+	// 7. Clicking dismiss hides list banners cleanly across Browser, Home, and Library.
+	if err := tt.Click("Dismiss TMDB Setup Hint"); err != nil {
+		t.Fatalf("click Dismiss TMDB Setup Hint: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("Browser TMDB Setup Hint"); ok {
+		t.Fatal("expected Browser TMDB Setup Hint to hide after dismiss")
+	}
+	w.SelectNav(NavHome)
+	tt.Frame()
+	if _, ok := tt.Find("Home TMDB Setup Hint"); ok {
+		t.Fatal("expected Home TMDB Setup Hint to stay hidden after dismiss")
+	}
+	w.libraryCategory.Set(CategoryAll)
+	w.SelectNav(NavAllMedia)
+	tt.Frame()
+	if _, ok := tt.Find("Library TMDB Setup Hint"); ok {
+		t.Fatal("expected Library TMDB Setup Hint to stay hidden after dismiss")
+	}
+
+	// 8. Detail View: shown for unmatched Movie even after list banner was dismissed (no dismiss button),
+	//    hidden for matched Movie (has ExternalIDs) and MediaVideo.
+	w.OpenDetail("m-dune")
+	tt.Frame()
+	detailHint := findUnclipped(t, tt, "Detail TMDB Setup Hint")
+	assertDIPNear(t, "detail.tmdbHint.X", detailHint.X, wantContentX, tol)
+	if _, ok := tt.Find("Dismiss TMDB Setup Hint"); ok {
+		t.Fatal("did not expect dismiss button on Detail TMDB Setup Hint")
+	}
+	if err := tt.Click("Configure TMDB…"); err != nil {
+		t.Fatalf("click Configure TMDB… in Detail: %v", err)
+	}
+	if len(openedSettings) != 2 || openedSettings[1] != "library" {
+		t.Fatalf("OpenSettingsWindow calls = %v, want two \"library\" calls", openedSettings)
+	}
+
+	w.OpenDetail(matchedCard.ID)
+	tt.Frame()
+	if _, ok := tt.Find("Detail TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Detail TMDB Setup Hint for movie with ExternalIDs")
+	}
+
+	w.OpenDetail(ytCard.ID)
+	tt.Frame()
+	if _, ok := tt.Find("Detail TMDB Setup Hint"); ok {
+		t.Fatal("did not expect Detail TMDB Setup Hint for MediaVideo")
+	}
+
+	// 9. Toggling HasMovieSeriesScraper = true + Refresh() immediately clears all hints.
+	w.OpenDetail("m-dune")
+	tt.Frame()
+	if _, ok := tt.Find("Detail TMDB Setup Hint"); !ok {
+		t.Fatal("expected Detail TMDB Setup Hint before enabling scraper")
+	}
+	w.tmdbHintDismissed.Set(false)
+	lib.mu.Lock()
+	lib.scraperStatus = &ScraperStatusView{HasMovieSeriesScraper: true, PendingMovieSeries: 0}
+	lib.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+	if _, ok := tt.Find("Detail TMDB Setup Hint"); ok {
+		t.Fatal("expected Detail TMDB Setup Hint to clear once HasMovieSeriesScraper == true")
+	}
+	w.PopDetail()
+	w.SelectNav(NavHome)
+	tt.Frame()
+	if _, ok := tt.Find("Home TMDB Setup Hint"); ok {
+		t.Fatal("expected Home TMDB Setup Hint to clear once HasMovieSeriesScraper == true")
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestDetailFavoriteAndLockActiveButtons(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		theme config.Theme
+	}{
+		{"light", config.ThemeLight},
+		{"dark", config.ThemeDark},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, hist, lib, srcs, dls := makeFullFixture(t)
+			_ = cfg.Set(config.KeyThemeMaterial, tc.theme)
+
+			w := New(WelcomeDeps{
+				Config:    cfg,
+				History:   hist,
+				Library:   lib,
+				Sources:   srcs,
+				Downloads: dls,
+			})
+			tt := ui.NewTester(w.View(), 1080, 900)
+			t.Cleanup(tt.Close)
+
+			w.OpenDetail("m-dune")
+			tt.Frame()
+
+			if _, ok := tt.Find("Favorite"); !ok {
+				t.Fatal("expected inactive Favorite button initially")
+			}
+			if _, ok := tt.Find("More Actions"); !ok {
+				t.Fatal("expected More Actions button beside Favorite")
+			}
+			if _, ok := tt.Find("Lock Match"); ok {
+				t.Fatal("expected Lock Match to be tucked inside More Actions menu, not directly on row")
+			}
+
+			// Toggle Favorite -> Favorited (filled golden star + warm-amber active state)
+			if err := tt.Click("Favorite"); err != nil {
+				t.Fatalf("click Favorite: %v", err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find("Favorited"); !ok {
+				t.Fatal("expected Favorited button after clicking Favorite")
+			}
+
+			// Toggle back -> Favorite
+			if err := tt.Click("Favorited"); err != nil {
+				t.Fatalf("click Favorited: %v", err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find("Favorite"); !ok {
+				t.Fatal("expected Favorite button after unfavoriting")
+			}
+
+			// Open More Actions popover and toggle Lock Match -> Unlock Match (brand-blue active state)
+			if err := tt.Click("More Actions"); err != nil {
+				t.Fatalf("click More Actions: %v", err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find("Lock Match"); !ok {
+				t.Fatal("expected inactive Lock Match menu item inside More Actions")
+			}
+			if err := tt.Click("Lock Match"); err != nil {
+				t.Fatalf("click Lock Match: %v", err)
+			}
+			tt.Frame()
+			if !tt.HasText("Match Locked") {
+				t.Fatal("expected Match Locked badge when locked")
+			}
+
+			// Re-open More Actions popover -> Unlock Match is shown and toggles back to Lock Match
+			if err := tt.Click("More Actions"); err != nil {
+				t.Fatalf("click More Actions (locked): %v", err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find("Unlock Match"); !ok {
+				t.Fatal("expected Unlock Match item inside More Actions after locking")
+			}
+			if err := tt.Click("Unlock Match"); err != nil {
+				t.Fatalf("click Unlock Match: %v", err)
+			}
+			tt.Frame()
+			if tt.HasText("Match Locked") {
+				t.Fatal("expected Match Locked badge removed after unlocking")
+			}
+			if err := tt.Click("More Actions"); err != nil {
+				t.Fatalf("click More Actions (unlocked): %v", err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find("Lock Match"); !ok {
+				t.Fatal("expected Lock Match item inside More Actions after unlocking")
+			}
+
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+func TestDetailCinematicLayout(t *testing.T) {
+	const tol float32 = 0.5
+	wantContentX := studio.SidebarWidth + studio.ContentPadX
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	longOverview := "Following a sudden separation from his closest companion, the protagonist sets off across distant continents in search of his missing family, forging new bonds and confronting quiet grief along the way."
+	lib.mu.Lock()
+	sev := lib.details["s-severance"]
+	sev.Overview = longOverview
+	sev.Directors = []string{"Ben Stiller"}
+	sev.Cast = []string{"Adam Scott", "Britt Lower", "Zach Cherry"}
+	sev.RemotePath = "TV/Severance/Severance.S01E02.2160p.WEB-DL.mkv"
+	sev.CodecSummary = "HEVC 10-bit · EAC3 Atmos"
+	sev.Seasons[0].Episodes[1].Progress = 15 * time.Minute
+	lib.mu.Unlock()
+
+	var playedURLs []string
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		Actions: WelcomeActions{
+			PlayURL: func(raw string) { playedURLs = append(playedURLs, raw) },
+		},
+	})
+	tt := ui.NewTester(w.View(), 1080, 1100)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+
+	w.OpenDetail("s-severance")
+	tt.Frame()
+
+	// 1. Edge-to-edge full-bleed Hero Stage + Title Lockup on 28 DIP rail.
+	heroStage := findUnclipped(t, tt, "Detail Hero Stage")
+	heroTitle := findUnclipped(t, tt, "Detail Hero Title")
+	assertDIPNear(t, "heroStage.X", heroStage.X, studio.SidebarWidth, tol)
+	assertDIPNear(t, "heroStage.W", heroStage.W, 1080-studio.SidebarWidth, 1.0)
+	assertDIPNear(t, "heroTitle.X", heroTitle.X, wantContentX, tol)
+
+	// 2. Smart Resume Episode CTA button ("S1 E2 · 15:00") plays episode 2 directly.
+	if err := tt.Click("S1 E2 · 15:00"); err != nil {
+		t.Fatalf("click smart episode resume CTA: %v (texts=%v)", err, tt.Texts())
+	}
+	if len(playedURLs) != 1 || playedURLs[0] != "http://127.0.0.1:9999/sev-102.mkv" {
+		t.Fatalf("playedURLs = %v, want S01E02 play URL", playedURLs)
+	}
+
+	// 3. Expandable Overview ("More" -> "Less" -> "More").
+	if _, ok := tt.Find("More"); !ok {
+		t.Fatalf("expected More toggle button for long overview, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("More"); err != nil {
+		t.Fatalf("click More: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Less"); !ok {
+		t.Fatal("expected Less toggle button after expanding overview")
+	}
+	if err := tt.Click("Less"); err != nil {
+		t.Fatalf("click Less: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("More"); !ok {
+		t.Fatal("expected More toggle button after collapsing overview")
+	}
+
+	// 4. Horizontal 16:9 Episode cards & Season 2 underline tab switching.
+	epThumb := findUnclipped(t, tt, "Episode Thumb S01E01")
+	assertDIPNear(t, "epThumb.X", epThumb.X, wantContentX, tol)
+	assertDIPNear(t, "epThumb.Aspect16x9", epThumb.W/epThumb.H, 16.0/9.0, 0.05)
+	if !tt.HasText("1. Good News About Hell") {
+		t.Fatalf("expected numbered episode title, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Season 2"); err != nil {
+		t.Fatalf("click Season 2: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("1. Hello, Ms. Cobel") {
+		t.Fatalf("expected Season 2 horizontal episode card, texts=%v", tt.Texts())
+	}
+
+	// 5. Cast & Crew horizontal strip flush-left on 28 DIP rail.
+	castHdr := findUnclipped(t, tt, "Section Title Cast & Crew")
+	assertDIPNear(t, "castHdr.X", castHdr.X, wantContentX, tol)
+	for _, person := range []string{"Ben Stiller", "Adam Scott", "Britt Lower"} {
+		if !tt.HasText(person) {
+			t.Errorf("expected cast/crew member %q, texts=%v", person, tt.Texts())
+		}
+	}
+
+	// 6. Subtle file path / technical info footer at bottom.
+	footer := findUnclipped(t, tt, "Detail File Footer")
+	assertDIPNear(t, "fileFooter.X", footer.X, wantContentX, tol)
+	if !tt.HasText("Severance.S01E02.2160p.WEB-DL.mkv  ·  HEVC 10-bit · EAC3 Atmos") {
+		t.Fatalf("expected file footer text, texts=%v", tt.Texts())
 	}
 
 	assertReactiveClean(t, tt)

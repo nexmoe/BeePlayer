@@ -122,7 +122,7 @@ func (a *Application) prepareSettingsPage(page string) {
 	switch page {
 	case settings.PageLibrary, settings.PageDownloads, settings.PageSync,
 		"sources", "cloud-sync", "extensions",
-		settings.PageStorage, settings.PageNetwork, settings.PageUtilities, settings.PagePlugin:
+		settings.PageStorage, settings.PageNetwork, settings.PagePlugin:
 		if err := a.ensureMediaPlatform(); err != nil {
 			mediaWarning("open media settings", err)
 		} else {
@@ -323,6 +323,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		OnCheckForUpdates:   updates.CheckForUpdates,
 		OnPageSelected:      a.prepareSettingsPage,
 		OnTMDBKeyChanged:    a.reloadTMDB,
+		OnTestTMDBKey:       a.TestTMDBKey,
 		OnCloudSync:         a.SyncCloud,
 		OnExtensionsChanged: func() { _ = a.RefreshExtensions() },
 		OnOpenWelcomeSources: func() {

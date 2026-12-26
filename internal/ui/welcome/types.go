@@ -412,6 +412,13 @@ func (r SearchResults) Total() int {
 	return len(r.Media) + len(r.Recents) + len(r.Files)
 }
 
+// ScraperStatusView reports whether a movie/TV metadata scraper is configured
+// and how many movie/series items are still waiting for metadata scraping.
+type ScraperStatusView struct {
+	HasMovieSeriesScraper bool
+	PendingMovieSeries    int
+}
+
 // LibraryProvider supplies poster wall media items, continue watching, details, and mutations.
 type LibraryProvider interface {
 	ContinueWatching() []ContinueItem
@@ -425,6 +432,7 @@ type LibraryProvider interface {
 	SearchRematch(ctx context.Context, mediaID, query string) ([]RematchCandidate, error)
 	ApplyRematch(ctx context.Context, mediaID, providerID, externalID string, lock bool) error
 	ScrapeProgress() (ScanProgressView, bool)
+	ScraperStatus() ScraperStatusView
 	SetScrapeLocked(id string, locked bool) error
 	Search(query string) []MediaCard
 	Subscribe(fn func()) func()

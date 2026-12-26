@@ -534,6 +534,20 @@ func (b welcomeLibrary) ScrapeProgress() (welcome.ScanProgressView, bool) {
 	return toScanProgressView(progress), true
 }
 
+func (b welcomeLibrary) ScraperStatus() welcome.ScraperStatusView {
+	st := welcome.ScraperStatusView{
+		HasMovieSeriesScraper: b.app.HasScrapers(),
+	}
+	idx := b.index()
+	for _, row := range idx.items {
+		if (row.Kind == string(welcome.MediaMovie) || row.Kind == string(welcome.MediaSeries)) &&
+			row.ScrapePending() && !row.ScrapeLocked {
+			st.PendingMovieSeries++
+		}
+	}
+	return st
+}
+
 func (b welcomeLibrary) SetScrapeLocked(id string, locked bool) error {
 	_, ctx, ok := b.db()
 	if !ok {

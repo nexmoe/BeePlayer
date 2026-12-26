@@ -265,6 +265,9 @@ func TestV2InitialScanAndTMDBPendingScrape(t *testing.T) {
 	if a.HasScrapers() {
 		t.Fatal("unexpected scraper before credential save")
 	}
+	if st := (welcomeLibrary{welcomeBridge{app: a}}).ScraperStatus(); st.HasMovieSeriesScraper || st.PendingMovieSeries != 1 {
+		t.Fatalf("unexpected ScraperStatus before credential save: %+v", st)
+	}
 	if _, err := a.SearchRematchCandidates(ctx, file.ItemID, ""); !errors.Is(err, library.ErrNoScrapers) {
 		t.Fatalf("rematch search without provider: %v", err)
 	}
@@ -310,6 +313,9 @@ func TestV2InitialScanAndTMDBPendingScrape(t *testing.T) {
 	if item.Overview != "Scraped without a rescan" || item.PosterKey != tmdb.URL+"/first-images/w500/first.jpg" ||
 		detailCalls.Load() != 1 || lists.Load() != 1 {
 		t.Fatalf("unexpected pending scrape result %+v, detail calls %d, listings %d", item, detailCalls.Load(), lists.Load())
+	}
+	if st := (welcomeLibrary{welcomeBridge{app: a}}).ScraperStatus(); !st.HasMovieSeriesScraper || st.PendingMovieSeries != 0 {
+		t.Fatalf("unexpected ScraperStatus after pending scrape: %+v", st)
 	}
 
 	checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, "ko"))
@@ -756,5 +762,45 @@ func TestV2AddLocalWebVideoSourceScansAndScrapesAutomatically(t *testing.T) {
 	}
 	if !foundVideoContinue {
 		t.Fatalf("expected video item %q in ContinueWatching(), got %+v", local.ID, cont)
+	}
+}
+
+func TestV2TestTMDBKey(t *testing.T) {
+	a := newV2App(t, t.TempDir())
+
+	// Missing key returns error.
+	if _, err := a.TestTMDBKey(t.Context(), "", ""); err == nil || !strings.Contains(err.Error(), "TMDB API key required") {
+		t.Fatalf("expected TMDB API key required error, got %v", err)
+	}
+
+	const savedKey = "saved-tmdb-v3-key"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/3/configuration" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		if r.URL.Query().Get("api_key") != savedKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"images":{"secure_base_url":"https://image.tmdb.org/t/p/"}}`)
+	}))
+	defer srv.Close()
+
+	checkPluginE2E(t, a.Secrets.Set(config.TMDBAPIKeySecret, []byte(savedKey)))
+	checkPluginE2E(t, a.Config.Set(config.KeyTmdbMirrorURL, srv.URL+"/3"))
+
+	// Empty rawKey & mirrorURL fall back to saved secret & configured mirror URL.
+	res, err := a.TestTMDBKey(t.Context(), "", "")
+	if err != nil {
+		t.Fatalf("TestTMDBKey fallback failed: %v", err)
+	}
+	if res.AuthKind != "v3" {
+		t.Fatalf("AuthKind = %q, want v3", res.AuthKind)
+	}
+
+	// Wrong explicit key returns ErrTMDBUnauthorized.
+	if _, err := a.TestTMDBKey(t.Context(), "wrong-key", ""); !errors.Is(err, library.ErrTMDBUnauthorized) {
+		t.Fatalf("expected ErrTMDBUnauthorized, got %v", err)
 	}
 }

@@ -461,6 +461,12 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 		// Per-source scan completion confirmation banner (auto-dismisses after ~5s)
 		w.renderScanDoneBannerSlot(sourceID, colors)
 
+		// TMDB setup hint banner (when source is not scanning and movie/TV items await metadata)
+		w.renderTMDBSetupHintSlot("Browser TMDB Setup Hint", func() bool {
+			src, ok := w.findSource(sourceID)
+			return ok && src.Status != SourceScanning
+		}, colors)
+
 		// Directory listing card
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()

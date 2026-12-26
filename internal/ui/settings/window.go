@@ -52,7 +52,7 @@ func sidebarOuterPadLeft(tb ui.TitleBar) float32 {
 	return studio.SidebarOuterPadLeft(tb)
 }
 
-// SettingsDeps bundles all application services consumed by the 17 settings pages.
+// SettingsDeps bundles all application services consumed by the 15 settings pages.
 type SettingsDeps struct {
 	ExtMan               *extman.Manager
 	Library              *library.Service
@@ -86,6 +86,7 @@ type SettingsDeps struct {
 	OnKeybindsChanged    func(profile string)
 	OnPluginsChanged     func()
 	OnTMDBKeyChanged     func()
+	OnTestTMDBKey        func(ctx context.Context, rawKey, mirrorURL string) (library.TMDBTestResult, error)
 	OnCloudSync          func(context.Context) error
 	OnExtensionsChanged  func()
 	OnOpenWelcomeSources func()
@@ -93,7 +94,7 @@ type SettingsDeps struct {
 	OnScrapePendingNow   func(context.Context) error
 }
 
-// SettingsWindow manages BeePlayer's 17-page preferences window.
+// SettingsWindow manages BeePlayer's 15-page preferences window.
 type SettingsWindow struct {
 	deps SettingsDeps
 
@@ -190,7 +191,7 @@ func (w *SettingsWindow) RefreshMediaViews() {
 	})
 }
 
-// New constructs a SettingsWindow with all 17 settings pages and full-text search index.
+// New constructs a SettingsWindow with all 15 settings pages and full-text search index.
 func New(deps SettingsDeps) *SettingsWindow {
 	if deps.Config == nil {
 		deps.Config, _ = config.OpenStore("")
@@ -207,8 +208,8 @@ func New(deps SettingsDeps) *SettingsWindow {
 
 	w := &SettingsWindow{
 		deps:         deps,
-		pagesByID:    make(map[string]*Page, 17),
-		pageScrolls:  make(map[string]*ui.ScrollState, 17),
+		pagesByID:    make(map[string]*Page, 15),
+		pageScrolls:  make(map[string]*ui.ScrollState, 15),
 		selectedPage: ui.NewSignal(PageGeneral),
 		selectedSec:  ui.NewSignal(""),
 		searchQuery:  ui.NewSignal(""),
@@ -218,10 +219,9 @@ func New(deps SettingsDeps) *SettingsWindow {
 	for _, id := range []string{
 		PageGeneral,
 		PageLibrary, PageDownloads, PageSync,
-		PagePlayback, PageVideo, PageAudio, PageSubtitles,
-		PageControl, PageKeyBindings,
+		PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl,
 		PageStorage, PageAssociations, PageNetwork,
-		PagePlugin, PageAdvanced, PageUtilities, PageAbout,
+		PagePlugin, PageAdvanced, PageAbout,
 	} {
 		w.pageScrolls[id] = ui.NewScrollState()
 	}
@@ -267,17 +267,14 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 		withGroup(i18n.T("settings.group.playback"), w.buildPageVideo()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageAudio()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageSubtitles()),
-		// Group 3: Controls
-		withGroup(i18n.T("settings.group.controls"), w.buildPageControl()),
-		withGroup(i18n.T("settings.group.controls"), w.buildPageKeyBindings()),
-		// Group 4: System & Files
+		withGroup(i18n.T("settings.group.playback"), w.buildPageControl()),
+		// Group 3: System & Files
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageStorage()),
 		withGroup(i18n.T("settings.group.systemFiles"), associations),
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageNetwork()),
-		// Group 5: Extensions & Tools
+		// Group 4: Extensions & Tools
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPagePlugin()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAdvanced()),
-		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageUtilities()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAbout()),
 	}
 	byID := make(map[string]*Page, len(pages))
@@ -366,13 +363,13 @@ func (w *SettingsWindow) Window() *mygo.Window {
 	return w.win
 }
 
-// Pages returns all 11 settings pages in display order for the active locale.
+// Pages returns all 15 settings pages in display order for the active locale.
 func (w *SettingsWindow) Pages() []*Page {
 	pages, _, _ := w.ensurePagesLocale()
 	return append([]*Page(nil), pages...)
 }
 
-// Search performs real-time full-text search across all 11 settings pages.
+// Search performs real-time full-text search across all 15 settings pages.
 func (w *SettingsWindow) Search(query string) []SearchEntry {
 	_, _, searchIndex := w.ensurePagesLocale()
 	return searchIndex.Search(query)
@@ -380,17 +377,23 @@ func (w *SettingsWindow) Search(query string) []SearchEntry {
 
 // SelectPage navigates to the specified page ID if it exists.
 func (w *SettingsWindow) SelectPage(pageID string) {
+	targetSec := ""
 	switch pageID {
 	case PageUI:
 		pageID = PageGeneral
 	case "cloud-sync":
 		pageID = PageSync
+	case PageKeyBindings:
+		pageID = PageControl
+		targetSec = sectionID(PageKeyBindings, "Configuration")
+	case PageUtilities:
+		pageID = PageAdvanced
 	}
 	_, pagesByID, _ := w.ensurePagesLocale()
 	if _, ok := pagesByID[pageID]; ok {
 		w.setSelectedPage(pageID)
 		w.refreshPageState(pageID)
-		w.selectedSec.Set("")
+		w.selectedSec.Set(targetSec)
 		w.highlightKey.Set("")
 	}
 }
@@ -402,7 +405,7 @@ func (w *SettingsWindow) refreshPageState(pageID string) {
 		w.utilitiesState.RefreshStats()
 	case PageSync:
 		w.syncState.RefreshSyncSources()
-	case PageStorage:
+	case PageStorage, PageAdvanced:
 		w.utilitiesState.RefreshStats()
 	case PagePlugin:
 		w.pluginState.RefreshExtensions()
@@ -701,8 +704,8 @@ func (w *SettingsWindow) renderSection(sec *Section, colors func() kubaiColors) 
 	})
 
 	if secID != "" {
-		ui.Watch(w.selectedSec.Get, func(cur, _ string) {
-			if cur == secID {
+		ui.Effect(func() {
+			if w.selectedSec.Get() == secID {
 				secElem.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start, NearestContainer: true})
 			}
 		})

@@ -389,6 +389,29 @@ func (w *SettingsWindow) buildPagePlugin() *Page {
 			},
 			w.buildExtensionsSection(),
 			{
+				ID:    sectionID(PagePlugin, "Browser Extensions"),
+				Title: i18n.T("settings.utilities.sec.browserExt"),
+				Items: []*Item{
+					CustomRow(i18n.T("settings.utilities.browserTitle"),
+						i18n.T("settings.utilities.browserDesc"),
+						func(rc *renderCtx) {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
+								ui.Button(i18n.T("settings.utilities.safariExt")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
+									go func() { _ = mygo.Shell.OpenExternal("https://beeplayer.org") }()
+								})
+								ui.Button(i18n.T("settings.utilities.chromeStore")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
+									go func() { _ = mygo.Shell.OpenExternal("https://chrome.google.com/webstore") }()
+								})
+								ui.Button(i18n.T("settings.utilities.firefoxAddons")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
+									go func() { _ = mygo.Shell.OpenExternal("https://addons.mozilla.org") }()
+								})
+							})
+						},
+						"browser", "extension", "safari", "chrome", "firefox",
+					).WithIcon("external-link"),
+				},
+			},
+			{
 				ID:        sectionID(PagePlugin, "Installed Grid"),
 				Frameless: true,
 				Items: []*Item{

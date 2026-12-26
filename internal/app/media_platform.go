@@ -272,6 +272,42 @@ func (a *Application) SetTMDBAPIKey(key string) error {
 	return err
 }
 
+func (a *Application) TestTMDBKey(ctx context.Context, rawKey, mirrorURL string) (library.TMDBTestResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	key := strings.TrimSpace(rawKey)
+	if key == "" && a.Secrets != nil {
+		stored, err := a.Secrets.Get(config.TMDBAPIKeySecret)
+		if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
+			return library.TMDBTestResult{}, err
+		}
+		key = strings.TrimSpace(string(stored))
+	}
+	if key == "" {
+		return library.TMDBTestResult{}, errors.New("TMDB API key required")
+	}
+	mirror := strings.TrimSpace(mirrorURL)
+	if mirror == "" && a.Config != nil {
+		mirror = strings.TrimSpace(a.Config.String(config.KeyTmdbMirrorURL))
+	}
+	testCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		testCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
+	provider, err := library.NewTMDB(library.TMDBOptions{
+		APIKey:   key,
+		BaseURL:  mirror,
+		Language: a.scrapeLanguage(),
+	})
+	if err != nil {
+		return library.TMDBTestResult{}, err
+	}
+	return provider.TestConnection(testCtx)
+}
+
 func (a *Application) HasScrapers() bool {
 	if a.ensureMediaPlatform() != nil {
 		return false

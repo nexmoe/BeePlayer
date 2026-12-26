@@ -283,6 +283,10 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 			)
 
 		w.renderProgressBannerSlot("Library Scan Progress Banner", w.activeScanProgress, colors)
+		w.renderTMDBSetupHintSlot("Library TMDB Setup Hint", func() bool {
+			cat := w.libraryCategory.Get()
+			return cat == CategoryAll || cat == CategoryMovies || cat == CategorySeries
+		}, colors)
 
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()

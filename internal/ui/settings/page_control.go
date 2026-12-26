@@ -52,21 +52,16 @@ func (w *SettingsWindow) buildPageControl() *Page {
 		IntOpt(config.ScrollActionNone, config.ScrollActionNone.Label()),
 	}
 
-	return &Page{
-		ID:              PageControl,
-		Title:           i18n.T("settings.control.title"),
-		Icon:            "control",
-		ShowSubSections: true,
-		Sections: []*Section{
-			{
-				ID:    sectionID(PageControl, "Trackpad"),
-				Title: i18n.T("settings.control.sec.trackpad"),
-				Items: trackpadItems,
-			},
-			{
-				ID:    sectionID(PageControl, "Mouse"),
-				Title: i18n.T("settings.control.sec.mouse"),
-				Items: []*Item{
+	sections := []*Section{
+		{
+			ID:    sectionID(PageControl, "Trackpad"),
+			Title: i18n.T("settings.control.sec.trackpad"),
+			Items: trackpadItems,
+		},
+		{
+			ID:    sectionID(PageControl, "Mouse"),
+			Title: i18n.T("settings.control.sec.mouse"),
+			Items: []*Item{
 					SelectRow(cfg, config.KeySingleClickAction,
 						i18n.T("settings.control.singleClick"),
 						"",
@@ -112,10 +107,10 @@ func (w *SettingsWindow) buildPageControl() *Page {
 					),
 				},
 			},
-			{
-				ID:    sectionID(PageControl, "Scroll"),
-				Title: i18n.T("settings.control.sec.scroll"),
-				Items: []*Item{
+		{
+			ID:    sectionID(PageControl, "Scroll"),
+			Title: i18n.T("settings.control.sec.scroll"),
+			Items: []*Item{
 					SelectRow(cfg, config.KeyVerticalScrollAction,
 						i18n.T("settings.control.vertScroll"),
 						i18n.T("settings.control.vertScrollDesc"),
@@ -140,10 +135,10 @@ func (w *SettingsWindow) buildPageControl() *Page {
 					),
 				},
 			},
-			{
-				ID:    sectionID(PageControl, "Control Bar"),
-				Title: i18n.T("settings.control.sec.controlBar"),
-				Items: []*Item{
+		{
+			ID:    sectionID(PageControl, "Control Bar"),
+			Title: i18n.T("settings.control.sec.controlBar"),
+			Items: []*Item{
 					SwitchRow(cfg, config.KeyEnableControlBarAutoHide,
 						i18n.T("settings.ui.oscAutoHide"),
 						i18n.T("settings.ui.oscAutoHideDesc"),
@@ -167,10 +162,10 @@ func (w *SettingsWindow) buildPageControl() *Page {
 					),
 				},
 			},
-			{
-				ID:    sectionID(PageControl, "On-Screen Display"),
-				Title: i18n.T("settings.ui.sec.osd"),
-				Items: []*Item{
+		{
+			ID:    sectionID(PageControl, "On-Screen Display"),
+			Title: i18n.T("settings.ui.sec.osd"),
+			Items: []*Item{
 					SwitchRow(cfg, config.KeyEnableOSD,
 						i18n.T("settings.ui.enableOSD"),
 						i18n.T("settings.ui.enableOSDDesc"),
@@ -201,10 +196,10 @@ func (w *SettingsWindow) buildPageControl() *Page {
 					),
 				},
 			},
-			{
-				ID:    sectionID(PageControl, "Seek & Sensitivity"),
-				Title: i18n.T("settings.control.sec.seek"),
-				Items: []*Item{
+		{
+			ID:    sectionID(PageControl, "Seek & Sensitivity"),
+			Title: i18n.T("settings.control.sec.seek"),
+			Items: []*Item{
 					SelectRow(cfg, config.KeyUseExactSeek,
 						i18n.T("settings.control.exactSeek"),
 						i18n.T("settings.control.exactSeekDesc"),
@@ -240,6 +235,14 @@ func (w *SettingsWindow) buildPageControl() *Page {
 					),
 				},
 			},
-		},
+	}
+	sections = append(sections, w.buildKeyBindingsSections()...)
+
+	return &Page{
+		ID:              PageControl,
+		Title:           i18n.T("settings.control.mergedTitle"),
+		Icon:            "control",
+		ShowSubSections: true,
+		Sections:        sections,
 	}
 }
