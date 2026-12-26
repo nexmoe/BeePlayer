@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,22 @@ type Client struct {
 	Endpoint string
 }
 
+// DevError is a rejected Dev IPC response. Response includes the server's code
+// and hint when available.
+type DevError struct {
+	Response DevResponse
+}
+
+func (e *DevError) Error() string {
+	if e.Response.Error != "" {
+		return "BeePlayer: " + e.Response.Error
+	}
+	if e.Response.Code != "" {
+		return "BeePlayer: " + e.Response.Code
+	}
+	return "BeePlayer rejected the Dev IPC request"
+}
+
 // Open sends one request. With KeepRunning it waits for the playback session
 // to close. Canceling ctx disconnects the CLI without shutting down the app.
 // A stdin reader may be read asynchronously and should allow its owner to
@@ -26,13 +43,9 @@ func (c Client) Open(ctx context.Context, request OpenRequest, stdin io.Reader) 
 	if request.Stdin && stdin == nil {
 		return OpenResponse{}, errors.New("IPC stdin requested without an input reader")
 	}
-	endpoint := c.Endpoint
-	if endpoint == "" {
-		var err error
-		endpoint, err = DefaultEndpoint()
-		if err != nil {
-			return OpenResponse{}, err
-		}
+	endpoint, err := c.endpoint()
+	if err != nil {
+		return OpenResponse{}, err
 	}
 	conn, token, err := dial(ctx, endpoint)
 	if err != nil {
@@ -46,7 +59,7 @@ func (c Client) Open(ctx context.Context, request OpenRequest, stdin io.Reader) 
 	defer stop()
 
 	conn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
-	if err := writeMessage(conn, envelope{Token: token, Request: request}); err != nil {
+	if err := writeMessage(conn, envelope{Token: token, Request: &request}); err != nil {
 		return OpenResponse{}, contextError(ctx, err)
 	}
 	conn.SetWriteDeadline(time.Time{})
@@ -94,6 +107,105 @@ func (c Client) Open(ctx context.Context, request OpenRequest, stdin io.Reader) 
 			return response, nil
 		}
 		conn.SetReadDeadline(time.Time{})
+	}
+}
+
+func (c Client) endpoint() (string, error) {
+	if c.Endpoint != "" {
+		return c.Endpoint, nil
+	}
+	return DefaultEndpoint()
+}
+
+// DevCall sends a unary development request. A server rejection returns both
+// the response and a *DevError.
+func (c Client) DevCall(ctx context.Context, req DevRequest) (DevResponse, error) {
+	if req.Follow {
+		return DevResponse{}, errors.New("use DevStream for a follow request")
+	}
+	return c.devExchange(ctx, req, nil)
+}
+
+// DevStream requests a stream and calls onEvent for each frame, including the
+// terminal EOF frame. A callback error or canceled context ends the stream.
+// An orderly peer disconnect between frames also ends the stream.
+func (c Client) DevStream(ctx context.Context, req DevRequest, onEvent func(DevEvent) error) error {
+	if onEvent == nil {
+		return errors.New("Dev IPC stream requires an event callback")
+	}
+	req.Follow = true
+	_, err := c.devExchange(ctx, req, onEvent)
+	return err
+}
+
+func (c Client) devExchange(ctx context.Context, req DevRequest, onEvent func(DevEvent) error) (DevResponse, error) {
+	endpoint, err := c.endpoint()
+	if err != nil {
+		return DevResponse{}, err
+	}
+	conn, token, err := dial(ctx, endpoint)
+	if err != nil {
+		return DevResponse{}, contextError(ctx, err)
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+
+	if token == "" {
+		token, err = readDevToken(endpoint)
+		if err != nil {
+			return DevResponse{}, contextError(ctx, err)
+		}
+	}
+	conn.SetWriteDeadline(time.Now().Add(handshakeTimeout))
+	if err := writeMessage(conn, envelope{Token: token, Kind: devKind, DevRequest: &req}); err != nil {
+		return DevResponse{}, contextError(ctx, err)
+	}
+
+	var response DevResponse
+	if err := readJSONFrame(conn, &response, maxDevMessage); err != nil {
+		return DevResponse{}, contextError(ctx, err)
+	}
+	if !response.OK {
+		return response, &DevError{Response: response}
+	}
+	if response.Stream != req.Follow {
+		return response, errors.New("BeePlayer returned an unexpected Dev IPC stream state")
+	}
+	if response.Stream {
+		return response, readDevEvents(ctx, conn, onEvent)
+	}
+	return response, nil
+}
+
+func readDevEvents(ctx context.Context, conn io.Reader, onEvent func(DevEvent) error) error {
+	for {
+		data, err := readFrame(conn, maxDevMessage)
+		if err != nil {
+			if err == io.EOF {
+				if data == nil {
+					return ctx.Err()
+				}
+				return contextError(ctx, io.ErrUnexpectedEOF)
+			}
+			return contextError(ctx, err)
+		}
+		var event DevEvent
+		if err := json.Unmarshal(data, &event); err != nil {
+			return contextError(ctx, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := onEvent(event); err != nil {
+			return err
+		}
+		if event.EOF {
+			if event.Error != "" {
+				return errors.New(event.Error)
+			}
+			return ctx.Err()
+		}
 	}
 }
 

@@ -1,4 +1,4 @@
-// Package ipc sends open requests to a running BeePlayer over a per-user endpoint.
+// Package ipc opens media and supports plugin development over a per-user endpoint.
 package ipc
 
 import (
@@ -25,17 +25,86 @@ type OpenResponse struct {
 	SessionID string `json:"sessionId,omitempty"`
 }
 
+type DevRequest struct {
+	Method   string          `json:"method"`
+	PluginID string          `json:"pluginId,omitempty"`
+	Params   json.RawMessage `json:"params,omitempty"`
+	Follow   bool            `json:"follow,omitempty"`
+}
+
+type DevLogsParams struct {
+	Level   string `json:"level,omitempty"`
+	Source  string `json:"source,omitempty"`
+	TraceID string `json:"traceId,omitempty"`
+	Since   string `json:"since,omitempty"`
+}
+
+type DevReloadParams struct {
+	Mode string `json:"mode,omitempty"` // "soft", "cold", or empty for automatic selection.
+}
+
+type DevEvalParams struct {
+	Expr     string `json:"expr"`
+	Instance string `json:"instance,omitempty"`
+}
+
+type DevSlotsParams struct {
+	Window string `json:"window,omitempty"`
+}
+
+type DevUIInspectParams struct {
+	SurfaceID string `json:"surfaceId"`
+	Tree      bool   `json:"tree,omitempty"`
+	State     bool   `json:"state,omitempty"`
+}
+
+type DevDispatchParams struct {
+	SurfaceID string          `json:"surfaceId"`
+	Action    string          `json:"action"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+}
+
+type DevOpenParams struct {
+	Target string `json:"target"`
+}
+
+type DevScreenshotParams struct {
+	Window string `json:"window"`
+	Out    string `json:"out"`
+}
+
+type DevResponse struct {
+	OK     bool            `json:"ok"`
+	Code   string          `json:"code,omitempty"`
+	Error  string          `json:"error,omitempty"`
+	Hint   string          `json:"hint,omitempty"`
+	Data   json.RawMessage `json:"data,omitempty"`
+	Stream bool            `json:"stream,omitempty"`
+}
+
+type DevEvent struct {
+	Type  string          `json:"type,omitempty"`
+	Data  json.RawMessage `json:"data,omitempty"`
+	EOF   bool            `json:"eof,omitempty"`
+	Error string          `json:"error,omitempty"`
+}
+
 // Messages are length-prefixed JSON. After the request, optional stdin frames
 // contain raw bytes, with a zero-length frame marking EOF. A waiting client
-// receives a second OpenResponse when the session closes.
+// receives a second OpenResponse when the session closes. Dev requests use
+// kind "dev" and get a DevResponse followed by DevEvents for streams.
 type envelope struct {
-	Token   string      `json:"token,omitempty"`
-	Request OpenRequest `json:"request"`
+	Token      string       `json:"token,omitempty"`
+	Kind       string       `json:"kind,omitempty"`
+	Request    *OpenRequest `json:"request,omitempty"`
+	DevRequest *DevRequest  `json:"devRequest,omitempty"`
 }
 
 const (
-	maxMessage = 1 << 20
-	maxChunk   = 32 << 10
+	devKind       = "dev"
+	maxMessage    = 1 << 20
+	maxDevMessage = 4 << 20
+	maxChunk      = 32 << 10
 )
 
 func readFrame(r io.Reader, limit uint32) ([]byte, error) {
@@ -69,7 +138,11 @@ func writeFrame(w io.Writer, data []byte, limit uint32) error {
 }
 
 func readMessage(r io.Reader, dst any) error {
-	data, err := readFrame(r, maxMessage)
+	return readJSONFrame(r, dst, maxMessage)
+}
+
+func readJSONFrame(r io.Reader, dst any, limit uint32) error {
+	data, err := readFrame(r, limit)
 	if err != nil {
 		return err
 	}

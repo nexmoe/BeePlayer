@@ -190,6 +190,9 @@ func open(ctx context.Context, req ipc.OpenRequest, stdin io.Reader) error {
 }
 
 func run(ctx context.Context, args []string, cwd string, stdin io.Reader, piped bool, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "--mcp-proxy" {
+		return runMCPProxy(ctx, args[1:], stdin, stdout, stderr)
+	}
 	opts, err := parseArgs(args, cwd, piped)
 	if err != nil {
 		fmt.Fprintln(stderr, err)

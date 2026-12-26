@@ -26,8 +26,9 @@ type Handler func(ctx context.Context, request OpenRequest, stdin io.Reader) (Se
 
 const handshakeTimeout = 5 * time.Second
 
-// Server accepts open requests until closed.
+// Server accepts media and plugin development requests until closed.
 type Server struct {
+	endpoint string
 	listener net.Listener
 	release  func()
 	token    string
@@ -35,9 +36,13 @@ type Server struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 
-	mu     sync.Mutex
-	conns  map[net.Conn]struct{}
-	closed bool
+	mu              sync.Mutex
+	conns           map[net.Conn]struct{}
+	closed          bool
+	devToken        string
+	releaseDevToken func()
+	devHandler      DevHandler
+	devPolicy       DevAuthPolicy
 }
 
 // Listen starts a server. Pass an empty endpoint to use DefaultEndpoint.
@@ -59,8 +64,9 @@ func Listen(endpoint string, handler Handler) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		listener: listener, release: release, token: token, handler: handler,
-		ctx: ctx, cancel: cancel, conns: make(map[net.Conn]struct{}),
+		endpoint: endpoint, listener: listener, release: release, token: token, handler: handler,
+		devToken: token,
+		ctx:      ctx, cancel: cancel, conns: make(map[net.Conn]struct{}),
 	}
 	go s.accept()
 	return s, nil
@@ -97,6 +103,9 @@ func (s *Server) Close() error {
 	for conn := range s.conns {
 		conn.Close()
 	}
+	if s.releaseDevToken != nil {
+		s.releaseDevToken()
+	}
 	s.release()
 	return err
 }
@@ -113,16 +122,28 @@ func (s *Server) serve(conn net.Conn) {
 	if err := readMessage(conn, &msg); err != nil {
 		return
 	}
+	if msg.Kind == devKind {
+		s.serveDev(conn, msg)
+		return
+	}
 	if subtle.ConstantTimeCompare([]byte(msg.Token), []byte(s.token)) != 1 {
 		respond(conn, OpenResponse{Error: "invalid IPC token"})
 		return
 	}
+	if msg.Kind != "" && msg.Kind != "open" {
+		respond(conn, OpenResponse{Error: "unknown IPC request kind"})
+		return
+	}
 	conn.SetReadDeadline(time.Time{})
 
+	var request OpenRequest
+	if msg.Request != nil {
+		request = *msg.Request
+	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	var stdin io.Reader
-	if msg.Request.Stdin {
+	if request.Stdin {
 		reader, writer := io.Pipe()
 		stdin = reader
 		defer reader.Close()
@@ -133,13 +154,13 @@ func (s *Server) serve(conn net.Conn) {
 		go watchDisconnect(conn, cancel)
 	}
 
-	session, err := s.handler(ctx, msg.Request, stdin)
+	session, err := s.handler(ctx, request, stdin)
 	if err != nil {
 		respond(conn, OpenResponse{Error: err.Error()})
 		return
 	}
 	response := OpenResponse{OK: true, SessionID: session.ID}
-	if respond(conn, response) != nil || !msg.Request.KeepRunning {
+	if respond(conn, response) != nil || !request.KeepRunning {
 		return
 	}
 	if session.Done != nil {
