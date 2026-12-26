@@ -18,33 +18,32 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	bui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
-// Shared layout rail constants (in DIPs) keeping the sidebar, header, cards, and nested rows pixel-aligned.
+// Shared layout rail constants (in DIPs) delegated to internal/ui/studio so
+// Settings and Welcome share exact pixel alignment.
 const (
-	settingsSidebarWidth        float32 = 236
-	settingsSidebarTopGap       float32 = 20 // Breathing room between macOS traffic lights and sidebar Search box
-	settingsSidebarInnerPadX    float32 = 10 // Shared inner left/right padding inside Search box and all 11 category pills
-	settingsSidebarIconBoxSize  float32 = 20 // Fixed 20x20 icon slot shared by Search icon and all 11 category icons
-	settingsSidebarIconGap      float32 = 10 // Shared gap between icon slot and label/placeholder
-	settingsDefaultControlsLeft float32 = 20 // Default traffic-light left X when TitleBar.ControlsLeft == 0 (fullscreen / non-macOS)
+	settingsSidebarWidth        float32 = studio.SidebarWidth
+	settingsSidebarTopGap       float32 = studio.SidebarTopGap
+	settingsSidebarInnerPadX    float32 = studio.SidebarInnerPadX
+	settingsSidebarIconBoxSize  float32 = studio.SidebarIconBoxSize
+	settingsSidebarIconGap      float32 = studio.SidebarIconGap
+	settingsDefaultControlsLeft float32 = studio.DefaultControlsLeft
 
-	settingsContentPadX     float32 = 28 // Shared right-pane outer rail for card outer borders
-	settingsCardBorderWidth float32 = 1  // 1 DIP rounded border on every settings card
-	settingsCardPadX        float32 = 16 // Shared inner horizontal padding inside every settings card
-	settingsCardInnerRailX  float32 = settingsCardBorderWidth + settingsCardPadX
-	settingsCardIconBoxSize float32 = 20 // Fixed 20x20 icon slot inside settings card rows
-	settingsCardIconGap     float32 = 12 // Fixed gap between row icon slot and row title column
-	settingsCardIconInset   float32 = settingsCardPadX + settingsCardIconBoxSize + settingsCardIconGap
+	settingsContentPadX     float32 = studio.ContentPadX
+	settingsCardBorderWidth float32 = studio.CardBorderWidth
+	settingsCardPadX        float32 = studio.CardPadX
+	settingsCardInnerRailX  float32 = studio.CardInnerRailX
+	settingsCardIconBoxSize float32 = studio.CardIconBoxSize
+	settingsCardIconGap     float32 = studio.CardIconGap
+	settingsCardIconInset   float32 = studio.CardIconInset
 )
 
 // sidebarOuterPadLeft returns the sidebar outer left/right padding aligned directly
 // with the macOS red traffic light's leftmost edge (TitleBar.ControlsLeft).
 func sidebarOuterPadLeft(tb ui.TitleBar) float32 {
-	if tb.ControlsLeft > 0 {
-		return tb.ControlsLeft
-	}
-	return settingsDefaultControlsLeft
+	return studio.SidebarOuterPadLeft(tb)
 }
 
 // SettingsDeps bundles all application services consumed by the 14 settings pages.
@@ -337,6 +336,9 @@ func (w *SettingsWindow) View() func() {
 		colors := func() kubaiColors {
 			return resolveKubaiColors(themeSig.Get(), sysDark.Get())
 		}
+		studioColors := func() studio.Colors {
+			return studio.ResolveColors(themeSig.Get(), sysDark.Get())
+		}
 
 		pageScrolls := w.pageScrolls
 
@@ -365,65 +367,22 @@ func (w *SettingsWindow) View() func() {
 				)
 			}),
 		).Children(func() {
-			// Left Sidebar Rail (224px wide — icons.kubai.design calm neutral rail)
-			ui.Column().Style(
-				s.Width(settingsSidebarWidth),
-				s.Height(s.Fill),
-				s.MinHeight(0),
-				s.NoShrink(true),
-				s.Dynamic(func() s.Attr {
-					sc := colors()
-					return s.Of(
-						s.Background(sc.sidebarBg),
-						s.BorderWidth(0, 1, 0, 0),
-						s.BorderColor(sc.sidebarBorder),
-					)
-				}),
-			).Children(func() {
-				// Draggable top spacer clearing macOS traffic lights cleanly
-				ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
-					top := max(titleBar.Get().Bottom, float32(28))
-					return s.Of(s.Width(s.Fill), s.Height(top+settingsSidebarTopGap), s.NoShrink(true))
-				}))
-
-				// Kubai recessed search field — outer box left/right edges align directly
-				// with the macOS red traffic light leftmost edge and all sidebar category pills.
-				ui.Box().Style(
-					s.Width(s.Fill),
-					s.NoShrink(true),
-					s.Dynamic(func() s.Attr {
-						padX := sidebarOuterPadLeft(titleBar.Get())
-						return s.Padding(0, padX, 12, padX)
-					}),
-				).Children(func() {
-					w.renderSidebarSearchField(colors)
-				})
-
-				// Scrollable list of 12 top-level category rows organized into 4 calm static groups
-				ui.ScrollView().Label("Settings Categories").Style(
-					s.Grow(1),
-					s.MinHeight(0),
-					s.Width(s.Fill),
-				).Children(func() {
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Gap(2),
-						s.Dynamic(func() s.Attr {
-							padX := sidebarOuterPadLeft(titleBar.Get())
-							return s.Padding(0, padX, 16, padX)
-						}),
-					).Children(func() {
-						lastGroup := ""
-						for i, p := range pages {
-							page := p
-							if page.Group != "" && page.Group != lastGroup {
-								w.renderSidebarGroupHeader(page.Group, i == 0, colors)
-								lastGroup = page.Group
-							}
-							w.renderSidebarCategoryRow(page, colors)
-						}
-					})
-				})
+			// Left Sidebar Rail (236 DIP — shared Kubai Studio rail)
+			studio.SidebarContainer(titleBar, studioColors, studio.SidebarOptions{
+				ScrollLabel: "Settings Categories",
+				Search: func() {
+					w.renderSidebarSearchField(studioColors)
+				},
+			}, func() {
+				lastGroup := ""
+				for i, p := range pages {
+					page := p
+					if page.Group != "" && page.Group != lastGroup {
+						studio.SidebarGroupHeader(page.Group, i == 0, studioColors, nil)
+						lastGroup = page.Group
+					}
+					w.renderSidebarCategoryRow(page, studioColors)
+				}
 			})
 
 			// Right Content Canvas: Calm Page Header + Grouped Studio Cards / Search Results
@@ -437,23 +396,10 @@ func (w *SettingsWindow) View() func() {
 				}),
 			).Children(func() {
 				// Compact, calm draggable top titlebar header aligned with macOS traffic lights
-				ui.Row().
-					Label("Settings Header").
-					DragWindow().
-					Style(
-						s.Width(s.Fill),
-						s.NoShrink(true),
-						s.Align(s.Center),
-						s.Dynamic(func() s.Attr {
-							b := titleBar.Get()
-							headerH := max(b.Height, float32(48))
-							return s.Of(
-								s.Height(headerH),
-								s.Padding(0, b.Right+settingsContentPadX, 0, settingsContentPadX+settingsCardInnerRailX),
-							)
-						}),
-					).Children(func() {
-					ui.Text(func() string {
+				studio.HeaderBar(titleBar, studioColors, studio.HeaderBarOptions{
+					Label:      "Settings Header",
+					TitleLabel: "Settings Page Title",
+					Title: func() string {
 						if q := strings.TrimSpace(w.searchQuery.Get()); q != "" {
 							return i18n.Tf("settings.searchResultsFor", map[string]any{"query": q})
 						}
@@ -461,15 +407,7 @@ func (w *SettingsWindow) View() func() {
 							return cur.Title
 						}
 						return ""
-					}).Label("Settings Page Title").Style(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.FontSize(16),
-						s.FontWeight(s.Semibold),
-						s.LetterSpacing(-0.2),
-						s.SingleLine(true),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
-					)
+					},
 				})
 
 				// Scrollable page content or instant search results
@@ -506,139 +444,25 @@ func (w *SettingsWindow) View() func() {
 	}
 }
 
-// renderSidebarSearchField renders a native recessed search input whose outer box
-// aligns with the macOS red traffic light's leftmost edge and sidebar category pills,
-// and whose inner 20x20 icon slot and text rail match every sidebar category row identically.
-func (w *SettingsWindow) renderSidebarSearchField(colors func() kubaiColors) {
-	// BorderWidth(1) occupies 1 DIP on the left, so innerLeft = 9 DIP puts the
-	// 20x20 icon slot at exactly settingsSidebarInnerPadX (10 DIP) from the outer edge.
-	const (
-		searchIconLeft    = settingsSidebarInnerPadX - 1
-		searchTextPadLeft = searchIconLeft + settingsSidebarIconBoxSize + settingsSidebarIconGap
-	)
-
-	inp := ui.TextInput(w.searchQuery).
-		Search().
-		Placeholder(i18n.T("settings.searchPlaceholder")).
-		OnTextKey(func(k ui.TextKey) bool {
-			if k.Key != ui.KeyEscape || k.Mods != 0 || k.Text() == "" {
-				return false
-			}
-			k.SetText("")
-			return true
-		})
-	inp.Label(i18n.T("settings.searchLabel"))
-
-	inp.Style(
-		s.Width(s.Fill),
-		s.Height(34),
-		s.MinHeight(34),
-		s.Padding(6, 26, 6, searchTextPadLeft),
-		s.Radius(10),
-		s.BorderWidth(1),
-		s.FontSize(12.5),
-		ui.Animate(settingsRowTransition),
-		s.Dynamic(func() s.Attr {
-			sc := colors()
-			return s.Of(
-				s.Background(sc.wellBg),
-				s.BorderColor(sc.wellBorder),
-				s.TextColor(sc.textPrimary),
-				s.Hover(s.Background(sc.wellHoverBg), s.BorderColor(sc.wellHoverBorder)),
-				s.Focused(s.Background(sc.wellFocusBg), s.BorderColor(sc.ring)),
-			)
-		}),
-	)
-
-	inp.Children(func() {
-		// Centered 20x20 magnifying glass slot aligned identically with sidebar category icons.
-		ui.Box().
-			Role(ui.RoleNone).
-			Label("Settings Search Icon").
-			PassThrough(true).
-			Style(
-				s.Position(s.Absolute),
-				s.Top(0),
-				s.Bottom(0),
-				s.Left(searchIconLeft),
-				s.Width(settingsSidebarIconBoxSize),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-			).Children(func() {
-			kubaiLineIconView("search", 16, 1.65, kubaiSubtleIconColor)
-		})
-
-		// Clear button when query is non-empty.
-		ui.Show(func() bool { return w.searchQuery.Get() != "" }, func() {
-			ui.Box().Style(
-				s.Position(s.Absolute),
-				s.Top(0),
-				s.Bottom(0),
-				s.Right(7),
-				s.Justify(s.Center),
-			).Children(func() {
-				ui.ButtonBase().
-					Label(i18n.T("settings.clearSearch")).
-					OnClick(func() {
-						w.searchQuery.Set("")
-						inp.Focus()
-					}).
-					Style(
-						s.Width(18),
-						s.Height(18),
-						s.Radius(9),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.Dynamic(func() s.Attr {
-							return s.Hover(s.Background(colors().hoverBg))
-						}),
-					).Children(func() {
-					kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
-				})
-			})
-		})
+// renderSidebarSearchField delegates to studio.SidebarSearchField to preserve exact
+// traffic-light and icon-rail alignment across Settings and Welcome.
+func (w *SettingsWindow) renderSidebarSearchField(colors func() studio.Colors) {
+	studio.SidebarSearchField(w.searchQuery, colors, studio.SearchFieldOptions{
+		Label:       i18n.T("settings.searchLabel"),
+		Placeholder: i18n.T("settings.searchPlaceholder"),
+		IconLabel:   "Settings Search Icon",
+		ClearLabel:  i18n.T("settings.clearSearch"),
 	})
 }
 
-// renderSidebarGroupHeader renders a calm static macOS-style section label aligned
-// to the sidebar's inner icon rail (sidebarOuterPadLeft(tb) + 10).
-func (w *SettingsWindow) renderSidebarGroupHeader(title string, first bool, colors func() kubaiColors) {
-	topPad := float32(14)
-	if first {
-		topPad = 4
-	}
-	ui.Box().
-		Role(ui.RoleNone).
-		Label("Sidebar Group "+title).
-		Style(
-			s.Width(s.Fill),
-			s.Padding(topPad, settingsSidebarInnerPadX, 4, settingsSidebarInnerPadX),
-		).Children(func() {
-		ui.Text(title).
-			Label("Sidebar Group Label "+title).
-			Style(
-				s.FontSize(11),
-				s.FontWeight(s.Semibold),
-				s.LetterSpacing(0.2),
-				s.SingleLine(true),
-				s.Dynamic(func() s.Attr {
-					return s.TextColor(colors().textMuted)
-				}),
-			)
-	})
-}
-
-// renderSidebarCategoryRow renders one calm Kubai sidebar category row with a 20 DIP
-// animated layered Kubai icon sharing the exact outer box, inner icon slot, and label rails
-// of the sidebar search field.
-func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() kubaiColors) {
-	var rowHovered bool
-	var iconEl ui.Element
-
-	btn := ui.ButtonBase().
-		Label(page.Title).
-		OnClick(func() {
+// renderSidebarCategoryRow delegates to studio.SidebarNavRow with Kubai layered page icons.
+func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() studio.Colors) {
+	studio.SidebarNavRow(studio.NavRowOptions{
+		ID:       page.ID,
+		Label:    page.Title,
+		Title:    page.Title,
+		Selected: func() bool { return w.selectedPage.Get() == page.ID },
+		OnClick: func() {
 			if page.ID == PageStorage {
 				w.utilitiesState.RefreshStats()
 			}
@@ -646,58 +470,11 @@ func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() kuba
 			w.selectedSec.Set("")
 			w.highlightKey.Set("")
 			w.searchQuery.Set("")
-		}).
-		Style(
-			s.Width(s.Fill),
-			s.Height(33),
-			s.Padding(0, settingsSidebarInnerPadX, 0, settingsSidebarInnerPadX),
-			s.Radius(10),
-			s.Align(s.Center),
-			s.Justify(s.Start),
-			s.Gap(settingsSidebarIconGap),
-			s.Cursor(s.CursorPointer),
-			ui.Animate(settingsNavTransition),
-			s.Dynamic(func() s.Attr {
-				sc := colors()
-				if w.selectedPage.Get() == page.ID {
-					return s.Of(
-						s.Background(sc.mutedBg),
-						s.TextColor(sc.textPrimary),
-					)
-				}
-				return s.Of(
-					s.Background(s.Transparent),
-					s.TextColor(sc.textSecondary),
-					s.Hover(s.Background(sc.hoverBg), s.TextColor(sc.textPrimary)),
-				)
-			}),
-		)
-
-	btn.OnHover(func(in bool) {
-		rowHovered = in
-		if iconEl.Valid() {
-			iconEl.Repaint()
-		}
-	})
-
-	btn.Children(func() {
-		iconEl = kubaiPageIconView(page.Icon, settingsSidebarIconBoxSize, func() bool { return rowHovered }).
-			Role(ui.RoleNone).
-			Label("Sidebar Icon " + page.ID)
-		ui.Text(page.Title).
-			Role(ui.RoleNone).
-			Label("Sidebar Label "+page.ID).
-			Style(
-				s.FontSize(13),
-				s.SingleLine(true),
-				s.Dynamic(func() s.Attr {
-					if w.selectedPage.Get() == page.ID {
-						return s.FontWeight(s.Semibold)
-					}
-					return s.FontWeight(s.Medium)
-				}),
-			)
-	})
+		},
+		RenderIcon: func(hovered func() bool) ui.Element {
+			return kubaiPageIconView(page.Icon, settingsSidebarIconBoxSize, hovered)
+		},
+	}, colors)
 }
 
 func (w *SettingsWindow) renderSection(sec *Section, colors func() kubaiColors) {
@@ -775,29 +552,19 @@ func (w *SettingsWindow) renderSection(sec *Section, colors func() kubaiColors) 
 				if hasIcons {
 					inset = settingsCardIconInset
 				}
-				ui.Column().
-					Role(ui.RoleNone).
-					Label(fmt.Sprintf("Settings Card %s %d", secID, gi)).
-					Style(
-						s.Width(s.Fill),
-						s.Radius(12),
-						s.BorderWidth(1),
-						s.Overflow(s.Clip),
-						s.Dynamic(func() s.Attr {
-							sc := colors()
-							return s.Of(
-								s.Background(sc.cardBg),
-								s.BorderColor(sc.cardBorder),
-							)
-						}),
-					).Children(func() {
-					for i, item := range items {
-						if i > 0 {
-							renderInsetHairline(&cardRC, inset, item.Title)
+				studio.StudioCard(
+					fmt.Sprintf("Settings Card %s %d", secID, gi),
+					func() studio.Colors { return toStudioColors(colors()) },
+					s.Attr{},
+					func() {
+						for i, item := range items {
+							if i > 0 {
+								renderInsetHairline(&cardRC, inset, item.Title)
+							}
+							item.Render(&cardRC)
 						}
-						item.Render(&cardRC)
-					}
-				})
+					},
+				)
 			}
 		})
 	})

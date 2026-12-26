@@ -1,0 +1,959 @@
+package welcome
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
+)
+
+// mergedContinueItems combines unfinished local/network history entries and library
+// Continue Watching / Next Up items sorted by most recently played.
+func (w *WelcomeWindow) mergedContinueItems() []ContinueItem {
+	seen := make(map[string]struct{})
+	var items []ContinueItem
+
+	if w.deps.Library != nil {
+		for _, c := range w.deps.Library.ContinueWatching() {
+			if c.URL != "" {
+				seen[c.URL] = struct{}{}
+			}
+			items = append(items, c)
+		}
+	}
+
+	for _, e := range w.recentEntries() {
+		if _, dup := seen[e.URL]; dup {
+			continue
+		}
+		if e.Duration <= 0 || e.Progress <= 0 {
+			continue
+		}
+		ratio := float64(e.Progress) / float64(e.Duration)
+		if ratio < 0.02 || ratio >= 0.96 {
+			continue
+		}
+		badge := i18n.T("welcome.badge.local")
+		kind := SourceLocal
+		if e.IsNetwork {
+			badge = i18n.T("welcome.badge.network")
+			kind = SourceWebDAV
+		}
+		rem := e.Duration - e.Progress
+		if rem < 0 {
+			rem = 0
+		}
+		items = append(items, ContinueItem{
+			ID:           "hist:" + e.URL,
+			Title:        e.Name,
+			Subtitle:     formatRecentHint(e),
+			URL:          e.URL,
+			SourceKind:   kind,
+			SourceBadge:  badge,
+			Position:     e.Progress,
+			Duration:     e.Duration,
+			Remaining:    rem,
+			LastPlayedAt: e.Date,
+			IsLocal:      !e.IsNetwork,
+			IsNetwork:    e.IsNetwork,
+		})
+	}
+
+	slices.SortStableFunc(items, func(a, b ContinueItem) int {
+		if a.LastPlayedAt.After(b.LastPlayedAt) {
+			return -1
+		}
+		if b.LastPlayedAt.After(a.LastPlayedAt) {
+			return 1
+		}
+		return 0
+	})
+	return items
+}
+
+func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() studio.Colors) {
+	scroll := w.scrollFor(NavHome)
+	ui.ScrollView().
+		TrackScroll(scroll).
+		Label("Welcome Home Feed").
+		Style(
+			s.Grow(1),
+			s.MinHeight(0),
+			s.Width(s.Fill),
+			s.Padding(6, studio.ContentPadX, 32, studio.ContentPadX),
+			s.Gap(24),
+		).Children(func() {
+		ui.Dynamic(func() {
+			_ = w.dataRev.Get()
+			hasSources := w.hasConfiguredSources()
+			continueItems := w.mergedContinueItems()
+			recents := w.recentEntries()
+
+			var recentlyAdded, movies, series []MediaCard
+			if w.deps.Library != nil {
+				recentlyAdded = w.deps.Library.RecentlyAdded(16)
+				movies = w.deps.Library.ListMedia(MediaMovie, false)
+				series = w.deps.Library.ListMedia(MediaSeries, false)
+			}
+
+			// Section 1: Continue Watching (16:9 horizontal wide cards)
+			if len(continueItems) > 0 {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.sectionHeader(
+						i18n.T("welcome.home.continueWatching"),
+						len(continueItems),
+						i18n.T("welcome.action.viewAll"),
+						func() { w.SelectNav(NavRecents) },
+						colors,
+					)
+					ui.Box().
+						Label("Continue Watching Row").
+						Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).
+						Children(func() {
+							ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 2)).Children(func() {
+								for _, ci := range continueItems {
+									w.continueWideCard(viewCtx, ci, colors)
+								}
+							})
+						})
+				})
+			}
+
+			// Section 2: Adaptive Quick Open Card (shown ONLY in pure-local mode when 0 sources configured)
+			if !hasSources && !w.quickOpenDismissed.Get() {
+				w.renderQuickOpenCard(colors)
+			}
+
+			// Section 3: Recent Local & Streams (preserved prominently in both pure-local and full-library modes)
+			if len(recents) > 0 {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.renderHomeRecentsHeader(len(recents), colors)
+					limit := min(len(recents), 8)
+					shown := recents[:limit]
+					if w.homeDensity.Get() == DensityList {
+						studio.StudioCard("Home Recents List Card", colors, s.Attr{}, func() {
+							for i, entry := range shown {
+								if i > 0 {
+									w.cardDivider(colors)
+								}
+								w.recentListRow(entry, colors)
+							}
+						})
+					} else {
+						ui.Box().
+							Label("Home Recents Grid").
+							Style(
+								s.Width(s.Fill),
+								s.Columns(s.RepeatAutoFill(s.Fr(1).Min(190))),
+								s.GapX(12),
+								s.GapY(12),
+								s.Align(s.Start),
+							).Children(func() {
+							for _, entry := range shown {
+								w.recentGridCard(viewCtx, entry, colors)
+							}
+						})
+					}
+				})
+			}
+
+			// Section 4: Recently Added (2:3 vertical posters when library items exist)
+			if len(recentlyAdded) > 0 {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.sectionHeader(
+						i18n.T("welcome.home.recentlyAdded"),
+						len(recentlyAdded),
+						i18n.T("welcome.action.viewAll"),
+						func() { w.SelectNav(NavAllMedia) },
+						colors,
+					)
+					ui.Box().
+						Label("Recently Added Row").
+						Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).
+						Children(func() {
+							ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 2)).Children(func() {
+								for _, card := range recentlyAdded {
+									w.posterRowItem(viewCtx, card, colors)
+								}
+							})
+						})
+				})
+			}
+
+			// Section 5a: Movies Featured
+			if len(movies) > 0 {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.sectionHeader(
+						i18n.T("welcome.home.moviesFeatured"),
+						len(movies),
+						i18n.T("welcome.action.viewAll"),
+						func() { w.SelectNav(NavMovies) },
+						colors,
+					)
+					ui.Box().Label("Movies Featured Row").Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
+						ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 2)).Children(func() {
+							for _, card := range movies[:min(len(movies), 12)] {
+								w.posterRowItem(viewCtx, card, colors)
+							}
+						})
+					})
+				})
+			}
+
+			// Section 5b: TV Shows Featured
+			if len(series) > 0 {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.sectionHeader(
+						i18n.T("welcome.home.seriesFeatured"),
+						len(series),
+						i18n.T("welcome.action.viewAll"),
+						func() { w.SelectNav(NavSeries) },
+						colors,
+					)
+					ui.Box().Label("Series Featured Row").Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
+						ui.Row().Style(s.Gap(14), s.Padding(2, 2, 8, 2)).Children(func() {
+							for _, card := range series[:min(len(series), 12)] {
+								w.posterRowItem(viewCtx, card, colors)
+							}
+						})
+					})
+				})
+			}
+
+			// Section 5c: Sources Quick Overview (shown when >= 1 source exists)
+			srcs := w.sources()
+			if len(srcs) > 0 {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.sectionHeader(
+						i18n.T("welcome.home.sourcesOverview"),
+						len(srcs),
+						i18n.T("welcome.action.addSource"),
+						func() { w.openAddSourceModal() },
+						colors,
+					)
+					ui.Box().
+						Label("Sources Overview Grid").
+						Style(
+							s.Width(s.Fill),
+							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(210))),
+							s.GapX(12),
+							s.GapY(12),
+							s.Align(s.Start),
+						).Children(func() {
+						for _, src := range srcs {
+							item := src
+							ui.ButtonBase().
+								Label("Source Overview "+item.Name).
+								OnClick(func() { w.OpenSource(item.ID) }).
+								Style(
+									s.Width(s.Fill),
+									s.Padding(12, 14),
+									s.Radius(12),
+									s.BorderWidth(studio.CardBorderWidth),
+									s.Align(s.Center),
+									s.Gap(12),
+									s.Cursor(s.CursorPointer),
+									ui.Animate(studio.RowTransition),
+									s.Dynamic(func() s.Attr {
+										sc := colors()
+										return s.Of(
+											s.Background(sc.CardBg),
+											s.BorderColor(sc.CardBorder),
+											s.Hover(s.Background(sc.HoverBg)),
+										)
+									}),
+								).Children(func() {
+								sourceLayeredIcon(item.Kind, 24, nil)
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									ui.Text(item.Name).Style(
+										s.FontSize(13),
+										s.FontWeight(s.Medium),
+										s.SingleLine(true),
+										s.Ellipsis("…"),
+										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+									)
+									meta := sourceKindBadgeLabel(item.Kind)
+									if item.ItemCount > 0 {
+										meta += " · " + i18n.Tf("welcome.sources.itemCount", map[string]any{"count": item.ItemCount})
+									}
+									ui.Text(meta).Style(
+										s.FontSize(11.5),
+										s.SingleLine(true),
+										s.Ellipsis("…"),
+										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+									)
+								})
+								welcomeLineIcon("chevron-right", 14, 1.75, studio.SubtleIconColor)
+							})
+						}
+					})
+				})
+			}
+		})
+	})
+}
+
+func (w *WelcomeWindow) renderQuickOpenCard(colors func() studio.Colors) {
+	studio.StudioCard("Quick Open Card", colors, s.Padding(18, 20), func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(20)).Children(func() {
+			// Left: calm local player drop zone & immediate open actions
+			ui.Column().Style(s.Grow(1.2), s.MinWidth(0), s.Gap(10)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					welcomeLineIcon("film", 18, 1.65, studio.PrimaryIconColor)
+					ui.Text(i18n.T("welcome.quickOpen.title")).Style(
+						s.FontSize(14.5),
+						s.FontWeight(s.Semibold),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+					)
+				})
+				ui.Text(i18n.T("welcome.quickOpen.dropHint")).Style(
+					s.FontSize(12),
+					s.LineHeight(1.45),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+				)
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+					ui.ButtonBase().
+						Label(i18n.T("welcome.quickOpen.openFile")).
+						OnClick(w.triggerOpenFile).
+						Style(studio.PrimaryBtnStyle(colors), s.Gap(6), s.Align(s.Center), s.Justify(s.Center)).
+						Children(func() {
+							ui.Text(i18n.T("welcome.quickOpen.openFile")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+						})
+					ui.ButtonBase().
+						Label(i18n.T("welcome.quickOpen.openURL")).
+						OnClick(w.triggerOpenURL).
+						Style(studio.SecondaryBtnStyle(colors), s.Gap(6), s.Align(s.Center), s.Justify(s.Center)).
+						Children(func() {
+							ui.Text(i18n.T("welcome.quickOpen.openURL")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+						})
+				})
+			})
+
+			// Vertical hairline separator
+			ui.Box().Style(
+				s.Width(1),
+				s.Height(78),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr { return s.Background(colors().Hairline) }),
+			)
+
+			// Right: dismissible callout to connect local folders / Cloudflare R2 / S3 / NAS for poster wall
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(i18n.T("welcome.quickOpen.libraryTitle")).Style(
+						s.Grow(1),
+						s.FontSize(13),
+						s.FontWeight(s.Semibold),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+					)
+					ui.ButtonBase().
+						Label(i18n.T("welcome.quickOpen.dismiss")).
+						Tooltip(i18n.T("welcome.quickOpen.dismiss")).
+						OnClick(func() { w.quickOpenDismissed.Set(true) }).
+						Style(
+							s.Width(22),
+							s.Height(22),
+							s.Radius(6),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr {
+								return s.Hover(s.Background(colors().HoverBg))
+							}),
+						).Children(func() {
+						welcomeLineIcon("x", 13, 1.75, studio.SubtleIconColor)
+					})
+				})
+				ui.Text(i18n.T("welcome.quickOpen.libraryHint")).Style(
+					s.FontSize(12),
+					s.LineHeight(1.45),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+				)
+				ui.Row().Style(s.Align(s.Center)).Children(func() {
+					ui.ButtonBase().
+						Label(i18n.T("welcome.quickOpen.connectSources")).
+						OnClick(func() { w.openAddSourceModal() }).
+						Style(studio.SecondaryBtnStyle(colors), s.Gap(6), s.Align(s.Center), s.Justify(s.Center)).
+						Children(func() {
+							welcomeLineIcon("plus", 13, 1.8, studio.MutedIconColor)
+							ui.Text(i18n.T("welcome.quickOpen.connectSources")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+						})
+				})
+			})
+		})
+	})
+}
+
+func (w *WelcomeWindow) renderHomeRecentsHeader(count int, colors func() studio.Colors) {
+	ui.Row().
+		Role(ui.RoleNone).
+		Label("Section Header "+i18n.T("welcome.home.recentLocal")).
+		Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(0, 0, 0, studio.CardInnerRailX),
+		).Children(func() {
+		ui.Text(i18n.T("welcome.home.recentLocal")).Style(
+			s.FontSize(13.5),
+			s.FontWeight(s.Semibold),
+			s.LetterSpacing(-0.1),
+			s.SingleLine(true),
+			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+		)
+		ui.Text(fmt.Sprintf("%d", count)).Style(
+			s.FontSize(11.5),
+			s.FontWeight(s.Medium),
+			s.FontFeatures("tnum"),
+			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+		)
+		ui.Box().Style(s.Grow(1))
+		w.densityToggle(w.homeDensity, "Home", colors)
+		ui.ButtonBase().
+			Label(i18n.T("welcome.action.viewAll")+" "+i18n.T("welcome.home.recentLocal")).
+			OnClick(func() { w.SelectNav(NavRecents) }).
+			Style(
+				s.Padding(3, 8),
+				s.Radius(6),
+				s.Align(s.Center),
+				s.Gap(3),
+				s.Cursor(s.CursorPointer),
+				ui.Animate(studio.RowTransition),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(
+						s.TextColor(sc.TextSecondary),
+						s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
+					)
+				}),
+			).Children(func() {
+			ui.Text(i18n.T("welcome.action.viewAll")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+			welcomeLineIcon("chevron-right", 12, 1.8, studio.SubtleIconColor)
+		})
+	})
+}
+
+func (w *WelcomeWindow) densityToggle(sig *ui.Signal[ViewDensity], scope string, colors func() studio.Colors) {
+	ui.Row().Style(
+		s.Padding(2),
+		s.Gap(2),
+		s.Radius(8),
+		s.BorderWidth(1),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			return s.Of(s.Background(sc.WellBg), s.BorderColor(sc.CardBorder))
+		}),
+	).Children(func() {
+		btn := func(val ViewDensity, iconName, label string) {
+			ui.ButtonBase().
+				Label(scope + " " + label).
+				Tooltip(label).
+				OnClick(func() { sig.Set(val) }).
+				Style(
+					s.Width(24),
+					s.Height(22),
+					s.Radius(6),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(studio.RowTransition),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						if sig.Get() == val {
+							return s.Of(
+								s.Background(sc.RaisedBg),
+								s.TextColor(sc.TextPrimary),
+								s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.Shadow}),
+							)
+						}
+						return s.Of(s.TextColor(sc.TextMuted), s.Hover(s.TextColor(sc.TextPrimary)))
+					}),
+				).Children(func() {
+				welcomeLineIcon(iconName, 13, 1.7, studio.MutedIconColor)
+			})
+		}
+		btn(DensityGrid, "grid", i18n.T("welcome.density.grid"))
+		btn(DensityList, "list", i18n.T("welcome.density.list"))
+	})
+}
+
+func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueItem, colors func() studio.Colors) {
+	hovered := ui.NewSignal(false)
+	ratio := item.ProgressRatio()
+
+	var initialBmp *ui.Bitmap
+	var resolved bool
+	if item.BackdropKey != "" {
+		initialBmp, resolved = w.peekPoster("art:" + item.BackdropKey)
+	} else if item.PosterKey != "" {
+		initialBmp, resolved = w.peekPoster("art:" + item.PosterKey)
+	} else if item.URL != "" {
+		initialBmp, resolved = w.peekPoster("hist:" + item.URL)
+	}
+	thumbSig := ui.NewSignal(initialBmp)
+	if !resolved {
+		disposed := false
+		ui.OnCleanup(func() { disposed = true })
+		if item.BackdropKey != "" && w.deps.ArtworkLoader != nil {
+			w.requestArtwork(viewCtx, item.BackdropKey, func(bmp *ui.Bitmap) {
+				w.poster.post(func() {
+					if !disposed && bmp != nil {
+						thumbSig.Set(bmp)
+					}
+				})
+			})
+		} else if item.PosterKey != "" && w.deps.ArtworkLoader != nil {
+			w.requestArtwork(viewCtx, item.PosterKey, func(bmp *ui.Bitmap) {
+				w.poster.post(func() {
+					if !disposed && bmp != nil {
+						thumbSig.Set(bmp)
+					}
+				})
+			})
+		} else if item.URL != "" {
+			he := model.HistoryEntry{
+				URL:       item.URL,
+				Name:      item.Title,
+				Progress:  item.Position,
+				Duration:  item.Duration,
+				IsNetwork: item.IsNetwork,
+			}
+			if w.canLoadHistoryPoster(he) {
+				w.requestHistoryPoster(viewCtx, he, func(bmp *ui.Bitmap) {
+					w.poster.post(func() {
+						if !disposed && bmp != nil {
+							thumbSig.Set(bmp)
+						}
+					})
+				})
+			}
+		}
+	}
+
+	ui.Box().
+		OnHover(hovered.Set).
+		Style(
+			s.Width(264),
+			s.NoShrink(true),
+			s.Radius(12),
+			ui.Animate(studio.RowTransition),
+			s.Dynamic(func() s.Attr {
+				if hovered.Get() {
+					return s.Background(colors().HoverBg)
+				}
+				return s.Background(s.Transparent)
+			}),
+		).Children(func() {
+		ui.ButtonBase().
+			Label("Continue "+item.Title).
+			OnClick(func() {
+				if item.URL != "" {
+					w.playURL(item.URL)
+				} else if item.MediaID != "" {
+					w.OpenDetail(item.MediaID)
+				}
+			}).
+			Style(
+				s.Direction(s.Vertical),
+				s.Align(s.Stretch),
+				s.Width(s.Fill),
+				s.Padding(6),
+				s.Gap(8),
+				s.Radius(12),
+				s.Cursor(s.CursorPointer),
+			).Children(func() {
+			// 16:9 Wide Thumbnail Surface
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.AspectRatio(16.0/9.0),
+				s.Radius(9),
+				s.BorderWidth(1),
+				s.Overflow(s.Clip),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(
+						s.Background(sc.TileSurface),
+						s.BorderColor(sc.CardBorder),
+					)
+				}),
+			).Children(func() {
+				ui.Show(func() bool { return thumbSig.Get() != nil }, func() {
+					ui.Image(func() ui.ImageSource { return thumbSig.Get() }).
+						Fit(ui.Cover).
+						Style(s.Width(s.Fill), s.Height(s.Fill))
+				}, func() {
+					welcomeLineIcon("film", 24, 1.5, studio.SubtleIconColor)
+				})
+
+				// Top-left source & offline badges
+				ui.Row().
+					PassThrough(true).
+					Style(s.Position(s.Absolute), s.Top(7), s.Left(7), s.Gap(4)).
+					Children(func() {
+						badge := item.SourceBadge
+						if badge == "" && item.SourceKind != "" {
+							badge = sourceKindBadgeLabel(item.SourceKind)
+						}
+						if badge != "" {
+							ui.Box().Style(
+								s.Padding(2, 6),
+								s.Radius(5),
+								s.Background(s.RGBA(0, 0, 0, 0.62)),
+							).Children(func() {
+								ui.Text(badge).Style(
+									s.FontSize(10),
+									s.FontWeight(s.Medium),
+									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+								)
+							})
+						}
+						if item.IsOffline {
+							ui.Box().Style(
+								s.Padding(2, 6),
+								s.Radius(5),
+								s.Background(studio.LightColors.Positive.Alpha(0.88)),
+							).Children(func() {
+								ui.Text(i18n.T("welcome.badge.offline")).Style(
+									s.FontSize(10),
+									s.FontWeight(s.Semibold),
+									s.TextColor(s.Hex("#FFFFFF")),
+								)
+							})
+						}
+						if item.IsNextUp {
+							ui.Box().Style(
+								s.Padding(2, 6),
+								s.Radius(5),
+								s.Background(studio.AccentBlue.Alpha(0.88)),
+							).Children(func() {
+								ui.Text(i18n.T("welcome.badge.nextUp")).Style(
+									s.FontSize(10),
+									s.FontWeight(s.Semibold),
+									s.TextColor(s.Hex("#FFFFFF")),
+								)
+							})
+						}
+					})
+
+				// Hover center Play button overlay
+				ui.Box().
+					PassThrough(true).
+					Style(
+						s.Width(38),
+						s.Height(38),
+						s.Radius(19),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(s.RGBA(0, 0, 0, 0.68)),
+						s.BorderWidth(1),
+						s.BorderColor(s.RGBA(255, 255, 255, 0.25)),
+						ui.Animate(studio.RowTransition),
+						s.Dynamic(func() s.Attr {
+							if hovered.Get() {
+								return s.Opacity(1)
+							}
+							return s.Opacity(0)
+						}),
+					).Children(func() {
+					welcomeLineIcon("play", 16, 1.8, func(bool) s.Color { return s.Hex("#FFFFFF") })
+				})
+
+				// Bottom-right remaining time pill
+				if remStr := formatRemaining(item.Remaining); remStr != "" {
+					ui.Box().
+						PassThrough(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Right(7),
+							s.Bottom(8),
+							s.Padding(2, 6),
+							s.Radius(4),
+							s.Background(s.RGBA(0, 0, 0, 0.62)),
+						).Children(func() {
+						ui.Text(remStr).Style(
+							s.FontSize(10),
+							s.FontWeight(s.Medium),
+							s.FontFeatures("tnum"),
+							s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+						)
+					})
+				}
+
+				// Bottom progress hairline
+				if ratio > 0 {
+					pct := max(ratio*100, float32(3))
+					ui.Box().
+						PassThrough(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Left(0),
+							s.Right(0),
+							s.Bottom(0),
+							s.Height(3),
+							s.Background(s.RGBA(0, 0, 0, 0.35)),
+						).Children(func() {
+						ui.Box().Style(
+							s.Width(s.Percent(pct)),
+							s.Height(3),
+							s.Background(studio.AccentBlue),
+						)
+					})
+				}
+			})
+
+			// Title + subtitle
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(2), s.Padding(0, 2)).Children(func() {
+				ui.Text(item.Title).Style(
+					s.FontSize(13),
+					s.FontWeight(s.Semibold),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+				)
+				sub := item.Subtitle
+				if item.EpisodeCode != "" {
+					if sub != "" {
+						sub = item.EpisodeCode + " · " + sub
+					} else {
+						sub = item.EpisodeCode
+					}
+				}
+				if sub != "" {
+					ui.Text(sub).Style(
+						s.FontSize(11.5),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+					)
+				}
+			})
+		})
+
+		// Top-right hover quick actions: Mark Watched & Remove from Continue Watching
+		ui.Row().
+			Style(
+				s.Position(s.Absolute),
+				s.Top(12),
+				s.Right(12),
+				s.ZIndex(3),
+				s.Gap(4),
+				ui.Animate(studio.RowTransition),
+				s.Dynamic(func() s.Attr {
+					if hovered.Get() {
+						return s.Opacity(1)
+					}
+					return s.Opacity(0)
+				}),
+			).Children(func() {
+			if item.MediaID != "" && w.deps.Library != nil {
+				ui.ButtonBase().
+					Label(i18n.T("welcome.continue.markWatched")+" "+item.Title).
+					Tooltip(i18n.T("welcome.continue.markWatched")).
+					OnClick(func() {
+						_ = w.deps.Library.MarkWatched(item.MediaID, item.EpisodeID, true)
+						w.Refresh()
+					}).
+					Style(
+						s.Width(22),
+						s.Height(22),
+						s.Radius(11),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(s.RGBA(0, 0, 0, 0.65)),
+						s.Cursor(s.CursorPointer),
+					).Children(func() {
+					welcomeLineIcon("check", 12, 2.0, func(bool) s.Color { return s.Hex("#FFFFFF") })
+				})
+			}
+			ui.ButtonBase().
+				Label(i18n.T("welcome.continue.remove")+" "+item.Title).
+				Tooltip(i18n.T("welcome.continue.remove")).
+				OnClick(func() {
+					if strings.HasPrefix(item.ID, "hist:") {
+						if w.deps.History != nil {
+							_ = w.deps.History.Remove(item.URL)
+						}
+					} else if w.deps.Library != nil {
+						_ = w.deps.Library.RemoveContinue(item.ID)
+					}
+					w.Refresh()
+				}).
+				Style(
+					s.Width(22),
+					s.Height(22),
+					s.Radius(11),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(s.RGBA(0, 0, 0, 0.65)),
+					s.Cursor(s.CursorPointer),
+				).Children(func() {
+				welcomeLineIcon("x", 12, 2.0, func(bool) s.Color { return s.Hex("#FFFFFF") })
+			})
+		})
+	})
+}
+
+func (w *WelcomeWindow) posterRowItem(viewCtx context.Context, card MediaCard, colors func() studio.Colors) {
+	ui.Box().Style(s.Width(148), s.NoShrink(true)).Children(func() {
+		w.posterCard(viewCtx, card, colors)
+	})
+}
+
+func (w *WelcomeWindow) posterCard(viewCtx context.Context, card MediaCard, colors func() studio.Colors) {
+	hovered := ui.NewSignal(false)
+	initialBmp, resolved := w.peekPoster("art:" + card.PosterKey)
+	bmpSig := ui.NewSignal(initialBmp)
+	if !resolved && card.PosterKey != "" && w.deps.ArtworkLoader != nil {
+		disposed := false
+		ui.OnCleanup(func() { disposed = true })
+		w.requestArtwork(viewCtx, card.PosterKey, func(bmp *ui.Bitmap) {
+			w.poster.post(func() {
+				if !disposed && bmp != nil {
+					bmpSig.Set(bmp)
+				}
+			})
+		})
+	}
+
+	ui.ButtonBase().
+		Label(card.Title).
+		OnHover(hovered.Set).
+		OnClick(func() { w.OpenDetail(card.ID) }).
+		Style(
+			s.Direction(s.Vertical),
+			s.Align(s.Stretch),
+			s.Width(s.Fill),
+			s.MinWidth(0),
+			s.Padding(5),
+			s.Gap(7),
+			s.Radius(11),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(studio.RowTransition),
+			s.Dynamic(func() s.Attr {
+				if hovered.Get() {
+					return s.Background(colors().HoverBg)
+				}
+				return s.Background(s.Transparent)
+			}),
+		).Children(func() {
+		// 2:3 Vertical Poster Surface
+		ui.Box().Style(
+			s.Width(s.Fill),
+			s.AspectRatio(2.0/3.0),
+			s.Radius(8),
+			s.BorderWidth(1),
+			s.Overflow(s.Clip),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Dynamic(func() s.Attr {
+				sc := colors()
+				return s.Of(
+					s.Background(sc.TileSurface),
+					s.BorderColor(sc.CardBorder),
+				)
+			}),
+		).Children(func() {
+			ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
+				ui.Image(func() ui.ImageSource { return bmpSig.Get() }).
+					Fit(ui.Cover).
+					Style(s.Width(s.Fill), s.Height(s.Fill))
+			}, func() {
+				ui.Column().Style(s.Align(s.Center), s.Gap(6), s.Padding(12)).Children(func() {
+					welcomeLineIcon("film", 24, 1.5, studio.SubtleIconColor)
+					ui.Text(card.Title).Style(
+						s.FontSize(11),
+						s.FontWeight(s.Medium),
+						s.MaxLines(2),
+						s.Ellipsis("…"),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+					)
+				})
+			})
+
+			// Top-left quality micro-badges (4K / DV / HDR10+)
+			if len(card.Tags) > 0 {
+				ui.Row().
+					PassThrough(true).
+					Style(s.Position(s.Absolute), s.Top(6), s.Left(6), s.Gap(3)).
+					Children(func() {
+						for _, tag := range card.Tags[:min(len(card.Tags), 2)] {
+							ui.Box().Style(
+								s.Padding(1.5, 5),
+								s.Radius(4),
+								s.Background(s.RGBA(0, 0, 0, 0.68)),
+							).Children(func() {
+								ui.Text(tag).Style(
+									s.FontSize(9.5),
+									s.FontWeight(s.Semibold),
+									s.TextColor(s.RGBA(255, 255, 255, 0.95)),
+								)
+							})
+						}
+					})
+			}
+
+			// Top-right unwatched badge
+			if card.Unwatched || card.UnwatchedCount > 0 {
+				ui.Box().
+					PassThrough(true).
+					Style(
+						s.Position(s.Absolute),
+						s.Top(6),
+						s.Right(6),
+						s.MinWidth(18),
+						s.Height(18),
+						s.Padding(0, 5),
+						s.Radius(9),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(studio.AccentBlue),
+					).Children(func() {
+					lbl := "•"
+					if card.UnwatchedCount > 0 {
+						lbl = fmt.Sprintf("%d", card.UnwatchedCount)
+					}
+					ui.Text(lbl).Style(
+						s.FontSize(10),
+						s.FontWeight(s.Semibold),
+						s.FontFeatures("tnum"),
+						s.TextColor(s.Hex("#FFFFFF")),
+					)
+				})
+			}
+		})
+
+		// Title + Year & Rating
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(2), s.Padding(0, 2)).Children(func() {
+			ui.Text(card.Title).Style(
+				s.FontSize(12.5),
+				s.FontWeight(s.Medium),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+			)
+			var metaParts []string
+			if card.Year > 0 {
+				metaParts = append(metaParts, fmt.Sprintf("%d", card.Year))
+			}
+			if card.Rating > 0 {
+				metaParts = append(metaParts, fmt.Sprintf("★ %.1f", card.Rating))
+			}
+			if len(metaParts) > 0 {
+				ui.Text(strings.Join(metaParts, " · ")).Style(
+					s.FontSize(11),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+				)
+			}
+		})
+	})
+}

@@ -1,0 +1,439 @@
+package welcome
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/model"
+	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+)
+
+// Navigation identifiers for the Welcome window sidebar.
+const (
+	NavHome         = "home"
+	NavRecents      = "recents"
+	NavAllMedia     = "library-all"
+	NavMovies       = "library-movies"
+	NavSeries       = "library-series"
+	NavFavorites    = "library-favorites"
+	NavDownloads    = "downloads"
+	NavSourcePrefix = "source:"
+)
+
+// SourceNavID builds the sidebar navigation identifier for a source ID.
+func SourceNavID(sourceID string) string {
+	return NavSourcePrefix + sourceID
+}
+
+// ParseSourceNavID extracts the source ID from a sidebar navigation identifier.
+func ParseSourceNavID(navID string) (string, bool) {
+	if strings.HasPrefix(navID, NavSourcePrefix) {
+		return strings.TrimPrefix(navID, NavSourcePrefix), true
+	}
+	return "", false
+}
+
+// SourceKind classifies a configured media or file source.
+type SourceKind string
+
+const (
+	SourceLocal    SourceKind = "local"
+	SourceS3       SourceKind = "s3" // Cloudflare R2 / AWS S3 / MinIO / S3-compatible
+	SourceSMB      SourceKind = "smb"
+	SourceWebDAV   SourceKind = "webdav"
+	SourceNFS      SourceKind = "nfs"
+	SourceSFTP     SourceKind = "sftp"
+	SourceFTP      SourceKind = "ftp"
+	SourceJellyfin SourceKind = "jellyfin"
+	SourceEmby     SourceKind = "emby"
+	SourcePlex     SourceKind = "plex"
+	SourcePlugin   SourceKind = "plugin"
+)
+
+// AllConfigurableSourceKinds lists all source kinds supported by the Add/Edit Source sheet.
+var AllConfigurableSourceKinds = []SourceKind{
+	SourceLocal,
+	SourceS3,
+	SourceSMB,
+	SourceWebDAV,
+	SourceNFS,
+	SourceSFTP,
+	SourceFTP,
+	SourceJellyfin,
+	SourceEmby,
+	SourcePlex,
+}
+
+// SourceStatus describes the live availability of a source.
+type SourceStatus string
+
+const (
+	SourceOnline   SourceStatus = "online"
+	SourceOffline  SourceStatus = "offline"
+	SourceScanning SourceStatus = "scanning"
+	SourceError    SourceStatus = "error"
+)
+
+// MediaKind classifies a media library item or browser entry.
+type MediaKind string
+
+const (
+	MediaAll      MediaKind = ""
+	MediaMovie    MediaKind = "movie"
+	MediaSeries   MediaKind = "series"
+	MediaVideo    MediaKind = "video"
+	MediaAudio    MediaKind = "audio"
+	MediaSubtitle MediaKind = "subtitle"
+	MediaImage    MediaKind = "image"
+	MediaOther    MediaKind = "other"
+)
+
+// DownloadState describes the lifecycle state of an offline download task.
+type DownloadState string
+
+const (
+	DownloadQueued    DownloadState = "queued"
+	DownloadActive    DownloadState = "active"
+	DownloadPaused    DownloadState = "paused"
+	DownloadCompleted DownloadState = "completed"
+	DownloadFailed    DownloadState = "failed"
+	DownloadCancelled DownloadState = "cancelled"
+)
+
+// ViewDensity switches between visual cards and compact list rows.
+type ViewDensity string
+
+const (
+	DensityGrid ViewDensity = "grid"
+	DensityList ViewDensity = "list"
+)
+
+// LibrarySort determines ordering on the poster wall grid.
+type LibrarySort string
+
+const (
+	SortRecentlyAdded LibrarySort = "added"
+	SortYear          LibrarySort = "year"
+	SortRating        LibrarySort = "rating"
+	SortTitle         LibrarySort = "title"
+)
+
+// LibraryFilter filters items on the poster wall grid.
+type LibraryFilter string
+
+const (
+	FilterAll       LibraryFilter = "all"
+	FilterUnwatched LibraryFilter = "unwatched"
+	Filter4K        LibraryFilter = "4k"
+	FilterHDR       LibraryFilter = "hdr"
+)
+
+// RecentsFilter filters the Recents & History page.
+type RecentsFilter string
+
+const (
+	RecentsAll     RecentsFilter = "all"
+	RecentsLocal   RecentsFilter = "local"
+	RecentsNetwork RecentsFilter = "network"
+)
+
+// ContinueItem represents a unified Continue Watching / Next Up 16:9 card
+// across local unfinished files, network streams, and library movies/episodes.
+type ContinueItem struct {
+	ID           string
+	MediaID      string
+	EpisodeID    string
+	Title        string
+	Subtitle     string
+	URL          string
+	SourceID     string
+	SourceName   string
+	SourceKind   SourceKind
+	SourceBadge  string
+	PosterKey    string
+	BackdropKey  string
+	Position     time.Duration
+	Duration     time.Duration
+	Remaining    time.Duration
+	LastPlayedAt time.Time
+	IsLocal      bool
+	IsNetwork    bool
+	IsOffline    bool
+	IsNextUp     bool
+	EpisodeCode  string
+	Tags         []string
+}
+
+// ProgressRatio returns the normalized playback ratio in [0, 1].
+func (c ContinueItem) ProgressRatio() float32 {
+	if c.Duration <= 0 || c.Position <= 0 {
+		return 0
+	}
+	r := float32(c.Position) / float32(c.Duration)
+	if r > 1 {
+		return 1
+	}
+	return r
+}
+
+// MediaCard represents one 2:3 vertical poster card in the media library.
+type MediaCard struct {
+	ID             string
+	Kind           MediaKind // MediaMovie or MediaSeries
+	Title          string
+	OriginalTitle  string
+	Year           int
+	Rating         float64
+	PosterKey      string
+	BackdropKey    string
+	SourceID       string
+	SourceName     string
+	Tags           []string // e.g. "4K", "DV", "HDR10+", "HDR"
+	Unwatched      bool
+	UnwatchedCount int
+	Favorite       bool
+	AddedAt        time.Time
+	PlayURL        string
+}
+
+// MediaVersion represents one playable file version of a movie or episode.
+type MediaVersion struct {
+	ID          string
+	Label       string
+	Path        string
+	SourceID    string
+	Size        int64
+	VideoCodec  string
+	AudioCodec  string
+	Resolution  string
+	HDRFormat   string
+	IsLocalCopy bool
+	PlayURL     string
+}
+
+// Episode represents a single TV show episode in a season list.
+type Episode struct {
+	ID         string
+	SeasonNum  int
+	EpisodeNum int
+	Title      string
+	Overview   string
+	StillKey   string
+	Runtime    time.Duration
+	Progress   time.Duration
+	Watched    bool
+	AirDate    string
+	PlayURL    string
+	SourceID   string
+	RemotePath string
+	IsOffline  bool
+}
+
+// Season groups episodes for a TV series.
+type Season struct {
+	Number   int
+	Title    string
+	Episodes []Episode
+}
+
+// MediaDetail holds the full detail view model for a movie or TV series.
+type MediaDetail struct {
+	MediaCard
+	Overview     string
+	Genres       []string
+	Directors    []string
+	Cast         []string
+	Runtime      time.Duration
+	Position     time.Duration
+	CodecSummary string
+	Resolution   string
+	HDRFormat    string
+	AudioFormat  string
+	Versions     []MediaVersion
+	Seasons      []Season
+	Stills       []string
+	ScrapeLocked bool
+	ExternalIDs  map[string]string
+	IsOffline    bool
+	RemotePath   string
+}
+
+// SourceConfig holds editable configuration fields for adding or updating a source.
+// Secret fields are passed through to the SourceBrowserProvider for secure storage.
+type SourceConfig struct {
+	Name string
+	Kind SourceKind
+
+	// Local folder
+	LocalPath string
+
+	// Cloudflare R2 / AWS S3 / MinIO
+	Endpoint        string
+	Region          string // defaults to "auto" for Cloudflare R2 / S3
+	Bucket          string
+	Prefix          string
+	ForcePathStyle  bool
+	AccessKeyID     string
+	SecretAccessKey string
+	PublicBaseURL   string
+
+	// SMB / NFS / SFTP / FTP
+	Host           string
+	Port           string
+	Share          string
+	ExportPath     string
+	Username       string
+	Password       string
+	PrivateKeyPath string
+	Guest          bool
+	UseTLS         bool
+
+	// WebDAV / Jellyfin / Emby / Plex
+	URL    string
+	APIKey string
+	Token  string
+}
+
+// SourceItem represents a configured media or file source shown in the sidebar.
+type SourceItem struct {
+	ID         string
+	Name       string
+	Kind       SourceKind
+	Endpoint   string
+	Status     SourceStatus
+	ItemCount  int
+	LastScanAt time.Time
+	Config     SourceConfig
+}
+
+// BrowserEntry represents a file or directory inside a source directory listing.
+type BrowserEntry struct {
+	SourceID  string
+	Path      string
+	Name      string
+	IsDir     bool
+	Size      int64
+	ModTime   time.Time
+	MediaKind MediaKind
+	PlayURL   string
+	IsOffline bool
+}
+
+// DownloadTaskView represents one offline download task in the Downloads view.
+type DownloadTaskView struct {
+	ID               string
+	Title            string
+	SourceID         string
+	SourceName       string
+	RemotePath       string
+	LocalPath        string
+	TotalBytes       int64
+	DoneBytes        int64
+	SpeedBytesPerSec int64
+	ETA              time.Duration
+	State            DownloadState
+	Error            string
+	PosterKey        string
+	PlayURL          string
+}
+
+// ProgressRatio returns the download completion ratio in [0, 1].
+func (d DownloadTaskView) ProgressRatio() float32 {
+	if d.State == DownloadCompleted {
+		return 1
+	}
+	if d.TotalBytes <= 0 || d.DoneBytes <= 0 {
+		return 0
+	}
+	r := float32(d.DoneBytes) / float32(d.TotalBytes)
+	if r > 1 {
+		return 1
+	}
+	return r
+}
+
+// SearchResults aggregates instant inline search results across media, recents, and source files.
+type SearchResults struct {
+	Media   []MediaCard
+	Recents []model.HistoryEntry
+	Files   []BrowserEntry
+}
+
+// Total returns the total number of matched entries across all search groups.
+func (r SearchResults) Total() int {
+	return len(r.Media) + len(r.Recents) + len(r.Files)
+}
+
+// LibraryProvider supplies poster wall media items, continue watching, details, and mutations.
+type LibraryProvider interface {
+	ContinueWatching() []ContinueItem
+	RecentlyAdded(limit int) []MediaCard
+	ListMedia(kind MediaKind, favoritesOnly bool) []MediaCard
+	GetDetail(id string) (*MediaDetail, bool)
+	ToggleFavorite(id string) (bool, error)
+	MarkWatched(mediaID, episodeID string, watched bool) error
+	RemoveContinue(id string) error
+	Rematch(id, query string) error
+	SetScrapeLocked(id string, locked bool) error
+	Search(query string) []MediaCard
+	Subscribe(fn func()) func()
+}
+
+// SourceBrowserProvider supplies configured sources, directory browsing, and CRUD operations.
+type SourceBrowserProvider interface {
+	ListSources() []SourceItem
+	ListDir(ctx context.Context, sourceID, dirPath string) ([]BrowserEntry, error)
+	AddSource(cfg SourceConfig) (SourceItem, error)
+	UpdateSource(id string, cfg SourceConfig) (SourceItem, error)
+	RemoveSource(id string) error
+	RescanSource(id string) error
+	SearchFiles(query string) []BrowserEntry
+	Subscribe(fn func()) func()
+}
+
+// DownloadProvider supplies offline download task listing and controls.
+type DownloadProvider interface {
+	ListTasks() []DownloadTaskView
+	ActiveCount() int
+	Enqueue(sourceID, remotePath, title string) error
+	Pause(id string) error
+	Resume(id string) error
+	Cancel(id string) error
+	Delete(id string) error
+	Subscribe(fn func()) func()
+}
+
+// WelcomeActions binds window-level player and OS actions for WelcomeWindow.
+type WelcomeActions struct {
+	OpenFileDialog     func(inNewWindow bool)
+	OpenURLWindow      func(inNewWindow bool)
+	OpenSettingsWindow func(pageID string)
+	PlayFiles          func(paths []string)
+	PlayURL            func(rawURL string)
+	RevealFile         func(path string)
+	ChooseFolder       func() (string, bool)
+}
+
+// WelcomeDeps bundles all optional and required dependencies for WelcomeWindow.
+type WelcomeDeps struct {
+	Config     *config.Store
+	History    *config.HistoryStore
+	FFmpeg     *ffmpeg.Controller
+	ThumbCache *ffmpeg.ThumbnailCache
+
+	Library   LibraryProvider
+	Sources   SourceBrowserProvider
+	Downloads DownloadProvider
+
+	Actions    WelcomeActions
+	AppActions beeui.AppActions
+	Version    string
+
+	// Optional hooks for loading local history video frames or library poster/backdrop artwork.
+	PosterLoader  func(ctx context.Context, entry model.HistoryEntry) (model.Thumbnail, bool)
+	ArtworkLoader func(ctx context.Context, key string) (*ui.Bitmap, bool)
+}

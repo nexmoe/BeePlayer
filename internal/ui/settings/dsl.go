@@ -7,50 +7,20 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
-	"github.com/nexmoe/BeePlayer/internal/ui/theme"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 var (
-	settingsNavTransition = &ui.Transition{
-		Animation: ui.Animation{
-			Duration: 150 * time.Millisecond,
-			Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
-			Oklab:    true,
-		},
-		Colors: true,
-		Pose:   true,
-	}
-	settingsRowTransition = &ui.Transition{
-		Animation: ui.Animation{
-			Duration: 120 * time.Millisecond,
-			Ease:     ui.EaseOut,
-			Oklab:    true,
-		},
-		Colors: true,
-		Pose:   true,
-	}
-	chevronRotateTransition = &ui.Transition{
-		Animation: ui.Animation{
-			Duration: 180 * time.Millisecond,
-			Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
-		},
-		Pose: true,
-	}
-	disclosureRevealTransition = &ui.Transition{
-		Animation: ui.Animation{
-			Duration: 160 * time.Millisecond,
-			Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
-		},
-		Opacity: true,
-		Pose:    true,
-	}
+	settingsNavTransition      = studio.NavTransition
+	settingsRowTransition      = studio.RowTransition
+	chevronRotateTransition    = studio.ChevronRotateTransition
+	disclosureRevealTransition = studio.DisclosureRevealTransition
 )
 
 // Stable page identifiers matching BeePlayer's 14 settings pages.
@@ -121,181 +91,70 @@ type kubaiColors struct {
 	shadow   s.Color
 }
 
+func fromStudioColors(c studio.Colors) kubaiColors {
+	return kubaiColors{
+		dark:            c.Dark,
+		canvas:          c.Canvas,
+		sidebarBg:       c.SidebarBg,
+		sidebarBorder:   c.SidebarBorder,
+		cardBg:          c.CardBg,
+		cardBorder:      c.CardBorder,
+		tileSurface:     c.TileSurface,
+		mutedBg:         c.MutedBg,
+		hoverBg:         c.HoverBg,
+		pressedBg:       c.PressedBg,
+		hairline:        c.Hairline,
+		textPrimary:     c.TextPrimary,
+		textSecondary:   c.TextSecondary,
+		textMuted:       c.TextMuted,
+		iconMuted:       c.IconMuted,
+		primaryBg:       c.PrimaryBg,
+		primaryHover:    c.PrimaryHover,
+		primaryPressed:  c.PrimaryPressed,
+		primaryBorder:   c.PrimaryBorder,
+		primaryText:     c.PrimaryText,
+		raisedBg:        c.RaisedBg,
+		raisedHover:     c.RaisedHover,
+		raisedPressed:   c.RaisedPressed,
+		raisedBorder:    c.RaisedBorder,
+		wellBg:          c.WellBg,
+		wellHoverBg:     c.WellHoverBg,
+		wellFocusBg:     c.WellFocusBg,
+		wellBorder:      c.WellBorder,
+		wellHoverBorder: c.WellHoverBorder,
+		brand:           c.Brand,
+		positive:        c.Positive,
+		warning:         c.Warning,
+		danger:          c.Danger,
+		ring:            c.Ring,
+		shadow:          c.Shadow,
+	}
+}
+
+func toStudioColors(c kubaiColors) studio.Colors {
+	if c.dark {
+		return studio.DarkColors
+	}
+	return studio.LightColors
+}
+
 var (
-	kubaiLightColors = kubaiColors{
-		dark: false,
-
-		canvas:        s.Hex("#FFFFFF"),
-		sidebarBg:     s.Hex("#FAFAFA"),
-		sidebarBorder: s.Hex("#E5E5E5"),
-		cardBg:        s.Hex("#FFFFFF"),
-		cardBorder:    s.Hex("#E5E5E5"),
-		tileSurface:   s.Hex("#F9F9F9"),
-		mutedBg:       s.Hex("#F1F1F1"),
-		hoverBg:       s.Hex("#F5F5F5"),
-		pressedBg:     s.Hex("#EBEBEB"),
-		hairline:      s.Hex("#ECECEC"),
-
-		textPrimary:   s.Hex("#0A0A0A"),
-		textSecondary: s.Hex("#737373"),
-		textMuted:     s.Hex("#8E8E8E"),
-		iconMuted:     s.Hex("#737373"),
-
-		primaryBg:      s.Hex("#171717"),
-		primaryHover:   s.Hex("#2C2C2C"),
-		primaryPressed: s.Hex("#0A0A0A"),
-		primaryBorder:  s.Hex("#070707"),
-		primaryText:    s.Hex("#FAFAFA"),
-
-		raisedBg:      s.Hex("#FFFFFF"),
-		raisedHover:   s.Hex("#F7F7F7"),
-		raisedPressed: s.Hex("#EFEFEF"),
-		raisedBorder:  s.Hex("#D7D7D7"),
-
-		wellBg:          s.Hex("#F5F5F5"),
-		wellHoverBg:     s.Hex("#F0F0F0"),
-		wellFocusBg:     s.Hex("#FFFFFF"),
-		wellBorder:      s.Hex("#E5E5E5"),
-		wellHoverBorder: s.Hex("#CCCCCC"),
-
-		brand:    theme.BrandBlue,
-		positive: s.Hex("#00BB7F"),
-		warning:  s.Hex("#D97706"),
-		danger:   s.Hex("#E40014"),
-		ring:     s.Hex("#A1A1A1"),
-		shadow:   s.RGBA(0, 0, 0, 0.06),
-	}
-
-	kubaiDarkColors = kubaiColors{
-		dark: true,
-
-		canvas:        s.Hex("#0A0A0A"),
-		sidebarBg:     s.Hex("#121212"),
-		sidebarBorder: s.RGBA(255, 255, 255, 0.09),
-		cardBg:        s.Hex("#171717"),
-		cardBorder:    s.RGBA(255, 255, 255, 0.10),
-		tileSurface:   s.Hex("#1D1D1D"),
-		mutedBg:       s.Hex("#262626"),
-		hoverBg:       s.Hex("#202020"),
-		pressedBg:     s.Hex("#2C2C2C"),
-		hairline:      s.RGBA(255, 255, 255, 0.08),
-
-		textPrimary:   s.Hex("#FAFAFA"),
-		textSecondary: s.Hex("#A1A1A1"),
-		textMuted:     s.Hex("#737373"),
-		iconMuted:     s.Hex("#A1A1A1"),
-
-		primaryBg:      s.Hex("#EFEFEF"),
-		primaryHover:   s.Hex("#FFFFFF"),
-		primaryPressed: s.Hex("#DADADA"),
-		primaryBorder:  s.Hex("#B7B7B7"),
-		primaryText:    s.Hex("#171717"),
-
-		raisedBg:      s.Hex("#222222"),
-		raisedHover:   s.Hex("#2A2A2A"),
-		raisedPressed: s.Hex("#323232"),
-		raisedBorder:  s.Hex("#3D3D3D"),
-
-		wellBg:          s.Hex("#111111"),
-		wellHoverBg:     s.Hex("#181818"),
-		wellFocusBg:     s.Hex("#1C1C1C"),
-		wellBorder:      s.RGBA(255, 255, 255, 0.14),
-		wellHoverBorder: s.RGBA(255, 255, 255, 0.24),
-
-		brand:    theme.BrandBlue,
-		positive: s.Hex("#00BB7F"),
-		warning:  s.Hex("#F59E0B"),
-		danger:   s.Hex("#FF6568"),
-		ring:     s.Hex("#737373"),
-		shadow:   s.RGBA(0, 0, 0, 0.40),
-	}
-
-	kubaiLightUITheme = &ui.Theme{
-		Dark:            false,
-		Background:      kubaiLightColors.canvas,
-		Surface:         kubaiLightColors.raisedBg,
-		SurfaceHover:    kubaiLightColors.raisedHover,
-		SurfacePressed:  kubaiLightColors.raisedPressed,
-		Border:          kubaiLightColors.cardBorder,
-		BorderStrong:    kubaiLightColors.raisedBorder,
-		Text:            kubaiLightColors.textPrimary,
-		TextMuted:       kubaiLightColors.textSecondary,
-		Accent:          kubaiLightColors.brand,
-		AccentHover:     theme.BrandBlueDeep,
-		AccentPressed:   theme.BrandBluePressed,
-		AccentText:      s.Hex("#FFFFFF"),
-		InactiveAccent:  s.Hex("#A1A1A1"),
-		Danger:          kubaiLightColors.danger,
-		Warning:         s.Hex("#D97706"),
-		Success:         kubaiLightColors.positive,
-		Selection:       kubaiLightColors.brand.Alpha(0.22),
-		Focus:           kubaiLightColors.ring.Alpha(0.65),
-		FocusRingWidth:  2,
-		FocusRingOffset: 1,
-		Scrollbar:       s.RGBA(0, 0, 0, 0.20),
-		ScrollbarWidth:  6,
-		Inverse:         kubaiLightColors.primaryBg,
-		InverseText:     kubaiLightColors.primaryText,
-		Radius:          8,
-		FontSize:        13,
-		Spacing:         4,
-	}
-
-	kubaiDarkUITheme = &ui.Theme{
-		Dark:            true,
-		Background:      kubaiDarkColors.canvas,
-		Surface:         kubaiDarkColors.raisedBg,
-		SurfaceHover:    kubaiDarkColors.raisedHover,
-		SurfacePressed:  kubaiDarkColors.raisedPressed,
-		Border:          kubaiDarkColors.cardBorder,
-		BorderStrong:    kubaiDarkColors.raisedBorder,
-		Text:            kubaiDarkColors.textPrimary,
-		TextMuted:       kubaiDarkColors.textSecondary,
-		Accent:          kubaiDarkColors.brand,
-		AccentHover:     theme.BrandBlueLight,
-		AccentPressed:   theme.BrandBlueDeep,
-		AccentText:      s.Hex("#FFFFFF"),
-		InactiveAccent:  s.Hex("#525252"),
-		Danger:          kubaiDarkColors.danger,
-		Warning:         s.Hex("#F59E0B"),
-		Success:         kubaiDarkColors.positive,
-		Selection:       kubaiDarkColors.brand.Alpha(0.32),
-		Focus:           kubaiDarkColors.ring.Alpha(0.70),
-		FocusRingWidth:  2,
-		FocusRingOffset: 1,
-		Scrollbar:       s.RGBA(255, 255, 255, 0.22),
-		ScrollbarWidth:  6,
-		Inverse:         kubaiDarkColors.primaryBg,
-		InverseText:     kubaiDarkColors.primaryText,
-		Radius:          8,
-		FontSize:        13,
-		Spacing:         4,
-	}
+	kubaiLightColors  = fromStudioColors(studio.LightColors)
+	kubaiDarkColors   = fromStudioColors(studio.DarkColors)
+	kubaiLightUITheme = studio.LightUITheme
+	kubaiDarkUITheme  = studio.DarkUITheme
 )
 
 func resolveKubaiDark(pref config.Theme, systemDark bool) bool {
-	switch pref {
-	case config.ThemeLight:
-		return false
-	case config.ThemeSystem:
-		return systemDark
-	default:
-		return true
-	}
+	return studio.ResolveDark(pref, systemDark)
 }
 
 func resolveKubaiColors(pref config.Theme, systemDark bool) kubaiColors {
-	if resolveKubaiDark(pref, systemDark) {
-		return kubaiDarkColors
-	}
-	return kubaiLightColors
+	return fromStudioColors(studio.ResolveColors(pref, systemDark))
 }
 
 func resolveKubaiTheme(pref config.Theme, systemDark bool) *ui.Theme {
-	if resolveKubaiDark(pref, systemDark) {
-		return kubaiDarkUITheme
-	}
-	return kubaiLightUITheme
+	return studio.ResolveTheme(pref, systemDark)
 }
 
 // kubaiInputStyle styles native ui.TextInput with Kubai's recessed control well.
