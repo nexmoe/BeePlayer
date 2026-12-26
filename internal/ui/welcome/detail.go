@@ -29,6 +29,20 @@ func detailBrandIconColor(dark bool) s.Color {
 	return studio.LightColors.Brand
 }
 
+func detailPositiveIconColor(dark bool) s.Color {
+	if dark {
+		return studio.DarkColors.Positive
+	}
+	return studio.LightColors.Positive
+}
+
+func detailDangerIconColor(dark bool) s.Color {
+	if dark {
+		return studio.DarkColors.Danger
+	}
+	return studio.LightColors.Danger
+}
+
 func detailFavoriteBtnStyle(active bool, colors func() studio.Colors) s.Attr {
 	if !active {
 		return s.Of(
@@ -448,7 +462,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						ui.PopoverBase(moreBtn, moreOpen, func(panel ui.Element) {
 							panel.Label("Detail More Actions Menu")
 							panel.Style(
-								s.Width(196),
+								s.Width(220),
 								s.Padding(6),
 								s.Radius(11),
 								s.BorderWidth(1),
@@ -465,7 +479,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								}),
 							)
 							panel.Children(func() {
-								menuItemStyle := func(activeBrand bool) s.Attr {
+								menuItemStyle := func(activeBrand, danger bool) s.Attr {
 									return s.Of(
 										s.Width(s.Fill),
 										s.Height(32),
@@ -478,6 +492,13 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 										ui.Animate(studio.RowTransition),
 										s.Dynamic(func() s.Attr {
 											sc := colors()
+											if danger {
+												return s.Of(
+													s.Background(s.Transparent),
+													s.TextColor(sc.Danger),
+													s.Hover(s.Background(sc.Danger.Alpha(0.10))),
+												)
+											}
 											if activeBrand {
 												return s.Of(
 													s.Background(s.Transparent),
@@ -494,11 +515,75 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									)
 								}
 
-								showDownload := w.deps.Downloads != nil && det.SourceID != "" && det.RemotePath != ""
+								showDownload := !det.IsOffline && !det.IsDownloading && w.deps.Downloads != nil && det.SourceID != "" && det.RemotePath != ""
+								showOfflineSection := det.IsOffline || det.IsDownloading || showDownload
 								showSourceURL := det.SourceURL != "" && w.deps.Actions.OpenExternalURL != nil
 
 								ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-									if showDownload {
+									if det.IsOffline {
+										ui.ButtonBase().
+											Label(i18n.T("welcome.detail.viewDownloads")).
+											OnClick(func() {
+												moreOpen.Set(false)
+												w.SelectNav(NavDownloads)
+											}).
+											Style(menuItemStyle(false, false)).
+											Children(func() {
+												welcomeLineIcon("check", 14, 2.0, detailPositiveIconColor)
+												ui.Text(i18n.T("welcome.detail.viewDownloads")).Style(
+													s.Grow(1),
+													s.MinWidth(0),
+													s.FontSize(12.5),
+													s.FontWeight(s.Medium),
+													s.SingleLine(true),
+													s.Ellipsis("…"),
+													s.TextAlign(s.Start),
+												)
+											})
+										if det.OfflineTaskID != "" && w.deps.Downloads != nil {
+											taskID := det.OfflineTaskID
+											ui.ButtonBase().
+												Label(i18n.T("welcome.detail.removeOffline")).
+												OnClick(func() {
+													moreOpen.Set(false)
+													_ = w.deps.Downloads.Delete(taskID)
+													w.Refresh()
+												}).
+												Style(menuItemStyle(false, true)).
+												Children(func() {
+													welcomeLineIcon("trash", 14, 1.75, detailDangerIconColor)
+													ui.Text(i18n.T("welcome.detail.removeOffline")).Style(
+														s.Grow(1),
+														s.MinWidth(0),
+														s.FontSize(12.5),
+														s.FontWeight(s.Medium),
+														s.SingleLine(true),
+														s.Ellipsis("…"),
+														s.TextAlign(s.Start),
+													)
+												})
+										}
+									} else if det.IsDownloading {
+										ui.ButtonBase().
+											Label(i18n.T("welcome.detail.downloadingProgress")).
+											OnClick(func() {
+												moreOpen.Set(false)
+												w.SelectNav(NavDownloads)
+											}).
+											Style(menuItemStyle(true, false)).
+											Children(func() {
+												welcomeLineIcon("download", 14, 1.85, detailBrandIconColor)
+												ui.Text(i18n.T("welcome.detail.downloadingProgress")).Style(
+													s.Grow(1),
+													s.MinWidth(0),
+													s.FontSize(12.5),
+													s.FontWeight(s.Medium),
+													s.SingleLine(true),
+													s.Ellipsis("…"),
+													s.TextAlign(s.Start),
+												)
+											})
+									} else if showDownload {
 										ui.ButtonBase().
 											Label(i18n.T("welcome.detail.download")).
 											OnClick(func() {
@@ -506,7 +591,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 												_ = w.deps.Downloads.Enqueue(det.SourceID, det.RemotePath, det.Title)
 												w.Refresh()
 											}).
-											Style(menuItemStyle(false)).
+											Style(menuItemStyle(false, false)).
 											Children(func() {
 												welcomeLineIcon("download", 14, 1.75, studio.MutedIconColor)
 												ui.Text(i18n.T("welcome.detail.download")).Style(
@@ -528,7 +613,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 												moreOpen.Set(false)
 												w.deps.Actions.OpenExternalURL(sourceURL)
 											}).
-											Style(menuItemStyle(false)).
+											Style(menuItemStyle(false, false)).
 											Children(func() {
 												welcomeLineIcon("external", 14, 1.75, studio.MutedIconColor)
 												ui.Text(i18n.T("welcome.detail.openSourceURL")).Style(
@@ -542,7 +627,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 											})
 									}
 
-									if showDownload || showSourceURL {
+									if showOfflineSection || showSourceURL {
 										ui.Box().
 											Role(ui.RoleNone).
 											Style(s.Width(s.Fill), s.Padding(3, 6)).
@@ -563,7 +648,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 											moreOpen.Set(false)
 											w.openRematchDialog(viewCtx, det.ID, det.Title)
 										}).
-										Style(menuItemStyle(false)).
+										Style(menuItemStyle(false, false)).
 										Children(func() {
 											welcomeLineIcon("refresh", 14, 1.75, studio.MutedIconColor)
 											ui.Text(i18n.T("welcome.detail.rematch")).Style(
@@ -589,7 +674,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 											_ = w.deps.Library.SetScrapeLocked(det.ID, !det.ScrapeLocked)
 											w.Refresh()
 										}).
-										Style(menuItemStyle(det.ScrapeLocked)).
+										Style(menuItemStyle(det.ScrapeLocked, false)).
 										Children(func() {
 											if det.ScrapeLocked {
 												welcomeLineIcon("unlock", 14, 1.75, detailBrandIconColor)
@@ -717,7 +802,18 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							ui.Badge(det.CodecSummary).Style(studio.BadgeStyle(colors, ""))
 						}
 						if det.IsOffline {
-							ui.Badge(i18n.T("welcome.badge.offline")).Style(studio.BadgeStyle(colors, "positive"))
+							offlineLabel := "✓ " + i18n.T("welcome.badge.offline")
+							if det.EpisodeCount > 0 && det.OfflineCount > 0 && det.OfflineCount < det.EpisodeCount {
+								offlineLabel = fmt.Sprintf("✓ %d/%d %s", det.OfflineCount, det.EpisodeCount, i18n.T("welcome.badge.offline"))
+							}
+							ui.Badge(offlineLabel).
+								Label("Detail Offline Badge").
+								Style(studio.BadgeStyle(colors, "positive"), s.FontFeatures("tnum"))
+						}
+						if det.IsDownloading {
+							ui.Badge(i18n.T("welcome.badge.downloading")).
+								Label("Detail Downloading Badge").
+								Style(studio.BadgeStyle(colors, "brand"))
 						}
 						if det.ScrapeLocked {
 							ui.Badge(i18n.T("welcome.detail.matchLocked")).Style(studio.BadgeStyle(colors, "brand"))
@@ -1240,25 +1336,25 @@ func (w *WelcomeWindow) renderEpisodeCard(viewCtx context.Context, det *MediaDet
 					welcomeLineIcon("film", 22, 1.5, studio.SubtleIconColor)
 				})
 
-				// Top-left offline pill when downloaded
+				// Top-left offline / downloading pill
 				if ep.IsOffline {
-					ui.Box().
-						PassThrough(true).
-						Style(
-							s.Position(s.Absolute),
-							s.Top(6),
-							s.Left(6),
-							s.ZIndex(2),
-							s.Padding(2, 6),
-							s.Radius(5),
-							s.Background(studio.LightColors.Positive.Alpha(0.88)),
-						).Children(func() {
-						ui.Text(i18n.T("welcome.badge.offline")).Style(
-							s.FontSize(9.5),
-							s.FontWeight(s.Semibold),
-							s.TextColor(s.Hex("#FFFFFF")),
-						)
-					})
+					renderOfflineMicroBadge(
+						"Episode Offline Badge "+epCode,
+						i18n.T("welcome.badge.offline"),
+						s.Position(s.Absolute),
+						s.Top(6),
+						s.Left(6),
+						s.ZIndex(2),
+					)
+				} else if ep.IsDownloading {
+					renderDownloadingMicroBadge(
+						"Episode Downloading Badge "+epCode,
+						i18n.T("welcome.badge.downloading"),
+						s.Position(s.Absolute),
+						s.Top(6),
+						s.Left(6),
+						s.ZIndex(2),
+					)
 				}
 
 				// Top-right watched check badge (hidden while hover actions are visible)
@@ -1390,7 +1486,7 @@ func (w *WelcomeWindow) renderEpisodeCard(viewCtx context.Context, det *MediaDet
 					})
 				})
 
-				if w.deps.Downloads != nil && ep.SourceID != "" && ep.RemotePath != "" && !ep.IsOffline {
+				if w.deps.Downloads != nil && ep.SourceID != "" && ep.RemotePath != "" && !ep.IsOffline && !ep.IsDownloading {
 					ui.ButtonBase().
 						Label(i18n.T("welcome.detail.download")+" "+epCode).
 						Tooltip(i18n.T("welcome.detail.download")).

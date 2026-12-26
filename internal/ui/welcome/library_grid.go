@@ -55,6 +55,8 @@ func matchesLibraryFilter(card MediaCard, filter LibraryFilter) bool {
 	switch filter {
 	case FilterUnwatched:
 		return card.Unwatched || card.UnwatchedCount > 0
+	case FilterOffline:
+		return card.IsOffline
 	case Filter4K:
 		for _, t := range card.Tags {
 			u := strings.ToUpper(t)
@@ -212,12 +214,14 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 				filterOptions := []string{
 					string(FilterAll),
 					string(FilterUnwatched),
+					string(FilterOffline),
 					string(Filter4K),
 					string(FilterHDR),
 				}
 				filterLabels := map[string]string{
 					string(FilterAll):       i18n.T("welcome.library.filterAll"),
 					string(FilterUnwatched): i18n.T("welcome.library.filterUnwatched"),
+					string(FilterOffline):   i18n.T("welcome.library.filterOffline"),
 					string(Filter4K):        i18n.T("welcome.library.filter4K"),
 					string(FilterHDR):       i18n.T("welcome.library.filterHDR"),
 				}

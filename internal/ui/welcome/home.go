@@ -863,6 +863,64 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 	})
 }
 
+func whiteIconColor(bool) s.Color { return s.Hex("#FFFFFF") }
+
+func renderOfflineMicroBadge(label, text string, extra ...s.Attr) {
+	attrs := []s.Attr{
+		s.Padding(2, 6),
+		s.Radius(5),
+		s.Gap(3),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.RGBA(12, 166, 114, 0.90)),
+	}
+	attrs = append(attrs, extra...)
+	ui.Row().
+		PassThrough(true).
+		Label(label).
+		Style(attrs...).
+		Children(func() {
+			welcomeLineIcon("check", 10, 2.2, whiteIconColor)
+			ui.Text(text).
+				Role(ui.RoleNone).
+				Style(
+					s.FontSize(9.5),
+					s.FontWeight(s.Semibold),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.TextColor(s.Hex("#FFFFFF")),
+				)
+		})
+}
+
+func renderDownloadingMicroBadge(label, text string, extra ...s.Attr) {
+	attrs := []s.Attr{
+		s.Padding(2, 6),
+		s.Radius(5),
+		s.Gap(3),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(studio.AccentBlue.Alpha(0.90)),
+	}
+	attrs = append(attrs, extra...)
+	ui.Row().
+		PassThrough(true).
+		Label(label).
+		Style(attrs...).
+		Children(func() {
+			welcomeLineIcon("download", 10, 2.0, whiteIconColor)
+			ui.Text(text).
+				Role(ui.RoleNone).
+				Style(
+					s.FontSize(9.5),
+					s.FontWeight(s.Semibold),
+					s.FontFeatures("tnum"),
+					s.SingleLine(true),
+					s.TextColor(s.Hex("#FFFFFF")),
+				)
+		})
+}
+
 func (w *WelcomeWindow) posterRowItem(viewCtx context.Context, card MediaCard, colors func() studio.Colors) {
 	ui.Box().Style(s.Width(138), s.NoShrink(true)).Children(func() {
 		w.posterCard(viewCtx, card, colors)
@@ -998,6 +1056,31 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, card MediaCard, colo
 						s.Radius(4),
 						s.Background(studio.AccentBlue),
 					)
+			}
+
+			// Bottom-left offline / downloading status micro-badge
+			if card.IsOffline {
+				badgeText := i18n.T("welcome.badge.offline")
+				if card.EpisodeCount > 0 && card.OfflineCount > 0 && card.OfflineCount < card.EpisodeCount {
+					badgeText = fmt.Sprintf("%d/%d", card.OfflineCount, card.EpisodeCount)
+				}
+				renderOfflineMicroBadge(
+					"Offline Badge "+card.Title,
+					badgeText,
+					s.Position(s.Absolute),
+					s.Bottom(8),
+					s.Left(8),
+					s.ZIndex(2),
+				)
+			} else if card.IsDownloading {
+				renderDownloadingMicroBadge(
+					"Downloading Badge "+card.Title,
+					i18n.T("welcome.badge.downloading"),
+					s.Position(s.Absolute),
+					s.Bottom(8),
+					s.Left(8),
+					s.ZIndex(2),
+				)
 			}
 		})
 
@@ -1171,6 +1254,27 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 				})
 			}
 
+			// Bottom-left offline / downloading status micro-badge (opposite duration pill)
+			if card.IsOffline {
+				renderOfflineMicroBadge(
+					"Offline Badge "+card.Title,
+					i18n.T("welcome.badge.offline"),
+					s.Position(s.Absolute),
+					s.Bottom(7),
+					s.Left(7),
+					s.ZIndex(2),
+				)
+			} else if card.IsDownloading {
+				renderDownloadingMicroBadge(
+					"Downloading Badge "+card.Title,
+					i18n.T("welcome.badge.downloading"),
+					s.Position(s.Absolute),
+					s.Bottom(7),
+					s.Left(7),
+					s.ZIndex(2),
+				)
+			}
+
 			// Top-right subtle unwatched dot
 			if card.Unwatched {
 				ui.Box().
@@ -1185,6 +1289,31 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 						s.Radius(4),
 						s.Background(studio.AccentBlue),
 					)
+			}
+
+			// Bottom-left offline / downloading status micro-badge
+			if card.IsOffline {
+				badgeText := i18n.T("welcome.badge.offline")
+				if card.EpisodeCount > 0 && card.OfflineCount > 0 && card.OfflineCount < card.EpisodeCount {
+					badgeText = fmt.Sprintf("%d/%d", card.OfflineCount, card.EpisodeCount)
+				}
+				renderOfflineMicroBadge(
+					"Offline Badge "+card.Title,
+					badgeText,
+					s.Position(s.Absolute),
+					s.Bottom(8),
+					s.Left(8),
+					s.ZIndex(2),
+				)
+			} else if card.IsDownloading {
+				renderDownloadingMicroBadge(
+					"Downloading Badge "+card.Title,
+					i18n.T("welcome.badge.downloading"),
+					s.Position(s.Absolute),
+					s.Bottom(8),
+					s.Left(8),
+					s.ZIndex(2),
+				)
 			}
 		})
 

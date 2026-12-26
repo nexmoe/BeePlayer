@@ -3,7 +3,12 @@ package welcome
 import (
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -2624,4 +2629,607 @@ func TestDetailCinematicLayout(t *testing.T) {
 	}
 
 	assertReactiveClean(t, tt)
+}
+
+func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	now := time.Now()
+
+	// Enrich fixture with offline & downloading status across movie, partial series, and web video.
+	lib.mu.Lock()
+	// Dune: Part Two -> fully offline movie with OfflineTaskID
+	lib.cards[0].IsOffline = true
+	lib.cards[0].OfflineBytes = 6 * 1024 * 1024 * 1024
+	lib.details["m-dune"].MediaCard = lib.cards[0]
+	lib.details["m-dune"].IsOffline = true
+	lib.details["m-dune"].OfflineTaskID = "dl-dune-done"
+
+	// Severance -> partial series (1/3 offline, 1 episode downloading)
+	lib.cards[1].IsOffline = true
+	lib.cards[1].IsDownloading = true
+	lib.cards[1].OfflineCount = 1
+	lib.cards[1].EpisodeCount = 3
+	lib.details["s-severance"].MediaCard = lib.cards[1]
+	lib.details["s-severance"].IsOffline = true
+	lib.details["s-severance"].IsDownloading = true
+	lib.details["s-severance"].Seasons[0].Episodes[0].IsOffline = true
+	lib.details["s-severance"].Seasons[0].Episodes[1].IsDownloading = true
+
+	// Add an active-downloading movie and an offline 16:9 web video + non-offline movie.
+	dlMovie := MediaCard{
+		ID:            "m-blade",
+		Kind:          MediaMovie,
+		Title:         "Blade Runner 2049",
+		Year:          2017,
+		Rating:        8.0,
+		SourceID:      "src-r2",
+		SourceName:    "Cloudflare R2",
+		IsDownloading: true,
+		AddedAt:       now.Add(-2 * time.Hour),
+	}
+	onlineOnlyMovie := MediaCard{
+		ID:         "m-interstellar",
+		Kind:       MediaMovie,
+		Title:      "Interstellar",
+		Year:       2014,
+		Rating:     8.7,
+		SourceID:   "src-r2",
+		SourceName: "Cloudflare R2",
+		AddedAt:    now.Add(-4 * time.Hour),
+	}
+	offlineVideo := MediaCard{
+		ID:         "v-cinema-color",
+		Kind:       MediaVideo,
+		Title:      "HDR Mastering Deep Dive",
+		Creator:    "Color Lab",
+		Platform:   "youtube",
+		Duration:   18 * time.Minute,
+		Year:       2025,
+		IsOffline:  true,
+		SourceID:   "src-r2",
+		SourceName: "Cloudflare R2",
+		AddedAt:    now.Add(-30 * time.Minute),
+	}
+	lib.cards = append(lib.cards, dlMovie, onlineOnlyMovie, offlineVideo)
+	lib.details[dlMovie.ID] = &MediaDetail{
+		MediaCard:     dlMovie,
+		IsDownloading: true,
+		Overview:      "Officer K unearths a long-buried secret.",
+		RemotePath:    "Movies/BladeRunner2049.mkv",
+	}
+	lib.details[onlineOnlyMovie.ID] = &MediaDetail{
+		MediaCard:  onlineOnlyMovie,
+		Overview:   "Explorers travel through a wormhole in space.",
+		RemotePath: "Movies/Interstellar.mkv",
+	}
+	lib.details[offlineVideo.ID] = &MediaDetail{
+		MediaCard:     offlineVideo,
+		IsOffline:     true,
+		OfflineTaskID: "dl-yt-done",
+		Overview:      "Practical HDR grading pipeline.",
+	}
+	lib.mu.Unlock()
+
+	// Source browser entries: one offline, one downloading, one remote-only.
+	srcs.mu.Lock()
+	srcs.dirs["src-r2"][""] = []BrowserEntry{
+		{SourceID: "src-r2", Path: "Dune.mkv", Name: "Dune.mkv", Size: 6 * 1024 * 1024 * 1024, MediaKind: MediaVideo, IsOffline: true, ModTime: now},
+		{SourceID: "src-r2", Path: "Blade.mkv", Name: "Blade.mkv", Size: 8 * 1024 * 1024 * 1024, MediaKind: MediaVideo, IsDownloading: true, ModTime: now},
+		{SourceID: "src-r2", Path: "Trailer.mkv", Name: "Trailer.mkv", Size: 85 * 1024 * 1024, MediaKind: MediaVideo, ModTime: now},
+	}
+	srcs.mu.Unlock()
+
+	// Rich downloads list: 1 active, 2 completed (with MediaID & Subtitle), 1 failed.
+	dls.mu.Lock()
+	dls.tasks = []DownloadTaskView{
+		{
+			ID:               "dl-blade-active",
+			Title:            "Blade Runner 2049",
+			Subtitle:         "2017",
+			MediaID:          "m-blade",
+			MediaKind:        MediaMovie,
+			SourceID:         "src-r2",
+			SourceName:       "Cloudflare R2",
+			TotalBytes:       10 * 1024 * 1024 * 1024,
+			DoneBytes:        4 * 1024 * 1024 * 1024,
+			SpeedBytesPerSec: 25 * 1024 * 1024,
+			ETA:              4 * time.Minute,
+			State:            DownloadActive,
+		},
+		{
+			ID:         "dl-dune-done",
+			Title:      "Dune: Part Two",
+			Subtitle:   "2024",
+			MediaID:    "m-dune",
+			MediaKind:  MediaMovie,
+			SourceID:   "src-r2",
+			SourceName: "Cloudflare R2",
+			LocalPath:  "/Users/demo/Downloads/Dune.Part.Two.mkv",
+			TotalBytes: 6 * 1024 * 1024 * 1024,
+			DoneBytes:  6 * 1024 * 1024 * 1024,
+			State:      DownloadCompleted,
+		},
+		{
+			ID:         "dl-sev-done",
+			Title:      "Severance",
+			Subtitle:   "S1 E1 · Good News About Hell",
+			MediaID:    "s-severance",
+			MediaKind:  MediaSeries,
+			SourceID:   "src-nas",
+			SourceName: "Home NAS",
+			LocalPath:  "/Users/demo/Downloads/Severance.S01E01.mkv",
+			TotalBytes: 2 * 1024 * 1024 * 1024,
+			DoneBytes:  2 * 1024 * 1024 * 1024,
+			State:      DownloadCompleted,
+		},
+		{
+			ID:         "dl-failed",
+			Title:      "Broken Stream",
+			SourceID:   "src-r2",
+			SourceName: "Cloudflare R2",
+			TotalBytes: 500 * 1024 * 1024,
+			DoneBytes:  100 * 1024 * 1024,
+			State:      DownloadFailed,
+			Error:      "connection reset",
+		},
+	}
+	dls.mu.Unlock()
+
+	var playedFiles []string
+	var revealed []string
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		Actions: WelcomeActions{
+			PlayFiles:  func(ps []string) { playedFiles = append(playedFiles, ps...) },
+			RevealFile: func(p string) { revealed = append(revealed, p) },
+		},
+	})
+	tt := ui.NewTester(w.View(), 1080, 1100)
+	t.Cleanup(tt.Close)
+
+	// 1. Library: verify Offline / Partial (1/3) / Downloading badges on 2:3 posters & 16:9 web videos.
+	w.SelectNav(NavAllMedia)
+	tt.Frame()
+	for _, wantLabel := range []string{
+		"Offline Badge Dune: Part Two",
+		"Offline Badge Severance",
+		"Downloading Badge Blade Runner 2049",
+		"Offline Badge HDR Mastering Deep Dive",
+	} {
+		if _, ok := tt.Find(wantLabel); !ok {
+			t.Errorf("expected badge %q on Media Library cards", wantLabel)
+		}
+	}
+	if !tt.HasText("1/3") {
+		t.Errorf("expected partial series offline count 1/3 on Severance poster, texts=%v", tt.Texts())
+	}
+
+	// 2. Library Offline filter isolates offline titles cleanly.
+	if err := tt.Click("Library Filter"); err != nil {
+		t.Fatalf("open Library Filter: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Offline"); err != nil {
+		t.Fatalf("select Offline filter: %v", err)
+	}
+	tt.Frame()
+	if w.libraryFilter.Peek() != FilterOffline {
+		t.Fatalf("libraryFilter = %q, want %q", w.libraryFilter.Peek(), FilterOffline)
+	}
+	if !tt.HasText("Dune: Part Two") || !tt.HasText("Severance") || !tt.HasText("HDR Mastering Deep Dive") {
+		t.Fatalf("Offline filter missing expected offline items, texts=%v", tt.Texts())
+	}
+	if tt.HasText("Interstellar") || tt.HasText("Blade Runner 2049") {
+		t.Fatalf("Offline filter should exclude non-offline items, texts=%v", tt.Texts())
+	}
+	w.libraryFilter.Set(FilterAll)
+	tt.Frame()
+
+	// 3. Detail page: offline badge + More menu switches to View Offline Copy & Remove Offline Copy.
+	w.OpenDetail("m-dune")
+	tt.Frame()
+	if _, ok := tt.Find("Detail Offline Badge"); !ok {
+		t.Fatal("expected Detail Offline Badge on offline movie detail")
+	}
+	if err := tt.Click("More Actions"); err != nil {
+		t.Fatalf("click More Actions on offline movie: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("View Offline Copy"); !ok {
+		t.Fatal("expected View Offline Copy in More menu for offline movie")
+	}
+	if _, ok := tt.Find("Remove Offline Copy"); !ok {
+		t.Fatal("expected Remove Offline Copy in More menu when OfflineTaskID is set")
+	}
+	if _, ok := tt.Find("Download"); ok {
+		t.Fatal("did not expect duplicate Download action when movie is already offline")
+	}
+	// Clicking View Offline Copy navigates straight to Downloads.
+	if err := tt.Click("View Offline Copy"); err != nil {
+		t.Fatalf("click View Offline Copy: %v", err)
+	}
+	tt.Frame()
+	if w.detailID.Peek() != "" || w.selectedNav.Peek() != NavDownloads {
+		t.Fatalf("View Offline Copy navigated to detail=%q nav=%q, want empty + downloads", w.detailID.Peek(), w.selectedNav.Peek())
+	}
+
+	// Downloading movie detail shows Downloading badge + "Downloading… View Progress".
+	w.OpenDetail("m-blade")
+	tt.Frame()
+	if _, ok := tt.Find("Detail Downloading Badge"); !ok {
+		t.Fatal("expected Detail Downloading Badge on downloading movie")
+	}
+	if err := tt.Click("More Actions"); err != nil {
+		t.Fatalf("click More Actions on downloading movie: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Downloading… View Progress"); !ok {
+		t.Fatal("expected Downloading… View Progress menu item for downloading movie")
+	}
+	if err := tt.Click("Downloading… View Progress"); err != nil {
+		t.Fatalf("click Downloading… View Progress: %v", err)
+	}
+	tt.Frame()
+	if w.selectedNav.Peek() != NavDownloads {
+		t.Fatalf("expected navigation to Downloads, got %q", w.selectedNav.Peek())
+	}
+
+	// Series detail shows partial offline count (1/3) + episode offline & downloading micro-badges.
+	w.OpenDetail("s-severance")
+	tt.Frame()
+	if _, ok := tt.Find("Detail Offline Badge"); !ok {
+		t.Fatal("expected Detail Offline Badge on partial offline series")
+	}
+	if !tt.HasText("✓ 1/3 Offline") {
+		t.Errorf("expected '✓ 1/3 Offline' badge on partial series detail, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Episode Offline Badge S01E01"); !ok {
+		t.Error("expected Episode Offline Badge S01E01")
+	}
+	if _, ok := tt.Find("Episode Downloading Badge S01E02"); !ok {
+		t.Error("expected Episode Downloading Badge S01E02")
+	}
+	w.PopDetail()
+
+	// 4. Source Browser trailing icon reflects offline & downloading states cleanly.
+	w.OpenSource("src-r2")
+	tt.Frame()
+	if _, ok := tt.Find("Ready Offline Dune.mkv"); !ok {
+		t.Error("expected emerald Ready Offline indicator button for offline file in Source Browser")
+	}
+	if _, ok := tt.Find("Download Dune.mkv"); ok {
+		t.Error("did not expect active Download button for already-offline file in Source Browser")
+	}
+	if _, ok := tt.Find("Downloading Blade.mkv"); !ok {
+		t.Error("expected Downloading indicator button for active download in Source Browser")
+	}
+	if _, ok := tt.Find("Download for Offline Trailer.mkv"); !ok {
+		t.Error("expected Download for Offline button for remote-only file in Source Browser")
+	}
+	if err := tt.Click("Ready Offline Dune.mkv"); err != nil {
+		t.Fatalf("click Ready Offline indicator in Source Browser: %v", err)
+	}
+	tt.Frame()
+	if w.selectedNav.Peek() != NavDownloads {
+		t.Fatalf("clicking Ready Offline indicator should navigate to Downloads, got %q", w.selectedNav.Peek())
+	}
+
+	// 5. Downloads Page: Storage summary, Filter tabs (All / Offline / Active), Completed 16:9 cards, Pause/Resume, Clear Failed.
+	if _, ok := tt.Find("Downloads Storage Summary"); !ok {
+		t.Fatal("expected Downloads Storage Summary pill in toolbar")
+	}
+	if !tt.HasText("2 offline · 8.0 GiB") {
+		t.Errorf("expected storage summary '2 offline · 8.0 GiB', texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Downloads Storage Summary"); err != nil {
+		t.Fatalf("click Downloads Storage Summary: %v", err)
+	}
+	if len(revealed) != 1 || revealed[0] != "/Users/demo/Downloads/Dune.Part.Two.mkv" {
+		t.Fatalf("expected storage summary click to reveal first offline file, got %v", revealed)
+	}
+
+	// Switch to Offline tab -> hides Active & Failed, keeps Completed Grid.
+	if err := tt.Click("Offline"); err != nil {
+		t.Fatalf("click Offline filter tab: %v", err)
+	}
+	tt.Frame()
+	if w.downloadsFilter.Peek() != DownloadsFilterOffline {
+		t.Fatalf("downloadsFilter = %q, want offline", w.downloadsFilter.Peek())
+	}
+	if _, ok := tt.Find("Downloads Completed Grid"); !ok {
+		t.Fatal("expected Downloads Completed Grid under Offline tab")
+	}
+	if _, ok := tt.Find("Downloads Active Card"); ok {
+		t.Fatal("did not expect Downloads Active Card under Offline tab")
+	}
+	if _, ok := tt.Find("Downloads Failed Card"); ok {
+		t.Fatal("did not expect Downloads Failed Card under Offline tab")
+	}
+
+	// Click completed 16:9 card plays local file immediately.
+	if err := tt.Click("Play Dune: Part Two"); err != nil {
+		t.Fatalf("click Play Dune: Part Two card: %v", err)
+	}
+	if len(playedFiles) != 1 || playedFiles[0] != "/Users/demo/Downloads/Dune.Part.Two.mkv" {
+		t.Fatalf("playedFiles = %v, want Dune local file", playedFiles)
+	}
+
+	// Switch to Active tab -> shows Active & Failed, hides Completed Grid.
+	if err := tt.Click("Active"); err != nil {
+		t.Fatalf("click Active filter tab: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Downloads Active Card"); !ok {
+		t.Fatal("expected Downloads Active Card under Active tab")
+	}
+	if _, ok := tt.Find("Downloads Failed Card"); !ok {
+		t.Fatal("expected Downloads Failed Card under Active tab")
+	}
+	if _, ok := tt.Find("Downloads Completed Grid"); ok {
+		t.Fatal("did not expect Downloads Completed Grid under Active tab")
+	}
+
+	// Pause -> Resume on Active task.
+	if err := tt.Click("Pause Blade Runner 2049"); err != nil {
+		t.Fatalf("click Pause: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Resume Blade Runner 2049"); !ok {
+		t.Fatal("expected Resume button after pausing active task")
+	}
+	if err := tt.Click("Resume Blade Runner 2049"); err != nil {
+		t.Fatalf("click Resume: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Pause Blade Runner 2049"); !ok {
+		t.Fatal("expected Pause button after resuming task")
+	}
+
+	// Clear Failed deletes all failed tasks cleanly.
+	if err := tt.Click("Clear Failed Failed & Cancelled"); err != nil {
+		t.Fatalf("click Clear Failed: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Downloads Failed Card"); ok {
+		t.Fatal("expected Downloads Failed Card removed after Clear Failed")
+	}
+
+	// Switch back to All tab.
+	if err := tt.Click("All"); err != nil {
+		t.Fatalf("click All tab: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Downloads Completed Grid"); !ok {
+		t.Fatal("expected Downloads Completed Grid under All tab")
+	}
+
+	// Remove Offline Copy from Detail page deletes the download task cleanly.
+	w.OpenDetail("m-dune")
+	tt.Frame()
+	if err := tt.Click("More Actions"); err != nil {
+		t.Fatalf("click More Actions for Remove Offline Copy: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Remove Offline Copy"); err != nil {
+		t.Fatalf("click Remove Offline Copy: %v", err)
+	}
+	tt.Frame()
+	for _, tk := range dls.ListTasks() {
+		if tk.ID == "dl-dune-done" {
+			t.Fatal("expected dl-dune-done to be deleted after clicking Remove Offline Copy")
+		}
+	}
+
+	// Empty state shows Downloads Empty Card + Browse Library CTA.
+	dls.mu.Lock()
+	dls.tasks = nil
+	dls.mu.Unlock()
+	w.SelectNav(NavDownloads)
+	w.Refresh()
+	tt.Frame()
+	if _, ok := tt.Find("Downloads Empty Card"); !ok {
+		t.Fatal("expected Downloads Empty Card when 0 tasks")
+	}
+	if err := tt.Click("Browse Library"); err != nil {
+		t.Fatalf("click Browse Library in empty state: %v", err)
+	}
+	tt.Frame()
+	if w.selectedNav.Peek() != NavAllMedia {
+		t.Fatalf("Browse Library should navigate to NavAllMedia, got %q", w.selectedNav.Peek())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func makeGradientArtwork(w, h int, c0, c1 color.RGBA) *ui.Bitmap {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		ty := float64(y) / float64(max(h-1, 1))
+		for x := 0; x < w; x++ {
+			tx := float64(x) / float64(max(w-1, 1))
+			t := 0.55*tx + 0.45*ty
+			r := uint8(float64(c0.R)*(1-t) + float64(c1.R)*t)
+			g := uint8(float64(c0.G)*(1-t) + float64(c1.G)*t)
+			b := uint8(float64(c0.B)*(1-t) + float64(c1.B)*t)
+			img.Set(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	return ui.NewBitmap(img)
+}
+
+func TestWelcomeDownloadsVisualSnapshotDump(t *testing.T) {
+	outDir := os.Getenv("BEEPLAYER_DUMP_WELCOME_DOWNLOADS_DIR")
+	if outDir == "" {
+		t.Skip("set BEEPLAYER_DUMP_WELCOME_DOWNLOADS_DIR to export Downloads & Library Offline PNG previews")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	savePNG := func(name string, tt *ui.Tester) {
+		t.Helper()
+		img := tt.Image()
+		if img == nil {
+			t.Fatalf("nil image for %s", name)
+		}
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, img); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	artworks := map[string]*ui.Bitmap{
+		"art-dune":       makeGradientArtwork(320, 180, color.RGBA{196, 122, 52, 255}, color.RGBA{48, 30, 18, 255}),
+		"art-dune-p":     makeGradientArtwork(200, 300, color.RGBA{204, 134, 60, 255}, color.RGBA{40, 24, 14, 255}),
+		"art-sev":        makeGradientArtwork(320, 180, color.RGBA{28, 108, 126, 255}, color.RGBA{14, 34, 48, 255}),
+		"art-sev-p":      makeGradientArtwork(200, 300, color.RGBA{34, 118, 138, 255}, color.RGBA{16, 36, 52, 255}),
+		"art-blade":      makeGradientArtwork(320, 180, color.RGBA{214, 96, 46, 255}, color.RGBA{28, 42, 68, 255}),
+		"art-blade-p":    makeGradientArtwork(200, 300, color.RGBA{214, 96, 46, 255}, color.RGBA{28, 42, 68, 255}),
+		"art-inter-p":    makeGradientArtwork(200, 300, color.RGBA{38, 62, 114, 255}, color.RGBA{10, 14, 28, 255}),
+		"art-yt-hdr":     makeGradientArtwork(320, 180, color.RGBA{86, 54, 168, 255}, color.RGBA{20, 118, 152, 255}),
+		"art-bili-doc":   makeGradientArtwork(320, 180, color.RGBA{216, 78, 128, 255}, color.RGBA{46, 28, 72, 255}),
+	}
+
+	buildWindow := func(theme config.Theme) (*WelcomeWindow, *ui.Tester) {
+		cfg, hist, lib, srcs, dls := makeFullFixture(t)
+		_ = cfg.Set(config.KeyThemeMaterial, theme)
+		now := time.Now()
+
+		lib.cards = []MediaCard{
+			{
+				ID: "m-dune", Kind: MediaMovie, Title: "Dune: Part Two", Year: 2024, Rating: 8.6,
+				PosterKey: "art-dune-p", BackdropKey: "art-dune", SourceID: "src-r2", SourceName: "Cloudflare R2",
+				Tags: []string{"4K", "DV"}, Unwatched: true, IsOffline: true, AddedAt: now.Add(-1 * time.Hour),
+			},
+			{
+				ID: "s-severance", Kind: MediaSeries, Title: "Severance", Year: 2022, Rating: 8.7,
+				PosterKey: "art-sev-p", BackdropKey: "art-sev", SourceID: "src-nas", SourceName: "Home NAS",
+				Tags: []string{"4K", "HDR10+"}, UnwatchedCount: 3, IsOffline: true, OfflineCount: 2, EpisodeCount: 9,
+				AddedAt: now.Add(-2 * time.Hour),
+			},
+			{
+				ID: "m-blade", Kind: MediaMovie, Title: "Blade Runner 2049", Year: 2017, Rating: 8.0,
+				PosterKey: "art-blade-p", BackdropKey: "art-blade", SourceID: "src-r2", SourceName: "Cloudflare R2",
+				Tags: []string{"4K", "HDR"}, IsDownloading: true, AddedAt: now.Add(-3 * time.Hour),
+			},
+			{
+				ID: "m-inter", Kind: MediaMovie, Title: "Interstellar", Year: 2014, Rating: 8.7,
+				PosterKey: "art-inter-p", SourceID: "src-r2", SourceName: "Cloudflare R2",
+				Tags: []string{"4K"}, AddedAt: now.Add(-4 * time.Hour),
+			},
+			{
+				ID: "v-hdr", Kind: MediaVideo, Title: "Mastering Dolby Vision Color Science", Creator: "Cinema Lab",
+				Platform: "youtube", Duration: 18*time.Minute + 42*time.Second, Year: 2025,
+				BackdropKey: "art-yt-hdr", PosterKey: "art-yt-hdr", Tags: []string{"4K"}, IsOffline: true,
+				AddedAt: now.Add(-30 * time.Minute),
+			},
+			{
+				ID: "v-bili", Kind: MediaVideo, Title: "Cinematography Breakdown: Desert Lighting", Creator: "FilmCraft",
+				Platform: "bilibili", Duration: 12*time.Minute + 15*time.Second, Year: 2025,
+				BackdropKey: "art-bili-doc", PosterKey: "art-bili-doc", IsDownloading: true,
+				AddedAt: now.Add(-45 * time.Minute),
+			},
+		}
+
+		dls.tasks = []DownloadTaskView{
+			{
+				ID: "dl-1", Title: "Blade Runner 2049", Subtitle: "2017", MediaID: "m-blade", MediaKind: MediaMovie,
+				SourceID: "src-r2", SourceName: "Cloudflare R2", BackdropKey: "art-blade", PosterKey: "art-blade-p",
+				TotalBytes: 14 * 1024 * 1024 * 1024, DoneBytes: 5800 * 1024 * 1024,
+				SpeedBytesPerSec: 32 * 1024 * 1024, ETA: 4*time.Minute + 20*time.Second, State: DownloadActive,
+			},
+			{
+				ID: "dl-2", Title: "Cinematography Breakdown", Subtitle: "FilmCraft", MediaID: "v-bili", MediaKind: MediaVideo,
+				SourceID: "src-nas", SourceName: "Home NAS", BackdropKey: "art-bili-doc",
+				TotalBytes: 620 * 1024 * 1024, DoneBytes: 210 * 1024 * 1024, State: DownloadPaused,
+			},
+			{
+				ID: "dl-3", Title: "Dune: Part Two", Subtitle: "2024", MediaID: "m-dune", MediaKind: MediaMovie,
+				SourceID: "src-r2", SourceName: "Cloudflare R2", BackdropKey: "art-dune", PosterKey: "art-dune-p",
+				LocalPath: "/Users/demo/Downloads/Dune.Part.Two.mkv",
+				TotalBytes: 8200 * 1024 * 1024, DoneBytes: 8200 * 1024 * 1024, State: DownloadCompleted,
+			},
+			{
+				ID: "dl-4", Title: "Severance", Subtitle: "S1 E1 · Good News About Hell", MediaID: "s-severance", MediaKind: MediaSeries,
+				SourceID: "src-nas", SourceName: "Home NAS", BackdropKey: "art-sev", PosterKey: "art-sev-p",
+				LocalPath: "/Users/demo/Downloads/Severance.S01E01.mkv",
+				TotalBytes: 2400 * 1024 * 1024, DoneBytes: 2400 * 1024 * 1024, State: DownloadCompleted,
+			},
+			{
+				ID: "dl-5", Title: "Mastering Dolby Vision Color Science", Subtitle: "Cinema Lab", MediaID: "v-hdr", MediaKind: MediaVideo,
+				SourceID: "src-r2", SourceName: "Cloudflare R2", BackdropKey: "art-yt-hdr",
+				LocalPath: "/Users/demo/Downloads/HDR.Mastering.mp4",
+				TotalBytes: 940 * 1024 * 1024, DoneBytes: 940 * 1024 * 1024, State: DownloadCompleted,
+			},
+			{
+				ID: "dl-6", Title: "Interstellar.2014.IMAX.Remux.mkv",
+				SourceID: "src-r2", SourceName: "Cloudflare R2",
+				TotalBytes: 42 * 1024 * 1024 * 1024, DoneBytes: 1200 * 1024 * 1024,
+				State: DownloadFailed, Error: "connection reset by peer",
+			},
+		}
+
+		w := New(WelcomeDeps{
+			Config:    cfg,
+			History:   hist,
+			Library:   lib,
+			Sources:   srcs,
+			Downloads: dls,
+			ArtworkLoader: func(_ context.Context, key string) (*ui.Bitmap, bool) {
+				b, ok := artworks[key]
+				return b, ok
+			},
+		})
+		w.thumbMu.Lock()
+		for k, b := range artworks {
+			w.posters["art:"+k] = posterCacheEntry{bmp: b}
+		}
+		w.thumbMu.Unlock()
+
+		tt := ui.NewTester(w.View(), 1120, 820)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+		return w, tt
+	}
+
+	prevLoc := i18n.Locale()
+	t.Cleanup(func() { i18n.ApplyLocale(prevLoc) })
+
+	for _, tc := range []struct {
+		name  string
+		theme config.Theme
+	}{
+		{"light", config.ThemeLight},
+		{"dark", config.ThemeDark},
+	} {
+		w, tt := buildWindow(tc.theme)
+		tt.SetLocale(i18n.LangEnglish)
+		w.SelectNav(NavDownloads)
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+		savePNG("downloads-"+tc.name+".png", tt)
+
+		w.SelectNav(NavAllMedia)
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+		savePNG("library-offline-"+tc.name+".png", tt)
+	}
+
+	wZH, ttZH := buildWindow(config.ThemeDark)
+	ttZH.SetLocale(i18n.LangChineseSimplified)
+	wZH.SelectNav(NavDownloads)
+	ttZH.Frame()
+	ttZH.Advance(250 * time.Millisecond)
+	ttZH.Frame()
+	savePNG("downloads-zh-dark.png", ttZH)
 }

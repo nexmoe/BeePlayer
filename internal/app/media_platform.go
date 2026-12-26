@@ -53,6 +53,7 @@ type mediaPlatform struct {
 	extErr          error
 	playing         bool
 	changes         mediaChanges
+	downloadRates   downloadRateTracker
 	pluginMu        sync.RWMutex
 	danmaku         map[string]plugin.DanmakuProvider
 	details         map[string]plugin.DetailSection

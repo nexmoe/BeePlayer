@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/download"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
@@ -205,17 +206,36 @@ func (b welcomeLibrary) continueItem(ctx context.Context, db *library.DB, row li
 	return out
 }
 
+type sourcePathKey struct {
+	sourceID   string
+	remotePath string
+}
+
 type welcomeLibraryIndex struct {
-	items     []library.MediaItem
-	files     map[string][]library.MediaFile
-	progress  map[string]library.WatchProgress
-	sources   map[string]library.Source
-	favorites map[string]bool
+	items                 []library.MediaItem
+	files                 map[string][]library.MediaFile
+	episodes              map[string][]library.Episode
+	progress              map[string]library.WatchProgress
+	sources               map[string]library.Source
+	favorites             map[string]bool
+	completedByFile       map[string]library.Download
+	completedBySourcePath map[sourcePathKey]library.Download
+	activeByFile          map[string]bool
+	activeBySourcePath    map[sourcePathKey]bool
 }
 
 func (b welcomeLibrary) index() welcomeLibraryIndex {
-	out := welcomeLibraryIndex{files: make(map[string][]library.MediaFile), progress: make(map[string]library.WatchProgress),
-		sources: make(map[string]library.Source), favorites: make(map[string]bool)}
+	out := welcomeLibraryIndex{
+		files:                 make(map[string][]library.MediaFile),
+		episodes:              make(map[string][]library.Episode),
+		progress:              make(map[string]library.WatchProgress),
+		sources:               make(map[string]library.Source),
+		favorites:             make(map[string]bool),
+		completedByFile:       make(map[string]library.Download),
+		completedBySourcePath: make(map[sourcePathKey]library.Download),
+		activeByFile:          make(map[string]bool),
+		activeBySourcePath:    make(map[sourcePathKey]bool),
+	}
 	db, ctx, ok := b.db()
 	if !ok {
 		return out
@@ -240,7 +260,76 @@ func (b welcomeLibrary) index() welcomeLibraryIndex {
 	for _, key := range favorites {
 		out.favorites[key] = true
 	}
+	downloads, _ := db.ListDownloads(ctx)
+	for _, dl := range downloads {
+		if dl.ParentID != "" {
+			continue
+		}
+		sp := sourcePathKey{sourceID: dl.SourceID, remotePath: dl.RemotePath}
+		switch dl.State {
+		case download.StateCompleted:
+			if dl.OriginFileID != "" {
+				if _, exists := out.completedByFile[dl.OriginFileID]; !exists {
+					out.completedByFile[dl.OriginFileID] = dl
+				}
+			}
+			if dl.SourceID != "" && dl.RemotePath != "" {
+				if _, exists := out.completedBySourcePath[sp]; !exists {
+					out.completedBySourcePath[sp] = dl
+				}
+			}
+		case download.StateRunning, download.StateQueued:
+			if dl.OriginFileID != "" {
+				out.activeByFile[dl.OriginFileID] = true
+			}
+			if dl.SourceID != "" && dl.RemotePath != "" {
+				out.activeBySourcePath[sp] = true
+			}
+		}
+	}
+	for _, item := range out.items {
+		if item.Kind == string(welcome.MediaSeries) {
+			eps, _ := db.ListEpisodes(ctx, item.ID)
+			if len(eps) > 0 {
+				out.episodes[item.ID] = eps
+			}
+		}
+	}
 	return out
+}
+
+func downloadSizeBytes(dl library.Download, file library.MediaFile) int64 {
+	if dl.TotalBytes > 0 {
+		return dl.TotalBytes
+	}
+	if dl.DoneBytes > 0 {
+		return dl.DoneBytes
+	}
+	return file.Size
+}
+
+func (idx welcomeLibraryIndex) completedDownload(file library.MediaFile) (library.Download, bool) {
+	if file.ID != "" {
+		if dl, ok := idx.completedByFile[file.ID]; ok {
+			return dl, true
+		}
+	}
+	if file.SourceID != "" && file.Path != "" {
+		if dl, ok := idx.completedBySourcePath[sourcePathKey{sourceID: file.SourceID, remotePath: file.Path}]; ok {
+			return dl, true
+		}
+	}
+	return library.Download{}, false
+}
+
+func (idx welcomeLibraryIndex) isDownloading(file library.MediaFile) bool {
+	if file.ID != "" && idx.activeByFile[file.ID] {
+		return true
+	}
+	if file.SourceID != "" && file.Path != "" && idx.activeBySourcePath[sourcePathKey{sourceID: file.SourceID, remotePath: file.Path}] {
+		return true
+	}
+	return false
 }
 
 func (idx welcomeLibraryIndex) card(row library.MediaItem, episodeID string) welcome.MediaCard {
@@ -248,14 +337,60 @@ func (idx welcomeLibraryIndex) card(row library.MediaItem, episodeID string) wel
 		OriginalTitle: row.OriginalTitle, Creator: row.Creator, Platform: row.Platform, SourceURL: row.SourceURL,
 		Year: row.Year, Rating: row.Rating, PosterKey: row.PosterKey, BackdropKey: row.BackdropKey,
 		AddedAt: row.AddedAt, Favorite: idx.favorites[row.ID], Unwatched: !idx.progress[row.ID].Watched}
-	for _, file := range idx.files[firstNonempty(episodeID, row.ID)] {
-		out.SourceID, out.SourceName, out.PlayURL = file.SourceID, idx.sources[file.SourceID].Name, filePlayURL(file)
-		out.Duration = mediaDuration(file.DurationSec)
-		if idx.progress[file.ID].Watched {
-			out.Unwatched = false
+	if row.Kind == string(welcome.MediaSeries) && episodeID == "" {
+		eps := idx.episodes[row.ID]
+		out.EpisodeCount = len(eps)
+		for _, ep := range eps {
+			epOffline := false
+			epDownloading := false
+			var epBytes int64
+			for _, file := range idx.files[ep.ID] {
+				if out.SourceID == "" {
+					out.SourceID, out.SourceName, out.PlayURL = file.SourceID, idx.sources[file.SourceID].Name, filePlayURL(file)
+					out.Duration = mediaDuration(file.DurationSec)
+					out.Tags = mediaTags(file)
+				}
+				if dl, ok := idx.completedDownload(file); ok {
+					if !epOffline {
+						epBytes = downloadSizeBytes(dl, file)
+					}
+					epOffline = true
+				}
+				if idx.isDownloading(file) {
+					epDownloading = true
+				}
+			}
+			if epOffline {
+				out.OfflineCount++
+				out.OfflineBytes += epBytes
+			}
+			if epDownloading {
+				out.IsDownloading = true
+			}
 		}
-		out.Tags = mediaTags(file)
-		break
+		out.IsOffline = out.OfflineCount > 0
+		if len(eps) > 0 {
+			return out
+		}
+	}
+	for i, file := range idx.files[firstNonempty(episodeID, row.ID)] {
+		if i == 0 {
+			out.SourceID, out.SourceName, out.PlayURL = file.SourceID, idx.sources[file.SourceID].Name, filePlayURL(file)
+			out.Duration = mediaDuration(file.DurationSec)
+			if idx.progress[file.ID].Watched {
+				out.Unwatched = false
+			}
+			out.Tags = mediaTags(file)
+		}
+		if dl, ok := idx.completedDownload(file); ok {
+			if !out.IsOffline {
+				out.OfflineBytes += downloadSizeBytes(dl, file)
+			}
+			out.IsOffline = true
+		}
+		if idx.isDownloading(file) {
+			out.IsDownloading = true
+		}
 	}
 	return out
 }
@@ -311,20 +446,45 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 		return nil, false
 	}
 	idx := b.index()
-	out := &welcome.MediaDetail{MediaCard: idx.card(row, ""), Overview: row.Overview, ScrapeLocked: row.ScrapeLocked}
+	card := idx.card(row, "")
+	out := &welcome.MediaDetail{
+		MediaCard:     card,
+		Overview:      row.Overview,
+		ScrapeLocked:  row.ScrapeLocked,
+		IsOffline:     card.IsOffline,
+		IsDownloading: card.IsDownloading,
+	}
 	_ = json.Unmarshal([]byte(row.ExternalIDsJSON), &out.ExternalIDs)
 	for _, file := range idx.files[id] {
 		codec := fileCodecs(file)
+		dl, isOff := idx.completedDownload(file)
+		isDl := idx.isDownloading(file)
 		out.Versions = append(out.Versions, welcome.MediaVersion{ID: file.ID, Label: firstNonempty(file.DisplayName, path.Base(file.Path)),
-			Path: file.Path, SourceID: file.SourceID, Size: file.Size, IsLocalCopy: offlineAvailable(ctx, db, file), PlayURL: filePlayURL(file),
+			Path: file.Path, SourceID: file.SourceID, Size: file.Size, IsLocalCopy: isOff, PlayURL: filePlayURL(file),
 			VideoCodec: codec.VideoCodec, AudioCodec: codec.AudioCodec, Resolution: codec.Resolution, HDRFormat: codec.HDRFormat})
+		if isOff {
+			out.IsOffline = true
+			out.MediaCard.IsOffline = true
+			if out.OfflineTaskID == "" {
+				out.OfflineTaskID = dl.ID
+			}
+		}
+		if isDl {
+			out.IsDownloading = true
+			out.MediaCard.IsDownloading = true
+		}
 		if out.RemotePath == "" {
-			out.RemotePath, out.IsOffline, out.Runtime = file.Path, offlineAvailable(ctx, db, file), mediaDuration(file.DurationSec)
+			out.RemotePath, out.Runtime = file.Path, mediaDuration(file.DurationSec)
 			out.Position = mediaDuration(idx.progress[file.ID].PositionSec)
 			out.Resolution, out.HDRFormat, out.AudioFormat = codec.Resolution, codec.HDRFormat, codec.AudioCodec
 		}
 	}
-	episodes, _ := db.ListEpisodes(ctx, id)
+	episodes := idx.episodes[id]
+	if len(episodes) == 0 {
+		episodes, _ = db.ListEpisodes(ctx, id)
+	}
+	epOfflineCount := 0
+	epDownloading := false
 	for _, ep := range episodes {
 		if n := len(out.Seasons); n == 0 || out.Seasons[n-1].Number != ep.SeasonNum {
 			out.Seasons = append(out.Seasons, welcome.Season{Number: ep.SeasonNum})
@@ -332,14 +492,26 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 		item := welcome.Episode{ID: ep.ID, Title: ep.Title, Overview: ep.Overview, StillKey: ep.StillKey,
 			SeasonNum: ep.SeasonNum, EpisodeNum: ep.EpisodeNum, AirDate: ep.AirDate, Runtime: mediaDuration(ep.RuntimeSec)}
 		progress := idx.progress[ep.ID]
-		for _, file := range idx.files[ep.ID] {
-			item.SourceID, item.RemotePath, item.PlayURL = file.SourceID, file.Path, filePlayURL(file)
-			item.IsOffline = offlineAvailable(ctx, db, file)
+		for i, file := range idx.files[ep.ID] {
+			if i == 0 {
+				item.SourceID, item.RemotePath, item.PlayURL = file.SourceID, file.Path, filePlayURL(file)
+			}
+			if _, isOff := idx.completedDownload(file); isOff {
+				item.IsOffline = true
+			}
+			if idx.isDownloading(file) {
+				item.IsDownloading = true
+			}
 			fileProgress := idx.progress[file.ID]
 			if fileProgress.LastPlayedAt.After(progress.LastPlayedAt) {
 				progress = fileProgress
 			}
-			break
+		}
+		if item.IsOffline {
+			epOfflineCount++
+		}
+		if item.IsDownloading {
+			epDownloading = true
 		}
 		item.Progress, item.Watched = mediaDuration(progress.PositionSec), progress.Watched
 		if !item.Watched {
@@ -353,6 +525,12 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 	}
 	if len(episodes) != 0 {
 		out.Unwatched = out.UnwatchedCount != 0
+		out.EpisodeCount = len(episodes)
+		out.OfflineCount = epOfflineCount
+		out.IsOffline = out.IsOffline || epOfflineCount > 0
+		out.MediaCard.IsOffline = out.IsOffline
+		out.IsDownloading = out.IsDownloading || epDownloading
+		out.MediaCard.IsDownloading = out.IsDownloading
 	}
 	return out, true
 }

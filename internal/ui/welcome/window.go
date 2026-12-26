@@ -112,6 +112,7 @@ type WelcomeWindow struct {
 	libraryCategory    *ui.Signal[LibraryCategory]
 	librarySort        *ui.Signal[LibrarySort]
 	libraryFilter      *ui.Signal[LibraryFilter]
+	downloadsFilter    *ui.Signal[DownloadsFilter]
 	browserSourceID    *ui.Signal[string]
 	browserPath        *ui.Signal[string]
 	browserEntries     *ui.Signal[[]BrowserEntry]
@@ -189,6 +190,7 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		libraryCategory:    ui.NewSignal(CategoryAll),
 		librarySort:        ui.NewSignal(SortRecentlyAdded),
 		libraryFilter:      ui.NewSignal(FilterAll),
+		downloadsFilter:    ui.NewSignal(DownloadsFilterAll),
 		browserSourceID:    ui.NewSignal(""),
 		browserPath:        ui.NewSignal(""),
 		browserEntries:     ui.NewSignalFunc([]BrowserEntry(nil), nil),

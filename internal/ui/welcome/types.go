@@ -137,8 +137,18 @@ type LibraryFilter string
 const (
 	FilterAll       LibraryFilter = "all"
 	FilterUnwatched LibraryFilter = "unwatched"
+	FilterOffline   LibraryFilter = "offline"
 	Filter4K        LibraryFilter = "4k"
 	FilterHDR       LibraryFilter = "hdr"
+)
+
+// DownloadsFilter filters the Offline Downloads view.
+type DownloadsFilter string
+
+const (
+	DownloadsFilterAll     DownloadsFilter = "all"
+	DownloadsFilterOffline DownloadsFilter = "offline"
+	DownloadsFilterActive  DownloadsFilter = "active"
 )
 
 // RecentsFilter filters the Recents & History page.
@@ -211,6 +221,11 @@ type MediaCard struct {
 	Favorite       bool
 	AddedAt        time.Time
 	PlayURL        string
+	IsOffline      bool
+	IsDownloading  bool
+	OfflineCount   int
+	EpisodeCount   int
+	OfflineBytes   int64
 }
 
 // MediaVersion represents one playable file version of a movie or episode.
@@ -241,9 +256,10 @@ type Episode struct {
 	Watched    bool
 	AirDate    string
 	PlayURL    string
-	SourceID   string
-	RemotePath string
-	IsOffline  bool
+	SourceID      string
+	RemotePath    string
+	IsOffline     bool
+	IsDownloading bool
 }
 
 // Season groups episodes for a TV series.
@@ -269,10 +285,12 @@ type MediaDetail struct {
 	Versions     []MediaVersion
 	Seasons      []Season
 	Stills       []string
-	ScrapeLocked bool
-	ExternalIDs  map[string]string
-	IsOffline    bool
-	RemotePath   string
+	ScrapeLocked  bool
+	ExternalIDs   map[string]string
+	IsOffline     bool
+	IsDownloading bool
+	OfflineTaskID string
+	RemotePath    string
 }
 
 // SourceConfig holds editable configuration fields for adding or updating a source.
@@ -362,15 +380,19 @@ type BrowserEntry struct {
 	IsDir     bool
 	Size      int64
 	ModTime   time.Time
-	MediaKind MediaKind
-	PlayURL   string
-	IsOffline bool
+	MediaKind     MediaKind
+	PlayURL       string
+	IsOffline     bool
+	IsDownloading bool
 }
 
 // DownloadTaskView represents one offline download task in the Downloads view.
 type DownloadTaskView struct {
 	ID               string
 	Title            string
+	Subtitle         string
+	MediaID          string
+	MediaKind        MediaKind
 	SourceID         string
 	SourceName       string
 	RemotePath       string
@@ -382,6 +404,7 @@ type DownloadTaskView struct {
 	State            DownloadState
 	Error            string
 	PosterKey        string
+	BackdropKey      string
 	PlayURL          string
 }
 

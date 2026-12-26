@@ -158,16 +158,62 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Verify Browser Extensions sits cleanly right after Managed Extensions on PagePlugin.
+	// Verify the 4 unified sections appear in exact Kubai Studio order:
+	// [Installed Plugins, Plugin Store, Extensions, Browser Extensions].
 	pluginPage := w.pagesByID[PagePlugin]
-	if len(pluginPage.Sections) < 3 || pluginPage.Sections[2].ID != sectionID(PagePlugin, "Browser Extensions") {
-		t.Fatalf("expected Browser Extensions section at index 2 right after Managed Extensions, got %+v", pluginPage.Sections)
+	wantSectionIDs := []string{
+		sectionID(PagePlugin, "Installed Plugins"),
+		sectionID(PagePlugin, "Plugin Store"),
+		sectionID(PagePlugin, "Extensions"),
+		sectionID(PagePlugin, "Browser Extensions"),
+	}
+	if len(pluginPage.Sections) != len(wantSectionIDs) {
+		t.Fatalf("expected %d sections on PagePlugin, got %d (%+v)", len(wantSectionIDs), len(pluginPage.Sections), pluginPage.Sections)
+	}
+	for i, wantID := range wantSectionIDs {
+		if pluginPage.Sections[i].ID != wantID {
+			t.Fatalf("PagePlugin.Sections[%d].ID = %q, want %q", i, pluginPage.Sections[i].ID, wantID)
+		}
 	}
 	for _, want := range []string{"Browser Extensions", "Safari Extension", "Chrome Web Store", "Firefox Add-ons"} {
 		if !tt.HasText(want) {
 			t.Errorf("expected Plugins page to display %q, texts=%v", want, tt.Texts())
 		}
 	}
+
+	wantLeft := settingsSidebarWidth + settingsContentPadX
+	wantRight := float32(900) - settingsContentPadX
+
+	// Verify Installed Plugins Card and Installed Card row span full content width (NOT half-width).
+	installedCardBox, ok := tt.Find("Installed Plugins Card")
+	if !ok {
+		t.Fatalf("missing Installed Plugins Card, texts=%v", tt.Texts())
+	}
+	assertDIPNear(t, "installedCardBox.Left", installedCardBox.X, wantLeft, 1.0)
+	assertDIPNear(t, "installedCardBox.Right", installedCardBox.X+installedCardBox.W, wantRight, 1.0)
+
+	installedCard, ok := tt.Find("Installed Card io.iina.ytdl")
+	if !ok {
+		t.Fatal("missing Installed Card io.iina.ytdl")
+	}
+	assertDIPNear(t, "installedCard.Left", installedCard.X, wantLeft+settingsCardBorderWidth, 1.0)
+	assertDIPNear(t, "installedCard.Right", installedCard.X+installedCard.W, wantRight-settingsCardBorderWidth, 1.0)
+
+	// Verify single-row unified Store toolbar (search + filter + sort on one horizontal row).
+	searchRect, ok := tt.Find("Search Plugin Store")
+	if !ok {
+		t.Fatal("missing Search Plugin Store input")
+	}
+	filterRect, ok := tt.Find("Filter Plugins")
+	if !ok {
+		t.Fatal("missing Filter Plugins segmented control")
+	}
+	sortRect, ok := tt.Find("Sort Plugins")
+	if !ok {
+		t.Fatal("missing Sort Plugins select")
+	}
+	assertDIPNear(t, "storeToolbar.searchVsFilter.Y", searchRect.Y, filterRect.Y, 2.0)
+	assertDIPNear(t, "storeToolbar.searchVsSort.Y", searchRect.Y, sortRect.Y, 2.0)
 
 	// Verify store grid renders 2 equal-width columns side-by-side with equal row height.
 	card0, ok := tt.Find("Store Card io.iina.ytdl")
@@ -183,8 +229,6 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		t.Fatal("missing Store Card dev.faruk.iina-airplay")
 	}
 
-	wantLeft := settingsSidebarWidth + settingsContentPadX
-	wantRight := float32(900) - settingsContentPadX
 	assertDIPNear(t, "card0.Left", card0.X, wantLeft, 1.0)
 	assertDIPNear(t, "card1.Right", card1.X+card1.W, wantRight, 1.0)
 	assertDIPNear(t, "card0.Y vs card1.Y", card0.Y, card1.Y, 0.5)
@@ -197,7 +241,7 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		t.Fatalf("expected card2 on row 2 below card0: card0=%+v card2=%+v", card0, card2)
 	}
 
-	// Verify GitHub repo addresses and formatted star counts are shown.
+	// Verify GitHub repo addresses and formatted star counts are shown, while raw reverse-DNS IDs are omitted from card footers.
 	for _, want := range []string{
 		"github.com/iina/plugin-online-media",
 		"github.com/mhajder/iina-jellyfin",
@@ -213,17 +257,16 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 			t.Errorf("expected Plugins page to display %q, texts=%v", want, tt.Texts())
 		}
 	}
+	if slices.Contains(tt.Texts(), "dev.mhajder.iina-jellyfin") {
+		t.Error("store card footer should not clutter UI with raw reverse-DNS bundle ID")
+	}
 
 	// Non-GitHub repo must not display a bogus star pill.
 	if _, ok := tt.Find("Stars notfire/iina-listenbrainz"); ok {
 		t.Error("non-GitHub repo should not render a GitHub star pill")
 	}
 
-	// Verify installed plugin grid card renders with GitHub repo + stars cleanly inside its bounds.
-	installedCard, ok := tt.Find("Installed Card io.iina.ytdl")
-	if !ok {
-		t.Fatal("missing Installed Card io.iina.ytdl")
-	}
+	// Verify installed plugin row renders GitHub stars cleanly inside its bounds.
 	installedStars, ok := tt.Find("Stars iina/plugin-online-media")
 	if !ok {
 		t.Fatal("missing Stars pill on Installed Card io.iina.ytdl")
@@ -313,7 +356,23 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		}
 	}
 
-	// Verify responsive collapse to 1 column at minimum Settings window width (720px).
+	// Verify single-row unified Store toolbar also fits on one line at minimum Settings window width (760px).
+	minW := ui.NewTester(w.View(), 760, 960)
+	t.Cleanup(minW.Close)
+	minW.Frame()
+	if sR, ok1 := minW.Find("Search Plugin Store"); !ok1 {
+		t.Fatal("missing Search Plugin Store at 760px")
+	} else if fR, ok2 := minW.Find("Filter Plugins"); !ok2 {
+		t.Fatal("missing Filter Plugins at 760px")
+	} else if oR, ok3 := minW.Find("Sort Plugins"); !ok3 {
+		t.Fatal("missing Sort Plugins at 760px")
+	} else {
+		assertDIPNear(t, "storeToolbar760.searchVsFilter.Y", sR.Y, fR.Y, 2.0)
+		assertDIPNear(t, "storeToolbar760.searchVsSort.Y", sR.Y, oR.Y, 2.0)
+	}
+	assertReactiveClean(t, minW)
+
+	// Verify responsive collapse to 1 column at 720px width.
 	narrow := ui.NewTester(w.View(), 720, 960)
 	t.Cleanup(narrow.Close)
 	narrow.Frame()

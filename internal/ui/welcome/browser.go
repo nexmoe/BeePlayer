@@ -804,6 +804,8 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 				)
 			if e.IsOffline {
 				ui.Badge(i18n.T("welcome.badge.offline")).Style(studio.BadgeStyle(colors, "positive"), s.Height(18), s.FontSize(10))
+			} else if e.IsDownloading {
+				ui.Badge(i18n.T("welcome.badge.downloading")).Style(studio.BadgeStyle(colors, "brand"), s.Height(18), s.FontSize(10))
 			}
 		})
 
@@ -840,24 +842,59 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 
 		ui.Box().Style(s.Width(32), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 			if !e.IsDir && src.Kind != SourceLocal && w.deps.Downloads != nil {
-				ui.ButtonBase().
-					Label(i18n.T("welcome.browser.download")+" "+e.Name).
-					Tooltip(i18n.T("welcome.browser.download")).
-					OnClick(func() {
-						_ = w.deps.Downloads.Enqueue(src.ID, e.Path, e.Name)
-						w.Refresh()
-					}).
-					Style(
-						s.Width(26),
-						s.Height(26),
-						s.Radius(6),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().MutedBg)) }),
-					).Children(func() {
-					welcomeLineIcon("download", 14, 1.75, studio.MutedIconColor)
-				})
+				switch {
+				case e.IsOffline:
+					ui.ButtonBase().
+						Label(i18n.T("welcome.downloads.stateCompleted")+" "+e.Name).
+						Tooltip(i18n.T("welcome.downloads.stateCompleted")).
+						OnClick(func() { w.SelectNav(NavDownloads) }).
+						Style(
+							s.Width(26),
+							s.Height(26),
+							s.Radius(6),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().MutedBg)) }),
+						).Children(func() {
+						welcomeLineIcon("check", 14, 2.0, detailPositiveIconColor)
+					})
+				case e.IsDownloading:
+					ui.ButtonBase().
+						Label(i18n.T("welcome.badge.downloading")+" "+e.Name).
+						Tooltip(i18n.T("welcome.badge.downloading")).
+						OnClick(func() { w.SelectNav(NavDownloads) }).
+						Style(
+							s.Width(26),
+							s.Height(26),
+							s.Radius(6),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().MutedBg)) }),
+						).Children(func() {
+						welcomeLineIcon("download", 14, 1.85, detailBrandIconColor)
+					})
+				default:
+					ui.ButtonBase().
+						Label(i18n.T("welcome.browser.download")+" "+e.Name).
+						Tooltip(i18n.T("welcome.browser.download")).
+						OnClick(func() {
+							_ = w.deps.Downloads.Enqueue(src.ID, e.Path, e.Name)
+							w.Refresh()
+						}).
+						Style(
+							s.Width(26),
+							s.Height(26),
+							s.Radius(6),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().MutedBg)) }),
+						).Children(func() {
+						welcomeLineIcon("download", 14, 1.75, studio.MutedIconColor)
+					})
+				}
 			}
 		})
 	})

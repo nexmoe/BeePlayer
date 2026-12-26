@@ -708,7 +708,24 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 		}
 	}
 
-	// Verify single-column full-width Kubai Studio rows separated by hairline dividers with 32x32 icons.
+	// Verify single-column full-width Kubai Studio rows flush to the outer card rails (NO double-border inset).
+	wantCardLeft := settingsSidebarWidth + settingsContentPadX
+	wantCardRight := float32(940) - settingsContentPadX
+	listCard, ok := tt.Find("Managed Extensions List")
+	if !ok {
+		t.Fatal("missing Managed Extensions List StudioCard")
+	}
+	assertDIPNear(t, "extListCard.Left", listCard.X, wantCardLeft, 1.0)
+	assertDIPNear(t, "extListCard.Right", listCard.X+listCard.W, wantCardRight, 1.0)
+
+	// No noisy ABI pill or internal ID suffix should clutter the visible row copy.
+	if tt.HasText("ABI 1") {
+		t.Fatal("Managed Extensions rows should not display noisy ABI 1 badge text")
+	}
+	if tt.HasText("(beeplayer.ext.ytdlp)") || tt.HasText("(beeplayer.ext.hdr-scopes)") {
+		t.Fatal("Managed Extensions descriptions should not display raw internal IDs")
+	}
+
 	var prevY float32 = -1
 	var firstX, firstW float32
 	for i, id := range managedExtensionIDs {
@@ -716,6 +733,8 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing single-column Extension Row %q", id)
 		}
+		assertDIPNear(t, "extRow("+id+").FlushLeft", rowRect.X, wantCardLeft+settingsCardBorderWidth, 1.0)
+		assertDIPNear(t, "extRow("+id+").FlushRight", rowRect.X+rowRect.W, wantCardRight-settingsCardBorderWidth, 1.0)
 		if i == 0 {
 			firstX, firstW = rowRect.X, rowRect.W
 			if rowRect.W < 500 {
@@ -741,11 +760,17 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 	}
 
 	// Check Updates -> Install yt-dlp v1.0.0 via UI button.
+	if _, ok := scrollUntilVisible(tt, "Check Updates", 16); !ok {
+		t.Fatal("Check Updates button not found on Plugins page")
+	}
 	if err := tt.Click("Check Updates"); err != nil {
 		t.Fatalf("click Check Updates: %v", err)
 	}
 	tt.Frame()
 
+	if _, ok := scrollUntilVisible(tt, "Install yt-dlp Resolver", 16); !ok {
+		t.Fatal("Install yt-dlp Resolver button not found on Plugins page")
+	}
 	if err := tt.Click("Install yt-dlp Resolver"); err != nil {
 		t.Fatalf("click Install yt-dlp Resolver: %v", err)
 	}
@@ -758,10 +783,16 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 
 	// Publish v1.1.0 -> Check Updates -> Update button appears and upgrades to v1.1.0.
 	serveV2.Store(true)
+	if _, ok := scrollUntilVisible(tt, "Check Updates", 16); !ok {
+		t.Fatal("Check Updates button not found for v2")
+	}
 	if err := tt.Click("Check Updates"); err != nil {
 		t.Fatalf("click Check Updates for v2: %v", err)
 	}
 	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Update yt-dlp Resolver", 16); !ok {
+		t.Fatal("Update yt-dlp Resolver button not found")
+	}
 	if err := tt.Click("Update yt-dlp Resolver"); err != nil {
 		t.Fatalf("click Update yt-dlp Resolver: %v", err)
 	}
@@ -785,6 +816,9 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 	}
 
 	// Remove yt-dlp via UI Remove button.
+	if _, ok := scrollUntilVisible(tt, "Remove yt-dlp Resolver", 16); !ok {
+		t.Fatal("Remove yt-dlp Resolver button not found")
+	}
 	if err := tt.Click("Remove yt-dlp Resolver"); err != nil {
 		t.Fatalf("click Remove yt-dlp Resolver: %v", err)
 	}

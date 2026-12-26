@@ -804,3 +804,96 @@ func TestV2TestTMDBKey(t *testing.T) {
 		t.Fatalf("expected ErrTMDBUnauthorized, got %v", err)
 	}
 }
+
+func TestV2OfflineLibraryVisibilityAndDownloadsEnrichment(t *testing.T) {
+	const filename = "Northern Lights (2024).mp4"
+	wave := pluginE2EWave()
+	bucket := httptest.NewServer(&v2Bucket{t: t, files: map[string][]byte{
+		filename: wave,
+	}})
+	defer bucket.Close()
+
+	a := newV2App(t, t.TempDir())
+	ctx := t.Context()
+	source := addV2Bucket(t, a, bucket.URL)
+	_, err := a.ScanSource(ctx, source.ID)
+	checkPluginE2E(t, err)
+
+	matches, err := a.Library.Search(ctx, "Northern Lights", 10)
+	checkPluginE2E(t, err)
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 library match, got %+v", matches)
+	}
+	item := matches[0].Item
+	item.PosterKey = "poster-northern-lights"
+	item.BackdropKey = "backdrop-northern-lights"
+	checkPluginE2E(t, a.LibraryDB.PutMediaItem(ctx, item))
+
+	wl := welcomeLibrary{welcomeBridge{app: a}}
+	wd := welcomeDownloads{welcomeBridge{app: a}}
+
+	// Before download: IsOffline must be false.
+	before := wl.ListMedia(welcome.MediaAll, false)
+	if len(before) != 1 || before[0].IsOffline {
+		t.Fatalf("expected item not offline before download, got %+v", before)
+	}
+
+	// Enqueue and wait for completion.
+	rows, err := a.EnqueueDownload(ctx, source.ID, filename)
+	checkPluginE2E(t, err)
+	if len(rows) == 0 {
+		t.Fatal("expected download task rows")
+	}
+	if !awaitPluginCondition(8*time.Second, func() bool {
+		row, err := a.LibraryDB.GetDownload(ctx, rows[0].ID)
+		return err == nil && row.State == download.StateCompleted
+	}) {
+		tasks, _ := a.LibraryDB.ListDownloads(ctx)
+		t.Fatalf("download did not complete: %+v", tasks)
+	}
+
+	// After completion: ListMedia sets IsOffline == true & OfflineBytes > 0.
+	after := wl.ListMedia(welcome.MediaAll, false)
+	if len(after) != 1 || !after[0].IsOffline || after[0].OfflineBytes <= 0 {
+		t.Fatalf("expected IsOffline=true and OfflineBytes>0 after download, got %+v", after)
+	}
+
+	// GetDetail sets IsOffline == true and OfflineTaskID.
+	det, ok := wl.GetDetail(item.ID)
+	if !ok || !det.IsOffline || det.OfflineTaskID != rows[0].ID {
+		t.Fatalf("expected GetDetail IsOffline=true and OfflineTaskID=%q, got ok=%v det=%+v", rows[0].ID, ok, det)
+	}
+
+	// welcomeDownloads.ListTasks() enriches Title, Subtitle, MediaID, MediaKind, and artwork keys.
+	tasks := wd.ListTasks()
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 parent download task, got %+v", tasks)
+	}
+	got := tasks[0]
+	if got.Title != "Northern Lights" || got.Subtitle != "2024" || got.MediaID != item.ID ||
+		got.MediaKind != welcome.MediaMovie || got.PosterKey != "poster-northern-lights" ||
+		got.BackdropKey != "backdrop-northern-lights" || got.State != welcome.DownloadCompleted {
+		t.Fatalf("unexpected enriched download task: %+v", got)
+	}
+
+	// Verify downloadRateTracker EWMA speed, ETA derivation, and stale cleanup.
+	var tracker downloadRateTracker
+	t0 := time.Now()
+	_ = tracker.sample(map[string]activeDownloadProgress{
+		"dl-live": {done: 1000, total: 11000},
+	}, t0)
+	snaps := tracker.sample(map[string]activeDownloadProgress{
+		"dl-live": {done: 3000, total: 11000},
+	}, t0.Add(2*time.Second))
+	if snap := snaps["dl-live"]; snap.speed != 1000 || snap.eta != 8*time.Second {
+		t.Fatalf("rate tracker snap = %+v, want speed=1000 eta=8s", snap)
+	}
+	// Stale task IDs are cleaned when no longer active.
+	_ = tracker.sample(map[string]activeDownloadProgress{}, t0.Add(3*time.Second))
+	tracker.mu.Lock()
+	remaining := len(tracker.samples)
+	tracker.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected stale samples cleaned, remaining=%d", remaining)
+	}
+}

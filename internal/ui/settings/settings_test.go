@@ -1218,12 +1218,27 @@ func TestSettingsPixelAlignment(t *testing.T) {
 						assertDIPNear(t, p.ID+".section("+sec.Title+").Left", sh.X, wantInnerRailLeft, 0.01)
 						assertDIPNear(t, p.ID+".pageTitleVsSection("+sec.Title+")", pt.X, sh.X, 0.01)
 					}
-					c0, ok := tt.Find("Settings Card " + sec.ID + " 0")
-					if !ok {
-						t.Fatalf("page %q missing first card", p.ID)
+					if !sec.Frameless {
+						c0, ok := tt.Find("Settings Card " + sec.ID + " 0")
+						if !ok {
+							t.Fatalf("page %q missing first card", p.ID)
+						}
+						assertDIPNear(t, p.ID+".card0.Left", c0.X, wantContentLeft, tol)
+						assertDIPNear(t, p.ID+".card0.Right", c0.X+c0.W, 960-settingsContentPadX, tol)
+					} else if p.ID == PagePlugin {
+						sh, ok := tt.Find("Installed Plugins")
+						if !ok {
+							t.Fatalf("page %q missing Installed Plugins section header", p.ID)
+						}
+						assertDIPNear(t, p.ID+".section(Installed Plugins).Left", sh.X, wantInnerRailLeft, 0.01)
+						assertDIPNear(t, p.ID+".pageTitleVsSection(Installed Plugins)", pt.X, sh.X, 0.01)
+						c0, ok := tt.Find("Installed Plugins Card")
+						if !ok {
+							t.Fatalf("page %q missing Installed Plugins Card", p.ID)
+						}
+						assertDIPNear(t, p.ID+".card0.Left", c0.X, wantContentLeft, tol)
+						assertDIPNear(t, p.ID+".card0.Right", c0.X+c0.W, 960-settingsContentPadX, tol)
 					}
-					assertDIPNear(t, p.ID+".card0.Left", c0.X, wantContentLeft, tol)
-					assertDIPNear(t, p.ID+".card0.Right", c0.X+c0.W, 960-settingsContentPadX, tol)
 				}
 			}
 
@@ -1300,7 +1315,7 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				{PageKeyBindings, "Configuration", "0", "Profiles & Shortcuts"},
 				{PageStorage, "Default Folders", "0", "Default Open Folder"},
 				{PageAssociations, "File Extensions", "0", "Associated formats"},
-				{PagePlugin, "Installed Plugins", "0", "Manage Plugins"},
+				{PagePlugin, "Browser Extensions", "0", "Open web videos in BeePlayer"},
 				{PageAdvanced, "Master Toggle", "0", "Enable advanced settings"},
 			} {
 				w.SelectPage(check.pageID)
@@ -1501,10 +1516,10 @@ func TestUtilitiesDissolvedIntoAdvancedAndPlugin(t *testing.T) {
 		t.Fatalf("expected reset confirmation banner on Advanced page, texts=%v", tt.Texts())
 	}
 
-	// 4. Browser Extensions moved to PagePlugin right after Managed Extensions, aligned to text rail.
+	// 4. Browser Extensions sits cleanly at the bottom of PagePlugin, aligned to text rail.
 	w.SelectPage(PagePlugin)
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Safari Extension", 20); !ok {
+	if _, ok := scrollUntilVisible(tt, "Safari Extension", 28); !ok {
 		t.Fatal("Safari Extension button not found on Plugin page")
 	}
 	safariBtn, ok := tt.Find("Safari Extension")
