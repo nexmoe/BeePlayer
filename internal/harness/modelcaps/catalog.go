@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nexmoe/BeePlayer/internal/harness"
+	harness "github.com/nexmoe/BeePlayer/internal/harness/shared"
 )
 
 // Capabilities describes a model's context, modalities, and reasoning controls.

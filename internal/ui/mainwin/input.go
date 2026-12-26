@@ -226,19 +226,30 @@ func keyboardSeekStep(cfg *config.Store, ev ui.KeyEvent) (float64, bool) {
 	return step, true
 }
 
+type overlaySidebarHost interface {
+	HasActiveOverlay() bool
+}
+
+func (w *MainWindow) sidebarHasActiveOverlay() bool {
+	if host, ok := w.sidebars.(overlaySidebarHost); ok {
+		return host.HasActiveOverlay()
+	}
+	return false
+}
+
 // attachRootInputHandlers binds window-wide keyboard shortcuts and file/data drag-and-drop
 // to the root HStack container without intercepting pointer/scroll events inside the docked sidebar.
 func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 	// Keyboard events normalized & forwarded to core.HandleKeyEvent
 	root.OnKey(func(ev ui.KeyEvent) bool {
-		if c.FocusTakesText() {
+		if c.FocusTakesText() || w.sidebarHasActiveOverlay() {
 			return false
 		}
 		return w.handleKeyEvent(ev)
 	})
 
 	root.OnKeyUp(func(ev ui.KeyEvent) bool {
-		return !c.FocusTakesText() && w.handleKeyUp(ev)
+		return !c.FocusTakesText() && !w.sidebarHasActiveOverlay() && w.handleKeyUp(ev)
 	})
 
 	// File drag-and-drop (media files open/enqueue; subtitle files load immediately).

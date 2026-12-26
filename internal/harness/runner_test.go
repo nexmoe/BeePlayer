@@ -1,0 +1,478 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/harness/approval"
+)
+
+const fixtureSecret = "secret-never-save-97"
+
+func openRunner(t *testing.T, c Config) *Service {
+	t.Helper()
+	if c.DataDir == "" {
+		c.DataDir = t.TempDir()
+	}
+	if c.Secrets == nil {
+		c.Secrets = &MemorySecrets{}
+	}
+	s, err := NewService(c)
+	check(t, err)
+	t.Cleanup(func() { check(t, s.Close()) })
+	return s
+}
+func serverFor(t *testing.T, f http.HandlerFunc) string {
+	server := httptest.NewServer(f)
+	t.Cleanup(server.Close)
+	return server.URL
+}
+func fixtureProvider(t *testing.T, s *Service, url, preset, model string) {
+	t.Helper()
+	check(t, s.SaveProvider(t.Context(), ProviderConfig{ID: "test", PresetID: preset, ModelID: model, BaseURL: url, Enabled: true}, fixtureSecret))
+}
+func watchEvents(t *testing.T, s *Service) <-chan Event {
+	events := make(chan Event, 256)
+	t.Cleanup(s.Subscribe(func(e Event) { events <- e }))
+	return events
+}
+func terminal(t *testing.T, ch <-chan Event, run Run, observe func(Event)) Run {
+	t.Helper()
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	var last int64
+	for {
+		select {
+		case e := <-ch:
+			if e.RunID != run.ID {
+				continue
+			}
+			if observe != nil {
+				observe(e)
+			}
+			if p := e.Patch; p != nil {
+				if p.Seq <= last {
+					t.Fatalf("sequence %d after %d", p.Seq, last)
+				}
+				last = p.Seq
+				if p.Run.Status != RunRunning {
+					return *p.Run
+				}
+			}
+		case <-timer.C:
+			t.Fatal("terminal event missing")
+		}
+	}
+}
+func sendTurn(t *testing.T, s *Service, req SendRequest, observe func(Event)) Run {
+	t.Helper()
+	ch := watchEvents(t, s)
+	run, err := s.Send(t.Context(), req)
+	check(t, err)
+	return terminal(t, ch, run, observe)
+}
+
+// Replay wire frames already exercised by the SDK's provider golden tests.
+func golden(t *testing.T, name string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("../ai/testdata/cases", name+".json"))
+	check(t, err)
+	var v struct{ Response struct{ Chunks []string } }
+	check(t, json.Unmarshal(b, &v))
+	wire := strings.Join(v.Response.Chunks, "")
+	parts := strings.SplitAfter(wire, "\n\n")
+	return parts[:len(parts)-1]
+}
+func frames(t *testing.T, preset string) (string, string) {
+	switch preset {
+	case "openai":
+		first := golden(t, "openai-responses/stream-alma-opencode-reasoning")
+		last := golden(t, "openai-responses/stream-reasoning-store-true")
+		return strings.Join(first, ""), last[9] + strings.Repeat(last[10], 100) + last[11] + last[len(last)-1]
+	case "anthropic":
+		thinking := golden(t, "anthropic/stream-thinking-signature")
+		tools := golden(t, "anthropic/stream-tool-call")
+		first := strings.Join(thinking[:5], "") + strings.Join(tools[4:9], "") + strings.Join(tools[len(tools)-2:], "")
+		last := thinking[0] + thinking[7] + strings.Repeat(thinking[8], 100) + strings.Join(thinking[9:], "")
+		return first, last
+	default:
+		chunks := golden(t, "google/stream_reasoning_signatures")
+		first := chunks[0] + "data: " + `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"weather","args":{"city":"SF"}},"thoughtSignature":"sig-tool"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":3,"thoughtsTokenCount":2,"totalTokenCount":15}}` + "\n\n"
+		return first, strings.Repeat(chunks[2], 100) + chunks[5]
+	}
+}
+func TestRunnerProtocols(t *testing.T) {
+	for _, tc := range []struct{ preset, model, signature, auth string }{
+		{"openai", "gpt-5", "rs_1", "Authorization"},
+		{"anthropic", "claude-sonnet-4-5", "sig-abc", "X-Api-Key"},
+		{"google", "gemini-2.5-flash", "sig-tool", "X-Goog-Api-Key"},
+	} {
+		t.Run("user streams a tool turn with "+tc.preset, func(t *testing.T) {
+			// Given a reasoning provider that calls a tool and streams 100 text chunks
+			first, last := frames(t, tc.preset)
+			url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				if !strings.Contains(r.Header.Get(tc.auth), fixtureSecret) || !strings.Contains(string(b), "weather") {
+					t.Error("missing authentication or tools")
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				if strings.Contains(string(b), "sunny") {
+					if !strings.Contains(string(b), tc.signature) {
+						t.Errorf("missing replay signature %s in %.900s", tc.signature, b)
+					}
+					io.WriteString(w, last)
+				} else {
+					io.WriteString(w, first)
+				}
+			})
+			tool := Tool{ToolDef: ToolDef{Name: "weather", Parameters: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}}}`)},
+				Execute: func(_ context.Context, _ ToolContext, input json.RawMessage) (ToolOutput, error) {
+					if !strings.Contains(string(input), "city") {
+						return ToolOutput{}, errors.New("missing city")
+					}
+					return ToolOutput{Text: "sunny"}, nil
+				}}
+			dir := t.TempDir()
+			s := openRunner(t, Config{DataDir: dir, Tools: []Tool{tool}})
+			fixtureProvider(t, s, url, tc.preset, tc.model)
+			th := freeChat(t, s.Store, "")
+			// When the user sends a question
+			patches := 0
+			run := sendTurn(t, s, SendRequest{ThreadID: th.ID, Text: "Forecast", ThinkingLevel: ThinkingHigh}, func(e Event) {
+				if e.Patch != nil {
+					patches++
+				}
+			})
+			// Then the answer, usage, and tool timeline survive reopening without flooding observers
+			if run.Status != RunCompleted || len(run.Tools) != 1 || run.Tools[0].Status != ToolCompleted || run.Usage.InputTokens == 0 || run.Usage.OutputTokens == 0 || run.Usage.TTFTMs == 0 || run.Usage.TokensPerSecond <= 0 {
+				t.Fatalf("turn: %+v", run)
+			}
+			if patches < 4 || patches > 25 {
+				t.Fatalf("patch count %d", patches)
+			}
+			check(t, s.Close())
+			store := storeForTest(t, filepath.Join(dir, "agent", "agent.sqlite"))
+			saved, err := store.GetThread(t.Context(), th.ID)
+			check(t, err)
+			m := saved.Messages[1]
+			if saved.Title != "Forecast" || m.Thinking == "" || m.ThinkingMs < 1 || len(m.Text) < 400 || !strings.Contains(jsonText(m.Parts), "sunny") {
+				t.Fatalf("incomplete answer: %+v", m)
+			}
+			persisted, err := store.GetRun(t.Context(), run.ID)
+			check(t, err)
+			if persisted.Usage != run.Usage || saved.Seq != int64(patches) {
+				t.Fatal(persisted.Usage, saved.Seq, patches)
+			}
+			if tc.preset == "openai" && (run.Usage.CachedInputTokens != 2 || run.Usage.ReasoningTokens != 23) {
+				t.Fatal(run.Usage)
+			}
+		})
+	}
+}
+
+func chatFrame(w http.ResponseWriter, delta, finish string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	fmt.Fprintf(w, "data: {\"id\":\"answer\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%s}]}\n\ndata: [DONE]\n\n", delta, finish)
+}
+func chatReply(w http.ResponseWriter) {
+	chatFrame(w, `{"role":"assistant","content":"finished"}`, `"stop"`)
+}
+func TestRunnerDecisions(t *testing.T) {
+	t.Run("user denies, remembers and answers interactive requests", func(t *testing.T) {
+		// Given a provider requesting a write and two cards on successive steps
+		var step atomic.Int32
+		url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+			n := step.Add(1)
+			if n%2 == 0 {
+				chatReply(w)
+				return
+			}
+			chatFrame(w, fmt.Sprintf(`{"role":"assistant","tool_calls":[{"index":0,"id":"call%d","type":"function","function":{"name":"write","arguments":"{}"}}]}`, n), `"tool_calls"`)
+		})
+		tool := Tool{ToolDef: ToolDef{Name: "write"}, RequiresApproval: AlwaysAsk("write", "export"),
+			Execute: func(ctx context.Context, tc ToolContext, _ json.RawMessage) (ToolOutput, error) {
+				tc.WriteNotes("approved")
+				return ToolOutput{UISpec: &UISpec{Type: "question", Title: "Continue?"}}, nil
+			}}
+		cfg := Config{DataDir: t.TempDir(), Tools: []Tool{tool}, Secrets: &MemorySecrets{}}
+		s := openRunner(t, cfg)
+		fixtureProvider(t, s, url, "openai-chat", "gpt-4o")
+		th := freeChat(t, s.Store, "")
+		// When the user makes each decision
+		for _, mode := range []string{"deny", "allow", "remember", "automatic"} {
+			prompted, answered := false, false
+			run := sendTurn(t, s, SendRequest{ThreadID: th.ID, Text: mode}, func(e Event) {
+				switch e.Type {
+				case "approval.requested":
+					prompted = true
+					d := ApprovalDecision{Action: ApprovalAllow, Remember: mode == "remember"}
+					if mode == "deny" {
+						d.Action = ApprovalDeny
+					}
+					check(t, s.ResolveApproval(e.Approval.ID, d))
+				case "ui.requested":
+					answered = true
+					q := e.Data.(approval.QuestionRequest)
+					check(t, s.RespondUI(q.ID, UIResponse{Action: "accept"}))
+				}
+			})
+			// Then a denied tool cannot write and remembered permission alone survives restart
+			if run.Status != RunCompleted || prompted != (mode != "automatic") || answered != (mode != "deny") || len(run.Tools) != 1 {
+				t.Fatalf("%s: %+v, %v %v", mode, run, prompted, answered)
+			}
+			if mode == "deny" && (run.WorkingNotes != "" || run.Tools[0].Status != ToolDenied) {
+				t.Fatal(run)
+			}
+			if mode == "remember" {
+				check(t, s.Close())
+				s = openRunner(t, cfg)
+			}
+		}
+	})
+}
+
+func TestRunnerFailures(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{{401, "auth_error"}, {500, "network_error"}, {429, "rate_limit"}, {400, "context_length"}, {404, "model_not_found"}} {
+		t.Run("user receives a redacted "+tc.code, func(t *testing.T) {
+			// Given a provider reflecting a credential in an API error
+			url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Retry-After", "0.001")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				fmt.Fprintf(w, `{"error":{"message":"%s %s","type":"error","code":"invalid"}}`, tc.code, fixtureSecret)
+			})
+			s := openRunner(t, Config{})
+			fixtureProvider(t, s, url, "openai", "gpt-5")
+			th := freeChat(t, s.Store, "")
+			// When a user attempts a turn
+			run := sendTurn(t, s, SendRequest{ThreadID: th.ID, Text: "hello"}, func(e Event) {
+				if strings.Contains(jsonText(e), fixtureSecret) {
+					t.Error("secret leaked in event")
+				}
+			})
+			// Then neither the event nor the reopened record contains the credential
+			saved, err := s.Store.GetRun(t.Context(), run.ID)
+			check(t, err)
+			if saved.ErrorCode != tc.code || saved.Status != RunError || strings.Contains(saved.Error, fixtureSecret) || !strings.Contains(saved.Error, "[REDACTED]") {
+				t.Fatalf("unexpected status %s code %s, redacted=%v", saved.Status, saved.ErrorCode, strings.Contains(saved.Error, "[REDACTED]"))
+			}
+		})
+	}
+}
+
+func TestRunnerCancellation(t *testing.T) {
+	t.Run("user can cancel one thread while another completes and a stalled model times out", func(t *testing.T) {
+		// Given an endpoint that stops sending after a burst
+		started := make(chan struct{}, 2)
+		url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), "fast-request") {
+				chatReply(w)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			for range 150 {
+				fmt.Fprint(w, "data: "+`{"choices":[{"index":0,"delta":{"content":"a"}}]}`+"\n\n")
+			}
+			w.(http.Flusher).Flush()
+			started <- struct{}{}
+			<-r.Context().Done()
+		})
+		s := openRunner(t, Config{WatchdogTimeout: 600 * time.Millisecond})
+		fixtureProvider(t, s, url, "openai-chat", "gpt-4o")
+		a := freeChat(t, s.Store, "")
+		b := freeChat(t, s.Store, "")
+		s.Subscribe(func(Event) { panic("faulty listener") })
+		events := watchEvents(t, s)
+		// When simultaneous sends overlap, then only a second send on the same thread fails
+		req := SendRequest{ThreadID: a.ID, Text: "slow"}
+		r, err := s.Send(t.Context(), req)
+		check(t, err)
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("not started")
+		}
+		if _, err = s.Send(t.Context(), req); !errors.Is(err, ErrBusy) {
+			t.Fatal(err)
+		}
+		if active, ok := s.ActiveRun(a.ID); !ok || active.ID != r.ID {
+			t.Fatal("wrong active run")
+		}
+		if run := sendTurn(t, s, SendRequest{ThreadID: b.ID, Text: "fast-request"}, nil); run.Status != RunCompleted {
+			t.Fatal(run)
+		}
+		if !s.Abort(a.ID) {
+			t.Fatal("abort failed")
+		}
+		if aborted := terminal(t, events, r, nil); aborted.Status != RunAborted || aborted.ErrorCode != "aborted" {
+			t.Fatal(aborted)
+		}
+		// Then another request can run on that thread and publishes a coalesced partial answer before timing out
+		partial := 0
+		timed := sendTurn(t, s, req, func(e Event) {
+			if e.Patch != nil && e.Patch.Run.Status == RunRunning && len(e.Patch.Messages) == 1 && e.Patch.Messages[0].Text != "" {
+				partial++
+			}
+		})
+		if timed.ErrorCode != "timeout" || timed.Status != RunError || partial == 0 || partial > 10 {
+			t.Fatalf("%+v partial=%d", timed, partial)
+		}
+	})
+}
+
+func TestRunnerBranches(t *testing.T) {
+	t.Run("user switches between edited prompts and rerun versions", func(t *testing.T) {
+		// Given a conversation with more than one user turn
+		url := serverFor(t, func(w http.ResponseWriter, r *http.Request) { chatReply(w) })
+		s := openRunner(t, Config{})
+		fixtureProvider(t, s, url, "openai-chat", "gpt-4o")
+		th := freeChat(t, s.Store, "")
+		send := func(text, parent string) Run {
+			r := sendTurn(t, s, SendRequest{ThreadID: th.ID, ParentID: parent, Text: text}, nil)
+			if r.Status != RunCompleted {
+				t.Fatal(r)
+			}
+			return r
+		}
+		first := send("one", "")
+		second := send("two", "")
+		// When a user edits a later prompt and reruns the reply
+		edited := send("edited", first.MessageID)
+		events := watchEvents(t, s)
+		r, err := s.Rerun(t.Context(), SendRequest{ThreadID: th.ID}, edited.MessageID)
+		check(t, err)
+		if done := terminal(t, events, r, nil); done.Status != RunCompleted {
+			t.Fatal(done)
+		}
+		saved, err := s.GetThread(t.Context(), th.ID)
+		check(t, err)
+		siblings, index := SiblingVersions(&saved, r.MessageID)
+		if index != 1 || len(siblings) != 2 || siblings[0].ID != edited.MessageID {
+			t.Fatal(index, siblings)
+		}
+		// Then both branches remain available, and selecting a parent picks its latest descendant
+		check(t, s.SwitchBranch(t.Context(), th.ID, second.MessageID))
+		saved, err = s.GetThread(t.Context(), th.ID)
+		check(t, err)
+		if path := SelectedBranchMessages(&saved); len(path) != 4 || path[2].Text != "two" {
+			t.Fatal(path)
+		}
+		check(t, s.SwitchBranch(t.Context(), th.ID, first.MessageID))
+		saved, err = s.GetThread(t.Context(), th.ID)
+		check(t, err)
+		if saved.LeafID != r.MessageID || len(saved.Messages) != 7 {
+			t.Fatal(saved)
+		}
+	})
+}
+
+func TestRunnerCompaction(t *testing.T) {
+	for _, phase := range []string{"prune", "checkpoint"} {
+		t.Run("user keeps old tool results after "+phase, func(t *testing.T) {
+			// Given long, already consumed tool output on a selected branch
+			request := make(chan string, 1)
+			url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				request <- string(b)
+				chatReply(w)
+			})
+			s := openRunner(t, Config{})
+			size := 2000
+			check(t, s.SaveProvider(t.Context(), ProviderConfig{ID: "test", PresetID: "openai-chat", ModelID: "gpt-4o", BaseURL: url, Enabled: true, Caps: CapabilityOverrides{ContextWindow: &size}}, fixtureSecret))
+			th := freeChat(t, s.Store, "")
+			ctx := t.Context()
+			question := "Find the speaker"
+			if phase == "checkpoint" {
+				question += strings.Repeat(" sample", 3000)
+			}
+			check(t, s.Store.PutMessage(ctx, Message{ThreadID: th.ID, ID: "goal", Role: "user", Text: question}))
+			full := strings.Repeat("original result ", 1000)
+			check(t, s.Store.PutMessage(ctx, Message{ThreadID: th.ID, ID: "history", Role: "assistant", ParentID: "goal", Parts: []Part{
+				{Type: PartToolCall, ToolName: "read_transcript", ToolCallID: "old", Input: map[string]any{}},
+				{Type: PartToolResult, ToolName: "read_transcript", ToolCallID: "old", Output: full},
+				{Type: PartText, Text: "speaker identified"},
+			}}))
+			check(t, s.Store.SetLeafID(ctx, th.ID, "history"))
+			// When another turn approaches the budget
+			run := sendTurn(t, s, SendRequest{ThreadID: th.ID, Text: "continue"}, nil)
+			if run.Status != RunCompleted || !run.ContextStatus.Compacted {
+				t.Fatal(run)
+			}
+			body := <-request
+			// Then the wire carries a stub or checkpoint and the original remains accessible
+			if strings.Contains(body, full) || !strings.Contains(body, "history") {
+				t.Fatalf("unexpected compacted request %.500s", body)
+			}
+			if phase == "prune" && !strings.Contains(body, "cleared-tool-output") || phase == "checkpoint" && (run.Checkpoint == nil || run.Checkpoint.ThroughMessageID != "history") {
+				t.Fatal(run)
+			}
+			old, err := s.Store.GetMessage(ctx, "history")
+			check(t, err)
+			if old.Parts[1].Output != full {
+				t.Fatal("history destroyed")
+			}
+		})
+	}
+}
+
+func TestRunnerClosePending(t *testing.T) {
+	for _, mode := range []string{"approval", "card"} {
+		t.Run("user closes a conversation paused for "+mode, func(t *testing.T) {
+			// Given a turn blocked on an unresolved decision
+			url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+				chatFrame(w, `{"role":"assistant","tool_calls":[{"index":0,"id":"question","type":"function","function":{"name":"check","arguments":"{}"}}]}`, `"tool_calls"`)
+			})
+			tool := Tool{ToolDef: ToolDef{Name: "check"}, RequiresApproval: func(tc ToolContext, raw json.RawMessage) (bool, string, string) {
+				return mode == "approval", "check", "confirm"
+			},
+				Execute: func(context.Context, ToolContext, json.RawMessage) (ToolOutput, error) {
+					return ToolOutput{UISpec: &UISpec{Type: "form"}}, nil
+				}}
+			dir := t.TempDir()
+			s := openRunner(t, Config{DataDir: dir, Tools: []Tool{tool}})
+			fixtureProvider(t, s, url, "openai-chat", "gpt-4o")
+			events := watchEvents(t, s)
+			th := freeChat(t, s.Store, "")
+			run, err := s.Send(t.Context(), SendRequest{ThreadID: th.ID, Text: "Check"})
+			check(t, err)
+			// When shutdown races a pending approval or UI response
+			for {
+				select {
+				case event := <-events:
+					if event.Type != "approval.requested" && event.Type != "ui.requested" {
+						continue
+					}
+					check(t, s.Close())
+					// Then the run is durably aborted and no prompt is left waiting
+					if len(s.Approvals.Pending(""))+len(s.Questions.Pending("")) != 0 {
+						t.Fatal("pending decision survived close")
+					}
+					db := storeForTest(t, filepath.Join(dir, "agent", "agent.sqlite"))
+					saved, err := db.GetRun(t.Context(), run.ID)
+					check(t, err)
+					if saved.Status != RunAborted || saved.ErrorCode != "aborted" || saved.Tools[0].Status == ToolPendingApproval {
+						t.Fatal(saved)
+					}
+					return
+				case <-time.After(5 * time.Second):
+					t.Fatal("no interactive request")
+				}
+			}
+		})
+	}
+}

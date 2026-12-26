@@ -32,7 +32,7 @@ func noRedirects(client *http.Client) *http.Client {
 	return &copy
 }
 
-func (r *remote) do(ctx context.Context, method, url string, b []byte) (*http.Response, error) {
+func (r *remote) do(ctx context.Context, method, url string, id int64, b []byte) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(b))
 		if err != nil {
@@ -60,6 +60,12 @@ func (r *remote) do(ctx context.Context, method, url string, b []byte) (*http.Re
 				return nil, errors.New("MCP authorization required")
 			}
 			req.Header.Set("Authorization", "Bearer "+token)
+			// Bind the credential to this RPC. Concurrent calls may rotate it.
+			r.mu.Lock()
+			if pending := r.waiting[id]; pending != nil {
+				pending.bearer = token
+			}
+			r.mu.Unlock()
 		}
 		resp, err := r.client.Do(req)
 		if err != nil {
@@ -79,7 +85,7 @@ func (r *remote) do(ctx context.Context, method, url string, b []byte) (*http.Re
 }
 
 func (r *remote) streamable(ctx context.Context, id int64, b []byte) error {
-	resp, err := r.do(ctx, "POST", r.cfg.URL, b)
+	resp, err := r.do(ctx, "POST", r.cfg.URL, id, b)
 	if err != nil {
 		return err
 	}
@@ -115,7 +121,7 @@ func (r *remote) endSession() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if resp, err := r.do(ctx, "DELETE", r.cfg.URL, nil); err == nil {
+	if resp, err := r.do(ctx, "DELETE", r.cfg.URL, 0, nil); err == nil {
 		resp.Body.Close()
 	}
 }

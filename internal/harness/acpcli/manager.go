@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +42,7 @@ type Manager struct {
 
 type slot struct {
 	cli, modelID, resumeID string
+	command, catalog       string
 	busy                   bool
 	idleSince              time.Time
 	agent                  *agent
@@ -52,9 +54,22 @@ type agent struct {
 	stop  func()
 }
 
+// A failed session/new or model switch may echo the MCP server config
+// before the caller has a Session from which to obtain the proxy token.
+func (a *agent) stopWithError(err error) error {
+	if a.proxy != nil {
+		if token := a.proxy.AuthToken(); token != "" && strings.Contains(err.Error(), token) {
+			err = errors.New(strings.ReplaceAll(err.Error(), token, "[REDACTED]"))
+		}
+	}
+	a.stop()
+	return err
+}
+
 // Session is an exclusive turn lease. Release after generation (or after
 // draining the stream). The manager keeps the process alive between turns.
 type Session struct {
+	proxy   *acp.ToolProxyHost
 	Model   *acp.Model
 	release func()
 }
@@ -147,9 +162,10 @@ func (m *Manager) Acquire(ctx context.Context, thread, cliID, modelID string) (*
 		m.mu.Unlock()
 		return nil, errors.New("ACP manager closed")
 	}
+	opt, _ := ctx.Value(turnKey{}).(TurnOptions)
 	s := m.threads[thread]
 	if s == nil {
-		s = &slot{}
+		s = &slot{cli: cliID, command: opt.Command, resumeID: opt.ResumeSessionID}
 		m.threads[thread] = s
 	}
 	if s.busy {
@@ -161,8 +177,8 @@ func (m *Manager) Acquire(ctx context.Context, thread, cliID, modelID string) (*
 	defer m.workers.Done()
 	a := s.agent
 	resume := s.resumeID
-	reuse := s.cli == cliID && a.alive()
-	if s.cli != cliID {
+	reuse := s.cli == cliID && s.command == opt.Command && s.catalog == opt.ToolCatalog && a.alive()
+	if s.cli != cliID || s.command != opt.Command {
 		resume = ""
 	}
 	m.mu.Unlock()
@@ -192,15 +208,17 @@ func (m *Manager) Acquire(ctx context.Context, thread, cliID, modelID string) (*
 		s.agent = nil
 		m.mu.Unlock()
 		if a != nil {
-			a.stop()
+			err = a.stopWithError(err)
 		}
 		return nil, err
 	}
+	s.command, s.catalog = opt.Command, opt.ToolCatalog
 	s.agent, s.cli, s.modelID, s.resumeID = a, cliID, modelID, a.model.SessionID()
 	m.mu.Unlock()
-	return &Session{Model: a.model, release: sync.OnceFunc(func() {
+	return &Session{Model: a.model, proxy: a.proxy, release: sync.OnceFunc(func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		a.model.SetPermissionRequestHandler(m.opt.Permission)
 		s.busy = false
 		s.idleSince = m.opt.Now()
 		if id := a.model.SessionID(); id != "" {
@@ -210,7 +228,11 @@ func (m *Manager) Acquire(ctx context.Context, thread, cliID, modelID string) (*
 }
 
 func (m *Manager) start(ctx context.Context, thread, cliID, modelID, resume string) (*agent, error) {
-	h := m.opt.Host
+	opt, _ := ctx.Value(turnKey{}).(TurnOptions)
+	h, err := m.opt.Host.WithAdapter(cliID, opt.Command)
+	if err != nil {
+		return nil, err
+	}
 	launch, err := h.ResolveLaunch(ctx, cliID)
 	if err != nil {
 		return nil, err
@@ -295,16 +317,14 @@ func (m *Manager) startOnce(ctx context.Context, l Launch, cwd, modelID, resume 
 		return reply, err
 	})
 	if err := a.model.EnsureConnected(ctx, nil); err != nil {
-		a.stop()
-		return nil, err
+		return nil, a.stopWithError(err)
 	}
 	if a.model.SessionID() == "" {
 		a.stop()
 		return nil, errors.New("ACP session has no ID")
 	}
 	if err := a.selectModel(ctx, modelID); err != nil {
-		a.stop()
-		return nil, err
+		return nil, a.stopWithError(err)
 	}
 	return a, nil
 }
@@ -355,4 +375,64 @@ func (m *Manager) Close() {
 			}
 		}
 	})
+}
+
+// Forget retires an idle conversation when the selected history changes.
+// The next Acquire will replay the selected branch in a fresh session.
+func (m *Manager) Forget(thread string) {
+	m.mu.Lock()
+	slot := m.threads[thread]
+	if slot == nil || slot.busy {
+		m.mu.Unlock()
+		return
+	}
+	delete(m.threads, thread)
+	m.mu.Unlock()
+	if slot.agent != nil {
+		slot.agent.stop()
+	}
+}
+
+// SetEffort only sends advertised controls, leaving older agents untouched.
+func (s *Session) SetEffort(ctx context.Context, level string) error {
+	if level == "" {
+		return nil
+	}
+	for _, opt := range decodeSession(s.Model.SessionResponse()).ConfigOptions {
+		switch opt.ID {
+		case "reasoning_effort", "effort", "thought_level", "thinking_effort":
+		default:
+			if opt.Category != "thought_level" {
+				continue
+			}
+		}
+		for _, choice := range flatten(opt.Options) {
+			if choice.Value == level || level == "off" && choice.Value == "none" {
+				_, err := s.Model.Connection().SetSessionConfigOption(ctx, jsjson.Obj("sessionId", s.Model.SessionID(), "configId", opt.ID, "value", choice.Value))
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ProxyToken is for redaction in the owning harness only.
+func (s *Session) ProxyToken() string {
+	if s.proxy == nil {
+		return ""
+	}
+	return s.proxy.AuthToken()
+}
+
+// TurnOptions binds a configured adapter, a saved session and a tool catalog
+// to one Acquire. A different catalog requires a fresh proxy registration.
+type TurnOptions struct {
+	Command         string
+	ResumeSessionID string
+	ToolCatalog     string
+}
+type turnKey struct{}
+
+func WithTurnOptions(ctx context.Context, opt TurnOptions) context.Context {
+	return context.WithValue(ctx, turnKey{}, opt)
 }

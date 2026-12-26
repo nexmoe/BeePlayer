@@ -1076,6 +1076,40 @@ func (c *Controller) renderTranscriptPane() {
 								}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4, EdgeMargin: 8})
 							})
 
+						// AI Translate button (shown only when Agent is configured; lazily initializes Agent on click).
+						ui.Show(func() bool {
+							return c.agentShell != nil && c.agentShell.isConfiguredTracked()
+						}, func() {
+							translateLabel := agentT("sidebar.agent.translate", "Translate")
+							ui.ButtonBase().
+								Label(translateLabel).
+								Tooltip(translateLabel).
+								Style(
+									s.Height(36),
+									s.Padding(0, 10),
+									s.Radius(6),
+									s.BorderWidth(1),
+									s.BorderColor(tk.inputBorder),
+									s.Background(tk.inputBg),
+									s.TextColor(tk.textSecondary),
+									s.Gap(5),
+									s.NoShrink(true),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									ui.Animate(controlPressTransition),
+									s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder), s.TextColor(tk.textPrimary)),
+									s.Pressed(s.Scale(0.96)),
+								).
+								OnClick(func() {
+									c.OpenAgentTranslate()
+								}).
+								Children(func() {
+									ui.Icon(sbIcon("sparkles")).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+									ui.Text(translateLabel).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true))
+								})
+						})
+
 						// Plugin toolbar actions from main.sidebar.transcript.toolbar
 						ui.Dynamic(func() {
 							muts := transcriptToolbarMuts.Get()

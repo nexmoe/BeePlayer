@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ui/settings"
 )
 
 func TestApplicationStorageLifecycle(t *testing.T) {
@@ -45,4 +46,99 @@ func TestApplicationRejectsInvalidDirectory(t *testing.T) {
 	if _, err := NewApplication(filepath.Join(path, "child")); err == nil {
 		t.Fatal("invalid directory accepted")
 	}
+}
+
+func TestAgentLifecycle(t *testing.T) {
+	t.Run("user can open a player without starting the agent and later resume conversations", func(t *testing.T) {
+		// Given a fresh player data directory
+		dir := t.TempDir()
+		a, err := NewApplication(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Shutdown()
+		db := filepath.Join(dir, "agent", "agent.sqlite")
+		if _, err = os.Stat(db); !os.IsNotExist(err) {
+			t.Fatalf("unexpected database at startup: %v", err)
+		}
+		// When opening the agent for the first time
+		if a.Agent() != nil {
+			t.Fatal("eager agent startup")
+		}
+		if err = os.WriteFile(filepath.Dir(db), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = a.EnsureAgent(); err == nil {
+			t.Fatal("invalid directory accepted")
+		}
+		if err = os.Remove(filepath.Dir(db)); err != nil {
+			t.Fatal(err)
+		}
+		svc, err := a.EnsureAgent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, err := a.EnsureAgent(); err != nil || again != svc || a.Agent() != svc {
+			t.Fatal("agent was not reused", err)
+		}
+		if _, err = os.Stat(db); err != nil {
+			t.Fatal(err)
+		}
+		th, err := svc.CreateThread(t.Context(), "video", "first")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Then shutdown closes the database, and a new application can resume the thread.
+		if err = a.Shutdown(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = svc.GetThread(t.Context(), th.ID); err == nil {
+			t.Fatal("agent still open")
+		}
+		if _, err = a.EnsureAgent(); err == nil {
+			t.Fatal("agent reopened after shutdown")
+		}
+		b, err := NewApplication(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Shutdown()
+		svc, err = b.EnsureAgent()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := svc.GetThread(t.Context(), th.ID); err != nil || got.Title != "first" {
+			t.Fatal(got, err)
+		}
+	})
+
+	t.Run("settings AI page and player sidebar wire the agent lazily", func(t *testing.T) {
+		dir := t.TempDir()
+		a, err := NewApplication(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Shutdown()
+		a.Secrets = config.NewMemorySecretsStore()
+		a.SettingsWindow = settings.New(settings.SettingsDeps{
+			Config:         a.Config,
+			Secrets:        a.Secrets,
+			OnPageSelected: a.prepareSettingsPage,
+		})
+		core := a.Players.NewPlayerCore()
+		sess := a.session(core)
+		if sess == nil || sess.Sidebar == nil {
+			t.Fatal("expected player session and sidebar")
+		}
+		// Creating a player session and opening General settings must not initialize the agent.
+		a.SettingsWindow.SelectPage(settings.PageGeneral)
+		if a.Agent() != nil {
+			t.Fatal("agent should remain uninitialized until AI UI is opened")
+		}
+		// Selecting PageAI lazily initializes and injects the shared AgentService.
+		a.SettingsWindow.SelectPage(settings.PageAI)
+		if a.Agent() == nil {
+			t.Fatal("expected PageAI selection to lazily initialize Agent")
+		}
+	})
 }

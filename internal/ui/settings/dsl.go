@@ -23,7 +23,7 @@ var (
 	disclosureRevealTransition = studio.DisclosureRevealTransition
 )
 
-// Stable page identifiers matching BeePlayer's 15 settings pages (plus legacy aliases).
+// Stable page identifiers matching BeePlayer's 16 settings pages (plus legacy aliases).
 const (
 	PageGeneral      = "general"
 	PageLibrary      = "library"
@@ -39,6 +39,7 @@ const (
 	PageStorage      = "storage"
 	PageAssociations = "associations"
 	PageNetwork      = "network"
+	PageAI           = "ai"
 	PagePlugin       = "plugin"
 	PageAdvanced     = "advanced"
 	PageUtilities    = "utilities"

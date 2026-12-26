@@ -346,3 +346,37 @@ func (h Host) ProbeModels(ctx context.Context, cliID string) ([]ModelInfo, error
 	}
 	return BackfillCodexCatalog(models, catalog), nil
 }
+
+// WithAdapter pins an explicit executable without invoking a shell. Reuse
+// the usual CLI-specific arguments, sandbox, environment and legacy checks.
+func (h Host) WithAdapter(cliID, command string) (Host, error) {
+	if command == "" {
+		return h, nil
+	}
+	h = h.defaults()
+	index := slices.IndexFunc(builtins, func(d definition) bool { return d.id == cliID })
+	if index < 0 {
+		return h, errors.New("unknown ACP provider")
+	}
+	path := command
+	if !filepath.IsAbs(path) {
+		if filepath.Base(path) != path {
+			return h, exec.ErrNotFound
+		}
+		path = h.find(command)
+	}
+	if path == "" || !filepath.IsAbs(path) {
+		return h, exec.ErrNotFound
+	}
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || cliID == "cli-codex" && IsLegacyCodexAcp(path) {
+		return h, exec.ErrNotFound
+	}
+	lookup := h.LookPath
+	h.LookPath = func(name, dirs string) (string, error) {
+		if name == builtins[index].adapter {
+			return path, nil
+		}
+		return lookup(name, dirs)
+	}
+	return h, nil
+}

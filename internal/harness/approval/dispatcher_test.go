@@ -1,4 +1,4 @@
-package approval
+package approval_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/harness"
+	"github.com/nexmoe/BeePlayer/internal/harness/approval"
 )
 
 func assertOK(t *testing.T, err error) {
@@ -35,7 +36,7 @@ type approvalOutcome struct {
 	err      error
 }
 
-func requestAsync(ctx context.Context, d *Dispatcher, req harness.ApprovalRequest) <-chan approvalOutcome {
+func requestAsync(ctx context.Context, d *approval.Dispatcher, req harness.ApprovalRequest) <-chan approvalOutcome {
 	ch := make(chan approvalOutcome, 1)
 	go func() {
 		decision, err := d.Request(ctx, req)
@@ -56,7 +57,7 @@ func TestConcurrentApprovalsAndRestart(t *testing.T) {
 	other, err := store.CreateFreeChat(ctx, "video", "second")
 	assertOK(t, err)
 
-	d := NewDispatcher(store)
+	d := approval.NewDispatcher(store)
 	raised := make(chan harness.ApprovalRequest, 8)
 	d.OnPending = func(req harness.ApprovalRequest) { raised <- req }
 	request := func(id string) harness.ApprovalRequest {
@@ -107,7 +108,7 @@ func TestConcurrentApprovalsAndRestart(t *testing.T) {
 	assertOK(t, store.Close())
 	store, err = harness.OpenStore(ctx, path)
 	assertOK(t, err)
-	reopened := NewDispatcher(store)
+	reopened := approval.NewDispatcher(store)
 	reopened.OnPending = d.OnPending
 	grants, err := store.ListToolGrants(ctx, thread.ID)
 	assertOK(t, err)
@@ -147,7 +148,7 @@ func TestConcurrentApprovalsAndRestart(t *testing.T) {
 func TestApprovalContextCancellationAndDuplicate(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	d := NewDispatcher(nil)
+	d := approval.NewDispatcher(nil)
 	raised := make(chan harness.ApprovalRequest, 1)
 	d.OnPending = func(req harness.ApprovalRequest) { raised <- req }
 	req := harness.ApprovalRequest{ID: "same", ThreadID: "thread", ToolName: "write"}
@@ -177,7 +178,7 @@ func (s failingGrantStore) PutToolGrant(context.Context, harness.ToolGrant) erro
 
 func TestApprovalGrantWriteFailure(t *testing.T) {
 	writeErr := errors.New("disk unavailable")
-	d := NewDispatcher(failingGrantStore{err: writeErr})
+	d := approval.NewDispatcher(failingGrantStore{err: writeErr})
 	raised := make(chan harness.ApprovalRequest, 1)
 	d.OnPending = func(req harness.ApprovalRequest) { raised <- req }
 	waiting := requestAsync(t.Context(), d, harness.ApprovalRequest{ThreadID: "thread", GrantKey: "key"})
@@ -193,10 +194,10 @@ func TestApprovalGrantWriteFailure(t *testing.T) {
 func TestQuestionDispatcher(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	d := NewQuestionDispatcher()
-	raised := make(chan QuestionRequest, 3)
-	d.OnPending = func(req QuestionRequest) { raised <- req }
-	start := func(req QuestionRequest) <-chan outcome[harness.UIResponse] {
+	d := approval.NewQuestionDispatcher()
+	raised := make(chan approval.QuestionRequest, 3)
+	d.OnPending = func(req approval.QuestionRequest) { raised <- req }
+	start := func(req approval.QuestionRequest) <-chan outcome[harness.UIResponse] {
 		ch := make(chan outcome[harness.UIResponse], 1)
 		go func() {
 			value, err := d.Request(ctx, req)
@@ -204,13 +205,13 @@ func TestQuestionDispatcher(t *testing.T) {
 		}()
 		return ch
 	}
-	question := start(QuestionRequest{
+	question := start(approval.QuestionRequest{
 		ID: "q", ThreadID: "thread", Spec: harness.UISpec{Type: "AskUserQuestion", Questions: []harness.UIQuestion{
 			{ID: "lang", Question: "Which language?", Options: []harness.UIOption{{Value: "en", Label: "English"}}},
 		}},
 	})
-	form := start(QuestionRequest{ID: "form", ThreadID: "thread", Spec: harness.UISpec{Type: "show_ui"}})
-	other := start(QuestionRequest{ID: "other", ThreadID: "other-thread"})
+	form := start(approval.QuestionRequest{ID: "form", ThreadID: "thread", Spec: harness.UISpec{Type: "show_ui"}})
+	other := start(approval.QuestionRequest{ID: "other", ThreadID: "other-thread"})
 	for range 3 {
 		receive(t, raised)
 	}
@@ -233,4 +234,9 @@ func TestQuestionDispatcher(t *testing.T) {
 	if result := receive(t, other); !errors.Is(result.err, context.Canceled) || len(d.Pending("")) != 0 {
 		t.Fatalf("card cancellation: %+v", result)
 	}
+}
+
+type outcome[T any] struct {
+	value T
+	err   error
 }

@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,11 @@ type response struct {
 	Error  *rpcError
 }
 
+type pendingRequest struct {
+	reply  chan response
+	bearer string
+}
+
 type connection struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -37,12 +43,12 @@ type connection struct {
 	version  atomic.Value
 	next     atomic.Int64
 	mu       sync.Mutex
-	waiting  map[int64]chan response
+	waiting  map[int64]*pendingRequest
 }
 
 func newConnection() *connection {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &connection{ctx: ctx, cancel: cancel, started: make(chan struct{}), waiting: map[int64]chan response{}}
+	return &connection{ctx: ctx, cancel: cancel, started: make(chan struct{}), waiting: map[int64]*pendingRequest{}}
 }
 
 func (c *connection) start(ctx context.Context, cfg ServerConfig, h *http.Client, oauth TokenProvider) error {
@@ -86,8 +92,8 @@ func (c *connection) receive(b []byte) int64 {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ch := c.waiting[reply.ID]; ch != nil {
-		ch <- reply
+	if pending := c.waiting[reply.ID]; pending != nil {
+		pending.reply <- reply
 		delete(c.waiting, reply.ID)
 	}
 	return reply.ID
@@ -106,13 +112,13 @@ func (c *connection) request(ctx context.Context, method string, params, out any
 		msg["params"] = params
 	}
 	var id int64
-	var ch chan response
+	var pending pendingRequest
 	if out != nil {
 		id = c.next.Add(1)
 		msg["id"] = id
-		ch = make(chan response, 1)
+		pending.reply = make(chan response, 1)
 		c.mu.Lock()
-		c.waiting[id] = ch
+		c.waiting[id] = &pending
 		c.mu.Unlock()
 		defer func() { c.mu.Lock(); delete(c.waiting, id); c.mu.Unlock() }()
 	}
@@ -126,9 +132,13 @@ func (c *connection) request(ctx context.Context, method string, params, out any
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case r := <-ch:
+	case r := <-pending.reply:
 		if r.Error != nil {
 			return r.Error
+		}
+		// Reflected credentials must never enter a tool result or the catalog.
+		if pending.bearer != "" && bytes.Contains(r.Result, []byte(pending.bearer)) {
+			return errors.New("MCP response contained an authorization credential")
 		}
 		return json.Unmarshal(r.Result, out)
 	}

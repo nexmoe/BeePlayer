@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/download"
 	"github.com/nexmoe/BeePlayer/internal/extman"
 	"github.com/nexmoe/BeePlayer/internal/library"
@@ -56,6 +57,7 @@ func sidebarOuterPadLeft(tb ui.TitleBar) float32 {
 
 // SettingsDeps bundles all application services consumed by the 15 settings pages.
 type SettingsDeps struct {
+	Agent                *agent.Service
 	ExtMan               *extman.Manager
 	Library              *library.Service
 	VFSRegistry          *vfs.Registry
@@ -131,6 +133,7 @@ type SettingsWindow struct {
 	downloadsState *DownloadsPageState
 	syncState      *SyncPageState
 	keybindState   *KeyBindingsState
+	aiState        *AIPageState
 	pluginState    *PluginPageState
 	utilitiesState *UtilitiesPageState
 	networkState   *NetworkPageState
@@ -189,6 +192,16 @@ func (w *SettingsWindow) SetMediaServices(extensions *extman.Manager, lib *libra
 	w.RefreshMediaViews()
 }
 
+// SetAgentService supplies the lazily opened Agent service on the UI thread.
+func (w *SettingsWindow) SetAgentService(svc *agent.Service) {
+	w.deps.Agent = svc
+	w.postMain(func() {
+		if w.aiState != nil {
+			w.aiState.Refresh()
+		}
+	})
+}
+
 // RefreshMediaViews refreshes live library counts, artwork cache size, writable
 // cloud sync sources, and managed extension states whenever sources or media change.
 func (w *SettingsWindow) RefreshMediaViews() {
@@ -225,8 +238,8 @@ func New(deps SettingsDeps) *SettingsWindow {
 
 	w := &SettingsWindow{
 		deps:          deps,
-		pagesByID:     make(map[string]*Page, 15),
-		pageScrolls:   make(map[string]*ui.ScrollState, 15),
+		pagesByID:     make(map[string]*Page, 16),
+		pageScrolls:   make(map[string]*ui.ScrollState, 16),
 		pagesRev:      ui.NewSignal[uint64](0),
 		pluginPrefs:   newPluginPrefStore(deps.PluginsDir),
 		embeddedHosts: make(map[string]*pluginui.WebViewSurfaceHost),
@@ -241,7 +254,7 @@ func New(deps SettingsDeps) *SettingsWindow {
 		PageLibrary, PageDownloads, PageSync,
 		PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl,
 		PageStorage, PageAssociations, PageNetwork,
-		PagePlugin, PageAdvanced, PageAbout,
+		PageAI, PagePlugin, PageAdvanced, PageAbout,
 	} {
 		w.pageScrolls[id] = ui.NewScrollState()
 	}
@@ -257,6 +270,7 @@ func New(deps SettingsDeps) *SettingsWindow {
 	w.downloadsState = newDownloadsPageState()
 	w.syncState = newSyncPageState(w)
 	w.keybindState = newKeyBindingsState(w)
+	w.aiState = newAIPageState(w)
 	w.pluginState = newPluginPageState(w)
 	w.utilitiesState = newUtilitiesPageState(w)
 	w.networkState = newNetworkPageState(w)
@@ -304,6 +318,7 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 		withGroup(i18n.T("settings.group.systemFiles"), associations),
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageNetwork()),
 		// Group 4: Extensions & Tools
+		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAI()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPagePlugin()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAdvanced()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAbout()),
@@ -481,6 +496,8 @@ func (w *SettingsWindow) refreshPageState(pageID string) {
 		w.syncState.RefreshSyncSources()
 	case PageStorage, PageAdvanced:
 		w.utilitiesState.RefreshStats()
+	case PageAI:
+		w.aiState.Refresh()
 	case PagePlugin:
 		w.pluginState.RefreshExtensions()
 	}
@@ -504,6 +521,9 @@ func (w *SettingsWindow) Sync() *SyncPageState { return w.syncState }
 
 // KeyBindings returns the keybinding page controller for testing and integration.
 func (w *SettingsWindow) KeyBindings() *KeyBindingsState { return w.keybindState }
+
+// AI returns the AI settings page controller for testing and integration.
+func (w *SettingsWindow) AI() *AIPageState { return w.aiState }
 
 // Plugins returns the plugin page controller for testing and integration.
 func (w *SettingsWindow) Plugins() *PluginPageState { return w.pluginState }

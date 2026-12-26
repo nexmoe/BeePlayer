@@ -16,7 +16,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/nexmoe/BeePlayer/internal/harness"
+	harness "github.com/nexmoe/BeePlayer/internal/harness/shared"
 )
 
 const (

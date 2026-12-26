@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nexmoe/BeePlayer/internal/harness"
+	harness "github.com/nexmoe/BeePlayer/internal/harness/shared"
 )
 
 func TestEstimateTokens(t *testing.T) {

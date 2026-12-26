@@ -213,6 +213,9 @@ func (m *Manager) CallTool(ctx context.Context, server, name string, args any) (
 	if i < 0 {
 		return ToolResult{}, errors.New("unknown MCP tool")
 	}
+	if s.Tools[i].ApprovalMode == Deny {
+		return ToolResult{}, errors.New("MCP tool denied by policy")
+	}
 	if s.Tools[i].ApprovalMode != Auto {
 		if m.Approve == nil {
 			return ToolResult{}, errors.New("MCP approval required")
@@ -277,7 +280,7 @@ func (c *connection) discover(ctx context.Context, cfg ServerConfig, s *ServerSn
 			}
 			names[t.Name] = true
 			mode := cfg.ApprovalMode
-			if p, ok := cfg.ToolApproval[t.Name]; ok {
+			if p, ok := cfg.ToolApproval[t.Name]; ok && mode != Deny {
 				mode = p
 			}
 			s.Tools[i].ApprovalMode = mode

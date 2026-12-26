@@ -34,6 +34,7 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 	}
 	s := &PlayerSession{Core: core}
 	s.Sidebar = sidebar.New(core, a.Config, a.Plugins, a.Actions)
+	s.Sidebar.SetAgentProvider(a.EnsureAgent)
 	if a.FFmpeg != nil || a.ThumbnailCache != nil {
 		s.Sidebar.SetThumbnailProvider(a.FFmpeg, a.ThumbnailCache)
 	}
@@ -120,6 +121,13 @@ func (a *Application) showWelcome() {
 
 func (a *Application) prepareSettingsPage(page string) {
 	switch page {
+	case settings.PageAI:
+		svc, err := a.EnsureAgent()
+		if err != nil {
+			logger.Default().Logf(logger.General, logger.LevelWarning, "open ai settings: %v", err)
+		} else if a.SettingsWindow != nil {
+			a.SettingsWindow.SetAgentService(svc)
+		}
 	case settings.PageLibrary, settings.PageDownloads, settings.PageSync,
 		"sources", "cloud-sync", "extensions",
 		settings.PageStorage, settings.PageNetwork, settings.PagePlugin:

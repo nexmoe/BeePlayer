@@ -14,9 +14,14 @@ import (
 
 // AvailableSkills lists only summaries. Broken entries remain in List for repair.
 func (m *Manager) AvailableSkills() string {
+	return m.Catalog(nil)
+}
+
+// Catalog optionally filters the progressive skill list using sidebar preferences.
+func (m *Manager) Catalog(enabled func(string) bool) string {
 	var out strings.Builder
 	for _, s := range m.List() {
-		if s.Error != "" {
+		if s.Error != "" || enabled != nil && !enabled(s.Name) {
 			continue
 		}
 		if out.Len() == 0 {

@@ -53,8 +53,8 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 	})
 
 	pages := w.Pages()
-	if len(pages) != 15 {
-		t.Fatalf("expected 15 settings pages, got %d", len(pages))
+	if len(pages) != 16 {
+		t.Fatalf("expected 16 settings pages, got %d", len(pages))
 	}
 	wantPages := []struct {
 		id    string
@@ -72,6 +72,7 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		{PageStorage, "System & Files"},
 		{PageAssociations, "System & Files"},
 		{PageNetwork, "System & Files"},
+		{PageAI, "Extensions & Tools"},
 		{PagePlugin, "Extensions & Tools"},
 		{PageAdvanced, "Extensions & Tools"},
 		{PageAbout, "Extensions & Tools"},
@@ -158,6 +159,9 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		{"thumbnail cache", PageStorage},
 		{"autoplay", PageAssociations},
 		{"yt-dlp", PageNetwork},
+		{"codex", PageAI},
+		{"mcp", PageAI},
+		{"skills", PageAI},
 		{"plugin store", PagePlugin},
 		{"browser", PagePlugin},
 		{"safari", PagePlugin},
@@ -627,12 +631,12 @@ func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
 		"Library", "Downloads", "Cloud Sync",
 		"Playback", "Video", "Audio", "Subtitles", "Controls & Shortcuts",
 		"Storage", "Associations", "Network",
-		"Plugins", "Advanced", "About",
+		"AI Assistant", "Plugins", "Advanced", "About",
 	}
 	wantGroups := []string{"Media & Sync", "Playback", "System & Files", "Extensions & Tools"}
 
 	// Verify across every single page that the left sidebar rail (x < 224) renders
-	// ONLY the 15 top-level categories in 4 static groups (no Utilities entry)
+	// ONLY the 16 top-level categories in 4 static groups (no Utilities entry)
 	// and zero secondary sub-section items.
 	for _, page := range w.Pages() {
 		w.SelectPage(page.ID)
@@ -658,7 +662,7 @@ func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
 		}
 
 		if len(sidebarButtons) != len(wantCategories) {
-			t.Fatalf("page %q sidebar buttons = %v (len %d), want 15 categories %v",
+			t.Fatalf("page %q sidebar buttons = %v (len %d), want 16 categories %v",
 				page.ID, sidebarButtons, len(sidebarButtons), wantCategories)
 		}
 		for i, want := range wantCategories {

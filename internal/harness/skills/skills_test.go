@@ -2,16 +2,18 @@
 // Copyright (c) 2025-2026 yetone. MIT License (see ../../ai/LICENSE).
 
 // Surface: L2 offline skills library.
-package skills
+package skills_test
 
 import (
-	"github.com/nexmoe/BeePlayer/internal/agent"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/nexmoe/BeePlayer/internal/agent"
+	"github.com/nexmoe/BeePlayer/internal/harness/skills"
 )
 
 func document(name, desc, body string) string {
@@ -27,9 +29,9 @@ func write(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
-func library(t *testing.T, c Config) *Manager {
+func library(t *testing.T, c skills.Config) *skills.Manager {
 	t.Helper()
-	m, err := NewManager(c)
+	m, err := skills.NewManager(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,9 +45,9 @@ func TestSkillPrecedence(t *testing.T) {
 	for _, root := range []string{".agents", ".claude"} {
 		write(t, filepath.Join(home, root, "skills", "overview", "SKILL.md"), document("overview", "Summary", root))
 	}
-	cfg := Config{Home: home, DataDir: data, Shared: true, Embedded: agent.EmbeddedSkillsFS()}
+	cfg := skills.Config{Home: home, DataDir: data, Shared: true, Embedded: agent.EmbeddedSkillsFS()}
 	m := library(t, cfg)
-	check := func(want Source, body string) {
+	check := func(want skills.Source, body string) {
 		t.Helper()
 		got, e := m.ReadSkill("overview")
 		if e != nil || !strings.HasPrefix(got, body) {
@@ -62,20 +64,20 @@ func TestSkillPrecedence(t *testing.T) {
 		}
 		t.Fatalf("missing %s overview", want)
 	}
-	check(Shared, ".agents")
+	check(skills.Shared, ".agents")
 	// When the user saves a personal copy and resets it
 	if err := m.Save("overview", document("overview", "Personal", "Edited")); err != nil {
 		t.Fatal(err)
 	}
-	check(Personal, "Edited")
+	check(skills.Personal, "Edited")
 	if err := m.Reset("overview"); err != nil {
 		t.Fatal(err)
 	}
 	// Then the highest priority remaining source wins
-	check(Shared, ".agents")
+	check(skills.Shared, ".agents")
 	cfg.Shared = false
 	m = library(t, cfg)
-	check(Embedded, "Write a navigable")
+	check(skills.Embedded, "Write a navigable")
 }
 
 func TestDisclosure(t *testing.T) {
@@ -90,7 +92,7 @@ func TestDisclosure(t *testing.T) {
 		"dup/SKILL.md":      {Data: []byte(document("dup", "one\ndescription: two", "broken"))},
 	}
 	lang := "zh-CN"
-	m := library(t, Config{DataDir: t.TempDir(), Embedded: files, ResolvePrompt: func(s string) string { return agent.ResolvePromptUILanguage(s, lang) }})
+	m := library(t, skills.Config{DataDir: t.TempDir(), Embedded: files, ResolvePrompt: func(s string) string { return agent.ResolvePromptUILanguage(s, lang) }})
 	// When a turn starts
 	prompt := m.AvailableSkills()
 	// Then broken skills stay visible for repair but never enter the prompt
@@ -121,7 +123,7 @@ func TestSkillImport(t *testing.T) {
 	d := t.TempDir()
 	write(t, filepath.Join(d, "SKILL.md"), document("notes", "A summary", "Read me"))
 	write(t, filepath.Join(d, "assets", "content.txt"), "Notes")
-	m := library(t, Config{DataDir: t.TempDir()})
+	m := library(t, skills.Config{DataDir: t.TempDir()})
 	// When the folder is imported then edited
 	if n, e := m.Import(d); e != nil || n != "notes" {
 		t.Fatal(n, e)
@@ -154,7 +156,7 @@ func TestSkillBoundaries(t *testing.T) {
 	// user cannot read another skill or overwrite files outside a skill
 	// Given a library with an adjacent private file
 	base := t.TempDir()
-	m := library(t, Config{DataDir: base})
+	m := library(t, skills.Config{DataDir: base})
 	doc := document("safe", "Public", "body")
 	if err := m.Save("safe", doc); err != nil {
 		t.Fatal(err)
@@ -189,9 +191,9 @@ func TestSkillRefreshAndRepair(t *testing.T) {
 	d := t.TempDir()
 	p := filepath.Join(d, "skills", "write", "SKILL.md")
 	write(t, p, document("write", "'oops", "private"))
-	m := library(t, Config{DataDir: d, Embedded: fstest.MapFS{"write/SKILL.md": {Data: []byte(document("write", "Bundled", "Original"))}}})
+	m := library(t, skills.Config{DataDir: d, Embedded: fstest.MapFS{"write/SKILL.md": {Data: []byte(document("write", "Bundled", "Original"))}}})
 	list := m.List()
-	if len(list) != 1 || list[0].Source != Personal || list[0].Error == "" || m.AvailableSkills() != "" {
+	if len(list) != 1 || list[0].Source != skills.Personal || list[0].Error == "" || m.AvailableSkills() != "" {
 		t.Fatal(list)
 	}
 	// When correcting frontmatter in an external editor
@@ -221,14 +223,14 @@ func TestImportRollback(t *testing.T) {
 	// user imports a folder with an unsafe reference without leaving partial skill files
 	// Given a folder containing a resource link outside the import tree
 	d := t.TempDir()
-	m := library(t, Config{DataDir: t.TempDir()})
+	m := library(t, skills.Config{DataDir: t.TempDir()})
 	write(t, filepath.Join(d, "SKILL.md"), document("external", "import", "body"))
 	private := filepath.Join(t.TempDir(), "asset")
 	write(t, private, "original")
 	if err := os.Symlink(private, filepath.Join(d, "link")); err != nil {
 		// A destination inside its own source is also an invalid import on
 		// Windows machines without symlink creation rights.
-		m = library(t, Config{DataDir: d})
+		m = library(t, skills.Config{DataDir: d})
 	}
 	// When importing the folder
 	_, err := m.Import(d)
@@ -260,7 +262,7 @@ func TestFrontmatterErrors(t *testing.T) {
 	write(t, filepath.Join(data, "skills", "ignore", "README.md"), "not a skill")
 	write(t, filepath.Join(data, "skills", ".hidden", "SKILL.md"), "hidden")
 	// When listing and updating the library
-	m := library(t, Config{DataDir: data})
+	m := library(t, skills.Config{DataDir: data})
 	if len(m.List()) != len(docs) || m.AvailableSkills() != "" {
 		t.Fatal(m.List())
 	}

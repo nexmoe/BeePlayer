@@ -398,16 +398,8 @@ func (s *Store) PutMessage(ctx context.Context, message Message) error {
 	if message.ID == "" || message.ThreadID == "" || message.ParentID == message.ID {
 		return fs.ErrInvalid
 	}
-	imageIDs, err := encodeJSON(message.ImageIDs)
-	if err != nil {
-		return err
-	}
-	response, err := encodeJSON(message.UIResponse)
-	if err != nil {
-		return err
-	}
 	var createdFiles []string
-	err = s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+	err := s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
 		parts, err := DehydrateImageParts(message.Parts, func(mediaType string, data []byte) (string, error) {
 			id, path, err := s.saveImage(tx, message, mediaType, data)
 			if path != "" {
@@ -418,19 +410,8 @@ func (s *Store) PutMessage(ctx context.Context, message Message) error {
 		if err != nil {
 			return err
 		}
-		partsJSON, err := encodeJSON(parts)
-		if err != nil {
+		if err = putMessage(tx, message, parts); err != nil {
 			return err
-		}
-		result, err := tx.Execute(messages.upsert("thread_id", "parent_id", "created_at")+
-			" WHERE agent_messages.thread_id=excluded.thread_id AND agent_messages.parent_id IS excluded.parent_id",
-			message.ID, message.ThreadID, nullID(message.ParentID), message.RunID, message.Role, stripImageURLs(message.Text),
-			stripImageURLs(message.Thinking), message.ThinkingMs, partsJSON, imageIDs, response, timeOrNow(message.CreatedAt))
-		if err != nil {
-			return err
-		}
-		if result.Changes == 0 {
-			return fmt.Errorf("harness store: cannot move message to another parent or thread: %w", fs.ErrInvalid)
 		}
 		_, err = tx.Execute("UPDATE agent_threads SET "+bumpThread+" WHERE id=?", time.Now().UnixMicro(), message.ThreadID)
 		return err
@@ -441,6 +422,32 @@ func (s *Store) PutMessage(ctx context.Context, message Message) error {
 		}
 	}
 	return err
+}
+
+func putMessage(tx *sqlite.Tx, message Message, parts []Part) error {
+	imageIDs, err := encodeJSON(message.ImageIDs)
+	if err != nil {
+		return err
+	}
+	response, err := encodeJSON(message.UIResponse)
+	if err != nil {
+		return err
+	}
+	partsJSON, err := encodeJSON(parts)
+	if err != nil {
+		return err
+	}
+	result, err := tx.Execute(messages.upsert("thread_id", "parent_id", "created_at")+
+		" WHERE agent_messages.thread_id=excluded.thread_id AND agent_messages.parent_id IS excluded.parent_id",
+		message.ID, message.ThreadID, nullID(message.ParentID), message.RunID, message.Role, stripImageURLs(message.Text),
+		stripImageURLs(message.Thinking), message.ThinkingMs, partsJSON, imageIDs, response, timeOrNow(message.CreatedAt))
+	if err != nil {
+		return err
+	}
+	if result.Changes == 0 {
+		return fmt.Errorf("harness store: cannot move message to another parent or thread: %w", fs.ErrInvalid)
+	}
+	return nil
 }
 
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
@@ -494,6 +501,9 @@ func (s *Store) PutRun(ctx context.Context, run Run) error {
 	if run.ID == "" || run.ThreadID == "" {
 		return fs.ErrInvalid
 	}
+	return s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error { return putRun(tx, run) })
+}
+func putRun(tx *sqlite.Tx, run Run) error {
 	usage, err := encodeJSON(run.Usage)
 	if err != nil {
 		return err
@@ -510,7 +520,7 @@ func (s *Store) PutRun(ctx context.Context, run Run) error {
 	if err != nil {
 		return err
 	}
-	return affected(s.db.Execute(ctx, runs.upsert("thread_id", "created_at")+" WHERE agent_runs.thread_id=excluded.thread_id",
+	return affected(tx.Execute(runs.upsert("thread_id", "created_at")+" WHERE agent_runs.thread_id=excluded.thread_id",
 		run.ID, run.ThreadID, run.MessageID, string(run.Status), stripImageURLs(run.Error), run.ErrorCode, run.ModelRef,
 		string(run.ProviderKind), usage, checkpoint, stripImageURLs(run.WorkingNotes), run.ACPSessionID, status,
 		tools, timeOrNow(run.CreatedAt), timeOrNow(run.UpdatedAt)))
@@ -1004,4 +1014,28 @@ func (s *Store) saveImage(tx *sqlite.Tx, message Message, mediaType string, data
 	_, err = tx.Execute(artifacts.insert()+` ON CONFLICT(id) DO UPDATE SET file_path=excluded.file_path
 		WHERE agent_artifacts.thread_id=excluded.thread_id`, artifactValues(a)...)
 	return id, path, err
+}
+
+// commitPatch atomically advances the cursor and writes already-dehydrated
+// messages. Readers can never see an assistant node without its run or parent.
+func (s *Store) commitPatch(ctx context.Context, p *ThreadPatch, level ThinkingLevel, title string) error {
+	return s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		for _, m := range p.Messages {
+			if err := putMessage(tx, m, m.Parts); err != nil {
+				return err
+			}
+		}
+		if err := putRun(tx, *p.Run); err != nil {
+			return err
+		}
+		rows, err := tx.Query("UPDATE agent_threads SET leaf_id=?, model_ref=?,thinking_level=?,title=CASE WHEN ?<>'' AND title IN ('','New Chat','New chat','Chat') THEN ? ELSE title END,"+bumpThread+" WHERE id=? RETURNING seq", *p.LeafID, p.Run.ModelRef, string(level), title, stripImageURLs(title), time.Now().UnixMicro(), p.ThreadID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) != 1 {
+			return fs.ErrNotExist
+		}
+		p.Seq = rows.Values[0][0].(int64)
+		return nil
+	})
 }

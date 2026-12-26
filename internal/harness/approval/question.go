@@ -11,7 +11,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nexmoe/BeePlayer/internal/harness"
+	harness "github.com/nexmoe/BeePlayer/internal/harness/shared"
 )
 
 // QuestionRequest identifies a pending AskUserQuestion or show_ui card.

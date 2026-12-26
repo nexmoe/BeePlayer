@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nexmoe/BeePlayer/internal/harness"
+	harness "github.com/nexmoe/BeePlayer/internal/harness/shared"
 )
 
 func TestLookupCatalog(t *testing.T) {

@@ -58,5 +58,6 @@ func UILanguageName(locale string) string {
 
 // ResolvePromptUILanguage substitutes the current UI language in a skill prompt.
 func ResolvePromptUILanguage(content, locale string) string {
-	return strings.ReplaceAll(content, "{{uiLanguage}}", UILanguageName(locale))
+	language := UILanguageName(locale)
+	return strings.NewReplacer("{{uiLanguage}}", language, "{UI_LANGUAGE}", language).Replace(content)
 }

@@ -17,6 +17,7 @@ import (
 type ApprovalMode string
 
 const (
+	Deny ApprovalMode = "deny"
 	Auto ApprovalMode = "auto"
 	Ask  ApprovalMode = "ask"
 )
@@ -81,6 +82,19 @@ func (c *ServerConfig) normalize() error {
 	default:
 		return errors.New("unsupported MCP transport")
 	}
+	for _, arg := range c.Args {
+		arg = strings.TrimSpace(arg)
+		key, _, assigned := strings.Cut(arg, "=")
+		if !assigned && !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		key = strings.ToLower(strings.ReplaceAll(strings.TrimLeft(key, "-"), "-", "_"))
+		for _, suffix := range []string{"apikey", "api_key", "authorization", "password", "secret", "token", "cookie"} {
+			if key == suffix || strings.HasSuffix(key, "_"+suffix) {
+				return errors.New("MCP credentials cannot be passed as command arguments")
+			}
+		}
+	}
 	for _, m := range []map[string]string{c.Headers, c.Env} {
 		for k, v := range m {
 			if sensitive(k) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(v)), "bearer ") {
@@ -91,11 +105,11 @@ func (c *ServerConfig) normalize() error {
 	if c.ApprovalMode == "" {
 		c.ApprovalMode = Ask
 	}
-	if c.ApprovalMode != Ask && c.ApprovalMode != Auto {
+	if c.ApprovalMode != Ask && c.ApprovalMode != Auto && c.ApprovalMode != Deny {
 		return errors.New("invalid approval mode")
 	}
 	for _, p := range c.ToolApproval {
-		if p != Ask && p != Auto {
+		if p != Ask && p != Auto && p != Deny {
 			return errors.New("invalid tool approval mode")
 		}
 	}

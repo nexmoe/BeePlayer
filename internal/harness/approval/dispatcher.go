@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nexmoe/BeePlayer/internal/harness"
+	harness "github.com/nexmoe/BeePlayer/internal/harness/shared"
 )
 
 // GrantStore is the persistent thread-scoped approval catalog. A missing

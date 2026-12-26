@@ -429,6 +429,14 @@ func TestApproval(t *testing.T) {
 	if err != nil || len(res.Content) != 1 || !strings.Contains(string(res.Content[0]), "meeting") {
 		t.Fatal(res, err)
 	}
+	// A server-wide denial must override stale per-tool grants.
+	c.ApprovalMode, c.ToolApproval["find__note"] = Deny, Auto
+	if err := approved.Connect(ctx, "vault", c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approved.CallTool(ctx, "vault", "find__note", args); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatal("server denial ignored", err)
+	}
 }
 
 func TestPaginationBound(t *testing.T) {
@@ -479,14 +487,18 @@ func TestBearerRefresh(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		fmt.Fprint(w, hub.reply(q))
+		reply := hub.reply(q)
+		if q.Method == "tools/call" {
+			reply = strings.ReplaceAll(reply, "meeting", r.Header.Get("Authorization"))
+		}
+		fmt.Fprint(w, reply)
 	}))
 	defer srv.Close()
 	store := &vault{Token{AccessToken: "revoked", RefreshToken: "old", Endpoint: srv.URL + "/token"}}
 	m := NewManager()
 	defer m.Close()
 	m.OAuth = &OAuthClient{ClientID: "public", Store: store}
-	cfg := ServerConfig{URL: srv.URL, OAuth: true}
+	cfg := ServerConfig{URL: srv.URL, OAuth: true, ApprovalMode: Auto}
 	// When connecting using only the saved resource reference
 	if e := m.Connect(t.Context(), "protected", cfg); e != nil {
 		t.Fatal(e)
@@ -495,6 +507,11 @@ func TestBearerRefresh(t *testing.T) {
 	b, e := ExportConfig(map[string]ServerConfig{"protected": cfg})
 	if e != nil || strings.Contains(string(b), "replacement") || store.token.RefreshToken != "new" || len(m.ProxyTools()) != 2 {
 		t.Fatal("failed credential rotation", e)
+	}
+	// Even successful RPC responses must not leak a reflected bearer token.
+	result, err := m.CallTool(t.Context(), "protected", "find__note", map[string]string{"id": "1"})
+	if err == nil || strings.Contains(err.Error(), "replacement") || len(result.Content) != 0 {
+		t.Fatal("reflected credential escaped the transport")
 	}
 }
 
@@ -526,6 +543,8 @@ func TestInvalidServerConfig(t *testing.T) {
 		`{"url":"https://example.org/mcp?access_token=SECRET"}`,
 		`{"url":"https://u:SECRET@example.org/mcp"}`,
 		`{"command":"x","env":{"API_KEY":"SECRET"}}`,
+		`{"command":"x","args":["--api-key=SECRET"]}`,
+		`{"command":"x","args":["--access-token","SECRET"]}`,
 		`{"command":"x","toolApproval":{"write":"sometimes"}}`,
 		`{"command":"x","startupTimeoutSec":-1}`,
 	}

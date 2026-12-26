@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/download"
 	"github.com/nexmoe/BeePlayer/internal/extman"
@@ -42,6 +43,8 @@ type PlayerSession struct {
 
 // Application owns shared services; creation does not start a native event loop.
 type Application struct {
+	agentMu           sync.Mutex
+	agentSvc          *agent.Service
 	Config            *config.Store
 	History           *config.HistoryStore
 	Filters           *config.FilterStore
@@ -164,6 +167,13 @@ func (a *Application) Shutdown() error {
 		a.closing.Store(true)
 		if a.IPC != nil {
 			a.shutdownErr = a.IPC.Close()
+		}
+		a.agentMu.Lock()
+		svc := a.agentSvc
+		a.agentSvc = nil
+		a.agentMu.Unlock()
+		if svc != nil {
+			a.shutdownErr = errors.Join(a.shutdownErr, svc.Close())
 		}
 		if a.menuOff != nil {
 			a.menuOff()

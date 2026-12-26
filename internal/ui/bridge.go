@@ -17,6 +17,7 @@ const (
 	SidebarLayout    SidebarTab = "layout"
 	SidebarPlaylist   SidebarTab = "playlist"
 	SidebarTranscript SidebarTab = "transcript"
+	SidebarAgent      SidebarTab = "agent"
 	SidebarChapters   SidebarTab = "chapters"
 	SidebarPlugins    SidebarTab = "plugins"
 )

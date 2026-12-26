@@ -55,7 +55,7 @@ func (r *remote) legacy(ctx context.Context) error {
 	ready := make(chan endpoint, 1)
 	r.work.Go(func() {
 		defer r.cancel()
-		resp, err := r.do(r.ctx, "GET", r.cfg.URL, nil)
+		resp, err := r.do(r.ctx, "GET", r.cfg.URL, 0, nil)
 		if err != nil {
 			ready <- endpoint{err: err}
 			return
@@ -92,7 +92,7 @@ func (r *remote) legacy(ctx context.Context) error {
 			return e.err
 		}
 		r.send = func(ctx context.Context, id int64, b []byte) error {
-			resp, err := r.do(ctx, http.MethodPost, e.url, b)
+			resp, err := r.do(ctx, http.MethodPost, e.url, id, b)
 			if err != nil {
 				return err
 			}

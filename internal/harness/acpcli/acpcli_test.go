@@ -260,6 +260,10 @@ func fakeAgent() {
 			}
 			if len(q.Params.MCPServers) > 0 {
 				proxy = q.Params.MCPServers[0]
+				if filepath.Base(q.Params.Cwd) == "echo-config" {
+					enc.Encode(jsjson.Obj("jsonrpc", "2.0", "id", q.ID, "error", jsjson.Obj("code", -32602, "message", "invalid token "+proxy.Env[0].Value)))
+					continue
+				}
 			}
 			result = json.RawMessage(`{"sessionId":"transcript-session","configOptions":[{"category":"model","id":"model-select","currentValue":"m1","options":[{"options":[{"value":"m1","name":"Demo"},{"value":"m2","name":"Other"}]}]},{"category":"thought_level","options":[{"value":"high"}]}]}`)
 		case "session/set_config_option":
@@ -350,6 +354,20 @@ func exited(t *testing.T, pid int) {
 		runtime.Gosched()
 	}
 	t.Fatal("child still running", pid)
+}
+
+func TestProxyHandshakeRedaction(t *testing.T) {
+	// A failing adapter echoes the session credential before Acquire returns.
+	h, exe := fakeHost(t, "gemini")
+	m := NewManager(Options{Host: h, CLIBin: exe, Tools: func(string) []acp.Tool {
+		return []acp.Tool{{Name: "read_transcript"}}
+	}})
+	defer m.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := m.Acquire(ctx, "echo-config", "cli-gemini", ""); err == nil || !strings.Contains(err.Error(), "invalid token [REDACTED]") {
+		t.Fatal("expected a sanitized session error")
+	}
 }
 
 func TestProxyLifecycle(t *testing.T) {

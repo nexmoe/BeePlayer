@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
@@ -144,6 +145,7 @@ const (
 	GroupPlaylist
 	GroupPlugins
 	GroupPluginTab
+	GroupAgent
 )
 
 // normalizeTab maps deprecated sidebar tabs (such as SidebarLayout) to their replacement.
@@ -163,6 +165,8 @@ func TabGroup(tab beeui.SidebarTab) PanelGroup {
 		return GroupPlaylist
 	case beeui.SidebarPlugins:
 		return GroupPlugins
+	case beeui.SidebarAgent:
+		return GroupAgent
 	default:
 		return GroupNone
 	}
@@ -274,10 +278,15 @@ type Controller struct {
 	snapDirty atomic.Bool
 
 	// Transcript loader, playlist cover loader & per-media bilingual preferences.
+	ffmpegMu         sync.RWMutex
+	ffmpegCtrl       *ffmpeg.Controller
 	transcriptLoader *transcriptLoader
 	posterLoader     *playlistPosterLoader
 	bilingualMu      sync.RWMutex
 	bilingualPrefs   map[string]bilingualPreference
+
+	// VidBee Agent workspace shell state (lazy-initialized on first Agent interaction).
+	agentShell *agentShellState
 
 	// Attached plugin webviews.
 	wvMu       sync.RWMutex
@@ -334,6 +343,9 @@ type Controller struct {
 // SetFFmpeg configures the FFmpeg controller used to extract embedded text subtitles
 // and playlist cover thumbnails.
 func (c *Controller) SetFFmpeg(ff *ffmpeg.Controller) {
+	c.ffmpegMu.Lock()
+	c.ffmpegCtrl = ff
+	c.ffmpegMu.Unlock()
 	if c.transcriptLoader != nil {
 		c.transcriptLoader.setFFmpeg(ff)
 	}
@@ -345,12 +357,48 @@ func (c *Controller) SetFFmpeg(ff *ffmpeg.Controller) {
 // SetThumbnailProvider configures FFmpeg and the shared disk thumbnail cache
 // used to load and cache playlist item cover previews.
 func (c *Controller) SetThumbnailProvider(ff *ffmpeg.Controller, cache *ffmpeg.ThumbnailCache) {
+	if ff != nil {
+		c.ffmpegMu.Lock()
+		c.ffmpegCtrl = ff
+		c.ffmpegMu.Unlock()
+	}
 	if c.transcriptLoader != nil && ff != nil {
 		c.transcriptLoader.setFFmpeg(ff)
 	}
 	if c.posterLoader != nil {
 		c.posterLoader.setProvider(ff, cache)
 	}
+}
+
+func (c *Controller) currentFFmpeg() *ffmpeg.Controller {
+	c.ffmpegMu.RLock()
+	defer c.ffmpegMu.RUnlock()
+	return c.ffmpegCtrl
+}
+
+// SetAgentProvider registers a lazy factory for the in-process Agent service.
+// Opening Transcript, Playlist, or Plugins will NOT invoke ensure; only
+// interacting with Agent tabs/actions initializes the service once.
+func (c *Controller) SetAgentProvider(ensure func() (*agent.Service, error)) {
+	if c.agentShell != nil {
+		c.agentShell.setProvider(ensure)
+	}
+}
+
+// SetAgentService directly attaches an initialized Agent service (for wiring or tests).
+func (c *Controller) SetAgentService(svc *agent.Service) {
+	if c.agentShell != nil {
+		c.agentShell.setService(svc)
+	}
+}
+
+// HasActiveOverlay reports whether any Agent popover, sheet, or dialog is open
+// inside the sidebar so root player shortcuts do not intercept keystrokes.
+func (c *Controller) HasActiveOverlay() bool {
+	if c.agentShell == nil {
+		return false
+	}
+	return c.agentShell.hasActiveOverlay()
 }
 
 // SetPlaylistPosterLoader overrides playlist cover extraction (primarily for tests).
@@ -592,6 +640,7 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 		pluginClosedRev:     ui.NewSignal[uint64](0),
 		activeCustomTab:     ui.NewSignal(""),
 	}
+	c.agentShell = newAgentShellState(c)
 
 	if cfg != nil {
 		c.subscribeConfig()
@@ -618,6 +667,9 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 // Close releases preference and playback subscriptions.
 func (c *Controller) Close() {
 	c.cleanupPluginUI()
+	if c.agentShell != nil {
+		c.agentShell.close()
+	}
 	c.closeMu.Lock()
 	if c.closed {
 		c.closeMu.Unlock()
@@ -750,6 +802,10 @@ func (c *Controller) Show(tab beeui.SidebarTab) {
 				c.activePlugin.Set(list[0].Manifest.Identifier)
 			}
 		}
+	case GroupAgent:
+		if c.agentShell != nil {
+			c.agentShell.activateCurrentOrOverview()
+		}
 	}
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)
@@ -762,6 +818,8 @@ func (c *Controller) ShowLast() {
 	switch c.lastGroup.Peek() {
 	case GroupPlaylist:
 		c.Show(beeui.SidebarPlaylist)
+	case GroupAgent:
+		c.Show(beeui.SidebarAgent)
 	case GroupPlugins:
 		if len(c.sidebarPluginsSorted()) > 0 {
 			c.Show(beeui.SidebarPlugins)
@@ -822,6 +880,8 @@ func (c *Controller) IsShowing(tab beeui.SidebarTab) bool {
 		return c.playlistTab.Peek() == tab
 	case GroupPlugins:
 		return true
+	case GroupAgent:
+		return tab == beeui.SidebarAgent
 	default:
 		return false
 	}
@@ -925,6 +985,13 @@ func (c *Controller) currentActiveTabKeyTracked() string {
 			return "plugin:" + k
 		}
 		return string(beeui.SidebarTranscript)
+	case GroupAgent:
+		if c.agentShell != nil {
+			if k := c.agentShell.activeTabKeyTracked(); k != "" {
+				return k
+			}
+		}
+		return agentOverviewTabKey
 	default:
 		return string(beeui.SidebarTranscript)
 	}
@@ -1186,12 +1253,15 @@ func (c *Controller) renderTrailingPanel() {
 																c.renderPluginsPane()
 															case GroupPluginTab:
 																c.renderCustomPluginTabPane()
+															case GroupAgent:
+																c.renderAgentPane(panelWidth)
 															default:
 																c.renderTranscriptPane()
 															}
 														})
 													})
 											})
+										c.renderAgentOverlays(panelWidth)
 										c.renderResizeHandle(winSize, dragging, panelWidth.Peek, canResize)
 									})
 							})
@@ -1556,8 +1626,12 @@ type headerTabItem struct {
 	badge         string
 	statusDot     bool
 	statusColor   string
+	statusPulse   bool
 	closable      bool
 	pluginTabKey  string
+	agentTabKind  string // "overview", "skill", "chat"
+	agentSkill    string
+	agentThreadID string
 }
 
 // renderTopTabBar renders VidBee's video-detail underline tab bar flush at the top
@@ -1596,11 +1670,20 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 	}
 	bar.Children(func() {
 		ctx := ui.Current()
-		tabEls := make(map[string]ui.Element, 6)
+		tabEls := make(map[string]ui.Element, 12)
 
 		underlineX := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
 		underlineW := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
 		placed := false
+
+		// Sync active playback URL changes to the Agent workspace (no-op while lazy).
+		ui.Watch(func() string {
+			return c.snap.Get().CurrentURL
+		}, func(url, _ string) {
+			if c.agentShell != nil {
+				c.agentShell.onMediaURLChanged(url)
+			}
+		})
 
 		// Scrollable horizontal underline tabs (px-4 horizontal padding matching VidBee AgentWorkspaceTabs).
 		var tabListEl ui.Element
@@ -1609,7 +1692,7 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 				s.Position(s.Relative),
 				s.Grow(1),
 				s.MinWidth(0),
-				s.Padding(0, 16),
+				s.Padding(0, 12),
 				s.Align(s.Stretch),
 				s.Gap(4),
 				s.Overflow(s.ScrollX),
@@ -1680,11 +1763,77 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 			ui.Dynamic(func() {
 				showPlugins := hasPluginsTab.Get()
 				pluginTabs := c.resolveTopLevelPluginTabsTracked()
+				agentOn := c.agentShell != nil && c.agentShell.isConfiguredTracked()
 				clear(tabEls)
-				tabs := []headerTabItem{
-					{key: string(beeui.SidebarTranscript), tab: beeui.SidebarTranscript, labelKey: "sidebar.transcript", icon: "transcript"},
-					{key: string(beeui.SidebarPlaylist), tab: beeui.SidebarPlaylist, labelKey: "sidebar.playlist", icon: "playlist"},
+
+				var tabs []headerTabItem
+				if !agentOn {
+					tabs = []headerTabItem{
+						{key: string(beeui.SidebarTranscript), tab: beeui.SidebarTranscript, labelKey: "sidebar.transcript", icon: "transcript"},
+						{key: string(beeui.SidebarPlaylist), tab: beeui.SidebarPlaylist, labelKey: "sidebar.playlist", icon: "playlist"},
+					}
+				} else {
+					tabs = append(tabs, headerTabItem{
+						key:      string(beeui.SidebarTranscript),
+						tab:      beeui.SidebarTranscript,
+						labelKey: "sidebar.transcript",
+						icon:     "transcript",
+					})
+					ovDot, ovCol, ovPulse := c.agentShell.tabStatusDotTracked(agentOverviewTabKey)
+					tabs = append(tabs, headerTabItem{
+						key:          agentOverviewTabKey,
+						label:        agentT("sidebar.agent.overview", "Overview"),
+						icon:         "sparkles",
+						statusDot:    ovDot,
+						statusColor:  ovCol,
+						statusPulse:  ovPulse,
+						agentTabKind: "overview",
+					})
+
+					skillTabs := c.agentShell.pinnedSkillTabsTracked()
+					for idx, sk := range skillTabs {
+						tabKey := agentSkillTabKey(sk.Name)
+						dot, col, pulse := c.agentShell.tabStatusDotTracked(tabKey)
+						tabs = append(tabs, headerTabItem{
+							key:           tabKey,
+							label:         sk.Label,
+							icon:          sk.Icon,
+							dividerBefore: idx == 0,
+							statusDot:     dot,
+							statusColor:   col,
+							statusPulse:   pulse,
+							agentTabKind:  "skill",
+							agentSkill:    sk.Name,
+						})
+					}
+
+					chatTabs := c.agentShell.openChatTabsTracked()
+					for idx, ct := range chatTabs {
+						tabKey := agentChatTabKey(ct.ID)
+						dot, col, pulse := c.agentShell.tabStatusDotTracked(tabKey)
+						tabs = append(tabs, headerTabItem{
+							key:           tabKey,
+							label:         ct.Title,
+							icon:          "chat",
+							dividerBefore: idx == 0 && len(skillTabs) == 0,
+							statusDot:     dot,
+							statusColor:   col,
+							statusPulse:   pulse,
+							closable:      true,
+							agentTabKind:  "chat",
+							agentThreadID: ct.ID,
+						})
+					}
+
+					tabs = append(tabs, headerTabItem{
+						key:           string(beeui.SidebarPlaylist),
+						tab:           beeui.SidebarPlaylist,
+						labelKey:      "sidebar.playlist",
+						icon:          "playlist",
+						dividerBefore: true,
+					})
 				}
+
 				for _, mut := range pluginTabs {
 					tabKey := mut.PluginID + ":" + mut.ID
 					title := mut.Surface.Title
@@ -1772,7 +1921,133 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 				underlineEl.Repaint()
 			})
 		})
+
+		// VidBee right utility bar (+ New Chat, History sheet, ▾ Skill switcher) with soft left fade.
+		ui.Show(func() bool {
+			return c.agentShell != nil && c.agentShell.isConfiguredTracked()
+		}, func() {
+			c.renderAgentTabUtilityBar()
+		})
 	})
+}
+
+// renderAgentTabUtilityBar renders VidBee's right utility bar (+ / History / ▾)
+// anchored flush right on the tab bar with a soft left gradient fade over scrollable tabs.
+func (c *Controller) renderAgentTabUtilityBar() {
+	tk := cinemaSidebarTokens
+	ctx := ui.Current()
+	var hoverCancel func()
+	ui.OnCleanup(func() {
+		if hoverCancel != nil {
+			hoverCancel()
+		}
+	})
+
+	ui.Row().
+		Label("Agent Tab Utility Bar").
+		Style(
+			s.Position(s.Relative),
+			s.Height(s.Fill),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Background(tk.panelBg),
+			s.Padding(0, 6, 0, 2),
+			s.Gap(1),
+		).
+		Children(func() {
+			// Soft left fade gradient overlapping the right edge of the scrollable tab strip.
+			ui.Box().
+				PassThrough(true).
+				Style(
+					s.Position(s.Absolute),
+					s.Left(-20),
+					s.Top(0),
+					s.Bottom(0),
+					s.Width(20),
+				).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					const steps = 8
+					sw := r.W / float32(steps)
+					for i := 0; i < steps; i++ {
+						alpha := float32(i+1) / float32(steps)
+						p.Fill(ui.Rect{
+							X: r.X + float32(i)*sw,
+							Y: r.Y,
+							W: sw + 0.5,
+							H: r.H,
+						}, tk.panelBg.Alpha(alpha), 0)
+					}
+				})
+
+			utilBtn := func(label, iconName string, activeFn func() bool, onClick func()) ui.Element {
+				return ui.ButtonBase().
+					Label(label).
+					Tooltip(label).
+					Style(
+						s.Width(30),
+						s.Height(30),
+						s.Radius(6),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(controlPressTransition),
+						s.Pressed(s.Scale(0.94)),
+						s.Dynamic(func() s.Attr {
+							if activeFn != nil && activeFn() {
+								return s.Of(
+									s.Background(tk.hoverBg),
+									s.TextColor(tk.textPrimary),
+								)
+							}
+							return s.Of(
+								s.Background(s.Transparent),
+								s.TextColor(tk.textSecondary),
+								s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+							)
+						}),
+					).
+					OnClick(onClick).
+					Children(func() {
+						ui.Icon(sbIcon(iconName)).Style(s.Width(15), s.Height(15), s.NoShrink(true))
+					})
+			}
+
+			// + New Free Chat
+			utilBtn(agentT("sidebar.agent.newChat", "New chat"), "plus", nil, func() {
+				c.NewAgentFreeChat()
+			})
+
+			// History Sheet toggle
+			utilBtn(agentT("sidebar.agent.history", "History"), "history", func() bool {
+				return c.agentShell.historyOpen.Get()
+			}, func() {
+				c.agentShell.toggleHistorySheet()
+			})
+
+			// ▾ Skill Switcher / Overflow menu (160ms hover-intent debounce + click toggle)
+			switcherBtn := utilBtn(agentT("sidebar.agent.skillSwitcher", "Skills & tabs"), "chevron-down", func() bool {
+				return c.agentShell.skillMenuOpen.Get()
+			}, func() {
+				if hoverCancel != nil {
+					hoverCancel()
+					hoverCancel = nil
+				}
+				c.agentShell.toggleSkillMenu()
+			})
+			switcherBtn.OnHover(func(inside bool) {
+				if hoverCancel != nil {
+					hoverCancel()
+					hoverCancel = nil
+				}
+				if inside {
+					if !c.agentShell.skillMenuOpen.Peek() {
+						hoverCancel = ctx.After(160*time.Millisecond, func() {
+							c.agentShell.openSkillMenu()
+						})
+					}
+				}
+			})
+		})
 }
 
 func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
@@ -1799,6 +2074,7 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 			})
 	}
 
+	tabHovered := ui.NewSignal(false)
 	return ui.Row().
 		Style(
 			s.Position(s.Relative),
@@ -1807,6 +2083,9 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 			s.Align(s.Center),
 			s.Gap(2),
 		).
+		OnHover(func(in bool) {
+			tabHovered.Set(in)
+		}).
 		Children(func() {
 			ui.ButtonBase().
 				Label(label).
@@ -1831,6 +2110,17 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 					}),
 				).
 				OnClick(func() {
+					switch t.agentTabKind {
+					case "overview":
+						c.OpenAgentOverview()
+						return
+					case "skill":
+						c.OpenAgentSkill(t.agentSkill)
+						return
+					case "chat":
+						c.OpenAgentFreeChat(t.agentThreadID)
+						return
+					}
 					if t.pluginTabKey != "" {
 						c.ShowPluginTab(t.pluginTabKey)
 						return
@@ -1852,13 +2142,16 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 								dotCol = parsed
 							}
 						}
-						ui.Box().Style(
-							s.Width(6),
-							s.Height(6),
-							s.Radius(3),
-							s.NoShrink(true),
-							s.Background(dotCol),
-						)
+						dotLabel := "Tab status " + t.key
+						ui.Box().
+							Label(dotLabel).
+							Style(
+								s.Width(6),
+								s.Height(6),
+								s.Radius(3),
+								s.NoShrink(true),
+								s.Background(dotCol),
+							)
 					}
 					if t.badge != "" {
 						ui.Box().Style(
@@ -1876,8 +2169,10 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 						})
 					}
 				})
-			if t.closable && t.pluginTabKey != "" {
+			if t.closable && (t.pluginTabKey != "" || t.agentThreadID != "") {
 				tabKey := t.pluginTabKey
+				threadID := t.agentThreadID
+				isAgentChat := t.agentThreadID != ""
 				ui.ButtonBase().
 					Label("Close " + label).
 					Tooltip("Close " + label).
@@ -1892,8 +2187,18 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 						s.TextColor(tk.textMuted),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+						s.Dynamic(func() s.Attr {
+							if !isAgentChat || tabHovered.Get() || c.currentActiveTabKeyTracked() == t.key {
+								return s.Opacity(1)
+							}
+							return s.Opacity(0.55)
+						}),
 					).
 					OnClick(func() {
+						if threadID != "" {
+							c.agentShell.closeChatTab(threadID)
+							return
+						}
 						c.closePluginTab(tabKey)
 					}).
 					Children(func() {
