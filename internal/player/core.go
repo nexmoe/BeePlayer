@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -55,6 +56,7 @@ type Core struct {
 	Input        InputHandlers
 	workers      workerState
 	history      playbackHistory
+	pendingMedia *TrackedMedia // guarded by behavior.openMu
 	behavior     behaviorState
 	playlistMeta playlistState
 
@@ -185,7 +187,9 @@ func mpvFlag(on bool) string {
 	return "no"
 }
 
-func (c *Core) OpenURLs(urls []string) int {
+func (c *Core) OpenURLs(urls []string) int { return c.openURLs(urls, nil) }
+
+func (c *Core) openURLs(urls []string, tracked *TrackedMedia) int {
 	if len(urls) == 0 || c.Start() != nil {
 		return 0
 	}
@@ -195,6 +199,15 @@ func (c *Core) OpenURLs(urls []string) int {
 	defer c.behavior.openMu.Unlock()
 	previousManual, previousAutoAdd := c.behavior.manual, c.behavior.autoAddPath
 	c.openBehavior(urls)
+	if tracked != nil {
+		c.behavior.autoAddPath = ""
+	}
+	for _, location := range urls {
+		if strings.HasPrefix(location, "http://") || strings.HasPrefix(location, "https://") {
+			c.RefreshYTDLP()
+			break
+		}
+	}
 	n := 0
 	for _, u := range urls {
 		if u == "" {
@@ -216,7 +229,13 @@ func (c *Core) OpenURLs(urls []string) int {
 				s.MediaTitle = ""
 			})
 		}
-		if err := c.MPV.Command("loadfile", u, mode); err != nil {
+		command := []string{"loadfile", u, mode}
+		if tracked != nil && tracked.Loopback {
+			// The gateway has already resolved the remote resource. Keep both
+			// mpv and its subtitle streams on the loopback interface.
+			command = append(command, "-1", "http-proxy=,ytdl=no")
+		}
+		if err := c.MPV.Command(command...); err != nil {
 			if n == 0 {
 				if previous.State == model.StateIdle {
 					c.Info.SetState(model.StateStopping)
@@ -234,6 +253,10 @@ func (c *Core) OpenURLs(urls []string) int {
 			continue
 		}
 		if n == 0 {
+			if c.pendingMedia != nil {
+				c.pendingMedia.Close()
+			}
+			c.pendingMedia = tracked
 			c.behavior.shuffleMu.Lock()
 			c.behavior.shuffleCount = 0
 			c.Info.Update(func(s *Snapshot) { s.Shuffle = false })
@@ -275,6 +298,12 @@ func (c *Core) Shutdown() {
 		c.saveResumePosition()
 		c.flushCurrentPlaylistProgress(false)
 		c.finishHistoryFile(true)
+		c.behavior.openMu.Lock()
+		if c.pendingMedia != nil {
+			c.pendingMedia.Close()
+			c.pendingMedia = nil
+		}
+		c.behavior.openMu.Unlock()
 		c.unbindPlaylistHistorySubscription()
 		c.stopSeekWorker()
 		c.Info.clearPendingSeek()
@@ -339,7 +368,10 @@ func (c *Core) handleEvent(e mpv.Event) {
 		path, _ := c.MPV.GetString("path")
 		paused, _ := c.MPV.GetFlag("pause")
 		if path != "" {
-			c.recordLoadedFile(path, paused)
+			tracked := c.recordLoadedFile(path, paused)
+			if tracked != nil {
+				c.attachTrackedMedia(tracked)
+			}
 			c.Info.Update(func(s *Snapshot) {
 				s.CurrentURL = path
 				s.IsNetworkResource = localPath(path) == ""
@@ -359,6 +391,9 @@ func (c *Core) handleEvent(e mpv.Event) {
 			}
 		})
 		c.Info.SetThumbnails(nil, 0)
+		if c.deps.Config != nil && c.deps.Config.Bool(config.KeyHdrScopesEnabled) {
+			c.syncHDRScopes()
+		}
 		c.fileLoadedBehavior(path)
 		c.beginWorkers()
 	case mpv.EventPlaybackRestart:
@@ -366,7 +401,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 	case mpv.EventEndFile:
 		completedEOF := e.Reason == endFileEOF
 		c.flushCurrentPlaylistProgress(completedEOF)
-		c.finishHistoryFileWithReason(false, completedEOF)
+		offline := c.finishHistoryFileWithReason(false, completedEOF)
 		c.playbackStarted.Store(false)
 		state := c.Info.Snapshot().State
 		if state != model.StateShuttingDown && state != model.StateShutDown {
@@ -376,7 +411,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 			}
 			_, _ = c.StopRecording()
 			c.Info.SetState(model.StateIdle)
-			c.handlePlaybackEnd(e)
+			c.handlePlaybackEnd(e, offline)
 		}
 	case mpv.EventHook:
 		if id := c.endFileHook.Load(); id != 0 && e.ReplyUserdata == id {
@@ -393,6 +428,9 @@ func (c *Core) handleEvent(e mpv.Event) {
 		}
 		c.recordHistoryProperty(e.Name, e.Value)
 		c.propertyChanged(e.Name, c.observePlaybackProperty(e.Name, e.Value))
+		if e.Name == "video-params" && c.deps.Config != nil && c.deps.Config.Bool(config.KeyHdrScopesEnabled) {
+			c.syncHDRScopes()
+		}
 		if e.Name == "playlist" {
 			c.schedulePlaylistProbe()
 		}

@@ -35,6 +35,7 @@ type sourceFormState struct {
 	useTLS          *ui.Signal[bool]
 	url             *ui.Signal[string]
 	apiKey          *ui.Signal[string]
+	userID          *ui.Signal[string]
 	token           *ui.Signal[string]
 	errMsg          *ui.Signal[string]
 }
@@ -64,6 +65,7 @@ func newSourceFormState() *sourceFormState {
 		useTLS:          ui.NewSignal(false),
 		url:             ui.NewSignal(""),
 		apiKey:          ui.NewSignal(""),
+		userID:          ui.NewSignal(""),
 		token:           ui.NewSignal(""),
 		errMsg:          ui.NewSignal(""),
 	}
@@ -96,6 +98,7 @@ func (f *sourceFormState) resetForNew(kind SourceKind) {
 	f.useTLS.Set(false)
 	f.url.Set("")
 	f.apiKey.Set("")
+	f.userID.Set("")
 	f.token.Set("")
 	f.errMsg.Set("")
 }
@@ -143,6 +146,7 @@ func (f *sourceFormState) loadFrom(src SourceItem) {
 		f.url.Set(src.Endpoint)
 	}
 	f.apiKey.Set(c.APIKey)
+	f.userID.Set(c.UserID)
 	f.token.Set(c.Token)
 }
 
@@ -175,6 +179,7 @@ func (f *sourceFormState) toConfig() SourceConfig {
 		UseTLS:          f.useTLS.Peek(),
 		URL:             strings.TrimSpace(f.url.Peek()),
 		APIKey:          strings.TrimSpace(f.apiKey.Peek()),
+		UserID:          strings.TrimSpace(f.userID.Peek()),
 		Token:           strings.TrimSpace(f.token.Peek()),
 	}
 }
@@ -363,7 +368,7 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 					// Breadcrumb trail
 					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(4)).Children(func() {
 						ui.ButtonBase().
-							Label("Breadcrumb Root " + src.Name).
+							Label("Breadcrumb Root "+src.Name).
 							OnClick(func() { w.openSourceDir(src.ID, "") }).
 							Style(
 								s.Padding(3, 8),
@@ -389,7 +394,7 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 							lbl := seg.Label
 							welcomeLineIcon("chevron-right", 12, 1.7, studio.SubtleIconColor)
 							ui.ButtonBase().
-								Label("Breadcrumb " + lbl).
+								Label("Breadcrumb "+lbl).
 								OnClick(func() { w.openSourceDir(src.ID, target) }).
 								Style(
 									s.Padding(3, 7),
@@ -716,7 +721,7 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 							kind := k
 							label := sourceKindBadgeLabel(kind)
 							ui.ButtonBase().
-								Label("Source Type " + label).
+								Label("Source Type "+label).
 								OnClick(func() {
 									f.kind.Set(string(kind))
 									f.errMsg.Set("")
@@ -833,7 +838,7 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 
 					case SourceJellyfin, SourceEmby:
 						w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), "https://media.example.com", f.url, false, colors)
-						w.formInputRow(i18n.T("welcome.sourceForm.username"), "user", f.username, false, colors)
+						w.formInputRow(i18n.T("welcome.sourceForm.userID"), "", f.userID, false, colors)
 						w.formInputRow(i18n.T("welcome.sourceForm.apiKey"), "API Key", f.apiKey, true, colors)
 
 					case SourcePlex:

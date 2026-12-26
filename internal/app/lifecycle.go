@@ -248,7 +248,7 @@ func (a *Application) consumeLaunch(raw string) bool {
 }
 
 func (a *Application) activate() {
-	if a.InitialWindow == nil {
+	if a.WelcomeWindow == nil {
 		return
 	}
 	for _, session := range a.Sessions {
@@ -257,7 +257,7 @@ func (a *Application) activate() {
 			return
 		}
 	}
-	a.InitialWindow.Show()
+	a.showWelcome()
 }
 
 func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
@@ -270,6 +270,7 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 	if len(req.Files) == 0 {
 		return ipc.Session{}, errors.New("no media specified")
 	}
+	a.prepareOnlinePlayback(req.Files)
 	var cores []*player.Core
 	for index := 0; index < len(req.Files); index++ {
 		media := req.Files[index]
@@ -363,6 +364,7 @@ func (a *Application) HandleURL(raw string) error {
 			options[name] = value
 		}
 	}
+	a.prepareOnlinePlayback([]string{request.URL})
 	last := a.Players.LastActive()
 	var c *player.Core
 	if request.NewWindow || len(options) > 0 {
@@ -374,6 +376,7 @@ func (a *Application) HandleURL(raw string) error {
 		return err
 	}
 	if request.Enqueue && last != nil && len(last.Info.Snapshot().Playlist) > 0 {
+		last.RefreshYTDLP()
 		if err := last.AppendToPlaylist(request.URL); err != nil {
 			return err
 		}

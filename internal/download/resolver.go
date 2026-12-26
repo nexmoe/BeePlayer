@@ -119,9 +119,23 @@ func verifyCompleted(ctx context.Context, task library.Download) (bool, error) {
 
 // DeleteWatched removes opted-in offline copies and their downloaded subtitles.
 func (m *Manager) DeleteWatched(ctx context.Context, sourceID, name, originID string) error {
+	m.control.Lock()
+	defer m.control.Unlock()
 	rows, err := m.db.CompletedDownloads(ctx, sourceID, name, originID)
 	if err != nil {
 		return err
+	}
+	if originID != "" && sourceID != "" && name != "" {
+		// A transfer started before its source was indexed has no origin ID.
+		byPath, err := m.db.CompletedDownloads(ctx, sourceID, name, "")
+		if err != nil {
+			return err
+		}
+		for _, task := range byPath {
+			if task.OriginFileID == "" {
+				rows = append(rows, task)
+			}
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -142,28 +156,8 @@ func (m *Manager) DeleteWatched(ctx context.Context, sourceID, name, originID st
 			return errors.New("offline copy is still publishing")
 		}
 		for _, row := range append(children, task) {
-			local, err := m.relative(row.LocalPath)
-			if err != nil {
+			if err := m.removeFiles(ctx, row, true); err != nil {
 				return err
-			}
-			stage, metadata, err := stagePaths(row.ID)
-			if err != nil {
-				return err
-			}
-			paths := []string{stage, metadata}
-			if row.State == StateCompleted {
-				valid, err := verifyCompleted(ctx, row)
-				if err != nil {
-					return err
-				}
-				if valid {
-					paths = append(paths, local)
-				}
-			}
-			for _, filename := range paths {
-				if err := m.root.Remove(filename); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return err
-				}
 			}
 		}
 		if err := m.db.RemoveDownloadCopy(ctx, task.ID, copyID(task.ID)); err != nil {

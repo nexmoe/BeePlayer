@@ -35,6 +35,19 @@ type Manager struct {
 }
 
 func NewManager(dir string, opts InstanceOptions) (*Manager, error) {
+	m, err := DiscoverManager(dir, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.RestoreEnabled(); err != nil {
+		m.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// DiscoverManager loads manifests before starting any persisted plugin instances.
+func DiscoverManager(dir string, opts InstanceOptions) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -43,15 +56,6 @@ func NewManager(dir string, opts InstanceOptions) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{dir: dir, opts: opts, plugins: map[string]*ManagedPlugin{}}
-	state := map[string]bool{}
-	b, e := os.ReadFile(filepath.Join(dir, ".enabled.json"))
-	if e == nil {
-		if err = json.Unmarshal(b, &state); err != nil {
-			return nil, err
-		}
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return nil, e
-	}
 	for _, entry := range entries {
 		external := strings.HasSuffix(entry.Name(), ".iinaplugin-dev")
 		if !external && (!entry.IsDir() || !strings.HasSuffix(entry.Name(), ".iinaplugin")) {
@@ -81,16 +85,31 @@ func NewManager(dir string, opts InstanceOptions) (*Manager, error) {
 		}
 		m.plugins[manifest.Identifier] = &ManagedPlugin{Manifest: manifest, Root: root, IsExternal: external, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
 	}
+	return m, nil
+}
+
+// RestoreEnabled starts persisted plugins after their application hosts are available.
+func (m *Manager) RestoreEnabled() error {
+	var err error
+	state := map[string]bool{}
+	b, e := os.ReadFile(filepath.Join(m.dir, ".enabled.json"))
+	if e == nil {
+		if err = json.Unmarshal(b, &state); err != nil {
+			return err
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
 	for id, on := range state {
 		if on && m.plugins[id] != nil {
-			if err = m.Enable(id); err != nil {
-				m.Close()
-				return nil, err
+			if err := m.Enable(id); err != nil {
+				return err
 			}
 		}
 	}
-	return m, nil
+	return nil
 }
+
 func (m *Manager) instanceOptions(p *ManagedPlugin, host PlayerHost) (InstanceOptions, error) {
 	m.mu.Lock()
 	opts := m.opts

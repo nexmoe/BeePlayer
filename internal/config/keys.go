@@ -232,6 +232,18 @@ const (
 	KeyYtdlEnabled                             Key = "ytdlEnabled"
 	KeyYtdlSearchPath                          Key = "ytdlSearchPath"
 	KeyYtdlRawOptions                          Key = "ytdlRawOptions"
+	KeyTmdbMirrorURL                           Key = "tmdbMirrorURL"
+	KeyHdrScopesEnabled                        Key = "hdrScopesEnabled"
+	KeyHdrScopesMode                           Key = "hdrScopesMode"
+	KeyCloudSyncEnabled                        Key = "cloudSyncEnabled"
+	KeyCloudSyncSourceID                       Key = "cloudSyncSourceID"
+	KeyCloudSyncPath                           Key = "cloudSyncPath"
+	KeyDownloadDir                             Key = "downloadDir"
+	KeyDownloadConcurrency                     Key = "downloadConcurrency"
+	KeyDownloadSpeedLimitKB                    Key = "downloadSpeedLimitKB"
+	KeyDownloadPauseDuringPlayback             Key = "downloadPauseDuringPlayback"
+	KeyDownloadDeleteOnWatched                 Key = "downloadDeleteOnWatched"
+	KeyLibraryAutoScan                         Key = "libraryAutoScan"
 	KeyHttpProxy                               Key = "httpProxy"
 	KeyUseExactSeek                            Key = "useExactSeek"
 	KeyRelativeSeekAmount                      Key = "relativeSeekAmount"
@@ -511,6 +523,18 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyYtdlEnabled:                             true,
 	KeyYtdlSearchPath:                          "",
 	KeyYtdlRawOptions:                          "",
+	KeyTmdbMirrorURL:                           "",
+	KeyHdrScopesEnabled:                        false,
+	KeyHdrScopesMode:                           "stats",
+	KeyCloudSyncEnabled:                        false,
+	KeyCloudSyncSourceID:                       "",
+	KeyCloudSyncPath:                           "/beeplayer-sync/snapshot.json",
+	KeyDownloadDir:                             "",
+	KeyDownloadConcurrency:                     2,
+	KeyDownloadSpeedLimitKB:                    0,
+	KeyDownloadPauseDuringPlayback:             true,
+	KeyDownloadDeleteOnWatched:                 false,
+	KeyLibraryAutoScan:                         false,
 	KeyHttpProxy:                               "",
 	KeyUseExactSeek:                            SeekOptionRelative,
 	KeyRelativeSeekAmount:                      3,

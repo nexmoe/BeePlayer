@@ -98,6 +98,75 @@ func OpenArtworkCache(opts ArtworkOptions) (*ArtworkCache, error) {
 	return cache, nil
 }
 
+// Directory returns the on-disk cache root directory.
+func (c *ArtworkCache) Directory() string {
+	if c == nil {
+		return ""
+	}
+	return c.dir
+}
+
+// SizeBytes returns the total bytes occupied by cached original and preview artwork.
+func (c *ArtworkCache) SizeBytes() (int64, error) {
+	if c == nil {
+		return 0, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var total int64
+	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkPreview} {
+		dir := filepath.Join(c.dir, string(level))
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			info, err := entry.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return 0, err
+			}
+			total += info.Size()
+		}
+	}
+	return total, nil
+}
+
+// Clear removes all cached original and preview artwork files while keeping the cache directories intact.
+func (c *ArtworkCache) Clear() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var failures error
+	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkPreview} {
+		dir := filepath.Join(c.dir, string(level))
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		for _, entry := range entries {
+			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				failures = errors.Join(failures, err)
+			}
+		}
+	}
+	return failures
+}
+
 // Get returns caller-owned encoded image bytes. Preview images have a maximum
 // edge of 480 pixels. Original and preview share a disk quota.
 func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkLevel) ([]byte, error) {

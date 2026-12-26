@@ -70,9 +70,9 @@ const (
 )
 
 var renderModeChoices = map[RenderMode]enumChoice{
-	RenderModeAuto:           {"auto", "Auto", ""},
-	RenderModeNativeUnderlay: {"nativeUnderlay", "Native Underlay", ""},
-	RenderModeSharedTexture:  {"sharedTexture", "Shared Texture", ""},
+	RenderModeAuto:           {"auto", "Auto", "enum.renderMode.auto"},
+	RenderModeNativeUnderlay: {"nativeUnderlay", "Native Underlay", "enum.renderMode.nativeUnderlay"},
+	RenderModeSharedTexture:  {"sharedTexture", "Shared Texture", "enum.renderMode.sharedTexture"},
 }
 
 func (v RenderMode) String() string { return preferenceEnumChoice(renderModeChoices, v).code }

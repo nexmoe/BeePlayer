@@ -83,6 +83,65 @@ func NewManager(opts Options) (*Manager, error) {
 	return m, nil
 }
 
+// Platform returns the configured target platform (e.g., darwin-arm64).
+func (m *Manager) Platform() string { return m.opts.Platform }
+
+// AppVersion returns the configured application version used for minApp compatibility checks.
+func (m *Manager) AppVersion() string { return m.opts.AppVersion }
+
+// ABI returns the configured extension ABI version.
+func (m *Manager) ABI() int { return m.opts.ABI }
+
+// Remove uninstalls an extension and deletes its staged and active package directories.
+func (m *Manager) Remove(id string) error {
+	if !validID(id) {
+		return fs.ErrInvalid
+	}
+	m.install.Lock()
+	defer m.install.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return os.RemoveAll(m.extensionDir(id))
+}
+
+// MatchArchiveDescriptor finds the compatible published catalog descriptor whose size
+// and SHA-256 match filename.
+func (m *Manager) MatchArchiveDescriptor(catalog Catalog, filename string) (Descriptor, error) {
+	f, err := os.Open(filename)
+	if err != nil {
+		return Descriptor{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return Descriptor{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBundleBytes {
+		return Descriptor{}, ErrChecksum
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, io.LimitReader(f, info.Size()+1)); err != nil {
+		return Descriptor{}, err
+	}
+	digest := hex.EncodeToString(hash.Sum(nil))
+	var best Descriptor
+	for _, d := range catalog.Extensions {
+		if m.compatible(d) != nil {
+			continue
+		}
+		if d.Size != info.Size() || !strings.EqualFold(d.SHA256, digest) {
+			continue
+		}
+		if best.ID == "" || d.Platform == m.opts.Platform {
+			best = d
+		}
+	}
+	if best.ID == "" {
+		return Descriptor{}, ErrNoCompatibleRelease
+	}
+	return best, nil
+}
+
 func (m *Manager) Catalog(ctx context.Context) (Catalog, error) {
 	return FetchCatalog(ctx, m.opts.CatalogURL, m.opts.Client)
 }

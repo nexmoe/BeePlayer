@@ -196,6 +196,11 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 	return result, scanErr
 }
 
+// MediaFileID identifies the same origin whether it was browsed or scanned.
+func MediaFileID(source, name string) string {
+	return libraryID("file", source, name)
+}
+
 func libraryID(kind string, parts ...string) string {
 	return fmt.Sprintf("%s:%x", kind, sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
 }
@@ -303,7 +308,7 @@ func (s *Scanner) index(ctx context.Context, source string, entry vfs.Entry, old
 		}
 		file := old
 		if file.ID == "" {
-			file.ID = libraryID("file", source, entry.Path)
+			file.ID = MediaFileID(source, entry.Path)
 		}
 		file.ItemID, file.SourceID, file.Path, file.Size, file.ETag, file.ModTime = id, source, entry.Path, entry.Size, entry.ETag, entry.ModTime
 		file.scanAssets = assets

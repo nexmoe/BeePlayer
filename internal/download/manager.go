@@ -19,6 +19,8 @@ import (
 const (
 	StateQueued      = "queued"
 	StateRunning     = "running"
+	StatePaused      = "paused"
+	StateCancelled   = "cancelled"
 	StateCompleted   = "completed"
 	StateInterrupted = "interrupted"
 	StateFailed      = "failed"
@@ -31,6 +33,7 @@ type Options struct {
 	MaxConcurrent          int
 	GlobalBytesPerSecond   int64
 	ContinueDuringPlayback bool
+	PlaybackActive         bool
 }
 
 type EnqueueOptions struct {
@@ -38,6 +41,11 @@ type EnqueueOptions struct {
 	OriginFileID        string
 	BytesPerSecond      int64
 	AutoDeleteOnWatched bool
+}
+
+type activeDownload struct {
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 type Manager struct {
@@ -51,7 +59,9 @@ type Manager struct {
 	cancel    context.CancelFunc
 	wake      chan struct{}
 	mu        sync.Mutex
-	active    map[string]context.CancelFunc
+	active    map[string]*activeDownload
+	blocked   map[string]bool
+	control   sync.Mutex
 	playing   bool
 	work      sync.WaitGroup
 	closeOnce sync.Once
@@ -78,7 +88,7 @@ func NewManager(ctx context.Context, db *library.DB, providers *vfs.Registry, op
 	}
 	life, cancel := context.WithCancel(context.Background())
 	m := &Manager{db: db, providers: providers, opts: opts, root: root, directory: directory,
-		limiter: newLimiter(opts.GlobalBytesPerSecond), ctx: life, cancel: cancel, wake: make(chan struct{}, 1), active: make(map[string]context.CancelFunc)}
+		limiter: newLimiter(opts.GlobalBytesPerSecond), playing: opts.PlaybackActive, ctx: life, cancel: cancel, wake: make(chan struct{}, 1), active: make(map[string]*activeDownload), blocked: make(map[string]bool)}
 	if err := m.recoverQueue(ctx); err != nil {
 		cancel()
 		root.Close()
@@ -136,10 +146,28 @@ func (m *Manager) SetPlaybackActive(active bool) {
 	m.mu.Lock()
 	m.playing = active
 	if active && !m.opts.ContinueDuringPlayback {
-		for _, cancel := range m.active {
-			cancel()
+		for _, work := range m.active {
+			work.cancel()
 		}
 	}
+	m.mu.Unlock()
+	m.signal()
+}
+
+// SetLimits updates the queue's worker count and shared rate budget.
+func (m *Manager) SetLimits(concurrency int, bytesPerSecond int64) {
+	if concurrency <= 0 {
+		concurrency = 2
+	}
+	m.mu.Lock()
+	if m.opts.GlobalBytesPerSecond != bytesPerSecond {
+		m.limiter = newLimiter(bytesPerSecond)
+		m.opts.GlobalBytesPerSecond = bytesPerSecond
+		for _, work := range m.active {
+			work.cancel()
+		}
+	}
+	m.opts.MaxConcurrent = concurrency
 	m.mu.Unlock()
 	m.signal()
 }
@@ -157,16 +185,17 @@ func (m *Manager) schedule() {
 		case <-ticker.C:
 		case <-m.wake:
 		}
+		m.mu.Lock()
 		rows, err := m.db.ListDownloads(m.ctx)
 		if err != nil {
+			m.mu.Unlock()
 			continue
 		}
-		m.mu.Lock()
 		for _, task := range rows {
 			if m.ctx.Err() != nil || m.playing && !m.opts.ContinueDuringPlayback || len(m.active) >= m.opts.MaxConcurrent {
 				break
 			}
-			if task.State != StateQueued || m.active[task.ID] != nil {
+			if task.State != StateQueued || m.active[task.ID] != nil || m.blocked[task.ID] {
 				continue
 			}
 			p, ok := m.providers.Get(task.SourceID)
@@ -174,16 +203,19 @@ func (m *Manager) schedule() {
 				continue
 			}
 			worker, cancel := context.WithCancel(m.ctx)
-			m.active[task.ID] = cancel
+			active := &activeDownload{cancel: cancel, done: make(chan struct{})}
+			m.active[task.ID] = active
+			limiter := m.limiter
 			m.work.Go(func() {
 				defer func() {
 					cancel()
 					m.mu.Lock()
 					delete(m.active, task.ID)
+					close(active.done)
 					m.mu.Unlock()
 					m.signal()
 				}()
-				m.execute(worker, p, task)
+				m.execute(worker, p, task, limiter)
 			})
 		}
 		m.mu.Unlock()
@@ -192,6 +224,8 @@ func (m *Manager) schedule() {
 
 // Retry queues an interrupted download and preserves its verified checkpoint.
 func (m *Manager) Retry(ctx context.Context, id string) error {
+	m.control.Lock()
+	defer m.control.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.ctx.Err() != nil {

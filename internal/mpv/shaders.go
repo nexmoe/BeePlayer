@@ -69,3 +69,19 @@ func (c *Controller) SetGLSLShaders(paths []string) error {
 	}
 	return c.SetNode("options/glsl-shaders", values)
 }
+
+// ShaderStack returns the ordered list currently applied to mpv.
+func (c *Controller) ShaderStack() ([]string, error) {
+	node, err := c.GetNode("options/glsl-shaders")
+	if err != nil {
+		return nil, err
+	}
+	values, _ := node.([]any)
+	paths := make([]string, 0, len(values))
+	for _, value := range values {
+		if path, ok := value.(string); ok {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
+}

@@ -773,3 +773,45 @@ func TestMPVPreferenceMappings(t *testing.T) {
 		}
 	})
 }
+
+func TestHDRScopesTracksPreferencesAndPreservesShaderStack(t *testing.T) {
+	lib, err := mpv.LoadLibrary()
+	if err != nil {
+		t.Skipf("libmpv unavailable: %v", err)
+	}
+	cfg := preferenceTestStore(t)
+	core := NewCore(1, CoreDeps{Config: cfg, MPV: mpv.NewNativeController(lib), PreInitOptions: map[string]string{"ao": "null", "vo": "null"}})
+	t.Cleanup(core.Shutdown)
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+	const custom = "custom:shader.glsl"
+	if err := core.MPV.SetGLSLShaders([]string{custom}); err != nil {
+		t.Fatal(err)
+	}
+	setTestPreference(t, cfg, config.KeyHdrScopesEnabled, true)
+	first, err := core.MPV.ShaderStack()
+	if err != nil || len(first) != 2 || first[0] != custom {
+		t.Fatalf("shader stack after enabling scopes = %v, %v", first, err)
+	}
+	setTestPreference(t, cfg, config.KeyHdrScopesMode, "gamut")
+	gamut, err := core.MPV.ShaderStack()
+	if err != nil || len(gamut) != 2 || gamut[0] != custom || gamut[1] == first[1] {
+		t.Fatalf("shader stack after changing mode = %v, %v", gamut, err)
+	}
+	data, err := os.ReadFile(gamut[1])
+	if err != nil || !strings.Contains(string(data), "#define BEE_MODE 2") {
+		t.Fatalf("gamut shader did not apply: %v", err)
+	}
+	if _, err := os.Stat(first[1]); !os.IsNotExist(err) {
+		t.Fatalf("replaced shader still exists: %v", err)
+	}
+	setTestPreference(t, cfg, config.KeyHdrScopesEnabled, false)
+	got, err := core.MPV.ShaderStack()
+	if err != nil || !slices.Equal(got, []string{custom}) {
+		t.Fatalf("shader stack after disabling scopes = %v, %v", got, err)
+	}
+	if _, err := os.Stat(gamut[1]); !os.IsNotExist(err) {
+		t.Fatalf("disabled shader still exists: %v", err)
+	}
+}

@@ -42,6 +42,7 @@ type PluginPageState struct {
 	githubURL    *ui.Signal[string]
 	statusMsg    *ui.Signal[string]
 	errorMsg     *ui.Signal[string]
+	ext          *extmanPageState
 
 	fetchMu       sync.Mutex
 	storeLoaded   bool
@@ -68,6 +69,7 @@ func newPluginPageState(w *SettingsWindow) *PluginPageState {
 		statusMsg:    ui.NewSignal(""),
 		errorMsg:     ui.NewSignal(""),
 	}
+	ps.ext = newExtmanPageState(w)
 	ps.RefreshInstalled()
 	return ps
 }
@@ -381,6 +383,7 @@ func (w *SettingsWindow) buildPagePlugin() *Page {
 					).WithIcon("plugins"),
 				},
 			},
+			w.buildExtensionsSection(),
 			{
 				ID:        sectionID(PagePlugin, "Installed Grid"),
 				Frameless: true,

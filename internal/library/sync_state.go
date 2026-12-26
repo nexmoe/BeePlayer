@@ -107,12 +107,12 @@ func publicSourceConfig(raw string) json.RawMessage {
 	out := make(map[string]any)
 	for field, value := range config {
 		switch field {
-		case "bucket", "region", "prefix", "share", "root", "publicBaseURL", "public_base_url", "libraryId", "library_id", "providerId", "provider_id":
+		case "bucket", "region", "prefix", "share", "root", "publicBaseURL", "public_base_url", "libraryId", "library_id", "providerId", "provider_id", "port":
 			var text string
 			if json.Unmarshal(value, &text) == nil && publicEndpoint(text) {
 				out[field] = text
 			}
-		case "forcePathStyle", "force_path_style", "guest":
+		case "forcePathStyle", "force_path_style", "guest", "useTLS":
 			var enabled bool
 			if json.Unmarshal(value, &enabled) == nil {
 				out[field] = enabled

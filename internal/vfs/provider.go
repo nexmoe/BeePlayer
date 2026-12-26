@@ -100,6 +100,28 @@ func (r *Registry) Register(p Provider) error {
 	return nil
 }
 
+// Replace atomically swaps a configured source and returns its previous provider.
+func (r *Registry) Replace(p Provider) Provider {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.providers == nil {
+		r.providers = make(map[string]Provider)
+	}
+	old := r.providers[p.ID()]
+	r.providers[p.ID()] = p
+	return old
+}
+
+func (r *Registry) List() []Provider {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Provider, 0, len(r.providers))
+	for _, p := range r.providers {
+		out = append(out, p)
+	}
+	return out
+}
+
 func (r *Registry) Get(id string) (Provider, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

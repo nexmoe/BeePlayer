@@ -124,6 +124,8 @@ type MainWindow struct {
 	closed                  atomic.Bool
 	fadeCancel              func()
 	osdCancel               func()
+	hdrBadgeCancel          func()
+	hdrBadgeLastKey         string
 	singleClickCancel       func()
 	singleClickGen          uint64
 	recentSingleClickAction config.MouseClickAction
@@ -167,6 +169,9 @@ type MainWindow struct {
 	disableVolScrSig    *ui.Signal[bool]
 	blackOutMonSig      *ui.Signal[bool]
 	disableAnimSig      *ui.Signal[bool]
+	showHdrBadgeSig     *ui.Signal[bool]
+	hdrBadgeVisibleSig  *ui.Signal[bool]
+	hdrBadgeTextSig     *ui.Signal[string]
 
 	// Reactive UI interaction state
 	systemDarkSig             *ui.Signal[bool]
@@ -242,6 +247,9 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		disableVolScrSig:    ui.NewSignal(cfg.Bool(config.KeyDisableVolumeSliderScrolling)),
 		blackOutMonSig:      ui.NewSignal(cfg.Bool(config.KeyBlackOutMonitor)),
 		disableAnimSig:      ui.NewSignal(cfg.Bool(config.KeyDisableAnimations)),
+		showHdrBadgeSig:     ui.NewSignal(cfg.Bool(config.KeyShowHdrBadge)),
+		hdrBadgeVisibleSig:  ui.NewSignal(false),
+		hdrBadgeTextSig:     ui.NewSignal(""),
 
 		systemDarkSig:       ui.NewSignal(extras.IsDarkSystemTheme()),
 		isFullScreenSig:     ui.NewSignal(initialSnap.IsFullScreen),
@@ -760,6 +768,7 @@ func (w *MainWindow) cleanup() {
 	w.closeBlackoutWindows()
 	w.cancelControlsAutoHide()
 	w.cancelOSDFade()
+	w.cancelHDRBadgeFade()
 	w.cancelPendingSingleClick()
 	w.clearRecentSingleClick()
 	w.unbindSidebarCoordinator()
@@ -830,6 +839,7 @@ func (w *MainWindow) bindSubscriptions() {
 			w.postPlayerUpdate(func() {
 				previous := w.snapSig.Peek()
 				w.snapSig.Set(snap)
+				w.updateHDRBadgeForSnapshot(previous, snap)
 				if snap.State == model.StatePlaying && previous.State != model.StatePlaying {
 					w.scheduleControlsAutoHide()
 				}
@@ -908,6 +918,13 @@ func (w *MainWindow) bindSubscriptions() {
 	sub(config.KeyDisableVolumeSliderScrolling, func() { w.disableVolScrSig.Set(w.cfg.Bool(config.KeyDisableVolumeSliderScrolling)) })
 	sub(config.KeyBlackOutMonitor, func() { w.blackOutMonSig.Set(w.cfg.Bool(config.KeyBlackOutMonitor)) })
 	sub(config.KeyDisableAnimations, func() { w.disableAnimSig.Set(w.cfg.Bool(config.KeyDisableAnimations)) })
+	sub(config.KeyShowHdrBadge, func() {
+		show := w.cfg.Bool(config.KeyShowHdrBadge)
+		w.showHdrBadgeSig.Set(show)
+		if !show {
+			w.hideHDRBadge()
+		}
+	})
 }
 
 func (w *MainWindow) wireCoreHandlers() {
@@ -1230,6 +1247,7 @@ func (w *MainWindow) view() {
 	ui.OnCleanup(func() {
 		w.cancelControlsAutoHide()
 		w.cancelOSDFade()
+		w.cancelHDRBadgeFade()
 		w.cancelPendingSingleClick()
 		w.clearRecentSingleClick()
 		w.mu.Lock()
@@ -1245,6 +1263,7 @@ func (w *MainWindow) view() {
 		if w.controlsVisible.Peek() {
 			w.scheduleControlsAutoHide()
 		}
+		w.updateHDRBadgeForSnapshot(player.Snapshot{}, w.snapSig.Peek())
 	})
 
 	// Pause OSC auto-hide while any OSC popover is open, and resume when closed.
@@ -1521,6 +1540,9 @@ func (w *MainWindow) view() {
 										Palette:        w.palette,
 										TopInset:       func() float32 { return 18 },
 									})
+
+									// 4f. Transient top-right HDR / Dolby Vision format badge pill
+									w.renderHDRBadge(titleBar, headerDocked)
 								})
 
 							// Right-edge drop-reveal target inside Video Stage (when sidebar is closed)

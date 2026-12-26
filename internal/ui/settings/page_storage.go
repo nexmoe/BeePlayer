@@ -3,6 +3,8 @@ package settings
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -161,6 +163,95 @@ func (w *SettingsWindow) storageFolderRow(kind config.StorageFolderKind, titleKe
 	return it
 }
 
+func defaultDownloadDirectory() string {
+	if mygo.App.IsReady() {
+		if downloads, err := mygo.App.Path(mygo.PathDownloads); err == nil && downloads != "" {
+			return filepath.Join(downloads, "BeePlayer")
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, "Downloads", "BeePlayer")
+	}
+	return "~/Downloads/BeePlayer"
+}
+
+func (w *SettingsWindow) downloadFolderRow() *Item {
+	cfg := w.deps.Config
+	title := i18n.T("settings.storage.downloadDir")
+	desc := i18n.T("settings.storage.downloadDirDesc")
+	defaultDir := defaultDownloadDirectory()
+
+	it := CustomRow(title, desc, func(rc *renderCtx) {
+		sig := bindPref(cfg, config.KeyDownloadDir,
+			func() string { return cfg.String(config.KeyDownloadDir) },
+			func(v string) { _ = cfg.Set(config.KeyDownloadDir, strings.TrimSpace(v)) },
+		)
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			inp := ui.TextInput(sig).
+				Placeholder(defaultDir).
+				Label(i18n.Tf("settings.storage.folderPath", map[string]any{"folder": title})).
+				Style(s.Grow(1), s.MinWidth(0), kubaiInputStyle(rc.sc))
+
+			chooseBtn := ui.Button(i18n.T("common.choose")).
+				Label(i18n.Tf("settings.storage.chooseFolder", map[string]any{"folder": title})).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				OnClick(func() {
+					if !mygo.App.IsReady() {
+						return
+					}
+					go func() {
+						paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+							Parent:    w.Window(),
+							Title:     title,
+							Directory: true,
+						})
+						if err == nil && len(paths) > 0 && paths[0] != "" {
+							_ = cfg.Set(config.KeyDownloadDir, paths[0])
+						}
+					}()
+				})
+
+			openBtn := ui.Button(i18n.T("common.open")).
+				Label(i18n.Tf("settings.storage.openFolder", map[string]any{"folder": title})).
+				Tooltip(i18n.T("settings.storage.revealFolder")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				OnClick(func() {
+					dir := strings.TrimSpace(cfg.String(config.KeyDownloadDir))
+					if dir == "" {
+						dir = defaultDir
+					}
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						w.storageState.status.Set(storageFeedback{key: "settings.storage.createFailed", path: dir, detail: err.Error(), isErr: true})
+						return
+					}
+					if err := w.deps.Extras.OpenInFileManager(dir); err != nil {
+						w.storageState.status.Set(storageFeedback{key: "settings.storage.openFailed", path: dir, detail: err.Error(), isErr: true})
+						return
+					}
+					w.storageState.status.Set(storageFeedback{})
+				})
+
+			resetBtn := ui.Button(i18n.T("common.reset")).
+				Label(i18n.Tf("settings.storage.resetFolder", map[string]any{"folder": title})).
+				Tooltip(i18n.T("settings.storage.restoreFolder")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				OnClick(func() {
+					_ = cfg.Set(config.KeyDownloadDir, "")
+					w.storageState.status.Set(storageFeedback{})
+				})
+
+			if rc.disabled != nil {
+				inp.Disabled(rc.disabled)
+				chooseBtn.Disabled(rc.disabled)
+				openBtn.Disabled(rc.disabled)
+				resetBtn.Disabled(rc.disabled)
+			}
+		})
+	}, "download", "offline", "directory", "folder", "path").WithIcon("download")
+	it.PrefKey = config.KeyDownloadDir
+	return it
+}
+
 func (w *SettingsWindow) buildPageStorage() *Page {
 	cfg := w.deps.Config
 	st := w.storageState
@@ -316,6 +407,35 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 				},
 			},
 			{
+				ID:    sectionID(PageStorage, "Offline Downloads"),
+				Title: i18n.T("settings.storage.sec.offlineDownloads"),
+				Items: []*Item{
+					w.downloadFolderRow(),
+					IntRow(cfg, config.KeyDownloadConcurrency,
+						i18n.T("settings.storage.downloadConcurrency"),
+						i18n.T("settings.storage.downloadConcurrencyDesc"),
+						1, 6, "",
+						"download", "concurrent", "offline", "queue",
+					).WithIcon("layers"),
+					IntRow(cfg, config.KeyDownloadSpeedLimitKB,
+						i18n.T("settings.storage.downloadSpeedLimit"),
+						i18n.T("settings.storage.downloadSpeedLimitDesc"),
+						0, 1048576, "KB/s",
+						"download", "speed", "limit", "bandwidth", "throttle", "offline",
+					).WithIcon("gauge"),
+					SwitchRow(cfg, config.KeyDownloadPauseDuringPlayback,
+						i18n.T("settings.storage.downloadPausePlayback"),
+						i18n.T("settings.storage.downloadPausePlaybackDesc"),
+						"download", "pause", "playback", "offline",
+					).WithIcon("playpause-loop"),
+					SwitchRow(cfg, config.KeyDownloadDeleteOnWatched,
+						i18n.T("settings.storage.downloadDeleteWatched"),
+						i18n.T("settings.storage.downloadDeleteWatchedDesc"),
+						"download", "delete", "watched", "cleanup", "offline",
+					).WithIcon("trash"),
+				},
+			},
+			{
 				ID:    sectionID(PageStorage, "Clear Cache"),
 				Title: i18n.T("settings.utilities.sec.clearCache"),
 				Items: []*Item{
@@ -357,6 +477,30 @@ func (w *SettingsWindow) buildPageStorage() *Page {
 						},
 						"subtitle", "cache", "clear", "clear subtitle cache",
 					).WithIcon("subtitles"),
+					InlineRow(i18n.T("settings.storage.artworkCache"),
+						i18n.T("settings.storage.artworkCacheDesc"),
+						func(rc *renderCtx) {
+							ui.Badge(us.artworkCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
+							ui.Button(i18n.T("common.clear")).
+								Label(i18n.T("settings.storage.clearArtworkLabel")).
+								Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
+								OnClick(func() {
+									var err error
+									if w.deps.Library != nil && w.deps.Library.Artwork != nil {
+										err = w.deps.Library.Artwork.Clear()
+									} else if w.deps.ArtworkCacheDir != "" {
+										err = clearDirectoryContents(w.deps.ArtworkCacheDir)
+									}
+									if err != nil {
+										st.setMessage(i18n.Tf("settings.storage.artworkClearFailed", map[string]any{"err": err.Error()}), true)
+										return
+									}
+									us.RefreshStats()
+									st.setMessage(i18n.T("settings.storage.artworkCleared"), false)
+								})
+						},
+						"artwork", "poster", "cover", "cache", "clear", "library",
+					).WithIcon("appearance"),
 					InlineRow(i18n.T("settings.utilities.history"),
 						i18n.T("settings.utilities.historyDesc"),
 						func(rc *renderCtx) {

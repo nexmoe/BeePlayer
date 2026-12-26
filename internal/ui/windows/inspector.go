@@ -872,7 +872,7 @@ func (w *InspectorWindow) renderGeneralTab(topInset func() float32, bottomInset 
 
 	hasHero := func() bool {
 		sn := w.snap.Get()
-		return formatGeneralHeroSummary(sn) != "" || sn.SignalPeak > 1 || formatHeroDecoder(sn) != ""
+		return formatGeneralHeroSummary(sn) != "" || formatInspectorHDRPill(sn) != "" || formatHeroDecoder(sn) != ""
 	}
 	hasVF := func() bool { return formatVideoFilters(w.snap.Get()) != "" }
 
@@ -893,8 +893,10 @@ func (w *InspectorWindow) renderGeneralTab(topInset func() float32, bottomInset 
 						)
 					})
 
-					ui.Show(func() bool { return w.snap.Get().SignalPeak > 1 }, func() {
-						inspectorSoftPill("HDR", inspectorWarnBg, inspectorWarnText)
+					ui.Show(func() bool { return formatInspectorHDRPill(w.snap.Get()) != "" }, func() {
+						inspectorDynamicSoftPill(func() string {
+							return formatInspectorHDRPill(w.snap.Get())
+						}, inspectorWarnBg, inspectorWarnText)
 					})
 
 					ui.Show(func() bool { return formatHeroDecoder(w.snap.Get()) != "" }, func() {
@@ -1075,6 +1077,18 @@ func (w *InspectorWindow) renderGeneralTab(topInset func() float32, bottomInset 
 						return inspectorFPS(sn.FPS)
 					}
 					return inspectorFPS(sn.EstimatedFPS)
+				})
+
+				ui.Show(func() bool { return formatInspectorHDRFormat(w.snap.Get()) != "" }, func() {
+					inspectorKVRow(i18n.T("win.inspector.hdrFormat"), false, func() string {
+						return formatInspectorHDRFormat(w.snap.Get())
+					})
+				})
+
+				ui.Show(func() bool { return w.snap.Get().DoviProfile > 0 }, func() {
+					inspectorKVRow(i18n.T("win.inspector.dolbyVision"), false, func() string {
+						return formatInspectorDovi(w.snap.Get())
+					})
 				})
 
 				inspectorKVRow("Color Primaries", false, func() string {
@@ -1923,6 +1937,12 @@ func FormatInspectorReport(snap player.InspectorSnapshot, sys player.InspectorSy
 	} else {
 		writeKV(i18n.T("win.inspector.frameRate"), inspectorFPS(snap.EstimatedFPS))
 	}
+	if hdr := formatInspectorHDRFormat(snap); hdr != "" {
+		writeKV(i18n.T("win.inspector.hdrFormat"), hdr)
+	}
+	if dovi := formatInspectorDovi(snap); dovi != "" {
+		writeKV(i18n.T("win.inspector.dolbyVision"), dovi)
+	}
 	primaries := inspectorOrDash(snap.Primaries)
 	if snap.Primaries != "" && snap.SignalPeak > 1 {
 		primaries = i18n.Tf("win.inspector.report.hdrPeak", map[string]any{"primaries": snap.Primaries, "peak": fmt.Sprintf("%.2f", snap.SignalPeak)})
@@ -2711,6 +2731,65 @@ func formatVideoSizeInOut(sn player.InspectorSnapshot) string {
 	default:
 		return "—"
 	}
+}
+
+func formatInspectorHDRFormat(sn player.InspectorSnapshot) string {
+	if sn.DoviProfile > 0 {
+		if strings.TrimSpace(sn.HDRFormat) != "" {
+			return strings.TrimSpace(sn.HDRFormat)
+		}
+		return "Dolby Vision"
+	}
+	hdr := strings.TrimSpace(sn.HDRFormat)
+	if hdr == "" || strings.EqualFold(hdr, "SDR") {
+		return ""
+	}
+	switch strings.ToLower(hdr) {
+	case "pq", "smpte2084", "st2084":
+		return "HDR10 (PQ)"
+	default:
+		return hdr
+	}
+}
+
+func formatInspectorDovi(sn player.InspectorSnapshot) string {
+	if sn.DoviProfile <= 0 {
+		return ""
+	}
+	el := strings.ToUpper(strings.TrimSpace(sn.DoviEL))
+	if el != "" {
+		return fmt.Sprintf("Profile %d (%s)", sn.DoviProfile, el)
+	}
+	return fmt.Sprintf("Profile %d", sn.DoviProfile)
+}
+
+func formatInspectorHDRPill(sn player.InspectorSnapshot) string {
+	if sn.DoviProfile > 0 {
+		el := strings.ToUpper(strings.TrimSpace(sn.DoviEL))
+		if el == "FEL" || el == "MEL" {
+			return fmt.Sprintf("DV P%d %s", sn.DoviProfile, el)
+		}
+		return fmt.Sprintf("DV P%d", sn.DoviProfile)
+	}
+	hdr := strings.TrimSpace(sn.HDRFormat)
+	if hdr != "" && !strings.EqualFold(hdr, "SDR") {
+		switch strings.ToLower(hdr) {
+		case "dolby vision", "dv":
+			return "DV"
+		case "hdr10+", "hdr10plus":
+			return "HDR10+"
+		case "hdr10", "pq", "smpte2084", "st2084":
+			return "HDR10"
+		case "hlg", "arib-std-b67":
+			return "HLG"
+		default:
+			return hdr
+		}
+	}
+	if sn.SignalPeak > 1 || sn.VideoHDR {
+		return "HDR"
+	}
+	return ""
 }
 
 func formatVideoColorTransferMatrix(sn player.InspectorSnapshot) string {

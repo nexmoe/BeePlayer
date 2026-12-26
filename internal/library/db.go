@@ -348,6 +348,14 @@ func (d *DB) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, erro
 func (d *DB) DeleteEpisode(ctx context.Context, id string) error { return episodes.remove(ctx, d, id) }
 
 func (d *DB) PutMediaFile(ctx context.Context, v MediaFile) error { return files.put(ctx, d, v) }
+
+// RememberMediaFile gives an unscanned entry a progress key without
+// overwriting metadata if a scanner indexes it concurrently.
+func (d *DB) RememberMediaFile(ctx context.Context, v MediaFile) error {
+	_, err := d.db.Execute(ctx, files.insert()+" ON CONFLICT DO NOTHING", files.values(v)...)
+	return err
+}
+
 func (d *DB) GetMediaFile(ctx context.Context, id string) (MediaFile, error) {
 	return files.get(ctx, d, id)
 }
@@ -364,6 +372,10 @@ func (d *DB) FindMediaFile(ctx context.Context, sourceID, name string) (MediaFil
 func (d *DB) ListMediaFiles(ctx context.Context, sourceID string) ([]MediaFile, error) {
 	return files.list(ctx, d, "WHERE source_id=? ORDER BY path", sourceID)
 }
+func (d *DB) ListAllMediaFiles(ctx context.Context) ([]MediaFile, error) {
+	return files.list(ctx, d, "ORDER BY path,id")
+}
+
 func (d *DB) ListLocalCopies(ctx context.Context, originID string) ([]MediaFile, error) {
 	return files.list(ctx, d, "WHERE origin_file_id=? AND is_local_copy=1 ORDER BY id", originID)
 }

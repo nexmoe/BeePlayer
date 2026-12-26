@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/ui/menu"
+	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
 
 // Surface: file open, libmpv, history.json, welcome, history and application menu.
@@ -46,7 +47,8 @@ func TestRecentPlayback(t *testing.T) {
 		}
 		createViews := func(a *Application) (*ui.Tester, *ui.Tester, *menu.MenuController) {
 			a.initializeHistoryWindows("dev")
-			welcomeView := ui.NewTester(a.InitialWindow.View, 580, 350)
+			a.WelcomeWindow.SelectNav(welcome.NavRecents)
+			welcomeView := ui.NewTester(a.WelcomeWindow.View(), 1000, 600)
 			t.Cleanup(welcomeView.Close)
 			historyView := ui.NewTester(a.HistoryWindow.View, 620, 480)
 			t.Cleanup(historyView.Close)

@@ -126,6 +126,12 @@ func (c *Core) playbackBehaviorOptions(cfg *config.Store, options map[string]str
 }
 
 func (c *Core) saveResumePosition() {
+	c.history.mu.Lock()
+	tracked := c.history.tracked != nil
+	c.history.mu.Unlock()
+	if tracked {
+		return
+	}
 	cfg := c.deps.Config
 	snap := c.Info.Snapshot()
 	hasResumeDir := c.deps.PreInitOptions["watch-later-dir"] != "" || c.deps.PreInitOptions["watch-later-directory"] != "" ||

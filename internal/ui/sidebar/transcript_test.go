@@ -2,9 +2,14 @@ package sidebar
 
 import (
 	"context"
+	"errors"
 	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -597,4 +602,38 @@ We keep every episode on the laptop first so search stays instant and offline.
 	tt3.Frame()
 	tt3.Advance(300 * time.Millisecond)
 	savePNG("06_transcript_empty_zh.png", tt3)
+}
+
+func TestTranscriptGatewayLoopbackBounds(t *testing.T) {
+	const text = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nLoopback caption\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/captions.vtt":
+			io.WriteString(w, text)
+		case "/redirect.vtt":
+			http.Redirect(w, r, "/captions.vtt", http.StatusFound)
+		case "/large.vtt":
+			w.Header().Set("Content-Length", strconv.Itoa(maxTranscriptFileBytes+1))
+		default:
+			<-r.Context().Done()
+		}
+	}))
+	defer server.Close()
+	l := newTranscriptLoader(nil)
+	track := model.Track{ID: 1, External: true, Codec: "webvtt", ExternalFilename: server.URL + "/captions.vtt"}
+	got, err := l.load(t.Context(), "", track, nil, "utf-8", nil, false)
+	if err != nil || len(got) != 1 || got[0].Text != "Loopback caption" {
+		t.Fatalf("loopback transcript = %+v, %v", got, err)
+	}
+	blocked := []string{server.URL + "/redirect.vtt", server.URL + "/large.vtt", strings.Replace(server.URL, "127.0.0.1", "localhost", 1)}
+	for _, address := range blocked {
+		if _, err := LoadExternalTranscript(t.Context(), address, "utf-8"); err == nil {
+			t.Errorf("accepted transcript URL %s", address)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := LoadExternalTranscript(ctx, server.URL+"/slow.vtt", "utf-8"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slow transcript did not respect cancellation: %v", err)
+	}
 }

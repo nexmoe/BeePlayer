@@ -191,8 +191,9 @@ var renderColorOptions = []string{"icc-profile-auto", "tone-mapping", "target-pe
 var optionalMPVPreferences = []string{"tone-mapping-param", "sub-hdr-peak", "image-subs-hdr-peak", "ytdl", "ytdl-raw-options", "script-opts"}
 
 type playerMPVPreferences struct {
-	core *Core
-	cfg  *config.Store
+	hdrScopes hdrScopesState
+	core      *Core
+	cfg       *config.Store
 
 	mu           sync.Mutex
 	closed       bool
@@ -446,7 +447,11 @@ func expandPreferencePath(path string) string {
 func (p *playerMPVPreferences) ytdlSearchPath() string {
 	manager := subtitle.YTDLPManager{SearchPath: p.cfg.String(config.KeyYtdlSearchPath)}
 	if p.core.manager != nil && p.core.manager.Deps.YTDLP != nil {
-		manager.DataDir = p.core.manager.Deps.YTDLP.DataDir
+		shared := p.core.manager.Deps.YTDLP
+		manager.DataDir = shared.DataDir
+		if path := shared.ResolveManaged(); path != "" {
+			manager.SetManagedExecutable(path)
+		}
 	}
 	if executable := manager.Resolve(); executable != "" {
 		return strings.Join([]string{executable, "yt-dlp", "yt-dlp_x86", "youtube-dl"}, string(os.PathListSeparator))
@@ -506,7 +511,13 @@ func (c *Core) startMPVPreferences() {
 	for _, key := range slices.Compact(slices.Sorted(slices.Values(keys))) {
 		p.off = append(p.off, p.cfg.Subscribe(key, func(key config.Key, _ any) { p.sync(key) }))
 	}
+	for _, key := range []config.Key{config.KeyHdrScopesEnabled, config.KeyHdrScopesMode} {
+		p.off = append(p.off, p.cfg.Subscribe(key, func(config.Key, any) { c.syncHDRScopes() }))
+	}
 	p.sync("")
+	if p.cfg.Bool(config.KeyHdrScopesEnabled) {
+		c.syncHDRScopes()
+	}
 	p.observeRenderColorOptions()
 	c.bindPlaybackMemory()
 	c.MPV.AddHook(openPauseHook, "on_load", 0, func(done func()) {
@@ -525,6 +536,11 @@ func (c *Core) stopMPVPreferences() {
 	if p := c.mpvPrefs; p != nil {
 		p.mu.Lock()
 		p.closed = true
+		if p.hdrScopes.path != "" {
+			old := p.hdrScopes.path
+			_ = c.replaceHDRScopes(&p.hdrScopes, false, p.hdrScopes.options)
+			_ = os.Remove(old)
+		}
 		for _, off := range p.off {
 			off()
 		}
@@ -819,6 +835,17 @@ func (p *playerMPVPreferences) restoreAudioDevice(preferred string) error {
 		device = "auto"
 	}
 	return controller.SetString("audio-device", device)
+}
+
+// RefreshYTDLP picks up a newly activated resolver package on the next open.
+func (c *Core) RefreshYTDLP() {
+	if p := c.mpvPrefs; p != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if !p.closed {
+			_ = p.syncYTDLSearchPath(false)
+		}
+	}
 }
 
 func (p *playerMPVPreferences) syncYTDLSearchPath(reapply bool) error {

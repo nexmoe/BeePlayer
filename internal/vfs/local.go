@@ -122,3 +122,31 @@ func (l *Local) OpenRange(ctx context.Context, name string, offset, length int64
 	}
 	return fileRange(f, info.Size(), offset, length)
 }
+
+// PlaybackPath resolves a file inside the source for direct native playback.
+func (l *Local) PlaybackPath(ctx context.Context, name string) (string, error) {
+	info, err := l.Stat(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir {
+		return "", fs.ErrInvalid
+	}
+	_, native, err := localName(name)
+	if err != nil {
+		return "", err
+	}
+	root, err := filepath.EvalSymlinks(l.root.Name())
+	if err != nil {
+		return "", err
+	}
+	filename, err := filepath.EvalSymlinks(filepath.Join(root, native))
+	if err != nil {
+		return "", err
+	}
+	relative, err := filepath.Rel(root, filename)
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", fs.ErrPermission
+	}
+	return filename, nil
+}

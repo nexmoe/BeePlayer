@@ -1,7 +1,13 @@
 package settings
 
 import (
+	"context"
 	"fmt"
+	"github.com/nexmoe/BeePlayer/internal/download"
+	"github.com/nexmoe/BeePlayer/internal/extman"
+	"github.com/nexmoe/BeePlayer/internal/library"
+	syncpkg "github.com/nexmoe/BeePlayer/internal/sync"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 	"strings"
 	"sync"
 
@@ -48,6 +54,11 @@ func sidebarOuterPadLeft(tb ui.TitleBar) float32 {
 
 // SettingsDeps bundles all application services consumed by the 14 settings pages.
 type SettingsDeps struct {
+	ExtMan            *extman.Manager
+	Library           *library.Service
+	VFSRegistry       *vfs.Registry
+	Downloads         *download.Manager
+	CloudSync         *syncpkg.Service
 	Config            *config.Store
 	Secrets           *config.SecretsStore
 	History           *config.HistoryStore
@@ -58,20 +69,25 @@ type SettingsDeps struct {
 	Plugins           *plugin.Manager
 	PluginsDir        string
 	PluginStore       *plugin.StoreClient
-	ThumbCache        *ffmpeg.CacheManager
-	SubCacheDir       string
-	LogDir            string
-	Logger            *logger.Logger
-	Extras            platform.PlatformExtras
-	Players           *player.Manager
-	Actions           bui.AppActions
-	Version           string
-	Build             string
-	MPVVersion        string
-	FFmpegVersion     string
-	OnCheckForUpdates func()
-	OnKeybindsChanged func(profile string)
-	OnPluginsChanged  func()
+	ThumbCache          *ffmpeg.CacheManager
+	SubCacheDir         string
+	ArtworkCacheDir     string
+	LogDir              string
+	Logger              *logger.Logger
+	Extras              platform.PlatformExtras
+	Players             *player.Manager
+	Actions             bui.AppActions
+	Version             string
+	Build               string
+	MPVVersion          string
+	FFmpegVersion       string
+	OnCheckForUpdates   func()
+	OnPageSelected      func(string)
+	OnKeybindsChanged   func(profile string)
+	OnPluginsChanged    func()
+	OnTMDBKeyChanged    func()
+	OnCloudSync         func(context.Context) error
+	OnExtensionsChanged func()
 }
 
 // SettingsWindow manages BeePlayer's 14-page preferences window.
@@ -99,6 +115,20 @@ type SettingsWindow struct {
 	assocState     *AssociationsPageState
 	storageState   *StoragePageState
 	aboutState     *AboutPageState
+}
+
+// SetMediaServices supplies the lazily opened v0.2 services on the UI thread.
+func (w *SettingsWindow) SetMediaServices(extensions *extman.Manager, lib *library.Service, sources *vfs.Registry, downloads *download.Manager, cloud *syncpkg.Service) {
+	w.deps.ExtMan, w.deps.Library, w.deps.VFSRegistry, w.deps.Downloads, w.deps.CloudSync = extensions, lib, sources, downloads, cloud
+	if w.utilitiesState != nil {
+		w.utilitiesState.RefreshStats()
+	}
+	if w.networkState != nil {
+		w.networkState.RefreshSyncSources()
+	}
+	if w.pluginState != nil {
+		w.pluginState.RefreshExtensions()
+	}
 }
 
 // New constructs a SettingsWindow with all 14 settings pages and full-text search index.
@@ -287,13 +317,25 @@ func (w *SettingsWindow) SelectPage(pageID string) {
 	}
 	_, pagesByID, _ := w.ensurePagesLocale()
 	if _, ok := pagesByID[pageID]; ok {
-		if pageID == PageStorage {
+		w.setSelectedPage(pageID)
+		switch pageID {
+		case PageStorage:
 			w.utilitiesState.RefreshStats()
+		case PageNetwork:
+			w.networkState.RefreshSyncSources()
+		case PagePlugin:
+			w.pluginState.RefreshExtensions()
 		}
-		w.selectedPage.Set(pageID)
 		w.selectedSec.Set("")
 		w.highlightKey.Set("")
 	}
+}
+
+func (w *SettingsWindow) setSelectedPage(id string) {
+	if w.deps.OnPageSelected != nil {
+		w.deps.OnPageSelected(id)
+	}
+	w.selectedPage.Set(id)
 }
 
 // KeyBindings returns the keybinding page controller for testing and integration.
@@ -307,6 +349,9 @@ func (w *SettingsWindow) Associations() *AssociationsPageState { return w.assocS
 
 // Storage returns the storage page controller for testing and integration.
 func (w *SettingsWindow) Storage() *StoragePageState { return w.storageState }
+
+// Network returns the network page controller for testing and integration.
+func (w *SettingsWindow) Network() *NetworkPageState { return w.networkState }
 
 // About returns the about page controller for testing and integration.
 func (w *SettingsWindow) About() *AboutPageState { return w.aboutState }
@@ -463,10 +508,15 @@ func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() stud
 		Title:    page.Title,
 		Selected: func() bool { return w.selectedPage.Get() == page.ID },
 		OnClick: func() {
-			if page.ID == PageStorage {
+			w.setSelectedPage(page.ID)
+			switch page.ID {
+			case PageStorage:
 				w.utilitiesState.RefreshStats()
+			case PageNetwork:
+				w.networkState.RefreshSyncSources()
+			case PagePlugin:
+				w.pluginState.RefreshExtensions()
 			}
-			w.selectedPage.Set(page.ID)
 			w.selectedSec.Set("")
 			w.highlightKey.Set("")
 			w.searchQuery.Set("")
@@ -653,7 +703,7 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 				}
 				e := entry
 				ui.ButtonBase().Label(e.Title+" — "+e.PageTitle).OnClick(func() {
-					w.selectedPage.Set(e.PageID)
+					w.setSelectedPage(e.PageID)
 					if e.SectionID != "" {
 						w.selectedSec.Set(e.SectionID)
 					} else {

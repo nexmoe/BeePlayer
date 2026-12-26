@@ -265,37 +265,41 @@ type MediaDetail struct {
 // SourceConfig holds editable configuration fields for adding or updating a source.
 // Secret fields are passed through to the SourceBrowserProvider for secure storage.
 type SourceConfig struct {
-	Name string
+	Name string `json:"name,omitempty"`
 	Kind SourceKind
 
 	// Local folder
-	LocalPath string
+	LocalPath string `json:"localPath,omitempty"`
 
 	// Cloudflare R2 / AWS S3 / MinIO
-	Endpoint        string
-	Region          string // defaults to "auto" for Cloudflare R2 / S3
-	Bucket          string
-	Prefix          string
-	ForcePathStyle  bool
-	AccessKeyID     string
-	SecretAccessKey string
-	PublicBaseURL   string
+	Endpoint        string `json:"endpoint,omitempty"`
+	Region          string // defaults to "auto" for Cloudflare R2 / S3 `json:"region,omitempty"`
+	Bucket          string `json:"bucket,omitempty"`
+	Prefix          string `json:"prefix,omitempty"`
+	ForcePathStyle  bool   `json:"forcePathStyle,omitempty"`
+	AccessKeyID     string `json:",omitempty"`
+	SecretAccessKey string `json:",omitempty"`
+	SessionToken    string `json:",omitempty"`
+	PublicBaseURL   string `json:"publicBaseURL,omitempty"`
 
 	// SMB / NFS / SFTP / FTP
-	Host           string
-	Port           string
-	Share          string
-	ExportPath     string
-	Username       string
-	Password       string
-	PrivateKeyPath string
-	Guest          bool
-	UseTLS         bool
+	Host           string `json:"host,omitempty"`
+	Port           string `json:"port,omitempty"`
+	Share          string `json:"share,omitempty"`
+	ExportPath     string `json:"root,omitempty"`
+	Username       string `json:",omitempty"`
+	Password       string `json:",omitempty"`
+	PrivateKeyPath string `json:",omitempty"`
+	KnownHostsPath string `json:"knownHostsPath,omitempty"`
+	Passphrase     string `json:",omitempty"`
+	Guest          bool   `json:"guest,omitempty"`
+	UseTLS         bool   `json:"useTLS,omitempty"`
 
 	// WebDAV / Jellyfin / Emby / Plex
-	URL    string
-	APIKey string
-	Token  string
+	URL    string `json:"url,omitempty"`
+	APIKey string `json:",omitempty"`
+	Token  string `json:",omitempty"`
+	UserID string `json:"userID,omitempty"`
 }
 
 // SourceItem represents a configured media or file source shown in the sidebar.
@@ -418,6 +422,11 @@ type WelcomeActions struct {
 	ChooseFolder       func() (string, bool)
 }
 
+type DetailSection struct {
+	ID, Title string
+	LoadHTML  func(context.Context) ([]byte, error)
+}
+
 // WelcomeDeps bundles all optional and required dependencies for WelcomeWindow.
 type WelcomeDeps struct {
 	Config     *config.Store
@@ -429,9 +438,10 @@ type WelcomeDeps struct {
 	Sources   SourceBrowserProvider
 	Downloads DownloadProvider
 
-	Actions    WelcomeActions
-	AppActions beeui.AppActions
-	Version    string
+	DetailSections func(*MediaDetail) []DetailSection
+	Actions        WelcomeActions
+	AppActions     beeui.AppActions
+	Version        string
 
 	// Optional hooks for loading local history video frames or library poster/backdrop artwork.
 	PosterLoader  func(ctx context.Context, entry model.HistoryEntry) (model.Thumbnail, bool)

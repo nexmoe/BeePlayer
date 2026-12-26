@@ -368,6 +368,12 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				})
 			}
 
+			if w.deps.DetailSections != nil {
+				for _, section := range w.deps.DetailSections(det) {
+					w.renderPluginDetail(viewCtx, section, colors)
+				}
+			}
+
 			// Stills Gallery
 			if len(det.Stills) > 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
@@ -434,7 +440,7 @@ func (w *WelcomeWindow) renderEpisodeRow(det *MediaDetail, ep Episode, colors fu
 		}),
 	).Children(func() {
 		ui.ButtonBase().
-			Label(epCode + " " + ep.Title).
+			Label(epCode+" "+ep.Title).
 			OnClick(func() {
 				if ep.PlayURL != "" {
 					w.playURL(ep.PlayURL)

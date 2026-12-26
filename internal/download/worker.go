@@ -50,12 +50,12 @@ func stagePaths(id string) (string, string, error) {
 	return stage, stage + ".json", nil
 }
 
-func (m *Manager) execute(ctx context.Context, p vfs.Provider, task library.Download) {
+func (m *Manager) execute(ctx context.Context, p vfs.Provider, task library.Download, limiter *tokenBucket) {
 	task.State, task.Error = StateRunning, ""
 	if err := m.db.PutDownload(ctx, task); err != nil {
 		return
 	}
-	err := m.download(ctx, p, &task)
+	err := m.download(ctx, p, &task, limiter)
 	if err == nil {
 		return
 	}
@@ -102,7 +102,7 @@ func (m *Manager) savePartial(filename string, v partial) error {
 	return m.root.Rename(temp, filename)
 }
 
-func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Download) error {
+func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Download, shared *tokenBucket) error {
 	final, err := m.relative(task.LocalPath)
 	if err != nil {
 		return err
@@ -183,7 +183,7 @@ func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Do
 		return err
 	}
 	if rec.Size < 0 || rec.DoneBytes < rec.Size {
-		err = m.transfer(ctx, p, task, f, &rec, func() error {
+		err = m.transfer(ctx, p, task, f, &rec, shared, func() error {
 			if err := checkpoint(); err != nil {
 				return err
 			}
@@ -308,7 +308,7 @@ func (m *Manager) complete(ctx context.Context, task *library.Download, final, s
 
 func copyID(id string) string { return "offline:" + id }
 
-func (m *Manager) transfer(ctx context.Context, p vfs.Provider, task *library.Download, f *os.File, rec *partial, checkpoint func() error) (err error) {
+func (m *Manager) transfer(ctx context.Context, p vfs.Provider, task *library.Download, f *os.File, rec *partial, shared *tokenBucket, checkpoint func() error) (err error) {
 	stream, size, err := p.OpenRange(vfs.WithExpectedETag(ctx, rec.ETag), task.RemotePath, rec.DoneBytes, -1)
 	if err != nil {
 		return err
@@ -322,7 +322,7 @@ func (m *Manager) transfer(ctx context.Context, p vfs.Provider, task *library.Do
 	}
 	perTask := newLimiter(task.SpeedLimit)
 	bufferSize := 32 << 10
-	for _, limiter := range []*tokenBucket{m.limiter, perTask} {
+	for _, limiter := range []*tokenBucket{shared, perTask} {
 		if limiter != nil {
 			bufferSize = min(bufferSize, limiter.burst)
 		}
@@ -339,7 +339,7 @@ func (m *Manager) transfer(ctx context.Context, p vfs.Provider, task *library.Do
 			want = int(min(int64(want), rec.Size-rec.DoneBytes))
 		}
 		n, readErr := stream.Read(buf[:want])
-		for _, limiter := range []*tokenBucket{perTask, m.limiter} {
+		for _, limiter := range []*tokenBucket{perTask, shared} {
 			if limiter != nil && n > 0 {
 				if err := limiter.take(ctx, n); err != nil {
 					return err

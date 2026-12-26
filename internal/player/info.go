@@ -73,6 +73,7 @@ type Snapshot struct {
 
 // PlaybackInfo serializes updates and delivers callbacks without holding its lock.
 type PlaybackInfo struct {
+	onStateChange  func() // bound before a core is published
 	mu             sync.RWMutex
 	state          Snapshot
 	pendingSeek    *optimisticSeek
@@ -206,6 +207,12 @@ func (p *PlaybackInfo) Snapshot() Snapshot {
 	return cloneSnapshot(p.state)
 }
 
+func (p *PlaybackInfo) State() model.PlayerState {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.state.State
+}
+
 func (p *PlaybackInfo) currentMediaMetrics() (url string, dur float64) {
 	p.mu.RLock()
 	url = p.state.CurrentURL
@@ -280,6 +287,7 @@ func (p *PlaybackInfo) update(fn func(*Snapshot)) func() {
 	}
 	next.Remaining = math.Max(0, next.Duration-next.Position)
 	next.ThumbnailsProgress = math.Max(0, math.Min(1, next.ThumbnailsProgress))
+	changed := p.state.State != next.State
 	p.state = cloneSnapshot(next)
 	callbacks := make([]func(), 0, len(p.listeners))
 	for _, f := range p.listeners {
@@ -287,6 +295,9 @@ func (p *PlaybackInfo) update(fn func(*Snapshot)) func() {
 	}
 	p.mu.Unlock()
 	return func() {
+		if changed && p.onStateChange != nil {
+			p.onStateChange()
+		}
 		for _, f := range callbacks {
 			f()
 		}

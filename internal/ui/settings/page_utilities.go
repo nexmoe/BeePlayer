@@ -15,24 +15,26 @@ import (
 
 // UtilitiesPageState tracks live cache sizes, CLI status, and utility feedback.
 type UtilitiesPageState struct {
-	w            *SettingsWindow
-	thumbCacheMB *ui.Signal[string]
-	subCacheMB   *ui.Signal[string]
-	cliPath      *ui.Signal[string]
-	cliStatus    *ui.Signal[string]
-	statusMsg    *ui.Signal[string]
-	statusIsErr  *ui.Signal[bool]
+	w              *SettingsWindow
+	thumbCacheMB   *ui.Signal[string]
+	subCacheMB     *ui.Signal[string]
+	artworkCacheMB *ui.Signal[string]
+	cliPath        *ui.Signal[string]
+	cliStatus      *ui.Signal[string]
+	statusMsg      *ui.Signal[string]
+	statusIsErr    *ui.Signal[bool]
 }
 
 func newUtilitiesPageState(w *SettingsWindow) *UtilitiesPageState {
 	us := &UtilitiesPageState{
-		w:            w,
-		thumbCacheMB: ui.NewSignal("0.00 MB"),
-		subCacheMB:   ui.NewSignal("0.00 MB"),
-		cliPath:      ui.NewSignal(""),
-		cliStatus:    ui.NewSignal(i18n.T("settings.utilities.cliNotInPath")),
-		statusMsg:    ui.NewSignal(""),
-		statusIsErr:  ui.NewSignal(false),
+		w:              w,
+		thumbCacheMB:   ui.NewSignal("0.00 MB"),
+		subCacheMB:     ui.NewSignal("0.00 MB"),
+		artworkCacheMB: ui.NewSignal("0.00 MB"),
+		cliPath:        ui.NewSignal(""),
+		cliStatus:      ui.NewSignal(i18n.T("settings.utilities.cliNotInPath")),
+		statusMsg:      ui.NewSignal(""),
+		statusIsErr:    ui.NewSignal(false),
 	}
 	us.RefreshStats()
 	return us
@@ -52,6 +54,15 @@ func (us *UtilitiesPageState) RefreshStats() {
 	}
 	if us.w.deps.SubCacheDir != "" {
 		us.subCacheMB.Set(formatMB(dirSizeBytes(us.w.deps.SubCacheDir)))
+	}
+	if us.w.deps.Library != nil && us.w.deps.Library.Artwork != nil {
+		if n, err := us.w.deps.Library.Artwork.SizeBytes(); err == nil {
+			us.artworkCacheMB.Set(formatMB(n))
+		}
+	} else if us.w.deps.ArtworkCacheDir != "" {
+		us.artworkCacheMB.Set(formatMB(dirSizeBytes(us.w.deps.ArtworkCacheDir)))
+	} else {
+		us.artworkCacheMB.Set("0.00 MB")
 	}
 	if path, err := exec.LookPath("beeplayer-cli"); err == nil {
 		us.cliPath.Set(path)

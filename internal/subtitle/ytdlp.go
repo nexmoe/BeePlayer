@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/netutil"
@@ -48,11 +49,24 @@ type YTDLPManager struct {
 	Client          *http.Client
 	ManagedByPlugin bool
 
-	installMu sync.Mutex
+	installMu         sync.Mutex
+	managedExecutable atomic.Pointer[string]
 }
 
 func ShouldUseBuiltinYTDL(prefEnabled, hasYTDLPlugin bool) bool {
 	return prefEnabled && !hasYTDLPlugin
+}
+
+// SetManagedExecutable selects the currently active extension package.
+func (m *YTDLPManager) SetManagedExecutable(path string) {
+	m.managedExecutable.Store(&path)
+}
+
+func (m *YTDLPManager) ResolveManaged() string {
+	if path := m.managedExecutable.Load(); path != nil {
+		return executablePath(*path)
+	}
+	return ""
 }
 
 // Resolve finds an executable without running it or contacting the network.
@@ -74,6 +88,9 @@ func (m *YTDLPManager) Resolve() string {
 		if path := executablePath(candidate); path != "" {
 			return path
 		}
+	}
+	if path := m.ResolveManaged(); path != "" {
+		return path
 	}
 	if m.DataDir != "" {
 		if path := executablePath(filepath.Join(m.DataDir, name)); path != "" {

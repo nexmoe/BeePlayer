@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 	"html"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -750,5 +753,100 @@ func (a *Application) sessionByLabel(label string) *PlayerSession {
 			return s
 		}
 	}
+	return nil
+}
+
+type scraperHost struct{ app *Application }
+
+func (h scraperHost) RegisterProvider(p library.ScraperProvider) error {
+	return h.app.media.scrapers.RegisterProvider(p)
+}
+
+func (h scraperHost) UnregisterProvider(id string) error {
+	return h.app.media.scrapers.UnregisterProvider(id)
+}
+
+type sourceHost struct{ app *Application }
+
+func (h sourceHost) Register(p vfs.Provider) error {
+	m := &h.app.media
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return fs.ErrClosed
+	}
+	err := m.sources.Register(p)
+	downloads := h.app.Downloads
+	m.mu.Unlock()
+	if err == nil {
+		if downloads != nil {
+			downloads.Wake()
+		}
+		m.changes.notify()
+	}
+	return err
+}
+
+func (h sourceHost) Remove(id string) vfs.Provider {
+	p := h.app.media.sources.Remove(id)
+	h.app.media.changes.notify()
+	return p
+}
+
+type danmakuHost struct{ app *Application }
+
+func (h danmakuHost) RegisterProvider(p plugin.DanmakuProvider) error {
+	m := &h.app.media
+	m.pluginMu.Lock()
+	defer m.pluginMu.Unlock()
+	if m.danmaku == nil {
+		m.danmaku = make(map[string]plugin.DanmakuProvider)
+	}
+	if _, found := m.danmaku[p.ID]; found {
+		return fs.ErrExist
+	}
+	m.danmaku[p.ID] = p
+	return nil
+}
+
+func (h danmakuHost) UnregisterProvider(id string) error {
+	m := &h.app.media
+	m.pluginMu.Lock()
+	delete(m.danmaku, id)
+	m.pluginMu.Unlock()
+	return nil
+}
+
+// DanmakuProviders exposes registered match/fetch callbacks to playback surfaces.
+func (a *Application) DanmakuProviders() []plugin.DanmakuProvider {
+	a.media.pluginMu.RLock()
+	defer a.media.pluginMu.RUnlock()
+	return slices.Collect(maps.Values(a.media.danmaku))
+}
+
+type detailHost struct{ app *Application }
+
+func (h detailHost) RegisterDetailSection(section plugin.DetailSection) error {
+	m := &h.app.media
+	m.pluginMu.Lock()
+	if m.details == nil {
+		m.details = make(map[string]plugin.DetailSection)
+	}
+	if _, found := m.details[section.ID]; found {
+		m.pluginMu.Unlock()
+		return fs.ErrExist
+	}
+	m.details[section.ID] = section
+	m.pluginMu.Unlock()
+	m.changes.notify()
+	return nil
+}
+
+func (h detailHost) UnregisterDetailSection(id string) error {
+	m := &h.app.media
+	m.pluginMu.Lock()
+	delete(m.details, id)
+	m.pluginMu.Unlock()
+	m.changes.notify()
 	return nil
 }

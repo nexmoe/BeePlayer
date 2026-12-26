@@ -71,3 +71,6 @@ func (s *SecretsStore) Delete(key string) error {
 	delete(s.memory, key)
 	return nil
 }
+
+// TMDBAPIKeySecret is the keychain entry used by the built-in scraper.
+const TMDBAPIKeySecret = "tmdb.api-key"

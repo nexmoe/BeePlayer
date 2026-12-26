@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,12 @@ const (
 	maxTranscriptFileBytes = 16 << 20
 	maxTranscriptCacheSize = 32
 )
+
+var transcriptHTTPClient = &http.Client{
+	Timeout:       8 * time.Second,
+	Transport:     &http.Transport{DisableKeepAlives: true, ResponseHeaderTimeout: 5 * time.Second},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 type transcriptCacheKey struct {
 	mediaURL         string
@@ -49,7 +56,7 @@ func newTranscriptLoader(ff *ffmpeg.Controller) *transcriptLoader {
 	return &transcriptLoader{
 		ff:     ff,
 		cache:  make(map[transcriptCacheKey]transcriptCacheEntry),
-		client: &http.Client{Timeout: 15 * time.Second},
+		client: transcriptHTTPClient,
 	}
 }
 
@@ -161,43 +168,50 @@ func (l *transcriptLoader) loadUncached(
 	return subtitle.ParseTranscript(data, ".vtt", "utf-8", preferredLangs...)
 }
 
-func (l *transcriptLoader) loadExternalFile(
-	ctx context.Context,
-	rawPath string,
-	codepage string,
-	preferredLangs []string,
-) ([]subtitle.Cue, error) {
-	if strings.HasPrefix(strings.ToLower(rawPath), "http://") || strings.HasPrefix(strings.ToLower(rawPath), "https://") {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawPath, nil)
+func (l *transcriptLoader) loadExternalFile(ctx context.Context, rawPath, codepage string, preferredLangs []string) ([]subtitle.Cue, error) {
+	return loadExternalTranscript(ctx, l.client, rawPath, codepage, preferredLangs)
+}
+
+// LoadExternalTranscript parses a local text subtitle or a VFS loopback
+// subtitle using the same loader as the Transcript sidebar.
+func LoadExternalTranscript(ctx context.Context, filename, codepage string, languages ...string) ([]subtitle.Cue, error) {
+	return loadExternalTranscript(ctx, transcriptHTTPClient, filename, codepage, languages)
+}
+
+func loadExternalTranscript(ctx context.Context, client *http.Client, rawPath string, codepage string, preferredLangs []string) ([]subtitle.Cue, error) {
+	lower := strings.ToLower(rawPath)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		u, err := url.Parse(rawPath)
+		if err != nil {
+			return nil, fmt.Errorf("invalid subtitle URL")
+		}
+		port, portErr := strconv.ParseUint(u.Port(), 10, 16)
+		if u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil ||
+			u.Fragment != "" || portErr != nil || port == 0 {
+			return nil, fmt.Errorf("subtitle URL must use an IPv4 loopback HTTP port")
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := l.client.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("fetch subtitle: HTTP %d", resp.StatusCode)
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxTranscriptFileBytes+1))
-		if err != nil {
-			return nil, err
-		}
-		if len(data) > maxTranscriptFileBytes {
+		if resp.ContentLength > maxTranscriptFileBytes {
 			return nil, fmt.Errorf("subtitle file exceeds size limit")
 		}
-		name := rawPath
-		if u, parseErr := url.Parse(rawPath); parseErr == nil {
-			name = u.Path
-		}
-		return subtitle.ParseTranscript(data, name, codepage, preferredLangs...)
+		return parseExternalTranscript(resp.Body, u.Path, codepage, preferredLangs)
 	}
 
 	local := rawPath
-	if strings.HasPrefix(strings.ToLower(rawPath), "file://") {
+	if strings.HasPrefix(lower, "file://") {
 		if u, err := url.Parse(rawPath); err == nil && u.Path != "" {
-			local = u.Path
+			local = filepath.FromSlash(u.Path)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -207,14 +221,26 @@ func (l *transcriptLoader) loadExternalFile(
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > maxTranscriptFileBytes {
-		return nil, fmt.Errorf("subtitle file exceeds size limit")
+	if !info.Mode().IsRegular() || info.Size() > maxTranscriptFileBytes {
+		return nil, fmt.Errorf("subtitle must be a regular file within the size limit")
 	}
-	data, err := os.ReadFile(local)
+	file, err := os.Open(local)
 	if err != nil {
 		return nil, err
 	}
-	return subtitle.ParseTranscript(data, filepath.Base(local), codepage, preferredLangs...)
+	defer file.Close()
+	return parseExternalTranscript(file, filepath.Base(local), codepage, preferredLangs)
+}
+
+func parseExternalTranscript(reader io.Reader, filename string, codepage string, preferredLangs []string) ([]subtitle.Cue, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, maxTranscriptFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxTranscriptFileBytes {
+		return nil, fmt.Errorf("subtitle file exceeds size limit")
+	}
+	return subtitle.ParseTranscript(data, filename, codepage, preferredLangs...)
 }
 
 func embeddedSubtitleSelector(track model.Track, subTracks []model.Track) string {

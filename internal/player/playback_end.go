@@ -69,7 +69,7 @@ func (c *Core) bindPlaybackEnd() {
 	c.endFileHook.Store(id)
 }
 
-func (c *Core) handlePlaybackEnd(e mpv.Event) {
+func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool) {
 	c.loadedMediaMu.Lock()
 	media := c.loadedMedia
 	c.loadedMedia = loadedMedia{}
@@ -101,7 +101,7 @@ func (c *Core) handlePlaybackEnd(e mpv.Event) {
 			c.Info.EmitOSD(model.OSDMessage{Type: model.OSDCustom, Text: message})
 		}
 	case endFileEOF:
-		if cfg.Bool(config.KeyTrashFileOnFinish) && e.PlaylistEntryID != 0 && e.PlaylistEntryID == media.entryID {
+		if !offline && cfg.Bool(config.KeyTrashFileOnFinish) && e.PlaylistEntryID != 0 && e.PlaylistEntryID == media.entryID {
 			c.trashFinishedMedia(media)
 		}
 		if !cfg.Bool(config.KeyPlaylistAutoPlayNext) {

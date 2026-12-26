@@ -17,6 +17,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/miniplayer"
 	"github.com/nexmoe/BeePlayer/internal/ui/settings"
 	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
+	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/ui/windows"
 )
 
@@ -90,12 +91,28 @@ func (a *Application) openRecent(location string) {
 }
 
 func (a *Application) initializeHistoryWindows(version string) {
-	a.InitialWindow = windows.NewInitialWindow(a.Config, a.History, a.Actions, version)
-	a.InitialWindow.SetThumbnailProvider(a.FFmpeg, a.ThumbnailCache)
-	a.InitialWindow.OnOpenFiles = func(paths []string) { a.openFiles(paths, false) }
-	a.InitialWindow.OnOpenURL = a.openRecent
+	a.WelcomeWindow = a.newWelcomeWindow(version)
 	a.HistoryWindow = windows.NewHistoryWindow(a.History, a.Config)
 	a.HistoryWindow.OnPlayURL = a.openRecent
+}
+
+func (a *Application) showWelcome() {
+	if a.WelcomeWindow == nil {
+		return
+	}
+	mediaWarning("open media platform", a.ensureMediaPlatform())
+	a.WelcomeWindow.Show()
+}
+
+func (a *Application) prepareSettingsPage(page string) {
+	switch page {
+	case "library", "sources", "downloads", "sync", "cloud-sync", "extensions", settings.PageStorage, settings.PageNetwork, settings.PageUtilities, settings.PagePlugin:
+		if err := a.ensureMediaPlatform(); err != nil {
+			mediaWarning("open media settings", err)
+		} else {
+			a.SettingsWindow.SetMediaServices(a.ExtMan, a.Library, a.VFSRegistry, a.Downloads, a.CloudSync)
+		}
+	}
 }
 
 func (a *Application) showSubtitleCandidates(c *player.Core, candidates []subtitle.Candidate) {
@@ -123,7 +140,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	a.Players.Deps.PrepareSubtitleProvider = a.prepareSubtitleProvider
 	a.Players.Deps.OnAutomaticSubtitles = a.showAutomaticSubtitleResults
 	a.Actions = beeui.AppActions{}
-	a.Actions.OpenInitialWindow = func() { a.InitialWindow.Show() }
+	a.Actions.OpenInitialWindow = a.showWelcome
 	a.Actions.OpenFileDialog = func(newWindow bool) {
 		dir := config.ConfiguredStorageFolder(a.Config, config.StorageDefaultOpen)
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
@@ -138,6 +155,8 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		a.OpenURLWindow.OnOpenURL = func(raw string, enqueue bool) {
 			c := a.Players.ActiveOrNewForMenuAction(newWindow)
 			if enqueue && len(c.Info.Snapshot().Playlist) > 0 {
+				a.prepareOnlinePlayback([]string{raw})
+				c.RefreshYTDLP()
 				_ = c.AppendToPlaylist(raw)
 			} else {
 				_, _ = a.openRequest(ipc.OpenRequest{Files: []string{raw}})
@@ -159,7 +178,10 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		a.AudioFilterWindow.Show()
 	}
 	// Playback History is integrated inline inside the Welcome Window's Recent pane.
-	a.Actions.OpenHistoryWindow = func() { a.InitialWindow.Show() }
+	a.Actions.OpenHistoryWindow = func() {
+		a.showWelcome()
+		a.WelcomeWindow.SelectNav(welcome.NavRecents)
+	}
 	a.Actions.OpenLogWindow = func() { a.LogWindow.Show() }
 	a.Actions.OpenAboutWindow = func() { a.AboutWindow.Show() }
 	a.Actions.OpenGuideWindow = func() { a.GuideWindow.Show() }
@@ -281,7 +303,11 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		Actions:           a.Actions,
 		Version:           version,
 		Build:             build,
-		OnCheckForUpdates: updates.CheckForUpdates,
+		OnCheckForUpdates:   updates.CheckForUpdates,
+		OnPageSelected:      a.prepareSettingsPage,
+		OnTMDBKeyChanged:    a.reloadTMDB,
+		OnCloudSync:         a.SyncCloud,
+		OnExtensionsChanged: func() { _ = a.RefreshExtensions() },
 	})
 	a.Menu = menu.New(menu.MenuDeps{
 		Manager:           a.Players,
@@ -313,9 +339,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 				s.Main.ToggleOnTop()
 			}
 		},
-		OnOpenSettingsPage: func(pageID string) {
-			a.SettingsWindow.Open(pageID)
-		},
+		OnOpenSettingsPage: a.Actions.OpenSettingsWindow,
 	})
 	a.menuOff = a.Menu.BindLifecycle()
 	a.Players.OnCoreCreated(func(c *player.Core) {

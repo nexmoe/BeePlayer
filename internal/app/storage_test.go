@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/apptest"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
@@ -29,7 +30,7 @@ func TestStorageDesktop(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestStorageDesktop$", "-test.v")
 		home := t.TempDir()
-		cmd.Env = append(os.Environ(), storageDesktopTest+"=1", "HOME="+home, "APPDATA="+home, "USERPROFILE="+home, "XDG_CONFIG_HOME="+home)
+		cmd.Env = append(os.Environ(), storageDesktopTest+"=1", "APPDATA="+home, "USERPROFILE="+home, "XDG_CONFIG_HOME="+home)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("fake desktop: %v\n%s", err, out)
 		}
@@ -40,6 +41,8 @@ func TestStorageDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.Secrets = config.NewMemorySecretsStore()
+	setStoragePreference(t, a.Config, config.KeyDownloadDir, t.TempDir())
 	t.Cleanup(func() { _ = a.Shutdown() })
 	mygo.RunOnMain(func() { a.initializeWindows("test", "test") })
 
@@ -52,13 +55,13 @@ func TestStorageDesktop(t *testing.T) {
 			apptest.Reset()
 			setStoragePreference(t, a.Config, config.KeyActionAfterLaunch, oldAction)
 			mygo.RunOnMain(a.activate)
-			if wins := apptest.Windows(); len(wins) != 1 || wins[0].Title() != "Welcome to BeePlayer" || !wins[0].IsVisible() {
+			if wins := apptest.Windows(); len(wins) != 1 || wins[0].Title() != i18n.T("welcome.windowTitle") || !wins[0].IsVisible() {
 				t.Fatalf("stored launch action %s did not show the Welcome Window: %v", oldAction, wins)
 			}
 			if dialogs := apptest.Dialogs(); len(dialogs) != 0 {
 				t.Fatalf("stored launch action %s opened a dialog: %v", oldAction, dialogs)
 			}
-			mygo.RunOnMain(a.InitialWindow.Close)
+			mygo.RunOnMain(a.WelcomeWindow.Close)
 		}
 	})
 	t.Run("a player window takes precedence", func(t *testing.T) {
@@ -69,7 +72,7 @@ func TestStorageDesktop(t *testing.T) {
 			session.Mini.Show().Hide()
 			a.activate()
 		})
-		if a.InitialWindow.IsOpen() {
+		if a.WelcomeWindow.IsOpen() {
 			t.Fatal("activation opened Welcome while a player window was open")
 		}
 		mygo.RunOnMain(func() {
@@ -77,10 +80,10 @@ func TestStorageDesktop(t *testing.T) {
 			session.Core.Shutdown()
 			a.activate()
 		})
-		if !a.InitialWindow.IsOpen() {
+		if !a.WelcomeWindow.IsOpen() {
 			t.Fatal("activation did not reopen Welcome after the player window closed")
 		}
-		mygo.RunOnMain(a.InitialWindow.Close)
+		mygo.RunOnMain(a.WelcomeWindow.Close)
 	})
 	t.Run("dialogs follow folder changes", func(t *testing.T) {
 		apptest.Reset()
