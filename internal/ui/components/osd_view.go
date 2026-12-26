@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -36,6 +37,13 @@ type OSDProps struct {
 	OnRevealFile   func(path string)
 	OnDeleteFile   func(path string)
 	OnDismiss      func()
+
+	// Optional PluginUI slot integration for main.osd augment & exclusive replace with fallback.
+	PluginRegistry *pluginui.SlotRegistry
+	SDUIStore      *pluginui.SDUISurfaceStore
+	OnPluginAction func(pluginui.ActionEvent)
+	PluginRevision func() uint64
+	EvalContext    func() map[string]any
 }
 
 // ScreenshotOSDProps configures the ScreenshotOSDView accessory card.
@@ -435,173 +443,286 @@ func OSDView(props OSDProps) {
 	}
 
 	ui.Show(getVisible, func() {
-		isInteractive := func() bool {
-			msg := getMsg()
-			return msg.Type == model.OSDScreenshot && msg.ScreenshotPath != ""
+		renderBuiltinOSD := func(augments []pluginui.SlotMutation) {
+			isInteractive := func() bool {
+				msg := getMsg()
+				return msg.Type == model.OSDScreenshot && msg.ScreenshotPath != ""
+			}
+
+			card := ui.Column().
+				Label("OSD Toast").
+				IgnoreInput(func() bool { return !isInteractive() }).
+				Style(osdCardAnim).
+				Style(s.Dynamic(func() s.Attr {
+					pos := getPos()
+					topInset := getTopInset()
+					compact := OSDIsCompact(getMsg()) && len(augments) == 0
+
+					radius := osdCardRadius
+					padV, padH := float32(9), float32(13)
+					gap := float32(6)
+					if compact {
+						radius = osdPillRadius
+						padV, padH = 7, 13
+						gap = 7
+					}
+
+					attrs := []s.Attr{
+						s.Position(s.Absolute),
+						s.Padding(padV, padH),
+						s.Radius(radius),
+						s.MinWidth(0),
+						s.MaxWidth(340),
+						s.BorderWidth(1),
+						s.BorderColor(osdRimColor),
+						s.Shadow(osdShadow),
+						s.Gap(gap),
+					}
+					switch pos {
+					case OSDTopRight:
+						attrs = append(attrs, s.Top(topInset), s.Right(16))
+					case OSDBottomLeft:
+						attrs = append(attrs, s.Bottom(24), s.Left(16))
+					case OSDBottomRight:
+						attrs = append(attrs, s.Bottom(24), s.Right(16))
+					default:
+						attrs = append(attrs, s.Top(topInset), s.Left(16))
+					}
+					return s.Of(attrs...)
+				})).
+				MaterialFunc(func() ui.Material {
+					if resolveLiquidGlass(props.UseLiquidGlass) {
+						return glass.Glass{
+							Style:   glass.Regular,
+							Tint:    osdGlassTint,
+							Clarity: 0.10,
+						}
+					}
+					return glass.Blur{Radius: 20}
+				})
+
+			card.Draw(func(p *ui.Painter, r ui.Rect) {
+				if r.W <= 0 || r.H <= 0 {
+					return
+				}
+				compact := ui.Untrack(func() bool { return OSDIsCompact(getMsg()) && len(augments) == 0 })
+				rad := osdCardRadius
+				if compact {
+					rad = min(r.W, r.H) / 2
+				}
+				bg := osdFallbackBg
+				if ui.Untrack(func() bool { return resolveLiquidGlass(props.UseLiquidGlass) }) {
+					bg = osdGlassTint
+				}
+				p.Fill(r, bg, rad)
+			})
+
+			ui.Effect(func() {
+				_ = OSDIsCompact(getMsg())
+				_ = resolveLiquidGlass(props.UseLiquidGlass)
+				card.Repaint()
+			})
+
+			card.Children(func() {
+				// Icon + Primary Title
+				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(7))).Children(func() {
+					ui.Icon(func() *ui.SVG {
+						return theme.Icon(OSDIconName(getMsg().Type))
+					}).Style(s.Dynamic(func() s.Attr {
+						isz := max(14, min(24, getTextSize()*1.08))
+						return s.Of(
+							s.Width(isz),
+							s.Height(isz),
+							s.TextColor(osdIconColor),
+							s.NoShrink(true),
+						)
+					}))
+
+					ui.Text(func() string {
+						return OSDDisplayTitle(getMsg())
+					}).Style(s.Dynamic(func() s.Attr {
+						return s.Of(
+							s.FontSize(getTextSize()),
+							s.FontWeight(s.Semibold),
+							s.FontFeatures("tnum"),
+							s.TextColor(osdTextPrimary),
+							s.SingleLine(true),
+						)
+					}))
+				})
+
+				// Secondary detail text
+				ui.Show(func() bool { return getMsg().Detail != "" }, func() {
+					ui.Text(func() string { return getMsg().Detail }).Style(s.Dynamic(func() s.Attr {
+						sz := max(11, min(16, getTextSize()*0.84))
+						return s.Of(
+							s.FontSize(sz),
+							s.FontFeatures("tnum"),
+							s.TextColor(osdTextSecondary),
+							s.SingleLine(true),
+						)
+					}))
+				})
+
+				// Slim cinema progress bar when HasProgress is true
+				ui.Show(func() bool { return getMsg().HasProgress }, func() {
+					var bar ui.Element
+					bar = ui.Box().
+						Label("OSD Progress Bar").
+						Style(s.Of(s.Width(s.Fill), s.MinWidth(160), s.Height(osdProgressH), s.MarginTop(2))).
+						Draw(func(p *ui.Painter, r ui.Rect) {
+							if r.W <= 0 || r.H <= 0 {
+								return
+							}
+							prog := ui.Untrack(func() float64 { return getMsg().Progress })
+							prog = max(0, min(1, prog))
+							rad := r.H / 2
+							p.Fill(r, osdProgressTrack, rad)
+							if prog > 0 {
+								fillW := max(r.H, r.W*float32(prog))
+								if fillW > r.W {
+									fillW = r.W
+								}
+								p.Fill(ui.Rect{X: r.X, Y: r.Y, W: fillW, H: r.H}, osdProgressFill, rad)
+							}
+						})
+					ui.Effect(func() {
+						_ = getMsg().Progress
+						bar.Repaint()
+					})
+				})
+
+				// Plugin augmentations on main.osd
+				if len(augments) > 0 {
+					ui.Row().Label("OSD Plugin Augments").Style(s.Of(s.Align(s.Center), s.Gap(6), s.Wrap(true))).Children(func() {
+						for _, aug := range augments {
+							if aug.Surface.Mode == pluginui.SurfaceModeSDUI && props.SDUIStore != nil {
+								sid := aug.Surface.SurfaceID
+								if sid == "" {
+									sid = aug.ID
+								}
+								if surf, ok := props.SDUIStore.Get(aug.PluginID, sid); ok {
+									pluginui.RenderSDUI(surf, pluginui.RenderContext{
+										VisualStyle:   pluginui.SurfaceStyleCinema,
+										CinemaPalette: props.Palette,
+										OnAction:      props.OnPluginAction,
+									})
+									continue
+								}
+							}
+							badgeText := aug.Surface.Badge
+							if badgeText == "" {
+								badgeText = aug.Surface.Title
+							}
+							if badgeText != "" {
+								ui.Box().Style(s.Of(
+									s.Padding(2, 7),
+									s.Radius(999),
+									s.Background(s.RGBA(255, 255, 255, 0.14)),
+								)).Children(func() {
+									ui.Text(badgeText).Style(s.Of(
+										s.FontSize(10.5),
+										s.FontWeight(s.Medium),
+										s.TextColor(osdTextPrimary),
+										s.SingleLine(true),
+									))
+								})
+							}
+						}
+					})
+				}
+
+				// Screenshot preview accessory
+				ui.Show(func() bool {
+					msg := getMsg()
+					return msg.Type == model.OSDScreenshot && (len(msg.ScreenshotRGBA) > 0 || msg.ScreenshotPath != "")
+				}, func() {
+					ui.Dynamic(func() {
+						msg := getMsg()
+						ScreenshotOSDView(ScreenshotOSDProps{
+							Path:         msg.ScreenshotPath,
+							RGBA:         msg.ScreenshotRGBA,
+							Width:        msg.ScreenshotW,
+							Height:       msg.ScreenshotH,
+							Palette:      props.Palette,
+							OnRevealFile: props.OnRevealFile,
+							OnDeleteFile: props.OnDeleteFile,
+							OnDismiss:    props.OnDismiss,
+						})
+					})
+				})
+			})
 		}
 
-		card := ui.Column().
-			Label("OSD Toast").
-			IgnoreInput(func() bool { return !isInteractive() }).
-			Style(osdCardAnim).
-			Style(s.Dynamic(func() s.Attr {
-				pos := getPos()
-				topInset := getTopInset()
-				compact := OSDIsCompact(getMsg())
+		if props.PluginRegistry == nil {
+			renderBuiltinOSD(nil)
+			return
+		}
 
-				radius := osdCardRadius
-				padV, padH := float32(9), float32(13)
-				gap := float32(6)
-				if compact {
-					radius = osdPillRadius
-					padV, padH = 7, 13
-					gap = 7
+		faultRev := ui.NewSignal(0)
+		ctx := ui.Current()
+		ui.Dynamic(func() {
+			if props.PluginRevision != nil {
+				_ = props.PluginRevision()
+			}
+			_ = faultRev.Get()
+			var evalCtx map[string]any
+			if props.EvalContext != nil {
+				evalCtx = props.EvalContext()
+			}
+			resolved := props.PluginRegistry.ResolveSlot(pluginui.SlotMainOSD, nil, evalCtx)
+			if resolved.ReplacedBy != nil && props.SDUIStore != nil {
+				rep := *resolved.ReplacedBy
+				surfID := rep.Surface.SurfaceID
+				if surfID == "" {
+					surfID = rep.ID
 				}
-
-				attrs := []s.Attr{
-					s.Position(s.Absolute),
-					s.Padding(padV, padH),
-					s.Radius(radius),
-					s.MinWidth(0),
-					s.MaxWidth(340),
-					s.BorderWidth(1),
-					s.BorderColor(osdRimColor),
-					s.Shadow(osdShadow),
-					s.Gap(gap),
-				}
-				switch pos {
-				case OSDTopRight:
-					attrs = append(attrs, s.Top(topInset), s.Right(16))
-				case OSDBottomLeft:
-					attrs = append(attrs, s.Bottom(24), s.Left(16))
-				case OSDBottomRight:
-					attrs = append(attrs, s.Bottom(24), s.Right(16))
-				default:
-					attrs = append(attrs, s.Top(topInset), s.Left(16))
-				}
-				return s.Of(attrs...)
-			})).
-			MaterialFunc(func() ui.Material {
-				if resolveLiquidGlass(props.UseLiquidGlass) {
-					return glass.Glass{
-						Style:   glass.Regular,
-						Tint:    osdGlassTint,
-						Clarity: 0.10,
+				if surf, ok := props.SDUIStore.Get(rep.PluginID, surfID); ok {
+					_ = surf.VersionSignal().Get()
+					tree := surf.Tree()
+					if tree != nil && surf.Snapshot().LastError == "" {
+						failed := false
+						rctx := pluginui.RenderContext{
+							VisualStyle:   pluginui.SurfaceStyleCinema,
+							CinemaPalette: props.Palette,
+							OnAction:      props.OnPluginAction,
+							OnError: func(err error, _, _ string) {
+								failed = true
+								surf.RecordError(err)
+								if ctx != nil {
+									ctx.Post(func() { faultRev.Update(func(v int) int { return v + 1 }) })
+								}
+							},
+						}
+						ui.Box().
+							Label("Plugin OSD Surface").
+							Style(s.Dynamic(func() s.Attr {
+								pos := getPos()
+								topInset := getTopInset()
+								attrs := []s.Attr{s.Position(s.Absolute), s.MaxWidth(360)}
+								switch pos {
+								case OSDTopRight:
+									attrs = append(attrs, s.Top(topInset), s.Right(16))
+								case OSDBottomLeft:
+									attrs = append(attrs, s.Bottom(24), s.Left(16))
+								case OSDBottomRight:
+									attrs = append(attrs, s.Bottom(24), s.Right(16))
+								default:
+									attrs = append(attrs, s.Top(topInset), s.Left(16))
+								}
+								return s.Of(attrs...)
+							})).
+							Children(func() {
+								pluginui.RenderSDUINode(surf.PluginID, surf.SurfaceID, tree, rctx)
+							})
+						if failed {
+							renderBuiltinOSD(resolved.SlotAugments)
+						}
+						return
 					}
 				}
-				return glass.Blur{Radius: 20}
-			})
-
-		card.Draw(func(p *ui.Painter, r ui.Rect) {
-			if r.W <= 0 || r.H <= 0 {
-				return
 			}
-			compact := ui.Untrack(func() bool { return OSDIsCompact(getMsg()) })
-			rad := osdCardRadius
-			if compact {
-				rad = min(r.W, r.H) / 2
-			}
-			bg := osdFallbackBg
-			if ui.Untrack(func() bool { return resolveLiquidGlass(props.UseLiquidGlass) }) {
-				bg = osdGlassTint
-			}
-			p.Fill(r, bg, rad)
-		})
-
-		ui.Effect(func() {
-			_ = OSDIsCompact(getMsg())
-			_ = resolveLiquidGlass(props.UseLiquidGlass)
-			card.Repaint()
-		})
-
-		card.Children(func() {
-			// Icon + Primary Title
-			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(7))).Children(func() {
-				ui.Icon(func() *ui.SVG {
-					return theme.Icon(OSDIconName(getMsg().Type))
-				}).Style(s.Dynamic(func() s.Attr {
-					isz := max(14, min(24, getTextSize()*1.08))
-					return s.Of(
-						s.Width(isz),
-						s.Height(isz),
-						s.TextColor(osdIconColor),
-						s.NoShrink(true),
-					)
-				}))
-
-				ui.Text(func() string {
-					return OSDDisplayTitle(getMsg())
-				}).Style(s.Dynamic(func() s.Attr {
-					return s.Of(
-						s.FontSize(getTextSize()),
-						s.FontWeight(s.Semibold),
-						s.FontFeatures("tnum"),
-						s.TextColor(osdTextPrimary),
-						s.SingleLine(true),
-					)
-				}))
-			})
-
-			// Secondary detail text
-			ui.Show(func() bool { return getMsg().Detail != "" }, func() {
-				ui.Text(func() string { return getMsg().Detail }).Style(s.Dynamic(func() s.Attr {
-					sz := max(11, min(16, getTextSize()*0.84))
-					return s.Of(
-						s.FontSize(sz),
-						s.FontFeatures("tnum"),
-						s.TextColor(osdTextSecondary),
-						s.SingleLine(true),
-					)
-				}))
-			})
-
-			// Slim cinema progress bar when HasProgress is true
-			ui.Show(func() bool { return getMsg().HasProgress }, func() {
-				var bar ui.Element
-				bar = ui.Box().
-					Label("OSD Progress Bar").
-					Style(s.Of(s.Width(s.Fill), s.MinWidth(160), s.Height(osdProgressH), s.MarginTop(2))).
-					Draw(func(p *ui.Painter, r ui.Rect) {
-						if r.W <= 0 || r.H <= 0 {
-							return
-						}
-						prog := ui.Untrack(func() float64 { return getMsg().Progress })
-						prog = max(0, min(1, prog))
-						rad := r.H / 2
-						p.Fill(r, osdProgressTrack, rad)
-						if prog > 0 {
-							fillW := max(r.H, r.W*float32(prog))
-							if fillW > r.W {
-								fillW = r.W
-							}
-							p.Fill(ui.Rect{X: r.X, Y: r.Y, W: fillW, H: r.H}, osdProgressFill, rad)
-						}
-					})
-				ui.Effect(func() {
-					_ = getMsg().Progress
-					bar.Repaint()
-				})
-			})
-
-			// Screenshot preview accessory
-			ui.Show(func() bool {
-				msg := getMsg()
-				return msg.Type == model.OSDScreenshot && (len(msg.ScreenshotRGBA) > 0 || msg.ScreenshotPath != "")
-			}, func() {
-				ui.Dynamic(func() {
-					msg := getMsg()
-					ScreenshotOSDView(ScreenshotOSDProps{
-						Path:         msg.ScreenshotPath,
-						RGBA:         msg.ScreenshotRGBA,
-						Width:        msg.ScreenshotW,
-						Height:       msg.ScreenshotH,
-						Palette:      props.Palette,
-						OnRevealFile: props.OnRevealFile,
-						OnDeleteFile: props.OnDeleteFile,
-						OnDismiss:    props.OnDismiss,
-					})
-				})
-			})
+			renderBuiltinOSD(resolved.SlotAugments)
 		})
 	})
 }

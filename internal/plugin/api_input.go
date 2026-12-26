@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/MoeForge/moejs"
@@ -83,6 +84,7 @@ func normalizeKey(code string) string {
 	}
 	return strings.Join(append(out, key), "+")
 }
+
 func (i *PluginInstance) inputAPI() map[string]any {
 	api := map[string]any{"PRIORITY_LOW": 100, "PRIORITY_NORMAL": 150, "PRIORITY_HIGH": 200, "MOUSE": "*mouse", "RIGHT_MOUSE": "*rightMouse", "OTHER_MOUSE": "*otherMouse"}
 	api["normalizeKeyCode"] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
@@ -189,7 +191,12 @@ func (i *PluginInstance) callInput(callback moejs.Value, args []any) (bool, erro
 	}) {
 		return false, errors.New("plugin closed")
 	}
+	timer := time.NewTimer(50 * time.Millisecond)
+	defer timer.Stop()
 	select {
+	case <-timer.C:
+		i.diagnose(DiagRecord{Level: "warn", Source: "input", Code: WARN_SLOW_INPUT_HANDLER, Msg: "Input handler exceeded 50 ms"})
+		return false, nil
 	case v := <-done:
 		return v.handled, v.err
 	case <-i.closed:

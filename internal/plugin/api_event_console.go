@@ -18,14 +18,31 @@ type LogEntry struct {
 func (i *PluginInstance) Logs() []LogEntry {
 	i.logMu.Lock()
 	defer i.logMu.Unlock()
-	return append([]LogEntry(nil), i.logs...)
+	out := make([]LogEntry, 0, len(i.logs))
+	out = append(out, i.logs[i.logNext:]...)
+	return append(out, i.logs[:i.logNext]...)
 }
+
 func (i *PluginInstance) log(level, msg string) {
-	e := LogEntry{Time: time.Now(), Level: level, Message: msg}
+	r, ok := i.diagnose(DiagRecord{Level: level, Source: "js.console", Msg: msg})
+	if !ok {
+		return
+	}
+	i.publishLegacy(r, level)
+}
+
+func (i *PluginInstance) publishLegacy(r DiagRecord, level string) {
+	msg := r.Msg
+	if r.Code == LOG_RATE_LIMITED {
+		level = r.Level
+	}
+	e := LogEntry{Time: r.TS, Level: level, Message: msg}
 	i.logMu.Lock()
-	i.logs = append(i.logs, e)
-	if len(i.logs) > 1000 {
-		i.logs = append([]LogEntry(nil), i.logs[len(i.logs)-1000:]...)
+	if len(i.logs) < 1000 {
+		i.logs = append(i.logs, e)
+	} else {
+		i.logs[i.logNext] = e
+		i.logNext = (i.logNext + 1) % len(i.logs)
 	}
 	subscribers := make([]func(LogEntry), 0, len(i.logSubscribers))
 	for _, fn := range i.logSubscribers {
@@ -44,9 +61,10 @@ func (i *PluginInstance) log(level, msg string) {
 	}
 	logger.Default().Log(logger.MakeSubsystem("plugin."+i.opts.Manifest.Identifier, ""), l, msg)
 }
+
 func (i *PluginInstance) consoleAPI() map[string]any {
 	m := map[string]any{}
-	for _, level := range []string{"log", "warn", "error"} {
+	for _, level := range []string{"trace", "debug", "info", "log", "warn", "error"} {
 		level := level
 		m[level] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			parts := make([]string, len(args))
@@ -59,6 +77,7 @@ func (i *PluginInstance) consoleAPI() map[string]any {
 	}
 	return m
 }
+
 func (i *PluginInstance) eventAPI() map[string]any {
 	return map[string]any{
 		"on": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {

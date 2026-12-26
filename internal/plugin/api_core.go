@@ -67,7 +67,7 @@ func (i *PluginInstance) coreAPI() map[string]any {
 			mpv, _ = p.GetString("mpv-version")
 		}
 		// BeePlayer does not advertise an IINA build number.
-		return i.rt.FromGo(map[string]any{"iina": "", "build": "0", "mpv": mpv})
+		return i.rt.FromGo(map[string]any{"iina": "", "build": "0", "mpv": mpv, "beeplayer": i.opts.BeePlayerVersion, "apiVersion": BeePlayerAPIVersionV2})
 	})
 	bind("open", func(a []any) (any, error) {
 		s := str(a, 0)

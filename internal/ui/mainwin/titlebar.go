@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -274,7 +275,7 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 					return s.Of(attrs...)
 				})).
 				Children(func() {
-					// Leading slot: subtle app menu button on Windows/Linux.
+					// Leading slot: OS traffic lights (Protected Chrome, never hideable) + subtle app menu button on Windows/Linux + main.titlebar.leading plugin items.
 					if w.goos != "darwin" {
 						cinemaTitlebarButton("menu", i18n.T("osc.titlebar.appMenu"), i18n.T("osc.titlebar.menu"), nil, func() {
 							if w.actions.ShowAppContextMenu != nil {
@@ -282,9 +283,30 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 							}
 						})
 					}
+					ui.Dynamic(func() {
+						_ = w.pluginUISig.Get()
+						_ = w.pluginRegRev.Get()
+						reg, _, _, _ := w.pluginDeps()
+						if reg == nil {
+							return
+						}
+						builtins := []pluginui.BuiltinItem{
+							{
+								ID:        "windowControls",
+								AnchorID:  pluginui.AnchorMainTitlebarWindowControls,
+								Protected: true,
+							},
+						}
+						resolved := reg.ResolveSlot(pluginui.SlotMainTitlebarLeading, builtins, w.pluginEvalContext())
+						for _, it := range resolved.Items {
+							if !it.IsBuiltin() && it.Mutation != nil {
+								w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarLeading, *it.Mutation)
+							}
+						}
+					})
 
 					// Left-aligned title filling the safe horizontal band between platform window controls
-					// and leading/trailing header buttons across the full window width.
+					// and leading/trailing header buttons across the full window width, plus main.titlebar.title augments/items.
 					ui.Row().
 						PassThrough(true).
 						Style(s.Of(
@@ -295,6 +317,7 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 							s.Height(s.Fill),
 							s.Align(s.Center),
 							s.Justify(s.Start),
+							s.Gap(6),
 							s.Overflow(s.Clip),
 						)).
 						Children(func() {
@@ -312,12 +335,36 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
 									s.SingleLine(true),
 								))
+
+							ui.Dynamic(func() {
+								_ = w.pluginUISig.Get()
+								_ = w.pluginRegRev.Get()
+								reg, _, _, _ := w.pluginDeps()
+								if reg == nil {
+									return
+								}
+								builtins := []pluginui.BuiltinItem{
+									{ID: "title", AnchorID: pluginui.AnchorMainTitlebarTitle},
+								}
+								resolved := reg.ResolveSlot(pluginui.SlotMainTitlebarTitle, builtins, w.pluginEvalContext())
+								for _, it := range resolved.Items {
+									if it.IsBuiltin() {
+										for _, aug := range it.Augments {
+											w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTitle, aug)
+										}
+									} else if it.Mutation != nil {
+										w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTitle, *it.Mutation)
+									}
+								}
+								for _, aug := range resolved.SlotAugments {
+									w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTitle, aug)
+								}
+							})
 						})
 
 					// Trailing action cluster anchored at the far top-right of the full-width header:
-					// [Float on Top (fixed-width hover/pinned slot)] [Screenshot] [Picture in Picture]
-					// Placing the optional Pin slot to the left keeps Screenshot and PiP flush at the
-					// far right edge with zero layout jitter when Pin toggles or header is hovered.
+					// Supports main.titlebar.trailing (insert/augment/hide) anchored around
+					// builtin:main.titlebar.pin, builtin:main.titlebar.screenshot, builtin:main.titlebar.pip.
 					ui.Row().
 						PassThrough(true).
 						Style(s.Of(
@@ -328,38 +375,80 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 							s.Gap(titlebarActionGap),
 						)).
 						Children(func() {
-							ui.Box().
-								PassThrough(true).
-								Style(s.Of(
-									s.NoShrink(true),
-									s.Width(titlebarButtonSize),
-									s.Height(titlebarButtonSize),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-								)).
-								Children(func() {
-									ui.Show(func() bool {
-										return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
-									}, func() {
-										cinemaTitlebarButton("pin", i18n.T("osc.titlebar.floatOnTop"), i18n.T("osc.titlebar.floatOnTop"), w.isOnTopSig.Get, w.ToggleOnTop)
+							renderBuiltinPin := func() {
+								ui.Box().
+									PassThrough(true).
+									Style(s.Of(
+										s.NoShrink(true),
+										s.Width(titlebarButtonSize),
+										s.Height(titlebarButtonSize),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+									)).
+									Children(func() {
+										ui.Show(func() bool {
+											return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
+										}, func() {
+											cinemaTitlebarButton("pin", i18n.T("osc.titlebar.floatOnTop"), i18n.T("osc.titlebar.floatOnTop"), w.isOnTopSig.Get, w.ToggleOnTop)
+										})
 									})
-								})
+							}
+							renderBuiltinScreenshot := func() {
+								cinemaTitlebarButton(
+									"screenshot",
+									i18n.T("enum.toolBarButton.screenshot"),
+									i18n.T("enum.toolBarButton.screenshot"),
+									nil,
+									w.takeScreenshot,
+								)
+							}
+							renderBuiltinPIP := func() {
+								cinemaTitlebarButton(
+									"cinema-pip",
+									i18n.T("osc.pip"),
+									i18n.T("osc.pip"),
+									func() bool { return w.pipStatusSig.Get() == platform.PIPInPIP },
+									w.TogglePIP,
+								)
+							}
 
-							cinemaTitlebarButton(
-								"screenshot",
-								i18n.T("enum.toolBarButton.screenshot"),
-								i18n.T("enum.toolBarButton.screenshot"),
-								nil,
-								w.takeScreenshot,
-							)
-
-							cinemaTitlebarButton(
-								"cinema-pip",
-								i18n.T("osc.pip"),
-								i18n.T("osc.pip"),
-								func() bool { return w.pipStatusSig.Get() == platform.PIPInPIP },
-								w.TogglePIP,
-							)
+							ui.Dynamic(func() {
+								_ = w.pluginUISig.Get()
+								_ = w.pluginRegRev.Get()
+								reg, _, _, _ := w.pluginDeps()
+								if reg == nil {
+									renderBuiltinPin()
+									renderBuiltinScreenshot()
+									renderBuiltinPIP()
+									return
+								}
+								builtins := []pluginui.BuiltinItem{
+									{ID: "pin", AnchorID: pluginui.AnchorMainTitlebarPin},
+									{ID: "screenshot", AnchorID: anchorMainTitlebarScreenshot},
+									{ID: "pip", AnchorID: anchorMainTitlebarPIP},
+								}
+								resolved := reg.ResolveSlot(pluginui.SlotMainTitlebarTrailing, builtins, w.pluginEvalContext())
+								for _, it := range resolved.Items {
+									if it.IsBuiltin() {
+										switch it.ID {
+										case "pin":
+											renderBuiltinPin()
+										case "screenshot":
+											renderBuiltinScreenshot()
+										case "pip":
+											renderBuiltinPIP()
+										}
+										for _, aug := range it.Augments {
+											w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, aug)
+										}
+									} else if it.Mutation != nil {
+										w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, *it.Mutation)
+									}
+								}
+								for _, aug := range resolved.SlotAugments {
+									w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, aug)
+								}
+							})
 						})
 				})
 		})

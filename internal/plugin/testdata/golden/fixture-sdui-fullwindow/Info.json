@@ -1,0 +1,160 @@
+{
+  "name": "sdui-fullwindow",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "identifier": "org.beeplayer.sdui-fullwindow",
+  "version": "1.0.0",
+  "entry": "discover.js",
+  "permissions": [
+    "ui-slots",
+    "ui-modify",
+    "commands"
+  ],
+  "activationEvents": [
+    "onWelcomeOpen",
+    "onRoute:/discover/*"
+  ],
+  "settingsSchema": {
+    "page": {
+      "id": "discover",
+      "title": "Discover"
+    },
+    "sections": [
+      {
+        "id": "account",
+        "title": "Account",
+        "items": [
+          {
+            "type": "toggle",
+            "title": "toggle",
+            "key": "toggle"
+          },
+          {
+            "type": "slider",
+            "title": "slider",
+            "key": "slider"
+          },
+          {
+            "type": "select",
+            "title": "select",
+            "key": "select"
+          },
+          {
+            "type": "input",
+            "title": "input",
+            "key": "input"
+          },
+          {
+            "type": "secret",
+            "title": "secret",
+            "key": "secret"
+          },
+          {
+            "type": "number",
+            "title": "number",
+            "key": "number"
+          },
+          {
+            "type": "path",
+            "title": "path",
+            "key": "path"
+          },
+          {
+            "type": "button",
+            "title": "button",
+            "key": "button"
+          },
+          {
+            "type": "color",
+            "title": "color",
+            "key": "color"
+          }
+        ]
+      }
+    ]
+  },
+  "contributes": {
+    "welcomeNav": [
+      {
+        "id": "discover",
+        "title": "Discover",
+        "route": "/discover",
+        "surface": {
+          "mode": "sdui"
+        }
+      }
+    ],
+    "welcomeHomeSections": [
+      {
+        "id": "new",
+        "title": "New"
+      }
+    ],
+    "mainSidebarTabs": [
+      {
+        "id": "trends",
+        "topLevel": true
+      }
+    ],
+    "oscControls": [
+      {
+        "id": "play",
+        "slot": "main.osc.right"
+      }
+    ],
+    "commands": [
+      {
+        "id": "discover.refresh"
+      }
+    ],
+    "settingsPages": [
+      {
+        "id": "more"
+      }
+    ],
+    "slotMutations": [
+      {
+        "slot": "welcome.home.sections",
+        "id": "entry-0",
+        "kind": "reorder"
+      },
+      {
+        "slot": "main.titlebar.trailing",
+        "id": "entry-1",
+        "kind": "insert"
+      },
+      {
+        "slot": "main.osc.quickSettings",
+        "id": "entry-2",
+        "kind": "insert"
+      },
+      {
+        "slot": "welcome.card.badges",
+        "id": "entry-3",
+        "kind": "insert"
+      },
+      {
+        "slot": "welcome.search.providers",
+        "id": "entry-4",
+        "kind": "insert"
+      },
+      {
+        "slot": "welcome.sourceModal",
+        "id": "entry-5",
+        "kind": "insert"
+      },
+      {
+        "slot": "miniplayer.strip",
+        "id": "entry-6",
+        "kind": "insert"
+      },
+      {
+        "slot": "inspector.tabs",
+        "id": "entry-7",
+        "kind": "insert"
+      }
+    ]
+  },
+  "beeplayerApiVersion": 2
+}

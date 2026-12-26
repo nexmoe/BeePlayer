@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -46,6 +47,7 @@ type PlaySliderProps struct {
 	DisableScrolling func() bool
 	Compact          func() bool
 	Palette          func() theme.Palette
+	StageState       *pluginui.StageState
 
 	OnSeek        func(sec float64, exact bool)
 	OnScrubStart  func()
@@ -701,6 +703,15 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			})
 		}
 
+		// 4b. Mode C plugin timeline segments & markers overlaid natively on the track.
+		if props.StageState != nil {
+			barH := float32(playSliderBarH) + float32(playSliderSingleHoverH-playSliderBarH)*expand
+			barY := r.Y + (r.H-barH)/2
+			trackRect := ui.Rect{X: r.X, Y: barY, W: r.W, H: barH}
+			props.StageState.DrawTimelineSegments(p, trackRect, dur)
+			props.StageState.DrawTimelineMarkers(p, trackRect, dur)
+		}
+
 		// 5. A-B loop knobs
 		loopKnobW := float32(playSliderLoopKnobW)
 		loopKnobH := float32(playSliderLoopKnobH)
@@ -739,6 +750,9 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		_ = getChapters()
 		if props.Palette != nil {
 			_ = props.Palette()
+		}
+		if props.StageState != nil {
+			_ = props.StageState.VersionSignal().Get()
 		}
 		_ = hoverScale.Get()
 		_ = segSwitch.Get()

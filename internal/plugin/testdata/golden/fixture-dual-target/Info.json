@@ -1,0 +1,13 @@
+{
+  "name": "dual-target",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "identifier": "org.beeplayer.dual-target",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "permissions": [
+    "ui-slots"
+  ],
+  "beeplayerApiVersion": 2
+}

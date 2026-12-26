@@ -87,11 +87,14 @@ func TestPlaybackResumeDependsOnMediaType(t *testing.T) {
 	m.Deps.WatchLaterDir = dir
 	audio := behaviorTestClip(t, filepath.Join(dir, "audio.wav"), "-f", "lavfi", "-i", "sine=d=8")
 	video := behaviorTestClip(t, filepath.Join(dir, "video.mp4"), "-f", "lavfi", "-i", "testsrc2=s=64x36:r=10:d=8", "-c:v", "mpeg4")
-	for _, path := range []string{audio, video} {
-		if err := os.WriteFile(filepath.Join(dir, InspectorWatchLaterHash(path, false)), []byte("start=3\n"), 0600); err != nil {
-			t.Fatal(err)
+	seedWatchLater := func() {
+		for _, path := range []string{audio, video} {
+			if err := os.WriteFile(filepath.Join(dir, InspectorWatchLaterHash(path, false)), []byte("start=3\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	seedWatchLater()
 	setBehaviorPref(t, m, config.KeyPauseWhenOpen, true)
 	setBehaviorPref(t, m, config.KeySeekUseKeyframes, false)
 	c := m.NewPlayerCoreWithOptions(map[string]string{"vo": "null", "ao": "null", "force-window": "no"})
@@ -105,12 +108,17 @@ func TestPlaybackResumeDependsOnMediaType(t *testing.T) {
 	}
 	expectNextOpenPause(t, c, video, true)
 	waitBehavior(t, c, func(s Snapshot) bool { return s.Position >= 2.9 && s.Position < 3.2 })
+	// mpv consumes watch-later files when loading; re-seed before testing the flipped media-type rules.
+	seedWatchLater()
 	setBehaviorPref(t, m, config.KeyResumeAudioPosition, true)
 	setBehaviorPref(t, m, config.KeyResumeLastPosition, false)
 	expectNextOpenPause(t, c, audio, true)
 	waitBehavior(t, c, func(s Snapshot) bool { return s.Position >= 2.9 && s.Position < 3.2 })
 	expectNextOpenPause(t, c, video, true)
-	waitBehavior(t, c, func(s Snapshot) bool { return s.Position <= .2 })
+	waitBehavior(t, c, func(s Snapshot) bool { return s.CurrentURL == video && s.Duration > 7 })
+	if s := c.Info.Snapshot(); s.Position > .2 {
+		t.Fatalf("video unexpectedly resumed at %.3fs", s.Position)
+	}
 }
 
 type testTrashExtras struct {

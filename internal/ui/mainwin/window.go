@@ -19,6 +19,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
@@ -200,6 +201,24 @@ type MainWindow struct {
 	scrubbingTimeline         bool
 	scrubGeneration           uint64
 	pipStatusSig              *ui.Signal[platform.PIPStatus]
+
+	// Optional PluginUI subsystems (safe when nil).
+	pluginReg              *pluginui.SlotRegistry
+	pluginSDUI             *pluginui.SDUISurfaceStore
+	pluginStage            *pluginui.StageState
+	pluginThemes           *pluginui.ThemeManager
+	onPluginAction         func(pluginui.ActionEvent)
+	pluginUnsubs           []func()
+	pluginOverlays         []*pluginui.WebViewSurfaceHost
+	pluginPopWVs           map[string]ui.NativeWebView
+	pluginUISig            *ui.Signal[uint64]
+	pluginRegRev           *ui.Signal[uint64]
+	pluginThemeRev         *ui.Signal[uint64]
+	pluginOverlayRev       *ui.Signal[uint64]
+	pluginStageSig         *ui.Signal[*pluginui.StageState]
+	pluginOverflowOpen     *ui.Signal[bool]
+	pluginActivePopoverKey *ui.Signal[string]
+	pluginQuickSubpage     *ui.Signal[string]
 }
 
 // New creates a MainWindow controller wired to the given player core, config store,
@@ -269,6 +288,15 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		cropActiveSig:       ui.NewSignal(false),
 		cropStateSig:        ui.NewSignal(defaultCropState(initialSnap.VideoWidth, initialSnap.VideoHeight)),
 		pipStatusSig:        ui.NewSignal(initialSnap.PIPStatus),
+
+		pluginUISig:            ui.NewSignal[uint64](0),
+		pluginRegRev:           ui.NewSignal[uint64](0),
+		pluginThemeRev:         ui.NewSignal[uint64](0),
+		pluginOverlayRev:       ui.NewSignal[uint64](0),
+		pluginStageSig:         ui.NewSignal[*pluginui.StageState](nil),
+		pluginOverflowOpen:     ui.NewSignal(false),
+		pluginActivePopoverKey: ui.NewSignal(""),
+		pluginQuickSubpage:     ui.NewSignal(""),
 	}
 
 	w.bindSubscriptions()
@@ -772,6 +800,7 @@ func (w *MainWindow) cleanup() {
 	w.cancelPendingSingleClick()
 	w.clearRecentSingleClick()
 	w.unbindSidebarCoordinator()
+	w.cleanupPluginUI()
 
 	w.mu.Lock()
 	unsubs := w.unsubs
@@ -1013,9 +1042,14 @@ func (w *MainWindow) palette() theme.Palette {
 	dark := w.systemDarkSig.Get()
 	w.mu.Lock()
 	ctx := w.viewCtx
+	tm := w.pluginThemes
 	w.mu.Unlock()
 	if ctx != nil {
 		dark = ctx.Theme().Dark
+	}
+	if tm != nil {
+		_ = w.pluginThemeRev.Get()
+		return tm.ResolveCinemaPalette(w.themePrefSig.Get(), dark)
 	}
 	return theme.ResolvePalette(w.themePrefSig.Get(), dark)
 }
@@ -1024,14 +1058,18 @@ func (w *MainWindow) anyOSCPopoverOpen() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Get()) ||
 		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Get()) ||
 		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Get()) ||
-		(w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Get())
+		(w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Get()) ||
+		(w.pluginOverflowOpen != nil && w.pluginOverflowOpen.Get()) ||
+		(w.pluginActivePopoverKey != nil && w.pluginActivePopoverKey.Get() != "")
 }
 
 func (w *MainWindow) anyOSCPopoverOpenPeek() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Peek()) ||
 		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek()) ||
 		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Peek()) ||
-		(w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Peek())
+		(w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Peek()) ||
+		(w.pluginOverflowOpen != nil && w.pluginOverflowOpen.Peek()) ||
+		(w.pluginActivePopoverKey != nil && w.pluginActivePopoverKey.Peek() != "")
 }
 
 func (w *MainWindow) closeOSCPopovers() {
@@ -1046,6 +1084,12 @@ func (w *MainWindow) closeOSCPopovers() {
 	}
 	if w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Peek() {
 		w.chaptersPopoverOpen.Set(false)
+	}
+	if w.pluginOverflowOpen != nil && w.pluginOverflowOpen.Peek() {
+		w.pluginOverflowOpen.Set(false)
+	}
+	if w.pluginActivePopoverKey != nil && w.pluginActivePopoverKey.Peek() != "" {
+		w.pluginActivePopoverKey.Set("")
 	}
 }
 
@@ -1429,7 +1473,7 @@ func (w *MainWindow) view() {
 						videoStage.Children(func() {
 							w.renderStageVideo(c, stageSize)
 
-							// Layer 2: Plugin WebView / custom overlay hook
+							// Layer 2: Plugin WebView / custom overlay hook + Mode C StageState (Danmaku / HUD / SkipPrompt)
 							if w.actions.RenderPluginOverlay != nil {
 								ui.Box().
 									PassThrough(true).
@@ -1441,6 +1485,7 @@ func (w *MainWindow) view() {
 										w.actions.RenderPluginOverlay(w.core, c)
 									})
 							}
+							w.renderPluginStageLayer(stageSize)
 
 							w.renderLiveText(c, stageSize)
 
@@ -1473,33 +1518,42 @@ func (w *MainWindow) view() {
 									})
 
 									// 4c. Playback OSDView (top-left of Video Stage; screenshot toasts render at the window top-right)
-									components.OSDView(components.OSDProps{
-										Message: w.osdMsgSig.Get,
-										Visible: func() bool {
-											return w.osdVisibleSig.Get() && w.osdMsgSig.Get().Type != model.OSDScreenshot
-										},
-										Position:       w.osdPosSig.Get,
-										TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
-										UseLiquidGlass: w.useVideoGlass,
-										Palette:        w.palette,
-										TopInset: func() float32 {
-											if headerDocked.Get() {
-												return 14
-											}
-											tb := titleBar.Get()
-											return max(tb.Height, float32(36)) + 14
-										},
-										OnRevealFile: func(path string) {
-											if w.actions.ShowExternalFile != nil {
-												w.actions.ShowExternalFile(path)
-											} else {
-												_ = w.extras.OpenInFileManager(path)
-											}
-										},
-										OnDeleteFile: func(path string) {
-											_ = w.extras.MoveToTrash(path)
-										},
-										OnDismiss: w.HideOSD,
+									ui.Dynamic(func() {
+										_ = w.pluginUISig.Get()
+										reg, sduiStore, _, onAction := w.pluginDeps()
+										components.OSDView(components.OSDProps{
+											Message: w.osdMsgSig.Get,
+											Visible: func() bool {
+												return w.osdVisibleSig.Get() && w.osdMsgSig.Get().Type != model.OSDScreenshot
+											},
+											Position:       w.osdPosSig.Get,
+											TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
+											UseLiquidGlass: w.useVideoGlass,
+											Palette:        w.palette,
+											TopInset: func() float32 {
+												if headerDocked.Get() {
+													return 14
+												}
+												tb := titleBar.Get()
+												return max(tb.Height, float32(36)) + 14
+											},
+											OnRevealFile: func(path string) {
+												if w.actions.ShowExternalFile != nil {
+													w.actions.ShowExternalFile(path)
+												} else {
+													_ = w.extras.OpenInFileManager(path)
+												}
+											},
+											OnDeleteFile: func(path string) {
+												_ = w.extras.MoveToTrash(path)
+											},
+											OnDismiss:      w.HideOSD,
+											PluginRegistry: reg,
+											SDUIStore:      sduiStore,
+											OnPluginAction: onAction,
+											PluginRevision: w.pluginRegRev.Get,
+											EvalContext:    w.pluginEvalContext,
+										})
 									})
 
 									// 4d. BufferIndicatorView
@@ -1543,6 +1597,9 @@ func (w *MainWindow) view() {
 
 									// 4f. Transient top-right HDR / Dolby Vision format badge pill
 									w.renderHDRBadge(titleBar, headerDocked)
+
+									// 4g. Floating bottom-right Skip Intro / Credits / Recap segment pill
+									w.renderSkipSegmentPill()
 								})
 
 							// Right-edge drop-reveal target inside Video Stage (when sidebar is closed)

@@ -19,6 +19,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 )
 
 const (
@@ -199,6 +200,17 @@ type InspectorWindow struct {
 	property  *ui.Signal[string]
 	copied    *ui.Signal[bool]
 	poster    uiPoster
+
+	// Optional PluginUI subsystems (safe when nil).
+	pluginUIMu     sync.RWMutex
+	pluginReg      *pluginui.SlotRegistry
+	pluginSDUI     *pluginui.SDUISurfaceStore
+	onPluginAction func(pluginui.ActionEvent)
+	pluginRegUnsub func()
+	pluginWebViews map[string]ui.NativeWebView
+	pluginUISig    *ui.Signal[uint64]
+	pluginRegRev   *ui.Signal[uint64]
+	pluginWVRev    *ui.Signal[uint64]
 }
 
 // NewInspectorWindow creates a live media inspector window controller.
@@ -214,6 +226,10 @@ func NewInspectorWindow(core *player.Core, cfg *config.Store) *InspectorWindow {
 		watch:        ui.NewSignalFunc([]string{}, slices.Equal),
 		property:     ui.NewSignal(""),
 		copied:       ui.NewSignal(false),
+		pluginWebViews: make(map[string]ui.NativeWebView),
+		pluginUISig:    ui.NewSignal[uint64](0),
+		pluginRegRev:   ui.NewSignal[uint64](0),
+		pluginWVRev:    ui.NewSignal[uint64](0),
 	}
 	if core != nil && core.Info != nil {
 		initial := player.InspectorSnapshot{Snapshot: core.Info.Snapshot()}
@@ -223,16 +239,113 @@ func NewInspectorWindow(core *player.Core, cfg *config.Store) *InspectorWindow {
 	return w
 }
 
+// SetPluginUI attaches optional PluginUI subsystems (SlotRegistry, SDUISurfaceStore, action callback)
+// to InspectorWindow. Safe when any or all arguments are nil.
+func (w *InspectorWindow) SetPluginUI(
+	reg *pluginui.SlotRegistry,
+	sdui *pluginui.SDUISurfaceStore,
+	onAction func(pluginui.ActionEvent),
+) {
+	w.pluginUIMu.Lock()
+	oldUnsub := w.pluginRegUnsub
+	w.pluginRegUnsub = nil
+	w.pluginReg = reg
+	w.pluginSDUI = sdui
+	w.onPluginAction = onAction
+	if reg != nil {
+		w.pluginRegUnsub = reg.Subscribe(func() {
+			rev := reg.Revision()
+			w.poster.post(func() {
+				w.pluginRegRev.Set(rev)
+			})
+		})
+	}
+	w.pluginUIMu.Unlock()
+
+	if oldUnsub != nil {
+		oldUnsub()
+	}
+
+	var initRev uint64
+	if reg != nil {
+		initRev = reg.Revision()
+	}
+	w.poster.post(func() {
+		w.pluginRegRev.Set(initRev)
+		w.pluginUISig.Update(func(v uint64) uint64 { return v + 1 })
+	})
+}
+
+// AttachWebView binds a native WebView for a custom inspector plugin tab keyed by "<pluginId>:<mutationId>" or pluginId.
+func (w *InspectorWindow) AttachWebView(key string, wv ui.NativeWebView) {
+	if key == "" {
+		return
+	}
+	w.pluginUIMu.Lock()
+	if w.pluginWebViews == nil {
+		w.pluginWebViews = make(map[string]ui.NativeWebView)
+	}
+	if wv == nil {
+		delete(w.pluginWebViews, key)
+	} else {
+		w.pluginWebViews[key] = wv
+	}
+	w.pluginUIMu.Unlock()
+	w.poster.post(func() {
+		w.pluginWVRev.Update(func(v uint64) uint64 { return v + 1 })
+	})
+}
+
+func (w *InspectorWindow) getPluginWebView(pluginID, mutID string) ui.NativeWebView {
+	w.pluginUIMu.RLock()
+	defer w.pluginUIMu.RUnlock()
+	if wv, ok := w.pluginWebViews[pluginID+":"+mutID]; ok {
+		return wv
+	}
+	return w.pluginWebViews[pluginID]
+}
+
+func (w *InspectorWindow) pluginUIDeps() (*pluginui.SlotRegistry, *pluginui.SDUISurfaceStore, func(pluginui.ActionEvent)) {
+	w.pluginUIMu.RLock()
+	defer w.pluginUIMu.RUnlock()
+	return w.pluginReg, w.pluginSDUI, w.onPluginAction
+}
+
+func (w *InspectorWindow) resolvedPluginTabs(tracked bool) []pluginui.SlotMutation {
+	if tracked {
+		_ = w.pluginUISig.Get()
+		_ = w.pluginRegRev.Get()
+	}
+	reg, _, _ := w.pluginUIDeps()
+	if reg == nil {
+		return nil
+	}
+	builtins := []pluginui.BuiltinItem{
+		{ID: "general", AnchorID: pluginui.AnchorInspectorTabGeneral},
+		{ID: "status", AnchorID: pluginui.AnchorInspectorTabStatus},
+		{ID: "system", AnchorID: pluginui.AnchorInspectorTabSystem},
+	}
+	resolved := reg.ResolveSlot(pluginui.SlotInspectorTabs, builtins, nil)
+	var out []pluginui.SlotMutation
+	for _, it := range resolved.Items {
+		if !it.IsBuiltin() && it.Mutation != nil {
+			out = append(out, *it.Mutation)
+		}
+	}
+	return out
+}
+
 // ActiveTab returns the currently selected tab index
-// (0=General, 1=Tracks, 2=Status, 3=Watch Later, 4=System).
+// (0=General, 1=Tracks, 2=Status, 3=Watch Later, 4=System, 5+=Plugin Tabs).
 func (w *InspectorWindow) ActiveTab() int { return w.activeTab.Peek() }
 
 // SetActiveTab switches the inspector tab.
 func (w *InspectorWindow) SetActiveTab(idx int) {
+	maxCount := inspectorTabCount + len(w.resolvedPluginTabs(false))
 	if idx < 0 {
 		idx = 0
-	} else if idx >= inspectorTabCount {
-		idx = inspectorTabCount - 1
+	} else if idx >= maxCount {
+		idx = maxCount - 1
 	}
 	w.activeTab.Set(idx)
 }
@@ -371,6 +484,13 @@ func (w *InspectorWindow) Show() *mygo.Window {
 
 // Close closes the inspector window and stops background polling.
 func (w *InspectorWindow) Close() {
+	w.pluginUIMu.Lock()
+	unsub := w.pluginRegUnsub
+	w.pluginRegUnsub = nil
+	w.pluginUIMu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
 	w.stopPolling()
 	w.mu.Lock()
 	win := w.win
@@ -502,20 +622,41 @@ func (w *InspectorWindow) View() {
 		Style(shellStyle...).
 		Children(func() {
 			// Full-bleed tab panels scroll continuously beneath the floating top and bottom glass chrome.
-			ui.TabPanels(w.activeTab,
-				func() { w.renderGeneralTab(topContentInset, bottomContentInset) },
-				func() { w.renderTracksTab(topContentInset, bottomContentInset) },
-				func() { w.renderStatusTab(topContentInset, bottomContentInset) },
-				func() { w.renderWatchLaterTab(topContentInset, bottomContentInset) },
-				func() { w.renderSystemTab(topContentInset, bottomContentInset) },
-			).Style(
-				s.Position(s.Absolute),
-				s.Top(0),
-				s.Right(0),
-				s.Bottom(0),
-				s.Left(0),
-				s.MinHeight(0),
-			)
+			// Supports the 5 built-in tabs plus dynamic plugin tabs from inspector.tabs.
+			ui.Box().
+				Style(
+					s.Position(s.Absolute),
+					s.Top(0),
+					s.Right(0),
+					s.Bottom(0),
+					s.Left(0),
+					s.MinHeight(0),
+				).
+				Children(func() {
+					ui.Dynamic(func() {
+						tabIdx := w.activeTab.Get()
+						switch tabIdx {
+						case 0:
+							w.renderGeneralTab(topContentInset, bottomContentInset)
+						case 1:
+							w.renderTracksTab(topContentInset, bottomContentInset)
+						case 2:
+							w.renderStatusTab(topContentInset, bottomContentInset)
+						case 3:
+							w.renderWatchLaterTab(topContentInset, bottomContentInset)
+						case 4:
+							w.renderSystemTab(topContentInset, bottomContentInset)
+						default:
+							pluginTabs := w.resolvedPluginTabs(true)
+							pIdx := tabIdx - inspectorTabCount
+							if pIdx >= 0 && pIdx < len(pluginTabs) {
+								w.renderPluginInspectorTab(pluginTabs[pIdx], topContentInset, bottomContentInset)
+							} else {
+								w.renderGeneralTab(topContentInset, bottomContentInset)
+							}
+						}
+					})
+				})
 
 			// Progressive backdrop blur (non-vibrant fallback only, so native macOS VibrancyGlass stays seamlessly translucent)
 			// paired with macOS 26 soft scroll edge fade beneath the floating top header + tab bar.
@@ -681,61 +822,74 @@ func (w *InspectorWindow) renderSegmentedTabs() {
 			s.Align(s.Center),
 		).
 		Children(func() {
-			for idx, title := range inspectorTabLabels() {
-				tabIdx := idx
-				tabTitle := title
-				ui.ButtonBase().
-					Role(ui.RoleTab).
-					Label(tabTitle).
-					Checked(func() bool { return w.activeTab.Get() == tabIdx }).
-					OnClick(func() { w.SetActiveTab(tabIdx) }).
-					Style(s.Dynamic(func() s.Attr {
-						active := w.activeTab.Get() == tabIdx
-						base := s.Of(
-							s.Grow(1),
-							s.MinWidth(0),
-							s.Height(inspectorTabBarH-4),
-							s.Padding(0, 6),
-							s.Radius(999),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Cursor(s.CursorPointer),
-							ui.Animate(inspectorTabTransition),
-						)
-						if active {
+			ui.Dynamic(func() {
+				builtInLabels := inspectorTabLabels()
+				pluginTabs := w.resolvedPluginTabs(true)
+				allTitles := make([]string, 0, inspectorTabCount+len(pluginTabs))
+				allTitles = append(allTitles, builtInLabels[:]...)
+				for _, pt := range pluginTabs {
+					title := strings.TrimSpace(pt.Surface.Title)
+					if title == "" {
+						title = pt.ID
+					}
+					allTitles = append(allTitles, title)
+				}
+				for idx, title := range allTitles {
+					tabIdx := idx
+					tabTitle := title
+					ui.ButtonBase().
+						Role(ui.RoleTab).
+						Label(tabTitle).
+						Checked(func() bool { return w.activeTab.Get() == tabIdx }).
+						OnClick(func() { w.SetActiveTab(tabIdx) }).
+						Style(s.Dynamic(func() s.Attr {
+							active := w.activeTab.Get() == tabIdx
+							base := s.Of(
+								s.Grow(1),
+								s.MinWidth(0),
+								s.Height(inspectorTabBarH-4),
+								s.Padding(0, 6),
+								s.Radius(999),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Cursor(s.CursorPointer),
+								ui.Animate(inspectorTabTransition),
+							)
+							if active {
+								return s.Of(
+									base,
+									s.Background(inspectorSegActiveBg),
+									s.TextColor(inspectorTextStrong),
+								)
+							}
 							return s.Of(
 								base,
-								s.Background(inspectorSegActiveBg),
-								s.TextColor(inspectorTextStrong),
+								s.Background(s.Transparent),
+								s.TextColor(inspectorSegInactiveTxt),
+								s.Hover(
+									s.Background(inspectorSegHoverBg),
+									s.TextColor(inspectorTextPrimary),
+								),
+								s.Pressed(
+									s.Scale(0.985),
+									s.Background(inspectorSegPressedBg),
+								),
 							)
-						}
-						return s.Of(
-							base,
-							s.Background(s.Transparent),
-							s.TextColor(inspectorSegInactiveTxt),
-							s.Hover(
-								s.Background(inspectorSegHoverBg),
-								s.TextColor(inspectorTextPrimary),
-							),
-							s.Pressed(
-								s.Scale(0.985),
-								s.Background(inspectorSegPressedBg),
-							),
-						)
-					})).
-					Children(func() {
-						ui.Text(tabTitle).Style(
-							s.FontSize(11.5),
-							s.SingleLine(true),
-							s.Dynamic(func() s.Attr {
-								if w.activeTab.Get() == tabIdx {
-									return s.FontWeight(s.Semibold)
-								}
-								return s.FontWeight(s.Medium)
-							}),
-						)
-					})
-			}
+						})).
+						Children(func() {
+							ui.Text(tabTitle).Style(
+								s.FontSize(11.5),
+								s.SingleLine(true),
+								s.Dynamic(func() s.Attr {
+									if w.activeTab.Get() == tabIdx {
+										return s.FontWeight(s.Semibold)
+									}
+									return s.FontWeight(s.Medium)
+								}),
+							)
+						})
+				}
+			})
 		})
 }
 
@@ -1146,6 +1300,8 @@ func (w *InspectorWindow) renderGeneralTab(topInset func() float32, bottomInset 
 				})
 			})
 		})
+
+		w.renderPluginSectionSlot(pluginui.SlotInspectorSectionGeneral)
 	})
 }
 
@@ -1585,6 +1741,8 @@ func (w *InspectorWindow) renderStatusTab(topInset func() float32, bottomInset f
 				})
 			})
 		})
+
+		w.renderPluginSectionSlot(pluginui.SlotInspectorSectionStatus)
 	})
 }
 
@@ -1887,6 +2045,134 @@ func (w *InspectorWindow) renderSystemTab(topInset func() float32, bottomInset f
 				})
 			})
 		})
+
+		w.renderPluginSectionSlot(pluginui.SlotInspectorSectionSystem)
+	})
+}
+
+func (w *InspectorWindow) renderPluginInspectorTab(mut pluginui.SlotMutation, topInset func() float32, bottomInset float32) {
+	_, sduiStore, onAction := w.pluginUIDeps()
+	if mut.Surface.Mode == pluginui.SurfaceModeWebView {
+		ui.Box().
+			Label("Inspector Plugin WebView Tab").
+			Style(s.Dynamic(func() s.Attr {
+				return s.Of(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.Padding(topInset(), 16, bottomInset, 16),
+				)
+			})).
+			Children(func() {
+				ui.Dynamic(func() {
+					_ = w.pluginWVRev.Get()
+					if wv := w.getPluginWebView(mut.PluginID, mut.ID); wv != nil {
+						ui.WebView(wv).
+							Label("Inspector Plugin WebView").
+							Style(s.Width(s.Fill), s.Height(s.Fill))
+					} else {
+						ui.Text("Loading plugin inspector view…").Style(
+							s.FontSize(12),
+							s.TextColor(inspectorTextMuted),
+						)
+					}
+				})
+			})
+		return
+	}
+
+	inspectorTabScrollBody(topInset, bottomInset, func() {
+		ui.Column().
+			Label("Inspector Plugin Tab: " + mut.ID).
+			Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Stretch)).
+			Children(func() {
+				if sduiStore != nil {
+					surfID := mut.Surface.SurfaceID
+					if surfID == "" {
+						surfID = mut.ID
+					}
+					surf := sduiStore.GetOrCreate(mut.PluginID, surfID)
+					pluginui.RenderSDUI(surf, pluginui.RenderContext{
+						VisualStyle: pluginui.SurfaceStyleCinema,
+						OnAction:    onAction,
+					})
+				} else {
+					title := strings.TrimSpace(mut.Surface.Title)
+					if title == "" {
+						title = mut.ID
+					}
+					ui.Text(title).Style(s.FontSize(12), s.TextColor(inspectorTextPrimary))
+				}
+			})
+	})
+}
+
+func (w *InspectorWindow) renderPluginSectionSlot(slotID string) {
+	ui.Dynamic(func() {
+		_ = w.pluginUISig.Get()
+		_ = w.pluginRegRev.Get()
+		reg, sduiStore, onAction := w.pluginUIDeps()
+		if reg == nil {
+			return
+		}
+		resolved := reg.ResolveSlot(slotID, nil, nil)
+		var muts []pluginui.SlotMutation
+		for _, it := range resolved.Items {
+			if !it.IsBuiltin() && it.Mutation != nil {
+				muts = append(muts, *it.Mutation)
+			}
+		}
+		if len(muts) == 0 {
+			return
+		}
+
+		inspectorSectionDivider()
+		ui.Column().
+			Label("Inspector Plugin Section: " + slotID).
+			Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Stretch)).
+			Children(func() {
+				ui.Text("PLUGINS").Style(
+					s.FontSize(10),
+					s.FontWeight(s.Semibold),
+					s.LetterSpacing(0.65),
+					s.SingleLine(true),
+					s.TextColor(inspectorTextSection),
+				)
+				inspectorKVGroup(func() {
+					for _, raw := range muts {
+						mut := raw
+						if mut.Surface.Mode == pluginui.SurfaceModeSDUI && sduiStore != nil {
+							sid := mut.Surface.SurfaceID
+							if sid == "" {
+								sid = mut.ID
+							}
+							if surf, ok := sduiStore.Get(mut.PluginID, sid); ok {
+								pluginui.RenderSDUI(surf, pluginui.RenderContext{
+									VisualStyle: pluginui.SurfaceStyleCinema,
+									OnAction:    onAction,
+								})
+								continue
+							}
+						}
+						label := strings.TrimSpace(mut.Surface.Title)
+						if label == "" {
+							label = mut.ID
+						}
+						val := strings.TrimSpace(mut.Surface.Subtitle)
+						if val == "" {
+							val = strings.TrimSpace(mut.Surface.Badge)
+						}
+						if val == "" && mut.Surface.Meta != nil {
+							if v, ok := mut.Surface.Meta["value"]; ok && v != nil {
+								val = fmt.Sprint(v)
+							}
+						}
+						valCopy := val
+						inspectorKVRow(label, true, func() string {
+							return inspectorOrDash(valCopy)
+						})
+					}
+				})
+			})
 	})
 }
 

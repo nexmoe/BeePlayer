@@ -27,6 +27,19 @@ func (w *SettingsWindow) buildPagePlayback() *Page {
 		StrOpt(config.PlaybackErrorIgnore, i18n.T("settings.playback.onError.ignore")),
 	}
 
+	skipModeOpts := []SelectOption{
+		StrOpt("button", i18n.T("settings.playback.skipModeButton")),
+		StrOpt("auto", i18n.T("settings.playback.skipModeAuto")),
+		StrOpt("off", i18n.T("settings.playback.skipModeOff")),
+	}
+
+	mediaServerBitrateOpts := []SelectOption{
+		IntOpt(0, i18n.T("settings.playback.bitrateOriginal")),
+		IntOpt(20, "20 Mbps"),
+		IntOpt(10, "10 Mbps"),
+		IntOpt(4, "4 Mbps"),
+	}
+
 	geoRow := CustomRow(i18n.T("settings.ui.initialGeometry"),
 		i18n.T("settings.ui.initialGeometryDesc"),
 		func(rc *renderCtx) { w.renderGeometryEditor(rc) },
@@ -237,6 +250,30 @@ func (w *SettingsWindow) buildPagePlayback() *Page {
 						i18n.T("settings.playback.trashFileOnFinishDesc"),
 						"trash", "delete", "finish", "eof",
 					).WithIcon("trash"),
+				},
+			},
+			{
+				ID:    sectionID(PagePlayback, "Intro & Media Servers"),
+				Title: i18n.T("settings.playback.sec.mediaServers"),
+				Items: []*Item{
+					SelectRow(cfg, config.KeySkipIntroMode,
+						i18n.T("settings.playback.skipIntroMode"),
+						i18n.T("settings.playback.skipIntroModeDesc"),
+						skipModeOpts,
+						"skip", "intro", "opening", "segment", "media server",
+					).WithIcon("skip-forward"),
+					SelectRow(cfg, config.KeySkipOutroMode,
+						i18n.T("settings.playback.skipOutroMode"),
+						i18n.T("settings.playback.skipOutroModeDesc"),
+						skipModeOpts,
+						"skip", "outro", "credits", "ending", "segment", "media server",
+					).WithIcon("fast-forward"),
+					SelectRow(cfg, config.KeyMediaServerMaxBitrateMbps,
+						i18n.T("settings.playback.mediaServerMaxBitrate"),
+						i18n.T("settings.playback.mediaServerMaxBitrateDesc"),
+						mediaServerBitrateOpts,
+						"bitrate", "transcode", "direct play", "jellyfin", "emby", "plex", "media server", "quality", "bandwidth",
+					).WithIcon("server"),
 				},
 			},
 			{

@@ -461,6 +461,20 @@ type LibraryProvider interface {
 	Subscribe(fn func()) func()
 }
 
+// PlexDiscoveredServer represents a Plex server returned after OAuth PIN authorization.
+type PlexDiscoveredServer struct {
+	Name, URL, Token string
+	Owned            bool
+}
+
+// MediaServerAuthProvider supplies optional interactive authentication flows
+// for Jellyfin / Emby username+password sign-in and Plex OAuth PIN linking.
+type MediaServerAuthProvider interface {
+	AuthenticateJellyfin(ctx context.Context, kind SourceKind, serverURL, username, password string) (userID, token string, err error)
+	StartPlexPIN(ctx context.Context) (pinID int64, code, authURL string, err error)
+	PollPlexPIN(ctx context.Context, pinID int64) (token string, servers []PlexDiscoveredServer, ready bool, err error)
+}
+
 // SourceBrowserProvider supplies configured sources, directory browsing, and CRUD operations.
 type SourceBrowserProvider interface {
 	ListSources() []SourceItem
@@ -512,6 +526,7 @@ type WelcomeDeps struct {
 	Library   LibraryProvider
 	Sources   SourceBrowserProvider
 	Downloads DownloadProvider
+	MediaAuth MediaServerAuthProvider
 
 	DetailSections func(*MediaDetail) []DetailSection
 	Actions        WelcomeActions

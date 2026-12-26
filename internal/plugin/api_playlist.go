@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"sort"
+	"time"
 
 	"github.com/MoeForge/moejs"
 )
@@ -201,7 +202,12 @@ func (i *PluginInstance) BuildPlaylistMenu(index int) (any, error) {
 	}) {
 		return nil, errors.New("plugin closed")
 	}
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
 	select {
+	case <-timer.C:
+		i.diagnose(DiagRecord{Source: "playlist", Level: "warn", Code: ERR_RUNTIME_TIMEOUT, Msg: "Playlist menu builder exceeded 150 ms"})
+		return nil, nil
 	case r := <-done:
 		return r.value, r.err
 	case <-i.closed:

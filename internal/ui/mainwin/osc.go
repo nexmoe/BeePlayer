@@ -12,6 +12,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
@@ -311,6 +312,12 @@ func activeTrackSummary(tracks []model.Track, selectedID int, offLabel string) s
 //   - Row 2 Right: [1.0x Speed] -> [Subtitles (CC)] -> Settings Gear (Quick Popover) -> Fullscreen -> Right Sidebar Toggle
 //   - Progressive disclosure & responsive spacing driven by live Video Stage width so controls never collide.
 func (w *MainWindow) renderCinemaBottomOSC(stageSize ui.Reader[ui.Size]) {
+	w.renderOSCBarWithReplace(stageSize, func() {
+		w.renderBuiltinCinemaBottomOSC(stageSize)
+	})
+}
+
+func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) {
 	winSize := ui.Current().Size()
 
 	bar := ui.Column().
@@ -363,11 +370,86 @@ func (w *MainWindow) renderCinemaBottomOSC(stageSize ui.Reader[ui.Size]) {
 		return lay.IconBtnSize, lay.IconSize, lay.HitSlop
 	}
 
+	renderBuiltinPlay := func() {
+		isPlaying := func() bool { return w.snapSig.Get().State == model.StatePlaying }
+		w.cinemaIconButton(cinemaIconButtonOpts{
+			Label: i18n.T("osc.playOrPause"),
+			TooltipFunc: func() string {
+				if isPlaying() {
+					return i18n.T("common.pause")
+				}
+				return i18n.T("common.play")
+			},
+			IconFunc: func() *ui.SVG {
+				if isPlaying() {
+					return theme.Icon("cinema-pause")
+				}
+				return theme.Icon("cinema-play")
+			},
+			SizeFunc: iconMetrics,
+			Color:    s.RGBA(255, 255, 255, 0.94),
+			OnClick: func() {
+				if w.core != nil {
+					_ = w.core.TogglePause()
+				}
+			},
+		})
+	}
+	renderBuiltinSubtitles := func() {
+		ui.Show(func() bool {
+			return layout.Get().ShowSubtitles
+		}, func() {
+			w.cinemaIconButton(cinemaIconButtonOpts{
+				Label:    i18n.T("osc.subtitles"),
+				Tooltip:  i18n.T("osc.subtitles"),
+				IconFunc: func() *ui.SVG { return theme.Icon("cinema-subtitles") },
+				SizeFunc: iconMetrics,
+				ActiveFunc: func() bool {
+					if !w.settingsPopoverOpen.Get() {
+						return false
+					}
+					pg := w.settingsPopoverPage.Get()
+					return pg == components.QuickSettingsPagePrimarySub || pg == components.QuickSettingsPageSecondarySub
+				},
+				Color:   s.RGBA(255, 255, 255, 0.94),
+				OnClick: w.togglePrimarySubtitlePopover,
+			})
+		})
+	}
+	renderBuiltinFullscreen := func() {
+		w.cinemaIconButton(cinemaIconButtonOpts{
+			Label: i18n.T("osc.fullScreen"),
+			TooltipFunc: func() string {
+				if w.isFullScreenSig.Get() {
+					return i18n.T("osc.exitFullScreen")
+				}
+				return i18n.T("osc.fullScreen")
+			},
+			IconFunc: func() *ui.SVG {
+				if w.isFullScreenSig.Get() {
+					return theme.Icon("cinema-exit-fs")
+				}
+				return theme.Icon("cinema-fullscreen")
+			},
+			SizeFunc:   iconMetrics,
+			ActiveFunc: w.isFullScreenSig.Get,
+			Color:      s.RGBA(255, 255, 255, 0.94),
+			OnClick: func() {
+				if w.actions.ToggleFullScreen != nil {
+					w.actions.ToggleFullScreen(w.core)
+				} else {
+					w.ToggleFullScreen()
+				}
+			},
+		})
+	}
+
 	bar.Children(func() {
 		// Row 1: Clean edge-to-edge full-width seek bar
 		w.renderCinemaTimelineRow()
 
 		// Row 2: True single-row flex layout — Left cluster (Flex 1, MinWidth 0, ClipX) | Right cluster (NoShrink)
+		// Supports main.osc.left / main.osc.right mutations + 4-tier responsive overflow collapsing.
 		ui.Row().
 			Label("Bottom Controls Row").
 			Style(s.Dynamic(func() s.Attr {
@@ -380,6 +462,55 @@ func (w *MainWindow) renderCinemaBottomOSC(stageSize ui.Reader[ui.Size]) {
 				)
 			})).
 			Children(func() {
+				// Memoize resolved & partitioned left/right OSC clusters so they recompute only when
+				// plugin mutations or responsive tier breakpoints change (never on 10Hz Position ticks).
+				type oscPluginPartition struct {
+					hasRegistry bool
+					leftItems   []pluginui.ResolvedItem
+					rightItems  []pluginui.ResolvedItem
+					overflow    []pluginui.ResolvedItem
+				}
+				partition := ui.NewMemoFunc(func() oscPluginPartition {
+					_ = w.pluginUISig.Get()
+					_ = w.pluginRegRev.Get()
+					reg, _, _, _ := w.pluginDeps()
+					if reg == nil {
+						return oscPluginPartition{}
+					}
+					maxL, maxR := ComputeCinemaOSCPluginBudget(stageWidth.Get())
+					evalCtx := w.pluginEvalContext()
+					leftBuiltins := []pluginui.BuiltinItem{
+						{ID: anchorMainOSCPlay, AnchorID: pluginui.AnchorMainOSCPlayPause},
+						{ID: "volume", AnchorID: pluginui.AnchorMainOSCVolume},
+						{ID: "time", AnchorID: pluginui.AnchorMainOSCTime},
+						{ID: "chapter", AnchorID: anchorMainOSCChapter},
+					}
+					rightBuiltins := []pluginui.BuiltinItem{
+						{ID: "speed", AnchorID: anchorMainOSCSpeed},
+						{ID: "subtitles", AnchorID: pluginui.AnchorMainOSCSubtitles},
+						{ID: "settings", AnchorID: pluginui.AnchorMainOSCSettings},
+						{ID: "fullscreen", AnchorID: pluginui.AnchorMainOSCFullscreen},
+						{ID: "sidebar", AnchorID: pluginui.AnchorMainOSCSidebar},
+					}
+					resL := reg.ResolveSlot(pluginui.SlotMainOSCLeft, leftBuiltins, evalCtx)
+					resR := reg.ResolveSlot(pluginui.SlotMainOSCRight, rightBuiltins, evalCtx)
+					visL, ovL := pluginui.PartitionOverflow(resL.Items, maxL)
+					visR, ovR := pluginui.PartitionOverflow(resR.Items, maxR)
+					var ov []pluginui.ResolvedItem
+					if len(ovL) > 0 {
+						ov = append(ov, ovL...)
+					}
+					if len(ovR) > 0 {
+						ov = append(ov, ovR...)
+					}
+					return oscPluginPartition{
+						hasRegistry: true,
+						leftItems:   visL,
+						rightItems:  visR,
+						overflow:    ov,
+					}
+				}, nil)
+
 				// Left Cluster: Play/Pause -> Speaker/Volume -> Playback Time -> Optional Current Chapter >
 				ui.Row().
 					Style(s.Dynamic(func() s.Attr {
@@ -396,36 +527,43 @@ func (w *MainWindow) renderCinemaBottomOSC(stageSize ui.Reader[ui.Size]) {
 						)
 					})).
 					Children(func() {
-						isPlaying := func() bool { return w.snapSig.Get().State == model.StatePlaying }
-						w.cinemaIconButton(cinemaIconButtonOpts{
-							Label: i18n.T("osc.playOrPause"),
-							TooltipFunc: func() string {
-								if isPlaying() {
-									return i18n.T("common.pause")
+						ui.Dynamic(func() {
+							p := partition.Get()
+							if !p.hasRegistry {
+								renderBuiltinPlay()
+								w.renderCinemaVolumeControl(layout, stageWidth)
+								timeBtn := w.renderCinemaTimeDisplay(layout)
+								w.renderCinemaChapterButton(layout, stageWidth, timeBtn)
+								return
+							}
+							var timeBtn ui.Element
+							for _, it := range p.leftItems {
+								if it.IsBuiltin() {
+									switch it.AnchorID {
+									case pluginui.AnchorMainOSCPlayPause:
+										renderBuiltinPlay()
+									case pluginui.AnchorMainOSCVolume:
+										w.renderCinemaVolumeControl(layout, stageWidth)
+									case pluginui.AnchorMainOSCTime:
+										timeBtn = w.renderCinemaTimeDisplay(layout)
+									case anchorMainOSCChapter:
+										if timeBtn.Valid() {
+											w.renderCinemaChapterButton(layout, stageWidth, timeBtn)
+										}
+									}
+									for _, aug := range it.Augments {
+										if badge := strings.TrimSpace(aug.Surface.Badge); badge != "" {
+											renderPluginBadgePill(badge, w.palette().Accent)
+										}
+									}
+								} else if it.Mutation != nil {
+									w.renderOSCPluginButton(pluginui.SlotMainOSCLeft, it, iconMetrics, stageWidth)
 								}
-								return i18n.T("common.play")
-							},
-							IconFunc: func() *ui.SVG {
-								if isPlaying() {
-									return theme.Icon("cinema-pause")
-								}
-								return theme.Icon("cinema-play")
-							},
-							SizeFunc: iconMetrics,
-							Color:    s.RGBA(255, 255, 255, 0.94),
-							OnClick: func() {
-								if w.core != nil {
-									_ = w.core.TogglePause()
-								}
-							},
+							}
 						})
-
-						w.renderCinemaVolumeControl(layout, stageWidth)
-						timeBtn := w.renderCinemaTimeDisplay(layout)
-						w.renderCinemaChapterButton(layout, stageWidth, timeBtn)
 					})
 
-				// Right Cluster: [1.0x Speed] -> [Subtitles (CC)] -> Settings Gear -> Fullscreen -> Right Sidebar Toggle
+				// Right Cluster: [1.0x Speed] -> [Subtitles (CC)] -> [Plugin Controls / ⋯ Overflow] -> Settings Gear -> Fullscreen -> Right Sidebar Toggle
 				ui.Row().
 					Style(s.Dynamic(func() s.Attr {
 						lay := layout.Get()
@@ -437,61 +575,56 @@ func (w *MainWindow) renderCinemaBottomOSC(stageSize ui.Reader[ui.Size]) {
 						)
 					})).
 					Children(func() {
-						ui.Show(func() bool {
-							return layout.Get().ShowSpeed
-						}, func() {
-							w.renderCinemaSpeedControl(layout, stageWidth)
-						})
-
-						ui.Show(func() bool {
-							return layout.Get().ShowSubtitles
-						}, func() {
-							w.cinemaIconButton(cinemaIconButtonOpts{
-								Label:    i18n.T("osc.subtitles"),
-								Tooltip:  i18n.T("osc.subtitles"),
-								IconFunc: func() *ui.SVG { return theme.Icon("cinema-subtitles") },
-								SizeFunc: iconMetrics,
-								ActiveFunc: func() bool {
-									if !w.settingsPopoverOpen.Get() {
-										return false
+						ui.Dynamic(func() {
+							p := partition.Get()
+							if !p.hasRegistry {
+								ui.Show(func() bool {
+									return layout.Get().ShowSpeed
+								}, func() {
+									w.renderCinemaSpeedControl(layout, stageWidth)
+								})
+								renderBuiltinSubtitles()
+								w.renderCinemaQuickSettingsControl(layout, stageWidth)
+								renderBuiltinFullscreen()
+								w.renderCinemaSidebarToggleButton(layout)
+								return
+							}
+							overflowRendered := false
+							for _, it := range p.rightItems {
+								if it.IsBuiltin() {
+									if it.AnchorID == pluginui.AnchorMainOSCSettings && len(p.overflow) > 0 && !overflowRendered {
+										w.renderOSCOverflowButton(p.overflow, iconMetrics, stageWidth)
+										overflowRendered = true
 									}
-									pg := w.settingsPopoverPage.Get()
-									return pg == components.QuickSettingsPagePrimarySub || pg == components.QuickSettingsPageSecondarySub
-								},
-								Color:   s.RGBA(255, 255, 255, 0.94),
-								OnClick: w.togglePrimarySubtitlePopover,
-							})
+									switch it.AnchorID {
+									case anchorMainOSCSpeed:
+										ui.Show(func() bool {
+											return layout.Get().ShowSpeed
+										}, func() {
+											w.renderCinemaSpeedControl(layout, stageWidth)
+										})
+									case pluginui.AnchorMainOSCSubtitles:
+										renderBuiltinSubtitles()
+									case pluginui.AnchorMainOSCSettings:
+										w.renderCinemaQuickSettingsControl(layout, stageWidth)
+									case pluginui.AnchorMainOSCFullscreen:
+										renderBuiltinFullscreen()
+									case pluginui.AnchorMainOSCSidebar:
+										w.renderCinemaSidebarToggleButton(layout)
+									}
+									for _, aug := range it.Augments {
+										if badge := strings.TrimSpace(aug.Surface.Badge); badge != "" {
+											renderPluginBadgePill(badge, w.palette().Accent)
+										}
+									}
+								} else if it.Mutation != nil {
+									w.renderOSCPluginButton(pluginui.SlotMainOSCRight, it, iconMetrics, stageWidth)
+								}
+							}
+							if len(p.overflow) > 0 && !overflowRendered {
+								w.renderOSCOverflowButton(p.overflow, iconMetrics, stageWidth)
+							}
 						})
-
-						w.renderCinemaQuickSettingsControl(layout, stageWidth)
-
-						w.cinemaIconButton(cinemaIconButtonOpts{
-							Label: i18n.T("osc.fullScreen"),
-							TooltipFunc: func() string {
-								if w.isFullScreenSig.Get() {
-									return i18n.T("osc.exitFullScreen")
-								}
-								return i18n.T("osc.fullScreen")
-							},
-							IconFunc: func() *ui.SVG {
-								if w.isFullScreenSig.Get() {
-									return theme.Icon("cinema-exit-fs")
-								}
-								return theme.Icon("cinema-fullscreen")
-							},
-							SizeFunc:   iconMetrics,
-							ActiveFunc: w.isFullScreenSig.Get,
-							Color:      s.RGBA(255, 255, 255, 0.94),
-							OnClick: func() {
-								if w.actions.ToggleFullScreen != nil {
-									w.actions.ToggleFullScreen(w.core)
-								} else {
-									w.ToggleFullScreen()
-								}
-							},
-						})
-
-						w.renderCinemaSidebarToggleButton(layout)
 					})
 			})
 	})
@@ -914,6 +1047,12 @@ func (w *MainWindow) renderCinemaQuickSettingsControl(layout ui.Reader[CinemaOSC
 					w.actions.ShowOnlineSubChooser(w.core)
 				}
 			},
+			PluginRegistry: w.pluginReg,
+			SDUIStore:      w.pluginSDUI,
+			OnPluginAction: w.onPluginAction,
+			PluginSubpage:  w.pluginQuickSubpage,
+			PluginRevision: w.pluginRegRev.Get,
+			EvalContext:    w.pluginEvalContext,
 		})
 	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
 
@@ -1009,69 +1148,92 @@ func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
 }
 
 func (w *MainWindow) renderCinemaTimelineRow() {
-	var sliderEl ui.Element
-
 	ui.Row().
 		Style(s.Of(s.Width(s.Fill), s.Align(s.Center))).
 		Children(func() {
-			// Full-width edge-to-edge PlaySlider with circular white knob
-			sliderEl = components.PlaySlider(components.PlaySliderProps{
-				Position: func() float64 { return w.snapSig.Get().Position },
-				Duration: func() float64 { return w.snapSig.Get().Duration },
-				Buffered: func() float64 {
-					snap := w.snapSig.Get()
-					if snap.CacheDuration > 0 {
-						return snap.Position + snap.CacheDuration
-					}
-					return 0
-				},
-				Chapters:   func() []model.Chapter { return w.snapSig.Get().Chapters },
-				LoopStatus: func() model.LoopStatus { return w.snapSig.Get().LoopStatus },
-				ABLoopA:    func() float64 { return w.snapSig.Get().ABLoopA },
-				ABLoopB:    func() float64 { return w.snapSig.Get().ABLoopB },
-				ExactSeek: func() bool {
-					return w.cfg.Bool(config.KeyFollowGlobalSeekTypeWhenAdjustSlider) && w.exactSeekSig.Get() == config.SeekOptionExact
-				},
-				DisableScrolling: w.disablePlayScrSig.Get,
-				Palette:          func() theme.Palette { return theme.Dark },
-				OnScrubStart:     w.beginTimelineScrub,
-				OnScrubEnd:       w.endTimelineScrub,
-				OnSeek: func(sec float64, exact bool) {
-					if w.core != nil {
-						_ = w.core.SeekAbsolute(sec, exact)
-					}
-				},
-				OnLoopAChange: func(sec float64) {
-					if w.core != nil {
-						_ = w.core.SetABLoopA(sec)
-					}
-				},
-				OnLoopBChange: func(sec float64) {
-					if w.core != nil {
-						_ = w.core.SetABLoopB(sec)
-					}
-				},
-				OnHover: func(sec float64, relX float32) {
-					bounds := sliderEl.Bounds()
-					snap := w.snapSig.Peek()
-					var thumb *model.Thumbnail
-					if w.core != nil {
-						thumb = w.core.Info.ThumbnailAt(sec)
-					}
-					chTitle := ""
-					if ch, ok := components.ChapterAtTime(snap.Chapters, sec); ok {
-						chTitle = ch.Title
-					}
-					w.peekStateSig.Set(components.ThumbnailPeekState{
-						Visible:      true,
-						TimeSec:      sec,
-						AnchorX:      bounds.X + relX,
-						AnchorY:      bounds.Y,
-						Thumbnail:    thumb,
-						ChapterTitle: chTitle,
-					})
-				},
-				OnHoverExit: w.clearThumbnailPeek,
+			ui.Dynamic(func() {
+				stage := w.pluginStageSig.Get()
+				var sliderEl ui.Element
+				// Full-width edge-to-edge PlaySlider with circular white knob + Mode C timeline segments/markers.
+				sliderEl = components.PlaySlider(components.PlaySliderProps{
+					Position: func() float64 { return w.snapSig.Get().Position },
+					Duration: func() float64 { return w.snapSig.Get().Duration },
+					Buffered: func() float64 {
+						snap := w.snapSig.Get()
+						if snap.CacheDuration > 0 {
+							return snap.Position + snap.CacheDuration
+						}
+						return 0
+					},
+					Chapters:   func() []model.Chapter { return w.snapSig.Get().Chapters },
+					LoopStatus: func() model.LoopStatus { return w.snapSig.Get().LoopStatus },
+					ABLoopA:    func() float64 { return w.snapSig.Get().ABLoopA },
+					ABLoopB:    func() float64 { return w.snapSig.Get().ABLoopB },
+					ExactSeek: func() bool {
+						return w.cfg.Bool(config.KeyFollowGlobalSeekTypeWhenAdjustSlider) && w.exactSeekSig.Get() == config.SeekOptionExact
+					},
+					DisableScrolling: w.disablePlayScrSig.Get,
+					Palette:          func() theme.Palette { return theme.Dark },
+					StageState:       stage,
+					OnScrubStart:     w.beginTimelineScrub,
+					OnScrubEnd:       w.endTimelineScrub,
+					OnSeek: func(sec float64, exact bool) {
+						if w.core != nil {
+							_ = w.core.SeekAbsolute(sec, exact)
+						}
+					},
+					OnLoopAChange: func(sec float64) {
+						if w.core != nil {
+							_ = w.core.SetABLoopA(sec)
+						}
+					},
+					OnLoopBChange: func(sec float64) {
+						if w.core != nil {
+							_ = w.core.SetABLoopB(sec)
+						}
+					},
+					OnHover: func(sec float64, relX float32) {
+						bounds := sliderEl.Bounds()
+						snap := w.snapSig.Peek()
+						var thumb *model.Thumbnail
+						if w.core != nil {
+							thumb = w.core.Info.ThumbnailAt(sec)
+						}
+						chTitle := ""
+						if ch, ok := components.ChapterAtTime(snap.Chapters, sec); ok {
+							chTitle = ch.Title
+						}
+						segLabel, segColor, mkTooltip := "", "", ""
+						if curStage := w.pluginStageSig.Peek(); curStage != nil {
+							if segs := curStage.SegmentsAt(sec); len(segs) > 0 {
+								segLabel = segs[0].Label
+								if segLabel == "" {
+									segLabel = segs[0].Category
+								}
+								segColor = segs[0].Color
+							}
+							tol := max(1.0, snap.Duration*0.01)
+							if mk, ok := curStage.MarkerNear(sec, tol); ok {
+								mkTooltip = mk.Tooltip
+								if segColor == "" {
+									segColor = mk.Color
+								}
+							}
+						}
+						w.peekStateSig.Set(components.ThumbnailPeekState{
+							Visible:       true,
+							TimeSec:       sec,
+							AnchorX:       bounds.X + relX,
+							AnchorY:       bounds.Y,
+							Thumbnail:     thumb,
+							ChapterTitle:  chTitle,
+							SegmentLabel:  segLabel,
+							SegmentColor:  segColor,
+							MarkerTooltip: mkTooltip,
+						})
+					},
+					OnHoverExit: w.clearThumbnailPeek,
+				})
 			})
 		})
 }
@@ -1107,10 +1269,13 @@ func (w *MainWindow) setExclusivePopover(target *ui.Signal[bool], open bool) {
 		target.Set(false)
 		return
 	}
-	for _, sig := range []*ui.Signal[bool]{w.volumePopoverOpen, w.speedPopoverOpen, w.settingsPopoverOpen, w.chaptersPopoverOpen} {
+	for _, sig := range []*ui.Signal[bool]{w.volumePopoverOpen, w.speedPopoverOpen, w.settingsPopoverOpen, w.chaptersPopoverOpen, w.pluginOverflowOpen} {
 		if sig != nil && sig != target && sig.Peek() {
 			sig.Set(false)
 		}
+	}
+	if w.pluginActivePopoverKey != nil && w.pluginActivePopoverKey.Peek() != "" {
+		w.pluginActivePopoverKey.Set("")
 	}
 	target.Set(true)
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
@@ -764,6 +765,42 @@ func (c *Controller) renderTranscriptPane() {
 		return len(st.cues) > 0
 	})
 
+	transcriptToolbarMuts := ui.NewMemoFunc(func() []pluginui.SlotMutation {
+		_ = c.pluginUISig.Get()
+		_ = c.pluginRegRev.Get()
+		reg, _, _ := c.pluginUIDeps()
+		if reg == nil {
+			return nil
+		}
+		resolved := reg.ResolveSlot(pluginui.SlotMainSidebarTranscriptToolbar, nil, nil)
+		out := make([]pluginui.SlotMutation, 0, len(resolved.Items)+len(resolved.SlotAugments))
+		for _, it := range resolved.Items {
+			if !it.IsBuiltin() && it.Mutation != nil {
+				out = append(out, *it.Mutation)
+			}
+		}
+		out = append(out, resolved.SlotAugments...)
+		return out
+	}, nil)
+
+	transcriptCueMuts := ui.NewMemoFunc(func() []pluginui.SlotMutation {
+		_ = c.pluginUISig.Get()
+		_ = c.pluginRegRev.Get()
+		reg, _, _ := c.pluginUIDeps()
+		if reg == nil {
+			return nil
+		}
+		resolved := reg.ResolveSlot(pluginui.SlotMainSidebarTranscriptCue, nil, nil)
+		out := make([]pluginui.SlotMutation, 0, len(resolved.Items)+len(resolved.SlotAugments))
+		for _, it := range resolved.Items {
+			if !it.IsBuiltin() && it.Mutation != nil {
+				out = append(out, *it.Mutation)
+			}
+		}
+		out = append(out, resolved.SlotAugments...)
+		return out
+	}, nil)
+
 	ui.Column().
 		Label("Transcript Pane").
 		Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).
@@ -1038,6 +1075,67 @@ func (c *Controller) renderTranscriptPane() {
 									})
 								}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4, EdgeMargin: 8})
 							})
+
+						// Plugin toolbar actions from main.sidebar.transcript.toolbar
+						ui.Dynamic(func() {
+							muts := transcriptToolbarMuts.Get()
+							if len(muts) == 0 {
+								return
+							}
+							_, sduiStore, _ := c.pluginUIDeps()
+							ui.Row().Label("Transcript Plugin Toolbar").Style(s.NoShrink(true), s.Align(s.Center), s.Gap(4)).Children(func() {
+								for _, m := range muts {
+									mut := m
+									if mut.Surface.Mode == pluginui.SurfaceModeSDUI && sduiStore != nil {
+										sid := mut.Surface.SurfaceID
+										if sid == "" {
+											sid = mut.ID
+										}
+										if surf, ok := sduiStore.Get(mut.PluginID, sid); ok {
+											pluginui.RenderSDUI(surf, c.pluginRenderContext())
+											continue
+										}
+									}
+									lbl := strings.TrimSpace(mut.Surface.Title)
+									if lbl == "" {
+										lbl = mut.ID
+									}
+									tip := strings.TrimSpace(mut.Surface.Tooltip)
+									if tip == "" {
+										tip = lbl
+									}
+									ui.ButtonBase().
+										Label(lbl).
+										Tooltip(tip).
+										Style(
+											s.Height(36),
+											s.MinWidth(36),
+											s.Padding(0, 8),
+											s.Radius(6),
+											s.BorderWidth(1),
+											s.BorderColor(tk.inputBorder),
+											s.Background(tk.inputBg),
+											s.TextColor(tk.textSecondary),
+											s.Gap(5),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.Cursor(s.CursorPointer),
+											ui.Animate(controlPressTransition),
+											s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder), s.TextColor(tk.textPrimary)),
+											s.Pressed(s.Scale(0.96)),
+										).
+										OnClick(func() {
+											c.dispatchPluginAction(mut, pluginui.SlotMainSidebarTranscriptToolbar, nil)
+										}).
+										Children(func() {
+											ui.Icon(resolveSidebarPluginIcon(mut.Surface.Icon)).Style(s.Width(15), s.Height(15), s.NoShrink(true))
+											if mut.Surface.Badge != "" {
+												ui.Text(mut.Surface.Badge).Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
+											}
+										})
+								}
+							})
+						})
 					})
 			})
 
@@ -1179,6 +1277,7 @@ func (c *Controller) renderTranscriptPane() {
 								activeMatchIDMemo,
 								focusedCueID,
 								currentTimeMsMemo,
+								transcriptCueMuts,
 								jumpToSearchMatch,
 							)
 						}).
@@ -1374,6 +1473,7 @@ func (c *Controller) renderTranscriptCueRow(
 	activeMatchID ui.Reader[string],
 	focusedCueID *ui.Signal[string],
 	currentTimeMs ui.Reader[int64],
+	cueMuts ui.Reader[[]pluginui.SlotMutation],
 	onSelectMatch func(cueID string),
 ) {
 	tk := cinemaSidebarTokens
@@ -1399,6 +1499,77 @@ func (c *Controller) renderTranscriptCueRow(
 			focusedCueID.Set("")
 		}
 		c.seekTranscriptSeconds(float64(cue.StartMs) / 1000.0)
+	}
+
+	renderCuePluginAugments := func() {
+		ui.Dynamic(func() {
+			if cueMuts == nil {
+				return
+			}
+			muts := cueMuts.Get()
+			if len(muts) == 0 {
+				return
+			}
+			cuePayload := map[string]any{
+				"cueId":   cue.ID,
+				"startMs": cue.StartMs,
+				"endMs":   cue.EndMs,
+				"text":    cue.Text,
+				"speaker": cue.Speaker,
+			}
+			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+				for _, m := range muts {
+					mut := m
+					if badge := strings.TrimSpace(mut.Surface.Badge); badge != "" && mut.Surface.Action == "" && mut.Surface.Mode == pluginui.SurfaceModeAugment {
+						ui.Box().Style(
+							s.Padding(1, 5),
+							s.Radius(999),
+							s.Background(tk.accent.Alpha(0.18)),
+						).Children(func() {
+							ui.Text(badge).Style(
+								s.FontSize(10),
+								s.FontWeight(s.Semibold),
+								s.TextColor(tk.textPrimary),
+								s.NoWrap(true),
+							)
+						})
+						continue
+					}
+					lbl := strings.TrimSpace(mut.Surface.Title)
+					if lbl == "" {
+						lbl = mut.ID
+					}
+					ui.ButtonBase().
+						Label(lbl).
+						Tooltip(lbl).
+						Style(
+							s.Height(20),
+							s.Padding(0, 5),
+							s.Radius(4),
+							s.Gap(3),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(s.Transparent),
+							s.TextColor(tk.textMuted),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+						).
+						OnClick(func() {
+							c.dispatchPluginAction(mut, pluginui.SlotMainSidebarTranscriptCue, cuePayload)
+						}).
+						Children(func() {
+							if mut.Surface.Icon != "" {
+								ui.Icon(resolveSidebarPluginIcon(mut.Surface.Icon)).Style(s.Width(12), s.Height(12), s.NoShrink(true))
+							}
+							if badge := strings.TrimSpace(mut.Surface.Badge); badge != "" {
+								ui.Text(badge).Style(s.FontSize(10), s.FontWeight(s.Medium), s.NoWrap(true))
+							} else if mut.Surface.Icon == "" {
+								ui.Text(lbl).Style(s.FontSize(10), s.FontWeight(s.Medium), s.NoWrap(true))
+							}
+						})
+				}
+			})
+		})
 	}
 
 	// Outer px-2 + inner px-2 keeps content aligned flush at 16px (VidBee px-4)
@@ -1501,6 +1672,9 @@ func (c *Controller) renderTranscriptCueRow(
 											s.NoWrap(true),
 										)
 									})
+
+								ui.Box().Style(s.Grow(1))
+								renderCuePluginAugments()
 							})
 						})
 
@@ -1542,6 +1716,9 @@ func (c *Controller) renderTranscriptCueRow(
 										}),
 									)
 								})
+
+							ui.Box().Style(s.Grow(1))
+							renderCuePluginAugments()
 						})
 
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {

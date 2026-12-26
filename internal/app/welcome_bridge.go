@@ -62,9 +62,10 @@ type welcomeSources struct{ welcomeBridge }
 type welcomeDownloads struct{ welcomeBridge }
 
 var (
-	_ welcome.LibraryProvider       = welcomeLibrary{}
-	_ welcome.SourceBrowserProvider = welcomeSources{}
-	_ welcome.DownloadProvider      = welcomeDownloads{}
+	_ welcome.LibraryProvider         = welcomeLibrary{}
+	_ welcome.SourceBrowserProvider   = welcomeSources{}
+	_ welcome.MediaServerAuthProvider = welcomeSources{}
+	_ welcome.DownloadProvider        = welcomeDownloads{}
 )
 
 func (b welcomeBridge) Subscribe(fn func()) func() { return b.app.media.changes.subscribe(fn) }
@@ -80,7 +81,7 @@ func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 	b := welcomeBridge{app: a}
 	return welcome.New(welcome.WelcomeDeps{
 		Config: a.Config, History: a.History, FFmpeg: a.FFmpeg, ThumbCache: a.ThumbnailCache, Version: version,
-		Library: welcomeLibrary{b}, Sources: welcomeSources{b}, Downloads: welcomeDownloads{b},
+		Library: welcomeLibrary{b}, Sources: welcomeSources{b}, Downloads: welcomeDownloads{b}, MediaAuth: welcomeSources{b},
 		ArtworkLoader: a.loadWelcomeArtwork, DetailSections: a.welcomeDetailSections, AppActions: a.Actions,
 		Actions: welcome.WelcomeActions{
 			OpenFileDialog: a.Actions.OpenFileDialog, OpenURLWindow: a.Actions.OpenURLWindow, OpenSettingsWindow: a.Actions.OpenSettingsWindow,

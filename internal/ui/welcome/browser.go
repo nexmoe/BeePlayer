@@ -4,11 +4,26 @@ import (
 	"context"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
+)
+
+const (
+	jfAuthModeAccount = "account"
+	jfAuthModeAPIKey  = "apikey"
+
+	plexAuthIdle       = "idle"
+	plexAuthStarting   = "starting"
+	plexAuthWaiting    = "waiting"
+	plexAuthAuthorized = "authorized"
+
+	defaultPlexPollInterval = 2 * time.Second
 )
 
 type sourceFormState struct {
@@ -38,40 +53,108 @@ type sourceFormState struct {
 	userID          *ui.Signal[string]
 	token           *ui.Signal[string]
 	errMsg          *ui.Signal[string]
+
+	// Jellyfin / Emby account sign-in state
+	jfAuthMode  *ui.Signal[string]
+	jfSigningIn *ui.Signal[bool]
+	jfSignedIn  *ui.Signal[bool]
+	jfAuthErr   *ui.Signal[string]
+
+	// Plex OAuth PIN sign-in state
+	plexState        *ui.Signal[string]
+	plexPINCode      *ui.Signal[string]
+	plexAuthURL      *ui.Signal[string]
+	plexErr          *ui.Signal[string]
+	plexServers      *ui.Signal[[]PlexDiscoveredServer]
+	plexSelectedURL  *ui.Signal[string]
+	plexPollInterval time.Duration
+
+	authMu         sync.Mutex
+	jfAuthCancel   context.CancelFunc
+	plexPollCancel context.CancelFunc
+	jfAuthSeq      atomic.Uint64
+	plexAuthSeq    atomic.Uint64
 }
 
 func newSourceFormState() *sourceFormState {
 	return &sourceFormState{
-		editingID:       ui.NewSignal(""),
-		kind:            ui.NewSignal(string(SourceLocal)),
-		name:            ui.NewSignal(""),
-		localPath:       ui.NewSignal(""),
-		endpoint:        ui.NewSignal(""),
-		region:          ui.NewSignal("auto"),
-		bucket:          ui.NewSignal(""),
-		prefix:          ui.NewSignal(""),
-		forcePathStyle:  ui.NewSignal(true),
-		accessKeyID:     ui.NewSignal(""),
-		secretAccessKey: ui.NewSignal(""),
-		publicBaseURL:   ui.NewSignal(""),
-		host:            ui.NewSignal(""),
-		port:            ui.NewSignal(""),
-		share:           ui.NewSignal(""),
-		exportPath:      ui.NewSignal(""),
-		username:        ui.NewSignal(""),
-		password:        ui.NewSignal(""),
-		privateKeyPath:  ui.NewSignal(""),
-		guest:           ui.NewSignal(false),
-		useTLS:          ui.NewSignal(false),
-		url:             ui.NewSignal(""),
-		apiKey:          ui.NewSignal(""),
-		userID:          ui.NewSignal(""),
-		token:           ui.NewSignal(""),
-		errMsg:          ui.NewSignal(""),
+		editingID:        ui.NewSignal(""),
+		kind:             ui.NewSignal(string(SourceLocal)),
+		name:             ui.NewSignal(""),
+		localPath:        ui.NewSignal(""),
+		endpoint:         ui.NewSignal(""),
+		region:           ui.NewSignal("auto"),
+		bucket:           ui.NewSignal(""),
+		prefix:           ui.NewSignal(""),
+		forcePathStyle:   ui.NewSignal(true),
+		accessKeyID:      ui.NewSignal(""),
+		secretAccessKey:  ui.NewSignal(""),
+		publicBaseURL:    ui.NewSignal(""),
+		host:             ui.NewSignal(""),
+		port:             ui.NewSignal(""),
+		share:            ui.NewSignal(""),
+		exportPath:       ui.NewSignal(""),
+		username:         ui.NewSignal(""),
+		password:         ui.NewSignal(""),
+		privateKeyPath:   ui.NewSignal(""),
+		guest:            ui.NewSignal(false),
+		useTLS:           ui.NewSignal(false),
+		url:              ui.NewSignal(""),
+		apiKey:           ui.NewSignal(""),
+		userID:           ui.NewSignal(""),
+		token:            ui.NewSignal(""),
+		errMsg:           ui.NewSignal(""),
+		jfAuthMode:       ui.NewSignal(jfAuthModeAPIKey),
+		jfSigningIn:      ui.NewSignal(false),
+		jfSignedIn:       ui.NewSignal(false),
+		jfAuthErr:        ui.NewSignal(""),
+		plexState:        ui.NewSignal(plexAuthIdle),
+		plexPINCode:      ui.NewSignal(""),
+		plexAuthURL:      ui.NewSignal(""),
+		plexErr:          ui.NewSignal(""),
+		plexServers:      ui.NewSignalFunc([]PlexDiscoveredServer(nil), nil),
+		plexSelectedURL:  ui.NewSignal(""),
+		plexPollInterval: defaultPlexPollInterval,
 	}
 }
 
-func (f *sourceFormState) resetForNew(kind SourceKind) {
+// cancelMediaAuth cancels any in-flight Jellyfin sign-in or Plex PIN polling goroutine.
+// It touches no reactive signals so it is safe to call from ui.Watch / ui.OnCleanup.
+func (f *sourceFormState) cancelMediaAuth() {
+	f.jfAuthSeq.Add(1)
+	f.plexAuthSeq.Add(1)
+	f.authMu.Lock()
+	jfCancel := f.jfAuthCancel
+	f.jfAuthCancel = nil
+	plexCancel := f.plexPollCancel
+	f.plexPollCancel = nil
+	f.authMu.Unlock()
+	if jfCancel != nil {
+		jfCancel()
+	}
+	if plexCancel != nil {
+		plexCancel()
+	}
+}
+
+func (f *sourceFormState) resetAuthUI(defaultJFMode string) {
+	f.cancelMediaAuth()
+	if defaultJFMode == "" {
+		defaultJFMode = jfAuthModeAPIKey
+	}
+	f.jfAuthMode.Set(defaultJFMode)
+	f.jfSigningIn.Set(false)
+	f.jfSignedIn.Set(false)
+	f.jfAuthErr.Set("")
+	f.plexState.Set(plexAuthIdle)
+	f.plexPINCode.Set("")
+	f.plexAuthURL.Set("")
+	f.plexErr.Set("")
+	f.plexServers.Set(nil)
+	f.plexSelectedURL.Set("")
+}
+
+func (f *sourceFormState) resetForNew(kind SourceKind, hasMediaAuth bool) {
 	if kind == "" {
 		kind = SourceLocal
 	}
@@ -101,6 +184,11 @@ func (f *sourceFormState) resetForNew(kind SourceKind) {
 	f.userID.Set("")
 	f.token.Set("")
 	f.errMsg.Set("")
+	defaultMode := jfAuthModeAPIKey
+	if hasMediaAuth {
+		defaultMode = jfAuthModeAccount
+	}
+	f.resetAuthUI(defaultMode)
 }
 
 func (f *sourceFormState) loadFrom(src SourceItem) {
@@ -109,7 +197,7 @@ func (f *sourceFormState) loadFrom(src SourceItem) {
 	if kind == "" {
 		kind = src.Kind
 	}
-	f.resetForNew(kind)
+	f.resetForNew(kind, false)
 	f.editingID.Set(src.ID)
 	name := c.Name
 	if name == "" {
@@ -156,7 +244,7 @@ func (f *sourceFormState) toConfig() SourceConfig {
 	if kind == SourceS3 && region == "" {
 		region = "auto"
 	}
-	return SourceConfig{
+	cfg := SourceConfig{
 		Name:            strings.TrimSpace(f.name.Peek()),
 		Kind:            kind,
 		LocalPath:       strings.TrimSpace(f.localPath.Peek()),
@@ -182,16 +270,208 @@ func (f *sourceFormState) toConfig() SourceConfig {
 		UserID:          strings.TrimSpace(f.userID.Peek()),
 		Token:           strings.TrimSpace(f.token.Peek()),
 	}
+	if (kind == SourceJellyfin || kind == SourceEmby) && cfg.APIKey != "" {
+		// Once an access token / API key is obtained, avoid persisting raw password.
+		cfg.Password = ""
+	}
+	return cfg
 }
 
 func (w *WelcomeWindow) openAddSourceModal() {
-	w.sourceForm.resetForNew(SourceLocal)
+	w.sourceForm.resetForNew(SourceLocal, w.deps.MediaAuth != nil)
 	w.sourceModalOpen.Set(true)
 }
 
 func (w *WelcomeWindow) openEditSourceModal(src SourceItem) {
 	w.sourceForm.loadFrom(src)
 	w.sourceModalOpen.Set(true)
+}
+
+func (w *WelcomeWindow) closeSourceModal() {
+	w.sourceForm.cancelMediaAuth()
+	w.sourceModalOpen.Set(false)
+}
+
+func (w *WelcomeWindow) startJellyfinSignIn(onSuccess func()) {
+	f := w.sourceForm
+	if w.deps.MediaAuth == nil || f.jfSigningIn.Peek() {
+		return
+	}
+	kind := SourceKind(f.kind.Peek())
+	serverURL := strings.TrimSpace(f.url.Peek())
+	username := strings.TrimSpace(f.username.Peek())
+	password := f.password.Peek()
+	if serverURL == "" || username == "" {
+		f.jfAuthErr.Set(i18n.T("welcome.sourceForm.jfErrCredentialsRequired"))
+		return
+	}
+
+	f.authMu.Lock()
+	if f.jfAuthCancel != nil {
+		f.jfAuthCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	f.jfAuthCancel = cancel
+	f.authMu.Unlock()
+
+	seq := f.jfAuthSeq.Add(1)
+	f.jfSigningIn.Set(true)
+	f.jfSignedIn.Set(false)
+	f.jfAuthErr.Set("")
+	f.errMsg.Set("")
+
+	go func() {
+		defer cancel()
+		userID, token, err := w.deps.MediaAuth.AuthenticateJellyfin(ctx, kind, serverURL, username, password)
+		if ctx.Err() != nil {
+			return
+		}
+		w.poster.post(func() {
+			if seq != f.jfAuthSeq.Load() {
+				return
+			}
+			f.jfSigningIn.Set(false)
+			if err != nil {
+				f.jfAuthErr.Set(err.Error())
+				return
+			}
+			f.userID.Set(userID)
+			f.apiKey.Set(token)
+			f.jfSignedIn.Set(true)
+			f.jfAuthErr.Set("")
+			f.errMsg.Set("")
+			if onSuccess != nil {
+				onSuccess()
+			}
+		})
+	}()
+}
+
+func (w *WelcomeWindow) startPlexAuth() {
+	f := w.sourceForm
+	if w.deps.MediaAuth == nil {
+		return
+	}
+	f.cancelMediaAuth()
+	ctx, cancel := context.WithCancel(context.Background())
+	f.authMu.Lock()
+	f.plexPollCancel = cancel
+	f.authMu.Unlock()
+
+	seq := f.plexAuthSeq.Add(1)
+	f.plexState.Set(plexAuthStarting)
+	f.plexErr.Set("")
+	f.plexPINCode.Set("")
+	f.plexAuthURL.Set("")
+	f.plexServers.Set(nil)
+	f.plexSelectedURL.Set("")
+
+	interval := f.plexPollInterval
+	if interval <= 0 {
+		interval = defaultPlexPollInterval
+	}
+
+	go func() {
+		pinID, code, authURL, err := w.deps.MediaAuth.StartPlexPIN(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			w.poster.post(func() {
+				if seq != f.plexAuthSeq.Load() {
+					return
+				}
+				f.plexState.Set(plexAuthIdle)
+				f.plexErr.Set(err.Error())
+			})
+			return
+		}
+		w.poster.post(func() {
+			if seq != f.plexAuthSeq.Load() {
+				return
+			}
+			f.plexPINCode.Set(code)
+			f.plexAuthURL.Set(authURL)
+			f.plexState.Set(plexAuthWaiting)
+			if authURL != "" && w.deps.Actions.OpenExternalURL != nil {
+				w.deps.Actions.OpenExternalURL(authURL)
+			}
+		})
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				tok, servers, ready, err := w.deps.MediaAuth.PollPlexPIN(ctx, pinID)
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					w.poster.post(func() {
+						if seq != f.plexAuthSeq.Load() {
+							return
+						}
+						f.plexState.Set(plexAuthIdle)
+						f.plexErr.Set(err.Error())
+					})
+					return
+				}
+				if !ready {
+					continue
+				}
+				w.poster.post(func() {
+					if seq != f.plexAuthSeq.Load() {
+						return
+					}
+					f.plexServers.Set(servers)
+					f.plexState.Set(plexAuthAuthorized)
+					f.plexErr.Set("")
+					f.errMsg.Set("")
+					if tok != "" {
+						f.token.Set(tok)
+					}
+					if len(servers) == 1 {
+						w.selectPlexServer(servers[0])
+					}
+				})
+				return
+			}
+		}
+	}()
+}
+
+func (w *WelcomeWindow) cancelPlexAuth() {
+	f := w.sourceForm
+	f.plexAuthSeq.Add(1)
+	f.authMu.Lock()
+	cancel := f.plexPollCancel
+	f.plexPollCancel = nil
+	f.authMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	f.plexState.Set(plexAuthIdle)
+	f.plexPINCode.Set("")
+	f.plexAuthURL.Set("")
+	f.plexErr.Set("")
+}
+
+func (w *WelcomeWindow) selectPlexServer(srv PlexDiscoveredServer) {
+	f := w.sourceForm
+	if strings.TrimSpace(f.name.Peek()) == "" && strings.TrimSpace(srv.Name) != "" {
+		f.name.Set(strings.TrimSpace(srv.Name))
+	}
+	if strings.TrimSpace(srv.URL) != "" {
+		f.url.Set(strings.TrimSpace(srv.URL))
+		f.plexSelectedURL.Set(strings.TrimSpace(srv.URL))
+	}
+	if strings.TrimSpace(srv.Token) != "" {
+		f.token.Set(strings.TrimSpace(srv.Token))
+	}
+	f.errMsg.Set("")
 }
 
 func (w *WelcomeWindow) submitSourceForm() {
@@ -228,8 +508,24 @@ func (w *WelcomeWindow) submitSourceForm() {
 		}
 	}
 
+	if (cfg.Kind == SourceJellyfin || cfg.Kind == SourceEmby) &&
+		w.deps.MediaAuth != nil &&
+		w.sourceForm.jfAuthMode.Peek() == jfAuthModeAccount &&
+		cfg.APIKey == "" &&
+		cfg.Username != "" {
+		w.startJellyfinSignIn(func() {
+			w.finalizeSubmitSourceForm()
+		})
+		return
+	}
+
+	w.finalizeSubmitSourceForm()
+}
+
+func (w *WelcomeWindow) finalizeSubmitSourceForm() {
+	cfg := w.sourceForm.toConfig()
 	if w.deps.Sources == nil {
-		w.sourceModalOpen.Set(false)
+		w.closeSourceModal()
 		return
 	}
 
@@ -247,7 +543,7 @@ func (w *WelcomeWindow) submitSourceForm() {
 		w.sourceForm.errMsg.Set(err.Error())
 		return
 	}
-	w.sourceModalOpen.Set(false)
+	w.closeSourceModal()
 	if saved.ID != "" {
 		w.watchSourceScan(saved.ID)
 	}
@@ -902,10 +1198,17 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 
 func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 	f := w.sourceForm
+	// Cancel any in-flight media server auth / Plex PIN polling whenever the dialog closes
+	// (including via Escape key or backdrop click).
+	ui.Watch(w.sourceModalOpen.Get, func(open, _ bool) {
+		if !open {
+			f.cancelMediaAuth()
+		}
+	})
 	studio.Dialog(w.sourceModalOpen, colors, func(panel ui.Element) {
 		panel.Label("Add Source Sheet").Style(
 			s.Width(540),
-			s.MaxHeight(600),
+			s.MaxHeight(620),
 		)
 		// Modal Header
 			ui.Row().Style(
@@ -932,7 +1235,7 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 				)
 				ui.ButtonBase().
 					Label(i18n.T("welcome.sourceForm.close")).
-					OnClick(func() { w.sourceModalOpen.Set(false) }).
+					OnClick(func() { w.closeSourceModal() }).
 					Style(
 						s.Width(26),
 						s.Height(26),
@@ -978,6 +1281,11 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 								OnClick(func() {
 									f.kind.Set(string(kind))
 									f.errMsg.Set("")
+									defaultMode := jfAuthModeAPIKey
+									if f.editingID.Peek() == "" && w.deps.MediaAuth != nil {
+										defaultMode = jfAuthModeAccount
+									}
+									f.resetAuthUI(defaultMode)
 									if kind == SourceS3 && strings.TrimSpace(f.region.Peek()) == "" {
 										f.region.Set("auto")
 									}
@@ -1092,13 +1400,10 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 						w.formSwitchRow(i18n.T("welcome.sourceForm.ftpTLS"), f.useTLS, colors)
 
 					case SourceJellyfin, SourceEmby:
-						w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), "https://media.example.com", f.url, false, colors)
-						w.formInputRow(i18n.T("welcome.sourceForm.userID"), "", f.userID, false, colors)
-						w.formInputRow(i18n.T("welcome.sourceForm.apiKey"), "API Key", f.apiKey, true, colors)
+						w.renderJellyfinSourceFields(colors)
 
 					case SourcePlex:
-						w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), "https://plex.example.com:32400", f.url, false, colors)
-						w.formInputRow(i18n.T("welcome.sourceForm.plexToken"), "X-Plex-Token", f.token, true, colors)
+						w.renderPlexSourceFields(colors)
 					}
 				})
 
@@ -1124,13 +1429,14 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 			).Children(func() {
 				ui.ButtonBase().
 					Label(i18n.T("common.cancel")).
-					OnClick(func() { w.sourceModalOpen.Set(false) }).
+					OnClick(func() { w.closeSourceModal() }).
 					Style(studio.SecondaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
 						ui.Text(i18n.T("common.cancel")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
 					})
 				ui.ButtonBase().
 					Label(i18n.T("welcome.sourceForm.save")).
+					Disabled(func() bool { return f.jfSigningIn.Get() }).
 					OnClick(func() { w.submitSourceForm() }).
 					Style(studio.PrimaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
 					Children(func() {
@@ -1138,6 +1444,408 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 					})
 			})
 	})
+}
+
+func (w *WelcomeWindow) renderJellyfinSourceFields(colors func() studio.Colors) {
+	f := w.sourceForm
+	if w.deps.MediaAuth != nil {
+		ui.Row().
+			Role(ui.RoleNone).
+			Label("Jellyfin Auth Mode").
+			Style(
+				s.Width(s.Fill),
+				s.Padding(3),
+				s.Radius(8),
+				s.BorderWidth(1),
+				s.Gap(3),
+				s.Align(s.Center),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(s.Background(sc.TileSurface), s.BorderColor(sc.CardBorder))
+				}),
+			).Children(func() {
+			for _, seg := range []struct {
+				mode  string
+				label string
+			}{
+				{mode: jfAuthModeAccount, label: i18n.T("welcome.sourceForm.jfModeAccount")},
+				{mode: jfAuthModeAPIKey, label: i18n.T("welcome.sourceForm.jfModeAPIKey")},
+			} {
+				mode := seg.mode
+				lbl := seg.label
+				ui.ButtonBase().
+					Label(lbl).
+					OnClick(func() {
+						f.jfAuthMode.Set(mode)
+						f.jfAuthErr.Set("")
+						f.errMsg.Set("")
+					}).
+					Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.Height(28),
+						s.Radius(6),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(studio.RowTransition),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							if f.jfAuthMode.Get() == mode {
+								return s.Of(
+									s.Background(sc.CardBg),
+									s.TextColor(sc.TextPrimary),
+									s.Shadow(s.BoxShadow{Y: 1, Blur: 3, Color: sc.Shadow}),
+								)
+							}
+							return s.Of(
+								s.Background(s.Transparent),
+								s.TextColor(sc.TextSecondary),
+								s.Hover(s.TextColor(sc.TextPrimary)),
+							)
+						}),
+					).Children(func() {
+					ui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+				})
+			}
+		})
+	}
+
+	ui.Dynamic(func() {
+		if w.deps.MediaAuth != nil && f.jfAuthMode.Get() == jfAuthModeAccount {
+			w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), "https://media.example.com", f.url, false, colors)
+			w.formInputRow(i18n.T("welcome.sourceForm.username"), "username", f.username, false, colors)
+			w.formInputRow(i18n.T("welcome.sourceForm.password"), "••••••••", f.password, true, colors)
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(10), s.Padding(2, 0, 0, 0)).Children(func() {
+				ui.ButtonBase().
+					Label(i18n.T("welcome.sourceForm.jfSignIn")).
+					Disabled(func() bool { return f.jfSigningIn.Get() }).
+					OnClick(func() { w.startJellyfinSignIn(nil) }).
+					Style(
+						studio.SecondaryBtnStyle(colors),
+						s.Height(30),
+						s.MinHeight(30),
+						s.Padding(0, 12),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).Children(func() {
+					ui.Text(func() string {
+						if f.jfSigningIn.Get() {
+							return i18n.T("welcome.sourceForm.jfSigningIn")
+						}
+						return i18n.T("welcome.sourceForm.jfSignIn")
+					}).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+				})
+
+				ui.Show(func() bool { return f.jfSignedIn.Get() }, func() {
+					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(6)).Children(func() {
+						ui.Box().
+							Role(ui.RoleNone).
+							Style(
+								s.Width(6),
+								s.Height(6),
+								s.Radius(3),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr { return s.Background(colors().Positive) }),
+							)
+						ui.Text(i18n.T("welcome.sourceForm.jfSignedInReady")).Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.FontSize(12),
+							s.FontWeight(s.Medium),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().Positive) }),
+						)
+					})
+				})
+			})
+
+			ui.Show(func() bool { return f.jfAuthErr.Get() != "" }, func() {
+				ui.Text(f.jfAuthErr.Get).Style(
+					s.Width(s.Fill),
+					s.FontSize(12),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().Danger) }),
+				)
+			})
+			return
+		}
+
+		w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), "https://media.example.com", f.url, false, colors)
+		w.formInputRow(i18n.T("welcome.sourceForm.userID"), "", f.userID, false, colors)
+		w.formInputRow(i18n.T("welcome.sourceForm.apiKey"), "API Key", f.apiKey, true, colors)
+	})
+}
+
+func (w *WelcomeWindow) renderPlexSourceFields(colors func() studio.Colors) {
+	f := w.sourceForm
+	if w.deps.MediaAuth != nil {
+		ui.Column().
+			Role(ui.RoleNone).
+			Label("Plex Auth Card").
+			Style(
+				s.Width(s.Fill),
+				s.Padding(12, 14),
+				s.Radius(10),
+				s.BorderWidth(1),
+				s.Align(s.Stretch),
+				s.Gap(10),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(s.Background(sc.TileSurface), s.BorderColor(sc.CardBorder))
+				}),
+			).Children(func() {
+			ui.Dynamic(func() {
+				switch f.plexState.Get() {
+				case plexAuthWaiting:
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+							ui.Text(i18n.T("welcome.sourceForm.plexAuthTitle")).Style(
+								s.FontSize(12.5),
+								s.FontWeight(s.Semibold),
+								s.TextAlign(s.Start),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							)
+							ui.Text(i18n.T("welcome.sourceForm.plexWaiting")).Style(
+								s.FontSize(11.5),
+								s.TextAlign(s.Start),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+							)
+						})
+
+						ui.Box().
+							Role(ui.RoleNone).
+							Label("Plex PIN Code").
+							Style(
+								s.Padding(5, 12),
+								s.Radius(999),
+								s.BorderWidth(1),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									sc := colors()
+									return s.Of(
+										s.Background(sc.Brand.Alpha(0.14)),
+										s.BorderColor(sc.Brand.Alpha(0.32)),
+									)
+								}),
+							).Children(func() {
+							ui.Text(f.plexPINCode.Get).Style(
+								s.FontSize(15),
+								s.FontWeight(s.Bold),
+								s.LetterSpacing(2.2),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().Brand) }),
+							)
+						})
+					})
+
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8)).Children(func() {
+						ui.ButtonBase().
+							Label(i18n.T("welcome.sourceForm.plexOpenAuthPage")).
+							OnClick(func() {
+								if rawURL := f.plexAuthURL.Peek(); rawURL != "" && w.deps.Actions.OpenExternalURL != nil {
+									w.deps.Actions.OpenExternalURL(rawURL)
+								}
+							}).
+							Style(
+								studio.PrimaryBtnStyle(colors),
+								s.Height(28),
+								s.MinHeight(28),
+								s.Padding(0, 12),
+								s.Gap(6),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+							).Children(func() {
+							ui.Text(i18n.T("welcome.sourceForm.plexOpenAuthPage")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
+						})
+
+						ui.ButtonBase().
+							Label("Cancel Plex Auth").
+							OnClick(func() { w.cancelPlexAuth() }).
+							Style(
+								studio.SecondaryBtnStyle(colors),
+								s.Height(28),
+								s.MinHeight(28),
+								s.Padding(0, 10),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+							).Children(func() {
+							ui.Text(i18n.T("common.cancel")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
+						})
+					})
+
+				case plexAuthAuthorized:
+					servers := f.plexServers.Get()
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(6)).Children(func() {
+							ui.Box().
+								Role(ui.RoleNone).
+								Style(
+									s.Width(6),
+									s.Height(6),
+									s.Radius(3),
+									s.NoShrink(true),
+									s.Dynamic(func() s.Attr { return s.Background(colors().Positive) }),
+								)
+							msg := i18n.T("welcome.sourceForm.plexAuthorized")
+							if len(servers) == 0 {
+								msg = i18n.T("welcome.sourceForm.plexAuthorizedNoServers")
+							}
+							ui.Text(msg).Style(
+								s.Grow(1),
+								s.MinWidth(0),
+								s.FontSize(12),
+								s.FontWeight(s.Medium),
+								s.TextAlign(s.Start),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().Positive) }),
+							)
+						})
+
+						ui.ButtonBase().
+							Label(i18n.T("welcome.sourceForm.plexSignInAgain")).
+							OnClick(func() { w.startPlexAuth() }).
+							Style(
+								studio.SecondaryBtnStyle(colors),
+								s.Height(24),
+								s.MinHeight(24),
+								s.Padding(0, 8),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.NoShrink(true),
+							).Children(func() {
+							ui.Text(i18n.T("welcome.sourceForm.plexSignInAgain")).Style(s.FontSize(11), s.FontWeight(s.Medium), s.SingleLine(true))
+						})
+					})
+
+					if len(servers) > 0 {
+						ui.Column().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(6)).Children(func() {
+							for _, server := range servers {
+								srv := server
+								ui.ButtonBase().
+									Label("Plex Server "+srv.Name).
+									OnClick(func() { w.selectPlexServer(srv) }).
+									Style(
+										s.Width(s.Fill),
+										s.Padding(8, 10),
+										s.Radius(8),
+										s.BorderWidth(1),
+										s.Align(s.Center),
+										s.Justify(s.Start),
+										s.Gap(10),
+										s.Cursor(s.CursorPointer),
+										ui.Animate(studio.RowTransition),
+										s.Dynamic(func() s.Attr {
+											sc := colors()
+											if srv.URL != "" && f.plexSelectedURL.Get() == srv.URL {
+												return s.Of(
+													s.Background(sc.Brand.Alpha(0.10)),
+													s.BorderColor(sc.Brand.Alpha(0.45)),
+												)
+											}
+											return s.Of(
+												s.Background(sc.CardBg),
+												s.BorderColor(sc.CardBorder),
+												s.Hover(s.Background(sc.HoverBg)),
+											)
+										}),
+									).Children(func() {
+									welcomeLineIcon("server", 15, 1.7, studio.MutedIconColor)
+									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+										ui.Text(srv.Name).Style(
+											s.Width(s.Fill),
+											s.FontSize(12.5),
+											s.FontWeight(s.Semibold),
+											s.SingleLine(true),
+											s.Ellipsis("…"),
+											s.TextAlign(s.Start),
+											s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+										)
+										if srv.URL != "" {
+											ui.Text(srv.URL).Style(
+												s.Width(s.Fill),
+												s.FontSize(11),
+												s.FontFeatures("tnum"),
+												s.SingleLine(true),
+												s.Ellipsis("…"),
+												s.TextAlign(s.Start),
+												s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+											)
+										}
+									})
+									badgeText := i18n.T("welcome.sourceForm.plexSharedBadge")
+									badgeTone := ""
+									if srv.Owned {
+										badgeText = i18n.T("welcome.sourceForm.plexOwnedBadge")
+										badgeTone = "brand"
+									}
+									ui.Badge(badgeText).Style(studio.BadgeStyle(colors, badgeTone), s.Height(18), s.FontSize(10), s.NoShrink(true))
+									ui.Show(func() bool { return srv.URL != "" && f.plexSelectedURL.Get() == srv.URL }, func() {
+										ui.Badge(i18n.T("welcome.sourceForm.plexSelectedBadge")).Style(studio.BadgeStyle(colors, "positive"), s.Height(18), s.FontSize(10), s.NoShrink(true))
+									})
+								})
+							}
+						})
+					}
+
+				default:
+					starting := f.plexState.Get() == plexAuthStarting
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+							ui.Text(i18n.T("welcome.sourceForm.plexAuthTitle")).Style(
+								s.FontSize(12.5),
+								s.FontWeight(s.Semibold),
+								s.TextAlign(s.Start),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							)
+							ui.Text(i18n.T("welcome.sourceForm.plexAuthDesc")).Style(
+								s.Width(s.Fill),
+								s.FontSize(11.5),
+								s.TextAlign(s.Start),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+							)
+						})
+
+						btnLabel := i18n.T("welcome.sourceForm.plexSignInBtn")
+						if starting {
+							btnLabel = i18n.T("welcome.sourceForm.plexStarting")
+						}
+						ui.ButtonBase().
+							Label("Sign in with Plex").
+							Disabled(starting).
+							OnClick(func() { w.startPlexAuth() }).
+							Style(
+								studio.SecondaryBtnStyle(colors),
+								s.Height(30),
+								s.MinHeight(30),
+								s.Padding(0, 12),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.NoShrink(true),
+							).Children(func() {
+							ui.Text(btnLabel).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+						})
+					})
+				}
+			})
+
+			ui.Show(func() bool { return f.plexErr.Get() != "" }, func() {
+				ui.Text(f.plexErr.Get).Style(
+					s.Width(s.Fill),
+					s.FontSize(11.5),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().Danger) }),
+				)
+			})
+		})
+	}
+
+	w.formInputRow(i18n.T("welcome.sourceForm.serverURL"), "https://plex.example.com:32400", f.url, false, colors)
+	w.formInputRow(i18n.T("welcome.sourceForm.plexToken"), "X-Plex-Token", f.token, true, colors)
 }
 
 func (w *WelcomeWindow) formInputRow(label, placeholder string, sig *ui.Signal[string], secret bool, colors func() studio.Colors) {

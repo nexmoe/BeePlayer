@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -28,6 +29,7 @@ const (
 	QuickSettingsPagePrimarySub
 	QuickSettingsPageSecondarySub
 	QuickSettingsPageAudio
+	QuickSettingsPagePlugin
 )
 
 var (
@@ -58,7 +60,7 @@ var (
 
 func quickSettingsPageDepth(page QuickSettingsPage) int {
 	switch page {
-	case QuickSettingsPagePrimarySub, QuickSettingsPageSecondarySub, QuickSettingsPageAudio:
+	case QuickSettingsPagePrimarySub, QuickSettingsPageSecondarySub, QuickSettingsPageAudio, QuickSettingsPagePlugin:
 		return 1
 	default:
 		return 0
@@ -123,6 +125,14 @@ type QuickSettingsPopoverProps struct {
 	OnSelectSecondarySub func(trackID int) // 0 disables secondary subtitle
 	OnLoadExternalSub    func()
 	OnSearchOnlineSub    func()
+
+	// Optional PluginUI slot integration for main.osc.quickSettings rows & drill-down subpages.
+	PluginRegistry *pluginui.SlotRegistry
+	SDUIStore      *pluginui.SDUISurfaceStore
+	OnPluginAction func(pluginui.ActionEvent)
+	PluginSubpage  *ui.Signal[string]
+	PluginRevision func() uint64
+	EvalContext    func() map[string]any
 }
 
 type quickTrackItem struct {
@@ -228,6 +238,52 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 	pageSig := props.Page
 	if pageSig == nil {
 		pageSig = ui.NewSignal(QuickSettingsPageRoot)
+	}
+	pluginSubpageSig := props.PluginSubpage
+	if pluginSubpageSig == nil {
+		pluginSubpageSig = ui.NewSignal("")
+	}
+	localPluginRev := ui.NewSignal[uint64](0)
+	if props.PluginRegistry != nil {
+		localPluginRev.Set(props.PluginRegistry.Revision())
+		ctx := ui.Current()
+		unsub := props.PluginRegistry.Subscribe(func() {
+			rev := props.PluginRegistry.Revision()
+			if ctx != nil {
+				ctx.Post(func() { localPluginRev.Set(rev) })
+			} else {
+				localPluginRev.Set(rev)
+			}
+		})
+		ui.OnCleanup(unsub)
+	}
+	resolvePluginQuickSettings := func() []pluginui.ResolvedItem {
+		if props.PluginRegistry == nil {
+			return nil
+		}
+		_ = localPluginRev.Get()
+		if props.PluginRevision != nil {
+			_ = props.PluginRevision()
+		}
+		var evalCtx map[string]any
+		if props.EvalContext != nil {
+			evalCtx = props.EvalContext()
+		}
+		resolved := props.PluginRegistry.ResolveSlot(pluginui.SlotMainOSCQuickSettings, nil, evalCtx)
+		out := make([]pluginui.ResolvedItem, 0, len(resolved.Items))
+		for _, it := range resolved.Items {
+			if !it.IsBuiltin() && it.Mutation != nil {
+				out = append(out, it)
+			}
+		}
+		return out
+	}
+	pluginRenderCtx := func() pluginui.RenderContext {
+		return pluginui.RenderContext{
+			VisualStyle:   pluginui.SurfaceStyleCinema,
+			CinemaPalette: props.Palette,
+			OnAction:      props.OnPluginAction,
+		}
 	}
 
 	resolveAccent := func() s.Color {
@@ -763,6 +819,50 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 								props.OnSelectAudio,
 								actions,
 							)
+						case QuickSettingsPagePlugin:
+							ui.Column().
+								Label("Quick Settings Plugin Subpage").
+								Style(pageStyle(enterDir)).
+								Children(func() {
+									ui.Dynamic(func() {
+										targetKey := pluginSubpageSig.Get()
+										items := resolvePluginQuickSettings()
+										var selected *pluginui.SlotMutation
+										for _, it := range items {
+											key := it.Mutation.PluginID + ":" + it.Mutation.ID
+											if key == targetKey || it.Mutation.Surface.SurfaceID == targetKey {
+												m := *it.Mutation
+												selected = &m
+												break
+											}
+										}
+										title := "Plugin"
+										if selected != nil && strings.TrimSpace(selected.Surface.Title) != "" {
+											title = selected.Surface.Title
+										}
+										submenuHeader(title)
+										divider()
+										ui.ScrollView().
+											Style(s.Of(s.Width(s.Fill), s.MinHeight(0), s.MaxHeight(260))).
+											Children(func() {
+												ui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(4, 6), s.Gap(6), s.Align(s.Stretch))).Children(func() {
+													if selected != nil && props.SDUIStore != nil {
+														surfID := selected.Surface.SurfaceID
+														if surfID == "" {
+															surfID = selected.ID
+														}
+														surf := props.SDUIStore.GetOrCreate(selected.PluginID, surfID)
+														pluginui.RenderSDUI(surf, pluginRenderCtx())
+													} else {
+														ui.Text("No plugin content available").Style(
+															s.FontSize(12),
+															s.TextColor(s.RGBA(255, 255, 255, 0.56)),
+														)
+													}
+												})
+											})
+									})
+								})
 						default:
 							ui.Column().
 								Style(pageStyle(enterDir)).
@@ -790,6 +890,73 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 									// Compact inline macOS toggle switches
 									toggleRow("loop", i18n.T("osc.quick.loopFile"), loopFile.Get, props.OnToggleLoop)
 									toggleRow("cpu", i18n.T("osc.quick.hwdec"), hwdecEnabled.Get, props.OnToggleHWDec)
+
+									// Plugin rows & drill-down subpages from main.osc.quickSettings
+									ui.Dynamic(func() {
+										pluginItems := resolvePluginQuickSettings()
+										if len(pluginItems) == 0 {
+											return
+										}
+										divider()
+										for _, pit := range pluginItems {
+											mut := *pit.Mutation
+											title := strings.TrimSpace(mut.Surface.Title)
+											if title == "" {
+												title = mut.ID
+											}
+											iconName := strings.TrimSpace(mut.Surface.Icon)
+											if iconName == "" {
+												iconName = "plugins"
+											}
+											if !theme.HasIcon(iconName) {
+												iconName = "plugins"
+											}
+											detail := strings.TrimSpace(mut.Surface.Badge)
+											if detail == "" {
+												detail = strings.TrimSpace(mut.Surface.Subtitle)
+											}
+											var detailFn func() string
+											if detail != "" {
+												d := detail
+												detailFn = func() string { return d }
+											}
+											isInline, _ := mut.Surface.Meta["inline"].(bool)
+											if isInline && mut.Surface.Mode == pluginui.SurfaceModeSDUI && props.SDUIStore != nil {
+												surfID := mut.Surface.SurfaceID
+												if surfID == "" {
+													surfID = mut.ID
+												}
+												surf := props.SDUIStore.GetOrCreate(mut.PluginID, surfID)
+												ui.Box().Style(s.Width(s.Fill), s.Padding(2, 4)).Children(func() {
+													pluginui.RenderSDUI(surf, pluginRenderCtx())
+												})
+												continue
+											}
+											isSubpage := mut.Surface.Mode == pluginui.SurfaceModeSDUI || mut.Surface.SurfaceID != ""
+											if isSubpage {
+												subKey := mut.PluginID + ":" + mut.ID
+												navRow(iconName, title, detailFn, func() {
+													pluginSubpageSig.Set(subKey)
+													pageSig.Set(QuickSettingsPagePlugin)
+												})
+											} else {
+												actionName := mut.Surface.Action
+												if actionName == "" {
+													actionName = mut.ID
+												}
+												actionRow(iconName, title, func() {
+													if props.OnPluginAction != nil {
+														props.OnPluginAction(pluginui.ActionEvent{
+															PluginID:  mut.PluginID,
+															SurfaceID: mut.Surface.SurfaceID,
+															Action:    actionName,
+															Payload:   map[string]any{"slot": pluginui.SlotMainOSCQuickSettings, "mutationId": mut.ID},
+														})
+													}
+												})
+											}
+										}
+									})
 
 									divider()
 

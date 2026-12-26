@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MoeForge/moejs"
@@ -15,25 +17,53 @@ import (
 	"github.com/MoeForge/moejs/webapi"
 )
 
+const defaultBeePlayerVersion = "0.4.0"
+
 type InstanceOptions struct {
-	Root            string
-	PreferencesPath string
-	DataDir         string
-	TempDir         string
-	Manifest        Manifest
-	Player          PlayerHost
-	Input           InputHost
-	Menu            MenuHost
-	Subtitle        SubtitleHost
-	Scraper         ScraperHost
-	Source          SourceHost
-	Danmaku         DanmakuHost
-	Library         LibraryHost
-	Utility         UIUtilityHost
-	Global          GlobalHost
-	Overlay         OverlayHost
-	Sidebar         SidebarHost
-	Window          StandaloneWindowHost
+	UI                UIHost
+	Windows           WindowHost
+	Stage             StageHost
+	Theme             ThemeHost
+	Commands          CommandHost
+	Routes            RouteHost
+	App               AppHost
+	Playback          PlaybackHost
+	Transcript        TranscriptHost
+	Downloads         DownloadHost
+	Shaders           ShaderHost
+	Agent             AgentHost
+	ExtMan            ExtManHost
+	LibraryV2         LibraryV2Host
+	VFS               VFSHost
+	Secrets           SecretsHost
+	Static            StaticHost
+	SafeMode          bool
+	ReviewPermissions func(string, PermissionDiff) bool
+	BeePlayerVersion  string
+	State             *StateHub
+	Diag              *DiagLog
+	LogsDir           string
+	DBQuota           int64
+	manager           *Manager
+	prefs             *StateHub
+	Root              string
+	PreferencesPath   string
+	DataDir           string
+	TempDir           string
+	Manifest          Manifest
+	Player            PlayerHost
+	Input             InputHost
+	Menu              MenuHost
+	Subtitle          SubtitleHost
+	Scraper           ScraperHost
+	Source            SourceHost
+	Danmaku           DanmakuHost
+	Library           LibraryHost
+	Utility           UIUtilityHost
+	Global            GlobalHost
+	Overlay           OverlayHost
+	Sidebar           SidebarHost
+	Window            StandaloneWindowHost
 	// HostFactory provides independent UI hosts for each plugin and player.
 	// An empty player label denotes the global plugin instance.
 	HostFactory     func(manifest Manifest, root, playerLabel string) (OverlayHost, SidebarHost, StandaloneWindowHost, MenuHost)
@@ -77,7 +107,13 @@ type PluginInstance struct {
 	execNext           uint64
 	wsServer           *pluginWSServer
 	wsHandlers         map[string]moejs.Value
-	preferences        map[string]any
+	dbMu               sync.Mutex
+	db                 *PluginDB
+	traceID            atomic.Pointer[string]
+	callbacks          map[uint64]*extensionObject
+	releases           map[uint64]func()
+	callbackID         uint64
+	apiExports         atomic.Pointer[exportedAPI]
 	sandbox            *Sandbox
 	files              map[*os.File]struct{}
 	eventCounter       uint64
@@ -90,20 +126,43 @@ type PluginInstance struct {
 	hookPending        map[*hookContinuation]struct{}
 	logMu              sync.Mutex
 	logs               []LogEntry
+	logNext            int
 	logSubscribers     map[uint64]func(LogEntry)
 	nextLogSubscriber  uint64
 	unsubscribe        func()
 	workers            sync.WaitGroup
 	extensions         []*extensionObject
 	extensionTimeout   time.Duration
+	fatalOnce          sync.Once
 }
 
 func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
+	if opts.Diag == nil {
+		opts.Diag = NewDiagLog(opts.LogsDir)
+	}
+	if opts.BeePlayerVersion == "" {
+		opts.BeePlayerVersion = defaultBeePlayerVersion
+	}
+	if opts.State == nil {
+		path := ""
+		if opts.DataDir != "" {
+			path = filepath.Join(opts.DataDir, "state.json")
+		}
+		opts.State = NewStateHub(path)
+	}
+	if opts.prefs == nil {
+		opts.prefs = NewStateHub()
+	}
+	if opts.Label == "" && opts.Player != nil {
+		opts.Label = opts.Player.Label()
+	}
 	root, err := os.OpenRoot(opts.Root)
 	if err != nil {
 		return nil, err
 	}
 	i := &PluginInstance{opts: opts, root: root, closed: make(chan struct{}), modules: map[string]moejs.Value{}, esm: map[string]*moejs.Module{}, messages: map[string]moejs.Value{}, events: map[string]map[string]moejs.Value{}, inputs: map[string][]inputListener{}, menuEntries: map[uint64]*pluginMenuItem{}, subtitleProviders: map[string]moejs.Value{}, execHooks: map[uint64][]moejs.Value{}, wsHandlers: map[string]moejs.Value{}, files: map[*os.File]struct{}{}, hookPending: map[*hookContinuation]struct{}{}, viewMessages: map[string]map[string]moejs.Value{"overlay": {}, "sidebar": {}, "window": {}}}
+	i.callbacks = map[uint64]*extensionObject{}
+	i.releases = map[uint64]func(){}
 	if err = i.loadPreferences(); err != nil {
 		root.Close()
 		return nil, err
@@ -130,7 +189,11 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 	i.extensionTimeout = opts.TaskTimeout
 	rt := moejs.NewRuntime(moejs.Options{MutableIntrinsics: opts.MutableBuiltins, MemoryLimit: opts.MemoryLimit, Importer: &moejs.Importer{Resolve: i.resolveESM}})
 	i.rt = rt
-	loop, err := eventloop.New(rt, eventloop.Options{TaskTimeout: opts.TaskTimeout, OnError: func(err error) { i.log("error", err.Error()) }})
+	loop, err := eventloop.New(rt, eventloop.Options{TaskTimeout: opts.TaskTimeout, OnError: func(err error) {
+		if r, ok := i.diagnose(DiagRecord{Level: "error", Source: "js.exception", Msg: err.Error()}); ok {
+			i.publishLegacy(r, "error")
+		}
+	}, OnStop: i.loopStopped})
 	if err != nil {
 		root.Close()
 		return nil, err
@@ -163,8 +226,12 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 		root.Close()
 		return nil, err
 	}
-	if opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersion {
-		if err = rt.SetGlobal("beeplayer", i.beePlayerAPI()); err != nil {
+	if opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersion || opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+		err = rt.SetGlobal("beeplayer", i.beePlayerAPI())
+		if err == nil && opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+			err = i.installBridge()
+		}
+		if err != nil {
 			cancel()
 			i.web.Close()
 			loop.Terminate()
@@ -180,6 +247,12 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 		return nil, err
 	}
 	rt.AddLiveRoots(func(add func(moejs.Value)) {
+		for _, cb := range i.callbacks {
+			add(cb.object)
+			for _, v := range cb.methods {
+				add(v)
+			}
+		}
 		for _, extension := range i.extensions {
 			add(extension.object)
 			for _, callback := range extension.methods {
@@ -278,6 +351,7 @@ func (i *PluginInstance) Eval(source string) (any, error) {
 	if !i.loop.RunOnLoop(func(rt *moejs.Runtime) {
 		v, e := rt.RunScript(script)
 		if e != nil {
+			i.runtimeError(e)
 			ch <- result{err: e}
 			return
 		}
@@ -290,9 +364,15 @@ func (i *PluginInstance) Eval(source string) (any, error) {
 	case r := <-ch:
 		return r.v, r.err
 	case <-i.closed:
-		return nil, errors.New("plugin closed")
+		select {
+		case r := <-ch:
+			return r.v, r.err
+		default:
+			return nil, errors.New("plugin closed")
+		}
 	}
 }
+
 func (i *PluginInstance) Close() error {
 	var err error
 	i.closeOnce.Do(func() {
@@ -313,6 +393,9 @@ func (i *PluginInstance) Close() error {
 		i.web.Close()
 		i.release(nil)
 		i.loop.Terminate()
+		for id := range i.releases {
+			i.releaseCallback(id)
+		}
 		for _, extension := range i.extensions {
 			err = errors.Join(err, extension.unregister())
 		}
@@ -330,6 +413,9 @@ func (i *PluginInstance) Close() error {
 			}
 		}
 		i.workers.Wait()
+		if i.db != nil {
+			err = errors.Join(err, i.db.Close())
+		}
 		i.httpClient.CloseIdleConnections()
 		if i.opts.Menu != nil {
 			err = errors.Join(err, i.opts.Menu.RemoveAllItems())
@@ -354,17 +440,48 @@ func (i *PluginInstance) Close() error {
 	})
 	return err
 }
+
 func (i *PluginInstance) RunEntry(entry string) error {
 	done := make(chan error, 1)
-	if !i.loop.RunOnLoop(func(*moejs.Runtime) { _, err := i.loadModule("", entry); done <- err }) {
+	if !i.loop.RunOnLoop(func(*moejs.Runtime) {
+		err := i.runEntry(entry)
+		if err != nil {
+			i.runtimeError(err)
+		}
+		done <- err
+	}) {
 		return fmt.Errorf("plugin closed")
 	}
 	select {
 	case err := <-done:
 		return err
 	case <-i.closed:
-		return errors.New("plugin closed")
+		select {
+		case err := <-done:
+			return err
+		default:
+			return errors.New("plugin closed")
+		}
 	}
 }
 
 func (i *PluginInstance) EmitEvent(name string, args ...any) { i.Emit(name, args...) }
+
+// moejs stops its background loop after an interrupt. Terminate must be
+// joined off-loop, otherwise future Eval/RunEntry callers can wait forever.
+func (i *PluginInstance) loopStopped(err error) {
+	if err == nil || errors.Is(err, eventloop.ErrTerminated) {
+		return
+	}
+	i.runtimeError(err)
+	go func() {
+		if m := i.opts.manager; m != nil {
+			m.mu.Lock()
+			if p := m.plugins[i.opts.Manifest.Identifier]; p != nil && p.global == i && p.State == StateActive {
+				p.State = StateFaulted
+			}
+			m.mu.Unlock()
+		}
+		_ = i.Close()
+	}()
+}

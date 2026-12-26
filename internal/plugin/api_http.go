@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs"
-
 	"github.com/nexmoe/BeePlayer/internal/netutil"
 )
 
@@ -25,7 +24,7 @@ func (i *PluginInstance) httpAPI() map[string]any {
 		api[strings.ToLower(method)] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			target := moejs.Arg(args, 0).String()
 			if !i.opts.Manifest.AllowsNetwork(target) {
-				return moejs.Undefined(), fmt.Errorf("network request not permitted")
+				return moejs.Undefined(), i.networkDenied(target)
 			}
 			var options map[string]any
 			if len(args) > 1 {
@@ -53,7 +52,7 @@ func (i *PluginInstance) httpAPI() map[string]any {
 	api["download"] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		target, dest := moejs.Arg(args, 0).String(), moejs.Arg(args, 1).String()
 		if !i.opts.Manifest.AllowsNetwork(target) {
-			return moejs.Undefined(), fmt.Errorf("network request not permitted")
+			return moejs.Undefined(), i.networkDenied(target)
 		}
 		if i.sandbox == nil || (!strings.HasPrefix(dest, "@data/") && !strings.HasPrefix(dest, "@tmp/")) {
 			return moejs.Undefined(), fmt.Errorf("download destination not permitted")
@@ -96,6 +95,7 @@ func (i *PluginInstance) httpAPI() map[string]any {
 
 	return api
 }
+
 func (i *PluginInstance) httpRequest(method, target string, opts map[string]any) (map[string]any, error) {
 	u, err := url.Parse(target)
 	if err != nil {
@@ -154,9 +154,9 @@ func (i *PluginInstance) newHTTPClient() *http.Client {
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 10 || !i.opts.Manifest.AllowsNetwork(r.URL.String()) {
-				return fmt.Errorf("redirect not permitted")
+				return i.networkDenied(r.URL.String())
 			}
-			if i.opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersion &&
+			if i.opts.Manifest.BeePlayerAPIVersion >= BeePlayerAPIVersion &&
 				(r.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(r.URL.Host, via[0].URL.Host)) {
 				if via[0].URL.Scheme == "https" && r.URL.Scheme != "https" {
 					return fmt.Errorf("redirect downgraded HTTPS")
@@ -166,4 +166,18 @@ func (i *PluginInstance) newHTTPClient() *http.Client {
 			return nil
 		},
 	}
+}
+
+func (i *PluginInstance) networkDenied(target string) error {
+	if e := i.checkPermission(PermissionNetwork); e != nil {
+		return e
+	}
+	u, _ := url.Parse(target)
+	host := ""
+	if u != nil {
+		host = u.Hostname()
+	}
+	e := fmt.Errorf("%s: network request not permitted for %q", ERR_DOMAIN_NOT_ALLOWED, host)
+	i.diagnose(DiagRecord{Source: "network", Level: "error", Code: ERR_DOMAIN_NOT_ALLOWED, Msg: e.Error(), Fields: map[string]any{"allowedDomains": i.opts.Manifest.AllowedDomains}})
+	return e
 }

@@ -240,6 +240,39 @@ func (b welcomeSources) RescanSource(id string) error {
 	return nil
 }
 
+func (b welcomeSources) AuthenticateJellyfin(ctx context.Context, kind welcome.SourceKind, serverURL, username, password string) (string, string, error) {
+	res, err := b.app.AuthenticateJellyfinSource(ctx, kind, serverURL, username, password)
+	if err != nil {
+		return "", "", err
+	}
+	return res.UserID, res.AccessToken, nil
+}
+
+func (b welcomeSources) StartPlexPIN(ctx context.Context) (int64, string, string, error) {
+	pin, authURL, err := b.app.StartPlexAuthPIN(ctx)
+	if err != nil {
+		return 0, "", "", err
+	}
+	return pin.ID, pin.Code, authURL, nil
+}
+
+func (b welcomeSources) PollPlexPIN(ctx context.Context, pinID int64) (string, []welcome.PlexDiscoveredServer, bool, error) {
+	token, rawServers, ready, err := b.app.PollPlexAuthPIN(ctx, pinID)
+	if err != nil || !ready {
+		return token, nil, ready, err
+	}
+	servers := make([]welcome.PlexDiscoveredServer, 0, len(rawServers))
+	for _, srv := range rawServers {
+		servers = append(servers, welcome.PlexDiscoveredServer{
+			Name:  srv.Name,
+			URL:   vfs.BestPlexConnectionURL(srv),
+			Token: firstNonempty(srv.AccessToken, token),
+			Owned: srv.Owned,
+		})
+	}
+	return token, servers, true, nil
+}
+
 func (b welcomeSources) SearchFiles(query string) []welcome.BrowserEntry {
 	db, ctx, ok := b.db()
 	if !ok {

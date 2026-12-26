@@ -1,0 +1,17 @@
+{
+  "name": "stage-danmaku",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "identifier": "org.beeplayer.stage-danmaku",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "permissions": [
+    "ui-slots",
+    "beeplayer-danmaku"
+  ],
+  "activationEvents": [
+    "onPlayerOpen"
+  ],
+  "beeplayerApiVersion": 2
+}

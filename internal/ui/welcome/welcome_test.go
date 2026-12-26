@@ -3233,3 +3233,419 @@ func TestWelcomeDownloadsVisualSnapshotDump(t *testing.T) {
 	ttZH.Frame()
 	savePNG("downloads-zh-dark.png", ttZH)
 }
+
+type stubMediaAuth struct {
+	mu sync.Mutex
+
+	jfCalls []struct {
+		kind      SourceKind
+		serverURL string
+		username  string
+		password  string
+	}
+	jfUserID string
+	jfToken  string
+	jfErr    error
+
+	plexPinID    int64
+	plexCode     string
+	plexAuthURL  string
+	plexStartErr error
+
+	plexPollCalls     int
+	plexReadyAfter    int
+	plexToken         string
+	plexServers       []PlexDiscoveredServer
+	plexPollErr       error
+	plexPollCtxDoneCh chan struct{}
+}
+
+func (s *stubMediaAuth) AuthenticateJellyfin(_ context.Context, kind SourceKind, serverURL, username, password string) (string, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.jfCalls = append(s.jfCalls, struct {
+		kind      SourceKind
+		serverURL string
+		username  string
+		password  string
+	}{kind: kind, serverURL: serverURL, username: username, password: password})
+	if s.jfErr != nil {
+		return "", "", s.jfErr
+	}
+	return s.jfUserID, s.jfToken, nil
+}
+
+func (s *stubMediaAuth) StartPlexPIN(_ context.Context) (int64, string, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.plexStartErr != nil {
+		return 0, "", "", s.plexStartErr
+	}
+	return s.plexPinID, s.plexCode, s.plexAuthURL, nil
+}
+
+func (s *stubMediaAuth) PollPlexPIN(ctx context.Context, _ int64) (string, []PlexDiscoveredServer, bool, error) {
+	s.mu.Lock()
+	s.plexPollCalls++
+	calls := s.plexPollCalls
+	readyAfter := s.plexReadyAfter
+	tok := s.plexToken
+	srvs := append([]PlexDiscoveredServer(nil), s.plexServers...)
+	err := s.plexPollErr
+	doneCh := s.plexPollCtxDoneCh
+	s.mu.Unlock()
+
+	if doneCh != nil {
+		go func() {
+			<-ctx.Done()
+			select {
+			case doneCh <- struct{}{}:
+			default:
+			}
+		}()
+	}
+
+	if err != nil {
+		return "", nil, false, err
+	}
+	if readyAfter > 0 && calls < readyAfter {
+		return "", nil, false, nil
+	}
+	if readyAfter < 0 {
+		return "", nil, false, nil
+	}
+	return tok, srvs, true, nil
+}
+
+func waitUntilWelcome(t *testing.T, tt *ui.Tester, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s (texts=%v)", msg, tt.Texts())
+}
+
+func TestWelcomeMediaServerAuthJellyfinAndPlex(t *testing.T) {
+	prevLoc := i18n.Locale()
+	i18n.ApplyLocale(i18n.LangEnglish)
+	t.Cleanup(func() { i18n.ApplyLocale(prevLoc) })
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	auth := &stubMediaAuth{
+		jfUserID:    "jf-user-42",
+		jfToken:     "jf-secret-token-xyz",
+		plexPinID:   9001,
+		plexCode:    "K7Q9",
+		plexAuthURL: "https://app.plex.tv/auth#?code=K7Q9",
+		plexToken:   "plex-account-token",
+		plexServers: []PlexDiscoveredServer{
+			{Name: "Home NAS", URL: "https://192-168-1-20.plex.direct:32400", Token: "srv-token-nas", Owned: true},
+			{Name: "Friend Box", URL: "https://friend.example:32400", Token: "srv-token-friend", Owned: false},
+		},
+		plexReadyAfter: 2,
+	}
+
+	var openedURLs []string
+	var urlMu sync.Mutex
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		MediaAuth: auth,
+		Actions: WelcomeActions{
+			OpenExternalURL: func(raw string) {
+				urlMu.Lock()
+				openedURLs = append(openedURLs, raw)
+				urlMu.Unlock()
+			},
+		},
+	})
+	w.sourceForm.plexPollInterval = 15 * time.Millisecond
+
+	tt := ui.NewTester(w.View(), 1100, 760)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// 1. Jellyfin Account Sign-In flow: defaults to Account mode, signs in, auto-fills userID + token, saves cleanly.
+	w.openAddSourceModal()
+	tt.Frame()
+	if err := tt.Click("Source Type Jellyfin"); err != nil {
+		t.Fatalf("click Source Type Jellyfin: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Jellyfin Auth Mode"); !ok {
+		t.Fatal("expected Jellyfin Auth Mode segmented toggle")
+	}
+	if got := w.sourceForm.jfAuthMode.Peek(); got != jfAuthModeAccount {
+		t.Fatalf("default Jellyfin auth mode = %q, want %q", got, jfAuthModeAccount)
+	}
+
+	w.sourceForm.name.Set("Living Room Jellyfin")
+	w.sourceForm.url.Set("https://jf.local:8096")
+	w.sourceForm.username.Set("alice")
+	w.sourceForm.password.Set("hunter2")
+	tt.Frame()
+
+	if err := tt.Click("Sign In"); err != nil {
+		t.Fatalf("click Jellyfin Sign In: %v", err)
+	}
+	waitUntilWelcome(t, tt, func() bool {
+		return tt.HasText("Signed in successfully — ready to save")
+	}, "Jellyfin sign-in confirmation")
+
+	if got := w.sourceForm.userID.Peek(); got != "jf-user-42" {
+		t.Fatalf("auto-filled userID = %q, want jf-user-42", got)
+	}
+	if got := w.sourceForm.apiKey.Peek(); got != "jf-secret-token-xyz" {
+		t.Fatalf("auto-filled apiKey = %q, want jf-secret-token-xyz", got)
+	}
+	// Never display access token in plaintext in the UI.
+	if tt.HasText("jf-secret-token-xyz") {
+		t.Fatal("Jellyfin access token must not be rendered in plaintext")
+	}
+
+	if err := tt.Click("Save Source"); err != nil {
+		t.Fatalf("click Save Source for Jellyfin: %v", err)
+	}
+	tt.Frame()
+	if w.sourceModalOpen.Peek() {
+		t.Fatalf("expected Add Source modal to close after saving Jellyfin, err=%q", w.sourceForm.errMsg.Peek())
+	}
+
+	srcs.mu.Lock()
+	lastSrc := srcs.sources[len(srcs.sources)-1]
+	srcs.mu.Unlock()
+	if lastSrc.Kind != SourceJellyfin || lastSrc.Config.UserID != "jf-user-42" || lastSrc.Config.APIKey != "jf-secret-token-xyz" {
+		t.Fatalf("saved Jellyfin source config = %+v", lastSrc.Config)
+	}
+	if lastSrc.Config.Password != "" {
+		t.Fatalf("expected raw password cleared after token auth, got %q", lastSrc.Config.Password)
+	}
+
+	// Editing an existing Jellyfin source defaults to API Key mode.
+	w.openEditSourceModal(lastSrc)
+	tt.Frame()
+	if got := w.sourceForm.jfAuthMode.Peek(); got != jfAuthModeAPIKey {
+		t.Fatalf("editing Jellyfin auth mode = %q, want %q", got, jfAuthModeAPIKey)
+	}
+	w.closeSourceModal()
+	tt.Frame()
+
+	// 2. Direct Save in Jellyfin Account mode auto-authenticates before saving.
+	w.openAddSourceModal()
+	tt.Frame()
+	if err := tt.Click("Source Type Emby"); err != nil {
+		t.Fatalf("click Source Type Emby: %v", err)
+	}
+	tt.Frame()
+	w.sourceForm.name.Set("Studio Emby")
+	w.sourceForm.url.Set("https://emby.local:8096")
+	w.sourceForm.username.Set("bob")
+	w.sourceForm.password.Set("pw123")
+	tt.Frame()
+	if err := tt.Click("Save Source"); err != nil {
+		t.Fatalf("click Save Source for auto-sign-in Emby: %v", err)
+	}
+	waitUntilWelcome(t, tt, func() bool {
+		return !w.sourceModalOpen.Peek()
+	}, "auto-sign-in Emby save completion")
+
+	srcs.mu.Lock()
+	embySrc := srcs.sources[len(srcs.sources)-1]
+	srcs.mu.Unlock()
+	if embySrc.Kind != SourceEmby || embySrc.Config.APIKey != "jf-secret-token-xyz" {
+		t.Fatalf("auto-signed-in Emby source = %+v", embySrc.Config)
+	}
+
+	// 3. Plex OAuth PIN flow: generates PIN, opens auth URL, polls & discovers servers, clicking populates fields.
+	w.openAddSourceModal()
+	tt.Frame()
+	if err := tt.Click("Source Type Plex"); err != nil {
+		t.Fatalf("click Source Type Plex: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Sign in with Plex"); err != nil {
+		t.Fatalf("click Sign in with Plex: %v", err)
+	}
+
+	waitUntilWelcome(t, tt, func() bool {
+		return tt.HasText("Home NAS") && tt.HasText("Friend Box")
+	}, "Plex discovered servers")
+
+	urlMu.Lock()
+	openedCount := len(openedURLs)
+	firstURL := ""
+	if openedCount > 0 {
+		firstURL = openedURLs[0]
+	}
+	urlMu.Unlock()
+	if openedCount < 1 || firstURL != "https://app.plex.tv/auth#?code=K7Q9" {
+		t.Fatalf("OpenExternalURL calls = %v, want https://app.plex.tv/auth#?code=K7Q9", openedURLs)
+	}
+
+	if err := tt.Click("Plex Server Home NAS"); err != nil {
+		t.Fatalf("click Plex Server Home NAS: %v", err)
+	}
+	tt.Frame()
+	if w.sourceForm.name.Peek() != "Home NAS" ||
+		w.sourceForm.url.Peek() != "https://192-168-1-20.plex.direct:32400" ||
+		w.sourceForm.token.Peek() != "srv-token-nas" {
+		t.Fatalf("clicking Plex server populated name=%q url=%q token=%q",
+			w.sourceForm.name.Peek(), w.sourceForm.url.Peek(), w.sourceForm.token.Peek())
+	}
+	if !tt.HasText("Selected") {
+		t.Fatal("expected Selected badge on chosen Plex server")
+	}
+
+	if err := tt.Click("Save Source"); err != nil {
+		t.Fatalf("click Save Source for Plex: %v", err)
+	}
+	tt.Frame()
+	if w.sourceModalOpen.Peek() {
+		t.Fatalf("expected Add Source modal to close after saving Plex, err=%q", w.sourceForm.errMsg.Peek())
+	}
+
+	// 4. Single-server auto-select + modal close cancels active background polling cleanly.
+	auth.mu.Lock()
+	auth.plexPollCalls = 0
+	auth.plexReadyAfter = -1 // stay pending forever until cancelled
+	doneCh := make(chan struct{}, 1)
+	auth.plexPollCtxDoneCh = doneCh
+	auth.mu.Unlock()
+
+	w.openAddSourceModal()
+	tt.Frame()
+	if err := tt.Click("Source Type Plex"); err != nil {
+		t.Fatalf("click Source Type Plex (cancel check): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Sign in with Plex"); err != nil {
+		t.Fatalf("click Sign in with Plex (cancel check): %v", err)
+	}
+	waitUntilWelcome(t, tt, func() bool {
+		return tt.HasText("K7Q9") && tt.HasText("Waiting for authorization…")
+	}, "Plex waiting PIN display")
+
+	// Wait for at least one poll tick to register the context.
+	waitUntilWelcome(t, tt, func() bool {
+		auth.mu.Lock()
+		defer auth.mu.Unlock()
+		return auth.plexPollCalls >= 1
+	}, "at least one Plex poll tick")
+
+	// Closing the modal must cancel the background polling context immediately.
+	w.sourceModalOpen.Set(false)
+	tt.Frame()
+	select {
+	case <-doneCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected Plex PIN polling context to be cancelled on modal close")
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestWelcomeWave2MediaAuthPreviewPNG(t *testing.T) {
+	outDir := os.Getenv("BEEPLAYER_DUMP_WAVE2_PREVIEW_DIR")
+	if outDir == "" {
+		t.Skip("set BEEPLAYER_DUMP_WAVE2_PREVIEW_DIR to render Welcome media auth modal PNG previews")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeDark)
+	auth := &stubMediaAuth{
+		jfUserID:    "jf-user-1",
+		jfToken:     "jf-token-1",
+		plexPinID:   42,
+		plexCode:    "K7Q9",
+		plexAuthURL: "https://app.plex.tv/auth#?code=K7Q9",
+		plexToken:   "plex-token",
+		plexServers: []PlexDiscoveredServer{
+			{Name: "Home NAS", URL: "https://192-168-1-20.plex.direct:32400", Token: "srv-1", Owned: true},
+			{Name: "Living Room Plex", URL: "https://plex.home.arpa:32400", Token: "srv-2", Owned: false},
+		},
+		plexReadyAfter: -1,
+	}
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		MediaAuth: auth,
+		Actions: WelcomeActions{
+			OpenExternalURL: func(string) {},
+		},
+	})
+	w.sourceForm.plexPollInterval = 20 * time.Millisecond
+
+	tt := ui.NewTester(w.View(), 1080, 720)
+	t.Cleanup(tt.Close)
+	tt.SetLocale(i18n.LangEnglish)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+
+	savePNG := func(name string) {
+		t.Helper()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Jellyfin Account Sign-In modal (signed in confirmation visible)
+	w.openAddSourceModal()
+	tt.Frame()
+	_ = tt.Click("Source Type Jellyfin")
+	tt.Frame()
+	w.sourceForm.name.Set("Home Jellyfin")
+	w.sourceForm.url.Set("https://jellyfin.home.arpa:8096")
+	w.sourceForm.username.Set("alex")
+	w.sourceForm.password.Set("secret")
+	tt.Frame()
+	_ = tt.Click("Sign In")
+	waitUntilWelcome(t, tt, func() bool {
+		return tt.HasText("Signed in successfully — ready to save")
+	}, "Jellyfin preview sign-in")
+	savePNG("welcome-jellyfin-account.png")
+
+	// 2. Plex OAuth PIN waiting state
+	_ = tt.Click("Source Type Plex")
+	tt.Frame()
+	_ = tt.Click("Sign in with Plex")
+	waitUntilWelcome(t, tt, func() bool {
+		return tt.HasText("K7Q9")
+	}, "Plex preview PIN")
+	savePNG("welcome-plex-pin.png")
+
+	// 3. Plex discovered servers state (with Home NAS selected)
+	auth.mu.Lock()
+	auth.plexReadyAfter = 1
+	auth.mu.Unlock()
+	waitUntilWelcome(t, tt, func() bool {
+		return tt.HasText("Home NAS") && tt.HasText("Living Room Plex")
+	}, "Plex preview servers")
+	_ = tt.Click("Plex Server Home NAS")
+	tt.Frame()
+	savePNG("welcome-plex-servers.png")
+
+	w.closeSourceModal()
+	tt.Frame()
+}
+

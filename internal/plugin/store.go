@@ -28,12 +28,17 @@ var officialStoreEntries = []StoreEntry{
 	{Name: "Userscript", ID: "io.iina.user-script", URL: "https://github.com/iina/plugin-userscript", Description: "Run user scripts in IINA.", Official: true},
 }
 
+// StoreEntry holds either catalog format. FetchCombined sets Source to
+// the catalog owning the URL and Compatibility to iina, beeplayer or dual.
 type StoreEntry struct {
-	Name        string `json:"name"`
-	URL         string `json:"url"`
-	ID          string `json:"id"`
-	Description string `json:"desc"`
-	Official    bool   `json:"-"`
+	Compatibility string   `json:"compatibility,omitempty"`
+	Capabilities  []string `json:"capabilities,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	Name          string   `json:"name"`
+	URL           string   `json:"url"`
+	ID            string   `json:"id"`
+	Description   string   `json:"desc"`
+	Official      bool     `json:"-"`
 }
 
 // GitHubRepoSlug extracts a normalized "owner/repo" slug from a GitHub URL or
@@ -295,4 +300,46 @@ func (s StoreClient) fetch(ctx context.Context, url string) ([]StoreEntry, error
 		return nil, err
 	}
 	return entries, nil
+}
+
+// FetchCombined keeps IINA's download location when two catalogs list
+// the same identifier. A partial catalog is usable alongside a warning.
+func (s StoreClient) FetchCombined(ctx context.Context, beeplayerCatalogURL string) ([]StoreEntry, error) {
+	legacy, err := s.Fetch(ctx)
+	var native []StoreEntry
+	if beeplayerCatalogURL != "" {
+		var e error
+		native, e = s.fetch(ctx, beeplayerCatalogURL)
+		err = errors.Join(err, e)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	seen := map[string]int{}
+	var result []StoreEntry
+	add := func(entries []StoreEntry, source string) {
+		for _, v := range entries {
+			if v.ID == "" || v.Name == "" || v.URL == "" {
+				continue
+			}
+			if n, exists := seen[v.ID]; exists {
+				if result[n].Source != source {
+					result[n].Compatibility = "dual"
+					result[n].Capabilities = append(result[n].Capabilities, v.Capabilities...)
+				}
+				continue
+			}
+			v.Source = source
+			switch v.Compatibility {
+			case "iina", "beeplayer", "dual":
+			default:
+				v.Compatibility = source
+			}
+			seen[v.ID] = len(result)
+			result = append(result, v)
+		}
+	}
+	add(legacy, "iina")
+	add(native, "beeplayer")
+	return result, err
 }

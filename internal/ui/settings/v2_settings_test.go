@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"io/fs"
 	"net/http"
@@ -62,6 +63,13 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 		config.KeyLibraryAutoScan:               PageLibrary,
 		config.KeyTmdbMirrorURL:                 PageLibrary,
 		config.KeyTmdbImageMirrorURL:            PageLibrary,
+		config.KeyScraperBangumiEnabled:         PageLibrary,
+		config.KeyScraperTVmazeEnabled:          PageLibrary,
+		config.KeyScraperITunesEnabled:          PageLibrary,
+		config.KeyBangumiMirrorURL:              PageLibrary,
+		config.KeySkipIntroMode:                 PagePlayback,
+		config.KeySkipOutroMode:                 PagePlayback,
+		config.KeyMediaServerMaxBitrateMbps:     PagePlayback,
 		config.KeyDownloadDir:                   PageDownloads,
 		config.KeyDownloadConcurrency:           PageDownloads,
 		config.KeyDownloadSpeedLimitKB:          PageDownloads,
@@ -249,7 +257,168 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 		t.Fatal("expected KeyProtectBitmapSubPos=true after toggle")
 	}
 
+	// 4. Library page: Built-in Zero-Key Scrapers card (CardBreak -> card 1) with
+	//    Bangumi collapsible nested Mirror URL at 0px alignment delta + TVmaze & Apple TV toggles.
+	w.SelectPage(PageLibrary)
+	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Bangumi (Anime)", 16); !ok {
+		t.Fatal("Bangumi (Anime) switch not found on Library page")
+	}
+	scraperCard, ok := tt.Find("Settings Card " + sectionID(PageLibrary, "Metadata Scraping") + " 1")
+	if !ok {
+		t.Fatal("expected dedicated Kubai card for Built-in Zero-Key Scrapers via CardBreak()")
+	}
+	assertDIPNear(t, "library.zeroKeyScrapersCard.Left", scraperCard.X, wantContentLeft, tol)
+
+	bgmParent, ok := tt.Find("Row Text Bangumi (Anime)")
+	if !ok {
+		t.Fatal("Row Text Bangumi (Anime) not found")
+	}
+	bgmMirror, ok := tt.Find("Row Text Bangumi mirror URL")
+	if !ok {
+		t.Fatal("nested Row Text Bangumi mirror URL not found when Bangumi is enabled")
+	}
+	bgmHL, ok := tt.Find("Hairline before Bangumi mirror URL")
+	if !ok {
+		t.Fatal("Hairline before Bangumi mirror URL not found")
+	}
+	assertDIPNear(t, "library.bangumiNestedText.Left", bgmMirror.X, bgmParent.X, 0.01)
+	assertDIPNear(t, "library.bangumiNestedHairline.Left", bgmHL.X, bgmParent.X, 0.01)
+
+	// Toggle Bangumi OFF -> nested Bangumi mirror URL collapses cleanly.
+	if err := tt.Click("Bangumi (Anime)"); err != nil {
+		t.Fatalf("click Bangumi (Anime) off: %v", err)
+	}
+	tt.Frame()
+	if cfg.Bool(config.KeyScraperBangumiEnabled) {
+		t.Fatal("expected KeyScraperBangumiEnabled=false after toggle")
+	}
+	if _, ok := tt.Find("Row Text Bangumi mirror URL"); ok {
+		t.Fatal("expected Bangumi mirror URL to collapse when Bangumi is disabled")
+	}
+
+	// Toggle Bangumi back ON -> nested Bangumi mirror URL reappears at exact 0px delta.
+	if err := tt.Click("Bangumi (Anime)"); err != nil {
+		t.Fatalf("click Bangumi (Anime) on: %v", err)
+	}
+	tt.Frame()
+	if !cfg.Bool(config.KeyScraperBangumiEnabled) {
+		t.Fatal("expected KeyScraperBangumiEnabled=true after second toggle")
+	}
+	bgmMirrorAgain, ok := tt.Find("Row Text Bangumi mirror URL")
+	if !ok {
+		t.Fatal("expected Bangumi mirror URL to reappear when Bangumi is enabled")
+	}
+	assertDIPNear(t, "library.bangumiNestedTextReopen.Left", bgmMirrorAgain.X, bgmParent.X, 0.01)
+
+	if _, ok := scrollUntilVisible(tt, "TVmaze (TV Series)", 10); !ok {
+		t.Fatal("TVmaze (TV Series) not found on Library page")
+	}
+	if err := tt.Click("TVmaze (TV Series)"); err != nil {
+		t.Fatalf("click TVmaze (TV Series): %v", err)
+	}
+	tt.Frame()
+	if cfg.Bool(config.KeyScraperTVmazeEnabled) {
+		t.Fatal("expected KeyScraperTVmazeEnabled=false after toggle")
+	}
+	if _, ok := scrollUntilVisible(tt, "Apple TV / iTunes (Movies)", 10); !ok {
+		t.Fatal("Apple TV / iTunes (Movies) not found on Library page")
+	}
+	if err := tt.Click("Apple TV / iTunes (Movies)"); err != nil {
+		t.Fatalf("click Apple TV / iTunes (Movies): %v", err)
+	}
+	tt.Frame()
+	if cfg.Bool(config.KeyScraperITunesEnabled) {
+		t.Fatal("expected KeyScraperITunesEnabled=false after toggle")
+	}
+
+	// 5. Playback page: Intro & Media Servers section (Skip intro, Skip credits, Media server bitrate).
+	w.SelectPage(PagePlayback)
+	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Skip intro", 36); !ok {
+		t.Fatal("Skip intro selector not found on Playback page")
+	}
+	clickSelectOption(t, tt, "Skip intro", "Auto Skip")
+	if got := cfg.String(config.KeySkipIntroMode); got != "auto" {
+		t.Fatalf("KeySkipIntroMode = %q, want auto", got)
+	}
+	clickSelectOption(t, tt, "Skip intro", "Off")
+	if got := cfg.String(config.KeySkipIntroMode); got != "off" {
+		t.Fatalf("KeySkipIntroMode = %q, want off", got)
+	}
+
+	if _, ok := scrollUntilVisible(tt, "Skip credits / outro", 10); !ok {
+		t.Fatal("Skip credits / outro selector not found on Playback page")
+	}
+	clickSelectOption(t, tt, "Skip credits / outro", "Auto Skip")
+	if got := cfg.String(config.KeySkipOutroMode); got != "auto" {
+		t.Fatalf("KeySkipOutroMode = %q, want auto", got)
+	}
+
+	if _, ok := scrollUntilVisible(tt, "Media server streaming quality", 10); !ok {
+		t.Fatal("Media server streaming quality selector not found on Playback page")
+	}
+	clickSelectOption(t, tt, "Media server streaming quality", "10 Mbps")
+	if got := cfg.Int(config.KeyMediaServerMaxBitrateMbps); got != 10 {
+		t.Fatalf("KeyMediaServerMaxBitrateMbps = %d, want 10", got)
+	}
+	clickSelectOption(t, tt, "Media server streaming quality", "Original (Direct Play)")
+	if got := cfg.Int(config.KeyMediaServerMaxBitrateMbps); got != 0 {
+		t.Fatalf("KeyMediaServerMaxBitrateMbps = %d, want 0", got)
+	}
+
 	assertReactiveClean(t, tt)
+}
+
+func TestV2Wave2SettingsPreviewPNG(t *testing.T) {
+	outDir := os.Getenv("BEEPLAYER_DUMP_WAVE2_PREVIEW_DIR")
+	if outDir == "" {
+		t.Skip("set BEEPLAYER_DUMP_WAVE2_PREVIEW_DIR to render Settings Wave 2 PNG previews")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeDark)
+	secrets := config.NewMemorySecretsStore()
+	_ = secrets.Set(config.TMDBAPIKeySecret, []byte("demo-tmdb-key"))
+
+	w := New(SettingsDeps{Config: cfg, Secrets: secrets})
+	tt := ui.NewTester(w.View(), 980, 860)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+
+	savePNG := func(name string) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(outDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w.SelectPage(PageLibrary)
+	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Scrape Pending", 16); !ok {
+		t.Fatal("Scrape Pending not visible on Library preview")
+	}
+	tt.Frame()
+	savePNG("settings-library-scrapers.png")
+
+	w.SelectPage(PagePlayback)
+	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Media server streaming quality", 36); !ok {
+		t.Fatal("Media server streaming quality not visible on Playback preview")
+	}
+	tt.Frame()
+	savePNG("settings-playback-mediaservers.png")
 }
 
 func TestV2LibraryPageOverviewTMDBAndArtworkCache(t *testing.T) {

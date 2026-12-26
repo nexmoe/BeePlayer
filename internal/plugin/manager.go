@@ -12,6 +12,11 @@ import (
 )
 
 type ManagedPlugin struct {
+	State         PluginState
+	stateHub      *StateHub
+	prefs         *StateHub
+	staticRelease func()
+
 	Manifest   Manifest
 	Root       string
 	IsExternal bool
@@ -26,12 +31,16 @@ type ManagedPlugin struct {
 	stopping   bool
 	stopped    chan struct{}
 }
+
 type Manager struct {
-	mu      sync.Mutex
-	dir     string
-	opts    InstanceOptions
-	plugins map[string]*ManagedPlugin
-	closed  bool
+	*DiagLog
+	SafeMode     bool
+	activationMu sync.Mutex
+	mu           sync.Mutex
+	dir          string
+	opts         InstanceOptions
+	plugins      map[string]*ManagedPlugin
+	closed       bool
 }
 
 func NewManager(dir string, opts InstanceOptions) (*Manager, error) {
@@ -55,7 +64,19 @@ func DiscoverManager(dir string, opts InstanceOptions) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{dir: dir, opts: opts, plugins: map[string]*ManagedPlugin{}}
+	if opts.BeePlayerVersion == "" {
+		opts.BeePlayerVersion = defaultBeePlayerVersion
+	}
+	if opts.Diag == nil {
+		if opts.LogsDir == "" {
+			opts.LogsDir = filepath.Join(dir, ".logs")
+			if filepath.Base(dir) == "plugins" {
+				opts.LogsDir = filepath.Join(filepath.Dir(dir), "logs", "plugins")
+			}
+		}
+		opts.Diag = NewDiagLog(opts.LogsDir)
+	}
+	m := &Manager{dir: dir, opts: opts, SafeMode: opts.SafeMode, DiagLog: opts.Diag, plugins: map[string]*ManagedPlugin{}}
 	for _, entry := range entries {
 		external := strings.HasSuffix(entry.Name(), ".iinaplugin-dev")
 		if !external && (!entry.IsDir() || !strings.HasSuffix(entry.Name(), ".iinaplugin")) {
@@ -71,7 +92,12 @@ func DiscoverManager(dir string, opts InstanceOptions) (*Manager, error) {
 				return nil, err
 			}
 		}
-		file, err := os.Open(filepath.Join(root, "Info.json"))
+		folder, e := os.OpenRoot(root)
+		if e != nil {
+			return nil, e
+		}
+		file, err := folder.Open("Info.json")
+		folder.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +109,7 @@ func DiscoverManager(dir string, opts InstanceOptions) (*Manager, error) {
 		if m.plugins[manifest.Identifier] != nil {
 			return nil, fmt.Errorf("duplicate plugin identifier %s", manifest.Identifier)
 		}
-		m.plugins[manifest.Identifier] = &ManagedPlugin{Manifest: manifest, Root: root, IsExternal: external, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
+		m.plugins[manifest.Identifier] = m.managed(manifest, root, external)
 	}
 	return m, nil
 }
@@ -100,11 +126,20 @@ func (m *Manager) RestoreEnabled() error {
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
+	var enabled []string
+	m.mu.Lock()
 	for id, on := range state {
 		if on && m.plugins[id] != nil {
-			if err := m.Enable(id); err != nil {
-				return err
-			}
+			enabled = append(enabled, id)
+		}
+	}
+	m.mu.Unlock()
+	sort.Strings(enabled)
+	m.activationMu.Lock()
+	defer m.activationMu.Unlock()
+	for _, id := range enabled {
+		if err := m.activate(id, false, false); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -114,6 +149,10 @@ func (m *Manager) instanceOptions(p *ManagedPlugin, host PlayerHost) (InstanceOp
 	m.mu.Lock()
 	opts := m.opts
 	m.mu.Unlock()
+	opts.State = p.stateHub
+	opts.prefs = p.prefs
+	opts.Diag = m.DiagLog
+	opts.manager = m
 	opts.Root = p.Root
 	opts.Manifest = p.Manifest
 	opts.Hub = p.hub
@@ -127,7 +166,7 @@ func (m *Manager) instanceOptions(p *ManagedPlugin, host PlayerHost) (InstanceOp
 	}
 
 	opts.PreferencesPath = filepath.Join(m.dir, ".preferences", p.Manifest.Identifier+".json")
-	opts.DataDir = filepath.Join(m.dir, ".data", p.Manifest.Identifier)
+	opts.DataDir = m.dataPath(p.Manifest, opts.DataDir)
 	opts.TempDir = filepath.Join(m.dir, ".tmp", p.Manifest.Identifier)
 	for _, d := range []string{opts.DataDir, opts.TempDir} {
 		if err := os.MkdirAll(d, 0700); err != nil {
@@ -144,6 +183,7 @@ func (m *Manager) instanceOptions(p *ManagedPlugin, host PlayerHost) (InstanceOp
 	}
 	return opts, nil
 }
+
 func (m *Manager) newInstance(p *ManagedPlugin, host PlayerHost) (*PluginInstance, error) {
 	opts, err := m.instanceOptions(p, host)
 	if err != nil {
@@ -159,7 +199,11 @@ func (m *Manager) newInstance(p *ManagedPlugin, host PlayerHost) (*PluginInstanc
 	}
 	return instance, err
 }
+
 func (m *Manager) saveLocked() error {
+	if m.SafeMode {
+		return nil
+	}
 	state := map[string]bool{}
 	for id, p := range m.plugins {
 		state[id] = p.Enabled
@@ -182,7 +226,8 @@ func (m *Manager) saveLocked() error {
 	}
 	return os.Rename(f.Name(), filepath.Join(m.dir, ".enabled.json"))
 }
-func (m *Manager) Enable(id string) (err error) {
+
+func (m *Manager) startOne(id string, force, persist bool) (err error) {
 	m.mu.Lock()
 	p := m.plugins[id]
 	if m.closed || p == nil {
@@ -193,11 +238,19 @@ func (m *Manager) Enable(id string) (err error) {
 		m.mu.Unlock()
 		return errors.New("plugin is stopping")
 	}
-	if p.Enabled {
+	if p.Enabled && (!force || p.State != StateReadyLazy) {
 		m.mu.Unlock()
 		return nil
 	}
-	p.Enabled = true
+	fresh := !p.Enabled
+	lazy := !force && p.Manifest.lazy()
+	if fresh {
+		p.Enabled = true
+		p.prefs = NewStateHub()
+		p.stateHub = NewStateHub(filepath.Join(m.dataPath(p.Manifest, m.opts.DataDir), "state.json"))
+	}
+	registrar := m.opts.Static
+	p.State = StateActivating
 	p.generation++
 	generation := p.generation
 	p.pending.Add(1)
@@ -209,14 +262,45 @@ func (m *Manager) Enable(id string) (err error) {
 			active := p.Enabled && p.generation == generation
 			m.mu.Unlock()
 			if active {
-				_ = m.Disable(id)
+				_ = m.stopPlugin(id, persist)
+				m.mu.Lock()
+				if !p.Enabled && !m.closed {
+					p.State = StateFaulted
+				}
+				m.mu.Unlock()
+				m.report(id, "lifecycle", err)
 			}
 		}
 	}()
-	globalEntry := p.Manifest.GlobalEntry
-	if p.Manifest.backendOnly() {
-		globalEntry = p.Manifest.Entry
+	if fresh && p.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+		release, e := registerStatic(registrar, p.Manifest)
+		if e != nil {
+			return e
+		}
+		m.mu.Lock()
+		if !p.Enabled || p.generation != generation {
+			m.mu.Unlock()
+			if release != nil {
+				release()
+			}
+			return errors.New("activation cancelled")
+		}
+		p.staticRelease = release
+		m.mu.Unlock()
 	}
+	if lazy {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if !p.Enabled || p.generation != generation {
+			return errors.New("activation cancelled")
+		}
+		p.State = StateReadyLazy
+		if persist {
+			return m.saveLocked()
+		}
+		return nil
+	}
+	globalEntry := p.Manifest.globalScript()
 	if globalEntry != "" {
 		instance, e := m.newInstance(p, nil)
 		if e != nil {
@@ -253,8 +337,13 @@ func (m *Manager) Enable(id string) (err error) {
 	if m.closed || !p.Enabled || p.generation != generation {
 		return errors.New("plugin disabled during startup")
 	}
-	return m.saveLocked()
+	p.State = StateActive
+	if persist {
+		return m.saveLocked()
+	}
+	return nil
 }
+
 func (m *Manager) stopPlugin(id string, persist bool) error {
 	m.mu.Lock()
 	p := m.plugins[id]
@@ -271,6 +360,9 @@ func (m *Manager) stopPlugin(id string, persist bool) error {
 	p.stopping = true
 	p.stopped = make(chan struct{})
 	p.Enabled = false
+	p.State = StateDisabled
+	release := p.staticRelease
+	p.staticRelease = nil
 	p.generation++
 	p.starting = map[string]uint64{}
 	instances := make([]*PluginInstance, 0, len(p.players)+1)
@@ -287,6 +379,9 @@ func (m *Manager) stopPlugin(id string, persist bool) error {
 		err = m.saveLocked()
 	}
 	m.mu.Unlock()
+	if release != nil {
+		release()
+	}
 	for _, i := range instances {
 		err = errors.Join(err, i.Close())
 	}
@@ -297,6 +392,7 @@ func (m *Manager) stopPlugin(id string, persist bool) error {
 	m.mu.Unlock()
 	return err
 }
+
 func (m *Manager) Disable(id string) error {
 	m.mu.Lock()
 	closed := m.closed
@@ -306,6 +402,7 @@ func (m *Manager) Disable(id string) error {
 	}
 	return m.stopPlugin(id, true)
 }
+
 func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {
 	if host == nil {
 		return errors.New("player unavailable")
@@ -319,6 +416,15 @@ func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {
 	if m.closed || p == nil || !p.Enabled || p.stopping {
 		m.mu.Unlock()
 		return errors.New("plugin unavailable")
+	}
+	if p.State == StateReadyLazy {
+		p.hosts[label] = host
+		m.mu.Unlock()
+		return nil
+	}
+	if p.State == StateReloading {
+		m.mu.Unlock()
+		return errors.New("plugin is reloading")
 	}
 	if p.Manifest.backendOnly() {
 		m.mu.Unlock()
@@ -350,12 +456,19 @@ func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {
 		_ = instance.Close()
 		return errors.New("player startup cancelled")
 	}
-	delete(p.starting, label)
 	p.players[label] = instance
+	defer func() {
+		m.mu.Lock()
+		if p.players[label] == instance {
+			delete(p.starting, label)
+		}
+		m.mu.Unlock()
+	}()
 	m.mu.Unlock()
 	if err = instance.RunEntry(p.Manifest.Entry); err != nil {
 		m.mu.Lock()
 		if p.players[label] == instance {
+			delete(p.starting, label)
 			delete(p.players, label)
 			delete(p.hosts, label)
 		}
@@ -368,6 +481,7 @@ func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {
 	}
 	return nil
 }
+
 func (m *Manager) RemovePlayer(id, label string) error {
 	m.mu.Lock()
 	p := m.plugins[id]
@@ -385,7 +499,19 @@ func (m *Manager) RemovePlayer(id, label string) error {
 	}
 	return nil
 }
+
 func (m *Manager) Reload(id string) error {
+	m.mu.Lock()
+	p := m.plugins[id]
+	v2 := p != nil && p.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2
+	m.mu.Unlock()
+	if v2 {
+		return m.HotReload(id, ReloadSoft)
+	}
+	return m.reloadLegacy(id)
+}
+
+func (m *Manager) reloadLegacy(id string) error {
 	m.mu.Lock()
 	p := m.plugins[id]
 	enabled := !m.closed && p != nil && p.Enabled
@@ -398,6 +524,7 @@ func (m *Manager) Reload(id string) error {
 	}
 	return m.Enable(id)
 }
+
 func (m *Manager) GlobalInstance(id string) *PluginInstance {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -406,6 +533,7 @@ func (m *Manager) GlobalInstance(id string) *PluginInstance {
 	}
 	return nil
 }
+
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	if m.closed {
@@ -451,7 +579,7 @@ func (m *Manager) Plugins() []*ManagedPlugin {
 	defer m.mu.Unlock()
 	out := make([]*ManagedPlugin, 0, len(m.plugins))
 	for _, p := range m.plugins {
-		out = append(out, p)
+		out = append(out, p.snapshot())
 	}
 	return out
 }
@@ -463,7 +591,7 @@ func (m *Manager) SidebarTabPlugins() []*ManagedPlugin {
 	out := make([]*ManagedPlugin, 0)
 	for _, p := range m.plugins {
 		if p.Enabled && p.Manifest.SidebarTab["name"] != "" {
-			out = append(out, p)
+			out = append(out, p.snapshot())
 		}
 	}
 	return out
@@ -500,7 +628,11 @@ func (m *Manager) SetOptions(fn func(*InstanceOptions)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if fn != nil {
+		oldSafe := m.opts.SafeMode
 		fn(&m.opts)
+		if oldSafe != m.opts.SafeMode {
+			m.SafeMode = m.opts.SafeMode
+		}
 	}
 }
 
@@ -527,7 +659,7 @@ func (m *Manager) DispatchInput(label string, event any, legacy ...any) bool {
 	return handled
 }
 
-// InstallPackage installs and discovers an IINA archive without activating it.
+// InstallPackage discovers an IINA or BeePlayer archive without activating it.
 func (m *Manager) InstallPackage(archive string) (*ManagedPlugin, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -545,7 +677,7 @@ func (m *Manager) InstallPackage(archive string) (*ManagedPlugin, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &ManagedPlugin{Manifest: manifest, Root: root, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
+	p := m.managed(manifest, root, false)
 	m.plugins[manifest.Identifier] = p
-	return p, nil
+	return p.snapshot(), nil
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -142,6 +143,7 @@ const (
 	GroupTranscript
 	GroupPlaylist
 	GroupPlugins
+	GroupPluginTab
 )
 
 // normalizeTab maps deprecated sidebar tabs (such as SidebarLayout) to their replacement.
@@ -281,6 +283,18 @@ type Controller struct {
 	wvMu       sync.RWMutex
 	webViews   map[string]ui.NativeWebView
 	webViewRev *ui.Signal[int]
+
+	// Optional PluginUI subsystems (safe when nil).
+	pluginUIMu       sync.RWMutex
+	pluginReg        *pluginui.SlotRegistry
+	pluginSDUI       *pluginui.SDUISurfaceStore
+	onPluginAction   func(pluginui.ActionEvent)
+	pluginRegUnsub   func()
+	closedPluginTabs map[string]bool
+	pluginUISig      *ui.Signal[uint64]
+	pluginRegRev     *ui.Signal[uint64]
+	pluginClosedRev  *ui.Signal[uint64]
+	activeCustomTab  *ui.Signal[string]
 
 	// Host window transition coordinator (optional; nil in standalone/headless tests).
 	coordMu sync.RWMutex
@@ -572,6 +586,11 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 		bilingualPrefs:      make(map[string]bilingualPreference),
 		webViews:            make(map[string]ui.NativeWebView),
 		webViewRev:          ui.NewSignal(0),
+		closedPluginTabs:    make(map[string]bool),
+		pluginUISig:         ui.NewSignal[uint64](0),
+		pluginRegRev:        ui.NewSignal[uint64](0),
+		pluginClosedRev:     ui.NewSignal[uint64](0),
+		activeCustomTab:     ui.NewSignal(""),
 	}
 
 	if cfg != nil {
@@ -598,6 +617,7 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 
 // Close releases preference and playback subscriptions.
 func (c *Controller) Close() {
+	c.cleanupPluginUI()
 	c.closeMu.Lock()
 	if c.closed {
 		c.closeMu.Unlock()
@@ -890,18 +910,23 @@ func (c *Controller) tokensTracked() sidebarVisualTokens {
 	return cinemaSidebarTokens
 }
 
-func (c *Controller) currentActiveTabTracked() beeui.SidebarTab {
+func (c *Controller) currentActiveTabKeyTracked() string {
 	grp := c.trailingGroup.Get()
 	if grp == GroupNone {
 		grp = c.lastGroup.Get()
 	}
 	switch grp {
 	case GroupPlaylist:
-		return beeui.SidebarPlaylist
+		return string(beeui.SidebarPlaylist)
 	case GroupPlugins:
-		return beeui.SidebarPlugins
+		return string(beeui.SidebarPlugins)
+	case GroupPluginTab:
+		if k := c.activeCustomTab.Get(); k != "" {
+			return "plugin:" + k
+		}
+		return string(beeui.SidebarTranscript)
 	default:
-		return beeui.SidebarTranscript
+		return string(beeui.SidebarTranscript)
 	}
 }
 
@@ -1159,6 +1184,8 @@ func (c *Controller) renderTrailingPanel() {
 																c.renderPlaylistBody()
 															case GroupPlugins:
 																c.renderPluginsPane()
+															case GroupPluginTab:
+																c.renderCustomPluginTabPane()
 															default:
 																c.renderTranscriptPane()
 															}
@@ -1520,14 +1547,21 @@ func (c *Controller) renderExpandTabHandle() {
 }
 
 type headerTabItem struct {
+	key           string
 	tab           beeui.SidebarTab
 	labelKey      string
+	label         string
 	icon          string
 	dividerBefore bool
+	badge         string
+	statusDot     bool
+	statusColor   string
+	closable      bool
+	pluginTabKey  string
 }
 
 // renderTopTabBar renders VidBee's video-detail underline tab bar flush at the top
-// of the sidebar: horizontal underline tabs (Transcript | Playlist [| Plugins]) with
+// of the sidebar: horizontal underline tabs (Transcript | Playlist [| Top-Level Plugin Tabs] [| Plugins]) with
 // icon + label and a crisp 2px bottom accent underline flush with the hairline border.
 func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 	tk := cinemaSidebarTokens
@@ -1562,7 +1596,7 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 	}
 	bar.Children(func() {
 		ctx := ui.Current()
-		tabEls := make(map[beeui.SidebarTab]ui.Element, 3)
+		tabEls := make(map[string]ui.Element, 6)
 
 		underlineX := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
 		underlineW := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
@@ -1585,7 +1619,7 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 			if !tabListEl.Valid() {
 				return
 			}
-			active := ui.Untrack(c.currentActiveTabTracked)
+			active := ui.Untrack(c.currentActiveTabKeyTracked)
 			el, ok := tabEls[active]
 			if !ok || !el.Valid() {
 				return
@@ -1615,8 +1649,8 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 		})
 
 		// Glide underline smoothly over 200ms cubic-bezier(0.77, 0, 0.175, 1) when switching tabs.
-		activeTab := ui.NewMemo(c.currentActiveTabTracked)
-		ui.Watch(activeTab.Get, func(cur, prev beeui.SidebarTab) {
+		activeTab := ui.NewMemo(c.currentActiveTabKeyTracked)
+		ui.Watch(activeTab.Get, func(cur, prev string) {
 			if cur == prev {
 				return
 			}
@@ -1645,13 +1679,46 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 		tabListEl.Children(func() {
 			ui.Dynamic(func() {
 				showPlugins := hasPluginsTab.Get()
+				pluginTabs := c.resolveTopLevelPluginTabsTracked()
 				clear(tabEls)
 				tabs := []headerTabItem{
-					{tab: beeui.SidebarTranscript, labelKey: "sidebar.transcript", icon: "transcript"},
-					{tab: beeui.SidebarPlaylist, labelKey: "sidebar.playlist", icon: "playlist"},
+					{key: string(beeui.SidebarTranscript), tab: beeui.SidebarTranscript, labelKey: "sidebar.transcript", icon: "transcript"},
+					{key: string(beeui.SidebarPlaylist), tab: beeui.SidebarPlaylist, labelKey: "sidebar.playlist", icon: "playlist"},
+				}
+				for _, mut := range pluginTabs {
+					tabKey := mut.PluginID + ":" + mut.ID
+					title := mut.Surface.Title
+					if title == "" {
+						title = mut.ID
+					}
+					statusDot := false
+					statusColor := ""
+					closable := false
+					if mut.Surface.Meta != nil {
+						if b, ok := mut.Surface.Meta["statusDot"].(bool); ok {
+							statusDot = b
+						} else if col, ok := mut.Surface.Meta["statusDot"].(string); ok && col != "" {
+							statusDot = true
+							statusColor = col
+						}
+						if cl, ok := mut.Surface.Meta["closable"].(bool); ok {
+							closable = cl
+						}
+					}
+					tabs = append(tabs, headerTabItem{
+						key:          "plugin:" + tabKey,
+						label:        title,
+						icon:         mut.Surface.Icon,
+						badge:        mut.Surface.Badge,
+						statusDot:    statusDot,
+						statusColor:  statusColor,
+						closable:     closable,
+						pluginTabKey: tabKey,
+					})
 				}
 				if showPlugins {
 					tabs = append(tabs, headerTabItem{
+						key:           string(beeui.SidebarPlugins),
 						tab:           beeui.SidebarPlugins,
 						labelKey:      "sidebar.plugins",
 						icon:          "plugins",
@@ -1660,7 +1727,7 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 				}
 				for _, item := range tabs {
 					el := c.renderUnderlineTabItem(item)
-					tabEls[item.tab] = el
+					tabEls[item.key] = el
 					elSize := el.Size()
 					ui.Watch(elSize.Get, func(_, _ ui.Size) {
 						syncUnderline(false)
@@ -1686,7 +1753,7 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 				x := ui.Untrack(underlineX.Get)
 				w := ui.Untrack(underlineW.Get)
 				if w <= 0 {
-					active := ui.Untrack(c.currentActiveTabTracked)
+					active := ui.Untrack(c.currentActiveTabKeyTracked)
 					if el, ok := tabEls[active]; ok && el.Valid() && tabListEl.Valid() {
 						lb, tb := tabListEl.Bounds(), el.Bounds()
 						if tb.W > 0 {
@@ -1711,6 +1778,10 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 	tk := cinemaSidebarTokens
 	t := item
+	label := t.label
+	if label == "" && t.labelKey != "" {
+		label = i18n.T(t.labelKey)
+	}
 	if t.dividerBefore {
 		ui.Box().
 			Style(
@@ -1728,17 +1799,18 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 			})
 	}
 
-	return ui.Box().
+	return ui.Row().
 		Style(
 			s.Position(s.Relative),
 			s.Height(s.Fill),
 			s.NoShrink(true),
-			s.Align(s.Stretch),
+			s.Align(s.Center),
+			s.Gap(2),
 		).
 		Children(func() {
 			ui.ButtonBase().
-				Label(i18n.T(t.labelKey)).
-				Tooltip(i18n.T(t.labelKey)).
+				Label(label).
+				Tooltip(label).
 				Style(
 					s.Height(s.Fill),
 					s.Padding(0, 8),
@@ -1749,7 +1821,7 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 					s.Cursor(s.CursorPointer),
 					ui.Animate(tabLabelTransition),
 					s.Dynamic(func() s.Attr {
-						if c.currentActiveTabTracked() == t.tab {
+						if c.currentActiveTabKeyTracked() == t.key {
 							return s.TextColor(tk.textPrimary)
 						}
 						return s.Of(
@@ -1758,16 +1830,76 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 						)
 					}),
 				).
-				OnClick(func() { c.Show(t.tab) }).
+				OnClick(func() {
+					if t.pluginTabKey != "" {
+						c.ShowPluginTab(t.pluginTabKey)
+						return
+					}
+					c.Show(t.tab)
+				}).
 				Children(func() {
-					ui.Icon(sbIcon(t.icon)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
-					ui.Text(i18n.T(t.labelKey)).Style(
+					ui.Icon(resolveSidebarPluginIcon(t.icon)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+					ui.Text(label).Style(
 						s.FontSize(14),
 						s.FontWeight(s.Medium),
 						s.SingleLine(true),
 						s.NoWrap(true),
 					)
+					if t.statusDot {
+						dotCol := tk.accent
+						if t.statusColor != "" {
+							if parsed, err := s.ParseHex(t.statusColor); err == nil {
+								dotCol = parsed
+							}
+						}
+						ui.Box().Style(
+							s.Width(6),
+							s.Height(6),
+							s.Radius(3),
+							s.NoShrink(true),
+							s.Background(dotCol),
+						)
+					}
+					if t.badge != "" {
+						ui.Box().Style(
+							s.Padding(1, 5),
+							s.Radius(999),
+							s.NoShrink(true),
+							s.Background(tk.accent.Alpha(0.20)),
+						).Children(func() {
+							ui.Text(t.badge).Style(
+								s.FontSize(10),
+								s.FontWeight(s.Semibold),
+								s.TextColor(tk.textPrimary),
+								s.NoWrap(true),
+							)
+						})
+					}
 				})
+			if t.closable && t.pluginTabKey != "" {
+				tabKey := t.pluginTabKey
+				ui.ButtonBase().
+					Label("Close " + label).
+					Tooltip("Close " + label).
+					Style(
+						s.Width(18),
+						s.Height(18),
+						s.Radius(4),
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(s.Transparent),
+						s.TextColor(tk.textMuted),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+					).
+					OnClick(func() {
+						c.closePluginTab(tabKey)
+					}).
+					Children(func() {
+						ui.Icon(sbIcon("x")).Style(s.Width(11), s.Height(11))
+					})
+			}
 		})
 }
 

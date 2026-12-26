@@ -16,7 +16,9 @@ import (
 	"strings"
 )
 
-// PackPlugin writes the contents of srcDir as an IINA package. Symlinks and
+const maxPackageSize = 256 << 20
+
+// PackPlugin writes an .iinaplgz or .beeplugin ZIP archive. Symlinks and
 // special files are rejected so the package cannot capture outside files.
 func PackPlugin(srcDir, outPath string) (err error) {
 	src, err := filepath.Abs(srcDir)
@@ -34,7 +36,18 @@ func PackPlugin(srcDir, outPath string) (err error) {
 	if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
 		return fmt.Errorf("package output must be outside source")
 	}
-	info, err := os.Open(filepath.Join(src, "Info.json"))
+	if stat, e := os.Lstat(src); e != nil || !stat.IsDir() {
+		return fmt.Errorf("source must be a plugin directory")
+	}
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if stat, e := root.Lstat("Info.json"); e != nil || !stat.Mode().IsRegular() {
+		return fmt.Errorf("invalid plugin manifest file")
+	}
+	info, err := root.Open("Info.json")
 	if err != nil {
 		return err
 	}
@@ -52,6 +65,7 @@ func PackPlugin(srcDir, outPath string) (err error) {
 			_ = os.Remove(out)
 		}
 	}()
+	remaining := int64(maxPackageSize)
 	z := zip.NewWriter(f)
 	err = filepath.WalkDir(src, func(name string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -77,15 +91,25 @@ func PackPlugin(srcDir, outPath string) (err error) {
 		if info.IsDir() {
 			return nil
 		}
+		if strings.ContainsAny(filepath.ToSlash(rel), ":\\") {
+			return fmt.Errorf("invalid package path %q", rel)
+		}
+		if info.Size() > remaining {
+			return fmt.Errorf("package too large")
+		}
 		w, e := z.Create(filepath.ToSlash(rel))
 		if e != nil {
 			return e
 		}
-		in, e := os.Open(name)
+		in, e := root.Open(rel)
 		if e != nil {
 			return e
 		}
-		_, e = io.Copy(w, in)
+		n, e := io.Copy(w, io.LimitReader(in, remaining+1))
+		remaining -= n
+		if remaining < 0 {
+			e = fmt.Errorf("package too large")
+		}
 		closeErr := in.Close()
 		if e != nil {
 			return e
@@ -185,7 +209,7 @@ func (s StoreClient) releaseArchive(ctx context.Context, repo string) (string, e
 		return "", fmt.Errorf("read plugin release: %w", err)
 	}
 	for _, asset := range release.Assets {
-		if strings.EqualFold(path.Ext(asset.Name), ".iinaplgz") {
+		if strings.EqualFold(path.Ext(asset.Name), ".iinaplgz") || strings.EqualFold(path.Ext(asset.Name), ".beeplugin") {
 			u, err := url.Parse(asset.URL)
 			if err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, "github.com") && u.User == nil {
 				return u.String(), nil
@@ -255,11 +279,11 @@ func installPlugin(archive, pluginsDir string, register func(Manifest) error) (s
 		return "", err
 	}
 	defer root.Close()
-	const maxSize = 256 << 20
+	const maxSize = maxPackageSize
 	var total uint64
 	for _, f := range z.File {
 		n := f.Name
-		if n == "" || strings.Contains(n, "\\") || strings.HasPrefix(n, "/") || path.Clean(n) != strings.TrimSuffix(n, "/") || !fs.ValidPath(strings.TrimSuffix(n, "/")) {
+		if n == "" || strings.Contains(n, ":") || strings.Contains(n, "\\") || strings.HasPrefix(n, "/") || path.Clean(n) != strings.TrimSuffix(n, "/") || !fs.ValidPath(strings.TrimSuffix(n, "/")) {
 			return "", fmt.Errorf("invalid package path %q", n)
 		}
 		if f.Mode()&os.ModeSymlink != 0 || (!f.FileInfo().IsDir() && !f.Mode().IsRegular()) {
@@ -324,6 +348,11 @@ func installPlugin(archive, pluginsDir string, register func(Manifest) error) (s
 	_ = manifestFile.Close()
 	if err != nil {
 		return "", err
+	}
+	if m.BeePlayerAPIVersion == BeePlayerAPIVersionV2 && m.GlobalEntry != "" {
+		if info, err := root.Stat(m.GlobalEntry); err != nil || !info.Mode().IsRegular() {
+			return "", fmt.Errorf("invalid globalEntry")
+		}
 	}
 	entry, err := root.Stat(m.Entry)
 	if err != nil {

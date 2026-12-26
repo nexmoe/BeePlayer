@@ -1,0 +1,15 @@
+{
+  "name": "hostile-chaos",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "identifier": "org.beeplayer.hostile-chaos",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "permissions": [
+    "ui-slots",
+    "ui-modify",
+    "secrets"
+  ],
+  "beeplayerApiVersion": 2
+}

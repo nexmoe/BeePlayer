@@ -16,6 +16,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	bui "github.com/nexmoe/BeePlayer/internal/ui"
 )
@@ -33,9 +34,11 @@ type MenuDeps struct {
 	History     *config.HistoryStore
 	Filters     *config.FilterStore
 	Subtitles   *subtitle.Registry
-	Plugins     *plugin.Manager
-	PluginMenus *PluginMenuRegistry
-	Extras      platform.PlatformExtras
+	Plugins        *plugin.Manager
+	PluginMenus    *PluginMenuRegistry
+	PluginUI       *pluginui.SlotRegistry
+	OnPluginAction func(pluginui.ActionEvent)
+	Extras         platform.PlatformExtras
 	Actions     bui.AppActions
 	OpenRecent  func(string)
 
@@ -109,6 +112,16 @@ func (mc *MenuController) BindLifecycle() func() {
 	var lastMenuState player.Snapshot
 	var haveMenuState bool
 	var watchedCore *player.Core
+
+	if mc.deps.PluginUI != nil {
+		cleanups = append(cleanups, mc.deps.PluginUI.Subscribe(func() {
+			if mygo.App.IsReady() {
+				mygo.App.WhenReady(mc.Refresh)
+			} else {
+				mc.Refresh()
+			}
+		}))
+	}
 
 	if mc.deps.History != nil {
 		cleanups = append(cleanups, mc.deps.History.Subscribe(func(recentChanged bool) {
@@ -229,22 +242,51 @@ func (mc *MenuController) snapshotFor(core *player.Core) (player.Snapshot, bool)
 }
 
 // BuildAppMenu builds the complete IINA menu hierarchy (App, File, Playback, Video,
-// Audio, Subtitles, Plugin, Window, Help).
+// Audio, Subtitles, Plugin, Window, Help) enriched with PluginUI menu.app.* / menu.plugin slots.
 func (mc *MenuController) BuildAppMenu() *mygo.Menu {
 	core := mc.activeCore()
 	snap, hasCore := mc.snapshotFor(core)
+	evalCtx := mc.menuEvalContext(snap, hasCore)
+
+	appMenu := mc.buildAppSubmenu()
+	appMenu.Submenu = mc.appendPluginSlotItems(appMenu.Submenu, pluginui.SlotMenuApp, evalCtx)
+
+	fileMenu := mc.buildFileMenu(core, snap, hasCore)
+	fileMenu.Submenu = mc.appendPluginSlotItems(fileMenu.Submenu, "menu.app.file", evalCtx)
+
+	playbackMenu := mc.buildPlaybackMenu(core, snap, hasCore)
+	playbackMenu.Submenu = mc.appendPluginSlotItems(playbackMenu.Submenu, "menu.app.playback", evalCtx)
+
+	videoMenu := mc.buildVideoMenu(core, snap, hasCore)
+	videoMenu.Submenu = mc.appendPluginSlotItems(videoMenu.Submenu, "menu.app.video", evalCtx)
+
+	audioMenu := mc.buildAudioMenu(core, snap, hasCore)
+	audioMenu.Submenu = mc.appendPluginSlotItems(audioMenu.Submenu, "menu.app.audio", evalCtx)
+
+	subtitlesMenu := mc.buildSubtitlesMenu(core, snap, hasCore)
+	subtitlesMenu.Submenu = mc.appendPluginSlotItems(subtitlesMenu.Submenu, "menu.app.subtitles", evalCtx)
+
+	pluginMenu := mc.buildPluginMenu(core)
+	pluginMenu.Submenu = mc.appendPluginSlotItems(pluginMenu.Submenu, pluginui.SlotMenuPlugin, evalCtx)
+	pluginMenu.Submenu = mc.appendPluginSlotItems(pluginMenu.Submenu, "menu.app.plugin", evalCtx)
+
+	windowMenu := mc.buildWindowMenu()
+	windowMenu.Submenu = mc.appendPluginSlotItems(windowMenu.Submenu, "menu.app.window", evalCtx)
+
+	helpMenu := mc.buildHelpMenu()
+	helpMenu.Submenu = mc.appendPluginSlotItems(helpMenu.Submenu, "menu.app.help", evalCtx)
 
 	top := []*mygo.MenuItem{
-		mc.buildAppSubmenu(),
-		mc.buildFileMenu(core, snap, hasCore),
-		mc.buildPlaybackMenu(core, snap, hasCore),
-		mc.buildVideoMenu(core, snap, hasCore),
-		mc.buildAudioMenu(core, snap, hasCore),
-		mc.buildSubtitlesMenu(core, snap, hasCore),
-		mc.buildPluginMenu(core),
-		mc.buildWindowMenu(),
-		mc.buildHelpMenu(),
+		appMenu,
+		fileMenu,
+		playbackMenu,
+		videoMenu,
+		audioMenu,
+		subtitlesMenu,
+		pluginMenu,
 	}
+	top = append(top, mc.customAppMenuGroups(evalCtx)...)
+	top = append(top, windowMenu, helpMenu)
 	return mygo.NewMenu(top)
 }
 
@@ -264,7 +306,7 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 		fsLabel = i18n.T("menu.video.exitFullScreen")
 	}
 
-	return mygo.NewMenu([]*mygo.MenuItem{
+	items := []*mygo.MenuItem{
 		{
 			ID:       "ctx.togglePause",
 			Label:    pauseLabel,
@@ -365,12 +407,16 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 				mc.openSettings("")
 			},
 		},
-	})
+	}
+	items = mc.appendPluginSlotItems(items, pluginui.SlotMainContextMenu, mc.menuEvalContext(snap, hasCore))
+	return mygo.NewMenu(items)
 }
 
 // BuildDockMenu builds the macOS Dock icon right-click menu.
 func (mc *MenuController) BuildDockMenu() *mygo.Menu {
-	return mygo.NewMenu([]*mygo.MenuItem{
+	core := mc.activeCore()
+	snap, hasCore := mc.snapshotFor(core)
+	items := []*mygo.MenuItem{
 		{
 			ID:    "dock.open",
 			Label: i18n.T("menu.file.open"),
@@ -417,7 +463,9 @@ func (mc *MenuController) BuildDockMenu() *mygo.Menu {
 				mc.openSettings("")
 			},
 		},
-	})
+	}
+	items = mc.appendPluginSlotItems(items, pluginui.SlotMenuDock, mc.menuEvalContext(snap, hasCore))
+	return mygo.NewMenu(items)
 }
 
 func (mc *MenuController) openSettings(pageID string) {

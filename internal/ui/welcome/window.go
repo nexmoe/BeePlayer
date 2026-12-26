@@ -388,7 +388,7 @@ func (w *WelcomeWindow) PopDetail() {
 // NavigateBack handles Back button / Esc / Cmd+[ navigation.
 func (w *WelcomeWindow) NavigateBack() bool {
 	if w.sourceModalOpen.Peek() {
-		w.sourceModalOpen.Set(false)
+		w.closeSourceModal()
 		return true
 	}
 	if w.rematchOpen.Peek() {
@@ -555,6 +555,7 @@ func (w *WelcomeWindow) View() func() {
 		ui.OnCleanup(func() {
 			viewCancel()
 			w.clearScanDoneTimers()
+			w.sourceForm.cancelMediaAuth()
 		})
 
 		if w.deps.History != nil {

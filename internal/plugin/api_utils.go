@@ -55,6 +55,7 @@ func (o *execOutput) Write(p []byte) (int, error) {
 	}
 	return n, e
 }
+
 func (i *PluginInstance) utilsAPI() map[string]any {
 	bind := func(fn func([]moejs.Value) (any, error)) moejs.NativeFunc {
 		return func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
@@ -153,6 +154,14 @@ func (i *PluginInstance) utilsAPI() map[string]any {
 		return true, nil
 	})
 	api["keychainWrite"] = bind(func(a []moejs.Value) (any, error) {
+		if len(a) > 2 {
+			i.RegisterSecret(a[2].String())
+		}
+		if i.opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+			if e := i.checkPermission(PermissionSecrets); e != nil {
+				return nil, e
+			}
+		}
 		h, e := ui()
 		if e != nil {
 			return nil, e
@@ -165,6 +174,11 @@ func (i *PluginInstance) utilsAPI() map[string]any {
 		return e == nil, e
 	})
 	api["keychainRead"] = bind(func(a []moejs.Value) (any, error) {
+		if i.opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+			if e := i.checkPermission(PermissionSecrets); e != nil {
+				return nil, e
+			}
+		}
 		h, e := ui()
 		if e != nil {
 			return nil, e
@@ -173,7 +187,9 @@ func (i *PluginInstance) utilsAPI() map[string]any {
 		if service == "" {
 			return false, nil
 		}
-		return h.KeychainRead(i.opts.Manifest.Identifier + " - " + service + "\x00" + moejs.Arg(a, 1).String())
+		value, err := h.KeychainRead(i.opts.Manifest.Identifier + " - " + service + "\x00" + moejs.Arg(a, 1).String())
+		i.RegisterSecret(value)
+		return value, err
 	})
 	api["chooseFile"] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
 		h, e := ui()
@@ -207,7 +223,11 @@ func (i *PluginInstance) utilsAPI() map[string]any {
 		return p, nil
 	})
 	api["exec"] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
-		if e := permitted(); e != nil {
+		if i.opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+			if err := i.checkPermission(PermissionExec); err != nil {
+				return moejs.Undefined(), err
+			}
+		} else if e := permitted(); e != nil {
 			return moejs.Undefined(), e
 		}
 		name := moejs.Arg(a, 0).String()

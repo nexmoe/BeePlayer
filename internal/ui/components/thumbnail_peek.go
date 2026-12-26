@@ -47,12 +47,15 @@ var (
 
 // ThumbnailPeekState holds the live hover preview state for PlaySlider.
 type ThumbnailPeekState struct {
-	Visible      bool
-	TimeSec      float64
-	AnchorX      float32 // Window-relative X of the hovered position
-	AnchorY      float32 // Window-relative Y above which the floating stack appears
-	Thumbnail    *model.Thumbnail
-	ChapterTitle string
+	Visible       bool
+	TimeSec       float64
+	AnchorX       float32 // Window-relative X of the hovered position
+	AnchorY       float32 // Window-relative Y above which the floating stack appears
+	Thumbnail     *model.Thumbnail
+	ChapterTitle  string
+	SegmentLabel  string
+	SegmentColor  string
+	MarkerTooltip string
 }
 
 // ThumbnailPeekProps configures ThumbnailPeekView.
@@ -288,6 +291,20 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		return showThumbFrame() && (props.ShowChapterTitle == nil || props.ShowChapterTitle()) &&
 			strings.TrimSpace(getState().ChapterTitle) != ""
 	}
+	segmentHintText := func(st ThumbnailPeekState) string {
+		seg := strings.TrimSpace(st.SegmentLabel)
+		mk := strings.TrimSpace(st.MarkerTooltip)
+		if seg != "" && mk != "" && seg != mk {
+			return seg + " · " + mk
+		}
+		if seg != "" {
+			return seg
+		}
+		return mk
+	}
+	showSegmentHint := func() bool {
+		return segmentHintText(getState()) != ""
+	}
 	showTimestamp := func() bool {
 		if showThumbFrame() {
 			return props.ShowTimestamp == nil || props.ShowTimestamp()
@@ -297,6 +314,9 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 	labelHeight := func() float32 {
 		var height float32
 		if showChapter() {
+			height += thumbnailPeekPillHeight + thumbnailPeekStackGap
+		}
+		if showSegmentHint() {
 			height += thumbnailPeekPillHeight + thumbnailPeekStackGap
 		}
 		if showTimestamp() {
@@ -349,6 +369,9 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 				}
 				if showChapter() {
 					stackW = max(stackW, estimatePreviewPillWidth("", st.ChapterTitle))
+				}
+				if hint := segmentHintText(st); hint != "" {
+					stackW = max(stackW, estimatePreviewPillWidth("", hint)+14)
 				}
 				if showTimestamp() {
 					timeStr := FormatPlaybackTime(st.TimeSec, false, props.ShowMilliseconds != nil && props.ShowMilliseconds())
@@ -431,6 +454,55 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 									p.Border(r, thumbnailPeekBorderColor, thumbnailPeekBorderW, thumbnailPeekRadius)
 								})
 						})
+				})
+
+				ui.Show(showSegmentHint, func() {
+					segPill := ui.Row().
+						Label("Timeline Segment Preview Pill").
+						IgnoreInput(true).
+						Style(s.Of(
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Gap(7),
+							s.Padding(4, 11),
+							s.Radius(thumbnailPeekPillRadius),
+							s.BorderWidth(1),
+							s.BorderColor(thumbnailPeekPillBorder),
+							s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.42)}),
+						)).
+						MaterialFunc(func() ui.Material {
+							return theme.SurfaceMaterial(resolveLiquidGlass(props.UseLiquidGlass), false, thumbnailPeekPillTint)
+						})
+					segPill.Draw(func(p *ui.Painter, r ui.Rect) {
+						if r.W <= 0 || r.H <= 0 {
+							return
+						}
+						p.Fill(r, thumbnailPeekPillBg, r.H/2)
+					})
+					segPill.Children(func() {
+						ui.Box().Style(
+							s.Width(7),
+							s.Height(7),
+							s.Radius(3.5),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr {
+								col := theme.BrandBlue
+								if raw := strings.TrimSpace(getState().SegmentColor); raw != "" {
+									if parsed, err := s.ParseHex(raw); err == nil {
+										col = parsed
+									}
+								}
+								return s.Background(col)
+							}),
+						)
+						ui.Text(func() string { return segmentHintText(getState()) }).Style(s.Of(
+							s.FontSize(11.5),
+							s.FontWeight(s.Medium),
+							s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+							s.MaxWidth(thumbnailPeekChapterMaxW),
+							s.SingleLine(true),
+						))
+					})
 				})
 
 				ui.Show(showTimestamp, func() {

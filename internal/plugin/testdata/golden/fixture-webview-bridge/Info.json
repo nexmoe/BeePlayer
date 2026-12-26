@@ -1,0 +1,25 @@
+{
+  "name": "webview-bridge",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "identifier": "org.beeplayer.webview-bridge",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "permissions": [
+    "ui-slots"
+  ],
+  "contributes": {
+    "welcomeNav": [
+      {
+        "id": "bridge",
+        "route": "/bridge",
+        "surface": {
+          "mode": "webview",
+          "entry": "index.html"
+        }
+      }
+    ]
+  },
+  "beeplayerApiVersion": 2
+}

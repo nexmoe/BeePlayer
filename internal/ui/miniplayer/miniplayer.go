@@ -17,6 +17,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
@@ -177,6 +178,15 @@ type MiniPlayerWindow struct {
 	postCtx *ui.Context
 	pending map[any]func()
 
+	// Optional PluginUI subsystems (safe when nil).
+	pluginUIMu     sync.RWMutex
+	pluginReg      *pluginui.SlotRegistry
+	pluginSDUI     *pluginui.SDUISurfaceStore
+	onPluginAction func(pluginui.ActionEvent)
+	pluginRegUnsub func()
+	pluginUISig    *ui.Signal[uint64]
+	pluginRegRev   *ui.Signal[uint64]
+
 	cleanups []func()
 	closed   bool
 }
@@ -214,6 +224,8 @@ func New(core *player.Core, cfg *config.Store, actions beeui.AppActions) *MiniPl
 		useLiquidGlass:    ui.NewSignal(liquidGlass),
 		artBytes:          initial.Artwork,
 		artworkSig:        ui.NewSignal(decodeArtwork(initial.Artwork)),
+		pluginUISig:       ui.NewSignal[uint64](0),
+		pluginRegRev:      ui.NewSignal[uint64](0),
 	}
 
 	if cfg != nil {
@@ -396,8 +408,93 @@ func (m *MiniPlayerWindow) Show() *mygo.Window {
 	return w
 }
 
+// SetPluginUI attaches optional PluginUI subsystems to MiniPlayerWindow.
+// Safe when any or all arguments are nil.
+func (m *MiniPlayerWindow) SetPluginUI(
+	reg *pluginui.SlotRegistry,
+	sdui *pluginui.SDUISurfaceStore,
+	onAction func(pluginui.ActionEvent),
+) {
+	m.pluginUIMu.Lock()
+	oldUnsub := m.pluginRegUnsub
+	m.pluginRegUnsub = nil
+	m.pluginReg = reg
+	m.pluginSDUI = sdui
+	m.onPluginAction = onAction
+	if reg != nil {
+		m.pluginRegUnsub = reg.Subscribe(func() {
+			rev := reg.Revision()
+			m.dispatch(m.pluginRegRev, func() {
+				m.pluginRegRev.Set(rev)
+			})
+		})
+	}
+	m.pluginUIMu.Unlock()
+
+	if oldUnsub != nil {
+		oldUnsub()
+	}
+
+	var initRev uint64
+	if reg != nil {
+		initRev = reg.Revision()
+	}
+	m.dispatch(m.pluginUISig, func() {
+		m.pluginRegRev.Set(initRev)
+		m.pluginUISig.Update(func(v uint64) uint64 { return v + 1 })
+	})
+}
+
+func (m *MiniPlayerWindow) pluginUIDeps() (*pluginui.SlotRegistry, *pluginui.SDUISurfaceStore, func(pluginui.ActionEvent)) {
+	m.pluginUIMu.RLock()
+	defer m.pluginUIMu.RUnlock()
+	return m.pluginReg, m.pluginSDUI, m.onPluginAction
+}
+
+func (m *MiniPlayerWindow) dispatchPluginAction(mut pluginui.SlotMutation, slotID string) {
+	_, _, onAction := m.pluginUIDeps()
+	if onAction == nil {
+		return
+	}
+	action := mut.Surface.Action
+	if action == "" {
+		action = mut.ID
+	}
+	onAction(pluginui.ActionEvent{
+		PluginID:  mut.PluginID,
+		SurfaceID: mut.Surface.SurfaceID,
+		Action:    action,
+		Payload: map[string]any{
+			"slot":       slotID,
+			"mutationId": mut.ID,
+		},
+	})
+}
+
+func resolveMiniPluginIcon(name string) *ui.SVG {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return theme.Icon("plugins")
+	}
+	if _, ok := miniIconCtors[name]; ok {
+		return miniIcon(name)
+	}
+	if theme.HasIcon(name) {
+		return theme.Icon(name)
+	}
+	return theme.Icon("plugins")
+}
+
 // Close closes the MiniPlayer window and cleans up subscriptions.
 func (m *MiniPlayerWindow) Close() {
+	m.pluginUIMu.Lock()
+	unsub := m.pluginRegUnsub
+	m.pluginRegUnsub = nil
+	m.pluginUIMu.Unlock()
+	if unsub != nil {
+		unsub()
+	}
+
 	m.mu.Lock()
 	w := m.win
 	m.win = nil
@@ -595,6 +692,9 @@ func (m *MiniPlayerWindow) View() {
 			// 2. Dark Cinema Control Deck (~92px)
 			m.renderControlBar()
 
+			// 2b. Optional expandable plugin content strip (miniplayer.strip: e.g., synced lyrics / visualizer)
+			m.renderPluginStrip()
+
 			// 3. Inline Dark Cinema Volume Strip (toggled by volume icon)
 			ui.Show(m.showVolumeBar.Get, func() {
 				m.renderVolumeStrip()
@@ -722,7 +822,150 @@ func (m *MiniPlayerWindow) renderMediaVisualArea() {
 							m.overlayCircleButton("pin", 13, i18n.T("mini.toggleAlwaysOnTop"), m.alwaysOnTop.Get, m.ToggleAlwaysOnTop)
 						})
 				})
+
+			// Plugin artwork overlays & badges (miniplayer.artwork.overlay)
+			m.renderArtworkPluginOverlay()
 		})
+}
+
+func (m *MiniPlayerWindow) renderArtworkPluginOverlay() {
+	ui.Dynamic(func() {
+		_ = m.pluginUISig.Get()
+		_ = m.pluginRegRev.Get()
+		reg, sduiStore, onAction := m.pluginUIDeps()
+		if reg == nil {
+			return
+		}
+		resolved := reg.ResolveSlot(pluginui.SlotMiniPlayerArtworkOverlay, nil, nil)
+		var muts []pluginui.SlotMutation
+		for _, it := range resolved.Items {
+			if !it.IsBuiltin() && it.Mutation != nil {
+				muts = append(muts, *it.Mutation)
+			}
+		}
+		muts = append(muts, resolved.SlotAugments...)
+		if len(muts) == 0 {
+			return
+		}
+
+		ui.Row().
+			Label("MiniPlayer Artwork Plugin Overlay").
+			PassThrough(true).
+			Style(s.Of(
+				s.Position(s.Absolute),
+				s.Left(8),
+				s.Right(8),
+				s.Bottom(8),
+				s.Align(s.Center),
+				s.Justify(s.Start),
+				s.Gap(6),
+				s.Wrap(true),
+			)).
+			Children(func() {
+				for _, raw := range muts {
+					mut := raw
+					if mut.Surface.Mode == pluginui.SurfaceModeSDUI && sduiStore != nil {
+						sid := mut.Surface.SurfaceID
+						if sid == "" {
+							sid = mut.ID
+						}
+						if surf, ok := sduiStore.Get(mut.PluginID, sid); ok {
+							pluginui.RenderSDUI(surf, pluginui.RenderContext{
+								VisualStyle: pluginui.SurfaceStyleCinema,
+								OnAction:    onAction,
+							})
+							continue
+						}
+					}
+					badge := strings.TrimSpace(mut.Surface.Badge)
+					if badge == "" {
+						badge = strings.TrimSpace(mut.Surface.Title)
+					}
+					if badge == "" {
+						continue
+					}
+					ui.Box().
+						Style(s.Of(
+							s.Padding(2, 7),
+							s.Radius(999),
+							s.Background(miniOverlayPillBg),
+							s.BorderWidth(0.5),
+							s.BorderColor(miniOverlayPillBorder),
+						)).
+						Children(func() {
+							ui.Text(badge).Style(s.Of(
+								s.FontSize(10.5),
+								s.FontWeight(s.Semibold),
+								s.TextColor(miniTextPrimary),
+								s.SingleLine(true),
+							))
+						})
+				}
+			})
+	})
+}
+
+func (m *MiniPlayerWindow) renderPluginStrip() {
+	ui.Dynamic(func() {
+		_ = m.pluginUISig.Get()
+		_ = m.pluginRegRev.Get()
+		reg, sduiStore, onAction := m.pluginUIDeps()
+		if reg == nil {
+			return
+		}
+		resolved := reg.ResolveSlot(pluginui.SlotMiniPlayerStrip, nil, nil)
+		var muts []pluginui.SlotMutation
+		for _, it := range resolved.Items {
+			if !it.IsBuiltin() && it.Mutation != nil {
+				muts = append(muts, *it.Mutation)
+			}
+		}
+		muts = append(muts, resolved.SlotAugments...)
+		if len(muts) == 0 {
+			return
+		}
+
+		ui.Column().
+			Label("MiniPlayer Plugin Strip").
+			Style(s.Of(
+				s.Width(s.Fill),
+				s.NoShrink(true),
+				s.Padding(6, 12),
+				s.Gap(4),
+				s.Background(miniVolumeStripBg),
+				s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(miniHairline),
+			)).
+			Children(func() {
+				for _, raw := range muts {
+					mut := raw
+					if mut.Surface.Mode == pluginui.SurfaceModeSDUI && sduiStore != nil {
+						sid := mut.Surface.SurfaceID
+						if sid == "" {
+							sid = mut.ID
+						}
+						if surf, ok := sduiStore.Get(mut.PluginID, sid); ok {
+							pluginui.RenderSDUI(surf, pluginui.RenderContext{
+								VisualStyle: pluginui.SurfaceStyleCinema,
+								OnAction:    onAction,
+							})
+							continue
+						}
+					}
+					text := strings.TrimSpace(mut.Surface.Title)
+					if text == "" {
+						text = strings.TrimSpace(mut.Surface.Subtitle)
+					}
+					if text != "" {
+						ui.Text(text).Style(s.Of(
+							s.FontSize(11.5),
+							s.TextColor(miniTextSecondary),
+							s.SingleLine(true),
+						))
+					}
+				}
+			})
+	})
 }
 
 func (m *MiniPlayerWindow) overlayCircleButton(iconName string, iconSize float32, label string, activeFn func() bool, onClick func()) {
@@ -987,7 +1230,7 @@ func (m *MiniPlayerWindow) renderTransportRow() {
 		Children(func() {
 			// Left slot (symmetric 64px width so center transport stays mathematically centered)
 			ui.Row().
-				Style(s.Width(64), s.Align(s.Center), s.Justify(s.Start), s.NoShrink(true)).
+				Style(s.MinWidth(64), s.Align(s.Center), s.Justify(s.Start), s.Gap(2), s.NoShrink(true)).
 				Children(func() {
 					iconBtn(
 						func() *ui.SVG {
@@ -1002,6 +1245,41 @@ func (m *MiniPlayerWindow) renderTransportRow() {
 							m.syncWindowHeight()
 						},
 					)
+
+					// Plugin deck action buttons from miniplayer.controls
+					ui.Dynamic(func() {
+						_ = m.pluginUISig.Get()
+						_ = m.pluginRegRev.Get()
+						reg, _, _ := m.pluginUIDeps()
+						if reg == nil {
+							return
+						}
+						builtins := []pluginui.BuiltinItem{
+							{ID: "prev", AnchorID: pluginui.AnchorMiniPlayerPrev},
+							{ID: "playPause", AnchorID: pluginui.AnchorMiniPlayerPlayPause},
+							{ID: "next", AnchorID: pluginui.AnchorMiniPlayerNext},
+						}
+						resolved := reg.ResolveSlot(pluginui.SlotMiniPlayerControls, builtins, nil)
+						for _, it := range resolved.Items {
+							if it.IsBuiltin() || it.Mutation == nil {
+								continue
+							}
+							mut := *it.Mutation
+							label := strings.TrimSpace(mut.Surface.Title)
+							if label == "" {
+								label = mut.ID
+							}
+							iconBtn(
+								func() *ui.SVG { return resolveMiniPluginIcon(mut.Surface.Icon) },
+								label,
+								nil,
+								false,
+								func() {
+									m.dispatchPluginAction(mut, pluginui.SlotMiniPlayerControls)
+								},
+							)
+						}
+					})
 				})
 
 			// Center transport cluster: Prev · Frosted Monochrome Play/Pause · Next

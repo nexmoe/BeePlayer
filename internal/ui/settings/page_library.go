@@ -395,35 +395,38 @@ func (w *SettingsWindow) buildPageLibrary() *Page {
 						"https://image.tmdb.org/t/p",
 						"tmdb", "image", "poster", "mirror", "proxy", "metadata", "scraper",
 					).WithIcon("appearance"),
-					InlineRowDyn(
-						i18n.T("settings.library.scrapersTitle"),
-						i18n.T("settings.library.scrapersBuiltinDesc"),
-						func() string {
-							plugins := ls.scraperPlugins.Get()
-							if len(plugins) > 0 {
-								return i18n.Tf("settings.library.scrapersWithPluginsDesc", map[string]any{
-									"plugins": strings.Join(plugins, ", "),
-								})
-							}
-							return i18n.T("settings.library.scrapersBuiltinDesc")
-						},
-						func(rc *renderCtx) {
-							ui.Badge(i18n.T("settings.library.scrapersBadgeBuiltin")).Style(kubaiBadgeStyle(rc.sc, ""))
-							ui.Show(func() bool { return len(ls.scraperPlugins.Get()) > 0 }, func() {
-								ui.Badge(func() string {
-									return i18n.Tf("settings.library.scrapersBadgePlugins", map[string]any{
-										"count": len(ls.scraperPlugins.Get()),
-									})
-								}).Style(kubaiBadgeStyle(rc.sc, "brand"))
-							})
-						},
-						"scraper", "nfo", "tmdb", "plugin", "beeplayer-scraper", "metadata",
-					).WithIcon("plugins"),
+
+					CardBreak(),
+
+					// Card 2: Built-in Zero-Key Scrapers + Active Summary + Scrape Pending
+					SwitchRow(cfg, config.KeyScraperBangumiEnabled,
+						i18n.T("settings.library.scraperBangumi"),
+						i18n.T("settings.library.scraperBangumiDesc"),
+						"bangumi", "anime", "scraper", "metadata", "zero-key",
+					).WithIcon("sparkles").WithNestedWhen(cfg, config.KeyScraperBangumiEnabled,
+						StringRow(cfg, config.KeyBangumiMirrorURL,
+							i18n.T("settings.library.bangumiMirror"),
+							i18n.T("settings.library.bangumiMirrorDesc"),
+							"https://api.bgm.tv",
+							"bangumi", "mirror", "proxy", "url", "scraper",
+						),
+					),
+					SwitchRow(cfg, config.KeyScraperTVmazeEnabled,
+						i18n.T("settings.library.scraperTVmaze"),
+						i18n.T("settings.library.scraperTVmazeDesc"),
+						"tvmaze", "tv", "series", "episodes", "scraper", "metadata", "zero-key",
+					).WithIcon("video"),
+					SwitchRow(cfg, config.KeyScraperITunesEnabled,
+						i18n.T("settings.library.scraperITunes"),
+						i18n.T("settings.library.scraperITunesDesc"),
+						"apple tv", "itunes", "movies", "scraper", "metadata", "zero-key",
+					).WithIcon("star"),
+					w.buildScrapersSummaryItem(),
 					CustomRow(
 						i18n.T("settings.library.scrapePendingTitle"),
 						i18n.T("settings.library.scrapePendingDesc"),
 						func(rc *renderCtx) { w.renderScrapePendingControl(rc) },
-						"scrape", "pending", "metadata", "poster", "tmdb", "refresh",
+						"scrape", "pending", "metadata", "poster", "tmdb", "bangumi", "tvmaze", "itunes", "refresh",
 					).WithIcon("sparkles"),
 				},
 			},
@@ -527,6 +530,67 @@ func (w *SettingsWindow) buildPageLibrary() *Page {
 			},
 		},
 	}
+}
+
+func (w *SettingsWindow) buildScrapersSummaryItem() *Item {
+	cfg := w.deps.Config
+	ls := w.libraryState
+	title := i18n.T("settings.library.scrapersTitle")
+	it := &Item{
+		Title:       title,
+		Description: i18n.T("settings.library.scrapersBuiltinDesc"),
+		Keywords:    []string{"scraper", "nfo", "tmdb", "bangumi", "tvmaze", "apple tv", "itunes", "plugin", "beeplayer-scraper", "metadata"},
+	}
+	it.Render = func(rc *renderCtx) {
+		bangumiSig := bindPref(cfg, config.KeyScraperBangumiEnabled, func() bool { return cfg.Bool(config.KeyScraperBangumiEnabled) }, func(bool) {})
+		tvmazeSig := bindPref(cfg, config.KeyScraperTVmazeEnabled, func() bool { return cfg.Bool(config.KeyScraperTVmazeEnabled) }, func(bool) {})
+		itunesSig := bindPref(cfg, config.KeyScraperITunesEnabled, func() bool { return cfg.Bool(config.KeyScraperITunesEnabled) }, func(bool) {})
+
+		activeBuiltins := func() []string {
+			names := []string{"Local NFO"}
+			if strings.TrimSpace(ls.tmdbKey.Get()) != "" {
+				names = append(names, "TMDB")
+			}
+			if bangumiSig.Get() {
+				names = append(names, "Bangumi")
+			}
+			if tvmazeSig.Get() {
+				names = append(names, "TVmaze")
+			}
+			if itunesSig.Get() {
+				names = append(names, "Apple TV")
+			}
+			return names
+		}
+
+		renderRowShellDyn(rc, it.Icon, title, func() string {
+			builtins := strings.Join(activeBuiltins(), ", ")
+			plugins := ls.scraperPlugins.Get()
+			if len(plugins) > 0 {
+				return i18n.Tf("settings.library.scrapersActiveWithPluginsDesc", map[string]any{
+					"builtins": builtins,
+					"plugins":  strings.Join(plugins, ", "),
+				})
+			}
+			return i18n.Tf("settings.library.scrapersActiveBuiltinDesc", map[string]any{
+				"builtins": builtins,
+			})
+		}, "", func() {
+			ui.Row().Style(s.Align(s.Center), s.Justify(s.End), s.Gap(6), s.Wrap(true)).Children(func() {
+				ui.Badge(func() string {
+					return strings.Join(activeBuiltins(), " · ")
+				}).Style(kubaiBadgeStyle(rc.sc, ""))
+				ui.Show(func() bool { return len(ls.scraperPlugins.Get()) > 0 }, func() {
+					ui.Badge(func() string {
+						return i18n.Tf("settings.library.scrapersBadgePlugins", map[string]any{
+							"count": len(ls.scraperPlugins.Get()),
+						})
+					}).Style(kubaiBadgeStyle(rc.sc, "brand"))
+				})
+			})
+		})
+	}
+	return it.WithIcon("plugins")
 }
 
 func (w *SettingsWindow) renderLibraryOverviewStrip(rc *renderCtx) {

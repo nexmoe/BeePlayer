@@ -1,0 +1,17 @@
+{
+  "name": "iina-legacy",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "identifier": "org.beeplayer.iina-legacy",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "preferencesPage": "prefs.html",
+  "helpPage": "help.html",
+  "sidebarTab": {
+    "name": "Notes"
+  },
+  "permissions": [
+    "video-overlay"
+  ]
+}

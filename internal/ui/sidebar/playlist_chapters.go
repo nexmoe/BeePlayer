@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -15,12 +16,32 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
+type playlistPluginCtx struct {
+	plugins     *plugin.Manager
+	reg         *pluginui.SlotRegistry
+	regRev      func() uint64
+	onAction    func(pluginui.ActionEvent)
+	menuTimeout time.Duration
+}
+
 func (c *Controller) renderPlaylistBody() {
-	renderPlaylistPanel(c.core, c.cfg, c.actions, c.snap, false, c.posterLoader)
+	ui.Dynamic(func() {
+		_ = c.pluginUISig.Get()
+		reg, _, onAction := c.pluginUIDeps()
+		renderPlaylistPanel(c.core, c.cfg, c.actions, c.snap, false, c.posterLoader, &playlistPluginCtx{
+			plugins:     c.plugins,
+			reg:         reg,
+			regRev:      c.pluginRegRev.Get,
+			onAction:    onAction,
+			menuTimeout: playlistPluginMenuTimeout,
+		})
+	})
 }
 
 // PlaylistEntry wraps a model.PlaylistItem with its original playlist index
@@ -250,7 +271,7 @@ func RenderPlaylistPanel(
 	snap *ui.Signal[player.Snapshot],
 	compact bool,
 ) {
-	renderPlaylistPanel(core, cfg, actions, snap, compact, nil)
+	renderPlaylistPanel(core, cfg, actions, snap, compact, nil, nil)
 }
 
 func renderPlaylistPanel(
@@ -260,6 +281,7 @@ func renderPlaylistPanel(
 	snap *ui.Signal[player.Snapshot],
 	compact bool,
 	posters *playlistPosterLoader,
+	pctx *playlistPluginCtx,
 ) {
 	viewCtx := ui.Current()
 	if snap == nil {
@@ -409,6 +431,24 @@ func renderPlaylistPanel(
 
 	queueSummaryMemo := ui.NewMemoFunc(func() queueProgressSummary {
 		return computeQueueProgress(playlistItemsMemo.Get(), liveMetricMemo.Get())
+	}, nil)
+
+	playlistSlotMuts := ui.NewMemoFunc(func() []pluginui.SlotMutation {
+		if pctx == nil || pctx.reg == nil {
+			return nil
+		}
+		if pctx.regRev != nil {
+			_ = pctx.regRev()
+		}
+		resolved := pctx.reg.ResolveSlot(pluginui.SlotMainSidebarPlaylistItem, nil, nil)
+		out := make([]pluginui.SlotMutation, 0, len(resolved.Items)+len(resolved.SlotAugments))
+		for _, it := range resolved.Items {
+			if !it.IsBuiltin() && it.Mutation != nil {
+				out = append(out, *it.Mutation)
+			}
+		}
+		out = append(out, resolved.SlotAugments...)
+		return out
 	}, nil)
 
 	ui.Column().
@@ -883,6 +923,63 @@ func renderPlaylistPanel(
 														_ = core.RemovePlaylistItem(cur.Index)
 													}
 												})
+
+											// IINA Compat: wire plugin.Manager.InstancesForPlayer(core.Label()) -> BuildPlaylistMenu(index)
+											// guarded by a 150ms per-plugin timeout so a slow plugin never stalls the menu.
+											if pctx != nil && pctx.plugins != nil && core != nil {
+												timeout := pctx.menuTimeout
+												if timeout <= 0 {
+													timeout = playlistPluginMenuTimeout
+												}
+												if iinaItems := collectIINAPlaylistMenuItems(pctx.plugins, core.Label(), cur.Index, timeout); len(iinaItems) > 0 {
+													m.Separator()
+													appendParsedPlaylistMenuItems(m, iinaItems, cur.Index, pctx.onAction)
+												}
+											}
+
+											// BeePlayer v2 Slot: main.sidebar.playlist.item context menu actions.
+											if slotMuts := playlistSlotMuts.Peek(); len(slotMuts) > 0 {
+												addedHeader := false
+												for _, mut := range slotMuts {
+													if mut.Kind != pluginui.MutationInsert && mut.Surface.Action == "" {
+														continue
+													}
+													title := strings.TrimSpace(mut.Surface.Title)
+													if title == "" {
+														title = mut.ID
+													}
+													if !addedHeader {
+														m.Separator()
+														addedHeader = true
+													}
+													cm := mut
+													itemIdx := cur.Index
+													itemFile := cur.Item.Filename
+													itemTitle := cur.Item.Title
+													m.Item(title).
+														ID("plugin.playlist." + cm.PluginID + "." + cm.ID).
+														OnClick(func() {
+															if pctx != nil && pctx.onAction != nil {
+																act := cm.Surface.Action
+																if act == "" {
+																	act = cm.ID
+																}
+																pctx.onAction(pluginui.ActionEvent{
+																	PluginID:  cm.PluginID,
+																	SurfaceID: cm.Surface.SurfaceID,
+																	Action:    act,
+																	Payload: map[string]any{
+																		"slot":       pluginui.SlotMainSidebarPlaylistItem,
+																		"mutationId": cm.ID,
+																		"index":      itemIdx,
+																		"filename":   itemFile,
+																		"title":      itemTitle,
+																	},
+																})
+															}
+														})
+												}
+											}
 										})
 
 									itemRow.Children(func() {
@@ -1143,6 +1240,36 @@ func renderPlaylistPanel(
 														return s.TextColor(tk.textMuted)
 													}),
 												)
+											})
+
+											// Plugin row augmentation badges from main.sidebar.playlist.item.
+											ui.Dynamic(func() {
+												muts := playlistSlotMuts.Get()
+												var badges []string
+												for _, mut := range muts {
+													if b := strings.TrimSpace(mut.Surface.Badge); b != "" {
+														badges = append(badges, b)
+													}
+												}
+												if len(badges) == 0 {
+													return
+												}
+												ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
+													for _, b := range badges {
+														ui.Box().Style(
+															s.Padding(1, 5),
+															s.Radius(999),
+															s.Background(tk.accent.Alpha(0.18)),
+														).Children(func() {
+															ui.Text(b).Style(
+																s.FontSize(9.5),
+																s.FontWeight(s.Semibold),
+																s.TextColor(tk.textPrimary),
+																s.NoWrap(true),
+															)
+														})
+													}
+												})
 											})
 										})
 

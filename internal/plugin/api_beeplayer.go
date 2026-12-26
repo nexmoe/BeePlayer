@@ -15,25 +15,31 @@ import (
 var extensionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
 type extensionObject struct {
-	instance   *PluginInstance
-	object     moejs.Value
-	methods    map[string]moejs.Value
-	unregister func() error
+	registration uint64
+	instance     *PluginInstance
+	object       moejs.Value
+	methods      map[string]moejs.Value
+	unregister   func() error
 }
 
 func (i *PluginInstance) beePlayerAPI() map[string]any {
-	return map[string]any{
-		"scraper": map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerScraper, i.registerScraper)},
-		"source":  map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerSource, i.registerSource)},
-		"danmaku": map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerDanmaku, i.registerDanmaku)},
-		"library": map[string]any{"registerDetailSection": i.extensionRegistration(PermissionBeePlayerLibrary, i.registerDetailSection)},
+	api := map[string]any{
+		"apiVersion": i.opts.Manifest.BeePlayerAPIVersion,
+		"scraper":    map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerScraper, i.registerScraper)},
+		"source":     map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerSource, i.registerSource)},
+		"danmaku":    map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerDanmaku, i.registerDanmaku)},
+		"library":    map[string]any{"registerDetailSection": i.extensionRegistration(PermissionBeePlayerLibrary, i.registerDetailSection)},
 	}
+	if i.opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+		i.addV2(api)
+	}
+	return api
 }
 
 func (i *PluginInstance) extensionRegistration(permission string, register func(*extensionObject, string) (func() error, error)) moejs.NativeFunc {
 	return func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-		if !i.opts.Manifest.HasPermission(permission) {
-			return moejs.Undefined(), fs.ErrPermission
+		if e := i.checkPermission(permission); e != nil {
+			return moejs.Undefined(), e
 		}
 		if i.opts.Player != nil || i.opts.Label != "" {
 			return moejs.Undefined(), errors.New("BeePlayer providers belong to the global plugin instance")
@@ -103,6 +109,10 @@ func (p *extensionObject) call(ctx context.Context, method string, input, output
 			send(result{err: err})
 			return
 		}
+		if p.registration != 0 && i.callbacks[p.registration] != p {
+			send(result{err: fs.ErrClosed})
+			return
+		}
 		fn, ok := p.methods[method]
 		if !ok {
 			send(result{err: fs.ErrNotExist})
@@ -113,8 +123,15 @@ func (p *extensionObject) call(ctx context.Context, method string, input, output
 			send(result{err: err})
 			return
 		}
+		if data, ok := input.(map[string]any); ok {
+			if trace, ok := data["traceId"].(string); ok {
+				prev := i.traceID.Swap(&trace)
+				defer i.traceID.Store(prev)
+			}
+		}
 		value, err := rt.CallFunction(fn, p.object, arg)
 		if err != nil {
+			i.runtimeError(err)
 			send(result{err: fmt.Errorf("plugin callback %s failed", method)})
 			return
 		}

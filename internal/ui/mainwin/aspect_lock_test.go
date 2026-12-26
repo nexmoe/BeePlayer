@@ -482,12 +482,17 @@ func TestWindowResizeWithOpenSidebar(t *testing.T) {
 					time.Sleep(3 * resizeSettleDelay)
 					synctest.Wait()
 				}
-				if len(fw.applyCalls) != 0 {
-					t.Fatalf("live drag wrote %d corrective frames", len(fw.applyCalls))
-				}
+				mw.aspect.mu.Lock()
+				liveApplyCount := len(fw.applyCalls)
 				fw.live = false
+				mw.aspect.mu.Unlock()
+				if liveApplyCount != 0 {
+					t.Fatalf("live drag wrote %d corrective frames", liveApplyCount)
+				}
 				time.Sleep(2 * resizeSettleDelay)
 				synctest.Wait()
+				mw.aspect.mu.Lock()
+				mw.aspect.mu.Unlock()
 				// Then release settles once at the video aspect, or leaves rounding alone.
 				wantH := 891
 				if tc.want == 0 {
@@ -533,12 +538,18 @@ func TestWindowAspectChangesDuringPlayback(t *testing.T) {
 			mw.syncAspectLock()
 			time.Sleep(3 * resizeSettleDelay)
 			synctest.Wait()
-			if len(fw.applyCalls) != 0 || len(fw.aspectHints) != 1 {
+			mw.aspect.mu.Lock()
+			dragApplyCount := len(fw.applyCalls)
+			dragHintCount := len(fw.aspectHints)
+			fw.live = false
+			mw.aspect.mu.Unlock()
+			if dragApplyCount != 0 || dragHintCount != 1 {
 				t.Fatal("rotation changed the window while the user held the resize edge")
 			}
-			fw.live = false
 			time.Sleep(2 * resizeSettleDelay)
 			synctest.Wait()
+			mw.aspect.mu.Lock()
+			mw.aspect.mu.Unlock()
 
 			// Then the rotated and cropped output aspects fit and the sidebar preserves the video stage.
 			assertAspect(0, 9.0/16)
@@ -576,12 +587,17 @@ func TestWindowAspectChangesDuringPlayback(t *testing.T) {
 			mw.syncAspectLock()
 			time.Sleep(2 * resizeSettleDelay)
 			synctest.Wait()
-			if len(fw.applyCalls) != 0 {
+			mw.aspect.mu.Lock()
+			expDragApplyCount := len(fw.applyCalls)
+			fw.live = false
+			mw.aspect.mu.Unlock()
+			if expDragApplyCount != 0 {
 				t.Fatal("rotation snapped the expanded window before release")
 			}
-			fw.live = false
 			time.Sleep(2 * resizeSettleDelay)
 			synctest.Wait()
+			mw.aspect.mu.Lock()
+			mw.aspect.mu.Unlock()
 			assertAspect(360, 9.0/16)
 			if len(fw.applyCalls) != 1 || fw.bounds.Height > fw.workArea.Height {
 				t.Fatalf("expanded rotation ended at %+v with %d writes, want one frame within the display",
