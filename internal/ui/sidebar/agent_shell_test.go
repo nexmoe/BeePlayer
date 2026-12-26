@@ -1,8 +1,12 @@
 package sidebar
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -747,15 +751,18 @@ func TestAgentBranchSwitcherAndHistorySheet(t *testing.T) {
 	_ = svc.Store.PutMessage(ctx, a2)
 	_ = svc.Store.SetLeafID(ctx, th.ID, a2.ID)
 
-	// Verify date grouping helper covers all 4 VidBee buckets cleanly.
-	buckets := groupThreadsByDate([]harness.ThreadSummary{
+	// Verify VidBee date grouping helper covers Today, Yesterday, localized weekday, and localized date.
+	buckets := groupThreadsByDateLocale([]harness.ThreadSummary{
 		{ID: "t1", Title: "Today Chat", UpdatedAt: now},
 		{ID: "t2", Title: "Yesterday Chat", UpdatedAt: now.AddDate(0, 0, -1)},
 		{ID: "t3", Title: "Last Week Chat", UpdatedAt: now.AddDate(0, 0, -4)},
 		{ID: "t4", Title: "Older Chat", UpdatedAt: now.AddDate(0, 0, -20)},
-	}, now)
-	if len(buckets) != 4 || buckets[0].Key != "today" || buckets[1].Key != "yesterday" || buckets[2].Key != "prev7" || buckets[3].Key != "earlier" {
+	}, now, "en")
+	if len(buckets) != 4 || buckets[0].Kind != "today" || buckets[1].Kind != "yesterday" || buckets[2].Kind != "weekday" || buckets[3].Kind != "date" {
 		t.Fatalf("unexpected date buckets: %+v", buckets)
+	}
+	if buckets[0].Label != "Today" || buckets[1].Label != "Yesterday" || buckets[2].Label != now.Local().AddDate(0, 0, -4).Weekday().String() {
+		t.Fatalf("unexpected bucket labels: %+v", buckets)
 	}
 
 	ctrl := New(core, cfg, nil, beeui.AppActions{})
@@ -784,7 +791,7 @@ func TestAgentBranchSwitcherAndHistorySheet(t *testing.T) {
 		t.Fatalf("expected branch 1/2 with Version One Answer after switch, texts=%v", tt.Texts())
 	}
 
-	// Open History sheet, rename thread, then two-step confirm delete!
+	// Open History sheet, open ⋯ menu -> Rename modal -> Delete confirmation modal!
 	if err := tt.Click("History"); err != nil {
 		t.Fatalf("Click History: %v", err)
 	}
@@ -796,11 +803,18 @@ func TestAgentBranchSwitcherAndHistorySheet(t *testing.T) {
 		t.Fatalf("expected History sheet with Today bucket and thread title, texts=%v", tt.Texts())
 	}
 
-	// Inline Rename.
-	if err := tt.Click("Rename Branch Conversation"); err != nil {
-		t.Fatalf("Click Rename: %v", err)
+	// Open ⋯ row menu -> Rename dialog.
+	if err := tt.Click("More actions Branch Conversation"); err != nil {
+		t.Fatalf("Click More actions: %v", err)
 	}
 	tt.Frame()
+	if err := tt.Click("Rename"); err != nil {
+		t.Fatalf("Click Rename in menu: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Rename Conversation Dialog"); !ok {
+		t.Fatalf("expected centered Rename Conversation Dialog, texts=%v", tt.Texts())
+	}
 	if err := tt.Focus("Rename thread input"); err != nil {
 		t.Fatalf("Focus rename input: %v", err)
 	}
@@ -820,11 +834,18 @@ func TestAgentBranchSwitcherAndHistorySheet(t *testing.T) {
 		t.Fatalf("expected renamed title %q, got %q", "Renamed Chat", updated.Title)
 	}
 
-	// Two-step Confirm Delete.
-	if err := tt.Click("Delete Renamed Chat"); err != nil {
-		t.Fatalf("Click Delete: %v", err)
+	// Open ⋯ row menu -> Delete confirmation dialog.
+	if err := tt.Click("More actions Renamed Chat"); err != nil {
+		t.Fatalf("Click More actions after rename: %v", err)
 	}
 	tt.Frame()
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("Click Delete in menu: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Delete Conversation Dialog"); !ok {
+		t.Fatalf("expected centered Delete Conversation Dialog, texts=%v", tt.Texts())
+	}
 	if err := tt.Click("Confirm"); err != nil {
 		t.Fatalf("Click Confirm delete: %v", err)
 	}
@@ -832,5 +853,410 @@ func TestAgentBranchSwitcherAndHistorySheet(t *testing.T) {
 
 	if _, err := svc.GetThread(ctx, th.ID); err == nil {
 		t.Fatal("expected thread to be deleted after confirm delete")
+	}
+}
+
+func TestAgentTabUnderlineStabilityAcrossScrollAndResize(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/underline.mp4")
+	svc := newTestAgentService(t, true)
+	mediaKey := agent.MediaKeyForURL("/movies/underline.mp4")
+
+	// Seed 2 free chats so the tab strip overflows horizontally at 420px.
+	c1, err := svc.CreateThread(context.Background(), mediaKey, "Color Pipeline Notes")
+	if err != nil {
+		t.Fatalf("CreateThread 1: %v", err)
+	}
+	c2, err := svc.CreateThread(context.Background(), mediaKey, "Audio Mix Discussion")
+	if err != nil {
+		t.Fatalf("CreateThread 2: %v", err)
+	}
+
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+	ctrl.Show(beeui.SidebarTranscript)
+
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 1280, 640)
+	t.Cleanup(tt.Close)
+	tt.Advance(300 * time.Millisecond)
+
+	assertUnderlineAligned := func(step string, tabLabel string) {
+		t.Helper()
+		bar, ok := tt.Find("Sidebar Tab Underline")
+		if !ok {
+			t.Fatalf("[%s] Sidebar Tab Underline not found", step)
+		}
+		track, ok := tt.Find("Sidebar Tab Track")
+		if !ok {
+			t.Fatalf("[%s] Sidebar Tab Track not found", step)
+		}
+		scrollRect, ok := tt.Find("Sidebar Tab Scroll")
+		if !ok {
+			t.Fatalf("[%s] Sidebar Tab Scroll not found", step)
+		}
+		tabRect, ok := tt.Find(tabLabel)
+		if !ok {
+			t.Fatalf("[%s] active tab %q not found", step, tabLabel)
+		}
+
+		// Scan rendered accent pixels along the underline row inside the visible scroll viewport.
+		img := tt.Image()
+		y := int(bar.Y + bar.H/2)
+		scanStart := int(max(bar.X, scrollRect.X))
+		scanEnd := int(min(bar.X+bar.W, scrollRect.X+scrollRect.W))
+		minX := 1 << 30
+		maxX := -1
+		cnt := 0
+		for x := scanStart; x < scanEnd; x++ {
+			px := img.RGBAAt(x, y)
+			if px.B > 180 && px.R < 130 {
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				cnt++
+			}
+		}
+		if cnt == 0 {
+			t.Fatalf("[%s] no underline accent pixels found in [%d,%d) y=%d for tab %q (%+v)", step, scanStart, scanEnd, y, tabLabel, tabRect)
+		}
+
+		// Compute local coordinates relative to tabsTrackEl (scroll-invariant).
+		underlineLocalX := float64(minX) - float64(track.X)
+		underlineW := float64(maxX - minX + 1)
+		activeTabLocalX := float64(tabRect.X) - float64(track.X)
+		activeTabW := float64(tabRect.W)
+
+		// Clamp expected visible span if tab is partially clipped by utility bar + fade.
+		visLeft := math.Max(float64(tabRect.X), float64(scrollRect.X))
+		visRight := math.Min(float64(tabRect.X+tabRect.W), float64(scrollRect.X+scrollRect.W-132))
+		if visRight > visLeft+4 && math.Abs(visLeft-float64(tabRect.X)) < 1 && math.Abs(visRight-float64(tabRect.X+tabRect.W)) < 1 {
+			if math.Abs(underlineLocalX-activeTabLocalX) > 1.5 || math.Abs(underlineW-activeTabW) > 1.5 {
+				t.Fatalf("[%s] underline flew off! underline=(localX=%.1f w=%.1f) activeTab %q=(localX=%.1f w=%.1f) track=%+v tab=%+v",
+					step, underlineLocalX, underlineW, tabLabel, activeTabLocalX, activeTabW, track, tabRect)
+			}
+		}
+	}
+
+	assertUnderlineAligned("initial-transcript", "Transcript")
+
+	// Switch across unscrolled and scrolled tabs (Overview -> FAQ -> Chat 1 -> Chat 2 -> Playlist -> Overview).
+	ctrl.OpenAgentOverview()
+	tt.Advance(260 * time.Millisecond)
+	assertUnderlineAligned("overview", "Overview")
+
+	ctrl.OpenAgentSkill("generate-faq")
+	tt.Advance(260 * time.Millisecond)
+	assertUnderlineAligned("faq", "FAQ")
+
+	ctrl.OpenAgentFreeChat(c1.ID)
+	tt.Advance(260 * time.Millisecond)
+	assertUnderlineAligned("chat-1", "Color Pipeline Notes")
+
+	ctrl.OpenAgentFreeChat(c2.ID)
+	tt.Advance(260 * time.Millisecond)
+	assertUnderlineAligned("chat-2-scrolled", "Audio Mix Discussion")
+
+	ctrl.Show(beeui.SidebarPlaylist)
+	tt.Advance(260 * time.Millisecond)
+	assertUnderlineAligned("playlist-scrolled", "Playlist")
+
+	// Resize sidebar width 420px -> 640px -> 420px and verify underline stays strictly aligned.
+	ctrl.OpenAgentOverview()
+	tt.Advance(260 * time.Millisecond)
+	assertUnderlineAligned("before-resize-420", "Overview")
+
+	ctrl.SetTrailingWidth(640)
+	tt.Advance(260 * time.Millisecond)
+	assertUnderlineAligned("resized-640", "Overview")
+
+	ctrl.SetTrailingWidth(420)
+	tt.Advance(260 * time.Millisecond)
+	assertUnderlineAligned("resized-back-420", "Overview")
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("unexpected owned writes: %v", ow)
+	}
+}
+
+func TestAgentComposerCollapsedVsExpandedGeometry(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/composer.mp4")
+	svc := newTestAgentService(t, false)
+	// Configure a reasoning-capable Vision model so both Model & Reasoning effort rows appear.
+	if err := svc.SaveProvider(context.Background(), harness.ProviderConfig{
+		ID:       "test-openai",
+		Kind:     harness.ProviderBYOK,
+		PresetID: "openai",
+		Name:     "OpenAI",
+		ModelID:  "gpt-5",
+		Enabled:  true,
+	}, "sk-test-token"); err != nil {
+		t.Fatalf("SaveProvider: %v", err)
+	}
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+	ctrl.NewAgentFreeChat()
+
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 960, 640)
+	t.Cleanup(tt.Close)
+	tt.Advance(300 * time.Millisecond)
+
+	// 1. Collapsed single-line pill geometry.
+	capRect, ok := tt.Find("Agent Composer Capsule")
+	if !ok {
+		t.Fatal("Agent Composer Capsule not found")
+	}
+	plusRect, ok := tt.Find("Attach images")
+	if !ok {
+		t.Fatal("Attach images (+) button not found")
+	}
+	modelRect, ok := tt.Find("Agent Model Selector")
+	if !ok {
+		t.Fatal("Agent Model Selector trigger not found")
+	}
+	sendRect, ok := tt.Find("Send")
+	if !ok {
+		t.Fatal("Send button not found")
+	}
+
+	if capRect.H > 56 {
+		t.Fatalf("expected compact single-line capsule height <= 56px, got %.1f (%+v)", capRect.H, capRect)
+	}
+	if math.Abs(float64(plusRect.Y-sendRect.Y)) > 2 {
+		t.Fatalf("expected + button and Send button on same single horizontal row: plus=%+v send=%+v", plusRect, sendRect)
+	}
+	if math.Abs(float64(modelRect.Y-sendRect.Y)) > 2 {
+		t.Fatalf("expected Model selector and Send button on same single horizontal row: model=%+v send=%+v", modelRect, sendRect)
+	}
+	collapsedPlusLocalY := plusRect.Y - capRect.Y
+
+	// 2. Insert newline -> transitions to expanded card with controls gliding down to footer row
+	//    (capsule is bottom-anchored so it grows upward, moving the editor above the footer controls).
+	ctrl.agentShell.draft.Set("First line\nSecond line")
+	tt.Advance(350 * time.Millisecond)
+
+	expCapRect, _ := tt.Find("Agent Composer Capsule")
+	expEditorRect, _ := tt.Find("Message Agent")
+	expPlusRect, _ := tt.Find("Attach images")
+	expModelRect, _ := tt.Find("Agent Model Selector")
+	expSendRect, _ := tt.Find("Send")
+
+	if expCapRect.H <= 76 {
+		t.Fatalf("expected expanded multiline capsule height > 76px, got %.1f", expCapRect.H)
+	}
+	expPlusLocalY := expPlusRect.Y - expCapRect.Y
+	if expPlusLocalY <= collapsedPlusLocalY+30 {
+		t.Fatalf("expected + button to glide down into capsule footer row: collapsedLocalY=%.1f expandedLocalY=%.1f", collapsedPlusLocalY, expPlusLocalY)
+	}
+	if expPlusRect.Y < expEditorRect.Y+expEditorRect.H-2 {
+		t.Fatalf("expected + button below editor in footer row: editor=%+v plus=%+v", expEditorRect, expPlusRect)
+	}
+	if math.Abs(float64(expPlusRect.Y-expSendRect.Y)) > 2 || math.Abs(float64(expModelRect.Y-expSendRect.Y)) > 2 {
+		t.Fatalf("expected footer controls aligned on bottom row: plus=%+v model=%+v send=%+v", expPlusRect, expModelRect, expSendRect)
+	}
+
+	// 3. Clearing draft collapses back cleanly to compact single-line pill.
+	ctrl.agentShell.draft.Set("")
+	tt.Advance(350 * time.Millisecond)
+	reCollapsedCap, _ := tt.Find("Agent Composer Capsule")
+	if reCollapsedCap.H > 56 {
+		t.Fatalf("expected capsule to collapse back <= 56px, got %.1f", reCollapsedCap.H)
+	}
+
+	// 4. Attaching an image forces expanded card with attachments strip and footer controls.
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	img.Set(0, 0, color.RGBA{R: 60, G: 140, B: 240, A: 255})
+	_ = png.Encode(&buf, img)
+	tid := ctrl.agentShell.activeThreadID.Peek()
+	att, err := svc.SaveImageAttachment(context.Background(), tid, "frame.png", buf.Bytes())
+	if err != nil {
+		t.Fatalf("SaveImageAttachment: %v", err)
+	}
+	ctrl.agentShell.attachments.Set([]harness.ImageAttachment{att})
+	tt.Advance(350 * time.Millisecond)
+
+	if _, ok := tt.Find("Composer Attachments Strip"); !ok {
+		t.Fatal("expected Composer Attachments Strip visible")
+	}
+	attCapRect, _ := tt.Find("Agent Composer Capsule")
+	attPlusRect, _ := tt.Find("Attach images")
+	attSendRect, _ := tt.Find("Send")
+	if attCapRect.H <= 100 {
+		t.Fatalf("expected expanded capsule with image attachment > 100px, got %.1f", attCapRect.H)
+	}
+	if math.Abs(float64(attPlusRect.Y-attSendRect.Y)) > 2 {
+		t.Fatalf("expected footer controls aligned with attachment: plus=%+v send=%+v", attPlusRect, attSendRect)
+	}
+	ctrl.agentShell.attachments.Set(nil)
+	tt.Advance(350 * time.Millisecond)
+
+	// 5. Verify VidBee 2-row AgentModelSelect popover navigation (Root -> Model CommandMenu & Reasoning Effort).
+	if err := tt.Click("Agent Model Selector"); err != nil {
+		t.Fatalf("Click Agent Model Selector: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Model") || !tt.HasText("Reasoning effort") {
+		t.Fatalf("expected 2-row VidBee root model menu, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Model"); err != nil {
+		t.Fatalf("Click Model row: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Search models"); !ok {
+		t.Fatalf("expected searchable model CommandMenu, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("Click Back from models: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Reasoning effort"); err != nil {
+		t.Fatalf("Click Reasoning effort row: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Reasoning High"); err != nil {
+		t.Fatalf("Click Reasoning High: %v", err)
+	}
+	tt.Frame()
+	if got := ctrl.agentShell.selectedThinking.Peek(); got != harness.ThinkingHigh {
+		t.Fatalf("expected selectedThinking=high, got %q", got)
+	}
+}
+
+func TestAgentVidBeeHistoryDrawerAndDialogs(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/history_vidbee.mp4")
+	svc := newTestAgentService(t, true)
+	mediaKey := agent.MediaKeyForURL("/movies/history_vidbee.mp4")
+	ctx := context.Background()
+
+	// Seed a free chat and a skill thread across VidBee's date buckets.
+	freeTh, err := svc.CreateThread(ctx, mediaKey, "HDR Grading Chat")
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	ovTh, err := svc.EnsureSkillThread(ctx, mediaKey, "overview")
+	if err != nil {
+		t.Fatalf("EnsureSkillThread: %v", err)
+	}
+	_ = ovTh
+
+	now := time.Now()
+	zhBuckets := groupThreadsByDateLocale([]harness.ThreadSummary{
+		{ID: "1", Title: "A", UpdatedAt: now},
+		{ID: "2", Title: "B", UpdatedAt: now.AddDate(0, 0, -1)},
+		{ID: "3", Title: "C", UpdatedAt: now.AddDate(0, 0, -3)},
+		{ID: "4", Title: "D", UpdatedAt: now.AddDate(0, 0, -15)},
+	}, now, "zh-Hans")
+	if len(zhBuckets) != 4 || !strings.HasPrefix(zhBuckets[2].Label, "星期") || !strings.Contains(zhBuckets[3].Label, "年") {
+		t.Fatalf("expected localized zh-Hans weekday and date labels, got %+v", zhBuckets)
+	}
+
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+	ctrl.OpenAgentFreeChat(freeTh.ID)
+
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 1000, 640)
+	t.Cleanup(tt.Close)
+	tt.Advance(260 * time.Millisecond)
+
+	sbRect, ok := tt.Find("Trailing Sidebar Surface")
+	if !ok {
+		t.Fatal("Trailing Sidebar Surface not found")
+	}
+
+	if err := tt.Click("History"); err != nil {
+		t.Fatalf("Click History: %v", err)
+	}
+	tt.Frame()
+
+	// Full-height right Sheet: Top == sidebar Top (0 relative), NO search bar!
+	sheetRect, ok := tt.Find("Agent History Sheet")
+	if !ok {
+		t.Fatal("Agent History Sheet not found")
+	}
+	if math.Abs(float64(sheetRect.Y-sbRect.Y)) > 1 || math.Abs(float64(sheetRect.H-sbRect.H)) > 1 {
+		t.Fatalf("expected full-height history sheet matching sidebar Y=%.1f H=%.1f, got %+v", sbRect.Y, sbRect.H, sheetRect)
+	}
+	if sheetRect.W > 385 {
+		t.Fatalf("expected right history sheet max width 384px, got %.1f", sheetRect.W)
+	}
+	if _, hasSearch := tt.Find("Search history"); hasSearch {
+		t.Fatal("VidBee history drawer must NOT render a search input bar")
+	}
+
+	// Skill thread ⋯ menu must NOT offer Rename (free-chat only), ONLY Delete.
+	if err := tt.Click("More actions Overview"); err != nil {
+		t.Fatalf("Click More actions Overview: %v", err)
+	}
+	tt.Frame()
+	if _, hasRename := tt.Find("Rename"); hasRename {
+		t.Fatal("expected Rename to be hidden for non-free-chat skill thread")
+	}
+	if _, hasDelete := tt.Find("Delete"); !hasDelete {
+		t.Fatal("expected Delete option in ⋯ menu for skill thread")
+	}
+
+	// Dismiss Overview's ⋯ menu via Escape, then open free-chat row's ⋯ menu -> must show BOTH Rename and Delete.
+	if err := tt.Focus("Agent History Overlay"); err != nil {
+		t.Fatalf("Focus Agent History Overlay: %v", err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if err := tt.Click("More actions HDR Grading Chat"); err != nil {
+		t.Fatalf("Click More actions HDR Grading Chat: %v", err)
+	}
+	tt.Frame()
+	if _, hasRename := tt.Find("Rename"); !hasRename {
+		t.Fatal("expected Rename option in ⋯ menu for free-chat thread")
+	}
+	if err := tt.Click("Rename"); err != nil {
+		t.Fatalf("Click Rename: %v", err)
+	}
+	tt.Frame()
+
+	// Centered Rename Dialog checks.
+	renDlg, ok := tt.Find("Rename Conversation Dialog")
+	if !ok {
+		t.Fatal("expected centered Rename Conversation Dialog")
+	}
+	if renDlg.X < sbRect.X || renDlg.X+renDlg.W > sbRect.X+sbRect.W+1 {
+		t.Fatalf("Rename dialog overflowed sidebar: %+v vs %+v", renDlg, sbRect)
+	}
+	if !tt.HasText("Rename conversation") || !tt.HasText("Choose a new title for this conversation.") {
+		t.Fatalf("missing VidBee rename dialog copy, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("Click Cancel rename: %v", err)
+	}
+	tt.Frame()
+
+	// Open Delete Confirmation Dialog and verify VidBee copy.
+	if err := tt.Click("More actions HDR Grading Chat"); err != nil {
+		t.Fatalf("Click More actions for delete: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("Click Delete: %v", err)
+	}
+	tt.Frame()
+	delDlg, ok := tt.Find("Delete Conversation Dialog")
+	if !ok {
+		t.Fatal("expected centered Delete Conversation Dialog")
+	}
+	if delDlg.X < sbRect.X || delDlg.X+delDlg.W > sbRect.X+sbRect.W+1 {
+		t.Fatalf("Delete dialog overflowed sidebar: %+v vs %+v", delDlg, sbRect)
+	}
+	if !tt.HasText("Delete conversation?") || !tt.HasText("This conversation and its messages will be permanently deleted.") {
+		t.Fatalf("missing VidBee delete dialog copy, texts=%v", tt.Texts())
 	}
 }

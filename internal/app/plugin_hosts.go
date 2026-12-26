@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nexmoe/BeePlayer/internal/library"
-	"github.com/nexmoe/BeePlayer/internal/vfs"
 	"html"
 	"io"
 	"io/fs"
@@ -26,9 +24,12 @@ import (
 	mygoui "github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 type pluginSurfaceKind uint8
@@ -49,6 +50,7 @@ type pluginWebHost struct {
 	playerLabel string
 	kind        pluginSurfaceKind
 
+	surface      *pluginui.WebViewSurfaceHost
 	mu           sync.Mutex
 	open         bool
 	visible      bool
@@ -63,6 +65,7 @@ type pluginWebHost struct {
 	page         *mygo.Page
 	disposed     bool
 	surfaceEpoch uint64
+	retire       func()
 	baseURL      string
 	props        map[string]any
 	frame        [4]float64
@@ -78,7 +81,8 @@ var (
 	_ plugin.StandaloneWindowHost = (*pluginWebHost)(nil)
 )
 
-const pluginWebScheme = "beeplayer-plugin"
+// Keep legacy inline-script IINA pages on a separate origin from CSP-locked v2 assets.
+const pluginWebScheme = "beeplayer-iina"
 
 type pluginPageMessage struct {
 	Name string          `json:"name"`
@@ -93,25 +97,6 @@ var (
 		return protocol.HandleFunc(pluginWebScheme, servePluginPage)
 	})
 )
-
-const pluginPagePreload = `
-(() => {
-	const listeners = new Map();
-	window.iina = {
-		onMessage(name, fn) { listeners.set(name, fn); },
-		postMessage(name, data = null) {
-			return fetch("/.beeplayer-message", {
-				method: "POST",
-				body: JSON.stringify({ name, data })
-			});
-		}
-	};
-	window.mygo.on("beeplayer:plugin-message", ({ name, data }) => {
-		listeners.get(name)?.(data);
-		window.dispatchEvent(new CustomEvent("iina:" + name, { detail: data }));
-	});
-})();
-`
 
 func servePluginPage(w http.ResponseWriter, r *http.Request) {
 	value, ok := pluginPageRoutes.Load(r.URL.Host)
@@ -128,6 +113,8 @@ func servePluginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.Method == http.MethodPost && (r.URL.Path == "/.beeplayer-log" || r.URL.Path == "/.beeplayer-surface"):
+		h.surface.ServeHTTP(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/.beeplayer-message":
 		var msg pluginPageMessage
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&msg); err != nil || msg.Name == "" {
@@ -332,9 +319,13 @@ func (h *pluginWebHost) ensureNativeSurface() {
 	title := h.title
 	frame := h.frame
 	epoch := h.surfaceEpoch
+	if h.surface == nil {
+		id := fmt.Sprintf("%s:%d", playerLabel, kind)
+		h.surface = pluginui.NewWebViewSurfaceHost(pluginui.SurfaceHostOptions{PluginID: h.pluginID, SurfaceID: id, RootDir: h.root, Clickable: h.clickable, InitialTheme: h.app.pluginHosts.themeSnapshot(pluginui.SurfaceStyleCinema), OnWebViewLog: h.app.webLogger(h.pluginID, id), OnClose: func() { _ = h.Hide() }})
+	}
+	preload := strings.ReplaceAll(h.surface.PreloadScript(), "beeplayer:pluginui-surface-message", "beeplayer:plugin-message")
 	h.mu.Unlock()
-
-	pageOptions := mygo.PageOptions{Untrusted: true, PreloadScript: pluginPagePreload}
+	pageOptions := mygo.PageOptions{Untrusted: true, PreloadScript: preload}
 	switch kind {
 	case surfaceOverlay, surfaceSidebar:
 		sess := h.app.sessionByLabel(playerLabel)
@@ -460,6 +451,9 @@ func (h *pluginWebHost) SetOpacity(v float64) error {
 func (h *pluginWebHost) SetClickable(v bool) error {
 	h.mu.Lock()
 	h.clickable = v
+	if h.surface != nil {
+		h.surface.SetClickable(v)
+	}
 	h.mu.Unlock()
 	return nil
 }
@@ -569,8 +563,16 @@ func (h *pluginWebHost) Close() error {
 // Dispose releases a host permanently when its plugin instance unloads.
 func (h *pluginWebHost) Dispose() error {
 	h.mu.Lock()
+	retire := h.retire
+	h.retire = nil
 	h.disposed = true
+	if h.surface != nil {
+		h.surface.Dispose()
+	}
 	h.mu.Unlock()
+	if retire != nil {
+		retire()
+	}
 	if h.kind == surfaceOverlay && h.app != nil {
 		h.app.overlayMu.Lock()
 		label := h.playerLabel
@@ -687,6 +689,9 @@ func (u *pluginUtilityHost) TrashFile(path string) error {
 
 func (a *Application) makePluginHosts(m plugin.Manifest, root, playerLabel string) (plugin.OverlayHost, plugin.SidebarHost, plugin.StandaloneWindowHost, plugin.MenuHost) {
 	overlay := newPluginWebHost(a, m.Identifier, m.Name, root, playerLabel, surfaceOverlay)
+	if m.BeePlayerAPIVersion == plugin.BeePlayerAPIVersionV2 && a.pluginHosts != nil {
+		overlay.retire = a.pluginHosts.newLayer(m.Identifier, playerLabel)
+	}
 	sb := newPluginWebHost(a, m.Identifier, m.Name, root, playerLabel, surfaceSidebar)
 	standalone := newPluginWebHost(a, m.Identifier, m.Name, root, playerLabel, surfaceStandalone)
 
@@ -721,6 +726,18 @@ func (a *Application) renderPluginOverlays(core *player.Core, _ *mygoui.Context)
 		h.mu.Lock()
 		visible := h.visible
 		opacity := h.opacity
+		clickable := h.clickable
+		if h.surface != nil {
+			state := h.surface.State()
+			clickable = state.Clickable
+			if len(state.HitRegions) > 0 && mygo.App.IsReady() {
+				if sess := a.sessionByLabel(label); sess != nil && sess.Main.Window() != nil {
+					point := mygo.Screen.CursorScreenPoint()
+					x, y := sess.Main.Window().Position()
+					clickable = h.surface.ContainsInteractivePoint(float32(point.X-x), float32(point.Y-y))
+				}
+			}
+		}
 		wv := h.wv
 		simple := h.simple
 		content := h.contentHTML
@@ -729,13 +746,13 @@ func (a *Application) renderPluginOverlays(core *player.Core, _ *mygoui.Context)
 			continue
 		}
 		if wv != nil && !wv.IsDestroyed() {
-			mygoui.WebView(wv).Style(
+			mygoui.WebView(wv).PassThrough(!clickable).IgnoreInput(!clickable).Style(
 				s.Position(s.Absolute),
 				s.Insets(0),
 				s.Opacity(float32(opacity)),
 			)
 		} else if simple && strings.TrimSpace(content) != "" {
-			mygoui.Box().Style(
+			mygoui.Box().PassThrough(!clickable).IgnoreInput(!clickable).Style(
 				s.Position(s.Absolute),
 				s.Insets(0),
 				s.Opacity(float32(opacity)),

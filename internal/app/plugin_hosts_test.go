@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
 
 func TestUserPluginAssetsRemainInPluginRoot(t *testing.T) {
@@ -153,4 +155,121 @@ func TestPluginUtilityHostAndCommands(t *testing.T) {
 	if len(called) != 10 {
 		t.Fatalf("expected 10 dispatched actions, got %d: %v", len(called), called)
 	}
+}
+
+// Surface: JS provider registration, native source form, library and menu.
+func TestPluginV2Hosts(t *testing.T) {
+	t.Run("user signs into a source and browses media using plugin commands", func(t *testing.T) {
+		// Given a JS provider which requires the source form before listing files.
+		dir := t.TempDir()
+		const id = "org.example.provider"
+		root := installV2(t, dir, id, false, map[string]any{"permissions": []string{"beeplayer-source", "library-read", "library-write", "downloads", "commands", "ui-slots"}}, `
+		let signedIn = false
+		beeplayer.vfs.registerProvider({id:"studio",name:"Studio",configSchema:{fields:[{key:"key",type:"secret"}]},
+		    login:config=>{signedIn=!!config.key},
+		    list:()=>signedIn?[{path:"show.mkv"}]:[], stat:path=>({path}), resolveStream:()=>({url:""})})
+		beeplayer.commands.register("sync",()=>true)
+		beeplayer.library.registerCollection({id:"favorites",title:"Favorites"})
+		`)
+		a := v2App(t, dir, id)
+		if schemas := a.pluginSourceSchemas(); len(schemas) != 1 || schemas[0].Label != "Studio" {
+			t.Fatal(schemas)
+		}
+		// When a user fills out the plugin source form.
+		source, e := a.AddVFSSource(t.Context(), welcome.SourceConfig{Kind: welcome.SourcePlugin, PluginID: id, PluginFields: map[string]string{"key": "credential"}})
+		checkPluginE2E(t, e)
+		p, e := a.sourceProvider(t.Context(), source.ID)
+		checkPluginE2E(t, e)
+		files, e := p.List(t.Context(), "")
+		if e != nil || len(files) != 1 || files[0].Name != "show.mkv" {
+			t.Fatal(files, e)
+		}
+		if secret, e := a.Secrets.Get("plugin:" + id + ":source:key"); e != nil || string(secret) != "credential" {
+			t.Fatal("missing scoped secret", e)
+		}
+		// Then library queries work, and commands can be reloaded and removed.
+		i := a.Plugins.GlobalInstance(id)
+		v, e := i.Eval(`beeplayer.library.query();beeplayer.downloads.list();beeplayer.library.listCollections()[0].title`)
+		if e != nil || v != "Favorites" {
+			t.Fatal(v, e)
+		}
+		checkPluginE2E(t, a.Plugins.HotReload(id, plugin.ReloadSoft))
+		if len(a.PluginSlots.Snapshot().Mutations) != 1 {
+			t.Error("lost menu after reload")
+		}
+		i = a.Plugins.GlobalInstance(id)
+		_, e = i.Eval(`beeplayer.commands.unregister("sync")`)
+		checkPluginE2E(t, e)
+		if len(a.PluginSlots.Snapshot().Mutations) != 0 {
+			t.Error("stale menu after unregister")
+		}
+		if _, e = i.Eval(`beeplayer.ui.mount({slot:"main.osc.bar",id:"fake",Kind:"replace"})`); e == nil {
+			t.Error("modified slot without permission")
+		}
+		checkPluginE2E(t, os.WriteFile(filepath.Join(root, "main.js"), []byte(`beeplayer.commands.register("ghost",()=>true);throw new Error("cancel")`), 0600))
+		if e := a.Plugins.HotReload(id, plugin.ReloadSoft); e == nil || a.Plugins.GlobalInstance(id) != i || len(a.PluginSlots.Snapshot().Mutations) != 0 {
+			t.Fatal("failed reload did not roll back", e)
+		}
+		checkPluginE2E(t, a.Plugins.Disable(id))
+		if _, ok := a.VFSRegistry.Get("studio"); ok || len(a.pluginSourceSchemas()) != 0 {
+			t.Fatal("disabled source still available")
+		}
+	})
+}
+
+func TestPluginV2Playback(t *testing.T) {
+	t.Run("user inspects the active subtitle and registers a bundled shader", func(t *testing.T) {
+		// Given a playback snapshot with a selected external track.
+		const id = "org.example.playback"
+		dir := t.TempDir()
+		root := installV2(t, dir, id, false, map[string]any{"permissions": []string{"playback-read", "transcript-read", "transcript-write", "mpv-shaders", "ui-slots"}}, "")
+		checkPluginE2E(t, os.Mkdir(filepath.Join(root, "shaders"), 0700))
+		checkPluginE2E(t, os.WriteFile(filepath.Join(root, "shaders", "test.glsl"), []byte("//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook(){return HOOKED_tex(HOOKED_pos);}\n"), 0600))
+		sub := filepath.Join(dir, "sub.srt")
+		checkPluginE2E(t, os.WriteFile(sub, []byte("1\n00:00:01,000 --> 00:00:03,000\nInside BeePlayer\n"), 0600))
+		a := v2App(t, dir, id)
+		core := a.Players.NewPlayerCore()
+		core.Info.Update(func(s *player.Snapshot) {
+			s.Title = "Preview"
+			s.SID = 1
+			s.Position = 2
+			s.SubTracks = []model.Track{{ID: 1, External: true, ExternalFilename: sub}}
+		})
+		// When the JS plugin reads the snapshot and current cue.
+		i := a.Plugins.GlobalInstance(id)
+		for js, want := range map[string]string{
+			`beeplayer.player.snapshot().title`:                                     "Preview",
+			`beeplayer.transcript.getCues()[0].text`:                                "Inside BeePlayer",
+			`beeplayer.transcript.getCurrentCue().text`:                             "Inside BeePlayer",
+			`beeplayer.mpv.shaders.register("preview","@plugin/shaders/test.glsl")`: "preview",
+		} {
+			got, e := i.Eval(js)
+			if e != nil || got != want {
+				t.Fatal(js, got, e)
+			}
+		}
+		// Then only bundled assets are accepted, and unload removes their copies.
+		if _, e := i.Eval(`beeplayer.mpv.shaders.register("other","../other.glsl")`); e == nil {
+			t.Fatal("accepted external shader")
+		}
+		_, e := i.Eval(`beeplayer.transcript.registerProvider({id:"notes",getCues:()=>[{id:"1",startMs:0,endMs:3000,text:"ASR"}]})
+             beeplayer.transcript.setTranslations({"1":"Translation"})`)
+		checkPluginE2E(t, e)
+		checkPluginE2E(t, core.AttachPluginHost(id))
+		if v, e := a.evalPlugin(id, core.Label(), `beeplayer.transcript.getCurrentCue({providerId:"notes"}).translations`); e != nil || v != "Translation" {
+			t.Fatal(v, e)
+		}
+		shader := a.pluginHosts.find(id, "shader", "preview", "global")
+		if shader == nil {
+			t.Fatal("missing shader")
+		}
+		file := str(shader.data)
+		if _, e := os.Stat(file); e != nil {
+			t.Fatal(e)
+		}
+		checkPluginE2E(t, a.Plugins.Disable(id))
+		if _, e := os.Stat(file); !os.IsNotExist(e) {
+			t.Fatal("temporary shader left behind", e)
+		}
+	})
 }

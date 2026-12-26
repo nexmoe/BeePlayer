@@ -77,8 +77,9 @@ func (c *Controller) renderAgentOverviewEmptyState() {
 }
 
 // renderAgentOverviewStructuredView renders VidBee's playback-synced structured
-// Overview (Overview vs Markdown segmented toggle + Regenerate, takeaway,
-// playback-synced chapter progress cards, and clickable key quote cards).
+// Overview matching agent-overview.tsx: clean 15px takeaway paragraph, borderless
+// chapter rows with full-row translucent accent scaleX(progress) fill, and
+// border-l-2 quote cards.
 func (c *Controller) renderAgentOverviewStructuredView(
 	th harness.Thread,
 	msg harness.Message,
@@ -94,7 +95,7 @@ func (c *Controller) renderAgentOverviewStructuredView(
 
 	ui.Column().
 		Label("Agent Overview Structured View").
-		Style(s.Width(s.Fill), s.Gap(12)).
+		Style(s.Width(s.Fill), s.Gap(16)).
 		Children(func() {
 			// Compact header: segmented [Overview | Markdown] + Regenerate button.
 			ui.Row().
@@ -175,18 +176,18 @@ func (c *Controller) renderAgentOverviewStructuredView(
 				// Raw Alma Prose Markdown mode.
 				renderAssistantMessageParts(replyState, msg, lastRun, arts, false, opts)
 			}, func() {
-				// Structured Overview mode.
-				ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
+				// Structured Overview mode matching agent-overview.tsx (gap-5 = 20px).
+				ui.Column().Style(s.Width(s.Fill), s.Gap(20)).Children(func() {
 					if strings.TrimSpace(parsed.Takeaway) != "" {
 						ui.Text(parsed.Takeaway).Style(
-							s.FontSize(16),
-							s.FontWeight(s.Semibold),
-							s.LineHeight(1.4),
+							s.FontSize(15),
+							s.FontWeight(s.Regular),
+							s.LineHeight(1.625),
 							s.TextColor(tk.textPrimary),
 						)
 					}
 
-					// Playback-synced Chapters list.
+					// Playback-synced Chapters section (gap-1.5 = 6px).
 					if len(parsed.Chapters) > 0 {
 						playheadMemo := ui.NewMemo(func() agent.OverviewPlayhead {
 							curSec, durSec := a.currentPlaybackTimeTracked()
@@ -195,36 +196,40 @@ func (c *Controller) renderAgentOverviewStructuredView(
 
 						ui.Column().
 							Label("Overview Chapters").
-							Style(s.Width(s.Fill), s.Gap(8)).
+							Style(s.Width(s.Fill), s.Gap(6)).
 							Children(func() {
 								ui.Text(agentT("sidebar.agent.overview.chapters", "Chapters")).Style(
-									s.FontSize(11.5),
-									s.FontWeight(s.Semibold),
-									s.TextColor(tk.textMuted),
+									s.FontSize(12),
+									s.FontWeight(s.Medium),
+									s.TextColor(tk.textSecondary),
 								)
-								for i, ch := range parsed.Chapters {
-									idx := i
-									chapter := ch
-									c.renderOverviewChapterCard(idx, chapter, playheadMemo)
-								}
+								ui.Column().Style(s.Width(s.Fill)).Children(func() {
+									for i, ch := range parsed.Chapters {
+										idx := i
+										chapter := ch
+										c.renderOverviewChapterCard(idx, chapter, playheadMemo)
+									}
+								})
 							})
 					}
 
-					// Key Quotes cards.
+					// Key Quotes section (gap-2 = 8px).
 					if len(parsed.Quotes) > 0 {
 						ui.Column().
 							Label("Overview Quotes").
 							Style(s.Width(s.Fill), s.Gap(8)).
 							Children(func() {
 								ui.Text(agentT("sidebar.agent.overview.quotes", "Key Quotes")).Style(
-									s.FontSize(11.5),
-									s.FontWeight(s.Semibold),
-									s.TextColor(tk.textMuted),
+									s.FontSize(12),
+									s.FontWeight(s.Medium),
+									s.TextColor(tk.textSecondary),
 								)
-								for _, q := range parsed.Quotes {
-									quote := q
-									c.renderOverviewQuoteCard(quote)
-								}
+								ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+									for _, q := range parsed.Quotes {
+										quote := q
+										c.renderOverviewQuoteCard(quote)
+									}
+								})
 							})
 					}
 				})
@@ -248,26 +253,22 @@ func (c *Controller) renderOverviewChapterCard(
 
 	ui.ButtonBase().
 		Label(fmt.Sprintf("Chapter %s %s", ch.Clock, ch.Title)).
+		Tooltip(fmt.Sprintf("Seek to %s", ch.Clock)).
 		Style(
 			s.Position(s.Relative),
 			s.Width(s.Fill),
-			s.Padding(10, 12, 12, 12),
-			s.Radius(10),
-			s.BorderWidth(1),
+			s.Padding(8, 8),
+			s.Radius(6),
 			s.Overflow(s.Clip),
 			s.Cursor(s.CursorPointer),
-			ui.Animate(rowHoverTransition),
 			s.Dynamic(func() s.Attr {
 				if isActive() {
-					return s.Of(
-						s.Background(tk.accent.Alpha(0.11)),
-						s.BorderColor(tk.accent.Alpha(0.55)),
-					)
+					return s.Background(s.RGBA(255, 255, 255, 0.06))
 				}
 				return s.Of(
-					s.Background(s.RGBA(255, 255, 255, 0.03)),
-					s.BorderColor(tk.hairline),
-					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.06)), s.BorderColor(tk.border)),
+					s.Background(s.Transparent),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.07))),
+					s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.11))),
 				)
 			}),
 		).
@@ -275,62 +276,16 @@ func (c *Controller) renderOverviewChapterCard(
 			a.seekSeconds(ch.Seconds)
 		}).
 		Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Box().
-						Style(
-							s.Padding(2, 6),
-							s.Radius(5),
-							s.NoShrink(true),
-							s.Dynamic(func() s.Attr {
-								if isActive() {
-									return s.Background(tk.accent.Alpha(0.24))
-								}
-								return s.Background(s.RGBA(255, 255, 255, 0.07))
-							}),
-						).
-						Children(func() {
-							ui.Text(ch.Clock).Style(
-								s.FontSize(11.5),
-								s.FontWeight(s.Semibold),
-								s.FontFeatures("tnum"),
-								s.Dynamic(func() s.Attr {
-									if isActive() {
-										return s.TextColor(tk.accent)
-									}
-									return s.TextColor(tk.textSecondary)
-								}),
-							)
-						})
-
-					ui.Text(ch.Title).Style(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.FontSize(13.5),
-						s.FontWeight(s.Semibold),
-						s.TextColor(tk.textPrimary),
-					)
-				})
-				if strings.TrimSpace(ch.Summary) != "" {
-					ui.Text(ch.Summary).Style(
-						s.Width(s.Fill),
-						s.FontSize(12.5),
-						s.LineHeight(1.5),
-						s.TextColor(tk.textSecondary),
-					)
-				}
-			})
-
-			// Smooth horizontal playback progress bar across bottom edge of the active chapter card.
+			// Full-row translucent accent progress fill behind content (bg-primary/10 scaleX(progress)).
 			progressEl := ui.Box().
 				Label(fmt.Sprintf("Chapter Progress %d", idx)).
 				PassThrough(true).
 				Style(
 					s.Position(s.Absolute),
-					s.Left(0),
+					s.Top(0),
 					s.Right(0),
 					s.Bottom(0),
-					s.Height(3),
+					s.Left(0),
 				)
 			progressEl.Draw(func(p *ui.Painter, r ui.Rect) {
 				ph := ui.Untrack(playheadMemo.Get)
@@ -341,12 +296,38 @@ func (c *Controller) renderOverviewChapterCard(
 				if frac > 1 {
 					frac = 1
 				}
-				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H}, tk.accent.Alpha(0.18), 0)
-				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, tk.accent, 0)
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, tk.accent.Alpha(0.12), 0)
 			})
 			ui.Effect(func() {
 				_ = playheadMemo.Get()
 				progressEl.Repaint()
+			})
+
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(12)).Children(func() {
+				ui.Text(ch.Clock).Style(
+					s.Margin(2, 0, 0, 0),
+					s.NoShrink(true),
+					s.FontSize(12),
+					s.FontWeight(s.Medium),
+					s.FontFeatures("tnum"),
+					s.TextColor(tk.accent),
+				)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(ch.Title).Style(
+						s.Width(s.Fill),
+						s.FontSize(14),
+						s.FontWeight(s.Medium),
+						s.TextColor(tk.textPrimary),
+					)
+					if strings.TrimSpace(ch.Summary) != "" {
+						ui.Text(ch.Summary).Style(
+							s.Width(s.Fill),
+							s.FontSize(12),
+							s.LineHeight(1.6),
+							s.TextColor(tk.textSecondary),
+						)
+					}
+				})
 			})
 		})
 }
@@ -355,56 +336,37 @@ func (c *Controller) renderOverviewQuoteCard(q agent.OverviewQuote) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
 
-	ui.Column().
-		Label("Quote " + q.Clock).
+	ui.ButtonBase().
+		Label("Seek quote " + q.Clock).
+		Tooltip(fmt.Sprintf("Seek to %s", q.Clock)).
 		Style(
 			s.Width(s.Fill),
 			s.Padding(10, 12),
-			s.Radius(10),
-			s.Background(s.RGBA(255, 255, 255, 0.03)),
-			s.BorderWidth(1),
-			s.BorderColor(tk.hairline),
-			s.Gap(8),
+			s.Radius(6),
+			s.BorderWidth(0, 0, 0, 2),
+			s.BorderColor(tk.accent.Alpha(0.50)),
+			s.Background(s.RGBA(255, 255, 255, 0.05)),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.09))),
+			s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.12))),
 		).
+		OnClick(func() {
+			a.seekSeconds(q.Seconds)
+		}).
 		Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
-				ui.Icon(sbIcon("quote")).Style(s.Width(14), s.Height(14), s.TextColor(tk.accent.Alpha(0.75)), s.NoShrink(true), s.Margin(2, 0, 0, 0))
+			ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
 				ui.Text(q.Quote).Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.FontSize(13),
-					s.LineHeight(1.55),
-					s.TextColor(tk.textPrimary.Alpha(0.92)),
+					s.Width(s.Fill),
+					s.FontSize(14),
+					s.LineHeight(1.625),
+					s.TextColor(tk.textPrimary),
 				)
-			})
-			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-				chipLabel := fmt.Sprintf("[%s ↗]", q.Clock)
-				ui.ButtonBase().
-					Label("Seek quote "+q.Clock).
-					Tooltip(fmt.Sprintf("Seek to %s", q.Clock)).
-					Style(
-						s.Height(22),
-						s.Padding(0, 8),
-						s.Radius(999),
-						s.Background(tk.accent.Alpha(0.14)),
-						s.BorderWidth(1),
-						s.BorderColor(tk.accent.Alpha(0.32)),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(tk.accent.Alpha(0.24))),
-					).
-					OnClick(func() {
-						a.seekSeconds(q.Seconds)
-					}).
-					Children(func() {
-						ui.Text(chipLabel).Style(
-							s.FontSize(11),
-							s.FontWeight(s.Medium),
-							s.FontFeatures("tnum"),
-							s.TextColor(tk.accent),
-						)
-					})
+				ui.Text(q.Clock).Style(
+					s.FontSize(12),
+					s.FontWeight(s.Medium),
+					s.FontFeatures("tnum"),
+					s.TextColor(tk.accent),
+				)
 			})
 		})
 }

@@ -59,6 +59,7 @@ type turn struct {
 	lastActivity   time.Time
 	waiting        int
 	blocks         map[string]*textBlock
+	ignoredTools   map[string]bool // proxy echo IDs, guarded by mu
 	text, thinking strings.Builder
 	thinkingSince  time.Time
 	firstOutput    time.Time
@@ -435,6 +436,7 @@ func (t *turn) finish(err error) {
 	t.done = true
 	t.watch.Stop()
 	t.stopThinking()
+	t.finishACPText()
 	if t.streamErr != nil {
 		err = t.streamErr
 	}

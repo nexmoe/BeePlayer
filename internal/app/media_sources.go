@@ -194,6 +194,9 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 		return library.Source{}, err
 	}
 	defer done()
+	if cfg.Kind == welcome.SourcePlugin && cfg.PluginID != "" && a.pluginHosts != nil {
+		return a.configurePluginSource(ctx, cfg)
+	}
 	m := &a.media
 	m.sourceMu.Lock()
 	defer m.changes.notify()
@@ -454,6 +457,9 @@ func (a *Application) restoreSource(ctx context.Context, row library.Source) {
 }
 
 func (a *Application) sourceProvider(ctx context.Context, id string) (vfs.Provider, error) {
+	if a.Plugins != nil {
+		_ = a.Plugins.TriggerActivation("onSource:" + id)
+	}
 	if p, ok := a.VFSRegistry.Get(id); ok {
 		return p, nil
 	}
@@ -564,6 +570,9 @@ func (a *Application) runSourceScan(ctx context.Context, id string, scan *source
 		delete(m.scanProgress, id)
 		close(scan.done)
 		m.sourceMu.Unlock()
+		if a.pluginHosts != nil && err == nil {
+			a.pluginHosts.emit("library.onScanFinished", map[string]any{"sourceId": id, "result": result})
+		}
 		m.changes.notify()
 	}()
 	p, err := a.sourceProvider(ctx, id)

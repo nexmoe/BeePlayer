@@ -80,6 +80,9 @@ func (b welcomeBridge) db() (*library.DB, context.Context, bool) {
 func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 	b := welcomeBridge{app: a}
 	return welcome.New(welcome.WelcomeDeps{
+		PluginSlots: a.PluginSlots, PluginSDUI: a.PluginSDUI, PluginSurfaces: a.PluginSurfaces, PluginThemes: a.PluginThemes,
+		MountPluginWebView: a.mountPluginWebView, PluginSearchProviders: a.pluginSearchProviders, PluginSourceSchemas: a.pluginSourceSchemas,
+		OnPluginAction: a.onPluginAction, OnPluginRouteActivate: a.activatePluginRoute,
 		Config: a.Config, History: a.History, FFmpeg: a.FFmpeg, ThumbCache: a.ThumbnailCache, Version: version,
 		Library: welcomeLibrary{b}, Sources: welcomeSources{b}, Downloads: welcomeDownloads{b}, MediaAuth: welcomeSources{b},
 		ArtworkLoader: a.loadWelcomeArtwork, DetailSections: a.welcomeDetailSections, AppActions: a.Actions,
@@ -127,6 +130,16 @@ func (a *Application) welcomeDetailSections(item *welcome.MediaDetail) []welcome
 		}})
 	}
 	a.media.pluginMu.RUnlock()
+	if a.pluginHosts != nil {
+		seen := map[[2]string]bool{}
+		for _, b := range a.pluginHosts.list("", "detail") {
+			key := [2]string{b.call.PluginID, b.key}
+			if !seen[key] {
+				seen[key] = true
+				sections = append(sections, b.data.(welcome.DetailSection))
+			}
+		}
+	}
 	return sections
 }
 

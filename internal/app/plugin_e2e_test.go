@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/apptest"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	"github.com/nexmoe/BeePlayer/internal/ui/menu"
@@ -84,6 +86,12 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv(nativePluginTest) != "1" {
 		os.Exit(m.Run())
+	}
+	if err := registerSurfacePages(); err != nil {
+		panic(err)
+	}
+	if err := registerPluginPages(); err != nil {
+		panic(err)
 	}
 	code := make(chan int, 1)
 	mygo.App.OnWindowAllClosed(func() {})
@@ -530,4 +538,66 @@ func packPluginE2E(t *testing.T, id, base string) string {
 	pkg := filepath.Join(t.TempDir(), "integration.iinaplgz")
 	checkPluginE2E(t, plugin.PackPlugin(root, pkg))
 	return pkg
+}
+
+func TestPluginV2Native(t *testing.T) {
+	if os.Getenv(nativePluginTest) != "1" {
+		t.Skip("requires the native MyGo event loop")
+	}
+	t.Run("user inspects a live WebView and captures its window over local IPC", func(t *testing.T) {
+		// Given a linked WebView plugin with a separate JS asset and a real native window.
+		const id = "org.example.native"
+		dir := t.TempDir()
+		root := installV2(t, dir, id, true, map[string]any{"permissions": []string{"ui-windows", "ui-slots"}}, `
+ beeplayer.windows.create({id:"demo",title:"BeePlayer native integration",width:480,height:320,surface:{mode:"webview",entry:"demo.html"}})`)
+		checkPluginE2E(t, os.WriteFile(filepath.Join(root, "demo.html"), []byte(`<!doctype html><h1>BeePlayer</h1><script src="demo.js"></script>`), 0600))
+		checkPluginE2E(t, os.WriteFile(filepath.Join(root, "demo.js"), []byte(`console.error("native webview message")
+            Promise.reject(new Error("rejected promise"))
+            setTimeout(()=>{throw new Error("uncaught failure")},0)`), 0600))
+		a := v2App(t, dir, id)
+		socketDir, err := os.MkdirTemp("", "bp-")
+		checkPluginE2E(t, err)
+		defer func() { mygo.RunOnMain(func() { _ = a.Shutdown() }); _ = os.RemoveAll(socketDir) }()
+		endpoint := filepath.Join(socketDir, "dev.sock")
+		a.IPC, err = ipc.Listen(endpoint, func(_ context.Context, req ipc.OpenRequest, _ io.Reader) (ipc.Session, error) {
+			return a.openRequest(req)
+		})
+		checkPluginE2E(t, err)
+		checkPluginE2E(t, a.registerDevIPC())
+		mygo.RunOnMain(func() { a.uiReady = true; a.pluginHosts.enableNative() })
+		client := ipc.Client{Endpoint: endpoint}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		// When the page reports an error and the developer opens the dedicated tool.
+		waitForPlugin(t, "native WebView console", func() bool {
+			return len(a.Plugins.QueryDiag(plugin.DiagFilter{PluginID: id, Source: "webview.console", Contains: "native webview message"})) > 0
+		})
+		for _, msg := range []string{"rejected promise", "uncaught failure"} {
+			waitForPlugin(t, msg, func() bool {
+				return len(a.Plugins.QueryDiag(plugin.DiagFilter{PluginID: id, Source: "webview.error", Contains: msg})) > 0
+			})
+		}
+		checkPluginE2E(t, os.WriteFile(filepath.Join(root, "demo.js"), []byte(`console.info("updated webview")`), 0600))
+		_, err = client.DevCall(ctx, ipc.DevRequest{Method: "reload", PluginID: id, Params: json.RawMessage(`{"mode":"soft"}`)})
+		checkPluginE2E(t, err)
+		waitForPlugin(t, "reloaded WebView", func() bool {
+			return len(a.Plugins.QueryDiag(plugin.DiagFilter{PluginID: id, Source: "webview.console", Contains: "updated webview"})) > 0
+		})
+		_, err = client.DevCall(ctx, ipc.DevRequest{Method: "open", PluginID: id, Params: json.RawMessage(`{"target":"devtool:org.example.native"}`)})
+		checkPluginE2E(t, err)
+		// Then the screenshot is an actual window PNG, not an empty placeholder.
+		for _, name := range []string{"plugin:" + id + ":demo", "devtool:" + id} {
+			path := filepath.Join(dir, "shot.png")
+			params, _ := json.Marshal(ipc.DevScreenshotParams{Window: name, Out: path})
+			_, err = client.DevCall(ctx, ipc.DevRequest{Method: "screenshot", PluginID: id, Params: params})
+			checkPluginE2E(t, err)
+			data, err := os.ReadFile(path)
+			checkPluginE2E(t, err)
+			cfg, err := png.DecodeConfig(bytes.NewReader(data))
+			checkPluginE2E(t, err)
+			if cfg.Width < 400 || cfg.Height < 300 {
+				t.Fatalf("window dimensions %dx%d", cfg.Width, cfg.Height)
+			}
+		}
+	})
 }

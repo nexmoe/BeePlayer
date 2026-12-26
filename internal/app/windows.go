@@ -14,6 +14,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/mainwin"
@@ -32,7 +33,7 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 	if s := a.Sessions[core.ID]; s != nil {
 		return s
 	}
-	s := &PlayerSession{Core: core}
+	s := &PlayerSession{Core: core, Stage: pluginui.NewStageState()}
 	s.Sidebar = sidebar.New(core, a.Config, a.Plugins, a.Actions)
 	s.Sidebar.SetAgentProvider(a.EnsureAgent)
 	if a.FFmpeg != nil || a.ThumbnailCache != nil {
@@ -56,6 +57,17 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 		return oldCommand != nil && oldCommand(cmd)
 	}
 	a.Sessions[core.ID] = s
+	if h := a.pluginHosts; h != nil {
+		onAction := a.pluginActionFor(core.Label())
+		s.Main.SetPluginUI(a.PluginSlots, a.PluginSDUI, s.Stage, a.PluginThemes, onAction)
+		s.Sidebar.SetPluginUI(a.PluginSlots, a.PluginSDUI, onAction)
+		s.Mini.SetPluginUI(a.PluginSlots, a.PluginSDUI, onAction)
+		h.mu.Lock()
+		h.stages[core.Label()] = s.Stage
+		h.mu.Unlock()
+		a.attachPlugins(core)
+		_ = a.Plugins.TriggerActivation("onPlayerOpen")
+	}
 	return s
 }
 
@@ -112,14 +124,28 @@ func (a *Application) initializeHistoryWindows(version string) {
 }
 
 func (a *Application) showWelcome() {
-	if a.WelcomeWindow == nil {
+	if a.Plugins != nil {
+		_ = a.Plugins.TriggerActivation("onWelcomeOpen")
+	}
+	if a.WelcomeWindow == nil || !a.uiReady || !mygo.App.IsReady() {
 		return
 	}
 	mediaWarning("open media platform", a.ensureMediaPlatform())
-	a.WelcomeWindow.Show()
+	a.pluginHosts.track("welcome", a.WelcomeWindow.Show())
 }
 
 func (a *Application) prepareSettingsPage(page string) {
+	if a.Plugins != nil {
+		_ = a.Plugins.TriggerActivation("onSettingsOpen")
+		if a.PluginSlots != nil {
+			for _, m := range a.PluginSlots.Snapshot().Mutations {
+				if m.SlotID == pluginui.SlotSettingsPages && (page == m.ID || page != "" && page == m.Surface.Route) {
+					_ = a.Plugins.TriggerActivation("onSlot:" + m.SlotID)
+					break
+				}
+			}
+		}
+	}
 	switch page {
 	case settings.PageAI:
 		svc, err := a.EnsureAgent()
@@ -151,6 +177,9 @@ func (a *Application) initializeWindows(version, build string) {
 
 func (a *Application) initializeWindowsWithUpdater(version, build string, updates *UpdateController) {
 	a.uiReady = true
+	h := a.pluginHosts
+	h.enableNative()
+	h.off = append(h.off, mygo.Theme.OnUpdated(func() { h.dark.Store(mygo.Theme.IsDark()); h.themeChanged() }), mygo.App.OnLocaleChanged(h.localeChanged))
 	a.Players.Deps.OnAudioLoaded = a.autoEnterMusicMode
 	a.Players.Deps.OnPlaybackClose = func(c *player.Core) {
 		mygo.App.WhenReady(func() {
@@ -188,10 +217,11 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		}
 		a.OpenURLWindow.Show()
 	}
-	a.Actions.OpenSettingsWindow = func(page string) { a.SettingsWindow.Open(page) }
+	a.Actions.OpenSettingsWindow = a.showSettings
 	a.Actions.OpenInspectorWindow = func() {
 		a.InspectorWindow = windows.NewInspectorWindow(a.Players.ActiveOrNew(), a.Config)
-		a.InspectorWindow.Show()
+		a.InspectorWindow.SetPluginUI(a.PluginSlots, a.PluginSDUI, a.onPluginAction)
+		a.pluginHosts.track("inspector", a.InspectorWindow.Show())
 	}
 	a.Actions.OpenVideoFilterWindow = func() {
 		a.VideoFilterWindow = windows.NewFilterWindow(config.VideoFilters, a.Players.ActiveOrNew(), a.Filters, a.Config)
@@ -221,6 +251,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 				}
 				wasOpen := s.Mini.IsOpen()
 				win := s.Mini.Show()
+				a.pluginHosts.track("mini:"+c.Label(), win)
 				if !wasOpen && win != nil {
 					win.OnClosed(func() {
 						if main := s.Main.Window(); main == nil || main.IsDestroyed() || !main.IsVisible() {
@@ -297,11 +328,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 			a.Menu.Refresh()
 		}
 	}
-	a.Actions.OpenPluginDevTool = func(_ string) {
-		if a.LogWindow != nil {
-			a.LogWindow.Show()
-		}
-	}
+	a.Actions.OpenPluginDevTool = a.openPluginDevTool
 	a.Actions.RenderPluginOverlay = a.renderPluginOverlays
 	a.initializeHistoryWindows(version)
 	a.OpenURLWindow = windows.NewOpenURLWindow(a.Config, a.Secrets)
@@ -309,45 +336,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	a.AboutWindow = windows.NewAboutWindow(a.Config, version, build)
 	a.AboutWindow.OnCheckForUpdates = updates.CheckForUpdates
 	a.GuideWindow = windows.NewGuideWindow(a.Config)
-	a.SettingsWindow = settings.New(settings.SettingsDeps{
-		Config:          a.Config,
-		Secrets:         a.Secrets,
-		History:         a.History,
-		Keybinds:        a.Keybinds,
-		KeybindsDir:     filepath.Join(a.dataDir, "keybindings"),
-		Subtitles:       a.Subtitles,
-		YTDLP:           a.YTDLP,
-		Plugins:         a.Plugins,
-		PluginsDir:      filepath.Join(a.dataDir, "plugins"),
-		ThumbCache:      a.CacheManager,
-		SubCacheDir:     a.subtitleCacheDir(),
-		ArtworkCacheDir: filepath.Join(a.dataDir, "artwork"),
-		Logger:          logger.Default(),
-		Extras:          a.Extras,
-		Players:         a.Players,
-		Actions:         a.Actions,
-		Version:         version,
-		Build:           build,
-		OnCheckForUpdates:   updates.CheckForUpdates,
-		OnPageSelected:      a.prepareSettingsPage,
-		OnTMDBKeyChanged:    a.reloadTMDB,
-		OnTestTMDBKey:       a.TestTMDBKey,
-		OnCloudSync:         a.SyncCloud,
-		OnExtensionsChanged: func() { _ = a.RefreshExtensions() },
-		OnOpenWelcomeSources: func() {
-			a.showWelcome()
-			if a.WelcomeWindow != nil {
-				a.WelcomeWindow.SelectNav(welcome.NavHome)
-			}
-		},
-		OnScanLibraryNow: a.ScanAllSources,
-		OnScrapePendingNow: func(ctx context.Context) error {
-			if !a.HasScrapers() {
-				return library.ErrNoScrapers
-			}
-			return a.ScrapePendingAll(ctx)
-		},
-	})
+	a.SettingsWindow = a.newSettingsWindow(version, build, updates)
 	a.Menu = menu.New(menu.MenuDeps{
 		Manager:           a.Players,
 		Config:            a.Config,
@@ -358,6 +347,8 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		Subtitles:         a.Subtitles,
 		Plugins:           a.Plugins,
 		PluginMenus:       a.PluginMenus,
+		PluginUI:          a.PluginSlots,
+		OnPluginAction:    a.onPluginAction,
 		Extras:            a.Extras,
 		Actions:           a.Actions,
 		OnOpenScreenshotFolder: func() {
@@ -385,6 +376,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		s := a.session(c)
 		s.Main.Show()
 		if win := s.Main.Window(); win != nil {
+			a.pluginHosts.track("main:"+c.Label(), win)
 			win.OnFocus(func() { a.Players.SetActive(c) })
 			win.OnClosed(func() {
 				if mini := s.Mini.Window(); mini == nil || mini.IsDestroyed() || !mini.IsVisible() {
@@ -395,4 +387,49 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		}
 	})
 	a.SystemSync = player.NewSystemSync(a.Players, mygo.Power, mygo.NowPlaying)
+}
+
+func (a *Application) newSettingsWindow(version, build string, updates *UpdateController) *settings.SettingsWindow {
+	return settings.New(settings.SettingsDeps{
+		PluginSlots: a.PluginSlots, PluginSDUI: a.PluginSDUI, PluginSurfaces: a.PluginSurfaces, PluginThemes: a.PluginThemes,
+		OnPluginAction: a.onPluginAction, OnPluginsChanged: a.pluginsChanged,
+
+		Config:              a.Config,
+		Secrets:             a.Secrets,
+		History:             a.History,
+		Keybinds:            a.Keybinds,
+		KeybindsDir:         filepath.Join(a.dataDir, "keybindings"),
+		Subtitles:           a.Subtitles,
+		YTDLP:               a.YTDLP,
+		Plugins:             a.Plugins,
+		PluginsDir:          filepath.Join(a.dataDir, "plugins"),
+		ThumbCache:          a.CacheManager,
+		SubCacheDir:         a.subtitleCacheDir(),
+		ArtworkCacheDir:     filepath.Join(a.dataDir, "artwork"),
+		Logger:              logger.Default(),
+		Extras:              a.Extras,
+		Players:             a.Players,
+		Actions:             a.Actions,
+		Version:             version,
+		Build:               build,
+		OnCheckForUpdates:   updates.CheckForUpdates,
+		OnPageSelected:      a.prepareSettingsPage,
+		OnTMDBKeyChanged:    a.reloadTMDB,
+		OnTestTMDBKey:       a.TestTMDBKey,
+		OnCloudSync:         a.SyncCloud,
+		OnExtensionsChanged: func() { _ = a.RefreshExtensions() },
+		OnOpenWelcomeSources: func() {
+			a.showWelcome()
+			if a.WelcomeWindow != nil {
+				a.WelcomeWindow.SelectNav(welcome.NavHome)
+			}
+		},
+		OnScanLibraryNow: a.ScanAllSources,
+		OnScrapePendingNow: func(ctx context.Context) error {
+			if !a.HasScrapers() {
+				return library.ErrNoScrapers
+			}
+			return a.ScrapePendingAll(ctx)
+		},
+	})
 }

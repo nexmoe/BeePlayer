@@ -2,101 +2,233 @@ package sidebar
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/harness"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
 
 type historyDateBucket struct {
 	Key     string
+	Kind    string // "today" | "yesterday" | "weekday" | "date"
 	Label   string
 	Threads []harness.ThreadSummary
 }
 
-// groupThreadsByDate groups thread summaries into VidBee's four history buckets:
-// Today, Yesterday, Previous 7 Days, and Earlier.
+func startOfLocalDay(t time.Time) time.Time {
+	lt := t.Local()
+	return time.Date(lt.Year(), lt.Month(), lt.Day(), 0, 0, 0, 0, lt.Location())
+}
+
+func formatLocalizedWeekday(wd time.Weekday, locale string) string {
+	switch {
+	case strings.HasPrefix(locale, "zh"):
+		names := [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+		return names[wd]
+	case strings.HasPrefix(locale, "ja"):
+		names := [...]string{"日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"}
+		return names[wd]
+	case strings.HasPrefix(locale, "ko"):
+		names := [...]string{"일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"}
+		return names[wd]
+	default:
+		return wd.String()
+	}
+}
+
+func formatLocalizedMediumDate(t time.Time, locale string) string {
+	lt := t.Local()
+	switch {
+	case strings.HasPrefix(locale, "zh"), strings.HasPrefix(locale, "ja"):
+		return fmt.Sprintf("%d年%d月%d日", lt.Year(), int(lt.Month()), lt.Day())
+	case strings.HasPrefix(locale, "ko"):
+		return fmt.Sprintf("%d년 %d월 %d일", lt.Year(), int(lt.Month()), lt.Day())
+	default:
+		return lt.Format("Jan 2, 2006")
+	}
+}
+
+func threadEffectiveTimestamp(th harness.ThreadSummary) time.Time {
+	if !th.UpdatedAt.IsZero() {
+		return th.UpdatedAt
+	}
+	return th.CreatedAt
+}
+
+// groupThreadsByDate mirrors VidBee's groupAgentHistory (agent-history.ts):
+// sorts newest-first by UpdatedAt (fallback CreatedAt) and groups by local
+// calendar day into Today, Yesterday, localized weekday (<7 days), and
+// localized calendar date (>=7 days).
 func groupThreadsByDate(threads []harness.ThreadSummary, now time.Time) []historyDateBucket {
+	return groupThreadsByDateLocale(threads, now, i18n.Locale())
+}
+
+func groupThreadsByDateLocale(threads []harness.ThreadSummary, now time.Time, locale string) []historyDateBucket {
 	if len(threads) == 0 {
 		return nil
 	}
-	localNow := now.Local()
-	startToday := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, localNow.Location())
-	startYesterday := startToday.AddDate(0, 0, -1)
-	startPrev7 := startToday.AddDate(0, 0, -7)
+	sorted := slices.Clone(threads)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return threadEffectiveTimestamp(sorted[i]).After(threadEffectiveTimestamp(sorted[j]))
+	})
 
-	buckets := []historyDateBucket{
-		{Key: "today", Label: agentT("sidebar.agent.history.today", "Today")},
-		{Key: "yesterday", Label: agentT("sidebar.agent.history.yesterday", "Yesterday")},
-		{Key: "prev7", Label: agentT("sidebar.agent.history.previous7Days", "Previous 7 Days")},
-		{Key: "earlier", Label: agentT("sidebar.agent.history.earlier", "Earlier")},
-	}
+	today := startOfLocalDay(now)
+	indexByKey := make(map[string]int, 8)
+	out := make([]historyDateBucket, 0, 8)
 
-	for _, th := range threads {
-		ts := th.UpdatedAt
-		if ts.IsZero() {
-			ts = th.CreatedAt
-		}
-		localTS := ts.Local()
+	for _, th := range sorted {
+		ts := threadEffectiveTimestamp(th)
+		start := startOfLocalDay(ts)
+		diff := int(math.Round(today.Sub(start).Hours() / 24))
+
+		var key, kind, label string
 		switch {
-		case !localTS.Before(startToday):
-			buckets[0].Threads = append(buckets[0].Threads, th)
-		case !localTS.Before(startYesterday):
-			buckets[1].Threads = append(buckets[1].Threads, th)
-		case !localTS.Before(startPrev7):
-			buckets[2].Threads = append(buckets[2].Threads, th)
+		case diff <= 0:
+			key = "today"
+			kind = "today"
+			label = agentT("sidebar.agent.history.today", "Today")
+		case diff == 1:
+			key = "yesterday"
+			kind = "yesterday"
+			label = agentT("sidebar.agent.history.yesterday", "Yesterday")
+		case diff < 7:
+			key = "weekday:" + start.Format("2006-01-02")
+			kind = "weekday"
+			label = formatLocalizedWeekday(start.Weekday(), locale)
 		default:
-			buckets[3].Threads = append(buckets[3].Threads, th)
+			key = "date:" + start.Format("2006-01-02")
+			kind = "date"
+			label = formatLocalizedMediumDate(start, locale)
 		}
-	}
 
-	out := make([]historyDateBucket, 0, len(buckets))
-	for _, b := range buckets {
-		if len(b.Threads) > 0 {
-			out = append(out, b)
+		idx, ok := indexByKey[key]
+		if !ok {
+			idx = len(out)
+			indexByKey[key] = idx
+			out = append(out, historyDateBucket{
+				Key:   key,
+				Kind:  kind,
+				Label: label,
+			})
 		}
+		out[idx].Threads = append(out[idx].Threads, th)
 	}
 	return out
 }
 
-// renderAgentHistorySheet renders VidBee's opaque dark date-grouped History Sheet
-// strictly inside the Sidebar bounds with search, click-to-open, inline rename,
-// and two-step confirm delete.
-func (c *Controller) renderAgentHistorySheet() {
+// agentHistoryDisplayTitle mirrors VidBee's agentHistoryDisplayTitle (agent-history.ts):
+// free chats show their title (or "New chat"), skill threads show "<SkillLabel> · <Title>"
+// (or "<SkillLabel>" if title is empty or matches the skill label).
+func agentHistoryDisplayTitle(th harness.ThreadSummary) string {
+	title := strings.TrimSpace(th.Title)
+	if th.FreeChat {
+		if title != "" {
+			return title
+		}
+		return agentT("sidebar.agent.newChat", "New chat")
+	}
+	promptLabel := skillDisplayLabel(th.PromptID)
+	if title == "" || strings.EqualFold(title, promptLabel) || strings.EqualFold(title, th.PromptID) {
+		if promptLabel != "" {
+			return promptLabel
+		}
+		return agentT("sidebar.agent.newChat", "New chat")
+	}
+	if promptLabel != "" {
+		return promptLabel + " · " + title
+	}
+	return title
+}
+
+func (a *agentShellState) isThreadRunningTracked(threadID string) bool {
+	_ = a.statusRev.Get()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if r := a.latestRuns[threadID]; r != nil && r.Status == harness.RunRunning {
+		return true
+	}
+	if key, ok := a.threadToTab[threadID]; ok {
+		if st := a.tabStatuses[key]; st != nil && st.running {
+			return true
+		}
+	}
+	return false
+}
+
+// renderAgentHistorySheet renders VidBee's full-height right slide-over Sheet
+// (TranscriptPromptHistory.tsx + AgentHistoryList): scrim backdrop, clean header
+// without a search bar, date-grouped borderless rounded-2xl rows with ⋯ menu,
+// and centered modal Rename & Delete confirmation dialogs.
+func (c *Controller) renderAgentHistorySheet(panelWidth ui.Reader[float32]) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
 
-	searchQuery := ui.NewSignal("")
-	renamingID := ui.NewSignal("")
+	menuThread := ui.NewSignalFunc[*harness.ThreadSummary](nil, nil)
+	menuTopY := ui.NewSignal(float32(76))
+	pendingRename := ui.NewSignalFunc[*harness.ThreadSummary](nil, nil)
 	renameDraft := ui.NewSignal("")
-	confirmDeleteID := ui.NewSignal("")
+	pendingDelete := ui.NewSignalFunc[*harness.ThreadSummary](nil, nil)
 
-	ui.Column().
-		Label("Agent History Sheet").
+	var drawerEl ui.Element
+
+	commitRename := func() {
+		target := pendingRename.Peek()
+		if target == nil {
+			return
+		}
+		nextTitle := strings.TrimSpace(renameDraft.Peek())
+		if nextTitle == "" {
+			return
+		}
+		pendingRename.Set(nil)
+		if svc := a.service(); svc != nil {
+			_ = svc.RenameThread(context.Background(), target.ID, nextTitle)
+		}
+	}
+
+	commitDelete := func() {
+		target := pendingDelete.Peek()
+		if target == nil {
+			return
+		}
+		pendingDelete.Set(nil)
+		if svc := a.service(); svc != nil {
+			_ = svc.DeleteThread(context.Background(), target.ID)
+		}
+	}
+
+	// Full-height overlay root covering the entire sidebar (Top:0..Bottom:0).
+	ui.Box().
+		Label("Agent History Overlay").
 		Focusable().
 		Style(
 			s.Position(s.Absolute),
-			s.Top(sidebarTabBarHeight),
+			s.Top(0),
 			s.Right(0),
 			s.Bottom(0),
 			s.Left(0),
-			s.Background(s.Hex("#111216")),
-			s.BorderWidth(1, 0, 0, 0),
-			s.BorderColor(tk.hairline),
 			s.Overflow(s.Clip),
 		).
 		OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
 			case ui.KeyEscape:
-				if renamingID.Peek() != "" {
-					renamingID.Set("")
+				if pendingDelete.Peek() != nil {
+					pendingDelete.Set(nil)
 					return true
 				}
-				if confirmDeleteID.Peek() != "" {
-					confirmDeleteID.Set("")
+				if pendingRename.Peek() != nil {
+					pendingRename.Set(nil)
+					return true
+				}
+				if menuThread.Peek() != nil {
+					menuThread.Set(nil)
 					return true
 				}
 				a.historyOpen.Set(false)
@@ -107,340 +239,552 @@ func (c *Controller) renderAgentHistorySheet() {
 			return false
 		}).
 		Children(func() {
-			// Header row: Title + Close button
-			ui.Row().
+			// Dim scrim backdrop — clicking outside the right drawer closes the sheet.
+			ui.Box().
+				Label("Agent History Backdrop").
 				Style(
-					s.Width(s.Fill),
-					s.NoShrink(true),
-					s.Padding(12, 14, 8, 14),
-					s.Align(s.Center),
-					s.Justify(s.SpaceBetween),
+					s.Position(s.Absolute),
+					s.Top(0),
+					s.Right(0),
+					s.Bottom(0),
+					s.Left(0),
+					s.Background(s.RGBA(0, 0, 0, 0.45)),
 				).
-				Children(func() {
-					ui.Text(agentT("sidebar.agent.history", "History")).Style(
-						s.FontSize(14.5),
-						s.FontWeight(s.Semibold),
-						s.TextColor(tk.textPrimary),
-					)
-					ui.ButtonBase().
-						Label(agentT("sidebar.agent.history.close", "Close History")).
-						Style(
-							s.Width(28),
-							s.Height(28),
-							s.Radius(6),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(s.Transparent),
-							s.TextColor(tk.textSecondary),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
-						).
-						OnClick(func() {
-							a.historyOpen.Set(false)
-						}).
-						Children(func() {
-							ui.Icon(sbIcon("x")).Style(s.Width(14), s.Height(14))
-						})
+				OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress {
+						menuThread.Set(nil)
+						a.historyOpen.Set(false)
+					}
 				})
 
-			// Search filter input
-			ui.Box().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 14, 10, 14)).Children(func() {
-				renderSearchInputStyled(
-					searchQuery,
-					agentT("sidebar.agent.history.searchPlaceholder", "Search conversations…"),
-					agentT("sidebar.agent.history.searchLabel", "Search history"),
-					compactSidebarSearchStyle(),
-					9, 13, 6,
-					nil,
-				)
-			})
+			// Right-side full-height Sheet panel (sm:max-w-sm = min(sidebarWidth, 384)).
+			drawerEl = ui.Column().
+				Label("Agent History Sheet").
+				Style(
+					s.Position(s.Absolute),
+					s.Top(0),
+					s.Right(0),
+					s.Bottom(0),
+					s.Background(tk.panelBg),
+					s.BorderWidth(0, 0, 0, 1),
+					s.BorderColor(tk.hairline),
+					s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr {
+						w := min(panelWidth.Get(), float32(384))
+						if w <= 0 {
+							w = 384
+						}
+						return s.Width(w)
+					}),
+				).
+				OnPointer(func(ev ui.PointerEvent) {
+					// Absorb pointer events inside the drawer so scrim doesn't close it.
+				})
 
-			// Date-grouped thread list
-			ui.ScrollView().
-				Label("Agent History List").
-				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(4, 12, 16, 12)).
-				Children(func() {
-					ui.Dynamic(func() {
-						_ = a.historyRev.Get()
-						q := strings.ToLower(strings.TrimSpace(searchQuery.Get()))
+			drawerEl.Children(func() {
+				// SheetHeader: Title + × close button, NO search input bar!
+				ui.Row().
+					Label("Agent History Header").
+					Style(
+						s.Width(s.Fill),
+						s.NoShrink(true),
+						s.Padding(12, 16),
+						s.BorderWidth(0, 0, 1, 0),
+						s.BorderColor(tk.hairline),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+					).
+					Children(func() {
+						ui.Text(agentT("sidebar.agent.history", "History")).Style(
+							s.FontSize(16),
+							s.FontWeight(s.Semibold),
+							s.TextColor(tk.textPrimary),
+						)
+						ui.ButtonBase().
+							Label(agentT("sidebar.agent.history.close", "Close History")).
+							Style(
+								s.Width(28),
+								s.Height(28),
+								s.Radius(6),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Background(s.Transparent),
+								s.TextColor(tk.textSecondary),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+							).
+							OnClick(func() {
+								menuThread.Set(nil)
+								a.historyOpen.Set(false)
+							}).
+							Children(func() {
+								ui.Icon(sbIcon("x")).Style(s.Width(15), s.Height(15))
+							})
+					})
 
-						a.mu.RLock()
-						all := slices.Clone(a.allThreads)
-						a.mu.RUnlock()
+				// Date-grouped AgentHistoryList (px-2 pb-4).
+				ui.ScrollView().
+					Label("Agent History List").
+					Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 8, 16, 8)).
+					Children(func() {
+						ui.Dynamic(func() {
+							_ = a.historyRev.Get()
 
-						filtered := make([]harness.ThreadSummary, 0, len(all))
-						for _, th := range all {
-							title := threadSummaryDisplayTitle(th)
-							if q != "" &&
-								!strings.Contains(strings.ToLower(title), q) &&
-								!strings.Contains(strings.ToLower(th.PromptID), q) {
-								continue
+							a.mu.RLock()
+							all := slices.Clone(a.allThreads)
+							a.mu.RUnlock()
+
+							if len(all) == 0 {
+								ui.Box().
+									Style(s.Width(s.Fill), s.Padding(32, 12), s.Align(s.Center), s.Justify(s.Center)).
+									Children(func() {
+										ui.Text(agentT("sidebar.agent.history.empty", "No conversations yet")).Style(
+											s.FontSize(14),
+											s.TextColor(tk.textSecondary),
+											s.TextAlign(s.Center),
+										)
+									})
+								return
 							}
-							filtered = append(filtered, th)
-						}
 
-						if len(filtered) == 0 {
-							ui.Column().
-								Style(s.Width(s.Fill), s.Padding(32, 16), s.Align(s.Center), s.Gap(6)).
-								Children(func() {
-									ui.Icon(sbIcon("history")).Style(s.Width(24), s.Height(24), s.TextColor(tk.textMuted))
-									ui.Text(agentT("sidebar.agent.history.empty", "No conversations yet")).Style(
-										s.FontSize(13),
-										s.TextColor(tk.textSecondary),
-									)
-								})
-							return
-						}
-
-						buckets := groupThreadsByDate(filtered, time.Now())
-						ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-							for _, b := range buckets {
-								bucket := b
-								ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							buckets := groupThreadsByDate(all, time.Now())
+							ui.Column().Style(s.Width(s.Fill)).Children(func() {
+								for bIdx, b := range buckets {
+									bucket := b
+									isFirst := bIdx == 0
+									headingPad := s.Padding(24, 12, 8, 12)
+									if isFirst {
+										headingPad = s.Padding(12, 12, 8, 12)
+									}
 									ui.Text(bucket.Label).Style(
-										s.Padding(2, 6),
-										s.FontSize(11.5),
+										headingPad,
+										s.FontSize(14),
 										s.FontWeight(s.Semibold),
-										s.TextColor(tk.textMuted),
+										s.TextColor(tk.textSecondary),
 									)
 									for _, item := range bucket.Threads {
 										th := item
-										c.renderHistoryThreadRow(th, renamingID, renameDraft, confirmDeleteID)
+										c.renderHistoryThreadRow(th, drawerEl, menuThread, menuTopY)
 									}
-								})
-							}
+								}
+							})
 						})
 					})
-				})
-		})
-}
 
-func threadSummaryDisplayTitle(th harness.ThreadSummary) string {
-	if t := strings.TrimSpace(th.Title); t != "" {
-		return t
-	}
-	if !th.FreeChat && th.PromptID != "" {
-		return skillDisplayLabel(th.PromptID)
-	}
-	return agentT("sidebar.agent.newChat", "New chat")
+				// Floating ⋯ row dropdown menu anchored right-aligned inside the drawer.
+				ui.Show(func() bool { return menuThread.Get() != nil }, func() {
+					// Transparent click-away overlay inside drawer.
+					ui.Box().
+						Style(
+							s.Position(s.Absolute),
+							s.Top(0),
+							s.Right(0),
+							s.Bottom(0),
+							s.Left(0),
+						).
+						OnPointer(func(ev ui.PointerEvent) {
+							if ev.Kind == ui.PointerPress {
+								menuThread.Set(nil)
+							}
+						})
+
+					ui.Column().
+						Label("History Row Menu").
+						Style(
+							s.Position(s.Absolute),
+							s.Right(16),
+							s.Width(152),
+							s.Padding(4),
+							s.Radius(8),
+							s.Background(s.Hex("#18181B")),
+							s.BorderWidth(1),
+							s.BorderColor(tk.popupBorder),
+							s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.55)}),
+							s.Gap(2),
+							s.Dynamic(func() s.Attr {
+								return s.Top(menuTopY.Get())
+							}),
+						).
+						Children(func() {
+							ui.Dynamic(func() {
+								target := menuThread.Get()
+								if target == nil {
+									return
+								}
+								thCopy := *target
+								// Rename is ONLY shown on free-chat threads (matching VidBee canRename={item.promptId === 'chat'}).
+								if thCopy.FreeChat {
+									ui.ButtonBase().
+										Label(agentT("sidebar.agent.history.rename", "Rename")).
+										Style(
+											s.Width(s.Fill),
+											s.Height(32),
+											s.Padding(0, 10),
+											s.Radius(6),
+											s.Align(s.Center),
+											s.Justify(s.Start),
+											s.Background(s.Transparent),
+											s.TextColor(tk.textPrimary),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
+										).
+										OnClick(func() {
+											menuThread.Set(nil)
+											renameDraft.Set(strings.TrimSpace(thCopy.Title))
+											pendingRename.Set(&thCopy)
+										}).
+										Children(func() {
+											ui.Text(agentT("sidebar.agent.history.rename", "Rename")).Style(s.FontSize(13.5))
+										})
+								}
+								ui.ButtonBase().
+									Label(agentT("sidebar.agent.history.delete", "Delete")).
+									Style(
+										s.Width(s.Fill),
+										s.Height(32),
+										s.Padding(0, 10),
+										s.Radius(6),
+										s.Align(s.Center),
+										s.Justify(s.Start),
+										s.Background(s.Transparent),
+										s.TextColor(tk.danger),
+										s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(tk.danger.Alpha(0.14))),
+									).
+									OnClick(func() {
+										menuThread.Set(nil)
+										pendingDelete.Set(&thCopy)
+									}).
+									Children(func() {
+										ui.Text(agentT("sidebar.agent.history.delete", "Delete")).Style(s.FontSize(13.5))
+									})
+							})
+						})
+				})
+			})
+
+			// Centered Rename Conversation Modal Dialog (TranscriptPromptHistory.tsx).
+			ui.Show(func() bool { return pendingRename.Get() != nil }, func() {
+				ui.Box().
+					Label("Rename Conversation Backdrop").
+					Style(
+						s.Position(s.Absolute),
+						s.Top(0),
+						s.Right(0),
+						s.Bottom(0),
+						s.Left(0),
+						s.Padding(16),
+						s.Background(s.RGBA(0, 0, 0, 0.55)),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+					).
+					OnPointer(func(ev ui.PointerEvent) {
+						if ev.Kind == ui.PointerPress {
+							pendingRename.Set(nil)
+						}
+					}).
+					Children(func() {
+						ui.Column().
+							Label("Rename Conversation Dialog").
+							Style(
+								s.Width(s.Fill),
+								s.MaxWidth(340),
+								s.Padding(20),
+								s.Radius(12),
+								s.Background(s.Hex("#18181B")),
+								s.BorderWidth(1),
+								s.BorderColor(tk.popupBorder),
+								s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.65)}),
+								s.Gap(14),
+							).
+							OnPointer(func(ev ui.PointerEvent) {
+								// Absorb clicks inside dialog card.
+							}).
+							Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+									ui.Text(agentT("sidebar.agent.history.renameTitle", "Rename conversation")).Style(
+										s.FontSize(16),
+										s.FontWeight(s.Semibold),
+										s.TextColor(tk.textPrimary),
+									)
+									ui.Text(agentT("sidebar.agent.history.renameDesc", "Choose a new title for this conversation.")).Style(
+										s.FontSize(13),
+										s.LineHeight(1.45),
+										s.TextColor(tk.textSecondary),
+									)
+								})
+
+								inp := ui.TextInput(renameDraft).
+									MaxLength(80).
+									Placeholder(agentT("sidebar.agent.history.renamePlaceholder", "Conversation title…")).
+									OnSubmit(commitRename)
+								inp.Label("Rename thread input")
+								inp.Style(
+									s.Width(s.Fill),
+									s.Height(36),
+									s.Padding(0, 10),
+									s.Radius(8),
+									s.Background(s.RGBA(255, 255, 255, 0.04)),
+									s.BorderWidth(1),
+									s.BorderColor(tk.inputBorder),
+									s.TextColor(tk.textPrimary),
+									s.FontSize(13.5),
+								)
+
+								ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+									ui.ButtonBase().
+										Label(agentT("sidebar.agent.cancel", "Cancel")).
+										Style(
+											s.Height(34),
+											s.Padding(0, 14),
+											s.Radius(8),
+											s.Background(s.Transparent),
+											s.BorderWidth(1),
+											s.BorderColor(tk.border),
+											s.TextColor(tk.textPrimary),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(tk.hoverBg)),
+										).
+										OnClick(func() { pendingRename.Set(nil) }).
+										Children(func() {
+											ui.Text(agentT("sidebar.agent.cancel", "Cancel")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+										})
+
+									ui.ButtonBase().
+										Label(agentT("sidebar.agent.history.saveRename", "Save")).
+										Disabled(func() bool { return strings.TrimSpace(renameDraft.Get()) == "" }).
+										Style(
+											s.Height(34),
+											s.Padding(0, 14),
+											s.Radius(8),
+											s.Background(s.Hex("#FAFAFA")),
+											s.TextColor(s.Hex("#111113")),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(s.Hex("#E4E4E7"))),
+											s.Disabled(s.Opacity(0.45)),
+										).
+										OnClick(commitRename).
+										Children(func() {
+											ui.Text(agentT("sidebar.agent.history.saveRename", "Save")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+										})
+								})
+							})
+					})
+			})
+
+			// Centered Delete Confirm Modal Dialog (TranscriptPromptHistory.tsx).
+			ui.Show(func() bool { return pendingDelete.Get() != nil }, func() {
+				ui.Box().
+					Label("Delete Conversation Backdrop").
+					Style(
+						s.Position(s.Absolute),
+						s.Top(0),
+						s.Right(0),
+						s.Bottom(0),
+						s.Left(0),
+						s.Padding(16),
+						s.Background(s.RGBA(0, 0, 0, 0.55)),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+					).
+					OnPointer(func(ev ui.PointerEvent) {
+						if ev.Kind == ui.PointerPress {
+							pendingDelete.Set(nil)
+						}
+					}).
+					Children(func() {
+						ui.Column().
+							Label("Delete Conversation Dialog").
+							Style(
+								s.Width(s.Fill),
+								s.MaxWidth(340),
+								s.Padding(20),
+								s.Radius(12),
+								s.Background(s.Hex("#18181B")),
+								s.BorderWidth(1),
+								s.BorderColor(tk.popupBorder),
+								s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.65)}),
+								s.Gap(16),
+							).
+							OnPointer(func(ev ui.PointerEvent) {
+								// Absorb clicks inside dialog card.
+							}).
+							Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+									ui.Text(agentT("sidebar.agent.history.deleteTitle", "Delete conversation?")).Style(
+										s.FontSize(16),
+										s.FontWeight(s.Semibold),
+										s.TextColor(tk.textPrimary),
+									)
+									ui.Text(agentT("sidebar.agent.history.deleteDesc", "This conversation and its messages will be permanently deleted.")).Style(
+										s.FontSize(13),
+										s.LineHeight(1.45),
+										s.TextColor(tk.textSecondary),
+									)
+								})
+
+								ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+									ui.ButtonBase().
+										Label(agentT("sidebar.agent.cancel", "Cancel")).
+										Style(
+											s.Height(34),
+											s.Padding(0, 14),
+											s.Radius(8),
+											s.Background(s.Transparent),
+											s.BorderWidth(1),
+											s.BorderColor(tk.border),
+											s.TextColor(tk.textPrimary),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(tk.hoverBg)),
+										).
+										OnClick(func() { pendingDelete.Set(nil) }).
+										Children(func() {
+											ui.Text(agentT("sidebar.agent.cancel", "Cancel")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+										})
+
+									ui.ButtonBase().
+										Label(agentT("sidebar.agent.history.confirmDelete", "Delete")).
+										Style(
+											s.Height(34),
+											s.Padding(0, 14),
+											s.Radius(8),
+											s.Background(tk.danger),
+											s.TextColor(s.RGB(255, 255, 255)),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.Cursor(s.CursorPointer),
+											s.Hover(s.Background(tk.danger.Alpha(0.88))),
+										).
+										OnClick(commitDelete).
+										Children(func() {
+											ui.Text(agentT("sidebar.agent.history.delete", "Delete")).Style(s.FontSize(13), s.FontWeight(s.Medium))
+										})
+								})
+							})
+					})
+			})
+		})
 }
 
 func (c *Controller) renderHistoryThreadRow(
 	th harness.ThreadSummary,
-	renamingID *ui.Signal[string],
-	renameDraft *ui.Signal[string],
-	confirmDeleteID *ui.Signal[string],
+	drawerEl ui.Element,
+	menuThread *ui.Signal[*harness.ThreadSummary],
+	menuTopY *ui.Signal[float32],
 ) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
-	title := threadSummaryDisplayTitle(th)
-	iconName := "chat"
-	if !th.FreeChat {
-		iconName = skillIconName(th.PromptID)
-	}
+	displayTitle := agentHistoryDisplayTitle(th)
+	thCopy := th
 
-	commitRename := func() {
-		nextTitle := strings.TrimSpace(renameDraft.Peek())
-		renamingID.Set("")
-		if nextTitle == "" || nextTitle == title {
-			return
-		}
-		if svc := a.service(); svc != nil {
-			_ = svc.RenameThread(context.Background(), th.ID, nextTitle)
-		}
-	}
-
-	commitDelete := func() {
-		confirmDeleteID.Set("")
-		if svc := a.service(); svc != nil {
-			_ = svc.DeleteThread(context.Background(), th.ID)
-		}
-	}
-
-	ui.Box().
+	ui.Row().
+		Label("History item " + displayTitle).
 		Style(
 			s.Width(s.Fill),
-			s.Radius(8),
-			s.Padding(6, 8),
+			s.Radius(16),
+			s.Padding(12, 12),
+			s.Gap(4),
+			s.Align(s.Center),
 			s.Dynamic(func() s.Attr {
-				if a.activeThreadID.Get() == th.ID {
-					return s.Background(tk.accent.Alpha(0.12))
+				if a.activeThreadID.Get() == thCopy.ID {
+					return s.Background(s.RGBA(255, 255, 255, 0.10))
 				}
 				return s.Of(
 					s.Background(s.Transparent),
-					s.Hover(s.Background(tk.hoverBg)),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.05))),
 				)
 			}),
 		).
 		Children(func() {
-			ui.Show(func() bool { return renamingID.Get() == th.ID }, func() {
-				// Inline rename editor.
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					inp := ui.TextInput(renameDraft).
-						Placeholder(agentT("sidebar.agent.history.renamePlaceholder", "Thread title…")).
-						OnSubmit(commitRename)
-					inp.Label("Rename thread input")
-					inp.Style(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.Height(28),
-						s.Padding(0, 8),
-						s.Radius(6),
-						s.Background(tk.inputBg),
-						s.BorderWidth(1),
-						s.BorderColor(tk.accent),
+			// Borderless title button — NO leading icon!
+			ui.ButtonBase().
+				Label("Open history " + displayTitle).
+				Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Justify(s.Start),
+					s.Align(s.Center),
+					s.Background(s.Transparent),
+					s.Cursor(s.CursorPointer),
+				).
+				OnClick(func() {
+					menuThread.Set(nil)
+					a.historyOpen.Set(false)
+					if thCopy.FreeChat {
+						c.OpenAgentFreeChat(thCopy.ID)
+					} else {
+						c.OpenAgentSkill(thCopy.PromptID)
+					}
+				}).
+				Children(func() {
+					ui.Text(displayTitle).Style(
+						s.Width(s.Fill),
+						s.FontSize(15),
+						s.FontWeight(s.Regular),
+						s.LineHeight(1.375),
 						s.TextColor(tk.textPrimary),
-						s.FontSize(12.5),
+						s.TextAlign(s.Start),
+						s.MaxLines(2),
+						s.Ellipsis("…"),
 					)
-					ui.ButtonBase().
-						Label(agentT("sidebar.agent.history.saveRename", "Save")).
-						Style(
-							s.Height(26),
-							s.Padding(0, 8),
-							s.Radius(5),
-							s.Background(tk.accent),
-							s.TextColor(tk.accentText),
-							s.Align(s.Center),
-							s.Cursor(s.CursorPointer),
-						).
-						OnClick(commitRename).
-						Children(func() {
-							ui.Text(agentT("sidebar.agent.history.saveRename", "Save")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
-						})
-					ui.ButtonBase().
-						Label(agentT("sidebar.agent.cancel", "Cancel")).
-						Style(
-							s.Height(26),
-							s.Padding(0, 7),
-							s.Radius(5),
-							s.Background(s.Transparent),
-							s.TextColor(tk.textSecondary),
-							s.Align(s.Center),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(tk.hoverBg)),
-						).
-						OnClick(func() { renamingID.Set("") }).
-						Children(func() {
-							ui.Text(agentT("sidebar.agent.cancel", "Cancel")).Style(s.FontSize(11.5))
-						})
 				})
-			}, func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					// Clickable title area opens thread.
-					ui.ButtonBase().
-						Label("Open history " + title).
-						Style(
-							s.Grow(1),
-							s.MinWidth(0),
-							s.Gap(8),
-							s.Align(s.Center),
-							s.Background(s.Transparent),
-							s.Cursor(s.CursorPointer),
-						).
-						OnClick(func() {
-							a.historyOpen.Set(false)
-							if th.FreeChat {
-								c.OpenAgentFreeChat(th.ID)
-							} else {
-								c.OpenAgentSkill(th.PromptID)
-							}
-						}).
-						Children(func() {
-							ui.Icon(sbIcon(iconName)).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary), s.NoShrink(true))
-							ui.Text(title).Style(
-								s.Grow(1),
-								s.MinWidth(0),
-								s.FontSize(13),
-								s.FontWeight(s.Medium),
-								s.TextColor(tk.textPrimary),
-								s.MaxLines(1),
-								s.Ellipsis("…"),
-							)
-						})
 
-					// Inline confirm-delete vs normal Rename/Delete icons.
-					ui.Show(func() bool { return confirmDeleteID.Get() == th.ID }, func() {
-						ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(4)).Children(func() {
-							ui.ButtonBase().
-								Label(agentT("sidebar.agent.history.confirmDelete", "Confirm")).
-								Style(
-									s.Height(24),
-									s.Padding(0, 8),
-									s.Radius(5),
-									s.Background(tk.danger),
-									s.TextColor(s.RGB(255, 255, 255)),
-									s.Align(s.Center),
-									s.Cursor(s.CursorPointer),
-								).
-								OnClick(commitDelete).
-								Children(func() {
-									ui.Text(agentT("sidebar.agent.history.confirmDelete", "Confirm")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
-								})
-							ui.ButtonBase().
-								Label(agentT("sidebar.agent.cancel", "Cancel")).
-								Style(
-									s.Height(24),
-									s.Padding(0, 7),
-									s.Radius(5),
-									s.Background(s.RGBA(255, 255, 255, 0.08)),
-									s.TextColor(tk.textPrimary),
-									s.Align(s.Center),
-									s.Cursor(s.CursorPointer),
-								).
-								OnClick(func() { confirmDeleteID.Set("") }).
-								Children(func() {
-									ui.Text(agentT("sidebar.agent.cancel", "Cancel")).Style(s.FontSize(11.5))
-								})
-						})
-					}, func() {
-						ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(2)).Children(func() {
-							ui.ButtonBase().
-								Label("Rename " + title).
-								Tooltip(agentT("sidebar.agent.history.rename", "Rename")).
-								Style(
-									s.Width(24),
-									s.Height(24),
-									s.Radius(5),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Background(s.Transparent),
-									s.TextColor(tk.textMuted),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
-								).
-								OnClick(func() {
-									confirmDeleteID.Set("")
-									renameDraft.Set(title)
-									renamingID.Set(th.ID)
-								}).
-								Children(func() {
-									ui.Icon(sbIcon("pencil")).Style(s.Width(12), s.Height(12))
-								})
-
-							ui.ButtonBase().
-								Label("Delete " + title).
-								Tooltip(agentT("sidebar.agent.history.delete", "Delete")).
-								Style(
-									s.Width(24),
-									s.Height(24),
-									s.Radius(5),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Background(s.Transparent),
-									s.TextColor(tk.textMuted),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(tk.danger.Alpha(0.16)), s.TextColor(tk.danger)),
-								).
-								OnClick(func() {
-									renamingID.Set("")
-									confirmDeleteID.Set(th.ID)
-								}).
-								Children(func() {
-									ui.Icon(sbIcon("trash")).Style(s.Width(12), s.Height(12))
-								})
-						})
-					})
-				})
+			// Running indicator dot (8x8) right next to title when running.
+			ui.Show(func() bool { return a.isThreadRunningTracked(thCopy.ID) }, func() {
+				ui.Box().
+					Label("History running " + thCopy.ID).
+					Style(
+						s.Width(8),
+						s.Height(8),
+						s.Radius(4),
+						s.NoShrink(true),
+						s.Background(tk.accent),
+					)
 			})
+
+			// Right ⋯ trigger button (32x32).
+			var moreBtn ui.Element
+			moreBtn = ui.ButtonBase().
+				Label("More actions " + displayTitle).
+				Tooltip(agentT("sidebar.agent.history.more", "More actions")).
+				Style(
+					s.Width(32),
+					s.Height(32),
+					s.Radius(6),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Background(s.Transparent),
+					s.TextColor(tk.textSecondary),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.textPrimary)),
+				).
+				OnClick(func() {
+					if cur := menuThread.Peek(); cur != nil && cur.ID == thCopy.ID {
+						menuThread.Set(nil)
+						return
+					}
+					top := float32(76)
+					if moreBtn.Valid() && drawerEl.Valid() {
+						br := moreBtn.Bounds()
+						dr := drawerEl.Bounds()
+						top = br.Y - dr.Y + br.H + 4
+						if dr.H > 0 && top+88 > dr.H {
+							top = max(float32(56), br.Y-dr.Y-84)
+						}
+					}
+					menuTopY.Set(top)
+					cp := thCopy
+					menuThread.Set(&cp)
+				}).
+				Children(func() {
+					ui.Icon(sbIcon("more-horizontal")).Style(s.Width(16), s.Height(16))
+				})
 		})
 }

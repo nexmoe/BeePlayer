@@ -361,6 +361,13 @@ func (a *Application) writeMediaProgress(ctx context.Context, origin mediaOrigin
 		return err
 	}
 	a.media.changes.notify()
+	if h := a.pluginHosts; h != nil {
+		event := map[string]any{"mediaKey": origin.key, "position": p.Position, "duration": p.Duration, "watched": p.Watched}
+		h.emit("library.onProgress", event)
+		if p.Watched && !previous.Watched {
+			h.emit("library.onWatched", event)
+		}
+	}
 	if p.Watched && p.Final && a.Config.Bool(config.KeyDownloadDeleteOnWatched) {
 		err = a.Downloads.DeleteWatched(ctx, origin.source, origin.name, origin.key)
 	} else {

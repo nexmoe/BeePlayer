@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/ai"
+	"github.com/nexmoe/BeePlayer/internal/ai/acp"
+	"github.com/nexmoe/BeePlayer/internal/ai/jsjson"
 	"github.com/nexmoe/BeePlayer/internal/harness/approval"
 )
 
@@ -81,6 +84,125 @@ func sendTurn(t *testing.T, s *Service, req SendRequest, observe func(Event)) Ru
 	run, err := s.Send(t.Context(), req)
 	check(t, err)
 	return terminal(t, ch, run, observe)
+}
+
+func newChunkTestTurn(t *testing.T, s *Service, kind ProviderKind) *turn {
+	t.Helper()
+	thread := freeChat(t, s.Store, "")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	now := time.Now().UTC()
+	turn := &turn{
+		s: s, ctx: ctx, cancel: cancel, thread: thread, cfg: ProviderConfig{Kind: kind},
+		run:       Run{ID: "run", ThreadID: thread.ID, MessageID: "reply", Status: RunRunning, ProviderKind: kind, CreatedAt: now},
+		msg:       Message{ID: "reply", ThreadID: thread.ID, RunID: "run", Role: "assistant", CreatedAt: now},
+		watch:     time.NewTimer(time.Hour),
+		accepting: true,
+	}
+	t.Cleanup(func() {
+		turn.watch.Stop()
+		cancel(context.Canceled)
+	})
+	return turn
+}
+
+func TestRunnerACPSuppressesBeePlayerProxyEcho(t *testing.T) {
+	for _, tc := range []struct {
+		label, name string
+		input       any
+		terminal    string
+	}{
+		{"Codex wrapper", acp.AgentDynamicToolName, jsjson.Obj("toolName", "beeplayer: Skill", "args", jsjson.Obj("server", "beeplayer", "tool", "Skill", "arguments", jsjson.Obj("name", "bullet-points"))), "tool-result"},
+		{"MCP prefix", "MCP__BeePlayer__Skill", nil, "tool-error"},
+		{"wrapped server field", acp.AgentDynamicToolName, `{"toolName":"Skill","args":{"server":"beeplayer"}}`, "tool-result"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			s := openRunner(t, Config{Tools: []Tool{{
+				ToolDef: ToolDef{Name: "Skill"},
+				Execute: func(_ context.Context, _ ToolContext, _ json.RawMessage) (ToolOutput, error) {
+					return ToolOutput{Text: "Loaded bullet-points"}, nil
+				},
+			}}})
+			turn := newChunkTestTurn(t, s, ProviderACPCLI)
+			s.active[turn.thread.ID] = turn
+			callID := "exec-a93a6029"
+			turn.chunk(ai.StreamPart{Type: "tool-call", ToolCallID: callID, ToolName: tc.name, Input: tc.input})
+			_, err := s.proxyTools(turn.thread.ID)[0].Execute(map[string]any{"name": "bullet-points"}, ai.ToolExecutionOptions{Ctx: turn.ctx})
+			check(t, err)
+			turn.chunk(ai.StreamPart{Type: tc.terminal, ToolCallID: callID, ToolName: tc.name, Output: "ACP echo"})
+			turn.finish(nil)
+
+			msg, err := s.Store.GetMessage(t.Context(), turn.msg.ID)
+			check(t, err)
+			run, err := s.Store.GetRun(t.Context(), turn.run.ID)
+			check(t, err)
+			parts := msg.Parts
+			if len(parts) != 2 || parts[0].Type != PartToolCall || parts[1].Type != PartToolResult ||
+				parts[0].ToolName != "Skill" || parts[1].ToolName != "Skill" || parts[0].SkillName != "bullet-points" ||
+				parts[1].Output != "Loaded bullet-points" || parts[0].ToolCallID == callID || parts[0].ToolCallID != parts[1].ToolCallID {
+				t.Fatalf("saved parts: %+v", parts)
+			}
+			if len(run.Tools) != 1 || run.Tools[0].ID != parts[0].ToolCallID || run.Tools[0].Name != "Skill" || run.Tools[0].Status != ToolCompleted {
+				t.Fatalf("saved tools: %+v", run.Tools)
+			}
+		})
+	}
+}
+
+func TestRunnerACPPreservesExternalTool(t *testing.T) {
+	s := openRunner(t, Config{})
+	turn := newChunkTestTurn(t, s, ProviderACPCLI)
+	turn.chunk(ai.StreamPart{Type: "tool-call", ToolCallID: "external", ToolName: acp.AgentDynamicToolName,
+		Input: `{"toolName":"mcp__notes__search","args":{"server":"notes","arguments":{"query":"BeePlayer"}}}`})
+	turn.chunk(ai.StreamPart{Type: "tool-result", ToolCallID: "external", ToolName: acp.AgentDynamicToolName, Output: "Found a note"})
+	turn.finish(nil)
+
+	msg, err := s.Store.GetMessage(t.Context(), turn.msg.ID)
+	check(t, err)
+	run, err := s.Store.GetRun(t.Context(), turn.run.ID)
+	check(t, err)
+	if len(msg.Parts) != 2 || msg.Parts[0].MCPServer != "notes" || msg.Parts[1].Output != "Found a note" ||
+		len(run.Tools) != 1 || run.Tools[0].Name != "mcp__notes__search" || run.Tools[0].Status != ToolCompleted {
+		t.Fatalf("saved parts: %+v, saved tools: %+v", msg.Parts, run.Tools)
+	}
+}
+
+func TestRunnerACPTransportWarning(t *testing.T) {
+	const warning = "Warning: Falling back from WebSockets to HTTPS transport. stream disconnected before completion: Connection reset by peer (os error 54)"
+	const reply = "# 学习如何认识世界\n\n## 章节\n- **08:30** 元认知"
+	for _, tc := range []struct {
+		name   string
+		kind   ProviderKind
+		chunks []string
+		end    bool
+		want   string
+	}{
+		{"split warning and blank line", ProviderACPCLI, []string{warning[:21], warning[21:76], warning[76:] + "\n", "\n" + reply[:1], reply[1:]}, false, reply},
+		{"warning and reply in same chunk", ProviderACPCLI, []string{warning + "\n" + reply}, true, reply},
+		{"split CRLF separator", ProviderACPCLI, []string{warning + "\r\n\r", "\n\n" + reply}, true, "\n" + reply},
+		{"similar opening", ProviderACPCLI, []string{"Warning: Falling ", "temperatures.\n" + reply}, true, "Warning: Falling temperatures.\n" + reply},
+		{"warning later in reply", ProviderACPCLI, []string{reply, "\n" + warning}, true, reply + "\n" + warning},
+		{"short reply and no end frame", ProviderACPCLI, []string{"Warning"}, false, "Warning"},
+		{"other provider", ProviderBYOK, []string{warning, "\n\n" + reply}, true, warning + "\n\n" + reply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openRunner(t, Config{})
+			turn := newChunkTestTurn(t, s, tc.kind)
+			turn.chunk(ai.StreamPart{Type: "text-start", ID: "answer"})
+			for _, chunk := range tc.chunks {
+				turn.chunk(ai.StreamPart{Type: "text-delta", ID: "answer", Text: chunk})
+			}
+			if tc.end {
+				turn.chunk(ai.StreamPart{Type: "text-end", ID: "answer"})
+			}
+			turn.finish(nil)
+
+			msg, err := s.Store.GetMessage(t.Context(), turn.msg.ID)
+			check(t, err)
+			if msg.Text != tc.want || len(msg.Parts) != 1 || msg.Parts[0].Type != PartText || msg.Parts[0].Text != tc.want {
+				t.Fatalf("saved text %q, parts %+v, want %q", msg.Text, msg.Parts, tc.want)
+			}
+		})
+	}
 }
 
 // Replay wire frames already exercised by the SDK's provider golden tests.

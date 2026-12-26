@@ -45,16 +45,34 @@ func (t *turn) toolStatus(id string, status ToolCallStatus, reason string) {
 		}
 	}
 }
-func (t *turn) call(id, name string, input any, meta provider.ProviderMetadata) {
+func unwrapToolCall(name string, input any) (string, any) {
 	if name == acp.AgentDynamicToolName {
 		var nested struct {
 			ToolName string
 			Args     any
 		}
 		if json.Unmarshal([]byte(jsonText(input)), &nested) == nil && nested.ToolName != "" {
-			name, input = nested.ToolName, nested.Args
+			return nested.ToolName, nested.Args
 		}
 	}
+	return name, input
+}
+
+func isBeePlayerProxyTool(name string, input any) bool {
+	name = strings.ToLower(name)
+	if strings.HasPrefix(name, "beeplayer:") || strings.HasPrefix(name, "mcp__beeplayer__") {
+		return true
+	}
+	var args map[string]any
+	return json.Unmarshal([]byte(jsonText(input)), &args) == nil && args["server"] == "beeplayer"
+}
+
+func (t *turn) call(id, name string, input any, meta provider.ProviderMetadata) {
+	name, input = unwrapToolCall(name, input)
+	t.recordCall(id, name, input, meta)
+}
+
+func (t *turn) recordCall(id, name string, input any, meta provider.ProviderMetadata) {
 	name = t.clean(name)
 	if t.callPart(id) != nil {
 		return
@@ -122,8 +140,89 @@ func (t *turn) output() {
 // Provider streams can interleave reasoning blocks, tool calls and text.
 // Builders keep delta appends linear while prior snapshots remain immutable.
 type textBlock struct {
-	index int
-	text  strings.Builder
+	index   int
+	text    strings.Builder
+	warning transportWarningFilter
+}
+
+const transportWarning = "Warning: Falling back from WebSockets to HTTPS transport."
+
+type transportWarningPhase uint8
+
+const (
+	matchWarningPrefix transportWarningPhase = iota
+	skipWarningLine
+	skipWarningBlankLine
+	keepReplyText
+)
+
+type transportWarningFilter struct {
+	phase   transportWarningPhase
+	pending string
+}
+
+// Hold a possible prefix until it matches or diverges. Once matched, discard
+// the rest of the warning line and its optional blank separator.
+func (f *transportWarningFilter) text(delta string, end bool) string {
+	delta, f.pending = f.pending+delta, ""
+	switch f.phase {
+	case matchWarningPrefix:
+		if !strings.HasPrefix(delta, transportWarning) {
+			if !end && strings.HasPrefix(transportWarning, delta) {
+				f.pending = delta
+				return ""
+			}
+			f.phase = keepReplyText
+			return delta
+		}
+		f.phase = skipWarningLine
+		fallthrough
+	case skipWarningLine:
+		var found bool
+		if _, delta, found = strings.Cut(delta, "\n"); !found {
+			return ""
+		}
+		f.phase = skipWarningBlankLine
+		fallthrough
+	case skipWarningBlankLine:
+		if !end && (delta == "" || delta == "\r") {
+			f.pending = delta
+			return ""
+		}
+		// Consume just one separator, even when the reply starts with a newline.
+		if rest, ok := strings.CutPrefix(delta, "\r\n"); ok {
+			delta = rest
+		} else {
+			delta = strings.TrimPrefix(delta, "\n")
+		}
+		f.phase = keepReplyText
+	}
+	return delta
+}
+
+func (t *turn) appendDelta(block *textBlock, kind PartKind, text string) {
+	if text == "" {
+		return
+	}
+	t.output()
+	block.text.WriteString(text)
+	t.msg.Parts[block.index].Text = block.text.String()
+	if kind == PartText {
+		t.text.WriteString(text)
+		t.msg.Text = t.text.String()
+	} else {
+		t.thinking.WriteString(text)
+		t.msg.Thinking = t.thinking.String()
+	}
+}
+
+// An ACP turn can finish without a text-end frame.
+func (t *turn) finishACPText() {
+	for _, block := range t.blocks {
+		if block.warning.pending != "" {
+			t.appendDelta(block, PartText, block.warning.text("", true))
+		}
+	}
 }
 
 func (t *turn) delta(c ai.StreamPart, kind PartKind) {
@@ -143,19 +242,12 @@ func (t *turn) delta(c ai.StreamPart, kind PartKind) {
 		// encrypted Responses reasoning, even if that frame has no text.
 		p.ProviderMetadata, _ = json.Marshal(t.safeValue(c.ProviderMetadata))
 	}
-	if c.Text != "" {
-		t.output()
-		block.text.WriteString(c.Text)
-		p.Text = block.text.String()
-		if kind == PartText {
-			t.text.WriteString(c.Text)
-			t.msg.Text = t.text.String()
-		} else {
-			t.thinking.WriteString(c.Text)
-			t.msg.Thinking = t.thinking.String()
-		}
+	end := strings.HasSuffix(c.Type, "-end")
+	if kind == PartText && t.cfg.Kind == ProviderACPCLI {
+		c.Text = block.warning.text(c.Text, end)
 	}
-	if strings.HasSuffix(c.Type, "-end") {
+	t.appendDelta(block, kind, c.Text)
+	if end {
 		delete(t.blocks, key)
 	}
 	t.schedule()
@@ -181,6 +273,7 @@ func (t *turn) chunk(c ai.StreamPart) {
 	}
 	switch c.Type {
 	case "start-step":
+		t.finishACPText()
 		clear(t.blocks)
 		t.msg.Parts = append(t.msg.Parts, Part{Type: PartStepStart})
 		t.flush()
@@ -196,14 +289,24 @@ func (t *turn) chunk(c ai.StreamPart) {
 		t.stopThinking()
 		t.delta(c, PartText)
 	case "tool-call":
+		name, input := unwrapToolCall(c.ToolName, c.Input)
+		if t.cfg.Kind == ProviderACPCLI {
+			if t.ignoredTools[c.ToolCallID] || isBeePlayerProxyTool(name, input) {
+				if t.ignoredTools == nil {
+					t.ignoredTools = make(map[string]bool)
+				}
+				t.ignoredTools[c.ToolCallID] = true
+				return
+			}
+		}
 		t.output()
 		t.stopThinking()
-		t.call(c.ToolCallID, c.ToolName, c.Input, c.ProviderMetadata)
+		t.recordCall(c.ToolCallID, name, input, c.ProviderMetadata)
 		if c.Invalid {
 			t.result(c.ToolCallID, c.ToolName, ToolOutput{}, chunkError(c.Error))
 		}
 	case "tool-result", "tool-error":
-		if c.Preliminary {
+		if c.Preliminary || t.ignoredTools[c.ToolCallID] {
 			return
 		}
 		out, ok := c.Output.(ToolOutput)

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/download"
@@ -21,6 +22,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	syncpkg "github.com/nexmoe/BeePlayer/internal/sync"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
@@ -35,6 +37,7 @@ import (
 )
 
 type PlayerSession struct {
+	Stage   *pluginui.StageState
 	Core    *player.Core
 	Main    *mainwin.MainWindow
 	Sidebar *sidebar.Controller
@@ -59,6 +62,15 @@ type Application struct {
 	Extras            platform.PlatformExtras
 	Positioner        *platform.WindowPositioner
 	Plugins           *plugin.Manager
+	SafeMode          bool
+	PluginSlots       *pluginui.SlotRegistry
+	PluginSDUI        *pluginui.SDUISurfaceStore
+	PluginSurfaces    *pluginui.SurfacePool
+	PluginThemes      *pluginui.ThemeManager
+	PluginWindows     *pluginui.WindowManager
+	PluginDevTools    map[string]*windows.PluginDevToolWindow
+	pluginHosts       *pluginHostsV2
+	devPrefOff        func()
 	Players           *player.Manager
 	IPC               *ipc.Server
 	SystemSync        *player.SystemSync
@@ -105,6 +117,10 @@ type Application struct {
 
 // NewApplication loads persistent state from dir and prepares shared services.
 func NewApplication(dir string) (*Application, error) {
+	return newApplication(dir, os.Getenv("BEEPLAYER_SAFE_MODE") == "1")
+}
+
+func newApplication(dir string, safeMode bool) (*Application, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("application data directory is empty")
 	}
@@ -124,12 +140,32 @@ func NewApplication(dir string) (*Application, error) {
 		return nil, err
 	}
 	proxyPrefOff := netutil.BindProxyPreference(func() string { return cfg.String(config.KeyHttpProxy) })
-	plugins, err := plugin.DiscoverManager(filepath.Join(dir, "plugins"), plugin.InstanceOptions{DataDir: filepath.Join(dir, "plugin-data"), TempDir: filepath.Join(dir, "plugin-tmp")})
+	opts := plugin.InstanceOptions{
+		DataDir: filepath.Join(dir, "plugin-data"), TempDir: filepath.Join(dir, "plugin-tmp"),
+		LogsDir: filepath.Join(dir, "logs", "plugins"), SafeMode: safeMode,
+	}
+	if Version != "dev" {
+		opts.BeePlayerVersion = Version
+	}
+	plugins, err := plugin.DiscoverManager(filepath.Join(dir, "plugins"), opts)
+	if safeMode && err != nil {
+		// A broken manifest or dev symlink must not block a recovery launch.
+		// Discover an empty registry without changing the user's installation.
+		empty, e := os.MkdirTemp(dir, ".plugin-recovery-*")
+		if e != nil {
+			proxyPrefOff()
+			return nil, errors.Join(err, e)
+		}
+		defer os.Remove(empty)
+		plugins, err = plugin.DiscoverManager(empty, opts)
+	}
 	if err != nil {
 		proxyPrefOff()
 		return nil, err
 	}
-	a := &Application{Config: cfg, History: history, Filters: config.NewFilterStore(cfg), Secrets: config.NewSecretsStore("io.beeplayer.app"), Keybinds: keybind.NewManager(filepath.Join(dir, "keybindings")), Subtitles: subtitle.NewRegistry(subtitle.NewShooterProvider("", nil), subtitle.NewAssrtProvider("", "", nil), subtitle.NewOpenSubProvider("", "", "BeePlayer", nil)), YTDLP: &subtitle.YTDLPManager{DataDir: dir}, FFmpeg: ffmpeg.NewController(), ThumbnailCache: cache, CacheManager: cache.Manager(), Hardware: platform.NewHardwareProbe(), Extras: platform.NewPlatformExtras(), Positioner: platform.NewWindowPositioner(), Plugins: plugins, Sessions: make(map[int]*PlayerSession), overlays: make(map[string][]*pluginWebHost), dataDir: dir, media: mediaPlatform{activity: make(chan struct{}, 1)}}
+	a := &Application{Config: cfg, History: history, Filters: config.NewFilterStore(cfg), Secrets: config.NewSecretsStore(secretsServiceName()), Keybinds: keybind.NewManager(filepath.Join(dir, "keybindings")), Subtitles: subtitle.NewRegistry(subtitle.NewShooterProvider("", nil), subtitle.NewAssrtProvider("", "", nil), subtitle.NewOpenSubProvider("", "", "BeePlayer", nil)), YTDLP: &subtitle.YTDLPManager{DataDir: dir}, FFmpeg: ffmpeg.NewController(), ThumbnailCache: cache, CacheManager: cache.Manager(), Hardware: platform.NewHardwareProbe(), Extras: platform.NewPlatformExtras(), Positioner: platform.NewWindowPositioner(), Plugins: plugins, Sessions: make(map[int]*PlayerSession), overlays: make(map[string][]*pluginWebHost), dataDir: dir, media: mediaPlatform{activity: make(chan struct{}, 1)}}
+	a.SafeMode = safeMode
+	a.initPluginUI()
 	a.proxyPrefOff = proxyPrefOff
 	a.bindThumbnailCacheLimit()
 	a.PluginMenus = menu.NewPluginMenuRegistry(func() {
@@ -139,6 +175,7 @@ func NewApplication(dir string) (*Application, error) {
 	})
 	a.Players = player.NewManager(player.ManagerDeps{Config: a.Config, History: a.History, Filters: a.Filters, Keybinds: a.Keybinds, Subtitles: a.Subtitles, YTDLP: a.YTDLP, FFmpeg: a.FFmpeg, ThumbnailCache: a.ThumbnailCache, WatchLaterDir: filepath.Join(dir, "watch_later"), Plugins: a.Plugins, Hardware: a.Hardware, Extras: a.Extras, OnPlaybackState: a.signalMediaActivity})
 	a.Plugins.SetOptions(func(o *plugin.InstanceOptions) {
+		a.pluginHosts.wire(o)
 		o.Global = a.Players
 		o.Subtitle = &player.SubtitlePluginHost{Registry: a.Subtitles}
 		o.Utility = &pluginUtilityHost{app: a}
@@ -148,11 +185,18 @@ func NewApplication(dir string) (*Application, error) {
 		o.Danmaku = danmakuHost{app: a}
 		o.Library = detailHost{app: a}
 	})
-	if err := a.Plugins.RestoreEnabled(); err != nil {
+	if err := a.Plugins.RestoreEnabled(); err != nil && !safeMode {
 		_ = a.Shutdown()
 		return nil, err
 	}
 	return a, nil
+}
+
+func secretsServiceName() string {
+	if mygo.IsDev() {
+		return "io.beeplayer.app.dev"
+	}
+	return "io.beeplayer.app"
 }
 
 func (a *Application) subtitleCacheDir() string {
@@ -165,6 +209,9 @@ func (a *Application) subtitleCacheDir() string {
 func (a *Application) Shutdown() error {
 	a.shutdown.Do(func() {
 		a.closing.Store(true)
+		if a.devPrefOff != nil {
+			a.devPrefOff()
+		}
 		if a.IPC != nil {
 			a.shutdownErr = a.IPC.Close()
 		}
@@ -201,6 +248,9 @@ func (a *Application) Shutdown() error {
 		}
 		if a.proxyPrefOff != nil {
 			defer a.proxyPrefOff()
+		}
+		if a.pluginHosts != nil {
+			a.pluginHosts.stop()
 		}
 		a.shutdownErr = errors.Join(a.shutdownErr, a.closeMediaPlatform())
 		if a.Plugins != nil {

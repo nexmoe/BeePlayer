@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"testing"
@@ -24,6 +25,45 @@ func TestParseOverviewMarkdown(t *testing.T) {
 			}
 		}
 	})
+	t.Run("Chinese chapters and original quotes", func(t *testing.T) {
+		const takeaway = "学习如何认识世界，也需要回头观察自己的认识过程。"
+		const sections = `
+## 章节
+- [08:30](beeplayer://seek?t=510) **元认知：认识自己如何认识世界** — 将观念本身作为研究对象。
+- **12:10** **检验自己的判断** — 记录哪些证据改变了原来的看法。
+- [18:25] **反思与行动**
+
+%s
+- [09:05](beeplayer://seek?t=545) 「把观念本身作为研究对象。」
+- **12:40** 认识自己的思考过程需要练习。
+`
+		want := ParsedOverview{
+			Takeaway: takeaway,
+			Chapters: []OverviewChapter{
+				{Clock: "08:30", Seconds: 510, Title: "元认知：认识自己如何认识世界", Summary: "将观念本身作为研究对象。"},
+				{Clock: "12:10", Seconds: 730, Title: "检验自己的判断", Summary: "记录哪些证据改变了原来的看法。"},
+				{Clock: "18:25", Seconds: 1105, Title: "反思与行动"},
+			},
+			Quotes: []OverviewQuote{
+				{Clock: "09:05", Seconds: 545, Quote: "把观念本身作为研究对象。"},
+				{Clock: "12:40", Seconds: 760, Quote: "认识自己的思考过程需要练习。"},
+			},
+		}
+		for _, lead := range []string{takeaway, "# " + takeaway} {
+			for _, heading := range []string{"精彩原话", "## 精彩原话"} {
+				got := ParseOverviewMarkdown(lead + "\n" + fmt.Sprintf(sections, heading))
+				if !reflect.DeepEqual(got, want) || !HasOverviewStructure(got) {
+					t.Errorf("lead %q, heading %q: parsed %#v, want %#v", lead, heading, got, want)
+				}
+			}
+		}
+	})
+	t.Run("wrapped takeaway paragraph", func(t *testing.T) {
+		got := ParseOverviewMarkdown("Reflect on how you learn.\nCheck which evidence changes your mind.\n\n## Chapters\n- 08:30 Practice")
+		if got.Takeaway != "Reflect on how you learn. Check which evidence changes your mind." || !HasOverviewStructure(got) {
+			t.Fatalf("parsed %#v", got)
+		}
+	})
 	t.Run("missing and localized sections", func(t *testing.T) {
 		got := ParseOverviewMarkdown("- 1:02 「先看这一段」\n- 2:20 Second section\n## 章節\n- 4:03 Third section\n## 引用\n- 9:03 ''Exact words''")
 		if got.Takeaway != "" || len(got.Chapters) != 2 || len(got.Quotes) != 2 ||
@@ -32,6 +72,14 @@ func TestParseOverviewMarkdown(t *testing.T) {
 		}
 		if p := ParseOverviewMarkdown("## Key quotes\n- 0:09 Only a quote"); !HasOverviewStructure(p) || len(p.Chapters) != 0 {
 			t.Fatalf("quote-only overview %#v", p)
+		}
+	})
+	t.Run("localized quote headings", func(t *testing.T) {
+		for _, heading := range []string{"原話", "摘录", "摘錄", "語録", "발췌", "명대사"} {
+			p := ParseOverviewMarkdown("## " + heading + "\n- [08:30] A quote without quotation marks")
+			if len(p.Chapters) != 0 || len(p.Quotes) != 1 || p.Quotes[0].Quote != "A quote without quotation marks" {
+				t.Errorf("heading %q: parsed %#v", heading, p)
+			}
 		}
 	})
 	t.Run("takeaway and bad clocks fall back to prose", func(t *testing.T) {

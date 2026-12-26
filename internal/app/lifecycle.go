@@ -42,7 +42,7 @@ func RunMain(args []string) error {
 		return nil
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Println("Usage: beeplayer [--mpv-OPTION[=VALUE]] [--separate-windows] [--music-mode] [--pip] [files...]")
+		fmt.Println("Usage: beeplayer [--safe-mode] [--mpv-OPTION[=VALUE]] [--separate-windows] [--music-mode] [--pip] [files...]")
 		return nil
 	}
 	cwd, err := os.Getwd()
@@ -59,7 +59,7 @@ func RunMain(args []string) error {
 	if err != nil {
 		return err
 	}
-	a, err := NewApplication(filepath.Join(dir, "BeePlayer"))
+	a, err := newApplication(filepath.Join(dir, "BeePlayer"), safeModeRequested(args))
 	if err != nil {
 		return err
 	}
@@ -68,6 +68,12 @@ func RunMain(args []string) error {
 
 // Run configures the native lifecycle and blocks in MyGo's main loop.
 func (a *Application) Run(initial ipc.OpenRequest) error {
+	if err := registerSurfacePages(); err != nil {
+		return err
+	}
+	if err := registerPluginPages(); err != nil {
+		return err
+	}
 	version := buildVersion()
 	mygo.App.SetName("BeePlayer")
 	mygo.App.SetVersion(version)
@@ -164,6 +170,9 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 			}
 			return session, err
 		})
+		if startErr == nil {
+			startErr = a.registerDevIPC()
+		}
 		if startErr != nil {
 			mygo.App.Quit()
 			return
@@ -357,6 +366,9 @@ func (a *Application) HandleURL(raw string) error {
 	request, err := ParseDeepLink(raw)
 	if err != nil {
 		return err
+	}
+	if request.PluginID != "" {
+		return a.handlePluginLink(request)
 	}
 	options := make(map[string]string)
 	for name, value := range request.MPVOptions {

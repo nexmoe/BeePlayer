@@ -2,7 +2,6 @@ package sidebar
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,14 +21,32 @@ import (
 )
 
 const (
-	composerMaxLength        = 20000
-	composerMaxImages        = 10
-	composerSingleLineRadius = float32(28)
-	composerMultilineRadius  = float32(20)
+	composerMaxLength           = 20000
+	composerMaxImages           = 10
+	composerMinHeight           = float32(28)
+	composerMaxHeight           = float32(320)
+	composerKindSpace           = float32(32)
+	composerSendSpace           = float32(32)
+	composerControlGap          = float32(4)
+	composerFooterHeight        = float32(36)
+	composerControlFooterOffset = float32(8)
+	composerCollapsedRadius     = float32(28)
+	composerExpandedRadius      = float32(20)
+	composerExpandThreshold     = float32(6)
+	mentionRowHeight            = float32(32)
 )
 
 var (
-	composerCapsuleSpringAnim = ui.Animation{
+	// Mirrors VidBee's COMPOSER_SHAPE_TRANSITION: 280ms zero-bounce spring.
+	composerShapeSpringAnim = ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration:  280 * time.Millisecond,
+			Bounce:    0,
+			Precision: 0.25,
+		},
+	}
+	// Mirrors FluidHoverHighlight smooth vertical glide inside AgentMentionMenu.
+	mentionFluidHoverAnim = ui.Animation{
 		Spring: ui.SpringOptions{
 			Duration:  180 * time.Millisecond,
 			Bounce:    0,
@@ -51,6 +68,17 @@ type composerMentionOption struct {
 type runeRange struct {
 	start int
 	end   int
+}
+
+// composerShouldExpand mirrors VidBee's hysteresis helper in agent-chat-composer.tsx.
+func composerShouldExpand(value string, contentHeight float32, expanded bool) bool {
+	if strings.Contains(value, "\n") {
+		return true
+	}
+	if expanded {
+		return contentHeight > composerMinHeight
+	}
+	return contentHeight > composerMinHeight+composerExpandThreshold
 }
 
 // computeComposerTextRanges computes inline pill TextRanges (rune-indexed) for
@@ -78,7 +106,7 @@ func computeComposerTextRanges(text string) ([]ui.TextRange, []runeRange) {
 			Color:      tk.textPrimary,
 			Weight:     s.Medium,
 			Background: s.RGBA(255, 255, 255, 0.12),
-			Radius:     5,
+			Radius:     6,
 			PaddingX:   4,
 		})
 		runes = append(runes, runeRange{start: startRune, end: endRune})
@@ -110,32 +138,7 @@ func detectAtMentionTrigger(text string, caretRune int) (startRune int, query st
 
 func (a *agentShellState) filteredMentionOptions(query string) []composerMentionOption {
 	q := strings.ToLower(strings.TrimSpace(query))
-	all := []composerMentionOption{
-		{
-			Kind:        "context",
-			ID:          "video",
-			Label:       "@video",
-			Description: agentT("sidebar.agent.mention.videoDesc", "Reference current video metadata"),
-			InsertToken: "@video",
-			Icon:        "video",
-		},
-		{
-			Kind:        "context",
-			ID:          "transcript",
-			Label:       "@transcript",
-			Description: agentT("sidebar.agent.mention.transcriptDesc", "Reference video transcript"),
-			InsertToken: "@transcript",
-			Icon:        "transcript",
-		},
-		{
-			Kind:        "context",
-			ID:          "chapters",
-			Label:       "@chapters",
-			Description: agentT("sidebar.agent.mention.chaptersDesc", "Reference video chapters"),
-			InsertToken: "@chapters",
-			Icon:        "chapters",
-		},
-	}
+	all := make([]composerMentionOption, 0, 12)
 
 	a.mu.RLock()
 	sks := slices.Clone(a.allSkills)
@@ -145,28 +148,51 @@ func (a *agentShellState) filteredMentionOptions(query string) []composerMention
 			all = append(all, composerMentionOption{
 				Kind:        "skill",
 				ID:          name,
-				Label:       "$" + name,
-				Description: skillDisplayLabel(name),
+				Label:       skillDisplayLabel(name),
+				Description: name,
 				InsertToken: "$" + name,
 				Icon:        "puzzle",
 			})
 		}
 	} else {
 		for _, sk := range sks {
-			desc := sk.Description
-			if desc == "" {
-				desc = skillDisplayLabel(sk.Name)
-			}
 			all = append(all, composerMentionOption{
 				Kind:        "skill",
 				ID:          sk.Name,
-				Label:       "$" + sk.Name,
-				Description: desc,
+				Label:       skillDisplayLabel(sk.Name),
+				Description: sk.Description,
 				InsertToken: "$" + sk.Name,
 				Icon:        "puzzle",
 			})
 		}
 	}
+
+	all = append(all,
+		composerMentionOption{
+			Kind:        "context",
+			ID:          "video",
+			Label:       "@video",
+			Description: agentT("sidebar.agent.mention.videoDesc", "Reference current video metadata"),
+			InsertToken: "@video",
+			Icon:        "video",
+		},
+		composerMentionOption{
+			Kind:        "context",
+			ID:          "transcript",
+			Label:       "@transcript",
+			Description: agentT("sidebar.agent.mention.transcriptDesc", "Reference video transcript"),
+			InsertToken: "@transcript",
+			Icon:        "video",
+		},
+		composerMentionOption{
+			Kind:        "context",
+			ID:          "chapters",
+			Label:       "@chapters",
+			Description: agentT("sidebar.agent.mention.chaptersDesc", "Reference video chapters"),
+			InsertToken: "@chapters",
+			Icon:        "video",
+		},
+	)
 
 	if q == "" {
 		return all
@@ -182,9 +208,9 @@ func (a *agentShellState) filteredMentionOptions(query string) []composerMention
 	return out
 }
 
-// renderAgentChatComposer renders VidBee's floating dark capsule composer
-// (28px↔20px adaptive spring radius, #282A30 surface, TextArea + TextRanges
-// pills, @ Fluid Hover menu, Vision attachments, AgentModelSelect, Send/Stop).
+// renderAgentChatComposer renders VidBee's Clipii floating dark capsule composer:
+// a sleek 44px single-line pill (radius 28px) that springs smoothly into a multiline
+// card (radius 20px) ONLY when text wraps past 1 line, contains \n, or has images.
 func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
@@ -192,9 +218,22 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 
 	expanded := ui.NewSignal(false)
 	focused := ui.NewSignal(false)
-	capsuleRadius := ui.NewAnimated(composerSingleLineRadius, composerCapsuleSpringAnim)
+	modelPopoverView := ui.NewSignal("root") // "root" | "models" | "thinking"
+	capsuleHeight := ui.NewSignal(float32(44))
+	actionsWidth := ui.NewSignal(float32(128))
+	frameWidth := ui.NewSignal(float32(396))
+	measuredLinesHeight := ui.NewSignal(float32(20))
+
+	capsuleRadius := ui.NewAnimated(composerCollapsedRadius, composerShapeSpringAnim)
+	controlOffsetAnim := ui.NewAnimated(0, composerShapeSpringAnim)
+	editorHeightAnim := ui.NewAnimated(composerMinHeight, composerShapeSpringAnim)
+	editorMarginLeftAnim := ui.NewAnimated(composerKindSpace, composerShapeSpringAnim)
+	editorMarginRightAnim := ui.NewAnimated(actionsWidth.Peek()+composerControlGap, composerShapeSpringAnim)
+	footerHeightAnim := ui.NewAnimated(0, composerShapeSpringAnim)
+	footerOpacityAnim := ui.NewAnimated(0, composerShapeSpringAnim)
 
 	var taPtr *ui.TextAreaElement
+	softWrapMinRunes := 0
 
 	// Compute pill TextRanges reactively from draft text.
 	rangesMemo := ui.NewMemoFunc(func() []ui.TextRange {
@@ -217,37 +256,94 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 		}
 	}, nil)
 
-	// Determine expanded multiline state based on newlines, attachments, or wrapped lines.
-	syncExpanded := func(wrappedHeight float32) {
+	applyLayout := func(animate bool) {
 		txt := a.draft.Peek()
 		hasImages := len(a.attachments.Peek()) > 0
-		isMulti := hasImages || strings.Contains(txt, "\n") || len([]rune(txt)) > 48
-		if !isMulti {
-			if expanded.Peek() {
-				// 6px hysteresis before collapsing back to single-line pill.
-				isMulti = wrappedHeight > 28
-			} else {
-				isMulti = wrappedHeight > 34
+		curExp := expanded.Peek()
+
+		// Total content height = wrapped lines height + 8px vertical padding (4px top + 4px bottom).
+		contentH := measuredLinesHeight.Peek() + 8
+		if txt == "" {
+			contentH = composerMinHeight
+		}
+		if nlCount := strings.Count(txt, "\n"); nlCount > 0 {
+			minForNewlines := float32(nlCount+1)*20 + 8
+			if contentH < minForNewlines {
+				contentH = minForNewlines
 			}
 		}
-		if expanded.Peek() != isMulti {
-			expanded.Set(isMulti)
-			target := composerSingleLineRadius
-			if isMulti {
-				target = composerMultilineRadius
+
+		var nextExp bool
+		if hasImages || strings.Contains(txt, "\n") {
+			nextExp = true
+			softWrapMinRunes = 0
+		} else if !curExp {
+			nextExp = composerShouldExpand(txt, contentH, false)
+			if nextExp {
+				runes := len([]rune(txt))
+				collapsedW := frameWidth.Peek() - 16 - composerKindSpace - (actionsWidth.Peek() + composerControlGap)
+				est := int(collapsedW / 8.5)
+				if est > 4 && est < runes {
+					softWrapMinRunes = est
+				} else {
+					softWrapMinRunes = runes
+				}
 			}
-			if c.disableAnimations.Peek() {
-				capsuleRadius.Jump(target)
+		} else {
+			if composerShouldExpand(txt, contentH, true) {
+				nextExp = true
+			} else if softWrapMinRunes > 0 && len([]rune(txt)) >= softWrapMinRunes-2 {
+				// Prevent narrow<->wide wrap oscillation while single-line text still exceeds collapsed width.
+				nextExp = true
 			} else {
-				capsuleRadius.Animate(target, composerCapsuleSpringAnim)
+				nextExp = false
+				softWrapMinRunes = 0
 			}
 		}
+
+		if curExp != nextExp {
+			expanded.Set(nextExp)
+		}
+
+		targetRadius := composerCollapsedRadius
+		targetEdH := composerMinHeight
+		targetCtrlY := float32(0)
+		targetML := composerKindSpace
+		targetMR := max(composerSendSpace, actionsWidth.Peek()+composerControlGap)
+		targetFooterH := float32(0)
+		targetFooterOp := float32(0)
+
+		if nextExp {
+			targetRadius = composerExpandedRadius
+			targetEdH = min(composerMaxHeight, max(composerMinHeight, contentH))
+			targetCtrlY = targetEdH + composerControlFooterOffset
+			targetML = 0
+			targetMR = 0
+			targetFooterH = composerFooterHeight
+			targetFooterOp = 1
+		}
+
+		useAnim := animate && !c.disableAnimations.Peek()
+		setAnim := func(av *ui.Animated, v float32) {
+			if useAnim {
+				av.Animate(v, composerShapeSpringAnim)
+			} else {
+				av.Jump(v)
+			}
+		}
+		setAnim(capsuleRadius, targetRadius)
+		setAnim(controlOffsetAnim, targetCtrlY)
+		setAnim(editorHeightAnim, targetEdH)
+		setAnim(editorMarginLeftAnim, targetML)
+		setAnim(editorMarginRightAnim, targetMR)
+		setAnim(footerHeightAnim, targetFooterH)
+		setAnim(footerOpacityAnim, targetFooterOp)
 	}
 
 	ui.Watch(func() int {
-		return len(a.draft.Get()) + len(a.attachments.Get())*100000
+		return len(a.draft.Get()) + len(a.attachments.Get())*100000 + strings.Count(a.draft.Get(), "\n")*1000
 	}, func(_, _ int) {
-		syncExpanded(0)
+		applyLayout(true)
 	})
 
 	insertMentionOption := func(opt composerMentionOption) {
@@ -390,302 +486,372 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 		a.sendPromptWithParent(text, "", imgIDs)
 	}
 
-	// Outer composer anchor container (strictly inside Sidebar bounds).
+	// Outer relative dock container (popovers live here as siblings ABOVE the clipped capsule).
 	ui.Box().
 		Label("Agent Chat Composer").
 		Style(
 			s.Position(s.Relative),
 			s.Width(s.Fill),
 			s.NoShrink(true),
-			s.Padding(6, 12, 12, 12),
 		).
 		Children(func() {
-			// Clamped opaque dark @ Fluid Hover Mention Menu anchored directly above the capsule.
+			// Clamped opaque dark @ Fluid Hover Mention Menu anchored 8px above the capsule.
 			ui.Show(a.mentionOpen.Get, func() {
-				c.renderAgentMentionPopover(insertMentionOption)
+				c.renderAgentMentionPopover(panelWidth, capsuleHeight, insertMentionOption)
 			})
 
-			// Clamped opaque dark AgentModelSelect popover anchored directly above the capsule.
+			// Clamped opaque dark AgentModelSelect 2-row popover anchored 8px above the capsule.
 			ui.Show(a.modelMenuOpen.Get, func() {
-				c.renderAgentModelSelectPopover(capsMemo)
+				c.renderAgentModelSelectPopover(capsMemo, panelWidth, capsuleHeight, modelPopoverView)
 			})
 
-			// VidBee Capsule Card (#282A30 surface, 28px↔20px adaptive spring radius).
-			ui.Column().
+			// VidBee Clipii Capsule (.dark .clipii-quick-capture):
+			// #282A30 surface, 44px single-line pill (radius 28) <-> expanded card (radius 20).
+			capsuleEl := ui.Column().
 				Label("Agent Composer Capsule").
 				Style(
 					s.Width(s.Fill),
-					s.Background(s.Hex("#282A30")),
+					s.MinHeight(44),
+					s.Background(s.RGB(40, 42, 48)),
 					s.BorderWidth(1),
-					s.Padding(8, 10, 8, 10),
-					s.Gap(6),
-					s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.28)}),
+					s.Overflow(s.Clip),
+					s.Shadow(
+						s.BoxShadow{Y: 2, Blur: 4, Color: s.RGBA(0, 0, 0, 0.06)},
+						s.BoxShadow{Y: 6, Blur: 16, Color: s.RGBA(0, 0, 0, 0.10)},
+					),
 					s.Dynamic(func() s.Attr {
-						rad := capsuleRadius.Get()
-						bc := s.RGBA(255, 255, 255, 0.12)
+						bc := s.RGBA(255, 255, 255, 0.15)
 						if focused.Get() {
-							bc = s.RGBA(255, 255, 255, 0.24)
+							bc = s.RGBA(255, 255, 255, 0.25)
 						}
 						return s.Of(
-							s.Radius(rad),
+							s.Radius(capsuleRadius.Get()),
 							s.BorderColor(bc),
 						)
 					}),
-				).
-				Children(func() {
-					// Vision image attachment chips strip (above textarea).
-					ui.Show(func() bool { return len(a.attachments.Get()) > 0 }, func() {
-						ui.Row().
-							Label("Composer Attachments Strip").
-							Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true), s.Padding(2, 2, 4, 2)).
-							Children(func() {
-								ui.Dynamic(func() {
-									atts := a.attachments.Get()
-									replyState := a.replyUIState(a.activeThreadID.Peek())
-									for _, att := range atts {
-										item := att
-										bmpSig := replyState.loadArtifactBitmap(item.FilePath)
-										ui.Box().
-											Label("Attachment " + item.Name).
-											Style(
-												s.Position(s.Relative),
-												s.Width(56),
-												s.Height(56),
-												s.Radius(10),
-												s.Background(s.Hex("#181A20")),
-												s.BorderWidth(1),
-												s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
-												s.Overflow(s.Clip),
-											).
-											Children(func() {
-												ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
-													ui.Image(func() ui.ImageSource { return bmpSig.Get() }).
-														Fit(ui.Cover).
-														Style(s.Width(56), s.Height(56))
-												}, func() {
-													ui.Box().Style(s.Width(56), s.Height(56), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-														ui.Icon(sbIcon("camera")).Style(s.Width(18), s.Height(18), s.TextColor(tk.textMuted))
-													})
-												})
-												ui.ButtonBase().
-													Label("Remove attachment " + item.Name).
-													Style(
-														s.Position(s.Absolute),
-														s.Top(3),
-														s.Right(3),
-														s.Width(18),
-														s.Height(18),
-														s.Radius(9),
-														s.Background(s.RGBA(0, 0, 0, 0.72)),
-														s.TextColor(s.RGB(255, 255, 255)),
-														s.Align(s.Center),
-														s.Justify(s.Center),
-														s.Cursor(s.CursorPointer),
-													).
-													OnClick(func() {
-														cur := a.attachments.Peek()
-														next := make([]harness.ImageAttachment, 0, len(cur))
-														for _, x := range cur {
-															if x.ID != item.ID {
-																next = append(next, x)
-															}
-														}
-														a.attachments.Set(next)
-													}).
-													Children(func() {
-														ui.Icon(sbIcon("x")).Style(s.Width(10), s.Height(10))
-													})
-											})
-									}
-								})
-							})
-					})
+				)
 
-					// TextArea editor with native TextRanges inline badges, IME guard, & atomic Backspace.
-					ta := ui.TextAreaBase(a.draft).
-						Placeholder(agentT("sidebar.agent.composerPlaceholder", "Ask anything, type @ for skills or video…")).
-						MaxLength(composerMaxLength).
-						Lines(1, 8).
-						TextRanges(rangesMemo).
-						OnChange(func() {
-							syncMentionFromCaret()
-						}).
-						OnTextKey(func(k ui.TextKey) bool {
-							// Strict CJK IME guard: NEVER intercept keys while composing!
-							if taPtr != nil && taPtr.Composing() {
-								return false
-							}
-
-							// When @ mention menu is open, consume navigation, selection, space, and Escape.
-							if a.mentionOpen.Peek() {
-								opts := a.filteredMentionOptions(a.mentionQuery.Peek())
-								switch k.Key {
-								case ui.KeyDown:
-									if len(opts) > 0 {
-										a.mentionIdx.Set((a.mentionIdx.Peek() + 1) % len(opts))
-									}
-									return true
-								case ui.KeyUp:
-									if len(opts) > 0 {
-										a.mentionIdx.Set((a.mentionIdx.Peek() - 1 + len(opts)) % len(opts))
-									}
-									return true
-								case ui.KeyEnter, ui.KeyTab:
-									if len(opts) > 0 {
-										idx := a.mentionIdx.Peek()
-										if idx < 0 || idx >= len(opts) {
-											idx = 0
-										}
-										insertMentionOption(opts[idx])
-									} else {
-										a.mentionOpen.Set(false)
-									}
-									return true
-								case ui.KeyEscape:
-									a.mentionOpen.Set(false)
-									return true
-								case ui.KeyLeft, ui.KeyRight, ui.KeySpace:
-									// Close on space, consume so root player shortcuts never fire.
-									if k.Key == ui.KeySpace {
-										a.mentionOpen.Set(false)
-									}
-									return true
-								}
-							}
-
-							// Atomic Backspace for inline $skill / @video pill badges.
-							if k.Key == ui.KeyBackspace && k.Mods == 0 && taPtr != nil {
-								selStart, selEnd := taPtr.TextSelection()
-								if selStart == selEnd && selStart > 0 {
-									_, badgeRuns := computeComposerTextRanges(a.draft.Peek())
-									for _, br := range badgeRuns {
-										if selStart == br.end || (selStart > br.start && selStart <= br.end) {
-											taPtr.ReplaceText(br.start, br.end, "")
-											return true
-										}
-									}
-								}
-							}
-
-							// Enter submits (when not composing and @ menu closed); Shift+Enter inserts newline.
-							if k.Key == ui.KeyEnter {
-								if k.Mods&ui.Shift != 0 {
-									if taPtr != nil {
-										selStart, selEnd := taPtr.TextSelection()
-										taPtr.ReplaceText(selStart, selEnd, "\n")
-									}
-									return true
-								}
-								if k.Mods == 0 {
-									submitDraft()
-									return true
-								}
-							}
-
-							// Clipboard image paste (Cmd/Ctrl+V) when model supports Vision.
-							if k.Key == ui.KeyV && (k.Mods == ui.Super || k.Mods == ui.Ctrl) && capsMemo.Peek().Vision {
-								if imgBytes := readClipboardImageBytes(ctx); len(imgBytes) > 0 {
-									attachImageBytes("pasted.png", imgBytes)
-									return true
-								}
-							}
-
-							return false
-						})
-					ta.Label(agentT("sidebar.agent.composerLabel", "Message Agent"))
-					ta.Style(
-						s.Width(s.Fill),
-						s.MinHeight(26),
-						s.MaxHeight(180),
-						s.Padding(3, 6),
-						s.FontSize(14),
-						s.LineHeight(1.45),
-						s.TextColor(tk.textPrimary),
-						s.Background(s.Transparent),
-					)
-					ta.OnFocus(func(in bool) {
-						focused.Set(in)
-					})
-					taPtr = ta
-
-					linesSig := ta.TrackLines()
-					ui.Watch(func() float32 {
-						return linesSig.Get().Height()
-					}, func(h, _ float32) {
-						syncExpanded(h)
-					})
-
-					// Bottom composer action bar: [+] Attach | [Model Select ▾] | [Context micro-pill] | [↑ Send / ■ Stop]
+			capsuleEl.Children(func() {
+				// Vision image attachments strip (ONLY rendered when attachments exist; forces expanded=true).
+				ui.Show(func() bool { return len(a.attachments.Get()) > 0 }, func() {
 					ui.Row().
-						Style(
-							s.Width(s.Fill),
-							s.Align(s.Center),
-							s.Gap(6),
-						).
+						Label("Composer Attachments Strip").
+						Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true), s.Padding(12, 12, 4, 12)).
 						Children(func() {
-							// + Vision Attachment button
-							ui.ButtonBase().
-								Label(agentT("sidebar.agent.attachImages", "Attach images")).
-								Tooltip(func() string {
-									if !capsMemo.Get().Vision {
-										return agentT("sidebar.agent.visionUnsupported", "Current model does not support images")
-									}
-									return agentT("sidebar.agent.attachImages", "Attach images")
-								}).
-								Disabled(func() bool {
-									return !capsMemo.Get().Vision || len(a.attachments.Get()) >= composerMaxImages
-								}).
-								Style(
-									s.Width(28),
-									s.Height(28),
-									s.Radius(14),
-									s.NoShrink(true),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Background(s.RGBA(255, 255, 255, 0.08)),
-									s.TextColor(tk.textPrimary),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
-									s.Disabled(s.Opacity(0.40)),
-								).
-								OnClick(pickImages).
-								Children(func() {
-									ui.Icon(sbIcon("plus")).Style(s.Width(14), s.Height(14))
-								})
+							ui.Dynamic(func() {
+								atts := a.attachments.Get()
+								replyState := a.replyUIState(a.activeThreadID.Peek())
+								for _, att := range atts {
+									item := att
+									bmpSig := replyState.loadArtifactBitmap(item.FilePath)
+									ui.Box().
+										Label("Attachment " + item.Name).
+										Style(
+											s.Position(s.Relative),
+											s.Width(64),
+											s.Height(64),
+											s.Radius(12),
+											s.Background(s.Hex("#181A20")),
+											s.BorderWidth(1),
+											s.BorderColor(s.RGBA(255, 255, 255, 0.12)),
+											s.Overflow(s.Clip),
+										).
+										Children(func() {
+											ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
+												ui.Image(func() ui.ImageSource { return bmpSig.Get() }).
+													Fit(ui.Cover).
+													Style(s.Width(64), s.Height(64))
+											}, func() {
+												ui.Box().Style(s.Width(64), s.Height(64), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+													ui.Icon(sbIcon("camera")).Style(s.Width(20), s.Height(20), s.TextColor(tk.textMuted))
+												})
+											})
+											ui.ButtonBase().
+												Label("Remove attachment " + item.Name).
+												Style(
+													s.Position(s.Absolute),
+													s.Top(2),
+													s.Right(2),
+													s.Width(20),
+													s.Height(20),
+													s.Radius(10),
+													s.Background(s.RGBA(24, 24, 27, 0.90)),
+													s.TextColor(s.RGB(255, 255, 255)),
+													s.Align(s.Center),
+													s.Justify(s.Center),
+													s.Cursor(s.CursorPointer),
+													s.Hover(s.Background(s.Hex("#18181B"))),
+												).
+												OnClick(func() {
+													cur := a.attachments.Peek()
+													next := make([]harness.ImageAttachment, 0, len(cur))
+													for _, x := range cur {
+														if x.ID != item.ID {
+															next = append(next, x)
+														}
+													}
+													a.attachments.Set(next)
+												}).
+												Children(func() {
+													ui.Icon(sbIcon("x")).Style(s.Width(12), s.Height(12))
+												})
+										})
+								}
+							})
+						})
+				})
 
-							// AgentModelSelect pill button
+				// Inner relative control wrapper: Editor Frame + Animated Footer Spacer + floating + & Right Actions.
+				ui.Column().
+					Style(s.Position(s.Relative), s.Width(s.Fill)).
+					Children(func() {
+						// Editor Frame (p-2 = 8px padding).
+						frameEl := ui.Box().
+							Style(s.Width(s.Fill), s.Padding(8))
+
+						frameEl.Children(func() {
+							ui.Box().
+								Style(
+									s.Width(s.Fill),
+									s.Overflow(s.Clip),
+									s.Dynamic(func() s.Attr {
+										return s.Of(
+											s.Height(editorHeightAnim.Get()),
+											s.Margin(0, editorMarginRightAnim.Get(), 0, editorMarginLeftAnim.Get()),
+										)
+									}),
+								).
+								Children(func() {
+									ta := ui.TextAreaBase(a.draft).
+										Placeholder(agentT("sidebar.agent.composerPlaceholder", "Ask anything, type @ for skills or video…")).
+										MaxLength(composerMaxLength).
+										Lines(1, 16).
+										TextRanges(rangesMemo).
+										OnChange(func() {
+											syncMentionFromCaret()
+										}).
+										OnTextKey(func(k ui.TextKey) bool {
+											// Strict CJK IME guard: NEVER intercept keys while composing!
+											if taPtr != nil && taPtr.Composing() {
+												return false
+											}
+
+											// When @ mention menu is open, consume navigation, selection, space, and Escape.
+											if a.mentionOpen.Peek() {
+												opts := a.filteredMentionOptions(a.mentionQuery.Peek())
+												switch k.Key {
+												case ui.KeyDown:
+													if len(opts) > 0 {
+														a.mentionIdx.Set((a.mentionIdx.Peek() + 1) % len(opts))
+													}
+													return true
+												case ui.KeyUp:
+													if len(opts) > 0 {
+														a.mentionIdx.Set((a.mentionIdx.Peek() - 1 + len(opts)) % len(opts))
+													}
+													return true
+												case ui.KeyEnter, ui.KeyTab:
+													if len(opts) > 0 {
+														idx := a.mentionIdx.Peek()
+														if idx < 0 || idx >= len(opts) {
+															idx = 0
+														}
+														insertMentionOption(opts[idx])
+													} else {
+														a.mentionOpen.Set(false)
+													}
+													return true
+												case ui.KeyEscape:
+													a.mentionOpen.Set(false)
+													return true
+												case ui.KeyLeft, ui.KeyRight, ui.KeySpace:
+													if k.Key == ui.KeySpace {
+														a.mentionOpen.Set(false)
+													}
+													return true
+												}
+											}
+
+											// Atomic Backspace for inline $skill / @video pill badges.
+											if k.Key == ui.KeyBackspace && k.Mods == 0 && taPtr != nil {
+												selStart, selEnd := taPtr.TextSelection()
+												if selStart == selEnd && selStart > 0 {
+													_, badgeRuns := computeComposerTextRanges(a.draft.Peek())
+													for _, br := range badgeRuns {
+														if selStart == br.end || (selStart > br.start && selStart <= br.end) {
+															taPtr.ReplaceText(br.start, br.end, "")
+															return true
+														}
+													}
+												}
+											}
+
+											// Enter submits (when not composing and @ menu closed); Shift+Enter inserts newline.
+											if k.Key == ui.KeyEnter {
+												if k.Mods&ui.Shift != 0 {
+													if taPtr != nil {
+														selStart, selEnd := taPtr.TextSelection()
+														taPtr.ReplaceText(selStart, selEnd, "\n")
+													}
+													return true
+												}
+												if k.Mods == 0 {
+													submitDraft()
+													return true
+												}
+											}
+
+											// Clipboard image paste (Cmd/Ctrl+V) when model supports Vision.
+											if k.Key == ui.KeyV && (k.Mods == ui.Super || k.Mods == ui.Ctrl) && capsMemo.Peek().Vision {
+												if imgBytes := readClipboardImageBytes(ctx); len(imgBytes) > 0 {
+													attachImageBytes("pasted.png", imgBytes)
+													return true
+												}
+											}
+
+											return false
+										})
+									ta.Label(agentT("sidebar.agent.composerLabel", "Message Agent"))
+									ta.Style(
+										s.Width(s.Fill),
+										s.Height(s.Fill),
+										s.MinHeight(composerMinHeight),
+										s.MaxHeight(composerMaxHeight),
+										s.Padding(4, 8),
+										s.FontSize(14),
+										s.LineHeight(1.43),
+										s.TextColor(tk.textPrimary),
+										s.Background(s.Transparent),
+									)
+									ta.OnFocus(func(in bool) {
+										focused.Set(in)
+									})
+									taPtr = ta
+
+									linesSig := ta.TrackLines()
+									ui.Watch(func() float32 {
+										return linesSig.Get().Height()
+									}, func(h, _ float32) {
+										if h <= 0 {
+											h = 20
+										}
+										if h != measuredLinesHeight.Peek() {
+											measuredLinesHeight.Set(h)
+											applyLayout(true)
+										}
+									})
+								})
+						})
+
+						frameSize := frameEl.Size()
+						ui.Watch(frameSize.Get, func(sz, prev ui.Size) {
+							if sz.Width > 0 && sz.Width != frameWidth.Peek() {
+								frameWidth.Set(sz.Width)
+								if sz.Width > prev.Width+8 {
+									softWrapMinRunes = 0
+								}
+								applyLayout(false)
+							}
+						})
+
+						// Animated Footer Spacer (0 collapsed <-> 36px expanded).
+						ui.Box().
+							PassThrough(true).
+							Style(
+								s.Width(s.Fill),
+								s.Overflow(s.Clip),
+								s.Dynamic(func() s.Attr {
+									return s.Of(
+										s.Height(footerHeightAnim.Get()),
+										s.Opacity(footerOpacityAnim.Get()),
+									)
+								}),
+							)
+
+						// Left + Attach button (28x28 circular, glides from top-left row down into footer).
+						ui.Box().
+							Style(
+								s.Position(s.Absolute),
+								s.Top(8),
+								s.Left(8),
+								ui.LivePose(ui.AnimatedPose{Y: controlOffsetAnim}),
+							).
+							Children(func() {
+								ui.ButtonBase().
+									Label(agentT("sidebar.agent.attachImages", "Attach images")).
+									Tooltip(func() string {
+										if !capsMemo.Get().Vision {
+											return agentT("sidebar.agent.visionUnsupported", "Current model does not support images")
+										}
+										return agentT("sidebar.agent.attachImages", "Attach images")
+									}).
+									Disabled(func() bool {
+										return !capsMemo.Get().Vision || len(a.attachments.Get()) >= composerMaxImages
+									}).
+									Style(
+										s.Width(28),
+										s.Height(28),
+										s.Radius(999),
+										s.NoShrink(true),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Background(s.RGBA(255, 255, 255, 0.08)),
+										s.TextColor(s.RGBA(255, 255, 255, 0.80)),
+										s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14)), s.TextColor(s.RGB(255, 255, 255))),
+										s.Disabled(s.Opacity(0.40)),
+									).
+									OnClick(pickImages).
+									Children(func() {
+										ui.Icon(sbIcon("plus")).Style(s.Width(16), s.Height(16))
+									})
+							})
+
+						// Right Actions cluster: [Model ▾] [↑ / ■] (glides from top-right row down into footer).
+						actionsEl := ui.Row().
+							Style(
+								s.Position(s.Absolute),
+								s.Top(8),
+								s.Right(8),
+								s.Gap(8),
+								s.Align(s.Center),
+								ui.LivePose(ui.AnimatedPose{Y: controlOffsetAnim}),
+							)
+
+						actionsEl.Children(func() {
+							// AgentModelSelect ghost trigger (.clipii-capture-menu)
 							ui.ButtonBase().
 								Label("Agent Model Selector").
 								Tooltip(agentT("sidebar.agent.model.selectTooltip", "Select model & reasoning")).
 								Style(
 									s.Height(28),
-									s.MaxWidth(210),
-									s.Padding(0, 10),
-									s.Radius(14),
-									s.Gap(5),
+									s.Padding(0, 8, 0, 10),
+									s.Radius(999),
+									s.Gap(4),
 									s.Align(s.Center),
 									s.Cursor(s.CursorPointer),
 									s.Dynamic(func() s.Attr {
 										if a.modelMenuOpen.Get() {
 											return s.Of(
-												s.Background(s.RGBA(255, 255, 255, 0.12)),
-												s.TextColor(tk.textPrimary),
+												s.Background(s.RGBA(255, 255, 255, 0.08)),
+												s.TextColor(s.RGBA(255, 255, 255, 0.90)),
 											)
 										}
 										return s.Of(
 											s.Background(s.Transparent),
-											s.TextColor(tk.textSecondary),
-											s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.textPrimary)),
+											s.TextColor(s.RGBA(255, 255, 255, 0.70)),
+											s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(s.RGBA(255, 255, 255, 0.90))),
 										)
 									}),
 								).
 								OnClick(func() {
 									opening := !a.modelMenuOpen.Peek()
 									a.mentionOpen.Set(false)
-									a.modelMenuOpen.Set(opening)
 									if opening {
+										modelPopoverView.Set("root")
 										a.modelSearch.Set("")
 									}
+									a.modelMenuOpen.Set(opening)
 								}).
 								Children(func() {
 									ui.Text(func() string {
@@ -693,52 +859,21 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 										_ = a.selectedModelRef.Get()
 										return a.activeModelButtonLabel()
 									}).Style(
-										s.FontSize(12.5),
-										s.FontWeight(s.Medium),
+										s.FontSize(13),
 										s.SingleLine(true),
 										s.MaxLines(1),
 										s.Ellipsis("…"),
+										s.Dynamic(func() s.Attr {
+											if expanded.Get() {
+												return s.MaxWidth(220)
+											}
+											return s.MaxWidth(140)
+										}),
 									)
 									ui.Icon(sbIcon("chevron-down")).Style(s.Width(12), s.Height(12), s.NoShrink(true))
 								})
 
-							// Spacer + Context Status Micro-Pill
-							ui.Box().Style(s.Grow(1), s.MinWidth(0))
-							ui.Show(func() bool { return a.contextStatus.Get() != nil }, func() {
-								ui.Box().
-									Label("Context Status Pill").
-									Style(
-										s.Height(22),
-										s.Padding(0, 7),
-										s.Radius(999),
-										s.Background(s.RGBA(255, 255, 255, 0.06)),
-										s.BorderWidth(1),
-										s.BorderColor(tk.hairline),
-										s.Align(s.Center),
-										s.Justify(s.Center),
-										s.NoShrink(true),
-									).
-									Children(func() {
-										ui.Text(func() string {
-											cs := a.contextStatus.Get()
-											if cs == nil {
-												return ""
-											}
-											txt := fmt.Sprintf("%s/%s", formatCompactTokens(cs.EstimatedTokens), formatCompactTokens(cs.ContextWindow))
-											if cs.Compacted {
-												txt += " · " + agentT("sidebar.agent.compactedShort", "Compacted")
-											}
-											return txt
-										}).Style(
-											s.FontSize(10.5),
-											s.FontFeatures("tnum"),
-											s.TextColor(tk.textMuted),
-											s.NoWrap(true),
-										)
-									})
-							})
-
-							// Circular Send (↑) / Stop (■) button
+							// Circular 28x28 Submit / Stop button (.clipii-capture-submit): solid white #FAFAFA + dark #111113 icon.
 							ui.ButtonBase().
 								Label(func() string {
 									if a.streamActive.Get() {
@@ -755,26 +890,16 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 								Style(
 									s.Width(28),
 									s.Height(28),
-									s.Radius(14),
+									s.Radius(999),
 									s.NoShrink(true),
 									s.Align(s.Center),
 									s.Justify(s.Center),
+									s.Background(s.Hex("#FAFAFA")),
+									s.TextColor(s.Hex("#111113")),
 									s.Cursor(s.CursorPointer),
 									ui.Animate(controlPressTransition),
-									s.Pressed(s.Scale(0.94)),
-									s.Disabled(s.Opacity(0.45)),
-									s.Dynamic(func() s.Attr {
-										if a.streamActive.Get() {
-											return s.Of(
-												s.Background(s.RGBA(239, 68, 68, 0.85)),
-												s.TextColor(s.RGB(255, 255, 255)),
-											)
-										}
-										return s.Of(
-											s.Background(tk.accent),
-											s.TextColor(tk.accentText),
-										)
-									}),
+									s.Pressed(s.Scale(0.95)),
+									s.Disabled(s.Opacity(0.50)),
 								).
 								OnClick(func() {
 									if a.streamActive.Peek() {
@@ -789,35 +914,80 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 											return sbIcon("stop")
 										}
 										return sbIcon("arrow-up")
-									}).Style(s.Width(14), s.Height(14))
+									}).Style(s.Dynamic(func() s.Attr {
+										if a.streamActive.Get() {
+											return s.Of(s.Width(12), s.Height(12))
+										}
+										return s.Of(s.Width(16), s.Height(16))
+									}))
 								})
 						})
-				})
+
+						actionsSize := actionsEl.Size()
+						ui.Watch(actionsSize.Get, func(sz, _ ui.Size) {
+							if sz.Width > 0 && sz.Width != actionsWidth.Peek() {
+								actionsWidth.Set(sz.Width)
+								applyLayout(false)
+							}
+						})
+					})
+			})
+
+			capsuleSize := capsuleEl.Size()
+			ui.Watch(capsuleSize.Get, func(sz, _ ui.Size) {
+				if sz.Height > 0 && sz.Height != capsuleHeight.Peek() {
+					capsuleHeight.Set(sz.Height)
+				}
+			})
 		})
 }
 
-// renderAgentMentionPopover renders the @ Fluid Hover mention menu strictly
-// clamped within [0, sidebarWidth] right above the composer capsule.
-func (c *Controller) renderAgentMentionPopover(onSelect func(composerMentionOption)) {
+// renderAgentMentionPopover renders VidBee's @ mention menu with an animated
+// FluidHoverHighlight sliding pill strictly inside Sidebar bounds above the capsule.
+func (c *Controller) renderAgentMentionPopover(
+	panelWidth ui.Reader[float32],
+	capsuleHeight ui.Reader[float32],
+	onSelect func(composerMentionOption),
+) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
 
-	ui.Column().
+	initIdx := a.mentionIdx.Peek()
+	if initIdx < 0 {
+		initIdx = 0
+	}
+	highlightY := ui.NewAnimated(float32(initIdx)*mentionRowHeight, mentionFluidHoverAnim)
+	ui.Watch(a.mentionIdx.Get, func(idx, _ int) {
+		if idx < 0 {
+			idx = 0
+		}
+		target := float32(idx) * mentionRowHeight
+		if c.disableAnimations.Peek() {
+			highlightY.Jump(target)
+		} else {
+			highlightY.Animate(target, mentionFluidHoverAnim)
+		}
+	})
+
+	ui.Box().
 		Label("Agent Mention Menu").
 		Style(
 			s.Position(s.Absolute),
-			s.Left(12),
-			s.Right(12),
-			s.Bottom(96),
-			s.MaxHeight(260),
+			s.Left(0),
 			s.Padding(6),
-			s.Radius(10),
-			s.Background(s.Hex("#141519")),
+			s.Radius(12),
+			s.Background(s.Hex("#18181B")),
 			s.BorderWidth(1),
-			s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+			s.BorderColor(s.RGBA(255, 255, 255, 0.12)),
 			s.Shadow(s.BoxShadow{Y: -6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.55)}),
-			s.Gap(2),
-			s.Overflow(s.Scroll),
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				maxW := max(float32(220), panelWidth.Get()-24)
+				return s.Of(
+					s.Bottom(capsuleHeight.Get()+8),
+					s.Width(min(float32(384), maxW)),
+				)
+			}),
 		).
 		OnKey(func(ev ui.KeyEvent) bool {
 			opts := a.filteredMentionOptions(a.mentionQuery.Peek())
@@ -850,68 +1020,97 @@ func (c *Controller) renderAgentMentionPopover(onSelect func(composerMentionOpti
 			return false
 		}).
 		Children(func() {
-			ui.Dynamic(func() {
-				opts := a.filteredMentionOptions(a.mentionQuery.Get())
-				activeIdx := a.mentionIdx.Get()
-				for i, opt := range opts {
-					idx := i
-					item := opt
-					ui.ButtonBase().
-						Label("Mention " + item.Label).
-						Style(
-							s.Width(s.Fill),
-							s.Padding(7, 8),
-							s.Radius(6),
-							s.Gap(8),
-							s.Align(s.Center),
-							s.Cursor(s.CursorPointer),
-							ui.Animate(rowHoverTransition),
-							s.Dynamic(func() s.Attr {
-								if a.mentionIdx.Get() == idx {
-									return s.Of(
-										s.Background(s.RGBA(255, 255, 255, 0.10)),
-										s.TextColor(tk.textPrimary),
-									)
-								}
-								return s.Of(
-									s.Background(s.Transparent),
-									s.TextColor(tk.textSecondary),
-									s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.textPrimary)),
-								)
-							}),
-						).
-						OnHover(func(in bool) {
-							if in && a.mentionIdx.Peek() != idx {
-								a.mentionIdx.Set(idx)
-							}
-						}).
-						OnClick(func() {
-							onSelect(item)
-						}).
-						Children(func() {
-							ui.Icon(sbIcon(item.Icon)).Style(s.Width(14), s.Height(14), s.TextColor(tk.accent), s.NoShrink(true))
-							ui.Text(item.Label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(tk.textPrimary), s.NoShrink(true))
-							ui.Text(item.Description).Style(
-								s.Grow(1),
-								s.MinWidth(0),
-								s.FontSize(11.5),
-								s.TextColor(tk.textMuted),
-								s.MaxLines(1),
-								s.Ellipsis("…"),
+			ui.Box().
+				Style(
+					s.Position(s.Relative),
+					s.Width(s.Fill),
+					s.MaxHeight(260),
+					s.Overflow(s.Scroll),
+				).
+				Children(func() {
+					ui.Dynamic(func() {
+						opts := a.filteredMentionOptions(a.mentionQuery.Get())
+						if len(opts) == 0 {
+							ui.Text(agentT("sidebar.agent.model.noModels", "No matches")).Style(
+								s.Padding(12, 10),
+								s.FontSize(14),
+								s.TextColor(tk.textSecondary),
 							)
-							if activeIdx == idx {
-								ui.Box().Style(s.Width(4), s.Height(4), s.Radius(2), s.Background(tk.accent), s.NoShrink(true))
-							}
-						})
-				}
-			})
+							return
+						}
+
+						ui.Box().
+							Style(s.Position(s.Relative), s.Width(s.Fill)).
+							Children(func() {
+								// FluidHoverHighlight sliding pill behind the active/hovered row.
+								ui.Box().
+									Label("Mention Fluid Highlight").
+									PassThrough(true).
+									Style(
+										s.Position(s.Absolute),
+										s.Left(0),
+										s.Right(0),
+										s.Top(0),
+										s.Height(mentionRowHeight),
+										s.Radius(8),
+										s.Background(s.RGBA(255, 255, 255, 0.08)),
+										ui.LivePose(ui.AnimatedPose{Y: highlightY}),
+									)
+
+								ui.Column().Style(s.Width(s.Fill)).Children(func() {
+									for i, opt := range opts {
+										idx := i
+										item := opt
+										ui.ButtonBase().
+											Label("Mention " + item.Label).
+											Style(
+												s.Width(s.Fill),
+												s.Height(mentionRowHeight),
+												s.Padding(6, 8),
+												s.Radius(8),
+												s.Gap(8),
+												s.Align(s.Center),
+												s.Background(s.Transparent),
+												s.TextColor(tk.textPrimary),
+												s.Cursor(s.CursorPointer),
+											).
+											OnHover(func(in bool) {
+												if in && a.mentionIdx.Peek() != idx {
+													a.mentionIdx.Set(idx)
+												}
+											}).
+											OnClick(func() {
+												onSelect(item)
+											}).
+											Children(func() {
+												ui.Icon(sbIcon(item.Icon)).Style(s.Width(16), s.Height(16), s.TextColor(tk.textSecondary), s.NoShrink(true))
+												ui.Text(item.Label).Style(
+													s.Grow(1),
+													s.MinWidth(0),
+													s.FontSize(14),
+													s.TextColor(tk.textPrimary),
+													s.SingleLine(true),
+													s.MaxLines(1),
+													s.Ellipsis("…"),
+												)
+											})
+									}
+								})
+							})
+					})
+				})
 		})
 }
 
-// renderAgentModelSelectPopover renders the inline AgentModelSelect popover
-// strictly clamped within [0, sidebarWidth] (NO leftward submenu popout over HDR underlay!).
-func (c *Controller) renderAgentModelSelectPopover(capsMemo ui.Reader[harness.ModelCapabilities]) {
-	tk := cinemaSidebarTokens
+// renderAgentModelSelectPopover renders VidBee's compact 2-row AgentModelSelect
+// popover ("Model >" & "Reasoning effort >") that transitions cleanly in place
+// to the searchable CommandMenu or reasoning level list — strictly inside Sidebar bounds.
+func (c *Controller) renderAgentModelSelectPopover(
+	capsMemo ui.Reader[harness.ModelCapabilities],
+	panelWidth ui.Reader[float32],
+	capsuleHeight ui.Reader[float32],
+	popoverView *ui.Signal[string],
+) {
 	a := c.agentShell
 
 	ui.Column().
@@ -919,22 +1118,28 @@ func (c *Controller) renderAgentModelSelectPopover(capsMemo ui.Reader[harness.Mo
 		Focusable().
 		Style(
 			s.Position(s.Absolute),
-			s.Left(12),
-			s.Right(12),
-			s.Bottom(96),
-			s.MaxHeight(360),
-			s.Padding(10),
-			s.Radius(12),
-			s.Background(s.Hex("#141519")),
+			s.Right(0),
+			s.Radius(8),
+			s.Background(s.Hex("#18181B")),
 			s.BorderWidth(1),
 			s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
-			s.Shadow(s.BoxShadow{Y: -8, Blur: 28, Color: s.RGBA(0, 0, 0, 0.60)}),
-			s.Gap(8),
-			s.Overflow(s.Scroll),
+			s.Shadow(s.BoxShadow{Y: -6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.55)}),
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				maxW := max(float32(220), panelWidth.Get()-24)
+				return s.Of(
+					s.Bottom(capsuleHeight.Get()+8),
+					s.Width(min(float32(288), maxW)),
+				)
+			}),
 		).
 		OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
 			case ui.KeyEscape:
+				if popoverView.Peek() != "root" {
+					popoverView.Set("root")
+					return true
+				}
 				a.modelMenuOpen.Set(false)
 				return true
 			case ui.KeySpace, ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
@@ -943,84 +1148,200 @@ func (c *Controller) renderAgentModelSelectPopover(capsMemo ui.Reader[harness.Mo
 			return false
 		}).
 		Children(func() {
-			// Search filter input.
-			renderSearchInputStyled(
-				a.modelSearch,
-				agentT("sidebar.agent.model.searchPlaceholder", "Filter models…"),
-				agentT("sidebar.agent.model.searchLabel", "Filter models"),
-				compactSidebarSearchStyle(),
-				9, 13, 6,
-				nil,
-			)
-
-			// Stacked sections: (a) Local Coding CLIs, (b) BYOK Providers.
 			ui.Dynamic(func() {
-				_ = a.providersRev.Get()
-				q := strings.ToLower(strings.TrimSpace(a.modelSearch.Get()))
-				activeRef := a.selectedModelRef.Get()
-
-				a.mu.RLock()
-				providers := slices.Clone(a.providers)
-				clis := slices.Clone(a.discoveredCLIs)
-				a.mu.RUnlock()
-
-				var cliProviders []harness.ProviderConfig
-				var byokProviders []harness.ProviderConfig
-				for _, p := range providers {
-					if !p.Enabled {
-						continue
-					}
-					if q != "" &&
-						!strings.Contains(strings.ToLower(p.Name), q) &&
-						!strings.Contains(strings.ToLower(p.ModelID), q) &&
-						!strings.Contains(strings.ToLower(p.PresetID), q) {
-						continue
-					}
-					if p.Kind == harness.ProviderACPCLI {
-						cliProviders = append(cliProviders, p)
-					} else {
-						byokProviders = append(byokProviders, p)
-					}
+				switch popoverView.Get() {
+				case "models":
+					c.renderAgentModelCommandMenu(popoverView)
+				case "thinking":
+					c.renderAgentThinkingSubmenu(capsMemo, popoverView)
+				default:
+					c.renderAgentModelRootMenu(capsMemo, popoverView)
 				}
+			})
+		})
+}
 
-				// Section (a): Local Coding CLIs (Auto)
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(2, 4)).Children(func() {
-					ui.Text(agentT("sidebar.agent.model.localCLIs", "Local Coding CLIs (Auto)")).Style(
-						s.FontSize(11),
-						s.FontWeight(s.Semibold),
-						s.TextColor(tk.textMuted),
+func (c *Controller) renderAgentModelRootMenu(
+	capsMemo ui.Reader[harness.ModelCapabilities],
+	popoverView *ui.Signal[string],
+) {
+	tk := cinemaSidebarTokens
+	a := c.agentShell
+
+	ui.Column().
+		Style(s.Width(s.Fill), s.Padding(6), s.Gap(2)).
+		Children(func() {
+			// Row 1: Model  [icon] <selectedLabel> >
+			ui.ButtonBase().
+				Label(agentT("sidebar.agent.model.label", "Model")).
+				Style(
+					s.Width(s.Fill),
+					s.Padding(8, 10),
+					s.Radius(6),
+					s.Gap(12),
+					s.Align(s.Center),
+					s.Background(s.Transparent),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
+				).
+				OnClick(func() {
+					a.modelSearch.Set("")
+					popoverView.Set("models")
+				}).
+				Children(func() {
+					ui.Text(agentT("sidebar.agent.model.label", "Model")).Style(
+						s.NoShrink(true),
+						s.FontSize(14),
+						s.FontWeight(s.Medium),
+						s.TextColor(tk.textPrimary),
 					)
-					ui.ButtonBase().
-						Label(agentT("sidebar.agent.scanCLIs", "Scan Local CLIs")).
-						Style(
-							s.Padding(2, 6),
-							s.Radius(5),
-							s.Background(s.Transparent),
-							s.TextColor(tk.accent),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(tk.hoverBg)),
-						).
-						OnClick(func() { a.scanLocalCLIs() }).
+					ui.Row().
+						Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(6)).
 						Children(func() {
+							iconName := "cpu"
+							if p, ok := a.activeProviderConfig(); ok && p.Kind == harness.ProviderACPCLI {
+								iconName = "terminal"
+							}
+							ui.Icon(sbIcon(iconName)).Style(s.Width(16), s.Height(16), s.TextColor(tk.textSecondary), s.NoShrink(true))
 							ui.Text(func() string {
-								if a.scanningCLIs.Get() {
-									return agentT("sidebar.agent.scanningCLIs", "Scanning…")
-								}
-								return agentT("sidebar.agent.refresh", "Refresh")
-							}).Style(s.FontSize(11))
+								_ = a.providersRev.Get()
+								_ = a.selectedModelRef.Get()
+								return a.activeModelButtonLabel()
+							}).Style(
+								s.MinWidth(0),
+								s.FontSize(14),
+								s.TextColor(tk.textSecondary),
+								s.SingleLine(true),
+								s.MaxLines(1),
+								s.Ellipsis("…"),
+							)
+							ui.Icon(sbIcon("chevron-right")).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary), s.NoShrink(true))
 						})
 				})
 
-				if len(cliProviders) == 0 && len(clis) == 0 {
-					ui.Text(agentT("sidebar.agent.model.noCLIs", "No local CLIs enabled yet")).Style(
-						s.Padding(2, 6),
-						s.FontSize(12),
-						s.TextColor(tk.textMuted),
-					)
-				} else {
-					for _, p := range cliProviders {
-						c.renderModelSelectRow(p, activeRef)
+			// Row 2 (when >1 reasoning level): Reasoning effort  <Level> >
+			levels := normalizeThinkingLevels(capsMemo.Get())
+			if len(levels) > 1 {
+				ui.ButtonBase().
+					Label(agentT("sidebar.agent.model.reasoningEffort", "Reasoning effort")).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Radius(6),
+						s.Gap(12),
+						s.Align(s.Center),
+						s.Background(s.Transparent),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
+					).
+					OnClick(func() {
+						popoverView.Set("thinking")
+					}).
+					Children(func() {
+						ui.Text(agentT("sidebar.agent.model.reasoningEffort", "Reasoning effort")).Style(
+							s.NoShrink(true),
+							s.FontSize(14),
+							s.FontWeight(s.Medium),
+							s.TextColor(tk.textPrimary),
+						)
+						ui.Row().
+							Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(6)).
+							Children(func() {
+								ui.Text(func() string {
+									return thinkingLevelLabel(a.selectedThinking.Get())
+								}).Style(
+									s.FontSize(14),
+									s.TextColor(tk.textSecondary),
+									s.SingleLine(true),
+								)
+								ui.Icon(sbIcon("chevron-right")).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary), s.NoShrink(true))
+							})
+					})
+			}
+		})
+}
+
+func (c *Controller) renderAgentModelCommandMenu(popoverView *ui.Signal[string]) {
+	tk := cinemaSidebarTokens
+	a := c.agentShell
+
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		// Top row: Back chevron + search input (Height 36) with bottom hairline border.
+		ui.Row().
+			Style(
+				s.Width(s.Fill),
+				s.Height(36),
+				s.Padding(0, 8),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(tk.hairline),
+			).
+			Children(func() {
+				ui.ButtonBase().
+					Label("Back").
+					Style(
+						s.Width(24),
+						s.Height(24),
+						s.Radius(5),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(s.Transparent),
+						s.TextColor(tk.textSecondary),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+					).
+					OnClick(func() {
+						popoverView.Set("root")
+					}).
+					Children(func() {
+						ui.Icon(sbIcon("chevron-left")).Style(s.Width(14), s.Height(14))
+					})
+
+				inp := ui.TextInput(a.modelSearch).
+					Placeholder(agentT("sidebar.agent.model.searchPlaceholder", "Search models…"))
+				inp.Label(agentT("sidebar.agent.model.searchLabel", "Search models"))
+				inp.Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Height(28),
+					s.Padding(0, 4),
+					s.Background(s.Transparent),
+					s.BorderWidth(0),
+					s.FontSize(13),
+					s.TextColor(tk.textPrimary),
+				)
+			})
+
+		// Scrollable max-h-[280px] list of clean 36px-tall model rows (Local Coding CLIs + BYOK).
+		ui.ScrollView().
+			Style(s.Width(s.Fill), s.MaxHeight(280), s.Padding(4)).
+			Children(func() {
+				ui.Dynamic(func() {
+					_ = a.providersRev.Get()
+					q := strings.ToLower(strings.TrimSpace(a.modelSearch.Get()))
+					activeRef := a.selectedModelRef.Get()
+
+					a.mu.RLock()
+					providers := slices.Clone(a.providers)
+					clis := slices.Clone(a.discoveredCLIs)
+					a.mu.RUnlock()
+
+					var matchedProviders []harness.ProviderConfig
+					for _, p := range providers {
+						if !p.Enabled {
+							continue
+						}
+						if q != "" &&
+							!strings.Contains(strings.ToLower(p.Name), q) &&
+							!strings.Contains(strings.ToLower(p.ModelID), q) &&
+							!strings.Contains(strings.ToLower(p.PresetID), q) {
+							continue
+						}
+						matchedProviders = append(matchedProviders, p)
 					}
+
+					var extraCLIs []acpcli.CLI
 					for _, cli := range clis {
 						if cli.Path == "" {
 							continue
@@ -1028,105 +1349,39 @@ func (c *Controller) renderAgentModelSelectPopover(capsMemo ui.Reader[harness.Mo
 						if q != "" && !strings.Contains(strings.ToLower(cli.Name), q) && !strings.Contains(strings.ToLower(cli.ID), q) {
 							continue
 						}
-						alreadyListed := slices.ContainsFunc(cliProviders, func(p harness.ProviderConfig) bool {
+						alreadyListed := slices.ContainsFunc(matchedProviders, func(p harness.ProviderConfig) bool {
 							return p.PresetID == cli.ID || p.ID == cli.ID
 						})
-						if alreadyListed {
-							continue
+						if !alreadyListed {
+							extraCLIs = append(extraCLIs, cli)
 						}
-						c.renderDiscoveredCLIRow(cli)
 					}
-				}
 
-				// Section (b): BYOK Providers
-				ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(tk.hairline), s.Margin(2, 0))
-				ui.Text(agentT("sidebar.agent.model.byokProviders", "BYOK Providers")).Style(
-					s.Padding(2, 4),
-					s.FontSize(11),
-					s.FontWeight(s.Semibold),
-					s.TextColor(tk.textMuted),
-				)
-				if len(byokProviders) == 0 {
-					ui.Text(agentT("sidebar.agent.model.noProviders", "No BYOK providers configured")).Style(
-						s.Padding(2, 6),
-						s.FontSize(12),
-						s.TextColor(tk.textMuted),
-					)
-				} else {
-					for _, p := range byokProviders {
-						c.renderModelSelectRow(p, activeRef)
-					}
-				}
-			})
-
-			// Section (c): Inline Thinking / Reasoning Effort segmented pill
-			ui.Dynamic(func() {
-				caps := capsMemo.Get()
-				levels := normalizeThinkingLevels(caps)
-				if len(levels) == 0 {
-					return
-				}
-				ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(tk.hairline))
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.Text(agentT("sidebar.agent.model.reasoningEffort", "Reasoning Effort")).Style(
-						s.Padding(0, 4),
-						s.FontSize(11),
-						s.FontWeight(s.Semibold),
-						s.TextColor(tk.textMuted),
-					)
-					ui.Row().
-						Style(
+					if len(matchedProviders) == 0 && len(extraCLIs) == 0 {
+						ui.Text(agentT("sidebar.agent.model.noModels", "No models found")).Style(
 							s.Width(s.Fill),
-							s.Padding(3),
-							s.Radius(8),
-							s.Background(s.RGBA(255, 255, 255, 0.05)),
-							s.Gap(2),
-						).
-						Children(func() {
-							for _, lvl := range levels {
-								l := lvl
-								lbl := thinkingLevelLabel(l)
-								ui.ButtonBase().
-									Label("Reasoning " + lbl).
-									Style(
-										s.Grow(1),
-										s.Height(26),
-										s.Radius(6),
-										s.Align(s.Center),
-										s.Justify(s.Center),
-										s.Cursor(s.CursorPointer),
-										s.Dynamic(func() s.Attr {
-											if a.selectedThinking.Get() == l {
-												return s.Of(
-													s.Background(tk.accent.Alpha(0.24)),
-													s.TextColor(tk.textPrimary),
-												)
-											}
-											return s.Of(
-												s.Background(s.Transparent),
-												s.TextColor(tk.textSecondary),
-												s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
-											)
-										}),
-									).
-									OnClick(func() {
-										a.selectedThinking.Set(l)
-										if svc := a.service(); svc != nil {
-											if tid := a.activeThreadID.Peek(); tid != "" {
-												_ = svc.Store.SetThreadModel(context.Background(), tid, a.selectedModelRef.Peek(), l)
-											}
-										}
-									}).
-									Children(func() {
-										ui.Text(lbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.NoWrap(true))
-									})
-							}
-						})
+							s.Padding(16, 12),
+							s.FontSize(13),
+							s.TextColor(tk.textSecondary),
+							s.TextAlign(s.Center),
+						)
+						return
+					}
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+						for _, p := range matchedProviders {
+							c.renderModelSelectRow(p, activeRef)
+						}
+						for _, cli := range extraCLIs {
+							c.renderDiscoveredCLIRow(cli)
+						}
+					})
 				})
 			})
 
-			// Section (d): Manage AI Settings… button
-			ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(tk.hairline))
+		// Bottom hairline + subtle Manage AI Settings… row.
+		ui.Box().Style(s.Height(1), s.Width(s.Fill), s.Background(tk.hairline))
+		ui.Box().Style(s.Width(s.Fill), s.Padding(4)).Children(func() {
 			ui.ButtonBase().
 				Label(agentT("sidebar.agent.openAISettings", "Manage AI Settings…")).
 				Style(
@@ -1137,9 +1392,9 @@ func (c *Controller) renderAgentModelSelectPopover(capsMemo ui.Reader[harness.Mo
 					s.Gap(8),
 					s.Align(s.Center),
 					s.Background(s.Transparent),
-					s.TextColor(tk.textPrimary),
+					s.TextColor(tk.textSecondary),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(tk.hoverBg)),
+					s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
 				).
 				OnClick(func() {
 					a.modelMenuOpen.Set(false)
@@ -1148,10 +1403,108 @@ func (c *Controller) renderAgentModelSelectPopover(capsMemo ui.Reader[harness.Mo
 					}
 				}).
 				Children(func() {
-					ui.Icon(sbIcon("settings")).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary))
-					ui.Text(agentT("sidebar.agent.openAISettings", "Manage AI Settings…")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+					ui.Icon(sbIcon("settings")).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+					ui.Text(agentT("sidebar.agent.openAISettings", "Manage AI Settings…")).Style(
+						s.FontSize(12.5),
+						s.FontWeight(s.Medium),
+					)
 				})
 		})
+	})
+}
+
+func (c *Controller) renderAgentThinkingSubmenu(
+	capsMemo ui.Reader[harness.ModelCapabilities],
+	popoverView *ui.Signal[string],
+) {
+	tk := cinemaSidebarTokens
+	a := c.agentShell
+	levels := normalizeThinkingLevels(capsMemo.Get())
+
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		ui.Row().
+			Style(
+				s.Width(s.Fill),
+				s.Height(34),
+				s.Padding(0, 8),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(tk.hairline),
+			).
+			Children(func() {
+				ui.ButtonBase().
+					Label("Back").
+					Style(
+						s.Width(24),
+						s.Height(24),
+						s.Radius(5),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(s.Transparent),
+						s.TextColor(tk.textSecondary),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+					).
+					OnClick(func() {
+						popoverView.Set("root")
+					}).
+					Children(func() {
+						ui.Icon(sbIcon("chevron-left")).Style(s.Width(14), s.Height(14))
+					})
+				ui.Text(agentT("sidebar.agent.model.reasoningEffort", "Reasoning effort")).Style(
+					s.FontSize(13),
+					s.FontWeight(s.Medium),
+					s.TextColor(tk.textPrimary),
+				)
+			})
+
+		ui.Column().Style(s.Width(s.Fill), s.Padding(4), s.Gap(2)).Children(func() {
+			for _, lvl := range levels {
+				l := lvl
+				lbl := thinkingLevelLabel(l)
+				ui.ButtonBase().
+					Label("Reasoning " + lbl).
+					Style(
+						s.Width(s.Fill),
+						s.Height(32),
+						s.Padding(6, 8),
+						s.Radius(6),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							if a.selectedThinking.Get() == l {
+								return s.Of(
+									s.Background(s.RGBA(255, 255, 255, 0.10)),
+									s.TextColor(tk.textPrimary),
+								)
+							}
+							return s.Of(
+								s.Background(s.Transparent),
+								s.TextColor(tk.textPrimary),
+								s.Hover(s.Background(s.RGBA(255, 255, 255, 0.06))),
+							)
+						}),
+					).
+					OnClick(func() {
+						a.selectedThinking.Set(l)
+						if svc := a.service(); svc != nil {
+							if tid := a.activeThreadID.Peek(); tid != "" {
+								_ = svc.Store.SetThreadModel(context.Background(), tid, a.selectedModelRef.Peek(), l)
+							}
+						}
+						a.modelMenuOpen.Set(false)
+					}).
+					Children(func() {
+						ui.Text(lbl).Style(s.FontSize(13.5))
+						ui.Show(func() bool { return a.selectedThinking.Get() == l }, func() {
+							ui.Icon(sbIcon("check")).Style(s.Width(15), s.Height(15), s.TextColor(tk.textPrimary), s.NoShrink(true))
+						})
+					})
+			}
+		})
+	})
 }
 
 func (c *Controller) renderModelSelectRow(p harness.ProviderConfig, activeRef string) {
@@ -1159,9 +1512,18 @@ func (c *Controller) renderModelSelectRow(p harness.ProviderConfig, activeRef st
 	a := c.agentShell
 	ref := formatModelRef(p.ID, p.ModelID)
 	selected := activeRef == ref || (activeRef == "" && p.Enabled)
-	label := p.Name
-	if p.ModelID != "" {
-		label = p.Name + " · " + p.ModelID
+
+	modelLabel := p.ModelID
+	if modelLabel == "" {
+		modelLabel = p.Name
+	} else if idx := strings.LastIndex(modelLabel, "/"); idx >= 0 && idx+1 < len(modelLabel) {
+		modelLabel = modelLabel[idx+1:]
+	}
+	tag := p.Name
+	if p.Kind == harness.ProviderACPCLI && tag == modelLabel {
+		tag = "CLI"
+	} else if tag == modelLabel {
+		tag = ""
 	}
 	iconName := "cpu"
 	if p.Kind == harness.ProviderACPCLI {
@@ -1169,17 +1531,17 @@ func (c *Controller) renderModelSelectRow(p harness.ProviderConfig, activeRef st
 	}
 
 	ui.ButtonBase().
-		Label(label).
+		Label(modelLabel).
 		Style(
 			s.Width(s.Fill),
-			s.Height(34),
-			s.Padding(0, 8),
+			s.Height(36),
+			s.Padding(6, 8, 6, 12),
 			s.Radius(6),
-			s.Gap(8),
+			s.Gap(10),
 			s.Align(s.Center),
 			s.Cursor(s.CursorPointer),
 			s.Background(s.Transparent),
-			s.Hover(s.Background(tk.hoverBg)),
+			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
 		).
 		OnClick(func() {
 			a.selectedModelRef.Set(ref)
@@ -1191,18 +1553,30 @@ func (c *Controller) renderModelSelectRow(p harness.ProviderConfig, activeRef st
 			}
 		}).
 		Children(func() {
-			ui.Icon(sbIcon(iconName)).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary), s.NoShrink(true))
-			ui.Text(label).Style(
+			ui.Icon(sbIcon(iconName)).Style(s.Width(16), s.Height(16), s.TextColor(tk.textSecondary), s.NoShrink(true))
+			ui.Text(modelLabel).Style(
 				s.Grow(1),
 				s.MinWidth(0),
-				s.FontSize(12.5),
-				s.FontWeight(s.Medium),
+				s.FontSize(13.5),
 				s.TextColor(tk.textPrimary),
+				s.SingleLine(true),
 				s.MaxLines(1),
 				s.Ellipsis("…"),
 			)
+			if tag != "" {
+				ui.Text(tag).Style(
+					s.MaxWidth(84),
+					s.NoShrink(true),
+					s.FontSize(12),
+					s.FontFeatures("tnum"),
+					s.TextColor(tk.textSecondary),
+					s.SingleLine(true),
+					s.MaxLines(1),
+					s.Ellipsis("…"),
+				)
+			}
 			if selected {
-				ui.Icon(sbIcon("check")).Style(s.Width(13), s.Height(13), s.TextColor(tk.accent), s.NoShrink(true))
+				ui.Icon(sbIcon("check")).Style(s.Width(14), s.Height(14), s.TextColor(tk.accent), s.NoShrink(true))
 			}
 		})
 }
@@ -1212,16 +1586,16 @@ func (c *Controller) renderDiscoveredCLIRow(cli acpcli.CLI) {
 	ui.Row().
 		Style(
 			s.Width(s.Fill),
-			s.Height(32),
-			s.Padding(0, 8),
+			s.Height(36),
+			s.Padding(6, 8, 6, 12),
 			s.Radius(6),
-			s.Gap(8),
+			s.Gap(10),
 			s.Align(s.Center),
 		).
 		Children(func() {
-			ui.Icon(sbIcon("terminal")).Style(s.Width(14), s.Height(14), s.TextColor(tk.textMuted), s.NoShrink(true))
-			ui.Text(cli.Name).Style(s.Grow(1), s.FontSize(12.5), s.TextColor(tk.textSecondary), s.SingleLine(true))
-			ui.Text(cli.Login).Style(s.FontSize(11), s.TextColor(tk.textMuted))
+			ui.Icon(sbIcon("terminal")).Style(s.Width(16), s.Height(16), s.TextColor(tk.textMuted), s.NoShrink(true))
+			ui.Text(cli.Name).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13.5), s.TextColor(tk.textSecondary), s.SingleLine(true))
+			ui.Text(cli.Login).Style(s.FontSize(12), s.TextColor(tk.textMuted), s.NoShrink(true))
 		})
 }
 
@@ -1231,7 +1605,10 @@ func (a *agentShellState) activeModelButtonLabel() string {
 		return agentT("sidebar.agent.model.selectModel", "Select Model")
 	}
 	if p.ModelID != "" {
-		return p.Name + " · " + p.ModelID
+		if idx := strings.LastIndex(p.ModelID, "/"); idx >= 0 && idx+1 < len(p.ModelID) {
+			return p.ModelID[idx+1:]
+		}
+		return p.ModelID
 	}
 	return p.Name
 }
@@ -1241,7 +1618,7 @@ func normalizeThinkingLevels(caps harness.ModelCapabilities) []harness.ThinkingL
 		out := make([]harness.ThinkingLevel, 0, len(caps.ThinkingLevels))
 		for _, l := range caps.ThinkingLevels {
 			switch l {
-			case harness.ThinkingOff, harness.ThinkingLow, harness.ThinkingMedium, harness.ThinkingHigh, harness.ThinkingMax:
+			case harness.ThinkingOff, harness.ThinkingMinimal, harness.ThinkingLow, harness.ThinkingMedium, harness.ThinkingHigh, harness.ThinkingXHigh, harness.ThinkingMax:
 				if !slices.Contains(out, l) {
 					out = append(out, l)
 				}
@@ -1268,7 +1645,7 @@ func thinkingLevelLabel(l harness.ThinkingLevel) string {
 	case harness.ThinkingOff:
 		return agentT("sidebar.agent.thinking.off", "Off")
 	case harness.ThinkingMinimal:
-		return agentT("sidebar.agent.thinking.minimal", "Min")
+		return agentT("sidebar.agent.thinking.minimal", "Minimal")
 	case harness.ThinkingLow:
 		return agentT("sidebar.agent.thinking.low", "Low")
 	case harness.ThinkingMedium:
@@ -1282,16 +1659,6 @@ func thinkingLevelLabel(l harness.ThinkingLevel) string {
 	default:
 		return string(l)
 	}
-}
-
-func formatCompactTokens(n int) string {
-	if n >= 1000000 {
-		return fmt.Sprintf("%.1fM", float64(n)/1000000.0)
-	}
-	if n >= 1000 {
-		return fmt.Sprintf("%.1fk", float64(n)/1000.0)
-	}
-	return fmt.Sprintf("%d", n)
 }
 
 func readClipboardImageBytes(ctx *ui.Context) []byte {

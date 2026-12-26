@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -11,6 +12,23 @@ import (
 )
 
 var mediaScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
+
+// Safe mode is a launch option. It never travels to an existing process
+// in an IPC media request, or consumes raw mpv options after "--".
+func safeModeRequested(args []string) bool {
+	if os.Getenv("BEEPLAYER_SAFE_MODE") == "1" {
+		return true
+	}
+	for _, arg := range args {
+		switch arg {
+		case "--":
+			return false
+		case "--safe-mode":
+			return true
+		}
+	}
+	return false
+}
 
 // parseArguments follows beeplayer-cli's option and path resolution rules.
 func parseArguments(args []string, cwd string, piped bool) (ipc.OpenRequest, error) {
@@ -45,6 +63,8 @@ func parseArguments(args []string, cwd string, piped bool) (ipc.OpenRequest, err
 				continue
 			case "--separate-windows", "-w":
 				req.SeparateWindows = true
+				continue
+			case "--safe-mode":
 				continue
 			case "--stdin":
 				req.Stdin = true

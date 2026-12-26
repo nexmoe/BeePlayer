@@ -203,6 +203,15 @@ func (c *Core) AttachPlugin(id string) error {
 	if err := c.Start(); err != nil {
 		return err
 	}
+	return c.AttachPluginHost(id)
+}
+
+// AttachPluginHost records ownership without starting mpv. A lazy plugin can
+// receive a player while its first media file is still being selected.
+func (c *Core) AttachPluginHost(id string) error {
+	if c.manager == nil || c.manager.Deps.Plugins == nil {
+		return errors.New("plugin manager unavailable")
+	}
 	c.pluginMu.Lock()
 	defer c.pluginMu.Unlock()
 	if c.Info.Snapshot().State == model.StateShuttingDown || c.Info.Snapshot().State == model.StateShutDown {

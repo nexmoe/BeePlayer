@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"cmp"
 	"math"
 	"regexp"
 	"strings"
@@ -33,11 +34,18 @@ type OverviewPlayhead struct {
 	Progress float64 // fraction of the active chapter, between 0 and 1
 }
 
+const (
+	overviewClock = `\d{1,2}:\d{2}(?::\d{2})?`
+	overviewList  = `^(?:[-*]|\d+[.)])\s+`
+)
+
 var (
-	overviewItem     = regexp.MustCompile(`^(?:[-*]|\d+[.)])\s+(?:\*\*)?(\d{1,2}:\d{2}(?::\d{2})?)(?:\*\*)?\s+(.*)$`)
+	overviewListItem = regexp.MustCompile(overviewList)
+	overviewItem     = regexp.MustCompile(overviewList + `(?:\*\*)?(?:\[(` + overviewClock + `)\](?:\(beeplayer://seek\?t=[0-9]+(?:\.[0-9]+)?\))?` +
+		`|(` + overviewClock + `))(?:\*\*)?\s+(.*)$`)
 	overviewHeading  = regexp.MustCompile(`^(#{1,3})\s+(.+?)\s*$`)
 	overviewFence    = regexp.MustCompile("(?s)^\x60\x60\x60(?:markdown|md)?[ \t]*\r?\n(.*)\r?\n\x60\x60\x60$")
-	quoteHeading     = regexp.MustCompile(`(?i)quote|金句|引言|引用|名言|zitat|citation|cita`)
+	quoteHeading     = regexp.MustCompile(`(?i)quotes?|金句|引言|引用|名言|(?:精彩)?(?:原话|原話)|摘录|摘錄|語録|발췌|명대사|zitat|citation|cita`)
 	chapterHeading   = regexp.MustCompile(`(?i)chapter|章节|章節|チャプター|챕터|chapitre|kapitel|capítulo|capitolo`)
 	chapterSeparator = regexp.MustCompile(`\s+[—–]\s+`)
 	openQuote        = regexp.MustCompile(`^(?:["“«「『]|'')`)
@@ -71,9 +79,12 @@ func ParseOverviewMarkdown(md string) ParsedOverview {
 	}
 	var parsed ParsedOverview
 	section := overviewLead
+	var leadLines []string
+	leading := true
 	for raw := range strings.SplitSeq(source, "\n") {
 		line := strings.TrimSpace(raw)
 		if heading := overviewHeading.FindStringSubmatch(line); heading != nil {
+			leading = false
 			title := strings.TrimSpace(heading[2])
 			if kind := overviewHeadingSection(title); kind != overviewLead {
 				section = kind
@@ -82,11 +93,26 @@ func ParseOverviewMarkdown(md string) ParsedOverview {
 			}
 			continue
 		}
+		if label := strings.TrimRight(line, ":："); label != "" && quoteHeading.FindString(label) == label {
+			section = overviewQuotes
+			leading = false
+			continue
+		}
+		if leading {
+			switch {
+			case overviewListItem.MatchString(line), strings.HasPrefix(line, ">"):
+				leading = false
+			case line == "":
+				leading = len(leadLines) == 0
+			default:
+				leadLines = append(leadLines, line)
+			}
+		}
 		item := overviewItem.FindStringSubmatch(line)
 		if item == nil {
 			continue
 		}
-		clock, rest := item[1], strings.TrimSpace(item[2])
+		clock, rest := cmp.Or(item[1], item[2]), strings.TrimSpace(item[3])
 		seconds, ok := parseClock(clock)
 		if !ok || rest == "" {
 			continue
@@ -98,13 +124,20 @@ func ParseOverviewMarkdown(md string) ParsedOverview {
 			continue
 		}
 		parts := chapterSeparator.Split(rest, -1)
-		if title := strings.TrimSpace(parts[0]); title != "" {
+		title := strings.TrimSpace(parts[0])
+		if len(title) >= 4 && strings.HasPrefix(title, "**") && strings.HasSuffix(title, "**") {
+			title = strings.TrimSpace(title[2 : len(title)-2])
+		}
+		if title != "" {
 			parsed.Chapters = append(parsed.Chapters, OverviewChapter{
 				Clock: clock, Seconds: float64(seconds), Title: title,
 				Summary: strings.TrimSpace(strings.Join(parts[1:], " — ")),
 			})
 			section = overviewChapters
 		}
+	}
+	if parsed.Takeaway == "" {
+		parsed.Takeaway = strings.Join(leadLines, " ")
 	}
 	return parsed
 }

@@ -490,6 +490,7 @@ func (w *SettingsWindow) SelectPage(pageID string) {
 func (w *SettingsWindow) refreshPageState(pageID string) {
 	switch pageID {
 	case PageLibrary:
+		w.libraryState.EnsureTMDBKeyLoaded()
 		w.libraryState.RefreshStats()
 		w.utilitiesState.RefreshStats()
 	case PageSync:

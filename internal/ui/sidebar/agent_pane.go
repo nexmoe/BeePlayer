@@ -1511,6 +1511,7 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 
 	scrollState := ui.NewScrollState()
 	stickToBottom := ui.NewSignal(true)
+	dockHeight := ui.NewSignal(float32(44))
 
 	// Stick to bottom while streaming when user has not scrolled up.
 	ui.Watch(func() string {
@@ -1526,6 +1527,8 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 		}
 	})
 
+	// Mirrors VidBee AgentConversationLayout: full-height ScrollView with dynamic
+	// bottom clearance behind a floating bottom composer dock & jump-to-bottom button.
 	ui.Box().
 		Label("Agent Workspace Pane").
 		Style(
@@ -1536,174 +1539,194 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 			s.Overflow(s.Clip),
 		).
 		Children(func() {
-			ui.Column().
-				Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Align(s.Stretch)).
-				Children(func() {
-					// Scrollable conversation / overview viewport.
-					ui.Box().
-						Style(s.Position(s.Relative), s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
-						Children(func() {
-							sv := ui.ScrollView().
-								Label("Agent Messages Scroll").
-								TrackScroll(scrollState).
-								Style(
-									s.Width(s.Fill),
-									s.Height(s.Fill),
-									s.Padding(12, 14, 16, 14),
-								).
-								OnScroll(func(ev ui.ScrollEvent) bool {
-									_, dy := ev.Distance()
-									if dy > 4 {
-										stickToBottom.Set(false)
-									} else if scrollState.MaxY()-scrollState.Y() <= 32 {
-										stickToBottom.Set(true)
-									}
-									return false
-								})
+			// Full-height scrollable conversation / overview viewport.
+			sv := ui.ScrollView().
+				Label("Agent Messages Scroll").
+				TrackScroll(scrollState).
+				Style(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.Dynamic(func() s.Attr {
+						clearance := max(float32(72), dockHeight.Get()+28)
+						return s.Padding(20, 22, clearance, 22)
+					}),
+				).
+				OnScroll(func(ev ui.ScrollEvent) bool {
+					_, dy := ev.Distance()
+					if dy > 4 {
+						stickToBottom.Set(false)
+					} else if scrollState.MaxY()-scrollState.Y() <= 32 {
+						stickToBottom.Set(true)
+					}
+					return false
+				})
 
-							sv.Children(func() {
-								ui.Dynamic(func() {
-									_ = a.branchRev.Get()
-									_ = a.providersRev.Get()
-									tabKey := a.activeTabKey.Get()
-									tid := a.activeThreadID.Get()
-									initErr := a.initErr.Get()
+			sv.Children(func() {
+				ui.Dynamic(func() {
+					_ = a.branchRev.Get()
+					_ = a.providersRev.Get()
+					tabKey := a.activeTabKey.Get()
+					tid := a.activeThreadID.Get()
+					initErr := a.initErr.Get()
 
-									if initErr != "" {
-										c.renderAgentErrorBanner(initErr)
-										return
-									}
+					if initErr != "" {
+						c.renderAgentErrorBanner(initErr)
+						return
+					}
 
-									a.mu.RLock()
-									var th harness.Thread
-									if ptr := a.threads[tid]; ptr != nil {
-										th = *ptr
-										th.Messages = slices.Clone(ptr.Messages)
-									}
-									arts := slices.Clone(a.artifacts[tid])
-									lastRun := a.latestRuns[tid]
-									a.mu.RUnlock()
+					a.mu.RLock()
+					var th harness.Thread
+					if ptr := a.threads[tid]; ptr != nil {
+						th = *ptr
+						th.Messages = slices.Clone(ptr.Messages)
+					}
+					arts := slices.Clone(a.artifacts[tid])
+					lastRun := a.latestRuns[tid]
+					a.mu.RUnlock()
 
-									branch := harness.SelectedBranchMessages(&th)
-									hasProvider := a.hasEnabledProvider()
+					branch := harness.SelectedBranchMessages(&th)
+					hasProvider := a.hasEnabledProvider()
 
-									// Zero-config empty state when no provider is configured and thread has no messages.
-									if !hasProvider && len(branch) == 0 {
-										c.renderAgentZeroConfigState()
-										return
-									}
+					// Zero-config empty state when no provider is configured and thread has no messages.
+					if !hasProvider && len(branch) == 0 {
+						c.renderAgentZeroConfigState()
+						return
+					}
 
-									// Empty state for Overview or Skill tabs.
-									if len(branch) == 0 {
-										if tabKey == agentOverviewTabKey {
-											c.renderAgentOverviewEmptyState()
-											return
-										}
-										if strings.HasPrefix(tabKey, "agent:skill:") {
-											skillName := strings.TrimPrefix(tabKey, "agent:skill:")
-											c.renderAgentSkillEmptyState(skillName)
-											return
-										}
-										c.renderAgentChatEmptyState()
-										return
-									}
+					// Empty state for Overview or Skill tabs.
+					if len(branch) == 0 {
+						if tabKey == agentOverviewTabKey {
+							c.renderAgentOverviewEmptyState()
+							return
+						}
+						if strings.HasPrefix(tabKey, "agent:skill:") {
+							skillName := strings.TrimPrefix(tabKey, "agent:skill:")
+							c.renderAgentSkillEmptyState(skillName)
+							return
+						}
+						c.renderAgentChatEmptyState()
+						return
+					}
 
-									// Dedicated VidBee Overview structured view when overview output has chapter/quote structure.
-									if tabKey == agentOverviewTabKey && !a.streamActive.Peek() {
-										if latestAssistant, ok := latestAssistantMessage(branch); ok {
-											parsed := agent.ParseOverviewMarkdown(latestAssistant.Text)
-											if agent.HasOverviewStructure(parsed) {
-												c.renderAgentOverviewStructuredView(th, latestAssistant, parsed, lastRun, arts, panelWidth)
-												return
-											}
-										}
-									}
+					// Dedicated VidBee Overview structured view when overview output has chapter/quote structure.
+					if tabKey == agentOverviewTabKey && !a.streamActive.Peek() {
+						if latestAssistant, ok := latestAssistantMessage(branch); ok {
+							parsed := agent.ParseOverviewMarkdown(latestAssistant.Text)
+							if agent.HasOverviewStructure(parsed) {
+								c.renderAgentOverviewStructuredView(th, latestAssistant, parsed, lastRun, arts, panelWidth)
+								return
+							}
+						}
+					}
 
-									// Standard scrollable conversation message list.
-									c.renderAgentMessageBranch(th, branch, lastRun, arts, panelWidth)
-								})
-							})
+					// Standard scrollable conversation message list.
+					c.renderAgentMessageBranch(th, branch, lastRun, arts, panelWidth)
+				})
+			})
 
-							// Floating Jump-to-bottom pill when user scrolled up.
-							ui.Show(func() bool {
-								return !stickToBottom.Get() && scrollState.MaxY() > 60
-							}, func() {
-								ui.Box().
-									Style(
-										s.Position(s.Absolute),
-										s.Right(14),
-										s.Bottom(12),
-									).
-									Children(func() {
-										ui.ButtonBase().
-											Label(agentT("sidebar.agent.jumpBottom", "Jump to bottom")).
-											Tooltip(agentT("sidebar.agent.jumpBottom", "Jump to bottom")).
-											Style(
-												s.Width(34),
-												s.Height(34),
-												s.Radius(17),
-												s.Background(s.Hex("#1A1C22")),
-												s.BorderWidth(1),
-												s.BorderColor(tk.border),
-												s.TextColor(tk.textPrimary),
-												s.Align(s.Center),
-												s.Justify(s.Center),
-												s.Cursor(s.CursorPointer),
-												s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.45)}),
-												s.Hover(s.Background(s.Hex("#252831"))),
-											).
-											OnClick(func() {
-												stickToBottom.Set(true)
-												scrollState.ScrollTo(0, scrollState.MaxY())
-											}).
-											Children(func() {
-												ui.Icon(sbIcon("arrow-down")).Style(s.Width(15), s.Height(15))
-											})
-									})
-							})
-						})
-
-					// Inline error banner from send/rerun if any.
-					ui.Show(func() bool { return a.composerError.Get() != "" }, func() {
-						ui.Row().
+			// Floating Jump-to-bottom circular button centered cleanly right above the composer dock.
+			ui.Show(func() bool {
+				return !stickToBottom.Get() && scrollState.MaxY() > 60
+			}, func() {
+				ui.Row().
+					PassThrough(true).
+					Style(
+						s.Position(s.Absolute),
+						s.Left(0),
+						s.Right(0),
+						s.Justify(s.Center),
+						s.Dynamic(func() s.Attr {
+							return s.Bottom(dockHeight.Get() + 18)
+						}),
+					).
+					Children(func() {
+						ui.ButtonBase().
+							Label(agentT("sidebar.agent.jumpBottom", "Jump to bottom")).
+							Tooltip(agentT("sidebar.agent.jumpBottom", "Jump to bottom")).
 							Style(
-								s.Width(s.Fill),
-								s.NoShrink(true),
-								s.Padding(6, 14),
-								s.Gap(8),
+								s.Width(32),
+								s.Height(32),
+								s.Radius(16),
+								s.Background(s.Hex("#1A1C22")),
+								s.BorderWidth(1),
+								s.BorderColor(tk.border),
+								s.TextColor(tk.textPrimary),
 								s.Align(s.Center),
-								s.Background(tk.danger.Alpha(0.12)),
-								s.BorderWidth(1, 0, 0, 0),
-								s.BorderColor(tk.danger.Alpha(0.30)),
+								s.Justify(s.Center),
+								s.Cursor(s.CursorPointer),
+								s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.45)}),
+								s.Hover(s.Background(s.Hex("#252831"))),
 							).
+							OnClick(func() {
+								stickToBottom.Set(true)
+								scrollState.ScrollTo(0, scrollState.MaxY())
+							}).
 							Children(func() {
-								ui.Text(func() string { return a.composerError.Get() }).Style(
-									s.Grow(1),
-									s.FontSize(12),
-									s.TextColor(tk.danger),
-								)
-								ui.ButtonBase().
-									Label(agentT("sidebar.agent.dismissError", "Dismiss")).
-									Style(
-										s.Width(20),
-										s.Height(20),
-										s.Radius(4),
-										s.Align(s.Center),
-										s.Justify(s.Center),
-										s.TextColor(tk.textSecondary),
-										s.Cursor(s.CursorPointer),
-										s.Hover(s.Background(tk.hoverBg)),
-									).
-									OnClick(func() { a.composerError.Set("") }).
-									Children(func() {
-										ui.Icon(sbIcon("x")).Style(s.Width(12), s.Height(12))
-									})
+								ui.Icon(sbIcon("arrow-down")).Style(s.Width(15), s.Height(15))
 							})
 					})
+			})
 
-					// VidBee Chat Composer pinned at the bottom.
-					c.renderAgentChatComposer(panelWidth)
+			// Floating composer dock anchored at inset-x-3 bottom-3 (12px).
+			dockEl := ui.Column().
+				Label("Agent Composer Dock").
+				Style(
+					s.Position(s.Absolute),
+					s.Left(12),
+					s.Right(12),
+					s.Bottom(12),
+					s.Gap(8),
+				)
+			dockEl.Children(func() {
+				// Inline error notice card above the floating composer if any.
+				ui.Show(func() bool { return a.composerError.Get() != "" }, func() {
+					ui.Row().
+						Style(
+							s.Width(s.Fill),
+							s.NoShrink(true),
+							s.Padding(7, 12),
+							s.Radius(12),
+							s.Gap(8),
+							s.Align(s.Center),
+							s.Background(s.Hex("#241517")),
+							s.BorderWidth(1),
+							s.BorderColor(tk.danger.Alpha(0.35)),
+						).
+						Children(func() {
+							ui.Text(func() string { return a.composerError.Get() }).Style(
+								s.Grow(1),
+								s.FontSize(12),
+								s.TextColor(tk.danger),
+							)
+							ui.ButtonBase().
+								Label(agentT("sidebar.agent.dismissError", "Dismiss")).
+								Style(
+									s.Width(20),
+									s.Height(20),
+									s.Radius(4),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.TextColor(tk.textSecondary),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(tk.hoverBg)),
+								).
+								OnClick(func() { a.composerError.Set("") }).
+								Children(func() {
+									ui.Icon(sbIcon("x")).Style(s.Width(12), s.Height(12))
+								})
+						})
 				})
+
+				// VidBee Floating Chat Composer.
+				c.renderAgentChatComposer(panelWidth)
+			})
+
+			dockSize := dockEl.Size()
+			ui.Watch(dockSize.Get, func(sz, _ ui.Size) {
+				if sz.Height > 0 && sz.Height != dockHeight.Peek() {
+					dockHeight.Set(sz.Height)
+				}
+			})
 		})
 }
 
@@ -2219,7 +2242,7 @@ func (c *Controller) renderAgentOverlays(panelWidth ui.Reader[float32]) {
 		c.renderAgentSkillSwitcherOverlay()
 	})
 	ui.Show(a.historyOpen.Get, func() {
-		c.renderAgentHistorySheet()
+		c.renderAgentHistorySheet(panelWidth)
 	})
 	ui.Show(a.shareDialogOpen.Get, func() {
 		c.renderAgentShareCardDialog(panelWidth)

@@ -1672,9 +1672,20 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 		ctx := ui.Current()
 		tabEls := make(map[string]ui.Element, 12)
 
-		underlineX := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
-		underlineW := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
+		underlineLeft := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
+		underlineEnd := ui.NewAnimated(0, vidbeeTabUnderlineAnim)
 		placed := false
+		targetLeft := float32(-1)
+		targetEnd := float32(-1)
+		pendingSync := false
+		pendingAnimate := false
+		var cancelSyncTimer func()
+		ui.OnCleanup(func() {
+			if cancelSyncTimer != nil {
+				cancelSyncTimer()
+				cancelSyncTimer = nil
+			}
+		})
 
 		// Sync active playback URL changes to the Agent workspace (no-op while lazy).
 		ui.Watch(func() string {
@@ -1685,254 +1696,372 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 			}
 		})
 
-		// Scrollable horizontal underline tabs (px-4 horizontal padding matching VidBee AgentWorkspaceTabs).
-		var tabListEl ui.Element
-		tabListEl = ui.Row().
-			Style(
-				s.Position(s.Relative),
-				s.Grow(1),
-				s.MinWidth(0),
-				s.Padding(0, 12),
-				s.Align(s.Stretch),
-				s.Gap(4),
-				s.Overflow(s.ScrollX),
-			)
+		scrollState := ui.NewScrollState()
+		var scrollEl ui.Element
+		var tabsTrackEl ui.Element
 
-		syncUnderline := func(animate bool) {
-			if !tabListEl.Valid() {
-				return
+		abs32 := func(v float32) float32 {
+			if v < 0 {
+				return -v
+			}
+			return v
+		}
+
+		syncUnderline := func(animate bool) bool {
+			if !tabsTrackEl.Valid() {
+				return false
 			}
 			active := ui.Untrack(c.currentActiveTabKeyTracked)
 			el, ok := tabEls[active]
 			if !ok || !el.Valid() {
-				return
+				return false
 			}
-			listRect := tabListEl.Bounds()
+			trackRect := tabsTrackEl.Bounds()
 			tabRect := el.Bounds()
-			if listRect.W <= 0 || tabRect.W <= 0 {
-				return
+			if trackRect.W <= 0 || tabRect.W <= 0 || tabRect.X < trackRect.X-1 {
+				return false
 			}
-			targetX := max(float32(0), tabRect.X-listRect.X)
-			targetW := tabRect.W
+			nextLeft := max(float32(0), tabRect.X-trackRect.X)
+			nextEnd := nextLeft + tabRect.W
+			if placed && abs32(nextLeft-targetLeft) < 0.5 && abs32(nextEnd-targetEnd) < 0.5 {
+				return true
+			}
+			targetLeft = nextLeft
+			targetEnd = nextEnd
 			shouldAnimate := animate && placed && !c.disableAnimations.Peek()
 			placed = true
 			if shouldAnimate {
-				underlineX.Animate(targetX, vidbeeTabUnderlineAnim)
-				underlineW.Animate(targetW, vidbeeTabUnderlineAnim)
+				underlineLeft.Animate(nextLeft, vidbeeTabUnderlineAnim)
+				underlineEnd.Animate(nextEnd, vidbeeTabUnderlineAnim)
 			} else {
-				underlineX.Jump(targetX)
-				underlineW.Jump(targetW)
+				underlineLeft.Jump(nextLeft)
+				underlineEnd.Jump(nextEnd)
+			}
+			return true
+		}
+
+		scrollTabIntoView := func(key string) {
+			if !scrollEl.Valid() || !tabsTrackEl.Valid() {
+				return
+			}
+			el, ok := tabEls[key]
+			if !ok || !el.Valid() {
+				return
+			}
+			viewRect := scrollEl.Bounds()
+			tabRect := el.Bounds()
+			if viewRect.W <= 0 || tabRect.W <= 0 {
+				return
+			}
+			rightReserve := float32(0)
+			if c.agentShell != nil && c.agentShell.configured.Peek() {
+				rightReserve = 136
+			}
+			visibleLeft := viewRect.X + 8
+			visibleRight := viewRect.X + viewRect.W - rightReserve
+			if visibleRight <= visibleLeft {
+				visibleRight = viewRect.X + viewRect.W
+			}
+			curX := ui.Untrack(scrollState.X)
+			maxX := ui.Untrack(scrollState.MaxX)
+			var nextX float32
+			needScroll := false
+			if tabRect.X < visibleLeft {
+				nextX = max(float32(0), curX-(visibleLeft-tabRect.X))
+				needScroll = true
+			} else if tabRect.X+tabRect.W > visibleRight {
+				nextX = min(maxX, curX+(tabRect.X+tabRect.W-visibleRight))
+				needScroll = true
+			}
+			if needScroll {
+				if c.disableAnimations.Peek() {
+					scrollState.ScrollTo(nextX, 0)
+				} else {
+					scrollState.ScrollTo(nextX, 0, vidbeeTabUnderlineAnim)
+				}
 			}
 		}
 
-		// Snap underline on initial layout and on sidebar resize (matching VidBee TabUnderline ResizeObserver).
-		tabListSize := tabListEl.Size()
-		ui.Watch(tabListSize.Get, func(_, _ ui.Size) {
-			syncUnderline(false)
-		})
-
-		// Glide underline smoothly over 200ms cubic-bezier(0.77, 0, 0.175, 1) when switching tabs.
-		activeTab := ui.NewMemo(c.currentActiveTabKeyTracked)
-		ui.Watch(activeTab.Get, func(cur, prev string) {
-			if cur == prev {
-				return
+		scheduleDeferredSync := func(animate bool) {
+			pendingSync = true
+			if animate {
+				pendingAnimate = true
 			}
-			if !placed && tabListEl.Valid() {
-				if prevEl, ok := tabEls[prev]; ok && prevEl.Valid() {
-					lb, pb := tabListEl.Bounds(), prevEl.Bounds()
-					if lb.W > 0 && pb.W > 0 {
-						underlineX.Jump(max(float32(0), pb.X-lb.X))
-						underlineW.Jump(pb.W)
-						placed = true
-					}
+			if cancelSyncTimer != nil {
+				cancelSyncTimer()
+			}
+			cancelSyncTimer = ctx.After(time.Millisecond, func() {
+				cancelSyncTimer = nil
+				if !pendingSync {
+					return
 				}
-			}
-			if el, ok := tabEls[cur]; ok && el.Valid() && el.Bounds().W > 0 {
-				syncUnderline(true)
-				return
-			}
-			ctx.Post(func() { syncUnderline(true) })
-		})
-
-		hasPluginsTab := ui.NewMemo(func() bool {
-			_ = c.webViewRev.Get()
-			return len(c.sidebarPluginsSorted()) > 0 || c.trailingGroup.Get() == GroupPlugins
-		})
-
-		tabListEl.Children(func() {
-			ui.Dynamic(func() {
-				showPlugins := hasPluginsTab.Get()
-				pluginTabs := c.resolveTopLevelPluginTabsTracked()
-				agentOn := c.agentShell != nil && c.agentShell.isConfiguredTracked()
-				clear(tabEls)
-
-				var tabs []headerTabItem
-				if !agentOn {
-					tabs = []headerTabItem{
-						{key: string(beeui.SidebarTranscript), tab: beeui.SidebarTranscript, labelKey: "sidebar.transcript", icon: "transcript"},
-						{key: string(beeui.SidebarPlaylist), tab: beeui.SidebarPlaylist, labelKey: "sidebar.playlist", icon: "playlist"},
-					}
-				} else {
-					tabs = append(tabs, headerTabItem{
-						key:      string(beeui.SidebarTranscript),
-						tab:      beeui.SidebarTranscript,
-						labelKey: "sidebar.transcript",
-						icon:     "transcript",
-					})
-					ovDot, ovCol, ovPulse := c.agentShell.tabStatusDotTracked(agentOverviewTabKey)
-					tabs = append(tabs, headerTabItem{
-						key:          agentOverviewTabKey,
-						label:        agentT("sidebar.agent.overview", "Overview"),
-						icon:         "sparkles",
-						statusDot:    ovDot,
-						statusColor:  ovCol,
-						statusPulse:  ovPulse,
-						agentTabKind: "overview",
-					})
-
-					skillTabs := c.agentShell.pinnedSkillTabsTracked()
-					for idx, sk := range skillTabs {
-						tabKey := agentSkillTabKey(sk.Name)
-						dot, col, pulse := c.agentShell.tabStatusDotTracked(tabKey)
-						tabs = append(tabs, headerTabItem{
-							key:           tabKey,
-							label:         sk.Label,
-							icon:          sk.Icon,
-							dividerBefore: idx == 0,
-							statusDot:     dot,
-							statusColor:   col,
-							statusPulse:   pulse,
-							agentTabKind:  "skill",
-							agentSkill:    sk.Name,
-						})
-					}
-
-					chatTabs := c.agentShell.openChatTabsTracked()
-					for idx, ct := range chatTabs {
-						tabKey := agentChatTabKey(ct.ID)
-						dot, col, pulse := c.agentShell.tabStatusDotTracked(tabKey)
-						tabs = append(tabs, headerTabItem{
-							key:           tabKey,
-							label:         ct.Title,
-							icon:          "chat",
-							dividerBefore: idx == 0 && len(skillTabs) == 0,
-							statusDot:     dot,
-							statusColor:   col,
-							statusPulse:   pulse,
-							closable:      true,
-							agentTabKind:  "chat",
-							agentThreadID: ct.ID,
-						})
-					}
-
-					tabs = append(tabs, headerTabItem{
-						key:           string(beeui.SidebarPlaylist),
-						tab:           beeui.SidebarPlaylist,
-						labelKey:      "sidebar.playlist",
-						icon:          "playlist",
-						dividerBefore: true,
-					})
+				anim := pendingAnimate
+				pendingSync = false
+				pendingAnimate = false
+				if syncUnderline(anim) {
+					scrollTabIntoView(ui.Untrack(c.currentActiveTabKeyTracked))
 				}
+			})
+		}
 
-				for _, mut := range pluginTabs {
-					tabKey := mut.PluginID + ":" + mut.ID
-					title := mut.Surface.Title
-					if title == "" {
-						title = mut.ID
-					}
-					statusDot := false
-					statusColor := ""
-					closable := false
-					if mut.Surface.Meta != nil {
-						if b, ok := mut.Surface.Meta["statusDot"].(bool); ok {
-							statusDot = b
-						} else if col, ok := mut.Surface.Meta["statusDot"].(string); ok && col != "" {
-							statusDot = true
-							statusColor = col
+		// Relative wrapper housing the horizontal scroll viewport and absolute right utility bar.
+		ui.Box().
+			Style(
+				s.Position(s.Relative),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Height(s.Fill),
+				s.Overflow(s.Clip),
+			).
+			Children(func() {
+				// Outer horizontal scroll viewport (separate from inner content track so underline is scroll-invariant).
+				scrollEl = ui.Row().
+					Label("Sidebar Tab Scroll").
+					TrackScroll(scrollState).
+					Scrollbars(false).
+					Style(
+						s.Width(s.Fill),
+						s.Height(s.Fill),
+						s.Overflow(s.ScrollX),
+						s.Align(s.Stretch),
+					)
+
+				scrollEl.Children(func() {
+					// Inner non-shrinking content track owning all tab items AND the sliding underline.
+					tabsTrackEl = ui.Row().
+						Label("Sidebar Tab Track").
+						Style(
+							s.Position(s.Relative),
+							s.Height(s.Fill),
+							s.NoShrink(true),
+							s.Align(s.Stretch),
+							s.Dynamic(func() s.Attr {
+								if c.agentShell != nil && c.agentShell.isConfiguredTracked() {
+									return s.Padding(0, 136, 0, 12)
+								}
+								return s.Padding(0, 12)
+							}),
+						)
+
+					// Snap underline on initial layout and on track/sidebar resize (always Jump, never Animate).
+					trackSize := tabsTrackEl.Size()
+					ui.Watch(trackSize.Get, func(_, _ ui.Size) {
+						if pendingSync {
+							anim := pendingAnimate
+							pendingSync = false
+							pendingAnimate = false
+							if cancelSyncTimer != nil {
+								cancelSyncTimer()
+								cancelSyncTimer = nil
+							}
+							if syncUnderline(anim) {
+								scrollTabIntoView(ui.Untrack(c.currentActiveTabKeyTracked))
+							}
+							return
 						}
-						if cl, ok := mut.Surface.Meta["closable"].(bool); ok {
-							closable = cl
-						}
-					}
-					tabs = append(tabs, headerTabItem{
-						key:          "plugin:" + tabKey,
-						label:        title,
-						icon:         mut.Surface.Icon,
-						badge:        mut.Surface.Badge,
-						statusDot:    statusDot,
-						statusColor:  statusColor,
-						closable:     closable,
-						pluginTabKey: tabKey,
-					})
-				}
-				if showPlugins {
-					tabs = append(tabs, headerTabItem{
-						key:           string(beeui.SidebarPlugins),
-						tab:           beeui.SidebarPlugins,
-						labelKey:      "sidebar.plugins",
-						icon:          "plugins",
-						dividerBefore: true,
-					})
-				}
-				for _, item := range tabs {
-					el := c.renderUnderlineTabItem(item)
-					tabEls[item.key] = el
-					elSize := el.Size()
-					ui.Watch(elSize.Get, func(_, _ ui.Size) {
 						syncUnderline(false)
 					})
-				}
-				if placed {
-					ctx.Post(func() { syncUnderline(false) })
-				}
-			})
+					scrollSize := scrollEl.Size()
+					ui.Watch(scrollSize.Get, func(_, _ ui.Size) {
+						syncUnderline(false)
+					})
 
-			// Single continuous 2px bottom underline bar sliding between active tabs (VidBee TabUnderline).
-			underlineEl := ui.Box().
-				Label("Sidebar Tab Underline").
-				PassThrough(true).
-				Style(
-					s.Position(s.Absolute),
-					s.Left(0),
-					s.Right(0),
-					s.Bottom(0),
-					s.Height(2),
-				)
-			underlineEl.Draw(func(p *ui.Painter, r ui.Rect) {
-				x := ui.Untrack(underlineX.Get)
-				w := ui.Untrack(underlineW.Get)
-				if w <= 0 {
-					active := ui.Untrack(c.currentActiveTabKeyTracked)
-					if el, ok := tabEls[active]; ok && el.Valid() && tabListEl.Valid() {
-						lb, tb := tabListEl.Bounds(), el.Bounds()
-						if tb.W > 0 {
-							x = max(float32(0), tb.X-lb.X)
-							w = tb.W
+					// Glide underline smoothly over 200ms cubic-bezier(0.77, 0, 0.175, 1) when switching tabs.
+					activeTab := ui.NewMemo(c.currentActiveTabKeyTracked)
+					ui.Watch(activeTab.Get, func(cur, prev string) {
+						if cur == prev {
+							return
 						}
-					}
-				}
-				if w > 0 {
-					p.Fill(ui.Rect{X: r.X + x, Y: r.Y, W: w, H: r.H}, tk.accent, 0)
-				}
-			})
-			ui.Effect(func() {
-				_ = underlineX.Get()
-				_ = underlineW.Get()
-				underlineEl.Repaint()
-			})
-		})
+						if !placed && tabsTrackEl.Valid() {
+							if prevEl, ok := tabEls[prev]; ok && prevEl.Valid() {
+								tr, pb := tabsTrackEl.Bounds(), prevEl.Bounds()
+								if tr.W > 0 && pb.W > 0 && pb.X >= tr.X-1 {
+									pLeft := max(float32(0), pb.X-tr.X)
+									pEnd := pLeft + pb.W
+									targetLeft = pLeft
+									targetEnd = pEnd
+									underlineLeft.Jump(pLeft)
+									underlineEnd.Jump(pEnd)
+									placed = true
+								}
+							}
+						}
+						if syncUnderline(true) {
+							pendingSync = false
+							pendingAnimate = false
+							scrollTabIntoView(cur)
+							return
+						}
+						scheduleDeferredSync(true)
+					})
 
-		// VidBee right utility bar (+ New Chat, History sheet, ▾ Skill switcher) with soft left fade.
-		ui.Show(func() bool {
-			return c.agentShell != nil && c.agentShell.isConfiguredTracked()
-		}, func() {
-			c.renderAgentTabUtilityBar()
-		})
+					hasPluginsTab := ui.NewMemo(func() bool {
+						_ = c.webViewRev.Get()
+						return len(c.sidebarPluginsSorted()) > 0 || c.trailingGroup.Get() == GroupPlugins
+					})
+
+					tabsTrackEl.Children(func() {
+						ui.Dynamic(func() {
+							showPlugins := hasPluginsTab.Get()
+							pluginTabs := c.resolveTopLevelPluginTabsTracked()
+							agentOn := c.agentShell != nil && c.agentShell.isConfiguredTracked()
+							clear(tabEls)
+
+							var tabs []headerTabItem
+							if !agentOn {
+								tabs = []headerTabItem{
+									{key: string(beeui.SidebarTranscript), tab: beeui.SidebarTranscript, labelKey: "sidebar.transcript", icon: "transcript"},
+									{key: string(beeui.SidebarPlaylist), tab: beeui.SidebarPlaylist, labelKey: "sidebar.playlist", icon: "playlist"},
+								}
+							} else {
+								tabs = append(tabs, headerTabItem{
+									key:      string(beeui.SidebarTranscript),
+									tab:      beeui.SidebarTranscript,
+									labelKey: "sidebar.transcript",
+									icon:     "transcript",
+								})
+								tabs = append(tabs, headerTabItem{
+									key:          agentOverviewTabKey,
+									label:        agentT("sidebar.agent.overview", "Overview"),
+									icon:         "sparkles",
+									agentTabKind: "overview",
+								})
+
+								skillTabs := c.agentShell.pinnedSkillTabsTracked()
+								for idx, sk := range skillTabs {
+									tabKey := agentSkillTabKey(sk.Name)
+									tabs = append(tabs, headerTabItem{
+										key:           tabKey,
+										label:         sk.Label,
+										dividerBefore: idx == 0,
+										agentTabKind:  "skill",
+										agentSkill:    sk.Name,
+									})
+								}
+
+								chatTabs := c.agentShell.openChatTabsTracked()
+								for idx, ct := range chatTabs {
+									tabKey := agentChatTabKey(ct.ID)
+									tabs = append(tabs, headerTabItem{
+										key:           tabKey,
+										label:         ct.Title,
+										dividerBefore: idx == 0 && len(skillTabs) == 0,
+										closable:      true,
+										agentTabKind:  "chat",
+										agentThreadID: ct.ID,
+									})
+								}
+
+								tabs = append(tabs, headerTabItem{
+									key:           string(beeui.SidebarPlaylist),
+									tab:           beeui.SidebarPlaylist,
+									labelKey:      "sidebar.playlist",
+									icon:          "playlist",
+									dividerBefore: true,
+								})
+							}
+
+							for _, mut := range pluginTabs {
+								tabKey := mut.PluginID + ":" + mut.ID
+								title := mut.Surface.Title
+								if title == "" {
+									title = mut.ID
+								}
+								statusDot := false
+								statusColor := ""
+								closable := false
+								if mut.Surface.Meta != nil {
+									if b, ok := mut.Surface.Meta["statusDot"].(bool); ok {
+										statusDot = b
+									} else if col, ok := mut.Surface.Meta["statusDot"].(string); ok && col != "" {
+										statusDot = true
+										statusColor = col
+									}
+									if cl, ok := mut.Surface.Meta["closable"].(bool); ok {
+										closable = cl
+									}
+								}
+								tabs = append(tabs, headerTabItem{
+									key:          "plugin:" + tabKey,
+									label:        title,
+									icon:         mut.Surface.Icon,
+									badge:        mut.Surface.Badge,
+									statusDot:    statusDot,
+									statusColor:  statusColor,
+									closable:     closable,
+									pluginTabKey: tabKey,
+								})
+							}
+							if showPlugins {
+								tabs = append(tabs, headerTabItem{
+									key:           string(beeui.SidebarPlugins),
+									tab:           beeui.SidebarPlugins,
+									labelKey:      "sidebar.plugins",
+									icon:          "plugins",
+									dividerBefore: true,
+								})
+							}
+							for _, item := range tabs {
+								el := c.renderUnderlineTabItem(item)
+								tabEls[item.key] = el
+							}
+							// Re-sync underline cleanly after dynamic rebuild without registering per-tab watchers.
+							if placed && !pendingSync {
+								scheduleDeferredSync(false)
+							}
+						})
+
+						// Single continuous 2px bottom underline bar inside tabsTrackEl (scroll-invariant VidBee TabUnderline).
+						underlineEl := ui.Box().
+							Label("Sidebar Tab Underline").
+							PassThrough(true).
+							Style(
+								s.Position(s.Absolute),
+								s.Left(0),
+								s.Right(0),
+								s.Bottom(0),
+								s.Height(2),
+							)
+						underlineEl.Draw(func(p *ui.Painter, r ui.Rect) {
+							left := ui.Untrack(underlineLeft.Get)
+							end := ui.Untrack(underlineEnd.Get)
+							if !placed && end-left <= 0.5 {
+								active := ui.Untrack(c.currentActiveTabKeyTracked)
+								if el, ok := tabEls[active]; ok && el.Valid() && tabsTrackEl.Valid() {
+									tr, tb := tabsTrackEl.Bounds(), el.Bounds()
+									if tr.W > 0 && tb.W > 0 && tb.X >= tr.X-1 {
+										left = max(float32(0), tb.X-tr.X)
+										end = left + tb.W
+									}
+								}
+							}
+							if left < 0 {
+								left = 0
+							}
+							if w := end - left; w > 0.5 {
+								p.Fill(ui.Rect{X: r.X + left, Y: r.Y, W: w, H: r.H}, tk.accent, 0)
+							}
+						})
+						ui.Effect(func() {
+							_ = underlineLeft.Get()
+							_ = underlineEnd.Get()
+							underlineEl.Repaint()
+						})
+					})
+				})
+
+				// VidBee right utility bar (+ New Chat, History sheet, ▾ Skill switcher) anchored flush right with soft left fade.
+				ui.Show(func() bool {
+					return c.agentShell != nil && c.agentShell.isConfiguredTracked()
+				}, func() {
+					c.renderAgentTabUtilityBar()
+				})
+			})
 	})
 }
 
 // renderAgentTabUtilityBar renders VidBee's right utility bar (+ / History / ▾)
-// anchored flush right on the tab bar with a soft left gradient fade over scrollable tabs.
+// anchored flush right on the tab bar with a 24px soft left gradient fade over scrollable tabs.
 func (c *Controller) renderAgentTabUtilityBar() {
 	tk := cinemaSidebarTokens
 	ctx := ui.Current()
@@ -1946,27 +2075,24 @@ func (c *Controller) renderAgentTabUtilityBar() {
 	ui.Row().
 		Label("Agent Tab Utility Bar").
 		Style(
-			s.Position(s.Relative),
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Bottom(0),
+			s.Right(0),
 			s.Height(s.Fill),
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Background(tk.panelBg),
-			s.Padding(0, 6, 0, 2),
-			s.Gap(1),
+			s.Align(s.Stretch),
 		).
 		Children(func() {
-			// Soft left fade gradient overlapping the right edge of the scrollable tab strip.
+			// 24px soft left fade gradient (pl-6 bg-gradient-to-l from-40% from-background to-transparent).
 			ui.Box().
 				PassThrough(true).
 				Style(
-					s.Position(s.Absolute),
-					s.Left(-20),
-					s.Top(0),
-					s.Bottom(0),
-					s.Width(20),
+					s.Width(24),
+					s.Height(s.Fill),
+					s.NoShrink(true),
 				).
 				Draw(func(p *ui.Painter, r ui.Rect) {
-					const steps = 8
+					const steps = 10
 					sw := r.W / float32(steps)
 					for i := 0; i < steps; i++ {
 						alpha := float32(i+1) / float32(steps)
@@ -1979,74 +2105,82 @@ func (c *Controller) renderAgentTabUtilityBar() {
 					}
 				})
 
-			utilBtn := func(label, iconName string, activeFn func() bool, onClick func()) ui.Element {
-				return ui.ButtonBase().
-					Label(label).
-					Tooltip(label).
-					Style(
-						s.Width(30),
-						s.Height(30),
-						s.Radius(6),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						ui.Animate(controlPressTransition),
-						s.Pressed(s.Scale(0.94)),
-						s.Dynamic(func() s.Attr {
-							if activeFn != nil && activeFn() {
-								return s.Of(
-									s.Background(tk.hoverBg),
-									s.TextColor(tk.textPrimary),
-								)
-							}
-							return s.Of(
-								s.Background(s.Transparent),
-								s.TextColor(tk.textSecondary),
-								s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
-							)
-						}),
-					).
-					OnClick(onClick).
-					Children(func() {
-						ui.Icon(sbIcon(iconName)).Style(s.Width(15), s.Height(15), s.NoShrink(true))
-					})
-			}
-
-			// + New Free Chat
-			utilBtn(agentT("sidebar.agent.newChat", "New chat"), "plus", nil, func() {
-				c.NewAgentFreeChat()
-			})
-
-			// History Sheet toggle
-			utilBtn(agentT("sidebar.agent.history", "History"), "history", func() bool {
-				return c.agentShell.historyOpen.Get()
-			}, func() {
-				c.agentShell.toggleHistorySheet()
-			})
-
-			// ▾ Skill Switcher / Overflow menu (160ms hover-intent debounce + click toggle)
-			switcherBtn := utilBtn(agentT("sidebar.agent.skillSwitcher", "Skills & tabs"), "chevron-down", func() bool {
-				return c.agentShell.skillMenuOpen.Get()
-			}, func() {
-				if hoverCancel != nil {
-					hoverCancel()
-					hoverCancel = nil
-				}
-				c.agentShell.toggleSkillMenu()
-			})
-			switcherBtn.OnHover(func(inside bool) {
-				if hoverCancel != nil {
-					hoverCancel()
-					hoverCancel = nil
-				}
-				if inside {
-					if !c.agentShell.skillMenuOpen.Peek() {
-						hoverCancel = ctx.After(160*time.Millisecond, func() {
-							c.agentShell.openSkillMenu()
-						})
+			ui.Row().
+				Style(
+					s.Height(s.Fill),
+					s.NoShrink(true),
+					s.Align(s.Stretch),
+					s.Background(tk.panelBg),
+				).
+				Children(func() {
+					utilBtn := func(label, iconName string, activeFn func() bool, onClick func()) ui.Element {
+						return ui.ButtonBase().
+							Label(label).
+							Tooltip(label).
+							Style(
+								s.Width(36),
+								s.Height(s.Fill),
+								s.NoShrink(true),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Cursor(s.CursorPointer),
+								ui.Animate(controlPressTransition),
+								s.Dynamic(func() s.Attr {
+									if activeFn != nil && activeFn() {
+										return s.Of(
+											s.Background(s.RGBA(255, 255, 255, 0.08)),
+											s.TextColor(tk.textPrimary),
+										)
+									}
+									return s.Of(
+										s.Background(s.Transparent),
+										s.TextColor(tk.textSecondary),
+										s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.textPrimary)),
+									)
+								}),
+							).
+							OnClick(onClick).
+							Children(func() {
+								ui.Icon(sbIcon(iconName)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+							})
 					}
-				}
-			})
+
+					// + New Free Chat
+					utilBtn(agentT("sidebar.agent.newChat", "New chat"), "plus", nil, func() {
+						c.NewAgentFreeChat()
+					})
+
+					// History Sheet toggle
+					utilBtn(agentT("sidebar.agent.history", "History"), "history", func() bool {
+						return c.agentShell.historyOpen.Get()
+					}, func() {
+						c.agentShell.toggleHistorySheet()
+					})
+
+					// ▾ Skill Switcher / Overflow menu (160ms hover-intent debounce + click toggle)
+					switcherBtn := utilBtn(agentT("sidebar.agent.skillSwitcher", "Skills & tabs"), "chevron-down", func() bool {
+						return c.agentShell.skillMenuOpen.Get()
+					}, func() {
+						if hoverCancel != nil {
+							hoverCancel()
+							hoverCancel = nil
+						}
+						c.agentShell.toggleSkillMenu()
+					})
+					switcherBtn.OnHover(func(inside bool) {
+						if hoverCancel != nil {
+							hoverCancel()
+							hoverCancel = nil
+						}
+						if inside {
+							if !c.agentShell.skillMenuOpen.Peek() {
+								hoverCancel = ctx.After(160*time.Millisecond, func() {
+									c.agentShell.openSkillMenu()
+								})
+							}
+						}
+					})
+				})
 		})
 }
 
@@ -2062,7 +2196,7 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 			Style(
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Padding(0, 4),
+				s.Margin(0, 6),
 				s.NoShrink(true),
 			).
 			Children(func() {
@@ -2074,25 +2208,26 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 			})
 	}
 
-	tabHovered := ui.NewSignal(false)
-	return ui.Row().
+	hasClose := t.closable && (t.pluginTabKey != "" || t.agentThreadID != "")
+	btnPad := s.Padding(0, 8)
+	if hasClose {
+		btnPad = s.Padding(0, 24, 0, 8)
+	}
+
+	return ui.Box().
 		Style(
 			s.Position(s.Relative),
 			s.Height(s.Fill),
 			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Gap(2),
+			s.Align(s.Stretch),
 		).
-		OnHover(func(in bool) {
-			tabHovered.Set(in)
-		}).
 		Children(func() {
 			ui.ButtonBase().
 				Label(label).
 				Tooltip(label).
 				Style(
 					s.Height(s.Fill),
-					s.Padding(0, 8),
+					btnPad,
 					s.Gap(6),
 					s.Align(s.Center),
 					s.Justify(s.Center),
@@ -2128,14 +2263,43 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 					c.Show(t.tab)
 				}).
 				Children(func() {
-					ui.Icon(resolveSidebarPluginIcon(t.icon)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+					if t.icon != "" {
+						ui.Icon(resolveSidebarPluginIcon(t.icon)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+					}
 					ui.Text(label).Style(
+						s.MaxWidth(160),
 						s.FontSize(14),
 						s.FontWeight(s.Medium),
 						s.SingleLine(true),
-						s.NoWrap(true),
+						s.MaxLines(1),
+						s.Ellipsis("…"),
 					)
-					if t.statusDot {
+					if t.agentTabKind != "" && c.agentShell != nil {
+						tabKey := t.key
+						ui.Show(func() bool {
+							show, _, _ := c.agentShell.tabStatusDotTracked(tabKey)
+							return show
+						}, func() {
+							ui.Box().
+								Label("Tab status " + tabKey).
+								Style(
+									s.Width(6),
+									s.Height(6),
+									s.Radius(3),
+									s.NoShrink(true),
+									s.Dynamic(func() s.Attr {
+										_, colHex, _ := c.agentShell.tabStatusDotTracked(tabKey)
+										dotCol := tk.accent
+										if colHex != "" {
+											if parsed, err := s.ParseHex(colHex); err == nil {
+												dotCol = parsed
+											}
+										}
+										return s.Background(dotCol)
+									}),
+								)
+						})
+					} else if t.statusDot {
 						dotCol := tk.accent
 						if t.statusColor != "" {
 							if parsed, err := s.ParseHex(t.statusColor); err == nil {
@@ -2169,40 +2333,45 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 						})
 					}
 				})
-			if t.closable && (t.pluginTabKey != "" || t.agentThreadID != "") {
+			if hasClose {
 				tabKey := t.pluginTabKey
 				threadID := t.agentThreadID
-				isAgentChat := t.agentThreadID != ""
-				ui.ButtonBase().
-					Label("Close " + label).
-					Tooltip("Close " + label).
+				ui.Box().
+					PassThrough(true).
 					Style(
-						s.Width(18),
-						s.Height(18),
-						s.Radius(4),
-						s.NoShrink(true),
+						s.Position(s.Absolute),
+						s.Top(0),
+						s.Bottom(0),
+						s.Right(2),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Background(s.Transparent),
-						s.TextColor(tk.textMuted),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
-						s.Dynamic(func() s.Attr {
-							if !isAgentChat || tabHovered.Get() || c.currentActiveTabKeyTracked() == t.key {
-								return s.Opacity(1)
-							}
-							return s.Opacity(0.55)
-						}),
 					).
-					OnClick(func() {
-						if threadID != "" {
-							c.agentShell.closeChatTab(threadID)
-							return
-						}
-						c.closePluginTab(tabKey)
-					}).
 					Children(func() {
-						ui.Icon(sbIcon("x")).Style(s.Width(11), s.Height(11))
+						ui.ButtonBase().
+							Label("Close " + label).
+							Tooltip("Close " + label).
+							Style(
+								s.Width(20),
+								s.Height(20),
+								s.Radius(4),
+								s.NoShrink(true),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Background(s.Transparent),
+								s.TextColor(tk.textSecondary),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(s.RGBA(255, 255, 255, 0.10)), s.TextColor(tk.textPrimary)),
+							).
+							OnClick(func() {
+								if threadID != "" {
+									c.agentShell.closeChatTab(threadID)
+									return
+								}
+								c.closePluginTab(tabKey)
+							}).
+							Children(func() {
+								ui.Icon(sbIcon("x")).Style(s.Width(12), s.Height(12))
+							})
 					})
 			}
 		})

@@ -185,10 +185,26 @@ func (a *Application) openMediaPlatform() (err error) {
 	a.DownloadResolver = &download.Resolver{DB: db}
 	a.CloudSync = syncpkg.NewService(db, a.VFSRegistry, device)
 	for _, key := range []config.Key{config.KeyTmdbMirrorURL, config.KeyTmdbImageMirrorURL, config.KeyAppLanguage} {
-		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(config.Key, any) { a.configureTMDB() }))
+		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(config.Key, any) {
+			if mygo.App.IsReady() {
+				go a.configureTMDB()
+			} else {
+				a.configureTMDB()
+			}
+		}))
 	}
-	m.settingsOff = append(m.settingsOff, mygo.App.OnLocaleChanged(func(string) { a.configureTMDB() }))
-	a.configureTMDB()
+	m.settingsOff = append(m.settingsOff, mygo.App.OnLocaleChanged(func(string) {
+		if mygo.App.IsReady() {
+			go a.configureTMDB()
+		} else {
+			a.configureTMDB()
+		}
+	}))
+	if mygo.App.IsReady() {
+		go a.configureTMDB()
+	} else {
+		a.configureTMDB()
+	}
 	for _, key := range []config.Key{
 		config.KeyScraperBangumiEnabled, config.KeyScraperTVmazeEnabled, config.KeyScraperITunesEnabled,
 		config.KeyBangumiMirrorURL, config.KeyScraperPriority,
@@ -209,8 +225,14 @@ func (a *Application) openMediaPlatform() (err error) {
 		}))
 	}
 	m.settingsOff = append(m.settingsOff, m.changes.subscribe(func() {
-		if a.SettingsWindow != nil {
-			a.SettingsWindow.RefreshMediaViews()
+		// Worker notifications must never write MyGo signals off the UI
+		// thread. An unopened settings page refreshes when selected.
+		if mygo.App.IsReady() {
+			mygo.App.WhenReady(func() {
+				if !a.closing.Load() && a.SettingsWindow != nil && a.SettingsWindow.Window() != nil {
+					a.SettingsWindow.RefreshMediaViews()
+				}
+			})
 		}
 	}))
 	m.work.Go(a.runMediaPlatform)
@@ -272,9 +294,15 @@ func (a *Application) configureBuiltinScrapers(changed ...config.Key) {
 }
 
 func (a *Application) configureTMDB() bool {
+	if a.closing.Load() {
+		return false
+	}
 	m := &a.media
 	m.tmdbMu.Lock()
 	defer m.tmdbMu.Unlock()
+	if a.closing.Load() {
+		return false
+	}
 	key, err := a.Secrets.Get(config.TMDBAPIKeySecret)
 	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
 		mediaWarning("read TMDB credential", err)
@@ -378,6 +406,9 @@ func (a *Application) HasTMDB() bool {
 }
 
 func (a *Application) ActiveScraperNames() []string {
+	if a.Plugins != nil {
+		_ = a.Plugins.TriggerActivation("onScraperNeeded")
+	}
 	if a.ensureMediaPlatform() != nil {
 		return nil
 	}
@@ -397,6 +428,9 @@ func (a *Application) SearchRematchCandidates(ctx context.Context, itemID, query
 		return nil, err
 	}
 	defer done()
+	if a.Plugins != nil {
+		_ = a.Plugins.TriggerActivation("onScraperNeeded")
+	}
 	return a.Library.SearchMetadata(ctx, itemID, query)
 }
 
@@ -420,6 +454,9 @@ func (a *Application) ScrapePendingAll(ctx context.Context) error {
 }
 
 func (a *Application) scrapePendingAll(ctx context.Context, afterCredentialChange bool) (err error) {
+	if a.Plugins != nil {
+		_ = a.Plugins.TriggerActivation("onScraperNeeded")
+	}
 	m := &a.media
 	m.sourceMu.Lock()
 	for m.globalScrapeRun != nil {

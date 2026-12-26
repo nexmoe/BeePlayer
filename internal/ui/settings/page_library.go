@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -36,6 +37,7 @@ type LibraryPageState struct {
 	scrapeIsErr  *ui.Signal[bool]
 
 	tmdbKey     *ui.Signal[string]
+	tmdbLoaded  atomic.Bool
 	tmdbTesting *ui.Signal[bool]
 	tmdbStatus  *ui.Signal[string]
 	tmdbIsErr   *ui.Signal[bool]
@@ -45,12 +47,6 @@ type LibraryPageState struct {
 }
 
 func newLibraryPageState(w *SettingsWindow) *LibraryPageState {
-	initTMDB := ""
-	if w.deps.Secrets != nil {
-		if b, err := w.deps.Secrets.Get(config.TMDBAPIKeySecret); err == nil {
-			initTMDB = strings.TrimSpace(string(b))
-		}
-	}
 	ls := &LibraryPageState{
 		w:              w,
 		sourceCount:    ui.NewSignal(0),
@@ -63,7 +59,7 @@ func newLibraryPageState(w *SettingsWindow) *LibraryPageState {
 		scraping:       ui.NewSignal(false),
 		scrapeStatus:   ui.NewSignal(""),
 		scrapeIsErr:    ui.NewSignal(false),
-		tmdbKey:        ui.NewSignal(initTMDB),
+		tmdbKey:        ui.NewSignal(""),
 		tmdbTesting:    ui.NewSignal(false),
 		tmdbStatus:     ui.NewSignal(""),
 		tmdbIsErr:      ui.NewSignal(false),
@@ -72,6 +68,35 @@ func newLibraryPageState(w *SettingsWindow) *LibraryPageState {
 	}
 	ls.RefreshStats()
 	return ls
+}
+
+// EnsureTMDBKeyLoaded lazily reads the TMDB API key from SecretsStore so app
+// startup never blocks on OS keychain prompts before the Library page is opened.
+func (ls *LibraryPageState) EnsureTMDBKeyLoaded() {
+	if ls == nil || ls.w == nil || ls.w.deps.Secrets == nil {
+		return
+	}
+	if !ls.tmdbLoaded.CompareAndSwap(false, true) {
+		return
+	}
+	secrets := ls.w.deps.Secrets
+	apply := func(val string) {
+		if ls.tmdbKey.Peek() == "" && val != "" {
+			ls.tmdbKey.Set(val)
+		}
+	}
+	if !mygo.App.IsReady() {
+		if b, err := secrets.Get(config.TMDBAPIKeySecret); err == nil {
+			apply(strings.TrimSpace(string(b)))
+		}
+		return
+	}
+	go func() {
+		if b, err := secrets.Get(config.TMDBAPIKeySecret); err == nil {
+			val := strings.TrimSpace(string(b))
+			ls.w.postMain(func() { apply(val) })
+		}
+	}()
 }
 
 // RefreshStats updates live source, movie, TV show, and active JS scraper plugin counts.
@@ -731,6 +756,7 @@ func (w *SettingsWindow) renderLibraryOverviewStrip(rc *renderCtx) {
 
 func (w *SettingsWindow) renderTMDBKeyControl(rc *renderCtx) {
 	ls := w.libraryState
+	ls.EnsureTMDBKeyLoaded()
 	dispatch := uiDispatcher()
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
