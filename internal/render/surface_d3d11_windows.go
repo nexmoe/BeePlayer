@@ -90,6 +90,8 @@ type d3dSurface struct {
 	args            mpv.OpenGLRenderArgs
 	pool            texturePool
 	retiredTextures []windows.Handle
+	underlay        *compositionUnderlay
+	hdr             bool
 }
 
 func newPlatformSurface(lib *mpv.Library, handle uintptr, ctrl *mpv.Controller, signal chan struct{}) (FrameSurface, error) {
@@ -357,10 +359,30 @@ func (s *d3dSurface) Update() uint64 { return s.args.Update(s.lib) }
 func (s *d3dSurface) Skip()          { s.args.Skip(s.lib) }
 func (s *d3dSurface) ReportSwap()    { s.args.ReportSwap(s.lib) }
 
+func (s *d3dSurface) supportsHDR() bool                       { return true }
+func (s *d3dSurface) setHDR(enabled bool, _ *nativePresenter) { s.hdr = enabled }
+
 func (s *d3dSurface) Render(w, h, index int) (ui.VideoPicture, error) {
 	if !validSurfaceSize(w, h) {
 		return ui.VideoPicture{}, errors.New("invalid surface size")
 	}
+	if host := s.underlay; host != nil && s.hdr {
+		if err := host.render(s, w, h); err == nil {
+			return ui.VideoPicture{}, nil
+		} else {
+			host.release(s)
+			s.underlay = nil
+			host.Close()
+			if host.notify != nil {
+				host.notify(false)
+			}
+			logger.Logf(logger.General, logger.LevelDebug, "DirectComposition video unavailable: %v", err)
+			// The render worker restores the color options before drawing
+			// another shared frame. Keep the last valid SDR picture meanwhile.
+			return ui.VideoPicture{}, err
+		}
+	}
+
 	if s.pool.w != w || s.pool.h != h {
 		if err := s.allocate(w, h); err != nil {
 			return ui.VideoPicture{}, err
@@ -408,6 +430,10 @@ func (s *d3dSurface) releasePool(pool *texturePool, keepHandles bool) {
 }
 
 func (s *d3dSurface) retire() {
+	if s.underlay != nil {
+		s.underlay.release(s)
+		s.underlay = nil
+	}
 	if s.context != 0 {
 		s.lib.RenderContextSetUpdateCallback(s.context, 0, 0)
 		surfaceCallbacks.Delete(s.id)

@@ -23,6 +23,24 @@ var forbiddenLibraries = []string{
 	"librubberband", "libx264", "libx265", "libxvid", "libvidstab", "libpostproc", "libcdio", "libdvdcss",
 }
 
+// knownLibraryLicense records the expected upstream license for these library
+// families. A filename is not proof of provenance: every binary and all its
+// imports are still inspected, including libraries in this list.
+func knownLibraryLicense(name string) string {
+	name = strings.ToLower(strings.ReplaceAll(name, "\\", "/"))
+	name = name[strings.LastIndexByte(name, '/')+1:]
+	name = strings.TrimPrefix(name, "lib")
+	for _, family := range []string{"vulkan", "moltenvk", "shaderc", "shaderc_shared"} {
+		if strings.HasPrefix(name, family+".") || strings.HasPrefix(name, family+"-") {
+			return "Apache-2.0"
+		}
+	}
+	if libraryNamed(name, "placebo") {
+		return "LGPL-2.1-or-later"
+	}
+	return ""
+}
+
 // Verify checks every native library in a flat bundle, including transitive
 // libraries that are shipped alongside FFmpeg and mpv.
 func Verify(dir, targetOS string) error {
@@ -55,7 +73,11 @@ func Verify(dir, targetOS string) error {
 		if forbiddenLibrary(name) {
 			findings = append(findings, entry.Name()+": prohibited bundled library")
 		}
+		license := knownLibraryLicense(name)
 		report := func(label, finding string) {
+			if license != "" {
+				label += " (expected upstream license " + license + ")"
+			}
 			findings = append(findings, entry.Name()+label+": "+finding)
 		}
 		path := filepath.Join(dir, entry.Name())

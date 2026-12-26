@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -62,11 +63,67 @@ func (c *Core) beginWorkers() {
 	playlistChanged := make(chan struct{}, 1)
 	c.workers.playlistChanged = playlistChanged
 	c.workers.wg.Go(func() { c.watchPlaylistMetadata(ctx, ticket, playlistChanged) })
-	for _, fn := range []func(context.Context, uint64, string){c.loadRelatedFiles, c.generateThumbnails, c.loadMediaMetadata, c.inspectPlayback} {
+	for _, fn := range []func(context.Context, uint64, string){c.loadRelatedFiles, c.generateThumbnails, c.loadMediaMetadata, c.inspectPlayback, c.scanDovi} {
 		c.workers.wg.Add(1)
 		go func(f func(context.Context, uint64, string)) { defer c.workers.wg.Done(); f(ctx, ticket, path) }(fn)
 	}
 	c.workers.mu.Unlock()
+}
+
+type cancellableDoviReader struct {
+	context.Context
+	file *os.File
+}
+
+func (r cancellableDoviReader) Read(p []byte) (int, error) {
+	if err := r.Context.Err(); err != nil {
+		return 0, err
+	}
+	return r.file.Read(p)
+}
+
+func (c *Core) scanDovi(ctx context.Context, ticket uint64, location string) {
+	path := localPath(location)
+	if path == "" || ctx.Err() != nil {
+		return
+	}
+	// Avoid opening FIFOs and device nodes, which can block before fstat.
+	stat, err := os.Stat(path)
+	if err != nil || !stat.Mode().IsRegular() {
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	stat, err = file.Stat()
+	if err != nil || !stat.Mode().IsRegular() {
+		return
+	}
+	info, err := mpv.ScanDovi(cancellableDoviReader{ctx, file}, 12<<20)
+	if err != nil || info.Profile == 0 || ctx.Err() != nil {
+		return
+	}
+	// Serialize the ticket check and update with worker cancellation. Deliver
+	// listeners after releasing the worker lock to avoid callback deadlocks.
+	c.workers.mu.Lock()
+	var notify func()
+	if !c.workers.closed && c.workers.generation == ticket && ctx.Err() == nil {
+		notify = c.Info.update(func(s *Snapshot) {
+			// Container configuration, when available, is authoritative over
+			// the RPU's inferred profile.
+			if s.DoviProfile == 0 || s.DoviProfile == info.Profile {
+				s.DoviProfile, s.DoviEL = info.Profile, info.EL
+			}
+			s.HDRFormat = "Dolby Vision"
+			s.VideoHDR = true
+		})
+	}
+	c.workers.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 }
 func (c *Core) ticketValid(ticket uint64) bool {
 	c.workers.mu.Lock()
@@ -342,14 +399,31 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 	if ctx.Err() != nil || !c.ticketValid(ticket) {
 		return
 	}
-	c.Info.Update(func(s *Snapshot) {
+	c.workers.mu.Lock()
+	if c.workers.closed || c.workers.generation != ticket || ctx.Err() != nil {
+		c.workers.mu.Unlock()
+		return
+	}
+	notify := c.Info.update(func(s *Snapshot) {
 		if info.Title != "" {
 			s.Title = info.Title
 		}
 		s.Artist = info.Artist
 		s.Album = info.Album
 		s.Artwork = art
+		if info.DoviProfile > 0 {
+			if s.DoviProfile != 0 && s.DoviProfile != info.DoviProfile {
+				s.DoviEL = ""
+			}
+			s.DoviProfile, s.HDRFormat, s.VideoHDR = info.DoviProfile, "Dolby Vision", true
+		} else if s.DoviProfile == 0 && info.HDRFormat != "" {
+			s.HDRFormat, s.VideoHDR = info.HDRFormat, true
+		}
 	})
+	c.workers.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 }
 func (c *Core) watchPlaylistMetadata(ctx context.Context, ticket uint64, changes <-chan struct{}) {
 	if c.manager == nil || c.manager.Deps.FFmpeg == nil {

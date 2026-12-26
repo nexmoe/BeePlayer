@@ -17,6 +17,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/render"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
@@ -71,6 +72,8 @@ var mpvPreferencesByOption = []mpvPreference{
 	{"sub-scale", config.KeySubScale, subScalePreference},
 	{"sub-delay", config.KeySubDelay, delayPreference},
 	{"sub-pos", config.KeySubPos, floatPreference},
+	{"sub-hdr-peak", config.KeySubHdrPeak, floatPreference},
+	{"image-subs-hdr-peak", config.KeyImageSubsHdrPeak, floatPreference},
 	{"sub-align-x", config.KeySubAlignX, enumPreference(config.SubAlignXCenter)},
 	{"sub-align-y", config.KeySubAlignY, enumPreference(config.SubAlignYBottom)},
 	{"sub-margin-x", config.KeySubMarginX, roundedPreference},
@@ -185,7 +188,7 @@ const (
 // switches output format. Keep the player's configured values across switches.
 var renderColorOptions = []string{"icc-profile-auto", "tone-mapping", "target-peak"}
 
-var optionalMPVPreferences = []string{"tone-mapping-param", "ytdl", "ytdl-raw-options", "script-opts"}
+var optionalMPVPreferences = []string{"tone-mapping-param", "sub-hdr-peak", "image-subs-hdr-peak", "ytdl", "ytdl-raw-options", "script-opts"}
 
 type playerMPVPreferences struct {
 	core *Core
@@ -213,6 +216,15 @@ func (p *playerMPVPreferences) values() map[string]string {
 	options := subtitleTextOptions(cfg)
 	for _, pref := range mpvPreferencesByOption {
 		options[pref.option] = pref.value(cfg, pref.key)
+	}
+	if cfg.Bool(config.KeyProtectBitmapSubPos) && p.core != nil && p.core.Info != nil {
+		s := p.core.Info.Snapshot()
+		for _, track := range s.SubTracks {
+			if track.ID == s.SID && bitmapSubtitleCodec(track.Codec) {
+				options["sub-pos"] = "100"
+				break
+			}
+		}
 	}
 	options["video-crop"] = p.cropPreference()
 
@@ -262,6 +274,15 @@ func (p *playerMPVPreferences) values() map[string]string {
 	}
 	options["ytdl"] = mpvFlag(p.builtinYTDL())
 	return options
+}
+
+func bitmapSubtitleCodec(codec string) bool {
+	switch strings.ToLower(codec) {
+	case "hdmv_pgs_subtitle", "pgssub", "dvd_subtitle", "dvdsub", "dvb_subtitle", "dvbsub", "xsub":
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *playerMPVPreferences) cropPreference() string {
@@ -438,6 +459,22 @@ func (c *Core) startMPVPreferences() {
 	if p == nil {
 		return
 	}
+	applyRenderMode := func(config.Key, any) {
+		mode := config.RenderModeAuto
+		if p.cfg.JSON(config.KeyRenderMode, &mode) != nil {
+			mode = config.RenderModeAuto
+		}
+		requested := render.RenderModeAuto
+		switch mode {
+		case config.RenderModeNativeUnderlay:
+			requested = render.RenderModeNativeUnderlay
+		case config.RenderModeSharedTexture:
+			requested = render.RenderModeSharedTexture
+		}
+		_ = c.Engine.SetRenderMode(requested)
+	}
+	p.off = append(p.off, p.cfg.Subscribe(config.KeyRenderMode, applyRenderMode))
+	applyRenderMode(config.KeyRenderMode, nil)
 	p.unavailable = make(map[string]bool)
 	for _, name := range optionalMPVPreferences {
 		if _, err := c.MPV.GetString("option-info/" + name + "/type"); err != nil {
@@ -450,6 +487,7 @@ func (c *Core) startMPVPreferences() {
 		config.KeyAudioDevice, config.KeyAudioDeviceDesc,
 		config.KeyEnableInitialVolume, config.KeyInitialVolume,
 		config.KeyIgnoreAssStyles, config.KeySubOverrideLevel, config.KeySubTextFont, config.KeyDefaultEncoding,
+		config.KeyProtectBitmapSubPos,
 		config.KeyEnableToneMapping, config.KeyToneMappingAlgorithm,
 		config.KeyEnableToneMappingTargetPeakOverride, config.KeyToneMappingTargetPeakOverride,
 		config.KeyEnableToneMappingParamOverride, config.KeyToneMappingParamOverride,

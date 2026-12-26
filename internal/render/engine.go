@@ -34,6 +34,9 @@ type MPVRenderEngine struct {
 	width, height, viewportW, viewportH int
 	scale                               float64
 	hdr                                 bool
+	requestedMode                       RenderMode
+	underlayActive                      atomic.Bool
+	underlaySwitch                      sync.Mutex
 	lastSlowFrameLog                    atomic.Int64
 	frameWakePending                    atomic.Bool
 }
@@ -41,6 +44,34 @@ type MPVRenderEngine struct {
 var _ ui.VideoEngine = (*MPVRenderEngine)(nil)
 
 func NewMPVRenderEngine() *MPVRenderEngine { return &MPVRenderEngine{state: ui.VideoLoading, scale: 1} }
+
+// SetRenderMode records the requested strategy. The shared renderer remains
+// active until a native host has been initialized successfully.
+func (e *MPVRenderEngine) SetRenderMode(mode RenderMode) error {
+	if mode > RenderModeSharedTexture {
+		return errors.New("invalid render mode")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return errors.New("engine closed")
+	}
+	e.requestedMode = mode
+	return nil
+}
+
+// RenderModes returns the requested mode and the mode actually presenting
+// video. The existing shared renderer is the safe fallback on every platform.
+func (e *MPVRenderEngine) RenderModes() (requested, active RenderMode) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.underlayActive.Load() {
+		return e.requestedMode, RenderModeNativeUnderlay
+	}
+	return e.requestedMode, RenderModeSharedTexture
+}
+func (e *MPVRenderEngine) setUnderlayActive(active bool) { e.underlayActive.Store(active) }
+
 func (e *MPVRenderEngine) AttachMPV(c *mpv.Controller) error {
 	if c == nil {
 		return errors.New("nil mpv controller")

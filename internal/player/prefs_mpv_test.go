@@ -20,6 +20,49 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
+func TestHDRSubtitlePreferencesAreOptional(t *testing.T) {
+	cfg := preferenceTestStore(t)
+	setTestPreference(t, cfg, config.KeySubHdrPeak, 180.0)
+	setTestPreference(t, cfg, config.KeyImageSubsHdrPeak, 220.0)
+	core := NewCore(1, CoreDeps{Config: cfg})
+	options, optional := map[string]string{}, map[string]string{}
+	if err := core.prepareMPVPreferences(options, optional); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"sub-hdr-peak": "180", "image-subs-hdr-peak": "220"} {
+		if got := optional[name]; got != want {
+			t.Errorf("optional %s = %q, want %q", name, got, want)
+		}
+		if _, ok := options[name]; ok {
+			t.Errorf("%s must not be required by older libmpv builds", name)
+		}
+	}
+}
+
+func TestBitmapSubtitlePositionProtection(t *testing.T) {
+	cfg := preferenceTestStore(t)
+	setTestPreference(t, cfg, config.KeySubPos, 75.0)
+	setTestPreference(t, cfg, config.KeyProtectBitmapSubPos, true)
+	c := NewCore(1, CoreDeps{Config: cfg})
+	p := &playerMPVPreferences{core: c, cfg: cfg}
+	c.Info.Update(func(s *Snapshot) {
+		s.SID = 1
+		s.SubTracks = []model.Track{{ID: 1, Codec: "hdmv_pgs_subtitle"}, {ID: 2, Codec: "ass"}}
+	})
+	if got := p.values()["sub-pos"]; got != "100" {
+		t.Fatalf("bitmap position = %q", got)
+	}
+	c.Info.Update(func(s *Snapshot) { s.SID = 2 })
+	if got := p.values()["sub-pos"]; got != "75" {
+		t.Fatalf("text position = %q", got)
+	}
+	setTestPreference(t, cfg, config.KeyProtectBitmapSubPos, false)
+	c.Info.Update(func(s *Snapshot) { s.SID = 1 })
+	if got := p.values()["sub-pos"]; got != "75" {
+		t.Fatalf("unprotected position = %q", got)
+	}
+}
+
 func TestDefaultMPVPreferencesRenderLocalVideoOffscreen(t *testing.T) {
 	lib, err := mpv.LoadLibrary()
 	if err != nil {

@@ -652,7 +652,7 @@ func (w *MainWindow) renderCinemaChaptersPopover(anchor ui.Element, stageWidth u
 			Chapters:            func() []model.Chapter { return w.snapSig.Get().Chapters },
 			CurrentChapterIndex: func() int { return w.snapSig.Get().CurrentChapterIndex },
 			Position:            func() float64 { return w.snapSig.Get().Position },
-			UseLiquidGlass:      func() bool { return true },
+			UseLiquidGlass:      w.useVideoGlass,
 			Palette:             w.palette,
 			OnHover:             w.setControlsHovered,
 			MaxWidth: func() float32 {
@@ -820,7 +820,7 @@ func (w *MainWindow) renderCinemaQuickSettingsControl(layout ui.Reader[CinemaOSC
 	ui.PopoverBase(gearBtn, w.settingsPopoverOpen, func(panel ui.Element) {
 		components.QuickSettingsPopoverContent(panel, components.QuickSettingsPopoverProps{
 			Page:           w.settingsPopoverPage,
-			UseLiquidGlass: func() bool { return true },
+			UseLiquidGlass: w.useVideoGlass,
 			Palette:        w.palette,
 			OnHover:        w.setControlsHovered,
 			MaxWidth: func() float32 {
@@ -1408,7 +1408,7 @@ func (w *MainWindow) renderCinemaSpeedPopover(anchor ui.Element, stageWidth ui.R
 		components.SpeedPopoverContent(panel, components.SpeedPopoverProps{
 			Speed:          func() float64 { return w.snapSig.Get().Speed },
 			Step:           func() float64 { return config.SpeedStep(w.cfg) },
-			UseLiquidGlass: func() bool { return true },
+			UseLiquidGlass: w.useVideoGlass,
 			Palette:        w.palette,
 			OnHover:        w.setControlsHovered,
 			OnSpeedChange: func(sp float64) {

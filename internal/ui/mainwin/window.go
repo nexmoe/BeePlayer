@@ -142,7 +142,8 @@ type MainWindow struct {
 	goos string
 
 	// Reactive playback state
-	snapSig *ui.Signal[player.Snapshot]
+	snapSig        *ui.Signal[player.Snapshot]
+	underlayActive *ui.Signal[bool]
 
 	// Reactive preference signals
 	themePrefSig        *ui.Signal[config.Theme]
@@ -218,7 +219,8 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		extras:     extras,
 		goos:       runtime.GOOS,
 
-		snapSig: ui.NewSignalFunc(initialSnap, nil),
+		snapSig:        ui.NewSignalFunc(initialSnap, nil),
+		underlayActive: ui.NewSignal(false),
 
 		themePrefSig:        ui.NewSignal(readEnum[config.Theme](cfg, config.KeyThemeMaterial, config.ThemeDark)),
 		showRemainingSig:    ui.NewSignal(cfg.Bool(config.KeyShowRemainingTime)),
@@ -1447,7 +1449,7 @@ func (w *MainWindow) view() {
 										ContainerWidth:   func() float32 { return stageSize.Get().Width },
 										ThumbWidth:       func() float32 { return ffmpeg.TimelineThumbnailLogicalWidth },
 										ShowMilliseconds: w.timeMillisecondsSig.Get,
-										UseLiquidGlass:   func() bool { return true },
+										UseLiquidGlass:   w.useVideoGlass,
 										Palette:          w.palette,
 									})
 
@@ -1459,7 +1461,7 @@ func (w *MainWindow) view() {
 										},
 										Position:       w.osdPosSig.Get,
 										TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
-										UseLiquidGlass: func() bool { return true },
+										UseLiquidGlass: w.useVideoGlass,
 										Palette:        w.palette,
 										TopInset: func() float32 {
 											if headerDocked.Get() {
@@ -1505,7 +1507,7 @@ func (w *MainWindow) view() {
 											}
 											return min(100, max(0, int(snap.CacheDuration*20)))
 										},
-										UseLiquidGlass: func() bool { return true },
+										UseLiquidGlass: w.useVideoGlass,
 										Palette:        w.palette,
 									})
 
@@ -1515,7 +1517,7 @@ func (w *MainWindow) view() {
 											return w.isFullScreenSig.Get() && w.showFSInfoSig.Get() && !w.cropActiveSig.Get()
 										},
 										Title:          func() string { return titleFromSnapshot(w.snapSig.Get(), w.useMediaTitleSig.Get()) },
-										UseLiquidGlass: func() bool { return true },
+										UseLiquidGlass: w.useVideoGlass,
 										Palette:        w.palette,
 										TopInset:       func() float32 { return 18 },
 									})
@@ -1613,7 +1615,7 @@ func (w *MainWindow) view() {
 			},
 			Position:       func() components.OSDPosition { return components.OSDTopRight },
 			TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
-			UseLiquidGlass: func() bool { return true },
+			UseLiquidGlass: w.useVideoGlass,
 			Palette:        w.palette,
 			TopInset: func() float32 {
 				if w.isFullScreenSig.Get() {

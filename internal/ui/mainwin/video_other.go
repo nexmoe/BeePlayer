@@ -4,6 +4,7 @@ package mainwin
 
 import "github.com/egoist/mygo/ui"
 
-func (w *MainWindow) renderStageVideo(_ *ui.Context, _ ui.Reader[ui.Size]) {
+func (w *MainWindow) renderStageVideo(c *ui.Context, stageSize ui.Reader[ui.Size]) {
 	w.renderVideoPicture()
+	w.renderStageUnderlay(c, stageSize, nil, w.goos == "windows")
 }

@@ -60,6 +60,27 @@ func decodePreferenceEnum[T ~int](data []byte, value *T, choices map[T]enumChoic
 // The numeric values match IINA's stored preferences. String gives the IINA/mpv
 // spelling, Label gives a UI label, and JSON accepts either the integer or its name.
 
+// RenderMode controls the preferred video presentation path.
+type RenderMode int
+
+const (
+	RenderModeAuto RenderMode = iota
+	RenderModeNativeUnderlay
+	RenderModeSharedTexture
+)
+
+var renderModeChoices = map[RenderMode]enumChoice{
+	RenderModeAuto:           {"auto", "Auto", ""},
+	RenderModeNativeUnderlay: {"nativeUnderlay", "Native Underlay", ""},
+	RenderModeSharedTexture:  {"sharedTexture", "Shared Texture", ""},
+}
+
+func (v RenderMode) String() string { return preferenceEnumChoice(renderModeChoices, v).code }
+func (v RenderMode) Label() string  { return preferenceEnumLabel(renderModeChoices, v) }
+func (v *RenderMode) UnmarshalJSON(data []byte) error {
+	return decodePreferenceEnum(data, v, renderModeChoices)
+}
+
 type ActionAfterLaunch int
 
 const (

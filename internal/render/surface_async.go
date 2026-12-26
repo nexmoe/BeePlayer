@@ -275,3 +275,14 @@ func (s *asyncSurface) takeFrame() publishedFrame {
 }
 
 func (s *asyncSurface) Close() { close(s.stop); <-s.done }
+
+func (s *asyncSurface) call(fn func(FrameSurface)) bool {
+	done := make(chan struct{})
+	select {
+	case s.calls <- func(frame FrameSurface) { fn(frame); close(done) }:
+		<-done
+		return true
+	case <-s.done:
+		return false
+	}
+}

@@ -1,0 +1,140 @@
+Subject: macvk: allow embedding an application-owned CAMetalLayer via wid
+Source: BeePlayer local patch (original work; no upstream revision)
+Base: mpv v0.41.0, video/out/vulkan/context_mac.m
+License: LGPL-2.1-or-later (matching video/out/vulkan/context_mac.m and mpv LICENSE.LGPL)
+
+BeePlayer adjustments: accept an application-owned, layer-backed NSView via
+wid so macvk renders into the host CAMetalLayer without creating a standalone
+AppKit window or dispatching synchronously to the main queue. Preserves the
+existing standalone macvk window path when wid <= 0.
+
+--- a/video/out/vulkan/context_mac.m
++++ b/video/out/vulkan/context_mac.m
+@@ -16,6 +16,7 @@
+  */
+
+ #import <QuartzCore/QuartzCore.h>
++#import <AppKit/AppKit.h>
+
+ #include "video/out/gpu/context.h"
+ #include "osdep/mac/swift.h"
+@@ -24,9 +25,20 @@
+ #include "context.h"
+ #include "utils.h"
+
++// Lets the application distinguish this embedding ABI from stock macvk.
++__attribute__((visibility("default")))
++int beeplayer_macvk_wid_v1(void);
++int beeplayer_macvk_wid_v1(void)
++{
++    return 1;
++}
++
+ struct priv {
+     struct mpvk_ctx vk;
+     MacCommon *vo_mac;
++    // BeePlayer supplies a retained, layer-backed NSView for the VO lifetime.
++    CAMetalLayer *embedded_layer;
++    CGSize embedded_size;
+ };
+
+ static void mac_vk_uninit(struct ra_ctx *ctx)
+@@ -36,6 +48,7 @@
+     ra_vk_ctx_uninit(ctx);
+     mpvk_uninit(&p->vk);
+     [p->vo_mac uninit:ctx->vo];
++    p->embedded_layer = nil;
+ }
+
+ static void mac_vk_swap_buffers(struct ra_ctx *ctx)
+@@ -58,7 +71,7 @@
+ static bool mac_vk_check_visible(struct ra_ctx *ctx)
+ {
+     struct priv *p = ctx->priv;
+-    return [p->vo_mac isVisible];
++    return p->embedded_layer || [p->vo_mac isVisible];
+ }
+
+ static bool mac_vk_init(struct ra_ctx *ctx)
+@@ -75,15 +88,26 @@
+     if (!mpvk_init(vk, ctx, VK_EXT_METAL_SURFACE_EXTENSION_NAME))
+         goto error;
+
+-    p->vo_mac = [[MacCommon alloc] init:ctx->vo];
+-    if (!p->vo_mac)
+-        goto error;
++    if (ctx->vo->opts->WinID > 0) {
++        // The application installs and sizes this CAMetalLayer on the main
++        // thread before entering the VO. Embedded mode has no AppKit window
++        // management or synchronous dispatch to the main queue.
++        NSView *view = (__bridge NSView *)(void *)(intptr_t)ctx->vo->opts->WinID;
++        CALayer *layer = view.layer;
++        if (![layer isKindOfClass:[CAMetalLayer class]])
++            goto error;
++        p->embedded_layer = (CAMetalLayer *)layer;
++    } else {
++        p->vo_mac = [[MacCommon alloc] init:ctx->vo];
++        if (!p->vo_mac)
++            goto error;
++    }
+
+     VkMetalSurfaceCreateInfoEXT mac_info = {
+         .sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT,
+         .pNext = NULL,
+         .flags = 0,
+-        .pLayer = p->vo_mac.layer,
++        .pLayer = p->embedded_layer ?: p->vo_mac.layer,
+     };
+
+     struct ra_ctx_params params = {
+@@ -105,14 +129,21 @@
+
+     return true;
+ error:
+-    if (p->vo_mac)
+-        [p->vo_mac uninit:ctx->vo];
++    mac_vk_uninit(ctx);
+     return false;
+ }
+
+ static bool resize(struct ra_ctx *ctx)
+ {
+     struct priv *p = ctx->priv;
++
++    if (p->embedded_layer) {
++        CGSize size = p->embedded_layer.drawableSize;
++        if (!ra_vk_ctx_resize(ctx, MAX(1, (int)size.width), MAX(1, (int)size.height)))
++            return false;
++        p->embedded_size = size;
++        return true;
++    }
+
+     if (!p->vo_mac.window) {
+         return false;
+@@ -125,6 +156,8 @@
+ static bool mac_vk_reconfig(struct ra_ctx *ctx)
+ {
+     struct priv *p = ctx->priv;
++    if (p->embedded_layer)
++        return resize(ctx);
+     if (![p->vo_mac config:ctx->vo])
+         return false;
+     return true;
+@@ -133,6 +166,17 @@
+ static int mac_vk_control(struct ra_ctx *ctx, int *events, int request, void *arg)
+ {
+     struct priv *p = ctx->priv;
++    if (p->embedded_layer) {
++        if (request == VOCTRL_CHECK_EVENTS) {
++            if (!CGSizeEqualToSize(p->embedded_layer.drawableSize, p->embedded_size)) {
++                if (!resize(ctx))
++                    return VO_ERROR;
++                *events |= VO_EVENT_RESIZE;
++            }
++            return VO_TRUE;
++        }
++        return VO_NOTIMPL;
++    }
+     int ret = [p->vo_mac control:ctx->vo events:events request:request data:arg];
+
+     if (*events & VO_EVENT_RESIZE) {

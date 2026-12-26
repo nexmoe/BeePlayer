@@ -282,22 +282,25 @@ type HistoryEntry struct {
 
 // VideoInfo holds metadata probed by FFmpegController or mpv.
 type VideoInfo struct {
-	Path       string        `json:"path"`
-	Title      string        `json:"title,omitempty"`
-	Format     string        `json:"format,omitempty"`
-	FileSize   int64         `json:"fileSize"`
-	Duration   time.Duration `json:"duration"`
-	Bitrate    int64         `json:"bitrate"`
-	Width      int           `json:"width"`
-	Height     int           `json:"height"`
-	FPS        float64       `json:"fps"`
-	VideoCodec string        `json:"videoCodec,omitempty"`
-	AudioCodec string        `json:"audioCodec,omitempty"`
-	HasVideo   bool          `json:"hasVideo"`
-	HasAudio   bool          `json:"hasAudio"`
-	HasArtwork bool          `json:"hasArtwork"`
-	Artist     string        `json:"artist,omitempty"`
-	Album      string        `json:"album,omitempty"`
+	Path        string        `json:"path"`
+	Title       string        `json:"title,omitempty"`
+	Format      string        `json:"format,omitempty"`
+	FileSize    int64         `json:"fileSize"`
+	Duration    time.Duration `json:"duration"`
+	Bitrate     int64         `json:"bitrate"`
+	Width       int           `json:"width"`
+	Height      int           `json:"height"`
+	FPS         float64       `json:"fps"`
+	VideoCodec  string        `json:"videoCodec,omitempty"`
+	DoviProfile int           `json:"doviProfile,omitempty"`
+	DoviEL      string        `json:"doviEL,omitempty"`
+	HDRFormat   string        `json:"hdrFormat,omitempty"`
+	AudioCodec  string        `json:"audioCodec,omitempty"`
+	HasVideo    bool          `json:"hasVideo"`
+	HasAudio    bool          `json:"hasAudio"`
+	HasArtwork  bool          `json:"hasArtwork"`
+	Artist      string        `json:"artist,omitempty"`
+	Album       string        `json:"album,omitempty"`
 }
 
 // Thumbnail is one decoded timeline preview frame.

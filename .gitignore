@@ -1,5 +1,8 @@
 # Build artifacts
-/build/
+/build/*
+!/build/mpv/
+/build/mpv/*
+!/build/mpv/patches/
 /dist/
 /bin/
 .mygo/

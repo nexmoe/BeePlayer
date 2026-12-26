@@ -25,3 +25,36 @@ func TestScan(t *testing.T) {
 		t.Fatalf("GPL libmpv configuration: %v", got)
 	}
 }
+
+func TestVulkanPipelineImportsRemainLGPLCompatible(t *testing.T) {
+	imports := []string{
+		"@rpath/libvulkan.1.dylib", "@rpath/libMoltenVK.dylib",
+		"@rpath/libshaderc_shared.dylib", "@rpath/libplacebo.351.dylib",
+	}
+	ffmpeg := []byte("LGPL version 2.1 or later\x00--disable-gpl --disable-version3 --disable-nonfree --enable-vulkan --enable-libplacebo\x00")
+	if got := scan(ffmpeg, imports, true, false); len(got) != 0 {
+		t.Fatalf("LGPL Vulkan pipeline rejected: %v", got)
+	}
+	if got := scan([]byte("-Dgpl=false -Dlibmpv=true -Dvulkan=enabled -Dlibplacebo=enabled\x00"), imports, false, true); len(got) != 0 {
+		t.Fatalf("LGPL mpv Vulkan pipeline rejected: %v", got)
+	}
+	imports = append(imports, "@rpath/libx265.215.dylib")
+	if got := strings.Join(scan(ffmpeg, imports, true, false), "\n"); !strings.Contains(got, "libx265") {
+		t.Fatalf("prohibited dependency accepted: %s", got)
+	}
+	if got := strings.Join(scan(nil, []string{"libx265.so.215"}, false, false), "\n"); !strings.Contains(got, "libx265") {
+		t.Fatalf("prohibited transitive dependency accepted: %s", got)
+	}
+}
+
+func TestKnownPipelineLibraryLicenses(t *testing.T) {
+	for name, want := range map[string]string{
+		"@rpath/libvulkan.1.dylib": "Apache-2.0", "vulkan-1.dll": "Apache-2.0",
+		"libMoltenVK.dylib": "Apache-2.0", "libshaderc_shared.so.1": "Apache-2.0",
+		"libplacebo.so.351": "LGPL-2.1-or-later", "libx265.so": "",
+	} {
+		if got := knownLibraryLicense(name); got != want {
+			t.Errorf("license of %s = %q, want %q", name, got, want)
+		}
+	}
+}

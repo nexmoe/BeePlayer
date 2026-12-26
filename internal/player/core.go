@@ -320,6 +320,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 			s.MediaTitle = ""
 			s.VideoWidth, s.VideoHeight, s.DisplayWidth, s.DisplayHeight = 0, 0, 0, 0
 			s.VideoHDR = false
+			s.DoviProfile, s.DoviEL, s.HDRFormat = 0, "", ""
 			s.VideoRotation, s.DisplayRotation, s.VideoAspect = 0, 0, 0
 			s.outputVideoWidth, s.outputVideoHeight, s.outputPixelAspect = 0, 0, 0
 			s.IsAudioOnly = model.MediaAudioUnknown
@@ -415,6 +416,9 @@ func (c *Core) syncTrackSelection() {
 			s.SecondSubVisible = secondVisible
 		}
 	})
+	if c.mpvPrefs != nil && c.deps.Config != nil && c.deps.Config.Bool(config.KeyProtectBitmapSubPos) {
+		c.mpvPrefs.sync(config.KeyProtectBitmapSubPos)
+	}
 }
 
 func decodeTrackID(value any) (int, bool) {
@@ -572,7 +576,17 @@ func (c *Core) propertyChanged(name string, value any) {
 			s.VideoRotation = videoParamInt(params, "rotate")
 			s.VideoAspect, _ = params["aspect"].(float64)
 			gamma, _ := params["gamma"].(string)
-			s.VideoHDR = gamma == "pq" || gamma == "hlg"
+			s.VideoHDR = gamma == "pq" || gamma == "hlg" || s.DoviProfile != 0
+			switch {
+			case s.DoviProfile != 0:
+				s.HDRFormat = "Dolby Vision"
+			case gamma == "pq":
+				s.HDRFormat = "PQ"
+			case gamma == "hlg":
+				s.HDRFormat = "HLG"
+			default:
+				s.HDRFormat = ""
+			}
 		case "video-out-params":
 			params, _ := value.(map[string]any)
 			s.DisplayWidth, s.DisplayHeight = videoParamInt(params, "dw"), videoParamInt(params, "dh")
@@ -634,6 +648,9 @@ func (c *Core) propertyChanged(name string, value any) {
 			}
 		}
 	})
+	if (name == "sid" || name == "track-list") && c.mpvPrefs != nil && c.deps.Config != nil && c.deps.Config.Bool(config.KeyProtectBitmapSubPos) {
+		c.mpvPrefs.sync(config.KeyProtectBitmapSubPos)
+	}
 }
 func (c *Core) osd(t model.OSDType, text string) {
 	c.emitPlaybackOSD(t, text)

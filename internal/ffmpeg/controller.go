@@ -71,12 +71,79 @@ type stream struct {
 	BaseFPS       string `json:"r_frame_rate"`
 	Duration      string
 	Start         string `json:"start_time"`
-	Tags          probeTags
-	Disposition   struct {
+	ColorTransfer string `json:"color_transfer"`
+	SideData      []struct {
+		DoviProfile int `json:"dv_profile"`
+	} `json:"side_data_list"`
+	Tags        probeTags
+	Disposition struct {
 		Default  int
 		Attached int `json:"attached_pic"`
 		Timed    int `json:"timed_thumbnails"`
 	}
+}
+
+func (s *stream) needsSDRConversion() bool {
+	if s == nil {
+		return false
+	}
+	if s.ColorTransfer == "smpte2084" || s.ColorTransfer == "arib-std-b67" {
+		return true
+	}
+	for _, side := range s.SideData {
+		if side.DoviProfile > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// thumbnailColorFilter chooses an SDR conversion only for tagged HDR video.
+// The libplacebo filter operates on Vulkan frames and therefore needs a
+// device and an explicit upload/download around it.
+func thumbnailColorFilter(video *stream, filters map[string]bool, vulkan bool) (string, []string, error) {
+	if !video.needsSDRConversion() {
+		return "", nil, nil
+	}
+	if filters["libplacebo"] && vulkan {
+		return "format=yuv420p10le,hwupload,libplacebo=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,hwdownload,format=yuv420p,", []string{"-init_hw_device", "vulkan=bee", "-filter_hw_device", "bee"}, nil
+	}
+	if filters["zscale"] && filters["tonemap"] {
+		// This fallback maps conventional PQ/HLG to SDR. Unlike libplacebo,
+		// zscale does not apply Dolby Vision RPU reshaping and cannot be
+		// assumed to correct Profile 5 IPTPQc2 color. It remains a best-effort
+		// preview when the preferred filter or a Vulkan device is unavailable.
+		return "zscale=t=linear:npl=100,format=gbrpf32le,tonemap=tonemap=mobius:desat=0,zscale=p=bt709:t=bt709:m=bt709:r=tv,format=yuv420p,", nil, nil
+	}
+	return "", nil, errors.New("HDR thumbnail conversion requires FFmpeg libplacebo with Vulkan or zscale and tonemap filters")
+}
+
+func (c *Controller) thumbnailColorOptions(ctx context.Context, bin string, video *stream) (string, []string, error) {
+	if !video.needsSDRConversion() {
+		return "", nil, nil
+	}
+	out, err := runTool(ctx, bin, "ffmpeg", 2<<20, nil, "-hide_banner", "-filters")
+	if err != nil {
+		return "", nil, err
+	}
+	filters := make(map[string]bool)
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			filters[fields[1]] = true
+		}
+	}
+	vulkan := false
+	if filters["libplacebo"] {
+		_, err := runTool(ctx, bin, "ffmpeg", 1<<20, nil, "-hide_banner", "-loglevel", "error",
+			"-init_hw_device", "vulkan=bee", "-filter_hw_device", "bee",
+			"-f", "lavfi", "-i", "color=s=16x16:d=0.04", "-frames:v", "1", "-f", "null", "-")
+		vulkan = err == nil
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
+	}
+	return thumbnailColorFilter(video, filters, vulkan)
 }
 
 type probeResult struct {
@@ -185,6 +252,20 @@ func (c *Controller) ProbeVideoInfo(ctx context.Context, filePath string) (*mode
 	}
 	if video != nil {
 		info.Width, info.Height, info.VideoCodec = video.Width, video.Height, video.Codec
+		for _, side := range video.SideData {
+			if side.DoviProfile > 0 {
+				info.DoviProfile, info.HDRFormat = side.DoviProfile, "Dolby Vision"
+				break
+			}
+		}
+		if info.HDRFormat == "" {
+			switch video.ColorTransfer {
+			case "smpte2084":
+				info.HDRFormat = "PQ"
+			case "arib-std-b67":
+				info.HDRFormat = "HLG"
+			}
+		}
 		info.FPS = rate(video.AverageFPS)
 		if info.FPS <= 0 {
 			info.FPS = rate(video.BaseFPS)
@@ -278,17 +359,22 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 			return batch, err
 		}
 	}
+	colorFilter, colorArgs, err := c.thumbnailColorOptions(ctx, bin, video)
+	if err != nil {
+		return batch, err
+	}
 	interval := duration / float64(count)
 	// Fit square-pixel previews inside the target and the source dimensions.
 	// The height bound keeps portrait previews sharp without excessive pixels.
 	maxHeight := min(width, (64<<20)/width)
 	widthLimit := fmt.Sprintf("min(iw,%d)", width)
 	heightLimit := fmt.Sprintf("min(ih,%d)", maxHeight)
-	filter := fmt.Sprintf("select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,%s),showinfo,"+
+	filter := fmt.Sprintf("select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,%s),showinfo,"+colorFilter+
 		"scale=w='max(1,trunc(min(%s,%s*dar)/2)*2)':h='max(1,trunc(min(%s,%s/dar)/2)*2)':flags=lanczos,setsar=1",
 		strconv.FormatFloat(interval, 'f', 9, 64), widthLimit, heightLimit, heightLimit, widthLimit)
 	const boundary = "beeplayer-thumbnail"
 	args := []string{"-hide_banner", "-loglevel", "info", "-nostdin", "-skip_frame", "nokey", "-threads", "2", "-filter_threads", "1"}
+	args = append(args, colorArgs...)
 	args = append(args, thumbnailInputOptions(path)...)
 	args = append(args, "-i", path, "-map", fmt.Sprintf("0:%d", video.Index), "-vf", filter, "-fps_mode", "passthrough",
 		"-frames:v", strconv.Itoa(count), "-c:v", "mjpeg", "-q:v", "2", "-qmin", "2", "-qmax", "3",
@@ -456,16 +542,29 @@ func (c *Controller) extractPosterJPEG(ctx context.Context, path string, width i
 			return nil, err
 		}
 	}
+	p, err := c.probe(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	video, _, _ := p.tracks()
+	if video == nil {
+		return nil, ErrNoVideo
+	}
+	colorFilter, colorArgs, err := c.thumbnailColorOptions(ctx, bin, video)
+	if err != nil {
+		return nil, err
+	}
 	maxHeight := min(width, (64<<20)/width)
 	widthLimit := fmt.Sprintf("min(iw,%d)", width)
 	heightLimit := fmt.Sprintf("min(ih,%d)", maxHeight)
-	filter := fmt.Sprintf("scale=w='max(1,trunc(min(%s,%s*dar)/2)*2)':h='max(1,trunc(min(%s,%s/dar)/2)*2)':flags=lanczos,setsar=1",
+	filter := fmt.Sprintf(colorFilter+"scale=w='max(1,trunc(min(%s,%s*dar)/2)*2)':h='max(1,trunc(min(%s,%s/dar)/2)*2)':flags=lanczos,setsar=1",
 		widthLimit, heightLimit, heightLimit, widthLimit)
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "2", "-filter_threads", "1"}
+	args = append(args, colorArgs...)
 	if seekSec > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(seekSec, 'f', 3, 64))
 	}
-	args = append(args, "-i", path, "-map", "0:v:0", "-vf", filter,
+	args = append(args, "-i", path, "-map", fmt.Sprintf("0:%d", video.Index), "-vf", filter,
 		"-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-qmin", "2", "-qmax", "4",
 		"-pix_fmt", "yuvj444p", "-threads:v", "1", "-f", "image2pipe", "pipe:1")
 	cmd := lowPriorityCommand(ctx, bin, args...)
@@ -473,7 +572,7 @@ func (c *Controller) extractPosterJPEG(ctx context.Context, path string, width i
 	cmd.WaitDelay = 2 * time.Second
 	output, stderr := limitedOutput{limit: 32 << 20}, limitedOutput{limit: 1 << 20}
 	cmd.Stdout, cmd.Stderr = &output, &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

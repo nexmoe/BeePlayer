@@ -62,6 +62,7 @@ type RawEvent struct {
 // Library is a loaded libmpv. Function pointers stay valid for the lifetime of
 // the process; the library is deliberately never unloaded while handles exist.
 type Library struct {
+	MacVKEmbedding                   bool
 	ClientAPIVersion                 func() uint64
 	ErrorString                      func(int32) *byte
 	Create                           func() uintptr
@@ -93,6 +94,8 @@ type Library struct {
 
 func bindLibrary(resolve func(string) (uintptr, error)) (*Library, error) {
 	l := new(Library)
+	marker, _ := resolve("beeplayer_macvk_wid_v1")
+	l.MacVKEmbedding = marker != 0
 	entries := []struct {
 		name string
 		fn   any
@@ -129,4 +132,20 @@ func bindLibrary(resolve func(string) (uintptr, error)) (*Library, error) {
 		*symbol.addr = p
 	}
 	return l, nil
+}
+
+// ProbeOptions validates options against this build without initializing a
+// player or creating a window.
+func (l *Library) ProbeOptions(options map[string]string) error {
+	handle := l.Create()
+	if handle == 0 {
+		return fmt.Errorf("create libmpv probe")
+	}
+	defer l.TerminateDestroy(handle)
+	for name, value := range options {
+		if rc := l.SetOptionString(handle, name, value); rc < 0 {
+			return fmt.Errorf("probe %s=%s: %s", name, value, readCString(l.ErrorString(rc)))
+		}
+	}
+	return nil
 }

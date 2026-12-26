@@ -25,6 +25,8 @@ type Snapshot struct {
 	Speed                                                   float64
 	VideoWidth, VideoHeight, DisplayWidth, DisplayHeight    int
 	VideoHDR                                                bool
+	DoviProfile                                             int
+	DoviEL, HDRFormat                                       string
 	outputVideoWidth, outputVideoHeight                     int
 	outputPixelAspect                                       float64
 	VideoAspect                                             float64

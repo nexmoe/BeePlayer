@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -21,6 +22,38 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
+
+func TestThumbnailHDRColorFilter(t *testing.T) {
+	var p probeResult
+	if err := json.Unmarshal([]byte(`{"streams":[{"codec_type":"video","color_transfer":"smpte2084","side_data_list":[{"dv_profile":5}]}]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	video, _, _ := p.tracks()
+	if !video.needsSDRConversion() {
+		t.Fatal("HDR / Dolby Vision was not detected")
+	}
+	filters := map[string]bool{"libplacebo": true, "zscale": true, "tonemap": true}
+	graph, args, err := thumbnailColorFilter(video, filters, true)
+	if err != nil || !strings.Contains(graph, "libplacebo=") || !strings.Contains(graph, "color_trc=bt709") || len(args) == 0 {
+		t.Fatalf("Vulkan graph %q args %v error %v", graph, args, err)
+	}
+	graph, args, err = thumbnailColorFilter(video, filters, false)
+	if err != nil || !strings.Contains(graph, "zscale=") || !strings.Contains(graph, "tonemap=tonemap=mobius") || len(args) != 0 {
+		t.Fatalf("fallback graph %q args %v error %v", graph, args, err)
+	}
+	// The fallback is conventional HDR tone mapping, not an IPTPQc2 / RPU
+	// reshaper. Its presence must not be interpreted as verified P5 color.
+	if strings.Contains(graph, "libplacebo=") {
+		t.Fatalf("fallback incorrectly selects libplacebo: %q", graph)
+	}
+	if _, _, err := thumbnailColorFilter(video, nil, false); err == nil {
+		t.Fatal("missing HDR filters must not silently produce incorrect previews")
+	}
+	graph, args, err = thumbnailColorFilter(&stream{ColorTransfer: "bt709"}, nil, false)
+	if graph != "" || len(args) != 0 || err != nil {
+		t.Fatalf("SDR graph %q args %v error %v", graph, args, err)
+	}
+}
 
 func TestTimeline(t *testing.T) {
 	t.Run("user previews a local video and cancels stale thumbnail work", func(t *testing.T) {

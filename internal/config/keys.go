@@ -146,6 +146,11 @@ const (
 	KeyForceDedicatedGPU                       Key = "forceDedicatedGPU"
 	KeyLoadIccProfile                          Key = "loadIccProfile"
 	KeyEnableHdrSupport                        Key = "enableHdrSupport"
+	KeyRenderMode                              Key = "renderMode"
+	KeyProtectBitmapSubPos                     Key = "protectBitmapSubPos"
+	KeyShowHdrBadge                            Key = "showHdrBadge"
+	KeySubHdrPeak                              Key = "subHdrPeak"
+	KeyImageSubsHdrPeak                        Key = "imageSubsHdrPeak"
 	KeyEnableToneMapping                       Key = "enableToneMapping"
 	KeyToneMappingTargetPeak                   Key = "toneMappingTargetPeak"
 	KeyEnableToneMappingTargetPeakOverride     Key = "enableToneMappingTargetPeakOverride"
@@ -421,6 +426,11 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyForceDedicatedGPU:                       false,
 	KeyLoadIccProfile:                          true,
 	KeyEnableHdrSupport:                        true,
+	KeyRenderMode:                              RenderModeAuto,
+	KeyProtectBitmapSubPos:                     false,
+	KeyShowHdrBadge:                            true,
+	KeySubHdrPeak:                              float64(203),
+	KeyImageSubsHdrPeak:                        float64(203),
 	KeyEnableToneMapping:                       true,
 	KeyToneMappingTargetPeak:                   0,
 	KeyEnableToneMappingTargetPeakOverride:     false,

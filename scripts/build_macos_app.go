@@ -158,6 +158,14 @@ func buildBundle(out, arch, version string, requireLGPL bool) error {
 			return err
 		}
 	}
+	icd := "MoltenVK_icd.json"
+	if data, err := os.ReadFile(filepath.Join(mediaDir, icd)); err == nil {
+		if err := os.WriteFile(filepath.Join(frameworks, icd), data, 0644); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := copyNotices(resources, mediaDir); err != nil {
 		return err
 	}
