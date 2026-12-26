@@ -40,10 +40,11 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				return
 			}
 
-			// Hero Backdrop + 2:3 Poster Header Card
+			// Hero Backdrop + Poster / Video Preview Header Card
 			studio.StudioCard("Detail Hero Card", colors, s.Attr{}, func() {
 				// Optional backdrop banner strip
 				ui.Box().Style(
+					s.Position(s.Relative),
 					s.Width(s.Fill),
 					s.Height(156),
 					s.Overflow(s.Clip),
@@ -69,26 +70,29 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 					ui.Show(func() bool { return backSig.Get() != nil }, func() {
 						ui.Image(func() ui.ImageSource { return backSig.Get() }).
 							Fit(ui.Cover).
-							Style(s.Width(s.Fill), s.Height(s.Fill))
+							Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
 					}, func() {
 						welcomeLineIcon("film", 36, 1.3, studio.SubtleIconColor)
 					})
 				})
 
-				// Poster + Title + Specs + Primary Action Row
+				// Poster (2:3) or Video Preview (16:9) + Title + Specs + Primary Action Row
 				ui.Row().Style(
 					s.Width(s.Fill),
 					s.Padding(18, studio.CardPadX),
 					s.Gap(20),
 					s.Align(s.Start),
 				).Children(func() {
-					// 2:3 Poster thumbnail
-					posterBmp, posterResolved := w.peekPoster("art:" + det.PosterKey)
+					heroArtKey := det.PosterKey
+					if det.Kind == MediaVideo && det.BackdropKey != "" {
+						heroArtKey = det.BackdropKey
+					}
+					posterBmp, posterResolved := w.peekPoster("art:" + heroArtKey)
 					posterSig := ui.NewSignal(posterBmp)
-					if !posterResolved && det.PosterKey != "" && w.deps.ArtworkLoader != nil {
+					if !posterResolved && heroArtKey != "" && w.deps.ArtworkLoader != nil {
 						disposed := false
 						ui.OnCleanup(func() { disposed = true })
-						w.requestArtwork(viewCtx, det.PosterKey, func(bmp *ui.Bitmap) {
+						w.requestArtwork(viewCtx, heroArtKey, func(bmp *ui.Bitmap) {
 							w.poster.post(func() {
 								if !disposed && bmp != nil {
 									posterSig.Set(bmp)
@@ -96,28 +100,61 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							})
 						})
 					}
-					ui.Box().Style(
-						s.Width(132),
-						s.AspectRatio(2.0/3.0),
-						s.Radius(10),
-						s.BorderWidth(1),
-						s.Overflow(s.Clip),
-						s.NoShrink(true),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Dynamic(func() s.Attr {
-							sc := colors()
-							return s.Of(s.Background(sc.TileSurface), s.BorderColor(sc.CardBorder))
-						}),
-					).Children(func() {
-						ui.Show(func() bool { return posterSig.Get() != nil }, func() {
-							ui.Image(func() ui.ImageSource { return posterSig.Get() }).
-								Fit(ui.Cover).
-								Style(s.Width(s.Fill), s.Height(s.Fill))
-						}, func() {
-							welcomeLineIcon("film", 28, 1.5, studio.SubtleIconColor)
+					if det.Kind == MediaVideo {
+						// 16:9 Web Video Thumbnail Preview
+						ui.Box().
+							Role(ui.RoleNone).
+							Label("Detail Video Preview").
+							Style(
+								s.Position(s.Relative),
+								s.Width(240),
+								s.AspectRatio(16.0/9.0),
+								s.Radius(10),
+								s.BorderWidth(1),
+								s.Overflow(s.Clip),
+								s.NoShrink(true),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Dynamic(func() s.Attr {
+									sc := colors()
+									return s.Of(s.Background(sc.TileSurface), s.BorderColor(sc.CardBorder))
+								}),
+							).Children(func() {
+							ui.Show(func() bool { return posterSig.Get() != nil }, func() {
+								ui.Image(func() ui.ImageSource { return posterSig.Get() }).
+									Fit(ui.Cover).
+									Label("Detail Video Image").
+									Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
+							}, func() {
+								welcomeLineIcon("play", 28, 1.5, studio.SubtleIconColor)
+							})
 						})
-					})
+					} else {
+						// 2:3 Poster thumbnail
+						ui.Box().Style(
+							s.Position(s.Relative),
+							s.Width(132),
+							s.AspectRatio(2.0/3.0),
+							s.Radius(10),
+							s.BorderWidth(1),
+							s.Overflow(s.Clip),
+							s.NoShrink(true),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Dynamic(func() s.Attr {
+								sc := colors()
+								return s.Of(s.Background(sc.TileSurface), s.BorderColor(sc.CardBorder))
+							}),
+						).Children(func() {
+							ui.Show(func() bool { return posterSig.Get() != nil }, func() {
+								ui.Image(func() ui.ImageSource { return posterSig.Get() }).
+									Fit(ui.Cover).
+									Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
+							}, func() {
+								welcomeLineIcon("film", 28, 1.5, studio.SubtleIconColor)
+							})
+						})
+					}
 
 					// Title, Metadata Specs, Action Buttons, Version Selector
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch), s.Gap(10)).Children(func() {
@@ -138,27 +175,63 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							}
 						})
 
-						// Metadata line: Year, Rating, Runtime, Genres
-						var meta []string
-						if det.Year > 0 {
-							meta = append(meta, fmt.Sprintf("%d", det.Year))
-						}
-						if det.Rating > 0 {
-							meta = append(meta, fmt.Sprintf("★ %.1f", det.Rating))
-						}
-						if det.Runtime > 0 {
-							meta = append(meta, fmt.Sprintf("%dm", int(det.Runtime.Minutes())))
-						}
-						if len(det.Genres) > 0 {
-							meta = append(meta, strings.Join(det.Genres, " / "))
-						}
-						if len(meta) > 0 {
-							ui.Text(strings.Join(meta, "  ·  ")).Style(
-								s.FontSize(12.5),
-								s.FontFeatures("tnum"),
-								s.TextAlign(s.Start),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-							)
+						// Metadata line: Creator + Platform + Year + Runtime for Web Videos; Year, Rating, Runtime, Genres for Movies/Series
+						if det.Kind == MediaVideo {
+							var meta []string
+							if creator := strings.TrimSpace(det.Creator); creator != "" {
+								meta = append(meta, creator)
+							}
+							if det.Year > 0 {
+								meta = append(meta, fmt.Sprintf("%d", det.Year))
+							}
+							dur := det.Runtime
+							if dur <= 0 {
+								dur = det.Duration
+							}
+							if dur > 0 {
+								meta = append(meta, model.FormatVideoTime(dur.Seconds(), false))
+							}
+							if len(det.Genres) > 0 {
+								meta = append(meta, strings.Join(det.Genres, " / "))
+							}
+							plat := platformDisplayName(det.Platform)
+							if plat != "" || len(meta) > 0 {
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8), s.Wrap(true)).Children(func() {
+									if plat != "" {
+										ui.Badge(plat).Style(studio.BadgeStyle(colors, "brand"))
+									}
+									if len(meta) > 0 {
+										ui.Text(strings.Join(meta, "  ·  ")).Style(
+											s.FontSize(12.5),
+											s.FontFeatures("tnum"),
+											s.TextAlign(s.Start),
+											s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+										)
+									}
+								})
+							}
+						} else {
+							var meta []string
+							if det.Year > 0 {
+								meta = append(meta, fmt.Sprintf("%d", det.Year))
+							}
+							if det.Rating > 0 {
+								meta = append(meta, fmt.Sprintf("★ %.1f", det.Rating))
+							}
+							if det.Runtime > 0 {
+								meta = append(meta, fmt.Sprintf("%dm", int(det.Runtime.Minutes())))
+							}
+							if len(det.Genres) > 0 {
+								meta = append(meta, strings.Join(det.Genres, " / "))
+							}
+							if len(meta) > 0 {
+								ui.Text(strings.Join(meta, "  ·  ")).Style(
+									s.FontSize(12.5),
+									s.FontFeatures("tnum"),
+									s.TextAlign(s.Start),
+									s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+								)
+							}
 						}
 
 						// Technical spec pills (4K, DV, HDR10+, Audio, Offline, Locked)
@@ -178,7 +251,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						})
 
 						// Action buttons row
-						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.Start), s.Padding(4, 0, 0, 0)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.Start), s.Wrap(true), s.Padding(4, 0, 0, 0)).Children(func() {
 							playLabel := i18n.T("welcome.detail.play")
 							if det.Position > 0 {
 								playLabel = i18n.Tf("welcome.detail.resumeAt", map[string]any{
@@ -188,10 +261,22 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							ui.ButtonBase().
 								Label(playLabel).
 								OnClick(func() { w.playDetailMedia(det) }).
-								Style(studio.PrimaryBtnStyle(colors), s.Gap(6), s.Align(s.Center), s.Justify(s.Center)).
+								Style(studio.PrimaryBtnStyle(colors), s.Gap(6), s.Align(s.Center), s.Justify(s.Start)).
 								Children(func() {
 									ui.Text(playLabel).Style(s.FontSize(12.5), s.FontWeight(s.Semibold))
 								})
+
+							if det.SourceURL != "" && w.deps.Actions.OpenExternalURL != nil {
+								sourceURL := det.SourceURL
+								ui.ButtonBase().
+									Label(i18n.T("welcome.detail.openSourceURL")).
+									OnClick(func() { w.deps.Actions.OpenExternalURL(sourceURL) }).
+									Style(studio.SecondaryBtnStyle(colors), s.Gap(6), s.Align(s.Center), s.Justify(s.Start)).
+									Children(func() {
+										welcomeLineIcon("external", 13, 1.75, studio.MutedIconColor)
+										ui.Text(i18n.T("welcome.detail.openSourceURL")).Style(s.FontSize(12), s.FontWeight(s.Medium))
+									})
+							}
 
 							if w.deps.Downloads != nil && det.SourceID != "" && det.RemotePath != "" {
 								ui.ButtonBase().
@@ -359,48 +444,53 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 			if len(det.Stills) > 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					w.sectionHeader(i18n.T("welcome.detail.stills"), len(det.Stills), "", nil, colors)
-					ui.Box().Label("Detail Stills Row").Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).Children(func() {
-						ui.Row().Style(s.Gap(12), s.Padding(2, 2, 6, 0)).Children(func() {
-							for idx, key := range det.Stills {
-								stBmp, stResolved := w.peekPoster("art:" + key)
-								stSig := ui.NewSignal(stBmp)
-								if !stResolved && w.deps.ArtworkLoader != nil {
-									disposed := false
-									ui.OnCleanup(func() { disposed = true })
-									w.requestArtwork(viewCtx, key, func(bmp *ui.Bitmap) {
-										w.poster.post(func() {
-											if !disposed && bmp != nil {
-												stSig.Set(bmp)
-											}
-										})
-									})
-								}
-								ui.Box().
-									Label(fmt.Sprintf("Still %d", idx+1)).
-									Style(
-										s.Width(210),
-										s.AspectRatio(16.0/9.0),
-										s.Radius(8),
-										s.BorderWidth(1),
-										s.Overflow(s.Clip),
-										s.NoShrink(true),
-										s.Align(s.Center),
-										s.Justify(s.Center),
-										s.Dynamic(func() s.Attr {
-											sc := colors()
-											return s.Of(s.Background(sc.TileSurface), s.BorderColor(sc.CardBorder))
-										}),
-									).Children(func() {
-									ui.Show(func() bool { return stSig.Get() != nil }, func() {
-										ui.Image(func() ui.ImageSource { return stSig.Get() }).
-											Fit(ui.Cover).
-											Style(s.Width(s.Fill), s.Height(s.Fill))
-									}, func() {
-										welcomeLineIcon("film", 20, 1.5, studio.SubtleIconColor)
+					w.renderHorizontalShelf(horizontalShelfOpts{
+						key:      "detail:stills:" + det.ID,
+						label:    "Detail Stills Row",
+						gap:      12,
+						stepPx:   444,
+						arrowTop: 42,
+					}, colors, func() {
+						for idx, key := range det.Stills {
+							stBmp, stResolved := w.peekPoster("art:" + key)
+							stSig := ui.NewSignal(stBmp)
+							if !stResolved && w.deps.ArtworkLoader != nil {
+								disposed := false
+								ui.OnCleanup(func() { disposed = true })
+								w.requestArtwork(viewCtx, key, func(bmp *ui.Bitmap) {
+									w.poster.post(func() {
+										if !disposed && bmp != nil {
+											stSig.Set(bmp)
+										}
 									})
 								})
 							}
-						})
+							ui.Box().
+								Label(fmt.Sprintf("Still %d", idx+1)).
+								Style(
+									s.Position(s.Relative),
+									s.Width(210),
+									s.AspectRatio(16.0/9.0),
+									s.Radius(8),
+									s.BorderWidth(1),
+									s.Overflow(s.Clip),
+									s.NoShrink(true),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Dynamic(func() s.Attr {
+										sc := colors()
+										return s.Of(s.Background(sc.TileSurface), s.BorderColor(sc.CardBorder))
+									}),
+								).Children(func() {
+								ui.Show(func() bool { return stSig.Get() != nil }, func() {
+									ui.Image(func() ui.ImageSource { return stSig.Get() }).
+										Fit(ui.Cover).
+										Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
+								}, func() {
+									welcomeLineIcon("film", 20, 1.5, studio.SubtleIconColor)
+								})
+							})
+						}
 					})
 				})
 			}

@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -78,16 +79,25 @@ func indexGrams(words []string) []string {
 
 func itemIndex(item MediaItem) (full, initials, normalized, grams string) {
 	full, initials = item.PinyinFull, item.PinyinInitials
-	for _, title := range []string{item.Title, item.OriginalTitle} {
+	for _, title := range []string{item.Title, item.OriginalTitle, item.Creator} {
 		converted, short, syllables := titlePinyin(title)
 		if converted != "" {
 			full += " " + converted + " " + syllables
 			initials += " " + short
 		}
 	}
-	text := item.Title + " " + item.OriginalTitle
+	text := searchableItemText(item)
+	words := strings.Fields(normalizedText(text, false) + " " + full + " " + initials)
 	return strings.TrimSpace(full), strings.TrimSpace(initials), normalizedText(text, true),
-		strings.Join(indexGrams(append(strings.Fields(normalizedText(text, false)), strings.Fields(full)...)), " ")
+		strings.Join(indexGrams(words), " ")
+}
+
+func searchableItemText(item MediaItem) string {
+	parts := []string{item.Title, item.OriginalTitle, item.Creator, item.Platform}
+	for _, id := range slices.Sorted(maps.Values(decodeExternalIDs(item.ExternalIDsJSON))) {
+		parts = append(parts, id)
+	}
+	return strings.Join(parts, " ")
 }
 
 func (d *DB) Search(ctx context.Context, query string, limit int) ([]SearchResult, error) {
@@ -167,9 +177,8 @@ func (d *DB) Search(ctx context.Context, query string, limit int) ([]SearchResul
 		return nil, err
 	}
 	for _, candidate := range candidates {
-		title := candidate.Item.Title + " " + candidate.Item.OriginalTitle
-		full, _, _, _ := itemIndex(candidate.Item)
-		indexed := strings.Fields(normalizedText(title, false) + " " + full)
+		full, initials, _, _ := itemIndex(candidate.Item)
+		indexed := strings.Fields(normalizedText(searchableItemText(candidate.Item), false) + " " + full + " " + initials)
 		if allWordsMatch(words, indexed) {
 			exact = append(exact, candidate)
 			if len(exact) == limit {

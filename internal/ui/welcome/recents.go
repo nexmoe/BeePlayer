@@ -101,8 +101,6 @@ func (w *WelcomeWindow) renderRecentsView(viewCtx context.Context, colors func()
 
 			ui.Box().Style(s.Grow(1))
 
-			w.densityToggle(w.recentsDensity, "Recents", colors)
-
 			ui.Show(func() bool {
 				_ = w.dataRev.Get()
 				return len(w.recentEntries()) > 0
@@ -143,35 +141,23 @@ func (w *WelcomeWindow) renderRecentsView(viewCtx context.Context, colors func()
 			}
 
 			groups := GroupRecentsByTime(entries, time.Now())
-			density := w.recentsDensity.Get()
 			for _, grp := range groups {
 				g := grp
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					w.sectionHeader(g.Title, len(g.Entries), "", nil, colors)
-					if density == DensityList {
-						studio.StudioCard("Recents Group "+g.Key, colors, s.Attr{}, func() {
-							for i, entry := range g.Entries {
-								if i > 0 {
-									w.cardDivider(colors)
-								}
-								w.recentListRow(entry, colors)
-							}
-						})
-					} else {
-						ui.Box().
-							Label("Recents Grid "+g.Key).
-							Style(
-								s.Width(s.Fill),
-								s.Columns(s.RepeatAutoFill(s.Fr(1).Min(190))),
-								s.GapX(12),
-								s.GapY(12),
-								s.Align(s.Start),
-							).Children(func() {
-							for _, entry := range g.Entries {
-								w.recentGridCard(viewCtx, entry, colors)
-							}
-						})
-					}
+					ui.Box().
+						Label("Recents Grid "+g.Key).
+						Style(
+							s.Width(s.Fill),
+							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(190))),
+							s.GapX(12),
+							s.GapY(12),
+							s.Align(s.Start),
+						).Children(func() {
+						for _, entry := range g.Entries {
+							w.recentGridCard(viewCtx, entry, colors)
+						}
+					})
 				})
 			}
 		})
@@ -238,6 +224,7 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 				Role(ui.RoleNone).
 				Label("Recent Thumb "+entry.Name).
 				Style(
+					s.Position(s.Relative),
 					s.Width(s.Fill),
 					s.AspectRatio(16.0/9.0),
 					s.Radius(8),
@@ -264,7 +251,7 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 				ui.Show(func() bool { return thumbSig.Get() != nil }, func() {
 					ui.Image(func() ui.ImageSource { return thumbSig.Get() }).
 						Fit(ui.Cover).
-						Style(s.Width(s.Fill), s.Height(s.Fill))
+						Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
 				}, func() {
 					welcomeLineIcon(recentIconName(entry), 20, 1.5, studio.SubtleIconColor)
 				})
@@ -280,6 +267,7 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 							s.Position(s.Absolute),
 							s.Right(5),
 							s.Bottom(bottomInset),
+							s.ZIndex(2),
 							s.Padding(1.5, 5),
 							s.Radius(4),
 							s.Background(s.RGBA(0, 0, 0, 0.58)),
@@ -302,6 +290,7 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 							s.Left(0),
 							s.Right(0),
 							s.Bottom(0),
+							s.ZIndex(3),
 							s.Height(2.5),
 							s.Background(s.RGBA(0, 0, 0, 0.35)),
 						).Children(func() {

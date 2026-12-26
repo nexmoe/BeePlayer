@@ -17,7 +17,6 @@ import (
 
 var managedExtensionIDs = []string{
 	extman.YTDLP,
-	extman.Drives,
 	extman.HDRScopes,
 }
 
@@ -348,8 +347,6 @@ func extensionDisplayName(id string) string {
 	switch id {
 	case extman.YTDLP:
 		return i18n.T("settings.plugin.ext.ytdlp.name")
-	case extman.Drives:
-		return i18n.T("settings.plugin.ext.drives.name")
 	case extman.HDRScopes:
 		return i18n.T("settings.plugin.ext.hdrScopes.name")
 	default:
@@ -361,8 +358,6 @@ func extensionDisplayDesc(id string) string {
 	switch id {
 	case extman.YTDLP:
 		return i18n.T("settings.plugin.ext.ytdlp.desc")
-	case extman.Drives:
-		return i18n.T("settings.plugin.ext.drives.desc")
 	case extman.HDRScopes:
 		return i18n.T("settings.plugin.ext.hdrScopes.desc")
 	default:
@@ -374,8 +369,6 @@ func extensionIconName(id string) string {
 	switch id {
 	case extman.YTDLP:
 		return "download"
-	case extman.Drives:
-		return "server"
 	case extman.HDRScopes:
 		return "gauge"
 	default:
@@ -392,12 +385,11 @@ func (w *SettingsWindow) buildExtensionsSection() *Section {
 				"",
 				"",
 				func(rc *renderCtx) { w.renderExtensionsCardBody(rc) },
-				"extensions", "extman", "yt-dlp", "drives", "openlist", "hdr-scopes", "zip", "offline",
-				extman.YTDLP, extman.Drives, extman.HDRScopes,
+				"extensions", "extman", "yt-dlp", "hdr-scopes", "zip", "offline",
+				extman.YTDLP, extman.HDRScopes,
 				i18n.T("settings.plugin.extManage"),
 				i18n.T("settings.plugin.extManageDesc"),
 				i18n.T("settings.plugin.ext.ytdlp.name"),
-				i18n.T("settings.plugin.ext.drives.name"),
 				i18n.T("settings.plugin.ext.hdrScopes.name"),
 			).WithFullWidth(),
 		},

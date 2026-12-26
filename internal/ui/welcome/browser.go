@@ -248,6 +248,9 @@ func (w *WelcomeWindow) submitSourceForm() {
 		return
 	}
 	w.sourceModalOpen.Set(false)
+	if saved.ID != "" {
+		w.watchSourceScan(saved.ID)
+	}
 	w.Refresh()
 	if saved.ID != "" {
 		w.OpenSource(saved.ID)
@@ -348,6 +351,7 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 			s.Padding(6, studio.ContentPadX, 32, studio.ContentPadX),
 			s.Gap(14),
 		).Children(func() {
+		// Top bar: source missing card OR breadcrumb + management bar
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
 			src, ok := w.findSource(sourceID)
@@ -440,9 +444,29 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 						})
 				})
 			})
+		})
 
-			if src.Status == SourceScanning && src.ScanProgress != nil {
-				w.renderProgressBanner("Browser Scan Progress Banner", "", *src.ScanProgress, colors)
+		// Live per-source scanning / scraping progress banner (stays mounted across ticks)
+		w.renderProgressBannerSlot("Browser Scan Progress Banner", func() (string, ScanProgressView, bool) {
+			src, ok := w.findSource(sourceID)
+			if !ok || src.Status != SourceScanning {
+				return "", ScanProgressView{}, false
+			}
+			return "", effectiveScanProgress(src), true
+		}, colors)
+
+		// Per-source scan error banner with Retry Scan action
+		w.renderSourceErrorBannerSlot(sourceID, colors)
+
+		// Per-source scan completion confirmation banner (auto-dismisses after ~5s)
+		w.renderScanDoneBannerSlot(sourceID, colors)
+
+		// Directory listing card
+		ui.Dynamic(func() {
+			_ = w.dataRev.Get()
+			src, ok := w.findSource(sourceID)
+			if !ok {
+				return
 			}
 
 			if errStr := w.browserError.Get(); errStr != "" {
@@ -526,6 +550,165 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 					w.cardDivider(colors)
 					w.renderBrowserEntryRow(src, e, colors)
 				}
+			})
+		})
+	})
+}
+
+func (w *WelcomeWindow) renderSourceErrorBannerSlot(sourceID string, colors func() studio.Colors) {
+	ui.Show(func() bool {
+		_ = w.dataRev.Get()
+		src, ok := w.findSource(sourceID)
+		return ok && src.Status == SourceError && strings.TrimSpace(src.LastError) != ""
+	}, func() {
+		ui.Column().
+			Role(ui.RoleNone).
+			Label("Browser Source Error Banner").
+			Style(
+				s.Width(s.Fill),
+				s.Radius(12),
+				s.BorderWidth(studio.CardBorderWidth),
+				s.Padding(10, studio.CardPadX),
+				ui.Animate(studio.OverlayTransition),
+				s.Enter(s.Opacity(0), s.Y(-4)),
+				s.Exit(s.Opacity(0), s.Y(-4)),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(
+						s.Background(sc.Danger.Alpha(0.08)),
+						s.BorderColor(sc.Danger.Alpha(0.28)),
+					)
+				}),
+			).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(10)).Children(func() {
+				ui.Box().
+					Role(ui.RoleNone).
+					Style(
+						s.Width(6),
+						s.Height(6),
+						s.Radius(3),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr { return s.Background(colors().Danger) }),
+					)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+					ui.Text(i18n.T("welcome.sources.errorTitle")).Style(
+						s.FontSize(12.5),
+						s.FontWeight(s.Semibold),
+						s.TextAlign(s.Start),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().Danger) }),
+					)
+					ui.Text(func() string {
+						_ = w.dataRev.Get()
+						src, ok := w.findSource(sourceID)
+						if !ok {
+							return ""
+						}
+						return strings.TrimSpace(src.LastError)
+					}).Style(
+						s.Width(s.Fill),
+						s.FontSize(12),
+						s.TextAlign(s.Start),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+					)
+				})
+				ui.ButtonBase().
+					Label(i18n.T("welcome.action.retryScan")).
+					OnClick(func() { w.triggerRescanSource(sourceID) }).
+					Style(
+						studio.SecondaryBtnStyle(colors),
+						s.Height(26),
+						s.MinHeight(26),
+						s.Padding(0, 10),
+						s.Gap(5),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).Children(func() {
+					welcomeLineIcon("refresh", 12, 1.75, studio.MutedIconColor)
+					ui.Text(i18n.T("welcome.action.retryScan")).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true))
+				})
+			})
+		})
+	})
+}
+
+func (w *WelcomeWindow) renderScanDoneBannerSlot(sourceID string, colors func() studio.Colors) {
+	ui.Show(func() bool {
+		_ = w.dataRev.Get()
+		src, ok := w.findSource(sourceID)
+		if !ok || src.Status != SourceOnline {
+			return false
+		}
+		_, hasNotice := w.scanDoneFor(sourceID)
+		return hasNotice
+	}, func() {
+		ui.Row().
+			Role(ui.RoleNone).
+			Label("Browser Scan Done Banner").
+			Style(
+				s.Width(s.Fill),
+				s.Radius(12),
+				s.BorderWidth(studio.CardBorderWidth),
+				s.Padding(10, studio.CardPadX),
+				s.Align(s.Center),
+				s.Justify(s.Start),
+				s.Gap(8),
+				ui.Animate(studio.OverlayTransition),
+				s.Enter(s.Opacity(0), s.Y(-4)),
+				s.Exit(s.Opacity(0), s.Y(-4)),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(
+						s.Background(sc.Positive.Alpha(0.09)),
+						s.BorderColor(sc.Positive.Alpha(0.28)),
+					)
+				}),
+			).Children(func() {
+			ui.Box().
+				Role(ui.RoleNone).
+				Style(
+					s.Width(6),
+					s.Height(6),
+					s.Radius(3),
+					s.NoShrink(true),
+					s.Dynamic(func() s.Attr { return s.Background(colors().Positive) }),
+				)
+			ui.Text(func() string {
+				_ = w.dataRev.Get()
+				notice, ok := w.scanDoneFor(sourceID)
+				if !ok {
+					return ""
+				}
+				if notice.itemCount > 0 {
+					return i18n.Tf("welcome.progress.scanDoneCount", map[string]any{"count": notice.itemCount})
+				}
+				return i18n.T("welcome.progress.scanDone")
+			}).Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.FontSize(12.5),
+				s.FontWeight(s.Medium),
+				s.FontFeatures("tnum"),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
+				s.TextAlign(s.Start),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+			)
+			ui.ButtonBase().
+				Label(i18n.T("welcome.quickOpen.dismiss")).
+				Tooltip(i18n.T("welcome.quickOpen.dismiss")).
+				OnClick(func() { w.dismissScanDone(sourceID) }).
+				Style(
+					s.Width(22),
+					s.Height(22),
+					s.Radius(6),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+					s.Cursor(s.CursorPointer),
+					s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().HoverBg)) }),
+				).Children(func() {
+				welcomeLineIcon("x", 12, 1.75, studio.SubtleIconColor)
 			})
 		})
 	})

@@ -83,6 +83,7 @@ func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 		ArtworkLoader: a.loadWelcomeArtwork, DetailSections: a.welcomeDetailSections, AppActions: a.Actions,
 		Actions: welcome.WelcomeActions{
 			OpenFileDialog: a.Actions.OpenFileDialog, OpenURLWindow: a.Actions.OpenURLWindow, OpenSettingsWindow: a.Actions.OpenSettingsWindow,
+			OpenExternalURL: a.openExternalURL,
 			PlayFiles: func(paths []string) { a.openFiles(paths, false) }, PlayURL: a.playWelcomeURL,
 			RevealFile: func(name string) { _ = a.Extras.OpenInFileManager(name) },
 			ChooseFolder: func() (string, bool) {
@@ -198,6 +199,8 @@ func (b welcomeLibrary) continueItem(ctx context.Context, db *library.DB, row li
 	out.Remaining = max(0, out.Duration-out.Position)
 	if row.Episode != nil {
 		out.EpisodeID, out.Subtitle = row.Episode.ID, row.Episode.Title
+	} else if row.Item.Kind == string(welcome.MediaVideo) && row.Item.Creator != "" {
+		out.Subtitle = row.Item.Creator
 	}
 	return out
 }
@@ -242,10 +245,12 @@ func (b welcomeLibrary) index() welcomeLibraryIndex {
 
 func (idx welcomeLibraryIndex) card(row library.MediaItem, episodeID string) welcome.MediaCard {
 	out := welcome.MediaCard{ID: row.ID, Kind: welcome.MediaKind(row.Kind), Title: row.Title,
-		OriginalTitle: row.OriginalTitle, Year: row.Year, Rating: row.Rating, PosterKey: row.PosterKey, BackdropKey: row.BackdropKey,
+		OriginalTitle: row.OriginalTitle, Creator: row.Creator, Platform: row.Platform, SourceURL: row.SourceURL,
+		Year: row.Year, Rating: row.Rating, PosterKey: row.PosterKey, BackdropKey: row.BackdropKey,
 		AddedAt: row.AddedAt, Favorite: idx.favorites[row.ID], Unwatched: !idx.progress[row.ID].Watched}
 	for _, file := range idx.files[firstNonempty(episodeID, row.ID)] {
 		out.SourceID, out.SourceName, out.PlayURL = file.SourceID, idx.sources[file.SourceID].Name, filePlayURL(file)
+		out.Duration = mediaDuration(file.DurationSec)
 		if idx.progress[file.ID].Watched {
 			out.Unwatched = false
 		}

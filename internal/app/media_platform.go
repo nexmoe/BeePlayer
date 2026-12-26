@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,8 +47,6 @@ type mediaPlatform struct {
 	globalScrape    *library.ScanProgress
 	globalScrapeRun *pendingScrapeRun
 	settingsOff     []func()
-	drive           *extman.ProcessRunner
-	driveExecutable string
 	extensionsMu    sync.Mutex
 	extOnce         sync.Once
 	extManager      *extman.Manager
@@ -93,7 +92,55 @@ func (a *Application) openMediaPlatform() (err error) {
 	if err != nil {
 		return err
 	}
-	artwork, err := library.OpenArtworkCache(library.ArtworkOptions{Directory: filepath.Join(a.dataDir, "artwork"), Sources: &m.sources})
+	youtube, err := library.NewYouTubeScraper(library.WebVideoScraperOptions{})
+	if err != nil {
+		return err
+	}
+	bilibili, err := library.NewBilibiliScraper(library.WebVideoScraperOptions{})
+	if err != nil {
+		return err
+	}
+	for _, scraper := range []library.ScraperProvider{youtube, bilibili} {
+		if err := m.scrapers.RegisterProvider(scraper); err != nil {
+			return err
+		}
+	}
+	// Share one decoding slot across the visible library thumbnails.
+	artworkSlot := make(chan struct{}, 1)
+	loadArtwork := func(ctx context.Context, sourceID, name string, embedded bool) ([]byte, error) {
+		p, err := a.sourceProvider(ctx, sourceID)
+		if err != nil {
+			return nil, err
+		}
+		local, ok := p.(*vfs.Local)
+		if !ok || a.FFmpeg == nil {
+			return nil, fs.ErrInvalid
+		}
+		select {
+		case artworkSlot <- struct{}{}:
+			defer func() { <-artworkSlot }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		path, err := local.PlaybackPath(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		if embedded {
+			data, _, err := a.FFmpeg.ReadArtwork(ctx, path)
+			return data, err
+		}
+		return a.FFmpeg.ExtractPosterJPEG(ctx, path, 960, 2)
+	}
+	artwork, err := library.OpenArtworkCache(library.ArtworkOptions{
+		Directory: filepath.Join(a.dataDir, "artwork"), Sources: &m.sources,
+		EmbeddedLoader: func(ctx context.Context, sourceID, name string) ([]byte, error) {
+			return loadArtwork(ctx, sourceID, name, true)
+		},
+		FrameLoader: func(ctx context.Context, sourceID, name string) ([]byte, error) {
+			return loadArtwork(ctx, sourceID, name, false)
+		},
+	})
 	if err != nil {
 		return err
 	}
@@ -130,6 +177,7 @@ func (a *Application) openMediaPlatform() (err error) {
 	a.Library = library.NewService(db, a.VFSRegistry, &m.scrapers, artwork, library.ScrapeQueueOptions{
 		LanguageFunc: a.scrapeLanguage,
 	})
+	a.Library.Scanner.Probe = a.probeLibraryMedia
 	a.DownloadResolver = &download.Resolver{DB: db}
 	a.CloudSync = syncpkg.NewService(db, a.VFSRegistry, device)
 	for _, key := range []config.Key{config.KeyTmdbMirrorURL, config.KeyTmdbImageMirrorURL, config.KeyAppLanguage} {
@@ -225,7 +273,16 @@ func (a *Application) SetTMDBAPIKey(key string) error {
 }
 
 func (a *Application) HasScrapers() bool {
-	return a.ensureMediaPlatform() == nil && len(a.media.scrapers.List()) > 0
+	if a.ensureMediaPlatform() != nil {
+		return false
+	}
+	for _, scraper := range a.media.scrapers.List() {
+		kinds := scraper.Kinds()
+		if slices.Contains(kinds, "movie") || slices.Contains(kinds, "series") {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Application) SearchRematchCandidates(ctx context.Context, itemID, query string) ([]library.RematchCandidate, error) {
@@ -500,9 +557,6 @@ func (a *Application) closeMediaPlatform() error {
 	}
 	if a.VFSGateway != nil {
 		err = errors.Join(err, a.VFSGateway.Close())
-	}
-	if m.drive != nil {
-		err = errors.Join(err, m.drive.Close())
 	}
 	err = errors.Join(err, m.sources.Close())
 	if a.LibraryDB != nil {

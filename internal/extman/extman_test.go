@@ -18,8 +18,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 func bundle(t *testing.T, name, data string, mode fs.FileMode) []byte {
@@ -80,10 +78,10 @@ func TestCatalogSelectionAndEmbeddedFallback(t *testing.T) {
 	}
 	server.Close()
 	c, err = FetchCatalog(t.Context(), server.URL, nil)
-	if err == nil || len(c.Extensions) != 3 {
+	if err == nil || len(c.Extensions) != 2 {
 		t.Fatalf("offline catalog %v %v", c, err)
 	}
-	for i, id := range []string{YTDLP, Drives, HDRScopes} {
+	for i, id := range []string{YTDLP, HDRScopes} {
 		if c.Extensions[i].ID != id {
 			t.Fatalf("missing embedded descriptor %s", id)
 		}
@@ -213,64 +211,78 @@ func TestExtensionProcessFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/dav/movie.mkv" {
+		if r.URL.Path != "/health" {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method == "PROPFIND" {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		http.ServeContent(w, r, "movie.mkv", time.Time{}, strings.NewReader("cloud drive movie"))
+		_, _ = io.WriteString(w, "ok")
 	})
 	_ = http.Serve(listener, handler)
 }
 
-func TestDriveRunnerMountPinsAndReapsProcess(t *testing.T) {
+func TestProcessRunnerPinsAndReapsProcess(t *testing.T) {
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewDriveRunner(ProcessOptions{Executable: binary, Args: []string{"-test.run=^TestExtensionProcessFixture$"},
-		Environment: []string{"BEEPLAYER_EXTMAN_TEST_HELPER=1"}, IdleTimeout: 60 * time.Millisecond, StartupTimeout: 3 * time.Second})
+	runner, err := NewProcessRunner(ProcessOptions{
+		Executable:     binary,
+		Args:           []string{"-test.run=^TestExtensionProcessFixture$"},
+		Environment:    []string{"BEEPLAYER_EXTMAN_TEST_HELPER=1"},
+		Loopback:       true,
+		IdleTimeout:    60 * time.Millisecond,
+		StartupTimeout: 3 * time.Second,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer runner.Close()
-	mount, err := MountWebDAV(runner, vfs.WebDAVConfig{ID: "cloud"}, "dav")
+
+	lease1, err := runner.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease, err := runner.Acquire(t.Context())
+	if host, _, _ := net.SplitHostPort(lease1.Address); host != "127.0.0.1" {
+		t.Fatal(lease1.Address)
+	}
+	lease2, err := runner.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host, _, _ := net.SplitHostPort(lease.Address); host != "127.0.0.1" {
-		t.Fatal(lease.Address)
+	if lease2.Address != lease1.Address {
+		t.Fatalf("expected shared process address, got %q vs %q", lease2.Address, lease1.Address)
 	}
-	r, size, err := mount.OpenRange(t.Context(), "movie.mkv", 6, 5)
+	resp, err := http.Get("http://" + lease1.Address + "/health")
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease.Close()
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "ok" {
+		t.Fatalf("health response = %q", body)
+	}
+	lease1.Close()
 	select {
-	case <-lease.proc.done:
-		t.Fatal("process reaped with a leased stream")
+	case <-lease1.proc.done:
+		t.Fatal("process reaped while second lease was held")
 	case <-time.After(100 * time.Millisecond):
 	}
-	b, err := io.ReadAll(r)
-	if err != nil || string(b) != "drive" || size != 17 {
-		t.Fatalf("range %q %d %v", b, size, err)
-	}
-	if err = r.Close(); err != nil {
+	if err = lease2.Close(); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-lease.proc.done:
+	case <-lease1.proc.done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("process did not sleep after idle timeout")
 	}
-	if e, err := mount.Stat(t.Context(), "movie.mkv"); err != nil || e.Size != 17 {
-		t.Fatalf("on-demand restart failed: %+v %v", e, err)
+	restarted, err := runner.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("on-demand restart failed: %v", err)
 	}
+	defer restarted.Close()
+	resp, err = http.Get("http://" + restarted.Address + "/health")
+	if err != nil {
+		t.Fatalf("restarted process health check failed: %v", err)
+	}
+	resp.Body.Close()
 }

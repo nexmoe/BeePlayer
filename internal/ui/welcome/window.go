@@ -3,6 +3,7 @@ package welcome
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/url"
 	"path/filepath"
 	"runtime"
@@ -37,6 +38,18 @@ const (
 type posterCacheEntry struct {
 	bmp    *ui.Bitmap
 	failed bool
+}
+
+type scanWatchEntry struct {
+	startedAt   time.Time
+	prevScanAt  time.Time
+	sawScanning bool
+}
+
+type scanDoneNotice struct {
+	itemCount int
+	doneAt    time.Time
+	seq       uint64
 }
 
 // uiPoster safely dispatches callbacks onto the mounted MyGo view's UI thread,
@@ -94,8 +107,6 @@ type WelcomeWindow struct {
 	detailID           *ui.Signal[string]
 	detailSeason       *ui.Signal[int]
 	detailVersion      *ui.Signal[string]
-	homeDensity        *ui.Signal[ViewDensity]
-	recentsDensity     *ui.Signal[ViewDensity]
 	recentsFilter      *ui.Signal[RecentsFilter]
 	libraryCategory    *ui.Signal[LibraryCategory]
 	librarySort        *ui.Signal[LibrarySort]
@@ -124,6 +135,14 @@ type WelcomeWindow struct {
 	rematchSearched   *ui.Signal[bool]
 	rematchCandidates *ui.Signal[[]RematchCandidate]
 	rematchSeq        atomic.Uint64
+
+	scanWatchMu      sync.Mutex
+	watchedScans     map[string]scanWatchEntry
+	lastSourceStatus map[string]SourceStatus
+	recentScanDone   map[string]scanDoneNotice
+	scanDoneTimers   map[string]*time.Timer
+	scanDoneSeq      uint64
+	scanDoneDuration time.Duration
 
 	// Optional test/integration hooks.
 	OnOpenFiles func(paths []string)
@@ -163,8 +182,6 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		detailID:           ui.NewSignal(""),
 		detailSeason:       ui.NewSignal(1),
 		detailVersion:      ui.NewSignal(""),
-		homeDensity:        ui.NewSignal(DensityGrid),
-		recentsDensity:     ui.NewSignal(DensityGrid),
 		recentsFilter:      ui.NewSignal(RecentsAll),
 		libraryCategory:    ui.NewSignal(CategoryAll),
 		librarySort:        ui.NewSignal(SortRecentlyAdded),
@@ -190,9 +207,14 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		rematchError:       ui.NewSignal(""),
 		rematchSearched:    ui.NewSignal(false),
 		rematchCandidates:  ui.NewSignalFunc([]RematchCandidate(nil), nil),
+		watchedScans:       make(map[string]scanWatchEntry),
+		lastSourceStatus:   make(map[string]SourceStatus),
+		recentScanDone:     make(map[string]scanDoneNotice),
+		scanDoneTimers:     make(map[string]*time.Timer),
+		scanDoneDuration:   5 * time.Second,
 	}
 	for _, id := range []string{
-		NavHome, NavRecents, NavAllMedia, NavMovies, NavSeries, NavFavorites, NavDownloads,
+		NavHome, NavRecents, NavAllMedia, NavMovies, NavSeries, NavVideos, NavFavorites, NavDownloads,
 	} {
 		w.pageScrolls[id] = ui.NewScrollState()
 	}
@@ -209,6 +231,7 @@ func (w *WelcomeWindow) SetThumbnailProvider(ff *ffmpeg.Controller, cache *ffmpe
 
 // Refresh bumps the reactive data revision so history, library, sources, and downloads re-query.
 func (w *WelcomeWindow) Refresh() {
+	w.reconcileSourceStatuses()
 	w.poster.post(func() {
 		w.dataRev.Set(w.dataRev.Peek() + 1)
 	})
@@ -302,6 +325,9 @@ func (w *WelcomeWindow) SelectNav(navID string) {
 	case NavSeries:
 		w.libraryCategory.Set(CategorySeries)
 		navID = NavAllMedia
+	case NavVideos:
+		w.libraryCategory.Set(CategoryVideos)
+		navID = NavAllMedia
 	case NavFavorites:
 		w.libraryCategory.Set(CategoryFavorites)
 		navID = NavAllMedia
@@ -317,6 +343,7 @@ func (w *WelcomeWindow) SelectNav(navID string) {
 
 // OpenSource navigates directly to a configured source's file browser root.
 func (w *WelcomeWindow) OpenSource(sourceID string) {
+	w.watchSourceScanIfScanning(sourceID)
 	w.SelectNav(SourceNavID(sourceID))
 }
 
@@ -515,8 +542,12 @@ func (w *WelcomeWindow) triggerReveal(path string) {
 func (w *WelcomeWindow) View() func() {
 	return func() {
 		w.poster.bind()
+		w.reconcileSourceStatuses()
 		viewCtx, viewCancel := context.WithCancel(context.Background())
-		ui.OnCleanup(viewCancel)
+		ui.OnCleanup(func() {
+			viewCancel()
+			w.clearScanDoneTimers()
+		})
 
 		if w.deps.History != nil {
 			ui.OnCleanup(w.deps.History.Subscribe(func(bool) { w.Refresh() }))
@@ -619,7 +650,7 @@ func (w *WelcomeWindow) View() func() {
 							s.Align(s.Center),
 							s.Justify(s.Start),
 						).Children(func() {
-							studio.BrandWordmark(colors, 24)
+							studio.BrandWordmark(colors, 26)
 						})
 					},
 					Search: func() {
@@ -669,7 +700,7 @@ func (w *WelcomeWindow) View() func() {
 						switch nav {
 						case NavRecents:
 							w.renderRecentsView(viewCtx, colors)
-						case NavAllMedia, NavMovies, NavSeries, NavFavorites:
+						case NavAllMedia, NavMovies, NavSeries, NavVideos, NavFavorites:
 							w.renderLibraryGridView(viewCtx, colors)
 						case NavDownloads:
 							w.renderDownloadsView(viewCtx, colors)
@@ -802,18 +833,48 @@ func (w *WelcomeWindow) renderSidebarBody(colors func() studio.Colors) {
 				ID:       navID,
 				Label:    item.Name,
 				Title:    item.Name,
-				Tooltip:  sourceKindBadgeLabel(item.Kind) + " · " + item.Endpoint,
+				Tooltip:  sourceRowTooltip(item),
 				Selected: func() bool { return w.detailID.Get() == "" && w.selectedNav.Get() == navID },
 				OnClick:  func() { w.OpenSource(item.ID) },
 				RenderIcon: func(hovered func() bool) ui.Element {
 					return sourceLayeredIcon(item.Kind, studio.SidebarIconBoxSize, hovered)
 				},
 				Trailing: func() {
+					if item.Status == SourceScanning {
+						prog := effectiveScanProgress(item)
+						badgeText := formatSidebarScanBadgeText(prog)
+						ui.Row().
+							Role(ui.RoleNone).
+							Label("Source Scanning Badge " + item.ID).
+							Style(
+								s.Height(18),
+								s.Padding(0, 6),
+								s.Radius(9),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Gap(4),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									sc := colors()
+									return s.Of(
+										s.Background(sc.Brand.Alpha(0.14)),
+										s.TextColor(sc.Brand),
+									)
+								}),
+							).Children(func() {
+							renderPulsingDot(5, func() s.Color { return colors().Brand })
+							ui.Text(badgeText).Style(
+								s.FontSize(10.5),
+								s.FontWeight(s.Medium),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+							)
+						})
+						return
+					}
 					dotColor := func() s.Color {
 						sc := colors()
 						switch item.Status {
-						case SourceScanning:
-							return sc.Brand
 						case SourceOffline:
 							return sc.TextMuted
 						case SourceError:
@@ -822,7 +883,7 @@ func (w *WelcomeWindow) renderSidebarBody(colors func() studio.Colors) {
 							return sc.Positive
 						}
 					}
-					ui.Box().
+					dot := ui.Box().
 						Role(ui.RoleNone).
 						Label("Source Status " + item.ID).
 						Style(
@@ -834,6 +895,13 @@ func (w *WelcomeWindow) renderSidebarBody(colors func() studio.Colors) {
 								return s.Background(dotColor())
 							}),
 						)
+					if item.Status == SourceError {
+						errTip := strings.TrimSpace(item.LastError)
+						if errTip == "" {
+							errTip = i18n.T("welcome.sources.statusError")
+						}
+						dot.Tooltip(errTip)
+					}
 				},
 			}, colors)
 		}
@@ -1011,7 +1079,7 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 			switch nav {
 			case NavRecents:
 				return i18n.T("welcome.nav.recents")
-			case NavAllMedia, NavMovies, NavSeries, NavFavorites:
+			case NavAllMedia, NavMovies, NavSeries, NavVideos, NavFavorites:
 				return i18n.T("welcome.group.library")
 			case NavDownloads:
 				return i18n.T("welcome.nav.downloads")
@@ -1029,19 +1097,53 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 				}
 				nav := w.selectedNav.Get()
 				if srcID, ok := ParseSourceNavID(nav); ok {
-					w.headerActionBtn(i18n.T("welcome.action.rescan"), "refresh", func() {
-						if w.deps.Sources != nil {
-							_ = w.deps.Sources.RescanSource(srcID)
-							w.Refresh()
+					_ = w.dataRev.Get()
+					src, hasSrc := w.findSource(srcID)
+					if hasSrc && src.Status == SourceScanning {
+						prog := effectiveScanProgress(src)
+						busyLabel := i18n.T("welcome.action.scanning")
+						if prog.Phase == "scraping" {
+							busyLabel = i18n.T("welcome.action.scraping")
 						}
-					}, colors)
+						ui.ButtonBase().
+							Label(busyLabel).
+							Tooltip(formatScanProgressText(prog)).
+							OnClick(func() {}).
+							Style(
+								s.Height(28),
+								s.MinHeight(28),
+								s.Padding(0, 10),
+								s.Radius(8),
+								s.BorderWidth(1),
+								s.Gap(6),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Cursor(s.CursorDefault),
+								ui.Animate(studio.RowTransition),
+								s.Dynamic(func() s.Attr {
+									sc := colors()
+									return s.Of(
+										s.Background(sc.Brand.Alpha(0.12)),
+										s.BorderColor(sc.Brand.Alpha(0.32)),
+										s.TextColor(sc.Brand),
+									)
+								}),
+							).Children(func() {
+							renderPulsingDot(6, func() s.Color { return colors().Brand })
+							ui.Text(busyLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
+						})
+					} else {
+						w.headerActionBtn(i18n.T("welcome.action.rescan"), "refresh", func() {
+							w.triggerRescanSource(srcID)
+						}, colors)
+					}
 					w.headerActionBtn(i18n.T("welcome.action.addSource"), "plus", func() {
 						w.openAddSourceModal()
 					}, colors)
 					return
 				}
 				switch nav {
-				case NavAllMedia, NavMovies, NavSeries, NavFavorites:
+				case NavAllMedia, NavMovies, NavSeries, NavVideos, NavFavorites:
 					w.headerActionBtn(i18n.T("welcome.action.addSource"), "plus", func() {
 						w.openAddSourceModal()
 					}, colors)
@@ -1177,23 +1279,48 @@ func (w *WelcomeWindow) renderSearchResultsView(viewCtx context.Context, query s
 					)
 			})
 
-			// Group 1: Poster Wall Media
+			// Group 1: Media Library (2:3 Posters & 16:9 Web Videos cleanly separated)
 			if len(res.Media) > 0 {
+				var posters, videos []MediaCard
+				for _, m := range res.Media {
+					if m.Kind == MediaVideo {
+						videos = append(videos, m)
+					} else {
+						posters = append(posters, m)
+					}
+				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					w.sectionHeader(i18n.T("welcome.search.groupMedia"), len(res.Media), "", nil, colors)
-					ui.Box().
-						Label("Search Media Grid").
-						Style(
-							s.Width(s.Fill),
-							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(138))),
-							s.GapX(14),
-							s.GapY(16),
-							s.Align(s.Start),
-						).Children(func() {
-						for _, m := range res.Media {
-							w.posterCard(viewCtx, m, colors)
-						}
-					})
+					if len(posters) > 0 {
+						ui.Box().
+							Label("Search Media Grid").
+							Style(
+								s.Width(s.Fill),
+								s.Columns(s.RepeatAutoFill(s.Fr(1).Min(138))),
+								s.GapX(14),
+								s.GapY(16),
+								s.Align(s.Start),
+							).Children(func() {
+							for _, m := range posters {
+								w.posterCard(viewCtx, m, colors)
+							}
+						})
+					}
+					if len(videos) > 0 {
+						ui.Box().
+							Label("Search Video Grid").
+							Style(
+								s.Width(s.Fill),
+								s.Columns(s.RepeatAutoFill(s.Fr(1).Min(236))),
+								s.GapX(16),
+								s.GapY(18),
+								s.Align(s.Start),
+							).Children(func() {
+							for _, m := range videos {
+								w.videoWideCard(viewCtx, m, colors)
+							}
+						})
+					}
 				})
 			}
 
@@ -1575,10 +1702,242 @@ func (w *WelcomeWindow) cardDivider(colors func() studio.Colors) {
 	})
 }
 
+func effectiveScanProgress(src SourceItem) ScanProgressView {
+	if src.ScanProgress != nil {
+		p := *src.ScanProgress
+		if p.Phase == "" {
+			p.Phase = "scanning"
+		}
+		return p
+	}
+	return ScanProgressView{Phase: "scanning"}
+}
+
+func formatSidebarScanBadgeText(p ScanProgressView) string {
+	if p.Phase == "scraping" {
+		if p.ScrapeTotal > 0 {
+			return fmt.Sprintf("%d/%d", p.ScrapeDone, p.ScrapeTotal)
+		}
+		return i18n.T("welcome.sources.statusScrapingShort")
+	}
+	if p.Visited > 0 {
+		return fmt.Sprintf("%d", p.Visited)
+	}
+	return i18n.T("welcome.sources.statusScanningShort")
+}
+
+func sourceRowTooltip(item SourceItem) string {
+	base := sourceKindBadgeLabel(item.Kind)
+	if ep := strings.TrimSpace(item.Endpoint); ep != "" {
+		base += " · " + ep
+	}
+	switch item.Status {
+	case SourceScanning:
+		return base + " · " + formatScanProgressText(effectiveScanProgress(item))
+	case SourceError:
+		errText := strings.TrimSpace(item.LastError)
+		if errText == "" {
+			errText = i18n.T("welcome.sources.statusError")
+		}
+		return base + " · " + errText
+	default:
+		return base
+	}
+}
+
+func formatRelativeScanTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	if d < time.Minute {
+		return i18n.T("welcome.sources.lastScanJustNow")
+	}
+	if d < time.Hour {
+		return i18n.Tf("welcome.sources.lastScanMinsAgo", map[string]any{"mins": int(d.Minutes())})
+	}
+	if d < 24*time.Hour {
+		return i18n.Tf("welcome.sources.lastScanHoursAgo", map[string]any{"hours": int(d.Hours())})
+	}
+	return i18n.Tf("welcome.sources.lastScanDate", map[string]any{"date": t.Format("2006-01-02")})
+}
+
+func scrapeProgressPercent(p ScanProgressView) float32 {
+	if p.ScrapeTotal <= 0 {
+		return 0
+	}
+	pct := float32(p.ScrapeDone) / float32(p.ScrapeTotal) * 100
+	if pct < 0 {
+		pct = 0
+	} else if pct > 100 {
+		pct = 100
+	}
+	if p.ScrapeDone > 0 && pct < 3 {
+		pct = 3
+	}
+	return pct
+}
+
+func (w *WelcomeWindow) watchSourceScan(sourceID string) {
+	if sourceID == "" {
+		return
+	}
+	src, ok := w.findSource(sourceID)
+	w.scanWatchMu.Lock()
+	defer w.scanWatchMu.Unlock()
+	w.watchedScans[sourceID] = scanWatchEntry{
+		startedAt:   time.Now(),
+		prevScanAt:  src.LastScanAt,
+		sawScanning: ok && src.Status == SourceScanning,
+	}
+	if ok {
+		w.lastSourceStatus[sourceID] = src.Status
+	}
+	w.clearScanDoneLocked(sourceID)
+}
+
+func (w *WelcomeWindow) watchSourceScanIfScanning(sourceID string) {
+	if sourceID == "" {
+		return
+	}
+	if src, ok := w.findSource(sourceID); ok && src.Status == SourceScanning {
+		w.watchSourceScan(sourceID)
+	}
+}
+
+func (w *WelcomeWindow) clearSourceScanWatch(sourceID string) {
+	w.scanWatchMu.Lock()
+	delete(w.watchedScans, sourceID)
+	w.scanWatchMu.Unlock()
+}
+
+func (w *WelcomeWindow) triggerRescanSource(sourceID string) {
+	if w.deps.Sources == nil || sourceID == "" {
+		return
+	}
+	if src, ok := w.findSource(sourceID); ok && src.Status == SourceScanning {
+		w.watchSourceScan(sourceID)
+		return
+	}
+	w.watchSourceScan(sourceID)
+	if err := w.deps.Sources.RescanSource(sourceID); err != nil {
+		w.clearSourceScanWatch(sourceID)
+		return
+	}
+	w.Refresh()
+}
+
+func (w *WelcomeWindow) reconcileSourceStatuses() {
+	srcs := w.sources()
+	w.scanWatchMu.Lock()
+	defer w.scanWatchMu.Unlock()
+
+	seen := make(map[string]struct{}, len(srcs))
+	for _, src := range srcs {
+		seen[src.ID] = struct{}{}
+		prev, hadPrev := w.lastSourceStatus[src.ID]
+		w.lastSourceStatus[src.ID] = src.Status
+
+		switch src.Status {
+		case SourceScanning:
+			if entry, watched := w.watchedScans[src.ID]; watched {
+				entry.sawScanning = true
+				w.watchedScans[src.ID] = entry
+			} else if hadPrev && prev != SourceScanning {
+				w.watchedScans[src.ID] = scanWatchEntry{
+					startedAt:   time.Now(),
+					prevScanAt:  src.LastScanAt,
+					sawScanning: true,
+				}
+			}
+			w.clearScanDoneLocked(src.ID)
+
+		case SourceOnline:
+			watch, watched := w.watchedScans[src.ID]
+			transitionedFromScan := hadPrev && prev == SourceScanning
+			fastFinished := watched && !src.LastScanAt.IsZero() && src.LastScanAt.After(watch.prevScanAt)
+			if watched && (transitionedFromScan || watch.sawScanning || fastFinished) {
+				delete(w.watchedScans, src.ID)
+				w.recordScanDoneLocked(src.ID, src.ItemCount)
+			}
+
+		case SourceError:
+			delete(w.watchedScans, src.ID)
+			w.clearScanDoneLocked(src.ID)
+		}
+	}
+
+	for id := range w.lastSourceStatus {
+		if _, ok := seen[id]; !ok {
+			delete(w.lastSourceStatus, id)
+			delete(w.watchedScans, id)
+			w.clearScanDoneLocked(id)
+		}
+	}
+}
+
+func (w *WelcomeWindow) recordScanDoneLocked(sourceID string, itemCount int) {
+	w.clearScanDoneLocked(sourceID)
+	w.scanDoneSeq++
+	seq := w.scanDoneSeq
+	w.recentScanDone[sourceID] = scanDoneNotice{
+		itemCount: itemCount,
+		doneAt:    time.Now(),
+		seq:       seq,
+	}
+	dur := w.scanDoneDuration
+	if dur <= 0 {
+		dur = 5 * time.Second
+	}
+	w.scanDoneTimers[sourceID] = time.AfterFunc(dur, func() {
+		w.scanWatchMu.Lock()
+		cur, ok := w.recentScanDone[sourceID]
+		if !ok || cur.seq != seq {
+			w.scanWatchMu.Unlock()
+			return
+		}
+		delete(w.recentScanDone, sourceID)
+		delete(w.scanDoneTimers, sourceID)
+		w.scanWatchMu.Unlock()
+		w.Refresh()
+	})
+}
+
+func (w *WelcomeWindow) clearScanDoneLocked(sourceID string) {
+	delete(w.recentScanDone, sourceID)
+	if t, ok := w.scanDoneTimers[sourceID]; ok {
+		t.Stop()
+		delete(w.scanDoneTimers, sourceID)
+	}
+}
+
+func (w *WelcomeWindow) dismissScanDone(sourceID string) {
+	w.scanWatchMu.Lock()
+	w.clearScanDoneLocked(sourceID)
+	w.scanWatchMu.Unlock()
+	w.Refresh()
+}
+
+func (w *WelcomeWindow) scanDoneFor(sourceID string) (scanDoneNotice, bool) {
+	w.scanWatchMu.Lock()
+	defer w.scanWatchMu.Unlock()
+	n, ok := w.recentScanDone[sourceID]
+	return n, ok
+}
+
+func (w *WelcomeWindow) clearScanDoneTimers() {
+	w.scanWatchMu.Lock()
+	for id, t := range w.scanDoneTimers {
+		t.Stop()
+		delete(w.scanDoneTimers, id)
+	}
+	w.scanWatchMu.Unlock()
+}
+
 func (w *WelcomeWindow) activeScanProgress() (string, ScanProgressView, bool) {
 	for _, src := range w.sources() {
-		if src.Status == SourceScanning && src.ScanProgress != nil {
-			return src.Name, *src.ScanProgress, true
+		if src.Status == SourceScanning {
+			return src.Name, effectiveScanProgress(src), true
 		}
 	}
 	if w.deps.Library != nil {
@@ -1621,67 +1980,173 @@ func formatScanProgressText(p ScanProgressView) string {
 	return i18n.T("welcome.progress.scanning")
 }
 
-func (w *WelcomeWindow) renderProgressBanner(label, sourceName string, p ScanProgressView, colors func() studio.Colors) {
-	text := formatScanProgressText(p)
-	studio.StudioCard(label, colors, s.Of(s.Padding(10, studio.CardPadX), s.Gap(8)), func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8)).Children(func() {
-			ui.Box().
-				Role(ui.RoleNone).
-				Style(
-					s.Width(6),
-					s.Height(6),
-					s.Radius(3),
-					s.NoShrink(true),
-					s.Dynamic(func() s.Attr { return s.Background(colors().Brand) }),
+func renderPulsingDot(size float32, colorFn func() s.Color) {
+	pulse := ui.Loop(1200*time.Millisecond, ui.EaseInOut)
+	ui.Box().
+		Role(ui.RoleNone).
+		Style(
+			s.Width(size),
+			s.Height(size),
+			s.Radius(size/2),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				// Cosine wave over [0, 1]: starts at 1.0, smoothly pulses down to 0.35 at 0.5,
+				// returns to 1.0 at 1.0 (and rests at 1.0 under reduced motion).
+				wave := float32(0.5 + 0.5*math.Cos(2*math.Pi*float64(pulse.Get())))
+				op := float32(0.35) + 0.65*wave
+				return s.Of(
+					s.Background(colorFn()),
+					s.Opacity(op),
 				)
-			ui.Text(text).Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.FontSize(12.5),
-				s.FontWeight(s.Medium),
-				s.FontFeatures("tnum"),
-				s.SingleLine(true),
-				s.Ellipsis("…"),
-				s.TextAlign(s.Start),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-			)
-			if sourceName != "" {
-				ui.Text(sourceName).Style(
-					s.FontSize(11.5),
-					s.NoShrink(true),
+			}),
+		)
+}
+
+func renderIndeterminateBar(height float32, colors func() studio.Colors) {
+	shimmer := ui.Loop(1400*time.Millisecond, ui.EaseInOut)
+	ui.Box().
+		Role(ui.RoleNone).
+		Style(
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Bottom(0),
+			s.Height(height),
+			s.Radius(height/2),
+			s.Dynamic(func() s.Attr {
+				t := shimmer.Get()
+				sc := colors()
+				if t >= 1 {
+					return s.Of(
+						s.Left(s.Percent(0)),
+						s.Width(s.Percent(100)),
+						s.Background(sc.Brand.Alpha(0.45)),
+					)
+				}
+				return s.Of(
+					s.Left(s.Percent(-35+135*t)),
+					s.Width(s.Percent(35)),
+					s.Background(sc.Brand),
+				)
+			}),
+		)
+}
+
+func (w *WelcomeWindow) renderProgressBannerSlot(label string, query func() (string, ScanProgressView, bool), colors func() studio.Colors) {
+	ui.Show(func() bool {
+		_ = w.dataRev.Get()
+		_, _, ok := query()
+		return ok
+	}, func() {
+		studio.StudioCard(label, colors, s.Of(
+			s.Padding(10, studio.CardPadX),
+			s.Gap(8),
+			ui.Animate(studio.OverlayTransition),
+			s.Enter(s.Opacity(0), s.Y(-4)),
+			s.Exit(s.Opacity(0), s.Y(-4)),
+		), func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8)).Children(func() {
+				renderPulsingDot(6, func() s.Color { return colors().Brand })
+				ui.Box().
+					Role(ui.RoleNone).
+					Style(
+						s.Height(18),
+						s.Padding(0, 6),
+						s.Radius(9),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							return s.Of(
+								s.Background(sc.Brand.Alpha(0.14)),
+								s.TextColor(sc.Brand),
+							)
+						}),
+					).Children(func() {
+					ui.Text(func() string {
+						_ = w.dataRev.Get()
+						_, p, ok := query()
+						if ok && p.Phase == "scraping" {
+							return i18n.T("welcome.sources.statusScrapingShort")
+						}
+						return i18n.T("welcome.sources.statusScanningShort")
+					}).Style(
+						s.FontSize(10.5),
+						s.FontWeight(s.Semibold),
+						s.SingleLine(true),
+					)
+				})
+				ui.Text(func() string {
+					_ = w.dataRev.Get()
+					_, p, ok := query()
+					if !ok {
+						return ""
+					}
+					return formatScanProgressText(p)
+				}).Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.FontSize(12.5),
+					s.FontWeight(s.Medium),
+					s.FontFeatures("tnum"),
 					s.SingleLine(true),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+					s.Ellipsis("…"),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 				)
-			}
-		})
-		if p.ScrapeTotal > 0 {
-			pct := float32(p.ScrapeDone) / float32(p.ScrapeTotal) * 100
-			if pct < 0 {
-				pct = 0
-			} else if pct > 100 {
-				pct = 100
-			}
-			if p.ScrapeDone > 0 && pct < 3 {
-				pct = 3
-			}
+				ui.Show(func() bool {
+					_ = w.dataRev.Get()
+					name, _, ok := query()
+					return ok && name != ""
+				}, func() {
+					ui.Text(func() string {
+						_ = w.dataRev.Get()
+						name, _, _ := query()
+						return name
+					}).Style(
+						s.FontSize(11.5),
+						s.NoShrink(true),
+						s.SingleLine(true),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+					)
+				})
+			})
 			ui.Box().
 				Role(ui.RoleNone).
 				Label(label + " Bar").
 				Style(
+					s.Position(s.Relative),
 					s.Width(s.Fill),
 					s.Height(3),
 					s.Radius(2),
 					s.Overflow(s.Clip),
 					s.Dynamic(func() s.Attr { return s.Background(colors().MutedBg) }),
 				).Children(func() {
-				ui.Box().Style(
-					s.Width(s.Percent(pct)),
-					s.Height(3),
-					s.Radius(2),
-					s.Dynamic(func() s.Attr { return s.Background(colors().Brand) }),
-				)
+				ui.Show(func() bool {
+					_ = w.dataRev.Get()
+					_, p, ok := query()
+					return ok && p.ScrapeTotal > 0
+				}, func() {
+					ui.Box().
+						Role(ui.RoleNone).
+						Style(
+							s.Height(3),
+							s.Radius(2),
+							ui.Animate(studio.RowTransition),
+							s.Dynamic(func() s.Attr {
+								_ = w.dataRev.Get()
+								_, p, _ := query()
+								return s.Of(
+									s.Width(s.Percent(scrapeProgressPercent(p))),
+									s.Background(colors().Brand),
+								)
+							}),
+						)
+				}, func() {
+					renderIndeterminateBar(3, colors)
+				})
 			})
-		}
+		})
 	})
 }
 

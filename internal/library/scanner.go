@@ -36,7 +36,16 @@ type ScanResult struct {
 // to be scanned concurrently.
 type Scanner struct {
 	DB     *DB
+	Probe  func(context.Context, vfs.Provider, vfs.Entry) (*ProbedMedia, error)
 	active sync.Map
+}
+
+type ProbedMedia struct {
+	Title, Artist, Genre, Date, Description, SourceURL string
+	DurationSec                                        float64
+	Width, Height                                      int
+	VideoCodec, AudioCodec, HDRFormat                  string
+	HasArtwork                                         bool
 }
 
 func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, notify func(ScanProgress)) (ScanResult, error) {
@@ -116,6 +125,9 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 				name = path.Base(entry.Path)
 			}
 			if entry.IsDir {
+				if hiddenScanDirectory(path.Base(entry.Path)) || hiddenScanDirectory(name) {
+					continue
+				}
 				pending = append(pending, folder{entry.Path, path.Join(dir.displayPath, name), sharedSidecars})
 				continue
 			}
@@ -157,10 +169,33 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 			if year, err := strconv.Atoi(entry.Meta["year"]); err == nil && year > 0 && !parsed.IsEpisode {
 				parsed.Year = year
 			}
-			nfo, err := readNFO(ctx, provider, siblings, stem+".nfo")
+			nfoNames := downloaderStems(stem)
+			for i := range nfoNames {
+				nfoNames[i] += ".nfo"
+			}
+			nfo, err := readNFO(ctx, provider, siblings, nfoNames...)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				logError(fmt.Errorf("read media NFO for %s: %w", entry.Path, err))
 			}
+			web, webFilename := ParseWebVideoFilename(name)
+			info, hasInfo, err := readYTDLPSidecar(ctx, provider, siblings, stem)
+			if err != nil {
+				logError(fmt.Errorf("read yt-dlp metadata for %s: %w", entry.Path, err))
+			}
+			var probe *ProbedMedia
+			if s.Probe != nil {
+				// File and sidecar metadata remain usable when probing fails.
+				probe, _ = s.Probe(ctx, provider, entry)
+				if err := ctx.Err(); err != nil {
+					return result, err
+				}
+			}
+			probed := ProbedMedia{}
+			if probe != nil {
+				probed = *probe
+			}
+			platform, _ := ExtractPlatformID(probed.SourceURL)
+			isWeb := hasInfo || webFilename || platform != "" && platform != "web"
 			if nfo.XMLName.Local == "" && !parsed.IsEpisode {
 				nfo, err = readNFO(ctx, provider, siblings, "movie.nfo")
 				if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -175,18 +210,30 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 					parsed.Season = 1
 				}
 			}
-			art := DiscoverArtwork(entry.Path, siblings)
-			var episodeNFO NFO
-			if parsed.IsEpisode {
-				episodeNFO, nfo = nfo, NFO{}
-				nfo, err = readNFO(ctx, provider, seriesEntries, "tvshow.nfo")
+			art := discoverArtwork(stem, siblings)
+			var seriesNFO NFO
+			if parsed.IsEpisode && !isWeb {
+				seriesNFO, err = readNFO(ctx, provider, seriesEntries, "tvshow.nfo")
 				if err != nil && !errors.Is(err, fs.ErrNotExist) {
 					logError(fmt.Errorf("read series NFO for %s: %w", entry.Path, err))
 				}
+			}
+			isWeb = isWeb || nfo.XMLName.Local == "" && seriesNFO.XMLName.Local == "" &&
+				probed.Artist != "" && (probed.Description != "" || probed.Date != "")
+			kind := "movie"
+			var episodeNFO NFO
+			switch {
+			case isWeb:
+				kind = "video"
+				art.Poster = firstText(art.Poster, art.Still)
+			case parsed.IsEpisode && nfo.XMLName.Local != "movie":
+				kind = "series"
+				episodeNFO, nfo = nfo, seriesNFO
 				seriesArt := discoverArtwork("", seriesEntries)
 				art.Poster, art.Backdrop = firstText(seriesArt.Poster, art.Poster), firstText(seriesArt.Backdrop, art.Backdrop)
 			}
-			id, err := s.index(ctx, provider.ID(), entry, old, parsed, nfo, episodeNFO, art, assets)
+			metadata := mergeScanMetadata(kind, name, dir.displayPath, parsed, web, nfo, episodeNFO, info, probed)
+			id, err := s.index(ctx, provider, entry, old, parsed, metadata, nfo, episodeNFO, art, assets)
 			if err != nil {
 				return result, err
 			}
@@ -199,6 +246,163 @@ func (s *Scanner) Scan(ctx context.Context, provider vfs.Provider, root string, 
 		}
 	}
 	return result, scanErr
+}
+
+func hiddenScanDirectory(name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch strings.ToLower(name) {
+	case "@eadir", "#recycle", "$recycle.bin":
+		return true
+	}
+	return false
+}
+
+func readYTDLPSidecar(ctx context.Context, p vfs.Provider, siblings []vfs.Entry, stem string) (YTDLPInfo, bool, error) {
+	for _, stem := range downloaderStems(stem) {
+		for _, entry := range siblings {
+			if !strings.EqualFold(path.Base(entry.Path), stem+".info.json") {
+				continue
+			}
+			reader, _, err := p.OpenRange(ctx, entry.Path, 0, -1)
+			if err != nil {
+				return YTDLPInfo{}, true, err
+			}
+			info, err := ParseYTDLPInfo(reader)
+			return info, true, errors.Join(err, reader.Close())
+		}
+	}
+	return YTDLPInfo{}, false, nil
+}
+
+type scanMetadata struct {
+	kind, title, creator, platform, sourceURL, overview, thumbnail string
+	localTitle, embedded                                           bool
+	year                                                           int
+	externalIDs                                                    map[string]string
+	duration                                                       float64
+	codecs                                                         struct {
+		VideoCodec string `json:"videoCodec,omitempty"`
+		AudioCodec string `json:"audioCodec,omitempty"`
+		Resolution string `json:"resolution,omitempty"`
+		HDRFormat  string `json:"hdrFormat,omitempty"`
+	}
+}
+
+func mergeScanMetadata(kind, name, folder string, parsed ParsedFilename, web WebVideoFilename,
+	nfo, episodeNFO NFO, info YTDLPInfo, probe ProbedMedia) scanMetadata {
+	m := scanMetadata{kind: kind, year: parsed.Year, externalIDs: nfo.externalIDs(), embedded: probe.HasArtwork}
+	m.title = firstText(nfo.Title, firstText(info.Title, probe.Title))
+	m.localTitle = m.title != ""
+	m.overview = firstText(nfo.Plot, firstText(info.Description, probe.Description))
+	m.creator = firstText(nfo.Creator, firstText(info.Channel, firstText(info.Uploader, firstText(info.Creator, probe.Artist))))
+	m.thumbnail = webThumbnailURL(info.Thumbnail)
+	switch kind {
+	case "video":
+		m.title = firstText(m.title, firstText(web.Title, mediaStem(name)))
+		m.creator = firstText(m.creator, firstText(web.Creator, folderCreator(folder)))
+		m.year = 0
+		m.setWebOrigin(info, probe, web)
+	case "series":
+		m.title, m.overview = nfo.Title, nfo.Plot
+		m.localTitle = strings.TrimSpace(nfo.Title) != ""
+		fallthrough
+	default:
+		m.title = firstText(m.title, firstText(parsed.Title, name))
+		if parsed.TMDBID != "" && m.externalIDs["tmdb"] == "" {
+			m.externalIDs["tmdb"] = parsed.TMDBID
+		}
+	}
+	if nfo.Year > 0 {
+		m.year = nfo.Year
+	} else {
+		dates := []string{nfo.Premiered}
+		if kind != "series" {
+			dates = append(dates, info.UploadDate, probe.Date)
+		}
+		for _, date := range dates {
+			if len(date) >= 4 {
+				if year, err := strconv.Atoi(date[:4]); err == nil && year > 0 {
+					m.year = year
+					break
+				}
+			}
+		}
+	}
+	runtime := nfo.Runtime
+	if kind == "series" {
+		runtime = episodeNFO.Runtime
+	}
+	for _, duration := range []float64{runtime * 60, info.Duration, probe.DurationSec} {
+		if duration > 0 {
+			m.duration = duration
+			break
+		}
+	}
+	codec := func(value, fallback string) string {
+		if value == "none" {
+			return fallback
+		}
+		return firstText(value, fallback)
+	}
+	m.codecs.VideoCodec = codec(info.VCodec, firstText(probe.VideoCodec, web.VideoCodec))
+	m.codecs.AudioCodec = codec(info.ACodec, probe.AudioCodec)
+	m.codecs.Resolution = firstText(resolutionLabel(info.Width, info.Height),
+		firstText(resolutionLabel(probe.Width, probe.Height), firstText(web.Resolution, filenameResolution(name))))
+	m.codecs.HDRFormat = probe.HDRFormat
+	return m
+}
+
+func (m *scanMetadata) setWebOrigin(info YTDLPInfo, probe ProbedMedia, web WebVideoFilename) {
+	infoPlatform, infoID := ExtractPlatformID(info.WebpageURL)
+	infoURLPlatform := infoPlatform
+	extractor := firstText(extractorPlatform(info.ExtractorKey), extractorPlatform(info.Extractor))
+	if extractor != "" && (infoPlatform == "" || infoPlatform == "web") {
+		infoPlatform = extractor
+	}
+	if infoPlatform == "" && info.ID != "" {
+		infoPlatform = "web"
+	}
+	if canonicalWebVideoURL(infoPlatform, info.ID) != "" || infoID == "" {
+		infoID = firstText(info.ID, infoID)
+	}
+	probePlatform, probeID := ExtractPlatformID(probe.SourceURL)
+	origins := [][2]string{{infoPlatform, infoID}, {probePlatform, probeID}, {web.Platform, web.VideoID}}
+	m.platform = "web"
+	for _, origin := range origins {
+		if platform := origin[0]; platform != "" && platform != "web" {
+			m.platform = platform
+			break
+		}
+	}
+	for _, origin := range origins {
+		platform, id := origin[0], origin[1]
+		if platform != m.platform || id == "" {
+			continue
+		}
+		old := m.externalIDs[m.platform]
+		if old == "" || canonicalWebVideoURL(m.platform, old) == "" && canonicalWebVideoURL(m.platform, id) != "" {
+			m.externalIDs[m.platform] = id
+		}
+	}
+	canonical := canonicalWebVideoURL(m.platform, m.externalIDs[m.platform])
+	switch {
+	case infoURLPlatform != "":
+		m.sourceURL = strings.TrimSpace(info.WebpageURL)
+	case probePlatform == m.platform || probePlatform != "" && canonical == "":
+		m.sourceURL = strings.TrimSpace(probe.SourceURL)
+	}
+	m.sourceURL = firstText(m.sourceURL, canonical)
+}
+
+func folderCreator(folder string) string {
+	switch strings.ToLower(path.Base(folder)) {
+	case ".", "/", "downloads", "exports", "subscriptions", "videos", "vidbee", "media", "library", "root":
+		return ""
+	default:
+		return path.Base(folder)
+	}
 }
 
 // MediaFileID identifies the same origin whether it was browsed or scanned.
@@ -221,6 +425,11 @@ func artworkReference(sourceID, name string, version ...string) string {
 	return ref
 }
 
+func mediaArtworkReference(scheme, sourceID string, entry vfs.Entry) string {
+	version := fmt.Sprintf("%d-%d", mtimeValue(entry.ModTime), entry.Size)
+	return scheme + ":" + strings.TrimPrefix(artworkReference(sourceID, entry.Path, version), "vfs:")
+}
+
 func firstText(a, b string) string {
 	if strings.TrimSpace(a) != "" {
 		return strings.TrimSpace(a)
@@ -239,28 +448,17 @@ func decodeExternalIDs(raw string) map[string]string {
 	return ids
 }
 
-func (s *Scanner) index(ctx context.Context, source string, entry vfs.Entry, old MediaFile, parsed ParsedFilename,
-	nfo, episodeNFO NFO, art SidecarArtwork, assets string) (string, error) {
+func (s *Scanner) index(ctx context.Context, provider vfs.Provider, entry vfs.Entry, old MediaFile, parsed ParsedFilename,
+	meta scanMetadata, nfo, episodeNFO NFO, art SidecarArtwork, assets string) (string, error) {
 	now := time.Now()
-	kind := "movie"
-	if parsed.IsEpisode {
-		kind = "series"
-	}
-	title := firstText(nfo.Title, firstText(parsed.Title, entry.Name))
-	year := parsed.Year
-	if nfo.Year > 0 {
-		year = nfo.Year
-	} else if len(nfo.Premiered) >= 4 {
-		if nfoYear, err := strconv.Atoi(nfo.Premiered[:4]); err == nil {
-			year = nfoYear
-		}
-	}
-	parsedIDs := nfo.externalIDs()
-	if parsed.TMDBID != "" {
-		parsedIDs["tmdb"] = parsed.TMDBID
-	}
+	source, kind := provider.ID(), meta.kind
 	id := old.ItemID
-	err := s.DB.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+	episodeFile := kind == "series"
+	codecs, err := json.Marshal(meta.codecs)
+	if err != nil {
+		return "", err
+	}
+	err = s.DB.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
 		if id == "" && old.EpisodeID != "" {
 			previous, err := txGet(tx, episodes, "WHERE id=?", old.EpisodeID)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -268,45 +466,86 @@ func (s *Scanner) index(ctx context.Context, source string, entry vfs.Entry, old
 			}
 			id = previous.SeriesID
 		}
-		if id == "" {
-			id = libraryID(kind, normalizedText(title, false), strconv.Itoa(year))
-			if series := entry.Meta["series_id"]; parsed.IsEpisode && series != "" {
-				id = libraryID(kind, source, series)
+		previousID := id
+		if kind == "video" && id != "" {
+			// A legacy movie or series can group several unrelated web videos.
+			// Keep the existing item ID when it belongs only to this file.
+			rows, err := tx.Query(`SELECT EXISTS (
+				SELECT 1 FROM media_files f WHERE f.id<>? AND f.is_local_copy=0 AND
+				(f.item_id=? OR f.episode_id IN (SELECT e.id FROM episodes e WHERE e.series_id=?))
+			) FROM media_items WHERE id=? AND kind<>'video'`, old.ID, id, id, id)
+			if err != nil {
+				return err
 			}
-			if tmdb := parsedIDs["tmdb"]; tmdb != "" {
-				id = libraryID(kind, "tmdb", tmdb)
+			if len(rows.Values) != 0 && rows.Values[0][0].(int64) != 0 {
+				id = ""
+			}
+		}
+		if id == "" {
+			switch {
+			case kind == "video":
+				id = libraryID(kind, source, entry.Path)
+			case episodeFile && entry.Meta["series_id"] != "":
+				id = libraryID(kind, source, entry.Meta["series_id"])
+			case meta.externalIDs["tmdb"] != "":
+				id = libraryID(kind, "tmdb", meta.externalIDs["tmdb"])
+			default:
+				id = libraryID(kind, normalizedText(meta.title, false), strconv.Itoa(meta.year))
 			}
 		}
 		item, err := txGet(tx, items, "WHERE id=?", id)
 		if errors.Is(err, fs.ErrNotExist) {
-			item = MediaItem{ID: id, Kind: kind, Title: title, Year: year, AddedAt: now, UpdatedAt: now}
+			item = MediaItem{ID: id, Kind: kind, Title: meta.title, Year: meta.year, AddedAt: now}
 		} else if err != nil {
 			return err
 		}
+		kindChanged := item.Kind != kind
 		if !item.ScrapeLocked {
-			item.Title = firstText(nfo.Title, item.Title)
-			item.LocalTitle = strings.TrimSpace(nfo.Title) != ""
+			if kindChanged && (kind == "video" || item.Kind == "video") {
+				// Discard matches from the previous media kind while retaining
+				// the library identity and file-based watch progress.
+				item = MediaItem{ID: id, Kind: kind, Title: meta.title, Year: meta.year, AddedAt: item.AddedAt}
+			}
+			if meta.localTitle || item.Title == "" {
+				item.Title = meta.title
+			}
+			item.LocalTitle = meta.localTitle
 			item.OriginalTitle = firstText(nfo.OriginalTitle, item.OriginalTitle)
-			item.SortTitle = firstText(nfo.SortTitle, firstText(item.SortTitle, item.Title))
-			item.Overview = firstText(nfo.Plot, item.Overview)
-			item.PosterKey = firstText(artworkReference(source, art.Poster, assets), item.PosterKey)
-			item.BackdropKey = firstText(artworkReference(source, art.Backdrop, assets), item.BackdropKey)
+			if meta.localTitle {
+				item.SortTitle = firstText(nfo.SortTitle, item.Title)
+			} else {
+				item.SortTitle = firstText(nfo.SortTitle, firstText(item.SortTitle, item.Title))
+			}
+			item.Overview = firstText(meta.overview, item.Overview)
+			item.Creator = firstText(meta.creator, item.Creator)
+			item.Platform = firstText(meta.platform, item.Platform)
+			item.SourceURL = firstText(meta.sourceURL, item.SourceURL)
 			if nfo.Rating != 0 {
 				item.Rating = nfo.Rating
 			}
-			if nfo.Year > 0 || item.Year == 0 {
-				item.Year = year
+			if meta.year != 0 {
+				item.Year = meta.year
 			}
 			ids := decodeExternalIDs(item.ExternalIDsJSON)
-			for provider, id := range parsedIDs {
-				ids[provider] = id
+			for provider, videoID := range meta.externalIDs {
+				ids[provider] = videoID
 			}
 			raw, err := json.Marshal(ids)
 			if err != nil {
 				return err
 			}
 			item.ExternalIDsJSON = string(raw)
-			item.UpdatedAt, item.scrapePending = now, true
+			setScanArtwork(&item, provider, entry, old, meta, art, assets, len(ids) != 0)
+			item.scrapePending = true
+			if kind == "video" {
+				scrapable := youtubeVideoID.MatchString(ids[YouTubeID]) || bilibiliVideoID.MatchString(ids[BilibiliID])
+				hasArtwork := item.PosterKey != "" && !strings.HasPrefix(item.PosterKey, "frame:")
+				complete := item.Title != "" && hasArtwork && (item.Creator != "" || item.Overview != "")
+				item.scrapePending = scrapable && !complete
+			}
+		}
+		if !item.ScrapeLocked || kindChanged {
+			item.Kind, item.UpdatedAt = kind, now
 			if _, err := tx.Execute(items.upsert(), items.values(item)...); err != nil {
 				return err
 			}
@@ -317,10 +556,17 @@ func (s *Scanner) index(ctx context.Context, source string, entry vfs.Entry, old
 		}
 		file.ItemID, file.SourceID, file.Path, file.Size, file.ETag, file.ModTime = id, source, entry.Path, entry.Size, entry.ETag, entry.ModTime
 		file.scanAssets = assets
+		if meta.duration > 0 {
+			file.DurationSec = meta.duration
+		}
+		if string(codecs) != "{}" {
+			file.CodecSummaryJSON = string(codecs)
+		}
 		if entry.Name != path.Base(entry.Path) {
 			file.DisplayName = entry.Name
 		}
-		if parsed.IsEpisode {
+		file.EpisodeID = ""
+		if episodeFile {
 			episode, err := txGet(tx, episodes, "WHERE series_id=? AND season_num=? AND episode_num=?", id, parsed.Season, parsed.Episode)
 			if errors.Is(err, fs.ErrNotExist) {
 				episode = Episode{ID: libraryID("episode", id, strconv.Itoa(parsed.Season), strconv.Itoa(parsed.Episode)),
@@ -344,14 +590,65 @@ func (s *Scanner) index(ctx context.Context, source string, entry vfs.Entry, old
 				return err
 			}
 			file.EpisodeID = episode.ID
-		} else {
-			file.EpisodeID = ""
-			if nfo.Runtime > 0 && !item.ScrapeLocked {
-				file.DurationSec = nfo.Runtime * 60
+		}
+		if _, err := tx.Execute(files.upsert(), files.values(file)...); err != nil {
+			return err
+		}
+		if previousID == "" || (previousID == id && old.EpisodeID == file.EpisodeID) {
+			return nil
+		}
+		if _, err := tx.Execute("UPDATE media_files SET item_id=?,episode_id=? WHERE origin_file_id=?",
+			id, nullable(file.EpisodeID), file.ID); err != nil {
+			return err
+		}
+		if old.EpisodeID != "" {
+			if _, err := tx.Execute(`DELETE FROM episodes WHERE id=? AND
+				NOT EXISTS (SELECT 1 FROM media_files WHERE episode_id=episodes.id)`, old.EpisodeID); err != nil {
+				return err
 			}
 		}
-		_, err = tx.Execute(files.upsert(), files.values(file)...)
-		return err
+		if previousID != id {
+			_, err := tx.Execute(`DELETE FROM media_items WHERE id=? AND
+				NOT EXISTS (SELECT 1 FROM media_files WHERE item_id=media_items.id) AND
+				NOT EXISTS (SELECT 1 FROM episodes WHERE series_id=media_items.id)`, previousID)
+			return err
+		}
+		return nil
 	})
 	return id, err
+}
+
+func setScanArtwork(item *MediaItem, provider vfs.Provider, entry vfs.Entry, old MediaFile,
+	meta scanMetadata, art SidecarArtwork, assets string, hasExternalID bool) {
+	source := provider.ID()
+	poster := artworkReference(source, art.Poster, assets)
+	backdrop := artworkReference(source, art.Backdrop, assets)
+	embedded, frame := mediaArtworkReference("embedded", source, entry), mediaArtworkReference("frame", source, entry)
+	embeddedPath, _, _ := strings.Cut(embedded, "?v=")
+	framePath, _, _ := strings.Cut(frame, "?v=")
+	sidecarPrefix := "vfs:" + url.PathEscape(source) + "/"
+	keep := func(key string) string {
+		base, version, _ := strings.Cut(key, "?v=")
+		if base == embeddedPath || base == framePath ||
+			old.scanAssets != "" && old.scanAssets == version && strings.HasPrefix(base, sidecarPrefix) {
+			return ""
+		}
+		return key
+	}
+	previousPoster, previousBackdrop := keep(item.PosterKey), keep(item.BackdropKey)
+	if poster == "" && meta.embedded && provider.Kind() == vfs.SourceLocal {
+		poster = embedded
+	}
+	poster = firstText(poster, meta.thumbnail)
+	if poster == "" && previousPoster != "" && !strings.HasPrefix(previousPoster, "frame:") {
+		poster = previousPoster
+	}
+	if poster == "" && provider.Kind() == vfs.SourceLocal && (item.Kind == "video" || !hasExternalID) {
+		poster = frame
+	}
+	item.PosterKey = firstText(poster, previousPoster)
+	if item.Kind == "video" && (previousBackdrop == "" || strings.HasPrefix(previousBackdrop, "frame:")) {
+		backdrop = firstText(backdrop, item.PosterKey)
+	}
+	item.BackdropKey = firstText(backdrop, previousBackdrop)
 }

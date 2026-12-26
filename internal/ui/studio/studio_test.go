@@ -303,8 +303,9 @@ func TestBrandWordmarkAndSidebarHeader(t *testing.T) {
 	}
 	assertNear(t, "logo.Left", logoRect.X, 22, tol)
 	assertNear(t, "logo.Left == search.Left", logoRect.X, searchRect.X, tol)
-	assertNear(t, "logo.Top", logoRect.Y, 30+10, tol)
+	assertNear(t, "logo.Top", logoRect.Y, 30+SidebarTopGap, tol)
 	assertNear(t, "logo.Height", logoRect.H, 24, tol)
+	assertNear(t, "logo->search gap", searchRect.Y-(logoRect.Y+logoRect.H), 18, tol)
 
 	isDark.Set(true)
 	tt.Frame()

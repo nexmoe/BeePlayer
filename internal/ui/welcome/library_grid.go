@@ -82,6 +82,8 @@ func libraryCategoryQuery(cat LibraryCategory) (MediaKind, bool) {
 		return MediaMovie, false
 	case CategorySeries:
 		return MediaSeries, false
+	case CategoryVideos:
+		return MediaVideo, false
 	case CategoryFavorites:
 		return MediaAll, true
 	default:
@@ -200,6 +202,7 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 				catTab(CategoryAll, i18n.T("welcome.nav.allMedia"))
 				catTab(CategoryMovies, i18n.T("welcome.nav.movies"))
 				catTab(CategorySeries, i18n.T("welcome.nav.series"))
+				catTab(CategoryVideos, i18n.T("welcome.nav.videos"))
 				catTab(CategoryFavorites, i18n.T("welcome.nav.favorites"))
 			})
 
@@ -279,11 +282,10 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 				s.Dynamic(func() s.Attr { return s.Background(colors().Hairline) }),
 			)
 
+		w.renderProgressBannerSlot("Library Scan Progress Banner", w.activeScanProgress, colors)
+
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
-			if srcName, prog, ok := w.activeScanProgress(); ok {
-				w.renderProgressBanner("Library Scan Progress Banner", srcName, prog, colors)
-			}
 			kind, favoritesOnly := libraryCategoryQuery(w.libraryCategory.Get())
 			var raw []MediaCard
 			if w.deps.Library != nil {
@@ -355,19 +357,64 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 				return
 			}
 
-			ui.Box().
-				Label("Poster Wall Grid").
-				Style(
-					s.Width(s.Fill),
-					s.Columns(s.RepeatAutoFill(s.Fr(1).Min(152))),
-					s.GapX(18),
-					s.GapY(22),
-					s.Align(s.Start),
-				).Children(func() {
-				for _, card := range items {
-					w.posterCard(viewCtx, card, colors)
+			var posters, videos []MediaCard
+			for _, card := range items {
+				if card.Kind == MediaVideo {
+					videos = append(videos, card)
+				} else {
+					posters = append(posters, card)
 				}
-			})
+			}
+
+			renderPosterGrid := func(cards []MediaCard) {
+				ui.Box().
+					Label("Poster Wall Grid").
+					Style(
+						s.Width(s.Fill),
+						s.Columns(s.RepeatAutoFill(s.Fr(1).Min(152))),
+						s.GapX(18),
+						s.GapY(22),
+						s.Align(s.Start),
+					).Children(func() {
+					for _, card := range cards {
+						w.posterCard(viewCtx, card, colors)
+					}
+				})
+			}
+
+			renderVideoGrid := func(cards []MediaCard) {
+				ui.Box().
+					Label("Video Wall Grid").
+					Style(
+						s.Width(s.Fill),
+						s.Columns(s.RepeatAutoFill(s.Fr(1).Min(236))),
+						s.GapX(16),
+						s.GapY(20),
+						s.Align(s.Start),
+					).Children(func() {
+					for _, card := range cards {
+						w.videoWideCard(viewCtx, card, colors)
+					}
+				})
+			}
+
+			switch {
+			case len(posters) == 0 && len(videos) > 0:
+				renderVideoGrid(videos)
+			case len(videos) == 0 && len(posters) > 0:
+				renderPosterGrid(posters)
+			default:
+				ui.Column().Style(s.Width(s.Fill), s.Gap(24)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+						w.sectionHeader(i18n.T("welcome.library.moviesAndTV"), len(posters), "", nil, colors)
+						renderPosterGrid(posters)
+					})
+					ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+						w.sectionHeader(i18n.T("welcome.nav.videos"), len(videos), "", nil, colors)
+						renderVideoGrid(videos)
+					})
+				})
+			}
 		})
 	})
 }

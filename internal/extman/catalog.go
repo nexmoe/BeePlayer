@@ -26,7 +26,6 @@ const DefaultCatalogURL = "https://github.com/nexmoe/BeePlayer/releases/latest/d
 
 const (
 	YTDLP     = "beeplayer.ext.ytdlp"
-	Drives    = "beeplayer.ext.drives"
 	HDRScopes = "beeplayer.ext.hdr-scopes"
 )
 

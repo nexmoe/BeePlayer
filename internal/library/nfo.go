@@ -21,6 +21,7 @@ type NFO struct {
 	XMLName       xml.Name
 	Title         string  `xml:"title"`
 	OriginalTitle string  `xml:"originaltitle"`
+	Creator       string  `xml:"creator"`
 	SortTitle     string  `xml:"sorttitle"`
 	Year          int     `xml:"year"`
 	Plot          string  `xml:"plot"`
@@ -102,10 +103,16 @@ func DiscoverArtwork(mediaPath string, siblings []vfs.Entry) SidecarArtwork {
 }
 
 func discoverArtwork(stem string, siblings []vfs.Entry) SidecarArtwork {
-	ranked := make(map[string]struct {
+	type artworkMatch struct {
 		name     string
 		priority int
-	})
+	}
+	var exact artworkMatch
+	ranked := make(map[string]artworkMatch)
+	stems := downloaderStems(strings.ToLower(stem))
+	better := func(name string, priority int, old artworkMatch) bool {
+		return priority > old.priority || priority == old.priority && name < old.name
+	}
 	for _, sibling := range siblings {
 		if sibling.IsDir {
 			continue
@@ -120,9 +127,21 @@ func discoverArtwork(stem string, siblings []vfs.Entry) SidecarArtwork {
 		label := strings.ToLower(strings.TrimSuffix(base, ext))
 		priority := 1
 		if stem != "" {
-			for _, separator := range []string{"-", "."} {
-				if short, ok := strings.CutPrefix(label, strings.ToLower(stem)+separator); ok {
-					label, priority = short, 2
+			for i, candidate := range stems {
+				if label == candidate {
+					if score := 2 - i; better(sibling.Path, score, exact) {
+						exact = artworkMatch{sibling.Path, score}
+					}
+					label = ""
+					break
+				}
+				for _, separator := range []string{"-", "."} {
+					if short, ok := strings.CutPrefix(label, candidate+separator); ok {
+						label, priority = short, 3-i
+						break
+					}
+				}
+				if priority > 1 {
 					break
 				}
 			}
@@ -134,15 +153,19 @@ func discoverArtwork(stem string, siblings []vfs.Entry) SidecarArtwork {
 		default:
 			continue
 		}
-		old := ranked[label]
-		if priority > old.priority || priority == old.priority && sibling.Path < old.name {
-			ranked[label] = struct {
-				name     string
-				priority int
-			}{sibling.Path, priority}
+		if better(sibling.Path, priority, ranked[label]) {
+			ranked[label] = artworkMatch{sibling.Path, priority}
 		}
 	}
-	return SidecarArtwork{ranked["poster"].name, ranked["backdrop"].name, ranked["thumb"].name}
+	poster, thumb := ranked["poster"], ranked["thumb"]
+	if exact.name != "" && poster.priority < 2 {
+		if thumb.priority >= 2 {
+			poster.name = thumb.name
+		} else {
+			poster.name = exact.name
+		}
+	}
+	return SidecarArtwork{poster.name, firstText(ranked["backdrop"].name, exact.name), thumb.name}
 }
 
 func readNFO(ctx context.Context, p vfs.Provider, entries []vfs.Entry, names ...string) (NFO, error) {
@@ -172,19 +195,20 @@ func sidecarSignature(stem string, siblings, series []vfs.Entry) string {
 		}
 	}
 	var b strings.Builder
+	metadataNames := []string{"movie.nfo", "tvshow.nfo"}
+	for _, stem := range downloaderStems(strings.ToLower(stem)) {
+		metadataNames = append(metadataNames, stem+".info.json", stem+".nfo")
+	}
 	for _, entries := range [][]vfs.Entry{siblings, series} {
 		for _, entry := range entries {
 			base := strings.ToLower(path.Base(entry.Path))
-			if entry.IsDir || !paths[entry.Path] && base != strings.ToLower(stem)+".nfo" && base != "movie.nfo" && base != "tvshow.nfo" {
+			if entry.IsDir || !paths[entry.Path] && !slices.Contains(metadataNames, base) {
 				continue
 			}
 			fmt.Fprintf(&b, "%q:%d:%d:%q\n", entry.Path, entry.Size, mtimeValue(entry.ModTime), entry.ETag)
 		}
 	}
-	if b.Len() == 0 {
-		return ""
-	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(b.String())))
+	return fmt.Sprintf("v2:%x", sha256.Sum256([]byte(b.String())))
 }
 
 // Index once per directory so unchanged files can be checked without walking
@@ -198,6 +222,10 @@ func indexSidecars(entries []vfs.Entry) sidecarIndex {
 			continue
 		}
 		base := strings.ToLower(path.Base(entry.Path))
+		if stem, ok := strings.CutSuffix(base, ".info.json"); ok {
+			out[stem] = append(out[stem], entry)
+			continue
+		}
 		switch ext := path.Ext(base); ext {
 		case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".nfo":
 			stem := strings.TrimSuffix(base, ext)
@@ -211,10 +239,11 @@ func (index sidecarIndex) forFile(stem string) []vfs.Entry {
 	var entries []vfs.Entry
 	keys := []string{"movie", "tvshow", "poster", "fanart", "backdrop", "thumb"}
 	if stem != "" {
-		stem = strings.ToLower(stem)
-		keys = append(keys, stem)
-		for _, role := range []string{"poster", "fanart", "backdrop", "thumb"} {
-			keys = append(keys, stem+"-"+role, stem+"."+role)
+		for _, stem := range downloaderStems(strings.ToLower(stem)) {
+			keys = append(keys, stem)
+			for _, role := range []string{"poster", "fanart", "backdrop", "thumb"} {
+				keys = append(keys, stem+"-"+role, stem+"."+role)
+			}
 		}
 	}
 	slices.Sort(keys)

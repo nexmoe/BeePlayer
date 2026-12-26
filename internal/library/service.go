@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,10 +54,15 @@ func (s *Service) Scan(ctx context.Context, sourceID, root string, notify func(S
 }
 
 func (s *Service) ScrapePending(ctx context.Context, sourceID string, notify func(ScanProgress)) error {
-	if len(s.Scrapers.List()) == 0 {
+	var kinds []string
+	for _, scraper := range s.Scrapers.List() {
+		kinds = append(kinds, scraper.Kinds()...)
+	}
+	if len(kinds) == 0 {
 		return nil
 	}
-	pending, err := s.DB.pendingScrapes(ctx, sourceID)
+	slices.Sort(kinds)
+	pending, err := s.DB.pendingScrapes(ctx, sourceID, slices.Compact(kinds))
 	if err != nil || len(pending) == 0 {
 		return err
 	}
@@ -176,9 +182,13 @@ func (s *Service) NextUp(ctx context.Context, limit int) ([]PlaybackEntry, error
 	return out, nil
 }
 
-func (d *DB) pendingScrapes(ctx context.Context, source string) ([]string, error) {
-	query := "SELECT i.id FROM media_items i WHERE i.scrape_pending=1 AND i.scrape_locked=0"
+func (d *DB) pendingScrapes(ctx context.Context, source string, kinds []string) ([]string, error) {
+	query := "SELECT i.id FROM media_items i WHERE i.scrape_pending=1 AND i.scrape_locked=0 AND i.kind IN (" +
+		strings.TrimSuffix(strings.Repeat("?,", len(kinds)), ",") + ")"
 	var args []any
+	for _, kind := range kinds {
+		args = append(args, kind)
+	}
 	if source != "" {
 		query += ` AND EXISTS (SELECT 1 FROM media_files f WHERE f.source_id=? AND
 			(f.item_id=i.id OR f.episode_id IN (SELECT e.id FROM episodes e WHERE e.series_id=i.id)))`

@@ -376,3 +376,90 @@ func TestExtractPoster(t *testing.T) {
 		t.Fatalf("ExtractPoster fallback = (%dx%d, err=%v)", fallback.Width, fallback.Height, err)
 	}
 }
+
+func TestProbeMediaMetadataAndEmbeddedCovers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	bin, err := findExecutable("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	probeBin, err := findExecutable("ffprobe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := &Controller{FFmpeg: bin, FFprobe: probeBin}
+	dir := t.TempDir()
+	webp, err := base64.StdEncoding.DecodeString("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoQABAAAgA0JaQAA3AA/vv9UAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover := filepath.Join(dir, "cover.webp")
+	if err := os.WriteFile(cover, webp, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mkv := filepath.Join(dir, "fixture.mkv")
+	makeMedia(t, ctx, "-f", "lavfi", "-i", "color=s=64x36:r=10:d=1",
+		"-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "1", "-c:v", "mpeg4", "-c:a", "pcm_s16le",
+		"-metadata", "title=Version 5.1", "-metadata", "ALBUM_ARTIST=Fixture creator", "-metadata", "DATE=20260903",
+		"-metadata", "GENRE=Education", "-metadata", "SYNOPSIS=Embedded overview",
+		"-metadata", "PURL=https://www.youtube.com/watch?v=1-abCD2eF34", "-metadata", "COMMENT=Other note",
+		"-attach", cover, "-metadata:s:t", "mimetype=image/webp", mkv)
+	p, err := controller.probe(ctx, mkv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, attachment := p.tracks()
+	if attachment == nil || attachment.Type != "attachment" {
+		t.Fatalf("fixture must exercise raw MKV attachment extraction: %+v", attachment)
+	}
+	want := MediaMetadata{
+		Title: "Version 5.1", Artist: "Fixture creator", Genre: "Education", Date: "20260903",
+		Description: "Embedded overview", SourceURL: "https://www.youtube.com/watch?v=1-abCD2eF34", DurationSec: 1,
+		Width: 64, Height: 36, VideoCodec: "mpeg4", AudioCodec: "pcm_s16le", HasArtwork: true,
+	}
+	metadata, err := controller.ProbeMediaMetadata(ctx, mkv)
+	if err != nil || *metadata != want {
+		t.Fatalf("MKV metadata %+v, %v, want %+v", metadata, err, want)
+	}
+	if data, mime, err := controller.ReadArtwork(ctx, mkv); err != nil || mime != "image/webp" || !bytes.Equal(data, webp) {
+		t.Fatalf("MKV cover length %d MIME %q error %v", len(data), mime, err)
+	}
+
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, image.NewRGBA(image.Rect(0, 16, 32, 40)), nil); err != nil {
+		t.Fatal(err)
+	}
+	cover = filepath.Join(dir, "cover.jpg")
+	if err := os.WriteFile(cover, jpg.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mp4 := filepath.Join(dir, "fixture.mp4")
+	makeMedia(t, ctx, "-f", "lavfi", "-i", "color=s=64x36:r=10:d=1", "-i", cover, "-map", "0:v", "-map", "1:v",
+		"-c:v:0", "mpeg4", "-c:v:1", "copy", "-disposition:v:1", "attached_pic", "-metadata", "artist=光影学院",
+		"-metadata", "comment=https://www.bilibili.com/video/BV1ab2cD3eFg", mp4)
+	metadata, err = controller.ProbeMediaMetadata(ctx, mp4)
+	if err != nil || !metadata.HasArtwork || metadata.Artist != "光影学院" || metadata.Description != "" ||
+		metadata.SourceURL != "https://www.bilibili.com/video/BV1ab2cD3eFg" || metadata.Width != 64 {
+		t.Fatalf("MP4 metadata %+v, %v", metadata, err)
+	}
+	if data, mime, err := controller.ReadArtwork(ctx, mp4); err != nil || mime != "image/jpeg" || !bytes.Equal(data, jpg.Bytes()) {
+		t.Fatalf("MP4 cover length %d MIME %q error %v", len(data), mime, err)
+	}
+}
+
+func TestTracksPreferAttachedPicture(t *testing.T) {
+	p := probeResult{Streams: []stream{
+		{Index: 1, Type: "attachment", Tags: probeTags{"FILENAME": "Thumb.PNG"}},
+		{Index: 2, Type: "video"},
+		{Index: 3, Type: "video"},
+	}}
+	p.Streams[2].Disposition.Attached = 1
+	video, _, artwork := p.tracks()
+	if video == nil || video.Index != 2 || artwork == nil || artwork.Index != 3 {
+		t.Fatalf("video=%+v artwork=%+v", video, artwork)
+	}
+	if got := metadataURL("Watch at https://youtu.be/1-abCD2eF34。"); got != "https://youtu.be/1-abCD2eF34" {
+		t.Errorf("extracted URL %q", got)
+	}
+}

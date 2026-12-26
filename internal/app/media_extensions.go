@@ -1,22 +1,16 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"net"
 	"net/url"
-	"os"
 	"path/filepath"
 	"runtime"
-	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/extman"
-	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
-
-const openListSourceID = "beeplayer.openlist"
 
 func (a *Application) extensionManager() (*extman.Manager, error) {
 	m := &a.media
@@ -49,8 +43,7 @@ func (a *Application) prepareOnlinePlayback(files []string) {
 	}
 }
 
-// RefreshExtensions applies packages installed through ExtMan. The drives
-// package supplies a launcher that accepts BEEPLAYER_LISTEN and serves /dav.
+// RefreshExtensions applies packages installed through ExtMan.
 func (a *Application) RefreshExtensions() error {
 	_, done, err := a.startMediaWork()
 	if err != nil {
@@ -68,42 +61,11 @@ func (a *Application) refreshExtensions() {
 }
 
 func (a *Application) refreshExtensionsLocked() {
-	m := &a.media
 	if installed, err := a.ExtMan.Installed(extman.YTDLP); err == nil {
 		a.YTDLP.SetManagedExecutable(extensionExecutable(installed.Directory, "yt-dlp"))
 	} else if errors.Is(err, fs.ErrNotExist) {
 		a.YTDLP.SetManagedExecutable("")
 	}
-	installed, err := a.ExtMan.Installed(extman.Drives)
-	if err != nil {
-		return
-	}
-	executable := extensionExecutable(installed.Directory, "openlist")
-	if executable == m.driveExecutable {
-		return
-	}
-	if _, err := os.Stat(executable); err != nil {
-		mediaWarning("find OpenList extension", err)
-		return
-	}
-	runner, err := extman.NewDriveRunner(extman.ProcessOptions{Executable: executable})
-	if err != nil {
-		mediaWarning("configure OpenList extension", err)
-		return
-	}
-	p, err := extman.MountWebDAV(runner, vfs.WebDAVConfig{ID: openListSourceID}, "dav")
-	if err != nil {
-		runner.Close()
-		mediaWarning("create OpenList mount", err)
-		return
-	}
-	m.sources.Replace(p)
-	if m.drive != nil {
-		m.drive.Close()
-	}
-	m.drive, m.driveExecutable = runner, executable
-	a.Downloads.Wake()
-	m.changes.notify()
 }
 
 func extensionExecutable(directory, name string) string {
@@ -111,28 +73,4 @@ func extensionExecutable(directory, name string) string {
 		name += ".exe"
 	}
 	return filepath.Join(directory, name)
-}
-
-// StartDrives starts or wakes the installed drive process and returns its VFS ID.
-func (a *Application) StartDrives(ctx context.Context) (string, error) {
-	life, done, err := a.startMediaWork()
-	if err != nil {
-		return "", err
-	}
-	defer done()
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	defer context.AfterFunc(life, cancel)()
-	a.refreshExtensions()
-	a.media.extensionsMu.Lock()
-	runner := a.media.drive
-	a.media.extensionsMu.Unlock()
-	if runner == nil {
-		return "", fs.ErrNotExist
-	}
-	lease, err := runner.Acquire(ctx)
-	if err != nil {
-		return "", err
-	}
-	return openListSourceID, lease.Close()
 }

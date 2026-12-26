@@ -24,6 +24,7 @@ var (
 	numberedStem    = regexp.MustCompile(`(?i)^\s*(\d{1,3})(?:v\d+)?(?:$|[ ._\-])`)
 	releaseSuffix   = regexp.MustCompile(`(?i)(?:^|[ ._\[(\-])(?:\d{3,4}[pi]|4k|uhd|hdr10\+?|dolby[ ._-]*vision|web[ ._-]*dl|bluray|blu[ ._-]*ray|x26[45]|hevc|remux)(?:$|[ ._\])\-])`)
 	releaseBrackets = regexp.MustCompile(`\[[^\]]*\]`)
+	resolutionTag   = regexp.MustCompile(`(?i)(?:^|[ ._\[(,\-])(\d{3,4}p|4k|uhd)(?:$|[ ._\]),\-])`)
 )
 
 func titleFromStem(name string) (string, int) {
@@ -42,6 +43,19 @@ func titleFromStem(name string) (string, int) {
 	name = releaseBrackets.ReplaceAllString(name, " ")
 	name = strings.NewReplacer(".", " ", "_", " ").Replace(name)
 	return strings.Trim(strings.Join(strings.Fields(name), " "), "-–— "), year
+}
+
+func filenameResolution(name string) string {
+	match := resolutionTag.FindStringSubmatch(mediaStem(name))
+	if match == nil {
+		return ""
+	}
+	tag := strings.ToLower(match[1])
+	if tag == "4k" || tag == "uhd" {
+		return "4K"
+	}
+	height, _ := strconv.Atoi(strings.TrimSuffix(tag, "p"))
+	return resolutionLabel(0, height)
 }
 
 func ParseFilename(filename string) ParsedFilename {

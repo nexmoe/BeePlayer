@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -500,7 +502,8 @@ func TestV2ApplicationRestoresPluginHostsBeforePlatform(t *testing.T) {
 		t.Fatalf("plugin detail returned %q", data)
 	}
 	checkPluginE2E(t, a.Plugins.Disable("io.test.platform"))
-	if _, ok := a.VFSRegistry.Get(source.ID()); ok || len(a.Library.Scrapers.List()) != 0 ||
+	_, scraperRegistered := a.Library.Scrapers.Get("fixture.scraper")
+	if _, ok := a.VFSRegistry.Get(source.ID()); ok || scraperRegistered || a.HasScrapers() ||
 		len(a.welcomeDetailSections(&welcome.MediaDetail{})) != 0 || len(a.DanmakuProviders()) != 0 {
 		t.Fatal("disabling the plugin left its providers registered")
 	}
@@ -594,5 +597,164 @@ func TestV2SettingsLazyMediaInitAndLiveSourceRefresh(t *testing.T) {
 	checkPluginE2E(t, sourcesBridge.RemoveSource(added.ID))
 	if got := len(a.SettingsWindow.Sync().RefreshSyncSources()); got != 0 {
 		t.Fatalf("expected 0 writable sync sources after RemoveSource, got %d", got)
+	}
+}
+
+func TestV2AddLocalWebVideoSourceScansAndScrapesAutomatically(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	a := newV2App(t, t.TempDir())
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	checkPluginE2E(t, a.Config.Set(config.KeyLibraryAutoScan, false))
+	checkPluginE2E(t, a.ensureMediaPlatform())
+	if a.HasScrapers() {
+		t.Fatal("video scrapers must leave the movie scraper status unset")
+	}
+	for _, id := range []string{library.YouTubeID, library.BilibiliID} {
+		if p, ok := a.Library.Scrapers.Get(id); !ok || !slices.Equal(p.Kinds(), []string{"video"}) {
+			t.Fatalf("built-in provider %q is missing", id)
+		}
+	}
+	var onlineCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		onlineCalls.Add(1)
+		if r.URL.Path != "/x/web-interface/view" || r.URL.Query().Get("bvid") != "BV1ab2cD3eFg" {
+			t.Errorf("unexpected scraper request %q", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, `{"code":0,"data":{"title":"Online Bilibili title","desc":"Bilibili overview","owner":{"name":"光影学院"},"pic":"//i0.hdslb.com/fixture.webp"}}`)
+	}))
+	defer server.Close()
+	opts := library.WebVideoScraperOptions{BaseURL: server.URL, Client: server.Client()}
+	bili, err := library.NewBilibiliScraper(opts)
+	checkPluginE2E(t, err)
+	youtube, err := library.NewYouTubeScraper(opts)
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.Library.Scrapers.ReplaceProvider(bili))
+	checkPluginE2E(t, a.Library.Scrapers.ReplaceProvider(youtube))
+
+	dir := t.TempDir()
+	cover := filepath.Join(dir, "cover.webp")
+	webp, err := base64.StdEncoding.DecodeString("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoQABAAAgA0JaQAA3AA/vv9UAA=")
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, os.WriteFile(cover, webp, 0600))
+	const embedded = "Motion Studio 5.1 - Fixture (2160p, av.08, youtube, 1-abCD2eF34) via VidBee.mkv"
+	const online = "Draft [BV1ab2cD3eFg].mp4"
+	const frame = "Episode S10E13.mp4"
+	generate := func(name string, options ...string) {
+		t.Helper()
+		args := []string{"-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=s=64x36:r=10:d=1", "-c:v", "mpeg4"}
+		args = append(args, options...)
+		out, err := exec.CommandContext(ctx, ffmpeg, append(args, filepath.Join(dir, name))...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("generate %s: %v: %s", name, err, out)
+		}
+	}
+	generate(embedded, "-metadata", "title=Motion Studio 5.1", "-metadata", "artist=Fixture creator",
+		"-metadata", "PURL=https://www.youtube.com/watch?v=1-abCD2eF34", "-metadata", "DESCRIPTION=Embedded overview",
+		"-attach", cover, "-metadata:s:t", "mimetype=image/webp")
+	generate(online)
+	generate(frame)
+	checkPluginE2E(t, os.WriteFile(filepath.Join(dir, "Episode S10E13.info.json"),
+		[]byte(`{"title":"Episode S10E13","channel":"Podcast channel","webpage_url":"https://www.xiaoyuzhoufm.com/episode/123"}`), 0600))
+	checkPluginE2E(t, os.Mkdir(filepath.Join(dir, ".vidbee"), 0700))
+	generate(".vidbee/Hidden.mp4")
+
+	var published atomic.Bool
+	unsubscribe := a.media.changes.subscribe(func() {
+		if items, err := a.LibraryDB.Search(ctx, "Motion", 2); err == nil && len(items) == 1 {
+			published.Store(true)
+		}
+	})
+	defer unsubscribe()
+	src, err := a.AddVFSSource(ctx, welcome.SourceConfig{Kind: welcome.SourceLocal, Name: "Downloaded web videos", LocalPath: dir})
+	checkPluginE2E(t, err)
+	if !awaitPluginCondition(10*time.Second, func() bool {
+		a.media.sourceMu.Lock()
+		defer a.media.sourceMu.Unlock()
+		return !a.media.scanTimes[src.ID].IsZero() || a.media.sourceErrors[src.ID] != nil
+	}) {
+		t.Fatal("initial scan did not finish")
+	}
+	a.media.sourceMu.Lock()
+	scanErr := a.media.sourceErrors[src.ID]
+	a.media.sourceMu.Unlock()
+	checkPluginE2E(t, scanErr)
+	if !published.Load() || onlineCalls.Load() != 1 {
+		t.Fatalf("library update notification=%t online calls=%d", published.Load(), onlineCalls.Load())
+	}
+	items, err := a.LibraryDB.ListMediaItems(ctx)
+	checkPluginE2E(t, err)
+	if len(items) != 3 {
+		t.Fatalf("expected 3 visible videos, got %+v", items)
+	}
+	get := func(name string) (library.MediaFile, library.MediaItem) {
+		t.Helper()
+		file, err := a.LibraryDB.FindMediaFile(ctx, src.ID, name)
+		checkPluginE2E(t, err)
+		item, err := a.LibraryDB.GetMediaItem(ctx, file.ItemID)
+		checkPluginE2E(t, err)
+		if file.EpisodeID != "" || item.Kind != "video" || file.DurationSec != 1 || fileCodecs(file).VideoCodec != "mpeg4" {
+			t.Fatalf("%s was indexed incorrectly: %+v %+v", name, file, item)
+		}
+		return file, item
+	}
+	_, local := get(embedded)
+	if local.Title != "Motion Studio 5.1" || local.Creator != "Fixture creator" || local.Overview != "Embedded overview" ||
+		local.Platform != "youtube" || !strings.HasPrefix(local.PosterKey, "embedded:") || local.PosterKey != local.BackdropKey {
+		t.Fatalf("embedded video: %+v", local)
+	}
+	art, err := a.Library.Artwork.Get(ctx, local.PosterKey, library.ArtworkOriginal)
+	checkPluginE2E(t, err)
+	if !bytes.Equal(art, webp) {
+		t.Fatal("artwork loader failed to return the embedded WebP cover")
+	}
+	_, scraped := get(online)
+	if scraped.Title != "Online Bilibili title" || scraped.Creator != "光影学院" || scraped.Overview != "Bilibili overview" ||
+		scraped.Platform != "bilibili" || scraped.PosterKey != "https://i0.hdslb.com/fixture.webp" {
+		t.Fatalf("video was not scraped immediately: %+v", scraped)
+	}
+	_, noCover := get(frame)
+	if noCover.Title != "Episode S10E13" || noCover.Platform != "xiaoyuzhou" || noCover.PosterKey != noCover.BackdropKey ||
+		!strings.HasPrefix(noCover.PosterKey, "frame:") {
+		t.Fatalf("podcast classification or frame fallback failed: %+v", noCover)
+	}
+	art, err = a.Library.Artwork.Get(ctx, noCover.PosterKey, library.ArtworkPreview)
+	checkPluginE2E(t, err)
+	if http.DetectContentType(art) != "image/jpeg" {
+		t.Fatalf("frame returned an invalid JPEG: %q", http.DetectContentType(art))
+	}
+
+	// Verify Welcome bridge surfaces Creator, Platform, SourceURL, Duration, and ContinueWatching Subtitle for kind="video".
+	wl := welcomeLibrary{welcomeBridge{app: a}}
+	videoCards := wl.ListMedia(welcome.MediaVideo, false)
+	if len(videoCards) != 3 {
+		t.Fatalf("welcome ListMedia(MediaVideo) = %d, want 3", len(videoCards))
+	}
+	det, ok := wl.GetDetail(local.ID)
+	if !ok || det.Creator != "Fixture creator" || det.Platform != "youtube" ||
+		det.SourceURL != "https://www.youtube.com/watch?v=1-abCD2eF34" || det.Duration != time.Second {
+		t.Fatalf("welcome GetDetail(video) = %+v, ok=%t", det, ok)
+	}
+	localFile, _ := get(embedded)
+	checkPluginE2E(t, a.LibraryDB.PutWatchProgress(ctx, library.WatchProgress{
+		MediaKey: localFile.ID, PositionSec: 0.4, DurationSec: 1.0, LastPlayedAt: time.Now(), UpdatedAt: time.Now(),
+	}))
+	cont := wl.ContinueWatching()
+	var foundVideoContinue bool
+	for _, ci := range cont {
+		if ci.MediaID == local.ID {
+			foundVideoContinue = true
+			if ci.Subtitle != "Fixture creator" || ci.PosterKey != local.PosterKey || ci.BackdropKey != local.BackdropKey {
+				t.Fatalf("welcome ContinueWatching(video) = %+v", ci)
+			}
+		}
+	}
+	if !foundVideoContinue {
+		t.Fatalf("expected video item %q in ContinueWatching(), got %+v", local.ID, cont)
 	}
 }

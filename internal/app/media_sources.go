@@ -444,10 +444,26 @@ func providerName(p vfs.Provider) string {
 	if named, ok := p.(interface{ Name() string }); ok {
 		return named.Name()
 	}
-	if p.ID() == openListSourceID {
-		return "OpenList"
-	}
 	return p.ID()
+}
+
+func (a *Application) probeLibraryMedia(ctx context.Context, provider vfs.Provider, entry vfs.Entry) (*library.ProbedMedia, error) {
+	local, ok := provider.(*vfs.Local)
+	if !ok || a.FFmpeg == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	filename, err := local.PlaybackPath(ctx, entry.Path)
+	if err != nil {
+		return nil, err
+	}
+	metadata, err := a.FFmpeg.ProbeMediaMetadata(ctx, filename)
+	if err != nil {
+		return nil, err
+	}
+	probed := library.ProbedMedia(*metadata)
+	return &probed, nil
 }
 
 type sourceScan struct {
@@ -512,6 +528,7 @@ func (a *Application) runSourceScan(ctx context.Context, id string, scan *source
 		return library.ScanResult{}, err
 	}
 	var lastNotify time.Time
+	var firstItemPublished bool
 	return a.Library.Scan(ctx, id, "", func(progress library.ScanProgress) {
 		m.sourceMu.Lock()
 		phaseChanged := m.scanProgress[id].Phase != progress.Phase
@@ -519,7 +536,9 @@ func (a *Application) runSourceScan(ctx context.Context, id string, scan *source
 		m.sourceMu.Unlock()
 		now := time.Now()
 		complete := progress.Phase == "scraping" && progress.ScrapeDone == progress.ScrapeTotal
-		if phaseChanged || complete || now.Sub(lastNotify) >= 150*time.Millisecond {
+		firstItem := progress.Updated > 0 && !firstItemPublished
+		if firstItem || phaseChanged || complete || now.Sub(lastNotify) >= 150*time.Millisecond {
+			firstItemPublished = firstItemPublished || firstItem
 			lastNotify = now
 			m.changes.notify()
 		}

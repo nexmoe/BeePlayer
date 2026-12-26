@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -90,6 +92,16 @@ func (a *Application) openFiles(paths []string, invert bool) {
 
 func (a *Application) openRecent(location string) {
 	a.openFiles([]string{location}, false)
+}
+
+func (a *Application) openExternalURL(rawURL string) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return
+	}
+	go func(target string) {
+		_ = mygo.Shell.OpenExternal(target)
+	}(u.String())
 }
 
 func (a *Application) initializeHistoryWindows(version string) {

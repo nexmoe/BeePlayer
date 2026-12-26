@@ -59,8 +59,9 @@ func (b welcomeSources) sourceItem(row library.Source) welcome.SourceItem {
 	if _, ok := m.sources.Get(row.ID); ok {
 		out.Status = welcome.SourceOnline
 	}
-	if m.sourceErrors[row.ID] != nil {
+	if err := m.sourceErrors[row.ID]; err != nil {
 		out.Status = welcome.SourceError
+		out.LastError = err.Error()
 	}
 	if m.scans[row.ID] != nil {
 		out.Status = welcome.SourceScanning
@@ -69,6 +70,8 @@ func (b welcomeSources) sourceItem(row library.Source) welcome.SourceItem {
 	if progress, ok := b.app.SourceScanProgress(row.ID); ok {
 		view := toScanProgressView(progress)
 		out.ScanProgress = &view
+	} else if out.Status == welcome.SourceScanning {
+		out.ScanProgress = &welcome.ScanProgressView{Phase: "scanning"}
 	}
 	return out
 }

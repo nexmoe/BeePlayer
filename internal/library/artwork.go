@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
@@ -42,19 +43,24 @@ const (
 )
 
 type ArtworkOptions struct {
-	Directory  string
-	QuotaBytes int64
-	Sources    *vfs.Registry
-	Client     *http.Client
+	Directory      string
+	QuotaBytes     int64
+	Sources        *vfs.Registry
+	Client         *http.Client
+	EmbeddedLoader ArtworkLoader
+	FrameLoader    ArtworkLoader
 }
 
+type ArtworkLoader func(ctx context.Context, sourceID, name string) ([]byte, error)
+
 type ArtworkCache struct {
-	dir     string
-	quota   int64
-	sources *vfs.Registry
-	client  *http.Client
-	mu      sync.Mutex
-	flights map[string]*artworkFlight
+	dir                         string
+	quota                       int64
+	sources                     *vfs.Registry
+	client                      *http.Client
+	embeddedLoader, frameLoader ArtworkLoader
+	mu                          sync.Mutex
+	flights                     map[string]*artworkFlight
 }
 
 type artworkFlight struct {
@@ -82,16 +88,22 @@ func OpenArtworkCache(opts ArtworkOptions) (*ArtworkCache, error) {
 	copy := *client
 	copy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		from := via[0].URL
-		if len(via) >= 10 || req.URL.User != nil || req.URL.Scheme != from.Scheme || !strings.EqualFold(req.URL.Host, from.Host) {
+		bilibiliCDN := isBilibiliArtwork(from) && isBilibiliArtwork(req.URL)
+		if len(via) >= 10 || req.URL.User != nil ||
+			!bilibiliCDN && (req.URL.Scheme != from.Scheme || !strings.EqualFold(req.URL.Host, from.Host)) {
 			return fs.ErrPermission
 		}
 		req.Header.Del("Referer")
+		if bilibiliCDN {
+			setBilibiliArtworkHeaders(req)
+		}
 		if client.CheckRedirect != nil {
 			return client.CheckRedirect(req, via)
 		}
 		return nil
 	}
-	cache := &ArtworkCache{dir: opts.Directory, quota: opts.QuotaBytes, sources: opts.Sources, client: &copy, flights: make(map[string]*artworkFlight)}
+	cache := &ArtworkCache{dir: opts.Directory, quota: opts.QuotaBytes, sources: opts.Sources, client: &copy,
+		embeddedLoader: opts.EmbeddedLoader, frameLoader: opts.FrameLoader, flights: make(map[string]*artworkFlight)}
 	if err := cache.evict(""); err != nil {
 		return nil, err
 	}
@@ -237,47 +249,86 @@ func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkL
 }
 
 func (c *ArtworkCache) fetch(ctx context.Context, reference string) ([]byte, error) {
-	var reader io.ReadCloser
-	if ref, ok := strings.CutPrefix(reference, "vfs:"); ok {
+	scheme, ref, _ := strings.Cut(reference, ":")
+	switch scheme {
+	case "vfs", "embedded", "frame":
 		ref, _, _ = strings.Cut(ref, "?")
 		id, filename, found := strings.Cut(ref, "/")
 		sourceID, idErr := url.PathUnescape(id)
 		name, pathErr := url.PathUnescape(filename)
-		if !found || idErr != nil || pathErr != nil || c.sources == nil {
+		clean, cleanErr := vfs.CleanPath(name)
+		if !found || idErr != nil || pathErr != nil || sourceID == "" || cleanErr != nil || clean == "" || clean != name {
+			return nil, fs.ErrInvalid
+		}
+		if scheme != "vfs" {
+			loader := c.embeddedLoader
+			if scheme == "frame" {
+				loader = c.frameLoader
+			}
+			if loader == nil {
+				return nil, fs.ErrNotExist
+			}
+			data, err := loader(ctx, sourceID, name)
+			if len(data) > maxArtworkBytes {
+				return nil, errors.New("artwork exceeds size limit")
+			}
+			return data, err
+		}
+		if c.sources == nil {
 			return nil, fs.ErrInvalid
 		}
 		source, ok := c.sources.Get(sourceID)
 		if !ok {
 			return nil, fs.ErrNotExist
 		}
-		var err error
-		reader, _, err = source.OpenRange(ctx, name, 0, -1)
+		reader, _, err := source.OpenRange(ctx, name, 0, -1)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		u, err := url.Parse(reference)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return nil, fs.ErrInvalid
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return nil, fs.ErrInvalid
-		}
-		resp, err := c.client.Do(req)
-		if err != nil {
-			var remote *url.Error
-			if errors.As(err, &remote) {
-				return nil, remote.Err
-			}
-			return nil, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			return nil, fmt.Errorf("artwork HTTP status %d", resp.StatusCode)
-		}
-		reader = resp.Body
+		return readArtwork(reader)
+	default:
+		return c.fetchRemote(ctx, reference)
 	}
+}
+
+func isBilibiliArtwork(u *url.URL) bool {
+	return u.Scheme == "https" && (u.Port() == "" || u.Port() == "443") &&
+		onDomain(strings.ToLower(u.Hostname()), "hdslb.com")
+}
+
+func setBilibiliArtworkHeaders(req *http.Request) {
+	req.Header.Set("Referer", bilibiliReferer)
+	req.Header.Set("User-Agent", bilibiliUserAgent)
+}
+
+func (c *ArtworkCache) fetchRemote(ctx context.Context, reference string) ([]byte, error) {
+	u, err := url.Parse(reference)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, fs.ErrInvalid
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, fs.ErrInvalid
+	}
+	if isBilibiliArtwork(u) {
+		setBilibiliArtworkHeaders(req)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		var remote *url.Error
+		if errors.As(err, &remote) {
+			return nil, remote.Err
+		}
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("artwork HTTP status %d", resp.StatusCode)
+	}
+	return readArtwork(resp.Body)
+}
+
+func readArtwork(reader io.ReadCloser) ([]byte, error) {
 	defer reader.Close()
 	data, err := io.ReadAll(io.LimitReader(reader, maxArtworkBytes+1))
 	if err != nil {

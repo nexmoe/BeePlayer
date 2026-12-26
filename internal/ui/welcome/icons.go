@@ -1,6 +1,8 @@
 package welcome
 
 import (
+	"strings"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
@@ -19,6 +21,7 @@ var navIconSpecs = map[string]navIconSpec{
 	NavAllMedia:  {icon: kubai.Layers, color: studio.AccentBlue},
 	NavMovies:    {icon: kubai.Film, color: studio.AccentPink},
 	NavSeries:    {icon: kubai.Clapperboard, color: studio.AccentOrange},
+	NavVideos:    {icon: kubai.Play, color: studio.AccentCyan},
 	NavFavorites: {icon: kubai.Sparkles, color: studio.AccentAmber},
 	NavDownloads: {icon: kubai.Download, color: studio.AccentGreen},
 }
@@ -152,5 +155,32 @@ func sourceKindBadgeLabel(kind SourceKind) string {
 		return "Plugin"
 	default:
 		return string(kind)
+	}
+}
+
+func platformDisplayName(platform string) string {
+	p := strings.TrimSpace(platform)
+	if p == "" {
+		return ""
+	}
+	switch strings.ToLower(p) {
+	case "youtube":
+		return "YouTube"
+	case "bilibili":
+		return "Bilibili"
+	case "xiaoyuzhou":
+		return "Xiaoyuzhou"
+	case "vimeo":
+		return "Vimeo"
+	case "twitch":
+		return "Twitch"
+	case "tiktok":
+		return "TikTok"
+	case "douyin":
+		return "Douyin"
+	case "web":
+		return "Web"
+	default:
+		return strings.ToUpper(p[:1]) + p[1:]
 	}
 }

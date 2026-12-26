@@ -56,3 +56,53 @@ func TestMigrateVersionOneLibrary(t *testing.T) {
 		t.Fatalf("migrated playback progress %+v, %v", got, err)
 	}
 }
+
+func TestMigrateVersionTwoWebVideoFields(t *testing.T) {
+	ctx := t.Context()
+	filename := filepath.Join(t.TempDir(), "library.db")
+	legacy, err := sqlite.Open(ctx, filename, sqlite.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = legacy.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		for _, query := range schema {
+			if _, err := tx.Execute(query); err != nil {
+				return err
+			}
+		}
+		if err := migrateLibraryIndex(tx); err != nil {
+			return err
+		}
+		if err := createFTSTriggers(tx); err != nil {
+			return err
+		}
+		for _, stmt := range []string{
+			`CREATE TABLE schema_versions(version INTEGER PRIMARY KEY NOT NULL)`,
+			`INSERT INTO schema_versions VALUES (2)`,
+			`INSERT INTO media_items(id,kind,title,original_title,sort_title,year,overview,rating,poster_key,backdrop_key,
+				external_ids_json,scrape_locked,added_at,updated_at,pinyin_full,pinyin_initials)
+				VALUES ('old','movie','Existing title','','',2026,'',0,'','','{"bilibili":"BV1ab2cD3eFg"}',0,1,1,'','')`,
+		} {
+			if _, err := tx.Execute(stmt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err = errors.Join(err, legacy.Close()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		db, err := Open(ctx, filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.Search(ctx, "BV1ab2cD3eFg", 2)
+		if err != nil || len(rows) != 1 || rows[0].Item.ID != "old" || rows[0].Item.Title != "Existing title" {
+			t.Fatalf("version 2 row wasn't preserved and reindexed: %+v, %v", rows, err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package welcome
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -787,13 +788,15 @@ func TestWelcomeAdaptiveHomePureLocalVsFullLibrary(t *testing.T) {
 			t.Fatal("Quick Open Card should hide after clicking Dismiss")
 		}
 
-		// Toggle Recent Local & Streams density to List View.
-		if err := tt.Click("Home List View"); err != nil {
-			t.Fatalf("click Home List View: %v", err)
+		// Home Recents always uses the 16:9 card grid without a grid/list density switcher.
+		if _, ok := tt.Find("Home Recents Grid"); !ok {
+			t.Fatal("expected Home Recents Grid")
 		}
-		tt.Frame()
-		if _, ok := tt.Find("Home Recents List Card"); !ok {
-			t.Fatal("expected Home Recents List Card after switching density to list")
+		if _, ok := tt.Find("Home List View"); ok {
+			t.Fatal("did not expect Home List View density toggle")
+		}
+		if _, ok := tt.Find("Home Grid View"); ok {
+			t.Fatal("did not expect Home Grid View density toggle")
 		}
 
 		assertReactiveClean(t, tt)
@@ -1566,6 +1569,587 @@ func TestWelcomeLibraryFilteredEmptyResetFilter(t *testing.T) {
 	}
 	if !tt.HasText("Classic Drama") {
 		t.Fatalf("expected Classic Drama after Reset Filter, texts=%v", tt.Texts())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestWelcomePerSourceSidebarAndHomeStatusUX(t *testing.T) {
+	const tol float32 = 0.5
+	wantContentX := studio.SidebarWidth + studio.ContentPadX
+	wantCardInnerX := wantContentX + studio.CardInnerRailX
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	srcs.sources[0].LastScanAt = time.Now().Add(-5 * time.Minute)
+	srcs.sources = append(srcs.sources, SourceItem{
+		ID:        "src-err",
+		Name:      "Broken WebDAV",
+		Kind:      SourceWebDAV,
+		Endpoint:  "https://dav.example.com/media",
+		Status:    SourceError,
+		LastError: "401 Unauthorized",
+	})
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 1200)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	// 1. Sidebar: scanning source with ScanProgress == nil still displays Scanning micro-pill badge.
+	if _, ok := tt.Find("Source Scanning Badge src-nas"); !ok {
+		t.Fatal("expected Source Scanning Badge src-nas when Status == SourceScanning and ScanProgress == nil")
+	}
+	if !tt.HasText("Scanning") {
+		t.Fatalf("expected short scanning label on sidebar badge, texts=%v", tt.Texts())
+	}
+	// Error source shows red status dot (not scanning badge).
+	if _, ok := tt.Find("Source Status src-err"); !ok {
+		t.Fatal("expected Source Status src-err dot for SourceError")
+	}
+	if _, ok := tt.Find("Source Scanning Badge src-err"); ok {
+		t.Fatal("did not expect scanning badge for SourceError")
+	}
+
+	// 2. Home "My Sources" cards display live scanning progress, error hint, and idle relative scan time.
+	if _, ok := tt.Find("Source Overview Progress src-nas"); !ok {
+		t.Fatal("expected bottom progress bar on scanning Home source card")
+	}
+	if !tt.HasText("Scanning…") {
+		t.Fatalf("expected scanning fallback subtitle on Home source card, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Scan failed · 401 Unauthorized") {
+		t.Fatalf("expected danger error hint on Home source card, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("R2 / S3 · 24 items · Scanned 5m ago") {
+		t.Fatalf("expected idle Home source card metadata with relative last scan time, texts=%v", tt.Texts())
+	}
+
+	// Alignment check: Home source cards remain strictly aligned to the 28 DIP rail.
+	r2Tile := findButtonUnclipped(t, tt, "Source Overview Cloudflare R2")
+	r2Title := findUnclipped(t, tt, "Source Overview Title Cloudflare R2")
+	assertDIPNear(t, "sourceCard.X", r2Tile.X, wantContentX, tol)
+	assertDIPNear(t, "sourceCardTitle.X", r2Title.X, wantCardInnerX+24+12, tol)
+
+	// 3. Sidebar badge transitions to visited count during directory scan, then "3/18" during scraping.
+	srcs.mu.Lock()
+	srcs.sources[1].ScanProgress = &ScanProgressView{
+		Phase:   "scanning",
+		Visited: 42,
+		Updated: 9,
+	}
+	srcs.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+	if !tt.HasText("42") {
+		t.Fatalf("expected sidebar badge to show visited count 42, texts=%v", tt.Texts())
+	}
+
+	srcs.mu.Lock()
+	srcs.sources[1].ScanProgress = &ScanProgressView{
+		Phase:        "scraping",
+		ScrapeDone:   3,
+		ScrapeTotal:  18,
+		CurrentTitle: "Dune: Part Two",
+	}
+	srcs.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+	if _, ok := tt.Find("Source Scanning Badge src-nas"); !ok {
+		t.Fatal("expected Source Scanning Badge src-nas during scraping")
+	}
+	if !tt.HasText("3/18") {
+		t.Fatalf("expected sidebar scraping badge to display 3/18, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Scraping 3/18 · Dune: Part Two") {
+		t.Fatalf("expected Home source card and banner to display scraping progress, texts=%v", tt.Texts())
+	}
+
+	// Verify tooltips contain live progress and error details.
+	if got := sourceRowTooltip(srcs.sources[1]); !strings.Contains(got, "Scraping 3/18 · Dune: Part Two") {
+		t.Errorf("scanning tooltip = %q, want live scraping progress", got)
+	}
+	if got := sourceRowTooltip(srcs.sources[2]); !strings.Contains(got, "401 Unauthorized") {
+		t.Errorf("error tooltip = %q, want LastError", got)
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestWelcomeBrowserScanHeaderErrorAndDoneFeedback(t *testing.T) {
+	const tol float32 = 0.5
+	wantContentX := studio.SidebarWidth + studio.ContentPadX
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	srcs.sources = append(srcs.sources, SourceItem{
+		ID:        "src-err",
+		Name:      "Broken NAS",
+		Kind:      SourceSMB,
+		Endpoint:  "192.168.1.99/Share",
+		Status:    SourceError,
+		LastError: "connection refused",
+	})
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+	w.scanDoneDuration = 80 * time.Millisecond
+
+	tt := ui.NewTester(w.View(), 1080, 720)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+
+	// 1. Open scanning source with ScanProgress == nil -> Browser Scan Progress Banner + busy HeaderBar Rescan button.
+	w.OpenSource("src-nas")
+	tt.Frame()
+
+	progBanner, ok := tt.Find("Browser Scan Progress Banner")
+	if !ok {
+		t.Fatal("expected Browser Scan Progress Banner even when ScanProgress == nil")
+	}
+	assertDIPNear(t, "browserScanBanner.X", progBanner.X, wantContentX, tol)
+	if _, ok := tt.Find("Browser Scan Progress Banner Bar"); !ok {
+		t.Fatal("expected indeterminate Browser Scan Progress Banner Bar while scanning")
+	}
+	if _, ok := tt.Find("Scanning…"); !ok {
+		t.Fatalf("expected HeaderBar Rescan button to switch to Scanning… busy state, texts=%v", tt.Texts())
+	}
+
+	// Clicking the busy HeaderBar Scanning… button is a no-op (does not trigger duplicate RescanSource).
+	if err := tt.Click("Scanning…"); err != nil {
+		t.Fatalf("click busy Scanning… button: %v", err)
+	}
+	tt.Frame()
+	srcs.mu.Lock()
+	rescanCount := len(srcs.rescans)
+	srcs.mu.Unlock()
+	if rescanCount != 0 {
+		t.Fatalf("expected clicking busy Scanning… button to be a no-op, got %d rescans", rescanCount)
+	}
+
+	// Switching phase to scraping updates HeaderBar busy button to Scraping….
+	srcs.mu.Lock()
+	srcs.sources[1].ScanProgress = &ScanProgressView{
+		Phase:        "scraping",
+		ScrapeDone:   4,
+		ScrapeTotal:  10,
+		CurrentTitle: "Severance",
+	}
+	srcs.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+	if _, ok := tt.Find("Scraping…"); !ok {
+		t.Fatalf("expected HeaderBar busy button to show Scraping…, texts=%v", tt.Texts())
+	}
+
+	// 2. Watched source transitions SourceScanning -> SourceOnline -> Browser Scan Done Banner appears & aligns to 28 DIP.
+	srcs.mu.Lock()
+	srcs.sources[1].Status = SourceOnline
+	srcs.sources[1].ScanProgress = nil
+	srcs.sources[1].ItemCount = 86
+	srcs.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+
+	doneBanner, ok := tt.Find("Browser Scan Done Banner")
+	if !ok {
+		t.Fatal("expected Browser Scan Done Banner after watched source completes scanning")
+	}
+	assertDIPNear(t, "browserDoneBanner.X", doneBanner.X, wantContentX, tol)
+	if !tt.HasText("Scan complete · 86 items") {
+		t.Fatalf("expected scan completion summary text, texts=%v", tt.Texts())
+	}
+	// HeaderBar button returns to Refresh Scan once online.
+	if _, ok := tt.Find("Refresh Scan"); !ok {
+		t.Fatalf("expected Refresh Scan button after scan completes, texts=%v", tt.Texts())
+	}
+
+	// Auto-dismisses cleanly after scanDoneDuration.
+	waitUntilCondition(t, tt, func() bool {
+		_, stillThere := w.scanDoneFor("src-nas")
+		return !stillThere
+	})
+	tt.Advance(260 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("Browser Scan Done Banner"); ok {
+		t.Fatal("expected Browser Scan Done Banner to auto-hide after timer")
+	}
+
+	// 3. Error source displays Browser Source Error Banner with Retry Scan button.
+	w.OpenSource("src-err")
+	tt.Frame()
+
+	errBanner, ok := tt.Find("Browser Source Error Banner")
+	if !ok {
+		t.Fatal("expected Browser Source Error Banner for SourceError with LastError")
+	}
+	assertDIPNear(t, "browserErrorBanner.X", errBanner.X, wantContentX, tol)
+	if !tt.HasText("Source scan failed") || !tt.HasText("connection refused") {
+		t.Fatalf("expected error title and LastError in Browser Source Error Banner, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Retry Scan"); err != nil {
+		t.Fatalf("click Retry Scan: %v", err)
+	}
+	tt.Frame()
+	srcs.mu.Lock()
+	gotRescans := append([]string(nil), srcs.rescans...)
+	srcs.mu.Unlock()
+	if len(gotRescans) != 1 || gotRescans[0] != "src-err" {
+		t.Fatalf("Retry Scan rescans = %v, want [src-err]", gotRescans)
+	}
+
+	// 4. Fast scan completion: clicking Refresh Scan on an idle source whose LastScanAt updates immediately shows Done banner.
+	w.scanDoneDuration = 5 * time.Second
+	w.OpenSource("src-r2")
+	tt.Frame()
+	if err := tt.Click("Refresh Scan"); err != nil {
+		t.Fatalf("click Refresh Scan: %v", err)
+	}
+	srcs.mu.Lock()
+	srcs.sources[0].LastScanAt = time.Now().Add(time.Second)
+	srcs.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+	if _, ok := tt.Find("Browser Scan Done Banner"); !ok {
+		t.Fatal("expected Browser Scan Done Banner after fast local scan updates LastScanAt")
+	}
+	if !tt.HasText("Scan complete · 24 items") {
+		t.Fatalf("expected Scan complete · 24 items, texts=%v", tt.Texts())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestWelcomeWebVideosTabSmartGridAndDetailView(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	now := time.Now()
+
+	ytCard := MediaCard{
+		ID:          "v-yt-1",
+		Kind:        MediaVideo,
+		Title:       "How Modern GPU Shaders Work",
+		Creator:     "Alex Morgan",
+		Platform:    "youtube",
+		SourceURL:   "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+		Duration:    13*time.Minute + 45*time.Second,
+		Year:        2026,
+		BackdropKey: "yt-thumb-1",
+		PosterKey:   "yt-thumb-1",
+		SourceID:    "src-r2",
+		SourceName:  "Cloudflare R2",
+		Tags:        []string{"4K", "HDR"},
+		Unwatched:   true,
+		AddedAt:     now.Add(-5 * time.Minute),
+		PlayURL:     "http://127.0.0.1:9999/yt-1.mp4",
+	}
+	biliCard := MediaCard{
+		ID:          "v-bili-1",
+		Kind:        MediaVideo,
+		Title:       "深度解析色彩管理与HDR映射",
+		Creator:     "光影学院",
+		Platform:    "bilibili",
+		SourceURL:   "https://www.bilibili.com/video/BV1xx411c7mD",
+		Duration:    8*time.Minute + 12*time.Second,
+		Year:        2026,
+		BackdropKey: "bili-thumb-1",
+		PosterKey:   "bili-thumb-1",
+		SourceID:    "src-r2",
+		SourceName:  "Cloudflare R2",
+		Unwatched:   false,
+		AddedAt:     now.Add(-15 * time.Minute),
+		PlayURL:     "http://127.0.0.1:9999/bili-1.mp4",
+	}
+
+	lib.cards = append(lib.cards, ytCard, biliCard)
+	lib.details[ytCard.ID] = &MediaDetail{
+		MediaCard: ytCard,
+		Overview:  "A practical deep dive into tone mapping and GPU shader pipelines.",
+		Runtime:   ytCard.Duration,
+	}
+	lib.details[biliCard.ID] = &MediaDetail{
+		MediaCard: biliCard,
+		Overview:  "Bilibili 4K HDR 色彩科学解析。",
+		Runtime:   biliCard.Duration,
+	}
+
+	var openedExternal []string
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		Actions: WelcomeActions{
+			OpenExternalURL: func(rawURL string) {
+				openedExternal = append(openedExternal, rawURL)
+			},
+		},
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 2000)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// 1. Home renders dedicated Videos horizontal strip with 16:9 cards.
+	if _, ok := tt.Find("Videos Featured Row"); !ok {
+		t.Fatal("expected Videos Featured Row on Home when MediaVideo items exist")
+	}
+	if !tt.HasText("How Modern GPU Shaders Work") || !tt.HasText("Alex Morgan · 2026") || !tt.HasText("YouTube") || !tt.HasText("13:45") {
+		t.Fatalf("Home Videos strip missing expected video metadata, texts=%v", tt.Texts())
+	}
+
+	// Clicking "View All Videos" navigates into Library -> CategoryVideos.
+	if err := tt.Click("View All Videos"); err != nil {
+		t.Fatalf("click View All Videos on Home: %v", err)
+	}
+	tt.Frame()
+	if w.selectedNav.Peek() != NavAllMedia || w.libraryCategory.Peek() != CategoryVideos {
+		t.Fatalf("Home View All Videos = (%q, %q), want (%q, %q)", w.selectedNav.Peek(), w.libraryCategory.Peek(), NavAllMedia, CategoryVideos)
+	}
+
+	// 2. CategoryVideos renders Video Wall Grid (16:9) without Poster Wall Grid, showing Creator, Platform, Duration.
+	if _, ok := tt.Find("Video Wall Grid"); !ok {
+		t.Fatal("expected Video Wall Grid on CategoryVideos")
+	}
+	if _, ok := tt.Find("Poster Wall Grid"); ok {
+		t.Fatal("did not expect Poster Wall Grid on CategoryVideos")
+	}
+	for _, want := range []string{"How Modern GPU Shaders Work", "Alex Morgan · 2026", "YouTube", "4K", "13:45", "光影学院 · 2026", "Bilibili", "08:12"} {
+		if !tt.HasText(want) {
+			t.Errorf("CategoryVideos missing %q, texts=%v", want, tt.Texts())
+		}
+	}
+
+	// 3. Mixed CategoryAll renders BOTH Movies & TV (Poster Wall Grid) and Videos (Video Wall Grid).
+	if err := tt.Click("All Media"); err != nil {
+		t.Fatalf("click All Media tab: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Poster Wall Grid"); !ok {
+		t.Fatal("expected Poster Wall Grid in mixed CategoryAll")
+	}
+	if _, ok := tt.Find("Video Wall Grid"); !ok {
+		t.Fatal("expected Video Wall Grid in mixed CategoryAll")
+	}
+	if !tt.HasText("Movies & TV") {
+		t.Fatalf("expected Movies & TV section header in mixed CategoryAll, texts=%v", tt.Texts())
+	}
+
+	// 4. Inline Search renders Search Video Grid for matched web videos.
+	w.searchQuery.Set("GPU Shaders")
+	tt.Frame()
+	if _, ok := tt.Find("Search Video Grid"); !ok {
+		t.Fatal("expected Search Video Grid for web video search results")
+	}
+	w.searchQuery.Set("")
+	tt.Frame()
+
+	// 5. Detail View for MediaVideo shows 16:9 Detail Video Preview, Creator, Platform, Runtime, and clickable Open Source Page button.
+	w.OpenDetail(ytCard.ID)
+	tt.Frame()
+	if _, ok := tt.Find("Detail Video Preview"); !ok {
+		t.Fatal("expected Detail Video Preview box for MediaVideo detail")
+	}
+	for _, want := range []string{"How Modern GPU Shaders Work", "YouTube", "Alex Morgan  ·  2026  ·  13:45", "Open Source Page"} {
+		if !tt.HasText(want) {
+			t.Errorf("MediaVideo Detail missing %q, texts=%v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Open Source Page"); err != nil {
+		t.Fatalf("click Open Source Page: %v", err)
+	}
+	if len(openedExternal) != 1 || openedExternal[0] != ytCard.SourceURL {
+		t.Fatalf("OpenExternalURL calls = %v, want [%q]", openedExternal, ytCard.SourceURL)
+	}
+	w.PopDetail()
+	tt.Frame()
+
+	// 6. Video-only library (e.g. VidBee folder): CategoryAll renders 16:9 Video Wall Grid directly without Poster Wall Grid!
+	lib.mu.Lock()
+	lib.cards = []MediaCard{ytCard, biliCard}
+	lib.mu.Unlock()
+	w.libraryCategory.Set(CategoryAll)
+	w.SelectNav(NavAllMedia)
+	w.Refresh()
+	tt.Frame()
+
+	if _, ok := tt.Find("Video Wall Grid"); !ok {
+		t.Fatal("expected Video Wall Grid in video-only CategoryAll")
+	}
+	if _, ok := tt.Find("Poster Wall Grid"); ok {
+		t.Fatal("did not expect Poster Wall Grid in video-only CategoryAll")
+	}
+	if tt.HasText("Movies & TV") {
+		t.Fatal("did not expect Movies & TV split header when library only has web videos")
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestHorizontalShelfNavButtons(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+
+	// Populate Movies Featured Row with 10 movies so it overflows horizontally,
+	// while keeping Videos Featured Row at 1 item so it fits without overflowing.
+	lib.mu.Lock()
+	for i := 1; i <= 9; i++ {
+		id := fmt.Sprintf("m-shelf-%d", i)
+		card := MediaCard{
+			ID:     id,
+			Kind:   MediaMovie,
+			Title:  fmt.Sprintf("Shelf Movie %02d", i),
+			Year:   2020 + (i % 6),
+			Rating: 8.1,
+		}
+		lib.cards = append(lib.cards, card)
+		lib.details[id] = &MediaDetail{MediaCard: card}
+	}
+	lib.cards = append(lib.cards, MediaCard{
+		ID:       "v-shelf-short-1",
+		Kind:     MediaVideo,
+		Title:    "Short Shelf Video 1",
+		Creator:  "Studio",
+		Platform: "youtube",
+		Duration: 5 * time.Minute,
+		Year:     2026,
+	})
+	// Add 8 stills to Dune detail so Detail Stills Row also overflows horizontally.
+	if det, ok := lib.details["m-dune"]; ok {
+		det.Stills = []string{"st-1", "st-2", "st-3", "st-4", "st-5", "st-6", "st-7", "st-8"}
+	}
+	lib.mu.Unlock()
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 2200)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Overflowing shelf ("Movies Featured Row"): Right button shown, Left button hidden at X == 0.
+	moviesScroll := w.scrollFor("shelf:home:movies")
+	if moviesScroll.MaxX() <= 2 {
+		t.Fatalf("expected Movies Featured Row to overflow horizontally, got MaxX=%v", moviesScroll.MaxX())
+	}
+	if moviesScroll.X() != 0 {
+		t.Fatalf("expected initial Movies Featured Row X=0, got %v", moviesScroll.X())
+	}
+	if _, ok := tt.Find("Scroll Right Movies Featured Row"); !ok {
+		t.Fatal("expected Scroll Right Movies Featured Row button when shelf overflows")
+	}
+	if _, ok := tt.Find("Scroll Left Movies Featured Row"); ok {
+		t.Fatal("did not expect Scroll Left Movies Featured Row button at X == 0")
+	}
+
+	// 2. Non-overflowing shelf ("Videos Featured Row" with 1 item): NEITHER Left nor Right button shown.
+	videosScroll := w.scrollFor("shelf:home:videos")
+	if videosScroll.MaxX() > 2 {
+		t.Fatalf("expected single-item Videos Featured Row to fit without overflow, got MaxX=%v", videosScroll.MaxX())
+	}
+	if _, ok := tt.Find("Scroll Left Videos Featured Row"); ok {
+		t.Fatal("did not expect Scroll Left Videos Featured Row on non-overflowing shelf")
+	}
+	if _, ok := tt.Find("Scroll Right Videos Featured Row"); ok {
+		t.Fatal("did not expect Scroll Right Videos Featured Row on non-overflowing shelf")
+	}
+
+	// 3. Clicking Scroll Right smoothly advances scroll.X() > 0 and reveals Scroll Left button.
+	if err := tt.Click("Scroll Right Movies Featured Row"); err != nil {
+		t.Fatalf("click Scroll Right Movies Featured Row: %v", err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if moviesScroll.X() <= 2 {
+		t.Fatalf("expected Movies Featured Row X > 2 after clicking Scroll Right, got %v", moviesScroll.X())
+	}
+	if _, ok := tt.Find("Scroll Left Movies Featured Row"); !ok {
+		t.Fatal("expected Scroll Left Movies Featured Row button after scrolling right")
+	}
+
+	// 4. Clicking Scroll Right repeatedly reaches the end and hides Scroll Right button.
+	for i := 0; i < 6; i++ {
+		if _, ok := tt.Find("Scroll Right Movies Featured Row"); !ok {
+			break
+		}
+		if err := tt.Click("Scroll Right Movies Featured Row"); err != nil {
+			t.Fatalf("click Scroll Right Movies Featured Row (%d): %v", i, err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		tt.Frame()
+	}
+	if moviesScroll.X() < moviesScroll.MaxX()-2 {
+		t.Fatalf("expected Movies Featured Row to reach end (MaxX=%v), got X=%v", moviesScroll.MaxX(), moviesScroll.X())
+	}
+	if _, ok := tt.Find("Scroll Right Movies Featured Row"); ok {
+		t.Fatal("did not expect Scroll Right Movies Featured Row button when scrolled to end")
+	}
+	if _, ok := tt.Find("Scroll Left Movies Featured Row"); !ok {
+		t.Fatal("expected Scroll Left Movies Featured Row button when scrolled to end")
+	}
+
+	// 5. Clicking Scroll Left returns scroll.X() back to 0, hides Scroll Left, and shows Scroll Right.
+	for i := 0; i < 6; i++ {
+		if _, ok := tt.Find("Scroll Left Movies Featured Row"); !ok {
+			break
+		}
+		if err := tt.Click("Scroll Left Movies Featured Row"); err != nil {
+			t.Fatalf("click Scroll Left Movies Featured Row (%d): %v", i, err)
+		}
+		tt.Advance(400 * time.Millisecond)
+		tt.Frame()
+	}
+	if moviesScroll.X() != 0 {
+		t.Fatalf("expected Movies Featured Row X=0 after scrolling back left, got %v", moviesScroll.X())
+	}
+	if _, ok := tt.Find("Scroll Left Movies Featured Row"); ok {
+		t.Fatal("did not expect Scroll Left Movies Featured Row button after returning to X == 0")
+	}
+	if _, ok := tt.Find("Scroll Right Movies Featured Row"); !ok {
+		t.Fatal("expected Scroll Right Movies Featured Row button after returning to X == 0")
+	}
+
+	// 6. Detail Stills Row also uses the reusable shelf with left/right buttons.
+	w.OpenDetail("m-dune")
+	tt.Frame()
+	tt.Frame()
+	stillsScroll := w.scrollFor("shelf:detail:stills:m-dune")
+	if stillsScroll.MaxX() <= 2 {
+		t.Fatalf("expected Detail Stills Row to overflow horizontally, got MaxX=%v", stillsScroll.MaxX())
+	}
+	if _, ok := tt.Find("Scroll Right Detail Stills Row"); !ok {
+		t.Fatal("expected Scroll Right Detail Stills Row button when stills overflow")
+	}
+	if _, ok := tt.Find("Scroll Left Detail Stills Row"); ok {
+		t.Fatal("did not expect Scroll Left Detail Stills Row button at X == 0")
+	}
+	if err := tt.Click("Scroll Right Detail Stills Row"); err != nil {
+		t.Fatalf("click Scroll Right Detail Stills Row: %v", err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if stillsScroll.X() <= 2 {
+		t.Fatalf("expected Detail Stills Row X > 2 after clicking Scroll Right, got %v", stillsScroll.X())
+	}
+	if _, ok := tt.Find("Scroll Left Detail Stills Row"); !ok {
+		t.Fatal("expected Scroll Left Detail Stills Row button after scrolling right")
 	}
 
 	assertReactiveClean(t, tt)

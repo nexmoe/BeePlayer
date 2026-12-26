@@ -70,6 +70,7 @@ type Source struct {
 
 type MediaItem struct {
 	ID, Kind, Title, OriginalTitle, SortTitle string
+	Creator, Platform, SourceURL              string
 	Year                                      int
 	Overview                                  string
 	Rating                                    float64
@@ -217,10 +218,10 @@ var sources = table[Source]{
 
 var items = table[MediaItem]{
 	name:    "media_items",
-	columns: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending"),
+	columns: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending creator platform source_url"),
 	values: func(v MediaItem) []any {
 		full, initials, normalized, grams := itemIndex(v)
-		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials, normalized, grams, full, initials, v.LocalTitle, v.scrapePending}
+		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials, normalized, grams, full, initials, v.LocalTitle, v.scrapePending, v.Creator, v.Platform, v.SourceURL}
 	},
 	decode: func(r []any) MediaItem {
 		return MediaItem{
@@ -228,6 +229,7 @@ var items = table[MediaItem]{
 			Overview: readText(r[6]), Rating: r[7].(float64), PosterKey: readText(r[8]), BackdropKey: readText(r[9]), ExternalIDsJSON: readText(r[10]),
 			ScrapeLocked: r[11].(int64) != 0, AddedAt: readTime(r[12].(int64)), UpdatedAt: readTime(r[13].(int64)),
 			PinyinFull: readText(r[14]), PinyinInitials: readText(r[15]), LocalTitle: r[20].(int64) != 0, scrapePending: r[21].(int64) != 0,
+			Creator: readText(r[22]), Platform: readText(r[23]), SourceURL: readText(r[24]),
 		}
 	},
 }

@@ -5,20 +5,17 @@ import (
 	"errors"
 	"io/fs"
 	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/netutil"
-	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
-const driveIdleTimeout = 10 * time.Minute
+const defaultProcessIdleTimeout = 10 * time.Minute
 
 type ProcessOptions struct {
 	Executable                  string
@@ -59,7 +56,7 @@ func NewProcessRunner(opts ProcessOptions) (*ProcessRunner, error) {
 		return nil, fs.ErrInvalid
 	}
 	if opts.IdleTimeout <= 0 {
-		opts.IdleTimeout = driveIdleTimeout
+		opts.IdleTimeout = defaultProcessIdleTimeout
 	}
 	if opts.StartupTimeout <= 0 {
 		opts.StartupTimeout = 10 * time.Second
@@ -67,11 +64,6 @@ func NewProcessRunner(opts ProcessOptions) (*ProcessRunner, error) {
 	opts.Args = append([]string(nil), opts.Args...)
 	opts.Environment = append([]string(nil), opts.Environment...)
 	return &ProcessRunner{opts: opts, stopped: make(chan struct{})}, nil
-}
-
-func NewDriveRunner(opts ProcessOptions) (*ProcessRunner, error) {
-	opts.Loopback = true
-	return NewProcessRunner(opts)
 }
 
 func (r *ProcessRunner) Acquire(ctx context.Context) (*ProcessLease, error) {
@@ -241,95 +233,4 @@ func (r *ProcessRunner) Close() error {
 	}
 	close(r.stopped)
 	return nil
-}
-
-type driveMount struct {
-	runner *ProcessRunner
-	cfg    vfs.WebDAVConfig
-	root   string
-}
-
-func MountWebDAV(runner *ProcessRunner, cfg vfs.WebDAVConfig, root string) (vfs.Provider, error) {
-	if runner == nil || !runner.opts.Loopback || cfg.URL != "" {
-		return nil, fs.ErrInvalid
-	}
-	clean, err := vfs.CleanPath(root)
-	if err != nil {
-		return nil, err
-	}
-	return &driveMount{runner, cfg, clean}, nil
-}
-
-func (d *driveMount) ID() string           { return d.cfg.ID }
-func (d *driveMount) Kind() vfs.SourceKind { return vfs.SourcePlugin }
-
-// The runner can be shared by more than one mount. Its owner closes it.
-func (d *driveMount) Close() error { return nil }
-
-func (d *driveMount) connect(ctx context.Context) (*vfs.WebDAV, *ProcessLease, error) {
-	lease, err := d.runner.Acquire(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	host, port, err := net.SplitHostPort(lease.Address)
-	if portNumber, e := strconv.Atoi(port); err != nil || e != nil || portNumber <= 0 || host != "127.0.0.1" {
-		lease.Close()
-		return nil, nil, fs.ErrInvalid
-	}
-	cfg := d.cfg
-	u := url.URL{Scheme: "http", Host: lease.Address}
-	if d.root != "" {
-		u.Path = "/" + d.root
-	}
-	cfg.URL = u.String()
-	provider, err := vfs.NewWebDAV(cfg)
-	if err != nil {
-		lease.Close()
-		return nil, nil, err
-	}
-	return provider, lease, nil
-}
-
-func (d *driveMount) List(ctx context.Context, name string) ([]vfs.Entry, error) {
-	provider, lease, err := d.connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer lease.Close()
-	defer provider.Close()
-	return provider.List(ctx, name)
-}
-
-func (d *driveMount) Stat(ctx context.Context, name string) (vfs.Entry, error) {
-	provider, lease, err := d.connect(ctx)
-	if err != nil {
-		return vfs.Entry{}, err
-	}
-	defer lease.Close()
-	defer provider.Close()
-	return provider.Stat(ctx, name)
-}
-
-type mountStream struct {
-	vfs.ReadSeekCloser
-	provider *vfs.WebDAV
-	lease    *ProcessLease
-}
-
-func (s *mountStream) Close() error {
-	return errors.Join(s.ReadSeekCloser.Close(), s.provider.Close(), s.lease.Close())
-}
-
-func (d *driveMount) OpenRange(ctx context.Context, name string, offset, length int64) (vfs.ReadSeekCloser, int64, error) {
-	provider, lease, err := d.connect(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	stream, size, err := provider.OpenRange(ctx, name, offset, length)
-	if err != nil {
-		provider.Close()
-		lease.Close()
-		return nil, size, err
-	}
-	return &mountStream{stream, provider, lease}, size, nil
 }

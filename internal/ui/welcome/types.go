@@ -24,6 +24,7 @@ const (
 	NavAllMedia     = "library-all"
 	NavMovies       = "library-movies"
 	NavSeries       = "library-series"
+	NavVideos       = "library-videos"
 	NavFavorites    = "library-favorites"
 	NavDownloads    = "downloads"
 	NavSourcePrefix = "source:"
@@ -109,14 +110,6 @@ const (
 	DownloadCancelled DownloadState = "cancelled"
 )
 
-// ViewDensity switches between visual cards and compact list rows.
-type ViewDensity string
-
-const (
-	DensityGrid ViewDensity = "grid"
-	DensityList ViewDensity = "list"
-)
-
 // LibraryCategory classifies the active category tab inside the unified Media Library view.
 type LibraryCategory string
 
@@ -124,6 +117,7 @@ const (
 	CategoryAll       LibraryCategory = "all"
 	CategoryMovies    LibraryCategory = "movies"
 	CategorySeries    LibraryCategory = "series"
+	CategoryVideos    LibraryCategory = "videos"
 	CategoryFavorites LibraryCategory = "favorites"
 )
 
@@ -195,12 +189,16 @@ func (c ContinueItem) ProgressRatio() float32 {
 	return r
 }
 
-// MediaCard represents one 2:3 vertical poster card in the media library.
+// MediaCard represents one media library card (2:3 movie/series poster or 16:9 web video).
 type MediaCard struct {
 	ID             string
-	Kind           MediaKind // MediaMovie or MediaSeries
+	Kind           MediaKind // MediaMovie, MediaSeries, or MediaVideo
 	Title          string
 	OriginalTitle  string
+	Creator        string
+	Platform       string // e.g. "youtube", "bilibili", "xiaoyuzhou", "web"
+	SourceURL      string
+	Duration       time.Duration
 	Year           int
 	Rating         float64
 	PosterKey      string
@@ -349,6 +347,7 @@ type SourceItem struct {
 	Kind         SourceKind
 	Endpoint     string
 	Status       SourceStatus
+	LastError    string
 	ItemCount    int
 	LastScanAt   time.Time
 	ScanProgress *ScanProgressView
@@ -460,6 +459,7 @@ type WelcomeActions struct {
 	OpenFileDialog     func(inNewWindow bool)
 	OpenURLWindow      func(inNewWindow bool)
 	OpenSettingsWindow func(pageID string)
+	OpenExternalURL    func(rawURL string)
 	PlayFiles          func(paths []string)
 	PlayURL            func(rawURL string)
 	RevealFile         func(path string)

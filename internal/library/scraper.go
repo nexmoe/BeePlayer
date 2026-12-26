@@ -48,6 +48,8 @@ type ScrapeCandidate struct {
 
 type ScrapeDetail struct {
 	ScrapeCandidate
+	Creator     string            `json:"creator,omitempty"`
+	Platform    string            `json:"platform,omitempty"`
 	Rating      float64           `json:"rating,omitempty"`
 	BackdropURL string            `json:"backdropUrl,omitempty"`
 	ExternalIDs map[string]string `json:"externalIds,omitempty"`
@@ -367,6 +369,9 @@ func (q *ScrapeQueue) scrape(ctx context.Context, item MediaItem) error {
 		}
 		supported = true
 		external, score := ids[p.ID()], 1000
+		if idOnly, ok := p.(interface{ acceptsExternalID(string) bool }); ok && !idOnly.acceptsExternalID(external) {
+			continue
+		}
 		if external == "" {
 			if err := q.wait(ctx, p.ID()); err != nil {
 				return err
@@ -450,6 +455,8 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 		merged.Title = firstText(merged.Title, d.Title)
 		merged.OriginalTitle = firstText(merged.OriginalTitle, d.OriginalTitle)
 		merged.Overview = firstText(merged.Overview, d.Overview)
+		merged.Creator = firstText(merged.Creator, d.Creator)
+		merged.Platform = firstText(merged.Platform, d.Platform)
 		merged.PosterURL = firstText(merged.PosterURL, d.PosterURL)
 		merged.BackdropURL = firstText(merged.BackdropURL, d.BackdropURL)
 		if merged.Year == 0 {
@@ -515,7 +522,7 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 			return nil
 		}
 		choose := func(old, incoming string) string {
-			if manual && !strings.HasPrefix(old, "vfs:") {
+			if manual {
 				return firstText(incoming, old)
 			}
 			return firstText(old, incoming)
@@ -531,8 +538,20 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 		}
 		item.OriginalTitle = choose(item.OriginalTitle, merged.OriginalTitle)
 		item.Overview = choose(item.Overview, merged.Overview)
-		item.PosterKey = choose(item.PosterKey, merged.PosterURL)
-		item.BackdropKey = choose(item.BackdropKey, merged.BackdropURL)
+		item.Creator = choose(item.Creator, merged.Creator)
+		item.Platform = choose(item.Platform, merged.Platform)
+		item.SourceURL = choose(item.SourceURL, canonicalWebVideoURL(merged.Platform, ids[merged.Platform]))
+		chooseArtwork := func(old, incoming string) string {
+			switch {
+			case strings.HasPrefix(old, "vfs:"):
+				return old
+			case strings.HasPrefix(old, "frame:"):
+				return firstText(incoming, old)
+			}
+			return choose(old, incoming)
+		}
+		item.PosterKey = chooseArtwork(item.PosterKey, merged.PosterURL)
+		item.BackdropKey = chooseArtwork(item.BackdropKey, merged.BackdropURL)
 		if merged.Year != 0 && (manual || item.Year == 0) {
 			item.Year = merged.Year
 		}
@@ -554,7 +573,7 @@ func (q *ScrapeQueue) save(ctx context.Context, before MediaItem, matches []scra
 			}
 			ep.Title = choose(ep.Title, data.Title)
 			ep.Overview = choose(ep.Overview, data.Overview)
-			ep.StillKey = choose(ep.StillKey, data.StillURL)
+			ep.StillKey = chooseArtwork(ep.StillKey, data.StillURL)
 			ep.AirDate = choose(ep.AirDate, data.AirDate)
 			if data.RuntimeSec > 0 && (manual || ep.RuntimeSec == 0) {
 				ep.RuntimeSec = data.RuntimeSec

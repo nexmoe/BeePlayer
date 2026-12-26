@@ -1,7 +1,11 @@
 package welcome
 
 import (
+	"context"
+	"image"
+	"image/color"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
@@ -138,7 +142,6 @@ func TestWelcomeHomeLeftAlignmentPureLocalAndFullLibrary(t *testing.T) {
 	const tol float32 = 0.5
 	wantContentX := studio.SidebarWidth + studio.ContentPadX
 	wantCardInnerX := wantContentX + studio.CardInnerRailX
-	wantCardRowTextX := wantCardInnerX + studio.CardIconBoxSize + studio.CardIconGap
 
 	cfg, hist, lib, srcs, dls := makeFullFixture(t)
 
@@ -188,16 +191,6 @@ func TestWelcomeHomeLeftAlignmentPureLocalAndFullLibrary(t *testing.T) {
 		assertDIPNear(t, "recentGridCard.X", recBtn.X, wantContentX, tol)
 		assertDIPNear(t, "recentGridThumb.X", recThumb.X, wantContentX, tol)
 		assertDIPNear(t, "recentGridTitle.X", recTitle.X, wantContentX, tol)
-
-		// Switch Home Recents to List mode and verify list card + left-aligned row text
-		w.homeDensity.Set(DensityList)
-		tt.Frame()
-		listCard := findUnclipped(t, tt, "Home Recents List Card")
-		rowIcon := findUnclipped(t, tt, "Recent Row Icon "+firstRecentName)
-		rowTitle := findUnclipped(t, tt, "Recent Row Title "+firstRecentName)
-		assertDIPNear(t, "homeListCard.X", listCard.X, wantContentX, tol)
-		assertDIPNear(t, "homeListRowIcon.X", rowIcon.X, wantCardInnerX, tol)
-		assertDIPNear(t, "homeListRowTitle.X", rowTitle.X, wantCardRowTextX, tol)
 
 		assertReactiveClean(t, tt)
 	})
@@ -258,8 +251,6 @@ func TestWelcomeHomeLeftAlignmentPureLocalAndFullLibrary(t *testing.T) {
 func TestWelcomeRecentsAndLibraryGridLeftAlignment(t *testing.T) {
 	const tol float32 = 0.5
 	wantContentX := studio.SidebarWidth + studio.ContentPadX
-	wantCardInnerX := wantContentX + studio.CardInnerRailX
-	wantCardRowTextX := wantCardInnerX + studio.CardIconBoxSize + studio.CardIconGap
 
 	cfg, hist, lib, srcs, dls := makeFullFixture(t)
 	w := New(WelcomeDeps{
@@ -290,18 +281,7 @@ func TestWelcomeRecentsAndLibraryGridLeftAlignment(t *testing.T) {
 	assertDIPNear(t, "recents.firstGridThumb.X", firstGridThumb.X, wantContentX, tol)
 	assertDIPNear(t, "recents.firstGridTitle.X", firstGridTitle.X, wantContentX, tol)
 
-	// 2. Recents view — List mode (verify text is strictly left-aligned, NOT centered)
-	w.recentsDensity.Set(DensityList)
-	tt.Frame()
-
-	todayCard := findUnclipped(t, tt, "Recents Group today")
-	rowIcon := findUnclipped(t, tt, "Recent Row Icon LocalClip.mp4")
-	rowTitle := findUnclipped(t, tt, "Recent Row Title LocalClip.mp4")
-	assertDIPNear(t, "recents.listCard.X", todayCard.X, wantContentX, tol)
-	assertDIPNear(t, "recents.listRowIcon.X", rowIcon.X, wantCardInnerX, tol)
-	assertDIPNear(t, "recents.listRowTitle.X", rowTitle.X, wantCardRowTextX, tol)
-
-	// 3. Unified Library Grid view (Single merged toolbar row + hairline divider + Poster grid)
+	// 2. Unified Library Grid view (Single merged toolbar row + hairline divider + Poster grid)
 	w.SelectNav(NavAllMedia)
 	tt.Frame()
 
@@ -444,6 +424,149 @@ func TestWelcomeBrowserDownloadsDetailAndSearchLeftAlignment(t *testing.T) {
 	bucketInput := findUnclipped(t, tt, "Bucket")
 	assertDIPNear(t, "sourceModal.endpoint.X == name.X", endpointInput.X, nameInput.X, tol)
 	assertDIPNear(t, "sourceModal.bucket.X == name.X", bucketInput.X, nameInput.X, tol)
+
+	assertReactiveClean(t, tt)
+}
+
+func TestContinueCardCoverFillsFullThumbnailBox(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	img := image.NewRGBA(image.Rect(0, 0, 320, 180))
+	for y := 0; y < 180; y++ {
+		for x := 0; x < 320; x++ {
+			img.Set(x, y, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+		}
+	}
+	bmp := ui.NewBitmap(img)
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		ArtworkLoader: func(_ context.Context, _ string) (*ui.Bitmap, bool) {
+			return bmp, true
+		},
+	})
+	w.thumbMu.Lock()
+	for _, c := range lib.ContinueWatching() {
+		if c.BackdropKey != "" {
+			w.posters["art:"+c.BackdropKey] = posterCacheEntry{bmp: bmp}
+		}
+		if c.PosterKey != "" {
+			w.posters["art:"+c.PosterKey] = posterCacheEntry{bmp: bmp}
+		}
+		if c.URL != "" {
+			w.posters["hist:"+c.URL] = posterCacheEntry{bmp: bmp}
+		}
+	}
+	w.thumbMu.Unlock()
+
+	tt := ui.NewTester(w.View(), 1080, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	thumbRect := findUnclipped(t, tt, "Continue Thumb Severance")
+	imgRect := findUnclipped(t, tt, "Continue Image Severance")
+	// BorderWidth(1) consumes 2 DIP vertically & horizontally; image must fill the entire inner 16:9 box.
+	assertDIPNear(t, "continue.image.W", imgRect.W, thumbRect.W-2, 1.0)
+	assertDIPNear(t, "continue.image.H", imgRect.H, thumbRect.H-2, 1.0)
+}
+
+func TestWebVideoGridAndDetailFullBleedAndLeftAlignment(t *testing.T) {
+	const tol float32 = 0.5
+	wantContentX := studio.SidebarWidth + studio.ContentPadX
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	img := image.NewRGBA(image.Rect(0, 0, 320, 180))
+	for y := 0; y < 180; y++ {
+		for x := 0; x < 320; x++ {
+			img.Set(x, y, color.RGBA{R: 32, G: 140, B: 210, A: 255})
+		}
+	}
+	bmp := ui.NewBitmap(img)
+
+	ytCard := MediaCard{
+		ID:          "v-yt-align",
+		Kind:        MediaVideo,
+		Title:       "Mastering Color Science",
+		Creator:     "Alex Morgan",
+		Platform:    "youtube",
+		SourceURL:   "https://www.youtube.com/watch?v=test1234567",
+		Duration:    15 * time.Minute,
+		Year:        2026,
+		BackdropKey: "yt-align-thumb",
+		PosterKey:   "yt-align-thumb",
+		Tags:        []string{"4K"},
+		Unwatched:   true,
+	}
+	lib.cards = append(lib.cards, ytCard)
+	lib.details[ytCard.ID] = &MediaDetail{
+		MediaCard: ytCard,
+		Overview:  "Deep dive into color science.",
+		Runtime:   ytCard.Duration,
+	}
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		ArtworkLoader: func(_ context.Context, _ string) (*ui.Bitmap, bool) {
+			return bmp, true
+		},
+		Actions: WelcomeActions{
+			OpenExternalURL: func(string) {},
+		},
+	})
+	w.thumbMu.Lock()
+	w.posters["art:yt-align-thumb"] = posterCacheEntry{bmp: bmp}
+	w.thumbMu.Unlock()
+
+	tt := ui.NewTester(w.View(), 1080, 1080)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+
+	// 1. CategoryVideos: 16:9 Video Wall Grid flush-left on 28 DIP rail + edge-to-edge full-bleed Video Image.
+	w.SelectNav(NavVideos)
+	tt.Frame()
+
+	videoGrid := findUnclipped(t, tt, "Video Wall Grid")
+	videoThumb := findUnclipped(t, tt, "Video Thumb Mastering Color Science")
+	videoImg := findUnclipped(t, tt, "Video Image Mastering Color Science")
+	videoTitle := findUnclipped(t, tt, "Video Title Mastering Color Science")
+
+	assertDIPNear(t, "videos.grid.X", videoGrid.X, wantContentX, tol)
+	assertDIPNear(t, "videos.thumb.X", videoThumb.X, wantContentX, tol)
+	assertDIPNear(t, "videos.title.X", videoTitle.X, wantContentX, tol)
+	// Verify 16:9 aspect ratio on Video Thumb.
+	assertDIPNear(t, "videos.thumb.Aspect16x9", videoThumb.W/videoThumb.H, 16.0/9.0, 0.05)
+	// Verify full-bleed edge-to-edge cover image (BorderWidth(1) consumes 2 DIP on each axis).
+	assertDIPNear(t, "videos.image.W", videoImg.W, videoThumb.W-2, 1.0)
+	assertDIPNear(t, "videos.image.H", videoImg.H, videoThumb.H-2, 1.0)
+
+	// 2. Mixed CategoryAll: both Movies & TV and Videos section headers & grids flush-left on 28 DIP rail.
+	w.libraryCategory.Set(CategoryAll)
+	tt.Frame()
+	moviesTVHdr := findUnclipped(t, tt, "Section Title Movies & TV")
+	videosHdr := findUnclipped(t, tt, "Section Title Videos")
+	posterGrid := findUnclipped(t, tt, "Poster Wall Grid")
+	mixedVideoGrid := findUnclipped(t, tt, "Video Wall Grid")
+	assertDIPNear(t, "mixed.moviesTVHdr.X", moviesTVHdr.X, wantContentX, tol)
+	assertDIPNear(t, "mixed.posterGrid.X", posterGrid.X, wantContentX, tol)
+	assertDIPNear(t, "mixed.videosHdr.X", videosHdr.X, wantContentX, tol)
+	assertDIPNear(t, "mixed.videoGrid.X", mixedVideoGrid.X, wantContentX, tol)
+
+	// 3. MediaVideo Detail view: 16:9 Detail Video Preview (240x135) with full-bleed Detail Video Image.
+	w.OpenDetail(ytCard.ID)
+	tt.Frame()
+	previewRect := findUnclipped(t, tt, "Detail Video Preview")
+	previewImg := findUnclipped(t, tt, "Detail Video Image")
+	assertDIPNear(t, "detail.videoPreview.W", previewRect.W, 240, tol)
+	assertDIPNear(t, "detail.videoPreview.H", previewRect.H, 135, 1.0)
+	assertDIPNear(t, "detail.videoImage.W", previewImg.W, previewRect.W-2, 1.0)
+	assertDIPNear(t, "detail.videoImage.H", previewImg.H, previewRect.H-2, 1.0)
 
 	assertReactiveClean(t, tt)
 }

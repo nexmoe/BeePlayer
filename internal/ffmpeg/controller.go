@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -175,7 +176,7 @@ func (p probeResult) tracks() (video, audio, artwork *stream) {
 		s := &p.Streams[i]
 		switch {
 		case s.Type == "video" && s.Disposition.Attached != 0:
-			if s.Disposition.Timed == 0 && artwork == nil {
+			if s.Disposition.Timed == 0 && (artwork == nil || artwork.Type == "attachment") {
 				artwork = s
 			}
 		case s.Type == "video" && s.Disposition.Timed == 0:
@@ -186,9 +187,23 @@ func (p probeResult) tracks() (video, audio, artwork *stream) {
 			if audio == nil || (audio.Disposition.Default == 0 && s.Disposition.Default != 0) {
 				audio = s
 			}
+		case s.Type == "attachment" && artwork == nil && s.isImageAttachment():
+			artwork = s
 		}
 	}
 	return
+}
+
+func (s *stream) isImageAttachment() bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.Tags.get("mimetype"))), "image/") {
+		return true
+	}
+	name := strings.ToLower(s.Tags.get("filename"))
+	switch filepath.Ext(name) {
+	case ".jpg", ".jpeg", ".png", ".webp":
+		return strings.HasPrefix(name, "cover.") || strings.HasPrefix(name, "thumb.")
+	}
+	return false
 }
 
 func number(s string) float64 {
@@ -210,6 +225,95 @@ func rate(s string) float64 {
 	return max(0, number(a)/number(b))
 }
 
+func (p probeResult) duration() float64 {
+	duration := number(p.Format.Duration)
+	if duration <= 0 {
+		for _, track := range p.Streams {
+			duration = max(duration, number(track.Duration))
+		}
+	}
+	return max(0, duration)
+}
+
+func (s *stream) hdr() (format string, doviProfile int) {
+	for _, side := range s.SideData {
+		if side.DoviProfile > 0 {
+			return "Dolby Vision", side.DoviProfile
+		}
+	}
+	switch s.ColorTransfer {
+	case "smpte2084":
+		return "PQ", 0
+	case "arib-std-b67":
+		return "HLG", 0
+	}
+	return "", 0
+}
+
+// MediaMetadata describes container tags and the primary playable streams.
+type MediaMetadata struct {
+	Title, Artist, Genre, Date, Description, SourceURL string
+	DurationSec                                        float64
+	Width, Height                                      int
+	VideoCodec, AudioCodec, HDRFormat                  string
+	HasArtwork                                         bool
+}
+
+var metadataLink = regexp.MustCompile(`(?i)https?://[^\s<>"'，。！？）】」》]+`)
+
+func metadataURL(text string) string {
+	for _, match := range metadataLink.FindAllString(text, -1) {
+		link := strings.TrimRight(match, ".,;:!?)]}")
+		if u, err := url.Parse(link); err == nil && u.Hostname() != "" && u.User == nil {
+			return link
+		}
+	}
+	return ""
+}
+
+func (c *Controller) ProbeMediaMetadata(ctx context.Context, filePath string) (*MediaMetadata, error) {
+	path, err := localPath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	p, err := c.probe(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	video, audio, artwork := p.tracks()
+	tags := p.Format.Tags
+	firstTag := func(keys ...string) string {
+		for _, key := range keys {
+			if value := strings.TrimSpace(tags.get(key)); value != "" {
+				return value
+			}
+		}
+		return ""
+	}
+	comment := firstTag("comment")
+	meta := &MediaMetadata{
+		Title: firstTag("title"), Artist: firstTag("artist", "album_artist", "author"),
+		Genre: firstTag("genre"), Date: firstTag("date"), Description: firstTag("description", "synopsis"),
+		DurationSec: p.duration(), HasArtwork: artwork != nil,
+	}
+	for _, text := range []string{firstTag("purl"), comment, tags.get("description"), tags.get("synopsis")} {
+		if meta.SourceURL = metadataURL(text); meta.SourceURL != "" {
+			break
+		}
+	}
+	if meta.Description == "" && comment != metadataURL(comment) {
+		meta.Description = comment
+	}
+	if video != nil {
+		meta.Width, meta.Height, meta.VideoCodec = video.Width, video.Height, video.Codec
+		meta.HDRFormat, _ = video.hdr()
+	}
+	if audio != nil {
+		meta.AudioCodec = audio.Codec
+	}
+	return meta, nil
+}
+
 func (c *Controller) ProbeVideoInfo(ctx context.Context, filePath string) (*model.VideoInfo, error) {
 	path, err := localPath(filePath)
 	if err != nil {
@@ -226,12 +330,7 @@ func (c *Controller) ProbeVideoInfo(ctx context.Context, filePath string) (*mode
 	}
 	info.FileSize, _ = strconv.ParseInt(p.Format.Size, 10, 64)
 	info.Bitrate, _ = strconv.ParseInt(p.Format.Bitrate, 10, 64)
-	duration := number(p.Format.Duration)
-	if duration <= 0 {
-		for _, track := range p.Streams {
-			duration = max(duration, number(track.Duration))
-		}
-	}
+	duration := p.duration()
 	if duration > 0 && duration < float64(math.MaxInt64)/float64(time.Second) {
 		info.Duration = time.Duration(duration * float64(time.Second))
 	}
@@ -252,20 +351,7 @@ func (c *Controller) ProbeVideoInfo(ctx context.Context, filePath string) (*mode
 	}
 	if video != nil {
 		info.Width, info.Height, info.VideoCodec = video.Width, video.Height, video.Codec
-		for _, side := range video.SideData {
-			if side.DoviProfile > 0 {
-				info.DoviProfile, info.HDRFormat = side.DoviProfile, "Dolby Vision"
-				break
-			}
-		}
-		if info.HDRFormat == "" {
-			switch video.ColorTransfer {
-			case "smpte2084":
-				info.HDRFormat = "PQ"
-			case "arib-std-b67":
-				info.HDRFormat = "HLG"
-			}
-		}
+		info.HDRFormat, info.DoviProfile = video.hdr()
 		info.FPS = rate(video.AverageFPS)
 		if info.FPS <= 0 {
 			info.FPS = rate(video.BaseFPS)
@@ -290,10 +376,12 @@ func (c *Controller) ReadArtwork(ctx context.Context, filePath string) ([]byte, 
 	if artwork == nil {
 		return nil, "", ErrNoArtwork
 	}
+	if artwork.Type == "attachment" {
+		return c.readAttachment(ctx, path, artwork.Index)
+	}
 	data, err := c.frame(ctx, path, artwork.Index, nil, "copy", nil)
-	if err == nil && len(data) > 0 {
-		if mime := http.DetectContentType(data); mime == "image/jpeg" || mime == "image/png" ||
-			mime == "image/gif" || mime == "image/webp" || mime == "image/bmp" {
+	if err == nil {
+		if mime := artworkMIME(data); mime != "" {
 			return data, mime, nil
 		}
 	}
@@ -305,6 +393,47 @@ func (c *Controller) ReadArtwork(ctx context.Context, filePath string) ([]byte, 
 		return nil, "", err
 	}
 	return data, "image/png", nil
+}
+
+func artworkMIME(data []byte) string {
+	switch mime := http.DetectContentType(data); mime {
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp":
+		return mime
+	}
+	return ""
+}
+
+func (c *Controller) readAttachment(ctx context.Context, path string, index int) ([]byte, string, error) {
+	dir, err := os.MkdirTemp("", "beeplayer-artwork-*")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(dir)
+	name := filepath.Join(dir, "artwork")
+	// The null output and zero duration let FFmpeg finish after dumping the
+	// attachment without decoding the media or reporting a missing output.
+	if _, err := runTool(ctx, c.FFmpeg, "ffmpeg", 1<<20, nil, "-v", "error", "-nostdin",
+		fmt.Sprintf("-dump_attachment:%d", index), name, "-i", path, "-map", "0", "-c", "copy", "-t", "0", "-f", "null", "-"); err != nil {
+		return nil, "", err
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, "", err
+	}
+	defer file.Close()
+	const limit = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) > limit {
+		return nil, "", errors.New("artwork attachment exceeds size limit")
+	}
+	mime := artworkMIME(data)
+	if mime == "" {
+		return nil, "", errors.New("unsupported artwork attachment format")
+	}
+	return data, mime, nil
 }
 
 // GenerateThumbnails decodes timeline previews in a single background pass.
@@ -494,19 +623,37 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 // preview frame suitable for library/recent cards, returning both the decoded
 // RGBA thumbnail and a single-frame ThumbnailBatch ready for ThumbnailCache.
 func (c *Controller) ExtractPoster(ctx context.Context, filePath string, width int, atSec float64) (model.Thumbnail, ThumbnailBatch, error) {
+	frame, err := c.posterFrame(ctx, filePath, width, atSec)
+	if err != nil {
+		return model.Thumbnail{}, ThumbnailBatch{}, err
+	}
+	thumb, err := frame.decode(ctx, width)
+	if err != nil {
+		return model.Thumbnail{}, ThumbnailBatch{}, fmt.Errorf("decode poster: %w", err)
+	}
+	return thumb, ThumbnailBatch{width: width, frames: []thumbnailFrame{frame}}, nil
+}
+
+// ExtractPosterJPEG returns the compressed frame without decoding it again.
+func (c *Controller) ExtractPosterJPEG(ctx context.Context, filePath string, width int, atSec float64) ([]byte, error) {
+	frame, err := c.posterFrame(ctx, filePath, width, atSec)
+	return frame.data, err
+}
+
+func (c *Controller) posterFrame(ctx context.Context, filePath string, width int, atSec float64) (thumbnailFrame, error) {
 	if width <= 0 || width > 16384 {
-		return model.Thumbnail{}, ThumbnailBatch{}, errors.New("poster width is out of range")
+		return thumbnailFrame{}, errors.New("poster width is out of range")
 	}
 	path, err := localPath(filePath)
 	if err != nil {
-		return model.Thumbnail{}, ThumbnailBatch{}, err
+		return thumbnailFrame{}, err
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return model.Thumbnail{}, ThumbnailBatch{}, err
+		return thumbnailFrame{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return model.Thumbnail{}, ThumbnailBatch{}, errors.New("poster extraction requires a regular media file")
+		return thumbnailFrame{}, errors.New("poster extraction requires a regular media file")
 	}
 	if math.IsNaN(atSec) || math.IsInf(atSec, 0) || atSec < 0 {
 		atSec = 0
@@ -518,17 +665,12 @@ func (c *Controller) ExtractPoster(ctx context.Context, filePath string, width i
 		data, err = c.extractPosterJPEG(ctx, path, width, 0)
 	}
 	if err != nil {
-		return model.Thumbnail{}, ThumbnailBatch{}, err
+		return thumbnailFrame{}, err
 	}
 	if len(data) == 0 {
-		return model.Thumbnail{}, ThumbnailBatch{}, ErrNoVideo
+		return thumbnailFrame{}, ErrNoVideo
 	}
-	frame := thumbnailFrame{timestamp: seekUsed, data: data}
-	thumb, err := frame.decode(ctx, width)
-	if err != nil {
-		return model.Thumbnail{}, ThumbnailBatch{}, fmt.Errorf("decode poster: %w", err)
-	}
-	return thumb, ThumbnailBatch{width: width, frames: []thumbnailFrame{frame}}, nil
+	return thumbnailFrame{timestamp: seekUsed, data: data}, nil
 }
 
 func (c *Controller) extractPosterJPEG(ctx context.Context, path string, width int, seekSec float64) ([]byte, error) {

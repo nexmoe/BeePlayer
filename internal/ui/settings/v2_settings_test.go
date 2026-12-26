@@ -691,12 +691,11 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// All 3 managed extensions + offline .zip import button must render cleanly.
+	// Both managed extensions + offline .zip import button must render cleanly.
 	for _, want := range []string{
 		"Managed Extensions",
 		"Install from .zip…",
 		"yt-dlp Resolver",
-		"Cloud Drives Proxy",
 		"HDR Analysis Scopes",
 	} {
 		if !tt.HasText(want) {

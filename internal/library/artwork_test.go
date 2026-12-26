@@ -2,13 +2,17 @@ package library
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +20,57 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
+
+type artworkRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f artworkRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestArtworkCacheAllowsOnlyTrustedBilibiliRedirects(t *testing.T) {
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: artworkRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(bytes.NewReader(picture.Bytes())), Request: r}
+		switch r.URL.Host {
+		case "i0.hdslb.com", "i2.hdslb.com":
+			if r.Referer() != bilibiliReferer || r.UserAgent() != bilibiliUserAgent {
+				t.Errorf("CDN request headers: %v", r.Header)
+			}
+			if r.URL.Host == "i0.hdslb.com" {
+				redirect := "https://i2.hdslb.com/cover.png"
+				if r.URL.Path == "/untrusted" {
+					redirect = "https://i2.hdslb.com.example.org/cover.png"
+				}
+				resp.StatusCode = http.StatusFound
+				resp.Header.Set("Location", redirect)
+				resp.Body = io.NopCloser(strings.NewReader(""))
+			}
+		case "i.ytimg.com":
+			if r.Referer() != "" {
+				t.Errorf("unexpected YouTube image referer: %q", r.Referer())
+			}
+		default:
+			t.Errorf("requested an unexpected host: %s", r.URL.Host)
+		}
+		return resp, nil
+	})}
+	cache, err := OpenArtworkCache(ArtworkOptions{Directory: t.TempDir(), Client: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"https://i0.hdslb.com/cover.png", "https://i.ytimg.com/cover.png"} {
+		if img, err := cache.Get(t.Context(), ref, ArtworkPreview); err != nil || !bytes.Equal(img, picture.Bytes()) {
+			t.Fatalf("could not load %s: %v", ref, err)
+		}
+	}
+	if _, err := cache.Get(t.Context(), "https://i0.hdslb.com/untrusted", ArtworkOriginal); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("unexpected cross-domain redirect result: %v", err)
+	}
+}
 
 func TestArtworkCacheFetchDedupPreviewAndLRU(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 800, 500))

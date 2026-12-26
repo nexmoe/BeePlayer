@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 var schema = []string{
 	`CREATE TABLE sources (
@@ -96,6 +96,27 @@ func migrateSchema(ctx context.Context, database *sqlite.DB) error {
 			if err := migrateLibraryIndex(tx); err != nil {
 				return err
 			}
+		}
+		if version < 3 {
+			for _, column := range []string{"creator", "platform", "source_url"} {
+				if _, err := tx.Execute("ALTER TABLE media_items ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+			}
+			// Version 2 already has triggers that refresh FTS when these
+			// derived fields change. Earlier versions populate FTS below.
+			if err := reindexMediaItems(tx); err != nil {
+				return err
+			}
+			if version < 2 {
+				if _, err := tx.Execute(`INSERT INTO media_fts(rowid,item_id,title,original_title,pinyin_full,pinyin_initials,year,file_stem,normalized,grams)
+					SELECT * FROM media_fts_rows`); err != nil {
+					return err
+				}
+				if err := createFTSTriggers(tx); err != nil {
+					return err
+				}
+			}
 			_, err := tx.Execute(`INSERT INTO schema_versions VALUES (?)`, schemaVersion)
 			return err
 		}
@@ -181,6 +202,10 @@ func migrateLibraryIndex(tx *sqlite.Tx) error {
 			return err
 		}
 	}
+	return migrateLegacySyncKeys(tx)
+}
+
+func reindexMediaItems(tx *sqlite.Tx) error {
 	rows, err := tx.Query("SELECT " + strings.Join(items.columns, ",") + " FROM media_items")
 	if err != nil {
 		return err
@@ -193,12 +218,5 @@ func migrateLibraryIndex(tx *sqlite.Tx) error {
 			return err
 		}
 	}
-	if err := migrateLegacySyncKeys(tx); err != nil {
-		return err
-	}
-	if _, err := tx.Execute(`INSERT INTO media_fts(rowid,item_id,title,original_title,pinyin_full,pinyin_initials,year,file_stem,normalized,grams)
-		SELECT * FROM media_fts_rows`); err != nil {
-		return err
-	}
-	return createFTSTriggers(tx)
+	return nil
 }

@@ -40,13 +40,9 @@ func SidebarContainer(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opt
 		}),
 	).Children(func() {
 		// Draggable top spacer clearing macOS traffic lights cleanly.
-		topGap := SidebarTopGap
-		if opts.Header != nil {
-			topGap = 10
-		}
 		ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
 			top := max(readTB().Bottom, float32(28))
-			return s.Of(s.Width(s.Fill), s.Height(top+topGap), s.NoShrink(true))
+			return s.Of(s.Width(s.Fill), s.Height(top+SidebarTopGap), s.NoShrink(true))
 		}))
 
 		if opts.Header != nil {
@@ -55,18 +51,22 @@ func SidebarContainer(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opt
 				s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
 					padX := SidebarOuterPadLeft(readTB())
-					return s.Padding(0, padX, 12, padX)
+					return s.Padding(0, padX, 18, padX)
 				}),
 			).Children(opts.Header)
 		}
 
 		if opts.Search != nil {
+			searchBottom := float32(12)
+			if opts.Header != nil {
+				searchBottom = 14
+			}
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
 					padX := SidebarOuterPadLeft(readTB())
-					return s.Padding(0, padX, 12, padX)
+					return s.Padding(0, padX, searchBottom, padX)
 				}),
 			).Children(opts.Search)
 		}
