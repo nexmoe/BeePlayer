@@ -20,6 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
@@ -92,6 +93,10 @@ type WelcomeWindow struct {
 	mu  sync.Mutex
 	win *mygo.Window
 
+	pluginMu         sync.RWMutex
+	pluginViewActive bool
+	pluginSubUnsubs  []func()
+
 	thumbMu    sync.Mutex
 	ff         *ffmpeg.Controller
 	thumbCache *ffmpeg.ThumbnailCache
@@ -122,6 +127,8 @@ type WelcomeWindow struct {
 	tmdbHintDismissed  *ui.Signal[bool]
 	dragOver           *ui.Signal[bool]
 	dataRev            *ui.Signal[uint64]
+	pluginRev          *ui.Signal[uint64]
+	pluginRouteStack   *ui.Signal[[]string]
 	statusBanner       *ui.Signal[string]
 
 	sourceModalOpen *ui.Signal[bool]
@@ -200,6 +207,8 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		tmdbHintDismissed:  ui.NewSignal(false),
 		dragOver:           ui.NewSignal(false),
 		dataRev:            ui.NewSignal(uint64(1)),
+		pluginRev:          ui.NewSignal(uint64(1)),
+		pluginRouteStack:   ui.NewSignalFunc([]string(nil), slices.Equal),
 		statusBanner:       ui.NewSignal(""),
 		sourceModalOpen:    ui.NewSignal(false),
 		sourceForm:         newSourceFormState(),
@@ -324,6 +333,10 @@ func (w *WelcomeWindow) SelectNav(navID string) {
 	if navID == "" {
 		navID = NavHome
 	}
+	if route, ok := ParsePluginNavID(navID); ok {
+		w.NavigatePluginRoute(route)
+		return
+	}
 	switch navID {
 	case NavMovies:
 		w.libraryCategory.Set(CategoryMovies)
@@ -338,6 +351,7 @@ func (w *WelcomeWindow) SelectNav(navID string) {
 		w.libraryCategory.Set(CategoryFavorites)
 		navID = NavAllMedia
 	}
+	w.pluginRouteStack.Set(nil)
 	w.detailID.Set("")
 	w.closeRematchDialog()
 	w.searchQuery.Set("")
@@ -403,6 +417,9 @@ func (w *WelcomeWindow) NavigateBack() bool {
 		w.PopDetail()
 		return true
 	}
+	if w.PopPluginRoute() {
+		return true
+	}
 	if srcID, ok := ParseSourceNavID(w.selectedNav.Peek()); ok {
 		cur := cleanBrowserPath(w.browserPath.Peek())
 		if cur != "" {
@@ -435,6 +452,9 @@ func (w *WelcomeWindow) Search(query string) SearchResults {
 
 	if w.deps.Sources != nil {
 		out.Files = w.deps.Sources.SearchFiles(q)
+	}
+	if fn := w.pluginSearchProvidersFn(); fn != nil {
+		out.PluginGroups = fn(q)
 	}
 	return out
 }
@@ -551,11 +571,13 @@ func (w *WelcomeWindow) View() func() {
 	return func() {
 		w.poster.bind()
 		w.reconcileSourceStatuses()
+		w.bindPluginSubscriptions()
 		viewCtx, viewCancel := context.WithCancel(context.Background())
 		ui.OnCleanup(func() {
 			viewCancel()
 			w.clearScanDoneTimers()
 			w.sourceForm.cancelMediaAuth()
+			w.unbindPluginSubscriptions()
 		})
 
 		if w.deps.History != nil {
@@ -589,22 +611,39 @@ func (w *WelcomeWindow) View() func() {
 
 		themePref := w.watchThemePref()
 		uiTheme := ui.NewMemo(func() *ui.Theme {
+			_ = w.pluginRev.Get()
 			osDark := true
 			if sysDark != nil {
 				osDark = sysDark.Get()
 			}
+			if tm := w.pluginThemes(); tm != nil {
+				return studioColorsToUITheme(tm.ResolveStudioColors(themePref.Get(), osDark))
+			}
 			return studio.ResolveTheme(themePref.Get(), osDark)
 		})
 		colors := func() studio.Colors {
+			_ = w.pluginRev.Get()
 			osDark := true
 			if sysDark != nil {
 				osDark = sysDark.Get()
+			}
+			if tm := w.pluginThemes(); tm != nil {
+				return tm.ResolveStudioColors(themePref.Get(), osDark)
 			}
 			return studio.ResolveColors(themePref.Get(), osDark)
 		}
 
 		ui.Effect(func() {
-			w.applyWindowTheme(themePref.Get())
+			_ = w.pluginRev.Get()
+			pref := themePref.Get()
+			w.applyWindowTheme(pref)
+			if pool := w.pluginSurfaces(); pool != nil {
+				osDark := true
+				if sysDark != nil {
+					osDark = sysDark.Get()
+				}
+				pool.SyncThemeAll(w.effectiveThemeSnapshot(pref, osDark, pluginui.SurfaceStyleStudio))
+			}
 		})
 
 		var searchInput *ui.TextInputElement
@@ -702,6 +741,10 @@ func (w *WelcomeWindow) View() func() {
 							return
 						}
 						nav := w.selectedNav.Get()
+						if route, ok := ParsePluginNavID(nav); ok {
+							w.renderPluginPageView(viewCtx, route, colors)
+							return
+						}
 						if srcID, ok := ParseSourceNavID(nav); ok {
 							w.renderSourceBrowserView(viewCtx, srcID, colors)
 							return
@@ -753,52 +796,19 @@ func (w *WelcomeWindow) watchThemePref() *ui.Signal[config.Theme] {
 }
 
 func (w *WelcomeWindow) renderSidebarBody(colors func() studio.Colors) {
-	// 1. Top ungrouped entries: Home, Recents & unified Library
-	w.renderNavItem(NavHome, i18n.T("welcome.nav.home"), nil, colors)
-	w.renderNavItem(NavRecents, i18n.T("welcome.nav.recents"), nil, colors)
-	w.renderNavItem(NavAllMedia, i18n.T("welcome.group.library"), nil, colors)
-
-	// 2. Group: Sources (+ add-source button in group header)
-	studio.SidebarGroupHeader(i18n.T("welcome.group.sources"), false, colors, func() {
-		ui.ButtonBase().
-			Label(i18n.T("welcome.sources.addBtn")).
-			Tooltip(i18n.T("welcome.sources.addBtn")).
-			OnClick(func() { w.openAddSourceModal() }).
-			Style(
-				s.Width(20),
-				s.Height(20),
-				s.Radius(6),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Cursor(s.CursorPointer),
-				ui.Animate(studio.RowTransition),
-				s.Dynamic(func() s.Attr {
-					sc := colors()
-					return s.Of(
-						s.TextColor(sc.TextMuted),
-						s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
-					)
-				}),
-			).Children(func() {
-			welcomeLineIcon("plus", 13, 1.8, studio.SubtleIconColor)
-		})
-	})
-
-	ui.Dynamic(func() {
-		_ = w.dataRev.Get()
-		srcs := w.sources()
-		if len(srcs) == 0 {
+	renderSourcesSection := func() {
+		// 2. Group: Sources (+ add-source button in group header)
+		studio.SidebarGroupHeader(i18n.T("welcome.group.sources"), false, colors, func() {
 			ui.ButtonBase().
-				Label(i18n.T("welcome.sources.emptyAdd")).
+				Label(i18n.T("welcome.sources.addBtn")).
+				Tooltip(i18n.T("welcome.sources.addBtn")).
 				OnClick(func() { w.openAddSourceModal() }).
 				Style(
-					s.Width(s.Fill),
-					s.Height(31),
-					s.Padding(0, studio.SidebarInnerPadX),
-					s.Radius(10),
+					s.Width(20),
+					s.Height(20),
+					s.Radius(6),
 					s.Align(s.Center),
-					s.Justify(s.Start),
-					s.Gap(studio.SidebarIconGap),
+					s.Justify(s.Center),
 					s.Cursor(s.CursorPointer),
 					ui.Animate(studio.RowTransition),
 					s.Dynamic(func() s.Attr {
@@ -809,136 +819,293 @@ func (w *WelcomeWindow) renderSidebarBody(colors func() studio.Colors) {
 						)
 					}),
 				).Children(func() {
-				ui.Box().
-					Role(ui.RoleNone).
-					Label("Sidebar Icon empty-sources").
-					Style(
-						s.Width(studio.SidebarIconBoxSize),
-						s.Height(studio.SidebarIconBoxSize),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.NoShrink(true),
-					).Children(func() {
-					welcomeLineIcon("plus", 14, 1.75, studio.SubtleIconColor)
-				})
-				ui.Text(i18n.T("welcome.sources.emptyAdd")).
-					Role(ui.RoleNone).
-					Label("Sidebar Label empty-sources").
-					Style(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.FontSize(12.5),
-						s.SingleLine(true),
-						s.Ellipsis("…"),
-						s.TextAlign(s.Start),
-					)
+				welcomeLineIcon("plus", 13, 1.8, studio.SubtleIconColor)
 			})
-			return
-		}
-		for _, src := range srcs {
-			item := src
-			navID := SourceNavID(item.ID)
-			studio.SidebarNavRow(studio.NavRowOptions{
-				ID:       navID,
-				Label:    item.Name,
-				Title:    item.Name,
-				Tooltip:  sourceRowTooltip(item),
-				Selected: func() bool { return w.detailID.Get() == "" && w.selectedNav.Get() == navID },
-				OnClick:  func() { w.OpenSource(item.ID) },
-				RenderIcon: func(hovered func() bool) ui.Element {
-					return sourceLayeredIcon(item.Kind, studio.SidebarIconBoxSize, hovered)
-				},
-				Trailing: func() {
-					if item.Status == SourceScanning {
-						prog := effectiveScanProgress(item)
-						badgeText := formatSidebarScanBadgeText(prog)
-						ui.Row().
-							Role(ui.RoleNone).
-							Label("Source Scanning Badge " + item.ID).
-							Style(
-								s.Height(18),
-								s.Padding(0, 6),
-								s.Radius(9),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Gap(4),
-								s.NoShrink(true),
-								s.Dynamic(func() s.Attr {
-									sc := colors()
-									return s.Of(
-										s.Background(sc.Brand.Alpha(0.14)),
-										s.TextColor(sc.Brand),
-									)
-								}),
-							).Children(func() {
-							renderPulsingDot(5, func() s.Color { return colors().Brand })
-							ui.Text(badgeText).Style(
-								s.FontSize(10.5),
-								s.FontWeight(s.Medium),
-								s.FontFeatures("tnum"),
-								s.SingleLine(true),
-							)
-						})
-						return
-					}
-					dotColor := func() s.Color {
-						sc := colors()
-						switch item.Status {
-						case SourceOffline:
-							return sc.TextMuted
-						case SourceError:
-							return sc.Danger
-						default:
-							return sc.Positive
-						}
-					}
-					dot := ui.Box().
-						Role(ui.RoleNone).
-						Label("Source Status " + item.ID).
-						Style(
-							s.Width(6),
-							s.Height(6),
-							s.Radius(3),
-							s.NoShrink(true),
-							s.Dynamic(func() s.Attr {
-								return s.Background(dotColor())
-							}),
-						)
-					if item.Status == SourceError {
-						errTip := strings.TrimSpace(item.LastError)
-						if errTip == "" {
-							errTip = i18n.T("welcome.sources.statusError")
-						}
-						dot.Tooltip(errTip)
-					}
-				},
-			}, colors)
-		}
-	})
+		})
 
-	// 4. Group: Activity -> Downloads (with active count badge when > 0)
-	studio.SidebarGroupHeader(i18n.T("welcome.group.activity"), false, colors, nil)
-	w.renderNavItem(NavDownloads, i18n.T("welcome.nav.downloads"), func() {
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
-			if w.deps.Downloads == nil {
+			srcs := w.sources()
+			if len(srcs) == 0 {
+				ui.ButtonBase().
+					Label(i18n.T("welcome.sources.emptyAdd")).
+					OnClick(func() { w.openAddSourceModal() }).
+					Style(
+						s.Width(s.Fill),
+						s.Height(31),
+						s.Padding(0, studio.SidebarInnerPadX),
+						s.Radius(10),
+						s.Align(s.Center),
+						s.Justify(s.Start),
+						s.Gap(studio.SidebarIconGap),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(studio.RowTransition),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							return s.Of(
+								s.TextColor(sc.TextMuted),
+								s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
+							)
+						}),
+					).Children(func() {
+					ui.Box().
+						Role(ui.RoleNone).
+						Label("Sidebar Icon empty-sources").
+						Style(
+							s.Width(studio.SidebarIconBoxSize),
+							s.Height(studio.SidebarIconBoxSize),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.NoShrink(true),
+						).Children(func() {
+						welcomeLineIcon("plus", 14, 1.75, studio.SubtleIconColor)
+					})
+					ui.Text(i18n.T("welcome.sources.emptyAdd")).
+						Role(ui.RoleNone).
+						Label("Sidebar Label empty-sources").
+						Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.FontSize(12.5),
+							s.SingleLine(true),
+							s.Ellipsis("…"),
+							s.TextAlign(s.Start),
+						)
+				})
 				return
 			}
-			active := w.deps.Downloads.ActiveCount()
-			if active <= 0 {
-				return
+			for _, src := range srcs {
+				item := src
+				navID := SourceNavID(item.ID)
+				studio.SidebarNavRow(studio.NavRowOptions{
+					ID:       navID,
+					Label:    item.Name,
+					Title:    item.Name,
+					Tooltip:  sourceRowTooltip(item),
+					Selected: func() bool { return w.detailID.Get() == "" && w.selectedNav.Get() == navID },
+					OnClick:  func() { w.OpenSource(item.ID) },
+					RenderIcon: func(hovered func() bool) ui.Element {
+						return sourceLayeredIcon(item.Kind, studio.SidebarIconBoxSize, hovered)
+					},
+					Trailing: func() {
+						if item.Status == SourceScanning {
+							prog := effectiveScanProgress(item)
+							badgeText := formatSidebarScanBadgeText(prog)
+							ui.Row().
+								Role(ui.RoleNone).
+								Label("Source Scanning Badge " + item.ID).
+								Style(
+									s.Height(18),
+									s.Padding(0, 6),
+									s.Radius(9),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Gap(4),
+									s.NoShrink(true),
+									s.Dynamic(func() s.Attr {
+										sc := colors()
+										return s.Of(
+											s.Background(sc.Brand.Alpha(0.14)),
+											s.TextColor(sc.Brand),
+										)
+									}),
+								).Children(func() {
+								renderPulsingDot(5, func() s.Color { return colors().Brand })
+								ui.Text(badgeText).Style(
+									s.FontSize(10.5),
+									s.FontWeight(s.Medium),
+									s.FontFeatures("tnum"),
+									s.SingleLine(true),
+								)
+							})
+							return
+						}
+						dotColor := func() s.Color {
+							sc := colors()
+							switch item.Status {
+							case SourceOffline:
+								return sc.TextMuted
+							case SourceError:
+								return sc.Danger
+							default:
+								return sc.Positive
+							}
+						}
+						dot := ui.Box().
+							Role(ui.RoleNone).
+							Label("Source Status " + item.ID).
+							Style(
+								s.Width(6),
+								s.Height(6),
+								s.Radius(3),
+								s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									return s.Background(dotColor())
+								}),
+							)
+						if item.Status == SourceError {
+							errTip := strings.TrimSpace(item.LastError)
+							if errTip == "" {
+								errTip = i18n.T("welcome.sources.statusError")
+							}
+							dot.Tooltip(errTip)
+						}
+					},
+				}, colors)
 			}
-			ui.Badge(fmt.Sprintf("%d", active)).
-				Label("Active Downloads Badge").
-				Style(
-					studio.BadgeStyle(colors, "brand"),
-					s.Height(18),
-					s.Padding(0, 6),
-					s.FontSize(10.5),
-					s.NoShrink(true),
-				)
 		})
-	}, colors)
+	}
+
+	renderDownloadsNav := func(augments []pluginui.SlotMutation) {
+		w.renderNavItem(NavDownloads, i18n.T("welcome.nav.downloads"), func() {
+			ui.Dynamic(func() {
+				_ = w.dataRev.Get()
+				if w.deps.Downloads != nil {
+					if active := w.deps.Downloads.ActiveCount(); active > 0 {
+						ui.Badge(fmt.Sprintf("%d", active)).
+							Label("Active Downloads Badge").
+							Style(
+								studio.BadgeStyle(colors, "brand"),
+								s.Height(18),
+								s.Padding(0, 6),
+								s.FontSize(10.5),
+								s.NoShrink(true),
+							)
+					}
+				}
+			})
+			renderPluginAugmentBadges(NavDownloads, augments, colors)
+		}, colors)
+	}
+
+	ui.Dynamic(func() {
+		_ = w.pluginRev.Get()
+		slots := w.pluginSlots()
+		if slots == nil {
+			// 1. Top ungrouped entries: Home, Recents & unified Library
+			w.renderNavItem(NavHome, i18n.T("welcome.nav.home"), nil, colors)
+			w.renderNavItem(NavRecents, i18n.T("welcome.nav.recents"), nil, colors)
+			w.renderNavItem(NavAllMedia, i18n.T("welcome.group.library"), nil, colors)
+			renderSourcesSection()
+			// 4. Group: Activity -> Downloads (with active count badge when > 0)
+			studio.SidebarGroupHeader(i18n.T("welcome.group.activity"), false, colors, nil)
+			renderDownloadsNav(nil)
+			return
+		}
+
+		evalCtx := w.slotEvalCtx()
+		navRes := slots.ResolveSlot(pluginui.SlotWelcomeSidebarNav, []pluginui.BuiltinItem{
+			{ID: NavHome, AnchorID: pluginui.AnchorWelcomeSidebarHome, Label: i18n.T("welcome.nav.home")},
+			{ID: NavRecents, AnchorID: "builtin:welcome.sidebar.recents", Label: i18n.T("welcome.nav.recents")},
+			{ID: NavAllMedia, AnchorID: pluginui.AnchorWelcomeSidebarLibrary, Label: i18n.T("welcome.group.library")},
+			{ID: NavDownloads, AnchorID: pluginui.AnchorWelcomeSidebarDownloads, Label: i18n.T("welcome.nav.downloads")},
+		}, evalCtx)
+
+		var (
+			downloadsItem *pluginui.ResolvedItem
+			groupOrder    []string
+			groupedItems  = make(map[string][]pluginui.ResolvedItem)
+		)
+
+		// 1. Top ungrouped items (built-ins except Downloads, plus ungrouped plugin items)
+		for _, it := range navRes.Items {
+			if it.IsBuiltin() {
+				if it.ID == NavDownloads {
+					cp := it
+					downloadsItem = &cp
+					continue
+				}
+				var trailing func()
+				if len(it.Augments) > 0 {
+					augs := append([]pluginui.SlotMutation(nil), it.Augments...)
+					id := it.ID
+					trailing = func() { renderPluginAugmentBadges(id, augs, colors) }
+				}
+				w.renderNavItem(it.ID, it.Builtin.Label, trailing, colors)
+				continue
+			}
+			if it.Mutation == nil {
+				continue
+			}
+			grp := firstNonEmptyStr(it.Group, it.Mutation.Surface.Group)
+			if grp == "" {
+				w.renderPluginSidebarNavItem(it, colors)
+				continue
+			}
+			if _, exists := groupedItems[grp]; !exists {
+				groupOrder = append(groupOrder, grp)
+			}
+			groupedItems[grp] = append(groupedItems[grp], it)
+		}
+
+		// 2. Sidebar groups (Sources, Activity, and plugin-contributed groups)
+		groupRes := slots.ResolveSlot(pluginui.SlotWelcomeSidebarGroups, []pluginui.BuiltinItem{
+			{ID: "sources", AnchorID: pluginui.AnchorWelcomeSidebarSources, Label: i18n.T("welcome.group.sources")},
+			{ID: "activity", AnchorID: "builtin:welcome.sidebar.activity", Label: i18n.T("welcome.group.activity")},
+		}, evalCtx)
+
+		renderedGroups := make(map[string]bool)
+		takeGroupItems := func(keys ...string) []pluginui.ResolvedItem {
+			var matched []pluginui.ResolvedItem
+			for _, k := range keys {
+				if k == "" || renderedGroups[k] {
+					continue
+				}
+				if list, ok := groupedItems[k]; ok {
+					matched = append(matched, list...)
+					renderedGroups[k] = true
+				}
+			}
+			return matched
+		}
+
+		for _, gIt := range groupRes.Items {
+			if gIt.IsBuiltin() {
+				switch gIt.ID {
+				case "sources":
+					renderSourcesSection()
+				case "activity":
+					actItems := takeGroupItems("activity", "Activity", gIt.Builtin.Label)
+					if downloadsItem != nil || len(actItems) > 0 {
+						studio.SidebarGroupHeader(i18n.T("welcome.group.activity"), false, colors, nil)
+						if downloadsItem != nil {
+							renderDownloadsNav(downloadsItem.Augments)
+						}
+						for _, navIt := range actItems {
+							w.renderPluginSidebarNavItem(navIt, colors)
+						}
+					}
+				}
+				continue
+			}
+			if gIt.Mutation == nil {
+				continue
+			}
+			m := *gIt.Mutation
+			groupKey := firstNonEmptyStr(m.Surface.Group, gIt.Group, m.ID, m.Surface.Title)
+			groupTitle := firstNonEmptyStr(m.Surface.Title, groupKey)
+			items := takeGroupItems(groupKey, groupTitle, m.ID)
+			studio.SidebarGroupHeader(groupTitle, false, colors, nil)
+			for _, navIt := range items {
+				w.renderPluginSidebarNavItem(navIt, colors)
+			}
+		}
+
+		// Render any remaining grouped nav items whose group wasn't registered in SlotWelcomeSidebarGroups.
+		for _, grpKey := range groupOrder {
+			if renderedGroups[grpKey] {
+				continue
+			}
+			items := groupedItems[grpKey]
+			if len(items) == 0 {
+				continue
+			}
+			studio.SidebarGroupHeader(grpKey, false, colors, nil)
+			for _, navIt := range items {
+				w.renderPluginSidebarNavItem(navIt, colors)
+			}
+		}
+	})
 }
 
 func (w *WelcomeWindow) renderNavItem(navID, title string, trailing func(), colors func() studio.Colors) {
@@ -1030,6 +1197,9 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 				if w.detailID.Get() != "" {
 					return true
 				}
+				if len(w.pluginRouteStack.Get()) > 1 {
+					return true
+				}
 				if _, ok := ParseSourceNavID(w.selectedNav.Get()); ok && cleanBrowserPath(w.browserPath.Get()) != "" {
 					return true
 				}
@@ -1065,6 +1235,7 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 		},
 		Title: func() string {
 			_ = w.dataRev.Get()
+			_ = w.pluginRev.Get()
 			if q := strings.TrimSpace(w.searchQuery.Get()); q != "" {
 				return i18n.Tf("welcome.search.resultsFor", map[string]any{"query": q})
 			}
@@ -1077,6 +1248,9 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 				return i18n.T("welcome.detail.title")
 			}
 			nav := w.selectedNav.Get()
+			if route, ok := ParsePluginNavID(nav); ok {
+				return w.resolvePluginRouteTitle(route)
+			}
 			if srcID, ok := ParseSourceNavID(nav); ok {
 				for _, src := range w.sources() {
 					if src.ID == srcID {
@@ -1098,6 +1272,7 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 		},
 		Trailing: func() {
 			ui.Dynamic(func() {
+				_ = w.pluginRev.Get()
 				if strings.TrimSpace(w.searchQuery.Get()) != "" {
 					return
 				}
@@ -1105,6 +1280,11 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 					return
 				}
 				nav := w.selectedNav.Get()
+				if _, ok := ParsePluginNavID(nav); ok {
+					w.renderPluginHeaderActions(colors)
+					return
+				}
+				w.renderPluginHeaderActions(colors)
 				if srcID, ok := ParseSourceNavID(nav); ok {
 					_ = w.dataRev.Get()
 					src, hasSrc := w.findSource(srcID)
@@ -1259,6 +1439,7 @@ func (w *WelcomeWindow) renderSearchResultsView(viewCtx context.Context, query s
 	).Children(func() {
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
+			_ = w.pluginRev.Get()
 			res := w.Search(query)
 			if res.Total() == 0 {
 				studio.StudioCard("Welcome Search Empty Card", colors, s.Of(s.Padding(40, 20), s.Align(s.Center), s.Gap(8)), func() {
@@ -1427,6 +1608,96 @@ func (w *WelcomeWindow) renderSearchResultsView(viewCtx context.Context, query s
 										s.NoShrink(true),
 										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
 									)
+								}
+							})
+						}
+					})
+				})
+			}
+
+			// Group 4+: Plugin Instant Search Providers
+			for _, pGrp := range res.PluginGroups {
+				grp := pGrp
+				if len(grp.Items) == 0 {
+					continue
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					groupTitle := firstNonEmptyStr(grp.Title, grp.PluginID, welcomeText("Plugin Results", "插件结果"))
+					w.sectionHeader(groupTitle, len(grp.Items), "", nil, colors)
+					studio.StudioCard("Search Plugin Card "+groupTitle, colors, s.Attr{}, func() {
+						for i, item := range grp.Items {
+							if i > 0 {
+								w.cardDivider(colors)
+							}
+							it := item
+							ui.ButtonBase().
+								Label(it.Title).
+								OnClick(func() {
+									if it.OnClick != nil {
+										it.OnClick()
+									}
+									if it.MediaID != "" {
+										w.OpenDetail(it.MediaID)
+										return
+									}
+									if it.PlayURL != "" {
+										w.playURL(it.PlayURL)
+										return
+									}
+									if it.Route != "" {
+										w.NavigatePluginRoute(it.Route)
+										return
+									}
+									if it.Action != "" {
+										w.emitPluginAction(grp.PluginID, pluginui.SlotWelcomeSearchProviders, it.Action, it.Payload)
+									}
+								}).
+								Style(
+									s.Width(s.Fill),
+									s.Padding(10, studio.CardPadX),
+									s.Align(s.Center),
+									s.Justify(s.Start),
+									s.Gap(studio.CardIconGap),
+									s.Cursor(s.CursorPointer),
+									ui.Animate(studio.RowTransition),
+									s.Dynamic(func() s.Attr {
+										return s.Hover(s.Background(colors().HoverBg))
+									}),
+								).Children(func() {
+								iconName := firstNonEmptyStr(it.Icon, "sparkles")
+								ui.Box().Style(
+									s.Width(studio.CardIconBoxSize),
+									s.Height(studio.CardIconBoxSize),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.NoShrink(true),
+								).Children(func() {
+									welcomeLineIcon(iconName, 16, 1.65, studio.MutedIconColor)
+								})
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+									ui.Text(it.Title).
+										Role(ui.RoleNone).
+										Label("Search Plugin Title " + it.Title).
+										Style(
+											s.FontSize(13),
+											s.FontWeight(s.Medium),
+											s.SingleLine(true),
+											s.Ellipsis("…"),
+											s.TextAlign(s.Start),
+											s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+										)
+									if it.Subtitle != "" {
+										ui.Text(it.Subtitle).Style(
+											s.FontSize(11.5),
+											s.SingleLine(true),
+											s.Ellipsis("…"),
+											s.TextAlign(s.Start),
+											s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+										)
+									}
+								})
+								if it.Badge != "" {
+									ui.Badge(it.Badge).Style(studio.BadgeStyle(colors, "brand"), s.Height(18), s.FontSize(10), s.NoShrink(true))
 								}
 							})
 						}

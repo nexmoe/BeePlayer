@@ -36,6 +36,7 @@ func TestRecentPlayback(t *testing.T) {
 		openApp := func() *Application {
 			a, err := NewApplication(dir)
 			checkPluginE2E(t, err)
+			a.Secrets = config.NewMemorySecretsStore()
 			t.Cleanup(func() { checkPluginE2E(t, a.Shutdown()) })
 			a.Players.Deps.NewMPV = func() *mpv.Controller { return mpv.NewNativeController(lib) }
 			a.Players.Deps.Hardware = nil

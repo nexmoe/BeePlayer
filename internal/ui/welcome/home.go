@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -93,6 +94,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 		w.renderTMDBSetupHintSlot("Home TMDB Setup Hint", nil, colors)
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
+			_ = w.pluginRev.Get()
 			hasSources := w.hasConfiguredSources()
 			continueItems := w.mergedContinueItems()
 
@@ -103,9 +105,12 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				series = w.deps.Library.ListMedia(MediaSeries, false)
 				videos = w.deps.Library.ListMedia(MediaVideo, false)
 			}
+			srcs := w.sources()
 
-			// Section 1: Continue Watching (16:9 horizontal wide cards)
-			if len(continueItems) > 0 {
+			renderContinueSection := func() {
+				if len(continueItems) == 0 {
+					return
+				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					w.sectionHeader(
 						i18n.T("welcome.home.continueWatching"),
@@ -128,13 +133,16 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				})
 			}
 
-			// Section 2: Adaptive Quick Open Card (shown ONLY in pure-local mode when 0 sources configured)
-			if !hasSources && !w.quickOpenDismissed.Get() {
-				w.renderQuickOpenCard(colors)
+			renderQuickOpenSection := func() {
+				if !hasSources && !w.quickOpenDismissed.Get() {
+					w.renderQuickOpenCard(colors)
+				}
 			}
 
-			// Section 3: Recently Added (uniform aspect ratio: 16:9 when video-only, 2:3 for movies/series)
-			if len(recentlyAdded) > 0 {
+			renderRecentlyAddedSection := func() {
+				if len(recentlyAdded) == 0 {
+					return
+				}
 				var recentPosters, recentVideos []MediaCard
 				for _, card := range recentlyAdded {
 					if card.Kind == MediaVideo {
@@ -148,49 +156,52 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				if videoOnlyRecent {
 					shownRecent = recentVideos
 				}
-				if len(shownRecent) > 0 {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-						w.sectionHeader(
-							i18n.T("welcome.home.recentlyAdded"),
-							len(shownRecent),
-							i18n.T("welcome.action.viewAll"),
-							func() {
-								if videoOnlyRecent {
-									w.libraryCategory.Set(CategoryVideos)
-								} else {
-									w.libraryCategory.Set(CategoryAll)
-								}
-								w.SelectNav(NavAllMedia)
-							},
-							colors,
-						)
-						stepPx := float32(456)
-						arrowTop := float32(86)
-						if videoOnlyRecent {
-							stepPx = 500
-							arrowTop = 50
-						}
-						w.renderHorizontalShelf(horizontalShelfOpts{
-							key:      "home:recently-added",
-							label:    "Recently Added Row",
-							gap:      14,
-							stepPx:   stepPx,
-							arrowTop: arrowTop,
-						}, colors, func() {
-							for _, card := range shownRecent {
-								if videoOnlyRecent {
-									w.videoRowItem(viewCtx, card, colors)
-								} else {
-									w.posterRowItem(viewCtx, card, colors)
-								}
-							}
-						})
-					})
+				if len(shownRecent) == 0 {
+					return
 				}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					w.sectionHeader(
+						i18n.T("welcome.home.recentlyAdded"),
+						len(shownRecent),
+						i18n.T("welcome.action.viewAll"),
+						func() {
+							if videoOnlyRecent {
+								w.libraryCategory.Set(CategoryVideos)
+							} else {
+								w.libraryCategory.Set(CategoryAll)
+							}
+							w.SelectNav(NavAllMedia)
+						},
+						colors,
+					)
+					stepPx := float32(456)
+					arrowTop := float32(86)
+					if videoOnlyRecent {
+						stepPx = 500
+						arrowTop = 50
+					}
+					w.renderHorizontalShelf(horizontalShelfOpts{
+						key:      "home:recently-added",
+						label:    "Recently Added Row",
+						gap:      14,
+						stepPx:   stepPx,
+						arrowTop: arrowTop,
+					}, colors, func() {
+						for _, card := range shownRecent {
+							if videoOnlyRecent {
+								w.videoRowItem(viewCtx, card, colors)
+							} else {
+								w.posterRowItem(viewCtx, card, colors)
+							}
+						}
+					})
+				})
 			}
 
-			// Section 5a: Movies Featured
-			if len(movies) > 0 {
+			renderMoviesSection := func() {
+				if len(movies) == 0 {
+					return
+				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					w.sectionHeader(
 						i18n.T("welcome.home.moviesFeatured"),
@@ -213,8 +224,10 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				})
 			}
 
-			// Section 5b: TV Shows Featured
-			if len(series) > 0 {
+			renderSeriesSection := func() {
+				if len(series) == 0 {
+					return
+				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					w.sectionHeader(
 						i18n.T("welcome.home.seriesFeatured"),
@@ -237,8 +250,10 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				})
 			}
 
-			// Section 5c: Web Videos Featured (16:9 horizontal strip)
-			if len(videos) > 0 {
+			renderVideosSection := func() {
+				if len(videos) == 0 {
+					return
+				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					w.sectionHeader(
 						i18n.T("welcome.home.videos"),
@@ -261,9 +276,10 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				})
 			}
 
-			// Section 5c: Sources Quick Overview (shown when >= 1 source exists)
-			srcs := w.sources()
-			if len(srcs) > 0 {
+			renderSourcesOverviewSection := func() {
+				if len(srcs) == 0 {
+					return
+				}
 				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 					w.sectionHeader(
 						i18n.T("welcome.home.sourcesOverview"),
@@ -420,6 +436,87 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						}
 					})
 				})
+			}
+
+			renderBuiltinSection := func(anchorID string) {
+				switch anchorID {
+				case pluginui.AnchorWelcomeHomeContinueWatching:
+					renderContinueSection()
+				case "builtin:welcome.home.quickOpen":
+					renderQuickOpenSection()
+				case "builtin:welcome.home.recents", pluginui.AnchorWelcomeHomeRecentlyPlayed:
+					// Reserved anchor for plugin placement relative to recents.
+				case pluginui.AnchorWelcomeHomeRecentlyAdded:
+					renderRecentlyAddedSection()
+				case "builtin:welcome.home.movies":
+					renderMoviesSection()
+				case "builtin:welcome.home.series":
+					renderSeriesSection()
+				case "builtin:welcome.home.videos":
+					renderVideosSection()
+				case "builtin:welcome.home.sources":
+					renderSourcesOverviewSection()
+				}
+			}
+
+			renderAllBuiltinSections := func() {
+				renderContinueSection()
+				renderQuickOpenSection()
+				renderRecentlyAddedSection()
+				renderMoviesSection()
+				renderSeriesSection()
+				renderVideosSection()
+				renderSourcesOverviewSection()
+			}
+
+			slots := w.pluginSlots()
+			if slots == nil {
+				renderAllBuiltinSections()
+				return
+			}
+
+			resolved := slots.ResolveSlot(pluginui.SlotWelcomeHomeSections, []pluginui.BuiltinItem{
+				{ID: "continueWatching", AnchorID: pluginui.AnchorWelcomeHomeContinueWatching},
+				{ID: "quickOpen", AnchorID: "builtin:welcome.home.quickOpen"},
+				{ID: "recents", AnchorID: "builtin:welcome.home.recents"},
+				{ID: "recentlyPlayed", AnchorID: pluginui.AnchorWelcomeHomeRecentlyPlayed},
+				{ID: "recentlyAdded", AnchorID: pluginui.AnchorWelcomeHomeRecentlyAdded},
+				{ID: "movies", AnchorID: "builtin:welcome.home.movies"},
+				{ID: "series", AnchorID: "builtin:welcome.home.series"},
+				{ID: "videos", AnchorID: "builtin:welcome.home.videos"},
+				{ID: "sources", AnchorID: "builtin:welcome.home.sources"},
+			}, w.slotEvalCtx())
+
+			if resolved.ReplacedBy != nil {
+				rep := *resolved.ReplacedBy
+				if rep.Surface.Mode == pluginui.SurfaceModeWebView {
+					surfID := firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID, "welcome.home")
+					if host := w.resolveWebViewHost(rep.PluginID, surfID, rep.Surface.Entry); host != nil {
+						studio.StudioCard("Plugin Home WebView Card", colors, s.Of(s.Padding(12), s.Align(s.Stretch)), func() {
+							w.renderWelcomeWebView(host, "Plugin Home WebView", 0, colors)
+						})
+						return
+					}
+					renderAllBuiltinSections()
+					return
+				}
+				surf, ok := w.resolveSDUISurface(rep.PluginID, firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID))
+				if !ok {
+					renderAllBuiltinSections()
+					return
+				}
+				w.renderSDUIWithFallback(surf, w.sduiRenderContext(colors, rep.PluginID, surf.SurfaceID, nil), renderAllBuiltinSections)
+				return
+			}
+
+			for _, it := range resolved.Items {
+				if it.IsBuiltin() {
+					renderBuiltinSection(it.AnchorID)
+					continue
+				}
+				if it.Mutation != nil {
+					w.renderPluginHomeSection(*it.Mutation, colors)
+				}
 			}
 		})
 	})
@@ -921,10 +1018,52 @@ func renderDownloadingMicroBadge(label, text string, extra ...s.Attr) {
 		})
 }
 
+func (w *WelcomeWindow) renderPluginHomeSection(m pluginui.SlotMutation, colors func() studio.Colors) {
+	ui.Column().
+		Label("Plugin Home Section " + m.ID).
+		Style(s.Width(s.Fill), s.Gap(10)).
+		Children(func() {
+			if m.Surface.Title != "" {
+				var onAction func()
+				actionLabel := ""
+				if m.Surface.Route != "" {
+					actionLabel = i18n.T("welcome.action.viewAll")
+					route := m.Surface.Route
+					onAction = func() { w.NavigatePluginRoute(route) }
+				}
+				w.sectionHeader(m.Surface.Title, 0, actionLabel, onAction, colors)
+			}
+			if m.Surface.Mode == pluginui.SurfaceModeWebView {
+				surfID := firstNonEmptyStr(m.Surface.SurfaceID, m.ID)
+				if host := w.resolveWebViewHost(m.PluginID, surfID, m.Surface.Entry); host != nil {
+					studio.StudioCard("Plugin Home WebView "+m.ID, colors, s.Of(s.Padding(12), s.Align(s.Stretch)), func() {
+						w.renderWelcomeWebView(host, "Plugin Home WebView "+m.ID, 240, colors)
+					})
+					return
+				}
+			}
+			if surf, ok := w.resolveSDUISurface(m.PluginID, firstNonEmptyStr(m.Surface.SurfaceID, m.ID)); ok {
+				pluginui.RenderSDUI(surf, w.sduiRenderContext(colors, m.PluginID, surf.SurfaceID, nil))
+			}
+		})
+}
+
 func (w *WelcomeWindow) posterRowItem(viewCtx context.Context, card MediaCard, colors func() studio.Colors) {
 	ui.Box().Style(s.Width(138), s.NoShrink(true)).Children(func() {
 		w.posterCard(viewCtx, card, colors)
 	})
+}
+
+func (w *WelcomeWindow) cardEvalCtx(card MediaCard) map[string]any {
+	ctx := w.slotEvalCtx()
+	ctx["mediaId"] = card.ID
+	ctx["mediaKind"] = string(card.Kind)
+	ctx["title"] = card.Title
+	ctx["year"] = card.Year
+	ctx["sourceId"] = card.SourceID
+	ctx["favorite"] = card.Favorite
+	ctx["isOffline"] = card.IsOffline
+	return ctx
 }
 
 func (w *WelcomeWindow) posterCard(viewCtx context.Context, card MediaCard, colors func() studio.Colors) {
@@ -943,7 +1082,7 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, card MediaCard, colo
 		})
 	}
 
-	ui.ButtonBase().
+	btn := ui.ButtonBase().
 		Label(card.Title).
 		OnHover(hovered.Set).
 		OnClick(func() { w.OpenDetail(card.ID) }).
@@ -955,7 +1094,47 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, card MediaCard, colo
 			s.MinWidth(0),
 			s.Gap(7),
 			s.Cursor(s.CursorPointer),
-		).Children(func() {
+		)
+
+	if slots := w.pluginSlots(); slots != nil {
+		menuRes := slots.ResolveSlot(pluginui.SlotWelcomeCardContextMenu, nil, w.cardEvalCtx(card))
+		var menuMuts []pluginui.SlotMutation
+		for _, it := range menuRes.Items {
+			if it.Mutation != nil {
+				menuMuts = append(menuMuts, *it.Mutation)
+			}
+		}
+		menuMuts = append(menuMuts, menuRes.SlotAugments...)
+		if len(menuMuts) > 0 {
+			c := card
+			btn.ContextMenu(func(m *ui.Menu) {
+				for _, mut := range menuMuts {
+					mt := mut
+					label := firstNonEmptyStr(mt.Surface.Title, mt.ID)
+					action := firstNonEmptyStr(mt.Surface.Action, mt.ID)
+					m.Item(label).ID(mt.PluginID + ":" + mt.ID).OnClick(func() {
+						payload := map[string]any{
+							"mediaId":   c.ID,
+							"mediaKind": string(c.Kind),
+							"title":     c.Title,
+							"sourceId":  c.SourceID,
+						}
+						for k, v := range mt.Surface.Meta {
+							if _, exists := payload[k]; !exists {
+								payload[k] = v
+							}
+						}
+						w.emitPluginAction(mt.PluginID, firstNonEmptyStr(mt.Surface.SurfaceID, pluginui.SlotWelcomeCardContextMenu), action, payload)
+						if mt.Surface.Route != "" && mt.Surface.Action == "" {
+							w.NavigatePluginRoute(mt.Surface.Route)
+						}
+					})
+				}
+			})
+		}
+	}
+
+	btn.Children(func() {
 		// 2:3 Vertical Poster Surface
 		ui.Box().
 			Role(ui.RoleNone).
@@ -1082,6 +1261,76 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, card MediaCard, colo
 					s.ZIndex(2),
 				)
 			}
+
+			// Bottom-right plugin-contributed overlay badges (welcome.card.badges)
+			ui.Dynamic(func() {
+				_ = w.pluginRev.Get()
+				slots := w.pluginSlots()
+				if slots == nil {
+					return
+				}
+				badgeRes := slots.ResolveSlot(pluginui.SlotWelcomeCardBadges, nil, w.cardEvalCtx(card))
+				var badgeMuts []pluginui.SlotMutation
+				for _, it := range badgeRes.Items {
+					if it.Mutation != nil {
+						badgeMuts = append(badgeMuts, *it.Mutation)
+					}
+				}
+				badgeMuts = append(badgeMuts, badgeRes.SlotAugments...)
+				if len(badgeMuts) == 0 {
+					return
+				}
+				ui.Row().
+					PassThrough(true).
+					Label("Plugin Card Badges "+card.ID).
+					Style(s.Position(s.Absolute), s.Bottom(8), s.Right(8), s.ZIndex(2), s.Gap(4)).
+					Children(func() {
+						for _, mut := range badgeMuts {
+							mt := mut
+							if mt.Surface.Mode == pluginui.SurfaceModeSDUI {
+								if surf, ok := w.resolveSDUISurface(mt.PluginID, firstNonEmptyStr(mt.Surface.SurfaceID, mt.ID)); ok {
+									pluginui.RenderSDUI(surf, w.sduiRenderContext(colors, mt.PluginID, surf.SurfaceID, map[string]any{
+										"mediaId": card.ID,
+									}))
+									continue
+								}
+							}
+							txt := mutationBadgeText(mt)
+							if txt == "" {
+								txt = strings.TrimSpace(mt.Surface.Title)
+							}
+							if txt == "" {
+								continue
+							}
+							bg := s.RGBA(0, 0, 0, 0.70)
+							switch mutationBadgeTone(mt) {
+							case "brand":
+								if mt.Surface.Meta != nil && mt.Surface.Meta["tone"] == "brand" {
+									bg = studio.AccentBlue.Alpha(0.90)
+								}
+							case "positive":
+								bg = studio.LightColors.Positive.Alpha(0.90)
+							case "warning":
+								bg = studio.AccentAmber.Alpha(0.90)
+							case "danger":
+								bg = studio.LightColors.Danger.Alpha(0.90)
+							}
+							ui.Box().
+								Label("Card Plugin Badge "+card.ID+" "+txt).
+								Style(
+									s.Padding(1.5, 5.5),
+									s.Radius(4),
+									s.Background(bg),
+								).Children(func() {
+								ui.Text(txt).Style(
+									s.FontSize(9.5),
+									s.FontWeight(s.Semibold),
+									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+								)
+							})
+						}
+					})
+			})
 		})
 
 		// Title + Year & Rating
@@ -1315,6 +1564,76 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 					s.ZIndex(2),
 				)
 			}
+
+			// Bottom-right plugin-contributed overlay badges (welcome.card.badges)
+			ui.Dynamic(func() {
+				_ = w.pluginRev.Get()
+				slots := w.pluginSlots()
+				if slots == nil {
+					return
+				}
+				badgeRes := slots.ResolveSlot(pluginui.SlotWelcomeCardBadges, nil, w.cardEvalCtx(card))
+				var badgeMuts []pluginui.SlotMutation
+				for _, it := range badgeRes.Items {
+					if it.Mutation != nil {
+						badgeMuts = append(badgeMuts, *it.Mutation)
+					}
+				}
+				badgeMuts = append(badgeMuts, badgeRes.SlotAugments...)
+				if len(badgeMuts) == 0 {
+					return
+				}
+				ui.Row().
+					PassThrough(true).
+					Label("Plugin Card Badges "+card.ID).
+					Style(s.Position(s.Absolute), s.Bottom(8), s.Right(8), s.ZIndex(2), s.Gap(4)).
+					Children(func() {
+						for _, mut := range badgeMuts {
+							mt := mut
+							if mt.Surface.Mode == pluginui.SurfaceModeSDUI {
+								if surf, ok := w.resolveSDUISurface(mt.PluginID, firstNonEmptyStr(mt.Surface.SurfaceID, mt.ID)); ok {
+									pluginui.RenderSDUI(surf, w.sduiRenderContext(colors, mt.PluginID, surf.SurfaceID, map[string]any{
+										"mediaId": card.ID,
+									}))
+									continue
+								}
+							}
+							txt := mutationBadgeText(mt)
+							if txt == "" {
+								txt = strings.TrimSpace(mt.Surface.Title)
+							}
+							if txt == "" {
+								continue
+							}
+							bg := s.RGBA(0, 0, 0, 0.70)
+							switch mutationBadgeTone(mt) {
+							case "brand":
+								if mt.Surface.Meta != nil && mt.Surface.Meta["tone"] == "brand" {
+									bg = studio.AccentBlue.Alpha(0.90)
+								}
+							case "positive":
+								bg = studio.LightColors.Positive.Alpha(0.90)
+							case "warning":
+								bg = studio.AccentAmber.Alpha(0.90)
+							case "danger":
+								bg = studio.LightColors.Danger.Alpha(0.90)
+							}
+							ui.Box().
+								Label("Card Plugin Badge "+card.ID+" "+txt).
+								Style(
+									s.Padding(1.5, 5.5),
+									s.Radius(4),
+									s.Background(bg),
+								).Children(func() {
+								ui.Text(txt).Style(
+									s.FontSize(9.5),
+									s.FontWeight(s.Semibold),
+									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+								)
+							})
+						}
+					})
+			})
 		})
 
 		// Title (2-line max) + Creator · Year metadata

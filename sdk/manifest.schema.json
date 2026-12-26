@@ -1,0 +1,693 @@
+{
+  "$defs": {
+    "Author": {
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Contributes": {
+      "properties": {
+        "agentSkills": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        },
+        "commands": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        },
+        "mainSidebarTabs": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        },
+        "oscControls": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        },
+        "settingsPages": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        },
+        "slotMutations": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        },
+        "themes": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        },
+        "welcomeHomeSections": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        },
+        "welcomeNav": {
+          "items": {
+            "$ref": "#/$defs/Contribution"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Contribution": {
+      "anyOf": [
+        {
+          "required": [
+            "id"
+          ]
+        },
+        {
+          "required": [
+            "name"
+          ]
+        }
+      ],
+      "properties": {
+        "anchor": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "defaultShortcut": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "insert",
+            "augment",
+            "hide",
+            "reorder",
+            "replace"
+          ],
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "overflowPriority": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "placement": {
+          "$ref": "#/$defs/Placement"
+        },
+        "route": {
+          "type": "string"
+        },
+        "showInSidebar": {
+          "type": "boolean"
+        },
+        "slot": {
+          "anyOf": [
+            {
+              "enum": [
+                "inspector.section.general",
+                "inspector.section.status",
+                "inspector.section.system",
+                "inspector.tabs",
+                "main.contextMenu",
+                "main.osc.bar",
+                "main.osc.left",
+                "main.osc.quickSettings",
+                "main.osc.right",
+                "main.osc.timeline",
+                "main.osd",
+                "main.sidebar.playlist.item",
+                "main.sidebar.tabs",
+                "main.sidebar.transcript.cue",
+                "main.sidebar.transcript.toolbar",
+                "main.stage.hud",
+                "main.stage.overlay",
+                "main.titlebar.leading",
+                "main.titlebar.title",
+                "main.titlebar.trailing",
+                "menu.app",
+                "menu.dock",
+                "menu.plugin",
+                "miniplayer.artwork.overlay",
+                "miniplayer.controls",
+                "miniplayer.strip",
+                "settings.page.\u003cid\u003e.sections",
+                "settings.page.plugin",
+                "settings.pages",
+                "settings.plugin.preferences",
+                "system.permission.dialog",
+                "system.window.controls",
+                "welcome.browser.actions",
+                "welcome.card.badges",
+                "welcome.card.contextMenu",
+                "welcome.detail.actions",
+                "welcome.detail.hero",
+                "welcome.detail.meta",
+                "welcome.detail.sections",
+                "welcome.header.actions",
+                "welcome.home.sections",
+                "welcome.page",
+                "welcome.search.providers",
+                "welcome.sidebar.groups",
+                "welcome.sidebar.nav",
+                "welcome.sourceModal",
+                "window.pluginDevTool"
+              ]
+            },
+            {
+              "pattern": "^(settings\\.page\\.[^.]+\\.sections|menu\\.app\\.\\S+)$"
+            }
+          ],
+          "type": "string"
+        },
+        "slotId": {
+          "anyOf": [
+            {
+              "enum": [
+                "inspector.section.general",
+                "inspector.section.status",
+                "inspector.section.system",
+                "inspector.tabs",
+                "main.contextMenu",
+                "main.osc.bar",
+                "main.osc.left",
+                "main.osc.quickSettings",
+                "main.osc.right",
+                "main.osc.timeline",
+                "main.osd",
+                "main.sidebar.playlist.item",
+                "main.sidebar.tabs",
+                "main.sidebar.transcript.cue",
+                "main.sidebar.transcript.toolbar",
+                "main.stage.hud",
+                "main.stage.overlay",
+                "main.titlebar.leading",
+                "main.titlebar.title",
+                "main.titlebar.trailing",
+                "menu.app",
+                "menu.dock",
+                "menu.plugin",
+                "miniplayer.artwork.overlay",
+                "miniplayer.controls",
+                "miniplayer.strip",
+                "settings.page.\u003cid\u003e.sections",
+                "settings.page.plugin",
+                "settings.pages",
+                "settings.plugin.preferences",
+                "system.permission.dialog",
+                "system.window.controls",
+                "welcome.browser.actions",
+                "welcome.card.badges",
+                "welcome.card.contextMenu",
+                "welcome.detail.actions",
+                "welcome.detail.hero",
+                "welcome.detail.meta",
+                "welcome.detail.sections",
+                "welcome.header.actions",
+                "welcome.home.sections",
+                "welcome.page",
+                "welcome.search.providers",
+                "welcome.sidebar.groups",
+                "welcome.sidebar.nav",
+                "welcome.sourceModal",
+                "window.pluginDevTool"
+              ]
+            },
+            {
+              "pattern": "^(settings\\.page\\.[^.]+\\.sections|menu\\.app\\.\\S+)$"
+            }
+          ],
+          "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/SurfaceSpec"
+        },
+        "targetAnchor": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "topLevel": {
+          "type": "boolean"
+        },
+        "when": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "I18n": {
+      "properties": {
+        "defaultLocale": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Placement": {
+      "properties": {
+        "anchor": {
+          "type": "string"
+        },
+        "group": {
+          "type": "string"
+        },
+        "position": {
+          "enum": [
+            "first",
+            "last",
+            "before",
+            "after"
+          ],
+          "type": "string"
+        },
+        "priority": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RequiredExtension": {
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$",
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "SettingsItem": {
+      "anyOf": [
+        {
+          "required": [
+            "key"
+          ]
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "button"
+            }
+          }
+        }
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "default": {},
+        "description": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "keywords": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "options": {
+          "items": {},
+          "type": "array"
+        },
+        "placeholder": {
+          "type": "string"
+        },
+        "step": {
+          "type": "number"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "toggle",
+            "select",
+            "input",
+            "secret",
+            "path",
+            "button",
+            "color",
+            "number",
+            "slider"
+          ],
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "SettingsPage": {
+      "properties": {
+        "group": {
+          "type": "string"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "SettingsSchema": {
+      "properties": {
+        "page": {
+          "$ref": "#/$defs/SettingsPage"
+        },
+        "sections": {
+          "items": {
+            "$ref": "#/$defs/SettingsSection"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "page",
+        "sections"
+      ],
+      "type": "object"
+    },
+    "SettingsSection": {
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/SettingsItem"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "items"
+      ],
+      "type": "object"
+    },
+    "SurfaceSpec": {
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "webview"
+          }
+        }
+      },
+      "properties": {
+        "entry": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "sdui",
+            "webview",
+            "stage",
+            "action",
+            "augment"
+          ],
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "then": {
+        "required": [
+          "entry"
+        ]
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "if": {
+    "properties": {
+      "beeplayerApiVersion": {
+        "const": 2
+      }
+    },
+    "required": [
+      "beeplayerApiVersion"
+    ]
+  },
+  "properties": {
+    "allowedDomains": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "author": {
+      "$ref": "#/$defs/Author"
+    },
+    "beeplayerApiVersion": {
+      "enum": [
+        0,
+        1,
+        2
+      ],
+      "type": "integer"
+    },
+    "description": {
+      "type": "string"
+    },
+    "entry": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "ghRepo": {
+      "pattern": "^[\\w-]+/[\\w-]+$",
+      "type": "string"
+    },
+    "ghVersion": {
+      "type": "integer"
+    },
+    "global": {
+      "type": "string"
+    },
+    "globalEntry": {
+      "type": "string"
+    },
+    "helpPage": {
+      "type": "string"
+    },
+    "identifier": {
+      "minLength": 1,
+      "pattern": "^[\\w-]+(?:\\.[\\w-]+)+$",
+      "type": "string"
+    },
+    "name": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "permissions": {
+      "items": {
+        "enum": [
+          "agent-extend",
+          "beeplayer-danmaku",
+          "beeplayer-library",
+          "beeplayer-scraper",
+          "beeplayer-source",
+          "commands",
+          "console",
+          "downloads",
+          "exec",
+          "extman-call",
+          "file-system",
+          "library-read",
+          "library-write",
+          "mpv-shaders",
+          "network-request",
+          "oauth-callback",
+          "playback-control",
+          "playback-read",
+          "preferences",
+          "secrets",
+          "show-alert",
+          "show-osd",
+          "sidebar",
+          "storage-db",
+          "theme-override",
+          "theme-read",
+          "transcript-read",
+          "transcript-write",
+          "ui-modify",
+          "ui-slots",
+          "ui-windows",
+          "video-overlay"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "preferenceDefaults": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "preferencesPage": {
+      "type": "string"
+    },
+    "sidebarTab": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "subtitleProviders": {
+      "items": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "version": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "identifier",
+    "author",
+    "entry",
+    "version"
+  ],
+  "then": {
+    "properties": {
+      "activationEvents": {
+        "items": {
+          "pattern": "^on.*[^:]$",
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "contributes": {
+        "$ref": "#/$defs/Contributes"
+      },
+      "dependencies": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "propertyNames": {
+          "pattern": "^[\\w-]+(?:\\.[\\w-]+)+$"
+        },
+        "type": "object"
+      },
+      "i18n": {
+        "$ref": "#/$defs/I18n"
+      },
+      "minBeePlayerVersion": {
+        "pattern": "^v?[0-9]+(?:\\.[0-9]+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+        "type": "string"
+      },
+      "requiredExtensions": {
+        "items": {
+          "$ref": "#/$defs/RequiredExtension"
+        },
+        "type": "array"
+      },
+      "settingsSchema": {
+        "$ref": "#/$defs/SettingsSchema"
+      },
+      "version": {
+        "pattern": "^v?[0-9]+(?:\\.[0-9]+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+        "type": "string"
+      }
+    }
+  },
+  "title": "BeePlayer / IINA Info.json",
+  "type": "object"
+}

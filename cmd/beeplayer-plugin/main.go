@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
 
@@ -27,9 +27,12 @@ func main() {
 func run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" {
-			fmt.Fprint(stdout, i18n.In(i18n.TerminalLocale(), "cli.plugin.usage"))
+			fmt.Fprint(stdout, i18n.In(i18n.TerminalLocale(), "cli.plugin.usage"), extraUsage)
 			return 0
 		}
+	}
+	if len(args) > 0 && isTool(args[0]) {
+		return runTool(args, cwd, pluginsDir, stdout, stderr)
 	}
 	if len(args) < 2 {
 		fmt.Fprint(stderr, i18n.In(i18n.TerminalLocale(), "cli.plugin.usage"))
@@ -40,9 +43,11 @@ func run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 	var err error
 	switch args[0] {
 	case "new":
-		var name, template string
+		var name, template, profile string
 		for _, arg := range args[1:] {
 			switch {
+			case strings.HasPrefix(arg, "--template=") && profile == "" && len(arg) > len("--template="):
+				profile = strings.TrimPrefix(arg, "--template=")
 			case strings.HasPrefix(arg, "--url=") && template == "" && len(arg) > len("--url="):
 				template = strings.TrimPrefix(arg, "--url=")
 			case !strings.HasPrefix(arg, "-") && name == "":
@@ -57,7 +62,7 @@ func run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 			return 64
 		}
 		dst := filepath.Join(cwd, name)
-		err = newPlugin(dst, name, template)
+		err = newPlugin(dst, name, template, profile)
 		paths = []string{dst}
 	case "pack":
 		var out string
@@ -119,7 +124,7 @@ func localComponent(name string) bool {
 
 var slugSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
-func newPlugin(dst, name, template string) (err error) {
+func newPlugin(dst, name, template, profile string) (err error) {
 	if err = os.Mkdir(dst, 0700); err != nil {
 		return err
 	}
@@ -128,18 +133,21 @@ func newPlugin(dst, name, template string) (err error) {
 			os.RemoveAll(dst)
 		}
 	}()
+	if template != "" && profile != "" && profile != "iina" {
+		return errors.New("--url supplies a complete project, choose either --url or a built-in template")
+	}
 	if template != "" {
 		if err := extractTemplate(template, dst, name); err != nil {
 			return err
 		}
-	} else if err := scaffold(dst, name); err != nil {
+	} else if err := scaffold(dst, name, profile); err != nil {
 		return err
 	}
 	_, err = readManifest(dst)
 	return err
 }
 
-func scaffold(dst, name string) error {
+func scaffold(dst, name, profile string) error {
 	slug := strings.Trim(slugSeparators.ReplaceAllString(strings.ToLower(name), "-"), "-")
 	if slug == "" {
 		slug = "plugin"
@@ -149,20 +157,22 @@ func scaffold(dst, name string) error {
 		Author: plugin.Author{Name: "Plugin Author"},
 		Entry:  "src/index.js", GlobalEntry: "src/global.js",
 	}
+	files, err := templateFiles(&manifest, profile)
+	if err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.Mkdir(filepath.Join(dst, "src"), 0700); err != nil {
-		return err
-	}
-	for name, content := range map[string]string{
-		"Info.json":     string(data) + "\n",
-		"src/index.js":  "iina.console.log(\"Player plugin loaded\");\n",
-		"src/global.js": "iina.console.log(\"Global plugin loaded\");\n",
-		"README.md":     fmt.Sprintf("# %s\n\nSet your plugin identity and author in Info.json.\n\nRun `beeplayer-plugin link .` from this directory, then enable the plugin in BeePlayer.\nRun `beeplayer-plugin pack . -o ../plugin.iinaplgz` to distribute it.\n", name),
-	} {
-		if err := os.WriteFile(filepath.Join(dst, name), []byte(content), 0600); err != nil {
+	files["Info.json"] = string(data) + "\n"
+	files["README.md"] = fmt.Sprintf("# %s\n\nSet your identity and author in Info.json. Run `beeplayer-plugin check .` and `beeplayer-plugin test .`. Link with `beeplayer-plugin link .` and enable the plugin in BeePlayer. Package with `beeplayer-plugin pack . -o ../plugin.iinaplgz`.\n", name)
+	for path, content := range files {
+		target := filepath.Join(dst, path)
+		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, []byte(content), 0600); err != nil {
 			return err
 		}
 	}
@@ -214,8 +224,11 @@ func pack(dir, cwd, out string) (string, error) {
 		}
 		out = filepath.Join(cwd, filepath.Base(dir)+"-"+manifest.Version+".iinaplgz")
 	}
-	if !strings.EqualFold(filepath.Ext(out), ".iinaplgz") {
-		return "", errors.New("package filename must end in .iinaplgz")
+	if !strings.EqualFold(filepath.Ext(out), ".iinaplgz") && !strings.EqualFold(filepath.Ext(out), ".beeplugin") {
+		return "", errors.New("package filename must end in .iinaplgz or .beeplugin")
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0700); err != nil {
+		return "", err
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(out))
 	if err != nil {

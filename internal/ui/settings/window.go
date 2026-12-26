@@ -3,6 +3,7 @@ package settings
 import (
 	"context"
 	"fmt"
+	"maps"
 	"github.com/nexmoe/BeePlayer/internal/download"
 	"github.com/nexmoe/BeePlayer/internal/extman"
 	"github.com/nexmoe/BeePlayer/internal/library"
@@ -22,6 +23,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	bui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
@@ -69,6 +71,12 @@ type SettingsDeps struct {
 	Plugins              *plugin.Manager
 	PluginsDir           string
 	PluginStore          *plugin.StoreClient
+	PluginSlots          *pluginui.SlotRegistry
+	PluginSDUI           *pluginui.SDUISurfaceStore
+	PluginSurfaces       *pluginui.SurfacePool
+	PluginThemes         *pluginui.ThemeManager
+	OnPluginAction       func(pluginui.ActionEvent)
+	OnOpenPluginPage     func(pluginID, pagePath string)
 	ThumbCache           *ffmpeg.CacheManager
 	SubCacheDir          string
 	ArtworkCacheDir      string
@@ -102,11 +110,17 @@ type SettingsWindow struct {
 	win   *mygo.Window
 	uiCtx *ui.Context
 
-	pagesLocale string
-	pages       []*Page
-	pagesByID   map[string]*Page
-	searchIndex *SearchIndex
-	pageScrolls map[string]*ui.ScrollState
+	pagesLocale  string
+	pagesDirty   bool
+	pagesSlotRev uint64
+	pages        []*Page
+	pagesByID    map[string]*Page
+	searchIndex  *SearchIndex
+	pageScrolls  map[string]*ui.ScrollState
+	pagesRev     *ui.Signal[uint64]
+
+	pluginPrefs   *pluginPrefStore
+	embeddedHosts map[string]*pluginui.WebViewSurfaceHost
 
 	selectedPage   *ui.Signal[string]
 	selectedSec    *ui.Signal[string]
@@ -123,6 +137,9 @@ type SettingsWindow struct {
 	assocState     *AssociationsPageState
 	storageState   *StoragePageState
 	aboutState     *AboutPageState
+
+	sduiRev  *ui.Signal[uint64]
+	slotsRev *ui.Signal[uint64]
 }
 
 func (w *SettingsWindow) bindUIContext(c *ui.Context) {
@@ -207,14 +224,17 @@ func New(deps SettingsDeps) *SettingsWindow {
 	}
 
 	w := &SettingsWindow{
-		deps:         deps,
-		pagesByID:    make(map[string]*Page, 15),
-		pageScrolls:  make(map[string]*ui.ScrollState, 15),
-		selectedPage: ui.NewSignal(PageGeneral),
-		selectedSec:  ui.NewSignal(""),
-		searchQuery:  ui.NewSignal(""),
-		highlightKey: ui.NewSignal(""),
-		advEnabled:   ui.NewSignal(deps.Config.Bool(config.KeyEnableAdvancedSettings)),
+		deps:          deps,
+		pagesByID:     make(map[string]*Page, 15),
+		pageScrolls:   make(map[string]*ui.ScrollState, 15),
+		pagesRev:      ui.NewSignal[uint64](0),
+		pluginPrefs:   newPluginPrefStore(deps.PluginsDir),
+		embeddedHosts: make(map[string]*pluginui.WebViewSurfaceHost),
+		selectedPage:  ui.NewSignal(PageGeneral),
+		selectedSec:   ui.NewSignal(""),
+		searchQuery:   ui.NewSignal(""),
+		highlightKey:  ui.NewSignal(""),
+		advEnabled:    ui.NewSignal(deps.Config.Bool(config.KeyEnableAdvancedSettings)),
 	}
 	for _, id := range []string{
 		PageGeneral,
@@ -248,6 +268,17 @@ func New(deps SettingsDeps) *SettingsWindow {
 	return w
 }
 
+func (w *SettingsWindow) invalidatePages() {
+	w.mu.Lock()
+	w.pagesDirty = true
+	w.mu.Unlock()
+	if w.pagesRev != nil {
+		w.postMain(func() {
+			w.pagesRev.Set(w.pagesRev.Peek() + 1)
+		})
+	}
+}
+
 func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 	withGroup := func(group string, p *Page) *Page {
 		p.Group = group
@@ -277,14 +308,36 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAdvanced()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAbout()),
 	}
+
+	// Append slot-contributed sections (settings.page.<id>.sections) to built-in pages,
+	// never modifying PagePlugin (Protected Chrome).
+	w.appendSlotPageSections(loc, pages)
+
 	byID := make(map[string]*Page, len(pages))
 	for _, p := range pages {
 		byID[p.ID] = p
+	}
+
+	// Append plugin settingsSchema pages and settings.pages slot pages.
+	for _, p := range w.buildPluginSchemaPages(loc, byID) {
+		pages = append(pages, p)
+		byID[p.ID] = p
+	}
+	for _, p := range w.buildSlotSettingsPages(loc, byID) {
+		pages = append(pages, p)
+		byID[p.ID] = p
+	}
+
+	var slotRev uint64
+	if w.deps.PluginSlots != nil {
+		slotRev = w.deps.PluginSlots.Revision()
 	}
 	w.pages = pages
 	w.pagesByID = byID
 	w.searchIndex = NewSearchIndex(pages)
 	w.pagesLocale = loc
+	w.pagesDirty = false
+	w.pagesSlotRev = slotRev
 }
 
 func (w *SettingsWindow) ensurePagesLocale() ([]*Page, map[string]*Page, *SearchIndex) {
@@ -292,9 +345,13 @@ func (w *SettingsWindow) ensurePagesLocale() ([]*Page, map[string]*Page, *Search
 }
 
 func (w *SettingsWindow) pagesForLocale(loc string) ([]*Page, map[string]*Page, *SearchIndex) {
+	var slotRev uint64
+	if w.deps.PluginSlots != nil {
+		slotRev = w.deps.PluginSlots.Revision()
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.pagesLocale != loc || len(w.pages) == 0 {
+	if w.pagesLocale != loc || len(w.pages) == 0 || w.pagesDirty || w.pagesSlotRev != slotRev {
 		w.rebuildPagesLocked(loc)
 	}
 	return w.pages, w.pagesByID, w.searchIndex
@@ -339,6 +396,7 @@ func (w *SettingsWindow) Open(pageID string) {
 			w.win = nil
 		}
 		w.mu.Unlock()
+		w.cleanupPluginHosts()
 	})
 	w.mu.Lock()
 	w.win = win
@@ -351,8 +409,24 @@ func (w *SettingsWindow) Close() {
 	win := w.win
 	w.win = nil
 	w.mu.Unlock()
+	w.cleanupPluginHosts()
 	if win != nil {
 		win.Close()
+	}
+}
+
+func (w *SettingsWindow) cleanupPluginHosts() {
+	if w.pluginState != nil {
+		w.pluginState.disposePageSheetHost()
+	}
+	w.mu.Lock()
+	hosts := maps.Clone(w.embeddedHosts)
+	clear(w.embeddedHosts)
+	w.mu.Unlock()
+	for _, h := range hosts {
+		if h != nil {
+			h.Dispose()
+		}
 	}
 }
 
@@ -454,11 +528,38 @@ func (w *SettingsWindow) View() func() {
 		titleBar := c.TitleBar()
 		// The descriptors and search index contain translated strings built together.
 		// Read the window locale even on a cache hit so MyGo refreshes them on a switch.
-		loc := c.Locale()
-		if loc == "" {
-			loc = i18n.Locale()
+		curLocale := func() string {
+			if l := c.Locale(); l != "" {
+				return l
+			}
+			return i18n.Locale()
 		}
-		pages, pagesByID, searchIndex := w.pagesForLocale(loc)
+		w.pagesForLocale(curLocale())
+
+		// Reactive subscriptions for PluginThemes, PluginSlots, and PluginSDUI.
+		themeRev := ui.NewSignal[uint64](0)
+		slotsRev := ui.NewSignal[uint64](0)
+		sduiRev := ui.NewSignal[uint64](0)
+		if w.deps.PluginThemes != nil {
+			ui.OnCleanup(w.deps.PluginThemes.Subscribe(func() {
+				w.postMain(func() { themeRev.Set(themeRev.Peek() + 1) })
+			}))
+		}
+		if w.deps.PluginSlots != nil {
+			ui.OnCleanup(w.deps.PluginSlots.Subscribe(func() {
+				w.postMain(func() {
+					w.invalidatePages()
+					slotsRev.Set(w.deps.PluginSlots.Revision())
+				})
+			}))
+		}
+		if w.deps.PluginSDUI != nil {
+			ui.OnCleanup(w.deps.PluginSDUI.Subscribe(func(string, string) {
+				w.postMain(func() { sduiRev.Set(sduiRev.Peek() + 1) })
+			}))
+		}
+		w.sduiRev = sduiRev
+		w.slotsRev = slotsRev
 
 		// Track OS dark mode outside ui.Themed so ThemeSystem responds live to OS changes.
 		sysDark := ui.NewMemo(func() bool { return c.Theme().Dark })
@@ -466,15 +567,46 @@ func (w *SettingsWindow) View() func() {
 			func() config.Theme { return config.Theme(w.deps.Config.Int(config.KeyThemeMaterial)) },
 			func(v config.Theme) { _ = w.deps.Config.Set(config.KeyThemeMaterial, v) },
 		)
-		uiTheme := ui.NewMemo(func() *ui.Theme {
-			return resolveKubaiTheme(themeSig.Get(), sysDark.Get())
-		})
-		colors := func() kubaiColors {
-			return resolveKubaiColors(themeSig.Get(), sysDark.Get())
-		}
 		studioColors := func() studio.Colors {
+			if w.deps.PluginThemes != nil {
+				_ = themeRev.Get()
+				return w.deps.PluginThemes.ResolveStudioColors(themeSig.Get(), sysDark.Get())
+			}
 			return studio.ResolveColors(themeSig.Get(), sysDark.Get())
 		}
+		colors := func() kubaiColors {
+			if w.deps.PluginThemes != nil {
+				return fromStudioColors(studioColors())
+			}
+			return resolveKubaiColors(themeSig.Get(), sysDark.Get())
+		}
+		uiTheme := ui.NewMemo(func() *ui.Theme {
+			base := resolveKubaiTheme(themeSig.Get(), sysDark.Get())
+			if w.deps.PluginThemes == nil {
+				return base
+			}
+			sc := studioColors()
+			if sc.Dark {
+				base = studio.DarkUITheme
+			} else {
+				base = studio.LightUITheme
+			}
+			cp := *base
+			cp.Dark = sc.Dark
+			cp.Background = sc.Canvas
+			cp.Surface = sc.RaisedBg
+			cp.SurfaceHover = sc.RaisedHover
+			cp.SurfacePressed = sc.RaisedPressed
+			cp.Border = sc.CardBorder
+			cp.BorderStrong = sc.RaisedBorder
+			cp.Text = sc.TextPrimary
+			cp.TextMuted = sc.TextSecondary
+			cp.Accent = sc.Brand
+			cp.Danger = sc.Danger
+			cp.Warning = sc.Warning
+			cp.Success = sc.Positive
+			return &cp
+		})
 
 		pageScrolls := w.pageScrolls
 
@@ -484,6 +616,13 @@ func (w *SettingsWindow) View() func() {
 			}
 			if w.selectedPage.Get() == PageAssociations && mygo.App.IsReady() {
 				w.assocState.EnsureDefaultStatusLoaded()
+			}
+		})
+		ui.Effect(func() {
+			if host := w.pluginState.pageSheetHost.Get(); host != nil {
+				sc := studioColors()
+				snap := pluginui.CSSDesignTokens(pluginui.SurfaceStyleStudio, sc, toThemePalette(sc), curLocale())
+				host.SetTheme(snap)
 			}
 		})
 
@@ -510,15 +649,20 @@ func (w *SettingsWindow) View() func() {
 					w.renderSidebarSearchField(studioColors)
 				},
 			}, func() {
-				lastGroup := ""
-				for i, p := range pages {
-					page := p
-					if page.Group != "" && page.Group != lastGroup {
-						studio.SidebarGroupHeader(page.Group, i == 0, studioColors, nil)
-						lastGroup = page.Group
+				ui.Dynamic(func() {
+					_ = slotsRev.Get()
+					_ = w.pagesRev.Get()
+					pages, _, _ := w.pagesForLocale(curLocale())
+					lastGroup := ""
+					for i, p := range pages {
+						page := p
+						if page.Group != "" && page.Group != lastGroup {
+							studio.SidebarGroupHeader(page.Group, i == 0, studioColors, nil)
+							lastGroup = page.Group
+						}
+						w.renderSidebarCategoryRow(page, studioColors)
 					}
-					w.renderSidebarCategoryRow(page, studioColors)
-				}
+				})
 			})
 
 			// Right Content Canvas: Calm Page Header + Grouped Studio Cards / Search Results
@@ -536,9 +680,12 @@ func (w *SettingsWindow) View() func() {
 					Label:      "Settings Header",
 					TitleLabel: "Settings Page Title",
 					Title: func() string {
+						_ = slotsRev.Get()
+						_ = w.pagesRev.Get()
 						if q := strings.TrimSpace(w.searchQuery.Get()); q != "" {
 							return i18n.Tf("settings.searchResultsFor", map[string]any{"query": q})
 						}
+						_, pagesByID, _ := w.pagesForLocale(curLocale())
 						if cur := pagesByID[w.selectedPage.Get()]; cur != nil {
 							return cur.Title
 						}
@@ -548,6 +695,9 @@ func (w *SettingsWindow) View() func() {
 
 				// Scrollable page content or instant search results
 				ui.Dynamic(func() {
+					_ = slotsRev.Get()
+					_ = w.pagesRev.Get()
+					_, pagesByID, searchIndex := w.pagesForLocale(curLocale())
 					q := strings.TrimSpace(w.searchQuery.Get())
 					if q != "" {
 						w.renderSearchResults(searchIndex, q, colors)
@@ -570,12 +720,39 @@ func (w *SettingsWindow) View() func() {
 						s.Padding(6, settingsContentPadX, 32, settingsContentPadX),
 						s.Gap(20),
 					).Children(func() {
+						if pageID == PagePlugin {
+							w.renderPagePluginTabs(colors)
+							ui.Dynamic(func() {
+								switch w.pluginState.activeTab.Get() {
+								case 1:
+									w.renderUISlotsOverridesView(&renderCtx{
+										colors:       colors,
+										highlightKey: w.highlightKey,
+									})
+								case 2:
+									extID := sectionID(PagePlugin, "Extensions")
+									for _, sec := range cur.Sections {
+										if sec.ID == extID {
+											w.renderSection(sec, colors)
+											break
+										}
+									}
+								default:
+									for _, sec := range cur.Sections {
+										w.renderSection(sec, colors)
+									}
+								}
+							})
+							return
+						}
 						for _, sec := range cur.Sections {
 							w.renderSection(sec, colors)
 						}
 					})
 				})
 			})
+
+			w.renderPluginModals(colors)
 		})
 	}
 }
@@ -787,6 +964,9 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 				}
 				e := entry
 				ui.ButtonBase().Label(e.Title+" — "+e.PageTitle).OnClick(func() {
+					if e.PageID == PagePlugin && w.pluginState != nil {
+						w.pluginState.activeTab.Set(0)
+					}
 					w.setSelectedPage(e.PageID)
 					if e.SectionID != "" {
 						w.selectedSec.Set(e.SectionID)

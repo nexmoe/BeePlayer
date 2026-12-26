@@ -9,7 +9,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 )
 
@@ -28,6 +30,7 @@ const (
 	NavFavorites    = "library-favorites"
 	NavDownloads    = "downloads"
 	NavSourcePrefix = "source:"
+	NavPluginPrefix = "plugin:"
 )
 
 // SourceNavID builds the sidebar navigation identifier for a source ID.
@@ -41,6 +44,27 @@ func ParseSourceNavID(navID string) (string, bool) {
 		return strings.TrimPrefix(navID, NavSourcePrefix), true
 	}
 	return "", false
+}
+
+// PluginNavID builds the sidebar navigation identifier for a plugin page route.
+func PluginNavID(route string) string {
+	return NavPluginPrefix + strings.TrimPrefix(route, NavPluginPrefix)
+}
+
+// ParsePluginNavID extracts the plugin route from a sidebar navigation identifier.
+func ParsePluginNavID(navID string) (string, bool) {
+	if strings.HasPrefix(navID, NavPluginPrefix) {
+		route := strings.TrimPrefix(navID, NavPluginPrefix)
+		return route, route != ""
+	}
+	return "", false
+}
+
+func welcomeText(en, zhHans string) string {
+	if strings.HasPrefix(strings.ToLower(i18n.Locale()), "zh") && zhHans != "" {
+		return zhHans
+	}
+	return en
 }
 
 // SourceKind classifies a configured media or file source.
@@ -331,6 +355,58 @@ type SourceConfig struct {
 	APIKey string `json:",omitempty"`
 	Token  string `json:",omitempty"`
 	UserID string `json:"userID,omitempty"`
+
+	// Plugin source
+	PluginID     string            `json:"pluginId,omitempty"`
+	PluginFields map[string]string `json:"pluginFields,omitempty"`
+}
+
+// PluginSearchItem represents a single result returned by a plugin instant-search provider.
+type PluginSearchItem struct {
+	ID       string
+	Title    string
+	Subtitle string
+	Badge    string
+	Icon     string
+	MediaID  string
+	PlayURL  string
+	Route    string
+	Action   string
+	Payload  map[string]any
+	OnClick  func()
+}
+
+// PluginSearchGroup groups plugin-provided instant search results under a section header.
+type PluginSearchGroup struct {
+	PluginID string
+	Title    string
+	Items    []PluginSearchItem
+}
+
+// PluginSourceFieldOption describes one selectable option for a select field in PluginSourceSchema.
+type PluginSourceFieldOption struct {
+	Label string
+	Value string
+}
+
+// PluginSourceField defines a single configuration field for a custom plugin source.
+type PluginSourceField struct {
+	Key         string
+	Label       string
+	Type        string // "text" | "input" | "secret" | "select" | "toggle" | "number" | "path"
+	Placeholder string
+	Default     string
+	Required    bool
+	Options     []string
+	Choices     []PluginSourceFieldOption
+}
+
+// PluginSourceSchema describes a custom source protocol contributed by a plugin.
+type PluginSourceSchema struct {
+	PluginID string
+	Label    string
+	Icon     string
+	Fields   []PluginSourceField
 }
 
 // RematchCandidate represents one interactive metadata match candidate returned by scrapers.
@@ -423,16 +499,21 @@ func (d DownloadTaskView) ProgressRatio() float32 {
 	return r
 }
 
-// SearchResults aggregates instant inline search results across media, recents, and source files.
+// SearchResults aggregates instant inline search results across media, recents, source files, and plugins.
 type SearchResults struct {
-	Media   []MediaCard
-	Recents []model.HistoryEntry
-	Files   []BrowserEntry
+	Media        []MediaCard
+	Recents      []model.HistoryEntry
+	Files        []BrowserEntry
+	PluginGroups []PluginSearchGroup
 }
 
 // Total returns the total number of matched entries across all search groups.
 func (r SearchResults) Total() int {
-	return len(r.Media) + len(r.Recents) + len(r.Files)
+	total := len(r.Media) + len(r.Recents) + len(r.Files)
+	for _, g := range r.PluginGroups {
+		total += len(g.Items)
+	}
+	return total
 }
 
 // ScraperStatusView reports whether a movie/TV metadata scraper is configured
@@ -513,6 +594,10 @@ type WelcomeActions struct {
 
 type DetailSection struct {
 	ID, Title string
+	PluginID  string
+	SurfaceID string
+	Mode      string
+	Entry     string
 	LoadHTML  func(context.Context) ([]byte, error)
 }
 
@@ -536,4 +621,15 @@ type WelcomeDeps struct {
 	// Optional hooks for loading local history video frames or library poster/backdrop artwork.
 	PosterLoader  func(ctx context.Context, entry model.HistoryEntry) (model.Thumbnail, bool)
 	ArtworkLoader func(ctx context.Context, key string) (*ui.Bitmap, bool)
+
+	// Optional v0.4 Plugin Platform UI integrations.
+	PluginSlots           *pluginui.SlotRegistry
+	PluginSDUI            *pluginui.SDUISurfaceStore
+	PluginSurfaces        *pluginui.SurfacePool
+	PluginThemes          *pluginui.ThemeManager
+	MountPluginWebView    func(pluginID, surfaceID, entry string) *pluginui.WebViewSurfaceHost
+	PluginSearchProviders func(query string) []PluginSearchGroup
+	PluginSourceSchemas   func() []PluginSourceSchema
+	OnPluginAction        func(pluginui.ActionEvent)
+	OnPluginRouteActivate func(route string)
 }

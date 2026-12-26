@@ -126,6 +126,48 @@ func welcomeLineIcon(name string, size float32, stroke float64, colorFn func(dar
 		ic = line.Eye()
 	case "clock":
 		ic = line.Clock()
+	case "puzzle":
+		ic = line.Puzzle()
+	case "compass", "discover":
+		ic = line.Sparkles()
+	case "heart", "bookmark":
+		ic = line.Bookmark()
+	case "book", "book-open":
+		ic = line.BookOpen()
+	case "layers":
+		ic = line.Layers()
+	case "plug":
+		ic = line.Plug()
+	case "home":
+		ic = line.AppWindow()
+	case "history":
+		ic = line.History()
+	case "code", "file-code":
+		ic = line.FileCode()
+	case "share":
+		ic = line.Share2()
+	case "copy":
+		ic = line.Copy()
+	case "moon":
+		ic = line.Moon()
+	case "sun":
+		ic = line.Sun()
+	case "wifi":
+		ic = line.Wifi()
+	case "terminal":
+		ic = line.Terminal()
+	case "wrench":
+		ic = line.Wrench()
+	case "gauge":
+		ic = line.Gauge()
+	case "languages", "translate":
+		ic = line.Languages()
+	case "sync":
+		ic = line.Sync()
+	case "save":
+		ic = line.Save()
+	case "message-square", "chat":
+		ic = line.MessageSquare()
 	default:
 		ic = line.Info()
 	}

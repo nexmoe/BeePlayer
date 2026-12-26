@@ -135,10 +135,43 @@ func fromStudioColors(c studio.Colors) kubaiColors {
 }
 
 func toStudioColors(c kubaiColors) studio.Colors {
-	if c.dark {
-		return studio.DarkColors
+	return studio.Colors{
+		Dark:            c.dark,
+		Canvas:          c.canvas,
+		SidebarBg:       c.sidebarBg,
+		SidebarBorder:   c.sidebarBorder,
+		CardBg:          c.cardBg,
+		CardBorder:      c.cardBorder,
+		TileSurface:     c.tileSurface,
+		MutedBg:         c.mutedBg,
+		HoverBg:         c.hoverBg,
+		PressedBg:       c.pressedBg,
+		Hairline:        c.hairline,
+		TextPrimary:     c.textPrimary,
+		TextSecondary:   c.textSecondary,
+		TextMuted:       c.textMuted,
+		IconMuted:       c.iconMuted,
+		PrimaryBg:       c.primaryBg,
+		PrimaryHover:    c.primaryHover,
+		PrimaryPressed:  c.primaryPressed,
+		PrimaryBorder:   c.primaryBorder,
+		PrimaryText:     c.primaryText,
+		RaisedBg:        c.raisedBg,
+		RaisedHover:     c.raisedHover,
+		RaisedPressed:   c.raisedPressed,
+		RaisedBorder:    c.raisedBorder,
+		WellBg:          c.wellBg,
+		WellHoverBg:     c.wellHoverBg,
+		WellFocusBg:     c.wellFocusBg,
+		WellBorder:      c.wellBorder,
+		WellHoverBorder: c.wellHoverBorder,
+		Brand:           c.brand,
+		Positive:        c.positive,
+		Warning:         c.warning,
+		Danger:          c.danger,
+		Ring:            c.ring,
+		Shadow:          c.shadow,
 	}
-	return studio.LightColors
 }
 
 var (
@@ -317,6 +350,8 @@ func kubaiBadgeStyle(colors func() kubaiColors, tone string) s.Attr {
 				return s.Of(s.Background(sc.brand.Alpha(0.14)), s.TextColor(sc.brand))
 			case "positive":
 				return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
+			case "warning":
+				return s.Of(s.Background(sc.warning.Alpha(0.14)), s.TextColor(sc.warning))
 			case "danger":
 				return s.Of(s.Background(sc.danger.Alpha(0.14)), s.TextColor(sc.danger))
 			default:

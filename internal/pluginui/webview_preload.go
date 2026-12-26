@@ -345,7 +345,7 @@ func BuildPreloadScript(opts PreloadOptions) string {
   };
 
   if (window.mygo && typeof window.mygo.on === "function") {
-    window.mygo.on("beeplayer:plugin-message", ({ name, data }) => {
+    window.mygo.on("beeplayer:pluginui-surface-message", ({ name, data }) => {
       if (name === "__bp_theme_sync") { applyTheme(data); return; }
       if (name === "__bp_state_update" && data && typeof data.key === "string") {
         stateCache[data.key] = data.value;

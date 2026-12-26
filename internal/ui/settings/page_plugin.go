@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -29,21 +30,36 @@ const (
 // PluginPageState manages installed plugins, the built-in Plugin Store catalog,
 // and batched GitHub repository star counts.
 type PluginPageState struct {
-	w            *SettingsWindow
-	installed    *ui.Signal[[]*plugin.ManagedPlugin]
-	storeEntries *ui.Signal[[]plugin.StoreEntry]
-	repoStars    *ui.Signal[map[string]int]
-	storeLoading *ui.Signal[bool]
-	starsLoading *ui.Signal[bool]
-	storeQuery   *ui.Signal[string]
+	w             *SettingsWindow
+	activeTab     *ui.Signal[int] // 0 = Installed & Store, 1 = UI Slots & Overrides, 2 = Extensions (extman)
+	installed     *ui.Signal[[]*plugin.ManagedPlugin]
+	storeEntries  *ui.Signal[[]plugin.StoreEntry]
+	repoStars     *ui.Signal[map[string]int]
+	storeLoading  *ui.Signal[bool]
+	starsLoading  *ui.Signal[bool]
+	storeQuery    *ui.Signal[string]
 	storeFilter   *ui.Signal[int]             // 0 = All, 1 = Official
 	storeSort     *ui.Signal[string]          // default, stars, name
 	installingIDs *ui.Signal[map[string]bool] // active concurrent installs by plugin ID
 	githubOpen    *ui.Signal[bool]
-	githubURL    *ui.Signal[string]
-	statusMsg    *ui.Signal[string]
-	errorMsg     *ui.Signal[string]
-	ext          *extmanPageState
+	githubURL     *ui.Signal[string]
+	statusMsg     *ui.Signal[string]
+	errorMsg      *ui.Signal[string]
+	ext           *extmanPageState
+
+	pageSheetOpen    *ui.Signal[bool]
+	pageSheetTitle   *ui.Signal[string]
+	pageSheetPlugin  *ui.Signal[string]
+	pageSheetPath    *ui.Signal[string]
+	pageSheetIsPrefs *ui.Signal[bool]
+	pageSheetHost    *ui.Signal[*pluginui.WebViewSurfaceHost]
+	pageSheetWebView *ui.Signal[*mygo.WebView]
+	pageSheetErr     *ui.Signal[string]
+
+	permDiffOpen      *ui.Signal[bool]
+	permDiffPluginID  *ui.Signal[string]
+	permDiffResult    *ui.Signal[plugin.PermissionDiff]
+	permDiffOnApprove func()
 
 	fetchMu       sync.Mutex
 	storeLoaded   bool
@@ -55,20 +71,32 @@ type PluginPageState struct {
 
 func newPluginPageState(w *SettingsWindow) *PluginPageState {
 	ps := &PluginPageState{
-		w:            w,
-		installed:    ui.NewSignalFunc([]*plugin.ManagedPlugin{}, nil),
-		storeEntries: ui.NewSignalFunc([]plugin.StoreEntry{}, nil),
-		repoStars:    ui.NewSignalFunc(map[string]int{}, nil),
-		storeLoading: ui.NewSignal(false),
-		starsLoading: ui.NewSignal(false),
-		storeQuery:   ui.NewSignal(""),
-		storeFilter:   ui.NewSignal(0),
-		storeSort:     ui.NewSignal(pluginSortDefault),
-		installingIDs: ui.NewSignalFunc(map[string]bool{}, nil),
-		githubOpen:    ui.NewSignal(false),
-		githubURL:    ui.NewSignal(""),
-		statusMsg:    ui.NewSignal(""),
-		errorMsg:     ui.NewSignal(""),
+		w:                w,
+		activeTab:        ui.NewSignal(0),
+		installed:        ui.NewSignalFunc([]*plugin.ManagedPlugin{}, nil),
+		storeEntries:     ui.NewSignalFunc([]plugin.StoreEntry{}, nil),
+		repoStars:        ui.NewSignalFunc(map[string]int{}, nil),
+		storeLoading:     ui.NewSignal(false),
+		starsLoading:     ui.NewSignal(false),
+		storeQuery:       ui.NewSignal(""),
+		storeFilter:      ui.NewSignal(0),
+		storeSort:        ui.NewSignal(pluginSortDefault),
+		installingIDs:    ui.NewSignalFunc(map[string]bool{}, nil),
+		githubOpen:       ui.NewSignal(false),
+		githubURL:        ui.NewSignal(""),
+		statusMsg:        ui.NewSignal(""),
+		errorMsg:         ui.NewSignal(""),
+		pageSheetOpen:    ui.NewSignal(false),
+		pageSheetTitle:   ui.NewSignal(""),
+		pageSheetPlugin:  ui.NewSignal(""),
+		pageSheetPath:    ui.NewSignal(""),
+		pageSheetIsPrefs: ui.NewSignal(false),
+		pageSheetHost:    ui.NewSignal[*pluginui.WebViewSurfaceHost](nil),
+		pageSheetWebView: ui.NewSignal[*mygo.WebView](nil),
+		pageSheetErr:     ui.NewSignal(""),
+		permDiffOpen:     ui.NewSignal(false),
+		permDiffPluginID: ui.NewSignal(""),
+		permDiffResult:   ui.NewSignalFunc(plugin.PermissionDiff{}, nil),
 	}
 	ps.ext = newExtmanPageState(w)
 	ps.RefreshInstalled()
@@ -112,6 +140,9 @@ func (ps *PluginPageState) postMain(fn func()) {
 func (ps *PluginPageState) RefreshInstalled() {
 	if ps.w.deps.Plugins == nil {
 		ps.installed.Set(nil)
+		if ps.w != nil {
+			ps.w.invalidatePages()
+		}
 		return
 	}
 	list := ps.w.deps.Plugins.Plugins()
@@ -121,6 +152,9 @@ func (ps *PluginPageState) RefreshInstalled() {
 	ps.installed.Set(list)
 	if ps.w.libraryState != nil {
 		ps.w.libraryState.RefreshStats()
+	}
+	if ps.w != nil {
+		ps.w.invalidatePages()
 	}
 }
 
@@ -699,7 +733,12 @@ func (w *SettingsWindow) renderInstalledPluginRow(rc *renderCtx, c *ui.Context, 
 	ps := w.pluginState
 	enSig := ui.NewSignal(plug.Enabled)
 	busy := ui.NewSignal(false)
+	initialized := false
 	ui.Watch(enSig.Get, func(on, prev bool) {
+		if !initialized {
+			initialized = true
+			return
+		}
 		if on == prev || w.deps.Plugins == nil || busy.Peek() {
 			return
 		}
@@ -778,18 +817,43 @@ func (w *SettingsWindow) renderInstalledPluginRow(rc *renderCtx, c *ui.Context, 
 			}),
 		)
 
-		// Row 3: Permissions on left, Reload / DevTool / Uninstall on right
+		// Row 3: Tiered Permissions (L0-L4) on left, Preferences / Help / Reload / DevTool / Uninstall on right
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Wrap(true)).Children(func() {
 				if len(plug.Manifest.Permissions) == 0 {
 					ui.Badge(i18n.T("settings.plugin.sandboxed")).Style(kubaiCompactBadgeStyle(rc.sc, ""))
 				}
 				for _, perm := range plug.Manifest.Permissions {
-					ui.Badge(perm).Style(kubaiCompactBadgeStyle(rc.sc, "brand"))
+					spec, known := plugin.LookupPermission(perm)
+					tone := permissionTone(spec.Level)
+					tip := fmt.Sprintf("L%d", spec.Level)
+					if known && spec.Description != "" {
+						tip = fmt.Sprintf("L%d — %s", spec.Level, spec.Description)
+					}
+					ui.Badge(fmt.Sprintf("%s · L%d", perm, spec.Level)).
+						Label(fmt.Sprintf("Permission %s L%d", perm, spec.Level)).
+						Tooltip(tip).
+						Style(kubaiCompactBadgeStyle(rc.sc, tone))
 				}
 			})
 
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.NoShrink(true)).Children(func() {
+				if strings.TrimSpace(plug.Manifest.PreferencesPage) != "" {
+					ui.Button(settingsText("Preferences", "偏好设置")).
+						Label(settingsText("Preferences ", "偏好设置 ") + plug.Manifest.Name).
+						Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
+						OnClick(func() {
+							ps.openPluginPageSheet(plug, plug.Manifest.PreferencesPage, true)
+						})
+				}
+				if strings.TrimSpace(plug.Manifest.HelpPage) != "" {
+					ui.Button(settingsText("Help", "帮助")).
+						Label(settingsText("Help ", "帮助 ") + plug.Manifest.Name).
+						Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
+						OnClick(func() {
+							ps.openPluginHelpPage(c, plug)
+						})
+				}
 				ui.Button(i18n.T("common.reload")).
 					Label(i18n.Tf("settings.plugin.reloadItem", map[string]any{"name": plug.Manifest.Name})).
 					Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
@@ -1222,15 +1286,29 @@ func (w *SettingsWindow) renderStorePluginCard(rc *renderCtx, c *ui.Context, ent
 			)
 		})
 
-		// Subtle divider + De-cluttered Footer (Official badge left when official, Install/Installed right)
+		if len(entry.Capabilities) > 0 {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4), s.Wrap(true)).Children(func() {
+				for _, capName := range entry.Capabilities {
+					if strings.TrimSpace(capName) == "" {
+						continue
+					}
+					ui.Badge(capName).Style(kubaiCompactBadgeStyle(rc.sc, ""))
+				}
+			})
+		}
+
+		// Subtle divider + De-cluttered Footer (Official + Compatibility badges left, Install/Installed right)
 		ui.Divider().Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
 			return s.Background(rc.sc().hairline)
 		}))
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 				if entry.IsOfficial() {
 					ui.Badge(i18n.T("settings.plugin.filterOfficial")).Style(kubaiCompactBadgeStyle(rc.sc, "brand"), s.NoShrink(true))
+				}
+				if label, tone := storeCompatibilityBadge(entry); label != "" {
+					ui.Badge(label).Style(kubaiCompactBadgeStyle(rc.sc, tone), s.NoShrink(true))
 				}
 			})
 
@@ -1492,6 +1570,8 @@ func kubaiCompactBadgeStyle(colors func() kubaiColors, tone string) s.Attr {
 				return s.Of(s.Background(sc.brand.Alpha(0.14)), s.TextColor(sc.brand))
 			case "positive":
 				return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
+			case "warning":
+				return s.Of(s.Background(sc.warning.Alpha(0.14)), s.TextColor(sc.warning))
 			case "danger":
 				return s.Of(s.Background(sc.danger.Alpha(0.14)), s.TextColor(sc.danger))
 			default:

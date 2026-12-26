@@ -52,6 +52,10 @@ type sourceFormState struct {
 	apiKey          *ui.Signal[string]
 	userID          *ui.Signal[string]
 	token           *ui.Signal[string]
+	pluginID        *ui.Signal[string]
+	pluginMu        sync.Mutex
+	pluginFields    map[string]*ui.Signal[string]
+	pluginBools     map[string]*ui.Signal[bool]
 	errMsg          *ui.Signal[string]
 
 	// Jellyfin / Emby account sign-in state
@@ -103,6 +107,9 @@ func newSourceFormState() *sourceFormState {
 		apiKey:           ui.NewSignal(""),
 		userID:           ui.NewSignal(""),
 		token:            ui.NewSignal(""),
+		pluginID:         ui.NewSignal(""),
+		pluginFields:     make(map[string]*ui.Signal[string]),
+		pluginBools:      make(map[string]*ui.Signal[bool]),
 		errMsg:           ui.NewSignal(""),
 		jfAuthMode:       ui.NewSignal(jfAuthModeAPIKey),
 		jfSigningIn:      ui.NewSignal(false),
@@ -154,6 +161,53 @@ func (f *sourceFormState) resetAuthUI(defaultJFMode string) {
 	f.plexSelectedURL.Set("")
 }
 
+func pluginFieldMapKey(pluginID, fieldKey string) string {
+	return pluginID + "::" + fieldKey
+}
+
+func (f *sourceFormState) getPluginFieldSig(pluginID, fieldKey, defVal string) *ui.Signal[string] {
+	k := pluginFieldMapKey(pluginID, fieldKey)
+	f.pluginMu.Lock()
+	defer f.pluginMu.Unlock()
+	if sig, ok := f.pluginFields[k]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(defVal)
+	f.pluginFields[k] = sig
+	return sig
+}
+
+func (f *sourceFormState) getPluginBoolSig(pluginID, fieldKey string, defVal bool) *ui.Signal[bool] {
+	k := pluginFieldMapKey(pluginID, fieldKey)
+	f.pluginMu.Lock()
+	defer f.pluginMu.Unlock()
+	if sig, ok := f.pluginBools[k]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(defVal)
+	f.pluginBools[k] = sig
+	return sig
+}
+
+func (f *sourceFormState) seedPluginDefaults(schema PluginSourceSchema) {
+	for _, fld := range schema.Fields {
+		ft := strings.ToLower(strings.TrimSpace(fld.Type))
+		if ft == "toggle" || ft == "bool" || ft == "switch" {
+			_ = f.getPluginBoolSig(schema.PluginID, fld.Key, strings.EqualFold(strings.TrimSpace(fld.Default), "true"))
+		} else {
+			def := fld.Default
+			if ft == "select" && def == "" {
+				if len(fld.Choices) > 0 {
+					def = fld.Choices[0].Value
+				} else if len(fld.Options) > 0 {
+					def = fld.Options[0]
+				}
+			}
+			_ = f.getPluginFieldSig(schema.PluginID, fld.Key, def)
+		}
+	}
+}
+
 func (f *sourceFormState) resetForNew(kind SourceKind, hasMediaAuth bool) {
 	if kind == "" {
 		kind = SourceLocal
@@ -183,6 +237,11 @@ func (f *sourceFormState) resetForNew(kind SourceKind, hasMediaAuth bool) {
 	f.apiKey.Set("")
 	f.userID.Set("")
 	f.token.Set("")
+	f.pluginID.Set("")
+	f.pluginMu.Lock()
+	clear(f.pluginFields)
+	clear(f.pluginBools)
+	f.pluginMu.Unlock()
 	f.errMsg.Set("")
 	defaultMode := jfAuthModeAPIKey
 	if hasMediaAuth {
@@ -236,9 +295,18 @@ func (f *sourceFormState) loadFrom(src SourceItem) {
 	f.apiKey.Set(c.APIKey)
 	f.userID.Set(c.UserID)
 	f.token.Set(c.Token)
+	if kind == SourcePlugin {
+		f.pluginID.Set(c.PluginID)
+		for k, v := range c.PluginFields {
+			f.getPluginFieldSig(c.PluginID, k, v).Set(v)
+			if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+				f.getPluginBoolSig(c.PluginID, k, strings.EqualFold(v, "true")).Set(strings.EqualFold(v, "true"))
+			}
+		}
+	}
 }
 
-func (f *sourceFormState) toConfig() SourceConfig {
+func (f *sourceFormState) toConfig(schemas []PluginSourceSchema) SourceConfig {
 	kind := SourceKind(f.kind.Peek())
 	region := strings.TrimSpace(f.region.Peek())
 	if kind == SourceS3 && region == "" {
@@ -273,6 +341,55 @@ func (f *sourceFormState) toConfig() SourceConfig {
 	if (kind == SourceJellyfin || kind == SourceEmby) && cfg.APIKey != "" {
 		// Once an access token / API key is obtained, avoid persisting raw password.
 		cfg.Password = ""
+	}
+	if kind == SourcePlugin {
+		pid := strings.TrimSpace(f.pluginID.Peek())
+		cfg.PluginID = pid
+		fields := make(map[string]string)
+		var matched *PluginSourceSchema
+		for i := range schemas {
+			if schemas[i].PluginID == pid {
+				matched = &schemas[i]
+				break
+			}
+		}
+		if matched != nil {
+			for _, fld := range matched.Fields {
+				ft := strings.ToLower(strings.TrimSpace(fld.Type))
+				if ft == "toggle" || ft == "bool" || ft == "switch" {
+					if f.getPluginBoolSig(pid, fld.Key, strings.EqualFold(fld.Default, "true")).Peek() {
+						fields[fld.Key] = "true"
+					} else {
+						fields[fld.Key] = "false"
+					}
+				} else {
+					val := f.getPluginFieldSig(pid, fld.Key, fld.Default).Peek()
+					if ft != "secret" && ft != "password" {
+						val = strings.TrimSpace(val)
+					}
+					fields[fld.Key] = val
+				}
+			}
+		} else {
+			prefix := pid + "::"
+			f.pluginMu.Lock()
+			for k, sig := range f.pluginFields {
+				if strings.HasPrefix(k, prefix) {
+					fields[strings.TrimPrefix(k, prefix)] = strings.TrimSpace(sig.Peek())
+				}
+			}
+			for k, sig := range f.pluginBools {
+				if strings.HasPrefix(k, prefix) {
+					if sig.Peek() {
+						fields[strings.TrimPrefix(k, prefix)] = "true"
+					} else {
+						fields[strings.TrimPrefix(k, prefix)] = "false"
+					}
+				}
+			}
+			f.pluginMu.Unlock()
+		}
+		cfg.PluginFields = fields
 	}
 	return cfg
 }
@@ -475,7 +592,8 @@ func (w *WelcomeWindow) selectPlexServer(srv PlexDiscoveredServer) {
 }
 
 func (w *WelcomeWindow) submitSourceForm() {
-	cfg := w.sourceForm.toConfig()
+	schemas := w.pluginSourceSchemas()
+	cfg := w.sourceForm.toConfig(schemas)
 	if cfg.Name == "" {
 		w.sourceForm.errMsg.Set(i18n.T("welcome.sourceForm.errNameRequired"))
 		return
@@ -506,6 +624,23 @@ func (w *WelcomeWindow) submitSourceForm() {
 			w.sourceForm.errMsg.Set(i18n.T("welcome.sourceForm.errURLRequired"))
 			return
 		}
+	case SourcePlugin:
+		for _, sch := range schemas {
+			if sch.PluginID != cfg.PluginID {
+				continue
+			}
+			for _, fld := range sch.Fields {
+				if !fld.Required {
+					continue
+				}
+				if strings.TrimSpace(cfg.PluginFields[fld.Key]) == "" {
+					lbl := firstNonEmptyStr(fld.Label, fld.Key)
+					w.sourceForm.errMsg.Set(welcomeText(lbl+" is required", lbl+" 不能为空"))
+					return
+				}
+			}
+			break
+		}
 	}
 
 	if (cfg.Kind == SourceJellyfin || cfg.Kind == SourceEmby) &&
@@ -523,7 +658,7 @@ func (w *WelcomeWindow) submitSourceForm() {
 }
 
 func (w *WelcomeWindow) finalizeSubmitSourceForm() {
-	cfg := w.sourceForm.toConfig()
+	cfg := w.sourceForm.toConfig(w.pluginSourceSchemas())
 	if w.deps.Sources == nil {
 		w.closeSourceModal()
 		return
@@ -1267,34 +1402,60 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 					)
-					ui.Box().Style(
-						s.Width(s.Fill),
-						s.Columns(s.RepeatAutoFill(s.Fr(1).Min(92))),
-						s.GapX(6),
-						s.GapY(6),
-					).Children(func() {
-						for _, k := range AllConfigurableSourceKinds {
-							kind := k
-							label := sourceKindBadgeLabel(kind)
-							ui.ButtonBase().
-								Label("Source Type "+label).
-								OnClick(func() {
-									f.kind.Set(string(kind))
-									f.errMsg.Set("")
-									defaultMode := jfAuthModeAPIKey
-									if f.editingID.Peek() == "" && w.deps.MediaAuth != nil {
-										defaultMode = jfAuthModeAccount
-									}
-									f.resetAuthUI(defaultMode)
-									if kind == SourceS3 && strings.TrimSpace(f.region.Peek()) == "" {
-										f.region.Set("auto")
-									}
-								}).
-								Style(studio.PillBtnStyle(colors, func() bool { return f.kind.Get() == string(kind) }), s.Width(s.Fill)).
-								Children(func() {
-									ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true))
-								})
-						}
+					ui.Dynamic(func() {
+						_ = w.pluginRev.Get()
+						schemas := w.pluginSourceSchemas()
+						ui.Box().Style(
+							s.Width(s.Fill),
+							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(92))),
+							s.GapX(6),
+							s.GapY(6),
+						).Children(func() {
+							for _, k := range AllConfigurableSourceKinds {
+								kind := k
+								label := sourceKindBadgeLabel(kind)
+								ui.ButtonBase().
+									Label("Source Type "+label).
+									OnClick(func() {
+										f.kind.Set(string(kind))
+										f.pluginID.Set("")
+										f.errMsg.Set("")
+										defaultMode := jfAuthModeAPIKey
+										if f.editingID.Peek() == "" && w.deps.MediaAuth != nil {
+											defaultMode = jfAuthModeAccount
+										}
+										f.resetAuthUI(defaultMode)
+										if kind == SourceS3 && strings.TrimSpace(f.region.Peek()) == "" {
+											f.region.Set("auto")
+										}
+									}).
+									Style(studio.PillBtnStyle(colors, func() bool {
+										return f.kind.Get() == string(kind) && f.pluginID.Get() == ""
+									}), s.Width(s.Fill)).
+									Children(func() {
+										ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true))
+									})
+							}
+							for _, sch := range schemas {
+								schema := sch
+								label := firstNonEmptyStr(schema.Label, schema.PluginID, sourceKindBadgeLabel(SourcePlugin))
+								ui.ButtonBase().
+									Label("Source Type "+label).
+									OnClick(func() {
+										f.kind.Set(string(SourcePlugin))
+										f.pluginID.Set(schema.PluginID)
+										f.seedPluginDefaults(schema)
+										f.errMsg.Set("")
+										f.resetAuthUI(jfAuthModeAPIKey)
+									}).
+									Style(studio.PillBtnStyle(colors, func() bool {
+										return f.kind.Get() == string(SourcePlugin) && f.pluginID.Get() == schema.PluginID
+									}), s.Width(s.Fill)).
+									Children(func() {
+										ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true))
+									})
+							}
+						})
 					})
 				})
 
@@ -1404,6 +1565,101 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 
 					case SourcePlex:
 						w.renderPlexSourceFields(colors)
+
+					case SourcePlugin:
+						_ = w.pluginRev.Get()
+						pid := f.pluginID.Get()
+						var schema *PluginSourceSchema
+						for _, sch := range w.pluginSourceSchemas() {
+							if sch.PluginID == pid {
+								cp := sch
+								schema = &cp
+								break
+							}
+						}
+						if schema == nil {
+							break
+						}
+						for _, fld := range schema.Fields {
+							field := fld
+							label := firstNonEmptyStr(field.Label, field.Key)
+							ft := strings.ToLower(strings.TrimSpace(field.Type))
+							switch ft {
+							case "secret", "password":
+								sig := f.getPluginFieldSig(schema.PluginID, field.Key, field.Default)
+								w.formInputRow(label, field.Placeholder, sig, true, colors)
+							case "toggle", "bool", "switch":
+								sig := f.getPluginBoolSig(schema.PluginID, field.Key, strings.EqualFold(strings.TrimSpace(field.Default), "true"))
+								w.formSwitchRow(label, sig, colors)
+							case "select":
+								var vals []string
+								lbls := make(map[string]string)
+								if len(field.Choices) > 0 {
+									for _, ch := range field.Choices {
+										vals = append(vals, ch.Value)
+										lbls[ch.Value] = firstNonEmptyStr(ch.Label, ch.Value)
+									}
+								} else {
+									for _, opt := range field.Options {
+										vals = append(vals, opt)
+										lbls[opt] = opt
+									}
+								}
+								def := field.Default
+								if def == "" && len(vals) > 0 {
+									def = vals[0]
+								}
+								sig := f.getPluginFieldSig(schema.PluginID, field.Key, def)
+								ui.Column().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(4)).Children(func() {
+									ui.Text(label).Style(
+										s.Width(s.Fill),
+										s.FontSize(12),
+										s.FontWeight(s.Medium),
+										s.TextAlign(s.Start),
+										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+									)
+									ui.SelectNamed(sig, vals, func(v string) string {
+										if l, ok := lbls[v]; ok {
+											return l
+										}
+										return v
+									}).Label(label).Style(s.Width(s.Fill), studio.SelectStyle(colors))
+								})
+							case "path", "folder", "file":
+								sig := f.getPluginFieldSig(schema.PluginID, field.Key, field.Default)
+								ui.Column().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(4)).Children(func() {
+									ui.Text(label).Style(
+										s.Width(s.Fill),
+										s.FontSize(12),
+										s.FontWeight(s.Medium),
+										s.TextAlign(s.Start),
+										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+									)
+									ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Justify(s.Start)).Children(func() {
+										ui.TextInput(sig).
+											Label(label).
+											Placeholder(field.Placeholder).
+											Style(s.Grow(1), s.MinWidth(0), studio.InputStyle(colors))
+										if w.deps.Actions.ChooseFolder != nil {
+											ui.ButtonBase().
+												Label(i18n.T("common.choose")+" "+label).
+												OnClick(func() {
+													if p, ok := w.deps.Actions.ChooseFolder(); ok && p != "" {
+														sig.Set(p)
+													}
+												}).
+												Style(studio.SecondaryBtnStyle(colors), s.Align(s.Center), s.Justify(s.Center)).
+												Children(func() {
+													ui.Text(i18n.T("common.choose")).Style(s.FontSize(12))
+												})
+										}
+									})
+								})
+							default: // "text", "input", "number", ""
+								sig := f.getPluginFieldSig(schema.PluginID, field.Key, field.Default)
+								w.formInputRow(label, field.Placeholder, sig, false, colors)
+							}
+						}
 					}
 				})
 

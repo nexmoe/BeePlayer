@@ -169,7 +169,7 @@ type surfacePageMessage struct {
 }
 
 var (
-	surfacePageEvent       = mygo.NewEvent[surfacePageMessage]("beeplayer:plugin-message")
+	surfacePageEvent       = mygo.NewEvent[surfacePageMessage]("beeplayer:pluginui-surface-message")
 	globalSurfaceOrigins   sync.Map // origin ("surface-<N>") -> *WebViewSurfaceHost
 	globalSurfaceOriginSeq atomic.Uint64
 	registerSurfaceScheme  = sync.OnceValue(func() error {

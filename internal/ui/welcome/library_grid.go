@@ -294,6 +294,7 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
+			_ = w.pluginRev.Get()
 			kind, favoritesOnly := libraryCategoryQuery(w.libraryCategory.Get())
 			var raw []MediaCard
 			if w.deps.Library != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -193,6 +194,20 @@ func detailCastTint(name string) s.Color {
 	return detailCastTintPalette[int(h)%len(detailCastTintPalette)]
 }
 
+func (w *WelcomeWindow) detailEvalCtx(det *MediaDetail) map[string]any {
+	ctx := w.slotEvalCtx()
+	if det != nil {
+		ctx["mediaId"] = det.ID
+		ctx["mediaKind"] = string(det.Kind)
+		ctx["title"] = det.Title
+		ctx["year"] = det.Year
+		ctx["favorite"] = det.Favorite
+		ctx["isOffline"] = det.IsOffline
+		ctx["sourceId"] = det.SourceID
+	}
+	return ctx
+}
+
 func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string, colors func() studio.Colors) {
 	ui.ScrollView().
 		Label("Media Detail View").
@@ -205,6 +220,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 		).Children(func() {
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
+			_ = w.pluginRev.Get()
 			if w.deps.Library == nil {
 				return
 			}
@@ -222,131 +238,201 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				return
 			}
 
-			// 1. Full-Bleed Edge-to-Edge Cinematic Hero Stage with Smooth Canvas Dissolve
-			heroArtKey := det.BackdropKey
-			if heroArtKey == "" {
-				heroArtKey = det.PosterKey
-			}
-			heroHeight := float32(330)
-			if heroArtKey == "" {
-				heroHeight = 260
-			}
-			heroBmp, heroResolved := w.peekPoster("art:" + heroArtKey)
-			heroSig := ui.NewSignal(heroBmp)
-			if !heroResolved && heroArtKey != "" && w.deps.ArtworkLoader != nil {
-				disposed := false
-				ui.OnCleanup(func() { disposed = true })
-				w.requestArtwork(viewCtx, heroArtKey, func(bmp *ui.Bitmap) {
-					w.poster.post(func() {
-						if !disposed && bmp != nil {
-							heroSig.Set(bmp)
-						}
-					})
-				})
-			}
+			evalCtx := w.detailEvalCtx(det)
+			slots := w.pluginSlots()
 
-			ui.Box().
-				Role(ui.RoleNone).
-				Label("Detail Hero Stage").
-				Style(
-					s.Position(s.Relative),
-					s.Width(s.Fill),
-					s.Height(heroHeight),
-					s.Overflow(s.Clip),
-					s.NoShrink(true),
-					s.Dynamic(func() s.Attr { return s.Background(colors().TileSurface) }),
-				).Children(func() {
-				artBox := ui.Box().
-					Role(ui.RoleNone).
-					Style(
-						s.Position(s.Absolute),
-						s.Insets(0),
-						s.ZIndex(0),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-					)
-				if det.Kind == MediaVideo {
-					artBox.Label("Detail Video Preview")
+			// 1. Full-Bleed Edge-to-Edge Cinematic Hero Stage (replaceable via welcome.detail.hero)
+			renderBuiltinHero := func(extraOverlays []pluginui.SlotMutation) {
+				heroArtKey := det.BackdropKey
+				if heroArtKey == "" {
+					heroArtKey = det.PosterKey
 				}
-				artBox.Children(func() {
-					ui.Show(func() bool { return heroSig.Get() != nil }, func() {
-						img := ui.Image(func() ui.ImageSource { return heroSig.Get() }).
-							Fit(ui.Cover).
-							Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
-						if det.Kind == MediaVideo {
-							img.Label("Detail Video Image")
-						} else {
-							img.Label("Detail Hero Image")
-						}
-					}, func() {
-						iconName := "film"
-						if det.Kind == MediaVideo {
-							iconName = "play"
-						}
-						welcomeLineIcon(iconName, 36, 1.3, studio.SubtleIconColor)
+				heroHeight := float32(330)
+				if heroArtKey == "" {
+					heroHeight = 260
+				}
+				heroBmp, heroResolved := w.peekPoster("art:" + heroArtKey)
+				heroSig := ui.NewSignal(heroBmp)
+				if !heroResolved && heroArtKey != "" && w.deps.ArtworkLoader != nil {
+					disposed := false
+					ui.OnCleanup(func() { disposed = true })
+					w.requestArtwork(viewCtx, heroArtKey, func(bmp *ui.Bitmap) {
+						w.poster.post(func() {
+							if !disposed && bmp != nil {
+								heroSig.Set(bmp)
+							}
+						})
 					})
-				})
+				}
 
-				// Seamless bottom canvas dissolve gradient overlay
 				ui.Box().
 					Role(ui.RoleNone).
-					PassThrough(true).
+					Label("Detail Hero Stage").
 					Style(
-						s.Position(s.Absolute),
-						s.Left(0),
-						s.Right(0),
-						s.Bottom(0),
-						s.Height(175),
-						s.ZIndex(1),
-						s.Dynamic(func() s.Attr {
-							c := colors().Canvas
-							return ui.GradientFill(ui.LinearGradient{
-								Angle: 180,
-								Stops: []ui.GradientStop{
-									{Color: c.Alpha(0.0), At: 0.0},
-									{Color: c.Alpha(0.45), At: 0.45},
-									{Color: c.Alpha(0.88), At: 0.78},
-									{Color: c, At: 1.0},
-								},
-							})
-						}),
-					)
-
-				// Title lockup anchored cleanly at dissolved bottom-left
-				ui.Column().
-					Role(ui.RoleNone).
-					Label("Detail Title Lockup").
-					Style(
-						s.Position(s.Absolute),
-						s.Left(studio.ContentPadX),
-						s.Right(studio.ContentPadX),
-						s.Bottom(12),
-						s.ZIndex(2),
-						s.Align(s.Start),
-						s.Gap(3),
+						s.Position(s.Relative),
+						s.Width(s.Fill),
+						s.Height(heroHeight),
+						s.Overflow(s.Clip),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr { return s.Background(colors().TileSurface) }),
 					).Children(func() {
-					ui.Text(det.Title).
+					artBox := ui.Box().
 						Role(ui.RoleNone).
-						Label("Detail Hero Title").
 						Style(
-							s.Width(s.Fill),
-							s.FontSize(24),
-							s.FontWeight(s.Bold),
-							s.LetterSpacing(-0.4),
-							s.TextAlign(s.Start),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							s.Position(s.Absolute),
+							s.Insets(0),
+							s.ZIndex(0),
+							s.Align(s.Center),
+							s.Justify(s.Center),
 						)
-					if det.OriginalTitle != "" && det.OriginalTitle != det.Title {
-						ui.Text(det.OriginalTitle).Style(
-							s.Width(s.Fill),
-							s.FontSize(12.5),
-							s.FontWeight(s.Medium),
-							s.TextAlign(s.Start),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+					if det.Kind == MediaVideo {
+						artBox.Label("Detail Video Preview")
+					}
+					artBox.Children(func() {
+						ui.Show(func() bool { return heroSig.Get() != nil }, func() {
+							img := ui.Image(func() ui.ImageSource { return heroSig.Get() }).
+								Fit(ui.Cover).
+								Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
+							if det.Kind == MediaVideo {
+								img.Label("Detail Video Image")
+							} else {
+								img.Label("Detail Hero Image")
+							}
+						}, func() {
+							iconName := "film"
+							if det.Kind == MediaVideo {
+								iconName = "play"
+							}
+							welcomeLineIcon(iconName, 36, 1.3, studio.SubtleIconColor)
+						})
+					})
+
+					// Seamless bottom canvas dissolve gradient overlay
+					ui.Box().
+						Role(ui.RoleNone).
+						PassThrough(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Left(0),
+							s.Right(0),
+							s.Bottom(0),
+							s.Height(175),
+							s.ZIndex(1),
+							s.Dynamic(func() s.Attr {
+								c := colors().Canvas
+								return ui.GradientFill(ui.LinearGradient{
+									Angle: 180,
+									Stops: []ui.GradientStop{
+										{Color: c.Alpha(0.0), At: 0.0},
+										{Color: c.Alpha(0.45), At: 0.45},
+										{Color: c.Alpha(0.88), At: 0.78},
+										{Color: c, At: 1.0},
+									},
+								})
+							}),
 						)
+
+					// Title lockup anchored cleanly at dissolved bottom-left
+					ui.Column().
+						Role(ui.RoleNone).
+						Label("Detail Title Lockup").
+						Style(
+							s.Position(s.Absolute),
+							s.Left(studio.ContentPadX),
+							s.Right(studio.ContentPadX),
+							s.Bottom(12),
+							s.ZIndex(2),
+							s.Align(s.Start),
+							s.Gap(3),
+						).Children(func() {
+						ui.Text(det.Title).
+							Role(ui.RoleNone).
+							Label("Detail Hero Title").
+							Style(
+								s.Width(s.Fill),
+								s.FontSize(24),
+								s.FontWeight(s.Bold),
+								s.LetterSpacing(-0.4),
+								s.TextAlign(s.Start),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							)
+						if det.OriginalTitle != "" && det.OriginalTitle != det.Title {
+							ui.Text(det.OriginalTitle).Style(
+								s.Width(s.Fill),
+								s.FontSize(12.5),
+								s.FontWeight(s.Medium),
+								s.TextAlign(s.Start),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+							)
+						}
+					})
+
+					if len(extraOverlays) > 0 {
+						ui.Row().
+							Style(
+								s.Position(s.Absolute),
+								s.Right(studio.ContentPadX),
+								s.Bottom(16),
+								s.ZIndex(3),
+								s.Gap(8),
+							).Children(func() {
+							for _, mut := range extraOverlays {
+								mt := mut
+								if mt.Surface.Mode == pluginui.SurfaceModeSDUI {
+									if surf, ok := w.resolveSDUISurface(mt.PluginID, firstNonEmptyStr(mt.Surface.SurfaceID, mt.ID)); ok {
+										pluginui.RenderSDUI(surf, w.sduiRenderContext(colors, mt.PluginID, surf.SurfaceID, map[string]any{"mediaId": det.ID}))
+										continue
+									}
+								}
+								if txt := firstNonEmptyStr(mt.Surface.Badge, mt.Surface.Title); txt != "" {
+									ui.Badge(txt).Style(studio.BadgeStyle(colors, mutationBadgeTone(mt)))
+								}
+							}
+						})
 					}
 				})
-			})
+			}
+
+			if slots != nil {
+				heroRes := slots.ResolveSlot(pluginui.SlotWelcomeDetailHero, []pluginui.BuiltinItem{
+					{ID: "hero", AnchorID: "builtin:welcome.detail.hero"},
+				}, evalCtx)
+				if heroRes.ReplacedBy != nil {
+					rep := *heroRes.ReplacedBy
+					if rep.Surface.Mode == pluginui.SurfaceModeWebView {
+						surfID := firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID, "welcome.detail.hero")
+						if host := w.resolveWebViewHost(rep.PluginID, surfID, rep.Surface.Entry); host != nil {
+							ui.Box().Label("Plugin Detail Hero").Style(s.Width(s.Fill), s.Padding(8, studio.ContentPadX, 0, studio.ContentPadX)).Children(func() {
+								studio.StudioCard("Plugin Detail Hero Card", colors, s.Of(s.Padding(12), s.Align(s.Stretch)), func() {
+									w.renderWelcomeWebView(host, "Plugin Detail Hero WebView", 280, colors)
+								})
+							})
+						} else {
+							renderBuiltinHero(nil)
+						}
+					} else if surf, ok := w.resolveSDUISurface(rep.PluginID, firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID)); ok {
+						w.renderSDUIWithFallback(surf, w.sduiRenderContext(colors, rep.PluginID, surf.SurfaceID, map[string]any{
+							"mediaId": det.ID,
+						}), func() {
+							renderBuiltinHero(nil)
+						})
+					} else {
+						renderBuiltinHero(nil)
+					}
+				} else {
+					var overlays []pluginui.SlotMutation
+					for _, it := range heroRes.Items {
+						if it.Mutation != nil {
+							overlays = append(overlays, *it.Mutation)
+						}
+						overlays = append(overlays, it.Augments...)
+					}
+					overlays = append(overlays, heroRes.SlotAugments...)
+					renderBuiltinHero(overlays)
+				}
+			} else {
+				renderBuiltinHero(nil)
+			}
 
 			// 2. Signature 2-Column Action + Metadata/Synopsis Band
 			ui.Row().
@@ -720,6 +806,68 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							return id
 						}).Label(i18n.T("welcome.detail.version")).Style(s.Width(s.Fill), studio.SelectStyle(colors))
 					}
+
+					// Plugin-contributed action buttons (welcome.detail.actions)
+					if slots != nil {
+						actRes := slots.ResolveSlot(pluginui.SlotWelcomeDetailActions, []pluginui.BuiltinItem{
+							{ID: "play", AnchorID: pluginui.AnchorWelcomeDetailPlay},
+							{ID: "favorite", AnchorID: pluginui.AnchorWelcomeDetailFavorite},
+						}, evalCtx)
+						var actMuts []pluginui.SlotMutation
+						for _, it := range actRes.Items {
+							if it.Mutation != nil {
+								actMuts = append(actMuts, *it.Mutation)
+							}
+							actMuts = append(actMuts, it.Augments...)
+						}
+						actMuts = append(actMuts, actRes.SlotAugments...)
+						for _, mut := range actMuts {
+							mt := mut
+							if mt.Surface.Mode == pluginui.SurfaceModeSDUI {
+								if surf, ok := w.resolveSDUISurface(mt.PluginID, firstNonEmptyStr(mt.Surface.SurfaceID, mt.ID)); ok {
+									pluginui.RenderSDUI(surf, w.sduiRenderContext(colors, mt.PluginID, surf.SurfaceID, map[string]any{
+										"mediaId": det.ID,
+									}))
+									continue
+								}
+							}
+							lbl := firstNonEmptyStr(mt.Surface.Title, mt.ID)
+							icon := firstNonEmptyStr(mt.Surface.Icon, "sparkles")
+							ui.ButtonBase().
+								Label(lbl).
+								Tooltip(mt.Surface.Tooltip).
+								OnClick(func() {
+									payload := map[string]any{
+										"mediaId":   det.ID,
+										"mediaKind": string(det.Kind),
+										"title":     det.Title,
+									}
+									for k, v := range mt.Surface.Meta {
+										if _, exists := payload[k]; !exists {
+											payload[k] = v
+										}
+									}
+									w.emitPluginAction(mt.PluginID, firstNonEmptyStr(mt.Surface.SurfaceID, pluginui.SlotWelcomeDetailActions), firstNonEmptyStr(mt.Surface.Action, mt.ID), payload)
+									if mt.Surface.Route != "" && mt.Surface.Action == "" {
+										w.NavigatePluginRoute(mt.Surface.Route)
+									}
+								}).
+								Style(
+									studio.SecondaryBtnStyle(colors),
+									s.Width(s.Fill),
+									s.Height(32),
+									s.MinHeight(32),
+									s.Padding(0, 12),
+									s.Radius(9),
+									s.Gap(6),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+								).Children(func() {
+								welcomeLineIcon(icon, 13.5, 1.75, studio.MutedIconColor)
+								ui.Text(lbl).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"))
+							})
+						}
+					}
 				})
 
 				// Right Column: Compact Inline Metadata + Spec Strip + Expandable Synopsis
@@ -817,6 +965,36 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						}
 						if det.ScrapeLocked {
 							ui.Badge(i18n.T("welcome.detail.matchLocked")).Style(studio.BadgeStyle(colors, "brand"))
+						}
+
+						// Plugin-contributed metadata pills (welcome.detail.meta)
+						if slots != nil {
+							metaRes := slots.ResolveSlot(pluginui.SlotWelcomeDetailMeta, nil, evalCtx)
+							var metaMuts []pluginui.SlotMutation
+							for _, it := range metaRes.Items {
+								if it.Mutation != nil {
+									metaMuts = append(metaMuts, *it.Mutation)
+								}
+							}
+							metaMuts = append(metaMuts, metaRes.SlotAugments...)
+							for _, mut := range metaMuts {
+								mt := mut
+								if mt.Surface.Mode == pluginui.SurfaceModeSDUI {
+									if surf, ok := w.resolveSDUISurface(mt.PluginID, firstNonEmptyStr(mt.Surface.SurfaceID, mt.ID)); ok {
+										pluginui.RenderSDUI(surf, w.sduiRenderContext(colors, mt.PluginID, surf.SurfaceID, map[string]any{
+											"mediaId": det.ID,
+										}))
+										continue
+									}
+								}
+								txt := firstNonEmptyStr(mt.Surface.Badge, mt.Surface.Title)
+								if txt == "" {
+									continue
+								}
+								ui.Badge(txt).
+									Label("Detail Plugin Meta " + txt).
+									Style(studio.BadgeStyle(colors, mutationBadgeTone(mt)))
+							}
 						}
 					})
 
@@ -1082,19 +1260,41 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 			}
 
 			// 6. Plugin Detail Sections & Stills Gallery
+			var sections []DetailSection
 			if w.deps.DetailSections != nil {
-				sections := w.deps.DetailSections(det)
-				if len(sections) > 0 {
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(0, studio.ContentPadX),
-						s.Gap(12),
-					).Children(func() {
-						for _, section := range sections {
-							w.renderPluginDetail(viewCtx, section, colors)
-						}
+				sections = append(sections, w.deps.DetailSections(det)...)
+			}
+			if slots != nil {
+				secRes := slots.ResolveSlot(pluginui.SlotWelcomeDetailSections, nil, evalCtx)
+				for _, it := range secRes.Items {
+					if it.Mutation == nil {
+						continue
+					}
+					m := *it.Mutation
+					mode := string(m.Surface.Mode)
+					if mode == "" {
+						mode = string(pluginui.SurfaceModeSDUI)
+					}
+					sections = append(sections, DetailSection{
+						ID:        m.ID,
+						Title:     firstNonEmptyStr(m.Surface.Title, m.ID),
+						PluginID:  m.PluginID,
+						SurfaceID: firstNonEmptyStr(m.Surface.SurfaceID, m.ID),
+						Mode:      mode,
+						Entry:     m.Surface.Entry,
 					})
 				}
+			}
+			if len(sections) > 0 {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(0, studio.ContentPadX),
+					s.Gap(12),
+				).Children(func() {
+					for _, section := range sections {
+						w.renderPluginDetail(viewCtx, section, colors)
+					}
+				})
 			}
 
 			if len(det.Stills) > 0 {
