@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/harness"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
 
 func writeTestPNG(t *testing.T, w, h int, c color.RGBA) string {
@@ -195,20 +196,38 @@ func TestActivitySegmentGroupingAndPhaseFilter(t *testing.T) {
 		t.Fatal("expected tool rows hidden while segment is collapsed")
 	}
 
-	// Click exploring phase avatar -> opens rail filtered ONLY to exploring tools.
-	if err := tt.Click("Filter phase: exploring"); err != nil {
-		t.Fatalf("Click exploring avatar: %v", err)
+	// Click summary header -> opens timeline rail showing all phases & Alma Verb + Object tool rows.
+	if err := tt.Click("Thinking & 5 tools"); err != nil {
+		t.Fatalf("Click activity summary header: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Read transcript") || !tt.HasText("MCP · notion / search_pages") || !tt.HasText("Load skill · translate") {
-		t.Fatalf("expected exploring tools visible after phase filter, got texts: %v", tt.Texts())
+	if !tt.HasText("transcript 12:00–13:00") || !tt.HasText("MCP · notion / search_pages") || !tt.HasText("translate") || !tt.HasText("12:34") {
+		t.Fatalf("expected timeline tool rows visible after opening rail, got texts: %v", tt.Texts())
 	}
-	if tt.HasText("Capture frames") {
-		t.Fatal("expected making tool 'Capture frames' filtered out when exploring filter is active")
+
+	// Toggle Timeline view button -> filters to last phase, hiding earlier exploring tools.
+	if err := tt.Click("Timeline view"); err != nil {
+		t.Fatalf("Click Timeline view: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("transcript 12:00–13:00") {
+		t.Fatal("expected earlier exploring tool hidden when Timeline view focuses last phase")
+	}
+	if !tt.HasText("MCP · notion / create_page") {
+		t.Fatalf("expected last phase tool visible, got texts: %v", tt.Texts())
+	}
+
+	// Toggle Timeline view again -> restores full timeline.
+	if err := tt.Click("Timeline view"); err != nil {
+		t.Fatalf("Click Timeline view to restore all: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("transcript 12:00–13:00") {
+		t.Fatalf("expected transcript tool restored in full timeline, got texts: %v", tt.Texts())
 	}
 
 	// Expand Read transcript tool detail row.
-	if err := tt.Click("Read transcript"); err != nil {
+	if err := tt.Click("Read transcript 12:00–13:00"); err != nil {
 		t.Fatalf("Click Read transcript: %v", err)
 	}
 	tt.Frame()
@@ -222,15 +241,6 @@ func TestActivitySegmentGroupingAndPhaseFilter(t *testing.T) {
 	}
 	if len(seeked) != 1 || seeked[0] != 754 {
 		t.Fatalf("seeked = %v, want [754]", seeked)
-	}
-
-	// Click exploring avatar again to clear filter -> all phases (including Capture frames) appear.
-	if err := tt.Click("Filter phase: exploring"); err != nil {
-		t.Fatalf("Click exploring avatar to clear filter: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("Capture frames") {
-		t.Fatalf("expected Capture frames visible after clearing phase filter, got: %v", tt.Texts())
 	}
 
 	// Click compaction divider pill to expand summary.
@@ -273,7 +283,7 @@ func TestActivitySegmentAutoCollapseAndManualOverride(t *testing.T) {
 	t.Cleanup(tt.Close)
 
 	// Both segments start open while streaming.
-	if !tt.HasText("Get video info") || !tt.HasText("Get chapters") {
+	if !tt.HasText("video info") || !tt.HasText("chapters") {
 		t.Fatalf("expected both streaming segments open initially, texts: %v", tt.Texts())
 	}
 
@@ -288,16 +298,16 @@ func TestActivitySegmentAutoCollapseAndManualOverride(t *testing.T) {
 
 	// At 500ms (< 1s delay), auto-msg is STILL open.
 	tt.Advance(500 * time.Millisecond)
-	if !tt.HasText("Get video info") {
+	if !tt.HasText("video info") {
 		t.Fatal("expected auto-msg to stay open before 1s delayed auto-collapse")
 	}
 
 	// After 1s total (advance another 700ms), auto-msg auto-collapses, while manual-msg stays open!
 	tt.Advance(700 * time.Millisecond)
-	if tt.HasText("Get video info") {
+	if tt.HasText("video info") {
 		t.Fatal("expected auto-msg to auto-collapse after 1s delay")
 	}
-	if !tt.HasText("Get chapters") {
+	if !tt.HasText("chapters") {
 		t.Fatal("expected manual-msg to remain open due to userToggled override")
 	}
 
@@ -835,5 +845,210 @@ func TestAgentReplyStreamingReactiveCleanlinessAndWidths(t *testing.T) {
 		if pngBuf.Len() < 1024 {
 			t.Fatalf("rendered PNG at width %v unexpectedly tiny (%d bytes)", width, pngBuf.Len())
 		}
+	}
+}
+
+func TestStreamingEmptyMessageShowsImmediateThinkingHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		parts []harness.Part
+	}{
+		{name: "empty_parts", parts: nil},
+		{name: "step_start_only", parts: []harness.Part{{Type: harness.PartStepStart}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := NewAgentReplyUIState()
+			msgSig := ui.NewSignalFunc(harness.Message{
+				ID:    "empty-stream-" + tc.name,
+				Role:  "assistant",
+				Parts: tc.parts,
+			}, nil)
+			streamSig := ui.NewSignal(true)
+
+			tt := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+					renderStreamingAssistantMessageParts(state, msgSig, nil, nil, streamSig, AgentReplyOptions{
+						SidebarWidth: 420,
+						DisableAnim:  true,
+					})
+				})
+			}, 420, 400)
+			t.Cleanup(tt.Close)
+
+			if !tt.HasText("Thinking…") {
+				t.Fatalf("expected immediate 'Thinking…' at t=0ms, got texts: %v", tt.Texts())
+			}
+			rect, ok := tt.Find("Thinking…")
+			if !ok || rect.H <= 0 || rect.W <= 0 {
+				t.Fatalf("expected non-zero height Thinking… header at t=0ms, got ok=%v rect=%+v", ok, rect)
+			}
+
+			// Transition to a completed tool call while still streaming -> gap orb "Thinking…" stays visible.
+			msgSig.Set(harness.Message{
+				ID:   "empty-stream-" + tc.name,
+				Role: "assistant",
+				Parts: []harness.Part{
+					{Type: harness.PartToolCall, ToolCallID: "tc1", ToolName: "get_video_info", State: string(harness.ToolCompleted)},
+				},
+			})
+			tt.Frame()
+			if !tt.HasText("Thinking…") {
+				t.Fatalf("expected live gap 'Thinking…' indicator beneath completed tool segment while streaming, texts: %v", tt.Texts())
+			}
+
+			streamSig.Set(false)
+			tt.Frame()
+		})
+	}
+}
+
+func TestActivitySegmentHeaderLeftAlignedNoGiantGap(t *testing.T) {
+	state := NewAgentReplyUIState()
+	msg := harness.Message{
+		ID:         "msg-align",
+		Role:       "assistant",
+		ThinkingMs: 4200,
+		Parts: []harness.Part{
+			{Type: harness.PartReasoning, Text: "Checking layout alignment."},
+			{Type: harness.PartToolCall, ToolCallID: "t1", ToolName: "read_transcript", State: string(harness.ToolCompleted)},
+			{Type: harness.PartToolCall, ToolCallID: "t2", ToolName: "get_video_info", State: string(harness.ToolCompleted)},
+			{Type: harness.PartToolCall, ToolCallID: "t3", ToolName: "capture_frames", State: string(harness.ToolCompleted)},
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderAssistantMessageParts(state, msg, nil, nil, false, AgentReplyOptions{
+				SidebarWidth: 520,
+				DisableAnim:  true,
+			})
+		})
+	}, 520, 400)
+	t.Cleanup(tt.Close)
+
+	iconRect, ok := tt.Find("Activity icon")
+	if !ok {
+		t.Fatalf("expected 'Activity icon' in texts: %v", tt.Texts())
+	}
+	textRect, ok := tt.Find("Thinking & 3 tools")
+	if !ok {
+		t.Fatalf("expected 'Thinking & 3 tools' in texts: %v", tt.Texts())
+	}
+	gap := textRect.X - iconRect.X
+	if gap < 0 || gap > 28 {
+		t.Fatalf("expected left-aligned header text beside icon (textRect.X - iconRect.X <= 28), got %.2f (icon=%+v, text=%+v)", gap, iconRect, textRect)
+	}
+}
+
+func TestStreamingInterleavedReasoningToolsAndTextZeroRemakes(t *testing.T) {
+	state := NewAgentReplyUIState()
+	msgSig := ui.NewSignalFunc(harness.Message{
+		ID:   "interleave-1",
+		Role: "assistant",
+		Parts: []harness.Part{
+			{Type: harness.PartReasoning, State: "streaming", Text: "Step 1: "},
+			{Type: harness.PartToolCall, ToolCallID: "tc-a", ToolName: "read_transcript", State: string(harness.ToolRunning), Input: map[string]any{"startSec": 0, "endSec": 120}},
+			{Type: harness.PartText, Text: "Initial answer: "},
+		},
+	}, nil)
+	streamSig := ui.NewSignal(true)
+
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderStreamingAssistantMessageParts(state, msgSig, nil, nil, streamSig, AgentReplyOptions{
+				SidebarWidth: 460,
+			})
+		})
+	}, 460, 700)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	baseRemakes := len(tt.Remakes())
+
+	// Perform 30 rapid updates interleaving reasoning deltas, tool completion, and text deltas.
+	var reasonBuf strings.Builder
+	reasonBuf.WriteString("Step 1: ")
+	var textBuf strings.Builder
+	textBuf.WriteString("Initial answer: ")
+	for step := 1; step <= 30; step++ {
+		cur := msgSig.Peek()
+		nextParts := append([]harness.Part(nil), cur.Parts...)
+		switch step % 3 {
+		case 1:
+			fmt.Fprintf(&reasonBuf, "inspecting segment %d. ", step)
+			nextParts[0].Text = reasonBuf.String()
+		case 2:
+			if step == 14 {
+				nextParts[1].State = string(harness.ToolCompleted)
+				nextParts[1].Output = map[string]any{"lines": 12}
+			} else if step == 20 {
+				nextParts[0].State = "done"
+			}
+			fmt.Fprintf(&textBuf, "point %d at 01:%02d, ", step, step)
+			nextParts[2].Text = textBuf.String()
+		case 0:
+			fmt.Fprintf(&textBuf, "detail %d. ", step)
+			nextParts[2].Text = textBuf.String()
+		}
+		cur.Parts = nextParts
+		msgSig.Set(cur)
+		tt.Advance(20 * time.Millisecond)
+	}
+	streamSig.Set(false)
+	tt.Advance(1200 * time.Millisecond)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("expected 0 Untracked reads, got %d: %v", len(u), u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("expected 0 OwnedWrites, got %d: %v", len(w), w)
+	}
+
+	// Verify zero large/excessive remakes of markdown.Stream or message tree during the 30 rapid updates.
+	for _, rm := range tt.Remakes()[baseRemakes:] {
+		if rm.Remade() && rm.Made > 50 {
+			t.Fatalf("unexpected large remake during streaming (%d nodes at %s, cause=%v)", rm.Made, rm.At, rm.Cause)
+		}
+	}
+	if !tt.HasText("detail 30.") {
+		t.Fatalf("expected final streamed text present, texts: %v", tt.Texts())
+	}
+}
+
+func TestActivitySegmentChineseLocaleToolCount(t *testing.T) {
+	prev := i18n.Locale()
+	i18n.ApplyLocale(i18n.LangChineseSimplified)
+	t.Cleanup(func() {
+		i18n.ApplyLocale(prev)
+	})
+
+	state := NewAgentReplyUIState()
+	msg := harness.Message{
+		ID:   "msg-zh",
+		Role: "assistant",
+		Parts: []harness.Part{
+			{Type: harness.PartToolCall, ToolCallID: "z1", ToolName: "get_video_info", State: string(harness.ToolCompleted)},
+			{Type: harness.PartToolCall, ToolCallID: "z2", ToolName: "read_transcript", State: string(harness.ToolCompleted)},
+			{Type: harness.PartToolCall, ToolCallID: "z3", ToolName: "capture_frames", State: string(harness.ToolCompleted)},
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderAssistantMessageParts(state, msg, nil, nil, false, AgentReplyOptions{
+				SidebarWidth: 420,
+				DisableAnim:  true,
+			})
+		})
+	}, 420, 400)
+	t.Cleanup(tt.Close)
+	tt.SetLocale(i18n.LangChineseSimplified)
+	t.Cleanup(func() { tt.SetLocale("") })
+	tt.Frame()
+
+	if !tt.HasText("使用了 3 个工具") {
+		t.Fatalf("expected Chinese summary '使用了 3 个工具', got texts: %v", tt.Texts())
+	}
+	if tt.HasText("tools") || tt.HasText("tool") {
+		t.Fatalf("unexpected mixed English 'tool/tools' in Chinese locale: %v", tt.Texts())
 	}
 }

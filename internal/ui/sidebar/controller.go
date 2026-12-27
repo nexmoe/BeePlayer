@@ -1214,7 +1214,7 @@ func (c *Controller) renderTrailingPanel() {
 												s.Padding(0, 0, 0, 1),
 											).
 											Children(func() {
-												c.renderTopTabBar(titleBar)
+												c.renderTopTabBar(titleBar, panelWidth)
 
 												paneOpacity := ui.NewAnimated(1, vidbeeTabBodyFadeAnim)
 												ui.Watch(func() PanelGroup {
@@ -1637,7 +1637,7 @@ type headerTabItem struct {
 // renderTopTabBar renders VidBee's video-detail underline tab bar flush at the top
 // of the sidebar: horizontal underline tabs (Transcript | Playlist [| Top-Level Plugin Tabs] [| Plugins]) with
 // icon + label and a crisp 2px bottom accent underline flush with the hairline border.
-func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
+func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth ui.Reader[float32]) {
 	tk := cinemaSidebarTokens
 	belowHeader := c.belowHeader.Load()
 	bar := ui.Row().
@@ -2054,7 +2054,7 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 				ui.Show(func() bool {
 					return c.agentShell != nil && c.agentShell.isConfiguredTracked()
 				}, func() {
-					c.renderAgentTabUtilityBar()
+					c.renderAgentTabUtilityBar(panelWidth)
 				})
 			})
 	})
@@ -2062,15 +2062,44 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar]) {
 
 // renderAgentTabUtilityBar renders VidBee's right utility bar (+ / History / ▾)
 // anchored flush right on the tab bar with a 24px soft left gradient fade over scrollable tabs.
-func (c *Controller) renderAgentTabUtilityBar() {
+func (c *Controller) renderAgentTabUtilityBar(panelWidth ui.Reader[float32]) {
 	tk := cinemaSidebarTokens
 	ctx := ui.Current()
-	var hoverCancel func()
-	ui.OnCleanup(func() {
-		if hoverCancel != nil {
-			hoverCancel()
+	a := c.agentShell
+
+	var (
+		closeTimerCancel func()
+		triggerHovered   bool
+		panelHovered     bool
+		openedByHover    bool
+	)
+	cancelCloseTimer := func() {
+		if closeTimerCancel != nil {
+			closeTimerCancel()
+			closeTimerCancel = nil
 		}
+	}
+	scheduleCloseTimer := func() {
+		cancelCloseTimer()
+		closeTimerCancel = ctx.After(160*time.Millisecond, func() {
+			closeTimerCancel = nil
+			if !triggerHovered && !panelHovered && a.skillMenuOpen.Peek() {
+				a.skillMenuOpen.Set(false)
+			}
+		})
+	}
+	ui.OnCleanup(func() {
+		cancelCloseTimer()
 	})
+
+	type workspaceDropdownRow struct {
+		key            string
+		label          string
+		icon           string
+		hasAgentStatus bool
+		dividerBefore  bool
+		onSelect       func()
+	}
 
 	ui.Row().
 		Label("Agent Tab Utility Bar").
@@ -2152,33 +2181,273 @@ func (c *Controller) renderAgentTabUtilityBar() {
 
 					// History Sheet toggle
 					utilBtn(agentT("sidebar.agent.history", "History"), "history", func() bool {
-						return c.agentShell.historyOpen.Get()
+						return a.historyOpen.Get()
 					}, func() {
-						c.agentShell.toggleHistorySheet()
+						a.toggleHistorySheet()
 					})
 
-					// ▾ Skill Switcher / Overflow menu (160ms hover-intent debounce + click toggle)
+					// ▾ Workspace Tabs / Skills Dropdown (shared 160ms hover-leave timer + click toggle)
 					switcherBtn := utilBtn(agentT("sidebar.agent.skillSwitcher", "Skills & tabs"), "chevron-down", func() bool {
-						return c.agentShell.skillMenuOpen.Get()
+						return a.skillMenuOpen.Get()
 					}, func() {
-						if hoverCancel != nil {
-							hoverCancel()
-							hoverCancel = nil
+						cancelCloseTimer()
+						if openedByHover && a.skillMenuOpen.Peek() {
+							openedByHover = false
+							return
 						}
-						c.agentShell.toggleSkillMenu()
+						openedByHover = false
+						a.toggleSkillMenu()
 					})
 					switcherBtn.OnHover(func(inside bool) {
-						if hoverCancel != nil {
-							hoverCancel()
-							hoverCancel = nil
-						}
+						triggerHovered = inside
 						if inside {
-							if !c.agentShell.skillMenuOpen.Peek() {
-								hoverCancel = ctx.After(160*time.Millisecond, func() {
-									c.agentShell.openSkillMenu()
-								})
+							cancelCloseTimer()
+							if !a.skillMenuOpen.Peek() {
+								openedByHover = true
+								a.openSkillMenu()
 							}
+							return
 						}
+						openedByHover = false
+						if a.skillMenuOpen.Peek() {
+							scheduleCloseTimer()
+						}
+					})
+
+					ui.PopoverBase(switcherBtn, a.skillMenuOpen, func(panel ui.Element) {
+						ui.OnCleanup(func() {
+							panelHovered = false
+							openedByHover = false
+							cancelCloseTimer()
+						})
+
+						panel.
+							Label("Agent Skill Switcher Menu").
+							Style(
+								s.MaxHeight(320),
+								s.Padding(6),
+								s.Radius(10),
+								s.Background(s.Hex("#18181B")),
+								s.BorderWidth(1),
+								s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+								s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.55)}),
+								s.Overflow(s.Clip),
+								s.Dynamic(func() s.Attr {
+									w := min(float32(256), max(float32(200), panelWidth.Get()-16))
+									return s.Width(w)
+								}),
+							).
+							OnHover(func(inside bool) {
+								panelHovered = inside
+								if inside {
+									openedByHover = false
+									cancelCloseTimer()
+									return
+								}
+								if a.skillMenuOpen.Peek() {
+									scheduleCloseTimer()
+								}
+							}).
+							OnKey(func(ev ui.KeyEvent) bool {
+								switch ev.Key {
+								case ui.KeyEscape:
+									cancelCloseTimer()
+									a.skillMenuOpen.Set(false)
+									return true
+								case ui.KeySpace, ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
+									return true
+								}
+								return false
+							}).
+							Children(func() {
+								ui.ScrollView().
+									Style(s.Width(s.Fill), s.MaxHeight(306)).
+									Children(func() {
+										ui.Column().
+											Style(s.Width(s.Fill), s.Gap(2)).
+											Children(func() {
+												ui.Dynamic(func() {
+													_ = c.webViewRev.Get()
+													activeKey := c.currentActiveTabKeyTracked()
+													enabledSkills := a.enabledSkillTabsTracked()
+													openChats := a.openChatTabsTracked()
+													pluginTabs := c.resolveTopLevelPluginTabsTracked()
+													showPlugins := len(c.sidebarPluginsSorted()) > 0 || c.trailingGroup.Get() == GroupPlugins
+
+													rows := make([]workspaceDropdownRow, 0, 8+len(enabledSkills)+len(openChats))
+													rows = append(rows,
+														workspaceDropdownRow{
+															key:      string(beeui.SidebarTranscript),
+															label:    i18n.T("sidebar.transcript"),
+															icon:     "transcript",
+															onSelect: func() { c.Show(beeui.SidebarTranscript) },
+														},
+														workspaceDropdownRow{
+															key:            agentOverviewTabKey,
+															label:          agentT("sidebar.agent.overview", "Overview"),
+															icon:           "sparkles",
+															hasAgentStatus: true,
+															onSelect:       func() { c.OpenAgentOverview() },
+														},
+													)
+
+													for idx, sk := range enabledSkills {
+														skName := sk.Name
+														rows = append(rows, workspaceDropdownRow{
+															key:            agentSkillTabKey(skName),
+															label:          sk.Label,
+															hasAgentStatus: true,
+															dividerBefore:  idx == 0,
+															onSelect:       func() { c.OpenAgentSkill(skName) },
+														})
+													}
+													for idx, ct := range openChats {
+														tid := ct.ID
+														rows = append(rows, workspaceDropdownRow{
+															key:            agentChatTabKey(tid),
+															label:          ct.Title,
+															hasAgentStatus: true,
+															dividerBefore:  idx == 0 && len(enabledSkills) == 0,
+															onSelect:       func() { c.OpenAgentFreeChat(tid) },
+														})
+													}
+
+													rows = append(rows, workspaceDropdownRow{
+														key:           string(beeui.SidebarPlaylist),
+														label:         i18n.T("sidebar.playlist"),
+														icon:          "playlist",
+														dividerBefore: true,
+														onSelect:      func() { c.Show(beeui.SidebarPlaylist) },
+													})
+
+													for _, mut := range pluginTabs {
+														tabKey := mut.PluginID + ":" + mut.ID
+														title := mut.Surface.Title
+														if title == "" {
+															title = mut.ID
+														}
+														k := tabKey
+														rows = append(rows, workspaceDropdownRow{
+															key:      "plugin:" + k,
+															label:    title,
+															icon:     mut.Surface.Icon,
+															onSelect: func() { c.ShowPluginTab(k) },
+														})
+													}
+
+													if showPlugins {
+														rows = append(rows, workspaceDropdownRow{
+															key:      string(beeui.SidebarPlugins),
+															label:    i18n.T("sidebar.plugins"),
+															icon:     "plugins",
+															onSelect: func() { c.Show(beeui.SidebarPlugins) },
+														})
+													}
+
+													for _, item := range rows {
+														row := item
+														if row.dividerBefore {
+															ui.Box().Style(
+																s.Width(s.Fill),
+																s.Height(1),
+																s.Margin(4, 6),
+																s.Background(tk.hairline),
+															)
+														}
+														isActive := activeKey == row.key
+														ui.ButtonBase().
+															Label(row.label).
+															Style(
+																s.Width(s.Fill),
+																s.Height(32),
+																s.Padding(0, 8),
+																s.Gap(8),
+																s.Align(s.Center),
+																s.Justify(s.Start),
+																s.Radius(6),
+																s.Background(s.Transparent),
+																s.TextColor(tk.textPrimary),
+																s.Cursor(s.CursorPointer),
+																s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
+															).
+															OnClick(func() {
+																cancelCloseTimer()
+																openedByHover = false
+																a.skillMenuOpen.Set(false)
+																row.onSelect()
+															}).
+															Children(func() {
+																// 16px aligned icon slot (icon for Transcript/Overview/Playlist/Plugins; blank aligned slot for skills/chats).
+																ui.Box().Style(
+																	s.Width(16),
+																	s.Height(16),
+																	s.Align(s.Center),
+																	s.Justify(s.Center),
+																	s.NoShrink(true),
+																).Children(func() {
+																	if row.icon != "" {
+																		ui.Icon(resolveSidebarPluginIcon(row.icon)).Style(
+																			s.Width(14),
+																			s.Height(14),
+																			s.TextColor(tk.textSecondary),
+																			s.NoShrink(true),
+																		)
+																	}
+																})
+																ui.Text(row.label).Style(
+																	s.Grow(1),
+																	s.MinWidth(0),
+																	s.FontSize(13.5),
+																	s.TextAlign(s.Start),
+																	s.SingleLine(true),
+																	s.MaxLines(1),
+																	s.Ellipsis("…"),
+																)
+																if row.hasAgentStatus {
+																	tabKey := row.key
+																	ui.Show(func() bool {
+																		show, _, _ := a.tabStatusDotTracked(tabKey)
+																		return show
+																	}, func() {
+																		ui.Box().
+																			Style(
+																				s.Width(6),
+																				s.Height(6),
+																				s.Radius(3),
+																				s.NoShrink(true),
+																				s.Dynamic(func() s.Attr {
+																					_, colHex, _ := a.tabStatusDotTracked(tabKey)
+																					dotCol := tk.accent
+																					if colHex != "" {
+																						if parsed, err := s.ParseHex(colHex); err == nil {
+																							dotCol = parsed
+																						}
+																					}
+																					return s.Background(dotCol)
+																				}),
+																			)
+																	})
+																}
+																if isActive {
+																	ui.Icon(sbIcon("check")).Style(
+																		s.Width(14),
+																		s.Height(14),
+																		s.TextColor(tk.textPrimary),
+																		s.NoShrink(true),
+																	)
+																}
+															})
+													}
+												})
+											})
+									})
+							})
+					}, ui.Placement{
+						Side:           ui.SideBottom,
+						Align:          s.End,
+						Offset:         4,
+						EdgeMargin:     8,
+						SwallowOutside: true,
 					})
 				})
 		})

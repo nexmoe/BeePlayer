@@ -1022,6 +1022,10 @@ func TestAgentComposerCollapsedVsExpandedGeometry(t *testing.T) {
 	if !ok {
 		t.Fatal("Agent Model Selector trigger not found")
 	}
+	editorRect, ok := tt.Find("Message Agent")
+	if !ok {
+		t.Fatal("Message Agent editor not found")
+	}
 	sendRect, ok := tt.Find("Send")
 	if !ok {
 		t.Fatal("Send button not found")
@@ -1029,6 +1033,13 @@ func TestAgentComposerCollapsedVsExpandedGeometry(t *testing.T) {
 
 	if capRect.H > 56 {
 		t.Fatalf("expected compact single-line capsule height <= 56px, got %.1f (%+v)", capRect.H, capRect)
+	}
+	if editorRect.X < plusRect.X+plusRect.W-0.5 {
+		t.Fatalf("collapsed TextArea overlaps left + button: editor=%+v plus=%+v", editorRect, plusRect)
+	}
+	if editorRect.X+editorRect.W >= modelRect.X {
+		t.Fatalf("collapsed TextArea overlaps Agent Model Selector (right actions): editor=%+v (right=%.1f) model=%+v (left=%.1f)",
+			editorRect, editorRect.X+editorRect.W, modelRect, modelRect.X)
 	}
 	if math.Abs(float64(plusRect.Y-sendRect.Y)) > 2 {
 		t.Fatalf("expected + button and Send button on same single horizontal row: plus=%+v send=%+v", plusRect, sendRect)
@@ -1259,4 +1270,558 @@ func TestAgentVidBeeHistoryDrawerAndDialogs(t *testing.T) {
 	if !tt.HasText("Delete conversation?") || !tt.HasText("This conversation and its messages will be permanently deleted.") {
 		t.Fatalf("missing VidBee delete dialog copy, texts=%v", tt.Texts())
 	}
+}
+
+// firstRowInkX scans rendered pixels inside the given row band [row.Y+4, row.Y+row.H-4]
+// from menuRect.X+6 rightward and returns the X coordinate of the first visible foreground
+// pixel (significantly brighter than the dark #141519/#18181B popover background).
+func firstRowInkX(img *image.RGBA, menuRect, rowRect ui.Rect) (float32, bool) {
+	yStart := int(rowRect.Y + 4)
+	yEnd := int(rowRect.Y + rowRect.H - 4)
+	xStart := int(menuRect.X + 4)
+	xEnd := int(menuRect.X + menuRect.W - 4)
+	if yStart < 0 {
+		yStart = 0
+	}
+	if xStart < 0 {
+		xStart = 0
+	}
+	b := img.Bounds()
+	if yEnd > b.Max.Y {
+		yEnd = b.Max.Y
+	}
+	if xEnd > b.Max.X {
+		xEnd = b.Max.X
+	}
+	for x := xStart; x < xEnd; x++ {
+		for y := yStart; y < yEnd; y++ {
+			px := img.RGBAAt(x, y)
+			// Popover background is #141519 (20,21,25) or #18181B (24,24,27);
+			// icons & text render well above luma 65.
+			if int(px.R) > 65 || int(px.G) > 65 || int(px.B) > 65 {
+				return float32(x), true
+			}
+		}
+	}
+	return 0, false
+}
+
+func TestAgentMenusPopoversActionsAndDismissal(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/popovers.mp4")
+	svc := newTestAgentService(t, false)
+	ctx := context.Background()
+
+	// Seed two enabled providers so model switching is testable end-to-end.
+	if err := svc.SaveProvider(ctx, harness.ProviderConfig{
+		ID:       "test-openai",
+		Kind:     harness.ProviderBYOK,
+		PresetID: "openai",
+		Name:     "OpenAI",
+		ModelID:  "gpt-5",
+		Enabled:  true,
+	}, "sk-test-1"); err != nil {
+		t.Fatalf("SaveProvider openai: %v", err)
+	}
+	if err := svc.SaveProvider(ctx, harness.ProviderConfig{
+		ID:       "test-anthropic",
+		Kind:     harness.ProviderBYOK,
+		PresetID: "anthropic",
+		Name:     "Anthropic",
+		ModelID:  "claude-sonnet-4",
+		Enabled:  true,
+	}, "sk-test-2"); err != nil {
+		t.Fatalf("SaveProvider anthropic: %v", err)
+	}
+
+	mediaKey := agent.MediaKeyForURL("/movies/popovers.mp4")
+	th, err := svc.CreateThread(ctx, mediaKey, "Popover Test Chat")
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	now := time.Now().UTC()
+	u1 := harness.Message{ID: "u1", ThreadID: th.ID, Role: "user", Text: "Summarize first part", CreatedAt: now}
+	a1 := harness.Message{
+		ID: "a1", ThreadID: th.ID, ParentID: "u1", Role: "assistant",
+		Text: "First reply body", Parts: []harness.Part{{Type: harness.PartText, Text: "First reply body"}}, CreatedAt: now.Add(time.Second),
+	}
+	u2 := harness.Message{ID: "u2", ThreadID: th.ID, ParentID: "a1", Role: "user", Text: "Follow up question below", CreatedAt: now.Add(2 * time.Second)}
+	_ = svc.Store.PutMessage(ctx, u1)
+	_ = svc.Store.PutMessage(ctx, a1)
+	_ = svc.Store.PutMessage(ctx, u2)
+	_ = svc.Store.SetLeafID(ctx, th.ID, u2.ID)
+
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+
+	var savedName string
+	var savedBytes []byte
+	ctrl.agentShell.mu.Lock()
+	ctrl.agentShell.saveFileFn = func(suggestedName string, data []byte) (string, error) {
+		savedName = suggestedName
+		savedBytes = append([]byte(nil), data...)
+		return "/tmp/" + suggestedName, nil
+	}
+	ctrl.agentShell.mu.Unlock()
+
+	ctrl.SetAgentService(svc)
+	ctrl.OpenAgentFreeChat(th.ID)
+
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 1000, 680)
+	t.Cleanup(tt.Close)
+	tt.Advance(300 * time.Millisecond)
+
+	sbRect, ok := tt.Find("Trailing Sidebar Surface")
+	if !ok {
+		t.Fatal("Trailing Sidebar Surface not found")
+	}
+	assertWithinSidebar := func(name string, r ui.Rect) {
+		t.Helper()
+		if r.W <= 0 || r.H <= 0 {
+			t.Fatalf("%s has empty bounds: %+v", name, r)
+		}
+		if r.X < sbRect.X-1 || r.X+r.W > sbRect.X+sbRect.W+1 {
+			t.Fatalf("%s bounds %+v overflow sidebar [%v, %v]", name, r, sbRect.X, sbRect.X+sbRect.W)
+		}
+	}
+
+	// 1. ▾ Workspace Tabs / Skills Dropdown: click -> navigate -> click outside -> hover-leave timer.
+	if err := tt.Click("Skills & tabs"); err != nil {
+		t.Fatalf("Click Skills & tabs: %v", err)
+	}
+	tt.Frame()
+	swRect, ok := tt.Find("Agent Skill Switcher Menu")
+	if !ok {
+		t.Fatal("expected Agent Skill Switcher Menu after clicking ▾")
+	}
+	assertWithinSidebar("Agent Skill Switcher Menu", swRect)
+	// Verify VidBee workspace tabs are listed (Transcript, Overview, skills, open chat, Playlist).
+	for _, want := range []string{"Transcript", "Overview", "FAQ", "Popover Test Chat", "Playlist"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q inside workspace tabs dropdown, texts=%v", want, tt.Texts())
+		}
+	}
+	// Click FAQ inside popover -> navigates and closes popover cleanly.
+	if err := tt.Click("FAQ"); err != nil {
+		t.Fatalf("Click FAQ inside switcher popover: %v", err)
+	}
+	tt.Frame()
+	if ctrl.agentShell.skillMenuOpen.Peek() {
+		t.Fatal("expected skillMenuOpen to close after selecting FAQ")
+	}
+	if got := ctrl.agentShell.activeTabKey.Peek(); got != agentSkillTabKey("generate-faq") {
+		t.Fatalf("expected activeTabKey=%q, got %q", agentSkillTabKey("generate-faq"), got)
+	}
+
+	// Click ▾ -> click Overview -> navigates cleanly.
+	if err := tt.Click("Skills & tabs"); err != nil {
+		t.Fatalf("Click Skills & tabs (2): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Overview"); err != nil {
+		t.Fatalf("Click Overview inside switcher popover: %v", err)
+	}
+	tt.Frame()
+	if got := ctrl.agentShell.activeTabKey.Peek(); got != agentOverviewTabKey {
+		t.Fatalf("expected activeTabKey=%q, got %q", agentOverviewTabKey, got)
+	}
+
+	// Click ▾ -> click outside on Video Stage -> closes popover.
+	if err := tt.Click("Skills & tabs"); err != nil {
+		t.Fatalf("Click Skills & tabs (3): %v", err)
+	}
+	tt.Frame()
+	tt.ClickAt(ui.Point{X: 40, Y: 40})
+	tt.Frame()
+	if ctrl.agentShell.skillMenuOpen.Peek() {
+		t.Fatal("expected outside click to close Agent Skill Switcher Menu")
+	}
+
+	// Hover-leave 160ms timer across trigger + panel:
+	if err := tt.Hover("Skills & tabs"); err != nil {
+		t.Fatalf("Hover Skills & tabs: %v", err)
+	}
+	tt.Frame()
+	if !ctrl.agentShell.skillMenuOpen.Peek() {
+		t.Fatal("expected hovering ▾ trigger to open workspace tabs popover")
+	}
+	// Move onto panel within 160ms -> cancels close timer and keeps popover open!
+	swRect, ok = tt.Find("Agent Skill Switcher Menu")
+	if !ok {
+		t.Fatal("expected Agent Skill Switcher Menu on hover")
+	}
+	tt.MoveTo(swRect.Center())
+	tt.Advance(220 * time.Millisecond)
+	if !ctrl.agentShell.skillMenuOpen.Peek() {
+		t.Fatal("expected moving pointer onto panel to cancel 160ms close timer")
+	}
+	// Leave panel -> closes after 160ms!
+	tt.MoveTo(ui.Point{X: 40, Y: 40})
+	tt.Advance(220 * time.Millisecond)
+	if ctrl.agentShell.skillMenuOpen.Peek() {
+		t.Fatal("expected leaving panel to close workspace tabs popover after 160ms")
+	}
+
+	// Switch back to our seeded chat thread for composer, reply menu, and history tests.
+	ctrl.OpenAgentFreeChat(th.ID)
+	tt.Advance(250 * time.Millisecond)
+
+	// 2. AgentModelSelect Popover: click -> Model -> pick model -> updates selectedModelRef & closes.
+	if err := tt.Click("Agent Model Selector"); err != nil {
+		t.Fatalf("Click Agent Model Selector: %v", err)
+	}
+	tt.Frame()
+	popRect, ok := tt.Find("Agent Model Select Popover")
+	if !ok {
+		t.Fatal("expected Agent Model Select Popover")
+	}
+	assertWithinSidebar("Agent Model Select Popover", popRect)
+	if err := tt.Click("Model"); err != nil {
+		t.Fatalf("Click Model row: %v", err)
+	}
+	tt.Frame()
+	// Escape inside models subview returns to root without closing popover!
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !ctrl.agentShell.modelMenuOpen.Peek() {
+		t.Fatal("expected Escape inside models subview to return to root without closing popover")
+	}
+	if err := tt.Click("Model"); err != nil {
+		t.Fatalf("Click Model row (2): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("claude-sonnet-4"); err != nil {
+		t.Fatalf("Click claude-sonnet-4 model row: %v", err)
+	}
+	tt.Frame()
+	if ctrl.agentShell.modelMenuOpen.Peek() {
+		t.Fatal("expected model popover to close after selecting model")
+	}
+	if got := ctrl.agentShell.selectedModelRef.Peek(); got != "test-anthropic/claude-sonnet-4" {
+		t.Fatalf("expected selectedModelRef=%q, got %q", "test-anthropic/claude-sonnet-4", got)
+	}
+	// Click outside closes AgentModelSelect popover.
+	if err := tt.Click("Agent Model Selector"); err != nil {
+		t.Fatalf("Click Agent Model Selector (2): %v", err)
+	}
+	tt.Frame()
+	tt.ClickAt(ui.Point{X: 40, Y: 40})
+	tt.Frame()
+	if ctrl.agentShell.modelMenuOpen.Peek() {
+		t.Fatal("expected outside click to close Agent Model Select Popover")
+	}
+
+	// 3. @ Mention Menu: opens above capsule, keeps focus in editor, filters & inserts token on click.
+	// Also verify collapsed TextArea stays strictly left of the wider "claude-sonnet-4" model selector.
+	if edRect, ok := tt.Find("Message Agent"); ok {
+		if msRect, ok := tt.Find("Agent Model Selector"); ok {
+			if edRect.X+edRect.W >= msRect.X {
+				t.Fatalf("collapsed TextArea overlaps wider Agent Model Selector: editor=%+v (right=%.1f) model=%+v (left=%.1f)",
+					edRect, edRect.X+edRect.W, msRect, msRect.X)
+			}
+		}
+	}
+	if err := tt.Click("Message Agent"); err != nil {
+		t.Fatalf("Click Message Agent: %v", err)
+	}
+	tt.Frame()
+	tt.Type("@")
+	tt.Frame()
+	if !tt.Focused("Message Agent") {
+		t.Fatal("expected keyboard focus to remain in Message Agent when @ mention popover opens")
+	}
+	capRect, ok := tt.Find("Agent Composer Capsule")
+	if !ok {
+		t.Fatal("Agent Composer Capsule not found")
+	}
+	mRect, ok := tt.Find("Agent Mention Menu")
+	if !ok {
+		t.Fatal("Agent Mention Menu not found")
+	}
+	assertWithinSidebar("Agent Mention Menu", mRect)
+	if mRect.Y+mRect.H > capRect.Y+1 {
+		t.Fatalf("expected Agent Mention Menu above capsule: mention=%+v capsule=%+v", mRect, capRect)
+	}
+	// Continue typing while popover is open -> filters seamlessly!
+	tt.Type("vid")
+	tt.Frame()
+	if err := tt.Click("Mention @video"); err != nil {
+		t.Fatalf("Click Mention @video: %v", err)
+	}
+	tt.Frame()
+	if ctrl.agentShell.mentionOpen.Peek() {
+		t.Fatal("expected @ mention menu to close after clicking option")
+	}
+	if got := ctrl.agentShell.draft.Peek(); got != "@video " {
+		t.Fatalf("expected draft=%q after clicking @video mention, got %q", "@video ", got)
+	}
+
+	// 4. Reply ⋯ More Menu: floats via Popover without shifting message flow!
+	followUpBefore, ok := tt.Find("Follow up question below")
+	if !ok {
+		t.Fatalf("expected follow-up message visible, texts=%v", tt.Texts())
+	}
+	actionsBefore, ok := tt.Find("Agent Reply Actions")
+	if !ok {
+		t.Fatal("expected Agent Reply Actions visible")
+	}
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatalf("Click reply More actions (⋯): %v", err)
+	}
+	tt.Frame()
+	rmRect, ok := tt.Find("Reply More Menu")
+	if !ok {
+		t.Fatal("expected Reply More Menu popover visible")
+	}
+	assertWithinSidebar("Reply More Menu", rmRect)
+	followUpAfter, _ := tt.Find("Follow up question below")
+	actionsAfter, _ := tt.Find("Agent Reply Actions")
+	if math.Abs(float64(followUpAfter.Y-followUpBefore.Y)) > 0.5 || math.Abs(float64(actionsAfter.H-actionsBefore.H)) > 0.5 {
+		t.Fatalf("Reply More Menu shifted message flow! followUpY %.1f->%.1f actionsH %.1f->%.1f",
+			followUpBefore.Y, followUpAfter.Y, actionsBefore.H, actionsAfter.H)
+	}
+	if err := tt.Click("Export Markdown"); err != nil {
+		t.Fatalf("Click Export Markdown in Reply More Menu: %v", err)
+	}
+	tt.Frame()
+	if ctrl.agentShell.replyMoreMsgID.Peek() != "" {
+		t.Fatal("expected replyMoreMsgID to clear after clicking Export Markdown")
+	}
+	if savedName == "" || !strings.Contains(string(savedBytes), "First reply body") {
+		t.Fatalf("expected Export Markdown to save reply markdown, name=%q len=%d", savedName, len(savedBytes))
+	}
+
+	// 5a. Share Card Dialog: clicking inside does NOT close dialog; clicking scrim DOES close it.
+	if err := tt.Click("Share card"); err != nil {
+		t.Fatalf("Click Share card: %v", err)
+	}
+	tt.Frame()
+	scDlg, ok := tt.Find("Agent Share Card Dialog")
+	if !ok {
+		t.Fatal("expected Agent Share Card Dialog")
+	}
+	// Click inside dialog card -> must stay open!
+	tt.ClickAt(ui.Point{X: scDlg.X + 20, Y: scDlg.Y + 20})
+	tt.Frame()
+	if !ctrl.agentShell.shareDialogOpen.Peek() {
+		t.Fatal("clicking inside Agent Share Card Dialog closed it prematurely (bubbling bug!)")
+	}
+	// Click outside dialog card on top scrim band (clear of the 8px left resize handle) -> closes cleanly!
+	tt.ClickAt(ui.Point{X: scDlg.X + scDlg.W/2, Y: sbRect.Y + sidebarTabBarHeight + 6})
+	tt.Frame()
+	if ctrl.agentShell.shareDialogOpen.Peek() {
+		t.Fatal("expected clicking scrim outside Share Card Dialog to close it")
+	}
+
+	// 5b. History Sheet -> row ⋯ popover -> Rename dialog (click inside input does NOT close!) -> Save -> Delete dialog!
+	if err := tt.Click("History"); err != nil {
+		t.Fatalf("Click History: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("More actions Popover Test Chat"); err != nil {
+		t.Fatalf("Click More actions on history row: %v", err)
+	}
+	tt.Frame()
+	hMenuRect, ok := tt.Find("History Row Menu")
+	if !ok {
+		t.Fatal("expected History Row Menu popover")
+	}
+	assertWithinSidebar("History Row Menu", hMenuRect)
+	if err := tt.Click("Rename"); err != nil {
+		t.Fatalf("Click Rename: %v", err)
+	}
+	tt.Frame()
+	// Click outside Rename dialog on its scrim backdrop -> closes cleanly!
+	if renDlg, ok := tt.Find("Rename Conversation Dialog"); ok {
+		tt.ClickAt(ui.Point{X: renDlg.X + renDlg.W/2, Y: sbRect.Y + 20})
+		tt.Frame()
+		if _, stillOpen := tt.Find("Rename Conversation Dialog"); stillOpen {
+			t.Fatal("expected clicking scrim outside Rename Conversation Dialog to close it")
+		}
+	}
+	// Re-open Rename dialog to verify clicking INSIDE input does NOT close prematurely.
+	if err := tt.Click("More actions Popover Test Chat"); err != nil {
+		t.Fatalf("Click More actions on history row (2): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Rename"); err != nil {
+		t.Fatalf("Click Rename (2): %v", err)
+	}
+	tt.Frame()
+	// CRITICAL: Click directly inside the Rename input (pointer press inside dialog must NOT bubble to scrim!).
+	if err := tt.Click("Rename thread input"); err != nil {
+		t.Fatalf("Click Rename thread input: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Rename Conversation Dialog"); !ok {
+		t.Fatal("clicking inside Rename thread input closed Rename Conversation Dialog prematurely (scrim bubbling bug!)")
+	}
+	tt.Key(ui.Super, ui.KeyA)
+	tt.Type("Renamed Via Click")
+	tt.Frame()
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("Click Save rename: %v", err)
+	}
+	tt.Advance(100 * time.Millisecond)
+	renamed, err := svc.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread after rename: %v", err)
+	}
+	if renamed.Title != "Renamed Via Click" {
+		t.Fatalf("expected renamed title %q, got %q", "Renamed Via Click", renamed.Title)
+	}
+
+	// Open Delete dialog -> click inside dialog body (must NOT close!) -> click Delete button -> deletes thread!
+	if err := tt.Click("More actions Renamed Via Click"); err != nil {
+		t.Fatalf("Click More actions after rename: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("Click Delete in history row menu: %v", err)
+	}
+	tt.Frame()
+	delDlg, ok := tt.Find("Delete Conversation Dialog")
+	if !ok {
+		t.Fatal("expected Delete Conversation Dialog")
+	}
+	// Click inside dialog card body -> must stay open!
+	tt.ClickAt(ui.Point{X: delDlg.X + 20, Y: delDlg.Y + 20})
+	tt.Frame()
+	if _, ok := tt.Find("Delete Conversation Dialog"); !ok {
+		t.Fatal("clicking inside Delete Conversation Dialog closed it prematurely (scrim bubbling bug!)")
+	}
+	if err := tt.Click("Confirm"); err != nil {
+		t.Fatalf("Click Confirm delete: %v", err)
+	}
+	tt.Advance(100 * time.Millisecond)
+	if _, err := svc.GetThread(ctx, th.ID); err == nil {
+		t.Fatal("expected thread to be deleted after clicking Delete inside dialog")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes: %v", ow)
+	}
+}
+
+func TestAgentMenuRowLeftAlignment(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/align.mp4")
+	svc := newTestAgentService(t, false)
+	ctx := context.Background()
+
+	if err := svc.SaveProvider(ctx, harness.ProviderConfig{
+		ID:       "test-openai",
+		Kind:     harness.ProviderBYOK,
+		PresetID: "openai",
+		Name:     "OpenAI",
+		ModelID:  "gpt-5",
+		Enabled:  true,
+	}, "sk-test"); err != nil {
+		t.Fatalf("SaveProvider: %v", err)
+	}
+
+	mediaKey := agent.MediaKeyForURL("/movies/align.mp4")
+	th, err := svc.CreateThread(ctx, mediaKey, "Alignment Check")
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	now := time.Now().UTC()
+	u1 := harness.Message{ID: "u1", ThreadID: th.ID, Role: "user", Text: "Hi", CreatedAt: now}
+	a1 := harness.Message{
+		ID: "a1", ThreadID: th.ID, ParentID: "u1", Role: "assistant",
+		Text: "Aligned reply", Parts: []harness.Part{{Type: harness.PartText, Text: "Aligned reply"}}, CreatedAt: now.Add(time.Second),
+	}
+	_ = svc.Store.PutMessage(ctx, u1)
+	_ = svc.Store.PutMessage(ctx, a1)
+	_ = svc.Store.SetLeafID(ctx, th.ID, a1.ID)
+
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+	ctrl.OpenAgentFreeChat(th.ID)
+
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 1000, 680)
+	t.Cleanup(tt.Close)
+	tt.Advance(300 * time.Millisecond)
+
+	assertRowLeftAligned := func(menuName, rowLabel string) {
+		t.Helper()
+		menuRect, ok := tt.Find(menuName)
+		if !ok {
+			t.Fatalf("menu %q not found", menuName)
+		}
+		rowRect, ok := tt.Find(rowLabel)
+		if !ok {
+			t.Fatalf("row %q not found inside %q", rowLabel, menuName)
+		}
+		inkX, found := firstRowInkX(tt.Image(), menuRect, rowRect)
+		if !found {
+			t.Fatalf("no rendered icon/text ink found for row %q in %q (menu=%+v row=%+v)", rowLabel, menuName, menuRect, rowRect)
+		}
+		offset := inkX - menuRect.X
+		if offset > 24 {
+			t.Fatalf("row %q in %q is NOT left-aligned! firstInkX=%.1f menuX=%.1f offset=%.1fpx (>24px)",
+				rowLabel, menuName, inkX, menuRect.X, offset)
+		}
+	}
+
+	// 1. AgentModelSelect root + models subview ("Model", "gpt-5", "Manage AI Settings…").
+	if err := tt.Click("Agent Model Selector"); err != nil {
+		t.Fatalf("Click Agent Model Selector: %v", err)
+	}
+	tt.Frame()
+	assertRowLeftAligned("Agent Model Select Popover", "Model")
+	assertRowLeftAligned("Agent Model Select Popover", "Reasoning effort")
+	if err := tt.Click("Model"); err != nil {
+		t.Fatalf("Click Model: %v", err)
+	}
+	tt.Frame()
+	assertRowLeftAligned("Agent Model Select Popover", "gpt-5")
+	assertRowLeftAligned("Agent Model Select Popover", "Manage AI Settings…")
+	tt.ClickAt(ui.Point{X: 40, Y: 40})
+	tt.Frame()
+
+	// 2. AgentSkillSwitcherMenu ("Transcript", "Overview", and skill row "FAQ").
+	if err := tt.Click("Skills & tabs"); err != nil {
+		t.Fatalf("Click Skills & tabs: %v", err)
+	}
+	tt.Frame()
+	assertRowLeftAligned("Agent Skill Switcher Menu", "Transcript")
+	assertRowLeftAligned("Agent Skill Switcher Menu", "Overview")
+	// Skill rows reserve the 16px aligned icon slot + 8px gap -> text starts near x=38px (never centered ~110px).
+	if menuRect, ok := tt.Find("Agent Skill Switcher Menu"); ok {
+		if faqRow, ok := tt.Find("FAQ"); ok {
+			inkX, found := firstRowInkX(tt.Image(), menuRect, faqRow)
+			if !found {
+				t.Fatalf("no rendered text ink found for FAQ row in Agent Skill Switcher Menu")
+			}
+			if off := inkX - menuRect.X; off > 44 {
+				t.Fatalf("FAQ row in Agent Skill Switcher Menu appears centered: offset=%.1fpx (>44px)", off)
+			}
+		}
+	}
+	tt.ClickAt(ui.Point{X: 40, Y: 40})
+	tt.Frame()
+
+	// 3. ReplyMoreMenu ("Rerun", "Export Markdown", "Export Print HTML / PDF").
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatalf("Click More actions: %v", err)
+	}
+	tt.Frame()
+	assertRowLeftAligned("Reply More Menu", "Rerun")
+	assertRowLeftAligned("Reply More Menu", "Export Markdown")
+	assertRowLeftAligned("Reply More Menu", "Export Print HTML / PDF")
+	tt.ClickAt(ui.Point{X: 40, Y: 40})
+	tt.Frame()
+
+	// 4. AgentMentionMenu ("Mention @video").
+	if err := tt.Click("Message Agent"); err != nil {
+		t.Fatalf("Click Message Agent: %v", err)
+	}
+	tt.Type("@")
+	tt.Frame()
+	assertRowLeftAligned("Agent Mention Menu", "Mention @video")
 }

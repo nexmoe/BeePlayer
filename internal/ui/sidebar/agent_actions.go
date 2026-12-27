@@ -29,10 +29,29 @@ func (c *Controller) renderAgentReplyActions(th harness.Thread, msg harness.Mess
 		}
 	})
 
+	moreOpen := ui.NewSignal(a.replyMoreMsgID.Peek() == msg.ID)
+	ui.Watch(func() bool {
+		return a.replyMoreMsgID.Get() == msg.ID
+	}, func(open, _ bool) {
+		if moreOpen.Peek() != open {
+			moreOpen.Set(open)
+		}
+	})
+	ui.Watch(moreOpen.Get, func(open, prev bool) {
+		if open == prev {
+			return
+		}
+		if !open && a.replyMoreMsgID.Peek() == msg.ID {
+			a.replyMoreMsgID.Set("")
+		} else if open && a.replyMoreMsgID.Peek() != msg.ID {
+			a.replyMoreMsgID.Set(msg.ID)
+		}
+	})
+
 	siblings, siblingIdx := harness.SiblingVersions(&th, msg.ID)
 
-	actionIconBtn := func(label, iconName string, onClick func()) {
-		ui.ButtonBase().
+	actionIconBtn := func(label, iconName string, onClick func()) ui.Element {
+		return ui.ButtonBase().
 			Label(label).
 			Tooltip(label).
 			Style(
@@ -108,13 +127,22 @@ func (c *Controller) renderAgentReplyActions(th harness.Thread, msg harness.Mess
 						a.shareDialogOpen.Set(true)
 					})
 
-					// More (⋯) clamped popover toggle
-					actionIconBtn(agentT("sidebar.agent.actions.more", "More actions"), "more-horizontal", func() {
+					// More (⋯) floating popover toggle
+					moreBtn := actionIconBtn(agentT("sidebar.agent.actions.more", "More actions"), "more-horizontal", func() {
 						if a.replyMoreMsgID.Peek() == msg.ID {
 							a.replyMoreMsgID.Set("")
 						} else {
 							a.replyMoreMsgID.Set(msg.ID)
 						}
+					})
+					ui.PopoverBase(moreBtn, moreOpen, func(panel ui.Element) {
+						c.populateReplyMoreMenu(panel, th, msg, run, moreOpen)
+					}, ui.Placement{
+						Side:           ui.SideTop,
+						Align:          s.Start,
+						Offset:         6,
+						EdgeMargin:     8,
+						SwallowOutside: true,
 					})
 
 					// Branch Switcher (< 1/N >) when len(siblings) > 1
@@ -184,18 +212,26 @@ func (c *Controller) renderAgentReplyActions(th harness.Thread, msg harness.Mess
 							})
 					}
 				})
-
-			// Inline clamped More (⋯) action menu strictly inside Sidebar bounds.
-			ui.Show(func() bool { return a.replyMoreMsgID.Get() == msg.ID }, func() {
-				c.renderReplyMoreMenu(th, msg, run)
-			})
 		})
 }
 
-func (c *Controller) renderReplyMoreMenu(th harness.Thread, msg harness.Message, run *harness.Run) {
+func (c *Controller) populateReplyMoreMenu(
+	panel ui.Element,
+	th harness.Thread,
+	msg harness.Message,
+	run *harness.Run,
+	moreOpen *ui.Signal[bool],
+) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
 	title, sourceURL, thinkingLabel := c.replyExportMeta(th, msg, run)
+
+	closeMenu := func() {
+		moreOpen.Set(false)
+		if a.replyMoreMsgID.Peek() == msg.ID {
+			a.replyMoreMsgID.Set("")
+		}
+	}
 
 	menuRow := func(label, iconName string, onClick func()) {
 		ui.ButtonBase().
@@ -207,22 +243,32 @@ func (c *Controller) renderReplyMoreMenu(th harness.Thread, msg harness.Message,
 				s.Radius(6),
 				s.Gap(8),
 				s.Align(s.Center),
+				s.Justify(s.Start),
 				s.Background(s.Transparent),
 				s.TextColor(tk.textPrimary),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(tk.hoverBg)),
 			).
 			OnClick(func() {
-				a.replyMoreMsgID.Set("")
+				closeMenu()
 				onClick()
 			}).
 			Children(func() {
-				ui.Icon(sbIcon(iconName)).Style(s.Width(13.5), s.Height(13.5), s.TextColor(tk.textSecondary))
-				ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+				ui.Icon(sbIcon(iconName)).Style(s.Width(13.5), s.Height(13.5), s.TextColor(tk.textSecondary), s.NoShrink(true))
+				ui.Text(label).Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.FontSize(12.5),
+					s.FontWeight(s.Medium),
+					s.TextAlign(s.Start),
+					s.SingleLine(true),
+					s.MaxLines(1),
+					s.Ellipsis("…"),
+				)
 			})
 	}
 
-	ui.Column().
+	panel.
 		Label("Reply More Menu").
 		Style(
 			s.Width(210),
@@ -233,12 +279,11 @@ func (c *Controller) renderReplyMoreMenu(th harness.Thread, msg harness.Message,
 			s.BorderWidth(1),
 			s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.50)}),
-			s.Gap(2),
 		).
 		OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
 			case ui.KeyEscape:
-				a.replyMoreMsgID.Set("")
+				closeMenu()
 				return true
 			case ui.KeySpace, ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
 				return true
@@ -246,16 +291,18 @@ func (c *Controller) renderReplyMoreMenu(th harness.Thread, msg harness.Message,
 			return false
 		}).
 		Children(func() {
-			menuRow(agentT("sidebar.agent.actions.rerun", "Rerun"), "rotate-cw", func() {
-				a.rerunMessage(msg.ID)
-			})
-			menuRow(agentT("sidebar.agent.actions.exportMarkdown", "Export Markdown"), "download", func() {
-				md := agent.FormatMarkdownExport(title, sourceURL, thinkingLabel, msg.Text)
-				a.saveBytesToFile(sanitizeExportFilename(title)+".md", []byte(md))
-			})
-			menuRow(agentT("sidebar.agent.actions.exportPrintHTML", "Export Print HTML / PDF"), "export", func() {
-				htmlDoc := agent.BuildPrintHTML(title, sourceURL, thinkingLabel, msg.Text, true)
-				a.saveBytesToFile(sanitizeExportFilename(title)+".html", []byte(htmlDoc))
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				menuRow(agentT("sidebar.agent.actions.rerun", "Rerun"), "rotate-cw", func() {
+					a.rerunMessage(msg.ID)
+				})
+				menuRow(agentT("sidebar.agent.actions.exportMarkdown", "Export Markdown"), "download", func() {
+					md := agent.FormatMarkdownExport(title, sourceURL, thinkingLabel, msg.Text)
+					a.saveBytesToFile(sanitizeExportFilename(title)+".md", []byte(md))
+				})
+				menuRow(agentT("sidebar.agent.actions.exportPrintHTML", "Export Print HTML / PDF"), "export", func() {
+					htmlDoc := agent.BuildPrintHTML(title, sourceURL, thinkingLabel, msg.Text, true)
+					a.saveBytesToFile(sanitizeExportFilename(title)+".html", []byte(htmlDoc))
+				})
 			})
 		})
 }
@@ -319,17 +366,13 @@ func (c *Controller) renderAgentShareCardDialog(panelWidth ui.Reader[float32]) {
 	}()
 
 	ui.Box().
-		Label("Share Card Dialog Backdrop").
+		Label("Share Card Modal").
 		Style(
 			s.Position(s.Absolute),
 			s.Top(sidebarTabBarHeight),
 			s.Right(0),
 			s.Bottom(0),
 			s.Left(0),
-			s.Background(s.RGBA(0, 0, 0, 0.58)),
-			s.Padding(12),
-			s.Align(s.Center),
-			s.Justify(s.Center),
 		).
 		OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
@@ -342,21 +385,54 @@ func (c *Controller) renderAgentShareCardDialog(panelWidth ui.Reader[float32]) {
 			return false
 		}).
 		Children(func() {
-			ui.Column().
-				Label("Agent Share Card Dialog").
-				Focusable().
+			// Sibling 1: Scrim backdrop — clicking outside the card hits this and closes cleanly.
+			ui.Box().
+				Label("Share Card Dialog Backdrop").
 				Style(
-					s.Width(s.Fill),
-					s.Height(s.Fill),
-					s.MaxHeight(520),
-					s.Radius(12),
-					s.Background(s.Hex("#141519")),
-					s.BorderWidth(1),
-					s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
-					s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.65)}),
-					s.Overflow(s.Clip),
+					s.Position(s.Absolute),
+					s.Top(0),
+					s.Right(0),
+					s.Bottom(0),
+					s.Left(0),
+					s.Background(s.RGBA(0, 0, 0, 0.58)),
+				).
+				OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress {
+						a.shareDialogOpen.Set(false)
+					}
+				})
+
+			// Sibling 2: PassThrough centering container holding the non-passthrough dialog card.
+			ui.Box().
+				PassThrough(true).
+				Style(
+					s.Position(s.Absolute),
+					s.Top(0),
+					s.Right(0),
+					s.Bottom(0),
+					s.Left(0),
+					s.Padding(12),
+					s.Align(s.Center),
+					s.Justify(s.Center),
 				).
 				Children(func() {
+					ui.Column().
+						Label("Agent Share Card Dialog").
+						PassThrough(false).
+						Focusable().
+						OnPointer(func(ui.PointerEvent) {}).
+						Style(
+							s.Width(s.Fill),
+							s.Height(s.Fill),
+							s.MaxHeight(520),
+							s.Radius(12),
+							s.Background(s.Hex("#141519")),
+							s.BorderWidth(1),
+							s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
+							s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.65)}),
+							s.Overflow(s.Clip),
+						).
+						Children(func() {
 					// Dialog header
 					ui.Row().
 						Style(
@@ -498,6 +574,7 @@ func (c *Controller) renderAgentShareCardDialog(panelWidth ui.Reader[float32]) {
 									ui.Icon(sbIcon("save")).Style(s.Width(13), s.Height(13))
 									ui.Text(agentT("sidebar.agent.share.savePNG", "Save PNG")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
 								})
+						})
 						})
 				})
 		})

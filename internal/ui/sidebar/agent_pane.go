@@ -153,6 +153,7 @@ type agentShellState struct {
 	tabStatuses     map[string]*agentTabStatus
 	threadToTab     map[string]string
 	pinnedSkills    []agentSkillTabInfo
+	enabledSkills   []agentSkillTabInfo
 	allSkills       []skills.Skill
 	extraOpenSkills []string
 	openChats       []agentChatTabInfo
@@ -496,6 +497,28 @@ func (a *agentShellState) pinnedSkillTabsTracked() []agentSkillTabInfo {
 	return out
 }
 
+func (a *agentShellState) enabledSkillTabsTracked() []agentSkillTabInfo {
+	_ = a.tabsRev.Get()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.svc == nil && len(a.enabledSkills) == 0 {
+		defaults := agent.DefaultSidebarSkillNames()
+		out := make([]agentSkillTabInfo, 0, len(defaults))
+		for _, name := range defaults {
+			if name == "overview" {
+				continue
+			}
+			out = append(out, agentSkillTabInfo{
+				Name:  name,
+				Label: skillDisplayLabel(name),
+				Icon:  skillIconName(name),
+			})
+		}
+		return out
+	}
+	return slices.Clone(a.enabledSkills)
+}
+
 func (a *agentShellState) openChatTabsTracked() []agentChatTabInfo {
 	_ = a.tabsRev.Get()
 	a.mu.RLock()
@@ -635,6 +658,47 @@ func (a *agentShellState) refreshMetadataSync(svc *agent.Service) {
 		pinned[i] = e.info
 	}
 
+	// Build ALL enabled skills (pinned first in sort order, then remaining enabled skills)
+	// so the ▾ Workspace Tabs dropdown gives access to unpinned skills too (matching VidBee).
+	enabled := make([]agentSkillTabInfo, 0, len(allSkills)+len(pinned))
+	seenEnabled := make(map[string]bool, len(pinned))
+	for _, sk := range pinned {
+		seenEnabled[sk.Name] = true
+		enabled = append(enabled, sk)
+	}
+	var extraEnabled []pinnedEntry
+	for _, sk := range allSkills {
+		if sk.Name == "overview" || seenEnabled[sk.Name] {
+			continue
+		}
+		if pref, ok := prefMap[sk.Name]; ok && !pref.Enabled {
+			continue
+		}
+		order := 10000
+		if pref, ok := prefMap[sk.Name]; ok {
+			order = pref.SortOrder
+		}
+		seenEnabled[sk.Name] = true
+		extraEnabled = append(extraEnabled, pinnedEntry{
+			info: agentSkillTabInfo{
+				Name:        sk.Name,
+				Label:       skillDisplayLabel(sk.Name),
+				Description: sk.Description,
+				Icon:        skillIconName(sk.Name),
+			},
+			order: order,
+		})
+	}
+	sort.SliceStable(extraEnabled, func(i, j int) bool {
+		if extraEnabled[i].order != extraEnabled[j].order {
+			return extraEnabled[i].order < extraEnabled[j].order
+		}
+		return extraEnabled[i].info.Name < extraEnabled[j].info.Name
+	})
+	for _, e := range extraEnabled {
+		enabled = append(enabled, e.info)
+	}
+
 	providers, _ := svc.ListProviders(ctx)
 	var defaultModelRef string
 	for _, p := range providers {
@@ -647,6 +711,7 @@ func (a *agentShellState) refreshMetadataSync(svc *agent.Service) {
 	a.mu.Lock()
 	a.allSkills = allSkills
 	a.pinnedSkills = pinned
+	a.enabledSkills = enabled
 	a.providers = providers
 	a.mu.Unlock()
 
@@ -2230,133 +2295,20 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, msg harness.Messa
 		})
 }
 
-// renderAgentOverlays hosts all Sidebar-clamped Agent overlays (Skill Switcher dropdown,
-// History sheet, and Share Card dialog) strictly inside the Trailing Sidebar Surface
-// so zero pixels ever overflow leftward over the HDR Native Underlay video stage.
+// renderAgentOverlays hosts Sidebar-clamped Agent modal overlays (History sheet
+// and Share Card dialog) strictly inside the Trailing Sidebar Surface so zero
+// pixels ever overflow leftward over the HDR Native Underlay video stage.
 func (c *Controller) renderAgentOverlays(panelWidth ui.Reader[float32]) {
 	if c.agentShell == nil {
 		return
 	}
 	a := c.agentShell
-	ui.Show(a.skillMenuOpen.Get, func() {
-		c.renderAgentSkillSwitcherOverlay()
-	})
 	ui.Show(a.historyOpen.Get, func() {
 		c.renderAgentHistorySheet(panelWidth)
 	})
 	ui.Show(a.shareDialogOpen.Get, func() {
 		c.renderAgentShareCardDialog(panelWidth)
 	})
-}
-
-// renderAgentSkillSwitcherOverlay renders the ▾ Skill & Tab switcher dropdown
-// strictly clamped inside the Sidebar surface bounds.
-func (c *Controller) renderAgentSkillSwitcherOverlay() {
-	tk := cinemaSidebarTokens
-	a := c.agentShell
-
-	ui.Box().
-		Label("Agent Skill Switcher Backdrop").
-		Style(
-			s.Position(s.Absolute),
-			s.Top(sidebarTabBarHeight),
-			s.Right(0),
-			s.Bottom(0),
-			s.Left(0),
-			s.Background(s.RGBA(0, 0, 0, 0.25)),
-		).
-		OnPointer(func(ev ui.PointerEvent) {
-			if ev.Kind == ui.PointerPress {
-				a.skillMenuOpen.Set(false)
-			}
-		}).
-		OnKey(func(ev ui.KeyEvent) bool {
-			switch ev.Key {
-			case ui.KeyEscape:
-				a.skillMenuOpen.Set(false)
-				return true
-			case ui.KeySpace, ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
-				return true
-			}
-			return false
-		}).
-		Children(func() {
-			ui.Column().
-				Label("Agent Skill Switcher Menu").
-				Style(
-					s.Position(s.Absolute),
-					s.Top(6),
-					s.Right(8),
-					s.Width(260),
-					s.MaxWidth(360),
-					s.MaxHeight(360),
-					s.Padding(6),
-					s.Radius(10),
-					s.Background(s.Hex("#141519")),
-					s.BorderWidth(1),
-					s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
-					s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.55)}),
-					s.Gap(2),
-					s.Overflow(s.Scroll),
-				).
-				OnPointer(func(ev ui.PointerEvent) {
-					// Absorb click inside panel so backdrop doesn't close prematurely.
-				}).
-				Children(func() {
-					ui.Text(agentT("sidebar.agent.allSkills", "Skills")).Style(
-						s.Padding(4, 8),
-						s.FontSize(11),
-						s.FontWeight(s.Semibold),
-						s.TextColor(tk.textMuted),
-					)
-					ui.Dynamic(func() {
-						_ = a.tabsRev.Get()
-						a.mu.RLock()
-						all := slices.Clone(a.allSkills)
-						a.mu.RUnlock()
-						if len(all) == 0 {
-							for _, name := range agent.DefaultSidebarSkillNames() {
-								all = append(all, skills.Skill{Name: name})
-							}
-						}
-						for _, sk := range all {
-							skItem := sk
-							lbl := skillDisplayLabel(skItem.Name)
-							ui.ButtonBase().
-								Label(lbl).
-								Style(
-									s.Width(s.Fill),
-									s.Padding(7, 8),
-									s.Radius(6),
-									s.Gap(8),
-									s.Align(s.Center),
-									s.Background(s.Transparent),
-									s.TextColor(tk.textPrimary),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(tk.hoverBg)),
-								).
-								OnClick(func() {
-									a.skillMenuOpen.Set(false)
-									c.OpenAgentSkill(skItem.Name)
-								}).
-								Children(func() {
-									ui.Icon(sbIcon(skillIconName(skItem.Name))).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary), s.NoShrink(true))
-									ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-										ui.Text(lbl).Style(s.FontSize(13), s.FontWeight(s.Medium), s.SingleLine(true))
-										if skItem.Description != "" {
-											ui.Text(skItem.Description).Style(
-												s.FontSize(11),
-												s.TextColor(tk.textMuted),
-												s.MaxLines(1),
-												s.Ellipsis("…"),
-											)
-										}
-									})
-								})
-						}
-					})
-				})
-		})
 }
 
 func harnessArtifactsToRefs(list []harness.Artifact) []agent.ArtifactRef {

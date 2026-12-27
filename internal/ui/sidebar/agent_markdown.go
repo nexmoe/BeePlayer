@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -130,18 +131,22 @@ func buildAgentProseOptions(state *AgentReplyUIState, fontSize float32, opts Age
 		fontSize = 14
 	}
 	tk := cinemaSidebarTokens
+	lineHeight := float32(1.68)
+	if fontSize >= 15 {
+		lineHeight = 1.7
+	}
 	th := &markdown.Theme{
 		FontSize:            fontSize,
 		CodeFont:            "monospace",
-		LineHeight:          1.68,
-		CodeLineHeight:      1.58,
+		LineHeight:          lineHeight,
+		CodeLineHeight:      1.6,
 		Text:                tk.textPrimary.Alpha(0.86),
 		Muted:               tk.textSecondary,
 		Link:                tk.accent,
 		Strong:              tk.textPrimary,
 		StrongWeight:        600,
 		LinkWeight:          500,
-		Code:                tk.textPrimary.Alpha(0.92),
+		Code:                tk.textPrimary.Alpha(0.90),
 		CodeBackground:      s.RGBA(255, 255, 255, 0.08),
 		CodeSize:            13.0 / fontSize,
 		InlineCodeSize:      0.88,
@@ -150,31 +155,31 @@ func buildAgentProseOptions(state *AgentReplyUIState, fontSize float32, opts Age
 		BlockSpacing:        0.85,
 		ItemSpacing:         0.22,
 		ListIndent:          1.55,
-		QuoteBar:            tk.textSecondary.Alpha(0.32),
+		QuoteBar:            tk.textSecondary.Alpha(0.28),
 		QuoteText:           tk.textSecondary,
 		QuoteBarWidth:       2,
-		Rule:                tk.hairline,
+		Rule:                tk.border.Alpha(0.6),
 		CodeBlockBackground: s.RGBA(255, 255, 255, 0.035),
 		CodeBlockBorder:     tk.hairline,
 		CodeBlockRadius:     8,
-		CodeBlockPadding:    0.85,
+		CodeBlockPadding:    14.0 / fontSize,
 		CodeColors:          buildAgentCodeColors(),
 		TableBorder:         tk.hairline,
 		TableHeader:         s.Transparent,
 		TableStripe:         s.Transparent,
-		TableCellPadding:    [2]float32{0.65, 0.45},
-		TableMaxColumn:      26,
+		TableCellPadding:    [2]float32{10.0 / fontSize, 8.0 / fontSize},
+		TableMaxColumn:      30,
 		Mark:                s.RGBA(250, 204, 21, 0.28),
 		Checkbox:            tk.accent,
 	}
 
-	headSizes := [6]float32{1.28, 1.15, 1.05, 1.05, 1.05, 1.05}
+	headSizes := [6]float32{1.3, 1.15, 1.05, 1.05, 1.05, 1.05}
 	for i := range th.Headings {
 		th.Headings[i] = markdown.HeadingStyle{
 			Size:   headSizes[i],
 			Weight: 600,
 			Color:  tk.textPrimary,
-			Top:    1.5,
+			Top:    1.7,
 			Bottom: 0.4,
 		}
 	}
@@ -230,19 +235,12 @@ func buildAgentProseOptions(state *AgentReplyUIState, fontSize float32, opts Age
 }
 
 func buildAgentThinkOptions(state *AgentReplyUIState, opts AgentReplyOptions) *markdown.Options {
-	if state != nil {
-		state.mu.Lock()
-		cached := state.thinkOpts
-		state.mu.Unlock()
-		if cached != nil {
-			return cached
-		}
-	}
 	tk := cinemaSidebarTokens
 	th := &markdown.Theme{
-		FontSize:            12.5,
+		FontSize:            13,
 		CodeFont:            "monospace",
-		LineHeight:          1.55,
+		LineHeight:          1.45,
+		CodeLineHeight:      1.5,
 		Text:                tk.textSecondary,
 		Muted:               tk.textMuted,
 		Link:                tk.accent,
@@ -252,7 +250,7 @@ func buildAgentThinkOptions(state *AgentReplyUIState, opts AgentReplyOptions) *m
 		CodeBackground:      s.RGBA(255, 255, 255, 0.06),
 		CodeSize:            0.9,
 		InlineCodeSize:      0.9,
-		BlockSpacing:        0.5,
+		BlockSpacing:        3.25 / 13.0,
 		ItemSpacing:         0.18,
 		QuoteBar:            tk.hairline,
 		QuoteText:           tk.textMuted,
@@ -272,10 +270,22 @@ func buildAgentThinkOptions(state *AgentReplyUIState, opts AgentReplyOptions) *m
 			Bottom: 0.25,
 		}
 	}
-	o := &markdown.Options{
+	reveal := &markdown.Reveal{
+		Unit:    markdown.ByWord,
+		CatchUp: 250 * time.Millisecond,
+		Fade:    300 * time.Millisecond,
+	}
+	if opts.DisableAnim {
+		reveal = &markdown.Reveal{
+			Unit: markdown.AtOnce,
+			Fade: -1,
+		}
+	}
+	return &markdown.Options{
 		Theme:              th,
 		Extensions:         parser.Default,
 		PreserveLineBreaks: true,
+		Reveal:             reveal,
 		OnLink: func(rawURL string) bool {
 			if sec, ok := agent.ParseSeekURL(rawURL); ok {
 				if opts.OnSeek != nil {
@@ -286,12 +296,6 @@ func buildAgentThinkOptions(state *AgentReplyUIState, opts AgentReplyOptions) *m
 			return false
 		},
 	}
-	if state != nil {
-		state.mu.Lock()
-		state.thinkOpts = o
-		state.mu.Unlock()
-	}
-	return o
 }
 
 // renderAgentCodeBlock renders a calm dark cinema code block with language tag
@@ -761,16 +765,46 @@ func renderAgentResponseBody(
 	includeStandalone bool,
 	opts AgentReplyOptions,
 ) {
+	if len(artifacts) == 0 {
+		renderAgentResponseBodyReactive(state, key, textSig, doneSig, nil, ownRunID, nil, opts)
+		return
+	}
+	artsSig := ui.NewSignalFunc(artifacts, nil)
+	incSig := ui.NewSignal(includeStandalone)
+	renderAgentResponseBodyReactive(state, key, textSig, doneSig, artsSig, ownRunID, incSig, opts)
+}
+
+type respPartSlot struct {
+	Key        string
+	IsArtifact bool
+	ArtifactID string
+}
+
+func respPartSlotKey(sl respPartSlot) string {
+	if sl.IsArtifact {
+		return "A:" + sl.Key + ":" + sl.ArtifactID
+	}
+	return "T:" + sl.Key
+}
+
+func renderAgentResponseBodyReactive(
+	state *AgentReplyUIState,
+	key string,
+	textSig ui.Reader[string],
+	doneSig ui.Reader[bool],
+	artifactsSig ui.Reader[[]agent.ArtifactRef],
+	ownRunID string,
+	includeStandaloneSig ui.Reader[bool],
+	opts AgentReplyOptions,
+) {
 	if state == nil {
 		state = NewAgentReplyUIState()
 	}
 	fontSize := agentBodyFontSize(opts)
 	mdOpts := buildAgentProseOptions(state, fontSize, opts)
 
-	// Fast reactive streaming path: when there are no artifacts to splice in,
-	// mount a single markdown.Stream directly over a normalized memo so every
-	// streaming chunk updates in place with zero element remakes.
-	if len(artifacts) == 0 {
+	// Fast reactive streaming path when no artifacts reader is attached.
+	if artifactsSig == nil {
 		normMemo := ui.NewMemo(func() string {
 			return agent.NormalizeMarkdownWithSeekLinks(textSig.Get())
 		})
@@ -784,30 +818,42 @@ func renderAgentResponseBody(
 	}
 
 	// Media-aware path: split inline & standalone artifact:// references into
-	// interleaved prose streams and native artifact cards.
+	// interleaved prose streams and native artifact cards, keyed by slot so
+	// trailing text tokens update markdown.Stream in place with zero remakes.
 	partsMemo := ui.NewMemoFunc(func() []agent.ResponsePart {
 		norm := agent.NormalizeMarkdownWithSeekLinks(textSig.Get())
-		return agent.SplitResponseMedia(norm, artifacts, ownRunID, includeStandalone)
+		arts := artifactsSig.Get()
+		inc := includeStandaloneSig != nil && includeStandaloneSig.Get()
+		if len(arts) == 0 {
+			if norm == "" {
+				return nil
+			}
+			return []agent.ResponsePart{{Key: "text-0", Text: norm}}
+		}
+		return agent.SplitResponseMedia(norm, arts, ownRunID, inc)
 	}, responsePartsEqual)
 
-	// Track per-segment text signals so existing text segments stream in place
-	// without recreating markdown.Stream when trailing text grows.
-	structKeyMemo := ui.NewMemo(func() string {
+	slotsMemo := ui.NewMemoFunc(func() []respPartSlot {
 		parts := partsMemo.Get()
-		var b strings.Builder
+		slots := make([]respPartSlot, len(parts))
 		for i, p := range parts {
-			if i > 0 {
-				b.WriteByte('|')
-			}
+			slots[i] = respPartSlot{Key: p.Key, IsArtifact: p.Artifact != nil}
 			if p.Artifact != nil {
-				b.WriteString("A:")
-				b.WriteString(p.Key)
-			} else {
-				b.WriteString("T:")
-				b.WriteString(p.Key)
+				slots[i].ArtifactID = p.Artifact.ID
 			}
 		}
-		return b.String()
+		return slots
+	}, slices.Equal)
+
+	lastTextKeyMemo := ui.NewMemo(func() string {
+		parts := partsMemo.Get()
+		last := ""
+		for _, p := range parts {
+			if p.Artifact == nil {
+				last = p.Key
+			}
+		}
+		return last
 	})
 
 	ui.WatchFunc(func() []agent.ResponsePart { return partsMemo.Get() }, func(parts, _ []agent.ResponsePart) {
@@ -836,34 +882,58 @@ func renderAgentResponseBody(
 		}
 	})
 
-	ui.Dynamic(func() {
-		_ = structKeyMemo.Get()
-		parts := ui.Untrack(func() []agent.ResponsePart { return partsMemo.Get() })
-		doneInit := ui.Untrack(func() bool { return doneSig.Get() })
-		lastTextIdx := -1
-		for i := range parts {
-			if parts[i].Artifact == nil {
-				lastTextIdx = i
+	if opts.OnRevealed != nil {
+		ui.Watch(func() bool {
+			return lastTextKeyMemo.Get() == "" && doneSig.Get()
+		}, func(rev, _ bool) {
+			if ui.Untrack(func() bool { return lastTextKeyMemo.Get() == "" }) {
+				opts.OnRevealed(rev)
 			}
-		}
-		if lastTextIdx < 0 && opts.OnRevealed != nil {
-			ui.Watch(func() bool { return doneSig.Get() }, func(d, _ bool) {
-				opts.OnRevealed(d)
-			})
-		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			for i, p := range parts {
+		})
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.For(slotsMemo, respPartSlotKey, func(slot respPartSlot) {
+			if slot.IsArtifact {
+				partMemo := ui.NewMemoFunc(func() agent.ResponsePart {
+					for _, p := range partsMemo.Get() {
+						if p.Artifact != nil && p.Key == slot.Key && p.Artifact.ID == slot.ArtifactID {
+							return p
+						}
+					}
+					return agent.ResponsePart{}
+				}, func(a, b agent.ResponsePart) bool {
+					return a.Caption == b.Caption && (a.Artifact == nil) == (b.Artifact == nil) &&
+						(a.Artifact == nil || (a.Artifact.FilePath == b.Artifact.FilePath && a.Artifact.PosterPath == b.Artifact.PosterPath && a.Artifact.StartSec == b.Artifact.StartSec && a.Artifact.EndSec == b.Artifact.EndSec))
+				})
+				p := ui.Untrack(func() agent.ResponsePart { return partMemo.Get() })
 				if p.Artifact != nil {
 					renderAgentArtifactCard(state, *p.Artifact, p.Caption, opts)
-					continue
 				}
-				sp := state.streamPartState(key+":"+p.Key, p.Text, doneInit)
-				md := markdown.Stream(sp.textSig, sp.doneSig, mdOpts)
-				if i == lastTextIdx && opts.OnRevealed != nil {
-					ui.Watch(func() bool { return sp.doneSig.Get() && md.Revealed().Get() }, func(rev, _ bool) {
+				return
+			}
+
+			initText := ""
+			for _, p := range ui.Untrack(func() []agent.ResponsePart { return partsMemo.Get() }) {
+				if p.Artifact == nil && p.Key == slot.Key {
+					initText = p.Text
+					break
+				}
+			}
+			doneInit := ui.Untrack(func() bool { return doneSig.Get() })
+			sp := state.streamPartState(key+":"+slot.Key, initText, doneInit)
+			md := markdown.Stream(sp.textSig, sp.doneSig, mdOpts)
+			if opts.OnRevealed != nil {
+				ui.Watch(func() bool {
+					if lastTextKeyMemo.Get() != slot.Key {
+						return false
+					}
+					return sp.doneSig.Get() && md.Revealed().Get()
+				}, func(rev, _ bool) {
+					if ui.Untrack(func() bool { return lastTextKeyMemo.Get() == slot.Key }) {
 						opts.OnRevealed(rev)
-					})
-				}
+					}
+				})
 			}
 		})
 	})
@@ -920,6 +990,38 @@ func indexArtifacts(list []agent.ArtifactRef) map[string]agent.ArtifactRef {
 	return m
 }
 
+func visibleMessageGroups(groups []agentMessageGroup, streaming bool) []agentMessageGroup {
+	if !streaming || len(groups) == 0 {
+		return groups
+	}
+	// While streaming, an empty trailing text part is not yet visible prose;
+	// keep the preceding activity/empty placeholder active until tokens arrive.
+	last := groups[len(groups)-1]
+	if last.Kind == agentGroupText && strings.TrimSpace(last.Part.Text) == "" {
+		return groups[:len(groups)-1]
+	}
+	return groups
+}
+
+func shouldShowGapOrb(groups []agentMessageGroup, streaming bool) bool {
+	if !streaming {
+		return false
+	}
+	vis := visibleMessageGroups(groups, true)
+	if len(vis) == 0 {
+		return false
+	}
+	last := vis[len(vis)-1]
+	switch last.Kind {
+	case agentGroupText:
+		return false
+	case agentGroupActivity:
+		return activityGroupSettled(last)
+	default:
+		return true
+	}
+}
+
 // renderAssistantMessageParts renders a complete or streaming assistant message
 // snapshot (ActivitySegments, Calm-Article Prose Markdown, inline/standalone
 // Artifact cards, Mermaid/Mindmap diagrams, standalone AskUserQuestion/show_ui
@@ -936,7 +1038,8 @@ func renderAssistantMessageParts(
 		state = NewAgentReplyUIState()
 	}
 	parts := effectiveMessageParts(msg)
-	groups := deriveMessageGroups(parts)
+	allGroups := deriveMessageGroups(parts)
+	groups := visibleMessageGroups(allGroups, streaming)
 	artMap := indexArtifacts(artifacts)
 	ownRunID := msg.RunID
 	if ownRunID == "" && run != nil {
@@ -951,6 +1054,10 @@ func renderAssistantMessageParts(
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		if streaming && len(groups) == 0 {
+			renderEmptyStreamingThinking(state, msg.ID, opts)
+			return
+		}
 		for gi, g := range groups {
 			isLast := gi == len(groups)-1
 			switch g.Kind {
@@ -976,6 +1083,10 @@ func renderAssistantMessageParts(
 			}
 		}
 
+		if shouldShowGapOrb(allGroups, streaming) {
+			renderLiveGapOrb(opts)
+		}
+
 		// If there was no text group at all, still render standalone artifacts produced by this run.
 		if lastTextGroup < 0 && !streaming && len(artifacts) > 0 {
 			for _, art := range artifacts {
@@ -987,10 +1098,22 @@ func renderAssistantMessageParts(
 	})
 }
 
+type agentGroupSlot struct {
+	MsgID     string
+	GroupIdx  int
+	Kind      agentGroupKind
+	PartIndex int
+}
+
+func agentGroupSlotKey(sl agentGroupSlot) string {
+	return fmt.Sprintf("%s:%d:%d:%d", sl.MsgID, sl.GroupIdx, sl.Kind, sl.PartIndex)
+}
+
 // renderStreamingAssistantMessageParts renders an actively streaming assistant
-// message bound to reactive signals. Incremental text appends update the active
-// markdown.Stream signals in place without rebuilding the message tree, keeping
-// Untracked() == 0, OwnedWrites() == 0, and historical rows untouched.
+// message bound to reactive signals. Top-level group slots key ONLY on
+// (msgID, groupIndex, groupKind, groupStartPartIndex) so ActivitySegment updates
+// and trailing prose token appends occur in place with zero remakes of sibling
+// markdown.Stream blocks, keeping Untracked() == 0 and OwnedWrites() == 0.
 func renderStreamingAssistantMessageParts(
 	state *AgentReplyUIState,
 	msgSig ui.Reader[harness.Message],
@@ -1003,52 +1126,90 @@ func renderStreamingAssistantMessageParts(
 		state = NewAgentReplyUIState()
 	}
 
-	// Compute a structural signature that changes only when parts/groups change
-	// structurally (not when the trailing text part merely appends tokens).
-	structSig := ui.NewMemo(func() string {
+	type derivedSnap struct {
+		msg       harness.Message
+		streaming bool
+		groups    []agentMessageGroup
+	}
+	derivedMemo := ui.NewMemoFunc(func() derivedSnap {
 		msg := msgSig.Get()
+		streaming := streamingSig != nil && streamingSig.Get()
 		parts := effectiveMessageParts(msg)
-		groups := deriveMessageGroups(parts)
-		var b strings.Builder
-		b.WriteString(msg.ID)
-		b.WriteByte('|')
-		for i, g := range groups {
-			fmt.Fprintf(&b, "%d:%d:%d;", i, g.Kind, g.PartIndex)
-			if g.Kind == agentGroupActivity {
-				for _, ph := range g.Phases {
-					fmt.Fprintf(&b, "%s(", ph.Kind)
-					for _, it := range ph.Items {
-						fmt.Fprintf(&b, "%s:%s:%s:%t,", it.Part.ToolCallID, it.Part.ToolName, it.Part.State, it.Part.Approval != nil)
-					}
-					b.WriteByte(')')
-				}
+		groups := visibleMessageGroups(deriveMessageGroups(parts), streaming)
+		return derivedSnap{msg: msg, streaming: streaming, groups: groups}
+	}, nil)
+
+	// Outer slots key ONLY on (msg.ID, GroupIdx, Kind, PartIndex) — NEVER on
+	// individual tool states, reasoning text, or len(artifacts).
+	slotsMemo := ui.NewMemoFunc(func() []agentGroupSlot {
+		d := derivedMemo.Get()
+		slots := make([]agentGroupSlot, len(d.groups))
+		for i, g := range d.groups {
+			slots[i] = agentGroupSlot{
+				MsgID:     d.msg.ID,
+				GroupIdx:  i,
+				Kind:      g.Kind,
+				PartIndex: g.PartIndex,
 			}
 		}
-		if artifactsSig != nil {
-			arts := artifactsSig.Get()
-			fmt.Fprintf(&b, "|A%d", len(arts))
+		return slots
+	}, slices.Equal)
+
+	showEmptyThinkingMemo := ui.NewMemo(func() bool {
+		d := derivedMemo.Get()
+		return d.streaming && len(d.groups) == 0
+	})
+
+	showGapOrbMemo := ui.NewMemo(func() bool {
+		d := derivedMemo.Get()
+		return shouldShowGapOrb(d.groups, d.streaming)
+	})
+
+	msgIDMemo := ui.NewMemo(func() string {
+		return msgSig.Get().ID
+	})
+
+	thinkMsMemo := ui.NewMemo(func() int64 {
+		return msgSig.Get().ThinkingMs
+	})
+
+	artsMapMemo := ui.NewMemoFunc(func() map[string]agent.ArtifactRef {
+		if artifactsSig == nil {
+			return nil
 		}
-		return b.String()
+		return indexArtifacts(artifactsSig.Get())
+	}, func(a, b map[string]agent.ArtifactRef) bool {
+		return len(a) == len(b) && len(a) == 0
+	})
+
+	lastTextGroupMemo := ui.NewMemo(func() int {
+		d := derivedMemo.Get()
+		last := -1
+		for i, g := range d.groups {
+			if g.Kind == agentGroupText {
+				last = i
+			}
+		}
+		return last
+	})
+
+	ownRunIDMemo := ui.NewMemo(func() string {
+		id := msgSig.Get().RunID
+		if id == "" && runSig != nil {
+			if r := runSig.Get(); r != nil {
+				id = r.ID
+			}
+		}
+		return id
 	})
 
 	// Feed text & done changes into per-part signals via ui.WatchFunc (clean writes!).
-	type streamMsgSnap struct {
-		msg       harness.Message
-		streaming bool
-	}
-	ui.WatchFunc(func() streamMsgSnap {
-		return streamMsgSnap{
-			msg:       msgSig.Get(),
-			streaming: streamingSig != nil && streamingSig.Get(),
-		}
-	}, func(cur, _ streamMsgSnap) {
-		parts := effectiveMessageParts(cur.msg)
-		groups := deriveMessageGroups(parts)
-		for gi, g := range groups {
+	ui.WatchFunc(derivedMemo.Get, func(cur, _ derivedSnap) {
+		for gi, g := range cur.groups {
 			if g.Kind != agentGroupText {
 				continue
 			}
-			isLast := gi == len(groups)-1
+			isLast := gi == len(cur.groups)-1
 			partKey := fmt.Sprintf("%s:txt:%d", cur.msg.ID, g.PartIndex)
 			done := !(cur.streaming && isLast)
 			sp := state.streamPartState(partKey, g.Part.Text, done)
@@ -1061,63 +1222,122 @@ func renderStreamingAssistantMessageParts(
 		}
 	}, nil)
 
-	ui.Dynamic(func() {
-		_ = structSig.Get()
-		msg := ui.Untrack(func() harness.Message { return msgSig.Get() })
-		var run *harness.Run
-		if runSig != nil {
-			run = ui.Untrack(func() *harness.Run { return runSig.Get() })
-		}
-		var artifacts []agent.ArtifactRef
-		if artifactsSig != nil {
-			artifacts = ui.Untrack(func() []agent.ArtifactRef { return artifactsSig.Get() })
-		}
-		streamingInit := false
-		if streamingSig != nil {
-			streamingInit = ui.Untrack(func() bool { return streamingSig.Get() })
-		}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Show(showEmptyThinkingMemo, func() {
+			renderEmptyStreamingThinking(state, ui.Untrack(msgIDMemo.Get), opts)
+		})
 
-		parts := effectiveMessageParts(msg)
-		groups := deriveMessageGroups(parts)
-		artMap := indexArtifacts(artifacts)
-		ownRunID := msg.RunID
-		if ownRunID == "" && run != nil {
-			ownRunID = run.ID
-		}
+		ui.For(slotsMemo, agentGroupSlotKey, func(slot agentGroupSlot) {
+			switch slot.Kind {
+			case agentGroupActivity:
+				groupMemo := ui.NewMemoFunc(func() agentMessageGroup {
+					d := derivedMemo.Get()
+					if slot.GroupIdx < 0 || slot.GroupIdx >= len(d.groups) {
+						return agentMessageGroup{}
+					}
+					return d.groups[slot.GroupIdx]
+				}, activityGroupEqual)
 
-		lastTextGroup := -1
-		for i, g := range groups {
-			if g.Kind == agentGroupText {
-				lastTextGroup = i
+				segLiveMemo := ui.NewMemo(func() bool {
+					d := derivedMemo.Get()
+					return d.streaming && slot.GroupIdx == len(d.groups)-1
+				})
+
+				renderReactiveActivitySegment(
+					state,
+					slot.MsgID,
+					slot.GroupIdx,
+					groupMemo,
+					thinkMsMemo,
+					artsMapMemo,
+					segLiveMemo,
+					opts,
+				)
+
+			case agentGroupText:
+				partKey := fmt.Sprintf("%s:txt:%d", slot.MsgID, slot.PartIndex)
+				initSnap := ui.Untrack(derivedMemo.Get)
+				initText := ""
+				if slot.GroupIdx >= 0 && slot.GroupIdx < len(initSnap.groups) {
+					initText = initSnap.groups[slot.GroupIdx].Part.Text
+				}
+				initDone := !(initSnap.streaming && slot.GroupIdx == len(initSnap.groups)-1)
+				sp := state.streamPartState(partKey, initText, initDone)
+
+				isLastTextMemo := ui.NewMemo(func() bool {
+					return lastTextGroupMemo.Get() == slot.GroupIdx
+				})
+				incStandaloneMemo := ui.NewMemo(func() bool {
+					d := derivedMemo.Get()
+					return !d.streaming && isLastTextMemo.Get()
+				})
+
+				partOpts := opts
+				if opts.OnRevealed != nil {
+					partOpts.OnRevealed = func(rev bool) {
+						if ui.Untrack(isLastTextMemo.Get) {
+							opts.OnRevealed(rev)
+						}
+					}
+				}
+				ownRunID := ui.Untrack(ownRunIDMemo.Get)
+				renderAgentResponseBodyReactive(
+					state,
+					partKey,
+					sp.textSig,
+					sp.doneSig,
+					artifactsSig,
+					ownRunID,
+					incStandaloneMemo,
+					partOpts,
+				)
+
+			case agentGroupStandaloneTool:
+				partMemo := ui.NewMemoFunc(func() harness.Part {
+					d := derivedMemo.Get()
+					if slot.GroupIdx < 0 || slot.GroupIdx >= len(d.groups) {
+						return harness.Part{}
+					}
+					return d.groups[slot.GroupIdx].Part
+				}, activityPartsEqual)
+				pt := ui.Untrack(partMemo.Get)
+				renderStandaloneToolCard(state, slot.MsgID, slot.PartIndex, pt, opts)
+
+			case agentGroupImage:
+				d := ui.Untrack(derivedMemo.Get)
+				if slot.GroupIdx >= 0 && slot.GroupIdx < len(d.groups) {
+					renderImageFilePart(state, d.groups[slot.GroupIdx].Part, opts)
+				}
+
+			case agentGroupCompaction:
+				d := ui.Untrack(derivedMemo.Get)
+				if slot.GroupIdx >= 0 && slot.GroupIdx < len(d.groups) {
+					renderCompactionDivider(state, slot.MsgID, slot.PartIndex, d.groups[slot.GroupIdx].Part, opts)
+				}
 			}
-		}
+		})
 
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			for gi, g := range groups {
-				isLast := gi == len(groups)-1
-				switch g.Kind {
-				case agentGroupActivity:
-					var segLive ui.Reader[bool]
-					if isLast && streamingSig != nil {
-						segLive = streamingSig
-					} else {
-						segLive = ui.NewSignal(false)
-					}
-					renderActivitySegment(state, msg.ID, g, msg.ThinkingMs, artMap, segLive, opts)
-				case agentGroupText:
-					partKey := fmt.Sprintf("%s:txt:%d", msg.ID, g.PartIndex)
-					sp := state.streamPartState(partKey, g.Part.Text, !(streamingInit && isLast))
-					partOpts := opts
-					if gi != lastTextGroup {
-						partOpts.OnRevealed = nil
-					}
-					renderAgentResponseBody(state, partKey, sp.textSig, sp.doneSig, artifacts, ownRunID, gi == lastTextGroup, partOpts)
-				case agentGroupStandaloneTool:
-					renderStandaloneToolCard(state, msg.ID, g.PartIndex, g.Part, opts)
-				case agentGroupImage:
-					renderImageFilePart(state, g.Part, opts)
-				case agentGroupCompaction:
-					renderCompactionDivider(state, msg.ID, g.PartIndex, g.Part, opts)
+		ui.Show(showGapOrbMemo, func() {
+			renderLiveGapOrb(opts)
+		})
+
+		// If there was no text group at all once streaming finishes, show standalone run artifacts.
+		showTrailingArtsMemo := ui.NewMemo(func() bool {
+			d := derivedMemo.Get()
+			if d.streaming || lastTextGroupMemo.Get() >= 0 || artifactsSig == nil {
+				return false
+			}
+			return len(artifactsSig.Get()) > 0
+		})
+		ui.Show(showTrailingArtsMemo, func() {
+			if artifactsSig == nil {
+				return
+			}
+			arts := artifactsSig.Get()
+			ownRunID := ownRunIDMemo.Get()
+			for _, art := range arts {
+				if ownRunID == "" || art.RunID == ownRunID {
+					renderAgentArtifactCard(state, art, "", opts)
 				}
 			}
 		})

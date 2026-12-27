@@ -219,7 +219,6 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 	expanded := ui.NewSignal(false)
 	focused := ui.NewSignal(false)
 	modelPopoverView := ui.NewSignal("root") // "root" | "models" | "thinking"
-	capsuleHeight := ui.NewSignal(float32(44))
 	actionsWidth := ui.NewSignal(float32(128))
 	frameWidth := ui.NewSignal(float32(396))
 	measuredLinesHeight := ui.NewSignal(float32(20))
@@ -486,7 +485,7 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 		a.sendPromptWithParent(text, "", imgIDs)
 	}
 
-	// Outer relative dock container (popovers live here as siblings ABOVE the clipped capsule).
+	// Outer dock container housing the Clipii capsule (popovers attach natively via ui.PopoverBase).
 	ui.Box().
 		Label("Agent Chat Composer").
 		Style(
@@ -495,16 +494,6 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 			s.NoShrink(true),
 		).
 		Children(func() {
-			// Clamped opaque dark @ Fluid Hover Mention Menu anchored 8px above the capsule.
-			ui.Show(a.mentionOpen.Get, func() {
-				c.renderAgentMentionPopover(panelWidth, capsuleHeight, insertMentionOption)
-			})
-
-			// Clamped opaque dark AgentModelSelect 2-row popover anchored 8px above the capsule.
-			ui.Show(a.modelMenuOpen.Get, func() {
-				c.renderAgentModelSelectPopover(capsMemo, panelWidth, capsuleHeight, modelPopoverView)
-			})
-
 			// VidBee Clipii Capsule (.dark .clipii-quick-capture):
 			// #282A30 surface, 44px single-line pill (radius 28) <-> expanded card (radius 20).
 			capsuleEl := ui.Column().
@@ -605,9 +594,14 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 				ui.Column().
 					Style(s.Position(s.Relative), s.Width(s.Fill)).
 					Children(func() {
-						// Editor Frame (p-2 = 8px padding).
+						// Editor Frame (p-2 = 8px padding + animated left/right control clearance in collapsed pill mode).
 						frameEl := ui.Box().
-							Style(s.Width(s.Fill), s.Padding(8))
+							Style(
+								s.Width(s.Fill),
+								s.Dynamic(func() s.Attr {
+									return s.Padding(8, 8+editorMarginRightAnim.Get(), 8, 8+editorMarginLeftAnim.Get())
+								}),
+							)
 
 						frameEl.Children(func() {
 							ui.Box().
@@ -615,10 +609,7 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 									s.Width(s.Fill),
 									s.Overflow(s.Clip),
 									s.Dynamic(func() s.Attr {
-										return s.Of(
-											s.Height(editorHeightAnim.Get()),
-											s.Margin(0, editorMarginRightAnim.Get(), 0, editorMarginLeftAnim.Get()),
-										)
+										return s.Height(editorHeightAnim.Get())
 									}),
 								).
 								Children(func() {
@@ -820,7 +811,7 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 
 						actionsEl.Children(func() {
 							// AgentModelSelect ghost trigger (.clipii-capture-menu)
-							ui.ButtonBase().
+							modelTriggerBtn := ui.ButtonBase().
 								Label("Agent Model Selector").
 								Tooltip(agentT("sidebar.agent.model.selectTooltip", "Select model & reasoning")).
 								Style(
@@ -872,6 +863,16 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 									)
 									ui.Icon(sbIcon("chevron-down")).Style(s.Width(12), s.Height(12), s.NoShrink(true))
 								})
+
+							ui.PopoverBase(modelTriggerBtn, a.modelMenuOpen, func(panel ui.Element) {
+								c.populateAgentModelSelectPopover(panel, capsMemo, panelWidth, modelPopoverView)
+							}, ui.Placement{
+								Side:           ui.SideTop,
+								Align:          s.End,
+								Offset:         8,
+								EdgeMargin:     8,
+								SwallowOutside: true,
+							})
 
 							// Circular 28x28 Submit / Stop button (.clipii-capture-submit): solid white #FAFAFA + dark #111113 icon.
 							ui.ButtonBase().
@@ -933,20 +934,25 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 					})
 			})
 
-			capsuleSize := capsuleEl.Size()
-			ui.Watch(capsuleSize.Get, func(sz, _ ui.Size) {
-				if sz.Height > 0 && sz.Height != capsuleHeight.Peek() {
-					capsuleHeight.Set(sz.Height)
-				}
+			// Native @ Fluid Hover Mention Menu anchored 8px above capsuleEl.
+			// SwallowOutside is false so clicking back into the editor stays natural.
+			ui.PopoverBase(capsuleEl, a.mentionOpen, func(panel ui.Element) {
+				c.populateAgentMentionPopover(panel, insertMentionOption)
+			}, ui.Placement{
+				Side:           ui.SideTop,
+				Align:          s.Start,
+				Offset:         8,
+				EdgeMargin:     8,
+				MatchWidth:     true,
+				SwallowOutside: false,
 			})
 		})
 }
 
-// renderAgentMentionPopover renders VidBee's @ mention menu with an animated
-// FluidHoverHighlight sliding pill strictly inside Sidebar bounds above the capsule.
-func (c *Controller) renderAgentMentionPopover(
-	panelWidth ui.Reader[float32],
-	capsuleHeight ui.Reader[float32],
+// populateAgentMentionPopover populates the native ui.PopoverBase panel for
+// VidBee's @ mention menu with an animated FluidHoverHighlight sliding pill.
+func (c *Controller) populateAgentMentionPopover(
+	panel ui.Element,
 	onSelect func(composerMentionOption),
 ) {
 	tk := cinemaSidebarTokens
@@ -969,25 +975,17 @@ func (c *Controller) renderAgentMentionPopover(
 		}
 	})
 
-	ui.Box().
+	panel.
 		Label("Agent Mention Menu").
 		Style(
-			s.Position(s.Absolute),
-			s.Left(0),
 			s.Padding(6),
 			s.Radius(12),
 			s.Background(s.Hex("#18181B")),
 			s.BorderWidth(1),
 			s.BorderColor(s.RGBA(255, 255, 255, 0.12)),
 			s.Shadow(s.BoxShadow{Y: -6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.55)}),
+			s.MaxWidth(384),
 			s.Overflow(s.Clip),
-			s.Dynamic(func() s.Attr {
-				maxW := max(float32(220), panelWidth.Get()-24)
-				return s.Of(
-					s.Bottom(capsuleHeight.Get()+8),
-					s.Width(min(float32(384), maxW)),
-				)
-			}),
 		).
 		OnKey(func(ev ui.KeyEvent) bool {
 			opts := a.filteredMentionOptions(a.mentionQuery.Peek())
@@ -1070,6 +1068,7 @@ func (c *Controller) renderAgentMentionPopover(
 												s.Radius(8),
 												s.Gap(8),
 												s.Align(s.Center),
+												s.Justify(s.Start),
 												s.Background(s.Transparent),
 												s.TextColor(tk.textPrimary),
 												s.Cursor(s.CursorPointer),
@@ -1088,6 +1087,7 @@ func (c *Controller) renderAgentMentionPopover(
 													s.Grow(1),
 													s.MinWidth(0),
 													s.FontSize(14),
+													s.TextAlign(s.Start),
 													s.TextColor(tk.textPrimary),
 													s.SingleLine(true),
 													s.MaxLines(1),
@@ -1102,23 +1102,21 @@ func (c *Controller) renderAgentMentionPopover(
 		})
 }
 
-// renderAgentModelSelectPopover renders VidBee's compact 2-row AgentModelSelect
-// popover ("Model >" & "Reasoning effort >") that transitions cleanly in place
-// to the searchable CommandMenu or reasoning level list — strictly inside Sidebar bounds.
-func (c *Controller) renderAgentModelSelectPopover(
+// populateAgentModelSelectPopover populates the native ui.PopoverBase panel for
+// VidBee's compact 2-row AgentModelSelect popover ("Model >" & "Reasoning effort >")
+// that transitions cleanly in place to the searchable CommandMenu or reasoning level list.
+func (c *Controller) populateAgentModelSelectPopover(
+	panel ui.Element,
 	capsMemo ui.Reader[harness.ModelCapabilities],
 	panelWidth ui.Reader[float32],
-	capsuleHeight ui.Reader[float32],
 	popoverView *ui.Signal[string],
 ) {
 	a := c.agentShell
 
-	ui.Column().
+	panel.
 		Label("Agent Model Select Popover").
 		Focusable().
 		Style(
-			s.Position(s.Absolute),
-			s.Right(0),
 			s.Radius(8),
 			s.Background(s.Hex("#18181B")),
 			s.BorderWidth(1),
@@ -1127,10 +1125,7 @@ func (c *Controller) renderAgentModelSelectPopover(
 			s.Overflow(s.Clip),
 			s.Dynamic(func() s.Attr {
 				maxW := max(float32(220), panelWidth.Get()-24)
-				return s.Of(
-					s.Bottom(capsuleHeight.Get()+8),
-					s.Width(min(float32(288), maxW)),
-				)
+				return s.Width(min(float32(288), maxW))
 			}),
 		).
 		OnKey(func(ev ui.KeyEvent) bool {
@@ -1148,17 +1143,28 @@ func (c *Controller) renderAgentModelSelectPopover(
 			return false
 		}).
 		Children(func() {
-			ui.Dynamic(func() {
-				switch popoverView.Get() {
-				case "models":
-					c.renderAgentModelCommandMenu(popoverView)
-				case "thinking":
-					c.renderAgentThinkingSubmenu(capsMemo, popoverView)
-				default:
-					c.renderAgentModelRootMenu(capsMemo, popoverView)
-				}
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				ui.Dynamic(func() {
+					switch popoverView.Get() {
+					case "models":
+						c.renderAgentModelCommandMenu(popoverView)
+					case "thinking":
+						c.renderAgentThinkingSubmenu(capsMemo, popoverView)
+					default:
+						c.renderAgentModelRootMenu(capsMemo, popoverView)
+					}
+				})
 			})
 		})
+
+	ctx := ui.Current()
+	ui.Watch(popoverView.Get, func(_, _ string) {
+		ctx.Post(func() {
+			if a.modelMenuOpen.Peek() && panel.Valid() {
+				panel.Focus()
+			}
+		})
+	})
 }
 
 func (c *Controller) renderAgentModelRootMenu(
@@ -1180,6 +1186,7 @@ func (c *Controller) renderAgentModelRootMenu(
 					s.Radius(6),
 					s.Gap(12),
 					s.Align(s.Center),
+					s.Justify(s.Start),
 					s.Background(s.Transparent),
 					s.Cursor(s.CursorPointer),
 					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
@@ -1193,6 +1200,7 @@ func (c *Controller) renderAgentModelRootMenu(
 						s.NoShrink(true),
 						s.FontSize(14),
 						s.FontWeight(s.Medium),
+						s.TextAlign(s.Start),
 						s.TextColor(tk.textPrimary),
 					)
 					ui.Row().
@@ -1230,6 +1238,7 @@ func (c *Controller) renderAgentModelRootMenu(
 						s.Radius(6),
 						s.Gap(12),
 						s.Align(s.Center),
+						s.Justify(s.Start),
 						s.Background(s.Transparent),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
@@ -1242,6 +1251,7 @@ func (c *Controller) renderAgentModelRootMenu(
 							s.NoShrink(true),
 							s.FontSize(14),
 							s.FontWeight(s.Medium),
+							s.TextAlign(s.Start),
 							s.TextColor(tk.textPrimary),
 						)
 						ui.Row().
@@ -1391,6 +1401,7 @@ func (c *Controller) renderAgentModelCommandMenu(popoverView *ui.Signal[string])
 					s.Radius(6),
 					s.Gap(8),
 					s.Align(s.Center),
+					s.Justify(s.Start),
 					s.Background(s.Transparent),
 					s.TextColor(tk.textSecondary),
 					s.Cursor(s.CursorPointer),
@@ -1405,8 +1416,12 @@ func (c *Controller) renderAgentModelCommandMenu(popoverView *ui.Signal[string])
 				Children(func() {
 					ui.Icon(sbIcon("settings")).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 					ui.Text(agentT("sidebar.agent.openAISettings", "Manage AI Settings…")).Style(
+						s.Grow(1),
+						s.MinWidth(0),
 						s.FontSize(12.5),
 						s.FontWeight(s.Medium),
+						s.TextAlign(s.Start),
+						s.SingleLine(true),
 					)
 				})
 		})
@@ -1497,7 +1512,7 @@ func (c *Controller) renderAgentThinkingSubmenu(
 						a.modelMenuOpen.Set(false)
 					}).
 					Children(func() {
-						ui.Text(lbl).Style(s.FontSize(13.5))
+						ui.Text(lbl).Style(s.FontSize(13.5), s.TextAlign(s.Start))
 						ui.Show(func() bool { return a.selectedThinking.Get() == l }, func() {
 							ui.Icon(sbIcon("check")).Style(s.Width(15), s.Height(15), s.TextColor(tk.textPrimary), s.NoShrink(true))
 						})
@@ -1539,6 +1554,7 @@ func (c *Controller) renderModelSelectRow(p harness.ProviderConfig, activeRef st
 			s.Radius(6),
 			s.Gap(10),
 			s.Align(s.Center),
+			s.Justify(s.Start),
 			s.Cursor(s.CursorPointer),
 			s.Background(s.Transparent),
 			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
@@ -1558,6 +1574,7 @@ func (c *Controller) renderModelSelectRow(p harness.ProviderConfig, activeRef st
 				s.Grow(1),
 				s.MinWidth(0),
 				s.FontSize(13.5),
+				s.TextAlign(s.Start),
 				s.TextColor(tk.textPrimary),
 				s.SingleLine(true),
 				s.MaxLines(1),

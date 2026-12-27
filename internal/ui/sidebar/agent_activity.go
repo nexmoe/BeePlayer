@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -42,14 +45,19 @@ func agentIcon(name string) *ui.SVG {
 	}
 	agentIconMu.RUnlock()
 
-	ctor, ok := agentIconCtors[name]
-	if !ok {
-		ctor = line.Wrench
+	var parsed *ui.SVG
+	if raw, ok := agentCustomSVGs[name]; ok {
+		parsed = ui.MustParseSVG([]byte(raw))
+	} else {
+		ctor, ok := agentIconCtors[name]
+		if !ok {
+			ctor = line.Wrench
+		}
+		parsed = ctor().SVG(line.Options{
+			Variant:     line.Outline,
+			StrokeWidth: theme.LineStrokeWidth,
+		}, false)
 	}
-	parsed := ctor().SVG(line.Options{
-		Variant:     line.Outline,
-		StrokeWidth: theme.LineStrokeWidth,
-	}, false)
 
 	agentIconMu.Lock()
 	agentIconCache[name] = parsed
@@ -57,12 +65,22 @@ func agentIcon(name string) *ui.SVG {
 	return parsed
 }
 
+var agentCustomSVGs = map[string]string{
+	"brain":        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"/><path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5"/><path d="M17.997 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2-7.464"/><path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517"/><path d="M6 18a4 4 0 0 1-2-7.464"/><path d="M6.003 5.125a4 4 0 0 0-2.526 5.77"/></svg>`,
+	"thinking":     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"/><path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5"/><path d="M17.997 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2-7.464"/><path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517"/><path d="M6 18a4 4 0 0 1-2-7.464"/><path d="M6.003 5.125a4 4 0 0 0-2.526 5.77"/></svg>`,
+	"pencil":       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>`,
+	"making":       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></svg>`,
+	"list-tree":    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>`,
+	"circle-alert": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>`,
+}
+
 var agentIconCtors = map[string]func() *line.Icon{
-	"thinking":      line.Sparkles,
 	"exploring":     line.Search,
-	"making":        line.Layers,
+	"search":        line.Search,
 	"running":       line.Terminal,
+	"terminal":      line.Terminal,
 	"generic":       line.Wrench,
+	"wrench":        line.Wrench,
 	"mcp":           line.Plug,
 	"skill":         line.Puzzle,
 	"video":         line.Film,
@@ -91,6 +109,41 @@ var agentIconCtors = map[string]func() *line.Icon{
 	"eye":           line.Eye,
 	"settings":      line.Settings,
 	"globe":         line.Globe,
+}
+
+func agentLocaleTag() string {
+	return strings.ToLower(i18n.Locale())
+}
+
+func agentLoc(en, zh, ja, ko string) string {
+	l := agentLocaleTag()
+	switch {
+	case strings.HasPrefix(l, "zh"):
+		return zh
+	case strings.HasPrefix(l, "ja"):
+		return ja
+	case strings.HasPrefix(l, "ko"):
+		return ko
+	default:
+		return en
+	}
+}
+
+func formatLocalizedToolCount(n int) string {
+	l := agentLocaleTag()
+	switch {
+	case strings.HasPrefix(l, "zh"):
+		return fmt.Sprintf("%d 个工具", n)
+	case strings.HasPrefix(l, "ja"):
+		return fmt.Sprintf("%d 個のツール", n)
+	case strings.HasPrefix(l, "ko"):
+		return fmt.Sprintf("도구 %d개", n)
+	default:
+		if n == 1 {
+			return "1 tool"
+		}
+		return fmt.Sprintf("%d tools", n)
+	}
 }
 
 // agentT looks up key via i18n.T and returns fallback if key is not present in
@@ -164,6 +217,7 @@ type AgentReplyUIState struct {
 	mermaidBlocks   map[string]*agentMermaidBlockState
 	artifactImages  map[string]*agentArtifactImageState
 	streamParts     map[string]*agentStreamPartState
+	liveStarts      map[string]time.Time
 	proseOpts14     *markdown.Options
 	proseOpts15     *markdown.Options
 	thinkOpts       *markdown.Options
@@ -200,7 +254,25 @@ func NewAgentReplyUIState() *AgentReplyUIState {
 		mermaidBlocks:   make(map[string]*agentMermaidBlockState),
 		artifactImages:  make(map[string]*agentArtifactImageState),
 		streamParts:     make(map[string]*agentStreamPartState),
+		liveStarts:      make(map[string]time.Time),
 	}
+}
+
+func (st *AgentReplyUIState) liveStartTime(msgID string, now time.Time) time.Time {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.liveStarts == nil {
+		st.liveStarts = make(map[string]time.Time)
+	}
+	t, ok := st.liveStarts[msgID]
+	if !ok || t.IsZero() {
+		t = now
+		st.liveStarts[msgID] = t
+	}
+	return t
 }
 
 func (st *AgentReplyUIState) segmentState(key string, initialOpen bool) *agentSegmentState {
@@ -578,10 +650,12 @@ func deriveMessageGroups(parts []harness.Part) []agentMessageGroup {
 // ---- Tool & Phase Visual Helpers ----
 
 type agentToolRowInfo struct {
-	Label       string
-	Subtitle    string
+	Verb        string
+	Object      string
 	Status      harness.ToolCallStatus
-	IconName    string
+	Plus        int
+	Minus       int
+	HasDiff     bool
 	IsMCP       bool
 	IsSkill     bool
 	SeekSecs    []float64
@@ -770,33 +844,81 @@ func prettyToolName(name string) string {
 	return strings.Join(parts, " ")
 }
 
+func shortenToolPath(p string) string {
+	var parts []string
+	for _, seg := range strings.Split(p, "/") {
+		if seg != "" {
+			parts = append(parts, seg)
+		}
+	}
+	if len(parts) <= 3 {
+		return strings.TrimPrefix(p, "/")
+	}
+	return strings.Join(parts[len(parts)-3:], "/")
+}
+
+func countStringLines(v any) int {
+	str, _ := v.(string)
+	if str == "" {
+		return 0
+	}
+	return strings.Count(str, "\n") + 1
+}
+
 func formatAgentToolRow(pt harness.Part, artifacts map[string]agent.ArtifactRef) agentToolRowInfo {
 	info := agentToolRowInfo{
 		Status:      agentPartStatus(pt),
-		IconName:    string(classifyAgentPhase(pt)),
 		SeekSecs:    extractSeekSecsFromPart(pt, artifacts),
 		ArtifactIDs: pt.ArtifactIDs,
 	}
 	in := asStringMap(pt.Input)
+	pickVerb := func(ing, past, ask string) string {
+		switch info.Status {
+		case harness.ToolRunning:
+			return ing
+		case harness.ToolPendingApproval:
+			return ask
+		default:
+			return past
+		}
+	}
 
 	if srv, tool, isMCP := parseMCPToolParts(pt); isMCP {
 		info.IsMCP = true
-		info.IconName = "mcp"
-		info.Label = fmt.Sprintf("MCP · %s / %s", srv, tool)
+		info.Verb = fmt.Sprintf("MCP · %s / %s", srv, tool)
 		for _, k := range []string{"query", "path", "title", "url", "id", "name"} {
-			if s := strings.TrimSpace(asString(in[k])); s != "" {
-				info.Subtitle = truncateRunes(s, 64)
+			if v := strings.TrimSpace(asString(in[k])); v != "" {
+				info.Object = truncateRunes(v, 64)
 				break
 			}
 		}
 		return info
 	}
 
+	file := ""
+	if in != nil {
+		if fp, ok := in["file_path"].(string); ok && fp != "" {
+			file = shortenToolPath(fp)
+		} else if fp, ok := in["path"].(string); ok && fp != "" {
+			file = shortenToolPath(fp)
+		}
+	}
+	orDots := func(v string) string {
+		if v == "" {
+			return "…"
+		}
+		return v
+	}
+
 	name := strings.TrimSpace(pt.ToolName)
 	switch name {
 	case "Skill", "skill":
 		info.IsSkill = true
-		info.IconName = "skill"
+		info.Verb = pickVerb(
+			agentLoc("Using skill", "正在使用技能", "スキルを使用中", "스킬 사용 중"),
+			agentLoc("Used skill", "已使用技能", "スキルを使用", "스킬 사용"),
+			agentLoc("Use skill", "使用技能", "スキルを使用", "스킬 사용"),
+		)
 		sk := pt.SkillName
 		if sk == "" && in != nil {
 			sk = strings.TrimSpace(asString(in["skill"]))
@@ -804,14 +926,14 @@ func formatAgentToolRow(pt harness.Part, artifacts map[string]agent.ArtifactRef)
 				sk = strings.TrimSpace(asString(in["name"]))
 			}
 		}
-		if sk != "" {
-			info.Label = agentTf("sidebar.agent.tool.loadSkillNamed", "Load skill · {name}", map[string]any{"name": sk})
-		} else {
-			info.Label = agentT("sidebar.agent.tool.loadSkill", "Load skill")
-		}
+		info.Object = sk
 	case "read_transcript":
-		info.IconName = "transcript"
-		info.Label = agentT("sidebar.agent.tool.readTranscript", "Read transcript")
+		info.Verb = pickVerb(
+			agentLoc("Reading", "正在读取", "読み込み中", "읽는 중"),
+			agentLoc("Read", "已读取", "読み込み", "읽음"),
+			agentLoc("Read", "读取", "読み込む", "읽기"),
+		)
+		obj := agentLoc("transcript", "文稿", "文字起こし", "스크립트")
 		if in != nil {
 			s0, ok0 := asFloat(in["startSec"])
 			if !ok0 {
@@ -822,84 +944,222 @@ func formatAgentToolRow(pt harness.Part, artifacts map[string]agent.ArtifactRef)
 				s1, ok1 = asFloat(in["end_sec"])
 			}
 			if ok0 && ok1 {
-				info.Subtitle = formatAgentClock(s0) + "–" + formatAgentClock(s1)
+				obj += " " + formatAgentClock(s0) + "–" + formatAgentClock(s1)
 			} else if ok0 {
-				info.Subtitle = formatAgentClock(s0)
+				obj += " " + formatAgentClock(s0)
 			}
 		}
+		info.Object = obj
 	case "search_transcript":
-		info.IconName = "exploring"
-		info.Label = agentT("sidebar.agent.tool.searchTranscript", "Search transcript")
+		info.Verb = pickVerb(
+			agentLoc("Searching", "正在搜索", "検索中", "검색 중"),
+			agentLoc("Searched", "已搜索", "検索", "검색함"),
+			agentLoc("Search", "搜索", "検索", "검색"),
+		)
+		obj := agentLoc("transcript", "文稿", "文字起こし", "스크립트")
 		if in != nil {
-			info.Subtitle = truncateRunes(strings.TrimSpace(asString(in["query"])), 60)
+			if q := truncateRunes(strings.TrimSpace(asString(in["query"])), 60); q != "" {
+				obj += " · " + q
+			}
 		}
+		info.Object = obj
 	case "list_transcripts":
-		info.IconName = "transcript"
-		info.Label = agentT("sidebar.agent.tool.listTranscripts", "List transcripts")
+		info.Verb = pickVerb(
+			agentLoc("Listing", "正在列出", "一覧取得中", "목록 조회 중"),
+			agentLoc("Listed", "已列出", "一覧を取得", "목록 조회"),
+			agentLoc("List", "列出", "一覧取得", "목록 조회"),
+		)
+		info.Object = agentLoc("transcripts", "字幕轨", "字幕一覧", "자막 목록")
 	case "select_transcript":
-		info.IconName = "transcript"
-		info.Label = agentT("sidebar.agent.tool.selectTranscript", "Select transcript")
+		info.Verb = pickVerb(
+			agentLoc("Selecting", "正在切换", "選択中", "선택 중"),
+			agentLoc("Selected", "已切换", "選択", "선택함"),
+			agentLoc("Select", "切换", "選択", "선택"),
+		)
+		info.Object = agentLoc("transcript", "字幕轨", "字幕", "자막")
 		if in != nil {
-			info.Subtitle = strings.TrimSpace(asString(in["sourceKey"]))
+			if sk := strings.TrimSpace(asString(in["sourceKey"])); sk != "" {
+				info.Object = sk
+			}
 		}
 	case "get_video_info":
-		info.IconName = "video"
-		info.Label = agentT("sidebar.agent.tool.getVideoInfo", "Get video info")
+		info.Verb = pickVerb(
+			agentLoc("Reading", "正在获取", "取得中", "조회 중"),
+			agentLoc("Read", "已获取", "取得", "조회함"),
+			agentLoc("Read", "获取", "取得", "조회"),
+		)
+		info.Object = agentLoc("video info", "视频信息", "動画情報", "동영상 정보")
 	case "get_chapters":
-		info.IconName = "book"
-		info.Label = agentT("sidebar.agent.tool.getChapters", "Get chapters")
+		info.Verb = pickVerb(
+			agentLoc("Reading", "正在获取", "取得中", "조회 중"),
+			agentLoc("Read", "已获取", "取得", "조회함"),
+			agentLoc("Read", "获取", "取得", "조회"),
+		)
+		info.Object = agentLoc("chapters", "章节", "チャプター", "챕터")
 	case "seek_player":
-		info.IconName = "play"
-		info.Label = agentT("sidebar.agent.tool.seekPlayer", "Seek player")
+		info.Verb = pickVerb(
+			agentLoc("Seeking", "正在跳转", "移動中", "이동 중"),
+			agentLoc("Seeked", "已跳转", "移動", "이동함"),
+			agentLoc("Seek", "跳转", "移動", "이동"),
+		)
 		if len(info.SeekSecs) > 0 {
-			info.Subtitle = formatAgentClock(info.SeekSecs[0])
+			info.Object = formatAgentClock(info.SeekSecs[0])
 		}
 	case "capture_frames":
-		info.IconName = "video"
-		info.Label = agentT("sidebar.agent.tool.captureFrames", "Capture frames")
+		info.Verb = pickVerb(
+			agentLoc("Capturing", "正在截取", "キャプチャ中", "캡처 중"),
+			agentLoc("Captured", "已截取", "キャプチャ", "캡처함"),
+			agentLoc("Capture", "截取", "キャプチャ", "캡처"),
+		)
 		if len(info.SeekSecs) > 0 {
-			info.Subtitle = formatAgentClock(info.SeekSecs[0])
+			info.Object = formatAgentClock(info.SeekSecs[0])
+		} else {
+			info.Object = agentLoc("frames", "关键帧", "フレーム", "프레임")
 		}
 	case "create_clip":
-		info.IconName = "video"
-		info.Label = agentT("sidebar.agent.tool.createClip", "Create clip")
+		info.Verb = pickVerb(
+			agentLoc("Creating clip", "正在剪辑", "クリップ作成中", "클립 생성 중"),
+			agentLoc("Created clip", "已剪辑", "クリップ作成", "클립 생성"),
+			agentLoc("Create clip", "剪辑", "クリップ作成", "클립 생성"),
+		)
 		if in != nil {
 			s0, ok0 := asFloat(in["startSec"])
 			s1, ok1 := asFloat(in["endSec"])
 			if ok0 && ok1 {
-				info.Subtitle = formatAgentClock(s0) + "–" + formatAgentClock(s1)
+				info.Object = formatAgentClock(s0) + "–" + formatAgentClock(s1)
+			} else {
+				info.Object = agentLoc("clip", "片段", "クリップ", "클립")
 			}
 		}
 	case "write_notes":
-		info.IconName = "making"
-		info.Label = agentT("sidebar.agent.tool.writeNotes", "Update working notes")
+		info.Verb = pickVerb(
+			agentLoc("Updating", "正在更新", "更新中", "업데이트 중"),
+			agentLoc("Updated", "已更新", "更新", "업데이트함"),
+			agentLoc("Update", "更新", "更新", "업데이트"),
+		)
+		info.Object = agentLoc("working notes", "工作笔记", "作業メモ", "작업 메모")
 	case "read_notes":
-		info.IconName = "exploring"
-		info.Label = agentT("sidebar.agent.tool.readNotes", "Read working notes")
+		info.Verb = pickVerb(
+			agentLoc("Reading", "正在读取", "読み込み中", "읽는 중"),
+			agentLoc("Read", "已读取", "読み込み", "읽음"),
+			agentLoc("Read", "读取", "読み込む", "읽기"),
+		)
+		info.Object = agentLoc("working notes", "工作笔记", "作業メモ", "작업 메모")
 	case "read_history":
-		info.IconName = "exploring"
-		info.Label = agentT("sidebar.agent.tool.readHistory", "Read history")
+		info.Verb = pickVerb(
+			agentLoc("Reading", "正在读取", "読み込み中", "읽는 중"),
+			agentLoc("Read", "已读取", "読み込み", "읽음"),
+			agentLoc("Read", "读取", "読み込む", "읽기"),
+		)
+		info.Object = agentLoc("history", "历史输出", "履歴", "기록")
 	case "search_history":
-		info.IconName = "exploring"
-		info.Label = agentT("sidebar.agent.tool.searchHistory", "Search history")
+		info.Verb = pickVerb(
+			agentLoc("Searching", "正在搜索", "検索中", "검색 중"),
+			agentLoc("Searched", "已搜索", "検索", "검색함"),
+			agentLoc("Search", "搜索", "検索", "검색"),
+		)
 		if in != nil {
-			info.Subtitle = truncateRunes(strings.TrimSpace(asString(in["query"])), 60)
+			info.Object = truncateRunes(strings.TrimSpace(asString(in["query"])), 60)
+		}
+		if info.Object == "" {
+			info.Object = agentLoc("history", "历史输出", "履歴", "기록")
 		}
 	case "rename_conversation":
-		info.IconName = "making"
-		info.Label = agentT("sidebar.agent.tool.renameConversation", "Rename conversation")
+		info.Verb = pickVerb(
+			agentLoc("Renaming", "正在重命名", "名前変更中", "이름 변경 중"),
+			agentLoc("Renamed", "已重命名", "名前変更", "이름 변경"),
+			agentLoc("Rename", "重命名", "名前変更", "이름 변경"),
+		)
 		if in != nil {
-			info.Subtitle = truncateRunes(strings.TrimSpace(asString(in["title"])), 48)
+			info.Object = truncateRunes(strings.TrimSpace(asString(in["title"])), 48)
+		}
+	case "Read":
+		info.Verb = pickVerb(
+			agentLoc("Reading", "正在读取", "読み込み中", "읽는 중"),
+			agentLoc("Read", "已读取", "読み込み", "읽음"),
+			agentLoc("Read", "读取", "読み込む", "읽기"),
+		)
+		info.Object = orDots(file)
+	case "Glob":
+		info.Verb = pickVerb(
+			agentLoc("Finding", "正在查找", "検索中", "찾는 중"),
+			agentLoc("Globbed", "已查找", "検索", "찾음"),
+			agentLoc("Find", "查找", "検索", "찾기"),
+		)
+		if in != nil {
+			info.Object = truncateRunes(strings.TrimSpace(asString(in["pattern"])), 64)
+		}
+	case "Grep":
+		info.Verb = pickVerb(
+			agentLoc("Searching", "正在搜索", "検索中", "검색 중"),
+			agentLoc("Searched", "已搜索", "検索", "검색함"),
+			agentLoc("Search", "搜索", "検索", "검색"),
+		)
+		if in != nil {
+			info.Object = truncateRunes(strings.TrimSpace(asString(in["pattern"])), 64)
+		}
+	case "WebSearch":
+		info.Verb = pickVerb(
+			agentLoc("Searching web", "正在搜索网页", "Web検索中", "웹 검색 중"),
+			agentLoc("Searched web", "已搜索网页", "Web検索", "웹 검색"),
+			agentLoc("Search web", "搜索网页", "Web検索", "웹 검색"),
+		)
+		if in != nil {
+			info.Object = truncateRunes(strings.TrimSpace(asString(in["query"])), 64)
+		}
+	case "WebFetch":
+		info.Verb = pickVerb(
+			agentLoc("Fetching", "正在获取", "取得中", "가져오는 중"),
+			agentLoc("Fetched", "已获取", "取得", "가져옴"),
+			agentLoc("Fetch", "获取", "取得", "가져오기"),
+		)
+		if in != nil {
+			info.Object = truncateRunes(strings.TrimSpace(asString(in["url"])), 64)
+		}
+	case "Edit", "MultiEdit":
+		info.Verb = pickVerb(
+			agentLoc("Editing", "正在编辑", "編集中", "편집 중"),
+			agentLoc("Edited", "已编辑", "編集", "편집함"),
+			agentLoc("Edit", "编辑", "編集", "편집"),
+		)
+		info.Object = orDots(file)
+		if name == "Edit" && in != nil {
+			info.Minus, info.Plus, info.HasDiff = countStringLines(in["old_string"]), countStringLines(in["new_string"]), true
+		}
+	case "Write":
+		info.Verb = pickVerb(
+			agentLoc("Writing", "正在写入", "書き込み中", "작성 중"),
+			agentLoc("Wrote", "已写入", "書き込み", "작성함"),
+			agentLoc("Write", "写入", "書き込む", "작성"),
+		)
+		info.Object = orDots(file)
+		if in != nil {
+			info.Plus, info.HasDiff = countStringLines(in["content"]), true
+		}
+	case "bash", "Bash", "run_command", "run_script", "exec", "shell", "terminal":
+		info.Verb = pickVerb(
+			agentLoc("Running", "正在运行", "実行中", "실행 중"),
+			agentLoc("Ran", "已运行", "実行", "실행함"),
+			agentLoc("Run", "运行", "実行", "실행"),
+		)
+		if in != nil {
+			if d, _ := in["description"].(string); d != "" {
+				info.Object = truncateRunes(strings.TrimSpace(d), 80)
+			} else if cmd := strings.TrimSpace(asString(in["command"])); cmd != "" {
+				info.Object = truncateRunes(cmd, 80)
+			} else if cmd := strings.TrimSpace(asString(in["CommandLine"])); cmd != "" {
+				info.Object = truncateRunes(cmd, 80)
+			}
 		}
 	default:
-		info.Label = prettyToolName(name)
-		if info.Label == "" {
-			info.Label = agentT("sidebar.agent.tool.generic", "Tool")
+		info.Verb = prettyToolName(name)
+		if info.Verb == "" {
+			info.Verb = agentT("sidebar.agent.tool.generic", "Tool")
 		}
 		if in != nil {
 			for _, k := range []string{"description", "command", "query", "title", "path", "url"} {
 				if v := strings.TrimSpace(asString(in[k])); v != "" {
-					info.Subtitle = truncateRunes(v, 64)
+					info.Object = truncateRunes(v, 64)
 					break
 				}
 			}
@@ -914,6 +1174,21 @@ func truncateRunes(str string, maxLen int) string {
 		return str
 	}
 	return string(r[:maxLen-1]) + "…"
+}
+
+func phaseIconName(kind agentPhaseKind) string {
+	switch kind {
+	case agentPhaseThinking:
+		return "brain"
+	case agentPhaseExploring:
+		return "search"
+	case agentPhaseMaking:
+		return "pencil"
+	case agentPhaseRunning:
+		return "terminal"
+	default:
+		return "wrench"
+	}
 }
 
 func phaseDisplayName(kind agentPhaseKind, live bool) string {
@@ -946,18 +1221,15 @@ func phaseDisplayName(kind agentPhaseKind, live bool) string {
 	}
 }
 
-func phaseTintColor(kind agentPhaseKind) s.Color {
-	switch kind {
-	case agentPhaseThinking:
-		return s.Hex("#A78BFA") // soft violet
-	case agentPhaseExploring:
-		return s.Hex("#60A5FA") // soft blue
-	case agentPhaseMaking:
-		return s.Hex("#34D399") // soft emerald
-	case agentPhaseRunning:
-		return s.Hex("#FBBF24") // soft amber
+func formatLiveElapsed(d time.Duration) string {
+	sec := max(0, int(d/time.Second))
+	switch {
+	case sec < 60:
+		return fmt.Sprintf("%ds", sec)
+	case sec < 3600:
+		return fmt.Sprintf("%dm %02ds", sec/60, sec%60)
 	default:
-		return s.Hex("#94A3B8") // slate
+		return fmt.Sprintf("%dh %02dm", sec/3600, (sec%3600)/60)
 	}
 }
 
@@ -965,31 +1237,92 @@ func formatSegmentDuration(dur time.Duration, thinkingMs int64) string {
 	if dur <= 0 && thinkingMs > 0 {
 		dur = time.Duration(thinkingMs) * time.Millisecond
 	}
-	if dur < 100*time.Millisecond {
+	if dur < 500*time.Millisecond {
 		return ""
 	}
-	sec := dur.Seconds()
-	if sec < 10 {
-		if math.Abs(sec-math.Round(sec)) < 0.05 {
-			return fmt.Sprintf("%ds", int(math.Round(sec)))
-		}
-		return fmt.Sprintf("%.1fs", sec)
-	}
-	if sec < 60 {
-		return fmt.Sprintf("%ds", int(math.Round(sec)))
-	}
-	m := int(sec) / 60
-	rem := int(sec) % 60
-	return fmt.Sprintf("%dm %02ds", m, rem)
+	sec := max(1, int(math.Round(dur.Seconds())))
+	return formatLiveElapsed(time.Duration(sec) * time.Second)
 }
 
-func summarizeSegment(g agentMessageGroup, live bool, elapsedSec int, finalDur time.Duration, thinkingMs int64) string {
+func phaseLiveHeaderParts(ph agentPhaseCluster, artifacts map[string]agent.ArtifactRef) (verb, rest string) {
+	n := len(ph.Items)
+	for _, it := range ph.Items {
+		if agentPartStatus(it.Part) == harness.ToolPendingApproval {
+			r := formatAgentToolRow(it.Part, artifacts)
+			return agentT("sidebar.agent.activity.waitingApproval", "Waiting for approval"), r.Object
+		}
+	}
+	switch ph.kindOrDefault() {
+	case agentPhaseThinking:
+		return agentT("sidebar.agent.phase.thinking", "Thinking") + "…", ""
+	case agentPhaseExploring:
+		if n == 1 {
+			r := formatAgentToolRow(ph.Items[0].Part, artifacts)
+			return r.Verb, r.Object
+		}
+		return agentT("sidebar.agent.phase.exploring", "Exploring"), agentLoc(
+			fmt.Sprintf("%d places", n),
+			fmt.Sprintf("%d 处", n),
+			fmt.Sprintf("%d か所", n),
+			fmt.Sprintf("%d곳", n),
+		)
+	case agentPhaseMaking:
+		if n == 1 {
+			r := formatAgentToolRow(ph.Items[0].Part, artifacts)
+			return r.Verb, r.Object
+		}
+		return agentT("sidebar.agent.phase.making", "Making"), agentLoc(
+			fmt.Sprintf("%d items", n),
+			fmt.Sprintf("%d 项", n),
+			fmt.Sprintf("%d 件", n),
+			fmt.Sprintf("%d개", n),
+		)
+	case agentPhaseRunning:
+		if n == 1 {
+			r := formatAgentToolRow(ph.Items[0].Part, artifacts)
+			return r.Verb, r.Object
+		}
+		return agentT("sidebar.agent.phase.running", "Running"), agentLoc(
+			fmt.Sprintf("%d commands", n),
+			fmt.Sprintf("%d 条命令", n),
+			fmt.Sprintf("%d 件のコマンド", n),
+			fmt.Sprintf("명령 %d개", n),
+		)
+	default:
+		names := map[string]bool{}
+		lastName := ""
+		for _, it := range ph.Items {
+			lastName = strings.TrimSpace(it.Part.ToolName)
+			names[lastName] = true
+		}
+		if len(names) == 1 && lastName != "" {
+			nm := prettyToolName(lastName)
+			if n > 1 {
+				nm = fmt.Sprintf("%s ×%d", nm, n)
+			}
+			return agentLoc("Using", "正在使用", "使用中", "사용 중"), nm
+		}
+		return agentT("sidebar.agent.phase.working", "Working"), agentLoc(
+			fmt.Sprintf("%d steps", n),
+			fmt.Sprintf("%d 步", n),
+			fmt.Sprintf("%d ステップ", n),
+			fmt.Sprintf("%d단계", n),
+		)
+	}
+}
+
+func (ph agentPhaseCluster) kindOrDefault() agentPhaseKind {
+	if ph.Kind == "" {
+		return agentPhaseGeneric
+	}
+	return ph.Kind
+}
+
+func summarizeSegmentCompleted(g agentMessageGroup, finalDur time.Duration, thinkingMs int64) string {
 	hasThinking := false
 	toolCount := 0
 	hasPendingApproval := false
-	var activePhase agentPhaseKind = agentPhaseThinking
 	for _, ph := range g.Phases {
-		activePhase = ph.Kind
 		if ph.Kind == agentPhaseThinking {
 			hasThinking = true
 			continue
@@ -1005,48 +1338,19 @@ func summarizeSegment(g agentMessageGroup, live bool, elapsedSec int, finalDur t
 	if hasPendingApproval {
 		return agentT("sidebar.agent.activity.waitingApproval", "Waiting for approval")
 	}
-	if live {
-		base := phaseDisplayName(activePhase, true)
-		if elapsedSec > 0 {
-			return fmt.Sprintf("%s… %ds", base, elapsedSec)
-		}
-		return base + "…"
-	}
-
-	durText := formatSegmentDuration(finalDur, thinkingMs)
 	if hasThinking && toolCount == 0 {
+		durText := formatSegmentDuration(finalDur, thinkingMs)
 		if durText != "" {
 			return agentTf("sidebar.agent.activity.thoughtFor", "Thought for {duration}", map[string]any{"duration": durText})
 		}
 		return agentT("sidebar.agent.activity.thought", "Thought")
 	}
 
-	toolLabel := fmt.Sprintf("%d tools", toolCount)
-	if toolCount == 1 {
-		toolLabel = "1 tool"
-	}
-	var head string
+	toolLabel := formatLocalizedToolCount(toolCount)
 	if hasThinking && toolCount > 0 {
-		head = agentTf("sidebar.agent.activity.thinkingAndTools", "Thinking & {tools}", map[string]any{"tools": toolLabel})
-	} else {
-		head = agentTf("sidebar.agent.activity.toolsUsed", "{tools} used", map[string]any{"tools": toolLabel})
+		return agentTf("sidebar.agent.activity.thinkingAndTools", "Thinking & {tools}", map[string]any{"tools": toolLabel})
 	}
-	if durText != "" {
-		return head + " · " + durText
-	}
-	return head
-}
-
-func uniquePhases(phases []agentPhaseCluster) []agentPhaseKind {
-	seen := make(map[agentPhaseKind]bool, len(phases))
-	var out []agentPhaseKind
-	for _, ph := range phases {
-		if !seen[ph.Kind] {
-			seen[ph.Kind] = true
-			out = append(out, ph.Kind)
-		}
-	}
-	return out
+	return agentTf("sidebar.agent.activity.toolsUsed", "{tools} used", map[string]any{"tools": toolLabel})
 }
 
 func segmentNeedsAttention(g agentMessageGroup) (pendingApproval bool, hasError bool) {
@@ -1064,6 +1368,201 @@ func segmentNeedsAttention(g agentMessageGroup) (pendingApproval bool, hasError 
 	return pendingApproval, hasError
 }
 
+func activityGroupSettled(g agentMessageGroup) bool {
+	if len(g.Phases) == 0 {
+		return true
+	}
+	last := g.Phases[len(g.Phases)-1]
+	if last.Kind == agentPhaseThinking {
+		for _, it := range last.Items {
+			if it.Part.State == "streaming" {
+				return false
+			}
+		}
+		return true
+	}
+	for _, it := range last.Items {
+		st := agentPartStatus(it.Part)
+		if st == harness.ToolRunning || st == harness.ToolPendingApproval {
+			return false
+		}
+	}
+	return true
+}
+
+func activityPartsEqual(a, b harness.Part) bool {
+	return a.Type == b.Type &&
+		a.Text == b.Text &&
+		a.ToolCallID == b.ToolCallID &&
+		a.ToolName == b.ToolName &&
+		a.MCPServer == b.MCPServer &&
+		a.MCPTool == b.MCPTool &&
+		a.SkillName == b.SkillName &&
+		a.State == b.State &&
+		a.ErrorText == b.ErrorText &&
+		a.IsError == b.IsError &&
+		a.MediaType == b.MediaType &&
+		a.URL == b.URL &&
+		slices.Equal(a.ArtifactIDs, b.ArtifactIDs) &&
+		(a.Approval == nil) == (b.Approval == nil) &&
+		reflect.DeepEqual(a.Input, b.Input) &&
+		reflect.DeepEqual(a.Output, b.Output)
+}
+
+func activityGroupEqual(a, b agentMessageGroup) bool {
+	if a.Kind != b.Kind || a.SegIndex != b.SegIndex || a.PartIndex != b.PartIndex || len(a.Phases) != len(b.Phases) {
+		return false
+	}
+	for i := range a.Phases {
+		pa, pb := a.Phases[i], b.Phases[i]
+		if pa.Kind != pb.Kind || len(pa.Items) != len(pb.Items) {
+			return false
+		}
+		for j := range pa.Items {
+			if pa.Items[j].PartIndex != pb.Items[j].PartIndex || !activityPartsEqual(pa.Items[j].Part, pb.Items[j].Part) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func toolRowInfoEqual(a, b agentToolRowInfo) bool {
+	return a.Verb == b.Verb &&
+		a.Object == b.Object &&
+		a.Status == b.Status &&
+		a.Plus == b.Plus &&
+		a.Minus == b.Minus &&
+		a.HasDiff == b.HasDiff &&
+		a.IsMCP == b.IsMCP &&
+		a.IsSkill == b.IsSkill &&
+		slices.Equal(a.SeekSecs, b.SeekSecs) &&
+		slices.Equal(a.ArtifactIDs, b.ArtifactIDs)
+}
+
+// ---- Alma Empty Streaming Placeholder & Live Gap Orb ----
+
+func renderEmptyStreamingThinking(state *AgentReplyUIState, msgID string, opts AgentReplyOptions) {
+	tk := cinemaSidebarTokens
+	ctx := ui.Current()
+	now := time.Now()
+	if ctx != nil {
+		now = ctx.Now()
+	}
+	startedAt := state.liveStartTime(msgID, now)
+	elapsedSec := ui.NewSignal(max(0, int(now.Sub(startedAt).Seconds())))
+
+	var tickCancel func()
+	var scheduleTick func()
+	scheduleTick = func() {
+		if ctx == nil || tickCancel != nil {
+			return
+		}
+		tickCancel = ctx.After(time.Second, func() {
+			tickCancel = nil
+			sec := max(0, int(ctx.Now().Sub(startedAt).Seconds()))
+			elapsedSec.Set(sec)
+			scheduleTick()
+		})
+	}
+	scheduleTick()
+	ui.OnCleanup(func() {
+		if tickCancel != nil {
+			tickCancel()
+			tickCancel = nil
+		}
+	})
+
+	var pulseLoop *ui.Animated
+	if !opts.DisableAnim {
+		pulseLoop = ui.Loop(1800*time.Millisecond, ui.Bounce(ui.EaseInOut))
+	}
+
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(26),
+		s.Gap(6.5),
+		s.Align(s.Center),
+		s.Justify(s.Start),
+		s.Padding(0, 6.5),
+		s.Radius(6),
+	).Children(func() {
+		ui.Icon(agentIcon("brain")).Label("Activity icon").Style(
+			s.Width(12.5),
+			s.Height(12.5),
+			s.NoShrink(true),
+			s.TextColor(tk.textSecondary.Alpha(0.8)),
+		)
+		ui.Text(agentT("sidebar.agent.phase.thinking", "Thinking")+"…").Style(s.Dynamic(func() s.Attr {
+			op := float32(1)
+			if pulseLoop != nil {
+				op = 0.55 + 0.45*pulseLoop.Get()
+			}
+			return s.Of(
+				s.FontSize(13),
+				s.FontWeight(500),
+				s.TextColor(tk.textPrimary),
+				s.Opacity(op),
+				s.NoWrap(true),
+				s.NoShrink(true),
+			)
+		})).Unselectable()
+		ui.Show(func() bool { return elapsedSec.Get() >= 1 }, func() {
+			ui.Text(func() string {
+				return formatLiveElapsed(time.Duration(elapsedSec.Get()) * time.Second)
+			}).Style(
+				s.FontSize(13),
+				s.TextColor(tk.textMuted),
+				s.FontFeatures("tnum"),
+				s.NoWrap(true),
+				s.NoShrink(true),
+			).Unselectable()
+		})
+	})
+}
+
+func renderLiveGapOrb(opts AgentReplyOptions) {
+	tk := cinemaSidebarTokens
+	var pulseLoop *ui.Animated
+	if !opts.DisableAnim {
+		pulseLoop = ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
+	}
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(22),
+		s.Padding(2, 6.5),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Justify(s.Start),
+	).Children(func() {
+		ui.Box().Style(s.Dynamic(func() s.Attr {
+			op := float32(0.85)
+			if pulseLoop != nil {
+				op = 0.35 + 0.65*pulseLoop.Get()
+			}
+			return s.Of(
+				s.Width(5),
+				s.Height(5),
+				s.Radius(999),
+				s.NoShrink(true),
+				s.Background(s.Hex("#cba887").Alpha(op)),
+			)
+		}))
+		ui.Text(agentT("sidebar.agent.phase.thinking", "Thinking")+"…").Style(s.Dynamic(func() s.Attr {
+			op := float32(0.85)
+			if pulseLoop != nil {
+				op = 0.45 + 0.45*pulseLoop.Get()
+			}
+			return s.Of(
+				s.FontSize(12.5),
+				s.TextColor(tk.textMuted),
+				s.Opacity(op),
+				s.NoWrap(true),
+			)
+		})).Unselectable()
+	})
+}
+
 // ---- Alma ActivitySegment Foldable Rail ----
 
 func renderActivitySegment(
@@ -1078,18 +1577,43 @@ func renderActivitySegment(
 	if len(g.Phases) == 0 {
 		return
 	}
+	groupSig := ui.NewSignalFunc(g, activityGroupEqual)
+	thinkMsSig := ui.NewSignal(thinkingMs)
+	artsSig := ui.NewSignalFunc(artifacts, nil)
+	renderReactiveActivitySegment(state, msgID, g.SegIndex, groupSig, thinkMsSig, artsSig, liveSig, opts)
+}
+
+type agentPhaseSlot struct {
+	Idx  int
+	Kind agentPhaseKind
+}
+
+func phaseSlotKey(ps agentPhaseSlot) string {
+	return fmt.Sprintf("%d:%s", ps.Idx, ps.Kind)
+}
+
+func renderReactiveActivitySegment(
+	state *AgentReplyUIState,
+	msgID string,
+	segIndex int,
+	groupReader ui.Reader[agentMessageGroup],
+	thinkingMsReader ui.Reader[int64],
+	artifactsReader ui.Reader[map[string]agent.ArtifactRef],
+	liveReader ui.Reader[bool],
+	opts AgentReplyOptions,
+) {
 	tk := cinemaSidebarTokens
 	ctx := ui.Current()
-	segKey := fmt.Sprintf("%s:%d", msgID, g.SegIndex)
-	pendingApproval, hasError := segmentNeedsAttention(g)
-	liveInit := false
-	if liveSig != nil {
-		liveInit = ui.Untrack(func() bool { return liveSig.Get() })
-	}
-	seg := state.segmentState(segKey, liveInit || pendingApproval || hasError)
+	segKey := fmt.Sprintf("%s:%d", msgID, segIndex)
 
-	// Manage live auto-open, live elapsed clock, and 1s delayed auto-collapse
-	// via ui.Watch so all signal writes occur cleanly outside render.
+	initGroup := ui.Untrack(func() agentMessageGroup { return groupReader.Get() })
+	if len(initGroup.Phases) == 0 {
+		return
+	}
+	pendingInit, hasErrorInit := segmentNeedsAttention(initGroup)
+	liveInit := liveReader != nil && ui.Untrack(func() bool { return liveReader.Get() })
+	seg := state.segmentState(segKey, liveInit || pendingInit || hasErrorInit)
+
 	var collapseCancel func()
 	var tickCancel func()
 	cancelTimers := func() {
@@ -1122,19 +1646,28 @@ func renderActivitySegment(
 		})
 	}
 
-	ui.Watch(func() bool {
-		if liveSig == nil {
-			return false
-		}
-		return liveSig.Get()
-	}, func(live, prev bool) {
-		if live {
+	type segWatchState struct {
+		live    bool
+		pending bool
+		hasErr  bool
+	}
+	ui.WatchFunc(func() segWatchState {
+		g := groupReader.Get()
+		pending, hasErr := segmentNeedsAttention(g)
+		live := liveReader != nil && liveReader.Get()
+		return segWatchState{live: live, pending: pending, hasErr: hasErr}
+	}, func(cur, _ segWatchState) {
+		if cur.live {
 			if collapseCancel != nil {
 				collapseCancel()
 				collapseCancel = nil
 			}
-			if seg.liveStart.IsZero() && ctx != nil {
-				seg.liveStart = ctx.Now()
+			if seg.liveStart.IsZero() {
+				now := time.Now()
+				if ctx != nil {
+					now = ctx.Now()
+				}
+				seg.liveStart = state.liveStartTime(msgID, now)
 			}
 			seg.wasLive = true
 			if !seg.userToggled && !seg.open.Peek() {
@@ -1143,7 +1676,6 @@ func renderActivitySegment(
 			scheduleTick()
 			return
 		}
-		// Stopped streaming.
 		if tickCancel != nil {
 			tickCancel()
 			tickCancel = nil
@@ -1155,7 +1687,7 @@ func renderActivitySegment(
 		wasLive := seg.wasLive
 		seg.wasLive = false
 
-		if (pendingApproval || hasError) && !seg.userToggled {
+		if (cur.pending || cur.hasErr) && !seg.userToggled {
 			seg.open.Set(true)
 			return
 		}
@@ -1174,87 +1706,134 @@ func renderActivitySegment(
 				}
 			})
 		}
+	}, nil)
+
+	isLiveMemo := ui.NewMemo(func() bool {
+		return liveReader != nil && liveReader.Get()
+	})
+	allThinkingMemo := ui.NewMemo(func() bool {
+		g := groupReader.Get()
+		if len(g.Phases) == 0 {
+			return false
+		}
+		for _, ph := range g.Phases {
+			if ph.Kind != agentPhaseThinking {
+				return false
+			}
+		}
+		return true
+	})
+	phaseCountMemo := ui.NewMemo(func() int {
+		return len(groupReader.Get().Phases)
+	})
+	liveActiveMemo := ui.NewMemo(func() bool {
+		if !isLiveMemo.Get() {
+			return false
+		}
+		return !activityGroupSettled(groupReader.Get())
+	})
+	activeIconMemo := ui.NewMemo(func() string {
+		g := groupReader.Get()
+		if len(g.Phases) == 0 {
+			return "wrench"
+		}
+		if isLiveMemo.Get() {
+			if f := seg.filterPhase.Get(); f != "" && seg.open.Get() {
+				return phaseIconName(agentPhaseKind(f))
+			}
+			return phaseIconName(g.Phases[len(g.Phases)-1].Kind)
+		}
+		if allThinkingMemo.Get() {
+			return "brain"
+		}
+		return "wrench"
+	})
+	liveLabelMemo := ui.NewMemoFunc(func() [2]string {
+		g := groupReader.Get()
+		if len(g.Phases) == 0 {
+			return [2]string{}
+		}
+		idx := len(g.Phases) - 1
+		if f := seg.filterPhase.Get(); f != "" && seg.open.Get() {
+			for i, ph := range g.Phases {
+				if string(ph.Kind) == f {
+					idx = i
+				}
+			}
+		}
+		var arts map[string]agent.ArtifactRef
+		if artifactsReader != nil {
+			arts = artifactsReader.Get()
+		}
+		verb, rest := phaseLiveHeaderParts(g.Phases[idx], arts)
+		return [2]string{verb, rest}
+	}, func(a, b [2]string) bool { return a == b })
+
+	completedSummaryMemo := ui.NewMemo(func() string {
+		g := groupReader.Get()
+		var tms int64
+		if thinkingMsReader != nil {
+			tms = thinkingMsReader.Get()
+		}
+		_ = seg.elapsedSec.Get()
+		return summarizeSegmentCompleted(g, seg.finalDur, tms)
 	})
 
-	phaseList := uniquePhases(g.Phases)
+	phaseSlotsMemo := ui.NewMemoFunc(func() []agentPhaseSlot {
+		g := groupReader.Get()
+		out := make([]agentPhaseSlot, len(g.Phases))
+		for i, ph := range g.Phases {
+			out[i] = agentPhaseSlot{Idx: i, Kind: ph.Kind}
+		}
+		return out
+	}, slices.Equal)
+
+	toggleRail := func() {
+		seg.userToggled = true
+		if collapseCancel != nil {
+			collapseCancel()
+			collapseCancel = nil
+		}
+		next := !seg.open.Peek()
+		seg.open.Set(next)
+		if !next {
+			seg.filterPhase.Set("")
+		}
+	}
+
+	hdrHovered := ui.NewSignal(false)
 
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Gap(4),
-		s.Margin(2, 0, 6, 0),
+		s.Gap(2),
+		s.Margin(2, 0, 4, 0),
 	).Children(func() {
-		// Header row: overlapping phase avatar badges + dynamic summary + chevron.
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.MinHeight(28),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(2, 4),
-			s.Radius(8),
-			s.Hover(s.Background(tk.hoverBg)),
-			ui.Animate(rowHoverTransition),
-		).Children(func() {
-			// Overlapping circular phase avatars (clickable to filter timeline).
-			ui.Row().Style(
+		// Alma msgActivity header: Height(26), Gap(6.5), Align(Center), Justify(Start),
+		// Padding(0, 6.5), Radius(6), hover tk.hoverBg.
+		ui.Row().
+			OnHover(func(in bool) { hdrHovered.Set(in) }).
+			Style(
+				s.Width(s.Fill),
+				s.Height(26),
+				s.Gap(6.5),
 				s.Align(s.Center),
-				s.NoShrink(true),
+				s.Justify(s.Start),
+				s.Padding(0, 6.5),
+				s.Radius(6),
+				s.Hover(s.Background(tk.hoverBg)),
+				ui.Animate(rowHoverTransition),
 			).Children(func() {
-				for idx, pk := range phaseList {
-					kind := pk
-					tint := phaseTintColor(kind)
-					marginLeft := float32(0)
-					if idx > 0 {
-						marginLeft = -5
-					}
-					btn := ui.ButtonBase().
-						Label("Filter phase: " + string(kind)).
-						Tooltip(phaseDisplayName(kind, false)).
-						OnClick(func() {
-							seg.userToggled = true
-							if collapseCancel != nil {
-								collapseCancel()
-								collapseCancel = nil
-							}
-							if seg.filterPhase.Peek() == string(kind) && seg.open.Peek() {
-								seg.filterPhase.Set("")
-							} else {
-								seg.filterPhase.Set(string(kind))
-								seg.open.Set(true)
-							}
-						}).
-						Style(s.Dynamic(func() s.Attr {
-							active := seg.filterPhase.Get() == string(kind) && seg.open.Get()
-							bg := tint.Alpha(0.16)
-							borderCol := tk.panelBg
-							if active {
-								bg = tint.Alpha(0.32)
-								borderCol = tint
-							}
-							return s.Of(
-								s.Width(20),
-								s.Height(20),
-								s.Radius(10),
-								s.MarginLeft(marginLeft),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Background(bg),
-								s.BorderWidth(1.5),
-								s.BorderColor(borderCol),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(tint.Alpha(0.28))),
-							)
-						}))
-					btn.Children(func() {
-						ui.Icon(agentIcon(string(kind))).Style(
-							s.Width(11),
-							s.Height(11),
-							s.TextColor(tint),
-						)
-					})
-				}
+			// Single 12.5x12.5 muted phase icon on the left.
+			ui.DynamicOn(activeIconMemo.Get, func(iconName string) {
+				ui.Icon(agentIcon(iconName)).Label("Activity icon").Style(
+					s.Width(12.5),
+					s.Height(12.5),
+					s.NoShrink(true),
+					s.TextColor(tk.textSecondary.Alpha(0.8)),
+				)
 			})
 
-			// Clickable summary label + rotating chevron.
+			// Compact left-aligned clickable label immediately next to the icon.
 			summaryBtn := ui.ButtonBase().
 				Label(func() string {
 					if seg.open.Get() {
@@ -1262,295 +1841,527 @@ func renderActivitySegment(
 					}
 					return agentT("sidebar.agent.activity.expand", "Expand activity")
 				}).
-				OnClick(func() {
-					seg.userToggled = true
-					if collapseCancel != nil {
-						collapseCancel()
-						collapseCancel = nil
-					}
-					next := !seg.open.Peek()
-					seg.open.Set(next)
-					if !next {
-						seg.filterPhase.Set("")
-					}
-				}).
+				OnClick(toggleRail).
 				Style(
-					s.Grow(1),
-					s.MinWidth(0),
+					s.Gap(5),
 					s.Align(s.Center),
-					s.Gap(6),
+					s.Justify(s.Start),
+					s.MinWidth(0),
+					s.NoShrink(false),
+					s.Shrink(1),
 					s.Cursor(s.CursorPointer),
 				)
 			summaryBtn.Children(func() {
-				ui.Text(func() string {
-					isLive := liveSig != nil && liveSig.Get()
-					el := seg.elapsedSec.Get()
-					base := summarizeSegment(g, isLive, el, seg.finalDur, thinkingMs)
-					if f := seg.filterPhase.Get(); f != "" && seg.open.Get() {
-						return base + " · " + phaseDisplayName(agentPhaseKind(f), false)
-					}
-					return base
-				}).Style(s.Dynamic(func() s.Attr {
-					col := tk.textSecondary
-					if seg.open.Get() || (liveSig != nil && liveSig.Get()) {
-						col = tk.textPrimary.Alpha(0.92)
-					}
-					return s.Of(
+				ui.Show(isLiveMemo, func() {
+					ui.Text(func() string { return liveLabelMemo.Get()[0] }).Style(
 						s.FontSize(13),
 						s.FontWeight(500),
-						s.TextColor(col),
-						s.MaxLines(1),
-						s.Ellipsis("…"),
-						s.MinWidth(0),
-					)
-				})).Unselectable()
+						s.TextColor(tk.textPrimary),
+						s.NoWrap(true),
+						s.NoShrink(true),
+					).Unselectable()
 
+					ui.Show(func() bool { return liveLabelMemo.Get()[1] != "" }, func() {
+						ui.Text(func() string { return liveLabelMemo.Get()[1] }).Style(
+							s.FontSize(13),
+							s.TextColor(tk.textSecondary),
+							s.MaxLines(1),
+							s.Ellipsis("…"),
+							s.NoShrink(false),
+							s.Shrink(1),
+							s.MinWidth(0),
+						).Unselectable()
+					})
+
+					ui.Show(func() bool { return liveActiveMemo.Get() && seg.elapsedSec.Get() >= 1 }, func() {
+						ui.Text(func() string {
+							return formatLiveElapsed(time.Duration(seg.elapsedSec.Get()) * time.Second)
+						}).Style(
+							s.FontSize(13),
+							s.TextColor(tk.textMuted),
+							s.FontFeatures("tnum"),
+							s.NoWrap(true),
+							s.NoShrink(true),
+						).Unselectable()
+					})
+				}, func() {
+					ui.Text(completedSummaryMemo.Get).Style(s.Dynamic(func() s.Attr {
+						col := tk.textSecondary
+						if hdrHovered.Get() || seg.open.Get() {
+							col = tk.textPrimary
+						}
+						return s.Of(
+							s.FontSize(13),
+							s.FontWeight(500),
+							s.TextColor(col),
+							s.MaxLines(1),
+							s.Ellipsis("…"),
+							s.NoShrink(false),
+							s.Shrink(1),
+							s.MinWidth(0),
+						)
+					})).Unselectable()
+				})
+
+				// 11.5x11.5 rotating chevron immediately beside the text.
 				ui.Icon(agentIcon("chevron-down")).Style(s.Dynamic(func() s.Attr {
 					rot := float32(0)
 					if seg.open.Get() {
 						rot = 180
 					}
+					alpha := float32(0.55)
+					if seg.open.Get() || hdrHovered.Get() {
+						alpha = 0.85
+					}
 					return s.Of(
-						s.Width(13),
-						s.Height(13),
+						s.Width(11.5),
+						s.Height(11.5),
 						s.NoShrink(true),
-						s.TextColor(tk.textSecondary.Alpha(0.75)),
+						s.TextColor(tk.textSecondary.Alpha(alpha)),
 						s.Rotate(rot),
 						ui.Animate(controlPressTransition),
 					)
 				}))
 			})
+
+			// Optional compact 19.5x19.5 timeline toggle icon button when len(phases) > 1 && railOpen.
+			ui.Show(func() bool {
+				return !allThinkingMemo.Get() && phaseCountMemo.Get() > 1 && seg.open.Get()
+			}, func() {
+				timelineTip := agentLoc("Timeline view", "时间线视图", "タイムライン表示", "타임라인 보기")
+				ui.ButtonBase().
+					Label(timelineTip).
+					Tooltip(timelineTip).
+					OnClick(func() {
+						seg.userToggled = true
+						if seg.filterPhase.Peek() == "" {
+							g := ui.Untrack(func() agentMessageGroup { return groupReader.Get() })
+							if len(g.Phases) > 0 {
+								seg.filterPhase.Set(string(g.Phases[len(g.Phases)-1].Kind))
+							}
+						} else {
+							seg.filterPhase.Set("")
+						}
+					}).
+					Style(s.Dynamic(func() s.Attr {
+						bg := s.Transparent
+						fg := tk.textSecondary.Alpha(0.7)
+						if seg.filterPhase.Get() == "" {
+							bg = tk.mutedBg
+							fg = tk.textPrimary
+						}
+						return s.Of(
+							s.Width(19.5),
+							s.Height(19.5),
+							s.NoShrink(true),
+							s.Radius(4),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(bg),
+							s.TextColor(fg),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+						)
+					})).
+					Children(func() {
+						ui.Icon(agentIcon("list-tree")).Style(s.Width(11.5), s.Height(11.5))
+					})
+			})
+
+			// Trailing transparent spacer button so clicking remaining empty row space toggles cleanly.
+			ui.ButtonBase().
+				OnClick(toggleRail).
+				Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.NoShrink(false),
+					s.Height(s.Fill),
+					s.Justify(s.Start),
+					s.Cursor(s.CursorPointer),
+				)
 		})
 
-		// Foldable timeline rail.
+		// Foldable vertical rail under header:
+		// Margin(0, 0, 0, 6) + BorderWidth(0, 0, 0, 1) + BorderColor(tk.border.Alpha(0.7)) + Padding(4, 0, 4, 13), Gap(5).
 		ui.Show(seg.open, func() {
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.MarginLeft(10),
-				s.Padding(4, 0, 4, 12),
+				s.Margin(0, 0, 0, 6),
 				s.BorderWidth(0, 0, 0, 1),
-				s.BorderColor(tk.border),
-				s.Gap(6),
+				s.BorderColor(tk.border.Alpha(0.7)),
+				s.Padding(4, 0, 4, 13),
+				s.Gap(5),
 			).Children(func() {
-				// Active phase filter chip (when filtered to a single phase).
-				ui.Show(func() bool { return seg.filterPhase.Get() != "" }, func() {
-					ui.Row().Style(
-						s.Align(s.Center),
-						s.Gap(6),
-						s.MarginBottom(2),
-					).Children(func() {
-						ui.Text(func() string {
-							return agentTf("sidebar.agent.activity.filteredBy", "Showing: {phase}", map[string]any{
-								"phase": phaseDisplayName(agentPhaseKind(seg.filterPhase.Get()), false),
-							})
-						}).Style(s.FontSize(11.5), s.TextColor(tk.textMuted)).Unselectable()
-						ui.ButtonBase().
-							Label(agentT("sidebar.agent.activity.showAll", "Show all")).
-							OnClick(func() { seg.filterPhase.Set("") }).
-							Style(
-								s.Padding(1, 6),
-								s.Radius(4),
-								s.Background(tk.mutedBg),
-								s.TextColor(tk.textSecondary),
-								s.FontSize(11),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.TextColor(tk.textPrimary)),
-							).
-							Children(func() {
-								ui.Text(agentT("sidebar.agent.activity.showAll", "Show all")).Unselectable()
-							})
+				ui.For(phaseSlotsMemo, phaseSlotKey, func(ps agentPhaseSlot) {
+					phaseIdx := ps.Idx
+					phaseKind := ps.Kind
+					phaseMemo := ui.NewMemoFunc(func() agentPhaseCluster {
+						g := groupReader.Get()
+						if phaseIdx < 0 || phaseIdx >= len(g.Phases) {
+							return agentPhaseCluster{}
+						}
+						return g.Phases[phaseIdx]
+					}, func(a, b agentPhaseCluster) bool {
+						return activityGroupEqual(agentMessageGroup{Phases: []agentPhaseCluster{a}}, agentMessageGroup{Phases: []agentPhaseCluster{b}})
 					})
-				})
 
-				for pIdx, ph := range g.Phases {
-					phaseCluster := ph
-					phaseIdx := pIdx
 					ui.Show(func() bool {
 						f := seg.filterPhase.Get()
-						return f == "" || f == string(phaseCluster.Kind)
+						return f == "" || f == string(phaseKind)
 					}, func() {
-						if phaseCluster.Kind == agentPhaseThinking {
-							renderThinkingPhaseBody(state, phaseCluster, opts)
+						if phaseKind == agentPhaseThinking {
+							thinkKey := fmt.Sprintf("%s:think:%d", segKey, phaseIdx)
+							renderLiveThinkingPhaseBody(state, thinkKey, phaseMemo, isLiveMemo, opts)
 						} else {
-							renderToolPhaseBody(state, msgID, segKey, phaseIdx, phaseCluster, artifacts, opts)
+							renderLiveToolPhaseBody(state, msgID, segKey, phaseIdx, phaseMemo, artifactsReader, opts)
 						}
 					})
-				}
+				})
 			})
 		})
 	})
 }
 
-func renderThinkingPhaseBody(state *AgentReplyUIState, ph agentPhaseCluster, opts AgentReplyOptions) {
-	tk := cinemaSidebarTokens
+func combineThinkingText(ph agentPhaseCluster) (text string, done bool) {
 	var chunks []string
+	allDone := len(ph.Items) > 0
 	for _, it := range ph.Items {
 		if t := strings.TrimSpace(it.Part.Text); t != "" {
 			chunks = append(chunks, t)
 		}
+		if it.Part.State == "streaming" {
+			allDone = false
+		}
 	}
-	if len(chunks) == 0 {
-		return
-	}
-	combined := strings.Join(chunks, "\n\n")
-	thinkOpts := buildAgentThinkOptions(state, opts)
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(2, 0),
-		s.TextColor(tk.textSecondary),
-	).Children(func() {
-		markdown.View(combined, thinkOpts)
-	})
+	return strings.Join(chunks, "\n\n"), allDone
 }
 
-func renderToolPhaseBody(
+func renderLiveThinkingPhaseBody(
 	state *AgentReplyUIState,
-	msgID, segKey string,
-	phaseIdx int,
-	ph agentPhaseCluster,
-	artifacts map[string]agent.ArtifactRef,
+	thinkKey string,
+	phaseReader ui.Reader[agentPhaseCluster],
+	isLiveReader ui.Reader[bool],
 	opts AgentReplyOptions,
 ) {
 	tk := cinemaSidebarTokens
-	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		for _, it := range ph.Items {
-			item := it
-			rowKey := fmt.Sprintf("%s:%d:%d", segKey, phaseIdx, item.PartIndex)
-			if item.Part.ToolCallID != "" {
-				rowKey = msgID + ":tool:" + item.Part.ToolCallID
-			}
-			info := formatAgentToolRow(item.Part, artifacts)
-			isPending := info.Status == harness.ToolPendingApproval
-			rowOpen := state.toolRowOpen(rowKey, false)
+	initPhase := ui.Untrack(func() agentPhaseCluster { return phaseReader.Get() })
+	initText, initPartDone := combineThinkingText(initPhase)
+	initLive := isLiveReader != nil && ui.Untrack(func() bool { return isLiveReader.Get() })
+	initDone := !initLive || initPartDone
+	sp := state.streamPartState(thinkKey, initText, initDone)
 
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				// Clickable tool summary row.
+	type thinkSnap struct {
+		text string
+		done bool
+	}
+	ui.Watch(func() thinkSnap {
+		ph := phaseReader.Get()
+		txt, partDone := combineThinkingText(ph)
+		live := isLiveReader != nil && isLiveReader.Get()
+		return thinkSnap{text: txt, done: !live || partDone}
+	}, func(cur, _ thinkSnap) {
+		if sp.textSig.Peek() != cur.text {
+			sp.textSig.Set(cur.text)
+		}
+		if sp.doneSig.Peek() != cur.done {
+			sp.doneSig.Set(cur.done)
+		}
+	})
+
+	thinkOpts := buildAgentThinkOptions(state, opts)
+	ui.Show(func() bool { return strings.TrimSpace(sp.textSig.Get()) != "" }, func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(2, 0),
+			s.TextColor(tk.textSecondary),
+		).Children(func() {
+			markdown.Stream(sp.textSig, sp.doneSig, thinkOpts)
+		})
+	})
+}
+
+func toolItemKey(segKey string, phaseIdx int, it agentActivityItem) string {
+	if it.Part.ToolCallID != "" {
+		return "id:" + it.Part.ToolCallID
+	}
+	return fmt.Sprintf("idx:%s:%d:%d", segKey, phaseIdx, it.PartIndex)
+}
+
+func renderLiveToolPhaseBody(
+	state *AgentReplyUIState,
+	msgID, segKey string,
+	phaseIdx int,
+	phaseReader ui.Reader[agentPhaseCluster],
+	artifactsReader ui.Reader[map[string]agent.ArtifactRef],
+	opts AgentReplyOptions,
+) {
+	tk := cinemaSidebarTokens
+
+	itemKeysMemo := ui.NewMemoFunc(func() []string {
+		ph := phaseReader.Get()
+		keys := make([]string, len(ph.Items))
+		for i, it := range ph.Items {
+			keys[i] = toolItemKey(segKey, phaseIdx, it)
+		}
+		return keys
+	}, slices.Equal)
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+		ui.For(itemKeysMemo, func(k string) string { return k }, func(itemKey string) {
+			partMemo := ui.NewMemoFunc(func() harness.Part {
+				ph := phaseReader.Get()
+				for _, it := range ph.Items {
+					if toolItemKey(segKey, phaseIdx, it) == itemKey {
+						return it.Part
+					}
+				}
+				return harness.Part{}
+			}, activityPartsEqual)
+
+			infoMemo := ui.NewMemoFunc(func() agentToolRowInfo {
+				var arts map[string]agent.ArtifactRef
+				if artifactsReader != nil {
+					arts = artifactsReader.Get()
+				}
+				return formatAgentToolRow(partMemo.Get(), arts)
+			}, toolRowInfoEqual)
+
+			statusMemo := ui.NewMemo(func() harness.ToolCallStatus {
+				return infoMemo.Get().Status
+			})
+			isPendingMemo := ui.NewMemo(func() bool {
+				return statusMemo.Get() == harness.ToolPendingApproval
+			})
+
+			rowKey := fmt.Sprintf("%s:%s", segKey, itemKey)
+			if strings.HasPrefix(itemKey, "id:") {
+				rowKey = msgID + ":tool:" + strings.TrimPrefix(itemKey, "id:")
+			}
+			rowOpen := state.toolRowOpen(rowKey, false)
+			rowHovered := ui.NewSignal(false)
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+				// Alma msgToolRow: Padding(2, 5), Gap(5), Radius(4), Align(Center), Justify(Start), Hover(tk.hoverBg).
 				rowBtn := ui.ButtonBase().
-					Label(info.Label).
+					Label(func() string {
+						inf := infoMemo.Get()
+						if inf.Object != "" {
+							return inf.Verb + " " + inf.Object
+						}
+						return inf.Verb
+					}).
+					OnHover(func(in bool) { rowHovered.Set(in) }).
 					OnClick(func() {
 						rowOpen.Set(!rowOpen.Peek())
 					}).
 					Style(
 						s.Width(s.Fill),
-						s.Padding(4, 6),
-						s.Radius(6),
+						s.Padding(2, 5),
+						s.Gap(5),
+						s.Radius(4),
 						s.Align(s.Center),
-						s.Gap(6),
+						s.Justify(s.Start),
+						s.MinWidth(0),
+						s.NoShrink(false),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(tk.hoverBg)),
 						ui.Animate(rowHoverTransition),
 					)
 				rowBtn.Children(func() {
-					renderToolStatusIcon(info.Status)
+					// Leading status mark ONLY when needed (running / waiting / error).
+					renderToolStatusIconReactive(statusMemo, opts)
 
-					ui.Icon(agentIcon(info.IconName)).Style(
-						s.Width(13),
-						s.Height(13),
-						s.NoShrink(true),
-						s.TextColor(tk.textSecondary),
-					)
+					// Verb (13px, FontWeight 500, tk.textPrimary.Alpha(0.85) or #be9392 on error).
+					ui.Text(func() string { return infoMemo.Get().Verb }).Style(s.Dynamic(func() s.Attr {
+						inf := infoMemo.Get()
+						col := tk.textPrimary.Alpha(0.85)
+						if inf.Status == harness.ToolError || inf.Status == harness.ToolDenied {
+							col = s.Hex("#be9392")
+						}
+						if utf8.RuneCountInString(inf.Verb) > 24 {
+							return s.Of(
+								s.FontSize(13),
+								s.FontWeight(500),
+								s.TextColor(col),
+								s.NoShrink(false),
+								s.Shrink(1),
+								s.MinWidth(0),
+								s.MaxLines(1),
+								s.Ellipsis("…"),
+							)
+						}
+						return s.Of(
+							s.FontSize(13),
+							s.FontWeight(500),
+							s.TextColor(col),
+							s.NoWrap(true),
+							s.NoShrink(true),
+						)
+					})).Unselectable()
 
-					labelColor := tk.textPrimary.Alpha(0.88)
-					if info.Status == harness.ToolError || info.Status == harness.ToolDenied {
-						labelColor = tk.danger
-					}
-					ui.Text(info.Label).Style(
+					// Object (13px, tk.textSecondary, Grow(1), MinWidth(0), MaxLines(1), Ellipsis).
+					ui.Text(func() string { return infoMemo.Get().Object }).Style(
 						s.FontSize(13),
-						s.FontWeight(500),
-						s.TextColor(labelColor),
-						s.NoWrap(true),
-						s.NoShrink(true),
+						s.TextColor(tk.textSecondary),
+						s.Grow(1),
+						s.NoShrink(false),
+						s.Shrink(1),
+						s.MinWidth(0),
+						s.MaxLines(1),
+						s.Ellipsis("…"),
 					).Unselectable()
 
-					if info.Subtitle != "" {
-						ui.Text(info.Subtitle).Style(
-							s.FontSize(12.5),
-							s.TextColor(tk.textSecondary),
-							s.Grow(1),
-							s.MinWidth(0),
-							s.MaxLines(1),
-							s.Ellipsis("…"),
-						).Unselectable()
-					} else {
-						ui.Spacer()
-					}
-
-					if isPending {
+					// Optional waiting-approval label.
+					ui.Show(isPendingMemo, func() {
 						ui.Text(agentT("sidebar.agent.tool.needsApproval", "Needs approval")).Style(
 							s.FontSize(11.5),
 							s.FontWeight(500),
-							s.TextColor(s.Hex("#FBBF24")),
+							s.TextColor(s.Hex("#cba887")),
+							s.NoWrap(true),
 							s.NoShrink(true),
 						).Unselectable()
-					}
+					})
 
+					// Optional diffstat (+N -M).
+					ui.Show(func() bool { return infoMemo.Get().HasDiff }, func() {
+						ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(3)).Children(func() {
+							ui.Show(func() bool { return infoMemo.Get().Plus > 0 }, func() {
+								ui.Text(func() string { return fmt.Sprintf("+%d", infoMemo.Get().Plus) }).Style(
+									s.Font("monospace"),
+									s.FontSize(11.5),
+									s.TextColor(s.Hex("#8dbba3")),
+									s.FontFeatures("tnum"),
+								).Unselectable()
+							})
+							ui.Show(func() bool { return infoMemo.Get().Minus > 0 }, func() {
+								ui.Text(func() string { return fmt.Sprintf("-%d", infoMemo.Get().Minus) }).Style(
+									s.Font("monospace"),
+									s.FontSize(11.5),
+									s.TextColor(s.Hex("#be9392")),
+									s.FontFeatures("tnum"),
+								).Unselectable()
+							})
+						})
+					})
+
+					// Subtle trailing 11.5x11.5 chevron.
 					ui.Icon(agentIcon("chevron-down")).Style(s.Dynamic(func() s.Attr {
 						rot := float32(0)
 						if rowOpen.Get() {
 							rot = 180
 						}
+						alpha := float32(0.45)
+						if rowOpen.Get() || rowHovered.Get() {
+							alpha = 0.75
+						}
 						return s.Of(
-							s.Width(11),
-							s.Height(11),
+							s.Width(11.5),
+							s.Height(11.5),
 							s.NoShrink(true),
-							s.TextColor(tk.textMuted),
+							s.TextColor(tk.textSecondary.Alpha(alpha)),
 							s.Rotate(rot),
 						)
 					}))
 				})
 
 				// Seek timestamp pills & compact artifact thumbnails directly visible under tool row.
-				if len(info.SeekSecs) > 0 || len(info.ArtifactIDs) > 0 {
-					renderToolInlineExtras(state, info, artifacts, opts)
-				}
+				ui.Show(func() bool {
+					inf := infoMemo.Get()
+					return len(inf.SeekSecs) > 0 || len(inf.ArtifactIDs) > 0
+				}, func() {
+					renderToolInlineExtrasReactive(state, infoMemo, artifactsReader, opts)
+				})
 
 				// Expandable Input / Output detail block.
 				ui.Show(rowOpen, func() {
-					renderToolDetailBlock(item.Part)
+					detailSig := ui.NewMemo(func() string {
+						pt := partMemo.Get()
+						return fmt.Sprintf("%s:%t:%s:%t:%t", pt.State, pt.Input != nil, pt.ErrorText, pt.Output != nil, pt.IsError)
+					})
+					ui.DynamicOn(detailSig.Get, func(_ string) {
+						renderToolDetailBlock(ui.Untrack(func() harness.Part { return partMemo.Get() }))
+					})
 				})
 
 				// Inline Approval card whenever pending approval.
-				if isPending {
-					renderInlineApprovalCard(state, item.Part, opts)
-				}
+				ui.Show(isPendingMemo, func() {
+					renderInlineApprovalCard(state, ui.Untrack(func() harness.Part { return partMemo.Get() }), opts)
+				})
 			})
+		})
+	})
+}
+
+func renderToolStatusIconReactive(statusReader ui.Reader[harness.ToolCallStatus], opts AgentReplyOptions) {
+	ui.DynamicOn(statusReader.Get, func(status harness.ToolCallStatus) {
+		switch status {
+		case harness.ToolRunning:
+			var pulseLoop *ui.Animated
+			if !opts.DisableAnim {
+				pulseLoop = ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
+			}
+			ui.Box().Style(s.Dynamic(func() s.Attr {
+				op := float32(0.85)
+				if pulseLoop != nil {
+					op = 0.35 + 0.65*pulseLoop.Get()
+				}
+				return s.Of(
+					s.Width(5),
+					s.Height(5),
+					s.Radius(999),
+					s.NoShrink(true),
+					s.Background(s.Hex("#cba887").Alpha(op)),
+				)
+			}))
+		case harness.ToolPendingApproval:
+			ui.Icon(agentIcon("circle-alert")).Style(
+				s.Width(10),
+				s.Height(10),
+				s.NoShrink(true),
+				s.TextColor(s.Hex("#cba887").Alpha(0.9)),
+			)
+		case harness.ToolError, harness.ToolDenied:
+			ui.Icon(agentIcon("circle-x")).Style(
+				s.Width(10),
+				s.Height(10),
+				s.NoShrink(true),
+				s.TextColor(s.Hex("#b37c77").Alpha(0.85)),
+			)
 		}
 	})
 }
 
-func renderToolStatusIcon(status harness.ToolCallStatus) {
-	tk := cinemaSidebarTokens
-	switch status {
-	case harness.ToolRunning:
-		ui.Box().Style(
-			s.Width(7),
-			s.Height(7),
-			s.Radius(4),
-			s.NoShrink(true),
-			s.Background(s.Hex("#FBBF24")),
-		)
-	case harness.ToolPendingApproval:
-		ui.Icon(agentIcon("shield")).Style(
-			s.Width(13),
-			s.Height(13),
-			s.NoShrink(true),
-			s.TextColor(s.Hex("#FBBF24")),
-		)
-	case harness.ToolError, harness.ToolDenied:
-		ui.Icon(agentIcon("circle-x")).Style(
-			s.Width(13),
-			s.Height(13),
-			s.NoShrink(true),
-			s.TextColor(tk.danger),
-		)
-	default:
-		ui.Icon(agentIcon("circle-check")).Style(
-			s.Width(13),
-			s.Height(13),
-			s.NoShrink(true),
-			s.TextColor(s.Hex("#34D399").Alpha(0.85)),
-		)
-	}
+func renderToolInlineExtrasReactive(
+	state *AgentReplyUIState,
+	infoReader ui.Reader[agentToolRowInfo],
+	artifactsReader ui.Reader[map[string]agent.ArtifactRef],
+	opts AgentReplyOptions,
+) {
+	keyMemo := ui.NewMemo(func() string {
+		inf := infoReader.Get()
+		var b strings.Builder
+		for _, sec := range inf.SeekSecs {
+			fmt.Fprintf(&b, "%.1f,", sec)
+		}
+		b.WriteByte('|')
+		for _, id := range inf.ArtifactIDs {
+			b.WriteString(id)
+			b.WriteByte(',')
+		}
+		if artifactsReader != nil {
+			arts := artifactsReader.Get()
+			fmt.Fprintf(&b, "|%d", len(arts))
+		}
+		return b.String()
+	})
+	ui.DynamicOn(keyMemo.Get, func(_ string) {
+		inf := ui.Untrack(func() agentToolRowInfo { return infoReader.Get() })
+		var arts map[string]agent.ArtifactRef
+		if artifactsReader != nil {
+			arts = ui.Untrack(func() map[string]agent.ArtifactRef { return artifactsReader.Get() })
+		}
+		renderToolInlineExtras(state, inf, arts, opts)
+	})
 }
 
 func renderToolInlineExtras(
@@ -1562,7 +2373,7 @@ func renderToolInlineExtras(
 	tk := cinemaSidebarTokens
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Padding(0, 0, 2, 22),
+		s.Padding(0, 0, 2, 5),
 		s.Gap(6),
 	).Children(func() {
 		if len(info.SeekSecs) > 0 {
@@ -1650,7 +2461,7 @@ func renderToolDetailBlock(pt harness.Part) {
 	tk := cinemaSidebarTokens
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Margin(2, 0, 4, 18),
+		s.Margin(3, 0, 4, 5),
 		s.Padding(8, 10),
 		s.Radius(8),
 		s.Background(s.RGBA(255, 255, 255, 0.03)),
