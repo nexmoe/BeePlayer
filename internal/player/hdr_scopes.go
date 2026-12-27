@@ -3,25 +3,46 @@ package player
 import (
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/extman"
 	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
+// All three slots share the preference lock so concurrent changes cannot
+// overwrite each other's read/modify/write of mpv's ordered shader stack.
 type hdrScopesState struct {
-	path    string
-	options extman.HDRScopesOptions
+	path, grade, comparison         string
+	options                         extman.HDRScopesOptions
+	watching                        bool
+	outputPrimaries, outputTransfer string
+}
+
+func scopeMode(name string) (extman.HDRScopeMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "stats", "luminance":
+		return extman.HDRScopeLuminance, true
+	case "false-color", "falsecolor":
+		return extman.HDRScopeFalseColor, true
+	case "gamut":
+		return extman.HDRScopeGamut, true
+	case "waveform":
+		return extman.HDRScopeWaveform, true
+	case "parade":
+		return extman.HDRScopeParade, true
+	case "vectorscope":
+		return extman.HDRScopeVectorscope, true
+	case "histogram":
+		return extman.HDRScopeHistogram, true
+	}
+	return extman.HDRScopeLuminance, false
 }
 
 func hdrScopesOptions(mode string, video map[string]any) extman.HDRScopesOptions {
 	options := extman.HDRScopesOptions{Transfer: extman.HDRTransferSDR, Primaries: extman.HDRPrimariesBT709}
-	switch mode {
-	case "false-color", "falsecolor":
-		options.Mode = extman.HDRScopeFalseColor
-	case "gamut":
-		options.Mode = extman.HDRScopeGamut
-	}
+	options.Mode, _ = scopeMode(mode)
 	switch video["gamma"] {
 	case "pq":
 		options.Transfer = extman.HDRTransferPQ
@@ -54,10 +75,35 @@ func (c *Core) syncHDRScopes() {
 	}
 	var options extman.HDRScopesOptions
 	if enabled {
+		// Cinema never registers Studio-specific observers unless scopes are used.
+		if !state.watching {
+			for _, key := range []config.Key{config.KeyReviewScopesComposite, config.KeyReviewScopesScale, config.KeyReviewScopesTap, config.KeyReviewScopesLayout} {
+				p.off = append(p.off, p.cfg.Subscribe(key, func(config.Key, any) { c.syncHDRScopes() }))
+			}
+			state.watching = true
+		}
+		settings := p.cfg.ReviewScopes()
 		node, _ := c.MPV.GetNode("video-params")
 		video, _ := node.(map[string]any)
+		if settings.Tap == "post-lut" && state.outputTransfer != "" {
+			video = map[string]any{"gamma": state.outputTransfer, "primaries": state.outputPrimaries}
+		}
 		options = hdrScopesOptions(p.cfg.String(config.KeyHdrScopesMode), video)
-		if state.path != "" && state.options == options {
+		if settings.Tap == "post-lut" {
+			options.Tap = extman.ScopeTapPostLUT
+		}
+		if settings.Scale == "ire" {
+			options.FalseColorScale = extman.FalseColorIRE
+		}
+		if settings.Layout == "canvas" {
+			options.Layout = extman.ScopeLayoutFullCanvas
+		}
+		for _, name := range settings.Composite {
+			if mode, ok := scopeMode(name); ok && !slices.Contains(options.Scopes, mode) {
+				options.Scopes = append(options.Scopes, mode)
+			}
+		}
+		if state.path != "" && state.options.Equal(options) {
 			return
 		}
 	}
@@ -67,18 +113,40 @@ func (c *Core) syncHDRScopes() {
 }
 
 func (c *Core) replaceHDRScopes(state *hdrScopesState, enabled bool, opts extman.HDRScopesOptions) error {
-	stack, err := c.MPV.ShaderStack()
-	if err != nil {
-		return err
-	}
-	stack = slices.DeleteFunc(stack, func(path string) bool { return path == state.path })
-	var filename string
+	var data []byte
 	if enabled {
-		data, err := extman.HDRScopesShader(opts)
+		var err error
+		data, err = extman.HDRScopesShader(opts)
 		if err != nil {
 			return err
 		}
-		file, err := os.CreateTemp("", "beeplayer-hdr-scopes-*.hook")
+	}
+	old := state.options
+	state.options = opts
+	if err := state.replaceHook(c.MPV, &state.path, "hdr-scopes", data); err != nil {
+		state.options = old
+		return err
+	}
+	return nil
+}
+
+// replaceHook owns only exact paths it created. Keep the old file live
+// until mpv accepts the new stack, including on a failed replacement.
+func (s *hdrScopesState) replaceHook(m *mpv.Controller, slot *string, kind string, data []byte) error {
+	old := *slot
+	if old == "" && len(data) == 0 {
+		return nil
+	}
+	stack, err := m.ShaderStack()
+	if err != nil {
+		return err
+	}
+	stack = slices.DeleteFunc(stack, func(path string) bool {
+		return path == s.path || path == s.grade || path == s.comparison
+	})
+	var filename string
+	if len(data) > 0 {
+		file, err := os.CreateTemp("", "beeplayer-"+kind+"-*.hook")
 		if err != nil {
 			return err
 		}
@@ -91,17 +159,28 @@ func (c *Core) replaceHDRScopes(state *hdrScopesState, enabled bool, opts extman
 			_ = os.Remove(filename)
 			return err
 		}
-		stack = append(stack, filename)
 	}
-	if err := c.MPV.SetGLSLShaders(stack); err != nil {
+	*slot = filename
+	// Unpack A/B first. Pre-LUT scopes measure MAIN before grading,
+	// post-LUT scopes measure OUTPUT after the display transform.
+	order := [3]string{s.comparison, s.path, s.grade}
+	if s.options.Tap == extman.ScopeTapPostLUT {
+		order[1], order[2] = order[2], order[1]
+	}
+	for _, p := range order {
+		if p != "" {
+			stack = append(stack, p)
+		}
+	}
+	if err = m.SetGLSLShaders(stack); err != nil {
+		*slot = old
 		if filename != "" {
 			_ = os.Remove(filename)
 		}
 		return err
 	}
-	if state.path != "" {
-		_ = os.Remove(state.path)
+	if old != "" {
+		_ = os.Remove(old)
 	}
-	*state = hdrScopesState{path: filename, options: opts}
 	return nil
 }

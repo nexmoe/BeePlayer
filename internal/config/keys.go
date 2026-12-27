@@ -241,6 +241,26 @@ const (
 	KeyScraperPriority                         Key = "scraperPriority"
 	KeyHdrScopesEnabled                        Key = "hdrScopesEnabled"
 	KeyHdrScopesMode                           Key = "hdrScopesMode"
+	KeyReviewMode                              Key = "reviewMode"
+	KeyReviewAutoSuggestStudio                 Key = "reviewAutoSuggestStudio"
+	KeyReviewColorPreset                       Key = "reviewColorPreset"
+	KeyReviewColorRange                        Key = "reviewColorRange"
+	KeyReviewLUTDirs                           Key = "reviewLUTDirs"
+	KeyReviewFavoriteLUTs                      Key = "reviewFavoriteLUTs"
+	KeyReviewAutoMatchLUT                      Key = "reviewAutoMatchLUT"
+	KeyReviewAutoMatchRules                    Key = "reviewAutoMatchRules"
+	KeyReviewGuideAspect                       Key = "reviewGuideAspect"
+	KeyReviewGuideDimming                      Key = "reviewGuideDimming"
+	KeyReviewGuideSafeAction                   Key = "reviewGuideSafeAction"
+	KeyReviewGuideSafeTitle                    Key = "reviewGuideSafeTitle"
+	KeyReviewGuideThirds                       Key = "reviewGuideThirds"
+	KeyReviewGuideCrosshair                    Key = "reviewGuideCrosshair"
+	KeyReviewScopesLayout                      Key = "reviewScopesLayout"
+	KeyReviewScopesTap                         Key = "reviewScopesTap"
+	KeyReviewScopesScale                       Key = "reviewScopesScale"
+	KeyReviewScopesComposite                   Key = "reviewScopesComposite"
+	KeyReviewSidecarAutoSave                   Key = "reviewSidecarAutoSave"
+	KeyReviewTimecodeDisplay                   Key = "reviewTimecodeDisplay"
 	KeyCloudSyncEnabled                        Key = "cloudSyncEnabled"
 	KeyCloudSyncSourceID                       Key = "cloudSyncSourceID"
 	KeyCloudSyncPath                           Key = "cloudSyncPath"
@@ -541,6 +561,26 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyScraperPriority:                         "tmdb,bangumi,tvmaze,itunes",
 	KeyHdrScopesEnabled:                        false,
 	KeyHdrScopesMode:                           "stats",
+	KeyReviewMode:                              "cinema",
+	KeyReviewAutoSuggestStudio:                 true,
+	KeyReviewColorPreset:                       "rec709-gamma24",
+	KeyReviewColorRange:                        "auto",
+	KeyReviewLUTDirs:                           []string{},
+	KeyReviewFavoriteLUTs:                      []string{},
+	KeyReviewAutoMatchLUT:                      true,
+	KeyReviewAutoMatchRules:                    map[string]string{},
+	KeyReviewGuideAspect:                       "none",
+	KeyReviewGuideDimming:                      0.5,
+	KeyReviewGuideSafeAction:                   false,
+	KeyReviewGuideSafeTitle:                    false,
+	KeyReviewGuideThirds:                       false,
+	KeyReviewGuideCrosshair:                    false,
+	KeyReviewScopesLayout:                      "corner",
+	KeyReviewScopesTap:                         "pre-lut",
+	KeyReviewScopesScale:                       "nits",
+	KeyReviewScopesComposite:                   []string{},
+	KeyReviewSidecarAutoSave:                   false,
+	KeyReviewTimecodeDisplay:                   "source",
 	KeyCloudSyncEnabled:                        false,
 	KeyCloudSyncSourceID:                       "",
 	KeyCloudSyncPath:                           "/beeplayer-sync/snapshot.json",

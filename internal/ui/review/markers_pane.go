@@ -1,0 +1,595 @@
+package review
+
+import (
+	"fmt"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/review/store"
+	"github.com/nexmoe/BeePlayer/internal/review/timecode"
+)
+
+// MarkersPaneTab selects between Markers and Subclips inside the right sidebar pane.
+type MarkersPaneTab string
+
+const (
+	MarkersTabMarkers  MarkersPaneTab = "markers"
+	MarkersTabSubclips MarkersPaneTab = "subclips"
+)
+
+// MarkerCategories lists the supported pro review annotation categories.
+var MarkerCategories = []string{"note", "vfx", "color", "audio", "fix"}
+
+// MarkersPaneState holds the reactive state for the right sidebar「批注与标记」pane.
+type MarkersPaneState struct {
+	ActiveTab       *ui.Signal[MarkersPaneTab]
+	CategoryFilter  *ui.Signal[string] // "" means all
+	ColorFilter     *ui.Signal[string] // "" means all
+	HideResolved    *ui.Signal[bool]
+	NewBody         *ui.Signal[string]
+	NewCategory     *ui.Signal[string]
+	NewColor        *ui.Signal[string]
+	AttachDrawing   *ui.Signal[bool]
+	ExportMenuOpen  *ui.Signal[bool]
+}
+
+// NewMarkersPaneState initializes a ready-to-use MarkersPaneState.
+func NewMarkersPaneState() *MarkersPaneState {
+	return &MarkersPaneState{
+		ActiveTab:      ui.NewSignal(MarkersTabMarkers),
+		CategoryFilter: ui.NewSignal(""),
+		ColorFilter:    ui.NewSignal(""),
+		HideResolved:   ui.NewSignal(false),
+		NewBody:        ui.NewSignal(""),
+		NewCategory:    ui.NewSignal("note"),
+		NewColor:       ui.NewSignal("blue"),
+		AttachDrawing:  ui.NewSignal(false),
+		ExportMenuOpen: ui.NewSignal(false),
+	}
+}
+
+// FilterMarkers filters markers by category, color label, and resolved visibility.
+func FilterMarkers(markers []store.Marker, category, colorLabel string, hideResolved bool) []store.Marker {
+	out := make([]store.Marker, 0, len(markers))
+	for _, m := range markers {
+		if hideResolved && m.Resolved {
+			continue
+		}
+		if category != "" && !strings.EqualFold(m.Category, category) {
+			continue
+		}
+		if colorLabel != "" && !strings.EqualFold(m.ColorLabel, colorLabel) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func formatFrameTC(frame int64, rate timecode.Rate) string {
+	if err := rate.Validate(); err != nil {
+		rate = timecode.Rate{Num: 24, Den: 1}
+	}
+	tc, err := timecode.FromFrames(max(int64(0), frame), rate)
+	if err != nil {
+		return "00:00:00:00"
+	}
+	return tc.String()
+}
+
+// RenderMarkersPane renders the right sidebar「批注与标记」pane styled with BeePlayer's
+// dark cinemaSidebarTokens (SidebarDark):
+//   - Segmented switcher (Markers / Subclips) + Export to NLE dropdown menu
+//   - Category & color filter chips + hide-resolved toggle
+//   - Quick-add marker form at current TC (with "Attach current drawing" pill)
+//   - Click-to-seek marker rows & Subclip cards.
+func RenderMarkersPane(
+	paneState *MarkersPaneState,
+	hud ui.Reader[HUDState],
+	markers ui.Reader[[]store.Marker],
+	subclips ui.Reader[[]store.Subclip],
+	currentDrawingJSON func() string,
+	actions MarkersPaneActions,
+) {
+	if paneState == nil {
+		paneState = NewMarkersPaneState()
+	}
+
+	submitMarker := func() {
+		body := strings.TrimSpace(paneState.NewBody.Peek())
+		var drawingJSON string
+		if paneState.AttachDrawing.Peek() && currentDrawingJSON != nil {
+			drawingJSON = currentDrawingJSON()
+		}
+		if body == "" && drawingJSON == "" {
+			return
+		}
+		var frame int64
+		var sec float64
+		if hud != nil {
+			st := ui.Untrack(hud.Get)
+			frame = st.FrameNum
+			sec = st.ElapsedSec
+		}
+		m := store.Marker{
+			TimeSec:        sec,
+			FrameNum:       frame,
+			DurationFrames: 1,
+			ColorLabel:     paneState.NewColor.Peek(),
+			Category:       paneState.NewCategory.Peek(),
+			Body:           body,
+			DrawingJSON:    drawingJSON,
+		}
+		if actions.OnCreateMarker != nil {
+			actions.OnCreateMarker(m)
+		}
+		paneState.NewBody.Set("")
+		paneState.AttachDrawing.Set(false)
+	}
+
+	ui.Column().
+		Label("Review Markers Sidebar Pane").
+		Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.MinHeight(0),
+			s.Background(SidebarDark.PanelBg),
+			s.Padding(12, 12),
+			s.Gap(10),
+		).Children(func() {
+		// Top row: Segmented switcher (Markers / Subclips) + Export to NLE button
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Row().
+				Label("Markers Pane Tabs").
+				Style(
+					s.Padding(3),
+					s.Radius(9),
+					s.Background(SidebarDark.InputBg),
+					s.BorderWidth(1),
+					s.BorderColor(SidebarDark.Hairline),
+					s.Gap(2),
+				).Children(func() {
+				segTab := func(tab MarkersPaneTab, title string, countFn func() int) {
+					ui.ButtonBase().
+						Label("Markers Tab " + title).
+						OnClick(func() { paneState.ActiveTab.Set(tab) }).
+						Style(
+							s.Height(24),
+							s.Padding(0, 9),
+							s.Radius(6),
+							s.Align(s.Center),
+							s.Gap(5),
+							s.Cursor(s.CursorPointer),
+							ui.Animate(ControlTransition),
+							s.Dynamic(func() s.Attr {
+								if paneState.ActiveTab.Get() == tab {
+									return s.Of(s.Background(SidebarDark.MutedBg), s.TextColor(SidebarDark.TextPrimary))
+								}
+								return s.Of(s.Background(s.Transparent), s.TextColor(SidebarDark.TextSecondary), s.Hover(s.Background(SidebarDark.HoverBg)))
+							}),
+						).Children(func() {
+						ui.Text(title).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+						ui.Text(func() string {
+							return fmt.Sprintf("%d", countFn())
+						}).Style(MonoMetricStyle(10.5, SidebarDark.TextMuted))
+					})
+				}
+
+				segTab(MarkersTabMarkers, "Markers", func() int {
+					if markers == nil {
+						return 0
+					}
+					return len(markers.Get())
+				})
+				segTab(MarkersTabSubclips, "Subclips", func() int {
+					if subclips == nil {
+						return 0
+					}
+					return len(subclips.Get())
+				})
+			})
+
+			// Export to NLE dropdown trigger + popover
+			exportBtn := ui.ButtonBase().
+				Label("Markers Export NLE Button").
+				OnClick(func() { paneState.ExportMenuOpen.Set(!paneState.ExportMenuOpen.Peek()) }).
+				Style(
+					s.Height(28),
+					s.Padding(0, 10),
+					s.Radius(7),
+					s.BorderWidth(1),
+					s.Background(SidebarDark.Accent.Alpha(0.18)),
+					s.BorderColor(SidebarDark.Accent.Alpha(0.50)),
+					s.Hover(s.Background(SidebarDark.Accent.Alpha(0.28))),
+					s.Align(s.Center),
+					s.Cursor(s.CursorPointer),
+				).Children(func() {
+				ui.Text("Export NLE ▾").Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(SidebarDark.TextPrimary))
+			})
+
+			renderExportMenuPopover(exportBtn, paneState.ExportMenuOpen, actions.OnExport)
+		})
+
+		// Body switched by Markers vs Subclips
+		ui.Show(func() bool {
+			return paneState.ActiveTab.Get() == MarkersTabMarkers
+		}, func() {
+			// Filter bar: categories + color dots + Hide Resolved toggle
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
+					catChip := func(id, lbl string) {
+						ui.ButtonBase().
+							Label("Filter Category " + lbl).
+							OnClick(func() { paneState.CategoryFilter.Set(id) }).
+							Style(s.Dynamic(func() s.Attr {
+								active := paneState.CategoryFilter.Get() == id
+								return s.Of(HUDPillStyle(active, SidebarDark.Accent), s.Height(22), s.Padding(0, 7))
+							})).Children(func() {
+							ui.Text(lbl).Style(s.FontSize(10.5), s.FontWeight(s.Medium))
+						})
+					}
+					catChip("", "All")
+					for _, cat := range MarkerCategories {
+						catChip(cat, strings.ToUpper(cat[:1])+cat[1:])
+					}
+				})
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+					// Color filter dots
+					ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+						for _, colName := range ProColorLabels {
+							c := colName
+							ui.ButtonBase().
+								Label("Filter Color " + c).
+								OnClick(func() {
+									if paneState.ColorFilter.Peek() == c {
+										paneState.ColorFilter.Set("")
+									} else {
+										paneState.ColorFilter.Set(c)
+									}
+								}).
+								Style(
+									s.Width(14),
+									s.Height(14),
+									s.Radius(7),
+									s.Background(ColorLabelColor(c)),
+									s.Cursor(s.CursorPointer),
+									s.Dynamic(func() s.Attr {
+										if paneState.ColorFilter.Get() == c {
+											return s.Of(s.BorderWidth(2), s.BorderColor(s.Hex("#FFFFFF")))
+										}
+										return s.Of(s.Opacity(0.65), s.Hover(s.Opacity(1)))
+									}),
+								)
+						}
+					})
+
+					// Hide Resolved toggle
+					ui.ButtonBase().
+						Label("Toggle Hide Resolved").
+						OnClick(func() { paneState.HideResolved.Set(!paneState.HideResolved.Peek()) }).
+						Style(s.Dynamic(func() s.Attr {
+							return s.Of(HUDPillStyle(paneState.HideResolved.Get(), DarkHUD.AccentGreen), s.Height(22), s.Padding(0, 7))
+						})).Children(func() {
+						ui.Text("Hide Resolved").Style(s.FontSize(10.5), s.FontWeight(s.Medium))
+					})
+				})
+			})
+
+			// Quick-add marker form at current TC
+			ui.Column().
+				Label("Quick Add Marker Form").
+				Style(
+					s.Width(s.Fill),
+					s.Padding(9),
+					s.Radius(9),
+					s.Background(SidebarDark.InputBg),
+					s.BorderWidth(1),
+					s.BorderColor(SidebarDark.Border),
+					s.Gap(7),
+				).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(func() string {
+						if hud == nil {
+							return "@ 00:00:00:00"
+						}
+						return "@ " + hud.Get().FormattedTimecodeReadout()
+					}).Style(MonoMetricStyle(11, DarkHUD.AccentCyan))
+
+					ui.ButtonBase().
+						Label("Attach Current Drawing").
+						OnClick(func() { paneState.AttachDrawing.Set(!paneState.AttachDrawing.Peek()) }).
+						Style(s.Dynamic(func() s.Attr {
+							return s.Of(HUDPillStyle(paneState.AttachDrawing.Get(), DarkHUD.AccentAmber), s.Height(20), s.Padding(0, 7))
+						})).Children(func() {
+						ui.Text("Attach Drawing").Style(s.FontSize(10), s.FontWeight(s.Medium))
+					})
+				})
+
+				ui.TextInput(paneState.NewBody).
+					Placeholder("Add frame note at current TC…").
+					OnSubmit(submitMarker).
+					Label("Quick Marker Input").
+					Style(
+						s.Width(s.Fill),
+						s.Height(28),
+						s.Padding(4, 8),
+						s.Radius(6),
+						s.BorderWidth(1),
+						s.Background(SidebarDark.InputFocusBg),
+						s.BorderColor(SidebarDark.InputBorder),
+						s.FontSize(11.5),
+						s.TextColor(SidebarDark.TextPrimary),
+					)
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+					// Category selector chips
+					ui.Row().Style(s.Gap(3)).Children(func() {
+						for _, cat := range MarkerCategories {
+							c := cat
+							ui.ButtonBase().
+								Label("New Marker Category " + c).
+								OnClick(func() { paneState.NewCategory.Set(c) }).
+								Style(s.Dynamic(func() s.Attr {
+									return s.Of(HUDPillStyle(paneState.NewCategory.Get() == c, SidebarDark.Accent), s.Height(20), s.Padding(0, 5))
+								})).Children(func() {
+								ui.Text(c).Style(s.FontSize(10))
+							})
+						}
+					})
+
+					ui.ButtonBase().
+						Label("Add Marker Submit").
+						OnClick(submitMarker).
+						Style(
+							s.Height(24),
+							s.Padding(0, 10),
+							s.Radius(6),
+							s.Background(SidebarDark.Accent),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+						).Children(func() {
+						ui.Text("Add").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(SidebarDark.AccentText))
+					})
+				})
+			})
+
+			// Scrollable Markers list
+			ui.ScrollView().
+				Label("Markers List Scroll").
+				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
+				Children(func() {
+					ui.Dynamic(func() {
+						var all []store.Marker
+						if markers != nil {
+							all = markers.Get()
+						}
+						filtered := FilterMarkers(all, paneState.CategoryFilter.Get(), paneState.ColorFilter.Get(), paneState.HideResolved.Get())
+						rate := timecode.Rate{Num: 24, Den: 1}
+						if hud != nil {
+							rate = hud.Get().EffectiveRate()
+						}
+
+						if len(filtered) == 0 {
+							ui.Box().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center)).Children(func() {
+								ui.Text("No markers match current filter").Style(s.FontSize(12), s.TextColor(SidebarDark.TextMuted))
+							})
+							return
+						}
+
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+							for _, item := range filtered {
+								m := item
+								tcStr := formatFrameTC(m.FrameNum, rate)
+								ui.Column().
+									Label("Marker Row " + m.ID).
+									Style(
+										s.Width(s.Fill),
+										s.Padding(8, 10),
+										s.Radius(8),
+										s.BorderWidth(1),
+										s.Background(SidebarDark.InputBg),
+										s.BorderColor(SidebarDark.Hairline),
+										s.Hover(s.Background(SidebarDark.HoverBg), s.BorderColor(SidebarDark.Border)),
+										s.Gap(5),
+									).Children(func() {
+									// Row header: TC badge (click to seek) + color dot + category + drawing badge + resolve/delete
+									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+										ui.ButtonBase().
+											Label("Seek Marker " + m.ID).
+											OnClick(func() {
+												if actions.OnSeekToFrame != nil {
+													actions.OnSeekToFrame(m.FrameNum, m.TimeSec)
+												}
+											}).
+											Style(s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).
+											Children(func() {
+												ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(ColorLabelColor(m.ColorLabel)))
+												ui.Text(tcStr).Style(MonoMetricStyle(11.5, DarkHUD.AccentCyan), s.FontWeight(s.Semibold))
+												ui.Box().
+													Style(
+														s.Height(18), s.Padding(0, 5), s.Radius(4),
+														s.Background(SidebarDark.MutedBg),
+														s.Align(s.Center),
+													).Children(func() {
+													ui.Text(strings.ToUpper(m.Category)).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(SidebarDark.TextSecondary))
+												})
+												if m.DrawingJSON != "" {
+													ui.Box().
+														Label("Marker Has Drawing " + m.ID).
+														Style(
+															s.Height(18), s.Padding(0, 5), s.Radius(4),
+															s.Background(DarkHUD.AccentAmber.Alpha(0.18)),
+															s.Align(s.Center),
+														).Children(func() {
+														ui.Text("DRAW").Style(MonoMetricStyle(9, DarkHUD.AccentAmber), s.FontWeight(s.Bold))
+													})
+												}
+											})
+
+										ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+											ui.ButtonBase().
+												Label("Resolve Marker " + m.ID).
+												OnClick(func() {
+													if actions.OnToggleResolved != nil {
+														actions.OnToggleResolved(m.ID, !m.Resolved)
+													}
+												}).
+												Style(HUDPillStyle(m.Resolved, DarkHUD.AccentGreen), s.Height(20), s.Padding(0, 6)).
+												Children(func() {
+													lbl := "Open"
+													if m.Resolved {
+														lbl = "✓ Done"
+													}
+													ui.Text(lbl).Style(s.FontSize(10))
+												})
+
+											if actions.OnDeleteMarker != nil {
+												ui.ButtonBase().
+													Label("Delete Marker " + m.ID).
+													OnClick(func() { actions.OnDeleteMarker(m.ID) }).
+													Style(HUDPillStyle(false, SidebarDark.Danger), s.Height(20), s.Width(20), s.Padding(0)).
+													Children(func() { ui.Text("×").Style(s.FontSize(11), s.TextColor(SidebarDark.TextMuted)) })
+											}
+										})
+									})
+
+									if m.Body != "" {
+										ui.Text(m.Body).Style(
+											s.FontSize(12),
+											s.TextColor(SidebarDark.TextPrimary),
+											s.Dynamic(func() s.Attr {
+												if m.Resolved {
+													return s.Opacity(0.55)
+												}
+												return s.Of()
+											}),
+										)
+									}
+								})
+							}
+						})
+					})
+				})
+		}, func() {
+			// Subclips list view
+			ui.ScrollView().
+				Label("Subclips List Scroll").
+				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
+				Children(func() {
+					ui.Dynamic(func() {
+						var items []store.Subclip
+						if subclips != nil {
+							items = subclips.Get()
+						}
+						rate := timecode.Rate{Num: 24, Den: 1}
+						if hud != nil {
+							rate = hud.Get().EffectiveRate()
+						}
+						if len(items) == 0 {
+							ui.Box().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center)).Children(func() {
+								ui.Text("Mark In (I) & Out (O) to save subclips").Style(s.FontSize(12), s.TextColor(SidebarDark.TextMuted))
+							})
+							return
+						}
+
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+							for _, item := range items {
+								sub := item
+								inTC := formatFrameTC(sub.InFrame, rate)
+								outTC := formatFrameTC(sub.OutFrame, rate)
+								durFrames := max(int64(0), sub.OutFrame-sub.InFrame)
+								ui.Column().
+									Label("Subclip Row " + sub.ID).
+									Style(
+										s.Width(s.Fill),
+										s.Padding(9, 10),
+										s.Radius(8),
+										s.BorderWidth(1),
+										s.Background(SidebarDark.InputBg),
+										s.BorderColor(SidebarDark.Hairline),
+										s.Hover(s.Background(SidebarDark.HoverBg)),
+										s.Gap(5),
+									).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+										ui.ButtonBase().
+											Label("Seek Subclip " + sub.ID).
+											OnClick(func() {
+												if actions.OnSeekToFrame != nil {
+													actions.OnSeekToFrame(sub.InFrame, sub.InSec)
+												}
+											}).
+											Style(s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).
+											Children(func() {
+												if sub.ColorLabel != "" {
+													ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(ColorLabelColor(sub.ColorLabel)))
+												}
+												name := sub.Name
+												if name == "" {
+													name = "Subclip"
+												}
+												ui.Text(name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(SidebarDark.TextPrimary))
+											})
+
+										if actions.OnDeleteSubclip != nil {
+											ui.ButtonBase().
+												Label("Delete Subclip " + sub.ID).
+												OnClick(func() { actions.OnDeleteSubclip(sub.ID) }).
+												Style(HUDPillStyle(false, SidebarDark.Danger), s.Height(20), s.Width(20), s.Padding(0)).
+												Children(func() { ui.Text("×").Style(s.FontSize(11), s.TextColor(SidebarDark.TextMuted)) })
+										}
+									})
+
+									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+										ui.Text(inTC + " → " + outTC).Style(MonoMetricStyle(11, DarkHUD.AccentCyan))
+										ui.Text(fmt.Sprintf("%df", durFrames)).Style(MonoMetricStyle(10.5, SidebarDark.TextMuted))
+									})
+								})
+							}
+						})
+					})
+				})
+		})
+	})
+}
+
+func renderExportMenuPopover(anchor ui.Element, open *ui.Signal[bool], onExport func(ExportFormat)) {
+	ui.PopoverBase(anchor, open, func(panel ui.Element) {
+		panel.Label("NLE Export Format Menu").Style(HUDPopoverPanelStyle(250))
+
+		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+			ui.Text("EXPORT TO NLE / REPORT").Style(
+				s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.7), s.TextColor(DarkHUD.TextMuted),
+			)
+			for _, meta := range AllExportFormats {
+				m := meta
+				ui.ButtonBase().
+					Label("Export Format " + m.Label).
+					OnClick(func() {
+						open.Set(false)
+						if onExport != nil {
+							onExport(m.Format)
+						}
+					}).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(6, 8),
+						s.Radius(7),
+						s.Direction(s.Vertical),
+						s.Align(s.Start),
+						s.Gap(1),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(DarkHUD.ControlHover)),
+					).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+						ui.Text(m.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextPrimary))
+						ui.Text(m.Ext).Style(MonoMetricStyle(10, DarkHUD.AccentCyan))
+					})
+					ui.Text(m.Subtitle).Style(s.FontSize(10.5), s.TextColor(DarkHUD.TextMuted))
+				})
+			}
+		})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6, EdgeMargin: 8})
+}

@@ -5,7 +5,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"math"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/review/store"
+	"github.com/nexmoe/BeePlayer/internal/review/timecode"
 )
 
 // ExportBundle lists clips in timeline order. The timeline starts at zero
@@ -59,22 +59,19 @@ func rateFor(num, den int64, drop bool) (frameRate, error) {
 	}
 	d := gcd(num, den)
 	num, den = num/d, den/d
-	nominal := num
-	switch {
-	case den == 1 && (num == 24 || num == 25 || num == 30 || num == 50 || num == 60):
-	case den == 1001 && (num == 24000 || num == 30000 || num == 60000):
-		nominal = num / 1000
-	default:
-		return frameRate{}, fmt.Errorf("unsupported frame rate %d/%d", num, den)
+	rate := timecode.Rate{Num: int(num), Den: int(den), DropFrame: drop}
+	if int64(rate.Num) != num || int64(rate.Den) != den || rate.Validate() != nil {
+		return frameRate{}, fmt.Errorf("unsupported frame rate %d/%d (drop-frame %t)", num, den, drop)
 	}
-	r := frameRate{num: num, den: den, nominal: nominal}
+	r := frameRate{num: num, den: den, nominal: (num + den/2) / den}
 	if drop {
-		if den != 1001 || (nominal != 30 && nominal != 60) {
-			return frameRate{}, fmt.Errorf("drop frame requires 30000/1001 or 60000/1001")
-		}
-		r.drop = nominal / 15
+		r.drop = r.nominal / 15
 	}
 	return r, nil
+}
+
+func (r frameRate) rate() timecode.Rate {
+	return timecode.Rate{Num: int(r.num), Den: int(r.den), DropFrame: r.drop != 0}
 }
 
 func gcd(a, b int64) int64 {
@@ -102,40 +99,24 @@ func (r frameRate) tcFormat() string {
 }
 
 func (r frameRate) tc(frame int64) string {
-	sep := ":"
-	if r.drop != 0 {
-		sep = ";"
-		perMinute := r.nominal*60 - r.drop
-		perTen := r.nominal*600 - 9*r.drop
-		blocks, remaining := frame/perTen, frame%perTen
-		frame += blocks * 9 * r.drop
-		if remaining >= r.drop {
-			frame += r.drop * ((remaining - r.drop) / perMinute)
-		}
-	}
-	return fmt.Sprintf("%02d:%02d:%02d%s%02d", frame/(3600*r.nominal)%24,
-		frame/(60*r.nominal)%60, frame/r.nominal%60, sep, frame%r.nominal)
+	tc, _ := timecode.FromFrames(frame, r.rate()) // rates are validated by rateFor
+	return tc.String()
 }
-
-var timecodePattern = regexp.MustCompile(`^([0-9]{2}):([0-9]{2}):([0-9]{2})([:;])([0-9]{2})$`)
 
 func (r frameRate) parseTC(value string) (int64, error) {
 	if value == "" {
 		return 0, nil
 	}
-	m := timecodePattern.FindStringSubmatch(strings.TrimSpace(value))
-	if m != nil {
-		h, _ := strconv.ParseInt(m[1], 10, 64)
-		min, _ := strconv.ParseInt(m[2], 10, 64)
-		s, _ := strconv.ParseInt(m[3], 10, 64)
-		f, _ := strconv.ParseInt(m[5], 10, 64)
-		skipped := r.drop != 0 && min%10 != 0 && s == 0 && f < r.drop
-		if h < 24 && min < 60 && s < 60 && f < r.nominal && !skipped && (m[4] != ";" || r.drop != 0) {
-			minutes := h*60 + min
-			return (minutes*60+s)*r.nominal + f - r.drop*(minutes-minutes/10), nil
-		}
+	// Export bundles may use colon-separated labels with an explicit DF flag.
+	label := strings.TrimSpace(value)
+	if r.drop != 0 && len(label) == 11 && label[8] == ':' {
+		label = label[:8] + ";" + label[9:]
 	}
-	return 0, fmt.Errorf("invalid %s timecode %q at %d/%d fps", r.tcFormat(), value, r.num, r.den)
+	tc, err := timecode.Parse(label, r.rate())
+	if err != nil || tc.Rate != r.rate() {
+		return 0, fmt.Errorf("invalid %s timecode %q at %d/%d fps", r.tcFormat(), value, r.num, r.den)
+	}
+	return tc.FrameNumber()
 }
 
 // FormatTimecode formats a nonnegative frame number on the SMPTE 24-hour clock.
@@ -147,8 +128,7 @@ func FormatTimecode(frames, num, den int64, dropFrame bool) (string, error) {
 	if frames < 0 {
 		return "", fmt.Errorf("negative timecode frame %d", frames)
 	}
-	perDay := r.nominal*86400 - r.drop*1296
-	return r.tc(frames % perDay), nil
+	return r.tc(frames), nil
 }
 
 // ParseTimecode returns a frame index using the specified SMPTE timebase.
@@ -161,11 +141,11 @@ func ParseTimecode(value string, num, den int64, dropFrame bool) (int64, error) 
 }
 
 func secondsToFrames(seconds float64, rate frameRate) (int64, error) {
-	frames := math.Round(seconds * float64(rate.num) / float64(rate.den))
-	if !(seconds >= 0 && frames <= float64(maxFrames)) {
+	frames, err := rate.rate().SecondsToFrames(seconds)
+	if err != nil || seconds < 0 || frames > maxFrames {
 		return 0, fmt.Errorf("invalid time in seconds %v", seconds)
 	}
-	return int64(frames), nil
+	return frames, nil
 }
 
 func rescale(frames int64, from, to frameRate) int64 {

@@ -26,18 +26,38 @@ func TestHDRScopesABIAndModes(t *testing.T) {
 		}
 	}
 	legacy := HDRScopesOptions{Mode: HDRScopeFalseColor, Transfer: HDRTransferPQ, Primaries: HDRPrimariesBT2020, PeakNits: 1000}
-	if copy := legacy; copy != legacy {
-		t.Fatal("single-mode options must remain comparable")
+	if copy := legacy; !copy.Equal(legacy) {
+		t.Fatal("single-mode copy differs")
 	}
 	for _, invalid := range []HDRScopesOptions{
 		{Mode: -1}, {Mode: HDRScopeHistogram + 1}, {Transfer: -1}, {Primaries: 6},
 		{PeakNits: math.NaN()}, {PeakNits: math.Inf(1)}, {PeakNits: .1}, {PeakNits: 12000},
-		{Layout: 2}, {Tap: -1}, {FalseColorScale: 2}, {Scopes: "waveform"},
+		{Layout: 2}, {Tap: -1}, {FalseColorScale: 2},
 		{Scopes: []HDRScopeMode{HDRScopeWaveform, HDRScopeWaveform}},
 		{Scopes: []HDRScopeMode{HDRScopeHistogram + 1}},
 	} {
 		if _, err := HDRScopesShader(invalid); err == nil {
 			t.Errorf("accepted invalid options: %+v", invalid)
+		}
+	}
+}
+
+func TestHDRScopesOptionsEqual(t *testing.T) {
+	a := HDRScopesOptions{Scopes: []HDRScopeMode{HDRScopeWaveform, HDRScopeParade}}
+	b := HDRScopesOptions{Scopes: []HDRScopeMode{HDRScopeWaveform, HDRScopeParade}}
+	if !a.Equal(b) || !(HDRScopesOptions{}).Equal(HDRScopesOptions{Scopes: []HDRScopeMode{}}) {
+		t.Fatal("equal panels should not trigger shader regeneration")
+	}
+	b.Scopes[0], b.Scopes[1] = b.Scopes[1], b.Scopes[0]
+	if a.Equal(b) {
+		t.Fatal("panel order was ignored")
+	}
+	for _, changed := range []HDRScopesOptions{
+		{Mode: 1}, {Transfer: 1}, {Primaries: 1}, {PeakNits: 1},
+		{FalseColorScale: 1}, {Layout: 1}, {Tap: 1}, {Scopes: []HDRScopeMode{0}},
+	} {
+		if changed.Equal(HDRScopesOptions{}) {
+			t.Errorf("ignored change %+v", changed)
 		}
 	}
 }

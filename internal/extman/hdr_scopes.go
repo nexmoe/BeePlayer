@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -72,10 +73,16 @@ type HDRScopesOptions struct {
 	FalseColorScale FalseColorScale
 	Layout          ScopeLayout
 	Tap             ScopeTap
-	// Scopes accepts []HDRScopeMode in display order. Empty selects Mode.
-	// The interface preserves == for existing single-mode options with nil
-	// Scopes. Options containing a slice must not be compared with ==.
-	Scopes any
+	// Scopes lists panels in display order. Empty selects Mode.
+	Scopes []HDRScopeMode
+}
+
+// Equal compares all rendering options, including panel order.
+func (o HDRScopesOptions) Equal(other HDRScopesOptions) bool {
+	return o.Mode == other.Mode && o.Transfer == other.Transfer &&
+		o.Primaries == other.Primaries && o.PeakNits == other.PeakNits &&
+		o.FalseColorScale == other.FalseColorScale && o.Layout == other.Layout &&
+		o.Tap == other.Tap && slices.Equal(o.Scopes, other.Scopes)
 }
 
 // ValidateHDRScopesABI is suitable for checking a catalog descriptor before
@@ -113,10 +120,7 @@ func HDRScopesShader(opts HDRScopesOptions) ([]byte, error) {
 		opts.PeakNits > 0 && opts.PeakNits < 1 {
 		return nil, fs.ErrInvalid
 	}
-	modes, ok := opts.Scopes.([]HDRScopeMode)
-	if !ok && opts.Scopes != nil {
-		return nil, fs.ErrInvalid
-	}
+	modes := opts.Scopes
 	if len(modes) == 0 {
 		modes = []HDRScopeMode{opts.Mode}
 	}
