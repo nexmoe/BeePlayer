@@ -211,19 +211,50 @@ func (t *TMDB) TestConnection(ctx context.Context) (TMDBTestResult, error) {
 }
 
 type tmdbTitle struct {
-	ID            int64   `json:"id"`
-	Title         string  `json:"title"`
-	Name          string  `json:"name"`
-	OriginalTitle string  `json:"original_title"`
-	OriginalName  string  `json:"original_name"`
-	ReleaseDate   string  `json:"release_date"`
-	FirstAirDate  string  `json:"first_air_date"`
-	Overview      string  `json:"overview"`
-	Rating        float64 `json:"vote_average"`
-	Poster        string  `json:"poster_path"`
-	Backdrop      string  `json:"backdrop_path"`
-	IMDbID        string  `json:"imdb_id"`
-	ExternalIDs   struct {
+	ID             int64   `json:"id"`
+	Title          string  `json:"title"`
+	Name           string  `json:"name"`
+	OriginalTitle  string  `json:"original_title"`
+	OriginalName   string  `json:"original_name"`
+	ReleaseDate    string  `json:"release_date"`
+	FirstAirDate   string  `json:"first_air_date"`
+	Overview       string  `json:"overview"`
+	Tagline        string  `json:"tagline"`
+	Status         string  `json:"status"`
+	Runtime        int     `json:"runtime"`
+	EpisodeRunTime []int   `json:"episode_run_time"`
+	OriginCountry  []string `json:"origin_country"`
+	Genres         []struct {
+		Name string `json:"name"`
+	} `json:"genres"`
+	ProductionCountries []struct {
+		ISO  string `json:"iso_3166_1"`
+		Name string `json:"name"`
+	} `json:"production_countries"`
+	CreatedBy []struct {
+		Name        string `json:"name"`
+		ProfilePath string `json:"profile_path"`
+	} `json:"created_by"`
+	LastEpisodeToAir struct {
+		Runtime int `json:"runtime"`
+	} `json:"last_episode_to_air"`
+	Credits struct {
+		Cast []struct {
+			Name        string `json:"name"`
+			Character   string `json:"character"`
+			ProfilePath string `json:"profile_path"`
+		} `json:"cast"`
+		Crew []struct {
+			Name        string `json:"name"`
+			Job         string `json:"job"`
+			ProfilePath string `json:"profile_path"`
+		} `json:"crew"`
+	} `json:"credits"`
+	Rating      float64 `json:"vote_average"`
+	Poster      string  `json:"poster_path"`
+	Backdrop    string  `json:"backdrop_path"`
+	IMDbID      string  `json:"imdb_id"`
+	ExternalIDs struct {
 		IMDb string `json:"imdb_id"`
 		TVDB int64  `json:"tvdb_id"`
 	} `json:"external_ids"`
@@ -274,6 +305,51 @@ func (t *TMDB) imageURL(size, filename string) string {
 	return t.image.JoinPath(size, filename).String()
 }
 
+func (t *TMDB) LookupExternalID(ctx context.Context, kind string, externalIDs map[string]string, language string) (string, error) {
+	tmdbType, err := tmdbKind(kind)
+	if err != nil || len(externalIDs) == 0 {
+		return "", nil
+	}
+	type lookupSpec struct {
+		key, source string
+		tvOnly      bool
+	}
+	specs := []lookupSpec{
+		{"imdb", "imdb_id", false},
+		{"tvdb", "tvdb_id", true},
+	}
+	for _, spec := range specs {
+		if spec.tvOnly && tmdbType != "tv" {
+			continue
+		}
+		val := strings.TrimSpace(externalIDs[spec.key])
+		if val == "" || strings.ContainsAny(val, "/\\?#%") {
+			continue
+		}
+		var result struct {
+			MovieResults []tmdbTitle `json:"movie_results"`
+			TVResults    []tmdbTitle `json:"tv_results"`
+		}
+		err := t.get(ctx, "find/"+url.PathEscape(val), language, url.Values{"external_source": {spec.source}}, &result)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		results := result.MovieResults
+		if tmdbType == "tv" {
+			results = result.TVResults
+		}
+		for _, item := range results {
+			if item.ID > 0 {
+				return strconv.FormatInt(item.ID, 10), nil
+			}
+		}
+	}
+	return "", nil
+}
+
 func (t *TMDB) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail, error) {
 	kind, err := tmdbKind(req.Kind)
 	if err != nil {
@@ -284,7 +360,7 @@ func (t *TMDB) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail, 
 		return ScrapeDetail{}, err
 	}
 	var detail tmdbTitle
-	if err := t.get(ctx, kind+"/"+id, req.Language, url.Values{"append_to_response": {"external_ids"}}, &detail); err != nil {
+	if err := t.get(ctx, kind+"/"+id, req.Language, url.Values{"append_to_response": {"external_ids,credits"}}, &detail); err != nil {
 		return ScrapeDetail{}, err
 	}
 	if strconv.FormatInt(detail.ID, 10) != id {
@@ -297,8 +373,85 @@ func (t *TMDB) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail, 
 	if detail.ExternalIDs.TVDB > 0 {
 		ids["tvdb"] = strconv.FormatInt(detail.ExternalIDs.TVDB, 10)
 	}
-	return ScrapeDetail{ScrapeCandidate: detail.candidate(t.imageURL("w500", detail.Poster)), Rating: detail.Rating,
-		BackdropURL: t.imageURL("w1280", detail.Backdrop), ExternalIDs: ids}, nil
+	var genres []string
+	for _, g := range detail.Genres {
+		if name := strings.TrimSpace(g.Name); name != "" {
+			genres = append(genres, name)
+		}
+	}
+	var countries []string
+	seenCountry := make(map[string]bool)
+	for _, c := range detail.OriginCountry {
+		if c = strings.TrimSpace(c); c != "" && !seenCountry[c] {
+			seenCountry[c] = true
+			countries = append(countries, c)
+		}
+	}
+	if len(countries) == 0 {
+		for _, c := range detail.ProductionCountries {
+			code := firstText(c.ISO, c.Name)
+			if code != "" && !seenCountry[code] {
+				seenCountry[code] = true
+				countries = append(countries, code)
+			}
+		}
+	}
+	var runtimeSec float64
+	if detail.Runtime > 0 {
+		runtimeSec = float64(detail.Runtime) * 60
+	} else if len(detail.EpisodeRunTime) > 0 && detail.EpisodeRunTime[0] > 0 {
+		runtimeSec = float64(detail.EpisodeRunTime[0]) * 60
+	} else if detail.LastEpisodeToAir.Runtime > 0 {
+		runtimeSec = float64(detail.LastEpisodeToAir.Runtime) * 60
+	}
+	var directors []string
+	var castMembers []CastMember
+	seenDir := make(map[string]bool)
+	for _, cr := range detail.Credits.Crew {
+		if strings.EqualFold(cr.Job, "Director") {
+			if name := strings.TrimSpace(cr.Name); name != "" && !seenDir[name] {
+				seenDir[name] = true
+				directors = append(directors, name)
+			}
+		}
+	}
+	if len(directors) == 0 {
+		for _, cr := range detail.CreatedBy {
+			if name := strings.TrimSpace(cr.Name); name != "" && !seenDir[name] {
+				seenDir[name] = true
+				directors = append(directors, name)
+			}
+		}
+	}
+	var cast []string
+	for _, ac := range detail.Credits.Cast {
+		if name := strings.TrimSpace(ac.Name); name != "" {
+			cast = append(cast, name)
+			castMembers = append(castMembers, CastMember{
+				Name:       name,
+				Character:  strings.TrimSpace(ac.Character),
+				Role:       "cast",
+				ProfileURL: t.imageURL("w342", ac.ProfilePath),
+			})
+			if len(cast) >= 16 {
+				break
+			}
+		}
+	}
+	return ScrapeDetail{
+		ScrapeCandidate: detail.candidate(t.imageURL("w780", detail.Poster)),
+		Rating:          detail.Rating,
+		BackdropURL:     t.imageURL("original", detail.Backdrop),
+		ExternalIDs:     ids,
+		Genres:          genres,
+		Status:          strings.TrimSpace(detail.Status),
+		Countries:       countries,
+		RuntimeSec:      runtimeSec,
+		Directors:       directors,
+		Cast:            cast,
+		CastMembers:     castMembers,
+		Tagline:         strings.TrimSpace(detail.Tagline),
+	}, nil
 }
 
 type tmdbEpisode struct {
@@ -312,27 +465,114 @@ type tmdbEpisode struct {
 
 func (t *TMDB) episode(ep tmdbEpisode) ScrapeEpisode {
 	return ScrapeEpisode{Episode: ep.Number, Title: ep.Name, Overview: ep.Plot,
-		StillURL: t.imageURL("w500", ep.Still), AirDate: ep.Aired, RuntimeSec: float64(ep.Runtime) * 60}
+		StillURL: t.imageURL("w780", ep.Still), AirDate: ep.Aired, RuntimeSec: float64(ep.Runtime) * 60}
 }
 
 func (t *TMDB) GetSeason(ctx context.Context, req SeasonRequest) ([]ScrapeEpisode, error) {
-	kind, err := tmdbKind(req.Kind)
-	if err != nil || kind != "tv" || req.Season < 0 {
-		return nil, fs.ErrInvalid
-	}
-	id, err := tmdbExternalID(req.ExternalID)
+	season, err := t.GetSeasonDetail(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	var result struct{ Episodes []tmdbEpisode }
-	if err := t.get(ctx, fmt.Sprintf("tv/%s/season/%d", id, req.Season), req.Language, nil, &result); err != nil {
-		return nil, err
+	return season.Episodes, nil
+}
+
+func (t *TMDB) GetSeasonDetail(ctx context.Context, req SeasonRequest) (ScrapeSeason, error) {
+	kind, err := tmdbKind(req.Kind)
+	if err != nil || kind != "tv" || req.Season < 0 {
+		return ScrapeSeason{}, fs.ErrInvalid
+	}
+	id, err := tmdbExternalID(req.ExternalID)
+	if err != nil {
+		return ScrapeSeason{}, err
+	}
+	var result struct {
+		ID          int64         `json:"id"`
+		Name        string        `json:"name"`
+		Overview    string        `json:"overview"`
+		AirDate     string        `json:"air_date"`
+		PosterPath  string        `json:"poster_path"`
+		VoteAverage float64       `json:"vote_average"`
+		Episodes    []tmdbEpisode `json:"episodes"`
+		Credits     struct {
+			Cast []struct {
+				Name        string `json:"name"`
+				Character   string `json:"character"`
+				ProfilePath string `json:"profile_path"`
+			} `json:"cast"`
+			Crew []struct {
+				Name        string `json:"name"`
+				Job         string `json:"job"`
+				ProfilePath string `json:"profile_path"`
+			} `json:"crew"`
+		} `json:"credits"`
+	}
+	if err := t.get(ctx, fmt.Sprintf("tv/%s/season/%d", id, req.Season), req.Language, url.Values{"append_to_response": {"credits"}}, &result); err != nil {
+		return ScrapeSeason{}, err
 	}
 	out := make([]ScrapeEpisode, 0, len(result.Episodes))
+	var runtimeSum float64
+	var runtimeCount int
 	for _, ep := range result.Episodes {
-		out = append(out, t.episode(ep))
+		converted := t.episode(ep)
+		out = append(out, converted)
+		if converted.RuntimeSec > 0 {
+			runtimeSum += converted.RuntimeSec
+			runtimeCount++
+		}
 	}
-	return out, nil
+	var directors []string
+	var cast []string
+	var castMembers []CastMember
+	seenDir := make(map[string]bool)
+	for _, cr := range result.Credits.Crew {
+		if strings.EqualFold(cr.Job, "Director") {
+			if name := strings.TrimSpace(cr.Name); name != "" && !seenDir[name] {
+				seenDir[name] = true
+				directors = append(directors, name)
+			}
+		}
+	}
+	seenCast := make(map[string]bool)
+	for _, ac := range result.Credits.Cast {
+		name := strings.TrimSpace(ac.Name)
+		if name == "" || seenCast[name] {
+			continue
+		}
+		seenCast[name] = true
+		cast = append(cast, name)
+		castMembers = append(castMembers, CastMember{
+			Name:       name,
+			Character:  strings.TrimSpace(ac.Character),
+			Role:       "cast",
+			ProfileURL: t.imageURL("w342", ac.ProfilePath),
+		})
+		if len(cast) >= 16 {
+			break
+		}
+	}
+	var runtimeSec float64
+	if runtimeCount > 0 {
+		runtimeSec = runtimeSum / float64(runtimeCount)
+	}
+	airDate := strings.TrimSpace(result.AirDate)
+	detail := ScrapeDetail{
+		ScrapeCandidate: ScrapeCandidate{
+			ExternalID: id,
+			Title:      strings.TrimSpace(result.Name),
+			Year:       metadataYear(airDate),
+			Overview:   strings.TrimSpace(result.Overview),
+			PosterURL:  t.imageURL("w780", result.PosterPath),
+		},
+		Rating:      result.VoteAverage,
+		RuntimeSec:  runtimeSec,
+		Directors:   directors,
+		Cast:        cast,
+		CastMembers: castMembers,
+	}
+	if result.VoteAverage > 0 && result.VoteAverage <= 10 {
+		detail.Ratings = []MediaRating{{Source: TMDBID, Value: result.VoteAverage, Scale: 10}}
+	}
+	return ScrapeSeason{Detail: detail, AirDate: airDate, Episodes: out}, nil
 }
 
 func (t *TMDB) GetEpisode(ctx context.Context, req SeasonRequest, episode int) (ScrapeEpisode, error) {

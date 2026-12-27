@@ -116,7 +116,7 @@ func (c *Core) refreshActiveSegment(s *Snapshot) *seekRequest {
 				continue
 			case "auto":
 				if c.MPV != nil {
-					request := takeSegment(s, seg)
+					request := c.takeSegment(s, seg)
 					if seg.Kind == model.SegmentIntro {
 						request.notice = "Skipped Intro"
 					} else {
@@ -135,9 +135,17 @@ func (c *Core) refreshActiveSegment(s *Snapshot) *seekRequest {
 	return nil
 }
 
-func takeSegment(s *Snapshot, seg model.MediaSegment) seekRequest {
+func (c *Core) takeSegment(s *Snapshot, seg model.MediaSegment) seekRequest {
 	s.handledSegments = append(s.handledSegments, keyForSegment(seg))
 	s.ActiveSegment = nil
+	if seg.Kind == model.SegmentOutro && s.Duration > 0 && seg.End >= s.Duration-1.0 &&
+		c.deps.Config != nil && c.deps.Config.Bool(config.KeyPlaylistAutoPlayNext) &&
+		snapshotHasNextPlaylistItem(s) {
+		return seekRequest{
+			nextItem: true,
+			playback: &segmentPlayback{generation: s.PlaybackGeneration, url: s.CurrentURL},
+		}
+	}
 	return seekRequest{
 		seconds: seg.End, mode: "absolute+exact",
 		playback: &segmentPlayback{generation: s.PlaybackGeneration, url: s.CurrentURL},
@@ -166,7 +174,7 @@ func (c *Core) SkipActiveSegment() bool {
 	var skip *seekRequest
 	c.Info.Update(func(s *Snapshot) {
 		if segmentPlaybackReady(s) && s.ActiveSegment != nil {
-			request := takeSegment(s, *s.ActiveSegment)
+			request := c.takeSegment(s, *s.ActiveSegment)
 			skip = &request
 		}
 	})

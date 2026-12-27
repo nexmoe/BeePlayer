@@ -74,12 +74,12 @@ func TestITunesSearchLookupAndStorefrontFallback(t *testing.T) {
 	}
 	ctx := t.Context()
 	movieCandidates, err := provider.Search(ctx, ScrapeQuery{Kind: "movie", Title: "A & B", Language: "zh-Hans"})
-	wantMovie := ScrapeCandidate{ExternalID: "11", Title: "A & B", Year: 2006, Overview: "Long description", PosterURL: "https://img.example/movie/600x600bb.jpg?token=100x100bb"}
+	wantMovie := ScrapeCandidate{ExternalID: "11", Title: "A & B", Year: 2006, Overview: "Long description", PosterURL: "https://img.example/movie/1200x1200bb.jpg?token=100x100bb"}
 	if err != nil || !slices.Equal(movieCandidates, []ScrapeCandidate{wantMovie}) {
 		t.Fatalf("movie search returned %+v, %v", movieCandidates, err)
 	}
 	showCandidates, err := provider.Search(ctx, ScrapeQuery{Kind: "series", Title: "Lantern", Language: "zh-Hant-TW"})
-	wantSeason := ScrapeCandidate{ExternalID: "22", Title: "Lantern", Year: 2023, Overview: "From the second season", PosterURL: "https://img.example/show/600x600bb.png"}
+	wantSeason := ScrapeCandidate{ExternalID: "22", Title: "Lantern", Year: 2023, Overview: "From the second season", PosterURL: "https://img.example/show/1200x1200bb.png"}
 	if err != nil || !slices.Equal(showCandidates, []ScrapeCandidate{wantSeason, {ExternalID: "23", Title: "Lantern"}}) {
 		t.Fatalf("series search returned %+v, %v", showCandidates, err)
 	}
@@ -135,9 +135,9 @@ func TestITunesHelpers(t *testing.T) {
 	}
 	for raw, want := range map[string]string{
 		"https://img.example/100x100bb/100x100bb-85.jpg":       "https://img.example/100x100bb/100x100bb-85.jpg",
-		"https://img.example/A%20B/100x100bb.jpg?crop=100x100": "https://img.example/A%20B/600x600bb.jpg?crop=100x100",
-		"https://img.example/100x100.webp":                     "https://img.example/600x600bb.webp",
-		"https://img.example/100x100bb":                        "https://img.example/600x600bb",
+		"https://img.example/A%20B/100x100bb.jpg?crop=100x100": "https://img.example/A%20B/1200x1200bb.jpg?crop=100x100",
+		"https://img.example/100x100.webp":                     "https://img.example/1200x1200bb.webp",
+		"https://img.example/100x100bb":                        "https://img.example/1200x1200bb",
 		"https://user:password@img.example/100x100.webp":       "",
 		"": "",
 	} {

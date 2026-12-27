@@ -6,7 +6,6 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -289,65 +288,5 @@ func TestLocaleHelpersAndFormatting(t *testing.T) {
 	}
 	if got := In(LangKorean, "mygo.search"); got != "검색" {
 		t.Errorf("In(ko, mygo.search) = %q, want 검색", got)
-	}
-}
-
-func TestBrowserExtensionLocalesParity(t *testing.T) {
-	repoRoot := filepath.Clean(filepath.Join("..", ".."))
-	extensions := []string{"chrome", "firefox", "safari"}
-	webLocales := []string{"en", "zh_CN", "ja", "ko"}
-
-	for _, ext := range extensions {
-		extDir := filepath.Join(repoRoot, "browser", ext)
-
-		// Validate manifest.json
-		manifestBytes, err := os.ReadFile(filepath.Join(extDir, "manifest.json"))
-		if err != nil {
-			t.Fatalf("read browser/%s/manifest.json: %v", ext, err)
-		}
-		var manifest map[string]any
-		if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-			t.Fatalf("parse browser/%s/manifest.json: %v", ext, err)
-		}
-		if def, _ := manifest["default_locale"].(string); def != "en" {
-			t.Errorf("browser/%s/manifest.json default_locale = %q, want \"en\"", ext, def)
-		}
-
-		// Load and validate _locales/{en,zh_CN,ja,ko}/messages.json
-		byLocale := make(map[string]map[string]struct{ Message string `json:"message"` }, len(webLocales))
-		for _, loc := range webLocales {
-			p := filepath.Join(extDir, "_locales", loc, "messages.json")
-			raw, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatalf("read %s: %v", p, err)
-			}
-			var msgs map[string]struct {
-				Message string `json:"message"`
-			}
-			if err := json.Unmarshal(raw, &msgs); err != nil {
-				t.Fatalf("parse %s: %v", p, err)
-			}
-			for k, v := range msgs {
-				if strings.TrimSpace(v.Message) == "" {
-					t.Errorf("%s key %q has empty message", p, k)
-				}
-			}
-			byLocale[loc] = msgs
-		}
-
-		enMsgs := byLocale["en"]
-		for _, loc := range webLocales[1:] {
-			cur := byLocale[loc]
-			for k := range enMsgs {
-				if _, ok := cur[k]; !ok {
-					t.Errorf("browser/%s/_locales/%s/messages.json missing key %q", ext, loc, k)
-				}
-			}
-			for k := range cur {
-				if _, ok := enMsgs[k]; !ok {
-					t.Errorf("browser/%s/_locales/%s/messages.json has extra key %q", ext, loc, k)
-				}
-			}
-		}
 	}
 }

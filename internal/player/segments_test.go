@@ -62,19 +62,58 @@ func TestParseChapterSegments(t *testing.T) {
 
 type segmentTestBackend struct {
 	captureTestBackend
-	seeks chan []string
+	seeks     chan []string
+	cmds      chan []string
+	eofFlag   bool
+	plPos     int64
+	plCount   int64
+	plLoop    string
+	hasPLProp bool
+}
+
+func (b *segmentTestBackend) Get(name string, f mpv.Format) (any, error) {
+	switch name {
+	case "eof-reached":
+		return b.eofFlag, nil
+	case "playlist-pos":
+		if b.hasPLProp {
+			return b.plPos, nil
+		}
+	case "playlist-count":
+		if b.hasPLProp {
+			return b.plCount, nil
+		}
+	case "loop-playlist":
+		if b.hasPLProp {
+			return b.plLoop, nil
+		}
+	}
+	return b.captureTestBackend.Get(name, f)
+}
+
+func (b *segmentTestBackend) Set(name string, f mpv.Format, v any) error {
+	if name == "pause" {
+		return nil
+	}
+	return b.captureTestBackend.Set(name, f, v)
 }
 
 func (b *segmentTestBackend) Command(args []string, _ uint64, _ bool) error {
-	if args[0] == "seek" {
+	if args[0] == "seek" && b.seeks != nil {
 		b.seeks <- slices.Clone(args)
+	}
+	if b.cmds != nil {
+		b.cmds <- slices.Clone(args)
 	}
 	return nil
 }
 
 func newSegmentTestCore(t *testing.T) (*Core, *segmentTestBackend) {
 	t.Helper()
-	b := &segmentTestBackend{seeks: make(chan []string, 8)}
+	b := &segmentTestBackend{
+		seeks: make(chan []string, 8),
+		cmds:  make(chan []string, 16),
+	}
 	controller := mpv.NewController(b)
 	if err := controller.Start(); err != nil {
 		t.Fatal(err)
@@ -229,4 +268,110 @@ func TestExplicitSegmentsWinAndLateSegmentsAreDiscarded(t *testing.T) {
 	if len(core.Info.Snapshot().Segments) != 0 {
 		t.Fatal("segments attached to a different URL")
 	}
+}
+
+func TestSkipOutroAtEndAdvancesToNextEpisode(t *testing.T) {
+	core, backend := newSegmentTestCore(t)
+	setTestPreference(t, core.deps.Config, config.KeyPlaylistAutoPlayNext, true)
+	core.Info.Update(func(s *Snapshot) {
+		s.State = model.StatePaused
+		s.Playlist = []model.PlaylistItem{
+			{Filename: "ep04.mkv", Title: "S02E04", IsCurrent: true},
+			{Filename: "ep05.mkv", Title: "S02E05"},
+		}
+		s.CurrentPlaylistIndex = 0
+	})
+	core.propertyChanged("chapter-list", []any{
+		map[string]any{"time": 0.0, "title": "Main"},
+		map[string]any{"time": 90.0, "title": "Credits"},
+	})
+	core.propertyChanged("duration", 100.0)
+	core.propertyChanged("time-pos", 92.0)
+
+	if !core.SkipActiveSegment() {
+		t.Fatal("expected SkipActiveSegment to succeed on ending credits")
+	}
+	select {
+	case args := <-backend.cmds:
+		if !slices.Equal(args, []string{"playlist-next"}) {
+			t.Fatalf("expected playlist-next command, got %v", args)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected playlist-next when skipping ending credits")
+	}
+}
+
+func TestEOFReachedAndResumeAutoAdvanceOrRestart(t *testing.T) {
+	t.Run("active playback paused at eof-reached advances when autoplay-next is enabled", func(t *testing.T) {
+		core, backend := newSegmentTestCore(t)
+		backend.hasPLProp, backend.plPos, backend.plCount = true, 3, 10
+		setTestPreference(t, core.deps.Config, config.KeyPlaylistAutoPlayNext, true)
+
+		// Natural EOF without pause does not preempt mpv's EventEndFile handling.
+		core.handleEvent(mpv.Event{Type: mpv.EventPropertyChange, Name: "eof-reached", Value: true})
+		select {
+		case args := <-backend.cmds:
+			t.Fatalf("unexpected early command before pause at EOF: %v", args)
+		default:
+		}
+
+		// When keep-open pauses playback at EOF despite a next item, Core advances.
+		core.handleEvent(mpv.Event{Type: mpv.EventPropertyChange, Name: "pause", Value: true})
+		select {
+		case args := <-backend.cmds:
+			if !slices.Equal(args, []string{"playlist-next"}) {
+				t.Fatalf("expected playlist-next, got %v", args)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("expected playlist-next when paused at eof-reached")
+		}
+	})
+
+	t.Run("active playback paused at eof-reached does not advance when autoplay-next is disabled", func(t *testing.T) {
+		core, backend := newSegmentTestCore(t)
+		backend.hasPLProp, backend.plPos, backend.plCount = true, 3, 10
+		setTestPreference(t, core.deps.Config, config.KeyPlaylistAutoPlayNext, false)
+
+		core.handleEvent(mpv.Event{Type: mpv.EventPropertyChange, Name: "eof-reached", Value: true})
+		core.handleEvent(mpv.Event{Type: mpv.EventPropertyChange, Name: "pause", Value: true})
+		select {
+		case args := <-backend.cmds:
+			t.Fatalf("unexpected command when autoplay-next disabled: %v", args)
+		default:
+		}
+	})
+
+	t.Run("Resume at eof-reached advances if next exists or restarts on last item", func(t *testing.T) {
+		core, backend := newSegmentTestCore(t)
+		backend.eofFlag = true
+		backend.hasPLProp, backend.plPos, backend.plCount = true, 3, 10
+		setTestPreference(t, core.deps.Config, config.KeyPlaylistAutoPlayNext, true)
+		core.Info.SetState(model.StatePaused)
+
+		if err := core.Resume(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case args := <-backend.cmds:
+			if !slices.Equal(args, []string{"playlist-next"}) {
+				t.Fatalf("expected playlist-next, got %v", args)
+			}
+		default:
+			t.Fatal("expected playlist-next on Resume at EOF with next item")
+		}
+
+		// Last item: Resume restarts from 0:00 instead of staying stuck at EOF.
+		backend.plPos = 9
+		if err := core.Resume(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case args := <-backend.cmds:
+			if !slices.Equal(args, []string{"seek", "0", "absolute"}) {
+				t.Fatalf("expected seek 0 absolute, got %v", args)
+			}
+		default:
+			t.Fatal("expected seek 0 absolute on Resume at EOF of last item")
+		}
+	})
 }

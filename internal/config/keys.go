@@ -13,6 +13,7 @@ const DefaultScreenshotTemplate = "beeplayer.org-%F-%n"
 type Key = string
 
 const (
+	KeyPluginDeveloperMode                     Key = "pluginDeveloperMode"
 	KeyAppLanguage                             Key = "appLanguage"
 	KeyAutoCheckUpdates                        Key = "autoCheckUpdates"
 	KeyAutoDownloadUpdates                     Key = "autoDownloadUpdates"
@@ -40,6 +41,9 @@ const (
 	KeyCenterWindowOnStart                     Key = "centerWindowOnStart"
 	KeySpeedAudioPitchCorrection               Key = "speedAudioPitchCorrection"
 	KeySpeedStep                               Key = "speedStep"
+	KeyArrowHoldSpeedEnabled                   Key = "arrowHoldSpeedEnabled"
+	KeyArrowHoldSpeedForward                   Key = "arrowHoldSpeedForward"
+	KeyArrowHoldSpeedBackward                  Key = "arrowHoldSpeedBackward"
 	KeyOnPlaybackError                         Key = "onPlaybackError"
 	KeyVideoRepeatMode                         Key = "videoRepeatMode"
 	KeyVideoShuffle                            Key = "videoShuffle"
@@ -177,6 +181,8 @@ const (
 	KeyRememberedVolume                        Key = "rememberedVolume"
 	KeyRememberedMuted                         Key = "rememberedMuted"
 	KeyRememberedSpeed                         Key = "rememberedSpeed"
+	KeyRememberedSubSelection                  Key = "rememberedSubSelection"
+	KeyRememberedSeriesSubSelections           Key = "rememberedSeriesSubSelections"
 	KeyReplayGain                              Key = "replayGain"
 	KeyReplayGainPreamp                        Key = "replayGainPreamp"
 	KeyReplayGainClip                          Key = "replayGainClip"
@@ -234,6 +240,9 @@ const (
 	KeyYtdlRawOptions                          Key = "ytdlRawOptions"
 	KeyTmdbMirrorURL                           Key = "tmdbMirrorURL"
 	KeyTmdbImageMirrorURL                      Key = "tmdbImageMirrorURL"
+	KeyOmdbMirrorURL                           Key = "omdbMirrorURL"
+	KeyScraperDoubanEnabled                    Key = "scraperDoubanEnabled"
+	KeyDoubanMirrorURL                         Key = "doubanMirrorUrl"
 	KeyScraperBangumiEnabled                   Key = "scraperBangumiEnabled"
 	KeyScraperTVmazeEnabled                    Key = "scraperTVmazeEnabled"
 	KeyScraperITunesEnabled                    Key = "scraperITunesEnabled"
@@ -330,10 +339,13 @@ const (
 	KeyAssocAutoPlaySVCD         Key = "assocAutoPlaySVCD"
 	KeyAssocAutoPlayDVD          Key = "assocAutoPlayDVD"
 	KeyAssocAutoPlayBluRay       Key = "assocAutoPlayBluRay"
+
+	KeyDismissDefaultPlayerPrompt Key = "dismissDefaultPlayerPrompt"
 )
 
 // userEQPresets has no registered default in IINA. A missing value remains absent.
 var preferenceDefaults = encodeDefaults(map[Key]any{
+	KeyPluginDeveloperMode:                     false,
 	KeyAppLanguage:                             "",
 	KeyAutoCheckUpdates:                        true,
 	KeyAutoDownloadUpdates:                     true,
@@ -361,6 +373,9 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyCenterWindowOnStart:                     false,
 	KeySpeedAudioPitchCorrection:               true,
 	KeySpeedStep:                               float64(0.1),
+	KeyArrowHoldSpeedEnabled:                   true,
+	KeyArrowHoldSpeedForward:                   float64(2.0),
+	KeyArrowHoldSpeedBackward:                  float64(0.5),
 	KeyOnPlaybackError:                         PlaybackErrorShow,
 	KeyVideoRepeatMode:                         RepeatNone,
 	KeyVideoShuffle:                            false,
@@ -498,6 +513,8 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyRememberedVolume:                        100.0,
 	KeyRememberedMuted:                         false,
 	KeyRememberedSpeed:                         1.0,
+	KeyRememberedSubSelection:                  map[string]any{},
+	KeyRememberedSeriesSubSelections:           map[string]any{},
 	KeyReplayGain:                              ReplayGainOptionNo,
 	KeyReplayGainPreamp:                        0,
 	KeyReplayGainClip:                          false,
@@ -554,11 +571,14 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyYtdlRawOptions:                          "",
 	KeyTmdbMirrorURL:                           "",
 	KeyTmdbImageMirrorURL:                      "",
+	KeyOmdbMirrorURL:                           "",
+	KeyScraperDoubanEnabled:                    true,
+	KeyDoubanMirrorURL:                         "",
 	KeyScraperBangumiEnabled:                   true,
 	KeyScraperTVmazeEnabled:                    true,
 	KeyScraperITunesEnabled:                    true,
 	KeyBangumiMirrorURL:                        "",
-	KeyScraperPriority:                         "tmdb,bangumi,tvmaze,itunes",
+	KeyScraperPriority:                         "tmdb,douban,omdb,bangumi,tvmaze,itunes",
 	KeyHdrScopesEnabled:                        false,
 	KeyHdrScopesMode:                           "stats",
 	KeyReviewMode:                              "cinema",
@@ -650,6 +670,8 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyAssocAutoPlaySVCD:         false,
 	KeyAssocAutoPlayDVD:          false,
 	KeyAssocAutoPlayBluRay:       false,
+
+	KeyDismissDefaultPlayerPrompt: false,
 })
 
 func encodeDefaults(values map[Key]any) map[Key]json.RawMessage {

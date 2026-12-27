@@ -217,7 +217,7 @@ func (c *Core) AttachPluginHost(id string) error {
 	if c.Info.Snapshot().State == model.StateShuttingDown || c.Info.Snapshot().State == model.StateShutDown {
 		return errors.New("player shutting down")
 	}
-	if _, ok := c.pluginIDs[id]; ok {
+	if _, ok := c.pluginIDs[id]; ok && c.manager.Deps.Plugins.HasPlayerHost(id, c.Label()) {
 		return nil
 	}
 	if err := c.manager.Deps.Plugins.AddPlayer(id, c); err != nil {

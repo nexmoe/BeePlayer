@@ -198,7 +198,14 @@ func (c *Core) autoLoadFilesInFolder(ctx context.Context, ticket uint64, path st
 	c.lifecycleMu.Unlock()
 
 	identity := mediaIdentity(path)
-	added := false
+	generation := c.Info.Snapshot().PlaybackGeneration
+	var addedIDs []int
+	existingIDs := make(map[int]bool, len(tracks))
+	for _, tr := range tracks {
+		if tr.Type == model.TrackSub {
+			existingIDs[tr.ID] = true
+		}
+	}
 	for _, subPath := range list {
 		if ctx.Err() != nil || !c.ticketValid(ticket) {
 			return
@@ -216,36 +223,61 @@ func (c *Core) autoLoadFilesInFolder(ctx context.Context, ticket uint64, path st
 			c.behavior.openMu.Unlock()
 			return
 		}
-		flags := "auto"
-		if !added {
-			if sid, err := c.MPV.GetInt("sid"); err != nil || sid <= 0 {
-				flags = "select"
-			}
-		}
-		err = c.loadExternalSubtitle(subPath, flags, title, lang)
+		err = c.loadExternalSubtitle(subPath, "auto", title, lang)
 		c.behavior.openMu.Unlock()
 		if err == nil {
-			added = true
 			loaded[filename] = true
 		}
+	}
+	if ctx.Err() != nil || !c.ticketValid(ticket) {
+		return
+	}
+	if postNode, err := c.MPV.GetNode("track-list"); err == nil {
+		if postTracks, err := mpv.DecodeTracks(postNode); err == nil {
+			for _, tr := range postTracks {
+				if tr.Type == model.TrackSub && tr.External && !existingIDs[tr.ID] {
+					addedIDs = append(addedIDs, tr.ID)
+				}
+			}
+		}
+	}
+	if len(addedIDs) == 0 {
+		return
+	}
+	if c.applyRememberedSubtitlesLocked(generation) {
+		return
+	}
+	if c.isPrimarySubtitleExplicitlyDisabledLocked(generation) {
+		return
+	}
+	if sid, err := c.MPV.GetInt("sid"); err != nil || sid <= 0 {
+		_ = c.selectSubtitleTrackLocked("sid", "secondary-sid", "sub-visibility", addedIDs[0])
+		c.syncTrackSelection()
 	}
 }
 
 func inferSubtitleLangAndTitle(mediaPath, subPath string) (title, lang string) {
 	mediaName := filepath.Base(mediaPath)
 	mediaStem := strings.TrimSuffix(mediaName, filepath.Ext(mediaName))
+	mediaStems := []string{mediaStem}
+	if stripped := subtitle.StripDownloaderFormatSuffix(mediaStem); stripped != mediaStem {
+		mediaStems = append(mediaStems, stripped)
+	}
 	subName := filepath.Base(subPath)
 	subExt := filepath.Ext(subName)
 	subStem := strings.TrimSuffix(subName, subExt)
 	title = subName
-	if strings.EqualFold(mediaStem, subStem) {
-		return title, ""
-	}
-	if len(subStem) > len(mediaStem) && strings.EqualFold(subStem[:len(mediaStem)], mediaStem) {
-		suffix := subStem[len(mediaStem):]
-		if trimmed := strings.TrimLeft(suffix, ".-_ "); trimmed != "" && trimmed != suffix {
-			subStem = trimmed
-			title = trimmed + subExt
+	for _, stem := range mediaStems {
+		if strings.EqualFold(stem, subStem) {
+			return title, ""
+		}
+		if len(subStem) > len(stem) && strings.EqualFold(subStem[:len(stem)], stem) {
+			suffix := subStem[len(stem):]
+			if trimmed := strings.TrimLeft(suffix, ".-_ "); trimmed != "" && trimmed != suffix {
+				subStem = trimmed
+				title = trimmed + subExt
+				break
+			}
 		}
 	}
 
@@ -548,6 +580,7 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 		}
 		old := c.Info.Snapshot()
 		next := old
+		next.resetNetworkStats()
 		getString := func(name string, dst *string) {
 			if v, e := c.MPV.GetString(name); e == nil {
 				*dst = v
@@ -577,12 +610,28 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 		getFloat("estimated-vf-fps", &next.EstimatedFPS)
 		getFloat("avsync", &next.AVSync)
 		getFloat("demuxer-cache-duration", &next.DemuxCacheDuration)
-		getFloat("demuxer-cache-time", &next.CacheDuration)
+		next.CacheDuration = next.DemuxCacheDuration
 		getFloat("container-fps", &next.FPS)
 		getInt("frame-drop-count", &next.DroppedFrames)
 		getInt("file-size", &next.FileSize)
-		if v, e := c.MPV.GetInt("demuxer-cache-state/bytes"); e == nil {
+		if v, e := c.MPV.GetInt("demuxer-cache-state/total-bytes"); e == nil && v > 0 {
 			next.CacheUsed = float64(v)
+		} else if v, e := c.MPV.GetInt("demuxer-cache-state/fw-bytes"); e == nil && v > 0 {
+			next.CacheUsed = float64(v)
+		} else if v, e := c.MPV.GetInt("demuxer-cache-state/bytes"); e == nil {
+			next.CacheUsed = float64(v)
+		}
+		if !next.IsNetworkResource {
+			next.CacheSpeed = 0
+		} else if v, e := c.MPV.GetInt("demuxer-cache-state/raw-input-rate"); e == nil && v >= 0 {
+			next.CacheSpeed = v
+		} else if v, e := c.MPV.GetInt("cache-speed"); e == nil && v >= 0 {
+			next.CacheSpeed = v
+		}
+		if v, e := c.MPV.GetInt("cache-buffering-state"); e == nil && v >= 0 {
+			next.CacheBufferingState = int(v)
+		} else {
+			next.CacheBufferingState = 0
 		}
 		getInt("video-bitrate", &next.VideoBitrate)
 		getInt("audio-bitrate", &next.AudioBitrate)
@@ -626,6 +675,8 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 			s.DroppedFrames = next.DroppedFrames
 			s.FileSize = next.FileSize
 			s.CacheUsed = next.CacheUsed
+			s.CacheSpeed = next.CacheSpeed
+			s.CacheBufferingState = next.CacheBufferingState
 			s.VideoBitrate = next.VideoBitrate
 			s.AudioBitrate = next.AudioBitrate
 			s.PausedForCache = next.PausedForCache

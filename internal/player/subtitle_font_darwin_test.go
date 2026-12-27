@@ -106,6 +106,40 @@ func TestUserReadsMultilingualSubtitles(t *testing.T) {
 		})
 	}
 
+	t.Run("user reads uniform Simplified Chinese glyphs without mixed Japanese/Chinese fallback", func(t *testing.T) {
+		// JIS-shared kanji (那, 你) and Simplified-only hanzi (额, 费, 们, 办) must come
+		// from the same CJK face rather than splitting across Japanese and Chinese fonts
+		// with mismatched glyph heights across sans-serif, serif, monospace, and missing ASS fonts.
+		chars := []string{"那", "额", "费", "你", "们", "办"}
+		assertUniform := func(label string, ass bool) {
+			t.Helper()
+			minH, maxH := subtitleFrameHeight, 0
+			for _, ch := range chars {
+				box := renderSubtitleBox(t, core, render, ch, nil, ass)
+				if box.Dy() < minH {
+					minH = box.Dy()
+				}
+				if box.Dy() > maxH {
+					maxH = box.Dy()
+				}
+			}
+			if maxH-minH > 4 {
+				t.Errorf("%s: mismatched Simplified Chinese glyph heights across %v: min=%dpx max=%dpx (mixed font fallback)", label, chars, minH, maxH)
+			}
+		}
+		assertUniform("sans-serif", false)
+		assertUniform("missing ASS font", true)
+		for _, family := range []string{"serif", "monospace"} {
+			if err := core.MPV.SetString("sub-font", family); err != nil {
+				t.Fatal(err)
+			}
+			assertUniform(family, false)
+		}
+		if err := core.MPV.SetString("sub-font", "sans-serif"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("user reads styled ASS subtitles when the named font is missing", func(t *testing.T) {
 		// Given an ASS style referencing a locally unavailable font in a multilingual file.
 		// When the user selects that subtitle track.
@@ -245,6 +279,18 @@ func startSubtitlePlayback(t *testing.T, lib *mpv.Library, prefs *config.Store) 
 
 func renderSubtitle(t *testing.T, core *Core, render func() []byte, text string, codec encoding.Encoding, ass bool) [32]byte {
 	t.Helper()
+	hash, _ := renderSubtitleMetrics(t, core, render, text, codec, ass)
+	return hash
+}
+
+func renderSubtitleBox(t *testing.T, core *Core, render func() []byte, text string, codec encoding.Encoding, ass bool) image.Rectangle {
+	t.Helper()
+	_, box := renderSubtitleMetrics(t, core, render, text, codec, ass)
+	return box
+}
+
+func renderSubtitleMetrics(t *testing.T, core *Core, render func() []byte, text string, codec encoding.Encoding, ass bool) ([32]byte, image.Rectangle) {
+	t.Helper()
 	name, body := "example.srt", "1\n00:00:00,000 --> 00:00:08,000\n"+text+"\n"
 	if ass {
 		name, body = "example.ass", assStyle+strings.ReplaceAll(text, "\n", "\\N")+"\n"
@@ -272,7 +318,7 @@ func renderSubtitle(t *testing.T, core *Core, render func() []byte, text string,
 	if value, err := core.MPV.GetString("sub-text"); err != nil || value != text {
 		t.Fatalf("decoded %q, want %q (%v)", value, text, err)
 	}
-	return subtitleGlyphHash(t, render(), ass)
+	return subtitleGlyphMetrics(t, render(), ass)
 }
 
 const assStyle = `[Script Info]
@@ -287,6 +333,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.00,0:00:08.00,Default,,0,0,0,,`
 
 func subtitleGlyphHash(t *testing.T, pixels []byte, red bool) [32]byte {
+	t.Helper()
+	hash, _ := subtitleGlyphMetrics(t, pixels, red)
+	return hash
+}
+
+func subtitleGlyphMetrics(t *testing.T, pixels []byte, red bool) ([32]byte, image.Rectangle) {
 	t.Helper()
 	// Use a binary mask and crop away the background so subpixel antialiasing
 	// and positioning cannot make repeated .notdef boxes count as different.
@@ -309,5 +361,5 @@ func subtitleGlyphHash(t *testing.T, pixels []byte, red bool) [32]byte {
 		row := mask[y*subtitleFrameWidth:]
 		data = append(data, row[box.Min.X:box.Max.X]...)
 	}
-	return sha256.Sum256(data)
+	return sha256.Sum256(data), box
 }

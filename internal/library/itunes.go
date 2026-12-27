@@ -63,7 +63,7 @@ func upscaleITunesArtwork(raw string) string {
 	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return ""
 	}
-	artwork := iTunesArtworkSize.ReplaceAllString(u.EscapedPath(), "/600x600bb${1}")
+	artwork := iTunesArtworkSize.ReplaceAllString(u.EscapedPath(), "/1200x1200bb${1}")
 	if artwork == u.EscapedPath() {
 		return raw
 	}
@@ -100,6 +100,8 @@ type iTunesResult struct {
 	CollectionID     int64  `json:"collectionId"`
 	CollectionName   string `json:"collectionName"`
 	ArtistName       string `json:"artistName"`
+	PrimaryGenreName string `json:"primaryGenreName"`
+	Country          string `json:"country"`
 	ReleaseDate      string `json:"releaseDate"`
 	LongDescription  string `json:"longDescription"`
 	ShortDescription string `json:"shortDescription"`
@@ -190,7 +192,26 @@ func (i *ITunes) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 		}
 		for _, entry := range results {
 			if candidate, ok := entry.candidate(req.Kind); ok && candidate.ExternalID == id {
-				return ScrapeDetail{ScrapeCandidate: candidate, ExternalIDs: map[string]string{ITunesID: id}}, nil
+				var genres, countries, directors []string
+				if g := strings.TrimSpace(entry.PrimaryGenreName); g != "" {
+					genres = []string{g}
+				}
+				if c := strings.TrimSpace(entry.Country); c != "" {
+					countries = []string{c}
+				}
+				if req.Kind == "movie" {
+					if d := strings.TrimSpace(entry.ArtistName); d != "" {
+						directors = []string{d}
+					}
+				}
+				return ScrapeDetail{
+					ScrapeCandidate: candidate,
+					ExternalIDs:     map[string]string{ITunesID: id},
+					Genres:          genres,
+					Countries:       countries,
+					RuntimeSec:      float64(max(0, entry.TrackTimeMillis)) / 1000,
+					Directors:       directors,
+				}, nil
 			}
 		}
 	}

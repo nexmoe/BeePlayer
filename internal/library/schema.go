@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 var schema = []string{
 	`CREATE TABLE sources (
@@ -103,6 +103,13 @@ func migrateSchema(ctx context.Context, database *sqlite.DB) error {
 					return err
 				}
 			}
+		}
+		if version < 4 {
+			if _, err := tx.Execute("ALTER TABLE media_items ADD COLUMN metadata_json TEXT NOT NULL DEFAULT ''"); err != nil {
+				return err
+			}
+		}
+		if version < 3 {
 			// Version 2 already has triggers that refresh FTS when these
 			// derived fields change. Earlier versions populate FTS below.
 			if err := reindexMediaItems(tx); err != nil {
@@ -117,6 +124,8 @@ func migrateSchema(ctx context.Context, database *sqlite.DB) error {
 					return err
 				}
 			}
+		}
+		if version < schemaVersion {
 			_, err := tx.Execute(`INSERT INTO schema_versions VALUES (?)`, schemaVersion)
 			return err
 		}

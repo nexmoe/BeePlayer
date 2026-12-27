@@ -374,3 +374,334 @@ func TestCandidateScoreCJK(t *testing.T) {
 		}
 	}
 }
+
+func TestScanSucceedsWhenMetadataScraperFails(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	dir := t.TempDir()
+	writeScanFile(t, dir, "红辣椒 (2006)/红辣椒 (2006).mp4", "movie")
+	source, err := vfs.NewLocal("torrent", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	service := NewService(db, nil, nil, nil, ScrapeQueueOptions{Interval: -1})
+	if err := service.Sources.Register(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutSource(ctx, Source{ID: source.ID(), Kind: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Scrapers.RegisterProvider(testScraper{
+		id: BangumiID, kind: "movie",
+		search: func(ScrapeQuery) ([]ScrapeCandidate, error) {
+			return nil, context.DeadlineExceeded
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Scan(ctx, source.ID(), "", nil)
+	if err != nil {
+		t.Fatalf("expected scan to succeed despite metadata scraper timeout, got %v", err)
+	}
+	if result.Updated != 1 || len(result.ItemIDs) != 1 || !errors.Is(result.ScrapeErr, context.DeadlineExceeded) {
+		t.Fatalf("unexpected scan result: %+v", result)
+	}
+	item, err := db.GetMediaItem(ctx, result.ItemIDs[0])
+	if err != nil || !item.ScrapePending() {
+		t.Fatalf("expected item to remain pending scrape after failure: %+v, %v", item, err)
+	}
+
+	// Caller cancellation during scraping must still propagate.
+	cancelled, cancel := context.WithCancel(ctx)
+	if err := service.Scrapers.ReplaceProvider(testScraper{
+		id: BangumiID, kind: "movie",
+		search: func(ScrapeQuery) ([]ScrapeCandidate, error) {
+			cancel()
+			return nil, context.Canceled
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Scan(cancelled, source.ID(), "", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on cancelled scan, got %v", err)
+	}
+}
+
+type hybridLookupScraper struct {
+	mergeTestScraper
+	seasons map[int][]ScrapeEpisode
+	lookup  func(kind string, externalIDs map[string]string) string
+}
+
+func (p hybridLookupScraper) GetSeason(_ context.Context, req SeasonRequest) ([]ScrapeEpisode, error) {
+	return p.seasons[req.Season], nil
+}
+
+func (p hybridLookupScraper) LookupExternalID(_ context.Context, kind string, externalIDs map[string]string, _ string) (string, error) {
+	if p.lookup == nil {
+		return "", nil
+	}
+	return p.lookup(kind, externalIDs), nil
+}
+
+func TestHybridScrapeAndRematchEnrichAcrossProvidersAndSeasons(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var registry ScraperRegistry
+	// TVmaze only matches English title (misses Chinese in pass 1, matched in pass 2 via OriginalTitle)
+	// and supplies Season 2 stills + overview + status + countries.
+	tvmaze := hybridLookupScraper{
+		mergeTestScraper: mergeTestScraper{
+			testScraper: testScraper{id: TVmazeID, kind: "series", search: func(q ScrapeQuery) ([]ScrapeCandidate, error) {
+				if q.Title == "Cyberpunk: Edgerunners" {
+					return []ScrapeCandidate{{ExternalID: "tv-1", Title: "Cyberpunk: Edgerunners", Year: 2022}}, nil
+				}
+				return nil, nil
+			}},
+			detail: ScrapeDetail{
+				ScrapeCandidate: ScrapeCandidate{ExternalID: "tv-1", Title: "Cyberpunk: Edgerunners", Year: 2022, PosterURL: "tvmaze-poster"},
+				Status:          "Ended",
+				Countries:       []string{"JP"},
+				ExternalIDs:     map[string]string{TVmazeID: "tv-1", "imdb": "tt12590266"},
+			},
+		},
+		seasons: map[int][]ScrapeEpisode{
+			2: {{Episode: 1, Title: "Last Chance for a Slow Dance", Overview: "TVmaze S2E1 overview", StillURL: "https://img.example/s2e1.jpg", RuntimeSec: 1620}},
+		},
+	}
+	// TMDB resolves directly via IMDb ID discovered from TVmaze (even if search returns nothing)
+	// and supplies BackdropURL.
+	tmdb := hybridLookupScraper{
+		mergeTestScraper: mergeTestScraper{
+			testScraper: testScraper{id: TMDBID, kind: "series", search: func(q ScrapeQuery) ([]ScrapeCandidate, error) {
+				return nil, nil
+			}},
+			detail: ScrapeDetail{
+				ScrapeCandidate: ScrapeCandidate{ExternalID: "tmdb-1", Title: "赛博朋克：边缘行者", OriginalTitle: "Cyberpunk: Edgerunners", Year: 2022},
+				BackdropURL:     "https://img.example/backdrop.jpg",
+				ExternalIDs:     map[string]string{TMDBID: "tmdb-1", "imdb": "tt12590266"},
+			},
+		},
+		lookup: func(kind string, ids map[string]string) string {
+			if kind == "series" && ids["imdb"] == "tt12590266" {
+				return "tmdb-1"
+			}
+			return ""
+		},
+	}
+	// Bangumi matches Chinese title and supplies Chinese overview, Bangumi rating, cast & S2 Chinese title (no still).
+	bangumi := hybridLookupScraper{
+		mergeTestScraper: mergeTestScraper{
+			testScraper: testScraper{id: BangumiID, kind: "series", search: func(q ScrapeQuery) ([]ScrapeCandidate, error) {
+				if q.Title == "赛博朋克：边缘行者" {
+					return []ScrapeCandidate{{ExternalID: "bgm-1", Title: "赛博朋克：边缘行者", OriginalTitle: "Cyberpunk: Edgerunners", Year: 2022}}, nil
+				}
+				return nil, nil
+			}},
+			detail: ScrapeDetail{
+				ScrapeCandidate: ScrapeCandidate{ExternalID: "bgm-1", Title: "赛博朋克：边缘行者", OriginalTitle: "Cyberpunk: Edgerunners", Year: 2022, Overview: "Bangumi简介", PosterURL: "bangumi-poster"},
+				Rating:          8.3,
+				Directors:       []string{"今石洋之"},
+				Cast:            []string{"KENN"},
+				CastMembers:     []CastMember{{Name: "KENN", Character: "大卫", Role: "cast", ProfileURL: "https://img.example/kenn.jpg"}},
+				ExternalIDs:     map[string]string{BangumiID: "bgm-1"},
+			},
+		},
+		seasons: map[int][]ScrapeEpisode{
+			2: {{Episode: 1, Title: "慢舞的最后机会", RuntimeSec: 1620}},
+		},
+	}
+	for _, p := range []ScraperProvider{tmdb, bangumi, tvmaze} {
+		if err := registry.RegisterProvider(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	queue := NewScrapeQueue(db, &registry, ScrapeQueueOptions{Interval: -1})
+
+	// 1. Auto-scrape with Chinese title: Pass 1 matches Bangumi -> Pass 2 enriches TVmaze (via OriginalTitle) and TMDB (via IMDb lookup).
+	item := MediaItem{ID: "edgerunners", Kind: "series", Title: "赛博朋克：边缘行者", scrapePending: true}
+	if err := db.PutMediaItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	ep := Episode{ID: "edgerunners-s2e1", SeriesID: item.ID, SeasonNum: 2, EpisodeNum: 1}
+	if err := db.PutEpisode(ctx, ep); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.Run(ctx, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	gotItem, err := db.GetMediaItem(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := DecodeMediaMetadata(gotItem.MetadataJSON)
+	if gotItem.Title != "赛博朋克：边缘行者" || gotItem.Overview != "Bangumi简介" || gotItem.BackdropKey != "https://img.example/backdrop.jpg" ||
+		meta.Status != "Ended" || !slices.Equal(meta.Countries, []string{"JP"}) || !slices.Equal(meta.Cast, []string{"KENN"}) {
+		t.Fatalf("hybrid auto-scrape did not merge across providers: item=%+v meta=%+v", gotItem, meta)
+	}
+	gotEp, err := db.GetEpisode(ctx, ep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotEp.Title != "慢舞的最后机会" || gotEp.Overview != "TVmaze S2E1 overview" || gotEp.StillKey != "https://img.example/s2e1.jpg" {
+		t.Fatalf("hybrid auto-scrape did not merge S2E1 fields: %+v", gotEp)
+	}
+
+	// 2. Manual Rematch to Bangumi: keeps Bangumi as primary while enriching Backdrop, Status, Countries & S2E1 Still/Overview from TVmaze+TMDB.
+	rematchItem := MediaItem{ID: "edgerunners-rematch", Kind: "series", Title: "Unknown Folder"}
+	if err := db.PutMediaItem(ctx, rematchItem); err != nil {
+		t.Fatal(err)
+	}
+	rematchEp := Episode{ID: "edgerunners-rematch-s2e1", SeriesID: rematchItem.ID, SeasonNum: 2, EpisodeNum: 1}
+	if err := db.PutEpisode(ctx, rematchEp); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.Rematch(ctx, rematchItem.ID, BangumiID, "bgm-1", true); err != nil {
+		t.Fatal(err)
+	}
+	gotRematch, err := db.GetMediaItem(ctx, rematchItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rematchMeta := DecodeMediaMetadata(gotRematch.MetadataJSON)
+	if !gotRematch.ScrapeLocked || gotRematch.PosterKey != "bangumi-poster" || gotRematch.BackdropKey != "https://img.example/backdrop.jpg" ||
+		rematchMeta.Status != "Ended" || len(rematchMeta.CastMembers) != 1 {
+		t.Fatalf("hybrid rematch did not enrich primary match: item=%+v meta=%+v", gotRematch, rematchMeta)
+	}
+	gotRematchEp, err := db.GetEpisode(ctx, rematchEp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotRematchEp.Title != "慢舞的最后机会" || gotRematchEp.Overview != "TVmaze S2E1 overview" || gotRematchEp.StillKey != "https://img.example/s2e1.jpg" {
+		t.Fatalf("hybrid rematch did not merge S2E1 fields: %+v", gotRematchEp)
+	}
+}
+
+type seasonDetailTestScraper struct {
+	mergeTestScraper
+	seasonDetails map[int]ScrapeSeason
+}
+
+func (p seasonDetailTestScraper) GetSeasonDetail(_ context.Context, req SeasonRequest) (ScrapeSeason, error) {
+	return p.seasonDetails[req.Season], nil
+}
+
+func TestScrapeSavesPerSeasonMetadataAndUpgradesCJKTitle(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var registry ScraperRegistry
+	tmdb := seasonDetailTestScraper{
+		mergeTestScraper: mergeTestScraper{
+			testScraper: testScraper{id: TMDBID, kind: "series", search: func(ScrapeQuery) ([]ScrapeCandidate, error) {
+				return []ScrapeCandidate{{ExternalID: "105248", Title: "赛博朋克：边缘行者", OriginalTitle: "Cyberpunk: Edgerunners", Year: 2022}}, nil
+			}},
+			detail: ScrapeDetail{
+				ScrapeCandidate: ScrapeCandidate{ExternalID: "105248", Title: "赛博朋克：边缘行者", OriginalTitle: "Cyberpunk: Edgerunners", Year: 2022, Overview: "Season 1 overview"},
+				Rating:          8.5,
+			},
+		},
+		seasonDetails: map[int]ScrapeSeason{
+			2: {
+				Detail: ScrapeDetail{
+					ScrapeCandidate: ScrapeCandidate{ExternalID: "105248", Title: "第 2 季", Year: 2026},
+					Rating:          7.1,
+				},
+				AirDate:  "2026-10-20",
+				Episodes: []ScrapeEpisode{{Episode: 1, StillURL: "https://img.example/s2e1-still.jpg", RuntimeSec: 1680}},
+			},
+		},
+	}
+	bangumi := seasonDetailTestScraper{
+		mergeTestScraper: mergeTestScraper{
+			testScraper: testScraper{id: BangumiID, kind: "series", search: func(ScrapeQuery) ([]ScrapeCandidate, error) {
+				return []ScrapeCandidate{{ExternalID: "309311", Title: "赛博朋克：边缘行者", OriginalTitle: "Cyberpunk: Edgerunners", Year: 2022}}, nil
+			}},
+			detail: ScrapeDetail{
+				ScrapeCandidate: ScrapeCandidate{ExternalID: "309311", Title: "赛博朋克：边缘行者", OriginalTitle: "Cyberpunk: Edgerunners", Year: 2022, Overview: "S1 BGM overview"},
+				Rating:          8.3,
+				ExternalIDs:     map[string]string{BangumiID: "309311"},
+			},
+		},
+		seasonDetails: map[int]ScrapeSeason{
+			2: {
+				Detail: ScrapeDetail{
+					ScrapeCandidate: ScrapeCandidate{
+						ExternalID:    "513878",
+						Title:         "赛博朋克：边缘行者 2",
+						OriginalTitle: "Cyberpunk: Edgerunners 2",
+						Year:          2026,
+						Overview:      "微克与D的故事",
+						PosterURL:     "https://img.example/s2-bgm.jpg",
+					},
+					Rating:      5.4,
+					Directors:   []string{"五十嵐海"},
+					Cast:        []string{"利根健太朗"},
+					CastMembers: []CastMember{{Name: "利根健太朗", Character: "Weak Kingsley", Role: "cast"}},
+					ExternalIDs: map[string]string{BangumiID: "513878"},
+				},
+				AirDate:  "2026-10-20",
+				Episodes: []ScrapeEpisode{{Episode: 1, Title: "最后一支慢舞", AirDate: "2026-10-20", RuntimeSec: 1680}},
+			},
+		},
+	}
+	if err := registry.RegisterProvider(tmdb); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterProvider(bangumi); err != nil {
+		t.Fatal(err)
+	}
+
+	item := MediaItem{ID: "edge", Kind: "series", Title: "Cyberpunk: Edgerunners", scrapePending: true}
+	if err := db.PutMediaItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-populate an English fallback episode title to verify auto-upgrade to CJK title.
+	ep := Episode{ID: "edge-s2e1", SeriesID: item.ID, SeasonNum: 2, EpisodeNum: 1, Title: "Last Chance for a Slow Dance"}
+	if err := db.PutEpisode(ctx, ep); err != nil {
+		t.Fatal(err)
+	}
+
+	queue := NewScrapeQueue(db, &registry, ScrapeQueueOptions{Interval: -1, Language: "zh-CN"})
+	if err := queue.Run(ctx, item.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	gotItem, err := db.GetMediaItem(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := DecodeMediaMetadata(gotItem.MetadataJSON)
+	s2, ok := meta.Seasons[2]
+	if !ok {
+		t.Fatalf("expected Season 2 metadata to be saved, got meta=%+v", meta)
+	}
+	// Non-generic Bangumi title "赛博朋克：边缘行者 2" wins over generic TMDB "第 2 季".
+	if s2.Title != "赛博朋克：边缘行者 2" || s2.Year != 2026 || s2.Overview != "微克与D的故事" ||
+		s2.PosterURL != "https://img.example/s2-bgm.jpg" || s2.ExternalIDs[BangumiID] != "513878" ||
+		!slices.Equal(s2.Directors, []string{"五十嵐海"}) || len(s2.Ratings) != 2 {
+		t.Fatalf("unexpected Season 2 metadata: %+v", s2)
+	}
+	gotEp, err := db.GetEpisode(ctx, ep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotEp.Title != "最后一支慢舞" || gotEp.StillKey != "https://img.example/s2e1-still.jpg" {
+		t.Fatalf("expected localized CJK episode title + TMDB still, got %+v", gotEp)
+	}
+}

@@ -32,9 +32,12 @@ type playbackWrite struct {
 }
 
 type playbackMemory struct {
-	mu         sync.Mutex
-	last       map[string]any // non-nil only between playback initialization and shutdown
-	transition bool
+	mu              sync.Mutex
+	last            map[string]any // non-nil only between playback initialization and shutdown
+	transition      bool
+	tempSpeedActive bool
+	tempSavedSpeed  float64
+	tempWasPaused   bool
 }
 
 func maxPlaybackVolume(cfg *config.Store) float64 {
@@ -141,6 +144,12 @@ func (c *Core) observePlaybackProperty(name string, value any) any {
 	m := &c.memory
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if name == "speed" && m.tempSpeedActive {
+		if live := c.readPlaybackProperty(name); live != nil {
+			return live
+		}
+		return value
+	}
 	// A queued notification can refer to a value older than the one just
 	// written by a slider. Read the live property before scheduling a save.
 	if !m.transition {
@@ -151,6 +160,9 @@ func (c *Core) observePlaybackProperty(name string, value any) any {
 
 // capturePlaybackProperty requires the core's playback memory lock.
 func (c *Core) capturePlaybackProperty(name string) {
+	if name == "speed" && c.memory.tempSpeedActive {
+		return
+	}
 	cfg, last := c.deps.Config, c.memory.last
 	if cfg == nil || last == nil {
 		return
@@ -266,6 +278,9 @@ func (c *Core) restorePlaybackMemory() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for name, value := range m.last {
+		if name == "speed" && m.tempSpeedActive {
+			continue
+		}
 		if c.readPlaybackProperty(name) == value {
 			continue
 		}

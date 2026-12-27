@@ -34,6 +34,10 @@ type Entry struct {
 	Size                 int64
 	ModTime              time.Time
 	ETag, MediaKind      string
+	Live                 bool   `json:"live,omitempty"`
+	Scrape               *bool  `json:"scrape,omitempty"`
+	ArtworkURL           string `json:"artworkUrl,omitempty"`
+	Subtitle             string `json:"subtitle,omitempty"`
 	Meta                 map[string]string
 }
 

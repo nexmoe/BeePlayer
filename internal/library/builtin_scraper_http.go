@@ -19,7 +19,7 @@ import (
 
 const builtinScraperUserAgent = "BeePlayer/0.2 (+https://beeplayer.org)"
 
-var builtinScraperTransport = netutil.DirectTransport()
+var builtinScraperTransport = netutil.NewTransport()
 
 var errEmptyMetadataResponse = errors.New("empty metadata API response")
 

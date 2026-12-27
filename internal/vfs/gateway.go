@@ -30,8 +30,8 @@ type Gateway struct {
 
 type gatewayStream struct {
 	blockSource
-	filename string
-	cancel   context.CancelFunc
+	filename, contentType string
+	cancel                context.CancelFunc
 }
 
 type StreamSession struct {
@@ -116,6 +116,10 @@ func (g *Gateway) register(p Provider, name string, info Entry) (*StreamSession,
 	if filename == "" || filename == "." || filename == ".." {
 		filename = "media"
 	}
+	typ := mime.TypeByExtension(path.Ext(filename))
+	if typ == "" {
+		typ = "application/octet-stream"
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closed {
@@ -131,7 +135,10 @@ func (g *Gateway) register(p Provider, name string, info Entry) (*StreamSession,
 			continue
 		}
 		lifetime, cancel := context.WithCancel(context.Background())
-		g.streams[token] = &gatewayStream{blockSource{lifetime, token, p, info, name, blockSize(p.Kind()), g.cache}, filename, cancel}
+		g.streams[token] = &gatewayStream{
+			blockSource: blockSource{ctx: lifetime, token: token, provider: p, entry: info, path: name, blockSize: blockSize(p.Kind()), cache: g.cache},
+			filename:    filename, contentType: typ, cancel: cancel,
+		}
 		u := *g.base
 		u.Path = "/stream/" + token + "/" + filename
 		return &StreamSession{u.String(), g, token}, nil
@@ -166,18 +173,30 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
-	typ := mime.TypeByExtension(path.Ext(filename))
-	if typ == "" {
-		typ = "application/octet-stream"
-	}
-	h.Set("Content-Type", typ)
+	h.Set("Content-Type", s.contentType)
 	if s.entry.Size < 0 {
 		g.serveUnknown(w, r, s)
 		return
 	}
 	h.Set("Accept-Ranges", "bytes")
 	reader := io.NewSectionReader(blockReader{r.Context(), &s.blockSource}, 0, s.entry.Size)
+	// Preserve net/http's optimized ReaderFrom when available. Middleware
+	// without it would otherwise allocate a fresh buffer per range.
+	if _, ok := w.(io.ReaderFrom); !ok {
+		w = bufferedResponse{w}
+	}
 	http.ServeContent(w, r, filename, s.entry.ModTime, reader)
+}
+
+var gatewayBuffers = sync.Pool{New: func() any { return new([256 << 10]byte) }}
+
+type bufferedResponse struct{ http.ResponseWriter }
+
+func (w bufferedResponse) ReadFrom(src io.Reader) (int64, error) {
+	buf := gatewayBuffers.Get().(*[256 << 10]byte)
+	defer gatewayBuffers.Put(buf)
+	// Hide ReaderFrom so io.CopyBuffer uses the supplied streaming buffer.
+	return io.CopyBuffer(struct{ io.Writer }{w.ResponseWriter}, src, buf[:])
 }
 
 func (g *Gateway) serveUnknown(w http.ResponseWriter, r *http.Request, s *gatewayStream) {
@@ -198,7 +217,7 @@ func (g *Gateway) serveUnknown(w http.ResponseWriter, r *http.Request, s *gatewa
 		return
 	}
 	defer stream.Close()
-	_, err = io.Copy(w, stream)
+	_, err = (bufferedResponse{w}).ReadFrom(stream)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		panic(http.ErrAbortHandler)
 	}

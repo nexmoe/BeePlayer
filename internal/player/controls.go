@@ -10,6 +10,17 @@ import (
 
 func (c *Core) Play() error { return c.Resume() }
 func (c *Core) Resume() error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	if eof, err := c.MPV.GetFlag("eof-reached"); err == nil && eof {
+		if c.shouldAutoPlayNext() {
+			c.markCurrentHistoryWatched()
+			c.flushCurrentPlaylistProgress(true)
+			return c.MPV.PlaylistNext()
+		}
+		_ = c.MPV.SeekAbsolute(0)
+	}
 	return c.setPaused(false, model.StatePaused, model.OSDResume)
 }
 func (c *Core) Pause() error {
@@ -30,6 +41,11 @@ func (c *Core) setPaused(paused bool, from model.PlayerState, badge model.OSDTyp
 	if err := c.MPV.SetFlag("pause", paused); err != nil {
 		return err
 	}
+	c.memory.mu.Lock()
+	if c.memory.tempSpeedActive {
+		c.memory.tempWasPaused = false
+	}
+	c.memory.mu.Unlock()
 	if showOSD {
 		c.osd(badge, "")
 	}
@@ -89,10 +105,107 @@ func (c *Core) SetSpeed(v float64) error {
 		return err
 	}
 	v = math.Max(.01, math.Min(100, v))
-	if err := c.changePlaybackProperty("speed", func() error { return c.MPV.SetDouble("speed", v) }); err != nil {
+	if err := c.changePlaybackProperty("speed", func() error {
+		c.memory.tempSpeedActive = false
+		c.memory.tempWasPaused = false
+		return c.MPV.SetDouble("speed", v)
+	}); err != nil {
 		return err
 	}
 	c.osd(model.OSDSpeed, number(v))
+	return nil
+}
+
+// IsTemporarySpeedActive reports whether a transient hold-speed override is currently active.
+func (c *Core) IsTemporarySpeedActive() bool {
+	c.memory.mu.Lock()
+	defer c.memory.mu.Unlock()
+	return c.memory.tempSpeedActive
+}
+
+// BeginTemporarySpeed applies a transient playback speed (such as while holding
+// Left/Right arrow keys) without overwriting remembered speed preferences.
+// If playback is currently paused on loaded media, it temporarily resumes until
+// EndTemporarySpeed restores the original speed and pause state.
+func (c *Core) BeginTemporarySpeed(v float64) error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	v = math.Max(.01, math.Min(100, v))
+	m := &c.memory
+	m.mu.Lock()
+	justActivated := !m.tempSpeedActive
+	if justActivated {
+		snap := c.Info.Snapshot()
+		saved := snap.Speed
+		if current, err := c.MPV.GetDouble("speed"); err == nil && current > 0 && !math.IsNaN(current) && !math.IsInf(current, 0) {
+			saved = current
+		}
+		if saved <= 0 || math.IsNaN(saved) || math.IsInf(saved, 0) {
+			saved = 1
+		}
+		paused := snap.State == model.StatePaused
+		if livePaused, err := c.MPV.GetFlag("pause"); err == nil {
+			paused = livePaused
+		}
+		m.tempSavedSpeed = saved
+		m.tempWasPaused = paused && snap.State == model.StatePaused
+		m.tempSpeedActive = true
+	}
+	needResume := justActivated && m.tempWasPaused
+	if err := c.MPV.SetDouble("speed", v); err != nil {
+		if justActivated {
+			m.tempSpeedActive = false
+			m.tempWasPaused = false
+		}
+		m.mu.Unlock()
+		return err
+	}
+	if needResume {
+		_ = c.MPV.SetFlag("pause", false)
+	}
+	m.mu.Unlock()
+
+	c.Info.Update(func(s *Snapshot) {
+		s.Speed = v
+	})
+	c.Info.EmitOSD(model.OSDMessage{
+		Type:     model.OSDSpeed,
+		Text:     number(v),
+		Duration: model.OSDDurationPersistent,
+	})
+	return nil
+}
+
+// EndTemporarySpeed restores the playback speed (and pause state, if playback
+// was temporarily resumed) captured by BeginTemporarySpeed.
+func (c *Core) EndTemporarySpeed() error {
+	m := &c.memory
+	m.mu.Lock()
+	if !m.tempSpeedActive {
+		m.mu.Unlock()
+		return nil
+	}
+	saved := m.tempSavedSpeed
+	wasPaused := m.tempWasPaused
+	m.tempSpeedActive = false
+	m.tempWasPaused = false
+	if c.MPV == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	err := c.MPV.SetDouble("speed", saved)
+	if wasPaused {
+		_ = c.MPV.SetFlag("pause", true)
+	}
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	c.Info.Update(func(s *Snapshot) {
+		s.Speed = saved
+	})
+	c.osd(model.OSDSpeed, number(saved))
 	return nil
 }
 func (c *Core) SpeedUp(slightly bool) error   { return c.adjustSpeed(1, slightly) }

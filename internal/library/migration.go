@@ -16,7 +16,31 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
-const historyMigration = "history.json-v1"
+const (
+	historyMigration        = "history.json-v1"
+	seasonMetadataMigration = "series-season-metadata-v1"
+)
+
+func (d *DB) migrateSeriesSeasonMetadata(ctx context.Context) error {
+	const query = "SELECT 1 FROM data_migrations WHERE name=?"
+	rows, err := d.db.Query(ctx, query, seasonMetadataMigration)
+	if err != nil || len(rows.Values) != 0 {
+		return err
+	}
+	return d.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
+		rows, err := tx.Query(query, seasonMetadataMigration)
+		if err != nil || len(rows.Values) != 0 {
+			return err
+		}
+		if _, err := tx.Execute(`UPDATE media_items SET scrape_pending=1
+			WHERE kind='series' AND scrape_locked=0 AND scrape_pending=0
+			AND metadata_json NOT LIKE '%"seasons"%'`); err != nil {
+			return err
+		}
+		_, err = tx.Execute("INSERT INTO data_migrations VALUES (?)", seasonMetadataMigration)
+		return err
+	})
+}
 
 // LegacyMediaKey preserves local locations. Network locations use a stable
 // digest so old URLs containing passwords or signed queries stay out of SQLite.

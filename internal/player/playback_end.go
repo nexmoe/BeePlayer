@@ -90,7 +90,11 @@ func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool) {
 			name := mediaFilename(c.Info.Snapshot().CurrentURL)
 			if pos, err := c.MPV.GetInt("playlist-pos"); err == nil && pos >= 0 {
 				if path, err := c.MPV.GetString(fmt.Sprintf("playlist/%d/filename", pos)); err == nil {
-					name = mediaFilename(path)
+					if title := c.trackedTitle(path); title != "" {
+						name = title
+					} else {
+						name = mediaFilename(path)
+					}
 				}
 			}
 			message := "Playback failed"
@@ -119,6 +123,51 @@ func (c *Core) handlePlaybackEnd(e mpv.Event, offline bool) {
 			c.requestPlaybackClose()
 		}
 	}
+}
+
+func (c *Core) hasNextPlaylistItem() bool {
+	if c.MPV != nil {
+		pos, posErr := c.MPV.GetInt("playlist-pos")
+		count, countErr := c.MPV.GetInt("playlist-count")
+		loop, _ := c.MPV.GetString("loop-playlist")
+		if posErr == nil && countErr == nil && count > 0 {
+			if pos >= 0 && pos+1 < count {
+				return true
+			}
+			return count > 1 && loop != "" && loop != "no" && loop != "0" && loop != "1"
+		}
+	}
+	snap := c.Info.Snapshot()
+	return snapshotHasNextPlaylistItem(&snap)
+}
+
+func snapshotHasNextPlaylistItem(s *Snapshot) bool {
+	if s == nil || len(s.Playlist) <= 1 {
+		return false
+	}
+	idx := s.CurrentPlaylistIndex
+	if idx < 0 || idx >= len(s.Playlist) {
+		for i, it := range s.Playlist {
+			if it.IsCurrent || it.IsPlaying {
+				idx = i
+				break
+			}
+		}
+	}
+	return (idx >= 0 && idx+1 < len(s.Playlist)) || s.PlaylistLoop
+}
+
+func (c *Core) shouldAutoPlayNext() bool {
+	return c.deps.Config != nil && c.deps.Config.Bool(config.KeyPlaylistAutoPlayNext) && c.hasNextPlaylistItem()
+}
+
+func (c *Core) handlePausedAtEOF() {
+	if c.MPV == nil || !c.shouldAutoPlayNext() {
+		return
+	}
+	c.markCurrentHistoryWatched()
+	c.flushCurrentPlaylistProgress(true)
+	_ = c.MPV.PlaylistNext()
 }
 
 func (c *Core) requestPlaybackClose() {

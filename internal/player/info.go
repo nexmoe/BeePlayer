@@ -67,6 +67,8 @@ type Snapshot struct {
 	EstimatedFPS, AVSync                                    float64
 	DroppedFrames                                           int64
 	DemuxCacheDuration                                      float64
+	CacheSpeed                                              int64
+	CacheBufferingState                                     int
 	FileFormat                                              string
 	FileSize, VideoBitrate, AudioBitrate                    int64
 	SampleRate                                              int
@@ -398,4 +400,12 @@ func (p *PlaybackInfo) ThumbnailAt(sec float64) *model.Thumbnail {
 	thumb := p.thumbnails[best]
 	thumb.RGBA = slices.Clone(thumb.RGBA)
 	return &thumb
+}
+
+// A new stream must not inherit telemetry from the preceding playlist item.
+func (s *Snapshot) resetNetworkStats() {
+	s.CacheUsed, s.CacheSpeed, s.CacheBufferingState = 0, 0, 0
+	s.CacheDuration, s.DemuxCacheDuration = 0, 0
+	s.PausedForCache, s.Buffering = false, false
+	s.AudioBitrate, s.VideoBitrate, s.FileFormat = 0, 0, ""
 }

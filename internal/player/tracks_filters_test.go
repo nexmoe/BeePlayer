@@ -27,6 +27,9 @@ func TestInferSubtitleLangAndTitle(t *testing.T) {
 		{"Film.zh-CN.srt", "zh-CN.srt", "zh-CN"},
 		{"Film.ai-zh.srt", "ai-zh.srt", "zh"},
 		{"Film.ai-en.srt", "ai-en.srt", "en"},
+		{"Film.asr-zh.vtt", "asr-zh.vtt", "zh"},
+		{"Film.asr-zh-Hant.vtt", "asr-zh-Hant.vtt", "zh-Hant"},
+		{"Film.asr.vtt", "asr.vtt", ""},
 		{"Film.en.vtt", "en.vtt", "en"},
 		{"Film.ja.srt", "ja.srt", "ja"},
 		{"Film.ko.srt", "ko.srt", "ko"},
@@ -37,5 +40,8 @@ func TestInferSubtitleLangAndTitle(t *testing.T) {
 		if title, lang := inferSubtitleLangAndTitle("Film.mkv", tc.sub); title != tc.title || lang != tc.lang {
 			t.Errorf("%s: title=%q lang=%q, want %q and %q", tc.sub, title, lang, tc.title, tc.lang)
 		}
+	}
+	if title, lang := inferSubtitleLangAndTitle("Clip via VidBee.f100027.mp4", "Clip via VidBee.ai-zh.srt"); title != "ai-zh.srt" || lang != "zh" {
+		t.Errorf("format suffix video: title=%q lang=%q, want %q and %q", title, lang, "ai-zh.srt", "zh")
 	}
 }

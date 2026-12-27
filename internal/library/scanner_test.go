@@ -177,6 +177,9 @@ func TestParseMediaFilenames(t *testing.T) {
 		{"剧集/劇名/第兩季/第十二話.mp4", ParsedFilename{Title: "劇名", Season: 2, Episode: 12, IsEpisode: true}},
 		{"TV/Show/S00/03 - Extras.mkv", ParsedFilename{Title: "Show", Season: 0, Episode: 3, IsEpisode: true}},
 		{"Movie.2024.2160p.WEB-DL.mkv", ParsedFilename{Title: "Movie", Year: 2024}},
+		{"Cyberpunk.Edgerunners.S02.1080p.NF.WEB-DL.DUAL.DDP5.1.H.264-FLUX/Cyberpunk.Edgerunners.S02E01.Last.Chance.for.a.Slow.Dance.1080p.NF.WEB-DL.DUAL.DDP5.1.H.264-FLUX.mkv", ParsedFilename{Title: "Cyberpunk Edgerunners", Season: 2, Episode: 1, IsEpisode: true}},
+		{"Severance.Season.2.2160p.WEB-DL/03.mkv", ParsedFilename{Title: "Severance", Season: 2, Episode: 3, IsEpisode: true}},
+		{"进击的巨人.第2季.1080p/01.mkv", ParsedFilename{Title: "进击的巨人", Season: 2, Episode: 1, IsEpisode: true}},
 	} {
 		if got := ParseFilename(test.path); got != test.want {
 			t.Errorf("%s: %+v, want %+v", test.path, got, test.want)

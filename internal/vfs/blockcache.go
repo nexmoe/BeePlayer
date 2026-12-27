@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-const defaultCacheBytes = 32 << 20
+const (
+	defaultCacheBytes = 32 << 20
+	maxPrefetch       = 4
+)
 
 type blockKey struct {
 	stream string
@@ -33,6 +36,7 @@ type blockCache struct {
 	limit, used int
 	lru         list.List
 	blocks      map[blockKey]*list.Element
+	streamKeys  map[string]map[int64]struct{}
 	loads       map[blockKey]*blockLoad
 	prefetch    chan struct{}
 }
@@ -41,7 +45,11 @@ func newBlockCache(limit int) *blockCache {
 	if limit <= 0 {
 		limit = defaultCacheBytes
 	}
-	return &blockCache{limit: limit, blocks: make(map[blockKey]*list.Element), loads: make(map[blockKey]*blockLoad), prefetch: make(chan struct{}, 2)}
+	return &blockCache{
+		limit: limit, blocks: make(map[blockKey]*list.Element),
+		streamKeys: make(map[string]map[int64]struct{}),
+		loads:      make(map[blockKey]*blockLoad), prefetch: make(chan struct{}, maxPrefetch),
+	}
 }
 
 func blockSize(kind SourceKind) int64 {
@@ -60,6 +68,10 @@ func blockSize(kind SourceKind) int64 {
 func (c *blockCache) start(ctx context.Context, key blockKey, load func() ([]byte, error), ahead bool) (*blockLoad, []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.startLocked(ctx, key, load, ahead)
+}
+
+func (c *blockCache) startLocked(ctx context.Context, key blockKey, load func() ([]byte, error), ahead bool) (*blockLoad, []byte) {
 	if ctx.Err() != nil {
 		return nil, nil
 	}
@@ -80,16 +92,22 @@ func (c *blockCache) start(ctx context.Context, key blockKey, load func() ([]byt
 	pending := &blockLoad{done: make(chan struct{})}
 	c.loads[key] = pending
 	go func() {
-		if ahead {
-			defer func() { <-c.prefetch }()
-		}
 		data, err := load()
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		if ahead {
+			<-c.prefetch
+		}
 		delete(c.loads, key)
 		pending.data, pending.err = data, err
 		if err == nil && len(data) <= c.limit && ctx.Err() == nil {
 			c.blocks[key] = c.lru.PushFront(cachedBlock{key, data})
+			keys := c.streamKeys[key.stream]
+			if keys == nil {
+				keys = make(map[int64]struct{})
+				c.streamKeys[key.stream] = keys
+			}
+			keys[key.number] = struct{}{}
 			c.used += len(data)
 			for c.used > c.limit {
 				c.remove(c.lru.Back())
@@ -124,6 +142,11 @@ func (c *blockCache) get(wait, life context.Context, key blockKey, load func() (
 func (c *blockCache) remove(el *list.Element) {
 	block := el.Value.(cachedBlock)
 	delete(c.blocks, block.key)
+	keys := c.streamKeys[block.key.stream]
+	delete(keys, block.key.number)
+	if len(keys) == 0 {
+		delete(c.streamKeys, block.key.stream)
+	}
 	c.used -= len(block.bytes)
 	c.lru.Remove(el)
 }
@@ -131,10 +154,8 @@ func (c *blockCache) remove(el *list.Element) {
 func (c *blockCache) forget(stream string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for key, el := range c.blocks {
-		if key.stream == stream {
-			c.remove(el)
-		}
+	for number := range c.streamKeys[stream] {
+		c.remove(c.blocks[blockKey{stream, number}])
 	}
 }
 
@@ -146,6 +167,8 @@ type blockSource struct {
 	path      string
 	blockSize int64
 	cache     *blockCache
+	// Shared by all HTTP ranges of this stream, protected by cache.mu.
+	lastNumber, window int64
 }
 
 func (s *blockSource) load(number int64) ([]byte, error) {
@@ -198,6 +221,52 @@ type blockReader struct {
 	source *blockSource
 }
 
+func (r blockReader) block(number int64) ([]byte, error) {
+	s := r.source
+	c := s.cache
+	key := blockKey{s.token, number}
+	if err := r.wait.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if err := s.ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	var data []byte
+	if el := c.blocks[key]; el != nil {
+		// Avoid allocating a load closure for every small read into a hot block.
+		c.lru.MoveToFront(el)
+		data = el.Value.(cachedBlock).bytes
+	} else {
+		c.mu.Unlock()
+		var err error
+		data, err = c.get(r.wait, s.ctx, key, func() ([]byte, error) { return s.load(number) })
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+	}
+	if s.window == 0 || number != s.lastNumber {
+		if s.window > 0 && number == s.lastNumber+1 {
+			s.window = min(s.window+1, maxPrefetch)
+		} else {
+			s.window = 1
+		}
+		s.lastNumber = number
+		// Reserve room for the current block, even in a small user cache.
+		last := min((s.entry.Size-1)/s.blockSize, number+min(s.window, int64(c.limit)/s.blockSize-1))
+		for next := number + 1; next <= last; next++ {
+			k := blockKey{s.token, next}
+			if c.blocks[k] == nil && c.loads[k] == nil {
+				c.startLocked(s.ctx, k, func() ([]byte, error) { return s.load(next) }, true)
+			}
+		}
+	}
+	c.mu.Unlock()
+	return data, nil
+}
+
 func (r blockReader) ReadAt(p []byte, offset int64) (int, error) {
 	if offset < 0 {
 		return 0, errors.New("negative block offset")
@@ -206,7 +275,7 @@ func (r blockReader) ReadAt(p []byte, offset int64) (int, error) {
 	written := 0
 	for len(p) > 0 && offset < s.entry.Size {
 		number := offset / s.blockSize
-		data, err := s.cache.get(r.wait, s.ctx, blockKey{s.token, number}, func() ([]byte, error) { return s.load(number) })
+		data, err := r.block(number)
 		if err != nil {
 			return written, err
 		}
@@ -217,10 +286,6 @@ func (r blockReader) ReadAt(p []byte, offset int64) (int, error) {
 		written += n
 		offset += int64(n)
 		p = p[n:]
-		next := number + 1
-		if next <= (s.entry.Size-1)/s.blockSize {
-			s.cache.start(s.ctx, blockKey{s.token, next}, func() ([]byte, error) { return s.load(next) }, true)
-		}
 	}
 	if len(p) > 0 {
 		return written, io.EOF

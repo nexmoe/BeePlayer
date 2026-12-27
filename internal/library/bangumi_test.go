@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/netutil"
 )
 
 func assertBuiltinScraperRequest(t *testing.T, r *http.Request, method string) {
@@ -43,13 +47,47 @@ func TestBangumiSearchDetailAndEpisodePagination(t *testing.T) {
 			assertBuiltinScraperRequest(t, r, http.MethodGet)
 			io.WriteString(w, `{"id":71,"name":"パプリカ","name_cn":"红辣椒","date":"2006-11-25","summary":"A dream",
 				"images":{"common":"https://img.example/common.jpg"},"rating":{"score":8.2}}`)
+		case "/mirror/v0/subjects/71/characters":
+			assertBuiltinScraperRequest(t, r, http.MethodGet)
+			io.WriteString(w, `[
+				{"id":2,"name":"粉川利美","relation":"配角","actors":[{"id":20,"name":"大塚明夫","images":{"medium":"https://img.example/otsuka.jpg"}}]},
+				{"id":1,"name":"千叶敦子","relation":"主角","actors":[
+					{"id":10,"name":"林原めぐみ","images":{"medium":"https://img.example/hayashibara.jpg"}},
+					{"id":11,"name":"Cindy Robinson","images":{"medium":"https://img.example/cindy.jpg"}}
+				]},
+				{"id":3,"name":"无声优角色","relation":"客串","actors":[]}
+			]`)
+		case "/mirror/v0/subjects/71/persons":
+			assertBuiltinScraperRequest(t, r, http.MethodGet)
+			io.WriteString(w, `[
+				{"id":100,"name":"今敏","relation":"导演","images":{"medium":"https://img.example/kon.jpg"}},
+				{"id":101,"name":"平沢進","relation":"音乐","images":{"medium":"https://img.example/hirasawa.jpg"}}
+			]`)
+		case "/mirror/v0/subjects/71/subjects":
+			assertBuiltinScraperRequest(t, r, http.MethodGet)
+			io.WriteString(w, `[
+				{"id":70,"type":2,"relation":"前传"},
+				{"id":72,"type":2,"relation":"续集"}
+			]`)
+		case "/mirror/v0/subjects/72/subjects":
+			assertBuiltinScraperRequest(t, r, http.MethodGet)
+			io.WriteString(w, `[]`)
 		case "/mirror/v0/episodes":
 			assertBuiltinScraperRequest(t, r, http.MethodGet)
 			query := r.URL.Query()
-			if query.Get("subject_id") != "71" || query.Get("type") != "0" || query.Get("limit") != "100" {
+			if query.Get("type") != "0" || query.Get("limit") != "100" {
 				t.Errorf("episode query: %v", query)
 			}
 			pageStarts.Add(1)
+			if query.Get("subject_id") == "72" {
+				io.WriteString(w, `{"total":1,"data":[{"ep":1,"name":"S2 Ep1","name_cn":"第二季第一集","desc":"Sequel plot","airdate":"2007-01-01","duration":"24m"}]}`)
+				return
+			}
+			if query.Get("subject_id") != "71" {
+				t.Errorf("unexpected subject_id: %v", query)
+				http.NotFound(w, r)
+				return
+			}
 			switch query.Get("offset") {
 			case "":
 				io.WriteString(w, `{"total":4,"data":[
@@ -83,7 +121,15 @@ func TestBangumiSearchDetailAndEpisodePagination(t *testing.T) {
 	req := DetailRequest{Kind: "series", ExternalID: "71", Language: "ja"}
 	detail, err := provider.GetDetail(ctx, req)
 	want.Title, want.PosterURL = "パプリカ", "https://img.example/common.jpg"
-	if err != nil || detail.ScrapeCandidate != want || detail.Rating != 8.2 || !maps.Equal(detail.ExternalIDs, map[string]string{BangumiID: "71"}) {
+	wantCast := []string{"林原めぐみ", "大塚明夫"}
+	wantDirectors := []string{"今敏"}
+	wantCastMembers := []CastMember{
+		{Name: "林原めぐみ", Character: "千叶敦子", Role: "cast", ProfileURL: "https://img.example/hayashibara.jpg"},
+		{Name: "大塚明夫", Character: "粉川利美", Role: "cast", ProfileURL: "https://img.example/otsuka.jpg"},
+		{Name: "今敏", Role: "director", ProfileURL: "https://img.example/kon.jpg"},
+	}
+	if err != nil || detail.ScrapeCandidate != want || detail.Rating != 8.2 || !maps.Equal(detail.ExternalIDs, map[string]string{BangumiID: "71"}) ||
+		!slices.Equal(detail.Cast, wantCast) || !slices.Equal(detail.Directors, wantDirectors) || !slices.Equal(detail.CastMembers, wantCastMembers) {
 		t.Fatalf("detail returned %+v, %v", detail, err)
 	}
 
@@ -99,8 +145,15 @@ func TestBangumiSearchDetailAndEpisodePagination(t *testing.T) {
 		t.Fatalf("episodes returned %+v, %v", episodes, err)
 	}
 	episodes, err = provider.GetSeason(ctx, SeasonRequest{req, 2})
-	if err != nil || episodes != nil || pageStarts.Load() != 2 {
-		t.Fatalf("later season returned %+v, %v after %d requests", episodes, err, pageStarts.Load())
+	wantS2 := []ScrapeEpisode{
+		{Episode: 1, Title: "第二季第一集", Overview: "Sequel plot", AirDate: "2007-01-01", RuntimeSec: 1440},
+	}
+	if err != nil || !slices.Equal(episodes, wantS2) || pageStarts.Load() != 3 {
+		t.Fatalf("season 2 returned %+v, %v after %d requests", episodes, err, pageStarts.Load())
+	}
+	episodes, err = provider.GetSeason(ctx, SeasonRequest{req, 3})
+	if err != nil || episodes != nil || pageStarts.Load() != 3 {
+		t.Fatalf("missing season 3 returned %+v, %v after %d requests", episodes, err, pageStarts.Load())
 	}
 }
 
@@ -211,5 +264,105 @@ func TestBuiltinScraperRejectsCredentialsAndCrossOriginRedirects(t *testing.T) {
 	_, err = provider.Search(t.Context(), ScrapeQuery{Title: "private title"})
 	if err == nil || strings.Contains(err.Error(), "private") || redirected.Load() != 0 {
 		t.Fatalf("redirect error: %v, destination reached %d times", err, redirected.Load())
+	}
+}
+
+func TestBuiltinScraperHonorsProxyPreference(t *testing.T) {
+	var proxied atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		if r.Host != "bangumi.test" || r.URL.Path != "/v0/search/subjects" {
+			t.Errorf("unexpected proxied request: host=%q url=%s", r.Host, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, `{"data":[{"id":841,"name":"パプリカ","name_cn":"红辣椒","date":"2006-11-25"}]}`)
+	}))
+	defer proxy.Close()
+	t.Cleanup(netutil.BindProxyPreference(func() string { return proxy.URL }))
+
+	provider, err := NewBangumi(BangumiOptions{BaseURL: "http://bangumi.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	candidates, err := provider.Search(ctx, ScrapeQuery{Kind: "movie", Title: "红辣椒", Language: "zh-CN"})
+	if err != nil {
+		t.Fatalf("expected proxied Bangumi search to succeed, got %v (proxy hits=%d)", err, proxied.Load())
+	}
+	if proxied.Load() != 1 || len(candidates) != 1 || candidates[0].ExternalID != "841" || candidates[0].Title != "红辣椒" {
+		t.Fatalf("unexpected proxied candidates: %+v (proxy hits=%d)", candidates, proxied.Load())
+	}
+}
+
+func TestBangumiSeasonDetailResolvesSameUniverseSequelAndDirectSeason(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v0/subjects/309311":
+			io.WriteString(w, `{"id":309311,"name":"Cyberpunk: Edgerunners","name_cn":"赛博朋克：边缘行者","date":"2022-09-13","summary":"David story","images":{"large":"https://lain.bgm.tv/pic/cover/l/39/83/309311_dJU58.jpg"},"rating":{"score":8.3},"meta_tags":["科幻","日本"]}`)
+		case "/v0/subjects/309311/characters":
+			io.WriteString(w, `[{"id":1,"name":"David","relation":"主角","actors":[{"id":10,"name":"KENN"}]}]`)
+		case "/v0/subjects/309311/persons":
+			io.WriteString(w, `[{"id":100,"name":"今石洋之","relation":"导演"}]`)
+		case "/v0/subjects/309311/subjects":
+			io.WriteString(w, `[
+				{"id":65759,"type":4,"relation":"游戏","name":"Cyberpunk 2077","name_cn":"赛博朋克 2077"},
+				{"id":513878,"type":2,"relation":"相同世界观","name":"Cyberpunk: Edgerunners 2","name_cn":"赛博朋克：边缘行者 2"}
+			]`)
+		case "/v0/subjects/513878":
+			io.WriteString(w, `{"id":513878,"name":"Cyberpunk: Edgerunners 2","name_cn":"赛博朋克：边缘行者 2","date":"2026-10-20","summary":"Weak and D story","images":{"large":"https://lain.bgm.tv/pic/cover/l/db/94/513878_5f77g.jpg"},"rating":{"score":5.4},"meta_tags":["科幻","战斗"]}`)
+		case "/v0/subjects/513878/characters":
+			io.WriteString(w, `[
+				{"id":2,"name":"Weak Kingsley","relation":"主角","actors":[{"id":20,"name":"利根健太朗"}]},
+				{"id":3,"name":"D","relation":"主角","actors":[{"id":21,"name":"内山昂輝"}]}
+			]`)
+		case "/v0/subjects/513878/persons":
+			io.WriteString(w, `[{"id":200,"name":"五十嵐海","relation":"导演"}]`)
+		case "/v0/subjects/513878/subjects":
+			io.WriteString(w, `[{"id":309311,"type":2,"relation":"相同世界观","name":"Cyberpunk: Edgerunners","name_cn":"赛博朋克：边缘行者"}]`)
+		case "/v0/episodes":
+			switch r.URL.Query().Get("subject_id") {
+			case "513878":
+				io.WriteString(w, `{"total":1,"data":[{"ep":1,"name":"Last chance for a slow dance","name_cn":"最后一支慢舞","airdate":"2026-10-20","duration":"28m"}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			t.Errorf("unexpected Bangumi request: %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	provider, err := NewBangumi(BangumiOptions{BaseURL: server.URL, Client: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	if _, err := provider.GetDetail(ctx, DetailRequest{Kind: "series", ExternalID: "309311", Language: "zh-CN"}); err != nil {
+		t.Fatal(err)
+	}
+	season2, err := provider.GetSeasonDetail(ctx, SeasonRequest{DetailRequest: DetailRequest{Kind: "series", ExternalID: "309311", Language: "zh-CN"}, Season: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if season2.Detail.Title != "赛博朋克：边缘行者 2" || season2.Detail.Year != 2026 || season2.Detail.Rating != 5.4 ||
+		season2.Detail.Overview != "Weak and D story" || season2.Detail.ExternalIDs[BangumiID] != "513878" ||
+		!slices.Equal(season2.Detail.Directors, []string{"五十嵐海"}) ||
+		!slices.Equal(season2.Detail.Cast, []string{"利根健太朗", "内山昂輝"}) {
+		t.Fatalf("unexpected Season 2 detail: %+v", season2.Detail)
+	}
+	if len(season2.Episodes) != 1 || season2.Episodes[0].Title != "最后一支慢舞" {
+		t.Fatalf("unexpected Season 2 episodes: %+v", season2.Episodes)
+	}
+
+	directS2, err := provider.GetSeasonDetail(ctx, SeasonRequest{DetailRequest: DetailRequest{Kind: "series", ExternalID: "513878", Language: "zh-CN"}, Season: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directS2.Detail.Title != "赛博朋克：边缘行者 2" || len(directS2.Episodes) != 1 || directS2.Episodes[0].Title != "最后一支慢舞" {
+		t.Fatalf("unexpected direct Season 2 result: %+v", directS2)
 	}
 }

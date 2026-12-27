@@ -3,6 +3,7 @@ package library
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -46,10 +48,24 @@ func Open(ctx context.Context, filename string, options ...Options) (*DB, error)
 	if _, err = database.Execute(ctx, `PRAGMA foreign_keys=ON`); err != nil {
 		return nil, err
 	}
+	for _, pragma := range []string{
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA temp_store=MEMORY",
+		"PRAGMA cache_size=-32000",
+		"PRAGMA mmap_size=268435456",
+		"PRAGMA busy_timeout=5000",
+	} {
+		if _, err = database.Query(ctx, pragma); err != nil {
+			return nil, err
+		}
+	}
 	if err = migrateSchema(ctx, database); err != nil {
 		return nil, err
 	}
 	d := &DB{database}
+	if err = d.migrateSeriesSeasonMetadata(ctx); err != nil {
+		return nil, err
+	}
 	for _, opts := range options {
 		if opts.HistoryPath != "" {
 			if err = d.MigrateHistory(ctx, opts.HistoryPath); err != nil {
@@ -62,10 +78,95 @@ func Open(ctx context.Context, filename string, options ...Options) (*DB, error)
 
 func (d *DB) Close() error { return d.db.Close() }
 
+// SnapshotVersion covers writes on this connection (including triggers,
+// sync and scraper transactions) and commits from other connections. Only
+// compare versions obtained from the same DB.
+func (d *DB) SnapshotVersion(ctx context.Context) ([2]int64, error) {
+	rows, err := d.db.Query(ctx, "SELECT total_changes(), data_version FROM pragma_data_version")
+	if err != nil {
+		return [2]int64{}, err
+	}
+	row := rows.Values[0]
+	return [2]int64{row[0].(int64), row[1].(int64)}, nil
+}
+
 type Source struct {
 	ID, Kind, Name, Endpoint, ConfigJSON, SecretRef string
 	ScanEnabled                                     bool
 	UpdatedAt                                       time.Time
+}
+
+type CastMember struct {
+	Name       string `json:"name"`
+	Character  string `json:"character,omitempty"`
+	Role       string `json:"role,omitempty"`
+	ProfileURL string `json:"profileUrl,omitempty"`
+}
+
+type MediaRating struct {
+	Source string  `json:"source"`
+	Value  float64 `json:"value"`
+	Scale  float64 `json:"scale,omitempty"`
+	Votes  int     `json:"votes,omitempty"`
+	Label  string  `json:"label,omitempty"`
+}
+
+type SeasonMetadata struct {
+	Number        int               `json:"number"`
+	Title         string            `json:"title,omitempty"`
+	OriginalTitle string            `json:"originalTitle,omitempty"`
+	Year          int               `json:"year,omitempty"`
+	AirDate       string            `json:"airDate,omitempty"`
+	Overview      string            `json:"overview,omitempty"`
+	PosterURL     string            `json:"posterUrl,omitempty"`
+	BackdropURL   string            `json:"backdropUrl,omitempty"`
+	Rating        float64           `json:"rating,omitempty"`
+	Ratings       []MediaRating     `json:"ratings,omitempty"`
+	Genres        []string          `json:"genres,omitempty"`
+	Status        string            `json:"status,omitempty"`
+	Countries     []string          `json:"countries,omitempty"`
+	RuntimeSec    float64           `json:"runtimeSec,omitempty"`
+	Directors     []string          `json:"directors,omitempty"`
+	Cast          []string          `json:"cast,omitempty"`
+	CastMembers   []CastMember      `json:"castMembers,omitempty"`
+	ExternalIDs   map[string]string `json:"externalIds,omitempty"`
+}
+
+type MediaMetadata struct {
+	Live        bool                   `json:"live,omitempty"`
+	Genres      []string               `json:"genres,omitempty"`
+	Status      string                 `json:"status,omitempty"`
+	Countries   []string               `json:"countries,omitempty"`
+	RuntimeSec  float64                `json:"runtimeSec,omitempty"`
+	Directors   []string               `json:"directors,omitempty"`
+	Cast        []string               `json:"cast,omitempty"`
+	CastMembers []CastMember           `json:"castMembers,omitempty"`
+	Tagline     string                 `json:"tagline,omitempty"`
+	Ratings     []MediaRating          `json:"ratings,omitempty"`
+	Seasons     map[int]SeasonMetadata `json:"seasons,omitempty"`
+}
+
+func DecodeMediaMetadata(raw string) MediaMetadata {
+	if strings.TrimSpace(raw) == "" {
+		return MediaMetadata{}
+	}
+	var m MediaMetadata
+	_ = json.Unmarshal([]byte(raw), &m)
+	return m
+}
+
+func EncodeMediaMetadata(m MediaMetadata) string {
+	if !m.Live && len(m.Genres) == 0 && m.Status == "" && len(m.Countries) == 0 &&
+		m.RuntimeSec <= 0 && len(m.Directors) == 0 && len(m.Cast) == 0 &&
+		len(m.CastMembers) == 0 && m.Tagline == "" && len(m.Ratings) == 0 &&
+		len(m.Seasons) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }
 
 type MediaItem struct {
@@ -75,6 +176,7 @@ type MediaItem struct {
 	Overview                                  string
 	Rating                                    float64
 	PosterKey, BackdropKey, ExternalIDsJSON   string
+	MetadataJSON                              string
 	ScrapeLocked, LocalTitle                  bool
 	AddedAt, UpdatedAt                        time.Time
 	PinyinFull, PinyinInitials                string
@@ -156,28 +258,49 @@ type table[T any] struct {
 	columns []string
 	values  func(T) []any
 	decode  func([]any) T
+
+	selectPrefix, insertSQL, upsertSQL, deleteSQL, getSQL string
+	selects                                               sync.Map // static list/lookup suffix -> complete SQL
 }
 
-func (t table[T]) upsert() string {
+func newTable[T any](t *table[T]) *table[T] {
+	columns := strings.Join(t.columns, ",")
+	args := strings.TrimSuffix(strings.Repeat("?,", len(t.columns)), ",")
 	updates := make([]string, 0, len(t.columns)-1)
 	for _, column := range t.columns[1:] {
 		updates = append(updates, column+"=excluded."+column)
 	}
-	return t.insert() + " ON CONFLICT(" + t.columns[0] + ") DO UPDATE SET " + strings.Join(updates, ",")
+	key := t.columns[0]
+	where := "WHERE " + key + "=?"
+	t.selectPrefix = "SELECT " + columns + " FROM " + t.name + " "
+	t.getSQL = t.selectPrefix + where
+	t.selects.Store(where, t.getSQL)
+	t.deleteSQL = "DELETE FROM " + t.name + " " + where
+	t.insertSQL = "INSERT INTO " + t.name + "(" + columns + ") VALUES (" + args + ")"
+	t.upsertSQL = t.insertSQL + " ON CONFLICT(" + key + ") DO UPDATE SET " + strings.Join(updates, ",")
+	return t
 }
 
-func (t table[T]) insert() string {
-	args := strings.TrimSuffix(strings.Repeat("?,", len(t.columns)), ",")
-	return "INSERT INTO " + t.name + "(" + strings.Join(t.columns, ",") + ") VALUES (" + args + ")"
+func (t *table[T]) upsert() string { return t.upsertSQL }
+func (t *table[T]) insert() string { return t.insertSQL }
+
+// Callers use constant suffixes and bind all variable data as arguments.
+func (t *table[T]) selectSQL(suffix string) string {
+	if query, ok := t.selects.Load(suffix); ok {
+		return query.(string)
+	}
+	query := t.selectPrefix + suffix
+	t.selects.Store(suffix, query)
+	return query
 }
 
-func (t table[T]) put(ctx context.Context, d *DB, v T) error {
+func (t *table[T]) put(ctx context.Context, d *DB, v T) error {
 	_, err := d.db.Execute(ctx, t.upsert(), t.values(v)...)
 	return err
 }
 
-func (t table[T]) list(ctx context.Context, d *DB, suffix string, args ...any) ([]T, error) {
-	rows, err := d.db.Query(ctx, "SELECT "+strings.Join(t.columns, ",")+" FROM "+t.name+" "+suffix, args...)
+func (t *table[T]) list(ctx context.Context, d *DB, suffix string, args ...any) ([]T, error) {
+	rows, err := d.db.Query(ctx, t.selectSQL(suffix), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -188,10 +311,10 @@ func (t table[T]) list(ctx context.Context, d *DB, suffix string, args ...any) (
 	return out, nil
 }
 
-func (t table[T]) get(ctx context.Context, d *DB, id string) (T, error) {
-	rows, err := t.list(ctx, d, "WHERE "+t.columns[0]+"=?", id)
-	if err == nil && len(rows) > 0 {
-		return rows[0], nil
+func (t *table[T]) get(ctx context.Context, d *DB, id string) (T, error) {
+	rows, err := d.db.Query(ctx, t.getSQL, id)
+	if err == nil && len(rows.Values) > 0 {
+		return t.decode(rows.Values[0]), nil
 	}
 	var zero T
 	if err == nil {
@@ -200,12 +323,12 @@ func (t table[T]) get(ctx context.Context, d *DB, id string) (T, error) {
 	return zero, err
 }
 
-func (t table[T]) remove(ctx context.Context, d *DB, id string) error {
-	_, err := d.db.Execute(ctx, "DELETE FROM "+t.name+" WHERE "+t.columns[0]+"=?", id)
+func (t *table[T]) remove(ctx context.Context, d *DB, id string) error {
+	_, err := d.db.Execute(ctx, t.deleteSQL, id)
 	return err
 }
 
-var sources = table[Source]{
+var sources = newTable(&table[Source]{
 	name:    "sources",
 	columns: strings.Fields("id kind name endpoint config_json secret_ref scan_enabled updated_at"),
 	values: func(v Source) []any {
@@ -217,14 +340,14 @@ var sources = table[Source]{
 			SecretRef: readText(r[5]), ScanEnabled: r[6].(int64) != 0, UpdatedAt: readTime(r[7].(int64)),
 		}
 	},
-}
+})
 
-var items = table[MediaItem]{
+var items = newTable(&table[MediaItem]{
 	name:    "media_items",
-	columns: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending creator platform source_url"),
+	columns: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending creator platform source_url metadata_json"),
 	values: func(v MediaItem) []any {
 		full, initials, normalized, grams := itemIndex(v)
-		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials, normalized, grams, full, initials, v.LocalTitle, v.scrapePending, v.Creator, v.Platform, v.SourceURL}
+		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials, normalized, grams, full, initials, v.LocalTitle, v.scrapePending, v.Creator, v.Platform, v.SourceURL, v.MetadataJSON}
 	},
 	decode: func(r []any) MediaItem {
 		return MediaItem{
@@ -232,12 +355,12 @@ var items = table[MediaItem]{
 			Overview: readText(r[6]), Rating: r[7].(float64), PosterKey: readText(r[8]), BackdropKey: readText(r[9]), ExternalIDsJSON: readText(r[10]),
 			ScrapeLocked: r[11].(int64) != 0, AddedAt: readTime(r[12].(int64)), UpdatedAt: readTime(r[13].(int64)),
 			PinyinFull: readText(r[14]), PinyinInitials: readText(r[15]), LocalTitle: r[20].(int64) != 0, scrapePending: r[21].(int64) != 0,
-			Creator: readText(r[22]), Platform: readText(r[23]), SourceURL: readText(r[24]),
+			Creator: readText(r[22]), Platform: readText(r[23]), SourceURL: readText(r[24]), MetadataJSON: readText(r[25]),
 		}
 	},
-}
+})
 
-var episodes = table[Episode]{
+var episodes = newTable(&table[Episode]{
 	name:    "episodes",
 	columns: strings.Fields("id series_id season_num episode_num title overview still_key runtime_sec air_date"),
 	values: func(v Episode) []any {
@@ -246,9 +369,9 @@ var episodes = table[Episode]{
 	decode: func(r []any) Episode {
 		return Episode{ID: readText(r[0]), SeriesID: readText(r[1]), SeasonNum: int(r[2].(int64)), EpisodeNum: int(r[3].(int64)), Title: readText(r[4]), Overview: readText(r[5]), StillKey: readText(r[6]), RuntimeSec: r[7].(float64), AirDate: readText(r[8])}
 	},
-}
+})
 
-var files = table[MediaFile]{
+var files = newTable(&table[MediaFile]{
 	name:    "media_files",
 	columns: strings.Fields("id item_id episode_id source_id path size etag duration_sec codec_summary_json is_local_copy origin_file_id file_stem mtime_ns display_name scan_assets"),
 	values: func(v MediaFile) []any {
@@ -262,9 +385,9 @@ var files = table[MediaFile]{
 			Size: r[5].(int64), ETag: readText(r[6]), DurationSec: r[7].(float64), CodecSummaryJSON: readText(r[8]), IsLocalCopy: r[9].(int64) != 0, OriginFileID: readText(r[10]), ModTime: readMtime(r[12].(int64)), DisplayName: readText(r[13]), scanAssets: readText(r[14]),
 		}
 	},
-}
+})
 
-var progress = table[WatchProgress]{
+var progress = newTable(&table[WatchProgress]{
 	name:    "watch_progress",
 	columns: strings.Fields("media_key position_sec duration_sec watched last_played_at updated_at sync_rev"),
 	values: func(v WatchProgress) []any {
@@ -276,9 +399,9 @@ var progress = table[WatchProgress]{
 			LastPlayedAt: readTime(r[4].(int64)), UpdatedAt: readTime(r[5].(int64)), SyncRev: r[6].(int64),
 		}
 	},
-}
+})
 
-var downloads = table[Download]{
+var downloads = newTable(&table[Download]{
 	name:    "downloads",
 	columns: strings.Fields("id source_id remote_path local_path total_bytes done_bytes state etag speed_limit error origin_file_id auto_delete parent_id local_sha256 local_mtime_ns"),
 	values: func(v Download) []any {
@@ -291,7 +414,7 @@ var downloads = table[Download]{
 			SpeedLimit: r[8].(int64), Error: readText(r[9]), OriginFileID: readText(r[10]), AutoDelete: r[11].(int64) != 0, ParentID: readText(r[12]), LocalSHA256: readText(r[13]), LocalMTimeNS: r[14].(int64),
 		}
 	},
-}
+})
 
 func (d *DB) PutSource(ctx context.Context, v Source) error {
 	// Protocol constructors accept credentials separately from public options.
@@ -350,14 +473,21 @@ func (d *DB) GetEpisode(ctx context.Context, id string) (Episode, error) {
 func (d *DB) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, error) {
 	return episodes.list(ctx, d, "WHERE series_id=? ORDER BY season_num,episode_num", seriesID)
 }
+
+// ListAllEpisodes returns episodes grouped by series and in playback order.
+func (d *DB) ListAllEpisodes(ctx context.Context) ([]Episode, error) {
+	return episodes.list(ctx, d, "ORDER BY series_id, season_num, episode_num")
+}
 func (d *DB) DeleteEpisode(ctx context.Context, id string) error { return episodes.remove(ctx, d, id) }
 
 func (d *DB) PutMediaFile(ctx context.Context, v MediaFile) error { return files.put(ctx, d, v) }
 
+var rememberFileSQL = files.insert() + " ON CONFLICT DO NOTHING"
+
 // RememberMediaFile gives an unscanned entry a progress key without
 // overwriting metadata if a scanner indexes it concurrently.
 func (d *DB) RememberMediaFile(ctx context.Context, v MediaFile) error {
-	_, err := d.db.Execute(ctx, files.insert()+" ON CONFLICT DO NOTHING", files.values(v)...)
+	_, err := d.db.Execute(ctx, rememberFileSQL, files.values(v)...)
 	return err
 }
 
@@ -379,6 +509,10 @@ func (d *DB) ListMediaFiles(ctx context.Context, sourceID string) ([]MediaFile, 
 }
 func (d *DB) ListAllMediaFiles(ctx context.Context) ([]MediaFile, error) {
 	return files.list(ctx, d, "ORDER BY path,id")
+}
+
+func (d *DB) ListSeriesMediaFiles(ctx context.Context, seriesID string) ([]MediaFile, error) {
+	return files.list(ctx, d, "WHERE episode_id IN (SELECT id FROM episodes WHERE series_id=?) ORDER BY path,id", seriesID)
 }
 
 func (d *DB) ListLocalCopies(ctx context.Context, originID string) ([]MediaFile, error) {
@@ -480,9 +614,9 @@ func readMtime(value int64) time.Time {
 	return time.Unix(0, value).UTC()
 }
 
-func txGet[T any](tx *sqlite.Tx, t table[T], suffix string, args ...any) (T, error) {
+func txGet[T any](tx *sqlite.Tx, t *table[T], suffix string, args ...any) (T, error) {
 	var zero T
-	rows, err := tx.Query("SELECT "+strings.Join(t.columns, ",")+" FROM "+t.name+" "+suffix, args...)
+	rows, err := tx.Query(t.selectSQL(suffix), args...)
 	if err != nil {
 		return zero, err
 	}

@@ -180,11 +180,13 @@ func mediaFilename(location string) string {
 	return ""
 }
 
-func (c *Core) fileLoadedBehavior(path string) {
+func (c *Core) fileLoadedBehavior(path string, tracked *TrackedMedia) {
 	if cfg := c.deps.Config; cfg != nil {
 		if !cfg.Bool(config.KeyDisableOSDFileStartMsg) {
 			title := mediaFilename(path)
-			if cfg.Bool(config.KeyUseMediaTitle) {
+			if tracked != nil && strings.TrimSpace(tracked.Title) != "" {
+				title = tracked.Title
+			} else if cfg.Bool(config.KeyUseMediaTitle) {
 				if metadata, _ := c.MPV.GetString("media-title"); strings.TrimSpace(metadata) != "" {
 					title = metadata
 				}
@@ -291,8 +293,9 @@ func (c *Core) CanAutoSearchSubtitles(location string) bool {
 		return false
 	}
 	path, pathErr := c.MPV.GetString("path")
+	streamOpen, _ := c.MPV.GetString("stream-open-filename")
 	duration, err := c.MPV.GetDouble("duration")
-	if pathErr != nil || path != location || err != nil || duration <= 0 || duration < max(0, cfg.Float(config.KeyAutoSearchThreshold))*60 {
+	if pathErr != nil || (path != location && streamOpen != location) || err != nil || duration <= 0 || duration < max(0, cfg.Float(config.KeyAutoSearchThreshold))*60 {
 		return false
 	}
 	sid, _ := c.MPV.GetInt("sid")

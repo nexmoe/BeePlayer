@@ -22,9 +22,65 @@ const macOSSubtitleFonts = `<?xml version="1.0"?>
   <selectfont>
     <rejectfont><glob>*/LastResort.otf</glob></rejectfont>
   </selectfont>
+  <match target="pattern">
+    <test qual="all" name="family" compare="not_eq"><string>sans-serif</string></test>
+    <test qual="all" name="family" compare="not_eq"><string>serif</string></test>
+    <test qual="all" name="family" compare="not_eq"><string>monospace</string></test>
+    <edit name="family" mode="append_last"><string>sans-serif</string></edit>
+  </match>
   <alias>
     <family>sans-serif</family>
-    <prefer><family>Helvetica</family></prefer>
+    <prefer>
+      <family>Helvetica</family>
+      <family>PingFang SC</family>
+      <family>Hiragino Sans GB</family>
+      <family>Heiti SC</family>
+      <family>PingFang TC</family>
+      <family>Heiti TC</family>
+      <family>Hiragino Sans</family>
+      <family>Apple SD Gothic Neo</family>
+      <family>Geeza Pro</family>
+      <family>Arial Hebrew</family>
+      <family>Thonburi</family>
+      <family>Kohinoor Devanagari</family>
+      <family>Arial Unicode MS</family>
+    </prefer>
+  </alias>
+  <alias>
+    <family>serif</family>
+    <prefer>
+      <family>Times New Roman</family>
+      <family>Songti SC</family>
+      <family>Songti TC</family>
+      <family>Hiragino Mincho ProN</family>
+      <family>AppleMyungjo</family>
+      <family>Hiragino Sans GB</family>
+      <family>Geeza Pro</family>
+      <family>Arial Hebrew</family>
+      <family>Thonburi</family>
+      <family>Kohinoor Devanagari</family>
+      <family>Arial Unicode MS</family>
+    </prefer>
+  </alias>
+  <alias>
+    <family>monospace</family>
+    <prefer>
+      <family>Courier New</family>
+      <family>Menlo</family>
+      <family>Monaco</family>
+      <family>PingFang SC</family>
+      <family>Hiragino Sans GB</family>
+      <family>Heiti SC</family>
+      <family>PingFang TC</family>
+      <family>Heiti TC</family>
+      <family>Hiragino Sans</family>
+      <family>Apple SD Gothic Neo</family>
+      <family>Geeza Pro</family>
+      <family>Arial Hebrew</family>
+      <family>Thonburi</family>
+      <family>Kohinoor Devanagari</family>
+      <family>Arial Unicode MS</family>
+    </prefer>
   </alias>
 </fontconfig>
 `

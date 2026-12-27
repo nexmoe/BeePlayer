@@ -35,14 +35,17 @@ func TestTMDBMirrorSearchDetailAndSeason(t *testing.T) {
 			}
 			io.WriteString(w, `{"results":[{"id":10,"name":"Northern Lights","original_name":"Northern Lights","first_air_date":"2021-01-04"}]}`)
 		case "/mirror/3/movie/8":
-			if q.Get("append_to_response") != "external_ids" {
+			if !strings.Contains(q.Get("append_to_response"), "external_ids") {
 				t.Error("missing external IDs request")
 			}
 			title := localized[q.Get("language")]
 			io.WriteString(w, `{"id":8,"title":"`+title+`","original_title":"Northern Lights","release_date":"2020-01-04",
-				"overview":"Summary","vote_average":8.2,"poster_path":"/poster.jpg","backdrop_path":"/backdrop.jpg","imdb_id":"tt848"}`)
+				"overview":"Summary","vote_average":8.2,"poster_path":"/poster.jpg","backdrop_path":"/backdrop.jpg","imdb_id":"tt848",
+				"status":"Released","runtime":118,"genres":[{"name":"剧情"},{"name":"冒险"}],"production_countries":[{"iso_3166_1":"NO","name":"Norway"}],
+				"credits":{"cast":[{"name":"Actor One"}],"crew":[{"name":"Director One","job":"Director"}]}}`)
 		case "/mirror/3/tv/10":
 			io.WriteString(w, `{"id":10,"name":"北极光","original_name":"Northern Lights","first_air_date":"2021-01-04",
+				"status":"Returning Series","episode_run_time":[56],"origin_country":["BR"],"genres":[{"name":"剧情"},{"name":"犯罪"}],
 				"external_ids":{"imdb_id":"tt1010","tvdb_id":55},"poster_path":"//other.test/image.jpg"}`)
 		case "/mirror/3/tv/10/season/2":
 			io.WriteString(w, `{"episodes":[{"episode_number":1,"name":"Beginnings","overview":"An introduction","runtime":43,
@@ -76,7 +79,9 @@ func TestTMDBMirrorSearchDetailAndSeason(t *testing.T) {
 		detail, err := tmdb.GetDetail(ctx, DetailRequest{Kind: "movie", ExternalID: "8", Language: language})
 		if err != nil || detail.Title != title || detail.OriginalTitle != "Northern Lights" ||
 			detail.Overview != "Summary" || detail.Rating != 8.2 || detail.ExternalIDs["imdb"] != "tt848" ||
-			detail.PosterURL != server.URL+"/images/w500/poster.jpg" || detail.BackdropURL != server.URL+"/images/w1280/backdrop.jpg" {
+			detail.PosterURL != server.URL+"/images/w780/poster.jpg" || detail.BackdropURL != server.URL+"/images/original/backdrop.jpg" ||
+			detail.Status != "Released" || detail.RuntimeSec != 118*60 || len(detail.Genres) != 2 || len(detail.Countries) != 1 || detail.Countries[0] != "NO" ||
+			len(detail.Directors) != 1 || detail.Directors[0] != "Director One" || len(detail.Cast) != 1 || detail.Cast[0] != "Actor One" {
 			t.Fatalf("movie detail in %s: %+v %v", language, detail, err)
 		}
 		if got := <-languages; got != language {
@@ -85,13 +90,14 @@ func TestTMDBMirrorSearchDetailAndSeason(t *testing.T) {
 	}
 	request := DetailRequest{Kind: "series", ExternalID: "10", Language: "ja-JP"}
 	tv, err := tmdb.GetDetail(ctx, request)
-	if err != nil || tv.PosterURL != "" || tv.ExternalIDs["tvdb"] != "55" || tv.Year != 2021 {
+	if err != nil || tv.PosterURL != "" || tv.ExternalIDs["tvdb"] != "55" || tv.Year != 2021 ||
+		tv.Status != "Returning Series" || tv.RuntimeSec != 56*60 || len(tv.Countries) != 1 || tv.Countries[0] != "BR" || len(tv.Genres) != 2 {
 		t.Fatalf("TV detail %+v %v", tv, err)
 	}
 	season := SeasonRequest{DetailRequest: request, Season: 2}
 	episodes, err := tmdb.GetSeason(ctx, season)
 	if err != nil || len(episodes) != 1 || episodes[0].Episode != 1 || episodes[0].RuntimeSec != 2580 ||
-		episodes[0].StillURL != server.URL+"/images/w500/still.jpg" || episodes[0].AirDate != "2021-02-01" {
+		episodes[0].StillURL != server.URL+"/images/w780/still.jpg" || episodes[0].AirDate != "2021-02-01" {
 		t.Fatalf("season %+v %v", episodes, err)
 	}
 	episode, err := tmdb.GetEpisode(ctx, season, 1)
@@ -304,4 +310,73 @@ func TestTMDBTestConnection(t *testing.T) {
 			t.Fatalf("err = %v, want unexpected TMDB configuration response", err)
 		}
 	})
+}
+
+func TestTMDBLookupExternalID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/find/tt12590266" && r.URL.Query().Get("external_source") == "imdb_id":
+			io.WriteString(w, `{"tv_results":[{"id":105248}]}`)
+		case r.URL.Path == "/find/384435" && r.URL.Query().Get("external_source") == "tvdb_id":
+			io.WriteString(w, `{"tv_results":[{"id":105248}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	tmdb, err := NewTMDB(TMDBOptions{APIKey: "test-key", BaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := tmdb.LookupExternalID(t.Context(), "series", map[string]string{"imdb": "tt12590266"}, "zh-CN"); err != nil || id != "105248" {
+		t.Fatalf("imdb lookup = %q, %v", id, err)
+	}
+	if id, err := tmdb.LookupExternalID(t.Context(), "series", map[string]string{"tvdb": "384435"}, "zh-CN"); err != nil || id != "105248" {
+		t.Fatalf("tvdb lookup = %q, %v", id, err)
+	}
+	if id, err := tmdb.LookupExternalID(t.Context(), "movie", map[string]string{"tvdb": "384435"}, "zh-CN"); err != nil || id != "" {
+		t.Fatalf("movie tvdb lookup = %q, %v", id, err)
+	}
+}
+
+func TestTMDBGetSeasonDetail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/tv/105248/season/2" || !strings.Contains(r.URL.Query().Get("append_to_response"), "credits") {
+			t.Errorf("unexpected TMDB season request: %s?%s", r.URL.Path, r.URL.RawQuery)
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, `{
+			"id": 999,
+			"name": "赛博朋克：边缘行者 2",
+			"overview": "新角色微克与D的故事。",
+			"air_date": "2026-10-20",
+			"poster_path": "/s2poster.jpg",
+			"vote_average": 7.6,
+			"episodes": [{"episode_number": 1, "name": "最后一支慢舞", "overview": "首集简介", "runtime": 28, "still_path": "/s2e1.jpg", "air_date": "2026-10-20"}],
+			"credits": {
+				"cast": [{"name": "利根健太朗", "character": "Weak Kingsley", "profile_path": "/p1.jpg"}],
+				"crew": [{"name": "五十嵐海", "job": "Director"}]
+			}
+		}`)
+	}))
+	defer server.Close()
+
+	tmdb, err := NewTMDB(TMDBOptions{APIKey: "test-key", BaseURL: server.URL, ImageBaseURL: server.URL + "/img"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := tmdb.GetSeasonDetail(t.Context(), SeasonRequest{DetailRequest: DetailRequest{Kind: "series", ExternalID: "105248", Language: "zh-CN"}, Season: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.Detail.Title != "赛博朋克：边缘行者 2" || sc.Detail.Year != 2026 || sc.AirDate != "2026-10-20" ||
+		sc.Detail.Overview != "新角色微克与D的故事。" || sc.Detail.PosterURL != server.URL+"/img/w780/s2poster.jpg" ||
+		sc.Detail.Rating != 7.6 || len(sc.Detail.Ratings) != 1 || sc.Detail.RuntimeSec != 28*60 ||
+		len(sc.Detail.Directors) != 1 || sc.Detail.Directors[0] != "五十嵐海" ||
+		len(sc.Detail.CastMembers) != 1 || sc.Detail.CastMembers[0].Name != "利根健太朗" ||
+		len(sc.Episodes) != 1 || sc.Episodes[0].Title != "最后一支慢舞" {
+		t.Fatalf("unexpected TMDB season detail: %+v", sc)
+	}
 }

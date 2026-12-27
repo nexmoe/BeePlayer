@@ -48,7 +48,13 @@ func (s *Service) Scan(ctx context.Context, sourceID, root string, notify func(S
 				notify(progress)
 			}
 		}
-		err = errors.Join(err, s.ScrapePending(ctx, sourceID, scrapeNotify))
+		if scrapeErr := s.ScrapePending(ctx, sourceID, scrapeNotify); scrapeErr != nil {
+			if ctx.Err() != nil {
+				err = errors.Join(err, ctx.Err())
+			} else {
+				result.ScrapeErr = scrapeErr
+			}
+		}
 	}
 	return result, err
 }

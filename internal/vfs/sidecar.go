@@ -3,8 +3,43 @@ package vfs
 import (
 	"context"
 	"path"
+	"regexp"
 	"strings"
 )
+
+var downloaderFormatSuffix = regexp.MustCompile(`(?i)\.f[0-9]{2,}$`)
+
+// StripDownloaderFormatSuffix removes yt-dlp's trailing format-id stem suffix
+// (for example ".f100027") when a non-empty base stem remains.
+func StripDownloaderFormatSuffix(stem string) string {
+	if stripped := downloaderFormatSuffix.ReplaceAllString(stem, ""); stripped != "" {
+		return stripped
+	}
+	return stem
+}
+
+func sidecarStems(stem string) []string {
+	if stripped := StripDownloaderFormatSuffix(stem); stripped != stem {
+		return []string{stem, stripped}
+	}
+	return []string{stem}
+}
+
+func normalizeSidecarLanguage(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	lower := strings.ToLower(cleaned)
+	if lower == "asr" {
+		return ""
+	}
+	for _, prefix := range []string{"ai-", "asr-", "auto-", "automatic-"} {
+		if strings.HasPrefix(lower, prefix) {
+			if rest := strings.TrimSpace(cleaned[len(prefix):]); rest != "" {
+				return rest
+			}
+		}
+	}
+	return cleaned
+}
 
 type Sidecar struct {
 	Entry           Entry
@@ -46,6 +81,7 @@ func FindSidecars(ctx context.Context, p Provider, mediaPath string) ([]Sidecar,
 	}
 	filename := path.Base(clean)
 	stem := strings.ToLower(strings.TrimSuffix(filename, path.Ext(filename)))
+	stems := sidecarStems(stem)
 	dir := path.Dir(clean)
 	if dir == "." {
 		dir = ""
@@ -65,16 +101,23 @@ func FindSidecars(ctx context.Context, p Provider, mediaPath string) ([]Sidecar,
 			continue
 		}
 		candidate := strings.ToLower(strings.TrimSuffix(e.Name, path.Ext(e.Name)))
-		if candidate == stem {
-			out = append(out, Sidecar{Entry: e})
-			continue
+		for _, matchStem := range stems {
+			if candidate == matchStem {
+				out = append(out, Sidecar{Entry: e})
+				break
+			}
+			suffix, ok := strings.CutPrefix(candidate, matchStem+".")
+			if !ok || suffix == "" {
+				continue
+			}
+			modifiers := strings.Split(suffix, ".")
+			out = append(out, Sidecar{
+				Entry:    e,
+				Language: normalizeSidecarLanguage(modifiers[0]),
+				Forced:   strings.Contains("."+suffix+".", ".forced."),
+			})
+			break
 		}
-		suffix, ok := strings.CutPrefix(candidate, stem+".")
-		if !ok || suffix == "" {
-			continue
-		}
-		modifiers := strings.Split(suffix, ".")
-		out = append(out, Sidecar{Entry: e, Language: modifiers[0], Forced: strings.Contains("."+suffix+".", ".forced.")})
 	}
 	return out, nil
 }

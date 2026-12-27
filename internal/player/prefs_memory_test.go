@@ -10,6 +10,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
@@ -206,6 +207,74 @@ func TestPlaybackMemoryOffscreen(t *testing.T) {
 			expectPlaybackControls(t, core, tc.wantVolume, false, tc.wantSpeed)
 		})
 	}
+	t.Run("temporary hold speed restores original speed and never pollutes remembered speed", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "preferences.json")
+		cfg := openMemoryTestStore(t, path)
+		core := startMemoryTestCore(t, lib, cfg)
+		if err := core.SetSpeed(1.25); err != nil {
+			t.Fatal(err)
+		}
+		core.Info.SetState(model.StatePaused)
+
+		var osdEvents []model.OSDMessage
+		unsub := core.Info.OnOSD(func(msg model.OSDMessage) {
+			osdEvents = append(osdEvents, msg)
+		})
+		defer unsub()
+
+		if err := core.BeginTemporarySpeed(2.0); err != nil {
+			t.Fatal(err)
+		}
+		if !core.IsTemporarySpeedActive() {
+			t.Fatal("expected temporary speed to be active")
+		}
+		if got, err := core.MPV.GetDouble("speed"); err != nil || got != 2.0 {
+			t.Fatalf("mpv speed during hold = %v (%v), want 2.0", got, err)
+		}
+		if paused, err := core.MPV.GetFlag("pause"); err != nil || paused {
+			t.Fatalf("mpv pause during hold = %v (%v), want false", paused, err)
+		}
+		if got := core.Info.Snapshot().Speed; got != 2.0 {
+			t.Fatalf("snapshot speed during hold = %v, want 2.0", got)
+		}
+
+		// Switch directly from fast hold to slow hold while preserving 1.25 original speed.
+		if err := core.BeginTemporarySpeed(0.5); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := core.MPV.GetDouble("speed"); err != nil || got != 0.5 {
+			t.Fatalf("mpv speed during slow hold = %v (%v), want 0.5", got, err)
+		}
+
+		// Wait past playbackSaveDelay to confirm temporary speed is not saved to preferences.json.
+		time.Sleep(playbackSaveDelay + 80*time.Millisecond)
+		expectSavedPlayback(t, openMemoryTestStore(t, path), 100, false, 1.25)
+
+		if err := core.EndTemporarySpeed(); err != nil {
+			t.Fatal(err)
+		}
+		if core.IsTemporarySpeedActive() {
+			t.Fatal("expected temporary speed to be inactive after release")
+		}
+		if got, err := core.MPV.GetDouble("speed"); err != nil || got != 1.25 {
+			t.Fatalf("mpv speed after release = %v (%v), want 1.25", got, err)
+		}
+		if paused, err := core.MPV.GetFlag("pause"); err != nil || !paused {
+			t.Fatalf("mpv pause after release = %v (%v), want true", paused, err)
+		}
+		if len(osdEvents) < 3 || osdEvents[0].Duration != model.OSDDurationPersistent || osdEvents[0].Text != "2" ||
+			osdEvents[1].Duration != model.OSDDurationPersistent || osdEvents[1].Text != "0.5" ||
+			osdEvents[len(osdEvents)-1].Duration != 0 || osdEvents[len(osdEvents)-1].Text != "1.25" {
+			t.Fatalf("unexpected OSD sequence: %+v", osdEvents)
+		}
+
+		// Shutdown while temporary speed is active also keeps 1.25 in preferences.json.
+		if err := core.BeginTemporarySpeed(3.0); err != nil {
+			t.Fatal(err)
+		}
+		core.Shutdown()
+		expectSavedPlayback(t, openMemoryTestStore(t, path), 100, false, 1.25)
+	})
 }
 
 func TestPlaybackMemoryDebounce(t *testing.T) {

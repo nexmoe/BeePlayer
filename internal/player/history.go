@@ -14,13 +14,14 @@ const historyCheckpointInterval = 5 * time.Second
 // playbackHistory keeps progress tied to the loaded file. CurrentURL can
 // already point at the next file by the time mpv reports the previous file ended.
 type playbackHistory struct {
-	mu        sync.Mutex
-	entry     model.HistoryEntry
-	lastSaved time.Time
-	paused    bool
-	closed    bool
-	tracked   *TrackedMedia
-	watched   bool
+	mu          sync.Mutex
+	entry       model.HistoryEntry
+	playlistKey string
+	lastSaved   time.Time
+	paused      bool
+	closed      bool
+	tracked     *TrackedMedia
+	watched     bool
 }
 
 func (c *Core) historyStore() *config.HistoryStore {
@@ -35,11 +36,8 @@ func (c *Core) recordLoadedFile(location string, paused bool) *TrackedMedia {
 	c.behavior.openMu.Lock()
 	identity := mediaIdentity(location)
 	automatic := !c.behavior.manual[identity]
-	var tracked *TrackedMedia
-	if c.pendingMedia != nil && mediaIdentity(c.pendingMedia.URL) == identity {
-		tracked, c.pendingMedia = c.pendingMedia, nil
-	}
 	c.behavior.openMu.Unlock()
+	tracked := c.takePendingMedia(identity)
 	if store == nil && tracked == nil {
 		return nil
 	}
@@ -53,10 +51,18 @@ func (c *Core) recordLoadedFile(location string, paused bool) *TrackedMedia {
 		return nil
 	}
 	h.tracked = tracked
+	h.playlistKey = location
+	entryURL := location
+	if tracked != nil && tracked.URL != "" {
+		entryURL = tracked.URL
+		if tracked.PlaylistKey != "" {
+			h.playlistKey = tracked.PlaylistKey
+		}
+	}
 	h.entry = model.HistoryEntry{
-		URL:                   location,
+		URL:                   entryURL,
 		Date:                  time.Now(),
-		IsNetwork:             localPath(location) == "",
+		IsNetwork:             localPath(entryURL) == "",
 		AutomaticPlaylistItem: automatic,
 	}
 	h.paused, h.watched = paused, false
@@ -116,6 +122,21 @@ func (c *Core) recordHistoryProperty(name string, value any) {
 	}
 }
 
+func (c *Core) markCurrentHistoryWatched() {
+	store := c.historyStore()
+	h := &c.history
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.entry.URL == "" || h.watched {
+		return
+	}
+	h.watched = true
+	if h.entry.Duration > 0 {
+		h.entry.Progress = max(h.entry.Progress, h.entry.Duration)
+	}
+	h.save(store, true, false)
+}
+
 func (c *Core) finishHistoryFile(shuttingDown bool) {
 	c.finishHistoryFileWithReason(shuttingDown, false)
 }
@@ -134,6 +155,7 @@ func (c *Core) finishHistoryFileWithReason(shuttingDown, completedEOF bool) bool
 			h.tracked.Close()
 			h.tracked = nil
 		}
+		h.playlistKey = ""
 		h.entry = model.HistoryEntry{}
 	}
 	h.closed = h.closed || shuttingDown

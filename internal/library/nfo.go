@@ -38,11 +38,19 @@ type NFO struct {
 		Type string `xml:"type,attr"`
 		ID   string `xml:",chardata"`
 	} `xml:"uniqueid"`
-	Season    *int    `xml:"season"`
-	Episode   *int    `xml:"episode"`
-	Runtime   float64 `xml:"runtime"`
-	Aired     string  `xml:"aired"`
-	Premiered string  `xml:"premiered"`
+	Season    *int     `xml:"season"`
+	Episode   *int     `xml:"episode"`
+	Runtime   float64  `xml:"runtime"`
+	Aired     string   `xml:"aired"`
+	Premiered string   `xml:"premiered"`
+	Status    string   `xml:"status"`
+	Tagline   string   `xml:"tagline"`
+	Genres    []string `xml:"genre"`
+	Countries []string `xml:"country"`
+	Directors []string `xml:"director"`
+	Actors    []struct {
+		Name string `xml:"name"`
+	} `xml:"actor"`
 }
 
 func ParseNFO(r io.Reader) (NFO, error) {

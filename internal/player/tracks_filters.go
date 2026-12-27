@@ -55,19 +55,36 @@ func (c *Core) SetTrack(t model.TrackType, id int) error {
 func (c *Core) setSubtitleTrack(name, other, visibility string, id int, value string) error {
 	c.subtitleMu.Lock()
 	defer c.subtitleMu.Unlock()
+	kind := model.TrackSub
+	if name == "secondary-sid" {
+		kind = model.TrackSecondSub
+	}
 	if id <= 0 {
-		return c.MPV.SetString(name, value)
+		if err := c.MPV.SetString(name, value); err != nil {
+			return err
+		}
+		c.rememberSubtitleTrackLocked(kind, 0)
+		return nil
 	}
 	// mpv refuses to assign the same subtitle to both slots.
 	if selected, err := c.MPV.GetInt(other); err == nil && selected == int64(id) {
 		if err := c.MPV.SetString(other, "no"); err != nil {
 			return err
 		}
+		otherKind := model.TrackSecondSub
+		if kind == model.TrackSecondSub {
+			otherKind = model.TrackSub
+		}
+		c.rememberSubtitleTrackLocked(otherKind, 0)
 	}
 	if err := c.MPV.SetString(name, value); err != nil {
 		return err
 	}
-	return c.MPV.SetFlag(visibility, true)
+	if err := c.MPV.SetFlag(visibility, true); err != nil {
+		return err
+	}
+	c.rememberSubtitleTrackLocked(kind, id)
+	return nil
 }
 
 func (c *Core) LoadExternalSubtitle(path string) error {
@@ -79,7 +96,13 @@ func (c *Core) LoadExternalSubtitle(path string) error {
 	if err := c.loadExternalSubtitle(path, "select", "", ""); err != nil {
 		return err
 	}
-	return c.MPV.SetFlag("sub-visibility", true)
+	if err := c.MPV.SetFlag("sub-visibility", true); err != nil {
+		return err
+	}
+	if sid, err := c.MPV.GetInt("sid"); err == nil && sid > 0 {
+		c.rememberSubtitleTrackLocked(model.TrackSub, int(sid))
+	}
+	return nil
 }
 
 func (c *Core) loadExternalSubtitle(path, flags, title, lang string) error {
@@ -248,9 +271,27 @@ func (c *Core) SetAudioDelay(v float64) error {
 	return c.setDouble("audio-delay", v, model.OSDAudioDelay)
 }
 func (c *Core) SetAudioDevice(v string) error    { return c.setString("audio-device", v, model.OSDCustom) }
-func (c *Core) SetSubDelay(v float64) error      { return c.setDouble("sub-delay", v, model.OSDSubDelay) }
-func (c *Core) SetSubScale(v float64) error      { return c.setDouble("sub-scale", v, model.OSDSubScale) }
-func (c *Core) SetSubPos(v float64) error        { return c.setDouble("sub-pos", v, model.OSDSubPos) }
+func (c *Core) SetSubDelay(v float64) error { return c.setDouble("sub-delay", v, model.OSDSubDelay) }
+func (c *Core) SetSubScale(v float64) error {
+	clamped := math.Max(0.25, math.Min(4, v))
+	if err := c.setDouble("sub-scale", clamped, model.OSDSubScale); err != nil {
+		return err
+	}
+	if c.deps.Config != nil {
+		_ = c.deps.Config.Set(config.KeySubScale, clamped)
+	}
+	return nil
+}
+func (c *Core) SetSubPos(v float64) error {
+	clamped := math.Max(0, math.Min(150, v))
+	if err := c.setDouble("sub-pos", clamped, model.OSDSubPos); err != nil {
+		return err
+	}
+	if c.deps.Config != nil {
+		_ = c.deps.Config.Set(config.KeySubPos, clamped)
+	}
+	return nil
+}
 func (c *Core) SetSubVisible(v bool) error       { return c.setVisible("sub-visibility", v) }
 func (c *Core) SetSecondSubVisible(v bool) error { return c.setVisible("secondary-sub-visibility", v) }
 func (c *Core) setVisible(name string, v bool) error {
@@ -263,7 +304,15 @@ func (c *Core) setVisible(name string, v bool) error {
 	c.osd(model.OSDSubVisible, strconv.FormatBool(v))
 	return nil
 }
-func (c *Core) SetSubEncoding(v string) error { return c.setString("sub-codepage", v, model.OSDCustom) }
+func (c *Core) SetSubEncoding(v string) error {
+	if err := c.setString("sub-codepage", v, model.OSDCustom); err != nil {
+		return err
+	}
+	if c.deps.Config != nil {
+		_ = c.deps.Config.Set(config.KeyDefaultEncoding, v)
+	}
+	return nil
+}
 func (c *Core) filters(video bool) []model.Filter {
 	s := c.Info.Snapshot()
 	if video {

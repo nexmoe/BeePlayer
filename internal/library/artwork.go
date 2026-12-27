@@ -2,6 +2,7 @@ package library
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,14 +32,16 @@ import (
 )
 
 const (
-	maxArtworkBytes  = 24 << 20
-	maxArtworkPixels = 32_000_000
+	artworkMemoryLimit = 32 << 20
+	maxArtworkBytes    = 24 << 20
+	maxArtworkPixels   = 32_000_000
 )
 
 type ArtworkLevel string
 
 const (
 	ArtworkOriginal ArtworkLevel = "original"
+	ArtworkCard     ArtworkLevel = "card"
 	ArtworkPreview  ArtworkLevel = "preview"
 )
 
@@ -59,8 +62,24 @@ type ArtworkCache struct {
 	sources                     *vfs.Registry
 	client                      *http.Client
 	embeddedLoader, frameLoader ArtworkLoader
-	mu                          sync.Mutex
-	flights                     map[string]*artworkFlight
+
+	// Disk readers can run concurrently. Writers and Clear take diskMu
+	// exclusively. When both locks are needed, always take diskMu first.
+	diskMu                  sync.RWMutex
+	mu                      sync.Mutex
+	flights                 map[string]*artworkFlight
+	entries                 map[string]*artworkEntry
+	memory, disk            list.List // most recently used at the front
+	memoryBytes, totalBytes int64
+	indexed                 bool
+}
+
+type artworkEntry struct {
+	path         string
+	size         int64
+	touched      time.Time
+	memory, disk *list.Element
+	data         []byte // immutable while shared with readers or a flight
 }
 
 type artworkFlight struct {
@@ -76,7 +95,7 @@ func OpenArtworkCache(opts ArtworkOptions) (*ArtworkCache, error) {
 	if opts.QuotaBytes == 0 {
 		opts.QuotaBytes = 256 << 20
 	}
-	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkPreview} {
+	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkCard, ArtworkPreview} {
 		if err := os.MkdirAll(filepath.Join(opts.Directory, string(level)), 0700); err != nil {
 			return nil, err
 		}
@@ -103,10 +122,8 @@ func OpenArtworkCache(opts ArtworkOptions) (*ArtworkCache, error) {
 		return nil
 	}
 	cache := &ArtworkCache{dir: opts.Directory, quota: opts.QuotaBytes, sources: opts.Sources, client: &copy,
-		embeddedLoader: opts.EmbeddedLoader, frameLoader: opts.FrameLoader, flights: make(map[string]*artworkFlight)}
-	if err := cache.evict(""); err != nil {
-		return nil, err
-	}
+		embeddedLoader: opts.EmbeddedLoader, frameLoader: opts.FrameLoader, flights: make(map[string]*artworkFlight),
+		entries: make(map[string]*artworkEntry)}
 	return cache, nil
 }
 
@@ -123,10 +140,11 @@ func (c *ArtworkCache) SizeBytes() (int64, error) {
 	if c == nil {
 		return 0, nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	// Settings reports actual disk use, including unrecognized files.
+	c.diskMu.RLock()
+	defer c.diskMu.RUnlock()
 	var total int64
-	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkPreview} {
+	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkCard, ArtworkPreview} {
 		dir := filepath.Join(c.dir, string(level))
 		entries, err := os.ReadDir(dir)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -157,10 +175,17 @@ func (c *ArtworkCache) Clear() error {
 	if c == nil {
 		return nil
 	}
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	clear(c.flights) // pre-clear fetches may finish but cannot repopulate the cache
+	clear(c.entries)
+	c.memory.Init()
+	c.disk.Init()
+	c.memoryBytes, c.totalBytes, c.indexed = 0, 0, false
+	c.mu.Unlock()
 	var failures error
-	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkPreview} {
+	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkCard, ArtworkPreview} {
 		dir := filepath.Join(c.dir, string(level))
 		entries, err := os.ReadDir(dir)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -179,27 +204,22 @@ func (c *ArtworkCache) Clear() error {
 	return failures
 }
 
-// Get returns caller-owned encoded image bytes. Preview images have a maximum
-// edge of 480 pixels. Original and preview share a disk quota.
+// Get returns caller-owned encoded image bytes. Card images have a maximum
+// edge of 960 pixels (Retina 2x cards); Preview images have a maximum edge of
+// 480 pixels. All levels share a disk quota.
 func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkLevel) ([]byte, error) {
-	if reference == "" || level != ArtworkOriginal && level != ArtworkPreview {
+	if reference == "" || (level != ArtworkOriginal && level != ArtworkCard && level != ArtworkPreview) {
 		return nil, fs.ErrInvalid
 	}
 	sum := sha256.Sum256([]byte(reference))
 	filename := filepath.Join(c.dir, string(level), hex.EncodeToString(sum[:]))
 	c.mu.Lock()
-	// Hold the cache lock through the hit read and timestamp update so eviction
-	// sees the current LRU order.
-	data, err := os.ReadFile(filename)
-	switch {
-	case err == nil:
-		now := time.Now()
-		_ = os.Chtimes(filename, now, now)
+	if entry := c.entries[filename]; entry != nil && entry.memory != nil {
+		c.memory.MoveToFront(entry.memory)
+		c.disk.MoveToFront(entry.disk)
+		data := entry.data
 		c.mu.Unlock()
-		return data, nil
-	case !errors.Is(err, fs.ErrNotExist):
-		c.mu.Unlock()
-		return nil, err
+		return bytes.Clone(data), nil
 	}
 	if flight := c.flights[filename]; flight != nil {
 		c.mu.Unlock()
@@ -220,6 +240,40 @@ func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkL
 	c.flights[filename] = flight
 	c.mu.Unlock()
 
+	data, err := c.load(ctx, reference, level, filename, flight)
+	c.mu.Lock()
+	flight.data, flight.err = data, err
+	if c.flights[filename] == flight {
+		delete(c.flights, filename)
+	}
+	close(flight.done)
+	c.mu.Unlock()
+	return bytes.Clone(data), err
+}
+
+func (c *ArtworkCache) load(ctx context.Context, reference string, level ArtworkLevel, filename string, flight *artworkFlight) ([]byte, error) {
+	// Coalesce cold disk hits as well as remote fetches, without blocking
+	// the memory fast path on filesystem I/O.
+	c.diskMu.RLock()
+	data, err := os.ReadFile(filename)
+	if err == nil {
+		now := time.Now()
+		c.mu.Lock()
+		entry := c.remember(filename, data)
+		touch := now.Sub(entry.touched) >= time.Minute
+		if touch {
+			entry.touched = now
+		}
+		c.mu.Unlock()
+		if touch {
+			_ = os.Chtimes(filename, now, now)
+		}
+	}
+	c.diskMu.RUnlock()
+	if !errors.Is(err, fs.ErrNotExist) {
+		return data, err
+	}
+
 	if level == ArtworkOriginal {
 		data, err = c.fetch(ctx, reference)
 		if err == nil {
@@ -228,24 +282,37 @@ func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkL
 	} else {
 		data, err = c.Get(ctx, reference, ArtworkOriginal)
 		if err == nil {
-			data, err = resizeArtwork(data)
+			if level == ArtworkCard {
+				data, err = resizeArtworkTo(data, 960, 90)
+			} else {
+				data, err = resizeArtworkTo(data, 480, 84)
+			}
 		}
 	}
-	c.mu.Lock()
 	if err == nil {
 		err = ctx.Err()
 	}
-	if err == nil && int64(len(data)) <= c.quota {
-		err = cacheArtworkFile(filename, data)
-		if err == nil {
-			err = c.evict(filename)
-		}
+	if err != nil || int64(len(data)) > c.quota {
+		return data, err
 	}
-	flight.data, flight.err = data, err
-	delete(c.flights, filename)
-	close(flight.done)
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
+	c.mu.Lock()
+	current := c.flights[filename] == flight
 	c.mu.Unlock()
-	return bytes.Clone(data), err
+	if !current {
+		return data, nil
+	}
+	if err := c.indexDisk(); err != nil {
+		return data, err
+	}
+	if err := cacheArtworkFile(filename, data); err != nil {
+		return data, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.remember(filename, data).touched = time.Now()
+	return data, c.evict(filename)
 }
 
 func (c *ArtworkCache) fetch(ctx context.Context, reference string) ([]byte, error) {
@@ -272,7 +339,8 @@ func (c *ArtworkCache) fetch(ctx context.Context, reference string) ([]byte, err
 			if len(data) > maxArtworkBytes {
 				return nil, errors.New("artwork exceeds size limit")
 			}
-			return data, err
+			// A custom loader may retain or reuse its buffer.
+			return bytes.Clone(data), err
 		}
 		if c.sources == nil {
 			return nil, fs.ErrInvalid
@@ -351,12 +419,11 @@ func artworkDimensions(data []byte) (image.Config, error) {
 	return config, nil
 }
 
-func resizeArtwork(data []byte) ([]byte, error) {
+func resizeArtworkTo(data []byte, edge, quality int) ([]byte, error) {
 	config, err := artworkDimensions(data)
 	if err != nil {
 		return nil, err
 	}
-	const edge = 480
 	long := max(config.Width, config.Height)
 	if long <= edge {
 		return data, nil
@@ -366,9 +433,16 @@ func resizeArtwork(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, max(1, config.Width*edge/long), max(1, config.Height*edge/long)))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	// Bound the final filtering pass for large posters. Sampling at twice
+	// the target resolution keeps fine edges smoother than a single pass.
+	if long > 2*edge {
+		mid := image.NewRGBA(image.Rect(0, 0, dst.Rect.Dx()*2, dst.Rect.Dy()*2))
+		draw.ApproxBiLinear.Scale(mid, mid.Bounds(), src, src.Bounds(), draw.Src, nil)
+		src = mid
+	}
+	draw.BiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
 	var result bytes.Buffer
-	if err := jpeg.Encode(&result, dst, &jpeg.Options{Quality: 84}); err != nil {
+	if err := jpeg.Encode(&result, dst, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
 	return result.Bytes(), nil
@@ -387,25 +461,60 @@ func cacheArtworkFile(filename string, data []byte) error {
 	return os.Rename(f.Name(), filename)
 }
 
-func (c *ArtworkCache) evict(keep string) error {
-	type cached struct {
-		path     string
-		modified time.Time
-		size     int64
+// remember records a successful disk hit or write. Caller holds mu.
+func (c *ArtworkCache) remember(filename string, data []byte) *artworkEntry {
+	entry := c.entries[filename]
+	if entry == nil {
+		entry = &artworkEntry{path: filename}
+		entry.disk = c.disk.PushFront(entry)
+		c.entries[filename] = entry
+	} else {
+		c.disk.MoveToFront(entry.disk)
+		c.dropMemory(entry)
 	}
-	var files []cached
-	var total int64
-	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkPreview} {
+	c.totalBytes += int64(len(data)) - entry.size
+	entry.size = int64(len(data))
+	if len(data) > 0 && cap(data) <= artworkMemoryLimit {
+		entry.data = data
+		entry.memory = c.memory.PushFront(entry)
+		c.memoryBytes += int64(cap(data))
+		for c.memoryBytes > artworkMemoryLimit {
+			c.dropMemory(c.memory.Back().Value.(*artworkEntry))
+		}
+	}
+	return entry
+}
+
+func (c *ArtworkCache) dropMemory(entry *artworkEntry) {
+	if entry.memory != nil {
+		c.memory.Remove(entry.memory)
+		c.memoryBytes -= int64(cap(entry.data))
+		entry.data, entry.memory = nil, nil
+	}
+}
+
+// indexDisk runs once on the first write, under the exclusive disk lock.
+// Files already read this session are newer than the untouched entries.
+func (c *ArtworkCache) indexDisk() error {
+	if c.indexed {
+		return nil
+	}
+	var files []*artworkEntry
+	var hash [sha256.Size]byte
+	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkCard, ArtworkPreview} {
 		dir := filepath.Join(c.dir, string(level))
-		list, err := os.ReadDir(dir)
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		for _, entry := range list {
-			if len(entry.Name()) != 64 || !entry.Type().IsRegular() {
+		for _, entry := range entries {
+			if len(entry.Name()) != 2*sha256.Size || !entry.Type().IsRegular() {
 				continue
 			}
-			if _, err := hex.DecodeString(entry.Name()); err != nil {
+			if _, err := hex.Decode(hash[:], []byte(entry.Name())); err != nil {
 				continue
 			}
 			info, err := entry.Info()
@@ -415,30 +524,43 @@ func (c *ArtworkCache) evict(keep string) error {
 			if err != nil {
 				return err
 			}
-			total += info.Size()
-			filename := filepath.Join(dir, entry.Name())
-			if filename != keep {
-				files = append(files, cached{filename, info.ModTime(), info.Size()})
-			}
+			files = append(files, &artworkEntry{path: filepath.Join(dir, entry.Name()), touched: info.ModTime(), size: info.Size()})
 		}
 	}
-	if total <= c.quota {
-		return nil
-	}
-	slices.SortFunc(files, func(a, b cached) int {
-		if cmp := a.modified.Compare(b.modified); cmp != 0 {
+	slices.SortFunc(files, func(a, b *artworkEntry) int {
+		if cmp := b.touched.Compare(a.touched); cmp != 0 {
 			return cmp
 		}
-		return strings.Compare(a.path, b.path)
+		return strings.Compare(b.path, a.path)
 	})
-	for _, file := range files {
-		if err := os.Remove(file.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range files {
+		if c.entries[entry.path] == nil {
+			entry.disk = c.disk.PushBack(entry)
+			c.entries[entry.path] = entry
+			c.totalBytes += entry.size
 		}
-		total -= file.size
-		if total <= c.quota {
+	}
+	c.indexed = true
+	return nil
+}
+
+// The just-written file is at the front and fits the quota on its own.
+// Removing a victim from both LRUs takes constant time.
+func (c *ArtworkCache) evict(keep string) error {
+	for c.totalBytes > c.quota {
+		entry := c.disk.Back().Value.(*artworkEntry)
+		if entry.path == keep {
 			break
 		}
+		if err := os.Remove(entry.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		c.dropMemory(entry)
+		c.totalBytes -= entry.size
+		c.disk.Remove(entry.disk)
+		delete(c.entries, entry.path)
 	}
 	return nil
 }

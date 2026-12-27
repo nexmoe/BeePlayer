@@ -12,6 +12,7 @@ type seekRequest struct {
 	seconds  float64
 	mode     string
 	pause    *bool
+	nextItem bool
 	playback *segmentPlayback
 	notice   string
 }
@@ -26,10 +27,18 @@ func (c *Core) enqueueSeek(req seekRequest) error {
 	}
 	var notify func()
 	if req.playback != nil {
-		notify = c.Info.beginSeek(req.seconds, req.playback)
-		if notify == nil {
-			c.seekMu.Unlock()
-			return errors.New("playback changed before segment seek")
+		if req.nextItem {
+			snap := c.Info.Snapshot()
+			if !req.playback.matches(&snap) {
+				c.seekMu.Unlock()
+				return errors.New("playback changed before segment advance")
+			}
+		} else {
+			notify = c.Info.beginSeek(req.seconds, req.playback)
+			if notify == nil {
+				c.seekMu.Unlock()
+				return errors.New("playback changed before segment seek")
+			}
 		}
 	}
 	if c.seekWake == nil {
@@ -117,7 +126,14 @@ func (c *Core) runSegmentSeek(req seekRequest) error {
 		c.behavior.openMu.Unlock()
 		return nil
 	}
-	err := c.MPV.Command("seek", number(req.seconds), req.mode)
+	var err error
+	if req.nextItem {
+		c.markCurrentHistoryWatched()
+		c.flushCurrentPlaylistProgress(true)
+		err = c.MPV.PlaylistNext()
+	} else {
+		err = c.MPV.Command("seek", number(req.seconds), req.mode)
+	}
 	c.behavior.openMu.Unlock()
 	if err == nil && req.notice != "" {
 		c.osd(model.OSDCustom, req.notice)

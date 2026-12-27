@@ -21,11 +21,28 @@ var (
 	yearTag         = regexp.MustCompile(`(?:^|[ ._\[(\-])((?:18|19|20|21)\d{2})(?:$|[ ._\])\-])`)
 	episodeMarker   = regexp.MustCompile(`(?i)(?:^|[ ._\[(\-])(?:s\d+[ ._-]*e\d+|\d+x\d+|(?:ep(?:isode)?|e|ch(?:apter)?)[ ._-]*\d+)|第[0-9零〇一二两兩三四五六七八九十百千]+[集話话]`)
 	seasonFolder    = regexp.MustCompile(`(?i)^(?:season[ ._-]*|s)(\d{1,3})$|^第([0-9零〇一二两兩三四五六七八九十百千]+)[季部]$`)
+	seasonPackTag   = regexp.MustCompile(`(?i)(?:^|[ ._\[(\-])(?:s(\d{1,3})(?:[ ._-]*-[ ._-]*s?\d{1,3})?|season[ ._-]*(\d{1,3})(?:[ ._-]*-[ ._-]*\d{1,3})?|complete)(?:$|[ ._\])\-])|第([0-9零〇一二两兩三四五六七八九十百千]+)[季部]`)
 	numberedStem    = regexp.MustCompile(`(?i)^\s*(\d{1,3})(?:v\d+)?(?:$|[ ._\-])`)
 	releaseSuffix   = regexp.MustCompile(`(?i)(?:^|[ ._\[(\-])(?:\d{3,4}[pi]|4k|uhd|hdr10\+?|dolby[ ._-]*vision|web[ ._-]*dl|bluray|blu[ ._-]*ray|x26[45]|hevc|remux)(?:$|[ ._\])\-])`)
 	releaseBrackets = regexp.MustCompile(`\[[^\]]*\]`)
 	resolutionTag   = regexp.MustCompile(`(?i)(?:^|[ ._\[(,\-])(\d{3,4}p|4k|uhd)(?:$|[ ._\]),\-])`)
 )
+
+func seriesTitleFromFolder(name string) (string, int, int, bool) {
+	season, hasSeason := 0, false
+	if loc := seasonPackTag.FindStringSubmatchIndex(name); loc != nil && loc[0] > 0 {
+		for _, pair := range [][2]int{{loc[2], loc[3]}, {loc[4], loc[5]}, {loc[6], loc[7]}} {
+			if pair[0] >= 0 && pair[1] > pair[0] {
+				season = subtitle.ChineseNumber(name[pair[0]:pair[1]])
+				hasSeason = true
+				break
+			}
+		}
+		name = name[:loc[0]]
+	}
+	title, year := titleFromStem(name)
+	return title, year, season, hasSeason
+}
 
 func titleFromStem(name string) (string, int) {
 	name = tmdbTag.ReplaceAllString(name, "")
@@ -76,6 +93,10 @@ func ParseFilename(filename string) ParsedFilename {
 	season, inSeason := seasonNumber(path.Base(dir))
 	if inSeason {
 		dir = path.Dir(dir)
+	} else if dir != "." && dir != "/" {
+		if _, _, packSeason, hasPack := seriesTitleFromFolder(path.Base(dir)); hasPack {
+			season, inSeason = packSeason, true
+		}
 	}
 	if tagged, ok := subtitle.ExplicitEpisode(stem + ".mkv"); ok {
 		parsed.IsEpisode, parsed.Episode = true, tagged.Episode
@@ -99,7 +120,7 @@ func ParseFilename(filename string) ParsedFilename {
 		}
 		parsed.Season = season
 		if dir != "." && dir != "/" {
-			if title, year := titleFromStem(path.Base(dir)); title != "" {
+			if title, year, _, _ := seriesTitleFromFolder(path.Base(dir)); title != "" {
 				parsed.Title, parsed.Year = title, year
 			}
 		}

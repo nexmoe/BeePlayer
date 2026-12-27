@@ -21,11 +21,33 @@ func TestTVmazeSearchDetailAndSeason(t *testing.T) {
 				"summary":"<p>A <b>bright</b> night &amp; a dream.</p>","image":{"medium":"https://img.example/medium.jpg"}}},
 				{"show":{"id":7,"name":"Sparse","premiered":null,"summary":null,"image":null}},{"show":null}]`)
 		case "/shows/6":
+			if got := r.URL.Query().Get("embed"); got != "cast" {
+				t.Errorf("shows/6 embed query = %q, want cast", got)
+			}
 			io.WriteString(w, `{"id":6,"name":"Northern & Lights","premiered":"2019-05-01",
 				"summary":"<p>A <b>bright</b> night &amp; a dream.</p>","image":{"original":"https://img.example/original.jpg","medium":"https://img.example/medium.jpg"},
-				"rating":{"average":8.7},"externals":{"imdb":"tt12345","thetvdb":123}}`)
+				"rating":{"average":8.7},"externals":{"imdb":"tt12345","thetvdb":123},
+				"_embedded":{"cast":[
+					{"person":{"name":"Actor One","image":{"original":"https://img.example/a1.jpg"}},"character":{"name":"Hero"}},
+					{"person":{"name":"Actor One","image":{"medium":"https://img.example/a1-dup.jpg"}},"character":{"name":"Hero Clone"}},
+					{"person":{"name":"Actor Two","image":{"medium":"https://img.example/a2.jpg"}},"character":{"name":"Sidekick"}}
+				]}}`)
+		case "/shows/6/images":
+			io.WriteString(w, `[
+				{"type":"poster","main":true,"resolutions":{"original":{"url":"https://img.example/poster-hi.jpg","width":680,"height":1000}}},
+				{"type":"background","main":false,"resolutions":{"original":{"url":"https://img.example/bg-small.jpg","width":1280,"height":720}}},
+				{"type":"background","main":true,"resolutions":{"original":{"url":"https://img.example/bg-hd.jpg","width":1920,"height":1080}}}
+			]`)
 		case "/shows/7":
 			io.WriteString(w, `{"id":7,"rating":{"average":null},"externals":{"imdb":null,"thetvdb":null}}`)
+		case "/shows/7/images":
+			io.WriteString(w, `[]`)
+		case "/lookup/shows":
+			if r.URL.Query().Get("imdb") == "tt12345" || r.URL.Query().Get("thetvdb") == "123" {
+				io.WriteString(w, `{"id":6}`)
+				return
+			}
+			http.NotFound(w, r)
 		case "/shows/6/episodes":
 			io.WriteString(w, `[
 				{"season":1,"number":1,"name":"Wrong season"},
@@ -56,8 +78,14 @@ func TestTVmazeSearchDetailAndSeason(t *testing.T) {
 	req := DetailRequest{Kind: "series", ExternalID: "6"}
 	detail, err := provider.GetDetail(ctx, req)
 	want.PosterURL = "https://img.example/original.jpg"
-	if err != nil || detail.ScrapeCandidate != want || detail.Rating != 8.7 ||
-		!maps.Equal(detail.ExternalIDs, map[string]string{TVmazeID: "6", "imdb": "tt12345", "tvdb": "123"}) {
+	wantCast := []string{"Actor One", "Actor Two"}
+	wantCastMembers := []CastMember{
+		{Name: "Actor One", Character: "Hero", Role: "cast", ProfileURL: "https://img.example/a1.jpg"},
+		{Name: "Actor Two", Character: "Sidekick", Role: "cast", ProfileURL: "https://img.example/a2.jpg"},
+	}
+	if err != nil || detail.ScrapeCandidate != want || detail.Rating != 8.7 || detail.BackdropURL != "https://img.example/bg-hd.jpg" ||
+		!maps.Equal(detail.ExternalIDs, map[string]string{TVmazeID: "6", "imdb": "tt12345", "tvdb": "123"}) ||
+		!slices.Equal(detail.Cast, wantCast) || !slices.Equal(detail.CastMembers, wantCastMembers) {
 		t.Fatalf("detail returned %+v, %v", detail, err)
 	}
 	sparse, err := provider.GetDetail(ctx, DetailRequest{ExternalID: "7"})
@@ -72,6 +100,15 @@ func TestTVmazeSearchDetailAndSeason(t *testing.T) {
 	if err != nil || !slices.Equal(episodes, wantEpisodes) {
 		t.Fatalf("episodes returned %+v, %v", episodes, err)
 	}
+	if extID, err := provider.LookupExternalID(ctx, "series", map[string]string{"imdb": "tt12345"}, ""); err != nil || extID != "6" {
+		t.Fatalf("imdb lookup = %q, %v", extID, err)
+	}
+	if extID, err := provider.LookupExternalID(ctx, "series", map[string]string{"tvdb": "123"}, ""); err != nil || extID != "6" {
+		t.Fatalf("tvdb lookup = %q, %v", extID, err)
+	}
+	if extID, err := provider.LookupExternalID(ctx, "series", map[string]string{"imdb": "tt99999"}, ""); err != nil || extID != "" {
+		t.Fatalf("missing lookup = %q, %v", extID, err)
+	}
 }
 
 func TestStripHTMLTags(t *testing.T) {
@@ -84,5 +121,35 @@ func TestStripHTMLTags(t *testing.T) {
 		if got := stripHTMLTags(raw); got != want {
 			t.Errorf("stripHTMLTags(%q) = %q, want %q", raw, got, want)
 		}
+	}
+}
+
+func TestTVmazeGetSeasonDetail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/shows/48945/seasons":
+			io.WriteString(w, `[
+				{"id":1,"number":1,"name":"","premiereDate":"2022-09-13","image":null,"summary":null},
+				{"id":2,"number":2,"name":"Edgerunners 2","premiereDate":"2026-10-20","image":{"original":"https://img.example/s2-poster.jpg"},"summary":"<p>Season 2 plot</p>"}
+			]`)
+		case "/shows/48945/episodes":
+			io.WriteString(w, `[{"season":2,"number":1,"name":"Last Chance","airdate":"2026-10-20","runtime":28,"image":{"original":"https://img.example/s2e1.jpg"}}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	provider, err := NewTVmaze(TVmazeOptions{BaseURL: server.URL, Client: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := provider.GetSeasonDetail(t.Context(), SeasonRequest{DetailRequest: DetailRequest{Kind: "series", ExternalID: "48945"}, Season: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.Detail.Title != "Edgerunners 2" || sc.Detail.Year != 2026 || sc.AirDate != "2026-10-20" ||
+		sc.Detail.Overview != "Season 2 plot" || sc.Detail.PosterURL != "https://img.example/s2-poster.jpg" ||
+		len(sc.Episodes) != 1 || sc.Episodes[0].StillURL != "https://img.example/s2e1.jpg" {
+		t.Fatalf("unexpected TVmaze season detail: %+v", sc)
 	}
 }

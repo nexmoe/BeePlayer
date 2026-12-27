@@ -142,19 +142,26 @@ func (c *Core) recordPlaylistProgress(location string, pos, dur float64, markWat
 	c.playlistMeta.mu.Unlock()
 }
 
+func (c *Core) activePlaylistLocation(snap Snapshot) string {
+	c.history.mu.Lock()
+	key := c.history.playlistKey
+	c.history.mu.Unlock()
+	if key != "" {
+		return key
+	}
+	for _, it := range snap.Playlist {
+		if it.IsCurrent || it.IsPlaying {
+			return it.Filename
+		}
+	}
+	return snap.CurrentURL
+}
+
 // flushCurrentPlaylistProgress commits the active snapshot's playback position to both
 // Core's in-session cache and snapshot.Playlist so the departing item retains exact progress.
 func (c *Core) flushCurrentPlaylistProgress(markWatched bool) {
 	snap := c.Info.Snapshot()
-	loc := snap.CurrentURL
-	if loc == "" {
-		for _, it := range snap.Playlist {
-			if it.IsCurrent || it.IsPlaying {
-				loc = it.Filename
-				break
-			}
-		}
-	}
+	loc := c.activePlaylistLocation(snap)
 	if loc == "" {
 		return
 	}
@@ -274,6 +281,13 @@ func (c *Core) enrichPlaylist(items []model.PlaylistItem, prev []model.PlaylistI
 		prevByID[mediaIdentity(p.Filename)] = p
 	}
 
+	c.trackedPlaylist.mu.Lock()
+	trackedItems := make(map[string]TrackedPlaylistItem, len(c.trackedPlaylist.items))
+	for k, v := range c.trackedPlaylist.items {
+		trackedItems[k] = v
+	}
+	c.trackedPlaylist.mu.Unlock()
+
 	c.playlistMeta.mu.Lock()
 	if c.playlistMeta.explicitTitles == nil {
 		c.playlistMeta.explicitTitles = make(map[string]string)
@@ -285,12 +299,26 @@ func (c *Core) enrichPlaylist(items []model.PlaylistItem, prev []model.PlaylistI
 		it := &items[i]
 		id := mediaIdentity(it.Filename)
 		isLocalVideo := isLocalVideoFilename(it.Filename)
+		trackedItem, hasTracked := trackedItems[id]
 
 		// Preserve explicit titles supplied on the very first unloaded observation
-		// (e.g. M3U #EXTINF), but never let mpv's late demuxed container title tag
-		// (which mpv also retains after switching away from a played item!) replace
-		// a local video's stable filename.
-		if isLocalVideo {
+		// (e.g. M3U #EXTINF) or scraped library titles, and never let mpv's late
+		// demuxed container title tag replace a local video's stable title.
+		if hasTracked {
+			if strings.TrimSpace(trackedItem.Title) != "" {
+				it.Title = trackedItem.Title
+			}
+			if strings.TrimSpace(trackedItem.Subtitle) != "" {
+				it.Subtitle = trackedItem.Subtitle
+			}
+			if strings.TrimSpace(trackedItem.ArtworkKey) != "" {
+				it.ArtworkKey = trackedItem.ArtworkKey
+			}
+			it.IsNetwork = trackedItem.IsNetwork
+			if it.Duration <= 0 && trackedItem.Duration > 0 {
+				it.Duration = trackedItem.Duration
+			}
+		} else if isLocalVideo {
 			if !c.playlistMeta.seenLocal[id] {
 				c.playlistMeta.seenLocal[id] = true
 				if !it.IsCurrent && !it.IsPlaying && strings.TrimSpace(it.Title) != "" {
@@ -305,6 +333,16 @@ func (c *Core) enrichPlaylist(items []model.PlaylistItem, prev []model.PlaylistI
 		} else if it.Title == "" {
 			if p, ok := prevByID[id]; ok && p.Title != "" {
 				it.Title = p.Title
+			}
+		}
+		if !hasTracked {
+			if p, ok := prevByID[id]; ok {
+				if it.Subtitle == "" {
+					it.Subtitle = p.Subtitle
+				}
+				if it.ArtworkKey == "" {
+					it.ArtworkKey = p.ArtworkKey
+				}
 			}
 		}
 
