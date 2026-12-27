@@ -1375,7 +1375,7 @@ func activityGroupSettled(g agentMessageGroup) bool {
 	last := g.Phases[len(g.Phases)-1]
 	if last.Kind == agentPhaseThinking {
 		for _, it := range last.Items {
-			if it.Part.State == "streaming" {
+			if it.Part.State != "done" {
 				return false
 			}
 		}
@@ -1440,127 +1440,201 @@ func toolRowInfoEqual(a, b agentToolRowInfo) bool {
 		slices.Equal(a.ArtifactIDs, b.ArtifactIDs)
 }
 
-// ---- Alma Empty Streaming Placeholder & Live Gap Orb ----
+// ---- Alma Empty Streaming Placeholder, w5ActOrb & msgWorkedDivider ----
 
-func renderEmptyStreamingThinking(state *AgentReplyUIState, msgID string, opts AgentReplyOptions) {
+const (
+	almaActOrbDelay = 800 * time.Millisecond
+	almaActOrbFade  = 300 * time.Millisecond
+)
+
+var almaOrbFadeTransition = &ui.Transition{
+	Animation: ui.Animation{
+		Duration: almaActOrbFade,
+		Ease:     ui.CubicBezier(0.4, 0, 0.2, 1),
+	},
+	Opacity: true,
+}
+
+func renderEmptyStreamingThinking(state *AgentReplyUIState, msgID string, runReader ui.Reader[*harness.Run], opts AgentReplyOptions) {
+	label := agentT("sidebar.agent.phase.thinking", "Thinking") + "..."
+	renderAlmaTypingIndicator(state, msgID, runReader, almaOrbThinking, label, opts)
+}
+
+// renderAlmaFollowingThreadRow ports Alma's w5ActOrb verbatim:
+// the "Following the thread" gap row under a live segment with 20px w5OrbitsOrb
+// (3 tilted orbital rings with particles) + shimmering label, delayed 800ms
+// with a 300ms ease-out opacity fade (immediate under DisableAnim).
+func renderAlmaFollowingThreadRow(visibleReader ui.Reader[bool], opts AgentReplyOptions) {
 	tk := cinemaSidebarTokens
 	ctx := ui.Current()
-	now := time.Now()
-	if ctx != nil {
-		now = ctx.Now()
-	}
-	startedAt := state.liveStartTime(msgID, now)
-	elapsedSec := ui.NewSignal(max(0, int(now.Sub(startedAt).Seconds())))
+	label := agentT(
+		"sidebar.agent.activity.followingThread",
+		agentLoc("Following the thread", "正在继续处理...", "処理を続けています...", "계속 처리 중..."),
+	)
 
-	var tickCancel func()
-	var scheduleTick func()
-	scheduleTick = func() {
-		if ctx == nil || tickCancel != nil {
-			return
-		}
-		tickCancel = ctx.After(time.Second, func() {
-			tickCancel = nil
-			sec := max(0, int(ctx.Now().Sub(startedAt).Seconds()))
-			elapsedSec.Set(sec)
-			scheduleTick()
+	if opts.DisableAnim || ctx == nil {
+		ui.Show(visibleReader.Get, func() {
+			ui.Row().
+				Label(label).
+				Style(
+					s.Width(s.Fill),
+					s.Height(26),
+					s.Padding(0, 6.5),
+					s.Gap(8.125),
+					s.Align(s.Center),
+					s.Justify(s.Start),
+				).
+				Children(func() {
+					renderAlmaLoadingOrb(almaOrbFollowing, 20*0.8125, true, true)
+					renderAlmaShimmerText(label, 13, 500, tk.textPrimary, true)
+				})
 		})
+		return
 	}
-	scheduleTick()
+
+	appearSig := ui.NewSignal[float32](0)
+	var delayCancel func()
 	ui.OnCleanup(func() {
-		if tickCancel != nil {
-			tickCancel()
-			tickCancel = nil
+		if delayCancel != nil {
+			delayCancel()
+			delayCancel = nil
 		}
 	})
 
-	var pulseLoop *ui.Animated
-	if !opts.DisableAnim {
-		pulseLoop = ui.Loop(1800*time.Millisecond, ui.Bounce(ui.EaseInOut))
-	}
-
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Height(26),
-		s.Gap(6.5),
-		s.Align(s.Center),
-		s.Justify(s.Start),
-		s.Padding(0, 6.5),
-		s.Radius(6),
-	).Children(func() {
-		ui.Icon(agentIcon("brain")).Label("Activity icon").Style(
-			s.Width(12.5),
-			s.Height(12.5),
-			s.NoShrink(true),
-			s.TextColor(tk.textSecondary.Alpha(0.8)),
-		)
-		ui.Text(agentT("sidebar.agent.phase.thinking", "Thinking")+"…").Style(s.Dynamic(func() s.Attr {
-			op := float32(1)
-			if pulseLoop != nil {
-				op = 0.55 + 0.45*pulseLoop.Get()
+	ui.Watch(visibleReader.Get, func(vis, _ bool) {
+		if delayCancel != nil {
+			delayCancel()
+			delayCancel = nil
+		}
+		if !vis {
+			appearSig.Set(0)
+			return
+		}
+		appearSig.Set(0)
+		delayCancel = ctx.After(almaActOrbDelay, func() {
+			delayCancel = nil
+			if ui.Untrack(visibleReader.Get) {
+				appearSig.Set(1)
 			}
-			return s.Of(
-				s.FontSize(13),
-				s.FontWeight(500),
-				s.TextColor(tk.textPrimary),
-				s.Opacity(op),
-				s.NoWrap(true),
-				s.NoShrink(true),
-			)
-		})).Unselectable()
-		ui.Show(func() bool { return elapsedSec.Get() >= 1 }, func() {
-			ui.Text(func() string {
-				return formatLiveElapsed(time.Duration(elapsedSec.Get()) * time.Second)
-			}).Style(
-				s.FontSize(13),
-				s.TextColor(tk.textMuted),
-				s.FontFeatures("tnum"),
-				s.NoWrap(true),
-				s.NoShrink(true),
-			).Unselectable()
 		})
+	})
+
+	ui.Show(visibleReader.Get, func() {
+		ui.Row().
+			Label(label).
+			Style(s.Dynamic(func() s.Attr {
+				return s.Of(
+					s.Width(s.Fill),
+					s.Height(26),
+					s.Padding(0, 6.5),
+					s.Gap(8.125),
+					s.Align(s.Center),
+					s.Justify(s.Start),
+					s.Opacity(appearSig.Get()),
+					ui.Animate(almaOrbFadeTransition),
+				)
+			})).
+			Children(func() {
+				renderAlmaLoadingOrb(almaOrbFollowing, 20*0.8125, true, false)
+				renderAlmaShimmerText(label, 13, 500, tk.textPrimary, false)
+			})
 	})
 }
 
-func renderLiveGapOrb(opts AgentReplyOptions) {
-	tk := cinemaSidebarTokens
-	var pulseLoop *ui.Animated
-	if !opts.DisableAnim {
-		pulseLoop = ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
+// messageHasTools reports whether a derived message used at least one tool call.
+func messageHasTools(groups []agentMessageGroup) bool {
+	for _, g := range groups {
+		if g.Kind == agentGroupStandaloneTool {
+			return true
+		}
+		if g.Kind == agentGroupActivity {
+			for _, ph := range g.Phases {
+				if ph.Kind != agentPhaseThinking && len(ph.Items) > 0 {
+					return true
+				}
+			}
+		}
 	}
-	ui.Row().Style(
-		s.Width(s.Fill),
-		s.Height(22),
-		s.Padding(2, 6.5),
-		s.Gap(6),
-		s.Align(s.Center),
-		s.Justify(s.Start),
-	).Children(func() {
-		ui.Box().Style(s.Dynamic(func() s.Attr {
-			op := float32(0.85)
-			if pulseLoop != nil {
-				op = 0.35 + 0.65*pulseLoop.Get()
-			}
-			return s.Of(
-				s.Width(5),
-				s.Height(5),
-				s.Radius(999),
+	return false
+}
+
+// computeWorkedForDuration ports Alma's Worked for wall-clock calculation from
+// messages_activity.go for completed tool-using turns (>= 1s).
+func computeWorkedForDuration(msg harness.Message, run *harness.Run, groups []agentMessageGroup, streaming bool) string {
+	if streaming || !messageHasTools(groups) {
+		return ""
+	}
+	var dur time.Duration
+	if run != nil {
+		if !run.CreatedAt.IsZero() && !run.UpdatedAt.IsZero() && run.UpdatedAt.After(run.CreatedAt) {
+			dur = run.UpdatedAt.Sub(run.CreatedAt)
+		}
+		var usageMs float64
+		if run.Usage.TTFTMs > 0 {
+			usageMs += float64(run.Usage.TTFTMs)
+		}
+		if run.Usage.OutputTokens > 0 && run.Usage.TokensPerSecond > 0 {
+			usageMs += (float64(run.Usage.OutputTokens) / run.Usage.TokensPerSecond) * 1000
+		}
+		if ud := time.Duration(math.Round(usageMs)) * time.Millisecond; ud > dur {
+			dur = ud
+		}
+	}
+	if dur < time.Second && msg.ThinkingMs >= 1000 {
+		dur = time.Duration(msg.ThinkingMs) * time.Millisecond
+	}
+	if dur < time.Second {
+		return ""
+	}
+	sec := max(1, int(math.Round(dur.Seconds())))
+	return formatLiveElapsed(time.Duration(sec) * time.Second)
+}
+
+// agentWorkedAt ports Alma's msgWorkedAt: returns the group index before which
+// the Worked for divider is placed (before the closing text answer, or at
+// len(groups) when the reply ended on a tool, or -1 for none).
+func agentWorkedAt(groups []agentMessageGroup, workedFor string, streaming bool) int {
+	if streaming || workedFor == "" {
+		return -1
+	}
+	n := len(groups)
+	if n > 1 && groups[n-1].Kind == agentGroupText {
+		return n - 1
+	}
+	return n
+}
+
+// renderAlmaWorkedDivider ports Alma's msgWorkedDivider verbatim:
+// ──── Worked for 12s ──── (hairline + muted 11.5px text + hairline).
+func renderAlmaWorkedDivider(dur string) {
+	if dur == "" {
+		return
+	}
+	tk := cinemaSidebarTokens
+	label := agentTf(
+		"sidebar.agent.workedFor",
+		agentLoc("Worked for {duration}", "耗时 {duration}", "{duration} 処理", "{duration} 작업"),
+		map[string]any{"duration": dur},
+	)
+	rule := tk.border.Alpha(0.6)
+	ui.Row().
+		Label("Worked divider").
+		Style(
+			s.Width(s.Fill),
+			s.Margin(10, 0),
+			s.Gap(10),
+			s.Align(s.Center),
+		).
+		Children(func() {
+			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(rule))
+			ui.Text(label).Style(
+				s.FontSize(11.5),
+				s.LineHeight(1.4),
+				s.TextColor(tk.textSecondary),
 				s.NoShrink(true),
-				s.Background(s.Hex("#cba887").Alpha(op)),
-			)
-		}))
-		ui.Text(agentT("sidebar.agent.phase.thinking", "Thinking")+"…").Style(s.Dynamic(func() s.Attr {
-			op := float32(0.85)
-			if pulseLoop != nil {
-				op = 0.45 + 0.45*pulseLoop.Get()
-			}
-			return s.Of(
-				s.FontSize(12.5),
-				s.TextColor(tk.textMuted),
-				s.Opacity(op),
-				s.NoWrap(true),
-			)
-		})).Unselectable()
-	})
+			).Unselectable()
+			ui.Box().Style(s.Grow(1), s.Height(1), s.Background(rule))
+		})
 }
 
 // ---- Alma ActivitySegment Foldable Rail ----
@@ -1580,7 +1654,7 @@ func renderActivitySegment(
 	groupSig := ui.NewSignalFunc(g, activityGroupEqual)
 	thinkMsSig := ui.NewSignal(thinkingMs)
 	artsSig := ui.NewSignalFunc(artifacts, nil)
-	renderReactiveActivitySegment(state, msgID, g.SegIndex, groupSig, thinkMsSig, artsSig, liveSig, opts)
+	renderReactiveActivitySegment(state, msgID, g.SegIndex, groupSig, thinkMsSig, artsSig, liveSig, liveSig, opts)
 }
 
 type agentPhaseSlot struct {
@@ -1600,6 +1674,7 @@ func renderReactiveActivitySegment(
 	thinkingMsReader ui.Reader[int64],
 	artifactsReader ui.Reader[map[string]agent.ArtifactRef],
 	liveReader ui.Reader[bool],
+	turnStreamingReader ui.Reader[bool],
 	opts AgentReplyOptions,
 ) {
 	tk := cinemaSidebarTokens
@@ -1610,9 +1685,18 @@ func renderReactiveActivitySegment(
 	if len(initGroup.Phases) == 0 {
 		return
 	}
+	allThinkingInit := true
+	for _, ph := range initGroup.Phases {
+		if ph.Kind != agentPhaseThinking {
+			allThinkingInit = false
+			break
+		}
+	}
 	pendingInit, hasErrorInit := segmentNeedsAttention(initGroup)
 	liveInit := liveReader != nil && ui.Untrack(func() bool { return liveReader.Get() })
-	seg := state.segmentState(segKey, liveInit || pendingInit || hasErrorInit)
+	turnInit := turnStreamingReader != nil && ui.Untrack(func() bool { return turnStreamingReader.Get() })
+	heldInit := liveInit || (turnInit && !allThinkingInit)
+	seg := state.segmentState(segKey, heldInit || pendingInit || hasErrorInit)
 
 	var collapseCancel func()
 	var tickCancel func()
@@ -1647,21 +1731,39 @@ func renderReactiveActivitySegment(
 	}
 
 	type segWatchState struct {
-		live    bool
-		pending bool
-		hasErr  bool
+		live          bool
+		turnStreaming bool
+		allThinking   bool
+		pending       bool
+		hasErr        bool
 	}
 	ui.WatchFunc(func() segWatchState {
 		g := groupReader.Get()
 		pending, hasErr := segmentNeedsAttention(g)
 		live := liveReader != nil && liveReader.Get()
-		return segWatchState{live: live, pending: pending, hasErr: hasErr}
-	}, func(cur, _ segWatchState) {
-		if cur.live {
-			if collapseCancel != nil {
-				collapseCancel()
-				collapseCancel = nil
+		turn := live
+		if turnStreamingReader != nil {
+			turn = turnStreamingReader.Get()
+		}
+		allThink := len(g.Phases) > 0
+		for _, ph := range g.Phases {
+			if ph.Kind != agentPhaseThinking {
+				allThink = false
+				break
 			}
+		}
+		return segWatchState{
+			live:          live,
+			turnStreaming: turn,
+			allThinking:   allThink,
+			pending:       pending,
+			hasErr:        hasErr,
+		}
+	}, func(cur, _ segWatchState) {
+		// Alma w5ActHeld: pure thinking folds once answer text starts (!live);
+		// segments with tools stay open while turnStreaming == true until turn ends.
+		held := cur.live || (cur.turnStreaming && !cur.allThinking)
+		if cur.live {
 			if seg.liveStart.IsZero() {
 				now := time.Now()
 				if ctx != nil {
@@ -1669,29 +1771,38 @@ func renderReactiveActivitySegment(
 				}
 				seg.liveStart = state.liveStartTime(msgID, now)
 			}
+			scheduleTick()
+		} else {
+			if tickCancel != nil {
+				tickCancel()
+				tickCancel = nil
+			}
+			if seg.wasLive && !seg.liveStart.IsZero() && ctx != nil {
+				seg.finalDur = ctx.Now().Sub(seg.liveStart)
+				seg.elapsedSec.Set(max(1, int(math.Round(seg.finalDur.Seconds()))))
+			}
+		}
+
+		if held {
+			if collapseCancel != nil {
+				collapseCancel()
+				collapseCancel = nil
+			}
 			seg.wasLive = true
 			if !seg.userToggled && !seg.open.Peek() {
 				seg.open.Set(true)
 			}
-			scheduleTick()
 			return
 		}
-		if tickCancel != nil {
-			tickCancel()
-			tickCancel = nil
-		}
-		if seg.wasLive && !seg.liveStart.IsZero() && ctx != nil {
-			seg.finalDur = ctx.Now().Sub(seg.liveStart)
-			seg.elapsedSec.Set(max(1, int(math.Round(seg.finalDur.Seconds()))))
-		}
-		wasLive := seg.wasLive
+
+		wasHeld := seg.wasLive
 		seg.wasLive = false
 
 		if (cur.pending || cur.hasErr) && !seg.userToggled {
 			seg.open.Set(true)
 			return
 		}
-		if wasLive && !seg.userToggled && seg.open.Peek() {
+		if wasHeld && !seg.userToggled && seg.open.Peek() {
 			if opts.DisableAnim || ctx == nil {
 				seg.open.Set(false)
 				return
@@ -1731,6 +1842,9 @@ func renderReactiveActivitySegment(
 			return false
 		}
 		return !activityGroupSettled(groupReader.Get())
+	})
+	showFollowingOrbMemo := ui.NewMemo(func() bool {
+		return isLiveMemo.Get() && !liveActiveMemo.Get()
 	})
 	activeIconMemo := ui.NewMemo(func() string {
 		g := groupReader.Get()
@@ -1823,17 +1937,8 @@ func renderReactiveActivitySegment(
 				s.Hover(s.Background(tk.hoverBg)),
 				ui.Animate(rowHoverTransition),
 			).Children(func() {
-			// Single 12.5x12.5 muted phase icon on the left.
-			ui.DynamicOn(activeIconMemo.Get, func(iconName string) {
-				ui.Icon(agentIcon(iconName)).Label("Activity icon").Style(
-					s.Width(12.5),
-					s.Height(12.5),
-					s.NoShrink(true),
-					s.TextColor(tk.textSecondary.Alpha(0.8)),
-				)
-			})
-
-			// Compact left-aligned clickable label immediately next to the icon.
+			// Compact left-aligned clickable button wrapping icon + label + rotating
+			// chevron so clicking anywhere on the header reliably toggles the rail.
 			summaryBtn := ui.ButtonBase().
 				Label(func() string {
 					if seg.open.Get() {
@@ -1843,7 +1948,7 @@ func renderReactiveActivitySegment(
 				}).
 				OnClick(toggleRail).
 				Style(
-					s.Gap(5),
+					s.Gap(6.5),
 					s.Align(s.Center),
 					s.Justify(s.Start),
 					s.MinWidth(0),
@@ -1852,33 +1957,25 @@ func renderReactiveActivitySegment(
 					s.Cursor(s.CursorPointer),
 				)
 			summaryBtn.Children(func() {
-				ui.Show(isLiveMemo, func() {
-					ui.Text(func() string { return liveLabelMemo.Get()[0] }).Style(
-						s.FontSize(13),
-						s.FontWeight(500),
-						s.TextColor(tk.textPrimary),
-						s.NoWrap(true),
+				// Single 12.5x12.5 muted phase icon on the left.
+				ui.DynamicOn(activeIconMemo.Get, func(iconName string) {
+					ui.Icon(agentIcon(iconName)).Label("Activity icon").Style(
+						s.Width(12.5),
+						s.Height(12.5),
 						s.NoShrink(true),
-					).Unselectable()
+						s.TextColor(tk.textSecondary.Alpha(0.8)),
+					)
+				})
 
-					ui.Show(func() bool { return liveLabelMemo.Get()[1] != "" }, func() {
-						ui.Text(func() string { return liveLabelMemo.Get()[1] }).Style(
-							s.FontSize(13),
-							s.TextColor(tk.textSecondary),
-							s.MaxLines(1),
-							s.Ellipsis("…"),
-							s.NoShrink(false),
-							s.Shrink(1),
-							s.MinWidth(0),
-						).Unselectable()
-					})
+				ui.Show(isLiveMemo, func() {
+					renderAlmaShimmerPhaseLabel(liveLabelMemo, liveActiveMemo, tk.textPrimary, tk.textSecondary, opts.DisableAnim)
 
 					ui.Show(func() bool { return liveActiveMemo.Get() && seg.elapsedSec.Get() >= 1 }, func() {
 						ui.Text(func() string {
 							return formatLiveElapsed(time.Duration(seg.elapsedSec.Get()) * time.Second)
 						}).Style(
 							s.FontSize(13),
-							s.TextColor(tk.textMuted),
+							s.TextColor(tk.textSecondary.Alpha(0.8)),
 							s.FontFeatures("tnum"),
 							s.NoWrap(true),
 							s.NoShrink(true),
@@ -1903,13 +2000,13 @@ func renderReactiveActivitySegment(
 					})).Unselectable()
 				})
 
-				// 11.5x11.5 rotating chevron immediately beside the text.
+				// 11.5x11.5 rotating chevron clearly signaling expandability.
 				ui.Icon(agentIcon("chevron-down")).Style(s.Dynamic(func() s.Attr {
 					rot := float32(0)
 					if seg.open.Get() {
 						rot = 180
 					}
-					alpha := float32(0.55)
+					alpha := float32(0.45)
 					if seg.open.Get() || hdrHovered.Get() {
 						alpha = 0.85
 					}
@@ -1981,15 +2078,15 @@ func renderReactiveActivitySegment(
 				)
 		})
 
-		// Foldable vertical rail under header:
-		// Margin(0, 0, 0, 6) + BorderWidth(0, 0, 0, 1) + BorderColor(tk.border.Alpha(0.7)) + Padding(4, 0, 4, 13), Gap(5).
+		// Foldable vertical rail under header (verbatim Alma messages_activity.go):
+		// Margin(0, 0, 0, 9.75) + BorderWidth(0, 0, 0, 1) + BorderColor(tk.border.Alpha(0.7)) + Padding(5, 0, 3.25, 13), Gap(5).
 		ui.Show(seg.open, func() {
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Margin(0, 0, 0, 6),
+				s.Margin(0, 0, 0, 9.75),
 				s.BorderWidth(0, 0, 0, 1),
 				s.BorderColor(tk.border.Alpha(0.7)),
-				s.Padding(4, 0, 4, 13),
+				s.Padding(5, 0, 3.25, 13),
 				s.Gap(5),
 			).Children(func() {
 				ui.For(phaseSlotsMemo, phaseSlotKey, func(ps agentPhaseSlot) {
@@ -2019,6 +2116,10 @@ func renderReactiveActivitySegment(
 				})
 			})
 		})
+
+		// Alma w5ActOrb: "Following the thread" gap row under a live segment
+		// while the last phase has settled and the model works on the next step.
+		renderAlmaFollowingThreadRow(showFollowingOrbMemo, opts)
 	})
 }
 
@@ -2029,7 +2130,7 @@ func combineThinkingText(ph agentPhaseCluster) (text string, done bool) {
 		if t := strings.TrimSpace(it.Part.Text); t != "" {
 			chunks = append(chunks, t)
 		}
-		if it.Part.State == "streaming" {
+		if it.Part.State != "done" {
 			allDone = false
 		}
 	}
@@ -2075,7 +2176,13 @@ func renderLiveThinkingPhaseBody(
 			s.Padding(2, 0),
 			s.TextColor(tk.textSecondary),
 		).Children(func() {
-			markdown.Stream(sp.textSig, sp.doneSig, thinkOpts)
+			// Match Alma messages_activity.go:978: stream while live & unfinished,
+			// render full markdown.View immediately when expanded after completion.
+			if initDone {
+				markdown.View(sp.textSig.Get, thinkOpts)
+			} else {
+				markdown.Stream(sp.textSig, sp.doneSig, thinkOpts)
+			}
 		})
 	})
 }

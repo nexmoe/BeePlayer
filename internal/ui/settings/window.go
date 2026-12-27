@@ -152,6 +152,11 @@ func (w *SettingsWindow) bindUIContext(c *ui.Context) {
 	w.mu.Lock()
 	w.uiCtx = c
 	w.mu.Unlock()
+	if w.aiState != nil && w.aiState.providersDirty.Swap(false) {
+		c.Post(func() {
+			w.aiState.Refresh()
+		})
+	}
 	ui.OnCleanup(func() {
 		w.mu.Lock()
 		if w.uiCtx == c {
@@ -161,16 +166,26 @@ func (w *SettingsWindow) bindUIContext(c *ui.Context) {
 	})
 }
 
-func (w *SettingsWindow) postMain(fn func()) {
+// postMainAsync schedules fn onto the UI thread when a UI context or MyGo main
+// loop is active. It returns false when unmounted in headless tests so callers
+// can defer work instead of writing ui.Signal from a background goroutine.
+func (w *SettingsWindow) postMainAsync(fn func()) bool {
 	w.mu.Lock()
 	c := w.uiCtx
 	w.mu.Unlock()
-	if c != nil && mygo.App.IsReady() {
+	if c != nil {
 		c.Post(fn)
-		return
+		return true
 	}
 	if mygo.App.IsReady() {
 		mygo.RunOnMain(fn)
+		return true
+	}
+	return false
+}
+
+func (w *SettingsWindow) postMain(fn func()) {
+	if w.postMainAsync(fn) {
 		return
 	}
 	fn()
@@ -198,6 +213,9 @@ func (w *SettingsWindow) SetAgentService(svc *agent.Service) {
 	w.postMain(func() {
 		if w.aiState != nil {
 			w.aiState.Refresh()
+			if w.selectedPage.Peek() == PageAI {
+				w.aiState.EnsureCLIsSynced()
+			}
 		}
 	})
 }
@@ -411,6 +429,9 @@ func (w *SettingsWindow) Open(pageID string) {
 			w.win = nil
 		}
 		w.mu.Unlock()
+		if w.aiState != nil {
+			w.aiState.Close()
+		}
 		w.cleanupPluginHosts()
 	})
 	w.mu.Lock()
@@ -424,6 +445,9 @@ func (w *SettingsWindow) Close() {
 	win := w.win
 	w.win = nil
 	w.mu.Unlock()
+	if w.aiState != nil {
+		w.aiState.Close()
+	}
 	w.cleanupPluginHosts()
 	if win != nil {
 		win.Close()
@@ -499,6 +523,7 @@ func (w *SettingsWindow) refreshPageState(pageID string) {
 		w.utilitiesState.RefreshStats()
 	case PageAI:
 		w.aiState.Refresh()
+		w.aiState.EnsureCLIsSynced()
 	case PagePlugin:
 		w.pluginState.RefreshExtensions()
 	}

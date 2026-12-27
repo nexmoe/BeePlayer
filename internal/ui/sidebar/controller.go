@@ -686,16 +686,23 @@ func (c *Controller) Close() {
 	}
 }
 
-func (c *Controller) dispatch(fn func()) {
+func (c *Controller) dispatchAsync(fn func()) bool {
 	c.postMu.RLock()
 	post := c.postFn
 	c.postMu.RUnlock()
 	if post != nil {
 		post(fn)
-		return
+		return true
 	}
 	if mygo.App.IsReady() {
 		mygo.RunOnMain(fn)
+		return true
+	}
+	return false
+}
+
+func (c *Controller) dispatch(fn func()) {
+	if c.dispatchAsync(fn) {
 		return
 	}
 	fn()
@@ -712,6 +719,14 @@ func (c *Controller) bindContextPost() {
 	c.postMu.Lock()
 	c.postFn = ctx.Post
 	c.postMu.Unlock()
+	if c.agentShell != nil && c.agentShell.providersDirty.Swap(false) {
+		ctx.Post(func() {
+			if svc := c.agentShell.service(); svc != nil {
+				c.agentShell.refreshProvidersFromService(svc)
+				c.agentShell.scanningCLIs.Set(false)
+			}
+		})
+	}
 	ui.OnCleanup(func() {
 		c.postMu.Lock()
 		c.postFn = nil
@@ -806,6 +821,9 @@ func (c *Controller) Show(tab beeui.SidebarTab) {
 		if c.agentShell != nil {
 			c.agentShell.activateCurrentOrOverview()
 		}
+	}
+	if group != GroupAgent && c.agentShell != nil && mygo.App.IsReady() {
+		c.agentShell.warmUpInBackground()
 	}
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)

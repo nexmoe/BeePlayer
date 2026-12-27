@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,7 +22,9 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ai"
 	"github.com/nexmoe/BeePlayer/internal/ai/acp"
 	"github.com/nexmoe/BeePlayer/internal/ai/jsjson"
+	"github.com/nexmoe/BeePlayer/internal/harness/acpcli"
 	"github.com/nexmoe/BeePlayer/internal/harness/approval"
+	"github.com/nexmoe/BeePlayer/internal/harness/sysproxy"
 )
 
 const fixtureSecret = "secret-never-save-97"
@@ -30,6 +36,12 @@ func openRunner(t *testing.T, c Config) *Service {
 	}
 	if c.Secrets == nil {
 		c.Secrets = &MemorySecrets{}
+	}
+	if c.Host.LookPath == nil {
+		c.Host.LookPath = func(string, string) (string, error) { return "", exec.ErrNotFound }
+	}
+	if c.Host.SystemProxy == nil {
+		c.Host.SystemProxy = (sysproxy.Config{}).WithEnv
 	}
 	s, err := NewService(c)
 	check(t, err)
@@ -596,5 +608,351 @@ func TestRunnerClosePending(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 {
+		var err error
+		switch os.Args[1] {
+		case "--experimental-acp":
+			err = serveRunnerAgent()
+		case "--mcp-proxy":
+			var port int
+			port, err = strconv.Atoi(os.Args[2])
+			if err == nil {
+				err = acp.RunToolProxyRuntime(context.Background(), port, os.Getenv(acp.ToolProxyTokenEnv), "test", os.Stdin, os.Stdout)
+			}
+		default:
+			os.Exit(m.Run())
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+type runnerProxyConfig struct {
+	Command string
+	Args    []string
+	Env     []struct{ Name, Value string }
+}
+
+func (p runnerProxyConfig) call() (string, error) {
+	if len(p.Args) != 2 || p.Args[0] != "--mcp-proxy" || len(p.Env) != 1 || p.Env[0].Name != acp.ToolProxyTokenEnv {
+		return "", errors.New("unexpected MCP proxy configuration")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, p.Command, p.Args...)
+	cmd.Env = append(os.Environ(), p.Env[0].Name+"="+p.Env[0].Value)
+	cmd.Stdin = strings.NewReader(`{"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"name":"read_fixture","arguments":{"id":42}}}` + "\n")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	var reply struct {
+		Result struct {
+			Content []struct{ Text string }
+			IsError bool
+		}
+	}
+	if err = json.Unmarshal(out, &reply); err != nil {
+		return "", err
+	}
+	if reply.Result.IsError || len(reply.Result.Content) != 1 {
+		return "", fmt.Errorf("MCP proxy call failed: %s", out)
+	}
+	return reply.Result.Content[0].Text, nil
+}
+
+func serveRunnerAgent() error {
+	const proxyURL = "http://127.0.0.1:1"
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		if os.Getenv(key) != proxyURL {
+			return fmt.Errorf("missing injected %s", key)
+		}
+	}
+	for _, key := range []string{"NO_PROXY", "no_proxy"} {
+		for _, host := range []string{"127.0.0.1", "localhost", "::1", "existing.example", "system.example"} {
+			if !slices.Contains(strings.Split(os.Getenv(key), ","), host) {
+				return fmt.Errorf("%s missing %s", key, host)
+			}
+		}
+	}
+	var proxy runnerProxyConfig
+	out := json.NewEncoder(os.Stdout)
+	in := bufio.NewScanner(os.Stdin)
+	for in.Scan() {
+		var q struct {
+			ID     int
+			Method string
+			Params struct {
+				SessionID, ConfigID, Value string
+				MCPServers                 []runnerProxyConfig
+			}
+		}
+		if err := json.Unmarshal(in.Bytes(), &q); err != nil {
+			return err
+		}
+		var result any
+		switch q.Method {
+		case "initialize":
+			result = json.RawMessage(`{"protocolVersion":1,"authMethods":[{"id":"chat-gpt"},{"id":"api-key"}]}`)
+		case "session/new":
+			if len(q.Params.MCPServers) != 1 {
+				return errors.New("expected a loopback MCP server")
+			}
+			proxy = q.Params.MCPServers[0]
+			result = json.RawMessage(`{"sessionId":"fixture","configOptions":[{"id":"model","category":"model","currentValue":"old","options":[{"value":"new"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"high"}]}]}`)
+		case "session/set_config_option":
+			if q.Params.ConfigID != "model" || q.Params.Value != "new" {
+				return fmt.Errorf("unexpected config RPC %s=%s", q.Params.ConfigID, q.Params.Value)
+			}
+			// The pinned model already defaults to low. The selected effort
+			// must use these refreshed options and skip a redundant RPC.
+			result = json.RawMessage(`{"configOptions":[{"id":"model","category":"model","currentValue":"new","options":[{"value":"new"}]},{"id":"effort","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"xhigh"}]}]}`)
+		case "session/prompt":
+			var gate []byte
+			gate, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "stream-gate"))
+			if err != nil {
+				return err
+			}
+			send := func(update *jsjson.Object) error {
+				return out.Encode(jsjson.Obj("jsonrpc", "2.0", "method", "session/update", "params", jsjson.Obj("sessionId", q.Params.SessionID, "update", update)))
+			}
+			for _, thought := range []string{"First", " thought."} {
+				if err := send(jsjson.Obj("sessionUpdate", "agent_thought_chunk", "content", jsjson.Obj("type", "text", "text", thought))); err != nil {
+					return err
+				}
+				res, err := http.Get(string(gate))
+				if err != nil {
+					return err
+				}
+				res.Body.Close()
+			}
+			if err := send(jsjson.Obj("sessionUpdate", "tool_call", "toolCallId", "echo", "title", "beeplayer:read_fixture", "rawInput", jsjson.Obj("id", 42), "status", "in_progress")); err != nil {
+				return err
+			}
+			value, err := proxy.call()
+			if err != nil {
+				return err
+			}
+			if err := send(jsjson.Obj("sessionUpdate", "tool_call_update", "toolCallId", "echo", "status", "completed", "rawOutput", value)); err != nil {
+				return err
+			}
+			if err := send(jsjson.Obj("sessionUpdate", "agent_message_chunk", "content", jsjson.Obj("type", "text", "text", value))); err != nil {
+				return err
+			}
+			result = json.RawMessage(`{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":3,"thoughtTokens":2}}`)
+		default:
+			return fmt.Errorf("unexpected ACP method %q", q.Method)
+		}
+		if err := out.Encode(jsjson.Obj("jsonrpc", "2.0", "id", q.ID, "result", result)); err != nil {
+			return err
+		}
+	}
+	return in.Err()
+}
+
+func TestRunnerACPReasoningAndLoopback(t *testing.T) {
+	home := t.TempDir()
+	exe, err := os.Executable()
+	check(t, err)
+	gate := make(chan struct{}, 2)
+	url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-gate:
+			w.WriteHeader(http.StatusNoContent)
+		case <-r.Context().Done():
+		}
+	})
+	check(t, os.WriteFile(filepath.Join(home, "stream-gate"), []byte(url), 0600))
+	host := acpcli.Host{
+		Home: home, Getenv: func(string) string { return "" },
+		Environ: func() []string { return []string{"no_proxy=existing.example"} },
+		SystemProxy: sysproxy.ParseScutil(`<dictionary> {
+  HTTPEnable : 1
+  HTTPProxy : 127.0.0.1
+  HTTPPort : 1
+  HTTPSEnable : 1
+  HTTPSProxy : 127.0.0.1
+  HTTPSPort : 1
+  ExceptionsList : <array> {
+    0 : system.example
+  }
+}`).WithEnv,
+		LookPath: func(string, string) (string, error) { return "", exec.ErrNotFound },
+	}
+	s := openRunner(t, Config{Host: host, CLIBinaryPath: exe, Tools: []Tool{{
+		ToolDef: ToolDef{Name: "read_fixture"},
+		Execute: func(_ context.Context, _ ToolContext, raw json.RawMessage) (ToolOutput, error) {
+			if string(raw) != `{"id":42}` {
+				return ToolOutput{}, fmt.Errorf("unexpected tool args: %s", raw)
+			}
+			return ToolOutput{Text: "loopback tool succeeded"}, nil
+		},
+	}}})
+	check(t, s.SaveProvider(t.Context(), ProviderConfig{
+		ID: "cli-gemini", Kind: ProviderACPCLI, Enabled: true, CLICommand: exe, ModelID: "new",
+	}, ""))
+	thread := freeChat(t, s.Store, "")
+	want := []string{"First", "First thought."}
+	seen := 0
+	done := sendTurn(t, s, SendRequest{ThreadID: thread.ID, Text: "Run the fixture", ThinkingLevel: ThinkingLow}, func(e Event) {
+		if e.Patch == nil || e.Patch.Run.Status != RunRunning || seen == len(want) {
+			return
+		}
+		for _, msg := range e.Patch.Messages {
+			for _, part := range msg.Parts {
+				if part.Type == PartReasoning && part.Text == want[seen] {
+					seen++
+					gate <- struct{}{}
+					return
+				}
+			}
+		}
+	})
+	if done.Status != RunCompleted || seen != len(want) || len(done.Tools) != 1 || done.Tools[0].Status != ToolCompleted {
+		t.Fatalf("turn = %+v, reasoning snapshots = %d", done, seen)
+	}
+	msg, err := s.Store.GetMessage(t.Context(), done.MessageID)
+	check(t, err)
+	if msg.Thinking != want[1] || msg.ThinkingMs <= 0 || msg.Text != "loopback tool succeeded" {
+		t.Fatalf("persisted message = %+v", msg)
+	}
+	run, err := s.Store.GetRun(t.Context(), done.ID)
+	check(t, err)
+	elapsed := run.UpdatedAt.Sub(run.CreatedAt).Milliseconds()
+	if run.Usage.TTFTMs <= 0 || elapsed <= run.Usage.TTFTMs || run.Usage.OutputTokens != 3 ||
+		run.Usage.ReasoningTokens != 2 || run.Usage.TokensPerSecond <= 0 {
+		t.Fatalf("persisted usage = %+v, wall time = %d ms", run.Usage, elapsed)
+	}
+}
+
+func TestSyncLocalCLIs(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	codex := filepath.Join(home, ".codex")
+	check(t, os.Mkdir(codex, 0700))
+	check(t, os.WriteFile(filepath.Join(codex, "models_cache.json"), []byte(`{"models":[{"slug":"fast-model","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},"xhigh"],"service_tiers":[{"id":"priority"}]}]}`), 0600))
+	ctx := t.Context()
+	store, err := OpenStore(ctx, filepath.Join(dir, "agent", "agent.sqlite"))
+	check(t, err)
+	check(t, store.PutProvider(ctx, ProviderConfig{ID: "cli-claude", Kind: ProviderACPCLI, Name: "Opted out", Enabled: false}))
+	check(t, store.Close())
+
+	probing := make(chan struct{}, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	var probeCalls atomic.Int32
+	s := openRunner(t, Config{DataDir: dir, Host: acpcli.Host{
+		Home: home, Getenv: func(string) string { return "" }, Environ: func() []string { return nil },
+		LookPath: func(name, _ string) (string, error) {
+			switch name {
+			case "codex", "claude", "agy-acp":
+				return filepath.Join(home, name), nil
+			default:
+				return "", exec.ErrNotFound
+			}
+		},
+		ExecProbe: func(ctx context.Context, _ string, _ []string, _ []string) ([]byte, error) {
+			probeCalls.Add(1)
+			select {
+			case probing <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+				return []byte("1.2.3"), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}})
+	select {
+	case <-probing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("automatic CLI sync did not start")
+	}
+	events := watchEvents(t, s)
+	models := s.InstantCLIModels("cli-codex")
+	if len(models) != 1 || models[0].ID != "fast-model" || models[0].DefaultReasoningEffort != "low" ||
+		!models[0].Fast || !slices.Equal(models[0].ThinkingEffort, []string{"low", "xhigh"}) {
+		t.Fatalf("instant Codex models = %+v", models)
+	}
+	if starters := s.InstantCLIModels("cli-gemini"); len(starters) == 0 || starters[0].ID != "default" || probeCalls.Load() != 1 {
+		t.Fatalf("starter models = %+v, scan calls = %d", starters, probeCalls.Load())
+	}
+	close(release)
+	select {
+	case e := <-events:
+		if e.Type != "providers.updated" {
+			t.Fatalf("automatic sync event = %+v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("automatic CLI sync did not register providers")
+	}
+	done := make(chan error, 3)
+	for range 3 {
+		go func() {
+			_, err := s.SyncLocalCLIs(ctx)
+			done <- err
+		}()
+	}
+	for range 3 {
+		check(t, <-done)
+	}
+	all, err := s.ListProviders(ctx)
+	check(t, err)
+	if len(all) != 3 {
+		t.Fatalf("registered providers = %+v", all)
+	}
+	registered, err := s.Store.GetProvider(ctx, "cli-codex")
+	check(t, err)
+	if registered.ModelID != "fast-model" || !registered.Enabled || registered.Kind != ProviderACPCLI {
+		t.Fatalf("Codex registration = %+v", registered)
+	}
+	disabled, err := s.Store.GetProvider(ctx, "cli-claude")
+	check(t, err)
+	if disabled.Enabled || disabled.Name != "Opted out" {
+		t.Fatalf("disabled provider changed: %+v", disabled)
+	}
+	adapter, err := s.Store.GetProvider(ctx, "cli-agy")
+	check(t, err)
+	if !adapter.Enabled || adapter.ModelID != "default" {
+		t.Fatalf("adapter-only registration = %+v", adapter)
+	}
+}
+
+func TestFetchModelsUpdatesCache(t *testing.T) {
+	url := serverFor(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":[{"id":"cached","display_name":"Cached"}]}`)
+	})
+	s := openRunner(t, Config{})
+	fixtureProvider(t, s, url, "openai", "cached")
+	events := watchEvents(t, s)
+	models, err := s.FetchModels(t.Context(), "test")
+	check(t, err)
+	select {
+	case e := <-events:
+		if e.Type != "providers.updated" {
+			t.Fatalf("model discovery event = %+v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("model discovery did not publish an update")
+	}
+	models[0].Name = "changed"
+	cached := s.CachedModels("test")
+	if len(cached) != 1 || cached[0].ID != "cached" || cached[0].Name != "Cached" {
+		t.Fatalf("cached provider models = %+v", cached)
 	}
 }

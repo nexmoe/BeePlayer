@@ -240,12 +240,25 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 		return r
 	}, nil)
 
-	// Model capability check for Vision & Thinking levels.
+	// Model capability check for Vision & Thinking levels (respecting CLI ModelInfo.ThinkingEffort).
 	capsMemo := ui.NewMemoFunc(func() harness.ModelCapabilities {
 		_ = a.providersRev.Get()
 		_ = a.selectedModelRef.Get()
-		if p, ok := a.activeProviderConfig(); ok {
-			return harness.EffectiveModelCapabilities(p)
+		if p, info, ok := a.activeProviderAndModelInfo(); ok {
+			caps := harness.EffectiveModelCapabilities(p)
+			if len(info.ThinkingEffort) > 0 {
+				var levels []harness.ThinkingLevel
+				for _, eff := range info.ThinkingEffort {
+					if lvl := parseThinkingEffort(eff); lvl != "" && !slices.Contains(levels, lvl) {
+						levels = append(levels, lvl)
+					}
+				}
+				if len(levels) > 0 {
+					caps.Reasoning = true
+					caps.ThinkingLevels = levels
+				}
+			}
+			return caps
 		}
 		return harness.ModelCapabilities{
 			Vision:         true,
@@ -343,6 +356,18 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 		return len(a.draft.Get()) + len(a.attachments.Get())*100000 + strings.Count(a.draft.Get(), "\n")*1000
 	}, func(_, _ int) {
 		applyLayout(true)
+	})
+
+	// Focus composer TextArea whenever Edit-in-Composer is triggered.
+	ui.Watch(a.composerFocusReq.Get, func(req, _ uint64) {
+		if req == 0 {
+			return
+		}
+		ctx.Post(func() {
+			if taPtr != nil {
+				taPtr.Focus()
+			}
+		})
 	})
 
 	insertMentionOption := func(opt composerMentionOption) {
@@ -472,7 +497,8 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 		}
 		text := strings.TrimSpace(a.draft.Peek())
 		atts := a.attachments.Peek()
-		if text == "" && len(atts) == 0 {
+		editing := a.editingMsgID.Peek() != ""
+		if text == "" && len(atts) == 0 && (!editing || len(a.editingImageIDs) == 0) {
 			return
 		}
 		imgIDs := make([]string, 0, len(atts))
@@ -482,11 +508,15 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 		a.draft.Set("")
 		a.attachments.Set(nil)
 		a.mentionOpen.Set(false)
+		if editing {
+			a.submitEditedMessage(text, imgIDs)
+			return
+		}
 		a.sendPromptWithParent(text, "", imgIDs)
 	}
 
-	// Outer dock container housing the Clipii capsule (popovers attach natively via ui.PopoverBase).
-	ui.Box().
+	// Outer dock container housing Alma Edit Banner + Clipii capsule (popovers attach natively via ui.PopoverBase).
+	ui.Column().
 		Label("Agent Chat Composer").
 		Style(
 			s.Position(s.Relative),
@@ -494,6 +524,52 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 			s.NoShrink(true),
 		).
 		Children(func() {
+			// Verbatim Alma msgEditBanner directly above the floating Composer capsule.
+			ui.Show(func() bool { return a.editingMsgID.Get() != "" }, func() {
+				ui.Row().
+					Label("Agent Edit Banner").
+					Style(
+						s.Width(s.Fill),
+						s.Margin(0, 0, 6.5, 0),
+						s.Padding(6.5, 9.75),
+						s.Radius(8.125),
+						s.BorderWidth(1),
+						s.BorderColor(tk.border.Alpha(0.5)),
+						s.Background(s.Hex("#232327").Alpha(0.85)),
+						s.Justify(s.SpaceBetween),
+						s.Align(s.Center),
+					).
+					Children(func() {
+						ui.Row().Style(s.Gap(6.5), s.Align(s.Center)).Children(func() {
+							ui.Icon(sbIcon("pencil")).Style(s.Width(13), s.Height(13), s.TextColor(tk.textPrimary), s.NoShrink(true))
+							ui.Text(agentT("sidebar.agent.editBanner", "Edit")).Style(
+								s.FontSize(12.5),
+								s.LineHeight(1.35),
+								s.TextColor(tk.textPrimary),
+							)
+						})
+						ui.ButtonBase().
+							Label(agentT("sidebar.agent.cancelEdit", "Cancel edit")).
+							Tooltip(agentT("sidebar.agent.cancel", "Cancel")).
+							Style(
+								s.Width(19.5),
+								s.Height(19.5),
+								s.Radius(9.75),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Background(s.Transparent),
+								s.TextColor(tk.textMuted),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+							).
+							OnClick(func() {
+								a.cancelEditMessage()
+							}).
+							Children(func() {
+								ui.Icon(sbIcon("x")).Style(s.Width(13), s.Height(13))
+							})
+					})
+			})
 			// VidBee Clipii Capsule (.dark .clipii-quick-capture):
 			// #282A30 surface, 44px single-line pill (radius 28) <-> expanded card (radius 20).
 			capsuleEl := ui.Column().
@@ -661,6 +737,12 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 													}
 													return true
 												}
+											}
+
+											// Escape in composer while in edit mode cancels edit cleanly.
+											if k.Key == ui.KeyEscape && a.editingMsgID.Peek() != "" {
+												a.cancelEditMessage()
+												return true
 											}
 
 											// Atomic Backspace for inline $skill / @video pill badges.
@@ -841,6 +923,9 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 									if opening {
 										modelPopoverView.Set("root")
 										a.modelSearch.Set("")
+										if !a.hasEnabledProvider() {
+											a.syncLocalCLIsAsync(false)
+										}
 									}
 									a.modelMenuOpen.Set(opening)
 								}).
@@ -1193,6 +1278,7 @@ func (c *Controller) renderAgentModelRootMenu(
 				).
 				OnClick(func() {
 					a.modelSearch.Set("")
+					a.probePlaceholderCLIModels()
 					popoverView.Set("models")
 				}).
 				Children(func() {
@@ -1323,7 +1409,7 @@ func (c *Controller) renderAgentModelCommandMenu(popoverView *ui.Signal[string])
 				)
 			})
 
-		// Scrollable max-h-[280px] list of clean 36px-tall model rows (Local Coding CLIs + BYOK).
+		// Scrollable max-h-[280px] list of clean 36px-tall model rows (all Local Coding CLI models + BYOK).
 		ui.ScrollView().
 			Style(s.Width(s.Fill), s.MaxHeight(280), s.Padding(4)).
 			Children(func() {
@@ -1332,42 +1418,41 @@ func (c *Controller) renderAgentModelCommandMenu(popoverView *ui.Signal[string])
 					q := strings.ToLower(strings.TrimSpace(a.modelSearch.Get()))
 					activeRef := a.selectedModelRef.Get()
 
+					options := a.buildChatModelOptions(q)
 					a.mu.RLock()
-					providers := slices.Clone(a.providers)
 					clis := slices.Clone(a.discoveredCLIs)
+					providers := slices.Clone(a.providers)
 					a.mu.RUnlock()
-
-					var matchedProviders []harness.ProviderConfig
-					for _, p := range providers {
-						if !p.Enabled {
-							continue
-						}
-						if q != "" &&
-							!strings.Contains(strings.ToLower(p.Name), q) &&
-							!strings.Contains(strings.ToLower(p.ModelID), q) &&
-							!strings.Contains(strings.ToLower(p.PresetID), q) {
-							continue
-						}
-						matchedProviders = append(matchedProviders, p)
-					}
 
 					var extraCLIs []acpcli.CLI
 					for _, cli := range clis {
-						if cli.Path == "" {
+						if cli.Path == "" && cli.AdapterPath == "" {
 							continue
 						}
 						if q != "" && !strings.Contains(strings.ToLower(cli.Name), q) && !strings.Contains(strings.ToLower(cli.ID), q) {
 							continue
 						}
-						alreadyListed := slices.ContainsFunc(matchedProviders, func(p harness.ProviderConfig) bool {
-							return p.PresetID == cli.ID || p.ID == cli.ID
+						alreadyListed := slices.ContainsFunc(providers, func(p harness.ProviderConfig) bool {
+							return p.Enabled && (p.PresetID == cli.ID || p.ID == cli.ID)
 						})
 						if !alreadyListed {
 							extraCLIs = append(extraCLIs, cli)
 						}
 					}
 
-					if len(matchedProviders) == 0 && len(extraCLIs) == 0 {
+					if len(options) == 0 && len(extraCLIs) == 0 {
+						if a.scanningCLIs.Get() {
+							ui.Row().
+								Style(s.Width(s.Fill), s.Padding(16, 12), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).
+								Children(func() {
+									renderAlmaLoadingOrb(almaOrbThinking, 14, true, c.disableAnimations.Peek())
+									ui.Text(agentT("sidebar.agent.detectingCLIs", "Detecting local Coding CLIs…")).Style(
+										s.FontSize(12.5),
+										s.TextColor(tk.textSecondary),
+									)
+								})
+							return
+						}
 						ui.Text(agentT("sidebar.agent.model.noModels", "No models found")).Style(
 							s.Width(s.Fill),
 							s.Padding(16, 12),
@@ -1379,8 +1464,8 @@ func (c *Controller) renderAgentModelCommandMenu(popoverView *ui.Signal[string])
 					}
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
-						for _, p := range matchedProviders {
-							c.renderModelSelectRow(p, activeRef)
+						for _, opt := range options {
+							c.renderChatModelOptionRow(opt, activeRef)
 						}
 						for _, cli := range extraCLIs {
 							c.renderDiscoveredCLIRow(cli)
@@ -1475,7 +1560,8 @@ func (c *Controller) renderAgentThinkingSubmenu(
 			})
 
 		ui.Column().Style(s.Width(s.Fill), s.Padding(4), s.Gap(2)).Children(func() {
-			for _, lvl := range levels {
+			menuLevels := append([]harness.ThinkingLevel{""}, levels...)
+			for _, lvl := range menuLevels {
 				l := lvl
 				lbl := thinkingLevelLabel(l)
 				ui.ButtonBase().
@@ -1522,31 +1608,186 @@ func (c *Controller) renderAgentThinkingSubmenu(
 	})
 }
 
-func (c *Controller) renderModelSelectRow(p harness.ProviderConfig, activeRef string) {
+type chatModelOption struct {
+	ProviderID   string
+	ProviderName string
+	ProviderKind harness.ProviderKind
+	ModelID      string
+	Label        string
+	Tag          string
+	Ref          string
+	ModelInfo    acpcli.ModelInfo
+}
+
+func (a *agentShellState) buildChatModelOptions(query string) []chatModelOption {
+	svc := a.service()
+	a.mu.RLock()
+	providers := slices.Clone(a.providers)
+	cachedByProvider := make(map[string][]acpcli.ModelInfo, len(a.providerModels))
+	for k, v := range a.providerModels {
+		cachedByProvider[k] = slices.Clone(v)
+	}
+	a.mu.RUnlock()
+
+	matchesQuery := func(fields ...string) bool {
+		if query == "" {
+			return true
+		}
+		for _, f := range fields {
+			if strings.Contains(strings.ToLower(f), query) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var out []chatModelOption
+	for _, p := range providers {
+		if !p.Enabled {
+			continue
+		}
+		if p.Kind == harness.ProviderACPCLI {
+			models := cachedByProvider[p.ID]
+			if len(models) == 0 && svc != nil {
+				models = svc.InstantCLIModels(p.ID)
+			}
+			if len(models) == 0 {
+				id := p.ModelID
+				if id == "" {
+					id = "default"
+				}
+				models = []acpcli.ModelInfo{{ID: id, Name: id}}
+			}
+			for _, m := range models {
+				label := strings.TrimSpace(m.Name)
+				if label == "" {
+					label = m.ID
+				}
+				tag := p.Name
+				if m.ID == "default" {
+					label = p.Name
+					tag = "CLI"
+				} else if label == tag {
+					tag = "CLI"
+				}
+				if !matchesQuery(p.Name, p.ID, p.PresetID, m.ID, label) {
+					continue
+				}
+				out = append(out, chatModelOption{
+					ProviderID:   p.ID,
+					ProviderName: p.Name,
+					ProviderKind: p.Kind,
+					ModelID:      m.ID,
+					Label:        label,
+					Tag:          tag,
+					Ref:          formatModelRef(p.ID, m.ID),
+					ModelInfo:    m,
+				})
+			}
+			continue
+		}
+
+		// BYOK provider: merge CachedModels (plus configured ModelID).
+		models := cachedByProvider[p.ID]
+		if len(models) == 0 && svc != nil {
+			models = svc.CachedModels(p.ID)
+		}
+		if len(models) > 0 {
+			seen := make(map[string]bool, len(models)+1)
+			if p.ModelID != "" {
+				seen[p.ModelID] = true
+				lbl := shortModelLabel(p.ModelID, p.Name)
+				if matchesQuery(p.Name, p.ID, p.PresetID, p.ModelID, lbl) {
+					tag := p.Name
+					if tag == lbl {
+						tag = ""
+					}
+					out = append(out, chatModelOption{
+						ProviderID:   p.ID,
+						ProviderName: p.Name,
+						ProviderKind: p.Kind,
+						ModelID:      p.ModelID,
+						Label:        lbl,
+						Tag:          tag,
+						Ref:          formatModelRef(p.ID, p.ModelID),
+						ModelInfo:    acpcli.ModelInfo{ID: p.ModelID, Name: lbl},
+					})
+				}
+			}
+			for _, m := range models {
+				if m.ID == "" || seen[m.ID] {
+					continue
+				}
+				seen[m.ID] = true
+				lbl := strings.TrimSpace(m.Name)
+				if lbl == "" {
+					lbl = shortModelLabel(m.ID, p.Name)
+				}
+				if !matchesQuery(p.Name, p.ID, p.PresetID, m.ID, lbl) {
+					continue
+				}
+				tag := p.Name
+				if tag == lbl {
+					tag = ""
+				}
+				out = append(out, chatModelOption{
+					ProviderID:   p.ID,
+					ProviderName: p.Name,
+					ProviderKind: p.Kind,
+					ModelID:      m.ID,
+					Label:        lbl,
+					Tag:          tag,
+					Ref:          formatModelRef(p.ID, m.ID),
+					ModelInfo:    m,
+				})
+			}
+			continue
+		}
+
+		lbl := shortModelLabel(p.ModelID, p.Name)
+		if !matchesQuery(p.Name, p.ID, p.PresetID, p.ModelID, lbl) {
+			continue
+		}
+		tag := p.Name
+		if tag == lbl {
+			tag = ""
+		}
+		out = append(out, chatModelOption{
+			ProviderID:   p.ID,
+			ProviderName: p.Name,
+			ProviderKind: p.Kind,
+			ModelID:      p.ModelID,
+			Label:        lbl,
+			Tag:          tag,
+			Ref:          formatModelRef(p.ID, p.ModelID),
+			ModelInfo:    acpcli.ModelInfo{ID: p.ModelID, Name: lbl},
+		})
+	}
+	return out
+}
+
+func shortModelLabel(modelID, fallback string) string {
+	if modelID == "" {
+		return fallback
+	}
+	if idx := strings.LastIndex(modelID, "/"); idx >= 0 && idx+1 < len(modelID) {
+		return modelID[idx+1:]
+	}
+	return modelID
+}
+
+func (c *Controller) renderChatModelOptionRow(opt chatModelOption, activeRef string) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
-	ref := formatModelRef(p.ID, p.ModelID)
-	selected := activeRef == ref || (activeRef == "" && p.Enabled)
+	selected := activeRef == opt.Ref
 
-	modelLabel := p.ModelID
-	if modelLabel == "" {
-		modelLabel = p.Name
-	} else if idx := strings.LastIndex(modelLabel, "/"); idx >= 0 && idx+1 < len(modelLabel) {
-		modelLabel = modelLabel[idx+1:]
-	}
-	tag := p.Name
-	if p.Kind == harness.ProviderACPCLI && tag == modelLabel {
-		tag = "CLI"
-	} else if tag == modelLabel {
-		tag = ""
-	}
 	iconName := "cpu"
-	if p.Kind == harness.ProviderACPCLI {
+	if opt.ProviderKind == harness.ProviderACPCLI {
 		iconName = "terminal"
 	}
 
 	ui.ButtonBase().
-		Label(modelLabel).
+		Label(opt.Label).
 		Style(
 			s.Width(s.Fill),
 			s.Height(36),
@@ -1560,17 +1801,20 @@ func (c *Controller) renderModelSelectRow(p harness.ProviderConfig, activeRef st
 			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08))),
 		).
 		OnClick(func() {
-			a.selectedModelRef.Set(ref)
+			a.selectedModelRef.Set(opt.Ref)
+			// Default smoothly to "" (model default) when switching models rather than forcing slow xhigh.
+			nextThinking := harness.ThinkingLevel("")
+			a.selectedThinking.Set(nextThinking)
 			a.modelMenuOpen.Set(false)
 			if svc := a.service(); svc != nil {
 				if tid := a.activeThreadID.Peek(); tid != "" {
-					_ = svc.Store.SetThreadModel(context.Background(), tid, ref, a.selectedThinking.Peek())
+					_ = svc.Store.SetThreadModel(context.Background(), tid, opt.Ref, nextThinking)
 				}
 			}
 		}).
 		Children(func() {
 			ui.Icon(sbIcon(iconName)).Style(s.Width(16), s.Height(16), s.TextColor(tk.textSecondary), s.NoShrink(true))
-			ui.Text(modelLabel).Style(
+			ui.Text(opt.Label).Style(
 				s.Grow(1),
 				s.MinWidth(0),
 				s.FontSize(13.5),
@@ -1580,9 +1824,9 @@ func (c *Controller) renderModelSelectRow(p harness.ProviderConfig, activeRef st
 				s.MaxLines(1),
 				s.Ellipsis("…"),
 			)
-			if tag != "" {
-				ui.Text(tag).Style(
-					s.MaxWidth(84),
+			if opt.Tag != "" {
+				ui.Text(opt.Tag).Style(
+					s.MaxWidth(92),
 					s.NoShrink(true),
 					s.FontSize(12),
 					s.FontFeatures("tnum"),
@@ -1617,17 +1861,41 @@ func (c *Controller) renderDiscoveredCLIRow(cli acpcli.CLI) {
 }
 
 func (a *agentShellState) activeModelButtonLabel() string {
-	p, ok := a.activeProviderConfig()
+	p, info, ok := a.activeProviderAndModelInfo()
 	if !ok {
 		return agentT("sidebar.agent.model.selectModel", "Select Model")
 	}
+	if p.Kind == harness.ProviderACPCLI && (p.ModelID == "" || p.ModelID == "default") {
+		return p.Name
+	}
+	if info.Name != "" && info.Name != "Default" && info.ID == p.ModelID {
+		return info.Name
+	}
 	if p.ModelID != "" {
-		if idx := strings.LastIndex(p.ModelID, "/"); idx >= 0 && idx+1 < len(p.ModelID) {
-			return p.ModelID[idx+1:]
-		}
-		return p.ModelID
+		return shortModelLabel(p.ModelID, p.Name)
 	}
 	return p.Name
+}
+
+func parseThinkingEffort(raw string) harness.ThinkingLevel {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "off", "none":
+		return harness.ThinkingOff
+	case "minimal", "min":
+		return harness.ThinkingMinimal
+	case "low":
+		return harness.ThinkingLow
+	case "medium", "med":
+		return harness.ThinkingMedium
+	case "high":
+		return harness.ThinkingHigh
+	case "xhigh":
+		return harness.ThinkingXHigh
+	case "max":
+		return harness.ThinkingMax
+	default:
+		return ""
+	}
 }
 
 func normalizeThinkingLevels(caps harness.ModelCapabilities) []harness.ThinkingLevel {
@@ -1659,6 +1927,8 @@ func normalizeThinkingLevels(caps harness.ModelCapabilities) []harness.ThinkingL
 
 func thinkingLevelLabel(l harness.ThinkingLevel) string {
 	switch l {
+	case "":
+		return agentT("sidebar.agent.thinking.default", "Default")
 	case harness.ThinkingOff:
 		return agentT("sidebar.agent.thinking.off", "Off")
 	case harness.ThinkingMinimal:

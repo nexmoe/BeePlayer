@@ -51,6 +51,13 @@ type Service struct {
 	http         *http.Client
 	cfg          Config
 	settings     sync.Mutex
+	modelsMu     sync.RWMutex
+	models       map[string][]acpcli.ModelInfo
+	codexCatalog acpcli.CodexCatalog
+	cliSyncMu    sync.Mutex
+	cliSync      *localCLISync
+	stopCLIScan  context.CancelFunc
+	cliScanDone  chan struct{}
 	skills       *skills.Manager
 	closeOnce    sync.Once
 	closeErr     error
@@ -106,11 +113,18 @@ func NewService(cfg Config) (*Service, error) {
 	s.Approvals.OnPending = s.approvalPending
 	s.Questions.OnPending = s.questionPending
 	s.ACP = acpcli.NewManager(acpcli.Options{Host: s.host, CLIBin: cfg.CLIBinaryPath, Tools: s.proxyTools})
+	scanCtx, cancel := context.WithCancel(context.Background())
+	s.stopCLIScan, s.cliScanDone = cancel, make(chan struct{})
+	go func() {
+		defer close(s.cliScanDone)
+		s.loadLocalCLIModels(scanCtx)
+	}()
 	return s, nil
 }
 
 func (s *Service) Close() error {
 	s.closeOnce.Do(func() {
+		s.stopCLIScan()
 		s.mu.Lock()
 		s.closed = true
 		for _, t := range s.active {
@@ -118,6 +132,7 @@ func (s *Service) Close() error {
 		}
 		s.mu.Unlock()
 		s.wg.Wait()
+		<-s.cliScanDone
 		s.ACP.Close()
 		s.MCP.Close()
 		s.Events.Close()

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -138,6 +139,9 @@ func (s *Service) SaveProvider(ctx context.Context, p ProviderConfig, plainSecre
 		}
 		return safeError(err, plainSecret)
 	}
+	if modelSource(old) != modelSource(p) {
+		s.clearCachedModels(p.ID)
+	}
 	if old.SecretRef != "" && old.SecretRef != p.SecretRef {
 		return safeError(s.secrets.Delete(old.SecretRef), plainSecret)
 	}
@@ -153,6 +157,7 @@ func (s *Service) DeleteProvider(ctx context.Context, id string) error {
 	if err = s.Store.DeleteProvider(ctx, id); err != nil {
 		return err
 	}
+	s.clearCachedModels(id)
 	if p.SecretRef != "" {
 		return safeError(s.secrets.Delete(p.SecretRef))
 	}
@@ -259,6 +264,168 @@ func configureModel(o *ai.StreamTextOptions, p ProviderConfig, threadID string, 
 	}
 }
 func (s *Service) DiscoverCLIs(ctx context.Context) []acpcli.CLI { return s.host.DiscoverCLIs(ctx) }
+
+type localCLISync struct {
+	done chan struct{}
+	clis []acpcli.CLI
+	err  error
+}
+
+// SyncLocalCLIs registers installed agents while preserving existing provider
+// settings. Concurrent callers share the same in-progress scan.
+func (s *Service) SyncLocalCLIs(ctx context.Context) ([]acpcli.CLI, error) {
+	s.cliSyncMu.Lock()
+	if scan := s.cliSync; scan != nil {
+		s.cliSyncMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-scan.done:
+			return slices.Clone(scan.clis), scan.err
+		}
+	}
+	scan := &localCLISync{done: make(chan struct{})}
+	s.cliSync = scan
+	s.cliSyncMu.Unlock()
+
+	scan.clis = s.DiscoverCLIs(ctx)
+	scan.err = s.registerLocalCLIs(ctx, scan.clis)
+	s.cliSyncMu.Lock()
+	close(scan.done)
+	s.cliSync = nil
+	s.cliSyncMu.Unlock()
+	return slices.Clone(scan.clis), scan.err
+}
+
+func (s *Service) registerLocalCLIs(ctx context.Context, clis []acpcli.CLI) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.settings.Lock()
+	defer s.settings.Unlock()
+	providers, err := s.Store.ListProviders(ctx)
+	if err != nil {
+		return err
+	}
+	nextOrder := 0
+	existing := make(map[string]bool, len(providers))
+	for _, p := range providers {
+		existing[p.ID] = true
+		nextOrder = max(nextOrder, p.SortOrder+1)
+	}
+	added := false
+	defer func() {
+		if added {
+			s.Events.publish(Event{Type: "providers.updated"})
+		}
+	}()
+	for _, cli := range clis {
+		if existing[cli.ID] || (cli.Path == "" && cli.AdapterPath == "") {
+			continue
+		}
+		model := s.InstantCLIModels(cli.ID)[0]
+		if err := s.Store.PutProvider(ctx, ProviderConfig{
+			ID: cli.ID, Name: cli.Name, Kind: ProviderACPCLI,
+			Enabled: true, ModelID: model.ID, SortOrder: nextOrder,
+		}); err != nil {
+			return err
+		}
+		added = true
+		nextOrder++
+	}
+	return nil
+}
+
+func (s *Service) loadLocalCLIModels(ctx context.Context) {
+	clis, err := s.SyncLocalCLIs(ctx)
+	if err != nil {
+		return
+	}
+	for _, cli := range clis {
+		if ctx.Err() != nil {
+			return
+		}
+		// Automatic loading uses installed adapters. Explicit FetchModels
+		// can still use the regular on-demand launcher.
+		if cli.AdapterPath == "" || cli.Login == "unauthenticated" ||
+			(cli.ID == "cli-codex" && len(s.codexCatalog.Models(s.host)) > 0) {
+			continue
+		}
+		p, err := s.Store.GetProvider(ctx, cli.ID)
+		if err != nil || !p.Enabled || p.Kind != ProviderACPCLI {
+			continue
+		}
+		source := p
+		if source.CLICommand == "" {
+			source.CLICommand = cli.AdapterPath
+		}
+		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if models, err := s.fetchModels(probe, source, ""); err == nil {
+			s.cacheModels(probe, p, models)
+		}
+		cancel()
+	}
+}
+
+// InstantCLIModels returns the local Codex catalog, a cached probe, or the
+// agent's default model. It never starts a subprocess.
+func (s *Service) InstantCLIModels(cliID string) []acpcli.ModelInfo {
+	switch cliID {
+	case "cli-codex":
+		if models := s.codexCatalog.Models(s.host); len(models) > 0 {
+			return models
+		}
+	case "cli-claude", "cli-gemini", "cli-agy", "cli-dsh":
+	default:
+		return nil
+	}
+	if models := s.CachedModels(cliID); len(models) > 0 {
+		return models
+	}
+	return []acpcli.ModelInfo{{ID: "default", Name: "Default"}}
+}
+
+// CachedModels returns a copy of the last successful discovery for a provider.
+func (s *Service) CachedModels(providerID string) []acpcli.ModelInfo {
+	s.modelsMu.RLock()
+	defer s.modelsMu.RUnlock()
+	return cloneModels(s.models[providerID])
+}
+
+func cloneModels(models []acpcli.ModelInfo) []acpcli.ModelInfo {
+	out := slices.Clone(models)
+	for i := range out {
+		out[i].ThinkingEffort = slices.Clone(out[i].ThinkingEffort)
+	}
+	return out
+}
+
+func modelSource(p ProviderConfig) [5]string {
+	return [5]string{string(p.Kind), preset(p), p.BaseURL, p.CLICommand, p.SecretRef}
+}
+
+func (s *Service) clearCachedModels(id string) {
+	s.modelsMu.Lock()
+	delete(s.models, id)
+	s.modelsMu.Unlock()
+}
+
+func (s *Service) cacheModels(ctx context.Context, p ProviderConfig, models []acpcli.ModelInfo) {
+	s.settings.Lock()
+	defer s.settings.Unlock()
+	current, err := s.Store.GetProvider(ctx, p.ID)
+	if err != nil || modelSource(current) != modelSource(p) {
+		return
+	}
+	s.modelsMu.Lock()
+	if s.models == nil {
+		s.models = make(map[string][]acpcli.ModelInfo)
+	}
+	s.models[p.ID] = cloneModels(models)
+	s.modelsMu.Unlock()
+	s.Events.publish(Event{Type: "providers.updated"})
+}
+
 func (s *Service) FetchModels(ctx context.Context, id string) ([]acpcli.ModelInfo, error) {
 	p, err := s.Store.GetProvider(ctx, id)
 	if err != nil {
@@ -269,6 +436,9 @@ func (s *Service) FetchModels(ctx context.Context, id string) ([]acpcli.ModelInf
 		return nil, err
 	}
 	models, err := s.fetchModels(ctx, p, key)
+	if err == nil {
+		s.cacheModels(ctx, p, models)
+	}
 	return models, safeError(err, key)
 }
 func (s *Service) TestProvider(ctx context.Context, p ProviderConfig, plainSecret string) error {

@@ -19,17 +19,33 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/harness"
+	"github.com/nexmoe/BeePlayer/internal/harness/acpcli"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 )
 
+func emptyAgentTestHost(t *testing.T) acpcli.Host {
+	t.Helper()
+	return acpcli.Host{
+		GOOS:     "linux",
+		Home:     t.TempDir(),
+		Getenv:   func(string) string { return "" },
+		Environ:  func() []string { return nil },
+		LookPath: func(string, string) (string, error) { return "", os.ErrNotExist },
+		ExecProbe: func(context.Context, string, []string, []string) ([]byte, error) {
+			return nil, os.ErrNotExist
+		},
+	}
+}
+
 func newTestAgentService(t *testing.T, withProvider bool) *agent.Service {
 	t.Helper()
 	svc, err := agent.NewService(agent.Config{
 		DataDir: t.TempDir(),
 		Secrets: &harness.MemorySecrets{},
+		Host:    emptyAgentTestHost(t),
 		Locale:  func() string { return "en" },
 	})
 	if err != nil {
@@ -1824,4 +1840,391 @@ func TestAgentMenuRowLeftAlignment(t *testing.T) {
 	tt.Type("@")
 	tt.Frame()
 	assertRowLeftAligned("Agent Mention Menu", "Mention @video")
+}
+
+func waitAgentUI(t *testing.T, tt *ui.Tester, timeout time.Duration, pred func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		tt.Frame()
+		if pred() {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestAgentAlmaUserBubbleHoverToolbarAndEditInComposer(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/alma-bubble.mp4")
+	svc := newTestAgentService(t, true)
+	ctx := context.Background()
+	mediaKey := agent.MediaKeyForURL("/movies/alma-bubble.mp4")
+
+	th, err := svc.CreateThread(ctx, mediaKey, "Alma Bubble UX")
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	sentAt := time.Date(2026, 12, 26, 15, 4, 0, 0, time.Local)
+	u1 := harness.Message{ID: "u1", ThreadID: th.ID, Role: "user", Text: "Original question to edit in composer", CreatedAt: sentAt}
+	a1 := harness.Message{
+		ID: "a1", ThreadID: th.ID, ParentID: "u1", Role: "assistant",
+		Text: "First reply", Parts: []harness.Part{{Type: harness.PartText, Text: "First reply"}}, CreatedAt: sentAt.Add(time.Second),
+	}
+	for _, m := range []harness.Message{u1, a1} {
+		if err := svc.Store.PutMessage(ctx, m); err != nil {
+			t.Fatalf("PutMessage %s: %v", m.ID, err)
+		}
+	}
+	if err := svc.Store.SetLeafID(ctx, th.ID, a1.ID); err != nil {
+		t.Fatalf("SetLeafID: %v", err)
+	}
+
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+	ctrl.OpenAgentFreeChat(th.ID)
+
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 960, 720)
+	t.Cleanup(tt.Close)
+	tt.Advance(260 * time.Millisecond)
+
+	// 1. Verify Alma user bubble geometry: right-aligned, <=80% width, asymmetric Radius(24,4,24,24), #232327 fill.
+	bubbleRect, ok := tt.Find("Agent User Bubble")
+	if !ok {
+		t.Fatalf("expected Agent User Bubble, texts=%v", tt.Texts())
+	}
+	sbRect, ok := tt.Find("Trailing Sidebar Surface")
+	if !ok {
+		t.Fatal("expected Trailing Sidebar Surface")
+	}
+	if bubbleRect.W > sbRect.W*0.81 {
+		t.Fatalf("expected user bubble width <= 80%% of sidebar, got bubble=%.1f sidebar=%.1f", bubbleRect.W, sbRect.W)
+	}
+
+	// Verify the user toolbar's Edit control is a compact 22.75x22.75 icon-only button
+	// (no always-visible text button) and hidden at Opacity(0) before hover.
+	editBtnRect, ok := tt.Find("Edit")
+	if !ok {
+		t.Fatal("expected icon-only Edit button inside Agent User Toolbar")
+	}
+	if editBtnRect.W > 24 || editBtnRect.H > 24 {
+		t.Fatalf("expected compact 22.75x22.75 icon-only Edit button, got %+v", editBtnRect)
+	}
+	// Before hover, toolbar opacity is 0 -> no bright ink inside the Edit button rect.
+	if _, foundInk := firstRowInkX(tt.Image(), editBtnRect, editBtnRect); foundInk {
+		t.Fatalf("expected user toolbar hidden (Opacity 0) before hover, but found visible ink in %+v", editBtnRect)
+	}
+
+	// Verify Alma dark bubble background (#232327) and asymmetric top corners:
+	// top-left corner (Radius 24) shows panel bg (#0A0A0B), top-right corner (Radius 4) shows #232327!
+	img := tt.Image()
+	pixelNear := func(x, y float32, wantR, wantG, wantB uint8) bool {
+		px := img.RGBAAt(int(math.Round(float64(x))), int(math.Round(float64(y))))
+		dr := int(px.R) - int(wantR)
+		dg := int(px.G) - int(wantG)
+		db := int(px.B) - int(wantB)
+		return dr*dr+dg*dg+db*db <= 12*12
+	}
+	if pixelNear(bubbleRect.X+3, bubbleRect.Y+3, 0x23, 0x23, 0x27) {
+		t.Fatalf("expected top-left corner of user bubble to have large 24px Alma radius (not filled at +3,+3)")
+	}
+	if !pixelNear(bubbleRect.X+bubbleRect.W-4, bubbleRect.Y+4, 0x23, 0x23, 0x27) {
+		px := img.RGBAAt(int(bubbleRect.X+bubbleRect.W-4), int(bubbleRect.Y+4))
+		t.Fatalf("expected top-right corner of user bubble to have tight 4px radius with #232327 fill, got rgba(%d,%d,%d,%d)", px.R, px.G, px.B, px.A)
+	}
+
+	// 2. Hover user bubble -> reveals hover icon-only toolbar with time, Copy, Regenerate, Edit.
+	tt.MoveTo(bubbleRect.Center())
+	tt.Advance(200 * time.Millisecond)
+
+	if _, ok := tt.Find("Agent User Toolbar"); !ok {
+		t.Fatal("expected Agent User Toolbar")
+	}
+	if !tt.HasText("15:04") {
+		t.Fatalf("expected clock send time 15:04 in user toolbar, texts=%v", tt.Texts())
+	}
+	for _, btnLabel := range []string{"Copy message", "Regenerate", "Edit"} {
+		if _, ok := tt.Find(btnLabel); !ok {
+			t.Fatalf("expected icon button %q in Agent User Toolbar", btnLabel)
+		}
+	}
+
+	// 3. Click Edit on user bubble -> populates composer draft, focuses composer, shows Alma Edit Banner above capsule!
+	if err := tt.Click("Edit"); err != nil {
+		t.Fatalf("Click Edit: %v", err)
+	}
+	tt.Frame()
+	if got := ctrl.agentShell.editingMsgID.Peek(); got != "u1" {
+		t.Fatalf("expected editingMsgID=u1, got %q", got)
+	}
+	if got := ctrl.agentShell.draft.Peek(); got != u1.Text {
+		t.Fatalf("expected composer draft populated with %q, got %q", u1.Text, got)
+	}
+	if !tt.Focused("Message Agent") {
+		t.Fatal("expected composer Message Agent to receive focus when Edit is clicked")
+	}
+	bannerRect, ok := tt.Find("Agent Edit Banner")
+	if !ok {
+		t.Fatal("expected Alma Agent Edit Banner visible above composer")
+	}
+	capRect, ok := tt.Find("Agent Composer Capsule")
+	if !ok {
+		t.Fatal("expected Agent Composer Capsule")
+	}
+	if bannerRect.Y+bannerRect.H > capRect.Y+1 {
+		t.Fatalf("expected Agent Edit Banner above Agent Composer Capsule: banner=%+v capsule=%+v", bannerRect, capRect)
+	}
+
+	// 4. Click Cancel (×) on Edit Banner -> exits edit mode cleanly and clears draft.
+	if err := tt.Click("Cancel edit"); err != nil {
+		t.Fatalf("Click Cancel edit: %v", err)
+	}
+	tt.Frame()
+	if ctrl.agentShell.editingMsgID.Peek() != "" || ctrl.agentShell.draft.Peek() != "" {
+		t.Fatalf("expected Cancel edit to clear editingMsgID and draft, got id=%q draft=%q",
+			ctrl.agentShell.editingMsgID.Peek(), ctrl.agentShell.draft.Peek())
+	}
+	if _, ok := tt.Find("Agent Edit Banner"); ok {
+		t.Fatal("expected Agent Edit Banner hidden after Cancel edit")
+	}
+
+	// 5. Re-enter Edit mode and press Escape in composer -> cancels edit mode cleanly.
+	tt.MoveTo(bubbleRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	if err := tt.Click("Edit"); err != nil {
+		t.Fatalf("Click Edit (2): %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if ctrl.agentShell.editingMsgID.Peek() != "" || ctrl.agentShell.draft.Peek() != "" {
+		t.Fatalf("expected Escape in composer to cancel edit mode, got id=%q draft=%q",
+			ctrl.agentShell.editingMsgID.Peek(), ctrl.agentShell.draft.Peek())
+	}
+
+	// 6. Re-enter Edit mode, modify draft, and Send -> forks a new sibling root branch (2 user versions)!
+	tt.MoveTo(bubbleRect.Center())
+	tt.Advance(200 * time.Millisecond)
+	if err := tt.Click("Edit"); err != nil {
+		t.Fatalf("Click Edit (3): %v", err)
+	}
+	tt.Frame()
+	ctrl.agentShell.draft.Set("Edited root question forked branch")
+	tt.Frame()
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("Click Send in edit mode: %v", err)
+	}
+	tt.Frame()
+
+	if ctrl.agentShell.editingMsgID.Peek() != "" {
+		t.Fatalf("expected edit mode cleared after Send, got %q", ctrl.agentShell.editingMsgID.Peek())
+	}
+	if _, ok := tt.Find("Agent Edit Banner"); ok {
+		t.Fatal("expected Agent Edit Banner hidden after Send")
+	}
+	updated, err := svc.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread after edited send: %v", err)
+	}
+	var forkedUser *harness.Message
+	for i := range updated.Messages {
+		if updated.Messages[i].Role == "user" && updated.Messages[i].Text == "Edited root question forked branch" {
+			forkedUser = &updated.Messages[i]
+			break
+		}
+	}
+	if forkedUser == nil {
+		t.Fatalf("expected forked user message in thread, messages=%+v", updated.Messages)
+	}
+	if forkedUser.ParentID != "" {
+		t.Fatalf("expected forked root user message ParentID=\"\", got %q", forkedUser.ParentID)
+	}
+	siblings, _ := harness.SiblingVersions(&updated, forkedUser.ID)
+	if len(siblings) != 2 {
+		t.Fatalf("expected 2 sibling user versions (u1 + edited fork), got %d", len(siblings))
+	}
+	svc.Abort(th.ID)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes: %v", ow)
+	}
+}
+
+func TestAgentAutoDiscoveryInstantCLIModelPicker(t *testing.T) {
+	home := t.TempDir()
+	binDir := filepath.Join(home, ".local", "bin")
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexBin := filepath.Join(binDir, "codex")
+	claudeBin := filepath.Join(binDir, "claude")
+	geminiBin := filepath.Join(binDir, "gemini")
+	for _, bin := range []string{codexBin, claudeBin, geminiBin} {
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalogJSON := `{"models":[
+		{"slug":"gpt-5.4","display_name":"GPT-5.4","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"}]},
+		{"slug":"gpt-5.4-mini","display_name":"GPT-5.4 Mini","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}
+	]}`
+	if err := os.WriteFile(filepath.Join(codexHome, "models_cache.json"), []byte(catalogJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	host := acpcli.Host{
+		GOOS: "linux",
+		Home: home,
+		Getenv: func(k string) string {
+			switch k {
+			case "CODEX_HOME":
+				return codexHome
+			case "PATH":
+				return binDir
+			default:
+				return ""
+			}
+		},
+		Environ: func() []string { return []string{"CODEX_HOME=" + codexHome} },
+		LookPath: func(name, _ string) (string, error) {
+			switch name {
+			case "codex":
+				return codexBin, nil
+			case "claude":
+				return claudeBin, nil
+			case "gemini":
+				return geminiBin, nil
+			default:
+				return "", os.ErrNotExist
+			}
+		},
+		ExecProbe: func(_ context.Context, command string, args, _ []string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "--version" {
+				return []byte("1.2.3"), nil
+			}
+			if command == codexBin && len(args) > 0 && args[0] == "login" {
+				return []byte("Logged in using ChatGPT"), nil
+			}
+			if command == claudeBin && len(args) > 0 && args[0] == "auth" {
+				return []byte(`{"loggedIn":true}`), nil
+			}
+			return nil, os.ErrNotExist
+		},
+	}
+
+	svc, err := agent.NewService(agent.Config{
+		DataDir: t.TempDir(),
+		Secrets: &harness.MemorySecrets{},
+		Host:    host,
+		Locale:  func() string { return "en" },
+	})
+	if err != nil {
+		t.Fatalf("agent.NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/autodiscover.mp4")
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+	ctrl.NewAgentFreeChat()
+
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 960, 680)
+	t.Cleanup(tt.Close)
+	tt.Advance(260 * time.Millisecond)
+
+	// Wait for automatic SyncLocalCLIs + providers.updated to auto-select Codex model with ZERO trip to Settings!
+	waitAgentUI(t, tt, 2*time.Second, func() bool {
+		return ctrl.agentShell.selectedModelRef.Peek() != "" && !ctrl.agentShell.scanningCLIs.Peek()
+	})
+	if got := ctrl.agentShell.selectedModelRef.Peek(); got != "cli-codex/gpt-5.4" {
+		t.Fatalf("expected auto-selected default model cli-codex/gpt-5.4, got %q", got)
+	}
+	if got := ctrl.agentShell.selectedThinking.Peek(); got != "" {
+		t.Fatalf("expected smooth default thinking level \"\" (not forcing xhigh), got %q", got)
+	}
+
+	// Open chat Model Selector -> Model subview -> all 3 CLIs and Codex catalog models are immediately available!
+	if err := tt.Click("Agent Model Selector"); err != nil {
+		t.Fatalf("Click Agent Model Selector: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Model"); err != nil {
+		t.Fatalf("Click Model row: %v", err)
+	}
+	tt.Frame()
+
+	for _, want := range []string{"GPT-5.4", "GPT-5.4 Mini", "Claude Code", "Gemini CLI"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("expected auto-discovered CLI/model %q directly in chat picker, texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Select GPT-5.4 Mini -> updates selectedModelRef and reasoning effort options cleanly!
+	if err := tt.Click("GPT-5.4 Mini"); err != nil {
+		t.Fatalf("Click GPT-5.4 Mini: %v", err)
+	}
+	tt.Frame()
+	if got := ctrl.agentShell.selectedModelRef.Peek(); got != "cli-codex/gpt-5.4-mini" {
+		t.Fatalf("expected selectedModelRef=cli-codex/gpt-5.4-mini, got %q", got)
+	}
+	if got := ctrl.agentShell.selectedThinking.Peek(); got != "" {
+		t.Fatalf("expected selectedThinking=\"\" on model switch, got %q", got)
+	}
+
+	// Verify Reasoning effort respects gpt-5.4-mini's ThinkingEffort (Low & Medium, NOT XHigh).
+	if err := tt.Click("Agent Model Selector"); err != nil {
+		t.Fatalf("Click Agent Model Selector (2): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Reasoning effort"); err != nil {
+		t.Fatalf("Click Reasoning effort: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Reasoning Low"); !ok {
+		t.Fatalf("expected Reasoning Low for gpt-5.4-mini, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Reasoning Medium"); !ok {
+		t.Fatalf("expected Reasoning Medium for gpt-5.4-mini, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Reasoning XHigh"); ok {
+		t.Fatalf("did not expect Reasoning XHigh for gpt-5.4-mini")
+	}
+
+	// Switch directly to Claude Code in chat picker -> updates selectedModelRef cleanly!
+	if err := tt.Click("Back"); err != nil {
+		t.Fatalf("Click Back: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Model"); err != nil {
+		t.Fatalf("Click Model (2): %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Claude Code"); err != nil {
+		t.Fatalf("Click Claude Code: %v", err)
+	}
+	tt.Frame()
+	if got := ctrl.agentShell.selectedModelRef.Peek(); got != "cli-claude/default" {
+		t.Fatalf("expected selectedModelRef=cli-claude/default, got %q", got)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes: %v", ow)
+	}
 }

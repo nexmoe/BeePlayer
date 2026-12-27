@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const CodexAcpPackage = "@agentclientprotocol/codex-acp"
@@ -107,6 +109,7 @@ func readCatalog(path string) []ModelInfo {
 		var item struct {
 			Slug        string
 			DisplayName string `json:"display_name"`
+			Default     string `json:"default_reasoning_level"`
 			Reasoning   []any  `json:"supported_reasoning_levels"`
 			Tiers       []any  `json:"service_tiers"`
 			Additional  []any  `json:"additional_speed_tiers"`
@@ -114,7 +117,7 @@ func readCatalog(path string) []ModelInfo {
 		if json.Unmarshal(raw, &item) != nil || item.Slug == "" {
 			continue
 		}
-		m := ModelInfo{ID: item.Slug, Name: item.DisplayName}
+		m := ModelInfo{ID: item.Slug, Name: item.DisplayName, DefaultReasoningEffort: item.Default}
 		if m.Name == "" {
 			m.Name = m.ID
 		}
@@ -143,6 +146,40 @@ func readCatalog(path string) []ModelInfo {
 	return models
 }
 
+func (h Host) codexCatalogPath() string {
+	h = h.defaults()
+	return CodexCatalogPath(h.Getenv("CODEX_HOME"), h.Home)
+}
+
+// CodexCatalog caches parsed models until the local catalog file changes.
+type CodexCatalog struct {
+	mu     sync.Mutex
+	path   string
+	file   os.FileInfo
+	models []ModelInfo
+}
+
+// Models reads the local catalog without launching the adapter.
+func (c *CodexCatalog) Models(h Host) []ModelInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	path := h.codexCatalogPath()
+	file, err := os.Stat(path)
+	if err != nil || !file.Mode().IsRegular() {
+		c.file, c.models = nil, nil
+		return nil
+	}
+	if c.file == nil || path != c.path || !os.SameFile(file, c.file) ||
+		file.Size() != c.file.Size() || file.ModTime() != c.file.ModTime() {
+		c.path, c.file, c.models = path, file, readCatalog(path)
+	}
+	models := slices.Clone(c.models)
+	for i := range models {
+		models[i].ThinkingEffort = slices.Clone(models[i].ThinkingEffort)
+	}
+	return models
+}
+
 // BackfillCodexCatalog preserves live model ordering and effort choices.
 func BackfillCodexCatalog(live, catalog []ModelInfo) []ModelInfo {
 	byID := map[string]ModelInfo{}
@@ -154,6 +191,9 @@ func BackfillCodexCatalog(live, catalog []ModelInfo) []ModelInfo {
 		c := byID[m.ID]
 		if len(m.ThinkingEffort) == 0 {
 			out[i].ThinkingEffort = c.ThinkingEffort
+		}
+		if m.DefaultReasoningEffort == "" {
+			out[i].DefaultReasoningEffort = c.DefaultReasoningEffort
 		}
 		out[i].Fast = m.Fast || c.Fast
 		out[i].Ultrafast = m.Ultrafast || c.Ultrafast

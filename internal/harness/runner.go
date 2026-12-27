@@ -296,7 +296,13 @@ func (t *turn) clean(text string) string { return RedactSecrets(text, t.secrets)
 func (t *turn) save(ctx context.Context, initial bool) error {
 	t.s.Events.discard(t.thread.ID)
 	t.dirty = false
-	t.run.UpdatedAt = time.Now().UTC()
+	now := time.Now()
+	t.run.UpdatedAt = now.UTC()
+	if t.done && !t.firstOutput.IsZero() {
+		// CreatedAt to UpdatedAt is the completed turn's wall-clock time.
+		// Throughput measures only the interval after the first output.
+		t.run.Usage.TokensPerSecond = float64(t.run.Usage.OutputTokens) / max(.001, now.Sub(t.firstOutput).Seconds())
+	}
 	run := t.run
 	run.Tools = slices.Clone(run.Tools)
 	msg := t.msg
@@ -460,9 +466,6 @@ func (t *turn) finish(err error) {
 		if t.run.ErrorCode == "aborted" {
 			t.run.Status = RunAborted
 		}
-	}
-	if !t.firstOutput.IsZero() {
-		t.run.Usage.TokensPerSecond = float64(t.run.Usage.OutputTokens) / max(.001, time.Since(t.firstOutput).Seconds())
 	}
 	if err := t.save(context.Background(), false); err != nil {
 		t.s.Events.publish(Event{Type: "run.error", ThreadID: t.thread.ID, RunID: t.run.ID, Data: t.clean(err.Error())})

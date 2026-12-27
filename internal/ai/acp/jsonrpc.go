@@ -260,6 +260,11 @@ func (c *Connection) process(msg *jsjson.Object) {
 	case hasMethod:
 		m, _ := method.(string)
 		if err := c.callNotification(m, params); err != nil {
+			// Status and vendor extensions are optional, but a registered
+			// handler still sees them and can report other failures.
+			if err.Code == -32601 && (strings.HasPrefix(m, "_") || strings.HasSuffix(m, "/status_update")) {
+				return
+			}
 			logf("Error handling notification %s %s", jsjson.MarshalString(msg), jsjson.MarshalString(err.Object()))
 		}
 	case hasID:

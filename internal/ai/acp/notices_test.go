@@ -4,6 +4,10 @@ package acp
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nexmoe/BeePlayer/internal/ai/jsjson"
@@ -121,5 +125,44 @@ func TestResumedSessionPrependsPendingNotices(t *testing.T) {
 	got := promptTextsFromObj(t, a.params(MethodSessionPrompt))
 	if len(got) != 2 || got[0] != "[Background update]\n\nTask finished while reaped" || got[1] != "check result" {
 		t.Fatalf("resumed session prompt = %q", got)
+	}
+}
+
+func TestVendorStatusNotifications(t *testing.T) {
+	var logged []string
+	SetLogf(func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+	defer SetLogf(nil)
+	var delivered []string
+	m := NewModel("", "", Settings{})
+	m.SetExtNotificationHandler(func(_ context.Context, method string, _ any) error {
+		delivered = append(delivered, method)
+		if method == "_broken" {
+			return errors.New("malformed payload")
+		}
+		return MethodNotFound(method)
+	})
+	client := m.newClient()
+	conn := &Connection{
+		onReq: func(ctx context.Context, method string, params any) (any, error) {
+			return client.ExtMethod(ctx, method, params)
+		},
+		onNote: func(ctx context.Context, method string, params any) error {
+			return client.ExtNotification(ctx, method, params)
+		},
+	}
+	quiet := []string{"_auth/status_update", "auth/status_update", "quota/status_update", "custom/status_update", "_another"}
+	for _, method := range quiet {
+		conn.process(jsjson.Obj("jsonrpc", "2.0", "method", method))
+	}
+	if !slices.Equal(delivered, quiet) || len(logged) != 0 {
+		t.Fatalf("notifications delivered = %q, logs = %q", delivered, logged)
+	}
+	conn.process(jsjson.Obj("jsonrpc", "2.0", "method", "unknown/notification"))
+	conn.process(jsjson.Obj("jsonrpc", "2.0", "method", "_broken"))
+	if len(logged) != 2 || !strings.Contains(logged[0], "-32601") || !strings.Contains(logged[1], "malformed payload") {
+		t.Fatalf("unexpected notification logs: %q", logged)
+	}
+	if _, err := conn.callRequest("_auth/status_update", nil); err == nil || err.Code != -32601 {
+		t.Fatalf("unknown extension request = %v", err)
 	}
 }

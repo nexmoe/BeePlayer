@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,9 +51,10 @@ type slot struct {
 }
 
 type agent struct {
-	model *acp.Model
-	proxy *acp.ToolProxyHost
-	stop  func()
+	model           *acp.Model
+	proxy           *acp.ToolProxyHost
+	stop            func()
+	modelID, effort string // pinned by the exclusive turn lease
 }
 
 // A failed session/new or model switch may echo the MCP server config
@@ -69,7 +72,7 @@ func (a *agent) stopWithError(err error) error {
 // Session is an exclusive turn lease. Release after generation (or after
 // draining the stream). The manager keeps the process alive between turns.
 type Session struct {
-	proxy   *acp.ToolProxyHost
+	agent   *agent
 	Model   *acp.Model
 	release func()
 }
@@ -215,7 +218,7 @@ func (m *Manager) Acquire(ctx context.Context, thread, cliID, modelID string) (*
 	s.command, s.catalog = opt.Command, opt.ToolCatalog
 	s.agent, s.cli, s.modelID, s.resumeID = a, cliID, modelID, a.model.SessionID()
 	m.mu.Unlock()
-	return &Session{Model: a.model, proxy: a.proxy, release: sync.OnceFunc(func() {
+	return &Session{Model: a.model, agent: a, release: sync.OnceFunc(func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		a.model.SetPermissionRequestHandler(m.opt.Permission)
@@ -326,36 +329,47 @@ func (m *Manager) startOnce(ctx context.Context, l Launch, cwd, modelID, resume 
 	if err := a.selectModel(ctx, modelID); err != nil {
 		return nil, a.stopWithError(err)
 	}
+	a.model.SetAfterStartSession(func(ctx context.Context) {
+		if err := a.selectModel(ctx, a.modelID); err != nil {
+			log.Printf("[ACP] Could not reapply the pinned model: %v", err)
+			return
+		}
+		if err := applyEffort(ctx, a.model, a.effort); err != nil {
+			log.Printf("[ACP] Could not reapply the pinned effort: %v", err)
+		}
+	})
 	return a, nil
 }
 
-// New adapters expose a model select, older ones use session/set_model.
-// Apply the choice after session/new so the SDK doesn't send the legacy
-// method to an agent that only supports session/set_config_option.
+// New adapters advertise a model option; older agents use session/set_model.
 func (a *agent) selectModel(ctx context.Context, id string) error {
-	model := a.model
-	if id == "" || model.CurrentModelID() == id {
-		model.SetModelID(id)
+	if id == "" {
+		a.modelID = id
 		return nil
 	}
-	for _, opt := range decodeSession(model.SessionResponse()).ConfigOptions {
-		if opt.ID == "" || opt.ID != "model" && opt.Category != "model" {
-			continue
+	model := a.model
+	response := decodeSession(model.SessionResponse())
+	if opt := findOption(response.ConfigOptions, "model", "model"); opt != nil {
+		if id == "default" && !slices.Contains(optionValues(opt), id) {
+			a.modelID = id
+			return nil
 		}
-		if model.CurrentModelID() != "" || opt.CurrentValue != id {
-			params := jsjson.Obj("sessionId", model.SessionID(), "configId", opt.ID, "value", id)
-			if _, err := model.Connection().SetSessionConfigOption(ctx, params); err != nil {
+		if opt.CurrentValue != id {
+			if err := model.SetSessionConfigOption(ctx, opt.ID, id); err != nil {
 				return err
 			}
 		}
 		model.SetCurrentModelID(id)
-		model.SetModelID(id)
-		return nil
+	} else if id != "default" || slices.ContainsFunc(response.Models.AvailableModels, func(m struct{ ModelID, Name string }) bool {
+		return m.ModelID == id
+	}) {
+		if model.CurrentModelID() != id {
+			if err := model.SetModel(ctx, id); err != nil {
+				return err
+			}
+		}
 	}
-	if err := model.SetModel(ctx, id); err != nil {
-		return err
-	}
-	model.SetModelID(id)
+	a.modelID = id
 	return nil
 }
 
@@ -393,35 +407,69 @@ func (m *Manager) Forget(thread string) {
 	}
 }
 
-// SetEffort only sends advertised controls, leaving older agents untouched.
+// SetEffort applies an explicit choice after the model. An empty choice
+// leaves the agent's default alone, including after a session restart.
 func (s *Session) SetEffort(ctx context.Context, level string) error {
-	if level == "" {
-		return nil
+	if err := applyEffort(ctx, s.Model, level); err != nil {
+		return err
 	}
-	for _, opt := range decodeSession(s.Model.SessionResponse()).ConfigOptions {
-		switch opt.ID {
-		case "reasoning_effort", "effort", "thought_level", "thinking_effort":
-		default:
-			if opt.Category != "thought_level" {
-				continue
-			}
-		}
-		for _, choice := range flatten(opt.Options) {
-			if choice.Value == level || level == "off" && choice.Value == "none" {
-				_, err := s.Model.Connection().SetSessionConfigOption(ctx, jsjson.Obj("sessionId", s.Model.SessionID(), "configId", opt.ID, "value", choice.Value))
-				return err
-			}
-		}
+	if s.agent != nil {
+		s.agent.effort = level
 	}
 	return nil
 }
 
-// ProxyToken is for redaction in the owning harness only.
-func (s *Session) ProxyToken() string {
-	if s.proxy == nil {
+func applyEffort(ctx context.Context, model *acp.Model, level string) error {
+	if level == "" {
+		return nil
+	}
+	opt := findOption(decodeSession(model.SessionResponse()).ConfigOptions, "thought_level",
+		"reasoning_effort", "effort", "thought_level", "thinking_effort")
+	if opt == nil {
+		return nil
+	}
+	value := resolveEffort(level, optionValues(opt))
+	if value == "" || opt.CurrentValue == value {
+		return nil
+	}
+	return model.SetSessionConfigOption(ctx, opt.ID, value)
+}
+
+func resolveEffort(level string, values []string) string {
+	if level == "off" {
+		for _, value := range []string{"none", "default"} {
+			if slices.Contains(values, value) {
+				return value
+			}
+		}
 		return ""
 	}
-	return s.proxy.AuthToken()
+	if slices.Contains(values, level) {
+		return level
+	}
+	order := []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
+	rank := slices.Index(order, level)
+	if rank < 0 {
+		return ""
+	}
+	fallback := ""
+	for i, candidate := range order {
+		if slices.Contains(values, candidate) {
+			if i > rank {
+				return candidate
+			}
+			fallback = candidate
+		}
+	}
+	return fallback
+}
+
+// ProxyToken is for redaction in the owning harness only.
+func (s *Session) ProxyToken() string {
+	if s.agent == nil || s.agent.proxy == nil {
+		return ""
+	}
+	return s.agent.proxy.AuthToken()
 }
 
 // TurnOptions binds a configured adapter, a saved session and a tool catalog

@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -34,6 +36,11 @@ type aiFeedback struct {
 // BYOK providers, MCP servers, and the unified Skills library.
 type AIPageState struct {
 	w *SettingsWindow
+
+	subMu          sync.Mutex
+	subSvc         *agent.Service
+	unsubEvents    func()
+	providersDirty atomic.Bool
 
 	agentReady *ui.Signal[bool]
 
@@ -192,12 +199,55 @@ func (as *AIPageState) runAsync(work func(func(func()))) {
 	go work(as.w.postMain)
 }
 
+func (as *AIPageState) bindServiceEvents() {
+	svc := as.svc()
+	as.subMu.Lock()
+	if as.subSvc == svc {
+		as.subMu.Unlock()
+		return
+	}
+	oldUnsub := as.unsubEvents
+	as.subSvc = svc
+	as.unsubEvents = nil
+	if svc != nil {
+		as.unsubEvents = svc.Subscribe(func(ev harness.Event) {
+			if ev.Type != "providers.updated" {
+				return
+			}
+			if !as.w.postMainAsync(func() {
+				as.Refresh()
+			}) {
+				as.providersDirty.Store(true)
+			}
+		})
+	}
+	as.subMu.Unlock()
+	if oldUnsub != nil {
+		oldUnsub()
+	}
+}
+
+// Close releases live Agent event subscriptions cleanly.
+func (as *AIPageState) Close() {
+	as.subMu.Lock()
+	oldUnsub := as.unsubEvents
+	as.unsubEvents = nil
+	as.subSvc = nil
+	as.subMu.Unlock()
+	if oldUnsub != nil {
+		oldUnsub()
+	}
+}
+
 // Refresh reloads providers, MCP servers/snapshots, and skills from agent.Service.
 func (as *AIPageState) Refresh() {
+	as.providersDirty.Store(false)
+	as.bindServiceEvents()
 	svc := as.svc()
 	if svc == nil {
 		as.agentReady.Set(false)
 		as.providers.Set(nil)
+		as.cliModels.Set(map[string][]acpcli.ModelInfo{})
 		as.mcpServers.Set(nil)
 		as.mcpSnapshots.Set(map[string]mcp.ServerSnapshot{})
 		as.skillsList.Set(nil)
@@ -208,9 +258,29 @@ func (as *AIPageState) Refresh() {
 	as.agentReady.Set(true)
 	ctx := context.Background()
 
+	var providers []harness.ProviderConfig
 	if list, err := svc.ListProviders(ctx); err == nil {
+		providers = list
 		as.providers.Set(list)
 	}
+
+	// Keep instant/cached CLI model counts up to date automatically.
+	mMap := make(map[string][]acpcli.ModelInfo)
+	for _, p := range providers {
+		if p.Kind == harness.ProviderACPCLI {
+			if models := svc.InstantCLIModels(p.ID); len(models) > 0 {
+				mMap[p.ID] = models
+			}
+		}
+	}
+	for _, c := range as.clis.Peek() {
+		if _, ok := mMap[c.ID]; !ok && (c.Path != "" || c.AdapterPath != "") {
+			if models := svc.InstantCLIModels(c.ID); len(models) > 0 {
+				mMap[c.ID] = models
+			}
+		}
+	}
+	as.cliModels.Set(mMap)
 	if srvs, err := svc.ListMCPServers(ctx); err == nil {
 		as.mcpServers.Set(srvs)
 	}
@@ -233,7 +303,45 @@ func (as *AIPageState) Refresh() {
 	as.skillPrefs.Set(prefMap)
 }
 
-// ScanCLIs discovers locally installed Coding CLIs through agent.Service.
+// EnsureCLIsSynced triggers automatic local CLI sync when PageAI opens.
+func (as *AIPageState) EnsureCLIsSynced() {
+	if as.svc() == nil || as.cliScannedOnce.Peek() || as.cliScanning.Peek() {
+		return
+	}
+	as.syncCLIsAsync(false)
+}
+
+func (as *AIPageState) syncCLIsAsync(force bool) {
+	svc := as.svc()
+	if svc == nil {
+		return
+	}
+	if !force && as.cliScannedOnce.Peek() {
+		return
+	}
+	if as.cliScanning.Peek() {
+		return
+	}
+	as.cliScanning.Set(true)
+	as.runAsync(func(post func(func())) {
+		found, _ := svc.SyncLocalCLIs(context.Background())
+		post(func() {
+			as.clis.Set(found)
+			as.cliScannedOnce.Set(true)
+			as.cliScanning.Set(false)
+			detected := 0
+			for _, c := range found {
+				if c.Path != "" || c.AdapterPath != "" {
+					detected++
+				}
+			}
+			as.cliStatus.Set(i18n.Tf("settings.ai.cli.scanDone", map[string]any{"count": detected}))
+			as.Refresh()
+		})
+	})
+}
+
+// ScanCLIs discovers and registers locally installed Coding CLIs through agent.Service.
 func (as *AIPageState) ScanCLIs(ctx context.Context) []acpcli.CLI {
 	svc := as.svc()
 	if svc == nil {
@@ -242,7 +350,7 @@ func (as *AIPageState) ScanCLIs(ctx context.Context) []acpcli.CLI {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	found := svc.DiscoverCLIs(ctx)
+	found, _ := svc.SyncLocalCLIs(ctx)
 	as.clis.Set(found)
 	as.cliScannedOnce.Set(true)
 
@@ -253,6 +361,7 @@ func (as *AIPageState) ScanCLIs(ctx context.Context) []acpcli.CLI {
 		}
 	}
 	as.cliStatus.Set(i18n.Tf("settings.ai.cli.scanDone", map[string]any{"count": detected}))
+	as.Refresh()
 	return found
 }
 
@@ -1318,51 +1427,60 @@ func (w *SettingsWindow) renderAISectionCLIs(rc *renderCtx, as *AIPageState) {
 			return
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true)).Children(func() {
-				ui.PrimaryButton(func() string {
-					if as.cliScanning.Get() {
-						return i18n.T("settings.ai.cli.scanning")
-					}
-					return i18n.T("settings.ai.cli.scanBtn")
-				}).
-					Label(i18n.T("settings.ai.cli.scanBtn")).
-					Style(kubaiPrimaryBtnStyle(rc.sc), s.NoShrink(true)).
+			// Quiet status header explaining automatic detection + subtle Refresh icon button.
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+				ui.Text(i18n.T("settings.ai.cli.autoDesc")).Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.FontSize(12),
+					s.LineHeight(1.45),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+				)
+				ui.ButtonBase().
+					Label(i18n.T("settings.ai.cli.refreshBtn")).
+					Tooltip(i18n.T("settings.ai.cli.refreshBtn")).
 					Disabled(as.cliScanning.Get).
+					Style(
+						s.Width(26),
+						s.Height(26),
+						s.Radius(7),
+						s.NoShrink(true),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Background(s.Transparent),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							sc := rc.sc()
+							return s.Of(
+								s.TextColor(sc.textSecondary),
+								s.Hover(s.Background(sc.tileSurface), s.TextColor(sc.textPrimary)),
+							)
+						}),
+						s.Disabled(s.Opacity(0.45)),
+					).
 					OnClick(func() {
-						if as.cliScanning.Peek() {
-							return
-						}
-						as.cliScanning.Set(true)
-						as.runAsync(func(post func(func())) {
-							found := as.svc().DiscoverCLIs(context.Background())
-							post(func() {
-								as.clis.Set(found)
-								as.cliScannedOnce.Set(true)
-								as.cliScanning.Set(false)
-								detected := 0
-								for _, c := range found {
-									if c.Path != "" || c.AdapterPath != "" {
-										detected++
-									}
-								}
-								as.cliStatus.Set(i18n.Tf("settings.ai.cli.scanDone", map[string]any{"count": detected}))
-							})
+						as.syncCLIsAsync(true)
+					}).
+					Children(func() {
+						kubaiLineIconView("rotate-cw", 13.5, 1.8, func(dark bool) s.Color {
+							return rc.sc().textSecondary
 						})
 					})
-
-				ui.Show(func() bool { return as.cliStatus.Get() != "" }, func() {
-					ui.Text(as.cliStatus).Style(
-						s.FontSize(11.5),
-						s.FontWeight(s.Medium),
-						s.FontFeatures("tnum"),
-						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-					)
-				})
 			})
 
 			ui.Dynamic(func() {
 				clis := as.clis.Get()
-				if len(clis) == 0 {
+				savedProviders := as.providers.Get()
+				savedMap := make(map[string]harness.ProviderConfig)
+				for _, p := range savedProviders {
+					if p.Kind == harness.ProviderACPCLI {
+						savedMap[p.ID] = p
+					}
+				}
+				modelsMap := as.cliModels.Get()
+				fbMap := as.cliFeedback.Get()
+
+				if len(clis) == 0 && len(savedMap) == 0 {
 					ui.Box().Style(
 						s.Width(s.Fill),
 						s.Padding(12, 14),
@@ -1373,7 +1491,7 @@ func (w *SettingsWindow) renderAISectionCLIs(rc *renderCtx, as *AIPageState) {
 							return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
 						}),
 					).Children(func() {
-						ui.Text(i18n.T("settings.ai.cli.emptyHint")).Style(
+						ui.Text(i18n.T("settings.ai.cli.autoEmptyHint")).Style(
 							s.FontSize(12),
 							s.LineHeight(1.4),
 							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
@@ -1382,15 +1500,31 @@ func (w *SettingsWindow) renderAISectionCLIs(rc *renderCtx, as *AIPageState) {
 					return
 				}
 
-				savedMap := make(map[string]harness.ProviderConfig)
-				for _, p := range as.providers.Get() {
-					if p.Kind == harness.ProviderACPCLI {
-						savedMap[p.ID] = p
+				// If providers.updated populated ACP CLIs before clis slice is populated, synthesize display rows cleanly.
+				displayCLIs := clis
+				if len(displayCLIs) == 0 && len(savedMap) > 0 {
+					for _, p := range savedProviders {
+						if p.Kind == harness.ProviderACPCLI {
+							displayCLIs = append(displayCLIs, acpcli.CLI{
+								ID:          p.ID,
+								Name:        p.Name,
+								AdapterPath: p.CLICommand,
+								Path:        p.CLICommand,
+							})
+						}
 					}
 				}
-				probingMap := as.cliProbing.Get()
-				modelsMap := as.cliModels.Get()
-				fbMap := as.cliFeedback.Get()
+
+				// Show detected CLIs first, followed by quiet muted undetected rows.
+				var detectedCLIs, missingCLIs []acpcli.CLI
+				for _, item := range displayCLIs {
+					if item.Path != "" || item.AdapterPath != "" || savedMap[item.ID].ID != "" {
+						detectedCLIs = append(detectedCLIs, item)
+					} else {
+						missingCLIs = append(missingCLIs, item)
+					}
+				}
+				ordered := append(detectedCLIs, missingCLIs...)
 
 				ui.Column().Style(
 					s.Width(s.Fill),
@@ -1402,13 +1536,13 @@ func (w *SettingsWindow) renderAISectionCLIs(rc *renderCtx, as *AIPageState) {
 						return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
 					}),
 				).Children(func() {
-					for i, item := range clis {
+					for i, item := range ordered {
 						if i > 0 {
 							ui.Divider().Style(s.Dynamic(func() s.Attr { return s.Background(rc.sc().hairline) }))
 						}
 						cli := item
 						saved, hasSaved := savedMap[cli.ID]
-						w.renderCLIRow(rc, as, cli, saved, hasSaved, probingMap[cli.ID], modelsMap[cli.ID], fbMap[cli.ID])
+						w.renderCLIRow(rc, as, cli, saved, hasSaved, modelsMap[cli.ID], fbMap[cli.ID])
 					}
 				})
 			})
@@ -1422,22 +1556,32 @@ func (w *SettingsWindow) renderCLIRow(
 	cli acpcli.CLI,
 	saved harness.ProviderConfig,
 	hasSaved bool,
-	probing bool,
 	models []acpcli.ModelInfo,
 	fb aiFeedback,
 ) {
 	legacyUpgrade := (cli.ID == "cli-codex") && (acpcli.IsLegacyCodexAcp(cli.AdapterPath) || (hasSaved && acpcli.IsLegacyCodexAcp(saved.CLICommand)))
-	detected := cli.Path != "" || cli.AdapterPath != ""
+	detected := cli.Path != "" || cli.AdapterPath != "" || hasSaved
 
-	statusLabel := i18n.T("settings.ai.cli.statusNotFound")
-	statusTone := ""
-	switch {
-	case legacyUpgrade:
+	// Undetected CLIs render quietly as compact muted rows with zero dead buttons or dropdowns.
+	if !detected {
+		ui.Row().
+			Style(s.Width(s.Fill), s.Padding(8, 14), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).
+			Children(func() {
+				ui.Text(cli.Name).Style(
+					s.FontSize(12.5),
+					s.FontWeight(s.Medium),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
+				)
+				ui.Badge(i18n.T("settings.ai.cli.statusNotFound")).Style(kubaiBadgeStyle(rc.sc, ""))
+			})
+		return
+	}
+
+	statusLabel := i18n.T("settings.ai.cli.statusDetected")
+	statusTone := "positive"
+	if legacyUpgrade {
 		statusLabel = i18n.T("settings.ai.cli.statusUpgradeNeeded")
 		statusTone = "warning"
-	case detected:
-		statusLabel = i18n.T("settings.ai.cli.statusDetected")
-		statusTone = "positive"
 	}
 
 	resolvedPath := cli.Path
@@ -1445,7 +1589,11 @@ func (w *SettingsWindow) renderCLIRow(
 		resolvedPath = cli.AdapterPath
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(8)).Children(func() {
+	if len(models) == 0 && as.svc() != nil {
+		models = as.svc().InstantCLIModels(cli.ID)
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Padding(11, 14), s.Gap(6)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), s.Wrap(true)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Text(cli.Name).Style(
@@ -1462,75 +1610,18 @@ func (w *SettingsWindow) renderCLIRow(
 				} else if cli.Login == "unauthenticated" {
 					ui.Badge(i18n.T("settings.ai.cli.loginRequired")).Style(kubaiBadgeStyle(rc.sc, "warning"))
 				}
+				if len(models) > 0 {
+					ui.Badge(i18n.Tf("settings.ai.cli.modelsPill", map[string]any{"count": len(models)})).
+						Style(kubaiBadgeStyle(rc.sc, ""))
+				}
 			})
 
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-				ui.Button(func() string {
-					if probing {
-						return i18n.T("settings.ai.cli.probing")
-					}
-					return i18n.T("settings.ai.cli.probeModels")
-				}).
-					Label(i18n.T("settings.ai.cli.probeModels")+" "+cli.Name).
-					Style(kubaiSecondaryBtnStyle(rc.sc), s.Height(26), s.MinHeight(26), s.Padding(0, 10), s.FontSize(11.5)).
-					Disabled(probing).
-					OnClick(func() {
-						if probing {
-							return
-						}
-						as.setCLIProbing(cli.ID, true)
-						as.runAsync(func(post func(func())) {
-							// Run in background; update state on UI thread.
-							svc := as.svc()
-							if svc == nil {
-								post(func() { as.setCLIProbing(cli.ID, false) })
-								return
-							}
-							ctx := context.Background()
-							cfg, ok := as.findSavedProvider(cli.ID)
-							if !ok {
-								cfg = harness.ProviderConfig{
-									ID:       cli.ID,
-									Kind:     harness.ProviderACPCLI,
-									PresetID: cli.ID,
-									Name:     cli.Name,
-									Enabled:  false,
-								}
-								if cli.AdapterPath != "" && !acpcli.IsLegacyCodexAcp(cli.AdapterPath) {
-									cfg.CLICommand = cli.AdapterPath
-								}
-								_ = svc.SaveProvider(ctx, cfg, "")
-							}
-							probed, err := svc.FetchModels(ctx, cli.ID)
-							post(func() {
-								as.setCLIProbing(cli.ID, false)
-								if err != nil {
-									as.setCLIFeedback(cli.ID, err.Error(), true)
-									return
-								}
-								mMap := maps.Clone(as.cliModels.Peek())
-								if mMap == nil {
-									mMap = make(map[string][]acpcli.ModelInfo)
-								}
-								mMap[cli.ID] = probed
-								as.cliModels.Set(mMap)
-								if cfg.ModelID == "" && len(probed) > 0 {
-									cfg.ModelID = probed[0].ID
-									_ = svc.SaveProvider(context.Background(), cfg, "")
-								}
-								as.setCLIFeedback(cli.ID, i18n.Tf("settings.ai.cli.modelsCount", map[string]any{"count": len(probed)}), false)
-								as.Refresh()
-							})
-						})
-					})
-
-				enSig := ui.NewSignal(hasSaved && saved.Enabled)
-				ui.Switch(enSig, "").
-					Label(i18n.Tf("settings.ai.cli.enableLabel", map[string]any{"name": cli.Name})).
-					OnChange(func() {
-						_ = as.ToggleCLI(context.Background(), cli, enSig.Peek())
-					})
-			})
+			enSig := ui.NewSignal(hasSaved && saved.Enabled)
+			ui.Switch(enSig, "").
+				Label(i18n.Tf("settings.ai.cli.enableLabel", map[string]any{"name": cli.Name})).
+				OnChange(func() {
+					_ = as.ToggleCLI(context.Background(), cli, enSig.Peek())
+				})
 		})
 
 		if resolvedPath != "" {
@@ -1545,55 +1636,6 @@ func (w *SettingsWindow) renderCLIRow(
 				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().warning) }),
 			)
 		}
-
-		if len(models) > 0 || saved.ModelID != "" {
-			values := make([]string, 0, len(models)+1)
-			labels := make(map[string]string, len(models)+1)
-			for _, m := range models {
-				values = append(values, m.ID)
-				lbl := m.Name
-				if lbl == "" {
-					lbl = m.ID
-				}
-				if m.Fast {
-					lbl += " · Fast"
-				}
-				if len(m.ThinkingEffort) > 0 {
-					lbl += " (" + strings.Join(m.ThinkingEffort, "/") + ")"
-				}
-				labels[m.ID] = lbl
-			}
-			curModel := saved.ModelID
-			if curModel != "" && !slices.Contains(values, curModel) {
-				values = append(values, curModel)
-				labels[curModel] = curModel
-			}
-			if len(values) > 0 {
-				if curModel == "" {
-					curModel = values[0]
-				}
-				modelSig := ui.NewSignal(curModel)
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Text(i18n.T("settings.ai.cli.activeModel")).Style(
-						s.FontSize(11.5),
-						s.FontWeight(s.Medium),
-						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-					)
-					ui.SelectNamed(modelSig, values, func(v string) string {
-						if lbl, ok := labels[v]; ok {
-							return lbl
-						}
-						return v
-					}).
-						Label(i18n.T("settings.ai.cli.activeModel")+" "+cli.Name).
-						Style(s.MinWidth(180), s.MaxWidth(320), kubaiSelectStyle(rc.sc)).
-						OnChange(func() {
-							_ = as.SelectCLIModel(context.Background(), cli, modelSig.Peek())
-						})
-				})
-			}
-		}
-
 		if fb.msg != "" {
 			ui.Text(fb.msg).Style(
 				s.FontSize(11.5),

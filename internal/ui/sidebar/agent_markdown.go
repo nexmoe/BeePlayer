@@ -131,14 +131,10 @@ func buildAgentProseOptions(state *AgentReplyUIState, fontSize float32, opts Age
 		fontSize = 14
 	}
 	tk := cinemaSidebarTokens
-	lineHeight := float32(1.68)
-	if fontSize >= 15 {
-		lineHeight = 1.7
-	}
 	th := &markdown.Theme{
 		FontSize:            fontSize,
 		CodeFont:            "monospace",
-		LineHeight:          lineHeight,
+		LineHeight:          1.7,
 		CodeLineHeight:      1.6,
 		Text:                tk.textPrimary.Alpha(0.86),
 		Muted:               tk.textSecondary,
@@ -153,15 +149,15 @@ func buildAgentProseOptions(state *AgentReplyUIState, fontSize float32, opts Age
 		InlineCodeMargin:    0.125,
 		InlineCodePadding:   0.25,
 		BlockSpacing:        0.85,
-		ItemSpacing:         0.22,
+		ItemSpacing:         0.15,
 		ListIndent:          1.55,
-		QuoteBar:            tk.textSecondary.Alpha(0.28),
+		QuoteBar:            tk.textSecondary.Alpha(0.25),
 		QuoteText:           tk.textSecondary,
 		QuoteBarWidth:       2,
 		Rule:                tk.border.Alpha(0.6),
-		CodeBlockBackground: s.RGBA(255, 255, 255, 0.035),
-		CodeBlockBorder:     tk.hairline,
-		CodeBlockRadius:     8,
+		CodeBlockBackground: tk.textPrimary.Alpha(0.05),
+		CodeBlockBorder:     s.Transparent,
+		CodeBlockRadius:     almaCodeRadius,
 		CodeBlockPadding:    14.0 / fontSize,
 		CodeColors:          buildAgentCodeColors(),
 		TableBorder:         tk.hairline,
@@ -217,7 +213,7 @@ func buildAgentProseOptions(state *AgentReplyUIState, fontSize float32, opts Age
 			return s.Color{}, false
 		},
 		CodeBlock: func(b *markdown.CodeBlockView) {
-			renderAgentCodeBlock(b)
+			renderAlmaCodeBlock(b, opts)
 		},
 		Code: map[string]func(b *markdown.CodeBlockView){
 			"mermaid": func(b *markdown.CodeBlockView) {
@@ -298,41 +294,9 @@ func buildAgentThinkOptions(state *AgentReplyUIState, opts AgentReplyOptions) *m
 	}
 }
 
-// renderAgentCodeBlock renders a calm dark cinema code block with language tag
-// and MyGo's native copy button.
+// renderAgentCodeBlock delegates to Alma's soft single-surface w5CodeBlock.
 func renderAgentCodeBlock(b *markdown.CodeBlockView) {
-	tk := cinemaSidebarTokens
-	lang := strings.TrimSpace(b.Language)
-	if lang == "" {
-		lang = "code"
-	}
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Margin(4, 0),
-		s.Radius(8),
-		s.Background(s.RGBA(255, 255, 255, 0.035)),
-		s.BorderWidth(1),
-		s.BorderColor(tk.hairline),
-		s.Overflow(s.Clip),
-	).Role(ui.RoleGroup).Label("Code, " + lang).Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Padding(5, 8, 5, 12),
-			s.Align(s.Center),
-			s.BorderWidth(0, 0, 1, 0),
-			s.BorderColor(tk.hairline),
-			s.Background(s.RGBA(255, 255, 255, 0.02)),
-		).Children(func() {
-			ui.Text(lang).Style(
-				s.Font("monospace"),
-				s.FontSize(11.5),
-				s.TextColor(tk.textSecondary),
-			).Unselectable()
-			ui.Spacer()
-			b.CopyButton()
-		})
-		b.Body()
-	})
+	renderAlmaCodeBlock(b, AgentReplyOptions{})
 }
 
 // ---- Borderless Alma Table with Hover Copy & CSV Toolbar ----
@@ -555,7 +519,7 @@ func renderAgentTableBlock(d *parser.Document, i int, fontSize float32, opts Age
 				).
 				Children(func() {
 					ui.Show(copiedMD, func() {
-						ui.Icon(agentIcon("check")).Style(s.Width(11), s.Height(11), s.TextColor(s.Hex("#34D399")))
+						ui.Icon(agentIcon("check")).Style(s.Width(11), s.Height(11), s.TextColor(almaSageGreen))
 					}, func() {
 						ui.Icon(agentIcon("copy")).Style(s.Width(11), s.Height(11))
 					})
@@ -1025,7 +989,7 @@ func shouldShowGapOrb(groups []agentMessageGroup, streaming bool) bool {
 // renderAssistantMessageParts renders a complete or streaming assistant message
 // snapshot (ActivitySegments, Calm-Article Prose Markdown, inline/standalone
 // Artifact cards, Mermaid/Mindmap diagrams, standalone AskUserQuestion/show_ui
-// cards, and Compaction dividers).
+// cards, Alma Worked-for dividers, and Compaction dividers).
 func renderAssistantMessageParts(
 	state *AgentReplyUIState,
 	msg harness.Message,
@@ -1037,6 +1001,7 @@ func renderAssistantMessageParts(
 	if state == nil {
 		state = NewAgentReplyUIState()
 	}
+	tk := cinemaSidebarTokens
 	parts := effectiveMessageParts(msg)
 	allGroups := deriveMessageGroups(parts)
 	groups := visibleMessageGroups(allGroups, streaming)
@@ -1053,17 +1018,28 @@ func renderAssistantMessageParts(
 		}
 	}
 
+	workedFor := computeWorkedForDuration(msg, run, groups, streaming)
+	wfAt := agentWorkedAt(groups, workedFor, streaming)
+
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		if streaming && len(groups) == 0 {
-			renderEmptyStreamingThinking(state, msg.ID, opts)
+			runSig := ui.NewSignalFunc(run, nil)
+			renderEmptyStreamingThinking(state, msg.ID, runSig, opts)
 			return
 		}
+		turnSig := ui.NewSignal(streaming)
 		for gi, g := range groups {
 			isLast := gi == len(groups)-1
+			if gi == wfAt {
+				renderAlmaWorkedDivider(workedFor)
+			}
 			switch g.Kind {
 			case agentGroupActivity:
 				liveSig := ui.NewSignal(streaming && isLast)
-				renderActivitySegment(state, msg.ID, g, msg.ThinkingMs, artMap, liveSig, opts)
+				groupSig := ui.NewSignalFunc(g, activityGroupEqual)
+				thinkMsSig := ui.NewSignal(msg.ThinkingMs)
+				artsSig := ui.NewSignalFunc(artMap, nil)
+				renderReactiveActivitySegment(state, msg.ID, g.SegIndex, groupSig, thinkMsSig, artsSig, liveSig, turnSig, opts)
 			case agentGroupText:
 				partKey := fmt.Sprintf("%s:txt:%d", msg.ID, g.PartIndex)
 				textSig := ui.NewSignal(g.Part.Text)
@@ -1076,6 +1052,9 @@ func renderAssistantMessageParts(
 				renderAgentResponseBody(state, partKey, textSig, doneSig, artifacts, ownRunID, incStandalone, partOpts)
 			case agentGroupStandaloneTool:
 				renderStandaloneToolCard(state, msg.ID, g.PartIndex, g.Part, opts)
+				if streaming && isLast {
+					renderAlmaStreamCursor(tk.accent, opts.DisableAnim)
+				}
 			case agentGroupImage:
 				renderImageFilePart(state, g.Part, opts)
 			case agentGroupCompaction:
@@ -1083,8 +1062,12 @@ func renderAssistantMessageParts(
 			}
 		}
 
-		if shouldShowGapOrb(allGroups, streaming) {
-			renderLiveGapOrb(opts)
+		if wfAt == len(groups) {
+			renderAlmaWorkedDivider(workedFor)
+		}
+
+		if shouldShowTrailingGapOrb(allGroups, streaming) {
+			renderAlmaFollowingThreadRow(ui.NewSignal(true), opts)
 		}
 
 		// If there was no text group at all, still render standalone artifacts produced by this run.
@@ -1096,6 +1079,19 @@ func renderAssistantMessageParts(
 			}
 		}
 	})
+}
+
+func shouldShowTrailingGapOrb(groups []agentMessageGroup, streaming bool) bool {
+	if !streaming {
+		return false
+	}
+	vis := visibleMessageGroups(groups, true)
+	if len(vis) == 0 {
+		return false
+	}
+	last := vis[len(vis)-1]
+	// Activity handles w5ActOrb directly; StandaloneTool shows m1StreamCursor.
+	return last.Kind != agentGroupText && last.Kind != agentGroupActivity && last.Kind != agentGroupStandaloneTool
 }
 
 type agentGroupSlot struct {
@@ -1125,6 +1121,7 @@ func renderStreamingAssistantMessageParts(
 	if state == nil {
 		state = NewAgentReplyUIState()
 	}
+	tk := cinemaSidebarTokens
 
 	type derivedSnap struct {
 		msg       harness.Message
@@ -1160,9 +1157,27 @@ func renderStreamingAssistantMessageParts(
 		return d.streaming && len(d.groups) == 0
 	})
 
-	showGapOrbMemo := ui.NewMemo(func() bool {
+	showTrailingGapOrbMemo := ui.NewMemo(func() bool {
 		d := derivedMemo.Get()
-		return shouldShowGapOrb(d.groups, d.streaming)
+		return shouldShowTrailingGapOrb(d.groups, d.streaming)
+	})
+
+	turnStreamingMemo := ui.NewMemo(func() bool {
+		return derivedMemo.Get().streaming
+	})
+
+	workedForMemo := ui.NewMemo(func() string {
+		d := derivedMemo.Get()
+		var r *harness.Run
+		if runSig != nil {
+			r = runSig.Get()
+		}
+		return computeWorkedForDuration(d.msg, r, d.groups, d.streaming)
+	})
+
+	workedAtMemo := ui.NewMemo(func() int {
+		d := derivedMemo.Get()
+		return agentWorkedAt(d.groups, workedForMemo.Get(), d.streaming)
 	})
 
 	msgIDMemo := ui.NewMemo(func() string {
@@ -1224,10 +1239,17 @@ func renderStreamingAssistantMessageParts(
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		ui.Show(showEmptyThinkingMemo, func() {
-			renderEmptyStreamingThinking(state, ui.Untrack(msgIDMemo.Get), opts)
+			renderEmptyStreamingThinking(state, ui.Untrack(msgIDMemo.Get), runSig, opts)
 		})
 
 		ui.For(slotsMemo, agentGroupSlotKey, func(slot agentGroupSlot) {
+			showWorkedBefore := ui.NewMemo(func() bool {
+				return workedAtMemo.Get() == slot.GroupIdx
+			})
+			ui.Show(showWorkedBefore, func() {
+				renderAlmaWorkedDivider(ui.Untrack(workedForMemo.Get))
+			})
+
 			switch slot.Kind {
 			case agentGroupActivity:
 				groupMemo := ui.NewMemoFunc(func() agentMessageGroup {
@@ -1251,6 +1273,7 @@ func renderStreamingAssistantMessageParts(
 					thinkMsMemo,
 					artsMapMemo,
 					segLiveMemo,
+					turnStreamingMemo,
 					opts,
 				)
 
@@ -1302,6 +1325,13 @@ func renderStreamingAssistantMessageParts(
 				}, activityPartsEqual)
 				pt := ui.Untrack(partMemo.Get)
 				renderStandaloneToolCard(state, slot.MsgID, slot.PartIndex, pt, opts)
+				showCursorMemo := ui.NewMemo(func() bool {
+					d := derivedMemo.Get()
+					return d.streaming && slot.GroupIdx == len(d.groups)-1
+				})
+				ui.Show(showCursorMemo, func() {
+					renderAlmaStreamCursor(tk.accent, opts.DisableAnim)
+				})
 
 			case agentGroupImage:
 				d := ui.Untrack(derivedMemo.Get)
@@ -1317,9 +1347,16 @@ func renderStreamingAssistantMessageParts(
 			}
 		})
 
-		ui.Show(showGapOrbMemo, func() {
-			renderLiveGapOrb(opts)
+		showWorkedAfter := ui.NewMemo(func() bool {
+			d := derivedMemo.Get()
+			at := workedAtMemo.Get()
+			return at >= 0 && at == len(d.groups)
 		})
+		ui.Show(showWorkedAfter, func() {
+			renderAlmaWorkedDivider(ui.Untrack(workedForMemo.Get))
+		})
+
+		renderAlmaFollowingThreadRow(showTrailingGapOrbMemo, opts)
 
 		// If there was no text group at all once streaming finishes, show standalone run artifacts.
 		showTrailingArtsMemo := ui.NewMemo(func() bool {

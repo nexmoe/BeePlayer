@@ -3,9 +3,7 @@
 package acp
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -185,6 +183,9 @@ func (m *Model) Provider() string { return "acp" }
 func (m *Model) ModelID() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.modelID == "" {
+		return m.currentModelID
+	}
 	return m.modelID
 }
 
@@ -574,15 +575,15 @@ func (m *Model) connectClient(ctx context.Context) error {
 	m.mu.Unlock()
 	methods, _ := mustGet(initResult, "authMethods").([]any)
 	methodID := offeredAuthMethod(methods, m.settings.AuthMethodID)
-	if len(methods) > 0 {
-		if methodID == "" {
-			logf("[acp-ai-provider] Warning: No authMethodId specified in config, skipping authentication step. If this is not desired, please set one of the authMethodId in the ACPProviderSettings. %s", prettyJSON(methods))
-			return nil
-		}
+	// Agents may already have credentials. Let session/new report auth
+	// failures when a caller leaves the method unspecified.
+	if methodID != "" {
 		if _, err := conn.Authenticate(ctx, jsjson.Obj("methodId", methodID)); err != nil {
 			m.ForceCleanup()
 			return err
 		}
+	} else if len(methods) > 0 && m.settings.AuthMethodID != "" {
+		logf("[acp-ai-provider] Agent did not offer the configured auth method %q", m.settings.AuthMethodID)
 	}
 	return nil
 }
@@ -618,18 +619,6 @@ func offeredAuthMethod(methods []any, want string) string {
 		return alias
 	}
 	return ""
-}
-
-func prettyJSON(v any) string {
-	b, err := jsjson.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	var out bytes.Buffer
-	if json.Indent(&out, b, "", "  ") != nil {
-		return string(b)
-	}
-	return out.String()
 }
 
 // inspectNames prints a string list as console.log does: [ 'a', 'b' ].
@@ -964,6 +953,43 @@ func (m *Model) SetModel(ctx context.Context, modelID string) error {
 	return nil
 }
 
+// SetSessionConfigOption applies an advertised setting and records the
+// returned options, which can change when switching models.
+func (m *Model) SetSessionConfigOption(ctx context.Context, id, value string) error {
+	m.mu.Lock()
+	conn, sid := m.conn, m.sessionID
+	m.mu.Unlock()
+	if conn == nil || sid == "" {
+		return errors.New("Not connected. Call preconnect() first.")
+	}
+	reply, err := conn.SetSessionConfigOption(ctx, jsjson.Obj("sessionId", sid, "configId", id, "value", value))
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.conn != conn || m.sessionID != sid {
+		return nil
+	}
+	resp := m.sessionResponse.Clone()
+	if options, ok := mustGet(reply, "configOptions").([]any); ok {
+		resp.Set("configOptions", options)
+	} else if options, ok := mustGet(resp, "configOptions").([]any); ok {
+		options = append([]any(nil), options...)
+		for i, v := range options {
+			if opt, ok := v.(*jsjson.Object); ok && opt.GetString("id") == id {
+				updated := opt.Clone()
+				updated.Set("currentValue", value)
+				options[i] = updated
+				break
+			}
+		}
+		resp.Set("configOptions", options)
+	}
+	m.sessionResponse = resp
+	return nil
+}
+
 // Cleanup is cleanup(): ForceCleanup unless PersistSession.
 func (m *Model) Cleanup() {
 	if m.settings.PersistSession {
@@ -979,6 +1005,7 @@ func (m *Model) ForceCleanup() {
 	m.toolProxy, m.proc = nil, nil
 	m.conn, m.client = nil, nil
 	m.sessionID, m.sessionResponse = "", nil
+	m.currentModelID, m.currentModeID = "", ""
 	m.sysChannel, m.appliedSystem, m.sessionMCP = "", appliedSystem{}, nil
 	m.pendingNotices, m.deliveredNotices = nil, nil
 	m.mu.Unlock()

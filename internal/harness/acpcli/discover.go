@@ -20,6 +20,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/ai/jsjson"
 	"github.com/nexmoe/BeePlayer/internal/harness/mcp"
+	"github.com/nexmoe/BeePlayer/internal/harness/sysproxy"
 )
 
 type Host struct {
@@ -29,6 +30,9 @@ type Host struct {
 	// LookPath searches the supplied PATH, never the parent's working directory.
 	LookPath  func(name, path string) (string, error)
 	ExecProbe func(ctx context.Context, command string, args, env []string) ([]byte, error)
+	// SystemProxy supplies child environment additions. A nil result disables
+	// OS proxy detection while still applying the loopback bypass.
+	SystemProxy func(base []string) map[string]string
 }
 
 type definition struct {
@@ -67,6 +71,9 @@ func (h Host) defaults() Host {
 	}
 	if h.ExecProbe == nil {
 		h.ExecProbe = mcp.ExecProbe
+	}
+	if h.SystemProxy == nil {
+		h.SystemProxy = sysproxy.ProxyEnv
 	}
 	return h
 }
@@ -214,11 +221,12 @@ func (h Host) DiscoverCLIs(ctx context.Context) []CLI {
 }
 
 type ModelInfo struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	ThinkingEffort []string `json:"thinking_effort,omitempty"`
-	Fast           bool     `json:"fast,omitempty"`
-	Ultrafast      bool     `json:"ultrafast,omitempty"`
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	ThinkingEffort         []string `json:"thinking_effort,omitempty"`
+	DefaultReasoningEffort string   `json:"default_reasoning_effort,omitempty"`
+	Fast                   bool     `json:"fast,omitempty"`
+	Ultrafast              bool     `json:"ultrafast,omitempty"`
 }
 
 type choice struct {
@@ -239,16 +247,42 @@ func flatten(options []choice) []choice {
 	return out
 }
 
+type sessionOption struct {
+	ID, Category, Type string
+	CurrentValue       any
+	Options            []choice
+}
+
+func findOption(options []sessionOption, category string, ids ...string) *sessionOption {
+	for i := range options {
+		o := &options[i]
+		if o.ID != "" && (o.Type == "" || o.Type == "select") && o.Category == category {
+			return o
+		}
+	}
+	for i := range options {
+		o := &options[i]
+		if (o.Type == "" || o.Type == "select") && slices.Contains(ids, o.ID) {
+			return o
+		}
+	}
+	return nil
+}
+
+func optionValues(o *sessionOption) []string {
+	var values []string
+	for _, choice := range flatten(o.Options) {
+		values = append(values, choice.Value)
+	}
+	return values
+}
+
 type sessionInfo struct {
 	Models struct {
 		CurrentModelID  string
 		AvailableModels []struct{ ModelID, Name string }
 	}
-	ConfigOptions []struct {
-		ID, Category string
-		CurrentValue any
-		Options      []choice
-	}
+	ConfigOptions []sessionOption
 }
 
 func decodeSession(resp *jsjson.Object) sessionInfo {
@@ -318,7 +352,7 @@ func (h Host) ProbeModels(ctx context.Context, cliID string) ([]ModelInfo, error
 	}
 	var catalog []ModelInfo
 	if cliID == "cli-codex" {
-		catalog = readCatalog(CodexCatalogPath(h.Getenv("CODEX_HOME"), h.Home))
+		catalog = readCatalog(h.codexCatalogPath())
 		if len(catalog) > 0 && h.adapter(builtins[0]) == "" {
 			return catalog, nil
 		}

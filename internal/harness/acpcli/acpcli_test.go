@@ -662,3 +662,60 @@ func TestInvalidCatalogEntries(t *testing.T) {
 		t.Fatal(models, e)
 	}
 }
+
+func TestLaunchPreservesExplicitProxy(t *testing.T) {
+	h := host(t)
+	h.Environ = func() []string { return []string{"NO_PROXY=internal.example"} }
+	h.Getenv = func(key string) string {
+		if key == "https_proxy" {
+			return "http://explicit.example:8888"
+		}
+		return ""
+	}
+	h.SystemProxy = func([]string) map[string]string {
+		t.Fatal("queried system settings with an explicit HTTPS proxy")
+		return nil
+	}
+	fixture(t, filepath.Join(h.Home, "bin", "codex-acp"), "local adapter")
+	l, err := h.ResolveLaunch(t.Context(), "cli-codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"HTTPS_PROXY=http://explicit.example:8888",
+		"https_proxy=http://explicit.example:8888",
+		"NO_PROXY=127.0.0.1,localhost,::1,internal.example",
+		"no_proxy=127.0.0.1,localhost,::1,internal.example",
+	}
+	if h.GOOS == "windows" || runtime.GOOS == "windows" {
+		// Windows names are case-insensitive, and MergeEnv may retain only
+		// the spelling inherited from the parent.
+		for i := range l.Env {
+			l.Env[i] = strings.ToUpper(strings.SplitN(l.Env[i], "=", 2)[0]) + "=" + strings.SplitN(l.Env[i], "=", 2)[1]
+		}
+		want = []string{want[0], want[2]}
+	}
+	for _, entry := range want {
+		if !slices.Contains(l.Env, entry) {
+			t.Errorf("launch did not include %q", entry)
+		}
+	}
+}
+
+func TestResolveEffortUsesAlmaFallback(t *testing.T) {
+	for _, tc := range []struct {
+		level  string
+		values []string
+		want   string
+	}{
+		{"off", []string{"low", "default"}, "default"},
+		{"off", []string{"default", "none"}, "none"},
+		{"max", []string{"xhigh", "high"}, "xhigh"},
+		{"medium", []string{"low", "high", "xhigh"}, "high"},
+		{"", []string{"low", "xhigh"}, ""},
+	} {
+		if got := resolveEffort(tc.level, tc.values); got != tc.want {
+			t.Errorf("effort %q for %q = %q, want %q", tc.level, tc.values, got, tc.want)
+		}
+	}
+}

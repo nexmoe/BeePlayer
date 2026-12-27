@@ -28,6 +28,22 @@ import (
 func newTestAgentService(t *testing.T, host acpcli.Host) (*agent.Service, *harness.MemorySecrets, string) {
 	t.Helper()
 	dir := t.TempDir()
+	if host.LookPath == nil && host.ExecProbe == nil && host.Getenv == nil && host.GOOS == "" {
+		home := host.Home
+		if home == "" {
+			home = t.TempDir()
+		}
+		host = acpcli.Host{
+			GOOS:     "linux",
+			Home:     home,
+			Getenv:   func(string) string { return "" },
+			Environ:  func() []string { return nil },
+			LookPath: func(string, string) (string, error) { return "", os.ErrNotExist },
+			ExecProbe: func(context.Context, string, []string, []string) ([]byte, error) {
+				return nil, os.ErrNotExist
+			},
+		}
+	}
 	secrets := &harness.MemorySecrets{}
 	svc, err := agent.NewService(agent.Config{
 		DataDir: dir,
@@ -557,4 +573,141 @@ func TestPageAILightDarkRender(t *testing.T) {
 			assertReactiveClean(t, tt)
 		})
 	}
+}
+
+func TestPageAISimplifiedCLIsAutoSyncAndProvidersUpdated(t *testing.T) {
+	home := t.TempDir()
+	binDir := filepath.Join(home, ".local", "bin")
+	codexHome := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexBin := filepath.Join(binDir, "codex")
+	claudeBin := filepath.Join(binDir, "claude")
+	for _, bin := range []string{codexBin, claudeBin} {
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalogJSON := `{"models":[
+		{"slug":"gpt-5.4","display_name":"GPT-5.4"},
+		{"slug":"gpt-5.4-mini","display_name":"GPT-5.4 Mini"}
+	]}`
+	if err := os.WriteFile(filepath.Join(codexHome, "models_cache.json"), []byte(catalogJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	host := acpcli.Host{
+		GOOS: "linux",
+		Home: home,
+		Getenv: func(k string) string {
+			if k == "CODEX_HOME" {
+				return codexHome
+			}
+			if k == "PATH" {
+				return binDir
+			}
+			return ""
+		},
+		Environ: func() []string { return []string{"CODEX_HOME=" + codexHome} },
+		LookPath: func(name, _ string) (string, error) {
+			switch name {
+			case "codex":
+				return codexBin, nil
+			case "claude":
+				return claudeBin, nil
+			default:
+				return "", os.ErrNotExist
+			}
+		},
+		ExecProbe: func(_ context.Context, command string, args, _ []string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "--version" {
+				return []byte("0.9.1"), nil
+			}
+			if command == codexBin && len(args) > 0 && args[0] == "login" {
+				return []byte("Logged in using ChatGPT"), nil
+			}
+			if command == claudeBin && len(args) > 0 && args[0] == "auth" {
+				return []byte(`{"loggedIn":true}`), nil
+			}
+			return nil, os.ErrNotExist
+		},
+	}
+
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, _, _ := newTestAgentService(t, host)
+
+	w := New(SettingsDeps{
+		Config: cfg,
+		Agent:  svc,
+		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras()},
+	})
+	t.Cleanup(w.Close)
+	w.SelectPage(PageAI)
+
+	tt := ui.NewTester(w.View(), 920, 740)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	// Simplified Section 1 must show quiet auto-discovery description, subtle Refresh button,
+	// detected CLIs with model count pill & switch, and quiet muted rows for missing CLIs.
+	for _, want := range []string{
+		i18n.T("settings.ai.cli.autoDesc"),
+		"Codex CLI",
+		"Claude Code",
+		i18n.Tf("settings.ai.cli.modelsPill", map[string]any{"count": 2}),
+		i18n.T("settings.ai.cli.statusDetected"),
+		i18n.T("settings.ai.cli.statusNotFound"),
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("PageAI Local Coding CLIs missing %q, texts=%v", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find(i18n.T("settings.ai.cli.refreshBtn")); !ok {
+		t.Fatalf("expected subtle Refresh CLIs icon button, texts=%v", tt.Texts())
+	}
+
+	// Removed clutter MUST NOT appear anywhere on PageAI!
+	for _, forbidden := range []string{
+		i18n.T("settings.ai.cli.scanBtn"),
+		i18n.T("settings.ai.cli.probeModels"),
+		i18n.T("settings.ai.cli.activeModel"),
+	} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected simplified PageAI to omit %q, still found in texts=%v", forbidden, tt.Texts())
+		}
+	}
+
+	// Toggle Codex CLI switch off -> persists Enabled=false cleanly!
+	codexSwitchLabel := i18n.Tf("settings.ai.cli.enableLabel", map[string]any{"name": "Codex CLI"})
+	if err := tt.Click(codexSwitchLabel); err != nil {
+		t.Fatalf("Click Codex CLI switch: %v", err)
+	}
+	tt.Frame()
+	providers, err := svc.ListProviders(context.Background())
+	if err != nil {
+		t.Fatalf("ListProviders: %v", err)
+	}
+	foundCodex := false
+	for _, p := range providers {
+		if p.ID == "cli-codex" {
+			foundCodex = true
+			if p.Enabled {
+				t.Fatal("expected Codex CLI switch toggle to persist Enabled=false")
+			}
+		}
+	}
+	if !foundCodex {
+		t.Fatalf("expected cli-codex registered automatically, got %+v", providers)
+	}
+
+	assertReactiveClean(t, tt)
 }

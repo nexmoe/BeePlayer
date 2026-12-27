@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/ai/acp"
+	"github.com/nexmoe/BeePlayer/internal/harness/sysproxy"
 )
 
 func readHead(file string) []byte {
@@ -95,13 +96,22 @@ func (h Host) AgyLaunchOverrides() map[string]string {
 // proxy bearer tokens, or injected shell/Node startup scripts.
 func (h Host) environment(extra map[string]string) []string {
 	var base []string
+	proxyEnv := make(map[string]bool)
+	explicitProxy := false
 	for _, kv := range h.Environ() {
 		key, v, ok := strings.Cut(kv, "=")
 		if !ok || strings.HasPrefix(v, "()") {
 			continue
 		}
 		switch strings.ToUpper(key) {
-		case "USER", "LOGNAME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE", "SYSTEMROOT", "PATHEXT", "PROGRAMFILES", "COMSPEC", "USERNAME", "TMPDIR", "TEMP", "TMP", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME":
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY":
+			explicitProxy = true
+			proxyEnv[key] = true
+			base = append(base, kv)
+		case "NO_PROXY":
+			proxyEnv[key] = true
+			base = append(base, kv)
+		case "USER", "LOGNAME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE", "SYSTEMROOT", "PATHEXT", "PROGRAMFILES", "COMSPEC", "USERNAME", "TMPDIR", "TEMP", "TMP", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME":
 			base = append(base, kv)
 		}
 	}
@@ -112,7 +122,17 @@ func (h Host) environment(extra map[string]string) []string {
 	for k, v := range extra {
 		env[k] = v
 	}
-	return acp.MergeEnv(base, env)
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy"} {
+		if v := h.Getenv(key); v != "" && !strings.HasPrefix(v, "()") && !proxyEnv[key] {
+			base = append(base, key+"="+v)
+			explicitProxy = explicitProxy || !strings.EqualFold(key, "NO_PROXY")
+		}
+	}
+	base = acp.MergeEnv(base, env)
+	if !explicitProxy {
+		base = acp.MergeEnv(base, h.SystemProxy(base))
+	}
+	return acp.MergeEnv(base, (sysproxy.Config{}).WithEnv(base))
 }
 
 type Launch struct {

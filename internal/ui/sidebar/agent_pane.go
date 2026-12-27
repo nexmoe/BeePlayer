@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -117,12 +118,16 @@ type agentPlaybackTime struct {
 type agentShellState struct {
 	ctrl *Controller
 
-	mu          sync.RWMutex
-	ensureFn    func() (*agent.Service, error)
-	svc         *agent.Service
-	unsubEvents func()
-	unbindMedia func()
-	boundURL    string
+	mu             sync.RWMutex
+	ensureMu       sync.Mutex
+	closed         bool
+	warmUpStarted  atomic.Bool
+	providersDirty atomic.Bool
+	ensureFn       func() (*agent.Service, error)
+	svc           *agent.Service
+	unsubEvents   func()
+	unbindMedia   func()
+	boundURL      string
 
 	// Core reactive state.
 	configured     *ui.Signal[bool]
@@ -147,21 +152,25 @@ type agentShellState struct {
 	contextStatus *ui.Signal[*harness.ContextStatus]
 
 	// In-memory data caches (guarded by mu).
-	threads         map[string]*harness.Thread
-	latestRuns      map[string]*harness.Run
-	artifacts       map[string][]agent.ArtifactRef
-	tabStatuses     map[string]*agentTabStatus
-	threadToTab     map[string]string
-	pinnedSkills    []agentSkillTabInfo
-	enabledSkills   []agentSkillTabInfo
-	allSkills       []skills.Skill
-	extraOpenSkills []string
-	openChats       []agentChatTabInfo
-	allThreads      []harness.ThreadSummary
-	providers       []harness.ProviderConfig
-	discoveredCLIs  []acpcli.CLI
-	replyUIStates   map[string]*AgentReplyUIState
-	revealedSigs    map[string]*ui.Signal[bool]
+	threads          map[string]*harness.Thread
+	latestRuns       map[string]*harness.Run
+	artifacts        map[string][]agent.ArtifactRef
+	tabStatuses      map[string]*agentTabStatus
+	threadToTab      map[string]string
+	pinnedSkills     []agentSkillTabInfo
+	enabledSkills    []agentSkillTabInfo
+	allSkills        []skills.Skill
+	extraOpenSkills  []string
+	openChats        []agentChatTabInfo
+	allThreads       []harness.ThreadSummary
+	providers        []harness.ProviderConfig
+	providerModels   map[string][]acpcli.ModelInfo
+	probingProviders map[string]bool
+	probedProviders  map[string]bool
+	autoSyncedOnce   bool
+	discoveredCLIs   []acpcli.CLI
+	replyUIStates    map[string]*AgentReplyUIState
+	revealedSigs     map[string]*ui.Signal[bool]
 
 	// Model & reasoning selection.
 	selectedModelRef *ui.Signal[string]
@@ -183,7 +192,10 @@ type agentShellState struct {
 	shareDialogMsg   *ui.Signal[harness.Message]
 	replyMoreMsgID   *ui.Signal[string]
 	editingMsgID     *ui.Signal[string]
-	editingText      *ui.Signal[string]
+	editingThreadID  string
+	editingParentID  string
+	editingImageIDs  []string
+	composerFocusReq *ui.Signal[uint64]
 	overviewRawMode  *ui.Signal[bool]
 	composerError    *ui.Signal[string]
 
@@ -222,10 +234,13 @@ func newAgentShellState(ctrl *Controller) *agentShellState {
 		artifacts:        make(map[string][]agent.ArtifactRef),
 		tabStatuses:      make(map[string]*agentTabStatus),
 		threadToTab:      make(map[string]string),
+		providerModels:   make(map[string][]acpcli.ModelInfo),
+		probingProviders: make(map[string]bool),
+		probedProviders:  make(map[string]bool),
 		replyUIStates:    make(map[string]*AgentReplyUIState),
 		revealedSigs:     make(map[string]*ui.Signal[bool]),
 		selectedModelRef: ui.NewSignal(""),
-		selectedThinking: ui.NewSignal(harness.ThinkingMedium),
+		selectedThinking: ui.NewSignal(harness.ThinkingLevel("")),
 		scanningCLIs:     ui.NewSignal(false),
 		draft:            ui.NewSignal(""),
 		attachments:      ui.NewSignalFunc[[]harness.ImageAttachment](nil, nil),
@@ -241,7 +256,7 @@ func newAgentShellState(ctrl *Controller) *agentShellState {
 		shareDialogMsg:   ui.NewSignalFunc(harness.Message{}, nil),
 		replyMoreMsgID:   ui.NewSignal(""),
 		editingMsgID:     ui.NewSignal(""),
-		editingText:      ui.NewSignal(""),
+		composerFocusReq: ui.NewSignal[uint64](0),
 		overviewRawMode:  ui.NewSignal(false),
 		composerError:    ui.NewSignal(""),
 		playbackOverride: ui.NewSignal(agentPlaybackTime{}),
@@ -269,6 +284,10 @@ func (a *agentShellState) setService(svc *agent.Service) {
 	a.unsubEvents = nil
 	a.unbindMedia = nil
 	a.svc = svc
+	a.autoSyncedOnce = false
+	clear(a.probingProviders)
+	clear(a.probedProviders)
+	clear(a.providerModels)
 	hasCfg := svc != nil || a.ensureFn != nil
 	a.mu.Unlock()
 
@@ -287,15 +306,46 @@ func (a *agentShellState) setService(svc *agent.Service) {
 	})
 }
 
+func (a *agentShellState) warmUpInBackground() {
+	if a == nil || !a.configured.Peek() || a.service() != nil {
+		return
+	}
+	if !a.warmUpStarted.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		_, _ = a.ensureService()
+	}()
+}
+
 func (a *agentShellState) ensureService() (*agent.Service, error) {
-	a.mu.Lock()
+	a.mu.RLock()
 	if a.svc != nil {
 		svc := a.svc
-		a.mu.Unlock()
+		a.mu.RUnlock()
 		return svc, nil
 	}
+	if a.closed {
+		a.mu.RUnlock()
+		return nil, nil
+	}
+	a.mu.RUnlock()
+
+	a.ensureMu.Lock()
+	defer a.ensureMu.Unlock()
+
+	a.mu.RLock()
+	if a.svc != nil {
+		svc := a.svc
+		a.mu.RUnlock()
+		return svc, nil
+	}
+	if a.closed {
+		a.mu.RUnlock()
+		return nil, nil
+	}
 	fn := a.ensureFn
-	a.mu.Unlock()
+	a.mu.RUnlock()
 
 	if fn == nil {
 		return nil, nil
@@ -312,12 +362,20 @@ func (a *agentShellState) ensureService() (*agent.Service, error) {
 	}
 
 	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return nil, nil
+	}
 	if a.svc != nil {
 		existing := a.svc
 		a.mu.Unlock()
 		return existing, nil
 	}
 	a.svc = svc
+	a.autoSyncedOnce = false
+	clear(a.probingProviders)
+	clear(a.probedProviders)
+	clear(a.providerModels)
 	a.mu.Unlock()
 
 	a.attachService(svc)
@@ -338,8 +396,19 @@ func (a *agentShellState) attachService(svc *agent.Service) {
 	if svc == nil {
 		return
 	}
+	a.mu.RLock()
+	closed := a.closed
+	a.mu.RUnlock()
+	if closed {
+		return
+	}
 	unsub := svc.Subscribe(a.handleEvent)
 	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		unsub()
+		return
+	}
 	oldUnsub := a.unsubEvents
 	a.unsubEvents = unsub
 	a.mu.Unlock()
@@ -354,10 +423,14 @@ func (a *agentShellState) attachService(svc *agent.Service) {
 	a.bindMediaForURL(svc, url)
 	a.refreshMetadataSync(svc)
 	a.reloadMediaThreadsSync(svc, agent.MediaKeyForURL(url))
+	if !a.hasEnabledProvider() {
+		a.syncLocalCLIsAsync(false)
+	}
 }
 
 func (a *agentShellState) close() {
 	a.mu.Lock()
+	a.closed = true
 	unsub := a.unsubEvents
 	unbind := a.unbindMedia
 	a.unsubEvents = nil
@@ -699,29 +772,91 @@ func (a *agentShellState) refreshMetadataSync(svc *agent.Service) {
 		enabled = append(enabled, e.info)
 	}
 
-	providers, _ := svc.ListProviders(ctx)
-	var defaultModelRef string
-	for _, p := range providers {
-		if p.Enabled {
-			defaultModelRef = formatModelRef(p.ID, p.ModelID)
-			break
-		}
-	}
-
 	a.mu.Lock()
 	a.allSkills = allSkills
 	a.pinnedSkills = pinned
 	a.enabledSkills = enabled
-	a.providers = providers
 	a.mu.Unlock()
 
+	a.refreshProvidersFromService(svc)
 	a.ctrl.dispatch(func() {
-		if a.selectedModelRef.Peek() == "" && defaultModelRef != "" {
+		a.tabsRev.Update(func(v uint64) uint64 { return v + 1 })
+	})
+}
+
+func (a *agentShellState) refreshProvidersFromService(svc *agent.Service) {
+	if svc == nil {
+		return
+	}
+	ctx := context.Background()
+	providers, _ := svc.ListProviders(ctx)
+	modelsMap := make(map[string][]acpcli.ModelInfo, len(providers))
+	for _, p := range providers {
+		if !p.Enabled {
+			continue
+		}
+		if p.Kind == harness.ProviderACPCLI {
+			modelsMap[p.ID] = svc.InstantCLIModels(p.ID)
+		} else if cached := svc.CachedModels(p.ID); len(cached) > 0 {
+			modelsMap[p.ID] = cached
+		}
+	}
+
+	pickDefaultRef := func() string {
+		for _, p := range providers {
+			if !p.Enabled {
+				continue
+			}
+			modelID := p.ModelID
+			if p.Kind == harness.ProviderACPCLI {
+				if models := modelsMap[p.ID]; len(models) > 0 {
+					if modelID == "" || (modelID == "default" && models[0].ID != "default") {
+						modelID = models[0].ID
+					}
+				}
+				if modelID == "" {
+					modelID = "default"
+				}
+			}
+			return formatModelRef(p.ID, modelID)
+		}
+		return ""
+	}
+	defaultModelRef := pickDefaultRef()
+
+	a.mu.Lock()
+	a.providers = providers
+	a.providerModels = modelsMap
+	a.mu.Unlock()
+
+	updateSignals := func() {
+		cur := a.selectedModelRef.Peek()
+		shouldReplace := cur == ""
+		if !shouldReplace && cur != "" {
+			pid, mid, _ := strings.Cut(cur, "/")
+			foundEnabled := false
+			for _, p := range providers {
+				if p.ID == pid && p.Enabled {
+					foundEnabled = true
+					// Upgrade placeholder "default" to real model as soon as live/instant models arrive.
+					if p.Kind == harness.ProviderACPCLI && (mid == "" || mid == "default") {
+						if models := modelsMap[p.ID]; len(models) > 0 && models[0].ID != "" && models[0].ID != "default" {
+							a.selectedModelRef.Set(formatModelRef(p.ID, models[0].ID))
+						}
+					}
+					break
+				}
+			}
+			if !foundEnabled {
+				shouldReplace = true
+			}
+		}
+		if shouldReplace && defaultModelRef != "" {
 			a.selectedModelRef.Set(defaultModelRef)
 		}
-		a.tabsRev.Update(func(v uint64) uint64 { return v + 1 })
 		a.providersRev.Update(func(v uint64) uint64 { return v + 1 })
-	})
+	}
+	a.ctrl.dispatch(updateSignals)
 }
 
 func (a *agentShellState) reloadMediaThreadsSync(svc *agent.Service, mediaKey string) {
@@ -837,6 +972,9 @@ func (a *agentShellState) loadThreadIntoActive(svc *agent.Service, threadID stri
 	}
 
 	a.activeThreadID.Set(th.ID)
+	if a.editingMsgID.Peek() != "" && a.editingThreadID != th.ID {
+		a.cancelEditMessage()
+	}
 	if th.ModelRef != "" {
 		a.selectedModelRef.Set(th.ModelRef)
 	}
@@ -903,6 +1041,14 @@ func (a *agentShellState) ensureActiveTabThread() {
 }
 
 func (a *agentShellState) handleEvent(ev harness.Event) {
+	if ev.Type == "providers.updated" {
+		if !a.ctrl.dispatchAsync(func() {
+			a.applyEventOnUI(ev)
+		}) {
+			a.providersDirty.Store(true)
+		}
+		return
+	}
 	a.ctrl.dispatch(func() {
 		a.applyEventOnUI(ev)
 	})
@@ -910,6 +1056,10 @@ func (a *agentShellState) handleEvent(ev harness.Event) {
 
 func (a *agentShellState) applyEventOnUI(ev harness.Event) {
 	switch ev.Type {
+	case "providers.updated":
+		if svc := a.service(); svc != nil {
+			a.refreshProvidersFromService(svc)
+		}
 	case "thread.patch":
 		if ev.Patch == nil {
 			return
@@ -1414,27 +1564,202 @@ func (a *agentShellState) activeProviderConfig() (harness.ProviderConfig, bool) 
 	return harness.ProviderConfig{}, false
 }
 
+func (a *agentShellState) activeProviderAndModelInfo() (harness.ProviderConfig, acpcli.ModelInfo, bool) {
+	p, ok := a.activeProviderConfig()
+	if !ok {
+		return harness.ProviderConfig{}, acpcli.ModelInfo{}, false
+	}
+	a.mu.RLock()
+	models := a.providerModels[p.ID]
+	a.mu.RUnlock()
+	for _, m := range models {
+		if m.ID == p.ModelID {
+			return p, m, true
+		}
+	}
+	return p, acpcli.ModelInfo{ID: p.ModelID, Name: p.ModelID}, true
+}
+
 func (a *agentShellState) scanLocalCLIs() {
+	a.syncLocalCLIsAsync(true)
+}
+
+func (a *agentShellState) syncLocalCLIsAsync(force bool) {
 	svc, err := a.ensureService()
 	if err != nil || svc == nil {
 		return
 	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	if !force && a.autoSyncedOnce {
+		a.mu.Unlock()
+		return
+	}
+	a.autoSyncedOnce = true
+	a.mu.Unlock()
+
 	if a.scanningCLIs.Peek() {
 		return
 	}
-	a.scanningCLIs.Set(true)
+	a.ctrl.dispatch(func() {
+		a.scanningCLIs.Set(true)
+	})
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		clis := svc.DiscoverCLIs(ctx)
+		clis, _ := svc.SyncLocalCLIs(ctx)
 		a.mu.Lock()
-		a.discoveredCLIs = clis
+		closed := a.closed
+		if !closed {
+			a.discoveredCLIs = clis
+		}
 		a.mu.Unlock()
-		a.ctrl.dispatch(func() {
+		if closed {
+			return
+		}
+		if !a.ctrl.dispatchAsync(func() {
+			a.refreshProvidersFromService(svc)
 			a.scanningCLIs.Set(false)
 			a.providersRev.Update(func(v uint64) uint64 { return v + 1 })
-		})
+		}) {
+			a.providersDirty.Store(true)
+		}
 	}()
+}
+
+// probePlaceholderCLIModels kicks off deduplicated background FetchModels for
+// any enabled ACP CLI that currently only exposes the placeholder "default" entry.
+func (a *agentShellState) probePlaceholderCLIModels() {
+	svc := a.service()
+	if svc == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	var toProbe []string
+	for _, p := range a.providers {
+		if !p.Enabled || p.Kind != harness.ProviderACPCLI {
+			continue
+		}
+		if a.probingProviders[p.ID] || a.probedProviders[p.ID] {
+			continue
+		}
+		models := svc.InstantCLIModels(p.ID)
+		if len(models) == 0 || (len(models) == 1 && models[0].ID == "default") {
+			a.probingProviders[p.ID] = true
+			a.probedProviders[p.ID] = true
+			toProbe = append(toProbe, p.ID)
+		}
+	}
+	a.mu.Unlock()
+
+	for _, pid := range toProbe {
+		providerID := pid
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_, _ = svc.FetchModels(ctx, providerID)
+			a.mu.Lock()
+			delete(a.probingProviders, providerID)
+			closed := a.closed
+			a.mu.Unlock()
+			if !closed {
+				if !a.ctrl.dispatchAsync(func() {
+					a.refreshProvidersFromService(svc)
+				}) {
+					a.providersDirty.Store(true)
+				}
+			}
+		}()
+	}
+}
+
+func (a *agentShellState) startEditMessage(msg harness.Message) {
+	a.editingThreadID = msg.ThreadID
+	a.editingParentID = msg.ParentID
+	a.editingImageIDs = slices.Clone(msg.ImageIDs)
+	a.editingMsgID.Set(msg.ID)
+	a.draft.Set(msg.Text)
+	a.mentionOpen.Set(false)
+	a.modelMenuOpen.Set(false)
+	a.composerFocusReq.Update(func(v uint64) uint64 { return v + 1 })
+}
+
+func (a *agentShellState) cancelEditMessage() {
+	a.editingThreadID = ""
+	a.editingParentID = ""
+	a.editingImageIDs = nil
+	a.editingMsgID.Set("")
+	a.draft.Set("")
+}
+
+func (a *agentShellState) submitEditedMessage(text string, newImageIDs []string) {
+	parentID := a.editingParentID
+	origImages := slices.Clone(a.editingImageIDs)
+	a.editingThreadID = ""
+	a.editingParentID = ""
+	a.editingImageIDs = nil
+	a.editingMsgID.Set("")
+
+	imgIDs := newImageIDs
+	if len(imgIDs) == 0 {
+		imgIDs = origImages
+	}
+	svc, err := a.ensureService()
+	if err != nil || svc == nil {
+		if err != nil {
+			a.composerError.Set(err.Error())
+		}
+		return
+	}
+	tid := a.activeThreadID.Peek()
+	if tid == "" {
+		a.ensureActiveTabThread()
+		tid = a.activeThreadID.Peek()
+	}
+	if tid == "" {
+		return
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" && len(imgIDs) == 0 {
+		return
+	}
+
+	ctx := context.Background()
+	var prevLeafID string
+	resetRoot := false
+	if parentID == "" {
+		// Root user message edit: clear thread LeafID so Runner.Send forks from root.
+		if th, err := svc.GetThread(ctx, tid); err == nil && th.LeafID != "" {
+			prevLeafID = th.LeafID
+			if err := svc.Store.SetLeafID(ctx, tid, ""); err == nil {
+				resetRoot = true
+			}
+		}
+	}
+
+	req := harness.SendRequest{
+		ThreadID:      tid,
+		ParentID:      parentID,
+		Text:          trimmed,
+		ImageIDs:      imgIDs,
+		ModelRef:      a.selectedModelRef.Peek(),
+		ThinkingLevel: a.selectedThinking.Peek(),
+		Locale:        i18n.Locale(),
+	}
+	a.composerError.Set("")
+	if _, err := svc.Send(ctx, req); err != nil {
+		if resetRoot && prevLeafID != "" {
+			_ = svc.Store.SetLeafID(ctx, tid, prevLeafID)
+		}
+		a.composerError.Set(err.Error())
+	}
 }
 
 func (a *agentShellState) sendPrompt(text string) {
@@ -1511,7 +1836,9 @@ func (a *agentShellState) switchBranch(messageID string) {
 	}
 	if err := svc.SwitchBranch(context.Background(), tid, messageID); err != nil {
 		a.composerError.Set(err.Error())
+		return
 	}
+	a.loadThreadIntoActive(svc, tid)
 }
 
 func (a *agentShellState) seekSeconds(sec float64) {
@@ -1651,9 +1978,14 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 
 					branch := harness.SelectedBranchMessages(&th)
 					hasProvider := a.hasEnabledProvider()
+					scanning := a.scanningCLIs.Get()
 
-					// Zero-config empty state when no provider is configured and thread has no messages.
+					// Auto-discovery scanning state before showing zero-config empty state.
 					if !hasProvider && len(branch) == 0 {
+						if scanning {
+							c.renderAgentScanningCLIsState()
+							return
+						}
 						c.renderAgentZeroConfigState()
 						return
 					}
@@ -1820,6 +2152,29 @@ func (c *Controller) renderAgentErrorBanner(msg string) {
 				s.TextColor(tk.textSecondary),
 				s.TextAlign(s.Center),
 			)
+		})
+}
+
+func (c *Controller) renderAgentScanningCLIsState() {
+	tk := cinemaSidebarTokens
+	ui.Column().
+		Label("Agent Auto Discovering CLIs").
+		Style(
+			s.Width(s.Fill),
+			s.Padding(48, 20),
+			s.Gap(12),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+		).
+		Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+				renderAlmaLoadingOrb(almaOrbThinking, 16, true, c.disableAnimations.Peek())
+				ui.Text(agentT("sidebar.agent.detectingCLIs", "Detecting local Coding CLIs…")).Style(
+					s.FontSize(13.5),
+					s.FontWeight(s.Medium),
+					s.TextColor(tk.textSecondary),
+				)
+			})
 		})
 }
 
@@ -2048,7 +2403,7 @@ func (c *Controller) renderAgentMessageBranch(
 				m := msg
 				isLast := i == len(branch)-1
 				if m.Role == "user" {
-					c.renderAgentUserMessage(th, m, arts)
+					c.renderAgentUserMessage(th, branch, i, arts)
 					continue
 				}
 
@@ -2137,161 +2492,304 @@ func (c *Controller) buildAgentReplyOptions(panelWidth ui.Reader[float32], threa
 	}
 }
 
-func (c *Controller) renderAgentUserMessage(th harness.Thread, msg harness.Message, arts []agent.ArtifactRef) {
+func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.Message, idx int, arts []agent.ArtifactRef) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
+	ctx := ui.Current()
+	msg := branch[idx]
+
 	hovered := ui.NewSignal(false)
+	copied := ui.NewSignal(false)
+	var cancelCopied func()
+	ui.OnCleanup(func() {
+		if cancelCopied != nil {
+			cancelCopied()
+		}
+	})
+
 	artMap := indexArtifacts(arts)
 	replyState := a.replyUIState(th.ID)
+	siblings, siblingIdx := harness.SiblingVersions(&th, msg.ID)
 
-	ui.Column().
-		Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4)).
-		OnHover(func(in bool) { hovered.Set(in) }).
-		Children(func() {
-			ui.Show(func() bool { return a.editingMsgID.Get() == msg.ID }, func() {
-				// Inline edit mode for branching resend.
-				ui.Column().
-					Label("Edit User Message").
+	nextAssistantID := ""
+	if idx+1 < len(branch) && branch[idx+1].Role == "assistant" {
+		nextAssistantID = branch[idx+1].ID
+	}
+	canRegenerate := nextAssistantID != "" || idx == len(branch)-1
+
+	hasText := strings.TrimSpace(msg.Text) != ""
+	bare := !hasText && len(msg.ImageIDs) > 0
+
+	renderAttachments := func() {
+		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			for _, imgID := range msg.ImageIDs {
+				art, ok := artMap[imgID]
+				if !ok {
+					continue
+				}
+				bmpSig := replyState.loadArtifactBitmap(art.FilePath)
+				ui.Box().
 					Style(
-						s.Width(s.Fill),
-						s.Padding(10),
-						s.Radius(12),
-						s.Background(s.Hex("#1E2026")),
-						s.BorderWidth(1),
-						s.BorderColor(tk.accent.Alpha(0.50)),
-						s.Gap(8),
+						s.Width(52),
+						s.Height(52),
+						s.Radius(8),
+						s.Background(s.Hex("#141519")),
+						s.Overflow(s.Clip),
 					).
 					Children(func() {
-						ta := ui.TextArea(a.editingText).
-							Lines(2, 6).
-							Placeholder(agentT("sidebar.agent.composerPlaceholder", "Ask about this video…"))
-						ta.Style(
-							s.Width(s.Fill),
-							s.FontSize(13.5),
-							s.TextColor(tk.textPrimary),
-							s.Background(s.Transparent),
-						)
-						ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(6)).Children(func() {
-							ui.ButtonBase().
-								Label(agentT("sidebar.agent.cancel", "Cancel")).
-								Style(
-									s.Height(26),
-									s.Padding(0, 10),
-									s.Radius(6),
-									s.Background(s.Transparent),
-									s.BorderWidth(1),
-									s.BorderColor(tk.border),
-									s.TextColor(tk.textSecondary),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(tk.hoverBg)),
-								).
-								OnClick(func() {
-									a.editingMsgID.Set("")
-									a.editingText.Set("")
-								}).
-								Children(func() {
-									ui.Text(agentT("sidebar.agent.cancel", "Cancel")).Style(s.FontSize(12))
-								})
-							ui.ButtonBase().
-								Label(agentT("sidebar.agent.saveAndResend", "Save & Resend")).
-								Style(
-									s.Height(26),
-									s.Padding(0, 10),
-									s.Radius(6),
-									s.Background(tk.accent),
-									s.TextColor(tk.accentText),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(tk.accent.Alpha(0.90))),
-								).
-								OnClick(func() {
-									edited := strings.TrimSpace(a.editingText.Peek())
-									a.editingMsgID.Set("")
-									a.editingText.Set("")
-									if edited != "" {
-										a.sendPromptWithParent(edited, msg.ParentID, msg.ImageIDs)
-									}
-								}).
-								Children(func() {
-									ui.Text(agentT("sidebar.agent.saveAndResend", "Save & Resend")).Style(s.FontSize(12), s.FontWeight(s.Medium))
-								})
+						ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
+							ui.Image(func() ui.ImageSource { return bmpSig.Get() }).
+								Fit(ui.Cover).
+								Style(s.Width(52), s.Height(52))
 						})
 					})
-			}, func() {
-				// Standard right-aligned dark user bubble.
+			}
+		})
+	}
+
+	userToolbarBtnStyle := []s.Attr{
+		s.Width(22.75),
+		s.Height(22.75),
+		s.Radius(8),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.Transparent),
+		s.TextColor(tk.textMuted),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Hex("#2d2d33").Alpha(0.5)), s.TextColor(tk.textPrimary)),
+		s.Disabled(s.Opacity(0.35)),
+	}
+
+	toolbarFadeTr := &ui.Transition{
+		Animation: ui.Animation{
+			Duration: 150 * time.Millisecond,
+			Ease:     ui.EaseOut,
+		},
+		Opacity: true,
+	}
+
+	ui.Column().
+		Label("Agent User Message").
+		Style(s.Width(s.Fill), s.Align(s.End)).
+		OnHover(func(in bool) { hovered.Set(in) }).
+		Children(func() {
+			// Verbatim Alma mzUserBubble (mz_user.go):
+			// MaxWidth(80%), Padding(9.75, 13), Radius(24, 4, 24, 24), no border,
+			// Background #232327, TextColor #ededf1, Overflow Clip.
+			if bare {
 				ui.Column().
+					Label("Agent User Bubble").
 					Style(
-						s.MaxWidth(340),
-						s.Padding(9, 13),
-						s.Radius(16, 16, 4, 16),
-						s.Background(s.Hex("#202229")),
-						s.BorderWidth(1),
-						s.BorderColor(s.RGBA(255, 255, 255, 0.10)),
+						s.Align(s.End),
+						s.MaxWidth(s.Percent(80)),
+						s.TextColor(s.Hex("#ededf1")),
 						s.Gap(6),
 					).
 					Children(func() {
-						if len(msg.ImageIDs) > 0 {
-							ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-								for _, imgID := range msg.ImageIDs {
-									art, ok := artMap[imgID]
-									if !ok {
-										continue
-									}
-									bmpSig := replyState.loadArtifactBitmap(art.FilePath)
-									ui.Box().
-										Style(
-											s.Width(52),
-											s.Height(52),
-											s.Radius(8),
-											s.Background(s.Hex("#141519")),
-											s.Overflow(s.Clip),
-										).
-										Children(func() {
-											ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
-												ui.Image(func() ui.ImageSource { return bmpSig.Get() }).
-													Fit(ui.Cover).
-													Style(s.Width(52), s.Height(52))
-											})
-										})
-								}
-							})
+						renderAttachments()
+					})
+			} else {
+				ui.Column().
+					Label("Agent User Bubble").
+					Style(
+						s.MaxWidth(s.Percent(80)),
+						s.Padding(9.75, 13),
+						s.Radius(24, 4, 24, 24),
+						s.BorderWidth(0),
+						s.Background(s.Hex("#232327")),
+						s.TextColor(s.Hex("#ededf1")),
+						s.Overflow(s.Clip),
+						s.Gap(6),
+					).
+					Children(func() {
+						if hasText {
+							ui.Text(msg.Text).
+								Selectable().
+								Style(
+									s.FontSize(14),
+									s.LineHeight(1.5),
+									s.TextColor(s.Hex("#ededf1")),
+								)
 						}
-						if strings.TrimSpace(msg.Text) != "" {
-							ui.Text(msg.Text).Style(
-								s.FontSize(13.5),
-								s.LineHeight(1.5),
-								s.TextColor(tk.textPrimary),
-							)
+						if len(msg.ImageIDs) > 0 {
+							renderAttachments()
 						}
 					})
+			}
 
-				// Hover edit action button.
-				ui.Show(hovered.Get, func() {
-					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+			// Verbatim Alma msgUser hover-faded icon-only toolbar (messages_edit.go).
+			tbAttrs := []s.Attr{
+				s.Margin(6, 0, 0, 0),
+				s.Padding(0, 6.5),
+				s.Height(22.75),
+				s.Gap(3.25),
+				s.Align(s.Center),
+				s.Justify(s.End),
+				s.Dynamic(func() s.Attr {
+					if hovered.Get() || copied.Get() {
+						return s.Opacity(1)
+					}
+					return s.Opacity(0)
+				}),
+			}
+			if !c.disableAnimations.Peek() {
+				tbAttrs = append(tbAttrs, ui.Animate(toolbarFadeTr))
+			}
+
+			ui.Row().
+				Label("Agent User Toolbar").
+				Style(tbAttrs...).
+				Children(func() {
+					// 1. Clock send time (11px, tnum, tk.textMuted)
+					if !msg.CreatedAt.IsZero() {
+						ui.Row().
+							Style(s.Height(22.75), s.Padding(0, 3.25), s.Align(s.Center)).
+							Tooltip(msg.CreatedAt.Local().Format("2006-01-02 15:04:05")).
+							Children(func() {
+								ui.Text(msg.CreatedAt.Local().Format("15:04")).Style(
+									s.FontSize(11),
+									s.LineHeight(1.4),
+									s.FontFeatures("tnum"),
+									s.TextColor(tk.textMuted),
+									s.NoWrap(true),
+								)
+							})
+					}
+
+					// 2. Copy icon button (turns Alma sage green #9ac3a4 checkmark for 1.5s)
+					if hasText {
 						ui.ButtonBase().
-							Label(agentT("sidebar.agent.editMessage", "Edit")).
-							Tooltip(agentT("sidebar.agent.editMessage", "Edit")).
+							Label(agentT("sidebar.agent.actions.copyUserMessage", "Copy message")).
+							Tooltip(agentT("sidebar.agent.actions.copy", "Copy")).
 							Style(
-								s.Height(22),
-								s.Padding(0, 6),
-								s.Radius(5),
-								s.Gap(4),
+								s.Width(22.75),
+								s.Height(22.75),
+								s.Radius(8),
 								s.Align(s.Center),
+								s.Justify(s.Center),
 								s.Background(s.Transparent),
-								s.TextColor(tk.textMuted),
 								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+								s.Hover(s.Background(s.Hex("#2d2d33").Alpha(0.5))),
+								s.Dynamic(func() s.Attr {
+									if copied.Get() {
+										return s.TextColor(s.Hex("#9ac3a4"))
+									}
+									return s.TextColor(tk.textMuted)
+								}),
 							).
 							OnClick(func() {
-								a.editingText.Set(msg.Text)
-								a.editingMsgID.Set(msg.ID)
+								copyTextToClipboard(ctx, msg.Text)
+								copied.Set(true)
+								if cancelCopied != nil {
+									cancelCopied()
+								}
+								cancelCopied = ctx.After(1500*time.Millisecond, func() {
+									copied.Set(false)
+								})
 							}).
 							Children(func() {
-								ui.Icon(sbIcon("pencil")).Style(s.Width(11), s.Height(11))
-								ui.Text(agentT("sidebar.agent.editMessage", "Edit")).Style(s.FontSize(11))
+								ui.Icon(func() *ui.SVG {
+									if copied.Get() {
+										return sbIcon("check")
+									}
+									return sbIcon("copy")
+								}).Style(s.Width(10), s.Height(10))
 							})
-					})
+					}
+
+					// 3. Regenerate icon button (when assistant reply follows or this is last message)
+					if canRegenerate {
+						regenDisabled := func() bool {
+							_ = a.providersRev.Get()
+							return a.streamActive.Get() || !a.hasEnabledProvider()
+						}
+						ui.ButtonBase().
+							Label(agentT("sidebar.agent.actions.regenerate", "Regenerate")).
+							Tooltip(agentT("sidebar.agent.actions.regenerate", "Regenerate")).
+							Disabled(regenDisabled).
+							Style(userToolbarBtnStyle...).
+							OnClick(func() {
+								if nextAssistantID != "" {
+									a.rerunMessage(nextAssistantID)
+									return
+								}
+								// Last user message with no assistant reply: resend cleanly.
+								a.editingParentID = msg.ParentID
+								a.editingImageIDs = slices.Clone(msg.ImageIDs)
+								a.submitEditedMessage(msg.Text, msg.ImageIDs)
+							}).
+							Children(func() {
+								ui.Icon(sbIcon("rotate-ccw")).Style(s.Width(10), s.Height(10))
+							})
+					}
+
+					// 4. Edit icon button (triggers Alma Edit-in-Composer!)
+					ui.ButtonBase().
+						Label(agentT("sidebar.agent.editMessage", "Edit")).
+						Tooltip(agentT("sidebar.agent.editMessage", "Edit")).
+						Style(userToolbarBtnStyle...).
+						OnClick(func() {
+							a.startEditMessage(msg)
+						}).
+						Children(func() {
+							ui.Icon(sbIcon("pencil")).Style(s.Width(10), s.Height(10))
+						})
+
+					// 5. Version Pager (< 1/N >) when user message has sibling branches
+					if len(siblings) > 1 && siblingIdx >= 0 {
+						ui.Row().
+							Label("User Branch Switcher").
+							Style(s.Align(s.Center), s.Gap(1)).
+							Children(func() {
+								prevDisabled := siblingIdx <= 0
+								nextDisabled := siblingIdx >= len(siblings)-1
+								pagerBtnStyle := []s.Attr{
+									s.Width(19.5),
+									s.Height(19.5),
+									s.Radius(6),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Background(s.Transparent),
+									s.TextColor(tk.textMuted),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(s.Hex("#2d2d33").Alpha(0.5)), s.TextColor(tk.textPrimary)),
+									s.Disabled(s.Opacity(0.35)),
+								}
+								ui.ButtonBase().
+									Label(agentT("sidebar.agent.branch.previous", "Previous version")).
+									Disabled(prevDisabled).
+									Style(pagerBtnStyle...).
+									OnClick(func() {
+										if siblingIdx > 0 {
+											a.switchBranch(siblings[siblingIdx-1].ID)
+										}
+									}).
+									Children(func() {
+										ui.Icon(sbIcon("chevron-left")).Style(s.Width(11.4), s.Height(11.4))
+									})
+								ui.Text(fmt.Sprintf("%d/%d", siblingIdx+1, len(siblings))).Style(
+									s.FontSize(11),
+									s.LineHeight(1.4),
+									s.FontFeatures("tnum"),
+									s.TextColor(tk.textMuted),
+									s.Padding(0, 2),
+									s.NoWrap(true),
+								)
+								ui.ButtonBase().
+									Label(agentT("sidebar.agent.branch.next", "Next version")).
+									Disabled(nextDisabled).
+									Style(pagerBtnStyle...).
+									OnClick(func() {
+										if siblingIdx+1 < len(siblings) {
+											a.switchBranch(siblings[siblingIdx+1].ID)
+										}
+									}).
+									Children(func() {
+										ui.Icon(sbIcon("chevron-right")).Style(s.Width(11.4), s.Height(11.4))
+									})
+							})
+					}
 				})
-			})
 		})
 }
 

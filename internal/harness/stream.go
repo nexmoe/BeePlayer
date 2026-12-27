@@ -77,6 +77,7 @@ func (t *turn) recordCall(id, name string, input any, meta provider.ProviderMeta
 	if t.callPart(id) != nil {
 		return
 	}
+	t.output()
 	now := time.Now().UTC()
 	p := Part{Type: PartToolCall, ToolCallID: id, ToolName: name, State: "input-available", Input: t.safeValue(input), Timestamp: &now}
 	if meta != nil {
@@ -299,7 +300,6 @@ func (t *turn) chunk(c ai.StreamPart) {
 				return
 			}
 		}
-		t.output()
 		t.stopThinking()
 		t.recordCall(c.ToolCallID, name, input, c.ProviderMetadata)
 		if c.Invalid {

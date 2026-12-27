@@ -875,15 +875,18 @@ func TestStreamingEmptyMessageShowsImmediateThinkingHeader(t *testing.T) {
 			}, 420, 400)
 			t.Cleanup(tt.Close)
 
-			if !tt.HasText("Thinking…") {
-				t.Fatalf("expected immediate 'Thinking…' at t=0ms, got texts: %v", tt.Texts())
+			if !tt.HasText("Thinking...") {
+				t.Fatalf("expected immediate 'Thinking...' at t=0ms, got texts: %v", tt.Texts())
 			}
-			rect, ok := tt.Find("Thinking…")
+			if !tt.HasText("Alma orb thinking") {
+				t.Fatalf("expected 3D Rubik orb 'Alma orb thinking' at t=0ms, got texts: %v", tt.Texts())
+			}
+			rect, ok := tt.Find("Thinking...")
 			if !ok || rect.H <= 0 || rect.W <= 0 {
-				t.Fatalf("expected non-zero height Thinking… header at t=0ms, got ok=%v rect=%+v", ok, rect)
+				t.Fatalf("expected non-zero height Thinking... header at t=0ms, got ok=%v rect=%+v", ok, rect)
 			}
 
-			// Transition to a completed tool call while still streaming -> gap orb "Thinking…" stays visible.
+			// Transition to a completed tool call while still streaming -> w5ActOrb ("Following the thread") appears.
 			msgSig.Set(harness.Message{
 				ID:   "empty-stream-" + tc.name,
 				Role: "assistant",
@@ -892,8 +895,8 @@ func TestStreamingEmptyMessageShowsImmediateThinkingHeader(t *testing.T) {
 				},
 			})
 			tt.Frame()
-			if !tt.HasText("Thinking…") {
-				t.Fatalf("expected live gap 'Thinking…' indicator beneath completed tool segment while streaming, texts: %v", tt.Texts())
+			if !tt.HasText("Following the thread") || !tt.HasText("Alma orb following") {
+				t.Fatalf("expected w5ActOrb 'Following the thread' beneath completed tool segment while streaming, texts: %v", tt.Texts())
 			}
 
 			streamSig.Set(false)
@@ -1050,5 +1053,519 @@ func TestActivitySegmentChineseLocaleToolCount(t *testing.T) {
 	}
 	if tt.HasText("tools") || tt.HasText("tool") {
 		t.Fatalf("unexpected mixed English 'tool/tools' in Chinese locale: %v", tt.Texts())
+	}
+}
+
+func TestAlmaAllSix3DOrbsRenderCleanly(t *testing.T) {
+	kinds := []almaOrbKind{
+		almaOrbThinking,
+		almaOrbFollowing,
+		almaOrbSearching,
+		almaOrbSkills,
+		almaOrbTools,
+		almaOrbCompacting,
+	}
+
+	for _, disableAnim := range []bool{false, true} {
+		mode := "animated"
+		if disableAnim {
+			mode = "static"
+		}
+		t.Run(mode, func(t *testing.T) {
+			tt := ui.NewTester(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.Padding(16),
+					s.Gap(12),
+					s.Background(cinemaSidebarTokens.panelBg),
+					s.Align(s.Center),
+				).Children(func() {
+					for _, k := range kinds {
+						renderAlmaLoadingOrb(k, 24, true, disableAnim)
+					}
+				})
+			}, 320, 80)
+			t.Cleanup(tt.Close)
+
+			tt.Frame()
+			for i := 0; i < 6; i++ {
+				tt.Advance(40 * time.Millisecond)
+			}
+			img := tt.Image()
+			for _, k := range kinds {
+				label := "Alma orb " + k.String()
+				rect, ok := tt.Find(label)
+				if !ok || rect.W <= 0 || rect.H <= 0 {
+					t.Fatalf("missing or zero-sized orb %q: ok=%v rect=%+v", label, ok, rect)
+				}
+				if px := countNonUniformPixels(img, rect); px < 10 {
+					t.Fatalf("expected non-blank 3D dots for %q (%s), got only %d non-uniform pixels in %+v",
+						label, mode, px, rect)
+				}
+			}
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Errorf("unexpected untracked reads: %v", u)
+			}
+			if w := tt.OwnedWrites(); len(w) > 0 {
+				t.Errorf("unexpected owned writes: %v", w)
+			}
+		})
+	}
+}
+
+func TestAlmaShimmerTextCJKAndLatinZeroRemakes(t *testing.T) {
+	// Verify exact Alma mpShimmerBand curve math.
+	if b := almaShimmerBand(0.5, 0.4285714); b < 0.99 {
+		t.Fatalf("expected peak shimmer band ~1.0 at center, got %v", b)
+	}
+	if b := almaShimmerBand(0.0, 0.95); b != 0 {
+		t.Fatalf("expected zero shimmer band behind sweep, got %v", b)
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Padding(12),
+			s.Gap(8),
+			s.Background(cinemaSidebarTokens.panelBg),
+		).Children(func() {
+			renderAlmaShimmerText("Following the thread", 13, 500, cinemaSidebarTokens.textPrimary, false)
+			renderAlmaShimmerText("正在思考并分析视频内容...", 13, 500, cinemaSidebarTokens.textPrimary, false)
+		})
+	}, 360, 120)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	baseRemakes := len(tt.Remakes())
+	for i := 0; i < 20; i++ {
+		tt.Advance(40 * time.Millisecond)
+	}
+
+	if got := len(tt.Remakes()); got != baseRemakes {
+		t.Fatalf("expected 0 view remakes during 20 shimmer frames, got %d new remakes", got-baseRemakes)
+	}
+
+	img := tt.Image()
+	for _, label := range []string{"Following the thread", "正在思考并分析视频内容..."} {
+		rect, ok := tt.Find(label)
+		if !ok || rect.W <= 0 || rect.H <= 0 {
+			t.Fatalf("expected shimmer label %q found with positive rect, got ok=%v rect=%+v", label, ok, rect)
+		}
+		if px := countNonUniformPixels(img, rect); px < 15 {
+			t.Fatalf("expected crisp painted shimmer glyphs for %q, got only %d non-uniform pixels", label, px)
+		}
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestAlmaTypingFooterQuietThresholdAndContextTokens(t *testing.T) {
+	// Direct formatting checks for y2WaitText.
+	if got := almaWaitText(9*time.Second, &harness.Run{ContextStatus: &harness.ContextStatus{EstimatedTokens: 24900}}); got != "" {
+		t.Fatalf("expected empty wait text before 10s quiet threshold, got %q", got)
+	}
+	if got := almaWaitText(15*time.Second, &harness.Run{ContextStatus: &harness.ContextStatus{EstimatedTokens: 24900}}); !strings.Contains(got, "15s") || !strings.Contains(got, "~24.9k") {
+		t.Fatalf("expected '15s · ~24.9k ...', got %q", got)
+	}
+	if got := almaWaitText(15*time.Second, nil); got != "15s" {
+		t.Fatalf("expected '15s' without tokens, got %q", got)
+	}
+
+	state := NewAgentReplyUIState()
+	msgSig := ui.NewSignalFunc(harness.Message{
+		ID:   "quiet-wait-msg",
+		Role: "assistant",
+	}, nil)
+	runSig := ui.NewSignalFunc(&harness.Run{
+		ID: "run-quiet",
+		ContextStatus: &harness.ContextStatus{
+			EstimatedTokens: 25000,
+			ContextWindow:   128000,
+		},
+	}, nil)
+	streamSig := ui.NewSignal(true)
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderStreamingAssistantMessageParts(state, msgSig, runSig, nil, streamSig, AgentReplyOptions{
+				SidebarWidth: 420,
+				DisableAnim:  true,
+			})
+		})
+	}, 420, 200)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// At t=0s: Rubik orb + Thinking..., NO timer.
+	if !tt.HasText("Alma orb thinking") || !tt.HasText("Thinking...") {
+		t.Fatalf("expected 3D Rubik orb + Thinking..., texts: %v", tt.Texts())
+	}
+	if tt.HasText("tokens") || tt.HasText("0s") {
+		t.Fatalf("expected NO wait note at t=0s, texts: %v", tt.Texts())
+	}
+
+	// At t=5s (< 10s y2WaitQuiet): STILL NO timer.
+	tt.Advance(5 * time.Second)
+	if tt.HasText("5s") || tt.HasText("tokens") {
+		t.Fatalf("expected NO wait note at t=5s (< 10s quiet threshold), texts: %v", tt.Texts())
+	}
+
+	// At t=15s (>= 10s y2WaitQuiet): shows "15s · ~25k tokens of context".
+	tt.Advance(10 * time.Second)
+	if !tt.HasText("15s") || !tt.HasText("~25k tokens") {
+		t.Fatalf("expected '15s · ~25k tokens...' at t=15s, texts: %v", tt.Texts())
+	}
+
+	streamSig.Set(false)
+	tt.Frame()
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestAlmaFollowingThreadOrbAndStreamCursor(t *testing.T) {
+	// 1. w5ActOrb appears with 800ms delay in animated mode after a completed tool call.
+	state := NewAgentReplyUIState()
+	msgSig := ui.NewSignalFunc(harness.Message{
+		ID:   "orb-cursor-msg",
+		Role: "assistant",
+		Parts: []harness.Part{
+			{Type: harness.PartToolCall, ToolCallID: "t1", ToolName: "get_video_info", State: string(harness.ToolCompleted)},
+		},
+	}, nil)
+	streamSig := ui.NewSignal(true)
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderStreamingAssistantMessageParts(state, msgSig, nil, nil, streamSig, AgentReplyOptions{
+				SidebarWidth: 420,
+			})
+		})
+	}, 420, 400)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Advance past 800ms delay + 300ms fade-in.
+	tt.Advance(1200 * time.Millisecond)
+	if !tt.HasText("Following the thread") || !tt.HasText("Alma orb following") {
+		t.Fatalf("expected w5ActOrb 'Following the thread' + orbital rings orb, texts: %v", tt.Texts())
+	}
+	orbRect, ok := tt.Find("Alma orb following")
+	if !ok || countNonUniformPixels(tt.Image(), orbRect) < 5 {
+		t.Fatalf("expected visible orbital rings orb pixels in %+v", orbRect)
+	}
+
+	// 2. Append a standalone tool card while streaming -> m1StreamCursor renders below it!
+	msgSig.Set(harness.Message{
+		ID:   "orb-cursor-msg",
+		Role: "assistant",
+		Parts: []harness.Part{
+			{Type: harness.PartToolCall, ToolCallID: "t1", ToolName: "get_video_info", State: string(harness.ToolCompleted)},
+			{
+				Type:       harness.PartToolCall,
+				ToolCallID: "ui-1",
+				ToolName:   "show_ui",
+				UISpec:     &harness.UISpec{Type: "InfoCard", Title: "Working Note", Description: "Checking chapters"},
+			},
+		},
+	})
+	tt.Advance(100 * time.Millisecond)
+	cursorRect, ok := tt.Find("Streaming cursor")
+	if !ok || cursorRect.H <= 0 {
+		t.Fatalf("expected m1StreamCursor under trailing standalone tool card while streaming, texts: %v", tt.Texts())
+	}
+
+	// Finish turn -> streaming cursor disappears.
+	streamSig.Set(false)
+	tt.Advance(100 * time.Millisecond)
+	if _, ok := tt.Find("Streaming cursor"); ok {
+		t.Fatal("expected Streaming cursor to disappear once streaming finishes")
+	}
+}
+
+func TestAlmaWorkedDividerPlacement(t *testing.T) {
+	now := time.Now()
+	run12s := &harness.Run{
+		ID:        "run-12s",
+		CreatedAt: now.Add(-12 * time.Second),
+		UpdatedAt: now,
+	}
+
+	// 1. Completed turn with tools + closing answer -> "Worked for 12s" sits BEFORE final answer.
+	t.Run("before_final_answer", func(t *testing.T) {
+		state := NewAgentReplyUIState()
+		msg := harness.Message{
+			ID:   "wf-1",
+			Role: "assistant",
+			Parts: []harness.Part{
+				{Type: harness.PartToolCall, ToolCallID: "t1", ToolName: "read_transcript", State: string(harness.ToolCompleted)},
+				{Type: harness.PartText, Text: "Final answer after reading transcript."},
+			},
+		}
+		tt := ui.NewTester(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+				renderAssistantMessageParts(state, msg, run12s, nil, false, AgentReplyOptions{
+					SidebarWidth: 420,
+					DisableAnim:  true,
+				})
+			})
+		}, 420, 400)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+
+		if !tt.HasText("Worked for 12s") {
+			t.Fatalf("expected 'Worked for 12s' divider, texts: %v", tt.Texts())
+		}
+		divRect, okDiv := tt.Find("Worked for 12s")
+		ansRect, okAns := tt.Find("Final answer after reading transcript.")
+		if !okDiv || !okAns || divRect.Y >= ansRect.Y {
+			t.Fatalf("expected Worked divider (Y=%.1f) above final answer (Y=%.1f)", divRect.Y, ansRect.Y)
+		}
+	})
+
+	// 2. Pure-text turn (no tools) -> NO Worked divider!
+	t.Run("not_on_pure_text", func(t *testing.T) {
+		state := NewAgentReplyUIState()
+		msg := harness.Message{
+			ID:   "wf-pure",
+			Role: "assistant",
+			Parts: []harness.Part{
+				{Type: harness.PartText, Text: "Just a direct reply without tools."},
+			},
+		}
+		tt := ui.NewTester(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+				renderAssistantMessageParts(state, msg, run12s, nil, false, AgentReplyOptions{
+					SidebarWidth: 420,
+					DisableAnim:  true,
+				})
+			})
+		}, 420, 300)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+
+		if tt.HasText("Worked for") {
+			t.Fatalf("expected NO Worked divider on pure-text turn, texts: %v", tt.Texts())
+		}
+	})
+}
+
+func TestAlmaCodeBlockSoftSurfaceWrapAndCopy(t *testing.T) {
+	state := NewAgentReplyUIState()
+	mdSrc := strings.Join([]string{
+		"```go",
+		"func greet(name string) string {",
+		"    return \"hello \" + name",
+		"}",
+		"```",
+		"",
+		"```markdown",
+		"This is a long prose markdown code block that should wrap lines by default just like Alma w5CodeBlock.",
+		"```",
+	}, "\n")
+
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+			renderAgentResponseBody(state, "cb-test", ui.NewSignal(mdSrc), ui.NewSignal(true), nil, "", false, AgentReplyOptions{
+				SidebarWidth: 460,
+				DisableAnim:  true,
+			})
+		})
+	}, 460, 600)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Quiet language label top-left on single soft surface.
+	if !tt.HasText("go") || !tt.HasText("markdown") {
+		t.Fatalf("expected language labels 'go' and 'markdown', texts: %v", tt.Texts())
+	}
+
+	// Hover Go code block -> Wrap lines & Copy code controls appear.
+	if err := tt.Hover("Code, go"); err != nil {
+		t.Fatalf("Hover Code, go: %v", err)
+	}
+	tt.Frame()
+
+	// Click Wrap lines -> toggles to Don't wrap lines.
+	if err := tt.Click("Wrap lines"); err != nil {
+		t.Fatalf("Click Wrap lines: %v", err)
+	}
+	tt.Frame()
+
+	// Click Copy code -> copies trimmed Go snippet and displays green "Copied" caption.
+	if err := tt.Click("Copy code"); err != nil {
+		t.Fatalf("Click Copy code: %v", err)
+	}
+	tt.Frame()
+	if clip := tt.Clipboard(); !strings.Contains(clip, `return "hello " + name`) {
+		t.Fatalf("expected copied Go code in clipboard, got %q", clip)
+	}
+	if !tt.HasText("Copied") {
+		t.Fatalf("expected 'Copied' caption after clicking Copy code, texts: %v", tt.Texts())
+	}
+
+	// Advance past 2s copy timer so caption clears cleanly with no dangling timers.
+	tt.Advance(2100 * time.Millisecond)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestThinkingExpandCollapseLiveAndCompleted(t *testing.T) {
+	// 1. Live streaming reasoning: defaults OPEN so tokens stream inside the rail,
+	// and clicking the header folds/expands cleanly.
+	t.Run("live_streaming_reasoning", func(t *testing.T) {
+		state := NewAgentReplyUIState()
+		msgSig := ui.NewSignalFunc(harness.Message{
+			ID:   "live-think-1",
+			Role: "assistant",
+			Parts: []harness.Part{
+				{Type: harness.PartReasoning, State: "streaming", Text: "Checking keyframe timestamps first."},
+			},
+		}, nil)
+		streamSig := ui.NewSignal(true)
+
+		tt := ui.NewTester(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+				renderStreamingAssistantMessageParts(state, msgSig, nil, nil, streamSig, AgentReplyOptions{
+					SidebarWidth: 420,
+					DisableAnim:  true,
+				})
+			})
+		}, 420, 400)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+
+		if !tt.HasText("Checking keyframe timestamps first.") {
+			t.Fatalf("expected live reasoning rail open by default, texts: %v", tt.Texts())
+		}
+
+		// Click header to fold live reasoning.
+		if err := tt.Click("Collapse activity"); err != nil {
+			t.Fatalf("Click Collapse activity: %v", err)
+		}
+		tt.Frame()
+		if tt.HasText("Checking keyframe timestamps first.") {
+			t.Fatalf("expected live reasoning folded after header click, texts: %v", tt.Texts())
+		}
+
+		// Click header again to re-expand live reasoning.
+		if err := tt.Click("Expand activity"); err != nil {
+			t.Fatalf("Click Expand activity: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("Checking keyframe timestamps first.") {
+			t.Fatalf("expected live reasoning visible after re-expanding, texts: %v", tt.Texts())
+		}
+
+		streamSig.Set(false)
+		tt.Frame()
+
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Errorf("unexpected untracked reads: %v", u)
+		}
+		if w := tt.OwnedWrites(); len(w) > 0 {
+			t.Errorf("unexpected owned writes: %v", w)
+		}
+	})
+
+	// 2. Completed "Thought for 5s" (EN) and "思考了 5s" (ZH): click expands full
+	// thinking markdown, click again collapses it.
+	for _, tc := range []struct {
+		name   string
+		locale string
+		header string
+		body   string
+	}{
+		{
+			name:   "completed_en",
+			locale: i18n.LangEnglish,
+			header: "Thought for 5s",
+			body:   "Detailed reasoning about HDR tone mapping and chapter boundaries.",
+		},
+		{
+			name:   "completed_zh",
+			locale: i18n.LangChineseSimplified,
+			header: "已思考 5s",
+			body:   "先分析字幕时间轴，再整理核心章节与关键论点。",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := i18n.Locale()
+			i18n.ApplyLocale(tc.locale)
+			t.Cleanup(func() { i18n.ApplyLocale(prev) })
+
+			state := NewAgentReplyUIState()
+			msg := harness.Message{
+				ID:         "done-think-" + tc.name,
+				Role:       "assistant",
+				ThinkingMs: 5000,
+				Parts: []harness.Part{
+					{Type: harness.PartReasoning, State: "done", Text: tc.body},
+					{Type: harness.PartText, Text: "Final answer text."},
+				},
+			}
+
+			tt := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Background(cinemaSidebarTokens.panelBg)).Children(func() {
+					renderAssistantMessageParts(state, msg, nil, nil, false, AgentReplyOptions{
+						SidebarWidth: 420,
+						DisableAnim:  true,
+					})
+				})
+			}, 420, 400)
+			t.Cleanup(tt.Close)
+			tt.SetLocale(tc.locale)
+			t.Cleanup(func() { tt.SetLocale("") })
+			tt.Frame()
+
+			// Completed pure-thinking segment starts collapsed with localized header.
+			if !tt.HasText(tc.header) {
+				t.Fatalf("expected header %q, got texts: %v", tc.header, tt.Texts())
+			}
+			if tt.HasText(tc.body) {
+				t.Fatalf("expected thinking body hidden while collapsed, texts: %v", tt.Texts())
+			}
+
+			// Click header -> expands full thinking markdown.
+			if err := tt.Click(tc.header); err != nil {
+				t.Fatalf("Click %q to expand: %v", tc.header, err)
+			}
+			tt.Frame()
+			if !tt.HasText(tc.body) {
+				t.Fatalf("expected thinking body %q visible after expanding, texts: %v", tc.body, tt.Texts())
+			}
+
+			// Click header again (via brain icon on left) -> collapses thinking rail.
+			if err := tt.Click("Activity icon"); err != nil {
+				t.Fatalf("Click Activity icon to collapse: %v", err)
+			}
+			tt.Frame()
+			if tt.HasText(tc.body) {
+				t.Fatalf("expected thinking body hidden after collapsing, texts: %v", tt.Texts())
+			}
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Errorf("unexpected untracked reads: %v", u)
+			}
+			if w := tt.OwnedWrites(); len(w) > 0 {
+				t.Errorf("unexpected owned writes: %v", w)
+			}
+		})
 	}
 }
