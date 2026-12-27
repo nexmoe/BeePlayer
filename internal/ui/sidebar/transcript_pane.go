@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -313,6 +314,8 @@ func (c *Controller) renderTranscriptPane() {
 	query := ui.NewSignal("")
 	activeMatch := ui.NewSignal(0)
 	focusedCueID := ui.NewSignal("")
+	selectedCueIDs := ui.NewSignalFunc([]string(nil), slices.Equal)
+	selectionAnchorID := ui.NewSignal("")
 	followPaused := ui.NewSignal(false)
 	resumeDir := ui.NewSignal("up") // "up" or "down"
 	bilingualMenuOpen := ui.NewSignal(false)
@@ -1310,6 +1313,8 @@ func (c *Controller) renderTranscriptPane() {
 								activeCueIDMemo,
 								activeMatchIDMemo,
 								focusedCueID,
+								selectedCueIDs,
+								selectionAnchorID,
 								currentTimeMsMemo,
 								transcriptCueMuts,
 								jumpToSearchMatch,
@@ -1399,6 +1404,9 @@ func (c *Controller) renderTranscriptPane() {
 							})
 					})
 				})
+
+			// Compact Studio subclip creation bar when 1+ transcript cues are selected.
+			c.renderTranscriptSubclipBar(cuesMemo, selectedCueIDs, selectionAnchorID)
 		})
 }
 
@@ -1506,6 +1514,8 @@ func (c *Controller) renderTranscriptCueRow(
 	activeCueID ui.Reader[string],
 	activeMatchID ui.Reader[string],
 	focusedCueID *ui.Signal[string],
+	selectedCueIDs *ui.Signal[[]string],
+	selectionAnchorID *ui.Signal[string],
 	currentTimeMs ui.Reader[int64],
 	cueMuts ui.Reader[[]pluginui.SlotMutation],
 	onSelectMatch func(cueID string),
@@ -1517,6 +1527,69 @@ func (c *Controller) renderTranscriptCueRow(
 
 	isActive := func() bool {
 		return activeCueID.Get() == cue.ID
+	}
+	isSelected := func() bool {
+		if selectedCueIDs == nil || !c.hasTranscriptSubclipCallbackTracked() {
+			return false
+		}
+		return slices.Contains(selectedCueIDs.Get(), cue.ID)
+	}
+	toggleSelectCue := func(rangeSelect bool) {
+		if selectedCueIDs == nil {
+			return
+		}
+		next, anchor := ToggleTranscriptCueSelection(
+			allCues.Peek(),
+			selectedCueIDs.Peek(),
+			selectionAnchorID.Peek(),
+			cue.ID,
+			rangeSelect,
+		)
+		selectedCueIDs.Set(next)
+		selectionAnchorID.Set(anchor)
+	}
+	renderSubclipSelectControl := func() {
+		ui.Show(c.hasTranscriptSubclipCallbackTracked, func() {
+			ui.Box().
+				Label("Select cue " + cue.ID).
+				Tooltip(transcriptCreateSubclipLabel()).
+				Style(
+					s.Width(18),
+					s.Height(18),
+					s.Radius(5),
+					s.BorderWidth(1),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(controlPressTransition),
+					s.Dynamic(func() s.Attr {
+						if isSelected() {
+							return s.Of(
+								s.Background(tk.accent),
+								s.BorderColor(tk.accent),
+								s.TextColor(tk.accentText),
+							)
+						}
+						return s.Of(
+							s.Background(s.Transparent),
+							s.BorderColor(tk.border),
+							s.TextColor(tk.textMuted),
+							s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder), s.TextColor(tk.textPrimary)),
+						)
+					}),
+				).
+				OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerRelease && ev.Button == 0 {
+						toggleSelectCue(ev.Mods&ui.Shift != 0)
+					}
+				}).
+				Children(func() {
+					ui.Show(isSelected, func() {
+						ui.Icon(sbIcon("check")).Style(s.Width(11), s.Height(11), s.NoShrink(true))
+					})
+				})
+		})
 	}
 	isHit := func() bool {
 		if hasQuery.Get() {
@@ -1619,6 +1692,13 @@ func (c *Controller) renderTranscriptCueRow(
 					s.Radius(6),
 					ui.Animate(rowHoverTransition),
 					s.Dynamic(func() s.Attr {
+						if isSelected() {
+							return s.Of(
+								s.Background(tk.accent.Alpha(0.14)),
+								s.BorderWidth(1),
+								s.BorderColor(tk.accent.Alpha(0.35)),
+							)
+						}
 						if isHit() {
 							return s.Background(tk.accent.Alpha(0.10))
 						}
@@ -1709,6 +1789,7 @@ func (c *Controller) renderTranscriptCueRow(
 
 								ui.Box().Style(s.Grow(1))
 								renderCuePluginAugments()
+								renderSubclipSelectControl()
 							})
 						})
 
@@ -1753,6 +1834,7 @@ func (c *Controller) renderTranscriptCueRow(
 
 							ui.Box().Style(s.Grow(1))
 							renderCuePluginAugments()
+							renderSubclipSelectControl()
 						})
 
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
@@ -1768,6 +1850,21 @@ func (c *Controller) renderTranscriptCueRow(
 			OnClick(func() {
 				c.seekTranscriptSeconds(float64(cue.StartMs) / 1000.0)
 			})
+		if c.hasTranscriptSubclipCallbackTracked() {
+			m.Item(transcriptCreateSubclipLabel()).
+				OnClick(func() {
+					ids := selectedCueIDs.Peek()
+					if !slices.Contains(ids, cue.ID) {
+						ids = []string{cue.ID}
+					}
+					startSec, endSec, text, _, ok := BuildTranscriptSubclipRange(allCues.Peek(), ids)
+					if ok {
+						c.invokeTranscriptCreateSubclip(startSec, endSec, text)
+						selectedCueIDs.Set(nil)
+						selectionAnchorID.Set("")
+					}
+				})
+		}
 		m.Separator()
 		m.Item(i18n.T("sidebar.transcript.copyLine")).
 			OnClick(func() {

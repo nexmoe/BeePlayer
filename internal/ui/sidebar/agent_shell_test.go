@@ -2228,3 +2228,354 @@ func TestAgentAutoDiscoveryInstantCLIModelPicker(t *testing.T) {
 		t.Errorf("unexpected owned writes: %v", ow)
 	}
 }
+
+func TestAgentAutoScrollOnSendStreamAndScrollUp(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/autoscroll.mp4")
+	svc := newTestAgentService(t, true)
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+
+	ctx := context.Background()
+	mediaKey := agent.MediaKeyForURL("/movies/autoscroll.mp4")
+	th, err := svc.CreateThread(ctx, mediaKey, "Scroll Test Chat")
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	// Populate a tall historical conversation so MaxY > 400.
+	parentID := ""
+	for i := 1; i <= 8; i++ {
+		uID := "hist-u-" + string(rune('0'+i))
+		aID := "hist-a-" + string(rune('0'+i))
+		uMsg := harness.Message{
+			ID:        uID,
+			ThreadID:  th.ID,
+			ParentID:  parentID,
+			Role:      "user",
+			Text:      "Historical user question number " + string(rune('0'+i)) + " asking about detailed color grading and HDR luminance curves in this section.",
+			CreatedAt: time.Now().Add(-10 * time.Minute),
+		}
+		aMsg := harness.Message{
+			ID:        aID,
+			ThreadID:  th.ID,
+			ParentID:  uID,
+			Role:      "assistant",
+			Text:      "Historical assistant answer " + string(rune('0'+i)) + ":\n\n" + strings.Repeat("Detailed technical analysis of PQ transfer curve and tone mapping roll-off. ", 4),
+			Parts:     []harness.Part{{Type: harness.PartText, Text: "Historical assistant answer " + string(rune('0'+i)) + ":\n\n" + strings.Repeat("Detailed technical analysis of PQ transfer curve and tone mapping roll-off. ", 4)}},
+			CreatedAt: time.Now().Add(-9 * time.Minute),
+		}
+		if err := svc.Store.PutMessage(ctx, uMsg); err != nil {
+			t.Fatalf("UpsertMessage u%d: %v", i, err)
+		}
+		if err := svc.Store.PutMessage(ctx, aMsg); err != nil {
+			t.Fatalf("UpsertMessage a%d: %v", i, err)
+		}
+		parentID = aID
+	}
+	if err := svc.Store.SetLeafID(ctx, th.ID, parentID); err != nil {
+		t.Fatalf("SetLeafID: %v", err)
+	}
+
+	ctrl.OpenAgentFreeChat(th.ID)
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 960, 560)
+	t.Cleanup(tt.Close)
+	tt.Advance(400 * time.Millisecond)
+
+	ss := ctrl.agentShell.scrollState
+	if ss.MaxY() <= 400 {
+		t.Fatalf("expected tall conversation with MaxY > 400, got %.1f", ss.MaxY())
+	}
+	// Initial thread load should be at the bottom.
+	if math.Abs(float64(ss.Y()-ss.MaxY())) > 2 {
+		t.Fatalf("expected initial thread load near bottom: Y=%.1f MaxY=%.1f", ss.Y(), ss.MaxY())
+	}
+
+	// Scroll up to top (Y == 0, stickToBottom == false) using negative DY wheel events.
+	scrollRect, ok := tt.Find("Agent Messages Scroll")
+	if !ok {
+		t.Fatal("expected Agent Messages Scroll")
+	}
+	midPt := ui.Point{X: scrollRect.X + scrollRect.W/2, Y: scrollRect.Y + scrollRect.H/2}
+	for range 16 {
+		tt.SendScroll(midPt, ui.ScrollEvent{DY: -200, Precise: true})
+		tt.Frame()
+	}
+	tt.Advance(250 * time.Millisecond)
+
+	if ctrl.agentShell.stickToBottom.Peek() {
+		t.Fatalf("expected stickToBottom == false after scrolling up, Y=%.1f MaxY=%.1f", ss.Y(), ss.MaxY())
+	}
+	if ss.Y() > 2 {
+		t.Fatalf("expected scrolled to top Y==0, got Y=%.1f MaxY=%.1f", ss.Y(), ss.MaxY())
+	}
+	if _, ok := tt.Find("Jump to bottom"); !ok {
+		t.Fatal("expected floating Jump to bottom button visible when scrolled up")
+	}
+
+	// Send a new message (requestScrollToBottom(true) + live patch with user + streaming assistant).
+	prevMaxY := ss.MaxY()
+	ctrl.agentShell.requestScrollToBottom(true)
+	newUser := harness.Message{
+		ID:        "live-user-1",
+		ThreadID:  th.ID,
+		ParentID:  parentID,
+		Role:      "user",
+		Text:      "New message sent while scrolled up!",
+		CreatedAt: time.Now(),
+	}
+	newAsst := harness.Message{
+		ID:        "live-asst-1",
+		ThreadID:  th.ID,
+		ParentID:  newUser.ID,
+		Role:      "assistant",
+		Text:      "Starting reply...",
+		Parts:     []harness.Part{{Type: harness.PartText, Text: "Starting reply..."}},
+		CreatedAt: time.Now(),
+	}
+	leaf := newAsst.ID
+	run := &harness.Run{ID: "run-scroll-1", ThreadID: th.ID, MessageID: newAsst.ID, Status: harness.RunRunning}
+	ctrl.agentShell.applyThreadPatchOnUI(&harness.ThreadPatch{
+		ThreadID: th.ID,
+		Seq:      100,
+		LeafID:   &leaf,
+		Messages: []harness.Message{newUser, newAsst},
+		Run:      run,
+	})
+	tt.Advance(700 * time.Millisecond)
+
+	if !ctrl.agentShell.stickToBottom.Peek() {
+		t.Fatal("expected stickToBottom reset to true on new message send")
+	}
+	if ss.MaxY() <= prevMaxY {
+		t.Fatalf("expected MaxY to grow after new message: prev=%.1f cur=%.1f", prevMaxY, ss.MaxY())
+	}
+	if math.Abs(float64(ss.Y()-ss.MaxY())) > 2 {
+		t.Fatalf("expected scrollState.Y() to reach MaxY after send: Y=%.1f MaxY=%.1f", ss.Y(), ss.MaxY())
+	}
+
+	// Stream additional growing prose chunks -> scrollState.Y() must keep tracking MaxY!
+	grownText := "Starting reply...\n\n"
+	for step := 1; step <= 4; step++ {
+		grownText += strings.Repeat("Streaming paragraph growing taller to verify live bottom tracking without lag. ", 3) + "\n\n"
+		newAsst.Text = grownText
+		newAsst.Parts = []harness.Part{{Type: harness.PartText, Text: grownText}}
+		ctrl.agentShell.applyThreadPatchOnUI(&harness.ThreadPatch{
+			ThreadID: th.ID,
+			Seq:      int64(100 + step),
+			LeafID:   &leaf,
+			Messages: []harness.Message{newAsst},
+			Run:      run,
+		})
+		tt.Advance(350 * time.Millisecond)
+	}
+	if math.Abs(float64(ss.Y()-ss.MaxY())) > 2 {
+		t.Fatalf("expected scrollState.Y() to keep tracking growing stream: Y=%.1f MaxY=%.1f", ss.Y(), ss.MaxY())
+	}
+
+	// Simulate user scrolling up while streaming -> stickToBottom flips false,
+	// floating button appears AND shows Alma's 16px thinking orb while streaming!
+	tt.SendScroll(midPt, ui.ScrollEvent{DY: -160, Precise: true})
+	tt.Advance(250 * time.Millisecond)
+	if ctrl.agentShell.stickToBottom.Peek() {
+		t.Fatalf("expected stickToBottom == false after scrolling up during stream, Y=%.1f MaxY=%.1f", ss.Y(), ss.MaxY())
+	}
+	if _, ok := tt.Find("Jump to bottom"); !ok {
+		t.Fatal("expected Jump to bottom button visible after scrolling up during stream")
+	}
+	if _, ok := tt.Find("Alma orb thinking"); !ok {
+		t.Fatal("expected 16px Alma thinking orb inside Jump to bottom button while streaming")
+	}
+
+	// Clicking Jump to bottom re-sticks and smoothly glides back to MaxY.
+	if err := tt.Click("Jump to bottom"); err != nil {
+		t.Fatalf("Click Jump to bottom: %v", err)
+	}
+	tt.Advance(700 * time.Millisecond)
+	if !ctrl.agentShell.stickToBottom.Peek() {
+		t.Fatal("expected stickToBottom == true after clicking Jump to bottom")
+	}
+	if math.Abs(float64(ss.Y()-ss.MaxY())) > 2 {
+		t.Fatalf("expected Y to reach MaxY after Jump to bottom: Y=%.1f MaxY=%.1f", ss.Y(), ss.MaxY())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes: %v", ow)
+	}
+}
+
+func TestAgentUserBubbleFloatInAndSheen(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/floatin.mp4")
+	svc := newTestAgentService(t, true)
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+
+	ctx := context.Background()
+	mediaKey := agent.MediaKeyForURL("/movies/floatin.mp4")
+	th, err := svc.CreateThread(ctx, mediaKey, "Float-In Test")
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	// Seed a historical user message in SQLite -> must NOT replay float-in or sheen!
+	histMsg := harness.Message{
+		ID:        "hist-u-entry",
+		ThreadID:  th.ID,
+		Role:      "user",
+		Text:      "Historical user message",
+		CreatedAt: time.Now(),
+	}
+	if err := svc.Store.PutMessage(ctx, histMsg); err != nil {
+		t.Fatalf("UpsertMessage: %v", err)
+	}
+	if err := svc.Store.SetLeafID(ctx, th.ID, histMsg.ID); err != nil {
+		t.Fatalf("SetLeafID: %v", err)
+	}
+
+	ctrl.OpenAgentFreeChat(th.ID)
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 960, 600)
+	t.Cleanup(tt.Close)
+	// Let the 120ms thread fade settle; verify historical message has NO sheen overlay.
+	tt.Advance(200 * time.Millisecond)
+	if _, ok := tt.Find("Agent User Sheen"); ok {
+		t.Fatal("historical user message loaded from SQLite must NOT replay sheen/float-in")
+	}
+	histRect1, ok := tt.Find("Agent User Bubble")
+	if !ok {
+		t.Fatal("expected historical Agent User Bubble")
+	}
+	tt.Advance(400 * time.Millisecond)
+	histRect2, _ := tt.Find("Agent User Bubble")
+	if math.Abs(float64(histRect1.Y-histRect2.Y)) > 0.5 {
+		t.Fatalf("historical bubble moved unexpectedly: %.2f -> %.2f", histRect1.Y, histRect2.Y)
+	}
+
+	// Now deliver a freshly sent live user message -> must play mpFloatIn (450ms) + mpSheen (900ms after 100ms).
+	liveMsg := harness.Message{
+		ID:        "live-u-entry",
+		ThreadID:  th.ID,
+		ParentID:  histMsg.ID,
+		Role:      "user",
+		Text:      "Freshly sent animated user bubble!",
+		CreatedAt: time.Now(),
+	}
+	leaf := liveMsg.ID
+	ctrl.agentShell.applyThreadPatchOnUI(&harness.ThreadPatch{
+		ThreadID: th.ID,
+		Seq:      2,
+		LeafID:   &leaf,
+		Messages: []harness.Message{liveMsg},
+	})
+	tt.Frame()
+
+	sheenRectEarly, ok := tt.Find("Agent User Sheen")
+	if !ok {
+		t.Fatal("expected Agent User Sheen mounted on newly sent user bubble")
+	}
+	// At t = 50ms into the 450ms float-in, bubble has positive Y offset relative to its settled resting position.
+	tt.Advance(50 * time.Millisecond)
+	sheenRect50, _ := tt.Find("Agent User Sheen")
+	img50 := tt.Image()
+
+	// At t = 250ms, sheen is sweeping across the bubble (150ms into the 900ms sheen).
+	tt.Advance(200 * time.Millisecond)
+	img250 := tt.Image()
+
+	// Advance past 450ms float-in + 100ms delay + 900ms sheen (total 1300ms) -> settled completely.
+	tt.Advance(1100 * time.Millisecond)
+	sheenRectSettled, _ := tt.Find("Agent User Sheen")
+	imgSettled := tt.Image()
+
+	if sheenRectEarly.Y <= sheenRectSettled.Y+1 && sheenRect50.Y <= sheenRectSettled.Y+1 {
+		t.Fatalf("expected live user bubble float-in Y offset > settled Y: early=%.2f t50=%.2f settled=%.2f",
+			sheenRectEarly.Y, sheenRect50.Y, sheenRectSettled.Y)
+	}
+	if diff := countDifferingPixelsInRect(img50, imgSettled, sheenRectSettled); diff == 0 {
+		t.Fatalf("expected user bubble pixels to animate between t=50ms and settled in %+v", sheenRectSettled)
+	}
+	if diff := countDifferingPixelsInRect(img250, imgSettled, sheenRectSettled); diff == 0 {
+		t.Fatalf("expected diagonal sheen pixels to sweep across user bubble between t=250ms and settled in %+v", sheenRectSettled)
+	}
+	if tt.FrameRequested() {
+		t.Fatal("expected zero frame requests after float-in and sheen animations complete")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes: %v", ow)
+	}
+}
+
+func TestAgentComposerCaretVisibleInLightTheme(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := newAgentTestCore("/movies/caret.mp4")
+	svc := newTestAgentService(t, true)
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+	ctrl.NewAgentFreeChat()
+
+	// Explicitly run under LightTheme (where style.Palette.Text is near-black)
+	// to verify our dark Cinema Sidebar composer renders a crisp white caret.
+	tt := ui.NewTester(func() {
+		ui.Themed(ui.LightTheme()).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			renderSidebarHostView(ctrl)()
+		})
+	}, 960, 640)
+	t.Cleanup(tt.Close)
+	tt.Advance(260 * time.Millisecond)
+
+	taRect, ok := tt.Find("Message Agent")
+	if !ok {
+		t.Fatalf("expected Message Agent composer TextArea, texts=%v", tt.Texts())
+	}
+
+	countBrightCaretPixels := func(img *image.RGBA, r ui.Rect) int {
+		b := img.Bounds()
+		x0 := max(b.Min.X, int(r.X)+4)
+		x1 := min(b.Max.X, int(r.X)+18)
+		y0 := max(b.Min.Y, int(r.Y)+2)
+		y1 := min(b.Max.Y, int(r.Y+r.H)-2)
+		bright := 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				px := img.RGBAAt(x, y)
+				lum := 0.2126*float64(px.R) + 0.7152*float64(px.G) + 0.0722*float64(px.B)
+				if lum > 200 {
+					bright++
+				}
+			}
+		}
+		return bright
+	}
+
+	beforeImg := tt.Image()
+	beforeBright := countBrightCaretPixels(beforeImg, taRect)
+
+	if err := tt.Focus("Message Agent"); err != nil {
+		t.Fatalf("Focus Message Agent: %v", err)
+	}
+	tt.Frame()
+
+	afterImg := tt.Image()
+	afterBright := countBrightCaretPixels(afterImg, taRect)
+	if afterBright <= beforeBright || afterBright < 10 {
+		t.Fatalf("expected visible bright (>200 lum) caret pixels in focused composer under LightTheme: before=%d after=%d rect=%+v",
+			beforeBright, afterBright, taRect)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes: %v", ow)
+	}
+}

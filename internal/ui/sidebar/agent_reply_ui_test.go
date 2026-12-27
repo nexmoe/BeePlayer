@@ -302,10 +302,15 @@ func TestActivitySegmentAutoCollapseAndManualOverride(t *testing.T) {
 		t.Fatal("expected auto-msg to stay open before 1s delayed auto-collapse")
 	}
 
-	// After 1s total (advance another 700ms), auto-msg auto-collapses, while manual-msg stays open!
+	// After 1s delay, auto-msg begins smooth spring collapse; once settled it unmounts while manual-msg stays open!
 	tt.Advance(700 * time.Millisecond)
+	seg1 := state.segmentState("auto-msg:0", true)
+	if seg1.open.Peek() {
+		t.Fatal("expected auto-msg open signal to flip false after 1s delay")
+	}
+	tt.Advance(600 * time.Millisecond)
 	if tt.HasText("video info") {
-		t.Fatal("expected auto-msg to auto-collapse after 1s delay")
+		t.Fatal("expected auto-msg to auto-collapse and unmount after 1s delay + spring settle")
 	}
 	if !tt.HasText("chapters") {
 		t.Fatal("expected manual-msg to remain open due to userToggled override")
@@ -1567,5 +1572,228 @@ func TestThinkingExpandCollapseLiveAndCompleted(t *testing.T) {
 				t.Errorf("unexpected owned writes: %v", w)
 			}
 		})
+	}
+}
+
+func countDifferingPixelsInRect(a, b *image.RGBA, rect ui.Rect) int {
+	if a == nil || b == nil {
+		return 0
+	}
+	ba, bb := a.Bounds(), b.Bounds()
+	x0 := max(max(ba.Min.X, bb.Min.X), int(rect.X))
+	y0 := max(max(ba.Min.Y, bb.Min.Y), int(rect.Y))
+	x1 := min(min(ba.Max.X, bb.Max.X), int(rect.X+rect.W)+1)
+	y1 := min(min(ba.Max.Y, bb.Max.Y), int(rect.Y+rect.H)+1)
+	if x1 <= x0 || y1 <= y0 {
+		return 0
+	}
+	diff := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if a.RGBAAt(x, y) != b.RGBAAt(x, y) {
+				diff++
+			}
+		}
+	}
+	return diff
+}
+
+func TestAlmaLoadingOrbLiveAnimationFrames(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Padding(12),
+			s.Gap(12),
+			s.Background(cinemaSidebarTokens.panelBg),
+		).Children(func() {
+			renderAlmaLoadingOrb(almaOrbThinking, 20, true, false)
+			renderAlmaLoadingOrb(almaOrbFollowing, 20, true, false)
+		})
+	}, 160, 64)
+	t.Cleanup(tt.Close)
+
+	orbRect, ok := tt.Find("Alma orb thinking")
+	if !ok {
+		t.Fatalf("expected Alma orb thinking, texts=%v", tt.Texts())
+	}
+	img0 := tt.Image()
+	tt.Advance(240 * time.Millisecond)
+	img1 := tt.Image()
+
+	if diff := countDifferingPixelsInRect(img0, img1, orbRect); diff == 0 {
+		t.Fatalf("expected live 3D orb pixels to change between t=0ms and t=240ms in %+v", orbRect)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestAlmaShimmerTextLiveAnimationFrames(t *testing.T) {
+	parts := ui.NewSignal([2]string{"Exploring", "video transcript"})
+	active := ui.NewSignal(true)
+
+	tt := ui.NewTester(func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Padding(12),
+			s.Gap(8),
+			s.Background(cinemaSidebarTokens.panelBg),
+		).Children(func() {
+			renderAlmaShimmerText("Thinking deeply about scene pacing...", 13, 500, cinemaSidebarTokens.textPrimary, false)
+			ui.Row().Label("Shimmer Phase Row").Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				renderAlmaShimmerPhaseLabel(parts, active, cinemaSidebarTokens.textPrimary, cinemaSidebarTokens.textSecondary, false)
+			})
+		})
+	}, 360, 96)
+	t.Cleanup(tt.Close)
+
+	shimmerRect, ok := tt.Find("Thinking deeply about scene pacing...")
+	if !ok {
+		t.Fatalf("expected shimmer text element, texts=%v", tt.Texts())
+	}
+	phaseRect, ok := tt.Find("Shimmer Phase Row")
+	if !ok {
+		t.Fatalf("expected Shimmer Phase Row, texts=%v", tt.Texts())
+	}
+
+	img0 := tt.Image()
+	tt.Advance(500 * time.Millisecond)
+	img1 := tt.Image()
+
+	if diff := countDifferingPixelsInRect(img0, img1, shimmerRect); diff == 0 {
+		t.Fatalf("expected renderAlmaShimmerText pixels to sweep between t=0ms and t=500ms in %+v", shimmerRect)
+	}
+	if diff := countDifferingPixelsInRect(img0, img1, phaseRect); diff == 0 {
+		t.Fatalf("expected renderAlmaShimmerPhaseLabel pixels to sweep between t=0ms and t=500ms in %+v", phaseRect)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestRunningToolDotLivePulseFrames(t *testing.T) {
+	statusSig := ui.NewSignal(harness.ToolRunning)
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Padding(16),
+			s.Align(s.Center),
+			s.Background(cinemaSidebarTokens.panelBg),
+		).Children(func() {
+			renderToolStatusIconReactive(statusSig, AgentReplyOptions{DisableAnim: false})
+		})
+	}, 80, 64)
+	t.Cleanup(tt.Close)
+
+	dotRect, ok := tt.Find("Running tool pulse")
+	if !ok {
+		t.Fatalf("expected Running tool pulse dot, texts=%v", tt.Texts())
+	}
+	img0 := tt.Image()
+	// Advance 1000ms (half of 2s cosine pulse: opacity 1.0 -> 0.4).
+	tt.Advance(1000 * time.Millisecond)
+	img1 := tt.Image()
+
+	if diff := countDifferingPixelsInRect(img0, img1, dotRect); diff == 0 {
+		t.Fatalf("expected running tool dot pixels to pulse between t=0ms and t=1000ms in %+v", dotRect)
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
+	}
+}
+
+func TestAlmaCollapseSpringAnimation(t *testing.T) {
+	state := NewAgentReplyUIState()
+	msg := harness.Message{
+		ID:         "collapse-anim-msg",
+		Role:       "assistant",
+		ThinkingMs: 3000,
+		Parts: []harness.Part{
+			{Type: harness.PartReasoning, State: "done", Text: "Line one of reasoning.\n\nLine two with more detailed analysis.\n\nLine three wrapping nicely."},
+			{
+				Type:       harness.PartToolCall,
+				ToolCallID: "tc-collapse",
+				ToolName:   "read_transcript",
+				State:      string(harness.ToolCompleted),
+				Input:      map[string]any{"startSec": 0, "endSec": 60},
+				Output:     map[string]any{"lines": 18},
+			},
+			{Type: harness.PartText, Text: "Done."},
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Padding(12),
+			s.Background(cinemaSidebarTokens.panelBg),
+		).Children(func() {
+			renderAssistantMessageParts(state, msg, nil, nil, false, AgentReplyOptions{
+				SidebarWidth: 420,
+				DisableAnim:  false,
+			})
+		})
+	}, 420, 600)
+	t.Cleanup(tt.Close)
+
+	// Initially collapsed: no collapse region mounted.
+	if _, ok := tt.Find("Alma Collapse Region"); ok {
+		t.Fatal("expected completed ActivitySegment rail collapsed initially")
+	}
+
+	// Click header to expand -> check intermediate spring height then settled full height.
+	if err := tt.Click("Thinking & 1 tool"); err != nil {
+		t.Fatalf("Click Thinking & 1 tool: %v", err)
+	}
+	tt.Advance(60 * time.Millisecond)
+	midRect, ok := tt.Find("Alma Collapse Region")
+	if !ok {
+		t.Fatalf("expected Alma Collapse Region during expand, texts=%v", tt.Texts())
+	}
+	tt.Advance(700 * time.Millisecond)
+	fullRect, ok := tt.Find("Alma Collapse Region")
+	if !ok {
+		t.Fatalf("expected Alma Collapse Region settled open")
+	}
+	if !(midRect.H > 0 && midRect.H < fullRect.H) {
+		t.Fatalf("expected intermediate expand height 0 < %.2f < %.2f", midRect.H, fullRect.H)
+	}
+
+	// Click header again to collapse -> check intermediate shrinking height then clean unmount.
+	if err := tt.Click("Thinking & 1 tool"); err != nil {
+		t.Fatalf("Click Thinking & 1 tool to collapse: %v", err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	shrinkingRect, ok := tt.Find("Alma Collapse Region")
+	if !ok {
+		t.Fatal("expected Alma Collapse Region still mounted mid-close")
+	}
+	if !(shrinkingRect.H > 0 && shrinkingRect.H < fullRect.H) {
+		t.Fatalf("expected intermediate collapse height 0 < %.2f < %.2f", shrinkingRect.H, fullRect.H)
+	}
+	tt.Advance(700 * time.Millisecond)
+	if _, ok := tt.Find("Alma Collapse Region"); ok {
+		t.Fatal("expected Alma Collapse Region unmounted cleanly after settle")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("unexpected owned writes: %v", w)
 	}
 }

@@ -219,6 +219,9 @@ type MainWindow struct {
 	pluginOverflowOpen     *ui.Signal[bool]
 	pluginActivePopoverKey *ui.Signal[string]
 	pluginQuickSubpage     *ui.Signal[string]
+
+	// Optional Pro Review Studio HUD, overlays, drag-drop, and auto-suggest banner state.
+	review reviewStudioState
 }
 
 // New creates a MainWindow controller wired to the given player core, config store,
@@ -299,6 +302,7 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		pluginQuickSubpage:     ui.NewSignal(""),
 	}
 
+	w.initReviewStudio()
 	w.bindSubscriptions()
 	w.wireCoreHandlers()
 	w.bindSidebarCoordinator()
@@ -363,6 +367,7 @@ func (w *MainWindow) Open() {
 		w.rememberWindowPosition()
 	})
 	win.OnBlur(func() {
+		w.review.altHeld.Store(false)
 		if w.cfg.Bool(config.KeyPauseWhenInactive) && w.core != nil && w.core.Info.Snapshot().State == model.StatePlaying {
 			_ = w.core.Pause()
 		}
@@ -1356,7 +1361,7 @@ func (w *MainWindow) view() {
 	titleBar := c.TitleBar()
 	sidebarActive := ui.NewMemo(w.isSidebarOccupyingStageTracked)
 	headerDocked := ui.NewMemo(func() bool {
-		return !w.isFullScreenSig.Get() && !w.cropActiveSig.Get() && sidebarActive.Get()
+		return !w.isFullScreenSig.Get() && !w.cropActiveSig.Get() && (sidebarActive.Get() || w.isStudioMode())
 	})
 	dockedHeaderHeight := ui.NewMemo(func() float32 {
 		if !headerDocked.Get() {
@@ -1494,7 +1499,12 @@ func (w *MainWindow) view() {
 								w.renderInteractiveCropOverlay(stageSize)
 							})
 
-							// Layer 4: Cinema Bottom Control Bar + ThumbnailPeek + OSD + BufferIndicator + AdditionalInfo
+							// Layer 3.5: Studio Review viewport overlays (Guides, Passive Drawings,
+							// A/B Wipe, Zoom/Pan & Loupe, Draw Canvas, Audio Meters, Scopes Panel).
+							// Renders nothing when in Cinema mode.
+							w.renderStudioOverlays()
+
+							// Layer 4: Cinema Bottom Control Bar (or Studio HUD) + ThumbnailPeek + OSD + BufferIndicator + AdditionalInfo
 							ui.Box().
 								PassThrough(true).
 								Style(s.Of(
@@ -1502,10 +1512,13 @@ func (w *MainWindow) view() {
 									s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 								)).
 								Children(func() {
-									// 4a. Signature cinema bottom-scrim playback control bar
-									ui.Show(func() bool { return !w.cropActiveSig.Get() }, func() {
+									// 4a. Signature cinema bottom-scrim playback control bar (Cinema mode only)
+									ui.Show(func() bool { return !w.cropActiveSig.Get() && !w.isStudioMode() }, func() {
 										w.renderCinemaBottomOSC(stageSize)
 									})
+
+									// 4a-studio. Studio Pro Review Top Bar + Bottom Transport HUD (Studio mode only)
+									w.renderStudioHUDLayer()
 
 									// 4b. ThumbnailPeek + TimePreview above PlaySlider
 									components.ThumbnailPeekView(components.ThumbnailPeekProps{
@@ -1600,6 +1613,9 @@ func (w *MainWindow) view() {
 
 									// 4g. Floating bottom-right Skip Intro / Credits / Recap segment pill
 									w.renderSkipSegmentPill()
+
+									// 4h. Non-blocking top-right Studio auto-suggest toast pill (Cinema mode only)
+									w.renderStudioSuggestBanner(titleBar, headerDocked)
 								})
 
 							// Right-edge drop-reveal target inside Video Stage (when sidebar is closed)
@@ -1680,10 +1696,13 @@ func (w *MainWindow) view() {
 			})
 
 		// Full-width Window Titlebar anchored across the entire window top edge [0, winWidth]:
-		//   - Sidebar closed: translucent dark-gradient overlay floating over edge-to-edge video.
-		//   - Sidebar open (windowed): solid dark docked top bar spanning above BOTH Video Stage
+		//   - Sidebar closed (Cinema): translucent dark-gradient overlay floating over edge-to-edge video.
+		//   - Sidebar open or Studio windowed: solid dark docked top bar spanning above BOTH Video Stage
 		//     and Right Sidebar, keeping trailing buttons anchored at the far top-right corner.
-		w.renderTitlebar(titleBar, winSize, headerDocked)
+		//   - Studio fullscreen: hidden so Studio Top Bar cleanly owns the top edge.
+		ui.Show(func() bool { return !w.isStudioMode() || !w.isFullScreenSig.Get() }, func() {
+			w.renderTitlebar(titleBar, winSize, headerDocked)
+		})
 
 		// Screenshot captured OSD & preview card anchored at the far top-right corner of the
 		// window, directly beneath the top-right Screenshot header button (even when sidebar is open).

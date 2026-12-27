@@ -21,6 +21,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
@@ -157,6 +158,9 @@ type WelcomeWindow struct {
 	// Optional test/integration hooks.
 	OnOpenFiles func(paths []string)
 	OnOpenURL   func(rawURL string)
+
+	// Dual-mode Cinema Library | Studio Culling Workbench state.
+	studio studioModeState
 }
 
 // New constructs a redesigned Kubai Studio WelcomeWindow with optional library,
@@ -233,6 +237,7 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 	} {
 		w.pageScrolls[id] = ui.NewScrollState()
 	}
+	w.initStudioMode()
 	return w
 }
 
@@ -650,13 +655,20 @@ func (w *WelcomeWindow) View() func() {
 
 		// Global Welcome keyboard shortcuts.
 		ui.Shortcut(ui.Cmd, ui.KeyK, func() {
-			if searchInput != nil {
+			if !w.isStudioModePeek() && searchInput != nil {
 				searchInput.Focus()
 			}
 		})
 		ui.Shortcut(ui.Cmd, ui.KeyF, func() {
-			if searchInput != nil {
+			if !w.isStudioModePeek() && searchInput != nil {
 				searchInput.Focus()
+			}
+		})
+		ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, func() {
+			if w.isStudioModePeek() {
+				w.SetWorkspaceMode(review.ModeCinema)
+			} else {
+				w.SetWorkspaceMode(review.ModeStudio)
 			}
 		})
 		ui.Shortcut(ui.Cmd, ui.KeyO, w.triggerOpenFile)
@@ -689,77 +701,85 @@ func (w *WelcomeWindow) View() func() {
 				}
 			}).
 			Children(func() {
-				// Left Sidebar Rail (236 DIP — pixel-aligned to Settings via internal/ui/studio)
-				studio.SidebarContainer(titleBar, colors, studio.SidebarOptions{
-					ScrollLabel: "Welcome Navigation",
-					Header: func() {
-						ui.Row().DragWindow().Style(
-							s.Width(s.Fill),
-							s.Align(s.Center),
-							s.Justify(s.Start),
-						).Children(func() {
-							studio.BrandWordmark(colors, 26)
+				// Cinema Mode: existing Kubai Studio Sidebar + Media Library views (100% unchanged).
+				ui.Show(func() bool { return !w.isStudioModeTracked() }, func() {
+					// Left Sidebar Rail (236 DIP — pixel-aligned to Settings via internal/ui/studio)
+					studio.SidebarContainer(titleBar, colors, studio.SidebarOptions{
+						ScrollLabel: "Welcome Navigation",
+						Header: func() {
+							ui.Row().DragWindow().Style(
+								s.Width(s.Fill),
+								s.Align(s.Center),
+								s.Justify(s.Start),
+							).Children(func() {
+								studio.BrandWordmark(colors, 26)
+							})
+						},
+						Search: func() {
+							searchInput = studio.SidebarSearchField(w.searchQuery, colors, studio.SearchFieldOptions{
+								Label:       i18n.T("welcome.searchLabel"),
+								Placeholder: i18n.T("welcome.searchPlaceholder"),
+								IconLabel:   "Welcome Search Icon",
+								ClearLabel:  i18n.T("welcome.clearSearch"),
+							})
+						},
+						Footer: func() {
+							w.renderSidebarFooter(colors)
+						},
+					}, func() {
+						w.renderSidebarBody(colors)
+					})
+
+					// Right Content Canvas
+					ui.Column().Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.MinHeight(0),
+						s.Height(s.Fill),
+						s.Dynamic(func() s.Attr {
+							return s.Background(colors().Canvas)
+						}),
+					).Children(func() {
+						w.renderHeaderBar(titleBar, colors)
+
+						ui.Dynamic(func() {
+							// Read dataRev inside the outer dynamic switch only for search results;
+							// individual views subscribe cleanly to dataRev as needed.
+							q := strings.TrimSpace(w.searchQuery.Get())
+							if q != "" {
+								w.renderSearchResultsView(viewCtx, q, colors)
+								return
+							}
+							if did := w.detailID.Get(); did != "" {
+								w.renderDetailView(viewCtx, did, colors)
+								return
+							}
+							nav := w.selectedNav.Get()
+							if route, ok := ParsePluginNavID(nav); ok {
+								w.renderPluginPageView(viewCtx, route, colors)
+								return
+							}
+							if srcID, ok := ParseSourceNavID(nav); ok {
+								w.renderSourceBrowserView(viewCtx, srcID, colors)
+								return
+							}
+							switch nav {
+							case NavRecents:
+								w.renderRecentsView(viewCtx, colors)
+							case NavAllMedia, NavMovies, NavSeries, NavVideos, NavFavorites:
+								w.renderLibraryGridView(viewCtx, colors)
+							case NavDownloads:
+								w.renderDownloadsView(viewCtx, colors)
+							default:
+								w.renderHomeView(viewCtx, colors)
+							}
 						})
-					},
-					Search: func() {
-						searchInput = studio.SidebarSearchField(w.searchQuery, colors, studio.SearchFieldOptions{
-							Label:       i18n.T("welcome.searchLabel"),
-							Placeholder: i18n.T("welcome.searchPlaceholder"),
-							IconLabel:   "Welcome Search Icon",
-							ClearLabel:  i18n.T("welcome.clearSearch"),
-						})
-					},
-					Footer: func() {
-						w.renderSidebarFooter(colors)
-					},
-				}, func() {
-					w.renderSidebarBody(colors)
+					})
 				})
 
-				// Right Content Canvas
-				ui.Column().Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.MinHeight(0),
-					s.Height(s.Fill),
-					s.Dynamic(func() s.Attr {
-						return s.Background(colors().Canvas)
-					}),
-				).Children(func() {
-					w.renderHeaderBar(titleBar, colors)
-
-					ui.Dynamic(func() {
-						// Read dataRev inside the outer dynamic switch only for search results;
-						// individual views subscribe cleanly to dataRev as needed.
-						q := strings.TrimSpace(w.searchQuery.Get())
-						if q != "" {
-							w.renderSearchResultsView(viewCtx, q, colors)
-							return
-						}
-						if did := w.detailID.Get(); did != "" {
-							w.renderDetailView(viewCtx, did, colors)
-							return
-						}
-						nav := w.selectedNav.Get()
-						if route, ok := ParsePluginNavID(nav); ok {
-							w.renderPluginPageView(viewCtx, route, colors)
-							return
-						}
-						if srcID, ok := ParseSourceNavID(nav); ok {
-							w.renderSourceBrowserView(viewCtx, srcID, colors)
-							return
-						}
-						switch nav {
-						case NavRecents:
-							w.renderRecentsView(viewCtx, colors)
-						case NavAllMedia, NavMovies, NavSeries, NavVideos, NavFavorites:
-							w.renderLibraryGridView(viewCtx, colors)
-						case NavDownloads:
-							w.renderDownloadsView(viewCtx, colors)
-						default:
-							w.renderHomeView(viewCtx, colors)
-						}
-					})
+				// Studio Mode: full-bleed Studio Culling Workbench (all Cinema/TMDB poster walls hidden).
+				ui.Show(w.isStudioModeTracked, func() {
+					w.renderStudioWorkbenchView(titleBar, colors)
 				})
 
 				// Add/Edit Source modal sheet
@@ -1271,6 +1291,7 @@ func (w *WelcomeWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar], colors 
 			}
 		},
 		Trailing: func() {
+			w.renderWorkspaceModeSwitcher(colors)
 			ui.Dynamic(func() {
 				_ = w.pluginRev.Get()
 				if strings.TrimSpace(w.searchQuery.Get()) != "" {

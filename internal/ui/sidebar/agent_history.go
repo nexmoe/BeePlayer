@@ -464,6 +464,10 @@ func (c *Controller) renderAgentHistorySheet(panelWidth ui.Reader[float32]) {
 											s.BorderWidth(1),
 											s.BorderColor(tk.inputBorder),
 											s.TextColor(tk.textPrimary),
+											s.CaretColor(tk.textPrimary),
+											s.CaretWidth(1.5),
+											s.PlaceholderColor(tk.textMuted),
+											s.SelectionColor(tk.accent.Alpha(0.32)),
 											s.FontSize(13.5),
 										)
 

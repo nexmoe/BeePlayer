@@ -37,6 +37,7 @@ import (
 )
 
 type PlayerSession struct {
+	Review  *PlayerReviewSession
 	Stage   *pluginui.StageState
 	Core    *player.Core
 	Main    *mainwin.MainWindow
@@ -46,6 +47,10 @@ type PlayerSession struct {
 
 // Application owns shared services; creation does not start a native event loop.
 type Application struct {
+	reviewMu          sync.Mutex
+	Review            *ReviewService
+	reviewHost        *ReviewCullHost
+	reviewOff         func()
 	agentMu           sync.Mutex
 	agentSvc          *agent.Service
 	Config            *config.Store
@@ -243,6 +248,7 @@ func (a *Application) Shutdown() error {
 		if a.SystemSync != nil {
 			a.SystemSync.Close()
 		}
+		a.stopReviewSessions()
 		if a.Players != nil {
 			a.Players.ShutdownAll(10 * time.Second)
 		}
@@ -252,7 +258,7 @@ func (a *Application) Shutdown() error {
 		if a.pluginHosts != nil {
 			a.pluginHosts.stop()
 		}
-		a.shutdownErr = errors.Join(a.shutdownErr, a.closeMediaPlatform())
+		a.shutdownErr = errors.Join(a.shutdownErr, a.closeReviewService(), a.closeMediaPlatform())
 		if a.Plugins != nil {
 			a.shutdownErr = errors.Join(a.shutdownErr, a.Plugins.Close())
 		}

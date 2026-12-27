@@ -15,6 +15,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/mainwin"
@@ -57,6 +58,7 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 		return oldCommand != nil && oldCommand(cmd)
 	}
 	a.Sessions[core.ID] = s
+	a.wireReview(s)
 	if h := a.pluginHosts; h != nil {
 		onAction := a.pluginActionFor(core.Label())
 		s.Main.SetPluginUI(a.PluginSlots, a.PluginSDUI, s.Stage, a.PluginThemes, onAction)
@@ -131,6 +133,9 @@ func (a *Application) showWelcome() {
 		return
 	}
 	mediaWarning("open media platform", a.ensureMediaPlatform())
+	if a.WelcomeWindow.Window() == nil && a.Config.ReviewMode() == review.ModeStudio {
+		a.WelcomeWindow.SetWorkspaceMode(review.ModeStudio)
+	}
 	a.pluginHosts.track("welcome", a.WelcomeWindow.Show())
 }
 
@@ -255,7 +260,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 				if !wasOpen && win != nil {
 					win.OnClosed(func() {
 						if main := s.Main.Window(); main == nil || main.IsDestroyed() || !main.IsVisible() {
-							s.Sidebar.Close()
+							s.closePanels()
 							go c.Shutdown()
 						}
 					})
@@ -337,7 +342,8 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	a.AboutWindow.OnCheckForUpdates = updates.CheckForUpdates
 	a.GuideWindow = windows.NewGuideWindow(a.Config)
 	a.SettingsWindow = a.newSettingsWindow(version, build, updates)
-	a.Menu = menu.New(menu.MenuDeps{
+	h.off = append(h.off, mygo.App.OnLocaleChanged(func(string) { a.SettingsWindow.RegisterReviewPage() }))
+	a.Menu = menu.New(a.withReviewMenu(menu.MenuDeps{
 		Manager:           a.Players,
 		Config:            a.Config,
 		History:           a.History,
@@ -370,7 +376,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 			}
 		},
 		OnOpenSettingsPage: a.Actions.OpenSettingsWindow,
-	})
+	}))
 	a.menuOff = a.Menu.BindLifecycle()
 	a.Players.OnCoreCreated(func(c *player.Core) {
 		s := a.session(c)
@@ -380,7 +386,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 			win.OnFocus(func() { a.Players.SetActive(c) })
 			win.OnClosed(func() {
 				if mini := s.Mini.Window(); mini == nil || mini.IsDestroyed() || !mini.IsVisible() {
-					s.Sidebar.Close()
+					s.closePanels()
 					go c.Shutdown()
 				}
 			})
@@ -390,7 +396,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 }
 
 func (a *Application) newSettingsWindow(version, build string, updates *UpdateController) *settings.SettingsWindow {
-	return settings.New(settings.SettingsDeps{
+	w := settings.New(settings.SettingsDeps{
 		PluginSlots: a.PluginSlots, PluginSDUI: a.PluginSDUI, PluginSurfaces: a.PluginSurfaces, PluginThemes: a.PluginThemes,
 		OnPluginAction: a.onPluginAction, OnPluginsChanged: a.pluginsChanged,
 
@@ -432,4 +438,6 @@ func (a *Application) newSettingsWindow(version, build string, updates *UpdateCo
 			return a.ScrapePendingAll(ctx)
 		},
 	})
+	w.RegisterReviewPage()
+	return w
 }

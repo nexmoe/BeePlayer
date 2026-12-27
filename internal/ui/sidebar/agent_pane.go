@@ -3,8 +3,10 @@ package sidebar
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -31,7 +33,74 @@ const (
 	agentStatusColorRunning = "#F59E0B" // amber
 	agentStatusColorUnread  = "#10B981" // emerald
 	agentStatusColorError   = "#EF4444" // red
+
+	// Alma motion parity constants (mp_messages.go, chatview_list.go).
+	mpFloatDur     = 450 * time.Millisecond
+	mpSheenDur     = 900 * time.Millisecond
+	mpSheenDelay   = 100 * time.Millisecond
+	mpEntryWindow  = 4000 * time.Millisecond
+	mpSheenOpacity = float32(0.55)
+	mpThreadDur    = 120 * time.Millisecond
+	cvBtnHoverDur  = 200 * time.Millisecond
+	cvBtnFadeDur   = 180 * time.Millisecond
 )
+
+var (
+	mpFloatCurve   = ui.CubicBezier(0.22, 1, 0.36, 1)
+	mpCSSEaseOut   = ui.CubicBezier(0, 0, 0.58, 1)
+	mpThreadCurve  = ui.CubicBezier(0.25, 0.1, 0.25, 1)
+	agentScrollSmoothAnim = ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration:  320 * time.Millisecond,
+			Bounce:    0,
+			Precision: 0.5,
+		},
+	}
+	cvScrollBtnHoverTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: cvBtnHoverDur,
+			Ease:     ui.EaseOut,
+		},
+		Colors: true,
+		Pose:   true,
+	}
+	cvScrollBtnFadeAnim = ui.Animation{
+		Duration:  cvBtnFadeDur,
+		Ease:      ui.EaseOut,
+		NonMotion: true,
+	}
+)
+
+// mpFloatIn ports Alma's userMessageFloatIn (mp_messages.go) at linear time
+// fraction u ∈ [0, 1]: 0%→70% rises from (y +18, scale .95, opacity 0, shadow
+// 0 24 36 .15) to (y -4, scale 1.02, opacity 1, shadow 0 16 24 .10), then
+// 70%→100% settles to rest with shadow easing to 0.
+func mpFloatIn(u float32) (op, y, sc, shY, shBlur, shA float32) {
+	u = min(max(u, 0), 1)
+	if u < 0.7 {
+		e := mpFloatCurve(u / 0.7)
+		return e, 18 + (-4-18)*e, 0.95 + (1.02-0.95)*e, 24 - 8*e, 36 - 12*e, 0.15 - 0.05*e
+	}
+	e := mpFloatCurve((u - 0.7) / 0.3)
+	return 1, -4 * (1 - e), 1.02 - 0.02*e, 16 * (1 - e), 24 * (1 - e), 0.1 * (1 - e)
+}
+
+// mpSheen ports Alma's userMessageSheen (mp_messages.go) at linear time
+// fraction u ∈ [0, 1]: x as a fraction of the bubble width (-1.2 → +1.4) and
+// opacity (0 → .55 at 30% → 0 at 100%) on CSS ease-out.
+func mpSheen(u float32) (x, op float32) {
+	u = min(max(u, 0), 1)
+	x = -1.2 + 2.6*mpCSSEaseOut(u)
+	if u < 0.3 {
+		return x, mpSheenOpacity * mpCSSEaseOut(u/0.3)
+	}
+	return x, mpSheenOpacity * (1 - mpCSSEaseOut((u-0.3)/0.7))
+}
+
+type agentScrollReq struct {
+	seq    uint64
+	smooth bool
+}
 
 func agentSkillTabKey(name string) string {
 	return "agent:skill:" + strings.TrimSpace(name)
@@ -143,6 +212,11 @@ type agentShellState struct {
 	providersRev *ui.Signal[uint64]
 	branchRev    *ui.Signal[uint64]
 
+	// Auto-scroll state (persists across view mounts & thread switches).
+	scrollState       *ui.ScrollState
+	stickToBottom     *ui.Signal[bool]
+	scrollToBottomReq *ui.Signal[agentScrollReq]
+
 	// Active streaming message signals (updated in place on ThreadPatch).
 	streamMsgID   *ui.Signal[string]
 	streamMsg     *ui.Signal[harness.Message]
@@ -157,6 +231,7 @@ type agentShellState struct {
 	artifacts        map[string][]agent.ArtifactRef
 	tabStatuses      map[string]*agentTabStatus
 	threadToTab      map[string]string
+	userEntryAt      map[string]time.Time
 	pinnedSkills     []agentSkillTabInfo
 	enabledSkills    []agentSkillTabInfo
 	allSkills        []skills.Skill
@@ -218,22 +293,26 @@ func newAgentShellState(ctrl *Controller) *agentShellState {
 		mediaKey:         ui.NewSignal(agent.MediaKeyForURL(initURL)),
 		activeTabKey:     ui.NewSignal(agentOverviewTabKey),
 		activeThreadID:   ui.NewSignal(""),
-		tabsRev:          ui.NewSignal[uint64](0),
-		statusRev:        ui.NewSignal[uint64](0),
-		historyRev:       ui.NewSignal[uint64](0),
-		providersRev:     ui.NewSignal[uint64](0),
-		branchRev:        ui.NewSignal[uint64](0),
-		streamMsgID:      ui.NewSignal(""),
-		streamMsg:        ui.NewSignalFunc(harness.Message{}, nil),
-		streamRun:        ui.NewSignalFunc[*harness.Run](nil, nil),
-		streamArts:       ui.NewSignalFunc[[]agent.ArtifactRef](nil, nil),
-		streamActive:     ui.NewSignal(false),
-		contextStatus:    ui.NewSignalFunc[*harness.ContextStatus](nil, nil),
-		threads:          make(map[string]*harness.Thread),
-		latestRuns:       make(map[string]*harness.Run),
-		artifacts:        make(map[string][]agent.ArtifactRef),
-		tabStatuses:      make(map[string]*agentTabStatus),
-		threadToTab:      make(map[string]string),
+		tabsRev:           ui.NewSignal[uint64](0),
+		statusRev:         ui.NewSignal[uint64](0),
+		historyRev:        ui.NewSignal[uint64](0),
+		providersRev:      ui.NewSignal[uint64](0),
+		branchRev:         ui.NewSignal[uint64](0),
+		scrollState:       ui.NewScrollState(),
+		stickToBottom:     ui.NewSignal(true),
+		scrollToBottomReq: ui.NewSignal(agentScrollReq{}),
+		streamMsgID:       ui.NewSignal(""),
+		streamMsg:         ui.NewSignalFunc(harness.Message{}, nil),
+		streamRun:         ui.NewSignalFunc[*harness.Run](nil, nil),
+		streamArts:        ui.NewSignalFunc[[]agent.ArtifactRef](nil, nil),
+		streamActive:      ui.NewSignal(false),
+		contextStatus:     ui.NewSignalFunc[*harness.ContextStatus](nil, nil),
+		threads:           make(map[string]*harness.Thread),
+		latestRuns:        make(map[string]*harness.Run),
+		artifacts:         make(map[string][]agent.ArtifactRef),
+		tabStatuses:       make(map[string]*agentTabStatus),
+		threadToTab:       make(map[string]string),
+		userEntryAt:       make(map[string]time.Time),
 		providerModels:   make(map[string][]acpcli.ModelInfo),
 		probingProviders: make(map[string]bool),
 		probedProviders:  make(map[string]bool),
@@ -1001,6 +1080,50 @@ func (a *agentShellState) loadThreadIntoActive(svc *agent.Service, threadID stri
 		a.contextStatus.Set(nil)
 	}
 	a.branchRev.Update(func(v uint64) uint64 { return v + 1 })
+	// Switching or loading a thread snaps cleanly to the latest bottom message.
+	a.requestScrollToBottom(false)
+}
+
+func (a *agentShellState) requestScrollToBottom(smooth bool) {
+	if a == nil {
+		return
+	}
+	a.stickToBottom.Set(true)
+	a.scrollToBottomReq.Update(func(prev agentScrollReq) agentScrollReq {
+		return agentScrollReq{seq: prev.seq + 1, smooth: smooth}
+	})
+	if !smooth {
+		a.scrollState.ScrollTo(0, math.MaxFloat32)
+	}
+}
+
+func (a *agentShellState) claimUserEntry(msgID string) bool {
+	if a == nil || msgID == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t, ok := a.userEntryAt[msgID]
+	if !ok {
+		return false
+	}
+	delete(a.userEntryAt, msgID)
+	return time.Since(t) <= mpEntryWindow
+}
+
+func (a *agentShellState) lookupBranchMessage(tid, msgID string) (harness.Message, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	th := a.threads[tid]
+	if th == nil {
+		return harness.Message{}, false
+	}
+	for _, m := range th.Messages {
+		if m.ID == msgID {
+			return m, true
+		}
+	}
+	return harness.Message{}, false
 }
 
 func (a *agentShellState) activateCurrentOrOverview() {
@@ -1175,6 +1298,13 @@ func (a *agentShellState) applyThreadPatchOnUI(patch *harness.ThreadPatch) {
 			th.Messages[idx] = incoming
 		} else {
 			th.Messages = append(th.Messages, incoming)
+			if incoming.Role == "user" {
+				if _, exists := a.userEntryAt[incoming.ID]; !exists {
+					if incoming.CreatedAt.IsZero() || time.Since(incoming.CreatedAt) <= mpEntryWindow {
+						a.userEntryAt[incoming.ID] = time.Now()
+					}
+				}
+			}
 		}
 	}
 	if patch.Run != nil {
@@ -1754,6 +1884,7 @@ func (a *agentShellState) submitEditedMessage(text string, newImageIDs []string)
 		Locale:        i18n.Locale(),
 	}
 	a.composerError.Set("")
+	a.requestScrollToBottom(true)
 	if _, err := svc.Send(ctx, req); err != nil {
 		if resetRoot && prevLeafID != "" {
 			_ = svc.Store.SetLeafID(ctx, tid, prevLeafID)
@@ -1797,6 +1928,7 @@ func (a *agentShellState) sendPromptWithParent(text, parentID string, imageIDs [
 		Locale:        i18n.Locale(),
 	}
 	a.composerError.Set("")
+	a.requestScrollToBottom(true)
 	if _, err := svc.Send(context.Background(), req); err != nil {
 		a.composerError.Set(err.Error())
 	}
@@ -1823,6 +1955,7 @@ func (a *agentShellState) rerunMessage(assistantID string) {
 		Locale:        i18n.Locale(),
 	}
 	a.composerError.Set("")
+	a.requestScrollToBottom(true)
 	if _, err := svc.Rerun(context.Background(), req, assistantID); err != nil {
 		a.composerError.Set(err.Error())
 	}
@@ -1899,24 +2032,146 @@ func (a *agentShellState) saveArtifact(art agent.ArtifactRef) {
 func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
-	ctx := ui.Current()
 
-	scrollState := ui.NewScrollState()
-	stickToBottom := ui.NewSignal(true)
+	scrollState := a.scrollState
+	stickToBottom := a.stickToBottom
 	dockHeight := ui.NewSignal(float32(44))
+	smoothUntilSettled := false
 
-	// Stick to bottom while streaming when user has not scrolled up.
-	ui.Watch(func() string {
-		m := a.streamMsg.Get()
-		return m.ID + ":" + fmt.Sprint(len(m.Text), len(m.Parts))
-	}, func(_, _ string) {
-		if stickToBottom.Peek() && a.streamActive.Peek() {
-			ctx.Post(func() {
-				if stickToBottom.Peek() {
-					scrollState.ScrollTo(0, scrollState.MaxY())
-				}
-			})
+	scrollToBottomNow := func(smooth bool) {
+		stickToBottom.Set(true)
+		useSmooth := smooth && !c.disableAnimations.Peek()
+		smoothUntilSettled = useSmooth
+		if useSmooth {
+			scrollState.ScrollTo(0, math.MaxFloat32, agentScrollSmoothAnim)
+		} else {
+			scrollState.ScrollTo(0, math.MaxFloat32)
 		}
+	}
+
+	// Explicit scroll-to-bottom requests (user send, edit, rerun, thread load, jump button).
+	ui.Watch(a.scrollToBottomReq.Get, func(req, _ agentScrollReq) {
+		if req.seq == 0 {
+			return
+		}
+		scrollToBottomNow(req.smooth)
+	})
+
+	// Switching threads snaps cleanly to the latest bottom message.
+	ui.Watch(a.activeThreadID.Get, func(tid, prev string) {
+		if tid != "" && tid != prev {
+			scrollToBottomNow(false)
+		}
+	})
+
+	// Track content growth reactively (new user bubble layout, typing footer,
+	// expanding thinking/tool rails, streaming prose lines, taller composer dock).
+	ui.Watch(scrollState.MaxY, func(maxY, prevMaxY float32) {
+		if !stickToBottom.Peek() || maxY <= 0 || maxY <= prevMaxY {
+			return
+		}
+		curY := ui.Untrack(scrollState.Y)
+		if smoothUntilSettled && !c.disableAnimations.Peek() {
+			if a.streamActive.Peek() && maxY-curY <= 48 {
+				smoothUntilSettled = false
+				scrollState.ScrollTo(0, math.MaxFloat32)
+				return
+			}
+			scrollState.ScrollTo(0, math.MaxFloat32, agentScrollSmoothAnim)
+			return
+		}
+		scrollState.ScrollTo(0, math.MaxFloat32)
+	})
+
+	// Clear smooth-glide flag once programmatic smooth scroll finishes, and
+	// catch any final growth that landed on the settling frame.
+	ui.Watch(scrollState.Scrolling, func(scrolling, prevScrolling bool) {
+		if !scrolling && prevScrolling {
+			smoothUntilSettled = false
+			if stickToBottom.Peek() {
+				maxY := ui.Untrack(scrollState.MaxY)
+				curY := ui.Untrack(scrollState.Y)
+				if maxY-curY > 1 {
+					scrollState.ScrollTo(0, math.MaxFloat32)
+				}
+			}
+		}
+	})
+
+	// Detect scroll position changes (scrollbar drag, wheel glide, PageUp/End keys)
+	// without ever letting a programmatic ScrollTo(0, MaxFloat32) falsely disarm stickToBottom.
+	ui.Watch(scrollState.Y, func(y, prevY float32) {
+		maxY := ui.Untrack(scrollState.MaxY)
+		var targetY float32
+		var hasTarget bool
+		ui.Untrack(func() struct{} {
+			_, targetY, hasTarget = scrollState.Target()
+			return struct{}{}
+		})
+		if hasTarget && targetY >= maxY-1 {
+			return
+		}
+		dist := maxY - y
+		if y < prevY && dist > 40 {
+			smoothUntilSettled = false
+			if stickToBottom.Peek() {
+				stickToBottom.Set(false)
+			}
+		} else if dist <= 32 && maxY > 0 {
+			if !stickToBottom.Peek() {
+				stickToBottom.Set(true)
+			}
+		}
+	})
+
+	// Compute stable top-level viewport mode key so sending new messages in the
+	// same thread keeps the ui.For message list mounted without remaking prior rows.
+	modeKeyMemo := ui.NewMemo(func() string {
+		_ = a.branchRev.Get()
+		_ = a.providersRev.Get()
+		tabKey := a.activeTabKey.Get()
+		tid := a.activeThreadID.Get()
+		initErr := a.initErr.Get()
+		if initErr != "" {
+			return "error:" + initErr
+		}
+
+		a.mu.RLock()
+		var th harness.Thread
+		if ptr := a.threads[tid]; ptr != nil {
+			th = *ptr
+			th.Messages = slices.Clone(ptr.Messages)
+		}
+		a.mu.RUnlock()
+
+		branch := harness.SelectedBranchMessages(&th)
+		hasProvider := a.hasEnabledProvider()
+		scanning := a.scanningCLIs.Get()
+
+		if !hasProvider && len(branch) == 0 {
+			if scanning {
+				return "scanning"
+			}
+			return "zero-config"
+		}
+		if len(branch) == 0 {
+			if tabKey == agentOverviewTabKey {
+				return "empty:overview"
+			}
+			if strings.HasPrefix(tabKey, "agent:skill:") {
+				return "empty:skill:" + strings.TrimPrefix(tabKey, "agent:skill:")
+			}
+			return "empty:chat"
+		}
+		if tabKey == agentOverviewTabKey && !a.streamActive.Get() {
+			if latestAssistant, ok := latestAssistantMessage(branch); ok {
+				parsed := agent.ParseOverviewMarkdown(latestAssistant.Text)
+				if agent.HasOverviewStructure(parsed) {
+					return fmt.Sprintf("overview-structured:%s:%s:%d", tid, latestAssistant.ID, a.branchRev.Get())
+				}
+			}
+		}
+		return "messages:" + tid
 	})
 
 	// Mirrors VidBee AgentConversationLayout: full-height ScrollView with dynamic
@@ -1945,124 +2200,157 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 				).
 				OnScroll(func(ev ui.ScrollEvent) bool {
 					_, dy := ev.Distance()
-					if dy > 4 {
-						stickToBottom.Set(false)
-					} else if scrollState.MaxY()-scrollState.Y() <= 32 {
-						stickToBottom.Set(true)
+					maxY := ui.Untrack(scrollState.MaxY)
+					curY := ui.Untrack(scrollState.Y)
+					// In MyGo v1.0, dy < 0 scrolls UP (decreasing scrollY toward 0)
+					// and dy > 0 scrolls DOWN (increasing scrollY toward MaxY).
+					if dy < -1 && maxY > 0 {
+						smoothUntilSettled = false
+						if stickToBottom.Peek() {
+							stickToBottom.Set(false)
+						}
+					} else if dy > 1 && maxY > 0 && maxY-(curY+dy) <= 32 {
+						if !stickToBottom.Peek() {
+							stickToBottom.Set(true)
+						}
 					}
 					return false
 				})
 
 			sv.Children(func() {
-				ui.Dynamic(func() {
-					_ = a.branchRev.Get()
-					_ = a.providersRev.Get()
-					tabKey := a.activeTabKey.Get()
-					tid := a.activeThreadID.Get()
-					initErr := a.initErr.Get()
-
-					if initErr != "" {
-						c.renderAgentErrorBanner(initErr)
-						return
-					}
-
-					a.mu.RLock()
-					var th harness.Thread
-					if ptr := a.threads[tid]; ptr != nil {
-						th = *ptr
-						th.Messages = slices.Clone(ptr.Messages)
-					}
-					arts := slices.Clone(a.artifacts[tid])
-					lastRun := a.latestRuns[tid]
-					a.mu.RUnlock()
-
-					branch := harness.SelectedBranchMessages(&th)
-					hasProvider := a.hasEnabledProvider()
-					scanning := a.scanningCLIs.Get()
-
-					// Auto-discovery scanning state before showing zero-config empty state.
-					if !hasProvider && len(branch) == 0 {
-						if scanning {
-							c.renderAgentScanningCLIsState()
-							return
-						}
+				ui.DynamicOn(modeKeyMemo.Get, func(modeKey string) {
+					switch {
+					case strings.HasPrefix(modeKey, "error:"):
+						c.renderAgentErrorBanner(strings.TrimPrefix(modeKey, "error:"))
+					case modeKey == "scanning":
+						c.renderAgentScanningCLIsState()
+					case modeKey == "zero-config":
 						c.renderAgentZeroConfigState()
-						return
-					}
-
-					// Empty state for Overview or Skill tabs.
-					if len(branch) == 0 {
-						if tabKey == agentOverviewTabKey {
-							c.renderAgentOverviewEmptyState()
-							return
-						}
-						if strings.HasPrefix(tabKey, "agent:skill:") {
-							skillName := strings.TrimPrefix(tabKey, "agent:skill:")
-							c.renderAgentSkillEmptyState(skillName)
-							return
-						}
+					case modeKey == "empty:overview":
+						c.renderAgentOverviewEmptyState()
+					case strings.HasPrefix(modeKey, "empty:skill:"):
+						c.renderAgentSkillEmptyState(strings.TrimPrefix(modeKey, "empty:skill:"))
+					case modeKey == "empty:chat":
 						c.renderAgentChatEmptyState()
-						return
-					}
-
-					// Dedicated VidBee Overview structured view when overview output has chapter/quote structure.
-					if tabKey == agentOverviewTabKey && !a.streamActive.Peek() {
+					case strings.HasPrefix(modeKey, "overview-structured:"):
+						tid := a.activeThreadID.Peek()
+						a.mu.RLock()
+						var th harness.Thread
+						if ptr := a.threads[tid]; ptr != nil {
+							th = *ptr
+							th.Messages = slices.Clone(ptr.Messages)
+						}
+						arts := slices.Clone(a.artifacts[tid])
+						lastRun := a.latestRuns[tid]
+						a.mu.RUnlock()
+						branch := harness.SelectedBranchMessages(&th)
 						if latestAssistant, ok := latestAssistantMessage(branch); ok {
 							parsed := agent.ParseOverviewMarkdown(latestAssistant.Text)
-							if agent.HasOverviewStructure(parsed) {
-								c.renderAgentOverviewStructuredView(th, latestAssistant, parsed, lastRun, arts, panelWidth)
-								return
-							}
+							c.renderAgentOverviewStructuredView(th, latestAssistant, parsed, lastRun, arts, panelWidth)
 						}
+					case strings.HasPrefix(modeKey, "messages:"):
+						tid := strings.TrimPrefix(modeKey, "messages:")
+						c.renderAgentMessageBranch(tid, panelWidth)
 					}
-
-					// Standard scrollable conversation message list.
-					c.renderAgentMessageBranch(th, branch, lastRun, arts, panelWidth)
 				})
 			})
 
-			// Floating Jump-to-bottom circular button centered cleanly right above the composer dock.
-			ui.Show(func() bool {
+			// Floating Jump-to-bottom circular button (Alma cvScrollButtonInner):
+			// 180ms smooth fade+scale entrance/exit, 200ms hover scale(1.1),
+			// and 16px Alma thinking orb while streaming.
+			showJump := ui.NewMemo(func() bool {
 				return !stickToBottom.Get() && scrollState.MaxY() > 60
-			}, func() {
+			})
+			renderJumpButton := func(wrapAttrs ...s.Attr) {
+				rowAttrs := []s.Attr{
+					s.Position(s.Absolute),
+					s.Left(0),
+					s.Right(0),
+					s.Justify(s.Center),
+					s.Dynamic(func() s.Attr {
+						return s.Bottom(dockHeight.Get() + 18)
+					}),
+				}
+				rowAttrs = append(rowAttrs, wrapAttrs...)
 				ui.Row().
 					PassThrough(true).
-					Style(
-						s.Position(s.Absolute),
-						s.Left(0),
-						s.Right(0),
-						s.Justify(s.Center),
-						s.Dynamic(func() s.Attr {
-							return s.Bottom(dockHeight.Get() + 18)
-						}),
-					).
+					Style(rowAttrs...).
 					Children(func() {
+						btnAttrs := []s.Attr{
+							s.Width(32),
+							s.Height(32),
+							s.Radius(16),
+							s.Background(s.Hex("#1A1C22").Alpha(0.94)),
+							s.BorderWidth(1),
+							s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
+							s.TextColor(tk.textPrimary),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Origin(0.5, 0.5),
+							s.Cursor(s.CursorPointer),
+							s.Shadow(s.BoxShadow{Y: 6, Blur: 16, Color: s.RGBA(0, 0, 0, 0.45)}),
+							s.Hover(s.Background(s.Hex("#252831")), s.Scale(1.1)),
+						}
+						if !c.disableAnimations.Peek() {
+							btnAttrs = append(btnAttrs, ui.Animate(cvScrollBtnHoverTransition))
+						}
 						ui.ButtonBase().
 							Label(agentT("sidebar.agent.jumpBottom", "Jump to bottom")).
 							Tooltip(agentT("sidebar.agent.jumpBottom", "Jump to bottom")).
-							Style(
-								s.Width(32),
-								s.Height(32),
-								s.Radius(16),
-								s.Background(s.Hex("#1A1C22")),
-								s.BorderWidth(1),
-								s.BorderColor(tk.border),
-								s.TextColor(tk.textPrimary),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Cursor(s.CursorPointer),
-								s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.45)}),
-								s.Hover(s.Background(s.Hex("#252831"))),
-							).
+							Style(btnAttrs...).
 							OnClick(func() {
-								stickToBottom.Set(true)
-								scrollState.ScrollTo(0, scrollState.MaxY())
+								a.requestScrollToBottom(true)
 							}).
 							Children(func() {
-								ui.Icon(sbIcon("arrow-down")).Style(s.Width(15), s.Height(15))
+								ui.Show(a.streamActive.Get, func() {
+									renderAlmaLoadingOrb(almaOrbThinking, 16, true, c.disableAnimations.Peek())
+								}, func() {
+									ui.Icon(sbIcon("arrow-down")).Style(s.Width(15), s.Height(15))
+								})
 							})
 					})
-			})
+			}
+
+			if c.disableAnimations.Peek() {
+				ui.Show(showJump.Get, func() {
+					renderJumpButton()
+				})
+			} else {
+				initShow := ui.Untrack(showJump.Get)
+				initVal := float32(0)
+				if initShow {
+					initVal = 1
+				}
+				jumpMounted := ui.NewSignal(initShow)
+				jumpProg := ui.NewAnimated(initVal, cvScrollBtnFadeAnim)
+				ui.Watch(showJump.Get, func(vis, _ bool) {
+					if vis {
+						jumpMounted.Set(true)
+						jumpProg.Animate(1, cvScrollBtnFadeAnim)
+					} else {
+						jumpProg.Animate(0, cvScrollBtnFadeAnim)
+					}
+				})
+				ui.Watch(jumpProg.Settled, func(settled, _ bool) {
+					if settled && !ui.Untrack(showJump.Get) && jumpProg.Peek() <= 0.005 {
+						jumpMounted.Set(false)
+					}
+				})
+				ui.Show(jumpMounted.Get, func() {
+					renderJumpButton(
+						ui.LiveOpacity(jumpProg),
+						ui.LivePose(func() s.Transform {
+							v := jumpProg.Get()
+							return s.Transform{
+								Y:       6 * (1 - v),
+								Scale:   0.85 + 0.15*v,
+								OriginX: s.Frac(0.5),
+								OriginY: s.Frac(0.5),
+							}
+						}),
+					)
+				})
+			}
 
 			// Floating composer dock anchored at inset-x-3 bottom-3 (12px).
 			dockEl := ui.Column().
@@ -2382,33 +2670,103 @@ func (c *Controller) renderAgentChatEmptyState() {
 }
 
 func (c *Controller) renderAgentMessageBranch(
-	th harness.Thread,
-	branch []harness.Message,
-	lastRun *harness.Run,
-	arts []agent.ArtifactRef,
+	tid string,
 	panelWidth ui.Reader[float32],
 ) {
 	a := c.agentShell
-	replyState := a.replyUIState(th.ID)
-	streamID := a.streamMsgID.Peek()
-	isStreaming := a.streamActive.Peek()
+	replyState := a.replyUIState(tid)
+	baseOpts := c.buildAgentReplyOptions(panelWidth, tid)
 
-	baseOpts := c.buildAgentReplyOptions(panelWidth, th.ID)
+	// Stable keyed message ID slice so adding a new user/assistant turn mounts
+	// ONLY the new row without flickering or tearing down prior messages.
+	msgIDsMemo := ui.NewMemoFunc(func() []string {
+		_ = a.branchRev.Get()
+		a.mu.RLock()
+		ptr := a.threads[tid]
+		var th harness.Thread
+		if ptr != nil {
+			th = *ptr
+			th.Messages = slices.Clone(ptr.Messages)
+		}
+		a.mu.RUnlock()
+		branch := harness.SelectedBranchMessages(&th)
+		ids := make([]string, len(branch))
+		for i, m := range branch {
+			ids[i] = m.ID
+		}
+		return ids
+	}, slices.Equal)
+
+	// Alma mpThreadFade: 120ms ease fade-in when switching active threads.
+	listAttrs := []s.Attr{s.Width(s.Fill), s.Gap(16)}
+	if !c.disableAnimations.Peek() {
+		fadeAnim := ui.Keyframes([]ui.Keyframe{
+			{At: 0, Value: 0},
+			{At: mpThreadDur, Value: 1, Ease: mpThreadCurve},
+		}, ui.KeyframeOptions{NonMotion: true})
+		listAttrs = append(listAttrs, ui.LiveOpacity(fadeAnim))
+	}
 
 	ui.Column().
 		Label("Agent Message List").
-		Style(s.Width(s.Fill), s.Gap(16)).
+		Style(listAttrs...).
 		Children(func() {
-			for i, msg := range branch {
-				m := msg
-				isLast := i == len(branch)-1
-				if m.Role == "user" {
-					c.renderAgentUserMessage(th, branch, i, arts)
-					continue
+			ui.For(msgIDsMemo, func(id string) string { return id }, func(msgID string) {
+				initMsg, ok := a.lookupBranchMessage(tid, msgID)
+				if !ok {
+					return
+				}
+				if initMsg.Role == "user" {
+					c.renderAgentUserMessage(tid, msgID, initMsg)
+					return
 				}
 
-				if isLast && isStreaming && m.ID == streamID {
-					revSig := a.revealedSignal(m.ID, false)
+				startedStreaming := a.streamActive.Peek() && a.streamMsgID.Peek() == msgID
+				if startedStreaming {
+					liveForMsg := ui.NewMemo(func() bool {
+						return a.streamActive.Get() && a.streamMsgID.Get() == msgID
+					})
+					msgMemo := ui.NewMemoFunc(func() harness.Message {
+						if a.streamMsgID.Get() == msgID {
+							return a.streamMsg.Get()
+						}
+						_ = a.branchRev.Get()
+						if m, found := a.lookupBranchMessage(tid, msgID); found {
+							return m
+						}
+						return initMsg
+					}, func(x, y harness.Message) bool {
+						return x.ID == y.ID &&
+							x.Text == y.Text &&
+							x.ThinkingMs == y.ThinkingMs &&
+							len(x.Parts) == len(y.Parts) &&
+							reflect.DeepEqual(x.Parts, y.Parts)
+					})
+					runMemo := ui.NewMemoFunc(func() *harness.Run {
+						if a.streamMsgID.Get() == msgID {
+							return a.streamRun.Get()
+						}
+						_ = a.branchRev.Get()
+						a.mu.RLock()
+						r := a.latestRuns[tid]
+						a.mu.RUnlock()
+						if r != nil && r.MessageID == msgID {
+							return r
+						}
+						return nil
+					}, nil)
+					artsMemo := ui.NewMemoFunc(func() []agent.ArtifactRef {
+						if a.streamMsgID.Get() == msgID {
+							return a.streamArts.Get()
+						}
+						_ = a.branchRev.Get()
+						a.mu.RLock()
+						arts := slices.Clone(a.artifacts[tid])
+						a.mu.RUnlock()
+						return arts
+					}, nil)
+
+					revSig := a.revealedSignal(msgID, false)
 					opts := baseOpts
 					opts.OnRevealed = func(rev bool) {
 						if revSig.Peek() != rev {
@@ -2421,24 +2779,41 @@ func (c *Controller) renderAgentMessageBranch(
 						Children(func() {
 							renderStreamingAssistantMessageParts(
 								replyState,
-								a.streamMsg,
-								a.streamRun,
-								a.streamArts,
-								a.streamActive,
+								msgMemo,
+								runMemo,
+								artsMemo,
+								liveForMsg,
 								opts,
 							)
 							ui.Show(func() bool {
-								return !a.streamActive.Get() && revSig.Get()
+								return !liveForMsg.Get() && revSig.Get()
 							}, func() {
-								curMsg := a.streamMsg.Get()
-								c.renderAgentReplyActions(th, curMsg, a.streamRun.Get())
+								_ = a.branchRev.Get()
+								a.mu.RLock()
+								var th harness.Thread
+								if ptr := a.threads[tid]; ptr != nil {
+									th = *ptr
+									th.Messages = slices.Clone(ptr.Messages)
+								}
+								a.mu.RUnlock()
+								c.renderAgentReplyActions(th, msgMemo.Get(), runMemo.Get())
 							})
 						})
-					continue
+					return
 				}
 
 				// Static historical assistant message (zero streaming signal subscriptions).
-				revSig := a.revealedSignal(m.ID, true)
+				a.mu.RLock()
+				var th harness.Thread
+				if ptr := a.threads[tid]; ptr != nil {
+					th = *ptr
+					th.Messages = slices.Clone(ptr.Messages)
+				}
+				arts := slices.Clone(a.artifacts[tid])
+				lastRun := a.latestRuns[tid]
+				a.mu.RUnlock()
+
+				revSig := a.revealedSignal(msgID, true)
 				opts := baseOpts
 				opts.OnRevealed = func(rev bool) {
 					if revSig.Peek() != rev {
@@ -2446,19 +2821,19 @@ func (c *Controller) renderAgentMessageBranch(
 					}
 				}
 				var msgRun *harness.Run
-				if lastRun != nil && lastRun.MessageID == m.ID {
+				if lastRun != nil && lastRun.MessageID == msgID {
 					msgRun = lastRun
 				}
 				ui.Column().
 					Label("Agent Assistant Reply").
 					Style(s.Width(s.Fill), s.Gap(6)).
 					Children(func() {
-						renderAssistantMessageParts(replyState, m, msgRun, arts, false, opts)
+						renderAssistantMessageParts(replyState, initMsg, msgRun, arts, false, opts)
 						ui.Show(revSig.Get, func() {
-							c.renderAgentReplyActions(th, m, msgRun)
+							c.renderAgentReplyActions(th, initMsg, msgRun)
 						})
 					})
-			}
+			})
 		})
 }
 
@@ -2492,11 +2867,24 @@ func (c *Controller) buildAgentReplyOptions(panelWidth ui.Reader[float32], threa
 	}
 }
 
-func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.Message, idx int, arts []agent.ArtifactRef) {
+type userMsgBranchMeta struct {
+	canRegenerate   bool
+	nextAssistantID string
+	siblingIDs      []string
+	siblingIdx      int
+}
+
+func userMsgBranchMetaEqual(a, b userMsgBranchMeta) bool {
+	return a.canRegenerate == b.canRegenerate &&
+		a.nextAssistantID == b.nextAssistantID &&
+		a.siblingIdx == b.siblingIdx &&
+		slices.Equal(a.siblingIDs, b.siblingIDs)
+}
+
+func (c *Controller) renderAgentUserMessage(tid, msgID string, msg harness.Message) {
 	tk := cinemaSidebarTokens
 	a := c.agentShell
 	ctx := ui.Current()
-	msg := branch[idx]
 
 	hovered := ui.NewSignal(false)
 	copied := ui.NewSignal(false)
@@ -2507,15 +2895,61 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 		}
 	})
 
+	a.mu.RLock()
+	arts := slices.Clone(a.artifacts[tid])
+	a.mu.RUnlock()
 	artMap := indexArtifacts(arts)
-	replyState := a.replyUIState(th.ID)
-	siblings, siblingIdx := harness.SiblingVersions(&th, msg.ID)
+	replyState := a.replyUIState(tid)
 
-	nextAssistantID := ""
-	if idx+1 < len(branch) && branch[idx+1].Role == "assistant" {
-		nextAssistantID = branch[idx+1].ID
+	// Reactive branch metadata (version pager + regenerate target) so updating
+	// sibling branches never tears down the user bubble or interrupts entry motion.
+	branchMetaMemo := ui.NewMemoFunc(func() userMsgBranchMeta {
+		_ = a.branchRev.Get()
+		a.mu.RLock()
+		ptr := a.threads[tid]
+		var th harness.Thread
+		if ptr != nil {
+			th = *ptr
+			th.Messages = slices.Clone(ptr.Messages)
+		}
+		a.mu.RUnlock()
+		branch := harness.SelectedBranchMessages(&th)
+		idx := -1
+		for i := range branch {
+			if branch[i].ID == msgID {
+				idx = i
+				break
+			}
+		}
+		siblings, siblingIdx := harness.SiblingVersions(&th, msgID)
+		sibIDs := make([]string, len(siblings))
+		for i, sb := range siblings {
+			sibIDs[i] = sb.ID
+		}
+		nextAssistantID := ""
+		if idx >= 0 && idx+1 < len(branch) && branch[idx+1].Role == "assistant" {
+			nextAssistantID = branch[idx+1].ID
+		}
+		canRegen := nextAssistantID != "" || (idx >= 0 && idx == len(branch)-1)
+		return userMsgBranchMeta{
+			canRegenerate:   canRegen,
+			nextAssistantID: nextAssistantID,
+			siblingIDs:      sibIDs,
+			siblingIdx:      siblingIdx,
+		}
+	}, userMsgBranchMetaEqual)
+
+	// Alma user bubble entry motion (mp_messages.go):
+	// float-in (450ms) + diagonal sheen sweep (900ms after 100ms delay) ONLY for
+	// freshly sent messages, never for historical messages loaded from SQLite.
+	playEntry := !c.disableAnimations.Peek() && a.claimUserEntry(msgID)
+	var floatProgress *ui.Animated
+	if playEntry {
+		floatProgress = ui.Keyframes([]ui.Keyframe{
+			{At: 0, Value: 0},
+			{At: mpFloatDur, Value: 1, Ease: ui.Linear},
+		})
 	}
-	canRegenerate := nextAssistantID != "" || idx == len(branch)-1
 
 	hasText := strings.TrimSpace(msg.Text) != ""
 	bare := !hasText && len(msg.ImageIDs) > 0
@@ -2568,6 +3002,42 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 		Opacity: true,
 	}
 
+	appendEntryAttrs := func(attrs []s.Attr) []s.Attr {
+		if floatProgress == nil {
+			return attrs
+		}
+		return append(attrs,
+			ui.LiveOpacity(func() float32 {
+				op, _, _, _, _, _ := mpFloatIn(floatProgress.Get())
+				return op
+			}),
+			ui.LivePose(func() s.Transform {
+				_, y, sc, _, _, _ := mpFloatIn(floatProgress.Get())
+				return s.Transform{
+					Y:       y,
+					Scale:   sc,
+					OriginX: s.Frac(0.5),
+					OriginY: s.Frac(0.5),
+				}
+			}),
+			s.Dynamic(func() s.Attr {
+				u := floatProgress.Get()
+				if u >= 1 {
+					return s.Of()
+				}
+				_, _, _, shY, shBlur, shA := mpFloatIn(u)
+				if shA <= 0.001 {
+					return s.Of()
+				}
+				return s.Shadow(s.BoxShadow{
+					Y:     shY,
+					Blur:  shBlur,
+					Color: s.RGBA(0, 0, 0, shA),
+				})
+			}),
+		)
+	}
+
 	ui.Column().
 		Label("Agent User Message").
 		Style(s.Width(s.Fill), s.Align(s.End)).
@@ -2577,30 +3047,33 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 			// MaxWidth(80%), Padding(9.75, 13), Radius(24, 4, 24, 24), no border,
 			// Background #232327, TextColor #ededf1, Overflow Clip.
 			if bare {
+				bubbleAttrs := appendEntryAttrs([]s.Attr{
+					s.Align(s.End),
+					s.MaxWidth(s.Percent(80)),
+					s.TextColor(s.Hex("#ededf1")),
+					s.Gap(6),
+				})
 				ui.Column().
 					Label("Agent User Bubble").
-					Style(
-						s.Align(s.End),
-						s.MaxWidth(s.Percent(80)),
-						s.TextColor(s.Hex("#ededf1")),
-						s.Gap(6),
-					).
+					Style(bubbleAttrs...).
 					Children(func() {
 						renderAttachments()
 					})
 			} else {
+				bubbleAttrs := appendEntryAttrs([]s.Attr{
+					s.Position(s.Relative),
+					s.MaxWidth(s.Percent(80)),
+					s.Padding(9.75, 13),
+					s.Radius(24, 4, 24, 24),
+					s.BorderWidth(0),
+					s.Background(s.Hex("#232327")),
+					s.TextColor(s.Hex("#ededf1")),
+					s.Overflow(s.Clip),
+					s.Gap(6),
+				})
 				ui.Column().
 					Label("Agent User Bubble").
-					Style(
-						s.MaxWidth(s.Percent(80)),
-						s.Padding(9.75, 13),
-						s.Radius(24, 4, 24, 24),
-						s.BorderWidth(0),
-						s.Background(s.Hex("#232327")),
-						s.TextColor(s.Hex("#ededf1")),
-						s.Overflow(s.Clip),
-						s.Gap(6),
-					).
+					Style(bubbleAttrs...).
 					Children(func() {
 						if hasText {
 							ui.Text(msg.Text).
@@ -2613,6 +3086,56 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 						}
 						if len(msg.ImageIDs) > 0 {
 							renderAttachments()
+						}
+						// Alma mpSheen: 900ms diagonal sheen sweep starting after 100ms delay,
+						// clipped cleanly inside the bubble's rounded corners.
+						if playEntry {
+							var sheenStart time.Time
+							ui.Box().
+								Label("Agent User Sheen").
+								PassThrough(true).
+								Style(
+									s.Position(s.Absolute),
+									s.Top(0),
+									s.Right(0),
+									s.Bottom(0),
+									s.Left(0),
+									s.Radius(24, 4, 24, 24),
+								).
+								Draw(func(pt *ui.Painter, r ui.Rect) {
+									if pt.ReduceMotion() || r.W <= 0 || r.H <= 0 {
+										return
+									}
+									now := pt.Now()
+									if sheenStart.IsZero() {
+										sheenStart = now
+									}
+									el := now.Sub(sheenStart) - mpSheenDelay
+									if el >= mpSheenDur {
+										return
+									}
+									if el < 0 {
+										pt.RepaintAfter(-el)
+										return
+									}
+									pt.AnimationFrameRate(60)
+									if el == 0 {
+										return
+									}
+									x, op := mpSheen(float32(el) / float32(mpSheenDur))
+									if op <= 0.001 {
+										return
+									}
+									cx, cy := r.X+r.W/2, r.Y+r.H/2
+									m := ui.Skewing(-12, 0).Around(cx, cy).Then(ui.Translation(x*r.W, 0))
+									pt.Transform(m, func() {
+										pt.FillGradient(r, ui.LinearGradient{
+											From:  s.RGBA(255, 255, 255, 0.35*op),
+											To:    s.RGBA(255, 255, 255, 0),
+											Angle: 120,
+										}, 0)
+									})
+								})
 						}
 					})
 			}
@@ -2698,7 +3221,7 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 					}
 
 					// 3. Regenerate icon button (when assistant reply follows or this is last message)
-					if canRegenerate {
+					ui.Show(func() bool { return branchMetaMemo.Get().canRegenerate }, func() {
 						regenDisabled := func() bool {
 							_ = a.providersRev.Get()
 							return a.streamActive.Get() || !a.hasEnabledProvider()
@@ -2709,8 +3232,9 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 							Disabled(regenDisabled).
 							Style(userToolbarBtnStyle...).
 							OnClick(func() {
-								if nextAssistantID != "" {
-									a.rerunMessage(nextAssistantID)
+								meta := ui.Untrack(branchMetaMemo.Get)
+								if meta.nextAssistantID != "" {
+									a.rerunMessage(meta.nextAssistantID)
 									return
 								}
 								// Last user message with no assistant reply: resend cleanly.
@@ -2721,7 +3245,7 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 							Children(func() {
 								ui.Icon(sbIcon("rotate-ccw")).Style(s.Width(10), s.Height(10))
 							})
-					}
+					})
 
 					// 4. Edit icon button (triggers Alma Edit-in-Composer!)
 					ui.ButtonBase().
@@ -2736,13 +3260,27 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 						})
 
 					// 5. Version Pager (< 1/N >) when user message has sibling branches
-					if len(siblings) > 1 && siblingIdx >= 0 {
+					pagerKeyMemo := ui.NewMemo(func() string {
+						meta := branchMetaMemo.Get()
+						if len(meta.siblingIDs) <= 1 || meta.siblingIdx < 0 {
+							return ""
+						}
+						return fmt.Sprintf("%d:%s", meta.siblingIdx, strings.Join(meta.siblingIDs, ","))
+					})
+					ui.DynamicOn(pagerKeyMemo.Get, func(key string) {
+						if key == "" {
+							return
+						}
+						meta := ui.Untrack(branchMetaMemo.Get)
+						if len(meta.siblingIDs) <= 1 || meta.siblingIdx < 0 {
+							return
+						}
 						ui.Row().
 							Label("User Branch Switcher").
 							Style(s.Align(s.Center), s.Gap(1)).
 							Children(func() {
-								prevDisabled := siblingIdx <= 0
-								nextDisabled := siblingIdx >= len(siblings)-1
+								prevDisabled := meta.siblingIdx <= 0
+								nextDisabled := meta.siblingIdx >= len(meta.siblingIDs)-1
 								pagerBtnStyle := []s.Attr{
 									s.Width(19.5),
 									s.Height(19.5),
@@ -2760,14 +3298,14 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 									Disabled(prevDisabled).
 									Style(pagerBtnStyle...).
 									OnClick(func() {
-										if siblingIdx > 0 {
-											a.switchBranch(siblings[siblingIdx-1].ID)
+										if meta.siblingIdx > 0 {
+											a.switchBranch(meta.siblingIDs[meta.siblingIdx-1])
 										}
 									}).
 									Children(func() {
 										ui.Icon(sbIcon("chevron-left")).Style(s.Width(11.4), s.Height(11.4))
 									})
-								ui.Text(fmt.Sprintf("%d/%d", siblingIdx+1, len(siblings))).Style(
+								ui.Text(fmt.Sprintf("%d/%d", meta.siblingIdx+1, len(meta.siblingIDs))).Style(
 									s.FontSize(11),
 									s.LineHeight(1.4),
 									s.FontFeatures("tnum"),
@@ -2780,15 +3318,15 @@ func (c *Controller) renderAgentUserMessage(th harness.Thread, branch []harness.
 									Disabled(nextDisabled).
 									Style(pagerBtnStyle...).
 									OnClick(func() {
-										if siblingIdx+1 < len(siblings) {
-											a.switchBranch(siblings[siblingIdx+1].ID)
+										if meta.siblingIdx+1 < len(meta.siblingIDs) {
+											a.switchBranch(meta.siblingIDs[meta.siblingIdx+1])
 										}
 									}).
 									Children(func() {
 										ui.Icon(sbIcon("chevron-right")).Style(s.Width(11.4), s.Height(11.4))
 									})
 							})
-					}
+					})
 				})
 		})
 }

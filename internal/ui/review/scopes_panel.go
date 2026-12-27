@@ -52,8 +52,8 @@ func EffectiveScopeModes(opts extman.HDRScopesOptions, explicit []extman.HDRScop
 	if len(explicit) > 0 {
 		return explicit
 	}
-	if list, ok := opts.Scopes.([]extman.HDRScopeMode); ok && len(list) > 0 {
-		return list
+	if len(opts.Scopes) > 0 {
+		return opts.Scopes
 	}
 	return []extman.HDRScopeMode{opts.Mode}
 }

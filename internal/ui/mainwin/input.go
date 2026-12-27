@@ -242,6 +242,7 @@ func (w *MainWindow) sidebarHasActiveOverlay() bool {
 func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 	// Keyboard events normalized & forwarded to core.HandleKeyEvent
 	root.OnKey(func(ev ui.KeyEvent) bool {
+		w.trackAltModifier(ev, true)
 		if c.FocusTakesText() || w.sidebarHasActiveOverlay() {
 			return false
 		}
@@ -249,6 +250,7 @@ func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 	})
 
 	root.OnKeyUp(func(ev ui.KeyEvent) bool {
+		w.trackAltModifier(ev, false)
 		return !c.FocusTakesText() && !w.sidebarHasActiveOverlay() && w.handleKeyUp(ev)
 	})
 
@@ -820,6 +822,9 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 			w.ExitInteractiveCrop(false)
 			return true
 		}
+		if w.handleReviewEscape() {
+			return true
+		}
 		if w.isFullScreenSig.Peek() {
 			w.SetFullScreen(false)
 			return true
@@ -831,6 +836,9 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 	}
 	if w.cropActiveSig.Peek() {
 		return false
+	}
+	if w.handleReviewKeyEvent(ev) {
+		return true
 	}
 	if w.core == nil {
 		return false
@@ -867,9 +875,9 @@ func IsInRightEdgeDropZone(x, winW float32) bool {
 	return x >= winW-RightEdgeDropZoneWidth(winW)
 }
 
-// HasMediaPath reports whether paths contains at least one non-subtitle media file or URL.
+// HasMediaPath reports whether paths contains at least one non-subtitle, non-LUT media file or URL.
 func HasMediaPath(paths []string) bool {
-	_, media := SplitDroppedPaths(paths)
+	_, _, media := SplitDroppedPathsWithLUTs(paths)
 	return len(media) > 0
 }
 
@@ -885,17 +893,9 @@ func (w *MainWindow) openRightPlaylistForDrag(paths []string) {
 	w.showSidebarTab(appuib.SidebarPlaylist)
 }
 
-// HandleDroppedPaths loads any dropped subtitle files immediately via LoadExternalSubtitle
-// and opens/enqueues any remaining media files or URLs.
+// HandleDroppedPaths loads any dropped LUT (.cube/.3dl) or subtitle files immediately
+// and opens/enqueues any remaining media files or URLs (or routes to Compare B when
+// Alt/Option is held in Studio mode).
 func (w *MainWindow) HandleDroppedPaths(paths []string) {
-	if w.core == nil || len(paths) == 0 {
-		return
-	}
-	subs, media := SplitDroppedPaths(paths)
-	for _, sub := range subs {
-		_ = w.core.LoadExternalSubtitle(sub)
-	}
-	if len(media) > 0 {
-		w.core.OpenURLs(media)
-	}
+	w.HandleDroppedPathsWithMods(paths, w.review.altHeld.Load())
 }

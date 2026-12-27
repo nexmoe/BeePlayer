@@ -177,6 +177,7 @@ func renderAlmaShimmerPhaseLabel(
 		s.FontSize(fontSize),
 		s.FontWeight(500),
 		s.LineHeight(1.45),
+		s.NoWrap(true),
 		s.MaxLines(1),
 		s.Ellipsis("…"),
 	)

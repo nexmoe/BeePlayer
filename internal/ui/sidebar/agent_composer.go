@@ -794,6 +794,10 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 										s.FontSize(14),
 										s.LineHeight(1.43),
 										s.TextColor(tk.textPrimary),
+										s.CaretColor(tk.textPrimary),
+										s.CaretWidth(1.5),
+										s.PlaceholderColor(tk.textMuted),
+										s.SelectionColor(tk.accent.Alpha(0.32)),
 										s.Background(s.Transparent),
 									)
 									ta.OnFocus(func(in bool) {
@@ -1406,6 +1410,10 @@ func (c *Controller) renderAgentModelCommandMenu(popoverView *ui.Signal[string])
 					s.BorderWidth(0),
 					s.FontSize(13),
 					s.TextColor(tk.textPrimary),
+					s.CaretColor(tk.textPrimary),
+					s.CaretWidth(1.5),
+					s.PlaceholderColor(tk.textMuted),
+					s.SelectionColor(tk.accent.Alpha(0.32)),
 				)
 			})
 

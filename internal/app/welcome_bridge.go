@@ -79,7 +79,7 @@ func (b welcomeBridge) db() (*library.DB, context.Context, bool) {
 
 func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 	b := welcomeBridge{app: a}
-	return welcome.New(welcome.WelcomeDeps{
+	w := welcome.New(welcome.WelcomeDeps{
 		PluginSlots: a.PluginSlots, PluginSDUI: a.PluginSDUI, PluginSurfaces: a.PluginSurfaces, PluginThemes: a.PluginThemes,
 		MountPluginWebView: a.mountPluginWebView, PluginSearchProviders: a.pluginSearchProviders, PluginSourceSchemas: a.pluginSourceSchemas,
 		OnPluginAction: a.onPluginAction, OnPluginRouteActivate: a.activatePluginRoute,
@@ -100,6 +100,8 @@ func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 			},
 		},
 	})
+	a.wireReviewWorkbench(w)
+	return w
 }
 
 func (a *Application) loadWelcomeArtwork(ctx context.Context, reference string) (*ui.Bitmap, bool) {

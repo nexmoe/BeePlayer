@@ -146,6 +146,7 @@ const (
 	GroupPlugins
 	GroupPluginTab
 	GroupAgent
+	GroupReviewMarkers
 )
 
 // normalizeTab maps deprecated sidebar tabs (such as SidebarLayout) to their replacement.
@@ -287,6 +288,9 @@ type Controller struct {
 
 	// VidBee Agent workspace shell state (lazy-initialized on first Agent interaction).
 	agentShell *agentShellState
+
+	// Optional Studio Review markers & transcript-to-subclip wiring.
+	review reviewMarkersState
 
 	// Attached plugin webviews.
 	wvMu       sync.RWMutex
@@ -641,6 +645,7 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 		activeCustomTab:     ui.NewSignal(""),
 	}
 	c.agentShell = newAgentShellState(c)
+	c.initReviewMarkers()
 
 	if cfg != nil {
 		c.subscribeConfig()
@@ -844,6 +849,12 @@ func (c *Controller) ShowLast() {
 			return
 		}
 		c.Show(beeui.SidebarTranscript)
+	case GroupReviewMarkers:
+		if c.hasReviewMarkersConfigured() {
+			c.ShowReviewMarkersTab()
+			return
+		}
+		c.Show(beeui.SidebarTranscript)
 	default:
 		c.Show(beeui.SidebarTranscript)
 	}
@@ -1010,6 +1021,8 @@ func (c *Controller) currentActiveTabKeyTracked() string {
 			}
 		}
 		return agentOverviewTabKey
+	case GroupReviewMarkers:
+		return reviewMarkersTabKey
 	default:
 		return string(beeui.SidebarTranscript)
 	}
@@ -1273,6 +1286,8 @@ func (c *Controller) renderTrailingPanel() {
 																c.renderCustomPluginTabPane()
 															case GroupAgent:
 																c.renderAgentPane(panelWidth)
+															case GroupReviewMarkers:
+																c.renderReviewMarkersPane()
 															default:
 																c.renderTranscriptPane()
 															}
@@ -1917,10 +1932,12 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 						_ = c.webViewRev.Get()
 						return len(c.sidebarPluginsSorted()) > 0 || c.trailingGroup.Get() == GroupPlugins
 					})
+					hasReviewMarkersTab := ui.NewMemo(c.hasReviewMarkersTabTracked)
 
 					tabsTrackEl.Children(func() {
 						ui.Dynamic(func() {
 							showPlugins := hasPluginsTab.Get()
+							showReviewMarkers := hasReviewMarkersTab.Get()
 							pluginTabs := c.resolveTopLevelPluginTabsTracked()
 							agentOn := c.agentShell != nil && c.agentShell.isConfiguredTracked()
 							clear(tabEls)
@@ -2008,6 +2025,14 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 									statusColor:  statusColor,
 									closable:     closable,
 									pluginTabKey: tabKey,
+								})
+							}
+							if showReviewMarkers {
+								tabs = append(tabs, headerTabItem{
+									key:           reviewMarkersTabKey,
+									label:         reviewMarkersTabLabel(),
+									icon:          "bookmark",
+									dividerBefore: !agentOn,
 								})
 							}
 							if showPlugins {
@@ -2353,6 +2378,15 @@ func (c *Controller) renderAgentTabUtilityBar(panelWidth ui.Reader[float32]) {
 														})
 													}
 
+													if c.hasReviewMarkersTabTracked() {
+														rows = append(rows, workspaceDropdownRow{
+															key:      reviewMarkersTabKey,
+															label:    reviewMarkersTabLabel(),
+															icon:     "bookmark",
+															onSelect: func() { c.ShowReviewMarkersTab() },
+														})
+													}
+
 													if showPlugins {
 														rows = append(rows, workspaceDropdownRow{
 															key:      string(beeui.SidebarPlugins),
@@ -2541,6 +2575,10 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 						return
 					case "chat":
 						c.OpenAgentFreeChat(t.agentThreadID)
+						return
+					}
+					if t.key == reviewMarkersTabKey {
+						c.ShowReviewMarkersTab()
 						return
 					}
 					if t.pluginTabKey != "" {

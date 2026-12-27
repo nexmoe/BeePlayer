@@ -1447,12 +1447,112 @@ const (
 	almaActOrbFade  = 300 * time.Millisecond
 )
 
-var almaOrbFadeTransition = &ui.Transition{
-	Animation: ui.Animation{
-		Duration: almaActOrbFade,
-		Ease:     ui.CubicBezier(0.4, 0, 0.2, 1),
-	},
-	Opacity: true,
+var (
+	almaOrbFadeTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Duration: almaActOrbFade,
+			Ease:     ui.CubicBezier(0.4, 0, 0.2, 1),
+		},
+		Opacity: true,
+	}
+	// Alma msgCollapse (messages_activity.go): soft spring height fold +
+	// asymmetric opacity fade (200ms open / 130ms close) + -3px reveal slide.
+	almaCollapseSpring = ui.Animation{
+		Spring: ui.SpringOptions{
+			Stiffness: 260,
+			Damping:   26,
+			Precision: 0.004,
+		},
+	}
+	almaCollapseEaseOut      = ui.CubicBezier(0.23, 1, 0.32, 1)
+	almaCollapseOpenOpacity  = ui.Animation{Duration: 200 * time.Millisecond, Ease: almaCollapseEaseOut, NonMotion: true}
+	almaCollapseCloseOpacity = ui.Animation{Duration: 130 * time.Millisecond, Ease: almaCollapseEaseOut, NonMotion: true}
+)
+
+// renderAlmaCollapse ports Alma's msgCollapse (messages_activity.go):
+// soft spring height fold, 200ms open / 130ms close EaseOut opacity fade,
+// -3px vertical reveal nudge, first-render snap to initial state, and clean
+// unmount once settled closed.
+func renderAlmaCollapse(openReader ui.Reader[bool], disableAnim bool, body func()) {
+	if disableAnim {
+		ui.Show(openReader.Get, body)
+		return
+	}
+
+	initOpen := ui.Untrack(openReader.Get)
+	initVal := float32(0)
+	if initOpen {
+		initVal = 1
+	}
+
+	mounted := ui.NewSignal(initOpen)
+	measuredH := ui.NewSignal(float32(0))
+	prog := ui.NewAnimated(initVal, almaCollapseSpring)
+	opac := ui.NewAnimated(initVal, almaCollapseOpenOpacity)
+
+	ui.Watch(openReader.Get, func(open, _ bool) {
+		if open {
+			mounted.Set(true)
+			prog.Animate(1, almaCollapseSpring)
+			opac.Animate(1, almaCollapseOpenOpacity)
+		} else {
+			prog.Animate(0, almaCollapseSpring)
+			opac.Animate(0, almaCollapseCloseOpacity)
+		}
+	})
+
+	ui.Watch(prog.Settled, func(settled, _ bool) {
+		if settled && !ui.Untrack(openReader.Get) && prog.Peek() <= 0.006 {
+			mounted.Set(false)
+		}
+	})
+
+	ui.Show(mounted.Get, func() {
+		ui.Column().
+			Label("Alma Collapse Region").
+			Style(
+				s.Width(s.Fill),
+				s.Overflow(s.Clip),
+				ui.LiveOpacity(opac),
+				s.Dynamic(func() s.Attr {
+					v := prog.Get()
+					settled := prog.Settled()
+					if settled && v >= 0.995 && openReader.Get() {
+						// Fully settled open: auto height so dynamic children grow freely.
+						return s.Of()
+					}
+					h := measuredH.Get()
+					if h <= 0 {
+						if openReader.Get() && v >= 0.995 {
+							return s.Of()
+						}
+						return s.Height(0)
+					}
+					return s.Height(max(0, h*v))
+				}),
+			).
+			Children(func() {
+				inner := ui.Column().
+					Style(
+						s.Width(s.Fill),
+						s.NoShrink(true),
+						ui.LivePose(func() s.Transform {
+							v := prog.Get()
+							if v >= 0.999 {
+								return s.Transform{}
+							}
+							return s.Transform{Y: -3 * (1 - v)}
+						}),
+					)
+				inner.Children(body)
+				innerSize := inner.Size()
+				ui.Watch(innerSize.Get, func(sz, _ ui.Size) {
+					if sz.Height > 0 && sz.Height != measuredH.Peek() {
+						measuredH.Set(sz.Height)
+					}
+				})
+			})
+	})
 }
 
 func renderEmptyStreamingThinking(state *AgentReplyUIState, msgID string, runReader ui.Reader[*harness.Run], opts AgentReplyOptions) {
@@ -2080,7 +2180,7 @@ func renderReactiveActivitySegment(
 
 		// Foldable vertical rail under header (verbatim Alma messages_activity.go):
 		// Margin(0, 0, 0, 9.75) + BorderWidth(0, 0, 0, 1) + BorderColor(tk.border.Alpha(0.7)) + Padding(5, 0, 3.25, 13), Gap(5).
-		ui.Show(seg.open, func() {
+		renderAlmaCollapse(seg.open, opts.DisableAnim, func() {
 			ui.Column().Style(
 				s.Width(s.Fill),
 				s.Margin(0, 0, 0, 9.75),
@@ -2361,13 +2461,17 @@ func renderLiveToolPhaseBody(
 						if rowOpen.Get() || rowHovered.Get() {
 							alpha = 0.75
 						}
-						return s.Of(
+						attrs := []s.Attr{
 							s.Width(11.5),
 							s.Height(11.5),
 							s.NoShrink(true),
 							s.TextColor(tk.textSecondary.Alpha(alpha)),
 							s.Rotate(rot),
-						)
+						}
+						if !opts.DisableAnim {
+							attrs = append(attrs, ui.Animate(controlPressTransition))
+						}
+						return s.Of(attrs...)
 					}))
 				})
 
@@ -2379,8 +2483,8 @@ func renderLiveToolPhaseBody(
 					renderToolInlineExtrasReactive(state, infoMemo, artifactsReader, opts)
 				})
 
-				// Expandable Input / Output detail block.
-				ui.Show(rowOpen, func() {
+				// Expandable Input / Output detail block (Alma msgCollapse spring).
+				renderAlmaCollapse(rowOpen, opts.DisableAnim, func() {
 					detailSig := ui.NewMemo(func() string {
 						pt := partMemo.Get()
 						return fmt.Sprintf("%s:%t:%s:%t:%t", pt.State, pt.Input != nil, pt.ErrorText, pt.Output != nil, pt.IsError)
@@ -2399,27 +2503,36 @@ func renderLiveToolPhaseBody(
 	})
 }
 
+const almaToolPulsePeriod = 2 * time.Second
+
 func renderToolStatusIconReactive(statusReader ui.Reader[harness.ToolCallStatus], opts AgentReplyOptions) {
 	ui.DynamicOn(statusReader.Get, func(status harness.ToolCallStatus) {
 		switch status {
 		case harness.ToolRunning:
-			var pulseLoop *ui.Animated
-			if !opts.DisableAnim {
-				pulseLoop = ui.Loop(1600*time.Millisecond, ui.Bounce(ui.EaseInOut))
-			}
-			ui.Box().Style(s.Dynamic(func() s.Attr {
-				op := float32(0.85)
-				if pulseLoop != nil {
-					op = 0.35 + 0.65*pulseLoop.Get()
-				}
-				return s.Of(
+			// 5x5 #cba887 running dot pulsing smoothly (animate-pulse: 1 -> 0.4 -> 1 over 2s)
+			// via Draw + AnimationFrameRate(25) with zero style allocations.
+			dotCol := s.Hex("#cba887")
+			disableAnim := opts.DisableAnim
+			ui.Box().
+				Label("Running tool pulse").
+				Style(
 					s.Width(5),
 					s.Height(5),
-					s.Radius(999),
 					s.NoShrink(true),
-					s.Background(s.Hex("#cba887").Alpha(op)),
-				)
-			}))
+				).
+				Draw(func(pt *ui.Painter, r ui.Rect) {
+					op := float32(0.85)
+					if !disableAnim && !pt.ReduceMotion() {
+						pt.AnimationFrameRate(almaAnimClockFPS)
+						n := almaClockSince(pt.Now())
+						t := float64(n%int64(almaToolPulsePeriod)) / float64(almaToolPulsePeriod)
+						// Smooth cosine wave: 1.0 at t=0 -> 0.4 at t=0.5 -> 1.0 at t=1.0
+						op = float32(0.7 + 0.3*math.Cos(t*2*math.Pi))
+					}
+					cx, cy := r.X+r.W/2, r.Y+r.H/2
+					rad := min(r.W, r.H) / 2
+					almaFillCircle(pt, cx, cy, rad, dotCol.Alpha(op))
+				})
 		case harness.ToolPendingApproval:
 			ui.Icon(agentIcon("circle-alert")).Style(
 				s.Width(10),
@@ -3498,6 +3611,10 @@ func renderUIAskUserQuestionCard(state *AgentReplyUIState, cardKey, reqID string
 							s.BorderWidth(1),
 							s.BorderColor(tk.inputBorder),
 							s.TextColor(tk.textPrimary),
+							s.CaretColor(tk.textPrimary),
+							s.CaretWidth(1.5),
+							s.PlaceholderColor(tk.textMuted),
+							s.SelectionColor(tk.accent.Alpha(0.32)),
 							s.FontSize(12.5),
 						)
 				}
@@ -3669,7 +3786,11 @@ func renderCompactionDivider(state *AgentReplyUIState, msgID string, partIdx int
 						if openSig.Get() {
 							rot = 180
 						}
-						return s.Of(s.Width(11), s.Height(11), s.TextColor(tk.textMuted), s.Rotate(rot))
+						attrs := []s.Attr{s.Width(11), s.Height(11), s.TextColor(tk.textMuted), s.Rotate(rot)}
+						if !opts.DisableAnim {
+							attrs = append(attrs, ui.Animate(controlPressTransition))
+						}
+						return s.Of(attrs...)
 					}))
 				}
 			})
@@ -3678,7 +3799,7 @@ func renderCompactionDivider(state *AgentReplyUIState, msgID string, partIdx int
 		})
 
 		if hasDetails {
-			ui.Show(openSig, func() {
+			renderAlmaCollapse(openSig, opts.DisableAnim, func() {
 				ui.Column().Style(
 					s.Width(s.Fill),
 					s.Padding(10, 12),

@@ -49,6 +49,18 @@ type MenuDeps struct {
 	OnSetWindowSize        func(core *player.Core, scale float64) // 0.5, 1.0, 2.0, -1 for fit to screen
 	OnToggleFloatOnTop     func(core *player.Core)
 	OnOpenSettingsPage     func(pageID string)
+
+	// Optional Studio Pro Review menu callbacks.
+	OnToggleStudioMode        func(core *player.Core)
+	OnOpenStudioWorkbench     func()
+	OnSetReviewColorPreset    func(core *player.Core, preset string)
+	OnLoadReviewLUT           func(core *player.Core)
+	OnToggleReviewLUTBypass   func(core *player.Core)
+	OnSetReviewGuide          func(core *player.Core, aspect string)
+	OnToggleReviewScopes      func(core *player.Core)
+	OnToggleReviewAudioMeters func(core *player.Core)
+	OnOpenCompareFile         func(core *player.Core)
+	OnExportReviewNLE         func(core *player.Core, format string)
 }
 
 // MenuController builds and dynamically refreshes BeePlayer's native application,
@@ -266,6 +278,9 @@ func (mc *MenuController) BuildAppMenu() *mygo.Menu {
 	subtitlesMenu := mc.buildSubtitlesMenu(core, snap, hasCore)
 	subtitlesMenu.Submenu = mc.appendPluginSlotItems(subtitlesMenu.Submenu, "menu.app.subtitles", evalCtx)
 
+	reviewMenu := mc.buildReviewMenu(core, hasCore)
+	reviewMenu.Submenu = mc.appendPluginSlotItems(reviewMenu.Submenu, "menu.app.review", evalCtx)
+
 	pluginMenu := mc.buildPluginMenu(core)
 	pluginMenu.Submenu = mc.appendPluginSlotItems(pluginMenu.Submenu, pluginui.SlotMenuPlugin, evalCtx)
 	pluginMenu.Submenu = mc.appendPluginSlotItems(pluginMenu.Submenu, "menu.app.plugin", evalCtx)
@@ -283,6 +298,7 @@ func (mc *MenuController) BuildAppMenu() *mygo.Menu {
 		videoMenu,
 		audioMenu,
 		subtitlesMenu,
+		reviewMenu,
 		pluginMenu,
 	}
 	top = append(top, mc.customAppMenuGroups(evalCtx)...)
@@ -390,8 +406,13 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 				}
 			},
 		},
+	}
+	if hasCore && mc.isCoreInStudioMode(core) {
+		items = append(items, mygo.Separator(), mc.buildContextReviewSubmenu(core, hasCore))
+	}
+	items = append(items,
 		mygo.Separator(),
-		{
+		&mygo.MenuItem{
 			ID:    "ctx.inspector",
 			Label: i18n.T("menu.window.inspector"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -400,14 +421,14 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 				}
 			},
 		},
-		{
+		&mygo.MenuItem{
 			ID:    "ctx.settings",
 			Label: i18n.T("menu.app.settings"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				mc.openSettings("")
 			},
 		},
-	}
+	)
 	items = mc.appendPluginSlotItems(items, pluginui.SlotMainContextMenu, mc.menuEvalContext(snap, hasCore))
 	return mygo.NewMenu(items)
 }
