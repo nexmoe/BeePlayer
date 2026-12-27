@@ -270,9 +270,10 @@ type agentShellState struct {
 	editingThreadID  string
 	editingParentID  string
 	editingImageIDs  []string
-	composerFocusReq *ui.Signal[uint64]
-	overviewRawMode  *ui.Signal[bool]
-	composerError    *ui.Signal[string]
+	composerFocusReq        *ui.Signal[uint64]
+	overviewRawMode         *ui.Signal[bool]
+	composerError           *ui.Signal[string]
+	composerErrorMissingSub *ui.Signal[bool]
 
 	// Optional injectable hooks for deterministic headless testing.
 	pickImagesFn     func() ([]string, error)
@@ -335,9 +336,10 @@ func newAgentShellState(ctrl *Controller) *agentShellState {
 		shareDialogMsg:   ui.NewSignalFunc(harness.Message{}, nil),
 		replyMoreMsgID:   ui.NewSignal(""),
 		editingMsgID:     ui.NewSignal(""),
-		composerFocusReq: ui.NewSignal[uint64](0),
-		overviewRawMode:  ui.NewSignal(false),
-		composerError:    ui.NewSignal(""),
+		composerFocusReq:        ui.NewSignal[uint64](0),
+		overviewRawMode:         ui.NewSignal(false),
+		composerError:           ui.NewSignal(""),
+		composerErrorMissingSub: ui.NewSignal(false),
 		playbackOverride: ui.NewSignal(agentPlaybackTime{}),
 	}
 }
@@ -553,6 +555,7 @@ func (a *agentShellState) onMediaURLChanged(mediaURL string) {
 	key := agent.MediaKeyForURL(mediaURL)
 	if a.mediaKey.Peek() != key {
 		a.mediaKey.Set(key)
+		a.clearComposerError()
 	}
 	svc := a.service()
 	if svc == nil {
@@ -1441,7 +1444,7 @@ func (c *Controller) OpenAgentOverview() {
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)
 	c.lastGroup.Set(GroupAgent)
-	c.trailingGroup.Set(GroupAgent)
+	c.setTrailingGroup(GroupAgent)
 	c.agentShell.ensureActiveTabThread()
 }
 
@@ -1462,7 +1465,7 @@ func (c *Controller) OpenAgentSkill(skillName string) {
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)
 	c.lastGroup.Set(GroupAgent)
-	c.trailingGroup.Set(GroupAgent)
+	c.setTrailingGroup(GroupAgent)
 	c.agentShell.ensureActiveTabThread()
 }
 
@@ -1491,7 +1494,7 @@ func (c *Controller) OpenAgentFreeChat(threadID string) {
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)
 	c.lastGroup.Set(GroupAgent)
-	c.trailingGroup.Set(GroupAgent)
+	c.setTrailingGroup(GroupAgent)
 	c.agentShell.loadThreadIntoActive(svc, th.ID)
 }
 
@@ -1506,7 +1509,7 @@ func (c *Controller) NewAgentFreeChat() {
 		c.collapsedEdgeNear.Set(false)
 		c.collapsedTabHovered.Set(false)
 		c.lastGroup.Set(GroupAgent)
-		c.trailingGroup.Set(GroupAgent)
+		c.setTrailingGroup(GroupAgent)
 		return
 	}
 	mediaKey := c.agentShell.mediaKey.Peek()
@@ -1528,7 +1531,7 @@ func (c *Controller) NewAgentFreeChat() {
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)
 	c.lastGroup.Set(GroupAgent)
-	c.trailingGroup.Set(GroupAgent)
+	c.setTrailingGroup(GroupAgent)
 	c.agentShell.loadThreadIntoActive(svc, th.ID)
 }
 
@@ -1829,7 +1832,93 @@ func (a *agentShellState) cancelEditMessage() {
 	a.draft.Set("")
 }
 
+type agentSubtitleAvailability uint8
+
+const (
+	agentSubAvailable agentSubtitleAvailability = iota
+	agentSubNone
+	agentSubBitmapOnly
+)
+
+func (a *agentShellState) subtitleAvailability() agentSubtitleAvailability {
+	if a == nil || a.ctrl == nil || a.ctrl.core == nil {
+		return agentSubAvailable
+	}
+	sn := a.ctrl.snap.Peek()
+	for _, tr := range sn.SubTracks {
+		if tr.ID > 0 && subtitle.IsTextSubtitleCodec(tr.Codec) {
+			return agentSubAvailable
+		}
+	}
+	if len(sn.SubTracks) > 0 {
+		return agentSubBitmapOnly
+	}
+	return agentSubNone
+}
+
+func (a *agentShellState) setComposerError(msg string, missingSub bool) {
+	a.composerErrorMissingSub.Set(missingSub && msg != "")
+	a.composerError.Set(msg)
+}
+
+func (a *agentShellState) clearComposerError() {
+	if a.composerErrorMissingSub.Peek() {
+		a.composerErrorMissingSub.Set(false)
+	}
+	if a.composerError.Peek() != "" {
+		a.composerError.Set("")
+	}
+}
+
+func tabKeyRequiresTranscript(tabKey string) bool {
+	if tabKey == agentOverviewTabKey {
+		return true
+	}
+	if strings.HasPrefix(tabKey, "agent:skill:") {
+		return agent.SkillRequiresTranscript(strings.TrimPrefix(tabKey, "agent:skill:"))
+	}
+	return false
+}
+
+// checkTranscriptReadyForPrompt verifies that text subtitles are available
+// whenever the user triggers a transcript-dependent skill (summary/overview,
+// mind map, FAQ, translate, etc.) or @transcript reference.
+func (a *agentShellState) checkTranscriptReadyForPrompt(text, tabKey string) bool {
+	needsTranscript := agent.PromptRequiresTranscript(text)
+	if !needsTranscript && strings.TrimSpace(text) == "" && tabKeyRequiresTranscript(tabKey) {
+		needsTranscript = true
+	}
+	if !needsTranscript {
+		return true
+	}
+	switch a.subtitleAvailability() {
+	case agentSubNone:
+		a.setComposerError(
+			agentT(
+				"sidebar.agent.noSubtitlesError",
+				"This video has no subtitles. Load an external subtitle file first to run summary, translation, or other transcript actions.",
+			),
+			true,
+		)
+		return false
+	case agentSubBitmapOnly:
+		a.setComposerError(
+			agentT(
+				"sidebar.agent.bitmapSubtitlesOnlyError",
+				"This video only has image-based subtitles, which cannot be read as text. Load a text subtitle file first to run summary, translation, or other transcript actions.",
+			),
+			true,
+		)
+		return false
+	default:
+		return true
+	}
+}
+
 func (a *agentShellState) submitEditedMessage(text string, newImageIDs []string) {
+	if !a.checkTranscriptReadyForPrompt(text, "") {
+		return
+	}
 	parentID := a.editingParentID
 	origImages := slices.Clone(a.editingImageIDs)
 	a.editingThreadID = ""
@@ -1844,7 +1933,7 @@ func (a *agentShellState) submitEditedMessage(text string, newImageIDs []string)
 	svc, err := a.ensureService()
 	if err != nil || svc == nil {
 		if err != nil {
-			a.composerError.Set(err.Error())
+			a.setComposerError(err.Error(), false)
 		}
 		return
 	}
@@ -1883,13 +1972,13 @@ func (a *agentShellState) submitEditedMessage(text string, newImageIDs []string)
 		ThinkingLevel: a.selectedThinking.Peek(),
 		Locale:        i18n.Locale(),
 	}
-	a.composerError.Set("")
+	a.clearComposerError()
 	a.requestScrollToBottom(true)
 	if _, err := svc.Send(ctx, req); err != nil {
 		if resetRoot && prevLeafID != "" {
 			_ = svc.Store.SetLeafID(ctx, tid, prevLeafID)
 		}
-		a.composerError.Set(err.Error())
+		a.setComposerError(err.Error(), false)
 	}
 }
 
@@ -1898,10 +1987,13 @@ func (a *agentShellState) sendPrompt(text string) {
 }
 
 func (a *agentShellState) sendPromptWithParent(text, parentID string, imageIDs []string) {
+	if !a.checkTranscriptReadyForPrompt(text, "") {
+		return
+	}
 	svc, err := a.ensureService()
 	if err != nil || svc == nil {
 		if err != nil {
-			a.composerError.Set(err.Error())
+			a.setComposerError(err.Error(), false)
 		}
 		return
 	}
@@ -1927,10 +2019,10 @@ func (a *agentShellState) sendPromptWithParent(text, parentID string, imageIDs [
 		ThinkingLevel: a.selectedThinking.Peek(),
 		Locale:        i18n.Locale(),
 	}
-	a.composerError.Set("")
+	a.clearComposerError()
 	a.requestScrollToBottom(true)
 	if _, err := svc.Send(context.Background(), req); err != nil {
-		a.composerError.Set(err.Error())
+		a.setComposerError(err.Error(), false)
 	}
 }
 
@@ -1948,16 +2040,39 @@ func (a *agentShellState) rerunMessage(assistantID string) {
 	if svc == nil || tid == "" || assistantID == "" {
 		return
 	}
+	var parentText string
+	a.mu.RLock()
+	if th := a.threads[tid]; th != nil {
+		var parentID string
+		for _, m := range th.Messages {
+			if m.ID == assistantID {
+				parentID = m.ParentID
+				break
+			}
+		}
+		if parentID != "" {
+			for _, m := range th.Messages {
+				if m.ID == parentID {
+					parentText = m.Text
+					break
+				}
+			}
+		}
+	}
+	a.mu.RUnlock()
+	if !a.checkTranscriptReadyForPrompt(parentText, a.activeTabKey.Peek()) {
+		return
+	}
 	req := harness.SendRequest{
 		ThreadID:      tid,
 		ModelRef:      a.selectedModelRef.Peek(),
 		ThinkingLevel: a.selectedThinking.Peek(),
 		Locale:        i18n.Locale(),
 	}
-	a.composerError.Set("")
+	a.clearComposerError()
 	a.requestScrollToBottom(true)
 	if _, err := svc.Rerun(context.Background(), req, assistantID); err != nil {
-		a.composerError.Set(err.Error())
+		a.setComposerError(err.Error(), false)
 	}
 }
 
@@ -2036,6 +2151,16 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 	scrollState := a.scrollState
 	stickToBottom := a.stickToBottom
 	dockHeight := ui.NewSignal(float32(44))
+	svHeight := ui.NewSignal(float32(0))
+	emptyMinH := ui.NewMemo(func() float32 {
+		h := svHeight.Get()
+		clearance := max(float32(72), dockHeight.Get()+28)
+		avail := h - 20 - clearance
+		if avail < 0 {
+			return 0
+		}
+		return avail
+	})
 	smoothUntilSettled := false
 
 	scrollToBottomNow := func(smooth bool) {
@@ -2061,6 +2186,22 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 	ui.Watch(a.activeThreadID.Get, func(tid, prev string) {
 		if tid != "" && tid != prev {
 			scrollToBottomNow(false)
+		}
+	})
+
+	// Automatically dismiss a missing-subtitle notice as soon as a text subtitle loads.
+	hasTextSubMemo := ui.NewMemo(func() bool {
+		sn := c.snap.Get()
+		for _, tr := range sn.SubTracks {
+			if tr.ID > 0 && subtitle.IsTextSubtitleCodec(tr.Codec) {
+				return true
+			}
+		}
+		return false
+	})
+	ui.Watch(hasTextSubMemo.Get, func(hasSub, _ bool) {
+		if hasSub && a.composerErrorMissingSub.Peek() {
+			a.clearComposerError()
 		}
 	})
 
@@ -2195,6 +2336,11 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 					s.Height(s.Fill),
 					s.Dynamic(func() s.Attr {
 						clearance := max(float32(72), dockHeight.Get()+28)
+						if panelWidth != nil {
+							if pw := panelWidth.Get(); pw > 0 && pw < sidebarCompactBreakpoint {
+								return s.Padding(16, 14, clearance, 14)
+							}
+						}
 						return s.Padding(20, 22, clearance, 22)
 					}),
 				).
@@ -2223,15 +2369,15 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 					case strings.HasPrefix(modeKey, "error:"):
 						c.renderAgentErrorBanner(strings.TrimPrefix(modeKey, "error:"))
 					case modeKey == "scanning":
-						c.renderAgentScanningCLIsState()
+						c.renderAgentScanningCLIsState(emptyMinH)
 					case modeKey == "zero-config":
-						c.renderAgentZeroConfigState()
+						c.renderAgentZeroConfigState(emptyMinH)
 					case modeKey == "empty:overview":
-						c.renderAgentOverviewEmptyState()
+						c.renderAgentOverviewEmptyState(emptyMinH)
 					case strings.HasPrefix(modeKey, "empty:skill:"):
-						c.renderAgentSkillEmptyState(strings.TrimPrefix(modeKey, "empty:skill:"))
+						c.renderAgentSkillEmptyState(strings.TrimPrefix(modeKey, "empty:skill:"), emptyMinH)
 					case modeKey == "empty:chat":
-						c.renderAgentChatEmptyState()
+						c.renderAgentChatEmptyState(emptyMinH)
 					case strings.HasPrefix(modeKey, "overview-structured:"):
 						tid := a.activeThreadID.Peek()
 						a.mu.RLock()
@@ -2253,6 +2399,13 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 						c.renderAgentMessageBranch(tid, panelWidth)
 					}
 				})
+			})
+
+			svSize := sv.Size()
+			ui.Watch(svSize.Get, func(sz, _ ui.Size) {
+				if sz.Height > 0 && sz.Height != svHeight.Peek() {
+					svHeight.Set(sz.Height)
+				}
 			})
 
 			// Floating Jump-to-bottom circular button (Alma cvScrollButtonInner):
@@ -2352,20 +2505,27 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 				})
 			}
 
-			// Floating composer dock anchored at inset-x-3 bottom-3 (12px).
+			// Floating composer dock anchored at inset-x-3 bottom-3 (12px; 8px on narrow panels).
 			dockEl := ui.Column().
 				Label("Agent Composer Dock").
 				Style(
 					s.Position(s.Absolute),
-					s.Left(12),
-					s.Right(12),
-					s.Bottom(12),
 					s.Gap(8),
+					s.Dynamic(func() s.Attr {
+						inset := float32(12)
+						if panelWidth != nil {
+							if pw := panelWidth.Get(); pw > 0 && pw < sidebarCompactBreakpoint {
+								inset = 8
+							}
+						}
+						return s.Of(s.Left(inset), s.Right(inset), s.Bottom(inset))
+					}),
 				)
 			dockEl.Children(func() {
 				// Inline error notice card above the floating composer if any.
 				ui.Show(func() bool { return a.composerError.Get() != "" }, func() {
 					ui.Row().
+						Label("Agent Composer Error Banner").
 						Style(
 							s.Width(s.Fill),
 							s.NoShrink(true),
@@ -2383,19 +2543,49 @@ func (c *Controller) renderAgentPane(panelWidth ui.Reader[float32]) {
 								s.FontSize(12),
 								s.TextColor(tk.danger),
 							)
+							ui.Show(func() bool {
+								return a.composerErrorMissingSub.Get() && c.actions.LoadExternalSubDialog != nil
+							}, func() {
+								loadLabel := agentT("sidebar.agent.loadSubtitle", "Load Subtitle…")
+								ui.ButtonBase().
+									Label(loadLabel).
+									Style(
+										s.Height(24),
+										s.Padding(0, 9),
+										s.Radius(6),
+										s.NoShrink(true),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Background(s.RGBA(255, 255, 255, 0.10)),
+										s.BorderWidth(1),
+										s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
+										s.TextColor(tk.textPrimary),
+										s.Cursor(s.CursorPointer),
+										s.Hover(s.Background(s.RGBA(255, 255, 255, 0.16))),
+									).
+									OnClick(func() {
+										if c.actions.LoadExternalSubDialog != nil {
+											c.actions.LoadExternalSubDialog(c.core)
+										}
+									}).
+									Children(func() {
+										ui.Text(loadLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+									})
+							})
 							ui.ButtonBase().
 								Label(agentT("sidebar.agent.dismissError", "Dismiss")).
 								Style(
 									s.Width(20),
 									s.Height(20),
 									s.Radius(4),
+									s.NoShrink(true),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.TextColor(tk.textSecondary),
 									s.Cursor(s.CursorPointer),
 									s.Hover(s.Background(tk.hoverBg)),
 								).
-								OnClick(func() { a.composerError.Set("") }).
+								OnClick(func() { a.clearComposerError() }).
 								Children(func() {
 									ui.Icon(sbIcon("x")).Style(s.Width(12), s.Height(12))
 								})
@@ -2443,16 +2633,24 @@ func (c *Controller) renderAgentErrorBanner(msg string) {
 		})
 }
 
-func (c *Controller) renderAgentScanningCLIsState() {
+func (c *Controller) renderAgentScanningCLIsState(minH ui.Reader[float32]) {
 	tk := cinemaSidebarTokens
 	ui.Column().
 		Label("Agent Auto Discovering CLIs").
 		Style(
 			s.Width(s.Fill),
-			s.Padding(48, 20),
+			s.Padding(32, 20),
 			s.Gap(12),
 			s.Align(s.Center),
 			s.Justify(s.Center),
+			s.Dynamic(func() s.Attr {
+				if minH != nil {
+					if mh := minH.Get(); mh > 0 {
+						return s.MinHeight(mh)
+					}
+				}
+				return s.Of()
+			}),
 		).
 		Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
@@ -2466,108 +2664,46 @@ func (c *Controller) renderAgentScanningCLIsState() {
 		})
 }
 
-func (c *Controller) renderAgentZeroConfigState() {
-	tk := cinemaSidebarTokens
+func (c *Controller) renderAgentZeroConfigState(minH ui.Reader[float32]) {
 	a := c.agentShell
-	ui.Column().
-		Label("Agent Zero Config Empty State").
-		Style(
-			s.Width(s.Fill),
-			s.Padding(36, 20),
-			s.Gap(12),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-		).
-		Children(func() {
-			ui.Box().
-				Style(
-					s.Width(48),
-					s.Height(48),
-					s.Radius(24),
-					s.Background(tk.accent.Alpha(0.14)),
-					s.BorderWidth(1),
-					s.BorderColor(tk.accent.Alpha(0.32)),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).
-				Children(func() {
-					ui.Icon(sbIcon("sparkles")).Style(s.Width(22), s.Height(22), s.TextColor(tk.accent))
-				})
+	settingsLabel := agentT("sidebar.agent.openAISettings", "Manage AI Settings…")
+	scanLabel := agentT("sidebar.agent.scanCLIs", "Scan Local CLIs")
 
-			ui.Text(agentT("sidebar.agent.zeroConfigTitle", "Configure AI Provider or Local CLI")).Style(
-				s.FontSize(15),
-				s.FontWeight(s.Semibold),
-				s.TextColor(tk.textPrimary),
-				s.TextAlign(s.Center),
-			)
-			ui.Text(agentT("sidebar.agent.zeroConfigDesc", "Connect a local Coding CLI (Codex, Claude Code, Gemini) or add an API provider to ask questions, generate overviews, and explore this video.")).Style(
-				s.FontSize(13),
-				s.LineHeight(1.55),
-				s.TextColor(tk.textSecondary),
-				s.TextAlign(s.Center),
-				s.MaxWidth(320),
-			)
-
-			ui.Row().Style(s.Gap(8), s.Margin(8, 0, 0, 0), s.Align(s.Center)).Children(func() {
-				ui.ButtonBase().
-					Label(agentT("sidebar.agent.openAISettings", "Manage AI Settings…")).
-					Style(
-						s.Height(34),
-						s.Padding(0, 14),
-						s.Radius(8),
-						s.Background(tk.accent),
-						s.TextColor(tk.accentText),
-						s.Gap(6),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(tk.accent.Alpha(0.90))),
-					).
-					OnClick(func() {
-						if c.actions.OpenSettingsWindow != nil {
-							c.actions.OpenSettingsWindow("ai")
-						}
-					}).
-					Children(func() {
-						ui.Icon(sbIcon("settings")).Style(s.Width(14), s.Height(14))
-						ui.Text(agentT("sidebar.agent.openAISettings", "Manage AI Settings…")).Style(s.FontSize(13), s.FontWeight(s.Medium))
-					})
-
-				ui.ButtonBase().
-					Label(agentT("sidebar.agent.scanCLIs", "Scan Local CLIs")).
-					Disabled(func() bool { return a.scanningCLIs.Get() }).
-					Style(
-						s.Height(34),
-						s.Padding(0, 12),
-						s.Radius(8),
-						s.Background(s.Transparent),
-						s.BorderWidth(1),
-						s.BorderColor(tk.border),
-						s.TextColor(tk.textPrimary),
-						s.Gap(6),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(tk.hoverBg)),
-					).
-					OnClick(func() {
-						a.scanLocalCLIs()
-					}).
-					Children(func() {
-						ui.Icon(sbIcon("terminal")).Style(s.Width(14), s.Height(14))
-						ui.Text(func() string {
-							if a.scanningCLIs.Get() {
-								return agentT("sidebar.agent.scanningCLIs", "Scanning…")
-							}
-							return agentT("sidebar.agent.scanCLIs", "Scan Local CLIs")
-						}).Style(s.FontSize(13), s.FontWeight(s.Medium))
-					})
-			})
-		})
+	renderSidebarEmptyState(sidebarEmptyStateConfig{
+		Label:        "Agent Zero Config Empty State",
+		Illustration: emptyIllusAgentSetup(),
+		Title:        agentT("sidebar.agent.zeroConfigTitle", "Configure AI Provider or Local CLI"),
+		Description:  agentT("sidebar.agent.zeroConfigDesc", "Connect a local Coding CLI (Codex, Claude Code, Gemini) or add an API provider to ask questions, generate overviews, and explore this video."),
+		Actions: []sidebarEmptyAction{
+			{
+				Label:   settingsLabel,
+				Primary: true,
+				OnClick: func() {
+					if c.actions.OpenSettingsWindow != nil {
+						c.actions.OpenSettingsWindow("ai")
+					}
+				},
+			},
+			{
+				Label:    scanLabel,
+				Primary:  false,
+				Disabled: func() bool { return a.scanningCLIs.Get() },
+				TextFn: func() string {
+					if a.scanningCLIs.Get() {
+						return agentT("sidebar.agent.scanningCLIs", "Scanning…")
+					}
+					return scanLabel
+				},
+				OnClick: func() {
+					a.scanLocalCLIs()
+				},
+			},
+		},
+		MinHeight: minH,
+	})
 }
 
-func (c *Controller) renderAgentSkillEmptyState(skillName string) {
-	tk := cinemaSidebarTokens
+func (c *Controller) renderAgentSkillEmptyState(skillName string, minH ui.Reader[float32]) {
 	a := c.agentShell
 	label := skillDisplayLabel(skillName)
 	desc := ""
@@ -2582,91 +2718,32 @@ func (c *Controller) renderAgentSkillEmptyState(skillName string) {
 
 	runLabel := agentTf("sidebar.agent.runSkill", "Run {skill}", map[string]any{"skill": label})
 
-	ui.Column().
-		Label("Agent Skill Empty State").
-		Style(
-			s.Width(s.Fill),
-			s.Padding(36, 20),
-			s.Gap(10),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-		).
-		Children(func() {
-			ui.Box().
-				Style(
-					s.Width(44),
-					s.Height(44),
-					s.Radius(22),
-					s.Background(tk.hoverBg),
-					s.BorderWidth(1),
-					s.BorderColor(tk.hairline),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).
-				Children(func() {
-					ui.Icon(sbIcon(skillIconName(skillName))).Style(s.Width(20), s.Height(20), s.TextColor(tk.accent))
-				})
-			ui.Text(label).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(tk.textPrimary))
-			if desc != "" {
-				ui.Text(desc).Style(
-					s.FontSize(13),
-					s.LineHeight(1.55),
-					s.TextColor(tk.textSecondary),
-					s.TextAlign(s.Center),
-					s.MaxWidth(320),
-				)
-			}
-			ui.ButtonBase().
-				Label(runLabel).
-				Style(
-					s.Margin(8, 0, 0, 0),
-					s.Height(36),
-					s.Padding(0, 18),
-					s.Radius(10),
-					s.Background(tk.accent),
-					s.TextColor(tk.accentText),
-					s.Gap(6),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(tk.accent.Alpha(0.90))),
-				).
-				OnClick(func() {
+	renderSidebarEmptyState(sidebarEmptyStateConfig{
+		Label:        "Agent Skill Empty State",
+		Illustration: emptyIllusSkill(skillName),
+		Title:        label,
+		Description:  desc,
+		Actions: []sidebarEmptyAction{
+			{
+				Label:   runLabel,
+				Primary: true,
+				OnClick: func() {
 					a.sendPrompt("$" + skillName)
-				}).
-				Children(func() {
-					ui.Icon(sbIcon("sparkles")).Style(s.Width(15), s.Height(15))
-					ui.Text(runLabel).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
-				})
-		})
+				},
+			},
+		},
+		MinHeight: minH,
+	})
 }
 
-func (c *Controller) renderAgentChatEmptyState() {
-	tk := cinemaSidebarTokens
-	ui.Column().
-		Label("Agent Chat Empty State").
-		Style(
-			s.Width(s.Fill),
-			s.Padding(40, 20),
-			s.Gap(8),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-		).
-		Children(func() {
-			ui.Icon(sbIcon("chat")).Style(s.Width(26), s.Height(26), s.TextColor(tk.textMuted))
-			ui.Text(agentT("sidebar.agent.chatEmptyTitle", "Ask anything about this video")).Style(
-				s.FontSize(14.5),
-				s.FontWeight(s.Semibold),
-				s.TextColor(tk.textPrimary),
-			)
-			ui.Text(agentT("sidebar.agent.chatEmptyDesc", "Type a question below or use @ to invoke a skill or reference transcript and chapters.")).Style(
-				s.FontSize(12.5),
-				s.LineHeight(1.55),
-				s.TextColor(tk.textSecondary),
-				s.TextAlign(s.Center),
-				s.MaxWidth(300),
-			)
-		})
+func (c *Controller) renderAgentChatEmptyState(minH ui.Reader[float32]) {
+	renderSidebarEmptyState(sidebarEmptyStateConfig{
+		Label:        "Agent Chat Empty State",
+		Illustration: emptyIllusChat(),
+		Title:        agentT("sidebar.agent.chatEmptyTitle", "Ask anything about this video"),
+		Description:  agentT("sidebar.agent.chatEmptyDesc", "Type a question below or use @ to invoke a skill or reference transcript and chapters."),
+		MinHeight:    minH,
+	})
 }
 
 func (c *Controller) renderAgentMessageBranch(

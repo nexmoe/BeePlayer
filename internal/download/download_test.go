@@ -408,3 +408,31 @@ func TestResolverRejectsModifiedCopyWithTheSameSize(t *testing.T) {
 		t.Fatalf("resolve after modification %+v %v", got, err)
 	}
 }
+
+func TestDownloadFormatSuffixSidecarNaming(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	p := &downloadFixture{
+		files: map[string]downloadObject{
+			"Clip via VidBee.f100027.mp4": {[]byte("video"), `"v"`},
+			"Clip via VidBee.ai-zh.srt":   {[]byte("subtitle"), `"s"`},
+		},
+	}
+	db, registry := downloadDB(t, filepath.Join(dir, "db"), p)
+	m, err := NewManager(ctx, db, registry, Options{Root: filepath.Join(dir, "offline")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	tasks, err := m.Enqueue(ctx, p.ID(), "Clip via VidBee.f100027.mp4", EnqueueOptions{})
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("enqueue %+v %v", tasks, err)
+	}
+	for _, task := range tasks {
+		waitTask(t, db, task.ID, StateCompleted)
+	}
+	wantSub := "Clip via VidBee.f100027.ai-zh.srt"
+	if got := filepath.Base(tasks[1].LocalPath); got != wantSub {
+		t.Fatalf("offline subtitle name = %q, want %q", got, wantSub)
+	}
+}

@@ -33,7 +33,7 @@ func readReplacement(root string, old Manifest) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	if old.Identifier != v.Identifier {
+	if old.Identifier != "" && old.Identifier != v.Identifier {
 		return Manifest{}, errors.New("identifier cannot change on reload")
 	}
 	for _, entry := range []string{v.Entry, v.GlobalEntry} {
@@ -77,6 +77,12 @@ func (p *ManagedPlugin) closeGeneration() error {
 func (m *Manager) HotReload(id string, mode ReloadMode) (err error) {
 	m.activationMu.Lock()
 	defer m.activationMu.Unlock()
+	return m.hotReload(id, mode, nil)
+}
+
+// hotReload runs with activationMu held. A non-nil target changes the bundle
+// root only when the entire generation is ready to be published.
+func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin) (err error) {
 	m.mu.Lock()
 	old := m.plugins[id]
 	if m.closed || old == nil || old.stopping || (!old.Enabled && old.State != StateFaulted) || len(old.starting) > 0 {
@@ -110,14 +116,21 @@ func (m *Manager) HotReload(id string, mode ReloadMode) (err error) {
 		m.report(id, "lifecycle", err)
 	}()
 	v := old.Manifest
+	if target == nil {
+		target = old
+	}
 	switch mode {
 	case ReloadSoft:
 	case ReloadManifest:
-		v, err = readReplacement(old.Root, v)
+		v, err = readReplacement(target.Root, v)
 		if err != nil {
 			return fmt.Errorf("%s: %w", ERR_MANIFEST_INVALID, err)
 		}
-		delta := DiffPermissions(old.Manifest.Permissions, v.Permissions)
+		baseline := old.Manifest.Permissions
+		if target == old.original {
+			baseline = target.Manifest.Permissions
+		}
+		delta := DiffPermissions(baseline, v.Permissions)
 		approved := len(delta.AddedL4) == 0
 		if review != nil && len(delta.AddedL4)+len(delta.AddedL2) > 0 {
 			approved = review(id, delta)
@@ -142,7 +155,8 @@ func (m *Manager) HotReload(id string, mode ReloadMode) (err error) {
 			}
 		}
 	}
-	next = m.managed(v, old.Root, old.IsExternal)
+	next = m.managed(v, target.Root, target.IsExternal)
+	next.Development, next.original = target.Development, target.original
 	next.hosts = hosts
 	next.Enabled = true
 	next.generation = generation + 1
@@ -208,5 +222,10 @@ func (m *Manager) HotReload(id string, mode ReloadMode) (err error) {
 	}
 	committed = true
 	m.mu.Unlock()
-	return old.closeGeneration()
+	if err := old.closeGeneration(); err != nil {
+		m.report(id, "lifecycle", err)
+		return err
+	}
+	m.Record(DiagRecord{PluginID: id, PluginVersion: v.Version, Instance: "host", Source: "lifecycle", Msg: "Plugin reloaded", Fields: map[string]any{"mode": []string{"soft", "manifest"}[mode]}})
+	return nil
 }

@@ -1,6 +1,7 @@
 package windows
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -44,6 +45,7 @@ var devtoolCanonicalSources = []string{
 	"ui.patch",
 	"permission",
 	"network",
+	"vfs",
 	"lifecycle",
 }
 
@@ -930,11 +932,16 @@ func (w *PluginDevToolWindow) View() {
 					return
 				}
 				prev := w.records.Peek()
-				next := make([]plugin.DiagRecord, len(prev)+1)
-				copy(next, prev)
-				next[len(prev)] = r
+				// A refresh can already include a queued subscriber notification.
+				at, found := slices.BinarySearchFunc(prev, r.Seq, func(row plugin.DiagRecord, seq uint64) int {
+					return cmp.Compare(row.Seq, seq)
+				})
+				if found {
+					return
+				}
+				next := slices.Insert(slices.Clone(prev), at, r)
 				if len(next) > 2000 {
-					next = append([]plugin.DiagRecord(nil), next[len(next)-2000:]...)
+					next = next[len(next)-2000:]
 				}
 				w.records.Set(next)
 			})

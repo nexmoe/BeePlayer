@@ -243,9 +243,12 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 	if pluginSubpageSig == nil {
 		pluginSubpageSig = ui.NewSignal("")
 	}
-	localPluginRev := ui.NewSignal[uint64](0)
+	initPluginRev := uint64(0)
 	if props.PluginRegistry != nil {
-		localPluginRev.Set(props.PluginRegistry.Revision())
+		initPluginRev = props.PluginRegistry.Revision()
+	}
+	localPluginRev := ui.NewSignal(initPluginRev)
+	if props.PluginRegistry != nil {
 		ctx := ui.Current()
 		unsub := props.PluginRegistry.Subscribe(func() {
 			rev := props.PluginRegistry.Revision()
@@ -341,6 +344,16 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 		)).Children(child)
 	}
 
+	resolvedPanelW := func() float32 {
+		w := quickSettingsPopoverWidth
+		if props.MaxWidth != nil {
+			if mw := props.MaxWidth(); mw > 0 && mw < w {
+				w = mw
+			}
+		}
+		return w
+	}
+
 	navRow := func(iconName, title string, detailFn func() string, onClick func()) {
 		ui.ButtonBase().
 			Label(title).
@@ -374,15 +387,23 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 					s.FontWeight(s.Medium),
 					s.TextColor(s.RGBA(255, 255, 255, 0.94)),
 					s.SingleLine(true),
+					s.Ellipsis("…"),
 				))
 				if detailFn != nil {
-					ui.Text(detailFn).Style(s.Of(
-						s.MaxWidth(84),
-						s.FontSize(11.5),
-						s.TextColor(s.RGBA(255, 255, 255, 0.56)),
-						s.SingleLine(true),
-						s.TextAlign(s.End),
-					))
+					ui.Text(detailFn).Style(s.Dynamic(func() s.Attr {
+						detailMaxW := float32(84)
+						if pw := resolvedPanelW(); pw < 260 {
+							detailMaxW = max(float32(48), pw*0.28)
+						}
+						return s.Of(
+							s.MaxWidth(detailMaxW),
+							s.FontSize(11.5),
+							s.TextColor(s.RGBA(255, 255, 255, 0.56)),
+							s.SingleLine(true),
+							s.Ellipsis("…"),
+							s.TextAlign(s.End),
+						)
+					}))
 				}
 				ui.Icon(theme.Icon("chevron-right")).Style(s.Of(
 					s.Width(12),
@@ -716,16 +737,13 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 	panel.
 		Label("Quick Settings Popover").
 		Style(s.Dynamic(func() s.Attr {
-			w := quickSettingsPopoverWidth
-			if props.MaxWidth != nil {
-				if mw := props.MaxWidth(); mw > 0 && mw < w {
-					w = mw
-				}
-			}
+			w := resolvedPanelW()
 			return s.Of(
 				s.Width(w),
+				s.MaxWidth(w),
 				s.Padding(8, 6),
 				s.Align(s.Stretch),
+				s.Overflow(s.Clip),
 			)
 		})).
 		Children(func() {

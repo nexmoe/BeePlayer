@@ -44,11 +44,17 @@ func (w *SettingsWindow) downloadFolderRow() *Item {
 			func() string { return cfg.String(config.KeyDownloadDir) },
 			func(v string) { _ = cfg.Set(config.KeyDownloadDir, strings.TrimSpace(v)) },
 		)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+		rowStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(6)}
+		inpMinW := float32(0)
+		if rc.isCompact() {
+			rowStyle = append(rowStyle, s.Wrap(true))
+			inpMinW = 160
+		}
+		ui.Row().Style(rowStyle...).Children(func() {
 			inp := ui.TextInput(sig).
 				Placeholder(defaultDir).
 				Label(i18n.Tf("settings.storage.folderPath", map[string]any{"folder": title})).
-				Style(s.Grow(1), s.MinWidth(0), kubaiInputStyle(rc.sc))
+				Style(s.Grow(1), s.MinWidth(inpMinW), kubaiInputStyle(rc.sc))
 
 			chooseBtn := ui.Button(i18n.T("common.choose")).
 				Label(i18n.Tf("settings.storage.chooseFolder", map[string]any{"folder": title})).
@@ -110,113 +116,103 @@ func (w *SettingsWindow) downloadFolderRow() *Item {
 	return it
 }
 
-func (w *SettingsWindow) buildPageDownloads() *Page {
+func (w *SettingsWindow) buildDownloadsSections() []*Section {
 	cfg := w.deps.Config
 	ds := w.downloadsState
 
-	return &Page{
-		ID:              PageDownloads,
-		Title:           i18n.T("settings.downloads.title"),
-		Icon:            "download",
-		ShowSubSections: false,
-		Sections: []*Section{
-			{
-				ID:    sectionID(PageDownloads, "Location & Queue"),
-				Title: i18n.T("settings.downloads.sec.locationQueue"),
-				Items: []*Item{
-					w.downloadFolderRow(),
-					IntRow(cfg, config.KeyDownloadConcurrency,
-						i18n.T("settings.storage.downloadConcurrency"),
-						i18n.T("settings.storage.downloadConcurrencyDesc"),
-						1, 6, "",
-						"download", "concurrent", "offline", "queue",
-					).WithIcon("layers"),
-					IntRow(cfg, config.KeyDownloadSpeedLimitKB,
-						i18n.T("settings.storage.downloadSpeedLimit"),
-						i18n.T("settings.storage.downloadSpeedLimitDesc"),
-						0, 1048576, "KB/s",
-						"download", "speed", "limit", "bandwidth", "throttle", "offline",
-					).WithIcon("gauge"),
-				},
+	return []*Section{
+		{
+			ID:    sectionID(PageLibrary, "Offline Downloads"),
+			Title: i18n.T("settings.storage.sec.offlineDownloads"),
+			Items: []*Item{
+				w.downloadFolderRow(),
+				IntRow(cfg, config.KeyDownloadConcurrency,
+					i18n.T("settings.storage.downloadConcurrency"),
+					i18n.T("settings.storage.downloadConcurrencyDesc"),
+					1, 6, "",
+					"download", "concurrent", "offline", "queue",
+				).WithIcon("layers"),
+				IntRow(cfg, config.KeyDownloadSpeedLimitKB,
+					i18n.T("settings.storage.downloadSpeedLimit"),
+					i18n.T("settings.storage.downloadSpeedLimitDesc"),
+					0, 1048576, "KB/s",
+					"download", "speed", "limit", "bandwidth", "throttle", "offline",
+				).WithIcon("gauge"),
+
+				CardBreak(),
+
+				SwitchRow(cfg, config.KeyDownloadPauseDuringPlayback,
+					i18n.T("settings.storage.downloadPausePlayback"),
+					i18n.T("settings.storage.downloadPausePlaybackDesc"),
+					"download", "pause", "playback", "offline",
+				).WithIcon("playpause-loop"),
+				SwitchRow(cfg, config.KeyDownloadDeleteOnWatched,
+					i18n.T("settings.storage.downloadDeleteWatched"),
+					i18n.T("settings.storage.downloadDeleteWatchedDesc"),
+					"download", "delete", "watched", "cleanup", "offline",
+				).WithIcon("trash"),
 			},
-			{
-				ID:    sectionID(PageDownloads, "Playback Integration"),
-				Title: i18n.T("settings.downloads.sec.playback"),
-				Items: []*Item{
-					SwitchRow(cfg, config.KeyDownloadPauseDuringPlayback,
-						i18n.T("settings.storage.downloadPausePlayback"),
-						i18n.T("settings.storage.downloadPausePlaybackDesc"),
-						"download", "pause", "playback", "offline",
-					).WithIcon("playpause-loop"),
-					SwitchRow(cfg, config.KeyDownloadDeleteOnWatched,
-						i18n.T("settings.storage.downloadDeleteWatched"),
-						i18n.T("settings.storage.downloadDeleteWatchedDesc"),
-						"download", "delete", "watched", "cleanup", "offline",
-					).WithIcon("trash"),
-				},
-			},
-			{
-				ID:        sectionID(PageDownloads, "Status"),
-				Frameless: true,
-				Items: []*Item{
-					{
-						Render: func(rc *renderCtx) {
-							ui.Show(func() bool { return ds.status.Get().active() }, func() {
-								ui.Row().
-									Label("Downloads Status Banner").
-									Style(
-										s.Width(s.Fill),
-										s.Padding(10, 14),
-										s.Radius(10),
-										s.BorderWidth(1),
-										s.Align(s.Center),
-										s.Gap(10),
-										s.Dynamic(func() s.Attr {
-											sc := rc.sc()
-											if ds.status.Get().isErr {
-												return s.Of(
-													s.Background(sc.danger.Alpha(0.10)),
-													s.BorderColor(sc.danger.Alpha(0.32)),
-												)
-											}
-											return s.Of(
-												s.Background(sc.positive.Alpha(0.10)),
-												s.BorderColor(sc.positive.Alpha(0.32)),
-											)
-										}),
-									).Children(func() {
-									ui.Text(func() string { return ds.status.Get().text() }).Style(
-										s.Grow(1),
-										s.MinWidth(0),
-										s.FontSize(12),
-										s.FontWeight(s.Medium),
-										s.Dynamic(func() s.Attr {
-											sc := rc.sc()
-											if ds.status.Get().isErr {
-												return s.TextColor(sc.danger)
-											}
-											return s.TextColor(sc.positive)
-										}),
+		},
+		{
+			ID:        sectionID(PageLibrary, "Downloads Status"),
+			Frameless: true,
+			Visible:   func() bool { return ds.status.Get().active() },
+			Items: []*Item{
+				{
+					Render: func(rc *renderCtx) {
+						ui.Row().
+							Label("Downloads Status Banner").
+							Style(
+								s.Width(s.Fill),
+								s.Padding(10, 14),
+								s.Radius(10),
+								s.BorderWidth(1),
+								s.Align(s.Center),
+								s.Gap(10),
+								s.Dynamic(func() s.Attr {
+									sc := rc.sc()
+									if ds.status.Get().isErr {
+										return s.Of(
+											s.Background(sc.danger.Alpha(0.10)),
+											s.BorderColor(sc.danger.Alpha(0.32)),
+										)
+									}
+									return s.Of(
+										s.Background(sc.positive.Alpha(0.10)),
+										s.BorderColor(sc.positive.Alpha(0.32)),
 									)
-									ui.ButtonBase().
-										Label(i18n.T("settings.downloads.dismissStatus")).
-										OnClick(func() { ds.status.Set(storageFeedback{}) }).
-										Style(
-											s.Width(20),
-											s.Height(20),
-											s.Radius(10),
-											s.Align(s.Center),
-											s.Justify(s.Center),
-											s.Cursor(s.CursorPointer),
-											s.Dynamic(func() s.Attr {
-												return s.Hover(s.Background(rc.sc().hoverBg))
-											}),
-										).Children(func() {
-										kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
-									})
-								})
+								}),
+							).Children(func() {
+							ui.Text(func() string { return ds.status.Get().text() }).Style(
+								s.Grow(1),
+								s.MinWidth(0),
+								s.FontSize(12),
+								s.FontWeight(s.Medium),
+								s.Dynamic(func() s.Attr {
+									sc := rc.sc()
+									if ds.status.Get().isErr {
+										return s.TextColor(sc.danger)
+									}
+									return s.TextColor(sc.positive)
+								}),
+							)
+							ui.ButtonBase().
+								Label(i18n.T("settings.downloads.dismissStatus")).
+								OnClick(func() { ds.status.Set(storageFeedback{}) }).
+								Style(
+									s.Width(20),
+									s.Height(20),
+									s.Radius(10),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									s.Dynamic(func() s.Attr {
+										return s.Hover(s.Background(rc.sc().hoverBg))
+									}),
+								).Children(func() {
+								kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
 							})
-						},
+						})
 					},
 				},
 			},

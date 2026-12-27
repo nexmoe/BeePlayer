@@ -3,8 +3,10 @@ package sidebar
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -635,5 +637,224 @@ func TestTranscriptGatewayLoopbackBounds(t *testing.T) {
 	defer cancel()
 	if _, err := LoadExternalTranscript(ctx, server.URL+"/slow.vtt", "utf-8"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("slow transcript did not respect cancellation: %v", err)
+	}
+}
+
+func TestTranscriptFollowScrollSmoothnessAndHeightStability(t *testing.T) {
+	dir := t.TempDir()
+	srtPath := filepath.Join(dir, "long_captions.srt")
+
+	// Build 120 variable-height multi-sentence cues (including Chinese & English
+	// sentence punctuation) so rows above anchor are unmeasured after seeking to mid-video.
+	var sb strings.Builder
+	cueLabels := make([]string, 120)
+	for i := range 120 {
+		startMs := i * 5000
+		endMs := startMs + 4500
+		// A short cue followed immediately by the next line retargets during a glide.
+		if i == 62 {
+			endMs = startMs + 112
+		} else if i == 63 {
+			startMs = 310112
+		}
+		var text string
+		switch i % 3 {
+		case 0:
+			text = fmt.Sprintf("Line %03d short caption.", i)
+		case 1:
+			text = fmt.Sprintf("Line %03d first sentence!%sSecond sentence? Third sentence here.", i, strings.Repeat(" ", 48))
+		default:
+			text = fmt.Sprintf("Line %03d 第一句内容！第二句内容？第三句还有一段比较长的说明文字用来测试多行换行稳定性。", i)
+		}
+		fmt.Fprintf(&sb, "%d\n00:%02d:%02d,%03d --> 00:%02d:%02d,%03d\n%s\n\n",
+			i+1,
+			startMs/60000, startMs/1000%60, startMs%1000,
+			endMs/60000, endMs/1000%60, endMs%1000,
+			text,
+		)
+		cueLabels[i] = subtitle.FormatTranscriptClock(int64(startMs)) + " " + text
+	}
+	if err := os.WriteFile(srtPath, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := openTestConfig(t)
+	core := player.NewCore(1, player.CoreDeps{})
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.State = model.StatePlaying
+		sn.CurrentURL = filepath.Join(dir, "long_video.mp4")
+		sn.Duration = 700
+		sn.Position = 301.0 // Inside cue 60 (300s..304.5s)
+		sn.SID = 1
+		sn.SubVisible = true
+		sn.SubTracks = []model.Track{
+			{ID: 1, Type: model.TrackSub, Title: "Mixed", Lang: "zh", Codec: "subrip", External: true, ExternalFilename: srtPath, Selected: true},
+		}
+	})
+
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetTrailingWidth(460)
+	ctrl.Show(beeui.SidebarTranscript)
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+			ctrl.RenderTrailing()
+		})
+	}, 960, 480)
+	t.Cleanup(tt.Close)
+
+	// Wait for initial load and verify cue 60 is centered immediately on load.
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		_, ok := tt.Find(cueLabels[60])
+		return ok
+	})
+	tt.Advance(50 * time.Millisecond)
+
+	listRect, ok := tt.Find("Transcript Captions")
+	if !ok {
+		t.Fatal("expected Transcript Captions list")
+	}
+	listCenterY := listRect.Y + (listRect.H+transcriptListTopPadding-transcriptListBottomPadding)/2
+
+	row60Init, ok := tt.Find(cueLabels[60])
+	if !ok {
+		t.Fatal("expected cue 60 visible after initial load")
+	}
+	if diff := math.Abs(float64((row60Init.Y + row60Init.H/2) - listCenterY)); diff > 2.0 {
+		t.Fatalf("expected cue 60 centered on initial load, got center diff %.2fpx", diff)
+	}
+
+	// Capture inactive height of multi-sentence cue 61 and cue 62 before activation.
+	row61Before, ok := tt.Find(cueLabels[61])
+	if !ok {
+		t.Fatal("expected cue 61 visible below cue 60")
+	}
+	row62Before, ok := tt.Find(cueLabels[62])
+	if !ok {
+		t.Fatal("expected cue 62 visible below cue 61")
+	}
+	if row61Before.Y+row61Before.H/2 <= listCenterY+10 {
+		t.Fatalf("expected cue 61 below viewport center initially, row61=%+v list=%+v", row61Before, listRect)
+	}
+
+	// Advance playback smoothly from cue 60 (304.4s) into cue 61 (305.1s), matching
+	// normal continuous playback (< 800ms per update).
+	core.Info.Update(func(sn *player.Snapshot) { sn.Position = 304.4 })
+	tt.Frame()
+	core.Info.Update(func(sn *player.Snapshot) { sn.Position = 305.1 })
+	tt.Frame()
+
+	// Sample cue 61 frame-by-frame at 60Hz while karaoke words also advance.
+	prevCenterY := row61Before.Y + row61Before.H/2
+	var maxFrameStep float64
+	for step := range 36 {
+		core.Info.Update(func(sn *player.Snapshot) { sn.Position = 305.1 + float64(step+1)*0.016 })
+		tt.Frame()
+		r61, found := tt.Find(cueLabels[61])
+		if !found {
+			t.Fatalf("cue 61 disappeared at step %d", step)
+		}
+		// Height must remain invariant when becoming active and while karaoke words advance.
+		if dh := math.Abs(float64(r61.H - row61Before.H)); dh > 0.5 {
+			t.Fatalf("step %d: cue 61 height jumped from %.2f to %.2f (delta %.2f)", step, row61Before.H, r61.H, dh)
+		}
+		curCenterY := r61.Y + r61.H/2
+		// Moving up toward listCenterY: curCenterY must never jerk backward (> +0.5px).
+		if curCenterY > prevCenterY+0.5 {
+			t.Fatalf("step %d: backward scroll jerk detected (prevY=%.2f curY=%.2f)", step, prevCenterY, curCenterY)
+		}
+		if d := math.Abs(float64(curCenterY - prevCenterY)); d > maxFrameStep {
+			maxFrameStep = d
+		}
+		prevCenterY = curCenterY
+	}
+	// Must settle smoothly near center without a large single-frame snap.
+	if diff := math.Abs(float64(prevCenterY - listCenterY)); diff > 1.5 {
+		t.Fatalf("expected cue 61 settled at viewport center (%.2f), got %.2f (diff %.2f)", listCenterY, prevCenterY, diff)
+	}
+	if maxFrameStep > 16.0 {
+		t.Fatalf("expected smooth per-frame steps without snapping, got maxFrameStep=%.2f", maxFrameStep)
+	}
+
+	// Verify rapid mid-glide retargeting (cue 61 -> cue 62 -> cue 63 while mid-flight)
+	// stays monotonic, preserves cue 62 height, and settles cleanly on cue 63.
+	core.Info.Update(func(sn *player.Snapshot) { sn.Position = 309.4 })
+	tt.Frame()
+	r62Start, ok := tt.Find(cueLabels[62])
+	if !ok {
+		t.Fatal("expected cue 62 visible before its glide")
+	}
+	start62Y := r62Start.Y + r62Start.H/2
+	for frame := range 7 {
+		core.Info.Update(func(sn *player.Snapshot) { sn.Position = 310.0 + float64(frame)*0.016 })
+		tt.Frame()
+	}
+
+	r62Active, ok := tt.Find(cueLabels[62])
+	if !ok {
+		t.Fatal("expected cue 62 visible during retarget test")
+	}
+	if dh := math.Abs(float64(r62Active.H - row62Before.H)); dh > 0.5 {
+		t.Fatalf("multi-sentence CJK cue 62 height changed on activation: before=%.2f active=%.2f", row62Before.H, r62Active.H)
+	}
+	if y := r62Active.Y + r62Active.H/2; y <= listCenterY+5 || y >= start62Y-5 {
+		t.Fatalf("expected cue 62 partway through its glide, center %.2f", y)
+	}
+
+	// Retarget mid-glide to cue 63.
+	r63Start, ok := tt.Find(cueLabels[63])
+	if !ok {
+		t.Fatal("expected cue 63 visible before mid-glide retarget")
+	}
+	prev63Y := r63Start.Y + r63Start.H/2
+	for step := range 40 {
+		core.Info.Update(func(sn *player.Snapshot) { sn.Position = 310.112 + float64(step)*0.016 })
+		tt.Frame()
+		r63, found := tt.Find(cueLabels[63])
+		if !found {
+			t.Fatalf("cue 63 disappeared at retarget step %d", step)
+		}
+		curY := r63.Y + r63.H/2
+		if curY > prev63Y+0.5 {
+			t.Fatalf("retarget step %d: backward scroll jerk (prevY=%.2f curY=%.2f)", step, prev63Y, curY)
+		}
+		if stepY := prev63Y - curY; stepY > 16 || step == 0 && stepY < 2 {
+			t.Fatalf("retarget step %d broke smooth motion (delta %.2f)", step, stepY)
+		}
+		prev63Y = curY
+	}
+	if diff := math.Abs(float64(prev63Y - listCenterY)); diff > 1.5 {
+		t.Fatalf("expected cue 63 settled at viewport center (%.2f), got %.2f (diff %.2f)", listCenterY, prev63Y, diff)
+	}
+
+	// Verify user scroll mid-glide immediately cancels follow animation and yields to user.
+	core.Info.Update(func(sn *player.Snapshot) { sn.Position = 319.4 })
+	tt.Frame()
+	core.Info.Update(func(sn *player.Snapshot) { sn.Position = 320.1 }) // cue 64
+	tt.Frame()
+	tt.Advance(48 * time.Millisecond)
+	center := ui.Point{X: listRect.X + listRect.W/2, Y: listRect.Y + listRect.H/2}
+	tt.Scroll(center, 0, -180)
+	tt.Frame()
+	r64AfterUserScroll, ok := tt.Find(cueLabels[64])
+	if !ok {
+		t.Fatal("expected cue 64 visible after user scroll")
+	}
+	tt.Advance(250 * time.Millisecond)
+	r64Later, ok := tt.Find(cueLabels[64])
+	if !ok || math.Abs(float64(r64Later.Y-r64AfterUserScroll.Y)) > 1.0 {
+		t.Fatalf("follow animation kept moving after user scroll: before=%.2f after=%.2f", r64AfterUserScroll.Y, r64Later.Y)
+	}
+	if _, ok := tt.Find("Return to playing position"); !ok {
+		t.Fatal("expected Return to playing position button after user scroll")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked signal reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned signal writes: %v", ow)
 	}
 }

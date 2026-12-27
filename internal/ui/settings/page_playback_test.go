@@ -42,6 +42,9 @@ func TestPlaybackPageIndexedNoDuplicatesWithGeneral(t *testing.T) {
 		config.KeyCenterWindowOnStart,
 		config.KeySpeedAudioPitchCorrection,
 		config.KeySpeedStep,
+		config.KeyArrowHoldSpeedEnabled,
+		config.KeyArrowHoldSpeedForward,
+		config.KeyArrowHoldSpeedBackward,
 		config.KeyOnPlaybackError,
 		config.KeyVideoRepeatMode,
 		config.KeyVideoShuffle,
@@ -102,6 +105,9 @@ func TestPlaybackPageIndexedNoDuplicatesWithGeneral(t *testing.T) {
 		"center window",
 		"speed control mode",
 		"speed adjustment step",
+		"temporary speed",
+		"right arrow hold speed",
+		"left arrow hold speed",
 		"on playback failure",
 		"video repeat",
 		"shuffle audio",
@@ -205,6 +211,32 @@ func TestPlaybackPageBindingsAndDefaultResets(t *testing.T) {
 		t.Fatalf("KeySpeedStep after Default reset = %v, want 0.1", got)
 	}
 
+	// Arrow hold speed: custom values reset to defaults (2.0x / 0.5x), and toggle collapses/persists.
+	if err := cfg.Set(config.KeyArrowHoldSpeedForward, 3.0); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Set(config.KeyArrowHoldSpeedBackward, 0.25); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	scrollPlayback("Reset Right arrow hold speed to default")
+	if err := tt.Click("Reset Right arrow hold speed to default"); err != nil {
+		t.Fatalf("click Right arrow hold speed Default: %v", err)
+	}
+	tt.Frame()
+	if got := cfg.Float(config.KeyArrowHoldSpeedForward); math.Abs(got-2.0) > 1e-6 {
+		t.Fatalf("KeyArrowHoldSpeedForward after Default reset = %v, want 2.0", got)
+	}
+	scrollPlayback("Reset Left arrow hold speed to default")
+	if err := tt.Click("Reset Left arrow hold speed to default"); err != nil {
+		t.Fatalf("click Left arrow hold speed Default: %v", err)
+	}
+	tt.Frame()
+	if got := cfg.Float(config.KeyArrowHoldSpeedBackward); math.Abs(got-0.5) > 1e-6 {
+		t.Fatalf("KeyArrowHoldSpeedBackward after Default reset = %v, want 0.5", got)
+	}
+	clickPlaybackSwitch("Hold Left / Right arrow for temporary speed", config.KeyArrowHoldSpeedEnabled)
+
 	clickPlaybackSelect("On playback failure", "Skip to next")
 	if got := cfg.String(config.KeyOnPlaybackError); got != config.PlaybackErrorSkip {
 		t.Fatalf("KeyOnPlaybackError = %q, want %q", got, config.PlaybackErrorSkip)
@@ -302,6 +334,7 @@ func TestPlaybackPageBindingsAndDefaultResets(t *testing.T) {
 	if !reloaded.Bool(config.KeyResizeWindowOnceOnVideo) ||
 		!reloaded.Bool(config.KeyCenterWindowOnStart) ||
 		reloaded.Bool(config.KeySpeedAudioPitchCorrection) ||
+		reloaded.Bool(config.KeyArrowHoldSpeedEnabled) ||
 		reloaded.String(config.KeyOnPlaybackError) != config.PlaybackErrorSkip ||
 		reloaded.String(config.KeyVideoRepeatMode) != config.RepeatPlaylist ||
 		!reloaded.Bool(config.KeyVideoShuffle) ||

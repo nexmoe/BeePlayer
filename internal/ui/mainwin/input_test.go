@@ -1,20 +1,25 @@
 package mainwin
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/review"
 	appui "github.com/nexmoe/BeePlayer/internal/ui"
+	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
 )
 
 func TestUserPluginStageInput(t *testing.T) {
@@ -428,4 +433,535 @@ func TestPlaybackTimeWithMilliseconds(t *testing.T) {
 	if remaining, _ := formatCinemaTimeDisplay(11.125, 44.5, 2, true, true, showMilliseconds); remaining != "-0:16.687" {
 		t.Fatalf("scaled remaining time = %q", remaining)
 	}
+}
+
+type arrowHoldMPVBackend struct {
+	*stubSpeedMPVBackend
+	mu       sync.Mutex
+	speed    float64
+	paused   bool
+	commands [][]string
+	speeds   []float64
+	pauses   []bool
+}
+
+func newArrowHoldMPVBackend(initialSpeed float64, paused bool) *arrowHoldMPVBackend {
+	return &arrowHoldMPVBackend{
+		stubSpeedMPVBackend: &stubSpeedMPVBackend{closed: make(chan struct{})},
+		speed:               initialSpeed,
+		paused:              paused,
+	}
+}
+
+func (b *arrowHoldMPVBackend) Get(prop string, _ mpv.Format) (any, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch prop {
+	case "speed":
+		return b.speed, nil
+	case "pause":
+		return b.paused, nil
+	default:
+		return nil, nil
+	}
+}
+
+func (b *arrowHoldMPVBackend) Set(prop string, _ mpv.Format, val any) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch prop {
+	case "speed":
+		if v, ok := val.(float64); ok {
+			b.speed = v
+			b.speeds = append(b.speeds, v)
+		}
+	case "pause":
+		if v, ok := val.(bool); ok {
+			b.paused = v
+			b.pauses = append(b.pauses, v)
+		}
+	}
+	return nil
+}
+
+func (b *arrowHoldMPVBackend) Command(args []string, _ uint64, _ bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.commands = append(b.commands, slices.Clone(args))
+	return nil
+}
+
+func (b *arrowHoldMPVBackend) currentSpeed() float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.speed
+}
+
+func (b *arrowHoldMPVBackend) isPaused() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.paused
+}
+
+func (b *arrowHoldMPVBackend) takeCommands() [][]string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := b.commands
+	b.commands = nil
+	return out
+}
+
+func newArrowHoldTestWindow(t *testing.T, initialSpeed float64, paused bool) (*MainWindow, *player.Core, *config.Store, *arrowHoldMPVBackend, *ui.Tester) {
+	t.Helper()
+	mw, core, cfg, _ := newTestMainWindow(t)
+	backend := newArrowHoldMPVBackend(initialSpeed, paused)
+	mpvCtrl := mpv.NewController(backend)
+	if err := mpvCtrl.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mpvCtrl.Shutdown)
+	core.MPV = mpvCtrl
+	core.Info.Update(func(s *player.Snapshot) {
+		s.Speed = initialSpeed
+		if paused {
+			s.State = model.StatePaused
+		} else {
+			s.State = model.StatePlaying
+		}
+	})
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	return mw, core, cfg, backend, tt
+}
+
+func TestArrowHoldTemporarySpeed(t *testing.T) {
+	t.Run("short tap seeks on release without changing speed", func(t *testing.T) {
+		mw, _, _, backend, tt := newArrowHoldTestWindow(t, 1.25, false)
+
+		tt.KeyPress(0, ui.KeyRight)
+		tt.Advance(arrowHoldDelay / 2)
+		if got := backend.currentSpeed(); got != 1.25 {
+			t.Fatalf("speed changed before hold delay: %v", got)
+		}
+		if cmds := backend.takeCommands(); len(cmds) != 0 {
+			t.Fatalf("unexpected early seek before release: %v", cmds)
+		}
+
+		tt.KeyRelease(0, ui.KeyRight)
+		// Wait briefly for seek worker goroutine.
+		deadline := time.Now().Add(time.Second)
+		var cmds [][]string
+		for time.Now().Before(deadline) {
+			if cmds = backend.takeCommands(); len(cmds) > 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(cmds) != 1 || !slices.Equal(cmds[0], []string{"seek", "5", "relative+keyframes"}) {
+			t.Fatalf("short Right tap commands = %v, want seek 5", cmds)
+		}
+		if got := backend.currentSpeed(); got != 1.25 || mw.core.IsTemporarySpeedActive() {
+			t.Fatalf("speed after short tap = %v active=%v, want 1.25 false", got, mw.core.IsTemporarySpeedActive())
+		}
+
+		// Quick tap via Tester.Key also seeks immediately.
+		tt.Key(0, ui.KeyLeft)
+		deadline = time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			if cmds = backend.takeCommands(); len(cmds) > 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(cmds) != 1 || !slices.Equal(cmds[0], []string{"seek", "-5", "relative+keyframes"}) {
+			t.Fatalf("short Left tap commands = %v, want seek -5", cmds)
+		}
+	})
+
+	t.Run("long press Right speeds up and Left slows down with persistent OSD, restoring on release", func(t *testing.T) {
+		mw, core, cfg, backend, tt := newArrowHoldTestWindow(t, 1.5, false)
+		if err := cfg.Set(config.KeyOsdAutoHideTimeout, 0.5); err != nil {
+			t.Fatal(err)
+		}
+
+		// Long-press Right -> 2.0x.
+		tt.KeyPress(0, ui.KeyRight)
+		tt.Advance(arrowHoldDelay)
+		if got := backend.currentSpeed(); math.Abs(got-2.0) > 1e-6 {
+			t.Fatalf("Right hold speed = %v, want 2.0", got)
+		}
+		if !core.IsTemporarySpeedActive() {
+			t.Fatal("expected temporary speed active while holding Right")
+		}
+		// OS repeats while held must not trigger seeks or reset speed.
+		tt.KeyRepeat(0, ui.KeyRight)
+		tt.KeyRepeat(0, ui.KeyRight)
+		tt.Advance(2 * time.Second)
+		if !mw.osdVisibleSig.Peek() || mw.osdMsgSig.Peek().Type != model.OSDSpeed || mw.osdMsgSig.Peek().Text != "2" {
+			t.Fatalf("OSD did not stay visible while holding Right: visible=%v msg=%+v", mw.osdVisibleSig.Peek(), mw.osdMsgSig.Peek())
+		}
+		if cmds := backend.takeCommands(); len(cmds) != 0 {
+			t.Fatalf("unexpected seek commands during Right hold: %v", cmds)
+		}
+
+		// Releasing Right (even with Shift pressed before release) restores 1.5x and auto-fades OSD.
+		tt.KeyRelease(ui.Shift, ui.KeyRight)
+		if got := backend.currentSpeed(); math.Abs(got-1.5) > 1e-6 {
+			t.Fatalf("speed after Right release = %v, want 1.5", got)
+		}
+		if core.IsTemporarySpeedActive() {
+			t.Fatal("temporary speed remained active after Right release")
+		}
+		if mw.osdMsgSig.Peek().Text != "1.5" {
+			t.Fatalf("restored OSD text = %q, want 1.5", mw.osdMsgSig.Peek().Text)
+		}
+		tt.Advance(600 * time.Millisecond)
+		if mw.osdVisibleSig.Peek() {
+			t.Fatal("restored speed OSD did not auto-fade after release")
+		}
+
+		// Long-press Left -> 0.5x slow motion, then release -> restores 1.5x.
+		tt.KeyPress(0, ui.KeyLeft)
+		tt.Advance(arrowHoldDelay)
+		if got := backend.currentSpeed(); math.Abs(got-0.5) > 1e-6 {
+			t.Fatalf("Left hold speed = %v, want 0.5", got)
+		}
+		tt.KeyRepeat(0, ui.KeyLeft)
+		if cmds := backend.takeCommands(); len(cmds) != 0 {
+			t.Fatalf("unexpected seek commands during Left hold: %v", cmds)
+		}
+		tt.KeyRelease(0, ui.KeyLeft)
+		if got := backend.currentSpeed(); math.Abs(got-1.5) > 1e-6 {
+			t.Fatalf("speed after Left release = %v, want 1.5", got)
+		}
+	})
+
+	t.Run("custom speeds, early OS repeat, and mid-hold direction switch", func(t *testing.T) {
+		_, _, cfg, backend, tt := newArrowHoldTestWindow(t, 1.0, false)
+		if err := cfg.Set(config.KeyArrowHoldSpeedForward, 3.0); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Set(config.KeyArrowHoldSpeedBackward, 0.25); err != nil {
+			t.Fatal(err)
+		}
+
+		// Early KeyRepeat before arrowHoldDelay activates immediately without seeking.
+		tt.KeyPress(0, ui.KeyRight)
+		tt.Advance(arrowHoldDelay / 3)
+		tt.KeyRepeat(0, ui.KeyRight)
+		if got := backend.currentSpeed(); math.Abs(got-3.0) > 1e-6 {
+			t.Fatalf("early-repeat Right speed = %v, want 3.0", got)
+		}
+
+		// Switching directly to Left while Right is still held changes to 0.25x and keeps 1.0x saved.
+		tt.KeyPress(0, ui.KeyLeft)
+		if got := backend.currentSpeed(); math.Abs(got-0.25) > 1e-6 {
+			t.Fatalf("switched Left speed = %v, want 0.25", got)
+		}
+		// Releasing the old Right key does not cancel the active Left hold.
+		tt.KeyRelease(0, ui.KeyRight)
+		if got := backend.currentSpeed(); math.Abs(got-0.25) > 1e-6 {
+			t.Fatalf("speed after releasing superseded Right = %v, want 0.25", got)
+		}
+		tt.KeyRelease(0, ui.KeyLeft)
+		if got := backend.currentSpeed(); math.Abs(got-1.0) > 1e-6 {
+			t.Fatalf("speed after releasing Left = %v, want 1.0", got)
+		}
+		if cmds := backend.takeCommands(); len(cmds) != 0 {
+			t.Fatalf("unexpected seek commands: %v", cmds)
+		}
+	})
+
+	t.Run("holding while paused temporarily plays and re-pauses on release", func(t *testing.T) {
+		_, _, _, backend, tt := newArrowHoldTestWindow(t, 1.0, true)
+
+		tt.KeyPress(0, ui.KeyRight)
+		tt.Advance(arrowHoldDelay)
+		if got := backend.currentSpeed(); math.Abs(got-2.0) > 1e-6 || backend.isPaused() {
+			t.Fatalf("while holding from pause: speed=%v paused=%v, want 2.0 false", got, backend.isPaused())
+		}
+		tt.KeyRelease(0, ui.KeyRight)
+		if got := backend.currentSpeed(); math.Abs(got-1.0) > 1e-6 || !backend.isPaused() {
+			t.Fatalf("after releasing from pause: speed=%v paused=%v, want 1.0 true", got, backend.isPaused())
+		}
+	})
+
+	t.Run("Escape, interactive crop, and disabling preference behave cleanly", func(t *testing.T) {
+		mw, _, cfg, backend, tt := newArrowHoldTestWindow(t, 1.25, false)
+
+		// Escape cancels active hold and suppresses stray repeats until KeyRelease.
+		tt.KeyPress(0, ui.KeyRight)
+		tt.Advance(arrowHoldDelay)
+		if got := backend.currentSpeed(); math.Abs(got-2.0) > 1e-6 {
+			t.Fatalf("speed = %v, want 2.0", got)
+		}
+		tt.Key(0, ui.KeyEscape)
+		if got := backend.currentSpeed(); math.Abs(got-1.25) > 1e-6 {
+			t.Fatalf("speed after Escape = %v, want 1.25", got)
+		}
+		tt.KeyRepeat(0, ui.KeyRight)
+		tt.KeyRelease(0, ui.KeyRight)
+		if cmds := backend.takeCommands(); len(cmds) != 0 {
+			t.Fatalf("stray repeat after Escape triggered seek: %v", cmds)
+		}
+
+		// Entering interactive crop restores speed.
+		tt.KeyPress(0, ui.KeyLeft)
+		tt.Advance(arrowHoldDelay)
+		mw.EnterInteractiveCrop()
+		if got := backend.currentSpeed(); math.Abs(got-1.25) > 1e-6 {
+			t.Fatalf("speed after EnterInteractiveCrop = %v, want 1.25", got)
+		}
+		mw.ExitInteractiveCrop(false)
+		tt.KeyRelease(0, ui.KeyLeft)
+
+		// Turning off KeyArrowHoldSpeedEnabled restores immediate seek on keydown.
+		if err := cfg.Set(config.KeyArrowHoldSpeedEnabled, false); err != nil {
+			t.Fatal(err)
+		}
+		tt.KeyPress(0, ui.KeyRight)
+		deadline := time.Now().Add(time.Second)
+		var cmds [][]string
+		for time.Now().Before(deadline) {
+			if cmds = backend.takeCommands(); len(cmds) > 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if len(cmds) != 1 || !slices.Equal(cmds[0], []string{"seek", "5", "relative+keyframes"}) {
+			t.Fatalf("disabled hold-speed keydown commands = %v, want seek 5", cmds)
+		}
+		tt.Advance(arrowHoldDelay * 2)
+		if got := backend.currentSpeed(); math.Abs(got-1.25) > 1e-6 {
+			t.Fatalf("speed changed while preference disabled: %v", got)
+		}
+		tt.KeyRelease(0, ui.KeyRight)
+	})
+
+	t.Run("long press still works when PlaySlider has focus", func(t *testing.T) {
+		mw, core, _, backend, tt := newArrowHoldTestWindow(t, 1.0, false)
+		core.Info.Update(func(s *player.Snapshot) {
+			s.Duration = 120
+			s.Position = 30
+		})
+		mw.FadeInControls()
+		tt.Frame()
+		// Focus the timeline PlaySlider (simulating a user who just clicked/dragged it).
+		if err := tt.Focus("Playback Position"); err != nil {
+			t.Fatalf("focus PlaySlider: %v", err)
+		}
+		tt.KeyPress(0, ui.KeyRight)
+		tt.Advance(arrowHoldDelay)
+		if got := backend.currentSpeed(); math.Abs(got-2.0) > 1e-6 {
+			t.Fatalf("speed while holding Right with PlaySlider focused = %v, want 2.0", got)
+		}
+		if cmds := backend.takeCommands(); len(cmds) != 0 {
+			t.Fatalf("PlaySlider hijacked Right hold into seek: %v", cmds)
+		}
+		tt.KeyRelease(0, ui.KeyRight)
+		if got := backend.currentSpeed(); math.Abs(got-1.0) > 1e-6 {
+			t.Fatalf("speed after releasing Right = %v, want 1.0", got)
+		}
+	})
+}
+
+type focusInputSidebarStub struct {
+	text *ui.Signal[string]
+}
+
+func (f *focusInputSidebarStub) Toggle(appui.SidebarTab)       {}
+func (f *focusInputSidebarStub) Show(appui.SidebarTab)         {}
+func (f *focusInputSidebarStub) HideAll()                      {}
+func (f *focusInputSidebarStub) IsAnyShowing() bool            { return true }
+func (f *focusInputSidebarStub) IsShowing(appui.SidebarTab) bool { return false }
+func (f *focusInputSidebarStub) RenderLeading()                {}
+func (f *focusInputSidebarStub) RenderTrailing() {
+	ui.Column().Style(s.Width(260), s.Height(s.Fill), s.Padding(8)).Children(func() {
+		ui.TextInput(f.text).Label("Sidebar Search Input").Style(s.Width(s.Fill))
+	})
+}
+
+func TestStageClickDismissesPopoverAndRestoresFocusBeforePausing(t *testing.T) {
+	newPauseTrackedWindow := func(t *testing.T, sidebars appui.SidebarHost) (*MainWindow, *player.Core, *int) {
+		t.Helper()
+		cfg, err := config.OpenStore("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend := &stubSpeedMPVBackend{closed: make(chan struct{})}
+		pauseCount := 0
+		core := player.NewCore(1, player.CoreDeps{Config: cfg})
+		t.Cleanup(core.Shutdown)
+		backend.onSet = func(prop string, val any) {
+			if prop == "pause" {
+				if paused, ok := val.(bool); ok {
+					pauseCount++
+					core.Info.Update(func(snap *player.Snapshot) {
+						if paused {
+							snap.State = model.StatePaused
+						} else {
+							snap.State = model.StatePlaying
+						}
+					})
+				}
+			}
+		}
+		mpvCtrl := mpv.NewController(backend)
+		if err := mpvCtrl.Start(); err != nil {
+			t.Fatalf("start stub mpv controller: %v", err)
+		}
+		t.Cleanup(mpvCtrl.Shutdown)
+		core.MPV = mpvCtrl
+		core.Info.Update(func(snap *player.Snapshot) {
+			snap.State = model.StatePlaying
+			snap.Duration = 120
+			snap.Position = 10
+			snap.Chapters = []model.Chapter{
+				{Index: 0, Title: "Intro", Time: 0},
+				{Index: 1, Title: "Chapter One", Time: 40},
+			}
+		})
+		mw := New(core, cfg, sidebars, appui.AppActions{})
+		t.Cleanup(mw.Close)
+		return mw, core, &pauseCount
+	}
+
+	t.Run("clicking stage while OSC popover is open only closes popover and rapid second click pauses instead of fullscreen", func(t *testing.T) {
+		mw, core, pauseCount := newPauseTrackedWindow(t, nil)
+		tt := ui.NewTester(mw.View, 960, 540)
+		t.Cleanup(tt.Close)
+		stagePoint := ui.Point{X: 200, Y: 200}
+
+		// 1. Quick Settings popover open -> clicking video stage closes popover without pausing.
+		if err := tt.Click("Quick Settings"); err != nil {
+			t.Fatalf("open Quick Settings: %v", err)
+		}
+		if !mw.settingsPopoverOpen.Peek() {
+			t.Fatal("expected Quick Settings popover open")
+		}
+		tt.ClickCount(stagePoint, 1)
+		tt.Advance(singleClickActionDelay + 50*time.Millisecond)
+		if mw.settingsPopoverOpen.Peek() {
+			t.Fatal("expected clicking video stage to close Quick Settings popover")
+		}
+		if *pauseCount != 0 || core.Info.Snapshot().State != model.StatePlaying {
+			t.Fatalf("clicking stage to dismiss Quick Settings paused video: pauseCount=%d state=%v", *pauseCount, core.Info.Snapshot().State)
+		}
+
+		// 2. Speed popover open -> click 1 dismisses popover; rapid click 2 (Clicks=2) pauses instead of toggling fullscreen.
+		if err := tt.Click("Playback Speed"); err != nil {
+			t.Fatalf("open Playback Speed: %v", err)
+		}
+		if !mw.speedPopoverOpen.Peek() {
+			t.Fatal("expected Speed popover open")
+		}
+		tt.ClickCount(stagePoint, 1)
+		if mw.speedPopoverOpen.Peek() {
+			t.Fatal("expected Speed popover closed on stage click")
+		}
+		tt.Advance(80 * time.Millisecond)
+		tt.ClickCount(stagePoint, 2)
+		tt.Advance(singleClickActionDelay)
+		if mw.isFullScreenSig.Peek() {
+			t.Fatal("rapid click after dismissing popover accidentally toggled fullscreen")
+		}
+		if *pauseCount != 1 || core.Info.Snapshot().State != model.StatePaused {
+			t.Fatalf("expected rapid follow-up click to pause video: pauseCount=%d state=%v", *pauseCount, core.Info.Snapshot().State)
+		}
+
+		// 3. Chapters popover open -> clicking video stage closes popover without toggling playback.
+		core.Info.SetState(model.StatePlaying)
+		if err := tt.Click("Current Chapter"); err != nil {
+			t.Fatalf("open Chapters: %v", err)
+		}
+		if !mw.chaptersPopoverOpen.Peek() {
+			t.Fatal("expected Chapters popover open")
+		}
+		tt.ClickCount(stagePoint, 1)
+		tt.Advance(singleClickActionDelay + 50*time.Millisecond)
+		if mw.chaptersPopoverOpen.Peek() {
+			t.Fatal("expected Chapters popover closed on stage click")
+		}
+		if *pauseCount != 1 || core.Info.Snapshot().State != model.StatePlaying {
+			t.Fatalf("dismissing Chapters popover changed playback: pauseCount=%d state=%v", *pauseCount, core.Info.Snapshot().State)
+		}
+	})
+
+	t.Run("clicking stage while Studio HUD popover is open only closes popover", func(t *testing.T) {
+		mw, core, pauseCount := newPauseTrackedWindow(t, nil)
+		hudState := ui.NewSignalFunc(uireview.HUDState{
+			WorkspaceMode: review.ModeStudio,
+		}, nil)
+		mw.SetReviewHUD(hudState, uireview.HUDActions{})
+		tt := ui.NewTester(mw.View, 1100, 640)
+		t.Cleanup(tt.Close)
+
+		mw.review.hudCtrl.ColorPopoverOpen.Set(true)
+		tt.Frame()
+		if !mw.anyStudioPopoverOpenPeek() {
+			t.Fatal("expected Studio Color popover open")
+		}
+		tt.ClickCount(ui.Point{X: 260, Y: 260}, 1)
+		tt.Advance(singleClickActionDelay + 50*time.Millisecond)
+		if mw.anyStudioPopoverOpenPeek() {
+			t.Fatal("expected Studio Color popover closed on stage click")
+		}
+		if *pauseCount != 0 || core.Info.Snapshot().State != model.StatePlaying {
+			t.Fatalf("dismissing Studio popover paused video: pauseCount=%d state=%v", *pauseCount, core.Info.Snapshot().State)
+		}
+	})
+
+	t.Run("clicking stage while sidebar text input has focus blurs input without pausing", func(t *testing.T) {
+		sb := &focusInputSidebarStub{text: ui.NewSignal("")}
+		mw, core, pauseCount := newPauseTrackedWindow(t, sb)
+		tt := ui.NewTester(mw.View, 960, 540)
+		t.Cleanup(tt.Close)
+		stagePoint := ui.Point{X: 200, Y: 200}
+
+		if err := tt.Focus("Sidebar Search Input"); err != nil {
+			t.Fatalf("focus sidebar text input: %v", err)
+		}
+		if !tt.Focused("Sidebar Search Input") {
+			t.Fatal("expected Sidebar Search Input to hold focus")
+		}
+
+		// First click on Video Stage restores focus to the stage without pausing.
+		tt.ClickCount(stagePoint, 1)
+		tt.Advance(singleClickActionDelay + 50*time.Millisecond)
+		if tt.Focused("Sidebar Search Input") {
+			t.Fatal("expected clicking video stage to blur Sidebar Search Input")
+		}
+		if *pauseCount != 0 || core.Info.Snapshot().State != model.StatePlaying {
+			t.Fatalf("clicking stage to blur text input paused video: pauseCount=%d state=%v", *pauseCount, core.Info.Snapshot().State)
+		}
+
+		// Subsequent click on Video Stage pauses normally.
+		tt.ClickCount(stagePoint, 1)
+		tt.Advance(singleClickActionDelay)
+		if *pauseCount != 1 || core.Info.Snapshot().State != model.StatePaused {
+			t.Fatalf("expected second click after focus restoration to pause: pauseCount=%d state=%v", *pauseCount, core.Info.Snapshot().State)
+		}
+	})
+
+	t.Run("clicking stage while window is inactive does not pause", func(t *testing.T) {
+		mw, core, pauseCount := newPauseTrackedWindow(t, nil)
+		tt := ui.NewTester(mw.View, 960, 540)
+		t.Cleanup(tt.Close)
+		stagePoint := ui.Point{X: 200, Y: 200}
+
+		tt.SetWindowActive(false)
+		tt.ClickCount(stagePoint, 1)
+		tt.Advance(singleClickActionDelay + 50*time.Millisecond)
+		if *pauseCount != 0 || core.Info.Snapshot().State != model.StatePlaying {
+			t.Fatalf("clicking stage while window inactive paused video: pauseCount=%d state=%v", *pauseCount, core.Info.Snapshot().State)
+		}
+
+		tt.SetWindowActive(true)
+		tt.ClickCount(stagePoint, 1)
+		tt.Advance(singleClickActionDelay)
+		if *pauseCount != 1 || core.Info.Snapshot().State != model.StatePaused {
+			t.Fatalf("expected click after window activation to pause: pauseCount=%d state=%v", *pauseCount, core.Info.Snapshot().State)
+		}
+	})
 }

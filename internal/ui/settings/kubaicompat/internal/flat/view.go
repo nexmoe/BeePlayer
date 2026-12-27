@@ -71,7 +71,11 @@ func (ic *Icon) View(c *ui.Context, o Options) ui.Element {
 		}
 		opt := o
 		if opt.ColorFn != nil {
-			opt.Color = opt.ColorFn(pt.Theme().Dark)
+			dark := false
+			if th := pt.Theme(); th != nil {
+				dark = th.Dark
+			}
+			opt.Color = opt.ColorFn(dark)
 		}
 		p.Set(ic, opt.variant(), opt.StrokeWidth, hovered, pt.ReduceMotion(), pt.Now())
 		svg, more := p.Frame(pt.Now(), ic.paint(opt))

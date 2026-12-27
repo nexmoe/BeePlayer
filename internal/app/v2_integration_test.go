@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,7 +48,12 @@ func newV2App(t *testing.T, dir string) *Application {
 
 func disableV2BuiltinMetadata(t *testing.T, a *Application) {
 	t.Helper()
-	for _, key := range []config.Key{config.KeyScraperBangumiEnabled, config.KeyScraperTVmazeEnabled, config.KeyScraperITunesEnabled} {
+	for _, key := range []config.Key{
+		config.KeyScraperDoubanEnabled,
+		config.KeyScraperBangumiEnabled,
+		config.KeyScraperTVmazeEnabled,
+		config.KeyScraperITunesEnabled,
+	} {
 		checkPluginE2E(t, a.Config.Set(key, false))
 	}
 }
@@ -89,7 +95,7 @@ func TestV2LocalOpenKeepsMediaPlatformLazy(t *testing.T) {
 	checkPluginE2E(t, err)
 	checkPluginE2E(t, a.Secrets.Set(config.TMDBAPIKeySecret, []byte("fixture-api-key")))
 	checkPluginE2E(t, a.ensureMediaPlatform())
-	if !a.HasTMDB() || !slices.Equal(a.ActiveScraperNames(), []string{"TMDB", "Bangumi", "TVmaze", "Apple TV"}) {
+	if !a.HasTMDB() || !slices.Equal(a.ActiveScraperNames(), []string{"TMDB", "Douban", "Bangumi", "TVmaze", "Apple TV"}) {
 		t.Fatalf("unexpected provider status with a keychain credential: %v", a.ActiveScraperNames())
 	}
 	if a.Library.Scanner == nil || a.Library.Scrapers == nil || a.Downloads == nil || a.CloudSync == nil || a.VFSGateway != nil {
@@ -319,7 +325,7 @@ func TestV2InitialScanAndTMDBPendingScrape(t *testing.T) {
 	}
 	item, err := a.LibraryDB.GetMediaItem(ctx, file.ItemID)
 	checkPluginE2E(t, err)
-	if item.Overview != "Scraped without a rescan" || item.PosterKey != tmdb.URL+"/first-images/w500/first.jpg" ||
+	if item.Overview != "Scraped without a rescan" || item.PosterKey != tmdb.URL+"/first-images/w780/first.jpg" ||
 		detailCalls.Load() != 1 || lists.Load() != 1 {
 		t.Fatalf("unexpected pending scrape result %+v, detail calls %d, listings %d", item, detailCalls.Load(), lists.Load())
 	}
@@ -339,7 +345,7 @@ func TestV2InitialScanAndTMDBPendingScrape(t *testing.T) {
 	item, err = a.LibraryDB.GetMediaItem(ctx, item.ID)
 	checkPluginE2E(t, err)
 	if !item.ScrapeLocked || item.Title != "Alternate" || item.Overview != "Rematched" ||
-		item.PosterKey != tmdb.URL+"/new-images/w500/alternate.jpg" {
+		item.PosterKey != tmdb.URL+"/new-images/w780/alternate.jpg" {
 		t.Fatalf("rematched item %+v", item)
 	}
 }
@@ -484,7 +490,7 @@ func TestV2ApplicationRestoresPluginHostsBeforePlatform(t *testing.T) {
 	if _, ok := a.Library.Scrapers.Get("fixture.scraper"); !ok {
 		t.Fatal("JS scraper missing from the application registry")
 	}
-	if got := a.ActiveScraperNames(); !slices.Equal(got, []string{"Bangumi", "TVmaze", "Apple TV", "Fixture"}) {
+	if got := a.ActiveScraperNames(); !slices.Equal(got, []string{"Douban", "Bangumi", "TVmaze", "Apple TV", "Fixture"}) {
 		t.Fatalf("active scraper names: %v", got)
 	}
 	disableV2BuiltinMetadata(t, a)
@@ -945,6 +951,8 @@ func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
 			io.WriteString(w, `{"list":[]}`)
 		case "/bangumi/v0/subjects/71":
 			io.WriteString(w, bangumiMovie)
+		case "/bangumi/v0/subjects/71/characters", "/bangumi/v0/subjects/71/persons":
+			io.WriteString(w, `[]`)
 		case "/tvmaze/search/shows":
 			if params.Get("q") != "Lantern" {
 				t.Errorf("TVmaze search query: %v", params)
@@ -952,6 +960,13 @@ func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
 			io.WriteString(w, `[{"show":`+tvmazeSeries+`}]`)
 		case "/tvmaze/shows/25":
 			io.WriteString(w, tvmazeSeries)
+		case "/tvmaze/shows/25/images":
+			io.WriteString(w, `[{"type":"background","main":true,"resolutions":{"original":{"url":"https://images.example/tvmaze-bg.jpg","width":1920,"height":1080}}}]`)
+		case "/tvmaze/shows/25/seasons":
+			io.WriteString(w, `[
+				{"id":251,"number":1,"name":"","premiereDate":"2022-04-01"},
+				{"id":252,"number":2,"name":"Lantern Season 2","premiereDate":"2024-05-01"}
+			]`)
 		case "/tvmaze/shows/25/episodes":
 			io.WriteString(w, `[
 				{"season":1,"number":1,"name":"TVmaze premiere","image":{"original":"https://images.example/still.jpg"}},
@@ -990,12 +1005,12 @@ func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
 	ctx := t.Context()
 	checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, "zh-CN"))
 	checkPluginE2E(t, a.ensureMediaPlatform())
-	wantNames := []string{"Bangumi", "TVmaze", "Apple TV"}
+	wantNames := []string{"Douban", "Bangumi", "TVmaze", "Apple TV"}
 	if a.HasTMDB() || !a.HasScrapers() || !slices.Equal(a.ActiveScraperNames(), wantNames) ||
 		!(welcomeLibrary{welcomeBridge{app: a}}).ScraperStatus().HasMovieSeriesScraper {
 		t.Fatalf("default zero-key scraper status: %v", a.ActiveScraperNames())
 	}
-	for index, key := range []config.Key{config.KeyScraperBangumiEnabled, config.KeyScraperTVmazeEnabled, config.KeyScraperITunesEnabled} {
+	for index, key := range []config.Key{config.KeyScraperDoubanEnabled, config.KeyScraperBangumiEnabled, config.KeyScraperTVmazeEnabled, config.KeyScraperITunesEnabled} {
 		checkPluginE2E(t, a.Config.Set(key, false))
 		want := slices.Delete(slices.Clone(wantNames), index, index+1)
 		if got := a.ActiveScraperNames(); !slices.Equal(got, want) {
@@ -1008,6 +1023,7 @@ func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
 	}
 	tvmaze, err := library.NewTVmaze(library.TVmazeOptions{BaseURL: server.URL + "/tvmaze"})
 	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.Config.Set(config.KeyScraperDoubanEnabled, false))
 	itunes, err := library.NewITunes(library.ITunesOptions{BaseURL: server.URL + "/itunes"})
 	checkPluginE2E(t, err)
 	checkPluginE2E(t, a.Library.Scrapers.ReplaceProvider(tvmaze))
@@ -1047,12 +1063,12 @@ func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
 		t.Fatalf("Bangumi did not enrich the movie: %+v", bangumi)
 	}
 	apple := itemFor(appleFile)
-	if apple.Overview != "Apple movie overview" || apple.PosterKey != "https://images.example/apple/600x600bb.jpg" {
+	if apple.Overview != "Apple movie overview" || apple.PosterKey != "https://images.example/apple/1200x1200bb.jpg" {
 		t.Fatalf("Apple TV did not enrich the movie: %+v", apple)
 	}
 	series := itemFor(firstEpisode)
 	if series.Kind != "series" || series.Overview != "TVmaze overview." ||
-		series.PosterKey != "https://images.example/tvmaze.jpg" || series.Rating != 8.5 {
+		series.PosterKey != "https://images.example/tvmaze.jpg" || series.BackdropKey != "https://images.example/tvmaze-bg.jpg" || series.Rating != 8.5 {
 		t.Fatalf("TVmaze did not enrich the series: %+v", series)
 	}
 	episodes, err := a.LibraryDB.ListEpisodes(ctx, series.ID)
@@ -1077,4 +1093,196 @@ func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
 		t.Fatalf("active providers after priority change: %v", got)
 	}
 	search(library.ITunesID)
+}
+
+func TestV2SourceScanStaysOnlineWhenMetadataScraperTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	slowBangumi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer func() {
+		close(release)
+		slowBangumi.Close()
+	}()
+
+	a := newV2App(t, t.TempDir())
+	ctx := t.Context()
+	disableV2BuiltinMetadata(t, a)
+	checkPluginE2E(t, a.Config.Set(config.KeyLibraryAutoScan, false))
+	checkPluginE2E(t, a.ensureMediaPlatform())
+	bangumi, err := library.NewBangumi(library.BangumiOptions{
+		BaseURL: slowBangumi.URL,
+		Client:  &http.Client{Timeout: 50 * time.Millisecond},
+	})
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.Library.Scrapers.ReplaceProvider(bangumi))
+
+	dir := t.TempDir()
+	const moviePath = "红辣椒 (2006)/红辣椒 (2006).mp4"
+	fullPath := filepath.Join(dir, filepath.FromSlash(moviePath))
+	checkPluginE2E(t, os.MkdirAll(filepath.Dir(fullPath), 0700))
+	checkPluginE2E(t, os.WriteFile(fullPath, pluginE2EWave(), 0600))
+
+	source, err := a.AddVFSSource(ctx, welcome.SourceConfig{Kind: welcome.SourceLocal, Name: "Torrent", LocalPath: dir})
+	checkPluginE2E(t, err)
+	_, err = a.ScanSource(ctx, source.ID)
+	if err != nil {
+		t.Fatalf("ScanSource failed on metadata timeout: %v", err)
+	}
+
+	ws := welcomeSources{welcomeBridge{app: a}}
+	srcs := ws.ListSources()
+	if len(srcs) != 1 || srcs[0].Status != welcome.SourceOnline || srcs[0].LastError != "" || srcs[0].LastScanAt.IsZero() {
+		t.Fatalf("expected source to stay online without error after metadata timeout, got %+v", srcs)
+	}
+	file, err := a.LibraryDB.FindMediaFile(ctx, source.ID, moviePath)
+	checkPluginE2E(t, err)
+	item, err := a.LibraryDB.GetMediaItem(ctx, file.ItemID)
+	checkPluginE2E(t, err)
+	if !item.ScrapePending() {
+		t.Fatalf("expected item to remain scrape-pending after Bangumi timeout: %+v", item)
+	}
+	if err := a.ScrapePendingAll(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected explicit ScrapePendingAll to report timeout, got %v", err)
+	}
+}
+
+func TestV2WelcomeContinueWatchingEpisodeSeasonAndDedup(t *testing.T) {
+	a := newV2App(t, t.TempDir())
+	ctx := t.Context()
+	disableV2BuiltinMetadata(t, a)
+	checkPluginE2E(t, a.Config.Set(config.KeyLibraryAutoScan, false))
+	checkPluginE2E(t, a.ensureMediaPlatform())
+
+	dir := t.TempDir()
+	ep1Path := "Cyberpunk Edgerunners/Season 1/Cyberpunk.Edgerunners.S01E01.mp4"
+	ep2Path := "Cyberpunk Edgerunners/Season 1/Cyberpunk.Edgerunners.S01E02.mp4"
+	for _, rel := range []string{ep1Path, ep2Path} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		checkPluginE2E(t, os.MkdirAll(filepath.Dir(full), 0700))
+		checkPluginE2E(t, os.WriteFile(full, pluginE2EWave(), 0600))
+	}
+
+	source, err := a.AddVFSSource(ctx, welcome.SourceConfig{Kind: welcome.SourceLocal, Name: "Anime", LocalPath: dir})
+	checkPluginE2E(t, err)
+	_, err = a.ScanSource(ctx, source.ID)
+	checkPluginE2E(t, err)
+
+	f1, err := a.LibraryDB.FindMediaFile(ctx, source.ID, ep1Path)
+	checkPluginE2E(t, err)
+	f2, err := a.LibraryDB.FindMediaFile(ctx, source.ID, ep2Path)
+	checkPluginE2E(t, err)
+
+	now := time.Now()
+	// Mark S01E01 watched -> NextUp resolves S01E02 with SeasonNum=1, EpisodeNum=2.
+	checkPluginE2E(t, a.LibraryDB.PutWatchProgress(ctx, library.WatchProgress{
+		MediaKey: f1.ID, PositionSec: 1200, DurationSec: 1200, Watched: true, LastPlayedAt: now.Add(-10 * time.Minute), UpdatedAt: now,
+	}))
+
+	wl := welcomeLibrary{welcomeBridge{app: a}}
+	nextItems := wl.ContinueWatching()
+	if len(nextItems) != 1 {
+		t.Fatalf("ContinueWatching(NextUp only) = %d items, want 1: %+v", len(nextItems), nextItems)
+	}
+	if !nextItems[0].IsNextUp || nextItems[0].SeasonNum != 1 || nextItems[0].EpisodeNum != 2 || nextItems[0].EpisodeCode != "S01E02" {
+		t.Fatalf("ContinueWatching(NextUp) = %+v, want IsNextUp=true S01E02", nextItems[0])
+	}
+
+	// Start watching S01E02 -> ContinueWatching must return S01E02 ONCE (deduplicated against NextUp), with SeasonNum=1, EpisodeNum=2.
+	checkPluginE2E(t, a.LibraryDB.PutWatchProgress(ctx, library.WatchProgress{
+		MediaKey: f2.ID, PositionSec: 300, DurationSec: 1400, Watched: false, LastPlayedAt: now, UpdatedAt: now,
+	}))
+	inProgItems := wl.ContinueWatching()
+	if len(inProgItems) != 1 {
+		t.Fatalf("ContinueWatching(in-progress + NextUp overlap) = %d items, want 1 (no duplicate): %+v", len(inProgItems), inProgItems)
+	}
+	if inProgItems[0].IsNextUp || inProgItems[0].SeasonNum != 1 || inProgItems[0].EpisodeNum != 2 || inProgItems[0].EpisodeCode != "S01E02" {
+		t.Fatalf("ContinueWatching(in-progress) = %+v, want IsNextUp=false S01E02", inProgItems[0])
+	}
+}
+
+func TestV2WelcomeHistoryScrapedMetadataAndLegacyContinue(t *testing.T) {
+	a := newV2App(t, t.TempDir())
+	ctx := t.Context()
+	disableV2BuiltinMetadata(t, a)
+	checkPluginE2E(t, a.Config.Set(config.KeyLibraryAutoScan, false))
+	checkPluginE2E(t, a.ensureMediaPlatform())
+
+	dir := t.TempDir()
+	epRel := "Cyberpunk.Edgerunners.S02/Cyberpunk.Edgerunners.S02E01.1080p.mp4"
+	fullPath := filepath.Join(dir, filepath.FromSlash(epRel))
+	checkPluginE2E(t, os.MkdirAll(filepath.Dir(fullPath), 0700))
+	checkPluginE2E(t, os.WriteFile(fullPath, pluginE2EWave(), 0600))
+
+	source, err := a.AddVFSSource(ctx, welcome.SourceConfig{Kind: welcome.SourceLocal, Name: "Anime", LocalPath: dir})
+	checkPluginE2E(t, err)
+	_, err = a.ScanSource(ctx, source.ID)
+	checkPluginE2E(t, err)
+
+	f, err := a.LibraryDB.FindMediaFile(ctx, source.ID, epRel)
+	checkPluginE2E(t, err)
+	ep, err := a.LibraryDB.GetEpisode(ctx, f.EpisodeID)
+	checkPluginE2E(t, err)
+	item, err := a.LibraryDB.GetMediaItem(ctx, ep.SeriesID)
+	checkPluginE2E(t, err)
+
+	// Simulate scraped metadata on series & episode.
+	item.Title = "赛博浪客"
+	item.PosterKey = "poster-edgerunners"
+	item.BackdropKey = "backdrop-edgerunners"
+	checkPluginE2E(t, a.LibraryDB.PutMediaItem(ctx, item))
+	ep.Title = "新的开始"
+	ep.StillKey = "still-s02e01"
+	checkPluginE2E(t, a.LibraryDB.PutEpisode(ctx, ep))
+
+	wl := welcomeLibrary{welcomeBridge{app: a}}
+
+	// 1. ResolveHistoryMetadata resolves both raw local path and file:// URL to scraped metadata.
+	fileURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(fullPath)}).String()
+	resolved := wl.ResolveHistoryMetadata([]string{fullPath, fileURL, "/nonexistent/other.mkv"})
+	for _, key := range []string{fullPath, fileURL} {
+		meta, ok := resolved[key]
+		if !ok {
+			t.Fatalf("ResolveHistoryMetadata(%q) missing, got %+v", key, resolved)
+		}
+		if meta.MediaID != item.ID || meta.EpisodeID != ep.ID || meta.Title != "赛博浪客" || meta.Subtitle != "新的开始" ||
+			meta.SeasonNum != 2 || meta.EpisodeNum != 1 || meta.EpisodeCode != "S02E01" ||
+			meta.PosterKey != "poster-edgerunners" || meta.BackdropKey != "backdrop-edgerunners" ||
+			meta.PlayURL != filePlayURL(f) {
+			t.Fatalf("ResolveHistoryMetadata(%q) = %+v, want scraped Cyberpunk metadata", key, meta)
+		}
+	}
+	if _, ok := resolved["/nonexistent/other.mkv"]; ok {
+		t.Fatalf("unexpected metadata for unindexed path: %+v", resolved["/nonexistent/other.mkv"])
+	}
+
+	// 2. Legacy path-keyed watch_progress row + HistoryStore entry resolves to scraped metadata.
+	now := time.Now()
+	checkPluginE2E(t, a.History.Add(model.HistoryEntry{
+		URL:      fullPath,
+		Name:     filepath.Base(fullPath),
+		Progress: 5 * time.Minute,
+		Duration: 29 * time.Minute,
+		Date:     now,
+	}))
+	checkPluginE2E(t, a.LibraryDB.PutWatchProgress(ctx, library.WatchProgress{
+		MediaKey:     library.LegacyMediaKey(fullPath),
+		PositionSec:  300,
+		DurationSec:  1740,
+		Watched:      false,
+		LastPlayedAt: now,
+		UpdatedAt:    now,
+	}))
+	cont := wl.ContinueWatching()
+	if len(cont) != 1 {
+		t.Fatalf("ContinueWatching(legacy path key) = %d items, want 1: %+v", len(cont), cont)
+	}
+	got := cont[0]
+	if got.MediaID != item.ID || got.Title != "赛博浪客" || got.Subtitle != "新的开始" ||
+		got.SeasonNum != 2 || got.EpisodeNum != 1 || got.BackdropKey != "backdrop-edgerunners" || got.LocalPath == "" {
+		t.Fatalf("ContinueWatching(legacy path key) = %+v, want scraped metadata + LocalPath", got)
+	}
 }

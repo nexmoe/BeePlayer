@@ -1,7 +1,6 @@
 package welcome
 
 import (
-	"math"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -168,112 +167,38 @@ func welcomeLineIcon(name string, size float32, stroke float64, colorFn func(dar
 		ic = line.Save()
 	case "message-square", "chat":
 		ic = line.MessageSquare()
+	case "mail":
+		ic = line.Mail()
+	case "more-horizontal", "ellipsis":
+		ic = line.MoreHorizontal()
 	default:
 		ic = line.Info()
 	}
 	return studio.LineIconView(ic, size, stroke, colorFn)
 }
 
-// welcomeFilledStarIcon renders a crisp vector-filled 5-point star using MyGo's Path painter.
+// welcomeFilledStarIcon renders Kubai's filled 5-point star icon.
 func welcomeFilledStarIcon(size float32, colorFn func(dark bool) s.Color) ui.Element {
-	return ui.Box().
-		Role(ui.RoleNone).
-		Style(
-			s.Width(size),
-			s.Height(size),
-			s.NoShrink(true),
-		).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			dark := false
-			if th := p.Theme(); th != nil {
-				dark = th.Dark
-			}
-			c := s.Hex("#F59E0B")
-			if colorFn != nil {
-				c = colorFn(dark)
-			}
-			cx := r.X + r.W/2
-			cy := r.Y + r.H/2
-			outerR := float64(min(r.W, r.H)) * 0.46
-			innerR := outerR * 0.42
-			var star ui.Path
-			for i := 0; i < 10; i++ {
-				angle := -math.Pi/2 + float64(i)*math.Pi/5
-				rad := outerR
-				if i%2 == 1 {
-					rad = innerR
-				}
-				x := cx + float32(math.Cos(angle)*rad)
-				y := cy + float32(math.Sin(angle)*rad)
-				if i == 0 {
-					star.MoveTo(x, y)
-				} else {
-					star.LineTo(x, y)
-				}
-			}
-			star.Close()
-			p.FillPath(&star, c)
-		})
+	if colorFn == nil {
+		colorFn = func(bool) s.Color { return s.Hex("#F59E0B") }
+	}
+	return studio.LineFilledIconView(line.Star(), size, 1.8, colorFn)
 }
 
-// welcomeFilledPlayIcon renders a crisp vector-filled right-pointing play triangle.
+// welcomeFilledPlayIcon renders Kubai's filled play icon.
 func welcomeFilledPlayIcon(size float32, colorFn func(dark bool) s.Color) ui.Element {
-	return ui.Box().
-		Role(ui.RoleNone).
-		Style(
-			s.Width(size),
-			s.Height(size),
-			s.NoShrink(true),
-		).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			dark := false
-			if th := p.Theme(); th != nil {
-				dark = th.Dark
-			}
-			c := s.Hex("#FFFFFF")
-			if colorFn != nil {
-				c = colorFn(dark)
-			}
-			x0 := r.X + r.W*0.22
-			x1 := r.X + r.W*0.86
-			y0 := r.Y + r.H*0.14
-			yMid := r.Y + r.H*0.50
-			y1 := r.Y + r.H*0.86
-			var tri ui.Path
-			tri.MoveTo(x0, y0)
-			tri.LineTo(x1, yMid)
-			tri.LineTo(x0, y1)
-			tri.Close()
-			p.FillPath(&tri, c)
-		})
+	if colorFn == nil {
+		colorFn = func(bool) s.Color { return s.Hex("#FFFFFF") }
+	}
+	return studio.LineFilledIconView(line.Play(), size, 1.8, colorFn)
 }
 
-// welcomeMoreDotsIcon renders three crisp horizontal dots (⋯) for overflow menus.
+// welcomeMoreDotsIcon renders Kubai's horizontal three-dot overflow icon (⋯).
 func welcomeMoreDotsIcon(size float32, colorFn func(dark bool) s.Color) ui.Element {
-	return ui.Box().
-		Role(ui.RoleNone).
-		Style(
-			s.Width(size),
-			s.Height(size),
-			s.NoShrink(true),
-		).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			dark := false
-			if th := p.Theme(); th != nil {
-				dark = th.Dark
-			}
-			c := studio.MutedIconColor(dark)
-			if colorFn != nil {
-				c = colorFn(dark)
-			}
-			cx := r.X + r.W/2
-			cy := r.Y + r.H/2
-			dotR := r.W * 0.09
-			gap := r.W * 0.29
-			for _, x := range []float32{cx - gap, cx, cx + gap} {
-				p.Fill(ui.Rect{X: x - dotR, Y: cy - dotR, W: dotR * 2, H: dotR * 2}, c, dotR)
-			}
-		})
+	if colorFn == nil {
+		colorFn = studio.MutedIconColor
+	}
+	return studio.LineIconView(line.MoreHorizontal(), size, 1.8, colorFn)
 }
 
 func sourceKindBadgeLabel(kind SourceKind) string {

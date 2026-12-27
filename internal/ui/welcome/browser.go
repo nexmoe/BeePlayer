@@ -24,6 +24,7 @@ const (
 	plexAuthAuthorized = "authorized"
 
 	defaultPlexPollInterval = 2 * time.Second
+	defaultPlexAuthTimeout  = 15 * time.Minute
 )
 
 type sourceFormState struct {
@@ -395,7 +396,25 @@ func (f *sourceFormState) toConfig(schemas []PluginSourceSchema) SourceConfig {
 }
 
 func (w *WelcomeWindow) openAddSourceModal() {
-	w.sourceForm.resetForNew(SourceLocal, w.deps.MediaAuth != nil)
+	w.openAddSourceModalForKind(SourceLocal)
+}
+
+func (w *WelcomeWindow) openAddSourceModalForKind(kind SourceKind) {
+	if kind == "" {
+		kind = SourceLocal
+	}
+	w.sourceForm.resetForNew(kind, w.deps.MediaAuth != nil)
+	if kind == SourceS3 && strings.TrimSpace(w.sourceForm.region.Peek()) == "" {
+		w.sourceForm.region.Set("auto")
+	}
+	w.sourceModalOpen.Set(true)
+}
+
+func (w *WelcomeWindow) openAddPluginSourceModal(schema PluginSourceSchema) {
+	w.sourceForm.resetForNew(SourcePlugin, w.deps.MediaAuth != nil)
+	w.sourceForm.pluginID.Set(schema.PluginID)
+	w.sourceForm.seedPluginDefaults(schema)
+	w.sourceForm.resetAuthUI(jfAuthModeAPIKey)
 	w.sourceModalOpen.Set(true)
 }
 
@@ -470,7 +489,7 @@ func (w *WelcomeWindow) startPlexAuth() {
 		return
 	}
 	f.cancelMediaAuth()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), defaultPlexAuthTimeout)
 	f.authMu.Lock()
 	f.plexPollCancel = cancel
 	f.authMu.Unlock()
@@ -489,6 +508,7 @@ func (w *WelcomeWindow) startPlexAuth() {
 	}
 
 	go func() {
+		defer cancel()
 		pinID, code, authURL, err := w.deps.MediaAuth.StartPlexPIN(ctx)
 		if ctx.Err() != nil {
 			return
@@ -770,7 +790,171 @@ func (w *WelcomeWindow) findSource(sourceID string) (SourceItem, bool) {
 	return SourceItem{}, false
 }
 
-func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID string, colors func() studio.Colors) {
+func (w *WelcomeWindow) renderBrowserHeaderLeft(sourceID string, colors func() studio.Colors) {
+	ui.Dynamic(func() {
+		_ = w.dataRev.Get()
+		curPath := cleanBrowserPath(w.browserPath.Get())
+		if curPath != "" {
+			w.renderMinimalBackButton(colors)
+		}
+		src, ok := w.findSource(sourceID)
+		if !ok {
+			return
+		}
+		segs := BreadcrumbSegments(curPath)
+		ui.Row().
+			Role(ui.RoleNone).
+			Label("Browser Breadcrumb Bar").
+			Scrollbars(false).
+			Style(
+				s.MinWidth(0),
+				s.Align(s.Center),
+				s.Justify(s.Start),
+				s.Gap(4),
+				s.Dynamic(func() s.Attr {
+					if isCompactLayout() {
+						return s.Of(s.Grow(1), s.Overflow(s.ScrollX))
+					}
+					return s.Attr{}
+				}),
+			).
+			Children(func() {
+				ui.ButtonBase().
+					Label("Breadcrumb Root "+src.Name).
+					OnClick(func() { w.openSourceDir(src.ID, "") }).
+					Style(
+						s.Height(28),
+						s.Padding(0, 8, 0, 0),
+						s.Radius(8),
+						s.Align(s.Center),
+						s.Justify(s.Start),
+						s.Gap(6),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(studio.RowTransition),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							col := sc.TextPrimary
+							if len(segs) > 0 {
+								col = sc.TextSecondary
+							}
+							return s.Of(
+								s.TextColor(col),
+								s.Hover(s.TextColor(sc.TextPrimary)),
+							)
+						}),
+					).Children(func() {
+					sourceLayeredIcon(src.Kind, 16, nil)
+					ui.Text(src.Name).Style(
+						s.FontSize(13.5),
+						s.FontWeight(s.Semibold),
+						s.SingleLine(true),
+						s.TextAlign(s.Start),
+					)
+				})
+
+				for i, seg := range segs {
+					target := seg.Path
+					lbl := seg.Label
+					isLast := i == len(segs)-1
+					welcomeLineIcon("chevron-right", 12, 1.7, studio.SubtleIconColor)
+					ui.ButtonBase().
+						Label("Breadcrumb "+lbl).
+						OnClick(func() { w.openSourceDir(src.ID, target) }).
+						Style(
+							s.Height(26),
+							s.Padding(0, 7),
+							s.Radius(7),
+							s.Align(s.Center),
+							s.Justify(s.Start),
+							s.Cursor(s.CursorPointer),
+							ui.Animate(studio.RowTransition),
+							s.Dynamic(func() s.Attr {
+								sc := colors()
+								col := sc.TextSecondary
+								if isLast {
+									col = sc.TextPrimary
+								}
+								return s.Of(
+									s.TextColor(col),
+									s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
+								)
+							}),
+						).Children(func() {
+						weight := s.Medium
+						if isLast {
+							weight = s.Semibold
+						}
+						ui.Text(lbl).Style(s.FontSize(13), s.FontWeight(weight), s.SingleLine(true), s.TextAlign(s.Start))
+					})
+				}
+			})
+	})
+}
+
+func (w *WelcomeWindow) renderBrowserHeaderRight(sourceID string, colors func() studio.Colors) {
+	ui.Dynamic(func() {
+		_ = w.dataRev.Get()
+		src, hasSrc := w.findSource(sourceID)
+		if !hasSrc {
+			return
+		}
+		if src.Status != SourceScanning {
+			rescanLabel := i18n.T("welcome.action.rescan")
+			ui.ButtonBase().
+				Label(rescanLabel).
+				Tooltip(rescanLabel).
+				OnClick(func() { w.triggerRescanSource(sourceID) }).
+				Style(minimalHeaderIconBtnStyle(colors, nil)).
+				Children(func() {
+					welcomeLineIcon("refresh", 14.5, 1.8, studio.MutedIconColor)
+				})
+		}
+
+		moreOpen := ui.NewSignal(false)
+		moreBtn := ui.ButtonBase().
+			Label("Source Actions").
+			Tooltip(i18n.T("welcome.detail.moreActions")).
+			OnClick(func() { moreOpen.Set(!moreOpen.Peek()) }).
+			Style(minimalHeaderIconBtnStyle(colors, nil)).
+			Children(func() {
+				welcomeMoreDotsIcon(16, studio.MutedIconColor)
+			})
+		ui.PopoverBase(moreBtn, moreOpen, func(panel ui.Element) {
+			panel.Label("Source Actions Menu")
+			panel.Style(minimalPopoverPanelStyle(colors, 168))
+			panel.Children(func() {
+				ui.ButtonBase().
+					Label(i18n.T("welcome.sources.editBtn")).
+					OnClick(func() {
+						moreOpen.Set(false)
+						w.openEditSourceModal(src)
+					}).
+					Style(minimalPopoverItemStyle(colors, false)).
+					Children(func() {
+						welcomeLineIcon("sliders", 13.5, 1.75, studio.MutedIconColor)
+						ui.Text(i18n.T("welcome.sources.editBtn")).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true))
+					})
+				ui.ButtonBase().
+					Label(i18n.T("welcome.sources.removeBtn")).
+					OnClick(func() {
+						moreOpen.Set(false)
+						if w.deps.Sources != nil {
+							_ = w.deps.Sources.RemoveSource(src.ID)
+						}
+						w.SelectNav(NavSources)
+						w.Refresh()
+					}).
+					Style(minimalPopoverItemStyle(colors, true)).
+					Children(func() {
+						welcomeLineIcon("trash", 13.5, 1.75, func(dark bool) s.Color { return colors().Danger })
+						ui.Text(i18n.T("welcome.sources.removeBtn")).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true))
+					})
+			})
+		})
+	})
+}
+
+func (w *WelcomeWindow) renderSourceBrowserView(viewCtx context.Context, sourceID string, colors func() studio.Colors) {
 	scroll := w.scrollFor(SourceNavID(sourceID))
 	ui.ScrollView().
 		TrackScroll(scroll).
@@ -779,14 +963,15 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 			s.Grow(1),
 			s.MinHeight(0),
 			s.Width(s.Fill),
-			s.Padding(6, studio.ContentPadX, 32, studio.ContentPadX),
 			s.Gap(14),
+			s.Dynamic(func() s.Attr {
+				px := currentPagePadX()
+				return s.Padding(PagePadTop, px, PagePadBottom, px)
+			}),
 		).Children(func() {
-		// Top bar: source missing card OR breadcrumb + management bar
 		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
-			src, ok := w.findSource(sourceID)
-			if !ok {
+			if _, ok := w.findSource(sourceID); !ok {
 				studio.StudioCard("Source Missing Card", colors, s.Of(s.Padding(36, 20), s.Align(s.Center), s.Gap(8)), func() {
 					ui.Text(i18n.T("welcome.browser.notFound")).Style(
 						s.FontSize(13.5),
@@ -794,97 +979,8 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 					)
 				})
-				return
 			}
-
-			// Source metadata + breadcrumb + management bar
-			studio.StudioCard("Browser Breadcrumb Bar", colors, s.Padding(10, studio.CardPadX), func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(8)).Children(func() {
-					// Breadcrumb trail
-					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(4)).Children(func() {
-						ui.ButtonBase().
-							Label("Breadcrumb Root "+src.Name).
-							OnClick(func() { w.openSourceDir(src.ID, "") }).
-							Style(
-								s.Padding(3, 8, 3, 0),
-								s.Radius(6),
-								s.Align(s.Center),
-								s.Justify(s.Start),
-								s.Gap(6),
-								s.Cursor(s.CursorPointer),
-								ui.Animate(studio.RowTransition),
-								s.Dynamic(func() s.Attr {
-									sc := colors()
-									return s.Of(
-										s.TextColor(sc.TextPrimary),
-										s.Hover(s.Background(sc.HoverBg)),
-									)
-								}),
-							).Children(func() {
-							sourceLayeredIcon(src.Kind, 16, nil)
-							ui.Text(src.Name).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.SingleLine(true), s.TextAlign(s.Start))
-						})
-
-						for _, seg := range BreadcrumbSegments(w.browserPath.Get()) {
-							target := seg.Path
-							lbl := seg.Label
-							welcomeLineIcon("chevron-right", 12, 1.7, studio.SubtleIconColor)
-							ui.ButtonBase().
-								Label("Breadcrumb "+lbl).
-								OnClick(func() { w.openSourceDir(src.ID, target) }).
-								Style(
-									s.Padding(3, 7),
-									s.Radius(6),
-									s.Align(s.Center),
-									s.Justify(s.Start),
-									s.Cursor(s.CursorPointer),
-									ui.Animate(studio.RowTransition),
-									s.Dynamic(func() s.Attr {
-										sc := colors()
-										return s.Of(
-											s.TextColor(sc.TextSecondary),
-											s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
-										)
-									}),
-								).Children(func() {
-								ui.Text(lbl).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true), s.TextAlign(s.Start))
-							})
-						}
-					})
-
-					// Source actions: Edit & Remove
-					ui.ButtonBase().
-						Label(i18n.T("welcome.sources.editBtn")).
-						OnClick(func() { w.openEditSourceModal(src) }).
-						Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
-						Children(func() {
-							ui.Text(i18n.T("welcome.sources.editBtn")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
-						})
-					ui.ButtonBase().
-						Label(i18n.T("welcome.sources.removeBtn")).
-						OnClick(func() {
-							if w.deps.Sources != nil {
-								_ = w.deps.Sources.RemoveSource(src.ID)
-							}
-							w.SelectNav(NavHome)
-							w.Refresh()
-						}).
-						Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
-						Children(func() {
-							ui.Text(i18n.T("welcome.sources.removeBtn")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
-						})
-				})
-			})
 		})
-
-		// Live per-source scanning / scraping progress banner (stays mounted across ticks)
-		w.renderProgressBannerSlot("Browser Scan Progress Banner", func() (string, ScanProgressView, bool) {
-			src, ok := w.findSource(sourceID)
-			if !ok || src.Status != SourceScanning {
-				return "", ScanProgressView{}, false
-			}
-			return "", effectiveScanProgress(src), true
-		}, colors)
 
 		// Per-source scan error banner with Retry Scan action
 		w.renderSourceErrorBannerSlot(sourceID, colors)
@@ -892,10 +988,10 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 		// Per-source scan completion confirmation banner (auto-dismisses after ~5s)
 		w.renderScanDoneBannerSlot(sourceID, colors)
 
-		// TMDB setup hint banner (when source is not scanning and movie/TV items await metadata)
+		// TMDB setup hint banner (when source is scannable, not scanning, and movie/TV items await metadata)
 		w.renderTMDBSetupHintSlot("Browser TMDB Setup Hint", func() bool {
 			src, ok := w.findSource(sourceID)
-			return ok && src.Status != SourceScanning
+			return ok && !src.ScanDisabled && src.Status != SourceScanning
 		}, colors)
 
 		// Directory listing card
@@ -936,12 +1032,18 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 				// Column header row
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Padding(8, studio.CardPadX),
 					s.Align(s.Center),
 					s.Justify(s.Start),
 					s.Gap(12),
 					s.Dynamic(func() s.Attr {
-						return s.Background(colors().TileSurface)
+						px := studio.CardPadX
+						if isCompactLayout() {
+							px = 12
+						}
+						return s.Of(
+							s.Padding(8, px),
+							s.Background(colors().TileSurface),
+						)
 					}),
 				).Children(func() {
 					ui.Text(i18n.T("welcome.browser.colName")).
@@ -955,37 +1057,46 @@ func (w *WelcomeWindow) renderSourceBrowserView(_ context.Context, sourceID stri
 							s.TextAlign(s.Start),
 							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
 						)
-					ui.Text(i18n.T("welcome.browser.colType")).Style(
-						s.Width(76),
-						s.NoShrink(true),
-						s.FontSize(11),
-						s.FontWeight(s.Semibold),
-						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-					)
+					ui.Show(func() bool { return !isCompactLayout() }, func() {
+						ui.Text(i18n.T("welcome.browser.colType")).Style(
+							s.Width(76),
+							s.NoShrink(true),
+							s.FontSize(11),
+							s.FontWeight(s.Semibold),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+						)
+					})
 					ui.Text(i18n.T("welcome.browser.colSize")).Style(
-						s.Width(74),
 						s.NoShrink(true),
 						s.FontSize(11),
 						s.FontWeight(s.Semibold),
 						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+						s.Dynamic(func() s.Attr {
+							wCol := float32(74)
+							if isCompactLayout() {
+								wCol = 64
+							}
+							return s.Of(s.Width(wCol), s.TextColor(colors().TextMuted))
+						}),
 					)
-					ui.Text(i18n.T("welcome.browser.colDate")).Style(
-						s.Width(96),
-						s.NoShrink(true),
-						s.FontSize(11),
-						s.FontWeight(s.Semibold),
-						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-					)
+					ui.Show(func() bool { return !isCompactLayout() }, func() {
+						ui.Text(i18n.T("welcome.browser.colDate")).Style(
+							s.Width(96),
+							s.NoShrink(true),
+							s.FontSize(11),
+							s.FontWeight(s.Semibold),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+						)
+					})
 					ui.Box().Style(s.Width(32), s.NoShrink(true))
 				})
 
 				for _, entry := range entries {
 					e := entry
 					w.cardDivider(colors)
-					w.renderBrowserEntryRow(src, e, colors)
+					w.renderBrowserEntryRow(viewCtx, src, e, colors)
 				}
 			})
 		})
@@ -1151,7 +1262,7 @@ func (w *WelcomeWindow) renderScanDoneBannerSlot(sourceID string, colors func() 
 	})
 }
 
-func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, colors func() studio.Colors) {
+func (w *WelcomeWindow) renderBrowserEntryRow(viewCtx context.Context, src SourceItem, e BrowserEntry, colors func() studio.Colors) {
 	icon := "video"
 	typeLabel := i18n.T("welcome.browser.kindFile")
 	if e.IsDir {
@@ -1176,15 +1287,44 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 		dateStr = e.ModTime.Format("2006-01-02")
 	}
 
+	artKey := strings.TrimSpace(e.ArtworkURL)
+	var artSig *ui.Signal[*ui.Bitmap]
+	if artKey != "" {
+		initialBmp, resolved := w.peekPoster("art:" + artKey)
+		artSig = ui.NewSignal(initialBmp)
+		if !resolved && w.deps.ArtworkLoader != nil {
+			disposed := false
+			ui.OnCleanup(func() { disposed = true })
+			w.requestArtwork(viewCtx, artKey, func(bmp *ui.Bitmap) {
+				w.poster.post(func() {
+					if !disposed && bmp != nil {
+						artSig.Set(bmp)
+					}
+				})
+			})
+		}
+	}
+
+	rowMinH := float32(42)
+	if artKey != "" || strings.TrimSpace(e.Subtitle) != "" {
+		rowMinH = 52
+	}
+
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.MinHeight(42),
-		s.Padding(6, studio.CardPadX),
+		s.MinHeight(rowMinH),
 		s.Align(s.Center),
 		s.Gap(12),
 		ui.Animate(studio.RowTransition),
 		s.Dynamic(func() s.Attr {
-			return s.Hover(s.Background(colors().HoverBg))
+			px := studio.CardPadX
+			if isCompactLayout() {
+				px = 12
+			}
+			return s.Of(
+				s.Padding(6, px),
+				s.Hover(s.Background(colors().HoverBg)),
+			)
 		}),
 	).Children(func() {
 		ui.ButtonBase().
@@ -1208,31 +1348,70 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 				s.Gap(studio.CardIconGap),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
-			ui.Box().
-				Role(ui.RoleNone).
-				Label("Browser Row Icon " + e.Name).
-				Style(
-					s.Width(studio.CardIconBoxSize),
-					s.Height(studio.CardIconBoxSize),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-				).Children(func() {
-				welcomeLineIcon(icon, 16, 1.65, studio.MutedIconColor)
+			if artSig != nil {
+				ui.Box().
+					Role(ui.RoleNone).
+					Label("Browser Row Artwork " + e.Name).
+					Style(
+						s.Width(36),
+						s.Height(36),
+						s.Radius(8),
+						s.Overflow(s.Clip),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr { return s.Background(colors().MutedBg) }),
+					).Children(func() {
+					ui.Dynamic(func() {
+						if bmp := artSig.Get(); bmp != nil {
+							ui.Image(bmp).Fit(ui.Contain).Style(s.Width(36), s.Height(36), s.Radius(8))
+							return
+						}
+						welcomeLineIcon(icon, 16, 1.65, studio.MutedIconColor)
+					})
+				})
+			} else {
+				ui.Box().
+					Role(ui.RoleNone).
+					Label("Browser Row Icon " + e.Name).
+					Style(
+						s.Width(studio.CardIconBoxSize),
+						s.Height(studio.CardIconBoxSize),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).Children(func() {
+					welcomeLineIcon(icon, 16, 1.65, studio.MutedIconColor)
+				})
+			}
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
+				ui.Text(e.Name).
+					Role(ui.RoleNone).
+					Label("Browser Row Name " + e.Name).
+					Style(
+						s.Width(s.Fill),
+						s.MinWidth(0),
+						s.FontSize(13),
+						s.FontWeight(s.Medium),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+					)
+				if sub := strings.TrimSpace(e.Subtitle); sub != "" {
+					ui.Text(sub).
+						Role(ui.RoleNone).
+						Style(
+							s.Width(s.Fill),
+							s.MinWidth(0),
+							s.FontSize(11.5),
+							s.SingleLine(true),
+							s.Ellipsis("…"),
+							s.TextAlign(s.Start),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+						)
+				}
 			})
-			ui.Text(e.Name).
-				Role(ui.RoleNone).
-				Label("Browser Row Name " + e.Name).
-				Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.FontSize(13),
-					s.FontWeight(s.Medium),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.TextAlign(s.Start),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-				)
 			if e.IsOffline {
 				ui.Badge(i18n.T("welcome.badge.offline")).Style(studio.BadgeStyle(colors, "positive"), s.Height(18), s.FontSize(10))
 			} else if e.IsDownloading {
@@ -1240,36 +1419,45 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 			}
 		})
 
-		ui.Text(typeLabel).Style(
-			s.Width(76),
-			s.NoShrink(true),
-			s.FontSize(11.5),
-			s.SingleLine(true),
-			s.TextAlign(s.Start),
-			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-		)
+		ui.Show(func() bool { return !isCompactLayout() }, func() {
+			ui.Text(typeLabel).Style(
+				s.Width(76),
+				s.NoShrink(true),
+				s.FontSize(11.5),
+				s.SingleLine(true),
+				s.TextAlign(s.Start),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+			)
+		})
 		sizeStr := "—"
 		if !e.IsDir {
 			sizeStr = formatBytes(e.Size)
 		}
 		ui.Text(sizeStr).Style(
-			s.Width(74),
 			s.NoShrink(true),
 			s.FontSize(11.5),
 			s.FontFeatures("tnum"),
 			s.SingleLine(true),
 			s.TextAlign(s.Start),
-			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+			s.Dynamic(func() s.Attr {
+				wCol := float32(74)
+				if isCompactLayout() {
+					wCol = 64
+				}
+				return s.Of(s.Width(wCol), s.TextColor(colors().TextSecondary))
+			}),
 		)
-		ui.Text(dateStr).Style(
-			s.Width(96),
-			s.NoShrink(true),
-			s.FontSize(11.5),
-			s.FontFeatures("tnum"),
-			s.SingleLine(true),
-			s.TextAlign(s.Start),
-			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-		)
+		ui.Show(func() bool { return !isCompactLayout() }, func() {
+			ui.Text(dateStr).Style(
+				s.Width(96),
+				s.NoShrink(true),
+				s.FontSize(11.5),
+				s.FontFeatures("tnum"),
+				s.SingleLine(true),
+				s.TextAlign(s.Start),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+			)
+		})
 
 		ui.Box().Style(s.Width(32), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 			if !e.IsDir && src.Kind != SourceLocal && w.deps.Downloads != nil {
@@ -1334,7 +1522,10 @@ func (w *WelcomeWindow) renderBrowserEntryRow(src SourceItem, e BrowserEntry, co
 func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 	f := w.sourceForm
 	// Cancel any in-flight media server auth / Plex PIN polling whenever the dialog closes
-	// (including via Escape key or backdrop click).
+	// (including via Escape key or backdrop click) or unmounts.
+	ui.OnCleanup(func() {
+		f.cancelMediaAuth()
+	})
 	ui.Watch(w.sourceModalOpen.Get, func(open, _ bool) {
 		if !open {
 			f.cancelMediaAuth()
@@ -1342,8 +1533,12 @@ func (w *WelcomeWindow) renderSourceModal(colors func() studio.Colors) {
 	})
 	studio.Dialog(w.sourceModalOpen, colors, func(panel ui.Element) {
 		panel.Label("Add Source Sheet").Style(
-			s.Width(540),
-			s.MaxHeight(620),
+			s.Dynamic(func() s.Attr {
+				return s.Of(
+					s.Width(clampedModalWidth(540)),
+					s.MaxHeight(clampedModalMaxHeight(620)),
+				)
+			}),
 		)
 		// Modal Header
 			ui.Row().Style(

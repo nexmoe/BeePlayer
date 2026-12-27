@@ -10,70 +10,26 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/harness"
 )
 
-func (c *Controller) renderAgentOverviewEmptyState() {
-	tk := cinemaSidebarTokens
+func (c *Controller) renderAgentOverviewEmptyState(minH ui.Reader[float32]) {
 	a := c.agentShell
 	genLabel := agentT("sidebar.agent.overview.generate", "Generate Overview")
 
-	ui.Column().
-		Label("Agent Overview Empty State").
-		Style(
-			s.Width(s.Fill),
-			s.Padding(36, 20),
-			s.Gap(10),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-		).
-		Children(func() {
-			ui.Box().
-				Style(
-					s.Width(48),
-					s.Height(48),
-					s.Radius(24),
-					s.Background(tk.accent.Alpha(0.14)),
-					s.BorderWidth(1),
-					s.BorderColor(tk.accent.Alpha(0.32)),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).
-				Children(func() {
-					ui.Icon(sbIcon("sparkles")).Style(s.Width(22), s.Height(22), s.TextColor(tk.accent))
-				})
-			ui.Text(agentT("sidebar.agent.overview.emptyTitle", "Video Overview")).Style(
-				s.FontSize(15),
-				s.FontWeight(s.Semibold),
-				s.TextColor(tk.textPrimary),
-			)
-			ui.Text(agentT("sidebar.agent.overview.emptyDesc", "Generate timestamped chapters, key takeaways, and clickable quotes synced to video playback.")).Style(
-				s.FontSize(13),
-				s.LineHeight(1.55),
-				s.TextColor(tk.textSecondary),
-				s.TextAlign(s.Center),
-				s.MaxWidth(310),
-			)
-			ui.ButtonBase().
-				Label(genLabel).
-				Style(
-					s.Margin(8, 0, 0, 0),
-					s.Height(36),
-					s.Padding(0, 18),
-					s.Radius(10),
-					s.Background(tk.accent),
-					s.TextColor(tk.accentText),
-					s.Gap(6),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(tk.accent.Alpha(0.90))),
-				).
-				OnClick(func() {
+	renderSidebarEmptyState(sidebarEmptyStateConfig{
+		Label:        "Agent Overview Empty State",
+		Illustration: emptyIllusOverview(),
+		Title:        agentT("sidebar.agent.overview.emptyTitle", "Video Overview"),
+		Description:  agentT("sidebar.agent.overview.emptyDesc", "Generate timestamped chapters, key takeaways, and clickable quotes synced to video playback."),
+		Actions: []sidebarEmptyAction{
+			{
+				Label:   genLabel,
+				Primary: true,
+				OnClick: func() {
 					a.sendPrompt("$overview")
-				}).
-				Children(func() {
-					ui.Icon(sbIcon("sparkles")).Style(s.Width(15), s.Height(15))
-					ui.Text(genLabel).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
-				})
-		})
+				},
+			},
+		},
+		MinHeight: minH,
+	})
 }
 
 // renderAgentOverviewStructuredView renders VidBee's playback-synced structured
@@ -99,7 +55,7 @@ func (c *Controller) renderAgentOverviewStructuredView(
 		Children(func() {
 			// Compact header: segmented [Overview | Markdown] + Regenerate button.
 			ui.Row().
-				Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).
+				Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).
 				Children(func() {
 					ui.Row().
 						Style(

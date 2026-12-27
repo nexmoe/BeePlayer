@@ -16,7 +16,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
-	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/mainwin"

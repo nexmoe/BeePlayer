@@ -121,6 +121,24 @@ func (w *SettingsWindow) buildPagePlayback() *Page {
 						0.01, 2.0, 0.1, 0.1, "×",
 						"speed", "step", "rate", "unit",
 					).WithIcon("sliders"),
+					SwitchRow(cfg, config.KeyArrowHoldSpeedEnabled,
+						i18n.T("settings.playback.arrowHoldSpeed"),
+						i18n.T("settings.playback.arrowHoldSpeedDesc"),
+						"speed", "hold", "long press", "arrow", "left", "right", "temporary", "slow", "fast",
+					).WithIcon("fast-forward").WithNestedWhen(cfg, config.KeyArrowHoldSpeedEnabled,
+						floatWithDefaultRow(cfg, config.KeyArrowHoldSpeedForward,
+							i18n.T("settings.playback.arrowHoldSpeedForward"),
+							"",
+							1.0, 16.0, 0.25, 2.0, "×",
+							"speed", "hold", "long press", "right arrow", "fast",
+						),
+						floatWithDefaultRow(cfg, config.KeyArrowHoldSpeedBackward,
+							i18n.T("settings.playback.arrowHoldSpeedBackward"),
+							"",
+							0.1, 1.0, 0.1, 0.5, "×",
+							"speed", "hold", "long press", "left arrow", "slow",
+						),
+					),
 					SelectRow(cfg, config.KeyOnPlaybackError,
 						i18n.T("settings.playback.onPlaybackError"),
 						"",
@@ -387,7 +405,12 @@ func boolSelectRow(cfg *config.Store, key config.Key, title, desc, trueLabel, fa
 					return trueLabel
 				}
 				return falseLabel
-			}).Label(title).Style(s.MinWidth(208), s.MaxWidth(260), kubaiSelectStyle(rc.sc))
+			}).Label(title)
+			if rc.isCompact() {
+				sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+			} else {
+				sel.Style(s.MinWidth(208), s.MaxWidth(260), kubaiSelectStyle(rc.sc))
+			}
 			if rc.disabled != nil {
 				sel.Disabled(rc.disabled)
 			}
@@ -455,11 +478,19 @@ func (w *SettingsWindow) renderGeometryEditor(rc *renderCtx) {
 		func() string { return cfg.String(config.KeyInitialWindowSizePosition) },
 		func(v string) { _ = cfg.Set(config.KeyInitialWindowSizePosition, v) },
 	)
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.TextInput(geoSig).
+	geoRowStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(8)}
+	if rc.isCompact() {
+		geoRowStyle = append(geoRowStyle, s.Wrap(true))
+	}
+	ui.Row().Style(geoRowStyle...).Children(func() {
+		inp := ui.TextInput(geoSig).
 			Placeholder(i18n.T("settings.ui.initialGeometryPlaceholder")).
-			Label(i18n.T("settings.ui.initialGeometryLabel")).
-			Style(s.Grow(1), kubaiInputStyle(rc.sc))
+			Label(i18n.T("settings.ui.initialGeometryLabel"))
+		if rc.isCompact() {
+			inp.Style(s.Grow(1), s.MinWidth(140), kubaiInputStyle(rc.sc))
+		} else {
+			inp.Style(s.Grow(1), kubaiInputStyle(rc.sc))
+		}
 		ui.Badge(func() string {
 			raw := geoSig.Get()
 			if raw == "" {

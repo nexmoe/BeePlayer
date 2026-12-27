@@ -3,6 +3,7 @@ package agent
 import (
 	"embed"
 	"io/fs"
+	"regexp"
 	"strings"
 )
 
@@ -11,12 +12,54 @@ var embeddedSkills embed.FS
 
 var videoSkills, _ = fs.Sub(embeddedSkills, "embedded_skills")
 
+var (
+	skillInvokeTokenRe       = regexp.MustCompile(`(?i)(?:^|\s)\$([a-z0-9][a-z0-9_-]*)`)
+	transcriptMentionTokenRe = regexp.MustCompile(`(?i)(?:^|\s)@transcript(?:$|\s|[,.!?;:，。！？；：])`)
+)
+
 // EmbeddedSkillsFS returns the built-in skill directories at the root of the filesystem.
 func EmbeddedSkillsFS() fs.FS { return videoSkills }
 
 // DefaultSidebarSkillNames returns the pinned skills in sidebar order.
 func DefaultSidebarSkillNames() []string {
 	return []string{"overview", "generate-faq", "create-mindmap"}
+}
+
+// SkillRequiresTranscript reports whether the named skill depends on video
+// subtitle/transcript text to produce meaningful results.
+func SkillRequiresTranscript(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "overview",
+		"generate-faq",
+		"create-mindmap",
+		"bullet-points",
+		"extract-statistics",
+		"improve-grammar",
+		"paraphrase-content",
+		"translate",
+		"article-rewrite":
+		return true
+	default:
+		return false
+	}
+}
+
+// PromptRequiresTranscript reports whether a user prompt invokes a
+// transcript-dependent skill ($overview, $translate, etc.) or explicitly
+// references @transcript.
+func PromptRequiresTranscript(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	if transcriptMentionTokenRe.MatchString(text) {
+		return true
+	}
+	for _, m := range skillInvokeTokenRe.FindAllStringSubmatch(text, -1) {
+		if len(m) >= 2 && SkillRequiresTranscript(m[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // UILanguageName returns the native language name for a UI locale.

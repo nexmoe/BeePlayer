@@ -123,25 +123,39 @@ func (w *MainWindow) cancelHDRBadgeFade() {
 	}
 }
 
-func (w *MainWindow) renderHDRBadge(titleBar ui.Reader[ui.TitleBar], headerDocked ui.Reader[bool]) {
+func (w *MainWindow) renderHDRBadge(titleBar ui.Reader[ui.TitleBar], headerDocked ui.Reader[bool], stageSize ui.Reader[ui.Size]) {
+	safeArea := ui.Current().SafeArea()
+	rightInsetFor := func(stageW float32, safe ui.Insets) float32 {
+		base := float32(18)
+		if stageW > 0 && stageW < cinemaOSCMediumBreakpoint {
+			base = 12
+		}
+		return base + max(float32(0), safe.Right)
+	}
+
 	ui.Show(func() bool {
 		return w.showHdrBadgeSig.Get() && w.hdrBadgeVisibleSig.Get() && w.hdrBadgeTextSig.Get() != "" && !w.cropActiveSig.Get()
 	}, func() {
 		ui.Box().
 			PassThrough(true).
 			Style(s.Dynamic(func() s.Attr {
+				safe := safeArea.Get()
 				top := float32(16)
 				if !headerDocked.Get() {
 					tb := titleBar.Get()
-					top = max(tb.Height, float32(36)) + 14
+					top = max(tb.Height, float32(36)) + max(float32(0), safe.Top) + 14
 				}
 				if w.isFullScreenSig.Get() && w.showFSInfoSig.Get() {
 					top += 34
 				}
+				var stageW float32
+				if stageSize != nil {
+					stageW = stageSize.Get().Width
+				}
 				return s.Of(
 					s.Position(s.Absolute),
 					s.Top(top),
-					s.Right(18),
+					s.Right(rightInsetFor(stageW, safe)),
 				)
 			})).
 			Children(func() {
@@ -157,13 +171,25 @@ func (w *MainWindow) renderHDRBadge(titleBar ui.Reader[ui.TitleBar], headerDocke
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Gap(6),
+						s.Overflow(s.Clip),
 						s.Background(s.RGBA(14, 14, 18, 0.78)),
 						s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
 						s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.32)}),
 						s.Enter(s.Opacity(0), s.Y(-4)),
 						s.Exit(s.Opacity(0), s.Y(-4)),
+						s.Dynamic(func() s.Attr {
+							var stageW float32
+							if stageSize != nil {
+								stageW = stageSize.Get().Width
+							}
+							if stageW <= 0 {
+								return s.Attr{}
+							}
+							ri := rightInsetFor(stageW, safeArea.Get())
+							return s.MaxWidth(max(float32(80), stageW-2*ri))
+						}),
 					)
-				if !w.disableAnimSig.Get() {
+				if !w.disableAnimSig.Peek() {
 					pill.Style(ui.Animate(hdrBadgeTransition))
 				}
 				pill.Children(func() {
@@ -174,6 +200,7 @@ func (w *MainWindow) renderHDRBadge(titleBar ui.Reader[ui.TitleBar], headerDocke
 							s.Width(6),
 							s.Height(6),
 							s.Radius(3),
+							s.NoShrink(true),
 							s.Dynamic(func() s.Attr {
 								if strings.HasPrefix(w.hdrBadgeTextSig.Get(), "DV") {
 									return s.Background(s.RGB(255, 196, 86))
@@ -184,11 +211,14 @@ func (w *MainWindow) renderHDRBadge(titleBar ui.Reader[ui.TitleBar], headerDocke
 					ui.Text(w.hdrBadgeTextSig).
 						PassThrough(true).
 						Style(
+							s.Shrink(1),
+							s.MinWidth(0),
 							s.FontSize(11.5),
 							s.FontWeight(s.Semibold),
 							s.LetterSpacing(0.4),
 							s.FontFeatures("tnum"),
 							s.SingleLine(true),
+							s.Ellipsis("…"),
 							s.TextColor(s.RGBA(255, 255, 255, 0.94)),
 						)
 				})

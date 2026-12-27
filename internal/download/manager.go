@@ -451,8 +451,10 @@ func offlineSubtitleName(originalName, destination string, sub vfs.Sidecar) stri
 	stem := strings.TrimSuffix(path.Base(destination), path.Ext(destination))
 	orig := strings.TrimSuffix(originalName, path.Ext(originalName))
 	name := sub.Entry.Name
-	if orig != "" && len(name) > len(orig) && name[len(orig)] == '.' && strings.EqualFold(name[:len(orig)], orig) {
-		return safeComponent(stem + name[len(orig):])
+	for _, matchOrig := range []string{orig, vfs.StripDownloaderFormatSuffix(orig)} {
+		if matchOrig != "" && len(name) > len(matchOrig) && name[len(matchOrig)] == '.' && strings.EqualFold(name[:len(matchOrig)], matchOrig) {
+			return safeComponent(stem + name[len(matchOrig):])
+		}
 	}
 	if name == "" {
 		name = safeComponent(sub.Language) + ".srt"

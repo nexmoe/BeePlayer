@@ -31,6 +31,7 @@ type OSDProps struct {
 	Visible        func() bool
 	Position       func() OSDPosition
 	TextSize       func() float32
+	ContainerWidth func() float32
 	UseLiquidGlass func() bool
 	Palette        func() theme.Palette
 	TopInset       func() float32
@@ -52,6 +53,7 @@ type ScreenshotOSDProps struct {
 	RGBA         []byte
 	Width        int
 	Height       int
+	MaxWidth     float32
 	Palette      func() theme.Palette
 	OnRevealFile func(path string)
 	OnDeleteFile func(path string)
@@ -305,6 +307,9 @@ func rgbaToBitmap(rgba []byte, w, h int) *ui.Bitmap {
 func ScreenshotOSDView(props ScreenshotOSDProps) ui.Element {
 	bmp := rgbaToBitmap(props.RGBA, props.Width, props.Height)
 	previewW := osdThumbPreviewW
+	if props.MaxWidth > 0 && props.MaxWidth < previewW {
+		previewW = max(float32(120), props.MaxWidth)
+	}
 	previewH := float32(124)
 	if props.Width > 0 && props.Height > 0 {
 		aspect := float32(props.Height) / float32(props.Width)
@@ -441,6 +446,24 @@ func OSDView(props OSDProps) {
 		}
 		return 52
 	}
+	viewSize := ui.Current().Size()
+	getContainerW := func() float32 {
+		if props.ContainerWidth != nil {
+			if cw := props.ContainerWidth(); cw > 0 {
+				return cw
+			}
+		}
+		return viewSize.Get().Width
+	}
+	resolveMaxCardW := func(capW float32) float32 {
+		if cw := getContainerW(); cw > 0 {
+			avail := max(float32(120), cw-32)
+			if avail < capW {
+				return avail
+			}
+		}
+		return capW
+	}
 
 	ui.Show(getVisible, func() {
 		renderBuiltinOSD := func(augments []pluginui.SlotMutation) {
@@ -472,7 +495,8 @@ func OSDView(props OSDProps) {
 						s.Padding(padV, padH),
 						s.Radius(radius),
 						s.MinWidth(0),
-						s.MaxWidth(340),
+						s.MaxWidth(resolveMaxCardW(340)),
+						s.Overflow(s.Clip),
 						s.BorderWidth(1),
 						s.BorderColor(osdRimColor),
 						s.Shadow(osdShadow),
@@ -525,7 +549,7 @@ func OSDView(props OSDProps) {
 
 			card.Children(func() {
 				// Icon + Primary Title
-				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(7))).Children(func() {
+				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(7), s.MinWidth(0))).Children(func() {
 					ui.Icon(func() *ui.SVG {
 						return theme.Icon(OSDIconName(getMsg().Type))
 					}).Style(s.Dynamic(func() s.Attr {
@@ -542,11 +566,14 @@ func OSDView(props OSDProps) {
 						return OSDDisplayTitle(getMsg())
 					}).Style(s.Dynamic(func() s.Attr {
 						return s.Of(
+							s.Shrink(1),
+							s.MinWidth(0),
 							s.FontSize(getTextSize()),
 							s.FontWeight(s.Semibold),
 							s.FontFeatures("tnum"),
 							s.TextColor(osdTextPrimary),
 							s.SingleLine(true),
+							s.Ellipsis("…"),
 						)
 					}))
 				})
@@ -556,10 +583,12 @@ func OSDView(props OSDProps) {
 					ui.Text(func() string { return getMsg().Detail }).Style(s.Dynamic(func() s.Attr {
 						sz := max(11, min(16, getTextSize()*0.84))
 						return s.Of(
+							s.MinWidth(0),
 							s.FontSize(sz),
 							s.FontFeatures("tnum"),
 							s.TextColor(osdTextSecondary),
 							s.SingleLine(true),
+							s.Ellipsis("…"),
 						)
 					}))
 				})
@@ -569,7 +598,10 @@ func OSDView(props OSDProps) {
 					var bar ui.Element
 					bar = ui.Box().
 						Label("OSD Progress Bar").
-						Style(s.Of(s.Width(s.Fill), s.MinWidth(160), s.Height(osdProgressH), s.MarginTop(2))).
+						Style(s.Dynamic(func() s.Attr {
+							minW := min(float32(160), max(float32(80), resolveMaxCardW(340)-26))
+							return s.Of(s.Width(s.Fill), s.MinWidth(minW), s.Height(osdProgressH), s.MarginTop(2))
+						})).
 						Draw(func(p *ui.Painter, r ui.Rect) {
 							if r.W <= 0 || r.H <= 0 {
 								return
@@ -644,6 +676,7 @@ func OSDView(props OSDProps) {
 							RGBA:         msg.ScreenshotRGBA,
 							Width:        msg.ScreenshotW,
 							Height:       msg.ScreenshotH,
+							MaxWidth:     resolveMaxCardW(340) - 26,
 							Palette:      props.Palette,
 							OnRevealFile: props.OnRevealFile,
 							OnDeleteFile: props.OnDeleteFile,
@@ -699,7 +732,7 @@ func OSDView(props OSDProps) {
 							Style(s.Dynamic(func() s.Attr {
 								pos := getPos()
 								topInset := getTopInset()
-								attrs := []s.Attr{s.Position(s.Absolute), s.MaxWidth(360)}
+								attrs := []s.Attr{s.Position(s.Absolute), s.MaxWidth(resolveMaxCardW(360)), s.Overflow(s.Clip)}
 								switch pos {
 								case OSDTopRight:
 									attrs = append(attrs, s.Top(topInset), s.Right(16))

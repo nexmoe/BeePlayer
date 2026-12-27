@@ -158,14 +158,12 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Verify the 4 unified sections appear in exact Kubai Studio order:
-	// [Installed Plugins, Plugin Store, Extensions, Browser Extensions].
+	// Verify the order of the plugin management sections.
 	pluginPage := w.pagesByID[PagePlugin]
 	wantSectionIDs := []string{
 		sectionID(PagePlugin, "Installed Plugins"),
 		sectionID(PagePlugin, "Plugin Store"),
 		sectionID(PagePlugin, "Extensions"),
-		sectionID(PagePlugin, "Browser Extensions"),
 	}
 	if len(pluginPage.Sections) != len(wantSectionIDs) {
 		t.Fatalf("expected %d sections on PagePlugin, got %d (%+v)", len(wantSectionIDs), len(pluginPage.Sections), pluginPage.Sections)
@@ -173,11 +171,6 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	for i, wantID := range wantSectionIDs {
 		if pluginPage.Sections[i].ID != wantID {
 			t.Fatalf("PagePlugin.Sections[%d].ID = %q, want %q", i, pluginPage.Sections[i].ID, wantID)
-		}
-	}
-	for _, want := range []string{"Browser Extensions", "Safari Extension", "Chrome Web Store", "Firefox Add-ons"} {
-		if !tt.HasText(want) {
-			t.Errorf("expected Plugins page to display %q, texts=%v", want, tt.Texts())
 		}
 	}
 

@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -119,32 +120,102 @@ func thumbnailColorFilter(video *stream, filters map[string]bool, vulkan bool) (
 	return "", nil, errors.New("HDR thumbnail conversion requires FFmpeg libplacebo with Vulkan or zscale and tonemap filters")
 }
 
+// Each path holds only its latest probe. Closing ready publishes the immutable
+// capabilities to concurrent callers without tying their lifetimes together.
+type colorProbe struct {
+	info    os.FileInfo
+	ready   chan struct{}
+	filters map[string]bool
+	vulkan  bool
+	err     error
+}
+
+var colorProbes sync.Map
+
 func (c *Controller) thumbnailColorOptions(ctx context.Context, bin string, video *stream) (string, []string, error) {
 	if !video.needsSDRConversion() {
 		return "", nil, nil
 	}
-	out, err := runTool(ctx, bin, "ffmpeg", 2<<20, nil, "-hide_banner", "-filters")
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	var err error
+	if bin == "" {
+		bin, err = findExecutable("ffmpeg")
+	} else if !filepath.IsAbs(bin) {
+		bin, err = exec.LookPath(bin)
+		if err == nil {
+			bin, err = filepath.Abs(bin)
+		}
+	}
 	if err != nil {
 		return "", nil, err
 	}
-	filters := make(map[string]bool)
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
+	info, err := os.Stat(bin)
+	if err != nil {
+		return "", nil, err
+	}
+	for {
+		if cached, ok := colorProbes.Load(bin); ok {
+			probe := cached.(*colorProbe)
+			if !os.SameFile(info, probe.info) || info.Size() != probe.info.Size() || !info.ModTime().Equal(probe.info.ModTime()) || info.Mode() != probe.info.Mode() {
+				colorProbes.CompareAndDelete(bin, probe)
+				continue
+			}
+			select {
+			case <-ctx.Done():
+				return "", nil, ctx.Err()
+			case <-probe.ready:
+			}
+			if err := ctx.Err(); err != nil {
+				return "", nil, err
+			}
+			if errors.Is(probe.err, context.Canceled) || errors.Is(probe.err, context.DeadlineExceeded) {
+				continue // Another caller cancelled its own probe.
+			}
+			if probe.err != nil {
+				return "", nil, probe.err
+			}
+			return thumbnailColorFilter(video, probe.filters, probe.vulkan)
+		}
+		probe := &colorProbe{info: info, ready: make(chan struct{})}
+		if _, loaded := colorProbes.LoadOrStore(bin, probe); loaded {
+			continue
+		}
+		probe.err = probe.run(ctx, bin)
+		if probe.err != nil {
+			colorProbes.CompareAndDelete(bin, probe)
+		}
+		close(probe.ready)
+		if probe.err != nil {
+			return "", nil, probe.err
+		}
+		return thumbnailColorFilter(video, probe.filters, probe.vulkan)
+	}
+}
+
+func (p *colorProbe) run(ctx context.Context, bin string) error {
+	out, err := runTool(ctx, bin, "ffmpeg", 2<<20, nil, "-hide_banner", "-filters")
+	if err != nil {
+		return err
+	}
+	p.filters = make(map[string]bool)
+	for line := range bytes.SplitSeq(out, []byte{'\n'}) {
+		fields := bytes.Fields(line)
 		if len(fields) >= 2 {
-			filters[fields[1]] = true
+			switch name := string(fields[1]); name {
+			case "libplacebo", "zscale", "tonemap":
+				p.filters[name] = true
+			}
 		}
 	}
-	vulkan := false
-	if filters["libplacebo"] {
+	if p.filters["libplacebo"] {
 		_, err := runTool(ctx, bin, "ffmpeg", 1<<20, nil, "-hide_banner", "-loglevel", "error",
 			"-init_hw_device", "vulkan=bee", "-filter_hw_device", "bee",
 			"-f", "lavfi", "-i", "color=s=16x16:d=0.04", "-frames:v", "1", "-f", "null", "-")
-		vulkan = err == nil
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
+		p.vulkan = err == nil
 	}
-	return thumbnailColorFilter(video, filters, vulkan)
+	return ctx.Err()
 }
 
 type probeResult struct {
@@ -809,8 +880,12 @@ func decodePixels(ctx context.Context, r io.ReadSeeker, maxDimension int) ([]byt
 		return nil, 0, 0, err
 	}
 	bounds := img.Bounds()
-	if _, ok := pixelBytes(bounds.Dx(), bounds.Dy()); !ok {
+	n, ok := pixelBytes(bounds.Dx(), bounds.Dy())
+	if !ok {
 		return nil, 0, 0, errors.New("unsupported image dimensions")
+	}
+	if rgba, ok := img.(*image.RGBA); ok && bounds.Min == (image.Point{}) && rgba.Stride == bounds.Dx()*4 && len(rgba.Pix) >= n {
+		return rgba.Pix[:n:n], bounds.Dx(), bounds.Dy(), ctx.Err()
 	}
 	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)

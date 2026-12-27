@@ -18,9 +18,19 @@ var (
 	crossEpisode    = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])([0-9]{1,3})x([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9a-z])`)
 	explicitEpisode = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])(?:ep(?:isode)?|e|ch(?:apter)?)[ ._\-]*([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9a-z])`)
 	chineseEpisode  = regexp.MustCompile(`第([0-9零〇一二两兩三四五六七八九十百千]+)[集話话]`)
-	bareEpisode     = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])([0-9]{1,4})(?:v[0-9]+)?(?:$|[^0-9a-z])`)
-	releaseTag      = regexp.MustCompile(`\[[^\]]*\]`)
+	bareEpisode            = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])([0-9]{1,4})(?:v[0-9]+)?(?:$|[^0-9a-z])`)
+	releaseTag             = regexp.MustCompile(`\[[^\]]*\]`)
+	downloaderFormatSuffix = regexp.MustCompile(`(?i)\.f[0-9]{2,}$`)
 )
+
+// StripDownloaderFormatSuffix removes yt-dlp's trailing format-id stem suffix
+// (for example ".f100027") when a non-empty base stem remains.
+func StripDownloaderFormatSuffix(stem string) string {
+	if stripped := downloaderFormatSuffix.ReplaceAllString(stem, ""); stripped != "" {
+		return stripped
+	}
+	return stem
+}
 
 const mediaExtensions = "|mkv|mp4|avi|m4v|mov|3gp|ts|mts|m2ts|wmv|flv|f4v|asf|webm|rm|rmvb|qt|dv|mpg|mpeg|mxf|vob|gif|ogv|ogm|mp3|aac|mka|dts|flac|ogg|oga|mogg|m4a|ac3|opus|wav|wv|aiff|aif|ape|tta|tak|"
 const subtitleExtensions = "|utf|utf8|utf-8|idx|sub|srt|smi|rt|ssa|aqt|jss|js|ass|mks|vtt|sup|scc|lrc|"
@@ -102,7 +112,7 @@ func (m AutoFileMatcher) Match(mediaPath string) (MatchResult, error) {
 	if err != nil {
 		return MatchResult{}, err
 	}
-	current := parseEpisode(local)
+	current := parseMediaEpisode(local)
 	queue := []episode{current}
 	videos := []episode{current}
 	var subtitles []episode
@@ -110,7 +120,7 @@ func (m AutoFileMatcher) Match(mediaPath string) (MatchResult, error) {
 	for _, file := range files {
 		switch {
 		case hasExtension(file, mediaExtensions) && file != local:
-			sibling := parseEpisode(file)
+			sibling := parseMediaEpisode(file)
 			videos = append(videos, sibling)
 			if current.Numbered && current.Prefix != "" && sibling.Numbered && sibling.Prefix == current.Prefix {
 				queue = append(queue, sibling)
@@ -244,6 +254,18 @@ func ExplicitEpisode(p string) (EpisodeFile, bool) {
 }
 
 func parseEpisode(p string) episode { return parseEpisodeName(p, true) }
+
+func parseMediaEpisode(p string) episode {
+	ext := filepath.Ext(p)
+	base := strings.TrimSuffix(filepath.Base(p), ext)
+	stripped := StripDownloaderFormatSuffix(base)
+	if stripped == base {
+		return parseEpisodeName(p, true)
+	}
+	found := parseEpisodeName(filepath.Join(filepath.Dir(p), stripped+ext), true)
+	found.Path = p
+	return found
+}
 
 func parseEpisodeName(p string, allowBare bool) episode {
 	name := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))

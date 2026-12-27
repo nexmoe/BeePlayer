@@ -504,8 +504,18 @@ func (w *SettingsWindow) renderPluginModals(colors func() kubaiColors) {
 
 func (w *SettingsWindow) renderPluginPageSheetDialog(colors func() kubaiColors) {
 	ps := w.pluginState
+	winSize := ui.Current().Size()
 	studio.Dialog(ps.pageSheetOpen, func() studio.Colors { return toStudioColors(colors()) }, func(panel ui.Element) {
-		panel.Label("Plugin WebView Page Sheet").Style(s.Width(640), s.MaxWidth(760), s.Padding(18), s.Gap(12))
+		panel.Label("Plugin WebView Page Sheet").Style(
+			s.Padding(18),
+			s.Gap(12),
+			s.Dynamic(func() s.Attr {
+				if sz := winSize.Get(); sz.Width > 0 && sz.Width < settingsCompactBreakpoint {
+					return s.Of(s.Width(s.Fill), s.MaxWidth(640))
+				}
+				return s.Of(s.Width(640), s.MaxWidth(760))
+			}),
+		)
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -605,8 +615,18 @@ func (ps *PluginPageState) ReviewUpgradePermissions(pluginID string, oldPerms, n
 
 func (w *SettingsWindow) renderPermissionDiffDialog(colors func() kubaiColors) {
 	ps := w.pluginState
+	winSize := ui.Current().Size()
 	studio.Dialog(ps.permDiffOpen, func() studio.Colors { return toStudioColors(colors()) }, func(panel ui.Element) {
-		panel.Label("Permission Upgrade Approval").Style(s.Width(460), s.Padding(20), s.Gap(12))
+		panel.Label("Permission Upgrade Approval").Style(
+			s.Padding(20),
+			s.Gap(12),
+			s.Dynamic(func() s.Attr {
+				if sz := winSize.Get(); sz.Width > 0 && sz.Width < settingsCompactBreakpoint {
+					return s.Of(s.Width(s.Fill), s.MaxWidth(460))
+				}
+				return s.Width(460)
+			}),
+		)
 
 		ui.Column().Style(s.Gap(4)).Children(func() {
 			ui.Text(settingsText("Permission Changes Require Approval", "升级权限变更确认")).Style(
@@ -685,7 +705,7 @@ func (w *SettingsWindow) renderPermissionDiffDialog(colors func() kubaiColors) {
 // PagePlugin View Tabs & UI Slots & Overrides Management View
 // ---------------------------------------------------------------------------
 
-func (w *SettingsWindow) renderPagePluginTabs(colors func() kubaiColors) {
+func (w *SettingsWindow) renderPagePluginTabs(colors func() kubaiColors, compact bool) {
 	ps := w.pluginState
 	seg := ui.Segmented(
 		ps.activeTab,
@@ -693,6 +713,17 @@ func (w *SettingsWindow) renderPagePluginTabs(colors func() kubaiColors) {
 		settingsText("UI Slots & Overrides", "UI 槽位与覆盖"),
 		settingsText("Extensions (extman)", "按需扩展 (extman)"),
 	)
+	if compact {
+		seg.Label("Plugin Page Tabs").Style(
+			kubaiSegmentedStyle(colors),
+			s.Width(s.Fill),
+			s.Wrap(true),
+		)
+		for i := range 3 {
+			seg.Choice(i).Style(kubaiSegmentItemStyle(colors), s.Padding(0, 8), s.FontSize(12))
+		}
+		return
+	}
 	seg.Label("Plugin Page Tabs").Style(
 		kubaiSegmentedStyle(colors),
 		s.AlignSelf(s.Start),
@@ -933,7 +964,7 @@ func isBuiltinSettingsPageID(id string) bool {
 	switch strings.ToLower(strings.TrimSpace(id)) {
 	case PageGeneral, PageLibrary, PageDownloads, PageSync,
 		PagePlayback, PageUI, PageVideo, PageAudio, PageSubtitles, PageControl, PageKeyBindings,
-		PageStorage, PageAssociations, PageNetwork, PagePlugin, PageAdvanced, PageUtilities, PageAbout,
+		PageStorage, PageAssociations, PageNetwork, PagePlugin, PageAdvanced, PageUtilities, "about",
 		"cloud-sync", pluginui.SlotProtectedSettingsPlugin, pluginui.AnchorSettingsPagePlugin:
 		return true
 	}
@@ -1083,7 +1114,11 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				} else {
 					sl = ui.Slider(sig, minVal, maxVal)
 				}
-				sl.Label(title).Style(s.Width(156))
+				if rc.isCompact() {
+					sl.Label(title).Style(s.Grow(1), s.MinWidth(0))
+				} else {
+					sl.Label(title).Style(s.Width(156))
+				}
 			})
 		}
 
@@ -1166,12 +1201,17 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				},
 			)
 			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
-				ui.SelectNamed(sig, values, func(v string) string {
+				sel := ui.SelectNamed(sig, values, func(v string) string {
 					if l, ok := labels[v]; ok {
 						return l
 					}
 					return v
-				}).Label(title).Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+				}).Label(title)
+				if rc.isCompact() {
+					sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+				} else {
+					sel.Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+				}
 			})
 		}
 
@@ -1186,10 +1226,14 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				func(v string) { _ = w.pluginPrefs.SetAndSync(plug, item.Key, v) },
 			)
 			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
-				ui.TextInput(sig).
+				inp := ui.TextInput(sig).
 					Placeholder(item.Placeholder).
-					Label(title).
-					Style(s.Width(220), kubaiInputStyle(rc.sc))
+					Label(title)
+				if rc.isCompact() {
+					inp.Style(s.Width(s.Fill), s.MinWidth(0), kubaiInputStyle(rc.sc))
+				} else {
+					inp.Style(s.Width(220), kubaiInputStyle(rc.sc))
+				}
 			})
 		}
 
@@ -1204,11 +1248,15 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 			}
 			sig := ui.NewSignal(initVal)
 			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
-				ui.TextInput(sig).
+				inp := ui.TextInput(sig).
 					Password(true).
 					Placeholder(item.Placeholder).
-					Label(title).
-					Style(s.Width(176), kubaiInputStyle(rc.sc))
+					Label(title)
+				if rc.isCompact() {
+					inp.Style(s.Grow(1), s.MinWidth(120), kubaiInputStyle(rc.sc))
+				} else {
+					inp.Style(s.Width(176), kubaiInputStyle(rc.sc))
+				}
 				ui.Button(settingsTextFor(loc, "Save", "保存")).
 					Label(settingsTextFor(loc, "Save "+title, "保存 "+title)).
 					Style(kubaiCompactPrimaryBtnStyle(rc.sc)).
@@ -1246,10 +1294,14 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				func(v string) { _ = w.pluginPrefs.SetAndSync(plug, item.Key, v) },
 			)
 			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
-				ui.TextInput(sig).
+				inp := ui.TextInput(sig).
 					Placeholder(item.Placeholder).
-					Label(title).
-					Style(s.Width(180), kubaiInputStyle(rc.sc))
+					Label(title)
+				if rc.isCompact() {
+					inp.Style(s.Grow(1), s.MinWidth(120), kubaiInputStyle(rc.sc))
+				} else {
+					inp.Style(s.Width(180), kubaiInputStyle(rc.sc))
+				}
 				ui.Button(i18n.T("common.choose")).
 					Label(i18n.T("common.choose") + " — " + title).
 					Style(kubaiSecondaryBtnStyle(rc.sc)).
@@ -1332,10 +1384,14 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 							return s.Of(s.Background(bg), s.BorderColor(sc.cardBorder))
 						}),
 					)
-				ui.TextInput(sig).
+				inp := ui.TextInput(sig).
 					Placeholder(placeholder).
-					Label(title).
-					Style(s.Width(130), kubaiInputStyle(rc.sc))
+					Label(title)
+				if rc.isCompact() {
+					inp.Style(s.Grow(1), s.MinWidth(100), kubaiInputStyle(rc.sc))
+				} else {
+					inp.Style(s.Width(130), kubaiInputStyle(rc.sc))
+				}
 			})
 		}
 

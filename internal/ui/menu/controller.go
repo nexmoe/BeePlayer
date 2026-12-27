@@ -775,10 +775,11 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 			mc.buildRecordingMenu("playback.recording", core, snap),
 			mygo.Separator(),
 			{
-				ID:          "playback.stepForward",
-				Label:       i18n.T("menu.playback.stepForward"),
-				Accelerator: "Right",
-				Disabled:    !hasCore,
+				ID:       "playback.stepForward",
+				Label:    i18n.T("menu.playback.stepForward"),
+				Disabled: !hasCore,
+				// Bare Right Arrow is handled by MainWindow so short tap seeks and
+				// long-press holds temporary speed without NSMenu intercepting repeats.
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
 						_ = core.SeekBy(config.SeekStep(mc.deps.Config, config.KeySeekStepNormal))
@@ -797,10 +798,11 @@ func (mc *MenuController) buildPlaybackMenu(core *player.Core, snap player.Snaps
 				},
 			},
 			{
-				ID:          "playback.stepBackward",
-				Label:       i18n.T("menu.playback.stepBackward"),
-				Accelerator: "Left",
-				Disabled:    !hasCore,
+				ID:       "playback.stepBackward",
+				Label:    i18n.T("menu.playback.stepBackward"),
+				Disabled: !hasCore,
+				// Bare Left Arrow is handled by MainWindow so short tap seeks and
+				// long-press holds temporary speed without NSMenu intercepting repeats.
 				Click: func(*mygo.MenuItem, *mygo.Window) {
 					if core != nil {
 						_ = core.SeekBy(-config.SeekStep(mc.deps.Config, config.KeySeekStepNormal))

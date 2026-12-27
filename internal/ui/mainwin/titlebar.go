@@ -46,22 +46,29 @@ var (
 // c.TitleBar() metrics (macOS left traffic lights, Windows right caption buttons,
 // Linux left/right/split GTK controls, and fullscreen=0).
 func ComputeTitlebarLayout(tb ui.TitleBar, fullScreen bool, goos string) TitlebarLayout {
+	return ComputeTitlebarLayoutWithSafeArea(tb, ui.Insets{}, fullScreen, goos)
+}
+
+// ComputeTitlebarLayoutWithSafeArea calculates platform- and safe-area-aware
+// titlebar dimensions, preserving window control insets and SafeArea margins.
+func ComputeTitlebarLayoutWithSafeArea(tb ui.TitleBar, safe ui.Insets, fullScreen bool, goos string) TitlebarLayout {
 	const minH = float32(36)
 	h := max(tb.Height, minH)
 	if fullScreen {
 		h = minH
 	}
-	padLeft := max(float32(0), tb.Left) + titlebarEdgePad
-	padRight := max(float32(0), tb.Right) + titlebarEdgePad
+	topOffset := max(float32(0), safe.Top)
+	padLeft := max(max(float32(0), tb.Left), max(float32(0), safe.Left)) + titlebarEdgePad
+	padRight := max(max(float32(0), tb.Right), max(float32(0), safe.Right)) + titlebarEdgePad
 	if fullScreen {
-		padLeft = 14
-		padRight = 14
+		padLeft = max(float32(14), max(float32(0), safe.Left)+8)
+		padRight = max(float32(14), max(float32(0), safe.Right)+8)
 	}
 	return TitlebarLayout{
 		Height:      h,
 		PadLeft:     padLeft,
 		PadRight:    padRight,
-		TopOffset:   0,
+		TopOffset:   topOffset,
 		ShowMenuBtn: goos != "darwin",
 		ShowTitle:   !fullScreen,
 	}
@@ -190,8 +197,9 @@ func cinemaTitlebarButton(iconName, label, tooltip string, activeFn func() bool,
 
 func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.Reader[ui.Size], headerDocked ui.Reader[bool]) {
 	titlebarHovered := ui.NewSignal(false)
+	safeArea := ui.Current().SafeArea()
 	titleLayout := ui.NewMemo(func() TitlebarLayout {
-		return ComputeTitlebarLayout(titleBar.Get(), w.isFullScreenSig.Get(), w.goos)
+		return ComputeTitlebarLayoutWithSafeArea(titleBar.Get(), safeArea.Get(), w.isFullScreenSig.Get(), w.goos)
 	})
 
 	isDocked := func() bool {
@@ -255,8 +263,8 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 					layout := titleLayout.Get()
 					attrs := []s.Attr{
 						s.Width(s.Fill),
-						s.Height(layout.Height),
-						s.Padding(0, layout.PadRight, 0, layout.PadLeft),
+						s.Height(layout.Height + layout.TopOffset),
+						s.Padding(layout.TopOffset, layout.PadRight, 0, layout.PadLeft),
 						s.Align(s.Center),
 						s.Gap(titlebarItemGap),
 					}
@@ -334,6 +342,8 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 									s.FontWeight(s.Medium),
 									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
 									s.SingleLine(true),
+									s.MaxLines(1),
+									s.Ellipsis("…"),
 								))
 
 							ui.Dynamic(func() {

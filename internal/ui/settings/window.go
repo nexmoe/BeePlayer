@@ -40,8 +40,10 @@ const (
 	settingsSidebarIconGap      float32 = studio.SidebarIconGap
 	settingsDefaultControlsLeft float32 = studio.DefaultControlsLeft
 
-	settingsContentPadX     float32 = studio.ContentPadX
-	settingsCardBorderWidth float32 = studio.CardBorderWidth
+	settingsContentPadX        float32 = studio.ContentPadX
+	settingsCompactBreakpoint  float32 = 680
+	settingsCompactContentPadX float32 = 16
+	settingsCardBorderWidth    float32 = studio.CardBorderWidth
 	settingsCardPadX        float32 = studio.CardPadX
 	settingsCardInnerRailX  float32 = studio.CardInnerRailX
 	settingsCardIconBoxSize float32 = studio.CardIconBoxSize
@@ -55,7 +57,7 @@ func sidebarOuterPadLeft(tb ui.TitleBar) float32 {
 	return studio.SidebarOuterPadLeft(tb)
 }
 
-// SettingsDeps bundles all application services consumed by the 15 settings pages.
+// SettingsDeps bundles all application services consumed by the 13 settings pages.
 type SettingsDeps struct {
 	Agent                *agent.Service
 	ExtMan               *extman.Manager
@@ -97,6 +99,8 @@ type SettingsDeps struct {
 	OnPluginsChanged     func()
 	OnTMDBKeyChanged     func()
 	OnTestTMDBKey        func(ctx context.Context, rawKey, mirrorURL string) (library.TMDBTestResult, error)
+	OnOMDbKeyChanged     func()
+	OnTestOMDbKey        func(ctx context.Context, rawKey, mirrorURL string) (library.OMDbTestResult, error)
 	OnCloudSync          func(context.Context) error
 	OnExtensionsChanged  func()
 	OnOpenWelcomeSources func()
@@ -104,7 +108,7 @@ type SettingsDeps struct {
 	OnScrapePendingNow   func(context.Context) error
 }
 
-// SettingsWindow manages BeePlayer's 15-page preferences window.
+// SettingsWindow manages BeePlayer's 13-page preferences window.
 type SettingsWindow struct {
 	deps SettingsDeps
 
@@ -124,11 +128,12 @@ type SettingsWindow struct {
 	pluginPrefs   *pluginPrefStore
 	embeddedHosts map[string]*pluginui.WebViewSurfaceHost
 
-	selectedPage   *ui.Signal[string]
-	selectedSec    *ui.Signal[string]
-	searchQuery    *ui.Signal[string]
-	highlightKey   *ui.Signal[string]
-	advEnabled     *ui.Signal[bool]
+	selectedPage         *ui.Signal[string]
+	selectedSec          *ui.Signal[string]
+	searchQuery          *ui.Signal[string]
+	highlightKey         *ui.Signal[string]
+	advEnabled           *ui.Signal[bool]
+	compactShowingDetail *ui.Signal[bool]
 	libraryState   *LibraryPageState
 	downloadsState *DownloadsPageState
 	syncState      *SyncPageState
@@ -139,7 +144,6 @@ type SettingsWindow struct {
 	networkState   *NetworkPageState
 	assocState     *AssociationsPageState
 	storageState   *StoragePageState
-	aboutState     *AboutPageState
 
 	sduiRev  *ui.Signal[uint64]
 	slotsRev *ui.Signal[uint64]
@@ -239,7 +243,7 @@ func (w *SettingsWindow) RefreshMediaViews() {
 	})
 }
 
-// New constructs a SettingsWindow with all 15 settings pages and full-text search index.
+// New constructs a SettingsWindow with all 13 settings pages and full-text search index.
 func New(deps SettingsDeps) *SettingsWindow {
 	if deps.Config == nil {
 		deps.Config, _ = config.OpenStore("")
@@ -256,23 +260,23 @@ func New(deps SettingsDeps) *SettingsWindow {
 
 	w := &SettingsWindow{
 		deps:          deps,
-		pagesByID:     make(map[string]*Page, 16),
-		pageScrolls:   make(map[string]*ui.ScrollState, 16),
+		pagesByID:     make(map[string]*Page, 13),
+		pageScrolls:   make(map[string]*ui.ScrollState, 13),
 		pagesRev:      ui.NewSignal[uint64](0),
 		pluginPrefs:   newPluginPrefStore(deps.PluginsDir),
 		embeddedHosts: make(map[string]*pluginui.WebViewSurfaceHost),
-		selectedPage:  ui.NewSignal(PageGeneral),
-		selectedSec:   ui.NewSignal(""),
-		searchQuery:   ui.NewSignal(""),
-		highlightKey:  ui.NewSignal(""),
-		advEnabled:    ui.NewSignal(deps.Config.Bool(config.KeyEnableAdvancedSettings)),
+		selectedPage:         ui.NewSignal(PageGeneral),
+		selectedSec:          ui.NewSignal(""),
+		searchQuery:          ui.NewSignal(""),
+		highlightKey:         ui.NewSignal(""),
+		advEnabled:           ui.NewSignal(deps.Config.Bool(config.KeyEnableAdvancedSettings)),
+		compactShowingDetail: ui.NewSignal(false),
 	}
 	for _, id := range []string{
-		PageGeneral,
-		PageLibrary, PageDownloads, PageSync,
+		PageGeneral, PageLibrary,
 		PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl,
 		PageStorage, PageAssociations, PageNetwork,
-		PageAI, PagePlugin, PageAdvanced, PageAbout,
+		PageAI, PagePlugin, PageAdvanced,
 	} {
 		w.pageScrolls[id] = ui.NewScrollState()
 	}
@@ -294,7 +298,6 @@ func New(deps SettingsDeps) *SettingsWindow {
 	w.networkState = newNetworkPageState(w)
 	w.assocState = newAssociationsPageState(w)
 	w.storageState = newStoragePageState()
-	w.aboutState = newAboutPageState(w)
 
 	w.rebuildPagesLocked(i18n.Locale())
 	return w
@@ -319,27 +322,23 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 	associations := w.buildPageAssociations()
 	associations.Title = i18n.T("settings.associations.title")
 	pages := []*Page{
-		// Standalone ungrouped top entry
+		// Standalone ungrouped top entries
 		withGroup("", w.buildPageGeneral()),
-		// Group 1: Media & Sync
-		withGroup(i18n.T("settings.group.mediaSync"), w.buildPageLibrary()),
-		withGroup(i18n.T("settings.group.mediaSync"), w.buildPageDownloads()),
-		withGroup(i18n.T("settings.group.mediaSync"), w.buildPageSync()),
-		// Group 2: Playback
+		withGroup("", w.buildPageLibrary()),
+		// Group 1: Playback
 		withGroup(i18n.T("settings.group.playback"), w.buildPagePlayback()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageVideo()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageAudio()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageSubtitles()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageControl()),
-		// Group 3: System & Files
+		// Group 2: System & Files
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageStorage()),
 		withGroup(i18n.T("settings.group.systemFiles"), associations),
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageNetwork()),
-		// Group 4: Extensions & Tools
+		// Group 3: Extensions & Tools
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAI()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPagePlugin()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAdvanced()),
-		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAbout()),
 	}
 
 	// Append slot-contributed sections (settings.page.<id>.sections) to built-in pages,
@@ -417,7 +416,7 @@ func (w *SettingsWindow) Open(pageID string) {
 		Title:         i18n.T("settings.windowTitle"),
 		Width:         940,
 		Height:        680,
-		MinWidth:      760,
+		MinWidth:      360,
 		MinHeight:     520,
 		StateKey:      "beeplayer-settings",
 		TitleBarStyle: mygo.TitleBarHiddenInset,
@@ -476,13 +475,13 @@ func (w *SettingsWindow) Window() *mygo.Window {
 	return w.win
 }
 
-// Pages returns all 15 settings pages in display order for the active locale.
+// Pages returns all 13 settings pages in display order for the active locale.
 func (w *SettingsWindow) Pages() []*Page {
 	pages, _, _ := w.ensurePagesLocale()
 	return append([]*Page(nil), pages...)
 }
 
-// Search performs real-time full-text search across all 15 settings pages.
+// Search performs real-time full-text search across all 13 settings pages.
 func (w *SettingsWindow) Search(query string) []SearchEntry {
 	_, _, searchIndex := w.ensurePagesLocale()
 	return searchIndex.Search(query)
@@ -494,8 +493,12 @@ func (w *SettingsWindow) SelectPage(pageID string) {
 	switch pageID {
 	case PageUI:
 		pageID = PageGeneral
-	case "cloud-sync":
-		pageID = PageSync
+	case PageDownloads:
+		pageID = PageLibrary
+		targetSec = sectionID(PageLibrary, "Offline Downloads")
+	case PageSync, "cloud-sync":
+		pageID = PageLibrary
+		targetSec = sectionID(PageLibrary, "Cloud Sync")
 	case PageKeyBindings:
 		pageID = PageControl
 		targetSec = sectionID(PageKeyBindings, "Configuration")
@@ -508,6 +511,9 @@ func (w *SettingsWindow) SelectPage(pageID string) {
 		w.refreshPageState(pageID)
 		w.selectedSec.Set(targetSec)
 		w.highlightKey.Set("")
+		if w.compactShowingDetail != nil {
+			w.compactShowingDetail.Set(true)
+		}
 	}
 }
 
@@ -516,9 +522,8 @@ func (w *SettingsWindow) refreshPageState(pageID string) {
 	case PageLibrary:
 		w.libraryState.EnsureTMDBKeyLoaded()
 		w.libraryState.RefreshStats()
-		w.utilitiesState.RefreshStats()
-	case PageSync:
 		w.syncState.RefreshSyncSources()
+		w.utilitiesState.RefreshStats()
 	case PageStorage, PageAdvanced:
 		w.utilitiesState.RefreshStats()
 	case PageAI:
@@ -563,15 +568,28 @@ func (w *SettingsWindow) Storage() *StoragePageState { return w.storageState }
 // Network returns the network page controller for testing and integration.
 func (w *SettingsWindow) Network() *NetworkPageState { return w.networkState }
 
-// About returns the about page controller for testing and integration.
-func (w *SettingsWindow) About() *AboutPageState { return w.aboutState }
-
 // View returns the root MyGo native UI view for the Settings window.
 func (w *SettingsWindow) View() func() {
 	return func() {
 		c := ui.Current()
 		w.bindUIContext(c)
 		titleBar := c.TitleBar()
+		winSize := c.Size()
+		safeArea := c.SafeArea()
+		isCompact := ui.NewMemo(func() bool {
+			sz := winSize.Get()
+			return sz.Width > 0 && sz.Width < settingsCompactBreakpoint
+		})
+
+		ui.Shortcut(0, ui.KeyEscape, func() {
+			if !isCompact.Get() || w.compactShowingDetail == nil || !w.compactShowingDetail.Peek() {
+				return
+			}
+			if c.FocusInOverlay() || c.PopoverMenuOpen() {
+				return
+			}
+			w.compactShowingDetail.Set(false)
+		})
 		// The descriptors and search index contain translated strings built together.
 		// Read the window locale even on a cache hit so MyGo refreshes them on a switch.
 		curLocale := func() string {
@@ -688,112 +706,92 @@ func (w *SettingsWindow) View() func() {
 				)
 			}),
 		).Children(func() {
-			// Left Sidebar Rail (236 DIP — shared Kubai Studio rail)
-			studio.SidebarContainer(titleBar, studioColors, studio.SidebarOptions{
-				ScrollLabel: "Settings Categories",
-				Search: func() {
-					w.renderSidebarSearchField(studioColors)
-				},
-			}, func() {
-				ui.Dynamic(func() {
-					_ = slotsRev.Get()
-					_ = w.pagesRev.Get()
-					pages, _, _ := w.pagesForLocale(curLocale())
-					lastGroup := ""
-					for i, p := range pages {
-						page := p
-						if page.Group != "" && page.Group != lastGroup {
-							studio.SidebarGroupHeader(page.Group, i == 0, studioColors, nil)
-							lastGroup = page.Group
-						}
-						w.renderSidebarCategoryRow(page, studioColors)
-					}
-				})
-			})
+			ui.Dynamic(func() {
+				if isCompact.Get() {
+					w.renderCompactView(titleBar, safeArea, studioColors, colors, curLocale, slotsRev, pageScrolls, isCompact.Get)
+					return
+				}
 
-			// Right Content Canvas: Calm Page Header + Grouped Studio Cards / Search Results
-			ui.Column().Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.MinHeight(0),
-				s.Height(s.Fill),
-				s.Dynamic(func() s.Attr {
-					return s.Background(colors().canvas)
-				}),
-			).Children(func() {
-				// Compact, calm draggable top titlebar header aligned with macOS traffic lights
-				studio.HeaderBar(titleBar, studioColors, studio.HeaderBarOptions{
-					Label:      "Settings Header",
-					TitleLabel: "Settings Page Title",
-					Title: func() string {
+				// Left Sidebar Rail (236 DIP — shared Kubai Studio rail)
+				studio.SidebarContainer(titleBar, studioColors, studio.SidebarOptions{
+					ScrollLabel: "Settings Categories",
+					Search: func() {
+						w.renderSidebarSearchField(studioColors)
+					},
+				}, func() {
+					ui.Dynamic(func() {
 						_ = slotsRev.Get()
 						_ = w.pagesRev.Get()
-						if q := strings.TrimSpace(w.searchQuery.Get()); q != "" {
-							return i18n.Tf("settings.searchResultsFor", map[string]any{"query": q})
+						pages, _, _ := w.pagesForLocale(curLocale())
+						lastGroup := ""
+						for i, p := range pages {
+							page := p
+							if page.Group != "" && page.Group != lastGroup {
+								studio.SidebarGroupHeader(page.Group, i == 0, studioColors, nil)
+								lastGroup = page.Group
+							}
+							w.renderSidebarCategoryRow(page, studioColors)
 						}
-						_, pagesByID, _ := w.pagesForLocale(curLocale())
-						if cur := pagesByID[w.selectedPage.Get()]; cur != nil {
-							return cur.Title
-						}
-						return ""
-					},
+					})
 				})
 
-				// Scrollable page content or instant search results
-				ui.Dynamic(func() {
-					_ = slotsRev.Get()
-					_ = w.pagesRev.Get()
-					_, pagesByID, searchIndex := w.pagesForLocale(curLocale())
-					q := strings.TrimSpace(w.searchQuery.Get())
-					if q != "" {
-						w.renderSearchResults(searchIndex, q, colors)
-						return
-					}
-					pageID := w.selectedPage.Get()
-					cur := pagesByID[pageID]
-					if cur == nil {
-						return
-					}
-					scroll := pageScrolls[pageID]
-					if scroll == nil {
-						scroll = ui.NewScrollState()
-						pageScrolls[pageID] = scroll
-					}
-					ui.ScrollView().TrackScroll(scroll).Style(
-						s.Grow(1),
-						s.MinHeight(0),
-						s.Width(s.Fill),
-						s.Padding(6, settingsContentPadX, 32, settingsContentPadX),
-						s.Gap(20),
-					).Children(func() {
-						if pageID == PagePlugin {
-							w.renderPagePluginTabs(colors)
-							ui.Dynamic(func() {
-								switch w.pluginState.activeTab.Get() {
-								case 1:
-									w.renderUISlotsOverridesView(&renderCtx{
-										colors:       colors,
-										highlightKey: w.highlightKey,
-									})
-								case 2:
-									extID := sectionID(PagePlugin, "Extensions")
-									for _, sec := range cur.Sections {
-										if sec.ID == extID {
-											w.renderSection(sec, colors)
-											break
-										}
-									}
-								default:
-									for _, sec := range cur.Sections {
-										w.renderSection(sec, colors)
-									}
-								}
-							})
+				// Right Content Canvas: Calm Page Header + Grouped Studio Cards / Search Results
+				ui.Column().Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.MinHeight(0),
+					s.Height(s.Fill),
+					s.Dynamic(func() s.Attr {
+						return s.Background(colors().canvas)
+					}),
+				).Children(func() {
+					// Compact, calm draggable top titlebar header aligned with macOS traffic lights
+					studio.HeaderBar(titleBar, studioColors, studio.HeaderBarOptions{
+						Label:      "Settings Header",
+						TitleLabel: "Settings Page Title",
+						Title: func() string {
+							_ = slotsRev.Get()
+							_ = w.pagesRev.Get()
+							if q := strings.TrimSpace(w.searchQuery.Get()); q != "" {
+								return i18n.Tf("settings.searchResultsFor", map[string]any{"query": q})
+							}
+							_, pagesByID, _ := w.pagesForLocale(curLocale())
+							if cur := pagesByID[w.selectedPage.Get()]; cur != nil {
+								return cur.Title
+							}
+							return ""
+						},
+					})
+
+					// Scrollable page content or instant search results
+					ui.Dynamic(func() {
+						_ = slotsRev.Get()
+						_ = w.pagesRev.Get()
+						_, pagesByID, searchIndex := w.pagesForLocale(curLocale())
+						q := strings.TrimSpace(w.searchQuery.Get())
+						if q != "" {
+							w.renderSearchResults(searchIndex, q, colors, false, nil)
 							return
 						}
-						for _, sec := range cur.Sections {
-							w.renderSection(sec, colors)
+						pageID := w.selectedPage.Get()
+						cur := pagesByID[pageID]
+						if cur == nil {
+							return
 						}
+						scroll := pageScrolls[pageID]
+						if scroll == nil {
+							scroll = ui.NewScrollState()
+							pageScrolls[pageID] = scroll
+						}
+						ui.ScrollView().TrackScroll(scroll).Style(
+							s.Grow(1),
+							s.MinHeight(0),
+							s.Width(s.Fill),
+							s.Padding(6, settingsContentPadX, 32, settingsContentPadX),
+							s.Gap(20),
+						).Children(func() {
+							w.renderPageContent(pageID, cur, colors, nil)
+						})
 					})
 				})
 			})
@@ -834,7 +832,423 @@ func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() stud
 	}, colors)
 }
 
+func (w *SettingsWindow) renderPageContent(pageID string, cur *Page, colors func() kubaiColors, compact func() bool) {
+	if pageID == PagePlugin {
+		w.renderPagePluginTabs(colors, compact != nil && compact())
+		ui.Dynamic(func() {
+			switch w.pluginState.activeTab.Get() {
+			case 1:
+				w.renderUISlotsOverridesView(&renderCtx{
+					colors:       colors,
+					highlightKey: w.highlightKey,
+					compact:      compact,
+				})
+			case 2:
+				extID := sectionID(PagePlugin, "Extensions")
+				for _, sec := range cur.Sections {
+					if sec.ID == extID {
+						w.renderSectionWithMode(sec, colors, compact)
+						break
+					}
+				}
+			default:
+				for _, sec := range cur.Sections {
+					w.renderSectionWithMode(sec, colors, compact)
+				}
+			}
+		})
+		return
+	}
+	for _, sec := range cur.Sections {
+		w.renderSectionWithMode(sec, colors, compact)
+	}
+}
+
+// renderCompactView renders the Cupertino + Kubai two-level mobile navigation stack
+// when viewport width is narrower than settingsCompactBreakpoint (680 DIP).
+func (w *SettingsWindow) renderCompactView(
+	titleBar ui.Reader[ui.TitleBar],
+	safeArea ui.Reader[ui.Insets],
+	studioColors func() studio.Colors,
+	colors func() kubaiColors,
+	curLocale func() string,
+	slotsRev *ui.Signal[uint64],
+	pageScrolls map[string]*ui.ScrollState,
+	compact func() bool,
+) {
+	readTopInset := func() float32 {
+		var top float32
+		if safeArea != nil {
+			top = max(top, safeArea.Get().Top)
+		}
+		if titleBar != nil {
+			top = max(top, titleBar.Get().Bottom)
+		}
+		return top
+	}
+	readBottomInset := func() float32 {
+		if safeArea != nil {
+			return safeArea.Get().Bottom
+		}
+		return 0
+	}
+
+	ui.Column().
+		Label("Settings Compact Shell").
+		Style(
+			s.Grow(1),
+			s.MinWidth(0),
+			s.MinHeight(0),
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Dynamic(func() s.Attr {
+				return s.Background(colors().canvas)
+			}),
+		).Children(func() {
+		ui.Dynamic(func() {
+			if w.compactShowingDetail.Get() {
+				w.renderCompactDetailView(readTopInset, readBottomInset, safeArea, colors, curLocale, slotsRev, pageScrolls, compact)
+				return
+			}
+			w.renderCompactRootView(readTopInset, readBottomInset, safeArea, studioColors, colors, curLocale, slotsRev)
+		})
+	})
+}
+
+func (w *SettingsWindow) renderCompactRootView(
+	readTopInset func() float32,
+	readBottomInset func() float32,
+	safeArea ui.Reader[ui.Insets],
+	studioColors func() studio.Colors,
+	colors func() kubaiColors,
+	curLocale func() string,
+	slotsRev *ui.Signal[uint64],
+) {
+	// Top safe-area / traffic-light clearance spacer (draggable on desktop narrow windows)
+	ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
+		top := readTopInset()
+		return s.Of(s.Width(s.Fill), s.Height(top), s.NoShrink(true))
+	}))
+
+	// Compact root title header
+	ui.Row().
+		DragWindow().
+		Label("Settings Compact Header").
+		Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Padding(12, settingsCompactContentPadX, 8, settingsCompactContentPadX),
+		).Children(func() {
+		ui.Text(func() string {
+			_ = curLocale()
+			return i18n.T("settings.windowTitle")
+		}).
+			Label("Settings Compact Root Title").
+			Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.FontSize(20),
+				s.FontWeight(s.Bold),
+				s.LetterSpacing(-0.3),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+			)
+	})
+
+	// Full-width search bar at top of Level 1
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.NoShrink(true),
+		s.Padding(0, settingsCompactContentPadX, 10, settingsCompactContentPadX),
+	).Children(func() {
+		w.renderSidebarSearchField(studioColors)
+	})
+
+	// Either inline search results or grouped category list
+	ui.Dynamic(func() {
+		_ = slotsRev.Get()
+		_ = w.pagesRev.Get()
+		pages, _, searchIndex := w.pagesForLocale(curLocale())
+		if q := strings.TrimSpace(w.searchQuery.Get()); q != "" {
+			w.renderSearchResults(searchIndex, q, colors, true, safeArea)
+			return
+		}
+
+		// Group consecutive pages by Page.Group so ungrouped entries form a top card
+		// and each named group gets a studio.SidebarGroupHeader + grouped Cupertino card.
+		type pageGroup struct {
+			name  string
+			pages []*Page
+		}
+		var groups []pageGroup
+		for _, p := range pages {
+			if len(groups) == 0 || groups[len(groups)-1].name != p.Group {
+				groups = append(groups, pageGroup{name: p.Group, pages: []*Page{p}})
+			} else {
+				groups[len(groups)-1].pages = append(groups[len(groups)-1].pages, p)
+			}
+		}
+
+		ui.ScrollView().
+			Label("Settings Categories").
+			Style(
+				s.Grow(1),
+				s.MinHeight(0),
+				s.Width(s.Fill),
+			).Children(func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Gap(6),
+				s.Dynamic(func() s.Attr {
+					return s.Padding(2, settingsCompactContentPadX, 24+readBottomInset(), settingsCompactContentPadX)
+				}),
+			).Children(func() {
+				for gi, grp := range groups {
+					group := grp
+					if group.name != "" {
+						studio.SidebarGroupHeader(group.name, gi == 0, studioColors, nil)
+					}
+					studio.StudioCard(
+						fmt.Sprintf("Compact Category Group %d", gi),
+						studioColors,
+						s.Attr{},
+						func() {
+							for pi, p := range group.pages {
+								page := p
+								if pi > 0 {
+									ui.Box().Style(
+										s.Width(s.Fill),
+										s.Padding(0, settingsCardPadX, 0, settingsCardIconInset),
+									).Children(func() {
+										ui.Divider().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
+											return s.Background(colors().hairline)
+										}))
+									})
+								}
+								w.renderCompactCategoryRow(page, colors)
+							}
+						},
+					)
+				}
+			})
+		})
+	})
+}
+
+func (w *SettingsWindow) renderCompactCategoryRow(page *Page, colors func() kubaiColors) {
+	var rowHovered bool
+	var iconEl ui.Element
+
+	btn := ui.ButtonBase().
+		Label(page.Title).
+		OnClick(func() {
+			w.setSelectedPage(page.ID)
+			w.refreshPageState(page.ID)
+			w.selectedSec.Set("")
+			w.highlightKey.Set("")
+			w.searchQuery.Set("")
+			w.compactShowingDetail.Set(true)
+		}).
+		Style(
+			s.Width(s.Fill),
+			s.MinHeight(46),
+			s.Padding(10, 14),
+			s.Align(s.Center),
+			s.Justify(s.Start),
+			s.Gap(12),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(settingsRowTransition),
+			s.Dynamic(func() s.Attr {
+				sc := colors()
+				return s.Of(
+					s.Background(s.Transparent),
+					s.TextColor(sc.textPrimary),
+					s.Hover(s.Background(sc.hoverBg)),
+					s.Pressed(s.Background(sc.pressedBg)),
+				)
+			}),
+		)
+
+	btn.OnHover(func(in bool) {
+		rowHovered = in
+		if iconEl.Valid() {
+			iconEl.Repaint()
+		}
+	})
+
+	btn.Children(func() {
+		iconEl = kubaiPageIconView(page.Icon, 22, func() bool { return rowHovered })
+		if iconEl.Valid() {
+			iconEl.Role(ui.RoleNone).Label("Compact Category Icon " + page.ID)
+		}
+		ui.Text(page.Title).
+			Role(ui.RoleNone).
+			Label("Compact Category Label " + page.ID).
+			Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.FontSize(14),
+				s.FontWeight(s.Medium),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+			)
+		ui.Box().
+			Role(ui.RoleNone).
+			Style(
+				s.Width(16),
+				s.Height(16),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.NoShrink(true),
+			).Children(func() {
+			kubaiLineIconView("chevron-right", 14, 1.75, kubaiSubtleIconColor)
+		})
+	})
+}
+
+func (w *SettingsWindow) renderCompactDetailView(
+	readTopInset func() float32,
+	readBottomInset func() float32,
+	safeArea ui.Reader[ui.Insets],
+	colors func() kubaiColors,
+	curLocale func() string,
+	slotsRev *ui.Signal[uint64],
+	pageScrolls map[string]*ui.ScrollState,
+	compact func() bool,
+) {
+	// Top safe-area / traffic-light clearance spacer
+	ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
+		top := readTopInset()
+		return s.Of(s.Width(s.Fill), s.Height(top), s.NoShrink(true))
+	}))
+
+	// Compact Level 2 navigation header bar: Back button + current page title
+	ui.Row().
+		DragWindow().
+		Label("Settings Header").
+		Style(
+			s.Width(s.Fill),
+			s.Height(48),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(0, settingsCompactContentPadX, 0, 8),
+			s.BorderWidth(0, 0, 1, 0),
+			s.Dynamic(func() s.Attr {
+				sc := colors()
+				return s.Of(
+					s.Background(sc.canvas),
+					s.BorderColor(sc.hairline),
+				)
+			}),
+		).Children(func() {
+		backLabel := i18n.T("common.back")
+		ui.ButtonBase().
+			Label(backLabel).
+			OnClick(func() {
+				w.compactShowingDetail.Set(false)
+			}).
+			Style(
+				s.Height(34),
+				s.Padding(0, 10, 0, 6),
+				s.Radius(8),
+				s.Align(s.Center),
+				s.Gap(4),
+				s.NoShrink(true),
+				s.Cursor(s.CursorPointer),
+				ui.Animate(settingsRowTransition),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(
+						s.TextColor(sc.brand),
+						s.Hover(s.Background(sc.hoverBg)),
+						s.Pressed(s.Background(sc.pressedBg)),
+					)
+				}),
+			).Children(func() {
+			kubaiLineIconView("chevron-left", 16, 1.9, func(bool) s.Color { return colors().brand })
+			ui.Text(func() string {
+				_ = curLocale()
+				return i18n.T("common.back")
+			}).
+				Role(ui.RoleNone).
+				Style(
+					s.FontSize(13.5),
+					s.FontWeight(s.Medium),
+					s.SingleLine(true),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().brand) }),
+				)
+		})
+
+		ui.Text(func() string {
+			_ = slotsRev.Get()
+			_ = w.pagesRev.Get()
+			_, pagesByID, _ := w.pagesForLocale(curLocale())
+			if cur := pagesByID[w.selectedPage.Get()]; cur != nil {
+				return cur.Title
+			}
+			return ""
+		}).
+			Label("Settings Page Title").
+			Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.FontSize(15.5),
+				s.FontWeight(s.Semibold),
+				s.LetterSpacing(-0.2),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
+				s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+			)
+	})
+
+	// Scrollable detail page content with compact 16 DIP horizontal padding + SafeArea bottom inset
+	ui.Dynamic(func() {
+		_ = slotsRev.Get()
+		_ = w.pagesRev.Get()
+		_, pagesByID, _ := w.pagesForLocale(curLocale())
+		pageID := w.selectedPage.Get()
+		cur := pagesByID[pageID]
+		if cur == nil {
+			return
+		}
+		scroll := pageScrolls[pageID]
+		if scroll == nil {
+			scroll = ui.NewScrollState()
+			pageScrolls[pageID] = scroll
+		}
+		ui.ScrollView().TrackScroll(scroll).Style(
+			s.Grow(1),
+			s.MinHeight(0),
+			s.Width(s.Fill),
+			s.Gap(16),
+			s.Dynamic(func() s.Attr {
+				return s.Padding(12, settingsCompactContentPadX, 24+readBottomInset(), settingsCompactContentPadX)
+			}),
+		).Children(func() {
+			w.renderPageContent(pageID, cur, colors, compact)
+		})
+	})
+}
+
 func (w *SettingsWindow) renderSection(sec *Section, colors func() kubaiColors) {
+	w.renderSectionWithMode(sec, colors, nil)
+}
+
+func (w *SettingsWindow) renderSectionWithMode(sec *Section, colors func() kubaiColors, compact func() bool) {
+	if sec.Visible != nil {
+		ui.Show(sec.Visible, func() {
+			w.renderSectionBody(sec, colors, compact)
+		})
+		return
+	}
+	w.renderSectionBody(sec, colors, compact)
+}
+
+func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColors, compact func() bool) {
 	secID := sec.ID
 	var secElem ui.Element
 
@@ -883,6 +1297,7 @@ func (w *SettingsWindow) renderSection(sec *Section, colors func() kubaiColors) 
 				colors:       colors,
 				highlightKey: w.highlightKey,
 				disabled:     sec.Disabled,
+				compact:      compact,
 			}
 
 			if sec.Frameless {
@@ -935,14 +1350,27 @@ func (w *SettingsWindow) renderSection(sec *Section, colors func() kubaiColors) 
 	}
 }
 
-func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query string, colors func() kubaiColors) {
+func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query string, colors func() kubaiColors, compact bool, safeArea ui.Reader[ui.Insets]) {
 	results := searchIndex.Search(query)
+	padX := settingsContentPadX
+	if compact {
+		padX = settingsCompactContentPadX
+	}
 	ui.ScrollView().Style(
 		s.Grow(1),
 		s.MinHeight(0),
 		s.Width(s.Fill),
-		s.Padding(6, settingsContentPadX, 32, settingsContentPadX),
 		s.Gap(12),
+		s.Dynamic(func() s.Attr {
+			bottom := float32(32)
+			if compact {
+				bottom = 24
+				if safeArea != nil {
+					bottom += safeArea.Get().Bottom
+				}
+			}
+			return s.Padding(6, padX, bottom, padX)
+		}),
 	).Children(func() {
 		if len(results) == 0 {
 			ui.Column().
@@ -1014,6 +1442,7 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 						w.pluginState.activeTab.Set(0)
 					}
 					w.setSelectedPage(e.PageID)
+					w.refreshPageState(e.PageID)
 					if e.SectionID != "" {
 						w.selectedSec.Set(e.SectionID)
 					} else {
@@ -1025,6 +1454,9 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 						w.highlightKey.Set(e.Title)
 					}
 					w.searchQuery.Set("")
+					if compact && w.compactShowingDetail != nil {
+						w.compactShowingDetail.Set(true)
+					}
 				}).Style(
 					s.Width(s.Fill),
 					s.Padding(12, settingsCardPadX),
@@ -1034,6 +1466,10 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 						return s.Hover(s.Background(colors().hoverBg))
 					}),
 				).Children(func() {
+					crumb := e.PageTitle
+					if e.Section != "" {
+						crumb += " › " + e.Section
+					}
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
 						ui.Box().Style(
 							s.Width(settingsCardIconBoxSize),
@@ -1053,12 +1489,15 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 									return s.TextColor(colors().textSecondary)
 								}))
 							}
+							if compact {
+								ui.Box().Style(s.Padding(4, 0, 0, 0), s.AlignSelf(s.Start)).Children(func() {
+									ui.Badge(crumb).Style(kubaiBadgeStyle(colors, ""))
+								})
+							}
 						})
-						crumb := e.PageTitle
-						if e.Section != "" {
-							crumb += " › " + e.Section
+						if !compact {
+							ui.Badge(crumb).Style(kubaiBadgeStyle(colors, ""), s.NoShrink(true))
 						}
-						ui.Badge(crumb).Style(kubaiBadgeStyle(colors, ""), s.NoShrink(true))
 					})
 				})
 			}

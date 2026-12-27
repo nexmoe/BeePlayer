@@ -100,11 +100,17 @@ func (w *SettingsWindow) storageFolderRow(kind config.StorageFolderKind, titleKe
 			func() string { return cfg.String(key) },
 			func(v string) { _ = cfg.Set(key, v) },
 		)
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+		rowStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(6)}
+		inpMinW := float32(0)
+		if rc.isCompact() {
+			rowStyle = append(rowStyle, s.Wrap(true))
+			inpMinW = 160
+		}
+		ui.Row().Style(rowStyle...).Children(func() {
 			inp := ui.TextInput(sig).
 				Placeholder(defaultDir).
 				Label(i18n.Tf("settings.storage.folderPath", map[string]any{"folder": title})).
-				Style(s.Grow(1), s.MinWidth(0), kubaiInputStyle(rc.sc))
+				Style(s.Grow(1), s.MinWidth(inpMinW), kubaiInputStyle(rc.sc))
 
 			chooseBtn := ui.Button(i18n.T("common.choose")).
 				Label(i18n.Tf("settings.storage.chooseFolder", map[string]any{"folder": title})).

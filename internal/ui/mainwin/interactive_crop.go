@@ -206,6 +206,7 @@ func (w *MainWindow) EnterInteractiveCrop() {
 	if w.cropActiveSig.Peek() {
 		return
 	}
+	w.cancelArrowHold(true)
 	snap := w.snapSig.Peek()
 	w.wasPausedBeforeOp = snap.State == model.StatePaused
 	if w.core != nil && !w.wasPausedBeforeOp {
@@ -386,115 +387,187 @@ func (w *MainWindow) renderInteractiveCropOverlay(winSize ui.Reader[ui.Size]) {
 				stageEl.Repaint()
 			})
 
-			// Bottom 60px Apply / Cancel + Aspect Ratio Preset bar
-			ui.Row().
-				Label("Interactive Crop Controls").
-				Style(s.Dynamic(func() s.Attr {
-					pal := w.palette()
-					return s.Of(
-						s.Width(s.Fill),
-						s.Height(bottomBarH),
-						s.Padding(0, 16),
-						s.Align(s.Center),
-						s.Justify(s.SpaceBetween),
-						s.Gap(12),
-						s.BorderWidth(1, 0, 0, 0),
-						s.BorderColor(pal.BorderSubtle),
-					)
-				})).
-				MaterialFunc(func() ui.Material {
-					pal := w.palette()
-					return theme.SurfaceMaterial(true, false, pal.GlassTint)
-				}).
-				Children(func() {
-					// Left: Live pixel crop coordinates readout
-					ui.Text(func() string {
-						return w.cropStateSig.Get().ReadableLabel()
-					}).Style(s.Dynamic(func() s.Attr {
-						return s.Of(
-							s.FontSize(12),
-							s.FontFeatures("tnum"),
-							s.TextColor(w.palette().TextSecondary),
-							s.NoWrap(true),
-						)
-					}))
+			// Bottom Apply / Cancel + Aspect Ratio Preset bar:
+			//   - Desktop (>= 640 DIP): single-row 60px bar (Readout | Presets | Cancel & Apply).
+			//   - Narrow (< 640 DIP): clean 2-row responsive bar (Wrapping Presets row + Readout / Actions row)
+			//     so presets and action buttons never clip off-screen on narrow mobile widths.
+			safeArea := ui.Current().SafeArea()
+			compactCropBar := ui.NewMemo(func() bool {
+				ww := winSize.Get().Width
+				return ww > 0 && ww < 640
+			})
 
-					// Center: Aspect ratio presets (4:3, 16:9, 16:10, 2.35:1, Free)
-					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(4))).Children(func() {
-						for _, preset := range CropAspectPresets {
-							label := preset
-							displayLabel := label
-							if label == "Free" {
-								displayLabel = i18n.T("osc.crop.free")
-							}
-							ui.ButtonBase().
-								Label(i18n.Tf("osc.crop.namedField", map[string]any{"field": displayLabel})).
-								Style(s.Dynamic(func() s.Attr {
-									pal := w.palette()
-									active := w.cropStateSig.Get().PresetLabel == label
-									bg := pal.ControlBg
-									fg := pal.TextPrimary
-									if active {
-										bg = pal.Accent
-										fg = pal.AccentText
-									}
-									return s.Of(
-										s.Padding(5, 10),
-										s.Radius(6),
-										s.Background(bg),
-										s.Hover(s.Background(pal.ControlHoverBg)),
-										s.TextColor(fg),
-										s.FontSize(12),
-										s.FontWeight(s.Medium),
-										s.Cursor(s.CursorPointer),
-									)
-								})).
-								OnClick(func() {
-									w.cropStateSig.Set(ApplyCropPreset(w.cropStateSig.Peek(), label))
-								}).
-								Children(func() {
-									ui.Text(displayLabel)
-								})
+			renderReadout := func() {
+				ui.Text(func() string {
+					return w.cropStateSig.Get().ReadableLabel()
+				}).Style(s.Dynamic(func() s.Attr {
+					attrs := []s.Attr{
+						s.FontSize(12),
+						s.FontFeatures("tnum"),
+						s.TextColor(w.palette().TextSecondary),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+					}
+					if compactCropBar.Get() {
+						attrs = append(attrs, s.Grow(1), s.Shrink(1), s.MinWidth(0))
+					} else {
+						attrs = append(attrs, s.NoWrap(true))
+					}
+					return s.Of(attrs...)
+				}))
+			}
+
+			renderPresets := func(wrap bool) {
+				rowAttrs := []s.Attr{s.Align(s.Center), s.Gap(4)}
+				if wrap {
+					rowAttrs = append(rowAttrs, s.Width(s.Fill), s.Wrap(true), s.Justify(s.Center))
+				}
+				ui.Row().Style(s.Of(rowAttrs...)).Children(func() {
+					for _, preset := range CropAspectPresets {
+						label := preset
+						displayLabel := label
+						if label == "Free" {
+							displayLabel = i18n.T("osc.crop.free")
 						}
-					})
-
-					// Right: Cancel & Apply buttons
-					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(8))).Children(func() {
 						ui.ButtonBase().
-							Label(i18n.T("osc.crop.cancel")).
+							Label(i18n.Tf("osc.crop.namedField", map[string]any{"field": displayLabel})).
 							Style(s.Dynamic(func() s.Attr {
 								pal := w.palette()
+								active := w.cropStateSig.Get().PresetLabel == label
+								bg := pal.ControlBg
+								fg := pal.TextPrimary
+								if active {
+									bg = pal.Accent
+									fg = pal.AccentText
+								}
+								padV, padH := float32(5), float32(10)
+								if wrap {
+									padV, padH = 4, 9
+								}
 								return s.Of(
-									s.Padding(6, 14),
+									s.Padding(padV, padH),
 									s.Radius(6),
-									s.Background(pal.ControlBg),
+									s.NoShrink(true),
+									s.Background(bg),
 									s.Hover(s.Background(pal.ControlHoverBg)),
-									s.TextColor(pal.TextPrimary),
-									s.FontSize(12.5),
+									s.TextColor(fg),
+									s.FontSize(12),
 									s.FontWeight(s.Medium),
 									s.Cursor(s.CursorPointer),
 								)
 							})).
-							OnClick(func() { w.ExitInteractiveCrop(false) }).
-							Children(func() { ui.Text(i18n.T("common.cancel")) })
-
-						ui.ButtonBase().
-							Label(i18n.T("osc.crop.apply")).
-							Style(s.Dynamic(func() s.Attr {
-								pal := w.palette()
-								return s.Of(
-									s.Padding(6, 14),
-									s.Radius(6),
-									s.Background(pal.Accent),
-									s.TextColor(pal.AccentText),
-									s.FontSize(12.5),
-									s.FontWeight(s.Semibold),
-									s.Cursor(s.CursorPointer),
-								)
-							})).
-							OnClick(func() { w.ExitInteractiveCrop(true) }).
-							Children(func() { ui.Text(i18n.T("common.apply")) })
-					})
+							OnClick(func() {
+								w.cropStateSig.Set(ApplyCropPreset(w.cropStateSig.Peek(), label))
+							}).
+							Children(func() {
+								ui.Text(displayLabel).Style(s.NoWrap(true))
+							})
+					}
 				})
+			}
+
+			renderActions := func(compact bool) {
+				gap := float32(8)
+				padH := float32(14)
+				if compact {
+					gap = 6
+					padH = 12
+				}
+				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(gap), s.NoShrink(true))).Children(func() {
+					ui.ButtonBase().
+						Label(i18n.T("osc.crop.cancel")).
+						Style(s.Dynamic(func() s.Attr {
+							pal := w.palette()
+							return s.Of(
+								s.Padding(6, padH),
+								s.Radius(6),
+								s.NoShrink(true),
+								s.Background(pal.ControlBg),
+								s.Hover(s.Background(pal.ControlHoverBg)),
+								s.TextColor(pal.TextPrimary),
+								s.FontSize(12.5),
+								s.FontWeight(s.Medium),
+								s.Cursor(s.CursorPointer),
+							)
+						})).
+						OnClick(func() { w.ExitInteractiveCrop(false) }).
+						Children(func() { ui.Text(i18n.T("common.cancel")).Style(s.NoWrap(true)) })
+
+					ui.ButtonBase().
+						Label(i18n.T("osc.crop.apply")).
+						Style(s.Dynamic(func() s.Attr {
+							pal := w.palette()
+							return s.Of(
+								s.Padding(6, padH),
+								s.Radius(6),
+								s.NoShrink(true),
+								s.Background(pal.Accent),
+								s.TextColor(pal.AccentText),
+								s.FontSize(12.5),
+								s.FontWeight(s.Semibold),
+								s.Cursor(s.CursorPointer),
+							)
+						})).
+						OnClick(func() { w.ExitInteractiveCrop(true) }).
+						Children(func() { ui.Text(i18n.T("common.apply")).Style(s.NoWrap(true)) })
+				})
+			}
+
+			ui.Show(compactCropBar.Get, func() {
+				ui.Column().
+					Label("Interactive Crop Controls").
+					Style(s.Dynamic(func() s.Attr {
+						pal := w.palette()
+						bottomSafe := max(float32(0), safeArea.Get().Bottom)
+						return s.Of(
+							s.Width(s.Fill),
+							s.NoShrink(true),
+							s.Padding(8, 12, 8+bottomSafe, 12),
+							s.Gap(8),
+							s.Align(s.Stretch),
+							s.BorderWidth(1, 0, 0, 0),
+							s.BorderColor(pal.BorderSubtle),
+						)
+					})).
+					MaterialFunc(func() ui.Material {
+						pal := w.palette()
+						return theme.SurfaceMaterial(true, false, pal.GlassTint)
+					}).
+					Children(func() {
+						renderPresets(true)
+						ui.Row().
+							Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))).
+							Children(func() {
+								renderReadout()
+								renderActions(true)
+							})
+					})
+			}, func() {
+				ui.Row().
+					Label("Interactive Crop Controls").
+					Style(s.Dynamic(func() s.Attr {
+						pal := w.palette()
+						bottomSafe := max(float32(0), safeArea.Get().Bottom)
+						return s.Of(
+							s.Width(s.Fill),
+							s.Height(bottomBarH+bottomSafe),
+							s.Padding(0, 16, bottomSafe, 16),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(12),
+							s.BorderWidth(1, 0, 0, 0),
+							s.BorderColor(pal.BorderSubtle),
+						)
+					})).
+					MaterialFunc(func() ui.Material {
+						pal := w.palette()
+						return theme.SurfaceMaterial(true, false, pal.GlassTint)
+					}).
+					Children(func() {
+						renderReadout()
+						renderPresets(false)
+						renderActions(false)
+					})
+			})
 		})
 }

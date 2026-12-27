@@ -23,7 +23,7 @@ var (
 	disclosureRevealTransition = studio.DisclosureRevealTransition
 )
 
-// Stable page identifiers matching BeePlayer's 16 settings pages (plus legacy aliases).
+// Stable page identifiers matching BeePlayer's 13 settings pages (plus legacy aliases).
 const (
 	PageGeneral      = "general"
 	PageLibrary      = "library"
@@ -43,7 +43,6 @@ const (
 	PagePlugin       = "plugin"
 	PageAdvanced     = "advanced"
 	PageUtilities    = "utilities"
-	PageAbout        = "about"
 )
 
 // kubaiColors captures the exact icons.kubai.design light and dark studio palette.
@@ -564,6 +563,7 @@ type Section struct {
 	Title     string
 	Items     []*Item
 	Disabled  func() bool
+	Visible   func() bool
 	Frameless bool
 }
 
@@ -657,8 +657,13 @@ type renderCtx struct {
 	colors       func() kubaiColors
 	highlightKey *ui.Signal[string]
 	disabled     func() bool
+	compact      func() bool
 	indent       bool
 	iconColumn   bool
+}
+
+func (rc *renderCtx) isCompact() bool {
+	return rc != nil && rc.compact != nil && rc.compact()
 }
 
 func (rc *renderCtx) isHighlighted(title string, key config.Key) bool {
@@ -681,6 +686,9 @@ func (rc *renderCtx) sc() kubaiColors {
 
 func (rc *renderCtx) nestedLeftInset() float32 {
 	if rc != nil && rc.iconColumn {
+		if rc.isCompact() {
+			return settingsCardPadX + 12
+		}
 		return settingsCardIconInset
 	}
 	return settingsCardPadX
@@ -776,11 +784,83 @@ func renderRowShell(rc *renderCtx, icon, title, desc string, key config.Key, con
 	renderRowShellDyn(rc, icon, title, descFn, key, control)
 }
 
+func renderCompactInlineRowShell(rc *renderCtx, icon, title, desc string, key config.Key, control func()) {
+	var descFn func() string
+	if desc != "" {
+		descFn = func() string { return desc }
+	}
+	renderRowShellCore(rc, icon, title, descFn, key, false, control)
+}
+
 func renderRowShellDyn(rc *renderCtx, icon, title string, descFn func() string, key config.Key, control func()) {
+	renderRowShellCore(rc, icon, title, descFn, key, true, control)
+}
+
+func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string, key config.Key, stackWhenCompact bool, control func()) {
 	leftPad := settingsCardPadX
 	if rc.indent {
 		leftPad = rc.nestedLeftInset()
 	}
+
+	if stackWhenCompact && rc.isCompact() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.MinHeight(46),
+			s.Gap(8),
+			s.Padding(10, settingsCardPadX, 10, leftPad),
+			ui.Animate(settingsRowTransition),
+			s.Dynamic(func() s.Attr {
+				sc := rc.sc()
+				if rc.isHighlighted(title, key) {
+					return s.Background(sc.brand.Alpha(0.12))
+				}
+				return s.Hover(s.Background(sc.hoverBg))
+			}),
+		).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(settingsCardIconGap),
+			).Children(func() {
+				if !rc.indent && (icon != "" || rc.iconColumn) {
+					renderCardIconSlot(icon, title)
+				}
+				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					fontSize := float32(13)
+					if rc.indent {
+						fontSize = 12.5
+					}
+					ui.Text(title).Style(
+						s.FontSize(fontSize),
+						s.FontWeight(s.Medium),
+						s.Dynamic(func() s.Attr {
+							return s.TextColor(rc.sc().textPrimary)
+						}),
+					)
+					if descFn != nil {
+						ui.Show(func() bool { return descFn() != "" }, func() {
+							ui.Text(descFn).Style(
+								s.FontSize(11.5),
+								s.LineHeight(1.4),
+								s.Dynamic(func() s.Attr {
+									return s.TextColor(rc.sc().textSecondary)
+								}),
+							)
+						})
+					}
+				})
+			})
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Wrap(true),
+			).Children(control)
+		})
+		return
+	}
+
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.MinHeight(46),
@@ -842,7 +922,7 @@ func SwitchRow(cfg *config.Store, key config.Key, title, desc string, keywords .
 			func() bool { return cfg.Bool(key) },
 			func(v bool) { _ = cfg.Set(key, v) },
 		)
-		renderRowShell(rc, it.Icon, title, desc, key, func() {
+		renderCompactInlineRowShell(rc, it.Icon, title, desc, key, func() {
 			sw := ui.Switch(sig, "").Label(title)
 			if rc.disabled != nil {
 				sw.Disabled(rc.disabled)
@@ -900,7 +980,12 @@ func SelectRow(cfg *config.Store, key config.Key, title, desc string, options []
 					return lbl
 				}
 				return v
-			}).Label(title).Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+			}).Label(title)
+			if rc.isCompact() {
+				sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+			} else {
+				sel.Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+			}
 			if rc.disabled != nil {
 				sel.Disabled(rc.disabled)
 			}
@@ -958,7 +1043,11 @@ func SegmentedRow(cfg *config.Store, key config.Key, title, desc string, options
 		sig := bindPref(cfg, key, read, write)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
 			seg := ui.Segmented(sig, labels...)
-			seg.Label(title).Style(kubaiSegmentedStyle(rc.sc))
+			if rc.isCompact() {
+				seg.Label(title).Style(kubaiSegmentedStyle(rc.sc), s.Wrap(true))
+			} else {
+				seg.Label(title).Style(kubaiSegmentedStyle(rc.sc))
+			}
 			for i := range options {
 				seg.Choice(i).Style(kubaiSegmentItemStyle(rc.sc))
 			}
@@ -1058,8 +1147,12 @@ func StringRow(cfg *config.Store, key config.Key, title, desc, placeholder strin
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
 			inp := ui.TextInput(sig).
 				Placeholder(placeholder).
-				Label(title).
-				Style(s.Width(220), kubaiInputStyle(rc.sc))
+				Label(title)
+			if rc.isCompact() {
+				inp.Style(s.Width(s.Fill), s.MinWidth(0), kubaiInputStyle(rc.sc))
+			} else {
+				inp.Style(s.Width(220), kubaiInputStyle(rc.sc))
+			}
 			if rc.disabled != nil {
 				inp.Disabled(rc.disabled)
 			}
@@ -1107,7 +1200,11 @@ func SliderRow(cfg *config.Store, key config.Key, title, desc string, minVal, ma
 			} else {
 				sl = ui.Slider(sig, minVal, maxVal)
 			}
-			sl.Label(title).Style(s.Width(156))
+			if rc.isCompact() {
+				sl.Label(title).Style(s.Grow(1), s.MinWidth(0))
+			} else {
+				sl.Label(title).Style(s.Width(156))
+			}
 			if rc.disabled != nil {
 				sl.Disabled(rc.disabled)
 			}
@@ -1130,8 +1227,13 @@ func PathChooserRow(cfg *config.Store, key config.Key, title, desc string, choos
 			func(v string) { _ = cfg.Set(key, v) },
 		)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			inp := ui.TextInput(sig).Label(title).Style(s.Width(186), kubaiInputStyle(rc.sc))
-			btn := ui.Button(i18n.T("common.choose")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
+			inp := ui.TextInput(sig).Label(title)
+			if rc.isCompact() {
+				inp.Style(s.Grow(1), s.MinWidth(120), kubaiInputStyle(rc.sc))
+			} else {
+				inp.Style(s.Width(186), kubaiInputStyle(rc.sc))
+			}
+			btn := ui.Button(i18n.T("common.choose")).Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).OnClick(func() {
 				go func() {
 					var parent *mygo.Window
 					if winFn != nil {
@@ -1348,7 +1450,7 @@ func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...strin
 				})
 			}
 			if render != nil {
-				if title != "" && !it.fullWidth && (it.Icon != "" || rc.iconColumn) {
+				if title != "" && !it.fullWidth && !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
 					ui.Column().Style(
 						s.Width(s.Fill),
 						s.Padding(0, 0, 0, settingsCardIconBoxSize+settingsCardIconGap),

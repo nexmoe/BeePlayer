@@ -42,6 +42,12 @@ type LibraryPageState struct {
 	tmdbStatus  *ui.Signal[string]
 	tmdbIsErr   *ui.Signal[bool]
 
+	omdbKey     *ui.Signal[string]
+	omdbLoaded  atomic.Bool
+	omdbTesting *ui.Signal[bool]
+	omdbStatus  *ui.Signal[string]
+	omdbIsErr   *ui.Signal[bool]
+
 	cacheStatus *ui.Signal[string]
 	cacheIsErr  *ui.Signal[bool]
 }
@@ -63,6 +69,10 @@ func newLibraryPageState(w *SettingsWindow) *LibraryPageState {
 		tmdbTesting:    ui.NewSignal(false),
 		tmdbStatus:     ui.NewSignal(""),
 		tmdbIsErr:      ui.NewSignal(false),
+		omdbKey:        ui.NewSignal(""),
+		omdbTesting:    ui.NewSignal(false),
+		omdbStatus:     ui.NewSignal(""),
+		omdbIsErr:      ui.NewSignal(false),
 		cacheStatus:    ui.NewSignal(""),
 		cacheIsErr:     ui.NewSignal(false),
 	}
@@ -93,6 +103,34 @@ func (ls *LibraryPageState) EnsureTMDBKeyLoaded() {
 	}
 	go func() {
 		if b, err := secrets.Get(config.TMDBAPIKeySecret); err == nil {
+			val := strings.TrimSpace(string(b))
+			ls.w.postMain(func() { apply(val) })
+		}
+	}()
+}
+
+// EnsureOMDbKeyLoaded lazily reads the OMDb API key from SecretsStore.
+func (ls *LibraryPageState) EnsureOMDbKeyLoaded() {
+	if ls == nil || ls.w == nil || ls.w.deps.Secrets == nil {
+		return
+	}
+	if !ls.omdbLoaded.CompareAndSwap(false, true) {
+		return
+	}
+	secrets := ls.w.deps.Secrets
+	apply := func(val string) {
+		if ls.omdbKey.Peek() == "" && val != "" {
+			ls.omdbKey.Set(val)
+		}
+	}
+	if !mygo.App.IsReady() {
+		if b, err := secrets.Get(config.OMDBAPIKeySecret); err == nil {
+			apply(strings.TrimSpace(string(b)))
+		}
+		return
+	}
+	go func() {
+		if b, err := secrets.Get(config.OMDBAPIKeySecret); err == nil {
 			val := strings.TrimSpace(string(b))
 			ls.w.postMain(func() { apply(val) })
 		}
@@ -366,6 +404,107 @@ func (ls *LibraryPageState) TestTMDBAPIKey(ctx context.Context, rawKey string) e
 	return err
 }
 
+// SaveOMDbAPIKey persists or deletes the OMDb API key via SecretsStore.
+func (ls *LibraryPageState) SaveOMDbAPIKey(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	secrets := ls.w.deps.Secrets
+	if secrets == nil {
+		err := errors.New("secrets store unavailable")
+		ls.omdbIsErr.Set(true)
+		ls.omdbStatus.Set(err.Error())
+		return err
+	}
+	var err error
+	if trimmed == "" {
+		err = secrets.Delete(config.OMDBAPIKeySecret)
+		if errors.Is(err, mygo.ErrSecretNotFound) {
+			err = nil
+		}
+	} else {
+		err = secrets.Set(config.OMDBAPIKeySecret, []byte(trimmed))
+	}
+	if err != nil {
+		ls.omdbIsErr.Set(true)
+		ls.omdbStatus.Set(i18n.Tf("settings.library.omdbSaveErr", map[string]any{"err": err.Error()}))
+		return err
+	}
+	ls.omdbKey.Set(trimmed)
+	ls.omdbIsErr.Set(false)
+	if trimmed == "" {
+		ls.omdbStatus.Set(i18n.T("settings.library.omdbCleared"))
+	} else {
+		ls.omdbStatus.Set(i18n.T("settings.library.omdbSaved"))
+	}
+	if ls.w.deps.OnOMDbKeyChanged != nil {
+		ls.w.deps.OnOMDbKeyChanged()
+	}
+	return nil
+}
+
+// ClearOMDbAPIKey removes the OMDb API key from the OS credential store.
+func (ls *LibraryPageState) ClearOMDbAPIKey() error {
+	return ls.SaveOMDbAPIKey("")
+}
+
+func (ls *LibraryPageState) runOMDbTest(ctx context.Context, rawKey string) (status string, isErr bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	trimmed := strings.TrimSpace(rawKey)
+	if trimmed == "" && ls.w.deps.Secrets != nil {
+		if b, getErr := ls.w.deps.Secrets.Get(config.OMDBAPIKeySecret); getErr == nil {
+			trimmed = strings.TrimSpace(string(b))
+		}
+	}
+	if trimmed == "" {
+		msg := i18n.T("settings.library.omdbTestEmpty")
+		return msg, true, errors.New(msg)
+	}
+	mirror := ""
+	if ls.w.deps.Config != nil {
+		mirror = strings.TrimSpace(ls.w.deps.Config.String(config.KeyOmdbMirrorURL))
+	}
+	var res library.OMDbTestResult
+	if ls.w.deps.OnTestOMDbKey != nil {
+		res, err = ls.w.deps.OnTestOMDbKey(ctx, trimmed, mirror)
+	} else {
+		testCtx := ctx
+		var cancel context.CancelFunc
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			testCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+		}
+		var provider *library.OMDb
+		provider, err = library.NewOMDb(library.OMDbOptions{
+			APIKey:  trimmed,
+			BaseURL: mirror,
+		})
+		if err == nil {
+			res, err = provider.TestConnection(testCtx)
+		}
+	}
+	if err != nil {
+		if errors.Is(err, library.ErrOMDbUnauthorized) {
+			return i18n.T("settings.library.omdbTestUnauthorized"), true, err
+		}
+		return i18n.Tf("settings.library.omdbTestFailed", map[string]any{"err": err.Error()}), true, err
+	}
+	ms := max(1, int(res.Latency.Milliseconds()))
+	return i18n.Tf("settings.library.omdbTestOk", map[string]any{
+		"ms": ms,
+	}), false, nil
+}
+
+// TestOMDbAPIKey verifies the typed (or saved) OMDb API key and updates inline status feedback.
+func (ls *LibraryPageState) TestOMDbAPIKey(ctx context.Context, rawKey string) error {
+	status, isErr, err := ls.runOMDbTest(ctx, rawKey)
+	ls.w.postMain(func() {
+		ls.omdbIsErr.Set(isErr)
+		ls.omdbStatus.Set(status)
+	})
+	return err
+}
+
 func (w *SettingsWindow) buildPageLibrary() *Page {
 	cfg := w.deps.Config
 	ls := w.libraryState
@@ -375,185 +514,216 @@ func (w *SettingsWindow) buildPageLibrary() *Page {
 		cacheClearBtnMinW = float32(68)
 	)
 
-	return &Page{
-		ID:              PageLibrary,
-		Title:           i18n.T("settings.library.title"),
-		Icon:            "library",
-		ShowSubSections: false,
-		Sections: []*Section{
-			{
-				ID:    sectionID(PageLibrary, "Scanning & Sources"),
-				Title: i18n.T("settings.library.sec.scanning"),
-				Items: []*Item{
-					CustomRow(
-						i18n.T("settings.library.overview"),
-						i18n.T("settings.library.overviewDesc"),
-						func(rc *renderCtx) { w.renderLibraryOverviewStrip(rc) },
-						"library", "sources", "movies", "tv shows", "series", "scan", "scan all", "manage sources",
-					).WithIcon("folder-open"),
-					SwitchRow(cfg, config.KeyLibraryAutoScan,
-						i18n.T("settings.general.libraryAutoScan"),
-						i18n.T("settings.general.libraryAutoScanDesc"),
-						"library", "media library", "auto-scan", "scan", "sources",
-					).WithIcon("sync"),
-				},
+	sections := []*Section{
+		{
+			ID:    sectionID(PageLibrary, "Scanning & Sources"),
+			Title: i18n.T("settings.library.sec.scanning"),
+			Items: []*Item{
+				CustomRow(
+					i18n.T("settings.library.overview"),
+					i18n.T("settings.library.overviewDesc"),
+					func(rc *renderCtx) { w.renderLibraryOverviewStrip(rc) },
+					"library", "sources", "movies", "tv shows", "series", "scan", "scan all", "manage sources",
+				).WithIcon("folder-open"),
+				SwitchRow(cfg, config.KeyLibraryAutoScan,
+					i18n.T("settings.general.libraryAutoScan"),
+					i18n.T("settings.general.libraryAutoScanDesc"),
+					"library", "media library", "auto-scan", "scan", "sources",
+				).WithIcon("sync"),
 			},
-			{
-				ID:    sectionID(PageLibrary, "Metadata Scraping"),
-				Title: i18n.T("settings.library.sec.metadata"),
-				Items: []*Item{
-					CustomRow(
-						i18n.T("settings.network.tmdbApiKey"),
-						i18n.T("settings.network.tmdbApiKeyDesc"),
-						func(rc *renderCtx) { w.renderTMDBKeyControl(rc) },
-						"tmdb", "api key", "test", "metadata", "scraper", "poster", "secrets", "keychain",
-					).WithIcon("sparkles"),
-					StringRow(cfg, config.KeyTmdbMirrorURL,
-						i18n.T("settings.network.tmdbMirror"),
-						i18n.T("settings.network.tmdbMirrorDesc"),
-						"https://api.themoviedb.org/3",
-						"tmdb", "mirror", "proxy", "metadata", "scraper",
-					).WithIcon("globe"),
-					StringRow(cfg, config.KeyTmdbImageMirrorURL,
-						i18n.T("settings.network.tmdbImageMirror"),
-						i18n.T("settings.network.tmdbImageMirrorDesc"),
-						"https://image.tmdb.org/t/p",
-						"tmdb", "image", "poster", "mirror", "proxy", "metadata", "scraper",
-					).WithIcon("appearance"),
+		},
+		{
+			ID:    sectionID(PageLibrary, "Metadata Scraping"),
+			Title: i18n.T("settings.library.sec.metadata"),
+			Items: []*Item{
+				CustomRow(
+					i18n.T("settings.network.tmdbApiKey"),
+					i18n.T("settings.network.tmdbApiKeyDesc"),
+					func(rc *renderCtx) { w.renderTMDBKeyControl(rc) },
+					"tmdb", "api key", "test", "metadata", "scraper", "poster", "secrets", "keychain",
+				).WithIcon("sparkles"),
+				StringRow(cfg, config.KeyTmdbMirrorURL,
+					i18n.T("settings.network.tmdbMirror"),
+					i18n.T("settings.network.tmdbMirrorDesc"),
+					"https://api.themoviedb.org/3",
+					"tmdb", "mirror", "proxy", "metadata", "scraper",
+				).WithIcon("globe"),
+				StringRow(cfg, config.KeyTmdbImageMirrorURL,
+					i18n.T("settings.network.tmdbImageMirror"),
+					i18n.T("settings.network.tmdbImageMirrorDesc"),
+					"https://image.tmdb.org/t/p",
+					"tmdb", "image", "poster", "mirror", "proxy", "metadata", "scraper",
+				).WithIcon("appearance"),
 
-					CardBreak(),
+				CardBreak(),
 
-					// Card 2: Built-in Zero-Key Scrapers + Active Summary + Scrape Pending
-					SwitchRow(cfg, config.KeyScraperBangumiEnabled,
-						i18n.T("settings.library.scraperBangumi"),
-						i18n.T("settings.library.scraperBangumiDesc"),
-						"bangumi", "anime", "scraper", "metadata", "zero-key",
-					).WithIcon("sparkles").WithNestedWhen(cfg, config.KeyScraperBangumiEnabled,
-						StringRow(cfg, config.KeyBangumiMirrorURL,
-							i18n.T("settings.library.bangumiMirror"),
-							i18n.T("settings.library.bangumiMirrorDesc"),
-							"https://api.bgm.tv",
-							"bangumi", "mirror", "proxy", "url", "scraper",
-						),
+				// Card 2: OMDb (IMDb / Rotten Tomatoes / Metacritic ratings & rematch)
+				CustomRow(
+					i18n.T("settings.library.omdbApiKey"),
+					i18n.T("settings.library.omdbApiKeyDesc"),
+					func(rc *renderCtx) { w.renderOMDbKeyControl(rc) },
+					"omdb", "imdb", "rotten tomatoes", "metacritic", "rating", "api key", "metadata", "scraper", "keychain",
+				).WithIcon("star"),
+				StringRow(cfg, config.KeyOmdbMirrorURL,
+					i18n.T("settings.library.omdbMirror"),
+					i18n.T("settings.library.omdbMirrorDesc"),
+					"https://www.omdbapi.com",
+					"omdb", "imdb", "mirror", "proxy", "metadata", "scraper",
+				).WithIcon("globe"),
+
+				CardBreak(),
+
+				// Card 3: Built-in Zero-Key Scrapers + Active Summary + Scrape Pending
+				SwitchRow(cfg, config.KeyScraperDoubanEnabled,
+					i18n.T("settings.library.scraperDouban"),
+					i18n.T("settings.library.scraperDoubanDesc"),
+					"douban", "豆瓣", "rating", "评分", "scraper", "metadata", "zero-key",
+				).WithIcon("star").WithNestedWhen(cfg, config.KeyScraperDoubanEnabled,
+					StringRow(cfg, config.KeyDoubanMirrorURL,
+						i18n.T("settings.library.doubanMirror"),
+						i18n.T("settings.library.doubanMirrorDesc"),
+						"https://frodo.douban.com",
+						"douban", "豆瓣", "mirror", "proxy", "url", "scraper",
 					),
-					SwitchRow(cfg, config.KeyScraperTVmazeEnabled,
-						i18n.T("settings.library.scraperTVmaze"),
-						i18n.T("settings.library.scraperTVmazeDesc"),
-						"tvmaze", "tv", "series", "episodes", "scraper", "metadata", "zero-key",
-					).WithIcon("video"),
-					SwitchRow(cfg, config.KeyScraperITunesEnabled,
-						i18n.T("settings.library.scraperITunes"),
-						i18n.T("settings.library.scraperITunesDesc"),
-						"apple tv", "itunes", "movies", "scraper", "metadata", "zero-key",
-					).WithIcon("star"),
-					w.buildScrapersSummaryItem(),
-					CustomRow(
-						i18n.T("settings.library.scrapePendingTitle"),
-						i18n.T("settings.library.scrapePendingDesc"),
-						func(rc *renderCtx) { w.renderScrapePendingControl(rc) },
-						"scrape", "pending", "metadata", "poster", "tmdb", "bangumi", "tvmaze", "itunes", "refresh",
-					).WithIcon("sparkles"),
-				},
+				),
+				SwitchRow(cfg, config.KeyScraperBangumiEnabled,
+					i18n.T("settings.library.scraperBangumi"),
+					i18n.T("settings.library.scraperBangumiDesc"),
+					"bangumi", "anime", "scraper", "metadata", "zero-key",
+				).WithIcon("sparkles").WithNestedWhen(cfg, config.KeyScraperBangumiEnabled,
+					StringRow(cfg, config.KeyBangumiMirrorURL,
+						i18n.T("settings.library.bangumiMirror"),
+						i18n.T("settings.library.bangumiMirrorDesc"),
+						"https://api.bgm.tv",
+						"bangumi", "mirror", "proxy", "url", "scraper",
+					),
+				),
+				SwitchRow(cfg, config.KeyScraperTVmazeEnabled,
+					i18n.T("settings.library.scraperTVmaze"),
+					i18n.T("settings.library.scraperTVmazeDesc"),
+					"tvmaze", "tv", "series", "episodes", "scraper", "metadata", "zero-key",
+				).WithIcon("video"),
+				SwitchRow(cfg, config.KeyScraperITunesEnabled,
+					i18n.T("settings.library.scraperITunes"),
+					i18n.T("settings.library.scraperITunesDesc"),
+					"apple tv", "itunes", "movies", "scraper", "metadata", "zero-key",
+				).WithIcon("star"),
+				w.buildScrapersSummaryItem(),
+				CustomRow(
+					i18n.T("settings.library.scrapePendingTitle"),
+					i18n.T("settings.library.scrapePendingDesc"),
+					func(rc *renderCtx) { w.renderScrapePendingControl(rc) },
+					"scrape", "pending", "metadata", "poster", "tmdb", "bangumi", "tvmaze", "itunes", "refresh",
+				).WithIcon("sparkles"),
 			},
-			{
-				ID:    sectionID(PageLibrary, "Artwork & Poster Cache"),
-				Title: i18n.T("settings.library.sec.artworkCache"),
-				Items: []*Item{
-					InlineRow(
-						i18n.T("settings.storage.artworkCache"),
-						i18n.T("settings.storage.artworkCacheDesc"),
-						func(rc *renderCtx) {
-							ui.Badge(us.artworkCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
-							ui.Button(i18n.T("common.clear")).
-								Label(i18n.T("settings.storage.clearArtworkLabel")).
-								Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
-								OnClick(func() {
-									var err error
-									if w.deps.Library != nil && w.deps.Library.Artwork != nil {
-										err = w.deps.Library.Artwork.Clear()
-									} else if w.deps.ArtworkCacheDir != "" {
-										err = clearDirectoryContents(w.deps.ArtworkCacheDir)
-									}
-									if err != nil {
-										ls.cacheIsErr.Set(true)
-										ls.cacheStatus.Set(i18n.Tf("settings.storage.artworkClearFailed", map[string]any{"err": err.Error()}))
-										return
-									}
-									us.RefreshStats()
-									ls.cacheIsErr.Set(false)
-									ls.cacheStatus.Set(i18n.T("settings.storage.artworkCleared"))
-								})
-						},
-						"artwork", "poster", "cover", "cache", "clear", "library",
-					).WithIcon("appearance"),
-				},
-			},
-			{
-				ID:        sectionID(PageLibrary, "Status"),
-				Frameless: true,
-				Items: []*Item{
-					{
-						Render: func(rc *renderCtx) {
-							ui.Show(func() bool { return ls.cacheStatus.Get() != "" }, func() {
-								ui.Row().
-									Label("Library Status Banner").
-									Style(
-										s.Width(s.Fill),
-										s.Padding(10, 14),
-										s.Radius(10),
-										s.BorderWidth(1),
-										s.Align(s.Center),
-										s.Gap(10),
-										s.Dynamic(func() s.Attr {
-											sc := rc.sc()
-											if ls.cacheIsErr.Get() {
-												return s.Of(
-													s.Background(sc.danger.Alpha(0.10)),
-													s.BorderColor(sc.danger.Alpha(0.32)),
-												)
-											}
-											return s.Of(
-												s.Background(sc.positive.Alpha(0.10)),
-												s.BorderColor(sc.positive.Alpha(0.32)),
-											)
-										}),
-									).Children(func() {
-									ui.Text(ls.cacheStatus).Style(
-										s.Grow(1),
-										s.MinWidth(0),
-										s.FontSize(12),
-										s.FontWeight(s.Medium),
-										s.Dynamic(func() s.Attr {
-											sc := rc.sc()
-											if ls.cacheIsErr.Get() {
-												return s.TextColor(sc.danger)
-											}
-											return s.TextColor(sc.positive)
-										}),
-									)
-									ui.ButtonBase().
-										Label(i18n.T("settings.plugin.dismissNotice")).
-										OnClick(func() { ls.cacheStatus.Set("") }).
-										Style(
-											s.Width(20),
-											s.Height(20),
-											s.Radius(10),
-											s.Align(s.Center),
-											s.Justify(s.Center),
-											s.Cursor(s.CursorPointer),
-											s.Dynamic(func() s.Attr {
-												return s.Hover(s.Background(rc.sc().hoverBg))
-											}),
-										).Children(func() {
-										kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
-									})
-								})
+		},
+		{
+			ID:    sectionID(PageLibrary, "Artwork & Poster Cache"),
+			Title: i18n.T("settings.library.sec.artworkCache"),
+			Items: []*Item{
+				InlineRow(
+					i18n.T("settings.storage.artworkCache"),
+					i18n.T("settings.storage.artworkCacheDesc"),
+					func(rc *renderCtx) {
+						ui.Badge(us.artworkCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
+						ui.Button(i18n.T("common.clear")).
+							Label(i18n.T("settings.storage.clearArtworkLabel")).
+							Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
+							OnClick(func() {
+								var err error
+								if w.deps.Library != nil && w.deps.Library.Artwork != nil {
+									err = w.deps.Library.Artwork.Clear()
+								} else if w.deps.ArtworkCacheDir != "" {
+									err = clearDirectoryContents(w.deps.ArtworkCacheDir)
+								}
+								if err != nil {
+									ls.cacheIsErr.Set(true)
+									ls.cacheStatus.Set(i18n.Tf("settings.storage.artworkClearFailed", map[string]any{"err": err.Error()}))
+									return
+								}
+								us.RefreshStats()
+								ls.cacheIsErr.Set(false)
+								ls.cacheStatus.Set(i18n.T("settings.storage.artworkCleared"))
 							})
-						},
+					},
+					"artwork", "poster", "cover", "cache", "clear", "library",
+				).WithIcon("appearance"),
+			},
+		},
+		{
+			ID:        sectionID(PageLibrary, "Status"),
+			Frameless: true,
+			Visible:   func() bool { return ls.cacheStatus.Get() != "" },
+			Items: []*Item{
+				{
+					Render: func(rc *renderCtx) {
+						ui.Row().
+							Label("Library Status Banner").
+							Style(
+								s.Width(s.Fill),
+								s.Padding(10, 14),
+								s.Radius(10),
+								s.BorderWidth(1),
+								s.Align(s.Center),
+								s.Gap(10),
+								s.Dynamic(func() s.Attr {
+									sc := rc.sc()
+									if ls.cacheIsErr.Get() {
+										return s.Of(
+											s.Background(sc.danger.Alpha(0.10)),
+											s.BorderColor(sc.danger.Alpha(0.32)),
+										)
+									}
+									return s.Of(
+										s.Background(sc.positive.Alpha(0.10)),
+										s.BorderColor(sc.positive.Alpha(0.32)),
+									)
+								}),
+							).Children(func() {
+							ui.Text(ls.cacheStatus).Style(
+								s.Grow(1),
+								s.MinWidth(0),
+								s.FontSize(12),
+								s.FontWeight(s.Medium),
+								s.Dynamic(func() s.Attr {
+									sc := rc.sc()
+									if ls.cacheIsErr.Get() {
+										return s.TextColor(sc.danger)
+									}
+									return s.TextColor(sc.positive)
+								}),
+							)
+							ui.ButtonBase().
+								Label(i18n.T("settings.plugin.dismissNotice")).
+								OnClick(func() { ls.cacheStatus.Set("") }).
+								Style(
+									s.Width(20),
+									s.Height(20),
+									s.Radius(10),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									s.Dynamic(func() s.Attr {
+										return s.Hover(s.Background(rc.sc().hoverBg))
+									}),
+								).Children(func() {
+								kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
+							})
+						})
 					},
 				},
 			},
 		},
+	}
+	sections = append(sections, w.buildDownloadsSections()...)
+	sections = append(sections, w.buildSyncSections()...)
+
+	return &Page{
+		ID:              PageLibrary,
+		Title:           i18n.T("settings.library.mergedTitle"),
+		Icon:            "library",
+		ShowSubSections: false,
+		Sections:        sections,
 	}
 }
 
@@ -567,6 +737,9 @@ func (w *SettingsWindow) buildScrapersSummaryItem() *Item {
 		Keywords:    []string{"scraper", "nfo", "tmdb", "bangumi", "tvmaze", "apple tv", "itunes", "plugin", "beeplayer-scraper", "metadata"},
 	}
 	it.Render = func(rc *renderCtx) {
+		ls.EnsureTMDBKeyLoaded()
+		ls.EnsureOMDbKeyLoaded()
+		doubanSig := bindPref(cfg, config.KeyScraperDoubanEnabled, func() bool { return cfg.Bool(config.KeyScraperDoubanEnabled) }, func(bool) {})
 		bangumiSig := bindPref(cfg, config.KeyScraperBangumiEnabled, func() bool { return cfg.Bool(config.KeyScraperBangumiEnabled) }, func(bool) {})
 		tvmazeSig := bindPref(cfg, config.KeyScraperTVmazeEnabled, func() bool { return cfg.Bool(config.KeyScraperTVmazeEnabled) }, func(bool) {})
 		itunesSig := bindPref(cfg, config.KeyScraperITunesEnabled, func() bool { return cfg.Bool(config.KeyScraperITunesEnabled) }, func(bool) {})
@@ -575,6 +748,12 @@ func (w *SettingsWindow) buildScrapersSummaryItem() *Item {
 			names := []string{"Local NFO"}
 			if strings.TrimSpace(ls.tmdbKey.Get()) != "" {
 				names = append(names, "TMDB")
+			}
+			if doubanSig.Get() {
+				names = append(names, "Douban")
+			}
+			if strings.TrimSpace(ls.omdbKey.Get()) != "" {
+				names = append(names, "OMDb")
 			}
 			if bangumiSig.Get() {
 				names = append(names, "Bangumi")
@@ -760,12 +939,18 @@ func (w *SettingsWindow) renderTMDBKeyControl(rc *renderCtx) {
 	dispatch := uiDispatcher()
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		tmdbRowStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(8)}
+		tmdbInpMinW := float32(0)
+		if rc.isCompact() {
+			tmdbRowStyle = append(tmdbRowStyle, s.Wrap(true))
+			tmdbInpMinW = 140
+		}
+		ui.Row().Style(tmdbRowStyle...).Children(func() {
 			ui.TextInput(ls.tmdbKey).
 				Password(true).
 				Placeholder(i18n.T("settings.network.tmdbApiKeyPlaceholder")).
 				Label(i18n.T("settings.network.tmdbApiKey")).
-				Style(s.Grow(1), s.MinWidth(0), kubaiInputStyle(rc.sc))
+				Style(s.Grow(1), s.MinWidth(tmdbInpMinW), kubaiInputStyle(rc.sc))
 
 			ui.Button(func() string {
 				if ls.tmdbTesting.Get() {
@@ -821,6 +1006,88 @@ func (w *SettingsWindow) renderTMDBKeyControl(rc *renderCtx) {
 				s.FontFeatures("tnum"),
 				s.Dynamic(func() s.Attr {
 					if ls.tmdbIsErr.Get() {
+						return s.TextColor(rc.sc().danger)
+					}
+					return s.TextColor(rc.sc().positive)
+				}),
+			)
+		})
+	})
+}
+
+func (w *SettingsWindow) renderOMDbKeyControl(rc *renderCtx) {
+	ls := w.libraryState
+	ls.EnsureOMDbKeyLoaded()
+	dispatch := uiDispatcher()
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		omdbRowStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(8)}
+		omdbInpMinW := float32(0)
+		if rc.isCompact() {
+			omdbRowStyle = append(omdbRowStyle, s.Wrap(true))
+			omdbInpMinW = 140
+		}
+		ui.Row().Style(omdbRowStyle...).Children(func() {
+			ui.TextInput(ls.omdbKey).
+				Password(true).
+				Placeholder(i18n.T("settings.library.omdbApiKeyPlaceholder")).
+				Label(i18n.T("settings.library.omdbApiKey")).
+				Style(s.Grow(1), s.MinWidth(omdbInpMinW), kubaiInputStyle(rc.sc))
+
+			ui.Button(func() string {
+				if ls.omdbTesting.Get() {
+					return i18n.T("settings.library.omdbTesting")
+				}
+				return i18n.T("settings.library.testOmdbApiKey")
+			}).
+				Label(i18n.T("settings.library.testOmdbApiKey")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				Disabled(func() bool { return ls.omdbTesting.Get() }).
+				OnClick(func() {
+					if ls.omdbTesting.Peek() {
+						return
+					}
+					rawKey := ls.omdbKey.Peek()
+					ls.omdbTesting.Set(true)
+					ls.omdbIsErr.Set(false)
+					ls.omdbStatus.Set(i18n.T("settings.library.omdbTesting"))
+					if !mygo.App.IsReady() {
+						_ = ls.TestOMDbAPIKey(context.Background(), rawKey)
+						ls.omdbTesting.Set(false)
+						return
+					}
+					go func() {
+						status, isErr, _ := ls.runOMDbTest(context.Background(), rawKey)
+						dispatch(func() {
+							ls.omdbIsErr.Set(isErr)
+							ls.omdbStatus.Set(status)
+							ls.omdbTesting.Set(false)
+						})
+					}()
+				})
+
+			ui.Button(i18n.T("common.save")).
+				Label(i18n.T("settings.library.saveOmdbApiKey")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				OnClick(func() {
+					_ = ls.SaveOMDbAPIKey(ls.omdbKey.Peek())
+				})
+
+			ui.Button(i18n.T("common.clear")).
+				Label(i18n.T("settings.library.clearOmdbApiKey")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).
+				OnClick(func() {
+					_ = ls.ClearOMDbAPIKey()
+				})
+		})
+
+		ui.Show(func() bool { return ls.omdbStatus.Get() != "" }, func() {
+			ui.Text(ls.omdbStatus).Style(
+				s.FontSize(11.5),
+				s.FontWeight(s.Medium),
+				s.FontFeatures("tnum"),
+				s.Dynamic(func() s.Attr {
+					if ls.omdbIsErr.Get() {
 						return s.TextColor(rc.sc().danger)
 					}
 					return s.TextColor(rc.sc().positive)

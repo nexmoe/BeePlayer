@@ -322,24 +322,32 @@ func subScaleRow(cfg *config.Store) *Item {
 			})
 
 			bodyPadLeft := float32(0)
-			if it.Icon != "" || rc.iconColumn {
+			if !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
 				bodyPadLeft = settingsCardIconBoxSize + settingsCardIconGap
 			}
-			ui.Row().Style(
+			scaleRowStyle := []s.Attr{
 				s.Width(s.Fill),
 				s.Padding(0, 0, 0, bodyPadLeft),
 				s.Align(s.Center),
 				s.Gap(8),
-			).Children(func() {
+			}
+			if rc.isCompact() {
+				scaleRowStyle = append(scaleRowStyle, s.Wrap(true))
+			}
+			ui.Row().Style(scaleRowStyle...).Children(func() {
 				ui.Badge(func() string {
 					return fmt.Sprintf("%.2fx", clampRoundSubScale(scaleSig.Get()))
 				}).Style(
 					kubaiDynamicBadgeStyle(rc.sc, func() bool { return math.Abs(clampRoundSubScale(scaleSig.Get())-1.0) >= 0.005 }),
 					s.MinWidth(56),
 				)
+				scaleMinW := float32(140)
+				if rc.isCompact() {
+					scaleMinW = 100
+				}
 				sl := ui.StepSlider(scaleSig, 0.25, 4.00, 0.05).
 					Label(title).
-					Style(s.Grow(1), s.MinWidth(140))
+					Style(s.Grow(1), s.MinWidth(scaleMinW))
 				resetBtn := ui.Button(i18n.T("common.reset")).
 					Label(i18n.T("settings.subtitles.resetScale")).
 					Style(kubaiSecondaryBtnStyle(rc.sc)).
@@ -396,15 +404,19 @@ func subDelayRow(cfg *config.Store) *Item {
 			})
 
 			bodyPadLeft := float32(0)
-			if it.Icon != "" || rc.iconColumn {
+			if !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
 				bodyPadLeft = settingsCardIconBoxSize + settingsCardIconGap
 			}
-			ui.Row().Style(
+			delayRowStyle := []s.Attr{
 				s.Width(s.Fill),
 				s.Padding(0, 0, 0, bodyPadLeft),
 				s.Align(s.Center),
 				s.Gap(8),
-			).Children(func() {
+			}
+			if rc.isCompact() {
+				delayRowStyle = append(delayRowStyle, s.Wrap(true))
+			}
+			ui.Row().Style(delayRowStyle...).Children(func() {
 				ui.Badge(func() string {
 					return formatDelaySeconds(delaySig.Get())
 				}).Style(
@@ -415,9 +427,13 @@ func subDelayRow(cfg *config.Store) *Item {
 					Label(i18n.T("settings.subtitles.decDelay")).
 					Style(kubaiSecondaryBtnStyle(rc.sc), s.Padding(0, 8), s.FontFeatures("tnum")).
 					OnClick(func() { delaySig.Set(clampRoundDelay(delaySig.Peek() - 0.05)) })
+				delayMinW := float32(120)
+				if rc.isCompact() {
+					delayMinW = 100
+				}
 				sl := ui.StepSlider(delaySig, -12.0, 12.0, 0.05).
 					Label(title).
-					Style(s.Grow(1), s.MinWidth(120))
+					Style(s.Grow(1), s.MinWidth(delayMinW))
 				incBtn := ui.Button("+0.05s").
 					Label(i18n.T("settings.subtitles.incDelay")).
 					Style(kubaiSecondaryBtnStyle(rc.sc), s.Padding(0, 8), s.FontFeatures("tnum")).
@@ -457,14 +473,21 @@ func subTextColorRow(cfg *config.Store) *Item {
 			renderRowShell(rc, it.Icon, title, desc, config.KeySubTextColorString, func() {
 				inp := ui.TextInput(colorSig).
 					Placeholder("1.0/1.0/1.0/1.0").
-					Label(title).
-					Style(s.Width(220), s.FontFeatures("tnum"), kubaiInputStyle(rc.sc))
+					Label(title)
+				if rc.isCompact() {
+					inp.Style(s.Width(s.Fill), s.MinWidth(0), s.FontFeatures("tnum"), kubaiInputStyle(rc.sc))
+				} else {
+					inp.Style(s.Width(220), s.FontFeatures("tnum"), kubaiInputStyle(rc.sc))
+				}
 				if rc.disabled != nil {
 					inp.Disabled(rc.disabled)
 				}
 			})
 
 			leftPad := rc.nestedLeftInset()
+			if rc.isCompact() {
+				leftPad = settingsCardPadX
+			}
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(0, settingsCardPadX, 12, leftPad),
@@ -562,12 +585,17 @@ func (w *SettingsWindow) renderOnlineSubtitleProvider(rc *renderCtx) {
 		}
 	}
 
-	ui.SelectNamed(provSig, ids, func(id string) string {
+	sel := ui.SelectNamed(provSig, ids, func(id string) string {
 		if n, ok := names[id]; ok {
 			return n
 		}
 		return id
-	}).Label(i18n.T("settings.subtitles.provider")).Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+	}).Label(i18n.T("settings.subtitles.provider"))
+	if rc.isCompact() {
+		sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+	} else {
+		sel.Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+	}
 }
 
 func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
@@ -593,34 +621,69 @@ func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
 	statusSig := ui.NewSignal("")
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(i18n.T("settings.subtitles.openSubAccount")).Style(s.Width(148), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.sc().textSecondary)
-			}))
-			ui.TextInput(userSig).Placeholder(i18n.T("win.openURL.username")).Label("OpenSubtitles " + i18n.T("win.openURL.username")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
-			ui.TextInput(passSig).Password(true).Placeholder(i18n.T("win.openURL.password")).Label("OpenSubtitles " + i18n.T("win.openURL.password")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
-			ui.Button(i18n.T("common.save")).Label("Save OpenSubtitles Credentials").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
-				if err := secrets.Set(secretKeyOpenSubPassword, []byte(passSig.Peek())); err != nil {
-					statusSig.Set(i18n.Tf("settings.subtitles.errSavePass", map[string]any{"err": err.Error()}))
-					return
-				}
-				statusSig.Set(i18n.T("settings.subtitles.savedOpenSub"))
+		if rc.isCompact() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Text(i18n.T("settings.subtitles.openSubAccount")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+					return s.TextColor(rc.sc().textSecondary)
+				}))
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+					ui.TextInput(userSig).Placeholder(i18n.T("win.openURL.username")).Label("OpenSubtitles " + i18n.T("win.openURL.username")).Style(s.Grow(1), s.MinWidth(110), kubaiInputStyle(rc.sc))
+					ui.TextInput(passSig).Password(true).Placeholder(i18n.T("win.openURL.password")).Label("OpenSubtitles " + i18n.T("win.openURL.password")).Style(s.Grow(1), s.MinWidth(110), kubaiInputStyle(rc.sc))
+					ui.Button(i18n.T("common.save")).Label("Save OpenSubtitles Credentials").Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).OnClick(func() {
+						if err := secrets.Set(secretKeyOpenSubPassword, []byte(passSig.Peek())); err != nil {
+							statusSig.Set(i18n.Tf("settings.subtitles.errSavePass", map[string]any{"err": err.Error()}))
+							return
+						}
+						statusSig.Set(i18n.T("settings.subtitles.savedOpenSub"))
+					})
+				})
 			})
-		})
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(i18n.T("settings.subtitles.assrtToken")).Style(s.Width(148), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.sc().textSecondary)
-			}))
-			ui.TextInput(tokenSig).Password(true).Placeholder(i18n.T("settings.subtitles.apiTokenPlaceholder")).Label(i18n.T("settings.subtitles.assrtToken")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
-			ui.Button(i18n.T("common.save")).Label("Save Assrt Token").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
-				tok := tokenSig.Peek()
-				if err := secrets.Set(secretKeyAssrtToken, []byte(tok)); err != nil {
-					statusSig.Set(i18n.Tf("settings.subtitles.errSaveToken", map[string]any{"err": err.Error()}))
-					return
-				}
-				statusSig.Set(i18n.T("settings.subtitles.savedAssrt"))
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Text(i18n.T("settings.subtitles.assrtToken")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+					return s.TextColor(rc.sc().textSecondary)
+				}))
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+					ui.TextInput(tokenSig).Password(true).Placeholder(i18n.T("settings.subtitles.apiTokenPlaceholder")).Label(i18n.T("settings.subtitles.assrtToken")).Style(s.Grow(1), s.MinWidth(140), kubaiInputStyle(rc.sc))
+					ui.Button(i18n.T("common.save")).Label("Save Assrt Token").Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).OnClick(func() {
+						tok := tokenSig.Peek()
+						if err := secrets.Set(secretKeyAssrtToken, []byte(tok)); err != nil {
+							statusSig.Set(i18n.Tf("settings.subtitles.errSaveToken", map[string]any{"err": err.Error()}))
+							return
+						}
+						statusSig.Set(i18n.T("settings.subtitles.savedAssrt"))
+					})
+				})
 			})
-		})
+		} else {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(i18n.T("settings.subtitles.openSubAccount")).Style(s.Width(148), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+					return s.TextColor(rc.sc().textSecondary)
+				}))
+				ui.TextInput(userSig).Placeholder(i18n.T("win.openURL.username")).Label("OpenSubtitles " + i18n.T("win.openURL.username")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
+				ui.TextInput(passSig).Password(true).Placeholder(i18n.T("win.openURL.password")).Label("OpenSubtitles " + i18n.T("win.openURL.password")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
+				ui.Button(i18n.T("common.save")).Label("Save OpenSubtitles Credentials").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
+					if err := secrets.Set(secretKeyOpenSubPassword, []byte(passSig.Peek())); err != nil {
+						statusSig.Set(i18n.Tf("settings.subtitles.errSavePass", map[string]any{"err": err.Error()}))
+						return
+					}
+					statusSig.Set(i18n.T("settings.subtitles.savedOpenSub"))
+				})
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(i18n.T("settings.subtitles.assrtToken")).Style(s.Width(148), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+					return s.TextColor(rc.sc().textSecondary)
+				}))
+				ui.TextInput(tokenSig).Password(true).Placeholder(i18n.T("settings.subtitles.apiTokenPlaceholder")).Label(i18n.T("settings.subtitles.assrtToken")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
+				ui.Button(i18n.T("common.save")).Label("Save Assrt Token").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
+					tok := tokenSig.Peek()
+					if err := secrets.Set(secretKeyAssrtToken, []byte(tok)); err != nil {
+						statusSig.Set(i18n.Tf("settings.subtitles.errSaveToken", map[string]any{"err": err.Error()}))
+						return
+					}
+					statusSig.Set(i18n.T("settings.subtitles.savedAssrt"))
+				})
+			})
+		}
 		ui.Show(func() bool { return statusSig.Get() != "" }, func() {
 			ui.Text(statusSig).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
 				return s.TextColor(rc.sc().positive)

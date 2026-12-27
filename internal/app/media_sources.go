@@ -195,7 +195,7 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 	}
 	defer done()
 	if cfg.Kind == welcome.SourcePlugin && cfg.PluginID != "" && a.pluginHosts != nil {
-		return a.configurePluginSource(ctx, cfg)
+		return a.configurePluginSource(ctx, id, cfg)
 	}
 	m := &a.media
 	m.sourceMu.Lock()
@@ -320,8 +320,11 @@ func (a *Application) DeleteVFSSource(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if m.scans[id] != nil || row.Kind == string(vfs.SourcePlugin) || id == "beeplayer.offline" {
+	if m.scans[id] != nil || id == "beeplayer.offline" {
 		return fs.ErrInvalid
+	}
+	if row.Kind == string(vfs.SourcePlugin) {
+		a.deletePluginSource(ctx, row)
 	}
 	tasks, err := a.LibraryDB.ListDownloads(ctx)
 	if err != nil {
@@ -381,7 +384,14 @@ func (a *Application) restoreSources(ctx context.Context, autoScan bool) {
 		return
 	}
 	for _, row := range rows {
-		if row.Kind == string(vfs.SourcePlugin) || row.ID == "beeplayer.offline" {
+		if row.ID == "beeplayer.offline" {
+			continue
+		}
+		if row.Kind == string(vfs.SourcePlugin) {
+			if a.restorePluginSource(ctx, row) && autoScan && row.ScanEnabled && a.Config.Bool(config.KeyLibraryAutoScan) {
+				rowID := row.ID
+				a.mediaBackground(func(ctx context.Context) { _, err := a.ScanSource(ctx, rowID); mediaWarning("scan source", err) })
+			}
 			continue
 		}
 		a.restoreSource(ctx, row)
@@ -467,7 +477,15 @@ func (a *Application) sourceProvider(ctx context.Context, id string) (vfs.Provid
 	if err != nil {
 		return nil, err
 	}
-	if row.Kind != string(vfs.SourcePlugin) && row.ID != "beeplayer.offline" {
+	if row.Kind == string(vfs.SourcePlugin) {
+		if a.restorePluginSource(ctx, row) {
+			if p, ok := a.VFSRegistry.Get(id); ok {
+				return p, nil
+			}
+		}
+		return nil, fs.ErrNotExist
+	}
+	if row.ID != "beeplayer.offline" {
 		a.restoreSource(ctx, row)
 		if p, ok := a.VFSRegistry.Get(id); ok {
 			return p, nil
@@ -538,6 +556,9 @@ func (a *Application) ScanSource(ctx context.Context, id string) (library.ScanRe
 		return library.ScanResult{}, err
 	}
 	defer done()
+	if row, err := a.LibraryDB.GetSource(ctx, id); err == nil && !row.ScanEnabled && row.Kind != string(vfs.SourcePlugin) {
+		return library.ScanResult{}, nil
+	}
 	m := &a.media
 	m.sourceMu.Lock()
 	if scan := m.scans[id]; scan != nil {
@@ -584,7 +605,7 @@ func (a *Application) runSourceScan(ctx context.Context, id string, scan *source
 	}
 	var lastNotify time.Time
 	var firstItemPublished bool
-	return a.Library.Scan(ctx, id, "", func(progress library.ScanProgress) {
+	result, err = a.Library.Scan(ctx, id, "", func(progress library.ScanProgress) {
 		m.sourceMu.Lock()
 		phaseChanged := m.scanProgress[id].Phase != progress.Phase
 		m.scanProgress[id] = progress
@@ -598,6 +619,10 @@ func (a *Application) runSourceScan(ctx context.Context, id string, scan *source
 			m.changes.notify()
 		}
 	})
+	if result.ScrapeErr != nil {
+		mediaWarning("scrape source metadata", result.ScrapeErr)
+	}
+	return result, err
 }
 
 func (a *Application) SourceScanProgress(id string) (library.ScanProgress, bool) {
@@ -623,10 +648,10 @@ func (a *Application) ScanAllSources(ctx context.Context) error {
 	seen := make(map[string]bool)
 	scanned := 0
 	for _, row := range rows {
+		seen[row.ID] = true
 		if row.ID == "" || row.ID == "beeplayer.offline" || !row.ScanEnabled {
 			continue
 		}
-		seen[row.ID] = true
 		scanned++
 		if _, err := a.ScanSource(ctx, row.ID); err != nil {
 			scanErr = errors.Join(scanErr, err)

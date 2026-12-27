@@ -1,8 +1,0 @@
-{
-  "extName": { "message": "BeePlayer에서 열기" },
-  "extDescription": { "message": "웹 페이지 또는 미디어 링크를 BeePlayer에서 엽니다." },
-  "menuOpenPage": { "message": "BeePlayer에서 열기" },
-  "menuOpenLink": { "message": "링크를 BeePlayer에서 열기" },
-  "menuOpenMedia": { "message": "미디어를 BeePlayer에서 열기" },
-  "errOpenFailed": { "message": "BeePlayer에서 이 주소를 열 수 없습니다." }
-}

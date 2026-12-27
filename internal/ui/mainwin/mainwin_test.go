@@ -53,6 +53,11 @@ func (h *stubSidebarHost) IsShowing(tab appuib.SidebarTab) bool {
 	return h.shown[tab]
 }
 
+func (h *stubSidebarHost) IsShowingTracked(tab appuib.SidebarTab) bool {
+	_ = h.rev.Get()
+	return h.IsShowing(tab)
+}
+
 func (h *stubSidebarHost) IsAnyShowing() bool {
 	for _, v := range h.shown {
 		if v {
@@ -1983,6 +1988,140 @@ func TestVideoElementNeverRemountsAcrossSidebarToggles(t *testing.T) {
 	}
 }
 
+func TestSidebarOpenOnNarrowWindowAndRecoveryWhenWidened(t *testing.T) {
+	t.Run("opening sidebar on a narrow window widens to fit full SidebarMinWidth", func(t *testing.T) {
+		mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
+		_ = cfg.Set(config.KeyLockViewportToVideoSize, true)
+
+		var tt *ui.Tester
+		fw := &fakeAspectWindow{
+			bounds:    mygo.Rectangle{X: 200, Y: 80, Width: 414, Height: 736},
+			workArea:  mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 875},
+			liveKnown: true,
+			onApply: func(r mygo.Rectangle) {
+				if tt != nil {
+					tt.Resize(float32(r.Width), float32(r.Height))
+				}
+			},
+		}
+		mw.aspect.hostWin = fw
+
+		tt = ui.NewTester(mw.View, 414, 736)
+		t.Cleanup(tt.Close)
+
+		ctrl.Show(appuib.SidebarTranscript)
+		tt.Frame()
+		tt.Advance(450 * time.Millisecond)
+
+		wantWinW := int(sidebar.SidebarMinWidth) + minVideoStageWidth
+		if fw.bounds.Width != wantWinW {
+			t.Fatalf("window width = %d, want %d", fw.bounds.Width, wantWinW)
+		}
+		stage, okStage := tt.Find("Video Stage")
+		slot, okSlot := tt.Find("Sidebar Slot")
+		surface, okSurf := tt.Find("Trailing Sidebar Surface")
+		if !okStage || !okSlot || !okSurf {
+			t.Fatalf("missing layout elements: stage=%v slot=%v surface=%v", okStage, okSlot, okSurf)
+		}
+		if math.Abs(float64(slot.W-sidebar.SidebarMinWidth)) > 0.5 || math.Abs(float64(surface.W-sidebar.SidebarMinWidth)) > 0.5 {
+			t.Fatalf("expected sidebar at full min width %.0f, got slot=%+v surface=%+v", sidebar.SidebarMinWidth, slot, surface)
+		}
+		if math.Abs(float64(stage.W-minVideoStageWidth)) > 0.5 {
+			t.Fatalf("expected Video Stage width %d, got %+v", minVideoStageWidth, stage)
+		}
+		if u, ow := tt.Untracked(), tt.OwnedWrites(); len(u) > 0 || len(ow) > 0 {
+			t.Fatalf("reactive hygiene: untracked=%v owned=%v", u, ow)
+		}
+	})
+
+	t.Run("constrained sidebar on ultra-narrow display recovers to SidebarMinWidth when window widens", func(t *testing.T) {
+		mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
+		_ = cfg.Set(config.KeyLockViewportToVideoSize, false)
+
+		fw := &fakeAspectWindow{
+			bounds:    mygo.Rectangle{X: 0, Y: 0, Width: 500, Height: 450},
+			workArea:  mygo.Rectangle{X: 0, Y: 0, Width: 500, Height: 450},
+			liveKnown: true,
+		}
+		mw.aspect.hostWin = fw
+
+		tt := ui.NewTester(mw.View, 500, 450)
+		t.Cleanup(tt.Close)
+
+		// Open on 500px display -> degrades cleanly to 260px (500 - 240).
+		ctrl.Show(appuib.SidebarTranscript)
+		tt.Frame()
+		tt.Advance(450 * time.Millisecond)
+
+		slot, _ := tt.Find("Sidebar Slot")
+		surface, _ := tt.Find("Trailing Sidebar Surface")
+		if math.Abs(float64(slot.W-260)) > 0.5 || math.Abs(float64(surface.W-260)) > 0.5 {
+			t.Fatalf("expected constrained sidebar at 260px, got slot=%+v surface=%+v", slot, surface)
+		}
+		if ctrl.TrailingWidth() != sidebar.SidebarMinWidth {
+			t.Fatalf("expected stored preference preserved at %v, got %v", sidebar.SidebarMinWidth, ctrl.TrailingWidth())
+		}
+
+		// Window moves to a larger display and widens to 900px -> sidebar must immediately recover to 420px (not stay stuck at 260px).
+		fw.workArea = mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900}
+		fw.bounds.Width = 900
+		tt.Resize(900, 450)
+		tt.Frame()
+
+		stage, _ := tt.Find("Video Stage")
+		slot, _ = tt.Find("Sidebar Slot")
+		surface, _ = tt.Find("Trailing Sidebar Surface")
+		if math.Abs(float64(slot.W-sidebar.SidebarMinWidth)) > 0.5 || math.Abs(float64(surface.W-sidebar.SidebarMinWidth)) > 0.5 {
+			t.Fatalf("sidebar stayed stuck narrow after widening window: slot=%+v surface=%+v", slot, surface)
+		}
+		if math.Abs(float64(stage.W-(900-sidebar.SidebarMinWidth))) > 0.5 {
+			t.Fatalf("Video Stage width = %.2f, want %.0f", stage.W, 900-sidebar.SidebarMinWidth)
+		}
+		if u, ow := tt.Untracked(), tt.OwnedWrites(); len(u) > 0 || len(ow) > 0 {
+			t.Fatalf("reactive hygiene: untracked=%v owned=%v", u, ow)
+		}
+	})
+
+	t.Run("async window resize on narrow window settles at full SidebarMinWidth once WM delivers frame", func(t *testing.T) {
+		mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
+		_ = cfg.Set(config.KeyLockViewportToVideoSize, false)
+
+		var tt *ui.Tester
+		fw := &fakeAspectWindow{
+			bounds:      mygo.Rectangle{X: 100, Y: 100, Width: 500, Height: 450},
+			workArea:    mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+			asyncResize: true,
+			liveKnown:   true,
+			onApply: func(r mygo.Rectangle) {
+				if tt != nil {
+					tt.Resize(float32(r.Width), float32(r.Height))
+				}
+			},
+		}
+		mw.aspect.hostWin = fw
+
+		tt = ui.NewTester(mw.View, 500, 450)
+		t.Cleanup(tt.Close)
+
+		ctrl.Show(appuib.SidebarTranscript)
+		tt.Frame()
+		tt.Advance(32 * time.Millisecond)
+
+		// WM delivers the requested 660px frame mid-animation.
+		fw.FlushPendingResize()
+		tt.Advance(450 * time.Millisecond)
+
+		slot, _ := tt.Find("Sidebar Slot")
+		surface, _ := tt.Find("Trailing Sidebar Surface")
+		if math.Abs(float64(slot.W-sidebar.SidebarMinWidth)) > 0.5 || math.Abs(float64(surface.W-sidebar.SidebarMinWidth)) > 0.5 {
+			t.Fatalf("expected async-widened sidebar to settle at %.0f, got slot=%+v surface=%+v", sidebar.SidebarMinWidth, slot, surface)
+		}
+		if u, ow := tt.Untracked(), tt.OwnedWrites(); len(u) > 0 || len(ow) > 0 {
+			t.Fatalf("reactive hygiene: untracked=%v owned=%v", u, ow)
+		}
+	})
+}
+
 func TestControlsAutoHideWithOpenSidebarAndIdleMouseOnControls(t *testing.T) {
 	mw, _, cfg, ctrl := newRealSidebarTestMainWindow(t)
 	if err := cfg.Set(config.KeyEnableControlBarAutoHide, true); err != nil {
@@ -3492,5 +3631,281 @@ func TestCollapsedSidebarExpandTabRevealsOnRightEdgeHover(t *testing.T) {
 	}
 	if se := tt.StaticEffects(); len(se) > 0 {
 		t.Errorf("static effects: %v", se)
+	}
+}
+
+type stubPlaylistNavMPVBackend struct {
+	stubSpeedMPVBackend
+	cmds [][]string
+}
+
+func (b *stubPlaylistNavMPVBackend) Command(args []string, _ uint64, _ bool) error {
+	cp := make([]string, len(args))
+	copy(cp, args)
+	b.cmds = append(b.cmds, cp)
+	return nil
+}
+
+func TestCinemaOSCPlaylistPrevNextButtonsAndResponsiveZeroOverlap(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatalf("open in-memory config: %v", err)
+	}
+	backend := &stubPlaylistNavMPVBackend{
+		stubSpeedMPVBackend: stubSpeedMPVBackend{closed: make(chan struct{})},
+	}
+	ctrl := mpv.NewController(backend)
+	if err := ctrl.Start(); err != nil {
+		t.Fatalf("start stub mpv: %v", err)
+	}
+	t.Cleanup(ctrl.Shutdown)
+	core := player.NewCore(1, player.CoreDeps{MPV: ctrl, Config: cfg})
+	t.Cleanup(core.Shutdown)
+	sidebars := newStubSidebarHost()
+	mw := New(core, cfg, sidebars, appuib.AppActions{})
+	t.Cleanup(mw.Close)
+
+	// 1. Single-item playlist: Prev/Next stay hidden for clean cinema view.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.State = model.StatePlaying
+		s.Position = 60
+		s.Duration = 1681
+		s.Speed = 1.25
+		s.Playlist = []model.PlaylistItem{{Filename: "movie.mkv", Title: "Movie", IsCurrent: true}}
+		s.CurrentPlaylistIndex = 0
+	})
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if _, ok := tt.Find("Previous Item"); ok {
+		t.Fatal("expected Previous Item hidden for single-item playlist")
+	}
+	if _, ok := tt.Find("Next Item"); ok {
+		t.Fatal("expected Next Item hidden for single-item playlist")
+	}
+
+	// 2. Multi-item series playlist: Prev + Next visible on Wide; Next visible on Medium/Narrow/UltraNarrow with zero overlap.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.Position = 1681
+		s.Duration = 1681
+		s.Playlist = []model.PlaylistItem{
+			{Filename: "ep01.mkv", Title: "S02E01 · Ep 1"},
+			{Filename: "ep02.mkv", Title: "S02E02 · Ep 2", IsCurrent: true},
+			{Filename: "ep03.mkv", Title: "S02E03 · Ep 3"},
+		}
+		s.CurrentPlaylistIndex = 1
+	})
+	tt.Frame()
+	tt.Frame()
+
+	for _, stageW := range []float32{300, 360, 440, 560, 960} {
+		tt.Resize(stageW, 540)
+		tt.Frame()
+		tt.Frame()
+		lay := ComputeCinemaOSCLayout(stageW)
+
+		prevRect, hasPrev := tt.Find("Previous Item")
+		nextRect, hasNext := tt.Find("Next Item")
+		playRect, hasPlay := tt.Find("Play or Pause")
+		volRect, hasVol := tt.Find("Toggle Mute")
+		if hasPrev != lay.ShowPrev {
+			t.Fatalf("width=%.0f: Previous Item visible=%v, want %v", stageW, hasPrev, lay.ShowPrev)
+		}
+		if hasNext != lay.ShowNext {
+			t.Fatalf("width=%.0f: Next Item visible=%v, want %v", stageW, hasNext, lay.ShowNext)
+		}
+		if !hasPlay || !hasVol {
+			t.Fatalf("width=%.0f: missing core Play/Volume controls", stageW)
+		}
+		if hasPrev && prevRect.X+prevRect.W > playRect.X+0.01 {
+			t.Fatalf("width=%.0f: Previous (%+v) overlaps Play (%+v)", stageW, prevRect, playRect)
+		}
+		if hasNext && (playRect.X+playRect.W > nextRect.X+0.01 || nextRect.X+nextRect.W > volRect.X+0.01) {
+			t.Fatalf("width=%.0f: Next (%+v) overlaps Play (%+v) or Volume (%+v)", stageW, nextRect, playRect, volRect)
+		}
+	}
+
+	// 3. Click Next & Previous at Wide width -> dispatches playlist-next / playlist-prev.
+	tt.Resize(960, 540)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Next Item"); err != nil {
+		t.Fatalf("click Next Item: %v", err)
+	}
+	if err := tt.Click("Previous Item"); err != nil {
+		t.Fatalf("click Previous Item: %v", err)
+	}
+	var gotNext, gotPrev int
+	for _, cmd := range backend.cmds {
+		if len(cmd) == 1 && cmd[0] == "playlist-next" {
+			gotNext++
+		}
+		if len(cmd) == 1 && cmd[0] == "playlist-prev" {
+			gotPrev++
+		}
+	}
+	if gotNext != 1 || gotPrev != 1 {
+		t.Fatalf("expected 1 playlist-next and 1 playlist-prev, got next=%d prev=%d cmds=%v", gotNext, gotPrev, backend.cmds)
+	}
+
+	// 4. On last item without PlaylistLoop, clicking disabled Next Item is a no-op.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.CurrentPlaylistIndex = 2
+		s.Playlist[1].IsCurrent = false
+		s.Playlist[2].IsCurrent = true
+		s.PlaylistLoop = false
+	})
+	tt.Frame()
+	if err := tt.Click("Next Item"); err != nil {
+		t.Fatalf("click disabled Next Item: %v", err)
+	}
+	nextAfterLast := 0
+	for _, cmd := range backend.cmds {
+		if len(cmd) == 1 && cmd[0] == "playlist-next" {
+			nextAfterLast++
+		}
+	}
+	if nextAfterLast != 1 {
+		t.Fatalf("expected disabled Next Item on last episode to be a no-op, got %d playlist-next calls", nextAfterLast)
+	}
+}
+
+func TestCinemaOSCPlaylistButtonOpensSidebarAndResponsiveZeroOverlap(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatalf("open in-memory config: %v", err)
+	}
+	backend := &stubPlaylistNavMPVBackend{
+		stubSpeedMPVBackend: stubSpeedMPVBackend{closed: make(chan struct{})},
+	}
+	ctrl := mpv.NewController(backend)
+	if err := ctrl.Start(); err != nil {
+		t.Fatalf("start stub mpv: %v", err)
+	}
+	t.Cleanup(ctrl.Shutdown)
+	core := player.NewCore(1, player.CoreDeps{MPV: ctrl, Config: cfg})
+	t.Cleanup(core.Shutdown)
+	sb := sidebar.New(core, cfg, nil, appuib.AppActions{})
+	t.Cleanup(sb.Close)
+	mw := New(core, cfg, sb, appuib.AppActions{})
+	t.Cleanup(mw.Close)
+
+	// 1. Empty playlist: Playlist button is hidden.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.State = model.StatePlaying
+		s.Position = 60
+		s.Duration = 1681
+		s.Speed = 1.25
+		s.Playlist = nil
+		s.CurrentPlaylistIndex = -1
+	})
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if _, ok := tt.Find("Playlist"); ok {
+		t.Fatal("expected Playlist button hidden when playlist is empty")
+	}
+
+	// 2. Single-item non-empty playlist: Playlist button appears on the right cluster.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.Playlist = []model.PlaylistItem{{Filename: "movie.mkv", Title: "Movie", IsCurrent: true}}
+		s.CurrentPlaylistIndex = 0
+	})
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("Playlist"); !ok {
+		t.Fatal("expected Playlist button visible when playlist is non-empty")
+	}
+
+	// 3. Multi-item playlist: check responsive visibility, right-cluster ordering, and zero overlap.
+	core.Info.Update(func(s *player.Snapshot) {
+		s.Position = 1681
+		s.Duration = 1681
+		s.Playlist = []model.PlaylistItem{
+			{Filename: "ep01.mkv", Title: "S02E01 · Ep 1"},
+			{Filename: "ep02.mkv", Title: "S02E02 · Ep 2", IsCurrent: true},
+			{Filename: "ep03.mkv", Title: "S02E03 · Ep 3"},
+		}
+		s.CurrentPlaylistIndex = 1
+	})
+	tt.Frame()
+	tt.Frame()
+
+	for _, stageW := range []float32{300, 360, 440, 560, 960} {
+		tt.Resize(stageW, 540)
+		tt.Frame()
+		tt.Frame()
+		lay := ComputeCinemaOSCLayout(stageW)
+
+		plRect, hasPl := tt.Find("Playlist")
+		if hasPl != lay.ShowPlaylist {
+			t.Fatalf("width=%.0f: Playlist visible=%v, want %v", stageW, hasPl, lay.ShowPlaylist)
+		}
+		if !hasPl {
+			continue
+		}
+		if plRect.X < -0.5 || plRect.X+plRect.W > stageW+0.5 {
+			t.Fatalf("width=%.0f: Playlist (%+v) outside stage [0, %.0f]", stageW, plRect, stageW)
+		}
+		if speedRect, hasSpeed := tt.Find("Playback Speed"); hasSpeed {
+			if speedRect.X+speedRect.W > plRect.X+0.01 {
+				t.Fatalf("width=%.0f: Playback Speed (%+v) overlaps Playlist (%+v)", stageW, speedRect, plRect)
+			}
+		}
+		if subRect, hasSub := tt.Find("Subtitles"); hasSub {
+			if plRect.X+plRect.W > subRect.X+0.01 {
+				t.Fatalf("width=%.0f: Playlist (%+v) overlaps Subtitles (%+v)", stageW, plRect, subRect)
+			}
+		}
+		if timeRect, hasTime := tt.Find("Toggle Remaining Time"); hasTime {
+			if timeRect.X+timeRect.W > plRect.X+0.01 {
+				t.Fatalf("width=%.0f: Time (%+v) overlaps Playlist (%+v)", stageW, timeRect, plRect)
+			}
+		}
+	}
+
+	// 4. Clicking Playlist opens sidebar to Playlist, switches from Transcript to Playlist, and toggles closed.
+	tt.Resize(960, 540)
+	tt.Frame()
+	tt.Frame()
+	if sb.IsAnyShowing() {
+		t.Fatal("expected sidebar initially closed")
+	}
+	if err := tt.Click("Playlist"); err != nil {
+		t.Fatalf("click Playlist (open): %v", err)
+	}
+	tt.Frame()
+	if !sb.IsShowing(appuib.SidebarPlaylist) {
+		t.Fatal("expected clicking Playlist to open sidebar Playlist tab")
+	}
+
+	// Switch to Transcript, then click Playlist again -> switches straight back to Playlist (stays open).
+	sb.Show(appuib.SidebarTranscript)
+	tt.Frame()
+	if !sb.IsShowing(appuib.SidebarTranscript) || sb.IsShowing(appuib.SidebarPlaylist) {
+		t.Fatal("expected sidebar showing Transcript tab")
+	}
+	if err := tt.Click("Playlist"); err != nil {
+		t.Fatalf("click Playlist (switch from Transcript): %v", err)
+	}
+	tt.Frame()
+	if !sb.IsShowing(appuib.SidebarPlaylist) {
+		t.Fatal("expected clicking Playlist from Transcript to switch to Playlist tab")
+	}
+
+	// Click Playlist once more while already showing Playlist -> closes sidebar.
+	if err := tt.Click("Playlist"); err != nil {
+		t.Fatalf("click Playlist (close): %v", err)
+	}
+	tt.Frame()
+	if sb.IsAnyShowing() {
+		t.Fatal("expected clicking Playlist while already on Playlist tab to close sidebar")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
 	}
 }

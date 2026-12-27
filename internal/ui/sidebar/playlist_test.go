@@ -1,7 +1,10 @@
 package sidebar
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -637,4 +640,83 @@ func TestPlaylistVisualSnapshotDump(t *testing.T) {
 	_ = compactTT.Hover("Night Drive (Remastered)")
 	compactTT.Frame()
 	savePNG("playlist-compact-dark.png", compactTT)
+}
+
+func TestPlaylistScrapedSeriesMetadataAndArtwork(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := player.NewCore(1, player.CoreDeps{})
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.State = model.StatePlaying
+		sn.CurrentURL = "http://127.0.0.1:4321/stream/tok/S01E02.mkv"
+		sn.Duration = 3300
+		sn.Position = 900
+		sn.Playlist = []model.PlaylistItem{
+			{
+				Filename:   "beeplayer-file:ep-1",
+				Title:      "S01E01 · Good News About Hell",
+				Subtitle:   "Severance",
+				ArtworkKey: "still-1",
+				IsNetwork:  true,
+				Duration:   3420,
+				Progress:   3420,
+				Watched:    true,
+			},
+			{
+				Filename:   "beeplayer-file:ep-2",
+				Title:      "S01E02 · Half Loop",
+				Subtitle:   "Severance",
+				ArtworkKey: "still-2",
+				IsCurrent:  true,
+				IsPlaying:  true,
+				IsNetwork:  true,
+				Duration:   3300,
+				Progress:   900,
+			},
+		}
+	})
+
+	img := image.NewRGBA(image.Rect(0, 0, 16, 9))
+	for y := 0; y < 9; y++ {
+		for x := 0; x < 16; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := pngBuf.Bytes()
+
+	var loadedKeys atomic.Int32
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetPlaylistArtworkLoader(func(_ context.Context, key string) ([]byte, error) {
+		if key == "still-1" || key == "still-2" {
+			loadedKeys.Add(1)
+			return pngBytes, nil
+		}
+		return nil, os.ErrNotExist
+	})
+	ctrl.Show(beeui.SidebarPlaylist)
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+			ctrl.RenderTrailing()
+		})
+	}, 960, 620)
+	t.Cleanup(tt.Close)
+	tt.Advance(350 * time.Millisecond)
+
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		return loadedKeys.Load() >= 2
+	})
+	tt.Frame()
+
+	if !tt.HasText("S01E01 · Good News About Hell") || !tt.HasText("S01E02 · Half Loop") {
+		t.Fatalf("missing scraped episode titles in playlist: %v", tt.Texts())
+	}
+	if !tt.HasText("· Severance") {
+		t.Fatalf("missing series header label in playlist: %v", tt.Texts())
+	}
 }

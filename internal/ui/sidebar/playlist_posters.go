@@ -2,6 +2,7 @@ package sidebar
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"image"
 	"image/draw"
@@ -32,19 +33,29 @@ const (
 type playlistPosterEntry struct {
 	bmp    *ui.Bitmap
 	failed bool
+	lruEl  *list.Element
+}
+
+type playlistPosterWaiter struct {
+	ctx  context.Context
+	done func(*ui.Bitmap)
 }
 
 // PlaylistPosterLoaderFunc overrides playlist cover extraction in headless tests.
 type PlaylistPosterLoaderFunc func(ctx context.Context, item model.PlaylistItem) (model.Thumbnail, bool)
 
+// PlaylistArtworkLoaderFunc loads raw image bytes for a scraped library artwork key.
+type PlaylistArtworkLoaderFunc func(ctx context.Context, key string) ([]byte, error)
+
 type playlistPosterLoader struct {
 	mu       sync.Mutex
 	ff       *ffmpeg.Controller
 	cache    *ffmpeg.ThumbnailCache
+	artwork  PlaylistArtworkLoaderFunc
 	custom   PlaylistPosterLoaderFunc
 	posters  map[string]playlistPosterEntry
-	order    []string
-	inFlight map[string][]func(*ui.Bitmap)
+	lru      *list.List
+	inFlight map[string][]playlistPosterWaiter
 	sem      chan struct{}
 }
 
@@ -53,9 +64,60 @@ func newPlaylistPosterLoader(ff *ffmpeg.Controller, cache *ffmpeg.ThumbnailCache
 		ff:       ff,
 		cache:    cache,
 		posters:  make(map[string]playlistPosterEntry),
-		inFlight: make(map[string][]func(*ui.Bitmap)),
+		lru:      list.New(),
+		inFlight: make(map[string][]playlistPosterWaiter),
 		sem:      make(chan struct{}, playlistPosterConcurrent),
 	}
+}
+
+func (l *playlistPosterLoader) deleteFailedLocked() {
+	for k, v := range l.posters {
+		if v.failed {
+			if v.lruEl != nil && l.lru != nil {
+				l.lru.Remove(v.lruEl)
+			}
+			delete(l.posters, k)
+		}
+	}
+}
+
+func (l *playlistPosterLoader) touchLocked(key string, entry playlistPosterEntry) {
+	if l.lru == nil {
+		l.lru = list.New()
+	}
+	if entry.lruEl != nil {
+		l.lru.MoveToFront(entry.lruEl)
+		return
+	}
+	entry.lruEl = l.lru.PushFront(key)
+	l.posters[key] = entry
+}
+
+func (l *playlistPosterLoader) putLocked(key string, bmp *ui.Bitmap) {
+	if l.lru == nil {
+		l.lru = list.New()
+	}
+	if existing, ok := l.posters[key]; ok {
+		existing.bmp = bmp
+		existing.failed = bmp == nil
+		if existing.lruEl != nil {
+			l.lru.MoveToFront(existing.lruEl)
+		} else {
+			existing.lruEl = l.lru.PushFront(key)
+		}
+		l.posters[key] = existing
+		return
+	}
+	for len(l.posters) >= playlistPosterMaxMemory && l.lru.Len() > 0 {
+		back := l.lru.Back()
+		if back == nil {
+			break
+		}
+		evict := l.lru.Remove(back).(string)
+		delete(l.posters, evict)
+	}
+	el := l.lru.PushFront(key)
+	l.posters[key] = playlistPosterEntry{bmp: bmp, failed: bmp == nil, lruEl: el}
 }
 
 func (l *playlistPosterLoader) setProvider(ff *ffmpeg.Controller, cache *ffmpeg.ThumbnailCache) {
@@ -65,11 +127,7 @@ func (l *playlistPosterLoader) setProvider(ff *ffmpeg.Controller, cache *ffmpeg.
 		l.cache = cache
 	}
 	// Clear prior negative cache entries so items can load once a provider is attached.
-	for k, v := range l.posters {
-		if v.failed {
-			delete(l.posters, k)
-		}
-	}
+	l.deleteFailedLocked()
 	l.mu.Unlock()
 }
 
@@ -81,16 +139,40 @@ func (l *playlistPosterLoader) setCustom(fn PlaylistPosterLoaderFunc) {
 	l.mu.Lock()
 	l.custom = fn
 	clear(l.posters)
-	l.order = nil
+	if l.lru != nil {
+		l.lru.Init()
+	}
 	l.mu.Unlock()
 }
 
+func (l *playlistPosterLoader) setArtworkLoader(fn PlaylistArtworkLoaderFunc) {
+	l.mu.Lock()
+	l.artwork = fn
+	l.deleteFailedLocked()
+	l.mu.Unlock()
+}
+
+func playlistPosterCacheKey(item model.PlaylistItem) string {
+	if item.ArtworkKey != "" {
+		return "art:" + item.ArtworkKey
+	}
+	return item.Filename
+}
+
 func (l *playlistPosterLoader) peek(rawPath string) (*ui.Bitmap, bool) {
-	if l == nil || rawPath == "" {
+	return l.peekItem(model.PlaylistItem{Filename: rawPath})
+}
+
+func (l *playlistPosterLoader) peekItem(item model.PlaylistItem) (*ui.Bitmap, bool) {
+	key := playlistPosterCacheKey(item)
+	if l == nil || key == "" {
 		return nil, false
 	}
 	l.mu.Lock()
-	entry, ok := l.posters[rawPath]
+	entry, ok := l.posters[key]
+	if ok {
+		l.touchLocked(key, entry)
+	}
 	l.mu.Unlock()
 	if !ok {
 		return nil, false
@@ -99,14 +181,18 @@ func (l *playlistPosterLoader) peek(rawPath string) (*ui.Bitmap, bool) {
 }
 
 func (l *playlistPosterLoader) canLoad(item model.PlaylistItem, currentArtwork []byte) bool {
-	if l == nil || item.Filename == "" {
+	if l == nil || (item.Filename == "" && item.ArtworkKey == "") {
 		return false
 	}
 	l.mu.Lock()
 	hasCustom := l.custom != nil
+	hasArtwork := l.artwork != nil
 	hasProvider := l.ff != nil || l.cache != nil
 	l.mu.Unlock()
 	if hasCustom {
+		return true
+	}
+	if item.ArtworkKey != "" && hasArtwork {
 		return true
 	}
 	if item.IsCurrent && len(currentArtwork) > 0 {
@@ -122,27 +208,39 @@ func (l *playlistPosterLoader) canLoad(item model.PlaylistItem, currentArtwork [
 }
 
 func (l *playlistPosterLoader) request(ctx context.Context, item model.PlaylistItem, currentArtwork []byte, done func(*ui.Bitmap)) {
-	if l == nil || item.Filename == "" || done == nil {
+	key := playlistPosterCacheKey(item)
+	if l == nil || key == "" || done == nil {
 		return
 	}
-	key := item.Filename
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	l.mu.Lock()
 	if cached, ok := l.posters[key]; ok {
+		l.touchLocked(key, cached)
 		l.mu.Unlock()
 		if cached.bmp != nil {
 			done(cached.bmp)
 		}
 		return
 	}
+	waiter := playlistPosterWaiter{ctx: ctx, done: done}
 	if waiters, pending := l.inFlight[key]; pending {
-		l.inFlight[key] = append(waiters, done)
+		l.inFlight[key] = append(waiters, waiter)
 		l.mu.Unlock()
 		return
 	}
-	l.inFlight[key] = []func(*ui.Bitmap){done}
+	l.inFlight[key] = []playlistPosterWaiter{waiter}
 	l.mu.Unlock()
 
 	artCopy := bytes.Clone(currentArtwork)
+	l.runLoad(ctx, key, item, artCopy)
+}
+
+func (l *playlistPosterLoader) runLoad(ctx context.Context, key string, item model.PlaylistItem, artCopy []byte) {
 	go func() {
 		var bmp *ui.Bitmap
 		cancelled := false
@@ -162,23 +260,33 @@ func (l *playlistPosterLoader) request(ctx context.Context, item model.PlaylistI
 
 		l.mu.Lock()
 		waiters := l.inFlight[key]
-		delete(l.inFlight, key)
-		if !cancelled {
-			if _, exists := l.posters[key]; !exists {
-				if len(l.order) >= playlistPosterMaxMemory {
-					evict := l.order[0]
-					l.order = l.order[1:]
-					delete(l.posters, evict)
+		if cancelled {
+			var surviving []playlistPosterWaiter
+			for _, wt := range waiters {
+				if wt.ctx.Err() == nil {
+					surviving = append(surviving, wt)
 				}
-				l.order = append(l.order, key)
 			}
-			l.posters[key] = playlistPosterEntry{bmp: bmp, failed: bmp == nil}
+			if len(surviving) > 0 {
+				l.inFlight[key] = surviving
+				nextCtx := surviving[0].ctx
+				l.mu.Unlock()
+				l.runLoad(nextCtx, key, item, artCopy)
+				return
+			}
+			delete(l.inFlight, key)
+			l.mu.Unlock()
+			return
 		}
+		delete(l.inFlight, key)
+		l.putLocked(key, bmp)
 		l.mu.Unlock()
 
-		if !cancelled && bmp != nil {
-			for _, cb := range waiters {
-				cb(bmp)
+		if bmp != nil {
+			for _, wt := range waiters {
+				if wt.ctx.Err() == nil && wt.done != nil {
+					wt.done(bmp)
+				}
 			}
 		}
 	}()
@@ -187,12 +295,20 @@ func (l *playlistPosterLoader) request(ctx context.Context, item model.PlaylistI
 func (l *playlistPosterLoader) load(ctx context.Context, item model.PlaylistItem, currentArtwork []byte) (model.Thumbnail, bool) {
 	l.mu.Lock()
 	custom := l.custom
+	artwork := l.artwork
 	ff := l.ff
 	cache := l.cache
 	l.mu.Unlock()
 
 	if custom != nil {
 		return custom(ctx, item)
+	}
+	if item.ArtworkKey != "" && artwork != nil {
+		if raw, err := artwork(ctx, item.ArtworkKey); err == nil && len(raw) > 0 {
+			if thumb, ok := decodeCoverImageBytes(raw); ok {
+				return thumb, true
+			}
+		}
 	}
 	if item.IsCurrent && len(currentArtwork) > 0 {
 		if thumb, ok := decodeCoverImageBytes(currentArtwork); ok {
@@ -303,6 +419,9 @@ func isAudioPlaylistFile(raw string) bool {
 }
 
 func playlistPlaceholderIcon(item model.PlaylistItem) string {
+	if strings.HasPrefix(strings.TrimSpace(item.Filename), "beeplayer-file:") {
+		return "video-frame"
+	}
 	if item.IsNetwork {
 		return "globe"
 	}
@@ -316,6 +435,12 @@ func playlistPlaceholderIcon(item model.PlaylistItem) string {
 }
 
 func playlistLocationLabel(item model.PlaylistItem) string {
+	if strings.TrimSpace(item.Subtitle) != "" {
+		return strings.TrimSpace(item.Subtitle)
+	}
+	if strings.HasPrefix(strings.TrimSpace(item.Filename), "beeplayer-file:") {
+		return ""
+	}
 	if path, ok := localPlaylistPath(item.Filename); ok {
 		dir := filepath.Base(filepath.Dir(path))
 		if dir != "" && dir != "." && dir != string(filepath.Separator) {

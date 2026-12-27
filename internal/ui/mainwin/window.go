@@ -22,6 +22,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -132,14 +133,18 @@ type MainWindow struct {
 	recentSingleClickAction config.MouseClickAction
 	recentSingleClickCancel func()
 	recentSingleClickGen    uint64
+	arrowHold               arrowHoldState
 
 	aspect             windowAspect
 	pinch              stagePinch
 	videoStage         ui.Element
 	oscIconEls         map[string]ui.Element
-	forcePress         *ui.PointerEvent
-	forceFired         bool
-	stagePressConsumed bool
+	forcePress            *ui.PointerEvent
+	forceFired            bool
+	stagePressConsumed    bool
+	stagePressBlocked     bool
+	stagePressSuppressed  bool
+	stageSuppressedClicks int
 
 	// Platform flag (defaults to runtime.GOOS, overridable in tests)
 	goos string
@@ -182,6 +187,7 @@ type MainWindow struct {
 	controlsHovered           *ui.Signal[bool]
 	volumePopoverOpen         *ui.Signal[bool]
 	speedPopoverOpen          *ui.Signal[bool]
+	networkPopoverOpen        *ui.Signal[bool]
 	settingsPopoverOpen       *ui.Signal[bool]
 	chaptersPopoverOpen       *ui.Signal[bool]
 	settingsPopoverPage       *ui.Signal[components.QuickSettingsPage]
@@ -280,6 +286,7 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		controlsHovered:     ui.NewSignal(false),
 		volumePopoverOpen:   ui.NewSignal(false),
 		speedPopoverOpen:    ui.NewSignal(false),
+		networkPopoverOpen:  ui.NewSignal(false),
 		settingsPopoverOpen: ui.NewSignal(false),
 		chaptersPopoverOpen: ui.NewSignal(false),
 		settingsPopoverPage: ui.NewSignal(components.QuickSettingsPageRoot),
@@ -337,17 +344,18 @@ func (w *MainWindow) Open() {
 
 	onTop := w.isOnTopSig.Peek()
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:           w.windowTitle(),
-		Width:           defaultWindowWidth,
-		Height:          defaultWindowHeight,
-		MinWidth:        minWindowWidth,
-		MinHeight:       minWindowHeight,
-		TitleBarStyle:   mygo.TitleBarHiddenInset,
-		TitleBarHeight:  38,
-		BackgroundColor: "#000000",
-		AlwaysOnTop:     onTop,
-		FullScreen:      w.cfg.Bool(config.KeyFullScreenWhenOpen),
-		Content:         ui.View(w.view),
+		Title:                  w.windowTitle(),
+		Width:                  defaultWindowWidth,
+		Height:                 defaultWindowHeight,
+		MinWidth:               minWindowWidth,
+		MinHeight:              minWindowHeight,
+		TitleBarStyle:          mygo.TitleBarHiddenInset,
+		TitleBarHeight:         38,
+		BackgroundColor:        "#000000",
+		AlwaysOnTop:            onTop,
+		FullScreen:             w.cfg.Bool(config.KeyFullScreenWhenOpen),
+		ConsumeActivationClick: true,
+		Content:                ui.View(w.view),
 	})
 
 	w.mu.Lock()
@@ -368,6 +376,7 @@ func (w *MainWindow) Open() {
 	})
 	win.OnBlur(func() {
 		w.review.altHeld.Store(false)
+		w.cancelArrowHold(false)
 		if w.cfg.Bool(config.KeyPauseWhenInactive) && w.core != nil && w.core.Info.Snapshot().State == model.StatePlaying {
 			_ = w.core.Pause()
 		}
@@ -641,7 +650,11 @@ func (w *MainWindow) ShowOSD(msg model.OSDMessage) {
 	w.dispatch(func() {
 		w.osdMsgSig.Set(msg)
 		w.osdVisibleSig.Set(true)
-		w.scheduleOSDFade(msg.Duration)
+		if msg.Duration < 0 {
+			w.cancelOSDFade()
+		} else {
+			w.scheduleOSDFade(msg.Duration)
+		}
 	})
 }
 
@@ -804,6 +817,7 @@ func (w *MainWindow) cleanup() {
 	w.cancelHDRBadgeFade()
 	w.cancelPendingSingleClick()
 	w.clearRecentSingleClick()
+	w.cancelArrowHold(false)
 	w.unbindSidebarCoordinator()
 	w.cleanupPluginUI()
 
@@ -1062,6 +1076,7 @@ func (w *MainWindow) palette() theme.Palette {
 func (w *MainWindow) anyOSCPopoverOpen() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Get()) ||
 		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Get()) ||
+		(w.networkPopoverOpen != nil && w.networkPopoverOpen.Get()) ||
 		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Get()) ||
 		(w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Get()) ||
 		(w.pluginOverflowOpen != nil && w.pluginOverflowOpen.Get()) ||
@@ -1071,6 +1086,7 @@ func (w *MainWindow) anyOSCPopoverOpen() bool {
 func (w *MainWindow) anyOSCPopoverOpenPeek() bool {
 	return (w.volumePopoverOpen != nil && w.volumePopoverOpen.Peek()) ||
 		(w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek()) ||
+		(w.networkPopoverOpen != nil && w.networkPopoverOpen.Peek()) ||
 		(w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Peek()) ||
 		(w.chaptersPopoverOpen != nil && w.chaptersPopoverOpen.Peek()) ||
 		(w.pluginOverflowOpen != nil && w.pluginOverflowOpen.Peek()) ||
@@ -1083,6 +1099,9 @@ func (w *MainWindow) closeOSCPopovers() {
 	}
 	if w.speedPopoverOpen != nil && w.speedPopoverOpen.Peek() {
 		w.speedPopoverOpen.Set(false)
+	}
+	if w.networkPopoverOpen != nil && w.networkPopoverOpen.Peek() {
+		w.networkPopoverOpen.Set(false)
 	}
 	if w.settingsPopoverOpen != nil && w.settingsPopoverOpen.Peek() {
 		w.settingsPopoverOpen.Set(false)
@@ -1119,6 +1138,22 @@ func (w *MainWindow) isAnySidebarOpenTracked() bool {
 		return th.IsAnyShowingTracked()
 	}
 	return w.sidebars.IsAnyShowing()
+}
+
+func (w *MainWindow) isSidebarShowingTracked(tab appuib.SidebarTab) bool {
+	if w.sidebars == nil {
+		return false
+	}
+	type trackedTabSidebarHost interface {
+		IsShowingTracked(appuib.SidebarTab) bool
+	}
+	if th, ok := w.sidebars.(trackedTabSidebarHost); ok {
+		return th.IsShowingTracked(tab)
+	}
+	if !w.isAnySidebarOpenTracked() {
+		return false
+	}
+	return w.sidebars.IsShowing(tab)
 }
 
 func (w *MainWindow) isSidebarOccupyingStageTracked() bool {
@@ -1359,6 +1394,11 @@ func (w *MainWindow) view() {
 
 	winSize := c.Size()
 	titleBar := c.TitleBar()
+	safeArea := c.SafeArea()
+	sidebarOverlay := ui.NewMemo(func() bool {
+		ww := winSize.Get().Width
+		return ww > 0 && ww < sidebar.SidebarOverlayBreakpoint
+	})
 	sidebarActive := ui.NewMemo(w.isSidebarOccupyingStageTracked)
 	headerDocked := ui.NewMemo(func() bool {
 		return !w.isFullScreenSig.Get() && !w.cropActiveSig.Get() && (sidebarActive.Get() || w.isStudioMode())
@@ -1367,11 +1407,13 @@ func (w *MainWindow) view() {
 		if !headerDocked.Get() {
 			return 0
 		}
-		return ComputeTitlebarLayout(titleBar.Get(), false, w.goos).Height
+		lay := ComputeTitlebarLayoutWithSafeArea(titleBar.Get(), safeArea.Get(), false, w.goos)
+		return lay.Height + lay.TopOffset
 	})
 
 	root := ui.Box().
 		Focusable().
+		AutoFocus(ui.FocusOptions{PreventScroll: true, NoRing: true}).
 		Label("BeePlayer Main Window").
 		Style(s.Dynamic(func() s.Attr {
 			attrs := []s.Attr{
@@ -1386,6 +1428,15 @@ func (w *MainWindow) view() {
 			}
 			return s.Of(attrs...)
 		}))
+
+	// Keep keyboard shortcuts (arrows, space, etc.) reachable whenever focus
+	// is lost (e.g. initial open or after an auto-hiding OSC control unmounts),
+	// without stealing focus from overlays or focused controls inside root.
+	ui.Effect(func() {
+		if !root.FocusWithin() && !c.FocusInOverlay() {
+			root.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+		}
+	})
 
 	w.attachRootInputHandlers(root, c)
 	root.OnKey(func(ev ui.KeyEvent) bool {
@@ -1420,6 +1471,7 @@ func (w *MainWindow) view() {
 
 				ui.Row().
 					Style(s.Of(
+						s.Position(s.Relative),
 						s.Width(s.Fill),
 						s.Grow(1),
 						s.Basis(0),
@@ -1448,7 +1500,7 @@ func (w *MainWindow) view() {
 								)
 							}))
 
-						w.attachStagePointerHandlers(videoStage)
+						w.attachStagePointerHandlers(videoStage, c)
 
 						stageBounds := videoStage.Size()
 						type trackedSlotSidebarHost interface {
@@ -1456,6 +1508,15 @@ func (w *MainWindow) view() {
 						}
 						stageSize := ui.NewMemo(func() ui.Size {
 							topInset := dockedHeaderHeight.Get()
+							if sidebarOverlay.Get() {
+								win := winSize.Get()
+								if win.Width > 0 && win.Height > 0 {
+									return ui.Size{
+										Width:  win.Width,
+										Height: max(float32(0), win.Height-topInset),
+									}
+								}
+							}
 							if slotHost, ok := w.sidebars.(trackedSlotSidebarHost); ok {
 								win := winSize.Get()
 								if win.Width > 0 && win.Height > 0 {
@@ -1541,6 +1602,7 @@ func (w *MainWindow) view() {
 											},
 											Position:       w.osdPosSig.Get,
 											TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
+											ContainerWidth: func() float32 { return stageSize.Get().Width },
 											UseLiquidGlass: w.useVideoGlass,
 											Palette:        w.palette,
 											TopInset: func() float32 {
@@ -1548,7 +1610,7 @@ func (w *MainWindow) view() {
 													return 14
 												}
 												tb := titleBar.Get()
-												return max(tb.Height, float32(36)) + 14
+												return max(tb.Height, float32(36)) + max(float32(0), safeArea.Get().Top) + 14
 											},
 											OnRevealFile: func(path string) {
 												if w.actions.ShowExternalFile != nil {
@@ -1588,10 +1650,10 @@ func (w *MainWindow) view() {
 											if !snap.PausedForCache {
 												return -1
 											}
-											if snap.CacheDuration <= 0 {
+											if snap.CacheBufferingState <= 0 {
 												return -1
 											}
-											return min(100, max(0, int(snap.CacheDuration*20)))
+											return min(100, snap.CacheBufferingState)
 										},
 										UseLiquidGlass: w.useVideoGlass,
 										Palette:        w.palette,
@@ -1609,10 +1671,10 @@ func (w *MainWindow) view() {
 									})
 
 									// 4f. Transient top-right HDR / Dolby Vision format badge pill
-									w.renderHDRBadge(titleBar, headerDocked)
+									w.renderHDRBadge(titleBar, headerDocked, stageSize)
 
 									// 4g. Floating bottom-right Skip Intro / Credits / Recap segment pill
-									w.renderSkipSegmentPill()
+									w.renderSkipSegmentPill(stageSize)
 
 									// 4h. Non-blocking top-right Studio auto-suggest toast pill (Cinema mode only)
 									w.renderStudioSuggestBanner(titleBar, headerDocked)
@@ -1670,14 +1732,42 @@ func (w *MainWindow) view() {
 							}
 						})
 
-						// Right (docked sibling): Unified Right Sidebar sitting cleanly below the full-width top header.
+						// Right (docked sibling on desktop/tablet, or full-height overlay drawer on narrow < 480 DIP mobile widths).
 						if w.sidebars != nil {
+							ui.Show(func() bool {
+								return sidebarOverlay.Get() && w.isAnySidebarOpenTracked()
+							}, func() {
+								ui.Box().
+									Label("Sidebar Overlay Backdrop").
+									Style(s.Of(
+										s.Position(s.Absolute),
+										s.Insets(0),
+										s.Background(s.RGBA(0, 0, 0, 0.48)),
+									)).
+									OnClick(func() {
+										w.sidebars.HideAll()
+									})
+							})
+
 							// The coordinated sidebar drives its slot width from this same viewport.
 							dock := ui.Box().
 								Label("Docked Right Sidebar").
+								PassThrough(func() bool {
+									return sidebarOverlay.Get() && !w.isSidebarOccupyingStageTracked()
+								}).
 								Style(s.Dynamic(func() s.Attr {
-									// Keep at least 240px for the Video Stage even on very narrow windows
-									maxSide := max(float32(0), winSize.Get().Width-minVideoStageWidth)
+									ww := winSize.Get().Width
+									if sidebarOverlay.Get() {
+										return s.Of(
+											s.Position(s.Absolute),
+											s.Top(0),
+											s.Right(0),
+											s.Bottom(0),
+											s.MaxWidth(ww),
+										)
+									}
+									// Keep at least 240px for the Video Stage even on narrow desktop/tablet windows
+									maxSide := max(float32(0), ww-minVideoStageWidth)
 									return s.Of(
 										s.Height(s.Fill),
 										s.Shrink(0),
@@ -1713,13 +1803,15 @@ func (w *MainWindow) view() {
 			},
 			Position:       func() components.OSDPosition { return components.OSDTopRight },
 			TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
+			ContainerWidth: func() float32 { return winSize.Get().Width },
 			UseLiquidGlass: w.useVideoGlass,
 			Palette:        w.palette,
 			TopInset: func() float32 {
 				if w.isFullScreenSig.Get() {
-					return 16
+					return 16 + max(float32(0), safeArea.Get().Top)
 				}
-				return ComputeTitlebarLayout(titleBar.Get(), false, w.goos).Height + 12
+				lay := ComputeTitlebarLayoutWithSafeArea(titleBar.Get(), safeArea.Get(), false, w.goos)
+				return lay.Height + lay.TopOffset + 12
 			},
 			OnRevealFile: func(path string) {
 				if w.actions.ShowExternalFile != nil {

@@ -30,12 +30,17 @@ const (
 	// SidebarMaxWindowRatio caps the docked sidebar to at most 72% of the window width
 	// when known (mirroring VidBee's 28% minimum media stage width).
 	SidebarMaxWindowRatio float32 = 0.72
+	// SidebarOverlayBreakpoint is the window width threshold below which the sidebar
+	// presents as a clamped overlay drawer rather than squeezing the video stage.
+	SidebarOverlayBreakpoint float32 = 480
+	sidebarCompactBreakpoint float32 = 380
 
 	resizeHandleHitWidth float32 = 8
 	collapseTabWidth     float32 = 22
 	collapseTabHeight    float32 = 54
 	collapseTabDragSlop  float32 = 4
 	sidebarTabBarHeight  float32 = 42
+	sidebarIconTabWidth  float32 = 34
 
 	// Allow the native animation and the window manager to deliver the final viewport.
 	sidebarFrameTimeout = 450 * time.Millisecond
@@ -274,9 +279,11 @@ type Controller struct {
 	leadingWidth  *ui.Signal[float32]
 	trailingWidth *ui.Signal[float32]
 
-	// Mirrored playback snapshot signal (updated via ctx.Post once mounted).
-	snap      *ui.Signal[player.Snapshot]
-	snapDirty atomic.Bool
+	// Mirrored playback snapshot signal (updated via ctx.Post once mounted & visible).
+	snap           *ui.Signal[player.Snapshot]
+	snapDirty      atomic.Bool
+	snapPostQueued atomic.Bool
+	trailingOpen   atomic.Bool
 
 	// Transcript loader, playlist cover loader & per-media bilingual preferences.
 	ffmpegMu         sync.RWMutex
@@ -409,6 +416,13 @@ func (c *Controller) HasActiveOverlay() bool {
 func (c *Controller) SetPlaylistPosterLoader(fn PlaylistPosterLoaderFunc) {
 	if c.posterLoader != nil {
 		c.posterLoader.setCustom(fn)
+	}
+}
+
+// SetPlaylistArtworkLoader configures scraped library artwork loading for playlist covers.
+func (c *Controller) SetPlaylistArtworkLoader(fn PlaylistArtworkLoaderFunc) {
+	if c.posterLoader != nil {
+		c.posterLoader.setArtworkLoader(fn)
 	}
 }
 
@@ -652,12 +666,28 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 	}
 	if core != nil && core.Info != nil {
 		off := core.Info.OnChange(func() {
-			next := core.Info.Snapshot()
+			// Skip cloning snapshots and waking the UI thread when the sidebar is collapsed;
+			// syncSnapIfDirty flushes immediately upon opening.
+			if !c.trailingOpen.Load() {
+				c.snapDirty.Store(true)
+				return
+			}
 			c.postMu.RLock()
 			post := c.postFn
 			c.postMu.RUnlock()
 			if post != nil {
-				post(func() { c.snap.Set(next) })
+				// Coalesce bursty OnChange notifications into a single UI frame snapshot read.
+				if !c.snapPostQueued.CompareAndSwap(false, true) {
+					return
+				}
+				post(func() {
+					c.snapPostQueued.Store(false)
+					if !c.trailingOpen.Load() {
+						c.snapDirty.Store(true)
+						return
+					}
+					c.snap.Set(core.Info.Snapshot())
+				})
 				return
 			}
 			// Defer syncing until the sidebar view mounts so background/render-time
@@ -667,6 +697,21 @@ func New(core *player.Core, cfg *config.Store, plugins *plugin.Manager, actions 
 		c.cleanups = append(c.cleanups, off)
 	}
 	return c
+}
+
+func (c *Controller) syncSnapIfDirty() {
+	if c.snapDirty.Swap(false) && c.core != nil && c.core.Info != nil {
+		c.snap.Set(c.core.Info.Snapshot())
+	}
+}
+
+func (c *Controller) setTrailingGroup(g PanelGroup) {
+	open := g != GroupNone
+	c.trailingOpen.Store(open)
+	if open {
+		c.syncSnapIfDirty()
+	}
+	c.trailingGroup.Set(g)
 }
 
 // Close releases preference and playback subscriptions.
@@ -783,6 +828,32 @@ func clampSidebarWidth(w, windowWidth float32) float32 {
 	return w
 }
 
+// resolvedPanelWidth computes the actual rendered width for the sidebar inside
+// windowWidth DIPs. When hosted beside a video stage (TransitionCoordinator is
+// attached), it also honors the 240px video stage floor on ultra-narrow
+// viewports where the host window could not widen, while preserving the user's
+// stored trailingWidth preference so the panel recovers automatically once the
+// window widens.
+func (c *Controller) resolvedPanelWidth(preferred, windowWidth float32) float32 {
+	if windowWidth > 0 && windowWidth < SidebarOverlayBreakpoint {
+		p := preferred
+		if p <= 0 {
+			p = SidebarDefaultWidth
+		}
+		return min(p, windowWidth)
+	}
+	w := clampSidebarWidth(preferred, windowWidth)
+	if windowWidth > 0 && c.transitionCoordinator() != nil {
+		if stageCap := max(float32(0), windowWidth-240); stageCap < w {
+			return stageCap
+		}
+	}
+	if windowWidth > 0 && w > windowWidth {
+		return windowWidth
+	}
+	return w
+}
+
 // SideForGroup returns SideTrailing for all panel groups in the unified right-sidebar layout.
 func (c *Controller) SideForGroup(PanelGroup) Side {
 	return SideTrailing
@@ -833,7 +904,7 @@ func (c *Controller) Show(tab beeui.SidebarTab) {
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)
 	c.lastGroup.Set(group)
-	c.trailingGroup.Set(group)
+	c.setTrailingGroup(group)
 }
 
 // ShowLast opens the sidebar on the most recently active tab (defaulting to Transcript).
@@ -880,7 +951,7 @@ func (c *Controller) Toggle(tab beeui.SidebarTab) {
 		return
 	}
 	if c.IsShowing(tab) {
-		c.trailingGroup.Set(GroupNone)
+		c.setTrailingGroup(GroupNone)
 		return
 	}
 	c.Show(tab)
@@ -888,12 +959,12 @@ func (c *Controller) Toggle(tab beeui.SidebarTab) {
 
 // HideAll closes the unified right sidebar.
 func (c *Controller) HideAll() {
-	c.trailingGroup.Set(GroupNone)
+	c.setTrailingGroup(GroupNone)
 }
 
 // HideSide closes the unified right sidebar.
 func (c *Controller) HideSide(Side) {
-	c.trailingGroup.Set(GroupNone)
+	c.setTrailingGroup(GroupNone)
 }
 
 // IsShowing reports whether tab is currently displayed in the unified right sidebar.
@@ -907,6 +978,26 @@ func (c *Controller) IsShowing(tab beeui.SidebarTab) bool {
 		return tab == beeui.SidebarTranscript
 	case GroupPlaylist:
 		return c.playlistTab.Peek() == tab
+	case GroupPlugins:
+		return true
+	case GroupAgent:
+		return tab == beeui.SidebarAgent
+	default:
+		return false
+	}
+}
+
+// IsShowingTracked reactively reports whether tab is currently displayed in the unified right sidebar.
+func (c *Controller) IsShowingTracked(tab beeui.SidebarTab) bool {
+	group := TabGroup(tab)
+	if group == GroupNone || c.trailingGroup.Get() != group {
+		return false
+	}
+	switch group {
+	case GroupTranscript:
+		return tab == beeui.SidebarTranscript
+	case GroupPlaylist:
+		return c.playlistTab.Get() == tab
 	case GroupPlugins:
 		return true
 	case GroupAgent:
@@ -1033,8 +1124,13 @@ func (c *Controller) renderTrailingPanel() {
 	ctx := ui.Current()
 	winSize := ctx.Size()
 	titleBar := ctx.TitleBar()
+	safeArea := ctx.SafeArea()
+	isOverlay := ui.NewMemo(func() bool {
+		w := winSize.Get().Width
+		return w > 0 && w < SidebarOverlayBreakpoint
+	})
 
-	initWidth := clampSidebarWidth(c.trailingWidth.Peek(), winSize.Peek().Width)
+	initWidth := c.resolvedPanelWidth(c.trailingWidth.Peek(), winSize.Peek().Width)
 	initSlot := float32(0)
 	if c.trailingGroup.Peek() != GroupNone {
 		initSlot = initWidth
@@ -1056,7 +1152,7 @@ func (c *Controller) renderTrailingPanel() {
 		return min(max(0, animWidth.Get()), panelWidth.Get())
 	})
 	canResize := func() bool {
-		return c.trailingGroup.Get() != GroupNone && pinnedVideo.Get() == 0
+		return c.trailingGroup.Get() != GroupNone && pinnedVideo.Get() == 0 && !isOverlay.Get()
 	}
 	c.setSlotWidthReader(slotWidth.Get)
 	c.setTransitionSnapshotReader(func() TransitionSnapshot {
@@ -1126,8 +1222,14 @@ func (c *Controller) renderTrailingPanel() {
 				plan = coord.PrepareSidebarClose()
 			}
 		}
-		if open && plan.TargetSidebarWidth <= 0 {
-			plan.TargetSidebarWidth = clampSidebarWidth(c.trailingWidth.Peek(), winSize.Peek().Width)
+		if open {
+			if plan.TargetSidebarWidth <= 0 {
+				plan.TargetSidebarWidth = c.resolvedPanelWidth(c.trailingWidth.Peek(), winSize.Peek().Width)
+			} else if plan.PinnedVideoWidth == 0 {
+				if ww := winSize.Peek().Width; ww > 0 && ww < SidebarOverlayBreakpoint && plan.TargetSidebarWidth > ww {
+					plan.TargetSidebarWidth = ww
+				}
+			}
 		}
 		if plan.TargetSidebarWidth > 0 {
 			panelWidth.Set(plan.TargetSidebarWidth)
@@ -1139,7 +1241,7 @@ func (c *Controller) renderTrailingPanel() {
 				visible := slotWidth.Peek()
 				animWidth.Jump(visible)
 				if open {
-					panelWidth.Set(clampSidebarWidth(c.trailingWidth.Peek(), winSize.Peek().Width))
+					panelWidth.Set(c.resolvedPanelWidth(c.trailingWidth.Peek(), winSize.Peek().Width))
 					finish(true, false)
 					setSlot(panelWidth.Peek(), sidebarOpenWidthAnim)
 				} else {
@@ -1192,9 +1294,9 @@ func (c *Controller) renderTrailingPanel() {
 	})
 
 	ui.Watch(func() float32 {
-		return clampSidebarWidth(c.trailingWidth.Get(), winSize.Get().Width)
-	}, func(width, previous float32) {
-		if width == previous || !ui.Untrack(canResize) {
+		return c.resolvedPanelWidth(c.trailingWidth.Get(), winSize.Get().Width)
+	}, func(width, _ float32) {
+		if c.trailingGroup.Peek() == GroupNone || pinnedVideo.Peek() != 0 || width == panelWidth.Peek() {
 			return
 		}
 		panelWidth.Set(width)
@@ -1242,10 +1344,17 @@ func (c *Controller) renderTrailingPanel() {
 										ui.Column().
 											Style(
 												s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Align(s.Stretch),
-												s.Padding(0, 0, 0, 1),
+												s.Dynamic(func() s.Attr {
+													bottomSafe := max(float32(0), safeArea.Get().Bottom)
+													leftBorder := float32(1)
+													if isOverlay.Get() && panelWidth.Get() >= winSize.Get().Width-1 {
+														leftBorder = 0
+													}
+													return s.Padding(0, 0, bottomSafe, leftBorder)
+												}),
 											).
 											Children(func() {
-												c.renderTopTabBar(titleBar, panelWidth)
+												c.renderTopTabBar(titleBar, panelWidth, isOverlay)
 
 												paneOpacity := ui.NewAnimated(1, vidbeeTabBodyFadeAnim)
 												ui.Watch(func() PanelGroup {
@@ -1279,9 +1388,9 @@ func (c *Controller) renderTrailingPanel() {
 															}
 															switch grp {
 															case GroupPlaylist:
-																c.renderPlaylistBody()
+																c.renderPlaylistBody(panelWidth)
 															case GroupPlugins:
-																c.renderPluginsPane()
+																c.renderPluginsPane(panelWidth)
 															case GroupPluginTab:
 																c.renderCustomPluginTabPane()
 															case GroupAgent:
@@ -1289,7 +1398,7 @@ func (c *Controller) renderTrailingPanel() {
 															case GroupReviewMarkers:
 																c.renderReviewMarkersPane()
 															default:
-																c.renderTranscriptPane()
+																c.renderTranscriptPane(panelWidth)
 															}
 														})
 													})
@@ -1305,13 +1414,14 @@ func (c *Controller) renderTrailingPanel() {
 			// (rendered outside the clipped slot so they sit cleanly over the Video Stage edge):
 			//   - Expanded: Kubai chevron-right (>) to collapse / drag-resize
 			//   - Collapsed: Kubai chevron-left (<) revealed when the cursor hovers near the right edge
+			// Hidden in narrow phone overlay mode where the drawer fills the viewport and uses a header close button.
 			ui.Show(func() bool {
-				return c.trailingGroup.Get() != GroupNone && slotWidth.Get() > 0
+				return !isOverlay.Get() && c.trailingGroup.Get() != GroupNone && slotWidth.Get() > 0
 			}, func() {
 				c.renderCollapseTabHandle(winSize, dragging, panelWidth.Peek, canResize)
 			})
 			ui.Show(func() bool {
-				return c.trailingGroup.Get() == GroupNone && slotWidth.Get() == 0
+				return !isOverlay.Get() && c.trailingGroup.Get() == GroupNone && slotWidth.Get() == 0
 			}, func() {
 				c.renderExpandTabHandle()
 			})
@@ -1655,6 +1765,7 @@ type headerTabItem struct {
 	labelKey      string
 	label         string
 	icon          string
+	iconOnly      bool
 	dividerBefore bool
 	badge         string
 	statusDot     bool
@@ -1668,9 +1779,10 @@ type headerTabItem struct {
 }
 
 // renderTopTabBar renders VidBee's video-detail underline tab bar flush at the top
-// of the sidebar: horizontal underline tabs (Transcript | Playlist [| Top-Level Plugin Tabs] [| Plugins]) with
-// icon + label and a crisp 2px bottom accent underline flush with the hairline border.
-func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth ui.Reader[float32]) {
+// of the sidebar: leftmost icon-only core group (Transcript, Overview, Playlist)
+// followed by skill/chat/plugin tabs with a crisp 2px bottom accent underline flush
+// with the hairline border.
+func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth ui.Reader[float32], isOverlay ui.Reader[bool]) {
 	tk := cinemaSidebarTokens
 	belowHeader := c.belowHeader.Load()
 	bar := ui.Row().
@@ -1789,6 +1901,9 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 			rightReserve := float32(0)
 			if c.agentShell != nil && c.agentShell.configured.Peek() {
 				rightReserve = 136
+				if pw := panelWidth.Peek(); pw > 0 && pw < 390 {
+					rightReserve = 120
+				}
 			}
 			visibleLeft := viewRect.X + 8
 			visibleRight := viewRect.X + viewRect.W - rightReserve
@@ -1815,7 +1930,8 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 			}
 		}
 
-		scheduleDeferredSync := func(animate bool) {
+		var scheduleDeferredSyncAttempt func(animate bool, delay time.Duration, retriesLeft int)
+		scheduleDeferredSyncAttempt = func(animate bool, delay time.Duration, retriesLeft int) {
 			pendingSync = true
 			if animate {
 				pendingAnimate = true
@@ -1823,7 +1939,7 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 			if cancelSyncTimer != nil {
 				cancelSyncTimer()
 			}
-			cancelSyncTimer = ctx.After(time.Millisecond, func() {
+			cancelSyncTimer = ctx.After(delay, func() {
 				cancelSyncTimer = nil
 				if !pendingSync {
 					return
@@ -1833,8 +1949,15 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 				pendingAnimate = false
 				if syncUnderline(anim) {
 					scrollTabIntoView(ui.Untrack(c.currentActiveTabKeyTracked))
+					return
+				}
+				if retriesLeft > 0 {
+					scheduleDeferredSyncAttempt(anim, 16*time.Millisecond, retriesLeft-1)
 				}
 			})
+		}
+		scheduleDeferredSync := func(animate bool) {
+			scheduleDeferredSyncAttempt(animate, time.Millisecond, 4)
 		}
 
 		// Relative wrapper housing the horizontal scroll viewport and absolute right utility bar.
@@ -1870,9 +1993,12 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 							s.Align(s.Stretch),
 							s.Dynamic(func() s.Attr {
 								if c.agentShell != nil && c.agentShell.isConfiguredTracked() {
-									return s.Padding(0, 136, 0, 12)
+									if pw := panelWidth.Get(); pw > 0 && pw < 390 {
+										return s.Padding(0, 120, 0, 8)
+									}
+									return s.Padding(0, 136, 0, 8)
 								}
-								return s.Padding(0, 12)
+								return s.Padding(0, 8)
 							}),
 						)
 
@@ -1942,26 +2068,33 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 							agentOn := c.agentShell != nil && c.agentShell.isConfiguredTracked()
 							clear(tabEls)
 
-							var tabs []headerTabItem
-							if !agentOn {
-								tabs = []headerTabItem{
-									{key: string(beeui.SidebarTranscript), tab: beeui.SidebarTranscript, labelKey: "sidebar.transcript", icon: "transcript"},
-									{key: string(beeui.SidebarPlaylist), tab: beeui.SidebarPlaylist, labelKey: "sidebar.playlist", icon: "playlist"},
-								}
-							} else {
-								tabs = append(tabs, headerTabItem{
-									key:      string(beeui.SidebarTranscript),
-									tab:      beeui.SidebarTranscript,
-									labelKey: "sidebar.transcript",
-									icon:     "transcript",
-								})
+							tabs := make([]headerTabItem, 0, 12)
+							// Leftmost icon-only core group: Transcript, Overview (when Agent enabled), Playlist.
+							tabs = append(tabs, headerTabItem{
+								key:      string(beeui.SidebarTranscript),
+								tab:      beeui.SidebarTranscript,
+								labelKey: "sidebar.transcript",
+								icon:     "transcript",
+								iconOnly: true,
+							})
+							if agentOn {
 								tabs = append(tabs, headerTabItem{
 									key:          agentOverviewTabKey,
 									label:        agentT("sidebar.agent.overview", "Overview"),
 									icon:         "sparkles",
+									iconOnly:     true,
 									agentTabKind: "overview",
 								})
+							}
+							tabs = append(tabs, headerTabItem{
+								key:      string(beeui.SidebarPlaylist),
+								tab:      beeui.SidebarPlaylist,
+								labelKey: "sidebar.playlist",
+								icon:     "playlist",
+								iconOnly: true,
+							})
 
+							if agentOn {
 								skillTabs := c.agentShell.pinnedSkillTabsTracked()
 								for idx, sk := range skillTabs {
 									tabKey := agentSkillTabKey(sk.Name)
@@ -1986,17 +2119,9 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 										agentThreadID: ct.ID,
 									})
 								}
-
-								tabs = append(tabs, headerTabItem{
-									key:           string(beeui.SidebarPlaylist),
-									tab:           beeui.SidebarPlaylist,
-									labelKey:      "sidebar.playlist",
-									icon:          "playlist",
-									dividerBefore: true,
-								})
 							}
 
-							for _, mut := range pluginTabs {
+							for idx, mut := range pluginTabs {
 								tabKey := mut.PluginID + ":" + mut.ID
 								title := mut.Surface.Title
 								if title == "" {
@@ -2017,14 +2142,15 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 									}
 								}
 								tabs = append(tabs, headerTabItem{
-									key:          "plugin:" + tabKey,
-									label:        title,
-									icon:         mut.Surface.Icon,
-									badge:        mut.Surface.Badge,
-									statusDot:    statusDot,
-									statusColor:  statusColor,
-									closable:     closable,
-									pluginTabKey: tabKey,
+									key:           "plugin:" + tabKey,
+									label:         title,
+									icon:          mut.Surface.Icon,
+									dividerBefore: idx == 0,
+									badge:         mut.Surface.Badge,
+									statusDot:     statusDot,
+									statusColor:   statusColor,
+									closable:      closable,
+									pluginTabKey:  tabKey,
 								})
 							}
 							if showReviewMarkers {
@@ -2032,7 +2158,7 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 									key:           reviewMarkersTabKey,
 									label:         reviewMarkersTabLabel(),
 									icon:          "bookmark",
-									dividerBefore: !agentOn,
+									dividerBefore: len(pluginTabs) == 0,
 								})
 							}
 							if showPlugins {
@@ -2100,6 +2226,36 @@ func (c *Controller) renderTopTabBar(titleBar ui.Reader[ui.TitleBar], panelWidth
 					c.renderAgentTabUtilityBar(panelWidth)
 				})
 			})
+
+		// Clean overlay close button shown on narrow mobile widths (< 480 DIP) where the
+		// drawer covers the viewport and the left protruding collapse handle is hidden.
+		ui.Show(func() bool {
+			return isOverlay != nil && isOverlay.Get()
+		}, func() {
+			ui.ButtonBase().
+				Label(i18n.T("sidebar.close")).
+				Tooltip(i18n.T("sidebar.close")).
+				Style(
+					s.Width(36),
+					s.Height(s.Fill),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.BorderWidth(0, 0, 0, 1),
+					s.BorderColor(tk.hairline),
+					s.Background(tk.panelBg),
+					s.TextColor(tk.textSecondary),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(controlPressTransition),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.textPrimary)),
+				).
+				OnClick(func() {
+					c.HideAll()
+				}).
+				Children(func() {
+					ui.Icon(sbIcon("x")).Style(s.Width(15), s.Height(15), s.NoShrink(true))
+				})
+		})
 	})
 }
 
@@ -2190,7 +2346,6 @@ func (c *Controller) renderAgentTabUtilityBar(panelWidth ui.Reader[float32]) {
 							Label(label).
 							Tooltip(label).
 							Style(
-								s.Width(36),
 								s.Height(s.Fill),
 								s.NoShrink(true),
 								s.Align(s.Center),
@@ -2198,13 +2353,19 @@ func (c *Controller) renderAgentTabUtilityBar(panelWidth ui.Reader[float32]) {
 								s.Cursor(s.CursorPointer),
 								ui.Animate(controlPressTransition),
 								s.Dynamic(func() s.Attr {
+									btnW := float32(36)
+									if pw := panelWidth.Get(); pw > 0 && pw < 390 {
+										btnW = 32
+									}
 									if activeFn != nil && activeFn() {
 										return s.Of(
+											s.Width(btnW),
 											s.Background(s.RGBA(255, 255, 255, 0.08)),
 											s.TextColor(tk.textPrimary),
 										)
 									}
 									return s.Of(
+										s.Width(btnW),
 										s.Background(s.Transparent),
 										s.TextColor(tk.textSecondary),
 										s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.textPrimary)),
@@ -2276,7 +2437,7 @@ func (c *Controller) renderAgentTabUtilityBar(panelWidth ui.Reader[float32]) {
 								s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.55)}),
 								s.Overflow(s.Clip),
 								s.Dynamic(func() s.Attr {
-									w := min(float32(256), max(float32(200), panelWidth.Get()-16))
+									w := min(float32(256), max(float32(180), panelWidth.Get()-16))
 									return s.Width(w)
 								}),
 							).
@@ -2332,6 +2493,12 @@ func (c *Controller) renderAgentTabUtilityBar(panelWidth ui.Reader[float32]) {
 															hasAgentStatus: true,
 															onSelect:       func() { c.OpenAgentOverview() },
 														},
+														workspaceDropdownRow{
+															key:      string(beeui.SidebarPlaylist),
+															label:    i18n.T("sidebar.playlist"),
+															icon:     "playlist",
+															onSelect: func() { c.Show(beeui.SidebarPlaylist) },
+														},
 													)
 
 													for idx, sk := range enabledSkills {
@@ -2355,15 +2522,7 @@ func (c *Controller) renderAgentTabUtilityBar(panelWidth ui.Reader[float32]) {
 														})
 													}
 
-													rows = append(rows, workspaceDropdownRow{
-														key:           string(beeui.SidebarPlaylist),
-														label:         i18n.T("sidebar.playlist"),
-														icon:          "playlist",
-														dividerBefore: true,
-														onSelect:      func() { c.Show(beeui.SidebarPlaylist) },
-													})
-
-													for _, mut := range pluginTabs {
+													for idx, mut := range pluginTabs {
 														tabKey := mut.PluginID + ":" + mut.ID
 														title := mut.Surface.Title
 														if title == "" {
@@ -2371,28 +2530,32 @@ func (c *Controller) renderAgentTabUtilityBar(panelWidth ui.Reader[float32]) {
 														}
 														k := tabKey
 														rows = append(rows, workspaceDropdownRow{
-															key:      "plugin:" + k,
-															label:    title,
-															icon:     mut.Surface.Icon,
-															onSelect: func() { c.ShowPluginTab(k) },
+															key:           "plugin:" + k,
+															label:         title,
+															icon:          mut.Surface.Icon,
+															dividerBefore: idx == 0,
+															onSelect:      func() { c.ShowPluginTab(k) },
 														})
 													}
 
-													if c.hasReviewMarkersTabTracked() {
+													showReviewMarkers := c.hasReviewMarkersTabTracked()
+													if showReviewMarkers {
 														rows = append(rows, workspaceDropdownRow{
-															key:      reviewMarkersTabKey,
-															label:    reviewMarkersTabLabel(),
-															icon:     "bookmark",
-															onSelect: func() { c.ShowReviewMarkersTab() },
+															key:           reviewMarkersTabKey,
+															label:         reviewMarkersTabLabel(),
+															icon:          "bookmark",
+															dividerBefore: len(pluginTabs) == 0,
+															onSelect:      func() { c.ShowReviewMarkersTab() },
 														})
 													}
 
 													if showPlugins {
 														rows = append(rows, workspaceDropdownRow{
-															key:      string(beeui.SidebarPlugins),
-															label:    i18n.T("sidebar.plugins"),
-															icon:     "plugins",
-															onSelect: func() { c.Show(beeui.SidebarPlugins) },
+															key:           string(beeui.SidebarPlugins),
+															label:         i18n.T("sidebar.plugins"),
+															icon:          "plugins",
+															dividerBefore: len(pluginTabs) == 0 && !showReviewMarkers,
+															onSelect:      func() { c.Show(beeui.SidebarPlugins) },
 														})
 													}
 
@@ -2529,10 +2692,12 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 			})
 	}
 
-	hasClose := t.closable && (t.pluginTabKey != "" || t.agentThreadID != "")
-	btnPad := s.Padding(0, 8)
-	if hasClose {
-		btnPad = s.Padding(0, 24, 0, 8)
+	hasClose := !t.iconOnly && t.closable && (t.pluginTabKey != "" || t.agentThreadID != "")
+	btnSizeAttr := s.Of(s.Padding(0, 8), s.Gap(6))
+	if t.iconOnly {
+		btnSizeAttr = s.Width(sidebarIconTabWidth)
+	} else if hasClose {
+		btnSizeAttr = s.Of(s.Padding(0, 24, 0, 8), s.Gap(6))
 	}
 
 	return ui.Box().
@@ -2548,8 +2713,7 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 				Tooltip(label).
 				Style(
 					s.Height(s.Fill),
-					btnPad,
-					s.Gap(6),
+					btnSizeAttr,
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Background(s.Transparent),
@@ -2588,6 +2752,75 @@ func (c *Controller) renderUnderlineTabItem(item headerTabItem) ui.Element {
 					c.Show(t.tab)
 				}).
 				Children(func() {
+					if t.iconOnly {
+						ui.Box().
+							Style(
+								s.Position(s.Relative),
+								s.Width(22),
+								s.Height(22),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.NoShrink(true),
+							).
+							Children(func() {
+								if t.icon != "" {
+									ui.Icon(resolveSidebarPluginIcon(t.icon)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+								}
+								if t.agentTabKind != "" && c.agentShell != nil {
+									tabKey := t.key
+									ui.Show(func() bool {
+										show, _, _ := c.agentShell.tabStatusDotTracked(tabKey)
+										return show
+									}, func() {
+										ui.Box().
+											Label("Tab status " + tabKey).
+											Style(
+												s.Position(s.Absolute),
+												s.Top(0),
+												s.Right(0),
+												s.Width(7),
+												s.Height(7),
+												s.Radius(3.5),
+												s.BorderWidth(1),
+												s.BorderColor(tk.panelBg),
+												s.NoShrink(true),
+												s.Dynamic(func() s.Attr {
+													_, colHex, _ := c.agentShell.tabStatusDotTracked(tabKey)
+													dotCol := tk.accent
+													if colHex != "" {
+														if parsed, err := s.ParseHex(colHex); err == nil {
+															dotCol = parsed
+														}
+													}
+													return s.Background(dotCol)
+												}),
+											)
+									})
+								} else if t.statusDot {
+									dotCol := tk.accent
+									if t.statusColor != "" {
+										if parsed, err := s.ParseHex(t.statusColor); err == nil {
+											dotCol = parsed
+										}
+									}
+									ui.Box().
+										Label("Tab status " + t.key).
+										Style(
+											s.Position(s.Absolute),
+											s.Top(0),
+											s.Right(0),
+											s.Width(7),
+											s.Height(7),
+											s.Radius(3.5),
+											s.BorderWidth(1),
+											s.BorderColor(tk.panelBg),
+											s.NoShrink(true),
+											s.Background(dotCol),
+										)
+								}
+							})
+						return
+					}
 					if t.icon != "" {
 						ui.Icon(resolveSidebarPluginIcon(t.icon)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
 					}

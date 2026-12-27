@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
@@ -110,7 +111,7 @@ func (c *Controller) ShowPluginTab(tabKey string) {
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)
 	c.lastGroup.Set(GroupPluginTab)
-	c.trailingGroup.Set(GroupPluginTab)
+	c.setTrailingGroup(GroupPluginTab)
 }
 
 // ActivePluginTab returns the currently selected top-level plugin tab key ("<pluginId>:<mutationId>"),
@@ -223,12 +224,24 @@ func (c *Controller) renderCustomPluginTabPane() {
 					activeKey = cp.PluginID + ":" + cp.ID
 				}
 				if activeMut == nil {
-					ui.Column().
-						Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).
-						Children(func() {
-							ui.Icon(sbIcon("plugins")).Style(s.Width(26), s.Height(26), s.TextColor(tk.textMuted))
-							ui.Text("No active plugin tab").Style(s.FontSize(13), s.TextColor(tk.textSecondary))
+					var actions []sidebarEmptyAction
+					if c.actions.OpenSettingsWindow != nil {
+						actions = append(actions, sidebarEmptyAction{
+							Label:   i18n.T("sidebar.managePlugins"),
+							Primary: true,
+							OnClick: func() {
+								c.actions.OpenSettingsWindow("plugin")
+							},
 						})
+					}
+					renderSidebarEmptyState(sidebarEmptyStateConfig{
+						Label:        "Plugin Tab Empty State",
+						Illustration: emptyIllusPlugins(),
+						Title:        i18n.T("sidebar.noActivePluginTab"),
+						Description:  i18n.T("sidebar.noPluginTabsHint"),
+						Actions:      actions,
+						FillHeight:   true,
+					})
 					return
 				}
 

@@ -780,3 +780,29 @@ func TestPluginDevToolSelectPluginAndErrorSlotStatus(t *testing.T) {
 
 	assertDevToolReactiveClean(t, tt)
 }
+
+// Surface: native inspector with a real plugin that never calls console.log.
+func TestPluginDevToolSilentPlugin(t *testing.T) {
+	t.Run("user sees successful activation and one log for every reload", func(t *testing.T) {
+		// Given a silent active plugin.
+		mgr, _, id := newTestPluginManagerWithDemo(t)
+		win := NewPluginDevToolWindow(PluginDevToolDeps{PluginID: id, Plugins: mgr, Config: openMemConfig(t)})
+		t.Cleanup(win.Close)
+		tt := ui.NewTesterWith(win.View, 860, 620, ui.TesterOptions{Dark: true})
+		t.Cleanup(tt.Close)
+		tt.Frame()
+		if !tt.HasText("Plugin activated") {
+			t.Fatalf("missing activation: %v", tt.Texts())
+		}
+		// When reloading from inside the console.
+		if err := tt.Click("Soft Reload"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		// Then a refresh and a subscriber notification share one diagnostic row.
+		if !tt.HasText("Plugin reloaded") || len(win.records.Peek()) != len(mgr.QueryDiag(plugin.DiagFilter{PluginID: id})) {
+			t.Fatalf("console history differs from diagnostics: %v", tt.Texts())
+		}
+		assertDevToolReactiveClean(t, tt)
+	})
+}

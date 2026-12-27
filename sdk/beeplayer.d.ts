@@ -143,6 +143,92 @@ interface BPSurface {
 }
 
 type BPInit = (surface: BPSurface, context: BPObject) => void | BPOff | SDUINode | Promise<void>;
+interface PluginConfigField {
+  key: string;
+  label: string;
+  type: "text" | "url" | "secret" | "number" | "select" | "toggle";
+  placeholder?: string;
+  default?: string;
+  required?: boolean;
+  options?: string[];
+  choices?: { label: string; value: string }[];
+}
+interface PluginSourceMetadata {
+  title?: string;
+  year?: number;
+  overview?: string;
+  creator?: string;
+  artworkUrl?: string;
+}
+interface PluginSourceContext {
+  /** Unsaved MCP preview. Avoid persistent side effects or caches. */
+  preview?: boolean;
+  sourceId: string;
+  config?: Record<string, string>;
+}
+interface PluginSourceEntry {
+  /** Use channel layout and skip automatic metadata matching. */
+  live?: boolean;
+  /** Override the provider's automatic metadata matching policy. */
+  scrape?: boolean;
+  path: string;
+  name?: string;
+  isDir?: boolean;
+  size?: number;
+  modTime?: string;
+  mediaKind?: "movie" | "series" | "video" | "audio" | "subtitle" | "image" | "other";
+  /** Optional poster / channel logo image URL (http/https). */
+  artworkUrl?: string;
+  /** Optional secondary metadata line (e.g. "HD · 更新至12集" or channel group). */
+  subtitle?: string;
+}
+interface PluginStreamVariant {
+  label: string;
+  url: string;
+  headers?: Record<string, string>;
+  bandwidth?: number;
+  resolution?: string;
+}
+interface PluginStreamResult {
+  url: string;
+  headers?: Record<string, string>;
+  /** Pass stream directly to mpv (auto-enabled for .m3u8 / .mpd HLS/DASH manifests). */
+  direct?: boolean;
+  format?: "hls" | "dash" | "mp4" | "mkv" | string;
+  /** Preserve Referer header on same-allowed-domain CDN redirects. */
+  preserveReferer?: boolean;
+  /** Optional unix timestamp (seconds) when the resolved URL expires. */
+  expiresAt?: number;
+  variants?: PluginStreamVariant[];
+}
+interface PluginSubtitleResult {
+  path: string;
+  name?: string;
+  language?: string;
+  default?: boolean;
+  forced?: boolean;
+}
+interface PluginSourceSpec {
+  id?: string;
+  name: string;
+  /** Allow users to add, edit, and delete multiple instances of this source plugin. */
+  multiInstance?: boolean;
+  /** Set false to opt out of automatic library scanning (default: true). */
+  scan?: boolean;
+  /** Disable automatic external matching when the source owns its metadata. */
+  scrape?: boolean;
+  /** Optional scan-time metadata for movie and video entries. */
+  getMetadata?(path: string, ctx?: PluginSourceContext): PluginSourceMetadata | null | Promise<PluginSourceMetadata | null>;
+  configSchema?: PluginConfigField[] | { label?: string; icon?: string; fields: PluginConfigField[] };
+  onConfigure?(fields: Record<string, string>, ctx?: PluginSourceContext): void | Promise<void>;
+  login?(fields: Record<string, string>, ctx?: PluginSourceContext): void | Promise<void>;
+  onDelete?(ctx: PluginSourceContext): void | Promise<void>;
+  list(path: string, ctx?: PluginSourceContext): PluginSourceEntry[] | Promise<PluginSourceEntry[]>;
+  stat(path: string, ctx?: PluginSourceContext): PluginSourceEntry | null | Promise<PluginSourceEntry | null>;
+  resolveStream(path: string, ctx?: PluginSourceContext): PluginStreamResult | Promise<PluginStreamResult>;
+  getSubtitles?(path: string, ctx?: PluginSourceContext): PluginSubtitleResult[] | Promise<PluginSubtitleResult[]>;
+  search?(query: string, ctx?: PluginSourceContext): PluginSourceEntry[] | Promise<PluginSourceEntry[]>;
+}
 interface BPStore {
   get(path?: string): any; set(path: string, value: unknown): void;
   patch(values: BPObject): void; subscribe(path: string, fn: BPListener): BPOff;
@@ -450,9 +536,9 @@ declare const beeplayer: {
     list(path: string, options?: BPObject): any;
     login(path: string, options?: BPObject): any;
     registerConfigSchema(spec: BPObject): void | BPOff;
-    registerMediaServerProvider(spec: BPObject): void | BPOff;
-    registerProvider(spec: BPObject): void | BPOff;
-    registerSource(spec: BPObject): void | BPOff;
+    registerMediaServerProvider(spec: PluginSourceSpec | BPObject): void | BPOff;
+    registerProvider(spec: PluginSourceSpec | BPObject): void | BPOff;
+    registerSource(spec: PluginSourceSpec | BPObject): void | BPOff;
     resolveStream(path: string, options?: BPObject): any;
     stat(path: string, options?: BPObject): any;
   };

@@ -391,7 +391,12 @@ func videoAspectRow(cfg *config.Store) *Item {
 						return lbl
 					}
 					return v
-				}).Label(title).Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+				}).Label(title)
+				if rc.isCompact() {
+					sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+				} else {
+					sel.Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+				}
 				if rc.disabled != nil {
 					sel.Disabled(rc.disabled)
 				}
@@ -399,12 +404,19 @@ func videoAspectRow(cfg *config.Store) *Item {
 
 			ui.Show(func() bool { return modeSig.Get() == customAspectOptionValue }, func() {
 				leftPad := rc.nestedLeftInset()
+				if rc.isCompact() {
+					leftPad = settingsCardPadX
+				}
 				ui.Column().Style(
 					s.Width(s.Fill),
 					s.Padding(0, settingsCardPadX, 12, leftPad),
 					s.Gap(6),
 				).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					customRowStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(8)}
+					if rc.isCompact() {
+						customRowStyle = append(customRowStyle, s.Wrap(true))
+					}
+					ui.Row().Style(customRowStyle...).Children(func() {
 						ui.Text(i18n.T("settings.video.customRatio")).Style(
 							s.FontSize(12),
 							s.FontWeight(s.Medium),
@@ -468,8 +480,12 @@ func videoEqSliderRow(cfg *config.Store, key config.Key, title, desc string, key
 				s.MinWidth(44),
 			)
 			sl := ui.StepSlider(sig, -100, 100, 1).
-				Label(title).
-				Style(s.Width(180))
+				Label(title)
+			if rc.isCompact() {
+				sl.Style(s.Grow(1), s.MinWidth(0))
+			} else {
+				sl.Style(s.Width(180))
+			}
 			if rc.disabled != nil {
 				sl.Disabled(rc.disabled)
 			}

@@ -24,7 +24,10 @@ import (
 	"github.com/nexmoe/BeePlayer/scripts/medialicense"
 )
 
-const bundleID = "io.beeplayer.app"
+const (
+	bundleID             = "io.beeplayer.app"
+	minimumSystemVersion = "13.0"
+)
 
 func main() {
 	out := flag.String("out", "build/BeePlayer.app", "output app bundle")
@@ -169,15 +172,15 @@ func buildBundle(out, arch, version string, requireLGPL bool) error {
 	if err := copyNotices(resources, mediaDir); err != nil {
 		return err
 	}
-	if err := makeIcon(work, filepath.Join(resources, "AppIcon.icns")); err != nil {
+	hasCatalog, err := makeIcon(work, resources)
+	if err != nil {
 		return fmt.Errorf("generate app icon: %w", err)
 	}
 	var plist bytes.Buffer
-	if err := infoPlist.Execute(&plist, struct {
-		Identifier, Version string
-		Documents           []documentType
-		ImportedTypes       []importedUTIType
-	}{bundleID, version, documents, imported}); err != nil {
+	if err := infoPlist.Execute(&plist, plistData{
+		Identifier: bundleID, Version: version, HasCatalog: hasCatalog,
+		Documents: documents, ImportedTypes: imported,
+	}); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), plist.Bytes(), 0644); err != nil {
@@ -417,6 +420,13 @@ func documentTypes() ([]documentType, error) {
 	return documents, nil
 }
 
+type plistData struct {
+	Identifier, Version string
+	Documents           []documentType
+	ImportedTypes       []importedUTIType
+	HasCatalog          bool
+}
+
 var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -434,12 +444,15 @@ var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1
   <key>CFBundleDisplayName</key><string>BeePlayer</string>
   <key>CFBundleExecutable</key><string>BeePlayer</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
+  {{- if .HasCatalog}}
+  <key>CFBundleIconName</key><string>AppIcon</string>
+  {{- end}}
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>{{.Version | html}}</string>
   <key>CFBundleVersion</key><string>{{.Version | html}}</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSMinimumSystemVersion</key><string>` + minimumSystemVersion + `</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
@@ -479,7 +492,40 @@ var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1
 </plist>
 `))
 
-func makeIcon(work, out string) error {
+func makeIcon(work, resources string) (bool, error) {
+	// actool's icon exporter can resolve relative paths from a different directory.
+	source, err := filepath.Abs("assets/brand/AppIcon.icon")
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Stat(source)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if errors.Is(err, os.ErrNotExist) || exec.Command("xcrun", "--find", "actool").Run() != nil {
+		return false, makePNGIcon(work, filepath.Join(resources, "AppIcon.icns"))
+	}
+
+	// Match MyGo's compileIcon. Keep the partial plist outside the signed bundle.
+	if err := command(exec.Command("xcrun", "actool", source, "--compile", resources,
+		"--output-format", "human-readable-text", "--platform", "macosx", "--target-device", "mac",
+		"--minimum-deployment-target", minimumSystemVersion, "--app-icon", "AppIcon",
+		"--output-partial-info-plist", filepath.Join(work, "partial.plist"))); err != nil {
+		return false, err
+	}
+	for _, name := range []string{"Assets.car", "AppIcon.icns"} {
+		file, err := os.Stat(filepath.Join(resources, name))
+		if err != nil {
+			return false, err
+		}
+		if !file.Mode().IsRegular() || file.Size() == 0 {
+			return false, fmt.Errorf("actool produced an invalid %s", name)
+		}
+	}
+	return true, nil
+}
+
+func makePNGIcon(work, out string) error {
 	const sourceIcon = "internal/app/assets/beeplayer.png"
 	if _, err := os.Stat(sourceIcon); err != nil {
 		return fmt.Errorf("missing app icon source %s: %w", sourceIcon, err)

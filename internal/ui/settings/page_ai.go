@@ -1777,24 +1777,44 @@ func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState) {
 			s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
 		)
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(i18n.T("settings.ai.providers.presetLabel")).Style(
-				s.Width(100),
-				s.FontSize(12),
-				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-			)
-			ui.SelectNamed(as.providerPreset, presetValues, func(v string) string {
-				if lbl, ok := presetLabels[v]; ok {
-					return lbl
-				}
-				return v
-			}).
-				Label(i18n.T("settings.ai.providers.presetLabel")).
-				Style(s.Grow(1), kubaiSelectStyle(rc.sc)).
-				OnChange(func() {
-					as.SelectPreset(as.providerPreset.Peek())
-				})
-		})
+		if rc.isCompact() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(i18n.T("settings.ai.providers.presetLabel")).Style(
+					s.FontSize(12),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+				)
+				ui.SelectNamed(as.providerPreset, presetValues, func(v string) string {
+					if lbl, ok := presetLabels[v]; ok {
+						return lbl
+					}
+					return v
+				}).
+					Label(i18n.T("settings.ai.providers.presetLabel")).
+					Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc)).
+					OnChange(func() {
+						as.SelectPreset(as.providerPreset.Peek())
+					})
+			})
+		} else {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(i18n.T("settings.ai.providers.presetLabel")).Style(
+					s.Width(100),
+					s.FontSize(12),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+				)
+				ui.SelectNamed(as.providerPreset, presetValues, func(v string) string {
+					if lbl, ok := presetLabels[v]; ok {
+						return lbl
+					}
+					return v
+				}).
+					Label(i18n.T("settings.ai.providers.presetLabel")).
+					Style(s.Grow(1), kubaiSelectStyle(rc.sc)).
+					OnChange(func() {
+						as.SelectPreset(as.providerPreset.Peek())
+					})
+			})
+		}
 
 		renderFormInputRow(rc, i18n.T("settings.ai.providers.nameLabel"), i18n.T("settings.ai.providers.namePlaceholder"), as.providerName, false)
 		renderFormInputRow(rc, i18n.T("settings.ai.providers.baseURLLabel"), "https://api.openai.com/v1", as.providerBaseURL, false)
@@ -2275,19 +2295,34 @@ func (w *SettingsWindow) renderMCPForm(rc *renderCtx, as *AIPageState) {
 
 		renderFormInputRow(rc, i18n.T("settings.ai.mcp.nameLabel"), "filesystem / notion", as.mcpName, false)
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(i18n.T("settings.ai.mcp.transportLabel")).Style(
-				s.Width(100),
-				s.FontSize(12),
-				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-			)
-			ui.SelectNamed(as.mcpTransport, transports, func(v string) string {
-				if lbl, ok := transportLabels[v]; ok {
-					return lbl
-				}
-				return v
-			}).Label(i18n.T("settings.ai.mcp.transportLabel")).Style(s.Grow(1), kubaiSelectStyle(rc.sc))
-		})
+		if rc.isCompact() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(i18n.T("settings.ai.mcp.transportLabel")).Style(
+					s.FontSize(12),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+				)
+				ui.SelectNamed(as.mcpTransport, transports, func(v string) string {
+					if lbl, ok := transportLabels[v]; ok {
+						return lbl
+					}
+					return v
+				}).Label(i18n.T("settings.ai.mcp.transportLabel")).Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+			})
+		} else {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(i18n.T("settings.ai.mcp.transportLabel")).Style(
+					s.Width(100),
+					s.FontSize(12),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+				)
+				ui.SelectNamed(as.mcpTransport, transports, func(v string) string {
+					if lbl, ok := transportLabels[v]; ok {
+						return lbl
+					}
+					return v
+				}).Label(i18n.T("settings.ai.mcp.transportLabel")).Style(s.Grow(1), kubaiSelectStyle(rc.sc))
+			})
+		}
 
 		ui.Dynamic(func() {
 			if as.mcpTransport.Get() == "stdio" {
@@ -2304,19 +2339,34 @@ func (w *SettingsWindow) renderMCPForm(rc *renderCtx, as *AIPageState) {
 			}
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Text(i18n.T("settings.ai.mcp.approvalLabel")).Style(
-				s.Width(100),
-				s.FontSize(12),
-				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-			)
-			ui.SelectNamed(as.mcpApproval, approvals, func(v string) string {
-				if lbl, ok := approvalLabels[v]; ok {
-					return lbl
-				}
-				return v
-			}).Label(i18n.T("settings.ai.mcp.approvalLabel")).Style(s.Grow(1), kubaiSelectStyle(rc.sc))
-		})
+		if rc.isCompact() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(i18n.T("settings.ai.mcp.approvalLabel")).Style(
+					s.FontSize(12),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+				)
+				ui.SelectNamed(as.mcpApproval, approvals, func(v string) string {
+					if lbl, ok := approvalLabels[v]; ok {
+						return lbl
+					}
+					return v
+				}).Label(i18n.T("settings.ai.mcp.approvalLabel")).Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+			})
+		} else {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Text(i18n.T("settings.ai.mcp.approvalLabel")).Style(
+					s.Width(100),
+					s.FontSize(12),
+					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+				)
+				ui.SelectNamed(as.mcpApproval, approvals, func(v string) string {
+					if lbl, ok := approvalLabels[v]; ok {
+						return lbl
+					}
+					return v
+				}).Label(i18n.T("settings.ai.mcp.approvalLabel")).Style(s.Grow(1), kubaiSelectStyle(rc.sc))
+			})
+		}
 
 		ui.Show(func() bool { return as.mcpFormErr.Get() != "" }, func() {
 			ui.Text(as.mcpFormErr).Style(
@@ -2904,6 +2954,20 @@ func kubaiTextAreaStyle(colors func() kubaiColors) s.Attr {
 }
 
 func renderFormInputRow(rc *renderCtx, label, placeholder string, sig *ui.Signal[string], password bool) {
+	if rc.isCompact() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(label).Style(
+				s.FontSize(12),
+				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+			)
+			inp := ui.TextInput(sig).Placeholder(placeholder)
+			if password {
+				inp.Password(true)
+			}
+			inp.Label(label).Style(s.Width(s.Fill), s.MinWidth(0), kubaiInputStyle(rc.sc))
+		})
+		return
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Text(label).Style(
 			s.Width(100),
@@ -2919,6 +2983,20 @@ func renderFormInputRow(rc *renderCtx, label, placeholder string, sig *ui.Signal
 }
 
 func renderFormTextAreaRow(rc *renderCtx, label, placeholder string, sig *ui.Signal[string]) {
+	if rc.isCompact() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(label).Style(
+				s.FontSize(12),
+				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+			)
+			ui.TextArea(sig).
+				Placeholder(placeholder).
+				Lines(3, 6).
+				Label(label).
+				Style(s.Width(s.Fill), s.MinWidth(0), kubaiTextAreaStyle(rc.sc))
+		})
+		return
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
 		ui.Text(label).Style(
 			s.Width(100),

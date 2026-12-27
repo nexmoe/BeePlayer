@@ -1,8 +1,0 @@
-{
-  "extName": { "message": "Open in BeePlayer" },
-  "extDescription": { "message": "Open a web page or media link in BeePlayer." },
-  "menuOpenPage": { "message": "Open in BeePlayer" },
-  "menuOpenLink": { "message": "Open Link in BeePlayer" },
-  "menuOpenMedia": { "message": "Open Media in BeePlayer" },
-  "errOpenFailed": { "message": "Could not open this address in BeePlayer." }
-}

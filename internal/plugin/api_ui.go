@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
@@ -103,7 +104,7 @@ func (i *PluginInstance) bind(b bridge, host hostMethod, ns, permission, names s
 // Only the owner loop touches the callable values. A host can retain
 // these adapters, including while another generation starts up.
 func (i *PluginInstance) hostCall(method string, values []any, obj *extensionObject) HostCall {
-	call := HostCall{PluginID: i.opts.Manifest.Identifier, Instance: i.opts.Label, Method: method, Args: values, Callbacks: map[string]HostCallback{}, TraceID: NewTraceID()}
+	call := HostCall{AllowsNetwork: i.opts.Manifest.AllowsNetwork, PluginID: i.opts.Manifest.Identifier, Instance: i.opts.Label, Method: method, Args: values, Callbacks: map[string]HostCallback{}, TraceID: NewTraceID()}
 	if t := i.traceID.Load(); t != nil {
 		call.TraceID = *t
 	}
@@ -111,12 +112,21 @@ func (i *PluginInstance) hostCall(method string, values []any, obj *extensionObj
 		call.Instance = "global"
 	}
 	for k := range obj.methods {
-		call.Callbacks[k] = func(ctx context.Context, v any) (any, error) {
-			input, e := jsonCopy(v)
-			if e != nil {
-				return nil, e
+		call.Callbacks[k] = func(ctx context.Context, v ...any) (any, error) {
+			var inputs []any
+			if len(v) == 0 {
+				inputs = []any{nil}
+			} else {
+				inputs = make([]any, len(v))
+				for idx, raw := range v {
+					copied, e := jsonCopy(raw)
+					if e != nil {
+						return nil, e
+					}
+					inputs[idx] = copied
+				}
 			}
-			if m, ok := input.(map[string]any); ok && m["traceId"] == nil {
+			if m, ok := inputs[0].(map[string]any); ok && m["traceId"] == nil {
 				m["traceId"] = NewTraceID()
 			}
 			if method == "agent.registerTool" && k == "0.execute" {
@@ -126,13 +136,33 @@ func (i *PluginInstance) hostCall(method string, values []any, obj *extensionObj
 					if !ok {
 						return nil, fmt.Errorf("%s: write tool approval unavailable", ERR_PERMISSION_MISSING)
 					}
-					if e := approval.ApproveTool(ctx, call.PluginID, spec["name"].(string), input); e != nil {
+					if e := approval.ApproveTool(ctx, call.PluginID, spec["name"].(string), inputs[0]); e != nil {
 						return nil, e
 					}
 				}
 			}
 			var result any
-			e = obj.call(ctx, k, input, &result)
+			start := time.Now()
+			e := obj.callArgs(ctx, k, inputs, &result)
+			if strings.HasPrefix(method, "vfs.register") {
+				level, msg := "debug", strings.TrimPrefix(k, "0.")
+				fields := map[string]any{}
+				if rows, ok := result.([]any); ok {
+					fields["count"] = len(rows)
+				}
+				if len(inputs) > 0 {
+					if instance, ok := inputs[len(inputs)-1].(map[string]any); ok {
+						if id, ok := instance["sourceId"].(string); ok {
+							fields["sourceId"] = id
+						}
+					}
+				}
+				if e != nil {
+					level = "error"
+					msg += " failed: " + e.Error()
+				}
+				i.diagnose(DiagRecord{Source: "vfs", Level: level, Msg: msg, Fields: fields, DurationMs: float64(time.Since(start).Microseconds()) / 1000})
+			}
 			return result, e
 		}
 	}

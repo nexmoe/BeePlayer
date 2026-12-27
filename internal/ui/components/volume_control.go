@@ -137,6 +137,8 @@ func VolumeControl(props VolumeControlProps) ui.Element {
 				Label(i18n.T("osc.volume")).
 				Style(s.Of(
 					s.Width(sliderW),
+					s.MinWidth(min(sliderW, float32(36))),
+					s.Shrink(1),
 					s.Height(18),
 					s.Cursor(s.CursorPointer),
 				)).

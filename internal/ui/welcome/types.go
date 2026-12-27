@@ -28,7 +28,9 @@ const (
 	NavSeries       = "library-series"
 	NavVideos       = "library-videos"
 	NavFavorites    = "library-favorites"
+	NavSources      = "sources"
 	NavDownloads    = "downloads"
+	NavAbout        = "about"
 	NavSourcePrefix = "source:"
 	NavPluginPrefix = "plugin:"
 )
@@ -143,6 +145,7 @@ const (
 	CategorySeries    LibraryCategory = "series"
 	CategoryVideos    LibraryCategory = "videos"
 	CategoryFavorites LibraryCategory = "favorites"
+	CategoryRecents   LibraryCategory = "recents"
 )
 
 // LibrarySort determines ordering on the poster wall grid.
@@ -190,9 +193,12 @@ type ContinueItem struct {
 	ID           string
 	MediaID      string
 	EpisodeID    string
+	SeasonNum    int
+	EpisodeNum   int
 	Title        string
 	Subtitle     string
 	URL          string
+	LocalPath    string
 	SourceID     string
 	SourceName   string
 	SourceKind   SourceKind
@@ -223,25 +229,47 @@ func (c ContinueItem) ProgressRatio() float32 {
 	return r
 }
 
+// MediaRating represents a single source rating (e.g. Douban, IMDb, Rotten Tomatoes, Metacritic, TMDB, Bangumi).
+type MediaRating struct {
+	Source string
+	Value  float64
+	Scale  float64
+	Votes  int
+	Label  string
+}
+
 // MediaCard represents one media library card (2:3 movie/series poster or 16:9 web video).
 type MediaCard struct {
+	Live           bool
 	ID             string
 	Kind           MediaKind // MediaMovie, MediaSeries, or MediaVideo
 	Title          string
 	OriginalTitle  string
+	Overview       string
+	Genres         []string
+	Status         string
+	Countries      []string
 	Creator        string
 	Platform       string // e.g. "youtube", "bilibili", "xiaoyuzhou", "web"
 	SourceURL      string
 	Duration       time.Duration
 	Year           int
 	Rating         float64
+	Ratings        []MediaRating
 	PosterKey      string
 	BackdropKey    string
 	SourceID       string
 	SourceName     string
 	Tags           []string // e.g. "4K", "DV", "HDR10+", "HDR"
+	Watched        bool
 	Unwatched      bool
 	UnwatchedCount int
+	WatchedCount   int
+	Position       time.Duration
+	ProgressDur    time.Duration
+	CurrentSeason  int
+	CurrentEpisode int
+	EpisodeCode    string
 	Favorite       bool
 	AddedAt        time.Time
 	PlayURL        string
@@ -252,13 +280,65 @@ type MediaCard struct {
 	OfflineBytes   int64
 }
 
+// EpisodeProgressRatio returns the normalized playback ratio in [0, 1] for the
+// active movie/video or current in-progress episode.
+func (c MediaCard) EpisodeProgressRatio() float32 {
+	if c.Watched || c.Position <= 0 {
+		return 0
+	}
+	dur := c.ProgressDur
+	if dur <= 0 {
+		dur = c.Duration
+	}
+	if dur <= 0 {
+		return 0
+	}
+	r := float32(c.Position) / float32(dur)
+	if r > 1 {
+		return 1
+	}
+	return r
+}
+
+// ProgressRatio returns the normalized playback ratio in [0, 1] for the card's
+// bottom progress bar (overall series completion for series, or playback ratio
+// for movies/videos).
+func (c MediaCard) ProgressRatio() float32 {
+	if c.Watched {
+		return 0
+	}
+	if c.Kind == MediaSeries && c.EpisodeCount > 0 {
+		epFrac := c.EpisodeProgressRatio()
+		if c.WatchedCount <= 0 && epFrac <= 0 {
+			return 0
+		}
+		r := (float32(c.WatchedCount) + epFrac) / float32(c.EpisodeCount)
+		if r > 1 {
+			return 1
+		}
+		return r
+	}
+	return c.EpisodeProgressRatio()
+}
+
+// CastMember represents one credited actor or crew member with optional character & headshot photo.
+type CastMember struct {
+	Name       string
+	Character  string
+	Role       string
+	ProfileKey string
+}
+
 // MediaVersion represents one playable file version of a movie or episode.
 type MediaVersion struct {
 	ID          string
 	Label       string
 	Path        string
 	SourceID    string
+	SourceName  string
+	SourceKind  SourceKind
 	Size        int64
+	Duration    time.Duration
 	VideoCodec  string
 	AudioCodec  string
 	Resolution  string
@@ -269,46 +349,74 @@ type MediaVersion struct {
 
 // Episode represents a single TV show episode in a season list.
 type Episode struct {
-	ID         string
-	SeasonNum  int
-	EpisodeNum int
-	Title      string
-	Overview   string
-	StillKey   string
-	Runtime    time.Duration
-	Progress   time.Duration
-	Watched    bool
-	AirDate    string
-	PlayURL    string
+	ID            string
+	SeasonNum     int
+	EpisodeNum    int
+	Title         string
+	Overview      string
+	StillKey      string
+	Runtime       time.Duration
+	Progress      time.Duration
+	Watched       bool
+	LastPlayedAt  time.Time
+	AirDate       string
+	PlayURL       string
 	SourceID      string
+	SourceName    string
+	SourceKind    SourceKind
 	RemotePath    string
+	FileSize      int64
+	CodecSummary  string
 	IsOffline     bool
 	IsDownloading bool
 }
 
-// Season groups episodes for a TV series.
+// Season groups episodes for a TV series with optional season-specific metadata.
 type Season struct {
-	Number   int
-	Title    string
-	Episodes []Episode
+	Number        int
+	Title         string // Tab label (e.g. "Season 1", or empty for localized "Season N")
+	DisplayTitle  string // Distinct season title or arc name for hero display
+	OriginalTitle string
+	Year          int
+	AirDate       string
+	Overview      string
+	PosterKey     string
+	BackdropKey   string
+	Rating        float64
+	Ratings       []MediaRating
+	Genres        []string
+	Status        string
+	Countries     []string
+	Runtime       time.Duration
+	Directors     []string
+	Cast          []string
+	CastMembers   []CastMember
+	ExternalIDs   map[string]string
+	Episodes      []Episode
 }
 
 // MediaDetail holds the full detail view model for a movie or TV series.
 type MediaDetail struct {
 	MediaCard
-	Overview     string
-	Genres       []string
-	Directors    []string
-	Cast         []string
-	Runtime      time.Duration
-	Position     time.Duration
-	CodecSummary string
-	Resolution   string
-	HDRFormat    string
-	AudioFormat  string
-	Versions     []MediaVersion
-	Seasons      []Season
-	Stills       []string
+	Overview      string
+	Tagline       string
+	Genres        []string
+	Status        string
+	Countries     []string
+	Directors     []string
+	Cast          []string
+	CastMembers   []CastMember
+	Runtime       time.Duration
+	Position      time.Duration
+	FileSize      int64
+	SourceKind    SourceKind
+	CodecSummary  string
+	Resolution    string
+	HDRFormat     string
+	AudioFormat   string
+	Versions      []MediaVersion
+	Seasons       []Season
+	Stills        []string
 	ScrapeLocked  bool
 	ExternalIDs   map[string]string
 	IsOffline     bool
@@ -444,20 +552,23 @@ type SourceItem struct {
 	LastError    string
 	ItemCount    int
 	LastScanAt   time.Time
+	ScanDisabled bool
 	ScanProgress *ScanProgressView
 	Config       SourceConfig
 }
 
 // BrowserEntry represents a file or directory inside a source directory listing.
 type BrowserEntry struct {
-	SourceID  string
-	Path      string
-	Name      string
-	IsDir     bool
-	Size      int64
-	ModTime   time.Time
+	SourceID      string
+	Path          string
+	Name          string
+	IsDir         bool
+	Size          int64
+	ModTime       time.Time
 	MediaKind     MediaKind
 	PlayURL       string
+	ArtworkURL    string
+	Subtitle      string
 	IsOffline     bool
 	IsDownloading bool
 }
@@ -523,6 +634,29 @@ type ScraperStatusView struct {
 	PendingMovieSeries    int
 }
 
+// HistoryMetadata holds scraped library metadata resolved for a local/history entry.
+type HistoryMetadata struct {
+	MediaID     string
+	EpisodeID   string
+	Title       string
+	Subtitle    string
+	SeasonNum   int
+	EpisodeNum  int
+	EpisodeCode string
+	PosterKey   string
+	BackdropKey string
+	SourceID    string
+	SourceName  string
+	SourceKind  SourceKind
+	PlayURL     string
+}
+
+// HistoryMetadataProvider is an optional interface implemented by LibraryProvider
+// to enrich local playback history entries with scraped library metadata.
+type HistoryMetadataProvider interface {
+	ResolveHistoryMetadata(urls []string) map[string]HistoryMetadata
+}
+
 // LibraryProvider supplies poster wall media items, continue watching, details, and mutations.
 type LibraryProvider interface {
 	ContinueWatching() []ContinueItem
@@ -580,11 +714,19 @@ type DownloadProvider interface {
 	Subscribe(fn func()) func()
 }
 
+// DefaultPlayerProvider checks and registers BeePlayer as the OS default video player.
+type DefaultPlayerProvider interface {
+	IsDefaultVideoPlayer() bool
+	SetAsDefaultVideoPlayer() error
+}
+
 // WelcomeActions binds window-level player and OS actions for WelcomeWindow.
 type WelcomeActions struct {
 	OpenFileDialog     func(inNewWindow bool)
 	OpenURLWindow      func(inNewWindow bool)
 	OpenSettingsWindow func(pageID string)
+	OpenAboutWindow    func()
+	OnCheckForUpdates  func()
 	OpenExternalURL    func(rawURL string)
 	PlayFiles          func(paths []string)
 	PlayURL            func(rawURL string)
@@ -608,10 +750,11 @@ type WelcomeDeps struct {
 	FFmpeg     *ffmpeg.Controller
 	ThumbCache *ffmpeg.ThumbnailCache
 
-	Library   LibraryProvider
-	Sources   SourceBrowserProvider
-	Downloads DownloadProvider
-	MediaAuth MediaServerAuthProvider
+	Library       LibraryProvider
+	Sources       SourceBrowserProvider
+	Downloads     DownloadProvider
+	MediaAuth     MediaServerAuthProvider
+	DefaultPlayer DefaultPlayerProvider
 
 	DetailSections func(*MediaDetail) []DetailSection
 	Actions        WelcomeActions
@@ -619,8 +762,9 @@ type WelcomeDeps struct {
 	Version        string
 
 	// Optional hooks for loading local history video frames or library poster/backdrop artwork.
-	PosterLoader  func(ctx context.Context, entry model.HistoryEntry) (model.Thumbnail, bool)
-	ArtworkLoader func(ctx context.Context, key string) (*ui.Bitmap, bool)
+	PosterLoader      func(ctx context.Context, entry model.HistoryEntry) (model.Thumbnail, bool)
+	ArtworkLoader     func(ctx context.Context, key string) (*ui.Bitmap, bool)
+	HeroArtworkLoader func(ctx context.Context, key string) (*ui.Bitmap, bool)
 
 	// Optional v0.4 Plugin Platform UI integrations.
 	PluginSlots           *pluginui.SlotRegistry

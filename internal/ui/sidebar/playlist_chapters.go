@@ -30,7 +30,7 @@ type playlistPluginCtx struct {
 	menuTimeout time.Duration
 }
 
-func (c *Controller) renderPlaylistBody() {
+func (c *Controller) renderPlaylistBody(panelWidth ui.Reader[float32]) {
 	ui.Dynamic(func() {
 		_ = c.pluginUISig.Get()
 		reg, _, onAction := c.pluginUIDeps()
@@ -40,7 +40,7 @@ func (c *Controller) renderPlaylistBody() {
 			regRev:      c.pluginRegRev.Get,
 			onAction:    onAction,
 			menuTimeout: playlistPluginMenuTimeout,
-		})
+		}, panelWidth)
 	})
 }
 
@@ -178,17 +178,68 @@ func computeItemProgress(item model.PlaylistItem, live livePlaybackMetric) itemP
 	}
 }
 
-func computeQueueProgress(items []model.PlaylistItem, live livePlaybackMetric) queueProgressSummary {
+type queueProgressBase struct {
+	total           int
+	activeIndices   []int
+	inactiveSum     float64
+	inactiveWatched int
+	inactiveHasAny  bool
+	baseSegments    []queueSegmentMetric // only populated when total <= 24
+}
+
+func buildQueueProgressBase(items []model.PlaylistItem) queueProgressBase {
 	total := len(items)
+	if total == 0 {
+		return queueProgressBase{}
+	}
+	base := queueProgressBase{total: total}
+	if total <= 24 {
+		base.baseSegments = make([]queueSegmentMetric, total)
+	}
+	for i, it := range items {
+		if it.IsCurrent || it.IsPlaying {
+			base.activeIndices = append(base.activeIndices, i)
+			continue
+		}
+		st := computeItemProgress(it, livePlaybackMetric{})
+		if st.isWatched {
+			base.inactiveWatched++
+			base.inactiveSum += 1
+			base.inactiveHasAny = true
+		} else if st.hasProgress {
+			base.inactiveSum += st.ratio
+			base.inactiveHasAny = true
+		}
+		if base.baseSegments != nil {
+			base.baseSegments[i] = queueSegmentMetric{
+				ratio:    st.ratio,
+				active:   false,
+				watched:  st.isWatched,
+				hasStart: st.hasProgress,
+			}
+		}
+	}
+	return base
+}
+
+func computeQueueProgressFromBase(items []model.PlaylistItem, base queueProgressBase, live livePlaybackMetric) queueProgressSummary {
+	total := base.total
 	if total == 0 {
 		return queueProgressSummary{}
 	}
-	segs := make([]queueSegmentMetric, total)
-	var sum float64
-	var watchedCount int
-	var hasAny bool
-	for i, it := range items {
-		st := computeItemProgress(it, live)
+	sum := base.inactiveSum
+	watchedCount := base.inactiveWatched
+	hasAny := base.inactiveHasAny
+
+	var segs []queueSegmentMetric
+	if base.baseSegments != nil {
+		segs = slices.Clone(base.baseSegments)
+	}
+	for _, idx := range base.activeIndices {
+		if idx < 0 || idx >= len(items) {
+			continue
+		}
+		st := computeItemProgress(items[idx], live)
 		if st.isWatched {
 			watchedCount++
 			sum += 1
@@ -197,11 +248,13 @@ func computeQueueProgress(items []model.PlaylistItem, live livePlaybackMetric) q
 			sum += st.ratio
 			hasAny = true
 		}
-		segs[i] = queueSegmentMetric{
-			ratio:    st.ratio,
-			active:   st.isActive,
-			watched:  st.isWatched,
-			hasStart: st.hasProgress,
+		if segs != nil {
+			segs[idx] = queueSegmentMetric{
+				ratio:    st.ratio,
+				active:   st.isActive,
+				watched:  st.isWatched,
+				hasStart: st.hasProgress,
+			}
 		}
 	}
 	overall := sum / float64(total)
@@ -223,6 +276,19 @@ func computeQueueProgress(items []model.PlaylistItem, live livePlaybackMetric) q
 		hasProgress: hasAny,
 		segments:    segs,
 	}
+}
+
+func queueProgressSummaryEqual(a, b queueProgressSummary) bool {
+	return a.total == b.total &&
+		a.watched == b.watched &&
+		a.percent == b.percent &&
+		a.hasProgress == b.hasProgress &&
+		math.Round(a.overall*1000) == math.Round(b.overall*1000) &&
+		slices.Equal(a.segments, b.segments)
+}
+
+func computeQueueProgress(items []model.PlaylistItem, live livePlaybackMetric) queueProgressSummary {
+	return computeQueueProgressFromBase(items, buildQueueProgressBase(items), live)
 }
 
 func activeLocalPlaylistPath(items []model.PlaylistItem, currentURL string) (string, bool) {
@@ -271,7 +337,7 @@ func RenderPlaylistPanel(
 	snap *ui.Signal[player.Snapshot],
 	compact bool,
 ) {
-	renderPlaylistPanel(core, cfg, actions, snap, compact, nil, nil)
+	renderPlaylistPanel(core, cfg, actions, snap, compact, nil, nil, nil)
 }
 
 func renderPlaylistPanel(
@@ -282,6 +348,7 @@ func renderPlaylistPanel(
 	compact bool,
 	posters *playlistPosterLoader,
 	pctx *playlistPluginCtx,
+	panelWidth ui.Reader[float32],
 ) {
 	viewCtx := ui.Current()
 	if snap == nil {
@@ -333,7 +400,6 @@ func renderPlaylistPanel(
 		queueBarH = 3
 	}
 
-	surfaceSoft := s.RGBA(255, 255, 255, 0.065)
 	surfaceSoftHover := s.RGBA(255, 255, 255, 0.11)
 	surfaceSoftPress := s.RGBA(255, 255, 255, 0.15)
 	rowHoverBg := s.RGBA(255, 255, 255, 0.055)
@@ -344,12 +410,14 @@ func renderPlaylistPanel(
 
 	query := ui.NewSignal("")
 	selectedKey := ui.NewSignal("")
+	selectedKeySel := ui.NewSelector(selectedKey)
 	tk := cinemaSidebarTokens
 
 	// Isolate structural playlist changes from 10Hz playback position ticks so
 	// ui.List and inactive rows never re-evaluate or flicker during playback.
+	// Snapshot().Playlist is already an immutable copy, so avoid cloning it at 10Hz.
 	playlistItemsMemo := ui.NewMemoFunc(func() []model.PlaylistItem {
-		return slices.Clone(snap.Get().Playlist)
+		return snap.Get().Playlist
 	}, slices.Equal[[]model.PlaylistItem])
 
 	currentURLMemo := ui.NewMemo(func() string {
@@ -429,9 +497,13 @@ func renderPlaylistPanel(
 		return -1
 	})
 
-	queueSummaryMemo := ui.NewMemoFunc(func() queueProgressSummary {
-		return computeQueueProgress(playlistItemsMemo.Get(), liveMetricMemo.Get())
+	queueBaseMemo := ui.NewMemoFunc(func() queueProgressBase {
+		return buildQueueProgressBase(playlistItemsMemo.Get())
 	}, nil)
+
+	queueSummaryMemo := ui.NewMemoFunc(func() queueProgressSummary {
+		return computeQueueProgressFromBase(playlistItemsMemo.Get(), queueBaseMemo.Get(), liveMetricMemo.Get())
+	}, queueProgressSummaryEqual)
 
 	playlistSlotMuts := ui.NewMemoFunc(func() []pluginui.SlotMutation {
 		if pctx == nil || pctx.reg == nil {
@@ -451,9 +523,56 @@ func renderPlaylistPanel(
 		return out
 	}, nil)
 
+	isNarrow := ui.NewMemo(func() bool {
+		if compact || panelWidth == nil {
+			return false
+		}
+		w := panelWidth.Get()
+		return w > 0 && w < sidebarCompactBreakpoint
+	})
+	getPadX := func() float32 {
+		if compact {
+			return 12
+		}
+		if isNarrow.Get() {
+			return 12
+		}
+		return padX
+	}
+
 	ui.Column().
 		Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).
 		Children(func() {
+			ui.Show(func() bool { return len(playlistItemsMemo.Get()) == 0 }, func() {
+				var emptyActions []sidebarEmptyAction
+				if actions.OpenFileDialog != nil {
+					emptyActions = append(emptyActions, sidebarEmptyAction{
+						Label:   i18n.T("sidebar.addFile"),
+						Primary: true,
+						OnClick: func() {
+							actions.OpenFileDialog(false)
+						},
+					})
+				}
+				if actions.OpenURLWindow != nil {
+					emptyActions = append(emptyActions, sidebarEmptyAction{
+						Label:   i18n.T("sidebar.addURL"),
+						Primary: len(emptyActions) == 0,
+						OnClick: func() {
+							actions.OpenURLWindow(false)
+						},
+					})
+				}
+				renderSidebarEmptyState(sidebarEmptyStateConfig{
+					Label:        "Playlist Empty State",
+					Illustration: emptyIllusPlaylist(),
+					Title:        i18n.T("sidebar.playlistEmpty"),
+					Description:  i18n.T("sidebar.playlistEmptyHint"),
+					Actions:      emptyActions,
+					Compact:      compact,
+					FillHeight:   true,
+				})
+			}, func() {
 			// Top toolbar: matches the Transcript tab's search input + right icon button styling.
 			toolbarPadBottom := float32(10)
 			if compact {
@@ -463,9 +582,12 @@ func renderPlaylistPanel(
 				Style(
 					s.Width(s.Fill),
 					s.NoShrink(true),
-					s.Padding(toolbarPadY, padX, toolbarPadBottom, padX),
 					s.Gap(6),
 					s.Align(s.Center),
+					s.Dynamic(func() s.Attr {
+						px := getPadX()
+						return s.Padding(toolbarPadY, px, toolbarPadBottom, px)
+					}),
 				).
 				Children(func() {
 					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -539,9 +661,12 @@ func renderPlaylistPanel(
 					s.Width(s.Fill),
 					s.Height(summaryRowH+6),
 					s.NoShrink(true),
-					s.Padding(0, padX, 6, padX),
 					s.Gap(6),
 					s.Align(s.Center),
+					s.Dynamic(func() s.Attr {
+						px := getPadX()
+						return s.Padding(0, px, 6, px)
+					}),
 				).
 				Children(func() {
 					ui.Text(func() string {
@@ -570,8 +695,27 @@ func renderPlaylistPanel(
 					)
 
 					if !compact {
-						ui.Show(func() bool { return activeFolderTarget.Get() != "" }, func() {
+						ui.Show(func() bool {
+							if activeFolderTarget.Get() != "" {
+								return true
+							}
+							if idx := activeIndexMemo.Get(); idx >= 0 {
+								items := playlistItemsMemo.Get()
+								if idx < len(items) && strings.TrimSpace(items[idx].Subtitle) != "" {
+									return true
+								}
+							}
+							return false
+						}, func() {
 							ui.Text(func() string {
+								if idx := activeIndexMemo.Get(); idx >= 0 {
+									items := playlistItemsMemo.Get()
+									if idx < len(items) {
+										if sub := strings.TrimSpace(items[idx].Subtitle); sub != "" {
+											return "· " + sub
+										}
+									}
+								}
 								dir := filepath.Base(filepath.Dir(activeFolderTarget.Get()))
 								if dir == "" || dir == "." || dir == string(filepath.Separator) {
 									return ""
@@ -696,7 +840,10 @@ func renderPlaylistPanel(
 					Style(
 						s.Width(s.Fill),
 						s.NoShrink(true),
-						s.Padding(0, padX, 7, padX),
+						s.Dynamic(func() s.Attr {
+							px := getPadX()
+							return s.Padding(0, px, 7, px)
+						}),
 					).
 					Children(func() {
 						var queueBar ui.Element
@@ -732,40 +879,24 @@ func renderPlaylistPanel(
 				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).
 				Children(func() {
 					ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
-						ui.Column().
-							Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(28, padX), s.Gap(8)).
-							Children(func() {
-								ui.Box().
-									Style(
-										s.Width(46),
-										s.Height(46),
-										s.Radius(23),
-										s.Background(surfaceSoft),
-										s.Align(s.Center),
-										s.Justify(s.Center),
-									).
-									Children(func() {
-										ui.Icon(sbIcon("playlist")).Style(s.Width(20), s.Height(20), s.TextColor(tk.textSecondary))
-									})
-								ui.Text(func() string {
-									if strings.TrimSpace(query.Get()) != "" {
-										return i18n.T("sidebar.playlistNoMatches")
-									}
-									return i18n.T("sidebar.playlistEmpty")
-								}).Style(
-									s.FontSize(13.5),
-									s.FontWeight(s.Medium),
-									s.TextColor(tk.textPrimary),
-								)
-								ui.Show(func() bool { return strings.TrimSpace(query.Get()) == "" && !compact }, func() {
-									ui.Text(i18n.T("sidebar.playlistEmptyHint")).Style(
-										s.FontSize(12),
-										s.TextColor(tk.textSecondary),
-										s.TextAlign(s.Center),
-										s.MaxWidth(240),
-									)
-								})
-							})
+						renderSidebarEmptyState(sidebarEmptyStateConfig{
+							Label:        "Playlist No Matches Empty State",
+							Illustration: emptyIllusSearchEmpty(),
+							Title:        i18n.T("sidebar.playlistNoMatches"),
+							Description:  i18n.T("sidebar.playlistNoMatchesHint"),
+							Actions: []sidebarEmptyAction{
+								{
+									Label:     i18n.T("sidebar.transcript.clearSearch"),
+									AriaLabel: "Reset Playlist Search",
+									Primary:   false,
+									OnClick: func() {
+										query.Set("")
+									},
+								},
+							},
+							Compact:    compact,
+							FillHeight: true,
+						})
 					}, func() {
 						ui.List(filtered, func(e PlaylistEntry) string {
 							return e.RowKey
@@ -800,10 +931,10 @@ func renderPlaylistPanel(
 								return computeItemProgress(it, livePlaybackMetric{})
 							})
 
-							// Synchronous RAM cache hit on mount; async FFmpeg/cache load otherwise.
+							// Synchronous RAM cache hit on mount; async FFmpeg/cache/artwork load otherwise.
 							var initBmp *ui.Bitmap
 							if posters != nil {
-								initBmp, _ = posters.peek(initialEntry.Item.Filename)
+								initBmp, _ = posters.peekItem(initialEntry.Item)
 							}
 							coverSig := ui.NewSignal[*ui.Bitmap](initBmp)
 							if initBmp == nil && posters != nil && posters.canLoad(initialEntry.Item, snap.Peek().Artwork) {
@@ -850,7 +981,7 @@ func renderPlaylistPanel(
 														s.Hover(s.Background(tk.accent.Alpha(0.17))),
 													)
 												}
-												if selectedKey.Get() == rowKey {
+												if selectedKeySel.Is(rowKey) {
 													return s.Of(
 														s.Background(rowSelectedBg),
 														s.Hover(s.Background(rowSelectedHoverBg)),
@@ -989,18 +1120,20 @@ func renderPlaylistPanel(
 											Label("Playlist Item Cover").
 											Style(
 												s.Position(s.Relative),
-												s.Width(coverW),
-												s.Height(coverH),
 												s.Radius(coverRadius),
 												s.NoShrink(true),
 												s.Overflow(s.Clip),
 												s.Align(s.Center),
 												s.Justify(s.Center),
 												s.Dynamic(func() s.Attr {
-													if isActive.Get() && coverSig.Get() == nil {
-														return s.Background(tk.accent.Alpha(0.14))
+													cw, ch := coverW, coverH
+													if isNarrow.Get() {
+														cw, ch = 72, 41
 													}
-													return s.Background(coverSurfaceBg)
+													if isActive.Get() && coverSig.Get() == nil {
+														return s.Of(s.Width(cw), s.Height(ch), s.Background(tk.accent.Alpha(0.14)))
+													}
+													return s.Of(s.Width(cw), s.Height(ch), s.Background(coverSurfaceBg))
 												}),
 											).
 											Children(func() {
@@ -1416,10 +1549,17 @@ func renderPlaylistPanel(
 				Style(
 					s.Width(s.Fill),
 					s.NoShrink(true),
-					s.Padding(footerPadTop, padX, footerPadBottom, padX),
-					s.Gap(6),
+					s.Wrap(true),
 					s.Align(s.Center),
 					s.Background(footerDockBg),
+					s.Dynamic(func() s.Attr {
+						px := getPadX()
+						gap := float32(6)
+						if isNarrow.Get() {
+							gap = 4
+						}
+						return s.Of(s.Padding(footerPadTop, px, footerPadBottom, px), s.Gap(gap))
+					}),
 				).
 				Children(func() {
 					tonalBtn := func(label, aria string, onClick func()) {
@@ -1427,7 +1567,6 @@ func renderPlaylistPanel(
 							Label(aria).
 							Style(
 								s.Height(footerBtnH),
-								s.Padding(0, footerBtnPadX),
 								s.Radius(footerBtnRadius),
 								s.NoShrink(true),
 								s.Background(s.RGBA(255, 255, 255, 0.075)),
@@ -1438,6 +1577,13 @@ func renderPlaylistPanel(
 								ui.Animate(controlPressTransition),
 								s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13))),
 								s.Pressed(s.Scale(0.97), s.Background(surfaceSoftPress)),
+								s.Dynamic(func() s.Attr {
+									px := footerBtnPadX
+									if isNarrow.Get() {
+										px = 8
+									}
+									return s.Padding(0, px)
+								}),
 							).
 							OnClick(onClick).
 							Children(func() {
@@ -1494,11 +1640,15 @@ func renderPlaylistPanel(
 						}
 					})
 				})
+			})
 		})
 }
 
 func formatPlaylistSubtitle(entry PlaylistEntry, locationLabel string, st itemProgressState, compact bool) string {
 	item := entry.Item
+	if sub := strings.TrimSpace(item.Subtitle); sub != "" {
+		locationLabel = sub
+	}
 	if item.Artist != "" {
 		if st.isActive && st.position > 0 && st.duration > 0 {
 			return fmt.Sprintf("%s · %s / %s", item.Artist, model.FormatVideoTime(st.position, false), model.FormatVideoTime(st.duration, false))

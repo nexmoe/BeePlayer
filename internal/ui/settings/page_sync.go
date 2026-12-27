@@ -122,52 +122,43 @@ func (ss *SyncPageState) SyncNow(ctx context.Context) error {
 	return nil
 }
 
-func (w *SettingsWindow) buildPageSync() *Page {
+func (w *SettingsWindow) buildSyncSections() []*Section {
 	cfg := w.deps.Config
 
-	return &Page{
-		ID:              PageSync,
-		Title:           i18n.T("settings.sync.title"),
-		Icon:            "sync",
-		ShowSubSections: false,
-		Sections: []*Section{
-			{
-				ID:    sectionID(PageSync, "Sync Destination"),
-				Title: i18n.T("settings.sync.sec.destination"),
-				Items: []*Item{
-					SwitchRow(cfg, config.KeyCloudSyncEnabled,
-						i18n.T("settings.network.cloudSyncEnable"),
-						i18n.T("settings.network.cloudSyncEnableDesc"),
-						"cloud sync", "sync", "r2", "s3", "webdav", "smb", "progress",
-					).WithIcon("sync"),
-					w.cloudSyncSourceRow(),
-					StringRow(cfg, config.KeyCloudSyncPath,
-						i18n.T("settings.network.cloudSyncPath"),
-						i18n.T("settings.network.cloudSyncPathDesc"),
-						"/beeplayer-sync/snapshot.json",
-						"cloud sync", "snapshot", "path",
-					).WithIcon("folder"),
-				},
-			},
-			{
-				ID:    sectionID(PageSync, "Sync Scope & Action"),
-				Title: i18n.T("settings.sync.sec.scopeAction"),
-				Items: []*Item{
-					InlineRow(
-						i18n.T("settings.sync.scopeTitle"),
-						i18n.T("settings.sync.scopeDesc"),
-						func(rc *renderCtx) {
-							ui.Badge(i18n.T("settings.sync.scopeBadge")).Style(kubaiBadgeStyle(rc.sc, "positive"))
-						},
-						"cloud sync", "privacy", "keychain", "secrets", "progress", "favorites",
-					).WithIcon("info"),
-					InlineRow(
-						i18n.T("settings.network.cloudSyncNowTitle"),
-						i18n.T("settings.network.cloudSyncNowDesc"),
-						func(rc *renderCtx) { w.renderCloudSyncNowControl(rc) },
-						"cloud sync", "sync now", "backup", "restore",
-					).WithIcon("rotate-cw"),
-				},
+	return []*Section{
+		{
+			ID:    sectionID(PageLibrary, "Cloud Sync"),
+			Title: i18n.T("settings.network.sec.cloudSync"),
+			Items: []*Item{
+				SwitchRow(cfg, config.KeyCloudSyncEnabled,
+					i18n.T("settings.network.cloudSyncEnable"),
+					i18n.T("settings.network.cloudSyncEnableDesc"),
+					"cloud sync", "sync", "r2", "s3", "webdav", "smb", "progress",
+				).WithIcon("sync"),
+				w.cloudSyncSourceRow(),
+				StringRow(cfg, config.KeyCloudSyncPath,
+					i18n.T("settings.network.cloudSyncPath"),
+					i18n.T("settings.network.cloudSyncPathDesc"),
+					"/beeplayer-sync/snapshot.json",
+					"cloud sync", "snapshot", "path",
+				).WithIcon("folder"),
+
+				CardBreak(),
+
+				InlineRow(
+					i18n.T("settings.sync.scopeTitle"),
+					i18n.T("settings.sync.scopeDesc"),
+					func(rc *renderCtx) {
+						ui.Badge(i18n.T("settings.sync.scopeBadge")).Style(kubaiBadgeStyle(rc.sc, "positive"))
+					},
+					"cloud sync", "privacy", "keychain", "secrets", "progress", "favorites",
+				).WithIcon("info"),
+				InlineRow(
+					i18n.T("settings.network.cloudSyncNowTitle"),
+					i18n.T("settings.network.cloudSyncNowDesc"),
+					func(rc *renderCtx) { w.renderCloudSyncNowControl(rc) },
+					"cloud sync", "sync now", "backup", "restore",
+				).WithIcon("rotate-cw"),
 			},
 		},
 	}
@@ -225,7 +216,12 @@ func (w *SettingsWindow) cloudSyncSourceRow() *Item {
 							return lbl
 						}
 						return v
-					}).Label(title).Style(s.MinWidth(196), s.MaxWidth(260), kubaiSelectStyle(rc.sc))
+					}).Label(title)
+					if rc.isCompact() {
+						sel.Style(s.Grow(1), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+					} else {
+						sel.Style(s.MinWidth(196), s.MaxWidth(260), kubaiSelectStyle(rc.sc))
+					}
 					if rc.disabled != nil {
 						sel.Disabled(rc.disabled)
 					}
@@ -250,15 +246,22 @@ func (w *SettingsWindow) cloudSyncSourceRow() *Item {
 
 			ui.Show(func() bool { return len(ss.syncSources.Get()) == 0 }, func() {
 				leftPad := rc.nestedLeftInset()
+				if rc.isCompact() {
+					leftPad = settingsCardPadX
+				}
+				hintRowStyle := []s.Attr{
+					s.Width(s.Fill),
+					s.Padding(0, settingsCardPadX, 12, leftPad),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(10),
+				}
+				if rc.isCompact() {
+					hintRowStyle = append(hintRowStyle, s.Wrap(true))
+				}
 				ui.Row().
 					Label("Cloud Sync Empty Sources Hint").
-					Style(
-						s.Width(s.Fill),
-						s.Padding(0, settingsCardPadX, 12, leftPad),
-						s.Align(s.Center),
-						s.Justify(s.SpaceBetween),
-						s.Gap(10),
-					).Children(func() {
+					Style(hintRowStyle...).Children(func() {
 					ui.Text(i18n.T("settings.sync.noSourcesHint")).Style(
 						s.Grow(1),
 						s.MinWidth(0),

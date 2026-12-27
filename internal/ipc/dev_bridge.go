@@ -36,6 +36,12 @@ type DevAuthPolicy struct {
 }
 
 func (p DevAuthPolicy) authorize(req DevRequest) DevResponse {
+	if IsDesktopMethod(req.Method) {
+		if !p.DevModeEnabled {
+			return DevResponse{Code: "ERR_PERMISSION_MISSING", Error: "Desktop access requires Developer Mode", Hint: "Enable Developer Mode in Settings → Plugins on this computer."}
+		}
+		return DevResponse{OK: true}
+	}
 	switch req.Method {
 	case "ps", "logs", "slots", "ui_inspect", "dev_status":
 		if p.AllowReadOnly == nil || p.AllowReadOnly(req) {

@@ -7,8 +7,8 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -44,72 +44,23 @@ var vidbeeSpeakerPalette = []speakerPaletteColors{
 	{avatarBg: s.RGBA(99, 102, 241, 0.16), avatarText: s.Hex("#A5B4FC"), ring: s.RGBA(99, 102, 241, 0.55)}, // indigo
 }
 
-var (
-	noSubtitlesSVGOnce sync.Once
-	noSubtitlesSVG     *ui.SVG
+const (
+	// The critically damped spring preserves momentum when cues switch mid-glide.
+	followScrollSpringPeriod    = 400 * time.Millisecond
+	followScrollSettlePosPx     = 0.5
+	followScrollSettleVelPxSec  = 6.0
+	followScrollMaxStepDtSec    = 0.05
+	transcriptListTopPadding    = 6
+	transcriptListBottomPadding = 20
 )
 
-// vidbeeNoSubtitlesIllustration returns a crisp vector illustration modeled after
-// VidBee's NoSubtitlesIllustration (isometric video frame + waveform + lifted subtitle pill).
-func vidbeeNoSubtitlesIllustration() *ui.SVG {
-	noSubtitlesSVGOnce.Do(func() {
-		const raw = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 132" fill="none">
-  <g transform="matrix(0.866 0.5 -0.866 0.5 100 81)">
-    <rect x="-39" y="-35" width="78" height="70" rx="11" fill="#23252A" fill-opacity="0.72" stroke="#363A42" stroke-width="1.25"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 100 76)">
-    <rect x="-39" y="-35" width="78" height="70" rx="11" fill="#18191D" stroke="#3A3F47" stroke-width="1.25"/>
-    <rect x="-27" y="-23" width="54" height="46" rx="5.5" fill="#0A0A0B" stroke="#32363E" stroke-width="1.15"/>
-    <polygon points="-18,-13 -18,-4 -10.5,-8.5" fill="none" stroke="#888E96" stroke-opacity="0.72" stroke-width="1.35" stroke-linejoin="round"/>
-    <line x1="-6" y1="-10" x2="-6" y2="-7" stroke="#888E96" stroke-opacity="0.62" stroke-width="1.65" stroke-linecap="round"/>
-    <line x1="-2.5" y1="-12" x2="-2.5" y2="-5" stroke="#888E96" stroke-opacity="0.62" stroke-width="1.65" stroke-linecap="round"/>
-    <line x1="1" y1="-10.7" x2="1" y2="-6.3" stroke="#888E96" stroke-opacity="0.62" stroke-width="1.65" stroke-linecap="round"/>
-    <line x1="4.5" y1="-14" x2="4.5" y2="-3" stroke="#888E96" stroke-opacity="0.62" stroke-width="1.65" stroke-linecap="round"/>
-    <line x1="8" y1="-12.3" x2="8" y2="-4.7" stroke="#888E96" stroke-opacity="0.62" stroke-width="1.65" stroke-linecap="round"/>
-    <line x1="11.5" y1="-14.7" x2="11.5" y2="-2.3" stroke="#888E96" stroke-opacity="0.62" stroke-width="1.65" stroke-linecap="round"/>
-    <line x1="15" y1="-12.9" x2="15" y2="-4.1" stroke="#888E96" stroke-opacity="0.62" stroke-width="1.65" stroke-linecap="round"/>
-    <line x1="18.5" y1="-10.9" x2="18.5" y2="-6.1" stroke="#888E96" stroke-opacity="0.62" stroke-width="1.65" stroke-linecap="round"/>
-    <line x1="22" y1="-11.9" x2="22" y2="-5.1" stroke="#888E96" stroke-opacity="0.62" stroke-width="1.65" stroke-linecap="round"/>
-    <rect x="-22" y="4" width="44" height="11" rx="5.5" fill="#5393FF" fill-opacity="0.16"/>
-  </g>
-  <line x1="71" y1="56" x2="71" y2="74" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <line x1="109.5" y1="74" x2="109.5" y2="92.5" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 100 58.5)">
-    <rect x="-22" y="4" width="44" height="11" rx="5.5" fill="#5393FF" fill-opacity="0.28" stroke="#5393FF" stroke-opacity="0.7" stroke-width="1.2"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 100 56)">
-    <rect x="-22" y="4" width="44" height="11" rx="5.5" fill="#0A0A0B" stroke="#5393FF" stroke-width="1.6"/>
-    <line x1="-14.5" y1="9.5" x2="14.5" y2="9.5" stroke="#5393FF" stroke-width="2.8" stroke-linecap="round"/>
-  </g>
-</svg>`
-		noSubtitlesSVG = ui.MustParseSVG([]byte(raw))
-	})
-	return noSubtitlesSVG
-}
+type cueBodyMode uint8
 
-func endsCaptionSentence(token string) bool {
-	trimmed := strings.TrimSpace(token)
-	if trimmed == "" {
-		return false
-	}
-	trimmed = strings.TrimRight(trimmed, `"'”’」』)）]】`)
-	if trimmed == "" {
-		return false
-	}
-	runes := []rune(trimmed)
-	last := runes[len(runes)-1]
-	switch last {
-	case '。', '！', '？', '!', '?', '…':
-		return true
-	default:
-		return false
-	}
-}
-
-var followSmoothScrollAnim = ui.Animation{
-	Duration: 220 * time.Millisecond,
-	Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
-}
+const (
+	cueBodyInactive cueBodyMode = iota
+	cueBodyActiveKaraoke
+	cueBodySearch
+)
 
 func trackIdentityKey(tr model.Track) string {
 	return fmt.Sprintf("%d:%t:%s:%s", tr.ID, tr.External, tr.ExternalFilename, tr.Codec)
@@ -307,9 +258,16 @@ type secondaryLoadResult struct {
 // renderTranscriptPane renders VidBee's Transcript ("文稿") sidebar pane inside BeePlayer's
 // right sidebar, keeping 1:1 visual and interaction parity with TranscriptCaptionsPane
 // without AI/ASR/cloud/share-card features.
-func (c *Controller) renderTranscriptPane() {
+func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 	tk := cinemaSidebarTokens
 	ctx := ui.Current()
+	isNarrow := ui.NewMemo(func() bool {
+		if panelWidth == nil {
+			return false
+		}
+		w := panelWidth.Get()
+		return w > 0 && w < 390
+	})
 
 	query := ui.NewSignal("")
 	activeMatch := ui.NewSignal(0)
@@ -360,26 +318,67 @@ func (c *Controller) renderTranscriptPane() {
 	primaryState := ui.NewSignalFunc(initPrimary, nil)
 	secondaryState := ui.NewSignalFunc(initSecondary, nil)
 
+	// Isolate subtitle track & media URL changes from 10Hz playback Position ticks so
+	// track resolution, bilingual preferences, and request keys never recompute during playback.
+	type transcriptTrackSnap struct {
+		currentURL string
+		sid        int
+		secondSID  int
+		subTracks  []model.Track
+	}
+	trackSnapMemo := ui.NewMemoFunc(func() transcriptTrackSnap {
+		sn := c.snap.Get()
+		return transcriptTrackSnap{
+			currentURL: sn.CurrentURL,
+			sid:        sn.SID,
+			secondSID:  sn.SecondSID,
+			subTracks:  sn.SubTracks,
+		}
+	}, func(a, b transcriptTrackSnap) bool {
+		return a.currentURL == b.currentURL &&
+			a.sid == b.sid &&
+			a.secondSID == b.secondSID &&
+			slices.Equal(a.subTracks, b.subTracks)
+	})
+
 	primaryReqKey := ui.NewMemo(func() string {
-		snap := c.snap.Get()
-		_ = retryRev.Get()
-		tr, ok := resolvePrimarySubtitleTrack(snap)
+		ts := trackSnapMemo.Get()
+		rev := retryRev.Get()
+		tr, ok := resolvePrimarySubtitleTrack(player.Snapshot{
+			CurrentURL: ts.currentURL,
+			SID:        ts.sid,
+			SecondSID:  ts.secondSID,
+			SubTracks:  ts.subTracks,
+		})
 		if !ok {
 			return ""
 		}
-		return fmt.Sprintf("%s|%s|%d", snap.CurrentURL, trackIdentityKey(tr), retryRev.Peek())
+		return fmt.Sprintf("%s|%s|%d", ts.currentURL, trackIdentityKey(tr), rev)
 	})
 
-	// Secondary track candidates derived from current snapshot.
+	// Secondary track candidates derived from current track snapshot.
 	secondaryTracksMemo := ui.NewMemoFunc(func() []model.Track {
-		snap := c.snap.Get()
+		ts := trackSnapMemo.Get()
+		snap := player.Snapshot{
+			CurrentURL: ts.currentURL,
+			SID:        ts.sid,
+			SecondSID:  ts.secondSID,
+			SubTracks:  ts.subTracks,
+		}
 		primary, hasPrimary := resolvePrimarySubtitleTrack(snap)
 		return secondarySubtitleTracks(snap, primary, hasPrimary)
-	}, nil)
+	}, func(a, b []model.Track) bool {
+		return slices.EqualFunc(a, b, func(x, y model.Track) bool {
+			return trackIdentityKey(x) == trackIdentityKey(y) &&
+				x.Title == y.Title &&
+				x.Lang == y.Lang &&
+				x.Selected == y.Selected
+		})
+	})
 
 	bilingualPrefMemo := ui.NewMemo(func() bilingualPreference {
 		_ = bilingualRev.Get()
-		return c.getBilingualPref(c.snap.Get().CurrentURL)
+		return c.getBilingualPref(trackSnapMemo.Get().currentURL)
 	})
 
 	type selectedTrack struct {
@@ -388,12 +387,25 @@ func (c *Controller) renderTranscriptPane() {
 	}
 
 	activeSecondaryTrack := ui.NewMemoFunc(func() selectedTrack {
-		snap := c.snap.Get()
+		ts := trackSnapMemo.Get()
 		candidates := secondaryTracksMemo.Get()
 		pref := bilingualPrefMemo.Get()
-		tr, ok := resolveSecondarySubtitleTrack(snap, candidates, pref.secondaryKey, i18n.Locale())
+		tr, ok := resolveSecondarySubtitleTrack(player.Snapshot{
+			CurrentURL: ts.currentURL,
+			SID:        ts.sid,
+			SecondSID:  ts.secondSID,
+			SubTracks:  ts.subTracks,
+		}, candidates, pref.secondaryKey, i18n.Locale())
 		return selectedTrack{track: tr, ok: ok}
-	}, nil)
+	}, func(a, b selectedTrack) bool {
+		if a.ok != b.ok {
+			return false
+		}
+		if !a.ok {
+			return true
+		}
+		return trackIdentityKey(a.track) == trackIdentityKey(b.track)
+	})
 
 	showBilingual := ui.NewMemo(func() bool {
 		pref := bilingualPrefMemo.Get()
@@ -404,16 +416,16 @@ func (c *Controller) renderTranscriptPane() {
 	})
 
 	secondaryReqKey := ui.NewMemo(func() string {
-		_ = secRetryRev.Get()
+		rev := secRetryRev.Get()
 		if !showBilingual.Get() {
 			return ""
 		}
-		snap := c.snap.Get()
+		ts := trackSnapMemo.Get()
 		sel := activeSecondaryTrack.Get()
 		if !sel.ok {
 			return ""
 		}
-		return fmt.Sprintf("%s|%s|%d", snap.CurrentURL, trackIdentityKey(sel.track), secRetryRev.Peek())
+		return fmt.Sprintf("%s|%s|%d", ts.currentURL, trackIdentityKey(sel.track), rev)
 	})
 
 	// Async primary transcript loading watcher with cancellation.
@@ -636,22 +648,159 @@ func (c *Controller) renderTranscriptPane() {
 		return vis[idx].ID
 	})
 
-	// List handle + scroll state for playback follow & search jump.
+	activeCueSel := ui.NewSelector(activeCueIDMemo)
+	activeMatchSel := ui.NewSelector(activeMatchIDMemo)
+	focusedCueSel := ui.NewSelector(focusedCueID)
+	selectedCueSetMemo := ui.NewMemoFunc(func() map[string]struct{} {
+		ids := selectedCueIDs.Get()
+		if len(ids) == 0 {
+			return nil
+		}
+		m := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			m[id] = struct{}{}
+		}
+		return m
+	}, nil)
+	reduceMotionMemo := ui.NewMemo(func() bool {
+		return c.disableAnimations.Get() || (ctx != nil && ctx.Preferences().ReduceMotion)
+	})
+
+	// List handle + closed-loop critically damped spring scroller for playback follow & search jump.
+	// Driving relative ScrollBy deltas from live LayoutBounds avoids virtual-list height-estimate
+	// drift (which causes backward jerks/final snaps on variable-height lists) and preserves scroll
+	// velocity across rapid consecutive cue switches.
 	var listPtr *ui.ListElement[subtitle.Cue, string]
-	scrollState := ui.NewScrollState()
+	mountedRows := make(map[string]ui.Element)
 	var lastFollowedIdx = -1
 	var lastPosMs int64 = -1
 	var wheelAccum float32
 
+	const followScrollOmega = 2 * math.Pi / (float64(followScrollSpringPeriod) / float64(time.Second))
+	type followScrollState struct {
+		targetCueID   string
+		velocity      float64
+		active        bool
+		lastErrorY    float64
+		hasLastErrorY bool
+		stalledFrames int
+		loop          *ui.FrameLoop
+	}
+	followScroll := &followScrollState{}
+	stopFollowScroll := func() {
+		followScroll.active = false
+		followScroll.targetCueID = ""
+		followScroll.velocity = 0
+		followScroll.hasLastErrorY = false
+		followScroll.stalledFrames = 0
+		if followScroll.loop != nil {
+			followScroll.loop.Stop()
+		}
+	}
+	followScroll.loop = ui.OnFrame(func(f ui.Frame) bool {
+		if !followScroll.active || listPtr == nil || !listPtr.Valid() || reduceMotionMemo.Peek() {
+			stopFollowScroll()
+			return false
+		}
+		rowEl, ok := mountedRows[followScroll.targetCueID]
+		if !ok || !rowEl.Valid() {
+			vis := visibleCuesMemo.Peek()
+			for i, cue := range vis {
+				if cue.ID == followScroll.targetCueID {
+					listPtr.ScrollTo(i, s.Center)
+					break
+				}
+			}
+			stopFollowScroll()
+			return false
+		}
+		listRect := listPtr.LayoutBounds()
+		rowRect := rowEl.LayoutBounds()
+		if listRect.H <= 0 || rowRect.H <= 0 {
+			return true
+		}
+		// Match the padded content area used by List.ScrollTo with center alignment.
+		viewportCenterY := listRect.Y + (listRect.H+transcriptListTopPadding-transcriptListBottomPadding)/2
+		errorY := float64(rowRect.Y + rowRect.H/2 - viewportCenterY)
+		if math.Abs(errorY) <= followScrollSettlePosPx && math.Abs(followScroll.velocity) <= followScrollSettleVelPxSec {
+			if math.Abs(errorY) > 0.05 {
+				listPtr.ScrollBy(float32(errorY))
+			}
+			stopFollowScroll()
+			return false
+		}
+		dt := f.Delta.Seconds()
+		if dt <= 0 {
+			return true
+		}
+		if dt > followScrollMaxStepDtSec {
+			dt = followScrollMaxStepDtSec
+		}
+		x := -errorY
+		b := followScroll.velocity + followScrollOmega*x
+		decay := math.Exp(-followScrollOmega * dt)
+		xNext := (x + b*dt) * decay
+		vNext := (followScroll.velocity - followScrollOmega*b*dt) * decay
+		step := xNext - x
+
+		if followScroll.hasLastErrorY && math.Abs(step) >= 0.25 && math.Abs(errorY-followScroll.lastErrorY) < 0.02 {
+			followScroll.stalledFrames++
+			if followScroll.stalledFrames >= 2 {
+				stopFollowScroll()
+				return false
+			}
+		} else {
+			followScroll.stalledFrames = 0
+		}
+		followScroll.lastErrorY = errorY
+		followScroll.hasLastErrorY = true
+		followScroll.velocity = vNext
+
+		if math.Abs(step) < 1e-4 {
+			return true
+		}
+		if !listPtr.ScrollBy(float32(step)) {
+			stopFollowScroll()
+			return false
+		}
+		return true
+	})
+	followScroll.loop.Stop()
+
+	animateFollowToCue := func(cueID string) {
+		followScroll.targetCueID = cueID
+		followScroll.active = true
+		followScroll.hasLastErrorY = false
+		followScroll.stalledFrames = 0
+		if followScroll.loop != nil {
+			followScroll.loop.Start()
+		}
+	}
+
 	scrollToRow := func(idx int, smooth bool) {
-		if listPtr == nil || idx < 0 {
+		if listPtr == nil || !listPtr.Valid() || idx < 0 {
 			return
 		}
-		if smooth && !c.disableAnimations.Peek() {
-			listPtr.ScrollTo(idx, s.Center, followSmoothScrollAnim)
-		} else {
+		if !smooth || reduceMotionMemo.Peek() {
+			stopFollowScroll()
 			listPtr.ScrollTo(idx, s.Center)
+			return
 		}
+		vis := visibleCuesMemo.Peek()
+		if idx >= len(vis) {
+			return
+		}
+		cueID := vis[idx].ID
+		if el, ok := mountedRows[cueID]; ok && el.Valid() {
+			listRect := listPtr.LayoutBounds()
+			rowRect := el.LayoutBounds()
+			if listRect.H > 0 && rowRect.H > 0 {
+				animateFollowToCue(cueID)
+				return
+			}
+		}
+		stopFollowScroll()
+		listPtr.ScrollTo(idx, s.Center)
 	}
 
 	syncResumeDirection := func(fallback string) {
@@ -680,7 +829,7 @@ func (c *Controller) renderTranscriptPane() {
 	}, func(nowMs, _ int64) {
 		prevMs := lastPosMs
 		lastPosMs = nowMs
-		if hasQueryMemo.Peek() {
+		if hasQueryMemo.Peek() || listPtr == nil || !listPtr.Valid() {
 			return
 		}
 		idx := activeCueIndexMemo.Peek()
@@ -815,9 +964,13 @@ func (c *Controller) renderTranscriptPane() {
 					Style(
 						s.Width(s.Fill),
 						s.NoShrink(true),
-						s.Padding(12, 16, 12, 16),
-						s.Gap(6),
 						s.Align(s.Center),
+						s.Dynamic(func() s.Attr {
+							if isNarrow.Get() {
+								return s.Of(s.Padding(10, 12, 10, 12), s.Gap(4))
+							}
+							return s.Of(s.Padding(12, 16, 12, 16), s.Gap(6))
+						}),
 					).
 					Children(func() {
 						// Search input (flex-1)
@@ -827,6 +980,7 @@ func (c *Controller) renderTranscriptPane() {
 								i18n.T("sidebar.transcript.searchPlaceholder"),
 								i18n.T("sidebar.transcript.searchLabel"),
 								func() {
+									stopFollowScroll()
 									activeMatch.Set(0)
 									focusedCueID.Set("")
 								},
@@ -974,14 +1128,25 @@ func (c *Controller) renderTranscriptPane() {
 
 								ui.PopoverBase(dropBtn, bilingualMenuOpen, func(panel ui.Element) {
 									panel.Style(
-										s.MinWidth(210),
-										s.MaxWidth(280),
 										s.Padding(6),
 										s.Radius(8),
 										s.Background(tk.popupBg),
 										s.BorderWidth(1),
 										s.BorderColor(tk.popupBorder),
 										s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.55)}),
+										s.Overflow(s.Clip),
+										s.Dynamic(func() s.Attr {
+											maxW := float32(280)
+											minW := float32(210)
+											if panelWidth != nil {
+												if pw := panelWidth.Get(); pw > 0 {
+													avail := max(float32(160), pw-16)
+													maxW = min(maxW, avail)
+													minW = min(minW, maxW)
+												}
+											}
+											return s.Of(s.MinWidth(minW), s.MaxWidth(maxW))
+										}),
 									)
 									panel.Children(func() {
 										ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
@@ -1076,7 +1241,7 @@ func (c *Controller) renderTranscriptPane() {
 											})
 										})
 									})
-								}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4, EdgeMargin: 8})
+								}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4, EdgeMargin: 8, SwallowOutside: true})
 							})
 
 						// AI Translate button (shown only when Agent is configured; lazily initializes Agent on click).
@@ -1084,12 +1249,14 @@ func (c *Controller) renderTranscriptPane() {
 							return c.agentShell != nil && c.agentShell.isConfiguredTracked()
 						}, func() {
 							translateLabel := agentT("sidebar.agent.translate", "Translate")
+							showText := func() bool {
+								return !isNarrow.Get() && !hasQueryMemo.Get()
+							}
 							ui.ButtonBase().
 								Label(translateLabel).
 								Tooltip(translateLabel).
 								Style(
 									s.Height(36),
-									s.Padding(0, 10),
 									s.Radius(6),
 									s.BorderWidth(1),
 									s.BorderColor(tk.inputBorder),
@@ -1103,13 +1270,21 @@ func (c *Controller) renderTranscriptPane() {
 									ui.Animate(controlPressTransition),
 									s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder), s.TextColor(tk.textPrimary)),
 									s.Pressed(s.Scale(0.96)),
+									s.Dynamic(func() s.Attr {
+										if showText() {
+											return s.Padding(0, 10)
+										}
+										return s.Width(36)
+									}),
 								).
 								OnClick(func() {
 									c.OpenAgentTranslate()
 								}).
 								Children(func() {
 									ui.Icon(sbIcon("sparkles")).Style(s.Width(14), s.Height(14), s.NoShrink(true))
-									ui.Text(translateLabel).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true))
+									ui.Show(showText, func() {
+										ui.Text(translateLabel).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true))
+									})
 								})
 						})
 
@@ -1298,9 +1473,20 @@ func (c *Controller) renderTranscriptPane() {
 						}
 
 						// Virtualized borderless cue list directly on the sidebar background.
+						stopFollowScroll()
+						clear(mountedRows)
+						lastFollowedIdx = -1
+
 						list := ui.List(visibleCuesMemo, func(cue subtitle.Cue) string {
 							return cue.ID
 						}, func(cue subtitle.Cue, row ui.ListRow) {
+							rowHost := row.Element()
+							mountedRows[cue.ID] = rowHost
+							ui.OnCleanup(func() {
+								if cur, ok := mountedRows[cue.ID]; ok && cur == rowHost {
+									delete(mountedRows, cue.ID)
+								}
+							})
 							c.renderTranscriptCueRow(
 								ctx,
 								cue,
@@ -1310,10 +1496,12 @@ func (c *Controller) renderTranscriptPane() {
 								showBilingual,
 								query,
 								hasQueryMemo,
-								activeCueIDMemo,
-								activeMatchIDMemo,
+								activeCueSel,
+								activeMatchSel,
+								focusedCueSel,
 								focusedCueID,
 								selectedCueIDs,
+								selectedCueSetMemo,
 								selectionAnchorID,
 								currentTimeMsMemo,
 								transcriptCueMuts,
@@ -1330,17 +1518,19 @@ func (c *Controller) renderTranscriptPane() {
 							}).
 							Label("Transcript Captions")
 
-						list.TrackScroll(scrollState)
 						list.Style(
 							s.Width(s.Fill),
 							s.Height(s.Fill),
-							s.Padding(6, 0, 20, 0),
+							s.Padding(transcriptListTopPadding, 0, transcriptListBottomPadding, 0),
 						)
 						list.OnScroll(func(ev ui.ScrollEvent) bool {
+							_, dy := ev.Distance()
+							if dy != 0 {
+								stopFollowScroll()
+							}
 							if hasQueryMemo.Peek() {
 								return false
 							}
-							_, dy := ev.Distance()
 							fallback := ""
 							if dy > 0 {
 								fallback = "up"
@@ -1360,6 +1550,19 @@ func (c *Controller) renderTranscriptPane() {
 							return false
 						})
 						listPtr = list
+						ui.OnCleanup(func() {
+							stopFollowScroll()
+							if listPtr == list {
+								listPtr = nil
+							}
+							clear(mountedRows)
+						})
+						if !hasQueryMemo.Peek() && !followPaused.Peek() {
+							if idx := activeCueIndexMemo.Peek(); idx >= 0 {
+								lastFollowedIdx = idx
+								list.ScrollTo(idx, s.Center)
+							}
+						}
 					})
 
 					// VidBee floating circular follow-resume button (right-3 bottom-6, h-10 w-10 rounded-full).
@@ -1411,95 +1614,31 @@ func (c *Controller) renderTranscriptPane() {
 }
 
 func (c *Controller) renderTranscriptEmptyState(iconName, title, desc string, showLoadButton bool) {
-	tk := cinemaSidebarTokens
-	ui.Column().
-		Label("Transcript Empty State").
-		Style(
-			s.Width(s.Fill),
-			s.Height(s.Fill),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Padding(32, 24),
-			s.Gap(0),
-		).
-		Children(func() {
-			if iconName == "transcript" {
-				// VidBee NoSubtitlesEmptyState isometric video card + waveform + lifted subtitle pill.
-				ui.Box().
-					Style(
-						s.Width(192),
-						s.Height(128),
-						s.Margin(0, 0, 16, 0),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-					).
-					Draw(func(p *ui.Painter, r ui.Rect) {
-						p.Image(vidbeeNoSubtitlesIllustration(), r, ui.Contain)
-					})
-			} else {
-				ui.Box().
-					Style(
-						s.Width(56),
-						s.Height(56),
-						s.Radius(28),
-						s.Background(tk.hoverBg),
-						s.BorderWidth(1),
-						s.BorderColor(tk.hairline),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Margin(0, 0, 16, 0),
-					).
-					Children(func() {
-						ui.Icon(sbIcon(iconName)).Style(s.Width(24), s.Height(24), s.TextColor(tk.textSecondary))
-					})
-			}
+	illus := vidbeeNoSubtitlesIllustration()
+	if iconName == "captions-off" {
+		illus = emptyIllusBitmapSubtitles()
+	}
 
-			ui.Text(title).Style(
-				s.FontSize(16),
-				s.FontWeight(s.Semibold),
-				s.TextColor(tk.textPrimary),
-				s.TextAlign(s.Center),
-			)
-			ui.Text(desc).Style(
-				s.Margin(8, 0, 0, 0),
-				s.FontSize(14),
-				s.LineHeight(1.625),
-				s.TextColor(tk.textSecondary),
-				s.TextAlign(s.Center),
-				s.MaxWidth(300),
-			)
-
-			if showLoadButton && c.actions.LoadExternalSubDialog != nil {
-				ui.Box().Style(s.Margin(24, 0, 0, 0)).Children(func() {
-					ui.ButtonBase().
-						Label(i18n.T("sidebar.transcript.loadExternalSubtitle")).
-						Style(
-							s.Height(40),
-							s.MinWidth(160),
-							s.Padding(0, 20),
-							s.Radius(12),
-							s.Background(tk.accent),
-							s.TextColor(tk.accentText),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Cursor(s.CursorPointer),
-							ui.Animate(controlPressTransition),
-							s.Hover(s.Background(tk.accent.Alpha(0.90))),
-							s.Pressed(s.Scale(0.97)),
-						).
-						OnClick(func() {
-							c.actions.LoadExternalSubDialog(c.core)
-						}).
-						Children(func() {
-							ui.Text(i18n.T("sidebar.transcript.loadExternalSubtitle")).Style(
-								s.FontSize(14),
-								s.FontWeight(s.Medium),
-								s.SingleLine(true),
-							)
-						})
-				})
-			}
+	var actions []sidebarEmptyAction
+	if showLoadButton && c.actions.LoadExternalSubDialog != nil {
+		label := i18n.T("sidebar.transcript.loadExternalSubtitle")
+		actions = append(actions, sidebarEmptyAction{
+			Label:   label,
+			Primary: true,
+			OnClick: func() {
+				c.actions.LoadExternalSubDialog(c.core)
+			},
 		})
+	}
+
+	renderSidebarEmptyState(sidebarEmptyStateConfig{
+		Label:        "Transcript Empty State",
+		Illustration: illus,
+		Title:        title,
+		Description:  desc,
+		Actions:      actions,
+		FillHeight:   true,
+	})
 }
 
 func (c *Controller) renderTranscriptCueRow(
@@ -1511,10 +1650,12 @@ func (c *Controller) renderTranscriptCueRow(
 	showBilingual ui.Reader[bool],
 	query *ui.Signal[string],
 	hasQuery ui.Reader[bool],
-	activeCueID ui.Reader[string],
-	activeMatchID ui.Reader[string],
+	activeCueSel *ui.Selector[string],
+	activeMatchSel *ui.Selector[string],
+	focusedCueSel *ui.Selector[string],
 	focusedCueID *ui.Signal[string],
 	selectedCueIDs *ui.Signal[[]string],
+	selectedCueSet ui.Reader[map[string]struct{}],
 	selectionAnchorID *ui.Signal[string],
 	currentTimeMs ui.Reader[int64],
 	cueMuts ui.Reader[[]pluginui.SlotMutation],
@@ -1523,16 +1664,16 @@ func (c *Controller) renderTranscriptCueRow(
 	tk := cinemaSidebarTokens
 	clockStr := subtitle.FormatTranscriptClock(cue.StartMs)
 	hasSpeaker := cue.Speaker != ""
-	words := subtitle.WordsForCue(cue)
 
 	isActive := func() bool {
-		return activeCueID.Get() == cue.ID
+		return activeCueSel.Is(cue.ID)
 	}
 	isSelected := func() bool {
-		if selectedCueIDs == nil || !c.hasTranscriptSubclipCallbackTracked() {
+		if selectedCueSet == nil || !c.hasTranscriptSubclipCallbackTracked() {
 			return false
 		}
-		return slices.Contains(selectedCueIDs.Get(), cue.ID)
+		_, ok := selectedCueSet.Get()[cue.ID]
+		return ok
 	}
 	toggleSelectCue := func(rangeSelect bool) {
 		if selectedCueIDs == nil {
@@ -1551,7 +1692,7 @@ func (c *Controller) renderTranscriptCueRow(
 	renderSubclipSelectControl := func() {
 		ui.Show(c.hasTranscriptSubclipCallbackTracked, func() {
 			ui.Box().
-				Label("Select cue " + cue.ID).
+				Label("Select cue "+cue.ID).
 				Tooltip(transcriptCreateSubclipLabel()).
 				Style(
 					s.Width(18),
@@ -1593,9 +1734,9 @@ func (c *Controller) renderTranscriptCueRow(
 	}
 	isHit := func() bool {
 		if hasQuery.Get() {
-			return activeMatchID.Get() == cue.ID
+			return activeMatchSel.Is(cue.ID)
 		}
-		return focusedCueID.Get() == cue.ID
+		return focusedCueSel.Is(cue.ID)
 	}
 	openCaption := func() {
 		if hasQuery.Peek() {
@@ -1729,11 +1870,12 @@ func (c *Controller) renderTranscriptCueRow(
 									s.Justify(s.Center),
 									s.Background(spCol.avatarBg),
 									s.Cursor(s.CursorPointer),
+									ui.Animate(tabLabelTransition),
 									s.Dynamic(func() s.Attr {
 										if isActive() {
 											return s.Of(s.BorderWidth(2), s.BorderColor(spCol.ring))
 										}
-										return s.BorderWidth(0)
+										return s.Of(s.BorderWidth(0), s.BorderColor(s.Transparent))
 									}),
 								).
 								OnClick(openCaption).
@@ -1795,7 +1937,7 @@ func (c *Controller) renderTranscriptCueRow(
 
 						// Caption text indented under speaker name (20px avatar + 8px gap = 28px).
 						ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 0, 28), s.Gap(4)).Children(func() {
-							c.renderCueTextBody(cue, words, query, hasQuery, isActive, currentTimeMs, openCaption)
+							c.renderCueTextBody(cue, query, hasQuery, isActive, currentTimeMs, openCaption)
 							c.renderCueSecondaryText(cue, alignedSecondary, showBilingual, query, openCaption)
 						})
 					} else {
@@ -1823,6 +1965,7 @@ func (c *Controller) renderTranscriptCueRow(
 										s.FontSize(12),
 										s.FontFeatures("tnum"),
 										s.NoWrap(true),
+										ui.Animate(tabLabelTransition),
 										s.Dynamic(func() s.Attr {
 											if isActive() {
 												return s.Of(s.FontWeight(s.Medium), s.TextColor(tk.accent))
@@ -1838,7 +1981,7 @@ func (c *Controller) renderTranscriptCueRow(
 						})
 
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-							c.renderCueTextBody(cue, words, query, hasQuery, isActive, currentTimeMs, openCaption)
+							c.renderCueTextBody(cue, query, hasQuery, isActive, currentTimeMs, openCaption)
 							c.renderCueSecondaryText(cue, alignedSecondary, showBilingual, query, openCaption)
 						})
 					}
@@ -1887,7 +2030,6 @@ func (c *Controller) renderTranscriptCueRow(
 
 func (c *Controller) renderCueTextBody(
 	cue subtitle.Cue,
-	words []subtitle.TimedWord,
 	query *ui.Signal[string],
 	hasQuery ui.Reader[bool],
 	isActive func() bool,
@@ -1895,8 +2037,40 @@ func (c *Controller) renderCueTextBody(
 	openCaption func(),
 ) {
 	tk := cinemaSidebarTokens
-	ui.Dynamic(func() {
+	hasWords := strings.TrimSpace(cue.Text) != ""
+	renderPlain := func() {
+		ui.ButtonBase().
+			Label(cue.Text).
+			Style(
+				s.Width(s.Fill),
+				s.Background(s.Transparent),
+				s.Align(s.Start),
+				s.Justify(s.Start),
+				s.Cursor(s.CursorPointer),
+			).
+			OnClick(openCaption).
+			Children(func() {
+				ui.Text(cue.Text).Style(
+					s.Width(s.Fill),
+					s.FontSize(14),
+					s.FontWeight(s.Regular),
+					s.LineHeight(1.625),
+					s.TextColor(tk.textPrimary.Alpha(0.90)),
+				)
+			})
+	}
+
+	ui.DynamicOn(func() cueBodyMode {
 		if hasQuery.Get() {
+			return cueBodySearch
+		}
+		if hasWords && isActive() {
+			return cueBodyActiveKaraoke
+		}
+		return cueBodyInactive
+	}, func(mode cueBodyMode) {
+		switch mode {
+		case cueBodySearch:
 			ui.ButtonBase().
 				Label(cue.Text).
 				Tooltip(i18n.T("sidebar.transcript.searchJumpTo")).
@@ -1919,43 +2093,41 @@ func (c *Controller) renderCueTextBody(
 						s.TextColor(tk.textPrimary.Alpha(0.90)),
 					)
 				})
-			return
-		}
-
-		// Active playing row: word-level karaoke highlighting + word click-to-seek (VidBee FollowText).
-		if isActive() && len(words) > 0 {
+		case cueBodyActiveKaraoke:
+			// Active playing row: word-level karaoke highlighting + word click-to-seek
+			// with identical line wrapping and zero horizontal padding shift so activating
+			// or advancing words never mutates row height during follow scrolling.
+			words := subtitle.WordsForCue(cue)
+			if len(words) == 0 {
+				renderPlain()
+				return
+			}
+			activeWordMemo := ui.NewMemo(func() int {
+				return subtitle.ActiveWordIndex(words, currentTimeMs.Get())
+			})
+			activeWordSel := ui.NewSelector(activeWordMemo)
 			ui.RichText(func() {
 				for idx, word := range words {
-					w := word
-					wordIdx := idx
-					if w.Text == "\n" {
-						ui.Text("\n")
+					tokenLabel := strings.TrimLeftFunc(word.Text, unicode.IsSpace)
+					if tokenLabel == "" {
+						ui.Text(word.Text)
 						continue
 					}
-					leadSpace := ""
-					tokenLabel := w.Text
-					if strings.HasPrefix(tokenLabel, " ") {
-						leadSpace = " "
-						tokenLabel = strings.TrimPrefix(tokenLabel, " ")
-					}
-					prevEnded := idx > 0 && endsCaptionSentence(words[idx-1].Text)
-					if leadSpace != "" && !prevEnded {
-						ui.Text(leadSpace)
+					if gap := len(word.Text) - len(tokenLabel); gap > 0 {
+						ui.Text(word.Text[:gap])
 					}
 					ui.Text(tokenLabel).
 						Tooltip(i18n.Tf("sidebar.transcript.seekAt", map[string]any{
-							"time": subtitle.FormatTranscriptClock(w.StartMs),
+							"time": subtitle.FormatTranscriptClock(word.StartMs),
 						})).
 						Style(
 							s.Cursor(s.CursorPointer),
 							s.Dynamic(func() s.Attr {
-								curIdx := subtitle.ActiveWordIndex(words, currentTimeMs.Get())
-								if curIdx == wordIdx {
+								if activeWordSel.Is(idx) {
 									return s.Of(
 										s.Background(tk.accent),
 										s.TextColor(tk.accentText),
 										s.Radius(4),
-										s.Padding(0, 2),
 									)
 								}
 								return s.Of(
@@ -1965,11 +2137,8 @@ func (c *Controller) renderCueTextBody(
 							}),
 						).
 						OnClick(func() {
-							c.seekTranscriptSeconds(subtitle.SeekSecondsForWord(w))
+							c.seekTranscriptSeconds(subtitle.SeekSecondsForWord(word))
 						})
-					if idx < len(words)-1 && words[idx+1].Text != "\n" && endsCaptionSentence(tokenLabel) {
-						ui.Text("\n")
-					}
 				}
 			}).Style(
 				s.Width(s.Fill),
@@ -1978,29 +2147,9 @@ func (c *Controller) renderCueTextBody(
 				s.LineHeight(1.625),
 				s.TextColor(tk.textPrimary.Alpha(0.90)),
 			)
-			return
+		default:
+			renderPlain()
 		}
-
-		// Inactive cue row: fast single text element, clickable to seek.
-		ui.ButtonBase().
-			Label(cue.Text).
-			Style(
-				s.Width(s.Fill),
-				s.Background(s.Transparent),
-				s.Align(s.Start),
-				s.Justify(s.Start),
-				s.Cursor(s.CursorPointer),
-			).
-			OnClick(openCaption).
-			Children(func() {
-				ui.Text(cue.Text).Style(
-					s.Width(s.Fill),
-					s.FontSize(14),
-					s.FontWeight(s.Regular),
-					s.LineHeight(1.625),
-					s.TextColor(tk.textPrimary.Alpha(0.90)),
-				)
-			})
 	})
 }
 

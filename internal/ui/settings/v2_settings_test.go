@@ -70,14 +70,14 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 		config.KeySkipIntroMode:                 PagePlayback,
 		config.KeySkipOutroMode:                 PagePlayback,
 		config.KeyMediaServerMaxBitrateMbps:     PagePlayback,
-		config.KeyDownloadDir:                   PageDownloads,
-		config.KeyDownloadConcurrency:           PageDownloads,
-		config.KeyDownloadSpeedLimitKB:          PageDownloads,
-		config.KeyDownloadPauseDuringPlayback:   PageDownloads,
-		config.KeyDownloadDeleteOnWatched:       PageDownloads,
-		config.KeyCloudSyncEnabled:              PageSync,
-		config.KeyCloudSyncSourceID:             PageSync,
-		config.KeyCloudSyncPath:                 PageSync,
+		config.KeyDownloadDir:                   PageLibrary,
+		config.KeyDownloadConcurrency:           PageLibrary,
+		config.KeyDownloadSpeedLimitKB:          PageLibrary,
+		config.KeyDownloadPauseDuringPlayback:   PageLibrary,
+		config.KeyDownloadDeleteOnWatched:       PageLibrary,
+		config.KeyCloudSyncEnabled:              PageLibrary,
+		config.KeyCloudSyncSourceID:             PageLibrary,
+		config.KeyCloudSyncPath:                 PageLibrary,
 		config.KeyRenderMode:                    PageVideo,
 		config.KeyShowHdrBadge:                  PageVideo,
 		config.KeyHdrScopesEnabled:              PageVideo,
@@ -653,20 +653,22 @@ func TestV2DownloadsPageSettingsAndStorageCleanliness(t *testing.T) {
 		t.Fatal("Storage page should not contain Offline Downloads or Artwork Cache")
 	}
 
-	// Dedicated Downloads page hosts all 5 Offline Download settings cleanly.
+	// Unified Media & Sync page hosts all 5 Offline Download settings cleanly (and PageDownloads redirects to it).
 	w.SelectPage(PageDownloads)
 	tt.Frame()
+	if got := w.selectedPage.Peek(); got != PageLibrary {
+		t.Fatalf("SelectPage(PageDownloads) selectedPage = %q, want %q", got, PageLibrary)
+	}
 	for _, title := range []string{
-		"Location & Queue",
+		"Offline Downloads",
 		"Download directory",
 		"Concurrent downloads",
 		"Download speed limit",
-		"Playback Integration",
 		"Pause downloads during playback",
 		"Delete offline copy when watched",
 	} {
-		if _, ok := scrollUntilVisible(tt, title, 16); !ok {
-			t.Fatalf("Downloads page missing %q", title)
+		if _, ok := scrollUntilVisible(tt, title, 36); !ok {
+			t.Fatalf("Media & Sync page missing %q", title)
 		}
 	}
 
@@ -728,17 +730,40 @@ func TestV2CloudSyncPageAndNetworkCleanliness(t *testing.T) {
 		t.Fatal("Network page should not contain TMDB or Cloud Sync settings")
 	}
 
-	// Dedicated Cloud Sync page: empty writable sources shows hint + Manage Sources button.
+	// Unified Media & Sync page hosts Cloud Sync (and PageSync redirects to it).
 	w.SelectPage(PageSync)
 	tt.Frame()
+	if got := w.selectedPage.Peek(); got != PageLibrary {
+		t.Fatalf("SelectPage(PageSync) selectedPage = %q, want %q", got, PageLibrary)
+	}
+	if _, ok := scrollUntilVisible(tt, "Cloud Sync", 48); !ok {
+		t.Fatal("Cloud Sync section not found on Media & Sync page")
+	}
+	if _, ok := scrollUntilVisible(tt, "What gets synced", 16); !ok {
+		t.Fatal("Cloud Sync scope row not found on Media & Sync page")
+	}
 	if !tt.HasText("What gets synced") || !tt.HasText("Keychain Local") {
-		t.Fatal("Cloud Sync page missing sync scope privacy row")
+		t.Fatal("Cloud Sync section missing sync scope privacy row")
 	}
 	if _, ok := tt.Find("Cloud Sync Empty Sources Hint"); !ok {
 		t.Fatal("expected Cloud Sync Empty Sources Hint when no writable source exists")
 	}
-	if err := tt.Click("Manage Sources…"); err != nil {
-		t.Fatalf("click Manage Sources… on Cloud Sync page: %v", err)
+	// Scroll back slightly so the Cloud Sync source hint Manage Sources button is visible in viewport.
+	if _, ok := scrollUntilVisible(tt, "Cloud Sync Empty Sources Hint", 16); !ok {
+		t.Fatal("Cloud Sync Empty Sources Hint not visible")
+	}
+	hintRect, _ := tt.Find("Cloud Sync Empty Sources Hint")
+	// Click the Manage Sources… button inside the Cloud Sync Empty Sources Hint row.
+	var clickedHintManage bool
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == "Manage Sources…" && info.UnclippedBounds.Y >= hintRect.Y-2 && info.UnclippedBounds.Y <= hintRect.Y+hintRect.H+2 {
+			tt.ClickAt(ui.Point{X: info.UnclippedBounds.X + info.UnclippedBounds.W/2, Y: info.UnclippedBounds.Y + info.UnclippedBounds.H/2})
+			clickedHintManage = true
+			break
+		}
+	}
+	if !clickedHintManage {
+		t.Fatal("Manage Sources… button inside Cloud Sync Empty Sources Hint not found")
 	}
 	if openedSources.Load() != 1 {
 		t.Fatalf("OnOpenWelcomeSources calls = %d, want 1", openedSources.Load())
@@ -751,6 +776,9 @@ func TestV2CloudSyncPageAndNetworkCleanliness(t *testing.T) {
 	if err := db.PutSource(t.Context(), library.Source{ID: "nas-local", Name: "Home NAS", Kind: "local", Endpoint: syncRoot, ScanEnabled: true}); err != nil {
 		t.Fatal(err)
 	}
+	if _, ok := scrollUntilVisible(tt, "Refresh Sync Sources", 12); !ok {
+		t.Fatal("Refresh Sync Sources button not visible")
+	}
 	if err := tt.Click("Refresh Sync Sources"); err != nil {
 		t.Fatalf("click Refresh Sync Sources: %v", err)
 	}
@@ -759,6 +787,9 @@ func TestV2CloudSyncPageAndNetworkCleanliness(t *testing.T) {
 		t.Fatal("expected Cloud Sync Empty Sources Hint to disappear once writable source exists")
 	}
 
+	if _, ok := scrollUntilVisible(tt, "Enable cloud sync", 12); !ok {
+		t.Fatal("Enable cloud sync not visible")
+	}
 	if err := tt.Click("Enable cloud sync"); err != nil {
 		t.Fatalf("click Enable cloud sync: %v", err)
 	}
@@ -772,8 +803,8 @@ func TestV2CloudSyncPageAndNetworkCleanliness(t *testing.T) {
 		t.Fatalf("KeyCloudSyncSourceID = %q, want nas-local", got)
 	}
 
-	if _, ok := scrollUntilVisible(tt, "Sync Now", 10); !ok {
-		t.Fatal("Sync Now button not found on Cloud Sync page")
+	if _, ok := scrollUntilVisible(tt, "Sync Now", 16); !ok {
+		t.Fatal("Sync Now button not found on Media & Sync page")
 	}
 	if err := tt.Click("Sync Now"); err != nil {
 		t.Fatalf("click Sync Now: %v", err)
@@ -861,16 +892,12 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Both managed extensions, offline .zip import button, and Browser Extensions must render cleanly.
+	// Both managed extensions and the offline import button render.
 	for _, want := range []string{
 		"Managed Extensions",
 		"Install from .zip…",
 		"yt-dlp Resolver",
 		"HDR Analysis Scopes",
-		"Browser Extensions",
-		"Safari Extension",
-		"Chrome Web Store",
-		"Firefox Add-ons",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("Plugins page missing managed extension UI text %q", want)
@@ -1176,6 +1203,127 @@ func TestMergedControlsAndShortcutsTabsAndSearch(t *testing.T) {
 	tt.Frame()
 	if w.selectedPage.Peek() != PageControl {
 		t.Fatalf("media keys search hit landed on page=%q, want control", w.selectedPage.Peek())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestMergedMediaAndSyncPageRedirectsAndSearch(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(SettingsDeps{Config: cfg})
+	tt := ui.NewTester(w.View(), 960, 760)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// 1. Sidebar has ONE combined "Media & Sync" entry and NO orphan "Media & Sync" group header or separate Library/Downloads/Cloud Sync items.
+	if _, ok := tt.Find("Sidebar Group Label Media & Sync"); ok {
+		t.Fatal("orphan Media & Sync sidebar group header should not exist")
+	}
+	var foundMerged, foundSeparate bool
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleButton && info.UnclippedBounds.X < 224 {
+			switch info.Name {
+			case "Media & Sync":
+				foundMerged = true
+			case "Library", "Downloads", "Cloud Sync":
+				foundSeparate = true
+			}
+		}
+	}
+	if !foundMerged {
+		t.Fatal("expected merged Media & Sync button in sidebar")
+	}
+	if foundSeparate {
+		t.Fatal("did not expect separate Library, Downloads, or Cloud Sync buttons in sidebar")
+	}
+
+	// 2. Navigate to Media & Sync -> renders Library, Offline Downloads, and Cloud Sync together on one scroll page.
+	w.SelectPage(PageLibrary)
+	tt.Frame()
+	for _, want := range []string{
+		"Scanning & Sources",
+		"Metadata Scraping",
+		"Artwork & Poster Cache",
+		"Offline Downloads",
+		"Cloud Sync",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("unified Media & Sync page missing section %q", want)
+		}
+	}
+
+	// Verify hidden status banners do NOT create phantom double gaps between adjacent sections.
+	artCard, okArt := tt.Find("Settings Card " + sectionID(PageLibrary, "Artwork & Poster Cache") + " 0")
+	dlCard, okDL := tt.Find("Settings Card " + sectionID(PageLibrary, "Offline Downloads") + " 0")
+	dlCard2, okDL2 := tt.Find("Settings Card " + sectionID(PageLibrary, "Offline Downloads") + " 1")
+	syncCard, okSync := tt.Find("Settings Card " + sectionID(PageLibrary, "Cloud Sync") + " 0")
+	if !okArt || !okDL || !okDL2 || !okSync {
+		t.Fatalf("missing expected cards on Media & Sync page (art=%v dl0=%v dl1=%v sync=%v)", okArt, okDL, okDL2, okSync)
+	}
+	// Normal section gap is 20 DIP + ~14-18 DIP section title + 10 DIP title-to-card gap (~46 DIP total).
+	// A phantom empty Frameless section would inflate this by an extra +20 DIP (~66+ DIP).
+	artToDL := dlCard.Y - (artCard.Y + artCard.H)
+	dlToSync := syncCard.Y - (dlCard2.Y + dlCard2.H)
+	if artToDL > 56 {
+		t.Errorf("gap from Artwork card to Offline Downloads card = %.1f DIP, want <= 56 DIP (no phantom banner gap)", artToDL)
+	}
+	if dlToSync > 56 {
+		t.Errorf("gap from Offline Downloads card to Cloud Sync card = %.1f DIP, want <= 56 DIP (no phantom banner gap)", dlToSync)
+	}
+
+	// 3. Backwards-compatible SelectPage redirects target the matching section on PageLibrary.
+	w.SelectPage(PageGeneral)
+	w.SelectPage(PageDownloads)
+	tt.Frame()
+	if got := w.selectedPage.Peek(); got != PageLibrary {
+		t.Fatalf("SelectPage(PageDownloads) selectedPage = %q, want %q", got, PageLibrary)
+	}
+	if got := w.selectedSec.Peek(); got != sectionID(PageLibrary, "Offline Downloads") {
+		t.Fatalf("SelectPage(PageDownloads) selectedSec = %q, want %q", got, sectionID(PageLibrary, "Offline Downloads"))
+	}
+
+	w.SelectPage(PageGeneral)
+	w.SelectPage(PageSync)
+	tt.Frame()
+	if got := w.selectedPage.Peek(); got != PageLibrary {
+		t.Fatalf("SelectPage(PageSync) selectedPage = %q, want %q", got, PageLibrary)
+	}
+	if got := w.selectedSec.Peek(); got != sectionID(PageLibrary, "Cloud Sync") {
+		t.Fatalf("SelectPage(PageSync) selectedSec = %q, want %q", got, sectionID(PageLibrary, "Cloud Sync"))
+	}
+
+	w.SelectPage(PageGeneral)
+	w.SelectPage("cloud-sync")
+	tt.Frame()
+	if got := w.selectedPage.Peek(); got != PageLibrary {
+		t.Fatalf("SelectPage(\"cloud-sync\") selectedPage = %q, want %q", got, PageLibrary)
+	}
+	if got := w.selectedSec.Peek(); got != sectionID(PageLibrary, "Cloud Sync") {
+		t.Fatalf("SelectPage(\"cloud-sync\") selectedSec = %q, want %q", got, sectionID(PageLibrary, "Cloud Sync"))
+	}
+
+	// 4. Global search routes library, download, and cloud sync hits cleanly to PageLibrary ("Media & Sync").
+	for _, tc := range []struct {
+		query string
+		label string
+	}{
+		{"download directory", "Download directory — Media & Sync"},
+		{"enable cloud sync", "Enable cloud sync — Media & Sync"},
+		{"auto-scan media library", "Auto-scan media library sources — Media & Sync"},
+	} {
+		w.SelectPage(PageGeneral)
+		w.searchQuery.Set(tc.query)
+		tt.Frame()
+		if err := tt.Click(tc.label); err != nil {
+			t.Fatalf("click search result %q: %v", tc.label, err)
+		}
+		tt.Frame()
+		if got := w.selectedPage.Peek(); got != PageLibrary {
+			t.Fatalf("search %q landed on page=%q, want %q", tc.query, got, PageLibrary)
+		}
 	}
 
 	assertReactiveClean(t, tt)

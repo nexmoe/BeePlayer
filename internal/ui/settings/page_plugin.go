@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
@@ -290,8 +291,21 @@ func (ps *PluginPageState) refreshStoreAsync(forceStars bool) {
 	}()
 }
 
-// InstallLocal installs a local .iinaplgz archive into PluginsDir.
+// InstallLocal installs a local .beeplugin or .iinaplgz archive into PluginsDir,
+// registers it in the running plugin.Manager, and enables it immediately.
 func (ps *PluginPageState) InstallLocal(archivePath string) error {
+	if manager := ps.w.deps.Plugins; manager != nil {
+		installed, err := manager.InstallPackage(archivePath)
+		if err != nil {
+			return err
+		}
+		if err := manager.Enable(installed.Manifest.Identifier); err != nil {
+			ps.pluginInstalled(installed.Root)
+			return err
+		}
+		ps.pluginInstalled(installed.Root)
+		return nil
+	}
 	if ps.w.deps.PluginsDir == "" {
 		return errors.New("plugins directory is not configured")
 	}
@@ -313,6 +327,14 @@ func (ps *PluginPageState) InstallFromURL(ctx context.Context, rawURL string) er
 	var err error
 	if manager := ps.w.deps.Plugins; manager != nil {
 		dest, err = store.InstallManaged(ctx, rawURL, manager)
+		if err == nil {
+			for _, p := range manager.Plugins() {
+				if p.Root == dest && !p.Enabled {
+					_ = manager.Enable(p.Manifest.Identifier)
+					break
+				}
+			}
+		}
 	} else {
 		dest, err = store.Install(ctx, rawURL, ps.w.deps.PluginsDir)
 	}
@@ -390,6 +412,10 @@ func (ps *PluginPageState) uninstall(p *plugin.ManagedPlugin) error {
 	if p == nil {
 		return errors.New("plugin is nil")
 	}
+	if p.Development {
+		_, err := ps.w.deps.Plugins.UnloadDevelopment(p.Manifest.Identifier)
+		return err
+	}
 	if ps.w.deps.Plugins != nil && p.Enabled {
 		if err := ps.w.deps.Plugins.Disable(p.Manifest.Identifier); err != nil {
 			return err
@@ -423,6 +449,7 @@ func (w *SettingsWindow) buildPagePlugin() *Page {
 						},
 						Render: func(rc *renderCtx) { w.renderInstalledPluginsSection(rc) },
 					},
+					SwitchRow(w.deps.Config, config.KeyPluginDeveloperMode, i18n.T("settings.plugin.developerMode"), i18n.T("settings.plugin.developerModeDesc"), "MCP", "Agent", "IPC", "dev"),
 				},
 			},
 			{
@@ -435,30 +462,6 @@ func (w *SettingsWindow) buildPagePlugin() *Page {
 				},
 			},
 			w.buildExtensionsSection(),
-			{
-				ID:    sectionID(PagePlugin, "Browser Extensions"),
-				Title: i18n.T("settings.utilities.sec.browserExt"),
-				Items: []*Item{
-					CustomRow(i18n.T("settings.utilities.browserTitle"),
-						i18n.T("settings.utilities.browserDesc"),
-						func(rc *renderCtx) {
-							btnStyle := s.Of(kubaiSecondaryBtnStyle(rc.sc), s.Height(28), s.MinHeight(28), s.Padding(0, 11), s.FontSize(12))
-							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
-								ui.Button(i18n.T("settings.utilities.safariExt")).Style(btnStyle).OnClick(func() {
-									go func() { _ = mygo.Shell.OpenExternal("https://beeplayer.org") }()
-								})
-								ui.Button(i18n.T("settings.utilities.chromeStore")).Style(btnStyle).OnClick(func() {
-									go func() { _ = mygo.Shell.OpenExternal("https://chrome.google.com/webstore") }()
-								})
-								ui.Button(i18n.T("settings.utilities.firefoxAddons")).Style(btnStyle).OnClick(func() {
-									go func() { _ = mygo.Shell.OpenExternal("https://addons.mozilla.org") }()
-								})
-							})
-						},
-						"browser", "extension", "safari", "chrome", "firefox",
-					).WithIcon("external-link"),
-				},
-			},
 		},
 	}
 }
@@ -565,6 +568,34 @@ func (w *SettingsWindow) renderInstalledPluginsSection(rc *renderCtx) {
 			})
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+				ui.Button(i18n.T("settings.plugin.loadDev")).
+					Tooltip(i18n.T("settings.plugin.loadDevHint")).
+					Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
+					Disabled(func() bool { return w.deps.Plugins == nil || w.deps.Plugins.SafeMode }).
+					OnClick(func() {
+						go func() {
+							paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w.Window(), Title: i18n.T("settings.plugin.loadDevTitle"), Directory: true})
+							if err == nil && len(paths) == 0 {
+								return
+							}
+							var loaded *plugin.ManagedPlugin
+							if err == nil {
+								loaded, err = w.deps.Plugins.LoadDevelopment(paths[0])
+							}
+							post(func() {
+								if err != nil {
+									ps.errorMsg.Set(err.Error())
+									return
+								}
+								ps.errorMsg.Set("")
+								ps.statusMsg.Set(i18n.Tf("settings.plugin.loadedDev", map[string]any{"name": loaded.Manifest.Name}))
+								ps.RefreshInstalled()
+								if w.deps.OnPluginsChanged != nil {
+									w.deps.OnPluginsChanged()
+								}
+							})
+						}()
+					})
 				ui.Button(i18n.T("settings.plugin.installLocal")).
 					Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
 					OnClick(func() {
@@ -572,7 +603,7 @@ func (w *SettingsWindow) renderInstalledPluginsSection(rc *renderCtx) {
 							paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 								Parent:  w.Window(),
 								Title:   i18n.T("settings.plugin.installLocalTitle"),
-								Filters: []mygo.FileFilter{{Name: i18n.T("settings.plugin.installLocalTitle"), Extensions: []string{"iinaplgz"}}},
+								Filters: []mygo.FileFilter{{Name: i18n.T("settings.plugin.installLocalTitle"), Extensions: []string{"beeplugin", "iinaplgz"}}},
 							})
 							if err != nil || len(paths) == 0 {
 								return
@@ -683,8 +714,18 @@ func (w *SettingsWindow) renderInstalledPluginsSection(rc *renderCtx) {
 	})
 
 	// Modal: Install from GitHub URL / repo
+	winSize := ui.Current().Size()
 	studio.Dialog(ps.githubOpen, func() studio.Colors { return toStudioColors(rc.sc()) }, func(panel ui.Element) {
-		panel.Label(i18n.T("settings.plugin.githubModalTitle")).Style(s.Width(430), s.Padding(20), s.Gap(12))
+		panel.Label(i18n.T("settings.plugin.githubModalTitle")).Style(
+			s.Padding(20),
+			s.Gap(12),
+			s.Dynamic(func() s.Attr {
+				if sz := winSize.Get(); sz.Width > 0 && sz.Width < settingsCompactBreakpoint {
+					return s.Of(s.Width(s.Fill), s.MaxWidth(430))
+				}
+				return s.Width(430)
+			}),
+		)
 		ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 			githubMarkIconView(16, s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }))
 			ui.Text(i18n.T("settings.plugin.githubModalTitle")).Style(s.FontSize(15), s.FontWeight(s.Semibold))
@@ -764,7 +805,7 @@ func (w *SettingsWindow) renderInstalledPluginRow(rc *renderCtx, c *ui.Context, 
 
 	ui.Column().
 		Role(ui.RoleNone).
-		Label("Installed Card " + plug.Manifest.Identifier).
+		Label("Installed Card "+plug.Manifest.Identifier).
 		Style(
 			s.Width(s.Fill),
 			s.Padding(14, 16),
@@ -886,8 +927,14 @@ func (w *SettingsWindow) renderInstalledPluginRow(rc *renderCtx, c *ui.Context, 
 							w.deps.Actions.OpenPluginDevTool(plug.Manifest.Identifier)
 						}
 					})
-				ui.Button(i18n.T("common.uninstall")).
-					Label(i18n.Tf("settings.plugin.uninstallItem", map[string]any{"name": plug.Manifest.Name})).
+				label := i18n.T("common.uninstall")
+				accessible := i18n.Tf("settings.plugin.uninstallItem", map[string]any{"name": plug.Manifest.Name})
+				if plug.Development {
+					label = i18n.T("settings.plugin.unloadDev")
+					accessible = label + " " + plug.Manifest.Name
+				}
+				ui.Button(label).
+					Label(accessible).
 					Disabled(busy).
 					Style(kubaiCompactDangerBtnStyle(rc.sc)).
 					OnClick(func() {
@@ -904,7 +951,11 @@ func (w *SettingsWindow) renderInstalledPluginRow(rc *renderCtx, c *ui.Context, 
 									w.deps.OnPluginsChanged()
 								}
 								ps.RefreshInstalled()
-								ps.statusMsg.Set(i18n.Tf("settings.plugin.statusUninstalled", map[string]any{"name": plug.Manifest.Name}))
+								if plug.Development {
+									ps.statusMsg.Set(i18n.T("settings.plugin.unloadedDev"))
+								} else {
+									ps.statusMsg.Set(i18n.Tf("settings.plugin.statusUninstalled", map[string]any{"name": plug.Manifest.Name}))
+								}
 							})
 						}()
 					})
@@ -1168,9 +1219,13 @@ func (w *SettingsWindow) renderStoreSearchField(rc *renderCtx) {
 			return true
 		})
 	inp.Label(i18n.T("settings.plugin.searchStore"))
+	searchMinW := float32(180)
+	if rc.isCompact() {
+		searchMinW = 140
+	}
 	inp.Style(
 		s.Grow(1),
-		s.MinWidth(180),
+		s.MinWidth(searchMinW),
 		s.Height(32),
 		s.MinHeight(32),
 		s.Padding(5, 26, 5, textPadLeft),
@@ -1445,7 +1500,7 @@ func renderStarPill(rc *renderCtx, ps *PluginPageState, rawURL string) {
 
 		ui.Row().
 			Role(ui.RoleNone).
-			Label("Stars " + slug).
+			Label("Stars "+slug).
 			Tooltip(tip).
 			Style(
 				s.Height(22),

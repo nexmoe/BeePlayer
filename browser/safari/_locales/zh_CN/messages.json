@@ -1,8 +1,0 @@
-{
-  "extName": { "message": "在 BeePlayer 中打开" },
-  "extDescription": { "message": "在 BeePlayer 中打开网页或媒体链接。" },
-  "menuOpenPage": { "message": "在 BeePlayer 中打开" },
-  "menuOpenLink": { "message": "在 BeePlayer 中打开链接" },
-  "menuOpenMedia": { "message": "在 BeePlayer 中打开媒体" },
-  "errOpenFailed": { "message": "无法在 BeePlayer 中打开此地址。" }
-}

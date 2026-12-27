@@ -113,7 +113,6 @@ func TestGlobalMediaSettingsIndexedAndSearchable(t *testing.T) {
 		config.KeyRecordPlaybackHistory:                 PageStorage,
 		config.KeyRecordRecentFiles:                     PageStorage,
 		config.KeyTrackAllFilesInRecentOpenMenu:         PageStorage,
-		config.KeyAutoCheckUpdates:                      PageAbout,
 	}
 
 	entries := w.searchIndex.Entries()
@@ -789,9 +788,6 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("Browse the BeePlayer Plugin Store") {
 		t.Errorf("Plugin page missing rebranded 'Browse the BeePlayer Plugin Store' empty state")
-	}
-	if !tt.HasText("Install the Open in BeePlayer browser extension for Safari, Chrome, or Firefox.") {
-		t.Errorf("Plugin page missing rebranded browser extension description")
 	}
 	w.Plugins().githubOpen.Set(true)
 	tt.Frame()

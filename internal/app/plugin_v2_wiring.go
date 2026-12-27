@@ -466,11 +466,11 @@ func (h *pluginHostsV2) UI(ctx context.Context, c plugin.HostCall) (plugin.HostR
 			}
 			return fn(h.ctx, map[string]any{"type": "mount", "surfaceId": id, "pluginId": c.PluginID, "traceId": c.TraceID})
 		})
-		b := &pluginBinding{kind: "surface", key: id, call: c, invoke: func(ctx context.Context, v any) (any, error) {
+		b := &pluginBinding{kind: "surface", key: id, call: c, invoke: func(ctx context.Context, v ...any) (any, error) {
 			if _, err := init(); err != nil {
 				return nil, err
 			}
-			return fn(ctx, v)
+			return fn(ctx, v...)
 		}}
 		offs = append(offs, h.register(b, nil))
 		go func() {

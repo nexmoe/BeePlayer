@@ -99,16 +99,26 @@ func (b welcomeSources) ListSources() []welcome.SourceItem {
 		}
 	}
 	out := make([]welcome.SourceItem, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		if row.ID == "beeplayer.offline" || row.Kind == string(vfs.SourcePlugin) {
+		if row.ID == "beeplayer.offline" {
 			continue
+		}
+		// Skip stale plugin rows whose plugin is neither live nor configured with a PluginID.
+		if row.Kind == string(vfs.SourcePlugin) {
+			cfg, _ := sourceSettings(row)
+			_, live := b.app.VFSRegistry.Get(row.ID)
+			if !live && cfg.PluginID == "" {
+				continue
+			}
 		}
 		view := b.sourceItem(row)
 		view.ItemCount = counts[row.ID]
 		out = append(out, view)
+		seen[row.ID] = true
 	}
 	for _, p := range b.app.VFSRegistry.List() {
-		if p.Kind() == vfs.SourcePlugin {
+		if p.Kind() == vfs.SourcePlugin && !seen[p.ID()] {
 			view := b.sourceItem(library.Source{ID: p.ID(), Name: providerName(p), Kind: string(p.Kind())})
 			view.ItemCount = counts[p.ID()]
 			out = append(out, view)
@@ -122,7 +132,7 @@ func (b welcomeSources) sourceItem(row library.Source) welcome.SourceItem {
 	m := &b.app.media
 	m.sourceMu.Lock()
 	out := welcome.SourceItem{ID: row.ID, Name: row.Name, Kind: welcome.SourceKind(row.Kind), Endpoint: row.Endpoint,
-		Status: welcome.SourceOffline, LastScanAt: m.scanTimes[row.ID]}
+		Status: welcome.SourceOffline, LastScanAt: m.scanTimes[row.ID], ScanDisabled: !row.ScanEnabled && row.Kind != string(vfs.SourcePlugin)}
 	out.Config, _ = sourceSettings(row)
 	if _, ok := m.sources.Get(row.ID); ok {
 		out.Status = welcome.SourceOnline
@@ -176,8 +186,14 @@ func (b welcomeSources) ListDir(ctx context.Context, sourceID, dir string) ([]we
 	}
 	out := make([]welcome.BrowserEntry, 0, len(entries))
 	for _, row := range entries {
+		artworkURL := row.ArtworkURL
+		if p.Kind() != vfs.SourcePlugin {
+			artworkURL = firstNonempty(artworkURL, row.Meta["artworkUrl"], row.Meta["poster"], row.Meta["logo"])
+		}
+		subtitle := firstNonempty(row.Subtitle, row.Meta["subtitle"], row.Meta["remarks"])
 		item := welcome.BrowserEntry{SourceID: sourceID, Path: row.Path, Name: row.Name, IsDir: row.IsDir,
 			Size: row.Size, ModTime: row.ModTime, MediaKind: welcome.MediaKind(firstNonempty(row.MediaKind, string(welcome.MediaOther))),
+			ArtworkURL: artworkURL, Subtitle: subtitle,
 			IsOffline: offline[row.Path], IsDownloading: downloading[row.Path]}
 		if !row.IsDir {
 			item.PlayURL = sourcePlayURL(sourceID, row.Path)
@@ -307,9 +323,11 @@ func (b welcomeSources) SearchFiles(query string) []welcome.BrowserEntry {
 		}
 	}
 	var out []welcome.BrowserEntry
+	seen := make(map[sourcePathKey]bool)
 	for _, file := range rows {
 		if !file.IsLocalCopy && strings.Contains(strings.ToLower(file.Path), query) {
 			sp := sourcePathKey{sourceID: file.SourceID, remotePath: file.Path}
+			seen[sp] = true
 			isOff := completedByFile[file.ID] || completedBySP[sp]
 			isDl := activeByFile[file.ID] || activeBySP[sp]
 			out = append(out, welcome.BrowserEntry{SourceID: file.SourceID, Path: file.Path,
@@ -317,6 +335,50 @@ func (b welcomeSources) SearchFiles(query string) []welcome.BrowserEntry {
 				MediaKind: welcome.MediaVideo, PlayURL: filePlayURL(file), IsOffline: isOff, IsDownloading: isDl})
 			if len(out) == 50 {
 				break
+			}
+		}
+	}
+	// Also query live plugin sources that implement direct search(query).
+	if len(out) < 50 && b.app.VFSRegistry != nil {
+		for _, p := range b.app.VFSRegistry.List() {
+			ps, ok := p.(*vfs.PluginSource)
+			if !ok {
+				continue
+			}
+			sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			hits, err := ps.Search(sctx, query)
+			cancel()
+			if err != nil {
+				continue
+			}
+			for _, hit := range hits {
+				sp := sourcePathKey{sourceID: ps.ID(), remotePath: hit.Path}
+				if seen[sp] {
+					continue
+				}
+				seen[sp] = true
+				artworkURL := hit.ArtworkURL
+				subtitle := firstNonempty(hit.Subtitle, hit.Meta["subtitle"], hit.Meta["remarks"])
+				entry := welcome.BrowserEntry{
+					SourceID:      ps.ID(),
+					Path:          hit.Path,
+					Name:          firstNonempty(hit.Name, path.Base(hit.Path)),
+					IsDir:         hit.IsDir,
+					Size:          hit.Size,
+					ModTime:       hit.ModTime,
+					MediaKind:     welcome.MediaKind(firstNonempty(hit.MediaKind, string(welcome.MediaOther))),
+					ArtworkURL:    artworkURL,
+					Subtitle:      subtitle,
+					IsOffline:     completedBySP[sp],
+					IsDownloading: activeBySP[sp],
+				}
+				if !hit.IsDir {
+					entry.PlayURL = sourcePlayURL(ps.ID(), hit.Path)
+				}
+				out = append(out, entry)
+				if len(out) == 50 {
+					return out
+				}
 			}
 		}
 	}

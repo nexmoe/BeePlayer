@@ -21,6 +21,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ai"
 	"github.com/nexmoe/BeePlayer/internal/ai/acp"
 	"github.com/nexmoe/BeePlayer/internal/ai/jsjson"
+	"github.com/nexmoe/BeePlayer/internal/clicmd"
 )
 
 // TestMain runs the actual entry point in a subprocess, without the test
@@ -158,7 +159,7 @@ func TestMCPProxy(t *testing.T) {
 		// When the caller pipes a single request and closes stdin.
 		in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"clip"}}` + "\n")
 		var out, stderr bytes.Buffer
-		code := run(t.Context(), []string{"--mcp-proxy", strconv.Itoa(host.Port())}, "", in, true, &out, &stderr)
+		code := clicmd.Run(t.Context(), []string{"--mcp-proxy", strconv.Itoa(host.Port())}, "", in, true, &out, &stderr)
 		// Then the proxy sends the complete result as one response line before exiting.
 		if code != 0 || stderr.Len() != 0 || bytes.Count(out.Bytes(), []byte("\n")) != 1 {
 			t.Fatalf("exit %d, stderr %q, stdout %q", code, &stderr, &out)
@@ -173,7 +174,7 @@ func TestMCPProxy(t *testing.T) {
 			// When the CLI attempts to connect and list tools.
 			t.Setenv("BEEPLAYER_MCP_PROXY_TOKEN", token)
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"--mcp-proxy", strconv.Itoa(host.Port())}, "", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), true, &stdout, &stderr)
+			code := clicmd.Run(t.Context(), []string{"--mcp-proxy", strconv.Itoa(host.Port())}, "", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), true, &stdout, &stderr)
 			// Then startup fails silently on stdout and diagnostics omit the credential.
 			if code != 1 || stdout.Len() != 0 || stderr.Len() == 0 || (token != "" && strings.Contains(stderr.String(), token)) {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
@@ -186,7 +187,7 @@ func TestMCPProxy(t *testing.T) {
 		for _, args := range [][]string{{}, {"0"}, {"-1"}, {"65536"}, {"abc"}, {"12", "media.mp4"}} {
 			// When invoking the CLI.
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), append([]string{"--mcp-proxy"}, args...), "", nil, false, &stdout, &stderr)
+			code := clicmd.Run(t.Context(), append([]string{"--mcp-proxy"}, args...), "", nil, false, &stdout, &stderr)
 			// Then the command fails before attempting to open media or connect.
 			if code != 64 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "<port>") {
 				t.Fatalf("%q: exit %d, stdout %q, stderr %q", args, code, &stdout, &stderr)
@@ -215,7 +216,7 @@ func TestMCPProxy(t *testing.T) {
 		go func() {
 			defer in.Close()
 			defer write.Close()
-			done <- run(ctx, []string{"--mcp-proxy", strconv.Itoa(host.Port())}, "", in, true, write, io.Discard)
+			done <- clicmd.Run(ctx, []string{"--mcp-proxy", strconv.Itoa(host.Port())}, "", in, true, write, io.Discard)
 		}()
 		fmt.Fprintln(send, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"clip"}}`)
 		select {

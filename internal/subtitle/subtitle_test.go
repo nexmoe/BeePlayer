@@ -464,6 +464,30 @@ func TestMatchingAndEncodingEdges(t *testing.T) {
 			}
 		}
 	})
+	t.Run("user matches downloader format-suffix videos and ASR sidecars", func(t *testing.T) {
+		root := t.TempDir()
+		video := filepath.Join(root, "Topic Title - Author (1080p, BiliBili) via VidBee.f100027.mp4")
+		aiSub := filepath.Join(root, "Topic Title - Author (1080p, BiliBili) via VidBee.ai-zh.srt")
+		asrSub := filepath.Join(root, "Topic Title - Author (1080p, BiliBili) via VidBee.f100027.asr-zh.vtt")
+		otherSub := filepath.Join(root, "Other Video via VidBee.ai-zh.srt")
+		for _, p := range []string{video, aiSub, asrSub, otherSub} {
+			if err := os.WriteFile(p, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result, err := (AutoFileMatcher{PreferredLanguages: []string{"zh"}}).Match(video)
+		if err != nil {
+			t.Fatalf("Match: %v", err)
+		}
+		got := result.Subtitles[filepath.Clean(video)]
+		if len(got) != 2 || got[0] != aiSub || got[1] != asrSub {
+			t.Fatalf("matched subtitles = %v, want [%s %s]", got, aiSub, asrSub)
+		}
+		if CaptionLanguageFamily("asr-zh") != "zh" || CaptionLanguageFamily("asr-en_US") != "en" {
+			t.Fatalf("CaptionLanguageFamily failed for asr-* tags: zh=%q en=%q",
+				CaptionLanguageFamily("asr-zh"), CaptionLanguageFamily("asr-en_US"))
+		}
+	})
 	t.Run("user selects Japanese or Western encodings and sees their available language codes", func(t *testing.T) {
 		// Given the bytes for Japanese Shift-JIS text and Western smart quotes.
 		japanese := []byte{0x82, 0xb1, 0x82, 0xf1, 0x82, 0xc9, 0x82, 0xbf, 0x82, 0xcd}

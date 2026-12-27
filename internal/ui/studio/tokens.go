@@ -376,6 +376,16 @@ func LayeredIconView(ic *kubai.Icon, color s.Color, size float32, hoveredFn func
 
 // LineIconView renders a crisp Kubai line icon.
 func LineIconView(ic *line.Icon, size float32, strokeWidth float64, colorFn func(dark bool) s.Color) ui.Element {
+	return LineIconVariantView(ic, line.Outline, size, strokeWidth, colorFn)
+}
+
+// LineFilledIconView renders a crisp Kubai line icon using its Fill variant.
+func LineFilledIconView(ic *line.Icon, size float32, strokeWidth float64, colorFn func(dark bool) s.Color) ui.Element {
+	return LineIconVariantView(ic, line.Fill, size, strokeWidth, colorFn)
+}
+
+// LineIconVariantView renders a crisp Kubai line icon in the requested variant.
+func LineIconVariantView(ic *line.Icon, variant line.Variant, size float32, strokeWidth float64, colorFn func(dark bool) s.Color) ui.Element {
 	if ic == nil {
 		ic = line.Settings()
 	}
@@ -384,6 +394,7 @@ func LineIconView(ic *line.Icon, size float32, strokeWidth float64, colorFn func
 	}
 	return ic.View(ui.Current(), line.Options{
 		Size:        size,
+		Variant:     variant,
 		StrokeWidth: strokeWidth,
 		ColorFn:     colorFn,
 		Still:       true,

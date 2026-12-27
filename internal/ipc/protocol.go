@@ -33,14 +33,17 @@ type DevRequest struct {
 }
 
 type DevLogsParams struct {
-	Level   string `json:"level,omitempty"`
-	Source  string `json:"source,omitempty"`
-	TraceID string `json:"traceId,omitempty"`
-	Since   string `json:"since,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+	Level    string `json:"level,omitempty"`
+	Source   string `json:"source,omitempty"`
+	TraceID  string `json:"traceId,omitempty"`
+	Since    string `json:"since,omitempty"`
 }
 
 type DevReloadParams struct {
-	Mode string `json:"mode,omitempty"` // "soft", "cold", or empty for automatic selection.
+	WatchedDir string `json:"watchedDir,omitempty"`
+	Mode       string `json:"mode,omitempty"` // "soft", "cold", or empty for automatic selection.
 }
 
 type DevEvalParams struct {

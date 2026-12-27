@@ -601,3 +601,18 @@ func TestRecordingMenuLabelsInAllLocales(t *testing.T) {
 		})
 	}
 }
+
+func TestPlaybackStepMenuItemsDoNotHijackBareArrowKeys(t *testing.T) {
+	deps, _, _ := setupTestMenuDeps(t)
+	mc := New(deps)
+	m := mc.BuildAppMenu()
+	for _, id := range []string{"playback.stepForward", "playback.stepBackward"} {
+		item := m.ItemByID(id)
+		if item == nil {
+			t.Fatalf("menu item %q not found", id)
+		}
+		if item.Accelerator != "" {
+			t.Errorf("menu item %q has Accelerator %q; bare arrow accelerators hijack MainWindow key hold", id, item.Accelerator)
+		}
+	}
+}

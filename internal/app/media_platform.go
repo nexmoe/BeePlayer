@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ type mediaPlatform struct {
 	sources         vfs.Registry
 	scrapers        library.ScraperRegistry
 	tmdbMu          sync.Mutex
+	omdbMu          sync.Mutex
 	builtinMu       sync.Mutex
 	sourceMu        sync.Mutex
 	syncDeviceMu    sync.Mutex
@@ -108,8 +110,8 @@ func (a *Application) openMediaPlatform() (err error) {
 			return err
 		}
 	}
-	// Share one decoding slot across the visible library thumbnails.
-	artworkSlot := make(chan struct{}, 1)
+	// Bound simultaneous FFmpeg decodes for visible library thumbnails.
+	artworkSlot := make(chan struct{}, max(2, min(4, runtime.NumCPU()/2)))
 	loadArtwork := func(ctx context.Context, sourceID, name string, embedded bool) ([]byte, error) {
 		p, err := a.sourceProvider(ctx, sourceID)
 		if err != nil {
@@ -133,7 +135,7 @@ func (a *Application) openMediaPlatform() (err error) {
 			data, _, err := a.FFmpeg.ReadArtwork(ctx, path)
 			return data, err
 		}
-		return a.FFmpeg.ExtractPosterJPEG(ctx, path, 960, 2)
+		return a.FFmpeg.ExtractPosterJPEG(ctx, path, 1600, 2)
 	}
 	artwork, err := library.OpenArtworkCache(library.ArtworkOptions{
 		Directory: filepath.Join(a.dataDir, "artwork"), Sources: &m.sources,
@@ -202,10 +204,20 @@ func (a *Application) openMediaPlatform() (err error) {
 	}))
 	if mygo.App.IsReady() {
 		go a.configureTMDB()
+		go a.configureOMDb()
 	} else {
 		a.configureTMDB()
+		a.configureOMDb()
 	}
+	m.settingsOff = append(m.settingsOff, a.Config.Subscribe(config.KeyOmdbMirrorURL, func(config.Key, any) {
+		if mygo.App.IsReady() {
+			go a.configureOMDb()
+		} else {
+			a.configureOMDb()
+		}
+	}))
 	for _, key := range []config.Key{
+		config.KeyScraperDoubanEnabled, config.KeyDoubanMirrorURL,
 		config.KeyScraperBangumiEnabled, config.KeyScraperTVmazeEnabled, config.KeyScraperITunesEnabled,
 		config.KeyBangumiMirrorURL, config.KeyScraperPriority,
 	} {
@@ -267,6 +279,9 @@ func (a *Application) configureBuiltinScrapers(changed ...config.Key) {
 		mirror      config.Key
 		newProvider func() (library.ScraperProvider, error)
 	}{
+		{library.DoubanID, config.KeyScraperDoubanEnabled, config.KeyDoubanMirrorURL, func() (library.ScraperProvider, error) {
+			return library.NewDouban(library.DoubanOptions{BaseURL: a.Config.String(config.KeyDoubanMirrorURL)})
+		}},
 		{library.BangumiID, config.KeyScraperBangumiEnabled, config.KeyBangumiMirrorURL, func() (library.ScraperProvider, error) {
 			return library.NewBangumi(library.BangumiOptions{BaseURL: a.Config.String(config.KeyBangumiMirrorURL)})
 		}},
@@ -389,6 +404,102 @@ func (a *Application) TestTMDBKey(ctx context.Context, rawKey, mirrorURL string)
 	})
 	if err != nil {
 		return library.TMDBTestResult{}, err
+	}
+	return provider.TestConnection(testCtx)
+}
+
+func (a *Application) configureOMDb() bool {
+	if a.closing.Load() {
+		return false
+	}
+	m := &a.media
+	m.omdbMu.Lock()
+	defer m.omdbMu.Unlock()
+	if a.closing.Load() {
+		return false
+	}
+	key, err := a.Secrets.Get(config.OMDBAPIKeySecret)
+	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
+		mediaWarning("read OMDb credential", err)
+		return false
+	}
+	if strings.TrimSpace(string(key)) == "" {
+		_ = m.scrapers.UnregisterProvider(library.OMDbID)
+		return false
+	}
+	provider, err := library.NewOMDb(library.OMDbOptions{
+		APIKey:  string(key),
+		BaseURL: a.Config.String(config.KeyOmdbMirrorURL),
+	})
+	if err != nil {
+		mediaWarning("configure OMDb", err)
+		return false
+	}
+	err = m.scrapers.ReplaceProvider(provider)
+	mediaWarning("register OMDb", err)
+	return err == nil
+}
+
+func (a *Application) reloadOMDb() {
+	if a.configureOMDb() {
+		a.mediaBackground(func(ctx context.Context) {
+			mediaWarning("scrape pending media", a.scrapePendingAll(ctx, true))
+		})
+	}
+	a.media.changes.notify()
+}
+
+func (a *Application) SetOMDbAPIKey(key string) error {
+	if err := a.ensureMediaPlatform(); err != nil {
+		return err
+	}
+	key = strings.TrimSpace(key)
+	var err error
+	if key == "" {
+		err = a.Secrets.Delete(config.OMDBAPIKeySecret)
+		if errors.Is(err, mygo.ErrSecretNotFound) {
+			err = nil
+		}
+	} else {
+		err = a.Secrets.Set(config.OMDBAPIKeySecret, []byte(key))
+	}
+	if err == nil {
+		a.reloadOMDb()
+	}
+	return err
+}
+
+func (a *Application) TestOMDbKey(ctx context.Context, rawKey, mirrorURL string) (library.OMDbTestResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	key := strings.TrimSpace(rawKey)
+	if key == "" && a.Secrets != nil {
+		stored, err := a.Secrets.Get(config.OMDBAPIKeySecret)
+		if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
+			return library.OMDbTestResult{}, err
+		}
+		key = strings.TrimSpace(string(stored))
+	}
+	if key == "" {
+		return library.OMDbTestResult{}, errors.New("OMDb API key required")
+	}
+	mirror := strings.TrimSpace(mirrorURL)
+	if mirror == "" && a.Config != nil {
+		mirror = strings.TrimSpace(a.Config.String(config.KeyOmdbMirrorURL))
+	}
+	testCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		testCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
+	provider, err := library.NewOMDb(library.OMDbOptions{
+		APIKey:  key,
+		BaseURL: mirror,
+	})
+	if err != nil {
+		return library.OMDbTestResult{}, err
 	}
 	return provider.TestConnection(testCtx)
 }

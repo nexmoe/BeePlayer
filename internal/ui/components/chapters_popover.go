@@ -163,6 +163,7 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 				s.Width(w),
 				s.MaxWidth(w),
 				s.Align(s.Stretch),
+				s.Overflow(s.Clip),
 			)
 		})).
 		Children(func() {
@@ -334,6 +335,7 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 															s.MinWidth(0),
 															s.FontSize(12.5),
 															s.SingleLine(true),
+															s.Ellipsis("…"),
 															s.Dynamic(func() s.Attr {
 																if isActive() {
 																	return s.Of(

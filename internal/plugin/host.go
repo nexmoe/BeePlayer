@@ -116,9 +116,10 @@ type HostCall struct {
 	PluginID, Instance, Method, TraceID string
 	Args                                []any
 	Callbacks                           map[string]HostCallback
+	AllowsNetwork                       func(string) bool
 }
 
-type HostCallback func(context.Context, any) (any, error)
+type HostCallback func(context.Context, ...any) (any, error)
 
 // Release removes only this registration, even when generations overlap
 // during a manifest reload. Hosts must marshal UI work onto their UI thread.

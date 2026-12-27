@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 )
 
 func TestPlaybackAspectLock(t *testing.T) {
@@ -834,5 +835,110 @@ func TestHeaderDoubleClickMaximizesWithoutVideoAspectAndSidebarCloseNeverResizes
 				t.Fatalf("closing sidebar resized window: bounds=%+v want=%+v writes=%v", fw.bounds, custom, fw.applyCalls)
 			}
 		})
+	})
+}
+
+func TestPrepareSidebarOpenWidensNarrowWindowToMinimumWidth(t *testing.T) {
+	t.Run("narrow portrait window widens just enough for SidebarMinWidth + minVideoStageWidth", func(t *testing.T) {
+		mw, fw, snap := newAspectResizeTestWindow(t)
+		mw.snapSig.Set(withDisplaySize(snap, 1080, 1920, 0))
+		fw.bounds = mygo.Rectangle{X: 400, Y: 100, Width: 414, Height: 736}
+		fw.workArea = mygo.Rectangle{X: 0, Y: 25, Width: 1512, Height: 957}
+		mw.syncAspectLock()
+		fw.applyCalls = nil
+
+		plan := mw.PrepareSidebarOpen(sidebar.SidebarDefaultWidth)
+		wantWidth := int(sidebar.SidebarMinWidth) + minVideoStageWidth
+		if plan.TargetSidebarWidth != sidebar.SidebarMinWidth {
+			t.Fatalf("TargetSidebarWidth = %v, want %v", plan.TargetSidebarWidth, sidebar.SidebarMinWidth)
+		}
+		if fw.bounds.Width != wantWidth || fw.bounds.Height != 736 || fw.bounds.X != 400 || fw.bounds.Y != 100 {
+			t.Fatalf("widened bounds = %+v, want X=400 Y=100 W=%d H=736", fw.bounds, wantWidth)
+		}
+		if len(fw.applyCalls) != 1 {
+			t.Fatalf("expected exactly 1 bounds write, got %d (%+v)", len(fw.applyCalls), fw.applyCalls)
+		}
+		if fw.currentAspect != 0 {
+			t.Fatalf("expected native aspect lock cleared when sidebar open, got %v", fw.currentAspect)
+		}
+		if fw.minW != wantWidth {
+			t.Fatalf("minW = %d, want %d", fw.minW, wantWidth)
+		}
+	})
+
+	t.Run("narrow window near right screen edge shifts left to stay inside work area", func(t *testing.T) {
+		mw, _, _, _ := newTestMainWindow(t)
+		fw := &fakeAspectWindow{
+			bounds:    mygo.Rectangle{X: 1000, Y: 120, Width: 500, Height: 420},
+			workArea:  mygo.Rectangle{X: 0, Y: 25, Width: 1440, Height: 875},
+			liveKnown: true,
+		}
+		mw.aspect.hostWin = fw
+
+		plan := mw.PrepareSidebarOpen(sidebar.SidebarDefaultWidth)
+		wantWidth := int(sidebar.SidebarMinWidth) + minVideoStageWidth
+		wantX := 1440 - wantWidth
+		if plan.TargetSidebarWidth != sidebar.SidebarMinWidth {
+			t.Fatalf("TargetSidebarWidth = %v, want %v", plan.TargetSidebarWidth, sidebar.SidebarMinWidth)
+		}
+		if fw.bounds.X != wantX || fw.bounds.Width != wantWidth {
+			t.Fatalf("clamped bounds = %+v, want X=%d W=%d", fw.bounds, wantX, wantWidth)
+		}
+	})
+
+	t.Run("narrow window with frame insets accounts for frameW", func(t *testing.T) {
+		mw, _, _, _ := newTestMainWindow(t)
+		fw := &fakeAspectWindow{
+			bounds:    mygo.Rectangle{X: 100, Y: 80, Width: 600, Height: 450},
+			workArea:  mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+			frameW:    16,
+			frameH:    38,
+			liveKnown: true,
+		}
+		mw.aspect.hostWin = fw
+
+		plan := mw.PrepareSidebarOpen(sidebar.SidebarDefaultWidth)
+		wantFrameW := int(sidebar.SidebarMinWidth) + minVideoStageWidth + 16
+		if plan.TargetSidebarWidth != sidebar.SidebarMinWidth || fw.bounds.Width != wantFrameW {
+			t.Fatalf("plan=%+v bounds=%+v, want target=%v width=%d", plan, fw.bounds, sidebar.SidebarMinWidth, wantFrameW)
+		}
+	})
+
+	t.Run("ultra-narrow display clamps to workArea without overflowing", func(t *testing.T) {
+		mw, _, _, _ := newTestMainWindow(t)
+		fw := &fakeAspectWindow{
+			bounds:    mygo.Rectangle{X: 40, Y: 40, Width: 400, Height: 400},
+			workArea:  mygo.Rectangle{X: 0, Y: 0, Width: 540, Height: 600},
+			liveKnown: true,
+		}
+		mw.aspect.hostWin = fw
+
+		plan := mw.PrepareSidebarOpen(sidebar.SidebarDefaultWidth)
+		if fw.bounds.X != 0 || fw.bounds.Width != 540 {
+			t.Fatalf("bounds = %+v, want X=0 W=540", fw.bounds)
+		}
+		if plan.TargetSidebarWidth != 300 {
+			t.Fatalf("TargetSidebarWidth = %v, want 300 (540-240)", plan.TargetSidebarWidth)
+		}
+	})
+
+	t.Run("fullscreen or maximized narrow window degrades gracefully without resizing", func(t *testing.T) {
+		for _, maximized := range []bool{false, true} {
+			mw, _, _, _ := newTestMainWindow(t)
+			orig := mygo.Rectangle{X: 0, Y: 0, Width: 500, Height: 400}
+			fw := &fakeAspectWindow{
+				bounds:     orig,
+				workArea:   mygo.Rectangle{X: 0, Y: 0, Width: 1440, Height: 900},
+				fullscreen: !maximized,
+				maximized:  maximized,
+				liveKnown:  true,
+			}
+			mw.aspect.hostWin = fw
+
+			plan := mw.PrepareSidebarOpen(sidebar.SidebarDefaultWidth)
+			if plan.TargetSidebarWidth != 260 || fw.bounds != orig || len(fw.applyCalls) != 0 {
+				t.Fatalf("maximized=%v: plan=%+v bounds=%+v writes=%v", maximized, plan, fw.bounds, fw.applyCalls)
+			}
+		}
 	})
 }

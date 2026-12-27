@@ -16,6 +16,18 @@ var brandWordmarkLightPNG []byte
 //go:embed assets/wordmark-dark.png
 var brandWordmarkDarkPNG []byte
 
+//go:embed assets/logo-mark.png
+var brandLogoMarkPNG []byte
+
+//go:embed assets/app-icon.png
+var brandAppIconPNG []byte
+
+//go:embed assets/vidbee.png
+var companionVidBeePNG []byte
+
+//go:embed assets/lmspeed.png
+var companionLMSpeedPNG []byte
+
 const brandWordmarkAspect float32 = 2480.0 / 448.0
 
 var (
@@ -24,6 +36,18 @@ var (
 
 	brandWordmarkDarkOnce sync.Once
 	brandWordmarkDarkBmp  *ui.Bitmap
+
+	brandLogoMarkOnce sync.Once
+	brandLogoMarkBmp  *ui.Bitmap
+
+	brandAppIconOnce sync.Once
+	brandAppIconBmp  *ui.Bitmap
+
+	companionVidBeeOnce sync.Once
+	companionVidBeeBmp  *ui.Bitmap
+
+	companionLMSpeedOnce sync.Once
+	companionLMSpeedBmp  *ui.Bitmap
 )
 
 func decodeBrandWordmark(data []byte) *ui.Bitmap {
@@ -67,4 +91,52 @@ func BrandWordmark(colors func() Colors, height float32) ui.Element {
 			s.Width(height*brandWordmarkAspect),
 			s.NoShrink(true),
 		)
+}
+
+// BrandLogoMarkBitmap returns the lazily decoded standalone BeePlayer honey-gold
+// bee-striped Play mark bitmap (transparent background, crisp on both light and dark).
+func BrandLogoMarkBitmap() *ui.Bitmap {
+	brandLogoMarkOnce.Do(func() {
+		brandLogoMarkBmp = decodeBrandWordmark(brandLogoMarkPNG)
+	})
+	return brandLogoMarkBmp
+}
+
+// BrandLogoMark renders the standalone BeePlayer icon mark at size×size DIPs.
+func BrandLogoMark(size float32) ui.Element {
+	if size <= 0 {
+		size = 40
+	}
+	return ui.Image(BrandLogoMarkBitmap()).
+		Fit(ui.Contain).
+		Label("BeePlayer Brand Logo").
+		Style(
+			s.Width(size),
+			s.Height(size),
+			s.NoShrink(true),
+		)
+}
+
+// BrandAppIconBitmap returns the lazily decoded rounded-square BeePlayer app icon bitmap.
+func BrandAppIconBitmap() *ui.Bitmap {
+	brandAppIconOnce.Do(func() {
+		brandAppIconBmp = decodeBrandWordmark(brandAppIconPNG)
+	})
+	return brandAppIconBmp
+}
+
+// CompanionVidBeeBitmap returns the lazily decoded VidBee companion app icon bitmap.
+func CompanionVidBeeBitmap() *ui.Bitmap {
+	companionVidBeeOnce.Do(func() {
+		companionVidBeeBmp = decodeBrandWordmark(companionVidBeePNG)
+	})
+	return companionVidBeeBmp
+}
+
+// CompanionLMSpeedBitmap returns the lazily decoded LMSpeed companion app icon bitmap.
+func CompanionLMSpeedBitmap() *ui.Bitmap {
+	companionLMSpeedOnce.Do(func() {
+		companionLMSpeedBmp = decodeBrandWordmark(companionLMSpeedPNG)
+	})
+	return companionLMSpeedBmp
 }

@@ -3,12 +3,212 @@ package review
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
 	"github.com/nexmoe/BeePlayer/internal/review/timecode"
 )
+
+var (
+	reviewMarkersSVGOnce    sync.Once
+	reviewMarkersSVG        *ui.SVG
+	reviewMarkersFilterOnce sync.Once
+	reviewMarkersFilterSVG  *ui.SVG
+	reviewSubclipsSVGOnce   sync.Once
+	reviewSubclipsSVG       *ui.SVG
+)
+
+func reviewMarkersEmptyIllustration() *ui.SVG {
+	reviewMarkersSVGOnce.Do(func() {
+		const raw = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 108" fill="none">
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 67)">
+    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#23252A" fill-opacity="0.72" stroke="#363A42" stroke-width="1.25"/>
+  </g>
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 62)">
+    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#18191D" stroke="#3A3F47" stroke-width="1.25"/>
+    <rect x="-29" y="-24" width="58" height="48" rx="5.5" fill="#0A0A0B" stroke="#32363E" stroke-width="1.15"/>
+    <line x1="-23" y1="12" x2="23" y2="12" stroke="#888E96" stroke-opacity="0.55" stroke-width="1.5" stroke-linecap="round"/>
+    <line x1="-19" y1="9.5" x2="-19" y2="14.5" stroke="#888E96" stroke-opacity="0.50" stroke-width="1.3" stroke-linecap="round"/>
+    <line x1="-9.5" y1="10.5" x2="-9.5" y2="13.5" stroke="#888E96" stroke-opacity="0.45" stroke-width="1.3" stroke-linecap="round"/>
+    <line x1="0" y1="8.5" x2="0" y2="15.5" stroke="#5393FF" stroke-opacity="0.75" stroke-width="1.6" stroke-linecap="round"/>
+    <line x1="9.5" y1="10.5" x2="9.5" y2="13.5" stroke="#888E96" stroke-opacity="0.45" stroke-width="1.3" stroke-linecap="round"/>
+    <line x1="19" y1="9.5" x2="19" y2="14.5" stroke="#888E96" stroke-opacity="0.50" stroke-width="1.3" stroke-linecap="round"/>
+    <rect x="-21" y="-15" width="42" height="18" rx="5" fill="#5393FF" fill-opacity="0.16"/>
+  </g>
+  <line x1="63.1" y1="37.8" x2="63.1" y2="53.3" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
+  <line x1="97.1" y1="57.4" x2="97.1" y2="72.9" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 46.5)">
+    <rect x="-21" y="-15" width="42" height="18" rx="5" fill="#5393FF" fill-opacity="0.28" stroke="#5393FF" stroke-opacity="0.7" stroke-width="1.2"/>
+  </g>
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 44)">
+    <rect x="-21" y="-15" width="42" height="18" rx="5" fill="#0A0A0B" stroke="#5393FF" stroke-width="1.6"/>
+    <circle cx="-11.5" cy="-6" r="3" fill="#5393FF"/>
+    <line x1="-3.5" y1="-8.4" x2="14" y2="-8.4" stroke="#5393FF" stroke-width="2.1" stroke-linecap="round"/>
+    <line x1="-3.5" y1="-3.6" x2="8" y2="-3.6" stroke="#5393FF" stroke-opacity="0.65" stroke-width="1.7" stroke-linecap="round"/>
+  </g>
+</svg>`
+		reviewMarkersSVG = ui.MustParseSVG([]byte(raw))
+	})
+	return reviewMarkersSVG
+}
+
+func reviewMarkersFilterEmptyIllustration() *ui.SVG {
+	reviewMarkersFilterOnce.Do(func() {
+		const raw = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 108" fill="none">
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 67)">
+    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#23252A" fill-opacity="0.72" stroke="#363A42" stroke-width="1.25"/>
+  </g>
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 62)">
+    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#18191D" stroke="#3A3F47" stroke-width="1.25"/>
+    <rect x="-29" y="-24" width="58" height="48" rx="5.5" fill="#0A0A0B" stroke="#32363E" stroke-width="1.15"/>
+    <line x1="-21" y1="-14.5" x2="17" y2="-14.5" stroke="#888E96" stroke-opacity="0.42" stroke-width="1.7" stroke-linecap="round"/>
+    <line x1="-21" y1="-5" x2="10" y2="-5" stroke="#888E96" stroke-opacity="0.36" stroke-width="1.7" stroke-linecap="round"/>
+    <line x1="-21" y1="4.5" x2="19" y2="4.5" stroke="#888E96" stroke-opacity="0.36" stroke-width="1.7" stroke-linecap="round"/>
+    <circle cx="-4" cy="-3" r="13.5" fill="#5393FF" fill-opacity="0.16"/>
+    <line x1="9.5" y1="-3" x2="22" y2="-3" stroke="#5393FF" stroke-opacity="0.18" stroke-width="4.6" stroke-linecap="round"/>
+  </g>
+  <line x1="64.6" y1="43" x2="64.6" y2="58.5" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
+  <line x1="81.1" y1="52.5" x2="81.1" y2="68" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
+  <line x1="103.7" y1="56" x2="103.7" y2="71.5" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 46.5)">
+    <line x1="9.5" y1="-3" x2="22" y2="-3" stroke="#5393FF" stroke-opacity="0.65" stroke-width="4.3" stroke-linecap="round"/>
+    <circle cx="-4" cy="-3" r="13.5" fill="#5393FF" fill-opacity="0.28" stroke="#5393FF" stroke-opacity="0.7" stroke-width="1.2"/>
+  </g>
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 44)">
+    <line x1="9.5" y1="-3" x2="22" y2="-3" stroke="#5393FF" stroke-width="3.7" stroke-linecap="round"/>
+    <circle cx="-4" cy="-3" r="13.5" fill="#0A0A0B" stroke="#5393FF" stroke-width="1.75"/>
+    <line x1="-8.8" y1="-3" x2="0.8" y2="-3" stroke="#5393FF" stroke-width="2.1" stroke-linecap="round"/>
+  </g>
+</svg>`
+		reviewMarkersFilterSVG = ui.MustParseSVG([]byte(raw))
+	})
+	return reviewMarkersFilterSVG
+}
+
+func reviewSubclipsEmptyIllustration() *ui.SVG {
+	reviewSubclipsSVGOnce.Do(func() {
+		const raw = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 108" fill="none">
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 67)">
+    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#23252A" fill-opacity="0.72" stroke="#363A42" stroke-width="1.25"/>
+  </g>
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 62)">
+    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#18191D" stroke="#3A3F47" stroke-width="1.25"/>
+    <rect x="-29" y="-24" width="58" height="48" rx="5.5" fill="#0A0A0B" stroke="#32363E" stroke-width="1.15"/>
+    <rect x="-24" y="-6.5" width="48" height="13" rx="3.5" stroke="#888E96" stroke-opacity="0.45" stroke-width="1.2"/>
+    <line x1="-19" y1="-3" x2="-19" y2="3" stroke="#888E96" stroke-opacity="0.40" stroke-width="1.3" stroke-linecap="round"/>
+    <line x1="19" y1="-3" x2="19" y2="3" stroke="#888E96" stroke-opacity="0.40" stroke-width="1.3" stroke-linecap="round"/>
+    <rect x="-17" y="-9" width="34" height="18" rx="4.5" fill="#5393FF" fill-opacity="0.18"/>
+  </g>
+  <line x1="61.2" y1="42.7" x2="61.2" y2="58.2" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
+  <line x1="88.6" y1="58.5" x2="88.6" y2="74" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
+  <line x1="102.8" y1="50.7" x2="102.8" y2="66.2" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 46.5)">
+    <rect x="-17" y="-9" width="34" height="18" rx="4.5" fill="#5393FF" fill-opacity="0.28" stroke="#5393FF" stroke-opacity="0.7" stroke-width="1.2"/>
+  </g>
+  <g transform="matrix(0.866 0.5 -0.866 0.5 82 44)">
+    <rect x="-17" y="-9" width="34" height="18" rx="4.5" fill="#0A0A0B" stroke="#5393FF" stroke-width="1.6"/>
+    <line x1="-10" y1="-4.5" x2="-10" y2="4.5" stroke="#5393FF" stroke-width="2.4" stroke-linecap="round"/>
+    <line x1="10" y1="-4.5" x2="10" y2="4.5" stroke="#5393FF" stroke-width="2.4" stroke-linecap="round"/>
+    <line x1="-5" y1="0" x2="5" y2="0" stroke="#5393FF" stroke-opacity="0.72" stroke-width="2" stroke-linecap="round"/>
+  </g>
+</svg>`
+		reviewSubclipsSVG = ui.MustParseSVG([]byte(raw))
+	})
+	return reviewSubclipsSVG
+}
+
+func renderReviewEmptyState(label string, illus *ui.SVG, title, desc string, compact bool, actionLabel string, onAction func()) {
+	illusW, illusH := float32(168), float32(110)
+	illusMB := float32(14)
+	padTop, padH, padBot := float32(20), float32(20), float32(36)
+	titleSize := float32(15)
+	descSize := float32(12.5)
+	btnH := float32(34)
+	if compact {
+		illusW, illusH = 144, 94
+		illusMB = 12
+		padTop, padH, padBot = 16, 16, 24
+		titleSize = 14.5
+		descSize = 12.5
+		btnH = 32
+	}
+	ui.Column().
+		Label(label).
+		Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Grow(1),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(padTop, padH, padBot, padH),
+			s.Gap(0),
+		).
+		Children(func() {
+			if illus != nil {
+				ui.Box().
+					Style(
+						s.Width(illusW),
+						s.Height(illusH),
+						s.Margin(0, 0, illusMB, 0),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+					).
+					Draw(func(p *ui.Painter, r ui.Rect) {
+						p.Image(illus, r, ui.Contain)
+					})
+			}
+			ui.Text(title).Style(
+				s.FontSize(titleSize),
+				s.FontWeight(s.Semibold),
+				s.LineHeight(1.35),
+				s.TextColor(DarkHUD.TextPrimary),
+				s.TextAlign(s.Center),
+			)
+			if desc != "" {
+				ui.Text(desc).Style(
+					s.Margin(6, 0, 0, 0),
+					s.FontSize(descSize),
+					s.LineHeight(1.55),
+					s.TextColor(DarkHUD.TextSecondary),
+					s.TextAlign(s.Center),
+					s.MaxWidth(268),
+				)
+			}
+			if actionLabel != "" && onAction != nil {
+				ui.Box().Style(s.Margin(16, 0, 0, 0)).Children(func() {
+					ui.ButtonBase().
+						Label(actionLabel).
+						OnClick(onAction).
+						Style(
+							s.Height(btnH),
+							s.MinWidth(116),
+							s.Padding(0, 16),
+							s.Radius(8),
+							s.Background(DarkHUD.ControlBg),
+							s.BorderWidth(1),
+							s.BorderColor(DarkHUD.BorderSubtle),
+							s.TextColor(DarkHUD.TextPrimary),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							ui.Animate(ControlTransition),
+							s.Hover(s.Background(DarkHUD.ControlHover)),
+							s.Pressed(s.Scale(0.97)),
+						).
+						Children(func() {
+							ui.Text(actionLabel).Style(
+								s.FontSize(13),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+							)
+						})
+				})
+			}
+		})
+}
 
 // MarkersPaneTab selects between Markers and Subclips inside the right sidebar pane.
 type MarkersPaneTab string
@@ -379,8 +579,8 @@ func RenderMarkersPane(
 				})
 			})
 
-			// Scrollable Markers list
-			ui.ScrollView().
+			// Scrollable Markers list or centered isometric empty state
+			ui.Column().
 				Label("Markers List Scroll").
 				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
 				Children(func() {
@@ -396,118 +596,144 @@ func RenderMarkersPane(
 						}
 
 						if len(filtered) == 0 {
-							ui.Box().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center)).Children(func() {
-								ui.Text(revT("review.markers.empty", "No markers match current filter")).Style(s.FontSize(12), s.TextColor(DarkHUD.TextMuted))
-							})
+							if len(all) == 0 {
+								renderReviewEmptyState(
+									"Markers Empty State",
+									reviewMarkersEmptyIllustration(),
+									revT("review.markers.emptyTitle", "No markers yet"),
+									revT("review.markers.emptyDesc", "Add a frame note above at the current timecode to start reviewing this clip."),
+									true,
+									"",
+									nil,
+								)
+							} else {
+								renderReviewEmptyState(
+									"Markers No Matches Empty State",
+									reviewMarkersFilterEmptyIllustration(),
+									revT("review.markers.noMatchesTitle", "No matching markers"),
+									revT("review.markers.noMatchesDesc", "Clear the category, color, or resolved filters to view all markers."),
+									true,
+									revT("review.markers.clearFilters", "Clear Filters"),
+									func() {
+										paneState.CategoryFilter.Set("")
+										paneState.ColorFilter.Set("")
+										paneState.HideResolved.Set(false)
+									},
+								)
+							}
 							return
 						}
 
-						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-							for _, item := range filtered {
-								m := item
-								tcStr := formatFrameTC(m.FrameNum, rate)
-								ui.Column().
-									Label("Marker Row " + m.ID).
-									Style(
-										s.Width(s.Fill),
-										s.Padding(8, 10),
-										s.Radius(7),
-										s.BorderWidth(1),
-										s.Background(DarkHUD.SurfaceElevated),
-										s.BorderColor(DarkHUD.BorderHairline),
-										s.Hover(s.Background(DarkHUD.SurfaceCardHov), s.BorderColor(DarkHUD.BorderSubtle)),
-										s.Gap(5),
-									).Children(func() {
-									// Row header: TC badge (click to seek) + color dot + category + drawing badge + resolve/delete
-									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-										ui.ButtonBase().
-											Label("Seek Marker " + m.ID).
-											OnClick(func() {
-												if actions.OnSeekToFrame != nil {
-													actions.OnSeekToFrame(m.FrameNum, m.TimeSec)
-												}
-											}).
-											Style(s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).
-											Children(func() {
-												ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(ColorLabelColor(m.ColorLabel)))
-												ui.Text(tcStr).Style(MonoMetricStyle(11, DarkHUD.TextPrimary), s.FontWeight(s.Semibold))
-												ui.Box().
-													Style(
-														s.Height(17), s.Padding(0, 5), s.Radius(4),
-														s.Background(DarkHUD.WellBg),
-														s.BorderWidth(1), s.BorderColor(DarkHUD.BorderHairline),
-														s.Align(s.Center),
-													).Children(func() {
-													ui.Text(strings.ToUpper(m.Category)).Style(s.FontSize(9), s.FontWeight(s.Bold), s.TextColor(DarkHUD.TextSecondary))
-												})
-												if m.DrawingJSON != "" {
-													ui.Row().
-														Label("Marker Has Drawing " + m.ID).
-														Style(
-															s.Height(17), s.Padding(0, 5), s.Radius(4),
-															s.Background(DarkHUD.AccentAmber.Alpha(0.16)),
-															s.Align(s.Center), s.Gap(3),
-														).Children(func() {
-														revIcon("draw", 9.5, DarkHUD.AccentAmber)
-														ui.Text("DRAW").Style(MonoMetricStyle(8.5, DarkHUD.AccentAmber), s.FontWeight(s.Bold))
+						ui.ScrollView().
+							Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
+							Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+									for _, item := range filtered {
+										m := item
+										tcStr := formatFrameTC(m.FrameNum, rate)
+										ui.Column().
+											Label("Marker Row " + m.ID).
+											Style(
+												s.Width(s.Fill),
+												s.Padding(8, 10),
+												s.Radius(7),
+												s.BorderWidth(1),
+												s.Background(DarkHUD.SurfaceElevated),
+												s.BorderColor(DarkHUD.BorderHairline),
+												s.Hover(s.Background(DarkHUD.SurfaceCardHov), s.BorderColor(DarkHUD.BorderSubtle)),
+												s.Gap(5),
+											).Children(func() {
+											// Row header: TC badge (click to seek) + color dot + category + drawing badge + resolve/delete
+											ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+												ui.ButtonBase().
+													Label("Seek Marker " + m.ID).
+													OnClick(func() {
+														if actions.OnSeekToFrame != nil {
+															actions.OnSeekToFrame(m.FrameNum, m.TimeSec)
+														}
+													}).
+													Style(s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).
+													Children(func() {
+														ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(ColorLabelColor(m.ColorLabel)))
+														ui.Text(tcStr).Style(MonoMetricStyle(11, DarkHUD.TextPrimary), s.FontWeight(s.Semibold))
+														ui.Box().
+															Style(
+																s.Height(17), s.Padding(0, 5), s.Radius(4),
+																s.Background(DarkHUD.WellBg),
+																s.BorderWidth(1), s.BorderColor(DarkHUD.BorderHairline),
+																s.Align(s.Center),
+															).Children(func() {
+															ui.Text(strings.ToUpper(m.Category)).Style(s.FontSize(9), s.FontWeight(s.Bold), s.TextColor(DarkHUD.TextSecondary))
+														})
+														if m.DrawingJSON != "" {
+															ui.Row().
+																Label("Marker Has Drawing " + m.ID).
+																Style(
+																	s.Height(17), s.Padding(0, 5), s.Radius(4),
+																	s.Background(DarkHUD.AccentAmber.Alpha(0.16)),
+																	s.Align(s.Center), s.Gap(3),
+																).Children(func() {
+																revIcon("draw", 9.5, DarkHUD.AccentAmber)
+																ui.Text("DRAW").Style(MonoMetricStyle(8.5, DarkHUD.AccentAmber), s.FontWeight(s.Bold))
+															})
+														}
 													})
-												}
+
+												ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+													ui.ButtonBase().
+														Label("Resolve Marker " + m.ID).
+														Tooltip(func() string {
+															if m.Resolved {
+																return revT("review.markers.reopen", "Reopen")
+															}
+															return revT("review.markers.resolve", "Mark as resolved")
+														}()).
+														OnClick(func() {
+															if actions.OnToggleResolved != nil {
+																actions.OnToggleResolved(m.ID, !m.Resolved)
+															}
+														}).
+														Style(HUDPillStyle(m.Resolved, DarkHUD.AccentGreen), s.Height(20), s.Padding(0, 6)).
+														Children(func() {
+															if m.Resolved {
+																revIcon("check", 10.5, DarkHUD.AccentGreen)
+															} else {
+																ui.Text("Open").Style(s.FontSize(10))
+															}
+														})
+
+													if actions.OnDeleteMarker != nil {
+														ui.ButtonBase().
+															Label("Delete Marker " + m.ID).
+															Tooltip(revT("review.markers.delete", "Delete marker")).
+															OnClick(func() { actions.OnDeleteMarker(m.ID) }).
+															Style(HUDNeutralPillStyle(false), s.Height(20), s.Width(20), s.Padding(0)).
+															Children(func() { revIconInherit("x", 11) })
+													}
+												})
 											})
 
-										ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
-											ui.ButtonBase().
-												Label("Resolve Marker " + m.ID).
-												Tooltip(func() string {
-													if m.Resolved {
-														return revT("review.markers.reopen", "Reopen")
-													}
-													return revT("review.markers.resolve", "Mark as resolved")
-												}()).
-												OnClick(func() {
-													if actions.OnToggleResolved != nil {
-														actions.OnToggleResolved(m.ID, !m.Resolved)
-													}
-												}).
-												Style(HUDPillStyle(m.Resolved, DarkHUD.AccentGreen), s.Height(20), s.Padding(0, 6)).
-												Children(func() {
-													if m.Resolved {
-														revIcon("check", 10.5, DarkHUD.AccentGreen)
-													} else {
-														ui.Text("Open").Style(s.FontSize(10))
-													}
-												})
-
-											if actions.OnDeleteMarker != nil {
-												ui.ButtonBase().
-													Label("Delete Marker " + m.ID).
-													Tooltip(revT("review.markers.delete", "Delete marker")).
-													OnClick(func() { actions.OnDeleteMarker(m.ID) }).
-													Style(HUDNeutralPillStyle(false), s.Height(20), s.Width(20), s.Padding(0)).
-													Children(func() { revIconInherit("x", 11) })
+											if m.Body != "" {
+												ui.Text(m.Body).Style(
+													s.FontSize(12),
+													s.TextColor(DarkHUD.TextPrimary),
+													s.Dynamic(func() s.Attr {
+														if m.Resolved {
+															return s.Opacity(0.50)
+														}
+														return s.Of()
+													}),
+												)
 											}
 										})
-									})
-
-									if m.Body != "" {
-										ui.Text(m.Body).Style(
-											s.FontSize(12),
-											s.TextColor(DarkHUD.TextPrimary),
-											s.Dynamic(func() s.Attr {
-												if m.Resolved {
-													return s.Opacity(0.50)
-												}
-												return s.Of()
-											}),
-										)
 									}
 								})
-							}
-						})
+							})
 					})
 				})
 		}, func() {
-			// Subclips list view
-			ui.ScrollView().
+			// Subclips list view or centered isometric empty state
+			ui.Column().
 				Label("Subclips List Scroll").
 				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
 				Children(func() {
@@ -521,67 +747,77 @@ func RenderMarkersPane(
 							rate = hud.Get().EffectiveRate()
 						}
 						if len(items) == 0 {
-							ui.Box().Style(s.Width(s.Fill), s.Padding(28, 12), s.Align(s.Center)).Children(func() {
-								ui.Text(revT("review.subclips.invalidRange", "Mark In (I) & Out (O) to save subclips")).Style(s.FontSize(12), s.TextColor(DarkHUD.TextMuted))
-							})
+							renderReviewEmptyState(
+								"Subclips Empty State",
+								reviewSubclipsEmptyIllustration(),
+								revT("review.subclips.emptyTitle", "No subclips yet"),
+								revT("review.subclips.emptyDesc", "Mark In (I) and Out (O) on the timeline, or select lines in Transcript to save subclips."),
+								false,
+								"",
+								nil,
+							)
 							return
 						}
 
-						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-							for _, item := range items {
-								sub := item
-								inTC := formatFrameTC(sub.InFrame, rate)
-								outTC := formatFrameTC(sub.OutFrame, rate)
-								durFrames := max(int64(0), sub.OutFrame-sub.InFrame)
-								ui.Column().
-									Label("Subclip Row " + sub.ID).
-									Style(
-										s.Width(s.Fill),
-										s.Padding(9, 10),
-										s.Radius(7),
-										s.BorderWidth(1),
-										s.Background(DarkHUD.SurfaceElevated),
-										s.BorderColor(DarkHUD.BorderHairline),
-										s.Hover(s.Background(DarkHUD.SurfaceCardHov)),
-										s.Gap(5),
-									).Children(func() {
-									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-										ui.ButtonBase().
-											Label("Seek Subclip " + sub.ID).
-											OnClick(func() {
-												if actions.OnSeekToFrame != nil {
-													actions.OnSeekToFrame(sub.InFrame, sub.InSec)
+						ui.ScrollView().
+							Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
+							Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+									for _, item := range items {
+										sub := item
+										inTC := formatFrameTC(sub.InFrame, rate)
+										outTC := formatFrameTC(sub.OutFrame, rate)
+										durFrames := max(int64(0), sub.OutFrame-sub.InFrame)
+										ui.Column().
+											Label("Subclip Row " + sub.ID).
+											Style(
+												s.Width(s.Fill),
+												s.Padding(9, 10),
+												s.Radius(7),
+												s.BorderWidth(1),
+												s.Background(DarkHUD.SurfaceElevated),
+												s.BorderColor(DarkHUD.BorderHairline),
+												s.Hover(s.Background(DarkHUD.SurfaceCardHov)),
+												s.Gap(5),
+											).Children(func() {
+											ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+												ui.ButtonBase().
+													Label("Seek Subclip " + sub.ID).
+													OnClick(func() {
+														if actions.OnSeekToFrame != nil {
+															actions.OnSeekToFrame(sub.InFrame, sub.InSec)
+														}
+													}).
+													Style(s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).
+													Children(func() {
+														if sub.ColorLabel != "" {
+															ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(ColorLabelColor(sub.ColorLabel)))
+														}
+														name := sub.Name
+														if name == "" {
+															name = "Subclip"
+														}
+														ui.Text(name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(DarkHUD.TextPrimary))
+													})
+
+												if actions.OnDeleteSubclip != nil {
+													ui.ButtonBase().
+														Label("Delete Subclip " + sub.ID).
+														Tooltip(revT("review.subclips.delete", "Delete subclip")).
+														OnClick(func() { actions.OnDeleteSubclip(sub.ID) }).
+														Style(HUDNeutralPillStyle(false), s.Height(20), s.Width(20), s.Padding(0)).
+														Children(func() { revIconInherit("x", 11) })
 												}
-											}).
-											Style(s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer)).
-											Children(func() {
-												if sub.ColorLabel != "" {
-													ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(ColorLabelColor(sub.ColorLabel)))
-												}
-												name := sub.Name
-												if name == "" {
-													name = "Subclip"
-												}
-												ui.Text(name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(DarkHUD.TextPrimary))
 											})
 
-										if actions.OnDeleteSubclip != nil {
-											ui.ButtonBase().
-												Label("Delete Subclip " + sub.ID).
-												Tooltip(revT("review.subclips.delete", "Delete subclip")).
-												OnClick(func() { actions.OnDeleteSubclip(sub.ID) }).
-												Style(HUDNeutralPillStyle(false), s.Height(20), s.Width(20), s.Padding(0)).
-												Children(func() { revIconInherit("x", 11) })
-										}
-									})
-
-									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-										ui.Text(inTC + " → " + outTC).Style(MonoMetricStyle(10.5, DarkHUD.AccentBrand))
-										ui.Text(fmt.Sprintf("%df", durFrames)).Style(MonoMetricStyle(10, DarkHUD.TextMuted))
-									})
+											ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+												ui.Text(inTC + " → " + outTC).Style(MonoMetricStyle(10.5, DarkHUD.AccentBrand))
+												ui.Text(fmt.Sprintf("%df", durFrames)).Style(MonoMetricStyle(10, DarkHUD.TextMuted))
+											})
+										})
+									}
 								})
-							}
-						})
+							})
 					})
 				})
 		})
@@ -625,5 +861,5 @@ func renderExportMenuPopover(anchor ui.Element, open *ui.Signal[bool], onExport 
 				})
 			}
 		})
-	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6, EdgeMargin: 8})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 6, EdgeMargin: 8, SwallowOutside: true})
 }

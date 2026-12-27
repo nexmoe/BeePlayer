@@ -18,6 +18,7 @@ const (
 	anchorMainOSCPlay            = "builtin:main.osc.play"
 	anchorMainOSCChapter         = "builtin:main.osc.chapter"
 	anchorMainOSCSpeed           = "builtin:main.osc.speed"
+	anchorMainOSCPlaylist        = "builtin:main.osc.playlist"
 )
 
 // SetPluginUI attaches optional PluginUI subsystems to MainWindow.

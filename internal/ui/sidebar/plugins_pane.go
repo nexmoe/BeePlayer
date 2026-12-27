@@ -20,7 +20,7 @@ func (c *Controller) sidebarPluginsSorted() []*plugin.ManagedPlugin {
 	return list
 }
 
-func (c *Controller) renderPluginsPane() {
+func (c *Controller) renderPluginsPane(panelWidth ui.Reader[float32]) {
 	ui.Column().
 		Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).
 		Children(func() {
@@ -29,13 +29,24 @@ func (c *Controller) renderPluginsPane() {
 				list := c.sidebarPluginsSorted()
 				tk := c.tokensTracked()
 				if len(list) == 0 {
-					ui.Column().
-						Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).
-						Children(func() {
-							ui.Icon(sbIcon("plugins")).Style(s.Width(26), s.Height(26), s.TextColor(tk.textMuted))
-							ui.Text(i18n.T("sidebar.noPluginTabs")).
-								Style(s.FontSize(13), s.TextColor(tk.textSecondary))
+					var actions []sidebarEmptyAction
+					if c.actions.OpenSettingsWindow != nil {
+						actions = append(actions, sidebarEmptyAction{
+							Label:   i18n.T("sidebar.managePlugins"),
+							Primary: true,
+							OnClick: func() {
+								c.actions.OpenSettingsWindow("plugin")
+							},
 						})
+					}
+					renderSidebarEmptyState(sidebarEmptyStateConfig{
+						Label:        "Plugins Empty State",
+						Illustration: emptyIllusPlugins(),
+						Title:        i18n.T("sidebar.noPluginTabs"),
+						Description:  i18n.T("sidebar.noPluginTabsHint"),
+						Actions:      actions,
+						FillHeight:   true,
+					})
 					return
 				}
 
@@ -54,12 +65,19 @@ func (c *Controller) renderPluginsPane() {
 				// Clean flat plugin switcher + outline DevTool shortcut.
 				ui.Row().
 					Style(
-						s.Padding(10, 16),
 						s.Gap(6),
 						s.Align(s.Center),
 						s.NoShrink(true),
 						s.BorderWidth(0, 0, 1, 0),
 						s.BorderColor(tk.hairline),
+						s.Dynamic(func() s.Attr {
+							if panelWidth != nil {
+								if pw := panelWidth.Get(); pw > 0 && pw < sidebarCompactBreakpoint {
+									return s.Padding(10, 12)
+								}
+							}
+							return s.Padding(10, 16)
+						}),
 					).
 					Children(func() {
 						ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(4), s.Overflow(s.ScrollX)).Children(func() {

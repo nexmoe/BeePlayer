@@ -381,16 +381,27 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 					}
 				}
 				containerW := getContainerW()
+				var maxStackW float32
+				if containerW > 2*thumbnailPeekEdgeMargin {
+					maxStackW = containerW - 2*thumbnailPeekEdgeMargin
+					if stackW > maxStackW {
+						stackW = maxStackW
+					}
+				}
 				left := ClampPeekX(st.AnchorX, stackW, containerW, thumbnailPeekEdgeMargin)
 				top := max(8, st.AnchorY-stackH-10)
-				return s.Of(
+				attrs := []s.Attr{
 					s.Position(s.Absolute),
 					s.Left(left),
 					s.Top(top),
 					s.MinWidth(stackW),
 					s.Align(s.Center),
 					s.Gap(thumbnailPeekStackGap),
-				)
+				}
+				if maxStackW > 0 {
+					attrs = append(attrs, s.MaxWidth(maxStackW))
+				}
+				return s.Of(attrs...)
 			})).
 			Children(func() {
 				ui.Show(showChapter, func() {

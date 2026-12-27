@@ -88,6 +88,10 @@ func (p *extensionObject) method(name string, optional bool) error {
 }
 
 func (p *extensionObject) call(ctx context.Context, method string, input, output any) error {
+	return p.callArgs(ctx, method, []any{input}, output)
+}
+
+func (p *extensionObject) callArgs(ctx context.Context, method string, inputs []any, output any) error {
 	i := p.instance
 	ctx, cancel := context.WithTimeout(ctx, i.extensionTimeout)
 	defer cancel()
@@ -118,18 +122,24 @@ func (p *extensionObject) call(ctx context.Context, method string, input, output
 			send(result{err: fs.ErrNotExist})
 			return
 		}
-		arg, err := rt.FromGo(input)
-		if err != nil {
-			send(result{err: err})
-			return
+		jsArgs := make([]moejs.Value, len(inputs))
+		for idx, in := range inputs {
+			arg, err := rt.FromGo(in)
+			if err != nil {
+				send(result{err: err})
+				return
+			}
+			jsArgs[idx] = arg
 		}
-		if data, ok := input.(map[string]any); ok {
-			if trace, ok := data["traceId"].(string); ok {
-				prev := i.traceID.Swap(&trace)
-				defer i.traceID.Store(prev)
+		if len(inputs) > 0 {
+			if data, ok := inputs[0].(map[string]any); ok {
+				if trace, ok := data["traceId"].(string); ok {
+					prev := i.traceID.Swap(&trace)
+					defer i.traceID.Store(prev)
+				}
 			}
 		}
-		value, err := rt.CallFunction(fn, p.object, arg)
+		value, err := rt.CallFunction(fn, p.object, jsArgs...)
 		if err != nil {
 			i.runtimeError(err)
 			send(result{err: fmt.Errorf("plugin callback %s failed", method)})

@@ -42,7 +42,12 @@ func mediaPrompt(value any) string {
 	if !ok || m.MediaKey() != m.key {
 		return ""
 	}
-	return "Current video metadata: " + stringify(videoInfo(m))
+	info := videoInfo(m)
+	prompt := "Current video metadata: " + stringify(info)
+	if tracks, ok := info["tracks"].([]object); ok && len(tracks) == 0 {
+		prompt += "\nNote: No text subtitle or transcript tracks are available for this media. If the user asks to summarize, translate, extract quotes, generate an overview/FAQ/mind map, or analyze spoken content, do not fabricate transcript content—clearly inform the user that this video has no available text subtitles and suggest loading an external subtitle file."
+	}
+	return prompt
 }
 func safeURL(raw string) string {
 	if !strings.Contains(raw, "://") {

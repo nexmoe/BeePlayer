@@ -151,8 +151,17 @@ func reviewLogRules(cfg *config.Store) *Item {
 	}
 	item := CustomRow(title, "", func(rc *renderCtx) {
 		selected := ui.NewSignal(profiles[0])
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Select(selected, profiles).Label(i18n.T("review.color.transfer")).Style(kubaiSelectStyle(rc.sc), s.MinWidth(140))
+		rowStyle := []s.Attr{s.Width(s.Fill), s.Gap(8), s.Align(s.Center)}
+		if rc.isCompact() {
+			rowStyle = append(rowStyle, s.Wrap(true))
+		}
+		ui.Row().Style(rowStyle...).Children(func() {
+			sel := ui.Select(selected, profiles).Label(i18n.T("review.color.transfer"))
+			if rc.isCompact() {
+				sel.Style(kubaiSelectStyle(rc.sc), s.MinWidth(120))
+			} else {
+				sel.Style(kubaiSelectStyle(rc.sc), s.MinWidth(140))
+			}
 			ui.Dynamic(func() {
 				profile := lut.LogProfile(selected.Get())
 				path := bindPref(cfg, key, func() string { return cfg.ReviewAutoMatchRules()[profile] }, func(value string) {
@@ -164,7 +173,11 @@ func reviewLogRules(cfg *config.Store) *Item {
 					}
 					_ = cfg.Set(key, rules)
 				})
-				ui.TextInput(path).Placeholder(i18n.T("review.lut.technical")).Label(title).Style(kubaiInputStyle(rc.sc), s.Grow(1), s.MinWidth(0))
+				inpMinW := float32(0)
+				if rc.isCompact() {
+					inpMinW = 140
+				}
+				ui.TextInput(path).Placeholder(i18n.T("review.lut.technical")).Label(title).Style(kubaiInputStyle(rc.sc), s.Grow(1), s.MinWidth(inpMinW))
 			})
 		})
 	}, "Log", "LUT")
@@ -182,7 +195,12 @@ func reviewDimming(cfg *config.Store) *Item {
 				_ = cfg.Set(key, float64(i+1)/4)
 			}
 		})
-		ui.Select(value, levels).Label(title).Style(kubaiSelectStyle(rc.sc), s.MinWidth(176))
+		sel := ui.Select(value, levels).Label(title)
+		if rc.isCompact() {
+			sel.Style(kubaiSelectStyle(rc.sc), s.Width(s.Fill), s.MinWidth(0))
+		} else {
+			sel.Style(kubaiSelectStyle(rc.sc), s.MinWidth(176))
+		}
 	})
 	item.PrefKey = key
 	return item

@@ -221,15 +221,19 @@ func audioDelayRow(cfg *config.Store) *Item {
 			})
 
 			bodyPadLeft := float32(0)
-			if it.Icon != "" || rc.iconColumn {
+			if !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
 				bodyPadLeft = settingsCardIconBoxSize + settingsCardIconGap
 			}
-			ui.Row().Style(
+			rowStyle := []s.Attr{
 				s.Width(s.Fill),
 				s.Padding(0, 0, 0, bodyPadLeft),
 				s.Align(s.Center),
 				s.Gap(8),
-			).Children(func() {
+			}
+			if rc.isCompact() {
+				rowStyle = append(rowStyle, s.Wrap(true))
+			}
+			ui.Row().Style(rowStyle...).Children(func() {
 				ui.Badge(func() string {
 					return formatDelaySeconds(delaySig.Get())
 				}).Style(
@@ -240,9 +244,13 @@ func audioDelayRow(cfg *config.Store) *Item {
 					Label(i18n.T("settings.audio.decDelay")).
 					Style(kubaiSecondaryBtnStyle(rc.sc), s.Padding(0, 8), s.FontFeatures("tnum")).
 					OnClick(func() { delaySig.Set(clampRoundDelay(delaySig.Peek() - 0.05)) })
+				sliderMinW := float32(120)
+				if rc.isCompact() {
+					sliderMinW = 100
+				}
 				sl := ui.StepSlider(delaySig, -12.0, 12.0, 0.05).
 					Label(title).
-					Style(s.Grow(1), s.MinWidth(120))
+					Style(s.Grow(1), s.MinWidth(sliderMinW))
 				incBtn := ui.Button("+0.05s").
 					Label(i18n.T("settings.audio.incDelay")).
 					Style(kubaiSecondaryBtnStyle(rc.sc), s.Padding(0, 8), s.FontFeatures("tnum")).
@@ -405,7 +413,7 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 			})
 
 			bodyPadLeft := float32(0)
-			if it.Icon != "" || rc.iconColumn {
+			if !rc.isCompact() && (it.Icon != "" || rc.iconColumn) {
 				bodyPadLeft = settingsCardIconBoxSize + settingsCardIconGap
 			}
 
@@ -415,12 +423,16 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 				s.Gap(10),
 			).Children(func() {
 				// Top bar: Preset selector + Reset button
-				ui.Row().Style(
+				topBarStyle := []s.Attr{
 					s.Width(s.Fill),
 					s.Align(s.Center),
 					s.Justify(s.SpaceBetween),
 					s.Gap(10),
-				).Children(func() {
+				}
+				if rc.isCompact() {
+					topBarStyle = append(topBarStyle, s.Wrap(true))
+				}
+				ui.Row().Style(topBarStyle...).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Text(i18n.T("settings.audio.eqPreset")).Style(
 							s.FontSize(12),
@@ -428,8 +440,12 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 						)
 						sel := ui.SelectNamed(presetSig, presetNames, displayAudioEQPresetName).
-							Label(i18n.T("settings.audio.eqPresetLabel")).
-							Style(s.MinWidth(156), s.MaxWidth(200), kubaiSelectStyle(rc.sc))
+							Label(i18n.T("settings.audio.eqPresetLabel"))
+						if rc.isCompact() {
+							sel.Style(s.MinWidth(128), s.MaxWidth(180), kubaiSelectStyle(rc.sc))
+						} else {
+							sel.Style(s.MinWidth(156), s.MaxWidth(200), kubaiSelectStyle(rc.sc))
+						}
 						if rc.disabled != nil {
 							sel.Disabled(rc.disabled)
 						}
@@ -453,9 +469,15 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 				})
 
 				// 10-band studio fader bay adapted cleanly to Light & Dark modes
+				eqPadX := float32(8)
+				eqSliderW := float32(28)
+				if rc.isCompact() {
+					eqPadX = 4
+					eqSliderW = 24
+				}
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.Padding(12, 8, 10, 8),
+					s.Padding(12, eqPadX, 10, eqPadX),
 					s.Radius(10),
 					s.BorderWidth(1),
 					s.Align(s.Stretch),
@@ -500,7 +522,7 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 								Step:        0.5,
 							}).
 								Label(i18n.Tf("settings.audio.eqBandLabel", map[string]any{"freq": freqLabel})).
-								Style(s.Width(28), s.Height(124), s.Cursor(s.CursorPointer))
+								Style(s.Width(eqSliderW), s.Height(124), s.Cursor(s.CursorPointer))
 							if rc.disabled != nil {
 								sl.Disabled(rc.disabled)
 							}
@@ -626,12 +648,17 @@ func (w *SettingsWindow) renderAudioDeviceSelector(rc *renderCtx) {
 		}
 	}
 
-	ui.SelectNamed(devSig, values, func(v string) string {
+	sel := ui.SelectNamed(devSig, values, func(v string) string {
 		if lbl, ok := labels[v]; ok {
 			return lbl
 		}
 		return v
-	}).Label(i18n.T("settings.audio.device")).Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+	}).Label(i18n.T("settings.audio.device"))
+	if rc.isCompact() {
+		sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+	} else {
+		sel.Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+	}
 	devDescInit := false
 	ui.Watch(devSig.Get, func(v, _ string) {
 		if !devDescInit {

@@ -812,16 +812,20 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 			s.Gap(8),
 			s.Wrap(true),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+				profMinW := float32(180)
+				if rc.isCompact() {
+					profMinW = 140
+				}
 				ui.SelectNamed(kb.activeProfile, kb.profiles, displayProfileName).
 					Label(i18n.T("settings.keybind.profileLabel")).
-					Style(s.MinWidth(180), kubaiSelectStyle(rc.sc))
+					Style(s.MinWidth(profMinW), kubaiSelectStyle(rc.sc))
 				ui.Show(isBuiltin, func() {
 					ui.Badge(i18n.T("common.default")).Style(kubaiBadgeStyle(rc.sc, ""))
 				})
 			})
 
-			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 				ui.Button(i18n.T("common.duplicateEllipsis")).Style(keybindToolbarBtnStyle(rc.sc)).OnClick(func() {
 					kb.dupName.Set(i18n.Tf("settings.keybind.copySuffix", map[string]any{"name": displayProfileName(kb.activeProfile.Peek())}))
 					kb.dupOpen.Set(true)
@@ -905,7 +909,11 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 		})
 
 		// Row 2: Recessed search field + live count pill + contextual custom-profile CRUD buttons
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		filterRowStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(8)}
+		if rc.isCompact() {
+			filterRowStyle = append(filterRowStyle, s.Wrap(true))
+		}
+		ui.Row().Style(filterRowStyle...).Children(func() {
 			w.renderKeybindFilterField(rc, kb)
 
 			ui.Badge(func() string {
@@ -1159,7 +1167,16 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 
 	// Modal: Duplicate profile
 	studio.Dialog(kb.dupOpen, func() studio.Colors { return toStudioColors(rc.sc()) }, func(panel ui.Element) {
-		panel.Label(i18n.T("settings.keybind.dupTitle")).Style(s.Width(380), s.Padding(20), s.Gap(12))
+		panel.Label(i18n.T("settings.keybind.dupTitle")).Style(
+			s.Padding(20),
+			s.Gap(12),
+			s.Dynamic(func() s.Attr {
+				if sz := winSize.Get(); sz.Width > 0 && sz.Width < settingsCompactBreakpoint {
+					return s.Of(s.Width(s.Fill), s.MaxWidth(380))
+				}
+				return s.Width(380)
+			}),
+		)
 		ui.Text(i18n.T("settings.keybind.dupTitle")).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 		ui.TextInput(kb.dupName).Placeholder(i18n.T("settings.keybind.dupPlaceholder")).Label(i18n.T("settings.keybind.dupPlaceholder")).Style(s.Width(s.Fill), kubaiInputStyle(rc.sc)).Focus()
 		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
@@ -1174,7 +1191,16 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 
 	// Modal: Add / Edit keybinding with native ui.ShortcutRecorder + live keycap preview
 	studio.Dialog(kb.editorOpen, func() studio.Colors { return toStudioColors(rc.sc()) }, func(panel ui.Element) {
-		panel.Label(i18n.T("settings.keybind.editTitle")).Style(s.Width(430), s.Padding(20), s.Gap(12))
+		panel.Label(i18n.T("settings.keybind.editTitle")).Style(
+			s.Padding(20),
+			s.Gap(12),
+			s.Dynamic(func() s.Attr {
+				if sz := winSize.Get(); sz.Width > 0 && sz.Width < settingsCompactBreakpoint {
+					return s.Of(s.Width(s.Fill), s.MaxWidth(430))
+				}
+				return s.Width(430)
+			}),
+		)
 		title := i18n.T("settings.keybind.addTitle")
 		if kb.editingIndex >= 0 {
 			title = i18n.T("settings.keybind.editTitle")

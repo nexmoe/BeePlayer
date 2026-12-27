@@ -1066,3 +1066,65 @@ func TestCollapsedSidebarExpandHandleHoverAndClick(t *testing.T) {
 		t.Errorf("static effects: %v", se)
 	}
 }
+
+type stubSidebarCoordinator struct {
+	openTarget   float32
+	widthChanges []float32
+}
+
+func (sc *stubSidebarCoordinator) PrepareSidebarOpen(preferred float32) TransitionPlan {
+	if sc.openTarget > 0 {
+		return TransitionPlan{TargetSidebarWidth: sc.openTarget}
+	}
+	return TransitionPlan{TargetSidebarWidth: preferred}
+}
+
+func (sc *stubSidebarCoordinator) PrepareSidebarClose() TransitionPlan           { return TransitionPlan{} }
+func (sc *stubSidebarCoordinator) FinishSidebarTransition(bool, bool, float32)   {}
+func (sc *stubSidebarCoordinator) SidebarWidthChanged(width float32)             { sc.widthChanges = append(sc.widthChanges, width) }
+
+func TestHostedSidebarWidthRecoversWhenWindowWidens(t *testing.T) {
+	cfg := openTestConfig(t)
+	_ = cfg.Set(config.KeyDisableAnimations, true)
+	ctrl := New(newTestCore(), cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+
+	coord := &stubSidebarCoordinator{openTarget: 260}
+	ctrl.SetTransitionCoordinator(coord)
+	ctrl.SetTrailingWidth(500)
+
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			ui.Box().Label("Video Stage").Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0))
+			ctrl.RenderTrailing()
+		})
+	}, 500, 600)
+	t.Cleanup(tt.Close)
+
+	// Open while hosted in a 500px window -> coordinator caps initial target to 260px.
+	ctrl.Show(beeui.SidebarTranscript)
+	tt.Frame()
+	if surf, ok := tt.Find("Trailing Sidebar Surface"); !ok || surf.W != 260 {
+		t.Fatalf("narrow surface = %+v (ok=%v), want W=260", surf, ok)
+	}
+
+	// Window widens to 660px -> sidebar recovers to SidebarMinWidth (420px).
+	tt.Resize(660, 600)
+	tt.Frame()
+	if surf, ok := tt.Find("Trailing Sidebar Surface"); !ok || surf.W != SidebarMinWidth {
+		t.Fatalf("660px surface = %+v (ok=%v), want W=%v", surf, ok, SidebarMinWidth)
+	}
+
+	// Window widens to 1000px -> sidebar restores full preferred 500px.
+	tt.Resize(1000, 600)
+	tt.Frame()
+	if surf, ok := tt.Find("Trailing Sidebar Surface"); !ok || surf.W != 500 {
+		t.Fatalf("1000px surface = %+v (ok=%v), want W=500", surf, ok)
+	}
+	if len(coord.widthChanges) < 2 || coord.widthChanges[len(coord.widthChanges)-1] != 500 {
+		t.Fatalf("expected coordinator width updates ending at 500, got %v", coord.widthChanges)
+	}
+	if u, ow := tt.Untracked(), tt.OwnedWrites(); len(u) > 0 || len(ow) > 0 {
+		t.Fatalf("reactive hygiene: untracked=%v owned=%v", u, ow)
+	}
+}

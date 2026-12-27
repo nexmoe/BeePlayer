@@ -2579,3 +2579,108 @@ func TestAgentComposerCaretVisibleInLightTheme(t *testing.T) {
 		t.Errorf("unexpected owned writes: %v", ow)
 	}
 }
+
+func TestAgentNoSubtitlesGuardAndFeedback(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := player.NewCore(1, player.CoreDeps{})
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.State = model.StatePlaying
+		sn.CurrentURL = "/movies/nosub.mp4"
+		sn.Title = "No Sub Demo"
+		sn.Duration = 600
+		sn.VideoTracks = []model.Track{{ID: 1, Type: model.TrackVideo}}
+	})
+
+	svc := newTestAgentService(t, true)
+	var loadSubCalled bool
+	ctrl := New(core, cfg, nil, beeui.AppActions{
+		LoadExternalSubDialog: func(c *player.Core) {
+			loadSubCalled = c == core
+		},
+	})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetAgentService(svc)
+	ctrl.OpenAgentOverview()
+
+	tt := ui.NewTester(renderSidebarHostView(ctrl), 960, 640)
+	t.Cleanup(tt.Close)
+	tt.Advance(260 * time.Millisecond)
+
+	// 1. Clicking "Generate Overview" without subtitles must block and inform the user.
+	if err := tt.Click("Generate Overview"); err != nil {
+		t.Fatalf("click Generate Overview: %v", err)
+	}
+	tt.Frame()
+
+	if !strings.Contains(ctrl.agentShell.composerError.Peek(), "no subtitles") {
+		t.Fatalf("expected missing subtitles error, got %q", ctrl.agentShell.composerError.Peek())
+	}
+	if !ctrl.agentShell.composerErrorMissingSub.Peek() {
+		t.Fatalf("expected composerErrorMissingSub = true")
+	}
+	if !tt.HasText("Load Subtitle…") {
+		t.Fatalf("expected Load Subtitle… CTA in error banner, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Load Subtitle…"); err != nil {
+		t.Fatalf("click Load Subtitle…: %v", err)
+	}
+	if !loadSubCalled {
+		t.Fatalf("expected LoadExternalSubDialog to be invoked")
+	}
+
+	// Verify no run/messages were dispatched to the overview thread.
+	tid := ctrl.agentShell.activeThreadID.Peek()
+	if tid != "" {
+		if th, err := svc.GetThread(context.Background(), tid); err == nil && len(th.Messages) > 0 {
+			t.Fatalf("expected no messages dispatched without subtitles, got %d", len(th.Messages))
+		}
+	}
+
+	// 2. Bitmap-only subtitles (e.g. PGS) must also block transcript-dependent skills with specific guidance.
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.SubTracks = []model.Track{{ID: 2, Type: model.TrackSub, Codec: "pgssub", Title: "PGS"}}
+	})
+	tt.Frame()
+	ctrl.OpenAgentSkill("create-mindmap")
+	tt.Frame()
+	if err := tt.Click("Run Mind Map"); err != nil {
+		t.Fatalf("click Run Mind Map: %v", err)
+	}
+	tt.Frame()
+	if !strings.Contains(ctrl.agentShell.composerError.Peek(), "image-based subtitles") {
+		t.Fatalf("expected bitmap subtitle error, got %q", ctrl.agentShell.composerError.Peek())
+	}
+
+	// 3. Composer submit with @transcript must be blocked and preserve the user's draft.
+	ctrl.NewAgentFreeChat()
+	tt.Frame()
+	ctrl.agentShell.draft.Set("Summarize @transcript please")
+	tt.Frame()
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("click Send: %v", err)
+	}
+	tt.Frame()
+	if ctrl.agentShell.draft.Peek() != "Summarize @transcript please" {
+		t.Fatalf("expected draft preserved when blocked, got %q", ctrl.agentShell.draft.Peek())
+	}
+	if !ctrl.agentShell.composerErrorMissingSub.Peek() {
+		t.Fatalf("expected missing subtitle error on @transcript submit")
+	}
+
+	// 4. Loading a text subtitle track automatically clears the missing-subtitle banner.
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.SubTracks = []model.Track{{ID: 3, Type: model.TrackSub, Codec: "subrip", Title: "English", Selected: true}}
+	})
+	tt.Frame()
+	if ctrl.agentShell.composerError.Peek() != "" || ctrl.agentShell.composerErrorMissingSub.Peek() {
+		t.Fatalf("expected missing-subtitle banner to auto-clear after text subtitle loads, err=%q missing=%v",
+			ctrl.agentShell.composerError.Peek(), ctrl.agentShell.composerErrorMissingSub.Peek())
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes: %v", ow)
+	}
+}

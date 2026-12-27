@@ -21,11 +21,13 @@ var shelfScrollAnimation = ui.Animation{
 }
 
 type horizontalShelfOpts struct {
-	key      string
-	label    string
-	gap      float32
-	stepPx   float32
-	arrowTop float32
+	key         string
+	label       string
+	gap         float32
+	stepPx      float32
+	arrowTop    float32
+	padX        float32
+	usePagePadX bool
 }
 
 // renderHorizontalShelf renders a Kubai Studio horizontal card strip with hidden
@@ -67,7 +69,23 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 				Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).
 				Children(func() {
 					ui.Row().
-						Style(s.Gap(opts.gap), s.Padding(2, 2, 2, 0)).
+						Style(
+							s.Align(s.Start),
+							s.Gap(opts.gap),
+							s.Dynamic(func() s.Attr {
+								padR := float32(2)
+								padL := float32(0)
+								px := opts.padX
+								if opts.usePagePadX {
+									px = currentPagePadX()
+								}
+								if px > 0 {
+									padR = px
+									padL = px
+								}
+								return s.Padding(2, padR, 4, padL)
+							}),
+						).
 						Children(children)
 				})
 
@@ -79,7 +97,7 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 					"chevron-left",
 					s.Left(8),
 					opts.arrowTop,
-					func() { step(-opts.stepPx) },
+					func() { step(-effectiveShelfStepPx(opts.stepPx)) },
 					colors,
 				)
 			})
@@ -95,7 +113,7 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 					"chevron-right",
 					s.Right(8),
 					opts.arrowTop,
-					func() { step(opts.stepPx) },
+					func() { step(effectiveShelfStepPx(opts.stepPx)) },
 					colors,
 				)
 			})

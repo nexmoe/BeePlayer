@@ -251,7 +251,11 @@ func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 
 	root.OnKeyUp(func(ev ui.KeyEvent) bool {
 		w.trackAltModifier(ev, false)
-		return !c.FocusTakesText() && !w.sidebarHasActiveOverlay() && w.handleKeyUp(ev)
+		inStage := !c.FocusTakesText() && !w.sidebarHasActiveOverlay()
+		if w.handleArrowHoldKeyUp(ev, inStage) {
+			return true
+		}
+		return inStage && w.handleKeyUp(ev)
 	})
 
 	// File drag-and-drop (media files open/enqueue; subtitle files load immediately).
@@ -361,10 +365,49 @@ func (w *MainWindow) resetCollapsedSidebarEdgeHover() {
 	}
 }
 
+// shouldSuppressStagePointerDown reports whether a pointer press on the video stage
+// should only dismiss transient overlays or restore focus to the stage instead of
+// invoking a stage mouse action (such as click-to-pause).
+//
+// It runs during ObserveInput (MyGo's capture phase), before pressOutside dismisses
+// popovers and before setFocus moves keyboard focus onto the stage.
+func (w *MainWindow) shouldSuppressStagePointerDown(c *ui.Context) bool {
+	if w.anyOSCPopoverOpenPeek() || w.anyStudioPopoverOpenPeek() || w.sidebarHasActiveOverlay() {
+		return true
+	}
+	if c != nil {
+		if !c.WindowActive().Peek() {
+			return true
+		}
+		if c.PopoverMenuOpen() || c.FocusInOverlay() || c.FocusTakesText() || c.FocusSelectsText() {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *MainWindow) effectiveStageClicks(ev ui.PointerEvent) int {
+	if ev.Button != 0 || w.stageSuppressedClicks <= 0 || ev.Clicks <= w.stageSuppressedClicks {
+		return ev.Clicks
+	}
+	return ev.Clicks - w.stageSuppressedClicks
+}
+
 // attachStagePointerHandlers binds video-area mouse, scroll, and pinch gestures strictly
 // to the left Video Stage so clicking, scrolling, or drag-resizing the docked right sidebar
 // is never swallowed or misinterpreted as a video click/scroll.
-func (w *MainWindow) attachStagePointerHandlers(stage ui.Element) {
+func (w *MainWindow) attachStagePointerHandlers(stage ui.Element, c *ui.Context) {
+	// Capture whether a popover/menu was open or another control (e.g. text input)
+	// held focus before MyGo's pressOutside/setFocus run on PointerDown.
+	stage.ObserveInput(func(ev ui.InputEvent) {
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			w.stagePressBlocked = w.shouldSuppressStagePointerDown(c)
+		case ui.InputPointerUp:
+			w.stagePressBlocked = false
+		}
+	})
+
 	// Pointer movement reveals controls and starts the stage cursor's idle timer.
 	stage.OnPointerMove(func(x, y float32) {
 		if !w.cropActiveSig.Peek() {
@@ -666,6 +709,9 @@ func (w *MainWindow) bindTrackpad(win *mygo.Window) {
 		win.OnClosed(stop)
 		win.OnBlur(func() {
 			w.forcePress = nil
+			w.stagePressBlocked = false
+			w.stagePressSuppressed = false
+			w.stageSuppressedClicks = 0
 			w.cancelPendingSingleClick()
 			w.clearRecentSingleClick()
 		})
@@ -676,46 +722,82 @@ func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
 	if ev.Kind == ui.PointerCancel || w.cropActiveSig.Peek() {
 		w.forcePress = nil
 		w.stagePressConsumed = false
+		w.stagePressSuppressed = false
+		w.stagePressBlocked = false
+		w.stageSuppressedClicks = 0
 		w.cancelPendingSingleClick()
 		w.clearRecentSingleClick()
 		return
 	}
 	switch ev.Kind {
 	case ui.PointerPress:
-		isMacCtrlClick := w.goos == "darwin" && ev.Button == 0 && ev.Mods == ui.Ctrl && ev.Clicks == 1
-		switch {
-		case ev.Button != 0 || isMacCtrlClick:
+		suppressed := w.stagePressBlocked
+		w.stagePressBlocked = false
+		if suppressed {
 			w.cancelPendingSingleClick()
 			w.clearRecentSingleClick()
-		case ev.Clicks >= 2 && ev.Clicks%2 == 0:
+			w.forcePress, w.forceFired = nil, false
+			w.stagePressConsumed = false
+			w.stagePressSuppressed = true
+			if ev.Button == 0 {
+				w.stageSuppressedClicks = ev.Clicks
+			} else {
+				w.stageSuppressedClicks = 0
+			}
+			return
+		}
+		w.stagePressSuppressed = false
+		if ev.Button != 0 || ev.Clicks <= 1 || ev.Clicks <= w.stageSuppressedClicks {
+			w.stageSuppressedClicks = 0
+		}
+		effectiveEv := ev
+		effectiveEv.Clicks = w.effectiveStageClicks(ev)
+		isMacCtrlClick := w.goos == "darwin" && effectiveEv.Button == 0 && effectiveEv.Mods == ui.Ctrl && effectiveEv.Clicks == 1
+		switch {
+		case effectiveEv.Button != 0 || isMacCtrlClick:
+			w.cancelPendingSingleClick()
+			w.clearRecentSingleClick()
+		case effectiveEv.Clicks >= 2 && effectiveEv.Clicks%2 == 0:
 			w.cancelPendingSingleClick()
 		default:
 			w.clearRecentSingleClick()
 		}
 		w.forcePress, w.forceFired = nil, false
-		w.stagePressConsumed = w.dispatchStageMouse("mouseDown", ev)
+		w.stagePressConsumed = w.dispatchStageMouse("mouseDown", effectiveEv)
 		if w.stagePressConsumed {
 			return
 		}
-		if ev.Button == 0 && w.goos == "darwin" && w.forceTouchAction() != forceTouchNone && w.extras.SupportsForceTouch() {
-			w.forcePress = &ev
+		if effectiveEv.Button == 0 && w.goos == "darwin" && w.forceTouchAction() != forceTouchNone && w.extras.SupportsForceTouch() {
+			w.forcePress = &effectiveEv
 		}
 		w.FadeInControls()
 	case ui.PointerMove:
+		if w.stagePressSuppressed {
+			return
+		}
 		// MyGo only sends PointerMove to OnPointer during a captured press.
 		if w.dispatchStageMouse("mouseDrag", ev) {
 			w.stagePressConsumed = true
 			w.forcePress = nil
 		}
 	case ui.PointerRelease:
-		handled := w.dispatchStageMouse("mouseUp", ev)
+		if w.stagePressSuppressed {
+			w.forcePress = nil
+			w.stagePressConsumed = false
+			w.stagePressSuppressed = false
+			w.forceFired = false
+			return
+		}
+		effectiveEv := ev
+		effectiveEv.Clicks = w.effectiveStageClicks(ev)
+		handled := w.dispatchStageMouse("mouseUp", effectiveEv)
 		click := !handled && !w.stagePressConsumed && !w.forceFired && w.videoStage.Bounds().Contains(ev.Window)
 		w.forcePress = nil
 		w.stagePressConsumed = false
 		w.forceFired = false
 		if click {
 			w.FadeInControls()
-			w.handleMousePress(ev)
+			w.handleMousePress(effectiveEv)
 		}
 	}
 }
@@ -738,6 +820,9 @@ func (w *MainWindow) dispatchStageMouse(event string, ev ui.PointerEvent) bool {
 }
 
 func (w *MainWindow) handleKeyUp(ev ui.KeyEvent) bool {
+	if w.handleArrowHoldKeyUp(ev, !w.cropActiveSig.Peek()) {
+		return true
+	}
 	if w.core == nil || w.cropActiveSig.Peek() {
 		return false
 	}
@@ -745,6 +830,218 @@ func (w *MainWindow) handleKeyUp(ev ui.KeyEvent) bool {
 	return key != "" && w.core.DispatchPluginInput(plugin.InputEvent{Type: "keyUp", Key: key, Args: []any{map[string]any{
 		"isRepeat": ev.Repeat, "modifiers": int(ev.Mods),
 	}}})
+}
+
+const arrowHoldDelay = 250 * time.Millisecond
+
+type arrowHoldState struct {
+	key           ui.Key
+	seekSec       float64
+	pending       bool
+	active        bool
+	suppressedKey ui.Key
+	gen           uint64
+	cancel        func()
+}
+
+func (w *MainWindow) arrowHoldTargetSpeed(key ui.Key) float64 {
+	if key == ui.KeyLeft {
+		return config.ArrowHoldSpeedBackward(w.cfg)
+	}
+	return config.ArrowHoldSpeedForward(w.cfg)
+}
+
+func (w *MainWindow) cancelArrowHold(suppressKey bool) (wasActive bool) {
+	w.mu.Lock()
+	wasActive = w.arrowHold.active
+	cancel := w.arrowHold.cancel
+	if suppressKey && (w.arrowHold.pending || w.arrowHold.active) {
+		w.arrowHold.suppressedKey = w.arrowHold.key
+	} else if !suppressKey {
+		w.arrowHold.suppressedKey = 0
+	}
+	w.arrowHold.key = 0
+	w.arrowHold.seekSec = 0
+	w.arrowHold.pending = false
+	w.arrowHold.active = false
+	w.arrowHold.cancel = nil
+	w.arrowHold.gen++
+	w.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if wasActive && w.core != nil {
+		_ = w.core.EndTemporarySpeed()
+	}
+	return wasActive
+}
+
+func (w *MainWindow) activateArrowHold(gen uint64) {
+	w.mu.Lock()
+	if w.closed.Load() || w.cropActiveSig.Peek() || !w.arrowHold.pending || w.arrowHold.gen != gen {
+		w.mu.Unlock()
+		return
+	}
+	key := w.arrowHold.key
+	w.arrowHold.pending = false
+	w.arrowHold.active = true
+	w.arrowHold.cancel = nil
+	w.mu.Unlock()
+
+	if w.core != nil {
+		_ = w.core.BeginTemporarySpeed(w.arrowHoldTargetSpeed(key))
+	}
+}
+
+func (w *MainWindow) beginArrowHold(key ui.Key, seekSec float64) {
+	var prevSeek float64
+	var hasPrevSeek bool
+	var prevCancel func()
+
+	w.mu.Lock()
+	w.arrowHold.suppressedKey = 0
+	if w.arrowHold.active {
+		w.arrowHold.key = key
+		w.arrowHold.seekSec = seekSec
+		w.mu.Unlock()
+		if w.core != nil {
+			_ = w.core.BeginTemporarySpeed(w.arrowHoldTargetSpeed(key))
+		}
+		return
+	}
+	if w.arrowHold.pending {
+		if w.arrowHold.key != key {
+			prevSeek = w.arrowHold.seekSec
+			hasPrevSeek = true
+		}
+		prevCancel = w.arrowHold.cancel
+		w.arrowHold.cancel = nil
+		w.arrowHold.pending = false
+		w.arrowHold.key = 0
+		w.arrowHold.seekSec = 0
+		w.arrowHold.gen++
+	}
+	ctx := w.viewCtx
+	if ctx == nil {
+		w.mu.Unlock()
+		if prevCancel != nil {
+			prevCancel()
+		}
+		if hasPrevSeek && w.core != nil {
+			_ = w.core.SeekBy(prevSeek)
+		}
+		if w.core != nil {
+			_ = w.core.SeekBy(seekSec)
+		}
+		return
+	}
+	w.arrowHold.key = key
+	w.arrowHold.seekSec = seekSec
+	w.arrowHold.pending = true
+	w.arrowHold.active = false
+	w.arrowHold.gen++
+	gen := w.arrowHold.gen
+	w.mu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if hasPrevSeek && w.core != nil {
+		_ = w.core.SeekBy(prevSeek)
+	}
+
+	cancel := ctx.After(arrowHoldDelay, func() {
+		w.activateArrowHold(gen)
+	})
+	w.mu.Lock()
+	if w.arrowHold.gen == gen && w.arrowHold.pending {
+		w.arrowHold.cancel = cancel
+	} else if cancel != nil {
+		cancel()
+	}
+	w.mu.Unlock()
+}
+
+func (w *MainWindow) handleArrowHoldKeyDown(ev ui.KeyEvent, keyStr string, seekSec float64) bool {
+	if ev.Repeat {
+		w.mu.Lock()
+		if w.arrowHold.suppressedKey == ev.Key {
+			w.mu.Unlock()
+			return true
+		}
+		if w.arrowHold.active && w.arrowHold.key == ev.Key {
+			w.mu.Unlock()
+			return true
+		}
+		if w.arrowHold.pending && w.arrowHold.key == ev.Key {
+			cancel := w.arrowHold.cancel
+			w.arrowHold.pending = false
+			w.arrowHold.active = true
+			w.arrowHold.cancel = nil
+			w.arrowHold.gen++
+			w.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			if w.core != nil {
+				_ = w.core.BeginTemporarySpeed(w.arrowHoldTargetSpeed(ev.Key))
+			}
+			return true
+		}
+		w.mu.Unlock()
+		return w.core.HandleKeyEventWithDefault(keyStr, func() { _ = w.core.SeekBy(seekSec) })
+	}
+
+	w.mu.Lock()
+	alreadyActive := w.arrowHold.active && w.arrowHold.key == ev.Key
+	w.mu.Unlock()
+	if alreadyActive {
+		return true
+	}
+	return w.core.HandleKeyEventWithDefault(keyStr, func() { w.beginArrowHold(ev.Key, seekSec) })
+}
+
+func (w *MainWindow) handleArrowHoldKeyUp(ev ui.KeyEvent, allowSeek bool) bool {
+	if ev.Key != ui.KeyLeft && ev.Key != ui.KeyRight {
+		return false
+	}
+	w.mu.Lock()
+	if w.arrowHold.suppressedKey == ev.Key {
+		w.arrowHold.suppressedKey = 0
+		w.mu.Unlock()
+		return true
+	}
+	if w.arrowHold.key != ev.Key || (!w.arrowHold.pending && !w.arrowHold.active) {
+		w.mu.Unlock()
+		return false
+	}
+	wasPending := w.arrowHold.pending
+	wasActive := w.arrowHold.active
+	seekSec := w.arrowHold.seekSec
+	cancel := w.arrowHold.cancel
+	w.arrowHold.key = 0
+	w.arrowHold.seekSec = 0
+	w.arrowHold.pending = false
+	w.arrowHold.active = false
+	w.arrowHold.cancel = nil
+	w.arrowHold.gen++
+	w.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if wasActive {
+		if w.core != nil {
+			_ = w.core.EndTemporarySpeed()
+		}
+		return true
+	}
+	if wasPending && allowSeek && !w.closed.Load() && !w.cropActiveSig.Peek() && w.core != nil {
+		_ = w.core.SeekBy(seekSec)
+		w.clearRecentSingleClick()
+	}
+	return true
 }
 
 type forceTouchAction int
@@ -818,6 +1115,9 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 	if ev.Key == ui.KeyEscape {
 		w.cancelPendingSingleClick()
 		w.clearRecentSingleClick()
+		if w.cancelArrowHold(true) {
+			return true
+		}
 		if w.cropActiveSig.Peek() {
 			w.ExitInteractiveCrop(false)
 			return true
@@ -849,7 +1149,11 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 	}
 	var handled bool
 	if seconds, ok := keyboardSeekStep(w.cfg, ev); ok {
-		handled = w.core.HandleKeyEventWithDefault(keyStr, func() { _ = w.core.SeekBy(seconds) })
+		if ev.Mods == 0 && w.cfg.Bool(config.KeyArrowHoldSpeedEnabled) {
+			handled = w.handleArrowHoldKeyDown(ev, keyStr, seconds)
+		} else {
+			handled = w.core.HandleKeyEventWithDefault(keyStr, func() { _ = w.core.SeekBy(seconds) })
+		}
 	} else {
 		handled = w.core.HandleKeyEvent(keyStr)
 	}

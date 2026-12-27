@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -367,9 +368,26 @@ func (w *InspectorWindow) PollOnce() {
 	}
 	next := w.core.ReadInspector(w.watch.Peek()...)
 	w.poster.post(func() {
+		if reflect.DeepEqual(w.snap.Peek(), next) {
+			return
+		}
 		w.snap.Set(next)
 		w.syncSelectedTrack(next)
 	})
+}
+
+func (w *InspectorWindow) shouldPoll() bool {
+	w.mu.Lock()
+	win := w.win
+	w.mu.Unlock()
+	if win == nil {
+		// Headless/test mode without a native OS window.
+		return true
+	}
+	if win.IsDestroyed() || !win.IsVisible() || win.IsMinimized() {
+		return false
+	}
+	return true
 }
 
 func (w *InspectorWindow) syncSelectedTrack(sn player.InspectorSnapshot) {
@@ -410,7 +428,9 @@ func (w *InspectorWindow) startPolling() {
 	w.mu.Unlock()
 
 	go func() {
-		w.PollOnce()
+		if w.shouldPoll() {
+			w.PollOnce()
+		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -418,6 +438,16 @@ func (w *InspectorWindow) startPolling() {
 			case <-stop:
 				return
 			case <-ticker.C:
+				w.mu.Lock()
+				win := w.win
+				w.mu.Unlock()
+				if win != nil && win.IsDestroyed() {
+					w.stopPolling()
+					return
+				}
+				if win != nil && (!win.IsVisible() || win.IsMinimized()) {
+					continue
+				}
 				w.PollOnce()
 			}
 		}
@@ -471,6 +501,14 @@ func (w *InspectorWindow) Show() *mygo.Window {
 	w.mu.Unlock()
 
 	w.startPolling()
+	win.OnHide(w.stopPolling)
+	win.OnMinimize(w.stopPolling)
+	win.OnShow(w.startPolling)
+	win.OnFocus(func() {
+		if w.shouldPoll() {
+			w.startPolling()
+		}
+	})
 	win.OnClosed(func() {
 		w.stopPolling()
 		w.mu.Lock()
@@ -572,12 +610,7 @@ func inspectorTopChromeHeight(titleBar ui.Reader[ui.TitleBar]) float32 {
 func (w *InspectorWindow) View() {
 	w.poster.bind()
 	ui.OnCleanup(func() {
-		w.mu.Lock()
-		if w.copiedTimer != nil {
-			w.copiedTimer.Stop()
-			w.copiedTimer = nil
-		}
-		w.mu.Unlock()
+		w.stopPolling()
 	})
 	ctx := ui.Current()
 	var titleBar ui.Reader[ui.TitleBar]

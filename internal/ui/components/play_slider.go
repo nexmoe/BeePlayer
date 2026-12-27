@@ -45,6 +45,7 @@ type PlaySliderProps struct {
 	ABLoopB          func() float64
 	ExactSeek        func() bool
 	DisableScrolling func() bool
+	DeferArrowKeys   func() bool
 	Compact          func() bool
 	Palette          func() theme.Palette
 	StageState       *pluginui.StageState
@@ -445,7 +446,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 		Label(i18n.T("osc.playbackPosition")).
 		Style(s.Of(
 			s.Grow(1),
-			s.MinWidth(80),
+			s.MinWidth(60),
 			s.Cursor(s.CursorPointer),
 		)).
 		Style(s.Dynamic(func() s.Attr {
@@ -581,9 +582,15 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			pos := ui.Untrack(getPos)
 			switch ev.Key {
 			case ui.KeyLeft:
+				if ev.Mods == 0 && props.DeferArrowKeys != nil && props.DeferArrowKeys() {
+					return false
+				}
 				props.OnSeek(max(0, pos-5), ui.Untrack(getExact))
 				return true
 			case ui.KeyRight:
+				if ev.Mods == 0 && props.DeferArrowKeys != nil && props.DeferArrowKeys() {
+					return false
+				}
 				props.OnSeek(min(dur, pos+5), ui.Untrack(getExact))
 				return true
 			case ui.KeyHome:

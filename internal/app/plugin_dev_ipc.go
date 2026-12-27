@@ -20,7 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 )
 
-const pluginDeveloperMode config.Key = "pluginDeveloperMode"
+const pluginDeveloperMode = config.KeyPluginDeveloperMode
 
 func (a *Application) registerDevIPC() error {
 	update := func() {
@@ -60,12 +60,18 @@ func (a *Application) handleDev(ctx context.Context, req ipc.DevRequest) (ipc.De
 	if len(req.Params) == 0 {
 		req.Params = json.RawMessage("{}")
 	}
+	if ipc.IsDesktopMethod(req.Method) {
+		return devResponse(a.desktopCall(ctx, req)), nil
+	}
 	if req.Method == "logs" {
 		var p ipc.DevLogsParams
 		if e := json.Unmarshal(req.Params, &p); e != nil {
 			return devError("ERR_INVALID_REQUEST", e), nil
 		}
-		f := plugin.DiagFilter{PluginID: req.PluginID, MinLevel: p.Level, Source: p.Source, TraceID: p.TraceID}
+		if p.Limit < 0 || p.Limit > 100 {
+			return devError("ERR_INVALID_REQUEST", errors.New("invalid log limit (maximum 100)")), nil
+		}
+		f := plugin.DiagFilter{PluginID: req.PluginID, Instance: p.Instance, Limit: p.Limit, MinLevel: p.Level, Source: p.Source, TraceID: p.TraceID}
 		if p.Since != "" {
 			if d, e := time.ParseDuration(p.Since); e == nil && d >= 0 {
 				f.Since = time.Now().Add(-d)
@@ -104,6 +110,7 @@ func (a *Application) handleDev(ctx context.Context, req ipc.DevRequest) (ipc.De
 					}
 					f.AfterSeq = r.Seq
 				}
+				f.Limit = 0 // Limit historical records only, never drop live events.
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -121,6 +128,7 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 		ipc.DevReloadParams
 		ipc.DevEvalParams
 		ipc.DevUIInspectParams
+		Dir     string         `json:"dir"`
 		Target  string         `json:"target"`
 		Window  string         `json:"window"`
 		Out     string         `json:"out"`
@@ -132,7 +140,12 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 	}
 	switch req.Method {
 	case "dev_status":
-		return map[string]any{"version": buildVersion(), "devMode": a.Config.Bool(pluginDeveloperMode), "safeMode": a.Plugins.SafeMode, "uiReady": a.uiReady}, nil
+		status := map[string]any{"version": buildVersion(), "devMode": a.Config.Bool(pluginDeveloperMode), "safeMode": a.Plugins.SafeMode, "uiReady": a.uiReady}
+		if id != "" && p.Dir != "" {
+			pl := a.pluginHosts.managed(id)
+			status["watching"] = pl != nil && pl.Enabled && pl.IsExternal && filepath.Clean(p.Dir) == pl.Root
+		}
+		return status, nil
 	case "ps":
 		list := a.Plugins.Plugins()
 		slices.SortFunc(list, func(x, y *plugin.ManagedPlugin) int {
@@ -157,7 +170,7 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 					}
 				}
 			}
-			rows = append(rows, map[string]any{"pluginId": key, "identifier": key, "name": pl.Manifest.Name, "version": pl.Manifest.Version, "state": pl.State, "enabled": pl.Enabled, "isExternal": pl.IsExternal, "instances": instances})
+			rows = append(rows, map[string]any{"pluginId": key, "identifier": key, "name": pl.Manifest.Name, "version": pl.Manifest.Version, "state": pl.State, "enabled": pl.Enabled, "isExternal": pl.IsExternal, "development": pl.Development, "instances": instances})
 		}
 		return rows, nil
 	case "slots":
@@ -173,6 +186,12 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 		}
 		return a.evalPlugin(id, p.Instance, p.Expr)
 	case "reload":
+		if p.WatchedDir != "" {
+			pl := a.pluginHosts.managed(id)
+			if pl == nil || !pl.IsExternal || pl.Root != p.WatchedDir {
+				return nil, errors.New("watched development folder is no longer loaded")
+			}
+		}
 		mode := plugin.ReloadSoft
 		switch strings.ToLower(p.Mode) {
 		case "soft":

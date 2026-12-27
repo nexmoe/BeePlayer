@@ -143,15 +143,17 @@ func (t Track) ReadableTitle() string {
 
 // PlaylistItem mirrors IINA's MPVPlaylistItem with persisted playback progress.
 type PlaylistItem struct {
-	Filename  string  `json:"filename"`
-	Title     string  `json:"title,omitempty"`
-	Artist    string  `json:"artist,omitempty"`
-	IsCurrent bool    `json:"isCurrent"`
-	IsPlaying bool    `json:"isPlaying"`
-	IsNetwork bool    `json:"isNetwork"`
-	Duration  float64 `json:"duration,omitempty"` // seconds, 0 if unknown
-	Progress  float64 `json:"progress,omitempty"` // last played position in seconds
-	Watched   bool    `json:"watched,omitempty"`  // true once playback completed
+	Filename   string  `json:"filename"`
+	Title      string  `json:"title,omitempty"`
+	Artist     string  `json:"artist,omitempty"`
+	Subtitle   string  `json:"subtitle,omitempty"`
+	ArtworkKey string  `json:"artworkKey,omitempty"`
+	IsCurrent  bool    `json:"isCurrent"`
+	IsPlaying  bool    `json:"isPlaying"`
+	IsNetwork  bool    `json:"isNetwork"`
+	Duration   float64 `json:"duration,omitempty"` // seconds, 0 if unknown
+	Progress   float64 `json:"progress,omitempty"` // last played position in seconds
+	Watched    bool    `json:"watched,omitempty"`  // true once playback completed
 }
 
 // PlaylistProgressRatio returns the normalized playback ratio in [0, 1] for an item.
@@ -359,6 +361,9 @@ const (
 	OSDCustom           OSDType = "custom"
 )
 
+// OSDDurationPersistent keeps an OSD message visible until it is replaced or hidden.
+const OSDDurationPersistent time.Duration = -1
+
 // OSDMessage is emitted to the UI OSDView.
 type OSDMessage struct {
 	Type           OSDType
@@ -370,7 +375,7 @@ type OSDMessage struct {
 	ScreenshotRGBA []byte
 	ScreenshotW    int
 	ScreenshotH    int
-	Duration       time.Duration // 0 uses preference osdAutoHideTimeout
+	Duration       time.Duration // 0 uses preference osdAutoHideTimeout; < 0 persists
 }
 
 // FormatVideoTime formats seconds as H:MM:SS or MM:SS (matching IINA's VideoTime).

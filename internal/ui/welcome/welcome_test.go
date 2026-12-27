@@ -700,47 +700,34 @@ func TestWelcomeAndSettingsSidebarPixelParity(t *testing.T) {
 			if !ok {
 				t.Fatal("Search Settings not found")
 			}
-			wSearch, ok := wt.Find("Search Welcome")
+			wRail, ok := wt.Find("Welcome Sidebar Rail")
 			if !ok {
-				t.Fatal("Search Welcome not found")
+				t.Fatal("Welcome Sidebar Rail not found")
 			}
+			assertDIPNear(t, "welcome rail.Width", wRail.W, SidebarRailWidth, tol)
+
 			wLogo, ok := wt.Find("BeePlayer Brand Logo")
 			if !ok {
 				t.Fatal("BeePlayer Brand Logo not found")
 			}
-			assertDIPNear(t, "logo.Left parity", wLogo.X, sSearch.X, tol)
-			assertDIPNear(t, "search.Left parity", wSearch.X, sSearch.X, tol)
-			assertDIPNear(t, "search.Right parity", wSearch.X+wSearch.W, sSearch.X+sSearch.W, tol)
-			if wSearch.Y <= wLogo.Y+wLogo.H {
-				t.Errorf("expected Welcome search (Y=%.1f) below brand logo (Bottom=%.1f)", wSearch.Y, wLogo.Y+wLogo.H)
-			}
+			railCenterX := (SidebarRailWidth - SidebarRailBorderW) / 2
+			assertDIPNear(t, "logo.CenterX", wLogo.X+wLogo.W/2, railCenterX, tol)
 
-			sIcon, ok := st.Find("Settings Search Icon")
-			if !ok {
-				t.Fatal("Settings Search Icon not found")
-			}
-			wIcon, ok := wt.Find("Welcome Search Icon")
-			if !ok {
-				t.Fatal("Welcome Search Icon not found")
-			}
-			assertDIPNear(t, "searchIcon.Left parity", wIcon.X, sIcon.X, tol)
-			assertDIPNear(t, "searchIcon.Width parity", wIcon.W, sIcon.W, tol)
-
-			wantLabelX := studio.SidebarOuterPadLeft(tc.titleBar) + studio.SidebarInnerPadX + studio.SidebarIconBoxSize + studio.SidebarIconGap
-			for _, navID := range []string{NavHome, NavRecents, NavAllMedia, NavDownloads} {
+			for _, navID := range []string{NavHome, NavAllMedia, NavSources, NavDownloads} {
 				iconRect, ok := wt.Find("Sidebar Icon " + navID)
 				if !ok {
 					t.Fatalf("Welcome Sidebar Icon %q not found", navID)
 				}
-				assertDIPNear(t, navID+" icon.Left", iconRect.X, wIcon.X, tol)
-				assertDIPNear(t, navID+" icon.Width", iconRect.W, studio.SidebarIconBoxSize, tol)
-
-				lblRect, ok := wt.Find("Sidebar Label " + navID)
-				if !ok {
-					t.Fatalf("Welcome Sidebar Label %q not found", navID)
-				}
-				assertDIPNear(t, navID+" label.Left", lblRect.X, wantLabelX, tol)
+				assertDIPNear(t, navID+" icon.CenterX", iconRect.X+iconRect.W/2, railCenterX, tol)
+				assertDIPNear(t, navID+" icon.Width", iconRect.W, SidebarItemIconSize, tol)
 			}
+
+			// Settings keeps its Kubai Studio 236 DIP sidebar search alignment untouched.
+			sIcon, ok := st.Find("Settings Search Icon")
+			if !ok {
+				t.Fatal("Settings Search Icon not found")
+			}
+			assertDIPNear(t, "settings searchIcon.Left", sIcon.X, sSearch.X+studio.SidebarInnerPadX, tol)
 
 			sHeader, ok := st.Find("Settings Header")
 			if !ok {
@@ -750,20 +737,19 @@ func TestWelcomeAndSettingsSidebarPixelParity(t *testing.T) {
 			if !ok {
 				t.Fatal("Welcome Header not found")
 			}
-			assertDIPNear(t, "header.Height parity", wHeader.H, sHeader.H, tol)
+			_ = sHeader
+			assertDIPNear(t, "welcome header.Height", wHeader.H, PagePadX+HeaderRowH+HeaderBarGap, tol)
 
 			sTitle, ok := st.Find("Settings Page Title")
 			if !ok {
 				t.Fatal("Settings Page Title not found")
 			}
-			wTitle, ok := wt.Find("Welcome Page Title")
-			if !ok {
-				t.Fatal("Welcome Page Title not found")
-			}
-			// Settings header aligns to CardInnerRailX (28 + 17 = 45 DIP);
-			// Welcome header uses FlushLeft so it aligns flush with ContentPadX (28 DIP).
+			// Settings header aligns to CardInnerRailX (236 + 28 + 17 = 281 DIP);
+			// Welcome minimalist top-level header omits redundant page title labels.
 			assertDIPNear(t, "settings pageTitle.Left", sTitle.X, studio.SidebarWidth+studio.ContentPadX+studio.CardInnerRailX, tol)
-			assertDIPNear(t, "welcome pageTitle.Left", wTitle.X, studio.SidebarWidth+studio.ContentPadX, tol)
+			if _, exists := wt.Find("Welcome Page Title"); exists {
+				t.Fatal("did not expect redundant Welcome Page Title on Welcome Home")
+			}
 		})
 	}
 
@@ -1146,6 +1132,10 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 			t.Errorf("Recents page missing time group %q", grp)
 		}
 	}
+	if err := tt.Click("Recents Filter"); err != nil {
+		t.Fatalf("open Recents Filter dropdown: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Network"); err != nil {
 		t.Fatalf("click Network filter: %v", err)
 	}
@@ -1462,7 +1452,6 @@ func TestWelcomeRematchDialogNoScrapersCTA(t *testing.T) {
 
 func TestWelcomeLiveScanAndScrapeProgressBanners(t *testing.T) {
 	const tol float32 = 0.5
-	wantContentX := studio.SidebarWidth + studio.ContentPadX
 	cfg, hist, lib, srcs, dls := makeFullFixture(t)
 
 	// Attach live scanning progress to Home NAS (src-nas, Status == SourceScanning).
@@ -1485,26 +1474,54 @@ func TestWelcomeLiveScanAndScrapeProgressBanners(t *testing.T) {
 	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 	tt.Frame()
 
-	// 1. Home view displays live scanning banner flush-left on the 28 DIP rail.
-	homeBanner, ok := tt.Find("Home Scan Progress Banner")
+	// 1. Home view displays compact scan progress pill in the top-right header controls (no inline body banner).
+	headerBox, ok := tt.Find("Welcome Header")
 	if !ok {
-		t.Fatal("expected Home Scan Progress Banner while source is scanning")
+		t.Fatal("expected Welcome Header")
 	}
-	assertDIPNear(t, "homeScanBanner.X", homeBanner.X, wantContentX, tol)
-	if !tt.HasText("Scanning · 42 files (12 updated)") {
-		t.Fatalf("expected scanning progress text on Home, texts=%v", tt.Texts())
+	pill, ok := tt.Find("Header Scan Progress Pill")
+	if !ok {
+		t.Fatal("expected Header Scan Progress Pill in top-right controls while source is scanning")
+	}
+	if _, ok := tt.Find("Home Scan Progress Banner"); ok {
+		t.Fatal("did not expect inline Home Scan Progress Banner")
+	}
+	assertDIPNear(t, "headerScanPill.H", pill.H, 36, tol)
+	if pill.X < headerBox.X+headerBox.W/2 {
+		t.Fatalf("expected Header Scan Progress Pill in top-right header controls, got X=%.1f (header %.1f..%.1f)", pill.X, headerBox.X, headerBox.X+headerBox.W)
+	}
+	if !tt.HasText("Scanning · 42") {
+		t.Fatalf("expected compact scanning progress text in header pill, texts=%v", tt.Texts())
 	}
 
-	// 2. Source Browser view displays live scanning banner for the viewed source.
+	// Clicking the header pill opens the popover with full scanning details & source name.
+	if err := tt.Click("Header Scan Progress Pill"); err != nil {
+		t.Fatalf("click Header Scan Progress Pill: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Header Scan Progress Popover"); !ok {
+		t.Fatal("expected Header Scan Progress Popover after clicking pill")
+	}
+	if !tt.HasText("Scanning · 42 files (12 updated)") {
+		t.Fatalf("expected full scanning progress text in popover, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Home NAS") {
+		t.Fatalf("expected source name in popover, texts=%v", tt.Texts())
+	}
+	// Close popover before switching views.
+	if err := tt.Click("Header Scan Progress Pill"); err != nil {
+		t.Fatalf("close Header Scan Progress Pill popover: %v", err)
+	}
+	tt.Frame()
+
+	// 2. Source Browser view keeps the unified top-right scan progress pill (no inline body banner).
 	w.OpenSource("src-nas")
 	tt.Frame()
-	browserBanner, ok := tt.Find("Browser Scan Progress Banner")
-	if !ok {
-		t.Fatal("expected Browser Scan Progress Banner when viewing scanning source")
+	if _, ok := tt.Find("Header Scan Progress Pill"); !ok {
+		t.Fatal("expected Header Scan Progress Pill when viewing scanning source")
 	}
-	assertDIPNear(t, "browserScanBanner.X", browserBanner.X, wantContentX, tol)
-	if !tt.HasText("Scanning · 42 files (12 updated)") {
-		t.Fatalf("expected scanning progress text on Browser, texts=%v", tt.Texts())
+	if _, ok := tt.Find("Browser Scan Progress Banner"); ok {
+		t.Fatal("did not expect inline Browser Scan Progress Banner")
 	}
 
 	// 3. Switch to global scraping progress (no active source scan) on Library view.
@@ -1522,16 +1539,27 @@ func TestWelcomeLiveScanAndScrapeProgressBanners(t *testing.T) {
 	w.Refresh()
 	tt.Frame()
 
-	libBanner, ok := tt.Find("Library Scan Progress Banner")
-	if !ok {
-		t.Fatal("expected Library Scan Progress Banner during global scraping")
+	if _, ok := tt.Find("Header Scan Progress Pill"); !ok {
+		t.Fatal("expected Header Scan Progress Pill during global scraping")
 	}
-	assertDIPNear(t, "libraryScanBanner.X", libBanner.X, wantContentX, tol)
-	if _, ok := tt.Find("Library Scan Progress Banner Bar"); !ok {
-		t.Fatal("expected progress bar when ScrapeTotal > 0")
+	if _, ok := tt.Find("Library Scan Progress Banner"); ok {
+		t.Fatal("did not expect inline Library Scan Progress Banner")
+	}
+	if _, ok := tt.Find("Header Scan Progress Pill Bar"); !ok {
+		t.Fatal("expected progress bar inside Header Scan Progress Pill when ScrapeTotal > 0")
+	}
+	if !tt.HasText("Scraping 3/18") {
+		t.Fatalf("expected compact scraping progress text in header pill, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Header Scan Progress Pill"); err != nil {
+		t.Fatalf("click Header Scan Progress Pill for scraping details: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Header Scan Progress Popover Bar"); !ok {
+		t.Fatal("expected progress bar inside Header Scan Progress Popover")
 	}
 	if !tt.HasText("Scraping 3/18 · Dune: Part Two") {
-		t.Fatalf("expected scraping progress text on Library, texts=%v", tt.Texts())
+		t.Fatalf("expected full scraping progress text in popover, texts=%v", tt.Texts())
 	}
 
 	// Empty CurrentTitle omits the separator cleanly.
@@ -1613,7 +1641,7 @@ func TestWelcomeLibraryFilteredEmptyResetFilter(t *testing.T) {
 
 func TestWelcomePerSourceSidebarAndHomeStatusUX(t *testing.T) {
 	const tol float32 = 0.5
-	wantContentX := studio.SidebarWidth + studio.ContentPadX
+	wantContentX := SidebarRailWidth + studio.ContentPadX
 	wantCardInnerX := wantContentX + studio.CardInnerRailX
 
 	cfg, hist, lib, srcs, dls := makeFullFixture(t)
@@ -1640,19 +1668,9 @@ func TestWelcomePerSourceSidebarAndHomeStatusUX(t *testing.T) {
 	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 	tt.Frame()
 
-	// 1. Sidebar: scanning source with ScanProgress == nil still displays Scanning micro-pill badge.
-	if _, ok := tt.Find("Source Scanning Badge src-nas"); !ok {
-		t.Fatal("expected Source Scanning Badge src-nas when Status == SourceScanning and ScanProgress == nil")
-	}
-	if !tt.HasText("Scanning") {
-		t.Fatalf("expected short scanning label on sidebar badge, texts=%v", tt.Texts())
-	}
-	// Error source shows red status dot (not scanning badge).
-	if _, ok := tt.Find("Source Status src-err"); !ok {
-		t.Fatal("expected Source Status src-err dot for SourceError")
-	}
-	if _, ok := tt.Find("Source Scanning Badge src-err"); ok {
-		t.Fatal("did not expect scanning badge for SourceError")
+	// 1. Sidebar rail: Sources icon shows live scanning indicator dot.
+	if _, ok := tt.Find("Sidebar Indicator " + NavSources); !ok {
+		t.Fatal("expected Sidebar Indicator sources while a source is scanning")
 	}
 
 	// 2. Home "My Sources" cards display live scanning progress, error hint, and idle relative scan time.
@@ -1675,7 +1693,23 @@ func TestWelcomePerSourceSidebarAndHomeStatusUX(t *testing.T) {
 	assertDIPNear(t, "sourceCard.X", r2Tile.X, wantContentX, tol)
 	assertDIPNear(t, "sourceCardTitle.X", r2Title.X, wantCardInnerX+24+12, tol)
 
-	// 3. Sidebar badge transitions to visited count during directory scan, then "3/18" during scraping.
+	// 3. Sources Hub: scanning source with ScanProgress == nil displays Scanning micro-pill badge; error shows status dot.
+	w.SelectNav(NavSources)
+	tt.Frame()
+	if _, ok := tt.Find("Source Scanning Badge src-nas"); !ok {
+		t.Fatal("expected Source Scanning Badge src-nas when Status == SourceScanning and ScanProgress == nil")
+	}
+	if !tt.HasText("Scanning") {
+		t.Fatalf("expected short scanning label on Sources Hub badge, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Source Status src-err"); !ok {
+		t.Fatal("expected Source Status src-err dot for SourceError")
+	}
+	if _, ok := tt.Find("Source Scanning Badge src-err"); ok {
+		t.Fatal("did not expect scanning badge for SourceError")
+	}
+
+	// 4. Badge transitions to visited count during directory scan, then "3/18" during scraping.
 	srcs.mu.Lock()
 	srcs.sources[1].ScanProgress = &ScanProgressView{
 		Phase:   "scanning",
@@ -1686,7 +1720,7 @@ func TestWelcomePerSourceSidebarAndHomeStatusUX(t *testing.T) {
 	w.Refresh()
 	tt.Frame()
 	if !tt.HasText("42") {
-		t.Fatalf("expected sidebar badge to show visited count 42, texts=%v", tt.Texts())
+		t.Fatalf("expected Sources Hub badge to show visited count 42, texts=%v", tt.Texts())
 	}
 
 	srcs.mu.Lock()
@@ -1703,10 +1737,10 @@ func TestWelcomePerSourceSidebarAndHomeStatusUX(t *testing.T) {
 		t.Fatal("expected Source Scanning Badge src-nas during scraping")
 	}
 	if !tt.HasText("3/18") {
-		t.Fatalf("expected sidebar scraping badge to display 3/18, texts=%v", tt.Texts())
+		t.Fatalf("expected Sources Hub scraping badge to display 3/18, texts=%v", tt.Texts())
 	}
 	if !tt.HasText("Scraping 3/18 · Dune: Part Two") {
-		t.Fatalf("expected Home source card and banner to display scraping progress, texts=%v", tt.Texts())
+		t.Fatalf("expected Sources Hub and banner to display scraping progress, texts=%v", tt.Texts())
 	}
 
 	// Verify tooltips contain live progress and error details.
@@ -1722,7 +1756,7 @@ func TestWelcomePerSourceSidebarAndHomeStatusUX(t *testing.T) {
 
 func TestWelcomeBrowserScanHeaderErrorAndDoneFeedback(t *testing.T) {
 	const tol float32 = 0.5
-	wantContentX := studio.SidebarWidth + studio.ContentPadX
+	wantContentX := SidebarRailWidth + studio.ContentPadX
 
 	cfg, hist, lib, srcs, dls := makeFullFixture(t)
 	srcs.sources = append(srcs.sources, SourceItem{
@@ -1747,35 +1781,36 @@ func TestWelcomeBrowserScanHeaderErrorAndDoneFeedback(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 
-	// 1. Open scanning source with ScanProgress == nil -> Browser Scan Progress Banner + busy HeaderBar Rescan button.
+	// 1. Open scanning source with ScanProgress == nil -> Header Scan Progress Pill (no duplicate rescan button).
 	w.OpenSource("src-nas")
 	tt.Frame()
 
-	progBanner, ok := tt.Find("Browser Scan Progress Banner")
-	if !ok {
-		t.Fatal("expected Browser Scan Progress Banner even when ScanProgress == nil")
+	if _, ok := tt.Find("Header Scan Progress Pill"); !ok {
+		t.Fatal("expected Header Scan Progress Pill even when ScanProgress == nil")
 	}
-	assertDIPNear(t, "browserScanBanner.X", progBanner.X, wantContentX, tol)
-	if _, ok := tt.Find("Browser Scan Progress Banner Bar"); !ok {
-		t.Fatal("expected indeterminate Browser Scan Progress Banner Bar while scanning")
+	if _, ok := tt.Find("Header Scan Progress Pill Bar"); !ok {
+		t.Fatal("expected indeterminate Header Scan Progress Pill Bar while scanning")
 	}
-	if _, ok := tt.Find("Scanning…"); !ok {
-		t.Fatalf("expected HeaderBar Rescan button to switch to Scanning… busy state, texts=%v", tt.Texts())
+	if !tt.HasText("Scanning…") {
+		t.Fatalf("expected Header Scan Progress Pill to show Scanning…, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Refresh Scan"); ok {
+		t.Fatal("did not expect Refresh Scan button while source is scanning")
 	}
 
-	// Clicking the busy HeaderBar Scanning… button is a no-op (does not trigger duplicate RescanSource).
-	if err := tt.Click("Scanning…"); err != nil {
-		t.Fatalf("click busy Scanning… button: %v", err)
+	// Clicking the Header Scan Progress Pill opens details instead of triggering duplicate RescanSource.
+	if err := tt.Click("Header Scan Progress Pill"); err != nil {
+		t.Fatalf("click Header Scan Progress Pill: %v", err)
 	}
 	tt.Frame()
 	srcs.mu.Lock()
 	rescanCount := len(srcs.rescans)
 	srcs.mu.Unlock()
 	if rescanCount != 0 {
-		t.Fatalf("expected clicking busy Scanning… button to be a no-op, got %d rescans", rescanCount)
+		t.Fatalf("expected clicking Header Scan Progress Pill not to trigger rescan, got %d rescans", rescanCount)
 	}
 
-	// Switching phase to scraping updates HeaderBar busy button to Scraping….
+	// Switching phase to scraping updates Header Scan Progress Pill to Scraping 4/10.
 	srcs.mu.Lock()
 	srcs.sources[1].ScanProgress = &ScanProgressView{
 		Phase:        "scraping",
@@ -1786,8 +1821,8 @@ func TestWelcomeBrowserScanHeaderErrorAndDoneFeedback(t *testing.T) {
 	srcs.mu.Unlock()
 	w.Refresh()
 	tt.Frame()
-	if _, ok := tt.Find("Scraping…"); !ok {
-		t.Fatalf("expected HeaderBar busy button to show Scraping…, texts=%v", tt.Texts())
+	if !tt.HasText("Scraping 4/10") {
+		t.Fatalf("expected Header Scan Progress Pill to show Scraping 4/10, texts=%v", tt.Texts())
 	}
 
 	// 2. Watched source transitions SourceScanning -> SourceOnline -> Browser Scan Done Banner appears & aligns to 28 DIP.
@@ -2202,7 +2237,7 @@ func TestHorizontalShelfNavButtons(t *testing.T) {
 
 func TestTMDBSetupHintBanner(t *testing.T) {
 	const tol float32 = 0.5
-	wantContentX := studio.SidebarWidth + studio.ContentPadX
+	wantContentX := SidebarRailWidth + studio.ContentPadX
 
 	cfg, hist, lib, srcs, dls := makeFullFixture(t)
 
@@ -2384,7 +2419,7 @@ func TestTMDBSetupHintBanner(t *testing.T) {
 	w.OpenDetail("m-dune")
 	tt.Frame()
 	detailHint := findUnclipped(t, tt, "Detail TMDB Setup Hint")
-	assertDIPNear(t, "detail.tmdbHint.X", detailHint.X, wantContentX, tol)
+	assertDIPNear(t, "detail.tmdbHint.X", detailHint.X, SidebarRailWidth+studio.ContentPadX, tol)
 	if _, ok := tt.Find("Dismiss TMDB Setup Hint"); ok {
 		t.Fatal("did not expect dismiss button on Detail TMDB Setup Hint")
 	}
@@ -2531,7 +2566,7 @@ func TestDetailFavoriteAndLockActiveButtons(t *testing.T) {
 
 func TestDetailCinematicLayout(t *testing.T) {
 	const tol float32 = 0.5
-	wantContentX := studio.SidebarWidth + studio.ContentPadX
+	wantContentX := SidebarRailWidth + studio.ContentPadX
 
 	cfg, hist, lib, srcs, dls := makeFullFixture(t)
 	longOverview := "Following a sudden separation from his closest companion, the protagonist sets off across distant continents in search of his missing family, forging new bonds and confronting quiet grief along the way."
@@ -2563,11 +2598,11 @@ func TestDetailCinematicLayout(t *testing.T) {
 	w.OpenDetail("s-severance")
 	tt.Frame()
 
-	// 1. Edge-to-edge full-bleed Hero Stage + Title Lockup on 28 DIP rail.
+	// 1. Full-window ambient backdrop + Hero Stage & Title Lockup aligned cleanly on 108 DIP rail.
 	heroStage := findUnclipped(t, tt, "Detail Hero Stage")
 	heroTitle := findUnclipped(t, tt, "Detail Hero Title")
-	assertDIPNear(t, "heroStage.X", heroStage.X, studio.SidebarWidth, tol)
-	assertDIPNear(t, "heroStage.W", heroStage.W, 1080-studio.SidebarWidth, 1.0)
+	assertDIPNear(t, "heroStage.X", heroStage.X, SidebarRailWidth, tol)
+	assertDIPNear(t, "heroStage.W", heroStage.W, 1080-SidebarRailWidth, 1.0)
 	assertDIPNear(t, "heroTitle.X", heroTitle.X, wantContentX, tol)
 
 	// 2. Smart Resume Episode CTA button ("S1 E2 · 15:00") plays episode 2 directly.
@@ -2621,11 +2656,14 @@ func TestDetailCinematicLayout(t *testing.T) {
 		}
 	}
 
-	// 6. Subtle file path / technical info footer at bottom.
+	// 6. Subtle multi-line file path / technical info footer at bottom.
 	footer := findUnclipped(t, tt, "Detail File Footer")
 	assertDIPNear(t, "fileFooter.X", footer.X, wantContentX, tol)
-	if !tt.HasText("Severance.S01E02.2160p.WEB-DL.mkv  ·  HEVC 10-bit · EAC3 Atmos") {
-		t.Fatalf("expected file footer text, texts=%v", tt.Texts())
+	if !tt.HasText("Severance.S01E02.2160p.WEB-DL.mkv") {
+		t.Fatalf("expected file footer filename, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("HEVC 10-bit · EAC3 Atmos") {
+		t.Fatalf("expected file footer codec specs, texts=%v", tt.Texts())
 	}
 
 	assertReactiveClean(t, tt)
@@ -3648,4 +3686,138 @@ func TestWelcomeWave2MediaAuthPreviewPNG(t *testing.T) {
 	w.closeSourceModal()
 	tt.Frame()
 }
+
+func TestLibraryMergedRecentsTab(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1080, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Sidebar rail should NOT contain a standalone Recents item.
+	if _, ok := tt.Find("Sidebar Icon " + NavRecents); ok {
+		t.Fatal("did not expect standalone Recents icon in sidebar rail")
+	}
+
+	// Open Library and click the in-page Recents tab.
+	w.SelectNav(NavAllMedia)
+	tt.Frame()
+	if err := tt.Click("Recents"); err != nil {
+		t.Fatalf("click Library Recents tab: %v", err)
+	}
+	tt.Frame()
+
+	if got := w.selectedNav.Peek(); got != NavAllMedia {
+		t.Fatalf("selectedNav = %q, want %q", got, NavAllMedia)
+	}
+	if got := w.libraryCategory.Peek(); got != CategoryRecents {
+		t.Fatalf("libraryCategory = %q, want %q", got, CategoryRecents)
+	}
+	if !w.isRailNavActive(NavAllMedia) {
+		t.Fatal("expected Library rail item to stay active on Recents tab")
+	}
+	if _, ok := tt.Find("Clear History"); !ok {
+		t.Fatal("expected Clear History button in header right on Recents tab")
+	}
+	if _, ok := tt.Find("Library Filter"); ok {
+		t.Fatal("did not expect Library Filter select on Recents tab")
+	}
+	if !tt.HasText("LocalClip.mp4") || !tt.HasText("Demo Live Stream") {
+		t.Fatalf("expected recent history items on Recents tab, texts=%v", tt.Texts())
+	}
+
+	// Filter to Network entries.
+	if err := tt.Click("Recents Filter"); err != nil {
+		t.Fatalf("open Recents Filter dropdown: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Network"); err != nil {
+		t.Fatalf("click Network filter: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Demo Live Stream") || tt.HasText("LocalClip.mp4") {
+		t.Fatalf("Network filter did not isolate network history entries")
+	}
+
+	// Switching back to All Media via Library tab restores poster wall & Library Filter.
+	if err := tt.Click("All Media"); err != nil {
+		t.Fatalf("click All Media tab: %v", err)
+	}
+	tt.Frame()
+	if got := w.libraryCategory.Peek(); got != CategoryAll {
+		t.Fatalf("libraryCategory = %q, want %q", got, CategoryAll)
+	}
+	if _, ok := tt.Find("Library Filter"); !ok {
+		t.Fatal("expected Library Filter select on All Media tab")
+	}
+
+	// Legacy SelectNav(NavRecents) routes directly to Library -> Recents tab.
+	w.SelectNav(NavRecents)
+	tt.Frame()
+	if got := w.selectedNav.Peek(); got != NavAllMedia {
+		t.Fatalf("SelectNav(NavRecents) selectedNav = %q, want %q", got, NavAllMedia)
+	}
+	if got := w.libraryCategory.Peek(); got != CategoryRecents {
+		t.Fatalf("SelectNav(NavRecents) libraryCategory = %q, want %q", got, CategoryRecents)
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestDetailPlayPrefersSmartTargetEpisodeOverCardPlayURL(t *testing.T) {
+	t.Parallel()
+
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	now := time.Now()
+	lib.mu.Lock()
+	sev := lib.details["s-severance"]
+	// Mirror welcomeLibrary.GetDetail, where MediaCard.PlayURL is populated (e.g. from episode 1).
+	sev.PlayURL = "http://127.0.0.1:9999/sev-101.mkv"
+	sev.Seasons = []Season{
+		{
+			Number: 2,
+			Title:  "Season 2",
+			Episodes: []Episode{
+				{ID: "ep-201", SeasonNum: 2, EpisodeNum: 1, Title: "Ep 1", Watched: true, LastPlayedAt: now.Add(-2 * time.Hour), PlayURL: "http://127.0.0.1:9999/s02e01.mkv"},
+				{ID: "ep-202", SeasonNum: 2, EpisodeNum: 2, Title: "Ep 2", Progress: 5 * time.Minute, LastPlayedAt: now.Add(-1 * time.Hour), PlayURL: "http://127.0.0.1:9999/s02e02.mkv"},
+				{ID: "ep-203", SeasonNum: 2, EpisodeNum: 3, Title: "Ep 3", Progress: 25*time.Minute + 20*time.Second, LastPlayedAt: now, PlayURL: "http://127.0.0.1:9999/s02e03.mkv"},
+			},
+		},
+	}
+	lib.mu.Unlock()
+
+	var playedURLs []string
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		Actions: WelcomeActions{
+			PlayURL: func(raw string) { playedURLs = append(playedURLs, raw) },
+		},
+	})
+	tt := ui.NewTester(w.View(), 1080, 900)
+	t.Cleanup(tt.Close)
+
+	w.OpenDetail("s-severance")
+	tt.Frame()
+
+	// The CTA must target the most recently played in-progress episode (S2 E3) and clicking it must play S2 E3, not det.PlayURL.
+	wantCTA := detailPlayCTALabel(sev)
+	if err := tt.Click(wantCTA); err != nil {
+		t.Fatalf("click smart episode CTA %q: %v (texts=%v)", wantCTA, err, tt.Texts())
+	}
+	if len(playedURLs) != 1 || playedURLs[0] != "http://127.0.0.1:9999/s02e03.mkv" {
+		t.Fatalf("playedURLs = %v, want [http://127.0.0.1:9999/s02e03.mkv]", playedURLs)
+	}
+}
+
 

@@ -26,7 +26,7 @@ func (m *Manager) managed(manifest Manifest, root string, external bool) *Manage
 }
 
 func (p *ManagedPlugin) snapshot() *ManagedPlugin {
-	return &ManagedPlugin{Manifest: p.Manifest, Root: p.Root, IsExternal: p.IsExternal, Enabled: p.Enabled, State: p.State}
+	return &ManagedPlugin{Manifest: p.Manifest, Root: p.Root, IsExternal: p.IsExternal, Development: p.Development, Enabled: p.Enabled, State: p.State}
 }
 
 func (m *Manager) dataPath(v Manifest, base string) string {
@@ -153,7 +153,7 @@ func (v Manifest) events() []string {
 
 func (v Manifest) lazy() bool {
 	events := v.events()
-	return len(events) > 0 && !slices.Contains(events, "onStartup")
+	return len(events) > 0 && !slices.Contains(events, "onStartup") && !slices.Contains(events, "onStartupFinished")
 }
 
 func (v Manifest) matches(event string) bool {

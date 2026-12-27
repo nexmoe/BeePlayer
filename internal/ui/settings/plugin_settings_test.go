@@ -639,8 +639,8 @@ func TestV4UISlotsOverridesWinnerSwitchAndReset(t *testing.T) {
 		t.Fatalf("click Installed & Store tab: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Browser Extensions") {
-		t.Fatal("expected Browser Extensions visible back on Tab 0")
+	if !tt.HasText("Installed Plugins") {
+		t.Fatal("expected Installed Plugins visible back on Tab 0")
 	}
 
 	assertReactiveClean(t, tt)

@@ -60,6 +60,7 @@ func BufferIndicatorView(props BufferIndicatorProps) {
 
 	ui.Show(isVisible, func() {
 		spin := ui.Loop(900*time.Millisecond, ui.Linear)
+		viewSize := ui.Current().Size()
 
 		ui.Box().
 			IgnoreInput(true).
@@ -73,11 +74,24 @@ func BufferIndicatorView(props BufferIndicatorProps) {
 				ui.Column().
 					Style(s.Dynamic(func() s.Attr {
 						pal := resolvePalette(props.Palette)
+						minW := float32(150)
+						maxW := float32(320)
+						if cw := viewSize.Get().Width; cw > 0 {
+							avail := max(float32(120), cw-32)
+							if avail < maxW {
+								maxW = avail
+							}
+							if avail < minW {
+								minW = avail
+							}
+						}
 						return s.Of(
 							s.Align(s.Center),
 							s.Gap(6),
 							s.Padding(12, 18),
-							s.MinWidth(150),
+							s.MinWidth(minW),
+							s.MaxWidth(maxW),
+							s.Overflow(s.Clip),
 							s.Radius(14),
 							s.BorderWidth(1),
 							s.BorderColor(pal.BorderSubtle),
@@ -216,6 +230,7 @@ func AdditionalInfoView(props AdditionalInfoProps) {
 
 	ui.Show(isVisible, func() {
 		c := ui.Current()
+		viewSize := c.Size()
 		clockSig := ui.NewSignal(c.Now().Format("15:04"))
 		batterySig := ui.NewSignal(queryOnBattery(props.OnBattery))
 
@@ -247,13 +262,18 @@ func AdditionalInfoView(props AdditionalInfoProps) {
 				if resolveLiquidGlass(props.UseLiquidGlass) {
 					rad = 14
 				}
+				maxCardW := float32(320)
+				if cw := viewSize.Get().Width; cw > 0 {
+					maxCardW = min(maxCardW, max(float32(140), cw-36))
+				}
 				return s.Of(
 					s.Position(s.Absolute),
 					s.Top(top),
 					s.Right(18),
 					s.Padding(8, 14),
 					s.Radius(rad),
-					s.MaxWidth(320),
+					s.MaxWidth(maxCardW),
+					s.Overflow(s.Clip),
 					s.Align(s.End),
 					s.Gap(4),
 					s.BorderWidth(1),
@@ -284,12 +304,17 @@ func AdditionalInfoView(props AdditionalInfoProps) {
 						return ""
 					}).Style(s.Dynamic(func() s.Attr {
 						pal := resolvePalette(props.Palette)
+						titleMaxW := float32(290)
+						if cw := viewSize.Get().Width; cw > 0 {
+							titleMaxW = min(titleMaxW, max(float32(112), cw-64))
+						}
 						return s.Of(
 							s.FontSize(13.5),
 							s.FontWeight(s.Medium),
 							s.TextColor(pal.TextPrimary),
-							s.MaxWidth(290),
+							s.MaxWidth(titleMaxW),
 							s.SingleLine(true),
+							s.Ellipsis("…"),
 						)
 					}))
 				})

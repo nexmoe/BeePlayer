@@ -3,13 +3,17 @@ package app
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/ai"
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
@@ -206,6 +210,187 @@ func (h *pluginHostsV2) Download(ctx context.Context, c plugin.HostCall) (plugin
 	return result(nil, e)
 }
 
+type pluginSourceMeta struct {
+	provider      *vfs.PluginSource
+	pluginID      string
+	key           string
+	name          string
+	multiInstance bool
+	scanEnabled   bool
+	scrape        *bool
+	hosts         *pluginHostsV2
+	call          plugin.HostCall
+}
+
+func decodePluginStreamPayload(v any) (vfs.PluginStream, error) {
+	var raw struct {
+		URL             string            `json:"url"`
+		Headers         map[string]string `json:"headers"`
+		Direct          bool              `json:"direct"`
+		Format          string            `json:"format"`
+		PreserveReferer bool              `json:"preserveReferer"`
+		ExpiresAt       int64             `json:"expiresAt"`
+		Variants        []struct {
+			Label      string            `json:"label"`
+			URL        string            `json:"url"`
+			Headers    map[string]string `json:"headers"`
+			Bandwidth  int64             `json:"bandwidth"`
+			Resolution string            `json:"resolution"`
+		} `json:"variants"`
+	}
+	if err := decode(v, &raw); err != nil {
+		return vfs.PluginStream{}, err
+	}
+	toHeader := func(m map[string]string) http.Header {
+		if len(m) == 0 {
+			return nil
+		}
+		h := make(http.Header, len(m))
+		for k, val := range m {
+			h.Set(k, val)
+		}
+		return h
+	}
+	out := vfs.PluginStream{
+		URL:             raw.URL,
+		Headers:         toHeader(raw.Headers),
+		Direct:          raw.Direct,
+		Format:          raw.Format,
+		PreserveReferer: raw.PreserveReferer,
+		ExpiresAt:       raw.ExpiresAt,
+	}
+	if len(raw.Variants) > 0 {
+		out.Variants = make([]vfs.PluginStreamVariant, 0, len(raw.Variants))
+		for _, rv := range raw.Variants {
+			out.Variants = append(out.Variants, vfs.PluginStreamVariant{
+				Label:      rv.Label,
+				URL:        rv.URL,
+				Headers:    toHeader(rv.Headers),
+				Bandwidth:  rv.Bandwidth,
+				Resolution: rv.Resolution,
+			})
+		}
+	}
+	return out, nil
+}
+
+func buildPluginVFSProvider(sourceID, name string, fields map[string]string, meta pluginSourceMeta) (*vfs.PluginSource, error) {
+	// An instance retains its configuration across reloads, never the JS callbacks
+	// of a retired generation. During staging the old binding is still first.
+	hosts, pluginID, key := meta.hosts, meta.pluginID, meta.key
+	current := func() (pluginSourceMeta, error) {
+		for _, b := range hosts.list(pluginID, "source") {
+			if b.key == key {
+				return b.data.(pluginSourceMeta), nil
+			}
+		}
+		return pluginSourceMeta{}, fs.ErrClosed
+	}
+	withConfig := fields != nil || meta.multiInstance
+	instanceCtx := map[string]any{
+		"sourceId": sourceID,
+		"preview":  strings.HasPrefix(sourceID, "preview-"),
+		"config":   maps.Clone(fields),
+	}
+	invoke := func(ctx context.Context, method string, arg any) (any, error) {
+		active, err := current()
+		if err != nil {
+			return nil, err
+		}
+		fn := active.call.Callbacks["0."+method]
+		if fn == nil {
+			switch method {
+			case "getMetadata":
+				return nil, nil
+			case "getSubtitles", "search":
+				return []any{}, nil
+			}
+			return nil, fs.ErrInvalid
+		}
+		if withConfig {
+			return fn(ctx, arg, instanceCtx)
+		}
+		return fn(ctx, arg)
+	}
+	opts := vfs.PluginSourceOptions{
+		ID:   sourceID,
+		Name: cmp.Or(name, meta.name, sourceID),
+		AllowsURL: func(raw string) bool {
+			active, err := current()
+			return err == nil && active.call.AllowsNetwork != nil && active.call.AllowsNetwork(raw)
+		},
+		HasMetadata: func() bool {
+			active, err := current()
+			return err == nil && active.call.Callbacks["0.getMetadata"] != nil
+		},
+		GetMetadata: func(ctx context.Context, path string) (vfs.PluginMetadata, error) {
+			v, e := invoke(ctx, "getMetadata", path)
+			if e != nil || v == nil {
+				return vfs.PluginMetadata{}, e
+			}
+			var out vfs.PluginMetadata
+			e = decode(v, &out)
+			return out, e
+		},
+		List: func(ctx context.Context, path string) ([]vfs.Entry, error) {
+			v, e := invoke(ctx, "list", path)
+			if e != nil {
+				return nil, e
+			}
+			var rows []vfs.Entry
+			if e = decode(v, &rows); e != nil {
+				return nil, e
+			}
+			active, err := current()
+			if err != nil {
+				return nil, err
+			}
+			for n := range rows {
+				if rows[n].Scrape == nil {
+					rows[n].Scrape = active.scrape
+				}
+			}
+			return rows, nil
+		},
+		Stat: func(ctx context.Context, path string) (vfs.Entry, error) {
+			v, e := invoke(ctx, "stat", path)
+			if e != nil {
+				return vfs.Entry{}, e
+			}
+			if v == nil {
+				return vfs.Entry{}, fs.ErrNotExist
+			}
+			var row vfs.Entry
+			e = decode(v, &row)
+			return row, e
+		},
+		ResolveStream: func(ctx context.Context, path string) (vfs.PluginStream, error) {
+			v, e := invoke(ctx, "resolveStream", path)
+			if e != nil {
+				return vfs.PluginStream{}, e
+			}
+			return decodePluginStreamPayload(v)
+		},
+	}
+	opts.GetSubtitles = func(ctx context.Context, path string) ([]vfs.RemoteSubtitle, error) {
+		v, e := invoke(ctx, "getSubtitles", path)
+		if e != nil {
+			return nil, e
+		}
+		var rows []vfs.RemoteSubtitle
+		return rows, decode(v, &rows)
+	}
+	opts.Search = func(ctx context.Context, query string) ([]vfs.Entry, error) {
+		v, e := invoke(ctx, "search", query)
+		if e != nil {
+			return nil, e
+		}
+		var rows []vfs.Entry
+		return rows, decode(v, &rows)
+	}
+	return vfs.NewPluginSource(opts)
+}
+
 func (h *pluginHostsV2) VFS(ctx context.Context, c plugin.HostCall) (plugin.HostResult, error) {
 	spec := object(arg(c, 0))
 	key := cmp.Or(str(arg(c, 0)), str(spec["id"]), c.PluginID)
@@ -267,68 +452,59 @@ func (h *pluginHostsV2) VFS(ctx context.Context, c plugin.HostCall) (plugin.Host
 			return result(nil, fmt.Errorf("source requires %s", k))
 		}
 	}
-	pl := h.managed(c.PluginID)
-	if pl == nil {
+	if c.AllowsNetwork == nil {
 		release()
 		return result(nil, fs.ErrNotExist)
 	}
-	call := func(ctx context.Context, method, path string, dst any) error {
-		v, e := c.Callbacks["0."+method](ctx, path)
-		if e != nil {
-			return e
-		}
-		return decode(v, dst)
+	multiInstance, _ := spec["multiInstance"].(bool)
+	scanEnabled := true
+	if sv, ok := spec["scan"].(bool); ok {
+		scanEnabled = sv
 	}
-	opts := vfs.PluginSourceOptions{ID: key, Name: cmp.Or(str(spec["name"]), key), AllowsURL: pl.Manifest.AllowsNetwork,
-		List: func(ctx context.Context, path string) ([]vfs.Entry, error) {
-			var rows []vfs.Entry
-			e := call(ctx, "list", path, &rows)
-			return rows, e
-		},
-		Stat: func(ctx context.Context, path string) (vfs.Entry, error) {
-			var row vfs.Entry
-			e := call(ctx, "stat", path, &row)
-			return row, e
-		},
-		ResolveStream: func(ctx context.Context, path string) (vfs.PluginStream, error) {
-			var stream struct {
-				URL     string
-				Headers map[string]string
-			}
-			e := call(ctx, "resolveStream", path, &stream)
-			headers := make(http.Header)
-			for k, v := range stream.Headers {
-				headers.Set(k, v)
-			}
-			return vfs.PluginStream{URL: stream.URL, Headers: headers}, e
-		}}
-	if c.Callbacks["0.getSubtitles"] != nil {
-		opts.GetSubtitles = func(ctx context.Context, path string) ([]vfs.RemoteSubtitle, error) {
-			var rows []vfs.RemoteSubtitle
-			e := call(ctx, "getSubtitles", path, &rows)
-			return rows, e
-		}
+	meta := pluginSourceMeta{
+		pluginID:      c.PluginID,
+		key:           key,
+		name:          cmp.Or(str(spec["name"]), key),
+		multiInstance: multiInstance,
+		scanEnabled:   scanEnabled,
+		hosts:         h,
+		call:          c,
 	}
-	p, e := vfs.NewPluginSource(opts)
+	if raw, ok := spec["scrape"]; ok {
+		scrape, valid := raw.(bool)
+		if !valid {
+			release()
+			return result(nil, errors.New("scrape must be a boolean"))
+		}
+		meta.scrape = &scrape
+	}
+	p, e := buildPluginVFSProvider(key, meta.name, nil, meta)
 	if e != nil {
 		release()
 		return result(nil, e)
 	}
+	meta.provider = p
 	host := sourceHost{h.a}
-	if b := h.find(c.PluginID, "source", key, c.Instance); b != nil {
-		h.a.media.sources.Replace(p)
-	} else if e = host.Register(p); e != nil {
-		release()
-		_ = p.Close()
-		return result(nil, e)
+	if !multiInstance {
+		if b := h.find(c.PluginID, "source", key, c.Instance); b != nil {
+			h.a.media.sources.Replace(p)
+		} else if e = host.Register(p); e != nil {
+			release()
+			_ = p.Close()
+			return result(nil, e)
+		}
 	}
-	b := &pluginBinding{kind: "source", key: key, call: c, data: p}
+	b := &pluginBinding{kind: "source", key: key, call: c, data: meta}
 	offs = append(offs, h.register(b, func() {
-		if current, _ := h.a.media.sources.Get(key); current == p {
-			if prev := h.find(c.PluginID, "source", key, c.Instance); prev != nil {
-				h.a.media.sources.Replace(prev.data.(vfs.Provider))
-			} else {
-				host.Remove(key)
+		if !multiInstance {
+			if current, _ := h.a.media.sources.Get(key); current == p {
+				if prev := h.find(c.PluginID, "source", key, c.Instance); prev != nil {
+					if pm, ok := prev.data.(pluginSourceMeta); ok && pm.provider != nil {
+						h.a.media.sources.Replace(pm.provider)
+					}
+				} else {
+					host.Remove(key)
+				}
 			}
 		}
 		_ = p.Close()
@@ -336,28 +512,259 @@ func (h *pluginHostsV2) VFS(ctx context.Context, c plugin.HostCall) (plugin.Host
 	return plugin.HostResult{Release: release}, nil
 }
 
-func (a *Application) configurePluginSource(ctx context.Context, cfg welcome.SourceConfig) (library.Source, error) {
-	_ = a.Plugins.TriggerActivation("onSource:" + cfg.PluginID)
-	for _, b := range a.pluginHosts.list(cfg.PluginID, "source") {
-		p := b.data.(vfs.Provider)
-		for _, schema := range a.pluginSourceSchemas() {
-			if schema.PluginID == cfg.PluginID {
-				for _, f := range schema.Fields {
-					if f.Type == "secret" && cfg.PluginFields[f.Key] != "" {
-						if e := a.pluginHosts.Set("plugin:"+cfg.PluginID+":source:"+f.Key, []byte(cfg.PluginFields[f.Key])); e != nil {
-							return library.Source{}, e
-						}
-					}
+func (a *Application) pluginSecretFieldKeys(pluginID string) map[string]bool {
+	out := make(map[string]bool)
+	for _, schema := range a.pluginSourceSchemas() {
+		if schema.PluginID == pluginID {
+			for _, f := range schema.Fields {
+				if strings.EqualFold(f.Type, "secret") {
+					out[f.Key] = true
 				}
 			}
 		}
-		if login := b.call.Callbacks["0.login"]; login != nil {
-			if _, e := login(ctx, cfg.PluginFields); e != nil {
-				return library.Source{}, e
+	}
+	return out
+}
+
+func (a *Application) configurePluginSource(ctx context.Context, id string, cfg welcome.SourceConfig) (library.Source, error) {
+	if a.Plugins != nil {
+		_ = a.Plugins.TriggerActivation("onSource:" + cfg.PluginID)
+	}
+	bindings := a.pluginHosts.list(cfg.PluginID, "source")
+	if len(bindings) == 0 {
+		return library.Source{}, fs.ErrNotExist
+	}
+	meta, ok := bindings[0].data.(pluginSourceMeta)
+	if !ok {
+		return library.Source{}, fs.ErrInvalid
+	}
+
+	isNew := id == ""
+	var old library.Source
+	if !isNew {
+		var err error
+		old, err = a.LibraryDB.GetSource(ctx, id)
+		if err != nil {
+			return old, err
+		}
+	}
+
+	instanceID := id
+	if isNew {
+		if meta.multiInstance {
+			instanceID = mediaID()
+		} else {
+			instanceID = meta.provider.ID()
+		}
+	}
+
+	// Merge persisted secret fields when editing with blank secret inputs.
+	secretKeys := a.pluginSecretFieldKeys(cfg.PluginID)
+	savedSecrets := make(map[string]string)
+	if old.SecretRef != "" {
+		if raw, err := a.Secrets.Get(old.SecretRef); err == nil {
+			_ = json.Unmarshal(raw, &savedSecrets)
+		}
+	}
+	mergedFields := make(map[string]string, len(cfg.PluginFields)+len(savedSecrets))
+	publicFields := make(map[string]string, len(cfg.PluginFields))
+	newSecrets := make(map[string]string, len(savedSecrets))
+	maps.Copy(newSecrets, savedSecrets)
+
+	for k, v := range cfg.PluginFields {
+		if secretKeys[k] {
+			if v != "" {
+				newSecrets[k] = v
+				// Preserve legacy single-instance secret key convention as well.
+				if err := a.pluginHosts.Set("plugin:"+cfg.PluginID+":source:"+k, []byte(v)); err != nil {
+					return library.Source{}, err
+				}
+			}
+		} else {
+			publicFields[k] = v
+			mergedFields[k] = v
+		}
+	}
+	for k, v := range newSecrets {
+		if v != "" {
+			a.Plugins.RegisterSecret(cfg.PluginID, v)
+			mergedFields[k] = v
+		}
+	}
+
+	instanceCtx := map[string]any{
+		"sourceId": instanceID,
+		"config":   maps.Clone(mergedFields),
+	}
+	if onCfg := meta.call.Callbacks["0.onConfigure"]; onCfg != nil {
+		if _, err := onCfg(ctx, mergedFields, instanceCtx); err != nil {
+			return library.Source{}, err
+		}
+	} else if login := meta.call.Callbacks["0.login"]; login != nil {
+		if _, err := login(ctx, mergedFields, instanceCtx); err != nil {
+			return library.Source{}, err
+		}
+	}
+
+	displayName := firstNonempty(strings.TrimSpace(cfg.Name), meta.name, instanceID)
+	var provider *vfs.PluginSource
+	if meta.multiInstance {
+		var err error
+		provider, err = buildPluginVFSProvider(instanceID, displayName, mergedFields, meta)
+		if err != nil {
+			return library.Source{}, err
+		}
+	} else {
+		provider = meta.provider
+	}
+
+	persistedCfg := welcome.SourceConfig{
+		Kind:         welcome.SourcePlugin,
+		Name:         displayName,
+		PluginID:     cfg.PluginID,
+		PluginFields: publicFields,
+	}
+	settingsJSON, err := json.Marshal(persistedCfg)
+	if err != nil {
+		if meta.multiInstance {
+			_ = provider.Close()
+		}
+		return library.Source{}, err
+	}
+
+	secretRef := ""
+	if len(newSecrets) > 0 {
+		raw, _ := json.Marshal(newSecrets)
+		secretRef = "vfs.source." + instanceID + "." + mediaID()
+		if err := a.Secrets.Set(secretRef, raw); err != nil {
+			if meta.multiInstance {
+				_ = provider.Close()
+			}
+			return library.Source{}, err
+		}
+	}
+
+	row := library.Source{
+		ID:          instanceID,
+		Kind:        string(vfs.SourcePlugin),
+		Name:        displayName,
+		Endpoint:    firstNonempty(publicFields["endpoint"], publicFields["url"], publicFields["host"]),
+		ConfigJSON:  string(settingsJSON),
+		SecretRef:   secretRef,
+		ScanEnabled: meta.scanEnabled,
+	}
+	if err := a.LibraryDB.PutSource(ctx, row); err != nil {
+		if meta.multiInstance {
+			_ = provider.Close()
+		}
+		if secretRef != "" {
+			_ = a.Secrets.Delete(secretRef)
+		}
+		return library.Source{}, err
+	}
+
+	m := &a.media
+	m.sourceMu.Lock()
+	if meta.multiInstance {
+		if prev := m.sources.Replace(provider); prev != nil {
+			mediaWarning("close replaced plugin source", prev.Close())
+		}
+	} else if _, exists := m.sources.Get(provider.ID()); !exists {
+		_ = m.sources.Register(provider)
+	}
+	if old.SecretRef != "" && old.SecretRef != secretRef {
+		mediaWarning("delete replaced plugin source credential", a.Secrets.Delete(old.SecretRef))
+	}
+	delete(m.sourceErrors, instanceID)
+	m.liveSources[instanceID] = row
+	m.sourceMu.Unlock()
+	m.changes.notify()
+
+	if row.ScanEnabled && (isNew || a.Config.Bool(config.KeyLibraryAutoScan)) {
+		if scanCtx, done, serr := a.startMediaWork(); serr == nil {
+			m.sourceMu.Lock()
+			scan := m.beginSourceScan(instanceID)
+			m.sourceMu.Unlock()
+			go func() {
+				defer done()
+				_, err := a.runSourceScan(scanCtx, instanceID, scan)
+				mediaWarning("scan plugin source", err)
+			}()
+		}
+	}
+	return row, nil
+}
+
+func (a *Application) deletePluginSource(ctx context.Context, row library.Source) {
+	if a.pluginHosts == nil {
+		return
+	}
+	cfg, err := sourceSettings(row)
+	if err != nil || cfg.PluginID == "" {
+		return
+	}
+	for _, b := range a.pluginHosts.list(cfg.PluginID, "source") {
+		if meta, ok := b.data.(pluginSourceMeta); ok {
+			if onDel := meta.call.Callbacks["0.onDelete"]; onDel != nil {
+				_, _ = onDel(ctx, map[string]any{"sourceId": row.ID})
 			}
 		}
-		e := a.ensureProviderRow(ctx, p)
-		return library.Source{ID: p.ID(), Kind: string(p.Kind()), Name: providerName(p)}, e
 	}
-	return library.Source{}, fs.ErrNotExist
+}
+
+func (a *Application) restorePluginSource(ctx context.Context, row library.Source) bool {
+	if a.pluginHosts == nil {
+		return false
+	}
+	cfg, err := sourceSettings(row)
+	if err != nil || cfg.PluginID == "" {
+		return false
+	}
+	if a.Plugins != nil {
+		_ = a.Plugins.TriggerActivation("onSource:" + cfg.PluginID)
+	}
+	bindings := a.pluginHosts.list(cfg.PluginID, "source")
+	if len(bindings) == 0 {
+		return false
+	}
+	meta, ok := bindings[0].data.(pluginSourceMeta)
+	if !ok {
+		return false
+	}
+	if !meta.multiInstance {
+		if _, exists := a.VFSRegistry.Get(row.ID); exists {
+			return true
+		}
+		return false
+	}
+
+	mergedFields := make(map[string]string, len(cfg.PluginFields))
+	maps.Copy(mergedFields, cfg.PluginFields)
+	if row.SecretRef != "" {
+		if raw, serr := a.Secrets.Get(row.SecretRef); serr == nil {
+			var secrets map[string]string
+			if json.Unmarshal(raw, &secrets) == nil {
+				for _, secret := range secrets {
+					a.Plugins.RegisterSecret(cfg.PluginID, secret)
+				}
+				maps.Copy(mergedFields, secrets)
+			}
+		} else if !errors.Is(serr, mygo.ErrSecretNotFound) {
+			return false
+		}
+	}
+
+	provider, err := buildPluginVFSProvider(row.ID, row.Name, mergedFields, meta)
+	if err != nil {
+		return false
+	}
+	m := &a.media
+	m.sourceMu.Lock()
+	if prev := m.sources.Replace(provider); prev != nil {
+		mediaWarning("close replaced plugin source", prev.Close())
+	}
+	m.liveSources[row.ID] = row
+	delete(m.sourceErrors, row.ID)
+	m.sourceMu.Unlock()
+	return true
 }

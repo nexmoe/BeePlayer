@@ -437,7 +437,7 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 		}
 		att, err := svc.SaveImageAttachment(context.Background(), tid, name, data)
 		if err != nil {
-			a.composerError.Set(err.Error())
+			a.setComposerError(err.Error(), false)
 			return
 		}
 		cur := slices.Clone(a.attachments.Peek())
@@ -499,6 +499,9 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 		atts := a.attachments.Peek()
 		editing := a.editingMsgID.Peek() != ""
 		if text == "" && len(atts) == 0 && (!editing || len(a.editingImageIDs) == 0) {
+			return
+		}
+		if !a.checkTranscriptReadyForPrompt(text, "") {
 			return
 		}
 		imgIDs := make([]string, 0, len(atts))
@@ -944,8 +947,18 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 										s.MaxLines(1),
 										s.Ellipsis("…"),
 										s.Dynamic(func() s.Attr {
+											pw := float32(0)
+											if panelWidth != nil {
+												pw = panelWidth.Get()
+											}
 											if expanded.Get() {
+												if pw > 0 && pw < sidebarCompactBreakpoint {
+													return s.MaxWidth(max(float32(120), pw-140))
+												}
 												return s.MaxWidth(220)
+											}
+											if pw > 0 && pw < sidebarCompactBreakpoint {
+												return s.MaxWidth(max(float32(72), pw-232))
 											}
 											return s.MaxWidth(140)
 										}),
@@ -1026,7 +1039,7 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 			// Native @ Fluid Hover Mention Menu anchored 8px above capsuleEl.
 			// SwallowOutside is false so clicking back into the editor stays natural.
 			ui.PopoverBase(capsuleEl, a.mentionOpen, func(panel ui.Element) {
-				c.populateAgentMentionPopover(panel, insertMentionOption)
+				c.populateAgentMentionPopover(panel, panelWidth, insertMentionOption)
 			}, ui.Placement{
 				Side:           ui.SideTop,
 				Align:          s.Start,
@@ -1042,6 +1055,7 @@ func (c *Controller) renderAgentChatComposer(panelWidth ui.Reader[float32]) {
 // VidBee's @ mention menu with an animated FluidHoverHighlight sliding pill.
 func (c *Controller) populateAgentMentionPopover(
 	panel ui.Element,
+	panelWidth ui.Reader[float32],
 	onSelect func(composerMentionOption),
 ) {
 	tk := cinemaSidebarTokens
@@ -1073,8 +1087,16 @@ func (c *Controller) populateAgentMentionPopover(
 			s.BorderWidth(1),
 			s.BorderColor(s.RGBA(255, 255, 255, 0.12)),
 			s.Shadow(s.BoxShadow{Y: -6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.55)}),
-			s.MaxWidth(384),
 			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				maxW := float32(384)
+				if panelWidth != nil {
+					if pw := panelWidth.Get(); pw > 0 {
+						maxW = min(maxW, max(float32(180), pw-16))
+					}
+				}
+				return s.MaxWidth(maxW)
+			}),
 		).
 		OnKey(func(ev ui.KeyEvent) bool {
 			opts := a.filteredMentionOptions(a.mentionQuery.Peek())
@@ -1213,8 +1235,12 @@ func (c *Controller) populateAgentModelSelectPopover(
 			s.Shadow(s.BoxShadow{Y: -6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.55)}),
 			s.Overflow(s.Clip),
 			s.Dynamic(func() s.Attr {
-				maxW := max(float32(220), panelWidth.Get()-24)
-				return s.Width(min(float32(288), maxW))
+				pw := panelWidth.Get()
+				avail := max(float32(180), pw-16)
+				if pw <= 0 {
+					avail = 288
+				}
+				return s.Width(min(float32(288), avail))
 			}),
 		).
 		OnKey(func(ev ui.KeyEvent) bool {

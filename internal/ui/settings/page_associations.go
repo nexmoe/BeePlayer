@@ -441,6 +441,7 @@ func (as *AssociationsPageState) ApplyAssociations() error {
 
 	if err != nil {
 		if errors.Is(err, platform.ErrUserActionRequired) {
+			_ = as.w.deps.Config.Set(config.KeyDismissDefaultPlayerPrompt, true)
 			as.hasPendingChanges.Set(false)
 			as.setStatus(i18n.T("settings.associations.statusDefaultAppsOpened"), "info")
 			return err
@@ -448,6 +449,7 @@ func (as *AssociationsPageState) ApplyAssociations() error {
 		as.setStatus(err.Error(), "error")
 		return err
 	}
+	_ = as.w.deps.Config.Set(config.KeyDismissDefaultPlayerPrompt, true)
 	as.hasPendingChanges.Set(false)
 	as.setStatus(i18n.Tf("settings.associations.statusApplied", map[string]any{"count": len(sel)}), "positive")
 	return nil
@@ -1045,7 +1047,13 @@ func (w *SettingsWindow) renderAssocFormatSelector(rc *renderCtx, as *Associatio
 
 func (w *SettingsWindow) renderAssocCustomExtensions(rc *renderCtx, as *AssociationsPageState) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		customRowStyle := []s.Attr{s.Width(s.Fill), s.Align(s.Center), s.Gap(8)}
+		descMinW := float32(0)
+		if rc.isCompact() {
+			customRowStyle = append(customRowStyle, s.Wrap(true))
+			descMinW = 120
+		}
+		ui.Row().Style(customRowStyle...).Children(func() {
 			ui.TextInput(as.customExtInput).
 				Placeholder(".rmvb").
 				Label(i18n.T("settings.associations.customExtLabel")).
@@ -1053,7 +1061,7 @@ func (w *SettingsWindow) renderAssocCustomExtensions(rc *renderCtx, as *Associat
 			ui.TextInput(as.customDescInput).
 				Placeholder(i18n.T("settings.associations.customDescPlaceholder")).
 				Label(i18n.T("settings.associations.customDescLabel")).
-				Style(s.Grow(1), s.MinWidth(0), kubaiInputStyle(rc.sc))
+				Style(s.Grow(1), s.MinWidth(descMinW), kubaiInputStyle(rc.sc))
 			ui.Button(i18n.T("common.add")).
 				Label(i18n.T("settings.associations.addCustomLabel")).
 				Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).

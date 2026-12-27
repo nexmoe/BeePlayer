@@ -41,6 +41,43 @@ func TestEmbeddedSkills(t *testing.T) {
 	}
 }
 
+func TestTranscriptRequirementDetection(t *testing.T) {
+	for _, skill := range []string{"overview", "generate-faq", "create-mindmap", "bullet-points", "extract-statistics", "improve-grammar", "paraphrase-content", "translate", "article-rewrite"} {
+		if !SkillRequiresTranscript(skill) {
+			t.Errorf("expected SkillRequiresTranscript(%q) = true", skill)
+		}
+		if !PromptRequiresTranscript("$" + skill) {
+			t.Errorf("expected PromptRequiresTranscript($%s) = true", skill)
+		}
+	}
+	if SkillRequiresTranscript("custom-visual-tool") {
+		t.Errorf("unexpected SkillRequiresTranscript(custom-visual-tool) = true")
+	}
+	for _, prompt := range []string{
+		"@transcript summarize",
+		"please check @transcript，谢谢",
+		"Run $overview for this video",
+		"  $TRANSLATE to Chinese",
+	} {
+		if !PromptRequiresTranscript(prompt) {
+			t.Errorf("expected PromptRequiresTranscript(%q) = true", prompt)
+		}
+	}
+	for _, prompt := range []string{
+		"",
+		"Seek to 01:30",
+		"Capture a frame at 10s",
+		"What is the resolution of @video?",
+		"Check @chapters please",
+		"email@transcript.example.com",
+		"price is $100",
+	} {
+		if PromptRequiresTranscript(prompt) {
+			t.Errorf("expected PromptRequiresTranscript(%q) = false", prompt)
+		}
+	}
+}
+
 func TestFormatMarkdownExport(t *testing.T) {
 	got := FormatMarkdownExport("Episode *one*", "https://example.test/v", "Thought for 3 seconds", "## Summary\n\nWhat happened.")
 	want := "# Episode \\*one\\*\n\nSource: <https://example.test/v>\n\n*Thought for 3 seconds*\n\n## Summary\n\nWhat happened.\n"

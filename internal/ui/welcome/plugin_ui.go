@@ -553,83 +553,6 @@ func mutationBadgeTone(m pluginui.SlotMutation) string {
 	return "brand"
 }
 
-func renderPluginAugmentBadges(id string, augments []pluginui.SlotMutation, colors func() studio.Colors) {
-	for _, aug := range augments {
-		txt := mutationBadgeText(aug)
-		if txt == "" {
-			txt = strings.TrimSpace(aug.Surface.Title)
-		}
-		if txt == "" {
-			continue
-		}
-		tone := mutationBadgeTone(aug)
-		ui.Badge(txt).
-			Label("Sidebar Badge " + id + " " + aug.ID).
-			Style(
-				studio.BadgeStyle(colors, tone),
-				s.Height(18),
-				s.Padding(0, 6),
-				s.FontSize(10.5),
-				s.NoShrink(true),
-			)
-	}
-}
-
-func (w *WelcomeWindow) renderPluginSidebarNavItem(it pluginui.ResolvedItem, colors func() studio.Colors) {
-	if it.Mutation == nil {
-		return
-	}
-	m := *it.Mutation
-	route := firstNonEmptyStr(m.Surface.Route, m.PluginID+"/"+m.ID)
-	navID := PluginNavID(route)
-	title := firstNonEmptyStr(m.Surface.Title, m.ID)
-	iconName := firstNonEmptyStr(m.Surface.Icon, "puzzle")
-
-	studio.SidebarNavRow(studio.NavRowOptions{
-		ID:      navID,
-		Label:   title,
-		Title:   title,
-		Tooltip: m.Surface.Tooltip,
-		Selected: func() bool {
-			return w.detailID.Get() == "" && strings.TrimSpace(w.searchQuery.Get()) == "" && w.selectedNav.Get() == navID
-		},
-		OnClick: func() {
-			if m.Surface.Route != "" || m.Surface.Action == "" {
-				w.NavigatePluginRoute(route)
-			}
-			if m.Surface.Action != "" {
-				w.emitPluginAction(m.PluginID, firstNonEmptyStr(m.Surface.SurfaceID, "welcome.sidebar.nav"), m.Surface.Action, m.Surface.Meta)
-			}
-		},
-		RenderIcon: func(hovered func() bool) ui.Element {
-			return ui.Box().
-				Style(
-					s.Width(studio.SidebarIconBoxSize),
-					s.Height(studio.SidebarIconBoxSize),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-				).Children(func() {
-				welcomeLineIcon(iconName, 15, 1.65, studio.MutedIconColor)
-			})
-		},
-		Trailing: func() {
-			if badge := mutationBadgeText(m); badge != "" {
-				ui.Badge(badge).
-					Label("Sidebar Badge " + navID).
-					Style(
-						studio.BadgeStyle(colors, mutationBadgeTone(m)),
-						s.Height(18),
-						s.Padding(0, 6),
-						s.FontSize(10.5),
-						s.NoShrink(true),
-					)
-			}
-			renderPluginAugmentBadges(navID, it.Augments, colors)
-		},
-	}, colors)
-}
-
 func (w *WelcomeWindow) findPluginPageMutation(route string) (pluginui.SlotMutation, bool) {
 	slots := w.pluginSlots()
 	if slots == nil || route == "" {
@@ -702,8 +625,11 @@ func (w *WelcomeWindow) renderPluginPageView(_ context.Context, activeRoute stri
 			s.Grow(1),
 			s.MinHeight(0),
 			s.Width(s.Fill),
-			s.Padding(6, studio.ContentPadX, 32, studio.ContentPadX),
 			s.Gap(16),
+			s.Dynamic(func() s.Attr {
+				px := currentPagePadX()
+				return s.Padding(PagePadTop, px, PagePadBottom, px)
+			}),
 		).Children(func() {
 		ui.Dynamic(func() {
 			_ = w.pluginRev.Get()

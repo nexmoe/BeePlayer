@@ -78,7 +78,7 @@ func (c *Controller) SetReviewMarkers(
 				c.lastGroup.Set(GroupTranscript)
 			}
 			if c.trailingGroup != nil && c.trailingGroup.Peek() == GroupReviewMarkers {
-				c.trailingGroup.Set(GroupTranscript)
+				c.setTrailingGroup(GroupTranscript)
 			}
 		}
 		if c.review.rev != nil {
@@ -104,7 +104,7 @@ func (c *Controller) ShowReviewMarkersTab() {
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)
 	c.lastGroup.Set(GroupReviewMarkers)
-	c.trailingGroup.Set(GroupReviewMarkers)
+	c.setTrailingGroup(GroupReviewMarkers)
 }
 
 func (c *Controller) hasReviewMarkersTabTracked() bool {

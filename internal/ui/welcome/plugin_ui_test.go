@@ -318,19 +318,19 @@ func TestPluginSidebarNavGroupsBadgesAndCustomPages(t *testing.T) {
 		t.Fatalf("expected CSS design tokens in RenderedHTML, got %s", htmlDoc)
 	}
 
-	// Test hide on built-in sidebar item (e.g. hide Recents)
+	// Test hide on built-in sidebar item (e.g. hide Downloads)
 	if err := slots.RegisterMutation(pluginui.SlotMutation{
-		ID:           "hide-recents",
+		ID:           "hide-downloads",
 		PluginID:     "io.test.anime",
 		SlotID:       pluginui.SlotWelcomeSidebarNav,
 		Kind:         pluginui.MutationHide,
-		TargetAnchor: "builtin:welcome.sidebar.recents",
+		TargetAnchor: pluginui.AnchorWelcomeSidebarDownloads,
 	}); err != nil {
-		t.Fatalf("RegisterMutation hide recents failed: %v", err)
+		t.Fatalf("RegisterMutation hide downloads failed: %v", err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("Recents"); ok {
-		t.Fatal("expected Recents nav item hidden by SlotWelcomeSidebarNav hide mutation")
+	if _, ok := tt.Find("Downloads"); ok {
+		t.Fatal("expected Downloads nav item hidden by SlotWelcomeSidebarNav hide mutation")
 	}
 
 	mu.Lock()
@@ -803,23 +803,17 @@ func TestPluginDetailUpgradesSDUIWebViewAutoHeightLoadHTMLAndHero(t *testing.T) 
 	sendAutoHeight(680)
 	tt.Frame()
 	r := findUnclipped(t, tt, "Plugin Detail WebView Trivia WebView")
-	if r.H != 680 {
-		t.Errorf("expected Trivia WebView height=680, got %.1f", r.H)
-	}
+	assertDIPNear(t, "Trivia WebView height", r.H, 680, 0.5)
 
 	sendAutoHeight(10) // clamps to 48
 	tt.Frame()
 	r = findUnclipped(t, tt, "Plugin Detail WebView Trivia WebView")
-	if r.H != 48 {
-		t.Errorf("expected Trivia WebView min-clamped height=48, got %.1f", r.H)
-	}
+	assertDIPNear(t, "Trivia WebView min-clamped height", r.H, 48, 0.5)
 
 	sendAutoHeight(5000) // clamps to 2400
 	tt.Frame()
 	r = findUnclipped(t, tt, "Plugin Detail WebView Trivia WebView")
-	if r.H != 2400 {
-		t.Errorf("expected Trivia WebView max-clamped height=2400, got %.1f", r.H)
-	}
+	assertDIPNear(t, "Trivia WebView max-clamped height", r.H, 2400, 0.5)
 
 	// Verify welcome.detail.hero exclusive replace + Error Boundary fallback
 	if err := sdui.Render("io.test.hero", "custom-hero", &pluginui.SDUINode{

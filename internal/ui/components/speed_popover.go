@@ -375,6 +375,7 @@ func (a *SpeedWheelAccumulator) Apply(ev ui.ScrollEvent, currentSpeed float64, n
 type SpeedPopoverProps struct {
 	Speed          func() float64
 	Step           func() float64
+	MaxWidth       func() float32
 	UseLiquidGlass func() bool
 	Palette        func() theme.Palette
 	OnSpeedChange  func(speed float64)
@@ -448,13 +449,32 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 		}
 	})
 
+	resolvedWidth := func() float32 {
+		w := speedPopoverWidth
+		if props.MaxWidth != nil {
+			if mw := props.MaxWidth(); mw > 0 && mw < w {
+				w = mw
+			}
+		}
+		return w
+	}
+
 	StyleCinemaPopoverSurface(panel, CinemaPopoverRadius, props.UseLiquidGlass)
 	panel.
 		Label("Speed Menu").
-		Style(s.Of(
-			s.Width(speedPopoverWidth),
-			s.Padding(speedPopoverPad),
-		)).
+		Style(s.Dynamic(func() s.Attr {
+			w := resolvedWidth()
+			padX := speedPopoverPad
+			if w < 310 {
+				padX = 14
+			}
+			return s.Of(
+				s.Width(w),
+				s.MaxWidth(w),
+				s.Padding(speedPopoverPad, padX),
+				s.Overflow(s.Clip),
+			)
+		})).
 		OnScroll(func(ev ui.ScrollEvent) bool {
 			if dragging.Peek() {
 				return true
@@ -479,14 +499,16 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 						s.Width(s.Fill),
 						s.Align(s.Center),
 						s.Justify(s.SpaceBetween),
+						s.Gap(8),
 					)).
 					Children(func() {
-						ui.Column().Style(s.Of(s.Gap(3))).Children(func() {
+						ui.Column().Style(s.Of(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(3))).Children(func() {
 							ui.Text(i18n.T("osc.speed.title")).Style(s.Of(
 								s.FontSize(16),
 								s.FontWeight(s.Semibold),
 								s.TextColor(s.RGBA(255, 255, 255, 0.95)),
-								s.NoWrap(true),
+								s.SingleLine(true),
+								s.Ellipsis("…"),
 							))
 							ui.Text("0.5x – 3x").Style(s.Of(
 								s.FontSize(12.5),
@@ -504,6 +526,7 @@ func SpeedPopoverContent(panel ui.Element, props SpeedPopoverProps) {
 								return i18n.T("osc.speed.resetTooltip")
 							}).
 							Style(s.Of(
+								s.NoShrink(true),
 								s.Cursor(s.CursorPointer),
 								s.Padding(2, 8),
 								s.Radius(10),
@@ -846,10 +869,11 @@ func renderSpeedScaleLabels(getDisplaySpeed func() float64) {
 							w = fallbackW
 						}
 						centerX := w * float32(m.Pos)
+						left := max(float32(0), min(max(float32(0), w-labelBoxW), centerX-labelBoxW/2))
 						return s.Of(
 							s.Position(s.Absolute),
 							s.Top(0),
-							s.Left(centerX-labelBoxW/2),
+							s.Left(left),
 							s.Width(labelBoxW),
 							s.Align(s.Center),
 							s.Justify(s.Center),

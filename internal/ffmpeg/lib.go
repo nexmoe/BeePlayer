@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 // LibraryVersions contains the packed libav version integers (major<<16 | minor<<8 | micro).
@@ -109,7 +110,26 @@ func mediaSearchDirs(exePath, cwd string) []string {
 	return dirs
 }
 
+var executablePaths sync.Map
+
 func findExecutable(name string) (string, error) {
+	// Packaged tools can also be resolved relative to the working directory.
+	cwd, _ := os.Getwd()
+	key := struct{ name, path, cwd string }{name, os.Getenv("PATH"), cwd}
+	if cached, ok := executablePaths.Load(key); ok {
+		if path, err := exec.LookPath(cached.(string)); err == nil {
+			return path, nil
+		}
+		executablePaths.Delete(key)
+	}
+	path, err := resolveExecutable(name)
+	if err == nil && filepath.IsAbs(path) {
+		executablePaths.Store(key, path)
+	}
+	return path, err
+}
+
+func resolveExecutable(name string) (string, error) {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}

@@ -17,19 +17,21 @@ type ManagedPlugin struct {
 	prefs         *StateHub
 	staticRelease func()
 
-	Manifest   Manifest
-	Root       string
-	IsExternal bool
-	Enabled    bool
-	hub        *MessageHub
-	global     *PluginInstance
-	players    map[string]*PluginInstance
-	hosts      map[string]PlayerHost
-	generation uint64
-	starting   map[string]uint64
-	pending    sync.WaitGroup
-	stopping   bool
-	stopped    chan struct{}
+	Manifest    Manifest
+	Root        string
+	IsExternal  bool
+	Development bool
+	original    *ManagedPlugin
+	Enabled     bool
+	hub         *MessageHub
+	global      *PluginInstance
+	players     map[string]*PluginInstance
+	hosts       map[string]PlayerHost
+	generation  uint64
+	starting    map[string]uint64
+	pending     sync.WaitGroup
+	stopping    bool
+	stopped     chan struct{}
 }
 
 type Manager struct {
@@ -206,6 +208,12 @@ func (m *Manager) saveLocked() error {
 	}
 	state := map[string]bool{}
 	for id, p := range m.plugins {
+		if p.Development {
+			if p.original == nil {
+				continue
+			}
+			p = p.original
+		}
 		state[id] = p.Enabled
 	}
 	b, err := json.Marshal(state)
@@ -257,7 +265,13 @@ func (m *Manager) startOne(id string, force, persist bool) (err error) {
 	m.mu.Unlock()
 	defer func() {
 		p.pending.Done()
-		if err != nil {
+		if err == nil {
+			message := "Plugin activated"
+			if lazy {
+				message = "Waiting for activation event"
+			}
+			m.Record(DiagRecord{PluginID: id, PluginVersion: p.Manifest.Version, Instance: "host", Source: "lifecycle", Msg: message})
+		} else {
 			m.mu.Lock()
 			active := p.Enabled && p.generation == generation
 			m.mu.Unlock()
@@ -400,7 +414,20 @@ func (m *Manager) Disable(id string) error {
 	if closed {
 		return errors.New("manager closed")
 	}
-	return m.stopPlugin(id, true)
+	err := m.stopPlugin(id, true)
+	if err == nil {
+		m.Record(DiagRecord{PluginID: id, Instance: "host", Source: "lifecycle", Msg: "Plugin disabled"})
+	}
+	return err
+}
+
+// HasPlayerHost tracks the current registration across development unloads.
+// An open player may remember an ID whose entire registration was removed.
+func (m *Manager) HasPlayerHost(id, label string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.plugins[id]
+	return p != nil && (p.Manifest.backendOnly() || p.hosts[label] != nil)
 }
 
 func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {

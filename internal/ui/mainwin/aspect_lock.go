@@ -410,8 +410,12 @@ func (w *MainWindow) restoreAspectConstraintsWithoutResize(win aspectWindow, bou
 	}
 }
 
-// PrepareSidebarOpen keeps the native window stationary and expands the
-// sidebar inward as an in-window split pane.
+// PrepareSidebarOpen expands the sidebar inward as an in-window split pane.
+// When the window is already wide enough to fit the sidebar minimum beside the
+// video stage, the native window stays completely stationary. When a windowed
+// frame is too narrow (for example a portrait or small-frame video), it widens
+// just enough—clamped to the display work area—so the sidebar opens at its
+// minimum width rather than being crushed narrower.
 func (w *MainWindow) PrepareSidebarOpen(preferred float32) sidebar.TransitionPlan {
 	a := &w.aspect
 	if preferred <= 0 {
@@ -425,15 +429,49 @@ func (w *MainWindow) PrepareSidebarOpen(preferred float32) sidebar.TransitionPla
 		return sidebar.TransitionPlan{TargetSidebarWidth: preferred}
 	}
 
-	bounds := win.Bounds()
-	frameW, _ := aspectWindowFrameInsets(win)
-	contentW := max(1, bounds.Width-frameW)
-	width := float32(dockedSidebarWidth(preferred, contentW))
 	a.drawerVideoWidth = 0
 	a.sidebarRestore = SidebarToggleState{}
 	w.cancelPendingResizeSettle()
-	w.FinishSidebarTransition(true, false, width)
-	return sidebar.TransitionPlan{TargetSidebarWidth: width}
+
+	bounds := win.Bounds()
+	frameW, _ := aspectWindowFrameInsets(win)
+	contentW := max(1, bounds.Width-frameW)
+	minDesiredW := int(math.Round(float64(min(preferred, sidebar.SidebarMinWidth))))
+	width := dockedSidebarWidth(preferred, contentW)
+	if width < minDesiredW && w.canChangeAspectWindow(win) {
+		applied := w.widenWindowForSidebarMin(win, bounds, frameW, minDesiredW)
+		contentW = max(1, applied.Width-frameW)
+		width = dockedSidebarWidth(preferred, contentW)
+	}
+
+	targetSidebarW := float32(width)
+	if contentW < int(sidebar.SidebarOverlayBreakpoint) {
+		targetSidebarW = min(preferred, float32(contentW))
+	}
+	w.FinishSidebarTransition(true, false, targetSidebarW)
+	return sidebar.TransitionPlan{TargetSidebarWidth: targetSidebarW}
+}
+
+func (w *MainWindow) widenWindowForSidebarMin(win aspectWindow, bounds mygo.Rectangle, frameW, minSidebarW int) mygo.Rectangle {
+	area := win.WorkArea(bounds)
+	targetW := minSidebarW + minVideoStageWidth + frameW
+	if area.Width > 0 && targetW > area.Width {
+		targetW = area.Width
+	}
+	if targetW <= bounds.Width {
+		return bounds
+	}
+	target := bounds
+	target.Width = targetW
+	if area.Width > 0 && target.X+target.Width > area.X+area.Width {
+		target.X = max(area.X, area.X+area.Width-target.Width)
+	}
+	a := &w.aspect
+	a.applying.Store(true)
+	defer a.applying.Store(false)
+	w.setNativeAspectRatio(win, 0)
+	w.applyAspectWindowBounds(win, bounds, target)
+	return win.Bounds()
 }
 
 // PrepareSidebarClose collapses the sidebar inward while keeping the native

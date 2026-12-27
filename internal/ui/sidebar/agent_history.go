@@ -196,7 +196,26 @@ func (c *Controller) renderAgentHistorySheet(panelWidth ui.Reader[float32]) {
 		}
 		pendingRename.Set(nil)
 		if svc := a.service(); svc != nil {
-			_ = svc.RenameThread(context.Background(), target.ID, nextTitle)
+			if err := svc.RenameThread(context.Background(), target.ID, nextTitle); err == nil {
+				a.mu.Lock()
+				for i := range a.allThreads {
+					if a.allThreads[i].ID == target.ID {
+						a.allThreads[i].Title = nextTitle
+					}
+				}
+				for i := range a.openChats {
+					if a.openChats[i].ID == target.ID {
+						a.openChats[i].Title = nextTitle
+					}
+				}
+				if th, ok := a.threads[target.ID]; ok {
+					th.Title = nextTitle
+					a.threads[target.ID] = th
+				}
+				a.mu.Unlock()
+				a.historyRev.Update(func(v uint64) uint64 { return v + 1 })
+				a.tabsRev.Update(func(v uint64) uint64 { return v + 1 })
+			}
 		}
 	}
 
@@ -326,10 +345,10 @@ func (c *Controller) renderAgentHistorySheet(panelWidth ui.Reader[float32]) {
 								})
 						})
 
-					// Date-grouped AgentHistoryList (px-2 pb-4).
-					ui.ScrollView().
+					// Date-grouped AgentHistoryList (px-2 pb-4), or centered isometric empty state.
+					ui.Column().
 						Label("Agent History List").
-						Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 8, 16, 8)).
+						Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
 						Children(func() {
 							ui.Dynamic(func() {
 								_ = a.historyRev.Get()
@@ -339,39 +358,41 @@ func (c *Controller) renderAgentHistorySheet(panelWidth ui.Reader[float32]) {
 								a.mu.RUnlock()
 
 								if len(all) == 0 {
-									ui.Box().
-										Style(s.Width(s.Fill), s.Padding(32, 12), s.Align(s.Center), s.Justify(s.Center)).
-										Children(func() {
-											ui.Text(agentT("sidebar.agent.history.empty", "No conversations yet")).Style(
-												s.FontSize(14),
-												s.TextColor(tk.textSecondary),
-												s.TextAlign(s.Center),
-											)
-										})
+									renderSidebarEmptyState(sidebarEmptyStateConfig{
+										Label:        "Agent History Empty State",
+										Illustration: emptyIllusHistory(),
+										Title:        agentT("sidebar.agent.history.empty", "No conversations yet"),
+										Description:  agentT("sidebar.agent.history.emptyDesc", "Start a chat or generate a video overview to see your conversation history here."),
+										FillHeight:   true,
+									})
 									return
 								}
 
 								buckets := groupThreadsByDate(all, time.Now())
-								ui.Column().Style(s.Width(s.Fill)).Children(func() {
-									for bIdx, b := range buckets {
-										bucket := b
-										isFirst := bIdx == 0
-										headingPad := s.Padding(24, 12, 8, 12)
-										if isFirst {
-											headingPad = s.Padding(12, 12, 8, 12)
-										}
-										ui.Text(bucket.Label).Style(
-											headingPad,
-											s.FontSize(14),
-											s.FontWeight(s.Semibold),
-											s.TextColor(tk.textSecondary),
-										)
-										for _, item := range bucket.Threads {
-											th := item
-											c.renderHistoryThreadRow(th, activeMenuThreadID, openRenameDialog, openDeleteDialog)
-										}
-									}
-								})
+								ui.ScrollView().
+									Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(0, 8, 16, 8)).
+									Children(func() {
+										ui.Column().Style(s.Width(s.Fill)).Children(func() {
+											for bIdx, b := range buckets {
+												bucket := b
+												isFirst := bIdx == 0
+												headingPad := s.Padding(24, 12, 8, 12)
+												if isFirst {
+													headingPad = s.Padding(12, 12, 8, 12)
+												}
+												ui.Text(bucket.Label).Style(
+													headingPad,
+													s.FontSize(14),
+													s.FontWeight(s.Semibold),
+													s.TextColor(tk.textSecondary),
+												)
+												for _, item := range bucket.Threads {
+													th := item
+													c.renderHistoryThreadRow(th, activeMenuThreadID, openRenameDialog, openDeleteDialog)
+												}
+											}
+										})
+									})
 							})
 						})
 				})

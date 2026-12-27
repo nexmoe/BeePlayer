@@ -96,11 +96,22 @@ func (i *PluginInstance) httpAPI() map[string]any {
 	return api
 }
 
-func (i *PluginInstance) httpRequest(method, target string, opts map[string]any) (map[string]any, error) {
+func (i *PluginInstance) httpRequest(method, target string, opts map[string]any) (out map[string]any, err error) {
+	start := time.Now()
+	status, size := 0, 0
 	u, err := url.Parse(target)
 	if err != nil {
 		return nil, err
 	}
+	// Paths, headers and query values can contain private playlist credentials.
+	defer func() {
+		level := "debug"
+		if err != nil {
+			level = "error"
+		}
+		i.diagnose(DiagRecord{Source: "network", Level: level, Msg: fmt.Sprintf("%s %s · %d", method, u.Host, status), DurationMs: float64(time.Since(start).Microseconds()) / 1000,
+			Fields: map[string]any{"host": u.Host, "method": method, "status": status, "bytes": size}})
+	}()
 	if params, ok := opts["params"].(map[string]any); ok {
 		q := u.Query()
 		for k, v := range params {
@@ -131,11 +142,13 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 		return nil, err
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 	const maxResponse = 16 << 20
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return nil, err
 	}
+	size = len(data)
 	if len(data) > maxResponse {
 		return nil, fmt.Errorf("response too large")
 	}

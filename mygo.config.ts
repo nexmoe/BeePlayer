@@ -198,6 +198,7 @@ export default {
     },
   }),
   macos: {
+    icon: "assets/brand/AppIcon.icon",
     signingIdentity: signingIdentity || "-",
     infoPlist: {
       CFBundleDevelopmentRegion: "en",

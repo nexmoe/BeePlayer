@@ -28,7 +28,7 @@ GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go test ./...
 GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go vet ./...
 ```
 
-`beeplayer-cli` sends media and mpv options to the running app over its per-user IPC endpoint, starting a sibling BeePlayer executable when necessary. The plugin CLI creates, packs, links and unlinks IINA-style plugin projects.
+`beeplayer-cli` sends media and mpv options to the running app over its per-user IPC endpoint, starting a sibling BeePlayer executable when necessary. The plugin CLI checks, tests, loads and watches development directories. Its local MCP server lets agents inspect plugins, preview sources, manage library metadata and control playback and downloads.
 
 ## Building
 

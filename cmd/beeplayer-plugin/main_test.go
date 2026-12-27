@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/plugincmd"
 )
 
 func TestPluginWorkflow(t *testing.T) {
@@ -23,7 +24,7 @@ func TestPluginWorkflow(t *testing.T) {
 		runCommand := func(args ...string) {
 			t.Helper()
 			var out, stderr bytes.Buffer
-			if code := run(args, cwd, plugins, &out, &stderr); code != 0 {
+			if code := plugincmd.Run(args, cwd, plugins, &out, &stderr); code != 0 {
 				t.Fatalf("%v: exit %d: %s", args, code, &stderr)
 			}
 		}
@@ -78,12 +79,12 @@ func TestPackFromProject(t *testing.T) {
 		cwd := t.TempDir()
 		dir := filepath.Join(cwd, "example")
 		var out, stderr bytes.Buffer
-		if run([]string{"new", "example"}, cwd, "", &out, &stderr) != 0 {
+		if plugincmd.Run([]string{"new", "example"}, cwd, "", &out, &stderr) != 0 {
 			t.Fatal(stderr.String())
 		}
 		// When the developer packs the current directory with a custom name.
 		args := []string{"pack", ".", "-o", "release.iinaplgz"}
-		if run(args, dir, "", &out, &stderr) != 0 {
+		if plugincmd.Run(args, dir, "", &out, &stderr) != 0 {
 			t.Fatal(stderr.String())
 		}
 		// Then the archive contains the plugin and does not include itself.
@@ -96,7 +97,7 @@ func TestPackFromProject(t *testing.T) {
 			t.Fatalf("archive includes itself: %v", err)
 		}
 		// Repeating the command preserves the previous archive.
-		if code := run(args, dir, "", &out, &stderr); code != 1 {
+		if code := plugincmd.Run(args, dir, "", &out, &stderr); code != 1 {
 			t.Fatalf("existing archive: exit %d, %s", code, &stderr)
 		}
 		if _, err := plugin.InstallPlugin(archive, t.TempDir()); err != nil {
@@ -117,10 +118,10 @@ func TestDownloadTemplate(t *testing.T) {
 		cwd := t.TempDir()
 		var out, stderr bytes.Buffer
 		// When the developer downloads it and packages the generated plugin.
-		if code := run([]string{"new", "Hosted Plugin", "--url=" + archive}, cwd, "", &out, &stderr); code != 0 {
+		if code := plugincmd.Run([]string{"new", "Hosted Plugin", "--url=" + archive}, cwd, "", &out, &stderr); code != 0 {
 			t.Fatalf("new: exit %d: %s", code, &stderr)
 		}
-		if code := run([]string{"pack", "Hosted Plugin"}, cwd, "", &out, &stderr); code != 0 {
+		if code := plugincmd.Run([]string{"pack", "Hosted Plugin"}, cwd, "", &out, &stderr); code != 0 {
 			t.Fatalf("pack: exit %d: %s", code, &stderr)
 		}
 		// Then BeePlayer can install the resulting archive.
@@ -136,7 +137,7 @@ func TestDownloadTemplate(t *testing.T) {
 		cwd := t.TempDir()
 		var out, stderr bytes.Buffer
 		// When the developer tries to start a project with that template.
-		code := run([]string{"new", "example", "--url=" + archive}, cwd, "", &out, &stderr)
+		code := plugincmd.Run([]string{"new", "example", "--url=" + archive}, cwd, "", &out, &stderr)
 		// Then the command reports the error and leaves the workspace empty.
 		if code != 1 || !strings.Contains(stderr.String(), "invalid template entry") {
 			t.Fatalf("exit %d, stderr %q", code, &stderr)

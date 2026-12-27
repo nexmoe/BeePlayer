@@ -627,16 +627,15 @@ func WordsForCue(cue Cue) []TimedWord {
 	}
 	runes := []rune(cue.Text)
 	var tokens []rawToken
-	var pendingGap bool
+	// Keep the original spacing so word highlighting uses the same line breaks as plain text.
+	spanStart := 0
 
 	for i := 0; i < len(runes); {
 		r := runes[i]
 		if unicode.IsSpace(r) {
 			if r == '\n' {
-				tokens = append(tokens, rawToken{text: "\n", weight: 0})
-				pendingGap = false
-			} else {
-				pendingGap = true
+				tokens = append(tokens, rawToken{text: string(runes[spanStart : i+1])})
+				spanStart = i + 1
 			}
 			i++
 			continue
@@ -675,12 +674,8 @@ func WordsForCue(cue Cue) []TimedWord {
 				i++
 			}
 		}
-		val := string(runes[start:i])
-		if pendingGap && len(tokens) > 0 && tokens[len(tokens)-1].text != "\n" {
-			val = " " + val
-		}
-		pendingGap = false
-		tokens = append(tokens, rawToken{text: val, weight: i - start})
+		tokens = append(tokens, rawToken{text: string(runes[spanStart:i]), weight: i - start})
+		spanStart = i
 	}
 
 	totalWeight := 0
@@ -735,10 +730,10 @@ func SeekSecondsForWord(w TimedWord) float64 {
 	return float64(inner) / 1000.0
 }
 
-// CaptionLanguageFamily normalizes a language tag (e.g. "zh-CN", "auto-en_US") to its base family ("zh", "en").
+// CaptionLanguageFamily normalizes a language tag (e.g. "zh-CN", "auto-en_US", "asr-zh") to its base family ("zh", "en").
 func CaptionLanguageFamily(lang string) string {
 	s := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(lang, "_", "-")))
-	for _, prefix := range []string{"ai-", "auto-", "automatic-"} {
+	for _, prefix := range []string{"ai-", "asr-", "auto-", "automatic-"} {
 		s = strings.TrimPrefix(s, prefix)
 	}
 	if family, _, ok := strings.Cut(s, "-"); ok {
