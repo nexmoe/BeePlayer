@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"image"
 	"math"
 	"strings"
 	"testing"
@@ -1028,6 +1029,294 @@ func TestZoomPanOverlayHeadlessDragAndReset(t *testing.T) {
 	tt.Frame()
 	if !resetCalled || state.Peek().ZoomLevel != 0 {
 		t.Fatalf("expected Reset Zoom, resetCalled=%v zoom=%v", resetCalled, state.Peek().ZoomLevel)
+	}
+	assertReactiveHygiene(t, tt)
+}
+
+// 9. Vector icon registry: every bespoke SVG & Kubai Line icon must parse cleanly with zero panics.
+func TestAllReviewIconsParseWithoutPanic(t *testing.T) {
+	names := AllReviewIconNames()
+	if len(names) < 35 {
+		t.Fatalf("expected at least 35 registered review icons, got %d", len(names))
+	}
+	for _, name := range names {
+		svg := ReviewIcon(name)
+		if svg == nil {
+			t.Errorf("ReviewIcon(%q) returned nil", name)
+		}
+	}
+}
+
+// 10. Precision timeline scrubber math, pointer drag/click seeking, In/Out bracket,
+// Marker pins, and Color Signal Chain pill rendering.
+func TestPrecisionTimelineScrubberAndColorSignalChain(t *testing.T) {
+	assertNearFloat(t, "frac(-10)", ComputeScrubberFraction(-10, 400), 0.0, 1e-6)
+	assertNearFloat(t, "frac(0)", ComputeScrubberFraction(0, 400), 0.0, 1e-6)
+	assertNearFloat(t, "frac(100)", ComputeScrubberFraction(100, 400), 0.25, 1e-6)
+	assertNearFloat(t, "frac(400)", ComputeScrubberFraction(400, 400), 1.0, 1e-6)
+	assertNearFloat(t, "frac(500)", ComputeScrubberFraction(500, 400), 1.0, 1e-6)
+	assertNearFloat(t, "frac(zeroW)", ComputeScrubberFraction(50, 0), 0.0, 1e-6)
+	assertNearFloat(t, "frac(NaN)", ComputeScrubberFraction(float32(math.NaN()), 400), 0.0, 1e-6)
+
+	state := ui.NewSignalFunc(HUDState{
+		WorkspaceMode: corereview.ModeStudio,
+		ClipTitle:     "A004_C012_PRO.mov",
+		ClipCodec:     "ProRes 422 HQ",
+		ClipWidth:     1920,
+		ClipHeight:    1080,
+		Timecode:      "01:14:25:12",
+		ElapsedSec:    30.0,
+		DurationSec:   100.0,
+		FrameNum:      720,
+		Rate:          timecode.Rate{Num: 24, Den: 1},
+		HasIn:         true,
+		HasOut:        true,
+		InFrame:       240,
+		OutFrame:      1440,
+		InSec:         10.0,
+		OutSec:        60.0,
+		SourceColor: color.ColorInfo{
+			BitDepth:          10,
+			ChromaSubsampling: "4:2:2",
+			DetectedLog:       lut.SLog3,
+			IsLog:             true,
+		},
+		TechLUTName: "SLog3_to_Rec709.cube",
+		ColorPreset: color.PresetRec709Gamma24,
+		MarkerCount: 2,
+		TimelineMarkers: []TimelineMarkerTick{
+			{ID: "m1", FrameNum: 480, TimeSec: 20.0, ColorLabel: "red", Category: "vfx", Body: "Boom mic"},
+			{ID: "m2", FrameNum: 1200, TimeSec: 50.0, ColorLabel: "green", Category: "color", Body: "Match skin"},
+		},
+	}, nil)
+
+	var seekCalls []float64
+	ctrl := NewStudioHUDController()
+	actions := HUDActions{
+		OnSeekSeconds: func(sec float64) {
+			seekCalls = append(seekCalls, sec)
+			st := state.Peek()
+			st.ElapsedSec = sec
+			state.Set(st)
+		},
+		OnToggleLUTBypass: func() {
+			st := state.Peek()
+			st.LUTBypass = !st.LUTBypass
+			state.Set(st)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Themed(ReviewDarkTheme).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			RenderStudioHUD(ctrl, state, actions)
+		})
+	}, 1280, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Verify top instrument bar elements & Color Signal Chain pill
+	for _, want := range []string{
+		"Studio Color Signal Chain",
+		"Color Chain Source",
+		"Studio LUT Pill",
+		"Toggle LUT Bypass",
+		"Studio Color Preset Button",
+		"Studio Timeline Scrubber",
+	} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("missing expected Studio HUD element %q", want)
+		}
+	}
+	if !tt.HasText("A004_C012_PRO.mov") || !tt.HasText("S-Log3") || !tt.HasText("SLog3_to_Rec709.cube") {
+		t.Fatal("expected clip title, S-Log3 source space, and active LUT name in top instrument bar")
+	}
+
+	// Toggle LUT Bypass inside signal chain -> switches LUT segment to BYPASS
+	if err := tt.Click("Toggle LUT Bypass"); err != nil {
+		t.Fatalf("click Toggle LUT Bypass: %v", err)
+	}
+	tt.Frame()
+	if !state.Peek().LUTBypass || !tt.HasText("BYPASS") {
+		t.Fatal("expected LUT bypass indicator in Color Signal Chain pill")
+	}
+
+	// Drag across the precision timeline scrubber (1280px wide, 14px left/right padding -> innerW = 1252)
+	scrubber, ok := tt.Find("Studio Timeline Scrubber")
+	if !ok {
+		t.Fatal("Studio Timeline Scrubber not found")
+	}
+	midY := scrubber.Y + scrubber.H/2
+	// Click at 50% of inner track (x = 14 + 626 = 640) and drag to 75% (x = 14 + 939 = 953)
+	tt.Drag(ui.Point{X: 640, Y: midY}, ui.Point{X: 953, Y: midY})
+	tt.Frame()
+	if len(seekCalls) < 2 {
+		t.Fatalf("expected seek callbacks during scrubber drag, got %v", seekCalls)
+	}
+	assertNearFloat(t, "initial press seek", seekCalls[0], 50.0, 1.5)
+	assertNearFloat(t, "final drag seek", seekCalls[len(seekCalls)-1], 75.0, 1.5)
+	assertReactiveHygiene(t, tt)
+}
+
+type stubNotifyingCullHost struct {
+	stubCullHost
+	listeners  []func(sourceID, dir string)
+	unsubCount int
+}
+
+func (h *stubNotifyingCullHost) SubscribeChanges(fn func(sourceID, dir string)) func() {
+	idx := len(h.listeners)
+	h.listeners = append(h.listeners, fn)
+	return func() {
+		h.unsubCount++
+		h.listeners[idx] = nil
+	}
+}
+
+func (h *stubNotifyingCullHost) notify(sourceID, dir string) {
+	for _, fn := range h.listeners {
+		if fn != nil {
+			fn(sourceID, dir)
+		}
+	}
+}
+
+// 11. 3-Pane Dark-Room Culling Workbench: Sources rail, Smart Bins, Folders strip,
+// Responsive Grid, Technical Inspector Drawer, and live CullChangeNotifier refresh.
+func TestCullWorkbench3PaneSmartBinsInspectorAndLiveRefresh(t *testing.T) {
+	clipHero := store.Clip{
+		ID: "hero-1", SourceID: "sd1", Path: "/A001/A001_C001.MOV",
+		FileSize: 512 * 1024 * 1024, ReelName: "A001", StartTC: "01:00:00:00",
+		FPSNum: 50, FPSDen: 1, Rating: 4, ColorLabel: "green", Notes: "Hero take",
+		TechMeta: store.TechMeta{
+			Codec: "ProRes 422 HQ", Width: 3840, Height: 2160, BitDepth: 10,
+			ChromaSubsampling: "4:2:2", ColorPrimaries: "BT.2020", ColorTransfer: "S-Log3",
+			ColorRange: "Full", CameraVendor: "Sony", CameraModel: "FX6",
+			AudioChannels: 4, AudioLayout: "quad", DurationSec: 12.0,
+		},
+	}
+	clipRej := store.Clip{
+		ID: "rej-2", SourceID: "sd1", Path: "/A001/A001_C002.MOV",
+		ReelName: "A001", StartTC: "01:02:00:00", FPSNum: 24, FPSDen: 1,
+		Rating: 1, Rejected: true,
+		TechMeta: store.TechMeta{Codec: "XAVC-I", Width: 1920, Height: 1080},
+	}
+
+	host := &stubNotifyingCullHost{
+		stubCullHost: stubCullHost{
+			sources: []CullSourceItem{
+				{ID: "sd1", Name: "FX6 Card A", Kind: vfs.SourceLocal, RootPath: "/A001", Badge: "SD"},
+				{ID: "r2", Name: "Dailies R2", Kind: vfs.SourceS3, RootPath: "/", Badge: "R2"},
+			},
+			entries: []CullEntry{
+				{Entry: vfs.Entry{Name: "B_CAM", Path: "/A001/B_CAM", IsDir: true}},
+				{Entry: vfs.Entry{Name: "A001_C001.MOV", Path: "/A001/A001_C001.MOV", Size: 512 * 1024 * 1024}, Clip: clipHero, SubclipCount: 1, MarkerCount: 2},
+				{Entry: vfs.Entry{Name: "A001_C002.MOV", Path: "/A001/A001_C002.MOV"}, Clip: clipRej},
+			},
+			luts: []lut.Entry{{Path: "/luts/Sony.cube", Name: "Sony.cube"}},
+		},
+	}
+
+	st := NewCullWorkspaceState()
+	st.Sources.Set(host.sources)
+	st.ActiveSourceID.Set("sd1")
+	st.CurrentDir.Set("/A001")
+	st.Entries.Set(host.entries)
+	st.selectClip("hero-1")
+
+	backClicked := false
+	mounted := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Show(mounted.Get, func() {
+			RenderCullWorkspaceWithChrome(st, host, CullWorkspaceChrome{
+				OnBackToCinema: func() { backClicked = true },
+				BackLabel:      "Back",
+			})
+		})
+	}, 1360, 820)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Verify 3-pane layout + folders strip + technical inspector metadata
+	for _, want := range []string{
+		"Studio Workbench Header",
+		"Switch to Cinema Mode",
+		"Cull Sources Sidebar",
+		"Cull Folders Strip",
+		"Cull Folder B_CAM",
+		"Cull Clips Container",
+		"Cull Technical Inspector",
+		"Inspector Tech Metadata",
+		"Inspector Notes Input",
+	} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("missing 3-pane workbench element %q", want)
+		}
+	}
+	if !tt.HasText("Sony FX6") || !tt.HasText("512.0 MB") {
+		t.Fatal("expected structured camera & file size metadata in Technical Inspector")
+	}
+
+	// Smart Bin: Rejected shows only rej-2; Has Markers shows hero-1; All resets
+	if err := tt.Click("Smart Bin Rejected"); err != nil {
+		t.Fatalf("click Smart Bin Rejected: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("A001_C002.MOV") {
+		t.Fatal("Smart Bin Rejected should show rejected clip")
+	}
+	if err := tt.Click("Smart Bin Markers"); err != nil {
+		t.Fatalf("click Smart Bin Markers: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("A001_C001.MOV") || tt.HasText("A001_C002.MOV") {
+		t.Fatal("Smart Bin Markers should show only clips with markers")
+	}
+	if err := tt.Click("Smart Bin All"); err != nil {
+		t.Fatalf("click Smart Bin All: %v", err)
+	}
+	tt.Frame()
+
+	// Save clip notes from Inspector
+	st.InspectorNotes.Set("Approved for color")
+	if err := tt.Click("Inspector Save Notes"); err != nil {
+		t.Fatalf("click Inspector Save Notes: %v", err)
+	}
+	tt.Frame()
+	if len(host.updated) == 0 || host.updated[len(host.updated)-1].Notes == nil || *host.updated[len(host.updated)-1].Notes != "Approved for color" {
+		t.Fatalf("expected Notes update via Inspector, got %+v", host.updated)
+	}
+
+	// Live async refresh via CullChangeNotifier delivers a decoded 16:9 thumbnail
+	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 9)))
+	host.entries[1].Thumbnail = bmp
+	host.notify("sd1", "/A001")
+	tt.Frame()
+	if st.Entries.Peek()[1].Thumbnail != bmp {
+		t.Fatal("expected CullChangeNotifier to refresh entries with decoded thumbnail")
+	}
+
+	// Toggle Inspector Drawer off and back on
+	if err := tt.Click("Toggle Cull Inspector"); err != nil {
+		t.Fatalf("click Toggle Cull Inspector: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Cull Technical Inspector"); ok {
+		t.Fatal("Inspector Drawer should hide when toggled off")
+	}
+
+	// Back button callback
+	if err := tt.Click("Switch to Cinema Mode"); err != nil {
+		t.Fatalf("click Switch to Cinema Mode: %v", err)
+	}
+	if !backClicked {
+		t.Fatal("expected OnBackToCinema callback")
+	}
+
+	// Unmounting workbench cleans up CullChangeNotifier subscription
+	mounted.Set(false)
+	tt.Frame()
+	if host.unsubCount != 1 {
+		t.Fatalf("expected CullChangeNotifier unsubscribe on cleanup, got %d", host.unsubCount)
 	}
 	assertReactiveHygiene(t, tt)
 }

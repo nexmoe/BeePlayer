@@ -3,6 +3,7 @@ package review
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -10,8 +11,8 @@ import (
 )
 
 const (
-	meterMinDBFS = -60.0
-	meterMaxDBFS = 0.0
+	meterMinDBFS  = -60.0
+	meterMaxDBFS  = 0.0
 	meterSegments = 24
 )
 
@@ -52,9 +53,9 @@ func FormatLUFS(lufs float64) string {
 	return fmt.Sprintf("%.1f", lufs)
 }
 
-// RenderAudioMetersPanel renders a compact multi-channel broadcast audio meter strip
-// with segmented dBFS bars (-60..0 dBFS, peak hold & clip indicator), numeric M/I EBU R128
-// LUFS readouts, and per-channel Solo (S) / Mute (M) buttons for up to 8+ channels.
+// RenderAudioMetersPanel renders a calibrated Dark-Room multi-channel broadcast audio meter strip
+// with segmented dBFS bars (-60..0 dBFS, peak hold & clip indicator), recessed EBU R128 LUFS
+// readouts, and per-channel Solo (S) / Mute (M) buttons for up to 8+ channels.
 func RenderAudioMetersPanel(
 	frame ui.Reader[mpv.AudioMeterFrame],
 	soloMask ui.Reader[uint32],
@@ -69,36 +70,50 @@ func RenderAudioMetersPanel(
 		Label("Studio Audio Meters").
 		Style(
 			s.Padding(10, 10),
-			s.Radius(10),
+			s.Radius(9),
 			s.BorderWidth(1),
 			s.Background(DarkHUD.SurfaceObsidian),
 			s.BorderColor(DarkHUD.BorderSubtle),
-			s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: DarkHUD.Shadow}),
+			s.Shadow(s.BoxShadow{Y: 10, Blur: 26, Color: DarkHUD.Shadow}),
 			s.Gap(8),
 			s.NoShrink(true),
 		).Children(func() {
-		// Header: LUFS Momentary & Integrated readouts
-		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-			ui.Text("AUDIO METERS").Style(
-				s.FontSize(9.5),
-				s.FontWeight(s.Bold),
-				s.LetterSpacing(0.7),
-				s.TextColor(DarkHUD.TextMuted),
-			)
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		// Header: Icon + Title + Recessed EBU R128 LUFS readout well
+		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+				revIcon("meters", 13, DarkHUD.TextSecondary)
+				ui.Text(strings.ToUpper(revT("review.audio.title", "Audio meters"))).Style(
+					s.FontSize(9.5),
+					s.FontWeight(s.Bold),
+					s.LetterSpacing(0.8),
+					s.TextColor(DarkHUD.TextMuted),
+				)
+			})
+			ui.Row().
+				Style(
+					s.Width(s.Fill),
+					s.Padding(4, 7),
+					s.Radius(5),
+					s.Background(DarkHUD.WellBg),
+					s.BorderWidth(1),
+					s.BorderColor(DarkHUD.BorderHairline),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(8),
+				).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-					ui.Text("M").Style(MonoMetricStyle(10, DarkHUD.TextMuted))
+					ui.Text("M").Style(MonoMetricStyle(9.5, DarkHUD.TextMuted))
 					ui.Text(func() string {
 						return FormatLUFS(frame.Get().MomentaryLUFS)
-					}).Label("Audio Meter Momentary LUFS").Style(MonoMetricStyle(11, DarkHUD.AccentCyan))
+					}).Label("Audio Meter Momentary LUFS").Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary), s.FontWeight(s.Semibold))
 				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-					ui.Text("I").Style(MonoMetricStyle(10, DarkHUD.TextMuted))
+					ui.Text("I").Style(MonoMetricStyle(9.5, DarkHUD.TextMuted))
 					ui.Text(func() string {
 						return FormatLUFS(frame.Get().IntegratedLUFS)
-					}).Label("Audio Meter Integrated LUFS").Style(MonoMetricStyle(11, DarkHUD.TextPrimary))
+					}).Label("Audio Meter Integrated LUFS").Style(MonoMetricStyle(10.5, DarkHUD.TextSecondary))
 				})
-				ui.Text("LUFS").Style(s.FontSize(9), s.TextColor(DarkHUD.TextMuted))
+				ui.Text("LUFS").Style(MonoMetricStyle(8.5, DarkHUD.TextMuted))
 			})
 		})
 
@@ -157,7 +172,7 @@ func RenderAudioMetersPanel(
 					muted := (mMask & (uint32(1) << uint(idx))) != 0
 
 					// Clip indicator lamp at top of channel
-					clipColor := s.RGBA(255, 255, 255, 0.08)
+					clipColor := s.RGBA(255, 255, 255, 0.07)
 					if ch.Clip && !muted {
 						clipColor = DarkHUD.AccentRed
 					}
@@ -186,7 +201,7 @@ func RenderAudioMetersPanel(
 							}
 							p.Fill(segRect, col, 1)
 						} else {
-							p.Fill(segRect, s.RGBA(255, 255, 255, 0.06), 1)
+							p.Fill(segRect, s.RGBA(255, 255, 255, 0.055), 1)
 						}
 					}
 
@@ -229,6 +244,7 @@ func RenderAudioMetersPanel(
 						// Solo button ("S")
 						ui.ButtonBase().
 							Label("Audio Solo " + lbl).
+							Tooltip(revT("review.audio.solo", "Solo")).
 							OnClick(func() {
 								if actions.OnToggleChannelSolo != nil {
 									actions.OnToggleChannelSolo(idx)
@@ -247,6 +263,7 @@ func RenderAudioMetersPanel(
 						// Mute button ("M")
 						ui.ButtonBase().
 							Label("Audio Mute " + lbl).
+							Tooltip(revT("review.audio.mute", "Mute")).
 							OnClick(func() {
 								if actions.OnToggleChannelMute != nil {
 									actions.OnToggleChannelMute(idx)

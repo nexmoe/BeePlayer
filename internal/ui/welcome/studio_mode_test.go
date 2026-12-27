@@ -2,6 +2,7 @@ package welcome
 
 import (
 	"context"
+	"image"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -15,12 +16,31 @@ import (
 )
 
 type stubReviewCullHost struct {
-	sources  []uireview.CullSourceItem
-	entries  map[string][]uireview.CullEntry
-	updated  []store.ClipChanges
-	opened   []store.Clip
-	exported []uireview.ExportFormat
-	luts     []lut.Entry
+	sources    []uireview.CullSourceItem
+	entries    map[string][]uireview.CullEntry
+	updated    []store.ClipChanges
+	opened     []store.Clip
+	exported   []uireview.ExportFormat
+	luts       []lut.Entry
+	listeners  []func(sourceID, dir string)
+	unsubCount int
+}
+
+func (h *stubReviewCullHost) SubscribeChanges(fn func(sourceID, dir string)) func() {
+	idx := len(h.listeners)
+	h.listeners = append(h.listeners, fn)
+	return func() {
+		h.unsubCount++
+		h.listeners[idx] = nil
+	}
+}
+
+func (h *stubReviewCullHost) notify(sourceID, dir string) {
+	for _, fn := range h.listeners {
+		if fn != nil {
+			fn(sourceID, dir)
+		}
+	}
 }
 
 func (h *stubReviewCullHost) ListSources(context.Context) ([]uireview.CullSourceItem, error) {
@@ -154,5 +174,79 @@ func TestWelcomeDualModeSwitcherAndStudioWorkbenchIsolation(t *testing.T) {
 	}
 	if _, found := tt.Find("Workspace Mode Switcher"); found {
 		t.Fatalf("Cinema header must still have zero Workspace Mode Switcher pill after returning")
+	}
+}
+
+func TestWelcomeStudioWorkbenchUnifiedHeaderAndLiveRefresh(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	host := &stubReviewCullHost{
+		sources: []uireview.CullSourceItem{
+			{ID: "sd-1", Name: "FX3 Card A", Kind: vfs.SourceLocal, RootPath: "/Volumes/FX3", Badge: "SD"},
+		},
+		entries: map[string][]uireview.CullEntry{
+			"sd-1": {
+				{
+					Entry: vfs.Entry{Name: "A001_C001.MOV", Path: "/Volumes/FX3/A001_C001.MOV"},
+					Clip: store.Clip{
+						ID:     "clip-a1",
+						Path:   "/Volumes/FX3/A001_C001.MOV",
+						FPSNum: 24, FPSDen: 1,
+					},
+				},
+			},
+		},
+	}
+	w.SetReviewCullHost(host)
+	w.SetWorkspaceMode(review.ModeStudio)
+
+	tt := ui.NewTester(w.View(), 1280, 780)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	for _, want := range []string{
+		"Studio Workbench Header",
+		"Switch to Cinema Mode",
+		"Cull Sources Sidebar",
+		"Cull Clips Scroll",
+	} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("expected Studio workbench element %q", want)
+		}
+	}
+
+	// Simulate async thumbnail decode & metadata probe completion via CullChangeNotifier
+	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 9)))
+	host.entries["sd-1"] = []uireview.CullEntry{
+		{
+			Entry: vfs.Entry{Name: "A001_C001.MOV", Path: "/Volumes/FX3/A001_C001.MOV"},
+			Clip: store.Clip{
+				ID:     "clip-a1",
+				Path:   "/Volumes/FX3/A001_C001.MOV",
+				FPSNum: 24, FPSDen: 1,
+				TechMeta: store.TechMeta{Codec: "ProRes 422 HQ", Width: 3840, Height: 2160},
+			},
+			Thumbnail: bmp,
+		},
+	}
+	host.notify("sd-1", "/Volumes/FX3")
+	tt.Frame()
+
+	if got := w.studio.cullState.Entries.Peek(); len(got) != 1 || got[0].Thumbnail != bmp {
+		t.Fatalf("expected live CullChangeNotifier refresh to attach decoded thumbnail")
+	}
+
+	// Switching back to Cinema mode unmounts the workbench and cleans up subscription
+	w.SetWorkspaceMode(review.ModeCinema)
+	tt.Frame()
+	if host.unsubCount == 0 {
+		t.Fatalf("expected CullChangeNotifier unsubscribe when leaving Studio mode")
 	}
 }

@@ -3,6 +3,7 @@ package review
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -82,22 +83,23 @@ func RenderZoomPanOverlay(state ui.Reader[HUDState], actions HUDActions) {
 					}
 				})
 
-			// Compact floating zoom bar in bottom-left above HUD transport bar
+			// Compact floating zoom bar in bottom-left cleanly above 80px transport console
 			ui.Row().
 				Label("Studio Zoom Controls").
 				Style(
 					s.Position(s.Absolute),
 					s.Left(14),
-					s.Bottom(72),
-					s.Padding(5, 8),
-					s.Radius(9),
+					s.Bottom(92),
+					s.Padding(4, 6),
+					s.Radius(8),
 					s.BorderWidth(1),
 					s.Background(DarkHUD.SurfaceObsidian),
 					s.BorderColor(DarkHUD.BorderSubtle),
-					s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: DarkHUD.Shadow}),
+					s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: DarkHUD.Shadow}),
 					s.Align(s.Center),
 					s.Gap(4),
 				).Children(func() {
+				revIcon("zoom", 13, DarkHUD.TextMuted)
 				for _, preset := range ZoomPresets {
 					z := preset
 					lbl := FormatZoomLabel(z)
@@ -112,17 +114,20 @@ func RenderZoomPanOverlay(state ui.Reader[HUDState], actions HUDActions) {
 							cur := state.Get().ZoomLevel
 							active := (z == 0 && cur <= 0) || (z > 0 && math.Abs(cur-z) < 0.01)
 							return s.Of(
-								HUDPillStyle(active, DarkHUD.AccentCyan),
+								HUDNeutralPillStyle(active),
 								s.Height(22),
 								s.Padding(0, 7),
 							)
 						})).Children(func() {
-						ui.Text(lbl).Style(MonoMetricStyle(11, DarkHUD.TextPrimary))
+						ui.Text(lbl).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary))
 					})
 				}
 
+				toolbarDivider()
+
 				ui.ButtonBase().
 					Label("Reset Zoom").
+					Tooltip(revT("review.zoom.reset", "Reset zoom and pan")).
 					OnClick(func() {
 						if actions.OnResetZoom != nil {
 							actions.OnResetZoom()
@@ -131,18 +136,18 @@ func RenderZoomPanOverlay(state ui.Reader[HUDState], actions HUDActions) {
 						}
 					}).
 					Style(
-						HUDPillStyle(false, DarkHUD.AccentAmber),
+						HUDNeutralPillStyle(false),
 						s.Height(22),
-						s.Padding(0, 8),
+						s.Padding(0, 7),
 					).Children(func() {
-					ui.Text("Reset").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextSecondary))
+					ui.Text("Reset").Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextSecondary))
 				})
 			})
 		})
 	})
 }
 
-// RenderLoupeHUD renders the floating Dark Cinema Pixel Loupe readout card showing
+// RenderLoupeHUD renders the calibrated Dark-Room floating Pixel Loupe readout card showing
 // normalized coordinates, 8-bit/10-bit RGB codes, floating-point RGB, estimated HDR
 // nits, live swatch preview, and active channel solo pill.
 func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
@@ -157,15 +162,15 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 			PassThrough(true).
 			Style(
 				s.Position(s.Absolute),
-				s.Right(16),
-				s.Top(58),
+				s.Right(14),
+				s.Top(50),
 				s.Width(228),
-				s.Padding(10, 12),
-				s.Radius(10),
+				s.Padding(10, 11),
+				s.Radius(9),
 				s.BorderWidth(1),
 				s.Background(DarkHUD.SurfaceObsidian),
 				s.BorderColor(DarkHUD.BorderSubtle),
-				s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: DarkHUD.Shadow}),
+				s.Shadow(s.BoxShadow{Y: 10, Blur: 26, Color: DarkHUD.Shadow}),
 				s.Gap(8),
 			).Children(func() {
 			// Header row: color swatch + title + channel solo pill
@@ -175,9 +180,9 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 					Style(
 						s.Width(24),
 						s.Height(24),
-						s.Radius(6),
+						s.Radius(5),
 						s.BorderWidth(1),
-						s.BorderColor(s.RGBA(255, 255, 255, 0.35)),
+						s.BorderColor(s.RGBA(255, 255, 255, 0.28)),
 						s.NoShrink(true),
 						s.Dynamic(func() s.Attr {
 							sp := sample.Get()
@@ -186,16 +191,19 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 					)
 
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-					ui.Text("PIXEL LOUPE").Style(
-						s.FontSize(10),
-						s.FontWeight(s.Semibold),
-						s.LetterSpacing(0.6),
-						s.TextColor(DarkHUD.TextMuted),
-					)
+					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+						revIcon("loupe", 11, DarkHUD.TextMuted)
+						ui.Text(strings.ToUpper(revT("review.loupe.title", "Pixel loupe"))).Style(
+							s.FontSize(9.5),
+							s.FontWeight(s.Bold),
+							s.LetterSpacing(0.7),
+							s.TextColor(DarkHUD.TextMuted),
+						)
+					})
 					ui.Text(func() string {
 						sp := sample.Get()
 						return fmt.Sprintf("X %.3f · Y %.3f", sp.NormX, sp.NormY)
-					}).Style(MonoMetricStyle(11, DarkHUD.TextSecondary))
+					}).Style(MonoMetricStyle(10.5, DarkHUD.TextSecondary))
 				})
 
 				ui.Box().
@@ -203,7 +211,7 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 					Style(
 						s.Height(20),
 						s.Padding(0, 6),
-						s.Radius(5),
+						s.Radius(4),
 						s.BorderWidth(1),
 						s.Align(s.Center),
 						s.Justify(s.Center),
@@ -211,13 +219,13 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 							ch := sample.Get().ChannelMode
 							if ch == "" || ch == compare.RGB {
 								return s.Of(
-									s.Background(DarkHUD.ControlBg),
+									s.Background(DarkHUD.WellBg),
 									s.BorderColor(DarkHUD.BorderHairline),
 								)
 							}
 							return s.Of(
-								s.Background(DarkHUD.AccentCyan.Alpha(0.20)),
-								s.BorderColor(DarkHUD.AccentCyan.Alpha(0.60)),
+								s.Background(DarkHUD.ControlActive),
+								s.BorderColor(DarkHUD.BorderStrong),
 							)
 						}),
 					).Children(func() {
@@ -227,26 +235,34 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 							return string(compare.RGB)
 						}
 						return string(ch)
-					}).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary))
+					}).Style(MonoMetricStyle(10, DarkHUD.TextPrimary))
 				})
 			})
 
-			// Hairline separator
-			ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(DarkHUD.BorderHairline))
-
-			// 8-bit / 10-bit / Float RGB rows
-			loupeMetricRow("8-bit", func() string {
-				sp := sample.Get()
-				return fmt.Sprintf("R%3d  G%3d  B%3d", sp.R8, sp.G8, sp.B8)
-			}, DarkHUD.TextPrimary)
-			loupeMetricRow("10-bit", func() string {
-				sp := sample.Get()
-				return fmt.Sprintf("R%4d G%4d B%4d", sp.R10, sp.G10, sp.B10)
-			}, DarkHUD.TextPrimary)
-			loupeMetricRow("Float", func() string {
-				sp := sample.Get()
-				return fmt.Sprintf("%.3f %.3f %.3f", sp.RF, sp.GF, sp.BF)
-			}, DarkHUD.TextSecondary)
+			// Recessed metrics readout well
+			ui.Column().
+				Style(
+					s.Width(s.Fill),
+					s.Padding(7, 8),
+					s.Radius(6),
+					s.Background(DarkHUD.WellBg),
+					s.BorderWidth(1),
+					s.BorderColor(DarkHUD.BorderHairline),
+					s.Gap(4),
+				).Children(func() {
+				loupeMetricRow("8-bit", func() string {
+					sp := sample.Get()
+					return fmt.Sprintf("R%3d  G%3d  B%3d", sp.R8, sp.G8, sp.B8)
+				}, DarkHUD.TextPrimary)
+				loupeMetricRow("10-bit", func() string {
+					sp := sample.Get()
+					return fmt.Sprintf("R%4d G%4d B%4d", sp.R10, sp.G10, sp.B10)
+				}, DarkHUD.TextPrimary)
+				loupeMetricRow("Float", func() string {
+					sp := sample.Get()
+					return fmt.Sprintf("%.3f %.3f %.3f", sp.RF, sp.GF, sp.BF)
+				}, DarkHUD.TextSecondary)
+			})
 
 			// Estimated HDR Nits readout
 			ui.Show(func() bool {
@@ -257,7 +273,7 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 					Style(
 						s.Width(s.Fill),
 						s.Padding(4, 7),
-						s.Radius(6),
+						s.Radius(5),
 						s.Background(DarkHUD.AccentAmber.Alpha(0.14)),
 						s.BorderWidth(1),
 						s.BorderColor(DarkHUD.AccentAmber.Alpha(0.35)),
@@ -273,7 +289,7 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 
 					ui.Text(func() string {
 						return fmt.Sprintf("%.1f nits", sample.Get().Nits)
-					}).Style(MonoMetricStyle(11.5, DarkHUD.AccentAmber))
+					}).Style(MonoMetricStyle(11, DarkHUD.AccentAmber))
 				})
 			})
 		})
@@ -282,7 +298,7 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 
 func loupeMetricRow(label string, valFn func() string, color s.Color) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-		ui.Text(label).Style(s.Width(42), s.FontSize(10.5), s.TextColor(DarkHUD.TextMuted))
-		ui.Text(valFn).Style(MonoMetricStyle(11, color))
+		ui.Text(label).Style(s.Width(42), s.FontSize(10), s.TextColor(DarkHUD.TextMuted))
+		ui.Text(valFn).Style(MonoMetricStyle(10.5, color))
 	})
 }

@@ -18,6 +18,7 @@ import (
 type ColorPresetOption struct {
 	Preset   color.Preset
 	Label    string
+	I18nKey  string
 	Short    string
 	Subtitle string
 }
@@ -27,30 +28,35 @@ var AllColorPresets = []ColorPresetOption{
 	{
 		Preset:   color.PresetRec709Gamma24,
 		Label:    "Rec.709 (Gamma 2.4)",
+		I18nKey:  "review.color.rec709Gamma24",
 		Short:    "Rec.709 2.4",
 		Subtitle: "Reference broadcast / Resolve target",
 	},
 	{
 		Preset:   color.PresetRec709Gamma22,
 		Label:    "Rec.709 / sRGB (Gamma 2.2)",
+		I18nKey:  "review.color.rec709Gamma22",
 		Short:    "Rec.709 2.2",
 		Subtitle: "Web & mobile delivery preview",
 	},
 	{
 		Preset:   color.PresetAppleQuickTime196,
 		Label:    "QuickTime 1.96 Simulation",
+		I18nKey:  "review.color.appleQuickTime196",
 		Short:    "QT 1.96",
 		Subtitle: "Apple 1-1-1 gamma shift check",
 	},
 	{
 		Preset:   color.PresetDisplayP3,
 		Label:    "Display P3",
+		I18nKey:  "review.color.displayP3",
 		Short:    "Display P3",
 		Subtitle: "Wide-gamut P3 monitor output",
 	},
 	{
 		Preset:   color.PresetNativeHDR,
 		Label:    "Native HDR (PQ / HLG)",
+		I18nKey:  "review.color.nativeHDR",
 		Short:    "Native HDR",
 		Subtitle: "Hardware EDR / HDR underlay",
 	},
@@ -76,6 +82,23 @@ var AllChannels = []compare.Channel{
 	compare.Alpha,
 }
 
+// ComputeScrubberFraction maps a pointer X coordinate inside a timeline scrubber
+// track of width trackWidth into a clamped normalized [0, 1] seek fraction.
+func ComputeScrubberFraction(pointerX, trackWidth float32) float64 {
+	if trackWidth <= 0 || math.IsNaN(float64(pointerX)) || math.IsNaN(float64(trackWidth)) ||
+		math.IsInf(float64(pointerX), 0) || math.IsInf(float64(trackWidth), 0) {
+		return 0
+	}
+	frac := float64(pointerX) / float64(trackWidth)
+	if frac < 0 {
+		return 0
+	}
+	if frac > 1 {
+		return 1
+	}
+	return frac
+}
+
 // FormatShuttleBadge formats the live J/K/L shuttle speed indicator.
 func FormatShuttleBadge(speed float64, playing bool) string {
 	if !playing || math.Abs(speed) < 0.01 {
@@ -92,8 +115,76 @@ func FormatShuttleBadge(speed float64, playing bool) string {
 	return fmt.Sprintf("%s%.2gx", sign, mag)
 }
 
+func hudClipDisplayTitle(st HUDState) string {
+	if t := strings.TrimSpace(st.ClipTitle); t != "" {
+		return t
+	}
+	return strings.TrimSpace(st.ClipName)
+}
+
+func hudTechSpecLine(st HUDState) string {
+	var parts []string
+	codec := strings.TrimSpace(st.ClipCodec)
+	if codec == "" {
+		codec = strings.TrimSpace(st.CodecLabel)
+	}
+	if codec != "" {
+		parts = append(parts, codec)
+	}
+	w, h := st.ClipWidth, st.ClipHeight
+	if w <= 0 || h <= 0 {
+		w, h = st.VideoWidth, st.VideoHeight
+	}
+	if w > 0 && h > 0 {
+		parts = append(parts, fmt.Sprintf("%d×%d", w, h))
+	}
+	if st.FPSLabel != "" {
+		parts = append(parts, st.FPSLabel+"p")
+	} else if err := st.Rate.Validate(); err == nil {
+		fps := float64(st.Rate.Num) / float64(st.Rate.Den)
+		if st.Rate.Den == 1 {
+			parts = append(parts, fmt.Sprintf("%dp", st.Rate.Num))
+		} else {
+			parts = append(parts, fmt.Sprintf("%.2fp", fps))
+		}
+	}
+	if st.SourceColor.BitDepth > 0 && st.SourceColor.ChromaSubsampling != "" {
+		parts = append(parts, fmt.Sprintf("%d-bit %s", st.SourceColor.BitDepth, st.SourceColor.ChromaSubsampling))
+	} else if st.SourceColor.BitDepth > 0 {
+		parts = append(parts, fmt.Sprintf("%d-bit", st.SourceColor.BitDepth))
+	}
+	if len(parts) == 0 {
+		return st.TechSpecSummary()
+	}
+	return strings.Join(parts, " · ")
+}
+
+func hudSourceSpaceLabel(st HUDState) string {
+	if st.SourceColor.DetectedLog != "" {
+		return string(st.SourceColor.DetectedLog)
+	}
+	if t := strings.TrimSpace(st.SourceColor.Transfer); t != "" {
+		return t
+	}
+	if p := strings.TrimSpace(st.SourceColor.Primaries); p != "" {
+		return p
+	}
+	return "Rec.709"
+}
+
+func shortTCModeTag(m TimecodeDisplayMode) string {
+	switch m {
+	case TCDisplayElapsed:
+		return "ELP"
+	case TCDisplayFrames:
+		return "FRM"
+	default:
+		return "TC"
+	}
+}
+
 // StudioHUDController holds reactive popover visibility and inline input state
-// for the Studio top bar and bottom transport bar.
+// for the Studio top instrument bar and bottom transport console.
 type StudioHUDController struct {
 	ColorPopoverOpen  *ui.Signal[bool]
 	GuidesPopoverOpen *ui.Signal[bool]
@@ -149,8 +240,8 @@ func (c *StudioHUDController) OpenTimecodeJump() {
 	c.TCJumpPopoverOpen.Set(true)
 }
 
-// RenderStudioHUD renders both the Studio Top Bar and Studio Bottom Pro Transport Bar
-// anchored to the top and bottom edges of the video stage.
+// RenderStudioHUD renders both the sleek 40px Studio Top Instrument Bar and the
+// 80px Studio Bottom Pro Transport Console anchored to the video stage.
 func RenderStudioHUD(ctrl *StudioHUDController, state ui.Reader[HUDState], actions HUDActions) {
 	if ctrl == nil {
 		ctrl = NewStudioHUDController()
@@ -167,12 +258,10 @@ func RenderStudioHUD(ctrl *StudioHUDController, state ui.Reader[HUDState], actio
 	})
 }
 
-// RenderStudioTopBar renders the Dark Cinema Studio top bar:
-//   - Left: STUDIO mode badge (one-click switch back to Cinema), source technical spec pills,
-//     and Color Preset selector button + popover (Rec.709 2.4/2.2, QT 1.96, Display P3, Native HDR
-//     + Auto/Full/Limited range override).
-//   - Right: quick toggles for Guides (+ settings popover), A/B Compare, Scopes, Audio Meters,
-//     Draw, Loupe, and Markers sidebar.
+// RenderStudioTopBar renders the calibrated 40px matte dark-room Studio Instrument Bar:
+//   - Left: Compact STUDIO badge + clip filename + recessed mono technical spec chip.
+//   - Center: Interactive Color Signal Chain pill ([Source] → [LUT + Bypass] → [Output]).
+//   - Right: Two grouped vector icon tool clusters (Monitoring | Review).
 func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], actions HUDActions) {
 	if ctrl == nil {
 		ctrl = NewStudioHUDController()
@@ -184,8 +273,8 @@ func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], ac
 			s.Top(0),
 			s.Left(0),
 			s.Right(0),
-			s.Height(46),
-			s.Padding(0, 14),
+			s.Height(40),
+			s.Padding(0, 12),
 			s.Align(s.Center),
 			s.Justify(s.SpaceBetween),
 			s.Gap(10),
@@ -193,51 +282,66 @@ func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], ac
 			s.BorderWidth(0, 0, 1, 0),
 			s.BorderColor(DarkHUD.BorderHairline),
 		).Children(func() {
-		// Left cluster: Mode pill + Source Spec pill + Color Preset popover
+		// Left zone: Compact STUDIO badge + clip filename + recessed mono spec chip
 		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0), s.Shrink(1)).Children(func() {
-			// Mode badge ("STUDIO", click switches back to Cinema)
 			ui.ButtonBase().
 				Label("Studio Mode Badge").
-				Tooltip("Click to return to Cinema mode").
+				Tooltip(revT("review.mode.returnCinema", "Return to Cinema")).
 				OnClick(func() {
 					if actions.OnSwitchMode != nil {
 						actions.OnSwitchMode(corereview.ModeCinema)
 					}
 				}).
 				Style(
-					s.Height(26),
-					s.Padding(0, 10),
-					s.Radius(7),
+					s.Height(24),
+					s.Padding(0, 8),
+					s.Radius(5),
 					s.BorderWidth(1),
-					s.Background(DarkHUD.AccentAmber.Alpha(0.18)),
-					s.BorderColor(DarkHUD.AccentAmber.Alpha(0.55)),
-					s.Hover(s.Background(DarkHUD.AccentAmber.Alpha(0.28))),
+					s.Background(DarkHUD.SurfaceElevated),
+					s.BorderColor(DarkHUD.BorderSubtle),
+					s.Hover(s.Background(DarkHUD.SurfaceCardHov), s.BorderColor(DarkHUD.BorderStrong)),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Gap(6),
+					s.Gap(5),
 					s.NoShrink(true),
 					s.Cursor(s.CursorPointer),
 					ui.Animate(ControlTransition),
 				).Children(func() {
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(DarkHUD.AccentAmber))
+				ui.Box().Style(s.Width(5.5), s.Height(5.5), s.Radius(3), s.Background(DarkHUD.AccentAmber))
 				ui.Text("STUDIO").Style(
-					s.FontSize(11),
+					MonoMetricStyle(10, DarkHUD.TextPrimary),
 					s.FontWeight(s.Bold),
 					s.LetterSpacing(0.8),
-					s.TextColor(DarkHUD.AccentAmber),
 				)
 			})
 
-			// Source technical spec pill ("10-bit 4:2:2 · S-Log3 · 23.976 fps")
 			ui.Show(func() bool {
-				return state != nil && state.Get().TechSpecSummary() != ""
+				return state != nil && hudClipDisplayTitle(state.Get()) != ""
+			}, func() {
+				ui.Text(func() string {
+					if state == nil {
+						return ""
+					}
+					return hudClipDisplayTitle(state.Get())
+				}).Label("Studio Clip Title").Style(
+					s.FontSize(12),
+					s.FontWeight(s.Semibold),
+					s.TextColor(DarkHUD.TextPrimary),
+					s.SingleLine(true),
+					s.MaxWidth(190),
+					s.Ellipsis("…"),
+				)
+			})
+
+			ui.Show(func() bool {
+				return state != nil && hudTechSpecLine(state.Get()) != ""
 			}, func() {
 				ui.Box().
 					Label("Studio Tech Spec Pill").
 					Style(
-						s.Height(26),
-						s.Padding(0, 9),
-						s.Radius(7),
+						s.Height(22),
+						s.Padding(0, 7),
+						s.Radius(5),
 						s.Background(DarkHUD.WellBg),
 						s.BorderWidth(1),
 						s.BorderColor(DarkHUD.BorderHairline),
@@ -247,22 +351,186 @@ func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], ac
 						s.MinWidth(0),
 					).Children(func() {
 					ui.Text(func() string {
-						return state.Get().TechSpecSummary()
+						if state == nil {
+							return ""
+						}
+						return hudTechSpecLine(state.Get())
 					}).Style(
-						MonoMetricStyle(11, DarkHUD.TextSecondary),
+						MonoMetricStyle(10.5, DarkHUD.TextSecondary),
 						s.Ellipsis("…"),
 					)
 				})
 			})
+		})
 
-			// Color Preset selector button + popover
+		// Center zone: Interactive Color Signal Chain Pill
+		// [Source: S-Log3] -> [LUT Cube · Name / BYPASS] [Bypass Icon] -> [Out: Rec.709 2.4]
+		ui.Row().
+			Label("Studio Color Signal Chain").
+			Style(
+				s.Height(26),
+				s.Padding(0, 4),
+				s.Radius(7),
+				s.Background(DarkHUD.WellBg),
+				s.BorderWidth(1),
+				s.BorderColor(DarkHUD.BorderSubtle),
+				s.Align(s.Center),
+				s.Gap(3),
+				s.NoShrink(true),
+			).Children(func() {
+			// Segment 1: Source space readout
+			ui.Row().
+				Label("Color Chain Source").
+				Style(
+					s.Height(20),
+					s.Padding(0, 6),
+					s.Radius(4),
+					s.Align(s.Center),
+					s.Gap(4),
+				).Children(func() {
+				ui.Text(func() string {
+					if state == nil {
+						return "Rec.709"
+					}
+					return hudSourceSpaceLabel(state.Get())
+				}).Style(MonoMetricStyle(10.5, DarkHUD.TextSecondary))
+			})
+
+			ui.Text("→").Style(s.FontSize(10), s.TextColor(DarkHUD.TextMuted))
+
+			// Segment 2: LUT Pill + inline Bypass icon
+			lutBtn := ui.ButtonBase().
+				Label("Studio LUT Pill").
+				Tooltip(revT("review.lut.title", "LUT library")).
+				OnClick(func() { ctrl.toggleExclusive(ctrl.LUTPopoverOpen) }).
+				Style(
+					s.Height(20),
+					s.Padding(0, 7),
+					s.Radius(4),
+					s.Align(s.Center),
+					s.Gap(5),
+					s.MaxWidth(176),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(ControlTransition),
+					s.Dynamic(func() s.Attr {
+						bypass := state != nil && state.Get().LUTBypass
+						open := ctrl.LUTPopoverOpen.Get()
+						if bypass {
+							return s.Of(
+								s.Background(DarkHUD.AccentAmber.Alpha(0.18)),
+								s.TextColor(DarkHUD.AccentAmber),
+								s.Hover(s.Background(DarkHUD.AccentAmber.Alpha(0.26))),
+							)
+						}
+						if open {
+							return s.Of(
+								s.Background(DarkHUD.ControlActive),
+								s.TextColor(s.Hex("#FFFFFF")),
+							)
+						}
+						return s.Of(
+							s.Background(s.Transparent),
+							s.TextColor(DarkHUD.TextPrimary),
+							s.Hover(s.Background(DarkHUD.ControlHover)),
+						)
+					}),
+				).Children(func() {
+				revIconDyn(func() string { return "lut-cube" }, 13, func() s.Color {
+					if state != nil && state.Get().LUTBypass {
+						return DarkHUD.AccentAmber
+					}
+					if state != nil && (state.Get().TechLUTName != "" || state.Get().CreativeLUTName != "") {
+						return DarkHUD.TextPrimary
+					}
+					return DarkHUD.TextMuted
+				})
+				ui.Text(func() string {
+					if state == nil {
+						return revT("review.lut.none", "No LUT")
+					}
+					st := state.Get()
+					if st.LUTBypass {
+						return "BYPASS"
+					}
+					lbl := st.ActiveLUTLabel()
+					if lbl == "No LUT" {
+						return revT("review.lut.none", "No LUT")
+					}
+					return lbl
+				}).Style(
+					s.FontSize(11),
+					s.FontWeight(s.Medium),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.Dynamic(func() s.Attr {
+						if state != nil && state.Get().LUTBypass {
+							return MonoMetricStyle(10.5, DarkHUD.AccentAmber)
+						}
+						if state != nil && (state.Get().TechLUTName != "" || state.Get().CreativeLUTName != "") {
+							return s.TextColor(DarkHUD.TextPrimary)
+						}
+						return s.TextColor(DarkHUD.TextSecondary)
+					}),
+				)
+			})
+			renderLUTPopover(lutBtn, ctrl, state, actions)
+
+			// Tiny inline LUT Bypass icon button (Shift+L)
+			ui.ButtonBase().
+				Label("Toggle LUT Bypass").
+				Tooltip(revT("review.lut.bypass", "Bypass LUTs") + " (⇧L)").
+				OnClick(func() {
+					if actions.OnToggleLUTBypass != nil {
+						actions.OnToggleLUTBypass()
+					}
+				}).
+				Style(
+					s.Width(20),
+					s.Height(20),
+					s.Radius(4),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(ControlTransition),
+					s.Dynamic(func() s.Attr {
+						if state != nil && state.Get().LUTBypass {
+							return s.Of(
+								s.Background(DarkHUD.AccentAmber.Alpha(0.22)),
+								s.TextColor(DarkHUD.AccentAmber),
+							)
+						}
+						return s.Of(
+							s.Background(s.Transparent),
+							s.TextColor(DarkHUD.TextMuted),
+							s.Hover(s.Background(DarkHUD.ControlHover), s.TextColor(DarkHUD.TextPrimary)),
+						)
+					}),
+				).Children(func() {
+				revIconInherit("lut-bypass", 12)
+			})
+
+			ui.Text("→").Style(s.FontSize(10), s.TextColor(DarkHUD.TextMuted))
+
+			// Segment 3: Output Preset & Signal Range trigger
 			colorBtn := ui.ButtonBase().
 				Label("Studio Color Preset Button").
+				Tooltip(revT("review.color.output", "Display output")).
 				OnClick(func() { ctrl.toggleExclusive(ctrl.ColorPopoverOpen) }).
-				Style(s.Dynamic(func() s.Attr {
-					open := ctrl.ColorPopoverOpen.Get()
-					return HUDPillStyle(open, DarkHUD.AccentCyan)
-				})).Children(func() {
+				Style(
+					s.Height(20),
+					s.Padding(0, 7),
+					s.Radius(4),
+					s.Align(s.Center),
+					s.Gap(4),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(ControlTransition),
+					s.Dynamic(func() s.Attr {
+						if ctrl.ColorPopoverOpen.Get() {
+							return s.Of(s.Background(DarkHUD.ControlActive), s.TextColor(s.Hex("#FFFFFF")))
+						}
+						return s.Of(s.Background(s.Transparent), s.TextColor(DarkHUD.TextPrimary), s.Hover(s.Background(DarkHUD.ControlHover)))
+					}),
+				).Children(func() {
 				ui.Text(func() string {
 					if state == nil {
 						return "Rec.709 2.4"
@@ -273,43 +541,42 @@ func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], ac
 						lbl += " · " + strings.ToUpper(string(st.RangeOverride))
 					}
 					return lbl
-				}).Style(MonoMetricStyle(11, DarkHUD.TextPrimary))
+				}).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary))
+				revIcon("chevron-down", 11, DarkHUD.TextMuted)
 			})
-
 			renderColorPresetPopover(colorBtn, ctrl.ColorPopoverOpen, state, actions)
 		})
 
-		// Right cluster: Tool toggles (Guides, A/B, Scopes, Meters, Draw, Loupe, Markers)
-		ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
-			// Guides pill + popover
+		// Right zone: Two grouped neutral icon tool clusters (Monitoring | Review)
+		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+			// Cluster 1: Monitoring (Guides, Scopes, Audio Meters, Loupe)
 			guidesBtn := ui.ButtonBase().
 				Label("Toggle Guides").
+				Tooltip(revT("review.guides.title", "Framing guides")).
 				OnClick(func() { ctrl.toggleExclusive(ctrl.GuidesPopoverOpen) }).
 				Style(s.Dynamic(func() s.Attr {
 					active := ctrl.GuidesPopoverOpen.Get() || (state != nil && state.Get().Guides.Active())
-					return HUDPillStyle(active, DarkHUD.AccentCyan)
-				})).Children(func() {
-				ui.Text(func() string {
-					if state != nil {
-						g := state.Get().Guides
-						if g.Aspect != "" && g.Aspect != GuideAspectNone {
-							return "Guides " + string(g.Aspect)
-						}
+					hasTag := state != nil && state.Get().Guides.Aspect != "" && state.Get().Guides.Aspect != GuideAspectNone
+					if hasTag {
+						return s.Of(HUDNeutralPillStyle(active), s.Height(26), s.Padding(0, 7))
 					}
-					return "Guides"
-				}).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+					return s.Of(HUDNeutralPillStyle(active), s.Height(26), s.Width(28), s.Padding(0))
+				})).Children(func() {
+				revIconInherit("guides", 15)
+				ui.Show(func() bool {
+					return state != nil && state.Get().Guides.Aspect != "" && state.Get().Guides.Aspect != GuideAspectNone
+				}, func() {
+					ui.Text(func() string {
+						if state == nil {
+							return ""
+						}
+						return string(state.Get().Guides.Aspect)
+					}).Style(MonoMetricStyle(10, DarkHUD.TextPrimary))
+				})
 			})
 			renderGuidesPopover(guidesBtn, ctrl.GuidesPopoverOpen, state, actions)
 
-			hudToggleButton("Toggle Compare", "A/B", DarkHUD.AccentCyan, func() bool {
-				return state != nil && state.Get().CompareActive
-			}, func() {
-				if actions.OnToggleCompare != nil {
-					actions.OnToggleCompare()
-				}
-			})
-
-			hudToggleButton("Toggle Scopes", "Scopes", DarkHUD.AccentGreen, func() bool {
+			hudIconToggleButton("Toggle Scopes", "scopes", revT("review.scopes.title", "Video scopes"), func() bool {
 				return state != nil && state.Get().ScopesActive
 			}, func() {
 				if actions.OnToggleScopes != nil {
@@ -317,7 +584,7 @@ func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], ac
 				}
 			})
 
-			hudToggleButton("Toggle Audio Meters", "Meters", DarkHUD.AccentGreen, func() bool {
+			hudIconToggleButton("Toggle Audio Meters", "meters", revT("review.audio.title", "Audio meters"), func() bool {
 				return state != nil && state.Get().AudioMeterEnabled
 			}, func() {
 				if actions.OnToggleAudioMeter != nil {
@@ -325,15 +592,7 @@ func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], ac
 				}
 			})
 
-			hudToggleButton("Toggle Draw", "Draw", DarkHUD.AccentAmber, func() bool {
-				return state != nil && state.Get().DrawActive
-			}, func() {
-				if actions.OnToggleDraw != nil {
-					actions.OnToggleDraw()
-				}
-			})
-
-			hudToggleButton("Toggle Loupe", "Loupe", DarkHUD.AccentCyan, func() bool {
+			hudIconToggleButton("Toggle Loupe", "loupe", revT("review.loupe.title", "Pixel loupe"), func() bool {
 				return state != nil && state.Get().LoupeActive
 			}, func() {
 				if actions.OnToggleLoupe != nil {
@@ -341,342 +600,582 @@ func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], ac
 				}
 			})
 
-			hudToggleButton("Toggle Markers Pane", "Notes", DarkHUD.AccentBrand, func() bool {
-				return state != nil && state.Get().MarkersPaneOpen
+			toolbarDivider()
+
+			// Cluster 2: Review (Markers/Notes, Draw, A/B Compare)
+			// Keeping Markers away from the far-right edge prevents the sidebar's
+			// top-right hover dropdown from landing directly under the pointer when
+			// toggling the Markers pane open.
+			ui.ButtonBase().
+				Label("Toggle Markers Pane").
+				Tooltip(revT("review.markers.title", "Markers and notes")).
+				OnClick(func() {
+					if actions.OnToggleMarkersPane != nil {
+						actions.OnToggleMarkersPane()
+					}
+				}).
+				Style(s.Dynamic(func() s.Attr {
+					active := state != nil && state.Get().MarkersPaneOpen
+					hasCount := state != nil && state.Get().MarkerCount > 0
+					if hasCount {
+						return s.Of(HUDNeutralPillStyle(active), s.Height(26), s.Padding(0, 7))
+					}
+					return s.Of(HUDNeutralPillStyle(active), s.Height(26), s.Width(28), s.Padding(0))
+				})).Children(func() {
+				revIconInherit("notes", 15)
+				ui.Show(func() bool {
+					return state != nil && state.Get().MarkerCount > 0
+				}, func() {
+					ui.Text(func() string {
+						if state == nil {
+							return ""
+						}
+						return fmt.Sprintf("%d", state.Get().MarkerCount)
+					}).Style(MonoMetricStyle(10, DarkHUD.TextPrimary))
+				})
+			})
+
+			// Draw button uses subtle amber accent when actively drawing
+			ui.ButtonBase().
+				Label("Toggle Draw").
+				Tooltip(revT("review.draw.title", "Draw on frame") + " (D)").
+				OnClick(func() {
+					if actions.OnToggleDraw != nil {
+						actions.OnToggleDraw()
+					}
+				}).
+				Style(s.Dynamic(func() s.Attr {
+					active := state != nil && state.Get().DrawActive
+					if active {
+						return s.Of(HUDPillStyle(true, DarkHUD.AccentAmber), s.Height(26), s.Width(28), s.Padding(0), s.TextColor(DarkHUD.AccentAmber))
+					}
+					return s.Of(HUDNeutralPillStyle(false), s.Height(26), s.Width(28), s.Padding(0))
+				})).Children(func() {
+				revIconInherit("draw", 15)
+			})
+
+			hudIconToggleButton("Toggle Compare", "compare", revT("review.compare.title", "A/B comparison")+" (Tab)", func() bool {
+				return state != nil && state.Get().CompareActive
 			}, func() {
-				if actions.OnToggleMarkersPane != nil {
-					actions.OnToggleMarkersPane()
+				if actions.OnToggleCompare != nil {
+					actions.OnToggleCompare()
 				}
 			})
 		})
 	})
 }
 
-func hudToggleButton(ariaLabel, text string, accent s.Color, activeFn func() bool, onClick func()) ui.Element {
+func hudIconToggleButton(ariaLabel, iconName, tooltip string, activeFn func() bool, onClick func()) ui.Element {
 	return ui.ButtonBase().
 		Label(ariaLabel).
+		Tooltip(tooltip).
 		OnClick(onClick).
 		Style(s.Dynamic(func() s.Attr {
 			active := activeFn != nil && activeFn()
-			return HUDPillStyle(active, accent)
+			return s.Of(HUDNeutralPillStyle(active), s.Height(26), s.Width(28), s.Padding(0))
 		})).Children(func() {
-		ui.Text(text).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+		revIconInherit(iconName, 15)
 	})
 }
 
-// RenderStudioBottomBar renders the Dark Cinema Studio bottom pro transport bar:
-//   - Left: Interactive SMPTE Timecode pill (click cycles Source TC / Elapsed / Frames) +
-//     Timecode Jump button & inline popover (`01142512` / `+10` / `-24` with live validation).
-//   - Center: NLE transport cluster (J/K/L + shuttle speed badge, prev/next frame step,
-//     I/O in/out marks + Save Subclip, M quick marker).
-//   - Right: LUT Quick Pill (active LUT + L bypass + full LUT/Grade/Channel popover) +
-//     Zoom level pill (Fit / 100% / 200% / 400%).
+// RenderStudioBottomBar renders the 80px Pro Transport Console:
+//   - Top 26px: Full-width precision timeline scrubber (click/drag seek, Precision Blue
+//     In/Out range bracket, colored Marker pins, sharp Playhead needle).
+//   - Bottom 54px: 3-zone deck — Recessed LCD SMPTE Timecode + Jump (left), NLE vector
+//     transport & marking deck (center), compact Zoom readout pill (right).
 func RenderStudioBottomBar(ctrl *StudioHUDController, state ui.Reader[HUDState], actions HUDActions) {
 	if ctrl == nil {
 		ctrl = NewStudioHUDController()
 	}
 
-	ui.Row().
+	ui.Column().
 		Label("Studio Bottom Bar").
 		Style(
 			s.Position(s.Absolute),
 			s.Bottom(0),
 			s.Left(0),
 			s.Right(0),
-			s.Height(56),
-			s.Padding(0, 14),
-			s.Align(s.Center),
-			s.Justify(s.SpaceBetween),
-			s.Gap(10),
+			s.Height(80),
 			s.Background(DarkHUD.SurfaceObsidian),
 			s.BorderWidth(1, 0, 0, 0),
 			s.BorderColor(DarkHUD.BorderHairline),
 		).Children(func() {
-		// Left: Interactive SMPTE Timecode pill + Jump (G)
-		ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
-			ui.ButtonBase().
-				Label("Studio Timecode Pill").
-				Tooltip("Click to cycle Source TC / Elapsed / Frames").
-				OnClick(func() {
-					if actions.OnCycleTimecodeDisplay != nil {
-						actions.OnCycleTimecodeDisplay()
-					}
-				}).
-				Style(
-					s.Height(30),
-					s.Padding(0, 10),
-					s.Radius(8),
-					s.Background(DarkHUD.WellBg),
-					s.BorderWidth(1),
-					s.BorderColor(DarkHUD.BorderSubtle),
-					s.Hover(s.BorderColor(DarkHUD.AccentCyan.Alpha(0.65))),
-					s.Align(s.Center),
-					s.Gap(7),
-					s.Cursor(s.CursorPointer),
-					ui.Animate(ControlTransition),
-				).Children(func() {
-				ui.Text(func() string {
-					if state == nil {
-						return "TC"
-					}
-					return state.Get().DisplayMode.Label()
-				}).Style(
-					s.FontSize(9.5),
-					s.FontWeight(s.Bold),
-					s.LetterSpacing(0.6),
-					s.TextColor(DarkHUD.AccentCyan),
-				)
-				ui.Text(func() string {
-					if state == nil {
-						return "00:00:00:00"
-					}
-					return state.Get().FormattedTimecodeReadout()
-				}).Label("Studio Timecode Value").Style(
-					MonoMetricStyle(13.5, DarkHUD.TextPrimary),
-					s.FontWeight(s.Semibold),
-				)
-			})
+		// 26px Precision Timeline Scrubber
+		renderPrecisionScrubber(state, actions)
 
-			jumpBtn := ui.ButtonBase().
-				Label("Studio Timecode Jump Button").
-				Tooltip("Jump to Timecode (G)").
-				OnClick(func() { ctrl.toggleExclusive(ctrl.TCJumpPopoverOpen) }).
-				Style(s.Dynamic(func() s.Attr {
-					return s.Of(HUDPillStyle(ctrl.TCJumpPopoverOpen.Get(), DarkHUD.AccentCyan), s.Height(30), s.Padding(0, 8))
-				})).Children(func() {
-				ui.Text("G").Style(MonoMetricStyle(11.5, DarkHUD.TextPrimary), s.FontWeight(s.Semibold))
-			})
-			renderTimecodeJumpPopover(jumpBtn, ctrl, state, actions)
-		})
-
-		// Center: NLE Transport Cluster (J/K/L + Shuttle badge + Frame Step + I/O + Subclip + M)
-		ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
-			// J / K / L shuttle buttons
-			ui.ButtonBase().
-				Label("Shuttle Reverse J").
-				OnClick(func() {
-					if actions.OnShuttleReverse != nil {
-						actions.OnShuttleReverse()
-					}
-				}).
-				Style(s.Dynamic(func() s.Attr {
-					active := state != nil && state.Get().Playing && state.Get().ShuttleSpeed < 0
-					return s.Of(HUDPillStyle(active, DarkHUD.AccentAmber), s.Height(28), s.Width(28), s.Padding(0))
-				})).Children(func() { ui.Text("J").Style(MonoMetricStyle(11.5, DarkHUD.TextPrimary), s.FontWeight(s.Semibold)) })
-
-			ui.ButtonBase().
-				Label("Shuttle Stop K").
-				OnClick(func() {
-					if actions.OnShuttleStop != nil {
-						actions.OnShuttleStop()
-					}
-				}).
-				Style(s.Dynamic(func() s.Attr {
-					paused := state != nil && !state.Get().Playing
-					return s.Of(HUDPillStyle(paused, DarkHUD.AccentBrand), s.Height(28), s.Width(28), s.Padding(0))
-				})).Children(func() { ui.Text("K").Style(MonoMetricStyle(11.5, DarkHUD.TextPrimary), s.FontWeight(s.Semibold)) })
-
-			ui.ButtonBase().
-				Label("Shuttle Forward L").
-				OnClick(func() {
-					if actions.OnShuttleForward != nil {
-						actions.OnShuttleForward()
-					}
-				}).
-				Style(s.Dynamic(func() s.Attr {
-					active := state != nil && state.Get().Playing && state.Get().ShuttleSpeed > 0
-					return s.Of(HUDPillStyle(active, DarkHUD.AccentGreen), s.Height(28), s.Width(28), s.Padding(0))
-				})).Children(func() { ui.Text("L").Style(MonoMetricStyle(11.5, DarkHUD.TextPrimary), s.FontWeight(s.Semibold)) })
-
-			// Live shuttle speed badge (-4x..+8x)
-			ui.Box().
-				Label("Shuttle Speed Badge").
-				Style(
-					s.Height(28),
-					s.MinWidth(54),
-					s.Padding(0, 7),
-					s.Radius(7),
-					s.Background(DarkHUD.WellBg),
-					s.BorderWidth(1),
-					s.BorderColor(DarkHUD.BorderHairline),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).Children(func() {
-				ui.Text(func() string {
-					if state == nil {
-						return "PAUSED"
-					}
-					st := state.Get()
-					return FormatShuttleBadge(st.ShuttleSpeed, st.Playing)
-				}).Style(s.Dynamic(func() s.Attr {
-					col := DarkHUD.TextMuted
-					if state != nil {
-						st := state.Get()
-						if st.Playing && st.ShuttleSpeed < 0 {
-							col = DarkHUD.AccentAmber
-						} else if st.Playing && st.ShuttleSpeed > 0 {
-							col = DarkHUD.AccentGreen
+		// 54px 3-Zone Console Deck
+		ui.Row().
+			Label("Studio Console Deck").
+			Style(
+				s.Width(s.Fill),
+				s.Height(54),
+				s.Padding(0, 14),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(12),
+			).Children(func() {
+			// Left zone: Recessed LCD SMPTE Timecode Readout + Jump icon button
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				ui.ButtonBase().
+					Label("Studio Timecode Pill").
+					Tooltip(revT("review.timecode.title", "Timecode") + " — Click to cycle TC / ELP / FRM").
+					OnClick(func() {
+						if actions.OnCycleTimecodeDisplay != nil {
+							actions.OnCycleTimecodeDisplay()
 						}
-					}
-					return MonoMetricStyle(11, col)
-				}))
+					}).
+					Style(
+						s.Height(32),
+						s.Padding(0, 10),
+						s.Radius(6),
+						s.Background(DarkHUD.WellBg),
+						s.BorderWidth(1),
+						s.BorderColor(DarkHUD.BorderSubtle),
+						s.Hover(s.BorderColor(DarkHUD.BorderStrong)),
+						s.Align(s.Center),
+						s.Gap(8),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(ControlTransition),
+					).Children(func() {
+					ui.Text(func() string {
+						if state == nil {
+							return "TC"
+						}
+						return shortTCModeTag(state.Get().DisplayMode)
+					}).Style(
+						MonoMetricStyle(9, DarkHUD.TextMuted),
+						s.FontWeight(s.Bold),
+						s.LetterSpacing(0.6),
+					)
+					ui.Text(func() string {
+						if state == nil {
+							return "00:00:00:00"
+						}
+						return state.Get().FormattedTimecodeReadout()
+					}).Label("Studio Timecode Value").Style(
+						MonoMetricStyle(15, DarkHUD.TextPrimary),
+						s.FontWeight(s.Semibold),
+					)
+				})
+
+				jumpBtn := ui.ButtonBase().
+					Label("Studio Timecode Jump Button").
+					Tooltip(revT("review.timecode.jump", "Go to timecode") + " (G)").
+					OnClick(func() { ctrl.toggleExclusive(ctrl.TCJumpPopoverOpen) }).
+					Style(s.Dynamic(func() s.Attr {
+						return s.Of(HUDNeutralPillStyle(ctrl.TCJumpPopoverOpen.Get()), s.Height(30), s.Width(30), s.Padding(0))
+					})).Children(func() {
+					revIconInherit("timecode-jump", 15)
+				})
+				renderTimecodeJumpPopover(jumpBtn, ctrl, state, actions)
 			})
 
-			toolbarDivider()
+			// Center zone: Authentic NLE Transport Deck
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+				// Recessed segmented J / K / L shuttle cluster + speed badge
+				ui.Row().
+					Label("Studio Transport Cluster").
+					Style(
+						s.Height(32),
+						s.Padding(2),
+						s.Radius(7),
+						s.Background(DarkHUD.WellBg),
+						s.BorderWidth(1),
+						s.BorderColor(DarkHUD.BorderHairline),
+						s.Align(s.Center),
+						s.Gap(2),
+					).Children(func() {
+					ui.ButtonBase().
+						Label("Shuttle Reverse J").
+						Tooltip(revT("review.hud.shuttleReverse", "Shuttle backward") + " (J)").
+						OnClick(func() {
+							if actions.OnShuttleReverse != nil {
+								actions.OnShuttleReverse()
+							}
+						}).
+						Style(s.Dynamic(func() s.Attr {
+							active := state != nil && state.Get().Playing && state.Get().ShuttleSpeed < 0
+							return s.Of(HUDNeutralPillStyle(active), s.Height(26), s.Width(28), s.Padding(0), s.Radius(5))
+						})).Children(func() { revIconInherit("rewind", 14) })
 
-			// Prev / Next single-frame step buttons
-			ui.ButtonBase().
-				Label("Step Previous Frame").
-				OnClick(func() {
-					if actions.OnStepFrame != nil {
-						actions.OnStepFrame(-1)
-					}
-				}).
-				Style(HUDPillStyle(false, DarkHUD.AccentBrand), s.Height(28), s.Padding(0, 8)).
-				Children(func() { ui.Text("‹|").Style(MonoMetricStyle(12, DarkHUD.TextPrimary)) })
+					ui.ButtonBase().
+						Label("Shuttle Stop K").
+						Tooltip(revT("review.hud.shuttleStop", "Stop on frame") + " (K)").
+						OnClick(func() {
+							if actions.OnShuttleStop != nil {
+								actions.OnShuttleStop()
+							}
+						}).
+						Style(s.Dynamic(func() s.Attr {
+							paused := state != nil && !state.Get().Playing
+							return s.Of(HUDNeutralPillStyle(!paused), s.Height(26), s.Width(30), s.Padding(0), s.Radius(5))
+						})).Children(func() {
+						revIconDyn(func() string {
+							if state != nil && state.Get().Playing {
+								return "pause"
+							}
+							return "play"
+						}, 14, nil)
+					})
 
-			ui.ButtonBase().
-				Label("Step Next Frame").
-				OnClick(func() {
-					if actions.OnStepFrame != nil {
-						actions.OnStepFrame(1)
-					}
-				}).
-				Style(HUDPillStyle(false, DarkHUD.AccentBrand), s.Height(28), s.Padding(0, 8)).
-				Children(func() { ui.Text("|›").Style(MonoMetricStyle(12, DarkHUD.TextPrimary)) })
+					ui.ButtonBase().
+						Label("Shuttle Forward L").
+						Tooltip(revT("review.hud.shuttleForward", "Shuttle forward") + " (L)").
+						OnClick(func() {
+							if actions.OnShuttleForward != nil {
+								actions.OnShuttleForward()
+							}
+						}).
+						Style(s.Dynamic(func() s.Attr {
+							active := state != nil && state.Get().Playing && state.Get().ShuttleSpeed > 0
+							return s.Of(HUDNeutralPillStyle(active), s.Height(26), s.Width(28), s.Padding(0), s.Radius(5))
+						})).Children(func() { revIconInherit("fast-forward", 14) })
 
-			toolbarDivider()
+					// Subtle live shuttle speed readout
+					ui.Box().
+						Label("Shuttle Speed Badge").
+						Style(
+							s.Height(26),
+							s.MinWidth(42),
+							s.Padding(0, 6),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+						).Children(func() {
+						ui.Text(func() string {
+							if state == nil {
+								return "PAUSE"
+							}
+							st := state.Get()
+							if !st.Playing || math.Abs(st.ShuttleSpeed) < 0.01 {
+								return "PAUSE"
+							}
+							return FormatShuttleBadge(st.ShuttleSpeed, st.Playing)
+						}).Style(s.Dynamic(func() s.Attr {
+							col := DarkHUD.TextMuted
+							if state != nil {
+								st := state.Get()
+								if st.Playing && math.Abs(st.ShuttleSpeed-1.0) > 0.05 {
+									col = DarkHUD.AccentAmber
+								} else if st.Playing {
+									col = DarkHUD.TextSecondary
+								}
+							}
+							return MonoMetricStyle(10, col)
+						}))
+					})
+				})
 
-			// I / O marks + Save Subclip + M Quick Marker
-			ui.ButtonBase().
-				Label("Mark In").
-				OnClick(func() {
-					if actions.OnMarkIn != nil {
-						actions.OnMarkIn()
-					}
-				}).
-				Style(s.Dynamic(func() s.Attr {
-					active := state != nil && state.Get().HasIn
-					return s.Of(HUDPillStyle(active, DarkHUD.AccentCyan), s.Height(28), s.Width(28), s.Padding(0))
-				})).Children(func() { ui.Text("I").Style(MonoMetricStyle(11.5, DarkHUD.TextPrimary), s.FontWeight(s.Semibold)) })
+				toolbarDivider()
 
-			ui.ButtonBase().
-				Label("Mark Out").
-				OnClick(func() {
-					if actions.OnMarkOut != nil {
-						actions.OnMarkOut()
-					}
-				}).
-				Style(s.Dynamic(func() s.Attr {
-					active := state != nil && state.Get().HasOut
-					return s.Of(HUDPillStyle(active, DarkHUD.AccentCyan), s.Height(28), s.Width(28), s.Padding(0))
-				})).Children(func() { ui.Text("O").Style(MonoMetricStyle(11.5, DarkHUD.TextPrimary), s.FontWeight(s.Semibold)) })
+				// Frame step buttons (Prev , / Next .)
+				ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
+					ui.ButtonBase().
+						Label("Step Previous Frame").
+						Tooltip(revT("review.hud.stepBack", "Previous frame") + " (,)").
+						OnClick(func() {
+							if actions.OnStepFrame != nil {
+								actions.OnStepFrame(-1)
+							}
+						}).
+						Style(HUDNeutralPillStyle(false), s.Height(28), s.Width(28), s.Padding(0)).
+						Children(func() { revIconInherit("step-back", 14) })
 
-			ui.ButtonBase().
-				Label("Save Subclip").
-				OnClick(func() {
-					if actions.OnSaveSubclip != nil {
-						actions.OnSaveSubclip()
-					}
-				}).
-				Style(s.Dynamic(func() s.Attr {
-					ready := state != nil && state.Get().HasIn && state.Get().HasOut
-					return s.Of(HUDPillStyle(ready, DarkHUD.AccentGreen), s.Height(28), s.Padding(0, 8))
-				})).Children(func() { ui.Text("+ Subclip").Style(s.FontSize(11), s.FontWeight(s.Medium)) })
+					ui.ButtonBase().
+						Label("Step Next Frame").
+						Tooltip(revT("review.hud.stepForward", "Next frame") + " (.)").
+						OnClick(func() {
+							if actions.OnStepFrame != nil {
+								actions.OnStepFrame(1)
+							}
+						}).
+						Style(HUDNeutralPillStyle(false), s.Height(28), s.Width(28), s.Padding(0)).
+						Children(func() { revIconInherit("step-forward", 14) })
+				})
 
-			ui.ButtonBase().
-				Label("Quick Marker").
-				OnClick(func() {
-					if actions.OnQuickMarker != nil {
-						actions.OnQuickMarker()
-					}
-				}).
-				Style(HUDPillStyle(false, DarkHUD.AccentAmber), s.Height(28), s.Padding(0, 8)).
-				Children(func() { ui.Text("M").Style(MonoMetricStyle(11.5, DarkHUD.AccentAmber), s.FontWeight(s.Bold)) })
+				toolbarDivider()
+
+				// Marking cluster: Mark In, Mark Out, Save Subclip, Quick Marker
+				ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+					ui.ButtonBase().
+						Label("Mark In").
+						Tooltip(revT("review.hud.markIn", "Mark In") + " (I)").
+						OnClick(func() {
+							if actions.OnMarkIn != nil {
+								actions.OnMarkIn()
+							}
+						}).
+						Style(s.Dynamic(func() s.Attr {
+							active := state != nil && state.Get().HasIn
+							if active {
+								return s.Of(HUDPillStyle(true, DarkHUD.AccentBrand), s.Height(28), s.Width(28), s.Padding(0), s.TextColor(DarkHUD.AccentBrand))
+							}
+							return s.Of(HUDNeutralPillStyle(false), s.Height(28), s.Width(28), s.Padding(0))
+						})).Children(func() { revIconInherit("mark-in", 15) })
+
+					ui.ButtonBase().
+						Label("Mark Out").
+						Tooltip(revT("review.hud.markOut", "Mark Out") + " (O)").
+						OnClick(func() {
+							if actions.OnMarkOut != nil {
+								actions.OnMarkOut()
+							}
+						}).
+						Style(s.Dynamic(func() s.Attr {
+							active := state != nil && state.Get().HasOut
+							if active {
+								return s.Of(HUDPillStyle(true, DarkHUD.AccentBrand), s.Height(28), s.Width(28), s.Padding(0), s.TextColor(DarkHUD.AccentBrand))
+							}
+							return s.Of(HUDNeutralPillStyle(false), s.Height(28), s.Width(28), s.Padding(0))
+						})).Children(func() { revIconInherit("mark-out", 15) })
+
+					ui.ButtonBase().
+						Label("Save Subclip").
+						Tooltip(revT("review.hud.saveSubclip", "Save subclip") + " (⇧A)").
+						OnClick(func() {
+							if actions.OnSaveSubclip != nil {
+								actions.OnSaveSubclip()
+							}
+						}).
+						Style(s.Dynamic(func() s.Attr {
+							ready := state != nil && state.Get().HasIn && state.Get().HasOut
+							if ready {
+								return s.Of(HUDPillStyle(true, DarkHUD.AccentGreen), s.Height(28), s.Padding(0, 9), s.TextColor(DarkHUD.AccentGreen))
+							}
+							return s.Of(HUDPillStyle(false, s.Color{}), s.Height(28), s.Padding(0, 9))
+						})).Children(func() {
+						revIconInherit("subclip", 14)
+						ui.Text(revT("review.subclips.title", "Subclip")).Style(s.FontSize(11), s.FontWeight(s.Medium))
+					})
+
+					ui.ButtonBase().
+						Label("Quick Marker").
+						Tooltip(revT("review.hud.quickMarker", "Add marker") + " (M)").
+						OnClick(func() {
+							if actions.OnQuickMarker != nil {
+								actions.OnQuickMarker()
+							}
+						}).
+						Style(HUDNeutralPillStyle(false), s.Height(28), s.Width(28), s.Padding(0), s.TextColor(DarkHUD.AccentAmber)).
+						Children(func() { revIconInherit("marker", 14) })
+				})
+			})
+
+			// Right zone: Compact Zoom Pill
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				zoomBtn := ui.ButtonBase().
+					Label("Studio Zoom Pill").
+					Tooltip(revT("review.zoom.title", "Zoom and pan")).
+					OnClick(func() { ctrl.toggleExclusive(ctrl.ZoomPopoverOpen) }).
+					Style(s.Dynamic(func() s.Attr {
+						active := ctrl.ZoomPopoverOpen.Get() || (state != nil && state.Get().ZoomLevel > 0)
+						return s.Of(HUDNeutralPillStyle(active), s.Height(28), s.Padding(0, 9))
+					})).Children(func() {
+					revIconInherit("zoom", 14)
+					ui.Text(func() string {
+						if state == nil {
+							return "Fit"
+						}
+						return FormatZoomLabel(state.Get().ZoomLevel)
+					}).Style(MonoMetricStyle(11, DarkHUD.TextPrimary))
+				})
+				renderZoomPopover(zoomBtn, ctrl.ZoomPopoverOpen, state, actions)
+			})
+		})
+	})
+}
+
+func renderPrecisionScrubber(state ui.Reader[HUDState], actions HUDActions) {
+	hovered := ui.NewSignal(false)
+	var dragging bool
+	var trackEl ui.Element
+
+	seekFromPointer := func(x float32) {
+		if actions.OnSeekSeconds == nil || state == nil {
+			return
+		}
+		bounds := trackEl.Bounds()
+		if bounds.W <= 0 {
+			return
+		}
+		const padX = float32(14)
+		innerW := bounds.W - padX*2
+		if innerW <= 0 {
+			return
+		}
+		frac := ComputeScrubberFraction(x-padX, innerW)
+		dur := ui.Untrack(state.Get).DurationSec
+		if dur > 0 {
+			actions.OnSeekSeconds(frac * dur)
+		}
+	}
+
+	trackEl = ui.Box().
+		Label("Studio Timeline Scrubber").
+		Style(
+			s.Width(s.Fill),
+			s.Height(26),
+			s.Cursor(s.CursorPointer),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(DarkHUD.BorderHairline),
+		).
+		OnHover(func(in bool) {
+			if !dragging {
+				hovered.Set(in)
+			}
+		}).
+		OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button != 0 {
+					return
+				}
+				dragging = true
+				hovered.Set(true)
+				seekFromPointer(ev.X)
+				trackEl.Repaint()
+			case ui.PointerMove:
+				if !dragging {
+					return
+				}
+				seekFromPointer(ev.X)
+				trackEl.Repaint()
+			case ui.PointerRelease, ui.PointerCancel:
+				dragging = false
+				trackEl.Repaint()
+			}
 		})
 
-		// Right: LUT Quick Pill + Bypass + Zoom Level Pill
-		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-			// LUT Bypass toggle ("L")
-			ui.ButtonBase().
-				Label("Toggle LUT Bypass").
-				Tooltip("Bypass / Enable LUT (L)").
-				OnClick(func() {
-					if actions.OnToggleLUTBypass != nil {
-						actions.OnToggleLUTBypass()
-					}
-				}).
-				Style(s.Dynamic(func() s.Attr {
-					bypass := state != nil && state.Get().LUTBypass
-					if bypass {
-						return s.Of(HUDPillStyle(true, DarkHUD.AccentAmber), s.Height(28), s.Padding(0, 7))
-					}
-					return s.Of(HUDPillStyle(false, DarkHUD.AccentBrand), s.Height(28), s.Padding(0, 7))
-				})).Children(func() {
-				ui.Text(func() string {
-					if state != nil && state.Get().LUTBypass {
-						return "BYPASS"
-					}
-					return "LUT"
-				}).Style(MonoMetricStyle(10, DarkHUD.TextPrimary), s.FontWeight(s.Bold))
-			})
+	trackEl.Draw(func(p *ui.Painter, r ui.Rect) {
+		if r.W <= 0 || r.H <= 0 {
+			return
+		}
+		const padX = float32(14)
+		tx := r.X + padX
+		tw := max(float32(1), r.W-padX*2)
 
-			// LUT Quick Pill + Popover
-			lutBtn := ui.ButtonBase().
-				Label("Studio LUT Pill").
-				OnClick(func() { ctrl.toggleExclusive(ctrl.LUTPopoverOpen) }).
-				Style(s.Dynamic(func() s.Attr {
-					active := ctrl.LUTPopoverOpen.Get() || (state != nil && !state.Get().LUTBypass && (state.Get().TechLUTName != "" || state.Get().CreativeLUTName != ""))
-					return s.Of(HUDPillStyle(active, DarkHUD.AccentBrand), s.Height(28), s.MaxWidth(170))
-				})).Children(func() {
-				ui.Text(func() string {
-					if state == nil {
-						return "No LUT"
-					}
-					return state.Get().ActiveLUTLabel()
-				}).Style(
-					s.FontSize(11.5),
-					s.FontWeight(s.Medium),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-				)
-			})
-			renderLUTPopover(lutBtn, ctrl, state, actions)
+		active := ui.Untrack(hovered.Get) || dragging
+		grooveH := float32(4)
+		if active {
+			grooveH = 6
+		}
+		grooveY := r.Y + (r.H-grooveH)/2 + 2
 
-			// Zoom Level Pill + Popover
-			zoomBtn := ui.ButtonBase().
-				Label("Studio Zoom Pill").
-				OnClick(func() { ctrl.toggleExclusive(ctrl.ZoomPopoverOpen) }).
-				Style(s.Dynamic(func() s.Attr {
-					active := ctrl.ZoomPopoverOpen.Get() || (state != nil && state.Get().ZoomLevel > 0)
-					return s.Of(HUDPillStyle(active, DarkHUD.AccentCyan), s.Height(28), s.MinWidth(52))
-				})).Children(func() {
-				ui.Text(func() string {
-					if state == nil {
-						return "Fit"
-					}
-					return FormatZoomLabel(state.Get().ZoomLevel)
-				}).Style(MonoMetricStyle(11.5, DarkHUD.TextPrimary))
-			})
-			renderZoomPopover(zoomBtn, ctrl.ZoomPopoverOpen, state, actions)
-		})
+		// 1. Dark recessed track groove
+		grooveRect := ui.Rect{X: tx, Y: grooveY, W: tw, H: grooveH}
+		p.Fill(grooveRect, DarkHUD.WellBg, grooveH/2)
+		p.Border(grooveRect, s.RGBA(255, 255, 255, 0.08), 1, grooveH/2)
+
+		if state == nil {
+			return
+		}
+		st := ui.Untrack(state.Get)
+		dur := st.DurationSec
+		if dur <= 0 {
+			return
+		}
+
+		clamp01 := func(v float64) float32 {
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+				return 0
+			}
+			if v > 1 {
+				return 1
+			}
+			return float32(v)
+		}
+
+		// 2. Neutral playback progress fill
+		prog := clamp01(st.ElapsedSec / dur)
+		if prog > 0 {
+			p.Fill(ui.Rect{X: tx, Y: grooveY, W: tw * prog, H: grooveH}, s.RGBA(255, 255, 255, 0.34), grooveH/2)
+		}
+
+		// 3. Precision Blue In/Out subclip range bar + '[' / ']' ticks
+		rate := st.EffectiveRate()
+		fps := float64(rate.Num) / float64(max(1, rate.Den))
+		inSec := st.InSec
+		if st.HasIn && inSec <= 0 && st.InFrame > 0 && fps > 0 {
+			inSec = float64(st.InFrame) / fps
+		}
+		outSec := st.OutSec
+		if st.HasOut && outSec <= 0 && st.OutFrame > 0 && fps > 0 {
+			outSec = float64(st.OutFrame) / fps
+		}
+		inX := tx + tw*clamp01(inSec/dur)
+		outX := tx + tw*clamp01(outSec/dur)
+
+		if st.HasIn && st.HasOut && outX > inX {
+			ioRect := ui.Rect{X: inX, Y: grooveY, W: outX - inX, H: grooveH}
+			p.Fill(ioRect, DarkHUD.AccentBrand.Alpha(0.55), 1.5)
+			p.Line(inX, grooveY, outX, grooveY, 1.5, DarkHUD.AccentBrand)
+		}
+		if st.HasIn {
+			p.Line(inX, grooveY-3, inX, grooveY+grooveH+3, 1.75, DarkHUD.AccentBrand)
+			p.Line(inX, grooveY-3, inX+4, grooveY-3, 1.5, DarkHUD.AccentBrand)
+			p.Line(inX, grooveY+grooveH+3, inX+4, grooveY+grooveH+3, 1.5, DarkHUD.AccentBrand)
+		}
+		if st.HasOut {
+			p.Line(outX, grooveY-3, outX, grooveY+grooveH+3, 1.75, DarkHUD.AccentBrand)
+			p.Line(outX-4, grooveY-3, outX, grooveY-3, 1.5, DarkHUD.AccentBrand)
+			p.Line(outX-4, grooveY+grooveH+3, outX, grooveY+grooveH+3, 1.5, DarkHUD.AccentBrand)
+		}
+
+		// 4. Colored Marker pins positioned along the track
+		for _, mk := range st.TimelineMarkers {
+			sec := mk.TimeSec
+			if sec <= 0 && mk.FrameNum > 0 && fps > 0 {
+				sec = float64(mk.FrameNum) / fps
+			}
+			mx := tx + tw*clamp01(sec/dur)
+			mCol := ColorLabelColor(mk.ColorLabel)
+			if mk.ColorLabel == "" {
+				mCol = DarkHUD.AccentAmber
+			}
+			p.Line(mx, r.Y+4, mx, grooveY+grooveH, 1.25, mCol.Alpha(0.85))
+			var pin ui.Path
+			pin.MoveTo(mx, grooveY-1)
+			pin.LineTo(mx-3, r.Y+4)
+			pin.LineTo(mx+3, r.Y+4)
+			pin.Close()
+			p.FillPath(&pin, mCol)
+		}
+
+		// 5. Sharp vertical Precision Blue playhead needle
+		px := tx + tw*prog
+		p.Line(px, r.Y+3, px, r.Y+r.H-2, 1.75, DarkHUD.AccentBrand)
+		var head ui.Path
+		head.MoveTo(px-4, r.Y+2)
+		head.LineTo(px+4, r.Y+2)
+		head.LineTo(px+4, r.Y+6)
+		head.LineTo(px, r.Y+9)
+		head.LineTo(px-4, r.Y+6)
+		head.Close()
+		p.FillPath(&head, DarkHUD.AccentBrand)
+	})
+
+	ui.Effect(func() {
+		_ = hovered.Get()
+		if state != nil {
+			_ = state.Get()
+		}
+		trackEl.Repaint()
 	})
 }
 
 func renderColorPresetPopover(anchor ui.Element, open *ui.Signal[bool], state ui.Reader[HUDState], actions HUDActions) {
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Label("Studio Color Preset Popover").Style(HUDPopoverPanelStyle(292))
+		panel.Label("Studio Color Preset Popover").Style(HUDPopoverPanelStyle(288))
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			ui.Text("COLOR OUTPUT PIPELINE").Style(
-				s.FontSize(10),
+			ui.Text(strings.ToUpper(revT("review.color.output", "Display output"))).Style(
+				s.FontSize(9.5),
 				s.FontWeight(s.Bold),
-				s.LetterSpacing(0.7),
+				s.LetterSpacing(0.8),
 				s.TextColor(DarkHUD.TextMuted),
 			)
 
 			// Preset options
-			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				for _, opt := range AllColorPresets {
 					o := opt
 					ui.ButtonBase().
@@ -689,12 +1188,12 @@ func renderColorPresetPopover(anchor ui.Element, open *ui.Signal[bool], state ui
 						}).
 						Style(
 							s.Width(s.Fill),
-							s.Padding(6, 9),
-							s.Radius(7),
+							s.Padding(6, 8),
+							s.Radius(6),
 							s.BorderWidth(1),
 							s.Align(s.Start),
 							s.Direction(s.Vertical),
-							s.Gap(2),
+							s.Gap(1),
 							s.Cursor(s.CursorPointer),
 							ui.Animate(ControlTransition),
 							s.Dynamic(func() s.Attr {
@@ -704,18 +1203,18 @@ func renderColorPresetPopover(anchor ui.Element, open *ui.Signal[bool], state ui
 								}
 								if cur == o.Preset {
 									return s.Of(
-										s.Background(DarkHUD.AccentCyan.Alpha(0.18)),
-										s.BorderColor(DarkHUD.AccentCyan.Alpha(0.55)),
+										s.Background(DarkHUD.ControlActive),
+										s.BorderColor(DarkHUD.BorderStrong),
 									)
 								}
 								return s.Of(
-									s.Background(DarkHUD.ControlBg),
+									s.Background(s.Transparent),
 									s.BorderColor(s.Transparent),
 									s.Hover(s.Background(DarkHUD.ControlHover)),
 								)
 							}),
 						).Children(func() {
-						ui.Text(o.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextPrimary))
+						ui.Text(revT(o.I18nKey, o.Label)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextPrimary))
 						ui.Text(o.Subtitle).Style(s.FontSize(10.5), s.TextColor(DarkHUD.TextMuted))
 					})
 				}
@@ -723,25 +1222,26 @@ func renderColorPresetPopover(anchor ui.Element, open *ui.Signal[bool], state ui
 
 			// Range override segmented row (Auto / Full / Limited)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text("SIGNAL RANGE OVERRIDE").Style(
-					s.FontSize(10),
+				ui.Text(strings.ToUpper(revT("review.color.range", "Output levels"))).Style(
+					s.FontSize(9.5),
 					s.FontWeight(s.Bold),
-					s.LetterSpacing(0.7),
+					s.LetterSpacing(0.8),
 					s.TextColor(DarkHUD.TextMuted),
 				)
 				ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ranges := []struct {
-						val   color.RangeOverride
-						label string
+						val     color.RangeOverride
+						ariaLbl string
+						i18nKey string
 					}{
-						{color.RangeAuto, "Auto"},
-						{color.RangeFull, "Full (0-255)"},
-						{color.RangeLimited, "Limited"},
+						{color.RangeAuto, "Auto", "review.color.rangeAuto"},
+						{color.RangeFull, "Full (0-255)", "review.color.rangeFull"},
+						{color.RangeLimited, "Limited", "review.color.rangeLimited"},
 					}
 					for _, rng := range ranges {
 						rOpt := rng
 						ui.ButtonBase().
-							Label("Range Override " + rOpt.label).
+							Label("Range Override " + rOpt.ariaLbl).
 							OnClick(func() {
 								if actions.OnSelectRangeOverride != nil {
 									actions.OnSelectRangeOverride(rOpt.val)
@@ -752,15 +1252,15 @@ func renderColorPresetPopover(anchor ui.Element, open *ui.Signal[bool], state ui
 								if state != nil && state.Get().RangeOverride != "" {
 									cur = state.Get().RangeOverride
 								}
-								return s.Of(HUDPillStyle(cur == rOpt.val, DarkHUD.AccentAmber), s.Grow(1), s.Height(24))
+								return s.Of(HUDPillStyle(cur == rOpt.val, s.Color{}), s.Grow(1), s.Height(24))
 							})).Children(func() {
-							ui.Text(rOpt.label).Style(s.FontSize(11), s.FontWeight(s.Medium))
+							ui.Text(revT(rOpt.i18nKey, rOpt.ariaLbl)).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"))
 						})
 					}
 				})
 			})
 		})
-	}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 8, EdgeMargin: 8})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.Center, Offset: 8, EdgeMargin: 8})
 }
 
 func renderGuidesPopover(anchor ui.Element, open *ui.Signal[bool], state ui.Reader[HUDState], actions HUDActions) {
@@ -780,14 +1280,16 @@ func renderGuidesPopover(anchor ui.Element, open *ui.Signal[bool], state ui.Read
 		panel.Label("Studio Guides Popover").Style(HUDPopoverPanelStyle(276))
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(9)).Children(func() {
-			ui.Text("ASPECT RATIO MASK").Style(s.FontSize(10), s.FontWeight(s.Bold), s.LetterSpacing(0.7), s.TextColor(DarkHUD.TextMuted))
+			ui.Text(strings.ToUpper(revT("review.guides.aspect", "Aspect mask"))).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted))
 
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 				for _, asp := range AllGuideAspects {
 					a := asp
 					lbl := string(a)
+					display := lbl
 					if a == GuideAspectNone {
 						lbl = "Off"
+						display = revT("review.guides.none", "Off")
 					}
 					ui.ButtonBase().
 						Label("Guide Aspect " + lbl).
@@ -799,14 +1301,14 @@ func renderGuidesPopover(anchor ui.Element, open *ui.Signal[bool], state ui.Read
 							if state != nil {
 								cur = state.Get().Guides.Aspect
 							}
-							return s.Of(HUDPillStyle(cur == a, DarkHUD.AccentCyan), s.Height(24), s.Padding(0, 8))
+							return s.Of(HUDPillStyle(cur == a, s.Color{}), s.Height(24), s.Padding(0, 8))
 						})).Children(func() {
-						ui.Text(lbl).Style(MonoMetricStyle(11, DarkHUD.TextPrimary))
+						ui.Text(display).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary))
 					})
 				}
 			})
 
-			ui.Text("MASK OPACITY").Style(s.FontSize(10), s.FontWeight(s.Bold), s.LetterSpacing(0.7), s.TextColor(DarkHUD.TextMuted))
+			ui.Text(strings.ToUpper(revT("review.guides.dimming", "Mask opacity"))).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted))
 			ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				for _, op := range GuideDimOpacities {
 					o := op
@@ -821,30 +1323,30 @@ func renderGuidesPopover(anchor ui.Element, open *ui.Signal[bool], state ui.Read
 							if state != nil && state.Get().Guides.DimOpacity > 0 {
 								cur = state.Get().Guides.DimOpacity
 							}
-							return s.Of(HUDPillStyle(math.Abs(float64(cur-o)) < 0.05, DarkHUD.AccentAmber), s.Grow(1), s.Height(24))
+							return s.Of(HUDPillStyle(math.Abs(float64(cur-o)) < 0.05, s.Color{}), s.Grow(1), s.Height(24))
 						})).Children(func() {
-						ui.Text(lbl).Style(MonoMetricStyle(11, DarkHUD.TextPrimary))
+						ui.Text(lbl).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary))
 					})
 				}
 			})
 
-			ui.Text("SAFE AREAS & COMPOSITION").Style(s.FontSize(10), s.FontWeight(s.Bold), s.LetterSpacing(0.7), s.TextColor(DarkHUD.TextMuted))
+			ui.Text(strings.ToUpper(revT("review.guides.title", "Framing guides"))).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted))
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
-				toggleOpt := func(lbl string, readFn func(GuideConfig) bool, flip func(*GuideConfig)) {
+				toggleOpt := func(ariaLbl, i18nKey, fallback string, readFn func(GuideConfig) bool, flip func(*GuideConfig)) {
 					ui.ButtonBase().
-						Label("Guide Toggle " + lbl).
+						Label("Guide Toggle " + ariaLbl).
 						OnClick(func() { updateGuides(flip) }).
 						Style(s.Dynamic(func() s.Attr {
 							on := state != nil && readFn(state.Get().Guides)
-							return s.Of(HUDPillStyle(on, DarkHUD.AccentGreen), s.Height(24), s.Padding(0, 8))
+							return s.Of(HUDPillStyle(on, s.Color{}), s.Height(24), s.Padding(0, 8))
 						})).Children(func() {
-						ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Medium))
+						ui.Text(revT(i18nKey, fallback)).Style(s.FontSize(11), s.FontWeight(s.Medium))
 					})
 				}
-				toggleOpt("Action 90%", func(g GuideConfig) bool { return g.ActionSafe }, func(g *GuideConfig) { g.ActionSafe = !g.ActionSafe })
-				toggleOpt("Title 80%", func(g GuideConfig) bool { return g.TitleSafe }, func(g *GuideConfig) { g.TitleSafe = !g.TitleSafe })
-				toggleOpt("Thirds", func(g GuideConfig) bool { return g.Thirds }, func(g *GuideConfig) { g.Thirds = !g.Thirds })
-				toggleOpt("Crosshair", func(g GuideConfig) bool { return g.Crosshair }, func(g *GuideConfig) { g.Crosshair = !g.Crosshair })
+				toggleOpt("Action 90%", "review.guides.safeAction", "Action 90%", func(g GuideConfig) bool { return g.ActionSafe }, func(g *GuideConfig) { g.ActionSafe = !g.ActionSafe })
+				toggleOpt("Title 80%", "review.guides.safeTitle", "Title 80%", func(g GuideConfig) bool { return g.TitleSafe }, func(g *GuideConfig) { g.TitleSafe = !g.TitleSafe })
+				toggleOpt("Thirds", "review.guides.thirds", "Thirds", func(g GuideConfig) bool { return g.Thirds }, func(g *GuideConfig) { g.Thirds = !g.Thirds })
+				toggleOpt("Crosshair", "review.guides.crosshair", "Crosshair", func(g GuideConfig) bool { return g.Crosshair }, func(g *GuideConfig) { g.Crosshair = !g.Crosshair })
 			})
 		})
 	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 8, EdgeMargin: 8})
@@ -875,7 +1377,9 @@ func renderTimecodeJumpPopover(anchor ui.Element, ctrl *StudioHUDController, sta
 		panel.Label("Studio Timecode Jump Popover").Style(HUDPopoverPanelStyle(264))
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			ui.Text("TIMECODE JUMP").Style(s.FontSize(10), s.FontWeight(s.Bold), s.LetterSpacing(0.7), s.TextColor(DarkHUD.TextMuted))
+			ui.Text(strings.ToUpper(revT("review.timecode.jump", "Go to timecode"))).Style(
+				s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted),
+			)
 
 			ui.TextInput(ctrl.TCJumpInput).
 				Placeholder("01142512, +10, -24").
@@ -885,7 +1389,7 @@ func renderTimecodeJumpPopover(anchor ui.Element, ctrl *StudioHUDController, sta
 					s.Width(s.Fill),
 					s.Height(30),
 					s.Padding(5, 9),
-					s.Radius(7),
+					s.Radius(6),
 					s.BorderWidth(1),
 					s.Background(DarkHUD.WellBg),
 					s.BorderColor(DarkHUD.BorderSubtle),
@@ -897,7 +1401,7 @@ func renderTimecodeJumpPopover(anchor ui.Element, ctrl *StudioHUDController, sta
 				ui.Text(func() string {
 					raw := strings.TrimSpace(ctrl.TCJumpInput.Get())
 					if raw == "" {
-						return "Enter HHMMSSFF or ±frames"
+						return revT("review.timecode.inputHint", "Enter HHMMSSFF or ±frames")
 					}
 					rate := timecode.Rate{Num: 24, Den: 1}
 					if state != nil {
@@ -905,7 +1409,7 @@ func renderTimecodeJumpPopover(anchor ui.Element, ctrl *StudioHUDController, sta
 					}
 					jump, err := timecode.ParseJump(raw, rate)
 					if err != nil {
-						return "Invalid timecode"
+						return revT("review.timecode.invalid", "Invalid timecode")
 					}
 					if jump.Relative {
 						if jump.Offset >= 0 {
@@ -917,16 +1421,16 @@ func renderTimecodeJumpPopover(anchor ui.Element, ctrl *StudioHUDController, sta
 				}).Label("Timecode Jump Preview").Style(s.Dynamic(func() s.Attr {
 					raw := strings.TrimSpace(ctrl.TCJumpInput.Get())
 					if raw == "" {
-						return s.Of(s.FontSize(11), s.TextColor(DarkHUD.TextMuted))
+						return s.Of(s.FontSize(10.5), s.TextColor(DarkHUD.TextMuted), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
 					}
 					rate := timecode.Rate{Num: 24, Den: 1}
 					if state != nil {
 						rate = state.Get().EffectiveRate()
 					}
 					if _, err := timecode.ParseJump(raw, rate); err != nil {
-						return s.Of(s.FontSize(11), s.TextColor(DarkHUD.AccentRed))
+						return s.Of(s.FontSize(10.5), s.TextColor(DarkHUD.AccentRed))
 					}
-					return MonoMetricStyle(11, DarkHUD.AccentGreen)
+					return MonoMetricStyle(10.5, DarkHUD.AccentGreen)
 				}))
 
 				ui.ButtonBase().
@@ -935,13 +1439,13 @@ func renderTimecodeJumpPopover(anchor ui.Element, ctrl *StudioHUDController, sta
 					Style(
 						s.Height(24),
 						s.Padding(0, 10),
-						s.Radius(6),
+						s.Radius(5),
 						s.Background(DarkHUD.AccentBrand),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Cursor(s.CursorPointer),
 					).Children(func() {
-					ui.Text("Go").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.RGB(255, 255, 255)))
+					ui.Text("Go").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
 				})
 			})
 		})
@@ -984,39 +1488,41 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 	})
 
 	ui.PopoverBase(anchor, ctrl.LUTPopoverOpen, func(panel ui.Element) {
-		panel.Label("Studio LUT Popover").Style(HUDPopoverPanelStyle(328))
+		panel.Label("Studio LUT Popover").Style(HUDPopoverPanelStyle(332))
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(9)).Children(func() {
 			// Header + Technical / Creative slot tabs
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text("3D LUT & PRE-GRADE").Style(s.FontSize(10), s.FontWeight(s.Bold), s.LetterSpacing(0.7), s.TextColor(DarkHUD.TextMuted))
+				ui.Text(strings.ToUpper(revT("review.lut.title", "3D LUT & Pre-Grade"))).Style(
+					s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted),
+				)
 
-				ui.Row().Style(s.Gap(4)).Children(func() {
-					slotBtn := func(id, lbl string) {
+				ui.Row().Style(s.Gap(3)).Children(func() {
+					slotBtn := func(id, ariaLbl, i18nKey string) {
 						ui.ButtonBase().
-							Label("LUT Slot " + lbl).
+							Label("LUT Slot " + ariaLbl).
 							OnClick(func() { ctrl.LUTSlot.Set(id) }).
 							Style(s.Dynamic(func() s.Attr {
-								return s.Of(HUDPillStyle(ctrl.LUTSlot.Get() == id, DarkHUD.AccentCyan), s.Height(22), s.Padding(0, 8))
+								return s.Of(HUDPillStyle(ctrl.LUTSlot.Get() == id, s.Color{}), s.Height(22), s.Padding(0, 8))
 							})).Children(func() {
-							ui.Text(lbl).Style(s.FontSize(10.5), s.FontWeight(s.Medium))
+							ui.Text(revT(i18nKey, ariaLbl)).Style(s.FontSize(10.5), s.FontWeight(s.Medium))
 						})
 					}
-					slotBtn("technical", "Technical")
-					slotBtn("creative", "Creative")
+					slotBtn("technical", "Technical", "review.lut.technical")
+					slotBtn("creative", "Creative", "review.lut.creative")
 				})
 			})
 
 			// Search box
 			ui.TextInput(ctrl.LUTQuery).
 				Search().
-				Placeholder("Search DaVinci / Premiere / FCPX LUTs…").
+				Placeholder(revT("review.lut.search", "Search LUTs…")).
 				Label("LUT Search Input").
 				Style(
 					s.Width(s.Fill),
 					s.Height(28),
 					s.Padding(4, 9),
-					s.Radius(7),
+					s.Radius(6),
 					s.BorderWidth(1),
 					s.Background(DarkHUD.WellBg),
 					s.BorderColor(DarkHUD.BorderSubtle),
@@ -1030,7 +1536,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 				Style(
 					s.Width(s.Fill),
 					s.Height(136),
-					s.Radius(8),
+					s.Radius(7),
 					s.Background(DarkHUD.WellBg),
 					s.BorderWidth(1),
 					s.BorderColor(DarkHUD.BorderHairline),
@@ -1069,7 +1575,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 								s.Width(s.Fill),
 								s.Height(26),
 								s.Padding(0, 8),
-								s.Radius(6),
+								s.Radius(5),
 								s.Align(s.Center),
 								s.Justify(s.Start),
 								s.Cursor(s.CursorPointer),
@@ -1080,7 +1586,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 									return s.Hover(s.Background(DarkHUD.ControlHover))
 								}),
 							).Children(func() {
-							ui.Text("None (Bypass Slot)").Style(s.FontSize(11.5), s.TextColor(DarkHUD.TextSecondary))
+							ui.Text(revT("review.lut.none", "No LUT")).Style(s.FontSize(11.5), s.TextColor(DarkHUD.TextSecondary))
 						})
 
 						shown := 0
@@ -1096,7 +1602,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 									s.Width(s.Fill),
 									s.Height(26),
 									s.Padding(0, 6),
-									s.Radius(6),
+									s.Radius(5),
 									s.Align(s.Center),
 									s.Gap(6),
 									s.Dynamic(func() s.Attr {
@@ -1115,13 +1621,11 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 									}).
 									Style(s.Width(20), s.Height(20), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 									Children(func() {
-										star := "☆"
-										col := DarkHUD.TextMuted
 										if e.Favorite {
-											star = "★"
-											col = DarkHUD.AccentAmber
+											revIcon("star-filled", 12, DarkHUD.AccentAmber)
+										} else {
+											revIcon("star-outline", 12, DarkHUD.TextMuted)
 										}
-										ui.Text(star).Style(s.FontSize(12), s.TextColor(col))
 									})
 
 								ui.ButtonBase().
@@ -1157,22 +1661,24 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 			})
 
 			// Sliders: Exposure (±4 EV), Temp, Tint, LUT Strength (0-100%)
-			lutSliderRow("Exposure", evSig, -4.0, 4.0, func(v float64) string {
+			lutSliderRow("Exposure", revT("review.color.exposure", "Exposure"), evSig, -4.0, 4.0, func(v float64) string {
 				return fmt.Sprintf("%+.2f EV", v)
 			})
-			lutSliderRow("Temp", tempSig, -1.0, 1.0, func(v float64) string {
+			lutSliderRow("Temp", revT("review.color.temperature", "Temp"), tempSig, -1.0, 1.0, func(v float64) string {
 				return fmt.Sprintf("%+.2f", v)
 			})
-			lutSliderRow("Tint", tintSig, -1.0, 1.0, func(v float64) string {
+			lutSliderRow("Tint", revT("review.color.tint", "Tint"), tintSig, -1.0, 1.0, func(v float64) string {
 				return fmt.Sprintf("%+.2f", v)
 			})
-			lutSliderRow("Strength", strengthSig, 0.0, 1.0, func(v float64) string {
+			lutSliderRow("Strength", revT("review.lut.strength", "Strength"), strengthSig, 0.0, 1.0, func(v float64) string {
 				return fmt.Sprintf("%.0f%%", math.Round(v*100))
 			})
 
 			// Channel Solo selector (RGB / R / G / B / Luma / Alpha)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text("CHANNEL SOLO").Style(s.FontSize(10), s.FontWeight(s.Bold), s.LetterSpacing(0.7), s.TextColor(DarkHUD.TextMuted))
+				ui.Text(strings.ToUpper(revT("review.loupe.channel", "Channel solo"))).Style(
+					s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted),
+				)
 				ui.Row().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 					for _, ch := range AllChannels {
 						cOpt := ch
@@ -1188,7 +1694,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 								if state != nil && state.Get().ChannelSolo != "" {
 									cur = state.Get().ChannelSolo
 								}
-								return s.Of(HUDPillStyle(cur == cOpt, DarkHUD.AccentCyan), s.Grow(1), s.Height(24), s.Padding(0, 4))
+								return s.Of(HUDPillStyle(cur == cOpt, s.Color{}), s.Grow(1), s.Height(24), s.Padding(0, 4))
 							})).Children(func() {
 							ui.Text(string(cOpt)).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary))
 						})
@@ -1196,16 +1702,16 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 				})
 			})
 		})
-	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 10, EdgeMargin: 8})
+	}, ui.Placement{Side: ui.SideBottom, Align: s.Center, Offset: 8, EdgeMargin: 8})
 }
 
-func lutSliderRow(label string, sig *ui.Signal[float64], lo, hi float64, fmtFn func(float64) string) {
+func lutSliderRow(ariaKey, displayLabel string, sig *ui.Signal[float64], lo, hi float64, fmtFn func(float64) string) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		ui.Text(label).Style(s.Width(54), s.FontSize(11), s.TextColor(DarkHUD.TextSecondary))
-		ui.Slider(sig, lo, hi).Label("LUT Slider " + label).Style(s.Grow(1))
+		ui.Text(displayLabel).Style(s.Width(68), s.FontSize(11), s.TextColor(DarkHUD.TextSecondary), s.SingleLine(true), s.Ellipsis("…"))
+		ui.Slider(sig, lo, hi).Label("LUT Slider " + ariaKey).Style(s.Grow(1))
 		ui.Text(func() string {
 			return fmtFn(sig.Get())
-		}).Style(MonoMetricStyle(11, DarkHUD.TextPrimary), s.Width(52), s.TextAlign(s.End))
+		}).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary), s.Width(54), s.TextAlign(s.End))
 	})
 }
 
@@ -1230,9 +1736,9 @@ func renderZoomPopover(anchor ui.Element, open *ui.Signal[bool], state ui.Reader
 							cur = state.Get().ZoomLevel
 						}
 						active := (preset == 0 && cur <= 0) || (preset > 0 && math.Abs(cur-preset) < 0.01)
-						return s.Of(HUDPillStyle(active, DarkHUD.AccentCyan), s.Width(s.Fill), s.Height(26))
+						return s.Of(HUDPillStyle(active, s.Color{}), s.Width(s.Fill), s.Height(26))
 					})).Children(func() {
-					ui.Text(lbl).Style(MonoMetricStyle(11.5, DarkHUD.TextPrimary))
+					ui.Text(lbl).Style(MonoMetricStyle(11, DarkHUD.TextPrimary))
 				})
 			}
 		})

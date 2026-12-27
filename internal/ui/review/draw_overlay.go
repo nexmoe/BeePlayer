@@ -272,7 +272,7 @@ func RenderPassiveDrawings(drawings ui.Reader[[]store.VectorDrawing], videoAspec
 }
 
 // RenderDrawOverlay renders the interactive non-destructive vector drawing canvas
-// and floating pro tool palette when drawing mode is active.
+// and calibrated Dark-Room floating vector tool palette when drawing mode is active.
 func RenderDrawOverlay(ctrl *DrawController, videoAspect ui.Reader[float64], onDone func()) {
 	if ctrl == nil {
 		return
@@ -388,108 +388,133 @@ func RenderDrawOverlay(ctrl *DrawController, videoAspect ui.Reader[float64], onD
 				canvas.Repaint()
 			})
 
-			// Floating top-center Drawing Tool Palette
+			// Floating top-center Drawing Tool Palette (cleanly below 40px Top Bar)
 			ui.Row().
 				Style(
 					s.Position(s.Absolute),
 					s.Left(0),
 					s.Right(0),
-					s.Top(58),
+					s.Top(52),
 					s.Justify(s.Center),
 				).Children(func() {
 				ui.Row().
 					Label("Studio Draw Toolbar").
 					Style(
-						s.Padding(6, 10),
-						s.Radius(10),
+						s.Padding(5, 8),
+						s.Radius(8),
 						s.BorderWidth(1),
 						s.Background(DarkHUD.SurfaceObsidian),
 						s.BorderColor(DarkHUD.BorderSubtle),
-						s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: DarkHUD.Shadow}),
+						s.Shadow(s.BoxShadow{Y: 10, Blur: 26, Color: DarkHUD.Shadow}),
 						s.Align(s.Center),
 						s.Gap(6),
 					).Children(func() {
-					// Tool buttons
-					toolNames := map[DrawTool]string{
-						DrawToolPen:     "Pen",
-						DrawToolArrow:   "Arrow",
-						DrawToolRect:    "Rect",
-						DrawToolEllipse: "Ellipse",
+					// Tool buttons with crisp vector icons
+					type toolSpec struct {
+						tool    DrawTool
+						ariaLbl string
+						i18nKey string
+						icon    string
 					}
-					for _, tool := range AllDrawTools {
-						t := tool
-						lbl := toolNames[t]
-						ui.ButtonBase().
-							Label("Draw Tool " + lbl).
-							OnClick(func() { ctrl.SetTool(t) }).
-							Style(s.Dynamic(func() s.Attr {
-								active := ctrl.State.Get().Tool == t
-								return s.Of(HUDPillStyle(active, DarkHUD.AccentAmber), s.Height(24), s.Padding(0, 8))
-							})).Children(func() {
-							ui.Text(lbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
-						})
+					tools := []toolSpec{
+						{DrawToolPen, "Pen", "review.draw.pen", "draw"},
+						{DrawToolArrow, "Arrow", "review.draw.arrow", "tool-arrow"},
+						{DrawToolRect, "Rect", "review.draw.rectangle", "tool-rect"},
+						{DrawToolEllipse, "Ellipse", "review.draw.ellipse", "tool-ellipse"},
 					}
+					ui.Row().
+						Style(
+							s.Padding(2),
+							s.Radius(6),
+							s.Background(DarkHUD.WellBg),
+							s.BorderWidth(1),
+							s.BorderColor(DarkHUD.BorderHairline),
+							s.Gap(2),
+						).Children(func() {
+						for _, spec := range tools {
+							ts := spec
+							ui.ButtonBase().
+								Label("Draw Tool " + ts.ariaLbl).
+								Tooltip(revT(ts.i18nKey, ts.ariaLbl)).
+								OnClick(func() { ctrl.SetTool(ts.tool) }).
+								Style(s.Dynamic(func() s.Attr {
+									active := ctrl.State.Get().Tool == ts.tool
+									if active {
+										return s.Of(HUDPillStyle(true, DarkHUD.AccentAmber), s.Height(22), s.Width(26), s.Padding(0), s.Radius(4), s.TextColor(DarkHUD.AccentAmber))
+									}
+									return s.Of(HUDNeutralPillStyle(false), s.Height(22), s.Width(26), s.Padding(0), s.Radius(4))
+								})).Children(func() { revIconInherit(ts.icon, 13.5) })
+						}
+					})
 
 					toolbarDivider()
 
-					// 6 pro color swatches
-					for _, hexColor := range DrawColorSwatches {
-						hx := hexColor
-						swatchCol := s.Hex(hx)
-						ui.ButtonBase().
-							Label("Draw Color " + hx).
-							OnClick(func() { ctrl.SetColor(hx) }).
-							Style(
-								s.Width(18),
-								s.Height(18),
-								s.Radius(9),
-								s.Background(swatchCol),
-								s.Cursor(s.CursorPointer),
-								s.Dynamic(func() s.Attr {
-									if ctrl.State.Get().Color == hx {
-										return s.Of(s.BorderWidth(2), s.BorderColor(s.Hex("#FFFFFF")))
-									}
-									return s.Of(s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.30)))
-								}),
-							)
-					}
+					// 6 high-contrast pro color swatches
+					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+						for _, hexColor := range DrawColorSwatches {
+							hx := hexColor
+							swatchCol := s.Hex(hx)
+							ui.ButtonBase().
+								Label("Draw Color " + hx).
+								OnClick(func() { ctrl.SetColor(hx) }).
+								Style(
+									s.Width(16),
+									s.Height(16),
+									s.Radius(8),
+									s.Background(swatchCol),
+									s.Cursor(s.CursorPointer),
+									s.Dynamic(func() s.Attr {
+										if ctrl.State.Get().Color == hx {
+											return s.Of(s.BorderWidth(2), s.BorderColor(s.Hex("#FFFFFF")))
+										}
+										return s.Of(s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.25)))
+									}),
+								)
+						}
+					})
 
 					toolbarDivider()
 
 					// Stroke width presets (S / M / L)
-					for _, preset := range DefaultDrawStrokePresets {
-						pr := preset
-						ui.ButtonBase().
-							Label("Draw Stroke " + pr.Label).
-							OnClick(func() { ctrl.SetStrokeWidth(pr.Width) }).
-							Style(s.Dynamic(func() s.Attr {
-								active := math.Abs(ctrl.State.Get().StrokeWidth-pr.Width) < 0.001
-								return s.Of(HUDPillStyle(active, DarkHUD.AccentCyan), s.Height(24), s.Width(24), s.Padding(0))
-							})).Children(func() {
-							ui.Text(pr.Label).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary))
-						})
-					}
+					ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
+						for _, preset := range DefaultDrawStrokePresets {
+							pr := preset
+							ui.ButtonBase().
+								Label("Draw Stroke " + pr.Label).
+								Tooltip(revT("review.draw.strokeWidth", "Stroke width") + " " + pr.Label).
+								OnClick(func() { ctrl.SetStrokeWidth(pr.Width) }).
+								Style(s.Dynamic(func() s.Attr {
+									active := math.Abs(ctrl.State.Get().StrokeWidth-pr.Width) < 0.001
+									return s.Of(HUDNeutralPillStyle(active), s.Height(22), s.Width(22), s.Padding(0))
+								})).Children(func() {
+								ui.Text(pr.Label).Style(MonoMetricStyle(10, DarkHUD.TextPrimary))
+							})
+						}
+					})
 
 					toolbarDivider()
 
 					// Undo / Redo / Clear / Done
 					ui.ButtonBase().
 						Label("Draw Undo").
+						Tooltip(revT("review.draw.undo", "Undo stroke")).
 						OnClick(func() { ctrl.Undo() }).
-						Style(HUDPillStyle(false, DarkHUD.AccentBrand), s.Height(24), s.Padding(0, 7)).
-						Children(func() { ui.Text("Undo").Style(s.FontSize(11), s.FontWeight(s.Medium)) })
+						Style(HUDNeutralPillStyle(false), s.Height(24), s.Width(24), s.Padding(0)).
+						Children(func() { revIconInherit("undo", 13) })
 
 					ui.ButtonBase().
 						Label("Draw Redo").
+						Tooltip(revT("review.draw.redo", "Redo stroke")).
 						OnClick(func() { ctrl.Redo() }).
-						Style(HUDPillStyle(false, DarkHUD.AccentBrand), s.Height(24), s.Padding(0, 7)).
-						Children(func() { ui.Text("Redo").Style(s.FontSize(11), s.FontWeight(s.Medium)) })
+						Style(HUDNeutralPillStyle(false), s.Height(24), s.Width(24), s.Padding(0)).
+						Children(func() { revIconInherit("redo", 13) })
 
 					ui.ButtonBase().
 						Label("Draw Clear").
+						Tooltip(revT("review.draw.clear", "Clear drawing")).
 						OnClick(func() { ctrl.Clear() }).
-						Style(HUDPillStyle(false, DarkHUD.AccentRed), s.Height(24), s.Padding(0, 7)).
-						Children(func() { ui.Text("Clear").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(DarkHUD.AccentRed)) })
+						Style(HUDNeutralPillStyle(false), s.Height(24), s.Width(24), s.Padding(0), s.TextColor(DarkHUD.AccentRed)).
+						Children(func() { revIconInherit("trash", 13) })
 
 					ui.ButtonBase().
 						Label("Draw Done").
@@ -502,13 +527,16 @@ func RenderDrawOverlay(ctrl *DrawController, videoAspect ui.Reader[float64], onD
 						Style(
 							s.Height(24),
 							s.Padding(0, 10),
-							s.Radius(7),
+							s.Radius(5),
 							s.Background(DarkHUD.AccentBrand),
+							s.Hover(s.Background(s.Hex("#2563EB"))),
 							s.Cursor(s.CursorPointer),
 							s.Align(s.Center),
 							s.Justify(s.Center),
+							s.Gap(4),
 						).Children(func() {
-						ui.Text("Done").Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.RGB(255, 255, 255)))
+						revIcon("check", 12, s.Hex("#FFFFFF"))
+						ui.Text("Done").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
 					})
 				})
 			})

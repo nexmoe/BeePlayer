@@ -138,14 +138,6 @@ func (w *WelcomeWindow) refreshCullWorkspace(host uireview.CullHost, loadInitial
 	}
 }
 
-func studioWorkbenchTitle() string {
-	lbl := i18n.T("review.cull.title")
-	if lbl == "" || lbl == "review.cull.title" {
-		return "Studio Workbench"
-	}
-	return lbl
-}
-
 func studioEntryLabel() string {
 	if lbl := i18n.T("review.cull.title"); lbl != "" && lbl != "review.cull.title" {
 		return lbl
@@ -161,7 +153,7 @@ func studioEntryTooltip() string {
 }
 
 func backToLibraryLabel() string {
-	return welcomeText("Back to Library", "返回观影库")
+	return welcomeText("Back", "返回观影库")
 }
 
 // renderWorkspaceModeSwitcher is intentionally a no-op so WelcomeWindow's Cinema
@@ -235,127 +227,31 @@ func (w *WelcomeWindow) renderSidebarStudioFooterEntry(colors func() studio.Colo
 	})
 }
 
-func (w *WelcomeWindow) renderStudioBackToLibraryButton(colors func() studio.Colors) {
-	lbl := backToLibraryLabel()
-	ui.ButtonBase().
-		Label("Switch to Cinema Mode").
-		Tooltip(lbl).
-		OnClick(func() {
-			w.SetWorkspaceMode(review.ModeCinema)
-		}).
-		Style(
-			s.Height(28),
-			s.Padding(0, 10),
-			s.Radius(8),
-			s.BorderWidth(1),
-			s.Gap(6),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.NoShrink(true),
-			s.Cursor(s.CursorPointer),
-			ui.Animate(studio.RowTransition),
-			s.Dynamic(func() s.Attr {
-				sc := colors()
-				return s.Of(
-					s.Background(sc.RaisedBg),
-					s.BorderColor(sc.RaisedBorder),
-					s.TextColor(sc.TextSecondary),
-					s.Hover(s.Background(sc.RaisedHover), s.TextColor(sc.TextPrimary)),
-					s.Pressed(s.Background(sc.PressedBg)),
-				)
-			}),
-		).Children(func() {
-		welcomeLineIcon("chevron-left", 13, 1.8, studio.MutedIconColor)
-		ui.Text(lbl).Role(ui.RoleNone).Style(
-			s.FontSize(12),
-			s.FontWeight(s.Medium),
-			s.SingleLine(true),
-		)
-	})
-}
-
-// renderStudioWorkbenchView renders the full-bleed Studio Culling Workbench inside
-// WelcomeWindow when WorkspaceMode == review.ModeStudio, completely hiding all
-// Cinema/TMDB/Movies/Series/Bangumi poster-wall sections and navigation.
-func (w *WelcomeWindow) renderStudioWorkbenchView(titleBar ui.Reader[ui.TitleBar], colors func() studio.Colors) {
-	ui.Column().
+// renderStudioWorkbenchView renders the full-bleed calibrated Dark-Room Studio Culling
+// Workbench inside WelcomeWindow when WorkspaceMode == review.ModeStudio, merging the
+// window chrome into ONE unified 46px Top Command Bar with macOS traffic-light safe inset
+// and completely hiding all Cinema/TMDB/Movies/Series/Bangumi poster-wall views.
+func (w *WelcomeWindow) renderStudioWorkbenchView(titleBar ui.Reader[ui.TitleBar], _ func() studio.Colors) {
+	ui.Box().
 		Label("Welcome Studio Mode Container").
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
 			s.MinHeight(0),
-			s.Dynamic(func() s.Attr {
-				sc := colors()
-				return s.Of(s.Background(sc.Canvas), s.TextColor(sc.TextPrimary))
-			}),
+			s.Background(uireview.DarkHUD.CanvasBase),
+			s.TextColor(uireview.DarkHUD.TextPrimary),
 		).Children(func() {
-		// Top bar with macOS traffic-light safe-area inset on left, Studio badge + title,
-		// and a single crisp "← Back to Library" exit button on the right.
-		ui.Row().
-			Label("Studio Workbench Header").
-			DragWindow().
-			Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
-				s.Gap(12),
-				s.NoShrink(true),
-				s.BorderWidth(0, 0, 1, 0),
-				s.Dynamic(func() s.Attr {
-					sc := colors()
-					padL := studio.ContentPadX
-					padR := studio.ContentPadX
-					h := float32(52)
-					if titleBar != nil {
-						tb := titleBar.Get()
-						if tb.Height > h {
-							h = tb.Height
-						}
-						if tb.Left > 0 {
-							padL = tb.Left + 14
-						}
-						if tb.Right > 0 {
-							padR = tb.Right + 14
-						}
-					}
-					return s.Of(
-						s.Height(h),
-						s.Padding(0, padR, 0, padL),
-						s.Background(sc.SidebarBg),
-						s.BorderColor(sc.Hairline),
-					)
-				}),
-			).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(10), s.MinWidth(0)).Children(func() {
-				studio.BrandWordmark(colors, 22)
-				ui.Box().Style(
-					s.Width(1),
-					s.Height(14),
-					s.Dynamic(func() s.Attr { return s.Background(colors().Hairline) }),
-				)
-				ui.Text(studioWorkbenchTitle()).
-					Label("Studio Workbench Title").
-					Style(
-						s.FontSize(13.5),
-						s.FontWeight(s.Semibold),
-						s.SingleLine(true),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-					)
+		ui.Dynamic(func() {
+			if w.studio.rev != nil {
+				_ = w.studio.rev.Get()
+			}
+			uireview.RenderCullWorkspaceWithChrome(w.studio.cullState, w.currentReviewCullHost(), uireview.CullWorkspaceChrome{
+				TitleBar:       titleBar,
+				OnBackToCinema: func() { w.SetWorkspaceMode(review.ModeCinema) },
+				BackLabel:      backToLibraryLabel(),
+				DragWindow:     true,
+				PostUI:         w.poster.post,
 			})
-
-			w.renderStudioBackToLibraryButton(colors)
 		})
-
-		// Full-bleed Studio Culling Workbench body
-		ui.Box().
-			Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
-			Children(func() {
-				ui.Dynamic(func() {
-					if w.studio.rev != nil {
-						_ = w.studio.rev.Get()
-					}
-					uireview.RenderCullWorkspace(w.studio.cullState, w.currentReviewCullHost(), colors)
-				})
-			})
 	})
 }

@@ -32,12 +32,10 @@ func SplitPosFromPointer(x, y, w, h float32, orient compare.Orientation) float64
 	return ClampSplitPos(float64(x) / float64(w))
 }
 
-// RenderWipeOverlay renders the interactive A/B comparison overlay:
+// RenderWipeOverlay renders the calibrated Dark-Room interactive A/B comparison overlay:
 //   - Draggable vertical/horizontal wipe divider line with precision thumb grip
 //   - Floating "A: <name>" and "B: <name>" source badges
-//   - Compact bottom-center compare toolbar (Wipe / Split / Difference / Toggle,
-//     orientation flip, Diff Gain 1x/4x/16x, TC/Frame 0 alignment badge, ±1f B-frame
-//     offset nudge controls, and close compare button).
+//   - Compact bottom-center compare toolbar cleanly above the 80px transport console.
 func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 	ui.Show(func() bool {
 		if state == nil {
@@ -141,8 +139,7 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 						cx := r.X + r.W/2
 						pill := ui.Rect{X: cx - 22, Y: y - 10, W: 44, H: 20}
 						p.Fill(pill, DarkHUD.SurfaceObsidian, 10)
-						p.Border(pill, s.RGBA(255, 255, 255, 0.42), 1, 10)
-						// Precision grip dots
+						p.Border(pill, s.RGBA(255, 255, 255, 0.36), 1, 10)
 						p.Line(cx-8, y-3, cx+8, y-3, 1.25, lineColor)
 						p.Line(cx-8, y+3, cx+8, y+3, 1.25, lineColor)
 					}
@@ -154,8 +151,7 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 						cy := r.Y + r.H/2
 						pill := ui.Rect{X: x - 10, Y: cy - 22, W: 20, H: 44}
 						p.Fill(pill, DarkHUD.SurfaceObsidian, 10)
-						p.Border(pill, s.RGBA(255, 255, 255, 0.42), 1, 10)
-						// Precision grip bars
+						p.Border(pill, s.RGBA(255, 255, 255, 0.36), 1, 10)
 						p.Line(x-3, cy-8, x-3, cy+8, 1.25, lineColor)
 						p.Line(x+3, cy-8, x+3, cy+8, 1.25, lineColor)
 					}
@@ -167,7 +163,7 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 				stageEl.Repaint()
 			})
 
-			// Floating "A: <name>" badge (top-left)
+			// Floating "A: <name>" badge (top-left below 40px top bar)
 			compareSourceBadge("Compare Badge A", "A", func() string {
 				name := state.Get().CompareNameA
 				if name == "" {
@@ -177,9 +173,9 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 			}, func() bool {
 				sess := state.Get().CompareSession
 				return sess.Mode != compare.ModeToggle || !sess.ShowB
-			}, DarkHUD.AccentCyan, s.Of(s.Position(s.Absolute), s.Left(16), s.Top(56)))
+			}, DarkHUD.AccentBrand, s.Of(s.Position(s.Absolute), s.Left(14), s.Top(50)))
 
-			// Floating "B: <name>" badge (top-right)
+			// Floating "B: <name>" badge (top-right below 40px top bar)
 			compareSourceBadge("Compare Badge B", "B", func() string {
 				name := state.Get().CompareNameB
 				if name == "" {
@@ -189,59 +185,70 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 			}, func() bool {
 				sess := state.Get().CompareSession
 				return sess.Mode != compare.ModeToggle || sess.ShowB
-			}, DarkHUD.AccentAmber, s.Of(s.Position(s.Absolute), s.Right(16), s.Top(56)))
+			}, DarkHUD.AccentAmber, s.Of(s.Position(s.Absolute), s.Right(14), s.Top(50)))
 
-			// Compact bottom-center compare toolbar
+			// Compact bottom-center compare toolbar (above 80px bottom console)
 			ui.Row().
 				Style(
 					s.Position(s.Absolute),
 					s.Left(0),
 					s.Right(0),
-					s.Bottom(72),
+					s.Bottom(92),
 					s.Justify(s.Center),
 					s.Align(s.Center),
 				).Children(func() {
 				ui.Row().
 					Label("Studio Compare Toolbar").
 					Style(
-						s.Padding(6, 10),
-						s.Radius(10),
+						s.Padding(5, 8),
+						s.Radius(8),
 						s.BorderWidth(1),
 						s.Background(DarkHUD.SurfaceObsidian),
 						s.BorderColor(DarkHUD.BorderSubtle),
-						s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: DarkHUD.Shadow}),
+						s.Shadow(s.BoxShadow{Y: 10, Blur: 26, Color: DarkHUD.Shadow}),
 						s.Align(s.Center),
 						s.Gap(6),
 					).Children(func() {
 					// Mode pills: Wipe / Split / Diff / Toggle
-					modeBtn := func(m compare.Mode, lbl string) {
-						ui.ButtonBase().
-							Label("Compare Mode " + lbl).
-							OnClick(func() {
-								updateSession(func(ss *compare.Session) {
-									if ss.Mode == compare.ModeToggle && m == compare.ModeToggle {
-										ss.ShowB = !ss.ShowB
-									}
-									ss.Mode = m
-								})
-							}).
-							Style(s.Dynamic(func() s.Attr {
-								active := state.Get().CompareSession.Mode == m
-								return s.Of(HUDPillStyle(active, DarkHUD.AccentCyan), s.Height(24), s.Padding(0, 8))
-							})).Children(func() {
-							ui.Text(lbl).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
-						})
-					}
-					modeBtn(compare.ModeWipe, "Wipe")
-					modeBtn(compare.ModeSideBySide, "Split")
-					modeBtn(compare.ModeDifference, "Diff")
-					modeBtn(compare.ModeToggle, "Toggle")
+					ui.Row().
+						Style(
+							s.Padding(2),
+							s.Radius(6),
+							s.Background(DarkHUD.WellBg),
+							s.BorderWidth(1),
+							s.BorderColor(DarkHUD.BorderHairline),
+							s.Gap(2),
+						).Children(func() {
+						modeBtn := func(m compare.Mode, ariaLbl, i18nKey string) {
+							ui.ButtonBase().
+								Label("Compare Mode " + ariaLbl).
+								OnClick(func() {
+									updateSession(func(ss *compare.Session) {
+										if ss.Mode == compare.ModeToggle && m == compare.ModeToggle {
+											ss.ShowB = !ss.ShowB
+										}
+										ss.Mode = m
+									})
+								}).
+								Style(s.Dynamic(func() s.Attr {
+									active := state.Get().CompareSession.Mode == m
+									return s.Of(HUDNeutralPillStyle(active), s.Height(22), s.Padding(0, 8), s.Radius(4))
+								})).Children(func() {
+								ui.Text(revT(i18nKey, ariaLbl)).Style(s.FontSize(11), s.FontWeight(s.Medium))
+							})
+						}
+						modeBtn(compare.ModeWipe, "Wipe", "review.compare.wipe")
+						modeBtn(compare.ModeSideBySide, "Split", "review.compare.sideBySide")
+						modeBtn(compare.ModeDifference, "Diff", "review.compare.difference")
+						modeBtn(compare.ModeToggle, "Toggle", "review.compare.toggle")
+					})
 
 					toolbarDivider()
 
 					// Orientation toggle (V / H)
 					ui.ButtonBase().
 						Label("Compare Flip Orientation").
+						Tooltip(revT("review.compare.orientation", "Divider orientation")).
 						OnClick(func() {
 							updateSession(func(ss *compare.Session) {
 								if ss.Orientation == compare.Horizontal {
@@ -251,21 +258,27 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 								}
 							})
 						}).
-						Style(HUDPillStyle(false, DarkHUD.AccentBrand), s.Height(24), s.Padding(0, 8)).
+						Style(HUDNeutralPillStyle(false), s.Height(24), s.Padding(0, 7)).
 						Children(func() {
+							revIconDyn(func() string {
+								if state.Get().CompareSession.Orientation == compare.Horizontal {
+									return "compare-h"
+								}
+								return "compare"
+							}, 13, nil)
 							ui.Text(func() string {
 								if state.Get().CompareSession.Orientation == compare.Horizontal {
-									return "H-Split"
+									return "H"
 								}
-								return "V-Split"
-							}).Style(s.FontSize(11), s.FontWeight(s.Medium))
+								return "V"
+							}).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary))
 						})
 
 					// Diff Gain selector (1x / 4x / 16x) shown in Difference mode
 					ui.Show(func() bool {
 						return state.Get().CompareSession.Mode == compare.ModeDifference
 					}, func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
 							for _, gain := range []int{1, 4, 16} {
 								g := gain
 								ui.ButtonBase().
@@ -277,7 +290,7 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 										active := state.Get().CompareSession.DiffGain == g
 										return s.Of(HUDPillStyle(active, DarkHUD.AccentAmber), s.Height(24), s.Padding(0, 6))
 									})).Children(func() {
-									ui.Text(fmt.Sprintf("%dx", g)).Style(MonoMetricStyle(11, DarkHUD.TextPrimary))
+									ui.Text(fmt.Sprintf("%dx", g)).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary))
 								})
 							}
 						})
@@ -291,7 +304,7 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 						Style(
 							s.Height(24),
 							s.Padding(0, 7),
-							s.Radius(6),
+							s.Radius(5),
 							s.Background(DarkHUD.WellBg),
 							s.BorderWidth(1),
 							s.BorderColor(DarkHUD.BorderHairline),
@@ -303,17 +316,18 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 								return "ALIGN: TC"
 							}
 							return "ALIGN: F0"
-						}).Style(MonoMetricStyle(10.5, DarkHUD.AccentGreen))
+						}).Style(MonoMetricStyle(10, DarkHUD.AccentGreen))
 					})
 
 					// B-frame offset ±1f nudge cluster
 					ui.ButtonBase().
 						Label("Compare Offset -1f").
+						Tooltip(revT("review.compare.nudgeBack", "Move B back one frame")).
 						OnClick(func() {
 							updateSession(func(ss *compare.Session) { ss.FrameOffset-- })
 						}).
-						Style(HUDPillStyle(false, DarkHUD.AccentBrand), s.Height(24), s.Padding(0, 7)).
-						Children(func() { ui.Text("-1f").Style(MonoMetricStyle(11, DarkHUD.TextPrimary)) })
+						Style(HUDNeutralPillStyle(false), s.Height(24), s.Padding(0, 6)).
+						Children(func() { ui.Text("-1f").Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary)) })
 
 					ui.Text(func() string {
 						off := state.Get().CompareSession.FrameOffset
@@ -322,24 +336,26 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 						}
 						return fmt.Sprintf("%df", off)
 					}).Label("Compare Frame Offset").Style(
-						MonoMetricStyle(11, DarkHUD.TextPrimary),
-						s.MinWidth(32),
+						MonoMetricStyle(10.5, DarkHUD.TextPrimary),
+						s.MinWidth(30),
 						s.TextAlign(s.Center),
 					)
 
 					ui.ButtonBase().
 						Label("Compare Offset +1f").
+						Tooltip(revT("review.compare.nudgeForward", "Move B forward one frame")).
 						OnClick(func() {
 							updateSession(func(ss *compare.Session) { ss.FrameOffset++ })
 						}).
-						Style(HUDPillStyle(false, DarkHUD.AccentBrand), s.Height(24), s.Padding(0, 7)).
-						Children(func() { ui.Text("+1f").Style(MonoMetricStyle(11, DarkHUD.TextPrimary)) })
+						Style(HUDNeutralPillStyle(false), s.Height(24), s.Padding(0, 6)).
+						Children(func() { ui.Text("+1f").Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary)) })
 
 					toolbarDivider()
 
 					// Close Compare
 					ui.ButtonBase().
 						Label("Close Compare").
+						Tooltip(revT("review.compare.close", "End comparison")).
 						OnClick(func() {
 							if actions.OnCloseCompare != nil {
 								actions.OnCloseCompare()
@@ -347,10 +363,8 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 								actions.OnToggleCompare()
 							}
 						}).
-						Style(HUDPillStyle(false, DarkHUD.AccentRed), s.Height(24), s.Padding(0, 8)).
-						Children(func() {
-							ui.Text("Close").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(DarkHUD.AccentRed))
-						})
+						Style(HUDNeutralPillStyle(false), s.Height(24), s.Width(24), s.Padding(0), s.TextColor(DarkHUD.TextSecondary)).
+						Children(func() { revIconInherit("x", 13) })
 				})
 			})
 		})
@@ -363,9 +377,9 @@ func compareSourceBadge(label, tag string, nameFn func() string, activeFn func()
 		PassThrough(true).
 		Style(
 			pos,
-			s.Height(26),
-			s.Padding(0, 9),
-			s.Radius(7),
+			s.Height(24),
+			s.Padding(0, 8),
+			s.Radius(6),
 			s.BorderWidth(1),
 			s.Align(s.Center),
 			s.Gap(6),
@@ -373,7 +387,7 @@ func compareSourceBadge(label, tag string, nameFn func() string, activeFn func()
 				if activeFn != nil && activeFn() {
 					return s.Of(
 						s.Background(DarkHUD.SurfaceObsidian),
-						s.BorderColor(accent.Alpha(0.55)),
+						s.BorderColor(DarkHUD.BorderSubtle),
 					)
 				}
 				return s.Of(
@@ -382,9 +396,9 @@ func compareSourceBadge(label, tag string, nameFn func() string, activeFn func()
 				)
 			}),
 		).Children(func() {
-		ui.Text(tag).Style(MonoMetricStyle(11, accent), s.FontWeight(s.Bold))
+		ui.Text(tag).Style(MonoMetricStyle(10.5, accent), s.FontWeight(s.Bold))
 		ui.Text(nameFn).Style(
-			s.FontSize(11.5),
+			s.FontSize(11),
 			s.FontWeight(s.Medium),
 			s.TextColor(DarkHUD.TextPrimary),
 			s.SingleLine(true),
@@ -397,7 +411,7 @@ func compareSourceBadge(label, tag string, nameFn func() string, activeFn func()
 func toolbarDivider() {
 	ui.Box().Style(
 		s.Width(1),
-		s.Height(16),
+		s.Height(14),
 		s.Background(DarkHUD.BorderHairline),
 		s.NoShrink(true),
 	)

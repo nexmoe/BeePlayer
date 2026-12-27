@@ -3,6 +3,7 @@ package review
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -13,21 +14,22 @@ import (
 
 // ScopeDescriptor maps an extman.HDRScopeMode to human-readable labels for the Scopes Panel.
 type ScopeDescriptor struct {
-	Mode  extman.HDRScopeMode
-	Label string
-	Short string
-	Hint  string
+	Mode    extman.HDRScopeMode
+	Label   string
+	I18nKey string
+	Short   string
+	Hint    string
 }
 
 // AllScopeDescriptors lists all ABI v2 GPU scopes in pro monitoring order.
 var AllScopeDescriptors = []ScopeDescriptor{
-	{Mode: extman.HDRScopeWaveform, Label: "Luma Waveform", Short: "Waveform", Hint: "IRE / Nits luminance"},
-	{Mode: extman.HDRScopeParade, Label: "RGB Parade", Short: "Parade", Hint: "R/G/B channel balance"},
-	{Mode: extman.HDRScopeVectorscope, Label: "Vectorscope (I-Line)", Short: "Vector", Hint: "Chroma & skin-tone line"},
-	{Mode: extman.HDRScopeHistogram, Label: "Histogram", Short: "Histo", Hint: "RGB distribution & clip"},
-	{Mode: extman.HDRScopeFalseColor, Label: "False Color", Short: "False Col", Hint: "Exposure & IRE/Nits zones"},
-	{Mode: extman.HDRScopeGamut, Label: "CIE 1931 xy", Short: "CIE xy", Hint: "Gamut triangle coverage"},
-	{Mode: extman.HDRScopeLuminance, Label: "Luminance", Short: "Luma Bar", Hint: "Peak / avg nits bar"},
+	{Mode: extman.HDRScopeWaveform, Label: "Luma Waveform", I18nKey: "review.scopes.waveform", Short: "Waveform", Hint: "IRE / Nits luminance"},
+	{Mode: extman.HDRScopeParade, Label: "RGB Parade", I18nKey: "review.scopes.parade", Short: "Parade", Hint: "R/G/B channel balance"},
+	{Mode: extman.HDRScopeVectorscope, Label: "Vectorscope (I-Line)", I18nKey: "review.scopes.vectorscope", Short: "Vector", Hint: "Chroma & skin-tone line"},
+	{Mode: extman.HDRScopeHistogram, Label: "Histogram", I18nKey: "review.scopes.histogram", Short: "Histo", Hint: "RGB distribution & clip"},
+	{Mode: extman.HDRScopeFalseColor, Label: "False Color", I18nKey: "review.scopes.falseColor", Short: "False Col", Hint: "Exposure & IRE/Nits zones"},
+	{Mode: extman.HDRScopeGamut, Label: "CIE 1931 xy", I18nKey: "review.scopes.gamut", Short: "CIE xy", Hint: "Gamut triangle coverage"},
+	{Mode: extman.HDRScopeLuminance, Label: "Luminance", I18nKey: "review.scopes.luminance", Short: "Luma Bar", Hint: "Peak / avg nits bar"},
 }
 
 // ToggleScopeMode adds or removes mode in a composite scope list, always retaining at least one active mode.
@@ -58,7 +60,7 @@ func EffectiveScopeModes(opts extman.HDRScopesOptions, explicit []extman.HDRScop
 	return []extman.HDRScopeMode{opts.Mode}
 }
 
-// RenderScopesControlPanel renders the Dark Cinema Pro Scopes control panel supporting:
+// RenderScopesControlPanel renders the calibrated Dark-Room GPU Scopes control panel supporting:
 //   - Single or composite scope toggles (Waveform, Parade, Vectorscope, Histogram, False Color, CIE 1931 xy, Luminance)
 //   - Scale toggle (IRE vs Nits)
 //   - Signal tap toggle (Pre-LUT vs Post-LUT)
@@ -89,19 +91,19 @@ func RenderScopesControlPanel(state ui.Reader[HUDState], actions HUDActions) {
 		Label("Studio Scopes Panel").
 		Style(
 			s.Width(288),
-			s.Padding(12),
-			s.Radius(10),
+			s.Padding(11),
+			s.Radius(9),
 			s.BorderWidth(1),
 			s.Background(DarkHUD.SurfaceObsidian),
 			s.BorderColor(DarkHUD.BorderSubtle),
-			s.Shadow(s.BoxShadow{Y: 10, Blur: 26, Color: DarkHUD.Shadow}),
+			s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: DarkHUD.Shadow}),
 			s.Gap(10),
 		).Children(func() {
-		// Header row: Title + Active pill + Pop-out button
+		// Header row: Icon + Title + Active pill + Pop-out button
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Box().Style(
-					s.Width(7), s.Height(7), s.Radius(3.5),
+					s.Width(6), s.Height(6), s.Radius(3),
 					s.Dynamic(func() s.Attr {
 						if state.Get().ScopesActive {
 							return s.Background(DarkHUD.AccentGreen)
@@ -109,10 +111,11 @@ func RenderScopesControlPanel(state ui.Reader[HUDState], actions HUDActions) {
 						return s.Background(DarkHUD.TextMuted)
 					}),
 				)
-				ui.Text("GPU SCOPES").Style(
-					s.FontSize(10.5),
+				revIcon("scopes", 13.5, DarkHUD.TextSecondary)
+				ui.Text(strings.ToUpper(revT("review.scopes.title", "Video scopes"))).Style(
+					s.FontSize(10),
 					s.FontWeight(s.Bold),
-					s.LetterSpacing(0.7),
+					s.LetterSpacing(0.8),
 					s.TextColor(DarkHUD.TextPrimary),
 				)
 			})
@@ -133,28 +136,31 @@ func RenderScopesControlPanel(state ui.Reader[HUDState], actions HUDActions) {
 							return "ON"
 						}
 						return "OFF"
-					}).Style(MonoMetricStyle(10, DarkHUD.TextPrimary), s.FontWeight(s.Bold))
+					}).Style(MonoMetricStyle(9.5, DarkHUD.TextPrimary), s.FontWeight(s.Bold))
 				})
 
 				if actions.OnPopOutScopes != nil {
 					ui.ButtonBase().
 						Label("Scopes Pop Out").
+						Tooltip(revT("review.scopes.popOut", "Open in separate window")).
 						OnClick(actions.OnPopOutScopes).
-						Style(HUDPillStyle(false, DarkHUD.AccentCyan), s.Height(22), s.Padding(0, 7)).
-						Children(func() { ui.Text("Pop Out").Style(s.FontSize(10.5), s.FontWeight(s.Medium)) })
+						Style(HUDNeutralPillStyle(false), s.Height(22), s.Width(24), s.Padding(0)).
+						Children(func() { revIconInherit("popout", 12.5) })
 				}
 			})
 		})
 
 		// Scope mode selector grid (single or composite multi-select)
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text("SCOPES (MULTI-SELECT)").Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.6), s.TextColor(DarkHUD.TextMuted))
+				ui.Text(strings.ToUpper(revT("review.scopes.composite", "Multiple scopes"))).Style(
+					s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.7), s.TextColor(DarkHUD.TextMuted),
+				)
 				ui.Text(func() string {
 					st := state.Get()
 					modes := EffectiveScopeModes(st.ScopesOptions, st.ScopesModes)
 					return fmt.Sprintf("%d active", len(modes))
-				}).Style(MonoMetricStyle(10, DarkHUD.AccentCyan))
+				}).Style(MonoMetricStyle(10, DarkHUD.TextSecondary))
 			})
 
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
@@ -172,24 +178,24 @@ func RenderScopesControlPanel(state ui.Reader[HUDState], actions HUDActions) {
 							st := state.Get()
 							modes := EffectiveScopeModes(st.ScopesOptions, st.ScopesModes)
 							active := slices.Contains(modes, d.Mode)
-							return s.Of(HUDPillStyle(active, DarkHUD.AccentGreen), s.Height(25), s.Padding(0, 8))
+							return s.Of(HUDPillStyle(active, s.Color{}), s.Height(24), s.Padding(0, 8))
 						})).Children(func() {
-						ui.Text(d.Label).Style(s.FontSize(11), s.FontWeight(s.Medium))
+						ui.Text(revT(d.I18nKey, d.Label)).Style(s.FontSize(11), s.FontWeight(s.Medium))
 					})
 				}
 			})
 		})
 
 		// Scale toggle: IRE vs Nits
-		scopeSegmentRow("SCALE", func() {
-			scopeSegBtn("Scope Scale IRE", "IRE (0–100)", func() bool {
+		scopeSegmentRow(strings.ToUpper(revT("review.scopes.scale", "Scale")), func() {
+			scopeSegBtn("Scope Scale IRE", revT("review.scopes.ire", "IRE")+" (0–100)", func() bool {
 				return state.Get().ScopesOptions.FalseColorScale == extman.FalseColorIRE
 			}, func() {
 				applyScopes(func(opts *extman.HDRScopesOptions, _ *[]extman.HDRScopeMode) {
 					opts.FalseColorScale = extman.FalseColorIRE
 				})
 			})
-			scopeSegBtn("Scope Scale Nits", "Nits (HDR)", func() bool {
+			scopeSegBtn("Scope Scale Nits", revT("review.scopes.nits", "Nits")+" (HDR)", func() bool {
 				return state.Get().ScopesOptions.FalseColorScale == extman.FalseColorNits
 			}, func() {
 				applyScopes(func(opts *extman.HDRScopesOptions, _ *[]extman.HDRScopeMode) {
@@ -199,15 +205,15 @@ func RenderScopesControlPanel(state ui.Reader[HUDState], actions HUDActions) {
 		})
 
 		// Signal Tap toggle: Pre-LUT vs Post-LUT
-		scopeSegmentRow("SIGNAL TAP", func() {
-			scopeSegBtn("Scope Tap Pre-LUT", "Pre-LUT (Log)", func() bool {
+		scopeSegmentRow(strings.ToUpper(revT("review.scopes.tap", "Sample signal")), func() {
+			scopeSegBtn("Scope Tap Pre-LUT", revT("review.scopes.preLUT", "Before LUT"), func() bool {
 				return state.Get().ScopesOptions.Tap == extman.ScopeTapPreLUT
 			}, func() {
 				applyScopes(func(opts *extman.HDRScopesOptions, _ *[]extman.HDRScopeMode) {
 					opts.Tap = extman.ScopeTapPreLUT
 				})
 			})
-			scopeSegBtn("Scope Tap Post-LUT", "Post-LUT (Out)", func() bool {
+			scopeSegBtn("Scope Tap Post-LUT", revT("review.scopes.postLUT", "After LUT"), func() bool {
 				return state.Get().ScopesOptions.Tap == extman.ScopeTapPostLUT
 			}, func() {
 				applyScopes(func(opts *extman.HDRScopesOptions, _ *[]extman.HDRScopeMode) {
@@ -217,15 +223,15 @@ func RenderScopesControlPanel(state ui.Reader[HUDState], actions HUDActions) {
 		})
 
 		// Layout toggle: Corner HUD vs Full Canvas
-		scopeSegmentRow("LAYOUT", func() {
-			scopeSegBtn("Scope Layout Corner HUD", "Corner HUD", func() bool {
+		scopeSegmentRow(strings.ToUpper(revT("review.scopes.layout", "Scope layout")), func() {
+			scopeSegBtn("Scope Layout Corner HUD", revT("review.scopes.corner", "Corner overlay"), func() bool {
 				return state.Get().ScopesOptions.Layout == extman.ScopeLayoutCornerHUD
 			}, func() {
 				applyScopes(func(opts *extman.HDRScopesOptions, _ *[]extman.HDRScopeMode) {
 					opts.Layout = extman.ScopeLayoutCornerHUD
 				})
 			})
-			scopeSegBtn("Scope Layout Full Canvas", "Full Canvas", func() bool {
+			scopeSegBtn("Scope Layout Full Canvas", revT("review.scopes.canvas", "Full canvas"), func() bool {
 				return state.Get().ScopesOptions.Layout == extman.ScopeLayoutFullCanvas
 			}, func() {
 				applyScopes(func(opts *extman.HDRScopesOptions, _ *[]extman.HDRScopeMode) {
@@ -238,8 +244,17 @@ func RenderScopesControlPanel(state ui.Reader[HUDState], actions HUDActions) {
 
 func scopeSegmentRow(title string, buttons func()) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		ui.Text(title).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.6), s.TextColor(DarkHUD.TextMuted))
-		ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(buttons)
+		ui.Text(title).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.7), s.TextColor(DarkHUD.TextMuted))
+		ui.Row().
+			Style(
+				s.Width(s.Fill),
+				s.Padding(2),
+				s.Radius(6),
+				s.Background(DarkHUD.WellBg),
+				s.BorderWidth(1),
+				s.BorderColor(DarkHUD.BorderHairline),
+				s.Gap(2),
+			).Children(buttons)
 	})
 }
 
@@ -249,9 +264,9 @@ func scopeSegBtn(ariaLabel, text string, activeFn func() bool, onClick func()) {
 		OnClick(onClick).
 		Style(s.Dynamic(func() s.Attr {
 			active := activeFn != nil && activeFn()
-			return s.Of(HUDPillStyle(active, DarkHUD.AccentCyan), s.Grow(1), s.Height(24))
+			return s.Of(HUDNeutralPillStyle(active), s.Grow(1), s.Height(22), s.Radius(4))
 		})).Children(func() {
-		ui.Text(text).Style(s.FontSize(11), s.FontWeight(s.Medium))
+		ui.Text(text).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"))
 	})
 }
 
@@ -284,7 +299,7 @@ func (w *ScopesWindow) RenderView() {
 	ui.Themed(ReviewDarkTheme).Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
-		s.Background(DarkHUD.SurfaceObsidian),
+		s.Background(DarkHUD.CanvasBase),
 		s.Padding(12),
 		s.Align(s.Stretch),
 		s.Direction(s.Vertical),
