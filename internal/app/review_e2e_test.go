@@ -23,6 +23,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/extman"
+	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -200,13 +201,17 @@ func reviewLoaded(core *player.Core) {
 
 func reviewClickMenu(t *testing.T, a *Application, id string) {
 	t.Helper()
-	item := a.Menu.BuildAppMenu().ItemByID("review." + id)
+	if top := a.Menu.BuildAppMenu().ItemByID("menu.review"); top != nil {
+		t.Fatalf("app menu must not expose top-level menu.review")
+	}
+	core := a.Players.Active()
+	item := a.Menu.BuildContextMenu(core).ItemByID("ctx.review." + id)
 	if item == nil || item.Disabled || item.Click == nil {
-		t.Fatalf("unavailable menu item %s", id)
+		t.Fatalf("unavailable Studio context menu item %s", id)
 	}
 	item.Click(item, nil)
-	if c := a.Players.Active(); c != nil {
-		if msg := a.session(c).Review.LastError.Peek(); msg != "" {
+	if core != nil {
+		if msg := a.session(core).Review.LastError.Peek(); msg != "" {
 			t.Fatalf("%s: %s", id, msg)
 		}
 	}
@@ -283,6 +288,63 @@ func TestReviewMenu(t *testing.T) {
 }
 
 func TestReviewStudio(t *testing.T) {
+	t.Run("user scrubs a timecoded take and sees its range, marker edits and saved notes", func(t *testing.T) {
+		// Given a 25 fps take with a nonzero source clock and a saved marker.
+		ctx := t.Context()
+		a, s := reviewPlayer(t)
+		path := reviewMovie(t, t.TempDir(), "shot.mov", "01:14:24:00")
+		clip, _, err := a.Review.ProbeClip(ctx, "local", path)
+		reviewOK(t, err)
+		db, err := a.Review.Store()
+		reviewOK(t, err)
+		m, err := db.CreateMarker(ctx, store.Marker{ClipID: clip.ID, FrameNum: 7, TimeSec: .28, ColorLabel: "red", Category: "focus", Body: "Soft"})
+		reviewOK(t, err)
+		reviewOK(t, a.Config.Set(config.KeyReviewSidecarAutoSave, true))
+		reviewLoad(t, s.Core, path)
+		r := s.Review
+		actions, pane := r.HUDActions(), r.MarkersPaneActions()
+		actions.OnSwitchMode(review.ModeStudio)
+		initial := r.HUD.Peek()
+		want := uireview.TimelineMarkerTick{ID: m.ID, FrameNum: 7, TimeSec: .28, ColorLabel: "red", Category: "focus", Body: "Soft"}
+		if initial.ClipTitle != "shot.mov" || initial.ClipTitle != initial.ClipName || !strings.HasPrefix(initial.ClipCodec, "ProRes 422") ||
+			initial.ClipWidth != 160 || initial.ClipHeight != 90 || !slices.Equal(initial.TimelineMarkers, []uireview.TimelineMarkerTick{want}) {
+			t.Fatal(initial, r.LastError.Peek())
+		}
+		// When the user scrubs to two exact frames, sets both marks and records a note.
+		actions.OnSeekSeconds(1.48)
+		actions.OnMarkIn()
+		if h := r.HUD.Peek(); h.Timecode != "01:14:25:12" || h.FrameNum != 37 || h.InSec != 1.48 || !h.HasIn || h.HasOut || h.OutSec != 0 {
+			t.Fatal(h, r.LastError.Peek())
+		}
+		actions.OnSeekSeconds(2.24)
+		actions.OnMarkOut()
+		actions.OnQuickMarker()
+		m.ColorLabel, m.Body = "green", "Fixed"
+		reviewOK(t, db.UpdateMarker(ctx, m))
+		pane.OnToggleResolved(m.ID, true)
+		actions.OnUpdateClipNotes("Use take two")
+		// Then the Out boundary includes frame 56 and both marker pins reflect the latest edit.
+		h := r.HUD.Peek()
+		if h.InSec != 1.48 || h.OutSec != 2.28 || h.OutFrame != 57 || !h.HasOut || h.MarkerCount != 2 || len(h.TimelineMarkers) != 2 ||
+			h.TimelineMarkers[0].Body != "Fixed" || h.TimelineMarkers[0].ColorLabel != "green" || h.TimelineMarkers[1].TimeSec != 2.24 ||
+			h.TimelineMarkers[1].FrameNum != 56 || initial.TimelineMarkers[0] != want {
+			t.Fatal(h, r.LastError.Peek())
+		}
+		saved, err := store.ReadSidecar(path)
+		reviewOK(t, err)
+		if saved.Clip.Notes != "Use take two" || r.Clip.Peek().Notes != saved.Clip.Notes {
+			t.Fatal(saved.Clip, r.Clip.Peek())
+		}
+		pane.OnDeleteMarker(m.ID)
+		actions.OnClearInOut()
+		actions.OnUpdateClipNotes("")
+		h = r.HUD.Peek()
+		if h.HasIn || h.HasOut || h.InSec != 0 || h.OutSec != 0 || len(h.TimelineMarkers) != 1 || h.TimelineMarkers[0].FrameNum != 56 ||
+			r.Clip.Peek().Notes != "" || r.LastError.Peek() != "" {
+			t.Fatal(h, r.LastError.Peek())
+		}
+	})
+
 	t.Run("user cancels pickers and then drops a LUT before the first frame arrives", func(t *testing.T) {
 		// Given a player loading its first clip with no external probe available.
 		a, s := reviewPlayer(t)
@@ -295,8 +357,16 @@ func TestReviewStudio(t *testing.T) {
 		r := s.Review
 		r.ChooseLUTPath = func() (string, error) { return "", nil }
 		r.ChooseComparePath = r.ChooseLUTPath
-		reviewClickMenu(t, a, "loadLUT")
-		reviewClickMenu(t, a, "compareFile")
+		// Cinema mode: app menu has no menu.review and context menu hides ctx.review.
+		if a.Menu.BuildAppMenu().ItemByID("menu.review") != nil {
+			t.Fatal("app menu exposed top-level menu.review in Cinema mode")
+		}
+		if a.Menu.BuildContextMenu(s.Core).ItemByID("ctx.review") != nil {
+			t.Fatal("Cinema context menu exposed ctx.review")
+		}
+		d := a.withReviewMenu(menu.MenuDeps{})
+		d.OnLoadReviewLUT(s.Core)
+		d.OnOpenCompareFile(s.Core)
 		if _, err := os.Stat(filepath.Join(a.dataDir, "review.db")); !errors.Is(err, fs.ErrNotExist) || r.HUD.Peek().WorkspaceMode != review.ModeCinema {
 			t.Fatal("cancelled selection entered Studio", err)
 		}
@@ -311,6 +381,9 @@ func TestReviewStudio(t *testing.T) {
 		reviewClickMenu(t, a, "toggleStudioMode")
 		if r.HUD.Peek().WorkspaceMode != review.ModeCinema || r.HUD.Peek().MarkersPaneOpen {
 			t.Fatal("workspace did not return to Cinema")
+		}
+		if a.Menu.BuildContextMenu(s.Core).ItemByID("ctx.review") != nil {
+			t.Fatal("ctx.review lingered after returning to Cinema")
 		}
 		reviewOK(t, a.Shutdown())
 		if !errors.Is(r.SetRating(5), fs.ErrClosed) {
@@ -405,7 +478,10 @@ func TestReviewStudio(t *testing.T) {
 		fileA := reviewMovie(t, dir, "A.mov", "01:14:24:00")
 		fileB := reviewMovie(t, dir, "B.mov", "01:14:23:20")
 		reviewLoad(t, s.Core, fileA)
-		reviewClickMenu(t, a, "toggleStudioMode")
+		if a.Menu.BuildContextMenu(s.Core).ItemByID("ctx.review") != nil {
+			t.Fatal("Cinema context menu must hide ctx.review before entering Studio")
+		}
+		a.withReviewMenu(menu.MenuDeps{}).OnToggleStudioMode(s.Core)
 		r := s.Review
 		table := reviewCube(t, dir, "look.cube")
 		r.ChooseLUTPath = func() (string, error) { return table, nil }
@@ -504,6 +580,68 @@ func reviewDAV(t *testing.T, file string) *vfs.WebDAV {
 }
 
 func TestReviewWorkbench(t *testing.T) {
+	t.Run("user revisits a local take and sees a cached frame until the file changes", func(t *testing.T) {
+		// Given a real timecoded clip whose metadata is already known before browsing.
+		ctx := t.Context()
+		dir := t.TempDir()
+		path := reviewMovie(t, dir, "take.mov", "01:14:24:00")
+		a := reviewApp(t)
+		cache, err := ffmpeg.NewThumbnailCache(t.TempDir(), 10)
+		reviewOK(t, err)
+		a.ThumbnailCache = cache
+		h := a.reviewCullHost()
+		_, _, err = a.Review.ProbeClip(ctx, "local", path)
+		reviewOK(t, err)
+		changed := make(chan [2]string, 4)
+		var notifier uireview.CullChangeNotifier = h
+		off := notifier.SubscribeChanges(func(id, path string) { changed <- [2]string{id, path} })
+		defer off()
+		// When opening the folder, the first immutable snapshot needs no frame decode.
+		list := func() uireview.CullEntry {
+			t.Helper()
+			rows, err := h.ListDirectory(ctx, "local", dir)
+			reviewOK(t, err)
+			if len(rows) != 1 || rows[0].Clip.StartTC != "01:14:24:00" || rows[0].Clip.TechMeta.BitDepth != 10 {
+				t.Fatal(rows)
+			}
+			return rows[0]
+		}
+		first := list()
+		select {
+		case event := <-changed:
+			if event != [2]string{"local", dir} {
+				t.Fatal(event)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no refresh after extracting the poster for an already probed clip")
+		}
+		// Then the returned frame is 16:9, persisted for other windows, and reused on return.
+		fresh := list()
+		if fresh.Thumbnail == nil || first.Thumbnail != nil {
+			t.Fatal("missing frame or mutated original directory snapshot")
+		}
+		if w, height := fresh.Thumbnail.Size(); w <= 0 || 9*w != 16*height {
+			t.Fatal(w, height)
+		}
+		key, err := ffmpeg.NewCacheKey(path, 360)
+		reviewOK(t, err)
+		frame, hit, err := cache.LookupFrame(ctx, key, 0)
+		reviewOK(t, err)
+		if !hit || frame.Width != 160 || frame.Height != 90 || frame.RGBA[2] < 180 {
+			t.Fatal("the shared cache did not contain the blue source frame")
+		}
+		_, err = h.ListDirectory(ctx, "local", t.TempDir())
+		reviewOK(t, err)
+		if again := list(); again.Thumbnail != fresh.Thumbnail {
+			t.Fatal("lost the cached poster on return")
+		}
+		changedAt := first.Entry.ModTime.Add(time.Minute)
+		reviewOK(t, os.Chtimes(path, changedAt, changedAt))
+		if replaced := list(); replaced.Thumbnail != nil || replaced.Clip.ID != first.Clip.ID {
+			t.Fatal("used a stale poster or discarded the clip identity")
+		}
+	})
+
 	t.Run("user sees every registered file source without movie server libraries", func(t *testing.T) {
 		// Given local fixtures for each remote provider kind.
 		a := reviewApp(t)
@@ -547,7 +685,7 @@ func TestReviewWorkbench(t *testing.T) {
 		if w.WorkspaceMode() != review.ModeCinema {
 			t.Fatal("expected Cinema welcome")
 		}
-		reviewClickMenu(t, a, "openWorkbench")
+		a.withReviewMenu(menu.MenuDeps{}).OnOpenStudioWorkbench()
 		tt := ui.NewTester(w.View(), 1440, 860)
 		defer tt.Close()
 		tt.Frame()
@@ -675,7 +813,10 @@ func TestReviewHandoff(t *testing.T) {
 			p.SID = 1
 			p.SubTracks = []model.Track{{ID: 1, Type: model.TrackSub, Codec: "subrip", External: true, ExternalFilename: caption, Selected: true}}
 		})
-		reviewClickMenu(t, a, "toggleStudioMode")
+		if a.Menu.BuildContextMenu(s.Core).ItemByID("ctx.review") != nil {
+			t.Fatal("Cinema context menu must hide ctx.review")
+		}
+		a.withReviewMenu(menu.MenuDeps{}).OnToggleStudioMode(s.Core)
 		tt := ui.NewTester(s.Main.View, 1500, 940)
 		defer tt.Close()
 		tt.Frame()

@@ -50,7 +50,7 @@ type ReviewService struct {
 	origins   map[string]sourcePathKey
 	warmKey   reviewProbeKey
 	warm      *vfs.StreamSession
-	probes    map[reviewProbeKey][]byte
+	probes    map[reviewProbeKey]reviewCachedProbe
 	pending   map[reviewProbeKey]chan struct{}
 	stop      context.CancelFunc
 	workers   sync.WaitGroup
@@ -290,6 +290,11 @@ type reviewProbeKey struct {
 	etag        string
 }
 
+type reviewCachedProbe struct {
+	raw        []byte
+	codecLabel string // Avoid decoding a full probe for every card on refresh.
+}
+
 func reviewKey(e vfs.Entry) reviewProbeKey {
 	key := reviewProbeKey{sourcePathKey: sourcePathKey{e.SourceID, e.Path}, size: e.Size, etag: e.ETag}
 	// Direct local stat and vfs.Local.List describe the same file.
@@ -356,7 +361,7 @@ func (s *ReviewService) probeEntry(ctx context.Context, e vfs.Entry) (*store.Cli
 			s.mu.Unlock()
 			return nil, nil, fs.ErrClosed
 		}
-		if raw, ok := s.probes[key]; ok {
+		if cached, ok := s.probes[key]; ok {
 			s.mu.Unlock()
 			clip, err := db.GetClipByPath(ctx, e.SourceID, e.Path)
 			if errors.Is(err, fs.ErrNotExist) {
@@ -369,7 +374,7 @@ func (s *ReviewService) probeEntry(ctx context.Context, e vfs.Entry) (*store.Cli
 				return nil, nil, err
 			}
 			var probe *ffmpeg.ReviewProbeResult
-			if err = json.Unmarshal(raw, &probe); err != nil {
+			if err = json.Unmarshal(cached.raw, &probe); err != nil {
 				return nil, nil, err
 			}
 			return &clip, probe, nil
@@ -462,7 +467,7 @@ func (s *ReviewService) cacheProbe(key reviewProbeKey, probe *ffmpeg.ReviewProbe
 		return
 	}
 	if s.probes == nil {
-		s.probes = make(map[reviewProbeKey][]byte)
+		s.probes = make(map[reviewProbeKey]reviewCachedProbe)
 	}
 	if len(s.probes) >= 512 {
 		for k := range s.probes {
@@ -470,7 +475,7 @@ func (s *ReviewService) cacheProbe(key reviewProbeKey, probe *ffmpeg.ReviewProbe
 			break
 		}
 	}
-	s.probes[key] = raw
+	s.probes[key] = reviewCachedProbe{raw: raw, codecLabel: reviewCodecLabel(probe.CodecName, probe.Profile)}
 }
 
 func (s *ReviewService) technicalMetadata(ctx context.Context, input string, p *ffmpeg.ReviewProbeResult) store.TechMeta {

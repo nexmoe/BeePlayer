@@ -10,6 +10,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/review/lut"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
 	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
@@ -97,21 +98,34 @@ func TestWelcomeDualModeSwitcherAndStudioWorkbenchIsolation(t *testing.T) {
 	if _, found := tt.Find("Studio Culling Workbench"); found {
 		t.Fatalf("Studio Culling Workbench must not mount in Cinema mode")
 	}
-	if _, found := tt.Find("Workspace Mode Switcher"); !found {
-		t.Fatalf("expected Workspace Mode Switcher pill in Cinema header")
+	// Cinema header must have ZERO prominent Workspace Mode Switcher pill.
+	if _, found := tt.Find("Workspace Mode Switcher"); found {
+		t.Fatalf("Cinema header must not render Workspace Mode Switcher pill")
 	}
 
-	// Click Studio segment pill -> switches to ModeStudio and hides ALL Cinema/TMDB sections.
-	if err := tt.Click("Switch to Studio Mode"); err != nil {
-		t.Fatalf("click Switch to Studio Mode: %v", err)
+	// Render the understated sidebar footer Studio entry in isolation and click it to enter Studio mode.
+	footerTT := ui.NewTester(func() {
+		w.renderSidebarStudioFooterEntry(func() studio.Colors { return studio.DarkColors })
+	}, 260, 60)
+	t.Cleanup(footerTT.Close)
+	footerTT.Frame()
+
+	if studioEntryLabel() == "" || studioEntryTooltip() == "" {
+		t.Fatalf("expected non-empty studioEntryLabel and studioEntryTooltip")
+	}
+	if err := footerTT.Click("Switch to Studio Mode"); err != nil {
+		t.Fatalf("click sidebar footer Switch to Studio Mode: %v", err)
 	}
 	tt.Frame()
 
 	if got := w.WorkspaceMode(); got != review.ModeStudio {
-		t.Fatalf("expected ModeStudio after click, got %q", got)
+		t.Fatalf("expected ModeStudio after clicking footer entry, got %q", got)
 	}
 	if _, found := tt.Find("Studio Culling Workbench"); !found {
 		t.Fatalf("expected Studio Culling Workbench in Studio mode")
+	}
+	if _, found := tt.Find("Workspace Mode Switcher"); found {
+		t.Fatalf("Studio Workbench header must not render dual-mode Workspace Mode Switcher pill")
 	}
 	for _, hiddenCinema := range []string{
 		"Welcome Navigation",
@@ -123,17 +137,22 @@ func TestWelcomeDualModeSwitcherAndStudioWorkbenchIsolation(t *testing.T) {
 		}
 	}
 
-	// Switch back to Cinema via programmatic SetWorkspaceMode.
-	w.SetWorkspaceMode(review.ModeCinema)
+	// Click the single subtle "← Back to Library" button in Studio Workbench header to return to Cinema.
+	if err := tt.Click("Switch to Cinema Mode"); err != nil {
+		t.Fatalf("click Switch to Cinema Mode: %v", err)
+	}
 	tt.Frame()
 
 	if got := w.WorkspaceMode(); got != review.ModeCinema {
-		t.Fatalf("expected ModeCinema after SetWorkspaceMode, got %q", got)
+		t.Fatalf("expected ModeCinema after clicking Switch to Cinema Mode, got %q", got)
 	}
 	if _, found := tt.Find("Welcome Navigation"); !found {
 		t.Fatalf("expected Welcome Navigation restored in Cinema mode")
 	}
 	if _, found := tt.Find("Studio Culling Workbench"); found {
 		t.Fatalf("Studio Culling Workbench must unmount after switching back to Cinema")
+	}
+	if _, found := tt.Find("Workspace Mode Switcher"); found {
+		t.Fatalf("Cinema header must still have zero Workspace Mode Switcher pill after returning")
 	}
 }

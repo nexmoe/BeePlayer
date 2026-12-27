@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -64,6 +65,8 @@ type PlayerReviewSession struct {
 	scopes        *uireview.ScopesWindow
 
 	path         string
+	codecProfile string
+	markerTicks  []uireview.TimelineMarkerTick
 	streamURL    string
 	closeStream  func()
 	generation   uint64
@@ -187,8 +190,9 @@ func (s *PlayerReviewSession) refreshSnapshot(controllerReady bool) {
 		}
 		s.suggestion = [4]string{}
 		s.path, s.generation, s.loadStarted = path, p.PlaybackGeneration, false
+		s.codecProfile = ""
 		s.Clip.Set(nil)
-		s.Markers.Set(nil)
+		s.setMarkers(nil)
 		s.Subclips.Set(nil)
 		s.Loupe.Set(uireview.LoupeSample{})
 		_ = s.Draw.LoadJSON("")
@@ -282,6 +286,9 @@ func (s *ReviewService) playbackIdentity(playback string) (string, string) {
 }
 
 func (s *PlayerReviewSession) attach(clip *store.Clip, probe *ffmpeg.ReviewProbeResult, playback string, p player.Snapshot) error {
+	if probe != nil {
+		s.codecProfile = probe.Profile
+	}
 	if probe == nil && clip.FPSNum > 0 {
 		m := clip.TechMeta
 		probe = &ffmpeg.ReviewProbeResult{Timecode: clip.StartTC, ReelName: clip.ReelName, FPSNum: int(clip.FPSNum), FPSDen: int(clip.FPSDen),
@@ -354,6 +361,33 @@ func reviewBase(path string) string {
 	return filepath.Base(path)
 }
 
+// Keep the stored ffprobe codec name intact for exact database filters.
+func reviewCodecLabel(codec, profile string) string {
+	switch strings.ToLower(codec) {
+	case "h264", "avc":
+		return "H.264"
+	case "hevc", "h265":
+		return "HEVC"
+	case "prores":
+		switch strings.ToLower(profile) {
+		case "proxy":
+			return "ProRes 422 Proxy"
+		case "lt":
+			return "ProRes 422 LT"
+		case "standard", "422":
+			return "ProRes 422"
+		case "hq":
+			return "ProRes 422 HQ"
+		case "4444":
+			return "ProRes 4444"
+		case "xq", "4444 xq":
+			return "ProRes 4444 XQ"
+		}
+		return "ProRes"
+	}
+	return codec
+}
+
 func (s *PlayerReviewSession) publishHUD(p player.Snapshot, r player.ReviewSnapshot) {
 	h := s.HUD.Peek()
 	h.WorkspaceMode = r.WorkspaceMode
@@ -380,11 +414,15 @@ func (s *PlayerReviewSession) publishHUD(p player.Snapshot, r player.ReviewSnaps
 			h.DurationSec = clip.TechMeta.DurationSec
 		}
 	}
+	h.ClipTitle, h.ClipCodec = h.ClipName, reviewCodecLabel(h.CodecLabel, s.codecProfile)
+	h.ClipWidth, h.ClipHeight = h.VideoWidth, h.VideoHeight
 	h.FPSLabel = strconv.Itoa(r.Rate.Num)
 	if r.Rate.Den > 1 {
 		h.FPSLabel = fmt.Sprintf("%.3f", float64(r.Rate.Num)/float64(r.Rate.Den))
 	}
 	h.HasIn, h.HasOut, h.InFrame, h.OutFrame = r.HasIn, r.HasOut, r.InFrame, r.OutFrame
+	h.InSec, _ = r.Rate.FramesToSeconds(r.InFrame)
+	h.OutSec, _ = r.Rate.FramesToSeconds(r.OutFrame)
 	h.ColorPreset, h.RangeOverride, h.SourceColor = r.ColorPreset, r.RangeOverride, r.SourceColor
 	h.TechLUTPath, h.TechLUTName = r.TechLUTPath, reviewBase(r.TechLUTPath)
 	h.CreativeLUTPath, h.CreativeLUTName = r.CreativeLUTPath, reviewBase(r.CreativeLUTPath)
@@ -419,7 +457,8 @@ func (s *PlayerReviewSession) publishHUD(p player.Snapshot, r player.ReviewSnaps
 	}
 	h.AudioMeterEnabled, h.AudioMeterFrame = r.AudioMeterEnabled, r.AudioMeterFrame
 	h.AudioSoloMask, h.AudioMuteMask = r.AudioSoloMask, r.AudioMuteMask
-	h.DrawActive, h.Loupe, h.MarkerCount = s.Draw.State.Peek().Active, s.Loupe.Peek(), len(s.Markers.Peek())
+	h.DrawActive, h.Loupe = s.Draw.State.Peek().Active, s.Loupe.Peek()
+	h.MarkerCount, h.TimelineMarkers = len(s.markerTicks), s.markerTicks
 	s.AudioMeter.Set(r.AudioMeterFrame)
 	s.HUD.Set(h)
 }
@@ -504,6 +543,25 @@ func (s *PlayerReviewSession) SetLoupeSample(sample uireview.LoupeSample) {
 	s.HUD.Set(h)
 }
 
+// Build a detached slice only when the marker list changes. Playback updates
+// can reuse it without copying drawings or mutating previous HUD snapshots.
+func (s *PlayerReviewSession) setMarkers(markers []store.Marker) {
+	rate := s.controller.Snapshot().Rate
+	ticks := make([]uireview.TimelineMarkerTick, len(markers))
+	for i, m := range markers {
+		sec := m.TimeSec
+		if sec == 0 && m.FrameNum > 0 {
+			sec, _ = rate.FramesToSeconds(m.FrameNum)
+		}
+		ticks[i] = uireview.TimelineMarkerTick{
+			ID: m.ID, FrameNum: m.FrameNum, TimeSec: sec,
+			ColorLabel: m.ColorLabel, Category: m.Category, Body: m.Body,
+		}
+	}
+	s.markerTicks = ticks
+	s.Markers.Set(markers)
+}
+
 func (s *PlayerReviewSession) reload(id string) error {
 	db, err := s.service.Store()
 	if err != nil {
@@ -522,7 +580,7 @@ func (s *PlayerReviewSession) reload(id string) error {
 		return err
 	}
 	s.Clip.Set(&clip)
-	s.Markers.Set(markers)
+	s.setMarkers(markers)
 	s.Subclips.Set(subs)
 	s.publishHUD(s.core.Info.Snapshot(), s.controller.Snapshot())
 	return nil
@@ -770,6 +828,20 @@ func (s *PlayerReviewSession) HUDActions() uireview.HUDActions {
 	return uireview.HUDActions{
 		OnSwitchMode:           func(mode review.WorkspaceMode) { s.report(c.SetWorkspaceMode(mode)) },
 		OnCycleTimecodeDisplay: run(c.CycleTimecodeDisplay),
+		OnSeekSeconds: func(sec float64) {
+			if s.ctx.Err() != nil || math.IsNaN(sec) || math.IsInf(sec, 0) {
+				return
+			}
+			if duration := s.HUD.Peek().DurationSec; duration > 0 {
+				sec = min(sec, duration)
+			}
+			s.report(s.core.SeekAbsolute(max(0, sec), true))
+		},
+		OnUpdateClipNotes: func(notes string) {
+			s.withClip(func() {
+				s.report(s.edit(func(db *store.Store, id string) error { return db.UpdateNotes(s.ctx, id, notes) }))
+			})
+		},
 		OnJumpTimecode: func(j timecode.Jump) {
 			input := j.Timecode.String()
 			if j.Relative {

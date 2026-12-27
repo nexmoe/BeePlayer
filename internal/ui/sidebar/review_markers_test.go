@@ -189,3 +189,124 @@ func TestTranscriptPaneCreateSubclipMultiLineUI(t *testing.T) {
 		t.Fatalf("expected selection bar to hide after creating subclip")
 	}
 }
+
+func TestCinemaModeHidesMarkersTabAndTranscriptSubclipCheckboxes(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpDir := t.TempDir()
+	srtPath := filepath.Join(tmpDir, "movie.srt")
+	srtContent := "1\n00:00:01,000 --> 00:00:03,000\nCinema dialogue line one.\n\n2\n00:00:04,000 --> 00:00:06,000\nCinema dialogue line two.\n"
+	if err := os.WriteFile(srtPath, []byte(srtContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := player.NewManager(player.ManagerDeps{Config: cfg})
+	core := mgr.NewPlayerCore()
+	core.Info.Update(func(s *player.Snapshot) {
+		s.CurrentURL = filepath.Join(tmpDir, "movie.mkv")
+		s.SID = 1
+		s.SubTracks = []model.Track{
+			{ID: 1, Type: model.TrackSub, Codec: "subrip", External: true, ExternalFilename: srtPath, Selected: true},
+		}
+	})
+
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+
+	snap := core.Info.Snapshot()
+	cues, err := ctrl.transcriptLoader.load(context.Background(), snap.CurrentURL, snap.SubTracks[0], snap.SubTracks, ctrl.defaultSubtitleCodepage(), nil, false)
+	if err != nil || len(cues) != 2 {
+		t.Fatalf("load srt failed: cues=%d err=%v", len(cues), err)
+	}
+
+	// Explicitly clear Studio review markers and transcript subclip callback (Cinema mode).
+	ctrl.SetReviewMarkers(nil, nil, nil, uireview.MarkersPaneActions{})
+	ctrl.SetOnTranscriptCreateSubclip(nil)
+	ctrl.Show(beeui.SidebarTranscript)
+
+	tt := ui.NewTester(ctrl.RenderTrailing, 460, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Markers tab must be completely absent in Cinema mode.
+	if _, found := tt.Find(reviewMarkersTabLabel()); found {
+		t.Fatalf("Cinema mode must not show review markers tab %q", reviewMarkersTabLabel())
+	}
+	// Transcript cue selection checkboxes must be completely absent in Cinema mode.
+	for _, cue := range cues {
+		if _, found := tt.Find("Select cue " + cue.ID); found {
+			t.Fatalf("Cinema mode must not render transcript cue checkbox for %q", cue.ID)
+		}
+	}
+	if _, found := tt.Find("Transcript Subclip Selection Bar"); found {
+		t.Fatalf("Cinema mode must not render Transcript Subclip Selection Bar")
+	}
+}
+
+func TestExitingStudioModeClearsActiveMarkersTabImmediately(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := New(nil, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+
+	clipSig := ui.NewSignal(&store.Clip{
+		ID:      "clip-exit",
+		Path:    "/clips/A001_C002.mov",
+		FPSNum:  24,
+		FPSDen:  1,
+		StartTC: "01:00:00:00",
+	})
+	markersSig := ui.NewSignalFunc([]store.Marker{
+		{ID: "m1", ClipID: "clip-exit", FrameNum: 24, TimeSec: 1.0, Category: "note", ColorLabel: "blue", Body: "Check focus"},
+	}, nil)
+	subclipsSig := ui.NewSignalFunc([]store.Subclip(nil), nil)
+
+	ctrl.SetReviewMarkers(clipSig, markersSig, subclipsSig, uireview.MarkersPaneActions{})
+	ctrl.ShowReviewMarkersTab()
+
+	tt := ui.NewTester(ctrl.RenderTrailing, 460, 720)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	if ctrl.trailingGroup.Peek() != GroupReviewMarkers || ctrl.lastGroup.Peek() != GroupReviewMarkers {
+		t.Fatalf("expected active GroupReviewMarkers before exit, got trailing=%v last=%v", ctrl.trailingGroup.Peek(), ctrl.lastGroup.Peek())
+	}
+	if _, found := tt.Find("Review Markers Sidebar Pane"); !found {
+		t.Fatalf("expected Review Markers Sidebar Pane visible while in Studio mode")
+	}
+	if _, found := tt.Find(reviewMarkersTabLabel()); !found {
+		t.Fatalf("expected Markers tab visible while in Studio mode")
+	}
+
+	// Exit Studio mode while viewing the Markers tab.
+	ctrl.SetReviewMarkers(nil, nil, nil, uireview.MarkersPaneActions{})
+	ctrl.SetOnTranscriptCreateSubclip(nil)
+	tt.Frame()
+
+	if ctrl.trailingGroup.Peek() == GroupReviewMarkers {
+		t.Fatalf("trailingGroup must clear GroupReviewMarkers on Studio exit")
+	}
+	if ctrl.lastGroup.Peek() == GroupReviewMarkers {
+		t.Fatalf("lastGroup must clear GroupReviewMarkers on Studio exit")
+	}
+	if _, found := tt.Find("Review Markers Sidebar Pane"); found {
+		t.Fatalf("Review Markers Sidebar Pane must unmount immediately after exiting Studio mode")
+	}
+	if _, found := tt.Find(reviewMarkersTabLabel()); found {
+		t.Fatalf("Markers tab must vanish immediately after exiting Studio mode")
+	}
+
+	// Attempting to open the Markers tab while in Cinema mode must remain a no-op.
+	ctrl.ShowReviewMarkersTab()
+	tt.Frame()
+	if ctrl.trailingGroup.Peek() == GroupReviewMarkers || ctrl.lastGroup.Peek() == GroupReviewMarkers {
+		t.Fatalf("ShowReviewMarkersTab must not enter GroupReviewMarkers when unconfigured")
+	}
+	if _, found := tt.Find(reviewMarkersTabLabel()); found {
+		t.Fatalf("Markers tab must stay hidden in Cinema mode")
+	}
+}

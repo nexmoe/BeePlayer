@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -163,6 +164,48 @@ func reviewRemote(t *testing.T, s *ReviewService, dir, id string, kind vfs.Sourc
 }
 
 func TestReviewCullHost(t *testing.T) {
+	t.Run("user opens Downloads and Desktop directly and keeps notes across local shortcuts", func(t *testing.T) {
+		// Given a home folder with only one of the two quick-access directories.
+		ctx := t.Context()
+		s, _ := reviewFixture(t, nil)
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		h := NewReviewCullHost(s, nil)
+		defer h.Close()
+		downloads, desktop := filepath.Join(home, "Downloads"), filepath.Join(home, "Desktop")
+		reviewOK(t, os.Mkdir(downloads, 0700))
+		sources, err := h.ListSources(ctx)
+		reviewOK(t, err)
+		if slices.ContainsFunc(sources, func(src uireview.CullSourceItem) bool { return src.RootPath == desktop }) {
+			t.Fatal("offered a missing Desktop")
+		}
+		// When the user opens each shortcut and saves a note on its take.
+		reviewOK(t, os.Mkdir(desktop, 0700))
+		sources, err = h.ListSources(ctx)
+		reviewOK(t, err)
+		for _, dir := range []string{downloads, desktop} {
+			path := reviewFile(t, dir, "shot.mov", "camera")
+			i := slices.IndexFunc(sources, func(src uireview.CullSourceItem) bool { return src.RootPath == dir })
+			if i < 0 || sources[i].Kind != vfs.SourceLocal || sources[i].Badge != "LOCAL" || sources[i].Name != filepath.Base(dir) {
+				t.Fatalf("missing local shortcut for %q in %v", dir, sources)
+			}
+			rows, err := h.ListDirectory(ctx, sources[i].ID, "/")
+			reviewOK(t, err)
+			if len(rows) != 1 || rows[0].Clip.Path != path || rows[0].Clip.SourceID != "local" {
+				t.Fatal(rows)
+			}
+			notes := "Select from " + sources[i].Name
+			reviewOK(t, h.UpdateClips(ctx, []string{rows[0].Clip.ID}, store.ClipChanges{Notes: &notes}))
+			// Then opening the same directory from the drive shows the original annotated clip.
+			again, err := h.ListDirectory(ctx, "local", dir)
+			reviewOK(t, err)
+			if len(again) != 1 || again[0].Clip.ID != rows[0].Clip.ID || again[0].Clip.Notes != notes {
+				t.Fatal(again)
+			}
+		}
+	})
+
 	t.Run("user browses footage, edits a selection and opens the next NAS take in Studio", func(t *testing.T) {
 		// Given two camera takes, unrelated files and a server library.
 		ctx := t.Context()
@@ -295,6 +338,73 @@ func TestReviewCullHost(t *testing.T) {
 	})
 }
 
+func TestReviewCullRefresh(t *testing.T) {
+	t.Run("user sees one refresh for cached frames and only for the folder still open", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// Given portrait and wide frames cached by the playlist and timeline, with FFmpeg offline.
+			ctx := t.Context()
+			s, _ := reviewFixture(t, nil)
+			h := NewReviewCullHost(s, nil)
+			defer h.Close()
+			cache, err := ffmpeg.NewThumbnailCache(t.TempDir(), 10)
+			reviewOK(t, err)
+			h.thumbCache = cache
+			dir := t.TempDir()
+			for _, frame := range []struct {
+				name string
+				w, h int
+			}{{"a.mov", 360, 640}, {"b.mxf", ffmpeg.TimelineThumbnailPixelWidth, 240}} {
+				path := reviewFile(t, dir, frame.name, "camera")
+				key, err := ffmpeg.NewCacheKey(path, frame.w)
+				reviewOK(t, err)
+				reviewOK(t, cache.Store(key, []model.Thumbnail{{Width: frame.w, Height: frame.h, RGBA: make([]byte, frame.w*frame.h*4)}}))
+			}
+			events := make(chan [2]string, 8)
+			off := h.SubscribeChanges(func(id, folder string) { events <- [2]string{id, folder} })
+			// When a reviewer switches folders before the first batch is delivered and rates a clip.
+			other := t.TempDir()
+			reviewFile(t, other, "old.mov", "old")
+			_, err = h.ListDirectory(ctx, "local", other)
+			reviewOK(t, err)
+			synctest.Wait()
+			first, err := h.ListDirectory(ctx, "local:home", dir)
+			reviewOK(t, err)
+			notes, rating := "Keep", 4
+			reviewOK(t, h.UpdateClips(ctx, []string{first[0].Clip.ID}, store.ClipChanges{Notes: &notes, Rating: &rating}))
+			synctest.Wait()
+			// Then one change for the current navigation identity delivers both framed posters and the edit.
+			<-time.After(125 * time.Millisecond)
+			synctest.Wait()
+			if len(events) != 1 || <-events != [2]string{"local:home", dir} {
+				t.Fatal("expected one coalesced refresh for the visible folder")
+			}
+			welcome := &welcomeReviewHost{ReviewCullHost: h, refreshing: true}
+			fresh, err := welcome.ListDirectory(ctx, "local:home", dir)
+			reviewOK(t, err)
+			if len(fresh) != 2 || fresh[0].Clip.Rating != 4 || fresh[0].Clip.Notes != "Keep" || fresh[0].Clip.ReelName != "a" {
+				t.Fatal(fresh)
+			}
+			for i, row := range fresh {
+				if row.Thumbnail == nil || first[i].Thumbnail != nil {
+					t.Fatal("lost a cached frame or mutated the old listing", row.Entry.Name)
+				}
+				if w, height := row.Thumbnail.Size(); w*9 != height*16 {
+					t.Fatal(w, height)
+				}
+			}
+			_, err = h.ListDirectory(ctx, "local", other)
+			reviewOK(t, err)
+			synctest.Wait()
+			off()
+			<-time.After(125 * time.Millisecond)
+			synctest.Wait()
+			if len(events) != 0 {
+				t.Fatal("unsubscribed workbench received a pending refresh")
+			}
+		})
+	})
+}
+
 func TestReviewProbe(t *testing.T) {
 	t.Run("user gets a source clock and an offline frame report for local and remote media", func(t *testing.T) {
 		// Given real, timecoded camera media in two locations.
@@ -346,7 +456,11 @@ func TestReviewProbe(t *testing.T) {
 					info.CurrentURL, info.State = path, model.StatePaused
 				})
 				core.Info.Update(func(info *player.Snapshot) { info.Position = 4 * 1001.0 / 30000 })
-				if h := session.HUD.Peek(); h.Timecode != "01:00:00;04" || h.FrameNum != 4 || h.SourceColor.Primaries != "BT.709" || h.MarkerCount != 1 {
+				session.HUDActions().OnMarkIn()
+				session.HUDActions().OnMarkOut()
+				if h := session.HUD.Peek(); h.Timecode != "01:00:00;04" || h.FrameNum != 4 || h.SourceColor.Primaries != "BT.709" || h.MarkerCount != 1 ||
+					h.InSec != 4*1001.0/30000 || h.OutSec != 5*1001.0/30000 || len(h.TimelineMarkers) != 1 || h.TimelineMarkers[0].TimeSec != h.InSec ||
+					h.ClipWidth != 160 || h.ClipHeight != 90 || h.ClipTitle != "take.mov" || h.ClipCodec != "mpeg4" {
 					t.Fatal(h, session.LastError.Peek())
 				}
 			}
@@ -709,7 +823,8 @@ func TestReviewSourceChange(t *testing.T) {
 		reviewOK(t, err)
 		defer releaseFirst()
 		load(first)
-		if sess.Clip.Peek().ID != rows[0].Clip.ID || sess.HUD.Peek().HasIn || sess.HUD.Peek().MarkerCount != 0 || sess.Clip.Peek().Rating != 0 {
+		if sess.Clip.Peek().ID != rows[0].Clip.ID || sess.HUD.Peek().HasIn || sess.HUD.Peek().MarkerCount != 0 || sess.Clip.Peek().Rating != 0 ||
+			len(sess.HUD.Peek().TimelineMarkers) != 0 || sess.HUD.Peek().ClipTitle != "first.mov" {
 			t.Fatal(sess.HUD.Peek(), sess.Clip.Peek())
 		}
 		if err := sess.SetRating(6); !errors.Is(err, fs.ErrInvalid) {
@@ -782,16 +897,41 @@ func TestReviewDelayedProbe(t *testing.T) {
 		}
 		clip := rows[0].Clip
 		reviewOK(t, host.SetRating(ctx, clip.ID, 5))
-		close(source.resume)
+		// Release only three reads (including at most one prefetch). Waiting
+		// for the whole directory would leave the first results invisible.
+		for range 3 {
+			source.resume <- struct{}{}
+		}
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
-			t.Fatal("directory refresh did not finish")
+			t.Fatal("no partial refresh while other takes were still busy")
 		}
+		partial, err := host.ListDirectory(ctx, "slow", "/")
+		reviewOK(t, err)
+		ready := 0
+		for _, row := range partial {
+			if row.Clip.ReelName != "" {
+				ready++
+			}
+		}
+		if ready == 0 || ready == len(rows) {
+			t.Fatal("expected a partially populated directory", partial)
+		}
+		close(source.resume)
 		// Then fresh metadata and the concurrent decision are both visible, and
 		// a previously returned snapshot remains safe for the UI to retain.
-		fresh, err := host.ListDirectory(ctx, "slow", "/")
-		reviewOK(t, err)
+		deadline := time.After(5 * time.Second)
+		fresh := partial
+		for slices.ContainsFunc(fresh, func(row uireview.CullEntry) bool { return row.Clip.ReelName == "" }) {
+			select {
+			case <-done:
+				fresh, err = host.ListDirectory(ctx, "slow", "/")
+				reviewOK(t, err)
+			case <-deadline:
+				t.Fatal("directory refresh did not finish")
+			}
+		}
 		if fresh[0].Clip.Rating != 5 || fresh[0].Clip.ID != clip.ID || fresh[0].Clip.ReelName != "a" || rows[0].Clip.Rating != 0 {
 			t.Fatal(clip, fresh[0].Clip)
 		}

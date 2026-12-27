@@ -176,9 +176,10 @@ func (r *ReviewController) change(fn func(*ReviewSnapshot) error) error {
 	r.mu.Unlock()
 	var err error
 	if cfg := r.core.deps.Config; cfg != nil {
+		// WorkspaceMode is per-window session state and must not overwrite the
+		// global KeyReviewMode default, so reviewing one ProRes/Log clip never
+		// forces subsequent ordinary videos into Studio mode.
 		switch {
-		case next.WorkspaceMode != prev.WorkspaceMode:
-			err = cfg.Set(config.KeyReviewMode, next.WorkspaceMode)
 		case next.TimecodeDisplay != prev.TimecodeDisplay:
 			err = cfg.Set(config.KeyReviewTimecodeDisplay, next.TimecodeDisplay)
 		case next.ColorPreset != prev.ColorPreset:

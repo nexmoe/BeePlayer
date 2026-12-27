@@ -102,14 +102,6 @@ func (mc *MenuController) isCoreInStudioMode(core *player.Core) bool {
 	return core.Review().Snapshot().WorkspaceMode == review.ModeStudio
 }
 
-func (mc *MenuController) buildReviewMenu(core *player.Core, hasCore bool) *mygo.MenuItem {
-	return &mygo.MenuItem{
-		ID:      "menu.review",
-		Label:   reviewT("review.hud.title", "Studio Review"),
-		Submenu: mc.buildReviewMenuItems("review", core, hasCore),
-	}
-}
-
 func (mc *MenuController) buildContextReviewSubmenu(core *player.Core, hasCore bool) *mygo.MenuItem {
 	return &mygo.MenuItem{
 		ID:      "ctx.review",

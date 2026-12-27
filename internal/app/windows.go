@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -40,6 +41,12 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 	if a.FFmpeg != nil || a.ThumbnailCache != nil {
 		s.Sidebar.SetThumbnailProvider(a.FFmpeg, a.ThumbnailCache)
 	}
+	s.Sidebar.SetPlaylistArtworkLoader(func(ctx context.Context, key string) ([]byte, error) {
+		if a.Library == nil || a.Library.Artwork == nil {
+			return nil, fs.ErrNotExist
+		}
+		return a.Library.Artwork.Get(ctx, key, library.ArtworkCard)
+	})
 	// MainWindow supplies its built-in PiP implementation when TogglePIP is nil.
 	mainActions := a.Actions
 	mainActions.TogglePIP = nil
@@ -133,9 +140,6 @@ func (a *Application) showWelcome() {
 		return
 	}
 	mediaWarning("open media platform", a.ensureMediaPlatform())
-	if a.WelcomeWindow.Window() == nil && a.Config.ReviewMode() == review.ModeStudio {
-		a.WelcomeWindow.SetWorkspaceMode(review.ModeStudio)
-	}
 	a.pluginHosts.track("welcome", a.WelcomeWindow.Show())
 }
 
@@ -242,7 +246,13 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		a.WelcomeWindow.SelectNav(welcome.NavRecents)
 	}
 	a.Actions.OpenLogWindow = func() { a.LogWindow.Show() }
-	a.Actions.OpenAboutWindow = func() { a.AboutWindow.Show() }
+	// About is integrated inline inside the Welcome Window's About pane (no separate About window).
+	a.Actions.OpenAboutWindow = func() {
+		a.showWelcome()
+		if a.WelcomeWindow != nil {
+			a.WelcomeWindow.SelectNav(welcome.NavAbout)
+		}
+	}
 	a.Actions.OpenGuideWindow = func() { a.GuideWindow.Show() }
 	a.Actions.ToggleMusicMode = func(c *player.Core) {
 		if s := a.session(c); s != nil {
@@ -340,6 +350,9 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	a.LogWindow = windows.NewLogWindow(logger.Default(), a.Config)
 	a.AboutWindow = windows.NewAboutWindow(a.Config, version, build)
 	a.AboutWindow.OnCheckForUpdates = updates.CheckForUpdates
+	if a.WelcomeWindow != nil {
+		a.WelcomeWindow.SetCheckForUpdates(updates.CheckForUpdates)
+	}
 	a.GuideWindow = windows.NewGuideWindow(a.Config)
 	a.SettingsWindow = a.newSettingsWindow(version, build, updates)
 	h.off = append(h.off, mygo.App.OnLocaleChanged(func(string) { a.SettingsWindow.RegisterReviewPage() }))
@@ -422,6 +435,8 @@ func (a *Application) newSettingsWindow(version, build string, updates *UpdateCo
 		OnPageSelected:      a.prepareSettingsPage,
 		OnTMDBKeyChanged:    a.reloadTMDB,
 		OnTestTMDBKey:       a.TestTMDBKey,
+		OnOMDbKeyChanged:    a.reloadOMDb,
+		OnTestOMDbKey:       a.TestOMDbKey,
 		OnCloudSync:         a.SyncCloud,
 		OnExtensionsChanged: func() { _ = a.RefreshExtensions() },
 		OnOpenWelcomeSources: func() {

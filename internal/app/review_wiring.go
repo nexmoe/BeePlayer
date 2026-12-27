@@ -154,35 +154,56 @@ func (a *Application) wireReview(s *PlayerSession) {
 // defers both the volume scan and the initial directory read until Studio.
 type welcomeReviewHost struct {
 	*ReviewCullHost
-	window *welcome.WelcomeWindow
+	window     *welcome.WelcomeWindow
+	sources    []uireview.CullSourceItem
+	refreshing bool
 }
 
-func (h welcomeReviewHost) ListSources(ctx context.Context) ([]uireview.CullSourceItem, error) {
+func (h *welcomeReviewHost) ListSources(ctx context.Context) ([]uireview.CullSourceItem, error) {
 	if h.window.WorkspaceMode() != review.ModeStudio {
 		return nil, nil
 	}
-	return h.ReviewCullHost.ListSources(ctx)
+	if h.refreshing {
+		return h.sources, ctx.Err()
+	}
+	sources, err := h.ReviewCullHost.ListSources(ctx)
+	if err == nil {
+		h.sources = sources
+	}
+	return sources, err
+}
+
+func (h *welcomeReviewHost) ListDirectory(ctx context.Context, id, dir string) ([]uireview.CullEntry, error) {
+	if h.refreshing {
+		return h.directorySnapshot(id, dir)
+	}
+	return h.ReviewCullHost.ListDirectory(ctx, id, dir)
 }
 
 func (a *Application) reviewCullHost() *ReviewCullHost {
 	if a.reviewHost == nil {
 		a.reviewHost = NewReviewCullHost(a.EnsureReviewService(), a.openInStudio)
+		a.reviewHost.thumbCache = a.ThumbnailCache
 	}
 	return a.reviewHost
 }
 
 func (a *Application) wireReviewWorkbench(w *welcome.WelcomeWindow) {
-	host := welcomeReviewHost{a.reviewCullHost(), w}
+	host := &welcomeReviewHost{ReviewCullHost: a.reviewCullHost(), window: w}
 	w.SetReviewCullHost(host)
 	if a.reviewOff != nil {
 		a.reviewOff()
 	}
-	// The native host posts completed probes back to the main thread.
+	// The native host posts coalesced probe and poster changes to the main thread.
 	// Reload the selected directory, keeping its navigation and filters.
 	if mygo.App.IsReady() {
-		offProbe := host.OnChange(func() {
+		offProbe := host.SubscribeChanges(func(_, _ string) {
 			if !a.closing.Load() && w.WorkspaceMode() == review.ModeStudio {
+				// SetReviewCullHost synchronously asks for both lists. Serve a
+				// snapshot so background results never trigger UI-thread I/O.
+				host.refreshing = true
 				w.SetReviewCullHost(host)
+				host.refreshing = false
 			}
 		})
 		// Saved VFS providers reconnect asynchronously after Welcome opens.

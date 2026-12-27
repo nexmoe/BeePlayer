@@ -11,8 +11,8 @@ import (
 	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
 )
 
-func TestBuildAppMenuStudioReviewSubmenuAndCallbacks(t *testing.T) {
-	deps, core, _ := setupTestMenuDeps(t)
+func TestBuildAppMenuOmitsTopLevelReviewAndContextMenuExposesStudioSubmenu(t *testing.T) {
+	deps, cinemaCore, _ := setupTestMenuDeps(t)
 
 	var (
 		toggledStudio   bool
@@ -26,27 +26,38 @@ func TestBuildAppMenuStudioReviewSubmenuAndCallbacks(t *testing.T) {
 		openedCompare   bool
 		gotExportFormat string
 	)
-	deps.OnToggleStudioMode = func(c *player.Core) { toggledStudio = c == core }
+	var studioCore *player.Core
+	deps.OnToggleStudioMode = func(c *player.Core) { toggledStudio = c == studioCore }
 	deps.OnOpenStudioWorkbench = func() { openedWorkbench = true }
 	deps.OnSetReviewColorPreset = func(c *player.Core, p string) {
-		if c == core {
+		if c == studioCore {
 			gotPreset = p
 		}
 	}
-	deps.OnLoadReviewLUT = func(c *player.Core) { loadedLUT = c == core }
-	deps.OnToggleReviewLUTBypass = func(c *player.Core) { toggledBypass = c == core }
+	deps.OnLoadReviewLUT = func(c *player.Core) { loadedLUT = c == studioCore }
+	deps.OnToggleReviewLUTBypass = func(c *player.Core) { toggledBypass = c == studioCore }
 	deps.OnSetReviewGuide = func(c *player.Core, a string) {
-		if c == core {
+		if c == studioCore {
 			gotGuide = a
 		}
 	}
-	deps.OnToggleReviewScopes = func(c *player.Core) { toggledScopes = c == core }
-	deps.OnToggleReviewAudioMeters = func(c *player.Core) { toggledMeters = c == core }
-	deps.OnOpenCompareFile = func(c *player.Core) { openedCompare = c == core }
+	deps.OnToggleReviewScopes = func(c *player.Core) { toggledScopes = c == studioCore }
+	deps.OnToggleReviewAudioMeters = func(c *player.Core) { toggledMeters = c == studioCore }
+	deps.OnOpenCompareFile = func(c *player.Core) { openedCompare = c == studioCore }
 	deps.OnExportReviewNLE = func(c *player.Core, f string) {
-		if c == core {
+		if c == studioCore {
 			gotExportFormat = f
 		}
+	}
+
+	mc := New(deps)
+
+	// Cinema mode: zero top-level menu.review pollution and zero ctx.review context submenu.
+	if revTop := mc.BuildAppMenu().ItemByID("menu.review"); revTop != nil {
+		t.Fatalf("app menu must not include top-level menu.review in Cinema mode")
+	}
+	if ctxRev := mc.BuildContextMenu(cinemaCore).ItemByID("ctx.review"); ctxRev != nil {
+		t.Fatalf("Cinema mode context menu must not include ctx.review")
 	}
 
 	_ = deps.Config.Set(config.KeyReviewMode, review.ModeStudio)
@@ -54,26 +65,31 @@ func TestBuildAppMenuStudioReviewSubmenuAndCallbacks(t *testing.T) {
 	_ = deps.Config.Set(config.KeyReviewGuideAspect, "9:16")
 	_ = deps.Config.Set(config.KeyHdrScopesEnabled, true)
 
-	mc := New(deps)
-	appMenu := mc.BuildAppMenu()
+	studioCore = deps.Manager.NewPlayerCore()
 
-	revTop := appMenu.ItemByID("menu.review")
-	if revTop == nil || len(revTop.Submenu) == 0 {
-		t.Fatalf("expected menu.review submenu in app menu")
+	// Even in Studio mode, top-level app menu stays clean and faithful to IINA.
+	if revTop := mc.BuildAppMenu().ItemByID("menu.review"); revTop != nil {
+		t.Fatalf("app menu must not include top-level menu.review even in Studio mode")
 	}
 
-	toggle := appMenu.ItemByID("review.toggleStudioMode")
+	ctxMenu := mc.BuildContextMenu(studioCore)
+	revTop := ctxMenu.ItemByID("ctx.review")
+	if revTop == nil || len(revTop.Submenu) == 0 {
+		t.Fatalf("expected ctx.review submenu in Studio context menu")
+	}
+
+	toggle := ctxMenu.ItemByID("ctx.review.toggleStudioMode")
 	if toggle == nil || toggle.Accelerator != "CmdOrCtrl+Shift+P" || !toggle.IsChecked() {
-		t.Fatalf("unexpected review.toggleStudioMode item: %+v", toggle)
+		t.Fatalf("unexpected ctx.review.toggleStudioMode item: %+v", toggle)
 	}
 	toggle.Click(toggle, nil)
 	if !toggledStudio {
 		t.Fatalf("expected OnToggleStudioMode callback to fire")
 	}
 
-	wb := appMenu.ItemByID("review.openWorkbench")
+	wb := ctxMenu.ItemByID("ctx.review.openWorkbench")
 	if wb == nil {
-		t.Fatalf("missing review.openWorkbench")
+		t.Fatalf("missing ctx.review.openWorkbench")
 	}
 	wb.Click(wb, nil)
 	if !openedWorkbench {
@@ -88,7 +104,7 @@ func TestBuildAppMenuStudioReviewSubmenuAndCallbacks(t *testing.T) {
 		color.PresetDisplayP3,
 		color.PresetNativeHDR,
 	} {
-		it := appMenu.ItemByID("review.colorPreset." + string(preset))
+		it := ctxMenu.ItemByID("ctx.review.colorPreset." + string(preset))
 		if it == nil || it.Type != mygo.MenuItemRadio {
 			t.Fatalf("missing radio item for color preset %q", preset)
 		}
@@ -96,19 +112,19 @@ func TestBuildAppMenuStudioReviewSubmenuAndCallbacks(t *testing.T) {
 			t.Errorf("expected Display P3 preset checked")
 		}
 	}
-	qtItem := appMenu.ItemByID("review.colorPreset." + string(color.PresetAppleQuickTime196))
+	qtItem := ctxMenu.ItemByID("ctx.review.colorPreset." + string(color.PresetAppleQuickTime196))
 	qtItem.Click(qtItem, nil)
 	if gotPreset != string(color.PresetAppleQuickTime196) {
 		t.Fatalf("expected preset %q, got %q", color.PresetAppleQuickTime196, gotPreset)
 	}
 
-	loadLUT := appMenu.ItemByID("review.loadLUT")
+	loadLUT := ctxMenu.ItemByID("ctx.review.loadLUT")
 	loadLUT.Click(loadLUT, nil)
 	if !loadedLUT {
 		t.Fatalf("expected OnLoadReviewLUT callback to fire")
 	}
 
-	bypassLUT := appMenu.ItemByID("review.bypassLUT")
+	bypassLUT := ctxMenu.ItemByID("ctx.review.bypassLUT")
 	bypassLUT.Click(bypassLUT, nil)
 	if !toggledBypass {
 		t.Fatalf("expected OnToggleReviewLUTBypass callback to fire")
@@ -116,7 +132,7 @@ func TestBuildAppMenuStudioReviewSubmenuAndCallbacks(t *testing.T) {
 
 	// Verify all 8 aspect guides exist and 9:16 is checked.
 	for _, aspect := range uireview.AllGuideAspects {
-		it := appMenu.ItemByID("review.guide." + string(aspect))
+		it := ctxMenu.ItemByID("ctx.review.guide." + string(aspect))
 		if it == nil || it.Type != mygo.MenuItemRadio {
 			t.Fatalf("missing guide item %q", aspect)
 		}
@@ -124,28 +140,28 @@ func TestBuildAppMenuStudioReviewSubmenuAndCallbacks(t *testing.T) {
 			t.Errorf("expected 9:16 guide checked")
 		}
 	}
-	g239 := appMenu.ItemByID("review.guide.2.39:1")
+	g239 := ctxMenu.ItemByID("ctx.review.guide.2.39:1")
 	g239.Click(g239, nil)
 	if gotGuide != "2.39:1" {
 		t.Fatalf("expected guide 2.39:1, got %q", gotGuide)
 	}
 
-	compareItem := appMenu.ItemByID("review.compareFile")
+	compareItem := ctxMenu.ItemByID("ctx.review.compareFile")
 	compareItem.Click(compareItem, nil)
 	if !openedCompare {
 		t.Fatalf("expected OnOpenCompareFile callback to fire")
 	}
 
-	scopesItem := appMenu.ItemByID("review.toggleScopes")
+	scopesItem := ctxMenu.ItemByID("ctx.review.toggleScopes")
 	if scopesItem == nil || !scopesItem.IsChecked() {
-		t.Fatalf("expected review.toggleScopes checked when hdrScopesEnabled=true")
+		t.Fatalf("expected ctx.review.toggleScopes checked when hdrScopesEnabled=true")
 	}
 	scopesItem.Click(scopesItem, nil)
 	if !toggledScopes {
 		t.Fatalf("expected OnToggleReviewScopes callback to fire")
 	}
 
-	metersItem := appMenu.ItemByID("review.toggleAudioMeters")
+	metersItem := ctxMenu.ItemByID("ctx.review.toggleAudioMeters")
 	metersItem.Click(metersItem, nil)
 	if !toggledMeters {
 		t.Fatalf("expected OnToggleReviewAudioMeters callback to fire")
@@ -160,12 +176,12 @@ func TestBuildAppMenuStudioReviewSubmenuAndCallbacks(t *testing.T) {
 		uireview.ExportOTIO,
 		uireview.ExportHTMLReport,
 	} {
-		it := appMenu.ItemByID("review.export." + string(fmtKey))
+		it := ctxMenu.ItemByID("ctx.review.export." + string(fmtKey))
 		if it == nil {
 			t.Fatalf("missing export menu item for %q", fmtKey)
 		}
 	}
-	edlItem := appMenu.ItemByID("review.export.edl")
+	edlItem := ctxMenu.ItemByID("ctx.review.export.edl")
 	edlItem.Click(edlItem, nil)
 	if gotExportFormat != "edl" {
 		t.Fatalf("expected export format edl, got %q", gotExportFormat)
@@ -177,6 +193,11 @@ func TestBuildContextMenuIncludesReviewSubmenuOnlyInStudioMode(t *testing.T) {
 	deps.OnToggleStudioMode = func(*player.Core) {}
 
 	mc := New(deps)
+
+	// App menu must never contain menu.review.
+	if it := mc.BuildAppMenu().ItemByID("menu.review"); it != nil {
+		t.Fatalf("app menu must not include menu.review")
+	}
 
 	// Cinema mode (default): context menu must NOT contain ctx.review.
 	cinemaCtx := mc.BuildContextMenu(core)

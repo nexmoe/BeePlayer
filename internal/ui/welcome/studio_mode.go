@@ -138,24 +138,6 @@ func (w *WelcomeWindow) refreshCullWorkspace(host uireview.CullHost, loadInitial
 	}
 }
 
-func cinemaWorkspaceLabel() string {
-	lbl := i18n.T("review.mode.cinema")
-	switch lbl {
-	case "", "review.mode.cinema", "Cinema":
-		return "Cinema Library"
-	default:
-		return lbl
-	}
-}
-
-func studioWorkspaceLabel() string {
-	lbl := i18n.T("review.mode.studio")
-	if lbl == "" || lbl == "review.mode.studio" {
-		return "Studio Review"
-	}
-	return lbl
-}
-
 func studioWorkbenchTitle() string {
 	lbl := i18n.T("review.cull.title")
 	if lbl == "" || lbl == "review.cull.title" {
@@ -164,75 +146,131 @@ func studioWorkbenchTitle() string {
 	return lbl
 }
 
-// renderWorkspaceModeSwitcher renders the Kubai Studio segmented pill switcher
-// ("Cinema" | "Studio") placed in WelcomeWindow's top header bar.
-func (w *WelcomeWindow) renderWorkspaceModeSwitcher(colors func() studio.Colors) {
-	ui.Row().
-		Label("Workspace Mode Switcher").
+func studioEntryLabel() string {
+	if lbl := i18n.T("review.cull.title"); lbl != "" && lbl != "review.cull.title" {
+		return lbl
+	}
+	return welcomeText("Studio Workbench", "Studio 审片工作台")
+}
+
+func studioEntryTooltip() string {
+	return welcomeText(
+		"Open Studio Culling & Review Workbench (ProRes / Log / LUT / NLE Export)",
+		"进入 Studio 审片挑片工作台（ProRes / Log / LUT / NLE 导出）",
+	)
+}
+
+func backToLibraryLabel() string {
+	return welcomeText("Back to Library", "返回观影库")
+}
+
+// renderWorkspaceModeSwitcher is intentionally a no-op so WelcomeWindow's Cinema
+// header and detail views stay free of dual-mode pill clutter while keeping the
+// call site in window.go source-compatible.
+func (w *WelcomeWindow) renderWorkspaceModeSwitcher(func() studio.Colors) {}
+
+// renderSidebarStudioFooterEntry renders the understated Studio Workbench footer
+// button styled identically to welcome.footer.* for placement at the very bottom
+// of WelcomeWindow's left sidebar rail.
+func (w *WelcomeWindow) renderSidebarStudioFooterEntry(colors func() studio.Colors) {
+	title := studioEntryLabel()
+	ui.ButtonBase().
+		Label("Switch to Studio Mode").
+		Tooltip(studioEntryTooltip()).
+		OnClick(func() {
+			w.SetWorkspaceMode(review.ModeStudio)
+		}).
+		Style(
+			s.Width(s.Fill),
+			s.Height(31),
+			s.Padding(0, studio.SidebarInnerPadX),
+			s.Radius(10),
+			s.Align(s.Center),
+			s.Justify(s.Start),
+			s.Gap(studio.SidebarIconGap),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(studio.NavTransition),
+			s.Dynamic(func() s.Attr {
+				sc := colors()
+				return s.Of(
+					s.Background(s.Transparent),
+					s.TextColor(sc.TextSecondary),
+					s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
+					s.Pressed(s.Background(sc.PressedBg)),
+				)
+			}),
+		).Children(func() {
+		ui.Box().
+			Role(ui.RoleNone).
+			Label("Footer Icon studio-workbench").
+			Style(
+				s.Width(studio.SidebarIconBoxSize),
+				s.Height(studio.SidebarIconBoxSize),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.NoShrink(true),
+			).Children(func() {
+			welcomeLineIcon("sliders", 15, 1.65, studio.MutedIconColor)
+		})
+		ui.Text(title).
+			Role(ui.RoleNone).
+			Label("Footer Label studio-workbench").
+			Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.FontSize(12.5),
+				s.FontWeight(s.Medium),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
+				s.TextAlign(s.Start),
+			)
+		ui.Text("⇧⌘P").Style(
+			s.FontSize(11),
+			s.FontWeight(s.Regular),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				return s.TextColor(colors().TextMuted)
+			}),
+		)
+	})
+}
+
+func (w *WelcomeWindow) renderStudioBackToLibraryButton(colors func() studio.Colors) {
+	lbl := backToLibraryLabel()
+	ui.ButtonBase().
+		Label("Switch to Cinema Mode").
+		Tooltip(lbl).
+		OnClick(func() {
+			w.SetWorkspaceMode(review.ModeCinema)
+		}).
 		Style(
 			s.Height(28),
-			s.Padding(2),
+			s.Padding(0, 10),
 			s.Radius(8),
 			s.BorderWidth(1),
-			s.Gap(2),
+			s.Gap(6),
 			s.Align(s.Center),
+			s.Justify(s.Center),
 			s.NoShrink(true),
+			s.Cursor(s.CursorPointer),
+			ui.Animate(studio.RowTransition),
 			s.Dynamic(func() s.Attr {
 				sc := colors()
 				return s.Of(
 					s.Background(sc.RaisedBg),
 					s.BorderColor(sc.RaisedBorder),
+					s.TextColor(sc.TextSecondary),
+					s.Hover(s.Background(sc.RaisedHover), s.TextColor(sc.TextPrimary)),
+					s.Pressed(s.Background(sc.PressedBg)),
 				)
 			}),
 		).Children(func() {
-		segBtn := func(ariaLabel, text string, target review.WorkspaceMode) {
-			ui.ButtonBase().
-				Label(ariaLabel).
-				Tooltip(text).
-				OnClick(func() {
-					w.SetWorkspaceMode(target)
-				}).
-				Style(
-					s.Height(22),
-					s.Padding(0, 10),
-					s.Radius(6),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-					s.Cursor(s.CursorPointer),
-					ui.Animate(studio.RowTransition),
-					s.Dynamic(func() s.Attr {
-						sc := colors()
-						active := w.studio.mode != nil && w.studio.mode.Get() == target
-						if active {
-							if target == review.ModeStudio {
-								return s.Of(
-									s.Background(sc.Brand.Alpha(0.18)),
-									s.TextColor(sc.Brand),
-								)
-							}
-							return s.Of(
-								s.Background(sc.MutedBg),
-								s.TextColor(sc.TextPrimary),
-							)
-						}
-						return s.Of(
-							s.Background(s.Transparent),
-							s.TextColor(sc.TextSecondary),
-							s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
-						)
-					}),
-				).Children(func() {
-				ui.Text(text).Role(ui.RoleNone).Style(
-					s.FontSize(11.5),
-					s.FontWeight(s.Semibold),
-					s.SingleLine(true),
-				)
-			})
-		}
-
-		segBtn("Switch to Cinema Mode", cinemaWorkspaceLabel(), review.ModeCinema)
-		segBtn("Switch to Studio Mode", studioWorkspaceLabel(), review.ModeStudio)
+		welcomeLineIcon("chevron-left", 13, 1.8, studio.MutedIconColor)
+		ui.Text(lbl).Role(ui.RoleNone).Style(
+			s.FontSize(12),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+		)
 	})
 }
 
@@ -252,7 +290,7 @@ func (w *WelcomeWindow) renderStudioWorkbenchView(titleBar ui.Reader[ui.TitleBar
 			}),
 		).Children(func() {
 		// Top bar with macOS traffic-light safe-area inset on left, Studio badge + title,
-		// and the Cinema | Studio segmented pill switcher on the right.
+		// and a single crisp "← Back to Library" exit button on the right.
 		ui.Row().
 			Label("Studio Workbench Header").
 			DragWindow().
@@ -305,7 +343,7 @@ func (w *WelcomeWindow) renderStudioWorkbenchView(titleBar ui.Reader[ui.TitleBar
 					)
 			})
 
-			w.renderWorkspaceModeSwitcher(colors)
+			w.renderStudioBackToLibraryButton(colors)
 		})
 
 		// Full-bleed Studio Culling Workbench body

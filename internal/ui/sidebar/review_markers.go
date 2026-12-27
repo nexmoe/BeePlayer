@@ -48,12 +48,19 @@ func (c *Controller) bumpReviewMarkersRev() {
 
 // SetReviewMarkers configures the Studio Markers & Subclips sidebar tab provider
 // and makes the "review_markers" tab visible in the unified right sidebar.
+// Passing nil readers and empty actions clears Studio review markers and resets
+// any active/remembered GroupReviewMarkers state so Cinema mode stays completely clean.
 func (c *Controller) SetReviewMarkers(
 	clip ui.Reader[*store.Clip],
 	markers ui.Reader[[]store.Marker],
 	subclips ui.Reader[[]store.Subclip],
 	actions uireview.MarkersPaneActions,
 ) {
+	configured := clip != nil || markers != nil || subclips != nil ||
+		actions.OnSeekToFrame != nil || actions.OnCreateMarker != nil ||
+		actions.OnToggleResolved != nil || actions.OnDeleteMarker != nil ||
+		actions.OnDeleteSubclip != nil || actions.OnExport != nil
+
 	c.review.mu.Lock()
 	if c.review.paneState == nil {
 		c.review.paneState = uireview.NewMarkersPaneState()
@@ -62,12 +69,22 @@ func (c *Controller) SetReviewMarkers(
 	c.review.markers = markers
 	c.review.subclips = subclips
 	c.review.actions = actions
-	c.review.configured = clip != nil || markers != nil || subclips != nil ||
-		actions.OnSeekToFrame != nil || actions.OnCreateMarker != nil ||
-		actions.OnToggleResolved != nil || actions.OnDeleteMarker != nil ||
-		actions.OnDeleteSubclip != nil || actions.OnExport != nil
+	c.review.configured = configured
 	c.review.mu.Unlock()
-	c.bumpReviewMarkersRev()
+
+	c.dispatch(func() {
+		if !configured {
+			if c.lastGroup != nil && c.lastGroup.Peek() == GroupReviewMarkers {
+				c.lastGroup.Set(GroupTranscript)
+			}
+			if c.trailingGroup != nil && c.trailingGroup.Peek() == GroupReviewMarkers {
+				c.trailingGroup.Set(GroupTranscript)
+			}
+		}
+		if c.review.rev != nil {
+			c.review.rev.Set(c.review.rev.Peek() + 1)
+		}
+	})
 }
 
 // SetOnTranscriptCreateSubclip registers the callback invoked when the user selects
@@ -81,6 +98,9 @@ func (c *Controller) SetOnTranscriptCreateSubclip(fn func(startSec, endSec float
 
 // ShowReviewMarkersTab opens the unified right sidebar on the Studio Markers & Subclips tab.
 func (c *Controller) ShowReviewMarkersTab() {
+	if !c.hasReviewMarkersConfigured() {
+		return
+	}
 	c.collapsedEdgeNear.Set(false)
 	c.collapsedTabHovered.Set(false)
 	c.lastGroup.Set(GroupReviewMarkers)
@@ -94,7 +114,7 @@ func (c *Controller) hasReviewMarkersTabTracked() bool {
 	c.review.mu.RLock()
 	configured := c.review.configured
 	c.review.mu.RUnlock()
-	return configured || c.trailingGroup.Get() == GroupReviewMarkers
+	return configured
 }
 
 func (c *Controller) hasReviewMarkersConfigured() bool {

@@ -302,6 +302,16 @@ var AllExportFormats = []ExportFormatMeta{
 	{Format: ExportMarkdownReport, Label: "Markdown Report", Subtitle: "Plain-text Review Notes", Ext: ".md"},
 }
 
+// TimelineMarkerTick is a media-relative marker pin without its drawing payload.
+type TimelineMarkerTick struct {
+	ID         string
+	FrameNum   int64
+	TimeSec    float64
+	ColorLabel string
+	Category   string
+	Body       string
+}
+
 // HUDState aggregates all live Pro Review Studio HUD state read by the top bar,
 // bottom transport bar, popovers, and overlays.
 type HUDState struct {
@@ -309,6 +319,10 @@ type HUDState struct {
 
 	// Playback & Timecode
 	ClipName       string
+	ClipTitle      string
+	ClipCodec      string
+	ClipWidth      int
+	ClipHeight     int
 	Timecode       string              // Formatted SMPTE TC e.g. "01:14:25:12"
 	ElapsedSec     float64             // Media-relative playback position in seconds
 	DurationSec    float64             // Total media duration in seconds
@@ -328,6 +342,8 @@ type HUDState struct {
 	HasOut   bool
 	InFrame  int64
 	OutFrame int64
+	InSec    float64
+	OutSec   float64 // Exclusive frame boundary, like OutFrame.
 
 	// Color & LUT Pipeline
 	ColorPreset      color.Preset
@@ -368,6 +384,7 @@ type HUDState struct {
 	Loupe             LoupeSample
 	MarkersPaneOpen   bool
 	MarkerCount       int
+	TimelineMarkers   []TimelineMarkerTick
 }
 
 // EffectiveRate returns s.Rate if valid, falling back to 24 fps NDF.
@@ -451,6 +468,8 @@ type HUDActions struct {
 	OnSwitchMode           func(mode corereview.WorkspaceMode)
 	OnCycleTimecodeDisplay func()
 	OnJumpTimecode         func(jump timecode.Jump)
+	OnSeekSeconds          func(sec float64)
+	OnUpdateClipNotes      func(notes string)
 
 	OnShuttleReverse func()
 	OnShuttleStop    func()
@@ -527,6 +546,12 @@ type CullEntry struct {
 	SubclipCount int
 	MarkerCount  int
 	Thumbnail    *ui.Bitmap
+}
+
+// CullChangeNotifier is an optional CullHost capability. Re-list the matching
+// directory to pick up new metadata and thumbnails. Existing entries stay immutable.
+type CullChangeNotifier interface {
+	SubscribeChanges(fn func(sourceID, dir string)) (unsubscribe func())
 }
 
 // CullHost bridges the Studio Culling Workbench to Wave 1's vfs, store, lut, and export layers.

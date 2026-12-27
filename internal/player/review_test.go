@@ -128,6 +128,9 @@ func TestReviewWorkspace(t *testing.T) {
 		n := 0
 		off := r.OnChange(func() { n++; _ = r.Snapshot() })
 		requireReview(t, r.SetWorkspaceMode(review.ModeStudio))
+		if cfg.ReviewMode() != review.ModeCinema {
+			t.Fatalf("per-window Studio toggle mutated global KeyReviewMode to %q", cfg.ReviewMode())
+		}
 		off()
 		off()
 		requireReview(t, r.SetWorkspaceMode(review.ModeCinema))

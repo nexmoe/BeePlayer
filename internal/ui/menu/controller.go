@@ -278,9 +278,6 @@ func (mc *MenuController) BuildAppMenu() *mygo.Menu {
 	subtitlesMenu := mc.buildSubtitlesMenu(core, snap, hasCore)
 	subtitlesMenu.Submenu = mc.appendPluginSlotItems(subtitlesMenu.Submenu, "menu.app.subtitles", evalCtx)
 
-	reviewMenu := mc.buildReviewMenu(core, hasCore)
-	reviewMenu.Submenu = mc.appendPluginSlotItems(reviewMenu.Submenu, "menu.app.review", evalCtx)
-
 	pluginMenu := mc.buildPluginMenu(core)
 	pluginMenu.Submenu = mc.appendPluginSlotItems(pluginMenu.Submenu, pluginui.SlotMenuPlugin, evalCtx)
 	pluginMenu.Submenu = mc.appendPluginSlotItems(pluginMenu.Submenu, "menu.app.plugin", evalCtx)
@@ -298,7 +295,6 @@ func (mc *MenuController) BuildAppMenu() *mygo.Menu {
 		videoMenu,
 		audioMenu,
 		subtitlesMenu,
-		reviewMenu,
 		pluginMenu,
 	}
 	top = append(top, mc.customAppMenuGroups(evalCtx)...)
