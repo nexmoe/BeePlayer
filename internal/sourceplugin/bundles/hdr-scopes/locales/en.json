@@ -1,0 +1,4 @@
+{
+  "name": "HDR Analysis Scopes",
+  "description": "Real-time HDR luminance, false-color, and gamut analysis shaders."
+}

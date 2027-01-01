@@ -17,18 +17,27 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/vfs/nfs3"
 )
 
-func Builtins(cfg *config.Store, dataDir string) []plugin.BuiltinSource {
-	server := func(kind vfs.SourceKind) plugin.OpenBuiltinSource {
+func NativeSources(cfg *config.Store, dataDir string) []plugin.NativeSource {
+	server := func(kind vfs.SourceKind) plugin.OpenNativeSource {
 		return func(_ context.Context, id string, c vfs.SourceConfig, auth vfs.SourceCredentials) (vfs.Provider, error) {
 			opts := vfs.JellyfinConfig{ID: id, URL: c.URL, Token: token(auth), UserID: c.UserID,
 				MaxBitrateMbps: cfg.Int(config.KeyMediaServerMaxBitrateMbps)}
-			if kind == vfs.SourceEmby {
+			switch kind {
+			case vfs.SourceEmby:
 				return vfs.NewEmby(opts)
+			case vfs.SourceFnOS:
+				device, err := os.ReadFile(filepath.Join(dataDir, "sync-device"))
+				if err != nil {
+					return nil, err
+				}
+				opts.DeviceID = strings.TrimSpace(string(device))
+				return vfs.NewFnOS(opts)
+			default:
+				return vfs.NewJellyfin(opts)
 			}
-			return vfs.NewJellyfin(opts)
 		}
 	}
-	return []plugin.BuiltinSource{
+	return []plugin.NativeSource{
 		builtin(vfs.SourceLocal, "$t:welcome.sources.preset.localTitle", openLocal),
 		builtin(vfs.SourceS3, "R2 / S3", openS3),
 		builtin(vfs.SourceSMB, "SMB", openSMB),
@@ -36,18 +45,25 @@ func Builtins(cfg *config.Store, dataDir string) []plugin.BuiltinSource {
 		builtin(vfs.SourceNFS, "NFS", openNFS),
 		builtin(vfs.SourceSFTP, "SFTP", sftp(dataDir)),
 		builtin(vfs.SourceFTP, "FTP", openFTP),
-		builtin(vfs.SourceJellyfin, "Jellyfin", server(vfs.SourceJellyfin)),
-		builtin(vfs.SourceEmby, "Emby", server(vfs.SourceEmby)),
-		builtin(vfs.SourcePlex, "Plex", openPlex),
+		installable(vfs.SourceJellyfin, "Jellyfin", server(vfs.SourceJellyfin)),
+		installable(vfs.SourceEmby, "Emby", server(vfs.SourceEmby)),
+		installable(vfs.SourcePlex, "Plex", openPlex),
+		installable(vfs.SourceFnOS, "$t:welcome.sources.fnosName", server(vfs.SourceFnOS)),
 	}
 }
 
-func builtin(kind vfs.SourceKind, name string, open plugin.OpenBuiltinSource) plugin.BuiltinSource {
-	return plugin.BuiltinSource{
+func builtin(kind vfs.SourceKind, name string, open plugin.OpenNativeSource) plugin.NativeSource {
+	return plugin.NativeSource{
 		Kind: kind, Open: open,
-		Manifest: plugin.Manifest{Identifier: "io.beeplayer.source." + string(kind), Name: name, Description: "$t:settings.plugin.builtinSource." + string(kind),
+		Manifest: plugin.Manifest{Identifier: "io.beeplayer.source." + string(kind), Category: string(plugin.CategorySource), Name: name, Description: "$t:settings.plugin.builtinSource." + string(kind),
 			Version: "1.0.0", Author: plugin.Author{Name: "BeePlayer"}},
 	}
+}
+
+func installable(kind vfs.SourceKind, name string, open plugin.OpenNativeSource) plugin.NativeSource {
+	source := builtin(kind, name, open)
+	source.Installable = true
+	return source
 }
 
 func openLocal(_ context.Context, id string, c vfs.SourceConfig, _ vfs.SourceCredentials) (vfs.Provider, error) {
@@ -96,7 +112,7 @@ func openNFS(ctx context.Context, id string, c vfs.SourceConfig, _ vfs.SourceCre
 	return vfs.NewNFS(ctx, id, nfs3.Config{Host: strings.Trim(c.Host, "[]"), Export: c.ExportPath, NFSPort: port})
 }
 
-func sftp(dataDir string) plugin.OpenBuiltinSource {
+func sftp(dataDir string) plugin.OpenNativeSource {
 	return func(_ context.Context, id string, c vfs.SourceConfig, auth vfs.SourceCredentials) (vfs.Provider, error) {
 		address, _, err := hostPort(c)
 		if err != nil {

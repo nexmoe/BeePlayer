@@ -85,26 +85,20 @@ func TestWebSocketInterface(t *testing.T) {
 	}
 }
 
-func TestUpstreamPackageArchives(t *testing.T) {
+func TestBundledPackageArchives(t *testing.T) {
 	for _, tc := range []struct{ name, id string }{
-		{"iina-plugin-ytdl-0.9.10.beeplugin", "io.iina.ytdl"},
-		{"iina-plugin-opensub-0.9.6.beeplugin", "io.iina.opensub"},
+		{"iptv.beeplugin", "org.beeplayer.iptv"},
+		{"drpy.beeplugin", "org.beeplayer.drpy"},
 	} {
-		path := filepath.Join("/Applications/IINA.app/Contents/Resources/plugins", tc.name)
+		path := filepath.Join("..", "sourceplugin", "store", tc.name)
 		t.Run("user installs "+tc.id, func(t *testing.T) {
-			// Given an official release, when installed, then BeePlayer recognizes its manifest.
-			assertUpstreamInstall(t, path, tc.id)
+			assertBundledInstall(t, path, tc.id)
 		})
 	}
 }
 
-func assertUpstreamInstall(t *testing.T, path, id string) {
+func assertBundledInstall(t *testing.T, path, id string) {
 	t.Helper()
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("official IINA release bundle unavailable")
-	} else if err != nil {
-		t.Fatal(err)
-	}
 	m, err := NewManager(t.TempDir(), InstanceOptions{})
 	if err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -210,19 +211,54 @@ func (t *TMDB) TestConnection(ctx context.Context) (TMDBTestResult, error) {
 	}, nil
 }
 
+type tmdbLogo struct {
+	Path     string  `json:"file_path"`
+	Language string  `json:"iso_639_1"`
+	Rating   float64 `json:"vote_average"`
+	Votes    int     `json:"vote_count"`
+	Width    int     `json:"width"`
+}
+
+// Image tags use ISO 639-1 even when the detail request uses a regional locale.
+func tmdbLogoLanguages(locale string) []string {
+	lang, _, _ := strings.Cut(strings.ToLower(locale), "-")
+	return slices.Compact([]string{lang, "en", "null"})
+}
+
+func (t *TMDB) titleLogo(logos []tmdbLogo, languages []string) string {
+	var best tmdbLogo
+	var result string
+	rank := len(languages)
+	for _, logo := range logos {
+		i := slices.Index(languages, firstText(logo.Language, "null"))
+		if i < 0 || i > rank || strings.ToLower(path.Ext(logo.Path)) != ".png" {
+			continue
+		}
+		u := t.imageURL("w500", logo.Path)
+		if u == "" {
+			continue
+		}
+		if i < rank || logo.Rating > best.Rating ||
+			logo.Rating == best.Rating && (logo.Votes > best.Votes || logo.Votes == best.Votes && logo.Width > best.Width) {
+			best, result, rank = logo, u, i
+		}
+	}
+	return result
+}
+
 type tmdbTitle struct {
-	ID             int64   `json:"id"`
-	Title          string  `json:"title"`
-	Name           string  `json:"name"`
-	OriginalTitle  string  `json:"original_title"`
-	OriginalName   string  `json:"original_name"`
-	ReleaseDate    string  `json:"release_date"`
-	FirstAirDate   string  `json:"first_air_date"`
-	Overview       string  `json:"overview"`
-	Tagline        string  `json:"tagline"`
-	Status         string  `json:"status"`
-	Runtime        int     `json:"runtime"`
-	EpisodeRunTime []int   `json:"episode_run_time"`
+	ID             int64    `json:"id"`
+	Title          string   `json:"title"`
+	Name           string   `json:"name"`
+	OriginalTitle  string   `json:"original_title"`
+	OriginalName   string   `json:"original_name"`
+	ReleaseDate    string   `json:"release_date"`
+	FirstAirDate   string   `json:"first_air_date"`
+	Overview       string   `json:"overview"`
+	Tagline        string   `json:"tagline"`
+	Status         string   `json:"status"`
+	Runtime        int      `json:"runtime"`
+	EpisodeRunTime []int    `json:"episode_run_time"`
 	OriginCountry  []string `json:"origin_country"`
 	Genres         []struct {
 		Name string `json:"name"`
@@ -250,10 +286,13 @@ type tmdbTitle struct {
 			ProfilePath string `json:"profile_path"`
 		} `json:"crew"`
 	} `json:"credits"`
-	Rating      float64 `json:"vote_average"`
-	Poster      string  `json:"poster_path"`
-	Backdrop    string  `json:"backdrop_path"`
-	IMDbID      string  `json:"imdb_id"`
+	Rating   float64 `json:"vote_average"`
+	Poster   string  `json:"poster_path"`
+	Backdrop string  `json:"backdrop_path"`
+	Images   struct {
+		Logos []tmdbLogo `json:"logos"`
+	} `json:"images"`
+	IMDbID      string `json:"imdb_id"`
 	ExternalIDs struct {
 		IMDb string `json:"imdb_id"`
 		TVDB int64  `json:"tvdb_id"`
@@ -360,7 +399,12 @@ func (t *TMDB) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail, 
 		return ScrapeDetail{}, err
 	}
 	var detail tmdbTitle
-	if err := t.get(ctx, kind+"/"+id, req.Language, url.Values{"append_to_response": {"external_ids,credits"}}, &detail); err != nil {
+	languages := tmdbLogoLanguages(firstText(req.Language, t.language))
+	params := url.Values{
+		"append_to_response":     {"external_ids,credits,images"},
+		"include_image_language": {strings.Join(languages, ",")},
+	}
+	if err := t.get(ctx, kind+"/"+id, req.Language, params, &detail); err != nil {
 		return ScrapeDetail{}, err
 	}
 	if strconv.FormatInt(detail.ID, 10) != id {
@@ -442,6 +486,7 @@ func (t *TMDB) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail, 
 		ScrapeCandidate: detail.candidate(t.imageURL("w780", detail.Poster)),
 		Rating:          detail.Rating,
 		BackdropURL:     t.imageURL("original", detail.Backdrop),
+		LogoURL:         t.titleLogo(detail.Images.Logos, languages),
 		ExternalIDs:     ids,
 		Genres:          genres,
 		Status:          strings.TrimSpace(detail.Status),

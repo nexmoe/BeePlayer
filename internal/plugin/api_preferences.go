@@ -95,7 +95,7 @@ func (item SettingsItem) validateValue(val any) error {
 		}
 	case "secret":
 		return errors.New("use beeplayer.secrets for secret settings")
-	case "input", "path", "color":
+	case "input", "textarea", "path", "color", "collection-list":
 		_, valid = val.(string)
 	}
 	if !valid {
@@ -134,6 +134,129 @@ func (m *Manager) SetSetting(id, key string, value any) error {
 		return err
 	}
 	return h.update("preferences", "", map[string]any{key: value}, true, file)
+}
+
+// PreferencesSnapshot returns the effective non-secret preference values for
+// an installed plugin by layering manifest defaults, schema defaults, persisted
+// disk values, and live in-memory updates.
+func (m *Manager) PreferencesSnapshot(id string) (map[string]any, error) {
+	m.mu.Lock()
+	p := m.plugins[id]
+	if m.closed || p == nil {
+		m.mu.Unlock()
+		return nil, errors.New("plugin unavailable")
+	}
+	manifest := p.Manifest
+	h := p.prefs
+	enabled := p.Enabled
+	file := filepath.Join(m.dir, ".preferences", id+".json")
+	m.mu.Unlock()
+
+	secretKeys := map[string]bool{}
+	out := make(map[string]any)
+	for k, v := range manifest.PreferenceDefaults {
+		out[k] = v
+	}
+	if manifest.SettingsSchema != nil {
+		for _, section := range manifest.SettingsSchema.Sections {
+			for _, item := range section.Items {
+				if item.Key == "" {
+					continue
+				}
+				if item.Type == "secret" {
+					secretKeys[item.Key] = true
+					delete(out, item.Key)
+					continue
+				}
+				if item.Default != nil {
+					if _, exists := out[item.Key]; !exists {
+						out[item.Key] = item.Default
+					}
+				}
+			}
+		}
+	}
+
+	var stored map[string]any
+	if enabled && h != nil {
+		h.mu.RLock()
+		if s := h.stores["preferences"]; s != nil {
+			stored = make(map[string]any, len(s))
+			for k, v := range s {
+				stored[k] = v
+			}
+		}
+		h.mu.RUnlock()
+	}
+	if stored == nil {
+		if raw, err := os.ReadFile(file); err == nil {
+			_ = json.Unmarshal(raw, &stored)
+		}
+	}
+	for k, v := range stored {
+		if !secretKeys[k] {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+// SetPreference updates a non-secret preference key for an installed plugin.
+// When the plugin declares a v2 SettingsSchema, the key and value are validated
+// against the schema; otherwise arbitrary non-empty keys are persisted and
+// propagated to any running instances.
+func (m *Manager) SetPreference(id, key string, value any) error {
+	if key == "" {
+		return errors.New("preference key is required")
+	}
+	m.activationMu.Lock()
+	defer m.activationMu.Unlock()
+	m.mu.Lock()
+	p := m.plugins[id]
+	if m.closed || p == nil || p.stopping {
+		m.mu.Unlock()
+		return errors.New("plugin unavailable")
+	}
+	if p.Builtin {
+		m.mu.Unlock()
+		return errors.New("built-in plugin does not support custom preferences")
+	}
+	h := p.prefs
+	enabled := p.Enabled
+	schema := p.Manifest.SettingsSchema
+	apiVer := p.Manifest.BeePlayerAPIVersion
+	file := filepath.Join(m.dir, ".preferences", id+".json")
+	m.mu.Unlock()
+
+	value, err := jsonCopy(value)
+	if err != nil {
+		return err
+	}
+	if schema != nil && apiVer == BeePlayerAPIVersionV2 {
+		item, ok := schema.item(key)
+		if !ok {
+			return fmt.Errorf("unknown plugin setting %q", key)
+		}
+		if err := item.validateValue(value); err != nil {
+			return err
+		}
+	}
+	if enabled && h != nil {
+		if err := loadPreferenceStore(h, file); err != nil {
+			return err
+		}
+		return h.update("preferences", "", map[string]any{key: value}, true, file)
+	}
+	data := map[string]any{}
+	if raw, err := os.ReadFile(file); err == nil {
+		if err := json.Unmarshal(raw, &data); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	data[key] = value
+	return writeJSON(file, data)
 }
 
 // LayoutSettings only exposes declared toggles and string choices. Other

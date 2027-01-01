@@ -20,7 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
-// CatalogMask identifies subsets of the seven tables included in CatalogSnapshot.
+// CatalogMask tracks changes to raw catalog tables and the separate work projection.
 type CatalogMask uint8
 
 const (
@@ -31,12 +31,13 @@ const (
 	CatalogSources
 	CatalogFavorites
 	CatalogDownloads
+	CatalogWorks
 
 	CatalogAll CatalogMask = CatalogItems | CatalogFiles | CatalogEpisodes |
-		CatalogProgress | CatalogSources | CatalogFavorites | CatalogDownloads
+		CatalogProgress | CatalogSources | CatalogFavorites | CatalogDownloads | CatalogWorks
 )
 
-const catalogTableCount = 7
+const catalogTableCount = 8
 
 // CatalogVersion extends SnapshotVersion with per-table write counters so
 // caches can reload only the catalog tables touched since their last snapshot.
@@ -223,6 +224,9 @@ func Open(ctx context.Context, filename string, options ...Options) (*DB, error)
 	if err = d.migrateSeriesSeasonMetadata(ctx); err != nil {
 		return nil, err
 	}
+	if err = d.migrateLocalPersonalVideos(ctx); err != nil {
+		return nil, err
+	}
 	for _, opts := range options {
 		if opts.HistoryPath != "" {
 			if err = d.MigrateHistory(ctx, opts.HistoryPath); err != nil {
@@ -343,21 +347,34 @@ type SeasonMetadata struct {
 }
 
 type MediaMetadata struct {
-	CatalogID     string                    `json:"catalogId,omitempty"`
-	PluginTitle   string                    `json:"pluginTitle,omitempty"`
-	PluginYear    int                       `json:"pluginYear,omitempty"`
-	PluginLibrary *vfs.PluginClassification `json:"pluginLibrary,omitempty"`
-	Live          bool                      `json:"live,omitempty"`
-	Genres        []string                  `json:"genres,omitempty"`
-	Status        string                    `json:"status,omitempty"`
-	Countries     []string                  `json:"countries,omitempty"`
-	RuntimeSec    float64                   `json:"runtimeSec,omitempty"`
-	Directors     []string                  `json:"directors,omitempty"`
-	Cast          []string                  `json:"cast,omitempty"`
-	CastMembers   []CastMember              `json:"castMembers,omitempty"`
-	Tagline       string                    `json:"tagline,omitempty"`
-	Ratings       []MediaRating             `json:"ratings,omitempty"`
-	Seasons       map[int]SeasonMetadata    `json:"seasons,omitempty"`
+	ScrapeDisabled   bool                      `json:"scrapeDisabled,omitempty"` // Source policy, local to this indexed item.
+	ScrapedAt        int64                     `json:"scrapedAt,omitempty"`      // Unix microseconds, independent of edits and rescans.
+	SeasonScrapedAt  map[int]int64             `json:"seasonScrapedAt,omitempty"`
+	LocalizedMerge   bool                      `json:"localizedMerge,omitempty"`
+	LogoURL          string                    `json:"logoUrl,omitempty"`
+	LocalLogoKey     string                    `json:"localLogoKey,omitempty"`
+	TMDBLogoChecked  bool                      `json:"tmdbLogoChecked,omitempty"`
+	ScrapeLanguage   string                    `json:"scrapeLanguage,omitempty"`
+	ScrapedSeasons   []int                     `json:"scrapedSeasons,omitempty"`
+	ManualMatch      bool                      `json:"manualMatch,omitempty"`
+	ManualProvider   string                    `json:"manualProvider,omitempty"`
+	ManualExternalID string                    `json:"manualExternalId,omitempty"`
+	ScrapeEditedAt   int64                     `json:"scrapeEditedAt,omitempty"`
+	CatalogID        string                    `json:"catalogId,omitempty"`
+	PluginTitle      string                    `json:"pluginTitle,omitempty"`
+	PluginYear       int                       `json:"pluginYear,omitempty"`
+	PluginLibrary    *vfs.PluginClassification `json:"pluginLibrary,omitempty"`
+	Live             bool                      `json:"live,omitempty"`
+	Genres           []string                  `json:"genres,omitempty"`
+	Status           string                    `json:"status,omitempty"`
+	Countries        []string                  `json:"countries,omitempty"`
+	RuntimeSec       float64                   `json:"runtimeSec,omitempty"`
+	Directors        []string                  `json:"directors,omitempty"`
+	Cast             []string                  `json:"cast,omitempty"`
+	CastMembers      []CastMember              `json:"castMembers,omitempty"`
+	Tagline          string                    `json:"tagline,omitempty"`
+	Ratings          []MediaRating             `json:"ratings,omitempty"`
+	Seasons          map[int]SeasonMetadata    `json:"seasons,omitempty"`
 }
 
 func DecodeMediaMetadata(raw string) MediaMetadata {
@@ -373,10 +390,10 @@ func DecodeMediaMetadata(raw string) MediaMetadata {
 }
 
 func EncodeMediaMetadata(m MediaMetadata) string {
-	if m.CatalogID == "" && m.PluginLibrary == nil && !m.Live && len(m.Genres) == 0 && m.Status == "" && len(m.Countries) == 0 &&
+	if !m.ScrapeDisabled && m.ScrapedAt == 0 && len(m.SeasonScrapedAt) == 0 && !m.LocalizedMerge && m.ScrapeLanguage == "" && len(m.ScrapedSeasons) == 0 && !m.ManualMatch && m.ManualProvider == "" && m.ManualExternalID == "" && m.ScrapeEditedAt == 0 && m.CatalogID == "" && m.PluginLibrary == nil && !m.Live && len(m.Genres) == 0 && m.Status == "" && len(m.Countries) == 0 &&
 		m.RuntimeSec <= 0 && len(m.Directors) == 0 && len(m.Cast) == 0 &&
 		len(m.CastMembers) == 0 && m.Tagline == "" && len(m.Ratings) == 0 &&
-		len(m.Seasons) == 0 {
+		len(m.Seasons) == 0 && m.LogoURL == "" && m.LocalLogoKey == "" && !m.TMDBLogoChecked {
 		return ""
 	}
 	raw, err := json.Marshal(m)
@@ -393,7 +410,7 @@ type MediaItem struct {
 	Overview                                  string
 	Rating                                    float64
 	PosterKey, BackdropKey, ExternalIDsJSON   string
-	MetadataJSON                              string
+	MetadataJSON, PosterFallbackURL           string
 	ScrapeLocked, LocalTitle                  bool
 	AddedAt, UpdatedAt                        time.Time
 	PinyinFull, PinyinInitials                string
@@ -442,6 +459,8 @@ type Download struct {
 	ParentID                            string
 	LocalSHA256                         string
 	LocalMTimeNS                        int64
+	Route                               string
+	CatalogJSON                         string `json:"-"`
 }
 
 func nullable(s string) any {
@@ -590,11 +609,11 @@ var sources = newTable(&table[Source]{
 
 var items = newTable(&table[MediaItem]{
 	name:       "media_items",
-	columns:    strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending creator platform source_url metadata_json"),
-	selectCols: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials local_title scrape_pending creator platform source_url metadata_json"),
+	columns:    strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending creator platform source_url metadata_json poster_fallback_url"),
+	selectCols: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials local_title scrape_pending creator platform source_url metadata_json poster_fallback_url"),
 	values: func(v MediaItem) []any {
 		full, initials, normalized, grams := itemIndex(v)
-		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials, normalized, grams, full, initials, v.LocalTitle, v.scrapePending, v.Creator, v.Platform, v.SourceURL, v.MetadataJSON}
+		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials, normalized, grams, full, initials, v.LocalTitle, v.scrapePending, v.Creator, v.Platform, v.SourceURL, v.MetadataJSON, v.PosterFallbackURL}
 	},
 	decode: func(r []any) MediaItem {
 		return MediaItem{
@@ -602,7 +621,7 @@ var items = newTable(&table[MediaItem]{
 			Overview: readText(r[6]), Rating: r[7].(float64), PosterKey: readText(r[8]), BackdropKey: readText(r[9]), ExternalIDsJSON: readText(r[10]),
 			ScrapeLocked: r[11].(int64) != 0, AddedAt: readTime(r[12].(int64)), UpdatedAt: readTime(r[13].(int64)),
 			PinyinFull: readText(r[14]), PinyinInitials: readText(r[15]), LocalTitle: r[16].(int64) != 0, scrapePending: r[17].(int64) != 0,
-			Creator: readText(r[18]), Platform: readText(r[19]), SourceURL: readText(r[20]), MetadataJSON: readText(r[21]),
+			Creator: readText(r[18]), Platform: readText(r[19]), SourceURL: readText(r[20]), MetadataJSON: readText(r[21]), PosterFallbackURL: readText(r[22]),
 		}
 	},
 })
@@ -651,15 +670,16 @@ var progress = newTable(&table[WatchProgress]{
 
 var downloads = newTable(&table[Download]{
 	name:    "downloads",
-	columns: strings.Fields("id source_id remote_path local_path total_bytes done_bytes state etag speed_limit error origin_file_id auto_delete parent_id local_sha256 local_mtime_ns"),
+	columns: strings.Fields("id source_id remote_path local_path total_bytes done_bytes state etag speed_limit error origin_file_id auto_delete parent_id local_sha256 local_mtime_ns route catalog_json"),
 	values: func(v Download) []any {
-		return []any{v.ID, v.SourceID, v.RemotePath, v.LocalPath, v.TotalBytes, v.DoneBytes, v.State, v.ETag, v.SpeedLimit, v.Error, nullable(v.OriginFileID), v.AutoDelete, nullable(v.ParentID), v.LocalSHA256, v.LocalMTimeNS}
+		return []any{v.ID, v.SourceID, v.RemotePath, v.LocalPath, v.TotalBytes, v.DoneBytes, v.State, v.ETag, v.SpeedLimit, v.Error, nullable(v.OriginFileID), v.AutoDelete, nullable(v.ParentID), v.LocalSHA256, v.LocalMTimeNS, v.Route, v.CatalogJSON}
 	},
 	decode: func(r []any) Download {
 		return Download{
 			ID: readText(r[0]), SourceID: readText(r[1]), RemotePath: readText(r[2]), LocalPath: readText(r[3]),
 			TotalBytes: r[4].(int64), DoneBytes: r[5].(int64), State: readText(r[6]), ETag: readText(r[7]),
 			SpeedLimit: r[8].(int64), Error: readText(r[9]), OriginFileID: readText(r[10]), AutoDelete: r[11].(int64) != 0, ParentID: readText(r[12]), LocalSHA256: readText(r[13]), LocalMTimeNS: r[14].(int64),
+			Route: readText(r[15]), CatalogJSON: readText(r[16]),
 		}
 	},
 })
@@ -676,20 +696,38 @@ const (
 // CatalogSnapshot contains the ordered rows needed to build the Welcome
 // index. All seven lists come from one committed version of the database.
 type CatalogSnapshot struct {
-	Items     []MediaItem
-	Files     []MediaFile
-	Episodes  []Episode
-	Progress  []WatchProgress
-	Sources   []Source
-	Favorites []string
-	Downloads []Download
+	Items           []MediaItem
+	Files           []MediaFile
+	Episodes        []Episode
+	Progress        []WatchProgress
+	RemovedProgress []string
+	Sources         []Source
+	Favorites       []string
+	Downloads       []Download
 }
 
 const (
-	catalogItemsSQL = "SELECT id,kind,title,original_title,sort_title,year,overview,rating,poster_key,backdrop_key,external_ids_json,scrape_locked,added_at,scrape_pending,creator,platform,source_url,metadata_json FROM media_items"
-	catalogFilesSQL = "SELECT id,item_id,episode_id,source_id,path,size,duration_sec,codec_summary_json,is_local_copy,origin_file_id,mtime_ns,display_name FROM media_files"
-	catalogEpsSQL   = "SELECT id,series_id,season_num,episode_num,title,overview,still_key,runtime_sec,air_date FROM episodes"
+	catalogItemsSQL    = "SELECT id,kind,title,original_title,sort_title,year,overview,rating,poster_key,backdrop_key,external_ids_json,scrape_locked,added_at,scrape_pending,creator,platform,source_url,metadata_json,poster_fallback_url FROM media_items"
+	catalogFilesSQL    = "SELECT id,item_id,episode_id,source_id,path,size,duration_sec,codec_summary_json,is_local_copy,origin_file_id,mtime_ns,display_name FROM media_files"
+	catalogEpsSQL      = "SELECT id,series_id,season_num,episode_num,title,overview,still_key,runtime_sec,air_date FROM episodes"
+	catalogProgressSQL = `SELECT media_key,position_sec,duration_sec,watched,last_played_at,updated_at,sync_rev,0
+		FROM watch_progress UNION ALL SELECT key,0.0,0.0,0,0,updated_at,sync_rev,1
+		FROM sync_tombstones WHERE kind='watch_progress' ORDER BY last_played_at DESC,media_key`
 )
+
+func (s *CatalogSnapshot) readProgress(rows sqlite.Rows, err error) error {
+	if err != nil {
+		return err
+	}
+	for _, row := range rows.Values {
+		if row[7].(int64) != 0 {
+			s.RemovedProgress = append(s.RemovedProgress, readText(row[0]))
+		} else {
+			s.Progress = append(s.Progress, progress.decode(row))
+		}
+	}
+	return nil
+}
 
 func decodeCatalogItems(rows sqlite.Rows, err error) ([]MediaItem, error) {
 	if err != nil {
@@ -702,7 +740,7 @@ func decodeCatalogItems(rows sqlite.Rows, err error) ([]MediaItem, error) {
 			SortTitle: readText(r[4]), Year: int(r[5].(int64)), Overview: readText(r[6]), Rating: r[7].(float64),
 			PosterKey: readText(r[8]), BackdropKey: readText(r[9]), ExternalIDsJSON: readText(r[10]),
 			ScrapeLocked: r[11].(int64) != 0, AddedAt: readTime(r[12].(int64)), scrapePending: r[13].(int64) != 0,
-			Creator: readText(r[14]), Platform: readText(r[15]), SourceURL: readText(r[16]), MetadataJSON: readText(r[17]),
+			Creator: readText(r[14]), Platform: readText(r[15]), SourceURL: readText(r[16]), MetadataJSON: readText(r[17]), PosterFallbackURL: readText(r[18]),
 		}
 	}
 	slices.SortFunc(out, func(a, b MediaItem) int {
@@ -779,7 +817,7 @@ func (d *DB) ReadCatalog(ctx context.Context) (CatalogSnapshot, error) {
 // ReadCatalogMasked loads only the tables selected by mask from a consistent
 // snapshot of the database.
 func (d *DB) ReadCatalogMasked(ctx context.Context, mask CatalogMask) (CatalogSnapshot, error) {
-	mask &= CatalogAll
+	mask &= CatalogAll &^ CatalogWorks // WorkProjections reads the normalized metadata separately.
 	if mask == 0 {
 		return CatalogSnapshot{}, ctx.Err()
 	}
@@ -797,7 +835,7 @@ func (d *DB) ReadCatalogMasked(ctx context.Context, mask CatalogMask) (CatalogSn
 		case CatalogEpisodes:
 			snapshot.Episodes, err = decodeCatalogEpisodes(r.Query(ctx, catalogEpsSQL))
 		case CatalogProgress:
-			snapshot.Progress, err = progress.decodeRows(r.Query(ctx, progress.selectSQL(progressOrder)))
+			err = snapshot.readProgress(r.Query(ctx, catalogProgressSQL))
 		case CatalogSources:
 			snapshot.Sources, err = sources.decodeRows(r.Query(ctx, sources.selectSQL(sourcesOrder)))
 		case CatalogFavorites:
@@ -830,7 +868,7 @@ func (d *DB) ReadCatalogMasked(ctx context.Context, mask CatalogMask) (CatalogSn
 			}
 		}
 		if mask&CatalogProgress != 0 {
-			if snapshot.Progress, err = progress.decodeRows(tx.Query(progress.selectSQL(progressOrder))); err != nil {
+			if err = snapshot.readProgress(tx.Query(catalogProgressSQL)); err != nil {
 				return err
 			}
 		}
@@ -897,7 +935,16 @@ func (d *DB) DeleteSource(ctx context.Context, id string) error {
 }
 
 func (d *DB) PutMediaItem(ctx context.Context, v MediaItem) error {
-	return items.putTable(ctx, d, CatalogItems, v)
+	if !strings.Contains(v.MetadataJSON, "scrapeLanguage") {
+		return items.putTable(ctx, d, CatalogItems, v)
+	}
+	return d.db.TransactionFuncTables(ctx, CatalogItems|CatalogWorks, func(tx *sqlite.Tx) error {
+		if err := preserveIndexedTranslationsTx(tx, "?", v.ID); err != nil {
+			return err
+		}
+		_, err := tx.Execute(items.upsert(), items.values(v)...)
+		return err
+	})
 }
 func (d *DB) GetMediaItem(ctx context.Context, id string) (MediaItem, error) {
 	return items.get(ctx, d, id)
@@ -981,6 +1028,28 @@ func (d *DB) DeleteMediaFile(ctx context.Context, id string) error { return file
 
 func (d *DB) PutWatchProgress(ctx context.Context, v WatchProgress) error {
 	return d.db.TransactionFuncTables(ctx, CatalogProgress, func(tx *sqlite.Tx) error {
+		return putWatchProgress(tx, v)
+	})
+}
+
+// PutIndexedWatchProgress keeps the per-file checkpoint and its scraped
+// episode or movie checkpoint in the same transaction.
+func (d *DB) PutIndexedWatchProgress(ctx context.Context, v WatchProgress, workID string) error {
+	return d.db.TransactionFuncTables(ctx, CatalogProgress, func(tx *sqlite.Tx) error {
+		if err := putWatchProgress(tx, v); err != nil {
+			return err
+		}
+		if workID == "" || workID == v.MediaKey {
+			return nil
+		}
+		old, err := txGet(tx, progress, "WHERE media_key=?", workID)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if old.LastPlayedAt.After(v.LastPlayedAt) {
+			return nil
+		}
+		v.MediaKey, v.SyncRev = workID, 0
 		return putWatchProgress(tx, v)
 	})
 }

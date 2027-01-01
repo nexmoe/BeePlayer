@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
@@ -21,14 +23,14 @@ type ManagedPlugin struct {
 	prefs         *StateHub
 	staticRelease func()
 	localizer     *Localizer
+	icon          func() image.Image
 
 	Manifest    Manifest
 	Root        string
 	IsExternal  bool
 	Builtin     bool
-	Installed   bool
-	OnDemand    bool
 	Development bool
+	Origin      InstallOrigin
 	original    *ManagedPlugin
 	Enabled     bool
 	hub         *MessageHub
@@ -44,17 +46,19 @@ type ManagedPlugin struct {
 
 type Manager struct {
 	*DiagLog
-	SafeMode       bool
-	activationMu   sync.Mutex
-	mu             sync.Mutex
-	dir            string
-	opts           InstanceOptions
-	plugins        map[string]*ManagedPlugin
-	closed         bool
-	builtinSources map[vfs.SourceKind]BuiltinSource
-	builtinOrder   []vfs.SourceKind
-	builtinIDs     []string
-	builtinPrefs   map[string]builtinPreference
+	SafeMode          bool
+	activationMu      sync.Mutex
+	mu                sync.Mutex
+	dir               string
+	opts              InstanceOptions
+	plugins           map[string]*ManagedPlugin
+	development       map[string]developmentRegistration
+	closed            bool
+	nativeSources     map[vfs.SourceKind]NativeSource
+	nativeSourceOrder []vfs.SourceKind
+	builtinIDs        []string
+	builtinPrefs      map[string]builtinPreference
+	origins           map[string]InstallOrigin
 }
 
 func NewManager(dir string, opts InstanceOptions) (*Manager, error) {
@@ -70,7 +74,7 @@ func NewManager(dir string, opts InstanceOptions) (*Manager, error) {
 }
 
 // DiscoverManager loads manifests before starting any persisted plugin instances.
-func DiscoverManager(dir string, opts InstanceOptions, sources ...BuiltinSource) (*Manager, error) {
+func DiscoverManager(dir string, opts InstanceOptions, sources ...NativeSource) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -91,13 +95,16 @@ func DiscoverManager(dir string, opts InstanceOptions, sources ...BuiltinSource)
 		opts.Diag = NewDiagLog(opts.LogsDir)
 	}
 	m := &Manager{dir: dir, opts: opts, SafeMode: opts.SafeMode, DiagLog: opts.Diag, plugins: map[string]*ManagedPlugin{}}
-	if err := m.registerBuiltinSources(sources); err != nil {
+	if err := m.loadOrigins(); err != nil {
+		return nil, err
+	}
+	if err := m.registerNativeSources(sources); err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
 		// Older BeePlayer releases used these directory suffixes for native
 		// packages too. Keep valid BeePlayer installs in place on upgrade.
-		legacy := strings.HasSuffix(entry.Name(), ".iinaplugin")
+		legacy := strings.HasSuffix(entry.Name(), compat.LegacyBundleExtension)
 		external := strings.HasSuffix(entry.Name(), DevelopmentLinkSuffix)
 		if !external && (!entry.IsDir() || !legacy && !strings.HasSuffix(entry.Name(), installedBundleSuffix)) {
 			continue
@@ -135,7 +142,11 @@ func DiscoverManager(dir string, opts InstanceOptions, sources ...BuiltinSource)
 			}
 			return nil, fmt.Errorf("duplicate plugin identifier %s", manifest.Identifier)
 		}
-		m.plugins[manifest.Identifier] = m.managed(manifest, root, external)
+		p := m.managed(manifest, root, external)
+		if !external {
+			p.Origin = m.origins[manifest.Identifier]
+		}
+		m.plugins[manifest.Identifier] = p
 	}
 	return m, nil
 }
@@ -152,17 +163,24 @@ func (m *Manager) RestoreEnabled() error {
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
+	m.activationMu.Lock()
+	defer m.activationMu.Unlock()
+	if err := m.restoreDevelopment(state); err != nil {
+		return err
+	}
 	var enabled []string
 	m.mu.Lock()
-	for id, on := range state {
-		if on && m.plugins[id] != nil && !m.plugins[id].Builtin {
+	for id, p := range m.plugins {
+		on := state[id]
+		if p.Development {
+			on = m.development[id].Enabled
+		}
+		if on && !p.Builtin {
 			enabled = append(enabled, id)
 		}
 	}
 	m.mu.Unlock()
 	sort.Strings(enabled)
-	m.activationMu.Lock()
-	defer m.activationMu.Unlock()
 	for _, id := range enabled {
 		if err := m.activate(id, false, false); err != nil {
 			m.report(id, "startup", err)
@@ -345,7 +363,7 @@ func (m *Manager) startOne(id string, force, persist bool) (err error) {
 		}
 		p.State = StateReadyLazy
 		if persist {
-			return m.saveLocked()
+			return m.savePluginEnabledLocked(p)
 		}
 		return nil
 	}
@@ -388,7 +406,7 @@ func (m *Manager) startOne(id string, force, persist bool) (err error) {
 	}
 	p.State = StateActive
 	if persist {
-		return m.saveLocked()
+		return m.savePluginEnabledLocked(p)
 	}
 	return nil
 }
@@ -425,7 +443,7 @@ func (m *Manager) stopPlugin(id string, persist bool) error {
 	}
 	var err error
 	if persist {
-		err = m.saveLocked()
+		err = m.savePluginEnabledLocked(p)
 	}
 	m.mu.Unlock()
 	if release != nil {
@@ -642,7 +660,7 @@ func (m *Manager) SubscribeLogs(id, label string, fn func(LogEntry)) (func(), er
 func (m *Manager) Plugin(id string) *ManagedPlugin {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if p := m.plugins[id]; p != nil && (!p.Builtin || p.Installed) {
+	if p := m.plugins[id]; p != nil {
 		return p.snapshot()
 	}
 	return nil
@@ -654,9 +672,7 @@ func (m *Manager) Plugins() []*ManagedPlugin {
 	defer m.mu.Unlock()
 	out := make([]*ManagedPlugin, 0, len(m.plugins))
 	for _, p := range m.plugins {
-		if !p.Builtin || p.Installed {
-			out = append(out, p.snapshot())
-		}
+		out = append(out, p.snapshot())
 	}
 	return out
 }
@@ -946,9 +962,19 @@ func (m *Manager) Uninstall(id string) error {
 
 	m.mu.Lock()
 	delete(m.plugins, id)
+	prevOrigin, hadOrigin := m.origins[id]
+	if hadOrigin {
+		delete(m.origins, id)
+	}
 	err := m.saveLocked()
+	if err == nil && hadOrigin {
+		_ = m.saveOriginsLocked()
+	}
 	if err != nil {
 		m.plugins[id] = p
+		if hadOrigin {
+			m.origins[id] = prevOrigin
+		}
 	}
 	m.mu.Unlock()
 	if err != nil {

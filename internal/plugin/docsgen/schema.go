@@ -24,7 +24,7 @@ var required = map[string][]string{
 }
 var v2Fields = []string{"minBeePlayerVersion", "i18n", "dependencies", "requiredExtensions", "activationEvents", "contributes", "settingsSchema"}
 var mutations = []string{"insert", "augment", "hide", "reorder", "replace"}
-var settings = []string{"toggle", "select", "input", "secret", "path", "button", "color", "number", "slider"}
+var settings = []string{"toggle", "select", "input", "textarea", "secret", "path", "button", "color", "number", "slider", "collection-list"}
 
 const identifier = `^[\w-]+(?:\.[\w-]+)+$`
 const version = `^v?[0-9]+(?:\.[0-9]+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`

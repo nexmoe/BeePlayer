@@ -38,7 +38,7 @@ func (b benchSeriesScraper) GetSeason(context.Context, SeasonRequest) ([]ScrapeE
 	return out, nil
 }
 
-// Measures scraping a 300-episode series (like anime/long-running TV shows in OpenStream).
+// Measures scraping a 300-episode series (like anime/long-running TV shows in online catalogs).
 // Previously, every episode update fired fts_episodes_UPDATE and rebuilt the series's
 // entire 300-file FTS5 prefix index 300 times (O(N^2)).
 func BenchmarkScrapeSeries300Episodes(b *testing.B) {
@@ -48,7 +48,7 @@ func BenchmarkScrapeSeries300Episodes(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.PutSource(ctx, Source{ID: "src", Kind: "plugin", Name: "OpenStream"}); err != nil {
+	if err := db.PutSource(ctx, Source{ID: "src", Kind: "plugin", Name: "OnlineCatalog"}); err != nil {
 		b.Fatal(err)
 	}
 	if err := db.PutMediaItem(ctx, MediaItem{ID: "show-1", Kind: "series", Title: "Detective Show", Year: 1996}); err != nil {

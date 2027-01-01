@@ -2,17 +2,20 @@ package library
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -55,10 +58,10 @@ func NewDouban(opts DoubanOptions) (*Douban, error) {
 	}, nil
 }
 
-func (*Douban) ID() string                          { return DoubanID }
-func (*Douban) Name() string                        { return "Douban" }
-func (*Douban) Kinds() []string                     { return []string{"movie", "series"} }
-func (d *Douban) rateLimitInterval() time.Duration  { return d.minInterval }
+func (*Douban) ID() string                         { return DoubanID }
+func (*Douban) Name() string                       { return "Douban" }
+func (*Douban) Kinds() []string                    { return []string{"movie", "series"} }
+func (d *Douban) rateLimitInterval() time.Duration { return d.minInterval }
 
 func (d *Douban) get(ctx context.Context, route string, query url.Values, result any) error {
 	if query == nil {
@@ -132,9 +135,106 @@ type doubanRating struct {
 }
 
 type doubanPerson struct {
-	Name   string    `json:"name"`
-	Avatar doubanPic `json:"avatar"`
-	Roles  []string  `json:"roles"`
+	Name            string    `json:"name"`
+	Avatar          doubanPic `json:"avatar"`
+	Character       string    `json:"character"`
+	SimpleCharacter string    `json:"simple_character"`
+	Category        string    `json:"category"`
+	Roles           []string  `json:"roles"`
+}
+
+func doubanPortraitURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	lower := strings.ToLower(u)
+	if strings.Contains(lower, "personage-default") || strings.Contains(lower, "celebrity-default") {
+		return ""
+	}
+	return u
+}
+
+func isGenericDoubanRole(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "演员", "配音", "导演", "编剧", "原著作者", "制片人", "自己", "饰演",
+		"actor", "actress", "voice", "director", "writer", "self",
+		"演员 actor", "配音 voice", "导演 director":
+		return true
+	}
+	return false
+}
+
+func cleanDoubanCharacter(raw string) string {
+	s := strings.TrimSpace(raw)
+	if isGenericDoubanRole(s) {
+		return ""
+	}
+	// Strip parenthetical role descriptions like "配音 Voice (配 阿斯塔)" or "演员 Actor (饰 安迪)".
+	if open := strings.IndexByte(s, '('); open >= 0 {
+		if close := strings.LastIndexByte(s, ')'); close > open {
+			inner := strings.TrimSpace(s[open+1 : close])
+			if inner != "" {
+				s = inner
+			}
+		}
+	}
+	if isGenericDoubanRole(s) {
+		return ""
+	}
+	for _, prefix := range []string{"饰演 ", "饰演", "配音 ", "饰 ", "配 ", "饰", "配"} {
+		if rest, ok := strings.CutPrefix(s, prefix); ok {
+			rest = strings.TrimSpace(rest)
+			if rest != "" {
+				s = rest
+				break
+			}
+		}
+	}
+	if isGenericDoubanRole(s) {
+		return ""
+	}
+	return s
+}
+
+type doubanPhotoSize struct {
+	URL    string `json:"url"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+type doubanPhoto struct {
+	Image struct {
+		Large  doubanPhotoSize `json:"large"`
+		Normal doubanPhotoSize `json:"normal"`
+	} `json:"image"`
+}
+
+type doubanCover struct {
+	doubanPhoto
+	URL string
+}
+
+func (c *doubanCover) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var raw string
+		if err := json.Unmarshal(trimmed, &raw); err == nil {
+			c.URL = strings.TrimSpace(raw)
+		}
+		return nil
+	}
+	if trimmed[0] != '{' {
+		return nil
+	}
+	return json.Unmarshal(trimmed, &c.doubanPhoto)
+}
+
+type doubanVendor struct {
+	URI string `json:"uri"`
 }
 
 type doubanSubject struct {
@@ -146,6 +246,7 @@ type doubanSubject struct {
 	PubDate       []string       `json:"pubdate"`
 	Intro         string         `json:"intro"`
 	CardSubtitle  string         `json:"card_subtitle"`
+	Cover         doubanCover    `json:"cover"`
 	CoverURL      string         `json:"cover_url"`
 	Pic           doubanPic      `json:"pic"`
 	Rating        doubanRating   `json:"rating"`
@@ -154,12 +255,14 @@ type doubanSubject struct {
 	Durations     []string       `json:"durations"`
 	Directors     []doubanPerson `json:"directors"`
 	Actors        []doubanPerson `json:"actors"`
+	Vendors       []doubanVendor `json:"vendors"`
 	IMDb          string         `json:"imdb"`
 	IMDbID        string         `json:"imdb_id"`
 }
 
 func (s doubanSubject) posterURL() string {
-	return firstText(s.Pic.bestURL(), strings.TrimSpace(s.CoverURL))
+	return cmp.Or(strings.TrimSpace(s.Cover.Image.Large.URL), strings.TrimSpace(s.Cover.Image.Normal.URL),
+		s.Pic.bestURL(), strings.TrimSpace(s.CoverURL), strings.TrimSpace(s.Cover.URL))
 }
 
 func (s doubanSubject) parsedYear() int {
@@ -318,6 +421,7 @@ var (
 	doubanIMDbPattern     = regexp.MustCompile(`(?i)^tt\d+$`)
 	doubanDurationPattern = regexp.MustCompile(`(\d+)\s*(?:分钟|分|min|m)`)
 	doubanYearPattern     = regexp.MustCompile(`\b(19|20)\d{2}\b`)
+	doubanBilibiliSeason  = regexp.MustCompile(`(?i)^bilibili://pgc/season/([1-9][0-9]{0,14})(?:[?#]|$)`)
 )
 
 func (d *Douban) LookupExternalID(ctx context.Context, kind string, externalIDs map[string]string, _ string) (string, error) {
@@ -372,20 +476,19 @@ func (d *Douban) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 		routes = []string{"api/v2/tv/" + id, "api/v2/movie/" + id}
 	}
 	var subject doubanSubject
-	var lastErr error
+	var subjectRoute string
 	for _, route := range routes {
 		err = d.get(ctx, route, nil, &subject)
 		if err == nil {
-			lastErr = nil
+			subjectRoute = route
 			break
 		}
-		lastErr = err
 		if !errors.Is(err, fs.ErrNotExist) {
 			return ScrapeDetail{}, err
 		}
 	}
-	if lastErr != nil {
-		return ScrapeDetail{}, lastErr
+	if err != nil {
+		return ScrapeDetail{}, err
 	}
 	if strings.TrimSpace(subject.ID) == "" {
 		subject.ID = id
@@ -398,6 +501,12 @@ func (d *Douban) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 	ids := map[string]string{DoubanID: id}
 	if imdb := firstText(strings.TrimSpace(subject.IMDb), strings.TrimSpace(subject.IMDbID)); doubanIMDbPattern.MatchString(imdb) {
 		ids["imdb"] = imdb
+	}
+	for _, vendor := range subject.Vendors {
+		if season := doubanBilibiliSeason.FindStringSubmatch(strings.TrimSpace(vendor.URI)); season != nil {
+			ids["bilibili-pgc"] = season[1]
+			break
+		}
 	}
 
 	var directors []string
@@ -423,11 +532,54 @@ func (d *Douban) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 		cast = append(cast, name)
 		castMembers = append(castMembers, CastMember{
 			Name:       name,
-			Role:       "Actor",
-			ProfileURL: actor.Avatar.bestURL(),
+			Character:  cleanDoubanCharacter(firstText(actor.SimpleCharacter, actor.Character)),
+			Role:       "cast",
+			ProfileURL: doubanPortraitURL(actor.Avatar.bestURL()),
 		})
-		if len(castMembers) >= 12 {
+		if len(castMembers) >= 20 {
 			break
+		}
+	}
+
+	// Fetch widescreen stills and celebrity portraits concurrently. Douban's
+	// main /api/v2/{tv,movie}/{id} endpoint omits actor avatars & characters,
+	// which live under /{id}/celebrities (or /{id}/credits).
+	var (
+		backdrop    string
+		celebDirs   []doubanPerson
+		celebActors []doubanPerson
+		needCelebs  = !hasCastPortrait(castMembers) && (len(subject.Actors) > 0 || len(subject.Directors) > 0)
+		auxWG       sync.WaitGroup
+	)
+	auxWG.Add(1)
+	go func() {
+		defer auxWG.Done()
+		backdrop = d.backdropURL(ctx, subjectRoute)
+	}()
+	if needCelebs {
+		auxWG.Add(1)
+		go func() {
+			defer auxWG.Done()
+			celebDirs, celebActors = d.celebrities(ctx, subjectRoute)
+		}()
+	}
+	auxWG.Wait()
+
+	if len(celebActors) > 0 || len(celebDirs) > 0 {
+		richCast, richDirs, richCastNames := buildDoubanCredits(celebDirs, celebActors)
+		if len(richCast) > 0 {
+			castMembers = mergeLibraryCastMembers(richCast, castMembers)
+		}
+		if len(richDirs) > 0 {
+			for _, name := range richDirs {
+				if !seenDir[name] {
+					seenDir[name] = true
+					directors = append(directors, name)
+				}
+			}
+		}
+		if len(richCastNames) > 0 && len(cast) == 0 {
+			cast = richCastNames
 		}
 	}
 
@@ -455,6 +607,7 @@ func (d *Douban) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 
 	return ScrapeDetail{
 		ScrapeCandidate: cand,
+		BackdropURL:     backdrop,
 		Rating:          rating,
 		Ratings:         ratings,
 		ExternalIDs:     ids,
@@ -465,6 +618,109 @@ func (d *Douban) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 		Cast:            cast,
 		CastMembers:     castMembers,
 	}, nil
+}
+
+func (d *Douban) celebrities(ctx context.Context, subjectRoute string) (directors, actors []doubanPerson) {
+	var resp struct {
+		Directors []doubanPerson `json:"directors"`
+		Actors    []doubanPerson `json:"actors"`
+	}
+	if err := d.get(ctx, subjectRoute+"/celebrities", nil, &resp); err == nil && (len(resp.Actors) > 0 || len(resp.Directors) > 0) {
+		return resp.Directors, resp.Actors
+	}
+	if ctx.Err() != nil {
+		return nil, nil
+	}
+	var credits struct {
+		Items []doubanPerson `json:"items"`
+	}
+	if err := d.get(ctx, subjectRoute+"/credits", nil, &credits); err != nil {
+		return nil, nil
+	}
+	for _, p := range credits.Items {
+		cat := strings.TrimSpace(p.Category)
+		if cat == "导演" || strings.EqualFold(cat, "director") {
+			directors = append(directors, p)
+		} else if cat == "演员" || cat == "配音" || strings.EqualFold(cat, "actor") || strings.EqualFold(cat, "cast") {
+			actors = append(actors, p)
+		}
+	}
+	return directors, actors
+}
+
+func buildDoubanCredits(celebDirs, celebActors []doubanPerson) (castMembers []CastMember, directors []string, castNames []string) {
+	const (
+		maxDoubanCast      = 20
+		maxDoubanDirectors = 4
+	)
+	seen := make(map[string]bool)
+	for _, actor := range celebActors {
+		name := strings.TrimSpace(actor.Name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		castNames = append(castNames, name)
+		castMembers = append(castMembers, CastMember{
+			Name:       name,
+			Character:  cleanDoubanCharacter(firstText(actor.SimpleCharacter, actor.Character)),
+			Role:       "cast",
+			ProfileURL: doubanPortraitURL(actor.Avatar.bestURL()),
+		})
+		if len(castMembers) >= maxDoubanCast {
+			break
+		}
+	}
+	seenDir := make(map[string]bool)
+	dirAdded := 0
+	for _, dir := range celebDirs {
+		name := strings.TrimSpace(dir.Name)
+		if name == "" || seenDir[name] {
+			continue
+		}
+		seenDir[name] = true
+		directors = append(directors, name)
+		if !seen[name] && dirAdded < maxDoubanDirectors {
+			seen[name] = true
+			dirAdded++
+			castMembers = append(castMembers, CastMember{
+				Name:       name,
+				Role:       "director",
+				ProfileURL: doubanPortraitURL(dir.Avatar.bestURL()),
+			})
+		}
+	}
+	return castMembers, directors, castNames
+}
+
+func (d *Douban) backdropURL(ctx context.Context, subjectRoute string) string {
+	var response struct {
+		Photos []doubanPhoto `json:"photos"`
+	}
+	if err := d.get(ctx, subjectRoute+"/photos", url.Values{"start": {"0"}, "count": {"20"}}, &response); err != nil {
+		return ""
+	}
+
+	const widescreenRatio = 16.0 / 9
+	var bestURL string
+	var bestArea float64
+	var bestWidescreen bool
+	for _, photo := range response.Photos {
+		for _, size := range []doubanPhotoSize{photo.Image.Large, photo.Image.Normal} {
+			imageURL := strings.TrimSpace(size.URL)
+			if imageURL == "" || size.Height <= 0 || size.Width <= size.Height {
+				continue
+			}
+			ratio := float64(size.Width) / float64(size.Height)
+			widescreen := math.Abs(ratio/widescreenRatio-1) <= 0.10
+			area := float64(size.Width) * float64(size.Height)
+			if (widescreen && !bestWidescreen) || (widescreen == bestWidescreen && area > bestArea) {
+				bestURL, bestArea, bestWidescreen = imageURL, area, widescreen
+			}
+			break
+		}
+	}
+	return bestURL
 }
 
 func (*Douban) GetSeason(context.Context, SeasonRequest) ([]ScrapeEpisode, error) {

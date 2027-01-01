@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -234,8 +235,8 @@ func (c *ArtworkCache) Clear() error {
 // edge of 960 pixels (Retina 2x cards); Preview images have a maximum edge of
 // 480 pixels. All levels share a disk quota.
 func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkLevel) ([]byte, error) {
-	if level == ArtworkCard {
-		if large := largeDoubanPosterURL(reference); large != reference {
+	if level == ArtworkOriginal || level == ArtworkCard {
+		if large := largeDoubanArtworkURL(reference); large != reference {
 			// Cache the large and thumbnail variants separately so existing
 			// thumbnail entries can still serve as the fallback.
 			if data, err := c.get(ctx, large, level); err == nil {
@@ -249,7 +250,39 @@ func (c *ArtworkCache) Get(ctx context.Context, reference string, level ArtworkL
 	return c.get(ctx, reference, level)
 }
 
-func largeDoubanPosterURL(reference string) string {
+// Cached returns caller-owned bytes without starting or waiting for a fetch.
+// A card can be decoded directly from a saved original. Never substitute a
+// JPEG card for an original, since title artwork needs its alpha channel.
+func (c *ArtworkCache) Cached(reference string, level ArtworkLevel) ([]byte, bool) {
+	if reference == "" || (level != ArtworkCard && level != ArtworkOriginal) {
+		return nil, false
+	}
+	lookup := func(ref string, level ArtworkLevel) ([]byte, bool) {
+		key := artworkRefKey{level: level, ref: ref}
+		if data := c.memoryHit(key); data != nil {
+			return data, true
+		}
+		data, err := c.readDisk(c.filename(key), key)
+		return bytes.Clone(data), err == nil
+	}
+	artwork := func(ref string) ([]byte, bool) {
+		data, ok := lookup(ref, level)
+		if !ok && level == ArtworkCard {
+			return lookup(ref, ArtworkOriginal)
+		}
+		return data, ok
+	}
+	if large := largeDoubanArtworkURL(reference); large != reference {
+		if data, ok := artwork(large); ok {
+			return data, true
+		}
+	}
+	return artwork(reference)
+}
+
+var doubanPhotoFilename = regexp.MustCompile(`^p[0-9]+\.(?:jpg|jpeg|png|webp)$`)
+
+func largeDoubanArtworkURL(reference string) string {
 	u, err := url.Parse(reference)
 	if err != nil || !isDoubanArtwork(u) || u.User != nil || u.Fragment != "" {
 		return reference
@@ -260,12 +293,50 @@ func largeDoubanPosterURL(reference string) string {
 		return reference
 	}
 	size, photo, _ := strings.Cut(path, "/")
-	if (size == "s_ratio_poster" || size == "m_ratio_poster") && strings.HasPrefix(photo, "public/") {
+	filename, ok := strings.CutPrefix(photo, "public/")
+	if !ok || size == "" {
+		return reference
+	}
+	if strings.EqualFold(u.Hostname(), "qnmob3-sign.doubanio.com") {
+		if !doubanPhotoFilename.MatchString(filename) {
+			return reference
+		}
+		// The signed CDN query limits the response to thumbnail dimensions.
+		u.Host = "img9.doubanio.com"
+		u.Path = prefix + "l/" + photo
+		u.RawPath = ""
+		u.RawQuery = ""
+		u.ForceQuery = false
+		return u.String()
+	}
+	switch size {
+	case "s_ratio_poster", "m_ratio_poster", "s", "m":
 		u.RawPath = prefix + "l/" + photo
 		u.Path = strings.Replace(u.Path, prefix+size+"/", prefix+"l/", 1)
 		return u.String()
+	default:
+		return reference
 	}
-	return reference
+}
+
+func (c *ArtworkCache) memoryHit(rk artworkRefKey) []byte {
+	c.mu.Lock()
+	if entry := c.memByRef[rk]; entry != nil && entry.memory != nil {
+		c.memory.MoveToFront(entry.memory)
+		c.disk.MoveToFront(entry.disk)
+		data := entry.data
+		c.mu.Unlock()
+		return bytes.Clone(data)
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *ArtworkCache) filename(rk artworkRefKey) string {
+	sum := sha256.Sum256([]byte(rk.ref))
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], sum[:])
+	return filepath.Join(c.dir, string(rk.level), string(encoded[:]))
 }
 
 func (c *ArtworkCache) get(ctx context.Context, reference string, level ArtworkLevel) ([]byte, error) {
@@ -273,20 +344,10 @@ func (c *ArtworkCache) get(ctx context.Context, reference string, level ArtworkL
 		return nil, fs.ErrInvalid
 	}
 	rk := artworkRefKey{level: level, ref: reference}
-	c.mu.Lock()
-	if entry := c.memByRef[rk]; entry != nil && entry.memory != nil {
-		c.memory.MoveToFront(entry.memory)
-		c.disk.MoveToFront(entry.disk)
-		data := entry.data
-		c.mu.Unlock()
-		return bytes.Clone(data), nil
+	if data := c.memoryHit(rk); data != nil {
+		return data, nil
 	}
-	c.mu.Unlock()
-
-	sum := sha256.Sum256([]byte(reference))
-	var encoded [sha256.Size * 2]byte
-	hex.Encode(encoded[:], sum[:])
-	filename := filepath.Join(c.dir, string(level), string(encoded[:]))
+	filename := c.filename(rk)
 	c.mu.Lock()
 	if entry := c.entries[filename]; entry != nil && entry.memory != nil {
 		if entry.refKey.ref == "" {
@@ -307,7 +368,7 @@ func (c *ArtworkCache) get(ctx context.Context, reference string, level ArtworkL
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
-				return c.Get(ctx, reference, level)
+				return c.get(ctx, reference, level)
 			}
 			return bytes.Clone(flight.data), flight.err
 		case <-ctx.Done():
@@ -329,9 +390,7 @@ func (c *ArtworkCache) get(ctx context.Context, reference string, level ArtworkL
 	return bytes.Clone(data), err
 }
 
-func (c *ArtworkCache) load(ctx context.Context, reference string, level ArtworkLevel, filename string, rk artworkRefKey, flight *artworkFlight) ([]byte, error) {
-	// Coalesce cold disk hits as well as remote fetches, without blocking
-	// the memory fast path on filesystem I/O.
+func (c *ArtworkCache) readDisk(filename string, rk artworkRefKey) ([]byte, error) {
 	c.diskMu.RLock()
 	data, err := os.ReadFile(filename)
 	if err == nil {
@@ -348,6 +407,11 @@ func (c *ArtworkCache) load(ctx context.Context, reference string, level Artwork
 		}
 	}
 	c.diskMu.RUnlock()
+	return data, err
+}
+
+func (c *ArtworkCache) load(ctx context.Context, reference string, level ArtworkLevel, filename string, rk artworkRefKey, flight *artworkFlight) ([]byte, error) {
+	data, err := c.readDisk(filename, rk)
 	if err == nil {
 		return data, nil
 	}
@@ -361,10 +425,16 @@ func (c *ArtworkCache) load(ctx context.Context, reference string, level Artwork
 			_, err = artworkDimensions(data)
 		}
 	} else {
-		data, err = c.Get(ctx, reference, ArtworkOriginal)
+		data, err = c.get(ctx, reference, ArtworkOriginal)
 		if err == nil {
 			if level == ArtworkCard {
+				original := data
 				data, err = resizeArtworkForCache(data, 960, 90, c.quota)
+				// Portraits and stills often already fit. The original is
+				// durable, so a second identical file would only evict other art.
+				if err == nil && bytes.Equal(data, original) {
+					return data, ctx.Err()
+				}
 			} else {
 				data, err = resizeArtworkForCache(data, 480, 84, c.quota)
 			}
@@ -457,6 +527,13 @@ func isDoubanArtwork(u *url.URL) bool {
 		onDomain(strings.ToLower(u.Hostname()), "doubanio.com")
 }
 
+// ArtworkHTTPStatus identifies an image server failure without exposing the URL.
+type ArtworkHTTPStatus int
+
+func (status ArtworkHTTPStatus) Error() string {
+	return fmt.Sprintf("artwork HTTP status %d", status)
+}
+
 func (c *ArtworkCache) fetchRemote(ctx context.Context, reference string) ([]byte, error) {
 	u, err := url.Parse(reference)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
@@ -491,7 +568,7 @@ func (c *ArtworkCache) fetchRemote(ctx context.Context, reference string) ([]byt
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("artwork HTTP status %d", resp.StatusCode)
+		return nil, ArtworkHTTPStatus(resp.StatusCode)
 	}
 	return readArtwork(resp.Body)
 }

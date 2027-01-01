@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"io/fs"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/compat"
 )
 
 const maxPackageSize = 256 << 20
@@ -150,24 +153,155 @@ func (s StoreClient) Install(ctx context.Context, input, pluginsDir string) (str
 	})
 }
 
-// InstallManaged installs a downloaded plugin and makes it available in the
-// running manager without enabling it.
-func (s StoreClient) InstallManaged(ctx context.Context, input string, manager *Manager) (string, error) {
-	return s.install(ctx, input, func(archive string) (string, error) {
-		installed, err := manager.InstallPackage(archive)
+// InstallManaged installs and enables a new downloaded plugin. If activation
+// fails, it returns the installed plugin along with the error.
+func (s StoreClient) InstallManaged(ctx context.Context, input string, manager *Manager) (*ManagedPlugin, error) {
+	if manager == nil {
+		return nil, errors.New("plugin manager unavailable")
+	}
+	var installed *ManagedPlugin
+	_, err := s.install(ctx, input, func(archive string) (string, error) {
+		manager.activationMu.Lock()
+		defer manager.activationMu.Unlock()
+
+		p, err := manager.InstallPackage(archive)
 		if err != nil {
 			return "", err
 		}
-		return installed.Root, nil
+		id := p.Manifest.Identifier
+		err = manager.activate(id, false, true)
+		installed = manager.Plugin(id)
+		return p.Root, err
 	})
+	return installed, err
+}
+
+// InstallOrUpgradeManaged downloads a plugin from a GitHub repository or direct
+// archive URL, installs or atomically upgrades it in the running manager, and
+// activates it when enable is true.
+func (s StoreClient) InstallOrUpgradeManaged(ctx context.Context, input string, manager *Manager, enable bool) (*ManagedPlugin, bool, error) {
+	if manager == nil {
+		return nil, false, errors.New("plugin manager unavailable")
+	}
+	var (
+		installed *ManagedPlugin
+		upgraded  bool
+	)
+	_, err := s.install(ctx, input, func(archive string) (string, error) {
+		if !enable && manager.Plugin(manifestIDFromArchive(archive)) == nil {
+			p, e := manager.InstallPackage(archive)
+			if e != nil {
+				return "", e
+			}
+			installed = p
+			return p.Root, nil
+		}
+		p, up, e := manager.InstallOrUpgradePackage(archive)
+		if p != nil {
+			installed = p
+			upgraded = up
+		}
+		if e != nil {
+			return "", e
+		}
+		if !enable && p != nil && p.Enabled {
+			if de := manager.Disable(p.Manifest.Identifier); de != nil {
+				return "", de
+			}
+			installed = manager.Plugin(p.Manifest.Identifier)
+		}
+		return p.Root, nil
+	})
+	return installed, upgraded, err
+}
+
+func manifestIDFromArchive(archive string) string {
+	z, err := zip.OpenReader(archive)
+	if err != nil {
+		return ""
+	}
+	defer z.Close()
+	for _, f := range z.File {
+		base := path.Base(f.Name)
+		if base != "Info.json" || f.FileInfo().IsDir() {
+			continue
+		}
+		if strings.Count(strings.Trim(f.Name, "/"), "/") > 1 {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			continue
+		}
+		m, err := ParseManifest(rc)
+		_ = rc.Close()
+		if err == nil {
+			return m.Identifier
+		}
+	}
+	return ""
 }
 
 // InstallBundled installs a package shipped with the plugin store.
 func (s StoreClient) InstallBundled(ctx context.Context, id string, m *Manager) (*ManagedPlugin, error) {
-	return s.withBundledPackage(ctx, id, m, func(archive string) (*ManagedPlugin, error) {
-		installed, _, err := m.InstallOrUpgradePackage(archive)
-		return installed, err
+	installed, _, err := s.InstallOrUpgradeBundled(ctx, id, m, true)
+	return installed, err
+}
+
+// InstallOrUpgradeBundled installs or upgrades a bundled store package and
+// optionally leaves it disabled when enable is false.
+func (s StoreClient) InstallOrUpgradeBundled(ctx context.Context, id string, m *Manager, enable bool) (*ManagedPlugin, bool, error) {
+	var upgraded bool
+	installed, err := s.withBundledPackage(ctx, id, m, func(archive string) (*ManagedPlugin, error) {
+		if !enable && m.Plugin(id) == nil {
+			return m.InstallPackage(archive)
+		}
+		p, up, e := m.InstallOrUpgradePackage(archive)
+		upgraded = up
+		if e != nil {
+			return p, e
+		}
+		if !enable && p != nil && p.Enabled {
+			if de := m.Disable(p.Manifest.Identifier); de != nil {
+				return p, de
+			}
+			return m.Plugin(p.Manifest.Identifier), nil
+		}
+		return p, nil
 	})
+	return installed, upgraded, err
+}
+
+// MigrateBuiltin converts an installed legacy tool once, after RestoreEnabled.
+// Keep a migration record so uninstalling the plugin also survives a restart.
+func (s StoreClient) MigrateBuiltin(ctx context.Context, id string, m *Manager) error {
+	if m == nil {
+		return fs.ErrNotExist
+	}
+	m.mu.Lock()
+	pref, known := m.builtinPrefs[id]
+	skip := m.SafeMode || pref.Migrated
+	m.mu.Unlock()
+	if skip {
+		return nil
+	}
+	if !known {
+		pref = builtinPreference{Installed: true, Enabled: true}
+	}
+	if m.Plugin(id) == nil {
+		if _, err := s.withBundledPackage(ctx, id, m, m.InstallPackage); err != nil {
+			return err
+		}
+		if pref.Enabled {
+			if err := m.Enable(id); err != nil {
+				return err
+			}
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pref.Migrated = true
+	return m.saveBuiltinPreferenceLocked(id, pref)
 }
 
 // MigrateBundled replaces a known legacy version with its bundled update before
@@ -239,8 +373,8 @@ func (s StoreClient) install(ctx context.Context, input string, install func(str
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return "", fmt.Errorf("enter a GitHub repository (owner/repo) or an HTTP(S) plugin archive URL")
 	}
-	if strings.EqualFold(path.Ext(u.Path), ".iinaplgz") {
-		return "", fmt.Errorf("IINA plugin packages are no longer supported")
+	if strings.EqualFold(path.Ext(u.Path), compat.LegacyArchiveExtension) {
+		return "", fmt.Errorf("This plugin archive format is no longer supported")
 	}
 	return s.installDownload(ctx, u.String(), install)
 }
@@ -322,14 +456,210 @@ func (s StoreClient) installDownload(ctx context.Context, archive string, instal
 	return install(tmp.Name())
 }
 
+// PackagePreview holds validated metadata extracted from a local .beeplugin
+// archive without extracting or installing it.
+type PackagePreview struct {
+	ArchivePath string
+	Manifest    Manifest
+	icon        image.Image
+	localizer   *Localizer
+	contentDir  string
+}
+
+// Text resolves a $t:key manifest label in locale using the package's locale files.
+func (p *PackagePreview) Text(locale, label string) string {
+	if p == nil {
+		return label
+	}
+	return p.localizer.Text(locale, label)
+}
+
+// IconImage returns the decoded icon declared by the package, if any.
+func (p *PackagePreview) IconImage() image.Image {
+	if p == nil {
+		return nil
+	}
+	return p.icon
+}
+
+// EffectiveCategory returns the canonical functional category for the package.
+func (p *PackagePreview) EffectiveCategory() PluginCategory {
+	if p == nil {
+		return CategoryPlayback
+	}
+	return p.Manifest.EffectiveCategory()
+}
+
+// ReadmeIn reads the best matching localized README for locale from the archive.
+func (p *PackagePreview) ReadmeIn(locale string) string {
+	if p == nil || p.ArchivePath == "" {
+		return ""
+	}
+	z, err := zip.OpenReader(p.ArchivePath)
+	if err != nil {
+		return ""
+	}
+	defer z.Close()
+	contentFS := fs.FS(&z.Reader)
+	if p.contentDir != "" {
+		sub, err := fs.Sub(contentFS, p.contentDir)
+		if err != nil {
+			return ""
+		}
+		contentFS = sub
+	}
+	return pluginReadmeForLocale(contentFS, locale, p.Manifest.I18n)
+}
+
+func validateArchiveEntries(files []*zip.File) error {
+	var total uint64
+	for _, f := range files {
+		n := f.Name
+		if n == "" || strings.Contains(n, ":") || strings.Contains(n, "\\") || strings.HasPrefix(n, "/") || path.Clean(n) != strings.TrimSuffix(n, "/") || !fs.ValidPath(strings.TrimSuffix(n, "/")) {
+			return fmt.Errorf("invalid package path %q", n)
+		}
+		if f.Mode()&os.ModeSymlink != 0 || (!f.FileInfo().IsDir() && !f.Mode().IsRegular()) {
+			return fmt.Errorf("unsupported package entry %q", n)
+		}
+		total += f.UncompressedSize64
+		if total > maxPackageSize || f.UncompressedSize64 > maxPackageSize {
+			return fmt.Errorf("package too large")
+		}
+	}
+	return nil
+}
+
+func archiveLocalizer(config I18n, archivePath, contentDir string) *Localizer {
+	return NewLocalizer(config, func(name string) ([]byte, error) {
+		clean := path.Clean(name)
+		if !fs.ValidPath(clean) || clean == "." {
+			return nil, os.ErrInvalid
+		}
+		z, err := zip.OpenReader(archivePath)
+		if err != nil {
+			return nil, err
+		}
+		defer z.Close()
+		contentFS := fs.FS(&z.Reader)
+		if contentDir != "" {
+			sub, err := fs.Sub(contentFS, contentDir)
+			if err != nil {
+				return nil, err
+			}
+			contentFS = sub
+		}
+		info, err := fs.Stat(contentFS, clean)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, os.ErrInvalid
+		}
+		file, err := contentFS.Open(clean)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		const limit = 1 << 20
+		data, err := io.ReadAll(io.LimitReader(file, limit+1))
+		if len(data) > limit {
+			return nil, os.ErrInvalid
+		}
+		return data, err
+	})
+}
+
+// InspectPackage validates a local .beeplugin archive and reads its manifest,
+// icon, and localization metadata without extracting or installing it.
+func InspectPackage(archive string) (*PackagePreview, error) {
+	if strings.EqualFold(filepath.Ext(archive), compat.LegacyArchiveExtension) {
+		return nil, fmt.Errorf("This plugin archive format is no longer supported")
+	}
+	absPath := archive
+	if resolved, err := filepath.Abs(archive); err == nil {
+		absPath = resolved
+	}
+	z, err := zip.OpenReader(absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer z.Close()
+	if err := validateArchiveEntries(z.File); err != nil {
+		return nil, err
+	}
+	contentFS := fs.FS(&z.Reader)
+	contentDir := ""
+	entries, err := fs.ReadDir(contentFS, ".")
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 1 && entries[0].IsDir() {
+		sub, err := fs.Sub(contentFS, entries[0].Name())
+		if err != nil {
+			return nil, err
+		}
+		contentDir = entries[0].Name()
+		contentFS = sub
+	}
+	infoStat, err := fs.Stat(contentFS, "Info.json")
+	if err != nil {
+		return nil, err
+	}
+	if !infoStat.Mode().IsRegular() {
+		return nil, fmt.Errorf("invalid plugin manifest file")
+	}
+	manifestFile, err := contentFS.Open("Info.json")
+	if err != nil {
+		return nil, err
+	}
+	m, err := ParseManifest(manifestFile)
+	_ = manifestFile.Close()
+	if err != nil {
+		return nil, err
+	}
+	if m.BeePlayerAPIVersion == BeePlayerAPIVersionV2 && m.GlobalEntry != "" {
+		globalPath, err := modulePath("", m.GlobalEntry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid globalEntry")
+		}
+		if info, err := fs.Stat(contentFS, globalPath); err != nil || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("invalid globalEntry")
+		}
+	}
+	entryPath, err := modulePath("", m.Entry)
+	if err != nil {
+		return nil, fmt.Errorf("plugin entry: %w", err)
+	}
+	entryStat, err := fs.Stat(contentFS, entryPath)
+	if err != nil {
+		return nil, fmt.Errorf("plugin entry: %w", err)
+	}
+	if !entryStat.Mode().IsRegular() {
+		return nil, fmt.Errorf("plugin entry is not a regular file")
+	}
+	var icon image.Image
+	if m.Icon != "" && validPluginIconPath(m.Icon) {
+		if iconStat, err := fs.Stat(contentFS, m.Icon); err == nil && iconStat.Mode().IsRegular() {
+			if f, err := contentFS.Open(m.Icon); err == nil {
+				icon = decodePluginIcon(f)
+				_ = f.Close()
+			}
+		}
+	}
+	return &PackagePreview{
+		ArchivePath: absPath,
+		Manifest:    m,
+		icon:        icon,
+		localizer:   archiveLocalizer(m.I18n, absPath, contentDir),
+		contentDir:  contentDir,
+	}, nil
+}
+
 // InstallPlugin installs a package to a new directory under pluginsDir.
 func InstallPlugin(archive, pluginsDir string) (string, error) {
 	return installPlugin(archive, pluginsDir, nil)
 }
 
 func stagePlugin(archive, pluginsDir string) (string, Manifest, func(), error) {
-	if strings.EqualFold(filepath.Ext(archive), ".iinaplgz") {
-		return "", Manifest{}, nil, fmt.Errorf("IINA plugin packages are no longer supported")
+	if strings.EqualFold(filepath.Ext(archive), compat.LegacyArchiveExtension) {
+		return "", Manifest{}, nil, fmt.Errorf("This plugin archive format is no longer supported")
 	}
 	z, err := zip.OpenReader(archive)
 	if err != nil {

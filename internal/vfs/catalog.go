@@ -1,6 +1,11 @@
 package vfs
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var ErrCatalogNetwork = errors.New("catalog connection failed")
 
 // CatalogProvider is optional. A disabled or legacy binding reports false even
 // though its Go adapter still implements this interface.
@@ -84,15 +89,17 @@ type LibrarySurface struct {
 }
 
 type CatalogQueryRequest struct {
-	Category string              `json:"category"`
-	Query    string              `json:"query,omitempty"`
-	Genre    string              `json:"genre,omitempty"`
-	Region   string              `json:"region,omitempty"`
-	Year     int                 `json:"year,omitempty"`
-	Sort     string              `json:"sort,omitempty"`
-	Filters  map[string][]string `json:"filters,omitempty"`
-	Cursor   string              `json:"cursor,omitempty"`
-	Limit    int                 `json:"limit"`
+	Language        string              `json:"language,omitempty"`
+	Category        string              `json:"category"`
+	Query           string              `json:"query,omitempty"`
+	SourceItemsOnly bool                `json:"sourceItemsOnly,omitempty"`
+	Genre           string              `json:"genre,omitempty"`
+	Region          string              `json:"region,omitempty"`
+	Year            int                 `json:"year,omitempty"`
+	Sort            string              `json:"sort,omitempty"`
+	Filters         map[string][]string `json:"filters,omitempty"`
+	Cursor          string              `json:"cursor,omitempty"`
+	Limit           int                 `json:"limit"`
 }
 type CatalogSearchRequest = CatalogQueryRequest
 
@@ -118,12 +125,37 @@ type CatalogPage struct {
 	Facets     CatalogFacets `json:"facets,omitempty"`
 }
 type CatalogDetailRequest struct {
+	Language   string `json:"language,omitempty"`
 	ID         string `json:"id"`
+	Season     int    `json:"season,omitempty"`
 	Cursor     string `json:"cursor,omitempty"`
 	Limit      int    `json:"limit"`
 	AnchorPath string `json:"anchorPath,omitempty"`
 }
+
+// CatalogSpecial describes an aired special without a playable route.
+// Keep these announcements separate from catalog episodes and playlists.
+type CatalogSpecial struct {
+	Name    string `json:"name"`
+	AirDate string `json:"airDate"`
+}
+
+type CatalogSeason struct {
+	// Host-owned provenance for assembled seasons. Ignored on live plugin responses.
+	ListingIDs          []string         `json:"listingIds,omitempty"`
+	CombinedParts       bool             `json:"combinedParts,omitempty"`
+	UnavailableSpecials []CatalogSpecial `json:"unavailableSpecials,omitempty"`
+	PluginMetadata
+	Number       int               `json:"number"`
+	Title        string            `json:"title,omitempty"`
+	DisplayTitle string            `json:"displayTitle,omitempty"`
+	EpisodeCount int               `json:"episodeCount,omitempty"`
+	ExternalIDs  map[string]string `json:"externalIds,omitempty"`
+	Loaded       bool              `json:"loaded,omitempty"`
+}
 type CatalogEpisode struct {
+	AirDate    string   `json:"airDate,omitempty"`
+	Special    bool     `json:"special,omitempty"`
 	Path       string   `json:"path"`
 	Name       string   `json:"name"`
 	Season     int      `json:"season,omitempty"`
@@ -133,6 +165,8 @@ type CatalogEpisode struct {
 }
 type CatalogDetail struct {
 	Card              CatalogCard      `json:"card"`
+	Seasons           []CatalogSeason  `json:"seasons,omitempty"`
+	DefaultSeason     int              `json:"defaultSeason,omitempty"`
 	Episodes          []CatalogEpisode `json:"episodes"`
 	NextCursor        string           `json:"nextCursor,omitempty"`
 	UnavailableReason string           `json:"unavailableReason,omitempty"`

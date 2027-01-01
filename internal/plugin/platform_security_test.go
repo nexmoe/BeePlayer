@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nexmoe/BeePlayer/internal/compat"
 )
 
 func TestPackageSecurity(t *testing.T) {
@@ -61,7 +63,7 @@ func TestPackageSecurity(t *testing.T) {
 	})
 	t.Run("user sees BeePlayer entries in a configured catalog", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, `[{"id":"test.legacy","name":"IINA","url":"a/b","compatibility":"iina"},{"id":"test.native","name":"Native","url":"d/e","official":true},{"id":"test.native","name":"Duplicate","url":"a/d"}]`)
+			fmt.Fprint(w, `[{"id":"test.legacy","name":"Legacy","url":"a/b","compatibility":"`+compat.LegacyNamespace+`"},{"id":"test.native","name":"Native","url":"d/e","official":true},{"id":"test.native","name":"Duplicate","url":"a/d"}]`)
 		}))
 		defer server.Close()
 		client := StoreClient{URL: server.URL, Client: server.Client()}

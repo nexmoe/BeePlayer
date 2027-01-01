@@ -1,0 +1,68 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "beeplayer.ext.ytdlp",
+  "category": "source",
+  "name": "$t:name",
+  "version": "1.0.0",
+  "description": "$t:description",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "entry": "main.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "i18n": {
+    "dir": "locales",
+    "defaultLocale": "en"
+  },
+  "settingsSchema": {
+    "page": {
+      "id": "plugin:beeplayer.ext.ytdlp",
+      "title": "$t:name",
+      "icon": "network"
+    },
+    "sections": [
+      {
+        "id": "executable",
+        "title": "$t:executable",
+        "items": [
+          {
+            "type": "button",
+            "key": "binary",
+            "title": "$t:status",
+            "description": "$t:hint",
+            "placeholder": "$t:download",
+            "action": "manageExecutable"
+          }
+        ]
+      },
+      {
+        "id": "playback",
+        "title": "$t:playback",
+        "items": [
+          {
+            "type": "toggle",
+            "key": "enabled",
+            "title": "$t:enable",
+            "default": true
+          },
+          {
+            "type": "input",
+            "key": "searchPath",
+            "title": "$t:path",
+            "description": "$t:pathDesc",
+            "default": ""
+          },
+          {
+            "type": "input",
+            "key": "rawOptions",
+            "title": "$t:raw",
+            "description": "$t:rawDesc",
+            "default": ""
+          }
+        ]
+      }
+    ]
+  }
+}

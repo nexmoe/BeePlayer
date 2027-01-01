@@ -9,85 +9,90 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nexmoe/BeePlayer/internal/extman"
-	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 const StudioID = "io.beeplayer.studio"
 
 func (p *ManagedPlugin) CanToggle() bool {
-	return !p.Builtin || p.OnDemand || p.Manifest.Identifier == StudioID
+	return !p.Builtin || p.Manifest.Identifier == StudioID
 }
 
-// OpenBuiltinSource constructs a native VFS provider without exposing credentials to a script.
-type OpenBuiltinSource func(context.Context, string, vfs.SourceConfig, vfs.SourceCredentials) (vfs.Provider, error)
+// OpenNativeSource constructs a native VFS provider without exposing credentials to a script.
+type OpenNativeSource func(context.Context, string, vfs.SourceConfig, vfs.SourceCredentials) (vfs.Provider, error)
 
-// BuiltinSource contributes a source type from the application binary.
-type BuiltinSource struct {
-	Kind     vfs.SourceKind
-	Manifest Manifest
-	Open     OpenBuiltinSource
+// NativeSource contributes a host-backed source type. Installable adapters require a plugin package.
+type NativeSource struct {
+	Kind        vfs.SourceKind
+	Manifest    Manifest
+	Open        OpenNativeSource
+	Installable bool
 }
 
-func (m *Manager) registerBuiltinSources(sources []BuiltinSource) error {
-	m.builtinSources = make(map[vfs.SourceKind]BuiltinSource, len(sources))
+func (m *Manager) registerNativeSources(sources []NativeSource) error {
+	m.nativeSources = make(map[vfs.SourceKind]NativeSource, len(sources))
 	if err := m.loadBuiltinPreferences(); err != nil {
 		return err
 	}
+	seen := make(map[string]bool, len(sources))
 	for _, source := range sources {
 		id := source.Manifest.Identifier
 		if source.Kind == "" || source.Kind == vfs.SourcePlugin || source.Open == nil ||
-			!identifierPattern.MatchString(id) || id == StudioID || m.plugins[id] != nil || m.builtinSources[source.Kind].Open != nil {
-			return fmt.Errorf("invalid or duplicate built-in source plugin %q", id)
+			!identifierPattern.MatchString(id) || id == StudioID || seen[id] || m.nativeSources[source.Kind].Open != nil {
+			return fmt.Errorf("invalid or duplicate native source plugin %q", id)
+		}
+		seen[id] = true
+		m.nativeSources[source.Kind] = source
+		m.nativeSourceOrder = append(m.nativeSourceOrder, source.Kind)
+		if source.Installable {
+			continue
 		}
 		p := m.managed(source.Manifest, "", false)
 		p.Builtin = true
 		// Source adapters are part of the app. Ignore state written by older
 		// releases that allowed their removal.
-		m.applyBuiltinState(p, builtinPreference{Installed: true, Enabled: true})
+		p.Enabled, p.State = true, StateActive
 		m.plugins[id] = p
-		m.builtinSources[source.Kind] = source
-		m.builtinOrder = append(m.builtinOrder, source.Kind)
 		m.builtinIDs = append(m.builtinIDs, id)
-	}
-	for _, manifest := range builtinExtensionManifests() {
-		p := m.managed(manifest, "", false)
-		p.Builtin, p.OnDemand = true, true
-		m.plugins[manifest.Identifier] = p
-		m.builtinIDs = append(m.builtinIDs, manifest.Identifier)
 	}
 	if m.opts.IncludeStudio {
 		studio := m.managed(Manifest{
 			Identifier: StudioID,
+			Category:   string(CategoryPlayback),
 			Name:       "$t:review.mode.studio", Description: "$t:settings.plugin.builtinStudioDescription",
 			Author: Author{Name: "BeePlayer"},
 		}, "", false)
 		studio.Builtin = true
-		m.applyBuiltinState(studio, builtinPreference{Installed: true, Enabled: m.builtinPrefs[StudioID].Enabled})
+		studio.setBuiltinState(m.builtinPrefs[StudioID].Enabled)
 		m.plugins[StudioID] = studio
 		m.builtinIDs = append(m.builtinIDs, StudioID)
 	}
 	return nil
 }
 
-func (m *Manager) BuiltinSource(kind vfs.SourceKind) (BuiltinSource, bool) {
+func (m *Manager) NativeSource(kind vfs.SourceKind) (NativeSource, bool) {
 	if m == nil {
-		return BuiltinSource{}, false
+		return NativeSource{}, false
 	}
-	source, ok := m.builtinSources[kind]
-	return source, ok && m.BuiltinEnabled(source.Manifest.Identifier)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	source := m.nativeSources[kind]
+	return source, m.activeLocked(source.Manifest.Identifier)
 }
 
-func (m *Manager) BuiltinSourceKinds() []vfs.SourceKind {
+func (m *Manager) InstallableSource(kind vfs.SourceKind) bool {
+	return m != nil && m.nativeSources[kind].Installable
+}
+
+func (m *Manager) NativeSourceKinds() []vfs.SourceKind {
 	if m == nil {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var kinds []vfs.SourceKind
-	for _, kind := range m.builtinOrder {
-		if p := m.plugins[m.builtinSources[kind].Manifest.Identifier]; p.Enabled && !m.closed {
+	for _, kind := range m.nativeSourceOrder {
+		if m.activeLocked(m.nativeSources[kind].Manifest.Identifier) {
 			kinds = append(kinds, kind)
 		}
 	}
@@ -97,9 +102,10 @@ func (m *Manager) BuiltinSourceKinds() []vfs.SourceKind {
 type builtinPreference struct {
 	Installed bool `json:"installed"`
 	Enabled   bool `json:"enabled"`
+	Migrated  bool `json:"migrated,omitempty"`
 }
 
-// BuiltinPlugins returns the catalog, including plugins the user has uninstalled.
+// BuiltinPlugins returns only the plugins that are part of the app.
 func (m *Manager) BuiltinPlugins() []*ManagedPlugin {
 	if m == nil {
 		return nil
@@ -123,30 +129,17 @@ func (m *Manager) setBuiltinEnabled(id string, enabled bool) (bool, error) {
 	if !p.CanToggle() {
 		return true, errors.New("built-in source plugins are always available")
 	}
-	if m.closed || !p.Installed {
-		return true, errors.New("plugin is not installed")
+	if m.closed {
+		return true, errors.New("manager closed")
 	}
-	return true, m.setBuiltinPreferenceLocked(p, builtinPreference{Installed: true, Enabled: enabled})
-}
-
-// SyncBuiltinPackage reflects the installed package managed by the extension downloader.
-// An empty version means the package is absent. Installation and ABI checks remain with ExtMan.
-func (m *Manager) SyncBuiltinPackage(id, version string) {
-	if m == nil {
-		return
+	if p.Enabled == enabled {
+		return true, nil
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	p := m.plugins[id]
-	if m.closed || p == nil || !p.OnDemand {
-		return
+	if err := m.saveBuiltinPreferenceLocked(id, builtinPreference{Installed: true, Enabled: enabled}); err != nil {
+		return true, err
 	}
-	p.Manifest.Version = version
-	enabled := version != ""
-	if pref, ok := m.builtinPrefs[id]; ok {
-		enabled = enabled && pref.Enabled
-	}
-	m.applyBuiltinState(p, builtinPreference{Installed: version != "", Enabled: enabled})
+	p.setBuiltinState(enabled)
+	return true, nil
 }
 
 func (m *Manager) BuiltinEnabled(id string) bool {
@@ -159,15 +152,11 @@ func (m *Manager) BuiltinEnabled(id string) bool {
 	return !m.closed && p != nil && p.Builtin && p.Enabled
 }
 
-func (m *Manager) applyBuiltinState(p *ManagedPlugin, state builtinPreference) {
-	p.Installed, p.Enabled = state.Installed, state.Installed && state.Enabled
-	switch {
-	case p.Enabled:
+func (p *ManagedPlugin) setBuiltinState(enabled bool) {
+	p.Enabled = enabled
+	p.State = StateDisabled
+	if enabled {
 		p.State = StateActive
-	case p.Installed:
-		p.State = StateDisabled
-	default:
-		p.State = StateDiscovered
 	}
 }
 
@@ -189,12 +178,9 @@ func (m *Manager) loadBuiltinPreferences() error {
 	return nil
 }
 
-func (m *Manager) setBuiltinPreferenceLocked(p *ManagedPlugin, state builtinPreference) error {
-	if p.Installed == state.Installed && p.Enabled == state.Enabled {
-		return nil
-	}
+func (m *Manager) saveBuiltinPreferenceLocked(id string, state builtinPreference) error {
 	next := maps.Clone(m.builtinPrefs)
-	next[p.Manifest.Identifier] = state
+	next[id] = state
 	data, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -212,16 +198,5 @@ func (m *Manager) setBuiltinPreferenceLocked(p *ManagedPlugin, state builtinPref
 		return err
 	}
 	m.builtinPrefs = next
-	m.applyBuiltinState(p, state)
 	return nil
-}
-
-func builtinExtensionManifests() []Manifest {
-	if platform.IsMobile() {
-		return nil
-	}
-	return []Manifest{
-		{Identifier: extman.YTDLP, Name: "$t:settings.plugin.ext.ytdlp.name", Description: "$t:settings.plugin.ext.ytdlp.desc", Author: Author{Name: "BeePlayer"}},
-		{Identifier: extman.HDRScopes, Name: "$t:settings.plugin.ext.hdrScopes.name", Description: "$t:settings.plugin.ext.hdrScopes.desc", Author: Author{Name: "BeePlayer"}},
-	}
 }

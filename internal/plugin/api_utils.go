@@ -229,7 +229,7 @@ func (i *PluginInstance) utilsForPlatform(mobile bool) map[string]any {
 	})
 	api["exec"] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, a []moejs.Value) (moejs.Value, error) {
 		if mobile {
-			return moejs.Undefined(), errors.New("iina.utils.exec is unavailable on mobile")
+			return moejs.Undefined(), errors.New("beeplayer.utils.exec is unavailable on mobile")
 		}
 		if i.opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
 			if err := i.checkPermission(PermissionExec); err != nil {

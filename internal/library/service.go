@@ -102,7 +102,17 @@ func (s *Service) SearchMetadata(ctx context.Context, itemID, query string) ([]R
 		title = base
 		year = item.Year
 	}
-	return s.ScrapeQueue.SearchCandidates(ctx, item.Kind, title, year)
+	candidates, err := s.ScrapeQueue.SearchCandidates(ctx, item.Kind, title, year)
+	if item.Kind == "video" && len(candidates) == 0 && (err == nil || errors.Is(err, ErrNoScrapers)) {
+		meta := DecodeMediaMetadata(item.MetadataJSON)
+		if !meta.Live && meta.PluginLibrary == nil {
+			movieCandidates, movieErr := s.ScrapeQueue.SearchCandidates(ctx, "movie", title, year)
+			if movieErr == nil || !errors.Is(movieErr, ErrNoScrapers) || errors.Is(err, ErrNoScrapers) {
+				return movieCandidates, movieErr
+			}
+		}
+	}
+	return candidates, err
 }
 
 func (s *Service) Rematch(ctx context.Context, itemID, providerID, externalID string, lock bool) error {
@@ -110,7 +120,13 @@ func (s *Service) Rematch(ctx context.Context, itemID, providerID, externalID st
 }
 
 func (s *Service) SetScrapeLocked(ctx context.Context, itemID string, locked bool) error {
-	_, err := s.DB.db.ExecuteTables(ctx, CatalogItems, "UPDATE media_items SET scrape_locked=?,updated_at=? WHERE id=?", locked, time.Now().UnixMicro(), itemID)
+	err := s.DB.SetWorkScrapeLocked(ctx, itemID, locked)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	// Standalone videos have no movie/series Work and retain their
+	// per-item lock.
+	_, err = s.DB.db.ExecuteTables(ctx, CatalogItems, "UPDATE media_items SET scrape_locked=?,updated_at=? WHERE id=? AND kind NOT IN ('series','movie')", locked, time.Now().UnixMicro(), itemID)
 	return err
 }
 
@@ -129,13 +145,16 @@ func playbackLimit(limit int) int {
 }
 
 // ContinueWatching includes existing history rows even if the file has not
-// been scanned into the library yet.
+// been scanned into the library yet, keeping only the most recently played
+// entry per media item (e.g. a single episode per series).
 func (s *Service) ContinueWatching(ctx context.Context, limit int) ([]PlaybackEntry, error) {
-	rows, err := progress.list(ctx, s.DB, "WHERE watched=0 AND position_sec>0 ORDER BY last_played_at DESC,media_key LIMIT ?", playbackLimit(limit))
+	want := playbackLimit(limit)
+	rows, err := progress.list(ctx, s.DB, "WHERE watched=0 AND position_sec>0 ORDER BY last_played_at DESC,media_key")
 	if err != nil {
 		return nil, err
 	}
-	out := make([]PlaybackEntry, 0, len(rows))
+	out := make([]PlaybackEntry, 0, min(len(rows), want))
+	seenItem := make(map[string]struct{}, min(len(rows), want))
 	for _, row := range rows {
 		entry := PlaybackEntry{Progress: row}
 		file, err := s.DB.GetMediaFile(ctx, row.MediaKey)
@@ -157,7 +176,16 @@ func (s *Service) ContinueWatching(ctx context.Context, limit int) ([]PlaybackEn
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
+		if entry.Item.ID != "" {
+			if _, dup := seenItem[entry.Item.ID]; dup {
+				continue
+			}
+			seenItem[entry.Item.ID] = struct{}{}
+		}
 		out = append(out, entry)
+		if len(out) >= want {
+			break
+		}
 	}
 	return out, nil
 }
@@ -178,7 +206,7 @@ func (s *Service) NextUp(ctx context.Context, limit int) ([]PlaybackEntry, error
 			AND EXISTS (SELECT 1 FROM media_files f WHERE f.episode_id=e.id)
 			ORDER BY e.season_num,e.episode_num LIMIT 1) AS episode_id FROM ranked WHERE latest=1
 	)`
-	query := watched + " SELECT i." + strings.Join(items.selectCols, ",i.") + ",e." + strings.Join(episodes.selectCols, ",e.") + ",f." + strings.Join(files.selectCols, ",f.") + `
+	query := watched + " SELECT i." + strings.Join(items.selectCols, ",i.") + ",e." + strings.Join(episodes.selectCols, ",e.") + ",f." + strings.Join(files.selectCols, ",f.") + `,next.recency
 		FROM next JOIN episodes e ON e.id=next.episode_id JOIN media_items i ON i.id=next.series_id
 		JOIN media_files f ON f.id=(SELECT id FROM media_files WHERE episode_id=e.id ORDER BY is_local_copy DESC,id LIMIT 1)
 		ORDER BY next.recency DESC,i.id LIMIT ?`
@@ -187,10 +215,20 @@ func (s *Service) NextUp(ctx context.Context, limit int) ([]PlaybackEntry, error
 		return nil, err
 	}
 	out := make([]PlaybackEntry, 0, len(rows.Values))
+	recencyCol := len(items.selectCols) + len(episodes.selectCols) + len(files.selectCols)
 	for _, row := range rows.Values {
 		episode := episodes.decode(row[len(items.selectCols):])
 		file := files.decode(row[len(items.selectCols)+len(episodes.selectCols):])
-		out = append(out, PlaybackEntry{Item: items.decode(row), Episode: &episode, File: &file})
+		var recency time.Time
+		if v, ok := row[recencyCol].(int64); ok {
+			recency = readTime(v)
+		}
+		out = append(out, PlaybackEntry{
+			Item:     items.decode(row),
+			Episode:  &episode,
+			File:     &file,
+			Progress: WatchProgress{LastPlayedAt: recency},
+		})
 	}
 	return out, nil
 }

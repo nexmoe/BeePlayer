@@ -13,6 +13,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/profile"
 )
 
 var Version = "0.5.0"
@@ -84,11 +85,11 @@ func Run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 		}
 		if pluginsDir == "" {
 			var dir string
-			dir, err = os.UserConfigDir()
+			dir, err = profile.DataDir()
 			if err != nil {
 				break
 			}
-			pluginsDir = filepath.Join(dir, "BeePlayer", "plugins")
+			pluginsDir = filepath.Join(dir, "plugins")
 		}
 		src := localPath(cwd, args[1])
 		if args[0] == "link" {
@@ -125,6 +126,22 @@ func localComponent(name string) bool {
 }
 
 var slugSeparators = regexp.MustCompile(`[^a-z0-9]+`)
+
+// ScaffoldPlugin creates a new BeePlayer v2 plugin project at dst using a
+// built-in template profile (v2-basic, v2-welcome-page, v2-osc-stage, or
+// v2-scraper-source) and validates the resulting manifest.
+func ScaffoldPlugin(dst, name, profile string) (plugin.Manifest, error) {
+	if !filepath.IsAbs(dst) {
+		return plugin.Manifest{}, errors.New("absolute destination directory required")
+	}
+	if strings.TrimSpace(name) == "" {
+		return plugin.Manifest{}, errors.New("plugin name is required")
+	}
+	if err := newPlugin(dst, name, "", profile); err != nil {
+		return plugin.Manifest{}, err
+	}
+	return readManifest(dst)
+}
 
 func newPlugin(dst, name, template, profile string) (err error) {
 	if err = os.Mkdir(dst, 0700); err != nil {

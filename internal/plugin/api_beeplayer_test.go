@@ -22,7 +22,7 @@ import (
 
 func installBeePlayerFixture(t *testing.T, dir, name, server string) string {
 	t.Helper()
-	folder := name + ".iinaplugin"
+	folder := name + ".beeplugin"
 	source := filepath.Join("testdata", "beeplayer", folder)
 	dest := filepath.Join(dir, folder)
 	if err := os.CopyFS(dest, os.DirFS(source)); err != nil {

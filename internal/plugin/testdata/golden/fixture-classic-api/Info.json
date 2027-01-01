@@ -1,10 +1,10 @@
 {
   "beeplayerApiVersion": 1,
-  "name": "iina-legacy",
+  "name": "classic-api",
   "author": {
     "name": "BeePlayer"
   },
-  "identifier": "org.beeplayer.iina-legacy",
+  "identifier": "org.beeplayer.classic-api",
   "version": "1.0.0",
   "entry": "main.js",
   "preferencesPage": "prefs.html",

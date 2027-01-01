@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -76,6 +77,11 @@ func TestDoubanSearchDetailAndLookup(t *testing.T) {
 					{"name": "摩根·弗里曼"},
 				},
 			})
+		case "/api/v2/movie/1292052/photos":
+			if r.URL.Query().Get("start") != "0" || r.URL.Query().Get("count") != "20" {
+				t.Errorf("unexpected movie photos query: %s", r.URL.RawQuery)
+			}
+			http.NotFound(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -117,6 +123,96 @@ func TestDoubanSearchDetailAndLookup(t *testing.T) {
 	}
 	if len(detail.Directors) != 1 || len(detail.CastMembers) != 2 {
 		t.Fatalf("unexpected credits: directors=%v cast=%+v", detail.Directors, detail.CastMembers)
+	}
+	if detail.PosterURL != "https://img.doubanio.com/large.jpg" || detail.BackdropURL != "" {
+		t.Fatalf("unexpected artwork: poster=%q backdrop=%q", detail.PosterURL, detail.BackdropURL)
+	}
+}
+
+func TestDoubanDetailCoverBackdropAndVendor(t *testing.T) {
+	const largePoster = "https://img3.doubanio.com/view/photo/l/public/p1.jpg"
+	const normalPoster = "https://img3.doubanio.com/view/photo/m/public/p1.jpg"
+	const backdrop = "https://img3.doubanio.com/view/photo/l/public/p4.jpg"
+	const normalStill = "https://img3.doubanio.com/view/photo/m/public/p7.jpg"
+	for _, tc := range []struct {
+		name, large, photos, wantBackdrop string
+		status                            int
+	}{
+		{
+			name:  "highest resolution widescreen",
+			large: largePoster,
+			photos: `{"photos": [
+				{"image":{"large":{"width":1600,"height":2400,"url":"https://img3.doubanio.com/view/photo/l/public/p2.jpg"}}},
+				{"image":{"large":{"width":4000,"height":3000,"url":"https://img3.doubanio.com/view/photo/l/public/p3.jpg"}}},
+				{"image":{"large":{"width":1920,"height":1080,"url":"` + backdrop + `"},"normal":{"width":600,"height":337,"url":"https://img3.doubanio.com/view/photo/m/public/p4.jpg"}}},
+				{"image":{"large":{"width":1600,"height":900,"url":"https://img3.doubanio.com/view/photo/l/public/p5.jpg"}}},
+				{"image":{"large":{"width":4000,"height":2250}}}
+			]}`,
+			wantBackdrop: backdrop,
+			status:       http.StatusOK,
+		},
+		{
+			name: "normal landscape without widescreen",
+			photos: `{"photos": [
+				{"image":{"large":{"width":1600,"height":2400,"url":"https://img3.doubanio.com/view/photo/l/public/p6.jpg"}}},
+				{"image":{"normal":{"width":600,"height":450,"url":"` + normalStill + `"}}}
+			]}`,
+			wantBackdrop: normalStill,
+			status:       http.StatusOK,
+		},
+		{name: "empty photo list", photos: `{"photos":[]}`, status: http.StatusOK},
+		{name: "empty response", status: http.StatusOK},
+		{name: "photo request failed", status: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/movie/123":
+					http.NotFound(w, r)
+				case "/api/v2/tv/123":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id":        "123",
+						"title":     "Series",
+						"cover_url": "https://img3.doubanio.com/thumbnail.jpg",
+						"pic":       map[string]string{"large": "https://img3.doubanio.com/poster.jpg"},
+						"cover": map[string]any{"image": map[string]any{
+							"large":  map[string]string{"url": tc.large},
+							"normal": map[string]string{"url": normalPoster},
+						}},
+						"vendors": []map[string]string{
+							{"uri": "bilibili://pgc/season/999/extra"},
+							{"uri": "bilibili://pgc/season/12345?h5awaken=douban"},
+						},
+					})
+				case "/api/v2/tv/123/photos":
+					if r.URL.Query().Get("start") != "0" || r.URL.Query().Get("count") != "20" {
+						t.Errorf("unexpected TV photos query: %s", r.URL.RawQuery)
+					}
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.photos)
+				default:
+					t.Errorf("unexpected route: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			douban, err := NewDouban(DoubanOptions{BaseURL: server.URL, Client: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			detail, err := douban.GetDetail(t.Context(), DetailRequest{Kind: "movie", ExternalID: "123"})
+			if err != nil {
+				t.Fatalf("GetDetail: %v", err)
+			}
+			wantPoster := firstText(tc.large, normalPoster)
+			if detail.PosterURL != wantPoster || detail.BackdropURL != tc.wantBackdrop {
+				t.Fatalf("artwork = (%q, %q), want (%q, %q)", detail.PosterURL, detail.BackdropURL, wantPoster, tc.wantBackdrop)
+			}
+			if detail.ExternalIDs[DoubanID] != "123" || detail.ExternalIDs["bilibili-pgc"] != "12345" {
+				t.Errorf("unexpected external IDs: %v", detail.ExternalIDs)
+			}
+		})
 	}
 }
 
@@ -276,5 +372,188 @@ func TestHybridScrapeMergesDoubanAndOMDbRatingsAndSupportsRematch(t *testing.T) 
 	}
 	if _, dup := bySource["omdb"]; dup {
 		t.Fatalf("omdb should not duplicate imdb as a separate rating source: %+v", bySource)
+	}
+}
+
+func TestDoubanDetailCelebritiesPortraitsAndFallback(t *testing.T) {
+	t.Run("fetches celebrities portraits, cleans characters, and filters default avatars", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v2/tv/27063402":
+				// Mirror real Douban Rexxar payload: actors only contain name, no avatar/character.
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":        "27063402",
+					"title":     "黑色五叶草",
+					"year":      "2017",
+					"directors": []map[string]any{{"name": "吉原达矢"}},
+					"actors": []map[string]any{
+						{"name": "梶原岳人"},
+						{"name": "岛崎信长"},
+					},
+				})
+			case "/api/v2/tv/27063402/photos":
+				_ = json.NewEncoder(w).Encode(map[string]any{"photos": []any{}})
+			case "/api/v2/tv/27063402/celebrities":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"directors": []map[string]any{
+						{
+							"name":      "吉原达矢",
+							"character": "导演",
+							"avatar":    map[string]string{"large": "https://img3.doubanio.com/view/personage/m/public/dir1.jpg"},
+						},
+						{
+							"name":      "无头像导演",
+							"character": "导演",
+							"avatar":    map[string]string{"large": "https://img3.doubanio.com/f/vendors/abc/pics/personage-default-medium.png"},
+						},
+					},
+					"actors": []map[string]any{
+						{
+							"name":      "梶原岳人",
+							"character": "配 阿斯塔",
+							"avatar":    map[string]string{"large": "https://img2.doubanio.com/view/personage/m/public/asta.jpg"},
+						},
+						{
+							"name":      "岛崎信长",
+							"character": "饰 尤诺",
+							"avatar":    map[string]string{"normal": "https://img3.doubanio.com/view/personage/m/public/yuno.jpg"},
+						},
+						{
+							"name":      "路人声优",
+							"character": "配音",
+							"avatar":    map[string]string{"large": "https://asset.doubanio.com/cuphead/vendors/pics/personage-default-medium.016343b9cfc5.png"},
+						},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		douban, err := NewDouban(DoubanOptions{BaseURL: server.URL, Client: server.Client(), MinInterval: time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		detail, err := douban.GetDetail(t.Context(), DetailRequest{Kind: "series", ExternalID: "27063402"})
+		if err != nil {
+			t.Fatalf("GetDetail: %v", err)
+		}
+		if len(detail.CastMembers) != 5 {
+			t.Fatalf("expected 5 castMembers (3 actors + 2 directors), got %+v", detail.CastMembers)
+		}
+		if cm := detail.CastMembers[0]; cm.Name != "梶原岳人" || cm.Character != "阿斯塔" || cm.Role != "cast" || cm.ProfileURL != "https://img2.doubanio.com/view/personage/m/public/asta.jpg" {
+			t.Fatalf("unexpected actor[0]: %+v", cm)
+		}
+		if cm := detail.CastMembers[1]; cm.Name != "岛崎信长" || cm.Character != "尤诺" || cm.Role != "cast" || cm.ProfileURL != "https://img3.doubanio.com/view/personage/m/public/yuno.jpg" {
+			t.Fatalf("unexpected actor[1]: %+v", cm)
+		}
+		if cm := detail.CastMembers[2]; cm.Name != "路人声优" || cm.Character != "" || cm.ProfileURL != "" {
+			t.Fatalf("expected default avatar & generic role stripped on actor[2]: %+v", cm)
+		}
+		if cm := detail.CastMembers[3]; cm.Name != "吉原达矢" || cm.Role != "director" || cm.ProfileURL != "https://img3.doubanio.com/view/personage/m/public/dir1.jpg" {
+			t.Fatalf("unexpected director[0]: %+v", cm)
+		}
+		if cm := detail.CastMembers[4]; cm.Name != "无头像导演" || cm.Role != "director" || cm.ProfileURL != "" {
+			t.Fatalf("expected default avatar filtered on director[1]: %+v", cm)
+		}
+	})
+
+	t.Run("falls back to credits endpoint when celebrities returns 404", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v2/movie/1292052":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":     "1292052",
+					"title":  "肖申克的救赎",
+					"actors": []map[string]any{{"name": "蒂姆·罗宾斯"}},
+				})
+			case "/api/v2/movie/1292052/credits":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"items": []map[string]any{{
+						"category":         "演员",
+						"name":             "蒂姆·罗宾斯",
+						"character":        "演员 Actor (饰 安迪·杜佛兰)",
+						"simple_character": "饰 安迪·杜佛兰",
+						"avatar":           map[string]string{"large": "https://img9.doubanio.com/view/celebrity/m/public/p17525.jpg"},
+					}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		douban, err := NewDouban(DoubanOptions{BaseURL: server.URL, Client: server.Client(), MinInterval: time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		detail, err := douban.GetDetail(t.Context(), DetailRequest{Kind: "movie", ExternalID: "1292052"})
+		if err != nil {
+			t.Fatalf("GetDetail: %v", err)
+		}
+		if len(detail.CastMembers) != 1 || detail.CastMembers[0].Character != "安迪·杜佛兰" || detail.CastMembers[0].ProfileURL != "https://img9.doubanio.com/view/celebrity/m/public/p17525.jpg" {
+			t.Fatalf("unexpected credits fallback: %+v", detail.CastMembers)
+		}
+	})
+}
+
+func TestMergeLibraryCastMembersPrefersPortraitsAndHealsLegacyWorks(t *testing.T) {
+	// Portrait-less Douban/OMDb cast must not shadow portrait-rich TMDB/Bangumi cast.
+	legacyDouban := []CastMember{
+		{Name: "梶原岳人", Role: "Actor"},
+		{Name: "岛崎信长", Role: "Actor"},
+	}
+	tmdbCast := []CastMember{
+		{Name: "Gakuto Kajiwara", Character: "Asta", Role: "cast", ProfileURL: "https://image.tmdb.org/t/p/w342/asta.jpg"},
+		{Name: "Nobunaga Shimazaki", Character: "Yuno", Role: "cast", ProfileURL: "https://image.tmdb.org/t/p/w342/yuno.jpg"},
+	}
+	merged := mergeLibraryCastMembers(legacyDouban, tmdbCast)
+	if len(merged) != 2 || merged[0].ProfileURL != tmdbCast[0].ProfileURL || merged[0].Role != "cast" {
+		t.Fatalf("expected portrait-rich incoming cast to replace portrait-less cast: %+v", merged)
+	}
+
+	// Same-name enrichment fills missing portrait & character while keeping existing localized order.
+	sameNameRich := []CastMember{
+		{Name: "梶原岳人", Character: "阿斯塔", Role: "cast", ProfileURL: "https://img2.doubanio.com/asta.jpg"},
+	}
+	mergedSame := mergeLibraryCastMembers(legacyDouban, sameNameRich)
+	if len(mergedSame) != 2 || mergedSame[0].Name != "梶原岳人" || mergedSame[0].ProfileURL != "https://img2.doubanio.com/asta.jpg" || mergedSame[0].Character != "阿斯塔" || mergedSame[0].Role != "cast" {
+		t.Fatalf("expected in-place name enrichment: %+v", mergedSame)
+	}
+
+	// Legacy portrait-less Douban work (Role == "Actor", ProfileURL == "") must trigger a one-time refresh.
+	legacyWork := Work{
+		ID: "work-legacy",
+		Item: MediaItem{
+			Kind:            "series",
+			Title:           "黑色五叶草",
+			PosterKey:       "https://img.doubanio.com/poster.jpg",
+			BackdropKey:     "https://img.doubanio.com/backdrop.jpg",
+			Overview:        "魔法世界的热血冒险故事。",
+			ExternalIDsJSON: `{"douban":"27063402"}`,
+			MetadataJSON: EncodeMediaMetadata(MediaMetadata{
+				ScrapeLanguage: "zh-CN",
+				ScrapedAt:      time.Now().UnixMicro(),
+				CastMembers:    legacyDouban,
+			}),
+		},
+		UpdatedAt: time.Now(),
+	}
+	if legacyWork.ScrapeCovers("zh-CN", nil) {
+		t.Fatal("expected legacy portrait-less Actor work to be treated as stale for one-time portrait refresh")
+	}
+
+	// Once re-scraped with canonical "cast" role (even if no portraits exist), ScrapeCovers returns true.
+	healedWork := legacyWork
+	healedWork.Item.MetadataJSON = EncodeMediaMetadata(MediaMetadata{
+		ScrapeLanguage: "zh-CN",
+		ScrapedAt:      time.Now().UnixMicro(),
+		CastMembers:    []CastMember{{Name: "梶原岳人", Role: "cast"}},
+	})
+	if !healedWork.ScrapeCovers("zh-CN", nil) {
+		t.Fatal("expected normalized cast work to be covered without repeated re-scrapes")
 	}
 }

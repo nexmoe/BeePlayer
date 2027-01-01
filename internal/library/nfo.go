@@ -103,7 +103,7 @@ func (n NFO) externalIDs() map[string]string {
 	return ids
 }
 
-type SidecarArtwork struct{ Poster, Backdrop, Still string }
+type SidecarArtwork struct{ Poster, Backdrop, Still, Logo string }
 
 func DiscoverArtwork(mediaPath string, siblings []vfs.Entry) SidecarArtwork {
 	stem := strings.TrimSuffix(path.Base(mediaPath), path.Ext(mediaPath))
@@ -157,6 +157,10 @@ func discoverArtwork(stem string, siblings []vfs.Entry) SidecarArtwork {
 		switch label {
 		case "fanart", "backdrop":
 			label = "backdrop"
+		case "clearlogo":
+			if !strings.EqualFold(ext, ".png") && !strings.EqualFold(ext, ".webp") {
+				continue
+			}
 		case "poster", "thumb":
 		default:
 			continue
@@ -173,7 +177,7 @@ func discoverArtwork(stem string, siblings []vfs.Entry) SidecarArtwork {
 			poster.name = exact.name
 		}
 	}
-	return SidecarArtwork{poster.name, firstText(ranked["backdrop"].name, exact.name), thumb.name}
+	return SidecarArtwork{Poster: poster.name, Backdrop: firstText(ranked["backdrop"].name, exact.name), Still: thumb.name, Logo: ranked["clearlogo"].name}
 }
 
 func readNFO(ctx context.Context, p vfs.Provider, entries []vfs.Entry, names ...string) (NFO, error) {
@@ -196,7 +200,7 @@ func readNFO(ctx context.Context, p vfs.Provider, entries []vfs.Entry, names ...
 func sidecarSignature(stem string, siblings, series []vfs.Entry) string {
 	paths := map[string]bool{}
 	for _, art := range []SidecarArtwork{discoverArtwork(stem, siblings), discoverArtwork("", series)} {
-		for _, name := range []string{art.Poster, art.Backdrop, art.Still} {
+		for _, name := range []string{art.Poster, art.Backdrop, art.Still, art.Logo} {
 			if name != "" {
 				paths[name] = true
 			}
@@ -275,11 +279,11 @@ func indexSidecars(entries []vfs.Entry) sidecarIndex {
 
 func (index sidecarIndex) forFile(stem string) []vfs.Entry {
 	var entries []vfs.Entry
-	keys := []string{"movie", "tvshow", "poster", "fanart", "backdrop", "thumb"}
+	keys := []string{"movie", "tvshow", "poster", "fanart", "backdrop", "thumb", "clearlogo"}
 	if stem != "" {
 		for _, stem := range downloaderStems(strings.ToLower(stem)) {
 			keys = append(keys, stem)
-			for _, role := range []string{"poster", "fanart", "backdrop", "thumb"} {
+			for _, role := range []string{"poster", "fanart", "backdrop", "thumb", "clearlogo"} {
 				keys = append(keys, stem+"-"+role, stem+"."+role)
 			}
 		}

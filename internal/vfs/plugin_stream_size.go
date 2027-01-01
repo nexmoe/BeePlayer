@@ -11,6 +11,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -189,21 +190,142 @@ func (p sizeProbe) sampleVideo(u *url.URL) int64 {
 	if resp == nil {
 		return 0
 	}
-	defer resp.Body.Close()
 	n := mediaLength(resp)
 	if n == 0 && resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
 		return 0
 	}
 	// Enforce the cap locally even when the server ignores Range.
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
-	p.quality.add(videoHeaderHeight(data))
+	resp.Body.Close()
+	height, _ := p.videoInfo(u, data, n)
+	p.quality.add(height)
 	return n
 }
 
-// A fast-start ISO BMFF track header stores the display dimensions as its
+// A non-fast-start MP4 can have a multi-megabyte moov after mdat. Follow
+// the top-level box lengths in the prefix instead of guessing a tail offset.
+func mp4MetadataOffset(prefix []byte, total int64) int64 {
+	if len(prefix) < 8 || string(prefix[4:8]) != "ftyp" || total <= int64(len(prefix)) {
+		return 0
+	}
+	for off := int64(0); off+8 <= int64(len(prefix)); {
+		box := prefix[off:]
+		n := int64(binary.BigEndian.Uint32(box))
+		if n == 1 && len(box) >= 16 {
+			n = int64(binary.BigEndian.Uint64(box[8:]))
+			if n < 16 {
+				return 0
+			}
+		}
+		if n < 8 || n > total-off {
+			return 0
+		}
+		off += n
+		if string(box[4:8]) == "mdat" {
+			if off >= int64(len(prefix)) && total-off >= 8 {
+				return off
+			}
+			return 0
+		}
+		if off > int64(len(prefix)) {
+			return 0
+		}
+	}
+	return 0
+}
+
+func (p sizeProbe) videoInfo(u *url.URL, prefix []byte, total int64) (int, float64) {
+	if h := videoHeaderHeight(prefix); h > 0 {
+		return h, mp4HeaderDuration(prefix)
+	}
+	offset := mp4MetadataOffset(prefix, total)
+	if offset == 0 {
+		return 0, mp4HeaderDuration(prefix)
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, 800*time.Millisecond)
+	defer cancel()
+	p.ctx = ctx
+	length := min(total-offset, 64<<10)
+	span := "bytes=" + strconv.FormatInt(offset, 10) + "-" + strconv.FormatInt(offset+length-1, 10)
+	resp := p.requestRange(u, http.MethodGet, span)
+	if resp == nil {
+		return 0, 0
+	}
+	defer resp.Body.Close()
+	start, end, size, ok := contentRange(resp.Header.Get("Content-Range"))
+	if resp.StatusCode != http.StatusPartialContent || !ok || start != offset || end >= offset+length || size != total {
+		return 0, 0
+	}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, end-start+1))
+	if len(data) < 8 || string(data[4:8]) != "moov" {
+		return 0, 0
+	}
+	return videoHeaderHeight(data), mp4HeaderDuration(data)
+}
+
+// Read the movie clock from the same bounded prefix used for track height.
+// A missing, truncated or indefinite clock leaves duration unknown.
+func mp4HeaderDuration(data []byte) float64 {
+	if len(data) < 8 || (string(data[4:8]) != "ftyp" && string(data[4:8]) != "moov") {
+		return 0
+	}
+	for len(data) >= 8 {
+		size := uint64(binary.BigEndian.Uint32(data))
+		box := string(data[4:8])
+		header := uint64(8)
+		if size == 1 && len(data) >= 16 {
+			size = binary.BigEndian.Uint64(data[8:])
+			header = 16
+		}
+		if size < header {
+			return 0
+		}
+		payload := data[header:min(size, uint64(len(data)))]
+		switch box {
+		case "moov":
+			data = payload
+			continue
+		case "mvhd":
+			if len(payload) < 20 {
+				return 0
+			}
+			var scale uint32
+			var ticks uint64
+			switch payload[0] {
+			case 0:
+				scale = binary.BigEndian.Uint32(payload[12:])
+				ticks = uint64(binary.BigEndian.Uint32(payload[16:]))
+				if ticks == math.MaxUint32 {
+					return 0
+				}
+			case 1:
+				if len(payload) < 32 {
+					return 0
+				}
+				scale = binary.BigEndian.Uint32(payload[20:])
+				ticks = binary.BigEndian.Uint64(payload[24:])
+				if ticks == math.MaxUint64 {
+					return 0
+				}
+			}
+			if scale == 0 {
+				return 0
+			}
+			return float64(ticks) / float64(scale)
+		}
+		if size >= uint64(len(data)) {
+			return 0
+		}
+		data = data[size:]
+	}
+	return 0
+}
+
+// An ISO BMFF track header stores the display dimensions as its
 // last two 16.16 fixed-point numbers. Audio tracks have zero dimensions.
 func videoHeaderHeight(data []byte) int {
-	if len(data) >= 8 && string(data[4:8]) == "ftyp" {
+	if len(data) >= 8 && (string(data[4:8]) == "ftyp" || string(data[4:8]) == "moov") {
 		for len(data) > 8 {
 			i := bytes.Index(data, []byte("tkhd"))
 			if i < 4 || i+4 >= len(data) {
@@ -378,7 +500,14 @@ func (p sizeProbe) parseTimeline(text string, base *url.URL, rates []hlsRate, ti
 	if len(children) > 0 {
 		qualities := append([]hlsRate{}, variants...)
 		if p.stream.AdFilter != nil {
-			verified, err := hls.FilterVariants(p.ctx, text, children, p.stream.AdFilter, p.fetchPlaylist)
+			// The normal player may verify variants concurrently. During
+			// probing even the child manifests share the same network slot.
+			var fetchMu sync.Mutex
+			verified, err := hls.FilterVariants(p.ctx, text, children, p.stream.AdFilter, func(ctx context.Context, child *url.URL) (string, *url.URL, error) {
+				fetchMu.Lock()
+				defer fetchMu.Unlock()
+				return p.fetchPlaylist(ctx, child)
+			})
 			if err != nil {
 				return nil
 			}
@@ -398,12 +527,8 @@ func (p sizeProbe) parseTimeline(text string, base *url.URL, rates []hlsRate, ti
 	return &mediaTimeline{base: base, parts: parts, duration: duration, rates: rates, cuts: cuts, timelineID: timelineID}
 }
 
-func (p sizeProbe) playlist(u *url.URL, rates []hlsRate) StreamSize {
-	timeline := p.timeline(u, rates)
-	if timeline == nil {
-		return StreamSize{}
-	}
-	base, parts, duration, rates := timeline.base, timeline.parts, timeline.duration, timeline.rates
+func (timeline *mediaTimeline) declaredSize() StreamSize {
+	rates, duration := timeline.rates, timeline.duration
 	var fallback StreamSize
 	if len(rates) > 0 {
 		low, high := rates[0].bps, rates[0].bps
@@ -417,6 +542,18 @@ func (p sizeProbe) playlist(u *url.URL, rates []hlsRate) StreamSize {
 		if high > low {
 			fallback.UpperBytes = int64(high * duration / 8)
 		}
+	}
+	return fallback
+}
+
+func (p sizeProbe) playlist(u *url.URL, rates []hlsRate) StreamSize {
+	timeline := p.timeline(u, rates)
+	if timeline == nil {
+		return StreamSize{}
+	}
+	base, parts, duration, rates := timeline.base, timeline.parts, timeline.duration, timeline.rates
+	fallback := timeline.declaredSize()
+	if len(rates) > 0 {
 		// BANDWIDTH alone is a peak and may greatly overstate an entire
 		// movie. Prefer sampled media when there is only one rendition.
 		if len(rates) > 1 || rates[0].average && p.quality.low != 0 {

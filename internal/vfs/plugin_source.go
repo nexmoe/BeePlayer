@@ -354,12 +354,13 @@ func (s *PluginSource) ResolvePlaybackStream(ctx context.Context, name string) (
 	alternatives := stream.Alternatives
 	stream.Alternatives = nil
 	for _, alt := range alternatives {
-		if len(stream.Alternatives) >= 4 {
+		if len(stream.Alternatives) >= 11 {
 			break
 		}
 		u, err := url.Parse(alt.URL)
-		if alt.Expired() || stream.SourceGroup == "" || alt.SourceGroup != stream.SourceGroup || alt.Language != stream.Language ||
-			seen[alt.URL] || err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Fragment != "" || !s.opts.AllowsURL(alt.URL) || !alt.IsAdaptiveManifest() {
+		langConflict := stream.Language != "" && alt.Language != "" && alt.Language != stream.Language
+		if alt.Expired() || stream.SourceGroup == "" || alt.SourceGroup != stream.SourceGroup || langConflict ||
+			seen[alt.URL] || err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Fragment != "" || !s.opts.AllowsURL(alt.URL) || (!alt.IsAdaptiveManifest() && !alt.Direct) {
 			continue
 		}
 		seen[alt.URL] = true
@@ -392,6 +393,10 @@ func (s *PluginSource) OpenRange(ctx context.Context, name string, offset, lengt
 	if err != nil {
 		return nil, 0, err
 	}
+	return s.openStreamRange(ctx, stream, offset, length, false)
+}
+
+func (s *PluginSource) openStreamRange(ctx context.Context, stream PluginStream, offset, length int64, download bool) (ReadSeekCloser, int64, error) {
 	u, err := url.Parse(stream.URL)
 	if err != nil {
 		return nil, 0, fs.ErrPermission
@@ -413,6 +418,13 @@ func (s *PluginSource) OpenRange(ctx context.Context, name string, offset, lengt
 		for k, values := range headers {
 			req.Header[k] = values
 		}
-		return doHTTP(client, req)
+		resp, err := doHTTP(client, req)
+		if download && err == nil && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent) {
+			if err = checkDownloadBody(resp, offset); err != nil {
+				resp.Body.Close()
+				return nil, err
+			}
+		}
+		return resp, err
 	}, u, offset, length)
 }

@@ -12,8 +12,8 @@ import (
 )
 
 func TestStore(t *testing.T) {
-	t.Run("user reads a catalog in IINA format", func(t *testing.T) {
-		// Given an HTTP server publishing the IINA catalog format.
+	t.Run("user reads a catalog in the legacy format", func(t *testing.T) {
+		// Given an HTTP server publishing the legacy catalog format.
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`[{"id":"org.example.test","name":"Test","url":"https://github.com/example/test","desc":"Description"}]`))
 		}))
@@ -38,39 +38,39 @@ func TestStore(t *testing.T) {
 			display string
 		}{
 			{
-				raw:     "https://github.com/iina/plugin-online-media",
-				slug:    "iina/plugin-online-media",
+				raw:     "https://github.com/test-catalog/plugin-online-media",
+				slug:    "test-catalog/plugin-online-media",
 				ok:      true,
-				browse:  "https://github.com/iina/plugin-online-media",
-				display: "github.com/iina/plugin-online-media",
+				browse:  "https://github.com/test-catalog/plugin-online-media",
+				display: "github.com/test-catalog/plugin-online-media",
 			},
 			{
-				raw:     "https://github.com/ozykhan/iina-airplay.git/",
-				slug:    "ozykhan/iina-airplay",
+				raw:     "https://github.com/test-owner/airplay.git/",
+				slug:    "test-owner/airplay",
 				ok:      true,
-				browse:  "https://github.com/ozykhan/iina-airplay",
-				display: "github.com/ozykhan/iina-airplay",
+				browse:  "https://github.com/test-owner/airplay",
+				display: "github.com/test-owner/airplay",
 			},
 			{
-				raw:     "iina/plugin-opensub",
-				slug:    "iina/plugin-opensub",
+				raw:     "test-catalog/plugin-opensub",
+				slug:    "test-catalog/plugin-opensub",
 				ok:      true,
-				browse:  "https://github.com/iina/plugin-opensub",
-				display: "github.com/iina/plugin-opensub",
+				browse:  "https://github.com/test-catalog/plugin-opensub",
+				display: "github.com/test-catalog/plugin-opensub",
 			},
 			{
-				raw:     "https://git.notfire.cc/notfire/iina-listenbrainz",
+				raw:     "https://git.notfire.cc/test-owner/listenbrainz",
 				slug:    "",
 				ok:      false,
-				browse:  "https://git.notfire.cc/notfire/iina-listenbrainz",
-				display: "git.notfire.cc/notfire/iina-listenbrainz",
+				browse:  "https://git.notfire.cc/test-owner/listenbrainz",
+				display: "git.notfire.cc/test-owner/listenbrainz",
 			},
 			{
-				raw:     "https://github.com/roody102/iina-auto-crop/archive/HEAD.zip",
+				raw:     "https://github.com/test-owner/auto-crop/archive/HEAD.zip",
 				slug:    "",
 				ok:      false,
-				browse:  "https://github.com/roody102/iina-auto-crop/archive/HEAD.zip",
-				display: "github.com/roody102/iina-auto-crop/archive/HEAD.zip",
+				browse:  "https://github.com/test-owner/auto-crop/archive/HEAD.zip",
+				display: "github.com/test-owner/auto-crop/archive/HEAD.zip",
 			},
 		}
 		for _, tc := range cases {
@@ -118,7 +118,7 @@ func TestStore(t *testing.T) {
 			inputs = append(inputs, fmt.Sprintf("https://github.com/owner%d/plugin-%d", i, i))
 		}
 		// Duplicate with different case + non-GitHub URL should be ignored cleanly.
-		inputs = append(inputs, "OWNER0/PLUGIN-0", "https://git.notfire.cc/notfire/iina-listenbrainz")
+		inputs = append(inputs, "OWNER0/PLUGIN-0", "https://git.notfire.cc/test-owner/listenbrainz")
 
 		client := StoreClient{GitHubAPIBase: srv.URL, Client: srv.Client()}
 		stars, err := client.FetchGitHubStars(context.Background(), inputs)
@@ -145,13 +145,13 @@ func TestStore(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"items": []map[string]any{{"full_name": "iina/plugin-online-media", "stargazers_count": 51}},
+				"items": []map[string]any{{"full_name": "test-catalog/plugin-online-media", "stargazers_count": 51}},
 			})
 		}))
 		defer srv.Close()
 
 		var inputs []string
-		inputs = append(inputs, "https://github.com/iina/plugin-online-media")
+		inputs = append(inputs, "https://github.com/test-catalog/plugin-online-media")
 		for i := range 22 {
 			inputs = append(inputs, fmt.Sprintf("https://github.com/org/repo-%02d", i))
 		}
@@ -160,7 +160,7 @@ func TestStore(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "rate limited") {
 			t.Fatalf("expected rate limited error, got %v", err)
 		}
-		if stars["iina/plugin-online-media"] != 51 {
+		if stars["test-catalog/plugin-online-media"] != 51 {
 			t.Fatalf("expected partial stars from batch 1 to be preserved, got %#v", stars)
 		}
 	})
@@ -172,7 +172,7 @@ func TestStore(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"items": []map[string]any{
 						{
-							"full_name":        "mhajder/iina-jellyfin",
+							"full_name":        "test-owner/jellyfin",
 							"stargazers_count": 1240,
 							"forks_count":      84,
 							"pushed_at":        "2026-04-10T12:00:00Z",
@@ -180,16 +180,16 @@ func TestStore(t *testing.T) {
 							"license":          map[string]any{"spdx_id": "MIT", "name": "MIT License"},
 						},
 						{
-							"full_name":        "iina/plugin-online-media",
+							"full_name":        "test-catalog/plugin-online-media",
 							"stargazers_count": 51,
 							"forks_count":      14,
 							"pushed_at":        "2026-03-01T08:00:00Z",
-							"owner":            map[string]any{"login": "iina"},
+							"owner":            map[string]any{"login": "test-catalog"},
 							"license":          map[string]any{"spdx_id": "NOASSERTION", "name": "Other"},
 						},
 					},
 				})
-			case "/repos/mhajder/iina-jellyfin/releases":
+			case "/repos/test-owner/jellyfin/releases":
 				_ = json.NewEncoder(w).Encode([]map[string]any{
 					{
 						"tag_name":     "v1.5.0-beta.1",
@@ -212,7 +212,7 @@ func TestStore(t *testing.T) {
 						"assets":   []map[string]any{{"download_count": 9999}},
 					},
 				})
-			case "/repos/iina/plugin-online-media/releases":
+			case "/repos/test-catalog/plugin-online-media/releases":
 				_ = json.NewEncoder(w).Encode([]map[string]any{})
 			default:
 				http.NotFound(w, r)
@@ -222,15 +222,15 @@ func TestStore(t *testing.T) {
 
 		client := StoreClient{GitHubAPIBase: srv.URL, Client: srv.Client()}
 		stats, err := client.FetchGitHubRepoStats(context.Background(), []string{
-			"https://github.com/mhajder/iina-jellyfin",
-			"https://github.com/iina/plugin-online-media",
+			"https://github.com/test-owner/jellyfin",
+			"https://github.com/test-catalog/plugin-online-media",
 		})
 		if err != nil {
 			t.Fatalf("FetchGitHubRepoStats: %v", err)
 		}
-		jf, ok := stats["mhajder/iina-jellyfin"]
+		jf, ok := stats["test-owner/jellyfin"]
 		if !ok {
-			t.Fatalf("missing mhajder/iina-jellyfin stats: %#v", stats)
+			t.Fatalf("missing test-owner/jellyfin stats: %#v", stats)
 		}
 		if !jf.HasStars || jf.Stars != 1240 {
 			t.Errorf("Stars = (%d, %v), want (1240, true)", jf.Stars, jf.HasStars)
@@ -254,7 +254,7 @@ func TestStore(t *testing.T) {
 			t.Error("expected non-zero UpdatedAt")
 		}
 
-		om := stats["iina/plugin-online-media"]
+		om := stats["test-catalog/plugin-online-media"]
 		if om.HasDownloads {
 			t.Errorf("repo with empty releases should not set HasDownloads, got %+v", om)
 		}
@@ -286,16 +286,16 @@ func TestStore(t *testing.T) {
 
 		unghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/repos/mhajder/iina-jellyfin":
+			case "/repos/test-owner/jellyfin":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"repo": map[string]any{
-						"repo":     "mhajder/iina-jellyfin",
+						"repo":     "test-owner/jellyfin",
 						"stars":    102,
 						"forks":    12,
 						"pushedAt": "2026-12-20T12:04:11Z",
 					},
 				})
-			case "/repos/mhajder/iina-jellyfin/releases":
+			case "/repos/test-owner/jellyfin/releases":
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"releases": []map[string]any{
 						{
@@ -318,11 +318,11 @@ func TestStore(t *testing.T) {
 			UnghAPIBase:   unghSrv.URL,
 			Client:        ghSrv.Client(),
 		}
-		stats, err := client.FetchGitHubRepoStats(context.Background(), []string{"https://github.com/mhajder/iina-jellyfin"})
+		stats, err := client.FetchGitHubRepoStats(context.Background(), []string{"https://github.com/test-owner/jellyfin"})
 		if err != nil {
 			t.Fatalf("expected fallback to succeed without error, got %v", err)
 		}
-		st := stats["mhajder/iina-jellyfin"]
+		st := stats["test-owner/jellyfin"]
 		if !st.HasStars || st.Stars != 102 || !st.HasDownloads || st.Downloads != 4266 || !st.HasForks || st.Forks != 12 || st.LatestVersion != "v0.11.0" {
 			t.Fatalf("unexpected fallback stats: %+v", st)
 		}

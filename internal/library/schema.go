@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-const schemaVersion = 7
+const schemaVersion = 11
 
 var schema = []string{
 	`CREATE TABLE sources (
@@ -119,6 +119,18 @@ func migrateSchema(ctx context.Context, database *sqlite.DB) error {
 				return err
 			}
 		}
+		if version < 7 {
+			for _, stmt := range onlineSchema {
+				if _, err := tx.Execute(stmt); err != nil {
+					return err
+				}
+			}
+		}
+		if version < 8 {
+			if err := migrateSyncV2(tx); err != nil {
+				return err
+			}
+		}
 		if version < 3 {
 			// Version 2 already has triggers that refresh FTS when these
 			// derived fields change. Earlier versions populate FTS below.
@@ -135,9 +147,25 @@ func migrateSchema(ctx context.Context, database *sqlite.DB) error {
 				}
 			}
 		}
-		if version < 7 {
-			for _, stmt := range onlineSchema {
-				if _, err := tx.Execute(stmt); err != nil {
+		// Device-local metadata tables are additive for existing libraries.
+		for _, stmt := range []string{scrapeCacheSchema, catalogDetailsSchema} {
+			if _, err := tx.Execute(stmt); err != nil {
+				return err
+			}
+		}
+		if version < 9 {
+			if err := migrateWorks(tx); err != nil {
+				return err
+			}
+		}
+		if version == 9 {
+			if err := migrateWorkTranslations(tx); err != nil {
+				return err
+			}
+		}
+		if version < 11 {
+			for _, column := range []string{"route", "catalog_json"} {
+				if _, err := tx.Execute("ALTER TABLE downloads ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''"); err != nil {
 					return err
 				}
 			}
@@ -148,6 +176,65 @@ func migrateSchema(ctx context.Context, database *sqlite.DB) error {
 		}
 		return nil
 	})
+}
+
+func migrateSyncV2(tx *sqlite.Tx) error {
+	for _, stmt := range []string{
+		`ALTER TABLE media_items ADD COLUMN poster_fallback_url TEXT NOT NULL DEFAULT ''`,
+		`CREATE TABLE IF NOT EXISTS sync_outbox (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT NOT NULL, kind TEXT NOT NULL,
+			entity_key TEXT NOT NULL, hlc TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, payload BLOB,
+			UNIQUE(domain, kind, entity_key)
+		)`,
+		`CREATE TABLE IF NOT EXISTS sync_cursors (
+			transport_id TEXT NOT NULL, scope TEXT NOT NULL, cursor_value TEXT NOT NULL,
+			updated_at INTEGER NOT NULL, PRIMARY KEY(transport_id, scope)
+		)`,
+		`CREATE TABLE IF NOT EXISTS sync_tombstones_v2 (
+			domain TEXT NOT NULL, kind TEXT NOT NULL, entity_key TEXT NOT NULL,
+			hlc TEXT NOT NULL, deleted_at_ms INTEGER NOT NULL, PRIMARY KEY(domain, kind, entity_key)
+		)`,
+		// Live rows need to retain their full HLC across imports and restarts.
+		// The legacy stamp identifies the row version to which the HLC belongs.
+		`CREATE TABLE sync_live_clocks_v2 (
+			domain TEXT NOT NULL, kind TEXT NOT NULL, entity_key TEXT NOT NULL, hlc TEXT NOT NULL,
+			updated_at INTEGER NOT NULL, sync_rev INTEGER NOT NULL, PRIMARY KEY(domain, kind, entity_key)
+		)`,
+	} {
+		if _, err := tx.Execute(stmt); err != nil {
+			return err
+		}
+	}
+	// Catalog rows have no legacy revision. Give local writes a clock here;
+	// the apply transaction replaces it with the exact remote HLC.
+	for _, entry := range []struct{ table, key, changed string }{
+		{"catalog_items", "id", "OLD.card_json IS NOT NEW.card_json"},
+		{"catalog_plays", "file_id", "OLD.catalog_id IS NOT NEW.catalog_id OR OLD.path IS NOT NEW.path OR OLD.name IS NOT NEW.name OR OLD.season IS NOT NEW.season OR OLD.episode IS NOT NEW.episode"},
+	} {
+		for _, event := range []string{"INSERT", "UPDATE"} {
+			when := ""
+			if event == "UPDATE" {
+				when = " WHEN " + entry.changed
+			}
+			query := fmt.Sprintf(`CREATE TRIGGER sync_v2_%s_%s AFTER %s ON %s%s BEGIN
+				INSERT INTO sync_live_clocks_v2
+				SELECT 'playback','%s',NEW.%s,printf('%%016x-0000-catalog',ms),ms,0
+				FROM (SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS ms) WHERE true
+				ON CONFLICT(domain,kind,entity_key) DO UPDATE SET
+					hlc=printf('%%016x-0000-catalog',max(excluded.updated_at,updated_at+1)),
+					updated_at=max(excluded.updated_at,updated_at+1);
+			END`, entry.table, event, event, entry.table, when, entry.table, entry.key)
+			if _, err := tx.Execute(query); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Execute(fmt.Sprintf(`CREATE TRIGGER sync_v2_%s_DELETE AFTER DELETE ON %s BEGIN
+			DELETE FROM sync_live_clocks_v2 WHERE domain='playback' AND kind='%s' AND entity_key=OLD.%s;
+		END`, entry.table, entry.table, entry.table, entry.key)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func dropFTSTriggers(tx *sqlite.Tx) error {
@@ -167,6 +254,14 @@ func recreateFTSTriggers(tx *sqlite.Tx) error {
 	}
 	return createFTSTriggers(tx)
 }
+
+const ftsMediaFilesDeleteTrigger = `CREATE TRIGGER fts_media_files_DELETE AFTER DELETE ON media_files
+		WHEN OLD.file_stem <> ''
+		BEGIN
+			DELETE FROM media_fts WHERE rowid IN (SELECT rowid FROM media_items WHERE id = COALESCE(OLD.item_id, (SELECT series_id FROM episodes WHERE id=OLD.episode_id)));
+			INSERT INTO media_fts(rowid,item_id,title,original_title,pinyin_full,pinyin_initials,year,file_stem,normalized,grams)
+			SELECT * FROM media_fts_rows WHERE item_id = COALESCE(OLD.item_id, (SELECT series_id FROM episodes WHERE id=OLD.episode_id));
+		END`
 
 func createFTSTriggers(tx *sqlite.Tx) error {
 	// Guard every FTS trigger so metadata/episode/file writes that do not alter
@@ -223,13 +318,7 @@ func createFTSTriggers(tx *sqlite.Tx) error {
 				NEW.item_id, (SELECT series_id FROM episodes WHERE id=NEW.episode_id)
 			);
 		END`,
-		`CREATE TRIGGER fts_media_files_DELETE AFTER DELETE ON media_files
-		WHEN OLD.file_stem <> ''
-		BEGIN
-			DELETE FROM media_fts WHERE rowid IN (SELECT rowid FROM media_items WHERE id = COALESCE(OLD.item_id, (SELECT series_id FROM episodes WHERE id=OLD.episode_id)));
-			INSERT INTO media_fts(rowid,item_id,title,original_title,pinyin_full,pinyin_initials,year,file_stem,normalized,grams)
-			SELECT * FROM media_fts_rows WHERE item_id = COALESCE(OLD.item_id, (SELECT series_id FROM episodes WHERE id=OLD.episode_id));
-		END`,
+		ftsMediaFilesDeleteTrigger,
 	}
 	for _, sql := range triggers {
 		if _, err := tx.Execute(sql); err != nil {

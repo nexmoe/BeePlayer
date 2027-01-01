@@ -1,0 +1,19 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "io.beeplayer.source.fnos",
+  "name": "$t:welcome.sources.fnosName",
+  "version": "1.0.1",
+  "description": "$t:settings.plugin.builtinSource.fnos",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "entry": "main.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "i18n": {
+    "defaultLocale": "en",
+    "dir": "locales"
+  },
+  "icon": "icon.png"
+}

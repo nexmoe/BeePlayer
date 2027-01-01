@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/config"
 )
 
@@ -77,7 +78,7 @@ func (*goldenPlayer) GetString(key string) (string, error) {
 
 func TestGoldenPackages(t *testing.T) {
 	for _, tc := range []struct{ name, result, event string }{
-		{"iina-legacy", "legacy", ""}, {"dual-target", "enhanced", ""}, {"sdui-fullwindow", "sdui", "onWelcomeOpen"}, {"webview-bridge", "bridge", "onRoute:/bridge"}, {"stage-danmaku", "stage", "onPlayerOpen"}, {"hostile-chaos", "hostile", ""},
+		{"classic-api", "legacy", ""}, {"dual-target", "enhanced", ""}, {"sdui-fullwindow", "sdui", "onWelcomeOpen"}, {"webview-bridge", "bridge", "onRoute:/bridge"}, {"stage-danmaku", "stage", "onPlayerOpen"}, {"hostile-chaos", "hostile", ""},
 	} {
 		t.Run("user installs and runs "+tc.name, func(t *testing.T) {
 			// Given an archive and a fresh plugin registry.
@@ -116,7 +117,7 @@ func TestGoldenPackages(t *testing.T) {
 				t.Fatal(m.State(id))
 			}
 			inst := m.GlobalInstance(id)
-			if tc.name == "iina-legacy" {
+			if tc.name == "classic-api" {
 				if e = m.AddPlayer(id, &goldenPlayer{&hookTestPlayer{hooks: map[string]func(func()){}}}); e != nil {
 					t.Fatal(e)
 				}
@@ -127,8 +128,8 @@ func TestGoldenPackages(t *testing.T) {
 				t.Fatalf("got %v", result)
 			}
 			switch tc.name {
-			case "iina-legacy":
-				if result := mustEval(t, inst, `typeof iina==="undefined" && beeplayer.apiVersion===1`); result != true {
+			case "classic-api":
+				if result := mustEval(t, inst, `typeof globalThis["`+compat.LegacyNamespace+`"]==="undefined" && beeplayer.apiVersion===1`); result != true {
 					t.Fatal(result)
 				}
 				menu, e := inst.BuildPlaylistMenu(4)

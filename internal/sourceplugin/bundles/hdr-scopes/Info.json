@@ -1,0 +1,12 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "beeplayer.ext.hdr-scopes",
+  "category": "playback",
+  "name": "$t:name",
+  "version": "1.0.0",
+  "description": "$t:description",
+  "author": {"name": "BeePlayer"},
+  "entry": "main.js",
+  "activationEvents": ["onStartup"],
+  "i18n": {"dir": "locales", "defaultLocale": "en"}
+}

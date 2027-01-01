@@ -118,7 +118,7 @@ func check(dir string) checkResult {
 	if shape != nil {
 		a.issue(1, plugin.ERR_MANIFEST_INVALID, shape.Error(), "")
 	}
-	for _, name := range []string{m.Entry, m.GlobalEntry, m.PreferencesPage, m.HelpPage} {
+	for _, name := range []string{m.Entry, m.GlobalEntry, m.PreferencesPage, m.HelpPage, m.Icon} {
 		if name == m.HelpPage && strings.HasPrefix(name, "https://") {
 			continue
 		}

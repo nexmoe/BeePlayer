@@ -18,7 +18,7 @@ import (
 )
 
 // Keep unversioned development builds aligned with the default in mygo.config.ts.
-const defaultBeePlayerVersion = "1.0.0"
+const defaultBeePlayerVersion = "1.3.6"
 
 type InstanceOptions struct {
 	IncludeStudio     bool

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/MoeForge/moejs/syntax"
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/plugin/testharness"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
@@ -127,8 +128,8 @@ func (j *jsAudit) call(c *syntax.CallExpr, line int) {
 		j.module(line, first)
 		return
 	}
-	if strings.HasPrefix(name, "iina.") {
-		j.issue(line, plugin.ERR_MANIFEST_INVALID, "IINA plugin API has been removed", "Use the BeePlayer plugin API.")
+	if strings.HasPrefix(name, compat.LegacyNamespace+".") {
+		j.issue(line, plugin.ERR_MANIFEST_INVALID, "This legacy plugin API is unsupported", "Use the BeePlayer plugin API.")
 		return
 	}
 	perm := j.perms[name]

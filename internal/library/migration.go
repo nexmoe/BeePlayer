@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	historyMigration        = "history.json-v1"
-	seasonMetadataMigration = "series-season-metadata-v1"
+	historyMigration            = "history.json-v1"
+	seasonMetadataMigration     = "series-season-metadata-v1"
+	localPersonalVideoMigration = "local-personal-video-v1"
 )
 
 func (d *DB) migrateSeriesSeasonMetadata(ctx context.Context) error {
@@ -39,6 +40,75 @@ func (d *DB) migrateSeriesSeasonMetadata(ctx context.Context) error {
 		}
 		_, err = tx.Execute("INSERT INTO data_migrations VALUES (?)", seasonMetadataMigration)
 		return err
+	})
+}
+
+func (d *DB) migrateLocalPersonalVideos(ctx context.Context) error {
+	const query = "SELECT 1 FROM data_migrations WHERE name=?"
+	rows, err := d.db.Query(ctx, query, localPersonalVideoMigration)
+	if err != nil || len(rows.Values) != 0 {
+		return err
+	}
+	return d.db.TransactionFuncTablesDynamic(ctx, func(tx *sqlite.Tx) (CatalogMask, error) {
+		rows, err := tx.Query(query, localPersonalVideoMigration)
+		if err != nil || len(rows.Values) != 0 {
+			return 0, err
+		}
+		candidates, err := txList(tx, items, `WHERE kind='movie' AND scrape_locked=0 AND overview='' AND rating=0
+			AND external_ids_json IN ('','{}')
+			AND (poster_key='' OR poster_key LIKE 'frame:%' OR poster_key LIKE 'embedded:%')`)
+		if err != nil {
+			return 0, err
+		}
+		var touched CatalogMask
+		for _, item := range candidates {
+			if !isUnenrichedMovieRow(item) {
+				continue
+			}
+			attached, err := listMovieSourceFilesTx(tx, item.ID)
+			if err != nil {
+				return 0, err
+			}
+			if len(attached) == 0 {
+				continue
+			}
+			allStorage := true
+			for _, f := range attached {
+				if !isStorageSourceKind(f.sourceKind) {
+					allStorage = false
+					break
+				}
+			}
+			if !allStorage {
+				continue
+			}
+			var toDemote []movieFileSource
+			if !item.scrapePending && canDemoteAttachedMovieFiles(attached) {
+				toDemote = attached
+			} else {
+				for _, f := range attached {
+					if isCinemaReleaseName(f.file.Path) {
+						continue
+					}
+					parsed := ParseFilename(f.file.Path)
+					if isPersonalVideoFilename(f.file.Path) || isShortUntaggedVideo(f.file.Path, parsed, f.file.DurationSec) {
+						toDemote = append(toDemote, f)
+					}
+				}
+			}
+			if len(toDemote) == 0 {
+				continue
+			}
+			mask, err := demoteMovieFilesToVideoTx(tx, item, len(attached), toDemote, true)
+			if err != nil {
+				return 0, err
+			}
+			touched |= mask
+		}
+		if _, err := tx.Execute("INSERT INTO data_migrations VALUES (?)", localPersonalVideoMigration); err != nil {
+			return 0, err
+		}
+		return touched, nil
 	})
 }
 

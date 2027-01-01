@@ -12,6 +12,7 @@ import (
 	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
 	"github.com/MoeForge/moejs/eventloop"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 var extensionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
@@ -202,11 +203,29 @@ func (p *extensionObject) callArgs(ctx context.Context, method string, inputs []
 			return moejs.Undefined(), nil
 		})
 		errHandler := rt.Function("reject", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
-			if reason := i.cleanCallbackError(callbackReason(rt, moejs.Arg(args, 0))); reason != "" {
-				send(result{err: errors.New(reason)})
-				return moejs.Undefined(), nil
+			value := moejs.Arg(args, 0)
+			reason := i.cleanCallbackError(callbackReason(rt, value))
+			if reason == "" {
+				reason = fmt.Sprintf("plugin callback %s rejected", callbackDisplayName(method))
 			}
-			send(result{err: fmt.Errorf("plugin callback %s rejected", callbackDisplayName(method))})
+			err := errors.New(reason)
+			if callbackDisplayName(method) == "getCatalogDetail" && value.IsObject() {
+				// The public message may omit the cause. Read only recognized
+				// diagnostic codes, including non-enumerable Error properties.
+				if code, e := rt.Get(value, "diagReason"); e == nil && code.IsString() {
+					switch code.String() {
+					case "timeout":
+						err = fmt.Errorf("%s: %w", reason, context.DeadlineExceeded)
+					case "network":
+						err = fmt.Errorf("%s: %w", reason, vfs.ErrCatalogNetwork)
+					case "not found", "HTTP 404":
+						err = fmt.Errorf("%s: %w", reason, fs.ErrNotExist)
+					case "invalid JSON", "no list":
+						err = fmt.Errorf("%s: %w", reason, fs.ErrInvalid)
+					}
+				}
+			}
+			send(result{err: err})
 			return moejs.Undefined(), nil
 		})
 		if _, err := rt.CallFunction(then, value, okHandler, errHandler); err != nil {

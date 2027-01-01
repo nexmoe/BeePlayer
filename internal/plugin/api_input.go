@@ -13,7 +13,7 @@ import (
 
 type InputHost interface{ KeyBindings() map[string]any }
 
-// InputEvent is a player input event. Key is an mpv key code or an IINA
+// InputEvent is a player input event. Key is an mpv key code or an
 // mouse button identifier. Args are passed to the JavaScript listener.
 type InputEvent struct {
 	Type string
@@ -114,7 +114,7 @@ func (i *PluginInstance) inputAPI() map[string]any {
 					return moejs.Undefined(), err
 				}
 			}
-			prio := 100.0 // IINA defaults to PRIORITY_LOW.
+			prio := 100.0 // Default to low priority.
 			v, err := i.rt.ToGo(priority)
 			if err != nil {
 				return moejs.Undefined(), err

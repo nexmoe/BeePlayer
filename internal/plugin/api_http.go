@@ -106,14 +106,26 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 	if err != nil {
 		return nil, err
 	}
+	v2 := i.opts.Manifest.BeePlayerAPIVersion >= BeePlayerAPIVersionV2
+	defaultTimeoutMs := i.httpClient.Timeout.Milliseconds()
+	timeoutMs := defaultTimeoutMs
+	// moejs exports integral JS numbers as int64.
+	if ms, ok := opts["timeoutMs"].(int64); v2 && ok && ms > 0 && ms < timeoutMs {
+		timeoutMs = ms
+	}
+	diagnostic := httpDiagnostic{stage: "connect", route: netutil.Route{ProxyMode: "direct"}}
+	stage := ""
 	// Paths, headers and query values can contain private playlist credentials.
 	defer func() {
 		level := "debug"
+		msg := fmt.Sprintf("%s %s · %d", method, u.Host, status)
+		fields := map[string]any{"host": u.Host, "method": method, "status": status, "bytes": size, "timeoutMs": timeoutMs}
+		failure := diagnostic.record(fields, stage, status, err)
 		if err != nil {
 			level = "error"
+			msg += " (" + failure + ")"
 		}
-		i.diagnose(DiagRecord{Source: "network", Level: level, Msg: fmt.Sprintf("%s %s · %d", method, u.Host, status), DurationMs: float64(time.Since(start).Microseconds()) / 1000,
-			Fields: map[string]any{"host": u.Host, "method": method, "status": status, "bytes": size}})
+		i.diagnose(DiagRecord{Source: "network", Level: level, Msg: msg, DurationMs: float64(time.Since(start).Microseconds()) / 1000, Fields: fields})
 	}()
 	if params, ok := opts["params"].(map[string]any); ok {
 		q := u.Query()
@@ -131,13 +143,12 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 		body = bytes.NewReader(b)
 	}
 	ctx := i.ctx
-	v2 := i.opts.Manifest.BeePlayerAPIVersion >= BeePlayerAPIVersionV2
-	// moejs exports integral JS numbers as int64.
-	if ms, ok := opts["timeoutMs"].(int64); v2 && ok && ms > 0 && ms < i.httpClient.Timeout.Milliseconds() {
+	if timeoutMs < defaultTimeoutMs {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 		defer cancel()
 	}
+	ctx = diagnostic.withContext(ctx)
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, err
@@ -154,14 +165,15 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 	}
 	defer resp.Body.Close()
 	status = resp.StatusCode
+	stage = "body"
 	const maxResponse = 16 << 20
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	size = len(data)
 	if err != nil {
 		return nil, err
 	}
-	size = len(data)
 	if len(data) > maxResponse {
-		return nil, fmt.Errorf("response too large")
+		return nil, errHTTPResponseTooLarge
 	}
 	var decoded any
 	_ = json.Unmarshal(data, &decoded)
@@ -176,8 +188,10 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 		result["headers"] = headers
 	}
 	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && !(v2 && opts["allowHTTPError"] == true) {
+		stage = "headers"
 		return nil, fmt.Errorf("HTTP %s", resp.Status)
 	}
+	stage = "done"
 	return result, nil
 }
 
@@ -187,12 +201,12 @@ func (i *PluginInstance) newHTTPClient() *http.Client {
 		Timeout:   30 * time.Second,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 10 || !i.opts.Manifest.AllowsNetwork(r.URL.String()) {
-				return i.networkDenied(r.URL.String())
+				return httpRedirectError{i.networkDenied(r.URL.String())}
 			}
 			if i.opts.Manifest.BeePlayerAPIVersion >= BeePlayerAPIVersion &&
 				(r.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(r.URL.Host, via[0].URL.Host)) {
 				if via[0].URL.Scheme == "https" && r.URL.Scheme != "https" {
-					return fmt.Errorf("redirect downgraded HTTPS")
+					return httpRedirectError{fmt.Errorf("redirect downgraded HTTPS")}
 				}
 				clear(r.Header)
 			}

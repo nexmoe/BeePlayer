@@ -1,0 +1,17 @@
+{
+  "name": "yt-dlp Resolver",
+  "description": "Resolve online video links. Download yt-dlp or choose an executable in the plugin settings.",
+  "executable": "Executable",
+  "playback": "Playback",
+  "enable": "Resolve online video links",
+  "raw": "Extra yt-dlp options",
+  "pathDesc": "Select a file or directory to use before the plugin download and system PATH.",
+  "rawDesc": "Comma-separated key=value options, for example format=best.",
+  "conflict": "The Online Media plugin is handling links. Disable it to use this resolver.",
+  "status": "yt-dlp Status",
+  "path": "Custom yt-dlp search path",
+  "download": "Download yt-dlp",
+  "update": "Update yt-dlp",
+  "starting": "Starting download…",
+  "hint": "Click Download or set a path to an existing yt-dlp executable."
+}

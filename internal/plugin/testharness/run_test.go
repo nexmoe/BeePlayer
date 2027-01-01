@@ -22,7 +22,7 @@ func TestGolden(t *testing.T) {
  expect(ctx.logs.all().some(r=>r.traceId===ev.traceId&&r.msg==="refreshed")).toBeTruthy();`,
 		"stage-danmaku":  `await ctx.activate("onPlayerOpen");expect(ctx.stage.comments()).toHaveLength(1000);expect(ctx.stage.segments()[0].start).toBe(5)`,
 		"webview-bridge": `await ctx.activate("onRoute:/bridge");expect(ctx.state.get("bridge","visits")).toBe(1)`,
-		"iina-legacy":    `await ctx.activate("onPlayerOpen");expect(ctx.eval("golden")).toBe("legacy");expect(ctx.eval("beeplayer.standaloneWindow.isOpen()")).toBeTruthy()`,
+		"classic-api":    `await ctx.activate("onPlayerOpen");expect(ctx.eval("golden")).toBe("legacy");expect(ctx.eval("beeplayer.standaloneWindow.isOpen()")).toBeTruthy()`,
 		"dual-target":    `await ctx.activate();expect(ctx.eval("golden")).toBe("enhanced");expect(ctx.renderSDUI("main.osc.right").text()).toContain("Live")`,
 		"hostile-chaos":  `await ctx.activate();expect(ctx.eval("golden")).toBe("hostile")`,
 	}

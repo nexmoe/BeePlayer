@@ -5,18 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/netutil"
 )
 
@@ -30,6 +31,7 @@ var defaultStoreClient = netutil.NewClient(30 * time.Second)
 // StoreEntry describes a downloadable BeePlayer plugin.
 type StoreEntry struct {
 	Compatibility string   `json:"compatibility,omitempty"`
+	Category      string   `json:"category,omitempty"`
 	Capabilities  []string `json:"capabilities,omitempty"`
 	Source        string   `json:"source,omitempty"`
 	Name          string   `json:"name"`
@@ -45,6 +47,8 @@ type StoreEntry struct {
 	UpdatedAt     string   `json:"updatedAt,omitempty"`
 	Official      bool     `json:"official,omitempty"`
 	Bundle        string   `json:"-"`
+	IconData      string   `json:"icon,omitempty"`
+	icon          func() image.Image
 }
 
 // GitHubRepoStats holds repository and release statistics for a GitHub plugin.
@@ -155,7 +159,7 @@ func RepoBrowseURL(raw string) string {
 }
 
 // RepoDisplayAddress returns a compact human-readable repository address such as
-// "github.com/owner/repo" or "git.notfire.cc/notfire/iina-listenbrainz".
+// "github.com/owner/repo" or "git.example.org/owner/repo".
 func RepoDisplayAddress(raw string) string {
 	if slug, ok := GitHubRepoSlug(raw); ok {
 		return "github.com/" + slug
@@ -840,10 +844,7 @@ func (s StoreClient) Fetch(ctx context.Context) ([]StoreEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	result := slices.Clone(s.BundledEntries)
-	if result == nil {
-		result = []StoreEntry{}
-	}
+	result := s.StoreCatalog()
 	if s.URL == "" {
 		return result, nil
 	}
@@ -856,10 +857,13 @@ func (s StoreClient) Fetch(ctx context.Context) ([]StoreEntry, error) {
 		seen[entry.ID] = true
 	}
 	for _, entry := range entries {
-		if entry.ID == "" || entry.Name == "" || entry.URL == "" || entry.Compatibility == "iina" || seen[entry.ID] {
+		if entry.ID == "" || entry.Name == "" || entry.URL == "" || entry.Compatibility == compat.LegacyNamespace || seen[entry.ID] {
 			continue
 		}
 		seen[entry.ID] = true
+		if data := entry.IconData; data != "" {
+			entry.icon = sync.OnceValue(func() image.Image { return entryDataIcon(data) })
+		}
 		result = append(result, entry)
 	}
 	return result, nil

@@ -11,7 +11,7 @@ func TestManagerLifecycle(t *testing.T) {
 	t.Run("user enables reloads and disables a discovered plugin", func(t *testing.T) {
 		// Given an installed plugin with a global entry.
 		dir := t.TempDir()
-		root := filepath.Join(dir, "demo.iinaplugin")
+		root := filepath.Join(dir, "demo.beeplugin")
 		if err := os.Mkdir(root, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -64,7 +64,7 @@ func TestManagerReentrantPlayerCreation(t *testing.T) {
 	t.Run("user global plugin creates a player during startup", func(t *testing.T) {
 		// Given a global plugin whose host creates a player during its entry script.
 		dir := t.TempDir()
-		root := filepath.Join(dir, "demo.iinaplugin")
+		root := filepath.Join(dir, "demo.beeplugin")
 		if e := os.Mkdir(root, 0700); e != nil {
 			t.Fatal(e)
 		}
@@ -110,7 +110,7 @@ func TestManagerCloseDuringStartup(t *testing.T) {
 	t.Run("user closes a manager while its plugin is starting", func(t *testing.T) {
 		// Given a global plugin that signals startup and then runs indefinitely.
 		dir := t.TempDir()
-		root := filepath.Join(dir, "demo.iinaplugin")
+		root := filepath.Join(dir, "demo.beeplugin")
 		if e := os.Mkdir(root, 0700); e != nil {
 			t.Fatal(e)
 		}

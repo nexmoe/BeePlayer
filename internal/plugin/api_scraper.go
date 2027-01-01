@@ -60,6 +60,11 @@ func (i *PluginInstance) registerScraper(object *extensionObject, id string) (fu
 	return func() error { return i.opts.Scraper.UnregisterProvider(id) }, nil
 }
 
+func (p *jsScraper) ScrapeCacheScope() string {
+	m := p.instance.opts.Manifest
+	return m.Identifier + "@" + m.Version
+}
+
 func (p *jsScraper) ID() string      { return p.id }
 func (p *jsScraper) Name() string    { return p.name }
 func (p *jsScraper) Kinds() []string { return slices.Clone(p.kinds) }
@@ -91,7 +96,7 @@ func (p *jsScraper) GetDetail(ctx context.Context, req library.DetailRequest) (l
 	if err := p.call(ctx, "getDetail", req, &out); err != nil {
 		return library.ScrapeDetail{}, err
 	}
-	for _, artwork := range []string{out.PosterURL, out.BackdropURL} {
+	for _, artwork := range []string{out.PosterURL, out.BackdropURL, out.LogoURL} {
 		if err := p.checkArtwork(artwork); err != nil {
 			return library.ScrapeDetail{}, err
 		}

@@ -57,13 +57,36 @@ func validLibraryLabel(v string) bool {
 	return v != "" && utf8.RuneCountInString(v) <= 64 && strings.IndexFunc(v, unicode.IsControl) == -1
 }
 
+// PlaybackSiteLabels returns display hints from a validated automatic stream.
+// A manual switch still needs the catalog's list for this episode.
+func (s *PluginSource) PlaybackSiteLabels(stream PluginStream) []string {
+	caps, ok := s.CatalogCapabilities()
+	if !ok || caps.Schema.PlaybackSourceFilter == "" || len(stream.Alternatives) == 0 {
+		return nil
+	}
+	var sites []string
+	for _, candidate := range append([]PluginStream{stream}, stream.Alternatives...) {
+		label := candidate.SourceLabel
+		if validLibraryLabel(label) && strings.TrimSpace(label) != "" && !slices.Contains(sites, label) {
+			sites = append(sites, label)
+		}
+	}
+	return sites
+}
+
+const maxCatalogCategories = 64
+
 func (s PluginLibrarySchema) Validate() error {
 	if s.PlaybackSourceFilter != "" && !slices.ContainsFunc(s.Filters, func(f PluginLibraryField) bool { return f.ID == s.PlaybackSourceFilter }) {
 		return fmt.Errorf("playbackSourceFilter must reference a declared library filter")
 	}
 	for kind, fields := range [][]PluginLibraryField{s.Categories, s.Filters} {
-		if len(fields) > 16 {
-			return fmt.Errorf("library supports up to 16 categories and 16 filters")
+		limit := 16
+		if kind == 0 && s.Catalog != nil {
+			limit = maxCatalogCategories
+		}
+		if len(fields) > limit {
+			return fmt.Errorf("library supports up to %d fields of this kind", limit)
 		}
 		seen := make(map[string]bool, len(fields))
 		for i, f := range fields {

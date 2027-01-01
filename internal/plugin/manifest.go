@@ -28,9 +28,11 @@ type Manifest struct {
 	BeePlayerAPIVersion int                 `json:"beeplayerApiVersion,omitempty"`
 	Name                string              `json:"name"`
 	Identifier          string              `json:"identifier"`
+	Category            string              `json:"category,omitempty"`
 	Version             string              `json:"version"`
 	Author              Author              `json:"author"`
 	Description         string              `json:"description,omitempty"`
+	Icon                string              `json:"icon,omitempty"`
 	Entry               string              `json:"entry"`
 	GlobalEntry         string              `json:"globalEntry,omitempty"`
 	PreferencesPage     string              `json:"preferencesPage,omitempty"`
@@ -102,6 +104,9 @@ func ParseManifest(r io.Reader) (Manifest, error) {
 	}
 	if m.Name == "" || m.Author.Name == "" || m.Entry == "" || m.Version == "" || !identifierPattern.MatchString(m.Identifier) {
 		return m, fmt.Errorf("%s: invalid BeePlayer plugin manifest (name, author.name, entry, version or identifier)", ERR_MANIFEST_INVALID)
+	}
+	if m.BeePlayerAPIVersion == BeePlayerAPIVersionV2 && m.Icon != "" && !validPluginIconPath(m.Icon) {
+		return m, fmt.Errorf("%s: icon must be a PNG or JPEG path inside the plugin", ERR_MANIFEST_INVALID)
 	}
 	if m.GHRepo != "" && !githubRepoPattern.MatchString(m.GHRepo) {
 		return m, fmt.Errorf("%s: invalid ghRepo", ERR_MANIFEST_INVALID)
@@ -204,19 +209,43 @@ type SettingsSection struct {
 	Items []SettingsItem `json:"items"`
 }
 
+type CollectionListPreset struct {
+	ID           string `json:"id,omitempty"`
+	Collection   string `json:"collection"`
+	Label        string `json:"label"`
+	Presentation string `json:"presentation,omitempty"`
+	Default      bool   `json:"default,omitempty"`
+}
+
+type CollectionListConfig struct {
+	PresetsKey      string                 `json:"presetsKey,omitempty"`
+	Presets         []CollectionListPreset `json:"presets,omitempty"`
+	Presentations   []string               `json:"presentations,omitempty"`
+	MaxItems        int                    `json:"maxItems,omitempty"`
+	IDPattern       string                 `json:"idPattern,omitempty"`
+	LinkPattern     string                 `json:"linkPattern,omitempty"`
+	AllowCustom     bool                   `json:"allowCustom,omitempty"`
+	AddLabel        string                 `json:"addLabel,omitempty"`
+	CustomLabel     string                 `json:"customLabel,omitempty"`
+	LinkPlaceholder string                 `json:"linkPlaceholder,omitempty"`
+	NamePlaceholder string                 `json:"namePlaceholder,omitempty"`
+	LinkError       string                 `json:"linkError,omitempty"`
+}
+
 type SettingsItem struct {
-	Key         string   `json:"key"`
-	Type        string   `json:"type"`
-	Title       string   `json:"title"`
-	Description string   `json:"description,omitempty"`
-	Keywords    []string `json:"keywords,omitempty"`
-	Min         float64  `json:"min"`
-	Max         float64  `json:"max"`
-	Step        float64  `json:"step,omitempty"`
-	Default     any      `json:"default,omitempty"`
-	Options     []any    `json:"options,omitempty"`
-	Placeholder string   `json:"placeholder,omitempty"`
-	Action      string   `json:"action,omitempty"`
+	Key            string                `json:"key"`
+	Type           string                `json:"type"`
+	Title          string                `json:"title"`
+	Description    string                `json:"description,omitempty"`
+	Keywords       []string              `json:"keywords,omitempty"`
+	Min            float64               `json:"min"`
+	Max            float64               `json:"max"`
+	Step           float64               `json:"step,omitempty"`
+	Default        any                   `json:"default,omitempty"`
+	Options        []any                 `json:"options,omitempty"`
+	Placeholder    string                `json:"placeholder,omitempty"`
+	Action         string                `json:"action,omitempty"`
+	CollectionList *CollectionListConfig `json:"collectionList,omitempty"`
 }
 
 func (m Manifest) validateV2() error {
@@ -279,7 +308,27 @@ func (m Manifest) validateV2() error {
 				}
 				seen[item.Key] = true
 				switch item.Type {
-				case "toggle", "select", "input", "secret", "path", "button", "color":
+				case "toggle", "select", "input", "textarea", "secret", "path", "button", "color":
+				case "collection-list":
+					if cfg := item.CollectionList; cfg != nil {
+						if cfg.MaxItems < 0 || cfg.MaxItems > 200 {
+							return fmt.Errorf("%s.collectionList.maxItems out of range", field)
+						}
+						if cfg.IDPattern != "" {
+							if _, err := regexp.Compile(cfg.IDPattern); err != nil {
+								return fmt.Errorf("%s.collectionList.idPattern invalid: %w", field, err)
+							}
+						}
+						if cfg.LinkPattern != "" {
+							re, err := regexp.Compile(cfg.LinkPattern)
+							if err != nil {
+								return fmt.Errorf("%s.collectionList.linkPattern invalid: %w", field, err)
+							}
+							if re.NumSubexp() < 1 {
+								return fmt.Errorf("%s.collectionList.linkPattern must include a capture group", field)
+							}
+						}
+					}
 				case "number", "slider":
 					if item.Step < 0 || item.Max != 0 && item.Max < item.Min {
 						return fmt.Errorf("%s invalid range", field)

@@ -370,7 +370,9 @@ func catalogScanSignature(entry vfs.Entry) string {
 		if *entry.Scrape {
 			write("scrape:1")
 		} else {
-			write("scrape:0")
+			// Import the source opt-out once for rows indexed before the
+			// automatic detail lookup policy was persisted.
+			write("scrape:0:v2")
 		}
 	} else {
 		write("scrape:-")
@@ -626,7 +628,7 @@ func (s *Scanner) prepare(ctx context.Context, provider vfs.Provider, root strin
 		})
 	}
 	parsed := ParseFilename(path.Join(dir.displayPath, name))
-	if dir.displayPath == "" && root != "" && provider.Kind() != vfs.SourcePlex && provider.Kind() != vfs.SourceJellyfin && provider.Kind() != vfs.SourceEmby {
+	if dir.displayPath == "" && root != "" && provider.Kind() != vfs.SourcePlex && provider.Kind() != vfs.SourceJellyfin && provider.Kind() != vfs.SourceEmby && provider.Kind() != vfs.SourceFnOS {
 		parsed = ParseFilename(path.Join(dir.path, name))
 	}
 	number, numberErr := strconv.Atoi(entry.Meta["episode"])
@@ -695,10 +697,14 @@ func (s *Scanner) prepare(ctx context.Context, provider vfs.Provider, root strin
 	}
 	isWeb = isWeb || nfo.XMLName.Local == "" && seriesNFO.XMLName.Local == "" &&
 		probed.Artist != "" && (probed.Description != "" || probed.Date != "")
+	isPersonal := !isServer && !isWeb && !parsed.IsEpisode &&
+		nfo.XMLName.Local == "" && seriesNFO.XMLName.Local == "" &&
+		parsed.TMDBID == "" && art.Poster == "" && art.Logo == "" &&
+		(isPersonalVideoFilename(name) || isPersonalProbedVideo(name, parsed, probed))
 	kind := "movie"
 	var episodeNFO NFO
 	switch {
-	case isWeb:
+	case isWeb, isPersonal:
 		kind = "video"
 		art.Poster = firstText(art.Poster, art.Still)
 	case parsed.IsEpisode && nfo.XMLName.Local != "movie":
@@ -706,8 +712,9 @@ func (s *Scanner) prepare(ctx context.Context, provider vfs.Provider, root strin
 		episodeNFO, nfo = nfo, seriesNFO
 		seriesArt := discoverArtwork("", seriesEntries)
 		art.Poster, art.Backdrop = firstText(seriesArt.Poster, art.Poster), firstText(seriesArt.Backdrop, art.Backdrop)
+		art.Logo = firstText(seriesArt.Logo, art.Logo)
 	}
-	metadata := mergeScanMetadata(kind, name, dir.displayPath, parsed, web, nfo, episodeNFO, info, probed)
+	metadata := mergeScanMetadata(kind, isWeb, name, dir.displayPath, parsed, web, nfo, episodeNFO, info, probed)
 	if isPlugin {
 		metadata.thumbnail = firstText(entry.ArtworkURL, metadata.thumbnail)
 	}
@@ -781,7 +788,7 @@ func (m *scanMetadata) applyServer(entry vfs.Entry, series map[string]string) {
 	}
 }
 
-func mergeScanMetadata(kind, name, folder string, parsed ParsedFilename, web WebVideoFilename,
+func mergeScanMetadata(kind string, isWeb bool, name, folder string, parsed ParsedFilename, web WebVideoFilename,
 	nfo, episodeNFO NFO, info YTDLPInfo, probe ProbedMedia) scanMetadata {
 	m := scanMetadata{kind: kind, year: parsed.Year, externalIDs: nfo.externalIDs(), embedded: probe.HasArtwork}
 	m.title = firstText(nfo.Title, firstText(info.Title, probe.Title))
@@ -791,10 +798,15 @@ func mergeScanMetadata(kind, name, folder string, parsed ParsedFilename, web Web
 	m.thumbnail = webThumbnailURL(info.Thumbnail)
 	switch kind {
 	case "video":
-		m.title = firstText(m.title, firstText(web.Title, mediaStem(name)))
-		m.creator = firstText(m.creator, firstText(web.Creator, folderCreator(folder)))
-		m.year = 0
-		m.setWebOrigin(info, probe, web)
+		if isWeb {
+			m.title = firstText(m.title, firstText(web.Title, mediaStem(name)))
+			m.creator = firstText(m.creator, firstText(web.Creator, folderCreator(folder)))
+			m.year = 0
+			m.setWebOrigin(info, probe, web)
+		} else {
+			m.title = firstText(m.title, mediaStem(name))
+			m.year = 0
+		}
 	case "series":
 		m.title, m.overview = nfo.Title, nfo.Plot
 		m.localTitle = strings.TrimSpace(nfo.Title) != ""
@@ -1036,13 +1048,20 @@ func (f *scanFile) merge(provider vfs.Provider, item MediaItem, old MediaFile) (
 		if meta.year != 0 {
 			item.Year = meta.year
 		}
-		hasMetaChange := provider.Kind() == vfs.SourcePlugin ||
+		hasMetaChange := provider.Kind() == vfs.SourcePlugin || art.Logo != "" ||
+			old.scanAssets != assets && item.MetadataJSON != "" ||
 			len(nfo.Genres) > 0 || len(nfo.Countries) > 0 || strings.TrimSpace(nfo.Status) != "" ||
 			strings.TrimSpace(nfo.Tagline) != "" || nfo.Runtime > 0 || len(nfo.Directors) > 0 || len(nfo.Actors) > 0
 		if hasMetaChange {
 			itemMeta := DecodeMediaMetadata(item.MetadataJSON)
+			if kind != "video" && art.Logo != "" {
+				itemMeta.LocalLogoKey = artworkReference(source, art.Logo, assets)
+			} else if old.scanAssets != "" && strings.HasSuffix(itemMeta.LocalLogoKey, "?v="+old.scanAssets) {
+				itemMeta.LocalLogoKey = ""
+			}
 			if provider.Kind() == vfs.SourcePlugin {
 				itemMeta.Live = entry.Live
+				itemMeta.ScrapeDisabled = entry.Scrape != nil && !*entry.Scrape
 				itemMeta.PluginLibrary = entry.Classification
 				itemMeta.CatalogID = ""
 				if vfs.ValidCatalogID(entry.CatalogID) {
@@ -1134,7 +1153,7 @@ func (f *scanFile) merge(provider vfs.Provider, item MediaItem, old MediaFile) (
 			item.scrapePending = false
 		}
 	}
-	if !item.ScrapeLocked || kindChanged {
+	if !item.ScrapeLocked {
 		item.Kind, item.UpdatedAt = kind, now
 	}
 	file := old
@@ -1194,7 +1213,7 @@ func (f *scanFile) index(tx *sqlite.Tx, provider vfs.Provider) error {
 		rows, err := tx.Query(`SELECT EXISTS (
 				SELECT 1 FROM media_files f WHERE f.id<>? AND f.is_local_copy=0 AND
 				(f.item_id=? OR f.episode_id IN (SELECT e.id FROM episodes e WHERE e.series_id=?))
-			) FROM media_items WHERE id=? AND kind<>'video'`, old.ID, id, id, id)
+			) FROM media_items WHERE id=? AND kind<>'video' AND scrape_locked=0`, old.ID, id, id, id)
 		if err != nil {
 			return err
 		}
@@ -1214,9 +1233,14 @@ func (f *scanFile) index(tx *sqlite.Tx, provider vfs.Provider) error {
 	if err != nil {
 		return err
 	}
-	if !previous.ScrapeLocked || previous.Kind != kind {
+	if !previous.ScrapeLocked {
 		if _, err := tx.Execute(items.upsert(), items.values(item)...); err != nil {
 			return err
+		}
+		if previous.Kind != "" && previous.Kind != "video" && item.Kind == "video" {
+			if err := clearWorkAliasTx(tx, id); err != nil {
+				return err
+			}
 		}
 	}
 	if provider.Kind() == vfs.SourcePlugin && vfs.ValidCatalogID(entry.CatalogID) {

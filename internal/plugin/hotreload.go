@@ -77,12 +77,13 @@ func (p *ManagedPlugin) closeGeneration() error {
 func (m *Manager) HotReload(id string, mode ReloadMode) (err error) {
 	m.activationMu.Lock()
 	defer m.activationMu.Unlock()
-	return m.hotReload(id, mode, nil)
+	return m.hotReload(id, mode, nil, nil)
 }
 
 // hotReload runs with activationMu held. A non-nil target changes the bundle
-// root only when the entire generation is ready to be published.
-func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin) (err error) {
+// root only when the entire generation is ready to be published. The optional
+// save function persists the replacement while the manager lock is held.
+func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin, save func() error) (err error) {
 	m.mu.Lock()
 	old := m.plugins[id]
 	if m.closed || old == nil || old.Builtin || old.stopping || (!old.Enabled && old.State != StateFaulted) || len(old.starting) > 0 {
@@ -147,7 +148,7 @@ func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin) (
 	if e != nil {
 		return e
 	}
-	lazy := previous == StateReadyLazy && v.lazy()
+	lazy := previous == StateReadyLazy && !target.Development && v.lazy()
 	if !lazy {
 		for _, key := range order[:len(order)-1] {
 			if e = m.startOne(key, true, true); e != nil {
@@ -208,13 +209,19 @@ func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin) (
 		m.mu.Unlock()
 		return e
 	}
+	if save != nil {
+		if e = save(); e != nil {
+			m.mu.Unlock()
+			return e
+		}
+	}
 	if mode == ReloadSoft {
 		next.staticRelease = old.staticRelease
 		old.staticRelease = nil
 	}
 	m.plugins[id] = next
 	if !old.Enabled {
-		if e = m.saveLocked(); e != nil {
+		if e = m.savePluginEnabledLocked(next); e != nil {
 			m.plugins[id] = old
 			m.mu.Unlock()
 			return e

@@ -1,13 +1,188 @@
 package vfs
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestSmartHLSVideoQuality(t *testing.T) {
+	// Given a single rendition whose master understates its resolution,
+	// plus an adaptive master and a version with a different opening clip.
+	header, err := hex.DecodeString("47410030075000007b0c7e00000001e00000808005210007d8610000000109f0000000016764001facd9405005bb011000000300100000030320f18319600000000168ebe3cb22c0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		group, file, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		switch file {
+		case "master.m3u8":
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1080x608\nmedia.m3u8\n")
+			if group == "adaptive" {
+				fmt.Fprint(w, "#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1920x1080\nhigh.m3u8\n")
+			}
+		case "media.m3u8":
+			fmt.Fprint(w, "#EXTM3U\n#EXTINF:30,\na.ts\n#EXTINF:80,\nb.ts\n#EXT-X-ENDLIST\n")
+		default:
+			data := make([]byte, 64<<10)
+			if group != "insert" || file == "a.ts" {
+				copy(data, header)
+			}
+			w.Header().Set("Content-Type", "video/mp2t")
+			w.Write(data)
+		}
+	}))
+	defer origin.Close()
+	grant := func(raw string) bool { return strings.HasPrefix(raw, origin.URL+"/") }
+	p := &PluginSource{opts: PluginSourceOptions{AllowsURL: grant}, client: newPluginHTTPClient(grant, false), refererClient: newPluginHTTPClient(grant, true)}
+	defer p.Close()
+	for _, tc := range []struct {
+		name, group string
+		want        int
+	}{
+		{"user sees measured quality when two video segments agree", "single", 720},
+		{"user keeps declared quality if only the opening is readable", "insert", 608},
+		{"user keeps the full adaptive quality range", "adaptive", 1080},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// When comparing the same route in the menu and during a cold start.
+			stream := PluginStream{URL: origin.URL + "/" + tc.group + "/master.m3u8"}
+			size, menu := p.ProbeStreamDetails(t.Context(), stream)
+			cold := p.probeRoute(t.Context(), stream, 0)
+			// Both paths need the whole playlist duration to compare bitrates.
+			if size.DurationSeconds != 110 || size != cold.size {
+				t.Fatalf("menu size=%+v startup size=%+v", size, cold.size)
+			}
+			if menu.Height != tc.want || cold.height != tc.want {
+				t.Fatalf("menu=%d startup=%d want=%d", menu.Height, cold.height, tc.want)
+			}
+		})
+	}
+}
+
+func TestSmartLateMP4Metadata(t *testing.T) {
+	// Given a movie with the track header after the media data and a
+	// movie box much larger than the probe budget.
+	const offset = 512 << 10
+	data := make([]byte, offset+128<<10)
+	box := func(start, size int, kind string) {
+		binary.BigEndian.PutUint32(data[start:], uint32(size))
+		copy(data[start+4:], kind)
+	}
+	box(0, 24, "ftyp")
+	box(24, 8, "free")
+	box(32, 1, "mdat")
+	binary.BigEndian.PutUint64(data[40:], offset-32)
+	box(offset, len(data)-offset, "moov")
+	box(offset+8, 108, "mvhd")
+	binary.BigEndian.PutUint32(data[offset+16+12:], 1000)
+	binary.BigEndian.PutUint32(data[offset+16+16:], 3104000)
+	const track = offset + 8 + 108
+	box(track, len(data)-track, "trak")
+	box(track+8, 92, "tkhd")
+	binary.BigEndian.PutUint16(data[track+8+88:], 804)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := data
+		switch r.URL.Path {
+		case "/invalid-size":
+			body = bytes.Clone(data)
+			binary.BigEndian.PutUint64(body[40:], 9)
+		case "/beyond-end":
+			body = bytes.Clone(data)
+			binary.BigEndian.PutUint64(body[40:], uint64(len(body)))
+		case "/no-index":
+			body = bytes.Clone(data)
+			copy(body[offset+4:], "free")
+		case "/ordinary":
+			body = bytes.Clone(data)
+			binary.BigEndian.PutUint32(body[32:], offset-32)
+		}
+		if span := r.Header.Get("Range"); span != "" && !strings.HasPrefix(span, "bytes=0-") {
+			if span != fmt.Sprintf("bytes=%d-%d", offset, offset+65535) {
+				t.Errorf("unexpected metadata range %q", span)
+			}
+			switch r.URL.Path {
+			case "/invalid-size", "/beyond-end":
+				t.Errorf("tried to follow an invalid media box on %s", r.URL.Path)
+			case "/ignored":
+				r.Header.Del("Range")
+			case "/wrong":
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-65535/%d", len(data)))
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write(data[offset : offset+65536])
+				return
+			}
+		}
+		http.ServeContent(w, r, "movie.mp4", time.Time{}, bytes.NewReader(body))
+	}))
+	defer origin.Close()
+	grant := func(raw string) bool { return strings.HasPrefix(raw, origin.URL+"/") }
+	p := &PluginSource{opts: PluginSourceOptions{AllowsURL: grant}, client: newPluginHTTPClient(grant, false), refererClient: newPluginHTTPClient(grant, true)}
+	defer p.Close()
+	for _, tc := range []struct {
+		name, path, label string
+		height            int
+	}{
+		{"user gets the same movie quality in the menu and at startup", "/movie", "804p", 804},
+		{"user sees quality for ordinary 32-bit media boxes", "/ordinary", "804p", 804},
+		{"user retains speed for an invalid extended size", "/invalid-size", "", 0},
+		{"user retains speed for a box extending beyond the file", "/beyond-end", "", 0},
+		{"user sees no guessed quality for a missing movie index", "/no-index", "", 0},
+		{"user retains throughput when the CDN ignores ranges", "/ignored", "", 0},
+		{"user sees no guessed quality for a misaligned response", "/wrong", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// When opening the menu and measuring the same route during startup.
+			stream := PluginStream{URL: origin.URL + tc.path, Format: "mp4"}
+			size := p.ProbeStreamSize(t.Context(), stream)
+			media, sample := p.ProbeStreamDetails(t.Context(), stream)
+			var wantDuration float64
+			if tc.height > 0 {
+				wantDuration = 3104
+			}
+			if media.DurationSeconds != wantDuration || media.Bytes != size.Bytes {
+				t.Fatalf("measured media=%+v, want duration %v", media, wantDuration)
+			}
+			if size.Resolution != tc.label || size.Bytes != int64(len(data)) || sample.Height != tc.height || sample.BytesPerSecond == 0 {
+				t.Fatalf("size=%+v sample=%+v", size, sample)
+			}
+		})
+	}
+}
+
+func TestSmartMP4MovieClock(t *testing.T) {
+	// An entire small mdat precedes a partially fetched movie index.
+	data := make([]byte, 80)
+	binary.BigEndian.PutUint32(data, 16)
+	copy(data[4:], "ftyp")
+	binary.BigEndian.PutUint32(data[16:], 16)
+	copy(data[20:], "mdat")
+	binary.BigEndian.PutUint32(data[32:], 2048)
+	copy(data[36:], "moov")
+	binary.BigEndian.PutUint32(data[40:], 120)
+	copy(data[44:], "mvhd")
+	data[48] = 1
+	binary.BigEndian.PutUint32(data[68:], 2000000)
+	binary.BigEndian.PutUint64(data[72:], 6209000000)
+	if got := mp4HeaderDuration(data); got != 3104.5 {
+		t.Fatalf("64-bit duration = %v", got)
+	}
+	for n := range len(data) {
+		if got := mp4HeaderDuration(data[:n]); got != 0 {
+			t.Fatalf("truncated clock reported %v at byte %d", got, n)
+		}
+	}
+	binary.BigEndian.PutUint64(data[72:], ^uint64(0))
+	if got := mp4HeaderDuration(data); got != 0 {
+		t.Fatalf("indefinite clock reported %v", got)
+	}
+}
 
 // Surface: plugin stream-size HTTP contract. Crafted manifests exercise cases
 // that real feeds cannot reliably supply, especially a blocked relative URL.

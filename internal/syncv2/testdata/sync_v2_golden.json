@@ -1,0 +1,140 @@
+{
+  "envelopes": [
+    {
+      "aad": "beeplayer-sync-v2|vlt_golden_v2|playback|delta_batch|batch_small",
+      "domain": "playback",
+      "envelope": {
+        "v": 2,
+        "vault_id": "vlt_golden_v2",
+        "domain": "playback",
+        "kind": "delta_batch",
+        "id": "batch_small",
+        "enc": "aes-256-gcm-hkdf",
+        "comp": "none",
+        "salt": "ICEiIyQlJicoKSorLC0uLw==",
+        "nonce": "MDEyMzQ1Njc4OTo7",
+        "ct": "g7L71kqh2wma7gg8gnvES+wM8gtwECqtmn4B4mRtqYSIOAE2xMvTHbtaAKRpeJWHx0lRCFs="
+      },
+      "id": "batch_small",
+      "kind": "delta_batch",
+      "msg_salt_b64": "ICEiIyQlJicoKSorLC0uLw==",
+      "nonce_b64": "MDEyMzQ1Njc4OTo7",
+      "plaintext_b64": "eyJwb3NpdGlvbl9zZWMiOjI1MzAsIndhdGNoZWQiOmZhbHNlfQ==",
+      "pre_encryption_b64": "eyJwb3NpdGlvbl9zZWMiOjI1MzAsIndhdGNoZWQiOmZhbHNlfQ==",
+      "vault_id": "vlt_golden_v2",
+      "vault_salt_b64": "AAECAwQFBgcICQoLDA0ODw=="
+    },
+    {
+      "aad": "beeplayer-sync-v2|vlt_golden_v2|library|delta_batch|batch_large",
+      "domain": "library",
+      "envelope": {
+        "v": 2,
+        "vault_id": "vlt_golden_v2",
+        "domain": "library",
+        "kind": "delta_batch",
+        "id": "batch_large",
+        "enc": "aes-256-gcm-hkdf",
+        "comp": "zlib",
+        "salt": "QEFCQ0RFRkdISUpLTE1OTw==",
+        "nonce": "UFFSU1RVVldYWVpb",
+        "ct": "LMe8rCNrDVJRkKi/fY4duOqPlVyluTgXvOqPsc+QDEBDV8DvfjPbL7+aFY8iltdeqI/w85ZhRRGv1gF0lewL8w=="
+      },
+      "id": "batch_large",
+      "kind": "delta_batch",
+      "msg_salt_b64": "QEFCQ0RFRkdISUpLTE1OTw==",
+      "nonce_b64": "UFFSU1RVVldYWVpb",
+      "plaintext_b64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZg==",
+      "pre_encryption_b64": "eJzsx0UVQCEAALBKX9A4aP8I9ODtuOf9/hBTLrX1MddmZmZmZmZm5vt8BgBo0mI9",
+      "vault_id": "vlt_golden_v2",
+      "vault_salt_b64": "AAECAwQFBgcICQoLDA0ODw=="
+    },
+    {
+      "aad": "beeplayer-sync-v2|vlt_golden_v2|secrets|delta_batch|batch_secrets",
+      "domain": "secrets",
+      "envelope": {
+        "v": 2,
+        "vault_id": "vlt_golden_v2",
+        "domain": "secrets",
+        "kind": "delta_batch",
+        "id": "batch_secrets",
+        "enc": "aes-256-gcm-hkdf",
+        "comp": "none",
+        "salt": "YGFiY2RlZmdoaWprbG1ubw==",
+        "nonce": "cHFyc3R1dnd4eXp7",
+        "ct": "CKQ6KPpiCXfAjcyuJJrpzwstp9OYasMOR0eKeJoGLlDTc59UY0hJ1EvhmngVj6MjgQz+yCR/o7fZvdsplOx0VHk5DLq5fpWWZn04iAC6/AAQKkDVCpPWBCZqOvTVuOkcQsz3sPx1/FoAEHjkrbPv3FBmFko8VOvvSOaVjcVlaRpV/0cD7pNUMgYaejqJiHyl7ZTLzRDFmFQcXsH1EPY3Dl7FbI4eSIhiCpN94xG/7XsCb9DWatbR1XSgqmG+8Jf6+VFvxkxo6P+FsQrlCBgXUznKmt8bcvMP/TrQaPw6yagDecFodpfnQIs+DOwEDLNmJeOcyZc1fDgesznLW2MRfD0HG6Cimligr1S++e01/qQ="
+      },
+      "id": "batch_secrets",
+      "kind": "delta_batch",
+      "msg_salt_b64": "YGFiY2RlZmdoaWprbG1ubw==",
+      "nonce_b64": "cHFyc3R1dnd4eXp7",
+      "plaintext_b64": "eyJ0b2tlbiI6InRlc3Qtb25seS1zZWNyZXQifQ==",
+      "pre_encryption_b64": "ABx7InRva2VuIjoidGVzdC1vbmx5LXNlY3JldCJ9AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+      "vault_id": "vlt_golden_v2",
+      "vault_salt_b64": "AAECAwQFBgcICQoLDA0ODw=="
+    }
+  ],
+  "hkdf": {
+    "enc_key_b64": "uW9n3eszW4lbJlWuqwSdfC4udHW0sQx0XU25FeqYiRo=",
+    "master_key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "meta_key_b64": "iooPaULQQpxl7sGtu6cF3TgnE4Tl/mGCzRP5MN15KT0=",
+    "secrets_key_b64": "qFTLD/kqoy/gKoZD5Z1FUVe4mITaOfa6ED5pFQ9kn5o=",
+    "vault_salt_b64": "AAECAwQFBgcICQoLDA0ODw=="
+  },
+  "hlc_ordered": [
+    {
+      "encoded": "0000000000000000-0000-a",
+      "logical": 0,
+      "node_id": "a",
+      "physical_ms": 0
+    },
+    {
+      "encoded": "0000018bcfe56800-0000-mac-1",
+      "logical": 0,
+      "node_id": "mac-1",
+      "physical_ms": 1700000000000
+    },
+    {
+      "encoded": "0000018bcfe56800-0000-tv_1",
+      "logical": 0,
+      "node_id": "tv_1",
+      "physical_ms": 1700000000000
+    },
+    {
+      "encoded": "0000018bcfe56800-0001-mac-1",
+      "logical": 1,
+      "node_id": "mac-1",
+      "physical_ms": 1700000000000
+    },
+    {
+      "encoded": "0000018bcfe56801-0000-a",
+      "logical": 0,
+      "node_id": "a",
+      "physical_ms": 1700000000001
+    },
+    {
+      "encoded": "0000018bcfe56801-ffff-a",
+      "logical": 65535,
+      "node_id": "a",
+      "physical_ms": 1700000000001
+    }
+  ],
+  "pbkdf2": [
+    {
+      "iterations": 1000,
+      "master_key_b64": "Xow1+NxY2+wybaRD05zy8pgmL4zA+ZTYacjB47wY2Pw=",
+      "passphrase": "BeePlayer-同步-v2",
+      "salt_b64": "AAECAwQFBgcICQoLDA0ODw=="
+    },
+    {
+      "iterations": 600000,
+      "master_key_b64": "OyM48oTanS2t5Rk0EVTaAJrk/NrF5eNM/xZKgyR77/I=",
+      "passphrase": "BeePlayer-同步-v2",
+      "salt_b64": "AAECAwQFBgcICQoLDA0ODw=="
+    }
+  ],
+  "recovery_key": {
+    "formatted": "AAAQ-EAYE-AUDA-OCAJ-BIFQ-YDIO-B4IB-CEQT-CQKR-MFYY-DENB-WHA5-DYPQ",
+    "raw_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+  },
+  "version": 2
+}

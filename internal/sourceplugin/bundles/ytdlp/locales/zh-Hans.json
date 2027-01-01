@@ -1,0 +1,17 @@
+{
+  "name": "yt-dlp 在线解析",
+  "description": "解析在线视频链接。在插件设置中下载 yt-dlp 或指定可执行文件。",
+  "executable": "可执行文件",
+  "playback": "播放",
+  "enable": "解析在线视频链接",
+  "raw": "附加 yt-dlp 参数",
+  "pathDesc": "可指定文件或目录，优先于插件下载的版本和系统 PATH。",
+  "rawDesc": "使用逗号分隔的 key=value 参数，例如 format=best。",
+  "conflict": "在线媒体插件正在处理链接。停用它后可使用此解析器。",
+  "status": "yt-dlp 状态",
+  "path": "自定义 yt-dlp 搜索路径",
+  "download": "下载 yt-dlp",
+  "update": "更新 yt-dlp",
+  "starting": "正在开始下载…",
+  "hint": "点击“下载”或指定已有的 yt-dlp 可执行文件路径。"
+}

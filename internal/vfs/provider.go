@@ -25,6 +25,7 @@ const (
 	SourceJellyfin SourceKind = "jellyfin"
 	SourceEmby     SourceKind = "emby"
 	SourcePlex     SourceKind = "plex"
+	SourceFnOS     SourceKind = "fnos"
 	SourcePlugin   SourceKind = "plugin"
 )
 

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -127,7 +128,7 @@ func (s PluginLibrarySchema) validateCatalogLayout() error {
 		}
 	}
 	if c := s.Catalog; c != nil {
-		if c.Version != 1 || c.Categories == nil || len(c.Categories) > 19 || len(c.Sorts) > 20 {
+		if c.Version != 1 || c.Categories == nil || len(c.Categories) > maxCatalogCategories || len(c.Sorts) > 20 {
 			return errors.New("invalid catalog v1 declaration")
 		}
 		for i, k := range c.Categories {
@@ -170,7 +171,6 @@ func (s PluginLibrarySchema) validateCatalogLayout() error {
 		}
 		used := map[string]bool{}
 		shared := map[string]bool{}
-		homeRows := 0
 		for _, m := range rows {
 			if used[m.ID] || !libraryIDPattern.MatchString(m.ID) {
 				return errors.New("invalid or duplicate library mutation id")
@@ -186,12 +186,6 @@ func (s PluginLibrarySchema) validateCatalogLayout() error {
 				shared[m.SharedKey] = true
 			}
 			if slot == homeSectionsSlot {
-				if m.Kind == "insert" {
-					homeRows++
-					if homeRows > 6 {
-						return errors.New("a subscription may insert up to 6 home sections")
-					}
-				}
 				if err := s.validateHomeSection(m); err != nil {
 					return fmt.Errorf("home section %q: %w", m.ID, err)
 				}
@@ -236,7 +230,7 @@ func (s PluginLibrarySchema) validateCatalogLayout() error {
 					}
 				} else {
 					key, custom := strings.CutPrefix(m.Field, "filter:")
-					if custom && !s.hasField(key, s.Filters) || !custom && !slices.Contains([]string{"genre", "region", "year", "sort", "source"}, m.Field) {
+					if custom && !s.hasField(key, s.Filters) || !custom && !slices.Contains([]string{"genre", "region", "decade", "year", "rating", "sort", "source"}, m.Field) {
 						return errors.New("unknown library filter")
 					}
 					if m.Control != "" && m.Control != "select" && m.Control != "chips" && !(custom && m.Control == "multi-select") {
@@ -348,7 +342,7 @@ func (s PluginLibrarySchema) validFilters(f map[string][]string) bool {
 func (c CatalogCapabilities) ValidateQuery(r CatalogQueryRequest) error {
 	spec := c.Schema.Catalog
 	if spec == nil ||
-		r.Query == "" && !c.Browse || r.Query != "" && (!c.Search || strings.TrimSpace(r.Query) == "") ||
+		r.Query == "" && (!c.Browse || r.SourceItemsOnly) || r.Query != "" && (!c.Search || strings.TrimSpace(r.Query) == "") ||
 		!spec.supportsCategory(r.Category) ||
 		r.Limit < 1 || r.Limit > 100 || r.Year < 0 || r.Year > 9999 ||
 		!cleanText(r.Cursor, 4096) || !cleanText(r.Query, 1024) ||
@@ -445,10 +439,54 @@ func (s *PluginSource) catalogPage(ctx context.Context, r CatalogQueryRequest, f
 	return p, nil
 }
 
+func (s *PluginSource) cleanSeason(cs *CatalogSeason) bool {
+	if cs.Number < 0 || cs.Number > 9999 || cs.EpisodeCount < 0 || cs.EpisodeCount > 1000000 || len(cs.ExternalIDs) > 16 {
+		return false
+	}
+	if len(cs.ListingIDs) > 20 || slices.ContainsFunc(cs.ListingIDs, func(id string) bool { return !ValidCatalogID(id) }) {
+		return false
+	}
+	if len(cs.UnavailableSpecials) > 100 {
+		cs.UnavailableSpecials = nil
+	}
+	cs.UnavailableSpecials = slices.DeleteFunc(slices.Clone(cs.UnavailableSpecials), func(sp CatalogSpecial) bool {
+		_, err := time.Parse(time.DateOnly, sp.AirDate)
+		return err != nil || !cleanText(sp.Name, 1024) || strings.TrimSpace(sp.Name) == ""
+	})
+	for k, id := range cs.ExternalIDs {
+		if !libraryIDPattern.MatchString(k) || !ValidCatalogID(id) {
+			return false
+		}
+	}
+	for _, v := range []string{cs.Title, cs.DisplayTitle, cs.OriginalTitle, cs.Tagline, cs.Status, cs.Creator, cs.Resolution, cs.HDRFormat, cs.VideoCodec, cs.AudioCodec} {
+		if !cleanText(v, 1024) {
+			return false
+		}
+	}
+	for _, vs := range [][]string{cs.Genres, cs.Countries, cs.Directors, cs.Cast} {
+		if !labels(vs, 128) {
+			return false
+		}
+	}
+	cs.Overview = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, cs.Overview)
+	if len(cs.Overview) > 32768 || cs.Rating < 0 || cs.Rating > 10 || cs.Year < 0 || cs.Year > 9999 || cs.RuntimeSec < 0 || cs.RuntimeSec > 365*86400 {
+		return false
+	}
+	cs.ArtworkURL = s.artwork(cs.ArtworkURL)
+	cs.BackdropURL = s.artwork(cs.BackdropURL)
+	return true
+}
+
 func (s *PluginSource) GetCatalogDetail(ctx context.Context, r CatalogDetailRequest) (CatalogDetail, error) {
 	caps, ok := s.CatalogCapabilities()
 	if !ok || caps.Schema.Catalog == nil || s.opts.GetCatalogDetail == nil ||
 		!ValidCatalogID(r.ID) ||
+		r.Season < 0 || r.Season > 9999 ||
 		!cleanText(r.Cursor, 4096) ||
 		r.Limit < 1 || r.Limit > 200 ||
 		r.AnchorPath != "" && !ValidCatalogPath(r.AnchorPath) {
@@ -458,10 +496,44 @@ func (s *PluginSource) GetCatalogDetail(ctx context.Context, r CatalogDetailRequ
 	if err != nil {
 		return CatalogDetail{}, err
 	}
-	if d.Card.ID != r.ID || !s.cleanCard(&d.Card, caps.Schema) ||
-		d.Episodes == nil || len(d.Episodes) > r.Limit ||
+	for i := range d.Seasons {
+		d.Seasons[i].ListingIDs = nil
+	}
+	return s.validateDetail(d, r.ID, r.Limit, caps.Schema)
+}
+
+// ValidateCachedDetail reapplies current provider permissions to an assembled
+// season. A cached season can contain several validated 200-episode pages.
+func (s *PluginSource) ValidateCachedDetail(id string, d CatalogDetail) (CatalogDetail, error) {
+	caps, ok := s.CatalogCapabilities()
+	if !ok || caps.Schema.Catalog == nil || len(d.Episodes) == 0 {
+		return CatalogDetail{}, fs.ErrInvalid
+	}
+	clean, err := s.validateDetail(d, id, len(d.Episodes), caps.Schema)
+	if err != nil || len(clean.Episodes) != len(d.Episodes) || len(clean.Seasons) != len(d.Seasons) {
+		return CatalogDetail{}, fs.ErrInvalid
+	}
+	return clean, nil
+}
+
+func (s *PluginSource) validateDetail(d CatalogDetail, id string, limit int, schema PluginLibrarySchema) (CatalogDetail, error) {
+	if d.Card.ID != id || !s.cleanCard(&d.Card, schema) ||
+		d.DefaultSeason < 0 || d.DefaultSeason > 9999 || len(d.Seasons) > 200 ||
+		d.Episodes == nil || len(d.Episodes) > limit ||
 		!cleanText(d.NextCursor, 4096) || !cleanText(d.UnavailableReason, 1024) {
 		return CatalogDetail{}, fs.ErrInvalid
+	}
+	if len(d.Seasons) > 0 {
+		seenSeasons := map[int]bool{}
+		seasons := make([]CatalogSeason, 0, len(d.Seasons))
+		for _, cs := range d.Seasons {
+			if seenSeasons[cs.Number] || !s.cleanSeason(&cs) {
+				continue
+			}
+			seenSeasons[cs.Number] = true
+			seasons = append(seasons, cs)
+		}
+		d.Seasons = seasons
 	}
 	seen := map[string]bool{}
 	entries := make([]CatalogEpisode, 0, len(d.Episodes))
@@ -469,9 +541,15 @@ func (s *PluginSource) GetCatalogDetail(ctx context.Context, r CatalogDetailRequ
 		if !ValidCatalogPath(e.Path) || seen[e.Path] || strings.TrimSpace(e.Name) == "" ||
 			!cleanText(e.Name, 1024) ||
 			e.Season < 0 || e.Season > 9999 || e.Episode < 0 || e.Episode > 1000000 ||
-			!labels(e.Sources, 32) || len(e.Sources) > 0 && caps.Schema.PlaybackSourceFilter == "" {
+			!labels(e.Sources, 32) || len(e.Sources) > 0 && schema.PlaybackSourceFilter == "" {
 			continue
 		}
+		if e.AirDate != "" {
+			if _, err := time.Parse(time.DateOnly, e.AirDate); err != nil {
+				e.AirDate = ""
+			}
+		}
+		e.Special = e.Special && e.Episode == 0
 		seen[e.Path] = true
 		e.ArtworkURL = s.artwork(e.ArtworkURL)
 		entries = append(entries, e)

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/ipc"
+	"github.com/nexmoe/BeePlayer/internal/profile"
 )
 
 const extraUsage = `
@@ -122,9 +123,9 @@ func runTool(args []string, cwd, plugins string, out, stderr io.Writer) int {
 		return 64
 	}
 	if plugins == "" {
-		base, e := os.UserConfigDir()
+		base, e := profile.DataDir()
 		if e == nil {
-			plugins = filepath.Join(base, "BeePlayer", "plugins")
+			plugins = filepath.Join(base, "plugins")
 		}
 	}
 	c := &cli{cwd: cwd, plugins: plugins, out: out, json: f.has("json")}

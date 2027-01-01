@@ -274,10 +274,150 @@ func clearTombstone(tx *sqlite.Tx, kind, key string) error {
 	return err
 }
 
-func applyDeletion(tx *sqlite.Tx, record SyncRecord) error {
-	table, column := syncTable(record.Kind)
-	if _, err := tx.Execute("DELETE FROM "+table+" WHERE "+column+"=?", record.Key); err != nil {
+func deleteSourceWithFTS(tx *sqlite.Tx, sourceID string) error {
+	// Completed downloads belong to the offline library. Rehome them in the
+	// same transaction that removes the original source and its file index.
+	if _, err := tx.Execute(`INSERT OR IGNORE INTO media_files
+		(id,item_id,episode_id,source_id,path,size,etag,duration_sec,codec_summary_json,is_local_copy,
+		 origin_file_id,file_stem,mtime_ns,display_name,scan_assets)
+		SELECT 'offline:'||d.id,f.item_id,f.episode_id,'beeplayer.offline',d.local_path,d.total_bytes,
+			d.etag,coalesce(f.duration_sec,0),coalesce(f.codec_summary_json,'{}'),1,NULL,'',d.local_mtime_ns,'',''
+		FROM downloads d LEFT JOIN media_files f ON f.id=d.origin_file_id
+		WHERE d.source_id=? AND d.state='completed' AND d.local_sha256<>''
+		AND EXISTS(SELECT 1 FROM sources WHERE id='beeplayer.offline')`, sourceID); err != nil {
 		return err
+	}
+	if _, err := tx.Execute(`UPDATE media_files SET origin_file_id=NULL
+		WHERE source_id='beeplayer.offline' AND is_local_copy=1
+		AND id IN (SELECT 'offline:' || id FROM downloads WHERE source_id=? AND state='completed')`, sourceID); err != nil {
+		return err
+	}
+	if _, err := tx.Execute(`UPDATE downloads AS d SET source_id='beeplayer.offline', origin_file_id=NULL,
+		parent_id=CASE WHEN EXISTS(SELECT 1 FROM downloads p WHERE p.id=d.parent_id AND p.state='completed')
+			THEN d.parent_id END
+		WHERE source_id=? AND state='completed' AND EXISTS(SELECT 1 FROM sources WHERE id='beeplayer.offline')`, sourceID); err != nil {
+		return err
+	}
+	rows, err := tx.Query("SELECT EXISTS(SELECT 1 FROM media_files WHERE source_id=?)", sourceID)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) == 0 || rows.Values[0][0].(int64) == 0 {
+		_, err := tx.Execute("DELETE FROM sources WHERE id=?", sourceID)
+		return err
+	}
+
+	// Keep the checkpoint addressable by its scraped item or episode after
+	// the source's media-file rows are removed by the foreign key cascade.
+	saved, err := tx.Query(`WITH candidates AS (
+		SELECT coalesce(f.episode_id, f.item_id) AS identity,
+			w.position_sec, w.duration_sec, w.watched, w.last_played_at, w.updated_at, w.sync_rev,
+			row_number() OVER (PARTITION BY coalesce(f.episode_id, f.item_id)
+				ORDER BY w.last_played_at DESC, w.watched DESC, w.position_sec DESC, w.media_key) AS rank
+		FROM media_files f JOIN watch_progress w ON w.media_key=f.id
+		WHERE f.source_id=? AND coalesce(f.episode_id, f.item_id) IS NOT NULL
+	)
+	SELECT c.identity,c.position_sec,c.duration_sec,c.watched,c.last_played_at,c.updated_at,c.sync_rev
+	FROM candidates c LEFT JOIN watch_progress w ON w.media_key=c.identity
+	WHERE c.rank=1 AND NOT EXISTS(SELECT 1 FROM sync_tombstones t
+		WHERE t.kind='watch_progress' AND t.key=c.identity AND t.updated_at>=c.last_played_at)
+	AND (w.media_key IS NULL OR c.last_played_at>w.last_played_at OR
+		(c.last_played_at=w.last_played_at AND
+		 (c.watched>w.watched OR c.watched=w.watched AND c.position_sec>w.position_sec)))`, sourceID)
+	if err != nil {
+		return err
+	}
+	for _, row := range saved.Values {
+		if err := putWatchProgress(tx, progress.decode(row)); err != nil {
+			return err
+		}
+	}
+
+	// Collect affected items once before cascading media_files deletion.
+	// Letting fts_media_files_DELETE fire per row turns deleting a large
+	// source (e.g. tens of thousands of files and multi-hundred-episode
+	// series) into an O(E^2) FTS5 prefix-index rebuild storm.
+	if _, err := tx.Execute(`CREATE TEMP TABLE IF NOT EXISTS _del_source_fts_items (item_id TEXT PRIMARY KEY) WITHOUT ROWID`); err != nil {
+		return err
+	}
+	if _, err := tx.Execute(`DELETE FROM _del_source_fts_items`); err != nil {
+		return err
+	}
+	if _, err := tx.Execute(`INSERT OR IGNORE INTO _del_source_fts_items(item_id)
+		SELECT f.item_id FROM media_files f
+		WHERE f.source_id=? AND f.file_stem<>'' AND f.item_id IS NOT NULL
+		UNION
+		SELECT e.series_id FROM media_files f
+		JOIN episodes e ON e.id=f.episode_id
+		WHERE f.source_id=? AND f.file_stem<>'' AND f.episode_id IS NOT NULL
+		UNION
+		SELECT c.item_id FROM media_files o
+		JOIN media_files c ON c.origin_file_id=o.id
+		WHERE o.source_id=? AND c.file_stem<>'' AND c.item_id IS NOT NULL
+		UNION
+		SELECT e.series_id FROM media_files o
+		JOIN media_files c ON c.origin_file_id=o.id
+		JOIN episodes e ON e.id=c.episode_id
+		WHERE o.source_id=? AND c.file_stem<>'' AND c.episode_id IS NOT NULL`,
+		sourceID, sourceID, sourceID, sourceID); err != nil {
+		return err
+	}
+
+	if _, err := tx.Execute(`DROP TRIGGER IF EXISTS fts_media_files_DELETE`); err != nil {
+		return err
+	}
+	if _, err := tx.Execute("DELETE FROM sources WHERE id=?", sourceID); err != nil {
+		return err
+	}
+	if _, err := tx.Execute(ftsMediaFilesDeleteTrigger); err != nil {
+		return err
+	}
+
+	affectedRows, err := tx.Query(`SELECT COUNT(*) FROM _del_source_fts_items`)
+	if err != nil {
+		return err
+	}
+	affected := affectedRows.Values[0][0].(int64)
+	if affected > 0 {
+		totalRows, err := tx.Query(`SELECT COUNT(*) FROM media_items`)
+		if err != nil {
+			return err
+		}
+		total := totalRows.Values[0][0].(int64)
+		if affected*4 >= total {
+			if _, err := tx.Execute(`DELETE FROM media_fts`); err != nil {
+				return err
+			}
+			if _, err := tx.Execute(`INSERT INTO media_fts(rowid,item_id,title,original_title,pinyin_full,pinyin_initials,year,file_stem,normalized,grams)
+				SELECT * FROM media_fts_rows`); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Execute(`DELETE FROM media_fts WHERE rowid IN (
+				SELECT i.rowid FROM media_items i JOIN _del_source_fts_items d ON d.item_id=i.id
+			)`); err != nil {
+				return err
+			}
+			if _, err := tx.Execute(`INSERT INTO media_fts(rowid,item_id,title,original_title,pinyin_full,pinyin_initials,year,file_stem,normalized,grams)
+				SELECT * FROM media_fts_rows WHERE item_id IN (SELECT item_id FROM _del_source_fts_items)`); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.Execute(`DELETE FROM _del_source_fts_items`)
+	return err
+}
+
+func applyDeletion(tx *sqlite.Tx, record SyncRecord) error {
+	if record.Kind == SyncSource {
+		if err := deleteSourceWithFTS(tx, record.Key); err != nil {
+			return err
+		}
+	} else {
+		table, column := syncTable(record.Kind)
+		if _, err := tx.Execute("DELETE FROM "+table+" WHERE "+column+"=?", record.Key); err != nil {
+			return err
+		}
 	}
 	_, err := tx.Execute(`INSERT INTO sync_tombstones VALUES (?,?,?,?) ON CONFLICT(kind,key)
 		DO UPDATE SET updated_at=excluded.updated_at,sync_rev=excluded.sync_rev`, record.Kind, record.Key, record.UpdatedAt, record.SyncRev)
@@ -318,6 +458,48 @@ func (d *DB) SetFavorite(ctx context.Context, key string, favorite bool) error {
 			return err
 		}
 		return applyLiveSync(tx, record)
+	})
+}
+
+func (d *DB) MarkWorkWatched(ctx context.Context, keys []string, play *CatalogPlayback, watched bool, duration float64) error {
+	return d.db.TransactionFuncTables(ctx, CatalogProgress, func(tx *sqlite.Tx) error {
+		if play != nil {
+			if err := saveCatalogPlayback(tx, *play, MediaFileID(play.Record.SourceID, play.Episode.Path)); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		for _, key := range keys {
+			row, err := txGet(tx, progress, "WHERE media_key=?", key)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			row.MediaKey, row.Watched, row.UpdatedAt = key, watched, now
+			row.PositionSec = 0
+			if watched {
+				row.DurationSec = max(row.DurationSec, duration)
+				row.PositionSec, row.LastPlayedAt = row.DurationSec, now
+			}
+			if err := putWatchProgress(tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (d *DB) ClearWorkProgress(ctx context.Context, keys []string) error {
+	return d.db.TransactionFuncTables(ctx, CatalogProgress, func(tx *sqlite.Tx) error {
+		for _, key := range keys {
+			record := SyncRecord{Kind: SyncWatch, Key: syncMediaKey(key), Deleted: true}
+			if err := nextSyncStamp(tx, &record); err != nil {
+				return err
+			}
+			if err := applyDeletion(tx, record); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

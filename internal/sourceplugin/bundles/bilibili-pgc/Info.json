@@ -1,0 +1,13 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "io.beeplayer.scraper.bilibili-pgc",
+  "name": "哔哩哔哩番剧",
+  "version": "1.0.0",
+  "author": {"name": "BeePlayer"},
+  "description": "刮削哔哩哔哩番剧、国创与影视的公开元数据。",
+  "entry": "main.js",
+  "globalEntry": "main.js",
+  "activationEvents": ["onStartup"],
+  "permissions": ["beeplayer-scraper", "network-request"],
+  "allowedDomains": ["api.bilibili.com", "*.hdslb.com"]
+}

@@ -381,3 +381,85 @@ beeplayer.ui.render("slot",{props:{text:"Missing type"}});`)
 		}
 	})
 }
+
+func TestMCPPluginToolSchemas(t *testing.T) {
+	byName := map[string]tool{}
+	for _, tl := range tools {
+		if _, dup := byName[tl.name]; dup {
+			t.Fatalf("duplicate MCP tool %q", tl.name)
+		}
+		byName[tl.name] = tl
+	}
+	requiredTools := []string{
+		"plugin_store_list", "plugin_store_get", "plugin_install",
+		"plugin_list", "plugin_get", "plugin_enable", "plugin_disable", "plugin_activate", "plugin_uninstall",
+		"plugin_settings_get", "plugin_settings_set",
+		"plugin_commands", "plugin_command_run", "plugin_surface_action",
+		"plugin_tools_list", "plugin_tool_call", "plugin_skills_list", "plugin_skill_read", "plugin_search",
+		"plugin_sources", "plugin_source_add", "plugin_source_update", "plugin_source_delete",
+		"catalog_list", "catalog_browse", "catalog_detail", "catalog_play",
+		"plugin_themes_list", "plugin_theme_select", "plugin_slot_override",
+		"plugin_windows_list", "plugin_window_control",
+		"plugin_shaders_list", "plugin_shader_control",
+		"plugin_providers_list", "plugin_scraper_search", "plugin_danmaku_query",
+		"plugin_scaffold", "plugin_pack",
+		"settings_pages", "settings_list", "settings_get", "settings_set", "settings_reset",
+		"settings_export", "settings_import",
+		"settings_storage_get", "settings_storage_set", "settings_cache_clear",
+		"settings_keybinds_list", "settings_keybinds_get", "settings_keybinds_manage",
+		"settings_filters_list", "settings_filters_manage",
+		"settings_associations_get", "settings_associations_set",
+		"settings_secrets_status", "settings_secret_set", "settings_secret_test", "settings_sync",
+		"settings_ai_providers_list", "settings_ai_provider_manage",
+		"settings_mcp_servers_list", "settings_mcp_server_manage",
+		"settings_ai_skills_list", "settings_ai_skill_manage",
+	}
+	for _, name := range requiredTools {
+		if _, ok := byName[name]; !ok {
+			t.Errorf("missing MCP tool %q", name)
+		}
+	}
+	for _, action := range []string{"status", "sync", "export_backup", "import_backup"} {
+		if err := byName["settings_sync"].validate(object{"action": action, "path": "state.beebackup", "passphrase": "fixture"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := byName["settings_sync"].validate(object{"action": "reset_vault"}); err == nil {
+		t.Fatal("unexpected destructive MCP action")
+	}
+	if err := byName["settings_get"].validate(object{"keys": []any{"themeMaterial", "softVolume"}}); err != nil {
+		t.Errorf("settings_get array validation failed: %v", err)
+	}
+	if err := byName["settings_get"].validate(object{"keys": []any{float64(123)}}); err == nil {
+		t.Error("expected non-string keys element to fail validation")
+	}
+	if err := byName["settings_list"].validate(object{"category": "video", "modifiedOnly": true}); err != nil {
+		t.Errorf("settings_list validation failed: %v", err)
+	}
+	if err := byName["settings_list"].validate(object{"category": "nonexistent"}); err == nil {
+		t.Error("expected invalid settings category to fail validation")
+	}
+	if err := byName["settings_secret_set"].validate(object{"service": "tmdb", "secret": ""}); err != nil {
+		t.Errorf("settings_secret_set clear should pass validation: %v", err)
+	}
+	// Reset actions allow empty string / omitted optional parameters.
+	if err := byName["plugin_theme_select"].validate(object{"themeId": ""}); err != nil {
+		t.Errorf("plugin_theme_select reset failed validation: %v", err)
+	}
+	if err := byName["plugin_slot_override"].validate(object{"slotId": "main.osc.bar", "winner": ""}); err != nil {
+		t.Errorf("plugin_slot_override reset failed validation: %v", err)
+	}
+	// Catalog browse accepts arbitrary category/sort strings, while store list enforces enums.
+	if err := byName["catalog_browse"].validate(object{"sourceId": "s1", "category": "custom-anime", "sort": "trending", "filters": object{"region": "JP"}}); err != nil {
+		t.Errorf("catalog_browse failed validation: %v", err)
+	}
+	if err := byName["plugin_store_list"].validate(object{"category": "invalid"}); err == nil {
+		t.Error("expected plugin_store_list invalid category to fail validation")
+	}
+	if err := byName["plugin_settings_set"].validate(object{"pluginId": "org.demo", "values": object{"enabled": true, "count": float64(3)}, "secrets": object{"token": "abc"}}); err != nil {
+		t.Errorf("plugin_settings_set failed validation: %v", err)
+	}
+	if err := byName["plugin_settings_set"].validate(object{"pluginId": "org.demo", "secrets": object{"token": float64(123)}}); err == nil {
+		t.Error("expected non-string secret value to fail validation")
+	}
+}

@@ -22,11 +22,11 @@ const (
 )
 
 func (m *Manager) managed(manifest Manifest, root string, external bool) *ManagedPlugin {
-	return &ManagedPlugin{Manifest: manifest, Root: root, localizer: bundleLocalizer(manifest.I18n, root), IsExternal: external, State: StateDiscovered, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
+	return &ManagedPlugin{Manifest: manifest, Root: root, localizer: bundleLocalizer(manifest.I18n, root), icon: folderPluginIcon(root, manifest.Icon), IsExternal: external, State: StateDiscovered, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
 }
 
 func (p *ManagedPlugin) snapshot() *ManagedPlugin {
-	return &ManagedPlugin{Manifest: p.Manifest, Root: p.Root, localizer: p.localizer, IsExternal: p.IsExternal, Builtin: p.Builtin, Installed: p.Installed, OnDemand: p.OnDemand, Development: p.Development, Enabled: p.Enabled, State: p.State}
+	return &ManagedPlugin{Manifest: p.Manifest, Root: p.Root, localizer: p.localizer, icon: p.icon, IsExternal: p.IsExternal, Builtin: p.Builtin, Development: p.Development, Origin: p.Origin, Enabled: p.Enabled, State: p.State}
 }
 
 func (m *Manager) dataPath(v Manifest, base string) string {
@@ -44,6 +44,21 @@ func (m *Manager) State(id string) PluginState {
 		return p.State
 	}
 	return ""
+}
+
+// Active reports whether a plugin currently provides its host-backed capabilities.
+func (m *Manager) Active(id string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeLocked(id)
+}
+
+func (m *Manager) activeLocked(id string) bool {
+	p := m.plugins[id]
+	return !m.closed && p != nil && p.Enabled && (p.Builtin || !m.SafeMode) && (p.State == StateActive || p.State == StateReloading)
 }
 
 // StateHub returns the shared store for the current generation. Hosts should
@@ -258,7 +273,7 @@ func (m *Manager) activate(id string, trigger, persist bool) error {
 	if err != nil {
 		p.State = StateFaulted
 	}
-	lazy := !trigger && p.Manifest.lazy()
+	lazy := !trigger && !p.Development && p.Manifest.lazy()
 	m.mu.Unlock()
 	if err != nil {
 		m.report(id, "lifecycle", err)
@@ -280,6 +295,19 @@ func (m *Manager) ActivateOnDemand(id string) error {
 	m.activationMu.Lock()
 	defer m.activationMu.Unlock()
 	return m.activate(id, true, true)
+}
+
+// HasPendingActivation reads the current lazy registrations without joining a
+// lifecycle operation. It can be used by a UI that schedules activation later.
+func (m *Manager) HasPendingActivation(event string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.plugins {
+		if p.Enabled && p.State == StateReadyLazy && p.Manifest.matches(event) {
+			return true
+		}
+	}
+	return false
 }
 
 // TriggerActivation activates only matching lazy plugins and their required

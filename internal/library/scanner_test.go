@@ -422,7 +422,7 @@ func TestPluginScannerRetriesTransientSectionFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { db.Close() })
-		if err := db.PutSource(ctx, Source{ID: id, Kind: "plugin", Name: "OpenStream", ScanEnabled: true}); err != nil {
+		if err := db.PutSource(ctx, Source{ID: id, Kind: "plugin", Name: "OnlineCatalog", ScanEnabled: true}); err != nil {
 			t.Fatal(err)
 		}
 		return db
@@ -433,7 +433,7 @@ func TestPluginScannerRetriesTransientSectionFailure(t *testing.T) {
 		var movieCalls int
 		provider, err := vfs.NewPluginSource(vfs.PluginSourceOptions{
 			ID:   "plugin-retry-ok",
-			Name: "OpenStream",
+			Name: "OnlineCatalog",
 			List: func(context.Context, string) ([]vfs.Entry, error) { return nil, nil },
 			ListForScan: func(_ context.Context, p string) ([]vfs.Entry, error) {
 				switch p {
@@ -479,7 +479,7 @@ func TestPluginScannerRetriesTransientSectionFailure(t *testing.T) {
 		cause := errors.New("站点暂时无法访问，请稍后重试")
 		provider, err := vfs.NewPluginSource(vfs.PluginSourceOptions{
 			ID:   "plugin-retry-fail",
-			Name: "OpenStream",
+			Name: "OnlineCatalog",
 			List: func(context.Context, string) ([]vfs.Entry, error) { return nil, nil },
 			ListForScan: func(_ context.Context, p string) ([]vfs.Entry, error) {
 				switch p {
@@ -522,7 +522,7 @@ func TestPluginScannerRetriesTransientSectionFailure(t *testing.T) {
 		cause := errors.New("站点暂时无法访问，请稍后重试")
 		provider, err := vfs.NewPluginSource(vfs.PluginSourceOptions{
 			ID:   "plugin-offline",
-			Name: "OpenStream",
+			Name: "OnlineCatalog",
 			List: func(context.Context, string) ([]vfs.Entry, error) { return nil, nil },
 			ListForScan: func(_ context.Context, p string) ([]vfs.Entry, error) {
 				if p == "" {
@@ -552,4 +552,94 @@ func TestPluginScannerRetriesTransientSectionFailure(t *testing.T) {
 			t.Fatalf("expected no retries when offline, calls=%v", calls)
 		}
 	})
+}
+
+func TestContinueWatchingDeduplicatesSeriesAndNextUpRecency(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	service := &Service{DB: db}
+
+	source := Source{ID: "src-local", Kind: "local", Name: "Local"}
+	series := MediaItem{ID: "series-conan", Kind: "series", Title: "名侦探柯南"}
+	movie := MediaItem{ID: "movie-other", Kind: "movie", Title: "Other Movie"}
+	if err := db.PutSource(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutMediaItem(ctx, series); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutMediaItem(ctx, movie); err != nil {
+		t.Fatal(err)
+	}
+	movieFile := MediaFile{ID: "file-movie", SourceID: source.ID, ItemID: movie.ID, Path: "Other.mp4"}
+	if err := db.PutMediaFile(ctx, movieFile); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if err := db.PutWatchProgress(ctx, WatchProgress{
+		MediaKey: movieFile.ID, PositionSec: 300, DurationSec: 3600, LastPlayedAt: now.Add(-2 * time.Hour), UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add 4 in-progress episodes of the same series, with ep 966 most recently played.
+	for i, epNum := range []int{960, 964, 965, 966} {
+		ep := Episode{ID: fmt.Sprintf("ep-%d", epNum), SeriesID: series.ID, SeasonNum: 1, EpisodeNum: epNum}
+		file := MediaFile{ID: fmt.Sprintf("file-%d", epNum), SourceID: source.ID, ItemID: series.ID, EpisodeID: ep.ID, Path: fmt.Sprintf("Conan.S01E%d.mp4", epNum)}
+		if err := db.PutEpisode(ctx, ep); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.PutMediaFile(ctx, file); err != nil {
+			t.Fatal(err)
+		}
+		playedAt := now.Add(time.Duration(i-4) * 10 * time.Minute)
+		if err := db.PutWatchProgress(ctx, WatchProgress{
+			MediaKey: file.ID, PositionSec: 1200, DurationSec: 1440, LastPlayedAt: playedAt, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Limit=2 must still include the other movie instead of filling up with older Conan episodes.
+	resume, err := service.ContinueWatching(ctx, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resume) != 2 {
+		t.Fatalf("ContinueWatching(limit=2) = %d items, want 2: %+v", len(resume), resume)
+	}
+	if resume[0].Item.ID != series.ID || resume[0].Episode == nil || resume[0].Episode.EpisodeNum != 966 {
+		t.Fatalf("resume[0] = %+v, want Conan E966", resume[0])
+	}
+	if resume[1].Item.ID != movie.ID {
+		t.Fatalf("resume[1] = %+v, want Other Movie", resume[1])
+	}
+
+	// Mark E966 watched and add E967 -> NextUp carries E966's recency timestamp.
+	ep967 := Episode{ID: "ep-967", SeriesID: series.ID, SeasonNum: 1, EpisodeNum: 967}
+	file967 := MediaFile{ID: "file-967", SourceID: source.ID, ItemID: series.ID, EpisodeID: ep967.ID, Path: "Conan.S01E967.mp4"}
+	if err := db.PutEpisode(ctx, ep967); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutMediaFile(ctx, file967); err != nil {
+		t.Fatal(err)
+	}
+	watchedAt := now.Add(-time.Minute)
+	if err := db.PutWatchProgress(ctx, WatchProgress{
+		MediaKey: "file-966", PositionSec: 1440, DurationSec: 1440, Watched: true, LastPlayedAt: watchedAt, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	up, err := service.NextUp(ctx, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(up) != 1 || up[0].Episode == nil || up[0].Episode.EpisodeNum != 967 || !up[0].Progress.LastPlayedAt.Equal(watchedAt) {
+		t.Fatalf("NextUp = %+v, want E967 with recency %v", up, watchedAt)
+	}
 }

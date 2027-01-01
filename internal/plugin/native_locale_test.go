@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nexmoe/BeePlayer/internal/compat"
 )
 
 func TestNativeManifestAndLocale(t *testing.T) {
@@ -14,7 +16,7 @@ func TestNativeManifestAndLocale(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	legacyFolder := filepath.Join(dir, "example.old.iinaplugin")
+	legacyFolder := filepath.Join(dir, "example.old"+compat.LegacyBundleExtension)
 	if err := os.Mkdir(legacyFolder, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +29,7 @@ func TestNativeManifestAndLocale(t *testing.T) {
 	}
 	defer m.Close()
 	if len(m.Plugins()) != 0 {
-		t.Fatal("IINA bundle was discovered")
+		t.Fatal("Unsupported legacy bundle was discovered")
 	}
 
 	catalog := filepath.Join(dir, "locales")
@@ -54,7 +56,7 @@ func TestNativeManifestAndLocale(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer i.Close()
-	if got, err := i.Eval(`typeof iina === "undefined" && typeof beeplayer.i18n.getLocale() === "string" && beeplayer.i18n.t("fallback")==="From English"`); err != nil || got != true {
+	if got, err := i.Eval(`typeof globalThis["` + compat.LegacyNamespace + `"] === "undefined" && typeof beeplayer.i18n.getLocale() === "string" && beeplayer.i18n.t("fallback")==="From English"`); err != nil || got != true {
 		t.Fatal(got, err)
 	}
 }

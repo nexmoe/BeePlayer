@@ -161,6 +161,7 @@ const (
 	AnchorWelcomeSidebarHome          = "builtin:welcome.sidebar.home"
 	AnchorWelcomeSidebarLibrary       = "builtin:welcome.sidebar.library"
 	AnchorWelcomeSidebarSources       = "builtin:welcome.sidebar.sources"
+	AnchorWelcomeSidebarMe            = "builtin:welcome.sidebar.me"
 	AnchorWelcomeSidebarDownloads     = "builtin:welcome.sidebar.downloads"
 	AnchorWelcomeHomeContinueWatching = "builtin:welcome.home.continueWatching"
 	AnchorWelcomeHomeRecentlyPlayed   = "builtin:welcome.home.recentlyPlayed"
@@ -467,7 +468,7 @@ var canonicalSlotSpecs = []SlotSpec{
 		AllowedKinds: []MutationKind{MutationInsert, MutationAugment, MutationHide, MutationReorder},
 		BuiltinAnchors: []string{
 			AnchorWelcomeSidebarHome, AnchorWelcomeSidebarLibrary,
-			AnchorWelcomeSidebarSources, AnchorWelcomeSidebarDownloads,
+			AnchorWelcomeSidebarSources, AnchorWelcomeSidebarMe, AnchorWelcomeSidebarDownloads,
 		},
 	},
 	{
@@ -494,7 +495,7 @@ var canonicalSlotSpecs = []SlotSpec{
 		Window:         "welcome",
 		Description:    "Per-source library filters (library.layout)",
 		AllowedKinds:   []MutationKind{MutationInsert, MutationHide, MutationReorder},
-		BuiltinAnchors: []string{"builtin:welcome.library.filters.genre", "builtin:welcome.library.filters.region", "builtin:welcome.library.filters.year", "builtin:welcome.library.filters.sort", "builtin:welcome.library.filters.source"},
+		BuiltinAnchors: []string{"builtin:welcome.library.filters.genre", "builtin:welcome.library.filters.region", "builtin:welcome.library.filters.decade", "builtin:welcome.library.filters.year", "builtin:welcome.library.filters.rating", "builtin:welcome.library.filters.sort", "builtin:welcome.library.filters.source"},
 	},
 	{
 		ID:             SlotWelcomeHomeSections,

@@ -95,7 +95,7 @@ func TestSDK(t *testing.T) {
 			t.Fatal(values)
 		}
 	})
-	t.Run("user validates IINA, v1 and v2 manifests against one schema", func(t *testing.T) {
+	t.Run("user validates unversioned, v1 and v2 manifests against one schema", func(t *testing.T) {
 		// Given legitimate legacy custom fields and all checked-in golden manifests.
 		const base = `{"beeplayerApiVersion":1,"name":"Test","identifier":"org.test","version":"1","author":{"name":"A"},"entry":"main.js"`
 		inputs := []string{base + `,"contributes":1}`, base + `,"beeplayerApiVersion":1,"activationEvents":false}`}

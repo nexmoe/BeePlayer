@@ -29,16 +29,23 @@ type JellyfinConfig struct {
 }
 
 type Jellyfin struct {
-	id, userID string
-	kind       SourceKind
-	http       mediaHTTP
-	items      mediaCache[jellyItem]
-	versions   mediaCache[[]jellySource]
-	maxBitrate int64
+	id, userID      string
+	deviceID, token string
+	kind            SourceKind
+	http            mediaHTTP
+	items           mediaCache[jellyItem]
+	versions        mediaCache[[]jellySource]
+	maxBitrate      int64
 }
 
 func NewJellyfin(cfg JellyfinConfig) (*Jellyfin, error) { return newJellyfin(cfg, SourceJellyfin) }
 func NewEmby(cfg JellyfinConfig) (*Jellyfin, error)     { return newJellyfin(cfg, SourceEmby) }
+
+// NewFnOS uses the authenticated Jellyfin compatibility API exposed by fnOS Media.
+func NewFnOS(cfg JellyfinConfig) (*Jellyfin, error) {
+	cfg.MaxBitrateMbps = 0
+	return newJellyfin(cfg, SourceFnOS)
+}
 
 func newJellyfin(cfg JellyfinConfig, kind SourceKind) (*Jellyfin, error) {
 	base, err := endpoint(cfg.URL)
@@ -54,7 +61,7 @@ func newJellyfin(cfg JellyfinConfig, kind SourceKind) (*Jellyfin, error) {
 	headers := jellyHeaders(cfg.DeviceID)
 	headers.Set("X-Emby-Token", cfg.Token)
 	maxBitrate := max(int64(0), min(int64(cfg.MaxBitrateMbps), math.MaxInt64/1_000_000)) * 1_000_000
-	return &Jellyfin{id: cfg.ID, userID: cfg.UserID, kind: kind, http: newMediaHTTP(base, cfg.Client, headers), maxBitrate: maxBitrate}, nil
+	return &Jellyfin{id: cfg.ID, userID: cfg.UserID, kind: kind, deviceID: cfg.DeviceID, token: cfg.Token, http: newMediaHTTP(base, cfg.Client, headers), maxBitrate: maxBitrate}, nil
 }
 
 func jellyHeaders(deviceID string) http.Header {
@@ -67,7 +74,7 @@ type JellyfinAuthResult struct {
 }
 
 func AuthenticateJellyfin(ctx context.Context, kind SourceKind, serverURL, username, password, deviceID string, client *http.Client) (JellyfinAuthResult, error) {
-	if kind != SourceJellyfin && kind != SourceEmby || strings.TrimSpace(username) == "" {
+	if !slices.Contains([]SourceKind{SourceJellyfin, SourceEmby, SourceFnOS}, kind) || strings.TrimSpace(username) == "" {
 		return JellyfinAuthResult{}, fs.ErrInvalid
 	}
 	base, err := endpoint(serverURL)
@@ -88,7 +95,10 @@ func AuthenticateJellyfin(ctx context.Context, kind SourceKind, serverURL, usern
 		AccessToken, ServerID string
 		User                  struct{ ID, Name, ServerID string }
 	}
-	credentials := struct{ Username, Pw string }{username, password}
+	var credentials any = struct{ Username, Pw string }{username, password}
+	if kind == SourceFnOS {
+		credentials = map[string]string{"username": username, "pw": password}
+	}
 	remote := newMediaHTTP(base, loginClient, jellyHeaders(deviceID))
 	if err := remote.json(ctx, http.MethodPost, "Users/AuthenticateByName", nil, credentials, &result); err != nil {
 		return JellyfinAuthResult{}, err
@@ -148,7 +158,11 @@ type jellyItems struct {
 
 func (j *Jellyfin) ListLibraries(ctx context.Context) ([]RemoteLibrary, error) {
 	var rows jellyItems
-	if err := j.http.json(ctx, http.MethodGet, "Users/"+j.userID+"/Views", nil, nil, &rows); err != nil {
+	route := "Users/" + j.userID + "/Views"
+	if j.kind == SourceFnOS {
+		route = "UserViews"
+	}
+	if err := j.http.json(ctx, http.MethodGet, route, nil, nil, &rows); err != nil {
 		return nil, err
 	}
 	out := make([]RemoteLibrary, 0, len(rows.Items))
@@ -232,12 +246,31 @@ func (j *Jellyfin) List(ctx context.Context, name string) ([]Entry, error) {
 		return nil, fs.ErrInvalid
 	}
 	q := url.Values{"ParentId": {name}, "Fields": {jellyItemFields}, "Limit": {"200"}, "EnableTotalRecordCount": {"true"}}
+	route := "Users/" + j.userID + "/Items"
+	seasonSeries := ""
+	if j.kind == SourceFnOS {
+		route = "Items"
+		parent, err := j.item(ctx, name)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		switch {
+		case parent.Type == "Series":
+			route = "Shows/" + name + "/Seasons"
+			q.Del("ParentId")
+			seasonSeries = name
+		case parent.Type == "Season" && validServerID(parent.SeriesID):
+			route = "Shows/" + parent.SeriesID + "/Episodes"
+			q.Del("ParentId")
+			q.Set("seasonId", name)
+		}
+	}
 	var out []Entry
 	seen := make(map[string]bool)
 	for start := 0; ; {
 		q.Set("StartIndex", strconv.Itoa(start))
 		var page jellyItems
-		if err := j.http.json(ctx, http.MethodGet, "Users/"+j.userID+"/Items", q, nil, &page); err != nil {
+		if err := j.http.json(ctx, http.MethodGet, route, q, nil, &page); err != nil {
 			return nil, err
 		}
 		added := 0
@@ -246,6 +279,9 @@ func (j *Jellyfin) List(ctx context.Context, name string) ([]Entry, error) {
 				continue
 			}
 			seen[item.ID] = true
+			if item.Type == "Season" && item.SeriesID == "" {
+				item.SeriesID = seasonSeries
+			}
 			added++
 			j.items.set(item.ID, item)
 			out = append(out, j.itemEntry(item))
@@ -273,7 +309,11 @@ func (j *Jellyfin) item(ctx context.Context, id string) (jellyItem, error) {
 
 func (j *Jellyfin) fetchItem(ctx context.Context, id string) (jellyItem, error) {
 	var item jellyItem
-	err := j.http.json(ctx, http.MethodGet, "Users/"+j.userID+"/Items/"+id, url.Values{"Fields": {jellyItemFields}}, nil, &item)
+	route := "Users/" + j.userID + "/Items/" + id
+	if j.kind == SourceFnOS {
+		route = "Items/" + id
+	}
+	err := j.http.json(ctx, http.MethodGet, route, url.Values{"Fields": {jellyItemFields}}, nil, &item)
 	if err == nil {
 		if item.ID == "" {
 			item.ID = id
@@ -381,13 +421,18 @@ func (j *Jellyfin) getSources(ctx context.Context, id string) ([]jellySource, er
 		return sources, nil
 	}
 	var info struct{ MediaSources []jellySource }
-	q := url.Values{"UserId": {j.userID}}
-	err := j.http.json(ctx, http.MethodGet, "Items/"+id+"/PlaybackInfo", q, nil, &info)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+	if j.kind != SourceFnOS {
+		q := url.Values{"UserId": {j.userID}}
+		err := j.http.json(ctx, http.MethodGet, "Items/"+id+"/PlaybackInfo", q, nil, &info)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
 	}
 	if len(info.MediaSources) == 0 {
 		item, err := j.item(ctx, id)
+		if err == nil && j.kind == SourceFnOS && len(item.MediaSources) == 0 {
+			item, err = j.fetchItem(ctx, id)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -522,6 +567,9 @@ func (j *Jellyfin) target(ctx context.Context, name string) (*url.URL, int64, er
 			codec := jellySubtitleCodec(stream.Codec)
 			if stream.Type == "Subtitle" && stream.IsExternal && codec != "" && strconv.Itoa(stream.Index) == parts[3] {
 				u := appendURL(j.http.base, "Videos/"+id+"/"+source.ID+"/Subtitles/"+parts[3]+"/Stream."+codec)
+				if j.kind == SourceFnOS {
+					u.RawQuery = url.Values{"ApiKey": {j.token}}.Encode()
+				}
 				return u, -1, nil
 			}
 		}
@@ -529,6 +577,11 @@ func (j *Jellyfin) target(ctx context.Context, name string) (*url.URL, int64, er
 	}
 	if len(parts) > 1 && (len(parts) != 4 || parts[1] != "version") {
 		return nil, 0, fs.ErrInvalid
+	}
+	if j.kind == SourceFnOS {
+		u := appendURL(j.http.base, "Videos/"+id+"/stream")
+		u.RawQuery = url.Values{"Static": {"true"}, "MediaSourceId": {source.ID}, "DeviceId": {j.deviceID}, "ApiKey": {j.token}}.Encode()
+		return u, source.Size, nil
 	}
 	// HTTP media sources are what Jellyfin/Emby expose after resolving .strm.
 	// The target may carry its own signed query, but it is never given to callers.
@@ -629,6 +682,9 @@ func (j *Jellyfin) OpenRange(ctx context.Context, name string, offset, length in
 }
 
 func (j *Jellyfin) ReportProgress(ctx context.Context, id string, pos, duration float64, paused bool) error {
+	if j.kind == SourceFnOS {
+		return errors.ErrUnsupported
+	}
 	parts, err := splitMediaPath(id)
 	if err != nil || len(parts) == 0 || !validServerID(parts[0]) {
 		return fs.ErrInvalid
@@ -652,6 +708,9 @@ func (j *Jellyfin) ReportProgress(ctx context.Context, id string, pos, duration 
 }
 
 func (j *Jellyfin) MarkWatched(ctx context.Context, id string, watched bool) error {
+	if j.kind == SourceFnOS {
+		return errors.ErrUnsupported
+	}
 	parts, err := splitMediaPath(id)
 	if err != nil || len(parts) == 0 || !validServerID(parts[0]) {
 		return fs.ErrInvalid

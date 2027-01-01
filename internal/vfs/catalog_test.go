@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,9 +103,16 @@ func TestHomeSectionSchemaAndBinding(t *testing.T) {
 			}
 		}
 	}
-	s.Layout.Slots[homeSectionsSlot] = append(rows, LibraryMutation{ID: "extra", Kind: "insert", Label: "Extra", Category: "all"})
+	for i := len(rows); i < 64; i++ {
+		rows = append(rows, LibraryMutation{ID: fmt.Sprintf("extra%d", i), Kind: "insert", Label: "Extra", Category: "all"})
+	}
+	s.Layout.Slots[homeSectionsSlot] = rows
+	if err := s.Validate(); err != nil {
+		t.Fatalf("64 home mutations: %v", err)
+	}
+	s.Layout.Slots[homeSectionsSlot] = append(rows, LibraryMutation{ID: "overflow", Kind: "insert", Label: "Extra", Category: "all"})
 	if s.Validate() == nil {
-		t.Fatal("accepted seven home shelves")
+		t.Fatal("accepted more than 64 home mutations")
 	}
 	s.Catalog = nil
 	s.Layout.Slots[homeSectionsSlot] = rows[:1]
@@ -259,5 +267,76 @@ func TestCatalogPathsAndRequests(t *testing.T) {
 		if caps.ValidateQuery(q) == nil {
 			t.Fatal(q)
 		}
+	}
+}
+
+func TestCatalogDetailMultiSeasonValidation(t *testing.T) {
+	caps := CatalogCapabilities{
+		Provider: "org.test/multi",
+		Browse:   true,
+		Schema: PluginLibrarySchema{
+			Catalog:              &CatalogSchema{Version: 1, Categories: []string{"series"}},
+			PlaybackSourceFilter: "site",
+			Filters:              []PluginLibraryField{{ID: "site", Label: "Site"}},
+		},
+	}
+	src, err := NewPluginSource(PluginSourceOptions{
+		ID: "s1", Name: "Multi",
+		List:                func(context.Context, string) ([]Entry, error) { return nil, nil },
+		Stat:                func(context.Context, string) (Entry, error) { return Entry{}, nil },
+		ResolveStream:       func(context.Context, string) (PluginStream, error) { return PluginStream{}, nil },
+		AllowsURL:           func(string) bool { return true },
+		CatalogCapabilities: func() (CatalogCapabilities, bool) { return caps, true },
+		GetCatalogDetail: func(_ context.Context, r CatalogDetailRequest) (CatalogDetail, error) {
+			return CatalogDetail{
+				Card:          CatalogCard{ID: r.ID, MediaKind: "series", PluginMetadata: PluginMetadata{Title: "十三邀"}},
+				DefaultSeason: 9,
+				Seasons: []CatalogSeason{
+					{Number: 1, DisplayTitle: "十三邀 第一季", PluginMetadata: PluginMetadata{Year: 2016, Rating: 8.4}},
+					{Number: 9, DisplayTitle: "十三邀 第九季", Loaded: true, EpisodeCount: 14, PluginMetadata: PluginMetadata{Year: 2026, Rating: 8.8}},
+					{Number: 9, DisplayTitle: "duplicate season"},
+					{Number: -1, DisplayTitle: "bad season"},
+				},
+				Episodes: []CatalogEpisode{
+					{Path: "catalog/douban:37090480/ep-1", Name: "第01集", Season: 9, Episode: 1, Sources: []string{"量子资源"}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := src.GetCatalogDetail(t.Context(), CatalogDetailRequest{ID: "douban:37090480", Season: 9, Limit: 200})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if d.DefaultSeason != 9 || len(d.Seasons) != 2 || d.Seasons[0].Number != 1 || d.Seasons[1].Number != 9 || !d.Seasons[1].Loaded {
+		t.Fatalf("unexpected seasons: %+v", d.Seasons)
+	}
+	if _, err := src.GetCatalogDetail(t.Context(), CatalogDetailRequest{ID: "douban:37090480", Season: -1, Limit: 200}); err == nil {
+		t.Fatal("accepted negative season")
+	}
+}
+
+func TestCatalogSingleChoiceControls(t *testing.T) {
+	for _, field := range []string{"rating", "decade"} {
+		t.Run("user adds a single-choice "+field+" filter to a custom catalog", func(t *testing.T) {
+			// Given a custom layout that opts into a standard filter.
+			var schema PluginLibrarySchema
+			if err := json.Unmarshal([]byte(`{"layout":{"preset":"empty","slots":{"welcome.library.filters":[
+			{"kind":"insert","id":"choice","field":"`+field+`","label":"Choose","control":"select"}
+		]}}}`), &schema); err != nil {
+				t.Fatal(err)
+			}
+			// When the source registers this layout, the host accepts single selection.
+			if err := schema.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			// Then it still rejects multiple simultaneous choices.
+			schema.Layout.Slots["welcome.library.filters"][0].Control = "multi-select"
+			if err := schema.Validate(); err == nil {
+				t.Fatal("accepted multiple choices for a single-choice field")
+			}
+		})
 	}
 }

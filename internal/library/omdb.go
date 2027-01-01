@@ -303,7 +303,7 @@ func (o *OMDb) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail, 
 	cast := omdbSplitList(resp.Actors)
 	castMembers := make([]CastMember, 0, len(cast))
 	for _, name := range cast {
-		castMembers = append(castMembers, CastMember{Name: name, Role: "Actor"})
+		castMembers = append(castMembers, CastMember{Name: name, Role: "cast"})
 	}
 	return ScrapeDetail{
 		ScrapeCandidate: ScrapeCandidate{

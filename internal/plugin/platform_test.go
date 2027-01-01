@@ -3,13 +3,14 @@ package plugin
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 func installV2(t testing.TB, dir, id, fields, source string) string {
 	t.Helper()
-	root := filepath.Join(dir, id+".iinaplugin")
+	root := filepath.Join(dir, id+".beeplugin")
 	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +88,19 @@ func TestLegacyAndV2ManifestVersions(t *testing.T) {
 		// When enabled, then the required version is reported.
 		if e := m.Enable("test.minimum"); e == nil || !strings.Contains(e.Error(), "requires BeePlayer 0.4.0") {
 			t.Fatal(e)
+		}
+	})
+	t.Run("defaultBeePlayerVersion stays aligned with mygo.config.ts", func(t *testing.T) {
+		data, err := os.ReadFile("../../mygo.config.ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		match := regexp.MustCompile(`const version = process\.env\.BEEPLAYER_VERSION \|\| "([^"]+)"`).FindSubmatch(data)
+		if len(match) != 2 {
+			t.Fatal("mygo.config.ts default version not found")
+		}
+		if got, want := defaultBeePlayerVersion, string(match[1]); got != want {
+			t.Fatalf("defaultBeePlayerVersion = %q, want %q from mygo.config.ts", got, want)
 		}
 	})
 }

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,53 +28,86 @@ func (f artworkRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, erro
 	return f(req)
 }
 
-func TestArtworkCardPrefersLargeDoubanPoster(t *testing.T) {
+func TestArtworkPrefersLargeDoubanArtwork(t *testing.T) {
 	var thumb, large bytes.Buffer
 	for dst, width := range map[*bytes.Buffer]int{&thumb: 100, &large: 600} {
 		if err := png.Encode(dst, image.NewRGBA(image.Rect(0, 0, width, width*3/2))); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var paths []string
-	client := &http.Client{Transport: artworkRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Referer() != "https://movie.douban.com/" {
-			t.Errorf("missing Douban artwork referer")
-		}
-		paths = append(paths, r.URL.Path)
-		status, data := http.StatusOK, thumb.Bytes()
-		switch r.URL.Path {
-		case "/view/photo/l/public/p1.jpg":
-			data = large.Bytes()
-		case "/view/photo/l/public/p2.jpg":
-			status, data = http.StatusNotFound, nil
-		}
-		return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(data))}, nil
-	})}
-	cache, err := OpenArtworkCache(ArtworkOptions{Directory: t.TempDir(), Client: client})
-	if err != nil {
-		t.Fatal(err)
-	}
 	const base = "https://img1.doubanio.com/view/photo/"
-	const old = base + "s_ratio_poster/public/p1.jpg"
-	// The original thumbnail may already be cached from an earlier run.
-	if _, err := cache.Get(t.Context(), old, ArtworkOriginal); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		url  string
-		want []byte
-	}{
-		{old, large.Bytes()},
-		{old, large.Bytes()},
-		{base + "m_ratio_poster/public/p2.jpg", thumb.Bytes()},
-	} {
-		data, err := cache.Get(t.Context(), tc.url, ArtworkCard)
-		if err != nil || !bytes.Equal(data, tc.want) {
-			t.Errorf("unexpected poster for %s: %v", tc.url, err)
+	const signed = "https://qnmob3-sign.doubanio.com/view/photo/large/public/p2937214976.jpg?sa_cv=signature&imageView2/0/q/80/w/9999/h/120/format/jpg"
+	const upgradedSigned = "https://img9.doubanio.com/view/photo/l/public/p2937214976.jpg"
+	for _, level := range []ArtworkLevel{ArtworkOriginal, ArtworkCard} {
+		for _, tc := range []struct {
+			name, ref, upgraded string
+			cachedThumbnail     bool
+			notFound            bool
+			transportError      bool
+		}{
+			{name: "small poster already cached", ref: base + "s_ratio_poster/public/p1.jpg", upgraded: base + "l/public/p1.jpg", cachedThumbnail: true},
+			{name: "medium poster", ref: base + "m_ratio_poster/public/p2.jpg", upgraded: base + "l/public/p2.jpg"},
+			{name: "small still", ref: base + "s/public/p3.jpg", upgraded: base + "l/public/p3.jpg"},
+			{name: "medium still", ref: base + "m/public/p4.jpg", upgraded: base + "l/public/p4.jpg"},
+			{name: "signed thumbnail", ref: signed, upgraded: upgradedSigned},
+			{name: "medium still fallback", ref: base + "m/public/p4.jpg", upgraded: base + "l/public/p4.jpg", notFound: true},
+			{name: "signed thumbnail fallback", ref: signed, upgraded: upgradedSigned, transportError: true},
+		} {
+			t.Run(string(level)+"/"+tc.name, func(t *testing.T) {
+				var requests []string
+				client := &http.Client{Transport: artworkRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.Referer() != doubanArtworkReferer {
+						t.Errorf("missing Douban artwork referer")
+					}
+					requestURL := r.URL.String()
+					requests = append(requests, requestURL)
+					data := thumb.Bytes()
+					if requestURL == tc.upgraded {
+						if tc.notFound {
+							return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+						}
+						if tc.transportError {
+							return nil, errors.New("CDN unavailable")
+						}
+						data = large.Bytes()
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+				})}
+				cache, err := OpenArtworkCache(ArtworkOptions{Directory: t.TempDir(), Client: client})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var wantRequests []string
+				if tc.cachedThumbnail {
+					// Preview requests use and cache the thumbnail under its original URL.
+					data, err := cache.Get(t.Context(), tc.ref, ArtworkPreview)
+					if err != nil || !bytes.Equal(data, thumb.Bytes()) {
+						t.Fatalf("unexpected preview: %v", err)
+					}
+					wantRequests = append(wantRequests, tc.ref)
+				}
+				wantRequests = append(wantRequests, tc.upgraded)
+				want := large.Bytes()
+				if tc.notFound || tc.transportError {
+					wantRequests = append(wantRequests, tc.ref)
+					want = thumb.Bytes()
+				}
+				if data, err := cache.Get(t.Context(), tc.ref, level); err != nil || !bytes.Equal(data, want) {
+					t.Fatalf("unexpected artwork: %v", err)
+				}
+				if !tc.notFound && !tc.transportError {
+					if data, err := cache.Get(t.Context(), tc.ref, level); err != nil || !bytes.Equal(data, want) {
+						t.Fatalf("unexpected cached artwork: %v", err)
+					}
+					if data, err := cache.Get(t.Context(), tc.upgraded, ArtworkOriginal); err != nil || !bytes.Equal(data, want) {
+						t.Fatalf("unexpected cached original: %v", err)
+					}
+				}
+				if !slices.Equal(requests, wantRequests) {
+					t.Errorf("artwork requests = %q, want %q", requests, wantRequests)
+				}
+			})
 		}
-	}
-	if got := strings.Join(paths, ","); got != "/view/photo/s_ratio_poster/public/p1.jpg,/view/photo/l/public/p1.jpg,/view/photo/l/public/p2.jpg,/view/photo/m_ratio_poster/public/p2.jpg" {
-		t.Errorf("unexpected artwork requests: %s", got)
 	}
 }
 

@@ -1117,6 +1117,13 @@ func (p *SurfacePool) SyncThemeAll(snap ThemeSnapshot) {
 
 // UnregisterPlugin disposes and removes all WebView surfaces owned by pluginID.
 func (p *SurfacePool) UnregisterPlugin(pluginID string) {
+	for _, h := range p.DetachPlugin(pluginID) {
+		h.Dispose()
+	}
+}
+
+// DetachPlugin removes a plugin's surfaces from the pool. The caller disposes them.
+func (p *SurfacePool) DetachPlugin(pluginID string) []*WebViewSurfaceHost {
 	p.mu.Lock()
 	var victims []*WebViewSurfaceHost
 	for k, h := range p.surfaces {
@@ -1126,9 +1133,7 @@ func (p *SurfacePool) UnregisterPlugin(pluginID string) {
 		}
 	}
 	p.mu.Unlock()
-	for _, h := range victims {
-		h.Dispose()
-	}
+	return victims
 }
 
 // Snapshot returns immutable states for all managed surfaces sorted deterministically.
