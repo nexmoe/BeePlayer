@@ -1,4 +1,5 @@
 {
   "name": "HDR Analysis Scopes",
+  "changelog": "Preview the scopes panel before installing. The analysis tools are unchanged.",
   "description": "Real-time HDR luminance, false-color, and gamut analysis shaders."
 }

@@ -4,15 +4,19 @@ import MediaPlayer
 import Network
 import Security
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import UniformTypeIdentifiers
 
 final class BeePlayerBridgePlugin: NSObject, MyGoPlugin, UIDocumentPickerDelegate {
     private var views: [Int: MetalVideoView] = [:]
+    private weak var lastVideoScreen: UIScreen?
+    private var videoScreenID = 0
     private var scopes: [String: URL] = [:]
     private var pickerReply: PluginReply?
     private var tabBarTitlesSeq: Int = 0
     private var tabBarHiddenSeq: Int = 0
     private var playerChromeSeq: Int = 0
+    private var proMotionBoostSeq: Int = 0
     private let audio = AVAudioSession.sharedInstance()
     private let lanWakeup = SyncLANWakeup()
     private lazy var volumeView = MPVolumeView(frame: CGRect(x: -300, y: 0, width: 200, height: 32))
@@ -30,6 +34,71 @@ final class BeePlayerBridgePlugin: NSObject, MyGoPlugin, UIDocumentPickerDelegat
                            name: AVAudioSession.interruptionNotification, object: audio)
         center.addObserver(self, selector: #selector(routeChange(_:)),
                            name: AVAudioSession.routeChangeNotification, object: audio)
+        center.addObserver(self, selector: #selector(proMotionEnvironmentChanged),
+                           name: UIApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(proMotionEnvironmentChanged),
+                           name: UIScene.didActivateNotification, object: nil)
+        center.addObserver(self, selector: #selector(proMotionEnvironmentChanged),
+                           name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
+        // Upgrade SurfaceWindow CADisplayLink ranges once initial tab windows mount.
+        for delay in [0.0, 0.15, 0.6] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.applyProMotionFrameRate()
+            }
+        }
+    }
+
+    @objc private func proMotionEnvironmentChanged() {
+        DispatchQueue.main.async { [weak self] in
+            self?.applyProMotionFrameRate()
+        }
+    }
+
+    private func installProMotionObserverIfNeeded() {
+        let sceneWindows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        let candidates = sceneWindows.isEmpty ? [Host.shared.window].compactMap { $0 } : sceneWindows
+        for win in candidates {
+            if win.gestureRecognizers?.contains(where: { $0 is ProMotionTouchObserver }) == true {
+                continue
+            }
+            let observer = ProMotionTouchObserver { [weak self] in
+                self?.boostProMotionForInteraction()
+            }
+            win.addGestureRecognizer(observer)
+        }
+    }
+
+    private func boostProMotionForInteraction() {
+        applyProMotionFrameRate()
+        // Re-apply shortly after touch delivery in case MyGo's AnimationFrameRate
+        // pacer flushes wire.SetFrameRate(0) asynchronously after touchesBegan.
+        proMotionBoostSeq += 1
+        let seq = proMotionBoostSeq
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+            guard let self, self.proMotionBoostSeq == seq else { return }
+            self.applyProMotionFrameRate()
+        }
+    }
+
+    private func applyProMotionFrameRate() {
+        installProMotionObserverIfNeeded()
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let fallbackHz = Double((Host.shared.window?.windowScene?.screen ?? UIScreen.main).maximumFramesPerSecond)
+        for window in Host.shared.windows.values {
+            guard let surface = window as? SurfaceWindow else { continue }
+            let screenHz = Double(surface.window?.windowScene?.screen.maximumFramesPerSecond ?? Int(fallbackHz))
+            // MyGo defaults SurfaceWindow's CADisplayLink to minimum: 80, which iOS
+            // ProMotion frequently satisfies at 80 Hz during custom scrolling. Requesting
+            // screenHz (120) keeps active drags/flings at 120 Hz while SurfaceWindow.tick
+            // still pauses the link when idle.
+            if !lowPower && screenHz > 60 {
+                surface.setFrameRate(screenHz)
+            } else {
+                surface.setFrameRate(0)
+            }
+        }
     }
 
     @objc private func interruption(_ note: Notification) {
@@ -135,6 +204,25 @@ final class BeePlayerBridgePlugin: NSObject, MyGoPlugin, UIDocumentPickerDelegat
                     view.place(CGRect(x: args["x"] as? Double ?? 0, y: args["y"] as? Double ?? 0,
                                       width: args["width"] as? Double ?? 0, height: args["height"] as? Double ?? 0))
                 }
+            case "videoCapabilities":
+                guard let screen = (views.values.first { $0.window != nil }?.window ?? PluginHost.window)?.windowScene?.screen
+                else { throw PluginFailure("NoWindow") }
+                if screen !== lastVideoScreen {
+                    lastVideoScreen = screen
+                    videoScreenID += 1
+                }
+                var result: [String: Any] = ["displayID": "ios-\(videoScreenID)"]
+                if #available(iOS 16.0, *) {
+                    let potential = screen.potentialEDRHeadroom
+                    result["edrHeadroom"] = screen.currentEDRHeadroom
+                    result["potentialHeadroom"] = potential
+                    if potential >= 1 {
+                        result["hdr"] = potential > 1
+                        result["hlg"] = potential > 1
+                        result["surfaceHDR"] = potential > 1
+                    }
+                }
+                return reply(.success(result))
             case "requestAudioFocus":
                 try audio.setCategory(.playback, mode: .moviePlayback)
                 try audio.setActive(true)
@@ -187,7 +275,15 @@ final class BeePlayerBridgePlugin: NSObject, MyGoPlugin, UIDocumentPickerDelegat
                 if let token = args["token"] as? String {
                     scopes.removeValue(forKey: token)?.stopAccessingSecurityScopedResource()
                 }
+            case "tabBarGeometry":
+                DispatchQueue.main.async { [weak self] in
+                    self?.applyProMotionFrameRate()
+                    let tabs = self?.findTabBarController(in: PluginHost.window?.rootViewController)
+                    reply(.success(tabs.flatMap(nativeTabBarGeometry)))
+                }
+                return
             case "setTabBarTitles":
+                applyProMotionFrameRate()
                 let titles = (args["titles"] as? [String])
                     ?? (args["titles"] as? [Any])?.compactMap { $0 as? String }
                     ?? []
@@ -359,6 +455,49 @@ final class BeePlayerBridgePlugin: NSObject, MyGoPlugin, UIDocumentPickerDelegat
         do { reply(.success(try bookmark(url))) }
         catch { reply(.failure(PluginFailure("Bookmark", error.localizedDescription))) }
     }
+}
+
+// Passive window-level touch observer that never cancels, delays, or competes
+// with UIKit or SurfaceWindow gestures; used solely to keep ProMotion at the
+// display's peak refresh rate across drags and inertial flings.
+private final class ProMotionTouchObserver: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private let onInteraction: () -> Void
+
+    init(onInteraction: @escaping () -> Void) {
+        self.onInteraction = onInteraction
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        requiresExclusiveTouchType = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        onInteraction()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        onInteraction()
+        if event.allTouches?.allSatisfy({ $0.phase == .ended || $0.phase == .cancelled }) ?? true {
+            state = .failed
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        onInteraction()
+        if event.allTouches?.allSatisfy({ $0.phase == .ended || $0.phase == .cancelled }) ?? true {
+            state = .failed
+        }
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
 // All session state and Network callbacks run on the same serial queue.

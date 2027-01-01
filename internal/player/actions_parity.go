@@ -106,6 +106,20 @@ func (c *Core) DownloadedSubtitlePath() (string, error) {
 			continue
 		}
 		path := filepath.Clean(track.ExternalFilename)
+		c.lifecycleMu.Lock()
+		source := c.convertedSubtitles[filepath.Dir(mediaIdentity(path))]
+		c.lifecycleMu.Unlock()
+		if source != "" {
+			path = source
+		}
+		if root, err := filepath.EvalSymlinks(c.onlineSubtitleCacheDir()); err == nil {
+			if actual, err := filepath.EvalSymlinks(path); err == nil {
+				rel, err := filepath.Rel(root, actual)
+				if info, statErr := os.Lstat(actual); err == nil && statErr == nil && filepath.IsLocal(rel) && info.Mode().IsRegular() {
+					return actual, nil
+				}
+			}
+		}
 		dir := filepath.Dir(path)
 		folder := filepath.Base(dir)
 		if folder != "beeplayer-subtitles" && !strings.HasPrefix(folder, "beeplayer-subtitles-") {

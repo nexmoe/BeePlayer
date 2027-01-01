@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -40,15 +41,25 @@ func (i *PluginInstance) subtitleAPI() map[string]any {
 					break
 				}
 			}
-			i.subtitleProviders[id] = provider
-			e := i.opts.Subtitle.RegisterProvider(SubtitleProvider{ID: id, Name: name, Search: func(params map[string]any) (any, error) {
-				result, err := i.callSubtitle(id, "search", params)
+			version, _ := i.rt.Get(provider, "requestVersion")
+			structured := version.String() == "2"
+			fingerprint := ""
+			if structured {
+				value, _ := i.rt.Get(provider, "fingerprint")
+				switch s := value.String(); s {
+				case "opensubtitles", "shooter":
+					fingerprint = s
+				}
+			}
+			search := func(ctx context.Context, params map[string]any) (any, error) {
+				result, err := i.callSubtitleWithContext(ctx, id, "search", params)
 				if result == "custom-implementation" {
 					return []any{}, err
 				}
 				return result, err
-			}, Download: func(item any) ([]string, error) {
-				v, e := i.callSubtitle(id, "download", item)
+			}
+			download := func(ctx context.Context, item any) ([]string, error) {
+				v, e := i.callSubtitleWithContext(ctx, id, "download", item)
 				if e != nil {
 					return nil, e
 				}
@@ -65,7 +76,14 @@ func (i *PluginInstance) subtitleAPI() map[string]any {
 					result[n] = s
 				}
 				return result, nil
-			}})
+			}
+			i.subtitleProviders[id] = provider
+			e := i.opts.Subtitle.RegisterProvider(SubtitleProvider{
+				ID: id, Name: name, Structured: structured, Fingerprint: fingerprint,
+				SearchContext: search, DownloadContext: download,
+				Search:   func(params map[string]any) (any, error) { return search(context.Background(), params) },
+				Download: func(item any) ([]string, error) { return download(context.Background(), item) },
+			})
 			if e != nil {
 				delete(i.subtitleProviders, id)
 				return moejs.Undefined(), e
@@ -75,7 +93,7 @@ func (i *PluginInstance) subtitleAPI() map[string]any {
 		}),
 	}
 }
-func (i *PluginInstance) callSubtitle(id, method string, params any) (any, error) {
+func (i *PluginInstance) callSubtitleWithContext(ctx context.Context, id, method string, params any) (any, error) {
 	type response struct {
 		value any
 		err   error
@@ -88,6 +106,10 @@ func (i *PluginInstance) callSubtitle(id, method string, params any) (any, error
 		}
 	}
 	if !i.loop.RunOnLoop(func(rt *moejs.Runtime) {
+		if err := ctx.Err(); err != nil {
+			send(response{err: err})
+			return
+		}
 		provider, ok := i.subtitleProviders[id]
 		if !ok {
 			send(response{err: errors.New("provider not found")})
@@ -138,5 +160,7 @@ func (i *PluginInstance) callSubtitle(id, method string, params any) (any, error
 		return result.value, result.err
 	case <-i.closed:
 		return nil, errors.New("plugin closed")
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }

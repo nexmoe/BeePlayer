@@ -12,8 +12,19 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
+	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
+
+func newPlatformSurface(lib *mpv.Library, handle uintptr, ctrl *mpv.Controller, signal chan struct{}) (FrameSurface, error) {
+	gl, err := newGLSurface(lib, handle, signal)
+	if err == nil {
+		logger.Logf(logger.General, logger.LevelDebug, "video render backend: CGL/IOSurface")
+		return &fallbackSurface{primary: gl, lib: lib, handle: handle, ctrl: ctrl, signal: signal}, nil
+	}
+	logger.Logf(logger.General, logger.LevelWarning, "CGL/IOSurface unavailable; using software rendering: %v", err)
+	return newPixelBufferSurface(lib, handle, signal)
+}
 
 var macGL struct {
 	once                           sync.Once
@@ -150,7 +161,6 @@ func newGLSurface(lib *mpv.Library, handle uintptr, signal chan struct{}) (*glSu
 		macGL.destroy(s.gl)
 		return nil, fmt.Errorf("activate CGL: %d", rc)
 	}
-	_ = macGL.enable(s.gl, 313) // kCGLCEMPEngine.
 	var rc int32
 	s.context, rc = lib.CreateOpenGLRenderContext(handle, glGetProc)
 	if rc < 0 {
@@ -168,6 +178,17 @@ func (s *glSurface) Update() uint64    { return s.args.Update(s.lib) }
 func (s *glSurface) Skip()             { s.args.Skip(s.lib) }
 func (s *glSurface) ReportSwap()       { s.args.ReportSwap(s.lib) }
 func (s *glSurface) supportsHDR() bool { return true }
+
+// releasePool frees the IOSurface/texture/FBO pool when video is presented via
+// a native underlay (e.g. macvk) or cleared, reclaiming 130–265 MB of VRAM.
+func (s *glSurface) releasePool() {
+	if s.output != nil {
+		return
+	}
+	if s.pool.width != 0 || s.pool.height != 0 {
+		s.pool.close()
+	}
+}
 
 func (s *glSurface) setHDR(enabled bool, output *nativePresenter) {
 	if s.output != nil && s.output != output {
@@ -260,19 +281,42 @@ func (s *glSurface) Render(w, h, slot int) (ui.VideoPicture, error) {
 	}
 
 	// There is no window drawable to synchronize with. Flush the command
-	// buffer, then wait only for this slot's write before handing it to Metal.
+	// buffer and poll the fence with short sleeps so Apple's GL-on-Metal
+	// driver never busy-spins a CPU core waiting for GPU completion.
 	s.glArgs = [3]uintptr{0x9117, 0, 0}
 	fence, _, _ := purego.SyscallN(macGL.fence, s.glArgs[:2]...) // GL_SYNC_GPU_COMMANDS_COMPLETE
 	if fence == 0 {
 		return ui.VideoPicture{}, errors.New("create IOSurface write fence")
 	}
-	purego.SyscallN(macGL.flush)
 	waitStarted := time.Now()
-	s.glArgs = [3]uintptr{fence, 0, uintptr(250 * time.Millisecond)}
+	const (
+		glSyncFlushCommandsBit = 0x00000001
+		glAlreadySignaled      = 0x911a
+		glTimeoutExpired       = 0x911b
+		glConditionSatisfied   = 0x911c
+	)
+	s.glArgs = [3]uintptr{fence, glSyncFlushCommandsBit, 0}
 	status, _, _ := purego.SyscallN(macGL.wait, s.glArgs[:]...)
+	if status == glTimeoutExpired {
+		deadline := waitStarted.Add(250 * time.Millisecond)
+		backoff := 100 * time.Microsecond
+		s.glArgs[1] = 0
+		for status == glTimeoutExpired && time.Now().Before(deadline) {
+			time.Sleep(backoff)
+			if backoff < 250*time.Microsecond {
+				backoff += 50 * time.Microsecond
+			}
+			status, _, _ = purego.SyscallN(macGL.wait, s.glArgs[:]...)
+		}
+		if status == glTimeoutExpired {
+			// Final bounded wait if the GPU took unusually long.
+			s.glArgs[2] = uintptr(50 * time.Millisecond)
+			status, _, _ = purego.SyscallN(macGL.wait, s.glArgs[:]...)
+		}
+	}
 	s.fenceTime = time.Since(waitStarted)
 	purego.SyscallN(macGL.deleteSync, s.glArgs[:1]...)
-	if status != 0x911a && status != 0x911c { // GL_ALREADY_SIGNALED / GL_CONDITION_SATISFIED
+	if status != glAlreadySignaled && status != glConditionSatisfied {
 		return ui.VideoPicture{}, fmt.Errorf("wait for IOSurface write: %#x", status)
 	}
 	s.index = slot

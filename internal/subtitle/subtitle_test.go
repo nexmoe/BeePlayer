@@ -101,7 +101,7 @@ func TestProviders(t *testing.T) {
 			case "/shooter":
 				_ = r.ParseForm()
 				want := strings.Repeat("620f0b67a91f7f74151bc5be745b7110;", 4)
-				if r.Method != "POST" || r.Form.Get("filehash")+";" != want || r.Form.Get("pathinfo") != media || r.Form.Get("format") != "json" {
+				if r.Method != "POST" || r.Form.Get("filehash")+";" != want || r.Form.Get("pathinfo") != filepath.Base(media) || r.Form.Get("format") != "json" {
 					http.Error(w, "invalid shooter request", 400)
 					return
 				}

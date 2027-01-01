@@ -348,9 +348,17 @@ func (in *avInput) probe() probeResult {
 		v.Disposition.Timed = int(s.disposition & 2048)
 		if par.side != nil && par.sideCount > 0 && par.sideCount <= 256 {
 			for _, side := range unsafe.Slice(par.side, par.sideCount) {
-				// AVDOVIDecoderConfigurationRecord.dv_profile is byte 2.
-				if side.kind == 29 && side.data != nil && side.size >= 3 {
-					v.SideData = []streamSideData{{DoviProfile: int(unsafe.Slice(side.data, 3)[2])}}
+				if side.data == nil || side.size == 0 {
+					continue
+				}
+				switch side.kind {
+				case 29: // AV_PKT_DATA_DOVI_CONF, AVDOVIDecoderConfigurationRecord
+					if side.size >= 8 {
+						record := unsafe.Slice(side.data, 8)
+						v.SideData = append(v.SideData, streamSideData{DoviProfile: int(record[2]), DoviLevel: int(record[3]), DoviCompat: int(record[7])})
+					}
+				case 31: // AV_PKT_DATA_DYNAMIC_HDR10_PLUS
+					v.SideData = append(v.SideData, streamSideData{Type: "HDR10+ Dynamic Metadata (SMPTE 2094-40)"})
 				}
 			}
 		}
@@ -482,7 +490,7 @@ func (in *avInput) jpegFrame(f *avFrame, s *avStream, limit int) ([]byte, error)
 	return data.Bytes(), nil
 }
 
-func avFrames(ctx context.Context, path string, width, count int, seek float64, exact bool, progress func([]model.Thumbnail, float64)) (ThumbnailBatch, error) {
+func avFrames(ctx context.Context, path string, width, count int, seek float64, exact bool, progress func([]model.Thumbnail, float64), publish func(ThumbnailBatch, float64)) (ThumbnailBatch, error) {
 	batch := ThumbnailBatch{width: width}
 	in, err := openAV(ctx, path)
 	if err != nil {
@@ -556,6 +564,9 @@ func avFrames(ctx context.Context, path string, width, count int, seek float64, 
 			frame := thumbnailFrame{timestamp: at, data: data}
 			batch.frames = append(batch.frames, frame)
 			next = at + duration/float64(count)
+			if publish != nil {
+				publish(batch, float64(len(batch.frames))/float64(count))
+			}
 			if progress != nil {
 				thumb, err := frame.decode(ctx, width)
 				if err != nil {
@@ -582,9 +593,9 @@ func avFrames(ctx context.Context, path string, width, count int, seek float64, 
 }
 
 func avPoster(ctx context.Context, path string, width int, at float64) (thumbnailFrame, error) {
-	batch, err := avFrames(ctx, path, width, 1, at, false, nil)
+	batch, err := avFrames(ctx, path, width, 1, at, false, nil, nil)
 	if err != nil && at > 0 && ctx.Err() == nil {
-		batch, err = avFrames(ctx, path, width, 1, 0, false, nil)
+		batch, err = avFrames(ctx, path, width, 1, 0, false, nil, nil)
 	}
 	if err != nil {
 		return thumbnailFrame{}, err

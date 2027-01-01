@@ -2,16 +2,15 @@ package plugin
 
 import (
 	"io/fs"
-	"os"
 	"strings"
 )
 
-func validShader(root *os.Root, file string) bool {
+func validShader(root fs.FS, file string) bool {
 	path := strings.TrimPrefix(file, "@plugin/")
 	if !fs.ValidPath(path) || strings.ContainsAny(path, "\\:") {
 		return false
 	}
-	st, e := root.Stat(path)
+	st, e := fs.Stat(root, path)
 	return e == nil && st.Mode().IsRegular()
 }
 
@@ -43,6 +42,7 @@ func (i *PluginInstance) bindMedia(b bridge) {
 	}
 	i.bind(b, playback, "player", PermissionPlaybackRead, "snapshot getSnapshot list listPlayers subscribe onChange onSnapshot captureFrame")
 	i.bind(b, playback, "player", PermissionPlaybackControl, "open play pause resume stop seek seekTo setSpeed control")
+	i.bindStoreCast(b)
 	i.bind(b, transcript, "transcript", PermissionTranscriptRead, "getCues getCurrentCue onCueChange onActiveCueChanged")
 	i.bind(b, transcript, "transcript", PermissionTranscriptWrite, "registerProvider setTranslations setAnnotations clearAnnotations")
 	i.bind(b, library, "library", PermissionLibraryRead, "query getDetail listCollections onProgress onWatched onScanFinished")

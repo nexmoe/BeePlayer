@@ -3,10 +3,12 @@ package hls
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -21,11 +23,35 @@ type download struct {
 	done     chan struct{}
 	start    time.Time
 	list     *playlist
-	body     []byte
+	body     *segmentBody
+	mu       sync.Mutex
+	released bool
 	kind     string
 	status   int
 	oversize bool
 	streamed bool
+}
+
+// The requester owns the result after done. Speculation can be discarded
+// before then, in which case the producer closes the finished body.
+func (d *download) setBody(body *segmentBody) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.released {
+		body.close()
+		return
+	}
+	d.body = body
+}
+
+func (d *download) release() {
+	d.cancel()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.released && d.body != nil {
+		d.body.close()
+	}
+	d.released = true
 }
 
 type meter struct {
@@ -45,7 +71,7 @@ func (m meter) Read(b []byte) (int, error) {
 
 func (s *Session) cancelPendingLocked() {
 	for u, job := range s.next {
-		job.cancel()
+		job.release()
 		delete(s.next, u)
 	}
 }
@@ -71,7 +97,7 @@ func (s *Session) cancelExcessPendingLocked(failed *download) {
 			}
 		default:
 		}
-		job.cancel()
+		job.release()
 		delete(s.next, u)
 	}
 }
@@ -94,7 +120,7 @@ func (s *Session) planLocked() {
 			}
 		}
 		if !keep {
-			job.cancel()
+			job.release()
 			delete(s.next, u)
 		}
 	}
@@ -143,9 +169,9 @@ func (s *Session) startSegment(parent context.Context, p *playlist, i int, first
 			job.status = http.StatusForbidden
 			return
 		}
-		if body, kind, ok := s.cached(p, u); ok {
+		if body := s.cached(p, u); body != nil {
 			s.flow.cacheHits.Add(1)
-			job.body, job.kind = body, kind
+			job.setBody(body)
 			return
 		}
 		if ctx.Err() != nil {
@@ -188,18 +214,22 @@ func (s *Session) startSegment(parent context.Context, p *playlist, i int, first
 			job.oversize = true
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(reader, maxSegment+1))
+		var buffer segmentBuffer
+		n, err := io.Copy(&buffer, io.LimitReader(reader, maxSegment+1))
 		timer.Stop()
-		if len(data) > maxSegment {
+		if n > maxSegment || buffer.err != nil {
+			// Fall back to a direct relay if the scratch volume cannot accept
+			// the segment. A local storage failure isn't an origin failure.
 			job.oversize = true
-			return
 		}
-		if err != nil || ctx.Err() != nil || len(data) == 0 {
+		if job.oversize || err != nil || ctx.Err() != nil || n == 0 {
+			buffer.close()
 			return
 		}
 		s.measured(start, before)
-		job.body, job.kind = data, resp.Header.Get("Content-Type")
-		s.storeCached(p, u, resp, data)
+		job.kind = resp.Header.Get("Content-Type")
+		s.storeCached(p, u, resp, &buffer.segmentBody)
+		job.setBody(&buffer.segmentBody)
 	}
 	if first != nil {
 		run()
@@ -210,8 +240,8 @@ func (s *Session) startSegment(parent context.Context, p *playlist, i int, first
 }
 
 // stream overlaps decoding with transfer of a large first segment. Hold only
-// a small prefix until the connection proves viable. For segments within the
-// memory budget, preserve the bytes already sent to validate a possible retry.
+// a small prefix until the connection proves viable. Hash the bytes delivered
+// to the decoder to validate any retry without storing a second copy.
 func (first *startup) stream(ctx context.Context, job *download, i int, reader meter, resp *http.Response) bool {
 	prefix := make([]byte, 32<<10)
 	if _, err := io.ReadFull(reader, prefix); err != nil {
@@ -219,11 +249,17 @@ func (first *startup) stream(ctx context.Context, job *download, i int, reader m
 	}
 	s, p := reader.s, job.list
 	job.streamed = true
-	var capture bytes.Buffer
-	if resp.ContentLength <= maxSegment {
-		capture.Grow(int(resp.ContentLength))
-		capture.Write(prefix)
-		reader.source = io.TeeReader(reader.source, &capture)
+	hash := sha256.New()
+	retryable := resp.ContentLength <= maxSegment
+	if retryable {
+		_, _ = hash.Write(prefix)
+	}
+	var capture segmentBuffer
+	defer capture.close()
+	key, expires := s.cacheTarget(p, p.segments[i], resp)
+	if retryable && expires > 0 {
+		_, _ = capture.Write(prefix)
+		reader.source = io.TeeReader(reader.source, bestEffortCapture{&capture})
 	}
 	w := first.writer
 	if kind := resp.Header.Get("Content-Type"); kind != "" {
@@ -239,34 +275,43 @@ func (first *startup) stream(ctx context.Context, job *download, i int, reader m
 	if _, err := w.Write(prefix); err != nil {
 		return false
 	}
-	n, err := io.Copy(w, reader)
+	var dst io.Writer = w
+	if retryable {
+		dst = io.MultiWriter(w, hash)
+	}
+	n, err := io.Copy(dst, reader)
 	reader.watchdog.Stop()
 	sent := int64(len(prefix)) + n
 	if err != nil || sent != resp.ContentLength {
-		if ctx.Err() != nil || int64(capture.Len()) != sent || sent >= resp.ContentLength {
+		if ctx.Err() != nil || !retryable || sent >= resp.ContentLength {
 			return false
 		}
 		// Bytes were already delivered. Never change origin or encoding here.
 		// Verify the entire prefix before handing the decoder the remaining bytes.
 		s.flow.retries.Add(1)
 		retry := s.startSegment(ctx, p, i, nil)
-		defer retry.cancel()
+		defer retry.release()
 		select {
 		case <-ctx.Done():
 			return false
 		case <-retry.done:
-			if int64(len(retry.body)) != resp.ContentLength || !bytes.Equal(capture.Bytes(), retry.body[:sent]) {
+			if retry.body == nil || retry.body.size != resp.ContentLength {
 				return false
 			}
-			if _, err := w.Write(retry.body[sent:]); err == nil {
+			body := retry.body.reader()
+			prefixHash := sha256.New()
+			if n, err := io.CopyN(prefixHash, body, sent); err != nil || n != sent || !bytes.Equal(hash.Sum(nil), prefixHash.Sum(nil)) {
+				return false
+			}
+			if _, err := io.Copy(w, body); err == nil {
 				s.delivered(p, i, resp.ContentLength)
 			}
 			return false
 		}
 	}
 	s.delivered(p, i, resp.ContentLength)
-	if capture.Len() > 0 {
-		s.storeCached(p, p.segments[i], resp, capture.Bytes())
+	if capture.err == nil && capture.size == sent && expires > 0 {
+		s.opts.Cache.put(key, &capture.segmentBody, expires)
 	}
 	return true
 }
@@ -279,8 +324,12 @@ func retryableStatus(status int) bool {
 // mirror, retry transient server or transport errors with brief stepped
 // backoff so concurrency-limiting origins can recover. Nothing is emitted
 // until a whole body is ready.
-func (s *Session) recoverSegment(ctx context.Context, job *download, alt *playlist, i int) *download {
-	defer job.cancel()
+func (s *Session) recoverSegment(ctx context.Context, job *download, alt *playlist, i int) (result *download) {
+	defer func() {
+		if job != result {
+			job.release()
+		}
+	}()
 	// Prefer a completed prefetch, including when it is older than the hedge delay.
 	var hedge <-chan time.Time
 	if alt != nil {
@@ -314,7 +363,11 @@ func (s *Session) recoverSegment(ctx context.Context, job *download, alt *playli
 	}
 	s.flow.retries.Add(1)
 	backup := s.startSegment(ctx, alt, i, nil)
-	defer backup.cancel()
+	defer func() {
+		if backup != result {
+			backup.release()
+		}
+	}()
 	other := backup.done
 	for primary != nil || other != nil {
 		select {
@@ -349,18 +402,19 @@ func (s *Session) retrySingleOrigin(ctx context.Context, last *download, i int) 
 			select {
 			case <-ctx.Done():
 				timer.Stop()
+				last.release()
 				return nil
 			case <-timer.C:
 			}
 		}
 		s.flow.retries.Add(1)
 		retry := s.startSegment(ctx, last.list, i, nil)
+		last.release()
 		select {
 		case <-ctx.Done():
-			retry.cancel()
+			retry.release()
 			return nil
 		case <-retry.done:
-			retry.cancel()
 		}
 		last = retry
 		if last.body != nil || last.oversize || last.status == http.StatusTooManyRequests || !retryableStatus(last.status) {
@@ -374,8 +428,9 @@ func (s *Session) servePreviewSegment(w http.ResponseWriter, r *http.Request, p 
 	// Use the advertised rendition throughout the preview seek without
 	// moving the playback cursor or scheduling prefetches.
 	u := p.segments[i]
-	if body, _, ok := s.cached(p, u); ok {
-		http.ServeContent(w, r, r.URL.Path, time.Time{}, bytes.NewReader(body))
+	if body := s.cached(p, u); body != nil {
+		defer body.close()
+		http.ServeContent(w, r, r.URL.Path, time.Time{}, body.reader())
 		return
 	}
 	s.relay(w, r, u)
@@ -406,6 +461,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, p *playli
 		}
 		job = s.startSegment(r.Context(), active, i, first)
 		if first != nil && job.streamed {
+			job.release()
 			return
 		}
 	}
@@ -413,6 +469,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, p *playli
 	if got == nil {
 		return
 	}
+	defer got.release()
 	if len(p.ladder) > 0 && (got.oversize || got.body != nil) {
 		s.mu.Lock()
 		if p.served == nil {
@@ -435,12 +492,12 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, p *playli
 		return
 	}
 	if span == "" || span == "bytes=0-" {
-		s.delivered(got.list, i, int64(len(got.body)))
+		s.delivered(got.list, i, got.body.size)
 	}
 	if got.kind != "" {
 		w.Header().Set("Content-Type", got.kind)
 	}
-	http.ServeContent(w, r, r.URL.Path, time.Time{}, bytes.NewReader(got.body))
+	http.ServeContent(w, r, r.URL.Path, time.Time{}, got.body.reader())
 }
 
 func (s *Session) relay(w http.ResponseWriter, r *http.Request, u *url.URL) {

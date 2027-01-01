@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.Surface
 import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.Keep
@@ -19,7 +18,7 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 @Keep
-class MPVSurfaceView(context: Context, private val token: Long) : SurfaceView(context), SurfaceHolder.Callback {
+internal class MPVSurfaceView(context: Context, private val token: Long) : VideoPlaneLayout(context), SurfaceHolder.Callback {
     // Native.view() looks up this handle when ui.NativeView embeds a view.
     private val viewHandle = Native.retain(this)
     private var wid = 0L
@@ -55,6 +54,25 @@ class MPVSurfaceView(context: Context, private val token: Long) : SurfaceView(co
         // deleting the global Surface reference and returning to Android.
         if (wid != 0L) wid = nativeSurface(token, 3, wid, null, 0, 0)
     }
+
+    // This holder borrows a separate JNI reference. Its destruction must
+    // unbind the plane synchronously, even if the video holder is still live.
+    private val osdEvents = object : SurfaceHolder.Callback {
+        private var handle = 0L
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            if (disposed) return
+            val frame = holder.surfaceFrame
+            handle = nativeSurface(token, 8, 0, holder.surface, frame.width(), frame.height())
+        }
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            if (handle != 0L) nativeSurface(token, 9, handle, null, width, height)
+        }
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            if (handle != 0L) handle = nativeSurface(token, 10, handle, null, 0, 0)
+        }
+    }
+
+    fun plane(width: Int, height: Int) = setVideoPlane(width, height, osdEvents)
 
     fun frameRate(rate: Float) {
         if (Build.VERSION.SDK_INT < 30) throw PluginFailure("Unsupported")
@@ -93,6 +111,7 @@ class MPVSurfaceView(context: Context, private val token: Long) : SurfaceView(co
 
     fun dispose() {
         disposed = true
+        plane(0, 0)
         pip?.finish()
         (parent as? ViewGroup)?.removeView(this)
         surfaceDestroyed(holder)
@@ -114,7 +133,7 @@ class BeePlayerPiPActivity : Activity() {
         private data class Request(val view: MPVSurfaceView, val ratio: Rational, val reply: PluginReply)
         private var pending: Request? = null
 
-        fun start(activity: Activity, view: MPVSurfaceView, width: Int, height: Int, reply: PluginReply) {
+        internal fun start(activity: Activity, view: MPVSurfaceView, width: Int, height: Int, reply: PluginReply) {
             if (!activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
                 throw PluginFailure("Unsupported")
             }

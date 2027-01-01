@@ -1,7 +1,9 @@
 package hls
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Surface: HTTP playback, persistent media storage and a VOD origin that
@@ -265,4 +268,55 @@ func TestEpisodeSegmentReuse(t *testing.T) {
 			t.Fatal("cache changed the directory blocker")
 		}
 	})
+}
+
+func TestLargeSegmentUsesSeekableDiskStorage(t *testing.T) {
+	data := bytes.Repeat([]byte("segment data "), segmentMemoryLimit/4)
+	var capture segmentBuffer
+	t.Cleanup(capture.close)
+	if _, err := io.Copy(&capture, bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	if capture.file == nil || len(capture.data) != 0 || capture.size != int64(len(data)) {
+		t.Fatal("large segment did not spill to disk")
+	}
+	cache := SharedDiskCache(t.TempDir(), int64(len(data))+1024, nil)
+	key := strings.Repeat("a", 64)
+	cache.put(key, &capture.segmentBody, time.Now().Add(time.Minute).Unix())
+	hit := cache.open(key)
+	if hit == nil {
+		t.Fatal("missing disk cache entry")
+	}
+	t.Cleanup(hit.close)
+	if hit.file == nil || len(hit.data) != 0 {
+		t.Fatal("disk cache hit was materialized in memory")
+	}
+	if err := cache.Clear(); err != nil || cache.Bytes() != 0 {
+		t.Fatalf("clear during playback: %d bytes, %v", cache.Bytes(), err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/video.ts", nil)
+	req.Header.Set("Range", "bytes=250000-300000")
+	w := httptest.NewRecorder()
+	http.ServeContent(w, req, "video.ts", time.Time{}, hit.reader())
+	if w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), data[250000:300001]) {
+		t.Fatalf("cached range: status %d, bytes %d", w.Code, w.Body.Len())
+	}
+}
+
+func TestDiscardedPrefetchClosesScratchBody(t *testing.T) {
+	var capture segmentBuffer
+	if _, err := capture.Write(make([]byte, segmentMemoryLimit+1)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(capture.close)
+	job := &download{cancel: func() {}}
+	job.release()
+	job.setBody(&capture.segmentBody)
+	if job.body != nil {
+		t.Fatal("discarded download kept its scratch file")
+	}
+	if _, err := capture.file.Stat(); err == nil {
+		t.Fatal("discarded scratch file is still open")
+	}
 }

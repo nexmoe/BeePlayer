@@ -47,6 +47,20 @@ func decodePluginIcon(reader io.Reader) image.Image {
 	return img
 }
 
+func embeddedPluginIcon(files fs.FS, name string) func() image.Image {
+	if files == nil || !validPluginIconPath(name) {
+		return nil
+	}
+	return sync.OnceValue(func() image.Image {
+		file, err := files.Open(name)
+		if err != nil {
+			return nil
+		}
+		defer file.Close()
+		return decodePluginIcon(file)
+	})
+}
+
 func folderPluginIcon(root, name string) func() image.Image {
 	if root == "" || !validPluginIconPath(name) {
 		return nil
@@ -136,9 +150,21 @@ func (e StoreEntry) InstalledIcon(p *ManagedPlugin) image.Image {
 
 // StoreCatalog returns local listings with lazily decoded icons from their packages.
 func (s StoreClient) StoreCatalog() []StoreEntry {
+	if s.CatalogCache != nil {
+		return s.CatalogCache()
+	}
+	return s.BuildStoreCatalog()
+}
+
+// BuildStoreCatalog reads bundled metadata and binds lazy icon decoders.
+func (s StoreClient) BuildStoreCatalog() []StoreEntry {
 	entries := make([]StoreEntry, 0, len(s.BundledEntries))
 	for _, entry := range s.BundledEntries {
 		if s.BundledPackages != nil && fs.ValidPath(entry.Bundle) && entry.Bundle != "." {
+			if entry.Manifest == nil {
+				entry = readBundleMetadata(s.BundledPackages, entry)
+			}
+			entry.bindBundlePresentation(s.BundledPackages)
 			packageEntry := entry
 			entry.icon = sync.OnceValue(func() image.Image {
 				return bundledPluginIcon(s.BundledPackages, packageEntry)

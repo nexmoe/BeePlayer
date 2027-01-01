@@ -9,7 +9,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/mobilebridge"
 )
 
-type mobileController interface {
+type outputController interface {
 	GetString(string) (string, error)
 	SetString(string, string) error
 }
@@ -19,7 +19,8 @@ type mobileController interface {
 // calls. Neither path may wait on a MyGo/UI operation while holding it.
 type mobileOutput struct {
 	mu                      sync.Mutex
-	ctrl                    mobileController
+	plane                   *androidPlane
+	ctrl                    outputController
 	publish                 func(bool)
 	options                 []videoOutputOption
 	android                 bool
@@ -48,6 +49,11 @@ func (m *mobileOutput) event(e mobilebridge.SurfaceEvent) (bool, error) {
 		return false, nil
 	}
 	switch e.Kind {
+	case mobilebridge.OSDCreated, mobilebridge.OSDChanged, mobilebridge.OSDDestroyed:
+		if m.plane != nil {
+			m.plane.surface(e)
+		}
+		return m.bound, nil
 	case mobilebridge.WillResignActive, mobilebridge.DidEnterBackground:
 		m.inactive = true
 		return false, m.suspend()
@@ -135,6 +141,9 @@ func (m *mobileOutput) bind() error {
 // Never pause audio, stop, seek, or reload. Deselecting video makes mpv
 // tear down its VO. Attempt every guard even if a previous property failed.
 func (m *mobileOutput) suspend() error {
+	if m.plane != nil {
+		m.plane.detach()
+	}
 	if m.previous == nil {
 		return nil
 	}

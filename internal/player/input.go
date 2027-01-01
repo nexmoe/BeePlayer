@@ -4,6 +4,7 @@ import (
 	"math"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
@@ -52,6 +53,11 @@ func (c *Core) HandleKeyEventWithDefault(key string, action func()) bool {
 			continue
 		}
 		if !b.IsAppCommand {
+			if c.remotePlayback() != nil {
+				if handled := c.handleRemoteBinding(b.Action); handled {
+					return true
+				}
+			}
 			// Built-in speed steppers follow the playback preference.
 			if key == "[" || key == "]" {
 				if len(b.Action) == 3 && b.Action[0] == "add" && b.Action[1] == "speed" {
@@ -68,6 +74,46 @@ func (c *Core) HandleKeyEventWithDefault(key string, action func()) bool {
 		return c.HandleBindingCommand(b.Action[0])
 	}
 	return false
+}
+
+func (c *Core) handleRemoteBinding(action []string) bool {
+	if len(action) == 2 && action[0] == "cycle" && action[1] == "pause" {
+		_ = c.TogglePause()
+		return true
+	}
+	if len(action) == 3 && action[0] == "set" && action[1] == "pause" {
+		switch action[2] {
+		case "yes":
+			_ = c.Pause()
+		case "no":
+			_ = c.Resume()
+		default:
+			return false
+		}
+		return true
+	}
+	if len(action) < 2 || action[0] != "seek" {
+		return false
+	}
+	seconds, err := strconv.ParseFloat(action[1], 64)
+	if err != nil {
+		return false
+	}
+	var mode string
+	if len(action) > 2 {
+		mode = strings.SplitN(action[2], "+", 2)[0]
+	}
+	switch mode {
+	case "", "relative", "exact", "keyframes":
+		_ = c.SeekBy(seconds)
+	case "absolute":
+		_ = c.SeekTo(seconds)
+	case "absolute-percent":
+		_ = c.SeekTo(c.PlaybackSnapshot().Duration * seconds / 100)
+	default:
+		return false
+	}
+	return true
 }
 func (c *Core) HandleMouseAction(action config.MouseClickAction) {
 	switch action {

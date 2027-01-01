@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -35,9 +36,12 @@ type gatewayStream struct {
 }
 
 type StreamSession struct {
-	URL     string
-	gateway *Gateway
-	token   string
+	URL string
+	// FileVersion identifies the underlying object when the source exposes
+	// version metadata. The loopback URL itself changes with each session.
+	FileVersion string
+	gateway     *Gateway
+	token       string
 }
 
 func (s *StreamSession) Close() error {
@@ -103,6 +107,13 @@ func (g *Gateway) register(p Provider, name string, info Entry) (*StreamSession,
 	if info.IsDir {
 		return nil, fs.ErrInvalid
 	}
+	var fileVersion string
+	etag := strings.TrimSpace(info.ETag)
+	if etag != "" && !strings.HasPrefix(etag, "W/") {
+		fileVersion = fmt.Sprintf("etag:%s:%d", etag, info.Size)
+	} else if info.Size > 0 && !info.ModTime.IsZero() {
+		fileVersion = fmt.Sprintf("stat:%d:%d", info.Size, info.ModTime.UnixNano())
+	}
 	filename := info.Name
 	if filename == "" || filename == "." {
 		filename = path.Base(name)
@@ -141,7 +152,7 @@ func (g *Gateway) register(p Provider, name string, info Entry) (*StreamSession,
 		}
 		u := *g.base
 		u.Path = "/stream/" + token + "/" + filename
-		return &StreamSession{u.String(), g, token}, nil
+		return &StreamSession{URL: u.String(), FileVersion: fileVersion, gateway: g, token: token}, nil
 	}
 }
 

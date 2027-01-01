@@ -7,6 +7,6 @@ package render
 func NewNativeUnderlay(engine *MPVRenderEngine, notify func(bool)) (UnderlayHost, error) {
 	return newMobileUnderlay(engine, notify, []videoOutputOption{
 		{"gpu-api", "vulkan"}, {"gpu-context", "moltenvk"},
-		{"hwdec", "videotoolbox"}, {"vo", "gpu-next"},
+		{"vo", "gpu-next"},
 	})
 }

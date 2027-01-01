@@ -62,34 +62,36 @@ type RawEvent struct {
 // Library is a loaded libmpv. Function pointers stay valid for the lifetime of
 // the process; the library is deliberately never unloaded while handles exist.
 type Library struct {
-	MacVKEmbedding                   bool
-	ClientAPIVersion                 func() uint64
-	ErrorString                      func(int32) *byte
-	Create                           func() uintptr
-	Initialize                       func(uintptr) int32
-	TerminateDestroy                 func(uintptr)
-	SetOptionString                  func(uintptr, string, string) int32
-	SetProperty                      func(uintptr, string, Format, unsafe.Pointer) int32
-	SetPropertyString                func(uintptr, string, string) int32
-	SetPropertyAsync                 func(uintptr, uint64, string, Format, unsafe.Pointer) int32
-	GetProperty                      func(uintptr, string, Format, unsafe.Pointer) int32
-	GetPropertyString                func(uintptr, string) uintptr
-	Free                             func(uintptr)
-	FreeNodeContents                 func(*Node)
-	ObserveProperty                  func(uintptr, uint64, string, Format) int32
-	UnobserveProperty                func(uintptr, uint64) int32
-	Command                          func(uintptr, uintptr) int32
-	CommandString                    func(uintptr, string) int32
-	CommandAsync                     func(uintptr, uint64, uintptr) int32
-	WaitEvent                        func(uintptr, float64) *RawEvent
-	Wakeup                           func(uintptr)
-	RequestLogMessages               func(uintptr, string) int32
-	HookAdd                          func(uintptr, uint64, string, int32) int32
-	HookContinue                     func(uintptr, uint64) int32
-	RenderContextCreate              func(*uintptr, uintptr, *RenderParam) int32
-	RenderContextSetUpdateCallback   func(uintptr, uintptr, uintptr)
-	renderUpdate, render, reportSwap uintptr
-	RenderContextFree                func(uintptr)
+	MacVKEmbedding                                  bool
+	ClientAPIVersion                                func() uint64
+	ErrorString                                     func(int32) *byte
+	Create                                          func() uintptr
+	Initialize                                      func(uintptr) int32
+	TerminateDestroy                                func(uintptr)
+	SetOptionString                                 func(uintptr, string, string) int32
+	SetProperty                                     func(uintptr, string, Format, unsafe.Pointer) int32
+	SetPropertyString                               func(uintptr, string, string) int32
+	SetPropertyAsync                                func(uintptr, uint64, string, Format, unsafe.Pointer) int32
+	GetProperty                                     func(uintptr, string, Format, unsafe.Pointer) int32
+	GetPropertyString                               func(uintptr, string) uintptr
+	Free                                            func(uintptr)
+	FreeNodeContents                                func(*Node)
+	ObserveProperty                                 func(uintptr, uint64, string, Format) int32
+	UnobserveProperty                               func(uintptr, uint64) int32
+	Command                                         func(uintptr, uintptr) int32
+	CommandString                                   func(uintptr, string) int32
+	CommandAsync                                    func(uintptr, uint64, uintptr) int32
+	WaitEvent                                       func(uintptr, float64) *RawEvent
+	Wakeup                                          func(uintptr)
+	RequestLogMessages                              func(uintptr, string) int32
+	HookAdd                                         func(uintptr, uint64, string, int32) int32
+	HookContinue                                    func(uintptr, uint64) int32
+	RenderContextCreate                             func(*uintptr, uintptr, *RenderParam) int32
+	RenderContextSetUpdateCallback                  func(uintptr, uintptr, uintptr)
+	renderUpdate, render, reportSwap                uintptr
+	getPropFn, setPropFn, setPropStrFn              uintptr
+	freeFn, freeNodeFn, cmdFn, cmdAsyncFn, wakeupFn uintptr
+	RenderContextFree                               func(uintptr)
 }
 
 func bindLibrary(resolve func(string) (uintptr, error)) (*Library, error) {
@@ -124,6 +126,14 @@ func bindLibrary(resolve func(string) (uintptr, error)) (*Library, error) {
 		{"mpv_render_context_update", &l.renderUpdate},
 		{"mpv_render_context_render", &l.render},
 		{"mpv_render_context_report_swap", &l.reportSwap},
+		{"mpv_get_property", &l.getPropFn},
+		{"mpv_set_property", &l.setPropFn},
+		{"mpv_set_property_string", &l.setPropStrFn},
+		{"mpv_free", &l.freeFn},
+		{"mpv_free_node_contents", &l.freeNodeFn},
+		{"mpv_command", &l.cmdFn},
+		{"mpv_command_async", &l.cmdAsyncFn},
+		{"mpv_wakeup", &l.wakeupFn},
 	} {
 		p, err := resolve(symbol.name)
 		if err != nil {

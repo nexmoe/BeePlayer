@@ -65,9 +65,10 @@ func (p *jsScraper) ScrapeCacheScope() string {
 	return m.Identifier + "@" + m.Version
 }
 
-func (p *jsScraper) ID() string      { return p.id }
-func (p *jsScraper) Name() string    { return p.name }
-func (p *jsScraper) Kinds() []string { return slices.Clone(p.kinds) }
+func (p *jsScraper) PluginID() string { return p.instance.opts.Manifest.Identifier }
+func (p *jsScraper) ID() string       { return p.id }
+func (p *jsScraper) Name() string     { return p.name }
+func (p *jsScraper) Kinds() []string  { return slices.Clone(p.kinds) }
 func (p *jsScraper) Search(ctx context.Context, q library.ScrapeQuery) ([]library.ScrapeCandidate, error) {
 	var out []library.ScrapeCandidate
 	if err := p.call(ctx, "search", q, &out); err != nil {

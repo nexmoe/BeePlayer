@@ -1,0 +1,19 @@
+{
+  "name": "Cast",
+  "description": "Cast to DLNA, Chromecast or AirPlay, including AirPlay 2 on macOS.",
+  "nearby": "Nearby devices",
+  "airPlay": "AirPlay…",
+  "discover": "Find devices",
+  "searching": "Searching…",
+  "starting": "Connecting…",
+  "connected": "Casting to",
+  "cancel": "Cancel",
+  "stop": "Stop casting",
+  "emptyLAN": "No other devices found on this network.",
+  "empty": "No receivers found. Check network access and enable casting on the TV, then try again.",
+  "noMedia": "Open a video before casting.",
+  "failed": "Could not reach or control this receiver. Check its connection and supported formats.",
+  "airPlayFailed": "AirPlay could not play this video. Check the connection and try a supported format such as MP4.",
+  "unsupported": "Choose a local media file or a direct HTTP(S) link.",
+  "unavailable": "Install Cast from the BeePlayer Plugin Store and open it from the playback controls."
+}

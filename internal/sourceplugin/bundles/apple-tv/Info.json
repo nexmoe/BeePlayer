@@ -1,0 +1,23 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "io.beeplayer.source.apple-tv",
+  "name": "Apple TV",
+  "version": "1.0.1",
+  "description": "$t:settings.plugin.builtinSource.apple-tv",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "entry": "main.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "i18n": {
+    "defaultLocale": "en",
+    "dir": "locales"
+  },
+  "icon": "icon.png",
+  "screenshots": [
+    "screenshots/catalog.jpg"
+  ],
+  "category": "source"
+}

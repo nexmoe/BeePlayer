@@ -24,7 +24,7 @@ func testManager(t testing.TB, dir string, opts InstanceOptions) *Manager {
 
 func TestLazyManager(t *testing.T) {
 	t.Run("user restores navigation without starting scripts and shares state across players", func(t *testing.T) {
-		// Given a disabled plugin with a navigation entry and distinct player script.
+		// Given an installed plugin with a navigation entry and distinct player script.
 		dir := t.TempDir()
 		const id = "test.reactive"
 		root := installV2(t, dir, id, `,"permissions":["ui-slots"],"contributes":{"welcomeNav":[{"id":"feed","route":"/feed"}]},"globalEntry":"global.js","activationEvents":["onRoute:/feed/*"],"settingsSchema":{"page":{"id":"demo"},"sections":[{"items":[{"key":"sound","type":"toggle"}]}]}`, `globalThis.watch=beeplayer.state.use("feed");watch.subscribe("page",v=>globalThis.page=v);beeplayer.preferences.onChange("sound",v=>globalThis.sound=v)`)
@@ -32,12 +32,12 @@ func TestLazyManager(t *testing.T) {
 			t.Fatal(e)
 		}
 		m := testManager(t, dir, InstanceOptions{})
-		if e := m.Enable(id); e != nil {
+		if e := m.PrepareInstalled(id); e != nil {
 			t.Fatal(e)
 		}
 		m.Close()
 		safe := testManager(t, dir, InstanceOptions{SafeMode: true})
-		if safe.State(id) != StateDisabled || safe.GlobalInstance(id) != nil {
+		if safe.State(id) != StateSuspended || safe.GlobalInstance(id) != nil {
 			t.Fatal("safe mode restored a plugin")
 		}
 		safe.Close()
@@ -83,7 +83,11 @@ func TestLazyManager(t *testing.T) {
 		dir := t.TempDir()
 		installV2(t, dir, "test.provider", `,"activationEvents":["onSource:films"]`, `beeplayer.extensions.exportAPI("1.1.0",{async add(obj,n){obj.value+=n;return obj}})`)
 		installV2(t, dir, "test.client", `,"dependencies":{"test.provider":"^1.0.0"},"activationEvents":["onStartup"]`, `const svc=beeplayer.extensions.requireAPI("test.provider","^1.0.0"); const item={value:1};svc.add(item,4).then(result=>console.info(item.value+":"+result.value))`)
-		m := testManager(t, dir, InstanceOptions{})
+		m, err := DiscoverManager(dir, InstanceOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
 		result := make(chan string, 1)
 		off := m.SubscribeDiag(func(r DiagRecord) {
 			if r.Source == "js.console" {
@@ -92,7 +96,7 @@ func TestLazyManager(t *testing.T) {
 		})
 		defer off()
 		// When the client activates, then its API resolves after the provider is ready.
-		if e := m.Enable("test.client"); e != nil {
+		if e := m.PrepareInstalled("test.client"); e != nil {
 			t.Fatal(e)
 		}
 		select {
@@ -114,7 +118,7 @@ func TestLazyManager(t *testing.T) {
 		installV2(t, dir, "test.second", `,"dependencies":{"test.first":"*"}`, "throw Error()")
 		m := testManager(t, dir, InstanceOptions{})
 		// When enabled, then the manager reports an invalid manifest.
-		if e := m.Enable("test.first"); e == nil || !strings.Contains(e.Error(), ERR_MANIFEST_INVALID) || m.GlobalInstance("test.second") != nil {
+		if e := m.PrepareInstalled("test.first"); e == nil || !strings.Contains(e.Error(), ERR_MANIFEST_INVALID) || m.GlobalInstance("test.second") != nil {
 			t.Fatal(e)
 		}
 		if m.State("test.first") != StateFaulted {
@@ -127,7 +131,7 @@ func TestLazyManager(t *testing.T) {
 		const id = "test.reload"
 		root := installV2(t, dir, id, "", "globalThis.version=1")
 		m := testManager(t, dir, InstanceOptions{})
-		if e := m.Enable(id); e != nil {
+		if e := m.PrepareInstalled(id); e != nil {
 			t.Fatal(e)
 		}
 		original := m.GlobalInstance(id)

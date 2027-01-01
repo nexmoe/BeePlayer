@@ -1,0 +1,19 @@
+{
+  "name": "캐스트",
+  "description": "DLNA, Chromecast, AirPlay로 전송하세요. macOS에서는 AirPlay 2도 지원합니다.",
+  "nearby": "주변 기기",
+  "airPlay": "AirPlay…",
+  "discover": "기기 찾기",
+  "searching": "찾는 중…",
+  "starting": "연결 중…",
+  "connected": "전송 대상",
+  "cancel": "취소",
+  "stop": "전송 중지",
+  "emptyLAN": "같은 네트워크에서 다른 기기를 찾지 못했습니다.",
+  "empty": "기기를 찾지 못했습니다. 네트워크 권한과 TV의 캐스트 설정을 확인하고 다시 시도하세요.",
+  "noMedia": "먼저 동영상을 여세요.",
+  "failed": "기기에 연결하거나 제어할 수 없습니다. 연결 상태와 지원 형식을 확인하세요.",
+  "airPlayFailed": "AirPlay에서 이 동영상을 재생할 수 없습니다. 연결을 확인하거나 MP4 등 지원 형식으로 시도하세요.",
+  "unsupported": "로컬 미디어 파일 또는 HTTP(S) 직접 링크를 선택하세요.",
+  "unavailable": "BeePlayer 플러그인 스토어에서 캐스트를 설치한 다음 재생 컨트롤에서 여세요."
+}

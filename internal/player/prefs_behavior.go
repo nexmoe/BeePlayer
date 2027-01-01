@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
 )
 
 type behaviorState struct {
@@ -141,7 +144,7 @@ func (c *Core) saveResumePosition() {
 		return
 	}
 	cfg := c.deps.Config
-	snap := c.Info.Snapshot()
+	snap := c.Info.published()
 	if snap.Live || !snap.CanSeek() {
 		return
 	}
@@ -170,6 +173,11 @@ func (c *Core) openBehavior(urls []string) {
 }
 
 func mediaIdentity(location string) string {
+	// Progress is recorded for every native clock sample. HTTP resources
+	// already use the original URL as their key, including any query string.
+	if strings.HasPrefix(location, "https://") || strings.HasPrefix(location, "http://") {
+		return location
+	}
 	if path := localPath(location); path != "" {
 		if abs, err := filepath.Abs(path); err == nil {
 			return abs
@@ -194,7 +202,7 @@ func mediaFilename(location string) string {
 func (c *Core) fileLoadedBehavior(path string) {
 	if cfg := c.deps.Config; cfg != nil {
 		if !cfg.Bool(config.KeyDisableOSDFileStartMsg) {
-			snap := c.Info.Snapshot()
+			snap := *c.Info.published()
 			if cfg.Bool(config.KeyUseMediaTitle) && snap.catalogTitle == "" {
 				snap.MediaTitle, _ = c.MPV.GetString("media-title")
 			}
@@ -203,7 +211,7 @@ func (c *Core) fileLoadedBehavior(path string) {
 				c.osd(model.OSDFileStart, title)
 			}
 		}
-		if cfg.Bool(config.KeyAutoSwitchToMusicMode) && c.Info.Snapshot().IsAudioOnly == model.MediaIsAudio &&
+		if cfg.Bool(config.KeyAutoSwitchToMusicMode) && c.Info.published().IsAudioOnly == model.MediaIsAudio &&
 			c.manager != nil && c.manager.Deps.OnAudioLoaded != nil {
 			c.manager.Deps.OnAudioLoaded(c, path)
 		}
@@ -273,7 +281,7 @@ func (c *Core) applyMediaRepeatPreferences(media model.MediaAudioStatus) {
 }
 
 func (c *Core) syncPlaybackShuffle() {
-	snap := c.Info.Snapshot()
+	snap := c.Info.published()
 	if snap.IsAudioOnly == model.MediaAudioUnknown {
 		return
 	}
@@ -292,45 +300,27 @@ func sliderUsesExactSeek(cfg *config.Store) bool {
 		cfg.JSON(config.KeyUseExactSeek, &mode) == nil && mode == config.SeekOptionExact
 }
 
-// CanAutoSearchSubtitles rechecks the live playback state before displaying results.
+// CanAutoSearchSubtitles checks the loaded file still has no subtitle tracks.
 func (c *Core) CanAutoSearchSubtitles(location string) bool {
 	cfg := c.deps.Config
-	s := c.Info.Snapshot()
-	if cfg == nil || !cfg.Bool(config.KeyAutoSearchOnlineSub) || s.CurrentURL != location ||
-		s.IsAudioOnly != model.MediaNotAudio || (s.State != model.StatePlaying && s.State != model.StatePaused) {
+	s := c.Info.published()
+	if cfg == nil || c.MPV == nil || !cfg.Bool(config.KeyAutoSearchOnlineSub) || s.CurrentURL != location ||
+		s.IsAudioOnly != model.MediaNotAudio || s.Live || (s.State != model.StatePlaying && s.State != model.StatePaused) {
 		return false
 	}
-	path, pathErr := c.MPV.GetString("path")
-	streamOpen, _ := c.MPV.GetString("stream-open-filename")
 	duration, err := c.MPV.GetDouble("duration")
-	if pathErr != nil || (path != location && streamOpen != location && !c.hls.matches(location, streamOpen)) || err != nil || duration <= 0 || duration < max(0, cfg.Float(config.KeyAutoSearchThreshold))*60 {
+	if err != nil || duration <= 0 || duration < max(0, cfg.Float(config.KeyAutoSearchThreshold))*60 ||
+		!c.onlineSubtitleMPVMatches(onlineSubtitleMediaIn(s)) {
 		return false
 	}
-	sid, _ := c.MPV.GetInt("sid")
-	secondarySID, _ := c.MPV.GetInt("secondary-sid")
-	if sid > 0 || secondarySID > 0 {
-		return false
-	}
-	node, err := c.MPV.GetNode("track-list")
-	if err != nil {
-		return false
-	}
-	tracks, err := mpv.DecodeTracks(node)
-	if err != nil {
-		return false
-	}
-	for _, track := range tracks {
-		if track.Type == model.TrackSub {
-			return false
-		}
-	}
-	return true
+	tracks, err := c.onlineSubtitleTracks()
+	return err == nil && len(tracks) == 0
 }
 
 func (c *Core) autoSearchSubtitles(ctx context.Context, ticket uint64, location string) {
-	if c.manager == nil || c.manager.Deps.OnAutomaticSubtitles == nil || ctx.Err() != nil ||
+	if c.manager == nil || (c.manager.Deps.OnAutomaticSubtitles == nil && c.manager.Deps.OnOnlineSubtitleResults == nil) || ctx.Err() != nil ||
 		!c.ticketValid(ticket) || !c.deps.Config.Bool(config.KeyAutoSearchOnlineSub) ||
-		c.Info.Snapshot().IsAudioOnly != model.MediaNotAudio {
+		c.Info.published().IsAudioOnly != model.MediaNotAudio {
 		return
 	}
 	// Give embedded and external tracks time to settle and ignore quick skips.
@@ -346,13 +336,44 @@ func (c *Core) autoSearchSubtitles(ctx context.Context, ticket uint64, location 
 	searchCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cfg := c.deps.Config
-	for _, key := range []config.Key{config.KeyAutoSearchOnlineSub, config.KeyAutoSearchThreshold, config.KeyOnlineSubProvider, config.KeySubLang} {
+	for _, key := range []config.Key{config.KeyAutoSearchOnlineSub, config.KeyAutoLoadOnlineSub, config.KeyAutoSearchThreshold, config.KeyOnlineSubProvider,
+		config.KeyOnlineSubProviders, config.KeyOnlineSubBilingual, config.KeyOnlineSubFormat, config.KeySubLang} {
 		defer cfg.Subscribe(key, func(config.Key, any) { cancel() })()
 	}
 	if !c.CanAutoSearchSubtitles(location) {
 		return
 	}
 	deps := c.manager.Deps
+	if deps.OnOnlineSubtitleResults != nil {
+		result, err := c.FindOnlineSubtitles(searchCtx, subtitle.SearchRequest{}, nil)
+		if err != nil || searchCtx.Err() != nil || !c.ticketValid(ticket) || !c.CanAutoSearchSubtitles(location) {
+			return
+		}
+		result = c.retryAutomaticSubtitleTitle(searchCtx, ticket, location, result)
+		if len(result.Candidates) > 0 && result.Candidates[0].AutoEligible && cfg.Bool(config.KeyAutoLoadOnlineSub) && c.Info.published().SID <= 0 {
+			expected := 0
+			if _, err := c.applyOnlineSubtitle(searchCtx, result.Candidates[0].Handle, model.TrackSub, &expected, onlineSubtitleAutoSelect); err == nil {
+				return
+			}
+		}
+		attempts := 0
+		for _, candidate := range result.Candidates {
+			if attempts == 2 || searchCtx.Err() != nil || !c.ticketValid(ticket) {
+				break
+			}
+			if !subtitle.CanPrepareOnlineCandidate(result.Query, candidate) {
+				continue
+			}
+			attempts++
+			if _, err := c.applyOnlineSubtitle(searchCtx, candidate.Handle, model.TrackSub, nil, onlineSubtitlePrepare); err == nil {
+				break
+			}
+		}
+		if searchCtx.Err() == nil && c.ticketValid(ticket) && len(result.Candidates) > 0 {
+			deps.OnOnlineSubtitleResults(ctx, c, location, result)
+		}
+		return
+	}
 	if deps.PrepareSubtitleProvider != nil && deps.PrepareSubtitleProvider(searchCtx) != nil {
 		return
 	}
@@ -360,4 +381,45 @@ func (c *Core) autoSearchSubtitles(ctx context.Context, ticket uint64, location 
 	if err == nil && len(candidates) > 0 && searchCtx.Err() == nil && c.ticketValid(ticket) && c.CanAutoSearchSubtitles(location) {
 		deps.OnAutomaticSubtitles(ctx, c, location, candidates)
 	}
+}
+
+func (c *Core) retryAutomaticSubtitleTitle(ctx context.Context, ticket uint64, location string, result subtitle.SearchResult) subtitle.SearchResult {
+	resolve := c.manager.Deps.ResolveSubtitleEnglishTitle
+	query := result.Query
+	if resolve == nil || query.Title == "" || slices.ContainsFunc(result.Candidates, func(candidate subtitle.Candidate) bool {
+		return candidate.AutoEligible || subtitle.CanPrepareOnlineCandidate(query, candidate)
+	}) {
+		return result
+	}
+	for _, source := range result.Sources {
+		if (source.State == subtitle.SourceAvailable && source.ID != subtitle.ShooterID) ||
+			(source.ID == subtitle.SubVaultID && source.State == subtitle.SourceUnsupported && query.HasSeason && query.HasEpisode && len([]rune(query.Title)) < 3) {
+			query.SourceIDs = append(query.SourceIDs, source.ID)
+		}
+	}
+	if len(query.SourceIDs) == 0 {
+		return result
+	}
+	titleCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	title, year := resolve(titleCtx, query)
+	cancel()
+	if title == "" || strings.EqualFold(title, query.Title) || slices.ContainsFunc(query.Aliases, func(alias string) bool {
+		return strings.EqualFold(title, alias)
+	}) || ctx.Err() != nil || !c.ticketValid(ticket) || !c.CanAutoSearchSubtitles(location) {
+		return result
+	}
+	query.Title, query.Query = title, title
+	if query.Year == 0 {
+		query.Year = year
+	}
+	retry, err := c.FindOnlineSubtitles(ctx, query, nil)
+	if err != nil || len(retry.Candidates) == 0 {
+		return result
+	}
+	for _, source := range result.Sources {
+		if !slices.Contains(query.SourceIDs, source.ID) {
+			retry.Sources = append(retry.Sources, source)
+		}
+	}
+	return retry
 }

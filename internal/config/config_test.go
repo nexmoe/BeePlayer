@@ -86,24 +86,30 @@ func TestPreferences(t *testing.T) {
 	})
 }
 
-func TestFullScreenWhenOpenDefault(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "preferences.json")
-	cfg, err := OpenStore(path)
+func TestOnlineSubtitleSourcesPreserveSavedChoices(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "preferences.json")
+	cfg, err := OpenStore(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Bool(KeyFullScreenWhenOpen) {
-		t.Fatal("playback should open fullscreen by default")
+	if len(OnlineSubtitleProviderIDs(cfg)) < 2 {
+		t.Fatal("a new profile should enable multiple online subtitle sources")
 	}
-	if err := cfg.Set(KeyFullScreenWhenOpen, false); err != nil {
+	if err := cfg.Set(KeyOnlineSubProvider, ":assrt"); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := OpenStore(path)
+	if got := OnlineSubtitleProviderIDs(cfg); !slices.Equal(got, []string{":assrt"}) {
+		t.Fatalf("saved single-source choice was lost: %v", got)
+	}
+	if err := cfg.Set(KeyOnlineSubProviders, []string{}); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenStore(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reopened.Bool(KeyFullScreenWhenOpen) {
-		t.Fatal("explicit fullscreen preference was not preserved")
+	if got := OnlineSubtitleProviderIDs(reopened); len(got) != 0 {
+		t.Fatalf("explicitly disabling all sources was lost on reopen: %v", got)
 	}
 }
 

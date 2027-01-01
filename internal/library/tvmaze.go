@@ -96,9 +96,6 @@ type tvmazeShow struct {
 			Name string `json:"name"`
 		} `json:"country"`
 	} `json:"webChannel"`
-	Rating struct {
-		Average float64 `json:"average"`
-	} `json:"rating"`
 	Externals struct {
 		IMDb string `json:"imdb"`
 		TVDB int64  `json:"thetvdb"`
@@ -294,7 +291,6 @@ func (t *TVmaze) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 	backdropURL := t.fetchShowBackdrop(ctx, id)
 	return ScrapeDetail{
 		ScrapeCandidate: candidate,
-		Rating:          show.Rating.Average,
 		BackdropURL:     backdropURL,
 		ExternalIDs:     ids,
 		Genres:          show.Genres,

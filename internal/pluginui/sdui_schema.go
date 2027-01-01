@@ -700,9 +700,9 @@ const (
 )
 
 type sduiPropRule struct {
-	spec     SDUIPropSpec
-	kind     uint8
-	hasEnum  bool
+	spec    SDUIPropSpec
+	kind    uint8
+	hasEnum bool
 }
 
 type sduiComponentRule struct {
@@ -1351,6 +1351,14 @@ func (s *SDUISurface) renderTree() *SDUINode {
 	return s.tree
 }
 
+// Renderable reports whether a replacement can take over without copying
+// the full diagnostic tree on the rendering thread.
+func (s *SDUISurface) Renderable() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.tree != nil && s.lastError == ""
+}
+
 // Tree returns a snapshot clone of the current validated tree.
 func (s *SDUISurface) Tree() *SDUINode {
 	s.mu.RLock()
@@ -1611,6 +1619,23 @@ func (st *SDUISurfaceStore) commitKeys(keys []SDUISurfaceKey) {
 	}
 }
 
+// PlayerSidebarID separates each player's tree and widget signals while
+// leaving the manifest surface ID unchanged for callbacks.
+func PlayerSidebarID(surfaceID, label string) string {
+	return surfaceID + "@" + label
+}
+
+// UnregisterSurface removes one retired instance without invalidating sibling windows.
+func (st *SDUISurfaceStore) UnregisterSurface(pluginID, surfaceID string) {
+	key := SDUISurfaceKey{PluginID: pluginID, SurfaceID: surfaceID}
+	st.mu.Lock()
+	delete(st.surfaces, key)
+	st.mu.Unlock()
+	st.batchMu.Lock()
+	delete(st.pendingKeys, key)
+	st.batchMu.Unlock()
+}
+
 // UnregisterPlugin removes all surfaces belonging to pluginID.
 func (st *SDUISurfaceStore) UnregisterPlugin(pluginID string) {
 	st.mu.Lock()
@@ -1639,9 +1664,13 @@ func (st *SDUISurfaceStore) Snapshot() []SDUISurfaceSnapshot {
 	}
 	st.mu.RUnlock()
 
-	out := make([]SDUISurfaceSnapshot, len(surfs))
-	for i, surf := range surfs {
-		out[i] = surf.Snapshot()
+	out := make([]SDUISurfaceSnapshot, 0, len(surfs))
+	for _, surf := range surfs {
+		snap := surf.Snapshot()
+		if snap.Revision == 0 && snap.Tree == nil && snap.LastError == "" {
+			continue
+		}
+		out = append(out, snap)
 	}
 	slices.SortFunc(out, func(a, b SDUISurfaceSnapshot) int {
 		if c := strings.Compare(a.PluginID, b.PluginID); c != 0 {

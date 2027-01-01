@@ -259,6 +259,8 @@ func (s *PluginSource) Stat(ctx context.Context, name string) (Entry, error) {
 	return s.normalize(e, name), err
 }
 
+func (s *PluginSource) CanSearch() bool { return s.opts.Search != nil }
+
 // Search queries the plugin source directly when the plugin provides a search callback.
 func (s *PluginSource) Search(ctx context.Context, query string) ([]Entry, error) {
 	if s.opts.Search == nil {

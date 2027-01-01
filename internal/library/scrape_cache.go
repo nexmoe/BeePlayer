@@ -171,12 +171,12 @@ func (q *ScrapeQueue) LookupProviderID(ctx context.Context, p ScraperProvider, k
 }
 
 func (d ScrapeDetail) hasMetadata() bool {
-	return d.Title != "" || d.OriginalTitle != "" || d.Overview != "" || d.PosterURL != "" || d.BackdropURL != "" || d.LogoURL != "" || d.Rating > 0 || d.Year > 0 ||
+	return d.Title != "" || d.OriginalTitle != "" || d.Overview != "" || d.PosterURL != "" || d.BackdropURL != "" || d.LogoURL != "" || len(d.StillURLs) > 0 || d.Rating > 0 || d.Year > 0 ||
 		d.RuntimeSec > 0 || d.Creator != "" || d.Platform != "" || d.Status != "" || d.Tagline != "" || len(d.ExternalIDs)+len(d.CastMembers)+len(d.Genres)+len(d.Countries)+len(d.Directors)+len(d.Cast)+len(d.Ratings) > 0
 }
 
 func (q *ScrapeQueue) ProviderDetail(ctx context.Context, p ScraperProvider, r DetailRequest) (ScrapeDetail, error) {
-	return scrapeRequest(ctx, q, p, "detail", r, func() (ScrapeDetail, error) {
+	detail, err := scrapeRequest(ctx, q, p, "detail", r, func() (ScrapeDetail, error) {
 		d, err := p.GetDetail(ctx, r)
 		if err == nil && d.ExternalID != "" && d.ExternalID != r.ExternalID {
 			return ScrapeDetail{}, fs.ErrInvalid
@@ -188,11 +188,17 @@ func (q *ScrapeQueue) ProviderDetail(ctx context.Context, p ScraperProvider, r D
 		}
 		return cacheableDetail(d)
 	})
+	detail.removeUnsupportedTVmazeFields(p.ID())
+	return detail, err
 }
 
 // ProviderSeason preserves season-specific metadata where supported.
 func (q *ScrapeQueue) ProviderSeason(ctx context.Context, p ScraperProvider, r SeasonRequest) (ScrapeSeason, error) {
-	return scrapeRequest(ctx, q, p, "season", r, func() (ScrapeSeason, error) {
+	op := "season"
+	if _, ok := p.(*TMDB); ok {
+		op = "season-with-episode-crew"
+	}
+	season, err := scrapeRequest(ctx, q, p, op, r, func() (ScrapeSeason, error) {
 		if sp, ok := p.(SeasonDetailProvider); ok {
 			return sp.GetSeasonDetail(ctx, r)
 		}
@@ -204,6 +210,16 @@ func (q *ScrapeQueue) ProviderSeason(ctx context.Context, p ScraperProvider, r S
 		}
 		return cacheableSeason(s)
 	})
+	season.Detail.removeUnsupportedTVmazeFields(p.ID())
+	return season, err
+}
+
+func (d *ScrapeDetail) removeUnsupportedTVmazeFields(provider string) {
+	d.Rating, d.Ratings = withoutTVmazeRatings(d.Rating, d.Ratings)
+	if strings.EqualFold(strings.TrimSpace(provider), TVmazeID) {
+		d.Rating = 0
+		d.LogoURL = ""
+	}
 }
 
 func cacheableSeason(s ScrapeSeason) (ScrapeSeason, bool) {
@@ -236,6 +252,7 @@ func cacheableDetail(d ScrapeDetail) (ScrapeDetail, bool) {
 	if !cacheableArtwork(d.LogoURL) {
 		d.LogoURL = ""
 	}
+	d.StillURLs = slices.DeleteFunc(slices.Clone(d.StillURLs), func(u string) bool { return !cacheableArtwork(u) })
 	d.ExternalIDs = maps.Clone(d.ExternalIDs)
 	// Only known metadata IDs may cross providers. Free-form plugin fields
 	// can contain subscription parameters or credentials.

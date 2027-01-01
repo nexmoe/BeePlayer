@@ -1,0 +1,19 @@
+{
+  "identifier": "org.example.cinema",
+  "name": "Cinema",
+  "author": { "name": "Example" },
+  "version": "1.10.0",
+  "entry": "main.js",
+  "beeplayerApiVersion": 2,
+  "minBeePlayerVersion": "1.3.18",
+  "hostCapabilities": {
+    "required": ["vfs.catalog@1"],
+    "optional": ["downloads.enqueue@1"]
+  },
+  "features": {
+    "browse": { "title": "浏览片库", "requires": ["vfs.catalog@1"] },
+    "offline": { "title": "离线下载", "requires": ["downloads.enqueue@1"] }
+  },
+  "permissions": ["beeplayer-source"],
+  "optionalPermissions": ["downloads"]
+}

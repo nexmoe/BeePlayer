@@ -68,7 +68,10 @@ func (tags probeTags) get(key string) string {
 }
 
 type streamSideData struct {
-	DoviProfile int `json:"dv_profile"`
+	DoviProfile int    `json:"dv_profile"`
+	DoviLevel   int    `json:"dv_level"`
+	DoviCompat  int    `json:"dv_bl_signal_compatibility_id"`
+	Type        string `json:"side_data_type"`
 }
 
 type stream struct {
@@ -421,6 +424,48 @@ func (c *Controller) ProbeVideoInfo(ctx context.Context, filePath string) (*mode
 	if err != nil {
 		return nil, err
 	}
+	return p.videoInfo(path, filePath), nil
+}
+
+// VideoStreamInfo keeps the demuxer's stream index, which is distinct from mpv's
+// video-only track ID. File and thumbnail defaults are not a playback selection.
+type VideoStreamInfo struct {
+	Index                        int
+	Codec, Transfer              string
+	DVProfile, DVLevel, DVCompat int
+	HDR10Plus                    bool
+}
+
+// ProbePlaybackInfo reads container tags and indexed video metadata in one pass.
+func (c *Controller) ProbePlaybackInfo(ctx context.Context, filePath string) (*model.VideoInfo, []VideoStreamInfo, error) {
+	path, err := localPath(filePath)
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := c.localProbe(ctx, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	var streams []VideoStreamInfo
+	for _, s := range p.Streams {
+		if s.Type != "video" || s.Disposition.Attached != 0 || s.Disposition.Timed != 0 {
+			continue
+		}
+		v := VideoStreamInfo{Index: s.Index, Codec: s.Codec, Transfer: s.ColorTransfer}
+		for _, side := range s.SideData {
+			if side.DoviProfile > 0 {
+				v.DVProfile, v.DVLevel, v.DVCompat = side.DoviProfile, side.DoviLevel, side.DoviCompat
+			}
+			if side.Type == "HDR10+ Dynamic Metadata (SMPTE 2094-40)" {
+				v.HDR10Plus = true
+			}
+		}
+		streams = append(streams, v)
+	}
+	return p.videoInfo(path, filePath), streams, nil
+}
+
+func (p probeResult) videoInfo(path, filePath string) *model.VideoInfo {
 	video, audio, artwork := p.tracks()
 	info := &model.VideoInfo{
 		Path: filePath, Format: p.Format.Name,
@@ -458,7 +503,7 @@ func (c *Controller) ProbeVideoInfo(ctx context.Context, filePath string) (*mode
 	if audio != nil {
 		info.AudioCodec = audio.Codec
 	}
-	return info, nil
+	return info
 }
 
 func (c *Controller) ReadArtwork(ctx context.Context, filePath string) ([]byte, string, error) {
@@ -575,6 +620,10 @@ func (c *Controller) GenerateThumbnails(ctx context.Context, filePath string, wi
 // StreamThumbnails delivers decoded previews as they arrive and returns the
 // compressed JPEGs for caching without retaining a second decoded timeline.
 func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, width, count int, onProgress func([]model.Thumbnail, float64)) (ThumbnailBatch, error) {
+	return c.streamThumbnails(ctx, filePath, width, count, onProgress, nil)
+}
+
+func (c *Controller) streamThumbnails(ctx context.Context, filePath string, width, count int, onProgress func([]model.Thumbnail, float64), publish func(ThumbnailBatch, float64)) (ThumbnailBatch, error) {
 	batch := ThumbnailBatch{width: width}
 	if width <= 0 || width > 16384 || count <= 0 || count > 10000 {
 		return batch, errors.New("thumbnail width or count is out of range")
@@ -584,7 +633,7 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 		return batch, err
 	}
 	if c.useLibAV("ffmpeg", c.FFmpeg) {
-		return avFrames(ctx, path, width, count, 0, false, onProgress)
+		return avFrames(ctx, path, width, count, 0, false, onProgress, publish)
 	}
 	p, err := c.localProbe(ctx, path)
 	if err != nil {
@@ -620,7 +669,7 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 	// Keep cache-only exports at their original Lanczos 4:4:4 quality.
 	// Live scrubbing favors lower latency and smaller JPEGs.
 	scale, format := "lanczos", "yuvj444p"
-	if onProgress != nil {
+	if onProgress != nil || publish != nil {
 		scale, format = "fast_bilinear", "yuvj420p"
 	}
 	filter := fmt.Sprintf("select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,%s),showinfo=checksum=0,"+colorFilter+
@@ -693,7 +742,7 @@ func (c *Controller) StreamThumbnails(ctx context.Context, filePath string, widt
 	next := func() (thumbnailFrame, error) {
 		return readThumbnailFrame(streamCtx, reader, timestamps)
 	}
-	lastProgress, err := batch.collect(streamCtx, &workers, count, duration, next, onProgress)
+	lastProgress, err := batch.collect(streamCtx, &workers, count, duration, next, onProgress, publish)
 	if err != nil {
 		stop()
 	}
@@ -746,6 +795,14 @@ func readThumbnailFrame(ctx context.Context, reader *multipart.Reader, timestamp
 	}
 }
 
+func previewProgress(n, count int, timestamp, duration float64) float64 {
+	progress := float64(n) / float64(count)
+	if duration > 0 {
+		progress = math.Min(1, math.Max(progress, timestamp/duration))
+	}
+	return progress
+}
+
 type previewDecode struct {
 	frame thumbnailFrame
 	ready chan struct{}
@@ -757,7 +814,7 @@ type previewDecode struct {
 // finish out of order, but only the caller publishes results. Backpressure
 // limits the decoded images in flight even if the callback stalls.
 func (batch *ThumbnailBatch) collect(ctx context.Context, group *sync.WaitGroup, count int, duration float64,
-	next func() (thumbnailFrame, error), onProgress func([]model.Thumbnail, float64)) (float64, error) {
+	next func() (thumbnailFrame, error), onProgress func([]model.Thumbnail, float64), publish func(ThumbnailBatch, float64)) (float64, error) {
 	batch.frames = make([]thumbnailFrame, 0, count)
 	if onProgress == nil {
 		for range count {
@@ -769,6 +826,12 @@ func (batch *ThumbnailBatch) collect(ctx context.Context, group *sync.WaitGroup,
 				return 0, err
 			}
 			batch.frames = append(batch.frames, frame)
+			if publish != nil {
+				publish(*batch, previewProgress(len(batch.frames), count, frame.timestamp, duration))
+				if err := ctx.Err(); err != nil {
+					return 0, err
+				}
+			}
 		}
 		return 0, ctx.Err()
 	}
@@ -819,10 +882,7 @@ func (batch *ThumbnailBatch) collect(ctx context.Context, group *sync.WaitGroup,
 			return 0, fmt.Errorf("decode thumbnail: %w", job.err)
 		}
 		batch.frames = append(batch.frames, job.frame)
-		progress = float64(len(batch.frames)) / float64(count)
-		if duration > 0 {
-			progress = math.Min(1, math.Max(progress, job.frame.timestamp/duration))
-		}
+		progress = previewProgress(len(batch.frames), count, job.frame.timestamp, duration)
 		onProgress([]model.Thumbnail{job.thumb}, progress)
 	}
 	return progress, readErr
@@ -931,7 +991,7 @@ func (c *Controller) ExtractStreamThumbnail(ctx context.Context, raw string, wid
 		return model.Thumbnail{}, errors.New("thumbnail input must be an HTTP stream")
 	}
 	if c.useLibAV("ffmpeg", c.FFmpeg) {
-		batch, err := avFrames(ctx, raw, width, 1, atSec, true, nil)
+		batch, err := avFrames(ctx, raw, width, 1, atSec, true, nil, nil)
 		if err != nil {
 			return model.Thumbnail{}, err
 		}

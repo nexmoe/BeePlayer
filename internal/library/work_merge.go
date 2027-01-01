@@ -41,6 +41,9 @@ func preferList[T any](primary, other []T) []T {
 // Fill missing fields without replacing a manual choice with a later raw
 // catalog header. Scrape coverage is specific to the selected language.
 func mergeWorkMetadata(a, b MediaMetadata) MediaMetadata {
+	if a.ScrapeEditedAt == b.ScrapeEditedAt {
+		a.StillURLs = preferList(a.StillURLs, b.StillURLs)
+	}
 	a.Genres = preferList(a.Genres, b.Genres)
 	a.Countries = preferList(a.Countries, b.Countries)
 	a.Directors = preferList(a.Directors, b.Directors)
@@ -70,7 +73,7 @@ func mergeWorkMetadata(a, b MediaMetadata) MediaMetadata {
 		a.Seasons = make(map[int]SeasonMetadata)
 	}
 	for n, season := range b.Seasons {
-		a.Seasons[n] = mergeSeasonMetadata(a.Seasons[n], season, firstText)
+		a.Seasons[n] = mergeSeasonMetadata(a.Seasons[n], season, firstText, "")
 	}
 	return a
 }

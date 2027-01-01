@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
+	"github.com/nexmoe/BeePlayer/internal/ui/appearance"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
@@ -77,25 +78,41 @@ func (ctx *RenderContext) isCinema() bool {
 	return ctx.VisualStyle == SurfaceStyleCinema
 }
 
+func (ctx *RenderContext) appearance() appearance.Style {
+	if ctx.isCinema() {
+		return ctx.cinemaPalette().Appearance
+	}
+	return ctx.studioColors().Appearance
+}
+
+func (ctx *RenderContext) icon(name string, size float32) ui.Element {
+	return ui.Icon(func() *ui.SVG { return ctx.resolveIcon(name) }).Style(s.Dynamic(func() s.Attr {
+		n := ctx.appearance().IconSize(size)
+		return s.Of(s.Width(n), s.Height(n))
+	}))
+}
+
 func (ctx *RenderContext) resolveIcon(name string) *ui.SVG {
 	if ctx.IconResolver != nil {
 		if svg := ctx.IconResolver(name); svg != nil {
 			return svg
 		}
 	}
-	if name == "" {
-		return theme.Icon("circle")
-	}
-	if theme.HasIcon(name) {
-		return theme.Icon(name)
+	style := ctx.appearance()
+	if name == "" || theme.HasIcon(name) {
+		return theme.StyledIcon(name, style)
 	}
 	if ic := lookupExtraLineIcon(name); ic != nil {
+		variant := line.Outline
+		if style.IconStyle == "filled" {
+			variant = line.Fill
+		}
 		return ic.SVG(line.Options{
-			Variant:     line.Outline,
+			Variant:     variant,
 			StrokeWidth: theme.LineStrokeWidth,
 		}, false)
 	}
-	return theme.Icon(name)
+	return theme.StyledIcon(name, style)
 }
 
 func lookupExtraLineIcon(name string) *line.Icon {
@@ -261,7 +278,7 @@ func renderErrorBoundaryBadge(ctx RenderContext, pluginID, surfaceID string, err
 				)
 			}),
 		).Children(func() {
-		ui.Icon(ctx.resolveIcon("info")).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+		ctx.icon("info", 14).Style(s.NoShrink(true))
 		ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true))
 	})
 }
@@ -368,7 +385,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		el := ui.Box().Style(
 			s.Width(s.Fill),
 			s.Columns(tracks),
-			s.Gap(gap),
+			s.Dynamic(func() s.Attr { return s.Gap(ctx.appearance().Spacing(gap)) }),
 			styleAttr,
 		)
 		applyNodeLabel(el, node)
@@ -389,13 +406,19 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 						ui.Text(title).Style(
 							s.FontSize(14),
 							s.FontWeight(s.Semibold),
-							s.Dynamic(func() s.Attr { return s.TextColor(primaryTextColor(ctx)) }),
+							s.Dynamic(func() s.Attr {
+								a := ctx.appearance()
+								return s.Of(s.TextColor(a.Foreground("card", primaryTextColor(ctx))), a.Typography(14))
+							}),
 						)
 					}
 					if subtitle != "" {
 						ui.Text(subtitle).Style(
 							s.FontSize(12),
-							s.Dynamic(func() s.Attr { return s.TextColor(secondaryTextColor(ctx)) }),
+							s.Dynamic(func() s.Attr {
+								a := ctx.appearance()
+								return s.Of(s.TextColor(a.Foreground("card", secondaryTextColor(ctx))), a.Typography(12))
+							}),
 						)
 					}
 				})
@@ -415,12 +438,16 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 					return s.Of(
 						s.Background(pal.SurfaceBg.Alpha(0.84)),
 						s.BorderColor(pal.BorderSubtle),
+						s.Padding(pal.Appearance.Padding("card", pad)),
+						pal.Appearance.Frame("card", 12),
 					)
 				}),
 				styleAttr,
 			).Children(body)
 		} else {
-			cardEl = studio.StudioCard(node.Key, colorsFn, s.Of(s.Padding(pad), styleAttr), body)
+			cardEl = studio.StudioCard(node.Key, colorsFn, s.Of(s.Dynamic(func() s.Attr {
+				return s.Padding(colorsFn().Appearance.Padding("card", pad))
+			}), styleAttr), body)
 		}
 		if onClick != nil {
 			cardEl.Style(s.Cursor(s.CursorPointer)).OnClick(func() {
@@ -435,7 +462,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		}
 		title := strProp(node, "title")
 		subtitle := strProp(node, "subtitle")
-		el := ui.Column().Style(s.Width(s.Fill), s.Gap(gap), styleAttr)
+		el := ui.Column().Style(s.Width(s.Fill), s.Dynamic(func() s.Attr { return s.Gap(ctx.appearance().Spacing(gap)) }), styleAttr)
 		applyNodeLabel(el, node)
 		el.Children(func() {
 			if title != "" {
@@ -597,7 +624,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		attrs := []s.Attr{
 			s.FontSize(size),
 			s.FontWeight(parseWeight(strProp(node, "weight"), s.Regular)),
-			s.Dynamic(func() s.Attr { return s.TextColor(toneTextColor(ctx, tone)) }),
+			s.Dynamic(func() s.Attr { return s.Of(s.TextColor(toneTextColor(ctx, tone)), ctx.appearance().Typography(size)) }),
 		}
 		if boolProp(node, "singleLine") {
 			attrs = append(attrs, s.SingleLine(true), s.Ellipsis("…"))
@@ -631,7 +658,9 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 			s.FontSize(fontSize),
 			s.FontWeight(s.Semibold),
 			s.LetterSpacing(-0.2),
-			s.Dynamic(func() s.Attr { return s.TextColor(toneTextColor(ctx, tone)) }),
+			s.Dynamic(func() s.Attr {
+				return s.Of(s.TextColor(toneTextColor(ctx, tone)), ctx.appearance().Typography(fontSize))
+			}),
 			styleAttr,
 		)
 		applyNodeLabel(el, node)
@@ -694,9 +723,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 			size = float32(sz)
 		}
 		tone := strProp(node, "tone")
-		ui.Icon(ctx.resolveIcon(name)).Style(
-			s.Width(size),
-			s.Height(size),
+		ctx.icon(name, size).Style(
 			s.NoShrink(true),
 			s.Dynamic(func() s.Attr { return s.TextColor(toneTextColor(ctx, tone)) }),
 			styleAttr,
@@ -744,7 +771,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 				}),
 				styleAttr,
 			).Children(func() {
-				ui.Icon(ctx.resolveIcon("video")).Style(s.Width(18), s.Height(18))
+				ctx.icon("video", 18)
 			})
 		}
 
@@ -862,7 +889,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		}
 		btn.Children(func() {
 			if iconName != "" {
-				ui.Icon(ctx.resolveIcon(iconName)).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+				ctx.icon(iconName, 14).Style(s.NoShrink(true))
 			}
 			if label != "" {
 				ui.Text(label).Style(s.SingleLine(true))
@@ -923,7 +950,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		}
 		btn.Children(func() {
 			iconSz := max(float32(12), size*0.58)
-			ui.Icon(ctx.resolveIcon(iconName)).Style(s.Width(iconSz), s.Height(iconSz))
+			ctx.icon(iconName, iconSz)
 		})
 
 	case "toggle":
@@ -1471,7 +1498,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 					Children(func() {
 						ui.Text(track.Label).Style(s.FontSize(12.5), s.SingleLine(true))
 						ui.Show(func() bool { return sig.Get() == track.Value }, func() {
-							ui.Icon(ctx.resolveIcon("check")).Style(s.Width(14), s.Height(14))
+							ctx.icon("check", 14)
 						})
 					})
 			}
@@ -1629,7 +1656,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 			}),
 			styleAttr,
 		).Children(func() {
-			ui.Icon(ctx.resolveIcon(iconName)).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+			ctx.icon(iconName, 16).Style(s.NoShrink(true))
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				if title != "" {
 					ui.Text(title).Style(
@@ -1706,12 +1733,12 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 			OnClick(func() { openSig.Set(!openSig.Peek()) }).
 			Children(func() {
 				if iconName != "" {
-					ui.Icon(ctx.resolveIcon(iconName)).Style(s.Width(14), s.Height(14))
+					ctx.icon(iconName, 14)
 				}
 				ui.Text(label)
 			})
 		ui.Popover(trigger, openSig, func(panel ui.Element) {
-			panel.Style(s.Padding(12), s.MinWidth(180))
+			studio.StylePopoverPanel(panel, ctx.studioColors, 0).Style(s.Padding(12), s.MinWidth(180))
 			ui.Column().Style(s.Gap(8)).Children(func() {
 				renderChildren(surface, node, path, ctx)
 			})
@@ -1744,16 +1771,28 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 // elements without remounting controls, reloading images or losing focus.
 type mediaCardColors struct {
 	background, border, title, subtitle s.Color
+	style                               appearance.Style
 }
 
 type mediaCardElements struct {
-	frame, title, subtitle ui.Element
+	card, frame, title, subtitle ui.Element
+	padding, gap                 float32
 }
 
-func (el mediaCardElements) apply(c mediaCardColors) {
-	el.frame.Style(s.Background(c.background), s.BorderColor(c.border))
-	el.title.Style(s.TextColor(c.title))
-	el.subtitle.Style(s.TextColor(c.subtitle))
+func (el mediaCardElements) apply(c, prev mediaCardColors) {
+	a := c.style
+	el.frame.Style(s.Background(a.Background("poster", c.background)), s.BorderColor(c.border))
+	el.title.Style(s.TextColor(a.Foreground("poster", c.title)))
+	el.subtitle.Style(s.TextColor(a.Foreground("poster", c.subtitle)))
+	if a == prev.style {
+		return
+	}
+	// Restore every overridden attribute when the skin is disabled. One
+	// watcher updates the group, including cards that keep keyboard focus.
+	el.card.Style(s.Padding(a.Padding("poster", el.padding)), s.Gap(a.Spacing(el.gap)))
+	el.frame.Style(s.Radius(a.Radius("poster", 10)))
+	el.title.Style(s.Font(a.FontFamily), s.FontSize(a.FontSize(13)), s.FontWeight(s.Medium), a.Typography(0))
+	el.subtitle.Style(s.Font(a.FontFamily), s.FontSize(a.FontSize(11.5)), s.FontWeight(s.Regular), a.Typography(0))
 }
 
 type mediaCardGroup struct {
@@ -1774,14 +1813,14 @@ func (g *mediaCardGroup) render(surface *SDUISurface, node *SDUINode, ctx Render
 		ui.Watch(func() mediaCardColors {
 			if ctx.isCinema() {
 				p := ctx.cinemaPalette()
-				return mediaCardColors{p.ElevatedBg, p.BorderSubtle, p.TextPrimary, p.TextSecondary}
+				return mediaCardColors{p.ElevatedBg, p.BorderSubtle, p.TextPrimary, p.TextSecondary, p.Appearance}
 			}
 			sc := ctx.studioColors()
-			return mediaCardColors{sc.MutedBg, sc.CardBorder, sc.TextPrimary, sc.TextSecondary}
+			return mediaCardColors{sc.MutedBg, sc.CardBorder, sc.TextPrimary, sc.TextSecondary, sc.Appearance}
 		}, func(c, prev mediaCardColors) {
 			g.colors = c
 			for _, el := range g.elements {
-				el.apply(c)
+				el.apply(c, prev)
 			}
 		})
 	}
@@ -1795,7 +1834,13 @@ func (g *mediaCardGroup) render(surface *SDUISurface, node *SDUINode, ctx Render
 	if onClick := node.Props["onClick"]; onClick != nil {
 		card.OnClick(func() { emitAction(surface, ctx, onClick, map[string]any{"title": title}) })
 	}
-	var el mediaCardElements
+	el := mediaCardElements{card: card, gap: 6}
+	if pad, ok := toFloat64(node.Style["padding"]); ok {
+		el.padding = float32(pad)
+	}
+	if gap, ok := toFloat64(node.Style["gap"]); ok {
+		el.gap = float32(gap)
+	}
 	card.Children(func() {
 		el.frame = ui.Box().Style(mediaFrameStyle, s.Height(height))
 		el.frame.Children(func() {
@@ -1833,7 +1878,7 @@ func (g *mediaCardGroup) render(surface *SDUISurface, node *SDUINode, ctx Render
 			el.subtitle = ui.Text(subtitle).Style(mediaSubtitleStyle)
 		}
 	})
-	el.apply(g.colors)
+	el.apply(g.colors, mediaCardColors{})
 	g.elements = append(g.elements, el)
 }
 
@@ -1946,6 +1991,7 @@ func buttonStyleAttr(ctx RenderContext, variant string) s.Attr {
 						s.BorderColor(pal.Accent),
 						s.TextColor(pal.AccentText),
 						s.Hover(s.Background(theme.BrandBlueLight)),
+						pal.Appearance.Control("button", 28, 12, 8, 12.5),
 					)
 				case "danger":
 					return s.Of(
@@ -1959,6 +2005,7 @@ func buttonStyleAttr(ctx RenderContext, variant string) s.Attr {
 						s.BorderColor(s.Transparent),
 						s.TextColor(pal.TextPrimary),
 						s.Hover(s.Background(pal.ControlHoverBg)),
+						pal.Appearance.Control("button", 28, 12, 8, 12.5),
 					)
 				default:
 					return s.Of(
@@ -1966,6 +2013,7 @@ func buttonStyleAttr(ctx RenderContext, variant string) s.Attr {
 						s.BorderColor(pal.BorderSubtle),
 						s.TextColor(pal.TextPrimary),
 						s.Hover(s.Background(pal.ControlHoverBg)),
+						pal.Appearance.Control("button", 28, 12, 8, 12.5),
 					)
 				}
 			}),
@@ -1993,6 +2041,7 @@ func buttonStyleAttr(ctx RenderContext, variant string) s.Attr {
 					s.Background(s.Transparent),
 					s.TextColor(sc.TextSecondary),
 					s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
+					sc.Appearance.Control("button", 30, 10, 8, 12.5),
 				)
 			}),
 		)
@@ -2016,6 +2065,7 @@ func inputStyleAttr(ctx RenderContext) s.Attr {
 					s.BorderColor(pal.BorderSubtle),
 					s.TextColor(pal.TextPrimary),
 					s.Focused(s.BorderColor(pal.Accent)),
+					pal.Appearance.Control("input", 28, 10, 8, 12.5),
 				)
 			}),
 		)
@@ -2037,6 +2087,7 @@ func selectStyleAttr(ctx RenderContext) s.Attr {
 					s.Background(pal.ControlBg),
 					s.BorderColor(pal.BorderSubtle),
 					s.TextColor(pal.TextPrimary),
+					pal.Appearance.Control("input", 28, 10, 8, 12.5),
 				)
 			}),
 		)

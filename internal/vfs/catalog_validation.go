@@ -156,6 +156,10 @@ func (s PluginLibrarySchema) validateCatalogLayout() error {
 		}
 	}
 	l := s.Layout
+	if s.Catalog != nil && s.Catalog.HomeOnly && (l == nil || l.Preset != "empty" ||
+		len(l.Slots["welcome.library.tabs"]) != 0 || len(l.Slots["welcome.library.filters"]) != 0) {
+		return errors.New("home-only catalogs require an empty library layout")
+	}
 	if l == nil {
 		return nil
 	}
@@ -250,6 +254,8 @@ func (s PluginLibrarySchema) ValidateCatalogBinding(scan, list, browse, search, 
 		if browse || search || detail {
 			return errors.New("catalog callbacks require library.catalog")
 		}
+	} else if s.Catalog.HomeOnly && (scan || list || search || !browse) {
+		return errors.New("home-only catalogs require queryCatalog, scan:false and no search or scan callbacks")
 	} else if !detail || (!browse && !search) || scan && !list {
 		return errors.New("catalog requires browse or search, detail, and explicit scan:false or listForScan")
 	}

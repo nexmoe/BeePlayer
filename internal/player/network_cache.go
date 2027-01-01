@@ -1,9 +1,29 @@
 package player
 
 import (
+	"strconv"
+
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
+
+const (
+	mobileDemuxForwardMiB = 96
+	mobileDemuxBackMiB    = 24
+)
+
+// The storage preference is also the disk cache quota. Cap the in-memory
+// queue independently on mobile, including when opening the disk cache fails.
+func demuxerForwardPreference(kib int, mobile bool) string {
+	if mobile && (kib <= 0 || kib > mobileDemuxForwardMiB*1024) {
+		kib = mobileDemuxForwardMiB * 1024
+	}
+	if kib <= 0 {
+		return ""
+	}
+	return strconv.Itoa(kib) + "KiB"
+}
 
 // mpv exposes the cache state as a node map. On some libmpv builds the
 // individual slash-separated properties are unavailable even during playback.
@@ -52,7 +72,7 @@ func (c *Core) applyShortBuffer() {
 			logger.Logf(logger.General, logger.LevelWarning, "set %s for local or live media: %v", name, err)
 		}
 	}
-	setDefault("demuxer-max-bytes", "150MiB", config.KeyDefaultCacheSize)
+	setDefault("demuxer-max-bytes", demuxerForwardPreference(150*1024, platform.IsMobile()), config.KeyDefaultCacheSize)
 	setDefault("cache-secs", "36000", config.KeySecPrefech)
 	setDefault("cache-pause-wait", "1", config.KeyCachePauseWait)
 	setDefault("cache-pause-initial", "no", config.KeyCachePauseInitial)

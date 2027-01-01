@@ -3,7 +3,6 @@ package plugin
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -34,7 +33,7 @@ func TestPluginPlatform(t *testing.T) {
 		}
 		defer m.Close()
 		// When enabled without navigating.
-		if err = m.Enable(id); err != nil {
+		if err = m.PrepareInstalled(id); err != nil {
 			t.Fatal(err)
 		}
 		// Then no runtime has started.
@@ -80,27 +79,39 @@ func TestLegacyAndV2ManifestVersions(t *testing.T) {
 			}
 		}
 	})
+	t.Run("v2 plugin settings items cannot declare item icons", func(t *testing.T) {
+		raw := `{"beeplayerApiVersion":2,"identifier":"test.icon.rejected","version":"1.0.0","entry":"main.js","name":"No Item Icon","author":{"name":"A"},"settingsSchema":{"page":{"id":"demo","title":"Demo","icon":"plugins"},"sections":[{"id":"general","title":"General","items":[{"key":"flag","type":"toggle","title":"Flag","icon":"sparkles"}]}]}}`
+		if _, err := ParseManifest(strings.NewReader(raw)); err == nil || !strings.Contains(err.Error(), ERR_MANIFEST_INVALID) || !strings.Contains(err.Error(), "item icon is not allowed") {
+			t.Fatalf("expected item icon rejection, got %v", err)
+		}
+	})
 	t.Run("user can decline unsupported plugin versions before running code", func(t *testing.T) {
 		// Given a release candidate that does not satisfy a stable minimum.
 		dir := t.TempDir()
 		installV2(t, dir, "test.minimum", `,"minBeePlayerVersion":"0.4.0"`, "throw Error()")
 		m := testManager(t, dir, InstanceOptions{BeePlayerVersion: "0.4.0-beta.10"})
 		// When enabled, then the required version is reported.
-		if e := m.Enable("test.minimum"); e == nil || !strings.Contains(e.Error(), "requires BeePlayer 0.4.0") {
+		if e := m.PrepareInstalled("test.minimum"); e == nil || !strings.Contains(e.Error(), "requires BeePlayer 0.4.0") {
 			t.Fatal(e)
 		}
 	})
-	t.Run("defaultBeePlayerVersion stays aligned with mygo.config.ts", func(t *testing.T) {
-		data, err := os.ReadFile("../../mygo.config.ts")
+	t.Run("user can load a plugin requiring the packaged version on a development build", func(t *testing.T) {
+		// Given a bundle using the same minimum as the MyGo package default.
+		data, err := os.ReadFile("../buildversion/VERSION")
 		if err != nil {
 			t.Fatal(err)
 		}
-		match := regexp.MustCompile(`const version = process\.env\.BEEPLAYER_VERSION \|\| "([^"]+)"`).FindSubmatch(data)
-		if len(match) != 2 {
-			t.Fatal("mygo.config.ts default version not found")
+		version := strings.TrimSpace(string(data))
+		dir := t.TempDir()
+		installV2(t, dir, "test.current", `,"minBeePlayerVersion":"`+version+`"`, "")
+		// When the build has no injected version.
+		m := testManager(t, dir, InstanceOptions{})
+		if err := m.PrepareInstalled("test.current"); err != nil {
+			t.Fatal(err)
 		}
-		if got, want := defaultBeePlayerVersion, string(match[1]); got != want {
-			t.Fatalf("defaultBeePlayerVersion = %q, want %q from mygo.config.ts", got, want)
+		// Then both compatibility checks and the script see the packaged version.
+		if got := mustEval(t, m.GlobalInstance("test.current"), "beeplayer.core.getVersion().beeplayer"); got != version {
+			t.Fatalf("got %v, want %s", got, version)
 		}
 	})
 }

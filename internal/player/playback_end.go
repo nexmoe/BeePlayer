@@ -174,11 +174,22 @@ func (c *Core) RetryPlaybackFailure(failure *PlaybackFailure) error {
 	if err != nil {
 		return err
 	}
-	index, _, ok := mpv.FindPlaylistEntry(node, failure.entryID)
+	index, filename, ok := mpv.FindPlaylistEntry(node, failure.entryID)
 	if !ok {
 		return os.ErrNotExist
 	}
-	return c.MPV.Command("playlist-play-index", stringInt(index))
+	if _, tracked := c.trackedItemForKey(filename); tracked {
+		c.trackedPlaylist.mu.Lock()
+		c.trackedPlaylist.retryID = failure.entryID
+		c.trackedPlaylist.mu.Unlock()
+	}
+	if err := c.MPV.Command("playlist-play-index", stringInt(index)); err != nil {
+		c.trackedPlaylist.mu.Lock()
+		c.trackedPlaylist.retryID = 0
+		c.trackedPlaylist.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 func (c *Core) hasNextPlaylistItem() bool {

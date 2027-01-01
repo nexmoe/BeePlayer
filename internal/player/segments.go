@@ -38,20 +38,24 @@ func normalizePlaybackSegments(segments []model.MediaSegment) []model.MediaSegme
 
 func resetSegments(s *Snapshot) {
 	s.Segments, s.ActiveSegment, s.handledSegments = nil, nil, nil
-	s.explicitSegments, s.segmentsPending = false, false
+	s.explicitSegments, s.skipOffers, s.segmentsPending = nil, nil, false
 }
 
 func setSegments(s *Snapshot, segments []model.MediaSegment) {
-	s.explicitSegments = len(segments) != 0
+	s.explicitSegments = segments
 	s.segmentsPending = false
-	s.Segments = segments
 	deriveChapterSegments(s)
 }
 
 func deriveChapterSegments(s *Snapshot) {
-	if !s.explicitSegments && !s.segmentsPending {
+	if s.segmentsPending {
+		return
+	}
+	s.Segments = s.explicitSegments
+	if len(s.Segments) == 0 {
 		s.Segments = model.ParseChapterSegments(s.Chapters, s.Duration)
 	}
+	s.mergeSkipOffers()
 }
 
 // SetMediaSegments sets explicit markers for the current file. An empty slice
@@ -67,7 +71,7 @@ func (c *Core) setMediaSegments(segments []model.MediaSegment, playback *segment
 		if !segmentPlaybackReady(s) || playback != nil && !playback.matches(s) {
 			return
 		}
-		if playback != nil && len(segments) == 0 && s.explicitSegments {
+		if playback != nil && len(segments) == 0 && len(s.explicitSegments) > 0 {
 			return
 		}
 		setSegments(s, segments)
@@ -136,7 +140,11 @@ func (c *Core) refreshActiveSegment(s *Snapshot) *seekRequest {
 }
 
 func (c *Core) takeSegment(s *Snapshot, seg model.MediaSegment) seekRequest {
-	s.handledSegments = append(s.handledSegments, keyForSegment(seg))
+	// Copy before appending so concurrently published Snapshots never race.
+	nextHandled := make([]segmentKey, len(s.handledSegments)+1)
+	copy(nextHandled, s.handledSegments)
+	nextHandled[len(s.handledSegments)] = keyForSegment(seg)
+	s.handledSegments = nextHandled
 	s.ActiveSegment = nil
 	if seg.Kind == model.SegmentOutro && s.Duration > 0 && seg.End >= s.Duration-1.0 &&
 		c.deps.Config != nil && c.deps.Config.Bool(config.KeyPlaylistAutoPlayNext) &&

@@ -56,3 +56,9 @@ func AnimateWindowBounds(win *mygo.Window, targetX, targetY, targetW, targetH in
 		sendWindowFrame()(animator, objc.RegisterName("setFrame:display:"), target, true)
 	})
 }
+
+func disablePreviewAnimation(win *mygo.Window) {
+	if window := objc.ID(win.NativeHandle()); window != 0 {
+		window.Send(objc.RegisterName("setAnimationBehavior:"), 2) // NSWindowAnimationBehaviorNone
+	}
+}

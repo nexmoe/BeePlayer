@@ -19,6 +19,7 @@ var portablePreferenceKeys = []Key{
 
 	// Playback, seeking and controls.
 	KeyPauseWhenOpen, KeyKeepOpenOnFileEnd, KeyOnPlaybackError,
+	KeyRecordPlaybackHistory, KeyAutoSwitchToMusicMode,
 	KeySpeedAudioPitchCorrection, KeySpeedStep, KeyRememberedSpeed,
 	KeyArrowHoldSpeedEnabled, KeyArrowHoldSpeedForward, KeyArrowHoldSpeedBackward,
 	KeyVideoRepeatMode, KeyVideoShuffle, KeyAudioRepeatMode, KeyAudioShuffle,
@@ -31,25 +32,30 @@ var portablePreferenceKeys = []Key{
 	KeyHorizontalScrollAction, KeySingleClickAction, KeyDoubleClickAction,
 	KeyRightClickAction, KeyMiddleClickAction, KeyCurrentInputConfigName,
 	KeyDisplayKeyBindingRawValues, KeySkipIntroMode, KeySkipOutroMode,
+	KeyTVBackDoublePressExit, KeyTVSwapConfirmBack, KeyTVNavigationSounds,
 
 	// Track languages, subtitle appearance and online search.
 	KeyAudioLanguage, KeyAudioAutoLoadExternal, KeySubLang, KeySubtitleMatching,
+	KeyRememberedSubSelection, KeyRememberedSeriesSubSelections,
 	KeySubVisible, KeySecondSubVisible, KeySubScale, KeySubAutoLoadPriorityString,
 	KeyIgnoreAssStyles, KeySubOverrideLevel, KeySecondarySubOverrideLevel,
 	KeySubTextFont, KeySubTextSize, KeySubTextColorString, KeySubBold, KeySubItalic,
 	KeySubBlur, KeySubSpacing, KeySubBorderSize, KeySubBorderColorString,
 	KeySubShadowSize, KeySubShadowColorString, KeySubBorderStyle,
 	KeySubAlignX, KeySubAlignY, KeySubMarginX, KeySubMarginY, KeySubPos,
-	KeyDisplayInLetterBox, KeySubScaleWithWindow, KeySubHdrPeak, KeyDefaultEncoding,
-	KeyOnlineSubProvider, KeyAutoSearchOnlineSub, KeyAutoSearchThreshold,
+	KeyDisplayInLetterBox, KeySubScaleWithWindow, KeyProtectBitmapSubPos,
+	KeySubHdrPeak, KeyImageSubsHdrPeak, KeyDefaultEncoding,
+	KeyOnlineSubProvider, KeyOnlineSubProviders, KeyOnlineSubBilingual, KeyOnlineSubFormat,
+	KeyAutoSearchOnlineSub, KeyAutoLoadOnlineSub, KeyAutoSearchThreshold,
 
-	// Scraper selection, mirrors and saved filters and EQ.
+	// Scraper selection, mirrors, AI model preferences, and saved filters and EQ.
 	KeyScraperDoubanEnabled, KeyScraperBangumiEnabled, KeyScraperTVmazeEnabled,
 	KeyScraperITunesEnabled, KeyScraperPriority,
 	KeyTmdbMirrorURL, KeyTmdbImageMirrorURL, KeyOmdbMirrorURL,
 	KeyDoubanMirrorURL, KeyBangumiMirrorURL,
+	KeyAgentModelPreferences,
 	KeySavedVideoFilters, KeySavedAudioFilters, KeyAudioEQPreset, KeyAudioEQGains,
-	KeyUserEQPresets,
+	KeyUserEQPresets, KeyReplayGain, KeyReplayGainPreamp, KeyReplayGainClip, KeyReplayGainFallback,
 }
 
 // PortablePreferenceKeys returns a copy of the Sync v2 settings allowlist.

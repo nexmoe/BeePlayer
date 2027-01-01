@@ -4,6 +4,9 @@
   "category": "source",
   "name": "$t:name",
   "version": "1.0.0",
+  "screenshots": [
+    "screenshots/settings.png"
+  ],
   "description": "$t:description",
   "author": {
     "name": "BeePlayer"

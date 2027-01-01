@@ -1,0 +1,21 @@
+{
+  "beeplayerApiVersion": 2,
+  "minBeePlayerVersion": "1.3.18",
+  "hostCapabilities": {"required": ["ui.render@1", "player.snapshot@1", "player.control@1", "store.cast@1"]},
+  "identifier": "io.beeplayer.cast",
+  "category": "playback",
+  "name": "$t:name",
+  "version": "1.3.1",
+  "description": "$t:description",
+  "icon": "icon.png",
+  "author": {"name": "BeePlayer"},
+  "entry": "main.js",
+  "contributes": {
+    "oscControls": [
+      {"id": "cast", "title": "$t:name", "icon": "cast", "anchor": "before:builtin:main.osc.fullscreen", "overflowPriority": -100, "surface": {"mode": "sdui", "id": "cast"}}
+    ]
+  },
+  "activationEvents": ["onStartup"],
+  "permissions": ["ui-slots", "playback-read", "playback-control", "network-request"],
+  "i18n": {"dir": "locales", "defaultLocale": "en"}
+}

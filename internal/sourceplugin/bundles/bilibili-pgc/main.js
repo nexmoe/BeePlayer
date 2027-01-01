@@ -3,7 +3,7 @@ const headers = { Referer: "https://www.bilibili.com/", "User-Agent": "Mozilla/5
 
 async function get(path, params) {
   const { data } = await beeplayer.http.get(api + path, { params, headers, timeoutMs: 4500 });
-  if (!data || data.code !== 0) throw new Error("Bilibili metadata API is unavailable");
+  if (!data || data.code !== 0) throw new Error(beeplayer.i18n.t("apiError"));
   return data.result || data.data;
 }
 
@@ -41,15 +41,15 @@ function candidate(row, title, date, overview) {
 
 async function season(externalId) {
   const seasonId = id(externalId);
-  if (!seasonId) throw new Error("Invalid Bilibili season ID");
+  if (!seasonId) throw new Error(beeplayer.i18n.t("invalidID"));
   const row = await get("/pgc/view/web/season", { season_id: seasonId });
-  if (!row || id(row.season_id) !== seasonId) throw new Error("Bilibili season is unavailable");
+  if (!row || id(row.season_id) !== seasonId) throw new Error(beeplayer.i18n.t("unavailable"));
   return row;
 }
 
 const scraper = {
   id: "bilibili-pgc",
-  name: "哔哩哔哩番剧",
+  name: beeplayer.i18n.t("name"),
   kinds: ["series", "movie"],
   async search({ title, kind }) {
     const keyword = String(title || "").trim();

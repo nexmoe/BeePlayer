@@ -1,0 +1,19 @@
+{
+  "name": "Douban Watch History",
+  "description": "Use MCP to browse public Douban movie, book and music records, explore film and TV charts, search titles and look up movie details.",
+  "account": "Douban account",
+  "userId": "Douban user ID",
+  "userId.helpTitle": "Find your user ID",
+  "userId.help": "Open Douban and sign in. Open your profile from your avatar, then copy the part after /people/ in the address. For example, the ID in /people/229981655/ is 229981655. You can also paste the full profile URL. The plugin reads public records without a Douban login.",
+  "userId.openDouban": "Open My Douban",
+  "userId.placeholder": "User ID or profile URL",
+  "userId.required": "Enter your Douban user ID in Settings → Plugin Settings → Douban Watch History.",
+  "userId.invalid": "Enter a Douban user ID or a Douban profile URL ending in /people/ID/.",
+  "pagination.invalid": "Start must be a nonnegative integer and count must be an integer from 1 to 20.",
+  "request.failed": "Douban request failed.",
+  "response.invalid": "Douban returned an unexpected response.",
+  "interest.invalid": "Choose done, mark or doing for movies, done or mark for books, or done for music.",
+  "collection.invalid": "Choose a collection listed in the tool parameters.",
+  "search.invalid": "Enter a search term of 1 to 200 characters.",
+  "movieId.invalid": "Enter the numeric Douban movie subject ID as text."
+}

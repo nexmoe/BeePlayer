@@ -28,8 +28,7 @@ func (c *Core) enqueueSeek(req seekRequest) error {
 	var notify func()
 	if req.playback != nil {
 		if req.nextItem {
-			snap := c.Info.Snapshot()
-			if !req.playback.matches(&snap) {
+			if !req.playback.matches(c.Info.published()) {
 				c.seekMu.Unlock()
 				return errors.New("playback changed before segment advance")
 			}
@@ -134,8 +133,7 @@ func (c *Core) runSeekWorker(wake <-chan struct{}) {
 
 func (c *Core) runSegmentSeek(req seekRequest) error {
 	c.behavior.openMu.Lock()
-	snapshot := c.Info.Snapshot()
-	if !req.playback.matches(&snapshot) {
+	if !req.playback.matches(c.Info.published()) {
 		c.behavior.openMu.Unlock()
 		return nil
 	}

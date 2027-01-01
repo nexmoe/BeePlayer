@@ -36,9 +36,6 @@ type openSubSession struct {
 func NewOpenSubProvider(baseURL, apiKey, userAgent string, client *http.Client) *OpenSubProvider {
 	if baseURL == "" {
 		baseURL = openSubBase
-		if strings.TrimSpace(apiKey) == "" {
-			apiKey = os.Getenv("OPENSUBTITLES_API_KEY")
-		}
 	}
 	if userAgent = strings.TrimSpace(userAgent); userAgent == "" || userAgent == "BeePlayer" {
 		userAgent = "BeePlayer v1"
@@ -49,6 +46,37 @@ func NewOpenSubProvider(baseURL, apiKey, userAgent string, client *http.Client) 
 func (*OpenSubProvider) ID() string     { return OpenSubID }
 func (*OpenSubProvider) Name() string   { return "opensubtitles.com" }
 func (*OpenSubProvider) Origin() Origin { return BuiltinOrigin }
+
+func (p *OpenSubProvider) SetAPIKey(key string) {
+	p.sessionMu.Lock()
+	defer p.sessionMu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if key = strings.TrimSpace(key); key != p.key {
+		p.key = key
+		p.session = openSubSession{}
+	}
+}
+
+func (p *OpenSubProvider) ClearSession() {
+	p.sessionMu.Lock()
+	defer p.sessionMu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.session = openSubSession{}
+}
+
+func (p *OpenSubProvider) ValidateCredentials(ctx context.Context, key, username, password string) error {
+	probe := NewOpenSubProvider(p.base, key, p.userAgent, p.client)
+	if username != "" {
+		if password == "" {
+			return ErrSourceNotConfigured
+		}
+		return probe.Login(ctx, username, password)
+	}
+	_, err := probe.Search(ctx, SearchRequest{Query: "Elephants Dream", AnyLanguage: true})
+	return err
+}
 
 func (p *OpenSubProvider) activeSession() openSubSession {
 	p.mu.RLock()
@@ -105,13 +133,16 @@ func (p *OpenSubProvider) Logout(ctx context.Context) error {
 }
 
 func (p *OpenSubProvider) call(ctx context.Context, session openSubSession, method, endpoint string, body io.Reader, output any) error {
-	if strings.TrimSpace(p.key) == "" {
-		return errors.New("OpenSubtitles API key is required (OPENSUBTITLES_API_KEY)")
+	p.mu.RLock()
+	key := p.key
+	p.mu.RUnlock()
+	if key == "" {
+		return errors.New("OpenSubtitles API key is required")
 	}
 	headers := make(http.Header)
 	headers.Set("Accept", "application/json")
 	headers.Set("User-Agent", p.userAgent)
-	headers.Set("Api-Key", p.key)
+	headers.Set("Api-Key", key)
 	if body != nil {
 		headers.Set("Content-Type", "application/json")
 	}
@@ -159,6 +190,12 @@ func (p *OpenSubProvider) Search(ctx context.Context, request SearchRequest) ([]
 		for code := range strings.SplitSeq(lang, ",") {
 			code = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(code), "_", "-"))
 			if code != "" {
+				switch code {
+				case "zh-hans", "zh-sg":
+					code = "zh-cn"
+				case "zh-hant", "zh-hk", "zh-mo":
+					code = "zh-tw"
+				}
 				if canonical := LanguageCode(code); canonical != "" && !strings.Contains(code, "-") {
 					code = canonical
 				}
@@ -169,10 +206,21 @@ func (p *OpenSubProvider) Search(ctx context.Context, request SearchRequest) ([]
 	if len(languages) == 0 {
 		languages = []string{"en"}
 	}
-	slices.Sort(languages)
-	params.Set("languages", strings.Join(slices.Compact(languages), ","))
+	if !request.AnyLanguage {
+		slices.Sort(languages)
+		params.Set("languages", strings.Join(slices.Compact(languages), ","))
+	}
 	if query := request.query(); query != "" {
 		params.Set("query", query)
+	}
+	if request.HasSeason {
+		params.Set("season_number", strconv.Itoa(request.Season))
+	}
+	if request.HasEpisode {
+		params.Set("episode_number", strconv.Itoa(request.Episode))
+	}
+	if request.Year > 0 && !request.HasEpisode {
+		params.Set("year", strconv.Itoa(request.Year))
 	}
 	if media := localMediaPath(request.MediaPath); media != "" {
 		hash, err := OpenSubHash(media)
@@ -190,11 +238,16 @@ func (p *OpenSubProvider) Search(ctx context.Context, request SearchRequest) ([]
 		Data []struct {
 			Attributes struct {
 				Language      string  `json:"language"`
+				MatchedBy     string  `json:"matched_by"`
+				Release       string  `json:"release"`
 				DownloadCount int     `json:"download_count"`
 				UploadDate    string  `json:"upload_date"`
 				FPS           float64 `json:"fps"`
 				Feature       struct {
-					Year int `json:"year"`
+					Title   string `json:"title"`
+					Year    int    `json:"year"`
+					Season  *int   `json:"season_number"`
+					Episode *int   `json:"episode_number"`
 				} `json:"feature_details"`
 				Files []struct {
 					ID   int    `json:"file_id"`
@@ -213,10 +266,19 @@ func (p *OpenSubProvider) Search(ctx context.Context, request SearchRequest) ([]
 			if file.ID <= 0 {
 				continue
 			}
-			results = append(results, Candidate{
+			candidate := Candidate{
 				ProviderID: p.ID(), ID: strconv.Itoa(file.ID), Name: file.Name, Language: a.Language,
 				Downloads: a.DownloadCount, UploadDate: a.UploadDate, FPS: a.FPS, Year: a.Feature.Year,
-			})
+				Title: a.Feature.Title, Release: a.Release,
+				HashMatch: params.Has("moviehash") && a.MatchedBy == "moviehash",
+			}
+			if a.Feature.Season != nil {
+				candidate.Season, candidate.HasSeason = *a.Feature.Season, true
+			}
+			if a.Feature.Episode != nil {
+				candidate.Episode, candidate.HasEpisode = *a.Feature.Episode, true
+			}
+			results = append(results, candidate)
 		}
 	}
 	return results, nil

@@ -52,7 +52,7 @@ func (i *PluginInstance) loadModule(base, spec string, entry bool) (moejs.Value,
 	if m, ok := i.modules[name]; ok {
 		return i.rt.Get(m, "exports")
 	}
-	source, err := i.root.ReadFile(name)
+	source, err := fs.ReadFile(i.root, name)
 	if err != nil {
 		return moejs.Undefined(), err
 	}
@@ -118,7 +118,7 @@ func (i *PluginInstance) resolveESM(ref moejs.Referrer, spec string) (*moejs.Mod
 	if m := i.esm[name]; m != nil {
 		return m, nil
 	}
-	source, err := i.root.ReadFile(name)
+	source, err := fs.ReadFile(i.root, name)
 	if err != nil {
 		return nil, err
 	}

@@ -30,7 +30,8 @@ func Main(args []string) {
 func Run(args []string, cwd, pluginsDir string, stdout, stderr io.Writer) int {
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" {
-			fmt.Fprint(stdout, i18n.In(i18n.TerminalLocale(), "cli.plugin.usage"), extraUsage)
+			loc := i18n.TerminalLocale()
+			fmt.Fprint(stdout, i18n.In(loc, "cli.plugin.usage"), extraUsage, "  ", i18n.In(loc, "cli.plugin.jsonHint"), "\n")
 			return 0
 		}
 	}
@@ -128,8 +129,8 @@ func localComponent(name string) bool {
 var slugSeparators = regexp.MustCompile(`[^a-z0-9]+`)
 
 // ScaffoldPlugin creates a new BeePlayer v2 plugin project at dst using a
-// built-in template profile (v2-basic, v2-welcome-page, v2-osc-stage, or
-// v2-scraper-source) and validates the resulting manifest.
+// built-in template profile (v2-basic, v2-welcome-page, v2-osc-stage, v2-skin,
+// or v2-scraper-source) and validates the resulting manifest.
 func ScaffoldPlugin(dst, name, profile string) (plugin.Manifest, error) {
 	if !filepath.IsAbs(dst) {
 		return plugin.Manifest{}, errors.New("absolute destination directory required")
@@ -185,7 +186,7 @@ func scaffold(dst, name, profile string) error {
 		return err
 	}
 	files["Info.json"] = string(data) + "\n"
-	files["README.md"] = fmt.Sprintf("# %s\n\nSet your identity and author in Info.json. Run `beeplayer-plugin check .` and `beeplayer-plugin test .`. Link with `beeplayer-plugin link .` and enable the plugin in BeePlayer. Package with `beeplayer-plugin pack . -o ../plugin.beeplugin`.\n", name)
+	files["README.md"] = fmt.Sprintf("# %s\n\nSet your identity and author in Info.json. Run `beeplayer-plugin check .` and `beeplayer-plugin test .`. Link with `beeplayer-plugin link .` to load the plugin in BeePlayer. Package with `beeplayer-plugin pack . -o ../plugin.beeplugin`.\n", name)
 	for path, content := range files {
 		target := filepath.Join(dst, path)
 		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {

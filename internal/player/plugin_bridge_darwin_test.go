@@ -68,7 +68,7 @@ func TestUserPluginControlsRealPlayerAndRegistersSubtitleProvider(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer pm.Close()
-	if err = pm.Enable("org.example.demo"); err != nil {
+	if err = pm.PrepareInstalled("org.example.demo"); err != nil {
 		t.Fatal(err)
 	}
 	mgr := NewManager(ManagerDeps{Plugins: pm, NewMPV: func() *mpv.Controller { return mpv.NewNativeController(lib) }})

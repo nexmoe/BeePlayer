@@ -129,3 +129,36 @@ func TestSDK(t *testing.T) {
 		}
 	})
 }
+
+func TestCapabilitySchema(t *testing.T) {
+	t.Run("user sees capability errors in v2 and retains legacy private metadata", func(t *testing.T) {
+		// Given a private key in a legacy bundle and a malformed v2 declaration.
+		const base = `{"name":"X","identifier":"org.x","version":"1","author":{"name":"X"},"entry":"main.js","beeplayerApiVersion":`
+		legacy := []byte(base + `1,"features":true,"hostCapabilities":2,"optionalPermissions":false}`)
+		// When the editor and SDK inspect the contract.
+		if err := ValidateManifestJSON(legacy); err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{`"hostCapabilities":{"required":["api@0"]}`, `"features":{"download":{"title":"Download"}}`, `"optionalPermissions":["exec"]`, `"contributes":{"commands":[{"id":"x","requiresCapability":"Bad@"}]}`} {
+			if err := ValidateManifestJSON([]byte(base + "2," + bad + "}")); err == nil {
+				t.Errorf("accepted %s", bad)
+			}
+		}
+		// Then SDK types and docs expose the real permission and version contract.
+		ts := GenerateTypeScriptDefs()
+		for _, term := range []string{"interface Feature {", "interface CapabilityRequirements {", `"needsConsent"`, "Promise<boolean>", "requiresCapability?"} {
+			if !strings.Contains(ts, term) {
+				t.Errorf("SDK omitted %s", term)
+			}
+		}
+		guide := GenerateSkillReferences()["manifest-v2.md"]
+		if !strings.Contains(guide, plugin.CapabilityHostVersion) {
+			t.Error("missing minimum supported version")
+		}
+		for id := range plugin.CapabilityPermissions() {
+			if !strings.Contains(guide, id) {
+				t.Errorf("missing %s", id)
+			}
+		}
+	})
+}

@@ -43,12 +43,17 @@ func (i *PluginInstance) syncPreferences() error {
 	}
 	h := i.opts.prefs
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.staging {
 		h.syncPath = i.opts.PreferencesPath
+		h.mu.Unlock()
 		return nil
 	}
-	return writeJSON(i.opts.PreferencesPath, h.stores["preferences"])
+	err := writeJSON(i.opts.PreferencesPath, h.stores["preferences"])
+	h.mu.Unlock()
+	if err == nil && i.opts.OnPreferencesSaved != nil {
+		i.opts.OnPreferencesSaved()
+	}
+	return err
 }
 
 func (i *PluginInstance) validatePreference(key string, val any) error {
@@ -111,7 +116,7 @@ func (m *Manager) SetSetting(id, key string, value any) error {
 	defer m.activationMu.Unlock()
 	m.mu.Lock()
 	p := m.plugins[id]
-	if m.closed || p == nil || !p.Enabled || p.prefs == nil || p.stopping {
+	if m.closed || p == nil || !p.Available() || p.prefs == nil || p.stopping {
 		m.mu.Unlock()
 		return errors.New("plugin unavailable")
 	}
@@ -148,7 +153,7 @@ func (m *Manager) PreferencesSnapshot(id string) (map[string]any, error) {
 	}
 	manifest := p.Manifest
 	h := p.prefs
-	enabled := p.Enabled
+	enabled := p.Available()
 	file := filepath.Join(m.dir, ".preferences", id+".json")
 	m.mu.Unlock()
 
@@ -201,14 +206,43 @@ func (m *Manager) PreferencesSnapshot(id string) (map[string]any, error) {
 	return out, nil
 }
 
+// SavedPreferencesSnapshot returns explicit, committed values without filling
+// in manifest defaults or reading pending writes from a plugin instance.
+func (m *Manager) SavedPreferencesSnapshot(id string) (map[string]any, error) {
+	m.mu.Lock()
+	installed := !m.closed && m.plugins[id] != nil
+	m.mu.Unlock()
+	if !installed {
+		return nil, errors.New("plugin unavailable")
+	}
+	file := filepath.Join(m.dir, ".preferences", id+".json")
+	raw, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var values map[string]any
+	err = json.Unmarshal(raw, &values)
+	return values, err
+}
+
 // SetPreference updates a non-secret preference key for an installed plugin.
 // When the plugin declares a v2 SettingsSchema, the key and value are validated
 // against the schema; otherwise arbitrary non-empty keys are persisted and
 // propagated to any running instances.
 func (m *Manager) SetPreference(id, key string, value any) error {
-	if key == "" {
-		return errors.New("preference key is required")
-	}
+	return m.setPreferences(id, map[string]any{key: value}, true)
+}
+
+// SetPagePreferences commits a custom settings page's pending edits together.
+// Custom pages may keep their own keys alongside declared schema settings.
+func (m *Manager) SetPagePreferences(id string, values map[string]any) error {
+	return m.setPreferences(id, values, false)
+}
+
+func (m *Manager) setPreferences(id string, values map[string]any, requireDeclared bool) error {
 	m.activationMu.Lock()
 	defer m.activationMu.Unlock()
 	m.mu.Lock()
@@ -217,35 +251,42 @@ func (m *Manager) SetPreference(id, key string, value any) error {
 		m.mu.Unlock()
 		return errors.New("plugin unavailable")
 	}
-	if p.Builtin {
+	if p.nativeBuiltin() {
 		m.mu.Unlock()
 		return errors.New("built-in plugin does not support custom preferences")
 	}
 	h := p.prefs
-	enabled := p.Enabled
+	enabled := p.Available()
 	schema := p.Manifest.SettingsSchema
 	apiVer := p.Manifest.BeePlayerAPIVersion
 	file := filepath.Join(m.dir, ".preferences", id+".json")
 	m.mu.Unlock()
 
-	value, err := jsonCopy(value)
-	if err != nil {
-		return err
-	}
-	if schema != nil && apiVer == BeePlayerAPIVersionV2 {
-		item, ok := schema.item(key)
-		if !ok {
-			return fmt.Errorf("unknown plugin setting %q", key)
+	patch := make(map[string]any, len(values))
+	for key, value := range values {
+		if key == "" {
+			return errors.New("preference key is required")
 		}
-		if err := item.validateValue(value); err != nil {
+		value, err := jsonCopy(value)
+		if err != nil {
 			return err
 		}
+		if schema != nil && apiVer == BeePlayerAPIVersionV2 {
+			if item, ok := schema.item(key); ok {
+				if err := item.validateValue(value); err != nil {
+					return err
+				}
+			} else if requireDeclared {
+				return fmt.Errorf("unknown plugin setting %q", key)
+			}
+		}
+		patch[key] = value
 	}
 	if enabled && h != nil {
 		if err := loadPreferenceStore(h, file); err != nil {
 			return err
 		}
-		return h.update("preferences", "", map[string]any{key: value}, true, file)
+		return h.update("preferences", "", patch, true, file)
 	}
 	data := map[string]any{}
 	if raw, err := os.ReadFile(file); err == nil {
@@ -255,7 +296,12 @@ func (m *Manager) SetPreference(id, key string, value any) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	data[key] = value
+	if data == nil {
+		data = make(map[string]any, len(patch))
+	}
+	for key, value := range patch {
+		data[key] = value
+	}
 	return writeJSON(file, data)
 }
 
@@ -264,7 +310,7 @@ func (m *Manager) SetPreference(id, key string, value any) error {
 func (m *Manager) LayoutSettings(id string) map[string]any {
 	m.mu.Lock()
 	p := m.plugins[id]
-	if p == nil || !p.Enabled || p.prefs == nil || p.Manifest.SettingsSchema == nil {
+	if p == nil || !p.Available() || p.prefs == nil || p.Manifest.SettingsSchema == nil {
 		m.mu.Unlock()
 		return nil
 	}

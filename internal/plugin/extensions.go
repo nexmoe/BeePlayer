@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,6 +16,56 @@ import (
 type exportedAPI struct {
 	version string
 	object  *extensionObject
+}
+
+// Record the public interface a consumer has already imported. Version
+// ranges refer to exported APIs, which can differ from a package version.
+type apiBinding struct {
+	consumer          *PluginInstance
+	provider, version string
+	methods           []string
+}
+
+func (m *Manager) rememberBinding(i *PluginInstance, id, rng string, api *exportedAPI) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := i.opts.permissionOwner
+	if p == nil || !p.Available() {
+		return
+	}
+	for _, b := range p.bindings {
+		if b.consumer == i && b.provider == id && b.version == rng {
+			return
+		}
+	}
+	p.bindings = append(p.bindings, apiBinding{i, id, rng, slices.Sorted(maps.Keys(api.object.methods))})
+}
+
+func (m *Manager) checkBindingsLocked(next *ManagedPlugin) error {
+	id := next.Manifest.Identifier
+	var api *exportedAPI
+	if next.global != nil {
+		api = next.global.apiExports.Load()
+	}
+	for client, p := range m.plugins {
+		if client == id || !p.Available() {
+			continue
+		}
+		for _, b := range p.bindings {
+			if b.provider != id || b.consumer.ctx.Err() != nil {
+				continue
+			}
+			if api == nil || !versionMatches(api.version, b.version) {
+				return fmt.Errorf("ERR_DEPENDENT_IN_USE: %s requires %s API %s", client, id, b.version)
+			}
+			for _, method := range b.methods {
+				if _, ok := api.object.methods[method]; !ok {
+					return fmt.Errorf("ERR_DEPENDENT_IN_USE: %s requires %s.%s", client, id, method)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (i *PluginInstance) extensionAPI() map[string]any {
@@ -49,6 +101,7 @@ func (i *PluginInstance) extensionAPI() map[string]any {
 			if remote == nil || !versionMatches(remote.version, rng) {
 				return moejs.Undefined(), fmt.Errorf("no compatible API for %s %s", id, rng)
 			}
+			m.rememberBinding(i, id, rng, remote)
 			methods := map[string]any{}
 			for key := range remote.object.methods {
 				methods[key] = moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {

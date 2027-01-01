@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/nexmoe/BeePlayer/internal/ui/appearance"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -30,10 +31,13 @@ func ClampAutoHeight(px float32) float32 {
 
 // ThemeSnapshot holds the live design tokens and attributes synchronized to WebViews.
 type ThemeSnapshot struct {
-	Theme   string            `json:"theme"`   // "dark" | "light"
-	Surface string            `json:"surface"` // "studio" | "cinema"
-	Locale  string            `json:"locale"`
-	Tokens  map[string]string `json:"tokens"`
+	ActiveThemeID    string            `json:"activeThemeId"`
+	OverridesEnabled bool              `json:"overridesEnabled"`
+	Layout           Layout            `json:"layout"`
+	Theme            string            `json:"theme"`   // "dark" | "light"
+	Surface          string            `json:"surface"` // "studio" | "cinema"
+	Locale           string            `json:"locale"`
+	Tokens           map[string]string `json:"tokens"`
 }
 
 // ColorToCSS converts a MyGo style.Color into a CSS hex or rgba() string.
@@ -97,10 +101,52 @@ func CSSDesignTokens(visualStyle SurfaceVisualStyle, sc studio.Colors, pal theme
 	}
 
 	return ThemeSnapshot{
-		Theme:   themeMode,
-		Surface: surfaceKind,
-		Locale:  locale,
-		Tokens:  tokens,
+		OverridesEnabled: true,
+		Theme:            themeMode,
+		Surface:          surfaceKind,
+		Locale:           locale,
+		Tokens:           tokens,
+	}
+}
+
+// The semantic keys and all values were checked before publication. Restrict
+// CSS names to the known contract and give scalar dimensions their CSS units.
+func (snap ThemeSnapshot) applyStyleTokens(styles map[string]string, style appearance.Style, tv bool) {
+	css := snap.Tokens
+	for k, v := range styles {
+		if tv && (strings.HasPrefix(k, "font") || k == "density" || k == "spacingScale" || k == "iconScale" || strings.HasSuffix(k, ".padding")) {
+			continue
+		}
+		switch k {
+		case "fontFamily":
+			css["--bp-font-sans"] = fmt.Sprintf("%q, %s", style.FontFamily, css["--bp-font-sans"])
+		case "fontWeight":
+			css["--bp-font-weight"] = map[string]string{"regular": "400", "medium": "500", "semibold": "600", "bold": "700"}[v]
+		case "radiusScale":
+			css["--bp-radius"] = fmt.Sprintf("%gpx", style.Radius("", 12))
+			css["--bp-radius-scale"] = v
+		case "fontSizeScale":
+			css["--bp-font-size-scale"] = v
+		case "motionScale":
+			css["--bp-motion-scale"] = v
+		case "spacingScale":
+			css["--bp-spacing-scale"] = v
+		case "iconScale":
+			css["--bp-icon-scale"] = v
+		case "iconStyle":
+			css["--bp-icon-style"] = v
+		case "density", "material":
+			css["--bp-"+k] = v
+		default:
+			name, prop, ok := strings.Cut(k, ".")
+			if !ok {
+				continue
+			}
+			if prop == "radius" || prop == "padding" {
+				v += "px"
+			}
+			css["--bp-"+name+"-"+prop] = v
+		}
 	}
 }
 
@@ -210,9 +256,15 @@ func BuildPreloadScript(opts PreloadOptions) string {
 
   function applyTheme(snap) {
     if (!snap) return;
+    const before = currentTheme;
     currentTheme = snap;
     const root = document.documentElement;
     if (root) {
+      // Inline properties now supersede the initial document stylesheet.
+      document.getElementById("bp-design-tokens")?.remove();
+      for (const k of Object.keys(before?.tokens || {})) {
+        if (!Object.prototype.hasOwnProperty.call(snap.tokens || {}, k)) root.style.removeProperty(k);
+      }
       if (snap.theme) root.setAttribute("data-bp-theme", snap.theme);
       if (snap.surface) root.setAttribute("data-bp-surface", snap.surface);
       if (snap.locale) root.setAttribute("data-bp-locale", snap.locale);

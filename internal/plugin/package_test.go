@@ -95,13 +95,13 @@ func TestInstallOrUpgradePackage(t *testing.T) {
 
 	// Fresh install.
 	p1, upgraded, err := m.InstallOrUpgradePackage(pack("1.0.0", `globalThis.v = "1.0.0";`))
-	if err != nil || upgraded || !p1.Enabled || p1.Manifest.Version != "1.0.0" {
+	if err != nil || upgraded || !p1.Available() || p1.Manifest.Version != "1.0.0" {
 		t.Fatalf("fresh install: p=%+v upgraded=%v err=%v", p1, upgraded, err)
 	}
 
 	// Upgrade in-place to 2.0.0.
 	p2, upgraded, err := m.InstallOrUpgradePackage(pack("2.0.0", `globalThis.v = "2.0.0";`))
-	if err != nil || !upgraded || !p2.Enabled || p2.Manifest.Version != "2.0.0" {
+	if err != nil || !upgraded || !p2.Available() || p2.Manifest.Version != "2.0.0" {
 		t.Fatalf("upgrade: p=%+v upgraded=%v err=%v", p2, upgraded, err)
 	}
 
@@ -110,7 +110,7 @@ func TestInstallOrUpgradePackage(t *testing.T) {
 		t.Fatal("expected broken upgrade to fail")
 	}
 	got := m.Plugins()
-	if len(got) != 1 || got[0].Manifest.Version != "2.0.0" || !got[0].Enabled {
+	if len(got) != 1 || got[0].Manifest.Version != "2.0.0" || !got[0].Available() {
 		t.Fatalf("expected rollback to 2.0.0 enabled, got %+v", got)
 	}
 }

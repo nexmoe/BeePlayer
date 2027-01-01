@@ -8,7 +8,7 @@ import (
 )
 
 func TestManagerLifecycle(t *testing.T) {
-	t.Run("user enables reloads and disables a discovered plugin", func(t *testing.T) {
+	t.Run("user reloads and uninstalls a discovered plugin", func(t *testing.T) {
 		// Given an installed plugin with a global entry.
 		dir := t.TempDir()
 		root := filepath.Join(dir, "demo.beeplugin")
@@ -21,19 +21,16 @@ func TestManagerLifecycle(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "global.js"), []byte(`globalThis.loaded=7`), 0600); err != nil {
 			t.Fatal(err)
 		}
-		// When the manager discovers, enables and reloads it.
+		// When the manager discovers, starts and reloads it.
 		m, err := NewManager(dir, InstanceOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer m.Close()
-		if err = m.Enable("org.example.demo"); err != nil {
-			t.Fatal(err)
-		}
 		if err = m.Reload("org.example.demo"); err != nil {
 			t.Fatal(err)
 		}
-		// Then its global entry has run and disabling closes its instance.
+		// Then its global entry has run and uninstalling closes its instance.
 		instance := m.GlobalInstance("org.example.demo")
 		if instance == nil {
 			t.Fatal("global instance missing")
@@ -42,11 +39,11 @@ func TestManagerLifecycle(t *testing.T) {
 		if err != nil || v != int64(7) {
 			t.Fatalf("entry result %v %v", v, err)
 		}
-		if err = m.Disable("org.example.demo"); err != nil {
+		if err = m.Uninstall("org.example.demo"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = instance.Eval(`1`); err == nil {
-			t.Fatal("disabled runtime still running")
+			t.Fatal("uninstalled runtime still running")
 		}
 	})
 }
@@ -75,14 +72,14 @@ func TestManagerReentrantPlayerCreation(t *testing.T) {
 		}
 		p := &hookTestPlayer{hooks: map[string]func(func()){}}
 		host := &managerGlobalHost{player: p}
-		m, e := NewManager(dir, InstanceOptions{Global: host})
+		m, e := DiscoverManager(dir, InstanceOptions{Global: host})
 		if e != nil {
 			t.Fatal(e)
 		}
 		host.manager = m
 		// When enabling the plugin, then player creation completes without deadlock.
 		done := make(chan error, 1)
-		go func() { done <- m.Enable("org.example.reentrant") }()
+		go func() { done <- m.PrepareInstalled("org.example.reentrant") }()
 		select {
 		case e = <-done:
 			if e != nil {
@@ -120,12 +117,12 @@ func TestManagerCloseDuringStartup(t *testing.T) {
 			}
 		}
 		host := &managerSignalHost{started: make(chan struct{})}
-		m, e := NewManager(dir, InstanceOptions{Global: host})
+		m, e := DiscoverManager(dir, InstanceOptions{Global: host})
 		if e != nil {
 			t.Fatal(e)
 		}
 		done := make(chan error, 1)
-		go func() { done <- m.Enable("org.example.stop") }()
+		go func() { done <- m.PrepareInstalled("org.example.stop") }()
 		select {
 		case <-host.started:
 		case <-time.After(5 * time.Second):

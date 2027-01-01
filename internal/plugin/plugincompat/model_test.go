@@ -22,6 +22,8 @@ type host struct {
 type release struct {
 	Manifest           plugin.Manifest
 	Required, Optional []string
+	// Stable feature ID to validated capability requirements. Nil means unknown.
+	Features map[string][]string
 }
 
 type issue struct{ Code, Subject string }
@@ -74,17 +76,52 @@ func assess(h host, r release) report {
 	return out
 }
 
-// Choose among otherwise eligible releases from the same trusted source. A
-// manual installation may also offer degraded releases with an explanation.
-func recommend(h host, installed plugin.Manifest, candidates []release) string {
+// This example assumes permissions are already granted and every requirement
+// is declared in Required or Optional. An empty set is distinct from no data.
+func workingFeatures(h host, r release) map[string]bool {
+	if r.Features == nil {
+		return nil
+	}
+	status := assess(h, r).Status
+	if status != "compatible" && status != "degraded" {
+		return nil
+	}
+	working := make(map[string]bool)
+	unavailable := func(key string) bool { return !slices.Contains(h.Capabilities, key) }
+	for id, needs := range r.Features {
+		if slices.ContainsFunc(needs, unavailable) {
+			continue
+		}
+		working[id] = true
+	}
+	return working
+}
+
+// Compare stable feature IDs on one device, including features removed entirely
+// from a later release. Candidates are already eligible by source and policy.
+func recommend(h host, installed release, candidates []release) string {
+	current := workingFeatures(h, installed)
+	if current == nil {
+		return ""
+	}
 	var best string
+candidate:
 	for _, r := range candidates {
 		v := r.Manifest.Version
 		base, _, _ := strings.Cut(v, "+")
-		if r.Manifest.Identifier != installed.Identifier || strings.Contains(base, "-") || !plugin.IsNewerVersion(v, installed.Version) {
+		if r.Manifest.Identifier != installed.Manifest.Identifier || strings.Contains(base, "-") || !plugin.IsNewerVersion(v, installed.Manifest.Version) {
 			continue
 		}
-		if assess(h, r).Status == "compatible" && (best == "" || plugin.IsNewerVersion(v, best)) {
+		next := workingFeatures(h, r)
+		if next == nil {
+			continue
+		}
+		for feature := range current {
+			if !next[feature] {
+				continue candidate
+			}
+		}
+		if best == "" || plugin.IsNewerVersion(v, best) {
 			best = v
 		}
 	}

@@ -11,8 +11,8 @@ import (
 // Profile zero and an empty EL indicate that no supported profile was found.
 // EL is "FEL", "MEL", or empty when the RPU does not contain enough data.
 type DoviInfo struct {
-	Profile int
-	EL      string
+	Profile, Level, Compatibility int
+	EL                            string
 }
 
 // ScanDovi reads at most limit bytes and stops as soon as it can identify
@@ -49,12 +49,13 @@ func ScanDovi(r io.Reader, limit int64) (DoviInfo, error) {
 				// there is no possible sync byte yet, a complete raw header
 				// can still finish the scan without waiting for more data.
 				if bytes.IndexByte(data, 0x47) < 0 {
-					if info := scanDoviConfig(data); info.Profile != 0 && info.Profile != 7 {
-						return info, nil
+					config = scanDoviConfig(data)
+					if config.Profile != 0 && config.Profile != 7 {
+						return config, nil
 					}
 					var probe rpuScanner
 					if info, _ := probe.scan(data, false); info.Profile != 0 {
-						return info, nil
+						return config.withRPU(info), nil
 					}
 				}
 				keep = len(data)
@@ -86,10 +87,7 @@ func ScanDovi(r io.Reader, limit int64) (DoviInfo, error) {
 			data = data[len(data)-left:]
 		}
 		if info.Profile != 0 {
-			if config.Profile != 0 && config.Profile != info.Profile {
-				return config, nil
-			}
-			return info, nil
+			return config.withRPU(info), nil
 		}
 		if err != nil && err != io.EOF {
 			return DoviInfo{}, err
@@ -99,6 +97,16 @@ func ScanDovi(r io.Reader, limit int64) (DoviInfo, error) {
 		}
 		keep = copy(buf, data)
 	}
+}
+
+func (config DoviInfo) withRPU(rpu DoviInfo) DoviInfo {
+	if config.Profile == 0 {
+		return rpu
+	}
+	if config.Profile == rpu.Profile {
+		config.EL = rpu.EL
+	}
+	return config
 }
 
 // A version 1 Dolby Vision configuration box has a 24-byte record after
@@ -116,7 +124,7 @@ func scanDoviConfig(data []byte) DoviInfo {
 		}
 		switch profile := int(box[10] >> 1); profile {
 		case 4, 5, 7, 8:
-			return DoviInfo{Profile: profile}
+			return DoviInfo{Profile: profile, Level: int((box[10]&1)<<5 | box[11]>>3), Compatibility: int(box[12] >> 4)}
 		}
 	}
 	return DoviInfo{}

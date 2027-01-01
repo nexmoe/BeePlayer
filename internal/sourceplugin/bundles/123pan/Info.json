@@ -1,0 +1,20 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "io.beeplayer.source.123pan",
+  "name": "$t:welcome.sources.123panName",
+  "version": "1.0.1",
+  "description": "$t:settings.plugin.builtinSource.123pan",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "entry": "main.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "i18n": {
+    "defaultLocale": "en",
+    "dir": "locales"
+  },
+  "icon": "icon.png",
+  "category": "source"
+}

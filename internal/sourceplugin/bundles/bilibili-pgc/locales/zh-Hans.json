@@ -1,0 +1,7 @@
+{
+  "name": "哔哩哔哩番剧刮削器",
+  "description": "刮削哔哩哔哩番剧、国创与影视的公开元数据。",
+  "apiError": "哔哩哔哩元数据 API 不可用",
+  "invalidID": "哔哩哔哩季度 ID 无效",
+  "unavailable": "哔哩哔哩分季信息不可用"
+}

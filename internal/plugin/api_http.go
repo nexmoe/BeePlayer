@@ -2,6 +2,8 @@ package plugin
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/zlib"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -167,13 +169,32 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 	status = resp.StatusCode
 	stage = "body"
 	const maxResponse = 16 << 20
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-	size = len(data)
+	read := func(r io.Reader) ([]byte, error) {
+		data, e := io.ReadAll(io.LimitReader(r, maxResponse+1))
+		size = len(data)
+		if len(data) > maxResponse {
+			return nil, errHTTPResponseTooLarge
+		}
+		return data, e
+	}
+	data, err := read(resp.Body)
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxResponse {
-		return nil, errHTTPResponseTooLarge
+	if v2 && strings.EqualFold(resp.Header.Get("Content-Encoding"), "deflate") {
+		// Some XML feeds (notably Bilibili) use raw DEFLATE instead of
+		// the HTTP zlib wrapper. Bound both the wire and the decoded body.
+		stream, e := zlib.NewReader(bytes.NewReader(data))
+		if e == zlib.ErrHeader {
+			stream = flate.NewReader(bytes.NewReader(data))
+		} else if e != nil {
+			return nil, e
+		}
+		defer stream.Close()
+		data, err = read(stream)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var decoded any
 	_ = json.Unmarshal(data, &decoded)
@@ -224,7 +245,7 @@ func (i *PluginInstance) networkDenied(target string) error {
 	if u != nil {
 		host = u.Hostname()
 	}
-	e := fmt.Errorf("%s: network request not permitted for %q", ERR_DOMAIN_NOT_ALLOWED, host)
+	e := PermissionError(fmt.Sprintf("%s: network request not permitted for %q", ERR_DOMAIN_NOT_ALLOWED, host))
 	i.diagnose(DiagRecord{Source: "network", Level: "error", Code: ERR_DOMAIN_NOT_ALLOWED, Msg: e.Error(), Fields: map[string]any{"allowedDomains": i.opts.Manifest.AllowedDomains}})
 	return e
 }

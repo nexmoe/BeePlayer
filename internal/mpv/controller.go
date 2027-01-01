@@ -7,10 +7,13 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
+
+	"github.com/ebitengine/purego"
 )
 
 // EventType is the event identifier defined by libmpv.
@@ -82,7 +85,7 @@ type Controller struct {
 	done            chan struct{}
 	shutdownDone    chan struct{}
 	cleanups        map[uint64]func()
-	eventCallback   func(Event)
+	eventCallback   atomic.Pointer[func(Event)]
 	hooks           map[uint64]hook
 	nextID          atomic.Uint64
 	videoTrack      atomic.Int64
@@ -136,7 +139,13 @@ func NewLazyNativeController(load func() (*Library, error)) *Controller {
 	return NewController(&nativeBackend{load: load})
 }
 
-func (c *Controller) SetEventCallback(f func(Event)) { c.mu.Lock(); c.eventCallback = f; c.mu.Unlock() }
+func (c *Controller) SetEventCallback(f func(Event)) {
+	if f == nil {
+		c.eventCallback.Store(nil)
+		return
+	}
+	c.eventCallback.Store(&f)
+}
 func (c *Controller) Start() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -162,8 +171,13 @@ func (c *Controller) Start() error {
 func (c *Controller) loop(done chan struct{}) {
 	defer close(done)
 	defer func() { c.dispatchMu.Lock(); c.dispatchStopped = true; c.dispatchCond.Signal(); c.dispatchMu.Unlock() }()
+	pollTimeout := 100 * time.Millisecond
+	if _, native := c.backend.(*nativeBackend); native {
+		// Shutdown wakes libmpv immediately via mpv_wakeup, so avoid waking 10x/sec when idle.
+		pollTimeout = 2 * time.Second
+	}
 	for {
-		e, err := c.backend.Poll(100 * time.Millisecond)
+		e, err := c.backend.Poll(pollTimeout)
 		if err != nil {
 			return
 		}
@@ -180,11 +194,10 @@ func (c *Controller) loop(done chan struct{}) {
 			id, _ := e.Value.(int64)
 			c.videoTrack.Store(id)
 		}
-		c.mu.RLock()
-		cb := c.eventCallback
-		h, hasHook := c.hooks[e.ReplyUserdata]
-		c.mu.RUnlock()
 		if e.Type == EventHook {
+			c.mu.RLock()
+			h, hasHook := c.hooks[e.ReplyUserdata]
+			c.mu.RUnlock()
 			id := e.HookID
 			var once sync.Once
 			next := func() {
@@ -202,8 +215,8 @@ func (c *Controller) loop(done chan struct{}) {
 				next()
 			}
 		}
-		if cb != nil {
-			c.enqueueEvent(cb, e)
+		if cbPtr := c.eventCallback.Load(); cbPtr != nil {
+			c.enqueueEvent(*cbPtr, e)
 		}
 		if e.Type == EventShutdown {
 			return
@@ -317,7 +330,15 @@ func (c *Controller) set(name string, f Format, v any) error {
 	return c.backend.Set(name, f, v)
 }
 func (c *Controller) GetFlag(n string) (bool, error) {
-	v, e := c.get(n, FormatFlag)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if e := c.active(); e != nil {
+		return false, e
+	}
+	if nb, ok := c.backend.(*nativeBackend); ok {
+		return nb.getFlag(n)
+	}
+	v, e := c.backend.Get(n, FormatFlag)
 	if e != nil {
 		return false, e
 	}
@@ -327,9 +348,27 @@ func (c *Controller) GetFlag(n string) (bool, error) {
 	}
 	return x, nil
 }
-func (c *Controller) SetFlag(n string, v bool) error { return c.set(n, FormatFlag, v) }
+func (c *Controller) SetFlag(n string, v bool) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if e := c.active(); e != nil {
+		return e
+	}
+	if nb, ok := c.backend.(*nativeBackend); ok {
+		return nb.setFlag(n, v)
+	}
+	return c.backend.Set(n, FormatFlag, v)
+}
 func (c *Controller) GetInt(n string) (int64, error) {
-	v, e := c.get(n, FormatInt64)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if e := c.active(); e != nil {
+		return 0, e
+	}
+	if nb, ok := c.backend.(*nativeBackend); ok {
+		return nb.getInt(n)
+	}
+	v, e := c.backend.Get(n, FormatInt64)
 	if e != nil {
 		return 0, e
 	}
@@ -339,9 +378,27 @@ func (c *Controller) GetInt(n string) (int64, error) {
 	}
 	return x, nil
 }
-func (c *Controller) SetInt(n string, v int64) error { return c.set(n, FormatInt64, v) }
+func (c *Controller) SetInt(n string, v int64) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if e := c.active(); e != nil {
+		return e
+	}
+	if nb, ok := c.backend.(*nativeBackend); ok {
+		return nb.setInt(n, v)
+	}
+	return c.backend.Set(n, FormatInt64, v)
+}
 func (c *Controller) GetDouble(n string) (float64, error) {
-	v, e := c.get(n, FormatDouble)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if e := c.active(); e != nil {
+		return 0, e
+	}
+	if nb, ok := c.backend.(*nativeBackend); ok {
+		return nb.getDouble(n)
+	}
+	v, e := c.backend.Get(n, FormatDouble)
 	if e != nil {
 		return 0, e
 	}
@@ -351,9 +408,27 @@ func (c *Controller) GetDouble(n string) (float64, error) {
 	}
 	return x, nil
 }
-func (c *Controller) SetDouble(n string, v float64) error { return c.set(n, FormatDouble, v) }
+func (c *Controller) SetDouble(n string, v float64) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if e := c.active(); e != nil {
+		return e
+	}
+	if nb, ok := c.backend.(*nativeBackend); ok {
+		return nb.setDouble(n, v)
+	}
+	return c.backend.Set(n, FormatDouble, v)
+}
 func (c *Controller) GetString(n string) (string, error) {
-	v, e := c.get(n, FormatString)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if e := c.active(); e != nil {
+		return "", e
+	}
+	if nb, ok := c.backend.(*nativeBackend); ok {
+		return nb.getString(n)
+	}
+	v, e := c.backend.Get(n, FormatString)
 	if e != nil {
 		return "", e
 	}
@@ -363,7 +438,17 @@ func (c *Controller) GetString(n string) (string, error) {
 	}
 	return x, nil
 }
-func (c *Controller) SetString(n, v string) error                  { return c.set(n, FormatString, v) }
+func (c *Controller) SetString(n, v string) error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if e := c.active(); e != nil {
+		return e
+	}
+	if nb, ok := c.backend.(*nativeBackend); ok {
+		return nb.setString(n, v)
+	}
+	return c.backend.Set(n, FormatString, v)
+}
 func (c *Controller) GetNode(n string) (any, error)                { return c.get(n, FormatNode) }
 func (c *Controller) SetNode(n string, v any) error                { return c.set(n, FormatNode, v) }
 func (c *Controller) Command(args ...string) error                 { return c.command(0, false, args) }
@@ -571,34 +656,142 @@ func (b *nativeBackend) Start() error {
 	_ = b.lib.RequestLogMessages(h, "warn")
 	return nil
 }
+func (b *nativeBackend) callGetProp(name string, f Format, out unsafe.Pointer) int32 {
+	if b.lib.getPropFn == 0 {
+		return b.lib.GetProperty(b.handle, name, f, out)
+	}
+	var stack [128]byte
+	var buf []byte
+	if len(name)+1 <= len(stack) {
+		buf = stack[:len(name)+1]
+	} else {
+		buf = make([]byte, len(name)+1)
+	}
+	copy(buf, name)
+	buf[len(name)] = 0
+	rc, _, _ := purego.SyscallN(b.lib.getPropFn, b.handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(f), uintptr(out))
+	runtime.KeepAlive(buf)
+	return int32(rc)
+}
+
+func (b *nativeBackend) callSetProp(name string, f Format, in unsafe.Pointer) int32 {
+	if b.lib.setPropFn == 0 {
+		return b.lib.SetProperty(b.handle, name, f, in)
+	}
+	var stack [128]byte
+	var buf []byte
+	if len(name)+1 <= len(stack) {
+		buf = stack[:len(name)+1]
+	} else {
+		buf = make([]byte, len(name)+1)
+	}
+	copy(buf, name)
+	buf[len(name)] = 0
+	rc, _, _ := purego.SyscallN(b.lib.setPropFn, b.handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(f), uintptr(in))
+	runtime.KeepAlive(buf)
+	return int32(rc)
+}
+
+func (b *nativeBackend) callFree(p uintptr) {
+	if b.lib.freeFn != 0 {
+		purego.SyscallN(b.lib.freeFn, p)
+		return
+	}
+	b.lib.Free(p)
+}
+
+func (b *nativeBackend) callFreeNode(n *Node) {
+	if b.lib.freeNodeFn != 0 {
+		purego.SyscallN(b.lib.freeNodeFn, uintptr(unsafe.Pointer(n)))
+		runtime.KeepAlive(n)
+		return
+	}
+	b.lib.FreeNodeContents(n)
+}
+
+func (b *nativeBackend) getFlag(name string) (bool, error) {
+	var v int32
+	e := b.err(b.callGetProp(name, FormatFlag, unsafe.Pointer(&v)))
+	return v != 0, e
+}
+
+func (b *nativeBackend) getInt(name string) (int64, error) {
+	var v int64
+	e := b.err(b.callGetProp(name, FormatInt64, unsafe.Pointer(&v)))
+	return v, e
+}
+
+func (b *nativeBackend) getDouble(name string) (float64, error) {
+	var v float64
+	e := b.err(b.callGetProp(name, FormatDouble, unsafe.Pointer(&v)))
+	return v, e
+}
+
+func (b *nativeBackend) getString(name string) (string, error) {
+	var p *byte
+	e := b.err(b.callGetProp(name, FormatString, unsafe.Pointer(&p)))
+	if e != nil {
+		return "", e
+	}
+	s := readCString(p)
+	b.callFree(uintptr(unsafe.Pointer(p)))
+	return s, nil
+}
+
+func (b *nativeBackend) setFlag(name string, v bool) error {
+	var i int32
+	if v {
+		i = 1
+	}
+	return b.err(b.callSetProp(name, FormatFlag, unsafe.Pointer(&i)))
+}
+
+func (b *nativeBackend) setInt(name string, v int64) error {
+	return b.err(b.callSetProp(name, FormatInt64, unsafe.Pointer(&v)))
+}
+
+func (b *nativeBackend) setDouble(name string, v float64) error {
+	return b.err(b.callSetProp(name, FormatDouble, unsafe.Pointer(&v)))
+}
+
+func (b *nativeBackend) setString(name, v string) error {
+	if b.lib.setPropStrFn == 0 {
+		return b.err(b.lib.SetPropertyString(b.handle, name, v))
+	}
+	var stack [256]byte
+	need := len(name) + 1 + len(v) + 1
+	var buf []byte
+	if need <= len(stack) {
+		buf = stack[:need]
+	} else {
+		buf = make([]byte, need)
+	}
+	copy(buf, name)
+	buf[len(name)] = 0
+	valOff := len(name) + 1
+	copy(buf[valOff:], v)
+	buf[need-1] = 0
+	rc, _, _ := purego.SyscallN(b.lib.setPropStrFn, b.handle, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&buf[valOff])))
+	runtime.KeepAlive(buf)
+	return b.err(int32(rc))
+}
+
 func (b *nativeBackend) Get(name string, f Format) (any, error) {
 	switch f {
 	case FormatFlag:
-		var v int32
-		e := b.err(b.lib.GetProperty(b.handle, name, f, unsafe.Pointer(&v)))
-		return v != 0, e
+		return b.getFlag(name)
 	case FormatInt64:
-		var v int64
-		e := b.err(b.lib.GetProperty(b.handle, name, f, unsafe.Pointer(&v)))
-		return v, e
+		return b.getInt(name)
 	case FormatDouble:
-		var v float64
-		e := b.err(b.lib.GetProperty(b.handle, name, f, unsafe.Pointer(&v)))
-		return v, e
+		return b.getDouble(name)
 	case FormatString:
-		var p *byte
-		e := b.err(b.lib.GetProperty(b.handle, name, f, unsafe.Pointer(&p)))
-		if e != nil {
-			return nil, e
-		}
-		defer b.lib.Free(uintptr(unsafe.Pointer(p)))
-		return readCString(p), nil
+		return b.getString(name)
 	case FormatNode:
 		var n Node
-		if e := b.err(b.lib.GetProperty(b.handle, name, f, unsafe.Pointer(&n))); e != nil {
+		if e := b.err(b.callGetProp(name, f, unsafe.Pointer(&n))); e != nil {
 			return nil, e
 		}
-		defer b.lib.FreeNodeContents(&n)
+		defer b.callFreeNode(&n)
 		return DecodeNode(n)
 	}
 	return nil, errors.New("unsupported property format")
@@ -610,35 +803,31 @@ func (b *nativeBackend) Set(name string, f Format, v any) error {
 		if !ok {
 			return errors.New("expected bool")
 		}
-		var i int32
-		if x {
-			i = 1
-		}
-		return b.err(b.lib.SetProperty(b.handle, name, f, unsafe.Pointer(&i)))
+		return b.setFlag(name, x)
 	case FormatInt64:
 		x, ok := v.(int64)
 		if !ok {
 			return errors.New("expected int64")
 		}
-		return b.err(b.lib.SetProperty(b.handle, name, f, unsafe.Pointer(&x)))
+		return b.setInt(name, x)
 	case FormatDouble:
 		x, ok := v.(float64)
 		if !ok {
 			return errors.New("expected float64")
 		}
-		return b.err(b.lib.SetProperty(b.handle, name, f, unsafe.Pointer(&x)))
+		return b.setDouble(name, x)
 	case FormatString:
 		x, ok := v.(string)
 		if !ok {
 			return errors.New("expected string")
 		}
-		return b.err(b.lib.SetPropertyString(b.handle, name, x))
+		return b.setString(name, x)
 	case FormatNode:
 		n, e := EncodeNode(v)
 		if e != nil {
 			return e
 		}
-		rc := b.lib.SetProperty(b.handle, name, f, unsafe.Pointer(&n.Node))
+		rc := b.callSetProp(name, f, unsafe.Pointer(&n.Node))
 		runtime.KeepAlive(n)
 		return b.err(rc)
 	}
@@ -651,28 +840,62 @@ func (b *nativeBackend) Unobserve(id uint64) error {
 	return b.err(b.lib.UnobserveProperty(b.handle, id))
 }
 func (b *nativeBackend) Command(args []string, id uint64, async bool) error {
-	ptrs := make([]*byte, len(args)+1)
-	buf := make([][]byte, len(args))
-	for i, a := range args {
-		p, v, e := cString(a)
-		if e != nil {
-			return e
+	total := len(args)
+	for _, a := range args {
+		if strings.IndexByte(a, 0) >= 0 {
+			return errors.New("mpv strings cannot contain NUL")
 		}
-		ptrs[i] = p
-		buf[i] = v
+		total += len(a)
 	}
+	var stackPtrs [8]*byte
+	var ptrs []*byte
+	if len(args)+1 <= len(stackPtrs) {
+		ptrs = stackPtrs[:len(args)+1]
+	} else {
+		ptrs = make([]*byte, len(args)+1)
+	}
+	var stackBuf [256]byte
+	var buf []byte
+	if total <= len(stackBuf) {
+		buf = stackBuf[:0]
+	} else {
+		buf = make([]byte, 0, total)
+	}
+	for i, a := range args {
+		off := len(buf)
+		buf = append(buf, a...)
+		buf = append(buf, 0)
+		ptrs[i] = &buf[off]
+	}
+	ptrs[len(args)] = nil
 	var rc int32
 	if async {
-		rc = b.lib.CommandAsync(b.handle, id, uintptr(unsafe.Pointer(&ptrs[0])))
+		if b.lib.cmdAsyncFn != 0 {
+			r, _, _ := purego.SyscallN(b.lib.cmdAsyncFn, b.handle, uintptr(id), uintptr(unsafe.Pointer(&ptrs[0])))
+			rc = int32(r)
+		} else {
+			rc = b.lib.CommandAsync(b.handle, id, uintptr(unsafe.Pointer(&ptrs[0])))
+		}
 	} else {
-		rc = b.lib.Command(b.handle, uintptr(unsafe.Pointer(&ptrs[0])))
+		if b.lib.cmdFn != 0 {
+			r, _, _ := purego.SyscallN(b.lib.cmdFn, b.handle, uintptr(unsafe.Pointer(&ptrs[0])))
+			rc = int32(r)
+		} else {
+			rc = b.lib.Command(b.handle, uintptr(unsafe.Pointer(&ptrs[0])))
+		}
 	}
 	runtime.KeepAlive(buf)
 	runtime.KeepAlive(ptrs)
 	return b.err(rc)
 }
 func (b *nativeBackend) CommandString(s string) error { return b.err(b.lib.CommandString(b.handle, s)) }
-func (b *nativeBackend) Wake()                        { b.lib.Wakeup(b.handle) }
+func (b *nativeBackend) Wake() {
+	if b.lib.wakeupFn != 0 {
+		purego.SyscallN(b.lib.wakeupFn, b.handle)
+		return
+	}
+	b.lib.Wakeup(b.handle)
+}
 func (b *nativeBackend) AddHook(id uint64, name string, p int) error {
 	return b.err(b.lib.HookAdd(b.handle, id, name, int32(p)))
 }

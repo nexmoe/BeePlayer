@@ -608,25 +608,48 @@ func IsIndexSyncableSourceKind(kind string) bool {
 	case "smb", "webdav", "s3", "r2", "ftp", "sftp", "nfs", "http", "https", "plugin":
 		return true
 	default:
-		return strings.HasPrefix(kind, "plugin:") && len(kind) > len("plugin:")
+		return vfs.SourceKind(kind).IsWebDAVDrive() || vfs.SourceKind(kind).IsNASShare() || strings.HasPrefix(kind, "plugin:") && len(kind) > len("plugin:")
 	}
 }
 
 // IsConfigSyncableSourceKind identifies connection configurations that can
 // cross devices, including server and plugin sources with their own catalogs.
 func IsConfigSyncableSourceKind(kind string) bool {
-	switch kind {
-	case "emby", "jellyfin", "plex", "fnos", "catalog":
-		return true
-	default:
-		return IsIndexSyncableSourceKind(kind)
-	}
+	return kind == "catalog" || vfs.SourceKind(kind).IsMediaServer() || IsIndexSyncableSourceKind(kind)
 }
 
 func publicLibrarySourceConfig(raw, kind string) map[string]json.RawMessage {
 	allowed := make(map[string]json.RawMessage)
 	var config map[string]json.RawMessage
 	if json.Unmarshal([]byte(raw), &config) != nil {
+		return allowed
+	}
+	if vfs.SourceKind(kind).IsWebDAVDrive() || vfs.SourceKind(kind).IsNASShare() {
+		// Folder names are plain paths. Stripping URL punctuation from one could
+		// silently turn a scoped scan into a scan of the whole account.
+		var folder string
+		if json.Unmarshal(config["root"], &folder) == nil && !strings.Contains(folder, "://") {
+			if _, err := vfs.CleanPath(folder); err == nil {
+				allowed["root"] = config["root"]
+			}
+		}
+		if b := string(config["browseOnly"]); b == "true" || b == "false" {
+			allowed["browseOnly"] = config["browseOnly"]
+		}
+		keys := []string{"url", "pluginId"}
+		if vfs.SourceKind(kind).IsNASShare() {
+			keys = []string{"host", "port", "pluginId"}
+			var share string
+			if json.Unmarshal(config["share"], &share) == nil && vfs.ValidNASShare(share) {
+				allowed["share"] = config["share"]
+			}
+		}
+		for _, key := range keys {
+			var value string
+			if json.Unmarshal(config[key], &value) == nil && publicEndpoint(value) {
+				allowed[key] = config[key]
+			}
+		}
 		return allowed
 	}
 	for _, field := range []string{"bucket", "region", "prefix", "share", "root", "publicBaseURL",
@@ -750,6 +773,33 @@ func (d *DB) ApplyLibrarySource(ctx context.Context, entry OutboxEntry) error {
 		}
 		value := Source{ID: entry.EntityKey, Kind: incoming.Kind, Name: incoming.Name, Endpoint: incoming.Endpoint,
 			ConfigJSON: config, SecretRef: local.SecretRef, ScanEnabled: incoming.ScanEnabled, UpdatedAt: readTime(record.UpdatedAt)}
+		if vfs.SourceKind(value.Kind).LocalCredentialsOnly() {
+			var cfg vfs.SourceConfig
+			if config != "" {
+				if err := json.Unmarshal([]byte(config), &cfg); err != nil {
+					return 0, err
+				}
+			}
+			if vfs.SourceKind(value.Kind).IsNASShare() {
+				var prev vfs.SourceConfig
+				_ = json.Unmarshal([]byte(local.ConfigJSON), &prev)
+				if cfg.Host != incoming.Endpoint || cfg.Share == "" {
+					return 0, fs.ErrInvalid
+				}
+				if cfg.Port != prev.Port {
+					value.SecretRef = ""
+				}
+			} else if cfg.URL != "" && cfg.URL != incoming.Endpoint {
+				return 0, fs.ErrInvalid
+			}
+			// An account credential belongs to its original destination.
+			if value.Endpoint != local.Endpoint {
+				value.SecretRef = ""
+			}
+			if cfg.BrowseOnly {
+				value.ScanEnabled = false
+			}
+		}
 		if _, err := tx.Execute(sources.upsert(), sources.values(value)...); err != nil {
 			return 0, err
 		}

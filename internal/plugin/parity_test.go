@@ -99,14 +99,13 @@ func TestBundledPackageArchives(t *testing.T) {
 
 func assertBundledInstall(t *testing.T, path, id string) {
 	t.Helper()
-	m, err := NewManager(t.TempDir(), InstanceOptions{})
+	root, err := InstallPlugin(path, t.TempDir())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("extract %s: %v", id, err)
 	}
-	t.Cleanup(func() { _ = m.Close() })
-	p, err := m.InstallPackage(path)
-	if err != nil || p.Manifest.Identifier != id {
-		t.Fatalf("install %s: %v", id, err)
+	manifest, err := readBundleManifest(root)
+	if err != nil || manifest.Identifier != id {
+		t.Fatalf("manifest %s: %v", id, err)
 	}
 }
 

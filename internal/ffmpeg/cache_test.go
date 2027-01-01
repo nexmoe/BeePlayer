@@ -276,10 +276,16 @@ func TestLookupFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	cache.ClearMemoryCache()
+
 	// Target timestamp chooses nearest cached frame.
 	got, hit, err := cache.LookupFrame(context.Background(), key, 62)
 	if err != nil || !hit || got.RealTime != 60 || got.RGBA[0] != 120 {
 		t.Fatalf("LookupFrame(62) = (%+v, hit=%v, err=%v), want t=60 r=120", got, hit, err)
+	}
+
+	if cache.memorySize != 0 {
+		t.Fatalf("a single disk lookup loaded %d bytes into the timeline cache", cache.memorySize)
 	}
 
 	// Zero target picks representative frame (~20% into timeline).

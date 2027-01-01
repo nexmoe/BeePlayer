@@ -1,0 +1,4 @@
+{
+  "settings.plugin.builtinSource.terramaster": "以只读方式访问铁威马的 SMB 共享文件夹。",
+  "welcome.sources.terramasterName": "铁威马"
+}

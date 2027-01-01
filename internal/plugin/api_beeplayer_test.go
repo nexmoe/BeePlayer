@@ -96,7 +96,7 @@ func TestBeePlayerScrapersThroughManagerAndLibrary(t *testing.T) {
 	}
 	t.Cleanup(func() { manager.Close() })
 	for _, id := range []string{bangumi, tvmaze} {
-		if err := manager.Enable(id); err != nil {
+		if err := manager.PrepareInstalled(id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -129,7 +129,7 @@ func TestBeePlayerScrapersThroughManagerAndLibrary(t *testing.T) {
 	if err != nil || ep.Title != "第二束光" || ep.RuntimeSec != 42*60 || ep.Overview != "A discovery." {
 		t.Fatalf("merged episode %+v, %v", ep, err)
 	}
-	if err := manager.Disable(bangumi); err != nil {
+	if err := manager.Uninstall(bangumi); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := registry.Get("bangumi"); ok {
@@ -171,7 +171,7 @@ func TestBeePlayerSourceThroughGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close()
-	if err := manager.Enable(id); err != nil {
+	if err := manager.PrepareInstalled(id); err != nil {
 		t.Fatal(err)
 	}
 	source, ok := registry.Get("video-api")
@@ -223,7 +223,7 @@ func TestBeePlayerSourceThroughGateway(t *testing.T) {
 	if _, err := source.List(cancelled, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled plugin call: %v", err)
 	}
-	if err := manager.Disable(id); err != nil {
+	if err := manager.Uninstall(id); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := registry.Get("video-api"); ok {

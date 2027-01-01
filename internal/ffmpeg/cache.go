@@ -24,6 +24,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 const (
@@ -107,8 +108,9 @@ type memoryEntry struct {
 
 // ThumbnailBatch holds the original compressed timeline previews for caching.
 type ThumbnailBatch struct {
-	width  int
-	frames []thumbnailFrame
+	invalidate func(context.Context)
+	width      int
+	frames     []thumbnailFrame
 }
 
 type thumbnailFrame struct {
@@ -277,11 +279,38 @@ func (c *ThumbnailCache) LookupContext(ctx context.Context, key CacheKey) ([]mod
 	if err != nil {
 		return nil, false, err
 	}
-	entry, err := c.loadFrames(ctx, name)
+	entry, err := c.loadFrames(ctx, name, nil)
 	if err != nil || len(entry.frames) == 0 {
 		return nil, false, err
 	}
 	thumbs := make([]model.Thumbnail, len(entry.frames))
+	// Preallocate one contiguous pixel slab for lossless RGBA frames to replace
+	// N large per-frame heap allocations with a single allocation.
+	var rgbaSlab []byte
+	var slabOffsets []int
+	totalRGBABytes := 0
+	for i := range entry.frames {
+		f := entry.frames[i]
+		if f.width != 0 || f.height != 0 {
+			if n, ok := pixelBytes(f.width, f.height); ok && f.width == key.Width {
+				totalRGBABytes += n
+			}
+		}
+	}
+	if totalRGBABytes > 0 {
+		rgbaSlab = make([]byte, totalRGBABytes)
+		slabOffsets = make([]int, len(entry.frames))
+		off := 0
+		for i := range entry.frames {
+			f := entry.frames[i]
+			if f.width != 0 || f.height != 0 {
+				if n, ok := pixelBytes(f.width, f.height); ok && f.width == key.Width {
+					slabOffsets[i] = off
+					off += n
+				}
+			}
+		}
+	}
 	workers := 1
 	if len(entry.frames) > 1 {
 		workers = min(runtime.NumCPU(), 8)
@@ -290,11 +319,20 @@ func (c *ThumbnailCache) LookupContext(ctx context.Context, key CacheKey) ([]mod
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		thumb, err := entry.frames[i].decode(ctx, key.Width)
+		f := entry.frames[i]
+		if rgbaSlab != nil && (f.width != 0 || f.height != 0) {
+			if n, ok := pixelBytes(f.width, f.height); ok && f.width == key.Width {
+				off := slabOffsets[i]
+				thumb, err := f.decodeRGBAInto(key.Width, rgbaSlab[off:off+n:off+n])
+				thumbs[i] = thumb
+				return err
+			}
+		}
+		thumb, err := f.decode(ctx, key.Width)
 		thumbs[i] = thumb
 		return err
 	})
-	if hit, err := c.finishLookup(ctx, name, entry, decodeErr == nil); !hit {
+	if hit, err := c.finishLookup(ctx, name, &entry, decodeErr == nil, true); !hit {
 		return nil, false, err
 	}
 	return thumbs, true, nil
@@ -345,19 +383,19 @@ func (c *ThumbnailCache) LookupFrame(ctx context.Context, key CacheKey, targetSe
 	if err != nil {
 		return model.Thumbnail{}, false, err
 	}
-	entry, err := c.loadFrames(ctx, name)
+	entry, err := c.loadFrames(ctx, name, &targetSec)
 	if err != nil || len(entry.frames) == 0 {
 		return model.Thumbnail{}, false, err
 	}
 	thumb, decodeErr := selectCacheFrame(entry.frames, targetSec).decode(ctx, key.Width)
-	if hit, err := c.finishLookup(ctx, name, entry, decodeErr == nil); !hit {
+	if hit, err := c.finishLookup(ctx, name, &entry, decodeErr == nil, false); !hit {
 		return model.Thumbnail{}, false, err
 	}
 	return thumb, true, nil
 }
 
 // Compressed frames are immutable, even when removed from the memory tier.
-func (c *ThumbnailCache) loadFrames(ctx context.Context, name string) (memoryEntry, error) {
+func (c *ThumbnailCache) loadFrames(ctx context.Context, name string, targetSec *float64) (memoryEntry, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.resolveDirLocked(); err != nil {
@@ -387,7 +425,7 @@ func (c *ThumbnailCache) loadFrames(ctx context.Context, name string) (memoryEnt
 	if entry, ok := c.memory[name]; ok && sameRevision(info, entry.info) {
 		return entry, nil
 	}
-	frames, err := readCache(path, info.Size(), c.limit)
+	frames, err := readCache(ctx, path, info.Size(), c.limit, targetSec)
 	if err != nil {
 		c.dropMemory(name)
 		if errors.Is(err, errInvalidCache) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
@@ -402,18 +440,11 @@ func sameRevision(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
 }
 
-func (c *ThumbnailCache) finishLookup(ctx context.Context, name string, entry memoryEntry, decoded bool) (bool, error) {
+func (c *ThumbnailCache) finishLookup(ctx context.Context, name string, entry *memoryEntry, decoded, keepFrames bool) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return false, err
-	}
-	// Consecutive hits on the newest revision need no writes. A/B/A still
-	// updates the timestamp even when all three requests land within a second.
-	if decoded && c.lastName == name && entry.info.ModTime().Equal(c.lastAccess) && time.Since(c.lastAccess) < time.Second {
-		if current, ok := c.memory[name]; ok && sameRevision(current.info, entry.info) {
-			return true, nil
-		}
 	}
 	path := filepath.Join(c.dir, name)
 	info, err := os.Lstat(path)
@@ -428,12 +459,22 @@ func (c *ThumbnailCache) finishLookup(ctx context.Context, name string, entry me
 	if !decoded {
 		return false, c.discardCorruptLocked(name, path)
 	}
-	info, err = c.touch(path)
-	if err != nil {
-		return false, err
+	// Consecutive reads of this revision need no writes. A/B/A still
+	// updates the disk LRU even when the requests land within a second.
+	if c.lastName != name || !info.ModTime().Equal(c.lastAccess) || time.Since(c.lastAccess) >= time.Second {
+		info, err = c.touch(path)
+		if err != nil {
+			return false, err
+		}
+		c.lastName = name
 	}
-	c.lastName = name
-	c.keepMemory(name, entry.frames, info)
+	if keepFrames {
+		entry.info = info
+		c.keepMemory(name, entry.frames, info)
+	} else if current, ok := c.memory[name]; ok && sameRevision(current.info, entry.info) {
+		current.info = info
+		c.memory[name] = current
+	}
 	return true, nil
 }
 
@@ -448,25 +489,27 @@ func (c *ThumbnailCache) discardCorruptLocked(name, path string) error {
 }
 
 func selectCacheFrame(frames []thumbnailFrame, targetSec float64) thumbnailFrame {
-	if len(frames) == 1 {
-		return frames[0]
+	if !hasFrameTarget(targetSec) {
+		return frames[representativeFrameIndex(len(frames))]
 	}
-	if targetSec > 0 && !math.IsNaN(targetSec) && !math.IsInf(targetSec, 0) {
-		best := frames[0]
-		bestDiff := math.Abs(best.timestamp - targetSec)
-		for _, f := range frames[1:] {
-			if diff := math.Abs(f.timestamp - targetSec); diff < bestDiff {
-				best = f
-				bestDiff = diff
-			}
+	best := frames[0]
+	for _, f := range frames[1:] {
+		if math.Abs(f.timestamp-targetSec) < math.Abs(best.timestamp-targetSec) {
+			best = f
 		}
-		return best
 	}
-	idx := len(frames) / 5
-	if idx == 0 {
-		idx = 1
+	return best
+}
+
+func hasFrameTarget(targetSec float64) bool {
+	return targetSec > 0 && !math.IsInf(targetSec, 0)
+}
+
+func representativeFrameIndex(count int) int {
+	if count == 1 {
+		return 0
 	}
-	return frames[idx]
+	return max(1, count/5)
 }
 
 const (
@@ -497,6 +540,8 @@ func packOpaqueDeltaRGB24(dst, rgba []byte) ([]byte, bool) {
 	} else {
 		dst = dst[:rgbLen]
 	}
+	_ = rgba[n-1]
+	_ = dst[rgbLen-1]
 	var pr, pg, pb byte
 	j := 0
 	for i := 0; i < n; i += 4 {
@@ -514,9 +559,16 @@ func packOpaqueDeltaRGB24(dst, rgba []byte) ([]byte, bool) {
 }
 
 func unpackOpaqueDeltaRGB24(rgba, delta []byte) {
+	n := len(rgba)
+	if n == 0 {
+		return
+	}
+	rgbLen := (n / 4) * 3
+	_ = rgba[n-1]
+	_ = delta[rgbLen-1]
 	var pr, pg, pb byte
 	j := 0
-	for i := 0; i < len(rgba); i += 4 {
+	for i := 0; i < n; i += 4 {
 		pr += delta[j]
 		pg += delta[j+1]
 		pb += delta[j+2]
@@ -994,6 +1046,9 @@ func (c *ThumbnailCache) dropMemory(name string) {
 func (c *ThumbnailCache) keepMemory(name string, frames []thumbnailFrame, info os.FileInfo) {
 	c.dropMemory(name)
 	budget := min(c.limit, maxMemoryCache)
+	if platform.IsMobile() {
+		budget = min(budget, 8<<20)
+	}
 	if info.Size() > budget {
 		return
 	}
@@ -1027,9 +1082,19 @@ type thumbnailDecoder struct {
 var thumbnailReaders = sync.Pool{New: func() any { return new(thumbnailDecoder) }}
 
 func (f thumbnailFrame) decodeRGBA(target int) (model.Thumbnail, error) {
+	return f.decodeRGBAInto(target, nil)
+}
+
+func (f thumbnailFrame) decodeRGBAInto(target int, dst []byte) (model.Thumbnail, error) {
 	n, ok := pixelBytes(f.width, f.height)
 	if !ok || f.width != target || len(f.data) == 0 {
 		return model.Thumbnail{}, errInvalidCache
+	}
+	allocRGBA := func() []byte {
+		if len(dst) == n {
+			return dst
+		}
+		return make([]byte, n)
 	}
 	switch f.data[0] {
 	case thumbCodecRawRGB24:
@@ -1037,7 +1102,7 @@ func (f thumbnailFrame) decodeRGBA(target int) (model.Thumbnail, error) {
 		if len(f.data) != 1+rgbLen {
 			return model.Thumbnail{}, errInvalidCache
 		}
-		rgba := make([]byte, n)
+		rgba := allocRGBA()
 		unpackOpaqueRGB24(rgba, f.data[1:])
 		return model.Thumbnail{RealTime: f.timestamp, Width: f.width, Height: f.height, RGBA: rgba}, nil
 	case thumbCodecLZ4DeltaRGB24:
@@ -1055,7 +1120,7 @@ func (f thumbnailFrame) decodeRGBA(target int) (model.Thumbnail, error) {
 			thumbScratchPool.Put(s)
 			return model.Thumbnail{}, errInvalidCache
 		}
-		rgba := make([]byte, n)
+		rgba := allocRGBA()
 		unpackOpaqueDeltaRGB24(rgba, rgb)
 		if cap(s.packed) > 1<<20 {
 			s.packed = nil
@@ -1066,10 +1131,11 @@ func (f thumbnailFrame) decodeRGBA(target int) (model.Thumbnail, error) {
 		if len(f.data) != 1+n {
 			return model.Thumbnail{}, errInvalidCache
 		}
-		rgba := bytes.Clone(f.data[1:])
+		rgba := allocRGBA()
+		copy(rgba, f.data[1:])
 		return model.Thumbnail{RealTime: f.timestamp, Width: f.width, Height: f.height, RGBA: rgba}, nil
 	case thumbCodecLZ4RGBA32:
-		rgba := make([]byte, n)
+		rgba := allocRGBA()
 		if !lz4DecompressBlock(rgba, f.data[1:]) {
 			return model.Thumbnail{}, errInvalidCache
 		}
@@ -1094,7 +1160,7 @@ func (f thumbnailFrame) decodeRGBA(target int) (model.Thumbnail, error) {
 		d.src.Reset(nil)
 		thumbnailReaders.Put(d)
 	}()
-	rgba := make([]byte, n)
+	rgba := allocRGBA()
 	if _, err := io.ReadFull(r, rgba); err != nil {
 		return model.Thumbnail{}, err
 	}
@@ -1130,7 +1196,7 @@ func writeCache(w *bufio.Writer, frames []thumbnailFrame) error {
 
 var errInvalidCache = errors.New("invalid thumbnail cache file")
 
-func readCache(path string, size, limit int64) ([]thumbnailFrame, error) {
+func readCache(ctx context.Context, path string, size, limit int64, targetSec *float64) ([]thumbnailFrame, error) {
 	if size < int64(cacheHeaderSize) || size > limit {
 		return nil, errInvalidCache
 	}
@@ -1139,40 +1205,63 @@ func readCache(path string, size, limit int64) ([]thumbnailFrame, error) {
 		return nil, err
 	}
 	defer f.Close()
-	r := bufio.NewReader(f)
 	var header [cacheHeaderSize]byte
-	if _, err := io.ReadFull(r, header[:]); err != nil {
+	if _, err := f.ReadAt(header[:], 0); err != nil {
 		return nil, err
 	}
-	count := int64(binary.LittleEndian.Uint32(header[len(cacheMagic):]))
-	remaining := size - int64(cacheHeaderSize)
-	if string(header[:len(cacheMagic)]) != cacheMagic || count == 0 || count > remaining/(frameHeaderSize+1) {
+	count := int(binary.LittleEndian.Uint32(header[len(cacheMagic):]))
+	offset := int64(cacheHeaderSize)
+	if string(header[:len(cacheMagic)]) != cacheMagic || count <= 0 || int64(count) > (size-offset)/(frameHeaderSize+1) {
 		return nil, errInvalidCache
 	}
 	var frames []thumbnailFrame
+	var selected thumbnailFrame
+	var selectedOffset, selectedSize int64
 	var frame [frameHeaderSize]byte
-	for i := int64(0); i < count; i++ {
-		if _, err := io.ReadFull(r, frame[:]); err != nil {
+	for i := range count {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		remaining -= frameHeaderSize
-		timestamp := math.Float64frombits(binary.LittleEndian.Uint64(frame[:]))
-		n := int64(binary.LittleEndian.Uint32(frame[8:]))
-		if n == 0 || n > remaining || !validTimestamp(timestamp) {
+		if size-offset < frameHeaderSize {
 			return nil, errInvalidCache
 		}
-		data := make([]byte, n)
-		if _, err := io.ReadFull(r, data); err != nil {
+		if _, err := f.ReadAt(frame[:], offset); err != nil {
 			return nil, err
 		}
-		remaining -= n
-		frames = append(frames, thumbnailFrame{
-			timestamp: timestamp, data: data,
-			width: int(binary.LittleEndian.Uint32(frame[12:])), height: int(binary.LittleEndian.Uint32(frame[16:])),
-		})
+		offset += frameHeaderSize
+		timestamp := math.Float64frombits(binary.LittleEndian.Uint64(frame[:]))
+		n := int64(binary.LittleEndian.Uint32(frame[8:]))
+		if n == 0 || n > size-offset || !validTimestamp(timestamp) {
+			return nil, errInvalidCache
+		}
+		thumb := thumbnailFrame{
+			timestamp: timestamp,
+			width:     int(binary.LittleEndian.Uint32(frame[12:])), height: int(binary.LittleEndian.Uint32(frame[16:])),
+		}
+		if targetSec == nil {
+			thumb.data = make([]byte, n)
+			if _, err := f.ReadAt(thumb.data, offset); err != nil {
+				return nil, err
+			}
+			frames = append(frames, thumb)
+		} else if hasFrameTarget(*targetSec) {
+			if i == 0 || math.Abs(timestamp-*targetSec) < math.Abs(selected.timestamp-*targetSec) {
+				selected, selectedOffset, selectedSize = thumb, offset, n
+			}
+		} else if i == representativeFrameIndex(count) {
+			selected, selectedOffset, selectedSize = thumb, offset, n
+		}
+		offset += n
 	}
-	if remaining != 0 {
+	if offset != size {
 		return nil, errInvalidCache
 	}
-	return frames, nil
+	if targetSec == nil {
+		return frames, nil
+	}
+	selected.data = make([]byte, selectedSize)
+	if _, err := f.ReadAt(selected.data, selectedOffset); err != nil {
+		return nil, err
+	}
+	return []thumbnailFrame{selected}, nil
 }

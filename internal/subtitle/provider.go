@@ -28,24 +28,70 @@ const (
 )
 
 type SearchRequest struct {
-	MediaPath string
-	Query     string
-	Languages []string
+	MediaPath       string   `json:"-"`
+	Prepared        bool     `json:"-"`
+	SourceIDs       []string `json:"-"`
+	Query           string   `json:"query,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Aliases         []string `json:"aliases,omitempty"`
+	Year            int      `json:"year,omitempty"`
+	Season          int      `json:"season,omitempty"`
+	Episode         int      `json:"episode,omitempty"`
+	HasSeason       bool     `json:"hasSeason,omitempty"`
+	HasEpisode      bool     `json:"hasEpisode,omitempty"`
+	Languages       []string `json:"languages,omitempty"`
+	AnyLanguage     bool     `json:"anyLanguage,omitempty"`
+	PreferBilingual bool     `json:"preferBilingual,omitempty"`
+	Format          string   `json:"format,omitempty"`
+	Release         string   `json:"release,omitempty"`
+	Source          string   `json:"source,omitempty"`
+	Edition         string   `json:"edition,omitempty"`
+	ReleaseGroup    string   `json:"releaseGroup,omitempty"`
+	IMDbID          string   `json:"imdbId,omitempty"`
+	TMDBID          string   `json:"tmdbId,omitempty"`
+	FPS             float64  `json:"fps,omitempty"`
+	Duration        float64  `json:"duration,omitempty"`
 }
 
 // Candidate describes one result. Some results contain more than one file.
 type Candidate struct {
-	ProviderID  string
-	ID          string
-	Name        string
-	Language    string
-	Description string
-	UploadDate  string
-	Downloads   int
-	FPS         float64
-	Year        int
-	Delay       time.Duration
-	Files       []RemoteFile
+	ProviderID           string   `json:"providerId"`
+	ProviderName         string   `json:"providerName,omitempty"`
+	ID                   string   `json:"-"`
+	Handle               string   `json:"id,omitempty"`
+	Name                 string   `json:"name"`
+	Title                string   `json:"title,omitempty"`
+	Language             string   `json:"language,omitempty"`
+	Languages            []string `json:"languages,omitempty"`
+	Bilingual            bool     `json:"bilingual,omitempty"`
+	HearingImpaired      bool     `json:"hearingImpaired,omitempty"`
+	HearingImpairedKnown bool     `json:"hearingImpairedKnown,omitempty"`
+	Description          string   `json:"description,omitempty"`
+	UploadDate           string   `json:"uploadDate,omitempty"`
+	Downloads            int      `json:"downloads,omitempty"`
+	FPS                  float64  `json:"fps,omitempty"`
+	Year                 int      `json:"year,omitempty"`
+	Season               int      `json:"season,omitempty"`
+	Episode              int      `json:"episode,omitempty"`
+	HasSeason            bool     `json:"hasSeason,omitempty"`
+	HasEpisode           bool     `json:"hasEpisode,omitempty"`
+	SeasonPack           bool     `json:"seasonPack,omitempty"`
+	IMDbID               string   `json:"imdbId,omitempty"`
+	TMDBID               string   `json:"tmdbId,omitempty"`
+	Release              string   `json:"release,omitempty"`
+	Source               string   `json:"source,omitempty"`
+	Edition              string   `json:"edition,omitempty"`
+	ReleaseGroup         string   `json:"releaseGroup,omitempty"`
+	Format               string   `json:"format,omitempty"`
+	Confidence           string   `json:"confidence,omitempty"`
+	Evidence             []string `json:"evidence,omitempty"`
+	AutoEligible         bool     `json:"autoEligible,omitempty"`
+	// HashMatch is trusted only from a provider whose native adapter
+	// verifies that its response identified the queried file fingerprint.
+	HashMatch    bool          `json:"-"`
+	Registration uint64        `json:"-"`
+	Delay        time.Duration `json:"-"`
+	Files        []RemoteFile  `json:"-"`
 }
 
 type RemoteFile struct {
@@ -75,6 +121,7 @@ type PluginProvider struct {
 	PluginID    string
 	ProviderID  string
 	DisplayName string
+	Fingerprint string
 	OnSearch    func(context.Context, SearchRequest) ([]Candidate, error)
 	OnDownload  func(context.Context, Candidate) ([]DownloadedFile, error)
 	OnLogout    func(context.Context) error
@@ -122,16 +169,43 @@ func (p PluginProvider) LoggedIn() bool { return p.IsLoggedIn != nil && p.IsLogg
 type Registry struct {
 	mu        sync.RWMutex
 	providers map[string]Provider
+	revisions map[string]uint64
+	next      uint64
+	search    searchLimits
 }
 
 func NewRegistry(builtins ...Provider) *Registry {
-	r := &Registry{providers: make(map[string]Provider)}
+	r := &Registry{providers: make(map[string]Provider), revisions: make(map[string]uint64)}
 	for _, provider := range builtins {
 		if provider != nil && provider.Origin() == BuiltinOrigin && provider.ID() != "" {
-			r.providers[provider.ID()] = provider
+			r.add(provider)
 		}
 	}
 	return r
+}
+
+// RegisterBuiltinProvider attaches one generation of a native subtitle
+// plugin. The returned cleanup cannot withdraw a later registration.
+func (r *Registry) RegisterBuiltinProvider(p Provider) (func(), error) {
+	if p == nil || p.Origin() != BuiltinOrigin || !strings.HasPrefix(p.ID(), ":") {
+		return nil, errors.New("a built-in subtitle provider is required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := p.ID()
+	if r.providers[id] != nil {
+		return nil, fmt.Errorf("subtitle provider %q already registered", id)
+	}
+	r.add(p)
+	version := r.revisions[id]
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.revisions[id] == version {
+			delete(r.providers, id)
+			delete(r.revisions, id)
+		}
+	}, nil
 }
 
 func (r *Registry) RegisterPluginProvider(provider Provider) error {
@@ -148,11 +222,18 @@ func (r *Registry) RegisterPluginProvider(provider Provider) error {
 	if r.providers[id] != nil {
 		return fmt.Errorf("subtitle provider %q already registered", id)
 	}
+	r.add(provider)
+	return nil
+}
+
+func (r *Registry) add(provider Provider) {
 	if r.providers == nil {
 		r.providers = make(map[string]Provider)
+		r.revisions = make(map[string]uint64)
 	}
-	r.providers[id] = provider
-	return nil
+	r.next++
+	r.providers[provider.ID()] = provider
+	r.revisions[provider.ID()] = r.next
 }
 
 func (r *Registry) UnregisterPluginProvider(id string) bool {
@@ -162,6 +243,7 @@ func (r *Registry) UnregisterPluginProvider(id string) bool {
 		return false
 	}
 	delete(r.providers, id)
+	delete(r.revisions, id)
 	return true
 }
 
@@ -171,6 +253,7 @@ func (r *Registry) UnregisterPlugin(pluginID string) {
 	for id := range r.providers {
 		if strings.HasPrefix(id, "plugin:"+pluginID+":") {
 			delete(r.providers, id)
+			delete(r.revisions, id)
 		}
 	}
 }
@@ -180,6 +263,13 @@ func (r *Registry) Get(id string) (Provider, bool) {
 	defer r.mu.RUnlock()
 	p, ok := r.providers[id]
 	return p, ok
+}
+
+// Versioned returns the provider and the identity of its current registration.
+func (r *Registry) Versioned(id string) (Provider, uint64) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.providers[id], r.revisions[id]
 }
 
 func (r *Registry) Providers() []Provider {
@@ -203,6 +293,12 @@ func matchProvider(p Provider, c Candidate) error {
 func (r SearchRequest) query() string {
 	if request := strings.TrimSpace(r.Query); request != "" {
 		return request
+	}
+	if title := strings.TrimSpace(r.Title); title != "" {
+		return title
+	}
+	if r.Prepared {
+		return ""
 	}
 	if local := localMediaPath(r.MediaPath); local != "" {
 		return strings.TrimSuffix(filepath.Base(local), filepath.Ext(local))

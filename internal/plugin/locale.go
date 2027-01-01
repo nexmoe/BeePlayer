@@ -97,7 +97,7 @@ func (l *Localizer) messages(locale string) map[string]string {
 }
 
 func (p *ManagedPlugin) Text(locale, label string) string {
-	if p.Builtin {
+	if p.nativeBuiltin() {
 		if key, ok := strings.CutPrefix(label, "$t:"); ok {
 			return i18n.In(locale, key)
 		}
@@ -107,6 +107,9 @@ func (p *ManagedPlugin) Text(locale, label string) string {
 
 func (i *PluginInstance) i18nAPI() map[string]any {
 	loc := bundleLocalizer(i.opts.Manifest.I18n, i.opts.Root)
+	if p := i.opts.permissionOwner; p != nil && p.assets != nil {
+		loc = p.localizer
+	}
 	getLocale := func() string {
 		if utility := i.opts.Utility; utility != nil {
 			if preferred := utility.PreferredLocalizations(); len(preferred) > 0 {

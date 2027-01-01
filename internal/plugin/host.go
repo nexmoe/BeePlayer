@@ -85,10 +85,14 @@ type MenuHost interface {
 }
 
 type SubtitleProvider struct {
-	ID       string
-	Name     string
-	Search   func(map[string]any) (any, error)
-	Download func(any) ([]string, error)
+	ID              string
+	Name            string
+	Structured      bool
+	Fingerprint     string
+	Search          func(map[string]any) (any, error)
+	Download        func(any) ([]string, error)
+	SearchContext   func(context.Context, map[string]any) (any, error)
+	DownloadContext func(context.Context, any) ([]string, error)
 }
 
 type SubtitleHost interface {

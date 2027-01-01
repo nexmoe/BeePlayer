@@ -140,10 +140,11 @@ func openLibrary(path string) (*Library, error) {
 	if err != nil {
 		return nil, err
 	}
-	bindAndroidJavaVM(handle)
 	lib, err := bindLibrary(func(name string) (uintptr, error) { return purego.Dlsym(handle, name) })
 	if err != nil {
 		purego.Dlclose(handle)
+	} else {
+		bindAndroidJavaVM(handle)
 	}
 	return lib, err
 }

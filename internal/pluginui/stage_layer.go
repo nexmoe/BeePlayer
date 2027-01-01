@@ -54,6 +54,7 @@ type DanmakuComment struct {
 	Text     string      `json:"text"`
 	Color    string      `json:"color,omitempty"` // default "#FFFFFF"
 	Mode     DanmakuMode `json:"mode"`
+	Opacity  float32     `json:"opacity,omitempty"`  // (0, 1] scales the global opacity
 	FontSize float32     `json:"fontSize,omitempty"` // 0 inherits DanmakuConfig.FontSize
 }
 
@@ -87,6 +88,13 @@ type PositionedDanmaku struct {
 	Height  float32
 	Lane    int
 	Alpha   float32
+}
+
+func (c DanmakuComment) alpha(base float32) float32 {
+	if c.Opacity > 0 && c.Opacity < 1 {
+		return base * c.Opacity
+	}
+	return base
 }
 
 type danmakuTrackKey struct {
@@ -332,7 +340,7 @@ func (e *DanmakuEngine) FrameInto(nowSec float64, viewportW, viewportH float32, 
 	}
 	for i, item := range items {
 		c := &e.sorted[item.index]
-		dst[i] = PositionedDanmaku{Comment: *c.DanmakuComment, X: item.x, Y: item.y, Width: c.width, Height: laneH, Lane: item.lane, Alpha: e.cfg.Opacity}
+		dst[i] = PositionedDanmaku{Comment: *c.DanmakuComment, X: item.x, Y: item.y, Width: c.width, Height: laneH, Lane: item.lane, Alpha: c.alpha(e.cfg.Opacity)}
 	}
 	return dst
 }
@@ -520,7 +528,6 @@ func (e *DanmakuEngine) RenderDanmakuOverlay(p *ui.Painter, bounds ui.Rect, nowS
 	if len(items) == 0 {
 		return 0
 	}
-	shadow := s.RGBA(0, 0, 0, 0.72*e.cfg.Opacity)
 	p.Clip(bounds, 0, func() {
 		for _, item := range items {
 			c := &e.sorted[item.index]
@@ -543,8 +550,9 @@ func (e *DanmakuEngine) RenderDanmakuOverlay(p *ui.Painter, bounds ui.Rect, nowS
 				e.layoutCache[key] = layout
 			}
 			x, y := bounds.X+item.x, bounds.Y+item.y
-			p.Text(layout, x+1, y+1, shadow)
-			p.Text(layout, x, y, c.color.Alpha(e.cfg.Opacity))
+			opacity := c.alpha(e.cfg.Opacity)
+			p.Text(layout, x+1, y+1, s.RGBA(0, 0, 0, 0.72*opacity))
+			p.Text(layout, x, y, c.color.Alpha(opacity))
 		}
 	})
 	return len(items)
@@ -605,7 +613,16 @@ func (st *StageState) Danmaku() *DanmakuEngine {
 	return st.danmaku
 }
 
-// VersionSignal returns a reactive signal bumped on segment/marker/HUD updates.
+// InvalidateDanmaku schedules a repaint even when playback is paused.
+// Call it on the UI thread after changing a track.
+func (st *StageState) InvalidateDanmaku() {
+	st.mu.Lock()
+	rev := st.nextRevLocked()
+	st.mu.Unlock()
+	st.version.Set(rev)
+}
+
+// VersionSignal returns a reactive signal bumped on segment/marker/HUD/track updates.
 func (st *StageState) VersionSignal() *ui.Signal[uint64] {
 	return st.version
 }

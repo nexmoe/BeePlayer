@@ -45,7 +45,7 @@ func (p *ShooterProvider) Search(ctx context.Context, r SearchRequest) ([]Candid
 	if err != nil {
 		return nil, err
 	}
-	body := formBody(url.Values{"filehash": {hash}, "pathinfo": {media}, "format": {"json"}})
+	body := formBody(url.Values{"filehash": {hash}, "pathinfo": {filepath.Base(media)}, "format": {"json"}})
 	headers := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}, "Accept": {"application/json"}}
 	data, err := requestBytes(ctx, p.client, http.MethodPost, p.endpoint, body, headers)
 	if err != nil {
@@ -73,7 +73,7 @@ func (p *ShooterProvider) Search(ctx context.Context, r SearchRequest) ([]Candid
 	title := strings.TrimSuffix(filepath.Base(media), filepath.Ext(media))
 	for i, item := range response {
 		result := Candidate{ProviderID: p.ID(), ID: strconv.Itoa(i + 1), Name: title,
-			Description: item.Description, Delay: time.Duration(item.Delay) * time.Millisecond}
+			Description: item.Description, Delay: time.Duration(item.Delay) * time.Millisecond, HashMatch: true}
 		names := make(map[string]int)
 		for _, file := range item.Files {
 			if file.Link == "" {

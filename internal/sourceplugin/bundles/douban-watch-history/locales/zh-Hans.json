@@ -1,0 +1,19 @@
+{
+  "name": "豆瓣观影记录",
+  "description": "通过 MCP 查询豆瓣公开的影视、图书和音乐记录，浏览影视榜单、搜索影视和查看电影详情。",
+  "account": "豆瓣账号",
+  "userId": "豆瓣用户 ID",
+  "userId.helpTitle": "如何获取用户 ID",
+  "userId.help": "打开豆瓣并登录，点击头像进入个人主页，复制地址栏中 /people/ 后面的部分。例如 /people/229981655/ 的用户 ID 是 229981655。也可以直接粘贴完整的个人主页链接。插件无需登录豆瓣即可读取公开记录。",
+  "userId.openDouban": "打开豆瓣「我的」",
+  "userId.placeholder": "用户 ID 或个人主页链接",
+  "userId.required": "请在「设置 → 插件设置 → 豆瓣观影记录」中填写豆瓣用户 ID。",
+  "userId.invalid": "请填写豆瓣用户 ID，或粘贴包含 /people/ID/ 的豆瓣个人主页链接。",
+  "pagination.invalid": "start 必须是非负整数，count 必须是 1 到 20 之间的整数。",
+  "request.failed": "豆瓣请求失败。",
+  "response.invalid": "豆瓣返回的数据格式异常。",
+  "interest.invalid": "影视支持看过、想看和在看，图书支持读过和想读，音乐支持听过。",
+  "collection.invalid": "请选择工具参数中列出的榜单。",
+  "search.invalid": "请输入 1 到 200 个字符的搜索词。",
+  "movieId.invalid": "请输入数字形式的豆瓣电影条目 ID，并以文本传入。"
+}

@@ -147,3 +147,34 @@ func TestPlayerLifecycle(t *testing.T) {
 		}
 	})
 }
+
+func TestLocaleChange(t *testing.T) {
+	t.Run("user tests local chart recommendations before and after a language change", func(t *testing.T) {
+		// Given a plugin that translates chart names on activation and on locale changes.
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "locales"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{
+			"Info.json":       `{"beeplayerApiVersion":2,"name":"Charts","identifier":"org.example.charts","version":"1","entry":"main.js","author":{"name":"A"},"i18n":{"defaultLocale":"en","dir":"locales"}}`,
+			"locales/ja.json": `{"title":"映画"}`,
+			"locales/ko.json": `{"title":"영화"}`,
+			"main.js":         `function refresh(){globalThis.title = beeplayer.i18n.t("title")} refresh(); globalThis.stop=beeplayer.app.onLocaleChanged(refresh);`,
+			"case.js": `test("user changes language",async ctx=>{
+			  ctx.app.setLocale("ja"); await ctx.activate(); expect(ctx.eval("title")).toBe("映画");
+			  ctx.app.setLocale("ko-KR"); expect(ctx.eval("title")).toBe("영화");
+			  ctx.eval("stop()"); ctx.app.setLocale("ja"); expect(ctx.eval("title")).toBe("영화");
+			})`,
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// When the user runs the plugin test suite.
+		result, err := Run(dir, Options{Files: []string{"case.js"}})
+		// Then both languages and the unsubscribe action work in the plugin runtime.
+		if err != nil || result.Passed != 1 || result.Failed != 0 {
+			t.Fatalf("%+v, %v", result, err)
+		}
+	})
+}

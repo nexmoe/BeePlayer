@@ -15,5 +15,8 @@
     "defaultLocale": "en",
     "dir": "locales"
   },
-  "icon": "icon.png"
+  "icon": "icon.png",
+  "screenshots": [
+    "screenshots/preview.jpg"
+  ]
 }

@@ -264,7 +264,10 @@ func TestPlaybackFailureRetriesTrackedEpisode(t *testing.T) {
 		PlaylistKey: key,
 		Title:       "Episode 6",
 		IsNetwork:   true,
-		Resolve: func(context.Context) (TrackedMedia, error) {
+		Resolve: func(ctx context.Context) (TrackedMedia, error) {
+			if !IsPlaybackRetry(ctx) {
+				t.Error("tracked resolver did not receive the retry request")
+			}
 			return TrackedMedia{URL: server.URL + "/fresh.wav", DirectStream: true}, nil
 		},
 	}

@@ -62,6 +62,34 @@ func TestOnlineProvidersLive(t *testing.T) {
 
 }
 
+// surface: the documented public SubVault search and download API.
+func TestSubVaultLive(t *testing.T) {
+	if os.Getenv("BEEPLAYER_LIVE_SUBTITLE_TEST") != "1" {
+		t.Skip("set BEEPLAYER_LIVE_SUBTITLE_TEST=1 to check the public service")
+	}
+	t.Run("user downloads a matching English subtitle without an account", func(t *testing.T) {
+		// Given an episodic title indexed by SubVault.
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		defer cancel()
+		provider := NewSubVaultProvider("", nil)
+		// When the user searches by the title and episode and downloads a match.
+		candidates, err := provider.Search(ctx, SearchRequest{Title: "The Last of Us", Season: 1, Episode: 1,
+			HasSeason: true, HasEpisode: true, Languages: []string{"en"}})
+		if err != nil || len(candidates) == 0 {
+			t.Fatalf("found %d candidates: %v", len(candidates), err)
+		}
+		files, err := provider.Download(ctx, candidates[0])
+		if err != nil || len(files) != 1 {
+			t.Fatalf("downloaded %d files: %v", len(files), err)
+		}
+		// Then the returned file parses to timed subtitle dialogue.
+		cues, err := ParseTranscript(files[0].Data, ".srt", "auto", "en")
+		if err != nil || len(cues) == 0 || cues[0].EndMs <= cues[0].StartMs {
+			t.Fatalf("downloaded text is not a timed subtitle: %v", err)
+		}
+	})
+}
+
 func isLiveNetworkUnavailable(err error) bool {
 	var dnsErr *net.DNSError
 	var netErr net.Error

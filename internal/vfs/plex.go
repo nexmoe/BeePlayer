@@ -13,14 +13,16 @@ import (
 )
 
 type PlexConfig struct {
+	VideoCodecs              VideoCodecs
 	ID, URL, Token, ClientID string
 	Client                   *http.Client
 }
 
 type Plex struct {
-	id    string
-	http  mediaHTTP
-	items mediaCache[plexItem]
+	codecs VideoCodecs
+	id     string
+	http   mediaHTTP
+	items  mediaCache[plexItem]
 }
 
 func plexHeaders(clientID, token string) http.Header {
@@ -39,7 +41,7 @@ func NewPlex(cfg PlexConfig) (*Plex, error) {
 	if cfg.ClientID == "" {
 		cfg.ClientID = "beeplayer-" + cfg.ID
 	}
-	return &Plex{id: cfg.ID, http: newMediaHTTP(base, cfg.Client, plexHeaders(cfg.ClientID, cfg.Token))}, nil
+	return &Plex{codecs: cfg.VideoCodecs, id: cfg.ID, http: newMediaHTTP(base, cfg.Client, plexHeaders(cfg.ClientID, cfg.Token))}, nil
 }
 
 func (p *Plex) ID() string       { return p.id }
@@ -184,6 +186,7 @@ type plexPart struct {
 }
 
 type plexMedia struct {
+	VideoCodec                 string
 	ID                         int64
 	Container, VideoResolution string
 	Duration                   int64
@@ -347,10 +350,16 @@ func (p *Plex) item(ctx context.Context, id string) (plexItem, error) {
 	if !validServerID(id) {
 		return plexItem{}, fs.ErrInvalid
 	}
-	if item, ok := p.items.get(id); ok {
-		return item, nil
+	item, ok := p.items.get(id)
+	if !ok {
+		var err error
+		item, err = p.fetchItem(ctx, id, nil)
+		if err != nil {
+			return plexItem{}, err
+		}
 	}
-	return p.fetchItem(ctx, id, nil)
+	item.Media = preferDirect(p.codecs, item.Media, func(m plexMedia) string { return m.VideoCodec })
+	return item, nil
 }
 
 func (p *Plex) fetchItem(ctx context.Context, id string, query url.Values) (plexItem, error) {

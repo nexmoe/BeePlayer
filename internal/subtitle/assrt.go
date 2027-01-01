@@ -39,6 +39,12 @@ func (p *AssrtProvider) SetToken(token string) {
 	p.token = strings.TrimSpace(token)
 }
 
+func (p *AssrtProvider) ValidateToken(ctx context.Context, token string) error {
+	probe := NewAssrtProvider(p.base, token, p.client)
+	_, err := probe.Search(ctx, SearchRequest{Query: "Elephants Dream"})
+	return err
+}
+
 func (p *AssrtProvider) credential() string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -137,7 +143,15 @@ func (p *AssrtProvider) Search(ctx context.Context, r SearchRequest) ([]Candidat
 	if query == "" {
 		return nil, errors.New("Assrt requires a title")
 	}
-	items, err := p.call(ctx, "/sub/search", url.Values{"q": {query}, "is_file": {"1"}, "no_muxer": {"1"}})
+	params := url.Values{"q": {query}, "is_file": {"1"}, "no_muxer": {"1"}}
+	if year := strconv.Itoa(r.Year); r.Year > 0 && !strings.Contains(query, year) {
+		params.Set("q", query+" "+year)
+	}
+	items, err := p.call(ctx, "/sub/search", params)
+	if err == nil && len(items) == 0 && params.Get("q") != query && ctx.Err() == nil {
+		params.Set("q", query)
+		items, err = p.call(ctx, "/sub/search", params)
+	}
 	if err != nil {
 		return nil, err
 	}

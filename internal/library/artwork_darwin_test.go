@@ -19,6 +19,28 @@ import (
 	"testing"
 )
 
+func TestDownsampleArtworkJPEGSkipsAlphaAndBoundsDecode(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 2400, 1200)), nil); err != nil {
+		t.Fatal(err)
+	}
+	jpegData := encoded.Bytes()
+	display := DownsampleArtworkJPEG(jpegData, 720)
+	size, format, err := image.DecodeConfig(bytes.NewReader(display))
+	if err != nil || format != "jpeg" || size.Width != 720 || size.Height != 360 {
+		t.Fatalf("display artwork = %s %+v, err=%v", format, size, err)
+	}
+	encoded.Reset()
+	logo := image.NewNRGBA(image.Rect(0, 0, 24, 12))
+	logo.SetNRGBA(12, 6, color.NRGBA{R: 255, A: 127})
+	if err := png.Encode(&encoded, logo); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(DownsampleArtworkJPEG(encoded.Bytes(), 8), encoded.Bytes()) {
+		t.Fatal("transparent artwork must keep its original encoding")
+	}
+}
+
 func twoColorArtwork(t *testing.T, format string) []byte {
 	t.Helper()
 	if format == "WebP" {

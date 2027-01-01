@@ -1,0 +1,4 @@
+{
+  "settings.plugin.builtinSource.hikvision": "Access shared folders on your HIKSEMI NAS device over SMB in read-only mode.",
+  "welcome.sources.hikvisionName": "HIKSEMI NAS"
+}

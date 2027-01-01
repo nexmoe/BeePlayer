@@ -64,6 +64,7 @@ func StaticMutations(m plugin.Manifest) []pluginui.SlotMutation {
 type mockWelcome struct {
 	slots     *pluginui.SlotRegistry
 	store     *pluginui.SDUISurfaceStore
+	themes    *pluginui.ThemeManager
 	mu        sync.Mutex
 	callbacks map[string]plugin.HostCallback
 	mounted   map[string]bool
@@ -86,8 +87,29 @@ func (w *mockWelcome) Route(_ context.Context, c plugin.HostCall) (plugin.HostRe
 
 func (w *mockWelcome) UI(_ context.Context, c plugin.HostCall) (plugin.HostResult, error) {
 	a := c.Args
-	id := str(a, 0)
 	var result plugin.HostResult
+	switch c.Method {
+	case "ui.getLayout":
+		if w.themes == nil {
+			return plugin.HostResult{Value: pluginui.Layout{}}, nil
+		}
+		return plugin.HostResult{Value: w.themes.Layout()}, nil
+	case "ui.setLayout":
+		if len(a) == 0 {
+			return result, fmt.Errorf("missing layout argument")
+		}
+		var layout pluginui.Layout
+		if e := convert(a[0], &layout); e != nil {
+			return result, e
+		}
+		return result, w.themes.SetLayout(c.PluginID, layout)
+	case "ui.resetLayout":
+		if w.themes != nil {
+			w.themes.ClearLayout(c.PluginID)
+		}
+		return result, nil
+	}
+	id := str(a, 0)
 	if len(a) == 0 {
 		return result, fmt.Errorf("missing UI arguments")
 	}

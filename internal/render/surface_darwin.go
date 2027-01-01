@@ -1,17 +1,17 @@
-//go:build darwin && !ios
+//go:build darwin
 
 package render
 
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
-	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 )
 
@@ -36,6 +36,7 @@ var coreVideo struct {
 	dictSet                      func(uintptr, uintptr, uintptr)
 	cfRelease                    func(uintptr)
 	surfaceKey                   uintptr
+	metalKey, booleanTrue        uintptr
 	keyCallbacks, valueCallbacks uintptr
 }
 
@@ -78,6 +79,10 @@ func loadPixelBuffers() error {
 		coreVideo.primaries709 = constant(cv, "kCVImageBufferColorPrimaries_ITU_R_709_2")
 		coreVideo.transferKey = constant(cv, "kCVImageBufferTransferFunctionKey")
 		coreVideo.transferLinear = constant(cv, "kCVImageBufferTransferFunction_Linear")
+		if runtime.GOOS == "ios" {
+			coreVideo.metalKey = constant(cv, "kCVPixelBufferMetalCompatibilityKey")
+			coreVideo.booleanTrue = constant(cf, "kCFBooleanTrue")
+		}
 		cg, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			coreVideo.err = err
@@ -123,16 +128,6 @@ type pixelBufferPool struct {
 	width, height int
 }
 
-func newPlatformSurface(lib *mpv.Library, handle uintptr, ctrl *mpv.Controller, signal chan struct{}) (FrameSurface, error) {
-	gl, err := newGLSurface(lib, handle, signal)
-	if err == nil {
-		logger.Logf(logger.General, logger.LevelDebug, "video render backend: CGL/IOSurface")
-		return &fallbackSurface{primary: gl, lib: lib, handle: handle, ctrl: ctrl, signal: signal}, nil
-	}
-	logger.Logf(logger.General, logger.LevelWarning, "CGL/IOSurface unavailable; using software rendering: %v", err)
-	return newPixelBufferSurface(lib, handle, signal)
-}
-
 type pixelBufferSurface struct {
 	sw       *SoftwareSurface
 	pool     pixelBufferPool
@@ -176,6 +171,9 @@ func (s *pixelBufferPool) allocate(w, h int, format uint32) error {
 	}
 	defer coreVideo.cfRelease(surfaceAttrs)
 	coreVideo.dictSet(attrs, coreVideo.surfaceKey, surfaceAttrs)
+	if coreVideo.metalKey != 0 {
+		coreVideo.dictSet(attrs, coreVideo.metalKey, coreVideo.booleanTrue)
+	}
 	for i := range s.pool {
 		rc := coreVideo.create(0, uintptr(w), uintptr(h), format, attrs, &s.pool[i])
 		if rc != 0 || s.pool[i] == 0 || coreVideo.ioSurface(s.pool[i]) == 0 {
@@ -203,6 +201,9 @@ func (s *pixelBufferSurface) Render(w, h, slot int) (ui.VideoPicture, error) {
 		for i, p := range s.pool.pool {
 			s.pictures[i] = video.PicturePixelBuffer(p)
 		}
+	}
+	if s.pictures[slot] == (ui.VideoPicture{}) {
+		return s.sw.Render(w, h, slot)
 	}
 	p := s.pool.pool[slot]
 	if coreVideo.lock(p, 0) != 0 {

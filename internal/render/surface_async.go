@@ -13,8 +13,9 @@ import (
 const frameSlots = 4
 
 type publishedFrame struct {
-	picture    ui.VideoPicture
-	generation uint64
+	picture      ui.VideoPicture
+	generation   uint64
+	presentation uint64
 }
 
 // A mailbox stores two slot numbers in one atomic word. Zero means no slot
@@ -44,6 +45,9 @@ type asyncSurface struct {
 	size         atomic.Pointer[frameSize]
 	force        atomic.Bool
 	hdr          atomic.Bool
+	hdrPeak      atomic.Int32
+	rendered     atomic.Uint64
+	presentation atomic.Uint64 // odd while hidden, changes at each visibility boundary
 	output       atomic.Pointer[nativePresenter]
 	hdrAvailable atomic.Bool
 	mailbox      atomic.Uint32
@@ -103,6 +107,7 @@ func signalFrame(signal chan struct{}) {
 }
 
 type hdrChange struct {
+	peak    int32
 	enabled bool
 	restore func() error
 	err     error
@@ -111,6 +116,7 @@ type hdrChange struct {
 func (s *asyncSurface) run(surface FrameSurface) {
 	var size frameSize
 	var hdr bool
+	var peak int32
 	var output *nativePresenter
 	var restore func() error
 	var changing chan hdrChange
@@ -128,7 +134,7 @@ func (s *asyncSurface) run(surface FrameSurface) {
 			}
 			if restore != nil {
 				changing = make(chan hdrChange, 1)
-				go s.configureHDR(false, restore, changing)
+				go s.configureHDR(false, 0, restore, changing)
 				s.finishHDRChange(surface, changing)
 			}
 			return
@@ -139,20 +145,27 @@ func (s *asyncSurface) run(surface FrameSurface) {
 			changing = nil
 			if change.err != nil {
 				logger.Logf(logger.General, logger.LevelWarning, "configure video HDR: %v", change.err)
-				s.hdr.CompareAndSwap(change.enabled, hdr)
+				s.hdr.Store(false)
+				hdr, peak, restore = false, 0, nil
+				hdrTarget.setHDR(false, output)
 				s.hdrAvailable.Store(false)
 			} else {
-				hdr, restore = change.enabled, change.restore
+				hdr, peak, restore = change.enabled, change.peak, change.restore
 				hdrTarget.setHDR(hdr, output)
 			}
 			s.force.Store(true)
 		case <-s.signal:
 		}
 
-		if hdrTarget != nil && hdrTarget.supportsHDR() {
-			if wanted := s.hdr.Load(); changing == nil && wanted != hdr {
+		if hdrTarget != nil {
+			// Losing the native backend still requires an options rollback.
+			// A pending transition drains first, then we consume the newest
+			// request without rendering a frame for an obsolete screen.
+			wanted := s.hdr.Load() && s.hdrAvailable.Load() && hdrTarget.supportsHDR()
+			nextPeak := s.hdrPeak.Load()
+			if changing == nil && (wanted != hdr || (wanted && peak != nextPeak)) {
 				changing = make(chan hdrChange, 1)
-				go s.configureHDR(wanted, restore, changing)
+				go s.configureHDR(wanted, nextPeak, restore, changing)
 			}
 			if target := s.output.Load(); target != output {
 				output = target
@@ -164,7 +177,8 @@ func (s *asyncSurface) run(surface FrameSurface) {
 		// after Update stays queued, even if Update reports no new frame.
 		newFrame := surface.Update()&mpv.RenderUpdateFrame != 0
 		next := s.size.Load()
-		if changing != nil || next == nil || !validSurfaceSize(next.w, next.h) {
+		presentation := s.presentation.Load()
+		if presentation&1 != 0 || changing != nil || next == nil || !validSurfaceSize(next.w, next.h) {
 			// Advanced control also requires servicing updates when hidden.
 			if newFrame {
 				surface.Skip()
@@ -181,12 +195,16 @@ func (s *asyncSurface) run(surface FrameSurface) {
 		pic, err := surface.Render(size.w, size.h, slot)
 		if err == nil {
 			generation++
-			s.frames[slot] = publishedFrame{picture: pic, generation: generation}
+			if newFrame {
+				s.rendered.Add(1)
+			}
+			s.frames[slot] = publishedFrame{picture: pic, generation: generation, presentation: presentation}
 			s.failure.Store(nil)
 			s.publish(slot)
 			surface.ReportSwap()
 			if s.hdrAvailable.Load() && !hdrTarget.supportsHDR() {
 				s.hdrAvailable.Store(false)
+				signalFrame(s.signal)
 			}
 		} else {
 			s.failure.Store(&err)
@@ -230,12 +248,20 @@ func (s *asyncSurface) finishHDRChange(surface FrameSurface, changing <-chan hdr
 	}
 }
 
-func (s *asyncSurface) configureHDR(enabled bool, restore func() error, done chan<- hdrChange) {
-	change := hdrChange{enabled: enabled}
-	if enabled {
-		change.restore, change.err = s.ctrl.ConfigureHDROutput()
-	} else if restore != nil {
+func (s *asyncSurface) configureHDR(enabled bool, peak int32, restore func() error, done chan<- hdrChange) {
+	change := hdrChange{enabled: enabled, peak: peak}
+	if restore != nil {
 		change.err = restore()
+	}
+	if change.err == nil && enabled {
+		// In the floating-point path mpv's automatic target compresses
+		// highlights below reference white when the OS exposes only a
+		// headroom ratio. Retain the tested EDR fallback in that case.
+		if peak == 0 {
+			change.restore, change.err = s.ctrl.ConfigureHDROutput()
+		} else {
+			change.restore, change.err = s.ctrl.ConfigureHDROutputAtPeak(int(peak))
+		}
 	}
 	done <- change
 }

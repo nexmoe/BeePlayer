@@ -34,34 +34,38 @@ type TrackedMedia struct {
 	URL         string
 	// MediaKey is the stable identity for this media across route switches,
 	// signed URL refreshes, loopback proxy restarts, and offline copies.
-	MediaKey    string
+	MediaKey string
+	// FileVersion identifies a gateway-backed file independently of its session URL.
+	FileVersion string
 	PlaylistKey string
 	// HistoryURL is the stable source location to reopen after this stream expires.
-	HistoryURL      string
-	HistoryName     string
-	HistorySource   string
-	HistoryAliases  []string
-	Title           string
-	Subtitle        string
-	ArtworkKey      string
-	SeriesID        string
-	EpisodeID       string
-	ScopeKey        string
-	Loopback        bool
-	DirectStream    bool
-	SourcePinned    bool
-	HLS             bool
-	PreserveReferer bool
-	AdFilter        *hls.AdFilter
-	ExpiresAt       int64
-	preparedHLS     *hls.Session
-	AllowsStreamURL func(string) bool
-	Live            bool
-	HTTPHeaders     http.Header
-	OfflineCopy     bool
-	Resume          float64
-	Subtitles       []TrackedSubtitle
-	Segments        []model.MediaSegment
+	HistoryURL         string
+	HistoryName        string
+	HistorySource      string
+	HistoryAliases     []string
+	Title              string
+	SubtitleTitleAlias string
+	ReleaseYear        int
+	Subtitle           string
+	ArtworkKey         string
+	SeriesID           string
+	EpisodeID          string
+	ScopeKey           string
+	Loopback           bool
+	DirectStream       bool
+	SourcePinned       bool
+	HLS                bool
+	PreserveReferer    bool
+	AdFilter           *hls.AdFilter
+	ExpiresAt          int64
+	preparedHLS        *hls.Session
+	AllowsStreamURL    func(string) bool
+	Live               bool
+	HTTPHeaders        http.Header
+	OfflineCopy        bool
+	Resume             float64
+	Subtitles          []TrackedSubtitle
+	Segments           []model.MediaSegment
 	// LoadSegments runs once in the background after the file has loaded.
 	LoadSegments func() []model.MediaSegment
 	Progress     func(TrackedProgress)
@@ -118,8 +122,16 @@ type trackedPlaylistState struct {
 	mu          sync.Mutex
 	items       map[string]TrackedPlaylistItem
 	preResolved map[string]*TrackedMedia
+	retryID     int64
 	cancelLoad  context.CancelFunc
 	closed      bool
+}
+
+type playbackRetryContextKey struct{}
+
+// IsPlaybackRetry reports whether the resolver is running for the player's Retry button.
+func IsPlaybackRetry(ctx context.Context) bool {
+	return ctx.Value(playbackRetryContextKey{}) == true
 }
 
 func (c *Core) setPendingMedia(media *TrackedMedia) {
@@ -188,6 +200,7 @@ func (c *Core) closeTrackedPlaylist() {
 	pre := c.trackedPlaylist.preResolved
 	c.trackedPlaylist.preResolved = nil
 	c.trackedPlaylist.items = nil
+	c.trackedPlaylist.retryID = 0
 	c.trackedPlaylist.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -207,6 +220,7 @@ func (c *Core) clearTrackedPlaylist() {
 	pre := c.trackedPlaylist.preResolved
 	c.trackedPlaylist.preResolved = nil
 	c.trackedPlaylist.items = nil
+	c.trackedPlaylist.retryID = 0
 	c.trackedPlaylist.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -343,6 +357,8 @@ func (c *Core) resolveTrackedPlaylistOnLoad() *TrackedMedia {
 		c.trackedPlaylist.mu.Unlock()
 		return nil
 	}
+	retryID := c.trackedPlaylist.retryID
+	c.trackedPlaylist.retryID = 0
 	var pre *TrackedMedia
 	if c.trackedPlaylist.preResolved != nil {
 		pre = c.trackedPlaylist.preResolved[id]
@@ -361,7 +377,21 @@ func (c *Core) resolveTrackedPlaylistOnLoad() *TrackedMedia {
 		c.trackedPlaylist.mu.Unlock()
 	}()
 
-	if pre == nil {
+	retrying := false
+	if retryID != 0 {
+		if pos, err := c.MPV.GetInt("playlist-pos"); err == nil && pos >= 0 {
+			entryID, _ := c.MPV.GetInt("playlist/" + stringInt(int(pos)) + "/id")
+			retrying = entryID == retryID
+		}
+	}
+	if retrying {
+		ctx = context.WithValue(ctx, playbackRetryContextKey{}, true)
+		if pre != nil {
+			pre.Close()
+			pre = nil
+		}
+	}
+	if pre == nil && !retrying {
 		pre = c.takeEpisodePreload(id)
 	} else {
 		c.cancelEpisodePreload()
@@ -505,6 +535,7 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 	oldPre := c.trackedPlaylist.preResolved
 	initialCopy := initial
 	c.trackedPlaylist.cancelLoad = nil
+	c.trackedPlaylist.retryID = 0
 	c.trackedPlaylist.items = itemMap
 	c.trackedPlaylist.preResolved = map[string]*TrackedMedia{
 		mediaIdentity(startItem.PlaylistKey): &initialCopy,
@@ -525,10 +556,10 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 	c.behavior.manual = manual
 	c.behavior.autoAddPath = ""
 
-	previous := c.Info.Snapshot()
+	previous := c.Info.published()
 	c.cancelWorkers(false)
 	c.Info.SetThumbnails(nil, 0)
-	c.Info.Update(func(s *Snapshot) {
+	c.Info.updateScalars(true, func(s *Snapshot) {
 		s.CurrentURL = initial.URL
 		s.MediaKey = initial.stableMediaKey()
 		s.SeriesID, s.EpisodeID = initial.SeriesID, initial.EpisodeID
@@ -557,7 +588,7 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 		} else {
 			c.Info.SetState(previous.State)
 		}
-		c.Info.Update(func(s *Snapshot) {
+		c.Info.updateScalars(true, func(s *Snapshot) {
 			s.CurrentURL = previous.CurrentURL
 			s.MediaKey = previous.MediaKey
 			s.SeriesID, s.EpisodeID = previous.SeriesID, previous.EpisodeID
@@ -577,9 +608,51 @@ func (c *Core) OpenTrackedPlaylist(items []TrackedPlaylistItem, startIndex int, 
 
 	c.behavior.shuffleMu.Lock()
 	c.behavior.shuffleCount = 0
-	c.Info.Update(func(s *Snapshot) { s.Shuffle = false })
+	c.Info.updateScalars(true, func(s *Snapshot) { s.Shuffle = false })
 	c.behavior.shuffleMu.Unlock()
 	return nil
+}
+
+// AppendTrackedPlaylist adds lazily resolved items to the current queue.
+// The returned count lets a caller report a partially completed append.
+func (c *Core) AppendTrackedPlaylist(items []TrackedPlaylistItem) (int, error) {
+	if err := c.requireMPV(); err != nil {
+		return 0, err
+	}
+	c.behavior.openMu.Lock()
+	defer c.behavior.openMu.Unlock()
+	added := 0
+	for _, item := range items {
+		key := mediaIdentity(item.PlaylistKey)
+		c.trackedPlaylist.mu.Lock()
+		if c.trackedPlaylist.closed {
+			c.trackedPlaylist.mu.Unlock()
+			return added, errors.New("player is shutting down")
+		}
+		if c.trackedPlaylist.items == nil {
+			c.trackedPlaylist.items = make(map[string]TrackedPlaylistItem)
+		}
+		old, existed := c.trackedPlaylist.items[key]
+		c.trackedPlaylist.items[key] = item
+		c.trackedPlaylist.mu.Unlock()
+		if err := c.MPV.Command("loadfile", item.PlaylistKey, "append"); err != nil {
+			c.trackedPlaylist.mu.Lock()
+			if existed {
+				c.trackedPlaylist.items[key] = old
+			} else {
+				delete(c.trackedPlaylist.items, key)
+			}
+			c.trackedPlaylist.mu.Unlock()
+			return added, err
+		}
+		if c.behavior.manual == nil {
+			c.behavior.manual = make(map[string]bool)
+		}
+		c.behavior.manual[key] = true
+		c.seedTrackedPlaylistMeta([]TrackedPlaylistItem{item})
+		added++
+	}
+	return added, nil
 }
 
 // Add entries to the end (prependBefore == 0) or before the existing queue.

@@ -38,7 +38,8 @@ func WarmFirst(ctx context.Context, raw string, opts Options) {
 	if s.cacheKey(p, segment) == "" {
 		return
 	}
-	if _, _, ok := s.cached(p, segment); ok {
+	if body := s.cached(p, segment); body != nil {
+		body.close()
 		return
 	}
 	resp, err := s.fetch(ctx, segment, http.MethodGet, "")
@@ -50,8 +51,10 @@ func WarmFirst(ctx context.Context, raw string, opts Options) {
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > limit || resp.Request.Response != nil || freshness(resp) == 0 {
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err == nil && len(data) <= limit && ctx.Err() == nil {
-		s.storeCached(p, segment, resp, data)
+	var buffer segmentBuffer
+	defer buffer.close()
+	n, err := io.Copy(&buffer, io.LimitReader(resp.Body, limit+1))
+	if err == nil && n <= limit && ctx.Err() == nil {
+		s.storeCached(p, segment, resp, &buffer.segmentBody)
 	}
 }

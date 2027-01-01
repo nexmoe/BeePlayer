@@ -2,6 +2,7 @@ package plugincmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -27,15 +28,20 @@ type diagnostic struct {
 }
 
 type checkResult struct {
-	OK          bool         `json:"ok"`
-	Diagnostics []diagnostic `json:"diagnostics"`
+	Target        *plugin.HostProfile         `json:"target,omitempty"`
+	Compatibility *plugin.CompatibilityReport `json:"compatibility,omitempty"`
+	OK            bool                        `json:"ok"`
+	Diagnostics   []diagnostic                `json:"diagnostics"`
 }
 
 func (r checkResult) String() string {
-	if r.OK {
-		return "Plugin check passed"
+	if r.OK && r.Target == nil {
+		return "Plugin check passed (static checks only, target device unverified)"
 	}
 	var lines []string
+	if r.Compatibility != nil {
+		lines = append(lines, "Host compatibility: "+r.Compatibility.Status)
+	}
 	for _, d := range r.Diagnostics {
 		lines = append(lines, fmt.Sprintf("%s:%d %s %s\n  %s", d.File, d.Line, d.Code, d.Message, d.Hint))
 	}
@@ -68,7 +74,7 @@ func (a *audit) line(s string) int {
 }
 
 func (a *audit) permission(line int, p, usage string) {
-	if p != "" && !a.m.HasPermission(p) {
+	if p != "" && !a.m.DeclaresPermission(p) {
 		spec, _ := plugin.LookupPermission(p)
 		for _, d := range a.Diagnostics {
 			if d.File == a.file && d.Line == line && d.Code == plugin.ERR_PERMISSION_MISSING && strings.HasSuffix(d.Message, " requires "+p) {
@@ -89,8 +95,25 @@ func (a *audit) asset(line int, name string) {
 	}
 }
 
-func check(dir string) checkResult {
-	a := &audit{checkResult: checkResult{true, []diagnostic{}}, file: "Info.json", perms: docsgen.APIPermissions()}
+func check(dir string) checkResult { return checkAgainst(dir, nil) }
+
+func (c *cli) checkTarget(dir, target string) checkResult {
+	if target == "" {
+		return check(dir)
+	}
+	data, err := os.ReadFile(localPath(c.cwd, target))
+	var profile plugin.HostProfile
+	if err == nil {
+		err = json.Unmarshal(data, &profile)
+	}
+	if err != nil {
+		return checkResult{Diagnostics: []diagnostic{{target, 1, "ERR_TARGET_INVALID", "error", err.Error(), "Export a snapshot with beeplayer-plugin host --json."}}}
+	}
+	return checkAgainst(dir, &profile)
+}
+
+func checkAgainst(dir string, profile *plugin.HostProfile) checkResult {
+	a := &audit{checkResult: checkResult{OK: true, Diagnostics: []diagnostic{}, Target: profile}, file: "Info.json", perms: docsgen.APIPermissions()}
 	invalid := func(err error) checkResult {
 		a.issue(1, plugin.ERR_MANIFEST_INVALID, err.Error(), "")
 		return a.checkResult
@@ -115,6 +138,36 @@ func check(dir string) checkResult {
 		return invalid(err)
 	}
 	a.m = m
+	if profile != nil {
+		r := plugin.EvaluateTarget(m, *profile)
+		a.Compatibility = &r
+		if r.Status == "blocked" || r.Status == "unknown" {
+			a.OK = false
+		}
+		for _, issue := range r.Issues {
+			level := "error"
+			if strings.HasPrefix(issue.Code, "WARN_") || r.Status == "degraded" {
+				level = "warning"
+			}
+			field, _, _ := strings.Cut(issue.Path, "[")
+			if issue.Capability != "" && strings.Contains(a.source, issue.Capability) {
+				field = issue.Capability
+			} else if strings.HasPrefix(issue.Code, "ERR_DEPENDENCY_") {
+				field = issue.Required
+			}
+			parts := []string{issue.Path}
+			if issue.Capability != "" {
+				parts = append(parts, issue.Capability)
+			}
+			if issue.Required != "" {
+				parts = append(parts, "requires", issue.Required)
+			}
+			if issue.Actual != "" {
+				parts = append(parts, "found", issue.Actual)
+			}
+			a.Diagnostics = append(a.Diagnostics, diagnostic{a.file, a.line(field), issue.Code, level, strings.Join(parts, " "), issue.Action})
+		}
+	}
 	if shape != nil {
 		a.issue(1, plugin.ERR_MANIFEST_INVALID, shape.Error(), "")
 	}
@@ -123,6 +176,11 @@ func check(dir string) checkResult {
 			continue
 		}
 		a.asset(a.line(name), name)
+	}
+	for _, name := range m.Screenshots {
+		if err := plugin.CheckScreenshot(root.FS(), name); err != nil {
+			a.issue(a.line(name), plugin.ERR_MANIFEST_INVALID, err.Error(), "Use a PNG or JPEG inside the plugin bundle.")
+		}
 	}
 	if m.I18n.Dir != "" {
 		if st, e := root.Stat(m.I18n.Dir); e != nil || !st.IsDir() {
@@ -147,6 +205,35 @@ func check(dir string) checkResult {
 	}
 	if len(c.Themes) > 0 {
 		a.permission(a.line("themes"), plugin.PermissionThemeOverride, "themes")
+		for _, item := range c.Themes {
+			if item.Layout != (pluginui.Layout{}) {
+				a.permission(a.line("layout"), plugin.PermissionUIModify, "themes.layout")
+				if err := item.Layout.Validate(); err != nil {
+					a.issue(a.line("layout"), plugin.ERR_MANIFEST_INVALID, err.Error(), "Use valid layout values from manifest.schema.json.")
+				}
+			}
+			if item.File != "" {
+				file := strings.TrimPrefix(item.File, "@plugin/")
+				if data, err := root.ReadFile(file); err == nil {
+					if _, err := pluginui.DecodeThemeTokens(data, item.Tokens); err != nil {
+						prevFile, prevSource := a.file, a.source
+						a.file, a.source = file, string(data)
+						line := 1
+						if _, rest, ok := strings.Cut(err.Error(), "\""); ok {
+							if k, _, ok := strings.Cut(rest, "\""); ok && k != "" {
+								line = a.line(k)
+							}
+						}
+						a.issue(line, plugin.ERR_MANIFEST_INVALID, err.Error(), "Use valid hex colors and supported appearance tokens.")
+						a.file, a.source = prevFile, prevSource
+					}
+				}
+			} else if len(item.Tokens) > 0 {
+				if err := pluginui.ValidateTokens(item.Tokens); err != nil {
+					a.issue(a.line("tokens"), plugin.ERR_MANIFEST_INVALID, err.Error(), "Use valid hex colors and supported appearance tokens.")
+				}
+			}
+		}
 	}
 	if len(c.AgentSkills) > 0 {
 		a.permission(a.line("agentSkills"), plugin.PermissionAgentExtend, "agentSkills")
@@ -253,4 +340,26 @@ func (a *audit) module(line int, s string) {
 	if s != "" {
 		a.asset(line, path.Join(path.Dir(a.file), s))
 	}
+}
+
+// releaseInfo extracts the normalized manifest and checksum from the actual
+// distributable. This command neither fetches the URL nor publishes anything.
+func (c *cli) releaseInfo(pos []string, f flags) (plugin.StoreRelease, error) {
+	var release plugin.StoreRelease
+	if len(pos) != 1 {
+		return release, errors.New("release-info requires one package")
+	}
+	u, err := url.Parse(f["url"])
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return release, errors.New("supply an HTTPS archive URL with --url")
+	}
+	preview, err := plugin.InspectPackage(localPath(c.cwd, pos[0]))
+	if err != nil {
+		return release, err
+	}
+	release = plugin.StoreRelease{Version: preview.Manifest.Version, URL: u.String(), Channel: f.get("channel", "stable"), SHA256: preview.SHA256, Manifest: &preview.Manifest}
+	if err := addReleasePresentation(&release, preview); err != nil {
+		return plugin.StoreRelease{}, err
+	}
+	return release, nil
 }

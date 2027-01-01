@@ -1,0 +1,4 @@
+{
+  "settings.plugin.builtinSource.synology": "Synology 기기의 SMB 공유 폴더에 읽기 전용으로 연결합니다.",
+  "welcome.sources.synologyName": "Synology"
+}

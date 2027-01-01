@@ -628,7 +628,7 @@ func (s *Scanner) prepare(ctx context.Context, provider vfs.Provider, root strin
 		})
 	}
 	parsed := ParseFilename(path.Join(dir.displayPath, name))
-	if dir.displayPath == "" && root != "" && provider.Kind() != vfs.SourcePlex && provider.Kind() != vfs.SourceJellyfin && provider.Kind() != vfs.SourceEmby && provider.Kind() != vfs.SourceFnOS {
+	if dir.displayPath == "" && root != "" && !provider.Kind().IsMediaServer() {
 		parsed = ParseFilename(path.Join(dir.path, name))
 	}
 	number, numberErr := strconv.Atoi(entry.Meta["episode"])

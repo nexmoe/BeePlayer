@@ -8,6 +8,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 // One policy per loaded file. Count transitions, not the number of telemetry
@@ -156,7 +157,7 @@ func (c *Core) beginQuickStart(raw string) {
 	}
 }
 func (c *Core) endQuickStart() {
-	if !c.quickStart.Swap(false) || c.Info.Snapshot().Live || !c.canTune("cache-pause-wait") {
+	if !c.quickStart.Swap(false) || c.Info.published().Live || !c.canTune("cache-pause-wait") {
 		return
 	}
 	_ = c.MPV.SetString("file-local-options/cache-pause-wait", number(c.deps.Config.Float(config.KeyCachePauseWait)))
@@ -220,7 +221,11 @@ func (b *bufferTuning) adjustReadAhead(c *Core, s *Snapshot, cfg *config.Store, 
 		return
 	}
 	bytesPerSec := int64(float64(s.Quality.Consumption) / max(.1, s.Speed))
-	back := min((seconds*bytesPerSec+(1<<20)-1)>>20, 512)
+	maxBackMiB := int64(512)
+	if platform.IsMobile() {
+		maxBackMiB = mobileDemuxBackMiB
+	}
+	back := min((seconds*bytesPerSec+(1<<20)-1)>>20, maxBackMiB)
 	if limit := cfg.Int(config.KeyDefaultCacheSize) / 1024; limit > 0 {
 		back = min(back, int64(limit))
 	}
@@ -246,7 +251,7 @@ func (c *Core) wakePausedVideo(s *Snapshot) {
 	if err != nil || pos <= 0 {
 		return
 	}
-	if current := c.Info.Snapshot(); current.PlaybackGeneration == s.PlaybackGeneration &&
+	if current := c.Info.published(); current.PlaybackGeneration == s.PlaybackGeneration &&
 		current.State == model.StatePaused && !current.Seeking && current.Position == s.Position {
 		_ = c.MPV.Command("seek", number(pos), "absolute+exact")
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
@@ -30,6 +31,8 @@ type SystemSync struct {
 	nowShowing  bool
 	nowSnapshot mygo.NowPlayingInfo
 	nowAt       time.Time
+	titleMu     sync.Mutex
+	titleCache  displayTitleCache
 	offs        []func()
 	coreOffs    map[*Core]func()
 	syncing     bool
@@ -70,7 +73,7 @@ func (s *SystemSync) suspend() {
 		return
 	}
 	for _, c := range s.manager.NonIdle() {
-		if c.MPV != nil && c.Info.Snapshot().State == model.StatePlaying {
+		if c.MPV != nil && c.Info.published().State == model.StatePlaying {
 			_ = c.MPV.SetFlag("pause", true)
 		}
 	}
@@ -175,16 +178,63 @@ func (s *SystemSync) desiredPower() (awake, display bool) {
 	if !s.manager.Deps.Config.Bool(config.KeyPreventScreenSaver) {
 		return false, false
 	}
-	for _, c := range s.manager.NonIdle() {
+	allowAudioSaver := s.manager.Deps.Config.Bool(config.KeyAllowScreenSaverForAudio)
+	s.manager.forEachCore(func(c *Core) {
 		v := c.Info.published()
 		if v.State == model.StatePlaying {
 			awake = true
-			if v.IsAudioOnly != model.MediaIsAudio || !s.manager.Deps.Config.Bool(config.KeyAllowScreenSaverForAudio) {
+			if v.IsAudioOnly != model.MediaIsAudio || !allowAudioSaver {
 				display = true
 			}
 		}
-	}
+	})
 	return awake, display
+}
+
+type displayTitleCache struct {
+	gen          uint64
+	url          string
+	title        string
+	mediaTitle   string
+	catalogTitle string
+	catalogShow  string
+	locale       string
+	result       string
+	valid        bool
+}
+
+func (s *SystemSync) cachedDisplayTitle(v *Snapshot) string {
+	loc := i18n.Locale()
+	s.titleMu.Lock()
+	c := &s.titleCache
+	if c.valid &&
+		c.gen == v.PlaybackGeneration &&
+		c.url == v.CurrentURL &&
+		c.title == v.Title &&
+		c.mediaTitle == v.MediaTitle &&
+		c.catalogTitle == v.catalogTitle &&
+		c.catalogShow == v.catalogShow &&
+		c.locale == loc {
+		res := c.result
+		s.titleMu.Unlock()
+		return res
+	}
+	s.titleMu.Unlock()
+	res := v.DisplayTitle(true)
+	s.titleMu.Lock()
+	s.titleCache = displayTitleCache{
+		gen:          v.PlaybackGeneration,
+		url:          v.CurrentURL,
+		title:        v.Title,
+		mediaTitle:   v.MediaTitle,
+		catalogTitle: v.catalogTitle,
+		catalogShow:  v.catalogShow,
+		locale:       loc,
+		result:       res,
+		valid:        true,
+	}
+	s.titleMu.Unlock()
+	return res
 }
 
 func (s *SystemSync) desiredNowPlaying() (mygo.NowPlayingInfo, bool) {
@@ -201,7 +251,7 @@ func (s *SystemSync) desiredNowPlaying() (mygo.NowPlayingInfo, bool) {
 		state = mygo.PlaybackPlaying
 	}
 	info := mygo.NowPlayingInfo{
-		Title:    v.DisplayTitle(true),
+		Title:    s.cachedDisplayTitle(v),
 		Artist:   v.Artist,
 		Album:    v.Album,
 		Artwork:  v.Artwork,

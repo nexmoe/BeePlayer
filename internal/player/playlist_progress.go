@@ -171,11 +171,11 @@ func (c *Core) playlistHistoryEntry(item model.PlaylistItem) model.HistoryEntry 
 // flushCurrentPlaylistProgress commits the active snapshot's playback position to both
 // Core's in-session cache and snapshot.Playlist so the departing item retains exact progress.
 func (c *Core) flushCurrentPlaylistProgress(markWatched bool) {
-	snap := c.Info.Snapshot()
+	snap := c.Info.published()
 	if snap.Live {
 		return
 	}
-	loc := c.activePlaylistLocation(snap)
+	loc := c.activePlaylistLocation(*snap)
 	if loc == "" {
 		return
 	}
@@ -208,7 +208,8 @@ func (c *Core) syncPlaylistProgressToSnapshot(location string) {
 	if !ok {
 		return
 	}
-	c.Info.Update(func(s *Snapshot) {
+	c.Info.updateScalars(true, func(s *Snapshot) {
+		s.Playlist = slices.Clone(s.Playlist)
 		for i := range s.Playlist {
 			if mediaIdentity(s.Playlist[i].Filename) != id {
 				continue
@@ -259,7 +260,8 @@ func (c *Core) refreshPlaylistProgressFromHistory() {
 	}
 	c.playlistMeta.mu.Unlock()
 
-	c.Info.Update(func(s *Snapshot) {
+	c.Info.updateScalars(true, func(s *Snapshot) {
+		s.Playlist = slices.Clone(s.Playlist)
 		for i := range s.Playlist {
 			id := mediaIdentity(s.Playlist[i].Filename)
 			if he, ok := histMap[id]; ok {
@@ -414,7 +416,7 @@ func (c *Core) enrichPlaylist(items []model.PlaylistItem, prev []model.PlaylistI
 // ResetPlaylistItemProgress clears recorded playback progress and watched state for item i,
 // persisting the reset to HistoryStore and removing any mpv watch-later resume file.
 func (c *Core) ResetPlaylistItemProgress(index int) {
-	snap := c.Info.Snapshot()
+	snap := c.Info.published()
 	if index < 0 || index >= len(snap.Playlist) {
 		return
 	}
@@ -431,7 +433,8 @@ func (c *Core) ResetPlaylistItemProgress(index int) {
 	}
 	c.playlistMeta.mu.Unlock()
 
-	c.Info.Update(func(s *Snapshot) {
+	c.Info.updateScalars(true, func(s *Snapshot) {
+		s.Playlist = slices.Clone(s.Playlist)
 		if index >= 0 && index < len(s.Playlist) && mediaIdentity(s.Playlist[index].Filename) == id {
 			s.Playlist[index].Progress = 0
 			s.Playlist[index].Watched = false
@@ -459,7 +462,7 @@ func (c *Core) ResetPlaylistItemProgress(index int) {
 // MarkPlaylistItemWatched marks playlist item i as completely watched in both session
 // state and HistoryStore.
 func (c *Core) MarkPlaylistItemWatched(index int) {
-	snap := c.Info.Snapshot()
+	snap := c.Info.published()
 	if index < 0 || index >= len(snap.Playlist) {
 		return
 	}
@@ -481,7 +484,8 @@ func (c *Core) MarkPlaylistItemWatched(index int) {
 	}
 	c.playlistMeta.mu.Unlock()
 
-	c.Info.Update(func(s *Snapshot) {
+	c.Info.updateScalars(true, func(s *Snapshot) {
+		s.Playlist = slices.Clone(s.Playlist)
 		if index >= 0 && index < len(s.Playlist) && mediaIdentity(s.Playlist[index].Filename) == id {
 			if dur > 0 {
 				s.Playlist[index].Duration = dur

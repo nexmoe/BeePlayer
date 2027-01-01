@@ -58,9 +58,11 @@ function surface(id) {
 function context() {
   return {
     http: {mock: (method,url,response) => host("http",method,url,response)},
+    app: {setLocale: locale => host("setLocale",locale)},
     activate: (event = "onStartup") => host("activate",event),
     eval: expr => host("eval",expr),
     welcome: {slot, routes: () => host("routes")}, main: {slot}, settings: {slot, get: key => host("setting",key), set: (key,v) => host("settingSet",key,v)},
+    theme: {select: id => host("themeSelect",id || ""), snapshot: () => host("themeSnapshot"), presets: () => host("themePresets"), layout: () => host("themeLayout"), setEnabled: on => host("themeEnabled",!!on)},
     renderSDUI: surface,
     logs: {all: () => host("logs",""), errors: () => host("logs","error")},
     state: {

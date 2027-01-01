@@ -98,13 +98,6 @@ func TestGoldenPackages(t *testing.T) {
 				t.Fatal(e)
 			}
 			id := p.Manifest.Identifier
-			if m.State(id) != StateDiscovered {
-				t.Fatal(m.State(id))
-			}
-			// When the user enables the plugin and opens its target window.
-			if e = m.Enable(id); e != nil {
-				t.Fatal(e)
-			}
 			if tc.event != "" {
 				if m.GlobalInstance(id) != nil || m.State(id) != StateReadyLazy || c.static[id].Identifier != id {
 					t.Fatal("expected static registration without JS")
@@ -185,10 +178,10 @@ func TestGoldenPackages(t *testing.T) {
 					t.Fatal(got)
 				}
 			}
-			if e = m.Disable(id); e != nil {
+			if e = m.Uninstall(id); e != nil {
 				t.Fatal(e)
 			}
-			if m.State(id) != StateDisabled || len(c.static)+len(c.surfaces)+len(c.comments) != 0 {
+			if m.Plugin(id) != nil || len(c.static)+len(c.surfaces)+len(c.comments) != 0 {
 				t.Fatal("plugin registrations survived disable")
 			}
 		})

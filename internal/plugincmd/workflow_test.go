@@ -20,7 +20,7 @@ func command(t *testing.T, cwd string, want int, args ...string) []byte {
 }
 
 func TestTemplates(t *testing.T) {
-	for _, name := range []string{"v2-basic", "v2-welcome-page", "v2-osc-stage", "v2-scraper-source"} {
+	for _, name := range []string{"v2-basic", "v2-welcome-page", "v2-osc-stage", "v2-skin", "v2-scraper-source"} {
 		t.Run("user tests and distributes "+name, func(t *testing.T) {
 			// Given an empty workspace, create a project and editor declarations.
 			dir := t.TempDir()

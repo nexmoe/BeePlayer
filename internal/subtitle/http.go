@@ -83,7 +83,7 @@ func requestBytes(ctx context.Context, client *http.Client, method, endpoint str
 		if !validHTTPURL(req.URL) {
 			return errors.New("invalid subtitle service redirect")
 		}
-		if headers != nil && (headers.Get("Authorization") != "" || headers.Get("Api-Key") != "") {
+		if headers.Get("Authorization") != "" || headers.Get("Api-Key") != "" || headers.Get("X-Api-Key") != "" || via[0].URL.Query().Has("api_key") {
 			if req.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 				return errors.New("subtitle API redirected credentials to a different origin")
 			}
@@ -98,6 +98,10 @@ func requestBytes(ctx context.Context, client *http.Client, method, endpoint str
 	}
 	resp, err := c.Do(req)
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return nil, subtitleNetworkError(err)
 	}
 	defer resp.Body.Close()

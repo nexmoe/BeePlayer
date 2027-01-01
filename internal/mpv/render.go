@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -106,37 +108,63 @@ func (l *Library) CreateOpenGLRenderContext(handle, getProc uintptr) (uintptr, i
 // switching formats. The unset value cannot be written back on mpv 0.41.
 // Call from a client goroutine, where mpv can synchronously apply its options.
 func (c *Controller) ConfigureHDROutput() (func() error, error) {
-	options := [...]struct{ name, value string }{
-		{"fbo-format", "rgba16hf"},
-		{"target-trc", "linear"},
-		{"target-prim", "bt.709"},
-		{"target-peak", "1000"},
-		{"tone-mapping", "mobius"},
-		{"icc-profile-auto", "no"},
-	}
-	var previous [len(options)]string
-	for i, option := range options {
-		value, err := c.GetString("options/" + option.name)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", option.name, err)
-		}
-		previous[i] = value
-	}
-	restore := func(n int) error {
+	return c.ConfigureHDROutputAtPeak(1000)
+}
+
+// ConfigureHDROutputAtPeak applies an HDR overlay. Zero leaves target-peak
+// under mpv control. Read back canonical strings to recognize later user edits.
+func (c *Controller) ConfigureHDROutputAtPeak(peak int) (func() error, error) {
+	type change struct{ key, before, applied string }
+	var changes []change
+	restore := sync.OnceValue(func() error {
 		var errs error
-		for i := n - 1; i >= 0; i-- {
-			if err := c.SetString("options/"+options[i].name, previous[i]); err != nil {
-				errs = errors.Join(errs, fmt.Errorf("restore %s: %w", options[i].name, err))
+		for i := len(changes) - 1; i >= 0; i-- {
+			ch := changes[i]
+			current, err := c.GetString(ch.key)
+			if err == nil && current != ch.applied {
+				continue
+			}
+			if err == nil {
+				err = c.SetString(ch.key, ch.before)
+			}
+			if err != nil {
+				errs = errors.Join(errs, fmt.Errorf("restore %s: %w", ch.key, err))
 			}
 		}
 		return errs
-	}
-	for i, option := range options {
-		if err := c.SetString("options/"+option.name, option.value); err != nil {
-			return nil, errors.Join(fmt.Errorf("set %s: %w", option.name, err), restore(i))
+	})
+	for _, option := range []struct{ name, value string }{
+		{"fbo-format", "rgba16hf"}, {"target-trc", "linear"}, {"target-prim", "bt.709"},
+		{"target-peak", strconv.Itoa(peak)}, {"tone-mapping", "mobius"}, {"icc-profile-auto", "no"},
+	} {
+		key := "options/" + option.name
+		before, err := c.GetString(key)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("read %s: %w", key, err), restore())
 		}
+		if before == option.value {
+			continue
+		}
+		switch option.name {
+		case "tone-mapping":
+			if before != "auto" {
+				continue
+			}
+		case "target-peak":
+			if peak < 10 || peak > 10000 || before != "auto" {
+				continue
+			}
+		}
+		if err = c.SetString(key, option.value); err != nil {
+			return nil, errors.Join(fmt.Errorf("set %s: %w", key, err), restore())
+		}
+		applied, err := c.GetString(key)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("verify %s: %w", key, err), c.SetString(key, before), restore())
+		}
+		changes = append(changes, change{key, before, applied})
 	}
-	return func() error { return restore(len(options)) }, nil
+	return restore, nil
 }
 
 // VideoTrackID reports the last selected video track observed by the controller.

@@ -29,6 +29,7 @@ import (
 	_ "golang.org/x/image/webp"
 
 	"github.com/nexmoe/BeePlayer/internal/netutil"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
@@ -596,6 +597,21 @@ func artworkDimensions(data []byte) (image.Config, error) {
 	return config, nil
 }
 
+// DownsampleArtworkJPEG lets ImageIO subsample large JPEGs during decoding.
+// Keep other formats on their usual path, including transparent title logos.
+func DownsampleArtworkJPEG(data []byte, maxSide int) []byte {
+	if !bytes.HasPrefix(data, []byte("\xff\xd8")) || maxSide <= 0 {
+		return data
+	}
+	size, err := artworkDimensions(data)
+	if err == nil && max(size.Width, size.Height) > maxSide {
+		if resized, ok := resizeArtworkNative(data, maxSide, 92); ok {
+			return resized
+		}
+	}
+	return data
+}
+
 func resizeArtworkTo(data []byte, edge, quality int) ([]byte, error) {
 	return resizeArtworkForCache(data, edge, quality, 0)
 }
@@ -674,7 +690,11 @@ func (c *ArtworkCache) rememberWithRef(filename string, rk artworkRefKey, data [
 	}
 	c.totalBytes += int64(len(data)) - entry.size
 	entry.size = int64(len(data))
-	if len(data) > 0 && cap(data) <= artworkMemoryLimit {
+	budget := artworkMemoryLimit
+	if platform.IsMobile() {
+		budget = 8 << 20
+	}
+	if len(data) > 0 && cap(data) <= budget {
 		entry.data = data
 		entry.refKey = rk
 		entry.memory = c.memory.PushFront(entry)
@@ -682,7 +702,7 @@ func (c *ArtworkCache) rememberWithRef(filename string, rk artworkRefKey, data [
 			c.memByRef[rk] = entry
 		}
 		c.memoryBytes += int64(cap(data))
-		for c.memoryBytes > artworkMemoryLimit {
+		for c.memoryBytes > int64(budget) {
 			c.dropMemory(c.memory.Back().Value.(*artworkEntry))
 		}
 	}

@@ -21,10 +21,15 @@ const projectedWorkFilter = `WHERE w.projected=1`
 
 // Load metadata and children in three indexed queries. A full projection does
 // not issue queries for each individual work or join every alias to each episode.
-func listWorksTx(tx *sqlite.Tx, filter string, args ...any) ([]Work, error) {
+func listWorksHeadersTx(tx *sqlite.Tx, filter string, args ...any) ([]Work, error) {
+	out, _, err := listWorksHeadersMapTx(tx, filter, args...)
+	return out, err
+}
+
+func listWorksHeadersMapTx(tx *sqlite.Tx, filter string, args ...any) ([]Work, map[string]*Work, error) {
 	rows, err := tx.Query("SELECT w.id,w.item,w.updated_at,w.translations FROM works w "+filter+" ORDER BY w.id", args...)
 	if err != nil || len(rows.Values) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]Work, len(rows.Values))
 	byID := make(map[string]*Work, len(out))
@@ -32,24 +37,33 @@ func listWorksTx(tx *sqlite.Tx, filter string, args ...any) ([]Work, error) {
 		w := &out[i]
 		w.ID, w.UpdatedAt = readText(r[0]), readTime(r[2].(int64))
 		if err := json.Unmarshal([]byte(readText(r[1])), &w.Item); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if raw := readText(r[3]); raw != "" {
 			if err := json.Unmarshal([]byte(raw), &w.Translations); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
+		w.removeLegacyTVmazeMetadata()
 		byID[w.ID] = w
 	}
 	rows, err = tx.Query("SELECT a.work_id,a.alias FROM work_aliases a WHERE a.work_id IN (SELECT w.id FROM works w "+filter+") ORDER BY a.work_id,a.alias", args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, r := range rows.Values {
 		w := byID[readText(r[0])]
 		w.Aliases = append(w.Aliases, readText(r[1]))
 	}
-	rows, err = tx.Query("SELECT e.work_id,e.metadata FROM work_episodes e WHERE e.work_id IN (SELECT w.id FROM works w "+filter+") ORDER BY e.work_id,e.season,e.episode", args...)
+	return out, byID, nil
+}
+
+func listWorksTx(tx *sqlite.Tx, filter string, args ...any) ([]Work, error) {
+	out, byID, err := listWorksHeadersMapTx(tx, filter, args...)
+	if err != nil || len(out) == 0 {
+		return out, err
+	}
+	rows, err := tx.Query("SELECT e.work_id,e.metadata FROM work_episodes e WHERE e.work_id IN (SELECT w.id FROM works w "+filter+") ORDER BY e.work_id,e.season,e.episode", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +233,7 @@ func putWorkTx(tx *sqlite.Tx, in Work, force bool) (Work, error) {
 		in.UpdatedAt = time.Now().UTC()
 	}
 	in.UpdatedAt = in.UpdatedAt.UTC().Truncate(time.Microsecond)
+	in.removeLegacyTVmazeMetadata()
 	in.seedTranslations()
 	// Catalog, scanner and sync paths can all reach an existing work by
 	// different aliases. A reconfigured source may reuse an opaque item ID.

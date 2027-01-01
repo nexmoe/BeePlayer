@@ -17,6 +17,7 @@ import (
 type StateHub struct {
 	mu        sync.RWMutex
 	path      string
+	stateFile os.FileInfo
 	stores    map[string]map[string]any
 	persisted map[string]bool
 	subs      map[uint64]stateListener
@@ -131,24 +132,11 @@ func (h *StateHub) CreateStore(ns string, initial map[string]any, persist bool) 
 		return err
 	}
 	if persist && h.path != "" {
-		raw, e := os.ReadFile(h.path)
-		if e != nil && !os.IsNotExist(e) {
-			return e
+		if err := h.loadPersistedLocked(); err != nil {
+			return err
 		}
-		if e == nil {
-			var stores map[string]map[string]any
-			if e = json.Unmarshal(raw, &stores); e != nil {
-				return e
-			}
-			for k, x := range stores {
-				if h.stores[k] == nil && x != nil {
-					h.stores[k] = x
-					h.persisted[k] = true
-				}
-			}
-			if h.stores[ns] != nil {
-				return nil
-			}
+		if h.stores[ns] != nil {
+			return nil
 		}
 	}
 	h.stores[ns] = v.(map[string]any)
@@ -162,6 +150,40 @@ func (h *StateHub) CreateStore(ns string, initial map[string]any, persist bool) 
 	return err
 }
 
+func (h *StateHub) loadPersistedLocked() error {
+	info, err := os.Stat(h.path)
+	if errors.Is(err, os.ErrNotExist) {
+		h.stateFile = nil
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if old := h.stateFile; old != nil && os.SameFile(old, info) && old.Size() == info.Size() && old.ModTime().Equal(info.ModTime()) {
+		return nil
+	}
+	raw, err := os.ReadFile(h.path)
+	if errors.Is(err, os.ErrNotExist) {
+		h.stateFile = nil
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var stores map[string]map[string]any
+	if err := json.Unmarshal(raw, &stores); err != nil {
+		return err
+	}
+	for ns, state := range stores {
+		if h.stores[ns] == nil && state != nil {
+			h.stores[ns] = state
+			h.persisted[ns] = true
+		}
+	}
+	h.stateFile = info
+	return nil
+}
+
 func (h *StateHub) saveLocked() error {
 	if h.staging || h.path == "" {
 		return nil
@@ -172,7 +194,11 @@ func (h *StateHub) saveLocked() error {
 			out[ns] = v
 		}
 	}
-	return writeJSON(h.path, out)
+	if err := writeJSON(h.path, out); err != nil {
+		return err
+	}
+	h.stateFile, _ = os.Stat(h.path)
+	return nil
 }
 
 func writeJSON(name string, v any) error {
@@ -355,6 +381,7 @@ func (h *StateHub) fork() *StateHub {
 	defer h.mu.RUnlock()
 	out := NewStateHub(h.path)
 	out.staging = true
+	out.stateFile = h.stateFile
 	out.stores = maps.Clone(h.stores)
 	out.persisted = maps.Clone(h.persisted)
 	return out

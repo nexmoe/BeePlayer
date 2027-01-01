@@ -36,6 +36,11 @@ type MPVRenderEngine struct {
 	width, height, viewportW, viewportH int
 	scale                               float64
 	hdr                                 bool
+	hdrPeak                             int
+	videoPlane                          atomic.Bool
+	planeConvert                        atomic.Bool
+	planeRequest                        atomic.Pointer[videoPlaneRequest]
+	suppressed                          bool
 	requestedMode                       RenderMode
 	underlayActive                      atomic.Bool
 	underlaySwitch                      sync.Mutex
@@ -79,7 +84,26 @@ func (e *MPVRenderEngine) RenderModes() (requested, active RenderMode) {
 	}
 	return e.requestedMode, RenderModeSharedTexture
 }
-func (e *MPVRenderEngine) setUnderlayActive(active bool) { e.underlayActive.Store(active) }
+func (e *MPVRenderEngine) setUnderlayActive(active bool) {
+	e.underlayActive.Store(active)
+	if active {
+		e.releaseSharedBuffers()
+	}
+}
+
+func (e *MPVRenderEngine) releaseSharedBuffers() {
+	e.mu.Lock()
+	s := e.surface
+	e.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.call(func(surface FrameSurface) {
+		if releasable, ok := surface.(interface{ releasePool() }); ok {
+			releasable.releasePool()
+		}
+	})
+}
 
 func (e *MPVRenderEngine) AttachMPV(c *mpv.Controller) error {
 	if c == nil {
@@ -97,6 +121,10 @@ func (e *MPVRenderEngine) AttachMPV(c *mpv.Controller) error {
 		s, err := newAsyncSurface(l, h, c, e.onUpdate)
 		if err != nil {
 			return err
+		}
+		s.hdrPeak.Store(int32(e.hdrPeak))
+		if e.suppressed {
+			s.presentation.Store(1)
 		}
 		s.hdr.Store(e.hdr)
 		e.surface = s
@@ -159,6 +187,10 @@ func (e *MPVRenderEngine) Frame(_ time.Time) (ui.VideoPicture, bool, bool) {
 	if e.closed || e.surface == nil {
 		return ui.VideoPicture{}, false, false
 	}
+	if e.suppressed {
+		e.dirty = false
+		return ui.VideoPicture{}, false, false
+	}
 	if !e.dirty {
 		return e.picture, false, e.have
 	}
@@ -177,7 +209,7 @@ func (e *MPVRenderEngine) Frame(_ time.Time) (ui.VideoPicture, bool, bool) {
 		e.state = ui.VideoFailed
 		return e.picture, false, e.have
 	}
-	if frame.generation == 0 || frame.generation < e.generation || frame.picture == (ui.VideoPicture{}) {
+	if frame.presentation != e.surface.presentation.Load() || frame.generation == 0 || frame.generation < e.generation || frame.picture == (ui.VideoPicture{}) {
 		return e.picture, false, e.have
 	}
 	changed := frame.generation != e.generation
@@ -391,6 +423,70 @@ func (e *MPVRenderEngine) UpdatePlaybackMetrics(state ui.VideoState, pos, dur ti
 	wake := e.wake
 	e.mu.Unlock()
 	if changed && wake != nil {
+		wake()
+	}
+}
+
+// VideoPlaneActive reports a configured Android decoder plane. It does not
+// imply that the decoder or the sink accepted dynamic metadata.
+func (e *MPVRenderEngine) VideoPlaneActive() bool { return e.videoPlane.Load() }
+
+// FrameSerial counts new pictures rendered by libmpv's shared surface. The
+// native VO path bypasses that surface and must be observed separately.
+func (e *MPVRenderEngine) FrameSerial() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.surface == nil {
+		return 0
+	}
+	return e.surface.rendered.Load()
+}
+
+func (e *MPVRenderEngine) HDRSurfaceAvailable() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.surface != nil && e.surface.hdrAvailable.Load()
+}
+
+// SetHDRPeak changes the current or next floating-point renderer. Zero uses
+// the tested EDR fallback. An SDR surface never acquires HDR options.
+func (e *MPVRenderEngine) SetHDRPeak(nits int) {
+	if nits < 10 || nits > 10000 {
+		nits = 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.hdrPeak == nits {
+		return
+	}
+	e.hdrPeak = nits
+	if s := e.surface; s != nil {
+		s.hdrPeak.Store(int32(nits))
+		if e.hdr {
+			signalFrame(s.signal)
+		}
+	}
+}
+
+// SetVideoSuppressed hides old and pending frames while the player validates
+// the selected track. Keep advancing libmpv's render queue while hidden.
+func (e *MPVRenderEngine) SetVideoSuppressed(hidden bool) {
+	e.mu.Lock()
+	if e.closed || e.suppressed == hidden {
+		e.mu.Unlock()
+		return
+	}
+	e.suppressed, e.have, e.dirty = hidden, false, true
+	e.picture = ui.VideoPicture{}
+	if s := e.surface; s != nil {
+		// A frame in flight when the gate closed must also stay hidden
+		// after it reopens. A fresh render carries the new serial.
+		s.presentation.Add(1)
+		s.forceRedraw()
+	}
+	wake := e.wake
+	e.mu.Unlock()
+	if wake != nil {
 		wake()
 	}
 }

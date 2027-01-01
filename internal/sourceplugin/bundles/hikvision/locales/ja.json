@@ -1,0 +1,4 @@
+{
+  "settings.plugin.builtinSource.hikvision": "HIKSEMI NAS の SMB 共有フォルダに読み取り専用で接続します。",
+  "welcome.sources.hikvisionName": "HIKSEMI NAS"
+}

@@ -26,6 +26,7 @@ var (
 func portableWorkMetadata(meta MediaMetadata) MediaMetadata {
 	meta.ScrapeDisabled = false
 	meta.LogoURL = portableArtworkURL(meta.LogoURL)
+	meta.StillURLs = slices.DeleteFunc(slices.Clone(meta.StillURLs), func(u string) bool { return !safeSyncURL(u) })
 	meta.LocalLogoKey = ""
 	meta.CatalogID, meta.PluginTitle, meta.PluginYear, meta.PluginLibrary = "", "", 0, nil
 	if !publicSourceID.MatchString(meta.ManualProvider) || !publicSourceID.MatchString(meta.ManualExternalID) {
@@ -64,6 +65,7 @@ func portableWork(w Work) (Work, error) {
 	if !workIDPattern.MatchString(w.ID) || !eligibleWork(w.Item) || w.UpdatedAt.IsZero() {
 		return Work{}, fs.ErrInvalid
 	}
+	w.removeLegacyTVmazeMetadata()
 	item := w.Item
 	meta := DecodeMediaMetadata(item.MetadataJSON)
 	meta = portableWorkMetadata(meta)

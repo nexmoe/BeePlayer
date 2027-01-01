@@ -167,6 +167,41 @@ func (j *jsAudit) call(c *syntax.CallExpr, line int) {
 		if s, _ := literal(arg(len(c.Args) - 1)).(string); s != "" {
 			j.asset(line, s)
 		}
+	case "beeplayer.ui.setLayout":
+		if obj, ok := literal(arg(0)).(map[string]any); ok {
+			j.checkLayout(line, obj)
+		}
+	case "beeplayer.theme.patch", "beeplayer.theme.override":
+		if obj, ok := literal(arg(0)).(map[string]any); ok {
+			if inner, ok := obj["tokens"].(map[string]any); ok {
+				obj = inner
+			}
+			j.checkTokens(line, obj)
+		}
+	case "beeplayer.theme.register", "beeplayer.theme.registerTheme":
+		presetArg := arg(0)
+		if first != "" && len(c.Args) > 1 {
+			presetArg = arg(1)
+		}
+		if lit, ok := presetArg.(*syntax.ObjectLit); ok {
+			for _, p := range lit.Props {
+				if strings.EqualFold(key(p.Key), "layout") {
+					j.permission(line, plugin.PermissionUIModify, name+".layout")
+				}
+			}
+		}
+		if obj, ok := literal(presetArg).(map[string]any); ok {
+			if base, ok := obj["base"].(string); ok && base != "" && base != "dark" && base != "light" {
+				j.issue(line, plugin.ERR_MANIFEST_INVALID, fmt.Sprintf("invalid theme base %q (expected dark or light)", base), "Use \"dark\" or \"light\" for theme base.")
+			}
+			if rawLayout, ok := obj["layout"]; ok {
+				j.permission(line, plugin.PermissionUIModify, name+".layout")
+				j.checkLayout(line, rawLayout)
+			}
+			if rawTokens, ok := obj["tokens"].(map[string]any); ok {
+				j.checkTokens(line, rawTokens)
+			}
+		}
 	case "beeplayer.ui.mount", "beeplayer.ui.modifySlot":
 		var v plugin.Contribution
 		data, _ := json.Marshal(literal(arg(len(c.Args) - 1)))
@@ -240,6 +275,32 @@ func (j *jsAudit) call(c *syntax.CallExpr, line int) {
 		if err != nil {
 			j.issue(line, plugin.ERR_SDUI_SCHEMA, err.Error(), "")
 		}
+	}
+}
+
+func (j *jsAudit) checkLayout(line int, raw any) {
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return
+	}
+	var layout pluginui.Layout
+	if err := json.Unmarshal(data, &layout); err != nil {
+		j.issue(line, plugin.ERR_MANIFEST_INVALID, err.Error(), "Use valid layout fields and DIP ranges.")
+	}
+}
+
+func (j *jsAudit) checkTokens(line int, raw map[string]any) {
+	tokens := make(map[string]string, len(raw))
+	for k, v := range raw {
+		s, ok := v.(string)
+		if !ok {
+			j.issue(line, plugin.ERR_MANIFEST_INVALID, fmt.Sprintf("token %q must be a string", k), "Use valid hex colors and string appearance tokens.")
+			continue
+		}
+		tokens[k] = s
+	}
+	if err := pluginui.ValidateTokens(tokens); err != nil {
+		j.issue(line, plugin.ERR_MANIFEST_INVALID, err.Error(), "Use valid hex colors and supported appearance tokens.")
 	}
 }
 

@@ -191,6 +191,8 @@ func TestInspect(t *testing.T) {
 		dir := server(t, func(_ context.Context, r ipc.DevRequest) (ipc.DevResponse, ipc.DevStreamHandler) {
 			data := json.RawMessage(`{"ok":true}`)
 			switch r.Method {
+			case "dev_status":
+				data = json.RawMessage(`{"hostProfile":{"version":"1.3.18","apis":[1,2],"capabilities":[],"plugins":{}},"mcpEnabled":true}`)
 			case "logs":
 				if r.Follow {
 					return ipc.DevResponse{OK: true}, func(_ context.Context, w *ipc.DevStreamWriter) error {
@@ -215,6 +217,10 @@ func TestInspect(t *testing.T) {
 			return ipc.DevResponse{OK: true, Data: data}, nil
 		})
 		// When each inspector connects, then methods and parameters pass policy.
+		snapshot := command(t, dir, 0, "host", "--json")
+		if !bytes.Contains(snapshot, []byte(`"version":"1.3.18"`)) || bytes.Contains(snapshot, []byte("mcpEnabled")) {
+			t.Fatal(string(snapshot))
+		}
 		const id = "dev.beeplayer.demo"
 		for _, args := range [][]string{{"ps"}, {"logs", id}, {"slots", "--window=welcome", "--plugin=" + id}, {"ui", id, "page", "--tree", "--state"}, {"eval", id, "1+1", "--instance=player-1"}, {"reload", id, "--mode=soft"}, {"open", "devtool:" + id}, {"screenshot", "--plugin=" + id, "--window=welcome", "--out=cap.png"}} {
 			if out := command(t, dir, 0, append(args, "--json")...); !json.Valid(out) {
@@ -392,7 +398,7 @@ func TestMCPPluginToolSchemas(t *testing.T) {
 	}
 	requiredTools := []string{
 		"plugin_store_list", "plugin_store_get", "plugin_install",
-		"plugin_list", "plugin_get", "plugin_enable", "plugin_disable", "plugin_activate", "plugin_uninstall",
+		"plugin_list", "plugin_get", "plugin_activate", "plugin_uninstall",
 		"plugin_settings_get", "plugin_settings_set",
 		"plugin_commands", "plugin_command_run", "plugin_surface_action",
 		"plugin_tools_list", "plugin_tool_call", "plugin_skills_list", "plugin_skill_read", "plugin_search",
@@ -402,6 +408,8 @@ func TestMCPPluginToolSchemas(t *testing.T) {
 		"plugin_windows_list", "plugin_window_control",
 		"plugin_shaders_list", "plugin_shader_control",
 		"plugin_providers_list", "plugin_scraper_search", "plugin_danmaku_query",
+		"get_player_state", "control_playback", "control_player_playlist", "control_player_tracks",
+		"control_player_av", "control_player_capture", "control_player_window", "seek_player", "select_video",
 		"plugin_scaffold", "plugin_pack",
 		"settings_pages", "settings_list", "settings_get", "settings_set", "settings_reset",
 		"settings_export", "settings_import",
@@ -452,6 +460,13 @@ func TestMCPPluginToolSchemas(t *testing.T) {
 	// Catalog browse accepts arbitrary category/sort strings, while store list enforces enums.
 	if err := byName["catalog_browse"].validate(object{"sourceId": "s1", "category": "custom-anime", "sort": "trending", "filters": object{"region": "JP"}}); err != nil {
 		t.Errorf("catalog_browse failed validation: %v", err)
+	}
+	for _, tool := range []string{"plugin_store_list", "plugin_list"} {
+		for _, cat := range []string{"media-server", "nas", "cloud", "online", "scraper", "subtitle", "playback", "source"} {
+			if err := byName[tool].validate(object{"category": cat}); err != nil {
+				t.Errorf("%s rejected %q: %v", tool, cat, err)
+			}
+		}
 	}
 	if err := byName["plugin_store_list"].validate(object{"category": "invalid"}); err == nil {
 		t.Error("expected plugin_store_list invalid category to fail validation")

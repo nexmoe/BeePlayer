@@ -1,0 +1,4 @@
+{
+  "settings.plugin.builtinSource.qnap": "以只读方式访问威联通的 SMB 共享文件夹。",
+  "welcome.sources.qnapName": "威联通"
+}

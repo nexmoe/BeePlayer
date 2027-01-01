@@ -1,0 +1,23 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "io.beeplayer.source.netflix",
+  "name": "Netflix",
+  "version": "1.0.1",
+  "description": "$t:settings.plugin.builtinSource.netflix",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "entry": "main.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "i18n": {
+    "defaultLocale": "en",
+    "dir": "locales"
+  },
+  "icon": "icon.png",
+  "screenshots": [
+    "screenshots/catalog.jpg"
+  ],
+  "category": "source"
+}

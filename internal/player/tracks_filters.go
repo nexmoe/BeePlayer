@@ -43,7 +43,25 @@ func (c *Core) SetTrack(t model.TrackType, id int) error {
 	if other != "" {
 		err = c.setSubtitleTrack(name, other, visibility, id, value)
 	} else {
+		// Hide a P5 angle before libmpv can deliver its first shared frame.
+		// The selected-track event will release it after the output is verified.
+		guard := false
+		if t == model.TrackVideo && id > 0 && c.Engine != nil {
+			snap := c.Info.published()
+			for _, track := range snap.videoTrack.tracks {
+				if track.id == id && id != snap.VID && track.dv.Profile == 5 {
+					guard = true
+					break
+				}
+			}
+		}
+		if guard {
+			c.Engine.SetVideoSuppressed(true)
+		}
 		err = c.MPV.SetString(name, value)
+		if guard && err != nil {
+			c.Engine.SetVideoSuppressed(c.Info.published().VideoSignal.DVProfile == 5)
+		}
 	}
 	if err != nil {
 		return err
@@ -237,9 +255,12 @@ func (c *Core) ToggleDeinterlace() error {
 	return nil
 }
 func (c *Core) ToggleHardwareDecoding() error {
-	v := "auto"
-	if c.Info.Snapshot().HWDec != "no" {
-		v = "no"
+	return c.SetHardwareDecoding(c.Info.Snapshot().HWDec == "no")
+}
+func (c *Core) SetHardwareDecoding(enabled bool) error {
+	v := "no"
+	if enabled {
+		v = "auto"
 	}
 	return c.setString("hwdec", v, model.OSDHwdec)
 }
@@ -270,8 +291,17 @@ func (c *Core) ResetVideoEQ() error { return c.SetVideoEQ(model.VideoEQ{}) }
 func (c *Core) SetAudioDelay(v float64) error {
 	return c.setDouble("audio-delay", v, model.OSDAudioDelay)
 }
-func (c *Core) SetAudioDevice(v string) error    { return c.setString("audio-device", v, model.OSDCustom) }
-func (c *Core) SetSubDelay(v float64) error { return c.setDouble("sub-delay", v, model.OSDSubDelay) }
+func (c *Core) SetAudioDevice(v string) error { return c.setString("audio-device", v, model.OSDCustom) }
+func (c *Core) SetSubDelay(v float64) error   { return c.setDouble("sub-delay", v, model.OSDSubDelay) }
+func (c *Core) SetSecondSubDelay(v float64) error {
+	return c.setDouble("secondary-sub-delay", v, model.OSDSubDelay)
+}
+func (c *Core) SetSecondSubScale(v float64) error {
+	return c.setDouble("secondary-sub-scale", math.Max(.25, math.Min(4, v)), model.OSDSubScale)
+}
+func (c *Core) SetSecondSubPos(v float64) error {
+	return c.setDouble("secondary-sub-pos", math.Max(0, math.Min(150, v)), model.OSDSubPos)
+}
 func (c *Core) SetSubScale(v float64) error {
 	clamped := math.Max(0.25, math.Min(4, v))
 	if err := c.setDouble("sub-scale", clamped, model.OSDSubScale); err != nil {

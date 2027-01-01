@@ -100,28 +100,50 @@ func (w Work) Localized(language string) Work {
 			for n, s := range shared.Seasons {
 				base := SeasonMetadata{Number: s.Number, OriginalTitle: s.OriginalTitle, Year: s.Year, AirDate: s.AirDate,
 					PosterURL: s.PosterURL, BackdropURL: s.BackdropURL, Rating: s.Rating, Ratings: s.Ratings, RuntimeSec: s.RuntimeSec, ExternalIDs: s.ExternalIDs}
-				m.Seasons[n] = mergeSeasonMetadata(m.Seasons[n], base, firstText)
+				m.Seasons[n] = mergeSeasonMetadata(m.Seasons[n], base, firstText, "")
 			}
 		}
-		// Both lists are sorted by season and episode. Overlay in one pass,
-		// leaving the immutable snapshot and its work episode IDs intact.
-		w.Episodes = slices.Clone(w.Episodes)
-		j := 0
-		for i := range w.Episodes {
-			e := &w.Episodes[i]
-			for j < len(t.Episodes) && compareWorkEpisode(t.Episodes[j], *e) < 0 {
-				j++
-			}
-			e.Title, e.Overview = "", ""
-			if j < len(t.Episodes) && compareWorkEpisode(t.Episodes[j], *e) == 0 {
-				tr := t.Episodes[j]
-				e.Title, e.Overview = tr.Title, tr.Overview
-				e.StillKey = cmp.Or(tr.StillKey, e.StillKey)
-			}
-		}
+		w.Episodes = overlayTranslationEpisodes(w.Episodes, t.Episodes)
 	}
 	item.MetadataJSON = EncodeMediaMetadata(m)
 	return w
+}
+
+// ApplyLocalizedEpisodes overlays translated episode titles and stills onto
+// lazily loaded base work episodes without mutating the caller's slice.
+func (w Work) ApplyLocalizedEpisodes(language string) Work {
+	if w.Item.Kind != "series" || len(w.Episodes) == 0 {
+		return w
+	}
+	t, ok := w.Translations[language]
+	if !ok {
+		return w
+	}
+	w.Episodes = overlayTranslationEpisodes(w.Episodes, t.Episodes)
+	return w
+}
+
+func overlayTranslationEpisodes(base, translated []Episode) []Episode {
+	if len(base) == 0 {
+		return base
+	}
+	// Both lists are sorted by season and episode. Overlay in one pass,
+	// leaving the immutable snapshot and its work episode IDs intact.
+	out := slices.Clone(base)
+	j := 0
+	for i := range out {
+		e := &out[i]
+		for j < len(translated) && compareWorkEpisode(translated[j], *e) < 0 {
+			j++
+		}
+		e.Title, e.Overview = "", ""
+		if j < len(translated) && compareWorkEpisode(translated[j], *e) == 0 {
+			tr := translated[j]
+			e.Title, e.Overview = tr.Title, tr.Overview
+			e.StillKey = cmp.Or(tr.StillKey, e.StillKey)
+		}
+	}
+	return out
 }
 
 func mergeTranslations(a, b map[string]WorkTranslation) map[string]WorkTranslation {
@@ -147,7 +169,7 @@ func mergeTranslations(a, b map[string]WorkTranslation) map[string]WorkTranslati
 		current.Metadata.Seasons = maps.Clone(current.Metadata.Seasons)
 		for n, s := range t.Metadata.Seasons {
 			if old, ok := current.Metadata.Seasons[n]; ok && preferOther(n) {
-				current.Metadata.Seasons[n] = mergeSeasonMetadata(s, old, firstText)
+				current.Metadata.Seasons[n] = mergeSeasonMetadata(s, old, firstText, lang)
 			}
 		}
 		current.Metadata = mergeWorkMetadata(current.Metadata, t.Metadata)

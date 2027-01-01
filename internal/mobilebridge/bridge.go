@@ -63,12 +63,16 @@ type AudioEvent struct {
 }
 
 type KeyEvent struct {
-	Code     int    `json:"code"`
-	Name     string `json:"name"`
-	Down     bool   `json:"down"`
-	Repeat   int    `json:"repeat"`
-	DeviceID int    `json:"deviceId"`
-	TimeMS   int64  `json:"timeMs"`
+	Code       int    `json:"code"`
+	Name       string `json:"name"`
+	Down       bool   `json:"down"`
+	Repeat     int    `json:"repeat"`
+	DeviceID   int    `json:"deviceId"`
+	DeviceName string `json:"deviceName"`
+	VendorID   int    `json:"vendorId"`
+	Native     bool   `json:"native"`
+	LongPress  bool   `json:"longPress"`
+	TimeMS     int64  `json:"timeMs"`
 }
 
 func listen[T any](name string, fn func(T)) func() {
@@ -135,6 +139,16 @@ func SetBrightness(ctx context.Context, value float64) error {
 }
 
 func SetVolume(ctx context.Context, value float64) error { return setLevel(ctx, "setVolume", value) }
+
+// TabBarGeometry describes the visible dock in the selected tab's viewport.
+type TabBarGeometry struct {
+	X, Y, Width, Height           float32
+	ViewportWidth, ViewportHeight float32
+}
+
+func ReadTabBarGeometry(ctx context.Context) (TabBarGeometry, error) {
+	return query[TabBarGeometry](ctx, "tabBarGeometry", nil)
+}
 
 // SetTabBarTitles updates iOS UITabBarItem titles directly on the active
 // UITabBarController without setting WindowController.title or barAtRoot
@@ -267,6 +281,9 @@ const (
 	DidEnterBackground
 	WillEnterForeground
 	DidBecomeActive
+	OSDCreated
+	OSDChanged
+	OSDDestroyed
 )
 
 var nextToken atomic.Int64
@@ -364,6 +381,13 @@ func (v *VideoView) Layout(x, y, width, height float64) {
 
 func (v *VideoView) SetHDR(enabled bool) {
 	v.enqueue("setHDR", map[string]any{"enabled": enabled})
+}
+
+// SetVideoPlane requests Android's second surface asynchronously, without
+// waiting on the holder thread while a synchronous JNI event is pending.
+// A zero size removes that surface and returns the video to full viewport.
+func (v *VideoView) SetVideoPlane(w, h int) {
+	v.enqueue("setVideoPlane", map[string]any{"width": w, "height": h})
 }
 
 // Close after detaching mpv from the borrowed surface.

@@ -1,6 +1,8 @@
 package plugin
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -72,32 +74,115 @@ func (p *ManagedPlugin) closeGeneration() error {
 	return err
 }
 
+// reloadConsent is bound to both the installed generation and the exact
+// manifest/entry files that were displayed. Review never holds lifecycle locks.
+type reloadConsent struct {
+	installed, files string
+}
+
+func reloadFingerprint(root string, v Manifest) (string, error) {
+	d, err := os.OpenRoot(root)
+	if err != nil {
+		return "", err
+	}
+	defer d.Close()
+	h := sha256.New()
+	if err = json.NewEncoder(h).Encode(v); err != nil {
+		return "", err
+	}
+	for _, entry := range []string{v.Entry, v.GlobalEntry} {
+		if entry == "" {
+			continue
+		}
+		b, err := d.ReadFile(entry)
+		if err != nil {
+			return "", err
+		}
+		sum := sha256.Sum256(b)
+		h.Write(sum[:])
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func (m *Manager) reviewReload(root string, v Manifest) (*reloadConsent, error) {
+	id := v.Identifier
+	m.mu.Lock()
+	current := m.plugins[id]
+	review := m.opts.ReviewPermissions
+	installed := m.installedDigestLocked(id)
+	m.mu.Unlock()
+	if err := m.CheckCompatibility(v).activationError(); err != nil {
+		return nil, err
+	}
+	if current == nil || !NeedsUpdateApproval(current.Manifest, v) {
+		return nil, nil
+	}
+	fingerprint, err := reloadFingerprint(root, v)
+	if err != nil {
+		return nil, err
+	}
+	if review == nil || !review(id, UpdatePermissionDiff(current.Manifest, v)) {
+		return nil, fmt.Errorf("%s: reload requires permission review", ERR_PERMISSION_MISSING)
+	}
+	return &reloadConsent{installed, fingerprint}, nil
+}
+
+func (m *Manager) validateReloadLocked(old *ManagedPlugin, root string, v Manifest, approval *reloadConsent) error {
+	if old == nil || !NeedsUpdateApproval(old.Manifest, v) {
+		return nil
+	}
+	if approval != nil && approval.installed == m.installedDigestLocked(v.Identifier) {
+		fingerprint, err := reloadFingerprint(root, v)
+		if err == nil && fingerprint == approval.files {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s: reload approval expired", ERR_PERMISSION_MISSING)
+}
+
 // HotReload builds a fresh message hub and generation off to the side. It
 // publishes the generation only after all entries have executed successfully.
 func (m *Manager) HotReload(id string, mode ReloadMode) (err error) {
+	var approval *reloadConsent
+	if p := m.Plugin(id); p != nil && mode == ReloadManifest {
+		v, e := readReplacement(p.Root, p.Manifest)
+		if e != nil {
+			err = fmt.Errorf("%s: %w", ERR_MANIFEST_INVALID, e)
+			m.report(id, "lifecycle", err)
+			return err
+		}
+		approval, err = m.reviewReload(p.Root, v)
+		if err != nil {
+			return err
+		}
+	}
 	m.activationMu.Lock()
 	defer m.activationMu.Unlock()
-	return m.hotReload(id, mode, nil, nil)
+	return m.hotReload(id, mode, nil, nil, approval)
 }
 
 // hotReload runs with activationMu held. A non-nil target changes the bundle
 // root only when the entire generation is ready to be published. The optional
 // save function persists the replacement while the manager lock is held.
-func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin, save func() error) (err error) {
+func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin, save func() error, approval *reloadConsent) (err error) {
 	m.mu.Lock()
 	old := m.plugins[id]
-	if m.closed || old == nil || old.Builtin || old.stopping || (!old.Enabled && old.State != StateFaulted) || len(old.starting) > 0 {
+	if m.closed || m.SafeMode || old == nil || old.Builtin || old.stopping || (!old.Available() && old.State != StateFaulted) || len(old.starting) > 0 {
 		m.mu.Unlock()
 		return errors.New("plugin unavailable")
 	}
 	previous := old.State
-	old.State = StateReloading
+	transition := StateReloading
+	if previous == StateFaulted {
+		transition = StateFaulted
+	}
+	old.State = transition
 	old.pending.Add(1)
 	defer old.pending.Done()
 	generation := old.generation
 	hosts := maps.Clone(old.hosts)
 	registrar := m.opts.Static
-	review := m.opts.ReviewPermissions
+
 	m.mu.Unlock()
 
 	var next *ManagedPlugin
@@ -110,7 +195,7 @@ func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin, s
 			_ = next.closeGeneration()
 		}
 		m.mu.Lock()
-		if old.State == StateReloading {
+		if old.State == transition {
 			old.State = previous
 		}
 		m.mu.Unlock()
@@ -127,44 +212,53 @@ func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin, s
 		if err != nil {
 			return fmt.Errorf("%s: %w", ERR_MANIFEST_INVALID, err)
 		}
-		baseline := old.Manifest.Permissions
+		baseline := old
 		if target == old.original {
-			baseline = target.Manifest.Permissions
+			baseline = target
 		}
-		delta := DiffPermissions(baseline, v.Permissions)
-		approved := len(delta.AddedL4) == 0
-		if review != nil && len(delta.AddedL4)+len(delta.AddedL2) > 0 {
-			approved = review(id, delta)
-		}
-		if !approved {
-			return fmt.Errorf("%s: upgrade requires approval for %v", ERR_PERMISSION_MISSING, delta.Added)
+		m.mu.Lock()
+		err = m.validateReloadLocked(baseline, target.Root, v, approval)
+		m.mu.Unlock()
+		if err != nil {
+			return err
 		}
 	default:
 		return errors.New("unknown reload mode")
 	}
+	h := m.HostProfile()
 	m.mu.Lock()
-	order, e := m.orderLocked(id, &v)
+	order, report := m.planLocked(v, h, nil, true)
+	granted := m.grantedPermissionsLocked(id)
+	resetGrants := target.resetGrants || target.Root != old.Root || old.Manifest.GHRepo != v.GHRepo
+	if resetGrants {
+		granted = nil
+	}
+	effective := v.EffectiveContributions(h, granted)
 	m.mu.Unlock()
+	e := report.activationError()
 	if e != nil {
 		return e
 	}
-	lazy := previous == StateReadyLazy && !target.Development && v.lazy()
+	waitForEvent := previous == StateReadyLazy || target == old.original && target.State != StateActive
+	lazy := effective.dormant || waitForEvent && !target.Development && effective.lazy()
 	if !lazy {
 		for _, key := range order[:len(order)-1] {
-			if e = m.startOne(key, true, true); e != nil {
+			if e = m.settlePending(key, m.activateOne(key, h)); e != nil {
 				return e
 			}
 		}
 	}
 	next = m.managed(v, target.Root, target.IsExternal)
-	next.Development, next.original = target.Development, target.original
+	next.Development, next.original, next.linkPath = target.Development, target.original, target.linkPath
 	next.hosts = hosts
-	next.Enabled = true
+	next.effective = &effective
+	next.Compatibility = report
+	next.Origin = target.Origin
 	next.generation = generation + 1
 	next.stateHub = old.stateHub.fork()
 	next.prefs = old.prefs.fork()
 	if mode == ReloadManifest && v.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
-		next.staticRelease, err = registerStatic(registrar, v)
+		next.staticRelease, err = registerStatic(registrar, effective)
 		if err != nil {
 			return err
 		}
@@ -198,9 +292,13 @@ func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin, s
 		next.State = StateActive
 	}
 	m.mu.Lock()
-	if m.closed || old.stopping || old.State != StateReloading || len(old.hosts) != len(hosts) {
+	if m.closed || old.stopping || old.State != transition || len(old.hosts) != len(hosts) {
 		m.mu.Unlock()
 		return errors.New("reload cancelled")
+	}
+	if e = m.checkBindingsLocked(next); e != nil {
+		m.mu.Unlock()
+		return e
 	}
 	if e = next.stateHub.commit(); e == nil {
 		e = next.prefs.commit()
@@ -208,6 +306,16 @@ func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin, s
 	if e != nil {
 		m.mu.Unlock()
 		return e
+	}
+	if resetGrants {
+		if e = m.forgetGrantsLocked(id); e != nil {
+			m.mu.Unlock()
+			return e
+		}
+	}
+	if save == nil && next.Development && mode == ReloadManifest {
+		registration := developmentApproval(next.Root, v)
+		save = func() error { return m.saveDevelopmentLocked(id, &registration) }
 	}
 	if save != nil {
 		if e = save(); e != nil {
@@ -220,18 +328,10 @@ func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin, s
 		old.staticRelease = nil
 	}
 	m.plugins[id] = next
-	if !old.Enabled {
-		if e = m.savePluginEnabledLocked(next); e != nil {
-			m.plugins[id] = old
-			m.mu.Unlock()
-			return e
-		}
-	}
 	committed = true
 	m.mu.Unlock()
 	if err := old.closeGeneration(); err != nil {
 		m.report(id, "lifecycle", err)
-		return err
 	}
 	m.Record(DiagRecord{PluginID: id, PluginVersion: v.Version, Instance: "host", Source: "lifecycle", Msg: "Plugin reloaded", Fields: map[string]any{"mode": []string{"soft", "manifest"}[mode]}})
 	return nil

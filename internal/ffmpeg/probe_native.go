@@ -287,7 +287,12 @@ func transfer(v uint64) string {
 func (s *stream) dolbyVision(data mediaSpan) {
 	profile := int(data.be(2, 1) >> 1)
 	if profile != 0 {
-		s.SideData = []streamSideData{{DoviProfile: profile}}
+		record := streamSideData{DoviProfile: profile}
+		if data.left() >= 5 {
+			record.DoviLevel = int(data.be(2, 2) >> 3 & 63)
+			record.DoviCompat = int(data.be(4, 1) >> 4)
+		}
+		s.SideData = []streamSideData{record}
 	}
 }
 

@@ -10,6 +10,8 @@ import (
 
 	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestMain(m *testing.M) {
@@ -22,28 +24,12 @@ func TestMain(m *testing.M) {
 	mygo.App.OnDidBecomeActive(func() { tookFocus.Store(true) })
 	mygo.App.OnWindowCreated(func(w *mygo.Window) {
 		window := objc.ID(w.NativeHandle())
-		// AppKit lets borderless windows remain partially offscreen when
-		// ordered in. Reveal the strip only once its position is confirmed.
+		// Let AppKit order these non-activating panels partly offscreen.
+		// Moving a panel away from its initial position must keep it visible.
 		const titled = 1
 		style := objc.Send[uint](window, objc.RegisterName("styleMask"))
 		window.Send(objc.RegisterName("setStyleMask:"), style&^titled)
-		window.Send(objc.RegisterName("setIgnoresMouseEvents:"), true)
 		window.Send(objc.RegisterName("setAnimationBehavior:"), 2) // NSWindowAnimationBehaviorNone
-		hide := func() { w.SetOpacity(0) }
-		reveal := func() {
-			if w.IsVisible() && !w.IsMinimized() && isParkedAtEdge(rightmostDisplay(), w.Bounds()) {
-				w.SetOpacity(1)
-			} else {
-				hide()
-			}
-		}
-		hide()
-		w.OnShow(reveal)
-		w.OnRestore(reveal)
-		w.OnMove(reveal)
-		w.OnResize(reveal)
-		w.OnHide(hide)
-		w.OnMinimize(hide)
 		w.OnFocus(func() { tookFocus.Store(true) })
 	})
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
@@ -65,61 +51,97 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-const nativeTestWindowEdge = 44
+type testScreen struct {
+	mygo.Display
+	left bool
+}
 
-func rightmostTestDisplay(t *testing.T) mygo.Display {
+func previewTestDisplay(t *testing.T) testScreen {
 	t.Helper()
-	var rightmost mygo.Display
-	mygo.RunOnMain(func() { rightmost = rightmostDisplay() })
-	if !usable(rightmost.Bounds) {
+	var screen testScreen
+	mygo.RunOnMain(func() { screen.Display, screen.left = PreviewScreen(mygo.Screen.Displays()) })
+	if !usable(screen.Bounds) {
 		t.Fatal("native window tests require a connected display")
 	}
-	return rightmost
+	return screen
 }
 
-func rightmostDisplay() mygo.Display {
-	var rightmost mygo.Display
-	for _, d := range mygo.Screen.Displays() {
-		if !usable(rightmost.Bounds) || d.Bounds.X+d.Bounds.Width > rightmost.Bounds.X+rightmost.Bounds.Width {
-			rightmost = d
+func nativeTestWindowContent() {
+	ui.Box().DragWindow().Style(s.Width(s.Fill), s.Height(s.Fill))
+}
+
+func TestPreviewWindowDragHandle(t *testing.T) {
+	t.Run("user drags a parked window back from its narrow edge", func(t *testing.T) {
+		// Given the resized PiP still exposes 16 points at the screen edge.
+		tt := ui.NewTester(nativeTestWindowContent, 256, 144)
+		defer tt.Close()
+		// When the mouse drags the strip toward the desktop.
+		tt.Drag(ui.Point{X: 12, Y: 72}, ui.Point{X: -60, Y: 72})
+		// Then MyGo hands the drag to the window manager.
+		if tt.WindowDrags() != 1 {
+			t.Fatalf("edge did not start one window drag, got %d", tt.WindowDrags())
 		}
-	}
-	return rightmost
+	})
 }
 
-func newParkedTestWindow(t *testing.T, screen mygo.Display, width, height int) *mygo.Window {
+func nativeTestWindowOptions(width int) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Width: width, Hidden: true, Frameless: true,
+		DisableFocus: true, DisableShadow: true,
+		Content: ui.View(nativeTestWindowContent),
+	}
+}
+
+func newParkedTestWindow(t *testing.T, screen testScreen, width, height int) *mygo.Window {
 	t.Helper()
-	w := mygo.NewWindow(mygo.WindowOptions{
-		Width: width, Height: height, Hidden: true, Frameless: true,
-		DisableFocus: true, DisableShadow: true, DisableMove: true,
-		Position: &mygo.Point{X: screen.Bounds.X + screen.Bounds.Width - nativeTestWindowEdge, Y: workArea(screen).Y + 24},
-	})
+	opts := nativeTestWindowOptions(width)
+	pos := PreviewWindowPosition(screen.Display, screen.left, width, height)
+	opts.Position, opts.Height = &pos, height
+	w := mygo.NewWindow(opts)
 	t.Cleanup(w.Destroy)
 	assertTestWindowEdge(t, screen, w)
 	return w
 }
 
-func newParkedTestPIP(screen mygo.Display, options PIPOptions, width int) *pipController {
-	options.Window.Width = width
-	options.Window.DisableFocus = true
-	options.Window.DisableShadow = true
-	options.Window.DisableMove = true
+func enterParkedTestPIP(t *testing.T, screen testScreen, options PIPOptions, width int) *pipController {
+	t.Helper()
+	options.Window = nativeTestWindowOptions(width)
 	pip := NewPIPController(options).(*pipController)
-	// Dock to a region whose right side is beyond the physical display. Keep
-	// the real window sizes and snapping logic, with only a narrow strip visible.
-	pip.layoutArea = workArea(screen)
-	right := screen.Bounds.X + screen.Bounds.Width + width - nativeTestWindowEdge + pip.options.Margin
-	pip.layoutArea.Width = right - pip.layoutArea.X
+	// PiP starts in the bottom-right corner of its layout area. Offset that
+	// corner without changing the real window sizes or snapping logic.
+	pip.layoutArea = workArea(screen.Display)
+	x := PreviewWindowPosition(screen.Display, screen.left, width, 0).X
+	pip.layoutArea.X = x + width + pip.options.Margin - pip.layoutArea.Width
+	if err := pip.Enter(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pip.Exit)
+	w := pip.Window()
+	assertTestWindowEdge(t, screen, w)
+	// Once dragged inward, snap to the physical work area on release.
+	// Otherwise the virtual right edge would immediately pull PiP back out.
+	w.OnMove(func() {
+		if !pip.applyingBounds && visibleTestEdge(screen, w.Bounds()) > PreviewWindowEdge {
+			pip.layoutArea = mygo.Rectangle{}
+		}
+	})
 	return pip
 }
 
-func isParkedAtEdge(screen mygo.Display, frame mygo.Rectangle) bool {
-	visible := screen.Bounds.X + screen.Bounds.Width - frame.X
-	return usable(screen.Bounds) && visible >= 16 && visible <= nativeTestWindowEdge &&
+func visibleTestEdge(screen testScreen, frame mygo.Rectangle) int {
+	if screen.left {
+		return frame.X + frame.Width - screen.Bounds.X
+	}
+	return screen.Bounds.X + screen.Bounds.Width - frame.X
+}
+
+func isParkedAtEdge(screen testScreen, frame mygo.Rectangle) bool {
+	visible := visibleTestEdge(screen, frame)
+	return usable(screen.Bounds) && visible >= 16 && visible <= PreviewWindowEdge &&
 		frame.Width > visible && frame.Y < screen.Bounds.Y+screen.Bounds.Height && frame.Y+frame.Height > screen.Bounds.Y
 }
 
-func assertTestWindowEdge(t *testing.T, screen mygo.Display, w *mygo.Window) {
+func assertTestWindowEdge(t *testing.T, screen testScreen, w *mygo.Window) {
 	t.Helper()
 	if w == nil {
 		t.Fatal("native test window was not created")
@@ -129,9 +151,9 @@ func assertTestWindowEdge(t *testing.T, screen mygo.Display, w *mygo.Window) {
 		window := objc.ID(w.NativeHandle())
 		alpha := w.Opacity()
 		clickThrough := objc.Send[bool](window, objc.RegisterName("ignoresMouseEvents"))
-		if !isParkedAtEdge(screen, r) || w.IsFocused() || !clickThrough || (w.IsVisible() && alpha != 1) {
-			t.Errorf("expected a click-through test window showing only a 16–%d point edge strip, got bounds %+v on screen %+v, focused=%t, clickThrough=%t, opacity=%g",
-				nativeTestWindowEdge, r, screen.Bounds, w.IsFocused(), clickThrough, alpha)
+		if !isParkedAtEdge(screen, r) || w.IsFocused() || clickThrough || !w.IsMovable() || (w.IsVisible() && alpha != 1) {
+			t.Errorf("expected a draggable test window showing only a 16–%d point edge strip, got bounds %+v on screen %+v, focused=%t, clickThrough=%t, movable=%t, opacity=%g",
+				PreviewWindowEdge, r, screen.Bounds, w.IsFocused(), clickThrough, w.IsMovable(), alpha)
 		}
 	})
 }
@@ -142,28 +164,23 @@ func TestNativePIP(t *testing.T) {
 	}
 	t.Run("user opens pauses resizes and closes a floating player", func(t *testing.T) {
 		// Given a native main window with the hide-and-pause PiP preference.
-		screen := rightmostTestDisplay(t)
+		screen := previewTestDisplay(t)
 		main := newParkedTestWindow(t, screen, 400, 250)
 		main.ShowInactive()
 		assertTestWindowEdge(t, screen, main)
 		var states []PIPStatus
 		paused := false
 		minimized := make(chan struct{}, 1)
-		pip := newParkedTestPIP(screen, PIPOptions{
+		// When the user enters PiP and requests a narrower preview.
+		pip := enterParkedTestPIP(t, screen, PIPOptions{
 			MainWindow: main, MainWindowBehavior: PIPHideMainWindow, PauseOnEnter: true, PauseOnClose: true, PauseOnMinimize: true,
 			SetPaused: func(next bool) { paused = next },
 			OnStatus:  func(status PIPStatus) { states = append(states, status) },
-		}, 280)
-		defer pip.Exit()
-		// When the user enters PiP and requests a narrower preview.
-		if err := pip.Enter(); err != nil {
-			t.Fatal(err)
-		}
+		}, 268) // After shrinking to 256, 16 of the initial 28 points remain.
 		w := pip.Window()
-		if w == nil || !w.IsAlwaysOnTop() || main.IsVisible() || !paused || pip.Status() != PIPInPIP {
+		if !w.IsAlwaysOnTop() || main.IsVisible() || !paused || pip.Status() != PIPInPIP {
 			t.Fatalf("PiP did not enter with the chosen window and playback preferences")
 		}
-		assertTestWindowEdge(t, screen, w)
 		pip.Resize(256, 0)
 		pip.Snap()
 		if got := w.Bounds(); got.Width != 256 || got.Height != 144 {
@@ -225,7 +242,7 @@ func TestNativePIPMainWindowBehavior(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			// Given a visible window at a known location.
-			screen := rightmostTestDisplay(t)
+			screen := previewTestDisplay(t)
 			main := newParkedTestWindow(t, screen, 480, 320)
 			main.ShowInactive()
 			assertTestWindowEdge(t, screen, main)
@@ -233,13 +250,8 @@ func TestNativePIPMainWindowBehavior(t *testing.T) {
 			minimized := make(chan struct{}, 1)
 			off := main.OnMinimize(func() { minimized <- struct{}{} })
 			defer off()
-			pip := newParkedTestPIP(screen, PIPOptions{MainWindow: main, MainWindowBehavior: scenario.behavior}, 320)
-			defer pip.Exit()
 			// When PiP opens and the main window applies the preference.
-			if err := pip.Enter(); err != nil {
-				t.Fatal(err)
-			}
-			assertTestWindowEdge(t, screen, pip.Window())
+			pip := enterParkedTestPIP(t, screen, PIPOptions{MainWindow: main, MainWindowBehavior: scenario.behavior}, 320)
 			if scenario.behavior == PIPMinimizeMainWindow {
 				select {
 				case <-minimized:

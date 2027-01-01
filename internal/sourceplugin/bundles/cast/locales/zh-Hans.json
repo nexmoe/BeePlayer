@@ -1,0 +1,19 @@
+{
+  "name": "投屏",
+  "description": "支持 DLNA、Chromecast 和 AirPlay，包括 macOS 上的 AirPlay 2。",
+  "nearby": "附近的设备",
+  "airPlay": "AirPlay…",
+  "discover": "查找设备",
+  "searching": "正在查找…",
+  "starting": "正在连接…",
+  "connected": "正在投屏至",
+  "cancel": "取消",
+  "stop": "停止投屏",
+  "emptyLAN": "未找到其他局域网设备。",
+  "empty": "未找到设备。请检查局域网权限并打开电视的投屏功能，然后重试。",
+  "noMedia": "请先打开视频。",
+  "failed": "无法连接或控制设备，请检查网络和设备支持的格式。",
+  "airPlayFailed": "AirPlay 无法播放此视频。请检查连接，或尝试 MP4 等受支持的格式。",
+  "unsupported": "请打开本地媒体文件或 HTTP(S) 媒体直链。",
+  "unavailable": "请从 BeePlayer 插件商店安装投屏插件，再从播放控件打开。"
+}

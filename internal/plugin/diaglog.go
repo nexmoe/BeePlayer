@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +21,10 @@ import (
 )
 
 const (
+	ERR_API_UNSUPPORTED     = "ERR_API_UNSUPPORTED"
+	ERR_HOST_TOO_OLD        = "ERR_HOST_TOO_OLD"
+	ERR_CAPABILITY_REQUIRED = "ERR_CAPABILITY_REQUIRED"
+	ERR_EXTENSION_REQUIRED  = "ERR_EXTENSION_REQUIRED"
 	ERR_MANIFEST_INVALID    = "ERR_MANIFEST_INVALID"
 	ERR_PERMISSION_MISSING  = "ERR_PERMISSION_MISSING"
 	ERR_DOMAIN_NOT_ALLOWED  = "ERR_DOMAIN_NOT_ALLOWED"
@@ -34,6 +39,10 @@ const (
 )
 
 var hints = map[string]string{
+	ERR_API_UNSUPPORTED:     "Use a BeePlayer release that supports this plugin API.",
+	ERR_HOST_TOO_OLD:        "Update BeePlayer to the minimum required version.",
+	ERR_CAPABILITY_REQUIRED: "Choose a build or device that provides the required capability.",
+	ERR_EXTENSION_REQUIRED:  "Check the required extension and its version.",
 	ERR_MANIFEST_INVALID:    "Check the indicated Info.json field and reload.",
 	ERR_PERMISSION_MISSING:  "Declare the required permission in Info.json and request approval.",
 	ERR_DOMAIN_NOT_ALLOWED:  "Check the target and redirect hosts against allowedDomains.",
@@ -527,13 +536,17 @@ func (d *DiagLog) QueryDiag(f DiagFilter) []DiagRecord {
 		}
 		for _, r := range s.ring {
 			if f.matches(r) {
-				out = append(out, r.clone())
+				out = append(out, r)
 			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	if f.Limit > 0 && len(out) > f.Limit {
-		out = out[len(out)-f.Limit:]
+		// Drop unused references from the result's backing array.
+		out = slices.Clone(out[len(out)-f.Limit:])
+	}
+	for i := range out {
+		out[i] = out[i].clone()
 	}
 	return out
 }

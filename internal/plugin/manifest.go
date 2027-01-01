@@ -9,6 +9,8 @@ import (
 	"io/fs"
 	"regexp"
 	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/plugin/skin"
 )
 
 type Author struct {
@@ -18,32 +20,38 @@ type Author struct {
 }
 
 type Manifest struct {
-	MinBeePlayerVersion string              `json:"minBeePlayerVersion,omitempty"`
-	I18n                I18n                `json:"i18n,omitempty,omitzero"`
-	Dependencies        map[string]string   `json:"dependencies,omitempty"`
-	RequiredExtensions  []RequiredExtension `json:"requiredExtensions,omitempty"`
-	ActivationEvents    []string            `json:"activationEvents,omitempty"`
-	Contributes         Contributes         `json:"contributes,omitzero"`
-	SettingsSchema      *SettingsSchema     `json:"settingsSchema,omitempty"`
-	BeePlayerAPIVersion int                 `json:"beeplayerApiVersion,omitempty"`
-	Name                string              `json:"name"`
-	Identifier          string              `json:"identifier"`
-	Category            string              `json:"category,omitempty"`
-	Version             string              `json:"version"`
-	Author              Author              `json:"author"`
-	Description         string              `json:"description,omitempty"`
-	Icon                string              `json:"icon,omitempty"`
-	Entry               string              `json:"entry"`
-	GlobalEntry         string              `json:"globalEntry,omitempty"`
-	PreferencesPage     string              `json:"preferencesPage,omitempty"`
-	HelpPage            string              `json:"helpPage,omitempty"`
-	Permissions         []string            `json:"permissions,omitempty"`
-	AllowedDomains      []string            `json:"allowedDomains,omitempty"`
-	SidebarTab          map[string]string   `json:"sidebarTab,omitempty"`
-	SubProviders        []map[string]string `json:"subtitleProviders,omitempty"`
-	GHRepo              string              `json:"ghRepo,omitempty"`
-	GHVersion           *int                `json:"ghVersion,omitempty"`
-	PreferenceDefaults  map[string]any      `json:"preferenceDefaults,omitempty"`
+	dormant             bool                   // every inferred activation entry was filtered on this host
+	HostCapabilities    CapabilityRequirements `json:"hostCapabilities,omitzero"`
+	Features            map[string]Feature     `json:"features,omitzero"`
+	OptionalPermissions []string               `json:"optionalPermissions,omitempty"`
+	MinBeePlayerVersion string                 `json:"minBeePlayerVersion,omitempty"`
+	I18n                I18n                   `json:"i18n,omitempty,omitzero"`
+	Dependencies        map[string]string      `json:"dependencies,omitempty"`
+	RequiredExtensions  []RequiredExtension    `json:"requiredExtensions,omitempty"`
+	ActivationEvents    []string               `json:"activationEvents,omitempty"`
+	Contributes         Contributes            `json:"contributes,omitzero"`
+	SettingsSchema      *SettingsSchema        `json:"settingsSchema,omitempty"`
+	BeePlayerAPIVersion int                    `json:"beeplayerApiVersion,omitempty"`
+	Name                string                 `json:"name"`
+	Identifier          string                 `json:"identifier"`
+	Category            string                 `json:"category,omitempty"`
+	Version             string                 `json:"version"`
+	Author              Author                 `json:"author"`
+	Description         string                 `json:"description,omitempty"`
+	Screenshots         []string               `json:"screenshots,omitempty"`
+	Changelog           string                 `json:"changelog,omitempty"`
+	Icon                string                 `json:"icon,omitempty"`
+	Entry               string                 `json:"entry"`
+	GlobalEntry         string                 `json:"globalEntry,omitempty"`
+	PreferencesPage     string                 `json:"preferencesPage,omitempty"`
+	HelpPage            string                 `json:"helpPage,omitempty"`
+	Permissions         []string               `json:"permissions,omitempty"`
+	AllowedDomains      []string               `json:"allowedDomains,omitempty"`
+	SidebarTab          map[string]string      `json:"sidebarTab,omitempty"`
+	SubProviders        []map[string]string    `json:"subtitleProviders,omitempty"`
+	GHRepo              string                 `json:"ghRepo,omitempty"`
+	GHVersion           *int                   `json:"ghVersion,omitempty"`
+	PreferenceDefaults  map[string]any         `json:"preferenceDefaults,omitempty"`
 }
 
 var identifierPattern = regexp.MustCompile(`^[\w-]+(?:\.[\w-]+)+$`)
@@ -59,17 +67,20 @@ func ParseManifest(r io.Reader) (Manifest, error) {
 	if err := dec.Decode(&data); err != nil {
 		return Manifest{}, fmt.Errorf("%s: Info.json: %w", ERR_MANIFEST_INVALID, err)
 	}
+	if dec.Decode(new(json.RawMessage)) != io.EOF {
+		return Manifest{}, fmt.Errorf("%s: trailing data in Info.json", ERR_MANIFEST_INVALID)
+	}
 	var header struct {
 		API int `json:"beeplayerApiVersion"`
 	}
 	if err := json.Unmarshal(data, &header); err != nil {
 		return Manifest{}, fmt.Errorf("%s: %w", ERR_MANIFEST_INVALID, err)
 	}
+	if header.API > BeePlayerAPIVersionV2 {
+		return Manifest{}, fmt.Errorf("%s: %w (got %d)", ERR_API_UNSUPPORTED, errUnsupportedAPI, header.API)
+	}
 	if header.API != BeePlayerAPIVersion && header.API != BeePlayerAPIVersionV2 {
 		return Manifest{}, fmt.Errorf("%s: %w (got %d)", ERR_MANIFEST_INVALID, errUnsupportedAPI, header.API)
-	}
-	if dec.Decode(new(json.RawMessage)) != io.EOF {
-		return Manifest{}, fmt.Errorf("%s: trailing data in Info.json", ERR_MANIFEST_INVALID)
 	}
 	if header.API == BeePlayerAPIVersionV2 {
 		if err := json.Unmarshal(data, &m); err != nil {
@@ -80,6 +91,11 @@ func ParseManifest(r io.Reader) (Manifest, error) {
 		// fields in exactly the same order as the original manifest.
 		legacy := struct {
 			*Manifest
+			Screenshots         json.RawMessage `json:"screenshots"`
+			Changelog           json.RawMessage `json:"changelog"`
+			HostCapabilities    json.RawMessage `json:"hostCapabilities"`
+			Features            json.RawMessage `json:"features"`
+			OptionalPermissions json.RawMessage `json:"optionalPermissions"`
 			MinBeePlayerVersion json.RawMessage `json:"minBeePlayerVersion"`
 			I18n                json.RawMessage `json:"i18n"`
 			Dependencies        json.RawMessage `json:"dependencies"`
@@ -91,6 +107,12 @@ func ParseManifest(r io.Reader) (Manifest, error) {
 		if err := json.Unmarshal(data, &legacy); err != nil {
 			return Manifest{}, fmt.Errorf("%s: Info.json: %w", ERR_MANIFEST_INVALID, err)
 		}
+		// Older packages may have unrelated private fields with these names.
+		var shots []string
+		if json.Unmarshal(legacy.Screenshots, &shots) == nil && validateScreenshotPaths(shots) == nil {
+			m.Screenshots = shots
+		}
+		_ = json.Unmarshal(legacy.Changelog, &m.Changelog)
 		var localization I18n
 		if len(legacy.I18n) != 0 && json.Unmarshal(legacy.I18n, &localization) == nil {
 			m.I18n = localization
@@ -112,6 +134,9 @@ func ParseManifest(r io.Reader) (Manifest, error) {
 		return m, fmt.Errorf("%s: invalid ghRepo", ERR_MANIFEST_INVALID)
 	}
 	if m.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+		if err := validateScreenshotPaths(m.Screenshots); err != nil {
+			return m, fmt.Errorf("%s: %w", ERR_MANIFEST_INVALID, err)
+		}
 		if err := m.validateV2(); err != nil {
 			return m, fmt.Errorf("%s: %w", ERR_MANIFEST_INVALID, err)
 		}
@@ -154,29 +179,32 @@ type Placement struct {
 // Contribution is the union of the static catalog entries. No JS objects
 // are needed to construct a navigation item, slot or command.
 type Contribution struct {
-	ID               string      `json:"id,omitempty"`
-	Group            string      `json:"group,omitempty"`
-	Title            string      `json:"title,omitempty"`
-	Icon             string      `json:"icon,omitempty"`
-	Route            string      `json:"route,omitempty"`
-	Surface          SurfaceSpec `json:"surface,omitzero"`
-	TopLevel         bool        `json:"topLevel,omitempty"`
-	Slot             string      `json:"slot,omitempty"`
-	SlotID           string      `json:"slotId,omitempty"`
-	Anchor           string      `json:"anchor,omitempty"`
-	OverflowPriority int         `json:"overflowPriority,omitempty"`
-	DefaultShortcut  string      `json:"defaultShortcut,omitempty"`
-	When             string      `json:"when,omitempty"`
-	Command          string      `json:"command,omitempty"`
-	Label            string      `json:"label,omitempty"`
-	Base             string      `json:"base,omitempty"`
-	File             string      `json:"file,omitempty"`
-	Name             string      `json:"name,omitempty"`
-	Path             string      `json:"path,omitempty"`
-	ShowInSidebar    bool        `json:"showInSidebar,omitempty"`
-	Kind             string      `json:"kind,omitempty"`
-	TargetAnchor     string      `json:"targetAnchor,omitempty"`
-	Placement        Placement   `json:"placement,omitzero"`
+	RequiresCapability string            `json:"requiresCapability,omitempty"`
+	ID                 string            `json:"id,omitempty"`
+	Group              string            `json:"group,omitempty"`
+	Title              string            `json:"title,omitempty"`
+	Icon               string            `json:"icon,omitempty"`
+	Route              string            `json:"route,omitempty"`
+	Surface            SurfaceSpec       `json:"surface,omitzero"`
+	TopLevel           bool              `json:"topLevel,omitempty"`
+	Slot               string            `json:"slot,omitempty"`
+	SlotID             string            `json:"slotId,omitempty"`
+	Anchor             string            `json:"anchor,omitempty"`
+	OverflowPriority   int               `json:"overflowPriority,omitempty"`
+	DefaultShortcut    string            `json:"defaultShortcut,omitempty"`
+	When               string            `json:"when,omitempty"`
+	Command            string            `json:"command,omitempty"`
+	Label              string            `json:"label,omitempty"`
+	Base               string            `json:"base,omitempty"`
+	Tokens             map[string]string `json:"tokens,omitempty"`
+	Layout             skin.Layout       `json:"layout,omitzero"`
+	File               string            `json:"file,omitempty"`
+	Name               string            `json:"name,omitempty"`
+	Path               string            `json:"path,omitempty"`
+	ShowInSidebar      bool              `json:"showInSidebar,omitempty"`
+	Kind               string            `json:"kind,omitempty"`
+	TargetAnchor       string            `json:"targetAnchor,omitempty"`
+	Placement          Placement         `json:"placement,omitzero"`
 }
 
 type Contributes struct {
@@ -237,6 +265,8 @@ type SettingsItem struct {
 	Type           string                `json:"type"`
 	Title          string                `json:"title"`
 	Description    string                `json:"description,omitempty"`
+	LinkURL        string                `json:"linkUrl,omitempty"`
+	LinkLabel      string                `json:"linkLabel,omitempty"`
 	Keywords       []string              `json:"keywords,omitempty"`
 	Min            float64               `json:"min"`
 	Max            float64               `json:"max"`
@@ -246,6 +276,25 @@ type SettingsItem struct {
 	Placeholder    string                `json:"placeholder,omitempty"`
 	Action         string                `json:"action,omitempty"`
 	CollectionList *CollectionListConfig `json:"collectionList,omitempty"`
+	Syncable       bool                  `json:"syncable,omitempty"`
+	Sensitive      bool                  `json:"sensitive,omitempty"`
+}
+
+func (s *SettingsItem) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if _, forbidden := raw["icon"]; forbidden {
+		return errors.New("settingsSchema item icon is not allowed")
+	}
+	type settingsItemAlias SettingsItem
+	var decoded settingsItemAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = SettingsItem(decoded)
+	return nil
 }
 
 func (m Manifest) validateV2() error {
@@ -254,6 +303,9 @@ func (m Manifest) validateV2() error {
 	}
 	if m.MinBeePlayerVersion != "" && !versionPattern.MatchString(m.MinBeePlayerVersion) {
 		return fmt.Errorf("invalid minBeePlayerVersion %q", m.MinBeePlayerVersion)
+	}
+	if err := m.validateCapabilities(); err != nil {
+		return err
 	}
 	for n, p := range m.Permissions {
 		if _, ok := LookupPermission(p); !ok {
@@ -303,12 +355,16 @@ func (m Manifest) validateV2() error {
 		for s, section := range m.SettingsSchema.Sections {
 			for n, item := range section.Items {
 				field := fmt.Sprintf("settingsSchema.sections[%d].items[%d]", s, n)
-				if (item.Key == "" && item.Type != "button") || (item.Key != "" && seen[item.Key]) {
+				if (item.Key == "" && item.Type != "button" && item.Type != "note") || (item.Key != "" && seen[item.Key]) {
 					return fmt.Errorf("%s.key missing or duplicate", field)
 				}
 				seen[item.Key] = true
 				switch item.Type {
 				case "toggle", "select", "input", "textarea", "secret", "path", "button", "color":
+				case "note":
+					if item.Key != "" || item.Default != nil || strings.TrimSpace(item.Title) == "" {
+						return fmt.Errorf("%s: notes require a title and cannot have a preference key or default", field)
+					}
 				case "collection-list":
 					if cfg := item.CollectionList; cfg != nil {
 						if cfg.MaxItems < 0 || cfg.MaxItems > 200 {

@@ -45,6 +45,7 @@ type subtitleMemoryState struct {
 	generation      uint64
 	manualPrimary   uint64
 	manualSecondary uint64
+	preparedTrackID int
 	sessionGlobal   SubtitleSelectionMemory
 	sessionScoped   map[string]SubtitleSelectionMemory
 }
@@ -61,6 +62,7 @@ func (c *Core) setActiveSubtitleScope(generation uint64, displayURL string, trac
 	c.subMemory.generation = generation
 	c.subMemory.mediaURL = displayURL
 	c.subMemory.scope = scope
+	c.subMemory.preparedTrackID = 0
 	c.subMemory.mu.Unlock()
 }
 
@@ -122,6 +124,7 @@ func (c *Core) rememberSubtitleTrackLocked(kind model.TrackType, id int) {
 	c.subMemory.mu.Unlock()
 
 	var choice SubtitleTrackChoice
+	var selected model.Track
 	if id <= 0 {
 		choice = SubtitleTrackChoice{Disabled: true}
 	} else {
@@ -129,7 +132,11 @@ func (c *Core) rememberSubtitleTrackLocked(kind model.TrackType, id int) {
 		if !ok {
 			return
 		}
+		selected = tr
 		choice = buildSubtitleTrackChoice(tr, ordinal, mediaURL)
+	}
+	if err := c.rememberCachedOnlineSubtitle(snap, kind, selected); err != nil {
+		logger.Logf(logger.General, logger.LevelWarning, "Save cached online subtitle selection: %v", err)
 	}
 
 	now := time.Now().Unix()
@@ -277,6 +284,7 @@ func (c *Core) applyRememberedSubtitlesLocked(generation uint64) bool {
 	mediaURL := c.subMemory.mediaURL
 	manualPrimary := c.subMemory.manualPrimary == generation
 	manualSecondary := c.subMemory.manualSecondary == generation
+	preparedTrackID := c.subMemory.preparedTrackID
 	c.subMemory.mu.Unlock()
 	if activeGen != generation {
 		return false
@@ -309,7 +317,7 @@ func (c *Core) applyRememberedSubtitlesLocked(generation uint64) bool {
 	}
 	var subTracks []model.Track
 	for _, tr := range decoded {
-		if tr.Type == model.TrackSub {
+		if tr.Type == model.TrackSub && tr.ID != preparedTrackID {
 			subTracks = append(subTracks, tr)
 		}
 	}
@@ -321,6 +329,11 @@ func (c *Core) applyRememberedSubtitlesLocked(generation uint64) bool {
 	changed := false
 	currentSID, _ := c.MPV.GetInt("sid")
 	selectedPrimaryID := int(currentSID)
+	var protectedSecondaryID int
+	if manualSecondary {
+		id, _ := c.MPV.GetInt("secondary-sid")
+		protectedSecondaryID = int(id)
+	}
 
 	if !manualPrimary && primaryChoice != nil {
 		if primaryChoice.Disabled {
@@ -330,7 +343,7 @@ func (c *Core) applyRememberedSubtitlesLocked(generation uint64) bool {
 			}
 			selectedPrimaryID = 0
 			primaryHandled = true
-		} else if matchedID := matchRememberedSubtitleTrack(subTracks, *primaryChoice, mediaURL, primaryScoped, 0); matchedID > 0 {
+		} else if matchedID := matchRememberedSubtitleTrack(subTracks, *primaryChoice, mediaURL, primaryScoped, protectedSecondaryID); matchedID > 0 {
 			if int(currentSID) != matchedID {
 				_ = c.selectSubtitleTrackLocked("sid", "secondary-sid", "sub-visibility", matchedID)
 				changed = true

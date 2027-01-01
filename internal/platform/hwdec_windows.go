@@ -45,6 +45,10 @@ func probeHardware(ctx context.Context) (map[string]string, error) {
 }
 
 func probeD3D11(ctx context.Context) (map[string]string, error) {
+	return probeD3D11Format(ctx, decodeFormat{width: 1280, height: 720})
+}
+
+func probeD3D11Format(ctx context.Context, format decodeFormat) (map[string]string, error) {
 	create := windows.NewLazySystemDLL("d3d11.dll").NewProc("D3D11CreateDevice")
 	if err := create.Find(); err != nil {
 		return nil, fmt.Errorf("D3D11: %w: %v", ErrUnsupported, err)
@@ -76,23 +80,26 @@ func probeD3D11(ctx context.Context) (map[string]string, error) {
 		}
 		var guid windows.GUID
 		hr, _, _ := syscall.SyscallN(video.vtable.profile, uintptr(unsafe.Pointer(video)), uintptr(i), uintptr(unsafe.Pointer(&guid)))
-		if codec := windowsDecodeProfiles[guid]; int32(hr) >= 0 && codec != "" && video.supports(guid) {
+		if codec := windowsDecodeProfiles[guid]; int32(hr) >= 0 && codec != "" && format.matches(codec, guid) && video.supports(guid, format) {
 			out[codec] = "d3d11va"
 		}
 	}
 	return out, nil
 }
 
-func (v *videoDevice) supports(profile windows.GUID) bool {
+func (v *videoDevice) supports(profile windows.GUID, query decodeFormat) bool {
 	const nv12, p010 = 103, 104
 	for _, format := range []uint32{nv12, p010} {
+		if query.depth != 0 && (query.depth == 10) != (format == p010) {
+			continue
+		}
 		var supported uint32
 		hr, _, _ := syscall.SyscallN(v.vtable.checkFormat, uintptr(unsafe.Pointer(v)),
 			uintptr(unsafe.Pointer(&profile)), uintptr(format), uintptr(unsafe.Pointer(&supported)))
 		if int32(hr) < 0 || supported == 0 {
 			continue
 		}
-		desc := decoderDesc{profile, 1280, 720, format}
+		desc := decoderDesc{profile, query.width, query.height, format}
 		var count uint32
 		hr, _, _ = syscall.SyscallN(v.vtable.configCount, uintptr(unsafe.Pointer(v)),
 			uintptr(unsafe.Pointer(&desc)), uintptr(unsafe.Pointer(&count)))

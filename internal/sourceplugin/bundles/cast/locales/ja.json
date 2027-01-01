@@ -1,0 +1,19 @@
+{
+  "name": "キャスト",
+  "description": "DLNA、Chromecast、AirPlay にキャストできます。macOS では AirPlay 2 にも対応します。",
+  "nearby": "近くのデバイス",
+  "airPlay": "AirPlay…",
+  "discover": "デバイスを探す",
+  "searching": "検索中…",
+  "starting": "接続中…",
+  "connected": "キャスト先",
+  "cancel": "キャンセル",
+  "stop": "キャストを停止",
+  "emptyLAN": "同じネットワークにほかのデバイスが見つかりません。",
+  "empty": "デバイスが見つかりません。ネットワーク権限とテレビのキャスト設定を確認して再試行してください。",
+  "noMedia": "先に動画を開いてください。",
+  "failed": "機器に接続または操作できません。接続と対応形式を確認してください。",
+  "airPlayFailed": "AirPlay でこの動画を再生できません。接続を確認するか、MP4 などの対応形式をお試しください。",
+  "unsupported": "ローカルメディアまたは HTTP(S) の直接リンクを選んでください。",
+  "unavailable": "BeePlayer のプラグインストアからキャストをインストールし、再生コントロールから開きます。"
+}

@@ -50,7 +50,7 @@ func (c *Core) AppendToPlaylist(paths ...string) error {
 		c.behavior.manual[mediaIdentity(p)] = true
 	}
 	c.behavior.openMu.Unlock()
-	if c.Info.Snapshot().Shuffle {
+	if c.Info.published().Shuffle {
 		_ = c.setPlaylistShuffle(true)
 	}
 	c.osd(model.OSDAddToPlaylist, strconv.Itoa(len(paths)))
@@ -88,14 +88,14 @@ func (c *Core) PlayChapter(i int) error {
 	c.osd(model.OSDChapter, strconv.Itoa(i))
 	return nil
 }
-func (c *Core) NextChapter() error { return c.PlayChapter(c.Info.Snapshot().CurrentChapterIndex + 1) }
-func (c *Core) PrevChapter() error { return c.PlayChapter(c.Info.Snapshot().CurrentChapterIndex - 1) }
+func (c *Core) NextChapter() error { return c.PlayChapter(c.Info.published().CurrentChapterIndex + 1) }
+func (c *Core) PrevChapter() error { return c.PlayChapter(c.Info.published().CurrentChapterIndex - 1) }
 
 func (c *Core) ToggleShuffle() error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	on := !c.Info.Snapshot().Shuffle
+	on := !c.Info.published().Shuffle
 	if err := c.setPlaylistShuffle(on); err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func (c *Core) setPlaylistShuffle(on bool) error {
 	if err != nil {
 		return err
 	}
-	currentlyOn := c.Info.Snapshot().Shuffle
+	currentlyOn := c.Info.published().Shuffle
 	if currentlyOn == on && (!on || c.behavior.shuffleCount == count) {
 		return nil
 	}
@@ -136,7 +136,7 @@ func (c *Core) setPlaylistShuffle(on bool) error {
 		return err
 	}
 	c.behavior.shuffleCount = count
-	c.Info.Update(func(s *Snapshot) { s.Shuffle = on })
+	c.Info.updateScalars(true, func(s *Snapshot) { s.Shuffle = on })
 	return nil
 }
 
@@ -144,7 +144,7 @@ func (c *Core) SavePlaylist(path string) error {
 	if path == "" {
 		return fmt.Errorf("empty playlist path")
 	}
-	items := c.Info.Snapshot().Playlist
+	items := c.Info.published().Playlist
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n")
 	for _, v := range items {

@@ -113,7 +113,7 @@ func (i *PluginInstance) makeHostMenu(item *pluginMenuItem, seen map[uint64]bool
 	if !item.action.IsUndefined() && !item.action.IsNull() {
 		out.Action = func() {
 			i.loop.RunOnLoop(func(rt *moejs.Runtime) {
-				if _, err := rt.CallFunction(item.action, moejs.Undefined(), item.object); err != nil {
+				if _, err := i.invokeCallback(true, item.action, moejs.Undefined(), item.object); err != nil {
 					i.log("error", err.Error())
 				}
 			})

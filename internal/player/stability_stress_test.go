@@ -156,7 +156,8 @@ func TestStabilityWorkerSwitch(t *testing.T) {
 				// When a new load cancels the previous file and late results arrive.
 				for i := range 20 {
 					c.handleEvent(mpv.Event{Type: mpv.EventStartFile})
-					c.Info.Update(func(s *Snapshot) { s.CurrentURL = path; s.PlaybackGeneration++ })
+					selectSingleHEVC(c, path)
+					c.Info.Update(func(s *Snapshot) { s.PlaybackGeneration++ })
 					c.beginWorkers()
 					c.workers.mu.Lock()
 					ticket, old := c.workers.generation, c.workers.ctx
@@ -180,6 +181,11 @@ func TestStabilityWorkerSwitch(t *testing.T) {
 				c.workers.mu.Lock()
 				current := c.workers.generation
 				c.workers.mu.Unlock()
+				c.scanDovi(t.Context(), current, path)
+				if c.Info.Snapshot().DoviProfile != 0 {
+					t.Fatal("unbound video accepted a scan from another file")
+				}
+				selectSingleHEVC(c, path)
 				c.scanDovi(t.Context(), current, path)
 				if c.Info.Snapshot().DoviProfile != 5 {
 					t.Fatal("current ticket failed positive control")

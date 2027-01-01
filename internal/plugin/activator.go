@@ -3,17 +3,18 @@ package plugin
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/nexmoe/BeePlayer/internal/plugin/skin"
 )
 
 type PluginState string
 
 const (
 	StateDiscovered PluginState = "discovered"
-	StateDisabled   PluginState = "disabled"
+	StateSuspended  PluginState = "suspended"
 	StateReadyLazy  PluginState = "readyLazy"
 	StateActivating PluginState = "activating"
 	StateActive     PluginState = "active"
@@ -22,11 +23,30 @@ const (
 )
 
 func (m *Manager) managed(manifest Manifest, root string, external bool) *ManagedPlugin {
-	return &ManagedPlugin{Manifest: manifest, Root: root, localizer: bundleLocalizer(manifest.I18n, root), icon: folderPluginIcon(root, manifest.Icon), IsExternal: external, State: StateDiscovered, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
+	return &ManagedPlugin{Manifest: manifest, Root: root, localizer: bundleLocalizer(manifest.I18n, root), icon: folderPluginIcon(root, manifest.Icon), IsExternal: external, revision: NewTraceID(), State: StateDiscovered, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
 }
 
 func (p *ManagedPlugin) snapshot() *ManagedPlugin {
-	return &ManagedPlugin{Manifest: p.Manifest, Root: p.Root, localizer: p.localizer, icon: p.icon, IsExternal: p.IsExternal, Builtin: p.Builtin, Development: p.Development, Origin: p.Origin, Enabled: p.Enabled, State: p.State}
+	report := p.Compatibility
+	if p.nativeBuiltin() {
+		report = CompatibilityReport{Status: "compatible", Issues: []CompatibilityIssue{}}
+	}
+	report.Issues = slices.Clone(report.Issues)
+	return &ManagedPlugin{Manifest: p.Manifest, Root: p.Root, localizer: p.localizer, icon: p.icon, assets: p.assets,
+		IsExternal: p.IsExternal, Builtin: p.Builtin, Development: p.Development, Origin: p.Origin, provider: p.provider, linkPath: p.linkPath,
+		Compatibility: report, State: p.State}
+}
+
+// Available reports whether the current generation accepts host operations.
+func (p *ManagedPlugin) Available() bool {
+	if p == nil {
+		return false
+	}
+	switch p.State {
+	case StateActivating, StateReadyLazy, StateActive, StateReloading:
+		return true
+	}
+	return false
 }
 
 func (m *Manager) dataPath(v Manifest, base string) string {
@@ -58,7 +78,7 @@ func (m *Manager) Active(id string) bool {
 
 func (m *Manager) activeLocked(id string) bool {
 	p := m.plugins[id]
-	return !m.closed && p != nil && p.Enabled && (p.Builtin || !m.SafeMode) && (p.State == StateActive || p.State == StateReloading)
+	return !m.closed && p != nil && (p.nativeBuiltin() || !m.SafeMode) && (p.State == StateActive || p.State == StateReloading)
 }
 
 // StateHub returns the shared store for the current generation. Hosts should
@@ -66,19 +86,20 @@ func (m *Manager) activeLocked(id string) bool {
 func (m *Manager) StateHub(id string) *StateHub {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if p := m.plugins[id]; p != nil && p.Enabled {
+	if p := m.plugins[id]; p != nil && p.Available() {
 		return p.stateHub
 	}
 	return nil
 }
 
-// StaticContributions exposes the enabled manifest even before activation.
+// StaticContributions exposes the installed manifest even before activation.
 // Callers must treat the returned manifest data as read-only.
 func (m *Manager) StaticContributions(id string) (Contributes, *SettingsSchema, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if p := m.plugins[id]; p != nil && p.Enabled && p.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
-		return p.Manifest.Contributes, p.Manifest.SettingsSchema, true
+	if p := m.plugins[id]; p != nil && p.Available() && p.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+		v := p.activeManifest()
+		return v.Contributes, v.SettingsSchema, true
 	}
 	return Contributes{}, nil, false
 }
@@ -87,9 +108,16 @@ func registerStatic(host StaticHost, v Manifest) (func(), error) {
 	c := v.Contributes
 	check := func(p string) error {
 		if !v.HasPermission(p) {
-			return fmt.Errorf("%s: static contribution requires %s", ERR_PERMISSION_MISSING, p)
+			return PermissionError(fmt.Sprintf("%s: static contribution requires %s", ERR_PERMISSION_MISSING, p))
 		}
 		return nil
+	}
+	for _, preset := range c.Themes {
+		if preset.Layout != (skin.Layout{}) {
+			if err := check(PermissionUIModify); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, item := range c.SlotMutations {
 		if protectedSlot(item.Slot + item.SlotID + item.TargetAnchor + item.Anchor) {
@@ -167,60 +195,23 @@ func (v Manifest) events() []string {
 }
 
 func (v Manifest) lazy() bool {
+	if v.dormant {
+		return true
+	}
 	events := v.events()
 	return len(events) > 0 && !slices.Contains(events, "onStartup") && !slices.Contains(events, "onStartupFinished")
 }
 
 func (v Manifest) matches(event string) bool {
+	if v.dormant {
+		return false
+	}
 	for _, pattern := range v.events() {
 		if pattern == event || strings.HasSuffix(pattern, "*") && strings.HasPrefix(event, strings.TrimSuffix(pattern, "*")) {
 			return true
 		}
 	}
 	return false
-}
-
-// orderLocked validates the complete graph before any JS or registration.
-// A replacement manifest participates in cycle checks during cold reload.
-func (m *Manager) orderLocked(id string, replacement *Manifest) ([]string, error) {
-	var out []string
-	seen := map[string]uint8{}
-	var visit func(string) error
-	visit = func(key string) error {
-		switch seen[key] {
-		case 1:
-			return fmt.Errorf("%s: dependency cycle at %s", ERR_MANIFEST_INVALID, key)
-		case 2:
-			return nil
-		}
-		p := m.plugins[key]
-		if p == nil {
-			return fmt.Errorf("%s: missing dependency %s", ERR_MANIFEST_INVALID, key)
-		}
-		v := p.Manifest
-		if key == id && replacement != nil {
-			v = *replacement
-		}
-		seen[key] = 1
-		if v.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
-			if v.MinBeePlayerVersion != "" && !versionMatches(m.opts.BeePlayerVersion, ">="+v.MinBeePlayerVersion) {
-				return fmt.Errorf("%s: %s requires BeePlayer %s or newer", ERR_MANIFEST_INVALID, key, v.MinBeePlayerVersion)
-			}
-			for _, dep := range slices.Sorted(maps.Keys(v.Dependencies)) {
-				if err := visit(dep); err != nil {
-					return err
-				}
-				if !versionMatches(m.plugins[dep].Manifest.Version, v.Dependencies[dep]) {
-					return fmt.Errorf("%s: %s needs %s %s", ERR_MANIFEST_INVALID, key, dep, v.Dependencies[dep])
-				}
-			}
-		}
-		seen[key] = 2
-		out = append(out, key)
-		return nil
-	}
-	err := visit(id)
-	return out, err
 }
 
 func (m *Manager) IngestWebViewLog(pluginID, instance string, r DiagRecord) {
@@ -237,64 +228,98 @@ func (m *Manager) report(id, source string, err error) {
 	if Hint(code) == "" {
 		code = ""
 	}
-	m.Record(DiagRecord{PluginID: id, Source: source, Instance: "host", Level: "error", Code: code, Msg: err.Error()})
+	msg := err.Error()
+	if m.dir != "" {
+		msg = strings.ReplaceAll(msg, m.dir, "<plugins>")
+	}
+	m.Record(DiagRecord{PluginID: id, Source: source, Instance: "host", Level: "error", Code: code, Msg: msg})
 }
 
-func (m *Manager) Enable(id string) error {
-	if builtin, err := m.setBuiltinEnabled(id, true); builtin {
-		return err
-	}
+// PrepareInstalled retries preparation of an installed plugin and exposes its contributions.
+func (m *Manager) PrepareInstalled(id string) error {
 	m.activationMu.Lock()
 	defer m.activationMu.Unlock()
-	return m.activate(id, false, true)
+	err := m.activate(id, false)
+	if err == nil {
+		m.recheckBlocked(id)
+	}
+	return err
 }
 
-func (m *Manager) activate(id string, trigger, persist bool) error {
+func (m *Manager) activate(id string, trigger bool) error {
+	h := m.HostProfile()
 	m.mu.Lock()
 	p := m.plugins[id]
 	if m.closed || p == nil {
 		m.mu.Unlock()
 		return errors.New("plugin unavailable")
 	}
-	if p.Builtin {
+	if p.provider != nil {
+		m.mu.Unlock()
+		return m.startProvider(p)
+	}
+	if p.nativeBuiltin() {
 		m.mu.Unlock()
 		return nil
 	}
 	if m.SafeMode {
-		p.State = StateDisabled
+		p.State = StateSuspended
 		m.mu.Unlock()
 		return nil
 	}
-	if trigger && (!p.Enabled || p.State != StateReadyLazy) || !trigger && p.Enabled {
+	if trigger && p.Available() && p.State != StateReadyLazy || !trigger && p.Available() {
 		m.mu.Unlock()
 		return nil
 	}
-	order, err := m.orderLocked(id, nil)
-	if err != nil {
+	order, report := m.planLocked(p.Manifest, h, nil, false)
+	p.Compatibility = report
+	err := report.activationError()
+	if err != nil && !p.Available() {
 		p.State = StateFaulted
 	}
-	lazy := !trigger && !p.Development && p.Manifest.lazy()
+	effective := p.Manifest.EffectiveContributions(h, m.grantedPermissionsLocked(id))
+	if trigger && effective.dormant {
+		m.mu.Unlock()
+		return nil
+	}
+	lazy := effective.dormant || !trigger && !p.Development && effective.lazy()
 	m.mu.Unlock()
 	if err != nil {
 		m.report(id, "lifecycle", err)
-		return err
+		return m.settlePending(id, err)
 	}
 	if lazy {
-		return m.startOne(id, false, persist)
+		err = m.startOne(id, false, h)
+		return m.settlePending(id, err)
 	}
 	for _, key := range order {
-		if e := m.startOne(key, true, persist); e != nil {
-			return e
+		err = m.activateOne(key, h)
+		if err = m.settlePending(key, err); err != nil {
+			if key != id {
+				return m.settlePending(id, err)
+			}
+			return err
 		}
 	}
 	return nil
 }
 
-// ActivateOnDemand starts a single enabled lazy plugin and its dependencies.
+// Persist that a script is about to run. A crash during entry execution
+// must restore the previous bundle, unlike a still-waiting lazy install.
+func (m *Manager) activateOne(id string, h HostProfile) error {
+	if tx := m.pendingUpdate(id); tx != nil {
+		if err := m.writeUpdate(tx, "activating"); err != nil {
+			return err
+		}
+	}
+	return m.startOne(id, true, h)
+}
+
+// ActivateOnDemand starts a single installed plugin and its dependencies.
 func (m *Manager) ActivateOnDemand(id string) error {
 	m.activationMu.Lock()
 	defer m.activationMu.Unlock()
-	return m.activate(id, true, true)
+	return m.activate(id, true)
 }
 
 // HasPendingActivation reads the current lazy registrations without joining a
@@ -303,7 +328,7 @@ func (m *Manager) HasPendingActivation(event string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, p := range m.plugins {
-		if p.Enabled && p.State == StateReadyLazy && p.Manifest.matches(event) {
+		if p.Available() && p.State == StateReadyLazy && p.activeManifest().matches(event) {
 			return true
 		}
 	}
@@ -318,7 +343,7 @@ func (m *Manager) TriggerActivation(event string) error {
 	m.mu.Lock()
 	var ids []string
 	for id, p := range m.plugins {
-		if p.Enabled && p.State == StateReadyLazy && p.Manifest.matches(event) {
+		if p.Available() && p.State == StateReadyLazy && p.activeManifest().matches(event) {
 			ids = append(ids, id)
 		}
 	}
@@ -326,7 +351,7 @@ func (m *Manager) TriggerActivation(event string) error {
 	slices.Sort(ids)
 	var err error
 	for _, id := range ids {
-		err = errors.Join(err, m.activate(id, true, true))
+		err = errors.Join(err, m.activate(id, true))
 	}
 	return err
 }

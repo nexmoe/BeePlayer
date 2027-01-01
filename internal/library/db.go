@@ -221,14 +221,24 @@ func Open(ctx context.Context, filename string, options ...Options) (*DB, error)
 			return nil, err
 		}
 	}
-	if err = d.migrateSeriesSeasonMetadata(ctx); err != nil {
-		return nil, err
+	doneMigrations := make(map[string]bool, 4)
+	if rows, err := d.db.Query(ctx, `SELECT name FROM data_migrations`); err == nil {
+		for _, r := range rows.Values {
+			doneMigrations[readText(r[0])] = true
+		}
 	}
-	if err = d.migrateLocalPersonalVideos(ctx); err != nil {
-		return nil, err
+	if !doneMigrations[seasonMetadataMigration] {
+		if err = d.migrateSeriesSeasonMetadata(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if !doneMigrations[localPersonalVideoMigration] {
+		if err = d.migrateLocalPersonalVideos(ctx); err != nil {
+			return nil, err
+		}
 	}
 	for _, opts := range options {
-		if opts.HistoryPath != "" {
+		if opts.HistoryPath != "" && !doneMigrations[historyMigration] {
 			if err = d.MigrateHistory(ctx, opts.HistoryPath); err != nil {
 				return nil, err
 			}
@@ -326,24 +336,25 @@ type MediaRating struct {
 }
 
 type SeasonMetadata struct {
-	Number        int               `json:"number"`
-	Title         string            `json:"title,omitempty"`
-	OriginalTitle string            `json:"originalTitle,omitempty"`
-	Year          int               `json:"year,omitempty"`
-	AirDate       string            `json:"airDate,omitempty"`
-	Overview      string            `json:"overview,omitempty"`
-	PosterURL     string            `json:"posterUrl,omitempty"`
-	BackdropURL   string            `json:"backdropUrl,omitempty"`
-	Rating        float64           `json:"rating,omitempty"`
-	Ratings       []MediaRating     `json:"ratings,omitempty"`
-	Genres        []string          `json:"genres,omitempty"`
-	Status        string            `json:"status,omitempty"`
-	Countries     []string          `json:"countries,omitempty"`
-	RuntimeSec    float64           `json:"runtimeSec,omitempty"`
-	Directors     []string          `json:"directors,omitempty"`
-	Cast          []string          `json:"cast,omitempty"`
-	CastMembers   []CastMember      `json:"castMembers,omitempty"`
-	ExternalIDs   map[string]string `json:"externalIds,omitempty"`
+	Number           int               `json:"number"`
+	Title            string            `json:"title,omitempty"`
+	OriginalTitle    string            `json:"originalTitle,omitempty"`
+	Year             int               `json:"year,omitempty"`
+	AirDate          string            `json:"airDate,omitempty"`
+	Overview         string            `json:"overview,omitempty"`
+	PosterURL        string            `json:"posterUrl,omitempty"`
+	BackdropURL      string            `json:"backdropUrl,omitempty"`
+	Rating           float64           `json:"rating,omitempty"`
+	Ratings          []MediaRating     `json:"ratings,omitempty"`
+	Genres           []string          `json:"genres,omitempty"`
+	Status           string            `json:"status,omitempty"`
+	Countries        []string          `json:"countries,omitempty"`
+	RuntimeSec       float64           `json:"runtimeSec,omitempty"`
+	Directors        []string          `json:"directors,omitempty"`
+	Cast             []string          `json:"cast,omitempty"`
+	CastMembers      []CastMember      `json:"castMembers,omitempty"`
+	LocalizedCredits bool              `json:"localizedCredits,omitempty"`
+	ExternalIDs      map[string]string `json:"externalIds,omitempty"`
 }
 
 type MediaMetadata struct {
@@ -351,7 +362,9 @@ type MediaMetadata struct {
 	ScrapedAt        int64                     `json:"scrapedAt,omitempty"`      // Unix microseconds, independent of edits and rescans.
 	SeasonScrapedAt  map[int]int64             `json:"seasonScrapedAt,omitempty"`
 	LocalizedMerge   bool                      `json:"localizedMerge,omitempty"`
+	LocalizedCredits bool                      `json:"localizedCredits,omitempty"`
 	LogoURL          string                    `json:"logoUrl,omitempty"`
+	StillURLs        []string                  `json:"stillUrls,omitempty"`
 	LocalLogoKey     string                    `json:"localLogoKey,omitempty"`
 	TMDBLogoChecked  bool                      `json:"tmdbLogoChecked,omitempty"`
 	ScrapeLanguage   string                    `json:"scrapeLanguage,omitempty"`
@@ -390,10 +403,10 @@ func DecodeMediaMetadata(raw string) MediaMetadata {
 }
 
 func EncodeMediaMetadata(m MediaMetadata) string {
-	if !m.ScrapeDisabled && m.ScrapedAt == 0 && len(m.SeasonScrapedAt) == 0 && !m.LocalizedMerge && m.ScrapeLanguage == "" && len(m.ScrapedSeasons) == 0 && !m.ManualMatch && m.ManualProvider == "" && m.ManualExternalID == "" && m.ScrapeEditedAt == 0 && m.CatalogID == "" && m.PluginLibrary == nil && !m.Live && len(m.Genres) == 0 && m.Status == "" && len(m.Countries) == 0 &&
+	if !m.ScrapeDisabled && m.ScrapedAt == 0 && len(m.SeasonScrapedAt) == 0 && !m.LocalizedMerge && !m.LocalizedCredits && m.ScrapeLanguage == "" && len(m.ScrapedSeasons) == 0 && !m.ManualMatch && m.ManualProvider == "" && m.ManualExternalID == "" && m.ScrapeEditedAt == 0 && m.CatalogID == "" && m.PluginLibrary == nil && !m.Live && len(m.Genres) == 0 && m.Status == "" && len(m.Countries) == 0 &&
 		m.RuntimeSec <= 0 && len(m.Directors) == 0 && len(m.Cast) == 0 &&
 		len(m.CastMembers) == 0 && m.Tagline == "" && len(m.Ratings) == 0 &&
-		len(m.Seasons) == 0 && m.LogoURL == "" && m.LocalLogoKey == "" && !m.TMDBLogoChecked {
+		len(m.Seasons) == 0 && len(m.StillURLs) == 0 && m.LogoURL == "" && m.LocalLogoKey == "" && !m.TMDBLogoChecked {
 		return ""
 	}
 	raw, err := json.Marshal(m)
@@ -612,17 +625,20 @@ var items = newTable(&table[MediaItem]{
 	columns:    strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials normalized grams derived_pinyin derived_initials local_title scrape_pending creator platform source_url metadata_json poster_fallback_url"),
 	selectCols: strings.Fields("id kind title original_title sort_title year overview rating poster_key backdrop_key external_ids_json scrape_locked added_at updated_at pinyin_full pinyin_initials local_title scrape_pending creator platform source_url metadata_json poster_fallback_url"),
 	values: func(v MediaItem) []any {
+		v.removeLegacyTVmazeMetadata()
 		full, initials, normalized, grams := itemIndex(v)
 		return []any{v.ID, v.Kind, v.Title, v.OriginalTitle, v.SortTitle, v.Year, v.Overview, v.Rating, v.PosterKey, v.BackdropKey, v.ExternalIDsJSON, v.ScrapeLocked, timeValue(v.AddedAt), timeValue(v.UpdatedAt), v.PinyinFull, v.PinyinInitials, normalized, grams, full, initials, v.LocalTitle, v.scrapePending, v.Creator, v.Platform, v.SourceURL, v.MetadataJSON, v.PosterFallbackURL}
 	},
 	decode: func(r []any) MediaItem {
-		return MediaItem{
+		item := MediaItem{
 			ID: readText(r[0]), Kind: readText(r[1]), Title: readText(r[2]), OriginalTitle: readText(r[3]), SortTitle: readText(r[4]), Year: int(r[5].(int64)),
 			Overview: readText(r[6]), Rating: r[7].(float64), PosterKey: readText(r[8]), BackdropKey: readText(r[9]), ExternalIDsJSON: readText(r[10]),
 			ScrapeLocked: r[11].(int64) != 0, AddedAt: readTime(r[12].(int64)), UpdatedAt: readTime(r[13].(int64)),
 			PinyinFull: readText(r[14]), PinyinInitials: readText(r[15]), LocalTitle: r[16].(int64) != 0, scrapePending: r[17].(int64) != 0,
 			Creator: readText(r[18]), Platform: readText(r[19]), SourceURL: readText(r[20]), MetadataJSON: readText(r[21]), PosterFallbackURL: readText(r[22]),
 		}
+		item.removeLegacyTVmazeMetadata()
+		return item
 	},
 })
 
@@ -693,12 +709,23 @@ const (
 	downloadsOrder = "ORDER BY rowid"
 )
 
+// EpisodeSummary holds per-series aggregate counts for fast catalog index builds
+// when the database has too many episodes to eagerly load at cold start.
+type EpisodeSummary struct {
+	SeriesID  string
+	Count     int
+	MinSeason int
+	MaxSeason int
+}
+
 // CatalogSnapshot contains the ordered rows needed to build the Welcome
 // index. All seven lists come from one committed version of the database.
 type CatalogSnapshot struct {
 	Items           []MediaItem
 	Files           []MediaFile
 	Episodes        []Episode
+	EpisodesLazy    bool
+	EpisodeSummary  []EpisodeSummary
 	Progress        []WatchProgress
 	RemovedProgress []string
 	Sources         []Source
@@ -707,9 +734,17 @@ type CatalogSnapshot struct {
 }
 
 const (
-	catalogItemsSQL    = "SELECT id,kind,title,original_title,sort_title,year,overview,rating,poster_key,backdrop_key,external_ids_json,scrape_locked,added_at,scrape_pending,creator,platform,source_url,metadata_json,poster_fallback_url FROM media_items"
-	catalogFilesSQL    = "SELECT id,item_id,episode_id,source_id,path,size,duration_sec,codec_summary_json,is_local_copy,origin_file_id,mtime_ns,display_name FROM media_files"
-	catalogEpsSQL      = "SELECT id,series_id,season_num,episode_num,title,overview,still_key,runtime_sec,air_date FROM episodes"
+	catalogItemsSQL          = "SELECT id,kind,title,original_title,sort_title,year,overview,rating,poster_key,backdrop_key,external_ids_json,scrape_locked,added_at,scrape_pending,creator,platform,source_url,metadata_json,poster_fallback_url FROM media_items"
+	catalogFilesSQL          = "SELECT id,item_id,episode_id,source_id,path,size,duration_sec,codec_summary_json,is_local_copy,origin_file_id,mtime_ns,display_name FROM media_files"
+	catalogEpsSQL            = "SELECT id,series_id,season_num,episode_num,title,overview,still_key,runtime_sec,air_date FROM episodes"
+	catalogEpSummarySQL      = "SELECT series_id,COUNT(*),MIN(season_num),MAX(season_num) FROM episodes GROUP BY series_id"
+	catalogActiveEpisodesSQL = `SELECT id,series_id,season_num,episode_num,title,overview,still_key,runtime_sec,air_date FROM episodes WHERE series_id IN (
+		SELECT DISTINCT item_id FROM media_files WHERE item_id IS NOT NULL AND item_id<>''
+		UNION
+		SELECT DISTINCT e.series_id FROM episodes e WHERE e.id IN (SELECT episode_id FROM media_files WHERE episode_id IS NOT NULL AND episode_id<>'')
+		UNION
+		SELECT DISTINCT e.series_id FROM episodes e WHERE e.id IN (SELECT media_key FROM watch_progress)
+	)`
 	catalogProgressSQL = `SELECT media_key,position_sec,duration_sec,watched,last_played_at,updated_at,sync_rev,0
 		FROM watch_progress UNION ALL SELECT key,0.0,0.0,0,0,updated_at,sync_rev,1
 		FROM sync_tombstones WHERE kind='watch_progress' ORDER BY last_played_at DESC,media_key`
@@ -742,6 +777,7 @@ func decodeCatalogItems(rows sqlite.Rows, err error) ([]MediaItem, error) {
 			ScrapeLocked: r[11].(int64) != 0, AddedAt: readTime(r[12].(int64)), scrapePending: r[13].(int64) != 0,
 			Creator: readText(r[14]), Platform: readText(r[15]), SourceURL: readText(r[16]), MetadataJSON: readText(r[17]), PosterFallbackURL: readText(r[18]),
 		}
+		out[i].removeLegacyTVmazeMetadata()
 	}
 	slices.SortFunc(out, func(a, b MediaItem) int {
 		if c := strings.Compare(a.SortTitle, b.SortTitle); c != 0 {
@@ -817,6 +853,54 @@ func (d *DB) ReadCatalog(ctx context.Context) (CatalogSnapshot, error) {
 // ReadCatalogMasked loads only the tables selected by mask from a consistent
 // snapshot of the database.
 func (d *DB) ReadCatalogMasked(ctx context.Context, mask CatalogMask) (CatalogSnapshot, error) {
+	return d.ReadCatalogFast(ctx, mask, 0)
+}
+
+func decodeEpisodeSummaries(rows sqlite.Rows, err error) ([]EpisodeSummary, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := make([]EpisodeSummary, len(rows.Values))
+	for i, r := range rows.Values {
+		out[i] = EpisodeSummary{
+			SeriesID:  readText(r[0]),
+			Count:     int(r[1].(int64)),
+			MinSeason: int(r[2].(int64)),
+			MaxSeason: int(r[3].(int64)),
+		}
+	}
+	return out, nil
+}
+
+func readCatalogEpisodesTx(query func(string, ...any) (sqlite.Rows, error), lazyThreshold int, snapshot *CatalogSnapshot) error {
+	if lazyThreshold > 0 {
+		rows, err := query("SELECT COUNT(*) FROM episodes")
+		if err != nil {
+			return err
+		}
+		var total int64
+		if len(rows.Values) > 0 {
+			total = rows.Values[0][0].(int64)
+		}
+		if total > int64(lazyThreshold) {
+			snapshot.EpisodesLazy = true
+			if snapshot.EpisodeSummary, err = decodeEpisodeSummaries(query(catalogEpSummarySQL)); err != nil {
+				return err
+			}
+			snapshot.Episodes, err = decodeCatalogEpisodes(query(catalogActiveEpisodesSQL))
+			return err
+		}
+	}
+	var err error
+	snapshot.Episodes, err = decodeCatalogEpisodes(query(catalogEpsSQL))
+	return err
+}
+
+// ReadCatalogFast loads catalog tables selected by mask. When lazyThreshold > 0
+// and the episodes table exceeds lazyThreshold rows, it loads per-series counts
+// plus episodes for series with files or watch progress so cold start avoids
+// marshaling tens of thousands of inactive episode rows across SQLite FFI.
+func (d *DB) ReadCatalogFast(ctx context.Context, mask CatalogMask, lazyThreshold int) (CatalogSnapshot, error) {
 	mask &= CatalogAll &^ CatalogWorks // WorkProjections reads the normalized metadata separately.
 	if mask == 0 {
 		return CatalogSnapshot{}, ctx.Err()
@@ -824,7 +908,7 @@ func (d *DB) ReadCatalogMasked(ctx context.Context, mask CatalogMask) (CatalogSn
 	var snapshot CatalogSnapshot
 	// Fast path: a single SELECT is already atomic in SQLite WAL mode and
 	// avoids BEGIN/COMMIT FFI round trips on hot incremental reloads.
-	if mask&(mask-1) == 0 {
+	if mask&(mask-1) == 0 && !(mask == CatalogEpisodes && lazyThreshold > 0) {
 		r := d.reader()
 		var err error
 		switch mask {
@@ -863,7 +947,7 @@ func (d *DB) ReadCatalogMasked(ctx context.Context, mask CatalogMask) (CatalogSn
 			}
 		}
 		if mask&CatalogEpisodes != 0 {
-			if snapshot.Episodes, err = decodeCatalogEpisodes(tx.Query(catalogEpsSQL)); err != nil {
+			if err = readCatalogEpisodesTx(tx.Query, lazyThreshold, &snapshot); err != nil {
 				return err
 			}
 		}

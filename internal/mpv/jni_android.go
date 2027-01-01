@@ -7,6 +7,7 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo"
+	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 )
 
 var androidJNIOnce sync.Once
@@ -15,6 +16,7 @@ var androidJNIOnce sync.Once
 // av_jni_set_java_vm so MediaCodec hardware decoding and Android audio paths
 // work inside libmpv.so.
 func bindAndroidJavaVM(handle uintptr) {
+	ffmpeg.BindMediaCodecLibrary(handle)
 	androidJNIOnce.Do(func() {
 		vm := mygo.JavaVM()
 		if vm == 0 {

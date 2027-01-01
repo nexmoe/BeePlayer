@@ -1,0 +1,19 @@
+{
+  "name": "豆瓣の視聴履歴",
+  "description": "MCP で豆瓣の公開された映画・本・音楽の記録、映画とテレビのランキング、作品検索、映画の詳細を利用できます。",
+  "account": "豆瓣アカウント",
+  "userId": "豆瓣ユーザー ID",
+  "userId.helpTitle": "ユーザー ID の確認方法",
+  "userId.help": "豆瓣を開いてログインし、アイコンからプロフィールを開いて、アドレスの /people/ の直後にある文字列をコピーします。たとえば /people/229981655/ の ID は 229981655 です。プロフィール URL 全体も貼り付けられます。プラグインはログインせずに公開記録を取得します。",
+  "userId.openDouban": "豆瓣のマイページを開く",
+  "userId.placeholder": "ユーザー ID またはプロフィール URL",
+  "userId.required": "「設定 → プラグイン設定 → 豆瓣の視聴履歴」で豆瓣ユーザー ID を入力してください。",
+  "userId.invalid": "豆瓣ユーザー ID または /people/ID/ を含む豆瓣プロフィール URL を入力してください。",
+  "pagination.invalid": "start は 0 以上の整数、count は 1 から 20 の整数を指定してください。",
+  "request.failed": "豆瓣へのリクエストに失敗しました。",
+  "response.invalid": "豆瓣からの応答形式が正しくありません。",
+  "interest.invalid": "映画・テレビは鑑賞済み・鑑賞予定・鑑賞中、本は読了・読書予定、音楽は聴取済みを指定できます。",
+  "collection.invalid": "ツールのパラメーターに記載されているランキングを選んでください。",
+  "search.invalid": "検索語を 1〜200 文字で入力してください。",
+  "movieId.invalid": "豆瓣の映画 ID を数字の文字列で入力してください。"
+}

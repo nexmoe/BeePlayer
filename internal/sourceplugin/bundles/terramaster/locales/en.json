@@ -1,0 +1,4 @@
+{
+  "settings.plugin.builtinSource.terramaster": "Access shared folders on your TerraMaster device over SMB in read-only mode.",
+  "welcome.sources.terramasterName": "TerraMaster"
+}

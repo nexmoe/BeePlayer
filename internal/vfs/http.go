@@ -74,7 +74,8 @@ func doHTTP(client *http.Client, req *http.Request) (*http.Response, error) {
 
 type remoteHTTPStatus int
 
-func (code remoteHTTPStatus) Error() string { return fmt.Sprintf("remote HTTP status %d", code) }
+func (code remoteHTTPStatus) Error() string       { return fmt.Sprintf("remote HTTP status %d", code) }
+func (code remoteHTTPStatus) HTTPStatusCode() int { return int(code) }
 
 func statusError(resp *http.Response) error {
 	switch resp.StatusCode {

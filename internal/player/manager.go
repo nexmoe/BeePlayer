@@ -18,28 +18,32 @@ import (
 
 // ManagerDeps are shared by the entire player pool. NewMPV creates one independent controller per core.
 type ManagerDeps struct {
-	Config                  *config.Store
-	History                 *config.HistoryStore
-	Filters                 *config.FilterStore
-	Keybinds                *keybind.Manager
-	Subtitles               *subtitle.Registry
-	DataDir                 string
-	Resolver                plugin.StreamResolver
-	FFmpeg                  *ffmpeg.Controller
-	ThumbnailCache          *ffmpeg.ThumbnailCache
-	LoadArtwork             func(ctx context.Context, key string) ([]byte, error)
-	WatchLaterDir           string
-	Plugins                 *plugin.Manager
-	PluginIDs               []string
-	Hardware                platform.HardwareProbe
-	Extras                  platform.PlatformExtras
-	NewMPV                  func() *mpv.Controller
-	OnAudioLoaded           func(*Core, string)
-	OnPlaybackClose         func(*Core)
-	OnPlaybackState         func()
-	CopyScreenshot          func([]byte) error
-	PrepareSubtitleProvider func(context.Context) error
-	OnAutomaticSubtitles    func(context.Context, *Core, string, []subtitle.Candidate)
+	Config                        *config.Store
+	History                       *config.HistoryStore
+	Filters                       *config.FilterStore
+	Keybinds                      *keybind.Manager
+	Subtitles                     *subtitle.Registry
+	DataDir                       string
+	Resolver                      plugin.StreamResolver
+	FFmpeg                        *ffmpeg.Controller
+	ThumbnailCache                *ffmpeg.ThumbnailCache
+	LoadArtwork                   func(ctx context.Context, key string) ([]byte, error)
+	WatchLaterDir                 string
+	Plugins                       *plugin.Manager
+	PluginIDs                     []string
+	Hardware                      platform.HardwareProbe
+	Extras                        platform.PlatformExtras
+	NewMPV                        func() *mpv.Controller
+	OnAudioLoaded                 func(*Core, string)
+	OnPlaybackClose               func(*Core)
+	OnPlaybackState               func()
+	CopyScreenshot                func([]byte) error
+	PrepareSubtitleProvider       func(context.Context) error
+	OnAutomaticSubtitles          func(context.Context, *Core, string, []subtitle.Candidate)
+	PrepareOnlineSubtitleProvider func(context.Context, subtitle.Provider) error
+	ResolveSubtitleEnglishTitle   func(context.Context, subtitle.SearchRequest) (title string, year int)
+	OnlineSubtitleCacheDir        func() string
+	OnOnlineSubtitleResults       func(context.Context, *Core, string, subtitle.SearchResult)
 }
 type Manager struct {
 	Deps             ManagerDeps
@@ -147,7 +151,7 @@ func (m *Manager) NewPlayerCoreWithOptions(options map[string]string) *Core {
 	return c
 }
 func (m *Manager) ActiveOrNew() *Core {
-	if c := m.Active(); c != nil && c.Info.Snapshot().State != model.StateShutDown {
+	if c := m.Active(); c != nil && c.Info.published().State != model.StateShutDown {
 		return c
 	}
 	return m.NewPlayerCore()
@@ -158,14 +162,23 @@ func (m *Manager) ActiveOrNewForMenuAction(alt bool) *Core {
 	}
 	return m.ActiveOrNew()
 }
+func (m *Manager) forEachCore(fn func(*Core)) {
+	m.mu.RLock()
+	for _, c := range m.cores {
+		fn(c)
+	}
+	m.mu.RUnlock()
+}
 func (m *Manager) NonIdle() []*Core {
-	out := []*Core{}
-	for _, c := range m.All() {
-		s := c.Info.Snapshot().State
+	m.mu.RLock()
+	out := make([]*Core, 0, len(m.cores))
+	for _, c := range m.cores {
+		s := c.Info.published().State
 		if s != model.StateIdle && s != model.StateShuttingDown && s != model.StateShutDown {
 			out = append(out, c)
 		}
 	}
+	m.mu.RUnlock()
 	return out
 }
 
@@ -173,7 +186,7 @@ func (m *Manager) NonIdle() []*Core {
 func (m *Manager) PlayingURL(location string) *Core {
 	identity := mediaIdentity(location)
 	for _, c := range m.NonIdle() {
-		if mediaIdentity(c.Info.Snapshot().CurrentURL) == identity {
+		if mediaIdentity(c.Info.published().CurrentURL) == identity {
 			return c
 		}
 	}

@@ -64,10 +64,15 @@ func PackPlugin(srcDir, outPath string) (err error) {
 	if err != nil {
 		return err
 	}
-	_, err = ParseManifest(info)
+	manifest, err := ParseManifest(info)
 	_ = info.Close()
 	if err != nil {
 		return err
+	}
+	for _, name := range manifest.Screenshots {
+		if err := CheckScreenshot(root.FS(), name); err != nil {
+			return err
+		}
 	}
 	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -153,126 +158,55 @@ func (s StoreClient) Install(ctx context.Context, input, pluginsDir string) (str
 	})
 }
 
-// InstallManaged installs and enables a new downloaded plugin. If activation
-// fails, it returns the installed plugin along with the error.
-func (s StoreClient) InstallManaged(ctx context.Context, input string, manager *Manager) (*ManagedPlugin, error) {
-	if manager == nil {
-		return nil, errors.New("plugin manager unavailable")
-	}
-	var installed *ManagedPlugin
-	_, err := s.install(ctx, input, func(archive string) (string, error) {
-		manager.activationMu.Lock()
-		defer manager.activationMu.Unlock()
-
-		p, err := manager.InstallPackage(archive)
-		if err != nil {
-			return "", err
-		}
-		id := p.Manifest.Identifier
-		err = manager.activate(id, false, true)
-		installed = manager.Plugin(id)
-		return p.Root, err
-	})
-	return installed, err
-}
-
-// InstallOrUpgradeManaged downloads a plugin from a GitHub repository or direct
-// archive URL, installs or atomically upgrades it in the running manager, and
-// activates it when enable is true.
-func (s StoreClient) InstallOrUpgradeManaged(ctx context.Context, input string, manager *Manager, enable bool) (*ManagedPlugin, bool, error) {
-	if manager == nil {
-		return nil, false, errors.New("plugin manager unavailable")
-	}
-	var (
-		installed *ManagedPlugin
-		upgraded  bool
-	)
-	_, err := s.install(ctx, input, func(archive string) (string, error) {
-		if !enable && manager.Plugin(manifestIDFromArchive(archive)) == nil {
-			p, e := manager.InstallPackage(archive)
-			if e != nil {
-				return "", e
-			}
-			installed = p
-			return p.Root, nil
-		}
-		p, up, e := manager.InstallOrUpgradePackage(archive)
-		if p != nil {
-			installed = p
-			upgraded = up
-		}
-		if e != nil {
-			return "", e
-		}
-		if !enable && p != nil && p.Enabled {
-			if de := manager.Disable(p.Manifest.Identifier); de != nil {
-				return "", de
-			}
-			installed = manager.Plugin(p.Manifest.Identifier)
-		}
-		return p.Root, nil
-	})
-	return installed, upgraded, err
-}
-
-func manifestIDFromArchive(archive string) string {
-	z, err := zip.OpenReader(archive)
+// InstallManaged only accepts a fresh installation.
+func (s StoreClient) InstallManaged(ctx context.Context, input string, m *Manager) (*ManagedPlugin, error) {
+	plan, err := s.Prepare(ctx, StoreEntry{URL: input}, m)
 	if err != nil {
-		return ""
+		return nil, err
 	}
-	defer z.Close()
-	for _, f := range z.File {
-		base := path.Base(f.Name)
-		if base != "Info.json" || f.FileInfo().IsDir() {
-			continue
-		}
-		if strings.Count(strings.Trim(f.Name, "/"), "/") > 1 {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			continue
-		}
-		m, err := ParseManifest(rc)
-		_ = rc.Close()
-		if err == nil {
-			return m.Identifier
-		}
+	defer plan.Close()
+	if plan.installedVersion != "" {
+		return nil, fs.ErrExist
 	}
-	return ""
+	p, _, err := plan.Apply(ctx, false)
+	return p, err
+}
+
+// InstallOrUpgradeManaged is the unattended path. Permission changes must
+// be reviewed with an InstallPlan before applying them.
+func (s StoreClient) InstallOrUpgradeManaged(ctx context.Context, input string, m *Manager) (*ManagedPlugin, bool, error) {
+	plan, err := s.Prepare(ctx, StoreEntry{URL: input}, m)
+	if err != nil {
+		return nil, false, err
+	}
+	defer plan.Close()
+	return plan.Apply(ctx, false)
 }
 
 // InstallBundled installs a package shipped with the plugin store.
 func (s StoreClient) InstallBundled(ctx context.Context, id string, m *Manager) (*ManagedPlugin, error) {
-	installed, _, err := s.InstallOrUpgradeBundled(ctx, id, m, true)
+	installed, _, err := s.InstallOrUpgradeBundled(ctx, id, m)
 	return installed, err
 }
 
-// InstallOrUpgradeBundled installs or upgrades a bundled store package and
-// optionally leaves it disabled when enable is false.
-func (s StoreClient) InstallOrUpgradeBundled(ctx context.Context, id string, m *Manager, enable bool) (*ManagedPlugin, bool, error) {
-	var upgraded bool
-	installed, err := s.withBundledPackage(ctx, id, m, func(archive string) (*ManagedPlugin, error) {
-		if !enable && m.Plugin(id) == nil {
-			return m.InstallPackage(archive)
+// InstallOrUpgradeBundled installs or upgrades a bundled store package.
+func (s StoreClient) InstallOrUpgradeBundled(ctx context.Context, id string, m *Manager) (*ManagedPlugin, bool, error) {
+	for _, entry := range s.StoreCatalog() {
+		if entry.ID != id {
+			continue
 		}
-		p, up, e := m.InstallOrUpgradePackage(archive)
-		upgraded = up
-		if e != nil {
-			return p, e
+		plan, err := s.Prepare(ctx, entry, m)
+		if err != nil {
+			return nil, false, err
 		}
-		if !enable && p != nil && p.Enabled {
-			if de := m.Disable(p.Manifest.Identifier); de != nil {
-				return p, de
-			}
-			return m.Plugin(p.Manifest.Identifier), nil
-		}
-		return p, nil
-	})
-	return installed, upgraded, err
+		defer plan.Close()
+		// This API is called after explicit selection of an embedded package.
+		return plan.Apply(ctx, plan.installedVersion == "")
+	}
+	return nil, false, fs.ErrNotExist
 }
 
-// MigrateBuiltin converts an installed legacy tool once, after RestoreEnabled.
+// MigrateBuiltin converts an installed legacy tool once, after RestoreInstalled.
 // Keep a migration record so uninstalling the plugin also survives a restart.
 func (s StoreClient) MigrateBuiltin(ctx context.Context, id string, m *Manager) error {
 	if m == nil {
@@ -286,16 +220,36 @@ func (s StoreClient) MigrateBuiltin(ctx context.Context, id string, m *Manager) 
 		return nil
 	}
 	if !known {
-		pref = builtinPreference{Installed: true, Enabled: true}
+		pref = builtinPreference{Installed: true}
 	}
-	if m.Plugin(id) == nil {
-		if _, err := s.withBundledPackage(ctx, id, m, m.InstallPackage); err != nil {
+	if pref.Installed && m.Plugin(id) == nil {
+		if _, _, err := s.InstallOrUpgradeBundled(ctx, id, m); err != nil {
 			return err
 		}
-		if pref.Enabled {
-			if err := m.Enable(id); err != nil {
-				return err
-			}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pref.Migrated = true
+	return m.saveBuiltinPreferenceLocked(id, pref)
+}
+
+// MigrateOptionalBuiltin migrates a previously installed legacy optional
+// built-in (such as Studio) to its store package once, without installing it
+// on profiles where it was never enabled.
+func (s StoreClient) MigrateOptionalBuiltin(ctx context.Context, id string, m *Manager) error {
+	if m == nil {
+		return fs.ErrNotExist
+	}
+	m.mu.Lock()
+	pref, known := m.builtinPrefs[id]
+	skip := m.SafeMode || !known || pref.Migrated
+	m.mu.Unlock()
+	if skip {
+		return nil
+	}
+	if pref.Installed && m.Plugin(id) == nil {
+		if _, _, err := s.InstallOrUpgradeBundled(ctx, id, m); err != nil {
+			return err
 		}
 	}
 	m.mu.Lock()
@@ -305,7 +259,7 @@ func (s StoreClient) MigrateBuiltin(ctx context.Context, id string, m *Manager) 
 }
 
 // MigrateBundled replaces a known legacy version with its bundled update before
-// RestoreEnabled reads the user's activation preferences.
+// RestoreInstalled starts installed plugins.
 func (s StoreClient) MigrateBundled(ctx context.Context, id, fromVersion string, m *Manager) error {
 	if m == nil {
 		return fs.ErrNotExist
@@ -398,7 +352,7 @@ func (s StoreClient) releaseArchive(ctx context.Context, repo string) (string, e
 		return "", nil
 	case http.StatusOK:
 	default:
-		return "", fmt.Errorf("find plugin release: HTTP %s", resp.Status)
+		return "", &storeHTTPError{resp.StatusCode, "find plugin release: HTTP " + resp.Status}
 	}
 	var release struct {
 		Assets []struct {
@@ -431,7 +385,7 @@ func (s StoreClient) installDownload(ctx context.Context, archive string, instal
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download plugin: HTTP %s", resp.Status)
+		return "", &storeHTTPError{resp.StatusCode, "download plugin: HTTP " + resp.Status}
 	}
 	tmp, err := os.CreateTemp("", "beeplayer-plugin-*"+PackageExtension)
 	if err != nil {
@@ -459,6 +413,7 @@ func (s StoreClient) installDownload(ctx context.Context, archive string, instal
 // PackagePreview holds validated metadata extracted from a local .beeplugin
 // archive without extracting or installing it.
 type PackagePreview struct {
+	SHA256      string
 	ArchivePath string
 	Manifest    Manifest
 	icon        image.Image
@@ -576,6 +531,10 @@ func InspectPackage(archive string) (*PackagePreview, error) {
 	if resolved, err := filepath.Abs(archive); err == nil {
 		absPath = resolved
 	}
+	digest, err := packageSHA256(absPath)
+	if err != nil {
+		return nil, err
+	}
 	z, err := zip.OpenReader(absPath)
 	if err != nil {
 		return nil, err
@@ -644,6 +603,7 @@ func InspectPackage(archive string) (*PackagePreview, error) {
 		}
 	}
 	return &PackagePreview{
+		SHA256:      digest,
 		ArchivePath: absPath,
 		Manifest:    m,
 		icon:        icon,

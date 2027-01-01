@@ -83,13 +83,36 @@ func (m *Manager) SetInstallOrigin(id string, origin InstallOrigin) error {
 	if m == nil || id == "" {
 		return nil
 	}
+	m.activationMu.Lock()
+	defer m.activationMu.Unlock()
+	return m.setInstallOrigin(id, origin)
+}
+
+// setInstallOrigin requires activationMu, including when committing a plan.
+func (m *Manager) setInstallOrigin(id string, origin InstallOrigin) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	p := m.plugins[id]
+	changed := p != nil && p.EffectiveOrigin() != origin
+	err := m.setInstallOriginLocked(id, origin, changed)
+	m.mu.Unlock()
+	if err != nil || !changed {
+		return err
+	}
+	m.releaseOptionalSubscriptions(id, "")
+	return m.refreshOptionalContributions(id)
+}
+
+func (m *Manager) setInstallOriginLocked(id string, origin InstallOrigin, changed bool) error {
 	if m.closed {
 		return errors.New("manager closed")
 	}
 	if m.origins == nil {
 		m.origins = make(map[string]InstallOrigin)
+	}
+	if changed {
+		if err := m.forgetGrantsLocked(id); err != nil {
+			return err
+		}
 	}
 	prev := maps.Clone(m.origins)
 	if origin == "" {

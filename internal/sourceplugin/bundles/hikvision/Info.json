@@ -1,0 +1,20 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "io.beeplayer.source.hikvision",
+  "name": "$t:welcome.sources.hikvisionName",
+  "version": "1.0.1",
+  "description": "$t:settings.plugin.builtinSource.hikvision",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "entry": "main.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "i18n": {
+    "defaultLocale": "en",
+    "dir": "locales"
+  },
+  "icon": "icon.png",
+  "category": "source"
+}

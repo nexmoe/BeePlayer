@@ -27,3 +27,16 @@ func TestDXGIUnderlayColorAndMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestDXGIUserInvalidLuminance(t *testing.T) {
+	t.Run("user playing HDR10 with corrupt highlights retains PQ without forwarding impossible metadata", func(t *testing.T) {
+		// Given MaxFALL exceeds MaxCLL and the mastering luminance range is inverted.
+		m := dxgiHDR10{MaxMastering: 1, MinMastering: 20000, MaxCLL: 400, MaxFALL: 1000}
+		// When selecting the native 10-bit presentation.
+		space, got := dxgiPresentation(dxgiRGB10A2, true, &m)
+		// Then signal PQ without an invalid packet or changes to the media record.
+		if space != dxgiPQ2020 || got != nil || m.MaxFALL != 1000 {
+			t.Fatalf("space=%v metadata=%+v input=%+v", space, got, m)
+		}
+	})
+}

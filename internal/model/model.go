@@ -392,16 +392,20 @@ func FormatVideoTime(sec float64, showSign bool) string {
 	h := total / 3600
 	m := (total % 3600) / 60
 	s := total % 60
-	prefix := ""
+	var buf [24]byte
+	b := buf[:0]
 	if neg {
-		prefix = "-"
+		b = append(b, '-')
 	} else if showSign && total > 0 {
-		prefix = "+"
+		b = append(b, '+')
 	}
 	if h > 0 {
-		return fmt.Sprintf("%s%d:%02d:%02d", prefix, h, m, s)
+		b = strconv.AppendInt(b, int64(h), 10)
+		b = append(b, ':', byte('0'+m/10), byte('0'+m%10), ':', byte('0'+s/10), byte('0'+s%10))
+	} else {
+		b = append(b, byte('0'+m/10), byte('0'+m%10), ':', byte('0'+s/10), byte('0'+s%10))
 	}
-	return fmt.Sprintf("%s%02d:%02d", prefix, m, s)
+	return string(b)
 }
 
 // Aspect parses strings like "16:9", "4:3", "2.35:1", or float strings.

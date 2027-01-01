@@ -12,7 +12,7 @@ func BenchmarkPluginLazyActivation(b *testing.B) {
 	}
 	m := testManager(b, dir, InstanceOptions{})
 	for _, p := range m.Plugins() {
-		if err := m.Enable(p.Manifest.Identifier); err != nil {
+		if err := m.PrepareInstalled(p.Manifest.Identifier); err != nil {
 			b.Fatal(err)
 		}
 	}

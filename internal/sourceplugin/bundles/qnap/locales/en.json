@@ -1,0 +1,4 @@
+{
+  "settings.plugin.builtinSource.qnap": "Access shared folders on your QNAP device over SMB in read-only mode.",
+  "welcome.sources.qnapName": "QNAP"
+}

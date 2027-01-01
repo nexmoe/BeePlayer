@@ -1,10 +1,6 @@
 package render
 
-import (
-	"fmt"
-
-	"github.com/nexmoe/BeePlayer/internal/mpv"
-)
+import "fmt"
 
 type videoOutputOption struct{ name, value string }
 
@@ -17,7 +13,7 @@ func yesNo(v bool) string {
 
 // switchVideoOutput runs on a control goroutine. Unselecting video tears down
 // the previous VO and forces mpv to read the new options when it is reselected.
-func switchVideoOutput(ctrl *mpv.Controller, options []videoOutputOption) (func(), error) {
+func switchVideoOutput(ctrl outputController, options []videoOutputOption) (func(), error) {
 	previous := make([]string, len(options))
 	for i, option := range options {
 		value, err := ctrl.GetString("options/" + option.name)
@@ -35,7 +31,10 @@ func switchVideoOutput(ctrl *mpv.Controller, options []videoOutputOption) (func(
 	}
 	restore := func(n int, track string) {
 		for i := n - 1; i >= 0; i-- {
-			_ = ctrl.SetString("options/"+options[i].name, previous[i])
+			key := "options/" + options[i].name
+			if current, err := ctrl.GetString(key); err == nil && current == options[i].value {
+				_ = ctrl.SetString(key, previous[i])
+			}
 		}
 		if track != "" {
 			_ = ctrl.SetString("vid", track)
@@ -45,6 +44,10 @@ func switchVideoOutput(ctrl *mpv.Controller, options []videoOutputOption) (func(
 		if err := ctrl.SetString("options/"+option.name, option.value); err != nil {
 			restore(i, vid)
 			return nil, err
+		}
+		// mpv canonicalises list-valued and numeric options on write.
+		if current, err := ctrl.GetString("options/" + option.name); err == nil {
+			options[i].value = current
 		}
 	}
 	if err := ctrl.SetString("vid", vid); err != nil {

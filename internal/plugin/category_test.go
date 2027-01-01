@@ -18,9 +18,9 @@ func TestStoreEntryEffectiveCategory(t *testing.T) {
 			want:  CategorySource,
 		},
 		{
-			name:  "alias media-server maps to source",
+			name:  "explicit media-server category",
 			entry: StoreEntry{ID: "org.example.srv", Category: "media-server"},
-			want:  CategorySource,
+			want:  CategoryMediaServer,
 		},
 		{
 			name:  "explicit scraper category",
@@ -28,19 +28,19 @@ func TestStoreEntryEffectiveCategory(t *testing.T) {
 			want:  CategoryScraper,
 		},
 		{
-			name:  "inferred source from capability",
+			name:  "online video from IPTV capability",
 			entry: StoreEntry{ID: "org.example.foo", Capabilities: []string{"iptv"}},
-			want:  CategorySource,
+			want:  CategoryOnline,
 		},
 		{
-			name:  "inferred source from yt-dlp id",
+			name:  "online video from yt-dlp id",
 			entry: StoreEntry{ID: extman.YTDLP},
-			want:  CategorySource,
+			want:  CategoryOnline,
 		},
 		{
-			name:  "inferred source from jellyfin repo",
+			name:  "media server from jellyfin repo",
 			entry: StoreEntry{ID: "test.media.jellyfin", Name: "Jellyfin"},
-			want:  CategorySource,
+			want:  CategoryMediaServer,
 		},
 		{
 			name:  "inferred scraper from id",
@@ -77,8 +77,56 @@ func TestManagedPluginEffectiveCategory(t *testing.T) {
 	if got := scraperPlug.EffectiveCategory(); got != CategoryScraper {
 		t.Fatalf("scraper permission plugin = %q, want %q", got, CategoryScraper)
 	}
+	subtitlePlug := &ManagedPlugin{Manifest: Manifest{Identifier: "org.test.sub", SubProviders: []map[string]string{{"id": ":demo", "name": "Demo"}}}}
+	if got := subtitlePlug.EffectiveCategory(); got != CategorySubtitle {
+		t.Fatalf("subtitle provider plugin = %q, want %q", got, CategorySubtitle)
+	}
 	studioPlug := &ManagedPlugin{Manifest: Manifest{Identifier: StudioID}}
 	if got := studioPlug.EffectiveCategory(); got != CategoryPlayback {
 		t.Fatalf("studio plugin = %q, want %q", got, CategoryPlayback)
+	}
+}
+
+func TestPluginCategoryCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		id, category string
+		want         PluginCategory
+	}{
+		{"io.beeplayer.source.ugreen", "source", CategoryNAS},
+		{"io.beeplayer.source.zspace", "source", CategoryNAS},
+		{"io.beeplayer.source.qnap", "", CategoryNAS},
+		{"io.beeplayer.source.emby", "", CategoryMediaServer},
+		{"io.beeplayer.source.nextcloud", "sources", CategoryCloud},
+		{"io.beeplayer.source.netflix", "source", CategoryOnline},
+		{extman.YTDLP, "source", CategoryOnline},
+		{"org.beeplayer.charts", "source", CategoryOnline},
+		{"io.beeplayer.source.smb", "protocol", CategorySource},
+		{"example.source.adapter", "source", CategorySource},
+		{"example.source.adapter", " NAS ", CategoryNAS},
+		{"example.source.adapter", "cloud", CategoryCloud},
+		{"example.source.adapter", "online", CategoryOnline},
+		{"example.source.adapter", "scraper", CategoryScraper},
+		{"example.source.adapter", "subtitle", CategorySubtitle},
+		{"example.source.adapter", "subtitles", CategorySubtitle},
+		{"io.beeplayer.subtitle.shooter", "", CategorySubtitle},
+	} {
+		m := Manifest{Identifier: tc.id, Category: tc.category}
+		entry := StoreEntry{ID: tc.id, Manifest: &m}
+		preview := &PackagePreview{Manifest: m}
+		installed := &ManagedPlugin{Manifest: m}
+		for _, got := range []PluginCategory{entry.EffectiveCategory(), preview.EffectiveCategory(), installed.EffectiveCategory()} {
+			if got != tc.want {
+				t.Errorf("%s (%q) got %q, want %q", tc.id, tc.category, got, tc.want)
+			}
+		}
+	}
+	// Older catalogs can still provide a broad source classification.
+	e := StoreEntry{Category: "source", Manifest: &Manifest{Category: "cloud"}}
+	if got := e.EffectiveCategory(); got != CategoryCloud {
+		t.Errorf("catalog lost the finer manifest category: %q", got)
+	}
+	e.Category = "nas"
+	if got := e.EffectiveCategory(); got != CategoryNAS {
+		t.Errorf("explicit catalog category lost precedence: %q", got)
 	}
 }

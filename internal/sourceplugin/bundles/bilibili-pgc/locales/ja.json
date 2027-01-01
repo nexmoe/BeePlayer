@@ -1,0 +1,7 @@
+{
+  "name": "bilibili アニメ・ドラマ スクレーパー",
+  "description": "bilibili のアニメ、中国アニメ、映画、ドラマの公開メタデータを取得します。",
+  "apiError": "bilibili のメタデータ API を利用できません",
+  "invalidID": "bilibili のシーズン ID が無効です",
+  "unavailable": "bilibili のシーズン情報を取得できません"
+}

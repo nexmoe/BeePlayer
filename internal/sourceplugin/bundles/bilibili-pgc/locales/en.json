@@ -1,0 +1,7 @@
+{
+  "name": "Bilibili Anime & TV Scraper",
+  "description": "Fetch public metadata for anime, Chinese animation, movies, and TV on Bilibili.",
+  "apiError": "Bilibili metadata API is unavailable",
+  "invalidID": "Invalid Bilibili season ID",
+  "unavailable": "Bilibili season is unavailable"
+}

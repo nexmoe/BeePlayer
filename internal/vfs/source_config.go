@@ -3,8 +3,10 @@ package vfs
 // SourceConfig holds editable configuration fields for adding or updating a source.
 // Secret fields are passed through to the SourceBrowserProvider for secure storage.
 type SourceConfig struct {
-	Name string `json:"name,omitempty"`
-	Kind SourceKind
+	Name       string `json:"name,omitempty"`
+	Kind       SourceKind
+	Market     string `json:"market,omitempty"`
+	BrowseOnly bool   `json:"browseOnly,omitempty"`
 
 	// Local folder
 	LocalPath string `json:"localPath,omitempty"`

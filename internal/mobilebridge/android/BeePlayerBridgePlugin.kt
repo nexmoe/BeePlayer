@@ -18,7 +18,10 @@ import android.media.MediaCodecList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.Window
 import androidx.documentfile.provider.DocumentFile
@@ -89,7 +92,7 @@ class BeePlayerBridgePlugin : MyGoPlugin {
 
     private fun handle(method: String, args: JSONObject, reply: PluginReply) {
         when (method) {
-            "layout", "dispose", "setHDR" -> {
+            "layout", "dispose", "setHDR", "setVideoPlane" -> {
                 val id = args.getLong("id")
                 val view = views[id] ?: throw PluginFailure("NoView")
                 when (method) {
@@ -97,16 +100,13 @@ class BeePlayerBridgePlugin : MyGoPlugin {
                     "dispose" -> views.remove(id)?.dispose()
                     // mpv negotiates the Surface's colorspace on Android.
                     "setHDR" -> Unit
+                    "setVideoPlane" -> view.plane(args.getInt("width"), args.getInt("height"))
                 }
             }
             "requestAudioFocus" -> requestFocus()
             "abandonAudioFocus" -> abandonFocus()
             "audioSPDIF" -> return reply.success(surround())
-            "isAndroidTV" -> {
-                val modes = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
-                return reply.success(context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
-                    modes.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION)
-            }
+            "isAndroidTV" -> return reply.success(isTelevision(context))
             "deviceName" -> {
                 val globalName = if (Build.VERSION.SDK_INT >= 25) {
                     Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.trim().orEmpty()
@@ -146,7 +146,21 @@ class BeePlayerBridgePlugin : MyGoPlugin {
             "setVolume" -> audio.setStreamVolume(AudioManager.STREAM_MUSIC,
                 (args.getDouble("value") * audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).roundToInt(), 0)
             "pickDirectory" -> return pickDirectory(reply)
+            "videoCapabilities" -> {
+                val display = views.values.lastOrNull { it.isAttachedToWindow }?.display
+                    ?: PluginHost.activity?.window?.decorView?.display
+                val result = displayCapabilities(display)
+                workers.execute {
+                    try {
+                        reply.success(queryDecoders(args, result))
+                    } catch (_: RuntimeException) {
+                        reply.success(result)
+                    }
+                }
+                return
+            }
             "hardwareDecoders", "listDocuments", "statDocument", "openDocument" -> {
+                if (method == "hardwareDecoders" && Build.VERSION.SDK_INT < 29) throw PluginFailure("Unsupported")
                 // Codecs and document providers can synchronously talk to
                 // other processes. Keep the UI free to deliver surface loss.
                 workers.execute {
@@ -214,19 +228,13 @@ class BeePlayerBridgePlugin : MyGoPlugin {
         return codecs
     }
 
+    @android.annotation.TargetApi(29)
     private fun decoders(): Set<String> {
         val names = mapOf("video/avc" to "h264", "video/hevc" to "hevc",
             "video/x-vnd.on2.vp9" to "vp9", "video/av01" to "av1", "video/prores" to "prores")
         val supported = linkedSetOf<String>()
         for (codec in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
-            if (codec.isEncoder) continue
-            if (Build.VERSION.SDK_INT >= 29) {
-                if (!codec.isHardwareAccelerated) continue
-            } else {
-                val n = codec.name.lowercase()
-                if (n.startsWith("omx.google.") || n.startsWith("c2.android.") ||
-                    n.startsWith("c2.google.") || n.contains(".sw.")) continue
-            }
+            if (codec.isEncoder || !codec.isHardwareAccelerated || codec.isSoftwareOnly) continue
             for (type in codec.supportedTypes) names[type.lowercase()]?.let { supported.add(it) }
         }
         return supported
@@ -277,18 +285,86 @@ class BeePlayerBridgePlugin : MyGoPlugin {
     }
 }
 
-// Observe the activity's dispatch path so non-focusable video and virtual
-// MyGo controls both work. Preserve system volume keys and MyGo DPAD focus.
-private class KeyCallback(private val original: Window.Callback) : Window.Callback by original {
+private fun isTelevision(context: Context): Boolean {
+    val modes = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+    return context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+        modes.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+}
+
+// Keep native spatial navigation and text editing on Android TV. Go receives
+// the device identity for native keys and owns non-native button actions.
+private class KeyCallback(private val original: Window.Callback, private val tv: Boolean) : Window.Callback by original {
+    private val handler = Handler(Looper.getMainLooper())
+    private var center: KeyEvent? = null
+    private var held = false
+    private val hold = Runnable {
+        center?.let {
+            held = true
+            emit(it, longPress = true)
+        }
+    }
+
+    private fun cancelCenter() {
+        handler.removeCallbacks(hold)
+        if (held) center?.let { emit(KeyEvent.changeAction(it, KeyEvent.ACTION_UP), longPress = true) }
+        center = null
+        held = false
+    }
+
+    private fun emit(event: KeyEvent, native: Boolean = false, longPress: Boolean = false) {
+        val device = event.device
+        val pad = device?.supportsSource(InputDevice.SOURCE_GAMEPAD) == true ||
+            device?.supportsSource(InputDevice.SOURCE_JOYSTICK) == true
+        PluginHost.emit(pluginID, "key", JSONObject().put("code", event.keyCode)
+            .put("name", KeyEvent.keyCodeToString(event.keyCode))
+            .put("down", event.action == KeyEvent.ACTION_DOWN).put("repeat", event.repeatCount)
+            .put("native", native).put("longPress", longPress)
+            .put("deviceName", if (pad) device?.name else "")
+            .put("vendorId", if (pad) device?.vendorId else 0)
+            .put("deviceId", event.deviceId).put("timeMs", event.eventTime))
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) cancelCenter()
+        original.onWindowFocusChanged(hasFocus)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) {
+            return original.dispatchKeyEvent(event)
+        }
         val name = KeyEvent.keyCodeToString(event.keyCode)
-        if ((event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) &&
-            (name.startsWith("KEYCODE_MEDIA_") || name.startsWith("KEYCODE_DPAD_") ||
-                name.startsWith("KEYCODE_BUTTON_") || event.keyCode == KeyEvent.KEYCODE_CAPTIONS ||
-                event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_INFO)) {
-            PluginHost.emit(pluginID, "key", JSONObject().put("code", event.keyCode).put("name", name)
-                .put("down", event.action == KeyEvent.ACTION_DOWN).put("repeat", event.repeatCount)
-                .put("deviceId", event.deviceId).put("timeMs", event.eventTime))
+        if (tv && event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+            // A held OK must never also click the underlying movie or first menu item.
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                cancelCenter()
+                center = KeyEvent(event)
+                emit(event, native = true)
+                handler.postAtTime(hold, event.downTime + 500L)
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                val down = center
+                if (down != null && down.deviceId == event.deviceId) {
+                    if (!held && !event.isCanceled) {
+                        if (event.eventTime - down.downTime >= 500L) {
+                            hold.run()
+                        } else {
+                            original.dispatchKeyEvent(down)
+                            original.dispatchKeyEvent(event)
+                        }
+                    }
+                    cancelCenter()
+                }
+            }
+            return true
+        }
+        if (name.startsWith("KEYCODE_DPAD_")) {
+            emit(event, native = true)
+        } else if (name.startsWith("KEYCODE_MEDIA_") || name.startsWith("KEYCODE_BUTTON_") ||
+            event.keyCode == KeyEvent.KEYCODE_CAPTIONS || event.keyCode == KeyEvent.KEYCODE_MENU ||
+            event.keyCode == KeyEvent.KEYCODE_INFO) {
+            emit(event)
+            // Prevent Android from generating fallback DPAD_CENTER or BACK.
+            if (tv && (event.keyCode == KeyEvent.KEYCODE_BUTTON_A || event.keyCode == KeyEvent.KEYCODE_BUTTON_B)) return true
         }
         return original.dispatchKeyEvent(event)
     }
@@ -297,7 +373,7 @@ private class KeyCallback(private val original: Window.Callback) : Window.Callba
 private fun installKeys(activity: Activity) {
     val window = activity.window
     val callback = window.callback ?: return
-    if (callback !is KeyCallback) window.callback = KeyCallback(callback)
+    if (callback !is KeyCallback) window.callback = KeyCallback(callback, isTelevision(activity))
 }
 
 private class KeyForwarder : Application.ActivityLifecycleCallbacks {

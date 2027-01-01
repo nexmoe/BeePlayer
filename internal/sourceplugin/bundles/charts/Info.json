@@ -1,0 +1,214 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "org.beeplayer.charts",
+  "category": "source",
+  "name": "$t:name",
+  "version": "1.0.0",
+  "screenshots": [
+    "screenshots/home.jpg",
+    "screenshots/settings.png"
+  ],
+  "description": "$t:description",
+  "author": {
+    "name": "BeePlayer Community"
+  },
+  "entry": "main.js",
+  "globalEntry": "main.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "permissions": [
+    "beeplayer-source",
+    "network-request",
+    "ui-slots"
+  ],
+  "allowedDomains": [
+    "m.douban.com",
+    "*.doubanio.com",
+    "itunes.apple.com",
+    "*.mzstatic.com",
+    "api.bgm.tv",
+    "lain.bgm.tv"
+  ],
+  "minBeePlayerVersion": "1.3.18",
+  "i18n": {
+    "defaultLocale": "en",
+    "dir": "locales"
+  },
+  "settingsSchema": {
+    "page": {
+      "id": "home-charts",
+      "title": "$t:name"
+    },
+    "sections": [
+      {
+        "id": "charts",
+        "title": "$t:charts",
+        "items": [
+          {
+            "type": "collection-list",
+            "key": "homeCharts",
+            "syncable": true,
+            "title": "$t:homeCharts",
+            "description": "$t:homeCharts.help",
+            "collectionList": {
+              "presetsKey": "chartPresets",
+              "presentations": [
+                "ranking",
+                "shelf"
+              ],
+              "maxItems": 55,
+              "linkPattern": "^https://m\\.douban\\.com/subject_collection/([\\w-]+)/?(?:[?#][^\\s]*)?$",
+              "allowCustom": true,
+              "addLabel": "$t:homeCharts.add",
+              "customLabel": "$t:homeCharts.custom",
+              "linkPlaceholder": "$t:homeCharts.linkPlaceholder",
+              "namePlaceholder": "$t:homeCharts.namePlaceholder",
+              "linkError": "$t:homeCharts.linkError",
+              "idPattern": "^[a-zA-Z0-9][\\w-]{0,59}$"
+            },
+            "default": "$t:defaults"
+          }
+        ]
+      }
+    ]
+  },
+  "preferenceDefaults": {
+    "chartPresets": [
+      {
+        "id": "trending",
+        "collection": "tv_hot",
+        "type": "tv",
+        "label": "$t:tv_hot",
+        "platform": "douban"
+      },
+      {
+        "id": "nowplaying",
+        "collection": "movie_showing",
+        "type": "movie",
+        "label": "$t:movie_showing",
+        "platform": "douban"
+      },
+      {
+        "collection": "movie_real_time_hotest",
+        "type": "movie",
+        "label": "$t:movie_real_time_hotest",
+        "platform": "douban"
+      },
+      {
+        "id": "animehot",
+        "collection": "tv_animation",
+        "type": "tv",
+        "label": "$t:tv_animation",
+        "platform": "douban"
+      },
+      {
+        "collection": "tv_variety_show",
+        "type": "tv",
+        "label": "$t:tv_variety_show",
+        "platform": "douban"
+      },
+      {
+        "collection": "tv_domestic",
+        "type": "tv",
+        "label": "$t:tv_domestic",
+        "platform": "douban"
+      },
+      {
+        "collection": "tv_korean",
+        "type": "tv",
+        "label": "$t:tv_korean",
+        "platform": "douban"
+      },
+      {
+        "collection": "tv_american",
+        "type": "tv",
+        "label": "$t:tv_american",
+        "platform": "douban"
+      },
+      {
+        "collection": "movie_weekly_best",
+        "type": "movie",
+        "label": "$t:movie_weekly_best",
+        "platform": "douban"
+      },
+      {
+        "collection": "tv_chinese_best_weekly",
+        "type": "tv",
+        "label": "$t:tv_chinese_best_weekly",
+        "platform": "douban"
+      },
+      {
+        "collection": "tv_global_best_weekly",
+        "type": "tv",
+        "label": "$t:tv_global_best_weekly",
+        "platform": "douban"
+      },
+      {
+        "collection": "apple-us-movies",
+        "label": "$t:apple-us-movies",
+        "platform": "apple",
+        "market": "us",
+        "type": "movie"
+      },
+      {
+        "collection": "apple-us-tv",
+        "label": "$t:apple-us-tv",
+        "platform": "apple",
+        "market": "us",
+        "type": "tv"
+      },
+      {
+        "collection": "apple-us-action",
+        "label": "$t:apple-us-action",
+        "platform": "apple",
+        "market": "us",
+        "type": "movie",
+        "genre": 4401
+      },
+      {
+        "collection": "apple-jp-movies",
+        "label": "$t:apple-jp-movies",
+        "platform": "apple",
+        "market": "jp",
+        "type": "movie"
+      },
+      {
+        "collection": "apple-jp-anime",
+        "label": "$t:apple-jp-anime",
+        "platform": "apple",
+        "market": "jp",
+        "type": "movie",
+        "genre": 4402
+      },
+      {
+        "collection": "apple-kr-movies",
+        "label": "$t:apple-kr-movies",
+        "platform": "apple",
+        "market": "kr",
+        "type": "movie"
+      },
+      {
+        "collection": "apple-kr-drama",
+        "label": "$t:apple-kr-drama",
+        "platform": "apple",
+        "market": "kr",
+        "type": "movie",
+        "genre": 4406
+      },
+      {
+        "collection": "apple-kr-action",
+        "label": "$t:apple-kr-action",
+        "platform": "apple",
+        "market": "kr",
+        "type": "movie",
+        "genre": 4401
+      },
+      {
+        "collection": "bangumi-airing",
+        "label": "$t:bangumi-airing",
+        "platform": "bangumi"
+      }
+    ]
+  }
+}

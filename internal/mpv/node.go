@@ -1,6 +1,7 @@
 package mpv
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -29,9 +30,22 @@ func readCString(p *byte) string {
 	if p == nil {
 		return ""
 	}
+	// Scan in page-bounded chunks using bytes.IndexByte (SIMD) so we never
+	// touch an adjacent unmapped page while avoiding a byte-by-byte Go loop.
+	const pageSize = 4096
+	ptr := unsafe.Pointer(p)
 	var n int
-	for *(*byte)(unsafe.Add(unsafe.Pointer(p), n)) != 0 {
-		n++
+	for {
+		cur := unsafe.Add(ptr, n)
+		rem := pageSize - int(uintptr(cur)&(pageSize-1))
+		if idx := bytes.IndexByte(unsafe.Slice((*byte)(cur), rem), 0); idx >= 0 {
+			n += idx
+			break
+		}
+		n += rem
+	}
+	if n == 0 {
+		return ""
 	}
 	return string(unsafe.Slice(p, n))
 }
@@ -274,7 +288,9 @@ func DecodePlaylist(v any) ([]model.PlaylistItem, error) {
 		if m == nil {
 			return nil, errors.New("invalid playlist item")
 		}
-		r = append(r, model.PlaylistItem{Filename: str(m, "filename"), Title: str(m, "title"), IsCurrent: flag(m, "current"), IsPlaying: flag(m, "playing"), IsNetwork: flag(m, "network") || (strings.Contains(str(m, "filename"), "://") && !strings.HasPrefix(strings.ToLower(str(m, "filename")), "file://")), Duration: number(m, "duration")})
+		fn := str(m, "filename")
+		isNet := flag(m, "network") || (strings.Contains(fn, "://") && !(len(fn) >= 7 && strings.EqualFold(fn[:7], "file://")))
+		r = append(r, model.PlaylistItem{Filename: fn, Title: str(m, "title"), IsCurrent: flag(m, "current"), IsPlaying: flag(m, "playing"), IsNetwork: isNet, Duration: number(m, "duration")})
 	}
 	return r, nil
 }

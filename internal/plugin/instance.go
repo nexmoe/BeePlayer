@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,13 +16,17 @@ import (
 	"github.com/MoeForge/moejs/engine"
 	"github.com/MoeForge/moejs/eventloop"
 	"github.com/MoeForge/moejs/webapi"
+	"github.com/nexmoe/BeePlayer/internal/buildversion"
 )
 
 // Keep unversioned development builds aligned with the default in mygo.config.ts.
-const defaultBeePlayerVersion = "1.3.6"
+var defaultBeePlayerVersion = buildversion.Default
 
 type InstanceOptions struct {
-	IncludeStudio     bool
+	permissionOwner   *ManagedPlugin
+	ExtensionVersions func() map[string]string
+	RequestCapability func(pluginID, permission string) bool
+	BuiltinProviders  []NativeProvider
 	UI                UIHost
 	Windows           WindowHost
 	Stage             StageHost
@@ -74,14 +79,17 @@ type InstanceOptions struct {
 	MutableBuiltins bool
 	MemoryLimit     int64
 	TaskTimeout     time.Duration
+
+	OnPreferencesSaved func()
 }
 
 // Instance is a running plugin script context.
 type Instance = PluginInstance
 
 type PluginInstance struct {
+	userGesture        bool // owned by the JS loop
 	opts               InstanceOptions
-	root               *os.Root
+	root               bundleRoot
 	rt                 *moejs.Runtime
 	loop               *eventloop.Loop
 	web                *webapi.API
@@ -158,7 +166,11 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 	if opts.Label == "" && opts.Player != nil {
 		opts.Label = opts.Player.Label()
 	}
-	root, err := os.OpenRoot(opts.Root)
+	var embedded fs.FS
+	if p := opts.permissionOwner; p != nil {
+		embedded = p.assets
+	}
+	root, err := openBundleRoot(opts.Root, embedded)
 	if err != nil {
 		return nil, err
 	}

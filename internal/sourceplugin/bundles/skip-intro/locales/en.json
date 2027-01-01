@@ -1,0 +1,22 @@
+{
+  "name": "Skip Intro",
+  "description": "Mark intros and credits once and reuse them across episodes. Fills gaps in chapter or server markers.",
+  "section": "Skip ranges",
+  "reuse": "Reuse markers for this series",
+  "reuseHint": "Match library series or numbered files in the same folder. Turn off to use separate markers per file.",
+  "detect": "Recognize more chapter titles",
+  "detectHint": "Look for labels such as Opening Theme and End Credits. Choose buttons or automatic skipping in Settings → Playback.",
+  "series": "This series",
+  "file": "This file",
+  "unsupported": "Update BeePlayer to use skip markers",
+  "unavailable": "Open a seekable video",
+  "introStart": "Mark intro start here",
+  "introEnd": "Mark intro end here",
+  "outroStart": "Mark credits start here",
+  "outroEnd": "Mark credits end here",
+  "clear": "Reset saved markers",
+  "cleared": "Saved markers cleared",
+  "invalid": "Check the range. Keep it under 10 minutes and half the video length.",
+  "intro": "Intro",
+  "outro": "Credits"
+}

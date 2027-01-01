@@ -18,7 +18,7 @@ beeplayer.scraper.registerProvider({
   async getDetail({ externalId }) {
     const { data } = await beeplayer.http.get(api + "/shows/" + encodeURIComponent(externalId))
     return { ...candidate(data), overview: plain(data.summary), posterUrl: data.image?.original,
-      rating: data.rating?.average, externalIds: data.externals?.imdb ? { imdb: data.externals.imdb } : {} }
+      externalIds: data.externals?.imdb ? { imdb: data.externals.imdb } : {} }
   },
   async getSeason({ externalId, season }) {
     const { data } = await beeplayer.http.get(api + "/shows/" + encodeURIComponent(externalId) + "/episodes")

@@ -164,7 +164,8 @@ func (e *MPVRenderEngine) NewEDROutput(window uintptr, notify func(bool)) (*EDRO
 	sel := objc.RegisterName
 	win := objc.ID(window)
 	screen := win.Send(sel("screen"))
-	if screen == 0 || edrAPI.getDouble(screen, sel("maximumPotentialExtendedDynamicRangeColorComponent")) <= 1 {
+	potential := sel("maximumPotentialExtendedDynamicRangeColorComponentValue")
+	if screen == 0 || screen.Send(sel("respondsToSelector:"), potential) == 0 || edrAPI.getDouble(screen, potential) <= 1 {
 		return nil, errors.New("the window's screen has no EDR headroom")
 	}
 	content := win.Send(sel("contentView"))

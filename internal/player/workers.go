@@ -26,10 +26,12 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/diagnostics"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/netutil"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	"golang.org/x/text/language"
 )
@@ -38,6 +40,7 @@ type workerState struct {
 	mu              sync.Mutex
 	generation      uint64
 	cancel          context.CancelFunc
+	trackCancel     context.CancelFunc
 	ctx             context.Context
 	playlistChanged chan struct{}
 	previewSlot     chan struct{}
@@ -91,9 +94,15 @@ func (c *Core) startWorkers(ticket uint64) {
 		return
 	}
 	ctx, playlistChanged := c.workers.ctx, c.workers.playlistChanged
-	path := c.Info.published().CurrentURL
+	s := c.Info.published()
+	path := s.CurrentURL
+	if s.playingPath != "" && localPath(path) != s.playingPath {
+		target := s.videoTarget()
+		c.workers.wg.Go(func() { c.probeVideoTrack(ctx, ticket, target) })
+	}
+	c.workers.wg.Go(func() { c.scanDovi(ctx, ticket, s.playingPath) })
 	c.workers.wg.Go(func() { c.watchPlaylistMetadata(ctx, ticket, playlistChanged) })
-	for _, fn := range []func(context.Context, uint64, string){c.loadRelatedFiles, c.generateThumbnails, c.loadMediaMetadata, c.inspectPlayback, c.scanDovi} {
+	for _, fn := range []func(context.Context, uint64, string){c.loadRelatedFiles, c.generateThumbnails, c.loadMediaMetadata, c.inspectPlayback} {
 		c.workers.wg.Add(1)
 		go func(f func(context.Context, uint64, string)) { defer c.workers.wg.Done(); f(ctx, ticket, path) }(fn)
 	}
@@ -112,10 +121,19 @@ func (r cancellableDoviReader) Read(p []byte) (int, error) {
 }
 
 func (c *Core) scanDovi(ctx context.Context, ticket uint64, location string) {
-	path := localPath(location)
-	if path == "" || ctx.Err() != nil {
+	target := c.Info.published().videoTarget()
+	if localPath(location) == target.path {
+		c.scanVideoTrack(ctx, ticket, target)
+	}
+}
+
+func (c *Core) scanVideoTrack(ctx context.Context, ticket uint64, target videoTarget) {
+	// A raw RPU scan has no stream index. Never use it on multi-angle files,
+	// cover art, an external video or a non-HEVC stream.
+	if !target.single || target.path == "" || target.codec != "hevc" || ctx.Err() != nil {
 		return
 	}
+	path := target.path
 	// Avoid opening FIFOs and device nodes, which can block before fstat.
 	stat, err := os.Stat(path)
 	if err != nil || !stat.Mode().IsRegular() {
@@ -134,26 +152,9 @@ func (c *Core) scanDovi(ctx context.Context, ticket uint64, location string) {
 	if err != nil || info.Profile == 0 || ctx.Err() != nil {
 		return
 	}
-	// Serialize the ticket check and update with worker cancellation. Deliver
-	// listeners after releasing the worker lock to avoid callback deadlocks.
-	c.workers.mu.Lock()
-	var notify func()
-	if !c.workers.closed && c.workers.generation == ticket && ctx.Err() == nil {
-		notify = c.Info.update(func(s *Snapshot) {
-			// Container configuration, when available, is authoritative over
-			// the RPU's inferred profile.
-			if s.DoviProfile == 0 || s.DoviProfile == info.Profile {
-				s.DoviProfile, s.DoviEL = info.Profile, info.EL
-			}
-			s.HDRFormat = "Dolby Vision"
-			s.VideoHDR = true
-		})
-	}
-	c.workers.mu.Unlock()
-	if notify != nil {
-		notify()
-	}
+	c.publishVideoEvidence(ctx, ticket, target, nil, info)
 }
+
 func (c *Core) ticketValid(ticket uint64) bool {
 	c.workers.mu.Lock()
 	defer c.workers.mu.Unlock()
@@ -227,7 +228,7 @@ func (c *Core) autoLoadFilesInFolder(ctx context.Context, ticket uint64, path st
 	c.lifecycleMu.Unlock()
 
 	identity := mediaIdentity(path)
-	generation := c.Info.Snapshot().PlaybackGeneration
+	generation := c.Info.published().PlaybackGeneration
 	var addedIDs []int
 	existingIDs := make(map[int]bool, len(tracks))
 	for _, tr := range tracks {
@@ -376,7 +377,7 @@ func (c *Core) autoAddSiblings(ctx context.Context, ticket uint64, location stri
 		}
 		count++
 	}
-	if c.Info.Snapshot().Shuffle {
+	if c.Info.published().Shuffle {
 		_ = c.setPlaylistShuffle(true)
 	}
 }
@@ -385,9 +386,10 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 		return
 	}
 	epoch := c.Info.currentThumbnailEpoch()
+	generation := c.Info.published().PlaybackGeneration
 	deps := c.manager.Deps
 	local := localPath(path)
-	if deps.FFmpeg == nil || local == "" && c.shouldSkipRemoteThumbnails(path) {
+	if deps.FFmpeg == nil || local != "" && platform.IsMobile() || local == "" && c.shouldSkipRemoteThumbnails(path) {
 		c.Info.updateThumbnails(nil, 1, true, epoch, true, false)
 		return
 	}
@@ -403,9 +405,23 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 		}
 		path = local
 	}
+	started := time.Now()
+	report := func(source string, batch ffmpeg.ThumbnailBatch, failed bool) {
+		level := logger.LevelVerbose
+		if failed {
+			level = logger.LevelWarning
+		}
+		logger.Event(logger.General, level, "playback.timeline",
+			logger.Field{Key: "player", Value: c.ID}, logger.Field{Key: "generation", Value: generation},
+			logger.Field{Key: "source", Value: source}, logger.Field{Key: "frames", Value: batch.Len()},
+			logger.Field{Key: "encoded_bytes", Value: batch.EncodedBytes()},
+			logger.Field{Key: "elapsed_us", Value: time.Since(started).Microseconds()},
+			logger.Field{Key: "failed", Value: failed})
+	}
 	if cacheable && deps.ThumbnailCache != nil {
-		if ts, ok, _ := deps.ThumbnailCache.LookupContext(ctx, key); ok && c.ticketValid(ticket) {
-			c.Info.updateThumbnails(ts, 1, false, epoch, true, false)
+		if batch, ok, _ := deps.ThumbnailCache.LookupTimeline(ctx, key); ok && c.ticketValid(ticket) {
+			c.Info.publishTimeline(batch, 1, epoch)
+			report("cache", batch, false)
 			return
 		}
 	}
@@ -422,25 +438,26 @@ func (c *Core) generateThumbnails(ctx context.Context, ticket uint64, path strin
 		ctx, cancel = context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 	}
-	batch, err := deps.FFmpeg.StreamThumbnails(ctx, path, width, 100, func(ts []model.Thumbnail, progress float64) {
+	started = time.Now()
+	batch, err := deps.FFmpeg.StreamTimeline(ctx, path, width, 100, func(ts ffmpeg.ThumbnailBatch, progress float64) {
 		if ctx.Err() == nil && c.ticketValid(ticket) {
-			c.Info.updateThumbnails(ts, progress, true, epoch, true, false)
+			c.Info.publishTimeline(ts, progress, epoch)
 		}
 	})
 	if c.ticketValid(ticket) {
 		c.Info.updateThumbnails(nil, 1, true, epoch, true, err != nil)
+		report("generated", batch, err != nil)
 		if err == nil && ctx.Err() == nil && cacheable && deps.ThumbnailCache != nil {
 			_ = deps.ThumbnailCache.StoreBatch(key, batch)
 		}
 	}
 }
 
-// shouldSkipRemoteThumbnails avoids launching a competing full-stream FFmpeg
-// decode pass on live broadcasts or HLS playlists (where sequential segment
-// downloads starve playback bandwidth and trigger repeated rebuffering).
+// Use individual preview frames for mobile HTTP streams and HLS. A second full
+// FFmpeg decode competes with playback for memory and bandwidth.
 func (c *Core) shouldSkipRemoteThumbnails(raw string) bool {
 	snap := c.Info.published()
-	return snap.Live || c.hls.activeSession() != nil || isHLSStream(raw, snap.FileFormat, c.previewTrackedMedia(raw))
+	return mobileHTTPPreview(raw) || snap.Live || c.hls.activeSession() != nil || isHLSStream(raw, snap.FileFormat, c.previewTrackedMedia(raw))
 }
 func (c *Core) schedulePlaylistProbe() {
 	c.workers.mu.Lock()
@@ -476,7 +493,7 @@ func (c *Core) activeArtworkKey() string {
 	if key != "" {
 		return key
 	}
-	snap := c.Info.Snapshot()
+	snap := c.Info.published()
 	for _, it := range snap.Playlist {
 		if (it.IsCurrent || it.IsPlaying) && strings.TrimSpace(it.ArtworkKey) != "" {
 			return strings.TrimSpace(it.ArtworkKey)
@@ -497,8 +514,13 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 	if local != "" {
 		if c.manager != nil && c.manager.Deps.FFmpeg != nil {
 			decoder := c.manager.Deps.FFmpeg
-			if probed, err := decoder.ProbeVideoInfo(ctx, local); err == nil && probed != nil {
+			target := c.Info.published().videoTarget()
+			if probed, streams, err := decoder.ProbePlaybackInfo(ctx, local); err == nil && probed != nil {
 				info = probed
+				// Display URLs can refer to an original, not the stream being played.
+				if local == target.path {
+					c.publishVideoEvidence(ctx, ticket, target, streams, mpv.DoviInfo{})
+				}
 			}
 			if ctx.Err() != nil || !c.ticketValid(ticket) {
 				return
@@ -555,6 +577,10 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 		return
 	}
 
+	if platform.IsMobile() && len(art) > 0 {
+		art = library.DownsampleArtworkJPEG(art, 960)
+	}
+
 	if info == nil && len(art) == 0 && extraMeta.Title == "" && extraMeta.Artist == "" && extraMeta.Album == "" {
 		return
 	}
@@ -575,14 +601,7 @@ func (c *Core) loadMediaMetadata(ctx context.Context, ticket uint64, path string
 			if info.Album != "" {
 				s.Album = info.Album
 			}
-			if info.DoviProfile > 0 {
-				if s.DoviProfile != 0 && s.DoviProfile != info.DoviProfile {
-					s.DoviEL = ""
-				}
-				s.DoviProfile, s.HDRFormat, s.VideoHDR = info.DoviProfile, "Dolby Vision", true
-			} else if s.DoviProfile == 0 && info.HDRFormat != "" {
-				s.HDRFormat, s.VideoHDR = info.HDRFormat, true
-			}
+
 		}
 		if extraMeta.Title != "" && strings.TrimSpace(s.Title) == "" {
 			s.Title = extraMeta.Title
@@ -816,7 +835,7 @@ func (c *Core) watchPlaylistMetadata(ctx context.Context, ticket uint64, changes
 	ctrl := c.manager.Deps.FFmpeg
 	for {
 		updated := false
-		for _, item := range c.Info.Snapshot().Playlist {
+		for _, item := range c.Info.published().Playlist {
 			if ctx.Err() != nil {
 				return
 			}
@@ -883,7 +902,7 @@ func (c *Core) subtitleProvider(id string) (subtitle.Provider, error) {
 	return p, nil
 }
 func (c *Core) SearchOnlineSubtitles(ctx context.Context) ([]subtitle.Candidate, error) {
-	return c.searchOnlineSubtitles(ctx, c.Info.Snapshot().CurrentURL, true)
+	return c.searchOnlineSubtitles(ctx, c.Info.published().CurrentURL, true)
 }
 
 func (c *Core) searchOnlineSubtitles(ctx context.Context, location string, showOSD bool) ([]subtitle.Candidate, error) {
@@ -934,22 +953,62 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 		return
 	}
 	unregister := diagnostics.TrackPlayback(c, health)
+	generation := c.Info.published().PlaybackGeneration
 	c.workers.mu.Unlock()
 	defer unregister()
-	tuning := c.startBufferTuning(c.Info.Snapshot())
+	started := time.Now()
+	defer func() {
+		// The core may already be playing the next file. Use only this
+		// worker's final sample, never the new playback's live counters.
+		last := health.Snapshot()
+		if last.At.IsZero() {
+			return
+		}
+		logger.Event(logger.General, logger.LevelVerbose, "playback.summary",
+			logger.Field{Key: "player", Value: c.ID}, logger.Field{Key: "generation", Value: generation},
+			logger.Field{Key: "session_ms", Value: time.Since(started).Milliseconds()},
+			logger.Field{Key: "sample_age_ms", Value: time.Since(last.At).Milliseconds()},
+			logger.Field{Key: "dropped_frames", Value: last.DroppedFrames},
+			logger.Field{Key: "decoder_dropped_frames", Value: last.DecoderDroppedFrames},
+			logger.Field{Key: "vo_delayed_frames", Value: last.VODelayedFrames},
+			logger.Field{Key: "estimated_fps", Value: last.EstimatedFPS},
+			logger.Field{Key: "avsync_ms", Value: last.AVSync * 1000})
+	}()
+	tuning := c.startBufferTuning(*c.Info.published())
 	var meter qualityMeter
 	var resolution string
 	var width, height int
 	// A missing property is not a reset to zero. Establish a baseline on
 	// the first successful sample and retain it across transient errors.
 	var dropped, decoderDrops, voDelayed int64 = -1, -1, -1
+	var cachedHWDec string
+	firstTick := true
+	staticRetries := 3
 	refresh := func() {
 		if !c.ticketValid(ticket) {
 			return
 		}
-		old := c.Info.Snapshot()
+		old := *c.Info.published()
 		next := old
-		next.resetNetworkStats()
+		refreshStatic := firstTick || c.inspectStaticDirty.Swap(false)
+		if !refreshStatic && staticRetries > 0 && ((old.VideoCodec == "" && old.AudioCodec == "") || (old.IsAudioOnly != model.MediaIsAudio && old.HWDecCurrent == "" && cachedHWDec != "no")) {
+			refreshStatic = true
+			staticRetries--
+		}
+		// On paused local media with static metadata already settled, skip
+		// redundant libmpv FFI queries and UI notifications entirely.
+		if !firstTick && !refreshStatic && old.State == model.StatePaused && !old.IsNetworkResource {
+			health.Observe(time.Now(), diagnostics.PlaybackSample{
+				State: old.State.String(), DroppedFrames: dropped, DecoderDroppedFrames: decoderDrops, VODelayedFrames: voDelayed,
+				AVSync: old.AVSync, EstimatedFPS: old.EstimatedFPS, ContainerFPS: old.FPS,
+				PausedForCache: old.PausedForCache, CacheDuration: old.CacheDuration,
+				HWDec: cachedHWDec, HWDecCurrent: old.HWDecCurrent, VideoCodec: old.VideoCodec,
+				Resolution: resolution, HDRFormat: old.HDRFormat,
+				Network:  false,
+				Inactive: true,
+			})
+			return
+		}
 		getString := func(name string, dst *string) {
 			if v, e := c.MPV.GetString(name); e == nil {
 				*dst = v
@@ -972,81 +1031,122 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 				*dst = v
 			}
 		}
-		getString("video-codec", &next.VideoCodec)
-		getString("audio-codec-name", &next.AudioCodec)
-		hwdec := next.HWDec
-		getString("hwdec", &hwdec)
-		getString("hwdec-current", &next.HWDecCurrent)
-		getString("file-format", &next.FileFormat)
-		getString("audio-params/channels", &next.Channels)
-		getString("audio-device", &next.CurrentAudioDevice)
-		getFloat("estimated-vf-fps", &next.EstimatedFPS)
-		var avsync float64
-		if getFloat("avsync", &avsync) {
-			next.AVSync = avsync
+		hwdec := cachedHWDec
+		if hwdec == "" {
+			hwdec = next.HWDec
 		}
-		cacheKnown := getFloat("demuxer-cache-duration", &next.DemuxCacheDuration)
-		next.CacheDuration = next.DemuxCacheDuration
-		getFloat("container-fps", &next.FPS)
-		getInt("frame-drop-count", &dropped)
-		if dropped >= 0 {
-			next.DroppedFrames = dropped
-		}
-		getInt("decoder-frame-drop-count", &decoderDrops)
-		getInt("vo-delayed-frame-count", &voDelayed)
-		getInt("file-size", &next.FileSize)
-		cache := c.readNetworkCache()
-		next.CacheUsed = float64(cache.bytes)
-		next.CacheForwardBytes = cache.forwardBytes
-		if next.IsNetworkResource {
-			next.CacheSpeed = cache.rate
-		}
-		if v, e := c.MPV.GetInt("cache-buffering-state"); e == nil && v >= 0 {
-			next.CacheBufferingState = int(v)
-		} else {
-			next.CacheBufferingState = 0
-		}
-		getInt("video-bitrate", &next.VideoBitrate)
-		getInt("audio-bitrate", &next.AudioBitrate)
-		getBool("paused-for-cache", &next.PausedForCache)
-		next.Buffering = next.PausedForCache
-		if next.IsNetworkResource && c.ticketValid(ticket) {
-			c.measureStream(&meter, &next, cache)
-			tuning.update(c, &next, cache)
-			c.updateEpisodePreload(ctx, next)
-		}
-		if v, e := c.MPV.GetInt("audio-params/samplerate"); e == nil {
-			next.SampleRate = int(v)
-		}
-		if v, e := c.MPV.GetInt("playlist-pos"); e == nil {
-			next.CurrentPlaylistIndex = int(v)
-		}
-		if raw, e := c.MPV.GetNode("metadata"); e == nil {
-			if m, ok := raw.(map[string]any); ok {
-				metaStr := func(keys ...string) string {
-					for _, want := range keys {
-						for k, rv := range m {
-							if strings.EqualFold(k, want) {
-								if sv, ok := rv.(string); ok {
-									if trimmed := strings.TrimSpace(sv); trimmed != "" {
-										return trimmed
+		if refreshStatic {
+			getString("video-codec", &next.VideoCodec)
+			getString("audio-codec-name", &next.AudioCodec)
+			getString("hwdec", &hwdec)
+			cachedHWDec = hwdec
+			getString("hwdec-current", &next.HWDecCurrent)
+			getString("file-format", &next.FileFormat)
+			getString("audio-params/channels", &next.Channels)
+			getString("audio-device", &next.CurrentAudioDevice)
+			if old.VideoSignal.TrackID > 0 {
+				getFloat("container-fps", &next.FPS)
+			}
+			getInt("file-size", &next.FileSize)
+			if v, e := c.MPV.GetInt("audio-params/samplerate"); e == nil {
+				next.SampleRate = int(v)
+			}
+			if v, e := c.MPV.GetInt("playlist-pos"); e == nil {
+				next.CurrentPlaylistIndex = int(v)
+			}
+			if raw, e := c.MPV.GetNode("metadata"); e == nil {
+				if m, ok := raw.(map[string]any); ok {
+					metaStr := func(keys ...string) string {
+						for _, want := range keys {
+							for k, rv := range m {
+								if strings.EqualFold(k, want) {
+									if sv, ok := rv.(string); ok {
+										if trimmed := strings.TrimSpace(sv); trimmed != "" {
+											return trimmed
+										}
 									}
 								}
 							}
 						}
+						return ""
 					}
-					return ""
-				}
-				if artist := metaStr("artist", "album_artist", "author"); artist != "" {
-					if next.Artist == "" || (!looksLikeHostname(artist) && looksLikeHostname(next.Artist)) || (!looksLikeHostname(artist) && next.Artist != artist) {
-						next.Artist = artist
+					if artist := metaStr("artist", "album_artist", "author"); artist != "" {
+						if next.Artist == "" || (!looksLikeHostname(artist) && looksLikeHostname(next.Artist)) || (!looksLikeHostname(artist) && next.Artist != artist) {
+							next.Artist = artist
+						}
 					}
-				}
-				if album := metaStr("album"); album != "" && next.Album == "" {
-					next.Album = album
+					if album := metaStr("album"); album != "" && next.Album == "" {
+						next.Album = album
+					}
+					if lyrics := metaStr("lyrics", "unsyncedlyrics", "unsynced_lyrics", "uslt", "©lyr"); len(lyrics) <= 1<<20 {
+						next.EmbeddedLyrics = lyrics
+					}
 				}
 			}
 		}
+
+		paused := old.State == model.StatePaused && !firstTick
+		var avsync float64
+		if !paused {
+			getFloat("estimated-vf-fps", &next.EstimatedFPS)
+			if getFloat("avsync", &avsync) {
+				next.AVSync = avsync
+			}
+			getInt("frame-drop-count", &dropped)
+			if dropped >= 0 {
+				next.DroppedFrames = dropped
+			}
+			getInt("decoder-frame-drop-count", &decoderDrops)
+			getInt("vo-delayed-frame-count", &voDelayed)
+			getInt("video-bitrate", &next.VideoBitrate)
+			getInt("audio-bitrate", &next.AudioBitrate)
+		} else {
+			avsync = next.AVSync
+		}
+
+		cacheKnown := false
+		if next.IsNetworkResource {
+			next.Quality = StreamQuality{}
+			next.CacheUsed, next.CacheSpeed, next.CacheBufferingState = 0, 0, 0
+			next.CacheForwardBytes = 0
+			next.CacheDuration, next.DemuxCacheDuration = 0, 0
+			next.PausedForCache, next.Buffering = false, false
+			cacheKnown = getFloat("demuxer-cache-duration", &next.DemuxCacheDuration)
+			next.CacheDuration = next.DemuxCacheDuration
+			cache := c.readNetworkCache()
+			next.CacheUsed = float64(cache.bytes)
+			next.CacheForwardBytes = cache.forwardBytes
+			next.CacheSpeed = cache.rate
+			if v, e := c.MPV.GetInt("cache-buffering-state"); e == nil && v >= 0 {
+				next.CacheBufferingState = int(v)
+			}
+			getBool("paused-for-cache", &next.PausedForCache)
+			next.Buffering = next.PausedForCache
+			if c.ticketValid(ticket) {
+				c.measureStream(&meter, &next, cache)
+				tuning.update(c, &next, cache)
+				c.updateEpisodePreload(ctx, next)
+			}
+		} else if !paused {
+			getBool("paused-for-cache", &next.PausedForCache)
+			next.Buffering = next.PausedForCache
+			if next.PausedForCache {
+				cacheKnown = getFloat("demuxer-cache-duration", &next.DemuxCacheDuration)
+				next.CacheDuration = next.DemuxCacheDuration
+				cache := c.readNetworkCache()
+				next.CacheUsed = float64(cache.bytes)
+				next.CacheForwardBytes = cache.forwardBytes
+				if v, e := c.MPV.GetInt("cache-buffering-state"); e == nil && v >= 0 {
+					next.CacheBufferingState = int(v)
+				} else {
+					next.CacheBufferingState = 0
+				}
+			} else {
+				next.CacheUsed, next.CacheForwardBytes, next.CacheSpeed, next.CacheBufferingState = 0, 0, 0, 0
+				next.CacheDuration, next.DemuxCacheDuration = 0, 0
+			}
+		}
+		firstTick = false
 		if ctx.Err() != nil || !c.ticketValid(ticket) {
 			return
 		}
@@ -1066,8 +1166,40 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 			Network:  next.IsNetworkResource && cacheKnown && (next.Duration <= 0 || next.Duration-next.Position > 1),
 			Inactive: next.Seeking || next.State != model.StatePlaying,
 		})
-		c.Info.Update(func(s *Snapshot) {
-			if s.PlaybackGeneration != next.PlaybackGeneration || s.CurrentURL != next.CurrentURL {
+		changed := next.Quality != old.Quality ||
+			next.VideoCodec != old.VideoCodec ||
+			next.AudioCodec != old.AudioCodec ||
+			next.HWDecCurrent != old.HWDecCurrent ||
+			next.FileFormat != old.FileFormat ||
+			next.Channels != old.Channels ||
+			next.CurrentAudioDevice != old.CurrentAudioDevice ||
+			next.EstimatedFPS != old.EstimatedFPS ||
+			next.AVSync != old.AVSync ||
+			next.DemuxCacheDuration != old.DemuxCacheDuration ||
+			next.CacheDuration != old.CacheDuration ||
+			next.FPS != old.FPS ||
+			next.DroppedFrames != old.DroppedFrames ||
+			next.FileSize != old.FileSize ||
+			next.CacheUsed != old.CacheUsed ||
+			next.CacheForwardBytes != old.CacheForwardBytes ||
+			next.CacheSpeed != old.CacheSpeed ||
+			next.CacheBufferingState != old.CacheBufferingState ||
+			next.VideoBitrate != old.VideoBitrate ||
+			next.AudioBitrate != old.AudioBitrate ||
+			next.PausedForCache != old.PausedForCache ||
+			next.Buffering != old.Buffering ||
+			next.SampleRate != old.SampleRate ||
+			next.CurrentPlaylistIndex != old.CurrentPlaylistIndex ||
+			next.Artist != old.Artist ||
+			next.Album != old.Album ||
+			next.EmbeddedLyrics != old.EmbeddedLyrics
+		if !changed {
+			return
+		}
+		bumpMenuRev := next.CurrentAudioDevice != old.CurrentAudioDevice || next.CurrentPlaylistIndex != old.CurrentPlaylistIndex
+		var signalChanged bool
+		c.Info.updateScalars(bumpMenuRev, func(s *Snapshot) {
+			if s.PlaybackGeneration != next.PlaybackGeneration || s.CurrentURL != next.CurrentURL || s.VideoSignal.Revision != next.VideoSignal.Revision {
 				return
 			}
 			s.Quality = next.Quality
@@ -1081,7 +1213,11 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 			s.AVSync = next.AVSync
 			s.DemuxCacheDuration = next.DemuxCacheDuration
 			s.CacheDuration = next.CacheDuration
-			s.FPS = next.FPS
+			if fps := validVideoNumber(next.FPS); fps > 0 && s.VideoSignal.TrackID > 0 && s.FPS != fps {
+				s.FPS = fps
+				s.VideoSignal.FPS = fps
+				signalChanged = true
+			}
 			s.DroppedFrames = next.DroppedFrames
 			s.FileSize = next.FileSize
 			s.CacheUsed = next.CacheUsed
@@ -1096,7 +1232,11 @@ func (c *Core) inspectPlayback(ctx context.Context, ticket uint64, _ string) {
 			s.CurrentPlaylistIndex = next.CurrentPlaylistIndex
 			s.Artist = next.Artist
 			s.Album = next.Album
+			s.EmbeddedLyrics = next.EmbeddedLyrics
 		})
+		if signalChanged {
+			c.videoSignalChanged()
+		}
 	}
 	refresh()
 	ticker := time.NewTicker(time.Second)

@@ -64,6 +64,10 @@ func (h *mobileUnderlay) Attach(handle uintptr) error {
 		return errors.Join(ErrUnderlayUnavailable, err)
 	}
 	h.view = view
+	if p := h.output.plane; p != nil {
+		p.view = view
+		go p.watch(&h.output)
+	}
 	// Mount before waiting for a surface: a hidden SurfaceView never creates
 	// one. Keep it mounted across transient destruction and rotation.
 	if h.notify != nil {
@@ -109,6 +113,9 @@ func (h *mobileUnderlay) SetHDR(enabled bool) {
 func (h *mobileUnderlay) Close() {
 	if h.view == nil {
 		return
+	}
+	if p := h.output.plane; p != nil {
+		close(p.stop)
 	}
 	if err := h.output.close(); err != nil {
 		logger.Logf(logger.General, logger.LevelWarning, "restore video output: %v", err)

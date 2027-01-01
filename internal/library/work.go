@@ -106,6 +106,39 @@ func (d *DB) WorkProjections(ctx context.Context) ([]Work, error) {
 	return d.listWorks(ctx, projectedWorkFilter)
 }
 
+// WorkProjectionHeaders loads projected works and aliases without decoding
+// work_episodes so cold startup avoids unmarshaling tens of thousands of
+// episode records that are only needed when opening a single series detail.
+func (d *DB) WorkProjectionHeaders(ctx context.Context) (out []Work, err error) {
+	err = d.readWorks(ctx, func(tx *sqlite.Tx) error {
+		out, err = listWorksHeadersTx(tx, projectedWorkFilter)
+		return err
+	})
+	return
+}
+
+// WorkEpisodes loads the stored episode metadata for a single work ID.
+func (d *DB) WorkEpisodes(ctx context.Context, workID string) ([]Episode, error) {
+	if workID == "" {
+		return nil, nil
+	}
+	var out []Episode
+	err := d.readWorks(ctx, func(tx *sqlite.Tx) error {
+		rows, err := tx.Query("SELECT metadata FROM work_episodes WHERE work_id=? ORDER BY season,episode", workID)
+		if err != nil || len(rows.Values) == 0 {
+			return err
+		}
+		out = make([]Episode, len(rows.Values))
+		for i, r := range rows.Values {
+			if err := json.Unmarshal([]byte(readText(r[0])), &out[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 func (d *DB) listWorks(ctx context.Context, filter string) (out []Work, err error) {
 	err = d.readWorks(ctx, func(tx *sqlite.Tx) error {
 		out, err = listWorksTx(tx, filter)

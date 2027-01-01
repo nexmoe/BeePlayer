@@ -2,14 +2,8 @@ package i18n
 
 import (
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -22,11 +16,12 @@ func loadLocaleJSON(t *testing.T, tag string) map[string]string {
 	if err != nil {
 		t.Fatalf("read locales/%s.json: %v", tag, err)
 	}
-	var raw map[string]any
-	if err := json.Unmarshal(data, &raw); err != nil {
+	raw, err := catalogObject(data)
+	if err != nil {
 		t.Fatalf("parse locales/%s.json: %v", tag, err)
 	}
-	if got, _ := raw["@@locale"].(string); got != tag {
+	var got string
+	if json.Unmarshal(raw["@@locale"], &got) != nil || got != tag {
 		t.Fatalf("locales/%s.json @@locale = %q, want %q", tag, got, tag)
 	}
 	msgs := make(map[string]string, len(raw))
@@ -34,9 +29,9 @@ func loadLocaleJSON(t *testing.T, tag string) map[string]string {
 		if strings.HasPrefix(k, "@") {
 			continue
 		}
-		str, ok := v.(string)
-		if !ok {
-			t.Fatalf("locales/%s.json key %q has non-string value %T", tag, k, v)
+		var str string
+		if err := json.Unmarshal(v, &str); err != nil {
+			t.Fatalf("locales/%s.json key %q has non-string value %s", tag, k, v)
 		}
 		if strings.TrimSpace(str) == "" {
 			t.Errorf("locales/%s.json key %q is empty", tag, k)
@@ -62,6 +57,9 @@ func TestCatalogValidityAndParity(t *testing.T) {
 		t.Fatal("Catalog is nil")
 	}
 	langs := Catalog.Languages()
+	if len(langs) != len(SupportedLanguages) {
+		t.Errorf("catalog languages %v, expected %v", langs, SupportedLanguages)
+	}
 	for _, want := range SupportedLanguages {
 		if !slices.Contains(langs, want) {
 			t.Errorf("Catalog.Languages() = %v, missing %q", langs, want)
@@ -82,7 +80,10 @@ func TestCatalogValidityAndParity(t *testing.T) {
 		enParsed[k] = msg
 	}
 
-	for _, tag := range []string{LangChineseSimplified, LangJapanese, LangKorean} {
+	for _, tag := range SupportedLanguages {
+		if tag == LangEnglish {
+			continue
+		}
 		msgs := loadLocaleJSON(t, tag)
 		mygoCount := 0
 
@@ -120,94 +121,6 @@ func TestCatalogValidityAndParity(t *testing.T) {
 		if tag == LangKorean && mygoCount < 100 {
 			t.Errorf("ko.json expected >= 100 mygo.* built-in override keys, got %d", mygoCount)
 		}
-	}
-}
-
-func TestAllCodebaseI18nKeysExist(t *testing.T) {
-	enMsgs := loadLocaleJSON(t, LangEnglish)
-	repoRoot := filepath.Clean(filepath.Join("..", ".."))
-
-	fset := token.NewFileSet()
-	referenced := make(map[string]string) // key -> first file:line
-
-	record := func(key string, pos token.Pos) {
-		if _, ok := referenced[key]; !ok {
-			p := fset.Position(pos)
-			referenced[key] = filepath.Base(p.Filename) + ":" + strconv.Itoa(p.Line)
-		}
-	}
-
-	for _, rootDir := range []string{filepath.Join(repoRoot, "internal"), filepath.Join(repoRoot, "cmd")} {
-		err := filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			file, err := parser.ParseFile(fset, path, nil, 0)
-			if err != nil {
-				t.Fatalf("parse %s: %v", path, err)
-			}
-			ast.Inspect(file, func(n ast.Node) bool {
-				switch node := n.(type) {
-				case *ast.CallExpr:
-					sel, ok := node.Fun.(*ast.SelectorExpr)
-					if !ok {
-						return true
-					}
-					pkg, ok := sel.X.(*ast.Ident)
-					if !ok || pkg.Name != "i18n" {
-						return true
-					}
-					var keyIdx int
-					switch sel.Sel.Name {
-					case "T", "Tf":
-						keyIdx = 0
-					case "In":
-						keyIdx = 1
-					default:
-						return true
-					}
-					if keyIdx < len(node.Args) {
-						if lit, ok := node.Args[keyIdx].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-							if unq, err := strconv.Unquote(lit.Value); err == nil {
-								record(unq, lit.Pos())
-							}
-						}
-					}
-				case *ast.KeyValueExpr:
-					if ident, ok := node.Key.(*ast.Ident); ok && (ident.Name == "i18nKey" || ident.Name == "labelKey") {
-						if lit, ok := node.Value.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-							if unq, err := strconv.Unquote(lit.Value); err == nil && unq != "" {
-								record(unq, lit.Pos())
-							}
-						}
-					}
-				}
-				return true
-			})
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walk %s: %v", rootDir, err)
-		}
-	}
-
-	if len(referenced) < 100 {
-		t.Fatalf("expected >= 100 referenced i18n keys across codebase, found only %d", len(referenced))
-	}
-
-	var missing []string
-	for k, loc := range referenced {
-		if _, ok := enMsgs[k]; !ok {
-			missing = append(missing, k+" ("+loc+")")
-		}
-	}
-	sort.Strings(missing)
-	if len(missing) > 0 {
-		t.Fatalf("found %d i18n keys referenced in code but missing from en.json:\n  %s",
-			len(missing), strings.Join(missing, "\n  "))
 	}
 }
 

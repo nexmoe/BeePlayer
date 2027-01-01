@@ -40,14 +40,14 @@ func TestPortablePreferenceKeys(t *testing.T) {
 		KeyHardwareDecoder, KeyForceDedicatedGPU, KeyRenderMode, KeyVideoThreads,
 		KeyLoadIccProfile, KeyEnableHdrSupport, KeyEnableHdrWorkaround, KeyEnableToneMapping,
 		KeyToneMappingTargetPeakOverride, KeyToneMappingAlgorithm, KeyToneMappingParamOverride,
-		KeyHDMIHandshakeDelayMS, KeyTVBackDoublePressExit, KeyTVLowEndNoGlass,
+		KeyHDMIHandshakeDelayMS, KeyTVLowEndNoGlass,
 		KeyAudioDriverEnableAVFoundation, KeyAudioThreads, KeyAudioDevice, KeyAudioDeviceDesc,
 		KeySpdifAC3, KeySpdifDTS, KeySpdifDTSHD, KeySpdifEAC3, KeySpdifTRUEHD,
 		KeyUsePhysicalResolution, KeyInitialWindowSizePosition, KeyLockViewportToVideoSize,
 		KeyResizeWindowTiming, KeyResizeWindowOption, KeyResizeWindowOnceOnVideo, KeyCenterWindowOnStart,
-		KeyUnlockWindowAspectRatio, KeyLeadingSidebarWidth, KeyTrailingSidebarWidth,
+		KeyUnlockWindowAspectRatio, KeyLeadingSidebarWidth, KeyTrailingSidebarWidth, KeyAgentWindowSize,
 		KeyControlBarPositionHorizontal, KeyControlBarPositionVertical,
-		KeySubAutoLoadSearchPath, KeyRememberedSubSelection, KeyRememberedSeriesSubSelections,
+		KeySubAutoLoadSearchPath,
 		KeyDownloadDir, KeyReviewLUTDirs, KeyUserDefinedConfDir, KeyRecentDocuments, KeyOpenSubUsername,
 		KeyLibraryAutoScan,
 	} {
@@ -56,7 +56,10 @@ func TestPortablePreferenceKeys(t *testing.T) {
 		}
 	}
 	for _, key := range []Key{KeyAppLanguage, KeyThemeMaterial, KeyResumeLastPosition, KeySubTextFont,
-		KeyOnlineSubProvider, KeyScraperPriority, KeyCurrentInputConfigName, KeySavedAudioFilters, KeyUserEQPresets} {
+		KeyOnlineSubProvider, KeyScraperPriority, KeyCurrentInputConfigName, KeySavedAudioFilters, KeyUserEQPresets,
+		KeyAgentModelPreferences, KeyRememberedSubSelection, KeyRememberedSeriesSubSelections,
+		KeyProtectBitmapSubPos, KeyImageSubsHdrPeak, KeyReplayGain, KeyAutoSwitchToMusicMode,
+		KeyRecordPlaybackHistory, KeyTVBackDoublePressExit, KeyTVSwapConfirmBack, KeyTVNavigationSounds} {
 		if !IsPortableKey(key) {
 			t.Errorf("expected %q in the portable preferences", key)
 		}

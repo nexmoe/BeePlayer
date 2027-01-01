@@ -21,7 +21,8 @@ var bindings = []binding{
 	{"stage", plugin.PermissionUISlots, "setTimelineSegments clearTimelineSegments setTimelineMarkers clearTimelineMarkers setHUD clearHUD"},
 	{"danmaku", plugin.PermissionBeePlayerDanmaku, "push setConfig setVisible"},
 	{"ui", plugin.PermissionUISlots, "registerSurface mount render patch"},
-	{"ui", plugin.PermissionUIModify, "modifySlot removeSlot"},
+	{"ui", plugin.PermissionUIModify, "modifySlot removeSlot setLayout resetLayout"},
+	{"ui", "", "getLayout"},
 	{"theme", "", "get onChange"},
 	{"theme", plugin.PermissionThemeOverride, "register registerTheme patch override reset"},
 	{"windows", plugin.PermissionUIWindows, "create open show hide focus close update openSheet openModal openPopover"},
@@ -33,10 +34,11 @@ var bindings = []binding{
 	{"app", "", "getVersion getPlatform getLocale listWindows on onWindowOpened onWindowClosed onWindowFocused onThemeChanged onLocaleChanged"},
 	{"app", plugin.PermissionUIWindows, "navigate focusWindow"},
 }
-var errorCodes = []string{plugin.ERR_MANIFEST_INVALID, plugin.ERR_PERMISSION_MISSING, plugin.ERR_DOMAIN_NOT_ALLOWED, plugin.ERR_SLOT_UNKNOWN, plugin.ERR_SLOT_PROTECTED, plugin.ERR_SLOT_CONFLICT, plugin.ERR_SDUI_SCHEMA, plugin.ERR_WEBVIEW_CSP, plugin.ERR_RUNTIME_TIMEOUT}
+var errorCodes = []string{plugin.ERR_API_UNSUPPORTED, plugin.ERR_HOST_TOO_OLD, plugin.ERR_CAPABILITY_REQUIRED, plugin.ERR_EXTENSION_REQUIRED, plugin.ERR_MANIFEST_INVALID, plugin.ERR_PERMISSION_MISSING, plugin.ERR_DOMAIN_NOT_ALLOWED, plugin.ERR_SLOT_UNKNOWN, plugin.ERR_SLOT_PROTECTED, plugin.ERR_SLOT_CONFLICT, plugin.ERR_SDUI_SCHEMA, plugin.ERR_WEBVIEW_CSP, plugin.ERR_RUNTIME_TIMEOUT}
 var beeplayerModules = map[string]string{
 	"agent":            "registerTool",
 	"app":              "focusWindow getLocale getPlatform getVersion listWindows navigate on onLocaleChanged onThemeChanged onWindowClosed onWindowFocused onWindowOpened",
+	"capabilities":     "has request status",
 	"commands":         "execute register unregister",
 	"console":          "debug error info log trace warn",
 	"core":             "getChapters getHistory getVersion open osd pause playChapter resume seek seekTo setSpeed setUIVisibility stop",
@@ -70,7 +72,7 @@ var beeplayerModules = map[string]string{
 	"subtitle":         "CUSTOM_IMPLEMENTATION item registerProvider",
 	"theme":            "get onChange override patch register registerTheme reset",
 	"transcript":       "clearAnnotations getCues getCurrentCue onActiveCueChanged onCueChange registerProvider setAnnotations setTranslations",
-	"ui":               "modifySlot mount patch registerSurface removeSlot render",
+	"ui":               "getLayout modifySlot mount patch registerSurface removeSlot render resetLayout setLayout",
 	"utils":            "ERROR_BINARY_NOT_FOUND ERROR_RUNTIME ask chooseFile exec fileInPath keychainRead keychainWrite open preferredLocalizations prompt resolvePath",
 	"vfs":              "list login registerConfigSchema registerMediaServerProvider registerProvider registerSource resolveStream stat",
 	"windows":          "close create focus hide open openModal openPopover openSheet show update",

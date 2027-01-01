@@ -1,0 +1,44 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "org.beeplayer.douban-watch-history",
+  "category": "playback",
+  "name": "$t:name",
+  "description": "$t:description",
+  "version": "1.1.1",
+  "author": { "name": "BeePlayer" },
+  "icon": "icon.png",
+  "entry": "main.js",
+  "activationEvents": ["onStartup"],
+  "permissions": ["agent-extend", "network-request"],
+  "allowedDomains": ["m.douban.com"],
+  "i18n": {
+    "defaultLocale": "en",
+    "dir": "locales"
+  },
+  "settingsSchema": {
+    "page": { "id": "douban-watch-history", "title": "$t:name" },
+    "sections": [
+      {
+        "id": "account",
+        "title": "$t:account",
+        "items": [
+          {
+            "type": "input",
+            "key": "userId",
+            "syncable": true,
+            "title": "$t:userId",
+            "placeholder": "$t:userId.placeholder",
+            "default": ""
+          },
+          {
+            "type": "note",
+            "title": "$t:userId.helpTitle",
+            "description": "$t:userId.help",
+            "linkUrl": "https://m.douban.com/mine/",
+            "linkLabel": "$t:userId.openDouban"
+          }
+        ]
+      }
+    ]
+  }
+}

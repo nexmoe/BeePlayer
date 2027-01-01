@@ -104,3 +104,32 @@ func TestTimelineThumbnailForAuthenticatedHLS(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalTimelinePreviewUsesDiskCache(t *testing.T) {
+	dir := t.TempDir()
+	clip := behaviorTestClip(t, filepath.Join(dir, "local.mp4"), "-f", "lavfi", "-i",
+		"testsrc2=size=160x90:rate=4:duration=8", "-c:v", "mpeg4", "-g", "1")
+	cache, err := ffmpeg.NewThumbnailCache(filepath.Join(dir, "thumbs"), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(ManagerDeps{FFmpeg: ffmpeg.NewController(), ThumbnailCache: cache})
+	defer manager.ShutdownAll(time.Second)
+	core := &Core{manager: manager}
+	frame := core.localTimelineThumbnail(t.Context(), clip, 4)
+	if frame == nil {
+		t.Fatal("local seek did not generate a preview")
+	}
+	if frame.Width <= 0 || frame.Width > ffmpeg.TimelineThumbnailPixelWidth || frame.RealTime < 3.5 {
+		t.Fatalf("unexpected preview dimensions %dx%d at %.3fs", frame.Width, frame.Height, frame.RealTime)
+	}
+	if size, err := cache.SizeBytes(); err != nil || size == 0 {
+		t.Fatalf("preview was not persisted: %d bytes, %v", size, err)
+	}
+	cache.ClearMemoryCache()
+	// A second seek in the same bucket can be served with no decoder.
+	manager.Deps.FFmpeg = nil
+	if cached := core.localTimelineThumbnail(t.Context(), clip, 4.9); cached == nil || cached.RealTime != frame.RealTime {
+		t.Fatal("local seek did not reuse its cached preview")
+	}
+}

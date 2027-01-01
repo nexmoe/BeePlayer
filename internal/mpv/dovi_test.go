@@ -222,3 +222,16 @@ func TestScanDoviReadError(t *testing.T) {
 		t.Fatalf("read error = %v", err)
 	}
 }
+
+func TestScanDoviConfigurationAndLayer(t *testing.T) {
+	// Given a P7 configuration record followed by a matching FEL RPU,
+	box := make([]byte, 32)
+	copy(box, []byte{0, 0, 0, 32, 'd', 'v', 'c', 'C', 1, 0, 14, 55, 96})
+	// When a scan reads both sources,
+	data := append(box, syntheticRPU(7, true)...)
+	got, err := ScanDovi(bytes.NewReader(data), int64(len(data)))
+	// Then the RPU supplies the layer and the configuration supplies level and base compatibility.
+	if err != nil || got.Profile != 7 || got.EL != "FEL" || got.Level != 6 || got.Compatibility != 6 {
+		t.Fatalf("configuration plus RPU = %+v %v", got, err)
+	}
+}

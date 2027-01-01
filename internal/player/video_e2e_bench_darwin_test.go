@@ -266,7 +266,7 @@ func (p *videoSession) dropCounts(b *testing.B) [3]int64 {
 }
 
 // The Darwin renderer logs both the selected backend and any fallback.
-func (p *videoSession) reportBackend(b *testing.B, since time.Time) {
+func (p *videoSession) reportBackend(b *testing.B, since time.Time, scale float64) {
 	b.Helper()
 	surface := "unknown"
 	for _, entry := range logger.Default().Entries() {
@@ -288,8 +288,8 @@ func (p *videoSession) reportBackend(b *testing.B, since time.Time) {
 		b.Fatal(err)
 	}
 	version, _ := p.MPV.GetString("mpv-version")
-	b.Logf("video playback: mpv-version=%s codec=%s hwdec-current=%s surface=%s viewport=1920x1080@2x",
-		strings.TrimPrefix(version, "mpv "), codec, hw, surface)
+	b.Logf("video playback: name=%s mpv-version=%s codec=%s hwdec-current=%s surface=%s viewport=1920x1080@%gx",
+		b.Name(), strings.TrimPrefix(version, "mpv "), codec, hw, surface, scale)
 	caps, err := platform.NewHardwareProbe().Probe(b.Context())
 	if err != nil {
 		b.Logf("VideoToolbox capability probe: %v", err)
@@ -302,8 +302,15 @@ func (p *videoSession) reportBackend(b *testing.B, since time.Time) {
 }
 
 func BenchmarkRealMPVPlayback4K60_RenderPacing(b *testing.B) {
-	// Given a user watching a 4K60 clip at native resolution on a HiDPI viewport.
-	f := makeVideoFixture(b, true)
+	benchmarkPlaybackPacing(b, makeVideoFixture(b, true))
+}
+
+func BenchmarkRealMPVPlayback1080p60_RenderPacing(b *testing.B) {
+	benchmarkPlaybackPacing(b, makeVideoFixture(b, false))
+}
+
+func benchmarkPlaybackPacing(b *testing.B, f videoFixture) {
+	// Given a user watching a 60 Hz clip at native resolution.
 	since := time.Now()
 	p := f.attach(b)
 	defer p.Shutdown()
@@ -311,8 +318,8 @@ func BenchmarkRealMPVPlayback4K60_RenderPacing(b *testing.B) {
 	width, _ := p.MPV.GetInt("width")
 	height, _ := p.MPV.GetInt("height")
 	rate, _ := p.MPV.GetDouble("container-fps")
-	if width != 3840 || height != 2160 || rate != 60 {
-		b.Fatalf("expected 4K60 video, got %dx%d at %g fps", width, height, rate)
+	if width != int64(1920*f.scale) || height != int64(1080*f.scale) || rate != 60 {
+		b.Fatalf("expected native 60 fps video, got %dx%d at %g fps", width, height, rate)
 	}
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
@@ -325,6 +332,7 @@ func BenchmarkRealMPVPlayback4K60_RenderPacing(b *testing.B) {
 	intervals := make([]time.Duration, 0, 360)
 	var loopFrames []int
 	seeks := p.seeks.Load()
+	cpuStart, _ := playbackUsage(b)
 	// When playback continues across two-second windows, count only fresh
 	// pictures. Sample libmpv once per second to survive file-loop resets.
 	for b.Loop() {
@@ -356,6 +364,11 @@ func BenchmarkRealMPVPlayback4K60_RenderPacing(b *testing.B) {
 	}
 	// Then report both the engine's Frame call cost and the independently
 	// measured time between completed pictures, including scheduling gaps.
+	cpuEnd, peakRSS := playbackUsage(b)
+	// Darwin reports ru_maxrss in bytes. It is a process-lifetime high water
+	// mark, including previous sub-benchmarks, never a per-frame allocation.
+	b.ReportMetric((cpuEnd-cpuStart).Seconds()*1000/b.Elapsed().Seconds(), "cpu-ms/s")
+	b.ReportMetric(float64(peakRSS)/(1<<20), "process-peak-MiB")
 	stats := p.Engine.FrameStats()
 	b.ReportMetric(float64(stats.P50)/1e3, "render-p50-us")
 	b.ReportMetric(float64(stats.P95)/1e3, "render-p95-us")
@@ -384,5 +397,5 @@ func BenchmarkRealMPVPlayback4K60_RenderPacing(b *testing.B) {
 	if stats.Max == baseline.Max {
 		b.Logf("engine lifetime max %v was also observed during startup", stats.Max)
 	}
-	p.reportBackend(b, since)
+	p.reportBackend(b, since, f.scale)
 }

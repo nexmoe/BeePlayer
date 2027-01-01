@@ -546,6 +546,7 @@ func (d *Douban) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 	// which live under /{id}/celebrities (or /{id}/credits).
 	var (
 		backdrop    string
+		stills      []string
 		celebDirs   []doubanPerson
 		celebActors []doubanPerson
 		needCelebs  = !hasCastPortrait(castMembers) && (len(subject.Actors) > 0 || len(subject.Directors) > 0)
@@ -554,7 +555,7 @@ func (d *Douban) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 	auxWG.Add(1)
 	go func() {
 		defer auxWG.Done()
-		backdrop = d.backdropURL(ctx, subjectRoute)
+		backdrop, stills = d.photos(ctx, subjectRoute)
 	}()
 	if needCelebs {
 		auxWG.Add(1)
@@ -608,6 +609,7 @@ func (d *Douban) GetDetail(ctx context.Context, req DetailRequest) (ScrapeDetail
 	return ScrapeDetail{
 		ScrapeCandidate: cand,
 		BackdropURL:     backdrop,
+		StillURLs:       stills,
 		Rating:          rating,
 		Ratings:         ratings,
 		ExternalIDs:     ids,
@@ -693,14 +695,15 @@ func buildDoubanCredits(celebDirs, celebActors []doubanPerson) (castMembers []Ca
 	return castMembers, directors, castNames
 }
 
-func (d *Douban) backdropURL(ctx context.Context, subjectRoute string) string {
+func (d *Douban) photos(ctx context.Context, subjectRoute string) (string, []string) {
 	var response struct {
 		Photos []doubanPhoto `json:"photos"`
 	}
 	if err := d.get(ctx, subjectRoute+"/photos", url.Values{"start": {"0"}, "count": {"20"}}, &response); err != nil {
-		return ""
+		return "", nil
 	}
 
+	var stills []string
 	const widescreenRatio = 16.0 / 9
 	var bestURL string
 	var bestArea float64
@@ -711,6 +714,7 @@ func (d *Douban) backdropURL(ctx context.Context, subjectRoute string) string {
 			if imageURL == "" || size.Height <= 0 || size.Width <= size.Height {
 				continue
 			}
+			stills = append(stills, imageURL)
 			ratio := float64(size.Width) / float64(size.Height)
 			widescreen := math.Abs(ratio/widescreenRatio-1) <= 0.10
 			area := float64(size.Width) * float64(size.Height)
@@ -720,7 +724,7 @@ func (d *Douban) backdropURL(ctx context.Context, subjectRoute string) string {
 			break
 		}
 	}
-	return bestURL
+	return bestURL, compactStrings(stills)
 }
 
 func (*Douban) GetSeason(context.Context, SeasonRequest) ([]ScrapeEpisode, error) {

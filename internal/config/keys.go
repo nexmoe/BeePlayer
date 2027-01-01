@@ -16,6 +16,13 @@ const CloudSyncFeatureEnabled = true
 // Key is the name used for a persisted preference.
 type Key = string
 
+// PluginThemeSelection ties a saved preset to its provider so another plugin
+// registering the same theme ID cannot take over after an uninstall.
+type PluginThemeSelection struct {
+	PluginID string `json:"pluginId"`
+	ThemeID  string `json:"themeId"`
+}
+
 const (
 	KeyPluginDeveloperMode                     Key = "pluginDeveloperMode"
 	KeyMCPServerEnabled                        Key = "mcpServerEnabled"
@@ -32,6 +39,8 @@ const (
 	KeyRecordRecentFiles                       Key = "recordRecentFiles"
 	KeyTrackAllFilesInRecentOpenMenu           Key = "trackAllFilesInRecentOpenMenu"
 	KeyThemeMaterial                           Key = "themeMaterial"
+	KeyPluginTheme                             Key = "pluginTheme"
+	KeyPluginUIEnabled                         Key = "pluginUIEnabled"
 	KeyUseLiquidGlassOSD                       Key = "useLiquidGlassOSD"
 	KeyUseLiquidGlassOSC                       Key = "useLiquidGlassOSC"
 	KeyUseLiquidGlassSidebar                   Key = "useLiquidGlassSidebar"
@@ -118,6 +127,9 @@ const (
 	KeyDisableVolumeSliderScrolling            Key = "disableVolumeSliderScrolling"
 	KeyLeadingSidebarWidth                     Key = "leadingSidebarWidth"
 	KeyTrailingSidebarWidth                    Key = "trailingSidebarWidth"
+	KeyAgentWindowSize                         Key = "agentWindowSize"
+	KeyAgentWindowExpanded                     Key = "agentWindowExpanded"
+	KeyAgentModelPreferences                   Key = "agentModelPreferences"
 	KeyPrefetchPlaylistVideoDuration           Key = "prefetchPlaylistVideoDuration"
 	KeyEnableThumbnailPreview                  Key = "enableThumbnailPreview"
 	KeyMaxThumbnailPreviewCacheSize            Key = "maxThumbnailPreviewCacheSize"
@@ -156,6 +168,8 @@ const (
 	KeyLoadIccProfile                          Key = "loadIccProfile"
 	KeyHDMIHandshakeDelayMS                    Key = "hdmiHandshakeDelayMS"
 	KeyTVBackDoublePressExit                   Key = "tvBackDoublePressExit"
+	KeyTVSwapConfirmBack                       Key = "tvSwapConfirmBack"
+	KeyTVNavigationSounds                      Key = "tvNavigationSounds"
 	KeyTVLowEndNoGlass                         Key = "tvLowEndNoGlass"
 	KeyEnableHdrSupport                        Key = "enableHdrSupport"
 	KeyRenderMode                              Key = "renderMode"
@@ -227,12 +241,16 @@ const (
 	KeySubLang                                 Key = "subLang"
 	KeyLegacyOnlineSubSource                   Key = "onlineSubSource"
 	KeyOnlineSubProvider                       Key = "onlineSubProvider"
+	KeyOnlineSubProviders                      Key = "onlineSubProviders"
+	KeyOnlineSubBilingual                      Key = "onlineSubBilingual"
+	KeyOnlineSubFormat                         Key = "onlineSubFormat"
 	KeyDisplayInLetterBox                      Key = "displayInLetterBox"
 	KeySubScaleWithWindow                      Key = "subScaleWithWindow"
 	KeyOpenSubUsername                         Key = "openSubUsername"
 	KeyAssrtToken                              Key = "assrtToken"
 	KeyDefaultEncoding                         Key = "defaultEncoding"
 	KeyAutoSearchOnlineSub                     Key = "autoSearchOnlineSub"
+	KeyAutoLoadOnlineSub                       Key = "autoLoadOnlineSub"
 	KeyAutoSearchThreshold                     Key = "autoSearchThreshold"
 	KeyHLSPreload                              Key = "hlsPreload"
 	KeyAdaptiveBuffer                          Key = "adaptiveBuffer"
@@ -384,12 +402,14 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyRecordRecentFiles:                       true,
 	KeyTrackAllFilesInRecentOpenMenu:           true,
 	KeyThemeMaterial:                           ThemeDark,
+	KeyPluginTheme:                             PluginThemeSelection{},
+	KeyPluginUIEnabled:                         true,
 	KeyUseLiquidGlassOSD:                       true,
 	KeyUseLiquidGlassOSC:                       true,
 	KeyUseLiquidGlassSidebar:                   true,
 	KeySoftVolume:                              100,
 	KeyPauseWhenOpen:                           false,
-	KeyFullScreenWhenOpen:                      true,
+	KeyFullScreenWhenOpen:                      false,
 	KeyUseLegacyFullScreen:                     false,
 	KeyBlackOutMonitor:                         false,
 	KeyQuitWhenNoOpenedWindow:                  false,
@@ -470,6 +490,9 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyDisableVolumeSliderScrolling:            false,
 	KeyLeadingSidebarWidth:                     420,
 	KeyTrailingSidebarWidth:                    420,
+	KeyAgentWindowSize:                         map[string]any{},
+	KeyAgentWindowExpanded:                     false,
+	KeyAgentModelPreferences:                   map[string]any{},
 	KeyPrefetchPlaylistVideoDuration:           true,
 	KeyEnableThumbnailPreview:                  true,
 	KeyMaxThumbnailPreviewCacheSize:            500,
@@ -509,6 +532,8 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyHDMIHandshakeDelayMS:                    0,
 	KeyTVBackDoublePressExit:                   true,
 	KeyTVLowEndNoGlass:                         false,
+	KeyTVSwapConfirmBack:                       false,
+	KeyTVNavigationSounds:                      true,
 	KeyEnableHdrSupport:                        true,
 	KeyRenderMode:                              RenderModeAuto,
 	KeyProtectBitmapSubPos:                     false,
@@ -578,13 +603,17 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeySubLang:                                 "",
 	KeyLegacyOnlineSubSource:                   1,
 	KeyOnlineSubProvider:                       ":opensubtitles",
+	KeyOnlineSubProviders:                      []string{":subf2m", ":subvault", ":shooter"},
+	KeyOnlineSubBilingual:                      false,
+	KeyOnlineSubFormat:                         "",
 	KeyDisplayInLetterBox:                      true,
 	KeySubScaleWithWindow:                      true,
 	KeyOpenSubUsername:                         "",
 	KeyAssrtToken:                              "",
 	KeyDefaultEncoding:                         "auto",
-	KeyAutoSearchOnlineSub:                     false,
-	KeyAutoSearchThreshold:                     20,
+	KeyAutoSearchOnlineSub:                     true,
+	KeyAutoLoadOnlineSub:                       false,
+	KeyAutoSearchThreshold:                     0,
 	KeyHLSPreload:                              true,
 	KeyAdaptiveBuffer:                          true,
 	KeyStartupSeconds:                          3,
@@ -612,7 +641,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyScraperTVmazeEnabled:                    true,
 	KeyScraperITunesEnabled:                    true,
 	KeyBangumiMirrorURL:                        "",
-	KeyScraperPriority:                         "tmdb,douban,omdb,bangumi,tvmaze,itunes",
+	KeyScraperPriority:                         "", // Automatic, based on the requested metadata language.
 	KeyHdrScopesEnabled:                        false,
 	KeyHdrScopesMode:                           "stats",
 	KeyReviewMode:                              "cinema",
@@ -654,7 +683,7 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyDownloadSpeedLimitKB:                    0,
 	KeyDownloadPauseDuringPlayback:             true,
 	KeyDownloadDeleteOnWatched:                 false,
-	KeyLibraryAutoScan:                         false,
+	KeyLibraryAutoScan:                         true,
 	KeySkipIntroMode:                           "button",
 	KeySkipOutroMode:                           "button",
 	KeyMediaServerMaxBitrateMbps:               0,

@@ -157,12 +157,12 @@ func (c *DiskCache) Clear() error {
 	return err
 }
 
-func (c *DiskCache) get(key string) ([]byte, bool) {
+func (c *DiskCache) open(key string) *segmentBody {
 	c.mu.Lock()
 	el := c.entries[key]
 	if el == nil {
 		c.mu.Unlock()
-		return nil, false
+		return nil
 	}
 	e := el.Value.(diskEntry)
 	path := filepath.Join(c.dir, e.name)
@@ -170,36 +170,35 @@ func (c *DiskCache) get(key string) ([]byte, bool) {
 	if e.expires <= now.Unix() {
 		_ = c.remove(el)
 		c.mu.Unlock()
-		return nil, false
+		return nil
 	}
 	c.lru.MoveToBack(el)
 	_ = os.Chtimes(path, now, now)
 	c.mu.Unlock()
 
 	// Read outside the index lock. A concurrent eviction simply means a miss.
-	f, err := os.Open(path)
+	f, err := openCachedSegment(path)
 	if err == nil {
-		data := make([]byte, e.size)
-		_, readErr := io.ReadFull(f, data)
-		_ = f.Close()
-		if readErr == nil {
-			body := data[sha256.Size:]
-			sum := sha256.Sum256(body)
-			if bytes.Equal(data[:sha256.Size], sum[:]) {
-				return body, true
+		var checksum [sha256.Size]byte
+		body := &segmentBody{file: f, offset: sha256.Size, size: e.size - sha256.Size}
+		hash := sha256.New()
+		if _, err := io.ReadFull(f, checksum[:]); err == nil {
+			if n, err := io.Copy(hash, body.reader()); err == nil && n == body.size && bytes.Equal(checksum[:], hash.Sum(nil)) {
+				return body
 			}
 		}
+		body.close()
 	}
 	c.mu.Lock()
 	if c.entries[key] == el {
 		_ = c.remove(el)
 	}
 	c.mu.Unlock()
-	return nil, false
+	return nil
 }
 
-func (c *DiskCache) put(key string, data []byte, expiry int64) {
-	size := int64(len(data) + sha256.Size)
+func (c *DiskCache) put(key string, body *segmentBody, expiry int64) {
+	size := body.size + sha256.Size
 	c.mu.Lock()
 	generation := c.generation
 	c.mu.Unlock()
@@ -209,7 +208,7 @@ func (c *DiskCache) put(key string, data []byte, expiry int64) {
 	c.write.Lock()
 	defer c.write.Unlock()
 	c.mu.Lock()
-	if size > c.budget || len(data) == 0 || len(data) > maxSegment || c.entries[key] != nil {
+	if size > c.budget || body.size == 0 || body.size > maxSegment || c.entries[key] != nil {
 		c.mu.Unlock()
 		return
 	}
@@ -222,9 +221,17 @@ func (c *DiskCache) put(key string, data []byte, expiry int64) {
 		return
 	}
 	defer os.Remove(tmp.Name())
-	sum := sha256.Sum256(data)
-	if _, err = tmp.Write(sum[:]); err == nil {
-		_, err = tmp.Write(data)
+	var checksum [sha256.Size]byte
+	hash := sha256.New()
+	if _, err = tmp.Write(checksum[:]); err == nil {
+		n, copyErr := io.Copy(io.MultiWriter(tmp, hash), body.reader())
+		err = copyErr
+		if err == nil && n != body.size {
+			err = io.ErrUnexpectedEOF
+		}
+		if err == nil {
+			_, err = tmp.WriteAt(hash.Sum(checksum[:0]), 0)
+		}
 	}
 	if closeErr := tmp.Close(); err != nil || closeErr != nil {
 		return
@@ -326,24 +333,28 @@ func (s *Session) cacheKey(p *playlist, u *url.URL) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Session) cached(p *playlist, u *url.URL) ([]byte, string, bool) {
-	key := s.cacheKey(p, u)
-	if key == "" {
-		return nil, "", false
+func (s *Session) cached(p *playlist, u *url.URL) *segmentBody {
+	if key := s.cacheKey(p, u); key != "" {
+		return s.opts.Cache.open(key)
 	}
-	data, ok := s.opts.Cache.get(key)
-	// ServeContent selects the correct content type using the local extension.
-	return data, "", ok
+	return nil
 }
 
-func (s *Session) storeCached(p *playlist, u *url.URL, resp *http.Response, data []byte) {
-	if resp.StatusCode != http.StatusOK || resp.Request.Response != nil || resp.Request.URL.String() != u.String() || resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength {
+func (s *Session) cacheTarget(p *playlist, u *url.URL, resp *http.Response) (string, int64) {
+	if resp.StatusCode != http.StatusOK || resp.Request.Response != nil || resp.Request.URL.String() != u.String() {
+		return "", 0
+	}
+	if key := s.cacheKey(p, u); key != "" {
+		return key, freshness(resp)
+	}
+	return "", 0
+}
+
+func (s *Session) storeCached(p *playlist, u *url.URL, resp *http.Response, body *segmentBody) {
+	if resp.ContentLength >= 0 && body.size != resp.ContentLength {
 		return
 	}
-	key := s.cacheKey(p, u)
-	if key != "" {
-		if expires := freshness(resp); expires > 0 {
-			s.opts.Cache.put(key, data, expires)
-		}
+	if key, expires := s.cacheTarget(p, u, resp); expires > 0 {
+		s.opts.Cache.put(key, body, expires)
 	}
 }

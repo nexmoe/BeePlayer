@@ -17,9 +17,10 @@ import (
 )
 
 const extraUsage = `
-  new <name> --template=v2-basic|v2-welcome-page|v2-osc-stage|v2-scraper-source
+  new <name> --template=v2-basic|v2-welcome-page|v2-osc-stage|v2-skin|v2-scraper-source
   pack <dir> -o <file.beeplugin>
-  types [dir] | check [dir] | test [dir] [files...] [--filter=name]
+  release-info <file.beeplugin> --url=https://... [--channel=stable]
+  types [dir] | check [dir] [--target=host.json] | host [--json] | test [dir] [files...] [--filter=name]
   dev [dir] [--build=command] | ps | reload <id> [--mode=soft|cold]
   logs <id> [--follow] [--level=warn] [--source=name] [--trace=id] [--since=5m] [--instance=global] [--limit=30]
   eval <id> <expr> [--instance=global] | slots [--window=id] [--plugin=id]
@@ -28,26 +29,27 @@ const extraUsage = `
   docs export [--format=all|ts|schema|skill-ref] [--out=dir] [--check]
   skill install|status|update [--target=agents|claude|codex|all]
   mcp [--endpoint=path]
-  Add --json for machine-readable output.
 `
 
 var commandFlags = map[string]string{
-	"types":      "",
-	"check":      "",
-	"test":       "filter",
-	"dev":        "build",
-	"ps":         "",
-	"reload":     "mode",
-	"logs":       "level source trace since follow instance limit",
-	"eval":       "instance",
-	"slots":      "window plugin",
-	"ui":         "tree state",
-	"dispatch":   "action payload",
-	"open":       "plugin",
-	"screenshot": "window out plugin",
-	"docs":       "format out check",
-	"skill":      "target",
-	"mcp":        "endpoint",
+	"types":        "",
+	"check":        "target",
+	"host":         "",
+	"release-info": "url channel",
+	"test":         "filter",
+	"dev":          "build",
+	"ps":           "",
+	"reload":       "mode",
+	"logs":         "level source trace since follow instance limit",
+	"eval":         "instance",
+	"slots":        "window plugin",
+	"ui":           "tree state",
+	"dispatch":     "action payload",
+	"open":         "plugin",
+	"screenshot":   "window out plugin",
+	"docs":         "format out check",
+	"skill":        "target",
+	"mcp":          "endpoint",
 }
 
 func isTool(s string) bool { _, ok := commandFlags[s]; return ok }
@@ -59,6 +61,14 @@ type cli struct {
 	json         bool
 	mcp          bool
 	mcpVersion   string
+	scopedTool   *scopedMCPTool
+}
+
+type scopedMCPTool struct {
+	name       string
+	required   []string
+	properties object
+	call       func(context.Context, json.RawMessage) (any, error)
 }
 
 type flags map[string]string
@@ -138,6 +148,8 @@ func runTool(args []string, cwd, plugins string, out, stderr io.Writer) int {
 	var value any
 	code := 0
 	switch cmd {
+	case "release-info":
+		value, err = c.releaseInfo(pos, f)
 	case "docs", "types":
 		value, err = c.docs(cmd, pos, f)
 	case "check", "test":
@@ -151,7 +163,7 @@ func runTool(args []string, cwd, plugins string, out, stderr io.Writer) int {
 				err = errors.New("check accepts one directory")
 				break
 			}
-			result := check(dir)
+			result := c.checkTarget(dir, f["target"])
 			value = result
 			if !result.OK {
 				code = 2

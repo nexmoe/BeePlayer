@@ -101,10 +101,7 @@ var mpvPreferencesByOption = []mpvPreference{
 	{"cache-pause-wait", config.KeyCachePauseWait, floatPreference},
 	{"cache-secs", config.KeySecPrefech, intPreference},
 	{"demuxer-max-bytes", config.KeyDefaultCacheSize, func(cfg *config.Store, key config.Key) string {
-		if cfg.Int(key) <= 0 {
-			return ""
-		}
-		return intPreference(cfg, key) + "KiB"
+		return demuxerForwardPreference(cfg.Int(key), platform.IsMobile())
 	}},
 }
 

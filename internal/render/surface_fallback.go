@@ -108,3 +108,9 @@ func (s *fallbackSurface) timings() string {
 	}
 	return ""
 }
+
+func (s *fallbackSurface) releasePool() {
+	if backend, ok := s.primary.(interface{ releasePool() }); ok {
+		backend.releasePool()
+	}
+}

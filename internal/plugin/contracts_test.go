@@ -82,13 +82,13 @@ func TestPlayerPluginContracts(t *testing.T) {
 		for id, path := range packages {
 			p, err := a.Plugins.InstallPackage(path)
 			requireNoError(t, err)
-			if p.Manifest.Identifier != id || p.Enabled {
+			if p.Manifest.Identifier != id || !p.Available() {
 				t.Fatalf("package state: %+v", p)
 			}
 			if _, err := a.Plugins.InstallPackage(path); err == nil {
 				t.Fatal("duplicate package replaced installed plugin")
 			}
-			requireNoError(t, a.Plugins.Enable(id))
+			requireNoError(t, a.Plugins.PrepareInstalled(id))
 			requireNoError(t, a.Plugins.AddPlayer(id, first))
 		}
 		requireNoError(t, a.Plugins.AddPlayer(low, second))
@@ -190,7 +190,7 @@ func TestPluginControlsNativeMPV(t *testing.T) {
 			beeplayer.event.on("mpv.file-loaded", () => {globalThis.loaded = true});
 		`))
 		requireNoError(t, err)
-		requireNoError(t, pm.Enable(p.Manifest.Identifier))
+		requireNoError(t, pm.PrepareInstalled(p.Manifest.Identifier))
 		requireNoError(t, core.AttachPlugin(id))
 		i := pm.PlayerInstances(core.Label())[0]
 		if plugins := pm.Plugins(); len(plugins) != 1 || plugins[0].Manifest.Identifier != id {
@@ -303,7 +303,7 @@ func TestPluginStartupRecovery(t *testing.T) {
 			throw new Error("initialization failed");
 		`))
 		requireNoError(t, err)
-		requireNoError(t, a.Plugins.Enable(id))
+		requireNoError(t, a.Plugins.PrepareInstalled(id))
 		// When startup fails, then the player and registry do not expose its partial state.
 		if err := a.Plugins.AddPlayer(id, core); err == nil {
 			t.Fatal("invalid startup succeeded")

@@ -340,3 +340,33 @@ func TestCatalogSingleChoiceControls(t *testing.T) {
 		})
 	}
 }
+
+func TestHomeOnlyCatalog(t *testing.T) {
+	t.Run("user browses home charts without exposing library searches or starting scans", func(t *testing.T) {
+		// Given a catalog that advertises a single Home chart.
+		var schema PluginLibrarySchema
+		err := json.Unmarshal([]byte(`{"catalog":{"version":1,"categories":["movies"],"homeOnly":true},"layout":{"preset":"empty","slots":{"welcome.home.sections":[{"kind":"insert","id":"hot","label":"Top","category":"movies"}]}}}`), &schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allow := func(key string) bool { return key == "ui-slots" }
+		// When the host validates the published capabilities.
+		if err := schema.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.ValidateCatalogBinding(false, false, true, false, true, allow); err != nil {
+			t.Fatal(err)
+		}
+		// Then only the read-only Home binding is accepted.
+		if schema.ValidateCatalogBinding(false, false, true, true, true, allow) == nil {
+			t.Error("exposed search")
+		}
+		if schema.ValidateCatalogBinding(true, true, true, false, true, allow) == nil {
+			t.Error("allowed indexing")
+		}
+		schema.Layout.Preset = "media"
+		if schema.Validate() == nil {
+			t.Error("accepted library tabs on a home-only catalog")
+		}
+	})
+}

@@ -24,7 +24,7 @@ func (c *Core) Open(path string) error {
 }
 func (c *Core) OSD(text string) error { c.osd(model.OSDCustom, text); return nil }
 func (c *Core) Chapters() ([]map[string]any, error) {
-	chapters := c.Info.Snapshot().Chapters
+	chapters := c.Info.published().Chapters
 	out := make([]map[string]any, len(chapters))
 	for i, v := range chapters {
 		out[i] = map[string]any{"index": v.Index, "title": v.Title, "time": v.Time}
@@ -44,7 +44,7 @@ func (c *Core) History() (any, error) {
 	return c.manager.Deps.History.Entries(), nil
 }
 func (c *Core) PlaylistList() ([]map[string]any, error) {
-	items := c.Info.Snapshot().Playlist
+	items := c.Info.published().Playlist
 	out := make([]map[string]any, len(items))
 	for i, v := range items {
 		out[i] = map[string]any{"filename": v.Filename, "title": v.Title, "isCurrent": v.IsCurrent, "isPlaying": v.IsPlaying, "duration": v.Duration}
@@ -150,11 +150,35 @@ func (c *Core) Subscribe(f func(string, ...any)) func() {
 	c.eventNext++
 	id := c.eventNext
 	c.events[id] = f
+	c.rebuildEventsLocked()
 	c.eventMu.Unlock()
 	var once sync.Once
-	return func() { once.Do(func() { c.eventMu.Lock(); delete(c.events, id); c.eventMu.Unlock() }) }
+	return func() {
+		once.Do(func() {
+			c.eventMu.Lock()
+			delete(c.events, id)
+			c.rebuildEventsLocked()
+			c.eventMu.Unlock()
+		})
+	}
+}
+func (c *Core) rebuildEventsLocked() {
+	if len(c.events) == 0 {
+		c.eventsSlice = nil
+		c.eventsCount.Store(0)
+		return
+	}
+	fs := make([]func(string, ...any), 0, len(c.events))
+	for _, f := range c.events {
+		fs = append(fs, f)
+	}
+	c.eventsSlice = fs
+	c.eventsCount.Store(int32(len(fs)))
 }
 func (c *Core) emitEvent(e mpv.Event) {
+	if c.eventsCount.Load() == 0 {
+		return
+	}
 	name := ""
 	switch e.Type {
 	case mpv.EventStartFile:
@@ -174,10 +198,7 @@ func (c *Core) emitEvent(e mpv.Event) {
 		return
 	}
 	c.eventMu.Lock()
-	fs := make([]func(string, ...any), 0, len(c.events))
-	for _, f := range c.events {
-		fs = append(fs, f)
-	}
+	fs := c.eventsSlice
 	c.eventMu.Unlock()
 	for _, f := range fs {
 		f(name, e.Name, e.Value)
@@ -214,7 +235,7 @@ func (c *Core) AttachPluginHost(id string) error {
 	}
 	c.pluginMu.Lock()
 	defer c.pluginMu.Unlock()
-	if c.Info.Snapshot().State == model.StateShuttingDown || c.Info.Snapshot().State == model.StateShutDown {
+	if c.Info.published().State == model.StateShuttingDown || c.Info.published().State == model.StateShutDown {
 		return errors.New("player shutting down")
 	}
 	if _, ok := c.pluginIDs[id]; ok && c.manager.Deps.Plugins.HasPlayerHost(id, c.Label()) {

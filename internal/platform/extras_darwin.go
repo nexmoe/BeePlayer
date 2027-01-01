@@ -159,7 +159,11 @@ func (platformExtras) IsDarkSystemTheme() bool {
 
 func readSystemDetails() SystemDetails {
 	var info SystemDetails
-	info.OSVersion, _ = commandOutput("/usr/bin/sw_vers", "-productVersion")
+	if v, err := unix.Sysctl("kern.osproductversion"); err == nil && strings.TrimSpace(v) != "" {
+		info.OSVersion = strings.TrimSpace(v)
+	} else {
+		info.OSVersion, _ = commandOutput("/usr/bin/sw_vers", "-productVersion")
+	}
 	info.CPU, _ = unix.Sysctl("machdep.cpu.brand_string")
 	info.RAMBytes, _ = unix.SysctlUint64("hw.memsize")
 	data, _ := commandOutput("/usr/sbin/system_profiler", "SPDisplaysDataType", "-json")

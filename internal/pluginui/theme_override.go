@@ -1,6 +1,7 @@
 package pluginui
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -10,6 +11,8 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/ui/appearance"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -36,6 +39,8 @@ var validThemeTokens = map[string]bool{
 	"danger":        true,
 }
 
+func ColorTokenNames() []string { return slices.Sorted(maps.Keys(validThemeTokens)) }
+
 // ThemePreset defines a plugin-contributed custom theme selectable in Settings -> Appearance.
 type ThemePreset struct {
 	ID       string            `json:"id"`
@@ -43,6 +48,7 @@ type ThemePreset struct {
 	Label    string            `json:"label"`
 	Base     string            `json:"base"` // "dark" | "light"
 	Tokens   map[string]string `json:"tokens"`
+	Layout   Layout            `json:"layout,omitzero"`
 }
 
 // ContrastWarning reports a WCAG AA contrast violation detected in a theme or token patch.
@@ -57,7 +63,6 @@ type ContrastWarning struct {
 type tokenPatchEntry struct {
 	pluginID string
 	tokens   map[string]string
-	order    uint64
 }
 
 // ThemeManager manages plugin-registered theme presets, semantic token patches,
@@ -66,8 +71,10 @@ type ThemeManager struct {
 	mu          sync.RWMutex
 	presets     map[string]ThemePreset
 	activeTheme string
+	disabled    bool
+	layouts     []layoutEntry
 	patches     []tokenPatchEntry
-	seq         uint64
+	resolved    *resolvedAppearance
 
 	subNext     uint64
 	subscribers map[uint64]func()
@@ -110,17 +117,44 @@ func (tm *ThemeManager) notify() {
 	}
 }
 
-// ValidateTokens verifies that every key is a recognized semantic token and every value is valid hex color.
+// DecodeThemeTokens accepts older flat files and wrapped token files. A
+// layout always belongs on the manifest, where tools can audit its permissions.
+func DecodeThemeTokens(data []byte, inline map[string]string) (map[string]string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	if raw, ok := fields["tokens"]; ok {
+		if _, ok := fields["layout"]; ok {
+			return nil, fmt.Errorf("put layout on the theme contribution in Info.json")
+		}
+		data = raw
+	}
+	var tokens map[string]string
+	if err := json.Unmarshal(data, &tokens); err != nil {
+		return nil, err
+	}
+	if tokens == nil {
+		return nil, fmt.Errorf("expected a theme token object")
+	}
+	maps.Copy(tokens, inline)
+	return tokens, ValidateTokens(tokens)
+}
+
+// ValidateTokens checks the complete patch before altering any visible surface.
 func ValidateTokens(tokens map[string]string) error {
+	styles := make(map[string]string)
 	for k, v := range tokens {
 		if !validThemeTokens[k] {
-			return fmt.Errorf("unknown semantic theme token %q", k)
+			styles[k] = v
+			continue
 		}
 		if _, err := s.ParseHex(strings.TrimSpace(v)); err != nil {
 			return fmt.Errorf("invalid hex color %q for token %q: %w", v, k, err)
 		}
 	}
-	return nil
+	_, err := appearance.Parse(styles)
+	return err
 }
 
 // RegisterTheme validates and registers a custom theme preset owned by preset.PluginID.
@@ -135,6 +169,9 @@ func (tm *ThemeManager) RegisterTheme(preset ThemePreset) ([]ContrastWarning, er
 	if preset.Base == "" {
 		preset.Base = "dark"
 	}
+	if err := preset.Layout.Validate(); err != nil {
+		return nil, err
+	}
 	if err := ValidateTokens(preset.Tokens); err != nil {
 		return nil, err
 	}
@@ -148,10 +185,33 @@ func (tm *ThemeManager) RegisterTheme(preset ThemePreset) ([]ContrastWarning, er
 	warnings := CheckStudioContrast(applyTokensToStudio(baseColors, cp.Tokens))
 
 	tm.mu.Lock()
+	if old, ok := tm.presets[cp.ID]; ok && old.PluginID != cp.PluginID {
+		tm.mu.Unlock()
+		return nil, fmt.Errorf("theme id %q in use", cp.ID)
+	}
 	tm.presets[cp.ID] = cp
+	if tm.activeTheme == cp.ID {
+		tm.resolveLocked()
+	}
 	tm.mu.Unlock()
 	tm.notify()
 	return warnings, nil
+}
+
+// EffectiveBase preserves the host system preference unless the selected
+// skin pins a base. Native controls use this even when overriding canvas.
+func (tm *ThemeManager) EffectiveBase(pref config.Theme) config.Theme {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+	if r := tm.currentLocked(); r != nil {
+		switch r.base {
+		case "light":
+			return config.ThemeLight
+		case "dark":
+			return config.ThemeDark
+		}
+	}
+	return pref
 }
 
 // SelectTheme activates a registered plugin theme preset (or "" to restore built-in theme).
@@ -164,6 +224,7 @@ func (tm *ThemeManager) SelectTheme(themeID string) error {
 		}
 	}
 	tm.activeTheme = themeID
+	tm.resolveLocked()
 	tm.mu.Unlock()
 	tm.notify()
 	return nil
@@ -204,34 +265,50 @@ func (tm *ThemeManager) PatchTokens(pluginID string, tokens map[string]string) (
 	cloned := maps.Clone(tokens)
 
 	tm.mu.Lock()
-	tm.seq++
-	updated := false
-	for i := range tm.patches {
-		if tm.patches[i].pluginID == pluginID {
-			tm.patches[i].tokens = cloned
-			tm.patches[i].order = tm.seq
-			updated = true
-			break
-		}
-	}
-	if !updated {
-		tm.patches = append(tm.patches, tokenPatchEntry{
-			pluginID: pluginID,
-			tokens:   cloned,
-			order:    tm.seq,
-		})
-	}
+	tm.patches = slices.DeleteFunc(tm.patches, func(p tokenPatchEntry) bool { return p.pluginID == pluginID })
+	tm.patches = append(tm.patches, tokenPatchEntry{pluginID: pluginID, tokens: cloned})
+	tm.resolveLocked()
 	tm.mu.Unlock()
-
 	warnings := CheckStudioContrast(tm.ResolveStudioColors(config.ThemeDark, true))
 	tm.notify()
 	return warnings, nil
 }
 
+func (tm *ThemeManager) ClearPatch(pluginID string) {
+	tm.mu.Lock()
+	n := len(tm.patches)
+	tm.patches = slices.DeleteFunc(tm.patches, func(p tokenPatchEntry) bool { return p.pluginID == pluginID })
+	changed := len(tm.patches) != n
+	if changed {
+		tm.resolveLocked()
+	}
+	tm.mu.Unlock()
+	if changed {
+		tm.notify()
+	}
+}
+
+func (tm *ThemeManager) UnregisterTheme(pluginID, id string) {
+	tm.mu.Lock()
+	if p, ok := tm.presets[id]; !ok || p.PluginID != pluginID {
+		tm.mu.Unlock()
+		return
+	}
+	delete(tm.presets, id)
+	if tm.activeTheme == id {
+		tm.activeTheme = ""
+		tm.resolveLocked()
+	}
+	tm.mu.Unlock()
+	tm.notify()
+}
+
 // UnregisterPlugin instantly rolls back all theme presets and token patches owned by pluginID.
 func (tm *ThemeManager) UnregisterPlugin(pluginID string) {
 	tm.mu.Lock()
-	changed := false
+	beforeLayouts := len(tm.layouts)
+	tm.layouts = slices.DeleteFunc(tm.layouts, func(e layoutEntry) bool { return e.id == pluginID })
+	changed := beforeLayouts != len(tm.layouts)
 	for id, p := range tm.presets {
 		if p.PluginID == pluginID {
 			delete(tm.presets, id)
@@ -248,67 +325,112 @@ func (tm *ThemeManager) UnregisterPlugin(pluginID string) {
 	if len(tm.patches) != before {
 		changed = true
 	}
+	if changed {
+		tm.resolveLocked()
+	}
 	tm.mu.Unlock()
 	if changed {
 		tm.notify()
 	}
 }
 
-// ResolveStudioColors computes the effective Kubai Studio Colors with active plugin preset + patches applied.
+// Immutable snapshots keep parsing, map copies and color conversion off the
+// render path. Both native palettes and the WebView read a single generation.
+type resolvedAppearance struct {
+	base                    string
+	styles                  map[string]string
+	dark, light             studio.Colors
+	cinemaDark, cinemaLight theme.Palette
+}
+
+func (tm *ThemeManager) resolveLocked() {
+	preset, ok := tm.presets[tm.activeTheme]
+	if !ok && len(tm.patches) == 0 {
+		tm.resolved = nil
+		return
+	}
+	merged := make(map[string]string, len(preset.Tokens))
+	maps.Copy(merged, preset.Tokens)
+	for _, p := range tm.patches {
+		maps.Copy(merged, p.tokens)
+	}
+	styles := map[string]string{}
+	for k, v := range merged {
+		if !validThemeTokens[k] {
+			styles[k] = v
+			delete(merged, k)
+		}
+	}
+	style, _ := appearance.Parse(styles) // individual values validated at registration
+	r := &resolvedAppearance{base: preset.Base, styles: styles,
+		dark: applyTokensToStudio(studio.DarkColors, merged), light: applyTokensToStudio(studio.LightColors, merged),
+		cinemaDark: applyTokensToCinema(theme.Dark, merged), cinemaLight: applyTokensToCinema(theme.Light, merged)}
+	r.dark.Appearance, r.light.Appearance = style, style
+	r.cinemaDark.Appearance, r.cinemaLight.Appearance = style, style
+	tm.resolved = r
+}
+
+func (tm *ThemeManager) currentLocked() *resolvedAppearance {
+	if tm.disabled {
+		return nil
+	}
+	return tm.resolved
+}
+
+func (r *resolvedAppearance) studio(pref config.Theme, systemDark bool) studio.Colors {
+	if r == nil {
+		return studio.ResolveColors(pref, systemDark)
+	}
+	sc := r.dark
+	if r.base == "light" || (r.base == "" && !studio.ResolveDark(pref, systemDark)) {
+		sc = r.light
+	}
+	if platform.IsTVOrBigScreen() {
+		sc.Appearance = sc.Appearance.ForTV()
+	}
+	return sc
+}
+
+func (r *resolvedAppearance) cinema(pref config.Theme, systemDark bool) theme.Palette {
+	if r == nil {
+		return theme.ResolvePalette(pref, systemDark)
+	}
+	pal := r.cinemaDark
+	if r.base == "light" || (r.base == "" && !studio.ResolveDark(pref, systemDark)) {
+		pal = r.cinemaLight
+	}
+	if platform.IsTVOrBigScreen() {
+		pal.Appearance = pal.Appearance.ForTV()
+	}
+	return pal
+}
+
 func (tm *ThemeManager) ResolveStudioColors(pref config.Theme, systemDark bool) studio.Colors {
-	base := studio.ResolveColors(pref, systemDark)
-
 	tm.mu.RLock()
-	activeID := tm.activeTheme
-	preset, hasPreset := tm.presets[activeID]
-	patches := make([]tokenPatchEntry, len(tm.patches))
-	copy(patches, tm.patches)
+	r := tm.currentLocked()
 	tm.mu.RUnlock()
-
-	if hasPreset {
-		if preset.Base == "light" {
-			base = studio.LightColors
-		} else {
-			base = studio.DarkColors
-		}
-		base = applyTokensToStudio(base, preset.Tokens)
-	}
-	for _, p := range patches {
-		base = applyTokensToStudio(base, p.tokens)
-	}
-	return base
+	return r.studio(pref, systemDark)
 }
 
-// ResolveCinemaPalette computes the effective Dark/Light Cinema Palette with active plugin preset + patches applied.
 func (tm *ThemeManager) ResolveCinemaPalette(pref config.Theme, systemDark bool) theme.Palette {
-	base := theme.ResolvePalette(pref, systemDark)
-
 	tm.mu.RLock()
-	activeID := tm.activeTheme
-	preset, hasPreset := tm.presets[activeID]
-	patches := make([]tokenPatchEntry, len(tm.patches))
-	copy(patches, tm.patches)
+	r := tm.currentLocked()
 	tm.mu.RUnlock()
-
-	if hasPreset {
-		if preset.Base == "light" {
-			base = theme.Light
-		} else {
-			base = theme.Dark
-		}
-		base = applyTokensToCinema(base, preset.Tokens)
-	}
-	for _, p := range patches {
-		base = applyTokensToCinema(base, p.tokens)
-	}
-	return base
+	return r.cinema(pref, systemDark)
 }
 
-// EffectiveThemeSnapshot computes the ready-to-sync WebView ThemeSnapshot reflecting all active overrides.
 func (tm *ThemeManager) EffectiveThemeSnapshot(visualStyle SurfaceVisualStyle, pref config.Theme, systemDark bool, locale string) ThemeSnapshot {
-	sc := tm.ResolveStudioColors(pref, systemDark)
-	pal := tm.ResolveCinemaPalette(pref, systemDark)
-	return CSSDesignTokens(visualStyle, sc, pal, locale)
+	tm.mu.RLock()
+	r := tm.currentLocked()
+	layout, active, enabled := tm.layoutLocked(), tm.activeTheme, !tm.disabled
+	tm.mu.RUnlock()
+	sc := r.studio(pref, systemDark)
+	snap := CSSDesignTokens(visualStyle, sc, r.cinema(pref, systemDark), locale)
+	snap.Layout, snap.ActiveThemeID, snap.OverridesEnabled = layout, active, enabled
+	if r != nil {
+		snap.applyStyleTokens(r.styles, sc.Appearance, platform.IsTVOrBigScreen())
+	}
+	return snap
 }
 
 func applyTokensToStudio(sc studio.Colors, tokens map[string]string) studio.Colors {
@@ -366,8 +488,12 @@ func applyTokensToCinema(pal theme.Palette, tokens map[string]string) theme.Pale
 			pal.SidebarFallbackBg = c
 		case "cardBg":
 			pal.SurfaceBg = c
-		case "cardBorder", "hairline":
+		case "cardBorder":
 			pal.BorderSubtle = c
+		case "hairline":
+			if _, set := tokens["cardBorder"]; !set {
+				pal.BorderSubtle = c
+			}
 		case "mutedBg":
 			pal.ControlBg = c
 		case "hoverBg":

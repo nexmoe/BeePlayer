@@ -169,6 +169,14 @@ func (d *DB) ToggleCatalogFavorite(ctx context.Context, r CatalogRecord) (bool, 
 // ToggleWorkFavorite operates on all known IDs for a matched work. A pure
 // catalog favorite retains its title snapshot even when the provider is absent.
 func (d *DB) ToggleWorkFavorite(ctx context.Context, primary string, keys []string, record *CatalogRecord) (bool, error) {
+	return d.setWorkFavorite(ctx, primary, keys, record, nil)
+}
+
+func (d *DB) SetWorkFavorite(ctx context.Context, primary string, keys []string, record *CatalogRecord, favorite bool) (bool, error) {
+	return d.setWorkFavorite(ctx, primary, keys, record, &favorite)
+}
+
+func (d *DB) setWorkFavorite(ctx context.Context, primary string, keys []string, record *CatalogRecord, desired *bool) (bool, error) {
 	var on bool
 	err := d.db.TransactionFuncTables(ctx, CatalogFavorites, func(tx *sqlite.Tx) error {
 		var saved []string
@@ -197,6 +205,12 @@ func (d *DB) ToggleWorkFavorite(ctx context.Context, primary string, keys []stri
 			}
 		}
 		on = len(saved) == 0
+		if desired != nil {
+			on = *desired
+			if on && len(saved) > 0 {
+				return nil
+			}
+		}
 		if !on {
 			for _, key := range saved {
 				if err := changeCatalogFavorite(tx, key, false); err != nil {

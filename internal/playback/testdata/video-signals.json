@@ -1,0 +1,12 @@
+[
+  {"name":"user opens P5 with misleading PQ tags", "profile":5, "compat":0, "transfer":"pq", "base":"reshape"},
+  {"name":"user opens dual layer P7", "profile":7, "compat":6, "transfer":"", "base":"pq"},
+  {"name":"user watches HDR10 compatible P8.1", "profile":8, "compat":1, "transfer":"", "base":"pq"},
+  {"name":"user watches SDR compatible P8.2", "profile":8, "compat":2, "transfer":"pq", "base":"sdr"},
+  {"name":"user watches HLG compatible P8.4", "profile":8, "compat":4, "transfer":"pq", "base":"hlg"},
+  {"name":"user opens P8 with unknown tags", "profile":8, "compat":0, "transfer":"", "base":"unknown"},
+  {"name":"user sees PQ transfer without DV", "profile":0, "compat":0, "transfer":"pq", "base":"pq"},
+  {"name":"user watches an HLG stream", "profile":0, "compat":0, "transfer":"hlg", "base":"hlg"},
+  {"name":"user switches back to SDR", "profile":0, "compat":0, "transfer":"bt.1886", "base":"sdr"},
+  {"name":"user opens untagged media", "profile":0, "compat":0, "transfer":"", "base":"unknown"}
+]

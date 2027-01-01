@@ -380,3 +380,27 @@ func TestTMDBGetSeasonDetail(t *testing.T) {
 		t.Fatalf("unexpected TMDB season detail: %+v", sc)
 	}
 }
+
+func TestTMDBSeasonDirectorsFromEpisodeCredits(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/tv/12/season/2" || r.URL.Query().Get("language") != "en-US" {
+			t.Errorf("unexpected TMDB season request: %s", r.URL)
+		}
+		io.WriteString(w, `{"id":20,"name":"Season 2","credits":{"crew":[{"name":"A Writer","job":"Writer"}]},"episodes":[
+			{"episode_number":1,"crew":[{"name":"Jane Doe","job":"Director"}]},
+			{"episode_number":2,"crew":[{"name":"Jane Doe","job":"Director"},{"name":"John Smith","job":"Director"}]}
+		]}`)
+	}))
+	defer server.Close()
+	tmdb, err := NewTMDB(TMDBOptions{APIKey: "test-key", BaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	season, err := tmdb.GetSeasonDetail(t.Context(), SeasonRequest{DetailRequest: DetailRequest{Kind: "series", ExternalID: "12", Language: "en-US"}, Season: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(season.Detail.Directors, ", "); got != "Jane Doe, John Smith" {
+		t.Errorf("season directors = %q", got)
+	}
+}

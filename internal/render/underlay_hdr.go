@@ -19,6 +19,13 @@ func dxgiPresentation(format uint32, hdr bool, metadata *dxgiHDR10) (space uint3
 		return dxgiLinear709, nil
 	case dxgiRGB10A2:
 		if hdr {
+			// DXGI uses whole nits for the maximum and 0.0001 nits for the
+			// minimum. Never send a contradictory packet or mutate the source.
+			if m := metadata; m != nil && (m.MaxFALL > m.MaxCLL ||
+				uint64(m.MinMastering) > uint64(m.MaxMastering)*10000 ||
+				m.MaxMastering > 10000 || m.MaxCLL > 10000) {
+				return dxgiPQ2020, nil
+			}
 			return dxgiPQ2020, metadata
 		}
 	}

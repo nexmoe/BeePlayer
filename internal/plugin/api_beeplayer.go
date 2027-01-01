@@ -18,11 +18,12 @@ import (
 var extensionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
 type extensionObject struct {
-	registration uint64
-	instance     *PluginInstance
-	object       moejs.Value
-	methods      map[string]moejs.Value
-	unregister   func() error
+	optionalPermission string
+	registration       uint64
+	instance           *PluginInstance
+	object             moejs.Value
+	methods            map[string]moejs.Value
+	unregister         func() error
 }
 
 func (i *PluginInstance) beePlayerAPI() map[string]any {
@@ -138,6 +139,10 @@ func (p *extensionObject) callArgs(ctx context.Context, method string, inputs []
 			send(result{err: fs.ErrClosed})
 			return
 		}
+		if p.optionalPermission != "" && !i.hasPermission(p.optionalPermission) {
+			send(result{err: fmt.Errorf("%s: %s", ERR_PERMISSION_MISSING, p.optionalPermission)})
+			return
+		}
 		fn, ok := p.methods[method]
 		if !ok {
 			send(result{err: fs.ErrNotExist})
@@ -160,7 +165,7 @@ func (p *extensionObject) callArgs(ctx context.Context, method string, inputs []
 				}
 			}
 		}
-		value, err := rt.CallFunction(fn, p.object, jsArgs...)
+		value, err := i.invokeCallback(consumeUserGesture(ctx), fn, p.object, jsArgs...)
 		if err != nil {
 			i.runtimeError(err)
 			if errors.Is(err, eventloop.ErrTaskTimeout) || errors.Is(err, moejs.ErrMemoryLimit) {

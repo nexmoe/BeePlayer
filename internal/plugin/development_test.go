@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Surface: on-disk plugin manager, persistent enablement and real JS instances.
+// Surface: on-disk plugin manager, persisted development folders and real JS instances.
 func TestDevelopmentDirectory(t *testing.T) {
 	const id = "test.checkout"
 	const global = `,"globalEntry":"main.js"`
@@ -16,7 +16,7 @@ func TestDevelopmentDirectory(t *testing.T) {
 		installed := installV2(t, dir, id, global, `globalThis.build = "installed"`)
 		checkout := installV2(t, t.TempDir(), id, global, `throw new Error("broken checkout")`)
 		m := testManager(t, dir, InstanceOptions{})
-		if err := m.Enable(id); err != nil {
+		if err := m.PrepareInstalled(id); err != nil {
 			t.Fatal(err)
 		}
 		// When the user tries the checkout.
@@ -32,30 +32,27 @@ func TestDevelopmentDirectory(t *testing.T) {
 			t.Fatalf("a failed checkout left a persisted registration: %v", err)
 		}
 	})
-	t.Run("user can detach a checkout and restart without changing installed enablement", func(t *testing.T) {
-		// Given a disabled install and a working checkout.
+	t.Run("user can detach a checkout and restart and get the installed copy back", func(t *testing.T) {
+		// Given an installed bundle and a working checkout.
 		dir := t.TempDir()
 		installV2(t, dir, id, global, `globalThis.build = "installed"`)
 		checkout := installV2(t, t.TempDir(), id, global, `globalThis.build = "dev"`)
 		m := testManager(t, dir, InstanceOptions{})
-		if err := m.Disable(id); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := m.LoadDevelopment(checkout); err != nil {
 			t.Fatal(err)
 		}
-		// When detaching, the disabled installation and the checkout survive.
-		if restored, err := m.UnloadDevelopment(id); !restored || err != nil || m.State(id) != StateDisabled {
+		// When detaching, the installation and the checkout survive.
+		if restored, err := m.UnloadDevelopment(id); !restored || err != nil || m.State(id) != StateActive {
 			t.Fatal(restored, err, m.State(id))
 		}
 		if _, err := os.Stat(filepath.Join(checkout, "main.js")); err != nil {
 			t.Fatal(err)
 		}
-		// A subsequent load survives a restart, with the original still disabled.
+		// A subsequent load survives a restart, with the original still installed.
 		if _, err := m.LoadDevelopment(checkout); err != nil {
 			t.Fatal(err)
 		}
-		if err := m.Enable(id); err != nil {
+		if err := m.PrepareInstalled(id); err != nil {
 			t.Fatal(err)
 		}
 		if err := m.Close(); err != nil {
@@ -66,21 +63,21 @@ func TestDevelopmentDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p := after.Plugin(id); p == nil || !p.Enabled || !p.Development || p.Root != resolved {
+		if p := after.Plugin(id); p == nil || !p.Available() || !p.Development || p.Root != resolved {
 			t.Fatalf("checkout was not restored: %+v", p)
 		}
 		if got := mustEval(t, after.GlobalInstance(id), "build"); got != "dev" {
 			t.Fatalf("restored checkout executed %v", got)
 		}
-		if restored, err := after.UnloadDevelopment(id); !restored || err != nil || after.State(id) != StateDisabled {
+		if restored, err := after.UnloadDevelopment(id); !restored || err != nil || after.State(id) != StateActive {
 			t.Fatal(restored, err, after.State(id))
 		}
 		if err := after.Close(); err != nil {
 			t.Fatal(err)
 		}
 		again := testManager(t, dir, InstanceOptions{})
-		if p := again.Plugin(id); p == nil || p.Enabled || p.Development {
-			t.Fatalf("unload did not preserve the original disabled install: %+v", p)
+		if p := again.Plugin(id); p == nil || !p.Available() || p.Development {
+			t.Fatalf("unload did not preserve the original install: %+v", p)
 		}
 	})
 	t.Run("explicit load starts an event-only checkout immediately", func(t *testing.T) {
@@ -89,22 +86,25 @@ func TestDevelopmentDirectory(t *testing.T) {
 		installV2(t, dir, id, events, `globalThis.build = "installed"`)
 		checkout := installV2(t, t.TempDir(), id, events, `globalThis.build = "dev"`)
 		m := testManager(t, dir, InstanceOptions{})
-		if err := m.Enable(id); err != nil || m.State(id) != StateReadyLazy {
+		if err := m.PrepareInstalled(id); err != nil || m.State(id) != StateReadyLazy {
 			t.Fatal(err, m.State(id))
 		}
 		p, err := m.LoadDevelopment(checkout)
 		if err != nil || p.State != StateActive || mustEval(t, m.GlobalInstance(id), "build") != "dev" {
 			t.Fatalf("loaded state: %+v, %v", p, err)
 		}
-		if err := m.Disable(id); err != nil {
+		// An older profile may still have a disabled flag on the linked folder.
+		if err := writeJSON(filepath.Join(dir, developmentFile), map[string]any{
+			id: map[string]any{"root": p.Root, "enabled": false, "reviewed": true},
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := m.Close(); err != nil {
 			t.Fatal(err)
 		}
 		after := testManager(t, dir, InstanceOptions{})
-		if p := after.Plugin(id); p == nil || !p.Development || p.Enabled || p.State != StateDisabled {
-			t.Fatalf("disabled checkout did not stay disabled: %+v", p)
+		if p := after.Plugin(id); p == nil || !p.Development || p.State != StateActive {
+			t.Fatalf("installed checkout did not resume: %+v", p)
 		}
 		if restored, err := after.UnloadDevelopment(id); !restored || err != nil || after.State(id) != StateReadyLazy {
 			t.Fatal(restored, err, after.State(id))
@@ -116,7 +116,7 @@ func TestDevelopmentDirectory(t *testing.T) {
 		installed := installV2(t, dir, id, global, `globalThis.build = "installed"`)
 		checkout := installV2(t, t.TempDir(), id, global, `globalThis.build = "dev"`)
 		m := testManager(t, dir, InstanceOptions{})
-		if err := m.Enable(id); err != nil {
+		if err := m.PrepareInstalled(id); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := m.LoadDevelopment(checkout); err != nil {
@@ -126,7 +126,7 @@ func TestDevelopmentDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 		safe := testManager(t, dir, InstanceOptions{SafeMode: true})
-		if p := safe.Plugin(id); p == nil || p.Enabled || p.Development || p.Root != installed {
+		if p := safe.Plugin(id); p == nil || p.Available() || p.Development || p.Root != installed {
 			t.Fatalf("safe mode loaded a checkout: %+v", p)
 		}
 		moved := checkout + ".moved"
@@ -134,7 +134,7 @@ func TestDevelopmentDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 		fallback := testManager(t, dir, InstanceOptions{})
-		if p := fallback.Plugin(id); p == nil || !p.Enabled || p.Development || p.Root != installed {
+		if p := fallback.Plugin(id); p == nil || !p.Available() || p.Development || p.Root != installed {
 			t.Fatalf("installed plugin was not restored: %+v", p)
 		}
 		if err := fallback.Close(); err != nil {
@@ -148,7 +148,7 @@ func TestDevelopmentDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p := restored.Plugin(id); p == nil || !p.Enabled || !p.Development || p.Root != resolved {
+		if p := restored.Plugin(id); p == nil || !p.Available() || !p.Development || p.Root != resolved {
 			t.Fatalf("checkout association disappeared: %+v", p)
 		}
 	})

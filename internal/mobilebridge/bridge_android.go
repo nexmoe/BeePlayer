@@ -24,14 +24,14 @@ const mobile = true
 //export Java_dev_mygo_MPVSurfaceView_nativeSurface
 func Java_dev_mygo_MPVSurfaceView_nativeSurface(env *C.JNIEnv, _ C.jobject, token C.jlong, event C.jint, handle C.jlong, surface C.jobject, width, height C.jint) C.jlong {
 	kind := SurfaceKind(event)
-	if kind == SurfaceCreated {
+	if kind == SurfaceCreated || kind == OSDCreated {
 		handle = C.retainSurface(env, surface)
 		if handle == 0 {
 			return 0
 		}
 	}
 	dispatch(int64(token), SurfaceEvent{kind, uintptr(handle), int(width), int(height)})
-	if kind == SurfaceDestroyed && handle != 0 {
+	if (kind == SurfaceDestroyed || kind == OSDDestroyed) && handle != 0 {
 		// The synchronous callback has already disabled video and cleared wid.
 		C.releaseSurface(env, handle)
 		return 0

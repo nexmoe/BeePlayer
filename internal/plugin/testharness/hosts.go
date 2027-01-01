@@ -1,6 +1,7 @@
 package testharness
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -39,6 +40,7 @@ type mockStage struct {
 }
 
 type hosts struct {
+	locale                  localeHost
 	root, tmp               string
 	timeout                 time.Duration
 	manifest                plugin.Manifest
@@ -46,6 +48,7 @@ type hosts struct {
 	inst, global, perPlayer *plugin.PluginInstance
 	hub                     plugin.MessageHub
 	state                   *plugin.StateHub
+	themes                  *pluginui.ThemeManager
 	welcome                 *mockWelcome
 	mu                      sync.Mutex
 	http                    mockHTTP
@@ -54,14 +57,17 @@ type hosts struct {
 	vfs                     mockVFS
 	settings                mockSettings
 	stage                   mockStage
+	danmaku                 map[string]plugin.DanmakuProvider
 }
 
 func newHosts(dir string, m plugin.Manifest, d time.Duration) *hosts {
-	w := &mockWelcome{slots: pluginui.NewSlotRegistry(), store: pluginui.NewSDUISurfaceStore(), callbacks: map[string]plugin.HostCallback{}, mounted: map[string]bool{}, routes: []string{}}
+	tm := pluginui.NewThemeManager()
+	w := &mockWelcome{slots: pluginui.NewSlotRegistry(), store: pluginui.NewSDUISurfaceStore(), themes: tm, callbacks: map[string]plugin.HostCallback{}, mounted: map[string]bool{}, routes: []string{}}
 	w.store.SetBatchInterval(0)
 	return &hosts{
-		root: dir, manifest: m, timeout: d, logs: plugin.NewDiagLog(""), state: plugin.NewStateHub(),
-		welcome: w, http: mockHTTP{}, player: newPlayer(),
+		locale: localeHost{tag: "en", listeners: make(map[*plugin.HostCallback]struct{})},
+		root:   dir, manifest: m, timeout: d, logs: plugin.NewDiagLog(""), state: plugin.NewStateHub(),
+		themes: tm, welcome: w, http: mockHTTP{}, player: newPlayer(),
 		stage:    mockStage{state: map[string]any{}, comments: []any{}},
 		settings: mockSettings{secrets: config.NewMemorySecretsStore()},
 		library:  mockLibrary{rows: []any{}}, vfs: mockVFS{rows: []any{}},
@@ -77,6 +83,7 @@ func (h *hosts) close() {
 	}
 	h.welcome.store.UnregisterPlugin(h.manifest.Identifier)
 	h.welcome.slots.UnregisterPlugin(h.manifest.Identifier)
+	h.themes.UnregisterPlugin(h.manifest.Identifier)
 	h.vfs.sources.Close()
 	if h.tmp != "" {
 		os.RemoveAll(h.tmp)
@@ -97,6 +104,42 @@ func (h *hosts) activate(event string) error {
 			}
 			if err := h.welcome.slots.RegisterMutation(mutation); err != nil {
 				return err
+			}
+		}
+		if len(m.Contributes.Themes) > 0 {
+			if !m.HasPermission(plugin.PermissionThemeOverride) {
+				return fmt.Errorf("%s: %s", plugin.ERR_PERMISSION_MISSING, plugin.PermissionThemeOverride)
+			}
+			root, err := os.OpenRoot(h.root)
+			if err != nil {
+				return err
+			}
+			defer root.Close()
+			for _, t := range m.Contributes.Themes {
+				if t.Layout != (pluginui.Layout{}) && !m.HasPermission(plugin.PermissionUIModify) {
+					return fmt.Errorf("%s: %s", plugin.ERR_PERMISSION_MISSING, plugin.PermissionUIModify)
+				}
+				preset := pluginui.ThemePreset{
+					PluginID: m.Identifier,
+					ID:       cmp.Or(t.ID, t.Name),
+					Label:    cmp.Or(t.Label, t.Title, t.Name, t.ID),
+					Base:     t.Base,
+					Tokens:   t.Tokens,
+					Layout:   t.Layout,
+				}
+				if t.File != "" {
+					file, err := root.ReadFile(strings.TrimPrefix(t.File, "@plugin/"))
+					if err != nil {
+						return err
+					}
+					preset.Tokens, err = pluginui.DecodeThemeTokens(file, t.Tokens)
+					if err != nil {
+						return err
+					}
+				}
+				if _, err := h.themes.RegisterTheme(preset); err != nil {
+					return err
+				}
 			}
 		}
 		if len(m.ActivationEvents) > 0 {
@@ -155,9 +198,10 @@ func (h *hosts) activate(event string) error {
 
 func (h *hosts) start(m plugin.Manifest, entry string, player plugin.PlayerHost) error {
 	opts := plugin.InstanceOptions{
+		App: &h.locale, Utility: &h.locale,
 		Root: h.root, Manifest: m, State: h.state, Diag: h.logs, TaskTimeout: h.timeout,
 		Hub: &h.hub, Player: player, Playback: h.player,
-		UI: h.welcome, Routes: h.welcome, Stage: h, LibraryV2: h, VFS: h,
+		UI: h.welcome, Theme: h, Routes: h.welcome, Stage: h, Danmaku: h, LibraryV2: h, VFS: h,
 		Secrets: h.settings.secrets, Scraper: &h.library.scrapers, Source: &h.vfs.sources,
 		DataDir: filepath.Join(h.tmp, "data"), TempDir: filepath.Join(h.tmp, "tmp"), PreferencesPath: h.settings.path,
 		Overlay: &mockView{}, Sidebar: &mockView{}, Window: &mockView{}, Menu: &mockMenu{},
@@ -211,6 +255,8 @@ func (h *hosts) handle(op string, a []any) (any, error) {
 	key := str(a, 0)
 	switch op {
 
+	case "setLocale":
+		return nil, h.locale.change(key)
 	case "activate":
 		return nil, h.activate(key)
 	case "eval":
@@ -294,6 +340,24 @@ func (h *hosts) handle(op string, a []any) (any, error) {
 		if len(a) == 2 {
 			return nil, h.player.Set(key, a[1])
 		}
+	case "themeSelect":
+		if key == "" {
+			return nil, h.themes.SelectTheme("")
+		}
+		return nil, h.themes.SelectOwnedTheme(h.manifest.Identifier, key)
+	case "themeSnapshot":
+		return h.themeSnapshot(), nil
+	case "themePresets":
+		return h.themes.Presets(), nil
+	case "themeLayout":
+		return h.themes.Layout(), nil
+	case "themeEnabled":
+		if len(a) == 1 {
+			if on, ok := a[0].(bool); ok {
+				h.themes.SetOverridesEnabled(on)
+				return nil, nil
+			}
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -318,6 +382,26 @@ func (h *hosts) handle(op string, a []any) (any, error) {
 	return nil, fmt.Errorf("invalid host request %q", op)
 }
 
+func (h *hosts) RegisterProvider(provider plugin.DanmakuProvider) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.danmaku == nil {
+		h.danmaku = make(map[string]plugin.DanmakuProvider)
+	}
+	if _, ok := h.danmaku[provider.ID]; ok {
+		return os.ErrExist
+	}
+	h.danmaku[provider.ID] = provider
+	return nil
+}
+
+func (h *hosts) UnregisterProvider(id string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.danmaku, id)
+	return nil
+}
+
 func (h *hosts) Stage(_ context.Context, c plugin.HostCall) (plugin.HostResult, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -326,6 +410,12 @@ func (h *hosts) Stage(_ context.Context, c plugin.HostCall) (plugin.HostResult, 
 	}
 	v := c.Args[len(c.Args)-1]
 	if c.Method == "danmaku.push" {
+		if options, ok := v.(map[string]any); ok && len(c.Args) == 2 {
+			if options["replace"] == true {
+				h.stage.comments = nil
+			}
+			v = c.Args[0]
+		}
 		if rows, ok := v.([]any); ok {
 			h.stage.comments = append(h.stage.comments, rows...)
 		}
@@ -363,6 +453,71 @@ func (h *hosts) VFS(_ context.Context, c plugin.HostCall) (plugin.HostResult, er
 		h.vfs.rows = append(h.vfs.rows, c.Args...)
 	}
 	return plugin.HostResult{}, nil
+}
+
+func (h *hosts) themeSnapshot() pluginui.ThemeSnapshot {
+	return h.themes.EffectiveThemeSnapshot(pluginui.SurfaceStyleStudio, config.ThemeDark, true, h.locale.PreferredLocalizations()[0])
+}
+
+func (h *hosts) Theme(_ context.Context, c plugin.HostCall) (plugin.HostResult, error) {
+	switch c.Method {
+	case "theme.get":
+		return plugin.HostResult{Value: h.themeSnapshot()}, nil
+	case "theme.onChange":
+		fn := c.Callbacks["0"]
+		if fn == nil {
+			return plugin.HostResult{}, fmt.Errorf("theme.onChange requires a callback")
+		}
+		off := h.themes.Subscribe(func() {
+			snap := h.themeSnapshot()
+			go func() { _, _ = fn(context.Background(), snap) }()
+		})
+		return plugin.HostResult{Release: off}, nil
+	case "theme.register", "theme.registerTheme":
+		if len(c.Args) == 0 {
+			return plugin.HostResult{}, fmt.Errorf("theme.register requires a preset")
+		}
+		var preset pluginui.ThemePreset
+		raw := c.Args[0]
+		if id, ok := raw.(string); ok && id != "" {
+			preset.ID = id
+			if len(c.Args) < 2 {
+				return plugin.HostResult{}, fmt.Errorf("theme.register requires a preset object")
+			}
+			raw = c.Args[1]
+		}
+		if err := convert(raw, &preset); err != nil {
+			return plugin.HostResult{}, err
+		}
+		preset.PluginID = c.PluginID
+		if preset.Layout != (pluginui.Layout{}) && (c.HasPermission == nil || !c.HasPermission(plugin.PermissionUIModify)) {
+			return plugin.HostResult{}, fmt.Errorf("%s: theme layout requires ui-modify", plugin.ERR_PERMISSION_MISSING)
+		}
+		if _, err := h.themes.RegisterTheme(preset); err != nil {
+			return plugin.HostResult{}, err
+		}
+		return plugin.HostResult{Release: func() { h.themes.UnregisterTheme(c.PluginID, preset.ID) }}, nil
+	case "theme.reset":
+		h.themes.ClearPatch(c.PluginID)
+		return plugin.HostResult{}, nil
+	default:
+		if len(c.Args) == 0 {
+			return plugin.HostResult{}, fmt.Errorf("theme patch requires tokens")
+		}
+		raw := c.Args[0]
+		if m, ok := raw.(map[string]any); ok && m["tokens"] != nil {
+			raw = m["tokens"]
+		}
+		var tokens map[string]string
+		if err := convert(raw, &tokens); err != nil {
+			return plugin.HostResult{}, err
+		}
+		warnings, err := h.themes.PatchTokens(c.PluginID, tokens)
+		if err != nil {
+			return plugin.HostResult{}, err
+		}
+		return plugin.HostResult{Value: warnings}, nil
+	}
 }
 
 func lookup(rows []any, key, value string) plugin.HostResult {

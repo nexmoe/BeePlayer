@@ -58,6 +58,9 @@ func (i *PluginInstance) bind(b bridge, host hostMethod, ns, permission, names s
 			if _, ok := obj.methods["0.execute"]; method == "agent.registerTool" && !ok {
 				return moejs.Undefined(), errors.New("agent tool requires execute")
 			}
+			if permission != "" && !i.opts.Manifest.HasPermission(permission) {
+				obj.optionalPermission = permission
+			}
 			call := i.hostCall(method, values, obj)
 			i.callbackID++
 			id := i.callbackID
@@ -105,7 +108,7 @@ func (i *PluginInstance) bind(b bridge, host hostMethod, ns, permission, names s
 // these adapters, including while another generation starts up.
 func (i *PluginInstance) hostCall(method string, values []any, obj *extensionObject) HostCall {
 	call := HostCall{AllowsNetwork: i.opts.Manifest.AllowsNetwork, PluginID: i.opts.Manifest.Identifier, Instance: i.opts.Label, Method: method, Args: values, Callbacks: map[string]HostCallback{}, TraceID: NewTraceID()}
-	call.HasPermission = i.opts.Manifest.HasPermission
+	call.HasPermission = i.hasPermission
 	if t := i.traceID.Load(); t != nil {
 		call.TraceID = *t
 	}
@@ -196,6 +199,7 @@ func (i *PluginInstance) readCallbacks(args []moejs.Value) (*extensionObject, er
 }
 
 func (i *PluginInstance) addV2(api map[string]any) {
+	api["capabilities"] = i.capabilitiesAPI()
 	api["db"] = i.dbAPI()
 	api["state"] = i.stateAPI()
 	api["preferences"] = i.preferencesAPI()
@@ -210,7 +214,8 @@ func (i *PluginInstance) addV2(api map[string]any) {
 		theme = i.opts.Theme.Theme
 	}
 	i.bind(b, ui, "ui", PermissionUISlots, "registerSurface mount render patch")
-	i.bind(b, ui, "ui", PermissionUIModify, "modifySlot removeSlot")
+	i.bind(b, ui, "ui", PermissionUIModify, "modifySlot removeSlot setLayout resetLayout")
+	i.bind(b, ui, "ui", "", "getLayout")
 	i.bind(b, theme, "theme", "", "get onChange")
 	i.bind(b, theme, "theme", PermissionThemeOverride, "register registerTheme patch override reset")
 	i.bindWindows(b)
@@ -248,6 +253,16 @@ func (i *PluginInstance) validateCall(method string, args []any) error {
 	}
 	spec, _ := first.(map[string]any)
 	switch method {
+	case "theme.register", "theme.registerTheme":
+		for _, a := range args {
+			if m, ok := a.(map[string]any); ok {
+				for k := range m {
+					if strings.EqualFold(k, "layout") {
+						return i.checkPermission(PermissionUIModify)
+					}
+				}
+			}
+		}
 	case "ui.modifySlot", "ui.removeSlot", "ui.mount":
 		for _, a := range args {
 			if s, ok := a.(string); ok && protectedSlot(s) {

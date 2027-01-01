@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/plugin/skin"
 	"github.com/nexmoe/BeePlayer/skills"
 )
 
@@ -49,6 +50,48 @@ beeplayer.ui.mount("main.osc.right", "intro", surface => {
   expect(ctx.main.slot("main.osc.right").hasContribution("intro")).toBe(true);
   await ctx.renderSDUI("intro").click("mark");
   expect(ctx.stage.segments()[0].end).toBe(65);
+});`
+	case "v2-skin":
+		m.Permissions = []string{plugin.PermissionThemeOverride, plugin.PermissionUIModify}
+		m.ActivationEvents = []string{"onStartup"}
+		m.Contributes.Themes = []plugin.Contribution{{
+			ID:    "cinema-paper",
+			Label: "Cinema Paper",
+			Base:  "dark",
+			File:  "themes/cinema-paper.json",
+			Layout: skin.Layout{
+				Navigation:    "right",
+				RailWidth:     88,
+				PagePadding:   28,
+				PlayerSidebar: "left",
+			},
+		}}
+		files["themes/cinema-paper.json"] = `{
+  "tokens": {
+    "canvas": "#14161b",
+    "cardBg": "#1c2028",
+    "brand": "#d97706",
+    "textPrimary": "#f3f4f6",
+    "radiusScale": "1.1",
+    "density": "normal",
+    "poster.radius": "10",
+    "poster.padding": "4"
+  }
+}
+`
+		src = `beeplayer.theme.onChange(snap => {
+  if (snap.activeThemeId === "cinema-paper") {
+    console.info("Cinema Paper skin active");
+  }
+});`
+		tests = `test("user selects the skin and gets its native appearance and layout", async ctx => {
+  await ctx.activate();
+  expect(ctx.theme.presets().some(p => p.id === "cinema-paper")).toBe(true);
+  ctx.theme.select("cinema-paper");
+  expect(ctx.theme.snapshot().tokens["--bp-brand"]).toBe("#d97706");
+  expect(ctx.theme.snapshot().tokens["--bp-poster-radius"]).toBe("10px");
+  expect(ctx.theme.layout().navigation).toBe("right");
+  expect(ctx.theme.layout().playerSidebar).toBe("left");
 });`
 	case "v2-scraper-source":
 		m.Permissions = []string{plugin.PermissionBeePlayerScraper, plugin.PermissionBeePlayerSource, plugin.PermissionNetwork}

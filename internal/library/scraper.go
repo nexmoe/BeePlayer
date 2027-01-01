@@ -57,6 +57,7 @@ type ScrapeDetail struct {
 	Ratings     []MediaRating     `json:"ratings,omitempty"`
 	BackdropURL string            `json:"backdropUrl,omitempty"`
 	LogoURL     string            `json:"logoUrl,omitempty"`
+	StillURLs   []string          `json:"stillUrls,omitempty"`
 	ExternalIDs map[string]string `json:"externalIds,omitempty"`
 	Genres      []string          `json:"genres,omitempty"`
 	Status      string            `json:"status,omitempty"`
@@ -181,7 +182,8 @@ type ScrapeQueueOptions struct {
 	Language string
 	// LanguageFunc overrides Language and may be called by concurrent requests.
 	LanguageFunc func() string
-	// Priority orders providers after TMDB. Unlisted providers use the default order.
+	// Priority overrides automatic language ordering. Saved lists order
+	// sources after TMDB, with unlisted sources in the original default order.
 	Priority []string
 	// PriorityFunc overrides Priority and may be called by concurrent requests.
 	PriorityFunc func() []string
@@ -223,11 +225,11 @@ func (q *ScrapeQueue) ProviderRevision() uint64 {
 
 // OrderedProviders returns the active providers in the order used for scraping.
 func (q *ScrapeQueue) OrderedProviders() []ScraperProvider {
-	providers, _ := q.orderedProviders()
+	providers, _ := q.orderedProviders(q.language())
 	return providers
 }
 
-func (q *ScrapeQueue) orderedProviders() ([]ScraperProvider, map[string]int) {
+func (q *ScrapeQueue) orderedProviders(language string) ([]ScraperProvider, map[string]int) {
 	priority := q.options.Priority
 	if q.options.PriorityFunc != nil {
 		priority = q.options.PriorityFunc()
@@ -246,11 +248,7 @@ func (q *ScrapeQueue) orderedProviders() ([]ScraperProvider, map[string]int) {
 			delete(registered, id)
 		}
 	}
-	appendProvider(TMDBID)
-	for _, id := range priority {
-		appendProvider(strings.TrimSpace(id))
-	}
-	for _, id := range []string{DoubanID, OMDbID, BangumiID, TVmazeID, ITunesID} {
+	for _, id := range ScraperOrder(language, priority) {
 		appendProvider(id)
 	}
 	for _, provider := range providers {
@@ -417,7 +415,7 @@ func (q *ScrapeQueue) SearchCandidates(ctx context.Context, kind, query string, 
 	var candidates []RematchCandidate
 	var failures []error
 	succeeded := false
-	providers, ranks := q.orderedProviders()
+	providers, ranks := q.orderedProviders(request.Language)
 	for _, provider := range providers {
 		if !slices.Contains(provider.Kinds(), kind) {
 			continue
@@ -749,6 +747,9 @@ func (q *ScrapeQueue) buildScrape(ctx context.Context, target scrapeTarget, inde
 		merged.PosterURL = firstText(merged.PosterURL, d.PosterURL)
 		merged.BackdropURL = firstText(merged.BackdropURL, d.BackdropURL)
 		merged.LogoURL = firstText(merged.LogoURL, d.LogoURL)
+		if before.Kind == "movie" {
+			merged.StillURLs = append(merged.StillURLs, d.StillURLs...)
+		}
 		checkedTMDBLogo = checkedTMDBLogo || match.provider.ID() == TMDBID
 		merged.Status = firstText(merged.Status, d.Status)
 		merged.Tagline = LocalizedText(textLocale, merged.Tagline, d.Tagline)
@@ -759,14 +760,10 @@ func (q *ScrapeQueue) buildScrape(ctx context.Context, target scrapeTarget, inde
 		if merged.RuntimeSec <= 0 && d.RuntimeSec > 0 {
 			merged.RuntimeSec = d.RuntimeSec
 		}
-		if len(merged.Directors) == 0 && len(d.Directors) > 0 {
-			merged.Directors = slices.Clone(d.Directors)
-		}
-		if len(merged.Cast) == 0 && len(d.Cast) > 0 {
-			merged.Cast = slices.Clone(d.Cast)
-		}
+		merged.Directors = LocalizedCreditNames(textLocale, merged.Directors, d.Directors)
+		merged.Cast = LocalizedCreditNames(textLocale, merged.Cast, d.Cast)
 		if len(d.CastMembers) > 0 {
-			merged.CastMembers = mergeLibraryCastMembers(merged.CastMembers, d.CastMembers)
+			merged.CastMembers = mergeLocalizedCastMembers(textLocale, merged.CastMembers, d.CastMembers)
 		}
 		if merged.Year == 0 {
 			merged.Year = d.Year
@@ -1008,6 +1005,9 @@ func (q *ScrapeQueue) buildScrape(ctx context.Context, target scrapeTarget, inde
 		}
 		item.PosterKey = chooseArtwork(item.PosterKey, merged.PosterURL)
 		item.BackdropKey = chooseArtwork(item.BackdropKey, merged.BackdropURL)
+		if manual || len(merged.StillURLs) > 0 {
+			meta.StillURLs = compactStrings(merged.StillURLs)
+		}
 		// A wordmark identifies one work in one language. Never carry it
 		// across a rematch or a locale change when the new result has none.
 		if manual || meta.ScrapeLanguage != language || checkedTMDBLogo || merged.LogoURL != "" {
@@ -1045,14 +1045,22 @@ func (q *ScrapeQueue) buildScrape(ctx context.Context, target scrapeTarget, inde
 		if merged.RuntimeSec > 0 && (manual || meta.RuntimeSec <= 0) {
 			meta.RuntimeSec = merged.RuntimeSec
 		}
-		meta.Directors = chooseSlice(meta.Directors, merged.Directors)
-		meta.Cast = chooseSlice(meta.Cast, merged.Cast)
 		if replace {
+			meta.Directors = chooseSlice(meta.Directors, merged.Directors)
+			meta.Cast = chooseSlice(meta.Cast, merged.Cast)
 			if len(merged.CastMembers) > 0 {
 				meta.CastMembers = normalizeCastMembers(merged.CastMembers)
 			}
-		} else if len(merged.CastMembers) > 0 {
-			meta.CastMembers = mergeLibraryCastMembers(meta.CastMembers, merged.CastMembers)
+		} else {
+			creditLocale := textLocale
+			if localSidecar {
+				creditLocale = ""
+			}
+			meta.Directors = LocalizedCreditNames(creditLocale, meta.Directors, merged.Directors)
+			meta.Cast = LocalizedCreditNames(creditLocale, meta.Cast, merged.Cast)
+			if len(merged.CastMembers) > 0 {
+				meta.CastMembers = mergeLocalizedCastMembers(creditLocale, meta.CastMembers, merged.CastMembers)
+			}
 		}
 		meta.Tagline = choose(meta.Tagline, merged.Tagline)
 		meta.Ratings = mergeMediaRatings(meta.Ratings, merged.Ratings, replace)
@@ -1063,9 +1071,9 @@ func (q *ScrapeQueue) buildScrape(ctx context.Context, target scrapeTarget, inde
 				mergedSeasons := maps.Clone(meta.Seasons)
 				for sn, incoming := range seasonDetails {
 					if replace {
-						mergedSeasons[sn] = mergeSeasonMetadata(incoming, mergedSeasons[sn], firstText)
+						mergedSeasons[sn] = mergeSeasonMetadata(incoming, mergedSeasons[sn], firstText, textLocale)
 					} else {
-						mergedSeasons[sn] = mergeSeasonMetadata(mergedSeasons[sn], incoming, chooseArtwork)
+						mergedSeasons[sn] = mergeSeasonMetadata(mergedSeasons[sn], incoming, chooseArtwork, textLocale)
 					}
 				}
 				meta.Seasons = mergedSeasons
@@ -1085,6 +1093,7 @@ func (q *ScrapeQueue) buildScrape(ctx context.Context, target scrapeTarget, inde
 		}
 		meta.ScrapeLanguage = language
 		meta.LocalizedMerge = language != ""
+		meta.LocalizedCredits = textLocale != ""
 		meta.ScrapedSeasons = append(meta.ScrapedSeasons, scraped...)
 		slices.Sort(meta.ScrapedSeasons)
 		meta.ScrapedSeasons = slices.Compact(meta.ScrapedSeasons)
@@ -1243,15 +1252,12 @@ func mergeScrapeDetailIntoSeason(sm *SeasonMetadata, ids map[string]string, prov
 	if sm.RuntimeSec <= 0 && d.RuntimeSec > 0 {
 		sm.RuntimeSec = d.RuntimeSec
 	}
-	if len(sm.Directors) == 0 && len(d.Directors) > 0 {
-		sm.Directors = slices.Clone(d.Directors)
-	}
-	if len(sm.Cast) == 0 && len(d.Cast) > 0 {
-		sm.Cast = slices.Clone(d.Cast)
-	}
+	sm.Directors = LocalizedCreditNames(locale, sm.Directors, d.Directors)
+	sm.Cast = LocalizedCreditNames(locale, sm.Cast, d.Cast)
 	if len(d.CastMembers) > 0 {
-		sm.CastMembers = mergeLibraryCastMembers(sm.CastMembers, d.CastMembers)
+		sm.CastMembers = mergeLocalizedCastMembers(locale, sm.CastMembers, d.CastMembers)
 	}
+	sm.LocalizedCredits = locale != ""
 	if sm.Rating == 0 && d.Rating > 0 && d.Rating <= 10 {
 		sm.Rating = d.Rating
 	}
@@ -1284,12 +1290,15 @@ func seasonMetadataHasContent(sm SeasonMetadata) bool {
 		len(sm.Cast) > 0 || len(sm.CastMembers) > 0 || len(sm.ExternalIDs) > 0
 }
 
-func mergeSeasonMetadata(existing, incoming SeasonMetadata, chooseArtwork func(old, incoming string) string) SeasonMetadata {
+func mergeSeasonMetadata(existing, incoming SeasonMetadata, chooseArtwork func(old, incoming string) string, locale string) SeasonMetadata {
 	out := existing
 	if out.Number == 0 {
 		out.Number = incoming.Number
 	}
 	out.Title = chooseSeasonTitle(out.Title, incoming.Title, out.Number)
+	if !IsGenericSeasonTitle(incoming.Title, out.Number) {
+		out.Title = LocalizedText(locale, out.Title, incoming.Title)
+	}
 	out.OriginalTitle = chooseSeasonTitle(out.OriginalTitle, incoming.OriginalTitle, out.Number)
 	out.Overview = firstText(out.Overview, incoming.Overview)
 	out.PosterURL = chooseArtwork(out.PosterURL, incoming.PosterURL)
@@ -1308,15 +1317,12 @@ func mergeSeasonMetadata(existing, incoming SeasonMetadata, chooseArtwork func(o
 	if out.RuntimeSec <= 0 && incoming.RuntimeSec > 0 {
 		out.RuntimeSec = incoming.RuntimeSec
 	}
-	if len(out.Directors) == 0 && len(incoming.Directors) > 0 {
-		out.Directors = slices.Clone(incoming.Directors)
-	}
-	if len(out.Cast) == 0 && len(incoming.Cast) > 0 {
-		out.Cast = slices.Clone(incoming.Cast)
-	}
+	out.Directors = LocalizedCreditNames(locale, out.Directors, incoming.Directors)
+	out.Cast = LocalizedCreditNames(locale, out.Cast, incoming.Cast)
 	if len(incoming.CastMembers) > 0 {
-		out.CastMembers = mergeLibraryCastMembers(out.CastMembers, incoming.CastMembers)
+		out.CastMembers = mergeLocalizedCastMembers(locale, out.CastMembers, incoming.CastMembers)
 	}
+	out.LocalizedCredits = out.LocalizedCredits || incoming.LocalizedCredits
 	if out.Rating == 0 && incoming.Rating > 0 {
 		out.Rating = incoming.Rating
 	}

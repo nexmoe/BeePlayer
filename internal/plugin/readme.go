@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"strings"
 	"unicode/utf8"
@@ -37,15 +36,15 @@ func (p *ManagedPlugin) Readme() string {
 // ReadmeIn reads the best matching localized README for locale from the
 // installed bundle or development directory, falling back to the default README.
 func (p *ManagedPlugin) ReadmeIn(locale string) string {
-	if p == nil || p.Root == "" {
+	if p == nil || p.Root == "" && p.assets == nil {
 		return ""
 	}
-	root, err := os.OpenRoot(p.Root)
+	root, err := openBundleRoot(p.Root, p.assets)
 	if err != nil {
 		return ""
 	}
 	defer root.Close()
-	return pluginReadmeForLocale(root.FS(), locale, p.Manifest.I18n)
+	return pluginReadmeForLocale(root, locale, p.Manifest.I18n)
 }
 
 func readmeLocaleCandidates(locale string) []string {

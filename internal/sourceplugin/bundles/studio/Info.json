@@ -1,0 +1,22 @@
+{
+  "beeplayerApiVersion": 2,
+  "identifier": "io.beeplayer.studio",
+  "category": "playback",
+  "name": "$t:name",
+  "version": "1.0.0",
+  "screenshots": [
+    "screenshots/cull.jpg"
+  ],
+  "description": "$t:description",
+  "author": {
+    "name": "BeePlayer"
+  },
+  "entry": "main.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "i18n": {
+    "dir": "locales",
+    "defaultLocale": "en"
+  }
+}

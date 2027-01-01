@@ -5,6 +5,7 @@ package plugin
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/pprof"
 	"testing"
@@ -64,12 +65,16 @@ func TestPluginChaos(t *testing.T) {
 		// Given a lazy plugin with timers, a subscription and a private database.
 		dir := t.TempDir()
 		const id = "test.chaos"
-		installV2(t, dir, id, `,"activationEvents":["onPlayerOpen"],"permissions":["storage-db"]`, `const s=beeplayer.state.createStore("x",{});s.subscribe("",()=>{});setInterval(()=>s.set("n",1),1000);beeplayer.db.query("select 1")`)
+		root := installV2(t, t.TempDir(), id, `,"activationEvents":["onPlayerOpen"],"permissions":["storage-db"]`, `const s=beeplayer.state.createStore("x",{});s.subscribe("",()=>{});setInterval(()=>s.set("n",1),1000);beeplayer.db.query("select 1")`)
+		archive := filepath.Join(t.TempDir(), id+PackageExtension)
+		if err := PackPlugin(root, archive); err != nil {
+			t.Fatal(err)
+		}
 		m := testManager(t, dir, InstanceOptions{})
 		baseline := runtime.NumGoroutine()
-		// When enabled, activated, reloaded and disabled 50 times.
+		// When installed, activated, reloaded and uninstalled 50 times.
 		for range 50 {
-			if e := m.Enable(id); e != nil {
+			if _, e := m.InstallPackage(archive); e != nil {
 				t.Fatal(e)
 			}
 			if e := m.TriggerActivation("onPlayerOpen"); e != nil {
@@ -78,7 +83,7 @@ func TestPluginChaos(t *testing.T) {
 			if e := m.HotReload(id, ReloadSoft); e != nil {
 				t.Fatal(e)
 			}
-			if e := m.Disable(id); e != nil {
+			if e := m.Uninstall(id); e != nil {
 				t.Fatal(e)
 			}
 		}

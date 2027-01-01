@@ -18,7 +18,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
 
-var counts = map[string]int{"ps": 0, "logs": 1, "slots": 0, "ui": 2, "eval": 2, "dispatch": 2, "open": 1, "screenshot": 0, "reload": 1}
+var counts = map[string]int{"host": 0, "ps": 0, "logs": 1, "slots": 0, "ui": 2, "eval": 2, "dispatch": 2, "open": 1, "screenshot": 0, "reload": 1}
 
 func isInspect(cmd string) bool { _, ok := counts[cmd]; return ok }
 
@@ -35,6 +35,8 @@ func (c *cli) request(cmd string, pos []string, f flags) (ipc.DevRequest, error)
 	}
 	var p any
 	switch cmd {
+	case "host":
+		r.Method = "dev_status"
 	case "logs":
 		limit, err := strconv.Atoi(f.get("limit", "0"))
 		if err != nil || limit < 0 || limit > 100 {
@@ -110,6 +112,18 @@ func (c *cli) inspect(ctx context.Context, cmd string, pos []string, f flags) (a
 			return c.diskLogs(ctx, req.PluginID, f)
 		}
 		return nil, err
+	}
+	if cmd == "host" {
+		var payload struct {
+			Profile *plugin.HostProfile `json:"hostProfile"`
+		}
+		if err := json.Unmarshal(resp.Data, &payload); err != nil {
+			return nil, err
+		}
+		if payload.Profile == nil {
+			return nil, errors.New("running BeePlayer does not support host profile export")
+		}
+		return payload.Profile, nil
 	}
 	if len(resp.Data) == 0 {
 		return resp, nil

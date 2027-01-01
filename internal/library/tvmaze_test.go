@@ -1,6 +1,7 @@
 package library
 
 import (
+	"encoding/json"
 	"io"
 	"maps"
 	"net/http"
@@ -24,7 +25,7 @@ func TestTVmazeSearchDetailAndSeason(t *testing.T) {
 			if got := r.URL.Query().Get("embed"); got != "cast" {
 				t.Errorf("shows/6 embed query = %q, want cast", got)
 			}
-			io.WriteString(w, `{"id":6,"name":"Northern & Lights","premiered":"2019-05-01",
+			io.WriteString(w, `{"id":6,"name":"Northern & Lights","language":"English","premiered":"2019-05-01",
 				"summary":"<p>A <b>bright</b> night &amp; a dream.</p>","image":{"original":"https://img.example/original.jpg","medium":"https://img.example/medium.jpg"},
 				"rating":{"average":8.7},"externals":{"imdb":"tt12345","thetvdb":123},
 				"_embedded":{"cast":[
@@ -36,7 +37,8 @@ func TestTVmazeSearchDetailAndSeason(t *testing.T) {
 			io.WriteString(w, `[
 				{"type":"poster","main":true,"resolutions":{"original":{"url":"https://img.example/poster-hi.jpg","width":680,"height":1000}}},
 				{"type":"background","main":false,"resolutions":{"original":{"url":"https://img.example/bg-small.jpg","width":1280,"height":720}}},
-				{"type":"background","main":true,"resolutions":{"original":{"url":"https://img.example/bg-hd.jpg","width":1920,"height":1080}}}
+				{"type":"background","main":true,"resolutions":{"original":{"url":"https://img.example/bg-hd.jpg","width":1920,"height":1080}}},
+				{"type":"typography","resolutions":{"original":{"url":"https://img.example/title.png","width":800,"height":200}}}
 			]`)
 		case "/shows/7":
 			io.WriteString(w, `{"id":7,"rating":{"average":null},"externals":{"imdb":null,"thetvdb":null}}`)
@@ -75,7 +77,7 @@ func TestTVmazeSearchDetailAndSeason(t *testing.T) {
 	if err != nil || !slices.Equal(candidates, []ScrapeCandidate{want, {ExternalID: "7", Title: "Sparse"}}) {
 		t.Fatalf("search returned %+v, %v", candidates, err)
 	}
-	req := DetailRequest{Kind: "series", ExternalID: "6"}
+	req := DetailRequest{Kind: "series", ExternalID: "6", Language: "en-US"}
 	detail, err := provider.GetDetail(ctx, req)
 	want.PosterURL = "https://img.example/original.jpg"
 	wantCast := []string{"Actor One", "Actor Two"}
@@ -83,7 +85,8 @@ func TestTVmazeSearchDetailAndSeason(t *testing.T) {
 		{Name: "Actor One", Character: "Hero", Role: "cast", ProfileURL: "https://img.example/a1.jpg"},
 		{Name: "Actor Two", Character: "Sidekick", Role: "cast", ProfileURL: "https://img.example/a2.jpg"},
 	}
-	if err != nil || detail.ScrapeCandidate != want || detail.Rating != 8.7 || detail.BackdropURL != "https://img.example/bg-hd.jpg" ||
+	if err != nil || detail.ScrapeCandidate != want || detail.Rating != 0 || len(detail.Ratings) != 0 || detail.BackdropURL != "https://img.example/bg-hd.jpg" ||
+		detail.LogoURL != "" ||
 		!maps.Equal(detail.ExternalIDs, map[string]string{TVmazeID: "6", "imdb": "tt12345", "tvdb": "123"}) ||
 		!slices.Equal(detail.Cast, wantCast) || !slices.Equal(detail.CastMembers, wantCastMembers) {
 		t.Fatalf("detail returned %+v, %v", detail, err)
@@ -109,6 +112,83 @@ func TestTVmazeSearchDetailAndSeason(t *testing.T) {
 	if extID, err := provider.LookupExternalID(ctx, "series", map[string]string{"imdb": "tt99999"}, ""); err != nil || extID != "" {
 		t.Fatalf("missing lookup = %q, %v", extID, err)
 	}
+
+	// Replies written by older releases still contain the original scalar score.
+	db := openWorkTest(t, ":memory:")
+	queue := NewScrapeQueue(db, new(ScraperRegistry), ScrapeQueueOptions{Interval: -1})
+	legacy := ScrapeDetail{ScrapeCandidate: ScrapeCandidate{ExternalID: "6", Title: "Cached title"}, Rating: 8.7}
+	legacy.LogoURL = "https://static.tvmaze.com/uploads/images/original_untouched/title.png"
+	_, err = scrapeRequest(ctx, queue, provider, "detail", req, func() (ScrapeDetail, error) {
+		return legacy, nil
+	}, cacheableDetail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := queue.ProviderDetail(ctx, provider, req)
+	if err != nil || cached.Title != legacy.Title || cached.Rating != 0 || cached.LogoURL != "" {
+		t.Fatalf("cached detail returned %+v, %v", cached, err)
+	}
+}
+
+func TestTVmazeLegacyMetadataIsExcludedFromCatalogAndWorks(t *testing.T) {
+	ctx := t.Context()
+	db := openWorkTest(t, ":memory:")
+	const ids = `{"tvmaze":"6","imdb":"tt12345","tmdb":"7"}`
+	item := MediaItem{ID: "show", Kind: "series", Title: "Northern Lights", ExternalIDsJSON: ids}
+	if err := db.PutMediaItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	work, err := db.GetWork(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tvmaze := MediaRating{Source: TVmazeID, Value: 8.7, Scale: 10}
+	tmdb := MediaRating{Source: TMDBID, Value: 7.5, Scale: 10}
+	meta := MediaMetadata{
+		LogoURL: "https://static.tvmaze.com/uploads/images/original_untouched/title.png",
+		Ratings: []MediaRating{tvmaze, tmdb},
+		Seasons: map[int]SeasonMetadata{1: {Title: "Premiere", Rating: tvmaze.Value, Ratings: []MediaRating{tvmaze}}},
+	}
+	item.Rating, item.MetadataJSON = tvmaze.Value, EncodeMediaMetadata(meta)
+	if _, err := db.db.Execute(ctx, "UPDATE media_items SET rating=?, metadata_json=? WHERE id=?", item.Rating, item.MetadataJSON, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	work.Item.Rating, work.Item.MetadataJSON = item.Rating, item.MetadataJSON
+	itemJSON, err := json.Marshal(work.Item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	translations, err := json.Marshal(map[string]WorkTranslation{"en": {Title: item.Title, Metadata: meta}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.Execute(ctx, "UPDATE works SET item=?, translations=? WHERE id=?", string(itemJSON), string(translations), work.ID); err != nil {
+		t.Fatal(err)
+	}
+	check := func(got MediaItem) {
+		t.Helper()
+		meta := DecodeMediaMetadata(got.MetadataJSON)
+		season := meta.Seasons[1]
+		if got.Rating != tmdb.Value || !slices.Equal(meta.Ratings, []MediaRating{tmdb}) || meta.LogoURL != "" ||
+			season.Rating != 0 || len(season.Ratings) != 0 || season.Title != "Premiere" || decodeExternalIDs(got.ExternalIDsJSON)[TVmazeID] != "6" {
+			t.Fatalf("legacy item returned %+v", got)
+		}
+	}
+	got, err := db.GetMediaItem(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(got)
+	catalog, err := db.ReadCatalog(ctx)
+	if err != nil || len(catalog.Items) != 1 {
+		t.Fatalf("catalog returned %+v, %v", catalog.Items, err)
+	}
+	check(catalog.Items[0])
+	work, err = db.GetWork(ctx, work.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(work.Localized("en").Item)
 }
 
 func TestStripHTMLTags(t *testing.T) {

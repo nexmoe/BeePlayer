@@ -274,7 +274,7 @@ func (q *ScrapeQueue) resolveScrapes(ctx context.Context, t scrapeTarget) ([]scr
 }
 
 func (q *ScrapeQueue) resolveScrapesWithProgress(ctx context.Context, t scrapeTarget, onPartial func([]scrapeMatch)) ([]scrapeMatch, error) {
-	providers, ranks := q.orderedProviders()
+	providers, ranks := q.orderedProviders(t.language)
 	known := decodeExternalIDs(t.item.ExternalIDsJSON)
 	if c := t.catalog; c != nil {
 		if !c.Primary {
@@ -617,11 +617,19 @@ func hasLegacyPortraitlessCast(src []CastMember) bool {
 // a portrait-less source (e.g. OMDb or a partial Douban payload) permanently
 // shadow a portrait-rich provider (e.g. Douban celebrities, TMDB, Bangumi).
 func mergeLibraryCastMembers(existing, incoming []CastMember) []CastMember {
+	return mergeLocalizedCastMembers("", existing, incoming)
+}
+
+func mergeLocalizedCastMembers(locale string, existing, incoming []CastMember) []CastMember {
 	if len(existing) == 0 {
 		return normalizeCastMembers(incoming)
 	}
 	if len(incoming) == 0 {
 		return normalizeCastMembers(existing)
+	}
+	name := func(cm CastMember) string { return cm.Name }
+	if PreferLocalizedCredits(locale, existing, incoming, name) {
+		existing, incoming = incoming, existing
 	}
 	out := normalizeCastMembers(existing)
 	in := normalizeCastMembers(incoming)
@@ -637,7 +645,7 @@ func mergeLibraryCastMembers(existing, incoming []CastMember) []CastMember {
 		key := strings.ToLower(strings.TrimSpace(out[i].Name))
 		if match, ok := inByName[key]; ok {
 			out[i].ProfileURL = cmp.Or(out[i].ProfileURL, match.ProfileURL)
-			out[i].Character = cmp.Or(out[i].Character, match.Character)
+			out[i].Character = LocalizedText(locale, out[i].Character, match.Character)
 			if out[i].Role == "" {
 				out[i].Role = match.Role
 			}
@@ -647,7 +655,7 @@ func mergeLibraryCastMembers(existing, incoming []CastMember) []CastMember {
 	// (for example, Chinese names without avatars vs TMDB/Bangumi with avatars,
 	// or OMDb text-only names vs TMDB portraits), adopt the portrait-rich list
 	// and preserve any matching character/role metadata from existing.
-	if !hasCastPortrait(out) && hasCastPortrait(in) {
+	if !PreferLocalizedCredits(locale, in, out, name) && !hasCastPortrait(out) && hasCastPortrait(in) {
 		outByName := make(map[string]CastMember, len(out))
 		for _, cm := range out {
 			if key := strings.ToLower(strings.TrimSpace(cm.Name)); key != "" {
@@ -659,7 +667,7 @@ func mergeLibraryCastMembers(existing, incoming []CastMember) []CastMember {
 		for i := range in {
 			key := strings.ToLower(strings.TrimSpace(in[i].Name))
 			if match, ok := outByName[key]; ok {
-				in[i].Character = cmp.Or(in[i].Character, match.Character)
+				in[i].Character = LocalizedText(locale, in[i].Character, match.Character)
 				if in[i].Role == "" {
 					in[i].Role = match.Role
 				}
@@ -707,7 +715,7 @@ func (w Work) ScrapeCovers(language string, requested []Episode) bool {
 		age := time.Since(time.UnixMicro(at))
 		return age >= 0 && age < ScrapeFreshness
 	}
-	if hasLegacyPortraitlessCast(m.CastMembers) {
+	if hasLegacyPortraitlessCast(m.CastMembers) || NeedsLocalizedCredits(language, m.LocalizedCredits, m.Directors, m.Cast, m.CastMembers) {
 		return false
 	}
 	if !recent(m.ScrapedAt) && !ScrapeHeaderComplete(w.Item.PosterKey, w.Item.BackdropKey, w.Item.Overview, len(m.CastMembers), decodeExternalIDs(w.Item.ExternalIDsJSON)) {
@@ -718,7 +726,8 @@ func (w Work) ScrapeCovers(language string, requested []Episode) bool {
 	}
 	var complete map[[2]int]bool
 	for _, ep := range requested {
-		if sm, ok := m.Seasons[ep.SeasonNum]; ok && hasLegacyPortraitlessCast(sm.CastMembers) {
+		if sm, ok := m.Seasons[ep.SeasonNum]; ok && (hasLegacyPortraitlessCast(sm.CastMembers) ||
+			NeedsLocalizedCredits(language, sm.LocalizedCredits, sm.Directors, sm.Cast, sm.CastMembers)) {
 			return false
 		}
 		at := m.SeasonScrapedAt[ep.SeasonNum]
@@ -741,24 +750,29 @@ func (w Work) ScrapeCovers(language string, requested []Episode) bool {
 	return true
 }
 
-// NeedsTitleLogo lets navigation upgrade an older TMDB match once per locale.
-// An empty logo list is a valid answer. It must not make the work incomplete.
+// NeedsTitleLogo lets navigation upgrade an existing match once per locale.
+// A checked provider can legitimately have no title artwork.
 func (q *ScrapeQueue) NeedsTitleLogo(w Work, language string) bool {
-	if w.Item.ScrapeLocked || w.Item.ExternalIDsJSON == "" {
+	if w.Item.ScrapeLocked || language == "" || w.Item.ExternalIDsJSON == "" {
 		return false
 	}
-	if _, ok := q.registry.Get(TMDBID); !ok {
+	meta := DecodeMediaMetadata(w.Item.MetadataJSON)
+	if meta.LocalLogoKey != "" {
 		return false
 	}
-	tr, ok := w.Translations[language]
-	meta := tr.Metadata
-	if !ok {
-		meta = DecodeMediaMetadata(w.Item.MetadataJSON)
+	if translation, ok := w.Translations[language]; ok {
+		meta = translation.Metadata
 	}
-	// A catalog or another source can supply a complete header with a TMDB
-	// ID. Only upgrade an actual scrape in the requested language.
-	return language != "" && meta.ScrapeLanguage == language && !meta.TMDBLogoChecked &&
-		meta.LogoURL == "" && meta.LocalLogoKey == "" && decodeExternalIDs(w.Item.ExternalIDsJSON)[TMDBID] != ""
+	// Unscraped local and catalog metadata can already satisfy the detail.
+	// Only use this automatic backfill for a saved scrape in this locale.
+	if meta.ScrapeLanguage != language || meta.LogoURL != "" {
+		return false
+	}
+	ids := decodeExternalIDs(w.Item.ExternalIDsJSON)
+	series := w.Item.Kind == "series"
+	hasCrossReference := ids["imdb"] != "" || series && ids["tvdb"] != ""
+	_, hasTMDB := q.registry.Get(TMDBID)
+	return hasTMDB && !meta.TMDBLogoChecked && (ids[TMDBID] != "" || hasCrossReference)
 }
 
 // reuseWork materializes a known work onto a newly indexed set of files.

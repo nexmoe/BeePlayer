@@ -141,6 +141,9 @@ func Open(ctx context.Context, raw string, opts Options) (*Session, error) {
 func (s *Session) Close() {
 	s.cancel()
 	_ = s.server.Close()
+	s.mu.Lock()
+	s.cancelPendingLocked()
+	s.mu.Unlock()
 	s.client.CloseIdleConnections()
 }
 

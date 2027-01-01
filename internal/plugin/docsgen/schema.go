@@ -17,14 +17,15 @@ type object = map[string]any
 
 var manifestType = reflect.TypeFor[plugin.Manifest]()
 var required = map[string][]string{
+	"Feature":  {"title", "requires"},
 	"Manifest": {"name", "identifier", "author", "entry", "version", "beeplayerApiVersion"},
 	"Author":   {"name"}, "RequiredExtension": {"id"}, "SurfaceSpec": {"mode"},
 	"SettingsSchema": {"page", "sections"}, "SettingsPage": {"id", "title"},
 	"SettingsSection": {"id", "items"}, "SettingsItem": {"type"},
 }
-var v2Fields = []string{"minBeePlayerVersion", "i18n", "dependencies", "requiredExtensions", "activationEvents", "contributes", "settingsSchema"}
+var v2Fields = []string{"hostCapabilities", "features", "optionalPermissions", "minBeePlayerVersion", "screenshots", "changelog", "i18n", "dependencies", "requiredExtensions", "activationEvents", "contributes", "settingsSchema"}
 var mutations = []string{"insert", "augment", "hide", "reorder", "replace"}
-var settings = []string{"toggle", "select", "input", "textarea", "secret", "path", "button", "color", "number", "slider", "collection-list"}
+var settings = []string{"toggle", "select", "input", "textarea", "secret", "path", "button", "color", "number", "slider", "collection-list", "note"}
 
 const identifier = `^[\w-]+(?:\.[\w-]+)+$`
 const version = `^v?[0-9]+(?:\.[0-9]+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`
@@ -33,6 +34,9 @@ func fields(t reflect.Type) map[string]reflect.Type {
 	out := map[string]reflect.Type{}
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
 		k, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		out[k] = f.Type
 	}
@@ -68,7 +72,7 @@ func schemaFor(t reflect.Type, defs object) object {
 		return object{"type": "string"}
 	case reflect.Int:
 		return object{"type": "integer"}
-	case reflect.Float64:
+	case reflect.Float32, reflect.Float64:
 		return object{"type": "number"}
 	case reflect.Map:
 		return object{"type": "object", "additionalProperties": schemaFor(t.Elem(), defs)}
@@ -93,9 +97,27 @@ func schemaFor(t reflect.Type, defs object) object {
 		switch name {
 		case "Manifest":
 			props["identifier"].(object)["pattern"] = identifier
+			props["screenshots"] = object{"type": "array", "maxItems": plugin.MaxScreenshots, "uniqueItems": true, "items": object{"type": "string", "not": object{"pattern": `(?:^|/)\.{1,2}(?:/|$)`}, "pattern": `^(?:[^/:\\]+/)*[^/:\\]*\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg])$`}}
 			props["beeplayerApiVersion"] = object{"type": "integer", "enum": []int{0, 1, 2}}
 			props["ghRepo"].(object)["pattern"] = `^[\w-]+/[\w-]+$`
+		case "Feature", "CapabilityRequirements":
+			for _, k := range []string{"requires", "required", "optional"} {
+				if list, ok := props[k].(object); ok {
+					list["items"] = object{"type": "string", "pattern": plugin.CapabilityPattern}
+					list["uniqueItems"] = true
+				}
+			}
+		case "Layout":
+			s["additionalProperties"] = false
+			props["navigation"].(object)["enum"] = []string{"auto", "left", "right", "bottom"}
+			props["playerSidebar"].(object)["enum"] = []string{"auto", "left", "right"}
+			for k, limits := range map[string][2]float64{"railWidth": {64, 112}, "pagePadding": {12, 48}, "shelfGap": {8, 48}} {
+				props[k] = object{"type": "number", "minimum": limits[0], "maximum": limits[1]}
+			}
 		case "Contribution":
+			props["base"].(object)["enum"] = []string{"dark", "light"}
+			props["tokens"].(object)["propertyNames"] = object{"enum": themeKeys()}
+			props["requiresCapability"].(object)["pattern"] = plugin.CapabilityPattern
 			s["anyOf"] = []object{{"required": []string{"id"}}, {"required": []string{"name"}}}
 			for _, k := range []string{"id", "name"} {
 				props[k].(object)["minLength"] = 1
@@ -114,7 +136,9 @@ func schemaFor(t reflect.Type, defs object) object {
 			props["id"].(object)["pattern"] = `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`
 		case "SettingsItem":
 			props["type"].(object)["enum"] = settings
-			s["anyOf"] = []object{{"required": []string{"key"}}, {"properties": object{"type": object{"const": "button"}}}}
+			s["if"] = object{"properties": object{"type": object{"const": "note"}}}
+			s["then"] = object{"required": []string{"title"}, "properties": object{"title": object{"pattern": `\S`}, "key": object{"const": ""}, "default": object{"type": "null"}}}
+			s["else"] = object{"anyOf": []object{{"required": []string{"key"}}, {"properties": object{"type": object{"const": "button"}}}}}
 		}
 		defs[name] = s
 	}
@@ -133,6 +157,8 @@ func manifestSchema() object {
 		delete(props, key)
 	}
 	v2["minBeePlayerVersion"].(object)["pattern"] = version
+	v2["features"].(object)["propertyNames"] = object{"pattern": `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`}
+	v2["optionalPermissions"] = object{"type": "array", "uniqueItems": true, "items": object{"type": "string", "enum": plugin.OptionalPermissions()}}
 	v2["dependencies"].(object)["propertyNames"] = object{"pattern": identifier}
 	v2["activationEvents"].(object)["items"] = object{"type": "string", "pattern": `^on.*[^:]$`}
 	// V1 bundles can use unrelated shapes for the extension keys.
@@ -189,6 +215,12 @@ func validate(v any, s, defs object, path string) error {
 		kind = "boolean"
 	case float64:
 		kind = "number"
+		if lo, ok := s["minimum"].(float64); ok && x < lo {
+			return fmt.Errorf("%s: below minimum %g", path, lo)
+		}
+		if hi, ok := s["maximum"].(float64); ok && x > hi {
+			return fmt.Errorf("%s: above maximum %g", path, hi)
+		}
 		if s["type"] == "integer" && float64(int(x)) == x {
 			kind = "integer"
 		}
@@ -197,6 +229,20 @@ func validate(v any, s, defs object, path string) error {
 		}
 	case []any:
 		kind = "array"
+		if limit, ok := s["maxItems"].(int); ok && len(x) > limit {
+			return fmt.Errorf("%s: at most %d items", path, limit)
+		}
+		if s["uniqueItems"] == true {
+			seen := map[string]bool{}
+			for i, item := range x {
+				if value, ok := item.(string); ok {
+					if seen[value] {
+						return fmt.Errorf("%s[%d]: duplicate %q", path, i, value)
+					}
+					seen[value] = true
+				}
+			}
+		}
 		if item, ok := s["items"].(object); ok {
 			for i, el := range x {
 				if err := validate(el, item, defs, fmt.Sprintf("%s[%d]", path, i)); err != nil {
@@ -221,6 +267,9 @@ func validate(v any, s, defs object, path string) error {
 			}
 			field, ok := props[k].(object)
 			if !ok {
+				if s["additionalProperties"] == false {
+					return fmt.Errorf("%s.%s: unknown field", path, k)
+				}
 				field, _ = s["additionalProperties"].(object)
 			}
 			if err := validate(x[k], field, defs, path+"."+k); err != nil {

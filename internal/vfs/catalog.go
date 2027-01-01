@@ -24,6 +24,7 @@ type CatalogCapabilities struct {
 }
 
 type CatalogSchema struct {
+	HomeOnly   bool          `json:"homeOnly,omitempty"`
 	Version    int           `json:"version"`
 	Categories []string      `json:"categories"`
 	Sorts      []CatalogSort `json:"sorts,omitempty"`

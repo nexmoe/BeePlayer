@@ -68,12 +68,8 @@ func isPersonalProbedVideo(name string, parsed ParsedFilename, probed ProbedMedi
 }
 
 func isStorageSourceKind(kind string) bool {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "", "plugin", "plex", "jellyfin", "emby", "fnos":
-		return false
-	default:
-		return true
-	}
+	k := vfs.SourceKind(strings.ToLower(strings.TrimSpace(kind)))
+	return k != "" && k != vfs.SourcePlugin && !k.IsMediaServer()
 }
 
 func isUnenrichedMovieRow(item MediaItem) bool {

@@ -11,6 +11,9 @@ import (
 
 func (c *Core) Play() error { return c.Resume() }
 func (c *Core) Resume() error {
+	if p := c.remotePlayback(); p != nil {
+		return p.command("resume", 0)
+	}
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
@@ -27,6 +30,9 @@ func (c *Core) Resume() error {
 	return c.setPaused(false, model.StatePaused, model.OSDResume)
 }
 func (c *Core) Pause() error {
+	if p := c.remotePlayback(); p != nil {
+		return p.command("pause", 0)
+	}
 	return c.setPaused(true, model.StatePlaying, model.OSDPause)
 }
 
@@ -49,7 +55,7 @@ func (c *Core) setPaused(paused bool, from model.PlayerState, badge model.OSDTyp
 	}
 	// FileLoaded initializes State before mpv starts playback. Keep transport
 	// requests during that window quiet, along with redundant pause settings.
-	showOSD := c.playbackStarted.Load() && c.Info.Snapshot().State == from
+	showOSD := c.playbackStarted.Load() && c.Info.published().State == from
 	if showOSD {
 		current, err := c.MPV.GetFlag("pause")
 		showOSD = err == nil && current != paused
@@ -68,7 +74,10 @@ func (c *Core) setPaused(paused bool, from model.PlayerState, badge model.OSDTyp
 	return nil
 }
 func (c *Core) TogglePause() error {
-	if c.Info.Snapshot().State == model.StatePaused {
+	if p := c.remotePlayback(); p != nil {
+		return p.command("toggle", 0)
+	}
+	if c.Info.published().State == model.StatePaused {
 		return c.Play()
 	}
 	return c.Pause()
@@ -90,7 +99,30 @@ func (c *Core) SeekFromSlider(sec float64) error {
 
 var ErrNotSeekable = errors.New("stream has no seekable timeline")
 
+// SeekToPlayback seeks only while the supplied playback snapshot still identifies the loaded item.
+func (c *Core) SeekToPlayback(sec float64, snapshot Snapshot) error {
+	target := segmentPlayback{generation: snapshot.PlaybackGeneration, url: snapshot.CurrentURL}
+	return c.seekPlayback(sec, "absolute", true, &target)
+}
+
 func (c *Core) seek(sec float64, mode string, exact bool) error {
+	return c.seekPlayback(sec, mode, exact, nil)
+}
+
+func (c *Core) seekPlayback(sec float64, mode string, exact bool, target *segmentPlayback) error {
+	if target != nil && !target.matches(c.Info.published()) {
+		return ErrNotSeekable
+	}
+	if p := c.remotePlayback(); p != nil {
+		if target != nil && p.media != *target || !c.PlaybackView().CanSeek() || math.IsNaN(sec) || math.IsInf(sec, 0) {
+			return ErrNotSeekable
+		}
+		action := "seek"
+		if mode == "relative" {
+			action = "seek-relative"
+		}
+		return p.command(action, sec)
+	}
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
@@ -102,7 +134,7 @@ func (c *Core) seek(sec float64, mode string, exact bool) error {
 	} else {
 		mode += "+keyframes"
 	}
-	if err := c.enqueueSeek(seekRequest{seconds: sec, mode: mode}); err != nil {
+	if err := c.enqueueSeek(seekRequest{seconds: sec, mode: mode, playback: target}); err != nil {
 		return err
 	}
 	c.osd(model.OSDSeek, model.FormatVideoTime(sec, false))
@@ -157,7 +189,7 @@ func (c *Core) BeginTemporarySpeed(v float64) error {
 	m.mu.Lock()
 	justActivated := !m.tempSpeedActive
 	if justActivated {
-		snap := c.Info.Snapshot()
+		snap := c.Info.published()
 		saved := snap.Speed
 		if current, err := c.MPV.GetDouble("speed"); err == nil && current > 0 && !math.IsNaN(current) && !math.IsInf(current, 0) {
 			saved = current
@@ -187,7 +219,7 @@ func (c *Core) BeginTemporarySpeed(v float64) error {
 	}
 	m.mu.Unlock()
 
-	c.Info.Update(func(s *Snapshot) {
+	c.Info.updateScalars(true, func(s *Snapshot) {
 		s.Speed = v
 	})
 	c.Info.EmitOSD(model.OSDMessage{
@@ -223,7 +255,7 @@ func (c *Core) EndTemporarySpeed() error {
 	if err != nil {
 		return err
 	}
-	c.Info.Update(func(s *Snapshot) {
+	c.Info.updateScalars(true, func(s *Snapshot) {
 		s.Speed = saved
 	})
 	c.osd(model.OSDSpeed, number(saved))
@@ -237,7 +269,7 @@ func (c *Core) adjustSpeed(direction float64, slightly bool) error {
 	if slightly {
 		step /= 10
 	}
-	speed := c.Info.Snapshot().Speed
+	speed := c.Info.published().Speed
 	if c.MPV != nil {
 		if current, err := c.MPV.GetDouble("speed"); err == nil && current > 0 {
 			speed = current
@@ -247,14 +279,15 @@ func (c *Core) adjustSpeed(direction float64, slightly bool) error {
 }
 
 func (c *Core) MultiplySpeed(factor float64) error {
-	return c.SetSpeed(c.Info.Snapshot().Speed * factor)
+	return c.SetSpeed(c.Info.published().Speed * factor)
 }
-func (c *Core) ResetSpeed() error { return c.SetSpeed(1) }
+func (c *Core) ResetSpeed() error  { return c.SetSpeed(1) }
+func (c *Core) MaxVolume() float64 { return maxPlaybackVolume(c.deps.Config) }
 func (c *Core) SetVolume(v float64) error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	max := maxPlaybackVolume(c.deps.Config)
+	max := c.MaxVolume()
 	v = math.Max(0, math.Min(max, v))
 	if err := c.changePlaybackProperty("volume", func() error { return c.MPV.SetDouble("volume", v) }); err != nil {
 		return err
@@ -263,7 +296,7 @@ func (c *Core) SetVolume(v float64) error {
 	return nil
 }
 func (c *Core) ChangeVolume(v float64) error { return c.AdjustVolume(v) }
-func (c *Core) AdjustVolume(v float64) error { return c.SetVolume(c.Info.Snapshot().Volume + v) }
+func (c *Core) AdjustVolume(v float64) error { return c.SetVolume(c.Info.published().Volume + v) }
 func (c *Core) ToggleMute() error {
 	if err := c.requireMPV(); err != nil {
 		return err
@@ -290,6 +323,45 @@ func (c *Core) SetMuted(v bool) error {
 }
 func (c *Core) SetABLoopA(sec float64) error { return c.setLoopPoint("ab-loop-a", sec) }
 func (c *Core) SetABLoopB(sec float64) error { return c.setLoopPoint("ab-loop-b", sec) }
+
+func (c *Core) SetABLoop(start, end float64) error {
+	previous := c.Info.published()
+	if err := c.SetABLoopA(start); err != nil {
+		return err
+	}
+	if err := c.SetABLoopB(end); err != nil {
+		if previous.LoopStatus == model.LoopCleared {
+			return errors.Join(err, c.ClearABLoop())
+		}
+		return errors.Join(err, c.SetABLoopA(previous.ABLoopA))
+	}
+	return nil
+}
+
+func (c *Core) ClearABLoop() error {
+	if err := c.requireMPV(); err != nil {
+		return err
+	}
+	if err := c.MPV.SetString("ab-loop-b", "no"); err != nil {
+		return err
+	}
+	c.Info.updateScalars(true, func(s *Snapshot) {
+		s.ABLoopB = 0
+		if s.LoopStatus != model.LoopCleared {
+			s.LoopStatus = model.LoopASet
+		}
+	})
+	if err := c.MPV.SetString("ab-loop-a", "no"); err != nil {
+		return err
+	}
+	c.Info.updateScalars(true, func(s *Snapshot) {
+		s.ABLoopA = 0
+		s.LoopStatus = model.LoopCleared
+	})
+	c.osd(model.OSDABLoop, "")
+	return nil
+}
+
 func (c *Core) setLoopPoint(name string, sec float64) error {
 	if err := c.requireMPV(); err != nil {
 		return err
@@ -298,7 +370,7 @@ func (c *Core) setLoopPoint(name string, sec float64) error {
 	if err := c.MPV.SetDouble(name, point); err != nil {
 		return err
 	}
-	c.Info.Update(func(s *Snapshot) {
+	c.Info.updateScalars(true, func(s *Snapshot) {
 		if name == "ab-loop-a" {
 			s.ABLoopA = point
 		} else {
@@ -316,7 +388,7 @@ func (c *Core) ABLoop() error {
 	if err := c.requireMPV(); err != nil {
 		return err
 	}
-	s := c.Info.Snapshot()
+	s := c.Info.published()
 	var err error
 	switch s.LoopStatus {
 	case model.LoopCleared:
@@ -324,15 +396,12 @@ func (c *Core) ABLoop() error {
 	case model.LoopASet:
 		err = c.SetABLoopB(s.Position)
 	default:
-		err = c.MPV.SetString("ab-loop-a", "no")
-		if err == nil {
-			err = c.MPV.SetString("ab-loop-b", "no")
-		}
+		return c.ClearABLoop()
 	}
 	if err != nil {
 		return err
 	}
-	c.Info.Update(func(v *Snapshot) {
+	c.Info.updateScalars(true, func(v *Snapshot) {
 		switch s.LoopStatus {
 		case model.LoopCleared:
 			v.LoopStatus = model.LoopASet
@@ -340,20 +409,16 @@ func (c *Core) ABLoop() error {
 		case model.LoopASet:
 			v.LoopStatus = model.LoopBSet
 			v.ABLoopB = math.Max(.000001, s.Position)
-		default:
-			v.LoopStatus = model.LoopCleared
-			v.ABLoopA = 0
-			v.ABLoopB = 0
 		}
 	})
 	c.osd(model.OSDABLoop, "")
 	return nil
 }
 func (c *Core) ToggleFileLoop() error {
-	return c.toggleLoop("loop-file", !c.Info.Snapshot().FileLoop, model.OSDFileLoop)
+	return c.toggleLoop("loop-file", !c.Info.published().FileLoop, model.OSDFileLoop)
 }
 func (c *Core) TogglePlaylistLoop() error {
-	return c.toggleLoop("loop-playlist", !c.Info.Snapshot().PlaylistLoop, model.OSDPlaylistLoop)
+	return c.toggleLoop("loop-playlist", !c.Info.published().PlaylistLoop, model.OSDPlaylistLoop)
 }
 func (c *Core) toggleLoop(name string, on bool, t model.OSDType) error {
 	if err := c.requireMPV(); err != nil {
@@ -366,7 +431,7 @@ func (c *Core) toggleLoop(name string, on bool, t model.OSDType) error {
 	if err := c.MPV.SetString(name, v); err != nil {
 		return err
 	}
-	c.Info.Update(func(s *Snapshot) {
+	c.Info.updateScalars(true, func(s *Snapshot) {
 		if name == "loop-file" {
 			s.FileLoop = on
 		} else {

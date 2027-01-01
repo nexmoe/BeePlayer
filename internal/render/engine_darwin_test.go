@@ -67,7 +67,7 @@ func TestUserCanRenderAFrameWithInstalledLibmpv(t *testing.T) {
 }
 
 func TestUserSeesVideoUpright(t *testing.T) {
-	for _, backend := range []string{"CGL/IOSurface", "software"} {
+	for _, backend := range []string{"CGL/IOSurface", "software/IOSurface", "software"} {
 		t.Run("user sees red above blue with "+backend, func(t *testing.T) {
 			// Given libmpv and a clip with a red top half and blue bottom half.
 			const path = "../../deps/darwin-" + runtime.GOARCH + "/libmpv.2.dylib"
@@ -87,9 +87,17 @@ func TestUserSeesVideoUpright(t *testing.T) {
 			defer ctrl.Shutdown()
 
 			engine := NewMPVRenderEngine()
-			if backend == "software" {
+			if backend != "CGL/IOSurface" {
 				detach, err := ctrl.AttachNative(func(lib *mpv.Library, h uintptr) error {
 					surface, err := startAsyncSurface(func(signal chan struct{}) (FrameSurface, error) {
+						if backend == "software/IOSurface" {
+							pixelBuffer, err := newPixelBufferSurface(lib, h, signal)
+							if _, ok := pixelBuffer.(*pixelBufferSurface); err == nil && !ok {
+								pixelBuffer.Close()
+								return nil, fmt.Errorf("software IOSurface unavailable")
+							}
+							return pixelBuffer, err
+						}
 						return newSoftwareSurface(lib, h, signal)
 					}, ctrl, engine.onUpdate)
 					engine.surface = surface

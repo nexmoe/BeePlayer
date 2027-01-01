@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -31,6 +32,20 @@ func (m Manifest) HasPermission(permission string) bool {
 		}
 	}
 	return false
+}
+
+// DeclaresPermission includes optional requests for tooling only. A running
+// instance must use hasPermission to check the current grant.
+func (m Manifest) DeclaresPermission(name string) bool {
+	return m.HasPermission(name) || slices.Contains(m.OptionalPermissions, name)
+}
+
+func (i *PluginInstance) hasPermission(name string) bool {
+	if i.opts.Manifest.HasPermission(name) {
+		return true
+	}
+	granted, _ := i.optionalDecision(name)
+	return granted
 }
 
 // AllowsNetwork must also be checked on each HTTP redirect.
@@ -140,10 +155,11 @@ func LookupPermission(name string) (PermissionSpec, bool) {
 }
 
 type PermissionDiff struct {
-	Added   []string `json:"added"`
-	Removed []string `json:"removed"`
-	AddedL2 []string `json:"addedL2"`
-	AddedL4 []string `json:"addedL4"`
+	AddedDomains []string `json:"addedDomains,omitempty"`
+	Added        []string `json:"added"`
+	Removed      []string `json:"removed"`
+	AddedL2      []string `json:"addedL2"`
+	AddedL4      []string `json:"addedL4"`
 }
 
 func DiffPermissions(oldPerms, newPerms []string) (d PermissionDiff) {
@@ -174,12 +190,22 @@ func DiffPermissions(oldPerms, newPerms []string) (d PermissionDiff) {
 	return
 }
 
+// PermissionError is a denial from the plugin permission gate.
+type PermissionError string
+
+func (e PermissionError) Error() string { return string(e) }
+func (e PermissionError) Unwrap() error { return fs.ErrPermission }
+
 func (i *PluginInstance) checkPermission(name string) error {
-	if name == "" || i.opts.Manifest.HasPermission(name) {
+	if name == "" || i.hasPermission(name) {
 		return nil
 	}
 	spec, _ := LookupPermission(name)
-	e := fmt.Errorf("%s: %s (L%d): %w", ERR_PERMISSION_MISSING, name, spec.Level, fs.ErrPermission)
-	i.diagnose(DiagRecord{Level: "error", Source: "permission", Code: ERR_PERMISSION_MISSING, Msg: e.Error(), Hint: fmt.Sprintf("Declare %q (L%d) in Info.json permissions.", name, spec.Level)})
+	e := PermissionError(fmt.Sprintf("%s: %s (L%d): %v", ERR_PERMISSION_MISSING, name, spec.Level, fs.ErrPermission))
+	hint := fmt.Sprintf("Declare %q (L%d) in Info.json permissions.", name, spec.Level)
+	if slices.Contains(i.opts.Manifest.OptionalPermissions, name) {
+		hint = "Check beeplayer.capabilities.status before calling the service. Request consent only from a user action."
+	}
+	i.diagnose(DiagRecord{Level: "error", Source: "permission", Code: ERR_PERMISSION_MISSING, Msg: e.Error(), Hint: hint})
 	return e
 }

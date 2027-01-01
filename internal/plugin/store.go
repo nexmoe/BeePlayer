@@ -28,27 +28,39 @@ const (
 
 var defaultStoreClient = netutil.NewClient(30 * time.Second)
 
-// StoreEntry describes a downloadable BeePlayer plugin.
+// StoreEntry describes a plugin available for installation.
 type StoreEntry struct {
-	Compatibility string   `json:"compatibility,omitempty"`
-	Category      string   `json:"category,omitempty"`
-	Capabilities  []string `json:"capabilities,omitempty"`
-	Source        string   `json:"source,omitempty"`
-	Name          string   `json:"name"`
-	URL           string   `json:"url"`
-	ID            string   `json:"id"`
-	Description   string   `json:"desc"`
-	Author        string   `json:"author,omitempty"`
-	Version       string   `json:"version,omitempty"`
-	Stars         *int     `json:"stars,omitempty"`
-	Downloads     *int     `json:"downloads,omitempty"`
-	Forks         *int     `json:"forks,omitempty"`
-	License       string   `json:"license,omitempty"`
-	UpdatedAt     string   `json:"updatedAt,omitempty"`
-	Official      bool     `json:"official,omitempty"`
-	Bundle        string   `json:"-"`
-	IconData      string   `json:"icon,omitempty"`
-	icon          func() image.Image
+	Releases           []StoreRelease `json:"releases,omitempty"`
+	Manifest           *Manifest      `json:"manifest,omitempty"`
+	SHA256             string         `json:"sha256,omitempty"`
+	selected           bool
+	catalogDescription string
+	withdrawn          bool
+	catalog            string
+	Compatibility      string   `json:"compatibility,omitempty"`
+	Category           string   `json:"category,omitempty"`
+	Capabilities       []string `json:"capabilities,omitempty"`
+	Source             string   `json:"source,omitempty"`
+	Name               string   `json:"name"`
+	URL                string   `json:"url"`
+	ID                 string   `json:"id"`
+	Description        string   `json:"desc"`
+	Screenshots        []string `json:"screenshots,omitempty"`
+	Notes              string   `json:"notes,omitempty"`
+	PublishedAt        string   `json:"publishedAt,omitempty"`
+	bundleFiles        fs.FS
+	bundleText         *Localizer
+	Author             string `json:"author,omitempty"`
+	Version            string `json:"version,omitempty"`
+	Stars              *int   `json:"stars,omitempty"`
+	Downloads          *int   `json:"downloads,omitempty"`
+	Forks              *int   `json:"forks,omitempty"`
+	License            string `json:"license,omitempty"`
+	UpdatedAt          string `json:"updatedAt,omitempty"`
+	Official           bool   `json:"official,omitempty"`
+	Bundle             string `json:"-"`
+	IconData           string `json:"icon,omitempty"`
+	icon               func() image.Image
 }
 
 // GitHubRepoStats holds repository and release statistics for a GitHub plugin.
@@ -203,10 +215,12 @@ func (e StoreEntry) IsOfficial() bool {
 type StoreClient struct {
 	BundledEntries  []StoreEntry
 	BundledPackages fs.FS
-	URL             string
-	GitHubAPIBase   string
-	UnghAPIBase     string
-	Client          *http.Client
+	// CatalogCache optionally caches StoreCatalog() for immutable embedded stores.
+	CatalogCache  func() []StoreEntry
+	URL           string
+	GitHubAPIBase string
+	UnghAPIBase   string
+	Client        *http.Client
 }
 
 func (s StoreClient) client() *http.Client {
@@ -857,10 +871,11 @@ func (s StoreClient) Fetch(ctx context.Context) ([]StoreEntry, error) {
 		seen[entry.ID] = true
 	}
 	for _, entry := range entries {
-		if entry.ID == "" || entry.Name == "" || entry.URL == "" || entry.Compatibility == compat.LegacyNamespace || seen[entry.ID] {
+		if entry.ID == "" || entry.Name == "" || (entry.URL == "" && len(entry.Releases) == 0) || entry.Compatibility == compat.LegacyNamespace || seen[entry.ID] {
 			continue
 		}
 		seen[entry.ID] = true
+		entry.catalog = s.URL
 		if data := entry.IconData; data != "" {
 			entry.icon = sync.OnceValue(func() image.Image { return entryDataIcon(data) })
 		}
@@ -880,7 +895,7 @@ func (s StoreClient) fetch(ctx context.Context, url string) ([]StoreEntry, error
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("plugin store: HTTP %s", resp.Status)
+		return nil, &storeHTTPError{resp.StatusCode, "plugin store: HTTP " + resp.Status}
 	}
 	const maxSize = 8 << 20
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
@@ -890,9 +905,16 @@ func (s StoreClient) fetch(ctx context.Context, url string) ([]StoreEntry, error
 	if len(b) > maxSize {
 		return nil, fmt.Errorf("plugin store catalog too large")
 	}
-	var entries []StoreEntry
-	if err = json.Unmarshal(b, &entries); err != nil {
+	var rows []json.RawMessage
+	if err = json.Unmarshal(b, &rows); err != nil {
 		return nil, err
+	}
+	entries := make([]StoreEntry, 0, len(rows))
+	for _, row := range rows {
+		var entry StoreEntry
+		if json.Unmarshal(row, &entry) == nil {
+			entries = append(entries, entry)
+		}
 	}
 	return entries, nil
 }

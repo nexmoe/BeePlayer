@@ -93,12 +93,83 @@ func TestCompatibility(t *testing.T) {
 }
 
 func TestUpdates(t *testing.T) {
+	// A device that never supported a feature should still receive fixes. Use
+	// the same release on multiple target profiles to distinguish effective loss.
+	const download = "downloads.enqueue@1"
+	const nextDownload = "downloads.enqueue@2"
+	const catalog = "vfs.catalog@1"
+	for _, tc := range []struct {
+		name      string
+		available []string
+		want      string
+	}{
+		{"user without downloads still receives catalog fixes", []string{catalog}, "1.2.0"},
+		{"user gains offline viewing when a newer release supports this device", []string{catalog, nextDownload}, "1.2.0"},
+		{"user keeps working downloads by taking a lower compatible update", []string{catalog, download}, "1.1.0"},
+		{"user receives an update that keeps downloads through a newer API", []string{catalog, download, nextDownload}, "1.2.0"},
+		{"user gets no automatic update without a device inventory", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Given a catalog app with a patch and an update using a newer download service.
+			h := host{Version: "1.4.0", APIs: []int{2}, Capabilities: tc.available}
+			build := func(version, api string) release {
+				return release{
+					Manifest: plugin.Manifest{Identifier: "example.cinema", Version: version, BeePlayerAPIVersion: 2},
+					Required: []string{catalog}, Optional: []string{api},
+					Features: map[string][]string{"browse": {catalog}, "offline": {api}},
+				}
+			}
+			// When checking both updates against the same device as the installed release.
+			got := recommend(h, build("1.0.0", download), []release{build("1.2.0", nextDownload), build("1.1.0", download)})
+			// Then the user keeps all previously working features.
+			if got != tc.want {
+				t.Fatalf("recommended %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("user keeps a working feature when a replacement drops it or omits its feature list", func(t *testing.T) {
+		// Given a desktop with downloads and a version that replaces offline viewing with sharing.
+		h := host{Version: "1.4.0", APIs: []int{2}, Capabilities: []string{catalog, download}}
+		current := release{
+			Manifest: plugin.Manifest{Identifier: "example.cinema", Version: "1.0.0", BeePlayerAPIVersion: 2},
+			Required: []string{catalog}, Optional: []string{download},
+			Features: map[string][]string{"browse": {catalog}, "offline": {download}},
+		}
+		replacement := release{Manifest: current.Manifest, Required: current.Required,
+			Features: map[string][]string{"browse": {catalog}, "share": {catalog}}}
+		replacement.Manifest.Version = "1.1.0"
+		unknown := replacement
+		unknown.Manifest.Version, unknown.Features = "1.2.0", nil
+		// When checking for updates including another release without a feature inventory.
+		got := recommend(h, current, []release{replacement, unknown})
+		// Then neither candidate can silently replace a working offline viewer.
+		if got != "" {
+			t.Fatalf("unexpected automatic update %q", got)
+		}
+	})
+
+	t.Run("user reviews changes manually when the installed plugin predates feature declarations", func(t *testing.T) {
+		// Given an older installation with no way to tell which features worked.
+		h := host{Version: "1.4.0", APIs: []int{2}}
+		current := release{Manifest: plugin.Manifest{Identifier: "example.legacy", Version: "1.0.0", BeePlayerAPIVersion: 2}}
+		next := release{Manifest: current.Manifest, Features: map[string][]string{"play": {}}}
+		next.Manifest.Version = "1.1.0"
+		// When a release with a verified feature list becomes available.
+		got := recommend(h, current, []release{next})
+		// Then an unknown baseline cannot be treated as an empty feature list.
+		if got != "" {
+			t.Fatalf("unexpected automatic update %q", got)
+		}
+	})
+
 	t.Run("user gets the newest compatible stable update for the installed plugin", func(t *testing.T) {
 		// Given a release list that includes a preview, a different plugin and a newer incompatible build.
 		h := host{Version: "1.4.0", APIs: []int{2}, Capabilities: []string{}}
 		installed := plugin.Manifest{Identifier: "example.catalog", Version: "1.0.0", BeePlayerAPIVersion: 2}
 		candidate := func(id, version, minimum string) release {
-			return release{Manifest: plugin.Manifest{Identifier: id, BeePlayerAPIVersion: 2, Version: version, MinBeePlayerVersion: minimum}}
+			return release{Manifest: plugin.Manifest{Identifier: id, BeePlayerAPIVersion: 2, Version: version, MinBeePlayerVersion: minimum},
+				Features: map[string][]string{"play": {}}}
 		}
 		versions := []release{
 			candidate(installed.Identifier, "3.0.0", "2.0.0"),
@@ -108,7 +179,7 @@ func TestUpdates(t *testing.T) {
 			candidate("other.catalog", "4.0.0", "1.3.0"),
 		}
 		// When the user checks for automatic updates.
-		got := recommend(h, installed, versions)
+		got := recommend(h, release{Manifest: installed, Features: map[string][]string{"play": {}}}, versions)
 		// Then the newest compatible stable release wins regardless of catalog order.
 		if got != "1.10.0+build-7" {
 			t.Fatal(got)
@@ -147,14 +218,13 @@ func TestUpdates(t *testing.T) {
 		if _, err := manager.GlobalInstance(id).Eval(`draft = "chapter 7"`); err != nil {
 			t.Fatal(err)
 		}
-		// When a new package requires a future host and a second candidate would lose a feature.
+		// When the new package requires a future host.
 		next, err := plugin.InspectPackage(pack("2.0.0", "1.5.0"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		limited := p.Manifest
-		limited.Version = "1.1.0"
-		selected := recommend(h, p.Manifest, []release{{Manifest: next.Manifest}, {Manifest: limited, Optional: []string{"downloads.enqueue@1"}}})
+		features := map[string][]string{"notes": {}}
+		selected := recommend(h, release{Manifest: p.Manifest, Features: features}, []release{{Manifest: next.Manifest, Features: features}})
 		var upgradeErr error
 		if selected == next.Manifest.Version {
 			_, _, upgradeErr = manager.InstallOrUpgradePackage(next.ArchivePath)

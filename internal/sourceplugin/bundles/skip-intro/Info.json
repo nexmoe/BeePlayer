@@ -1,0 +1,26 @@
+{
+  "beeplayerApiVersion": 2,
+  "minBeePlayerVersion": "1.3.18",
+  "hostCapabilities": {"required": ["player.snapshot@1", "player.skipSegments@1"]},
+  "identifier": "io.beeplayer.skip-intro",
+  "version": "1.0.1",
+  "author": {"name":"BeePlayer"},
+  "category": "playback",
+  "icon": "icon.png",
+  "name": "$t:name",
+  "description": "$t:description",
+  "globalEntry": "global.js",
+  "entry": "main.js",
+  "activationEvents": ["onStartup", "onPlayerOpen"],
+  "permissions": ["playback-read", "playback-control", "show-osd"],
+  "i18n": {"dir":"locales","defaultLocale":"en"},
+  "settingsSchema": {
+    "page": {"id":"skip-intro", "title":"$t:name"},
+    "sections": [{
+      "id":"rules", "title":"$t:section", "items":[
+        {"key":"reuseSeries", "type":"toggle", "title":"$t:reuse", "description":"$t:reuseHint", "default":true, "syncable":true},
+        {"key":"detectChapters", "type":"toggle", "title":"$t:detect", "description":"$t:detectHint", "default":true, "syncable":true}
+      ]
+    }]
+  }
+}

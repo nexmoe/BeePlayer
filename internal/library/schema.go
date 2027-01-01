@@ -73,6 +73,17 @@ var schema = []string{
 }
 
 func migrateSchema(ctx context.Context, database *sqlite.DB) error {
+	// Fast path: avoid opening a write transaction and running DDL statements
+	// when the database is already at the current schema version.
+	if rows, err := database.Query(ctx, `SELECT
+		(SELECT COALESCE(MAX(version), 0) FROM schema_versions),
+		(SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('scrape_cache','catalog_details'))`); err == nil && len(rows.Values) == 1 {
+		if ver, ok1 := rows.Values[0][0].(int64); ok1 {
+			if aux, ok2 := rows.Values[0][1].(int64); ok2 && ver == schemaVersion && aux == 2 {
+				return nil
+			}
+		}
+	}
 	return database.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
 		if _, err := tx.Execute(`CREATE TABLE IF NOT EXISTS schema_versions (version INTEGER PRIMARY KEY NOT NULL)`); err != nil {
 			return err

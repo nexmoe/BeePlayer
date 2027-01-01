@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,10 +15,6 @@ import (
 
 const StudioID = "io.beeplayer.studio"
 
-func (p *ManagedPlugin) CanToggle() bool {
-	return !p.Builtin || p.Manifest.Identifier == StudioID
-}
-
 // OpenNativeSource constructs a native VFS provider without exposing credentials to a script.
 type OpenNativeSource func(context.Context, string, vfs.SourceConfig, vfs.SourceCredentials) (vfs.Provider, error)
 
@@ -25,6 +22,7 @@ type OpenNativeSource func(context.Context, string, vfs.SourceConfig, vfs.Source
 type NativeSource struct {
 	Kind        vfs.SourceKind
 	Manifest    Manifest
+	IconFS      fs.FS // Embedded files for a built-in plugin's icon and screenshots.
 	Open        OpenNativeSource
 	Installable bool
 }
@@ -49,23 +47,13 @@ func (m *Manager) registerNativeSources(sources []NativeSource) error {
 		}
 		p := m.managed(source.Manifest, "", false)
 		p.Builtin = true
+		p.assets = source.IconFS
+		p.icon = embeddedPluginIcon(source.IconFS, source.Manifest.Icon)
 		// Source adapters are part of the app. Ignore state written by older
 		// releases that allowed their removal.
-		p.Enabled, p.State = true, StateActive
+		p.State = StateActive
 		m.plugins[id] = p
 		m.builtinIDs = append(m.builtinIDs, id)
-	}
-	if m.opts.IncludeStudio {
-		studio := m.managed(Manifest{
-			Identifier: StudioID,
-			Category:   string(CategoryPlayback),
-			Name:       "$t:review.mode.studio", Description: "$t:settings.plugin.builtinStudioDescription",
-			Author: Author{Name: "BeePlayer"},
-		}, "", false)
-		studio.Builtin = true
-		studio.setBuiltinState(m.builtinPrefs[StudioID].Enabled)
-		m.plugins[StudioID] = studio
-		m.builtinIDs = append(m.builtinIDs, StudioID)
 	}
 	return nil
 }
@@ -101,7 +89,6 @@ func (m *Manager) NativeSourceKinds() []vfs.SourceKind {
 
 type builtinPreference struct {
 	Installed bool `json:"installed"`
-	Enabled   bool `json:"enabled"`
 	Migrated  bool `json:"migrated,omitempty"`
 }
 
@@ -114,50 +101,16 @@ func (m *Manager) BuiltinPlugins() []*ManagedPlugin {
 	defer m.mu.Unlock()
 	var out []*ManagedPlugin
 	for _, id := range m.builtinIDs {
-		out = append(out, m.plugins[id].snapshot())
+		if p := m.plugins[id]; p != nil {
+			out = append(out, p.snapshot())
+		}
 	}
 	return out
 }
 
-func (m *Manager) setBuiltinEnabled(id string, enabled bool) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	p := m.plugins[id]
-	if p == nil || !p.Builtin {
-		return false, nil
-	}
-	if !p.CanToggle() {
-		return true, errors.New("built-in source plugins are always available")
-	}
-	if m.closed {
-		return true, errors.New("manager closed")
-	}
-	if p.Enabled == enabled {
-		return true, nil
-	}
-	if err := m.saveBuiltinPreferenceLocked(id, builtinPreference{Installed: true, Enabled: enabled}); err != nil {
-		return true, err
-	}
-	p.setBuiltinState(enabled)
-	return true, nil
-}
-
-func (m *Manager) BuiltinEnabled(id string) bool {
-	if m == nil {
-		return false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	p := m.plugins[id]
-	return !m.closed && p != nil && p.Builtin && p.Enabled
-}
-
-func (p *ManagedPlugin) setBuiltinState(enabled bool) {
-	p.Enabled = enabled
-	p.State = StateDisabled
-	if enabled {
-		p.State = StateActive
-	}
+// CanUninstall reports whether an installed plugin can be removed from the profile.
+func (p *ManagedPlugin) CanUninstall() bool {
+	return !p.Builtin
 }
 
 func (m *Manager) loadBuiltinPreferences() error {

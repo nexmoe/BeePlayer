@@ -40,6 +40,7 @@ type blockCache struct {
 	streamKeys  map[string]map[int64]struct{}
 	loads       map[blockKey]*blockLoad
 	prefetch    chan struct{}
+	foreground  chan struct{}
 }
 
 func newBlockCache(limit int) *blockCache {
@@ -52,10 +53,16 @@ func newBlockCache(limit int) *blockCache {
 		streamKeys: make(map[string]map[int64]struct{}),
 		loads:      make(map[blockKey]*blockLoad),
 		prefetch:   make(chan struct{}, maxPrefetch),
+		foreground: make(chan struct{}, min(8, max(1, limit/(4<<20)))),
 	}
 }
 
 func blockSize(kind SourceKind) int64 {
+	if kind.IsWebDAVDrive() {
+		kind = SourceWebDAV
+	} else if kind.IsNASShare() {
+		kind = SourceSMB
+	}
 	switch kind {
 	case SourceS3:
 		return 2 << 20
@@ -96,7 +103,20 @@ func (c *blockCache) startLocked(ctx context.Context, key blockKey, load func() 
 	pending := &blockLoad{done: make(chan struct{})}
 	c.loads[key] = pending
 	go func() {
-		data, err := load()
+		var data []byte
+		err := ctx.Err()
+		if err == nil && !ahead {
+			select {
+			case c.foreground <- struct{}{}:
+				defer func() { <-c.foreground }()
+				err = ctx.Err()
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		}
+		if err == nil {
+			data, err = load()
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if ahead {

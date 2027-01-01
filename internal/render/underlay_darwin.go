@@ -28,17 +28,21 @@ var macVKClass struct {
 
 var macVKEnvironment sync.Mutex
 
+// The two native backends share NSView ownership and asynchronous rollback.
+// macvk embeds the view itself. AVFoundation embeds its display layer.
 type macVKUnderlay struct {
-	engine    *MPVRenderEngine
-	ctrl      *mpv.Controller
-	notify    func(bool)
-	view      atomic.Uintptr
-	active    atomic.Bool
-	stop      chan struct{}
-	closeOnce sync.Once
-	hdr       atomic.Bool
-	wake      chan struct{}
-	icd       string
+	avFoundation bool
+	displayLayer objc.ID
+	engine       *MPVRenderEngine
+	ctrl         *mpv.Controller
+	notify       func(bool)
+	view         atomic.Uintptr
+	active       atomic.Bool
+	stop         chan struct{}
+	closeOnce    sync.Once
+	hdr          atomic.Bool
+	wake         chan struct{}
+	icd          string
 }
 
 // NewMacVKUnderlay probes the loaded libmpv without initializing a VO.
@@ -79,7 +83,40 @@ func NewMacVKUnderlay(engine *MPVRenderEngine, notify func(bool)) (UnderlayHost,
 	return &macVKUnderlay{engine: engine, ctrl: ctrl, notify: notify, stop: make(chan struct{}), wake: make(chan struct{}, 1), icd: icd}, nil
 }
 
+var loadAVFoundation = sync.OnceValue(func() error {
+	_, err := purego.Dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", purego.RTLD_NOW|purego.RTLD_LOCAL)
+	return err
+})
+
+func newAVFoundationUnderlay(engine *MPVRenderEngine, notify func(bool)) (UnderlayHost, error) {
+	if os.Getenv("BEEPLAYER_EXPERIMENTAL_AVFOUNDATION") != "1" || os.Getenv("PLEZY_DV_CONVERSION_MODE") == "hevc_strip" || engine == nil {
+		return nil, ErrUnderlayUnavailable
+	}
+	ctrl := engine.controller()
+	if ctrl == nil {
+		return nil, ErrUnderlayUnavailable
+	}
+	mode, err := ctrl.GetString("options/hwdec")
+	if err != nil || mode != "auto" && mode != "auto-safe" && mode != "videotoolbox" {
+		return nil, ErrUnderlayUnavailable
+	}
+	lib, _, err := ctrl.NativeHandle()
+	if err != nil {
+		return nil, err
+	}
+	if err := lib.ProbeOptions(map[string]string{"vo": "avfoundation", "hwdec": "videotoolbox", "avfoundation-presentation": "host", "avfoundation-composite-osd": "yes"}); err != nil {
+		return nil, err
+	}
+	if err := loadAVFoundation(); err != nil {
+		return nil, err
+	}
+	return &macVKUnderlay{engine: engine, ctrl: ctrl, notify: notify, stop: make(chan struct{}), wake: make(chan struct{}, 1), avFoundation: true}, nil
+}
+
 func NewNativeUnderlay(engine *MPVRenderEngine, notify func(bool)) (UnderlayHost, error) {
+	if h, err := newAVFoundationUnderlay(engine, notify); err == nil {
+		return h, nil
+	}
 	return NewMacVKUnderlay(engine, notify)
 }
 
@@ -107,13 +144,26 @@ func (h *macVKUnderlay) Attach(window uintptr) error {
 	if view == 0 {
 		return ErrUnderlayUnavailable
 	}
-	layer := objc.ID(objc.GetClass("CAMetalLayer")).Send(sel("new"))
+	layerName := "CAMetalLayer"
+	if h.avFoundation {
+		layerName = "AVSampleBufferDisplayLayer"
+	}
+	cls := objc.GetClass(layerName)
+	if cls == 0 {
+		edrRelease(view)
+		return ErrUnderlayUnavailable
+	}
+	layer := objc.ID(cls).Send(sel("new"))
 	if layer == 0 {
 		edrRelease(view)
 		return ErrUnderlayUnavailable
 	}
-	layer.Send(sel("setWantsExtendedDynamicRangeContent:"), uintptr(1))
-	edrAPI.drawableSize(layer, edrAPI.sizeSEL, edrSize{w: 1, h: 1})
+	if h.avFoundation {
+		h.displayLayer = layer
+	} else {
+		layer.Send(sel("setWantsExtendedDynamicRangeContent:"), uintptr(1))
+		edrAPI.drawableSize(layer, edrAPI.sizeSEL, edrSize{w: 1, h: 1})
+	}
 	view.Send(sel("setLayer:"), layer)
 	view.Send(sel("setWantsLayer:"), uintptr(1))
 	edrRelease(layer)
@@ -138,17 +188,27 @@ func (h *macVKUnderlay) run(view objc.ID) {
 		return
 	default:
 	}
-	if err := installMoltenVKEnvironment(h.icd); err != nil {
-		if h.notify != nil {
-			h.notify(false)
+	var options []videoOutputOption
+	expectedVO := "gpu-next"
+	if h.avFoundation {
+		expectedVO = "avfoundation"
+		options = []videoOutputOption{
+			{"wid", strconv.FormatUint(uint64(h.displayLayer), 10)},
+			{"avfoundation-presentation", "host"}, {"avfoundation-composite-osd", "yes"}, {"hwdec", "videotoolbox"}, {"vo", expectedVO},
 		}
-		return
-	}
-	options := []videoOutputOption{
-		{"wid", strconv.FormatUint(uint64(view), 10)},
-		{"gpu-api", "vulkan"}, {"gpu-context", "macvk"},
-		{"target-colorspace-hint", yesNo(h.hdr.Load())},
-		{"vo", "gpu-next"},
+	} else {
+		if err := installMoltenVKEnvironment(h.icd); err != nil {
+			if h.notify != nil {
+				h.notify(false)
+			}
+			return
+		}
+		options = []videoOutputOption{
+			{"wid", strconv.FormatUint(uint64(view), 10)},
+			{"gpu-api", "vulkan"}, {"gpu-context", "macvk"},
+			{"target-colorspace-hint", yesNo(h.hdr.Load())},
+			{"vo", "gpu-next"},
+		}
 	}
 	restore, err := switchVideoOutput(h.ctrl, options)
 	if err != nil {
@@ -170,7 +230,13 @@ func (h *macVKUnderlay) run(view objc.ID) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		vo, err := h.ctrl.GetString("current-vo")
-		if err == nil && vo == "gpu-next" {
+		ready := err == nil && vo == expectedVO
+		if ready && h.avFoundation {
+			hw, _ := h.ctrl.GetString("hwdec-current")
+			configured, _ := h.ctrl.GetFlag("vo-configured")
+			ready = hw == "videotoolbox" && configured
+		}
+		if ready {
 			if !h.Active() {
 				h.setActive(true)
 				ticker.Reset(2 * time.Second)
@@ -183,7 +249,20 @@ func (h *macVKUnderlay) run(view objc.ID) {
 			return
 		case <-ticker.C:
 		case <-h.wake:
-			_ = h.ctrl.SetString("options/target-colorspace-hint", yesNo(h.hdr.Load()))
+			// Record the last value we own so restore preserves manual edits.
+			for i, option := range options {
+				if option.name != "target-colorspace-hint" {
+					continue
+				}
+				key, next := "options/"+option.name, yesNo(h.hdr.Load())
+				if value, err := h.ctrl.GetString(key); err != nil || value != option.value {
+					continue
+				}
+				if err := h.ctrl.SetString(key, next); err != nil {
+					return
+				}
+				options[i].value = next
+			}
 		}
 	}
 }
@@ -200,7 +279,7 @@ func (h *macVKUnderlay) setActive(v bool) {
 func (h *macVKUnderlay) Layout(x, y, w, height, winH, scale float64) {
 	if view := objc.ID(h.view.Load()); view != 0 {
 		edrAPI.setFrame(view, edrAPI.frameSEL, edrRect{origin: edrPoint{x: x, y: winH - y - height}, size: edrSize{w: w, h: height}})
-		if layer := view.Send(objc.RegisterName("layer")); layer != 0 {
+		if layer := view.Send(objc.RegisterName("layer")); layer != 0 && !h.avFoundation {
 			edrAPI.drawableSize(layer, edrAPI.sizeSEL, edrSize{w: max(1, w*scale), h: max(1, height*scale)})
 		}
 	}
