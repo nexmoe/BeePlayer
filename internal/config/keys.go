@@ -151,6 +151,9 @@ const (
 	KeyHardwareDecoder                         Key = "hardwareDecoder"
 	KeyForceDedicatedGPU                       Key = "forceDedicatedGPU"
 	KeyLoadIccProfile                          Key = "loadIccProfile"
+	KeyHDMIHandshakeDelayMS                    Key = "hdmiHandshakeDelayMS"
+	KeyTVBackDoublePressExit                   Key = "tvBackDoublePressExit"
+	KeyTVLowEndNoGlass                         Key = "tvLowEndNoGlass"
 	KeyEnableHdrSupport                        Key = "enableHdrSupport"
 	KeyRenderMode                              Key = "renderMode"
 	KeyProtectBitmapSubPos                     Key = "protectBitmapSubPos"
@@ -494,6 +497,9 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyHardwareDecoder:                         HardwareDecoderOptionAuto,
 	KeyForceDedicatedGPU:                       false,
 	KeyLoadIccProfile:                          true,
+	KeyHDMIHandshakeDelayMS:                    0,
+	KeyTVBackDoublePressExit:                   true,
+	KeyTVLowEndNoGlass:                         false,
 	KeyEnableHdrSupport:                        true,
 	KeyRenderMode:                              RenderModeAuto,
 	KeyProtectBitmapSubPos:                     false,

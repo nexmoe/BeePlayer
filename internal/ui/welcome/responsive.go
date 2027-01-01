@@ -119,6 +119,9 @@ func reservedTopOcclusionInsets(vw float32) (extraLeft, extraRight float32) {
 }
 
 func currentLayoutMode() welcomeLayoutMode {
+	if platform.IsTVOrBigScreen() {
+		return layoutWide
+	}
 	if verticalBarEdge() != 0 && viewportWidth() >= 560 {
 		return layoutMedium
 	}
@@ -140,6 +143,9 @@ func compactPagePadXForWidth(vw float32) float32 {
 }
 
 func currentPagePadX() float32 {
+	if platform.IsTVOrBigScreen() {
+		return BigScreenOverscanPadX
+	}
 	if isCompactLayout() {
 		return compactPagePadXForWidth(viewportWidth())
 	}
@@ -203,6 +209,9 @@ func currentRailWidth() float32 {
 	if isCompactLayout() {
 		return 0
 	}
+	if platform.IsTVOrBigScreen() {
+		return BigScreenRailWidth
+	}
 	return SidebarRailWidth
 }
 
@@ -210,11 +219,17 @@ func currentRailLeftOffset() float32 {
 	if isCompactLayout() || isRightAlignedRail() {
 		return 0
 	}
+	if platform.IsTVOrBigScreen() {
+		return BigScreenRailWidth
+	}
 	return SidebarRailWidth
 }
 
 func currentRailRightOffset() float32 {
 	if isRightAlignedRail() {
+		if platform.IsTVOrBigScreen() {
+			return BigScreenRailWidth
+		}
 		return SidebarRailWidth
 	}
 	return 0
@@ -262,6 +277,9 @@ func clampedModalMaxHeight(desktopMaxH float32) float32 {
 // on compact widths (< 680 DIP) it adapts to iPhone 17 (402×874), iPhone Duo cover
 // (466×678), and iPhone Duo unfolded portrait (669×951).
 func spotlightCardMetrics(desktopInactiveW float32) (activeW, inactiveW, cardH float32) {
+	if platform.IsTVOrBigScreen() {
+		return 420, max(float32(164), desktopInactiveW*1.3), 236
+	}
 	if !isCompactLayout() {
 		if isMobileShortLandscape() {
 			return 316, desktopInactiveW, 168
@@ -293,6 +311,9 @@ func spotlightCardMetrics(desktopInactiveW float32) (activeW, inactiveW, cardH f
 }
 
 func shelfCardWidth(desktopW, minCompactW, peekMargin float32) float32 {
+	if platform.IsTVOrBigScreen() {
+		return max(desktopW*1.35, float32(280))
+	}
 	if !isCompactLayout() {
 		return desktopW
 	}

@@ -120,6 +120,7 @@ func (mc *MenuController) Refresh() {
 // preferences so menus stay synchronized automatically. Call the returned function to unsubscribe.
 func (mc *MenuController) BindLifecycle() func() {
 	var cleanups []func()
+	cleanups = append(cleanups, platform.WatchBigScreen(mc.Refresh))
 	var activeUnsub func()
 	var activeMu sync.Mutex
 	var lastMenuState player.Snapshot
@@ -292,6 +293,7 @@ func (mc *MenuController) BuildAppMenu() *mygo.Menu {
 	top := []*mygo.MenuItem{
 		appMenu,
 		fileMenu,
+		mc.buildViewMenu(),
 		playbackMenu,
 		videoMenu,
 		audioMenu,
@@ -545,6 +547,26 @@ func (mc *MenuController) buildAppSubmenu() *mygo.MenuItem {
 				},
 			},
 		},
+	}
+}
+
+func (mc *MenuController) buildViewMenu() *mygo.MenuItem {
+	label := i18n.T("menu.bigScreenMode")
+	if platform.IsBigScreen() {
+		label = i18n.T("menu.exitBigScreenMode")
+	}
+	toggle := mc.deps.Actions.ToggleBigScreenMode
+	return &mygo.MenuItem{
+		ID: "menu.view", Label: i18n.T("menu.view"),
+		Submenu: []*mygo.MenuItem{{
+			ID: "view.bigScreenMode", Label: label, Accelerator: "CmdOrCtrl+Shift+T",
+			Disabled: toggle == nil,
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				if toggle != nil {
+					toggle()
+				}
+			},
+		}},
 	}
 }
 

@@ -207,10 +207,31 @@ func (a *Application) prepareSettingsPage(page string) {
 	}
 }
 
+// Tools opened while browsing must not create an empty player behind the sheet.
+func (a *Application) auxiliaryCore() *player.Core {
+	if platform.IsSingleWindow() {
+		return a.Players.Active()
+	}
+	return a.Players.ActiveOrNew()
+}
+
+func (a *Application) showAuxSheet(title string, view func(func()) func()) bool {
+	if !platform.IsSingleWindow() {
+		return false
+	}
+	a.showWelcome()
+	if w := a.WelcomeWindow; w != nil {
+		w.OpenAuxSheet(title, view(w.CloseAuxSheet))
+	}
+	return true
+}
+
 func (a *Application) showSubtitleCandidates(c *player.Core, candidates []subtitle.Candidate) {
 	a.SubChooseWindow = windows.NewSubChooseWindow(c, a.Subtitles, a.Config, a.subtitleCacheDir())
 	a.SubChooseWindow.SetCandidates(candidates)
-	a.SubChooseWindow.Show()
+	if !a.showAuxSheet(i18n.T("win.subChooser.title"), a.SubChooseWindow.EmbeddedView) {
+		a.SubChooseWindow.Show()
+	}
 }
 
 func (a *Application) initializeWindows(version, build string) {
@@ -232,9 +253,6 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	a.Players.Deps.OnPlaybackClose = func(c *player.Core) {
 		mygo.App.WhenReady(func() {
 			if s := a.Sessions[c.ID]; s != nil {
-				if platform.IsSingleWindow() && a.WelcomeWindow != nil {
-					a.WelcomeWindow.DetachPlayer(nil)
-				}
 				s.Main.Close()
 				s.Mini.Close()
 			}
@@ -244,6 +262,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	a.Players.Deps.PrepareSubtitleProvider = a.prepareSubtitleProvider
 	a.Players.Deps.OnAutomaticSubtitles = a.showAutomaticSubtitleResults
 	a.Actions = beeui.AppActions{}
+	a.Actions.ToggleBigScreenMode = a.ToggleBigScreenMode
 	a.Actions.OpenInitialWindow = a.showWelcome
 	a.Actions.OpenFileDialog = func(newWindow bool) {
 		dir := config.ConfiguredStorageFolder(a.Config, config.StorageDefaultOpen)
@@ -281,17 +300,23 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	}
 	a.Actions.OpenSettingsWindow = a.showSettings
 	a.Actions.OpenInspectorWindow = func() {
-		a.InspectorWindow = windows.NewInspectorWindow(a.Players.ActiveOrNew(), a.Config)
+		a.InspectorWindow = windows.NewInspectorWindow(a.auxiliaryCore(), a.Config)
 		a.InspectorWindow.SetPluginUI(a.PluginSlots, a.PluginSDUI, a.onPluginAction)
-		a.pluginHosts.track("inspector", a.InspectorWindow.Show())
+		if !a.showAuxSheet(i18n.T("win.inspector.title"), a.InspectorWindow.EmbeddedView) {
+			a.pluginHosts.track("inspector", a.InspectorWindow.Show())
+		}
 	}
 	a.Actions.OpenVideoFilterWindow = func() {
-		a.VideoFilterWindow = windows.NewFilterWindow(config.VideoFilters, a.Players.ActiveOrNew(), a.Filters, a.Config)
-		a.VideoFilterWindow.Show()
+		a.VideoFilterWindow = windows.NewFilterWindow(config.VideoFilters, a.auxiliaryCore(), a.Filters, a.Config)
+		if !a.showAuxSheet(a.VideoFilterWindow.Title(), a.VideoFilterWindow.EmbeddedView) {
+			a.VideoFilterWindow.Show()
+		}
 	}
 	a.Actions.OpenAudioFilterWindow = func() {
-		a.AudioFilterWindow = windows.NewFilterWindow(config.AudioFilters, a.Players.ActiveOrNew(), a.Filters, a.Config)
-		a.AudioFilterWindow.Show()
+		a.AudioFilterWindow = windows.NewFilterWindow(config.AudioFilters, a.auxiliaryCore(), a.Filters, a.Config)
+		if !a.showAuxSheet(a.AudioFilterWindow.Title(), a.AudioFilterWindow.EmbeddedView) {
+			a.AudioFilterWindow.Show()
+		}
 	}
 	// Playback History is integrated inline inside the Welcome Window's Recent pane.
 	a.Actions.OpenHistoryWindow = func() {
@@ -303,7 +328,9 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 			// NewLogWindow seeds the view from the logger's 4,000-entry history.
 			a.LogWindow = windows.NewLogWindow(logger.Default(), a.Config)
 		}
-		a.LogWindow.Show()
+		if !a.showAuxSheet(i18n.T("win.log.title"), a.LogWindow.EmbeddedView) {
+			a.LogWindow.Show()
+		}
 	}
 	// About is integrated inline inside the Welcome Window's About pane (no separate About window).
 	a.Actions.OpenAboutWindow = func() {
@@ -320,7 +347,9 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		if a.GuideWindow == nil {
 			a.GuideWindow = windows.NewGuideWindow(a.Config)
 		}
-		a.GuideWindow.Show()
+		if !a.showAuxSheet(i18n.T("win.guide.title"), a.GuideWindow.EmbeddedView) {
+			a.GuideWindow.Show()
+		}
 	}
 	a.Actions.ToggleMusicMode = func(c *player.Core) {
 		if s := a.session(c); s != nil {
@@ -477,19 +506,30 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 			a.presentPlayer(s)
 			return
 		}
-		s.Main.Show()
-		if win := s.Main.Window(); win != nil {
-			a.pluginHosts.track("main:"+c.Label(), win)
-			win.OnFocus(func() { a.Players.SetActive(c) })
-			win.OnClosed(func() {
-				if mini := s.Mini.Window(); mini == nil || mini.IsDestroyed() || !mini.IsVisible() {
-					s.closePanels()
-					go c.Shutdown()
-				}
-			})
-		}
+		a.showDesktopPlayer(s)
 	})
 	a.SystemSync = player.NewSystemSync(a.Players, mygo.Power, mygo.NowPlaying)
+}
+
+// A player started inside Big Screen needs desktop window bindings on its first exit.
+func (a *Application) showDesktopPlayer(s *PlayerSession) {
+	c := s.Core
+	existing := s.Main.Window()
+	if existing != nil && !existing.IsDestroyed() {
+		s.Main.Show()
+		return
+	}
+	s.Main.Show()
+	if win := s.Main.Window(); win != nil {
+		a.pluginHosts.track("main:"+c.Label(), win)
+		win.OnFocus(func() { a.Players.SetActive(c) })
+		win.OnClosed(func() {
+			if mini := s.Mini.Window(); mini == nil || mini.IsDestroyed() || !mini.IsVisible() {
+				s.closePanels()
+				go c.Shutdown()
+			}
+		})
+	}
 }
 
 func (a *Application) newSettingsWindow(version, build string, updates *UpdateController) *settings.SettingsWindow {
@@ -549,5 +589,6 @@ func (a *Application) newSettingsWindow(version, build string, updates *UpdateCo
 			return a.ScrapePendingAll(ctx)
 		},
 	})
+	w.SetOnExitBigScreen(func() { a.SetBigScreenMode(false) })
 	return w
 }

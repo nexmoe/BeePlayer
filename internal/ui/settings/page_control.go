@@ -54,13 +54,15 @@ func (w *SettingsWindow) buildPageControl() *Page {
 
 	sections := []*Section{
 		{
-			ID:    sectionID(PageControl, "Trackpad"),
-			Title: i18n.T("settings.control.sec.trackpad"),
-			Items: trackpadItems,
+			ID:          sectionID(PageControl, "Trackpad"),
+			Title:       i18n.T("settings.control.sec.trackpad"),
+			DesktopOnly: true,
+			Items:       trackpadItems,
 		},
 		{
-			ID:    sectionID(PageControl, "Mouse"),
-			Title: i18n.T("settings.control.sec.mouse"),
+			ID:          sectionID(PageControl, "Mouse"),
+			Title:       i18n.T("settings.control.sec.mouse"),
+			DesktopOnly: true,
 			Items: []*Item{
 					SelectRow(cfg, config.KeySingleClickAction,
 						i18n.T("settings.control.singleClick"),
@@ -108,8 +110,9 @@ func (w *SettingsWindow) buildPageControl() *Page {
 				},
 			},
 		{
-			ID:    sectionID(PageControl, "Scroll"),
-			Title: i18n.T("settings.control.sec.scroll"),
+			ID:          sectionID(PageControl, "Scroll"),
+			Title:       i18n.T("settings.control.sec.scroll"),
+			DesktopOnly: true,
 			Items: []*Item{
 					SelectRow(cfg, config.KeyVerticalScrollAction,
 						i18n.T("settings.control.vertScroll"),
@@ -220,19 +223,19 @@ func (w *SettingsWindow) buildPageControl() *Page {
 						i18n.T("settings.control.seekSensDesc"),
 						1, 4, 1,
 						"sensitivity", "seek", "scroll",
-					),
+					).desktopOnly(),
 					SliderRow(cfg, config.KeyPlaybackSpeedScrollAmount,
 						i18n.T("settings.control.speedSens"),
 						i18n.T("settings.control.speedSensDesc"),
 						1, 4, 1,
 						"sensitivity", "speed", "scroll",
-					),
+					).desktopOnly(),
 					SliderRow(cfg, config.KeyVolumeScrollAmount,
 						i18n.T("settings.control.volSens"),
 						i18n.T("settings.control.volSensDesc"),
 						1, 4, 1,
 						"sensitivity", "volume", "scroll",
-					),
+					).desktopOnly(),
 				},
 			},
 	}

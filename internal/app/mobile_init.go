@@ -3,13 +3,17 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/plugins/backgroundaudio"
 	"github.com/egoist/mygo/ui/mobile"
 	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/mobilebridge"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 func initMobilePlatform() {
@@ -31,6 +35,34 @@ func mobileAppDataDir() (string, error) {
 }
 
 func (a *Application) bindMobileLifecycle() func() {
+	mygo.App.WhenReady(func() {
+		if a.closing.Load() {
+			return
+		}
+		a.startGamepad()
+		a.watchTVPlayback()
+		offKey := mobilebridge.OnKey(a.handleMobileKey)
+		offAudio := mobilebridge.OnAudio(a.handleMobileAudio)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		a.bigScreen.stopMobile = func() {
+			cancel()
+			offKey()
+			offAudio()
+		}
+		go func() {
+			defer cancel()
+			tv, err := mobilebridge.IsAndroidTV(ctx)
+			if err == nil && tv {
+				mygo.App.WhenReady(func() {
+					if !a.closing.Load() {
+						a.bigScreen.detectedTV = true
+						platform.SetTVDeviceDetected(true)
+						a.enableTVControls()
+					}
+				})
+			}
+		}()
+	})
 	mygo.SystemBars.SetStyle(mygo.BarStyleLight)
 	// KeepState is a convenience wrapper around this same single callback.
 	// Encode a bounded snapshot instead of serializing the whole Application.

@@ -16,6 +16,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/download"
 	"github.com/nexmoe/BeePlayer/internal/extman"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/gamepad"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/library"
@@ -92,6 +93,8 @@ type Application struct {
 	Sessions          map[int]*PlayerSession
 	overlayMu         sync.RWMutex
 	overlays          map[string][]*pluginWebHost
+	gamepadManager    *gamepad.Manager
+	bigScreen         bigScreenState
 	uiReady           bool
 	WelcomeWindow     *welcome.WelcomeWindow
 	VFSRegistry       *vfs.Registry
@@ -228,6 +231,7 @@ func (a *Application) subtitleCacheDir() string {
 func (a *Application) Shutdown() error {
 	a.shutdown.Do(func() {
 		a.closing.Store(true)
+		a.stopBigScreen()
 		a.closeMCPHTTP()
 		if a.devPrefOff != nil {
 			a.devPrefOff()

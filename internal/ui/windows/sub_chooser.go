@@ -226,10 +226,26 @@ func (w *SubChooseWindow) UpdateTitle() {
 	}
 }
 
+// EmbeddedView returns a view closure suitable for mounting inside WelcomeWindow's
+// single-window auxiliary sheet without creating a separate OS window.
+func (w *SubChooseWindow) EmbeddedView(onClose func()) func() {
+	return func() {
+		w.renderView(onClose)
+	}
+}
+
 // View builds the online subtitle results chooser UI.
 func (w *SubChooseWindow) View() {
+	w.renderView(nil)
+}
+
+func (w *SubChooseWindow) renderView(onClose func()) {
 	w.poster.bind()
 	p := resolvePalette(w.cfg)
+	closeAction := w.Close
+	if onClose != nil {
+		closeAction = onClose
+	}
 
 	ui.Column().
 		Style(s.Of(windowRootStyle(w.cfg), s.Padding(14), s.Gap(10))).
@@ -311,7 +327,7 @@ func (w *SubChooseWindow) View() {
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Text(w.statusMsg.Get).Style(s.Grow(1), s.FontSize(11.5), s.TextColor(p.TextMuted), s.SingleLine(true))
-				ui.Button(i18n.T("common.cancel")).OnClick(w.Close)
+				ui.Button(i18n.T("common.cancel")).OnClick(closeAction)
 				ui.PrimaryButton(func() string {
 					if w.downloading.Get() {
 						return i18n.T("win.subChooser.downloading")

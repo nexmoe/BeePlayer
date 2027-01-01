@@ -9,6 +9,18 @@ import (
 )
 
 func TestCommandLine(t *testing.T) {
+	t.Run("user enters Big Screen through the CLI with or without media", func(t *testing.T) {
+		// Given either spelling of the desktop flag.
+		for _, flag := range []string{"--tv", "--big-screen"} {
+			// When launching the library or sending an explicit mpv option.
+			opts, err := parseArgs([]string{flag}, t.TempDir(), false)
+			raw, rawErr := parseArgs([]string{"movie.mp4", "--", flag}, t.TempDir(), false)
+			// Then the separator keeps app options out of the raw mpv arguments.
+			if err != nil || !opts.request.BigScreen || rawErr != nil || raw.request.BigScreen || raw.request.MPVOptions[flag[2:]] != "yes" {
+				t.Fatalf("%s: %+v, %v; raw: %+v, %v", flag, opts.request, err, raw.request, rawErr)
+			}
+		}
+	})
 	t.Run("user opens local media and URLs with playback options", func(t *testing.T) {
 		// Given a working directory and mixed CLI and raw mpv flags.
 		cwd := t.TempDir()

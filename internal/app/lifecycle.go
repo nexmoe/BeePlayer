@@ -47,7 +47,7 @@ func RunMain(args []string) error {
 		return nil
 	}
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Println("Usage: beeplayer [--safe-mode] [--mpv-OPTION[=VALUE]] [--separate-windows] [--music-mode] [--pip] [files...]")
+		fmt.Println("Usage: beeplayer [--safe-mode] [--tv | --big-screen] [--mpv-OPTION[=VALUE]] [--separate-windows] [--music-mode] [--pip] [files...]")
 		return nil
 	}
 	initMobilePlatform()
@@ -185,7 +185,7 @@ func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.T
 			logger.Default().Logf(logger.General, logger.LevelWarning, "arguments: %v", err)
 			return
 		}
-		if len(req.Files) > 0 {
+		if len(req.Files) > 0 || req.BigScreen {
 			a.suppressLaunch(req.Files)
 			mygo.App.WhenReady(func() { a.suppressedLaunch = nil })
 			_, err = a.openRequest(req)
@@ -208,6 +208,11 @@ func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.T
 			logger.Field{Key: "init_ms", Value: initMS}, logger.Field{Key: "ready_ms", Value: time.Since(started).Milliseconds()},
 			logger.Field{Key: "version", Value: version}, logger.Field{Key: "commit", Value: Commit})
 		a.initializeWindowsWithUpdater(version, Commit, updates)
+		if initial.BigScreen {
+			a.SetBigScreenMode(true)
+		} else if platform.IsTVOrBigScreen() {
+			a.enableTVControls()
+		}
 		if platform.IsMobile() {
 			a.restoreMobileSession(mygo.App.RestoredState())
 		}
@@ -427,6 +432,12 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 	}
 	if req.MusicMode && req.PIP {
 		return ipc.Session{}, errors.New("cannot use music mode and PiP together")
+	}
+	if req.BigScreen {
+		a.SetBigScreenMode(true)
+		if len(req.Files) == 0 {
+			return ipc.Session{}, nil
+		}
 	}
 	if len(req.Files) == 0 {
 		return ipc.Session{}, errors.New("no media specified")

@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/tvcontrol"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 )
 
@@ -242,6 +243,7 @@ func (w *MainWindow) sidebarHasActiveOverlay() bool {
 func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 	// Keyboard events normalized & forwarded to core.HandleKeyEvent
 	root.OnKey(func(ev ui.KeyEvent) bool {
+		w.WakeOLEDDimmer()
 		w.trackAltModifier(ev, true)
 		if c.FocusTakesText() || w.sidebarHasActiveOverlay() {
 			return false
@@ -410,6 +412,7 @@ func (w *MainWindow) attachStagePointerHandlers(stage ui.Element, c *ui.Context)
 
 	// Pointer movement reveals controls and starts the stage cursor's idle timer.
 	stage.OnPointerMove(func(x, y float32) {
+		w.WakeOLEDDimmer()
 		if !w.cropActiveSig.Peek() {
 			w.cursorMovedOnStage = true
 			w.FadeInControls()
@@ -741,7 +744,11 @@ func (w *MainWindow) bindTrackpad(win *mygo.Window) {
 }
 
 func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
+	if ev.Kind == ui.PointerPress {
+		w.WakeOLEDDimmer()
+	}
 	if ev.Kind == ui.PointerCancel || w.cropActiveSig.Peek() {
+		w.cancelTouchGesture()
 		w.forcePress = nil
 		w.stagePressConsumed = false
 		w.stagePressSuppressed = false
@@ -792,9 +799,13 @@ func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
 		if effectiveEv.Button == 0 && w.goos == "darwin" && w.forceTouchAction() != forceTouchNone && w.extras.SupportsForceTouch() {
 			w.forcePress = &effectiveEv
 		}
+		w.beginTouchGestureTrack(effectiveEv)
 		w.FadeInControls()
 	case ui.PointerMove:
 		if w.stagePressSuppressed {
+			return
+		}
+		if w.handleTouchGestureMove(ev) {
 			return
 		}
 		// MyGo only sends PointerMove to OnPointer during a captured press.
@@ -804,9 +815,16 @@ func (w *MainWindow) handleStagePointer(ev ui.PointerEvent) {
 		}
 	case ui.PointerRelease:
 		if w.stagePressSuppressed {
+			w.cancelTouchGesture()
 			w.forcePress = nil
 			w.stagePressConsumed = false
 			w.stagePressSuppressed = false
+			w.forceFired = false
+			return
+		}
+		if w.finishTouchGesture(ev) {
+			w.forcePress = nil
+			w.stagePressConsumed = false
 			w.forceFired = false
 			return
 		}
@@ -842,6 +860,16 @@ func (w *MainWindow) dispatchStageMouse(event string, ev ui.PointerEvent) bool {
 }
 
 func (w *MainWindow) handleKeyUp(ev ui.KeyEvent) bool {
+	if w.isBigScreenPeek() && (ev.Key == ui.KeyLeft || ev.Key == ui.KeyRight) && w.bigScreen.progressiveSeeker != nil {
+		if _, active := w.ProgressiveSeekPreview(); active || (!w.controlsVisible.Peek() && !w.anyOSCPopoverOpenPeek()) {
+			dir := tvcontrol.SeekRight
+			if ev.Key == ui.KeyLeft {
+				dir = tvcontrol.SeekLeft
+			}
+			w.bigScreen.progressiveSeeker.Release(dir)
+			return true
+		}
+	}
 	if w.handleArrowHoldKeyUp(ev, !w.cropActiveSig.Peek()) {
 		return true
 	}
@@ -1147,6 +1175,9 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 		if w.handleReviewEscape() {
 			return true
 		}
+		if w.isBigScreenPeek() {
+			return w.handleBigScreenBack()
+		}
 		if w.isFullScreenSig.Peek() {
 			w.SetFullScreen(false)
 			return true
@@ -1158,6 +1189,46 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 	}
 	if w.cropActiveSig.Peek() {
 		return false
+	}
+	if w.isBigScreenPeek() && ev.Mods == 0 {
+		if _, active := w.ActiveMinimalAdjustment(); active {
+			switch ev.Key {
+			case ui.KeyLeft:
+				return w.StepMinimalAdjustment(-1)
+			case ui.KeyRight:
+				return w.StepMinimalAdjustment(+1)
+			}
+		}
+		if !w.controlsVisible.Peek() && !w.anyOSCPopoverOpenPeek() {
+			switch ev.Key {
+			case ui.KeyLeft, ui.KeyRight:
+				if w.bigScreen.progressiveSeeker != nil && w.CurrentSnapshot().CanSeek() {
+					if !ev.Repeat {
+						dir := tvcontrol.SeekRight
+						if ev.Key == ui.KeyLeft {
+							dir = tvcontrol.SeekLeft
+						}
+						w.bigScreen.progressiveSeeker.Press(dir, w.CurrentSnapshot().Position)
+					}
+					return true
+				}
+			case ui.KeyEnter:
+				snap := w.CurrentSnapshot()
+				if snap.ActiveSegment != nil && !snap.InMiniPlayer {
+					if w.core != nil {
+						w.core.SkipActiveSegment()
+					}
+					return true
+				}
+				if w.IsNextEpisodeCountdownVisible() {
+					if w.core != nil {
+						_ = w.core.PlaylistNext()
+					}
+					w.dismissNextEpisodeCountdown()
+					return true
+				}
+			}
+		}
 	}
 	if w.handleReviewKeyEvent(ev) {
 		return true

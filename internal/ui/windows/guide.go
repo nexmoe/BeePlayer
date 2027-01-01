@@ -223,9 +223,30 @@ func (w *GuideWindow) UpdateTitle() {
 	}
 }
 
+// EmbeddedView returns a view closure suitable for mounting inside WelcomeWindow's
+// single-window auxiliary sheet without creating a separate OS window.
+func (w *GuideWindow) EmbeddedView(onClose func()) func() {
+	return func() {
+		w.renderView(onClose)
+	}
+}
+
 // View builds the native MyGo multi-page guide UI.
 func (w *GuideWindow) View() {
+	w.renderView(nil)
+}
+
+func (w *GuideWindow) renderView(onClose func()) {
 	p := resolvePalette(w.cfg)
+	finishAction := w.Finish
+	if onClose != nil {
+		finishAction = func() {
+			if w.OnFinish != nil {
+				w.OnFinish()
+			}
+			onClose()
+		}
+	}
 
 	ui.Column().
 		Style(s.Of(windowRootStyle(w.cfg), s.Padding(24), s.Gap(16))).
@@ -297,7 +318,7 @@ func (w *GuideWindow) View() {
 				ui.Show(func() bool { return w.pageIdx.Get()+1 < len(w.pages) }, func() {
 					ui.PrimaryButton(i18n.T("common.next")).OnClick(w.Next)
 				}, func() {
-					ui.PrimaryButton(i18n.T("win.guide.getStarted")).OnClick(w.Finish)
+					ui.PrimaryButton(i18n.T("win.guide.getStarted")).OnClick(finishAction)
 				})
 			})
 		})

@@ -120,6 +120,7 @@ type MainWindow struct {
 
 	mu                      sync.Mutex
 	win                     *mygo.Window
+	desktopMounted          *ui.Signal[bool]
 	embedded                bool
 	embeddedHostWin         func() *mygo.Window
 	embeddedOnClose         func()
@@ -234,6 +235,11 @@ type MainWindow struct {
 
 	// Optional Pro Review Studio HUD, overlays, drag-drop, and auto-suggest banner state.
 	review reviewStudioState
+
+	// Mobile touch drag gestures & 10-foot TV / Big Screen player state.
+	touchDrag   touchDragState
+	touchHUDSig *ui.Signal[TouchHUDState]
+	bigScreen   bigScreenPlayerState
 }
 
 // New creates a MainWindow controller wired to the given player core, config store,
@@ -258,6 +264,7 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		extras:     extras,
 		goos:       runtime.GOOS,
 
+		desktopMounted: ui.NewSignal(true),
 		snapSig:        ui.NewSignalFunc(initialSnap, nil),
 		underlayActive: ui.NewSignal(false),
 
@@ -313,8 +320,11 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 		pluginOverflowOpen:     ui.NewSignal(false),
 		pluginActivePopoverKey: ui.NewSignal(""),
 		pluginQuickSubpage:     ui.NewSignal(""),
+
+		touchHUDSig: ui.NewSignal(TouchHUDState{}),
 	}
 
+	w.initBigScreenState()
 	w.initReviewStudio()
 	w.bindSubscriptions()
 	w.wireCoreHandlers()
@@ -362,7 +372,7 @@ func (w *MainWindow) Open() {
 		AlwaysOnTop:            onTop,
 		FullScreen:             w.cfg.Bool(config.KeyFullScreenWhenOpen),
 		ConsumeActivationClick: true,
-		Content:                ui.View(w.view),
+		Content:                ui.View(func() { ui.Show(w.desktopMounted.Get, w.view) }),
 	})
 
 	win.SetWindowButtonsTheme(mygo.ThemeDark)
@@ -386,7 +396,9 @@ func (w *MainWindow) Open() {
 	win.OnBlur(func() {
 		w.review.altHeld.Store(false)
 		w.cancelArrowHold(false)
-		if w.cfg.Bool(config.KeyPauseWhenInactive) && w.core != nil && w.core.Info.Snapshot().State == model.StatePlaying {
+		w.cancelTouchGesture()
+		w.endTempSpeed2x()
+		if !w.IsEmbedded() && w.cfg.Bool(config.KeyPauseWhenInactive) && w.core != nil && w.core.Info.Snapshot().State == model.StatePlaying {
 			_ = w.core.Pause()
 		}
 	})
@@ -413,13 +425,10 @@ func (w *MainWindow) Window() *mygo.Window {
 	embedded := w.embedded
 	hostWin := w.embeddedHostWin
 	w.mu.Unlock()
-	if win != nil {
-		return win
-	}
 	if embedded && hostWin != nil {
 		return hostWin()
 	}
-	return nil
+	return win
 }
 
 // Show displays and focuses the main window (opening it first if needed).
@@ -439,6 +448,13 @@ func (w *MainWindow) Close() {
 	if w.IsEmbedded() {
 		w.cleanup()
 		w.requestEmbeddedClose()
+		// Release the parked desktop window if playback ended in Big Screen.
+		w.mu.Lock()
+		win := w.win
+		w.mu.Unlock()
+		if win != nil && !win.IsDestroyed() {
+			win.Close()
+		}
 		return
 	}
 	w.closeBlackoutWindows()
@@ -855,6 +871,8 @@ func (w *MainWindow) cleanup() {
 	w.cancelPendingSingleClick()
 	w.clearRecentSingleClick()
 	w.cancelArrowHold(false)
+	w.cancelTouchGesture()
+	w.cleanupBigScreenState()
 	w.unbindSidebarCoordinator()
 	w.cleanupPluginUI()
 
@@ -936,8 +954,14 @@ func (w *MainWindow) bindSubscriptions() {
 				}
 				w.snapSig.Set(snap)
 				w.updateHDRBadgeForSnapshot(previous, snap)
+				if snap.CurrentURL != previous.CurrentURL && w.bigScreen.backGuard != nil {
+					w.bigScreen.backGuard.Reset()
+				}
 				if snap.State == model.StatePlaying && previous.State != model.StatePlaying {
 					w.scheduleControlsAutoHide()
+					w.WakeOLEDDimmer()
+				} else if snap.State != previous.State || snap.IsAudioOnly != previous.IsAudioOnly {
+					w.rescheduleOLEDDimmer()
 				}
 				if snap.PIPStatus == platform.PIPInPIP {
 					w.mu.Lock()
@@ -1025,6 +1049,14 @@ func (w *MainWindow) bindSubscriptions() {
 			w.hideHDRBadge()
 		}
 	})
+	sub(config.KeySubHdrPeak, func() {
+		if w.bigScreen.subHdrPeak != nil {
+			w.bigScreen.subHdrPeak.Set(w.cfg.Float(config.KeySubHdrPeak))
+		}
+	})
+	add(platform.WatchTVOrBigScreen(func() {
+		w.dispatch(w.syncBigScreenState)
+	}))
 }
 
 func (w *MainWindow) wireCoreHandlers() {
@@ -1414,6 +1446,9 @@ func (w *MainWindow) view() {
 		w.cancelHDRBadgeFade()
 		w.cancelPendingSingleClick()
 		w.clearRecentSingleClick()
+		w.cancelTouchGesture()
+		w.cancelBackGuardToast()
+		w.cancelOLEDDimmerTimers()
 		w.mu.Lock()
 		if w.viewCtx == c {
 			w.viewCtx = nil
@@ -1457,6 +1492,11 @@ func (w *MainWindow) view() {
 		} else {
 			c.SetMotion(ui.MotionSystem)
 		}
+	})
+
+	// Enable spatial D-pad / gamepad focus navigation whenever TV or Big Screen mode is active.
+	ui.Effect(func() {
+		c.SetSpatialFocus(w.isBigScreen())
 	})
 
 	// Sync MyGo's context theme with BeePlayer's theme preference so Liquid Glass
@@ -1533,6 +1573,9 @@ func (w *MainWindow) view() {
 	w.attachRootInputHandlers(root, c)
 	root.OnKey(func(ev ui.KeyEvent) bool {
 		if ev.Key == ui.KeyEscape {
+			if w.isBigScreenPeek() {
+				return w.handleBigScreenBack()
+			}
 			if w.anyOSCPopoverOpenPeek() {
 				w.closeOSCPopovers()
 				return true
@@ -1714,7 +1757,7 @@ func (w *MainWindow) view() {
 												return w.osdVisibleSig.Get() && w.osdMsgSig.Get().Type != model.OSDScreenshot
 											},
 											Position:       w.osdPosSig.Get,
-											TextSize:       func() float32 { return float32(w.osdTextSizeSig.Get()) },
+											TextSize:       w.effectiveOSDTextSize,
 											ContainerWidth: func() float32 { return stageSize.Get().Width },
 											UseLiquidGlass: w.useVideoGlass,
 											Palette:        w.palette,
@@ -1793,6 +1836,12 @@ func (w *MainWindow) view() {
 
 									// 4h. Non-blocking top-right Studio auto-suggest toast pill (Cinema mode only)
 									w.renderStudioSuggestBanner(titleBar, headerDocked)
+
+									// 4i. Mobile touch drag HUD pills (Seek Preview / Brightness / Volume)
+									w.renderTouchGestureHUD()
+
+									// 4j. 10-foot TV / Big Screen overlays (Progressive Seek, Temp 2x, Minimal Adjustment Bar, Next Episode, Back Guard, OLED Dimmer)
+									w.renderBigScreenOverlays(stageSize)
 								})
 
 							// Right-edge drop-reveal target inside Video Stage (when sidebar is closed)

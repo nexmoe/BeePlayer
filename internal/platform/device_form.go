@@ -39,23 +39,34 @@ func IsMobile() bool {
 	return runtime.GOOS == "ios" || runtime.GOOS == "android"
 }
 
+type screenWatcher struct {
+	fn       func()
+	detectTV bool
+}
+
 var bigScreen struct {
 	on, tv atomic.Bool
 	sync.Mutex
 	next     uint64
-	watchers map[uint64]func()
+	watchers map[uint64]screenWatcher
 }
 
 // SetBigScreenMode changes the user preference independently of TV detection.
 func SetBigScreenMode(on bool) {
+	setScreenFlag(&bigScreen.on, on)
+}
+
+func setScreenFlag(flag *atomic.Bool, on bool) {
 	bigScreen.Lock()
-	if bigScreen.on.Swap(on) == on {
+	if flag.Swap(on) == on {
 		bigScreen.Unlock()
 		return
 	}
 	callbacks := make([]func(), 0, len(bigScreen.watchers))
-	for _, fn := range bigScreen.watchers {
-		callbacks = append(callbacks, fn)
+	for _, watcher := range bigScreen.watchers {
+		if flag == &bigScreen.on || watcher.detectTV {
+			callbacks = append(callbacks, watcher.fn)
+		}
 	}
 	bigScreen.Unlock()
 	for _, fn := range callbacks {
@@ -67,17 +78,22 @@ func IsBigScreen() bool { return bigScreen.on.Load() }
 
 // WatchBigScreen subscribes to preference changes. Callbacks run on the
 // caller's goroutine, outside the lock, and can unsubscribe themselves.
-func WatchBigScreen(fn func()) func() {
+func WatchBigScreen(fn func()) func() { return watchScreen(fn, false) }
+
+// WatchTVOrBigScreen also updates mounted views when the native TV probe finishes.
+func WatchTVOrBigScreen(fn func()) func() { return watchScreen(fn, true) }
+
+func watchScreen(fn func(), detectTV bool) func() {
 	if fn == nil {
 		return func() {}
 	}
 	bigScreen.Lock()
 	if bigScreen.watchers == nil {
-		bigScreen.watchers = make(map[uint64]func())
+		bigScreen.watchers = make(map[uint64]screenWatcher)
 	}
 	bigScreen.next++
 	id := bigScreen.next
-	bigScreen.watchers[id] = fn
+	bigScreen.watchers[id] = screenWatcher{fn, detectTV}
 	bigScreen.Unlock()
 	return func() {
 		bigScreen.Lock()
@@ -87,7 +103,7 @@ func WatchBigScreen(fn func()) func() {
 }
 
 // SetTVDeviceDetected records the Android Leanback capability reported by the host.
-func SetTVDeviceDetected(on bool) { bigScreen.tv.Store(on) }
+func SetTVDeviceDetected(on bool) { setScreenFlag(&bigScreen.tv, on) }
 
 func IsTVOrBigScreen() bool { return IsBigScreen() || bigScreen.tv.Load() }
 

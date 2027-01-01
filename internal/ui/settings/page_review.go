@@ -28,7 +28,7 @@ func (w *SettingsWindow) buildPageReview() *Page {
 		guides = append(guides, StrOpt(string(aspect), label))
 	}
 	return &Page{ID: PageReview, Title: i18n.T("review.settings.title"), Icon: "sliders", ShowSubSections: true, Sections: []*Section{
-		{ID: sectionID(PageReview, "Workspace"), Title: i18n.T("review.hud.title"), Items: []*Item{
+		{ID: sectionID(PageReview, "Workspace"), Title: i18n.T("review.hud.title"), DesktopOnly: true, Items: []*Item{
 			SelectRow(cfg, config.KeyReviewMode, i18n.T("review.settings.mode"), "", []SelectOption{
 				StrOpt(string(review.ModeCinema), i18n.T("review.mode.cinema")),
 				StrOpt(string(review.ModeStudio), i18n.T("review.mode.studio")),
@@ -40,7 +40,7 @@ func (w *SettingsWindow) buildPageReview() *Page {
 				StrOpt(string(config.TimecodeFrames), i18n.T("review.timecode.frames")),
 			}, "SMPTE", "TC").WithIcon("clock"),
 		}},
-		{ID: sectionID(PageReview, "Color"), Title: i18n.T("review.color.title"), Items: []*Item{
+		{ID: sectionID(PageReview, "Color"), Title: i18n.T("review.color.title"), DesktopOnly: true, Items: []*Item{
 			SelectRow(cfg, config.KeyReviewColorPreset, i18n.T("review.settings.colorPreset"), "", []SelectOption{
 				StrOpt(string(color.PresetRec709Gamma24), i18n.T("review.color.rec709Gamma24")),
 				StrOpt(string(color.PresetRec709Gamma22), i18n.T("review.color.rec709Gamma22")),
@@ -59,7 +59,7 @@ func (w *SettingsWindow) buildPageReview() *Page {
 			reviewLUTPaths(cfg, config.KeyReviewFavoriteLUTs, i18n.T("review.settings.favoriteLUTs")),
 			reviewLogRules(cfg),
 		}},
-		{ID: sectionID(PageReview, "Guides"), Title: i18n.T("review.settings.guides"), Items: []*Item{
+		{ID: sectionID(PageReview, "Guides"), Title: i18n.T("review.settings.guides"), DesktopOnly: true, Items: []*Item{
 			SelectRow(cfg, config.KeyReviewGuideAspect, i18n.T("review.guides.aspect"), "", guides).WithIcon("layout"),
 			reviewDimming(cfg),
 			SwitchRow(cfg, config.KeyReviewGuideSafeAction, i18n.T("review.guides.safeAction"), ""),

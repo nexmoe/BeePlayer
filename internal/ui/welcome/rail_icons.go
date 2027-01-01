@@ -40,6 +40,7 @@ func initRailIcons() {
 			NavDownloads: makeKubaiLineRailPair(line.Download()),
 			"search":     makeKubaiLineRailPair(line.Search()),
 			"studio":     makeKubaiLineRailPair(line.Film()),
+			"bigscreen":  makeKubaiLineRailPair(line.Monitor()),
 			"settings":   makeKubaiLineRailPair(line.Settings()),
 			"about":      makeKubaiLineRailPair(line.Info()),
 		}

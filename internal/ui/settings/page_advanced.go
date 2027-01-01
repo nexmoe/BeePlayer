@@ -67,7 +67,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 							}
 						},
 						"log directory", "folder",
-					).WithIcon("folder-open"),
+					).WithIcon("folder-open").desktopOnly(),
 					ActionRow(i18n.T("settings.advanced.logWindow"),
 						i18n.T("settings.advanced.logWindowDesc"),
 						i18n.T("settings.advanced.openLogWindowBtn"),
@@ -78,7 +78,7 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 							}
 						},
 						"log window",
-					).WithIcon("terminal"),
+					).WithIcon("terminal").desktopOnly(),
 				},
 			},
 			{
@@ -95,13 +95,13 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 						i18n.T("settings.advanced.useCustomConf"),
 						i18n.T("settings.advanced.useCustomConfDesc"),
 						"mpv.conf", "config dir",
-					).WithIcon("file-code"),
+					).WithIcon("file-code").desktopOnly(),
 					PathChooserRow(cfg, config.KeyUserDefinedConfDir,
 						i18n.T("settings.advanced.customConfDir"),
 						i18n.T("settings.advanced.customConfDirDesc"),
 						true, w.Window,
 						"mpv.conf", "directory",
-					).WithIcon("folder"),
+					).WithIcon("folder").desktopOnly(),
 					InlineRow(i18n.T("settings.advanced.luaScripts"),
 						i18n.T("settings.advanced.luaScriptsDesc"),
 						func(rc *renderCtx) { w.renderLuaScriptsToggle(rc) },
@@ -115,8 +115,9 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 				},
 			},
 			{
-				ID:    sectionID(PageAdvanced, "Command Line"),
-				Title: i18n.T("settings.utilities.sec.cli"),
+				ID:          sectionID(PageAdvanced, "Command Line"),
+				Title:       i18n.T("settings.utilities.sec.cli"),
+				DesktopOnly: true,
 				Items: []*Item{
 					InlineRowDyn(i18n.T("settings.utilities.cliTitle"),
 						cliDefaultDesc,

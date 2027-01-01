@@ -81,8 +81,9 @@ func (w *SettingsWindow) buildPageVideo() *Page {
 
 	if w.deps.Extras != nil && w.deps.Extras.SupportsLiveText() {
 		sections = append(sections, &Section{
-			ID:    sectionID(PageVideo, "Live Text"),
-			Title: i18n.T("settings.video.sec.liveText"),
+			ID:          sectionID(PageVideo, "Live Text"),
+			Title:       i18n.T("settings.video.sec.liveText"),
+			DesktopOnly: true,
 			Items: []*Item{
 				SwitchRow(cfg, config.KeyEnableLiveText,
 					i18n.T("settings.video.enableLiveText"),
@@ -288,10 +289,20 @@ func (w *SettingsWindow) buildPageVideo() *Page {
 					i18n.T("settings.general.blackOutMonitor"),
 					"",
 					"blackout", "monitors", "display",
-				).WithIcon("display-lock"),
+				).WithIcon("display-lock").desktopOnly(),
 			},
 		},
 	)
+
+	sections = append(sections, &Section{
+		ID: sectionID(PageVideo, "Big Screen"), Title: i18n.T("menu.bigScreenMode"),
+		Items: []*Item{
+			IntRow(cfg, config.KeyHDMIHandshakeDelayMS, i18n.T("settings.tv.hdmiDelay"),
+				i18n.T("settings.tv.hdmiDelayDesc"), 0, 5000, "ms", "hdmi", "tv"),
+			SwitchRow(cfg, config.KeyTVBackDoublePressExit, i18n.T("settings.tv.doubleBack"), "", "tv"),
+			SwitchRow(cfg, config.KeyTVLowEndNoGlass, i18n.T("settings.tv.reduceGlass"), "", "tv"),
+		},
+	})
 
 	return &Page{
 		ID:              PageVideo,

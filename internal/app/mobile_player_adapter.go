@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
 
@@ -62,7 +63,6 @@ func (a *Application) presentPlayer(s *PlayerSession) {
 		s.Main.Show()
 		return
 	}
-	a.showWelcome()
 	if a.WelcomeWindow == nil {
 		s.Main.Show()
 		return
@@ -70,8 +70,19 @@ func (a *Application) presentPlayer(s *PlayerSession) {
 	host := &embeddedPlayerRouteHost{app: a, session: s}
 	s.Main.SetEmbeddedHost(
 		func() *mygo.Window { return a.WelcomeWindow.Window() },
-		func() { a.WelcomeWindow.ClosePlayer() },
+		func() {
+			// A different session may already occupy the single player route.
+			a.WelcomeWindow.DetachPlayer(host)
+			host.ClosePlayerRoute()
+		},
 		func() { a.WelcomeWindow.MinimizePlayer() },
 	)
+	if s.Mini != nil && s.Mini.IsOpen() {
+		s.Mini.Window().Hide()
+	}
+	if s.Core.Info.Snapshot().InMiniPlayer {
+		s.Core.Info.Update(func(p *player.Snapshot) { p.InMiniPlayer = false })
+	}
+	a.showWelcome()
 	a.WelcomeWindow.OpenPlayer(host)
 }

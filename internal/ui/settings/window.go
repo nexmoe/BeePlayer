@@ -27,6 +27,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
+	"github.com/nexmoe/BeePlayer/internal/tvcontrol"
 	bui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
@@ -166,6 +167,16 @@ type SettingsWindow struct {
 
 	sduiRev  *ui.Signal[uint64]
 	slotsRev *ui.Signal[uint64]
+
+	// TV / Big Screen adaptation & SafeApply rollback state
+	OnExitBigScreen     func()
+	bigScreenSig        *ui.Signal[bool]
+	bigScreenPrefSig    *ui.Signal[bool]
+	safeApply           *tvcontrol.SafeApplyController
+	safeApplyActive     *ui.Signal[bool]
+	safeApplyLabel      *ui.Signal[string]
+	safeApplyRemaining  *ui.Signal[int]
+	safeApplyTickCancel func()
 }
 
 func (w *SettingsWindow) bindUIContext(c *ui.Context) {
@@ -290,6 +301,12 @@ func New(deps SettingsDeps) *SettingsWindow {
 		highlightKey:         ui.NewSignal(""),
 		advEnabled:           ui.NewSignal(deps.Config.Bool(config.KeyEnableAdvancedSettings)),
 		compactShowingDetail: ui.NewSignal(false),
+		bigScreenSig:         ui.NewSignal(platform.IsTVOrBigScreen()),
+		bigScreenPrefSig:     ui.NewSignal(platform.IsBigScreen()),
+		safeApply:            tvcontrol.NewSafeApplyController(),
+		safeApplyActive:      ui.NewSignal(false),
+		safeApplyLabel:       ui.NewSignal(""),
+		safeApplyRemaining:   ui.NewSignal(0),
 	}
 	for _, id := range []string{
 		PageGeneral, PageLibrary,
@@ -369,7 +386,7 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 		// Group 2: System & Files
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageStorage()),
 	}
-	if !platform.IsMobile() {
+	if !isMobileSettings() {
 		pages = append(pages, withGroup(i18n.T("settings.group.systemFiles"), associations))
 	}
 	pages = append(pages,
@@ -379,8 +396,21 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPagePlugin()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAdvanced()),
 	)
-	if w.deps.Plugins.BuiltinEnabled(plugin.StudioID) {
+	if !isMobileSettings() && w.deps.Plugins.BuiltinEnabled(plugin.StudioID) {
 		pages = append(pages, withGroup(pluginSettingsGroup(loc), w.buildPageReview()))
+	}
+
+	// Filter DesktopOnly sections and items cleanly when running on mobile.
+	if isMobileSettings() {
+		for _, p := range pages {
+			kept := make([]*Section, 0, len(p.Sections))
+			for _, sec := range p.Sections {
+				if f := filterDesktopOnlySection(sec); f != nil {
+					kept = append(kept, f)
+				}
+			}
+			p.Sections = kept
+		}
 	}
 
 	// Append slot-contributed sections (settings.page.<id>.sections) to built-in pages,
@@ -448,6 +478,7 @@ func (w *SettingsWindow) Open(pageID string) {
 
 // Close releases active AI subscriptions and plugin webview hosts.
 func (w *SettingsWindow) Close() {
+	w.stopSafeApplyTicker()
 	if w.aiState != nil {
 		w.aiState.Close()
 	}
@@ -745,6 +776,15 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 		w.sduiRev = sduiRev
 		w.slotsRev = slotsRev
 
+		// Reactively watch TV / Big Screen preference and enable spatial D-pad focus.
+		c.Post(w.syncBigScreenSignals)
+		ui.OnCleanup(platform.WatchTVOrBigScreen(func() {
+			w.postMain(w.syncBigScreenSignals)
+		}))
+		ui.Effect(func() {
+			c.SetSpatialFocus(w.isBigScreen())
+		})
+
 		// Track OS dark mode outside ui.Themed so ThemeSystem responds live to OS changes.
 		sysDark := ui.NewMemo(func() bool { return c.Theme().Dark })
 		themeSig := bindPref(w.deps.Config, config.KeyThemeMaterial,
@@ -824,10 +864,16 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 				s.Align(s.Stretch),
 				s.Dynamic(func() s.Attr {
 					sc := colors()
-					return s.Of(
+					attrs := []s.Attr{
 						s.Background(sc.canvas),
 						s.TextColor(sc.textPrimary),
-					)
+					}
+					if w.isBigScreen() {
+						sz := winSize.Get()
+						m := SettingsTVMetrics(true, sz.Width, sz.Height)
+						attrs = append(attrs, s.Padding(m.OverscanPadY, m.OverscanPadX))
+					}
+					return s.Of(attrs...)
 				}),
 			).Children(func() {
 			ui.Dynamic(func() {
@@ -917,20 +963,27 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 								Style(
 									s.Grow(1),
 									s.MinWidth(0),
-									s.FontSize(20),
 									s.FontWeight(s.Bold),
 									s.LetterSpacing(-0.35),
 									s.SingleLine(true),
 									s.Ellipsis("…"),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+									s.Dynamic(func() s.Attr {
+										m := SettingsTVMetrics(w.isBigScreen(), 0, 0)
+										return s.Of(s.FontSize(m.PageTitleFontSize), s.TextColor(colors().textPrimary))
+									}),
 								)
+							w.renderExitBigScreenButton(colors)
 							w.renderWindowControls(studioColors)
 						})
 					} else {
 						// Compact, calm draggable top titlebar header aligned with macOS traffic lights
-						var trailing func()
-						if customCtrl {
-							trailing = func() { w.renderWindowControls(studioColors) }
+						trailing := func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+								w.renderExitBigScreenButton(colors)
+								if customCtrl {
+									w.renderWindowControls(studioColors)
+								}
+							})
 						}
 						studio.HeaderBar(titleBar, studioColors, studio.HeaderBarOptions{
 							Label:      "Settings Header",
@@ -939,6 +992,13 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 							Trailing:   trailing,
 						})
 					}
+
+					// Inline 10-second auto-rollback confirmation banner for high-risk TV settings
+					ui.Show(func() bool { return w.safeApplyActive != nil && w.safeApplyActive.Get() }, func() {
+						ui.Box().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(0, settingsContentPadX, 12, settingsContentPadX)).Children(func() {
+							w.renderSafeApplyBanner(colors)
+						})
+					})
 
 					// Scrollable page content or instant search results
 					ui.Dynamic(func() {
@@ -1261,6 +1321,7 @@ func (w *SettingsWindow) renderCompactRootView(
 						},
 					)
 				}
+				w.renderExitBigScreenButton(colors)
 			})
 		})
 	})
@@ -1447,6 +1508,16 @@ func (w *SettingsWindow) renderCompactDetailView(
 		}
 	})
 
+	// Inline SafeApply confirmation banner in compact detail view
+	ui.Show(func() bool { return w.safeApplyActive != nil && w.safeApplyActive.Get() }, func() {
+		ui.Box().Style(s.Width(s.Fill), s.NoShrink(true), s.Dynamic(func() s.Attr {
+			px := readPadX()
+			return s.Padding(10, px, 4, px)
+		})).Children(func() {
+			w.renderSafeApplyBanner(colors)
+		})
+	})
+
 	// Scrollable detail page content with compact 16 DIP horizontal padding + SafeArea bottom inset
 	ui.Dynamic(func() {
 		_ = slotsRev.Get()
@@ -1526,11 +1597,14 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 		if sec.Title != "" {
 			if embedded {
 				ui.Text(sec.Title).Style(
-					s.FontSize(14),
 					s.FontWeight(s.Semibold),
 					s.LetterSpacing(-0.1),
 					s.Dynamic(func() s.Attr {
-						return s.TextColor(colors().textPrimary)
+						fs := float32(14)
+						if w.isBigScreen() {
+							fs = SettingsTVMetrics(true, 0, 0).SectionHeaderFontSize
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(colors().textPrimary))
 					}),
 				)
 			} else {
@@ -1539,11 +1613,14 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 					s.Padding(0, 0, 0, settingsCardInnerRailX),
 				).Children(func() {
 					ui.Text(sec.Title).Style(
-						s.FontSize(12),
 						s.FontWeight(s.Semibold),
 						s.LetterSpacing(0.3),
 						s.Dynamic(func() s.Attr {
-							return s.TextColor(colors().textSecondary)
+							fs := float32(12)
+							if w.isBigScreen() {
+								fs = SettingsTVMetrics(true, 0, 0).SectionHeaderFontSize
+							}
+							return s.Of(s.FontSize(fs), s.TextColor(colors().textSecondary))
 						}),
 					)
 				})
@@ -1552,11 +1629,14 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 			rc := &renderCtx{
-				colors:       colors,
-				highlightKey: w.highlightKey,
-				disabled:     sec.Disabled,
-				compact:      compact,
-				embedded:     embedded,
+				colors:        colors,
+				highlightKey:  w.highlightKey,
+				disabled:      sec.Disabled,
+				compact:       compact,
+				bigScreen:     w.isBigScreen,
+				bigScreenPeek: w.isBigScreenPeek,
+				safeApply:     w.BeginSafeApply,
+				embedded:      embedded,
 			}
 
 			if sec.Frameless {

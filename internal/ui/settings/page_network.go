@@ -121,8 +121,9 @@ func (w *SettingsWindow) buildPageNetwork() *Page {
 				},
 			},
 			{
-				ID:    sectionID(PageNetwork, "yt-dlp (On-Demand)"),
-				Title: i18n.T("settings.network.sec.ytdlp"),
+				ID:          sectionID(PageNetwork, "yt-dlp (On-Demand)"),
+				Title:       i18n.T("settings.network.sec.ytdlp"),
+				DesktopOnly: true,
 				Items: []*Item{
 					CustomRow(i18n.T("settings.network.ytdlpStatus"),
 						i18n.T("settings.network.ytdlpStatusDesc"),

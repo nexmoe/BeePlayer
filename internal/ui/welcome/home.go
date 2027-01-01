@@ -477,10 +477,18 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 			s.MinHeight(0),
 			s.Width(s.Fill),
 			s.Dynamic(func() s.Attr {
-				if w.hasHomeSpotlight() {
-					return s.Padding(0, 0, PagePadBottom, 0)
+				padBottom := PagePadBottom
+				if w.isBigScreen() {
+					padBottom = BigScreenOverscanPadY + BigScreenGlyphBarHeight + 16
 				}
-				return s.Padding(PagePadTop, 0, PagePadBottom, 0)
+				if w.hasHomeSpotlight() {
+					return s.Padding(0, 0, padBottom, 0)
+				}
+				padTop := PagePadTop
+				if w.isBigScreen() {
+					padTop = BigScreenOverscanPadY
+				}
+				return s.Padding(padTop, 0, padBottom, 0)
 			}),
 		).Children(emptystate.Viewport(s.Gap(32), func() {
 		ui.Dynamic(func() {
@@ -1231,7 +1239,9 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 								s.TextAlign(s.Start),
 								s.Dynamic(func() s.Attr {
 									fs := float32(40)
-									if isCompactLayout() {
+									if w.isBigScreen() {
+										fs = w.scaleTokens().HeroTitleFontSize
+									} else if isCompactLayout() {
 										fs = 28
 									}
 									if colors().Dark {
@@ -1431,6 +1441,9 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 						s.Width(s.Fill),
 						s.NoShrink(true),
 						s.Dynamic(func() s.Attr {
+							if w.isBigScreen() {
+								return s.Height(254)
+							}
 							if isCompactLayout() {
 								return s.Height(176)
 							}
@@ -1576,11 +1589,34 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 		}
 	}
 
-	btn := ui.ButtonBase().
+	focused := ui.NewSignal(false)
+	scope := "nav:" + NavHome
+	focusKey := "continue:" + item.ID
+	if focusKey == "continue:" {
+		focusKey = fmt.Sprintf("continue:%d", idx)
+	}
+
+	var btn ui.Element
+	btn = ui.ButtonBase().
 		Label("Continue "+item.Title).
 		OnHover(func(in bool) {
 			if in {
 				w.spotlightIdx.Set(idx)
+			}
+		}).
+		OnFocus(func(in bool) {
+			focused.Set(in)
+			if in {
+				w.spotlightIdx.Set(idx)
+				w.setFocusedCard(w.continueContextTarget(item, scope, focusKey))
+				w.scrollFocusedIntoView(btn)
+			} else {
+				w.clearFocusedCard(focusKey)
+			}
+		}).
+		OnLongPress(func() {
+			if w.isBigScreenPeek() {
+				w.OpenCardContextMenu(w.continueContextTarget(item, scope, focusKey))
 			}
 		}).
 		OnClick(openCard).
@@ -1618,12 +1654,17 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 			ui.Animate(spotlightExpandTransition),
 			s.Dynamic(func() s.Attr {
 				activeW, inactiveW, cardH := spotlightCardMetrics(130)
+				dim := s.Of(s.Width(inactiveW), s.Height(cardH))
 				if isActive() {
-					return s.Of(s.Width(activeW), s.Height(cardH))
+					dim = s.Of(s.Width(activeW), s.Height(cardH))
 				}
-				return s.Of(s.Width(inactiveW), s.Height(cardH))
+				if w.isBigScreen() && focused.Get() {
+					return s.Of(dim, s.Scale(BigScreenFocusScale))
+				}
+				return dim
 			}),
 		)
+	w.registerFocusElement(scope, focusKey, btn, idx == 0, openCard)
 
 	btn.Children(func() {
 		activeBmp := func() *ui.Bitmap {
@@ -1659,6 +1700,19 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 				ui.Animate(spotlightSurfaceTransition),
 				s.Dynamic(func() s.Attr {
 					sc := colors()
+					if w.isBigScreen() && focused.Get() {
+						ring := s.Hex("#FFFFFF")
+						if !sc.Dark {
+							ring = sc.Brand
+						}
+						return s.Of(
+							s.Radius(14),
+							s.BorderWidth(BigScreenFocusRingWidth),
+							s.BorderColor(ring),
+							s.Background(s.Hex("#141822")),
+							s.Shadow(s.BoxShadow{Y: 16, Blur: 36, Color: s.RGBA(0, 0, 0, 0.62)}),
+						)
+					}
 					if isActive() {
 						if sc.Dark {
 							return s.Of(
@@ -2172,7 +2226,9 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 								s.TextAlign(s.Start),
 								s.Dynamic(func() s.Attr {
 									fs := float32(40)
-									if isCompactLayout() {
+									if w.isBigScreen() {
+										fs = w.scaleTokens().HeroTitleFontSize
+									} else if isCompactLayout() {
 										fs = 28
 									}
 									if colors().Dark {
@@ -2330,6 +2386,9 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 						s.Width(s.Fill),
 						s.NoShrink(true),
 						s.Dynamic(func() s.Attr {
+							if w.isBigScreen() {
+								return s.Height(254)
+							}
 							if isCompactLayout() {
 								return s.Height(176)
 							}
@@ -2402,11 +2461,34 @@ func (w *WelcomeWindow) renderSpotlightExpandCard(viewCtx context.Context, idx, 
 		})
 	}
 
-	btn := ui.ButtonBase().
+	focused := ui.NewSignal(false)
+	scope := "nav:" + NavHome
+	focusKey := "spotlight:" + card.ID
+	if focusKey == "spotlight:" {
+		focusKey = fmt.Sprintf("spotlight:%d", idx)
+	}
+
+	var btn ui.Element
+	btn = ui.ButtonBase().
 		Label("Spotlight Card "+card.Title).
 		OnHover(func(in bool) {
 			if in {
 				w.spotlightIdx.Set(idx)
+			}
+		}).
+		OnFocus(func(in bool) {
+			focused.Set(in)
+			if in {
+				w.spotlightIdx.Set(idx)
+				w.setFocusedCard(w.mediaCardContextTarget(card, scope, focusKey))
+				w.scrollFocusedIntoView(btn)
+			} else {
+				w.clearFocusedCard(focusKey)
+			}
+		}).
+		OnLongPress(func() {
+			if w.isBigScreenPeek() {
+				w.OpenCardContextMenu(w.mediaCardContextTarget(card, scope, focusKey))
 			}
 		}).
 		OnClick(func() { w.OpenDetail(card.ID) }).
@@ -2421,6 +2503,22 @@ func (w *WelcomeWindow) renderSpotlightExpandCard(viewCtx context.Context, idx, 
 			s.Dynamic(func() s.Attr {
 				sc := colors()
 				activeW, inactiveW, cardH := spotlightCardMetrics(126)
+				if w.isBigScreen() && focused.Get() {
+					ring := s.Hex("#FFFFFF")
+					if !sc.Dark {
+						ring = sc.Brand
+					}
+					return s.Of(
+						s.Width(activeW),
+						s.Height(cardH),
+						s.Radius(14),
+						s.BorderWidth(BigScreenFocusRingWidth),
+						s.BorderColor(ring),
+						s.Scale(BigScreenFocusScale),
+						s.Background(s.Hex("#141822")),
+						s.Shadow(s.BoxShadow{Y: 16, Blur: 36, Color: s.RGBA(0, 0, 0, 0.60)}),
+					)
+				}
 				if isActive() {
 					if sc.Dark {
 						return s.Of(
@@ -2466,6 +2564,7 @@ func (w *WelcomeWindow) renderSpotlightExpandCard(viewCtx context.Context, idx, 
 				)
 			}),
 		)
+	w.registerFocusElement(scope, focusKey, btn, idx == 0, func() { w.OpenDetail(card.ID) })
 
 	// Attach plugin card context menu on showcase strip cards too
 	if slots := w.welcomeCardSlots(); slots.contextMenu {
@@ -2810,6 +2909,7 @@ func (w *WelcomeWindow) renderQuickOpenCard(colors func() studio.Colors) {
 
 func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueItem, colors func() studio.Colors) {
 	hovered := ui.NewSignal(false)
+	focused := ui.NewSignal(false)
 	ratio := item.ProgressRatio()
 
 	posterSourceURL := continuePosterSourceURL(item)
@@ -2871,15 +2971,33 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 				return s.Width(shelfCardWidth(232, 196, 28))
 			}),
 		).Children(func() {
-		ui.ButtonBase().
+		var btn ui.Element
+		scope := "nav:" + NavHome
+		focusKey := "continue-wide:" + item.ID
+		openCard := func() {
+			if item.URL != "" {
+				w.playURL(item.URL)
+			} else if item.MediaID != "" {
+				w.OpenDetail(item.MediaID)
+			}
+		}
+		btn = ui.ButtonBase().
 			Label("Continue "+item.Title).
-			OnClick(func() {
-				if item.URL != "" {
-					w.playURL(item.URL)
-				} else if item.MediaID != "" {
-					w.OpenDetail(item.MediaID)
+			OnFocus(func(in bool) {
+				focused.Set(in)
+				if in {
+					w.setFocusedCard(w.continueContextTarget(item, scope, focusKey))
+					w.scrollFocusedIntoView(btn)
+				} else {
+					w.clearFocusedCard(focusKey)
 				}
 			}).
+			OnLongPress(func() {
+				if w.isBigScreenPeek() {
+					w.OpenCardContextMenu(w.continueContextTarget(item, scope, focusKey))
+				}
+			}).
+			OnClick(openCard).
 			Style(
 				s.Direction(s.Vertical),
 				s.Align(s.Stretch),
@@ -2887,7 +3005,9 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 				s.Width(s.Fill),
 				s.Gap(8),
 				s.Cursor(s.CursorPointer),
-			).Children(func() {
+			)
+		w.registerFocusElement(scope, focusKey, btn, false, openCard)
+		btn.Children(func() {
 			// 16:9 Wide Thumbnail Surface
 			ui.Box().
 				Role(ui.RoleNone).
@@ -2904,7 +3024,20 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 					ui.Animate(detailCardTransition),
 					s.Dynamic(func() s.Attr {
 						sc := colors()
-						if hovered.Get() {
+						if w.isBigScreen() && focused.Get() {
+							ring := s.Hex("#FFFFFF")
+							if !sc.Dark {
+								ring = sc.Brand
+							}
+							return s.Of(
+								s.Background(sc.TileSurface),
+								s.BorderWidth(BigScreenFocusRingWidth),
+								s.BorderColor(ring),
+								s.Scale(BigScreenFocusScale),
+								s.Shadow(s.BoxShadow{Y: 14, Blur: 32, Color: s.RGBA(0, 0, 0, 0.56)}),
+							)
+						}
+						if hovered.Get() || focused.Get() {
 							return s.Of(
 								s.Background(sc.TileSurface),
 								s.BorderColor(sc.WellHoverBorder),
@@ -3276,6 +3409,9 @@ func (w *WelcomeWindow) posterRowItem(viewCtx context.Context, scope string, car
 	ui.Box().Style(
 		s.NoShrink(true),
 		s.Dynamic(func() s.Attr {
+			if w.isBigScreen() {
+				return s.Width(w.scaleTokens().PosterCardWidth)
+			}
 			if isCompactLayout() {
 				return s.Width(124)
 			}
@@ -3502,6 +3638,8 @@ func (w *WelcomeWindow) openHomeCard(card MediaCard, matchTag string) {
 
 func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card MediaCard, colors func() studio.Colors) {
 	hovered := ui.NewSignal(false)
+	focused := ui.NewSignal(false)
+	highlighted := func() bool { return hovered.Get() || focused.Get() }
 	progressRatio := card.ProgressRatio()
 	bottomInset := float32(8)
 	if progressRatio > 0 {
@@ -3510,9 +3648,28 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 	bmpSig, loading := w.loadCardArtwork(viewCtx, card.PosterKey)
 
 	matchTag := "poster:" + scope + ":" + card.ID
-	btn := ui.ButtonBase().
+	focusScope := "nav:" + w.CurrentNav()
+	if strings.HasPrefix(scope, "home:") {
+		focusScope = "nav:" + NavHome
+	}
+	var btn ui.Element
+	btn = ui.ButtonBase().
 		Label(card.Title).
 		OnHover(hovered.Set).
+		OnFocus(func(in bool) {
+			focused.Set(in)
+			if in {
+				w.setFocusedCard(w.mediaCardContextTarget(card, focusScope, matchTag))
+				w.scrollFocusedIntoView(btn)
+			} else {
+				w.clearFocusedCard(matchTag)
+			}
+		}).
+		OnLongPress(func() {
+			if w.isBigScreenPeek() {
+				w.OpenCardContextMenu(w.mediaCardContextTarget(card, focusScope, matchTag))
+			}
+		}).
 		OnClick(func() { w.openHomeCard(card, matchTag) }).
 		Style(
 			s.Direction(s.Vertical),
@@ -3523,6 +3680,7 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 			s.Gap(8),
 			s.Cursor(s.CursorPointer),
 		)
+	w.registerFocusElement(focusScope, matchTag, btn, false, func() { w.openHomeCard(card, matchTag) })
 
 	if slots := w.welcomeCardSlots(); slots.contextMenu {
 		menuRes := slots.registry.ResolveSlot(pluginui.SlotWelcomeCardContextMenu, nil, w.cardEvalCtx(card))
@@ -3582,7 +3740,20 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 						return s.Opacity(0)
 					}
 					sc := colors()
-					if hovered.Get() {
+					if w.isBigScreen() && focused.Get() {
+						ring := s.Hex("#FFFFFF")
+						if !sc.Dark {
+							ring = sc.Brand
+						}
+						return s.Of(
+							s.Background(sc.TileSurface),
+							s.BorderWidth(BigScreenFocusRingWidth),
+							s.BorderColor(ring),
+							s.Scale(BigScreenFocusScale),
+							s.Shadow(s.BoxShadow{Y: 16, Blur: 34, Color: s.RGBA(0, 0, 0, 0.56)}),
+						)
+					}
+					if highlighted() {
 						border := sc.WellHoverBorder
 						shadowColor := s.RGBA(0, 0, 0, 0.45)
 						if !sc.Dark {
@@ -3676,36 +3847,38 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 				})
 
 			}
-			// Center frosted play icon indicator fading in smoothly on hover
-			ui.Box().
-				PassThrough(true).
-				Style(
-					s.Position(s.Absolute),
-					s.Insets(0),
-					s.ZIndex(2),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).Children(func() {
+			// Center frosted play icon indicator fading in smoothly on hover (hidden in TV/Big Screen mode)
+			ui.Show(func() bool { return !w.isBigScreen() }, func() {
 				ui.Box().
 					PassThrough(true).
 					Style(
-						s.Width(42),
-						s.Height(42),
-						s.Radius(21),
+						s.Position(s.Absolute),
+						s.Insets(0),
+						s.ZIndex(2),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Background(s.RGBA(10, 12, 18, 0.68)),
-						s.BorderWidth(1),
-						s.BorderColor(s.RGBA(255, 255, 255, 0.30)),
-						ui.Animate(detailCardTransition),
-						s.Dynamic(func() s.Attr {
-							if hovered.Get() {
-								return s.Of(s.Opacity(1), s.Scale(1.0))
-							}
-							return s.Of(s.Opacity(0), s.Scale(0.86))
-						}),
 					).Children(func() {
-					welcomeFilledPlayIcon(14, whiteIconColor)
+					ui.Box().
+						PassThrough(true).
+						Style(
+							s.Width(42),
+							s.Height(42),
+							s.Radius(21),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(s.RGBA(10, 12, 18, 0.68)),
+							s.BorderWidth(1),
+							s.BorderColor(s.RGBA(255, 255, 255, 0.30)),
+							ui.Animate(detailCardTransition),
+							s.Dynamic(func() s.Attr {
+								if hovered.Get() {
+									return s.Of(s.Opacity(1), s.Scale(1.0))
+								}
+								return s.Of(s.Opacity(0), s.Scale(0.86))
+							}),
+						).Children(func() {
+						welcomeFilledPlayIcon(14, whiteIconColor)
+					})
 				})
 			})
 
@@ -3724,9 +3897,14 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 								s.Background(s.RGBA(10, 12, 16, 0.68)),
 							).Children(func() {
 								ui.Text(tag).Style(
-									s.FontSize(9.5),
 									s.FontWeight(s.Semibold),
 									s.TextColor(s.RGBA(255, 255, 255, 0.95)),
+									s.Dynamic(func() s.Attr {
+										if w.isBigScreen() {
+											return s.FontSize(w.scaleTokens().MinFontSize)
+										}
+										return s.FontSize(9.5)
+									}),
 								)
 							})
 						}
@@ -3825,10 +4003,15 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 							).Children(func() {
 							welcomeFilledStarIcon(9.5, detailHeroGoldColor)
 							ui.Text(fmt.Sprintf("%.1f", card.Rating)).Style(
-								s.FontSize(10),
 								s.FontWeight(s.Semibold),
 								s.FontFeatures("tnum"),
 								s.TextColor(s.Hex("#FFFFFF")),
+								s.Dynamic(func() s.Attr {
+									if w.isBigScreen() {
+										return s.FontSize(w.scaleTokens().MinFontSize)
+									}
+									return s.FontSize(10)
+								}),
 							)
 						})
 					}
@@ -3890,15 +4073,18 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 				Label("Poster Title "+card.Title).
 				Style(
 					s.Width(s.Fill),
-					s.FontSize(13),
 					s.SingleLine(true),
 					s.Ellipsis("…"),
 					s.TextAlign(s.Start),
 					s.Dynamic(func() s.Attr {
-						if hovered.Get() {
-							return s.Of(s.FontWeight(s.Semibold), s.TextColor(colors().TextPrimary))
+						fs := float32(13)
+						if w.isBigScreen() {
+							fs = w.scaleTokens().CardTitleFontSize
 						}
-						return s.Of(s.FontWeight(s.Medium), s.TextColor(colors().TextPrimary))
+						if highlighted() {
+							return s.Of(s.FontSize(fs), s.FontWeight(s.Semibold), s.TextColor(colors().TextPrimary))
+						}
+						return s.Of(s.FontSize(fs), s.FontWeight(s.Medium), s.TextColor(colors().TextPrimary))
 					}),
 				)
 			if statusText, activeProgress := formatMediaCardStatus(card); statusText != "" {
@@ -3911,17 +4097,20 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 					Label("Poster Progress Text "+card.Title).
 					Style(
 						s.Width(s.Fill),
-						s.FontSize(11.5),
 						s.FontWeight(weight),
 						s.FontFeatures("tnum"),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
 						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr {
-							if activeProgress {
-								return s.TextColor(colors().Brand)
+							fs := float32(11.5)
+							if w.isBigScreen() {
+								fs = w.scaleTokens().SecondaryFontSize
 							}
-							return s.TextColor(colors().TextSecondary)
+							if activeProgress {
+								return s.Of(s.FontSize(fs), s.TextColor(colors().Brand))
+							}
+							return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
 						}),
 					)
 			} else {
@@ -3946,12 +4135,17 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 				if len(metaParts) > 0 {
 					ui.Text(strings.Join(metaParts, " · ")).Style(
 						s.Width(s.Fill),
-						s.FontSize(11.5),
 						s.FontFeatures("tnum"),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
 						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+						s.Dynamic(func() s.Attr {
+							fs := float32(11.5)
+							if w.isBigScreen() {
+								fs = w.scaleTokens().SecondaryFontSize
+							}
+							return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
+						}),
 					)
 				}
 			}
@@ -3972,6 +4166,8 @@ func (w *WelcomeWindow) videoRowItem(viewCtx context.Context, card MediaCard, co
 
 func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, colors func() studio.Colors) {
 	hovered := ui.NewSignal(false)
+	focused := ui.NewSignal(false)
+	highlighted := func() bool { return hovered.Get() || focused.Get() }
 	progressRatio := card.ProgressRatio()
 	bottomInset := float32(7)
 	if progressRatio > 0 {
@@ -3983,9 +4179,26 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 	}
 	bmpSig, loading := w.loadCardArtwork(viewCtx, artKey)
 
-	ui.ButtonBase().
+	focusScope := "nav:" + w.CurrentNav()
+	focusKey := "video:" + card.ID
+	var btn ui.Element
+	btn = ui.ButtonBase().
 		Label(card.Title).
 		OnHover(hovered.Set).
+		OnFocus(func(in bool) {
+			focused.Set(in)
+			if in {
+				w.setFocusedCard(w.mediaCardContextTarget(card, focusScope, focusKey))
+				w.scrollFocusedIntoView(btn)
+			} else {
+				w.clearFocusedCard(focusKey)
+			}
+		}).
+		OnLongPress(func() {
+			if w.isBigScreenPeek() {
+				w.OpenCardContextMenu(w.mediaCardContextTarget(card, focusScope, focusKey))
+			}
+		}).
 		OnClick(func() { w.OpenDetail(card.ID) }).
 		Style(
 			s.Direction(s.Vertical),
@@ -3995,7 +4208,9 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 			s.MinWidth(0),
 			s.Gap(8),
 			s.Cursor(s.CursorPointer),
-		).Children(func() {
+		)
+	w.registerFocusElement(focusScope, focusKey, btn, false, func() { w.OpenDetail(card.ID) })
+	btn.Children(func() {
 		// 16:9 Widescreen Video Thumbnail Surface
 		ui.Box().
 			Role(ui.RoleNone).
@@ -4012,7 +4227,20 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 				ui.Animate(detailCardTransition),
 				s.Dynamic(func() s.Attr {
 					sc := colors()
-					if hovered.Get() {
+					if w.isBigScreen() && focused.Get() {
+						ring := s.Hex("#FFFFFF")
+						if !sc.Dark {
+							ring = sc.Brand
+						}
+						return s.Of(
+							s.Background(sc.TileSurface),
+							s.BorderWidth(BigScreenFocusRingWidth),
+							s.BorderColor(ring),
+							s.Scale(BigScreenFocusScale),
+							s.Shadow(s.BoxShadow{Y: 16, Blur: 34, Color: s.RGBA(0, 0, 0, 0.56)}),
+						)
+					}
+					if highlighted() {
 						return s.Of(
 							s.Background(sc.TileSurface),
 							s.BorderColor(sc.WellHoverBorder),
@@ -4061,36 +4289,38 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 				})
 
 			}
-			// Hover center Play overlay
-			ui.Box().
-				PassThrough(true).
-				Style(
-					s.Position(s.Absolute),
-					s.Insets(0),
-					s.ZIndex(2),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).Children(func() {
+			// Hover center Play overlay (hidden in TV/Big Screen mode)
+			ui.Show(func() bool { return !w.isBigScreen() }, func() {
 				ui.Box().
 					PassThrough(true).
 					Style(
-						s.Width(38),
-						s.Height(38),
-						s.Radius(19),
+						s.Position(s.Absolute),
+						s.Insets(0),
+						s.ZIndex(2),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Background(s.RGBA(10, 12, 16, 0.70)),
-						s.BorderWidth(1),
-						s.BorderColor(s.RGBA(255, 255, 255, 0.28)),
-						ui.Animate(detailCardTransition),
-						s.Dynamic(func() s.Attr {
-							if hovered.Get() {
-								return s.Of(s.Opacity(1), s.Scale(1.0))
-							}
-							return s.Of(s.Opacity(0), s.Scale(0.88))
-						}),
 					).Children(func() {
-					welcomeFilledPlayIcon(13, whiteIconColor)
+					ui.Box().
+						PassThrough(true).
+						Style(
+							s.Width(38),
+							s.Height(38),
+							s.Radius(19),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(s.RGBA(10, 12, 16, 0.70)),
+							s.BorderWidth(1),
+							s.BorderColor(s.RGBA(255, 255, 255, 0.28)),
+							ui.Animate(detailCardTransition),
+							s.Dynamic(func() s.Attr {
+								if hovered.Get() {
+									return s.Of(s.Opacity(1), s.Scale(1.0))
+								}
+								return s.Of(s.Opacity(0), s.Scale(0.88))
+							}),
+						).Children(func() {
+						welcomeFilledPlayIcon(13, whiteIconColor)
+					})
 				})
 			})
 

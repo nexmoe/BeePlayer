@@ -64,28 +64,34 @@ const (
 
 // CinemaOSCLayout holds the responsive layout parameters derived from the live Video Stage width.
 type CinemaOSCLayout struct {
-	Mode          CinemaOSCMode
-	PadX          float32
-	RowGap        float32
-	LeftGap       float32
-	RightGap      float32
-	ClusterGap    float32
-	PlayBtnSize   float32
-	PlayIconSize  float32
-	IconBtnSize   float32
-	IconSize      float32
-	HitSlop       float32
-	TimeFontSize  float32
-	TimePadX      float32
-	SpeedFontSize float32
-	SpeedPadX     float32
-	ShowTotalTime bool
-	ShowChapter   bool
-	ShowSpeed     bool
-	ShowPlaylist  bool
-	ShowSubtitles bool
-	ShowPrev      bool
-	ShowNext      bool
+	Mode                  CinemaOSCMode
+	IsBigScreen           bool
+	PadX                  float32
+	OverscanPadX          float32
+	OverscanPadY          float32
+	RowGap                float32
+	LeftGap               float32
+	RightGap              float32
+	ClusterGap            float32
+	PlayBtnSize           float32
+	PlayIconSize          float32
+	IconBtnSize           float32
+	IconSize              float32
+	HitSlop               float32
+	TimeFontSize          float32
+	TimePadX              float32
+	SpeedFontSize         float32
+	SpeedPadX             float32
+	ChapterFontSize       float32
+	ProgressIdleHeight    float32
+	ProgressFocusedHeight float32
+	ShowTotalTime         bool
+	ShowChapter           bool
+	ShowSpeed             bool
+	ShowPlaylist          bool
+	ShowSubtitles         bool
+	ShowPrev              bool
+	ShowNext              bool
 }
 
 // ComputeCinemaOSCLayout returns the responsive density tier, spacing, sizing, and progressive
@@ -93,108 +99,156 @@ type CinemaOSCLayout struct {
 // All Row 2 icon buttons share an identical square hit box and icon size per tier so
 // every playback control aligns on the exact same optical baseline.
 func ComputeCinemaOSCLayout(stageWidth float32) CinemaOSCLayout {
-	if stageWidth <= 0 || stageWidth >= cinemaOSCWideBreakpoint {
-		return CinemaOSCLayout{
-			Mode:          CinemaOSCModeWide,
-			PadX:          20,
-			RowGap:        10,
-			LeftGap:       8,
-			RightGap:      6,
-			ClusterGap:    10,
-			PlayBtnSize:   32,
-			PlayIconSize:  18,
-			IconBtnSize:   32,
-			IconSize:      18,
-			HitSlop:       4,
-			TimeFontSize:  12.5,
-			TimePadX:      5,
-			SpeedFontSize: 13,
-			SpeedPadX:     6,
-			ShowTotalTime: true,
-			ShowChapter:   true,
-			ShowSpeed:     true,
-			ShowPlaylist:  true,
-			ShowSubtitles: true,
-			ShowPrev:      true,
-			ShowNext:      true,
+	return ComputeCinemaOSCLayoutForBigScreen(stageWidth, platform.IsTVOrBigScreen())
+}
+
+// ComputeCinemaOSCLayoutForBigScreen computes OSC metrics for desktop or 10-foot TV / Big Screen mode.
+func ComputeCinemaOSCLayoutForBigScreen(stageWidth float32, bigScreen bool) CinemaOSCLayout {
+	var lay CinemaOSCLayout
+	switch {
+	case stageWidth <= 0 || stageWidth >= cinemaOSCWideBreakpoint:
+		lay = CinemaOSCLayout{
+			Mode:                  CinemaOSCModeWide,
+			PadX:                  20,
+			RowGap:                10,
+			LeftGap:               8,
+			RightGap:              6,
+			ClusterGap:            10,
+			PlayBtnSize:           32,
+			PlayIconSize:          18,
+			IconBtnSize:           32,
+			IconSize:              18,
+			HitSlop:               4,
+			TimeFontSize:          12.5,
+			TimePadX:              5,
+			SpeedFontSize:         13,
+			SpeedPadX:             6,
+			ChapterFontSize:       12.5,
+			ProgressIdleHeight:    3.5,
+			ProgressFocusedHeight: 5,
+			ShowTotalTime:         true,
+			ShowChapter:           true,
+			ShowSpeed:             true,
+			ShowPlaylist:          true,
+			ShowSubtitles:         true,
+			ShowPrev:              true,
+			ShowNext:              true,
+		}
+	case stageWidth >= cinemaOSCMediumBreakpoint:
+		lay = CinemaOSCLayout{
+			Mode:                  CinemaOSCModeMedium,
+			PadX:                  14,
+			RowGap:                11,
+			LeftGap:               6,
+			RightGap:              5,
+			ClusterGap:            8,
+			PlayBtnSize:           30,
+			PlayIconSize:          17,
+			IconBtnSize:           30,
+			IconSize:              17,
+			HitSlop:               3,
+			TimeFontSize:          12,
+			TimePadX:              4,
+			SpeedFontSize:         12,
+			SpeedPadX:             4,
+			ChapterFontSize:       12,
+			ProgressIdleHeight:    3.5,
+			ProgressFocusedHeight: 5,
+			ShowTotalTime:         true,
+			ShowChapter:           false,
+			ShowSpeed:             true,
+			ShowPlaylist:          true,
+			ShowSubtitles:         true,
+			ShowPrev:              false,
+			ShowNext:              true,
+		}
+	case stageWidth >= cinemaOSCNarrowBreakpoint:
+		lay = CinemaOSCLayout{
+			Mode:                  CinemaOSCModeNarrow,
+			PadX:                  12,
+			RowGap:                11,
+			LeftGap:               5,
+			RightGap:              5,
+			ClusterGap:            8,
+			PlayBtnSize:           28,
+			PlayIconSize:          16,
+			IconBtnSize:           28,
+			IconSize:              16,
+			HitSlop:               2,
+			TimeFontSize:          12,
+			TimePadX:              4,
+			SpeedFontSize:         12,
+			SpeedPadX:             4,
+			ChapterFontSize:       12,
+			ProgressIdleHeight:    3.5,
+			ProgressFocusedHeight: 5,
+			ShowTotalTime:         false,
+			ShowChapter:           false,
+			ShowSpeed:             false,
+			ShowPlaylist:          true,
+			ShowSubtitles:         true,
+			ShowPrev:              false,
+			ShowNext:              true,
+		}
+	default:
+		lay = CinemaOSCLayout{
+			Mode:                  CinemaOSCModeUltraNarrow,
+			PadX:                  10,
+			RowGap:                10,
+			LeftGap:               4,
+			RightGap:              4,
+			ClusterGap:            10,
+			PlayBtnSize:           26,
+			PlayIconSize:          16,
+			IconBtnSize:           26,
+			IconSize:              16,
+			HitSlop:               1,
+			TimeFontSize:          11.5,
+			TimePadX:              3,
+			SpeedFontSize:         11.5,
+			SpeedPadX:             3,
+			ChapterFontSize:       11.5,
+			ProgressIdleHeight:    3.5,
+			ProgressFocusedHeight: 5,
+			ShowTotalTime:         false,
+			ShowChapter:           false,
+			ShowSpeed:             false,
+			ShowPlaylist:          false,
+			ShowSubtitles:         false,
+			ShowPrev:              false,
+			ShowNext:              true,
 		}
 	}
-	if stageWidth >= cinemaOSCMediumBreakpoint {
-		return CinemaOSCLayout{
-			Mode:          CinemaOSCModeMedium,
-			PadX:          14,
-			RowGap:        11,
-			LeftGap:       6,
-			RightGap:      5,
-			ClusterGap:    8,
-			PlayBtnSize:   30,
-			PlayIconSize:  17,
-			IconBtnSize:   30,
-			IconSize:      17,
-			HitSlop:       3,
-			TimeFontSize:  12,
-			TimePadX:      4,
-			SpeedFontSize: 12,
-			SpeedPadX:     4,
-			ShowTotalTime: true,
-			ShowChapter:   false,
-			ShowSpeed:     true,
-			ShowPlaylist:  true,
-			ShowSubtitles: true,
-			ShowPrev:      false,
-			ShowNext:      true,
-		}
+
+	if !bigScreen {
+		return lay
 	}
-	if stageWidth >= cinemaOSCNarrowBreakpoint {
-		return CinemaOSCLayout{
-			Mode:          CinemaOSCModeNarrow,
-			PadX:          12,
-			RowGap:        11,
-			LeftGap:       5,
-			RightGap:      5,
-			ClusterGap:    8,
-			PlayBtnSize:   28,
-			PlayIconSize:  16,
-			IconBtnSize:   28,
-			IconSize:      16,
-			HitSlop:       2,
-			TimeFontSize:  12,
-			TimePadX:      4,
-			SpeedFontSize: 12,
-			SpeedPadX:     4,
-			ShowTotalTime: false,
-			ShowChapter:   false,
-			ShowSpeed:     false,
-			ShowPlaylist:  true,
-			ShowSubtitles: true,
-			ShowPrev:      false,
-			ShowNext:      true,
-		}
+
+	scale14 := func(v float32) float32 {
+		return float32(math.Round(float64(v * tvOSCScaleFactor)))
 	}
-	return CinemaOSCLayout{
-		Mode:          CinemaOSCModeUltraNarrow,
-		PadX:          10,
-		RowGap:        10,
-		LeftGap:       4,
-		RightGap:      4,
-		ClusterGap:    10,
-		PlayBtnSize:   26,
-		PlayIconSize:  16,
-		IconBtnSize:   26,
-		IconSize:      16,
-		HitSlop:       1,
-		TimeFontSize:  11.5,
-		TimePadX:      3,
-		SpeedFontSize: 11.5,
-		SpeedPadX:     3,
-		ShowTotalTime: false,
-		ShowChapter:   false,
-		ShowSpeed:     false,
-		ShowPlaylist:  false,
-		ShowSubtitles: false,
-		ShowPrev:      false,
-		ShowNext:      true,
-	}
+	ovX, ovY := ComputeTVOverscanPadding(stageWidth, 0)
+	lay.IsBigScreen = true
+	lay.OverscanPadX = ovX
+	lay.OverscanPadY = ovY
+	lay.PadX = max(lay.PadX, ovX)
+	lay.RowGap = scale14(lay.RowGap)
+	lay.LeftGap = scale14(lay.LeftGap)
+	lay.RightGap = scale14(lay.RightGap)
+	lay.ClusterGap = scale14(lay.ClusterGap)
+	lay.PlayBtnSize = scale14(lay.PlayBtnSize)
+	lay.PlayIconSize = scale14(lay.PlayIconSize)
+	lay.IconBtnSize = scale14(lay.IconBtnSize)
+	lay.IconSize = scale14(lay.IconSize)
+	lay.HitSlop = scale14(lay.HitSlop)
+	lay.TimeFontSize = 19
+	lay.TimePadX = 8
+	lay.SpeedFontSize = 19
+	lay.SpeedPadX = 10
+	lay.ChapterFontSize = 18
+	lay.ProgressIdleHeight = tvProgressIdleH
+	lay.ProgressFocusedHeight = tvProgressFocusedH
+	return lay
 }
 
 func clampCinemaPopoverWidth(preferred, stageWidth float32) float32 {
@@ -408,8 +462,16 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 		}
 		return winSize.Get().Width
 	})
+	stageHeight := ui.NewMemo(func() float32 {
+		if stageSize != nil {
+			if sh := stageSize.Get().Height; sh > 0 {
+				return sh
+			}
+		}
+		return winSize.Get().Height
+	})
 	layout := ui.NewMemo(func() CinemaOSCLayout {
-		return ComputeCinemaOSCLayout(stageWidth.Get())
+		return ComputeCinemaOSCLayoutForBigScreen(stageWidth.Get(), w.isBigScreen())
 	})
 	timeline := ui.NewMemo(func() bool { return w.snapSig.Get().CanSeek() })
 
@@ -423,12 +485,19 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 		padLeft := lay.PadX + max(float32(0), safe.Left)
 		padRight := lay.PadX + max(float32(0), safe.Right)
 		padBottom := float32(14) + max(float32(0), safe.Bottom)
+		if lay.IsBigScreen {
+			ovX, ovY := ComputeTVOverscanPadding(stageWidth.Get(), stageHeight.Get())
+			padLeft = max(padLeft, ovX)
+			padRight = max(padRight, ovX)
+			padBottom = max(padBottom, ovY)
+		}
 		attrs := []s.Attr{
 			s.Padding(26, padRight, padBottom, padLeft),
 			s.Gap(lay.RowGap),
 		}
-		if w.shouldShowFadeableControls() {
-			attrs = append(attrs, s.Opacity(1), s.Y(0))
+		minimalActive := w.bigScreen.minimalAdjustSig != nil && w.bigScreen.minimalAdjustSig.Get().Kind != TVAdjustNone
+		if w.shouldShowFadeableControls() && !minimalActive {
+			attrs = append(attrs, s.Opacity(w.hdrSurfaceDimFactor()), s.Y(0))
 		} else {
 			attrs = append(attrs, s.Opacity(0), s.Y(8))
 		}
@@ -805,6 +874,9 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 						})
 					})
 			})
+
+		// Row 3 (10-foot TV / Big Screen only): Adaptive input button glyph legend
+		w.renderBigScreenGlyphLegend()
 	})
 }
 
@@ -824,7 +896,7 @@ func (w *MainWindow) renderCinemaTimeDisplay(layout ui.Reader[CinemaOSCLayout]) 
 		)).
 		Style(s.Dynamic(func() s.Attr {
 			lay := layout.Get()
-			return s.Padding(3, lay.TimePadX)
+			return s.Of(s.Padding(3, lay.TimePadX), w.tvFocusRingStyle())
 		})).
 		OnClick(func() {
 			next := !w.showRemainingSig.Peek()
@@ -919,24 +991,25 @@ func (w *MainWindow) renderCinemaChapterButton(layout ui.Reader[CinemaOSCLayout]
 				ui.Animate(cinemaBtnTransition),
 			)).
 			Style(s.Dynamic(func() s.Attr {
+				attrs := []s.Attr{w.tvFocusRingStyle()}
 				if w.chaptersPopoverOpen.Get() {
-					return s.Background(s.RGBA(255, 255, 255, 0.15))
+					attrs = append(attrs, s.Background(s.RGBA(255, 255, 255, 0.15)))
 				}
-				return s.Attr{}
+				return s.Of(attrs...)
 			})).
 			OnClick(w.toggleChaptersPopover).
 			Children(func() {
 				ui.Text(chapterTitle.Get).Style(s.Of(
 					s.Shrink(1),
 					s.MinWidth(0),
-					s.FontSize(12.5),
 					s.FontWeight(s.Medium),
 					s.SingleLine(true),
 					s.Dynamic(func() s.Attr {
+						col := s.RGBA(255, 255, 255, 0.88)
 						if w.chaptersPopoverOpen.Get() {
-							return s.TextColor(s.RGBA(255, 255, 255, 0.98))
+							col = s.RGBA(255, 255, 255, 0.98)
 						}
-						return s.TextColor(s.RGBA(255, 255, 255, 0.88))
+						return s.Of(s.FontSize(layout.Get().ChapterFontSize), s.TextColor(col))
 					}),
 				))
 				ui.Icon(theme.Icon("chevron-right")).Style(s.Of(
@@ -1299,7 +1372,7 @@ func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
 					s.Pressed(s.Scale(1), s.Background(s.Transparent)),
 				)
 			} else {
-				attrs = append(attrs, s.Cursor(s.CursorPointer), hoverAttr, pressAttr)
+				attrs = append(attrs, s.Cursor(s.CursorPointer), hoverAttr, pressAttr, w.tvFocusRingStyle())
 			}
 			if hitSlop > 0 {
 				attrs = append(attrs, s.HitSlop(hitSlop))
@@ -1370,6 +1443,10 @@ func (w *MainWindow) renderCinemaTimelineRow(layout ui.Reader[CinemaOSCLayout], 
 						return i18n.T("osc.network.title")
 					}).Label("Stream status").Style(s.MinWidth(0), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"),
 						s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(s.RGBA(255, 255, 255, 0.8)))
+					return
+				}
+				if layout.Get().IsBigScreen {
+					w.renderBigScreenTimelineSlider(layout)
 					return
 				}
 				stage := w.pluginStageSig.Get()
@@ -1754,6 +1831,7 @@ func (w *MainWindow) renderCinemaSpeedControl(layout ui.Reader[CinemaOSCLayout],
 			return s.Of(
 				s.Padding(3, lay.SpeedPadX),
 				s.Background(bg),
+				w.tvFocusRingStyle(),
 			)
 		})).
 		OnClick(func() {

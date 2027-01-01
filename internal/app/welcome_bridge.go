@@ -272,6 +272,8 @@ func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 			},
 		},
 	})
+	w.OnToggleBigScreen = a.ToggleBigScreenMode
+	w.SetLANPairCallbacks(a.lanPairCallbacks())
 	a.wireReviewWorkbench(w)
 	return w
 }

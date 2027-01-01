@@ -418,6 +418,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 			s.Artist, s.Album = "", ""
 			s.Artwork = nil
 			s.VideoWidth, s.VideoHeight, s.DisplayWidth, s.DisplayHeight = 0, 0, 0, 0
+			s.FPS, s.EstimatedFPS = 0, 0
 			s.VideoHDR = false
 			s.DoviProfile, s.DoviEL, s.HDRFormat = 0, "", ""
 			s.VideoRotation, s.DisplayRotation, s.VideoAspect = 0, 0, 0
@@ -478,6 +479,8 @@ func (c *Core) handleEvent(e mpv.Event) {
 		c.behavior.openMu.Unlock()
 		var playback segmentPlayback
 		var skip *seekRequest
+		// Publish the source rate at FileLoaded, before the first telemetry poll.
+		fps, _ := c.MPV.GetDouble("container-fps")
 		fileFormat, _ := c.MPV.GetString("file-format")
 		ticket := c.prepareWorkers()
 		c.Info.Update(func(s *Snapshot) {
@@ -491,6 +494,7 @@ func (c *Core) handleEvent(e mpv.Event) {
 				s.IsNetworkResource = localPath(displayURL) == ""
 				s.setPlaybackTitle(displayURL, tracked)
 			}
+			s.FPS = fps
 			s.PlaybackGeneration = nextGeneration
 			s.SourceRevision++
 			resetSegments(s)

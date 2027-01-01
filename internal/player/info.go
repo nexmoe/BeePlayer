@@ -284,6 +284,22 @@ func (p *PlaybackInfo) State() model.PlayerState {
 	return p.published().State
 }
 
+// OutputState provides a consistent view for audio focus and display matching
+// without cloning the playlist and tracks on every position update.
+type OutputState struct {
+	State              model.PlayerState
+	PlaybackGeneration uint64
+	IsAudioOnly        model.MediaAudioStatus
+	FPS                float64
+	VideoHDR           bool
+	HDRFormat          string
+}
+
+func (p *PlaybackInfo) OutputState() OutputState {
+	s := p.published()
+	return OutputState{s.State, s.PlaybackGeneration, s.IsAudioOnly, s.FPS, s.VideoHDR, s.HDRFormat}
+}
+
 func (p *PlaybackInfo) canSeek() bool {
 	return p.published().CanSeek()
 }

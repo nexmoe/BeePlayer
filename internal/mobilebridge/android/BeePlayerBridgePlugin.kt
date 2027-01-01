@@ -37,6 +37,7 @@ class BeePlayerBridgePlugin : MyGoPlugin {
     private val workers = Executors.newFixedThreadPool(2)
     private val views = linkedMapOf<Long, MPVSurfaceView>()
     private var focused = false
+    private var preferredRate = 0f
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -62,7 +63,10 @@ class BeePlayerBridgePlugin : MyGoPlugin {
 
     init {
         PluginHost.registerView(pluginID) { context, id, args ->
-            MPVSurfaceView(context, args.getLong("token")).also { views[id] = it }
+            MPVSurfaceView(context, args.getLong("token")).also {
+                views[id] = it
+                if (preferredRate > 0f) it.frameRate(preferredRate)
+            }
         }
         // The process and its plugins survive Activity recreation.
         (context.applicationContext as Application).registerActivityLifecycleCallbacks(KeyForwarder())
@@ -103,7 +107,12 @@ class BeePlayerBridgePlugin : MyGoPlugin {
                 return reply.success(context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
                     modes.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION)
             }
-            "setFrameRate" -> activeView().frameRate(args.getDouble("fps").toFloat())
+            "setFrameRate" -> {
+                // FileLoaded can arrive before MyGo creates the video underlay.
+                if (Build.VERSION.SDK_INT < 30) throw PluginFailure("Unsupported")
+                preferredRate = args.getDouble("fps").toFloat()
+                views.values.lastOrNull()?.frameRate(preferredRate)
+            }
             "enterPiP" -> return BeePlayerPiPActivity.start(activity(), activeView(),
                 args.getInt("width"), args.getInt("height"), reply)
             "brightness" -> {

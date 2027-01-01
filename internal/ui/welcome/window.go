@@ -27,11 +27,14 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/gamepad"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
+	"github.com/nexmoe/BeePlayer/internal/tvcontrol"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/streaminfo"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
@@ -408,8 +411,10 @@ type WelcomeWindow struct {
 	scanDoneDuration time.Duration
 
 	// Optional test/integration hooks.
-	OnOpenFiles func(paths []string)
-	OnOpenURL   func(rawURL string)
+	OnOpenFiles        func(paths []string)
+	OnOpenURL          func(rawURL string)
+	OnToggleBigScreen  func()
+	OnLANPairCallbacks func() tvcontrol.LANPairCallbacks
 
 	// Dual-mode Cinema Library | Studio Culling Workbench state.
 	studio studioModeState
@@ -428,6 +433,36 @@ type WelcomeWindow struct {
 	openURLModalOpen *ui.Signal[bool]
 	openURLInput     *ui.Signal[string]
 	openURLCallback  func(rawURL string, enqueue bool)
+
+	// Single-window Auxiliary Sheet Host (Layer 4 modal/bottom-sheet for desktop aux windows).
+	auxSheetMu    sync.RWMutex
+	auxSheetView  func()
+	auxSheetOpen  *ui.Signal[bool]
+	auxSheetTitle *ui.Signal[string]
+	auxSheetRev   *ui.Signal[uint64]
+
+	// LAN Phone QR Pairing Modal state.
+	lanPairMu            sync.Mutex
+	lanPairCallbacks     tvcontrol.LANPairCallbacks
+	lanPairServer        *tvcontrol.LANPairServer
+	lanPairServerFactory func(tvcontrol.LANPairCallbacks) *tvcontrol.LANPairServer
+	lanPairOpen          *ui.Signal[bool]
+	lanPairInfo          *ui.Signal[tvcontrol.PairingInfo]
+	lanPairErr           *ui.Signal[string]
+	lanPairStatus        *ui.Signal[string]
+	lanPairEvents        *ui.Signal[[]string]
+
+	// 10-foot TV / Big Screen state, spatial focus memory, long-press context menu, and input glyphs.
+	bigScreen      *ui.Signal[bool]
+	reducedGlass   *ui.Signal[bool]
+	inputDevice    *ui.Signal[gamepad.InputDeviceKind]
+	focusMemory    *tvcontrol.FocusMemory
+	focusElMu      sync.Mutex
+	focusEls       map[string]gamepadTarget
+	focusedCard    CardContextTarget
+	hasFocusedCard bool
+	cardMenuOpen   *ui.Signal[bool]
+	cardMenuTarget *ui.Signal[CardContextTarget]
 }
 
 // New constructs a redesigned Kubai Studio WelcomeWindow with optional library,
@@ -548,6 +583,21 @@ func New(deps WelcomeDeps) *WelcomeWindow {
 		playerMinimized:        ui.NewSignal(false),
 		openURLModalOpen:       ui.NewSignal(false),
 		openURLInput:           ui.NewSignal(""),
+		auxSheetOpen:           ui.NewSignal(false),
+		auxSheetTitle:          ui.NewSignal(""),
+		auxSheetRev:            ui.NewSignal(uint64(0)),
+		lanPairOpen:            ui.NewSignal(false),
+		lanPairInfo:            ui.NewSignalFunc(tvcontrol.PairingInfo{}, nil),
+		lanPairErr:             ui.NewSignal(""),
+		lanPairStatus:          ui.NewSignal(""),
+		lanPairEvents:          ui.NewSignalFunc([]string(nil), slices.Equal),
+		bigScreen:              ui.NewSignal(platform.IsTVOrBigScreen()),
+		reducedGlass:           ui.NewSignal(false),
+		inputDevice:            ui.NewSignal(gamepad.DeviceKeyboard),
+		focusMemory:            tvcontrol.NewFocusMemory(128),
+		focusEls:               make(map[string]gamepadTarget),
+		cardMenuOpen:           ui.NewSignal(false),
+		cardMenuTarget:         ui.NewSignalFunc(CardContextTarget{}, nil),
 	}
 	for _, id := range []string{
 		NavHome, NavRecents, NavAllMedia, NavMovies, NavSeries, NavVideos, NavFavorites, NavSources, NavDownloads, NavAbout,
@@ -695,6 +745,7 @@ func (w *WelcomeWindow) Show() *mygo.Window {
 		w.handleDroppedPaths(e.Paths)
 	})
 	win.OnClosed(func() {
+		w.stopLANPairServer()
 		w.cancelCatalogQueries()
 		w.cancelPluginSearch()
 		w.clearScanDoneTimers()
@@ -715,6 +766,7 @@ func (w *WelcomeWindow) Show() *mygo.Window {
 
 // Close closes the WelcomeWindow if open.
 func (w *WelcomeWindow) Close() {
+	w.stopLANPairServer()
 	w.closeSourceSetup()
 	w.cancelCatalogQueries()
 	w.cancelPluginSearch()
@@ -942,10 +994,23 @@ func (w *WelcomeWindow) PopDetail() {
 	w.detailID.Set("")
 	w.detailOverviewExpanded.Set(false)
 	w.closeRematchDialog()
+	w.restoreRememberedFocus()
 }
 
 // NavigateBack handles Back button / Esc / Cmd+[ navigation.
 func (w *WelcomeWindow) NavigateBack() bool {
+	if w.HasCardContextMenu() {
+		w.CloseCardContextMenu()
+		return true
+	}
+	if w.IsLANPairModalOpen() {
+		w.CloseLANPairModal()
+		return true
+	}
+	if w.HasAuxSheet() {
+		w.CloseAuxSheet()
+		return true
+	}
 	if w.openURLModalOpen != nil && w.openURLModalOpen.Peek() {
 		w.closeInlineURLDialog()
 		return true
@@ -1391,7 +1456,20 @@ func (w *WelcomeWindow) View() func() {
 		w.bindPluginSubscriptions()
 		w.watchLibraryGridLimit()
 		viewCtx, viewCancel := context.WithCancel(context.Background())
+		if curBig := platform.IsTVOrBigScreen(); w.bigScreen.Peek() != curBig {
+			w.poster.post(func() {
+				w.bigScreen.Set(curBig)
+			})
+		}
+		unsubBigScreen := platform.WatchTVOrBigScreen(func() {
+			on := platform.IsTVOrBigScreen()
+			w.poster.post(func() {
+				w.bigScreen.Set(on)
+			})
+		})
 		ui.OnCleanup(func() {
+			unsubBigScreen()
+			w.stopLANPairServer()
 			viewCancel()
 			w.cancelPluginSearch()
 			// A post queued on the old view may never run after teardown.
@@ -1455,6 +1533,14 @@ func (w *WelcomeWindow) View() func() {
 			// Subscribe to locale changes so switching language refreshes Welcome in place.
 			_ = c.Locale()
 			sysDark = ui.NewMemo(func() bool { return c.Theme().Dark })
+			ui.Effect(func() {
+				c.SetSpatialFocus(w.isBigScreen())
+			})
+			ui.OnCleanup(func() {
+				if !platform.IsTVOrBigScreen() {
+					c.SetSpatialFocus(false)
+				}
+			})
 		}
 
 		themePref := w.watchThemePref()
@@ -1765,6 +1851,18 @@ func (w *WelcomeWindow) View() func() {
 
 				// Inline Open URL modal dialog (single-window mobile/TV)
 				w.renderInlineOpenURLModal(colors)
+
+				// Adaptive input glyph legend bar in Big Screen / TV mode
+				w.renderInputGlyphLegendBar(colors)
+
+				// Single-window auxiliary tool sheet overlay (ZIndex 26, above PlayerRoute)
+				w.renderAuxSheetOverlay(colors)
+
+				// LAN Phone QR pairing modal (ZIndex 27)
+				w.renderLANPairModal(colors)
+
+				// Inline TV long-press card context menu (ZIndex 28)
+				w.renderCardContextMenuOverlay(colors)
 			})
 	}
 }
@@ -5449,19 +5547,29 @@ func (w *WelcomeWindow) renderSectionHeader(title string, count int, showCount b
 			Role(ui.RoleNone).
 			Label("Section Title "+title).
 			Style(
-				s.FontSize(13.5),
 				s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.1),
 				s.SingleLine(true),
 				s.TextAlign(s.Start),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+				s.Dynamic(func() s.Attr {
+					fs := float32(13.5)
+					if w.isBigScreen() {
+						fs = w.scaleTokens().SectionTitleSize
+					}
+					return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
+				}),
 			)
 		if showCount {
 			ui.Text(fmt.Sprintf("%d", count)).Label("Section Count "+title).Style(
-				s.FontSize(11.5),
 				s.FontWeight(s.Medium),
 				s.FontFeatures("tnum"),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
+				s.Dynamic(func() s.Attr {
+					fs := float32(11.5)
+					if w.isBigScreen() {
+						fs = w.scaleTokens().SecondaryFontSize
+					}
+					return s.Of(s.FontSize(fs), s.TextColor(colors().TextMuted))
+				}),
 			)
 		}
 		ui.Box().Style(s.Grow(1))
@@ -5470,7 +5578,6 @@ func (w *WelcomeWindow) renderSectionHeader(title string, count int, showCount b
 				Label(actionLabel+" "+title).
 				OnClick(onAction).
 				Style(
-					s.Padding(3, 8),
 					s.Radius(6),
 					s.Align(s.Center),
 					s.Justify(s.Center),
@@ -5479,13 +5586,35 @@ func (w *WelcomeWindow) renderSectionHeader(title string, count int, showCount b
 					ui.Animate(studio.RowTransition),
 					s.Dynamic(func() s.Attr {
 						sc := colors()
+						if w.isBigScreen() {
+							tk := w.scaleTokens()
+							return s.Of(
+								s.MinHeight(tk.RowMinHeight),
+								s.Padding(0, 16),
+								s.Radius(12),
+								s.TextColor(sc.TextSecondary),
+								s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
+								bigScreenFocusAttr(sc, tk),
+							)
+						}
 						return s.Of(
+							s.Padding(3, 8),
 							s.TextColor(sc.TextSecondary),
 							s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
 						)
 					}),
 				).Children(func() {
-				ui.Text(actionLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
+				ui.Text(actionLabel).Style(
+					s.FontWeight(s.Medium),
+					s.SingleLine(true),
+					s.Dynamic(func() s.Attr {
+						fs := float32(12)
+						if w.isBigScreen() {
+							fs = w.scaleTokens().SecondaryFontSize
+						}
+						return s.FontSize(fs)
+					}),
+				)
 				welcomeLineIcon("chevron-right", 12, 1.8, studio.SubtleIconColor)
 			})
 		}

@@ -610,16 +610,37 @@ func inspectorTopChromeHeight(titleBar ui.Reader[ui.TitleBar]) float32 {
 	return max(tb.Height, inspectorHeaderMinH) + inspectorTabBarH + inspectorTabStripPad
 }
 
+// EmbeddedView returns a view closure suitable for mounting inside WelcomeWindow's
+// single-window auxiliary sheet without creating a separate OS window.
+func (w *InspectorWindow) EmbeddedView(onClose func()) func() {
+	return func() {
+		ui.OnCleanup(w.Close)
+		w.renderView(true, onClose)
+	}
+}
+
 // View builds the borderless, compact Liquid Glass Dark Cinema HUD Inspector UI.
 func (w *InspectorWindow) View() {
+	w.renderView(false, nil)
+}
+
+func (w *InspectorWindow) renderView(embedded bool, onClose func()) {
 	w.poster.bind()
+	if embedded {
+		if ctx := ui.Current(); ctx != nil {
+			ctx.Post(func() {
+				w.sysInfo.Set(player.ReadInspectorSystemInfo())
+			})
+		}
+		w.startPolling()
+	}
 	ui.OnCleanup(func() {
 		w.stopPolling()
 	})
 	ctx := ui.Current()
 	var titleBar ui.Reader[ui.TitleBar]
 	var vibrant ui.Reader[bool]
-	if ctx != nil {
+	if ctx != nil && !embedded {
 		titleBar = ctx.TitleBar()
 		vibrant = ctx.Vibrancy()
 		ctx.Root().Style(s.Dynamic(func() s.Attr {
@@ -630,8 +651,14 @@ func (w *InspectorWindow) View() {
 		}))
 	}
 
+	topChromeHeight := func() float32 {
+		if embedded {
+			return inspectorTabBarH + inspectorTabStripPad + 6
+		}
+		return inspectorTopChromeHeight(titleBar)
+	}
 	topContentInset := func() float32 {
-		return inspectorTopChromeHeight(titleBar) + 6
+		return topChromeHeight() + 6
 	}
 	bottomContentInset := inspectorFooterH + 12
 
@@ -717,7 +744,7 @@ func (w *InspectorWindow) View() {
 						s.Left(0),
 						s.Right(0),
 						s.Dynamic(func() s.Attr {
-							return s.Height(inspectorTopChromeHeight(titleBar) + 14)
+							return s.Height(topChromeHeight() + 14)
 						}),
 					)
 			})
@@ -729,7 +756,7 @@ func (w *InspectorWindow) View() {
 					s.Left(0),
 					s.Right(0),
 					s.Dynamic(func() s.Attr {
-						return s.Height(inspectorTopChromeHeight(titleBar) + 14)
+						return s.Height(topChromeHeight() + 14)
 					}),
 				)
 			if vibrant != nil {
@@ -754,70 +781,76 @@ func (w *InspectorWindow) View() {
 					s.Align(s.Stretch),
 				).
 				Children(func() {
-					// Frameless hidden-inset draggable header clearing macOS traffic lights or
-					// hosting BeePlayer's custom Windows caption buttons.
-					ui.Row().
-						DragWindow().
-						Style(s.Dynamic(func() s.Attr {
-							var tb ui.TitleBar
-							if titleBar != nil {
-								tb = titleBar.Get()
-							}
-							h := max(tb.Height, inspectorHeaderMinH)
-							if studio.ShowCustomWindowControls(runtime.GOOS, tb) {
-								return s.Of(
-									s.Width(s.Fill),
-									s.Height(h),
-									s.NoShrink(true),
-									s.Padding(0, 8, 0, 14),
-									s.Align(s.Center),
-									s.Justify(s.SpaceBetween),
-									s.Gap(8),
-								)
-							}
-							side := max(tb.Left, tb.Right)
-							if side < 72 {
-								side = 72
-							}
-							return s.Of(
-								s.Width(s.Fill),
-								s.Height(h),
-								s.NoShrink(true),
-								s.Padding(0, side),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-							)
-						})).
-						Children(func() {
-							ui.Text(i18n.T("win.inspector.title")).Style(
-								s.FontSize(12),
-								s.FontWeight(s.Semibold),
-								s.LetterSpacing(-0.1),
-								s.SingleLine(true),
-								s.TextColor(inspectorTextTitle),
-							)
-							ui.Show(func() bool {
+					if !embedded {
+						// Frameless hidden-inset draggable header clearing macOS traffic lights or
+						// hosting BeePlayer's custom Windows caption buttons.
+						ui.Row().
+							DragWindow().
+							Style(s.Dynamic(func() s.Attr {
 								var tb ui.TitleBar
 								if titleBar != nil {
 									tb = titleBar.Get()
 								}
-								return studio.ShowCustomWindowControls(runtime.GOOS, tb)
-							}, func() {
-								studio.WindowControls(studio.WindowControlsOptions{
-									Window:     func() *mygo.Window { w.mu.Lock(); defer w.mu.Unlock(); return w.win },
-									Variant:    studio.WindowControlsCinema,
-									ButtonSize: 26,
-									Radius:     6,
-									IconSize:   11.5,
-									Gap:        3,
-									ForceShow:  true,
+								h := max(tb.Height, inspectorHeaderMinH)
+								if studio.ShowCustomWindowControls(runtime.GOOS, tb) {
+									return s.Of(
+										s.Width(s.Fill),
+										s.Height(h),
+										s.NoShrink(true),
+										s.Padding(0, 8, 0, 14),
+										s.Align(s.Center),
+										s.Justify(s.SpaceBetween),
+										s.Gap(8),
+									)
+								}
+								side := max(tb.Left, tb.Right)
+								if side < 72 {
+									side = 72
+								}
+								return s.Of(
+									s.Width(s.Fill),
+									s.Height(h),
+									s.NoShrink(true),
+									s.Padding(0, side),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+								)
+							})).
+							Children(func() {
+								ui.Text(i18n.T("win.inspector.title")).Style(
+									s.FontSize(12),
+									s.FontWeight(s.Semibold),
+									s.LetterSpacing(-0.1),
+									s.SingleLine(true),
+									s.TextColor(inspectorTextTitle),
+								)
+								ui.Show(func() bool {
+									var tb ui.TitleBar
+									if titleBar != nil {
+										tb = titleBar.Get()
+									}
+									return studio.ShowCustomWindowControls(runtime.GOOS, tb)
+								}, func() {
+									studio.WindowControls(studio.WindowControlsOptions{
+										Window:     func() *mygo.Window { w.mu.Lock(); defer w.mu.Unlock(); return w.win },
+										Variant:    studio.WindowControlsCinema,
+										ButtonSize: 26,
+										Radius:     6,
+										IconSize:   11.5,
+										Gap:        3,
+										ForceShow:  true,
+									})
 								})
 							})
-						})
+					}
 
 					// Floating borderless glass segmented tab bar.
+					tabTopPad := float32(2)
+					if embedded {
+						tabTopPad = 8
+					}
 					ui.Box().
-						Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(2, 14, 8, 14)).
+						Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(tabTopPad, 14, 8, 14)).
 						Children(func() {
 							w.renderSegmentedTabs()
 						})
@@ -865,7 +898,7 @@ func (w *InspectorWindow) View() {
 			}
 
 			// Floating borderless bottom action bar.
-			w.renderFooterBar()
+			w.renderFooterBar(onClose)
 		})
 }
 
@@ -959,7 +992,11 @@ func (w *InspectorWindow) renderSegmentedTabs() {
 		})
 }
 
-func (w *InspectorWindow) renderFooterBar() {
+func (w *InspectorWindow) renderFooterBar(onClose func()) {
+	closeAction := w.Close
+	if onClose != nil {
+		closeAction = onClose
+	}
 	ui.Row().
 		Style(
 			s.Position(s.Absolute),
@@ -1032,7 +1069,7 @@ func (w *InspectorWindow) renderFooterBar() {
 			// Close capsule button.
 			ui.ButtonBase().
 				Label(i18n.T("common.close")).
-				OnClick(w.Close).
+				OnClick(closeAction).
 				Material(glass.Glass{
 					Style:       glass.Regular,
 					Tint:        inspectorGlassBtnTint,

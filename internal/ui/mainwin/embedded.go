@@ -17,7 +17,22 @@ func (w *MainWindow) SetEmbeddedHost(hostWin func() *mygo.Window, onClose, onMin
 	w.embeddedHostWin = hostWin
 	w.embeddedOnClose = onClose
 	w.embeddedOnMin = onMinimize
+	win := w.win
 	w.mu.Unlock()
+	if win != nil && !win.IsDestroyed() {
+		// Unmount the desktop video surface before handing it to the host.
+		w.desktopMounted.Set(false)
+		win.Hide()
+	}
+}
+
+// DetachEmbeddedHost returns playback to the desktop without closing the core.
+func (w *MainWindow) DetachEmbeddedHost() {
+	w.mu.Lock()
+	w.embedded = false
+	w.embeddedHostWin, w.embeddedOnClose, w.embeddedOnMin = nil, nil, nil
+	w.mu.Unlock()
+	w.desktopMounted.Set(true)
 }
 
 // IsEmbedded reports whether MainWindow is mounted as an inline page route
@@ -136,4 +151,3 @@ func HorizontalFoldDivision(res ui.Reserved, winW, winH float32) (topH, bottomRe
 	}
 	return 0, 0, false
 }
-

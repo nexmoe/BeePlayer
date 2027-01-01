@@ -75,6 +75,9 @@ func parseArguments(args []string, cwd string, piped bool) (ipc.OpenRequest, err
 			case "--keep-running":
 				req.KeepRunning = true
 				continue
+			case "--tv", "--big-screen":
+				req.BigScreen = true
+				continue
 			case "--music-mode":
 				req.MusicMode = true
 				continue

@@ -512,8 +512,9 @@ func (w *SettingsWindow) buildPageAssociations() *Page {
 		ShowSubSections: false,
 		Sections: []*Section{
 			{
-				ID:    sectionID(PageAssociations, "File Extensions"),
-				Title: i18n.T("settings.associations.sec.fileExtensions"),
+				ID:          sectionID(PageAssociations, "File Extensions"),
+				Title:       i18n.T("settings.associations.sec.fileExtensions"),
+				DesktopOnly: true,
 				Items: []*Item{
 					// Card 1: Self-contained Associated formats picker + anchored Apply footer
 					CustomRow(i18n.T("settings.associations.formatsTitle"),
@@ -566,8 +567,9 @@ func (w *SettingsWindow) buildPageAssociations() *Page {
 				},
 			},
 			{
-				ID:    sectionID(PageAssociations, "Explorer & Context Menu"),
-				Title: i18n.T("settings.associations.sec.contextMenu"),
+				ID:          sectionID(PageAssociations, "Explorer & Context Menu"),
+				Title:       i18n.T("settings.associations.sec.contextMenu"),
+				DesktopOnly: true,
 				Items: []*Item{
 					SwitchRow(cfg, config.KeyAssocFolderContextMenu,
 						i18n.T("settings.associations.folderContextMenu"),

@@ -106,7 +106,7 @@ func TestCompatMultiCallBinary(t *testing.T) {
 		exit                       int
 	}{
 		{"desktop version", main, "--version", "BeePlayer 9.8.7-qa (abc123, 2026-01-01)", 0},
-		{"desktop help", main, "--help", "Usage: beeplayer [--safe-mode] [--mpv-OPTION[=VALUE]] [--separate-windows] [--music-mode] [--pip] [files...]", 0},
+		{"desktop help", main, "--help", "Usage: beeplayer [--safe-mode] [--tv | --big-screen] [--mpv-OPTION[=VALUE]] [--separate-windows] [--music-mode] [--pip] [files...]", 0},
 		{"CLI version", cli, "--version", "beeplayer-cli 9.8.7-qa", 0},
 		{"CLI help", cli, "--help", cliUsage, 0},
 		{"plugin help", tool, "--help", pluginUsage, 0},

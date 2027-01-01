@@ -43,7 +43,7 @@ func (w *SettingsWindow) buildPageGeneral() *Page {
 						i18n.T("settings.ui.edgeToEdge"),
 						i18n.T("settings.ui.edgeToEdgeDesc"),
 						"titlebar", "borderless", "edge-to-edge",
-					).WithIcon("fullscreen"),
+					).WithIcon("fullscreen").desktopOnly(),
 					SwitchRow(cfg, config.KeyDisableAnimations,
 						i18n.T("settings.ui.disableAnim"),
 						i18n.T("settings.ui.disableAnimDesc"),
@@ -52,8 +52,9 @@ func (w *SettingsWindow) buildPageGeneral() *Page {
 				},
 			},
 			{
-				ID:    sectionID(PageGeneral, "App & Windows"),
-				Title: i18n.T("settings.general.sec.appWindows"),
+				ID:          sectionID(PageGeneral, "App & Windows"),
+				Title:       i18n.T("settings.general.sec.appWindows"),
+				DesktopOnly: true,
 				Items: []*Item{
 					SelectRow(cfg, config.KeyActionAfterLaunch,
 						i18n.T("settings.general.afterLaunch"),

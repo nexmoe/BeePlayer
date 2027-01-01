@@ -85,12 +85,17 @@ func (us *UtilitiesPageState) RefreshStats() {
 	us.segmentMB.Set(formatMB(segmentBytes))
 	us.totalCacheMB.Set(formatMB(segmentBytes + thumbBytes + subBytes + artworkBytes + pluginTempBytes))
 
-	if path, err := exec.LookPath("beeplayer-cli"); err == nil {
-		us.cliPath.Set(path)
-		us.cliStatus.Set(i18n.Tf("settings.utilities.cliInstalledAt", map[string]any{"path": path}))
+	if !isMobileSettings() {
+		if path, err := exec.LookPath("beeplayer-cli"); err == nil {
+			us.cliPath.Set(path)
+			us.cliStatus.Set(i18n.Tf("settings.utilities.cliInstalledAt", map[string]any{"path": path}))
+		} else {
+			us.cliPath.Set("")
+			us.cliStatus.Set(i18n.T("settings.utilities.cliNotInPath"))
+		}
 	} else {
 		us.cliPath.Set("")
-		us.cliStatus.Set(i18n.T("settings.utilities.cliNotInPath"))
+		us.cliStatus.Set("")
 	}
 }
 

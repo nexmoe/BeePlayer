@@ -1,17 +1,13 @@
 package app
 
 import (
-	"container/list"
 	"encoding/json"
 	"net"
 	"net/url"
 	"path/filepath"
-	"reflect"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
@@ -66,7 +62,10 @@ func (a *Application) saveMobileSession() []byte {
 }
 
 func (a *Application) encodeMobileSession(entry model.HistoryEntry) []byte {
-	s := mobileSession{Version: 1, Nav: mobileNav(a.WelcomeWindow)}
+	s := mobileSession{Version: 1}
+	if a.WelcomeWindow != nil {
+		s.Nav = a.WelcomeWindow.CurrentNav()
+	}
 	if !validMobileTab(s.Nav) {
 		s.Nav = welcome.NavHome
 	}
@@ -98,7 +97,9 @@ func (a *Application) pruneMobileCaches() {
 	if a.ThumbnailCache != nil {
 		a.ThumbnailCache.ClearMemoryCache()
 	}
-	clearWelcomePosters(a.WelcomeWindow)
+	if a.WelcomeWindow != nil {
+		a.WelcomeWindow.ClearPosterCache()
+	}
 	// The active review directory owns its visible cards. Only drop the
 	// secondary poster cache shared across directory changes.
 	if h := a.reviewHost; h != nil {
@@ -115,37 +116,5 @@ func (a *Application) pruneMobileCaches() {
 	}
 	if gateway != nil {
 		gateway.ClearMemoryCache()
-	}
-}
-
-// The current welcome API exposes SelectNav but keeps its signal and poster
-// cache private. Keep the compatibility adapter isolated here until welcome
-// exports these two operations. Verify the types before taking addresses,
-// never assume offsets, and access the cache under its own mutex.
-func mobileNav(w *welcome.WelcomeWindow) string {
-	if w != nil {
-		field := reflect.ValueOf(w).Elem().FieldByName("selectedNav")
-		if field.IsValid() && field.Type() == reflect.TypeFor[*ui.Signal[string]]() && !field.IsNil() {
-			return (*ui.Signal[string])(field.UnsafePointer()).Peek()
-		}
-	}
-	return welcome.NavHome
-}
-
-func clearWelcomePosters(w *welcome.WelcomeWindow) {
-	if w == nil {
-		return
-	}
-	v := reflect.ValueOf(w).Elem()
-	lock, lru, posters := v.FieldByName("thumbMu"), v.FieldByName("posterLRU"), v.FieldByName("posters")
-	if !lock.IsValid() || lock.Type() != reflect.TypeFor[sync.Mutex]() || !lru.IsValid() || lru.Type() != reflect.TypeFor[*list.List]() || posters.Kind() != reflect.Map || posters.Type().Key().Kind() != reflect.String {
-		return
-	}
-	mu := (*sync.Mutex)(lock.Addr().UnsafePointer())
-	mu.Lock()
-	defer mu.Unlock()
-	posters.Clear()
-	if !lru.IsNil() {
-		(*list.List)(lru.UnsafePointer()).Init()
 	}
 }

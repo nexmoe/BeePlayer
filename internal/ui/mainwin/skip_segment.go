@@ -38,6 +38,12 @@ func FormatSkipSegmentLabel(seg model.MediaSegment) string {
 }
 
 func (w *MainWindow) skipSegmentBottomInset() float32 {
+	if w.isBigScreen() {
+		if w.shouldShowFadeableControls() {
+			return 148
+		}
+		return tvOverscanMinY
+	}
 	if w.shouldShowFadeableControls() {
 		return skipSegmentBottomWithOSC
 	}
@@ -47,6 +53,10 @@ func (w *MainWindow) skipSegmentBottomInset() float32 {
 func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 	safeArea := ui.Current().SafeArea()
 	rightInsetFor := func(stageW float32, safe ui.Insets) float32 {
+		if w.isBigScreen() {
+			ovX, _ := ComputeTVOverscanPadding(stageW, 0)
+			return ovX
+		}
 		base := skipSegmentRightInset
 		if stageW > 0 && stageW < cinemaOSCMediumBreakpoint {
 			base = 12
@@ -61,14 +71,20 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 		ui.Box().
 			Style(s.Dynamic(func() s.Attr {
 				safe := safeArea.Get()
-				var stageW float32
+				var stageW, stageH float32
 				if stageSize != nil {
-					stageW = stageSize.Get().Width
+					sz := stageSize.Get()
+					stageW, stageH = sz.Width, sz.Height
 				}
 				rightInset := rightInsetFor(stageW, safe)
+				bottomInset := w.skipSegmentBottomInset() + max(float32(0), safe.Bottom)
+				if w.isBigScreen() {
+					_, ovY := ComputeTVOverscanPadding(stageW, stageH)
+					bottomInset = max(bottomInset, ovY)
+				}
 				return s.Of(
 					s.Position(s.Absolute),
-					s.Bottom(w.skipSegmentBottomInset()+max(float32(0), safe.Bottom)),
+					s.Bottom(bottomInset),
 					s.Right(rightInset),
 				)
 			})).
@@ -77,28 +93,38 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 					Role(ui.RoleNone).
 					Label("Skip Segment Pill").
 					Style(
-						s.Height(36),
-						s.Padding(0, 3, 0, 0),
 						s.Radius(999),
 						s.BorderWidth(1),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Overflow(s.Clip),
-						s.Background(s.RGBA(14, 14, 18, 0.84)),
-						s.BorderColor(s.RGBA(255, 255, 255, 0.20)),
 						s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.40)}),
 						s.Enter(s.Opacity(0), s.Y(6)),
 						s.Exit(s.Opacity(0), s.Y(6)),
 						s.Dynamic(func() s.Attr {
+							dim := w.hdrSurfaceDimFactor()
+							tv := w.isBigScreen()
+							pillH := float32(36)
+							padRight := float32(3)
+							if tv {
+								pillH = 52
+								padRight = 6
+							}
+							attrs := []s.Attr{
+								s.Height(pillH),
+								s.Padding(0, padRight, 0, 0),
+								s.Background(s.RGBA(14, 14, 18, 0.84*dim)),
+								s.BorderColor(s.RGBA(255, 255, 255, 0.20*dim)),
+							}
 							var stageW float32
 							if stageSize != nil {
 								stageW = stageSize.Get().Width
 							}
-							if stageW <= 0 {
-								return s.Attr{}
+							if stageW > 0 {
+								ri := rightInsetFor(stageW, safeArea.Get())
+								attrs = append(attrs, s.MaxWidth(max(float32(120), stageW-2*ri)))
 							}
-							ri := rightInsetFor(stageW, safeArea.Get())
-							return s.MaxWidth(max(float32(120), stageW-2*ri))
+							return s.Of(attrs...)
 						}),
 					)
 				if !w.disableAnimSig.Peek() {
@@ -115,17 +141,35 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 						Style(
 							s.Shrink(1),
 							s.MinWidth(0),
-							s.Height(34),
-							s.Padding(0, 12, 0, 14),
 							s.Radius(999, 0, 0, 999),
 							s.Align(s.Center),
 							s.Justify(s.Center),
-							s.Gap(6),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12))),
 							s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.18))),
+							s.Dynamic(func() s.Attr {
+								if w.isBigScreen() {
+									return s.Of(s.Height(50), s.Padding(0, 18, 0, 20), s.Gap(10), w.tvFocusRingStyle())
+								}
+								return s.Of(s.Height(34), s.Padding(0, 12, 0, 14), s.Gap(6))
+							}),
 						).
 						Children(func() {
+							ui.Show(w.isBigScreen, func() {
+								ui.Box().PassThrough(true).Style(
+									s.Padding(2, 8),
+									s.Radius(6),
+									s.Background(s.RGBA(255, 255, 255, 0.16)),
+								).Children(func() {
+									ui.Text(func() string {
+										return confirmGlyphLabel(w.bigScreen.inputDeviceSig.Get())
+									}).PassThrough(true).Style(
+										s.FontSize(14),
+										s.FontWeight(s.Bold),
+										s.TextColor(s.RGBA(255, 255, 255, 0.96)),
+									)
+								})
+							})
 							ui.Text(func() string {
 								snap := w.snapSig.Get()
 								if snap.ActiveSegment == nil {
@@ -137,20 +181,38 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 								Style(
 									s.Shrink(1),
 									s.MinWidth(0),
-									s.FontSize(12.5),
 									s.FontWeight(s.Semibold),
 									s.SingleLine(true),
 									s.Ellipsis("…"),
-									s.TextColor(s.RGBA(255, 255, 255, 0.96)),
+									s.Dynamic(func() s.Attr {
+										dim := w.hdrSurfaceDimFactor()
+										fs := float32(12.5)
+										if w.isBigScreen() {
+											fs = 18.5
+										}
+										return s.Of(
+											s.FontSize(fs),
+											s.TextColor(s.RGBA(255, 255, 255, 0.96*dim)),
+										)
+									}),
 								)
 							ui.Icon(theme.Icon("next")).
 								Role(ui.RoleNone).
 								PassThrough(true).
 								Style(
-									s.Width(13),
-									s.Height(13),
 									s.NoShrink(true),
-									s.TextColor(s.RGBA(255, 255, 255, 0.86)),
+									s.Dynamic(func() s.Attr {
+										dim := w.hdrSurfaceDimFactor()
+										sz := float32(13)
+										if w.isBigScreen() {
+											sz = 18
+										}
+										return s.Of(
+											s.Width(sz),
+											s.Height(sz),
+											s.TextColor(s.RGBA(255, 255, 255, 0.86*dim)),
+										)
+									}),
 								)
 						})
 
@@ -173,26 +235,38 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size]) {
 							}
 						}).
 						Style(
-							s.Width(28),
-							s.Height(28),
 							s.Margin(0, 0, 0, 3),
-							s.Radius(14),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.NoShrink(true),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
 							s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.20))),
+							s.Dynamic(func() s.Attr {
+								if w.isBigScreen() {
+									return s.Of(s.Width(40), s.Height(40), s.Radius(20), w.tvFocusRingStyle())
+								}
+								return s.Of(s.Width(28), s.Height(28), s.Radius(14))
+							}),
 						).
 						Children(func() {
 							ui.Icon(theme.Icon("x")).
 								Role(ui.RoleNone).
 								PassThrough(true).
 								Style(
-									s.Width(12),
-									s.Height(12),
 									s.NoShrink(true),
-									s.TextColor(s.RGBA(255, 255, 255, 0.78)),
+									s.Dynamic(func() s.Attr {
+										dim := w.hdrSurfaceDimFactor()
+										sz := float32(12)
+										if w.isBigScreen() {
+											sz = 16
+										}
+										return s.Of(
+											s.Width(sz),
+											s.Height(sz),
+											s.TextColor(s.RGBA(255, 255, 255, 0.78*dim)),
+										)
+									}),
 								)
 						})
 				})

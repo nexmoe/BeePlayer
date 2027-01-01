@@ -48,6 +48,7 @@ type AppActions struct {
 	OpenLogWindow         func()
 	OpenAboutWindow       func()
 	OpenGuideWindow       func()
+	ToggleBigScreenMode   func()
 	ToggleMusicMode       func(core *player.Core)
 	TogglePIP             func(core *player.Core)
 	ToggleFullScreen      func(core *player.Core)

@@ -226,8 +226,20 @@ type indexedLogEntry struct {
 	Entry logger.Entry
 }
 
+// EmbeddedView returns a view closure suitable for mounting inside WelcomeWindow's
+// single-window auxiliary sheet without creating a separate OS window.
+func (w *LogWindow) EmbeddedView(onClose func()) func() {
+	return func() {
+		w.renderView(onClose)
+	}
+}
+
 // View builds the native MyGo live log viewer UI.
 func (w *LogWindow) View() {
+	w.renderView(nil)
+}
+
+func (w *LogWindow) renderView(_ func()) {
 	w.poster.bind()
 	p := resolvePalette(w.cfg)
 
@@ -299,7 +311,7 @@ func (w *LogWindow) View() {
 					Children(func() {
 						ui.Text(e.Time.Format("15:04:05.000")).
 							Style(s.Width(82), s.FontSize(11), s.TextColor(p.TextMuted))
-						ui.Text("[" + e.Subsystem + "]").
+						ui.Text("["+e.Subsystem+"]").
 							Style(s.Width(74), s.FontSize(11), s.FontWeight(s.Medium), s.SingleLine(true))
 						ui.Text(strings.ToUpper(e.Level.String())).
 							Style(s.Width(20), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(levelColor(e.Level)))

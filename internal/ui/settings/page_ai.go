@@ -26,7 +26,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/harness/mcp"
 	"github.com/nexmoe/BeePlayer/internal/harness/skills"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
-	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 )
 
@@ -1322,25 +1321,22 @@ func (as *AIPageState) DeleteSkill(_ context.Context, name string) error {
 
 func (w *SettingsWindow) buildPageAI() *Page {
 	as := w.aiState
-	var mcpSettings []*Item
-	if !platform.IsMobile() {
-		mcpSettings = append(mcpSettings,
-			SwitchRow(w.deps.Config, config.KeyMCPServerEnabled,
-				i18n.T("settings.ai.mcp.localServer"), i18n.T("settings.ai.mcp.localServerDesc"),
-				"mcp", "streamable http", "localhost",
-			).WithIcon("plug"),
-			CustomRow(
-				i18n.T("settings.ai.mcp.clientConfig"), i18n.T("settings.ai.mcp.clientConfigDesc"),
-				w.renderMCPClientConfig, "mcp", "mcp.json", "streamable http",
-			).WithIcon("terminal"),
-		)
+	mcpSettings := []*Item{
+		SwitchRow(w.deps.Config, config.KeyMCPServerEnabled,
+			i18n.T("settings.ai.mcp.localServer"), i18n.T("settings.ai.mcp.localServerDesc"),
+			"mcp", "streamable http", "localhost",
+		).WithIcon("plug").desktopOnly(),
+		CustomRow(
+			i18n.T("settings.ai.mcp.clientConfig"), i18n.T("settings.ai.mcp.clientConfigDesc"),
+			w.renderMCPClientConfig, "mcp", "mcp.json", "streamable http",
+		).WithIcon("terminal").desktopOnly(),
+		CustomRow(
+			i18n.T("settings.ai.mcp.title"),
+			i18n.T("settings.ai.mcp.desc"),
+			func(rc *renderCtx) { w.renderAISectionMCP(rc, as) },
+			"mcp", "model context protocol", "stdio", "sse", "http", "mcp.json", "tools", "server", "approval",
+		).WithIcon("plug").WithFullWidth(),
 	}
-	mcpSettings = append(mcpSettings, CustomRow(
-		i18n.T("settings.ai.mcp.title"),
-		i18n.T("settings.ai.mcp.desc"),
-		func(rc *renderCtx) { w.renderAISectionMCP(rc, as) },
-		"mcp", "model context protocol", "stdio", "sse", "http", "mcp.json", "tools", "server", "approval",
-	).WithIcon("plug").WithFullWidth())
 	return &Page{
 		ID:              PageAI,
 		Title:           i18n.T("settings.ai.title"),
@@ -1348,8 +1344,9 @@ func (w *SettingsWindow) buildPageAI() *Page {
 		ShowSubSections: false,
 		Sections: []*Section{
 			{
-				ID:    sectionID(PageAI, "Local Coding CLIs"),
-				Title: i18n.T("settings.ai.sec.localCLIs"),
+				ID:          sectionID(PageAI, "Local Coding CLIs"),
+				Title:       i18n.T("settings.ai.sec.localCLIs"),
+				DesktopOnly: true,
 				Items: []*Item{
 					CustomRow(
 						i18n.T("settings.ai.cli.title"),

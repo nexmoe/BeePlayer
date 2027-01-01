@@ -442,8 +442,12 @@ type SearchIndex struct {
 // NewSearchIndex builds a full-text search index from the given pages.
 func NewSearchIndex(pages []*Page) *SearchIndex {
 	idx := &SearchIndex{}
+	mobile := isMobileSettings()
 	for _, p := range pages {
 		for _, sec := range p.Sections {
+			if sec == nil || (mobile && sec.DesktopOnly) {
+				continue
+			}
 			for _, item := range sec.Items {
 				idx.collectItem(p, sec, item)
 			}
@@ -454,6 +458,9 @@ func NewSearchIndex(pages []*Page) *SearchIndex {
 
 func (idx *SearchIndex) collectItem(p *Page, sec *Section, item *Item) {
 	if item == nil || item.IsCardBreak {
+		return
+	}
+	if isMobileSettings() && item.DesktopOnly {
 		return
 	}
 	if item.Title != "" || item.Description != "" || len(item.Keywords) > 0 || item.PrefKey != "" {
@@ -579,12 +586,22 @@ type Page struct {
 
 // Section represents a titled group of settings cards within a page.
 type Section struct {
-	ID        string
-	Title     string
-	Items     []*Item
-	Disabled  func() bool
-	Visible   func() bool
-	Frameless bool
+	ID          string
+	Title       string
+	Items       []*Item
+	Disabled    func() bool
+	Visible     func() bool
+	Frameless   bool
+	DesktopOnly bool
+}
+
+// desktopOnly marks the entire section as desktop-only so it is automatically
+// hidden and excluded from search on mobile platforms.
+func (sec *Section) desktopOnly() *Section {
+	if sec != nil {
+		sec.DesktopOnly = true
+	}
+	return sec
 }
 
 // Item represents one declarative row or block inside a Section.
@@ -596,8 +613,18 @@ type Item struct {
 	PrefKey     config.Key
 	Children    []*Item
 	IsCardBreak bool
+	DesktopOnly bool
 	fullWidth   bool
 	Render      func(rc *renderCtx)
+}
+
+// desktopOnly marks this settings item as desktop-only so it is automatically
+// hidden and excluded from search on mobile platforms.
+func (it *Item) desktopOnly() *Item {
+	if it != nil {
+		it.DesktopOnly = true
+	}
+	return it
 }
 
 // WithIcon attaches a crisp Kubai line icon to a settings row.
@@ -626,7 +653,7 @@ func (it *Item) WithNested(children ...*Item) *Item {
 		childRC.indent = true
 		inset := rc.nestedLeftInset()
 		for _, ch := range children {
-			if ch == nil || ch.Render == nil {
+			if ch == nil || ch.Render == nil || (isMobileSettings() && ch.DesktopOnly) {
 				continue
 			}
 			renderInsetHairline(rc, inset, ch.Title)
@@ -656,7 +683,7 @@ func (it *Item) WithNestedWhen(cfg *config.Store, key config.Key, children ...*I
 				childRC.indent = true
 				inset := rc.nestedLeftInset()
 				for _, ch := range children {
-					if ch == nil || ch.Render == nil {
+					if ch == nil || ch.Render == nil || (isMobileSettings() && ch.DesktopOnly) {
 						continue
 					}
 					renderInsetHairline(rc, inset, ch.Title)
@@ -674,17 +701,37 @@ func CardBreak() *Item {
 }
 
 type renderCtx struct {
-	colors       func() kubaiColors
-	highlightKey *ui.Signal[string]
-	disabled     func() bool
-	compact      func() bool
-	embedded     bool
-	indent       bool
-	iconColumn   bool
+	colors        func() kubaiColors
+	highlightKey  *ui.Signal[string]
+	disabled      func() bool
+	compact       func() bool
+	bigScreen     func() bool
+	bigScreenPeek func() bool
+	safeApply     func(label string, apply func() error, rollback func()) error
+	embedded      bool
+	indent        bool
+	iconColumn    bool
 }
 
 func (rc *renderCtx) isCompact() bool {
 	return rc != nil && rc.compact != nil && rc.compact()
+}
+
+func (rc *renderCtx) isBigScreen() bool {
+	return rc != nil && rc.bigScreen != nil && rc.bigScreen()
+}
+
+func (rc *renderCtx) isBigScreenPeek() bool {
+	if rc == nil {
+		return false
+	}
+	if rc.bigScreenPeek != nil {
+		return rc.bigScreenPeek()
+	}
+	if rc.bigScreen != nil {
+		return ui.Untrack(rc.bigScreen)
+	}
+	return false
 }
 
 func (rc *renderCtx) isHighlighted(title string, key config.Key) bool {
@@ -733,10 +780,37 @@ func settingsSegmented(rc *renderCtx, selected *ui.Signal[int], labels ...string
 }
 
 func settingsSlider(rc *renderCtx, value *ui.Signal[float64], minVal, maxVal, step float64) ui.Element {
+	var sl ui.Element
 	if step > 0 {
-		return studio.Slider(value, minVal, maxVal, rc.studioColors, ui.SliderOptions{Step: step})
+		sl = studio.Slider(value, minVal, maxVal, rc.studioColors, ui.SliderOptions{Step: step})
+	} else {
+		sl = studio.Slider(value, minVal, maxVal, rc.studioColors)
 	}
-	return studio.Slider(value, minVal, maxVal, rc.studioColors)
+	// Ensure smooth D-pad / Left-Right arrow stepping in TV/Big Screen & keyboard navigation.
+	effStep := step
+	if effStep <= 0 {
+		effStep = (maxVal - minVal) / 20.0
+		if effStep <= 0 {
+			effStep = 1
+		}
+	}
+	sl.OnKey(func(ev ui.KeyEvent) bool {
+		if rc != nil && rc.disabled != nil && rc.disabled() {
+			return false
+		}
+		switch ev.Key {
+		case ui.KeyLeft:
+			next := max(minVal, value.Peek()-effStep)
+			value.Set(next)
+			return true
+		case ui.KeyRight:
+			next := min(maxVal, value.Peek()+effStep)
+			value.Set(next)
+			return true
+		}
+		return false
+	})
+	return sl
 }
 
 func (rc *renderCtx) cardPadX() float32 {
@@ -935,20 +1009,46 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 		}
 		return sc.hoverBg
 	}
+	resolveRowMetrics := func() (minH, padV, titleFS, descFS float32, semibold bool) {
+		minH, padV, titleFS, descFS = rowMinH, rowPadV, titleFontSize, descFontSize
+		semibold = titleWeight == s.Semibold
+		if rc.isBigScreen() {
+			m := SettingsTVMetrics(true, 0, 0)
+			minH = max(minH, m.RowMinHeight)
+			padV = max(padV, m.RowPadV)
+			titleFS = m.TitleFontSize
+			descFS = m.DescFontSize
+			semibold = true
+		} else if rc.indent {
+			titleFS = 12.5
+		}
+		return
+	}
+	resolveWeight := func(semibold bool) s.Attr {
+		if semibold {
+			return s.FontWeight(s.Semibold)
+		}
+		return s.FontWeight(s.Medium)
+	}
 
 	if stackWhenCompact && rc.isCompact() {
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.MinHeight(rowMinH),
 			s.Gap(10),
-			s.Padding(rowPadV, padX, rowPadV, leftPad),
 			ui.Animate(settingsRowTransition),
 			s.Dynamic(func() s.Attr {
 				sc := rc.sc()
-				if rc.isHighlighted(title, key) {
-					return s.Background(sc.brand.Alpha(0.12))
+				minH, padV, _, _, _ := resolveRowMetrics()
+				attrs := []s.Attr{
+					s.MinHeight(minH),
+					s.Padding(padV, padX, padV, leftPad),
 				}
-				return s.Hover(s.Background(rowHoverBg(sc)))
+				if rc.isHighlighted(title, key) {
+					attrs = append(attrs, s.Background(sc.brand.Alpha(0.12)))
+				} else {
+					attrs = append(attrs, s.Hover(s.Background(rowHoverBg(sc))))
+				}
+				return s.Of(attrs...)
 			}),
 		).Children(func() {
 			ui.Row().Style(
@@ -960,24 +1060,26 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 					renderCardIconSlot(rc, icon, title)
 				}
 				ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					fontSize := titleFontSize
-					if rc.indent {
-						fontSize = 12.5
-					}
 					ui.Text(title).Style(
-						s.FontSize(fontSize),
-						s.FontWeight(titleWeight),
 						s.Dynamic(func() s.Attr {
-							return s.TextColor(rc.sc().textPrimary)
+							_, _, titleFS, _, semibold := resolveRowMetrics()
+							return s.Of(
+								s.FontSize(titleFS),
+								resolveWeight(semibold),
+								s.TextColor(rc.sc().textPrimary),
+							)
 						}),
 					)
 					if descFn != nil {
 						ui.Show(func() bool { return descFn() != "" }, func() {
 							ui.Text(descFn).Style(
-								s.FontSize(descFontSize),
 								s.LineHeight(1.42),
 								s.Dynamic(func() s.Attr {
-									return s.TextColor(rc.sc().textSecondary)
+									_, _, _, descFS, _ := resolveRowMetrics()
+									return s.Of(
+										s.FontSize(descFS),
+										s.TextColor(rc.sc().textSecondary),
+									)
 								}),
 							)
 						})
@@ -997,17 +1099,22 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.MinHeight(rowMinH),
 		s.Align(s.Center),
 		s.Gap(iconGap),
-		s.Padding(rowPadV, padX, rowPadV, leftPad),
 		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := rc.sc()
-			if rc.isHighlighted(title, key) {
-				return s.Background(sc.brand.Alpha(0.12))
+			minH, padV, _, _, _ := resolveRowMetrics()
+			attrs := []s.Attr{
+				s.MinHeight(minH),
+				s.Padding(padV, padX, padV, leftPad),
 			}
-			return s.Hover(s.Background(rowHoverBg(sc)))
+			if rc.isHighlighted(title, key) {
+				attrs = append(attrs, s.Background(sc.brand.Alpha(0.12)))
+			} else {
+				attrs = append(attrs, s.Hover(s.Background(rowHoverBg(sc))))
+			}
+			return s.Of(attrs...)
 		}),
 	).Children(func() {
 		if !rc.indent && (icon != "" || rc.iconColumn) {
@@ -1015,24 +1122,26 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 		}
 
 		ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			fontSize := titleFontSize
-			if rc.indent {
-				fontSize = 12.5
-			}
 			ui.Text(title).Style(
-				s.FontSize(fontSize),
-				s.FontWeight(titleWeight),
 				s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.sc().textPrimary)
+					_, _, titleFS, _, semibold := resolveRowMetrics()
+					return s.Of(
+						s.FontSize(titleFS),
+						resolveWeight(semibold),
+						s.TextColor(rc.sc().textPrimary),
+					)
 				}),
 			)
 			if descFn != nil {
 				ui.Show(func() bool { return descFn() != "" }, func() {
 					ui.Text(descFn).Style(
-						s.FontSize(descFontSize),
 						s.LineHeight(1.42),
 						s.Dynamic(func() s.Attr {
-							return s.TextColor(rc.sc().textSecondary)
+							_, _, _, descFS, _ := resolveRowMetrics()
+							return s.Of(
+								s.FontSize(descFS),
+								s.TextColor(rc.sc().textSecondary),
+							)
 						}),
 					)
 				})
@@ -1054,7 +1163,21 @@ func SwitchRow(cfg *config.Store, key config.Key, title, desc string, keywords .
 	it.Render = func(rc *renderCtx) {
 		sig := bindPref(cfg, key,
 			func() bool { return cfg.Bool(key) },
-			func(v bool) { _ = cfg.Set(key, v) },
+			func(v bool) {
+				if rc != nil && rc.safeApply != nil && rc.isBigScreenPeek() && isHighRiskTVSetting(key) {
+					prev := cfg.Bool(key)
+					if prev == v {
+						return
+					}
+					_ = rc.safeApply(title, func() error {
+						return cfg.Set(key, v)
+					}, func() {
+						_ = cfg.Set(key, prev)
+					})
+					return
+				}
+				_ = cfg.Set(key, v)
+			},
 		)
 		renderCompactInlineRowShell(rc, it.Icon, title, desc, key, func() {
 			sw := settingsSwitch(rc, sig, "").Label(title)
@@ -1095,6 +1218,38 @@ func SelectRow(cfg *config.Store, key config.Key, title, desc string, options []
 			return cfg.String(key)
 		}
 		write := func(v string) {
+			if rc != nil && rc.safeApply != nil && rc.isBigScreenPeek() && isHighRiskTVSetting(key) {
+				if useInt {
+					prev := cfg.Int(key)
+					next, ok := intByVal[v]
+					if !ok {
+						n, err := strconv.Atoi(v)
+						if err != nil {
+							return
+						}
+						next = n
+					}
+					if prev == next {
+						return
+					}
+					_ = rc.safeApply(title, func() error {
+						return cfg.Set(key, next)
+					}, func() {
+						_ = cfg.Set(key, prev)
+					})
+					return
+				}
+				prev := cfg.String(key)
+				if prev == v {
+					return
+				}
+				_ = rc.safeApply(title, func() error {
+					return cfg.Set(key, v)
+				}, func() {
+					_ = cfg.Set(key, prev)
+				})
+				return
+			}
 			if useInt {
 				if n, ok := intByVal[v]; ok {
 					_ = cfg.Set(key, n)
@@ -1432,7 +1587,6 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 				Label(title).
 				Style(
 					s.Width(s.Fill),
-					s.MinHeight(46),
 					s.Padding(10, settingsCardPadX),
 					s.Align(s.Center),
 					s.Gap(settingsCardIconGap),
@@ -1440,10 +1594,14 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 					ui.Animate(settingsRowTransition),
 					s.Dynamic(func() s.Attr {
 						sc := rc.sc()
-						if rc.isHighlighted(title, "") {
-							return s.Background(sc.brand.Alpha(0.12))
+						minH := float32(46)
+						if rc.isBigScreen() {
+							minH = SettingsTVMetrics(true, 0, 0).RowMinHeight
 						}
-						return s.Hover(s.Background(sc.hoverBg))
+						if rc.isHighlighted(title, "") {
+							return s.Of(s.MinHeight(minH), s.Background(sc.brand.Alpha(0.12)))
+						}
+						return s.Of(s.MinHeight(minH), s.Hover(s.Background(sc.hoverBg)))
 					}),
 				).
 				Children(func() {
@@ -1452,15 +1610,25 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 					}
 					ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						ui.Text(title).Style(
-							s.FontSize(13),
 							s.FontWeight(s.Medium),
-							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
+							s.Dynamic(func() s.Attr {
+								fs := float32(13)
+								if rc.isBigScreen() {
+									fs = SettingsTVMetrics(true, 0, 0).TitleFontSize
+								}
+								return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textPrimary))
+							}),
 						)
 						if desc != "" {
 							ui.Text(desc).Style(
-								s.FontSize(11.5),
 								s.LineHeight(1.4),
-								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+								s.Dynamic(func() s.Attr {
+									fs := float32(11.5)
+									if rc.isBigScreen() {
+										fs = SettingsTVMetrics(true, 0, 0).DescFontSize
+									}
+									return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textSecondary))
+								}),
 							)
 						}
 					})
@@ -1493,7 +1661,7 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 				childRC.indent = true
 				inset := rc.nestedLeftInset()
 				for _, child := range children {
-					if child == nil || child.Render == nil {
+					if child == nil || child.Render == nil || (isMobileSettings() && child.DesktopOnly) {
 						continue
 					}
 					renderInsetHairline(rc, inset, child.Title)
@@ -1568,12 +1736,20 @@ func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...strin
 						renderCardIconSlot(rc, it.Icon, title)
 					}
 					ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-							return s.TextColor(rc.sc().textPrimary)
+						ui.Text(title).Style(s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+							fs := float32(13)
+							if rc.isBigScreen() {
+								fs = SettingsTVMetrics(true, 0, 0).TitleFontSize
+							}
+							return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textPrimary))
 						}))
 						if desc != "" {
-							ui.Text(desc).Style(s.FontSize(11.5), s.LineHeight(1.4), s.Dynamic(func() s.Attr {
-								return s.TextColor(rc.sc().textSecondary)
+							ui.Text(desc).Style(s.LineHeight(1.4), s.Dynamic(func() s.Attr {
+								fs := float32(11.5)
+								if rc.isBigScreen() {
+									fs = SettingsTVMetrics(true, 0, 0).DescFontSize
+								}
+								return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textSecondary))
 							}))
 						}
 					})

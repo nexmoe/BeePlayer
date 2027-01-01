@@ -247,9 +247,25 @@ func (w *FilterWindow) UpdateTitle() {
 	}
 }
 
+// EmbeddedView returns a view closure suitable for mounting inside WelcomeWindow's
+// single-window auxiliary sheet without creating a separate OS window.
+func (w *FilterWindow) EmbeddedView(onClose func()) func() {
+	return func() {
+		ui.OnCleanup(w.Close)
+		w.renderView(true, onClose)
+	}
+}
+
 // View renders the active filters list, preset sheet dialog, and saved filters library.
 func (w *FilterWindow) View() {
+	w.renderView(false, nil)
+}
+
+func (w *FilterWindow) renderView(embedded bool, _ func()) {
 	w.poster.bind()
+	if embedded {
+		w.reloadSaved()
+	}
 	p := resolvePalette(w.cfg)
 
 	ui.Row().

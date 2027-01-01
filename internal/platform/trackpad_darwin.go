@@ -12,7 +12,10 @@ import (
 func WatchTrackpad(win *mygo.Window, pinchPhase func(active bool, x, y float32), pressure func(stage int, x, y float32)) func() {
 	const magnify, pressureEvent = 30, 34
 	const began, ended, canceled = 1 << 0, 1 << 3, 1 << 4
-	window := objc.ID(win.NativeHandle())
+	window := appKitWindow(win)
+	if window == 0 {
+		return func() {}
+	}
 	events := objc.ID(objc.GetClass("NSEvent"))
 	block := objc.NewBlock(func(_ objc.Block, event objc.ID) objc.ID {
 		if event.Send(objc.RegisterName("window")) != window {

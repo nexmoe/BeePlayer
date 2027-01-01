@@ -87,6 +87,8 @@ func parseArgs(args []string, cwd string, piped bool) (options, error) {
 			req.Stdin = false
 		case "--keep-running":
 			req.KeepRunning = true
+		case "--tv", "--big-screen":
+			req.BigScreen = true
 		case "--music-mode":
 			req.MusicMode = true
 		case "--pip":

@@ -211,11 +211,19 @@ func audioDelayRow(cfg *config.Store) *Item {
 					renderCardIconSlot(rc, it.Icon, title)
 				}
 				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textPrimary)
+					ui.Text(title).Style(s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+						fs := float32(13)
+						if rc.isBigScreen() {
+							fs = SettingsTVMetrics(true, 0, 0).TitleFontSize
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textPrimary))
 					}))
-					ui.Text(desc).Style(s.FontSize(11.5), s.LineHeight(1.4), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textSecondary)
+					ui.Text(desc).Style(s.LineHeight(1.4), s.Dynamic(func() s.Attr {
+						fs := float32(11.5)
+						if rc.isBigScreen() {
+							fs = SettingsTVMetrics(true, 0, 0).DescFontSize
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textSecondary))
 					}))
 				})
 			})
@@ -403,11 +411,19 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 					renderCardIconSlot(rc, it.Icon, title)
 				}
 				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textPrimary)
+					ui.Text(title).Style(s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+						fs := float32(13)
+						if rc.isBigScreen() {
+							fs = SettingsTVMetrics(true, 0, 0).TitleFontSize
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textPrimary))
 					}))
-					ui.Text(desc).Style(s.FontSize(11.5), s.LineHeight(1.4), s.Dynamic(func() s.Attr {
-						return s.TextColor(rc.sc().textSecondary)
+					ui.Text(desc).Style(s.LineHeight(1.4), s.Dynamic(func() s.Attr {
+						fs := float32(11.5)
+						if rc.isBigScreen() {
+							fs = SettingsTVMetrics(true, 0, 0).DescFontSize
+						}
+						return s.Of(s.FontSize(fs), s.TextColor(rc.sc().textSecondary))
 					}))
 				})
 			})

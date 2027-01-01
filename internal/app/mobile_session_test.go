@@ -32,7 +32,7 @@ func TestMobileSession(t *testing.T) {
 		a.WelcomeWindow = welcome.New(welcome.WelcomeDeps{})
 		a.restoreMobileSession(state)
 		// Then the tab and position return without launching a player.
-		if mobileNav(a.WelcomeWindow) != welcome.NavDownloads || h.Entries()[0].Progress != entry.Progress {
+		if a.WelcomeWindow.CurrentNav() != welcome.NavDownloads || h.Entries()[0].Progress != entry.Progress {
 			t.Fatalf("state=%s history=%v", state, h.Entries())
 		}
 		entry.Date = entry.Date.Add(time.Hour)
@@ -58,7 +58,7 @@ func TestMobileSession(t *testing.T) {
 		// and subscriptions survive.
 		a.pruneMobileCaches()
 		a.pruneMobileCaches()
-		if host.cachedPoster(key) != nil || host.recency.Len() != 0 || len(host.listeners) != 1 || mobileNav(a.WelcomeWindow) != welcome.NavAllMedia {
+		if host.cachedPoster(key) != nil || host.recency.Len() != 0 || len(host.listeners) != 1 || a.WelcomeWindow.CurrentNav() != welcome.NavAllMedia {
 			t.Fatal("cleanup retained posters or reset the active view")
 		}
 	})
@@ -83,7 +83,7 @@ func TestMobileSession(t *testing.T) {
 		a.WelcomeWindow.SelectNav(welcome.NavSources)
 		for _, data := range [][]byte{nil, []byte("{"), []byte(`{"version":1,"nav":"plugin:foo"}`), []byte(`{"version":2,"nav":"downloads"}`), make([]byte, 32768)} {
 			a.restoreMobileSession(data)
-			if mobileNav(a.WelcomeWindow) != welcome.NavSources {
+			if a.WelcomeWindow.CurrentNav() != welcome.NavSources {
 				t.Fatalf("unexpected navigation on invalid state")
 			}
 		}

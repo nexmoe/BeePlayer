@@ -81,14 +81,19 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 						if !opts.usePagePadX && opts.padX == 0 {
 							bleedX = currentPagePadX()
 						}
-						return s.Margin(-shelfShadowBleedTop, -bleedX, -shelfShadowBleedBottom, -bleedX)
+						bleedTop := shelfShadowBleedTop
+						bleedBottom := shelfShadowBleedBottom
+						if w.isBigScreen() {
+							bleedTop = 36
+							bleedBottom = 60
+						}
+						return s.Margin(-bleedTop, -bleedX, -bleedBottom, -bleedX)
 					}),
 				).
 				Children(func() {
 					ui.Row().
 						Style(
 							s.Align(s.Start),
-							s.Gap(opts.gap),
 							s.Dynamic(func() s.Attr {
 								padR := float32(2)
 								padL := float32(0)
@@ -100,14 +105,25 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 									padR = px
 									padL = px
 								}
-								return s.Padding(2+shelfShadowBleedTop, padR, 4+shelfShadowBleedBottom, padL)
+								gap := opts.gap
+								bleedTop := shelfShadowBleedTop
+								bleedBottom := shelfShadowBleedBottom
+								if w.isBigScreen() {
+									gap = max(opts.gap, BigScreenShelfGap)
+									bleedTop = 36
+									bleedBottom = 60
+								}
+								return s.Of(
+									s.Gap(gap),
+									s.Padding(2+bleedTop, padR, 4+bleedBottom, padL),
+								)
 							}),
 						).
 						Children(children)
 				})
 
-			// Floating Left "<" button (desktop/medium only; hidden on compact where users scroll directly)
-			ui.Show(func() bool { return !isCompactLayout() && scroll.X() > shelfEdgeEpsilon }, func() {
+			// Floating Left "<" button (desktop/medium only; hidden on compact and Big Screen TV)
+			ui.Show(func() bool { return !isCompactLayout() && !w.isBigScreen() && scroll.X() > shelfEdgeEpsilon }, func() {
 				renderShelfNavButton(
 					"Scroll Left "+opts.label,
 					i18n.T("welcome.shelf.prev"),
@@ -119,9 +135,9 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 				)
 			})
 
-			// Floating Right ">" button (desktop/medium only; hidden on compact where users scroll directly)
+			// Floating Right ">" button (desktop/medium only; hidden on compact and Big Screen TV)
 			ui.Show(func() bool {
-				if isCompactLayout() {
+				if isCompactLayout() || w.isBigScreen() {
 					return false
 				}
 				maxX := scroll.MaxX()

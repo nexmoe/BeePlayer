@@ -12,6 +12,7 @@ import (
 type OpenRequest struct {
 	Files           []string          `json:"files"`
 	MPVOptions      map[string]string `json:"mpvOptions,omitempty"`
+	BigScreen       bool              `json:"bigScreen,omitempty"`
 	SeparateWindows bool              `json:"separateWindows,omitempty"`
 	MusicMode       bool              `json:"musicMode,omitempty"`
 	PIP             bool              `json:"pip,omitempty"`

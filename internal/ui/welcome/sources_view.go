@@ -316,20 +316,77 @@ func (w *WelcomeWindow) renderSourcesHeaderRight(colors func() studio.Colors) {
 					})
 			})
 
+			w.renderLANPairHeaderBtn(colors)
 			w.renderMinimalAddSourceIconBtn(colors)
 			ui.Show(isCompactLayout, func() {
 				w.renderCompactAboutHeaderBtn(colors, nil)
 			})
 		})
 	}, func() {
-		// Empty state: desktop collapses header to a clean drag spacer because the
-		// enabled sources list has a primary "Add Source" CTA; keep compact controls on phone.
-		ui.Show(isCompactLayout, func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				w.renderMinimalAddSourceIconBtn(colors)
-				w.renderCompactAboutHeaderBtn(colors, nil)
+		// Empty state: keep Pair Phone action visible in Big Screen mode and compact controls on phone.
+		ui.Show(func() bool { return isCompactLayout() || w.isBigScreen() }, func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+				w.renderLANPairHeaderBtn(colors)
+				ui.Show(isCompactLayout, func() {
+					w.renderMinimalAddSourceIconBtn(colors)
+					w.renderCompactAboutHeaderBtn(colors, nil)
+				})
 			})
 		})
+	})
+}
+
+func (w *WelcomeWindow) renderLANPairHeaderBtn(colors func() studio.Colors) {
+	label := welcomeText("Pair Phone (QR)", "手机扫码配对")
+	ui.ButtonBase().
+		Label(label).
+		Tooltip(label).
+		OnClick(func() { _, _ = w.OpenLANPairModal() }).
+		Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Gap(8),
+			s.NoShrink(true),
+			s.Cursor(s.CursorPointer),
+			s.Dynamic(func() s.Attr {
+				sc := colors()
+				if w.isBigScreen() {
+					tk := w.scaleTokens()
+					return s.Of(
+						s.Height(tk.RowMinHeight),
+						s.Padding(0, 18),
+						s.Radius(14),
+						s.Background(sc.HoverBg),
+						s.BorderWidth(1),
+						s.BorderColor(sc.CardBorder),
+						s.TextColor(sc.TextPrimary),
+						bigScreenFocusAttr(sc, tk),
+					)
+				}
+				return s.Of(
+					s.Height(36),
+					s.Padding(0, 12),
+					s.Radius(18),
+					s.Background(sc.HoverBg),
+					s.BorderWidth(1),
+					s.BorderColor(sc.CardBorder),
+					s.TextColor(sc.TextPrimary),
+					s.Hover(s.Background(sc.WellBg)),
+				)
+			}),
+		).Children(func() {
+		welcomeLineIcon("globe", 15, 1.9, studio.PrimaryIconColor)
+		ui.Text(label).Style(
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+			s.Dynamic(func() s.Attr {
+				fs := float32(12.5)
+				if w.isBigScreen() {
+					fs = w.scaleTokens().BodyFontSize
+				}
+				return s.FontSize(fs)
+			}),
+		)
 	})
 }
 
@@ -437,11 +494,18 @@ func (w *WelcomeWindow) renderNoEnabledSources(colors func() studio.Colors) {
 			"连接本地文件夹、云存储、NAS、媒体服务器或片源插件，自动构建统一海报墙。",
 		),
 		Colors: studio.EmptyStatePalette(colors),
-		Actions: []emptystate.Action{{
-			Label:   sourcesT("welcome.sources.addBtn", "Add Source", "添加片源"),
-			Primary: true,
-			OnClick: func() { w.openAddSourceModal() },
-		}},
+		Actions: []emptystate.Action{
+			{
+				Label:   sourcesT("welcome.sources.addBtn", "Add Source", "添加片源"),
+				Primary: true,
+				OnClick: func() { w.openAddSourceModal() },
+			},
+			{
+				Label:   welcomeText("Pair Phone (QR)", "手机扫码配对"),
+				Primary: false,
+				OnClick: func() { _, _ = w.OpenLANPairModal() },
+			},
+		},
 	})
 }
 

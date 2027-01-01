@@ -68,6 +68,9 @@ func detailDangerIconColor(dark bool) s.Color {
 }
 
 func detailActionHeight() float32 {
+	if platform.IsTVOrBigScreen() {
+		return BigScreenRowMinHeight
+	}
 	if isCompactLayout() {
 		return 44
 	}
@@ -1083,7 +1086,9 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr {
 							fs := float32(44)
-							if isCompactLayout() {
+							if w.isBigScreen() {
+								fs = 48
+							} else if isCompactLayout() {
 								fs = 28
 							}
 							if heroMode && colors().Dark {
@@ -1443,9 +1448,14 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						// Iconic Capsule Play CTA Button (White on Dark, Crisp Ink on Light)
 						if catalog.playable() {
 							playLabel := detailPlayCTALabelForSeason(det, activeSeason)
-							ui.ButtonBase().
+							playBtn := ui.ButtonBase().
 								Label(playLabel).
 								OnClick(func() { w.playDetailMediaForSeason(det, activeSeason) }).
+								OnFocus(func(in bool) {
+									if in {
+										w.rememberFocus("detail:"+mediaID, "play-cta")
+									}
+								}).
 								Style(
 									s.Radius(999),
 									s.Align(s.Center),
@@ -1461,6 +1471,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 											sizeAttr = s.Of(s.MinWidth(140), s.Padding(0, 20))
 										}
 										sizeAttr = s.Of(sizeAttr, s.Height(height), s.MinHeight(height))
+										focusAttr := bigScreenFocusAttr(colors(), w.scaleTokens())
 										if colors().Dark {
 											return s.Of(
 												sizeAttr,
@@ -1469,6 +1480,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 												s.Shadow(s.BoxShadow{Y: 6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.36)}),
 												s.Hover(s.Background(s.Hex("#EEF1F5")), s.Shadow(s.BoxShadow{Y: 8, Blur: 28, Color: s.RGBA(0, 0, 0, 0.44)})),
 												s.Pressed(s.Background(s.Hex("#E2E5EA")), s.Scale(0.98)),
+												focusAttr,
 											)
 										}
 										return s.Of(
@@ -1478,6 +1490,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 											s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.16)}),
 											s.Hover(s.Background(s.Hex("#1F2937"))),
 											s.Pressed(s.Background(s.Hex("#030712")), s.Scale(0.98)),
+											focusAttr,
 										)
 									}),
 								).Children(func() {
@@ -1488,12 +1501,19 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									return s.Hex("#FFFFFF")
 								})
 								ui.Text(playLabel).Style(
-									s.FontSize(15),
 									s.FontWeight(s.Semibold),
 									s.FontFeatures("tnum"),
 									s.SingleLine(true),
+									s.Dynamic(func() s.Attr {
+										fs := float32(15)
+										if w.isBigScreen() {
+											fs = w.scaleTokens().BodyFontSize
+										}
+										return s.FontSize(fs)
+									}),
 								)
 							})
+							w.registerFocusElement("detail:"+mediaID, "play-cta", playBtn, true, func() { w.playDetailMediaForSeason(det, activeSeason) })
 
 						}
 						w.renderDetailOrigins(mediaID, colors)
