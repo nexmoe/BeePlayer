@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -37,7 +38,8 @@ func TestBigScreenLaunch(t *testing.T) {
 	}
 }
 
-func TestBigScreenDesktop(t *testing.T) {
+func newBigScreenDesktop(t *testing.T) *Application {
+	t.Helper()
 	// MyGo's simulated desktop is process-global. Isolate it as in TestStorageDesktop.
 	const child = storageDesktopTest
 	if os.Getenv(child) != "1" {
@@ -47,13 +49,13 @@ func TestBigScreenDesktop(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestBigScreenDesktop$", "-test.v")
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^"+t.Name()+"$", "-test.v")
 		home := t.TempDir()
 		cmd.Env = append(os.Environ(), child+"=1", "APPDATA="+home, "USERPROFILE="+home, "XDG_CONFIG_HOME="+home)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("desktop: %v\n%s", err, out)
 		}
-		return
+		return nil
 	}
 	a, err := NewApplication(t.TempDir())
 	if err != nil {
@@ -63,6 +65,22 @@ func TestBigScreenDesktop(t *testing.T) {
 	setStoragePreference(t, a.Config, config.KeyDownloadDir, t.TempDir())
 	t.Cleanup(func() { mygo.RunOnMain(func() { _ = a.Shutdown() }) })
 	mygo.RunOnMain(func() { a.initializeWindows("test", "test") })
+	return a
+}
+
+// A native full-screen window creates a separate Space on macOS.
+func fillsBigScreen(win *mygo.Window) bool {
+	if runtime.GOOS == "darwin" {
+		return !win.IsFullScreen() && win.Bounds() == mygo.Screen.DisplayMatching(win.Bounds()).Bounds
+	}
+	return win.IsFullScreen()
+}
+
+func TestBigScreenDesktop(t *testing.T) {
+	a := newBigScreenDesktop(t)
+	if a == nil {
+		return
+	}
 	t.Run("user switches to TV from View and returns to a windowed desktop", func(t *testing.T) {
 		// Given the desktop shortcut before a movie has opened.
 		item := a.Menu.BuildAppMenu().ItemByID("view.bigScreenMode")
@@ -73,7 +91,7 @@ func TestBigScreenDesktop(t *testing.T) {
 		mygo.RunOnMain(func() { item.Click(item, nil) })
 		// Then the library fills the only window until the user exits.
 		w := a.WelcomeWindow.Window()
-		if w == nil || !w.IsFullScreen() || len(apptest.Windows()) != 1 || !platform.IsBigScreen() || !platform.IsSingleWindow() || platform.DeviceForm(1280, 720) != platform.FormTV {
+		if w == nil || !fillsBigScreen(w) || len(apptest.Windows()) != 1 || !platform.IsBigScreen() || !platform.IsSingleWindow() || platform.DeviceForm(1280, 720) != platform.FormTV {
 			t.Fatal("expected one fullscreen TV library")
 		}
 		item = a.Menu.CurrentMenu().ItemByID("view.bigScreenMode")

@@ -883,6 +883,9 @@ func (w *WelcomeWindow) Show() *mygo.Window {
 		w.mu.Unlock()
 	})
 	win.SetWindowButtonsTheme(studio.WindowButtonsTheme(pref))
+	if platform.BigScreenInPlace {
+		platform.BindBigScreenWindow(win)
+	}
 	return win
 }
 

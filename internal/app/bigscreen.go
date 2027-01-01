@@ -59,7 +59,7 @@ func (a *Application) SetBigScreenMode(on bool) {
 	} else if !platform.IsTVOrBigScreen() {
 		a.disableTVControls()
 	}
-	if w != nil && w.IsOpen() && !platform.IsMobile() {
+	if w != nil && w.IsOpen() && !platform.IsMobile() && !platform.BigScreenInPlace {
 		full := on || a.bigScreen.wasFullscreen
 		if win := w.Window(); win.IsFullScreen() != full {
 			win.SetFullScreen(full)

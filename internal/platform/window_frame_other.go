@@ -15,3 +15,7 @@ func AnimateWindowBounds(win *mygo.Window, targetX, targetY, targetW, targetH in
 	}
 	win.SetBounds(mygo.Rectangle{X: targetX, Y: targetY, Width: targetW, Height: targetH})
 }
+
+const BigScreenInPlace = false
+
+func BindBigScreenWindow(*mygo.Window) {}
