@@ -31,12 +31,20 @@ type DevStreamHandler func(ctx context.Context, stream *DevStreamWriter) error
 // value allows read-only requests. Callbacks may run concurrently.
 type DevAuthPolicy struct {
 	DevModeEnabled    bool
+	MCPServerEnabled  func() bool
 	IsDevLinkedPlugin func(pluginID string) bool
 	AllowReadOnly     func(req DevRequest) bool
 }
 
 func (p DevAuthPolicy) authorize(req DevRequest) DevResponse {
-	if IsDesktopMethod(req.Method) {
+	mcpEnabled := req.MCP && p.MCPServerEnabled != nil && p.MCPServerEnabled()
+	if req.MCP && !mcpEnabled && req.Method != "dev_status" {
+		return DevResponse{Code: "ERR_PERMISSION_MISSING", Error: "BeePlayer MCP server is disabled", Hint: "Enable the BeePlayer MCP Server in Settings → AI Assistant → MCP."}
+	}
+	if access := desktopMethodAccess(req.Method); access != nonDesktopMethod {
+		if mcpEnabled && access == mcpDesktopMethod {
+			return DevResponse{OK: true}
+		}
 		if !p.DevModeEnabled {
 			return DevResponse{Code: "ERR_PERMISSION_MISSING", Error: "Desktop access requires Developer Mode", Hint: "Enable Developer Mode in Settings → Plugins on this computer."}
 		}
@@ -60,7 +68,7 @@ func (p DevAuthPolicy) authorize(req DevRequest) DevResponse {
 		return DevResponse{
 			Code:  "ERR_PERMISSION_MISSING",
 			Error: "this Dev IPC method requires a development plugin or Developer Mode",
-			Hint:  "Link the target plugin as .iinaplugin-dev or enable Developer Mode in Settings → Plugins.",
+			Hint:  "Link the target plugin as .beeplugin-dev or enable Developer Mode in Settings → Plugins.",
 		}
 	default:
 		return DevResponse{Code: "ERR_UNKNOWN_METHOD", Error: "unknown Dev IPC method"}

@@ -302,3 +302,81 @@ func TestBeePlayerPermissionsAndExtraBridges(t *testing.T) {
 		t.Fatalf("unregistering extra hosts: %v %+v", err, hosts)
 	}
 }
+
+type testV2VFSHost struct {
+	callbacks map[string]HostCallback
+}
+
+func (h *testV2VFSHost) VFS(_ context.Context, call HostCall) (HostResult, error) {
+	if call.Method != "vfs.registerProvider" {
+		return HostResult{}, fs.ErrInvalid
+	}
+	h.callbacks = call.Callbacks
+	return HostResult{}, nil
+}
+
+func TestPluginCallbackErrorsPreserveRedactedReason(t *testing.T) {
+	diag := NewDiagLog("")
+	diag.RegisterSecret("test.errors", "super-secret-value")
+	host := &testV2VFSHost{}
+	inst, err := NewInstance(InstanceOptions{
+		Root: t.TempDir(),
+		VFS:  host,
+		Diag: diag,
+		Manifest: Manifest{
+			Identifier:          "test.errors",
+			BeePlayerAPIVersion: BeePlayerAPIVersionV2,
+			Permissions:         []string{PermissionBeePlayerSource},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+
+	if _, err := inst.Eval(`
+		beeplayer.vfs.registerProvider({
+			id: "demo",
+			name: "Demo",
+			async listForScan(mode) {
+				if (mode === "message") throw new Error("站点暂时无法访问，请稍后重试");
+				if (mode === "secret") throw new Error("failed with super-secret-value and token=abcd1234\n    at stack:1");
+				if (mode === "empty") return Promise.reject();
+				return [];
+			},
+			list(mode) {
+				if (mode === "sync") throw new Error("sync boom");
+				if (mode === "empty") throw "";
+				return [];
+			}
+		});
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	listForScan := host.callbacks["0.listForScan"]
+	list := host.callbacks["0.list"]
+	if listForScan == nil || list == nil {
+		t.Fatalf("missing vfs callbacks: %+v", host.callbacks)
+	}
+
+	if _, err := listForScan(t.Context(), "message"); err == nil || err.Error() != "站点暂时无法访问，请稍后重试" {
+		t.Fatalf("rejected message error = %v", err)
+	}
+	if _, err := listForScan(t.Context(), "secret"); err == nil ||
+		strings.Contains(err.Error(), "super-secret-value") ||
+		strings.Contains(err.Error(), "abcd1234") ||
+		strings.Contains(err.Error(), "at stack") ||
+		!strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("secret rejection not redacted cleanly: %v", err)
+	}
+	if _, err := listForScan(t.Context(), "empty"); err == nil || err.Error() != "plugin callback listForScan rejected" {
+		t.Fatalf("empty rejection error = %v", err)
+	}
+	if _, err := list(t.Context(), "sync"); err == nil || err.Error() != "sync boom" {
+		t.Fatalf("sync throw error = %v", err)
+	}
+	if _, err := list(t.Context(), "empty"); err == nil || err.Error() != "plugin callback list failed" {
+		t.Fatalf("empty sync throw error = %v", err)
+	}
+}

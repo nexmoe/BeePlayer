@@ -103,9 +103,10 @@ func (c *cli) inspect(ctx context.Context, cmd string, pos []string, f flags) (a
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	req.MCP = c.mcp
 	resp, err := c.client.DevCall(ctx, req)
 	if err != nil {
-		if cmd == "logs" && offline(err) {
+		if cmd == "logs" && !req.MCP && offline(err) {
 			return c.diskLogs(ctx, req.PluginID, f)
 		}
 		return nil, err

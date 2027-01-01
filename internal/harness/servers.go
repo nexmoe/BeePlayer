@@ -9,6 +9,10 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/harness/mcp"
 )
 
+const BeePlayerMCPServerID = "beeplayer_builtin"
+
+var errReservedMCPServer = errors.New("MCP server is managed by BeePlayer")
+
 func (s *Service) ListMCPServers(ctx context.Context) ([]MCPServerConfig, error) {
 	return s.Store.ListMCPServers(ctx)
 }
@@ -37,6 +41,9 @@ func serverOptions(p MCPServerConfig) (mcp.ServerConfig, error) {
 	return normalized[p.ID], err
 }
 func (s *Service) SaveMCPServer(ctx context.Context, p MCPServerConfig) error {
+	if p.ID == BeePlayerMCPServerID {
+		return errReservedMCPServer
+	}
 	cfg, err := serverOptions(p)
 	if err != nil {
 		return err
@@ -53,13 +60,18 @@ func (s *Service) DeleteMCPServer(ctx context.Context, id string) error {
 	if err := s.Store.DeleteMCPServer(ctx, id); err != nil {
 		return err
 	}
-	s.MCP.Disconnect(id)
+	if id != BeePlayerMCPServerID {
+		s.MCP.Disconnect(id)
+	}
 	return nil
 }
 func (s *Service) ImportMCPJSON(ctx context.Context, b []byte) error {
 	servers, err := mcp.ImportConfig(b)
 	if err != nil {
 		return err
+	}
+	if _, exists := servers[BeePlayerMCPServerID]; exists {
+		return errReservedMCPServer
 	}
 	for name, cfg := range servers {
 		data, err := json.Marshal(cfg)
@@ -91,6 +103,9 @@ func (s *Service) ExportMCPJSON(ctx context.Context) ([]byte, error) {
 	return mcp.ExportConfig(servers)
 }
 func (s *Service) ConnectMCP(ctx context.Context, id string) error {
+	if id == BeePlayerMCPServerID {
+		return errReservedMCPServer
+	}
 	p, err := s.Store.GetMCPServer(ctx, id)
 	if err != nil {
 		return err
@@ -105,4 +120,9 @@ func (s *Service) ConnectMCP(ctx context.Context, id string) error {
 	return safeError(s.MCP.Connect(ctx, id, cfg))
 }
 func (s *Service) ReconnectMCP(ctx context.Context, id string) error { return s.ConnectMCP(ctx, id) }
-func (s *Service) DisconnectMCP(id string) error                     { return s.MCP.Disconnect(id) }
+func (s *Service) DisconnectMCP(id string) error {
+	if id == BeePlayerMCPServerID {
+		return errReservedMCPServer
+	}
+	return s.MCP.Disconnect(id)
+}

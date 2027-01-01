@@ -3,6 +3,7 @@ package pluginui
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -170,7 +172,7 @@ func RenderSDUI(surface *SDUISurface, ctx RenderContext) {
 	ui.Dynamic(func() {
 		// Subscribe reactively to surface version signal.
 		_ = surface.VersionSignal().Get()
-		tree := surface.Tree()
+		tree := surface.renderTree()
 		if tree == nil {
 			return
 		}
@@ -191,6 +193,12 @@ func RenderSDUINode(pluginID, surfaceID string, node *SDUINode, ctx RenderContex
 }
 
 func renderNodeWithBoundary(surface *SDUISurface, node *SDUINode, path string, ctx RenderContext) {
+	renderWithCards(surface, node, path, ctx, nil)
+}
+
+// Mount media cards with their shared styles before constructing the
+// widget-specific callbacks and color bindings for other components.
+func renderWithCards(surface *SDUISurface, node *SDUINode, path string, ctx RenderContext, cards *mediaCardGroup) {
 	defer func() {
 		if r := recover(); r != nil {
 			err := fmt.Errorf("SDUI render panic in %s/%s (%s): %v", surface.PluginID, surface.SurfaceID, path, r)
@@ -201,6 +209,20 @@ func renderNodeWithBoundary(surface *SDUISurface, node *SDUINode, path string, c
 			renderErrorBoundaryBadge(ctx, surface.PluginID, surface.SurfaceID, err)
 		}
 	}()
+	if node == nil {
+		return
+	}
+	// Intentional panic test hook for Error Boundary testing.
+	if p, ok := node.Props["__panic"].(string); ok && p != "" {
+		panic(p)
+	}
+	if node.Type == "posterCard" || node.Type == "wideCard" {
+		if cards == nil {
+			cards = &mediaCardGroup{}
+		}
+		cards.render(surface, node, ctx, parseNodeStyle(node.Style))
+		return
+	}
 	renderSDUINode(surface, node, path, ctx)
 }
 
@@ -259,14 +281,14 @@ func emitAction(surface *SDUISurface, ctx RenderContext, spec any, extra map[str
 		}
 		for k, val := range v {
 			if k != "action" {
-				payload[k] = val
+				payload[k] = cloneValue(val)
 			}
 		}
 	default:
 		return
 	}
 	for k, val := range extra {
-		payload[k] = val
+		payload[k] = cloneValue(val)
 	}
 	if action == "" {
 		return
@@ -288,14 +310,6 @@ func nodeStateKey(surface *SDUISurface, node *SDUINode, path string) string {
 }
 
 func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx RenderContext) {
-	if node == nil {
-		return
-	}
-	// Intentional panic test hook for Error Boundary testing.
-	if p, ok := node.Props["__panic"].(string); ok && p != "" {
-		panic(p)
-	}
-
 	styleAttr := parseNodeStyle(node.Style)
 	colorsFn := ctx.studioColors
 
@@ -500,7 +514,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		onChange := node.Props["onChange"]
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10), styleAttr).Children(func() {
 			if len(tabLabels) > 0 {
-				t := ui.Tabs(sig, tabLabels...)
+				t := studio.Tabs(sig, tabLabels, studio.TabUnderline, ctx.studioColors)
 				if onChange != nil {
 					t.OnChange(func() {
 						emitAction(surface, ctx, onChange, map[string]any{"active": sig.Peek()})
@@ -555,39 +569,22 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		}
 
 	case "empty":
-		iconName := strProp(node, "icon")
-		title := strProp(node, "title")
-		subtitle := strProp(node, "subtitle")
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(28, 16),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Gap(8),
-			styleAttr,
-		).Children(func() {
-			if iconName != "" {
-				ui.Icon(ctx.resolveIcon(iconName)).Style(
-					s.Width(28),
-					s.Height(28),
-					s.Dynamic(func() s.Attr { return s.TextColor(mutedTextColor(ctx)) }),
-				)
-			}
-			if title != "" {
-				ui.Text(title).Style(
-					s.FontSize(14),
-					s.FontWeight(s.Semibold),
-					s.Dynamic(func() s.Attr { return s.TextColor(primaryTextColor(ctx)) }),
-				)
-			}
-			if subtitle != "" {
-				ui.Text(subtitle).Style(
-					s.FontSize(12.5),
-					s.Dynamic(func() s.Attr { return s.TextColor(secondaryTextColor(ctx)) }),
-				)
-			}
-			renderChildren(surface, node, path, ctx)
-		})
+		cfg := emptystate.Config{
+			Title:       strProp(node, "title"),
+			Description: strProp(node, "subtitle"),
+			Compact:     true,
+			Style:       styleAttr,
+			Colors: func() emptystate.Colors {
+				return emptystate.Colors{Title: primaryTextColor(ctx), Description: secondaryTextColor(ctx)}
+			},
+		}
+		if name := strProp(node, "icon"); name != "" {
+			cfg.Icon = ctx.resolveIcon(name)
+		}
+		if len(node.Children) > 0 {
+			cfg.Children = func() { renderChildren(surface, node, path, ctx) }
+		}
+		emptystate.Render(cfg)
 
 	// ======================== Typography & Media ========================
 	case "text":
@@ -936,7 +933,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 			return ui.NewSignal(initVal)
 		}).(*ui.Signal[bool])
 		onChange := node.Props["onChange"]
-		sw := ui.Switch(sig, label).Disabled(boolProp(node, "disabled")).Style(styleAttr)
+		sw := studio.Switch(sig, label, ctx.studioColors).Disabled(boolProp(node, "disabled")).Style(styleAttr)
 		if onChange != nil {
 			sw.OnChange(func() {
 				emitAction(surface, ctx, onChange, map[string]any{"checked": sig.Peek(), "value": sig.Peek()})
@@ -950,7 +947,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 			return ui.NewSignal(initVal)
 		}).(*ui.Signal[bool])
 		onChange := node.Props["onChange"]
-		cb := ui.Checkbox(sig, label).Disabled(boolProp(node, "disabled")).Style(styleAttr)
+		cb := studio.Checkbox(sig, label, ctx.studioColors).Disabled(boolProp(node, "disabled")).Style(styleAttr)
 		if onChange != nil {
 			cb.OnChange(func() {
 				emitAction(surface, ctx, onChange, map[string]any{"checked": sig.Peek(), "value": sig.Peek()})
@@ -999,12 +996,12 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 			return ui.NewSignal(initVal)
 		}).(*ui.Signal[string])
 		onChange := node.Props["onChange"]
-		sel := ui.SelectNamed(sig, values, func(v string) string {
+		sel := studio.SelectNamed(sig, values, func(v string) string {
 			if l, ok := labels[v]; ok && l != "" {
 				return l
 			}
 			return v
-		}).Disabled(boolProp(node, "disabled")).Style(selectStyleAttr(ctx), styleAttr)
+		}, ctx.studioColors).Disabled(boolProp(node, "disabled")).Style(styleAttr)
 		if l := strProp(node, "label"); l != "" {
 			sel.Label(l)
 		}
@@ -1036,7 +1033,7 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		}).(*ui.Signal[int])
 		onChange := node.Props["onChange"]
 		if len(labels) > 0 {
-			seg := ui.Segmented(sig, labels...).Style(styleAttr)
+			seg := studio.Segmented(sig, labels, ctx.studioColors).Style(styleAttr)
 			if onChange != nil {
 				seg.OnChange(func() {
 					idx := sig.Peek()
@@ -1128,9 +1125,9 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		}).(*ui.Signal[float64])
 		var sl ui.Element
 		if step > 0 {
-			sl = ui.StepSlider(sig, minV, maxV, step)
+			sl = studio.Slider(sig, minV, maxV, ctx.studioColors, ui.SliderOptions{Step: step})
 		} else {
-			sl = ui.Slider(sig, minV, maxV)
+			sl = studio.Slider(sig, minV, maxV, ctx.studioColors)
 		}
 		sl.Style(s.Width(s.Fill), styleAttr)
 		if l := strProp(node, "label"); l != "" {
@@ -1264,173 +1261,6 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 		}).Style(s.Width(s.Fill), styleAttr)
 
 	// ======================== Media-Specific ========================
-	case "posterCard":
-		title := strProp(node, "title")
-		subtitle := strProp(node, "subtitle")
-		badges := stringSliceProp(node, "badges")
-		progress, hasProg := numProp(node, "progress")
-		onClick := node.Props["onClick"]
-		card := ui.ButtonBase().
-			Label(firstNonEmpty(title, "Poster Card")).
-			Style(
-				s.Direction(s.Vertical),
-				s.Width(s.Fill),
-				s.Gap(6),
-				s.Cursor(s.CursorPointer),
-				styleAttr,
-			)
-		if onClick != nil {
-			card.OnClick(func() { emitAction(surface, ctx, onClick, map[string]any{"title": title}) })
-		}
-		card.Children(func() {
-			// 2:3 aspect poster frame
-			ui.Box().Style(
-				s.Width(s.Fill),
-				s.Height(210),
-				s.Radius(10),
-				s.Overflow(s.Clip),
-				s.BorderWidth(1),
-				s.Dynamic(func() s.Attr {
-					if ctx.isCinema() {
-						pal := ctx.cinemaPalette()
-						return s.Of(s.Background(pal.ElevatedBg), s.BorderColor(pal.BorderSubtle))
-					}
-					sc := colorsFn()
-					return s.Of(s.Background(sc.MutedBg), s.BorderColor(sc.CardBorder))
-				}),
-			).Children(func() {
-				if src := strProp(node, "image"); src != "" && ctx.ImageLoader != nil {
-					if img := ctx.ImageLoader(src); img != nil {
-						imgCopy := img
-						ui.Image(func() ui.ImageSource { return imgCopy }).Style(s.Width(s.Fill), s.Height(s.Fill))
-					}
-				}
-				if len(badges) > 0 {
-					ui.Row().Style(s.Position(s.Absolute), s.Top(8), s.Left(8), s.Gap(4)).Children(func() {
-						for _, b := range badges {
-							ui.Box().Style(
-								s.Padding(2, 6),
-								s.Radius(6),
-								s.Background(s.RGBA(0, 0, 0, 0.72)),
-							).Children(func() {
-								ui.Text(b).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.RGB(255, 255, 255)))
-							})
-						}
-					})
-				}
-				if hasProg && progress > 0 {
-					clamped := max(0, min(1, progress))
-					ui.Box().Style(
-						s.Position(s.Absolute),
-						s.Left(0), s.Right(0), s.Bottom(0),
-						s.Height(3),
-						s.Background(s.RGBA(255, 255, 255, 0.25)),
-					).Children(func() {
-						ui.Box().Style(
-							s.Width(s.Percent(float32(clamped*100))),
-							s.Height(3),
-							s.Background(theme.BrandBlue),
-						)
-					})
-				}
-			})
-			if title != "" {
-				ui.Text(title).Style(
-					s.FontSize(13),
-					s.FontWeight(s.Medium),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(primaryTextColor(ctx)) }),
-				)
-			}
-			if subtitle != "" {
-				ui.Text(subtitle).Style(
-					s.FontSize(11.5),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(secondaryTextColor(ctx)) }),
-				)
-			}
-		})
-
-	case "wideCard":
-		title := strProp(node, "title")
-		subtitle := strProp(node, "subtitle")
-		durText := strProp(node, "durationText")
-		progress, hasProg := numProp(node, "progress")
-		onClick := node.Props["onClick"]
-		card := ui.ButtonBase().
-			Label(firstNonEmpty(title, "Wide Card")).
-			Style(
-				s.Direction(s.Vertical),
-				s.Width(s.Fill),
-				s.Gap(6),
-				s.Cursor(s.CursorPointer),
-				styleAttr,
-			)
-		if onClick != nil {
-			card.OnClick(func() { emitAction(surface, ctx, onClick, map[string]any{"title": title}) })
-		}
-		card.Children(func() {
-			ui.Box().Style(
-				s.Width(s.Fill),
-				s.Height(136),
-				s.Radius(10),
-				s.Overflow(s.Clip),
-				s.BorderWidth(1),
-				s.Dynamic(func() s.Attr {
-					if ctx.isCinema() {
-						pal := ctx.cinemaPalette()
-						return s.Of(s.Background(pal.ElevatedBg), s.BorderColor(pal.BorderSubtle))
-					}
-					sc := colorsFn()
-					return s.Of(s.Background(sc.MutedBg), s.BorderColor(sc.CardBorder))
-				}),
-			).Children(func() {
-				if src := strProp(node, "image"); src != "" && ctx.ImageLoader != nil {
-					if img := ctx.ImageLoader(src); img != nil {
-						imgCopy := img
-						ui.Image(func() ui.ImageSource { return imgCopy }).Style(s.Width(s.Fill), s.Height(s.Fill))
-					}
-				}
-				if durText != "" {
-					ui.Box().Style(
-						s.Position(s.Absolute), s.Right(8), s.Bottom(8),
-						s.Padding(2, 6), s.Radius(5),
-						s.Background(s.RGBA(0, 0, 0, 0.72)),
-					).Children(func() {
-						ui.Text(durText).Style(s.FontSize(10.5), s.FontFeatures("tnum"), s.TextColor(s.RGB(255, 255, 255)))
-					})
-				}
-				if hasProg && progress > 0 {
-					clamped := max(0, min(1, progress))
-					ui.Box().Style(
-						s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
-						s.Height(3), s.Background(s.RGBA(255, 255, 255, 0.25)),
-					).Children(func() {
-						ui.Box().Style(s.Width(s.Percent(float32(clamped*100))), s.Height(3), s.Background(theme.BrandBlue))
-					})
-				}
-			})
-			if title != "" {
-				ui.Text(title).Style(
-					s.FontSize(13),
-					s.FontWeight(s.Medium),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(primaryTextColor(ctx)) }),
-				)
-			}
-			if subtitle != "" {
-				ui.Text(subtitle).Style(
-					s.FontSize(11.5),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(secondaryTextColor(ctx)) }),
-				)
-			}
-		})
-
 	case "episodeRow":
 		title := strProp(node, "title")
 		subtitle := strProp(node, "subtitle")
@@ -1910,16 +1740,117 @@ func renderSDUINode(surface *SDUISurface, node *SDUINode, path string, ctx Rende
 	}
 }
 
+// Sibling cards use the same palette. One watcher updates their existing
+// elements without remounting controls, reloading images or losing focus.
+type mediaCardColors struct {
+	background, border, title, subtitle s.Color
+}
+
+type mediaCardElements struct {
+	frame, title, subtitle ui.Element
+}
+
+func (el mediaCardElements) apply(c mediaCardColors) {
+	el.frame.Style(s.Background(c.background), s.BorderColor(c.border))
+	el.title.Style(s.TextColor(c.title))
+	el.subtitle.Style(s.TextColor(c.subtitle))
+}
+
+type mediaCardGroup struct {
+	colors   mediaCardColors
+	elements []mediaCardElements
+}
+
+var (
+	mediaCardStyle          = s.Of(s.Direction(s.Vertical), s.Width(s.Fill), s.Gap(6), s.Cursor(s.CursorPointer))
+	mediaFrameStyle         = s.Of(s.Width(s.Fill), s.Radius(10), s.Overflow(s.Clip), s.BorderWidth(1))
+	mediaTitleStyle         = s.Of(s.FontSize(13), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"))
+	mediaSubtitleStyle      = s.Of(s.FontSize(11.5), s.SingleLine(true), s.Ellipsis("…"))
+	mediaProgressTrackStyle = s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.Height(3), s.Background(s.RGBA(255, 255, 255, 0.25)))
+)
+
+func (g *mediaCardGroup) render(surface *SDUISurface, node *SDUINode, ctx RenderContext, styleAttr s.Attr) {
+	if len(g.elements) == 0 {
+		ui.Watch(func() mediaCardColors {
+			if ctx.isCinema() {
+				p := ctx.cinemaPalette()
+				return mediaCardColors{p.ElevatedBg, p.BorderSubtle, p.TextPrimary, p.TextSecondary}
+			}
+			sc := ctx.studioColors()
+			return mediaCardColors{sc.MutedBg, sc.CardBorder, sc.TextPrimary, sc.TextSecondary}
+		}, func(c, prev mediaCardColors) {
+			g.colors = c
+			for _, el := range g.elements {
+				el.apply(c)
+			}
+		})
+	}
+	height, label := float32(210), "Poster Card"
+	wide := node.Type == "wideCard"
+	if wide {
+		height, label = 136, "Wide Card"
+	}
+	title := strProp(node, "title")
+	card := ui.ButtonBase().Label(firstNonEmpty(title, label)).Style(mediaCardStyle, styleAttr)
+	if onClick := node.Props["onClick"]; onClick != nil {
+		card.OnClick(func() { emitAction(surface, ctx, onClick, map[string]any{"title": title}) })
+	}
+	var el mediaCardElements
+	card.Children(func() {
+		el.frame = ui.Box().Style(mediaFrameStyle, s.Height(height))
+		el.frame.Children(func() {
+			if src := strProp(node, "image"); src != "" && ctx.ImageLoader != nil {
+				if img := ctx.ImageLoader(src); img != nil {
+					ui.Image(func() ui.ImageSource { return img }).Style(s.Width(s.Fill), s.Height(s.Fill))
+				}
+			}
+			if wide {
+				if dur := strProp(node, "durationText"); dur != "" {
+					ui.Box().Style(s.Position(s.Absolute), s.Right(8), s.Bottom(8), s.Padding(2, 6), s.Radius(5), s.Background(s.RGBA(0, 0, 0, 0.72))).Children(func() {
+						ui.Text(dur).Style(s.FontSize(10.5), s.FontFeatures("tnum"), s.TextColor(s.RGB(255, 255, 255)))
+					})
+				}
+			} else if badges := stringSliceProp(node, "badges"); len(badges) > 0 {
+				ui.Row().Style(s.Position(s.Absolute), s.Top(8), s.Left(8), s.Gap(4)).Children(func() {
+					for _, badge := range badges {
+						ui.Box().Style(s.Padding(2, 6), s.Radius(6), s.Background(s.RGBA(0, 0, 0, 0.72))).Children(func() {
+							ui.Text(badge).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.RGB(255, 255, 255)))
+						})
+					}
+				})
+			}
+			if progress, ok := numProp(node, "progress"); ok && progress > 0 {
+				clamped := max(0, min(1, progress))
+				ui.Box().Style(mediaProgressTrackStyle).Children(func() {
+					ui.Box().Style(s.Width(s.Percent(float32(clamped*100))), s.Height(3), s.Background(theme.BrandBlue))
+				})
+			}
+		})
+		if title != "" {
+			el.title = ui.Text(title).Style(mediaTitleStyle)
+		}
+		if subtitle := strProp(node, "subtitle"); subtitle != "" {
+			el.subtitle = ui.Text(subtitle).Style(mediaSubtitleStyle)
+		}
+	})
+	el.apply(g.colors)
+	g.elements = append(g.elements, el)
+}
+
 func renderChildren(surface *SDUISurface, node *SDUINode, path string, ctx RenderContext) {
+	var cards *mediaCardGroup
 	for i, ch := range node.Children {
 		if ch == nil {
 			continue
 		}
-		cPath := fmt.Sprintf("%s.%d", path, i)
-		if ch.Key != "" {
-			cPath = path + "." + ch.Key
+		if cards == nil && (ch.Type == "posterCard" || ch.Type == "wideCard") {
+			cards = &mediaCardGroup{elements: make([]mediaCardElements, 0, len(node.Children)-i)}
 		}
-		renderNodeWithBoundary(surface, ch, cPath, ctx)
+		key := ch.Key
+		if key == "" {
+			key = strconv.Itoa(i)
+		}
+		renderWithCards(surface, ch, path+"."+key, ctx, cards)
 	}
 }
 
@@ -2117,7 +2048,8 @@ func parseNodeStyle(st map[string]any) s.Attr {
 	if len(st) == 0 {
 		return s.Of()
 	}
-	attrs := make([]s.Attr, 0, len(st))
+	var storage [12]s.Attr
+	attrs := storage[:0]
 	if v, ok := st["width"]; ok {
 		if l, ok := parseLength(v); ok {
 			attrs = append(attrs, s.Width(l))

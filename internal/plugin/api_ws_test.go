@@ -18,10 +18,10 @@ func TestWebSocketServer(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer i.Close()
-		_, e = i.Eval(`iina.ws.createServer({port:0});iina.ws.onMessage((id,msg)=>iina.ws.sendText(id,msg.text() === null ? 'binary:'+Array.from(msg.data()).join(',') : 'echo:'+msg.text()));
+		_, e = i.Eval(`beeplayer.ws.createServer({port:0});beeplayer.ws.onMessage((id,msg)=>beeplayer.ws.sendText(id,msg.text() === null ? 'binary:'+Array.from(msg.data()).join(',') : 'echo:'+msg.text()));
 		globalThis.states = [];
-		iina.ws.onStateUpdate(state => states.push(state));
-		iina.ws.onConnectionStateUpdate((_, state) => states.push(state));iina.ws.startServer()`)
+		beeplayer.ws.onStateUpdate(state => states.push(state));
+		beeplayer.ws.onConnectionStateUpdate((_, state) => states.push(state));beeplayer.ws.startServer()`)
 		if e != nil {
 			t.Fatal(e)
 		}

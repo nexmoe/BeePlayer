@@ -58,6 +58,9 @@ type reviewMenuState struct {
 
 func (mc *MenuController) hasReviewCallbacks() bool {
 	d := mc.deps
+	if d.ReviewEnabled != nil && !d.ReviewEnabled() {
+		return false
+	}
 	return d.OnToggleStudioMode != nil ||
 		d.OnOpenStudioWorkbench != nil ||
 		d.OnSetReviewColorPreset != nil ||

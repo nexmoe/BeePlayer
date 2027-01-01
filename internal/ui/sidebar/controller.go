@@ -426,6 +426,12 @@ func (c *Controller) SetPlaylistArtworkLoader(fn PlaylistArtworkLoaderFunc) {
 	}
 }
 
+// PosterLoader returns the sidebar's shared playlist poster loader so companion
+// windows (such as MiniPlayerWindow) reuse the exact same cover cache and providers.
+func (c *Controller) PosterLoader() *PlaylistPosterLoader {
+	return c.posterLoader
+}
+
 // SetOnSubtitlesRequested registers an optional delegate invoked when legacy callers
 // request the retired SidebarSubtitles tab (e.g., to open the Primary Subtitle popover submenu).
 func (c *Controller) SetOnSubtitlesRequested(fn func()) {

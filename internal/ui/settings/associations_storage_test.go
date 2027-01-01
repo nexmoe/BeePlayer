@@ -478,31 +478,179 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 	}
 	subCacheDir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(subCacheDir, "cached.srt"), []byte("1\n00:00:01,000 --> 00:00:02,000\nHello\n"), 0o600)
+	artworkDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(artworkDir, "poster.jpg"), make([]byte, 128*1024), 0o600)
+	pluginsDir := t.TempDir()
+	pluginSandboxTmp := filepath.Join(pluginsDir, ".tmp", "io.test.demo")
+	if err := os.MkdirAll(pluginSandboxTmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(pluginSandboxTmp, "scratch.bin"), make([]byte, 64*1024), 0o600)
 
 	extras := &mockAssocStorageExtras{
 		PlatformExtras: platform.NewPlatformExtras(),
 	}
 	w := New(SettingsDeps{
-		Config:      cfg,
-		History:     hist,
-		ThumbCache:  thumbCache,
-		SubCacheDir: subCacheDir,
-		Extras:      extras,
+		Config:          cfg,
+		History:         hist,
+		ThumbCache:      thumbCache,
+		SubCacheDir:     subCacheDir,
+		ArtworkCacheDir: artworkDir,
+		PluginsDir:      pluginsDir,
+		Extras:          extras,
 	})
 	w.SelectPage(PageStorage)
+
+	// Verify Storage section order: caches at top, folder settings at the very bottom.
+	storagePage := w.pagesByID[PageStorage]
+	var nonFramelessIDs []string
+	for _, sec := range storagePage.Sections {
+		if !sec.Frameless {
+			nonFramelessIDs = append(nonFramelessIDs, sec.ID)
+		}
+	}
+	wantOrder := []string{
+		sectionID(PageStorage, "Clear Cache"),
+		sectionID(PageStorage, "Streaming Cache"),
+		sectionID(PageStorage, "Screenshots"),
+		sectionID(PageStorage, "History"),
+		sectionID(PageStorage, "Default Folders"),
+		sectionID(PageStorage, "Capture & Recording"),
+	}
+	if !slices.Equal(nonFramelessIDs, wantOrder) {
+		t.Fatalf("Storage section order = %v, want %v", nonFramelessIDs, wantOrder)
+	}
+
+	// Verify Network page no longer holds Streaming Cache settings.
+	networkPage := w.pagesByID[PageNetwork]
+	for _, sec := range networkPage.Sections {
+		if sec.ID == sectionID(PageNetwork, "Cache") {
+			t.Fatal("Network page should no longer contain Cache section (relocated to Storage)")
+		}
+	}
 
 	tt := ui.NewTester(w.View(), 960, 760)
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Verify Default Folders section renders all 4 rows.
+	// Verify Clear Cache & Data section is at the top of Storage and all unified cache actions work.
+	for _, title := range []string{
+		"Clear Cache & Data",
+		"Artwork & poster cache",
+		"Thumbnail cache",
+		"Subtitle cache",
+		"Plugin temporary cache",
+		"All caches",
+		"Playback history",
+	} {
+		if !tt.HasText(title) {
+			t.Fatalf("Storage page missing cache section/item %q", title)
+		}
+	}
+	if got := w.utilitiesState.pluginTempCacheMB.Peek(); got == "0.00 MB" {
+		t.Fatalf("expected non-zero plugin temp cache size before clear, got %q", got)
+	}
+	if got := w.utilitiesState.totalCacheMB.Peek(); got == "0.00 MB" {
+		t.Fatalf("expected non-zero total cache size before clear, got %q", got)
+	}
+	if _, ok := scrollUntilVisible(tt, "Clear Plugin Cache", 12); !ok {
+		t.Fatal("Clear Plugin Cache button not visible")
+	}
+	if err := tt.Click("Clear Plugin Cache"); err != nil {
+		t.Fatalf("click Clear Plugin Cache: %v", err)
+	}
+	tt.Frame()
+	if info, err := os.Stat(pluginSandboxTmp); err != nil || !info.IsDir() {
+		t.Fatalf("expected plugin sandbox root dir %q to remain intact, err=%v", pluginSandboxTmp, err)
+	}
+	if entries, _ := os.ReadDir(pluginSandboxTmp); len(entries) != 0 {
+		t.Fatalf("expected plugin temp cache dir emptied, got %d entries", len(entries))
+	}
+	if got := w.utilitiesState.pluginTempCacheMB.Peek(); got != "0.00 MB" {
+		t.Fatalf("expected plugin temp cache 0.00 MB after clear, got %q", got)
+	}
+
+	// Repopulate plugin temp file and test Clear All Caches in one click.
+	_ = os.WriteFile(filepath.Join(pluginSandboxTmp, "scratch2.bin"), make([]byte, 64*1024), 0o600)
+	w.utilitiesState.RefreshStats()
+	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Clear All Caches", 12); !ok {
+		t.Fatal("Clear All Caches button not visible")
+	}
+	if err := tt.Click("Clear All Caches"); err != nil {
+		t.Fatalf("click Clear All Caches: %v", err)
+	}
+	tt.Frame()
+	if entries, _ := os.ReadDir(artworkDir); len(entries) != 0 {
+		t.Fatalf("expected artwork cache emptied by Clear All Caches, got %d entries", len(entries))
+	}
+	if entries, _ := os.ReadDir(subCacheDir); len(entries) != 0 {
+		t.Fatalf("expected subtitle cache emptied by Clear All Caches, got %d entries", len(entries))
+	}
+	if entries, _ := os.ReadDir(pluginSandboxTmp); len(entries) != 0 {
+		t.Fatalf("expected plugin temp cache emptied by Clear All Caches, got %d entries", len(entries))
+	}
+	if got := w.utilitiesState.totalCacheMB.Peek(); got != "0.00 MB" {
+		t.Fatalf("expected total cache 0.00 MB after Clear All Caches, got %q", got)
+	}
+
+	if _, ok := scrollUntilVisible(tt, "Clear History", 12); !ok {
+		t.Fatal("Clear History button not visible")
+	}
+	if err := tt.Click("Clear History"); err != nil {
+		t.Fatalf("click Clear History: %v", err)
+	}
+	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Storage Status Banner", 8); !ok {
+		t.Fatalf("expected Storage Status Banner after clearing history")
+	}
+
+	// Verify Streaming Playback Cache section renders on Storage and binds live to config.
+	for _, title := range []string{
+		"Streaming Playback Cache",
+		"Enable cache",
+		"Maximum cache size",
+		"Seconds to prefetch",
+		"Show buffering indicator",
+		"Show seeking indicator",
+	} {
+		if _, ok := scrollUntilVisible(tt, title, 20); !ok {
+			t.Fatalf("Storage page missing Streaming Cache item %q", title)
+		}
+	}
+	tt.Scroll(ui.Point{X: 600, Y: 360}, 0, -400)
+	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Enable cache", 12); !ok {
+		t.Fatal("Enable cache switch not visible")
+	}
+	if err := tt.Click("Enable cache"); err != nil {
+		t.Fatalf("click Enable cache: %v", err)
+	}
+	tt.Frame()
+	if cfg.Bool(config.KeyEnableCache) {
+		t.Fatal("expected KeyEnableCache=false after toggle on Storage page")
+	}
+
+	// Verify Screenshots & History sections sit above directory settings.
+	for _, title := range []string{
+		"Screenshots",
+		"Save screenshot to file",
+		"History",
+		"Enable playback history",
+	} {
+		if _, ok := scrollUntilVisible(tt, title, 24); !ok {
+			t.Fatalf("Storage page missing section/item %q", title)
+		}
+	}
+
+	// Scroll down to Default Folders at the bottom and verify all 4 rows.
 	for _, title := range []string{
 		"Default Open Folder",
 		"Temporary Storage",
 		"Playlists",
 		"Subtitles & Downloads",
 	} {
-		if !tt.HasText(title) {
+		if _, ok := scrollUntilVisible(tt, title, 24); !ok {
 			t.Fatalf("Storage page missing Default Folder row %q", title)
 		}
 	}
@@ -513,6 +661,9 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Reset Default Open Folder", 12); !ok {
+		t.Fatalf("Reset Default Open Folder button not found")
+	}
 	if got := config.ConfiguredStorageFolder(cfg, config.StorageDefaultOpen); got != customOpen {
 		t.Fatalf("ConfiguredStorageFolder(DefaultOpen) = %q, want %q", got, customOpen)
 	}
@@ -533,6 +684,9 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if _, ok := scrollUntilVisible(tt, "Open Playlists", 12); !ok {
+		t.Fatalf("Open Playlists button not found")
+	}
 	if err := tt.Click("Open Playlists"); err != nil {
 		t.Fatalf("click Open Playlists: %v", err)
 	}
@@ -544,13 +698,13 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 		t.Fatalf("openedDirs = %v, want [%q]", extras.openedDirs, playlistDir)
 	}
 
-	// Scroll to Capture & Recording section and verify all 5 rows + Reset Screenshots + 3 nested switches.
+	// Scroll to Capture & Recording section at the very bottom and verify all 5 rows + Reset Screenshots + 3 nested switches.
 	customShots := filepath.Join(t.TempDir(), "shots")
 	if err := cfg.Set(config.KeyScreenshotFolder, customShots); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Reset Screenshots", 14); !ok {
+	if _, ok := scrollUntilVisible(tt, "Reset Screenshots", 18); !ok {
 		t.Fatalf("Reset Screenshots button not found")
 	}
 	if err := tt.Click("Reset Screenshots"); err != nil {
@@ -574,40 +728,6 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 		}
 	}
 
-	// Verify moved Screenshots, History, and Clear Cache & Data sections render in Storage and actions work cleanly.
-	for _, title := range []string{
-		"Screenshots",
-		"Save screenshot to file",
-		"History",
-		"Enable playback history",
-		"Clear Cache & Data",
-		"Thumbnail cache",
-		"Subtitle cache",
-		"Playback history",
-	} {
-		if _, ok := scrollUntilVisible(tt, title, 32); !ok {
-			t.Fatalf("Storage page missing Storage section/item %q", title)
-		}
-	}
-	if err := tt.Click("Clear Thumbnail Cache"); err != nil {
-		t.Fatalf("click Clear Thumbnail Cache: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("Clear Subtitle Cache"); err != nil {
-		t.Fatalf("click Clear Subtitle Cache: %v", err)
-	}
-	tt.Frame()
-	if entries, _ := os.ReadDir(subCacheDir); len(entries) != 0 {
-		t.Fatalf("expected subtitle cache dir emptied from Storage page, got %d entries", len(entries))
-	}
-	if err := tt.Click("Clear History"); err != nil {
-		t.Fatalf("click Clear History: %v", err)
-	}
-	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Storage Status Banner", 8); !ok {
-		t.Fatalf("expected Storage Status Banner after clearing history")
-	}
-
 	// Toggle all 3 nested "Save alongside playing media when writable" switches cleanly.
 	tt.Scroll(ui.Point{X: 600, Y: 360}, 0, -4000)
 	tt.Frame()
@@ -618,7 +738,7 @@ func TestStoragePageFoldersResetNestedAndReveal(t *testing.T) {
 	}
 	for idx, key := range nestedKeys {
 		var clicked bool
-		for step := 0; step < 24; step++ {
+		for step := 0; step < 36; step++ {
 			var matches []ui.AccessInfo
 			for _, info := range tt.AccessAll() {
 				if info.Role == ui.RoleSwitch && info.Name == "Save alongside playing media when writable" {

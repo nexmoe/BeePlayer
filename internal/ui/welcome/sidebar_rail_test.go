@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -367,4 +368,194 @@ func TestWelcomeVidBeeSidebarVisualSnapshotDump(t *testing.T) {
 
 	wDark, ttDark := build(config.ThemeDark)
 	dumpAll("dark", wDark, ttDark)
+}
+
+func TestWelcomeWindowsAdaptationLogoAndHeaderGeometry(t *testing.T) {
+	const tol float32 = 1.0
+	winTB := ui.TitleBar{Height: 32, Left: 0, Right: 138, Bottom: 32}
+	macTB := ui.TitleBar{Height: 52, Left: 78, Right: 0, Bottom: 22, ControlsLeft: 14}
+
+	t.Run("desktop_logo_and_header_flush_right", func(t *testing.T) {
+		cfg, hist, lib, srcs, dls := makeFullFixture(t)
+		w := New(WelcomeDeps{
+			Config:    cfg,
+			History:   hist,
+			Library:   lib,
+			Sources:   srcs,
+			Downloads: dls,
+		})
+		tt := ui.NewTester(w.View(), 1080, 740)
+		t.Cleanup(tt.Close)
+
+		// Windows: no top-left traffic lights, so the 40x40 logo sits symmetrically at (20, 20)
+		// instead of leaving a 54 DIP macOS traffic-light void above it.
+		tt.SetTitleBar(winTB)
+		tt.Frame()
+		tt.Frame()
+
+		winLogo := findUnclipped(t, tt, "BeePlayer Brand Logo")
+		assertDIPNear(t, "win.logo.X", winLogo.X, 20, tol)
+		assertDIPNear(t, "win.logo.Y", winLogo.Y, 20, tol)
+
+		// Header controls sit cleanly below Windows's 32 DIP caption buttons and stay flush-right at W - PagePadX.
+		quickOpen := findUnclipped(t, tt, "Quick Open")
+		if quickOpen.Y < winTB.Bottom {
+			t.Fatalf("expected Quick Open (Y=%.1f) below Windows caption buttons (Bottom=%.1f)", quickOpen.Y, winTB.Bottom)
+		}
+		assertDIPNear(t, "win.quickOpen.Right", quickOpen.X+quickOpen.W, 1080-PagePadX, tol)
+
+		// macOS: traffic lights on the left keep full clearance above the logo.
+		tt.SetTitleBar(macTB)
+		tt.Frame()
+		tt.Frame()
+
+		macLogo := findUnclipped(t, tt, "BeePlayer Brand Logo")
+		assertDIPNear(t, "mac.logo.Y", macLogo.Y, 44, tol)
+
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("compact_windows_header_clears_caption_without_right_void", func(t *testing.T) {
+		cfg, hist, lib, srcs, dls := makeFullFixture(t)
+		w := New(WelcomeDeps{
+			Config:    cfg,
+			History:   hist,
+			Library:   lib,
+			Sources:   srcs,
+			Downloads: dls,
+		})
+		const winW float32 = 520
+		tt := ui.NewTester(w.View(), winW, 740)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(winTB)
+		tt.Frame()
+		tt.Frame()
+
+		aboutBtn := findButtonUnclipped(t, tt, "About")
+		if aboutBtn.Y < winTB.Bottom {
+			t.Fatalf("expected compact header button (Y=%.1f) below Windows caption bar (%.1f)", aboutBtn.Y, winTB.Bottom)
+		}
+		padX := compactPagePadXForWidth(winW)
+		assertDIPNear(t, "compact.win.about.Right", aboutBtn.X+aboutBtn.W, winW-padX, tol)
+
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("embedded_settings_windows_desktop_and_compact", func(t *testing.T) {
+		w, _, _ := newEmbeddedSettingsFixture(t)
+		w.OpenSettings("")
+
+		// Desktop (1080x740): Layer 2 search and Settings Header align below Windows caption buttons.
+		tt := ui.NewTester(w.View(), 1080, 740)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(winTB)
+		tt.Frame()
+		tt.Frame()
+
+		secHeader := findUnclipped(t, tt, "Embedded Sidebar Header")
+		settingsHeader := findUnclipped(t, tt, "Settings Header")
+		settingsTitle := findUnclipped(t, tt, "Settings Page Title")
+		assertDIPNear(t, "win.layer2TopSpacer.H", secHeader.H, 36+2, tol)
+		assertDIPNear(t, "win.settingsHeader.H", settingsHeader.H, 36+HeaderRowH+HeaderBarGap, tol)
+		if settingsTitle.Y < winTB.Bottom {
+			t.Fatalf("expected Settings Page Title (Y=%.1f) below Windows caption bar (%.1f)", settingsTitle.Y, winTB.Bottom)
+		}
+		assertReactiveClean(t, tt)
+
+		// Narrow desktop with outer left rail (720x740): compact Settings still clears top-right Windows caption buttons.
+		ttNarrow := ui.NewTester(w.View(), 720, 740)
+		t.Cleanup(ttNarrow.Close)
+		ttNarrow.SetTitleBar(winTB)
+		ttNarrow.Frame()
+		ttNarrow.Frame()
+
+		compactHdr := findUnclipped(t, ttNarrow, "Settings Compact Header")
+		if compactHdr.Y < winTB.Bottom {
+			t.Fatalf("expected Settings Compact Header (Y=%.1f) below Windows caption buttons (%.1f)", compactHdr.Y, winTB.Bottom)
+		}
+		assertReactiveClean(t, ttNarrow)
+	})
+
+	t.Run("windows_custom_controls_aligned_with_logo_across_routes", func(t *testing.T) {
+		cfg, hist, lib, srcs, dls := makeFullFixture(t)
+		w := New(WelcomeDeps{
+			Config:    cfg,
+			History:   hist,
+			Library:   lib,
+			Sources:   srcs,
+			Downloads: dls,
+		})
+		w.goos = "windows"
+
+		const winW float32 = 1080
+		tt := ui.NewTester(w.View(), winW, 740)
+		t.Cleanup(tt.Close)
+		// With HideWindowButtons: true on Windows, MyGo reports zero TitleBar.
+		tt.SetTitleBar(ui.TitleBar{})
+		tt.Frame()
+		tt.Frame()
+
+		logo := findUnclipped(t, tt, "BeePlayer Brand Logo")
+		logoCenterY := logo.Y + logo.H/2
+		assertDIPNear(t, "winCustom.logo.Y", logo.Y, 20, tol)
+		assertDIPNear(t, "winCustom.logo.CenterY", logoCenterY, 40, tol)
+
+		checkRoute := func(routeName string) {
+			t.Helper()
+			minBtn := findUnclipped(t, tt, "Minimize Window")
+			maxBtn := findUnclipped(t, tt, "Maximize Window")
+			closeBtn := findUnclipped(t, tt, "Close Window")
+			if !(minBtn.X < maxBtn.X && maxBtn.X < closeBtn.X) {
+				t.Fatalf("%s: expected Minimize -> Maximize -> Close order, got min=%+v max=%+v close=%+v", routeName, minBtn, maxBtn, closeBtn)
+			}
+			// Custom window controls stay vertically aligned with the 40x40 BeePlayer logo (CenterY == 40)
+			// and anchored near the top-right edge across every Cinema route with zero jump.
+			assertDIPNear(t, routeName+".close.CenterY", closeBtn.Y+closeBtn.H/2, logoCenterY, tol)
+			if closeBtn.X+closeBtn.W < winW-studio.CustomHeaderRightPad-6 || closeBtn.X+closeBtn.W > winW-studio.CustomHeaderRightPad+1 {
+				t.Fatalf("%s: Close button right=%.2f outside expected top-right band near %.2f", routeName, closeBtn.X+closeBtn.W, winW-studio.CustomHeaderRightPad)
+			}
+			snapRect := tt.MaximizeButton()
+			assertDIPNear(t, routeName+".snap.X", snapRect.X, maxBtn.X, tol)
+			assertDIPNear(t, routeName+".snap.Y", snapRect.Y, maxBtn.Y, tol)
+		}
+
+		checkRoute("home")
+
+		w.SelectNav(NavAllMedia)
+		tt.Frame()
+		checkRoute("library")
+
+		w.SelectNav(NavSources)
+		tt.Frame()
+		checkRoute("sources")
+
+		w.SelectNav(NavAbout)
+		tt.Frame()
+		checkRoute("about")
+
+		w.SelectNav(NavHome)
+		w.OpenDetail("m-dune")
+		tt.Advance(500 * time.Millisecond)
+		tt.Frame()
+		checkRoute("detail")
+
+		// Studio Mode renders Cinema-styled custom window controls in its top command bar.
+		w.SetReviewCullHost(&stubReviewCullHost{})
+		w.SetWorkspaceMode(review.ModeStudio)
+		tt.Frame()
+		if _, ok := tt.Find("Minimize Window"); !ok {
+			t.Fatal("expected Minimize Window in Studio Mode top command bar")
+		}
+		if _, ok := tt.Find("Maximize Window"); !ok {
+			t.Fatal("expected Maximize Window in Studio Mode top command bar")
+		}
+		if _, ok := tt.Find("Close Window"); !ok {
+			t.Fatal("expected Close Window in Studio Mode top command bar")
+		}
+		if tt.MaximizeButton().W <= 0 {
+			t.Fatal("expected Windows 11 Snap Layout MaximizeButton rect in Studio Mode")
+		}
+
+		assertReactiveClean(t, tt)
+	})
 }

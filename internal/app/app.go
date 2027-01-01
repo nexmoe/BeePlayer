@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	syncpkg "github.com/nexmoe/BeePlayer/internal/sync"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
@@ -43,6 +45,8 @@ type PlayerSession struct {
 	Main    *mainwin.MainWindow
 	Sidebar *sidebar.Controller
 	Mini    *miniplayer.MiniPlayerWindow
+
+	releaseReviewStream func()
 }
 
 // Application owns shared services; creation does not start a native event loop.
@@ -53,6 +57,7 @@ type Application struct {
 	reviewOff         func()
 	agentMu           sync.Mutex
 	agentSvc          *agent.Service
+	agentMCPURL       string
 	Config            *config.Store
 	History           *config.HistoryStore
 	Filters           *config.FilterStore
@@ -75,7 +80,9 @@ type Application struct {
 	PluginWindows     *pluginui.WindowManager
 	PluginDevTools    map[string]*windows.PluginDevToolWindow
 	pluginHosts       *pluginHostsV2
+	sourcePluginSetup sync.Mutex
 	devPrefOff        func()
+	mcpHTTP           desktopMCP
 	Players           *player.Manager
 	IPC               *ipc.Server
 	SystemSync        *player.SystemSync
@@ -146,13 +153,15 @@ func newApplication(dir string, safeMode bool) (*Application, error) {
 	}
 	proxyPrefOff := netutil.BindProxyPreference(func() string { return cfg.String(config.KeyHttpProxy) })
 	opts := plugin.InstanceOptions{
-		DataDir: filepath.Join(dir, "plugin-data"), TempDir: filepath.Join(dir, "plugin-tmp"),
+		IncludeStudio: true,
+		DataDir:       filepath.Join(dir, "plugin-data"), TempDir: filepath.Join(dir, "plugin-tmp"),
 		LogsDir: filepath.Join(dir, "logs", "plugins"), SafeMode: safeMode,
 	}
 	if Version != "dev" {
 		opts.BeePlayerVersion = Version
 	}
-	plugins, err := plugin.DiscoverManager(filepath.Join(dir, "plugins"), opts)
+	builtins := sourceplugin.Builtins(cfg, dir)
+	plugins, err := plugin.DiscoverManager(filepath.Join(dir, "plugins"), opts, builtins...)
 	if safeMode && err != nil {
 		// A broken manifest or dev symlink must not block a recovery launch.
 		// Discover an empty registry without changing the user's installation.
@@ -162,7 +171,7 @@ func newApplication(dir string, safeMode bool) (*Application, error) {
 			return nil, errors.Join(err, e)
 		}
 		defer os.Remove(empty)
-		plugins, err = plugin.DiscoverManager(empty, opts)
+		plugins, err = plugin.DiscoverManager(empty, opts, builtins...)
 	}
 	if err != nil {
 		proxyPrefOff()
@@ -190,6 +199,11 @@ func newApplication(dir string, safeMode bool) (*Application, error) {
 		o.Danmaku = danmakuHost{app: a}
 		o.Library = detailHost{app: a}
 	})
+	if !safeMode {
+		// An installed OpenStream 2.0.0 still calls the removed HTTP global.
+		// Upgrade the bundle independently of the user's enabled setting.
+		mediaWarning("migrate OpenStream", sourceplugin.Store().MigrateBundled(context.Background(), "org.beeplayer.openstream", "2.0.0", a.Plugins))
+	}
 	if err := a.Plugins.RestoreEnabled(); err != nil && !safeMode {
 		_ = a.Shutdown()
 		return nil, err
@@ -214,11 +228,12 @@ func (a *Application) subtitleCacheDir() string {
 func (a *Application) Shutdown() error {
 	a.shutdown.Do(func() {
 		a.closing.Store(true)
+		a.closeMCPHTTP()
 		if a.devPrefOff != nil {
 			a.devPrefOff()
 		}
 		if a.IPC != nil {
-			a.shutdownErr = a.IPC.Close()
+			a.shutdownErr = errors.Join(a.shutdownErr, a.IPC.Close())
 		}
 		a.agentMu.Lock()
 		svc := a.agentSvc

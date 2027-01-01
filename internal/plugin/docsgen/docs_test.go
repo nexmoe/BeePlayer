@@ -9,6 +9,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 func TestExport(t *testing.T) {
@@ -54,6 +55,20 @@ func TestExport(t *testing.T) {
 }
 
 func TestSDK(t *testing.T) {
+	t.Run("provider registers the documented Home layout", func(t *testing.T) {
+		var schema vfs.PluginLibrarySchema
+		if err := json.Unmarshal([]byte(homeLibraryExample), &schema); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.ValidateCatalogBinding(false, false, true, false, true, func(p string) bool {
+			return p == "ui-slots" || p == "ui-modify"
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("user builds identical nodes with the SDK and virtual module", func(t *testing.T) {
 		// Given a copy of the distributable helper and the real plugin loader.
 		dir := t.TempDir()
@@ -82,7 +97,7 @@ func TestSDK(t *testing.T) {
 	})
 	t.Run("user validates IINA, v1 and v2 manifests against one schema", func(t *testing.T) {
 		// Given legitimate legacy custom fields and all checked-in golden manifests.
-		const base = `{"name":"Test","identifier":"org.test","version":"1","author":{"name":"A"},"entry":"main.js"`
+		const base = `{"beeplayerApiVersion":1,"name":"Test","identifier":"org.test","version":"1","author":{"name":"A"},"entry":"main.js"`
 		inputs := []string{base + `,"contributes":1}`, base + `,"beeplayerApiVersion":1,"activationEvents":false}`}
 		files, err := filepath.Glob("../testdata/golden/*/Info.json")
 		if err != nil || len(files) != 6 {

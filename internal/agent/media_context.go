@@ -132,23 +132,7 @@ func (m *PlayerMediaContext) MediaKey() string {
 
 func (m *PlayerMediaContext) Title() string {
 	s := m.snapshot()
-	if s.Title != "" {
-		return s.Title
-	}
-	if s.MediaTitle != "" {
-		return s.MediaTitle
-	}
-	if s.CurrentURL == "" {
-		return ""
-	}
-	path := s.CurrentURL
-	if u, err := url.Parse(path); err == nil && strings.Contains(path, "://") {
-		path = u.Path
-		if path == "" || path == "/" {
-			return u.Hostname()
-		}
-	}
-	return filepath.Base(path)
+	return s.DisplayTitle(s.Title == "")
 }
 
 func (m *PlayerMediaContext) MediaPath() string       { return m.snapshot().CurrentURL }

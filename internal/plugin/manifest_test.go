@@ -6,9 +6,9 @@ import (
 )
 
 func TestManifestAndDomainPolicy(t *testing.T) {
-	t.Run("user reads an IINA manifest and accesses only allowed hosts", func(t *testing.T) {
-		// Given an IINA manifest with a wildcard domain and network permission.
-		m, err := ParseManifest(strings.NewReader(`{"name":"Example","identifier":"org.example.plugin","version":"1","author":{"name":"A"},"entry":"main.js","permissions":["network-request"],"allowedDomains":["*.example.com"],"subtitleProviders":[{"id":"x","name":"X"}]}`))
+	t.Run("user reads a BeePlayer manifest and accesses only allowed hosts", func(t *testing.T) {
+		// Given a BeePlayer manifest with a wildcard domain and network permission.
+		m, err := ParseManifest(strings.NewReader(`{"beeplayerApiVersion":1,"name":"Example","identifier":"org.example.plugin","version":"1","author":{"name":"A"},"entry":"main.js","permissions":["network-request"],"allowedDomains":["*.example.com"],"subtitleProviders":[{"id":"x","name":"X"}]}`))
 		if err != nil {
 			t.Fatal(err)
 		}

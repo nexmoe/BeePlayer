@@ -22,8 +22,14 @@ func renderChannelArt(card MediaCard, bmp ui.Reader[*ui.Bitmap], colors func() s
 			ui.Image(func() ui.ImageSource { return bmp.Get() }).Fit(ui.Contain).Label("Channel logo "+card.Title).Style(s.Position(s.Absolute), s.Insets(24))
 		}, func() {
 			name, _, _ := strings.Cut(card.Title, " [")
+			if card.OriginalTitle != "" {
+				name = card.OriginalTitle
+			}
 			ui.Text(strings.TrimSpace(name)).Label("Channel name "+card.Title).Style(s.MaxWidth(s.Percent(88)), s.MaxLines(2), s.Ellipsis("…"), s.FontSize(19), s.FontWeight(s.Semibold), s.TextAlign(s.Center), s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }))
 		})
+		if len(card.Tags) > 0 {
+			ui.Text(card.Tags[0]).Style(s.Position(s.Absolute), s.Top(8), s.Right(9), s.Radius(5), s.Padding(2, 5), s.FontSize(10), s.FontWeight(s.Medium), s.TextColor(s.Hex("#FFFFFF")), s.Background(s.RGBA(10, 12, 16, 0.66)))
+		}
 		ui.Text(i18n.T("welcome.card.live")).Style(s.Position(s.Absolute), s.Left(9), s.Top(8), s.Radius(5), s.Padding(2, 5), s.FontSize(10), s.FontWeight(s.Semibold), s.LetterSpacing(.45), s.TextColor(s.Hex("#FFFFFF")), s.Background(s.RGBA(167, 40, 50, 0.94)))
 	})
 }

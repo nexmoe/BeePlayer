@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"strings"
 
 	"github.com/MoeForge/moejs"
 	"github.com/MoeForge/moejs/engine"
+	"github.com/MoeForge/moejs/eventloop"
 )
 
 var extensionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
@@ -24,11 +26,29 @@ type extensionObject struct {
 
 func (i *PluginInstance) beePlayerAPI() map[string]any {
 	api := map[string]any{
-		"apiVersion": i.opts.Manifest.BeePlayerAPIVersion,
-		"scraper":    map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerScraper, i.registerScraper)},
-		"source":     map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerSource, i.registerSource)},
-		"danmaku":    map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerDanmaku, i.registerDanmaku)},
-		"library":    map[string]any{"registerDetailSection": i.extensionRegistration(PermissionBeePlayerLibrary, i.registerDetailSection)},
+		"apiVersion":       i.opts.Manifest.BeePlayerAPIVersion,
+		"i18n":             i.i18nAPI(),
+		"console":          i.consoleAPI(),
+		"http":             i.httpAPI(),
+		"global":           i.globalAPI(),
+		"event":            i.eventAPI(),
+		"core":             i.coreAPI(),
+		"preferences":      i.preferencesAPI(),
+		"file":             i.fileAPI(),
+		"mpv":              i.mpvAPI(),
+		"input":            i.inputAPI(),
+		"playlist":         i.playlistAPI(),
+		"menu":             i.menuAPI(),
+		"subtitle":         i.subtitleAPI(),
+		"utils":            i.utilsAPI(),
+		"ws":               i.wsAPI(),
+		"overlay":          i.webViewAPI("overlay", i.opts.Overlay, PermissionVideoOverlay),
+		"sidebar":          i.webViewAPI("sidebar", i.opts.Sidebar, ""),
+		"standaloneWindow": i.windowAPI(),
+		"scraper":          map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerScraper, i.registerScraper)},
+		"source":           map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerSource, i.registerSource)},
+		"danmaku":          map[string]any{"registerProvider": i.extensionRegistration(PermissionBeePlayerDanmaku, i.registerDanmaku)},
+		"library":          map[string]any{"registerDetailSection": i.extensionRegistration(PermissionBeePlayerLibrary, i.registerDetailSection)},
 	}
 	if i.opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
 		i.addV2(api)
@@ -142,7 +162,15 @@ func (p *extensionObject) callArgs(ctx context.Context, method string, inputs []
 		value, err := rt.CallFunction(fn, p.object, jsArgs...)
 		if err != nil {
 			i.runtimeError(err)
-			send(result{err: fmt.Errorf("plugin callback %s failed", method)})
+			if errors.Is(err, eventloop.ErrTaskTimeout) || errors.Is(err, moejs.ErrMemoryLimit) {
+				send(result{err: err})
+				return
+			}
+			if reason := i.cleanCallbackError(err.Error()); reason != "" {
+				send(result{err: errors.New(reason)})
+				return
+			}
+			send(result{err: fmt.Errorf("plugin callback %s failed", callbackDisplayName(method))})
 			return
 		}
 		resolve := func(value moejs.Value) {
@@ -173,8 +201,12 @@ func (p *extensionObject) callArgs(ctx context.Context, method string, inputs []
 			resolve(moejs.Arg(args, 0))
 			return moejs.Undefined(), nil
 		})
-		errHandler := rt.Function("reject", 1, func(_ *moejs.Realm, _ moejs.Value, _ []moejs.Value) (moejs.Value, error) {
-			send(result{err: fmt.Errorf("plugin callback %s rejected", method)})
+		errHandler := rt.Function("reject", 1, func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			if reason := i.cleanCallbackError(callbackReason(rt, moejs.Arg(args, 0))); reason != "" {
+				send(result{err: errors.New(reason)})
+				return moejs.Undefined(), nil
+			}
+			send(result{err: fmt.Errorf("plugin callback %s rejected", callbackDisplayName(method))})
 			return moejs.Undefined(), nil
 		})
 		if _, err := rt.CallFunction(then, value, okHandler, errHandler); err != nil {
@@ -189,7 +221,7 @@ func (p *extensionObject) callArgs(ctx context.Context, method string, inputs []
 			return result.err
 		}
 		if err := json.Unmarshal(result.data, output); err != nil {
-			return fmt.Errorf("invalid result for plugin callback %s: %w", method, fs.ErrInvalid)
+			return fmt.Errorf("invalid result for plugin callback %s: %w", callbackDisplayName(method), fs.ErrInvalid)
 		}
 		return nil
 	case <-ctx.Done():
@@ -197,4 +229,61 @@ func (p *extensionObject) callArgs(ctx context.Context, method string, inputs []
 	case <-i.closed:
 		return fs.ErrClosed
 	}
+}
+
+func callbackDisplayName(method string) string {
+	prefix, rest, ok := strings.Cut(method, ".")
+	if !ok || prefix == "" || rest == "" {
+		return method
+	}
+	for i := 0; i < len(prefix); i++ {
+		if prefix[i] < '0' || prefix[i] > '9' {
+			return method
+		}
+	}
+	return rest
+}
+
+func callbackReason(rt *moejs.Runtime, value moejs.Value) string {
+	if value.IsUndefined() || value.IsNull() {
+		return ""
+	}
+	if value.IsString() {
+		return value.String()
+	}
+	if value.IsObject() {
+		if msg, err := rt.Get(value, "message"); err == nil && msg.IsString() && strings.TrimSpace(msg.String()) != "" {
+			return msg.String()
+		}
+		if text := value.String(); text != "[object Object]" {
+			return text
+		}
+		return ""
+	}
+	return value.String()
+}
+
+func (i *PluginInstance) cleanCallbackError(raw string) string {
+	line := ""
+	for _, part := range strings.Split(raw, "\n") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			line = trimmed
+			break
+		}
+	}
+	if line == "" {
+		return ""
+	}
+	if trimmed, ok := strings.CutPrefix(line, "Error:"); ok {
+		if trimmed = strings.TrimSpace(trimmed); trimmed != "" {
+			line = trimmed
+		}
+	}
+	line = i.opts.Diag.clean(i.opts.Manifest.Identifier, line)
+	line = strings.Join(strings.Fields(line), " ")
+	const maxRunes = 200
+	if runes := []rune(line); len(runes) > maxRunes {
+		line = string(runes[:maxRunes]) + "…"
+	}
+	return line
 }

@@ -31,7 +31,7 @@ func (m *Manager) LoadDevelopment(dir string) (*ManagedPlugin, error) {
 	defer m.activationMu.Unlock()
 	m.mu.Lock()
 	old := m.plugins[id]
-	if m.closed || m.SafeMode || old != nil && old.stopping {
+	if m.closed || m.SafeMode || old != nil && (old.Builtin || old.stopping) {
 		m.mu.Unlock()
 		return nil, errors.New("development loading unavailable while closed, stopping or in safe mode")
 	}

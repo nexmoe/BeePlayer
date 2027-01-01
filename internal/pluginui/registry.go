@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode"
+
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 // Machine-readable error codes for the BeePlayer plugin UI protocol.
@@ -80,6 +82,8 @@ const (
 	SlotWelcomeSidebarNav      = "welcome.sidebar.nav"
 	SlotWelcomePage            = "welcome.page"
 	SlotWelcomeHeaderActions   = "welcome.header.actions"
+	SlotWelcomeLibraryTabs     = "welcome.library.tabs"
+	SlotWelcomeLibraryFilters  = "welcome.library.filters"
 	SlotWelcomeHomeSections    = "welcome.home.sections"
 	SlotWelcomeCardBadges      = "welcome.card.badges"
 	SlotWelcomeCardContextMenu = "welcome.card.contextMenu"
@@ -135,34 +139,34 @@ const (
 	AnchorPluginDevTool                  = "builtin:window.pluginDevTool"
 
 	// MainWindow built-in anchors
-	AnchorMainTitlebarTitle      = "builtin:main.titlebar.title"
-	AnchorMainTitlebarPin        = "builtin:main.titlebar.pin"
-	AnchorMainOSCPlayPause       = "builtin:main.osc.playPause"
-	AnchorMainOSCBackward        = "builtin:main.osc.backward"
-	AnchorMainOSCForward         = "builtin:main.osc.forward"
-	AnchorMainOSCVolume          = "builtin:main.osc.volume"
-	AnchorMainOSCTime            = "builtin:main.osc.time"
-	AnchorMainOSCSubtitles       = "builtin:main.osc.subtitles"
-	AnchorMainOSCAudio           = "builtin:main.osc.audio"
-	AnchorMainOSCSettings        = "builtin:main.osc.settings"
-	AnchorMainOSCPiP             = "builtin:main.osc.pip"
-	AnchorMainOSCFullscreen      = "builtin:main.osc.fullscreen"
-	AnchorMainOSCSidebar         = "builtin:main.osc.sidebar"
-	AnchorMainSidebarTranscript  = "builtin:main.sidebar.transcript"
-	AnchorMainSidebarPlaylist    = "builtin:main.sidebar.playlist"
-	AnchorMainSidebarChapters    = "builtin:main.sidebar.chapters"
-	AnchorMainSidebarPlugins     = "builtin:main.sidebar.plugins"
+	AnchorMainTitlebarTitle     = "builtin:main.titlebar.title"
+	AnchorMainTitlebarPin       = "builtin:main.titlebar.pin"
+	AnchorMainOSCPlayPause      = "builtin:main.osc.playPause"
+	AnchorMainOSCBackward       = "builtin:main.osc.backward"
+	AnchorMainOSCForward        = "builtin:main.osc.forward"
+	AnchorMainOSCVolume         = "builtin:main.osc.volume"
+	AnchorMainOSCTime           = "builtin:main.osc.time"
+	AnchorMainOSCSubtitles      = "builtin:main.osc.subtitles"
+	AnchorMainOSCAudio          = "builtin:main.osc.audio"
+	AnchorMainOSCSettings       = "builtin:main.osc.settings"
+	AnchorMainOSCPiP            = "builtin:main.osc.pip"
+	AnchorMainOSCFullscreen     = "builtin:main.osc.fullscreen"
+	AnchorMainOSCSidebar        = "builtin:main.osc.sidebar"
+	AnchorMainSidebarTranscript = "builtin:main.sidebar.transcript"
+	AnchorMainSidebarPlaylist   = "builtin:main.sidebar.playlist"
+	AnchorMainSidebarChapters   = "builtin:main.sidebar.chapters"
+	AnchorMainSidebarPlugins    = "builtin:main.sidebar.plugins"
 
 	// WelcomeWindow built-in anchors
-	AnchorWelcomeSidebarHome         = "builtin:welcome.sidebar.home"
-	AnchorWelcomeSidebarLibrary      = "builtin:welcome.sidebar.library"
-	AnchorWelcomeSidebarSources      = "builtin:welcome.sidebar.sources"
-	AnchorWelcomeSidebarDownloads    = "builtin:welcome.sidebar.downloads"
+	AnchorWelcomeSidebarHome          = "builtin:welcome.sidebar.home"
+	AnchorWelcomeSidebarLibrary       = "builtin:welcome.sidebar.library"
+	AnchorWelcomeSidebarSources       = "builtin:welcome.sidebar.sources"
+	AnchorWelcomeSidebarDownloads     = "builtin:welcome.sidebar.downloads"
 	AnchorWelcomeHomeContinueWatching = "builtin:welcome.home.continueWatching"
-	AnchorWelcomeHomeRecentlyPlayed  = "builtin:welcome.home.recentlyPlayed"
-	AnchorWelcomeHomeRecentlyAdded   = "builtin:welcome.home.recentlyAdded"
-	AnchorWelcomeDetailPlay          = "builtin:welcome.detail.play"
-	AnchorWelcomeDetailFavorite      = "builtin:welcome.detail.favorite"
+	AnchorWelcomeHomeRecentlyPlayed   = "builtin:welcome.home.recentlyPlayed"
+	AnchorWelcomeHomeRecentlyAdded    = "builtin:welcome.home.recentlyAdded"
+	AnchorWelcomeDetailPlay           = "builtin:welcome.detail.play"
+	AnchorWelcomeDetailFavorite       = "builtin:welcome.detail.favorite"
 
 	// MiniPlayer built-in anchors
 	AnchorMiniPlayerPrev      = "builtin:miniplayer.controls.prev"
@@ -299,11 +303,11 @@ type ResolvedSlot struct {
 
 // RegistrySnapshot is an immutable inspection snapshot for DevTool and CLI `slots --json`.
 type RegistrySnapshot struct {
-	Revision  uint64                   `json:"revision"`
-	Specs     []SlotSpec               `json:"specs"`
-	Mutations []SlotMutation           `json:"mutations"`
-	Overrides map[string]string        `json:"overrides,omitempty"`
-	Conflicts map[string]SlotConflict  `json:"conflicts,omitempty"`
+	Revision  uint64                  `json:"revision"`
+	Specs     []SlotSpec              `json:"specs"`
+	Mutations []SlotMutation          `json:"mutations"`
+	Overrides map[string]string       `json:"overrides,omitempty"`
+	Conflicts map[string]SlotConflict `json:"conflicts,omitempty"`
 }
 
 // protectedAnchors lists anchors that can never be hidden, reordered out, or replaced.
@@ -479,15 +483,26 @@ var canonicalSlotSpecs = []SlotSpec{
 		AllowedKinds: []MutationKind{MutationInsert},
 	},
 	{
-		ID:           SlotWelcomeHomeSections,
-		Window:       "welcome",
-		Description:  "WelcomeWindow Home page content sections",
-		AllowedKinds: []MutationKind{MutationInsert, MutationHide, MutationReorder, MutationReplace},
-		BuiltinAnchors: []string{
-			AnchorWelcomeHomeContinueWatching, AnchorWelcomeHomeRecentlyPlayed,
-			AnchorWelcomeHomeRecentlyAdded,
-		},
-		Exclusive: true,
+		ID:             SlotWelcomeLibraryTabs,
+		Window:         "welcome",
+		Description:    "Per-source library tabs (library.layout)",
+		AllowedKinds:   []MutationKind{MutationInsert, MutationHide, MutationReorder},
+		BuiltinAnchors: []string{"builtin:welcome.library.tabs.all", "builtin:welcome.library.tabs.movies", "builtin:welcome.library.tabs.series", "builtin:welcome.library.tabs.videos"},
+	},
+	{
+		ID:             SlotWelcomeLibraryFilters,
+		Window:         "welcome",
+		Description:    "Per-source library filters (library.layout)",
+		AllowedKinds:   []MutationKind{MutationInsert, MutationHide, MutationReorder},
+		BuiltinAnchors: []string{"builtin:welcome.library.filters.genre", "builtin:welcome.library.filters.region", "builtin:welcome.library.filters.year", "builtin:welcome.library.filters.sort", "builtin:welcome.library.filters.source"},
+	},
+	{
+		ID:             SlotWelcomeHomeSections,
+		Window:         "welcome",
+		Description:    "WelcomeWindow Home page content sections",
+		AllowedKinds:   []MutationKind{MutationInsert, MutationHide, MutationReorder, MutationReplace},
+		BuiltinAnchors: vfs.HomeSectionAnchors(),
+		Exclusive:      true,
 	},
 	{
 		ID:           SlotWelcomeCardBadges,
@@ -552,7 +567,7 @@ var canonicalSlotSpecs = []SlotSpec{
 	{
 		ID:           SlotSettingsPluginPreferences,
 		Window:       "settings",
-		Description:  "SettingsWindow plugin preferences subview (IINA preferencesPage / v2 schema / SDUI)",
+		Description:  "SettingsWindow plugin preferences subview (preferencesPage / v2 schema / SDUI)",
 		AllowedKinds: []MutationKind{MutationInsert},
 	},
 	{
@@ -632,7 +647,7 @@ var canonicalSlotSpecs = []SlotSpec{
 	{
 		ID:           SlotMenuPlugin,
 		Window:       "menu",
-		Description:  "Plugin top-level menu (IINA-compatible)",
+		Description:  "Plugin top-level menu",
 		AllowedKinds: []MutationKind{MutationInsert},
 	},
 	{
@@ -806,13 +821,13 @@ func levenshtein(a, b string) int {
 // SlotRegistry manages all plugin UI slot mutations, Protected Chrome enforcement,
 // conflict arbitration, user replace overrides, and reactive subscriptions.
 type SlotRegistry struct {
-	mu           sync.RWMutex
-	mutations    map[string][]SlotMutation // slotID -> mutations
-	overrides    map[string]string         // slotID -> winning pluginID ("" = BeePlayer built-in override if present in map)
-	seq          uint64
-	revision     atomic.Uint64
-	subNext      uint64
-	subscribers  map[uint64]func()
+	mu          sync.RWMutex
+	mutations   map[string][]SlotMutation // slotID -> mutations
+	overrides   map[string]string         // slotID -> winning pluginID ("" = BeePlayer built-in override if present in map)
+	seq         uint64
+	revision    atomic.Uint64
+	subNext     uint64
+	subscribers map[uint64]func()
 }
 
 // NewSlotRegistry constructs an empty SlotRegistry ready for plugin registrations.
@@ -1073,10 +1088,24 @@ func (r *SlotRegistry) UserReplaceWinner(slotID string) (string, bool) {
 // ResolveSlot deterministically applies hide, reorder, insert, augment, and exclusive replace
 // mutations for slotID given built-in items and the current evaluation context.
 func (r *SlotRegistry) ResolveSlot(slotID string, builtins []BuiltinItem, evalCtx map[string]any) ResolvedSlot {
+	return r.ResolveSlotWith(slotID, builtins, evalCtx, nil)
+}
+
+// ResolveSlotWith includes validated, view-scoped contributions in one resolution.
+// These never enter the shared registry or notify other windows.
+func (r *SlotRegistry) ResolveSlotWith(slotID string, builtins []BuiltinItem, evalCtx map[string]any, scoped []SlotMutation) ResolvedSlot {
 	r.mu.RLock()
 	raw := append([]SlotMutation(nil), r.mutations[slotID]...)
 	overrideWinner, hasOverride := r.overrides[slotID]
+	order := r.seq
 	r.mu.RUnlock()
+	for _, m := range scoped {
+		if m.SlotID == slotID && (m.Kind == MutationInsert || m.Kind == MutationHide || m.Kind == MutationReorder) {
+			order++
+			m.order = order
+			raw = append(raw, m)
+		}
+	}
 
 	// Filter active mutations via `When` expression evaluator.
 	active := make([]SlotMutation, 0, len(raw))

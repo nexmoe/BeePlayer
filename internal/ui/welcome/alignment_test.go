@@ -27,11 +27,13 @@ func findUnclipped(t *testing.T, tt *ui.Tester, name string) ui.Rect {
 
 func findButtonUnclipped(t *testing.T, tt *ui.Tester, name string) ui.Rect {
 	t.Helper()
-	if info, ok := tt.AccessByRole(ui.RoleButton, name); ok {
-		return info.UnclippedBounds
+	for _, role := range []ui.AccessRole{ui.RoleButton, ui.RoleTab} {
+		if info, ok := tt.AccessByRole(role, name); ok {
+			return info.UnclippedBounds
+		}
 	}
 	for _, info := range tt.AccessAll() {
-		if info.Role == ui.RoleButton && info.Name == name {
+		if (info.Role == ui.RoleButton || info.Role == ui.RoleTab) && info.Name == name {
 			return info.UnclippedBounds
 		}
 	}
@@ -273,16 +275,23 @@ func TestWelcomeRecentsAndLibraryGridLeftAlignment(t *testing.T) {
 		t.Fatal("did not expect redundant Welcome Page Title on Library")
 	}
 	libCatTabs := findUnclipped(t, tt, "Library Category Tabs")
+	libActiveBar := findUnclipped(t, tt, "Library Category Tabs Active Bar")
 	libFirstTab := findButtonUnclipped(t, tt, "All Media")
-	libFilterSel := findUnclipped(t, tt, "Library Filter")
+	libSortSel := findUnclipped(t, tt, "Sort Library")
+	libFilterPanel := findUnclipped(t, tt, "Library Filter Panel")
 	firstPosterBtn := findButtonUnclipped(t, tt, "Dune: Part Two")
 	firstPosterThumb := findUnclipped(t, tt, "Poster Thumb Dune: Part Two")
 	firstPosterTitle := findUnclipped(t, tt, "Poster Title Dune: Part Two")
 	assertDIPNear(t, "library.firstTab.X", libFirstTab.X, wantContentX, tol)
-	if libFilterSel.X <= libCatTabs.X+libCatTabs.W {
-		t.Errorf("expected Library Filter select (X=%.1f) to sit on the right of Library Category Tabs (Right=%.1f)",
-			libFilterSel.X, libCatTabs.X+libCatTabs.W)
+	assertDIPNear(t, "library.activeBar.X", libActiveBar.X, wantContentX, tol)
+	if libActiveBar.H > 4 {
+		t.Errorf("expected sleek horizontal underline active bar (H <= 4), got H=%.1f", libActiveBar.H)
 	}
+	if libSortSel.X <= libCatTabs.X+libCatTabs.W {
+		t.Errorf("expected Sort Library control (X=%.1f) to sit on the right of Library Category Tabs (Right=%.1f)",
+			libSortSel.X, libCatTabs.X+libCatTabs.W)
+	}
+	assertDIPNear(t, "library.filterPanel.X", libFilterPanel.X, wantContentX, tol)
 	assertDIPNear(t, "library.firstPosterCard.X", firstPosterBtn.X, wantContentX, tol)
 	assertDIPNear(t, "library.firstPosterThumb.X", firstPosterThumb.X, wantContentX, tol)
 	assertDIPNear(t, "library.firstPosterTitle.X", firstPosterTitle.X, wantContentX, tol)
@@ -334,7 +343,7 @@ func TestWelcomeBrowserDownloadsDetailAndSearchLeftAlignment(t *testing.T) {
 	backBtn := findButtonUnclipped(t, tt, "Back")
 	assertDIPNear(t, "browser.nestedBackBtn.X", backBtn.X, wantContentX, tol)
 
-	// 2. Downloads view (single minimalist top bar with borderless filter pills)
+	// 2. Downloads view (single minimalist top bar with editorial underline tabs & borderless soft cards)
 	w.SelectNav(NavDownloads)
 	tt.Frame()
 
@@ -342,6 +351,7 @@ func TestWelcomeBrowserDownloadsDetailAndSearchLeftAlignment(t *testing.T) {
 		t.Fatal("did not expect redundant Welcome Page Title on Downloads")
 	}
 	dlFirstTab := findButtonUnclipped(t, tt, "All")
+	dlActiveBar := findUnclipped(t, tt, "Downloads Filter Tabs Active Bar")
 	activeHdr := findUnclipped(t, tt, "Section Title Active")
 	activeCard := findUnclipped(t, tt, "Downloads Active Card")
 	dlThumb := findUnclipped(t, tt, "Download Thumb Dune: Part Two")
@@ -350,11 +360,16 @@ func TestWelcomeBrowserDownloadsDetailAndSearchLeftAlignment(t *testing.T) {
 	completedGrid := findUnclipped(t, tt, "Downloads Completed Grid")
 	completedThumb := findUnclipped(t, tt, "Download Thumb Severance S01E01")
 	completedTitle := findUnclipped(t, tt, "Download Title Severance S01E01")
+	wantSoftCardInnerX := wantContentX + studio.CardPadX
 	assertDIPNear(t, "downloads.firstTab.X", dlFirstTab.X, wantContentX, tol)
+	assertDIPNear(t, "downloads.activeBar.X", dlActiveBar.X, wantContentX, tol)
+	if dlActiveBar.H > 4 {
+		t.Errorf("expected sleek horizontal underline active bar on Downloads (H <= 4), got H=%.1f", dlActiveBar.H)
+	}
 	assertDIPNear(t, "downloads.activeHeader.X", activeHdr.X, wantContentX, tol)
 	assertDIPNear(t, "downloads.activeCard.X", activeCard.X, wantContentX, tol)
-	assertDIPNear(t, "downloads.activeThumb.X", dlThumb.X, wantCardInnerX, tol)
-	assertDIPNear(t, "downloads.rowTitle.X", dlRowTitle.X, wantCardInnerX+88+14, tol)
+	assertDIPNear(t, "downloads.activeThumb.X", dlThumb.X, wantSoftCardInnerX, tol)
+	assertDIPNear(t, "downloads.rowTitle.X", dlRowTitle.X, wantSoftCardInnerX+88+14, tol)
 	assertDIPNear(t, "downloads.completedHeader.X", completedHdr.X, wantContentX, tol)
 	assertDIPNear(t, "downloads.completedGrid.X", completedGrid.X, wantContentX, tol)
 	assertDIPNear(t, "downloads.completedThumb.X", completedThumb.X, wantContentX, tol)
@@ -549,17 +564,18 @@ func TestWebVideoGridAndDetailFullBleedAndLeftAlignment(t *testing.T) {
 	assertDIPNear(t, "mixed.videosHdr.X", videosHdr.X, wantContentX, tol)
 	assertDIPNear(t, "mixed.videoGrid.X", mixedVideoGrid.X, wantContentX, tol)
 
-	// 3. MediaVideo Detail view: Full-bleed edge-to-edge Hero Stage (Detail Video Preview) with Detail Video Image.
+	// 3. MediaVideo Detail view: Shares the unified full-window Welcome Ambient Backdrop + transparent Detail Hero Stage (no duplicate Detail Video Preview).
 	w.OpenDetail(ytCard.ID)
 	tt.Frame()
 	heroStage := findUnclipped(t, tt, "Detail Hero Stage")
-	previewRect := findUnclipped(t, tt, "Detail Video Preview")
-	previewImg := findUnclipped(t, tt, "Detail Video Image")
+	ambient := findUnclipped(t, tt, "Welcome Ambient Backdrop")
+	if _, ok := tt.Find("Detail Video Preview"); ok {
+		t.Fatal("MediaVideo detail must not mount duplicate Detail Video Preview over Welcome Ambient Backdrop")
+	}
+	assertDIPNear(t, "detail.ambient.X", ambient.X, 0, tol)
+	assertDIPNear(t, "detail.ambient.W", ambient.W, 1080, 1.0)
 	assertDIPNear(t, "detail.heroStage.X", heroStage.X, SidebarRailWidth, tol)
-	assertDIPNear(t, "detail.videoPreview.W", previewRect.W, 1080-SidebarRailWidth, 1.0)
-	assertDIPNear(t, "detail.videoPreview.H", previewRect.H, heroStage.H, 1.0)
-	assertDIPNear(t, "detail.videoImage.W", previewImg.W, previewRect.W, 1.0)
-	assertDIPNear(t, "detail.videoImage.H", previewImg.H, previewRect.H, 1.0)
+	assertDIPNear(t, "detail.heroStage.W", heroStage.W, 1080-SidebarRailWidth, 1.0)
 
 	assertReactiveClean(t, tt)
 }

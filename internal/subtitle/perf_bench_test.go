@@ -5,8 +5,60 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// Generate a 100-minute track outside the timed loop. Include single-line cues,
+// formatting, dialogue across lines, and non-ASCII text in each format.
+func benchmarkParseMovie(b *testing.B, format string, parse func(string) []Cue) {
+	var doc strings.Builder
+	switch format {
+	case "vtt":
+		doc.WriteString("WEBVTT\r\n\r\n")
+	case "ass":
+		doc.WriteString("[Script Info]\r\nTitle: Movie\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n")
+	}
+	clock := func(sec int, fraction string) string {
+		return fmt.Sprintf("%02d:%02d:%02d%s", sec/3600, sec/60%60, sec%60, fraction)
+	}
+	lines := [...]string{"The train leaves in ten minutes.", "Wait, where are you going?", "下一站是北京。", "Meet me at the station."}
+	for i := range 2000 {
+		start := i * 3
+		body := lines[i%len(lines)]
+		switch format {
+		case "srt":
+			if i%2 == 0 {
+				body = "<i>" + body + "</i>\r\nWe have to go."
+			}
+			fmt.Fprintf(&doc, "%d\r\n%s --> %s\r\n%s\r\n\r\n", i+1, clock(start, ",120"), clock(start+2, ",840"), body)
+		case "vtt":
+			if i%2 == 0 {
+				body = "<v Maya Chen><i>" + body + "</i>\r\nWe have to go.</v>"
+			} else {
+				body = "<v.radio Alex>" + body + "</v>"
+			}
+			fmt.Fprintf(&doc, "%s --> %s align:start\r\n%s\r\n\r\n", clock(start, ".120"), clock(start+2, ".840"), body)
+		case "ass":
+			if i%2 == 0 {
+				body = `{\an8\i1}` + body + `{\i0}\NWe have to go.`
+			}
+			fmt.Fprintf(&doc, "Dialogue: 0,%s,%s,Default,Maya,0,0,0,,%s\r\n", clock(start, ".12"), clock(start+2, ".84"), body)
+		}
+	}
+	input := doc.String()
+	wantFirst := lines[0] + "\nWe have to go."
+	b.ReportAllocs()
+	for b.Loop() {
+		if got := parse(input); len(got) != 2000 || got[1999].EndMs != 5999840 || got[0].Text != wantFirst {
+			b.Fatalf("incorrect %s transcript (%d cues)", format, len(got))
+		}
+	}
+}
+
+func BenchmarkParseSRT2000(b *testing.B) { benchmarkParseMovie(b, "srt", ParseSRT) }
+func BenchmarkParseVTT2000(b *testing.B) { benchmarkParseMovie(b, "vtt", ParseVTT) }
+func BenchmarkParseASS2000(b *testing.B) { benchmarkParseMovie(b, "ass", ParseASS) }
 
 func benchmarkText(b *testing.B, code string) []byte {
 	b.Helper()
@@ -96,4 +148,36 @@ func TestSubtitleEncodingBoundaries(t *testing.T) {
 			t.Fatal("editing output changed input")
 		}
 	})
+}
+
+func TestTranscriptScannerBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		ms    int64
+	}{
+		{"1:05.1", 65100}, {"00:01:05,12", 65120}, {"100:0:09.001", 360009001},
+		{"00:60:00.000", -1}, {"1:01:2.0", -1}, {"01:01.1234", -1}, {"9223372036854775808:01:02,0", -1},
+	} {
+		if ms, ok := parseClockMs(tc.input); ok != (tc.ms >= 0) || ok && ms != tc.ms {
+			t.Errorf("parseClockMs(%q) = %d,%v", tc.input, ms, ok)
+		}
+	}
+	vtt := "WEBVTT\r\rNOTE\r0:00.1 --> 0:01.2\rignored\r\rID\r0:01.0\t-->\t0:02.0 align:start\r\n<V.a.b A &amp; B>  Hi <i>there</i>\r\n<i></i>\rsecond line</v>\r\r0:02.0-->0:03.0\rignored"
+	if got := ParseVTT(vtt); len(got) != 1 || got[0].Speaker != "A & B" || got[0].Text != "Hi there\nsecond line" {
+		t.Fatalf("VTT: %+v", got)
+	}
+	ass := "[Events]\rFormat: Start, End, Actor, Text\rDialogue: 0:00:00.10,0:00:03.15, Maya ,{\\p0}Wait,\\hplease!\\N<i>Thanks.</i>\rDialogue: 0:00:05.00,0:00:07.00,,{\\i1\\p2}m 0 0\r"
+	if got := ParseASS(ass); len(got) != 1 || got[0].Speaker != "Maya" || got[0].Text != "Wait, please!\nThanks." {
+		t.Fatalf("ASS: %+v", got)
+	}
+	data := []byte("00:00:02,000 --> 00:00:03,000\r\nHi\r\n\r\n00:00:01,000 --> 00:00:02,000\r\nHi")
+	cues, err := ParseTranscript(data, "movie.srt", "utf-8")
+	clear(data)
+	if err != nil || len(cues) != 1 || cues[0] != (Cue{ID: "cue-0", StartMs: 1000, EndMs: 3000, Text: "Hi"}) {
+		t.Fatalf("normalized cues: %+v %v", cues, err)
+	}
+	parts := SplitHighlightedParts("İKnow KNOW", "know")
+	if len(parts) != 4 || parts[0].Text != "İ" || !parts[1].Match || parts[1].Text != "Know" || !parts[3].Match || parts[3].Text != "KNOW" {
+		t.Fatalf("Unicode matches: %+v", parts)
+	}
 }

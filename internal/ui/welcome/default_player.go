@@ -58,6 +58,9 @@ func (w *WelcomeWindow) refreshDefaultPlayerStatus() {
 }
 
 func (w *WelcomeWindow) shouldShowDefaultPlayerBanner() bool {
+	if platform.IsMobile() {
+		return false
+	}
 	if w.deps.DefaultPlayer == nil {
 		return false
 	}

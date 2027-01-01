@@ -45,8 +45,8 @@ func TestDiagnostics(t *testing.T) {
 		var legacy []LogEntry
 		stop := i.SubscribeLogs(func(r LogEntry) { legacy = append(legacy, r) })
 		// When the plugin discloses values via several surfaces.
-		mustEval(t, i, `beeplayer.secrets.set("movie","leak-movie");iina.utils.keychainWrite("provider","account","leak-legacy");
- console.warn(beeplayer.secrets.get("movie"), iina.utils.keychainRead("provider","account"), "Authorization: Bearer leak-auth")`)
+		mustEval(t, i, `beeplayer.secrets.set("movie","leak-movie");beeplayer.utils.keychainWrite("provider","account","leak-legacy");
+ console.warn(beeplayer.secrets.get("movie"), beeplayer.utils.keychainRead("provider","account"), "Authorization: Bearer leak-auth")`)
 		if value, e := store.Get("plugin:" + id + ":movie"); e != nil || string(value) != "leak-movie" {
 			t.Fatal("credential scope", e)
 		}

@@ -69,18 +69,18 @@ type WebViewRPCRequest struct {
 
 // SurfaceHostOptions configures a new unified sandboxed WebView SurfaceHost.
 type SurfaceHostOptions struct {
-	PluginID              string
-	SurfaceID             string
-	RootDir               string
-	VisualStyle           SurfaceVisualStyle
-	Transparent           bool
-	Clickable             bool
-	ExemptFromSuspend     bool
-	EnableIINAPreferences bool
-	NetworkGranted        bool
-	AllowedDomains        []string
-	InitialTheme          ThemeSnapshot
-	InitialRoute          string
+	PluginID          string
+	SurfaceID         string
+	RootDir           string
+	VisualStyle       SurfaceVisualStyle
+	Transparent       bool
+	Clickable         bool
+	ExemptFromSuspend bool
+	EnablePreferences bool
+	NetworkGranted    bool
+	AllowedDomains    []string
+	InitialTheme      ThemeSnapshot
+	InitialRoute      string
 
 	OnMessage     func(name string, data any)
 	OnInvoke      func(req WebViewRPCRequest) (any, error)
@@ -145,22 +145,22 @@ func (h *mygoWebViewHandle) IsDestroyed() bool {
 
 // WebViewSurfaceState is an immutable diagnostic snapshot of a WebView surface.
 type WebViewSurfaceState struct {
-	PluginID          string        `json:"pluginId"`
-	SurfaceID         string        `json:"surfaceId"`
-	Origin            string        `json:"origin"`
-	Visible           bool          `json:"visible"`
-	Mounted           bool          `json:"mounted"`
-	Suspended         bool          `json:"suspended"`
-	SuspendCount      int           `json:"suspendCount"`
-	RestoreCount      int           `json:"restoreCount"`
-	Route             string        `json:"route,omitempty"`
-	Asset             string        `json:"asset,omitempty"`
-	AutoHeight        float32       `json:"autoHeight,omitempty"`
-	Clickable         bool          `json:"clickable"`
-	HitRegions        []HitRect     `json:"hitRegions,omitempty"`
-	Opacity           float64       `json:"opacity"`
-	ExemptFromSuspend bool          `json:"exemptFromSuspend,omitempty"`
-	CSP               string        `json:"csp"`
+	PluginID          string    `json:"pluginId"`
+	SurfaceID         string    `json:"surfaceId"`
+	Origin            string    `json:"origin"`
+	Visible           bool      `json:"visible"`
+	Mounted           bool      `json:"mounted"`
+	Suspended         bool      `json:"suspended"`
+	SuspendCount      int       `json:"suspendCount"`
+	RestoreCount      int       `json:"restoreCount"`
+	Route             string    `json:"route,omitempty"`
+	Asset             string    `json:"asset,omitempty"`
+	AutoHeight        float32   `json:"autoHeight,omitempty"`
+	Clickable         bool      `json:"clickable"`
+	HitRegions        []HitRect `json:"hitRegions,omitempty"`
+	Opacity           float64   `json:"opacity"`
+	ExemptFromSuspend bool      `json:"exemptFromSuspend,omitempty"`
+	CSP               string    `json:"csp"`
 }
 
 type surfacePageMessage struct {
@@ -206,26 +206,26 @@ type WebViewSurfaceHost struct {
 	SurfaceID string
 	RootDir   string
 
-	mu                    sync.RWMutex
-	origin                string
-	visualStyle           SurfaceVisualStyle
-	transparent           bool
-	clickable             bool
-	hitRegions            []HitRect
-	opacity               float64
-	autoHeight            float32
-	route                 string
-	simple                bool
-	styleCSS              string
-	contentHTML           string
-	loadedHTML            string
-	asset                 string
-	theme                 ThemeSnapshot
-	networkGranted        bool
-	allowedDomains        []string
-	enableIINAPreferences bool
-	exemptFromSuspend     bool
-	state                 map[string]any
+	mu                sync.RWMutex
+	origin            string
+	visualStyle       SurfaceVisualStyle
+	transparent       bool
+	clickable         bool
+	hitRegions        []HitRect
+	opacity           float64
+	autoHeight        float32
+	route             string
+	simple            bool
+	styleCSS          string
+	contentHTML       string
+	loadedHTML        string
+	asset             string
+	theme             ThemeSnapshot
+	networkGranted    bool
+	allowedDomains    []string
+	enablePreferences bool
+	exemptFromSuspend bool
+	state             map[string]any
 
 	visible      bool
 	mounted      bool
@@ -260,30 +260,30 @@ func NewWebViewSurfaceHost(opts SurfaceHostOptions) *WebViewSurfaceHost {
 		vs = SurfaceStyleStudio
 	}
 	h := &WebViewSurfaceHost{
-		PluginID:              opts.PluginID,
-		SurfaceID:             opts.SurfaceID,
-		RootDir:               opts.RootDir,
-		origin:                origin,
-		visualStyle:           vs,
-		transparent:           opts.Transparent,
-		clickable:             opts.Clickable,
-		opacity:               1.0,
-		route:                 opts.InitialRoute,
-		theme:                 opts.InitialTheme,
-		networkGranted:        opts.NetworkGranted,
-		allowedDomains:        append([]string(nil), opts.AllowedDomains...),
-		enableIINAPreferences: opts.EnableIINAPreferences,
-		exemptFromSuspend:     opts.ExemptFromSuspend,
-		state:                 make(map[string]any),
-		callerPageFn:          mygo.CallerPage,
-		onMessage:             opts.OnMessage,
-		onInvoke:              opts.OnInvoke,
-		onWebViewLog:          opts.OnWebViewLog,
-		onAutoHeight:          opts.OnAutoHeight,
-		onNavigate:            opts.OnNavigate,
-		onClose:               opts.OnClose,
-		onWillSuspend:         opts.OnWillSuspend,
-		listeners:             make(map[uint64]func(string, any)),
+		PluginID:          opts.PluginID,
+		SurfaceID:         opts.SurfaceID,
+		RootDir:           opts.RootDir,
+		origin:            origin,
+		visualStyle:       vs,
+		transparent:       opts.Transparent,
+		clickable:         opts.Clickable,
+		opacity:           1.0,
+		route:             opts.InitialRoute,
+		theme:             opts.InitialTheme,
+		networkGranted:    opts.NetworkGranted,
+		allowedDomains:    append([]string(nil), opts.AllowedDomains...),
+		enablePreferences: opts.EnablePreferences,
+		exemptFromSuspend: opts.ExemptFromSuspend,
+		state:             make(map[string]any),
+		callerPageFn:      mygo.CallerPage,
+		onMessage:         opts.OnMessage,
+		onInvoke:          opts.OnInvoke,
+		onWebViewLog:      opts.OnWebViewLog,
+		onAutoHeight:      opts.OnAutoHeight,
+		onNavigate:        opts.OnNavigate,
+		onClose:           opts.OnClose,
+		onWillSuspend:     opts.OnWillSuspend,
+		listeners:         make(map[uint64]func(string, any)),
 	}
 	globalSurfaceOrigins.Store(origin, h)
 	return h
@@ -303,14 +303,14 @@ func (h *WebViewSurfaceHost) CSP() string {
 	return BuildCSP(h.allowedDomains, h.networkGranted)
 }
 
-// PreloadScript generates the unified window.iina + window.beeplayer preload JS for this surface.
+// PreloadScript generates the unified window.beeplayer preload JS for this surface.
 func (h *WebViewSurfaceHost) PreloadScript() string {
 	h.mu.RLock()
 	opts := PreloadOptions{
-		SurfaceID:             h.SurfaceID,
-		PluginID:              h.PluginID,
-		InitialTheme:          h.theme,
-		EnableIINAPreferences: h.enableIINAPreferences,
+		SurfaceID:         h.SurfaceID,
+		PluginID:          h.PluginID,
+		InitialTheme:      h.theme,
+		EnablePreferences: h.enablePreferences,
 	}
 	h.mu.RUnlock()
 	return BuildPreloadScript(opts)
@@ -341,7 +341,7 @@ func (h *WebViewSurfaceHost) LoadFile(name string) error {
 	return nil
 }
 
-// SetSimpleContent configures simple HTML/CSS mode (compatible with iina.overlay.simpleMode).
+// SetSimpleContent configures simple HTML/CSS mode (compatible with beeplayer.overlay.simpleMode).
 func (h *WebViewSurfaceHost) SetSimpleContent(styleCSS, bodyHTML string) {
 	h.mu.Lock()
 	h.simple = true
@@ -897,9 +897,9 @@ func (h *WebViewSurfaceHost) handleSurfaceControl(action string, raw json.RawMes
 
 // SurfacePoolConfig configures WebView LRU suspension thresholds and mount factory.
 type SurfacePoolConfig struct {
-	MaxActive   int                                              // default 6
-	IdleTimeout time.Duration                                    // default 180s
-	Now         func() time.Time                                 // injectable clock for tests
+	MaxActive   int              // default 6
+	IdleTimeout time.Duration    // default 180s
+	Now         func() time.Time // injectable clock for tests
 	MountFn     func(h *WebViewSurfaceHost) (NativeSurfaceHandle, error)
 }
 

@@ -3,6 +3,7 @@ package welcome
 import (
 	"context"
 	"fmt"
+	"html"
 	"math"
 	"net/url"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -473,14 +476,13 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 			s.Grow(1),
 			s.MinHeight(0),
 			s.Width(s.Fill),
-			s.Gap(32),
 			s.Dynamic(func() s.Attr {
 				if w.hasHomeSpotlight() {
 					return s.Padding(0, 0, PagePadBottom, 0)
 				}
 				return s.Padding(PagePadTop, 0, PagePadBottom, 0)
 			}),
-		).Children(func() {
+		).Children(emptystate.Viewport(s.Gap(32), func() {
 		ui.Dynamic(func() {
 			rev := w.dataRev.Get()
 			_ = w.pluginRev.Get()
@@ -499,6 +501,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 			spotlightItems := w.cachedSpotlightItems(rev)
 			useContinueHero := len(continueItems) > 0
 			hasHero := useContinueHero || len(spotlightItems) > 0
+			resolved, catalogRows := w.homeSections()
 			isEmptyHome := !hasSources && !hasHero &&
 				len(recentlyAdded) == 0 && len(movies) == 0 &&
 				len(series) == 0 && len(videos) == 0 && len(favorites) == 0
@@ -550,7 +553,10 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 
 			renderQuickOpenSection := func() {
 				if isEmptyHome {
-					w.renderEmptyHomeOnboarding(colors)
+					fillHeight := !slices.ContainsFunc(resolved.Items, func(item pluginui.ResolvedItem) bool {
+						return !item.IsBuiltin()
+					})
+					w.renderEmptyHomeOnboarding(colors, fillHeight)
 					return
 				}
 				if !hasSources && !w.quickOpenDismissed.Get() {
@@ -617,8 +623,10 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 					return
 				}
 				var recentPosters, recentVideos []MediaCard
+				hasChannels := false
 				for _, card := range recentlyAdded {
 					if card.Kind == MediaVideo {
+						hasChannels = hasChannels || hasLiveCategory(&card)
 						recentVideos = append(recentVideos, card)
 					} else {
 						recentPosters = append(recentPosters, card)
@@ -638,7 +646,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						len(shownRecent),
 						i18n.T("welcome.action.viewAll"),
 						func() {
-							if videoOnlyRecent {
+							if videoOnlyRecent && !hasChannels {
 								w.libraryCategory.Set(CategoryVideos)
 							} else {
 								w.libraryCategory.Set(CategoryAll)
@@ -999,26 +1007,6 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				renderSourcesOverviewSection()
 			}
 
-			slots := w.pluginSlots()
-			if slots == nil {
-				renderAllBuiltinSections()
-				return
-			}
-
-			resolved := slots.ResolveSlot(pluginui.SlotWelcomeHomeSections, []pluginui.BuiltinItem{
-				{ID: "continueWatching", AnchorID: pluginui.AnchorWelcomeHomeContinueWatching},
-				{ID: "spotlight", AnchorID: "builtin:welcome.home.spotlight"},
-				{ID: "quickOpen", AnchorID: "builtin:welcome.home.quickOpen"},
-				{ID: "recents", AnchorID: "builtin:welcome.home.recents"},
-				{ID: "recentlyPlayed", AnchorID: pluginui.AnchorWelcomeHomeRecentlyPlayed},
-				{ID: "recentlyAdded", AnchorID: pluginui.AnchorWelcomeHomeRecentlyAdded},
-				{ID: "movies", AnchorID: "builtin:welcome.home.movies"},
-				{ID: "series", AnchorID: "builtin:welcome.home.series"},
-				{ID: "videos", AnchorID: "builtin:welcome.home.videos"},
-				{ID: "favorites", AnchorID: "builtin:welcome.home.favorites"},
-				{ID: "sources", AnchorID: "builtin:welcome.home.sources"},
-			}, w.slotEvalCtx())
-
 			if resolved.ReplacedBy != nil {
 				rep := *resolved.ReplacedBy
 				if rep.Surface.Mode == pluginui.SurfaceModeWebView {
@@ -1052,9 +1040,25 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 			if !hasHero || (useContinueHero && !continueFirst) {
 				renderBanners()
 			}
-			for _, it := range resolved.Items {
+			for i := 0; i < len(resolved.Items); {
+				it := resolved.Items[i]
+				i++
 				if it.IsBuiltin() {
 					renderBuiltinSection(it.AnchorID, continueFirst)
+					continue
+				}
+				if row, ok := catalogRows[it.AnchorID]; ok {
+					if row.ranking {
+						// Only coalesce adjacent cards after all slot placements have
+						// resolved. Built-ins and other plugins retain their positions.
+						start := i - 1
+						for i < len(resolved.Items) && catalogRows[resolved.Items[i].AnchorID].ranking {
+							i++
+						}
+						w.renderHomeRankings(viewCtx, resolved.Items[start:i], catalogRows, colors)
+						continue
+					}
+					w.renderCatalogHomeSection(viewCtx, it.AnchorID, row, colors)
 					continue
 				}
 				if it.Mutation != nil {
@@ -1065,7 +1069,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				}
 			}
 		})
-	})
+	}))
 }
 
 // renderContinueHeroSpotlight places the user's Continue Watching feed directly at
@@ -1101,7 +1105,15 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 				s.Align(s.Stretch),
 				s.Dynamic(func() s.Attr {
 					if isCompactLayout() {
-						return s.Of(s.Padding(72, 0, 8, 0), s.Gap(20))
+						topPad := compactHeroTopPad(viewportTitleBar())
+						gap := float32(24)
+						if platform.IsShortViewport(viewportSize().Height) {
+							gap = 18
+						}
+						return s.Of(s.Padding(topPad, 0, 8, 0), s.Gap(gap))
+					}
+					if isMobileShortLandscape() {
+						return s.Of(s.Padding(74, 0, 8, 0), s.Gap(22))
 					}
 					return s.Of(s.Padding(124, 0, 8, 0), s.Gap(34))
 				}),
@@ -1119,7 +1131,11 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 					s.Justify(s.Start),
 					s.Dynamic(func() s.Attr {
 						if isCompactLayout() {
-							return s.Of(s.Height(124), s.Padding(0, CompactPagePadX))
+							h := float32(150)
+							if platform.IsShortViewport(viewportSize().Height) {
+								h = 136
+							}
+							return s.Of(s.Height(h), s.Padding(0, currentPagePadX()))
 						}
 						return s.Of(s.Height(148), s.Padding(0, PagePadX))
 					}),
@@ -1160,14 +1176,14 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 						rating = det.Rating
 						ratings = det.Ratings
 						externalIDs = det.ExternalIDs
-						if ov := strings.TrimSpace(det.Overview); ov != "" {
+						if ov := strings.TrimSpace(html.UnescapeString(det.Overview)); ov != "" {
 							overview = ov
 						} else if ci.EpisodeID != "" {
 							for _, season := range det.Seasons {
 								found := false
 								for _, ep := range season.Episodes {
 									if ep.ID == ci.EpisodeID && strings.TrimSpace(ep.Overview) != "" {
-										overview = strings.TrimSpace(ep.Overview)
+										overview = strings.TrimSpace(html.UnescapeString(ep.Overview))
 										found = true
 										break
 									}
@@ -1239,6 +1255,7 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 
 						// 2. Fixed 24 DIP Single-Line Metadata Row: Kind • Year [IMDb/BGM] Rating • Episode • Remaining
 						ui.Row().
+							Label("Spotlight Meta Row").
 							Style(
 								s.Width(s.Fill),
 								s.Height(24),
@@ -1261,6 +1278,7 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 									s.FontSize(14.5),
 									s.FontWeight(s.Medium),
 									s.SingleLine(true),
+									s.NoShrink(true),
 									s.Dynamic(metaColor),
 								)
 								hasPrev = true
@@ -1278,6 +1296,7 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 									s.FontWeight(s.Medium),
 									s.FontFeatures("tnum"),
 									s.SingleLine(true),
+									s.NoShrink(true),
 									s.Dynamic(metaColor),
 								)
 								hasPrev = true
@@ -1298,6 +1317,7 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 										s.FontWeight(s.Semibold),
 										s.FontFeatures("tnum"),
 										s.SingleLine(true),
+										s.NoShrink(true),
 										s.Dynamic(metaColor),
 									)
 								hasPrev = true
@@ -1311,6 +1331,7 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 									s.FontWeight(s.Medium),
 									s.FontFeatures("tnum"),
 									s.SingleLine(true),
+									s.NoShrink(true),
 									s.Dynamic(metaColor),
 								)
 							}
@@ -1435,6 +1456,13 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 	})
 }
 
+func continuePosterSourceURL(item ContinueItem) string {
+	if lp := strings.TrimSpace(item.LocalPath); lp != "" {
+		return lp
+	}
+	return strings.TrimSpace(item.URL)
+}
+
 func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, total int, item ContinueItem, colors func() studio.Colors) {
 	isActive := func() bool {
 		if total <= 0 {
@@ -1482,12 +1510,19 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 		})
 	}
 
+	posterSourceURL := continuePosterSourceURL(item)
 	var backdropBmp *ui.Bitmap
 	backdropResolved := true
 	if backdropKey != "" {
 		backdropBmp, backdropResolved = w.peekHeroPoster(backdropKey)
-	} else if posterKey == "" && item.URL != "" {
-		he := model.HistoryEntry{URL: item.URL, Name: item.Title, IsNetwork: item.IsNetwork}
+	} else if posterKey == "" && posterSourceURL != "" {
+		he := model.HistoryEntry{
+			URL:       posterSourceURL,
+			Name:      item.Title,
+			Progress:  item.Position,
+			Duration:  item.Duration,
+			IsNetwork: item.IsNetwork && strings.TrimSpace(item.LocalPath) == "",
+		}
 		if cached, ok := w.peekPoster("hist:" + he.URL); ok {
 			backdropBmp, backdropResolved = cached, true
 		} else if w.canLoadHistoryPoster(he) {
@@ -1506,8 +1541,14 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 					}
 				})
 			})
-		} else if item.URL != "" {
-			he := model.HistoryEntry{URL: item.URL, Name: item.Title, IsNetwork: item.IsNetwork}
+		} else if posterSourceURL != "" {
+			he := model.HistoryEntry{
+				URL:       posterSourceURL,
+				Name:      item.Title,
+				Progress:  item.Position,
+				Duration:  item.Duration,
+				IsNetwork: item.IsNetwork && strings.TrimSpace(item.LocalPath) == "",
+			}
 			w.requestHistoryPoster(viewCtx, he, func(bmp *ui.Bitmap) {
 				w.poster.post(func() {
 					if !disposed && bmp != nil {
@@ -1683,7 +1724,11 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 							})
 						}),
 					).Children(func() {
-					welcomeLineIcon("film", 26, 1.5, studio.SubtleIconColor)
+					iconName := "film"
+					if isAudioFilename(posterSourceURL) {
+						iconName = "music"
+					}
+					welcomeLineIcon(iconName, 26, 1.5, studio.SubtleIconColor)
 				})
 			})
 
@@ -2017,7 +2062,15 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 				s.Align(s.Stretch),
 				s.Dynamic(func() s.Attr {
 					if isCompactLayout() {
-						return s.Of(s.Padding(72, 0, 8, 0), s.Gap(20))
+						topPad := compactHeroTopPad(viewportTitleBar())
+						gap := float32(24)
+						if platform.IsShortViewport(viewportSize().Height) {
+							gap = 18
+						}
+						return s.Of(s.Padding(topPad, 0, 8, 0), s.Gap(gap))
+					}
+					if isMobileShortLandscape() {
+						return s.Of(s.Padding(74, 0, 8, 0), s.Gap(22))
 					}
 					return s.Of(s.Padding(124, 0, 8, 0), s.Gap(34))
 				}),
@@ -2035,7 +2088,11 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 					s.Justify(s.Start),
 					s.Dynamic(func() s.Attr {
 						if isCompactLayout() {
-							return s.Of(s.Height(124), s.Padding(0, CompactPagePadX))
+							h := float32(150)
+							if platform.IsShortViewport(viewportSize().Height) {
+								h = 136
+							}
+							return s.Of(s.Height(h), s.Padding(0, currentPagePadX()))
 						}
 						return s.Of(s.Height(148), s.Padding(0, studio.ContentPadX))
 					}),
@@ -2053,7 +2110,7 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 					}
 
 					title := card.Title
-					overview := card.Overview
+					overview := html.UnescapeString(card.Overview)
 					genres := card.Genres
 					status := card.Status
 					rating := card.Rating
@@ -2062,7 +2119,7 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 					var externalIDs map[string]string
 					if det != nil {
 						if overview == "" {
-							overview = det.Overview
+							overview = html.UnescapeString(det.Overview)
 						}
 						if len(genres) == 0 {
 							genres = det.Genres
@@ -2170,6 +2227,7 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 									s.FontSize(14.5),
 									s.FontWeight(s.Medium),
 									s.SingleLine(true),
+									s.NoShrink(true),
 									s.Dynamic(metaColor),
 								)
 								hasPrev = true
@@ -2187,6 +2245,7 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 									s.FontWeight(s.Medium),
 									s.FontFeatures("tnum"),
 									s.SingleLine(true),
+									s.NoShrink(true),
 									s.Dynamic(metaColor),
 								)
 								hasPrev = true
@@ -2198,6 +2257,7 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 									s.FontSize(14.5),
 									s.FontWeight(s.Medium),
 									s.SingleLine(true),
+									s.NoShrink(true),
 									s.Dynamic(metaColor),
 								)
 								hasPrev = true
@@ -2408,8 +2468,8 @@ func (w *WelcomeWindow) renderSpotlightExpandCard(viewCtx context.Context, idx, 
 		)
 
 	// Attach plugin card context menu on showcase strip cards too
-	if slots := w.pluginSlots(); slots != nil {
-		menuRes := slots.ResolveSlot(pluginui.SlotWelcomeCardContextMenu, nil, w.cardEvalCtx(card))
+	if slots := w.welcomeCardSlots(); slots.contextMenu {
+		menuRes := slots.registry.ResolveSlot(pluginui.SlotWelcomeCardContextMenu, nil, w.cardEvalCtx(card))
 		var menuMuts []pluginui.SlotMutation
 		for _, it := range menuRes.Items {
 			if it.Mutation != nil {
@@ -2752,14 +2812,15 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 	hovered := ui.NewSignal(false)
 	ratio := item.ProgressRatio()
 
+	posterSourceURL := continuePosterSourceURL(item)
 	var initialBmp *ui.Bitmap
 	var resolved bool
 	if item.BackdropKey != "" {
 		initialBmp, resolved = w.peekPoster("art:" + item.BackdropKey)
 	} else if item.PosterKey != "" {
 		initialBmp, resolved = w.peekPoster("art:" + item.PosterKey)
-	} else if item.URL != "" {
-		initialBmp, resolved = w.peekPoster("hist:" + item.URL)
+	} else if posterSourceURL != "" {
+		initialBmp, resolved = w.peekPoster("hist:" + posterSourceURL)
 	}
 	thumbSig := ui.NewSignal(initialBmp)
 	if !resolved {
@@ -2781,13 +2842,13 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 					}
 				})
 			})
-		} else if item.URL != "" {
+		} else if posterSourceURL != "" {
 			he := model.HistoryEntry{
-				URL:       item.URL,
+				URL:       posterSourceURL,
 				Name:      item.Title,
 				Progress:  item.Position,
 				Duration:  item.Duration,
-				IsNetwork: item.IsNetwork,
+				IsNetwork: item.IsNetwork && strings.TrimSpace(item.LocalPath) == "",
 			}
 			if w.canLoadHistoryPoster(he) {
 				w.requestHistoryPoster(viewCtx, he, func(bmp *ui.Bitmap) {
@@ -2863,7 +2924,11 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 						Label("Continue Image "+item.Title).
 						Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
 				}, func() {
-					welcomeLineIcon("film", 24, 1.5, studio.SubtleIconColor)
+					iconName := "film"
+					if isAudioFilename(posterSourceURL) {
+						iconName = "music"
+					}
+					welcomeLineIcon(iconName, 24, 1.5, studio.SubtleIconColor)
 				})
 
 				// Bottom dark gradient scrim (only over actual artwork so placeholders stay clean)
@@ -3233,6 +3298,20 @@ func (w *WelcomeWindow) cardEvalCtx(card MediaCard) map[string]any {
 	return ctx
 }
 
+func (w *WelcomeWindow) welcomeCardBadges(card MediaCard) []pluginui.SlotMutation {
+	if !w.hasWelcomeCardBadgeSlots() {
+		return nil
+	}
+	res := w.cardSlots.registry.ResolveSlot(pluginui.SlotWelcomeCardBadges, nil, w.cardEvalCtx(card))
+	var badges []pluginui.SlotMutation
+	for _, item := range res.Items {
+		if item.Mutation != nil {
+			badges = append(badges, *item.Mutation)
+		}
+	}
+	return append(badges, res.SlotAugments...)
+}
+
 func formatMediaCardEpisodeLabel(card MediaCard) string {
 	if card.CurrentEpisode > 0 {
 		if card.CurrentSeason > 1 {
@@ -3249,6 +3328,19 @@ func formatMediaCardEpisodeLabel(card MediaCard) string {
 }
 
 func formatMediaCardStatus(card MediaCard) (string, bool) {
+	if card.Live {
+		parts := make([]string, 0, 3)
+		if card.OriginalTitle != "" && card.OriginalTitle != card.Title {
+			parts = append(parts, card.OriginalTitle)
+		}
+		if len(card.Genres) > 0 {
+			parts = append(parts, strings.Join(card.Genres, " / "))
+		}
+		if len(card.Countries) > 0 {
+			parts = append(parts, card.Countries[0])
+		}
+		return strings.Join(parts, " · "), false
+	}
 	if card.Kind == MediaSeries && card.EpisodeCount > 0 {
 		if card.Watched {
 			return i18n.T("welcome.card.watched") + " · " + i18n.Tf("welcome.card.totalEpisodes", map[string]any{
@@ -3350,6 +3442,64 @@ func renderCardWatchedBadge(label string, top, right float32) {
 	})
 }
 
+// Keep free-form catalog copy within the native single-line metadata row.
+// Technical badges and progress indicators have their own display semantics.
+func cardMetadataParts(card MediaCard, parts []string) []string {
+	if !catalogMediaID(card.ID) {
+		return parts
+	}
+	if subtitle := strings.TrimSpace(card.Subtitle); subtitle != "" {
+		parts = []string{subtitle}
+	}
+	source := firstNonEmptyStr(card.SourceName, welcomeText("Online", "在线"))
+	if card.MultipleSources {
+		source = i18n.T("welcome.card.multipleSources")
+	}
+	if slices.Contains(parts, source) {
+		return parts
+	}
+	return append([]string{source}, parts...)
+}
+
+func (w *WelcomeWindow) loadCardArtwork(viewCtx context.Context, artKey string) (ui.Reader[*ui.Bitmap], ui.Reader[bool]) {
+	initialBmp, resolved := w.peekPoster("art:" + artKey)
+	bmpSig := ui.NewSignal(initialBmp)
+	pending := !resolved && artKey != "" && w.deps.ArtworkLoader != nil
+	loading := ui.NewSignal(pending)
+	if pending {
+		loadCtx, cancel := context.WithCancel(viewCtx)
+		ui.OnCleanup(cancel)
+		w.requestArtwork(loadCtx, artKey, func(bmp *ui.Bitmap) {
+			w.poster.post(func() {
+				if loadCtx.Err() == nil {
+					bmpSig.Set(bmp)
+					loading.Set(false)
+				}
+			})
+		})
+	}
+	return bmpSig, loading
+}
+
+func renderCardArtworkPlaceholder(loading ui.Reader[bool], icon string) {
+	ui.Show(loading.Get, func() {
+		ui.Spinner().PassThrough(true).Label(i18n.T("player.loading")).
+			Style(s.Width(22), s.Height(22))
+	}, func() {
+		welcomeLineIcon(icon, 26, 1.5, studio.SubtleIconColor)
+	})
+}
+
+func (w *WelcomeWindow) openHomeCard(card MediaCard, matchTag string) {
+	// A visible shelf can outlive the app's bounded card cache.
+	if catalogMediaID(card.ID) {
+		if lib, ok := w.deps.Library.(interface{ RestoreCatalogHeader(MediaCard) }); ok {
+			lib.RestoreCatalogHeader(card)
+		}
+	}
+	w.openDetailFrom(card.ID, matchTag)
+}
+
 func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card MediaCard, colors func() studio.Colors) {
 	hovered := ui.NewSignal(false)
 	progressRatio := card.ProgressRatio()
@@ -3357,25 +3507,13 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 	if progressRatio > 0 {
 		bottomInset = 11
 	}
-	initialBmp, resolved := w.peekPoster("art:" + card.PosterKey)
-	bmpSig := ui.NewSignal(initialBmp)
-	if !resolved && card.PosterKey != "" && w.deps.ArtworkLoader != nil {
-		disposed := false
-		ui.OnCleanup(func() { disposed = true })
-		w.requestArtwork(viewCtx, card.PosterKey, func(bmp *ui.Bitmap) {
-			w.poster.post(func() {
-				if !disposed && bmp != nil {
-					bmpSig.Set(bmp)
-				}
-			})
-		})
-	}
+	bmpSig, loading := w.loadCardArtwork(viewCtx, card.PosterKey)
 
 	matchTag := "poster:" + scope + ":" + card.ID
 	btn := ui.ButtonBase().
 		Label(card.Title).
 		OnHover(hovered.Set).
-		OnClick(func() { w.openDetailFrom(card.ID, matchTag) }).
+		OnClick(func() { w.openHomeCard(card, matchTag) }).
 		Style(
 			s.Direction(s.Vertical),
 			s.Align(s.Stretch),
@@ -3386,8 +3524,8 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 			s.Cursor(s.CursorPointer),
 		)
 
-	if slots := w.pluginSlots(); slots != nil {
-		menuRes := slots.ResolveSlot(pluginui.SlotWelcomeCardContextMenu, nil, w.cardEvalCtx(card))
+	if slots := w.welcomeCardSlots(); slots.contextMenu {
+		menuRes := slots.registry.ResolveSlot(pluginui.SlotWelcomeCardContextMenu, nil, w.cardEvalCtx(card))
 		var menuMuts []pluginui.SlotMutation
 		for _, it := range menuRes.Items {
 			if it.Mutation != nil {
@@ -3509,7 +3647,7 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 						if card.Kind == MediaSeries {
 							placeholderIcon = "tv"
 						}
-						welcomeLineIcon(placeholderIcon, 26, 1.5, studio.SubtleIconColor)
+						renderCardArtworkPlaceholder(loading, placeholderIcon)
 					})
 				})
 
@@ -3664,21 +3802,7 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 			}
 
 			// Bottom-right gold rating pill + plugin-contributed overlay badges (welcome.card.badges)
-			ui.Dynamic(func() {
-				_ = w.pluginRev.Get()
-				var badgeMuts []pluginui.SlotMutation
-				if slots := w.pluginSlots(); slots != nil {
-					badgeRes := slots.ResolveSlot(pluginui.SlotWelcomeCardBadges, nil, w.cardEvalCtx(card))
-					for _, it := range badgeRes.Items {
-						if it.Mutation != nil {
-							badgeMuts = append(badgeMuts, *it.Mutation)
-						}
-					}
-					badgeMuts = append(badgeMuts, badgeRes.SlotAugments...)
-				}
-				if len(badgeMuts) == 0 && card.Rating <= 0 {
-					return
-				}
+			if badgeMuts := w.welcomeCardBadges(card); len(badgeMuts) > 0 || card.Rating > 0 {
 				row := ui.Row().
 					PassThrough(true).
 					Style(s.Position(s.Absolute), s.Bottom(bottomInset), s.Right(8), s.ZIndex(2), s.Gap(4), s.Align(s.Center))
@@ -3753,7 +3877,7 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 						})
 					}
 				})
-			})
+			}
 
 			// Bottom playback progress hairline
 			renderCardProgressBar("Poster Progress "+card.Title, progressRatio)
@@ -3810,11 +3934,15 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 				} else if card.Rating > 0 {
 					metaParts = append(metaParts, fmt.Sprintf("★ %.1f", card.Rating))
 				}
+				if card.MultipleSources {
+					metaParts = append(metaParts, i18n.T("welcome.card.multipleSources"))
+				}
 				if card.Kind == MediaSeries && card.EpisodeCount > 0 {
 					metaParts = append(metaParts, i18n.Tf("welcome.card.totalEpisodes", map[string]any{
 						"count": card.EpisodeCount,
 					}))
 				}
+				metaParts = cardMetadataParts(card, metaParts)
 				if len(metaParts) > 0 {
 					ui.Text(strings.Join(metaParts, " · ")).Style(
 						s.Width(s.Fill),
@@ -3853,19 +3981,7 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 	if artKey == "" || card.Live {
 		artKey = card.PosterKey
 	}
-	initialBmp, resolved := w.peekPoster("art:" + artKey)
-	bmpSig := ui.NewSignal(initialBmp)
-	if !resolved && artKey != "" && w.deps.ArtworkLoader != nil {
-		disposed := false
-		ui.OnCleanup(func() { disposed = true })
-		w.requestArtwork(viewCtx, artKey, func(bmp *ui.Bitmap) {
-			w.poster.post(func() {
-				if !disposed && bmp != nil {
-					bmpSig.Set(bmp)
-				}
-			})
-		})
-	}
+	bmpSig, loading := w.loadCardArtwork(viewCtx, artKey)
 
 	ui.ButtonBase().
 		Label(card.Title).
@@ -3919,7 +4035,7 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 						Label("Video Image "+card.Title).
 						Style(s.Position(s.Absolute), s.Insets(0), s.ZIndex(0))
 				}, func() {
-					welcomeLineIcon("play", 24, 1.5, studio.SubtleIconColor)
+					renderCardArtworkPlaceholder(loading, "play")
 				})
 
 				// Bottom dark scrim (only rendered when video thumbnail art is loaded)
@@ -3978,7 +4094,7 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 				})
 			})
 
-			// Top-left badges: platform pill + quality micro-badge (max 2 pills total)
+			// Live artwork already has its own top-left badge.
 			var pills []string
 			if plat := platformDisplayName(card.Platform); plat != "" {
 				pills = append(pills, plat)
@@ -3991,7 +4107,7 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 					pills = append(pills, tag)
 				}
 			}
-			if len(pills) > 0 {
+			if !card.Live && len(pills) > 0 {
 				ui.Row().
 					PassThrough(true).
 					Style(s.Position(s.Absolute), s.Top(7), s.Left(7), s.ZIndex(2), s.Gap(4)).
@@ -4036,10 +4152,10 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 				})
 			}
 
-			// Top-right watched / unwatched indicator
-			if card.Watched {
+			// A live channel has no end-of-file watched state.
+			if !card.Live && card.Watched {
 				renderCardWatchedBadge("Watched Badge "+card.Title, 7, 7)
-			} else if card.Unwatched {
+			} else if !card.Live && card.Unwatched {
 				ui.Box().
 					PassThrough(true).
 					Style(
@@ -4080,23 +4196,7 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 			}
 
 			// Bottom-right plugin-contributed overlay badges (welcome.card.badges)
-			ui.Dynamic(func() {
-				_ = w.pluginRev.Get()
-				slots := w.pluginSlots()
-				if slots == nil {
-					return
-				}
-				badgeRes := slots.ResolveSlot(pluginui.SlotWelcomeCardBadges, nil, w.cardEvalCtx(card))
-				var badgeMuts []pluginui.SlotMutation
-				for _, it := range badgeRes.Items {
-					if it.Mutation != nil {
-						badgeMuts = append(badgeMuts, *it.Mutation)
-					}
-				}
-				badgeMuts = append(badgeMuts, badgeRes.SlotAugments...)
-				if len(badgeMuts) == 0 {
-					return
-				}
+			if badgeMuts := w.welcomeCardBadges(card); len(badgeMuts) > 0 {
 				ui.Row().
 					PassThrough(true).
 					Label("Plugin Card Badges "+card.ID).
@@ -4147,7 +4247,7 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 							})
 						}
 					})
-			})
+			}
 
 			// Bottom playback progress hairline
 			renderCardProgressBar("Video Progress "+card.Title, progressRatio)
@@ -4204,6 +4304,7 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 						metaParts = append(metaParts, plat)
 					}
 				}
+				metaParts = cardMetadataParts(card, metaParts)
 				if len(metaParts) > 0 {
 					ui.Text(strings.Join(metaParts, " · ")).Style(
 						s.Width(s.Fill),

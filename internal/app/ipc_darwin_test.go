@@ -91,7 +91,7 @@ func TestUserOpensDeepLinkInRealPlayer(t *testing.T) {
 	if err := os.WriteFile(media, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.HandleURL("iina://open?url=" + url.QueryEscape(media) + "&mpv_speed=1.5"); err != nil {
+	if err := app.HandleURL("beeplayer://open?url=" + url.QueryEscape(media) + "&mpv_speed=1.5"); err != nil {
 		t.Fatal(err)
 	}
 	core := app.Players.Active()

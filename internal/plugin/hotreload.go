@@ -85,7 +85,7 @@ func (m *Manager) HotReload(id string, mode ReloadMode) (err error) {
 func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin) (err error) {
 	m.mu.Lock()
 	old := m.plugins[id]
-	if m.closed || old == nil || old.stopping || (!old.Enabled && old.State != StateFaulted) || len(old.starting) > 0 {
+	if m.closed || old == nil || old.Builtin || old.stopping || (!old.Enabled && old.State != StateFaulted) || len(old.starting) > 0 {
 		m.mu.Unlock()
 		return errors.New("plugin unavailable")
 	}
@@ -190,7 +190,7 @@ func (m *Manager) hotReload(id string, mode ReloadMode, target *ManagedPlugin) (
 					return e
 				}
 				if inst.opts.Window != nil {
-					inst.Emit("iina.window-loaded")
+					inst.Emit("beeplayer.window-loaded")
 				}
 			}
 		}

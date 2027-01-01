@@ -105,6 +105,7 @@ func (i *PluginInstance) bind(b bridge, host hostMethod, ns, permission, names s
 // these adapters, including while another generation starts up.
 func (i *PluginInstance) hostCall(method string, values []any, obj *extensionObject) HostCall {
 	call := HostCall{AllowsNetwork: i.opts.Manifest.AllowsNetwork, PluginID: i.opts.Manifest.Identifier, Instance: i.opts.Label, Method: method, Args: values, Callbacks: map[string]HostCallback{}, TraceID: NewTraceID()}
+	call.HasPermission = i.opts.Manifest.HasPermission
 	if t := i.traceID.Load(); t != nil {
 		call.TraceID = *t
 	}

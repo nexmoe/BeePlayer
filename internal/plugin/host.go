@@ -113,6 +113,7 @@ type UIUtilityHost interface {
 // return JSON, run on the owning event loop and must be invoked after the
 // registration call returns. TraceID links UI events and their diagnostics.
 type HostCall struct {
+	HasPermission                       func(string) bool
 	PluginID, Instance, Method, TraceID string
 	Args                                []any
 	Callbacks                           map[string]HostCallback

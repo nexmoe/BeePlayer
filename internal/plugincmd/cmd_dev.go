@@ -177,7 +177,7 @@ func (c *cli) dev(ctx context.Context, pos []string, f flags) error {
 			mode := "soft"
 			if baseline["Info.json"] != manifest {
 				mode = "cold"
-				report := check(dir, false)
+				report := check(dir)
 				if !report.OK {
 					if err := c.print(report); err != nil {
 						return err

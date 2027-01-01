@@ -5,7 +5,7 @@
   const bind = bp._bind;
   delete bp._bind;
   for (const [namespace, methods] of Object.entries(bind)) {
-    const target = namespace === "shaders" ? (bp.mpv = {shaders:{}}).shaders :
+    const target = namespace === "shaders" ? (bp.mpv.shaders ||= {}) :
       (bp[namespace] ||= {});
     for (const [name, invoke] of Object.entries(methods)) {
       target[name] = (...args) => {

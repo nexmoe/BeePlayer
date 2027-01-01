@@ -19,7 +19,7 @@ func TestSubtitleProvider(t *testing.T) {
 			t.Fatal(e)
 		}
 		// When the plugin registers a provider and the service searches.
-		_, e = i.Eval(`iina.subtitle.registerProvider('demo',{async search(){return [iina.subtitle.item({id:7},{name:'English'})]},async download(item){return ['@tmp/'+item.data.id+'.srt']}})`)
+		_, e = i.Eval(`beeplayer.subtitle.registerProvider('demo',{async search(){return [beeplayer.subtitle.item({id:7},{name:'English'})]},async download(item){return ['@tmp/'+item.data.id+'.srt']}})`)
 		if e != nil {
 			t.Fatal(e)
 		}

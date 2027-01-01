@@ -35,8 +35,8 @@ func ParseDeepLink(rawURL string) (DeepLinkRequest, error) {
 			return DeepLinkRequest{}, fmt.Errorf("file URL has no path")
 		}
 		return DeepLinkRequest{URL: rawURL}, nil
-	case "beeplayer", "iina":
-		if u.Scheme == "beeplayer" && u.Host == "plugin" && u.User == nil {
+	case "beeplayer":
+		if u.Host == "plugin" && u.User == nil {
 			id, sub, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
 			if !ok || id == "" || id == "." || id == ".." || sub == "." || !fs.ValidPath(sub) || strings.ContainsAny(u.Path, "\\\x00") || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
 				return DeepLinkRequest{}, fmt.Errorf("invalid plugin route")

@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/color"
 	"github.com/nexmoe/BeePlayer/internal/review/lut"
@@ -22,8 +23,19 @@ func TestReviewSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := New(SettingsDeps{Config: cfg})
-		page := w.buildPageReview()
+		plugins, err := plugin.DiscoverManager(t.TempDir(), plugin.InstanceOptions{IncludeStudio: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := plugins.Enable(plugin.StudioID); err != nil {
+			t.Fatal(err)
+		}
+		w := New(SettingsDeps{Config: cfg, Plugins: plugins})
+		_, pages, _ := w.ensurePagesLocale()
+		page := pages[PageReview]
+		if page == nil || page.Group != pluginSettingsGroup(i18n.Locale()) {
+			t.Fatal("Studio page should be under Plugin Settings")
+		}
 		entries := NewSearchIndex([]*Page{page}).Entries()
 		indexed := map[config.Key]string{}
 		for _, e := range entries {
@@ -37,8 +49,6 @@ func TestReviewSettings(t *testing.T) {
 				t.Errorf("missing %s", k)
 			}
 		}
-		w.RegisterReviewPage()
-		w.RegisterReviewPage() // Reopening or refreshing the locale must not duplicate the page.
 		if hits := w.Search("reviewMode"); len(hits) != 1 || hits[0].PageID != PageReview {
 			t.Fatalf("duplicate or missing review page: %v", hits)
 		}

@@ -22,7 +22,7 @@ func TestGolden(t *testing.T) {
  expect(ctx.logs.all().some(r=>r.traceId===ev.traceId&&r.msg==="refreshed")).toBeTruthy();`,
 		"stage-danmaku":  `await ctx.activate("onPlayerOpen");expect(ctx.stage.comments()).toHaveLength(1000);expect(ctx.stage.segments()[0].start).toBe(5)`,
 		"webview-bridge": `await ctx.activate("onRoute:/bridge");expect(ctx.state.get("bridge","visits")).toBe(1)`,
-		"iina-legacy":    `await ctx.activate("onPlayerOpen");expect(ctx.eval("golden")).toBe("legacy");expect(ctx.eval("iina.standaloneWindow.isOpen()")).toBeTruthy()`,
+		"iina-legacy":    `await ctx.activate("onPlayerOpen");expect(ctx.eval("golden")).toBe("legacy");expect(ctx.eval("beeplayer.standaloneWindow.isOpen()")).toBeTruthy()`,
 		"dual-target":    `await ctx.activate();expect(ctx.eval("golden")).toBe("enhanced");expect(ctx.renderSDUI("main.osc.right").text()).toContain("Live")`,
 		"hostile-chaos":  `await ctx.activate();expect(ctx.eval("golden")).toBe("hostile")`,
 	}
@@ -36,10 +36,6 @@ func TestGolden(t *testing.T) {
 			}
 			src := `test("user exercises ` + name + `",async ctx=>{` + body + `;expect(ctx.logs.errors()).toHaveLength(0)})`
 			want := 1
-			if name == "dual-target" {
-				src += `;test("user activates legacy mode",async ctx=>{ctx.iinaOnlyMode();await ctx.activate();expect(ctx.eval("golden")).toBe("legacy");expect(ctx.eval("typeof beeplayer")).toBe("undefined")})`
-				want++
-			}
 			if err := os.WriteFile(filepath.Join(dir, "case.js"), []byte(src), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +67,7 @@ func TestRunner(t *testing.T) {
  beeplayer.ui.registerSurface("welcome.page:demo",surface=>{
    surface.render(button("Fetch",{key:"fetch",onClick:"fetch"}));
    surface.onAction(async () => {
-    const resp=await iina.http.get("https://demo.invalid");
+    const resp=await beeplayer.http.get("https://demo.invalid");
     store.set("visits",resp.data.count);
     store.set("title",beeplayer.library.getDetail("movie").title);
     store.set("path",beeplayer.vfs.list()[0].path);
@@ -119,10 +115,10 @@ func TestPlayerLifecycle(t *testing.T) {
 		for name, content := range map[string]string{
 			"Info.json": `{"name":"pair","identifier":"org.pair","version":"1","author":{"name":"a"},"entry":"player.js","globalEntry":"global.js","beeplayerApiVersion":2,"activationEvents":["onWelcomeOpen"],"permissions":["show-osd","file-system"],"preferenceDefaults":{"speed":1}}`,
 			"global.js": `const store=beeplayer.state.createStore("media",{from:""});
- iina.global.onMessage("started",(data,label)=>store.set("from",label));`,
-			"player.js": `iina.playlist.add(["one.mp4","two.mp4"]);iina.playlist.move(1,0);iina.playlist.play(0);
- iina.core.seekTo(3);iina.core.seek(2);iina.core.pause();iina.core.setSpeed(iina.preferences.get("speed"));
- iina.core.osd("Loaded");iina.global.postMessage("started",{});`,
+ beeplayer.global.onMessage("started",(data,label)=>store.set("from",label));`,
+			"player.js": `beeplayer.playlist.add(["one.mp4","two.mp4"]);beeplayer.playlist.move(1,0);beeplayer.playlist.play(0);
+ beeplayer.core.seekTo(3);beeplayer.core.seek(2);beeplayer.core.pause();beeplayer.core.setSpeed(beeplayer.preferences.get("speed"));
+ beeplayer.core.osd("Loaded");beeplayer.global.postMessage("started",{});`,
 			"suite.js": `test("user opens a second instance",async ctx=>{
  await ctx.activate("onStartup");
  expect(ctx.state.get("media.from")).toBeFalsy();
@@ -134,10 +130,10 @@ func TestPlayerLifecycle(t *testing.T) {
  expect(ctx.player.snapshot().path).toBe("two.mp4");
  expect(ctx.player.snapshot().speed).toBe(2);
  expect(ctx.player.snapshot()["time-pos"]).toBe(5);
- expect(ctx.eval("iina.mpv.getFlag('pause')")).toBe(true);
- expect(ctx.eval("iina.mpv.getNumber('speed')")).toBe(2);
- expect(ctx.eval("iina.mpv.getString('osd')")).toBe("Loaded");
- expect(ctx.eval("iina.playlist.count()")).toBe(2);
+ expect(ctx.eval("beeplayer.mpv.getFlag('pause')")).toBe(true);
+ expect(ctx.eval("beeplayer.mpv.getNumber('speed')")).toBe(2);
+ expect(ctx.eval("beeplayer.mpv.getString('osd')")).toBe("Loaded");
+ expect(ctx.eval("beeplayer.playlist.count()")).toBe(2);
  });`,
 		} {
 			if e := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); e != nil {

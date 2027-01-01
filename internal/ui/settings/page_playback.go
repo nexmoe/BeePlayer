@@ -400,16 +400,16 @@ func boolSelectRow(cfg *config.Store, key config.Key, title, desc, trueLabel, fa
 		)
 		values := []string{"true", "false"}
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			sel := ui.SelectNamed(sig, values, func(v string) string {
+			sel := settingsSelectNamed(rc, sig, values, func(v string) string {
 				if v == "true" {
 					return trueLabel
 				}
 				return falseLabel
 			}).Label(title)
 			if rc.isCompact() {
-				sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+				sel.Style(s.Width(s.Fill), s.MinWidth(0))
 			} else {
-				sel.Style(s.MinWidth(208), s.MaxWidth(260), kubaiSelectStyle(rc.sc))
+				sel.Style(s.MinWidth(208), s.MaxWidth(260))
 			}
 			if rc.disabled != nil {
 				sel.Disabled(rc.disabled)

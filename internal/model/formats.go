@@ -31,5 +31,5 @@ var SubtitleExtensions = []string{
 	"srt", "ssa", "sub", "sup", "txt", "utf", "utf-8", "utf8", "vtt",
 }
 
-// PluginExtensions lists IINA-compatible plugin directories and packages.
-var PluginExtensions = []string{"iinaplgz", "iinaplugin"}
+// PluginExtensions lists BeePlayer plugin packages.
+var PluginExtensions = []string{"beeplugin"}

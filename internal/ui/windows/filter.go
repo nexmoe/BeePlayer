@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -267,8 +268,12 @@ func (w *FilterWindow) View() {
 				})
 
 				ui.Show(func() bool { return len(w.activeFilters.Get()) == 0 }, func() {
-					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						ui.Text(i18n.T("win.filter.noActive")).Style(s.FontSize(12.5), s.TextColor(p.TextMuted))
+					emptystate.Render(emptystate.Config{
+						Illustration: emptystate.MediaIllustration(),
+						Title:        i18n.T("win.filter.noActive"),
+						Colors:       studio.EmptyStatePalette(windowStudioColors(w.cfg)),
+						Compact:      true,
+						FillHeight:   true,
 					})
 				}, func() {
 					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
@@ -288,7 +293,7 @@ func (w *FilterWindow) View() {
 											s.Gap(8),
 										)).
 										Children(func() {
-											ui.Checkbox(enabled, "").Label(i18n.Tf("win.filter.enableNamed", map[string]any{"name": f.Name})).OnChange(func() {
+											windowCheckbox(w.cfg, enabled, "").Label(i18n.Tf("win.filter.enableNamed", map[string]any{"name": f.Name})).OnChange(func() {
 												if w.core != nil {
 													_ = w.core.ToggleFilter(w.isVideo(), idx)
 												}
@@ -372,8 +377,12 @@ func (w *FilterWindow) View() {
 			ui.Column().Style(s.Of(cardStyle(p), s.Grow(2))).Children(func() {
 				ui.Text(i18n.T("win.filter.savedFilters")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
 				ui.Show(func() bool { return len(w.savedFilters.Get()) == 0 }, func() {
-					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-						ui.Text(i18n.T("win.filter.noSaved")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+					emptystate.Render(emptystate.Config{
+						Illustration: emptystate.HistoryIllustration(),
+						Title:        i18n.T("win.filter.noSaved"),
+						Colors:       studio.EmptyStatePalette(windowStudioColors(w.cfg)),
+						Compact:      true,
+						FillHeight:   true,
 					})
 				}, func() {
 					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
@@ -420,72 +429,81 @@ func (w *FilterWindow) View() {
 			})
 		})
 
-	// "+" Add Filter Preset Dialog Sheet
-	ui.Dialog(w.showPresetDlg, func(panel ui.Element) {
-		panel.Label(i18n.T("win.filter.addPreset")).Style(s.Width(420), s.Gap(12), studio.DialogMotion())
-		presets := config.FilterPresets(w.kind)
-		ids := make([]string, len(presets))
-		byID := make(map[string]config.FilterPreset, len(presets))
-		for i, pr := range presets {
-			ids[i] = pr.ID
-			byID[pr.ID] = pr
-		}
-		initialID := ""
-		if len(ids) > 0 {
-			initialID = ids[0]
-		}
-		selectedID := ui.NewSignal(initialID)
-		paramVals := map[string]*ui.Signal[string]{}
+	// "+" Add Filter Preset Dialog Sheet (unified studio.ModalDialog on DialogBase)
+	filterColors := windowStudioColors(w.cfg)
+	presets := config.FilterPresets(w.kind)
+	ids := make([]string, len(presets))
+	byID := make(map[string]config.FilterPreset, len(presets))
+	for i, pr := range presets {
+		ids[i] = pr.ID
+		byID[pr.ID] = pr
+	}
+	initialID := ""
+	if len(ids) > 0 {
+		initialID = ids[0]
+	}
+	selectedID := ui.NewSignal(initialID)
+	paramVals := map[string]*ui.Signal[string]{}
 
-		ui.Text(func() string {
+	studio.ModalDialog(w.showPresetDlg, filterColors, studio.DialogOptions{
+		Label: i18n.T("win.filter.addPreset"),
+		TitleFn: func() string {
 			return i18n.Tf("win.filter.addPresetTitle", map[string]any{"title": w.Title()})
-		}).Style(s.FontSize(15), s.FontWeight(s.Bold))
-		ui.SelectNamed(selectedID, ids, func(id string) string {
-			if pr, ok := byID[id]; ok {
-				return pr.Label
-			}
-			return id
-		}).Label(i18n.T("win.filter.filterPresetLabel")).Style(s.Width(s.Fill))
-
-		ui.Dynamic(func() {
-			pr, ok := byID[selectedID.Get()]
-			if !ok {
-				return
-			}
-			paramVals = make(map[string]*ui.Signal[string], len(pr.Parameters))
-			if len(pr.Parameters) == 0 {
-				ui.Text(i18n.T("win.filter.noParams")).
-					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-				return
-			}
-			ui.Column().Style(s.Gap(8), s.Align(s.Stretch)).Children(func() {
-				for _, param := range pr.Parameters {
-					pm := param
-					sig := ui.NewSignal(pm.Default)
-					paramVals[pm.Name] = sig
-					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text(pm.Name).Style(s.Width(80), s.FontSize(12))
-						if len(pm.Choices) > 0 {
-							ui.Select(sig, pm.Choices).Label(pm.Name).Style(s.Grow(1))
-						} else {
-							ph := pm.Default
-							if pm.Numeric {
-								ph = fmt.Sprintf("%g..%g", pm.Min, pm.Max)
-							}
-							ui.TextInput(sig).Placeholder(ph).Label(pm.Name).Style(s.Grow(1))
-						}
-					})
+		},
+		ShowClose: true,
+		Width:     440,
+		Body: func() {
+			windowSelectNamed(w.cfg, selectedID, ids, func(id string) string {
+				if pr, ok := byID[id]; ok {
+					return pr.Label
 				}
+				return id
+			}).Label(i18n.T("win.filter.filterPresetLabel")).Style(s.Width(s.Fill))
+
+			ui.Dynamic(func() {
+				pr, ok := byID[selectedID.Get()]
+				if !ok {
+					return
+				}
+				paramVals = make(map[string]*ui.Signal[string], len(pr.Parameters))
+				if len(pr.Parameters) == 0 {
+					ui.Text(i18n.T("win.filter.noParams")).
+						Style(s.FontSize(12.5), s.Dynamic(func() s.Attr { return s.TextColor(filterColors().TextSecondary) }))
+					return
+				}
+				ui.Column().Style(s.Gap(10), s.Align(s.Stretch)).Children(func() {
+					for _, param := range pr.Parameters {
+						pm := param
+						sig := ui.NewSignal(pm.Default)
+						paramVals[pm.Name] = sig
+						ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+							ui.Text(pm.Name).Style(
+								s.Width(84),
+								s.FontSize(12.5),
+								s.FontWeight(s.Medium),
+								s.Dynamic(func() s.Attr { return s.TextColor(filterColors().TextSecondary) }),
+							)
+							if len(pm.Choices) > 0 {
+								windowSelect(w.cfg, sig, pm.Choices).Label(pm.Name).Style(s.Grow(1))
+							} else {
+								ph := pm.Default
+								if pm.Numeric {
+									ph = fmt.Sprintf("%g..%g", pm.Min, pm.Max)
+								}
+								studio.TextInput(sig, filterColors).Placeholder(ph).Label(pm.Name).Style(s.Grow(1))
+							}
+						})
+					}
+				})
 			})
-		})
 
-		ui.Show(func() bool { return w.statusMsg.Get() != "" }, func() {
-			ui.Text(w.statusMsg.Get).Style(s.FontSize(11.5), s.TextColor(s.Palette.Danger))
-		})
-
-		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-			ui.Button(i18n.T("common.cancel")).OnClick(func() { w.showPresetDlg.Set(false) })
-			ui.PrimaryButton(i18n.T("common.add")).OnClick(func() {
+			studio.DialogErrorBanner(w.statusMsg.Get, filterColors, "")
+		},
+		Footer: func() {
+			studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, filterColors, func() {
+				w.showPresetDlg.Set(false)
+			})
+			studio.Button(i18n.T("common.add"), studio.ButtonPrimary, filterColors, func() {
 				pr, ok := byID[selectedID.Peek()]
 				if !ok {
 					return
@@ -498,6 +516,6 @@ func (w *FilterWindow) View() {
 					w.showPresetDlg.Set(false)
 				}
 			})
-		})
+		},
 	})
 }

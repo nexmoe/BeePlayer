@@ -2,9 +2,11 @@
 
 # Info.json and activation
 
-Use UTF-8 JSON. Supply name, dotted identifier, version, author.name and a bundle-relative entry. The legacy global key aliases globalEntry. Omit beeplayerApiVersion for IINA, use 1 for backend providers or 2 for UI, state and lazy activation. Keep IINA-only manifests free of BeePlayer calls.
+Use UTF-8 JSON. Supply name, dotted identifier, version, author.name and a bundle-relative entry. Declare beeplayerApiVersion 2 for new plugins. Version 1 is supported for existing BeePlayer providers. Use globalEntry for a separate global script.
 
 In v2, entry runs globally if globalEntry is absent. Declare globalEntry for shared providers when entry needs a player. Explicit activationEvents override inference. Use onStartup, onPlayerOpen, onWelcomeOpen, onSettingsOpen, onRoute:/discover/*, onCommand:refresh or onSlot:main.osc.right. Static navigation is visible before activation. Declare each HTTP host in allowedDomains and request network-request.
+
+Localize display strings with $t:key and declare i18n.defaultLocale and i18n.dir in Info.json. Put flat key/value JSON catalogs such as en.json and zh-Hans.json in that directory. Manifest display labels, settings titles, and source fields can use the same keys. Scripts can call beeplayer.i18n.t(key) and beeplayer.i18n.getLocale(). Listen to localeChanged to refresh mounted UI. Keep IDs and option values stable across translations.
 
 Set contributes.welcomeNav[].route to a local route and surface.mode to sdui or webview. Supply a local HTML entry for webview. Use a stable contribution id and a before:builtin:… or after:builtin:… anchor. Keep settings keys unique across sections. Store tokens through beeplayer.secrets.
 
@@ -103,14 +105,13 @@ interface Manifest {
   activationEvents?: string[];
   allowedDomains?: string[];
   author: Author;
-  beeplayerApiVersion?: 0 | 1 | 2;
+  beeplayerApiVersion: 1 | 2;
   contributes?: Contributes;
   dependencies?: Record<string, string>;
   description?: string;
   entry: string;
   ghRepo?: string;
   ghVersion?: number;
-  global?: string;
   globalEntry?: string;
   helpPage?: string;
   i18n?: I18n;

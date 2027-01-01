@@ -76,43 +76,43 @@ func TestGlobalMediaSettingsIndexedAndSearchable(t *testing.T) {
 	})
 
 	wantKeys := map[config.Key]string{
-		config.KeyVideoAspect:                           PageVideo,
-		config.KeyVideoCrop:                             PageVideo,
-		config.KeyVideoRotate:                           PageVideo,
-		config.KeyVideoFlipHorizontal:                   PageVideo,
-		config.KeyVideoFlipVertical:                     PageVideo,
-		config.KeyVideoDeinterlace:                      PageVideo,
-		config.KeyVideoContrast:                         PageVideo,
-		config.KeyVideoBrightness:                       PageVideo,
-		config.KeyVideoSaturation:                       PageVideo,
-		config.KeyVideoGamma:                            PageVideo,
-		config.KeyVideoHue:                              PageVideo,
-		config.KeyUsePhysicalResolution:                 PageVideo,
-		config.KeyBlackOutMonitor:                       PageVideo,
-		config.KeyAudioDelay:                            PageAudio,
-		config.KeyAudioEQPreset:                         PageAudio,
-		config.KeySubVisible:                            PageSubtitles,
-		config.KeySecondSubVisible:                      PageSubtitles,
-		config.KeySubScale:                              PageSubtitles,
-		config.KeySubDelay:                              PageSubtitles,
-		config.KeyPauseWhileSeeking:                     PagePlayback,
-		config.KeyWindowBehaviorWhenPip:                 PagePlayback,
-		config.KeyPauseWhenPip:                          PagePlayback,
-		config.KeyTogglePipByMinimizingWindow:           PagePlayback,
+		config.KeyVideoAspect:                             PageVideo,
+		config.KeyVideoCrop:                               PageVideo,
+		config.KeyVideoRotate:                             PageVideo,
+		config.KeyVideoFlipHorizontal:                     PageVideo,
+		config.KeyVideoFlipVertical:                       PageVideo,
+		config.KeyVideoDeinterlace:                        PageVideo,
+		config.KeyVideoContrast:                           PageVideo,
+		config.KeyVideoBrightness:                         PageVideo,
+		config.KeyVideoSaturation:                         PageVideo,
+		config.KeyVideoGamma:                              PageVideo,
+		config.KeyVideoHue:                                PageVideo,
+		config.KeyUsePhysicalResolution:                   PageVideo,
+		config.KeyBlackOutMonitor:                         PageVideo,
+		config.KeyAudioDelay:                              PageAudio,
+		config.KeyAudioEQPreset:                           PageAudio,
+		config.KeySubVisible:                              PageSubtitles,
+		config.KeySecondSubVisible:                        PageSubtitles,
+		config.KeySubScale:                                PageSubtitles,
+		config.KeySubDelay:                                PageSubtitles,
+		config.KeyPauseWhileSeeking:                       PagePlayback,
+		config.KeyWindowBehaviorWhenPip:                   PagePlayback,
+		config.KeyPauseWhenPip:                            PagePlayback,
+		config.KeyTogglePipByMinimizingWindow:             PagePlayback,
 		config.KeyTogglePipByMinimizingWindowForVideoOnly: PagePlayback,
-		config.KeyEnableOSD:                             PageControl,
-		config.KeyOsdAutoHideTimeout:                    PageControl,
-		config.KeyOsdTextSize:                           PageControl,
-		config.KeyDisplayTimeAndBatteryInFullScreen:     PageControl,
-		config.KeyScreenshotSaveToFile:                  PageStorage,
-		config.KeyScreenshotFormat:                      PageStorage,
-		config.KeyScreenshotTemplate:                    PageStorage,
-		config.KeyScreenshotIncludeSubtitle:             PageStorage,
-		config.KeyScreenshotCopyToClipboard:             PageStorage,
-		config.KeyScreenshotShowPreview:                 PageStorage,
-		config.KeyRecordPlaybackHistory:                 PageStorage,
-		config.KeyRecordRecentFiles:                     PageStorage,
-		config.KeyTrackAllFilesInRecentOpenMenu:         PageStorage,
+		config.KeyEnableOSD:                               PageControl,
+		config.KeyOsdAutoHideTimeout:                      PageControl,
+		config.KeyOsdTextSize:                             PageControl,
+		config.KeyDisplayTimeAndBatteryInFullScreen:       PageControl,
+		config.KeyScreenshotSaveToFile:                    PageStorage,
+		config.KeyScreenshotFormat:                        PageStorage,
+		config.KeyScreenshotTemplate:                      PageStorage,
+		config.KeyScreenshotIncludeSubtitle:               PageStorage,
+		config.KeyScreenshotCopyToClipboard:               PageStorage,
+		config.KeyScreenshotShowPreview:                   PageStorage,
+		config.KeyRecordPlaybackHistory:                   PageStorage,
+		config.KeyRecordRecentFiles:                       PageStorage,
+		config.KeyTrackAllFilesInRecentOpenMenu:           PageStorage,
 	}
 
 	entries := w.searchIndex.Entries()
@@ -687,8 +687,8 @@ func TestGlobalMediaSettingsLightDarkAndAlignment(t *testing.T) {
 }
 
 func containsUserFacingIINA(s string) bool {
-	// Strip technical package extension .iinaplgz before checking for leftover IINA branding.
-	cleaned := strings.ReplaceAll(strings.ToLower(s), ".iinaplgz", "")
+	// Strip technical package extension .beeplugin before checking for leftover IINA branding.
+	cleaned := strings.ReplaceAll(strings.ToLower(s), ".beeplugin", "")
 	cleaned = strings.ReplaceAll(cleaned, "iinaplgz", "")
 	return strings.Contains(cleaned, "iina")
 }
@@ -786,8 +786,8 @@ func TestSettingsBrandingZeroUserFacingIINA(t *testing.T) {
 
 	w.SelectPage(PagePlugin)
 	tt.Frame()
-	if !tt.HasText("Browse the BeePlayer Plugin Store") {
-		t.Errorf("Plugin page missing rebranded 'Browse the BeePlayer Plugin Store' empty state")
+	if !tt.HasText("Plugin Store") {
+		t.Errorf("Plugin page missing rebranded 'Plugin Store' empty state")
 	}
 	w.Plugins().githubOpen.Set(true)
 	tt.Frame()

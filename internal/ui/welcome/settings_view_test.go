@@ -1,0 +1,530 @@
+package welcome
+
+import (
+	"context"
+	"encoding/json"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/keybind"
+	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/review"
+	"github.com/nexmoe/BeePlayer/internal/ui/settings"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
+)
+
+func newEmbeddedSettingsFixture(t *testing.T) (*WelcomeWindow, *settings.SettingsWindow, *[]string) {
+	t.Helper()
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	kbDir := t.TempDir()
+	sw := settings.New(settings.SettingsDeps{
+		Config:      cfg,
+		Keybinds:    keybind.NewManager(kbDir),
+		KeybindsDir: kbDir,
+		Extras:      platform.NewPlatformExtras(),
+	})
+
+	var externalSettingsCalls []string
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		Settings:  sw,
+		Actions: WelcomeActions{
+			OpenSettingsWindow: func(page string) {
+				externalSettingsCalls = append(externalSettingsCalls, page)
+			},
+		},
+	})
+	return w, sw, &externalSettingsCalls
+}
+
+func TestWelcomeInlineSettingsTwoLayerSidebarDesktop(t *testing.T) {
+	const tol float32 = 1.5
+
+	for _, tc := range []struct {
+		name  string
+		theme config.Theme
+	}{
+		{"light", config.ThemeLight},
+		{"dark", config.ThemeDark},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, sw, externalCalls := newEmbeddedSettingsFixture(t)
+			_ = w.deps.Config.Set(config.KeyThemeMaterial, tc.theme)
+
+			tt := ui.NewTester(w.View(), 1080, 740)
+			t.Cleanup(tt.Close)
+			tt.SetDark(tc.theme == config.ThemeDark)
+			tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 22, ControlsLeft: 14})
+			tt.Frame()
+			tt.Frame()
+
+			// Clicking Settings on Layer 1 rail opens inline Settings route (NO standalone window).
+			if err := tt.Click("Settings…"); err != nil {
+				t.Fatalf("click Settings on rail: %v", err)
+			}
+			tt.Frame()
+			tt.Frame()
+
+			if got := w.selectedNav.Peek(); got != NavSettings {
+				t.Fatalf("selectedNav = %q, want %q", got, NavSettings)
+			}
+			if len(*externalCalls) != 0 {
+				t.Fatalf("external OpenSettingsWindow calls = %v, want none (inline route)", *externalCalls)
+			}
+			if !sw.IsMounted() {
+				t.Fatal("expected SettingsWindow to report IsMounted() == true while on NavSettings")
+			}
+
+			// Welcome Header is hidden on NavSettings; Welcome Settings Page fills the content canvas.
+			if _, exists := tt.Find("Welcome Header"); exists {
+				t.Fatal("did not expect Welcome Header while on NavSettings")
+			}
+			if _, ok := tt.Find("Welcome Settings Page"); !ok {
+				t.Fatal("expected Welcome Settings Page")
+			}
+
+			// Two-layer sidebar geometry:
+			// Layer 1 (outer icon rail): X = 0, W = 80
+			// Layer 2 (settings category sidebar): X = 80, W = 236
+			// Right content canvas (Settings Header): X = 316, W = 764
+			railRect := findUnclipped(t, tt, "Welcome Sidebar Rail")
+			assertDIPNear(t, "layer1.X", railRect.X, 0, tol)
+			assertDIPNear(t, "layer1.W", railRect.W, SidebarRailWidth, tol)
+
+			if _, ok := tt.Find("Sidebar Selected Highlight bottom"); !ok {
+				t.Fatal("expected bottom group traveling selected highlight when Settings is active")
+			}
+
+			secSidebar := findUnclipped(t, tt, "Settings Secondary Sidebar")
+			assertDIPNear(t, "layer2.X", secSidebar.X, SidebarRailWidth, tol)
+			assertDIPNear(t, "layer2.W", secSidebar.W, studio.SidebarWidth, tol)
+
+			secHeader := findUnclipped(t, tt, "Embedded Sidebar Header")
+			settingsHeader := findUnclipped(t, tt, "Settings Header")
+			settingsPageTitle := findUnclipped(t, tt, "Settings Page Title")
+
+			assertDIPNear(t, "layer2TopSpacer.Y", secHeader.Y, 0, tol)
+			assertDIPNear(t, "layer2TopSpacer.H", secHeader.H, PagePadX+2, tol)
+			assertDIPNear(t, "settingsHeader.Y", settingsHeader.Y, 0, tol)
+			assertDIPNear(t, "settingsHeader.H", settingsHeader.H, PagePadX+HeaderRowH+HeaderBarGap, tol)
+			assertDIPNear(t, "settingsHeader.X", settingsHeader.X, SidebarRailWidth+studio.SidebarWidth, tol)
+			assertDIPNear(t, "settingsHeader.W", settingsHeader.W, 1080-SidebarRailWidth-studio.SidebarWidth, tol)
+			assertDIPNear(t, "settingsPageTitle.X", settingsPageTitle.X, SidebarRailWidth+studio.SidebarWidth+studio.ContentPadX, tol)
+
+			// Layer 2 inner rail alignment: search icon and category icons align vertically.
+			searchIcon := findUnclipped(t, tt, "Settings Search Icon")
+			generalIcon := findUnclipped(t, tt, "Sidebar Icon "+settings.PageGeneral)
+			assertDIPNear(t, "layer2 searchIcon vs generalIcon X", searchIcon.X, generalIcon.X, 1.0)
+
+			// Optional visual snapshot export on General (default landing page).
+			if outDir := os.Getenv("BEEPLAYER_DUMP_INLINE_SETTINGS_DIR"); outDir != "" {
+				_ = os.MkdirAll(outDir, 0o755)
+				tt.Advance(250 * time.Millisecond)
+				tt.Frame()
+				if img := tt.Image(); img != nil {
+					if f, err := os.Create(filepath.Join(outDir, "desktop-general-"+tc.name+".png")); err == nil {
+						_ = png.Encode(f, img)
+						_ = f.Close()
+					}
+				}
+			}
+
+			// Switch settings category via Layer 2 sidebar.
+			if err := tt.Click("Video"); err != nil {
+				t.Fatalf("click Video in Layer 2 sidebar: %v", err)
+			}
+			tt.Advance(250 * time.Millisecond)
+			tt.Frame()
+			if got := sw.SelectedPage(); got != settings.PageVideo {
+				t.Fatalf("selectedPage = %q, want %q", got, settings.PageVideo)
+			}
+			if !tt.HasText("Hardware decoder") && !tt.HasText("Tone Mapping") {
+				t.Fatalf("expected Video page settings content, texts=%v", tt.Texts())
+			}
+
+			// Optional visual snapshot export on Video page.
+			if outDir := os.Getenv("BEEPLAYER_DUMP_INLINE_SETTINGS_DIR"); outDir != "" {
+				_ = os.MkdirAll(outDir, 0o755)
+				if img := tt.Image(); img != nil {
+					if f, err := os.Create(filepath.Join(outDir, "desktop-video-"+tc.name+".png")); err == nil {
+						_ = png.Encode(f, img)
+						_ = f.Close()
+					}
+				}
+			}
+
+			// Navigating away via Layer 1 rail unmounts Settings cleanly.
+			if err := tt.Click("Home"); err != nil {
+				t.Fatalf("click Home on Layer 1 rail: %v", err)
+			}
+			tt.Frame()
+			if got := w.selectedNav.Peek(); got != NavHome {
+				t.Fatalf("selectedNav after Home = %q, want %q", got, NavHome)
+			}
+			if sw.IsMounted() {
+				t.Fatal("expected SettingsWindow to unmount when leaving NavSettings")
+			}
+
+			// Studio Mode -> OpenSettings("audio") returns to Cinema Mode + NavSettings on Audio page.
+			w.SetReviewCullHost(&stubReviewCullHost{})
+			w.SetWorkspaceMode(review.ModeStudio)
+			tt.Frame()
+			w.OpenSettings(settings.PageAudio)
+			tt.Frame()
+			if w.WorkspaceMode() != review.ModeCinema {
+				t.Fatalf("WorkspaceMode = %v, want ModeCinema", w.WorkspaceMode())
+			}
+			if got := w.selectedNav.Peek(); got != NavSettings {
+				t.Fatalf("selectedNav = %q, want %q", got, NavSettings)
+			}
+			if got := sw.SelectedPage(); got != settings.PageAudio {
+				t.Fatalf("selectedPage = %q, want %q", got, settings.PageAudio)
+			}
+
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+func TestWelcomeInlineSettingsResponsiveNarrowAndPhone(t *testing.T) {
+	const tol float32 = 1.5
+	w, sw, externalCalls := newEmbeddedSettingsFixture(t)
+
+	// Start at desktop 1080x740 and navigate inline to Settings.
+	tt := ui.NewTester(w.View(), 1080, 740)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 22, ControlsLeft: 14})
+	tt.Frame()
+	w.OpenSettings("")
+	tt.Frame()
+	tt.Frame()
+
+	if _, ok := tt.Find("Settings Secondary Sidebar"); !ok {
+		t.Fatal("expected Settings Secondary Sidebar at 1080x740")
+	}
+
+	// 1. Narrow desktop split (720x720): Layer 1 rail (80 DIP) + compact Settings stack (640 DIP).
+	tt.Resize(720, 720)
+	tt.Frame()
+	tt.Frame()
+
+	railRect := findUnclipped(t, tt, "Welcome Sidebar Rail")
+	assertDIPNear(t, "narrow desktop rail.W", railRect.W, SidebarRailWidth, tol)
+	compactShell := findUnclipped(t, tt, "Settings Compact Shell")
+	assertDIPNear(t, "narrow desktop compactShell.X", compactShell.X, SidebarRailWidth, tol)
+	assertDIPNear(t, "narrow desktop compactShell.W", compactShell.W, 720-SidebarRailWidth, tol)
+
+	// Because Layer 1 rail already owns macOS traffic lights, compact header sits flush near top.
+	compactHdr := findUnclipped(t, tt, "Settings Compact Header")
+	if compactHdr.Y > 8 {
+		t.Errorf("narrow desktop Settings Compact Header Y=%.1f, want <= 8 (no duplicate traffic-light gap)", compactHdr.Y)
+	}
+
+	if outDir := os.Getenv("BEEPLAYER_DUMP_INLINE_SETTINGS_DIR"); outDir != "" {
+		_ = os.MkdirAll(outDir, 0o755)
+		if img := tt.Image(); img != nil {
+			if f, err := os.Create(filepath.Join(outDir, "narrow-720.png")); err == nil {
+				_ = png.Encode(f, img)
+				_ = f.Close()
+			}
+		}
+	}
+
+	// 2. Phone compact mode (390x844 with safe area): bottom nav replaces Layer 1 rail.
+	tt.SetInsets(47, 0, 34, 0)
+	tt.Resize(390, 844)
+	tt.Frame()
+	tt.Frame()
+
+	if _, exists := tt.Find("Welcome Sidebar Rail"); exists {
+		t.Fatal("did not expect Welcome Sidebar Rail at 390x844")
+	}
+	bottomNav := findUnclipped(t, tt, "Welcome Bottom Nav")
+	assertWithinViewportX(t, "Welcome Bottom Nav", bottomNav, 390)
+
+	phoneShell := findUnclipped(t, tt, "Settings Compact Shell")
+	assertDIPNear(t, "phone compactShell.X", phoneShell.X, 0, tol)
+	assertDIPNear(t, "phone compactShell.W", phoneShell.W, 390, tol)
+	if phoneShell.Y+phoneShell.H > bottomNav.Y+tol {
+		t.Errorf("Settings Compact Shell bottom %.1f overlaps Welcome Bottom Nav top %.1f", phoneShell.Y+phoneShell.H, bottomNav.Y)
+	}
+	phoneHdr := findUnclipped(t, tt, "Settings Compact Header")
+	if phoneHdr.Y < 46 {
+		t.Errorf("phone Settings Compact Header Y=%.1f, want >= 47 (SafeArea top inset)", phoneHdr.Y)
+	}
+
+	// Tap Video -> enters Level 2 detail with Back button.
+	if err := tt.Click("Video"); err != nil {
+		t.Fatalf("click Video on phone compact Level 1: %v", err)
+	}
+	tt.Frame()
+	if got := sw.SelectedPage(); got != settings.PageVideo {
+		t.Fatalf("selectedPage = %q, want %q", got, settings.PageVideo)
+	}
+	if _, ok := tt.Find("Back"); !ok {
+		t.Fatal("expected Back button on phone compact Level 2")
+	}
+
+	if outDir := os.Getenv("BEEPLAYER_DUMP_INLINE_SETTINGS_DIR"); outDir != "" {
+		_ = os.MkdirAll(outDir, 0o755)
+		if img := tt.Image(); img != nil {
+			if f, err := os.Create(filepath.Join(outDir, "phone-detail.png")); err == nil {
+				_ = png.Encode(f, img)
+				_ = f.Close()
+			}
+		}
+	}
+
+	// Escape navigates back from compact Level 2 to Level 1 via WelcomeWindow.NavigateBack().
+	tt.KeyPress(0, ui.KeyEscape)
+	tt.Frame()
+	if _, ok := tt.Find("Back"); ok {
+		t.Fatal("expected Escape to return from Level 2 to Level 1")
+	}
+	if _, ok := tt.Find("Settings Compact Root Title"); !ok {
+		t.Fatal("expected Settings Compact Root Title after Escape")
+	}
+
+	// Enter Level 2 again, then tap Settings tab in Welcome Bottom Nav -> returns to Level 1 root!
+	if err := tt.Click("Playback"); err != nil {
+		t.Fatalf("click Playback: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Back"); !ok {
+		t.Fatal("expected Back button on Playback Level 2")
+	}
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatalf("tap bottom nav Settings while on Level 2: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Back"); ok {
+		t.Fatal("expected tapping active Settings bottom nav tab to reset to Level 1 category root")
+	}
+	if len(*externalCalls) != 0 {
+		t.Fatalf("externalCalls = %v, want none", *externalCalls)
+	}
+
+	// 3. Resize back to desktop (1080x740): restores two-layer sidebar cleanly.
+	tt.SetInsets(0, 0, 0, 0)
+	tt.Resize(1080, 740)
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("Settings Secondary Sidebar"); !ok {
+		t.Fatal("expected Settings Secondary Sidebar restored after resizing back to 1080x740")
+	}
+	if _, ok := tt.Find("Settings Compact Shell"); ok {
+		t.Fatal("did not expect Settings Compact Shell after resizing back to 1080x740")
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	kbDir := t.TempDir()
+	pluginsDir := t.TempDir()
+
+	// Seed one installed plugin so the Installed Plugins card shows live stats too.
+	bundleDir := filepath.Join(pluginsDir, "io.iina.ytdl.iinaplugin")
+	if err := os.MkdirAll(bundleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, "Info.json"), []byte(`{"beeplayerApiVersion":1,
+		"name": "Online Media",
+		"identifier": "io.iina.ytdl",
+		"version": "1.2.0",
+		"author": {"name": "IINA Team"},
+		"description": "Play online media using yt-dlp.",
+		"entry": "index.js",
+		"ghRepo": "iina/plugin-online-media",
+		"permissions": ["network-request", "show-osd"]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, "index.js"), []byte("// noop\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr, err := plugin.DiscoverManager(pluginsDir, plugin.InstanceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	slots := pluginui.NewSlotRegistry()
+
+	now := time.Now().UTC()
+	catalog := []plugin.StoreEntry{
+		{
+			Name:        "Online Media",
+			ID:          "io.iina.ytdl",
+			URL:         "https://github.com/iina/plugin-online-media",
+			Description: "Play online media using yt-dlp with automatic quality selection.",
+			Official:    true,
+		},
+		{
+			Name:        "Jellyfin",
+			ID:          "dev.mhajder.iina-jellyfin",
+			URL:         "https://github.com/mhajder/iina-jellyfin",
+			Description: "Browse and stream your Jellyfin media library with synced watch progress and subtitle tracks.",
+		},
+		{
+			Name:        "AirPlay",
+			ID:          "dev.faruk.iina-airplay",
+			URL:         "https://github.com/ozykhan/iina-airplay",
+			Description: "Cast the current file to an Apple TV over AirPlay; BeePlayer stays the remote.",
+		},
+		{
+			Name:        "Danmaku Cosmos",
+			ID:          "com.karappo-yu.danmaku-cosmos",
+			URL:         "https://github.com/karappo-yu/iina-plugin-danmaku-cosmos",
+			Description: "Niconico/Bilibili danmaku with smooth Canvas rendering and Comment Art support.",
+		},
+	}
+	type mockStats struct {
+		stars, forks, downloads int
+		version, license        string
+		pushedAt                string
+	}
+	statsByRepo := map[string]mockStats{
+		"iina/plugin-online-media": {
+			stars: 51, forks: 14, downloads: 18400, version: "v1.2.0", license: "MIT",
+			pushedAt: now.Add(-3 * 24 * time.Hour).Format(time.RFC3339),
+		},
+		"mhajder/iina-jellyfin": {
+			stars: 1240, forks: 84, downloads: 42500, version: "v1.4.2", license: "MIT",
+			pushedAt: now.Add(-5 * time.Hour).Format(time.RFC3339),
+		},
+		"ozykhan/iina-airplay": {
+			stars: 318, forks: 21, downloads: 9600, version: "v0.9.4", license: "Apache-2.0",
+			pushedAt: now.Add(-14 * 24 * time.Hour).Format(time.RFC3339),
+		},
+		"karappo-yu/iina-plugin-danmaku-cosmos": {
+			stars: 186, forks: 19, downloads: 5400, version: "v2.1.0", license: "GPL-3.0",
+			pushedAt: now.Add(-45 * 24 * time.Hour).Format(time.RFC3339),
+		},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/catalog.json":
+			_ = json.NewEncoder(w).Encode(catalog)
+		case r.URL.Path == "/search/repositories":
+			var items []map[string]any
+			for slug, m := range statsByRepo {
+				items = append(items, map[string]any{
+					"full_name":        slug,
+					"stargazers_count": m.stars,
+					"forks_count":      m.forks,
+					"pushed_at":        m.pushedAt,
+					"license":          map[string]any{"spdx_id": m.license},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		case strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/releases"):
+			slug := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/releases")
+			if m, ok := statsByRepo[strings.ToLower(slug)]; ok {
+				_ = json.NewEncoder(w).Encode([]map[string]any{{
+					"tag_name":     m.version,
+					"published_at": m.pushedAt,
+					"assets":       []map[string]any{{"download_count": m.downloads}},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		name  string
+		theme config.Theme
+	}{
+		{"dark", config.ThemeDark},
+		{"light", config.ThemeLight},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = cfg.Set(config.KeyThemeMaterial, tc.theme)
+			sw := settings.New(settings.SettingsDeps{
+				Config:      cfg,
+				Keybinds:    keybind.NewManager(kbDir),
+				KeybindsDir: kbDir,
+				Plugins:     mgr,
+				PluginsDir:  pluginsDir,
+				PluginSlots: slots,
+				PluginStore: &plugin.StoreClient{
+					URL:           srv.URL + "/catalog.json",
+					GitHubAPIBase: srv.URL,
+					Client:        srv.Client(),
+				},
+				Extras: platform.NewPlatformExtras(),
+			})
+			if _, err := sw.Plugins().FetchStore(context.Background()); err != nil {
+				t.Fatalf("FetchStore: %v", err)
+			}
+			if _, err := sw.Plugins().FetchRepoStats(context.Background()); err != nil {
+				t.Fatalf("FetchRepoStats: %v", err)
+			}
+			w := New(WelcomeDeps{
+				Config:    cfg,
+				History:   hist,
+				Library:   lib,
+				Sources:   srcs,
+				Downloads: dls,
+				Settings:  sw,
+			})
+
+			tt := ui.NewTester(w.View(), 1120, 920)
+			t.Cleanup(tt.Close)
+			tt.SetDark(tc.theme == config.ThemeDark)
+			tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 22, ControlsLeft: 14})
+			tt.Frame()
+
+			w.OpenSettings(settings.PagePlugin)
+			tt.Advance(250 * time.Millisecond)
+			tt.Frame()
+
+			if _, ok := tt.Find("Plugin Page Tabs"); ok {
+				t.Fatal("expected a single embedded plugin page without tabs")
+			}
+			for _, label := range []string{
+				"Installed Plugins Card",
+				"Developer Mode Card",
+				"Downloads mhajder/iina-jellyfin",
+				"Stars mhajder/iina-jellyfin",
+				"Plugin Store Grid",
+				"Protected Chrome Card",
+				"UI Slots Overrides Card",
+			} {
+				if _, ok := tt.Find(label); !ok {
+					t.Fatalf("embedded plugin page missing %q", label)
+				}
+			}
+
+			if outDir := os.Getenv("BEEPLAYER_DUMP_PLUGIN_PAGE_DIR"); outDir != "" {
+				_ = os.MkdirAll(outDir, 0o755)
+				if img := tt.Image(); img != nil {
+					if f, err := os.Create(filepath.Join(outDir, "plugins-"+tc.name+".png")); err == nil {
+						_ = png.Encode(f, img)
+						_ = f.Close()
+					}
+				}
+			}
+			assertReactiveClean(t, tt)
+		})
+	}
+}

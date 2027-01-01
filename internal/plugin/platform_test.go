@@ -69,9 +69,9 @@ func TestPluginPlatform(t *testing.T) {
 
 func TestLegacyAndV2ManifestVersions(t *testing.T) {
 	t.Run("user retains legacy plugin fields even when a plugin uses its own metadata", func(t *testing.T) {
-		// Given nonstandard fields in a still supported IINA or v1 manifest.
-		for _, api := range []string{"", `,"beeplayerApiVersion":1`} {
-			raw := `{"identifier":"test.legacy","version":"old","entry":"p.js","global":"g.js","name":"Legacy","author":{"name":"A"},"dependencies":["unknown"],"i18n":true,"settingsSchema":"custom.json"` + api + "}"
+		// Given nonstandard fields in a supported v1 manifest.
+		for _, api := range []string{`,"beeplayerApiVersion":1`} {
+			raw := `{"identifier":"test.legacy","version":"old","entry":"p.js","globalEntry":"g.js","name":"Legacy","author":{"name":"A"},"dependencies":["unknown"],"i18n":true,"settingsSchema":"custom.json"` + api + "}"
 			// When parsed, then legacy fields continue to work independently of v2 metadata.
 			m, e := ParseManifest(strings.NewReader(raw))
 			if e != nil || m.GlobalEntry != "g.js" || m.SettingsSchema != nil {

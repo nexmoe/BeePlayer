@@ -3909,3 +3909,54 @@ func TestCinemaOSCPlaylistButtonOpensSidebarAndResponsiveZeroOverlap(t *testing.
 		t.Errorf("owned writes: %v", ow)
 	}
 }
+
+func TestMainWindowWindowsCustomWindowControls(t *testing.T) {
+	mw, core, _, _ := newTestMainWindow(t)
+	mw.goos = "windows"
+	mw.SetOnTop(true)
+	core.Info.Update(func(snap *player.Snapshot) {
+		snap.MediaTitle = "Custom.Windows.Titlebar.Controls.4K.HDR.mkv"
+	})
+
+	tt := ui.NewTester(mw.View, 960, 540)
+	t.Cleanup(tt.Close)
+	// With HideWindowButtons: true on Windows, MyGo reports zero TitleBar.
+	tt.SetTitleBar(ui.TitleBar{})
+	tt.Frame()
+
+	pipBox, okPIP := tt.Find("Picture in Picture")
+	minBox, okMin := tt.Find("Minimize Window")
+	maxBox, okMax := tt.Find("Maximize Window")
+	closeBox, okClose := tt.Find("Close Window")
+	titleBox, okTitle := tt.Find("Window Title")
+	if !okPIP || !okMin || !okMax || !okClose || !okTitle {
+		t.Fatalf("missing custom titlebar nodes: pip=%v min=%v max=%v close=%v title=%v", okPIP, okMin, okMax, okClose, okTitle)
+	}
+	if !(pipBox.X+pipBox.W < minBox.X && minBox.X < maxBox.X && maxBox.X < closeBox.X) {
+		t.Fatalf("expected PiP -> Minimize -> Maximize -> Close ordering, got pip=%+v min=%+v max=%+v close=%+v", pipBox, minBox, maxBox, closeBox)
+	}
+	if math.Abs(float64((closeBox.X+closeBox.W)-(960-titlebarEdgePad))) > 1.0 {
+		t.Fatalf("Close right=%.2f want %.2f", closeBox.X+closeBox.W, 960-titlebarEdgePad)
+	}
+	if titleBox.X+titleBox.W > pipBox.X {
+		t.Fatalf("title overlapped trailing cluster: title=%+v pip=%+v", titleBox, pipBox)
+	}
+	snapRect := tt.MaximizeButton()
+	if math.Abs(float64(snapRect.X-maxBox.X)) > 0.5 || math.Abs(float64(snapRect.Y-maxBox.Y)) > 0.5 {
+		t.Fatalf("MaximizeButton snap rect=%+v want %+v", snapRect, maxBox)
+	}
+
+	// Fullscreen hides the titlebar and custom window controls cleanly.
+	mw.onFullScreenChanged(true)
+	tt.Frame()
+	if _, ok := tt.Find("Close Window"); ok {
+		t.Fatal("did not expect custom Close Window button in fullscreen")
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}

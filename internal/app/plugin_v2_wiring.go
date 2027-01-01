@@ -225,7 +225,7 @@ func (h *pluginHostsV2) RegisterStatic(m plugin.Manifest) (release func(), err e
 		refresh()
 		offs = append(offs, refresh)
 	}
-	offs = append(offs, h.register(&pluginBinding{kind: "manifest", key: id, call: call, data: &pluginCatalog{manifest: m}}, func() {
+	offs = append(offs, h.register(&pluginBinding{kind: "manifest", key: id, call: call, data: plugin.NewLocalizer(m.I18n, func(name string) ([]byte, error) { return h.asset(id, name) })}, func() {
 		if len(h.list(id, "manifest")) == 0 {
 			h.cleanup(id)
 		}

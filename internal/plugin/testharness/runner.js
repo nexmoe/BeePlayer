@@ -59,7 +59,6 @@ function context() {
   return {
     http: {mock: (method,url,response) => host("http",method,url,response)},
     activate: (event = "onStartup") => host("activate",event),
-    iinaOnlyMode: () => { delete globalThis.beeplayer; host("iinaOnly"); },
     eval: expr => host("eval",expr),
     welcome: {slot, routes: () => host("routes")}, main: {slot}, settings: {slot, get: key => host("setting",key), set: (key,v) => host("settingSet",key,v)},
     renderSDUI: surface,

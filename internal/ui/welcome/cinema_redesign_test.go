@@ -304,21 +304,20 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 	tt.Advance(500 * time.Millisecond)
 	tt.Frame()
 
-	// 3. Single-tabbar Library keeps genres inside the unified header Filter pill (no 2nd tab row).
+	// 3. Expanded borderless multi-row Library filter panel sits directly below underline tabs.
 	w.SelectNav(NavAllMedia)
 	tt.Frame()
 	if _, ok := tt.Find("Library Poster Density Control"); ok {
 		t.Fatal("expected Library Poster Density Control to be removed")
 	}
-	if _, ok := tt.Find("Library Genre Filter Strip"); ok {
-		t.Fatal("did not expect second-row Library Genre Filter Strip")
+	if _, ok := tt.Find("Library Category Tabs Active Bar"); !ok {
+		t.Fatal("expected underline active bar on Library Category Tabs")
 	}
-	if err := tt.Click("Library Filter"); err != nil {
-		t.Fatalf("open Library Filter dropdown: %v", err)
+	if _, ok := tt.Find("Library Filter Panel"); !ok {
+		t.Fatal("expected expanded Library Filter Panel on All Media")
 	}
-	tt.Frame()
 	if err := tt.Click("Crime"); err != nil {
-		t.Fatalf("select Crime genre in Library Filter: %v", err)
+		t.Fatalf("select Crime genre chip in expanded Library Filter Panel: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Severance") || tt.HasText("Dune: Part Two") {
@@ -595,6 +594,21 @@ func TestRenderCinemaUIVisualSnapshots(t *testing.T) {
 		tt.Frame()
 		tt.Frame()
 		savePNG("library_"+tc.suffix+".png", tt.Image())
+
+		// Also inspect active multi-facet filter state (Genre + Year) and open tvOS Sort Select menu.
+		w.libraryGenre.Set("科幻")
+		w.libraryYear.Set(2026)
+		tt.Frame()
+		tt.Frame()
+		savePNG("library_filtered_"+tc.suffix+".png", tt.Image())
+
+		if err := tt.Click("媒体库排序"); err == nil {
+			tt.Advance(220 * time.Millisecond)
+			tt.Frame()
+			tt.Frame()
+			savePNG("library_sort_open_"+tc.suffix+".png", tt.Image())
+		}
+		w.resetLibraryFilters()
 
 		tt.Close()
 	}
@@ -1088,4 +1102,371 @@ func TestDetailSeasonSwitchUpdatesMetadataCastAndArtwork(t *testing.T) {
 	if !strings.Contains(texts, "大卫·马丁内斯") || !strings.Contains(texts, "KENN") || strings.Contains(texts, "赛博朋克：边缘行者 2") {
 		t.Fatalf("Switching back to Season 1 did not restore Season 1 metadata:\n%s", texts)
 	}
+}
+
+func TestDetailSeasonPreservesSeriesRatingsWithoutSeasonOverride(t *testing.T) {
+	cfg, _, _, srcs, dls := makeFullFixture(t)
+	lib := &stubLibrary{
+		details: map[string]*MediaDetail{
+			"s-conan": {
+				MediaCard: MediaCard{
+					ID:     "s-conan",
+					Kind:   MediaSeries,
+					Title:  "名侦探柯南（中配）",
+					Year:   1996,
+					Rating: 9.2,
+					Ratings: []MediaRating{
+						{Source: "douban", Value: 9.2, Scale: 10},
+						{Source: "bangumi", Value: 7.5, Scale: 10},
+					},
+				},
+				ExternalIDs: map[string]string{"douban": "1463371", "bangumi": "899"},
+				Seasons: []Season{
+					{
+						Number:       1,
+						DisplayTitle: "名侦探柯南",
+						Year:         1996,
+						Rating:       7.5,
+						Ratings:      []MediaRating{{Source: "bangumi", Value: 7.5, Scale: 10}},
+						Episodes: []Episode{
+							{ID: "ep-1243", SeasonNum: 1, EpisodeNum: 1243, Title: "第1243集", PlayURL: "play://1243"},
+						},
+					},
+					{
+						Number:       2,
+						DisplayTitle: "名侦探柯南 2",
+						Year:         2025,
+						Rating:       6.8,
+						Ratings:      []MediaRating{{Source: "bangumi", Value: 6.8, Scale: 10}},
+						Episodes: []Episode{
+							{ID: "ep-2001", SeasonNum: 2, EpisodeNum: 1, Title: "第1集", PlayURL: "play://2001"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	v1, _ := effectiveDetailForSeason(lib.details["s-conan"], 1)
+	r1 := resolveDisplayRatings(v1.Rating, v1.Ratings, v1.ExternalIDs, false)
+	if len(r1) != 2 || r1[0].Source != "douban" || r1[0].Value != 9.2 || r1[1].Source != "bangumi" || r1[1].Value != 7.5 {
+		t.Fatalf("Season 1 display ratings = %+v, want [douban:9.2 bangumi:7.5]", r1)
+	}
+
+	v2, _ := effectiveDetailForSeason(lib.details["s-conan"], 2)
+	r2 := resolveDisplayRatings(v2.Rating, v2.Ratings, v2.ExternalIDs, false)
+	if len(r2) != 2 || r2[0].Source != "douban" || r2[0].Value != 9.2 || r2[1].Source != "bangumi" || r2[1].Value != 6.8 {
+		t.Fatalf("Season 2 display ratings = %+v, want [douban:9.2 bangumi:6.8]", r2)
+	}
+
+	// Legacy series row with only scalar Rating + ExternalIDs must still keep Douban when season has Bangumi.
+	legacyDet := &MediaDetail{
+		MediaCard:   MediaCard{ID: "s-legacy", Kind: MediaSeries, Title: "Legacy", Rating: 9.2},
+		ExternalIDs: map[string]string{"douban": "1463371"},
+		Seasons: []Season{
+			{Number: 1, Rating: 7.5, Ratings: []MediaRating{{Source: "bangumi", Value: 7.5, Scale: 10}}},
+		},
+	}
+	vLegacy, _ := effectiveDetailForSeason(legacyDet, 1)
+	rLegacy := resolveDisplayRatings(vLegacy.Rating, vLegacy.Ratings, vLegacy.ExternalIDs, false)
+	if len(rLegacy) != 2 || rLegacy[0].Source != "douban" || rLegacy[0].Value != 9.2 || rLegacy[1].Source != "bangumi" || rLegacy[1].Value != 7.5 {
+		t.Fatalf("Legacy season display ratings = %+v, want [douban:9.2 bangumi:7.5]", rLegacy)
+	}
+
+	// End-to-end detail render check: both 豆瓣 9.2 and BGM 7.5 badges appear in the detail hero.
+	w := New(WelcomeDeps{Config: cfg, Library: lib, Sources: srcs, Downloads: dls})
+	tt := ui.NewTester(w.View(), 1280, 900)
+	defer tt.Close()
+	tt.SetLocale("zh-Hans")
+	w.OpenDetail("s-conan")
+	tt.Frame()
+	tt.Frame()
+
+	texts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"豆瓣", "9.2", "BGM", "7.5"} {
+		if !strings.Contains(texts, want) {
+			t.Fatalf("Detail view missing rating badge %q:\n%s", want, texts)
+		}
+	}
+}
+
+func TestHomeSpotlightMetaRowNoWrapOrClipWithMultiRatings(t *testing.T) {
+	cfg, hist, _, srcs, dls := makeFullFixture(t)
+	now := time.Now()
+	lib := &stubLibrary{
+		cont: []ContinueItem{
+			{
+				ID:           "c-conan",
+				MediaID:      "s-conan",
+				Title:        "名侦探柯南（中配）",
+				SourceName:   "OpenStream",
+				SourceKind:   SourcePlugin,
+				SeasonNum:    1,
+				EpisodeNum:   1243,
+				Position:     4 * time.Minute,
+				Duration:     25 * time.Minute,
+				Remaining:    21 * time.Minute,
+				LastPlayedAt: now,
+			},
+		},
+		details: map[string]*MediaDetail{
+			"s-conan": {
+				MediaCard: MediaCard{
+					ID:       "s-conan",
+					Kind:     MediaSeries,
+					Title:    "名侦探柯南（中配）",
+					Year:     1996,
+					Rating:   9.2,
+					Overview: "工藤新一是全国著名的高中生侦探。",
+					Ratings: []MediaRating{
+						{Source: "douban", Value: 9.2, Scale: 10},
+						{Source: "bangumi", Value: 7.5, Scale: 10},
+						{Source: "tvmaze", Value: 6.5, Scale: 10},
+						{Source: "tmdb", Value: 8.1, Scale: 10},
+					},
+				},
+			},
+		},
+	}
+
+	w := New(WelcomeDeps{Config: cfg, History: hist, Library: lib, Sources: srcs, Downloads: dls})
+	tt := ui.NewTester(w.View(), 1280, 900)
+	defer tt.Close()
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	row := findUnclipped(t, tt, "Spotlight Meta Row")
+	if row.H > 26 {
+		t.Fatalf("Spotlight Meta Row height = %.1f, expected single-line <= 26", row.H)
+	}
+	for _, want := range []string{"豆瓣", "9.2", "BGM", "7.5", "1996", "Spotlight Episode", "剩余 21 分钟"} {
+		rect, ok := tt.Find(want)
+		if !ok {
+			t.Fatalf("Spotlight Meta Row missing %q (all texts: %v)", want, tt.Texts())
+		}
+		if rect.Y < row.Y-1 || rect.Y+rect.H > row.Y+row.H+1 {
+			t.Fatalf("Spotlight Meta item %q vertically clipped/wrapped: item=(%.1f,%.1f %.1fx%.1f) row=(%.1f,%.1f %.1fx%.1f)",
+				want, rect.X, rect.Y, rect.W, rect.H, row.X, row.Y, row.W, row.H)
+		}
+		if rect.X+rect.W > row.X+row.W+1 {
+			t.Fatalf("Spotlight Meta item %q overflows row horizontally: item=(%.1f..%.1f) row=(%.1f..%.1f)",
+				want, rect.X, rect.X+rect.W, row.X, row.X+row.W)
+		}
+	}
+	// Compact spotlight caps ratings to top 2 so TVmaze does not overflow the single-line row.
+	if _, ok := tt.Find("TVmaze"); ok {
+		t.Fatalf("Compact Spotlight Meta Row should cap ratings to top 2, unexpectedly found TVmaze")
+	}
+}
+
+func TestLibraryExpandedFacetsAndUnderlineTabs(t *testing.T) {
+	cfg, hist, _, srcs, dls := makeFullFixture(t)
+	now := time.Now()
+
+	// Seed 12 distinct genres across multiple regions & years so genre overflow "More"/"Less" triggers.
+	lib := &stubLibrary{
+		cards: []MediaCard{
+			{ID: "m1", Kind: MediaMovie, Title: "Dune Messiah", Genres: []string{"Sci-Fi", "Adventure"}, Countries: []string{"US"}, Year: 2026, Tags: []string{"4K", "DV"}, Unwatched: true, AddedAt: now},
+			{ID: "m2", Kind: MediaMovie, Title: "Tokyo Drift", Genres: []string{"Action", "Crime"}, Countries: []string{"JP"}, Year: 2025, Tags: []string{"1080p"}, AddedAt: now.Add(-time.Hour)},
+			{ID: "m3", Kind: MediaMovie, Title: "Seoul Noir", Genres: []string{"Thriller", "Drama"}, Countries: []string{"KR"}, Year: 2026, Tags: []string{"4K"}, AddedAt: now.Add(-2 * time.Hour)},
+			{ID: "m4", Kind: MediaMovie, Title: "Paris Love", Genres: []string{"Romance", "Comedy", "Music"}, Countries: []string{"FR"}, Year: 2024, Tags: []string{"HDR"}, AddedAt: now.Add(-3 * time.Hour)},
+			{ID: "m5", Kind: MediaMovie, Title: "History Vault", Genres: []string{"History", "Documentary", "Biography", "ZetaGenre"}, Countries: []string{"GB"}, Year: 2023, Tags: []string{"4K"}, AddedAt: now.Add(-4 * time.Hour)},
+		},
+	}
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+
+	tt := ui.NewTester(w.View(), 1200, 820)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("en")
+	w.SelectNav(NavAllMedia)
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Underline active bar aligns directly below the active top tab and glides on switch.
+	allTab := findButtonUnclipped(t, tt, "All Media")
+	barBefore := findUnclipped(t, tt, "Library Category Tabs Active Bar")
+	assertDIPNear(t, "underline.initial.X", barBefore.X, allTab.X, 1.0)
+	assertDIPNear(t, "underline.initial.W", barBefore.W, allTab.W, 1.0)
+	if barBefore.H > 4 {
+		t.Fatalf("expected sleek underline active bar (H <= 4), got %.1f", barBefore.H)
+	}
+
+	// 2. Multi-dimensional AND filtering: Genre + Region + Year (no technical Specs/Language/Format/Quality rows).
+	if _, ok := tt.Find("Library Filter Row quality"); ok {
+		t.Fatal("did not expect technical Specs/quality row in Library Filter Panel")
+	}
+	if err := tt.Click("United States"); err != nil {
+		t.Fatalf("click United States region chip: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Dune Messiah") || tt.HasText("Seoul Noir") {
+		t.Fatalf("expected United States region filter to isolate Dune Messiah, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("2026"); err != nil {
+		t.Fatalf("click 2026 year chip: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Adventure"); err != nil {
+		t.Fatalf("click Adventure genre chip: %v", err)
+	}
+	tt.Frame()
+	if got := w.activeLibraryFilterCount(); got != 3 {
+		t.Fatalf("activeLibraryFilterCount = %d, want 3", got)
+	}
+	if _, ok := tt.Find("Library Active Filter Summary"); !ok {
+		t.Fatal("expected Library Active Filter Summary when filters are active")
+	}
+
+	// Clicking an active chip toggles it off cleanly.
+	if err := tt.Click("Adventure"); err != nil {
+		t.Fatalf("toggle off Adventure chip: %v", err)
+	}
+	tt.Frame()
+	if w.libraryGenre.Peek() != "" {
+		t.Fatalf("libraryGenre after toggle off = %q, want empty", w.libraryGenre.Peek())
+	}
+
+	// Reset Filter clears all dimensions at once.
+	if err := tt.Click("Reset Filter"); err != nil {
+		t.Fatalf("click Reset Filter: %v", err)
+	}
+	tt.Frame()
+	if got := w.activeLibraryFilterCount(); got != 0 {
+		t.Fatalf("activeLibraryFilterCount after reset = %d, want 0", got)
+	}
+
+	// 3. Genre row overflow: >10 genres shows "Genre More", expands to reveal "ZetaGenre", collapses back.
+	if _, ok := tt.Find("ZetaGenre"); ok {
+		t.Fatal("expected 13th genre ZetaGenre to be collapsed behind More initially")
+	}
+	if err := tt.Click("Genre More"); err != nil {
+		t.Fatalf("click Genre More: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("ZetaGenre"); !ok {
+		t.Fatal("expected ZetaGenre visible after expanding Genre row")
+	}
+	if err := tt.Click("ZetaGenre"); err != nil {
+		t.Fatalf("click ZetaGenre: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("History Vault") || tt.HasText("Dune Messiah") {
+		t.Fatalf("expected ZetaGenre filter to isolate History Vault, texts=%v", tt.Texts())
+	}
+	// Collapsing the row keeps the active ZetaGenre chip visible so selection is never hidden.
+	if err := tt.Click("Genre Less"); err != nil {
+		t.Fatalf("click Genre Less: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("ZetaGenre"); !ok {
+		t.Fatal("expected active ZetaGenre chip to stay visible after collapsing Genre row")
+	}
+
+	// 4. Filter panel is always expanded with no header collapse/expand toggle button.
+	if _, ok := tt.Find("Library Filter"); ok {
+		t.Fatal("did not expect header Library Filter collapse/expand button")
+	}
+
+	// 5. Switching top underline tab glides the active bar to Movies and clears facet filters.
+	if err := tt.Click("Movies"); err != nil {
+		t.Fatalf("click Movies tab: %v", err)
+	}
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+	moviesTab := findButtonUnclipped(t, tt, "Movies")
+	barAfter := findUnclipped(t, tt, "Library Category Tabs Active Bar")
+	assertDIPNear(t, "underline.movies.X", barAfter.X, moviesTab.X, 1.0)
+	assertDIPNear(t, "underline.movies.W", barAfter.W, moviesTab.W, 1.0)
+	if w.libraryGenre.Peek() != "" || w.libraryRegion.Peek() != "" || w.libraryYear.Peek() != 0 {
+		t.Fatalf("expected category switch to clear genre/region/year, got (%q, %q, %d)",
+			w.libraryGenre.Peek(), w.libraryRegion.Peek(), w.libraryYear.Peek())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestDetailHeroFramedPosterShadowNotClipped(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeLight)
+
+	// Poster-only movie (no BackdropKey) activates the framed 2:3 Detail Hero Poster on desktop.
+	lib.mu.Lock()
+	lib.cards[0].BackdropKey = ""
+	lib.cards[0].PosterKey = "ps-only-conan"
+	det := lib.details["m-dune"]
+	det.MediaCard = lib.cards[0]
+	det.BackdropKey = ""
+	det.PosterKey = "ps-only-conan"
+	det.Seasons = nil
+	det.CastMembers = nil
+	det.Cast = nil
+	det.Directors = nil
+	det.Stills = nil
+	lib.mu.Unlock()
+
+	posterBmp := makeGradientBitmap(240, 360, color.RGBA{255, 255, 255, 255}, color.RGBA{248, 250, 252, 255}, color.RGBA{255, 255, 255, 255})
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		HeroArtworkLoader: func(ctx context.Context, key string) (*ui.Bitmap, bool) {
+			if key == "ps-only-conan" {
+				return posterBmp, true
+			}
+			return nil, false
+		},
+	})
+	w.putPosterLocked("hero:ps-only-conan", posterBmp)
+
+	tt := ui.NewTester(w.View(), 1200, 900)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	w.OpenDetail("m-dune")
+	tt.Advance(500 * time.Millisecond)
+	tt.Frame()
+
+	stage := findUnclipped(t, tt, "Detail Hero Stage")
+	poster := findUnclipped(t, tt, "Detail Hero Poster")
+
+	img := tt.Image()
+	centerX := int(poster.X + poster.W/2)
+	stageBottomY := int(stage.Y + stage.H)
+	if stageBottomY <= int(poster.Y+poster.H) || stageBottomY+4 >= img.Bounds().Max.Y {
+		t.Fatalf("unexpected geometry: stage=%+v poster=%+v img=%v", stage, poster, img.Bounds())
+	}
+
+	// Compare luminance right above vs right below the Detail Hero Stage bottom edge directly under the poster.
+	// If Detail Hero Stage clips overflow, the shadow drops abruptly to pure background across stageBottomY.
+	luma := func(x, y int) float64 {
+		c := img.RGBAAt(x, y)
+		return 0.2126*float64(c.R) + 0.7152*float64(c.G) + 0.0722*float64(c.B)
+	}
+	above := luma(centerX, stageBottomY-1)
+	below := luma(centerX, stageBottomY)
+	ref := luma(centerX-260, stageBottomY)
+
+	// Under the poster right across stageBottomY, the drop shadow must transition smoothly pixel-to-pixel
+	// rather than jumping abruptly back to the unshadowed background luminance.
+	if jump := math.Abs(below - above); jump > 6.0 {
+		t.Fatalf("framed poster shadow clipped abruptly at Detail Hero Stage bottom (y=%d): above=%.1f below=%.1f ref=%.1f jump=%.1f",
+			stageBottomY, above, below, ref, jump)
+	}
+	if ref-below < 20.0 {
+		t.Fatalf("expected visible drop shadow continuing below Detail Hero Stage bottom (y=%d): below=%.1f ref=%.1f",
+			stageBottomY, below, ref)
+	}
+
+	assertReactiveClean(t, tt)
 }

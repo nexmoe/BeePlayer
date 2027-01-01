@@ -50,6 +50,17 @@ func OpenDB(db *sqlite.DB) (*Store, error) {
 	if _, err := db.Execute(ctx, "PRAGMA foreign_keys=ON"); err != nil {
 		return nil, err
 	}
+	for _, pragma := range []string{
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA temp_store=MEMORY",
+		"PRAGMA cache_size=-32000",
+		"PRAGMA mmap_size=268435456",
+		"PRAGMA busy_timeout=5000",
+	} {
+		if _, err := db.Query(ctx, pragma); err != nil {
+			return nil, err
+		}
+	}
 	if err := migrate(ctx, db); err != nil {
 		return nil, err
 	}

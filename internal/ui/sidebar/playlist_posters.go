@@ -6,9 +6,11 @@ import (
 	"context"
 	"image"
 	"image/draw"
+	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,7 +20,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
+	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/webp"
 )
 
@@ -46,6 +50,42 @@ type PlaylistPosterLoaderFunc func(ctx context.Context, item model.PlaylistItem)
 
 // PlaylistArtworkLoaderFunc loads raw image bytes for a scraped library artwork key.
 type PlaylistArtworkLoaderFunc func(ctx context.Context, key string) ([]byte, error)
+
+// PlaylistPosterLoader caches and asynchronously loads playlist item covers.
+type PlaylistPosterLoader = playlistPosterLoader
+
+// NewPlaylistPosterLoader creates a poster loader backed by optional FFmpeg and disk thumbnail cache.
+func NewPlaylistPosterLoader(ff *ffmpeg.Controller, cache *ffmpeg.ThumbnailCache) *PlaylistPosterLoader {
+	return newPlaylistPosterLoader(ff, cache)
+}
+
+// SetThumbnailProvider attaches or updates FFmpeg and the shared disk thumbnail cache.
+func (l *playlistPosterLoader) SetThumbnailProvider(ff *ffmpeg.Controller, cache *ffmpeg.ThumbnailCache) {
+	if l != nil {
+		l.setProvider(ff, cache)
+	}
+}
+
+// SetArtworkLoader configures scraped library / remote artwork loading for playlist covers.
+func (l *playlistPosterLoader) SetArtworkLoader(fn PlaylistArtworkLoaderFunc) {
+	if l != nil {
+		l.setArtworkLoader(fn)
+	}
+}
+
+func decodeCoverBitmap(raw []byte) *ui.Bitmap {
+	if len(raw) == 0 {
+		return nil
+	}
+	if bmp, err := ui.DecodeBitmap(raw); err == nil && bmp != nil {
+		return bmp
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+	return ui.NewBitmap(img)
+}
 
 type playlistPosterLoader struct {
 	mu       sync.Mutex
@@ -201,8 +241,12 @@ func (l *playlistPosterLoader) canLoad(item model.PlaylistItem, currentArtwork [
 	if item.IsNetwork {
 		return false
 	}
-	if _, ok := localPlaylistPath(item.Filename); !ok {
+	path, ok := localPlaylistPath(item.Filename)
+	if !ok {
 		return false
+	}
+	if isAudioPlaylistFile(path) {
+		return true
 	}
 	return hasProvider
 }
@@ -279,7 +323,11 @@ func (l *playlistPosterLoader) runLoad(ctx context.Context, key string, item mod
 			return
 		}
 		delete(l.inFlight, key)
-		l.putLocked(key, bmp)
+		// Don't poison the negative cache for an active item whose async artwork
+		// (embedded metadata, yt-dlp thumbnail, or library key) may still arrive.
+		if bmp != nil || (!item.IsCurrent && !item.IsPlaying) {
+			l.putLocked(key, bmp)
+		}
 		l.mu.Unlock()
 
 		if bmp != nil {
@@ -340,15 +388,21 @@ func (l *playlistPosterLoader) load(ctx context.Context, item model.PlaylistItem
 			return model.Thumbnail{}, false
 		}
 	}
-	if ff == nil {
+	if isAudioPlaylistFile(path) {
+		if ff != nil {
+			if raw, _, err := ff.ReadArtwork(ctx, path); err == nil && len(raw) > 0 {
+				if thumb, ok := decodeCoverImageBytes(raw); ok {
+					return thumb, true
+				}
+			}
+		}
+		if raw := readPlaylistSidecarArtwork(path); len(raw) > 0 {
+			return decodeCoverImageBytes(raw)
+		}
 		return model.Thumbnail{}, false
 	}
-	if isAudioPlaylistFile(path) {
-		raw, _, err := ff.ReadArtwork(ctx, path)
-		if err != nil || len(raw) == 0 {
-			return model.Thumbnail{}, false
-		}
-		return decodeCoverImageBytes(raw)
+	if ff == nil {
+		return model.Thumbnail{}, false
 	}
 	seekSec := playlistPosterSeekSeconds(item.Duration)
 	thumb, batch, err := ff.ExtractPoster(ctx, path, playlistPosterWidth, seekSec)
@@ -359,6 +413,40 @@ func (l *playlistPosterLoader) load(ctx context.Context, item model.PlaylistItem
 		_ = cache.StoreBatch(posterKey, batch)
 	}
 	return thumb, true
+}
+
+func readPlaylistSidecarArtwork(mediaPath string) []byte {
+	const maxBytes = 12 << 20
+	dir := filepath.Dir(mediaPath)
+	base := filepath.Base(mediaPath)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	stems := []string{stem}
+	if stripped := subtitle.StripDownloaderFormatSuffix(stem); stripped != "" && stripped != stem {
+		stems = append(stems, stripped)
+	}
+	exts := []string{".jpg", ".jpeg", ".webp", ".png"}
+	var candidates []string
+	for _, st := range stems {
+		for _, ext := range exts {
+			candidates = append(candidates, filepath.Join(dir, st+ext))
+		}
+	}
+	for _, name := range []string{"cover", "folder", "front", "album", "artwork"} {
+		for _, ext := range exts {
+			candidates = append(candidates, filepath.Join(dir, name+ext))
+		}
+	}
+	for _, cand := range candidates {
+		info, err := os.Stat(cand)
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBytes {
+			continue
+		}
+		data, err := os.ReadFile(cand)
+		if err == nil && len(data) > 0 {
+			return data
+		}
+	}
+	return nil
 }
 
 func playlistPosterSeekSeconds(dur float64) float64 {
@@ -391,9 +479,13 @@ func decodeCoverImageBytes(raw []byte) (model.Thumbnail, bool) {
 
 // localPlaylistPath resolves raw into a local filesystem path when possible.
 // Remote URLs (http/https/rtsp/etc.) return ("", false).
+func internalPlaylistKey(raw string) bool {
+	return strings.HasPrefix(raw, "beeplayer-file:") || strings.HasPrefix(raw, "beeplayer-vfs:")
+}
+
 func localPlaylistPath(raw string) (string, bool) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw == "" || internalPlaylistKey(raw) {
 		return "", false
 	}
 	if !strings.Contains(raw, "://") {
@@ -419,7 +511,7 @@ func isAudioPlaylistFile(raw string) bool {
 }
 
 func playlistPlaceholderIcon(item model.PlaylistItem) string {
-	if strings.HasPrefix(strings.TrimSpace(item.Filename), "beeplayer-file:") {
+	if internalPlaylistKey(strings.TrimSpace(item.Filename)) {
 		return "video-frame"
 	}
 	if item.IsNetwork {
@@ -438,7 +530,7 @@ func playlistLocationLabel(item model.PlaylistItem) string {
 	if strings.TrimSpace(item.Subtitle) != "" {
 		return strings.TrimSpace(item.Subtitle)
 	}
-	if strings.HasPrefix(strings.TrimSpace(item.Filename), "beeplayer-file:") {
+	if internalPlaylistKey(strings.TrimSpace(item.Filename)) {
 		return ""
 	}
 	if path, ok := localPlaylistPath(item.Filename); ok {

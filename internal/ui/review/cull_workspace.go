@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/review/export"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -37,11 +38,13 @@ const (
 // macOS traffic-light safe insets, drag region, Cinema back button, and UI-thread poster)
 // so the Studio Culling Workbench always renders ONE unified 46px Top Command Bar.
 type CullWorkspaceChrome struct {
-	TitleBar       ui.Reader[ui.TitleBar]
-	OnBackToCinema func()
-	BackLabel      string
-	DragWindow     bool
-	PostUI         func(func())
+	TitleBar             ui.Reader[ui.TitleBar]
+	OnBackToCinema       func()
+	BackLabel            string
+	DragWindow           bool
+	PostUI               func(func())
+	ShowWindowControls   bool
+	WindowControlActions studio.WindowControlActions
 }
 
 // CullWorkspaceState holds all reactive navigation, filter, selection, inspector, and popover state
@@ -727,7 +730,7 @@ func renderCullCommandBar(
 							target := acc
 							revIcon("chevron-right", 10, DarkHUD.TextMuted)
 							ui.ButtonBase().
-								Label("Breadcrumb " + part).
+								Label("Breadcrumb "+part).
 								OnClick(func() { loadDir(srcID, target) }).
 								Style(s.Height(22), s.Padding(0, 5), s.Radius(4), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(DarkHUD.ControlHover))).
 								Children(func() {
@@ -743,19 +746,20 @@ func renderCullCommandBar(
 			Label("Cull Filter Toolbar").
 			Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).
 			Children(func() {
-				// Compact recessed Search input
+				// Compact Home-style borderless capsule Search input
 				ui.TextInput(st.SearchQuery).
 					Search().
 					Placeholder(revT("review.cull.filter", "Filter clips…")).
 					Label("Cull Search Input").
 					Style(
-						s.Width(148),
+						s.Width(156),
 						s.Height(26),
-						s.Padding(3, 8),
-						s.Radius(6),
-						s.BorderWidth(1),
+						s.Padding(3, 10),
+						s.Radius(13),
+						s.BorderWidth(0),
 						s.Background(DarkHUD.WellBg),
-						s.BorderColor(DarkHUD.BorderSubtle),
+						s.Hover(s.Background(DarkHUD.ControlHover)),
+						s.Focused(s.Background(DarkHUD.WellFocusBg)),
 						s.FontSize(11.5),
 						s.TextColor(DarkHUD.TextPrimary),
 					)
@@ -799,7 +803,7 @@ func renderCullCommandBar(
 					for _, cName := range ProColorLabels {
 						col := cName
 						ui.ButtonBase().
-							Label("Cull Color Filter " + col).
+							Label("Cull Color Filter "+col).
 							Tooltip(revT("review.cull."+col, col)).
 							OnClick(func() {
 								if st.ColorFilter.Peek() == col {
@@ -912,7 +916,7 @@ func renderCullCommandBar(
 						for _, entry := range host.ListLUTs() {
 							e := entry
 							ui.ButtonBase().
-								Label("Batch LUT " + e.Name).
+								Label("Batch LUT "+e.Name).
 								OnClick(func() {
 									ids := st.targetClipIDs()
 									if len(ids) > 0 {
@@ -965,6 +969,19 @@ func renderCullCommandBar(
 				Style(s.Dynamic(func() s.Attr {
 					return s.Of(HUDNeutralPillStyle(st.InspectorOpen.Get()), s.Height(26), s.Width(26), s.Padding(0))
 				})).Children(func() { revIconInherit("inspector", 14) })
+
+			if chrome.ShowWindowControls {
+				toolbarDivider()
+				studio.WindowControls(studio.WindowControlsOptions{
+					Actions:    chrome.WindowControlActions,
+					Variant:    studio.WindowControlsCinema,
+					ButtonSize: 26,
+					Radius:     6,
+					IconSize:   11.5,
+					Gap:        3,
+					ForceShow:  true,
+				})
+			}
 		})
 	})
 }
@@ -1124,7 +1141,7 @@ func cullSourceIconName(sr CullSourceItem) string {
 
 func cullSourceRow(sr CullSourceItem, iconName string, active bool, onClick func()) {
 	ui.ButtonBase().
-		Label("Cull Source " + sr.Name).
+		Label("Cull Source "+sr.Name).
 		OnClick(onClick).
 		Style(
 			s.Width(s.Fill),
@@ -1234,26 +1251,14 @@ func renderCullMediaPool(
 			focusedID := st.FocusedClipID.Get()
 
 			if len(filtered) == 0 {
-				ui.Column().
-					Label("Cull Empty Card").
-					Style(
-						s.Width(s.Fill),
-						s.Padding(56, 24),
-						s.Radius(10),
-						s.Background(DarkHUD.SurfaceElevated),
-						s.BorderWidth(1),
-						s.BorderColor(DarkHUD.BorderHairline),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Gap(8),
-					).Children(func() {
-					revIcon("film", 24, DarkHUD.TextMuted)
-					ui.Text(revT("review.cull.noResults", "No camera clips match your filter")).Style(
-						s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(DarkHUD.TextPrimary),
-					)
-					ui.Text("Select a local volume, SD card, SMB NAS, or R2/S3 source on the left — or use keys 0–5 / X to cull.").Style(
-						s.FontSize(11.5), s.TextColor(DarkHUD.TextMuted),
-					)
+				emptystate.Render(emptystate.Config{
+					Label:        "Cull Empty Card",
+					Style:        s.MinHeight(s.Percent(100)),
+					Illustration: emptystate.MediaIllustration(),
+					Title:        revT("review.cull.noResults", "No camera clips match your filter"),
+					Description:  "Select a local volume, SD card, SMB NAS, or R2/S3 source on the left — or use keys 0–5 / X to cull.",
+
+					FillHeight: true,
 				})
 				return
 			}
@@ -1335,7 +1340,7 @@ func renderCullMediaPool(
 
 func renderCullFolderCard(it CullEntry, onOpen func()) {
 	ui.ButtonBase().
-		Label("Cull Folder " + it.Entry.Name).
+		Label("Cull Folder "+it.Entry.Name).
 		OnClick(onOpen).
 		Style(
 			s.Width(s.Fill),
@@ -1390,7 +1395,7 @@ func renderCullClipCard(
 	}
 
 	card := ui.Box().
-		Label("Cull Clip Card " + c.ID).
+		Label("Cull Clip Card "+c.ID).
 		Style(
 			s.Width(s.Fill),
 			s.Direction(cardDir),
@@ -1428,7 +1433,7 @@ func renderCullClipCard(
 			thumbStyle = s.Of(s.Width(160), s.Height(90), s.NoShrink(true))
 		}
 		ui.Box().
-			Label("Cull Clip Thumb " + c.ID).
+			Label("Cull Clip Thumb "+c.ID).
 			Style(
 				thumbStyle,
 				s.Background(DarkHUD.WellBg),
@@ -1502,7 +1507,7 @@ func renderCullClipCard(
 			// Rejected dim overlay + Signal Red stamp
 			if c.Rejected {
 				ui.Box().
-					Label("Cull Rejected Overlay " + c.ID).
+					Label("Cull Rejected Overlay "+c.ID).
 					Style(
 						s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 						s.Background(s.RGBA(0, 0, 0, 0.62)),
@@ -1532,7 +1537,7 @@ func renderCullClipCard(
 						s.TextColor(DarkHUD.TextPrimary),
 					)
 					ui.ButtonBase().
-						Label("Open Clip In Studio " + c.ID).
+						Label("Open Clip In Studio "+c.ID).
 						Tooltip(revT("review.mode.openStudio", "Open in Studio")).
 						OnClick(func() {
 							onSelect()
@@ -1709,7 +1714,7 @@ func renderCullInspectorDrawer(
 							s.SingleLine(true), s.Ellipsis("…"),
 						)
 						ui.ButtonBase().
-							Label("Inspector Open Clip In Studio " + c.ID).
+							Label("Inspector Open Clip In Studio "+c.ID).
 							OnClick(func() {
 								if host != nil {
 									host.OpenInStudio(c)
@@ -1801,7 +1806,7 @@ func renderCullInspectorDrawer(
 									col := colName
 									active := strings.EqualFold(c.ColorLabel, col)
 									ui.ButtonBase().
-										Label("Inspector Color " + col).
+										Label("Inspector Color "+col).
 										OnClick(func() {
 											next := col
 											if active {
@@ -1855,7 +1860,7 @@ func renderCullInspectorDrawer(
 										for _, l := range host.ListLUTs() {
 											le := l
 											ui.ButtonBase().
-												Label("Inspector LUT " + le.Name).
+												Label("Inspector LUT "+le.Name).
 												OnClick(func() {
 													p := le.Path
 													commitClipChanges([]string{c.ID}, store.ClipChanges{AssignedLUT: &p})

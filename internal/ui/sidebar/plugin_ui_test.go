@@ -20,19 +20,20 @@ import (
 
 func packSidebarTestPlugin(t *testing.T, id, name, sidebarTabName, entryJS string) string {
 	t.Helper()
-	archive := filepath.Join(t.TempDir(), id+".iinaplgz")
+	archive := filepath.Join(t.TempDir(), id+".beeplugin")
 	f, err := os.Create(archive)
 	if err != nil {
 		t.Fatalf("create plugin zip: %v", err)
 	}
 	zw := zip.NewWriter(f)
 	manifest := map[string]any{
-		"name":        name,
-		"identifier":  id,
-		"version":     "1.0.0",
-		"author":      map[string]string{"name": "BeePlayer"},
-		"entry":       "index.js",
-		"permissions": []string{},
+		"beeplayerApiVersion": 1,
+		"name":                name,
+		"identifier":          id,
+		"version":             "1.0.0",
+		"author":              map[string]string{"name": "BeePlayer"},
+		"entry":               "index.js",
+		"permissions":         []string{},
 	}
 	if sidebarTabName != "" {
 		manifest["sidebarTab"] = map[string]string{"name": sidebarTabName}
@@ -184,7 +185,7 @@ func (f fakeSlowPlaylistBuilder) BuildPlaylistMenu(index int) (any, error) {
 	return f.val, nil
 }
 
-func TestPlaylistContextMenuIINABuildPlaylistMenuAndTimeoutGuard(t *testing.T) {
+func TestPlaylistContextMenuPluginBuildPlaylistMenuAndTimeoutGuard(t *testing.T) {
 	// 1. Verify 150ms per-plugin timeout guard directly: a slow plugin (400ms) is skipped
 	// without stalling while fast plugins succeed cleanly!
 	start := time.Now()
@@ -210,7 +211,7 @@ func TestPlaylistContextMenuIINABuildPlaylistMenuAndTimeoutGuard(t *testing.T) {
 	t.Cleanup(func() { _ = pm.Close() })
 
 	pkg := packSidebarTestPlugin(t, "io.iina.plmenu", "PL Menu", "", `
-		iina.playlist.registerMenuItemBuilder(index => [
+		beeplayer.playlist.registerMenuItemBuilder(index => [
 			{ title: "IINA Inspect #" + (index + 1), enabled: true, action: "inspect-pl" }
 		]);
 	`)

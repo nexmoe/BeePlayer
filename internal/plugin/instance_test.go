@@ -50,7 +50,7 @@ func TestRealPluginAsyncHTTP(t *testing.T) {
 		}
 		defer i.Close()
 		// When JavaScript awaits the response after setTimeout.
-		script := fmt.Sprintf(`globalThis.result='pending'; setTimeout(async()=>{try { const r=await iina.http.get(%q); result=r.data.message } catch(e) {result=String(e)}},0)`, server.URL)
+		script := fmt.Sprintf(`globalThis.result='pending'; setTimeout(async()=>{try { const r=await beeplayer.http.get(%q); result=r.data.message } catch(e) {result=String(e)}},0)`, server.URL)
 		if _, err = i.Eval(script); err != nil {
 			t.Fatal(err)
 		}
@@ -89,14 +89,14 @@ func TestRealPluginMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer player.Close()
-		if _, err = global.Eval(`globalThis.reply=''; iina.global.onMessage('reply',(data,source)=>reply=source+':'+data);`); err != nil {
+		if _, err = global.Eval(`globalThis.reply=''; beeplayer.global.onMessage('reply',(data,source)=>reply=source+':'+data);`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = player.Eval(`iina.global.onMessage('hello',data=>iina.global.postMessage('reply',data+'!'))`); err != nil {
+		if _, err = player.Eval(`beeplayer.global.onMessage('hello',data=>beeplayer.global.postMessage('reply',data+'!'))`); err != nil {
 			t.Fatal(err)
 		}
 		// When the global runtime addresses the player.
-		if _, err = global.Eval(`iina.global.postMessage('p1','hello','hi')`); err != nil {
+		if _, err = global.Eval(`beeplayer.global.postMessage('p1','hello','hi')`); err != nil {
 			t.Fatal(err)
 		}
 		// Then the player responds with its label and copied message data.
@@ -128,7 +128,7 @@ func TestRealPluginPermissionsAndClose(t *testing.T) {
 		}
 		defer i.Close()
 		// When it requests a URL, then the API rejects the operation.
-		v, err := i.Eval(`try { iina.http.get('https://example.com'); 'allowed' } catch(e) { 'denied' }`)
+		v, err := i.Eval(`try { beeplayer.http.get('https://example.com'); 'allowed' } catch(e) { 'denied' }`)
 		if err != nil || v != "denied" {
 			t.Fatalf("permission result %v %v", v, err)
 		}
@@ -175,7 +175,7 @@ func TestPreferencesPersistence(t *testing.T) {
 			t.Fatal(err)
 		}
 		// When the plugin changes a preference and synchronizes it.
-		v, err := first.Eval(`iina.preferences.set('volume', 72); iina.preferences.sync(); iina.preferences.get('theme')`)
+		v, err := first.Eval(`beeplayer.preferences.set('volume', 72); beeplayer.preferences.sync(); beeplayer.preferences.get('theme')`)
 		if err != nil || v != "dark" {
 			t.Fatalf("default %v %v", v, err)
 		}
@@ -188,7 +188,7 @@ func TestPreferencesPersistence(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer second.Close()
-		v, err = second.Eval(`JSON.stringify([iina.preferences.get('volume'), iina.preferences.get('theme')])`)
+		v, err = second.Eval(`JSON.stringify([beeplayer.preferences.get('volume'), beeplayer.preferences.get('theme')])`)
 		if err != nil || v != `[72,"dark"]` {
 			t.Fatalf("preferences %v %v", v, err)
 		}
@@ -206,7 +206,7 @@ func TestFileAPI(t *testing.T) {
 		}
 		defer i.Close()
 		// When it writes a file, opens it for reading and attempts traversal.
-		v, err := i.Eval(`iina.file.write('@data/a','hello'); const f=iina.file.handle('@data/a','read'); const bytes=f.readToEnd(); f.close(); let blocked=false; try { iina.file.read('@data/../secret') } catch(e) { blocked=true }; JSON.stringify([iina.file.read('@data/a'),Array.from(bytes),blocked])`)
+		v, err := i.Eval(`beeplayer.file.write('@data/a','hello'); const f=beeplayer.file.handle('@data/a','read'); const bytes=f.readToEnd(); f.close(); let blocked=false; try { beeplayer.file.read('@data/../secret') } catch(e) { blocked=true }; JSON.stringify([beeplayer.file.read('@data/a'),Array.from(bytes),blocked])`)
 		// Then it reads the file and cannot access a parent directory.
 		if err != nil || v != `["hello",[104,101,108,108,111],true]` {
 			t.Fatalf("file access %v %v", v, err)
@@ -223,7 +223,7 @@ func TestOverlayPermission(t *testing.T) {
 		}
 		defer i.Close()
 		// When it invokes overlay, then the call is rejected.
-		v, err := i.Eval(`try {iina.overlay.show(); 'allowed'} catch(e) {String(e).includes('video-overlay') ? 'denied' : 'wrong error'}`)
+		v, err := i.Eval(`try {beeplayer.overlay.show(); 'allowed'} catch(e) {String(e).includes('video-overlay') ? 'denied' : 'wrong error'}`)
 		if err != nil || v != "denied" {
 			t.Fatalf("overlay %v %v", v, err)
 		}
@@ -285,7 +285,7 @@ func TestHTTPDownload(t *testing.T) {
 		}
 		defer i.Close()
 		// When the script downloads into @data.
-		_, err = i.Eval(fmt.Sprintf(`globalThis.download='pending'; iina.http.download(%q,'@data/out').then(()=>download=iina.file.read('@data/out'), e=>download=String(e))`, srv.URL))
+		_, err = i.Eval(fmt.Sprintf(`globalThis.download='pending'; beeplayer.http.download(%q,'@data/out').then(()=>download=beeplayer.file.read('@data/out'), e=>download=String(e))`, srv.URL))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,7 +306,7 @@ func TestHTTPDownload(t *testing.T) {
 				runtime.Gosched()
 			}
 		}
-		v, err := i.Eval(fmt.Sprintf(`try{iina.http.download(%q,'@data/../escape');'allowed'}catch(e){'denied'}`, srv.URL))
+		v, err := i.Eval(fmt.Sprintf(`try{beeplayer.http.download(%q,'@data/../escape');'allowed'}catch(e){'denied'}`, srv.URL))
 		if err != nil || v != "denied" {
 			t.Fatalf("traversal %v %v", v, err)
 		}
@@ -332,7 +332,7 @@ func TestXMLRPC(t *testing.T) {
 		}
 		defer i.Close()
 		// When the plugin calls the method asynchronously.
-		_, err = i.Eval(fmt.Sprintf(`globalThis.answer='pending'; iina.http.xmlrpc(%q).call('hello',['world']).then(x=>answer=x,e=>answer=String(e))`, srv.URL))
+		_, err = i.Eval(fmt.Sprintf(`globalThis.answer='pending'; beeplayer.http.xmlrpc(%q).call('hello',['world']).then(x=>answer=x,e=>answer=String(e))`, srv.URL))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,7 +369,7 @@ func TestFileBinaryHandle(t *testing.T) {
 		}
 		defer i.Close()
 		// When the script overwrites bytes, seeks, and reads them.
-		v, err := i.Eval(`let w=iina.file.handle('@data/binary','write');w.seekTo(1);w.write(new Uint8Array([8,9]));w.close();let r=iina.file.handle('@data/binary','read');let b=r.read(2);let o=r.offset();r.seekToEnd();let end=r.offset();r.seekTo(0);let all=r.readToEnd();r.close();JSON.stringify([b instanceof Uint8Array,Array.from(b),o,end,Array.from(all)])`)
+		v, err := i.Eval(`let w=beeplayer.file.handle('@data/binary','write');w.seekTo(1);w.write(new Uint8Array([8,9]));w.close();let r=beeplayer.file.handle('@data/binary','read');let b=r.read(2);let o=r.offset();r.seekToEnd();let end=r.offset();r.seekTo(0);let all=r.readToEnd();r.close();JSON.stringify([b instanceof Uint8Array,Array.from(b),o,end,Array.from(all)])`)
 		// Then reads are typed byte arrays and offsets reflect the exact file contents.
 		if err != nil || v != `[true,[1,8],2,3,[1,8,9]]` {
 			t.Fatalf("binary handle %v %v", v, err)

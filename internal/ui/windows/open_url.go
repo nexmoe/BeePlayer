@@ -221,7 +221,7 @@ func (w *OpenURLWindow) View() {
 					w.loadSavedCredentials(w.rawURL.Peek())
 				})
 
-			ui.Checkbox(w.showAuth, i18n.T("win.openURL.httpAuth")).Label(i18n.T("win.openURL.httpAuth"))
+			windowCheckbox(w.cfg, w.showAuth, i18n.T("win.openURL.httpAuth")).Label(i18n.T("win.openURL.httpAuth"))
 
 			ui.Show(w.showAuth.Get, func() {
 				ui.Column().Style(cardStyle(p)).Children(func() {
@@ -241,7 +241,7 @@ func (w *OpenURLWindow) View() {
 							Label(i18n.T("win.openURL.password")).
 							Style(s.Grow(1))
 					})
-					ui.Checkbox(w.remember, i18n.T("win.openURL.remember")).Label(i18n.T("win.openURL.rememberLabel"))
+					windowCheckbox(w.cfg, w.remember, i18n.T("win.openURL.remember")).Label(i18n.T("win.openURL.rememberLabel"))
 				})
 			})
 

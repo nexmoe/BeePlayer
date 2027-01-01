@@ -543,7 +543,7 @@ We keep every episode on the laptop first so search stays instant and offline.
 	plugDir := t.TempDir()
 	bundleDir := filepath.Join(plugDir, "demo.iinaplugin")
 	_ = os.MkdirAll(bundleDir, 0o755)
-	_ = os.WriteFile(filepath.Join(bundleDir, "Info.json"), []byte(`{"name":"Demo Panel","identifier":"com.bee.demo","version":"1.0.0","author":{"name":"Bee"},"entry":"index.js","sidebarTab":{"name":"Demo Tab"}}`), 0o644)
+	_ = os.WriteFile(filepath.Join(bundleDir, "Info.json"), []byte(`{"beeplayerApiVersion":1,"name":"Demo Panel","identifier":"com.bee.demo","version":"1.0.0","author":{"name":"Bee"},"entry":"index.js","sidebarTab":{"name":"Demo Tab"}}`), 0o644)
 	_ = os.WriteFile(filepath.Join(bundleDir, "index.js"), []byte(""), 0o644)
 	pm, _ := plugin.NewManager(plugDir, plugin.InstanceOptions{})
 	t.Cleanup(func() { _ = pm.Close() })

@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/MoeForge/moejs v0.2.0-alpha.6
+	github.com/bluenviron/mediacommon/v2 v2.11.0
 	github.com/ebitengine/purego v0.11.3
 	github.com/egoist/mygo v1.0.0-beta.15
 	github.com/hirochachacha/go-smb2 v1.1.0

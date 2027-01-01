@@ -33,11 +33,11 @@ func evalEquals(t *testing.T, i *plugin.Instance, source string, want any) {
 func packIntegrationPlugin(t *testing.T, id, main string) string {
 	t.Helper()
 	dir := t.TempDir()
-	info := fmt.Sprintf(`{"name":%q,"identifier":%q,"version":"1","author":{"name":"BeePlayer"},"entry":"main.js","sidebarTab":{"name":"Test Plugin"},"permissions":["file-system","video-overlay","show-alert"]}`, id, id)
+	info := fmt.Sprintf(`{"beeplayerApiVersion":1,"name":%q,"identifier":%q,"version":"1","author":{"name":"BeePlayer"},"entry":"main.js","sidebarTab":{"name":"Test Plugin"},"permissions":["file-system","video-overlay","show-alert"]}`, id, id)
 	for name, contents := range map[string]string{"Info.json": info, "main.js": main, "page.html": "<!doctype html><p>Plugin</p>"} {
 		requireNoError(t, os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600))
 	}
-	f := filepath.Join(t.TempDir(), id+".iinaplgz")
+	f := filepath.Join(t.TempDir(), id+".beeplugin")
 	requireNoError(t, plugin.PackPlugin(dir, f))
 	return f
 }
@@ -55,19 +55,19 @@ func TestPlayerPluginContracts(t *testing.T) {
 		packages := map[string]string{
 			low: packIntegrationPlugin(t, low, `
 				globalThis.keys = [];
-				iina.input.onKeyUp("F4", () => { keys.push("low"); return true; }, iina.input.PRIORITY_LOW);
-				iina.input.onMouseUp(iina.input.MOUSE, () => { keys.push("up"); return true; });
+				beeplayer.input.onKeyUp("F4", () => { keys.push("low"); return true; }, beeplayer.input.PRIORITY_LOW);
+				beeplayer.input.onMouseUp(beeplayer.input.MOUSE, () => { keys.push("up"); return true; });
 			`),
 			high: packIntegrationPlugin(t, high, `
 				globalThis.keys = [];
-				const {input, menu, overlay, sidebar, standaloneWindow:win} = iina;
+				const {input, menu, overlay, sidebar, standaloneWindow:win} = beeplayer;
 				input.onKeyUp("F4", () => { keys.push("high"); return true; }, input.PRIORITY_HIGH);
 				input.onMouseDrag(input.RIGHT_MOUSE, () => { keys.push("drag"); return true; }, input.PRIORITY_NORMAL);
 				const item = menu.item("Play", self => {self.title = "Playing"; menu.forceUpdate();},
 					{selected:true, enabled:true, keyBinding:"Meta+p"});
 				menu.addItem(item);
 				menu.addItem(menu.separator());
-				iina.event.on("mpv.file-loaded", name => iina.console.log("Loaded", name));
+				beeplayer.event.on("mpv.file-loaded", name => beeplayer.console.log("Loaded", name));
 				overlay.loadFile("page.html");
 				overlay.simpleMode();
 				overlay.setStyle("p{color:white}");
@@ -125,28 +125,28 @@ func TestPlayerPluginContracts(t *testing.T) {
 			t.Fatalf("initial menu = %+v", menu)
 		}
 		menu[0].Action()
-		evalEquals(t, highInstance, `iina.menu.items()[0].title`, "Playing")
-		evalEquals(t, highInstance, `iina.menu.removeAt(9)`, false)
-		evalEquals(t, highInstance, `iina.menu.removeAt(1)`, true)
+		evalEquals(t, highInstance, `beeplayer.menu.items()[0].title`, "Playing")
+		evalEquals(t, highInstance, `beeplayer.menu.removeAt(9)`, false)
+		evalEquals(t, highInstance, `beeplayer.menu.removeAt(1)`, true)
 		if menu = a.PluginMenus.ItemsFor(menuKey); len(menu) != 1 || menu[0].Title != "Playing" {
 			t.Fatalf("updated menu = %+v", menu)
 		}
 		evalEquals(t, highInstance, `(() => {
-			const item = iina.menu.items()[0];
+			const item = beeplayer.menu.items()[0];
 			item.items.push(item);
-			try { iina.menu.forceUpdate(); } catch (e) { return e.message; }
+			try { beeplayer.menu.forceUpdate(); } catch (e) { return e.message; }
 		})()`, "recursive menu")
 		if menu = a.PluginMenus.ItemsFor(menuKey); len(menu) != 1 || menu[0].Title != "Playing" {
 			t.Fatalf("invalid edit changed published menu: %+v", menu)
 		}
-		evalEquals(t, highInstance, `iina.menu.removeAllItems(); iina.menu.items().length`, int64(0))
+		evalEquals(t, highInstance, `beeplayer.menu.removeAllItems(); beeplayer.menu.items().length`, int64(0))
 
 		// The devtool observes the player's file event and can detach its subscription.
 		lines := make(chan plugin.LogEntry, 1)
 		unsubscribe, err := a.Plugins.SubscribeLogs(high, first.Label(), func(line plugin.LogEntry) { lines <- line })
 		requireNoError(t, err)
 		highInstance.EmitEvent("mpv.file-loaded", "movie")
-		evalEquals(t, highInstance, `iina.overlay.hide(); iina.sidebar.hide(); iina.standaloneWindow.close(); iina.standaloneWindow.isOpen()`, false)
+		evalEquals(t, highInstance, `beeplayer.overlay.hide(); beeplayer.sidebar.hide(); beeplayer.standaloneWindow.close(); beeplayer.standaloneWindow.isOpen()`, false)
 		unsubscribe()
 		select {
 		case line := <-lines:
@@ -186,8 +186,8 @@ func TestPluginControlsNativeMPV(t *testing.T) {
 		requireNoError(t, core.Start())
 		const id = "org.example.playback"
 		p, err := pm.InstallPackage(packIntegrationPlugin(t, id, `
-			iina.playlist.registerMenuItemBuilder(index => ({title: "Play item " + (index+1)}));
-			iina.event.on("mpv.file-loaded", () => {globalThis.loaded = true});
+			beeplayer.playlist.registerMenuItemBuilder(index => ({title: "Play item " + (index+1)}));
+			beeplayer.event.on("mpv.file-loaded", () => {globalThis.loaded = true});
 		`))
 		requireNoError(t, err)
 		requireNoError(t, pm.Enable(p.Manifest.Identifier))
@@ -225,47 +225,47 @@ func TestPluginControlsNativeMPV(t *testing.T) {
 
 		// When the plugin opens the file and sends playback commands, then both the
 		// returned data and libmpv's real playback properties reflect the actions.
-		_, err = i.Eval(fmt.Sprintf(`iina.core.open(%q)`, file))
+		_, err = i.Eval(fmt.Sprintf(`beeplayer.core.open(%q)`, file))
 		requireNoError(t, err)
 		select {
 		case <-loaded:
 		case <-time.After(5 * time.Second):
 			t.Fatal("mpv did not load the plugin's file")
 		}
-		evalEquals(t, i, `iina.mpv.getNumber("duration")`, int64(2))
-		evalEquals(t, i, `iina.mpv.getFlag("pause")`, true)
-		evalEquals(t, i, `iina.mpv.getString("path").endsWith("/audio.wav")`, true)
-		evalEquals(t, i, `iina.mpv.getString("unknown-property") === null && iina.mpv.getNative("unknown-property") === null`, true)
-		evalEquals(t, i, `iina.mpv.getNumber("unknown-property") + Number(iina.mpv.getFlag("unknown-property"))`, int64(0))
-		evalEquals(t, i, `iina.core.getVersion().mpv.startsWith("mpv")`, true)
-		evalEquals(t, i, `iina.core.setSpeed(1.5); iina.mpv.getNumber("speed")`, 1.5)
-		evalEquals(t, i, `iina.core.seekTo(0.5); iina.core.seek(0.25, false); iina.core.getChapters().length`, int64(0))
-		evalEquals(t, i, `iina.core.resume(); iina.core.pause(); iina.mpv.getFlag("pause")`, true)
-		evalEquals(t, i, fmt.Sprintf(`iina.playlist.add([%q, %q], 0); iina.mpv.getNative("playlist").length`, file, file), int64(3))
-		waitPluginEval(t, i, `iina.playlist.count()`, int64(3))
-		evalEquals(t, i, `iina.playlist.move(1,0)`, true)
-		evalEquals(t, i, `iina.playlist.remove([1,2])`, true)
-		waitPluginEval(t, i, `iina.playlist.count()`, int64(1))
-		evalEquals(t, i, `iina.mpv.command("set", ["speed","1.25"]); iina.mpv.getNumber("speed")`, 1.25)
-		evalEquals(t, i, `iina.core.getHistory().length`, int64(0))
+		evalEquals(t, i, `beeplayer.mpv.getNumber("duration")`, int64(2))
+		evalEquals(t, i, `beeplayer.mpv.getFlag("pause")`, true)
+		evalEquals(t, i, `beeplayer.mpv.getString("path").endsWith("/audio.wav")`, true)
+		evalEquals(t, i, `beeplayer.mpv.getString("unknown-property") === null && beeplayer.mpv.getNative("unknown-property") === null`, true)
+		evalEquals(t, i, `beeplayer.mpv.getNumber("unknown-property") + Number(beeplayer.mpv.getFlag("unknown-property"))`, int64(0))
+		evalEquals(t, i, `beeplayer.core.getVersion().mpv.startsWith("mpv")`, true)
+		evalEquals(t, i, `beeplayer.core.setSpeed(1.5); beeplayer.mpv.getNumber("speed")`, 1.5)
+		evalEquals(t, i, `beeplayer.core.seekTo(0.5); beeplayer.core.seek(0.25, false); beeplayer.core.getChapters().length`, int64(0))
+		evalEquals(t, i, `beeplayer.core.resume(); beeplayer.core.pause(); beeplayer.mpv.getFlag("pause")`, true)
+		evalEquals(t, i, fmt.Sprintf(`beeplayer.playlist.add([%q, %q], 0); beeplayer.mpv.getNative("playlist").length`, file, file), int64(3))
+		waitPluginEval(t, i, `beeplayer.playlist.count()`, int64(3))
+		evalEquals(t, i, `beeplayer.playlist.move(1,0)`, true)
+		evalEquals(t, i, `beeplayer.playlist.remove([1,2])`, true)
+		waitPluginEval(t, i, `beeplayer.playlist.count()`, int64(1))
+		evalEquals(t, i, `beeplayer.mpv.command("set", ["speed","1.25"]); beeplayer.mpv.getNumber("speed")`, 1.25)
+		evalEquals(t, i, `beeplayer.core.getHistory().length`, int64(0))
 		entry, err := i.BuildPlaylistMenu(2)
 		requireNoError(t, err)
 		if item, ok := entry.(map[string]any); !ok || item["title"] != "Play item 3" {
 			t.Fatalf("playlist integration menu = %+v", entry)
 		}
-		evalEquals(t, i, `iina.core.stop(); true`, true)
+		evalEquals(t, i, `beeplayer.core.stop(); true`, true)
 
 		untrusted, err := plugin.NewInstance(plugin.InstanceOptions{Root: t.TempDir(), Player: core})
 		requireNoError(t, err)
 		t.Cleanup(func() { _ = untrusted.Close() })
 		evalEquals(t, untrusted, `(() => {
-			try { iina.mpv.set("stream-open-filename", "other"); } catch(e) { return e.message; }
+			try { beeplayer.mpv.set("stream-open-filename", "other"); } catch(e) { return e.message; }
 		})()`, "mpv option requires file-system permission")
 		evalEquals(t, untrusted, `(() => {
-			try { iina.mpv.command("loadfile", ["other"]); } catch(e) { return e.message; }
+			try { beeplayer.mpv.command("loadfile", ["other"]); } catch(e) { return e.message; }
 		})()`, "mpv command requires file-system permission")
 		evalEquals(t, i, `(() => {
-			try { iina.mpv.command("set", ["speed", 2]); } catch(e) { return e.message; }
+			try { beeplayer.mpv.command("set", ["speed", 2]); } catch(e) { return e.message; }
 		})()`, "command arguments must be strings")
 	})
 }
@@ -299,7 +299,7 @@ func TestPluginStartupRecovery(t *testing.T) {
 		core := player.NewCore(1, player.CoreDeps{})
 		const id = "org.example.recover"
 		p, err := a.Plugins.InstallPackage(packIntegrationPlugin(t, id, `
-			iina.menu.addItem(iina.menu.item("Starting"));
+			beeplayer.menu.addItem(beeplayer.menu.item("Starting"));
 			throw new Error("initialization failed");
 		`))
 		requireNoError(t, err)
@@ -315,7 +315,7 @@ func TestPluginStartupRecovery(t *testing.T) {
 		if _, err := a.Plugins.SubscribeLogs(id, core.Label(), func(plugin.LogEntry) {}); err == nil {
 			t.Fatal("failed instance can still be subscribed to")
 		}
-		requireNoError(t, os.WriteFile(filepath.Join(p.Root, "main.js"), []byte(`iina.menu.addItem(iina.menu.item("Ready"));`), 0600))
+		requireNoError(t, os.WriteFile(filepath.Join(p.Root, "main.js"), []byte(`beeplayer.menu.addItem(beeplayer.menu.item("Ready"));`), 0600))
 		requireNoError(t, a.Plugins.AddPlayer(id, core))
 		if err := a.Plugins.AddPlayer(id, core); err == nil {
 			t.Fatal("duplicate player attachment succeeded")

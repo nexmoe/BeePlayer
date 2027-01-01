@@ -1,11 +1,11 @@
 const modules = "core event http global console preferences file mpv input playlist menu subtitle utils ws overlay sidebar standaloneWindow".split(" ");
-if (!modules.every(key => iina[key]) || typeof iina.http.xmlrpc !== "function") throw Error("incomplete IINA API");
-iina.playlist.registerMenuItemBuilder(index => [{title: "Track " + index}]);
-iina.event.on("iina.window-loaded", () => {
-  iina.overlay.loadFile("overlay.html");
-  iina.overlay.setOpacity(0.75);
-  iina.overlay.setClickable(false);
-  iina.standaloneWindow.open({title:"Notes"});
+if (!modules.every(key => beeplayer[key]) || typeof beeplayer.http.xmlrpc !== "function") throw Error("incomplete BeePlayer API");
+beeplayer.playlist.registerMenuItemBuilder(index => [{title: "Track " + index}]);
+beeplayer.event.on("beeplayer.window-loaded", () => {
+  beeplayer.overlay.loadFile("overlay.html");
+  beeplayer.overlay.setOpacity(0.75);
+  beeplayer.overlay.setClickable(false);
+  beeplayer.standaloneWindow.open({title:"Notes"});
 });
-if (iina.global.getLabel()) iina.mpv.addHook("on_load", 0, () => {});
+if (beeplayer.global.getLabel()) beeplayer.mpv.addHook("on_load", 0, () => {});
 globalThis.golden = "legacy";

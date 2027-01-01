@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
 )
 
 type OpenRequest struct {
@@ -27,6 +28,7 @@ type OpenResponse struct {
 
 type DevRequest struct {
 	Method   string          `json:"method"`
+	MCP      bool            `json:"mcp,omitempty"`
 	PluginID string          `json:"pluginId,omitempty"`
 	Params   json.RawMessage `json:"params,omitempty"`
 	Follow   bool            `json:"follow,omitempty"`
@@ -124,17 +126,35 @@ func readFrame(r io.Reader, limit uint32) ([]byte, error) {
 	return data, err
 }
 
+var ipcFramePool = sync.Pool{New: func() any {
+	b := make([]byte, 0, 2048)
+	return &b
+}}
+
 func writeFrame(w io.Writer, data []byte, limit uint32) error {
 	if len(data) > int(limit) {
 		return fmt.Errorf("IPC frame exceeds %d bytes", limit)
+	}
+	if len(data) <= 4092 {
+		bp := ipcFramePool.Get().(*[]byte)
+		buf := *bp
+		need := 4 + len(data)
+		if cap(buf) < need {
+			buf = make([]byte, need)
+		} else {
+			buf = buf[:need]
+		}
+		binary.BigEndian.PutUint32(buf[:4], uint32(len(data)))
+		copy(buf[4:], data)
+		_, err := w.Write(buf)
+		*bp = buf
+		ipcFramePool.Put(bp)
+		return err
 	}
 	var header [4]byte
 	binary.BigEndian.PutUint32(header[:], uint32(len(data)))
 	if _, err := w.Write(header[:]); err != nil {
 		return err
-	}
-	if len(data) == 0 {
-		return nil
 	}
 	_, err := w.Write(data)
 	return err
@@ -145,8 +165,32 @@ func readMessage(r io.Reader, dst any) error {
 }
 
 func readJSONFrame(r io.Reader, dst any, limit uint32) error {
-	data, err := readFrame(r, limit)
-	if err != nil {
+	var header [4]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return err
+	}
+	size := binary.BigEndian.Uint32(header[:])
+	if size > limit {
+		return fmt.Errorf("IPC frame exceeds %d bytes", limit)
+	}
+	if size <= 4096 {
+		bp := ipcFramePool.Get().(*[]byte)
+		buf := *bp
+		if cap(buf) < int(size) {
+			buf = make([]byte, size)
+		} else {
+			buf = buf[:size]
+		}
+		_, err := io.ReadFull(r, buf)
+		if err == nil {
+			err = json.Unmarshal(buf, dst)
+		}
+		*bp = buf
+		ipcFramePool.Put(bp)
+		return err
+	}
+	data := make([]byte, size)
+	if _, err := io.ReadFull(r, data); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, dst)

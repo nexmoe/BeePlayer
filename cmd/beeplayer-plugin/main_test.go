@@ -33,12 +33,12 @@ func TestPluginWorkflow(t *testing.T) {
 		const name = "My Player Plugin"
 		runCommand("new", name)
 		runCommand("pack", name)
-		archive := filepath.Join(cwd, name+"-0.1.0.iinaplgz")
+		archive := filepath.Join(cwd, name+"-0.1.0.beeplugin")
 		installed, err := plugin.InstallPlugin(archive, filepath.Join(cwd, "installed"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"Info.json", "src/index.js", "src/global.js", "README.md"} {
+		for _, name := range []string{"Info.json", "src/index.js", "README.md"} {
 			if _, err := os.Stat(filepath.Join(installed, name)); err != nil {
 				t.Fatal(err)
 			}
@@ -57,14 +57,14 @@ func TestPluginWorkflow(t *testing.T) {
 		if err := manager.Enable(found[0].Manifest.Identifier); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := manager.GlobalInstance(found[0].Manifest.Identifier).Eval("typeof iina.console.log"); err != nil {
+		if _, err := manager.GlobalInstance(found[0].Manifest.Identifier).Eval("typeof beeplayer.console.log"); err != nil {
 			t.Fatal(err)
 		}
 
 		// When the developer unlinks the project.
 		runCommand("unlink", name)
 		// Then the symlink is gone and the source remains.
-		if _, err := os.Lstat(filepath.Join(plugins, name+".iinaplugin-dev")); !os.IsNotExist(err) {
+		if _, err := os.Lstat(filepath.Join(plugins, name+".beeplugin-dev")); !os.IsNotExist(err) {
 			t.Fatalf("expected link to be removed: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(cwd, name, "Info.json")); err != nil {
@@ -83,17 +83,17 @@ func TestPackFromProject(t *testing.T) {
 			t.Fatal(stderr.String())
 		}
 		// When the developer packs the current directory with a custom name.
-		args := []string{"pack", ".", "-o", "release.iinaplgz"}
+		args := []string{"pack", ".", "-o", "release.beeplugin"}
 		if plugincmd.Run(args, dir, "", &out, &stderr) != 0 {
 			t.Fatal(stderr.String())
 		}
 		// Then the archive contains the plugin and does not include itself.
-		archive := filepath.Join(dir, "release.iinaplgz")
+		archive := filepath.Join(dir, "release.beeplugin")
 		installed, err := plugin.InstallPlugin(archive, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(installed, "release.iinaplgz")); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(installed, "release.beeplugin")); !os.IsNotExist(err) {
 			t.Fatalf("archive includes itself: %v", err)
 		}
 		// Repeating the command preserves the previous archive.
@@ -107,13 +107,12 @@ func TestPackFromProject(t *testing.T) {
 }
 
 func TestDownloadTemplate(t *testing.T) {
-	t.Run("user creates a working plugin from a hosted IINA template", func(t *testing.T) {
-		// Given an HTTP-served IINA template with conditional entry points.
+	t.Run("user creates a working plugin from a hosted BeePlayer template", func(t *testing.T) {
+		// Given an HTTP-served BeePlayer project archive.
 		archive := zipTemplate(t, map[string]string{
-			"example/.file-list":             "./Info.json\n./src/index.js\n{{#hasGlobal}}\n./src/global.js\n{{/hasGlobal}}\n",
-			"example/Info.json.template":     `{"name":"{{name}}","identifier":"dev.beeplayer.hosted","version":"1.0","author":{"name":"Author"},"entry":"src/index.js"{{#hasGlobal}},"globalEntry":"src/global.js"{{/hasGlobal}}}`,
-			"example/src/index.js.template":  `iina.console.log("player");`,
-			"example/src/global.js.template": `iina.console.log("global");`,
+			"example/Info.json":     `{"beeplayerApiVersion":2,"name":"Hosted Plugin","identifier":"dev.beeplayer.hosted","version":"1.0","author":{"name":"Author"},"entry":"src/index.js","globalEntry":"src/global.js"}`,
+			"example/src/index.js":  `console.log("player");`,
+			"example/src/global.js": `console.log("global");`,
 		})
 		cwd := t.TempDir()
 		var out, stderr bytes.Buffer
@@ -125,8 +124,8 @@ func TestDownloadTemplate(t *testing.T) {
 			t.Fatalf("pack: exit %d: %s", code, &stderr)
 		}
 		// Then BeePlayer can install the resulting archive.
-		got, err := plugin.InstallPlugin(filepath.Join(cwd, "Hosted Plugin-1.0.iinaplgz"), t.TempDir())
-		if err != nil || filepath.Base(got) != "dev.beeplayer.hosted.iinaplugin" {
+		got, err := plugin.InstallPlugin(filepath.Join(cwd, "Hosted Plugin-1.0.beeplugin"), t.TempDir())
+		if err != nil || filepath.Base(got) != "dev.beeplayer.hosted.beeplugin" {
 			t.Fatalf("installed at %q: %v", got, err)
 		}
 	})

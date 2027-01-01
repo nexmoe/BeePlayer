@@ -22,12 +22,15 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	syncpkg "github.com/nexmoe/BeePlayer/internal/sync"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 type mediaPlatform struct {
+	catalog         catalogState
+	detailScrapes   sync.Map
 	once            sync.Once
 	mu              sync.Mutex
 	err             error
@@ -57,6 +60,7 @@ type mediaPlatform struct {
 	extErr          error
 	playing         bool
 	changes         mediaChanges
+	welcomeIndex    welcomeIndexCache
 	downloadRates   downloadRateTracker
 	pluginMu        sync.RWMutex
 	danmaku         map[string]plugin.DanmakuProvider
@@ -66,6 +70,24 @@ type mediaPlatform struct {
 type pendingScrapeRun struct {
 	done chan struct{}
 	err  error
+}
+
+func (a *Application) defaultDownloadDir() string {
+	if platform.IsMobile() {
+		if runtime.GOOS == "ios" {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				docs := filepath.Join(home, "Documents", "Downloads")
+				if os.MkdirAll(docs, 0755) == nil {
+					return docs
+				}
+			}
+		}
+		return filepath.Join(a.dataDir, "Downloads")
+	}
+	if downloads, err := mygo.App.Path(mygo.PathDownloads); err == nil && downloads != "" {
+		return filepath.Join(downloads, "BeePlayer")
+	}
+	return filepath.Join(a.dataDir, "Downloads")
 }
 
 func (a *Application) ensureMediaPlatform() error {
@@ -139,6 +161,7 @@ func (a *Application) openMediaPlatform() (err error) {
 	}
 	artwork, err := library.OpenArtworkCache(library.ArtworkOptions{
 		Directory: filepath.Join(a.dataDir, "artwork"), Sources: &m.sources,
+		PluginLoader: a.loadPluginArtwork,
 		EmbeddedLoader: func(ctx context.Context, sourceID, name string) ([]byte, error) {
 			return loadArtwork(ctx, sourceID, name, true)
 		},
@@ -155,11 +178,7 @@ func (a *Application) openMediaPlatform() (err error) {
 	}
 	dir := a.Config.String(config.KeyDownloadDir)
 	if dir == "" {
-		downloads, err := mygo.App.Path(mygo.PathDownloads)
-		if err != nil {
-			return err
-		}
-		dir = filepath.Join(downloads, "BeePlayer")
+		dir = a.defaultDownloadDir()
 	}
 	downloads, err := download.NewManager(ctx, db, &m.sources, download.Options{
 		Root: dir, MaxConcurrent: a.Config.Int(config.KeyDownloadConcurrency),
@@ -241,12 +260,20 @@ func (a *Application) openMediaPlatform() (err error) {
 		// thread. An unopened settings page refreshes when selected.
 		if mygo.App.IsReady() {
 			mygo.App.WhenReady(func() {
-				if !a.closing.Load() && a.SettingsWindow != nil && a.SettingsWindow.Window() != nil {
+				if !a.closing.Load() && a.SettingsWindow != nil && (a.SettingsWindow.IsMounted() || a.SettingsWindow.Window() != nil) {
 					a.SettingsWindow.RefreshMediaViews()
 				}
 			})
 		}
 	}))
+	m.changes.setOnChange(func(urgent bool) {
+		if m.welcomeIndex.useAsync(a) {
+			m.welcomeIndex.scheduleRebuild(a, urgent)
+		}
+	})
+	if m.welcomeIndex.useAsync(a) {
+		m.welcomeIndex.scheduleRebuild(a, true)
+	}
 	m.work.Go(a.runMediaPlatform)
 	return nil
 }
@@ -552,7 +579,11 @@ func (a *Application) ApplyRematch(ctx context.Context, itemID, providerID, exte
 	}
 	defer done()
 	defer a.media.changes.notify()
-	return a.Library.Rematch(ctx, itemID, providerID, externalID, lock)
+	if err := a.Library.Rematch(ctx, itemID, providerID, externalID, lock); err != nil {
+		return err
+	}
+	a.media.detailScrapes.Delete(itemID)
+	return nil
 }
 
 func (a *Application) ScrapePendingAll(ctx context.Context) error {
@@ -595,11 +626,19 @@ func (a *Application) scrapePendingAll(ctx context.Context, afterCredentialChang
 		m.sourceMu.Unlock()
 		m.changes.notify()
 	}()
+	var lastNotify time.Time
 	return a.Library.ScrapePending(ctx, "", func(progress library.ScanProgress) {
 		m.sourceMu.Lock()
 		m.globalScrape = &progress
 		m.sourceMu.Unlock()
-		m.changes.notify()
+		now := time.Now()
+		if progress.ScrapeDone == progress.ScrapeTotal {
+			lastNotify = now
+			m.changes.notify()
+		} else if now.Sub(lastNotify) >= mediaProgressNotifyInterval {
+			lastNotify = now
+			m.changes.notifyProgress()
+		}
 	})
 }
 
@@ -803,6 +842,7 @@ func (a *Application) closeMediaPlatform() error {
 		m.cancel()
 	}
 	m.mu.Unlock()
+	m.catalog.clear()
 	m.work.Wait()
 	for _, off := range m.settingsOff {
 		off()

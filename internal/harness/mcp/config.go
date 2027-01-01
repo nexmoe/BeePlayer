@@ -22,8 +22,8 @@ const (
 	Ask  ApprovalMode = "ask"
 )
 
-// OAuth is an opt-in reference to the injected provider. Credentials never
-// belong to a ServerConfig. Env and Headers are for non-secret settings.
+// OAuth is an opt-in reference to the injected provider. Env and Headers
+// in serialized configurations are for non-secret settings.
 type ServerConfig struct {
 	Type              string                  `json:"type,omitempty"`
 	Command           string                  `json:"command,omitempty"`
@@ -36,6 +36,7 @@ type ServerConfig struct {
 	StartupTimeoutSec float64                 `json:"startupTimeoutSec,omitempty"`
 	ApprovalMode      ApprovalMode            `json:"approvalMode,omitempty"`
 	ToolApproval      map[string]ApprovalMode `json:"toolApproval,omitempty"`
+	authorization     string                  // Runtime-only credential for a trusted loopback service.
 }
 
 func (c *ServerConfig) UnmarshalJSON(b []byte) error {

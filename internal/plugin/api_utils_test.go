@@ -15,7 +15,7 @@ func TestUtilsExec(t *testing.T) {
 		}
 		defer i.Close()
 		// When it runs the Go version command without a shell.
-		_, e = i.Eval(`globalThis.execResult='pending';iina.utils.exec('go',['version']).then(x=>execResult=x.status===0 && x.stdout.startsWith('go version')?'ok':'bad',e=>execResult=String(e))`)
+		_, e = i.Eval(`globalThis.execResult='pending';beeplayer.utils.exec('go',['version']).then(x=>execResult=x.status===0 && x.stdout.startsWith('go version')?'ok':'bad',e=>execResult=String(e))`)
 		if e != nil {
 			t.Fatal(e)
 		}

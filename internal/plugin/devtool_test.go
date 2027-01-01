@@ -16,7 +16,7 @@ func TestDevToolSubscription(t *testing.T) {
 		received := make(chan LogEntry, 2)
 		unsubscribe := i.SubscribeLogs(func(e LogEntry) { received <- e })
 		// When the plugin writes a log entry.
-		if _, err = i.Eval(`iina.console.warn('attention')`); err != nil {
+		if _, err = i.Eval(`beeplayer.console.warn('attention')`); err != nil {
 			t.Fatal(err)
 		}
 		// Then the devtool receives it and can stop listening.

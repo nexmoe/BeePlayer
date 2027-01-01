@@ -14,6 +14,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 const unifiedAssocIconStyle = "default"
@@ -624,13 +626,14 @@ func (w *SettingsWindow) buildPageAssociations() *Page {
 
 func (w *SettingsWindow) renderAssocFormatSelector(rc *renderCtx, as *AssociationsPageState) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		// Top toolbar: recessed Filter extensions… input + quiet ghost actions
+		// Top toolbar: Home-style borderless capsule filter input + quiet ghost actions
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.TextInput(as.filterQuery).
-				Search().
-				Placeholder(i18n.T("settings.associations.filterPlaceholder")).
-				Label(i18n.T("settings.associations.filterLabel")).
-				Style(s.Grow(1), s.MinWidth(0), kubaiInputStyle(rc.sc))
+			studio.PillSearchField(as.filterQuery, func() studio.Colors { return toStudioColors(rc.sc()) }, studio.PillSearchFieldOptions{
+				Label:       i18n.T("settings.associations.filterLabel"),
+				Placeholder: i18n.T("settings.associations.filterPlaceholder"),
+				ClearLabel:  i18n.T("settings.clearSearch"),
+				ExtraStyle:  s.Of(s.Grow(1), s.MinWidth(0)),
+			})
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
 				ui.Button(i18n.T("settings.associations.selectAll")).
@@ -771,16 +774,11 @@ func (w *SettingsWindow) renderAssocFormatSelector(rc *renderCtx, as *Associatio
 						}
 					}
 					if len(filtered) == 0 {
-						ui.Box().Style(
-							s.Width(s.Fill),
-							s.Padding(20, 12),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-						).Children(func() {
-							ui.Text(i18n.T("settings.associations.noMatching")).Style(
-								s.FontSize(12),
-								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-							)
+						emptystate.Render(emptystate.Config{
+							Illustration: emptystate.SearchIllustration(),
+							Title:        i18n.T("settings.associations.noMatching"),
+							Colors:       settingsEmptyStatePalette(rc.sc),
+							Compact:      true,
 						})
 						return
 					}
@@ -798,7 +796,7 @@ func (w *SettingsWindow) renderAssocFormatSelector(rc *renderCtx, as *Associatio
 									ext := filtered[i].Extension
 									ui.ButtonBase().
 										Role(ui.RoleCheckBox).
-										Label("." + ext).
+										Label("."+ext).
 										OnClick(func() { as.ToggleExtension(ext) }).
 										Style(
 											s.Grow(1),
@@ -862,7 +860,7 @@ func (w *SettingsWindow) renderAssocFormatSelector(rc *renderCtx, as *Associatio
 										})
 
 										// Extension label
-										ui.Text("." + ext).Role(ui.RoleNone).Style(
+										ui.Text("."+ext).Role(ui.RoleNone).Style(
 											s.Grow(1),
 											s.MinWidth(0),
 											s.FontSize(12),
@@ -884,7 +882,7 @@ func (w *SettingsWindow) renderAssocFormatSelector(rc *renderCtx, as *Associatio
 										}, func() {
 											ui.Box().
 												Role(ui.RoleNone).
-												Label("Default indicator ." + ext).
+												Label("Default indicator ."+ext).
 												Tooltip(i18n.T("settings.associations.currentlySystemDefault")).
 												Style(
 													s.Width(6),
@@ -1094,7 +1092,7 @@ func (w *SettingsWindow) renderAssocCustomExtensions(rc *renderCtx, as *Associat
 							)
 						}),
 					).Children(func() {
-						ui.Text("." + ext).Style(
+						ui.Text("."+ext).Style(
 							s.FontSize(12),
 							s.FontWeight(s.Semibold),
 							s.FontFeatures("tnum"),

@@ -19,7 +19,7 @@ import (
 
 const (
 	keyPreferencesSchemaVersion     Key = "_preferencesSchemaVersion"
-	currentPreferencesSchemaVersion     = 2
+	currentPreferencesSchemaVersion     = 5
 	legacyScreenshotTemplate            = "%F-%n"
 )
 
@@ -29,10 +29,86 @@ type Store struct {
 	mu          sync.Mutex
 	path        string
 	values      map[Key]json.RawMessage
+	snapshot    atomic.Pointer[storeSnapshot]
 	listeners   map[Key]map[uint64]func(Key, any)
 	nextID      uint64
 	pending     []notification
 	dispatching bool
+}
+
+// raw contains only overrides. The typed maps contain effective values so a
+// scalar read needs just one map lookup. All five maps are immutable once published.
+type storeSnapshot struct {
+	raw     map[Key]json.RawMessage
+	bools   map[Key]bool
+	ints    map[Key]int
+	floats  map[Key]float64
+	strings map[Key]string
+}
+
+var defaultSnapshot = storeSnapshot{
+	bools:   make(map[Key]bool),
+	ints:    make(map[Key]int),
+	floats:  make(map[Key]float64),
+	strings: make(map[Key]string),
+}
+
+func init() {
+	for key, raw := range preferenceDefaults {
+		defaultSnapshot.decode(key, raw)
+	}
+}
+
+// Input is already validated and compacted by OpenStore or json.Marshal.
+// A number may be readable as both int and float64. Fractions and exponent
+// notation, like out-of-range integers, must still yield zero from Int.
+func (v *storeSnapshot) decode(key Key, raw json.RawMessage) {
+	switch raw[0] {
+	case 't', 'f':
+		v.bools[key] = raw[0] == 't'
+	case '"':
+		var value string
+		_ = json.Unmarshal(raw, &value)
+		v.strings[key] = value
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		if i, err := strconv.Atoi(string(raw)); err == nil {
+			v.ints[key] = i
+		}
+		if f, err := strconv.ParseFloat(string(raw), 64); err == nil {
+			v.floats[key] = f
+		}
+	}
+}
+
+func newStoreSnapshot(overrides map[Key]json.RawMessage) *storeSnapshot {
+	if len(overrides) == 0 {
+		return &defaultSnapshot
+	}
+	v := &storeSnapshot{
+		raw:     overrides,
+		bools:   maps.Clone(defaultSnapshot.bools),
+		ints:    maps.Clone(defaultSnapshot.ints),
+		floats:  maps.Clone(defaultSnapshot.floats),
+		strings: maps.Clone(defaultSnapshot.strings),
+	}
+	for key, raw := range overrides {
+		// Even null or a mismatched type shadows the registered default.
+		delete(v.bools, key)
+		delete(v.ints, key)
+		delete(v.floats, key)
+		delete(v.strings, key)
+		v.decode(key, raw)
+	}
+	return v
+}
+
+func (s *Store) current() *storeSnapshot {
+	if s != nil {
+		if v := s.snapshot.Load(); v != nil {
+			return v
+		}
+	}
+	return &defaultSnapshot
 }
 
 type notification struct {
@@ -63,6 +139,7 @@ func OpenStore(path string) (*Store, error) {
 	if migrateLegacyDefaults(s.values) {
 		_ = writeJSON(path, s.values)
 	}
+	s.snapshot.Store(newStoreSnapshot(s.values))
 	return s, nil
 }
 
@@ -87,6 +164,25 @@ func migrateLegacyDefaults(values map[Key]json.RawMessage) bool {
 		changed = true
 	}
 	if version < 2 && migrateLegacyScreenshotTemplate(values) {
+		changed = true
+	}
+	// Earlier Settings windows persisted the entire original cache preset.
+	// Migrate only that exact preset. Keep individually customized limits.
+	legacyCache := version < 3 && string(values[KeyDefaultCacheSize]) == "153600" && string(values[KeyCachePauseWait]) == "1"
+	// Version 3 already cleared the old byte and restart limits.
+	legacyInitial := version == 3 && values[KeyDefaultCacheSize] == nil && values[KeyCachePauseWait] == nil
+	if (legacyCache || legacyInitial) && string(values[KeyEnableCache]) == "true" &&
+		string(values[KeySecPrefech]) == "36000" && string(values[KeyCachePauseInitial]) == "false" {
+		delete(values, KeyCachePauseInitial)
+		delete(values, KeyDefaultCacheSize)
+		delete(values, KeyCachePauseWait)
+		delete(values, KeySecPrefech)
+		changed = true
+	}
+	// Version 4 left the original read-ahead override in the migrated preset.
+	if version == 4 && string(values[KeyEnableCache]) == "true" && string(values[KeySecPrefech]) == "36000" &&
+		values[KeyDefaultCacheSize] == nil && values[KeyCachePauseInitial] == nil && values[KeyCachePauseWait] == nil {
+		delete(values, KeySecPrefech)
 		changed = true
 	}
 	if !changed {
@@ -152,12 +248,7 @@ func inverseBool(raw json.RawMessage) json.RawMessage {
 }
 
 func (s *Store) raw(key Key) json.RawMessage {
-	if s == nil {
-		return preferenceDefaults[key]
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return effective(s.values, key)
+	return effective(s.current().raw, key)
 }
 
 func effective(values map[Key]json.RawMessage, key Key) json.RawMessage {
@@ -169,12 +260,7 @@ func effective(values map[Key]json.RawMessage, key Key) json.RawMessage {
 
 // HasOverride reports whether the preference has a saved value.
 func (s *Store) HasOverride(key Key) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.values[key]
+	_, ok := s.current().raw[key]
 	return ok
 }
 
@@ -191,10 +277,10 @@ func decodedValue(data json.RawMessage) any {
 	return value
 }
 
-func (s *Store) Bool(key Key) bool        { return readValue[bool](s, key) }
-func (s *Store) Int(key Key) int          { return readValue[int](s, key) }
-func (s *Store) Float(key Key) float64    { return readValue[float64](s, key) }
-func (s *Store) String(key Key) string    { return readValue[string](s, key) }
+func (s *Store) Bool(key Key) bool        { return s.current().bools[key] }
+func (s *Store) Int(key Key) int          { return s.current().ints[key] }
+func (s *Store) Float(key Key) float64    { return s.current().floats[key] }
+func (s *Store) String(key Key) string    { return s.current().strings[key] }
 func (s *Store) Strings(key Key) []string { return readValue[[]string](s, key) }
 
 func readValue[T any](s *Store, key Key) T {
@@ -234,7 +320,8 @@ func (s *Store) Set(key Key, value any) error {
 				next = make(map[Key]json.RawMessage)
 			}
 			next[key] = data
-			if (key == KeySingleClickAction || key == KeyDoubleClickAction || key == KeyRightClickAction || key == KeyScreenshotTemplate) &&
+			if (key == KeySingleClickAction || key == KeyDoubleClickAction || key == KeyRightClickAction || key == KeyScreenshotTemplate ||
+				key == KeyCachePauseInitial || key == KeyCachePauseWait || key == KeyDefaultCacheSize || key == KeySecPrefech || key == KeyEnableCache) &&
 				preferencesSchemaVersion(next) < currentPreferencesSchemaVersion {
 				next[keyPreferencesSchemaVersion] = json.RawMessage(strconv.Itoa(currentPreferencesSchemaVersion))
 			}
@@ -297,6 +384,7 @@ func (s *Store) commit(change func(map[Key]json.RawMessage) (map[Key]json.RawMes
 		}
 	}
 	s.values = next
+	s.snapshot.Store(newStoreSnapshot(next))
 	drain := len(s.pending) > 0 && !s.dispatching
 	if drain {
 		s.dispatching = true
@@ -431,6 +519,10 @@ func writeJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
+	return writeJSONData(path, data)
+}
+
+func writeJSONData(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err

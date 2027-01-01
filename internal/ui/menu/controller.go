@@ -29,18 +29,18 @@ var (
 
 // MenuDeps supplies the services and UI callbacks wired into MenuController.
 type MenuDeps struct {
-	Manager     *player.Manager
-	Config      *config.Store
-	History     *config.HistoryStore
-	Filters     *config.FilterStore
-	Subtitles   *subtitle.Registry
+	Manager        *player.Manager
+	Config         *config.Store
+	History        *config.HistoryStore
+	Filters        *config.FilterStore
+	Subtitles      *subtitle.Registry
 	Plugins        *plugin.Manager
 	PluginMenus    *PluginMenuRegistry
 	PluginUI       *pluginui.SlotRegistry
 	OnPluginAction func(pluginui.ActionEvent)
 	Extras         platform.PlatformExtras
-	Actions     bui.AppActions
-	OpenRecent  func(string)
+	Actions        bui.AppActions
+	OpenRecent     func(string)
 
 	OnCheckForUpdates      func()
 	OnOpenScreenshotFolder func()
@@ -51,6 +51,7 @@ type MenuDeps struct {
 	OnOpenSettingsPage     func(pageID string)
 
 	// Optional Studio Pro Review menu callbacks.
+	ReviewEnabled             func() bool
 	OnToggleStudioMode        func(core *player.Core)
 	OnOpenStudioWorkbench     func()
 	OnSetReviewColorPreset    func(core *player.Core, preset string)

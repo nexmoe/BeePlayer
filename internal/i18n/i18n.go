@@ -11,12 +11,12 @@ package i18n
 import (
 	"embed"
 	"io/fs"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
 	mygoi18n "github.com/egoist/mygo/i18n"
+	"github.com/nexmoe/BeePlayer/internal/i18n/cli"
 
 	// Link MyGo's official built-in translations for controls, dialogs, and menus.
 	// Korean ("mygo.*") overrides live directly in locales/ko.json.
@@ -161,16 +161,5 @@ func ApplyLocale(choice string) {
 // TerminalLocale selects the language requested by the shell for command-line
 // messages. The CLI can use it without creating a MyGo application or window.
 func TerminalLocale() string {
-	for _, name := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
-		if value := os.Getenv(name); value != "" {
-			if value == "C" || value == "POSIX" {
-				return LangEnglish
-			}
-			if preference := os.Getenv("LANGUAGE"); preference != "" {
-				return Match(append(strings.Split(preference, ":"), value)...)
-			}
-			return Match(value)
-		}
-	}
-	return Match(strings.Split(os.Getenv("LANGUAGE"), ":")...)
+	return Match(cli.Preferences()...)
 }

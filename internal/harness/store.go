@@ -88,6 +88,17 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.Execute(ctx, "PRAGMA foreign_keys=ON"); err != nil {
 		return err
 	}
+	for _, pragma := range []string{
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA temp_store=MEMORY",
+		"PRAGMA cache_size=-32000",
+		"PRAGMA mmap_size=268435456",
+		"PRAGMA busy_timeout=5000",
+	} {
+		if _, err := s.db.Query(ctx, pragma); err != nil {
+			return err
+		}
+	}
 	return s.db.TransactionFunc(ctx, func(tx *sqlite.Tx) error {
 		rows, err := tx.Query("PRAGMA user_version")
 		if err != nil {

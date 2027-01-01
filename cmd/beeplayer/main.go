@@ -23,6 +23,7 @@ func main() {
 		clicmd.Main(os.Args[1:])
 		return
 	case "beeplayer-plugin":
+		plugincmd.Version = Version
 		plugincmd.Main(os.Args[1:])
 		return
 	}

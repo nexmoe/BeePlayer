@@ -79,8 +79,7 @@ const importedTypes = [
   importedType("io.beeplayer.rt", "RealText Subtitle", ["public.plain-text"], ["rt"]),
   importedType("io.beeplayer.sup", "PGS Subtitle", ["public.data"], ["sup"]),
   importedType("io.beeplayer.utf-subtitle", "UTF Subtitle", ["public.plain-text"], ["utf", "utf-8", "utf8"]),
-  importedType("io.iina.iinaplugin", "IINA Plugin", ["public.composite-content", "com.apple.package"], ["iinaplugin"]),
-  importedType("io.iina.iinaplgz", "IINA Plugin Package", ["com.pkware.zip-archive"], ["iinaplgz"]),
+  importedType("io.beeplayer.plugin", "BeePlayer Plugin Package", ["com.pkware.zip-archive"], ["beeplugin"]),
 ];
 
 const publicKey = process.env.BEEPLAYER_UPDATE_PUBLIC_KEY?.trim();
@@ -89,7 +88,12 @@ const signingIdentity = process.env.BEEPLAYER_MACOS_SIGNING_IDENTITY?.trim();
 const notaryProfile = process.env.BEEPLAYER_MACOS_NOTARY_PROFILE?.trim();
 const windowsMedia = process.env.BEEPLAYER_WINDOWS_MEDIA_DIR;
 const macMedia = process.env.BEEPLAYER_MACOS_LGPL_MEDIA === "1";
-const version = process.env.BEEPLAYER_VERSION || "0.1.0";
+const iosTeam = process.env.BEEPLAYER_IOS_TEAM?.trim() || "H594PP82TQ";
+const iosDistribution = process.env.BEEPLAYER_IOS_DISTRIBUTION?.trim() || "development";
+const iosProfile = process.env.BEEPLAYER_IOS_PROVISIONING_PROFILE?.trim();
+const androidKeystore = process.env.BEEPLAYER_ANDROID_KEYSTORE?.trim();
+const androidKeyAlias = process.env.BEEPLAYER_ANDROID_KEY_ALIAS?.trim();
+const version = process.env.BEEPLAYER_VERSION || "1.0.0";
 const bundleVersion = version.split(/[-+]/, 1)[0];
 const resources = ["LICENSE", "THIRD_PARTY_LICENSES.md"];
 
@@ -116,7 +120,7 @@ export default {
   icon: "internal/app/assets/beeplayer.png",
   resources,
   out: "build",
-  urlSchemes: process.env.BEEPLAYER_IINA_SCHEME === "0" ? ["beeplayer"] : ["beeplayer", "iina"],
+  urlSchemes: ["beeplayer"],
   // Packaging metadata for the format catalog in internal/model/formats.go.
   fileAssociations: [
     media(["mp4", "m4v"], "MPEG-4 Video", "video/mp4"),
@@ -184,8 +188,7 @@ export default {
     media(["m3u", "m3u8"], "M3U Playlist", "audio/x-mpegurl"),
     media(["pls"], "PLS Playlist", "audio/x-scpls"),
     media(["mks"], "Matroska Subtitles", "application/x-matroska"),
-    media(["iinaplugin"], "IINA Plugin", "application/x-iinaplugin"),
-    media(["iinaplgz"], "IINA Plugin Package", "application/x-iinaplgz"),
+    media(["beeplugin"], "BeePlayer Plugin Package", "application/x-beeplugin"),
   ],
   ...(publicKey && {
     updates: {
@@ -217,12 +220,63 @@ export default {
       },
     }),
   },
-  windows: { certificate: process.env.WINDOWS_CERTIFICATE_FILE || undefined },
+  windows: {
+    certificate: process.env.WINDOWS_CERTIFICATE_FILE || undefined,
+    installerInclude: "scripts/windows_installer.nsh",
+  },
   linux: {
     comment: "Play video and audio",
     categories: ["AudioVideo", "Player"],
     command: "beeplayer",
     depends: { deb: ["libmpv2", "ffmpeg"], rpm: ["mpv-libs", "ffmpeg"] },
     formats: ["appimage", "deb", "rpm"],
+  },
+  ios: {
+    minimumSystemVersion: "17.0",
+    team: iosTeam,
+    distribution: iosDistribution,
+    ...(iosProfile && { provisioningProfile: iosProfile }),
+    multipleWindows: true,
+    orientations: ["portrait", "landscape"],
+    backgroundModes: ["audio"],
+    launchScreen: {
+      background: "#0B0C10",
+    },
+    infoPlist: {
+      CFBundleDevelopmentRegion: "en",
+      CFBundleLocalizations: ["en", "zh-Hans", "ja", "ko"],
+      UIFileSharingEnabled: true,
+      LSSupportsOpeningDocumentsInPlace: true,
+      NSLocalNetworkUsageDescription:
+        "BeePlayer connects to local media servers (SMB, WebDAV, Jellyfin, Emby, Plex) on your network.",
+      NSBonjourServices: ["_smb._tcp", "_webdav._tcp", "_http._tcp"],
+      NSAppTransportSecurity: {
+        NSAllowsArbitraryLoads: true,
+        NSAllowsLocalNetworking: true,
+      },
+    },
+  },
+  android: {
+    minSdk: 26,
+    abis: ["arm64"],
+    cleartextLocalhost: true,
+    receiveSharedText: true,
+    disableNavigationBarContrast: true,
+    splash: "#0B0C10",
+    splashDark: "#0B0C10",
+    permissions: [
+      "INTERNET",
+      "ACCESS_NETWORK_STATE",
+      "FOREGROUND_SERVICE",
+      "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+      "FOREGROUND_SERVICE_DATA_SYNC",
+      "POST_NOTIFICATIONS",
+      "READ_MEDIA_VIDEO",
+      "READ_MEDIA_AUDIO",
+    ],
+    ...(androidKeystore && {
+      keystore: androidKeystore,
+      ...(androidKeyAlias && { keyAlias: androidKeyAlias }),
+    }),
   },
 };

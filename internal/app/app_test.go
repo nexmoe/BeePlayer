@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/ui/settings"
+	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
 
 func TestApplicationStorageLifecycle(t *testing.T) {
@@ -141,4 +143,41 @@ func TestAgentLifecycle(t *testing.T) {
 			t.Fatal("expected PageAI selection to lazily initialize Agent")
 		}
 	})
+}
+
+func TestShowSettingsRoutesInlineIntoWelcomeWindow(t *testing.T) {
+	dir := t.TempDir()
+	a, err := NewApplication(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Shutdown()
+	a.Secrets = config.NewMemorySecretsStore()
+	a.WelcomeWindow = a.newWelcomeWindow("test")
+	a.WelcomeWindow.SetWorkspaceMode(review.ModeStudio)
+
+	a.showSettings(settings.PageVideo)
+
+	if a.SettingsWindow == nil {
+		t.Fatal("expected showSettings to initialize SettingsWindow")
+	}
+	if got := a.SettingsWindow.SelectedPage(); got != settings.PageVideo {
+		t.Fatalf("SelectedPage() = %q, want %q", got, settings.PageVideo)
+	}
+	if got := a.WelcomeWindow.WorkspaceMode(); got != review.ModeCinema {
+		t.Fatalf("WorkspaceMode() = %v, want ModeCinema", got)
+	}
+	if a.SettingsWindow.Window() != a.WelcomeWindow.Window() {
+		t.Fatal("expected SettingsWindow.Window() to share WelcomeWindow host, never a standalone window")
+	}
+
+	// Open() on SettingsWindow must not create a standalone window either.
+	a.SettingsWindow.Open(settings.PageAudio)
+	if got := a.SettingsWindow.SelectedPage(); got != settings.PageAudio {
+		t.Fatalf("SelectedPage() after Open = %q, want %q", got, settings.PageAudio)
+	}
+	if a.SettingsWindow.Window() != a.WelcomeWindow.Window() {
+		t.Fatal("SettingsWindow.Open() must not spawn a standalone window")
+	}
+	_ = welcome.NavSettings
 }

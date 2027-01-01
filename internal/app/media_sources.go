@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,13 +17,9 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
-	"github.com/nexmoe/BeePlayer/internal/vfs/nfs3"
 )
 
-type sourceCredentials struct {
-	Username, Password, APIKey, Token, AccessKeyID, SecretAccessKey, SessionToken, Passphrase string
-	PrivateKey                                                                                []byte
-}
+type sourceCredentials = vfs.SourceCredentials
 
 func sourceConfig(cfg welcome.SourceConfig) (welcome.SourceConfig, sourceCredentials, error) {
 	secrets := sourceCredentials{Username: cfg.Username, Password: cfg.Password, APIKey: cfg.APIKey,
@@ -67,60 +61,11 @@ func sourceConfig(cfg welcome.SourceConfig) (welcome.SourceConfig, sourceCredent
 }
 
 func (a *Application) providerForSource(ctx context.Context, id string, cfg welcome.SourceConfig, auth sourceCredentials) (vfs.Provider, error) {
-	var address string
-	if cfg.Host != "" {
-		if strings.ContainsAny(cfg.Host, "/\\@?# \x00") {
-			return nil, fs.ErrInvalid
-		}
-		address = cfg.Host
-		if cfg.Port != "" {
-			if port, err := strconv.ParseUint(cfg.Port, 10, 16); err != nil || port == 0 {
-				return nil, fs.ErrInvalid
-			}
-			address = net.JoinHostPort(strings.Trim(cfg.Host, "[]"), cfg.Port)
-		}
+	source, ok := a.Plugins.BuiltinSource(cfg.Kind)
+	if !ok {
+		return nil, fmt.Errorf("source plugin unavailable for %q", cfg.Kind)
 	}
-	token := firstNonempty(auth.Token, auth.APIKey)
-	switch cfg.Kind {
-	case welcome.SourceLocal:
-		return vfs.NewLocal(id, cfg.LocalPath)
-	case welcome.SourceS3:
-		return vfs.NewS3(vfs.S3Config{ID: id, Endpoint: cfg.Endpoint, Region: cfg.Region,
-			Bucket: cfg.Bucket, Prefix: cfg.Prefix, ForcePathStyle: cfg.ForcePathStyle, PublicBaseURL: cfg.PublicBaseURL,
-			AccessKeyID: auth.AccessKeyID, SecretAccessKey: auth.SecretAccessKey, SessionToken: auth.SessionToken})
-	case welcome.SourceSMB:
-		return vfs.NewSMB(vfs.SMBConfig{ID: id, Address: address, Share: cfg.Share, Root: cfg.ExportPath,
-			Username: auth.Username, Password: auth.Password, Guest: cfg.Guest})
-	case welcome.SourceWebDAV:
-		return vfs.NewWebDAV(vfs.WebDAVConfig{ID: id, URL: cfg.URL, Username: auth.Username, Password: auth.Password, BearerToken: token})
-	case welcome.SourceNFS:
-		port, _ := strconv.ParseUint(cfg.Port, 10, 16)
-		return vfs.NewNFS(ctx, id, nfs3.Config{Host: strings.Trim(cfg.Host, "[]"), Export: cfg.ExportPath, NFSPort: uint16(port)})
-	case welcome.SourceSFTP:
-		known := cfg.KnownHostsPath
-		if known == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return nil, err
-			}
-			known = filepath.Join(home, ".ssh", "known_hosts")
-		}
-		return vfs.NewSFTP(vfs.SFTPConfig{ID: id, Address: address, Root: cfg.ExportPath, Username: auth.Username,
-			Password: auth.Password, Passphrase: auth.Passphrase, PrivateKey: auth.PrivateKey, KnownHosts: []string{known}})
-	case welcome.SourceFTP:
-		return vfs.NewFTP(vfs.FTPConfig{ID: id, Address: address, Root: cfg.ExportPath, Username: auth.Username, Password: auth.Password, ExplicitTLS: cfg.UseTLS})
-	case welcome.SourceJellyfin, welcome.SourceEmby:
-		server := vfs.JellyfinConfig{ID: id, URL: cfg.URL, Token: token, UserID: cfg.UserID,
-			MaxBitrateMbps: a.Config.Int(config.KeyMediaServerMaxBitrateMbps)}
-		if cfg.Kind == welcome.SourceEmby {
-			return vfs.NewEmby(server)
-		}
-		return vfs.NewJellyfin(server)
-	case welcome.SourcePlex:
-		return vfs.NewPlex(vfs.PlexConfig{ID: id, URL: cfg.URL, Token: token})
-	default:
-		return nil, fmt.Errorf("unsupported source kind %q", cfg.Kind)
-	}
+	return source.Open(ctx, id, cfg, auth)
 }
 
 func (a *Application) AuthenticateJellyfinSource(ctx context.Context, kind welcome.SourceKind, serverURL, username, password string) (vfs.JellyfinAuthResult, error) {
@@ -236,6 +181,9 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 		}
 	}
 	auth = mergeCredentials(auth, supplied)
+	if source, ok := a.Plugins.BuiltinSource(cfg.Kind); ok {
+		cfg.PluginID = source.Manifest.Identifier
+	}
 	p, err := a.providerForSource(ctx, id, cfg, auth)
 	if err != nil {
 		return old, err
@@ -420,7 +368,8 @@ func (a *Application) restoreSources(ctx context.Context, autoScan bool) {
 func (a *Application) restoreSource(ctx context.Context, row library.Source) {
 	m := &a.media
 	m.sourceMu.Lock()
-	unchanged := sameSourceSettings(m.liveSources[row.ID], row)
+	_, active := a.Plugins.BuiltinSource(vfs.SourceKind(row.Kind))
+	unchanged := active && sameSourceSettings(m.liveSources[row.ID], row)
 	m.sourceMu.Unlock()
 	if unchanged {
 		return
@@ -443,8 +392,13 @@ func (a *Application) restoreSource(ctx context.Context, row library.Source) {
 	m.sourceMu.Lock()
 	defer m.changes.notify()
 	defer m.sourceMu.Unlock()
+	if _, active := a.Plugins.BuiltinSource(vfs.SourceKind(row.Kind)); !active && err == nil {
+		provider.Close()
+		provider = nil
+		err = fmt.Errorf("source plugin unavailable for %q", row.Kind)
+	}
 	current, readErr := a.LibraryDB.GetSource(ctx, row.ID)
-	if readErr != nil || !sameSourceSettings(current, row) || sameSourceSettings(m.liveSources[row.ID], row) {
+	if readErr != nil || !sameSourceSettings(current, row) || (err == nil && sameSourceSettings(m.liveSources[row.ID], row)) {
 		if err == nil {
 			provider.Close()
 		}
@@ -471,7 +425,9 @@ func (a *Application) sourceProvider(ctx context.Context, id string) (vfs.Provid
 		_ = a.Plugins.TriggerActivation("onSource:" + id)
 	}
 	if p, ok := a.VFSRegistry.Get(id); ok {
-		return p, nil
+		if _, enabled := a.Plugins.BuiltinSource(p.Kind()); enabled || p.Kind() == vfs.SourcePlugin || id == "beeplayer.offline" {
+			return p, nil
+		}
 	}
 	row, err := a.LibraryDB.GetSource(ctx, id)
 	if err != nil {
@@ -537,6 +493,7 @@ func (a *Application) probeLibraryMedia(ctx context.Context, provider vfs.Provid
 }
 
 type sourceScan struct {
+	root   string
 	done   chan struct{}
 	result library.ScanResult
 	err    error
@@ -551,11 +508,21 @@ func (m *mediaPlatform) beginSourceScan(id string) *sourceScan {
 }
 
 func (a *Application) ScanSource(ctx context.Context, id string) (library.ScanResult, error) {
+	return a.scanSourcePath(ctx, id, "")
+}
+
+func (a *Application) scanSourcePath(ctx context.Context, id, root string) (library.ScanResult, error) {
+	if clean, err := vfs.CleanPath(root); err != nil || clean != root {
+		return library.ScanResult{}, fs.ErrInvalid
+	}
 	ctx, done, err := a.mediaContext(ctx)
 	if err != nil {
 		return library.ScanResult{}, err
 	}
 	defer done()
+	if p, ok := a.VFSRegistry.Get(id); ok && !vfs.ScanAllowed(p) {
+		return library.ScanResult{}, nil
+	}
 	if row, err := a.LibraryDB.GetSource(ctx, id); err == nil && !row.ScanEnabled && row.Kind != string(vfs.SourcePlugin) {
 		return library.ScanResult{}, nil
 	}
@@ -563,6 +530,9 @@ func (a *Application) ScanSource(ctx context.Context, id string) (library.ScanRe
 	m.sourceMu.Lock()
 	if scan := m.scans[id]; scan != nil {
 		m.sourceMu.Unlock()
+		if scan.root != root {
+			return library.ScanResult{}, errors.New("another directory of this source is being scanned")
+		}
 		select {
 		case <-ctx.Done():
 			return library.ScanResult{}, ctx.Err()
@@ -571,10 +541,13 @@ func (a *Application) ScanSource(ctx context.Context, id string) (library.ScanRe
 		}
 	}
 	scan := m.beginSourceScan(id)
+	scan.root = root
 	m.sourceMu.Unlock()
 	m.changes.notify()
 	return a.runSourceScan(ctx, id, scan)
 }
+
+const mediaProgressNotifyInterval = 500 * time.Millisecond
 
 func (a *Application) runSourceScan(ctx context.Context, id string, scan *sourceScan) (result library.ScanResult, err error) {
 	m := &a.media
@@ -605,7 +578,7 @@ func (a *Application) runSourceScan(ctx context.Context, id string, scan *source
 	}
 	var lastNotify time.Time
 	var firstItemPublished bool
-	result, err = a.Library.Scan(ctx, id, "", func(progress library.ScanProgress) {
+	result, err = a.Library.Scan(ctx, id, scan.root, func(progress library.ScanProgress) {
 		m.sourceMu.Lock()
 		phaseChanged := m.scanProgress[id].Phase != progress.Phase
 		m.scanProgress[id] = progress
@@ -613,10 +586,13 @@ func (a *Application) runSourceScan(ctx context.Context, id string, scan *source
 		now := time.Now()
 		complete := progress.Phase == "scraping" && progress.ScrapeDone == progress.ScrapeTotal
 		firstItem := progress.Updated > 0 && !firstItemPublished
-		if firstItem || phaseChanged || complete || now.Sub(lastNotify) >= 150*time.Millisecond {
+		if firstItem || phaseChanged || complete {
 			firstItemPublished = firstItemPublished || firstItem
 			lastNotify = now
 			m.changes.notify()
+		} else if now.Sub(lastNotify) >= mediaProgressNotifyInterval {
+			lastNotify = now
+			m.changes.notifyProgress()
 		}
 	})
 	if result.ScrapeErr != nil {
@@ -651,6 +627,13 @@ func (a *Application) ScanAllSources(ctx context.Context) error {
 		seen[row.ID] = true
 		if row.ID == "" || row.ID == "beeplayer.offline" || !row.ScanEnabled {
 			continue
+		}
+		if row.Kind == string(vfs.SourcePlugin) {
+			if cfg, err := sourceSettings(row); err == nil && cfg.PluginID != "" {
+				if p := a.sourcePlugin(cfg.PluginID); p == nil || !p.Enabled {
+					continue
+				}
+			}
 		}
 		scanned++
 		if _, err := a.ScanSource(ctx, row.ID); err != nil {

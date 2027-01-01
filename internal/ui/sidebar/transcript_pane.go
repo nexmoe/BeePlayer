@@ -19,6 +19,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 type bilingualPreference struct {
@@ -1119,22 +1121,17 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 											)
 										}),
 									).
-									OnClick(func() {
-										bilingualMenuOpen.Set(!bilingualMenuOpen.Peek())
-									}).
 									Children(func() {
 										ui.Icon(sbIcon("chevron-down")).Style(s.Width(14), s.Height(14))
 									})
 
-								ui.PopoverBase(dropBtn, bilingualMenuOpen, func(panel ui.Element) {
+								darkStudioColors := func() studio.Colors { return studio.DarkColors }
+								bilingualMenu := dropBtn.MenuBase(bilingualMenuOpen)
+								bilingualMenu.Popup(func(panel ui.Element) {
 									panel.Style(
-										s.Padding(6),
-										s.Radius(8),
-										s.Background(tk.popupBg),
-										s.BorderWidth(1),
-										s.BorderColor(tk.popupBorder),
-										s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.55)}),
-										s.Overflow(s.Clip),
+										studio.PopoverPanelStyle(darkStudioColors, 210),
+										s.Gap(2),
+										s.Overflow(s.Scroll),
 										s.Dynamic(func() s.Attr {
 											maxW := float32(280)
 											minW := float32(210)
@@ -1148,98 +1145,102 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 											return s.Of(s.MinWidth(minW), s.MaxWidth(maxW))
 										}),
 									)
-									panel.Children(func() {
-										ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-											ui.Dynamic(func() {
-												candidates := secondaryTracksMemo.Get()
-												headerText := i18n.T("sidebar.transcript.secondarySubtitle")
-												if len(candidates) == 0 {
-													headerText = i18n.T("sidebar.transcript.noSecondarySubtitles")
-												}
-												ui.Box().Style(s.Padding(5, 8, 6, 8)).Children(func() {
-													ui.Text(headerText).Style(
-														s.FontSize(11.5),
-														s.FontWeight(s.Semibold),
-														s.TextColor(tk.textSecondary),
+									ui.Dynamic(func() {
+										candidates := secondaryTracksMemo.Get()
+										headerText := i18n.T("sidebar.transcript.secondarySubtitle")
+										if len(candidates) == 0 {
+											headerText = i18n.T("sidebar.transcript.noSecondarySubtitles")
+										}
+										ui.Box().Role(ui.RoleNone).Style(s.Padding(6, 12, 6, 12)).Children(func() {
+											ui.Text(headerText).Style(
+												s.FontSize(11.5),
+												s.FontWeight(s.Semibold),
+												s.TextColor(tk.textSecondary),
+											)
+										})
+
+										sel := activeSecondaryTrack.Get()
+										selKey := ""
+										if sel.ok {
+											selKey = trackIdentityKey(sel.track)
+										}
+										bilingualOn := showBilingual.Get()
+
+										for _, cand := range candidates {
+											tr := cand
+											trKey := trackIdentityKey(tr)
+											checked := bilingualOn && trKey == selKey
+											bilingualMenu.Item().
+												Label(trackDisplayLabel(tr)).
+												Style(
+													s.Direction(s.Horizontal),
+													s.Width(s.Fill),
+													s.Height(36),
+													s.MinHeight(36),
+													s.Padding(0, 12),
+													s.Radius(10),
+													s.Gap(8),
+													s.Align(s.Center),
+													s.Justify(s.Start),
+													s.Background(s.Transparent),
+													s.TextColor(tk.textPrimary),
+													s.Cursor(s.CursorPointer),
+													s.Hover(s.Background(tk.hoverBg)),
+													s.Focused(s.Background(tk.hoverBg), s.Scale(1.02)),
+												).
+												OnClick(func() {
+													rememberBilingual(bilingualPreference{
+														enabled:      true,
+														secondaryKey: trKey,
+													})
+												}).
+												Children(func() {
+													ui.Box().Role(ui.RoleNone).Style(s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+														if checked {
+															ui.Icon(sbIcon("check")).Style(s.Width(13), s.Height(13), s.TextColor(tk.accent))
+														}
+													})
+													ui.Text(trackDisplayLabel(tr)).Role(ui.RoleNone).Style(
+														s.Grow(1),
+														s.FontSize(13),
+														s.SingleLine(true),
+														s.TextColor(tk.textPrimary),
 													)
 												})
+										}
 
-												sel := activeSecondaryTrack.Get()
-												selKey := ""
-												if sel.ok {
-													selKey = trackIdentityKey(sel.track)
-												}
-												bilingualOn := showBilingual.Get()
-
-												for _, cand := range candidates {
-													tr := cand
-													trKey := trackIdentityKey(tr)
-													checked := bilingualOn && trKey == selKey
-													ui.ButtonBase().
-														Label(trackDisplayLabel(tr)).
-														Style(
-															s.Width(s.Fill),
-															s.Padding(6, 8),
-															s.Radius(5),
-															s.Gap(8),
-															s.Align(s.Center),
-															s.Background(s.Transparent),
-															s.TextColor(tk.textPrimary),
-															s.Cursor(s.CursorPointer),
-															s.Hover(s.Background(tk.hoverBg)),
-														).
-														OnClick(func() {
-															rememberBilingual(bilingualPreference{
-																enabled:      true,
-																secondaryKey: trKey,
-															})
-															bilingualMenuOpen.Set(false)
-														}).
-														Children(func() {
-															ui.Box().Style(s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-																if checked {
-																	ui.Icon(sbIcon("check")).Style(s.Width(13), s.Height(13), s.TextColor(tk.accent))
-																}
-															})
-															ui.Text(trackDisplayLabel(tr)).Style(
-																s.Grow(1),
-																s.FontSize(12.5),
-																s.SingleLine(true),
-																s.TextColor(tk.textPrimary),
-															)
-														})
-												}
-
-												if c.actions.LoadExternalSubDialog != nil {
-													ui.Box().Style(s.Height(1), s.Margin(4, 2), s.Background(tk.hairline))
-													ui.ButtonBase().
-														Label(i18n.T("sidebar.transcript.loadExternalSubtitle")).
-														Style(
-															s.Width(s.Fill),
-															s.Padding(6, 8),
-															s.Radius(5),
-															s.Gap(8),
-															s.Align(s.Center),
-															s.Background(s.Transparent),
-															s.TextColor(tk.textPrimary),
-															s.Cursor(s.CursorPointer),
-															s.Hover(s.Background(tk.hoverBg)),
-														).
-														OnClick(func() {
-															bilingualMenuOpen.Set(false)
-															c.actions.LoadExternalSubDialog(c.core)
-														}).
-														Children(func() {
-															ui.Icon(sbIcon("folder")).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary), s.NoShrink(true))
-															ui.Text(i18n.T("sidebar.transcript.loadExternalSubtitle")).Style(
-																s.Grow(1),
-																s.FontSize(12.5),
-																s.SingleLine(true),
-															)
-														})
-												}
-											})
-										})
+										if c.actions.LoadExternalSubDialog != nil {
+											bilingualMenu.Separator().Style(s.Width(s.Fill), s.Height(1), s.Margin(4, 8), s.Background(tk.hairline))
+											bilingualMenu.Item().
+												Label(i18n.T("sidebar.transcript.loadExternalSubtitle")).
+												Style(
+													s.Direction(s.Horizontal),
+													s.Width(s.Fill),
+													s.Height(36),
+													s.MinHeight(36),
+													s.Padding(0, 12),
+													s.Radius(10),
+													s.Gap(8),
+													s.Align(s.Center),
+													s.Justify(s.Start),
+													s.Background(s.Transparent),
+													s.TextColor(tk.textPrimary),
+													s.Cursor(s.CursorPointer),
+													s.Hover(s.Background(tk.hoverBg)),
+													s.Focused(s.Background(tk.hoverBg), s.Scale(1.02)),
+												).
+												OnClick(func() {
+													c.actions.LoadExternalSubDialog(c.core)
+												}).
+												Children(func() {
+													ui.Icon(sbIcon("folder")).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary), s.NoShrink(true))
+													ui.Text(i18n.T("sidebar.transcript.loadExternalSubtitle")).Role(ui.RoleNone).Style(
+														s.Grow(1),
+														s.FontSize(13),
+														s.SingleLine(true),
+													)
+												})
+										}
 									})
 								}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4, EdgeMargin: 8, SwallowOutside: true})
 							})
@@ -1619,10 +1620,10 @@ func (c *Controller) renderTranscriptEmptyState(iconName, title, desc string, sh
 		illus = emptyIllusBitmapSubtitles()
 	}
 
-	var actions []sidebarEmptyAction
+	var actions []emptystate.Action
 	if showLoadButton && c.actions.LoadExternalSubDialog != nil {
 		label := i18n.T("sidebar.transcript.loadExternalSubtitle")
-		actions = append(actions, sidebarEmptyAction{
+		actions = append(actions, emptystate.Action{
 			Label:   label,
 			Primary: true,
 			OnClick: func() {
@@ -1631,7 +1632,7 @@ func (c *Controller) renderTranscriptEmptyState(iconName, title, desc string, sh
 		})
 	}
 
-	renderSidebarEmptyState(sidebarEmptyStateConfig{
+	emptystate.Render(emptystate.Config{
 		Label:        "Transcript Empty State",
 		Illustration: illus,
 		Title:        title,

@@ -19,6 +19,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -124,14 +125,15 @@ func (w *InitialWindow) Show() *mygo.Window {
 
 	pref := readThemePref(w.cfg)
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:         i18n.T("win.initial.title"),
-		Width:         760,
-		Height:        480,
-		MinWidth:      520,
-		MinHeight:     340,
-		TitleBarStyle: mygo.TitleBarHiddenInset,
-		StateKey:      "beeplayer.initial",
-		Content:       ui.View(w.View),
+		Title:             i18n.T("win.initial.title"),
+		Width:             760,
+		Height:            480,
+		MinWidth:          520,
+		MinHeight:         340,
+		TitleBarStyle:     mygo.TitleBarHiddenInset,
+		HideWindowButtons: studio.UseCustomWindowControls(),
+		StateKey:          "beeplayer.initial",
+		Content:           ui.View(w.View),
 	})
 
 	w.mu.Lock()
@@ -754,10 +756,13 @@ func (w *InitialWindow) View() {
 					s.BorderWidth(0, 1, 0, 0),
 					s.Dynamic(func() s.Attr {
 						wc := colors()
-						topPad := float32(36)
+						topPad := float32(20)
 						if titleBar != nil {
-							if b := titleBar.Get().Bottom; b > 0 {
-								topPad = max(b+10, float32(36))
+							tb := titleBar.Get()
+							if tb.Left > 0 {
+								topPad = max(tb.Bottom+10, float32(36))
+							} else if tb.Right == 0 {
+								topPad = 36
 							}
 						}
 						return s.Of(
@@ -850,17 +855,17 @@ func (w *InitialWindow) View() {
 					}
 
 					ui.Column().Style(s.Gap(8), s.Align(s.Stretch)).Children(func() {
-						actionRow(i18n.T("win.initial.openBtn"), i18n.T("win.initial.openFileLabel"), "⌘O", "folder", func() {
+						actionRow(i18n.T("win.initial.openBtn"), i18n.T("win.initial.openFileLabel"), studio.FormatShortcut(true, false, "O"), "folder", func() {
 							if w.actions.OpenFileDialog != nil {
 								w.actions.OpenFileDialog(false)
 							}
 						})
-						actionRow(i18n.T("win.initial.openURL"), i18n.T("win.initial.openURL"), "⇧⌘O", "network", func() {
+						actionRow(i18n.T("win.initial.openURL"), i18n.T("win.initial.openURL"), studio.FormatShortcut(true, true, "O"), "network", func() {
 							if w.actions.OpenURLWindow != nil {
 								w.actions.OpenURLWindow(false)
 							}
 						})
-						actionRow(i18n.T("win.initial.settings"), i18n.T("win.initial.settings"), "⌘,", "cinema-settings", func() {
+						actionRow(i18n.T("win.initial.settings"), i18n.T("win.initial.settings"), studio.FormatShortcut(true, false, ","), "cinema-settings", func() {
 							if w.actions.OpenSettingsWindow != nil {
 								w.actions.OpenSettingsWindow("")
 							}
@@ -877,7 +882,6 @@ func (w *InitialWindow) View() {
 					s.MinWidth(0),
 					s.MinHeight(0),
 					s.Height(s.Fill),
-					s.Padding(16, 12, 10, 12),
 					s.Gap(8),
 					s.Align(s.Stretch),
 					s.Dynamic(func() s.Attr {
@@ -886,12 +890,20 @@ func (w *InitialWindow) View() {
 						if w.dragOver.Get() {
 							bg = wc.dragBg
 						}
-						return s.Background(bg)
+						var tb ui.TitleBar
+						if titleBar != nil {
+							tb = titleBar.Get()
+						}
+						topPad, rightPad := studio.DesktopHeaderInsets(tb, 16, 12)
+						return s.Of(
+							s.Padding(topPad, rightPad, 10, 12),
+							s.Background(bg),
+						)
 					}),
 				).
 				Children(func() {
 					// Draggable minimal header with quiet Clear link when entries exist
-					ui.Row().DragWindow().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(2, 6, 2, 6)).Children(func() {
+					ui.Row().DragWindow().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(2, 6, 2, 6)).Children(func() {
 						ui.Text(i18n.T("win.initial.recent")).Style(
 							s.Grow(1),
 							s.FontSize(11.5),
@@ -928,34 +940,44 @@ func (w *InitialWindow) View() {
 									ui.Text(i18n.T("common.clear")).Style(s.FontSize(11.5), s.FontWeight(s.Regular))
 								})
 						})
+						ui.Show(func() bool {
+							var tb ui.TitleBar
+							if titleBar != nil {
+								tb = titleBar.Get()
+							}
+							return studio.ShowCustomWindowControls(runtime.GOOS, tb)
+						}, func() {
+							studio.WindowControls(studio.WindowControlsOptions{
+								Window: func() *mygo.Window { w.mu.Lock(); defer w.mu.Unlock(); return w.win },
+								Colors: func() studio.Colors {
+									if isDark.Get() {
+										return studio.DarkColors
+									}
+									return studio.LightColors
+								},
+								ButtonSize: 26,
+								Radius:     13,
+								IconSize:   11.5,
+								Gap:        2,
+								ForceShow:  true,
+							})
+						})
 					})
 
 					// Subtle minimal inline filter (only shown when > 5 history entries exist)
 					ui.Show(func() bool { return len(w.recentEntries.Get()) > 5 }, func() {
 						ui.Box().Style(s.Width(s.Fill), s.Padding(0, 6)).Children(func() {
-							ui.TextInput(searchQuery).
-								Placeholder(i18n.T("win.initial.filterPlaceholder")).
-								Label(i18n.T("win.initial.filterLabel")).
-								Style(
-									s.Width(s.Fill),
-									s.Height(28),
-									s.MinHeight(28),
-									s.Padding(0, 10),
-									s.Radius(8),
-									s.BorderWidth(1),
-									s.FontSize(12),
-									ui.Animate(welcomeActionTransition),
-									s.Dynamic(func() s.Attr {
-										wc := colors()
-										return s.Of(
-											s.Background(wc.inputBg),
-											s.BorderColor(wc.inputBorder),
-											s.TextColor(wc.textPrimary),
-											s.Hover(s.Background(wc.inputHoverBg), s.BorderColor(wc.inputHoverBorder)),
-											s.Focused(s.Background(wc.inputFocusBg), s.BorderColor(wc.inputFocusBorder)),
-										)
-									}),
-								)
+							studio.PillSearchField(searchQuery, func() studio.Colors {
+								if colors().dark {
+									return studio.DarkColors
+								}
+								return studio.LightColors
+							}, studio.PillSearchFieldOptions{
+								Label:       i18n.T("win.initial.filterLabel"),
+								Placeholder: i18n.T("win.initial.filterPlaceholder"),
+								ClearLabel:  i18n.T("common.clear"),
+								ExtraStyle:  s.Width(s.Fill),
+							})
 						})
 					})
 

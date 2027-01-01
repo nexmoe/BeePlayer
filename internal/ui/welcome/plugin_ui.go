@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
@@ -69,6 +70,9 @@ func (w *WelcomeWindow) SetPluginUI(deps WelcomeDeps) {
 	w.deps.MountPluginWebView = deps.MountPluginWebView
 	w.deps.PluginSearchProviders = deps.PluginSearchProviders
 	w.deps.PluginSourceSchemas = deps.PluginSourceSchemas
+	w.deps.AvailableSourcePlugins = deps.AvailableSourcePlugins
+	w.deps.PrepareSourcePlugin = deps.PrepareSourcePlugin
+	w.deps.PrepareExistingSource = deps.PrepareExistingSource
 	w.deps.OnPluginAction = deps.OnPluginAction
 	w.deps.OnPluginRouteActivate = deps.OnPluginRouteActivate
 	active := w.pluginViewActive
@@ -127,6 +131,23 @@ func (w *WelcomeWindow) pluginSourceSchemas() []PluginSourceSchema {
 		return fn()
 	}
 	return nil
+}
+
+func (w *WelcomeWindow) pluginSourceChoices() []PluginSourceSchema {
+	w.pluginMu.RLock()
+	available := w.deps.AvailableSourcePlugins
+	w.pluginMu.RUnlock()
+	schemas := w.pluginSourceSchemas()
+	if available == nil {
+		return schemas
+	}
+	return append(slices.Clone(schemas), available()...)
+}
+
+// RefreshPluginLayout reapplies plugin settings without reloading the source,
+// invalidating the library index, or interrupting an active player.
+func (w *WelcomeWindow) RefreshPluginLayout() {
+	w.bumpPluginRev()
 }
 
 func (w *WelcomeWindow) bumpPluginRev() {
@@ -620,7 +641,7 @@ func (w *WelcomeWindow) renderPluginPageView(_ context.Context, activeRoute stri
 	scroll := w.scrollFor("plugin-route:" + activeRoute)
 	ui.ScrollView().
 		TrackScroll(scroll).
-		Label("Plugin Page " + activeRoute).
+		Label("Plugin Page "+activeRoute).
 		Style(
 			s.Grow(1),
 			s.MinHeight(0),
@@ -694,17 +715,13 @@ func (w *WelcomeWindow) renderPluginPageView(_ context.Context, activeRoute stri
 			}
 
 			// Empty fallback if neither SDUI nor WebView has been mounted yet.
-			studio.StudioCard("Plugin Page Empty Card", colors, s.Of(s.Padding(40, 20), s.Align(s.Center), s.Gap(8)), func() {
-				welcomeLineIcon("puzzle", 26, 1.5, studio.SubtleIconColor)
-				ui.Text(welcomeText("Plugin Page", "插件页面")).Style(
-					s.FontSize(14),
-					s.FontWeight(s.Semibold),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-				)
-				ui.Text(activeRoute).Style(
-					s.FontSize(12),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-				)
+			emptystate.Render(emptystate.Config{
+				Label:        "Plugin Page Empty Card",
+				Style:        s.MinHeight(s.Percent(100)),
+				Illustration: emptystate.PluginsIllustration(),
+				Title:        welcomeText("Plugin Page", "插件页面"),
+				Description:  activeRoute,
+				Colors:       studio.EmptyStatePalette(colors),
 			})
 		})
 	})

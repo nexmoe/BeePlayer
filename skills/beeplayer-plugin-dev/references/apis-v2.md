@@ -10,35 +10,115 @@ Check beeplayer.apiVersion >= 2 before using v2. Register providers globally. Us
 | `beeplayer.app` | implicit | getLocale, getPlatform, getVersion, listWindows, on, onLocaleChanged, onThemeChanged, onWindowClosed, onWindowFocused, onWindowOpened |
 | `beeplayer.app` | ui-windows | focusWindow, navigate |
 | `beeplayer.commands` | commands | execute, register, unregister |
+| `beeplayer.console` | implicit | debug, error, info, log, trace, warn |
+| `beeplayer.core` | implicit | getChapters, getHistory, getVersion, open, pause, playChapter, resume, seek, seekTo, setSpeed, setUIVisibility, stop |
+| `beeplayer.core` | show-osd | osd |
 | `beeplayer.danmaku` | beeplayer-danmaku | push, registerProvider, setConfig, setVisible |
 | `beeplayer.db` | storage-db | exec, migrate, query, transaction |
 | `beeplayer.dialogs` | show-alert | alert, confirm, prompt |
 | `beeplayer.dialogs` | ui-windows | open, showModal, showPopover, showSheet |
 | `beeplayer.downloads` | downloads | cancel, enqueue, list, onChange, pause, query, resume, subscribe |
+| `beeplayer.event` | implicit | off, on |
 | `beeplayer.extensions` | implicit | exportAPI, requireAPI |
 | `beeplayer.extman` | extman-call | call, invoke |
+| `beeplayer.file` | file-system | delete, exists, handle, list, read, showInFinder, trash, write |
+| `beeplayer.global` | implicit | createPlayerInstance, getLabel, onMessage, postMessage |
+| `beeplayer.http` | network-request | delete, download, get, patch, post, put, xmlrpc |
+| `beeplayer.i18n` | implicit | getLocale, t |
+| `beeplayer.input` | implicit | MOUSE, OTHER_MOUSE, PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL, RIGHT_MOUSE, getAllKeyBindings, normalizeKeyCode, onKeyDown, onKeyUp, onMouseDown, onMouseDrag, onMouseUp, onWheel |
 | `beeplayer.library` | beeplayer-library | registerDetailSection |
 | `beeplayer.library` | library-read | getDetail, listCollections, onProgress, onScanFinished, onWatched, query |
 | `beeplayer.library` | library-write | registerCollection |
+| `beeplayer.menu` | implicit | addItem, forceUpdate, item, items, removeAllItems, removeAt, separator |
 | `beeplayer.mpv.shaders` | mpv-shaders | register, enable, disable, setEnabled, unregister |
+| `beeplayer.overlay` | video-overlay | close, hide, isOpen, loadFile, onMessage, postMessage, setClickable, setContent, setFrame, setOpacity, setProperty, setStyle, show, simpleMode |
 | `beeplayer.player` | playback-control | control, open, pause, play, resume, seek, seekTo, setSpeed, stop |
 | `beeplayer.player` | playback-read | captureFrame, getSnapshot, list, listPlayers, onChange, onSnapshot, snapshot, subscribe |
+| `beeplayer.playlist` | implicit | add, count, list, move, play, playNext, playPrevious, registerMenuItemBuilder, remove |
 | `beeplayer.preferences` | implicit | get, onChange, set, sync |
 | `beeplayer.routes` | oauth-callback | onDeepLink, onOAuthCallback, register, registerDeepLink |
 | `beeplayer.routes` | ui-slots | navigate, pop, popRoute, push, pushRoute |
 | `beeplayer.scraper` | beeplayer-scraper | registerProvider |
 | `beeplayer.secrets` | secrets | delete, get, set |
+| `beeplayer.sidebar` | implicit | close, hide, isOpen, loadFile, onMessage, postMessage, setClickable, setContent, setFrame, setOpacity, setProperty, setStyle, show, simpleMode |
 | `beeplayer.source` | beeplayer-source | registerProvider |
 | `beeplayer.stage` | ui-slots | clearHUD, clearTimelineMarkers, clearTimelineSegments, setHUD, setTimelineMarkers, setTimelineSegments |
+| `beeplayer.standaloneWindow` | implicit | close, hide, isOpen, loadFile, onMessage, open, postMessage, setClickable, setContent, setFrame, setOpacity, setProperty, setStyle, show, simpleMode |
 | `beeplayer.state` | implicit | createStore, use |
+| `beeplayer.subtitle` | implicit | CUSTOM_IMPLEMENTATION, item, registerProvider |
 | `beeplayer.theme` | implicit | get, onChange |
 | `beeplayer.theme` | theme-override | override, patch, register, registerTheme, reset |
 | `beeplayer.transcript` | transcript-read | getCues, getCurrentCue, onActiveCueChanged, onCueChange |
 | `beeplayer.transcript` | transcript-write | clearAnnotations, registerProvider, setAnnotations, setTranslations |
 | `beeplayer.ui` | ui-modify | modifySlot, removeSlot |
 | `beeplayer.ui` | ui-slots | mount, patch, registerSurface, render |
+| `beeplayer.utils` | exec | exec |
+| `beeplayer.utils` | file-system | fileInPath, resolvePath |
+| `beeplayer.utils` | implicit | ERROR_BINARY_NOT_FOUND, ERROR_RUNTIME, chooseFile, open, preferredLocalizations |
+| `beeplayer.utils` | secrets | keychainRead, keychainWrite |
+| `beeplayer.utils` | show-alert | ask, prompt |
 | `beeplayer.vfs` | beeplayer-source | list, login, registerConfigSchema, registerMediaServerProvider, registerProvider, registerSource, resolveStream, stat |
 | `beeplayer.windows` | ui-windows | close, create, focus, hide, open, openModal, openPopover, openSheet, show, update |
+| `beeplayer.ws` | implicit | createServer, onConnectionStateUpdate, onMessage, onNewConnection, onStateUpdate, sendText, startServer |
+
+## Source library
+
+Declare the provider’s `library.categories` and `library.filters` as arrays of `{id, label}`. On playable list entries, return `categories` as IDs and `filters` as a map from field ID to string arrays. The native library derives options from indexed entries after a scan. Use `getMetadata(path, ctx)` for runtimeSec, genres, cast, directors, countries, rating, artworkUrl and backdropUrl. Artwork accepts an allowed HTTP(S) URL or a bundled file such as `asset:artwork/cover.webp`. Keep private addresses and headers out of all display fields.
+
+For on-demand browsing declare `library.catalog` with version 1, categories and optional sorts. Implement `queryCatalog` or `searchCatalog`, and `getCatalogDetail`. Use `scan: false` for catalog-only providers. Hybrid sources must supply a bounded `listForScan` with optional `catalogId` links. The host never uses `list` to scan a catalog. Each callback receives the current sourceId and config. Handle the aggregate category `all`, respect limit (default 30, at most 100 cards or 200 episode entries), and use opaque cursors. Return stable IDs and relative paths. Resolve fresh stream URLs only when the user plays. Per-route `adFilter` can supply adPaths and numeric fingerprints for VOD playlists.
+
+Declare `library.layout.preset` as media, minimal or empty. Contributions in `welcome.library.tabs` bind to categories and those in `welcome.library.filters` bind to fields. Use `ui-slots` for insert and `ui-modify` for hide or reorder within your own preset. Use a sharedKey to opt into a shared tab across providers.
+
+### Home sections
+
+Add up to six native sections per subscription through `library.layout.slots["welcome.home.sections"]`. Each insert requires `ui-slots` and `queryCatalog`. The host passes the section category as `req.category`. Use the implicit `all` or a value from `library.catalog.categories` such as `movies`, `series`, `videos` or `category:trending`. Declare custom IDs in `library.categories` too.
+
+Only Home inserts accept `presentation`. Omit it or use `"shelf"` for a horizontal row of up to 12 posters. Use `"ranking"` for a chart card previewing the first five results in provider order. Charts next to each other after slot resolution share a row. Each chart loads and retries independently. Selecting a chart title opens its scrollable list on Home and requests more results using `nextCursor`. Selecting an item opens its details.
+
+Home inserts can bind `settings` to keys in the same plugin's `settingsSchema`. Bind at least one field or omit the object. Keys start with an ASCII letter or digit and allow up to 64 ASCII letters, digits, dots, hyphens and underscores. Missing or invalid preferences leave the declared defaults in place.
+
+- `visible` names a toggle. A false value hides this section.
+- `presentation` names a select with string values `ranking` and `shelf`.
+- `order` names a select whose string values list the group's section IDs in display order, such as `theaters,hot` below. Only inserts from this provider on the same side of the same anchor with the same order key exchange their existing priorities. Other plugins keep their positions.
+
+For a public chart that is identical across subscriptions, set `sharedKey` on the insert. The host shows one section per provider and key, using the first browsable subscription in its stable order. Removing that subscription switches the section to the next eligible one. Different providers keep separate sections even when their keys match. Omit `sharedKey` for personalized or subscription-specific results.
+
+Use a unique key within the Home slot. Library tabs have a separate key namespace. Start the key with an ASCII letter or digit and use up to 64 characters total, allowing letters, digits, dots, hyphens and underscores.
+
+With `ui-modify`, even an index-only provider can hide or reorder built-in Home sections. Set `targetAnchor` to a built-in listed under `welcome.home.sections` in the [slot catalog](slots-catalog.md). For placement use `first`, `last`, `start`, `end`, or `before` / `after` with a built-in `anchor`. Only reorder requires placement. Keep mutation IDs unique within the slot.
+
+This `library` example uses both permissions.
+
+```json
+{
+  "categories": [{ "id": "trending", "label": "Trending" }, { "id": "theaters", "label": "In theaters" }],
+  "catalog": { "version": 1, "categories": ["category:trending", "category:theaters"] },
+  "layout": {
+    "preset": "media",
+    "slots": {
+      "welcome.home.sections": [
+        {
+          "id": "hot", "kind": "insert", "label": "Trending", "presentation": "ranking",
+          "category": "category:trending", "sharedKey": "public-trending",
+          "settings": { "visible": "showTrending", "presentation": "homeStyle", "order": "homeOrder" },
+          "placement": { "position": "before", "anchor": "builtin:welcome.home.recentlyAdded", "priority": 10 }
+        },
+        {
+          "id": "theaters", "kind": "insert", "label": "In theaters", "presentation": "ranking",
+          "category": "category:theaters", "sharedKey": "public-theaters",
+          "settings": { "presentation": "homeStyle", "order": "homeOrder" },
+          "placement": { "position": "before", "anchor": "builtin:welcome.home.recentlyAdded", "priority": 20 }
+        },
+        { "id": "hideVideos", "kind": "hide", "targetAnchor": "builtin:welcome.home.videos" },
+        {
+          "id": "moveMovies", "kind": "reorder", "targetAnchor": "builtin:welcome.home.movies",
+          "placement": { "position": "first" }
+        }
+      ]
+    }
+  }
+}
+```
 
 ## Manifest permissions
 

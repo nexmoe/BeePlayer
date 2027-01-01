@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -68,13 +68,20 @@ var General = MakeSubsystem("iina", "info.circle")
 // Logger is a thread-safe structured logger with an in-memory ring buffer,
 // optional file sink, and live subscribers for the LogWindow.
 type Logger struct {
-	mu          sync.RWMutex
-	enabled     bool
-	minLevel    Level
-	entries     []Entry
-	maxEntries  int
-	file        *os.File
+	mu            sync.RWMutex
+	enabled       bool
+	minLevel      Level
+	entries       []Entry
+	head, count   int
+	sessionEvents bool
+	// outputs is shared by producers and exclusive only during sink changes.
+	// Take it before mu. The writer goroutine never takes either lock.
+	outputs     sync.RWMutex
+	file        *logFile
 	writer      io.Writer
+	queue       chan writeRequest
+	done        chan error
+	dropped     atomic.Uint64
 	subscribers map[uint64]func(Entry)
 	nextSubID   uint64
 }
@@ -92,8 +99,7 @@ func New(maxEntries int) *Logger {
 	return &Logger{
 		enabled:     true,
 		minLevel:    LevelDebug,
-		entries:     make([]Entry, 0, 256),
-		maxEntries:  maxEntries,
+		entries:     make([]Entry, maxEntries),
 		writer:      os.Stderr,
 		subscribers: make(map[uint64]func(Entry)),
 	}
@@ -102,8 +108,12 @@ func New(maxEntries int) *Logger {
 // SetEnabled controls whether the logger accepts new entries.
 func (l *Logger) SetEnabled(enabled bool) {
 	l.mu.Lock()
+	drain := l.enabled && !enabled
 	l.enabled = enabled
 	l.mu.Unlock()
+	if drain {
+		_ = l.Flush()
+	}
 }
 
 func (l *Logger) Enabled() bool {
@@ -124,44 +134,12 @@ func (l *Logger) Level() Level {
 	return l.minLevel
 }
 
-// SetFile opens the given log file and tees all accepted logs to it.
-func (l *Logger) SetFile(path string) error {
+// SetSessionEvents keeps explicitly structured diagnostics in the session
+// log when the player preference disables ordinary verbose logging.
+func (l *Logger) SetSessionEvents(enabled bool) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.file != nil && l.file.Name() == path {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return err
-	}
-	if l.file != nil {
-		_ = l.file.Close()
-	}
-	l.file = f
-	return nil
-}
-
-// SetWriter overrides the console output writer (nil disables stderr printing).
-func (l *Logger) SetWriter(w io.Writer) {
-	l.mu.Lock()
-	l.writer = w
+	l.sessionEvents = enabled
 	l.mu.Unlock()
-}
-
-// Close closes any attached log file.
-func (l *Logger) Close() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.file != nil {
-		err := l.file.Close()
-		l.file = nil
-		return err
-	}
-	return nil
 }
 
 // Subscribe registers a live listener invoked for every new log entry.
@@ -182,44 +160,70 @@ func (l *Logger) Subscribe(fn func(Entry)) func() {
 func (l *Logger) Entries() []Entry {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	out := make([]Entry, len(l.entries))
-	copy(out, l.entries)
+	out := make([]Entry, l.count)
+	n := copy(out, l.entries[l.head:])
+	copy(out[n:], l.entries[:l.count-n])
 	return out
 }
 
 // Log records a message when logging is enabled and the message meets the level threshold.
 func (l *Logger) Log(sub Subsystem, level Level, msg string) {
+	l.record(sub, level, msg, false)
+}
+
+func (l *Logger) record(sub Subsystem, level Level, msg string, event bool) {
+	l.outputs.RLock()
 	l.mu.Lock()
-	if !l.enabled || level < l.minLevel {
+	ordinary := l.enabled && level >= l.minLevel
+	if !ordinary && !(event && l.sessionEvents) {
 		l.mu.Unlock()
+		l.outputs.RUnlock()
 		return
 	}
-	entry := Entry{
-		Time:      time.Now(),
-		Subsystem: sub.Name,
-		Icon:      sub.Icon,
-		Level:     level,
-		Message:   msg,
-	}
-	if len(l.entries) >= l.maxEntries {
-		copy(l.entries, l.entries[1:])
-		l.entries[len(l.entries)-1] = entry
+	entry := Entry{Time: time.Now(), Subsystem: sub.Name, Icon: sub.Icon, Level: level, Message: msg}
+	l.entries[(l.head+l.count)%len(l.entries)] = entry
+	if l.count == len(l.entries) {
+		l.head = (l.head + 1) % len(l.entries)
 	} else {
-		l.entries = append(l.entries, entry)
+		l.count++
 	}
-	line := entry.Format() + "\n"
-	if l.file != nil {
-		_, _ = io.WriteString(l.file, line)
+
+	var subs []func(Entry)
+	if len(l.subscribers) != 0 {
+		subs = make([]func(Entry), 0, len(l.subscribers))
+		for _, fn := range l.subscribers {
+			subs = append(subs, fn)
+		}
 	}
-	if l.writer != nil {
-		_, _ = io.WriteString(l.writer, line)
-	}
-	subs := make([]func(Entry), 0, len(l.subscribers))
-	for _, fn := range l.subscribers {
-		subs = append(subs, fn)
+	var pending writeRequest
+	if l.file != nil || (ordinary && l.writer != nil) {
+		if l.queue == nil {
+			l.startWriter()
+		}
+		req := writeRequest{entry: entry, fileOnly: !ordinary}
+		if level >= LevelError {
+			req.ack = make(chan error, 1)
+		}
+		select {
+		case l.queue <- req:
+			pending.ack = req.ack
+		default:
+			if req.ack != nil {
+				pending = req
+			} else {
+				l.dropped.Add(1)
+			}
+		}
 	}
 	l.mu.Unlock()
-
+	if pending.ack != nil {
+		// A saturated queue can block an error producer, never the history lock.
+		if pending.entry.Level >= LevelError {
+			l.queue <- pending
+		}
+		<-pending.ack
+	}
+	l.outputs.RUnlock()
 	for _, fn := range subs {
 		fn(entry)
 	}

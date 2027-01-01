@@ -1,4 +1,5 @@
 {
+  "beeplayerApiVersion": 1,
   "name": "iina-legacy",
   "author": {
     "name": "BeePlayer"

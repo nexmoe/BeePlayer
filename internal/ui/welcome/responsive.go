@@ -2,10 +2,12 @@ package welcome
 
 import (
 	"fmt"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -15,8 +17,9 @@ const (
 	MediumBreakpoint  float32 = 960
 
 	// Compact / phone chrome metrics (in DIPs).
-	CompactPagePadX float32 = 16
-	BottomNavHeight float32 = 58
+	CompactPagePadX     float32 = 16
+	CompactPagePadXWide float32 = 20
+	BottomNavHeight     float32 = 64
 )
 
 type welcomeLayoutMode int
@@ -67,7 +70,58 @@ func viewportSafeArea() ui.Insets {
 	return c.SafeArea().Get()
 }
 
+func viewportTitleBar() ui.TitleBar {
+	c := ui.Current()
+	if c == nil {
+		return ui.TitleBar{}
+	}
+	return c.TitleBar().Get()
+}
+
+func viewportReserved() ui.Reserved {
+	c := ui.Current()
+	if c == nil {
+		return ui.Reserved{}
+	}
+	return c.Reserved().Get()
+}
+
+// verticalBarEdge returns the iOS 27.1+ iPhone Duo vertical bar edge (SideLeft or SideRight)
+// when the system prefers a column navigation bar rather than a bottom bar.
+func verticalBarEdge() ui.Side {
+	return viewportReserved().VerticalBar
+}
+
+// isRightAlignedRail reports whether the 80 DIP Cinema icon rail should dock on the
+// trailing (right) edge per iPhone Duo's iOS 27.1+ Reserved.VerticalBar hint.
+func isRightAlignedRail() bool {
+	return !isCompactLayout() && verticalBarEdge() == ui.SideRight
+}
+
+// reservedTopOcclusionInsets inspects iPhone Duo's Reserved.Occlusions (such as the
+// inner display camera cutout) and returns extra leading/trailing padding so floating
+// header buttons never collide with the camera.
+func reservedTopOcclusionInsets(vw float32) (extraLeft, extraRight float32) {
+	if vw <= 0 {
+		return 0, 0
+	}
+	for _, occ := range viewportReserved().Occlusions {
+		if occ.W <= 0 || occ.H <= 0 || occ.Y > 72 {
+			continue
+		}
+		if occ.X+occ.W <= vw*0.45 {
+			extraLeft = max(extraLeft, occ.X+occ.W+8)
+		} else if occ.X >= vw*0.55 {
+			extraRight = max(extraRight, (vw-occ.X)+8)
+		}
+	}
+	return extraLeft, extraRight
+}
+
 func currentLayoutMode() welcomeLayoutMode {
+	if verticalBarEdge() != 0 && viewportWidth() >= 560 {
+		return layoutMedium
+	}
 	return layoutModeForWidth(viewportWidth())
 }
 
@@ -75,11 +129,74 @@ func isCompactLayout() bool {
 	return currentLayoutMode() == layoutCompact
 }
 
+func compactPagePadXForWidth(vw float32) float32 {
+	if vw >= 600 {
+		return 24
+	}
+	if vw >= 380 {
+		return CompactPagePadXWide
+	}
+	return CompactPagePadX
+}
+
 func currentPagePadX() float32 {
 	if isCompactLayout() {
-		return CompactPagePadX
+		return compactPagePadXForWidth(viewportWidth())
 	}
 	return PagePadX
+}
+
+// compactHeaderTopPad returns generous top clearance for compact headers.
+// Note: MyGo's root element already insets children by Context.SafeArea(), so
+// mobile viewports only need comfortable optical padding (12 DIP) instead of
+// double-adding safe.Top; narrow desktop windows clear window controls (tb.Bottom+12).
+func compactHeaderTopPad(tb ui.TitleBar) float32 {
+	if tb.Bottom > 0 {
+		return max(tb.Bottom+12, float32(18))
+	}
+	return 12
+}
+
+// compactHeaderRightPad returns right padding for a compact header row.
+// When topPad already clears tb.Bottom (e.g. Windows/Linux right-side caption
+// buttons at Y=0..32 while topPad >= 32), controls span the full width instead
+// of wasting tb.Right (138 DIP) on narrow windows.
+func compactHeaderRightPad(tb ui.TitleBar, topPad, padX float32) float32 {
+	if tb.Right > 0 && (tb.Bottom <= 0 || topPad < tb.Bottom) {
+		return max(tb.Right, padX)
+	}
+	return padX
+}
+
+// compactHeroTopPad returns top padding for the Home Spotlight editorial block in compact
+// mode so the Hero title clears the floating search pill with calm breathing room while
+// staying compact enough for short cover displays like iPhone Duo folded (466×678 DIP).
+func compactHeroTopPad(tb ui.TitleBar) float32 {
+	gap := float32(22)
+	if platform.IsShortViewport(viewportSize().Height) {
+		gap = 14
+	}
+	return compactHeaderTopPad(tb) + HeaderRowH + gap
+}
+
+// compactDetailHeroTopPad returns top padding for Detail Hero Content in compact mode so
+// the title clears the 36 DIP floating Back button cleanly across iPhone 17 & iPhone Duo.
+func compactDetailHeroTopPad(tb ui.TitleBar) float32 {
+	gap := float32(34)
+	if platform.IsShortViewport(viewportSize().Height) {
+		gap = 22
+	}
+	return compactHeaderTopPad(tb) + 36 + gap
+}
+
+// isMobileShortLandscape reports a wide mobile viewport with constrained height,
+// such as iPhone Duo unfolded landscape (951×669 DIP).
+func isMobileShortLandscape() bool {
+	if !platform.IsMobile() {
+		return false
+	}
+	sz := viewportSize()
+	return sz.Width >= CompactBreakpoint && platform.IsShortViewport(sz.Height)
 }
 
 func currentRailWidth() float32 {
@@ -89,11 +206,25 @@ func currentRailWidth() float32 {
 	return SidebarRailWidth
 }
 
+func currentRailLeftOffset() float32 {
+	if isCompactLayout() || isRightAlignedRail() {
+		return 0
+	}
+	return SidebarRailWidth
+}
+
+func currentRailRightOffset() float32 {
+	if isRightAlignedRail() {
+		return SidebarRailWidth
+	}
+	return 0
+}
+
 func bottomNavTotalHeight() float32 {
 	if !isCompactLayout() {
 		return 0
 	}
-	return BottomNavHeight + viewportSafeArea().Bottom
+	return BottomNavHeight
 }
 
 func clampedModalWidth(desktopWidth float32) float32 {
@@ -128,18 +259,37 @@ func clampedModalMaxHeight(desktopMaxH float32) float32 {
 
 // spotlightCardMetrics returns (activeW, inactiveW, cardH) for Home Hero expanding cards.
 // On desktop it preserves exact 332 / desktopInactiveW / 188 DIP geometry;
-// on compact widths (< 680 DIP) it clamps cleanly inside the viewport with a subtle next-card peek.
+// on compact widths (< 680 DIP) it adapts to iPhone 17 (402×874), iPhone Duo cover
+// (466×678), and iPhone Duo unfolded portrait (669×951).
 func spotlightCardMetrics(desktopInactiveW float32) (activeW, inactiveW, cardH float32) {
 	if !isCompactLayout() {
+		if isMobileShortLandscape() {
+			return 316, desktopInactiveW, 168
+		}
 		return 332, desktopInactiveW, 188
 	}
-	vw := viewportWidth()
-	avail := vw - 2*CompactPagePadX
-	activeW = min(float32(332), max(float32(220), avail-16))
-	if activeW > avail && avail > 180 {
-		activeW = avail
+	sz := viewportSize()
+	vw, vh := sz.Width, sz.Height
+	padX := compactPagePadXForWidth(vw)
+	avail := vw - 2*padX
+	switch platform.ClassifyPosture(vw, vh) {
+	case platform.PostureFoldableUnfoldedTal:
+		// iPhone Duo unfolded portrait (669×951 DIP): generous wide card + full peek.
+		return min(float32(380), max(float32(320), avail-160)), 140, 200
+	case platform.PostureFoldableCover:
+		// iPhone Duo folded cover (466×678 DIP): slightly shorter card so hero + shelf breathe.
+		return min(float32(328), max(float32(256), avail-64)), 118, 156
+	default:
+		activeW = min(float32(316), max(float32(240), avail-48))
+		if activeW > avail && avail > 180 {
+			activeW = avail
+		}
+		cardH = 174
+		if platform.IsShortViewport(vh) {
+			cardH = 152
+		}
+		return activeW, 112, cardH
 	}
-	return activeW, 104, 166
 }
 
 func shelfCardWidth(desktopW, minCompactW, peekMargin float32) float32 {
@@ -147,7 +297,8 @@ func shelfCardWidth(desktopW, minCompactW, peekMargin float32) float32 {
 		return desktopW
 	}
 	vw := viewportWidth()
-	avail := vw - 2*CompactPagePadX - peekMargin
+	padX := compactPagePadXForWidth(vw)
+	avail := vw - 2*padX - peekMargin
 	if avail < minCompactW {
 		avail = minCompactW
 	}
@@ -201,32 +352,36 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 		renderBadge    func()
 	}
 
+	cleanNavLabel := func(lbl string) string {
+		return strings.TrimSpace(strings.TrimRight(lbl, "…."))
+	}
+
 	items := []bottomNavSpec{
 		{
 			id:         NavHome,
-			label:      i18n.T("welcome.nav.home"),
-			shortLabel: i18n.T("welcome.nav.home"),
+			label:      cleanNavLabel(i18n.T("welcome.nav.home")),
+			shortLabel: cleanNavLabel(i18n.T("welcome.nav.home")),
 			icons:      builtinRailIconPair(NavHome),
 			active:     func() bool { return w.isRailNavActive(NavHome) },
 			onClick:    func() { w.SelectNav(NavHome) },
 		},
 		{
 			id:         NavAllMedia,
-			label:      i18n.T("welcome.group.library"),
-			shortLabel: i18n.T("welcome.group.library"),
+			label:      cleanNavLabel(i18n.T("welcome.group.library")),
+			shortLabel: cleanNavLabel(i18n.T("welcome.group.library")),
 			icons:      builtinRailIconPair(NavAllMedia),
 			active:     func() bool { return w.isRailNavActive(NavAllMedia) },
 			onClick:    func() { w.SelectNav(NavAllMedia) },
 		},
 		{
 			id:         NavSources,
-			label:      i18n.T("welcome.group.sources"),
-			shortLabel: i18n.T("welcome.group.sources"),
+			label:      cleanNavLabel(i18n.T("welcome.group.sources")),
+			shortLabel: cleanNavLabel(i18n.T("welcome.group.sources")),
 			icons:      builtinRailIconPair(NavSources),
 			active:     func() bool { return w.isRailNavActive(NavSources) },
 			onClick:    func() { w.SelectNav(NavSources) },
 			indicatorColor: func(pal railPalette) (s.Color, bool) {
-				_ = w.dataRev.Get()
+				_ = w.progressRev.Get()
 				var hasErr bool
 				for _, src := range w.sources() {
 					if src.Status == SourceScanning {
@@ -242,7 +397,7 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 				return s.Color{}, false
 			},
 			indicatorPulse: func() bool {
-				_ = w.dataRev.Get()
+				_ = w.progressRev.Get()
 				for _, src := range w.sources() {
 					if src.Status == SourceScanning {
 						return true
@@ -253,28 +408,31 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 		},
 		{
 			id:         NavDownloads,
-			label:      i18n.T("welcome.nav.downloads"),
-			shortLabel: i18n.T("welcome.nav.downloads"),
+			label:      cleanNavLabel(i18n.T("welcome.nav.downloads")),
+			shortLabel: cleanNavLabel(i18n.T("welcome.nav.downloads")),
 			icons:      builtinRailIconPair(NavDownloads),
 			active:     func() bool { return w.isRailNavActive(NavDownloads) },
 			onClick:    func() { w.SelectNav(NavDownloads) },
 			renderBadge: func() {
-				ui.Dynamic(func() {
+				ui.DynamicOn(func() int {
 					_ = w.dataRev.Get()
-					if w.deps.Downloads != nil {
-						if active := w.deps.Downloads.ActiveCount(); active > 0 {
-							renderRailCornerBadge("Active Downloads Badge", fmt.Sprintf("%d", active), "danger", colors)
-						}
+					if w.deps.Downloads == nil {
+						return 0
+					}
+					return w.deps.Downloads.ActiveCount()
+				}, func(active int) {
+					if active > 0 {
+						renderRailCornerBadge("Active Downloads Badge", fmt.Sprintf("%d", active), "danger", colors)
 					}
 				})
 			},
 		},
 		{
-			id:         "settings",
-			label:      i18n.T("welcome.footer.settings"),
-			shortLabel: i18n.T("welcome.footer.settings"),
+			id:         NavSettings,
+			label:      cleanNavLabel(i18n.T("welcome.footer.settings")),
+			shortLabel: cleanNavLabel(i18n.T("welcome.footer.settings")),
 			icons:      builtinRailIconPair("settings"),
-			active:     func() bool { return false },
+			active:     func() bool { return w.isRailNavActive(NavSettings) },
 			onClick:    w.triggerSettings,
 		},
 	}
@@ -288,14 +446,13 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Justify(s.SpaceAround),
-			s.Gap(2),
+			s.Gap(4),
 			s.BorderWidth(1, 0, 0, 0),
 			s.Dynamic(func() s.Attr {
 				pal := palette()
-				safe := viewportSafeArea()
 				return s.Of(
-					s.Height(BottomNavHeight+safe.Bottom),
-					s.Padding(6, 8, 6+safe.Bottom, 8),
+					s.Height(BottomNavHeight),
+					s.Padding(8, 12, 8, 12),
 					s.Background(pal.bg),
 					s.BorderColor(pal.divider),
 				)
@@ -304,38 +461,36 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 		for _, spec := range items {
 			it := spec
 			isActive := func() bool { return it.active != nil && it.active() }
+			hovered := ui.NewSignal(false)
 			ui.ButtonBase().
 				Label(it.label).
+				OnHover(hovered.Set).
 				OnClick(it.onClick).
 				Style(
 					s.Position(s.Relative),
 					s.Grow(1),
 					s.Width(0),
 					s.MinWidth(0),
-					s.Height(46),
+					s.Height(48),
 					s.Direction(s.Vertical),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Gap(2),
-					s.Radius(12),
+					s.Gap(4),
+					s.Background(s.Transparent),
 					s.Cursor(s.CursorPointer),
 					ui.Animate(railIconColorTransition),
 					s.Dynamic(func() s.Attr {
 						pal := palette()
 						if isActive() {
-							return s.Of(
-								s.Background(s.Transparent),
-								s.TextColor(pal.iconActive),
-							)
+							return s.TextColor(pal.iconActive)
 						}
 						return s.Of(
-							s.Background(s.Transparent),
 							s.TextColor(pal.iconInactive),
-							s.Hover(s.Background(pal.hoverBg), s.TextColor(pal.iconActive)),
+							s.Hover(s.TextColor(pal.iconActive)),
 						)
 					}),
 				).Children(func() {
-				// Icon pill slot with active Cupertino + Kubai highlight
+				// Cupertino-style sleek icon-only capsule pill (no chunky outer box behind icon+label)
 				ui.Box().
 					Role(ui.RoleNone).
 					Style(
@@ -350,6 +505,9 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 							pal := palette()
 							if isActive() {
 								return s.Background(pal.selectedBg)
+							}
+							if hovered.Get() {
+								return s.Background(pal.hoverBg)
 							}
 							return s.Background(s.Transparent)
 						}),
@@ -428,7 +586,7 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 					Style(
 						s.Width(s.Fill),
 						s.Padding(0, 2),
-						s.FontSize(10),
+						s.FontSize(10.5),
 						s.LineHeight(1.2),
 						s.SingleLine(true),
 						s.Ellipsis("…"),

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,7 +82,19 @@ func cloneValue(v any) any {
 		}
 		return cp
 	case []string:
-		return append([]string(nil), x...)
+		return slices.Clone(x)
+	case [][]string:
+		cp := slices.Clone(x)
+		for i, row := range cp {
+			cp[i] = slices.Clone(row)
+		}
+		return cp
+	case []map[string]any:
+		cp := slices.Clone(x)
+		for i, item := range cp {
+			cp[i] = cloneMap(item)
+		}
+		return cp
 	default:
 		return v
 	}
@@ -136,10 +149,10 @@ type SDUIComponentSpec struct {
 }
 
 var (
-	enumAlign    = []string{"start", "center", "end", "stretch"}
-	enumJustify  = []string{"start", "center", "end", "between", "around", "evenly"}
-	enumTone     = []string{"default", "primary", "secondary", "muted", "brand", "positive", "warning", "danger"}
-	enumVariant  = []string{"primary", "secondary", "ghost", "danger", "pill"}
+	enumAlign     = []string{"start", "center", "end", "stretch"}
+	enumJustify   = []string{"start", "center", "end", "between", "around", "evenly"}
+	enumTone      = []string{"default", "primary", "secondary", "muted", "brand", "positive", "warning", "danger"}
+	enumVariant   = []string{"primary", "secondary", "ghost", "danger", "pill"}
 	enumDirection = []string{"horizontal", "vertical"}
 )
 
@@ -676,10 +689,68 @@ var canonicalSDUIComponents = []SDUIComponentSpec{
 	},
 }
 
-var canonicalSDUIComponentMap = func() map[string]SDUIComponentSpec {
-	m := make(map[string]SDUIComponentSpec, len(canonicalSDUIComponents))
+const (
+	sduiPropAny uint8 = iota
+	sduiPropString
+	sduiPropNumber
+	sduiPropBoolean
+	sduiPropArray
+	sduiPropObject
+	sduiPropAction
+)
+
+type sduiPropRule struct {
+	spec     SDUIPropSpec
+	kind     uint8
+	hasEnum  bool
+}
+
+type sduiComponentRule struct {
+	spec      SDUIComponentSpec
+	props     map[string]*sduiPropRule
+	propsList []sduiPropRule
+	isHeading bool
+}
+
+func parseSDUIPropKind(t string) uint8 {
+	switch t {
+	case "string":
+		return sduiPropString
+	case "number":
+		return sduiPropNumber
+	case "boolean":
+		return sduiPropBoolean
+	case "array":
+		return sduiPropArray
+	case "object":
+		return sduiPropObject
+	case "action":
+		return sduiPropAction
+	default:
+		return sduiPropAny
+	}
+}
+
+// The schema is static. Build the property indexes once for all surfaces.
+var canonicalSDUIComponentMap = func() map[string]*sduiComponentRule {
+	m := make(map[string]*sduiComponentRule, len(canonicalSDUIComponents))
 	for _, spec := range canonicalSDUIComponents {
-		m[spec.Type] = spec
+		list := make([]sduiPropRule, len(spec.Props))
+		props := make(map[string]*sduiPropRule, len(spec.Props))
+		for i := range spec.Props {
+			list[i] = sduiPropRule{
+				spec:    spec.Props[i],
+				kind:    parseSDUIPropKind(spec.Props[i].Type),
+				hasEnum: len(spec.Props[i].Enum) > 0,
+			}
+			props[spec.Props[i].Name] = &list[i]
+		}
+		m[spec.Type] = &sduiComponentRule{
+			spec:      spec,
+			props:     props,
+			propsList: list,
+			isHeading: spec.Type == "heading",
+		}
 	}
 	return m
 }()
@@ -709,120 +780,153 @@ func AllSDUIComponents() []SDUIComponentSpec {
 
 // LookupSDUIComponent returns the component spec for typeName.
 func LookupSDUIComponent(typeName string) (SDUIComponentSpec, bool) {
-	spec, ok := canonicalSDUIComponentMap[typeName]
-	return spec, ok
+	rule, ok := canonicalSDUIComponentMap[typeName]
+	if !ok {
+		return SDUIComponentSpec{}, false
+	}
+	return rule.spec, true
 }
 
 // ValidateSDUITree validates an entire SDUI tree against AllSDUIComponents() and enforces maxNodes.
 func ValidateSDUITree(root *SDUINode, maxNodes int) error {
+	_, err := validateSDUITree(root, maxNodes)
+	return err
+}
+
+func validateSDUITree(root *SDUINode, maxNodes int) (int, error) {
 	if maxNodes <= 0 {
 		maxNodes = MaxSDUINodes
 	}
 	if root == nil {
-		return &SDUIValidationError{
+		return 0, &SDUIValidationError{
 			Code:    ErrCodeSDUISchema,
 			Path:    "$",
 			Message: "SDUI root node must not be nil",
 			Hint:    "Pass a valid container node such as column, row, or card.",
 		}
 	}
-	count := 0
-	var walk func(n *SDUINode, path string) error
-	walk = func(n *SDUINode, path string) error {
-		if n == nil {
-			return &SDUIValidationError{
-				Code:    ErrCodeSDUISchema,
-				Path:    path,
-				Message: "SDUI child node must not be nil",
-				Hint:    "Remove nil entries from children array.",
+	v := sduiValidator{limit: maxNodes}
+	if err := v.walk(root); err != nil {
+		// Only failed traversals record child indices, deepest first.
+		var path strings.Builder
+		path.WriteByte('$')
+		for _, i := range slices.Backward(v.failedPath) {
+			root = root.Children[i]
+			path.WriteString(".children[")
+			if root != nil && root.Key != "" {
+				path.WriteString(strconv.Quote(root.Key))
+			} else {
+				path.WriteString(strconv.Itoa(i))
 			}
+			path.WriteByte(']')
 		}
-		count++
-		if count > maxNodes {
-			return &SDUIValidationError{
-				Code:    ErrCodeSDUISchema,
-				Path:    path,
-				NodeKey: n.Key,
-				Message: fmt.Sprintf("SDUI tree exceeds active node limit of %d", maxNodes),
-				Hint:    "Use the virtualized 'list' component for large datasets instead of rendering thousands of nodes directly.",
-			}
-		}
-		spec, ok := canonicalSDUIComponentMap[n.Type]
-		if !ok {
-			return &SDUIValidationError{
-				Code:    ErrCodeSDUISchema,
-				Path:    path,
-				NodeKey: n.Key,
-				Message: fmt.Sprintf("unknown SDUI component type %q", n.Type),
-				Hint:    suggestSDUIComponentHint(n.Type),
-			}
-		}
-		if len(n.Children) > 0 && !spec.AllowsChildren {
-			return &SDUIValidationError{
-				Code:    ErrCodeSDUISchema,
-				Path:    path,
-				NodeKey: n.Key,
-				Message: fmt.Sprintf("component %q does not accept children", n.Type),
-				Hint:    "Use a container component (row, column, card, section) to wrap child nodes.",
-			}
-		}
-		if err := validateNodeProps(n, spec, path); err != nil {
-			return err
-		}
-		for i, ch := range n.Children {
-			chPath := fmt.Sprintf("%s.children[%d]", path, i)
-			if ch != nil && ch.Key != "" {
-				chPath = fmt.Sprintf("%s.children[%q]", path, ch.Key)
-			}
-			if err := walk(ch, chPath); err != nil {
-				return err
-			}
-		}
-		return nil
+		path.WriteString(err.Path)
+		err.Path = path.String()
+		return v.count, err
 	}
-	return walk(root, "$")
+	return v.count, nil
 }
 
-func validateNodeProps(n *SDUINode, spec SDUIComponentSpec, path string) error {
-	if len(n.Props) == 0 {
+type sduiValidator struct {
+	limit, count int
+	failedPath   []int
+}
+
+func (v *sduiValidator) walk(n *SDUINode) *SDUIValidationError {
+	if n == nil {
+		return &SDUIValidationError{
+			Code:    ErrCodeSDUISchema,
+			Message: "SDUI child node must not be nil",
+			Hint:    "Remove nil entries from children array.",
+		}
+	}
+	v.count++
+	if v.count > v.limit {
+		return &SDUIValidationError{
+			Code:    ErrCodeSDUISchema,
+			NodeKey: n.Key,
+			Message: fmt.Sprintf("SDUI tree exceeds active node limit of %d", v.limit),
+			Hint:    "Use the virtualized 'list' component for large datasets instead of rendering thousands of nodes directly.",
+		}
+	}
+	rule, ok := canonicalSDUIComponentMap[n.Type]
+	if !ok {
+		return &SDUIValidationError{
+			Code:    ErrCodeSDUISchema,
+			NodeKey: n.Key,
+			Message: fmt.Sprintf("unknown SDUI component type %q", n.Type),
+			Hint:    suggestSDUIComponentHint(n.Type),
+		}
+	}
+	if len(n.Children) > 0 && !rule.spec.AllowsChildren {
+		return &SDUIValidationError{
+			Code:    ErrCodeSDUISchema,
+			NodeKey: n.Key,
+			Message: fmt.Sprintf("component %q does not accept children", n.Type),
+			Hint:    "Use a container component (row, column, card, section) to wrap child nodes.",
+		}
+	}
+	if err := validateNodeProps(n, rule); err != nil {
+		return err
+	}
+	for i, ch := range n.Children {
+		if err := v.walk(ch); err != nil {
+			v.failedPath = append(v.failedPath, i)
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *sduiComponentRule) lookupProp(name string) *sduiPropRule {
+	if len(r.propsList) <= 8 {
+		for i := range r.propsList {
+			if r.propsList[i].spec.Name == name {
+				return &r.propsList[i]
+			}
+		}
 		return nil
 	}
-	propIndex := make(map[string]SDUIPropSpec, len(spec.Props))
-	for _, p := range spec.Props {
-		propIndex[p.Name] = p
+	return r.props[name]
+}
+
+func validateNodeProps(n *SDUINode, rule *sduiComponentRule) *SDUIValidationError {
+	if len(n.Props) == 0 {
+		return nil
 	}
 	for k, v := range n.Props {
 		if v == nil {
 			continue
 		}
 		// Allow internal test/debug hook props prefixed with "__" (e.g., __panic for Error Boundary testing).
-		if strings.HasPrefix(k, "__") {
+		if len(k) >= 2 && k[0] == '_' && k[1] == '_' {
 			continue
 		}
-		ps, ok := propIndex[k]
-		if !ok {
-			allowed := make([]string, len(spec.Props))
-			for i, p := range spec.Props {
+		pr := rule.lookupProp(k)
+		if pr == nil {
+			allowed := make([]string, len(rule.spec.Props))
+			for i, p := range rule.spec.Props {
 				allowed[i] = p.Name
 			}
 			return &SDUIValidationError{
 				Code:    ErrCodeSDUISchema,
-				Path:    path + ".props." + k,
+				Path:    ".props." + k,
 				NodeKey: n.Key,
 				Message: fmt.Sprintf("unknown prop %q on component %q", k, n.Type),
 				Hint:    fmt.Sprintf("Allowed props for %q: %s", n.Type, strings.Join(allowed, ", ")),
 			}
 		}
-		if err := validatePropValue(ps, v, path+".props."+k, n.Key); err != nil {
+		if err := validatePropValue(pr, v, n.Key); err != nil {
+			err.Path = ".props." + k
 			return err
 		}
 	}
-	if n.Type == "heading" {
+	if rule.isHeading {
 		if lv, ok := n.Props["level"]; ok && lv != nil {
 			if f, ok := toFloat64(lv); !ok || f < 1 || f > 4 {
 				return &SDUIValidationError{
 					Code:    ErrCodeSDUISchema,
-					Path:    path + ".props.level",
+					Path:    ".props.level",
 					NodeKey: n.Key,
 					Message: fmt.Sprintf("heading level %v out of range [1, 4]", lv),
 					Hint:    "Use an integer level between 1 and 4.",
@@ -833,79 +937,72 @@ func validateNodeProps(n *SDUINode, spec SDUIComponentSpec, path string) error {
 	return nil
 }
 
-func validatePropValue(ps SDUIPropSpec, v any, path, nodeKey string) error {
-	switch ps.Type {
-	case "string":
+func validatePropValue(pr *sduiPropRule, v any, nodeKey string) *SDUIValidationError {
+	switch pr.kind {
+	case sduiPropString:
 		sv, ok := v.(string)
 		if !ok {
 			return &SDUIValidationError{
 				Code:    ErrCodeSDUISchema,
-				Path:    path,
 				NodeKey: nodeKey,
-				Message: fmt.Sprintf("prop %q expects string, got %T", ps.Name, v),
-				Hint:    fmt.Sprintf("Pass a string for %q.", ps.Name),
+				Message: fmt.Sprintf("prop %q expects string, got %T", pr.spec.Name, v),
+				Hint:    fmt.Sprintf("Pass a string for %q.", pr.spec.Name),
 			}
 		}
-		if len(ps.Enum) > 0 && sv != "" && !slices.Contains(ps.Enum, sv) {
+		if pr.hasEnum && sv != "" && !slices.Contains(pr.spec.Enum, sv) {
 			return &SDUIValidationError{
 				Code:    ErrCodeSDUISchema,
-				Path:    path,
 				NodeKey: nodeKey,
-				Message: fmt.Sprintf("prop %q value %q is not valid", ps.Name, sv),
-				Hint:    fmt.Sprintf("Valid values: %s", strings.Join(ps.Enum, ", ")),
+				Message: fmt.Sprintf("prop %q value %q is not valid", pr.spec.Name, sv),
+				Hint:    fmt.Sprintf("Valid values: %s", strings.Join(pr.spec.Enum, ", ")),
 			}
 		}
-	case "number":
+	case sduiPropNumber:
 		if _, ok := toFloat64(v); !ok {
 			return &SDUIValidationError{
 				Code:    ErrCodeSDUISchema,
-				Path:    path,
 				NodeKey: nodeKey,
-				Message: fmt.Sprintf("prop %q expects number, got %T", ps.Name, v),
-				Hint:    fmt.Sprintf("Pass a numeric value for %q.", ps.Name),
+				Message: fmt.Sprintf("prop %q expects number, got %T", pr.spec.Name, v),
+				Hint:    fmt.Sprintf("Pass a numeric value for %q.", pr.spec.Name),
 			}
 		}
-	case "boolean":
+	case sduiPropBoolean:
 		if _, ok := v.(bool); !ok {
 			return &SDUIValidationError{
 				Code:    ErrCodeSDUISchema,
-				Path:    path,
 				NodeKey: nodeKey,
-				Message: fmt.Sprintf("prop %q expects boolean, got %T", ps.Name, v),
-				Hint:    fmt.Sprintf("Pass true or false for %q.", ps.Name),
+				Message: fmt.Sprintf("prop %q expects boolean, got %T", pr.spec.Name, v),
+				Hint:    fmt.Sprintf("Pass true or false for %q.", pr.spec.Name),
 			}
 		}
-	case "array":
+	case sduiPropArray:
 		switch v.(type) {
 		case []any, []string, [][]string, []map[string]any:
 		default:
 			return &SDUIValidationError{
 				Code:    ErrCodeSDUISchema,
-				Path:    path,
 				NodeKey: nodeKey,
-				Message: fmt.Sprintf("prop %q expects array, got %T", ps.Name, v),
-				Hint:    fmt.Sprintf("Pass a slice/array for %q.", ps.Name),
+				Message: fmt.Sprintf("prop %q expects array, got %T", pr.spec.Name, v),
+				Hint:    fmt.Sprintf("Pass a slice/array for %q.", pr.spec.Name),
 			}
 		}
-	case "object":
+	case sduiPropObject:
 		if _, ok := v.(map[string]any); !ok {
 			return &SDUIValidationError{
 				Code:    ErrCodeSDUISchema,
-				Path:    path,
 				NodeKey: nodeKey,
-				Message: fmt.Sprintf("prop %q expects object, got %T", ps.Name, v),
-				Hint:    fmt.Sprintf("Pass a JSON object map for %q.", ps.Name),
+				Message: fmt.Sprintf("prop %q expects object, got %T", pr.spec.Name, v),
+				Hint:    fmt.Sprintf("Pass a JSON object map for %q.", pr.spec.Name),
 			}
 		}
-	case "action":
+	case sduiPropAction:
 		switch v.(type) {
 		case string, map[string]any:
 		default:
 			return &SDUIValidationError{
 				Code:    ErrCodeSDUISchema,
-				Path:    path,
 				NodeKey: nodeKey,
-				Message: fmt.Sprintf("action prop %q expects string or object, got %T", ps.Name, v),
+				Message: fmt.Sprintf("action prop %q expects string or object, got %T", pr.spec.Name, v),
 				Hint:    `Use an action name string (e.g. "refresh") or object (e.g. {"action":"open","id":1}).`,
 			}
 		}
@@ -988,38 +1085,10 @@ func ApplySDUIPatches(root *SDUINode, ops []SDUIPatchOp, maxNodes int) (*SDUINod
 		case PatchSetProps:
 			target := findNodeByKey(next, op.TargetKey)
 			if target == nil {
-				return nil, &SDUIValidationError{
-					Code:    ErrCodeSDUISchema,
-					Path:    fmt.Sprintf("ops[%d]", idx),
-					NodeKey: op.TargetKey,
-					Message: fmt.Sprintf("setProps target key %q not found", op.TargetKey),
-					Hint:    "Ensure the target node has a stable 'key' in the current tree.",
-				}
+				return nil, missingPropsTarget(idx, op.TargetKey)
 			}
-			if op.Props != nil {
-				if target.Props == nil {
-					target.Props = make(map[string]any, len(op.Props))
-				}
-				for k, v := range op.Props {
-					if v == nil {
-						delete(target.Props, k)
-					} else {
-						target.Props[k] = cloneValue(v)
-					}
-				}
-			}
-			if op.Style != nil {
-				if target.Style == nil {
-					target.Style = make(map[string]any, len(op.Style))
-				}
-				for k, v := range op.Style {
-					if v == nil {
-						delete(target.Style, k)
-					} else {
-						target.Style[k] = cloneValue(v)
-					}
-				}
-			}
+			target.Props = mergeSDUIProps(target.Props, op.Props)
+			target.Style = mergeSDUIProps(target.Style, op.Style)
 
 		case PatchInsertChild:
 			if op.Node == nil {
@@ -1072,6 +1141,96 @@ func ApplySDUIPatches(root *SDUINode, ops []SDUIPatchOp, maxNodes int) (*SDUINod
 		return nil, err
 	}
 	return next, nil
+}
+
+func missingPropsTarget(idx int, key string) error {
+	return &SDUIValidationError{
+		Code:    ErrCodeSDUISchema,
+		Path:    fmt.Sprintf("ops[%d]", idx),
+		NodeKey: key,
+		Message: fmt.Sprintf("setProps target key %q not found", key),
+		Hint:    "Ensure the target node has a stable 'key' in the current tree.",
+	}
+}
+
+func mergeSDUIProps(dst, changes map[string]any) map[string]any {
+	if changes == nil {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string]any, len(changes))
+	}
+	for k, v := range changes {
+		if v == nil {
+			delete(dst, k)
+		} else {
+			dst[k] = cloneValue(v)
+		}
+	}
+	return dst
+}
+
+func copySDUIBranch(node *SDUINode) *SDUINode {
+	cp := *node
+	cp.Children = slices.Clone(node.Children)
+	return &cp
+}
+
+// copyPropsPath preserves first-match depth-first lookup. Since setProps
+// cannot change the tree shape, matching pointers identify shared nodes.
+// Copy each affected ancestor and child slice just once for the whole batch.
+func copyPropsPath(current, base *SDUINode, key string) (next, target *SDUINode) {
+	if key == "" || current.Key == key {
+		if current == base {
+			current = copySDUIBranch(current)
+		}
+		return current, current
+	}
+	for i, child := range current.Children {
+		replacement, found := copyPropsPath(child, base.Children[i], key)
+		if found == nil {
+			continue
+		}
+		if current == base {
+			current = copySDUIBranch(current)
+		}
+		current.Children[i] = replacement
+		return current, found
+	}
+	return current, nil
+}
+
+// Only published, validated trees can share unchanged branches. Public
+// ApplySDUIPatches still returns an independent, caller-mutable deep copy.
+func (s *SDUISurface) patchLocked(ops []SDUIPatchOp, maxNodes int) (*SDUINode, int, error) {
+	if s.tree == nil || s.nodeCount > maxNodes || slices.ContainsFunc(ops, func(op SDUIPatchOp) bool { return op.Op != PatchSetProps }) {
+		next, err := ApplySDUIPatches(s.tree, ops, maxNodes)
+		return next, CountSDUINodes(next), err
+	}
+	next := s.tree
+	changed := make([]*SDUINode, 0, 16)
+	for i, op := range ops {
+		var target *SDUINode
+		next, target = copyPropsPath(next, s.tree, op.TargetKey)
+		if target == nil {
+			return nil, 0, missingPropsTarget(i, op.TargetKey)
+		}
+		if op.Props != nil {
+			target.Props = mergeSDUIProps(maps.Clone(target.Props), op.Props)
+			changed = append(changed, target)
+		}
+		if op.Style != nil {
+			target.Style = mergeSDUIProps(maps.Clone(target.Style), op.Style)
+		}
+	}
+	// Validate final values only, as a later op may correct an earlier one.
+	// Rewalk a failed batch for the same diagnostic order and exact paths.
+	for _, target := range changed {
+		if validateNodeProps(target, canonicalSDUIComponentMap[target.Type]) != nil {
+			return nil, 0, ValidateSDUITree(next, maxNodes)
+		}
+	}
+	return next, s.nodeCount, nil
 }
 
 func findNodeByKey(n *SDUINode, key string) *SDUINode {
@@ -1142,13 +1301,13 @@ type SDUISurfaceKey struct {
 
 // SDUISurfaceSnapshot is an immutable inspection snapshot for DevTool & CLI `ui --tree`.
 type SDUISurfaceSnapshot struct {
-	PluginID        string        `json:"pluginId"`
-	SurfaceID       string        `json:"surfaceId"`
-	Revision        uint64        `json:"revision"`
-	NodeCount       int           `json:"nodeCount"`
-	LastPatchDur    time.Duration `json:"lastPatchDur"`
-	LastError       string        `json:"lastError,omitempty"`
-	Tree            *SDUINode     `json:"tree,omitempty"`
+	PluginID     string        `json:"pluginId"`
+	SurfaceID    string        `json:"surfaceId"`
+	Revision     uint64        `json:"revision"`
+	NodeCount    int           `json:"nodeCount"`
+	LastPatchDur time.Duration `json:"lastPatchDur"`
+	LastError    string        `json:"lastError,omitempty"`
+	Tree         *SDUINode     `json:"tree,omitempty"`
 }
 
 // SDUISurface holds the live validated tree and reactive version signal for one plugin surface.
@@ -1182,6 +1341,14 @@ func newSDUISurface(pluginID, surfaceID string) *SDUISurface {
 // VersionSignal returns the reactive MyGo signal incremented whenever the surface commits a batch.
 func (s *SDUISurface) VersionSignal() *ui.Signal[uint64] {
 	return s.version
+}
+
+// renderTree returns an immutable snapshot for internal rendering. Writers
+// publish a new root under the same lock and never mutate published nodes.
+func (s *SDUISurface) renderTree() *SDUINode {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.tree
 }
 
 // Tree returns a snapshot clone of the current validated tree.
@@ -1334,14 +1501,14 @@ func (st *SDUISurfaceStore) Render(pluginID, surfaceID string, tree *SDUINode) e
 	st.mu.RUnlock()
 
 	cloned := tree.Clone()
-	if err := ValidateSDUITree(cloned, maxNodes); err != nil {
+	nc, err := validateSDUITree(cloned, maxNodes)
+	if err != nil {
 		surf := st.GetOrCreate(pluginID, surfaceID)
 		surf.RecordError(err)
 		return err
 	}
 
 	surf := st.GetOrCreate(pluginID, surfaceID)
-	nc := CountSDUINodes(cloned)
 	surf.mu.Lock()
 	surf.tree = cloned
 	surf.nodeCount = nc
@@ -1363,17 +1530,12 @@ func (st *SDUISurfaceStore) Patch(pluginID, surfaceID string, ops []SDUIPatchOp)
 
 	surf := st.GetOrCreate(pluginID, surfaceID)
 	surf.mu.Lock()
-	curTree := surf.tree
-	surf.mu.Unlock()
-
-	next, err := ApplySDUIPatches(curTree, ops, maxNodes)
+	next, nc, err := surf.patchLocked(ops, maxNodes)
 	if err != nil {
-		surf.RecordError(err)
+		surf.lastError = err.Error()
+		surf.mu.Unlock()
 		return err
 	}
-
-	nc := CountSDUINodes(next)
-	surf.mu.Lock()
 	surf.tree = next
 	surf.nodeCount = nc
 	surf.revision++
@@ -1498,6 +1660,3 @@ func (st *SDUISurfaceStore) SurfaceSnapshot(pluginID, surfaceID string) (SDUISur
 	}
 	return surf.Snapshot(), true
 }
-
-// ensure maps import is used (maps.Clone is helpful for future helpers).
-var _ = maps.Clone[map[string]any]

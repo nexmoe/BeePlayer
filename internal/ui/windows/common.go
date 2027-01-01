@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -106,6 +107,40 @@ func resolvePalette(cfg *config.Store) theme.Palette {
 		systemDark = ui.Untrack(func() bool { return ctx.Theme().Dark })
 	}
 	return theme.ResolvePalette(pref, systemDark)
+}
+
+func windowStudioColors(cfg *config.Store) func() studio.Colors {
+	return func() studio.Colors {
+		pref := config.ThemeDark
+		if cfg != nil {
+			pref = config.Theme(cfg.Int(config.KeyThemeMaterial))
+		}
+		systemDark := true
+		if ctx := ui.Current(); ctx != nil {
+			systemDark = ctx.Theme().Dark
+		}
+		return studio.ResolveColors(pref, systemDark)
+	}
+}
+
+func windowSelect[V ui.ListValue[string]](cfg *config.Store, selected *ui.Signal[string], options V) *studio.SelectElement {
+	return studio.Select(selected, options, windowStudioColors(cfg))
+}
+
+func windowSelectNamed[V ui.ListValue[string]](cfg *config.Store, selected *ui.Signal[string], options V, name func(string) string) *studio.SelectElement {
+	return studio.SelectNamed(selected, options, name, windowStudioColors(cfg))
+}
+
+func windowCheckbox(cfg *config.Store, checked *ui.Signal[bool], label string) ui.Element {
+	return studio.Checkbox(checked, label, windowStudioColors(cfg))
+}
+
+func windowSegmented(cfg *config.Store, selected *ui.Signal[int], labels ...string) *studio.SegmentedElement {
+	return studio.Segmented(selected, labels, windowStudioColors(cfg))
+}
+
+func windowSearchInput(cfg *config.Store, value *ui.Signal[string]) *ui.TextInputElement {
+	return studio.SearchInput(value, windowStudioColors(cfg))
 }
 
 func windowRootStyle(cfg *config.Store) s.Attr {

@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -113,7 +114,7 @@ func (w *WelcomeWindow) renderRecentsHeaderRight(colors func() studio.Colors) {
 	ui.Row().Style(
 		s.Align(s.Center),
 		s.Justify(s.Start),
-		s.Gap(8),
+		s.Gap(10),
 		s.Dynamic(func() s.Attr {
 			if isCompactLayout() {
 				return s.Of(s.Width(s.Fill), s.MinWidth(0))
@@ -121,71 +122,25 @@ func (w *WelcomeWindow) renderRecentsHeaderRight(colors func() studio.Colors) {
 			return s.NoShrink(true)
 		}),
 	).Children(func() {
-		filterOptions := []string{
-			string(RecentsAll),
-			string(RecentsLocal),
-			string(RecentsNetwork),
+		filterOptions := []tvTabOption{
+			{id: string(RecentsAll), label: i18n.T("welcome.recents.filterAll")},
+			{id: string(RecentsLocal), label: i18n.T("welcome.recents.filterLocal")},
+			{id: string(RecentsNetwork), label: i18n.T("welcome.recents.filterNetwork")},
 		}
-		filterLabels := map[string]string{
-			string(RecentsAll):     i18n.T("welcome.recents.filterAll"),
-			string(RecentsLocal):   i18n.T("welcome.recents.filterLocal"),
-			string(RecentsNetwork): i18n.T("welcome.recents.filterNetwork"),
-		}
-		filterStr := ui.NewSignal(string(w.recentsFilter.Peek()))
-		ui.Watch(filterStr.Get, func(next, prev string) {
-			if next != prev && next != "" && RecentsFilter(next) != w.recentsFilter.Peek() {
-				w.recentsFilter.Set(RecentsFilter(next))
-			}
-		})
-		ui.Watch(w.recentsFilter.Get, func(next, _ RecentsFilter) {
-			if sNext := string(next); sNext != filterStr.Peek() {
-				filterStr.Set(sNext)
-			}
-		})
-		filterActive := func() bool { return w.recentsFilter.Get() != RecentsAll }
-		ui.Box().Style(
-			s.Position(s.Relative),
-			s.Dynamic(func() s.Attr {
-				if isCompactLayout() {
-					return s.Of(s.Grow(1), s.MinWidth(0))
+		renderTVSelectPopover(
+			"Recents Filter",
+			"sliders",
+			filterOptions,
+			func() string { return string(w.recentsFilter.Get()) },
+			func(id string) {
+				if id != "" && RecentsFilter(id) != w.recentsFilter.Peek() {
+					w.recentsFilter.Set(RecentsFilter(id))
 				}
-				return s.NoShrink(true)
-			}),
-		).Children(func() {
-			ui.SelectNamed(filterStr, filterOptions, func(v string) string {
-				if lbl, ok := filterLabels[v]; ok {
-					return lbl
-				}
-				return v
-			}).Label("Recents Filter").Style(
-				tvFilterSelectStyle(colors, filterActive),
-				s.Dynamic(func() s.Attr {
-					if isCompactLayout() {
-						return s.Of(s.Width(s.Fill), s.MinWidth(0))
-					}
-					return s.MinWidth(96)
-				}),
-			)
-			ui.Box().
-				Role(ui.RoleNone).
-				PassThrough(true).
-				Style(
-					s.Position(s.Absolute),
-					s.Top(0),
-					s.Bottom(0),
-					s.Left(12),
-					s.Width(14),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).Children(func() {
-				welcomeLineIcon("sliders", 13.5, 1.85, func(dark bool) s.Color {
-					if filterActive() {
-						return colors().Brand
-					}
-					return studio.MutedIconColor(dark)
-				})
-			})
-		})
+			},
+			func() bool { return w.recentsFilter.Get() != RecentsAll },
+			108,
+			colors,
+		)
 
 		ui.Show(func() bool {
 			_ = w.dataRev.Get()
@@ -205,46 +160,40 @@ func (w *WelcomeWindow) renderRecentsHeaderRight(colors func() studio.Colors) {
 					s.MinHeight(36),
 					s.Padding(0, 14),
 					s.Radius(18),
-					s.BorderWidth(1),
+					s.BorderWidth(0),
 					s.Align(s.Center),
 					s.Justify(s.Center),
+					s.NoShrink(true),
 					s.Cursor(s.CursorPointer),
 					ui.Animate(studio.RowTransition),
 					s.Dynamic(func() s.Attr {
 						sc := colors()
+						bg, _, _ := studio.PillSurfaceColors(sc)
+						if sc.Dark {
+							return s.Of(
+								s.Background(bg),
+								s.TextColor(sc.TextSecondary),
+								s.Hover(s.Background(sc.Danger.Alpha(0.16)), s.TextColor(sc.Danger)),
+								s.Focused(s.Background(sc.Danger.Alpha(0.20)), s.TextColor(sc.Danger), s.Scale(1.03)),
+							)
+						}
 						return s.Of(
-							s.Background(sc.CardBg),
-							s.BorderColor(sc.CardBorder),
+							s.Background(bg),
 							s.TextColor(sc.TextSecondary),
-							s.Hover(s.Background(sc.Danger.Alpha(0.10)), s.BorderColor(sc.Danger.Alpha(0.35)), s.TextColor(sc.Danger)),
+							s.Hover(s.Background(sc.Danger.Alpha(0.11)), s.TextColor(sc.Danger)),
+							s.Focused(s.Background(sc.Danger.Alpha(0.15)), s.TextColor(sc.Danger), s.Scale(1.03)),
 						)
 					}),
 				).
 				Children(func() {
-					ui.Text(i18n.T("welcome.recents.clearAll")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.SingleLine(true))
+					ui.Text(i18n.T("welcome.recents.clearAll")).Style(s.FontSize(13), s.FontWeight(s.Medium), s.SingleLine(true))
 				})
 		})
 	})
 }
 
-func (w *WelcomeWindow) renderRecentsContent(viewCtx context.Context, colors func() studio.Colors) {
+func (w *WelcomeWindow) renderRecentsContent(viewCtx context.Context, query string, colors func() studio.Colors) {
 	entries := filterRecentEntries(w.recentEntries(), w.recentsFilter.Get())
-	if len(entries) == 0 {
-		studio.StudioCard("Recents Empty Card", colors, s.Of(s.Padding(44, 24), s.Align(s.Center), s.Gap(10)), func() {
-			welcomeLineIcon("clock", 28, 1.5, studio.SubtleIconColor)
-			ui.Text(i18n.T("welcome.recents.emptyTitle")).Style(
-				s.FontSize(14),
-				s.FontWeight(s.Semibold),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-			)
-			ui.Text(i18n.T("welcome.recents.emptyHint")).Style(
-				s.FontSize(12),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-			)
-		})
-		return
-	}
-
 	urls := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if e.URL != "" {
@@ -252,6 +201,69 @@ func (w *WelcomeWindow) renderRecentsContent(viewCtx context.Context, colors fun
 		}
 	}
 	resolvedMeta := w.resolveHistoryMetadata(urls)
+
+	q := strings.TrimSpace(query)
+	if q != "" {
+		ql := strings.ToLower(q)
+		filtered := make([]model.HistoryEntry, 0, len(entries))
+		for _, e := range entries {
+			meta := resolvedMeta[e.URL]
+			if strings.Contains(strings.ToLower(e.Name), ql) ||
+				strings.Contains(strings.ToLower(e.URL), ql) ||
+				strings.Contains(strings.ToLower(meta.Title), ql) ||
+				strings.Contains(strings.ToLower(meta.Subtitle), ql) {
+				filtered = append(filtered, e)
+			}
+		}
+		entries = filtered
+	}
+
+	if len(entries) == 0 {
+		if q != "" {
+			emptystate.Render(emptystate.Config{
+				Label:        "Welcome Search Empty Card",
+				FillHeight:   true,
+				Illustration: emptystate.SearchIllustration(),
+				Title:        i18n.T("welcome.search.emptyTitle"),
+				Description:  i18n.T("welcome.search.emptyHint"),
+				Colors:       studio.EmptyStatePalette(colors),
+				Actions: []emptystate.Action{
+					{Label: i18n.T("welcome.search.searchAllMedia"), Primary: true, OnClick: func() {
+						w.libraryCategory.Set(CategoryAll)
+						w.libraryFacets.Set(nil)
+					}},
+					{Label: i18n.T("welcome.clearSearch"), OnClick: func() {
+						w.searchQuery.Set("")
+						w.requestLibrarySearchFocus()
+					}},
+				},
+			})
+			return
+		}
+		emptystate.Render(emptystate.Config{
+			Label:        "Recents Empty Card",
+			FillHeight:   true,
+			Illustration: emptystate.HistoryIllustration(),
+			Title:        i18n.T("welcome.recents.emptyTitle"),
+			Description:  i18n.T("welcome.recents.emptyHint"),
+			Colors:       studio.EmptyStatePalette(colors),
+		})
+		return
+	}
+
+	if q != "" {
+		ui.Box().Style(s.Width(s.Fill)).Children(func() {
+			ui.Text(i18n.Tf("welcome.search.totalCount", map[string]any{"count": len(entries)})).
+				Label("Welcome Search Results Count").
+				Style(
+					s.FontSize(12),
+					s.FontWeight(s.Medium),
+					s.FontFeatures("tnum"),
+					s.TextAlign(s.Start),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+				)
+		})
+	}
 
 	groups := GroupRecentsByTime(entries, time.Now())
 	for _, grp := range groups {
@@ -485,7 +497,7 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
 				ui.Text(title).
 					Role(ui.RoleNone).
-					Label("Recent Grid Title " + title).
+					Label("Recent Grid Title "+title).
 					Style(
 						s.FontSize(12.5),
 						s.LineHeight(1.32),
@@ -601,7 +613,7 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, colors func() st
 			).Children(func() {
 			ui.Box().
 				Role(ui.RoleNone).
-				Label("Recent Row Icon " + entry.Name).
+				Label("Recent Row Icon "+entry.Name).
 				Style(
 					s.Width(studio.CardIconBoxSize),
 					s.Height(studio.CardIconBoxSize),
@@ -614,7 +626,7 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, colors func() st
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
 				ui.Text(entry.Name).
 					Role(ui.RoleNone).
-					Label("Recent Row Title " + entry.Name).
+					Label("Recent Row Title "+entry.Name).
 					Style(
 						s.FontSize(13),
 						s.FontWeight(s.Medium),

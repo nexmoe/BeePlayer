@@ -19,7 +19,7 @@ import (
 )
 
 // LibraryPageState tracks live media library counts, manual scanning feedback,
-// keychain-backed TMDB API credentials, active scraper plugins, and artwork cache status.
+// keychain-backed TMDB/OMDb API credentials, and active scraper plugins.
 type LibraryPageState struct {
 	w *SettingsWindow
 
@@ -47,9 +47,6 @@ type LibraryPageState struct {
 	omdbTesting *ui.Signal[bool]
 	omdbStatus  *ui.Signal[string]
 	omdbIsErr   *ui.Signal[bool]
-
-	cacheStatus *ui.Signal[string]
-	cacheIsErr  *ui.Signal[bool]
 }
 
 func newLibraryPageState(w *SettingsWindow) *LibraryPageState {
@@ -73,8 +70,6 @@ func newLibraryPageState(w *SettingsWindow) *LibraryPageState {
 		omdbTesting:    ui.NewSignal(false),
 		omdbStatus:     ui.NewSignal(""),
 		omdbIsErr:      ui.NewSignal(false),
-		cacheStatus:    ui.NewSignal(""),
-		cacheIsErr:     ui.NewSignal(false),
 	}
 	ls.RefreshStats()
 	return ls
@@ -507,12 +502,6 @@ func (ls *LibraryPageState) TestOMDbAPIKey(ctx context.Context, rawKey string) e
 
 func (w *SettingsWindow) buildPageLibrary() *Page {
 	cfg := w.deps.Config
-	ls := w.libraryState
-	us := w.utilitiesState
-	const (
-		cacheBadgeMinW    = float32(72)
-		cacheClearBtnMinW = float32(68)
-	)
 
 	sections := []*Section{
 		{
@@ -582,7 +571,7 @@ func (w *SettingsWindow) buildPageLibrary() *Page {
 					StringRow(cfg, config.KeyDoubanMirrorURL,
 						i18n.T("settings.library.doubanMirror"),
 						i18n.T("settings.library.doubanMirrorDesc"),
-						"https://frodo.douban.com",
+						"https://m.douban.com/rexxar",
 						"douban", "豆瓣", "mirror", "proxy", "url", "scraper",
 					),
 				),
@@ -615,103 +604,6 @@ func (w *SettingsWindow) buildPageLibrary() *Page {
 					func(rc *renderCtx) { w.renderScrapePendingControl(rc) },
 					"scrape", "pending", "metadata", "poster", "tmdb", "bangumi", "tvmaze", "itunes", "refresh",
 				).WithIcon("sparkles"),
-			},
-		},
-		{
-			ID:    sectionID(PageLibrary, "Artwork & Poster Cache"),
-			Title: i18n.T("settings.library.sec.artworkCache"),
-			Items: []*Item{
-				InlineRow(
-					i18n.T("settings.storage.artworkCache"),
-					i18n.T("settings.storage.artworkCacheDesc"),
-					func(rc *renderCtx) {
-						ui.Badge(us.artworkCacheMB).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(cacheBadgeMinW))
-						ui.Button(i18n.T("common.clear")).
-							Label(i18n.T("settings.storage.clearArtworkLabel")).
-							Style(kubaiSecondaryBtnStyle(rc.sc), s.MinWidth(cacheClearBtnMinW)).
-							OnClick(func() {
-								var err error
-								if w.deps.Library != nil && w.deps.Library.Artwork != nil {
-									err = w.deps.Library.Artwork.Clear()
-								} else if w.deps.ArtworkCacheDir != "" {
-									err = clearDirectoryContents(w.deps.ArtworkCacheDir)
-								}
-								if err != nil {
-									ls.cacheIsErr.Set(true)
-									ls.cacheStatus.Set(i18n.Tf("settings.storage.artworkClearFailed", map[string]any{"err": err.Error()}))
-									return
-								}
-								us.RefreshStats()
-								ls.cacheIsErr.Set(false)
-								ls.cacheStatus.Set(i18n.T("settings.storage.artworkCleared"))
-							})
-					},
-					"artwork", "poster", "cover", "cache", "clear", "library",
-				).WithIcon("appearance"),
-			},
-		},
-		{
-			ID:        sectionID(PageLibrary, "Status"),
-			Frameless: true,
-			Visible:   func() bool { return ls.cacheStatus.Get() != "" },
-			Items: []*Item{
-				{
-					Render: func(rc *renderCtx) {
-						ui.Row().
-							Label("Library Status Banner").
-							Style(
-								s.Width(s.Fill),
-								s.Padding(10, 14),
-								s.Radius(10),
-								s.BorderWidth(1),
-								s.Align(s.Center),
-								s.Gap(10),
-								s.Dynamic(func() s.Attr {
-									sc := rc.sc()
-									if ls.cacheIsErr.Get() {
-										return s.Of(
-											s.Background(sc.danger.Alpha(0.10)),
-											s.BorderColor(sc.danger.Alpha(0.32)),
-										)
-									}
-									return s.Of(
-										s.Background(sc.positive.Alpha(0.10)),
-										s.BorderColor(sc.positive.Alpha(0.32)),
-									)
-								}),
-							).Children(func() {
-							ui.Text(ls.cacheStatus).Style(
-								s.Grow(1),
-								s.MinWidth(0),
-								s.FontSize(12),
-								s.FontWeight(s.Medium),
-								s.Dynamic(func() s.Attr {
-									sc := rc.sc()
-									if ls.cacheIsErr.Get() {
-										return s.TextColor(sc.danger)
-									}
-									return s.TextColor(sc.positive)
-								}),
-							)
-							ui.ButtonBase().
-								Label(i18n.T("settings.plugin.dismissNotice")).
-								OnClick(func() { ls.cacheStatus.Set("") }).
-								Style(
-									s.Width(20),
-									s.Height(20),
-									s.Radius(10),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Cursor(s.CursorPointer),
-									s.Dynamic(func() s.Attr {
-										return s.Hover(s.Background(rc.sc().hoverBg))
-									}),
-								).Children(func() {
-								kubaiLineIconView("circle-x", 14, 1.75, kubaiSubtleIconColor)
-							})
-						})
-					},
-				},
 			},
 		},
 	}

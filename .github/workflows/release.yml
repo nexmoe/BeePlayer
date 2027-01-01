@@ -297,20 +297,31 @@ jobs:
             echo "::warning::Update keys are absent. This build has no signed update feed."
           fi
           date=$(git show -s --format=%cs "$BUILD_COMMIT")
-          export MYGO_LDFLAGS="-X main.Version=$BEEPLAYER_VERSION -X main.Commit=$BUILD_COMMIT -X main.BuildDate=$date"
+          export GOFLAGS="${GOFLAGS:-} -mod=readonly -trimpath"
+          export MYGO_LDFLAGS="-s -w -X main.Version=$BEEPLAYER_VERSION -X main.Commit=$BUILD_COMMIT -X main.BuildDate=$date"
           mygo build -platform "$PLATFORM" -version "$BEEPLAYER_VERSION" -o "$RUNNER_TEMP/beeplayer-build"
           dist="$RUNNER_TEMP/beeplayer-build/$TARGET"
           mkdir release-assets
           shopt -s nullglob
           case "$TARGET" in
             darwin-arm64)
-              test -f "$dist/BeePlayer.app/Contents/MacOS/BeePlayer"
-              test -x "$dist/BeePlayer.app/Contents/MacOS/beeplayer-cli"
-              test -x "$dist/BeePlayer.app/Contents/MacOS/beeplayer-plugin"
+              bin="$dist/BeePlayer.app/Contents/MacOS"
+              test -x "$bin/BeePlayer"
+              for command in beeplayer-cli beeplayer-plugin; do
+                test -x "$bin/$command"
+                test "$(readlink "$bin/$command")" = BeePlayer
+              done
               test -s "$dist/BeePlayer.app/Contents/Resources/AppIcon.icns"
               plutil -lint "$dist/BeePlayer.app/Contents/Info.plist"
               codesign --verify --deep --strict "$dist/BeePlayer.app"
               go run ./scripts/build_macos_app.go -arch arm64 -verify-lgpl "$dist/BeePlayer.app"
+              "$bin/BeePlayer" --version | grep -F "BeePlayer $BEEPLAYER_VERSION ("
+              test "$("$bin/beeplayer-cli" --version)" = "beeplayer-cli $BEEPLAYER_VERSION"
+              "$bin/beeplayer-plugin" --help
+              links=$(mktemp -d "$RUNNER_TEMP/beeplayer-links.XXXXXXXX")
+              ln -s "$bin/beeplayer-cli" "$links/beeplayer-cli"
+              test "$("$links/beeplayer-cli" --version)" = "beeplayer-cli $BEEPLAYER_VERSION"
+              gzip -t "$dist/BeePlayer.app/Contents/Resources/MediaNotices/ffmpeg/config.log.gz"
               ditto -c -k --keepParent "$dist/BeePlayer.app" "release-assets/BeePlayer-$BEEPLAYER_VERSION-macos-arm64.zip"
               cp "$dist/"*.dmg "$RUNNER_TEMP/beeplayer-darwin-arm64-media-sources.tar.gz" release-assets/
               ;;

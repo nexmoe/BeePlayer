@@ -1,4 +1,4 @@
-const api = iina.preferences.get("apiBase")
+const api = beeplayer.preferences.get("apiBase")
 const headers = { "User-Agent": "BeePlayer/0.2 Bangumi plugin" }
 function candidate(subject) {
   return {
@@ -13,19 +13,19 @@ beeplayer.scraper.registerProvider({
   name: "Bangumi",
   kinds: ["series"],
   async search({ title }) {
-    const { data } = await iina.http.post(api + "/v0/search/subjects", {
+    const { data } = await beeplayer.http.post(api + "/v0/search/subjects", {
       headers: { ...headers, "Content-Type": "application/json" },
       data: { keyword: title, filter: { type: [2] } }
     })
     return data.data.map(candidate)
   },
   async getDetail({ externalId }) {
-    const { data } = await iina.http.get(api + "/v0/subjects/" + encodeURIComponent(externalId), { headers })
+    const { data } = await beeplayer.http.get(api + "/v0/subjects/" + encodeURIComponent(externalId), { headers })
     return { ...candidate(data), overview: data.summary, rating: data.rating?.score, posterUrl: data.images?.large }
   },
   async getSeason({ externalId, season }) {
     if (season !== 1) return []
-    const { data } = await iina.http.get(api + "/v0/episodes", {
+    const { data } = await beeplayer.http.get(api + "/v0/episodes", {
       headers, params: { subject_id: externalId, type: 0, limit: 100 }
     })
     return data.data.map(ep => ({

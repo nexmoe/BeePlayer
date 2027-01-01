@@ -59,10 +59,23 @@ func TestUserChangesWindowPlaybackBehavior(t *testing.T) {
 		if tt.HasText("Seeking…") {
 			t.Fatal("seeking indicator remained visible")
 		}
-		w.snapSig.Set(player.Snapshot{State: model.StatePlaying, IsNetworkResource: true, PausedForCache: true})
+		snap := player.Snapshot{
+			State: model.StatePlaying, IsNetworkResource: true, PausedForCache: true,
+			CacheUsed: 13.6 * (1 << 20),
+		}
+		w.snapSig.Set(snap)
 		tt.Frame()
 		if !tt.HasText("Buffering…") {
 			t.Fatalf("buffering indicator missing: %v", tt.Texts())
+		}
+		if tt.HasText("13.6 MB") {
+			t.Fatalf("buffering indicator showed previously played bytes: %v", tt.Texts())
+		}
+		snap.CacheForwardBytes, snap.CacheDuration = 1536<<10, 3.2
+		w.snapSig.Set(snap)
+		tt.Frame()
+		if !tt.HasText("1.5 MB (3.2s)") {
+			t.Fatalf("buffering indicator omitted forward cache: %v", tt.Texts())
 		}
 		if err := cfg.Set(config.KeyShowBufferingThrobber, false); err != nil {
 			t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -229,6 +230,7 @@ func TestScrapedRemoteVFSSeriesPlaylistLazyResolveAndAutoNext(t *testing.T) {
 		return len(s.Playlist) == 3 &&
 			s.CurrentPlaylistIndex == 1 &&
 			s.Title == "S01E02 · Second" &&
+			s.DisplayTitle(true) == "Remote Show · S01E02 · Second" &&
 			len(s.SubTracks) == 1
 	})
 
@@ -236,6 +238,7 @@ func TestScrapedRemoteVFSSeriesPlaylistLazyResolveAndAutoNext(t *testing.T) {
 	waitForPlayback(t, core, func(s player.Snapshot) bool {
 		return s.CurrentPlaylistIndex == 2 &&
 			s.Title == "S01E03 · Third" &&
+			s.DisplayTitle(true) == "Remote Show · S01E03 · Third" &&
 			len(s.SubTracks) == 1
 	})
 }
@@ -315,5 +318,74 @@ func TestWelcomeSeriesCardAndDetailTargetInProgressEpisode(t *testing.T) {
 	}
 	if got := det.Seasons[0].Episodes[2].LastPlayedAt; !got.Equal(now) {
 		t.Fatalf("ep3 LastPlayedAt = %v, want %v", got, now)
+	}
+}
+
+func TestWriteMediaProgressSkipsRoutineMidPlaybackRefresh(t *testing.T) {
+	ctx := t.Context()
+	cfg, err := config.OpenStore("")
+	checkPluginE2E(t, err)
+	db, err := library.Open(ctx, filepath.Join(t.TempDir(), "library.db"))
+	checkPluginE2E(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	a := &Application{Config: cfg, LibraryDB: db}
+
+	var notifies atomic.Int32
+	unsub := a.media.changes.subscribe(func() { notifies.Add(1) })
+	defer unsub()
+
+	origin := mediaOrigin{key: "file-episode-1"}
+
+	// 1. First progress entry must notify Welcome so Continue Watching picks it up.
+	checkPluginE2E(t, a.writeMediaProgress(ctx, origin, player.TrackedProgress{
+		Position: 5, Duration: 1800,
+	}))
+	if got := notifies.Load(); got != 1 {
+		t.Fatalf("first progress notify count = %d, want 1", got)
+	}
+
+	// 2. Routine 5-second checkpoints during active playback must persist to SQLite
+	// without firing a full WelcomeWindow library refresh every 5 seconds.
+	for _, pos := range []float64{10, 15, 20, 25} {
+		checkPluginE2E(t, a.writeMediaProgress(ctx, origin, player.TrackedProgress{
+			Position: pos, Duration: 1800,
+		}))
+	}
+	if got := notifies.Load(); got != 1 {
+		t.Fatalf("routine playing checkpoints fired %d extra Welcome refreshes, want 0", got-1)
+	}
+	saved, err := a.LibraryDB.GetWatchProgress(ctx, origin.key)
+	checkPluginE2E(t, err)
+	if saved.PositionSec != 25 {
+		t.Fatalf("saved position = %v, want 25", saved.PositionSec)
+	}
+
+	// 3. Pause, watched transition, and final checkpoint must notify immediately.
+	checkPluginE2E(t, a.writeMediaProgress(ctx, origin, player.TrackedProgress{
+		Position: 30, Duration: 1800, Paused: true,
+	}))
+	if got := notifies.Load(); got != 2 {
+		t.Fatalf("paused progress notify count = %d, want 2", got)
+	}
+
+	checkPluginE2E(t, a.writeMediaProgress(ctx, origin, player.TrackedProgress{
+		Position: 1800, Duration: 1800, Watched: true,
+	}))
+	if got := notifies.Load(); got != 3 {
+		t.Fatalf("watched transition notify count = %d, want 3", got)
+	}
+
+	checkPluginE2E(t, a.writeMediaProgress(ctx, origin, player.TrackedProgress{
+		Position: 1800, Duration: 1800, Watched: true, Final: true,
+	}))
+	if got := notifies.Load(); got != 4 {
+		t.Fatalf("final progress notify count = %d, want 4", got)
+	}
+
+	checkPluginE2E(t, a.writeMediaProgress(ctx, origin, player.TrackedProgress{
+		Position: 5, Duration: 1800, Started: true,
+	}))
+	if got := notifies.Load(); got != 5 {
+		t.Fatalf("starting a previously played episode sent %d total notifications, want 5", got)
 	}
 }

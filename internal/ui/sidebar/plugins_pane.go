@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 )
 
 func (c *Controller) sidebarPluginsSorted() []*plugin.ManagedPlugin {
@@ -29,9 +30,9 @@ func (c *Controller) renderPluginsPane(panelWidth ui.Reader[float32]) {
 				list := c.sidebarPluginsSorted()
 				tk := c.tokensTracked()
 				if len(list) == 0 {
-					var actions []sidebarEmptyAction
+					var actions []emptystate.Action
 					if c.actions.OpenSettingsWindow != nil {
-						actions = append(actions, sidebarEmptyAction{
+						actions = append(actions, emptystate.Action{
 							Label:   i18n.T("sidebar.managePlugins"),
 							Primary: true,
 							OnClick: func() {
@@ -39,9 +40,9 @@ func (c *Controller) renderPluginsPane(panelWidth ui.Reader[float32]) {
 							},
 						})
 					}
-					renderSidebarEmptyState(sidebarEmptyStateConfig{
+					emptystate.Render(emptystate.Config{
 						Label:        "Plugins Empty State",
-						Illustration: emptyIllusPlugins(),
+						Illustration: emptystate.PluginsIllustration(),
 						Title:        i18n.T("sidebar.noPluginTabs"),
 						Description:  i18n.T("sidebar.noPluginTabsHint"),
 						Actions:      actions,

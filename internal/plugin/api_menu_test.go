@@ -20,7 +20,7 @@ func TestMenuAPI(t *testing.T) {
 		}
 		defer i.Close()
 		// When a script adds an item and the host activates it.
-		_, e = i.Eval(`globalThis.clicked=''; iina.menu.addItem(iina.menu.item('Open',()=>clicked='yes'));`)
+		_, e = i.Eval(`globalThis.clicked=''; beeplayer.menu.addItem(beeplayer.menu.item('Open',()=>clicked='yes'));`)
 		if e != nil {
 			t.Fatal(e)
 		}

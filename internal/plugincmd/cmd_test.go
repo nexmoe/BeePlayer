@@ -24,7 +24,7 @@ func write(t *testing.T, path, data string) {
 }
 
 func TestCheck(t *testing.T) {
-	t.Run("user receives precise permission, slot and compatibility diagnostics", func(t *testing.T) {
+	t.Run("user receives precise permission, slot and source diagnostics", func(t *testing.T) {
 		// Given a mixture of guarded calls, inert strings and unsafe literals.
 		dir := t.TempDir()
 		command(t, dir, 0, "new", "demo", "--template=v2-basic")
@@ -35,15 +35,15 @@ if (enabled) { beeplayer.state.use("ok"); }
 beeplayer.ui.mount("main.osc.rigth","x",()=>{});
 beeplayer.ui.modifySlot("settings.page.plugin", {kind:"hide"});
 beeplayer.ui.render("page", {type:"heading",props:{level:7}});
-iina.http.get("https://not-allowed.invalid");
+beeplayer.http.get("https://not-allowed.invalid");
 const label="beeplayer.app.getVersion()";`)
-		// When check runs in dual-target mode.
+		// When check inspects the plugin.
 		var r checkResult
-		data := command(t, dir, 2, "check", "demo", "--iina-compat", "--json")
+		data := command(t, dir, 2, "check", "demo", "--json")
 		if err := json.Unmarshal(data, &r); err != nil {
 			t.Fatal(err)
 		}
-		// Then only the unguarded calls fail compatibility and the slot typo has a fix.
+		// Then the invalid calls generate diagnostics and the slot typo has a fix.
 		seen := map[string]int{}
 		for _, d := range r.Diagnostics {
 			if d.File != "src/index.js" || d.Line < 4 || d.Line > 7 || d.Hint == "" || d.Severity != "error" {
@@ -54,7 +54,7 @@ const label="beeplayer.app.getVersion()";`)
 			}
 			seen[d.Code]++
 		}
-		if r.OK || seen[plugin.ERR_SLOT_UNKNOWN] != 1 || seen[plugin.ERR_SLOT_PROTECTED] != 1 || seen[plugin.ERR_PERMISSION_MISSING] != 4 || seen[plugin.ERR_DOMAIN_NOT_ALLOWED] != 1 || seen[plugin.ERR_SDUI_SCHEMA] != 1 || seen[plugin.ERR_IINA_INCOMPAT] != 3 {
+		if r.OK || seen[plugin.ERR_SLOT_UNKNOWN] != 1 || seen[plugin.ERR_SLOT_PROTECTED] != 1 || seen[plugin.ERR_PERMISSION_MISSING] != 4 || seen[plugin.ERR_DOMAIN_NOT_ALLOWED] != 1 || seen[plugin.ERR_SDUI_SCHEMA] != 1 {
 			t.Fatalf("diagnostics %s", data)
 		}
 	})
@@ -357,7 +357,7 @@ func TestStaticAnalysis(t *testing.T) {
 	t.Run("user checks aliased imports, guard scope and literal UI budgets", func(t *testing.T) {
 		// Given a valid feature check followed by an unguarded call and invalid trees.
 		dir := t.TempDir()
-		command(t, dir, 0, "new", "demo", "--template=dual-target")
+		command(t, dir, 0, "new", "demo", "--template=v2-basic")
 		write(t, filepath.Join(dir, "demo/src/index.js"), `function enabled() {
  if (typeof beeplayer === "undefined") return;
  const {button: btn} = require("beeplayer/ui");
@@ -367,7 +367,7 @@ beeplayer.ui.render("slot",Array.from({length: 2300},()=>({type:"text"})));
 beeplayer.ui.render("slot",{props:{text:"Missing type"}});`)
 		// When check analyzes syntax without executing the script.
 		var r checkResult
-		out := command(t, dir, 2, "check", "demo", "--iina-compat", "--json")
+		out := command(t, dir, 2, "check", "demo", "--json")
 		if err := json.Unmarshal(out, &r); err != nil {
 			t.Fatal(err)
 		}
@@ -376,7 +376,7 @@ beeplayer.ui.render("slot",{props:{text:"Missing type"}});`)
 		for _, d := range r.Diagnostics {
 			seen[d.Code] = append(seen[d.Code], d.Line)
 		}
-		if fmt.Sprint(seen[plugin.ERR_IINA_INCOMPAT]) != "[6 7]" || fmt.Sprint(seen[plugin.ERR_SDUI_SCHEMA]) != "[4 6 7]" {
+		if fmt.Sprint(seen[plugin.ERR_SDUI_SCHEMA]) != "[4 6 7]" {
 			t.Fatal(string(out))
 		}
 	})

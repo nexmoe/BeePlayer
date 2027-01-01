@@ -17,6 +17,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -817,9 +818,9 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 				if rc.isCompact() {
 					profMinW = 140
 				}
-				ui.SelectNamed(kb.activeProfile, kb.profiles, displayProfileName).
+				settingsSelectNamed(rc, kb.activeProfile, kb.profiles, displayProfileName).
 					Label(i18n.T("settings.keybind.profileLabel")).
-					Style(s.MinWidth(profMinW), kubaiSelectStyle(rc.sc))
+					Style(s.MinWidth(profMinW))
 				ui.Show(isBuiltin, func() {
 					ui.Badge(i18n.T("common.default")).Style(kubaiBadgeStyle(rc.sc, ""))
 				})
@@ -1003,18 +1004,12 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 				}),
 			).Children(func() {
 				ui.Show(func() bool { return len(rowsMemo.Get()) == 0 }, func() {
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Height(s.Fill),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Gap(8),
-					).Children(func() {
-						kubaiLineIconView("search", 18, 1.65, kubaiSubtleIconColor)
-						ui.Text(i18n.T("win.initial.noMatches")).Style(
-							s.FontSize(12.5),
-							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-						)
+					emptystate.Render(emptystate.Config{
+						Illustration: emptystate.SearchIllustration(),
+						Title:        i18n.T("win.initial.noMatches"),
+						Colors:       settingsEmptyStatePalette(rc.sc),
+						Compact:      true,
+						FillHeight:   true,
 					})
 				})
 
@@ -1165,70 +1160,75 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 		})
 	})
 
+	studioColors := func() studio.Colors { return toStudioColors(rc.sc()) }
+
 	// Modal: Duplicate profile
-	studio.Dialog(kb.dupOpen, func() studio.Colors { return toStudioColors(rc.sc()) }, func(panel ui.Element) {
-		panel.Label(i18n.T("settings.keybind.dupTitle")).Style(
-			s.Padding(20),
-			s.Gap(12),
-			s.Dynamic(func() s.Attr {
-				if sz := winSize.Get(); sz.Width > 0 && sz.Width < settingsCompactBreakpoint {
-					return s.Of(s.Width(s.Fill), s.MaxWidth(380))
-				}
-				return s.Width(380)
-			}),
-		)
-		ui.Text(i18n.T("settings.keybind.dupTitle")).Style(s.FontSize(15), s.FontWeight(s.Semibold))
-		ui.TextInput(kb.dupName).Placeholder(i18n.T("settings.keybind.dupPlaceholder")).Label(i18n.T("settings.keybind.dupPlaceholder")).Style(s.Width(s.Fill), kubaiInputStyle(rc.sc)).Focus()
-		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-			ui.Button(i18n.T("common.cancel")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() { kb.dupOpen.Set(false) })
-			ui.PrimaryButton(i18n.T("common.duplicate")).Style(kubaiPrimaryBtnStyle(rc.sc)).OnClick(func() {
+	studio.ModalDialog(kb.dupOpen, studioColors, studio.DialogOptions{
+		Label:     i18n.T("settings.keybind.dupTitle"),
+		Title:     i18n.T("settings.keybind.dupTitle"),
+		ShowClose: true,
+		Width:     400,
+		Body: func() {
+			studio.TextInput(kb.dupName, studioColors).
+				Placeholder(i18n.T("settings.keybind.dupPlaceholder")).
+				Label(i18n.T("settings.keybind.dupPlaceholder")).
+				Style(s.Width(s.Fill)).
+				Focus()
+		},
+		Footer: func() {
+			studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, studioColors, func() {
+				kb.dupOpen.Set(false)
+			})
+			studio.Button(i18n.T("common.duplicate"), studio.ButtonPrimary, studioColors, func() {
 				if err := kb.DuplicateProfile(kb.dupName.Peek()); err == nil {
 					kb.dupOpen.Set(false)
 				}
 			})
-		})
+		},
 	})
 
 	// Modal: Add / Edit keybinding with native ui.ShortcutRecorder + live keycap preview
-	studio.Dialog(kb.editorOpen, func() studio.Colors { return toStudioColors(rc.sc()) }, func(panel ui.Element) {
-		panel.Label(i18n.T("settings.keybind.editTitle")).Style(
-			s.Padding(20),
-			s.Gap(12),
-			s.Dynamic(func() s.Attr {
-				if sz := winSize.Get(); sz.Width > 0 && sz.Width < settingsCompactBreakpoint {
-					return s.Of(s.Width(s.Fill), s.MaxWidth(430))
-				}
-				return s.Width(430)
-			}),
-		)
-		title := i18n.T("settings.keybind.addTitle")
-		if kb.editingIndex >= 0 {
-			title = i18n.T("settings.keybind.editTitle")
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+	studio.ModalDialog(kb.editorOpen, studioColors, studio.DialogOptions{
+		Label: i18n.T("settings.keybind.editTitle"),
+		TitleFn: func() string {
+			if kb.editingIndex >= 0 {
+				return i18n.T("settings.keybind.editTitle")
+			}
+			return i18n.T("settings.keybind.addTitle")
+		},
+		HeaderTrailing: func() {
 			ui.Dynamic(func() {
 				if key := strings.TrimSpace(kb.editorKeyText.Get()); key != "" {
 					renderKeycapSequence(rc, key, isDarwin)
 				}
 			})
-		})
+		},
+		ShowClose: true,
+		Width:     460,
+		Body: func() {
+			rec := ui.ShortcutRecorder(kb.editorShortcut).Label(i18n.T("settings.keybind.recordShortcut"))
+			rec.OnChange(func() {
+				acc := kb.editorShortcut.Peek().Accelerator()
+				if acc != "" {
+					kb.editorKeyText.Set(acceleratorToMPVKey(acc))
+				}
+			})
 
-		rec := ui.ShortcutRecorder(kb.editorShortcut).Label(i18n.T("settings.keybind.recordShortcut"))
-		rec.OnChange(func() {
-			acc := kb.editorShortcut.Peek().Accelerator()
-			if acc != "" {
-				kb.editorKeyText.Set(acceleratorToMPVKey(acc))
-			}
-		})
-
-		ui.TextInput(kb.editorKeyText).Placeholder(i18n.T("settings.keybind.mpvKeyPlaceholder")).Label(i18n.T("settings.keybind.col.key")).Style(s.Width(s.Fill), kubaiInputStyle(rc.sc))
-		ui.TextInput(kb.editorAction).Placeholder(i18n.T("settings.keybind.mpvCmdPlaceholder")).Label(i18n.T("settings.keybind.col.action")).Style(s.Width(s.Fill), kubaiInputStyle(rc.sc))
-		ui.Checkbox(kb.editorIINA, i18n.T("settings.keybind.iinaCommand"))
-
-		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
-			ui.Button(i18n.T("common.cancel")).Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() { kb.editorOpen.Set(false) })
-			ui.PrimaryButton(i18n.T("settings.keybind.saveBinding")).Style(kubaiPrimaryBtnStyle(rc.sc)).OnClick(func() {
+			studio.TextInput(kb.editorKeyText, studioColors).
+				Placeholder(i18n.T("settings.keybind.mpvKeyPlaceholder")).
+				Label(i18n.T("settings.keybind.col.key")).
+				Style(s.Width(s.Fill))
+			studio.TextInput(kb.editorAction, studioColors).
+				Placeholder(i18n.T("settings.keybind.mpvCmdPlaceholder")).
+				Label(i18n.T("settings.keybind.col.action")).
+				Style(s.Width(s.Fill))
+			settingsCheckbox(rc, kb.editorIINA, i18n.T("settings.keybind.iinaCommand"))
+		},
+		Footer: func() {
+			studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, studioColors, func() {
+				kb.editorOpen.Set(false)
+			})
+			studio.Button(i18n.T("settings.keybind.saveBinding"), studio.ButtonPrimary, studioColors, func() {
 				var err error
 				if kb.editingIndex >= 0 {
 					err = kb.UpdateBinding(kb.editingIndex, kb.editorKeyText.Peek(), kb.editorAction.Peek(), kb.editorIINA.Peek())
@@ -1239,6 +1239,6 @@ func (w *SettingsWindow) renderKeyBindingsEditor(rc *renderCtx) {
 					kb.editorOpen.Set(false)
 				}
 			})
-		})
+		},
 	})
 }

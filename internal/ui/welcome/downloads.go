@@ -10,8 +10,11 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
+
+const downloadsSectionGap float32 = 28
 
 func formatSpeed(bps int64) string {
 	if bps <= 0 {
@@ -40,6 +43,120 @@ func downloadTaskDisplayBytes(task DownloadTaskView) int64 {
 		return task.TotalBytes
 	}
 	return task.DoneBytes
+}
+
+func downloadQuietDangerIconBtnStyle(colors func() studio.Colors) s.Attr {
+	return s.Of(
+		s.Height(30),
+		s.MinHeight(30),
+		s.Width(30),
+		s.Padding(0),
+		s.Radius(15),
+		s.BorderWidth(0),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.NoShrink(true),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(studio.RowTransition),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			return s.Of(
+				s.Background(aboutSoftPillBg(sc)),
+				s.Hover(s.Background(sc.Danger.Alpha(0.14))),
+			)
+		}),
+	)
+}
+
+func renderDownloadSourceTag(sourceName string, colors func() studio.Colors) {
+	if strings.TrimSpace(sourceName) == "" {
+		return
+	}
+	ui.Box().
+		Role(ui.RoleNone).
+		Style(
+			s.Height(18),
+			s.Padding(0, 7),
+			s.Radius(6),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr { return s.Background(aboutSoftPillBg(colors())) }),
+		).Children(func() {
+		ui.Text(sourceName).Role(ui.RoleNone).Style(
+			s.FontSize(10.5),
+			s.FontWeight(s.Medium),
+			s.SingleLine(true),
+			s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+		)
+	})
+}
+
+func renderDownloadStatePill(state DownloadState, colors func() studio.Colors) {
+	switch state {
+	case DownloadActive:
+		ui.Row().
+			Role(ui.RoleNone).
+			Style(
+				s.Height(18),
+				s.Padding(0, 7),
+				s.Radius(9),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Gap(4),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(
+						s.Background(sc.Brand.Alpha(0.14)),
+						s.TextColor(sc.Brand),
+					)
+				}),
+			).Children(func() {
+			renderPulsingDot(4.5, func() s.Color { return colors().Brand })
+			ui.Text(i18n.T("welcome.downloads.sectionActive")).Role(ui.RoleNone).Style(
+				s.FontSize(10.5),
+				s.FontWeight(s.Medium),
+				s.SingleLine(true),
+			)
+		})
+	case DownloadPaused, DownloadQueued:
+		label := i18n.T("welcome.downloads.statePaused")
+		if state == DownloadQueued {
+			label = i18n.T("welcome.downloads.stateQueued")
+		}
+		ui.Row().
+			Role(ui.RoleNone).
+			Style(
+				s.Height(18),
+				s.Padding(0, 7),
+				s.Radius(9),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Gap(4),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(
+						s.Background(aboutSoftPillBg(sc)),
+						s.TextColor(sc.TextSecondary),
+					)
+				}),
+			).Children(func() {
+			ui.Box().Role(ui.RoleNone).Style(
+				s.Width(4.5),
+				s.Height(4.5),
+				s.Radius(2.25),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr { return s.Background(colors().TextMuted) }),
+			)
+			ui.Text(label).Role(ui.RoleNone).Style(
+				s.FontSize(10.5),
+				s.FontWeight(s.Medium),
+				s.SingleLine(true),
+			)
+		})
+	}
 }
 
 func (w *WelcomeWindow) loadDownloadThumbSignal(viewCtx context.Context, task DownloadTaskView, allowLocalFrame bool) *ui.Signal[*ui.Bitmap] {
@@ -89,12 +206,28 @@ func (w *WelcomeWindow) loadDownloadThumbSignal(viewCtx context.Context, task Do
 }
 
 func (w *WelcomeWindow) renderDownloadsHeaderLeft(colors func() studio.Colors) {
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() bool {
 		_ = w.dataRev.Get()
-		if w.deps.Downloads == nil || len(w.deps.Downloads.ListTasks()) == 0 {
+		return w.deps.Downloads != nil && len(w.deps.Downloads.ListTasks()) > 0
+	}, func(hasTasks bool) {
+		if !hasTasks {
+			ui.Show(isCompactLayout, func() {
+				ui.Text(i18n.T("welcome.nav.downloads")).
+					Label("Welcome Page Title").
+					Style(
+						s.MinWidth(0),
+						s.FontSize(20),
+						s.FontWeight(s.Bold),
+						s.LetterSpacing(-0.35),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.TextAlign(s.Start),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+					)
+			})
 			return
 		}
-		renderTVSlidingTabBar(
+		renderUnderlineSlidingTabBar(
 			"Downloads Filter Tabs",
 			[]tvTabOption{
 				{id: string(DownloadsFilterAll), label: i18n.T("welcome.downloads.filterAll")},
@@ -112,10 +245,16 @@ func (w *WelcomeWindow) renderDownloadsHeaderRight(colors func() studio.Colors) 
 	ui.Dynamic(func() {
 		_ = w.dataRev.Get()
 		if w.deps.Downloads == nil {
+			ui.Show(isCompactLayout, func() {
+				w.renderCompactAboutHeaderBtn(colors, nil)
+			})
 			return
 		}
 		tasks := w.deps.Downloads.ListTasks()
 		if len(tasks) == 0 {
+			ui.Show(isCompactLayout, func() {
+				w.renderCompactAboutHeaderBtn(colors, nil)
+			})
 			return
 		}
 		var completedCount int
@@ -135,53 +274,78 @@ func (w *WelcomeWindow) renderDownloadsHeaderRight(colors func() studio.Colors) 
 			"size":  formatBytes(totalOfflineBytes),
 		})
 		storageContent := func() {
-			welcomeLineIcon("hard-drive", 12.5, 1.7, studio.SubtleIconColor)
+			welcomeLineIcon("hard-drive", 14, 1.8, studio.MutedIconColor)
 			ui.Text(storageText).
 				Role(ui.RoleNone).
 				Style(
-					s.FontSize(11.5),
+					s.FontSize(12.5),
 					s.FontWeight(s.Medium),
 					s.FontFeatures("tnum"),
 					s.SingleLine(true),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
 				)
 		}
-		if firstLocalPath != "" {
-			revealPath := firstLocalPath
-			ui.ButtonBase().
-				Label("Downloads Storage Summary").
-				Tooltip(i18n.T("welcome.downloads.reveal")).
-				OnClick(func() { w.triggerReveal(revealPath) }).
-				Style(
-					s.Height(28),
-					s.Padding(0, 10),
-					s.Radius(14),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Gap(6),
-					s.NoShrink(true),
-					s.Cursor(s.CursorPointer),
-					ui.Animate(studio.RowTransition),
-					s.Dynamic(func() s.Attr {
-						sc := colors()
-						return s.Of(
-							s.Background(s.Transparent),
-							s.Hover(s.Background(sc.HoverBg)),
-						)
-					}),
-				).Children(storageContent)
-		} else {
-			ui.Row().
-				Label("Downloads Storage Summary").
-				Style(
-					s.Height(28),
-					s.Padding(0, 8),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Gap(6),
-					s.NoShrink(true),
-				).Children(storageContent)
-		}
+
+		ui.Row().Style(
+			s.Align(s.Center),
+			s.Gap(8),
+			s.NoShrink(true),
+		).Children(func() {
+			if firstLocalPath != "" {
+				revealPath := firstLocalPath
+				ui.ButtonBase().
+					Label("Downloads Storage Summary").
+					Tooltip(i18n.T("welcome.downloads.reveal")).
+					OnClick(func() { w.triggerReveal(revealPath) }).
+					Style(
+						s.Height(36),
+						s.MinHeight(36),
+						s.Padding(0, 14),
+						s.Radius(18),
+						s.BorderWidth(0),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Gap(7),
+						s.NoShrink(true),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(studio.RowTransition),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							bg, hover, activeBg := studio.PillSurfaceColors(sc)
+							return s.Of(
+								s.Background(bg),
+								s.TextColor(sc.TextSecondary),
+								s.Hover(s.Background(hover), s.TextColor(sc.TextPrimary)),
+								s.Focused(s.Background(activeBg), s.TextColor(sc.TextPrimary)),
+							)
+						}),
+					).Children(storageContent)
+			} else {
+				ui.Row().
+					Label("Downloads Storage Summary").
+					Style(
+						s.Height(36),
+						s.MinHeight(36),
+						s.Padding(0, 14),
+						s.Radius(18),
+						s.BorderWidth(0),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Gap(7),
+						s.NoShrink(true),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							bg, _, _ := studio.PillSurfaceColors(sc)
+							return s.Of(
+								s.Background(bg),
+								s.TextColor(sc.TextSecondary),
+							)
+						}),
+					).Children(storageContent)
+			}
+			ui.Show(isCompactLayout, func() {
+				w.renderCompactAboutHeaderBtn(colors, nil)
+			})
+		})
 	})
 }
 
@@ -207,35 +371,16 @@ func (w *WelcomeWindow) renderDownloadsView(viewCtx context.Context, colors func
 				tasks = w.deps.Downloads.ListTasks()
 			}
 			if len(tasks) == 0 {
-				studio.StudioCard("Downloads Empty Card", colors, s.Of(s.Padding(48, 24), s.Align(s.Center), s.Gap(10)), func() {
-					ui.Box().
-						Role(ui.RoleNone).
-						Style(
-							s.Width(48),
-							s.Height(48),
-							s.Radius(12),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Dynamic(func() s.Attr { return s.Background(colors().TileSurface) }),
-						).Children(func() {
-						welcomeLineIcon("download", 22, 1.55, studio.SubtleIconColor)
-					})
-					ui.Text(i18n.T("welcome.downloads.emptyTitle")).Style(
-						s.FontSize(15),
-						s.FontWeight(s.Semibold),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-					)
-					ui.Text(i18n.T("welcome.downloads.emptyHint")).Style(
-						s.FontSize(12.5),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-					)
-					ui.ButtonBase().
-						Label(i18n.T("welcome.downloads.browseLibrary")).
-						OnClick(func() { w.SelectNav(NavAllMedia) }).
-						Style(studio.SecondaryBtnStyle(colors), s.Gap(6), s.Align(s.Center), s.Justify(s.Center)).
-						Children(func() {
-							ui.Text(i18n.T("welcome.downloads.browseLibrary")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
-						})
+				emptystate.Render(emptystate.Config{
+					Label:        "Downloads Empty Card",
+					Style:        s.MinHeight(s.Percent(100)),
+					Illustration: emptystate.DownloadIllustration(),
+					Title:        i18n.T("welcome.downloads.emptyTitle"),
+					Description:  i18n.T("welcome.downloads.emptyHint"),
+					Colors:       studio.EmptyStatePalette(colors),
+					Actions: []emptystate.Action{
+						{Label: i18n.T("welcome.downloads.browseLibrary"), Primary: true, OnClick: func() { w.SelectNav(NavAllMedia) }},
+					},
 				})
 				return
 			}
@@ -260,45 +405,26 @@ func (w *WelcomeWindow) renderDownloadsView(viewCtx context.Context, colors func
 				showFailed := (filter == DownloadsFilterAll || filter == DownloadsFilterActive) && len(failed) > 0
 
 				if !showActive && !showCompleted && !showFailed {
-					studio.StudioCard("Downloads Filtered Empty Card", colors, s.Of(s.Padding(44, 24), s.Align(s.Center), s.Gap(10)), func() {
-						ui.Box().
-							Role(ui.RoleNone).
-							Style(
-								s.Width(48),
-								s.Height(48),
-								s.Radius(12),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Dynamic(func() s.Attr { return s.Background(colors().TileSurface) }),
-							).Children(func() {
-							welcomeLineIcon("sliders", 22, 1.55, studio.SubtleIconColor)
-						})
-						ui.Text(i18n.T("welcome.downloads.filteredEmptyTitle")).Style(
-							s.FontSize(14.5),
-							s.FontWeight(s.Semibold),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
-						)
-						ui.Text(i18n.T("welcome.downloads.filteredEmptyHint")).Style(
-							s.FontSize(12.5),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-						)
-						ui.ButtonBase().
-							Label(i18n.T("welcome.downloads.showAll")).
-							OnClick(func() { w.downloadsFilter.Set(DownloadsFilterAll) }).
-							Style(studio.SecondaryBtnStyle(colors), s.Gap(6), s.Align(s.Center), s.Justify(s.Center)).
-							Children(func() {
-								ui.Text(i18n.T("welcome.downloads.showAll")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
-							})
+					emptystate.Render(emptystate.Config{
+						Label:        "Downloads Filtered Empty Card",
+						Style:        s.MinHeight(s.Percent(100)),
+						Illustration: emptystate.SearchIllustration(),
+						Title:        i18n.T("welcome.downloads.filteredEmptyTitle"),
+						Description:  i18n.T("welcome.downloads.filteredEmptyHint"),
+						Colors:       studio.EmptyStatePalette(colors),
+						Actions: []emptystate.Action{
+							{Label: i18n.T("welcome.downloads.showAll"), OnClick: func() { w.downloadsFilter.Set(DownloadsFilterAll) }},
+						},
 					})
 					return
 				}
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(22)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(downloadsSectionGap)).Children(func() {
 					// Active / Paused / Queued Transfers Card
 					if showActive {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 							w.sectionHeader(i18n.T("welcome.downloads.sectionActive"), len(active), "", nil, colors)
-							studio.StudioCard("Downloads Active Card", colors, s.Attr{}, func() {
+							aboutSoftCard("Downloads Active Card", colors, s.Attr{}, func() {
 								for i, task := range active {
 									if i > 0 {
 										w.cardDivider(colors)
@@ -311,7 +437,7 @@ func (w *WelcomeWindow) renderDownloadsView(viewCtx context.Context, colors func
 
 					// Completed Offline Media Visual 16:9 Card Grid
 					if showCompleted {
-						ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 							w.sectionHeader(i18n.T("welcome.downloads.sectionCompleted"), len(completed), "", nil, colors)
 							ui.Box().
 								Label("Downloads Completed Grid").
@@ -343,7 +469,7 @@ func (w *WelcomeWindow) renderDownloadsView(viewCtx context.Context, colors func
 					// Failed & Cancelled Tasks Card
 					if showFailed {
 						failedTasks := append([]DownloadTaskView(nil), failed...)
-						ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 							w.sectionHeader(
 								i18n.T("welcome.downloads.sectionFailed"),
 								len(failedTasks),
@@ -359,7 +485,7 @@ func (w *WelcomeWindow) renderDownloadsView(viewCtx context.Context, colors func
 								},
 								colors,
 							)
-							studio.StudioCard("Downloads Failed Card", colors, s.Attr{}, func() {
+							aboutSoftCard("Downloads Failed Card", colors, s.Attr{}, func() {
 								for i, task := range failedTasks {
 									if i > 0 {
 										w.cardDivider(colors)
@@ -394,26 +520,25 @@ func (w *WelcomeWindow) renderActiveDownloadRow(viewCtx context.Context, task Do
 				)
 			}
 			return s.Of(
-				s.Padding(12, studio.CardPadX),
+				s.Padding(14, studio.CardPadX),
 				s.Gap(14),
 				s.Hover(s.Background(colors().HoverBg)),
 			)
 		}),
 	).Children(func() {
-		// Left: 88x50 (68x38 on compact) rounded-7 16:9 Artwork Thumbnail
+		// Left: 88x50 (68x38 on compact) borderless rounded-9 16:9 Artwork Thumbnail
 		ui.Box().
 			Role(ui.RoleNone).
 			Label("Download Thumb "+task.Title).
 			Style(
 				s.Position(s.Relative),
-				s.Radius(7),
-				s.BorderWidth(1),
+				s.Radius(9),
+				s.BorderWidth(0),
 				s.Overflow(s.Clip),
 				s.NoShrink(true),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Dynamic(func() s.Attr {
-					sc := colors()
 					wThumb, hThumb := float32(88), float32(50)
 					if isCompactLayout() {
 						wThumb, hThumb = 68, 38
@@ -421,8 +546,7 @@ func (w *WelcomeWindow) renderActiveDownloadRow(viewCtx context.Context, task Do
 					return s.Of(
 						s.Width(wThumb),
 						s.Height(hThumb),
-						s.Background(sc.TileSurface),
-						s.BorderColor(sc.CardBorder),
+						s.Background(sourcesIconWellBg(colors())),
 					)
 				}),
 			).Children(func() {
@@ -435,11 +559,11 @@ func (w *WelcomeWindow) renderActiveDownloadRow(viewCtx context.Context, task Do
 			})
 		})
 
-		// Middle: Title + Status Badge + Progress Bar + Speed/ETA Meta
+		// Middle: Title + State/Source Micro-tags + Sleek Progress Bar + Speed/ETA Meta
 		ui.Column().Style(
 			s.Grow(1),
 			s.Align(s.Stretch),
-			s.Gap(5),
+			s.Gap(6),
 			s.Dynamic(func() s.Attr {
 				if isCompactLayout() {
 					return s.MinWidth(160)
@@ -447,54 +571,42 @@ func (w *WelcomeWindow) renderActiveDownloadRow(viewCtx context.Context, task Do
 				return s.MinWidth(0)
 			}),
 		).Children(func() {
-			// Row 1: Title + State Badge + Source Pill
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(6)).Children(func() {
+			// Row 1: Title + State Indicator + Source Micro-tag
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(7)).Children(func() {
 				ui.Text(task.Title).
 					Role(ui.RoleNone).
-					Label("Download Title " + task.Title).
+					Label("Download Title "+task.Title).
 					Style(
 						s.MinWidth(0),
-						s.FontSize(13),
+						s.FontSize(14),
 						s.FontWeight(s.Semibold),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
 						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 					)
-				switch task.State {
-				case DownloadActive:
-					ui.Badge(i18n.T("welcome.downloads.sectionActive")).
-						Style(studio.BadgeStyle(colors, "brand"), s.Height(18), s.Padding(0, 6), s.FontSize(10), s.NoShrink(true))
-				case DownloadPaused:
-					ui.Badge(i18n.T("welcome.downloads.statePaused")).
-						Style(studio.BadgeStyle(colors, ""), s.Height(18), s.Padding(0, 6), s.FontSize(10), s.NoShrink(true))
-				case DownloadQueued:
-					ui.Badge(i18n.T("welcome.downloads.stateQueued")).
-						Style(studio.BadgeStyle(colors, ""), s.Height(18), s.Padding(0, 6), s.FontSize(10), s.NoShrink(true))
-				}
-				if task.SourceName != "" {
-					ui.Badge(task.SourceName).
-						Style(studio.BadgeStyle(colors, ""), s.Height(18), s.Padding(0, 6), s.FontSize(10), s.NoShrink(true))
-				}
+				renderDownloadStatePill(task.State, colors)
+				renderDownloadSourceTag(task.SourceName, colors)
 			})
 
-			// Row 2: Sleek 4px rounded progress bar
+			// Row 2: Sleek 3px rounded progress bar
 			ui.Box().Style(
 				s.Width(s.Fill),
-				s.Height(4),
-				s.Radius(2),
+				s.Height(3),
+				s.Radius(1.5),
 				s.Overflow(s.Clip),
-				s.Dynamic(func() s.Attr { return s.Background(colors().MutedBg) }),
+				s.Dynamic(func() s.Attr { return s.Background(aboutSoftPillBg(colors())) }),
 			).Children(func() {
 				ui.Box().Style(
 					s.Width(s.Percent(max(pct, 1))),
-					s.Height(4),
-					s.Radius(2),
+					s.Height(3),
+					s.Radius(1.5),
 					s.Dynamic(func() s.Attr {
-						if task.State == DownloadPaused {
-							return s.Background(colors().TextMuted)
+						sc := colors()
+						if task.State == DownloadActive {
+							return s.Background(sc.Brand)
 						}
-						return s.Background(studio.AccentBlue)
+						return s.Background(sc.TextMuted.Alpha(0.55))
 					}),
 				)
 			})
@@ -531,7 +643,7 @@ func (w *WelcomeWindow) renderActiveDownloadRow(viewCtx context.Context, task Do
 
 			ui.Text(strings.Join(metaParts, " · ")).Style(
 				s.Width(s.Fill),
-				s.FontSize(11.5),
+				s.FontSize(12),
 				s.FontFeatures("tnum"),
 				s.SingleLine(true),
 				s.Ellipsis("…"),
@@ -540,58 +652,80 @@ func (w *WelcomeWindow) renderActiveDownloadRow(viewCtx context.Context, task Do
 			)
 		})
 
-		// Right: Compact Pause/Resume + Cancel/Delete controls
+		// Right: Calm quiet pill actions matching Sources & About rows
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 			switch task.State {
 			case DownloadActive, DownloadQueued:
+				pauseLabel := i18n.T("welcome.downloads.pause")
 				ui.ButtonBase().
-					Label(i18n.T("welcome.downloads.pause")+" "+task.Title).
+					Label(pauseLabel+" "+task.Title).
+					Tooltip(pauseLabel).
 					OnClick(func() {
 						if w.deps.Downloads != nil {
 							_ = w.deps.Downloads.Pause(task.ID)
 							w.Refresh()
 						}
 					}).
-					Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
+					Style(aboutQuietPillStyle(colors, 30), s.Padding(0, 12)).
 					Children(func() {
-						ui.Text(i18n.T("welcome.downloads.pause")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+						ui.Text(pauseLabel).Role(ui.RoleNone).Style(
+							s.FontSize(12),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+						)
 					})
+				cancelLabel := i18n.T("welcome.downloads.cancel")
 				ui.ButtonBase().
-					Label(i18n.T("welcome.downloads.cancel")+" "+task.Title).
+					Label(cancelLabel + " " + task.Title).
+					Tooltip(cancelLabel).
 					OnClick(func() {
 						if w.deps.Downloads != nil {
 							_ = w.deps.Downloads.Cancel(task.ID)
 							w.Refresh()
 						}
 					}).
-					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
+					Style(downloadQuietDangerIconBtnStyle(colors)).
 					Children(func() {
-						ui.Text(i18n.T("welcome.downloads.cancel")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+						welcomeLineIcon("x", 13.5, 1.9, func(dark bool) s.Color {
+							return colors().Danger.Alpha(0.85)
+						})
 					})
 			case DownloadPaused:
+				resumeLabel := i18n.T("welcome.downloads.resume")
 				ui.ButtonBase().
-					Label(i18n.T("welcome.downloads.resume")+" "+task.Title).
+					Label(resumeLabel+" "+task.Title).
+					Tooltip(resumeLabel).
 					OnClick(func() {
 						if w.deps.Downloads != nil {
 							_ = w.deps.Downloads.Resume(task.ID)
 							w.Refresh()
 						}
 					}).
-					Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
+					Style(aboutQuietPillStyle(colors, 30), s.Padding(0, 12)).
 					Children(func() {
-						ui.Text(i18n.T("welcome.downloads.resume")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+						ui.Text(resumeLabel).Role(ui.RoleNone).Style(
+							s.FontSize(12),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+						)
 					})
+				deleteLabel := i18n.T("welcome.downloads.delete")
 				ui.ButtonBase().
-					Label(i18n.T("welcome.downloads.delete")+" "+task.Title).
+					Label(deleteLabel + " " + task.Title).
+					Tooltip(deleteLabel).
 					OnClick(func() {
 						if w.deps.Downloads != nil {
 							_ = w.deps.Downloads.Delete(task.ID)
 							w.Refresh()
 						}
 					}).
-					Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
+					Style(downloadQuietDangerIconBtnStyle(colors)).
 					Children(func() {
-						ui.Text(i18n.T("welcome.downloads.delete")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+						welcomeLineIcon("trash", 13.5, 1.8, func(dark bool) s.Color {
+							return colors().Danger.Alpha(0.85)
+						})
 					})
 			}
 		})
@@ -610,7 +744,7 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 			s.Width(s.Fill),
 		).Children(func() {
 		ui.ButtonBase().
-			Label(i18n.T("welcome.downloads.play") + " " + task.Title).
+			Label(i18n.T("welcome.downloads.play")+" "+task.Title).
 			OnClick(func() {
 				if task.LocalPath != "" {
 					w.playFiles([]string{task.LocalPath})
@@ -624,10 +758,10 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 				s.Justify(s.Start),
 				s.Width(s.Fill),
 				s.MinWidth(0),
-				s.Gap(7),
+				s.Gap(8),
 				s.Cursor(s.CursorPointer),
 			).Children(func() {
-			// 16:9 Artwork Thumbnail Surface
+			// 16:9 Artwork Thumbnail Surface (matching continueWideCard & posterCard)
 			ui.Box().
 				Role(ui.RoleNone).
 				Label("Download Thumb "+task.Title).
@@ -635,19 +769,20 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 					s.Position(s.Relative),
 					s.Width(s.Fill),
 					s.AspectRatio(16.0/9.0),
-					s.Radius(10),
+					s.Radius(12),
 					s.BorderWidth(1),
 					s.Overflow(s.Clip),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					ui.Animate(studio.RowTransition),
+					ui.Animate(detailCardTransition),
 					s.Dynamic(func() s.Attr {
 						sc := colors()
 						if hovered.Get() {
 							return s.Of(
 								s.Background(sc.TileSurface),
 								s.BorderColor(sc.WellHoverBorder),
-								s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: sc.Shadow}),
+								s.Y(-2),
+								s.Shadow(s.BoxShadow{Y: 10, Blur: 24, Color: sc.Shadow}),
 							)
 						}
 						return s.Of(
@@ -665,13 +800,35 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 					welcomeLineIcon("film", 24, 1.5, studio.SubtleIconColor)
 				})
 
+				// Bottom dark gradient scrim over artwork so size pill stays legible
+				ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
+					ui.Box().
+						Role(ui.RoleNone).
+						PassThrough(true).
+						Style(
+							s.Position(s.Absolute),
+							s.Left(0),
+							s.Right(0),
+							s.Bottom(0),
+							s.Height(48),
+							s.ZIndex(1),
+							ui.GradientFill(ui.LinearGradient{
+								Angle: 180,
+								Stops: []ui.GradientStop{
+									{Color: s.RGBA(0, 0, 0, 0.0), At: 0.0},
+									{Color: s.RGBA(0, 0, 0, 0.56), At: 1.0},
+								},
+							}),
+						)
+				})
+
 				// Top-left emerald Offline pill
 				renderOfflineMicroBadge(
 					"Download Offline Badge "+task.Title,
 					i18n.T("welcome.badge.offline"),
 					s.Position(s.Absolute),
-					s.Top(7),
-					s.Left(7),
+					s.Top(8),
+					s.Left(8),
 					s.ZIndex(2),
 				)
 
@@ -681,12 +838,14 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 						PassThrough(true).
 						Style(
 							s.Position(s.Absolute),
-							s.Right(7),
-							s.Bottom(7),
+							s.Right(8),
+							s.Bottom(8),
 							s.ZIndex(2),
 							s.Padding(2, 6),
 							s.Radius(5),
-							s.Background(s.RGBA(0, 0, 0, 0.68)),
+							s.BorderWidth(1),
+							s.BorderColor(s.RGBA(255, 255, 255, 0.12)),
+							s.Background(s.RGBA(10, 12, 16, 0.72)),
 						).Children(func() {
 						ui.Text(formatBytes(sizeBytes)).Style(
 							s.FontSize(10),
@@ -735,10 +894,10 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
 				ui.Text(task.Title).
 					Role(ui.RoleNone).
-					Label("Download Title " + task.Title).
+					Label("Download Title "+task.Title).
 					Style(
 						s.Width(s.Fill),
-						s.FontSize(13),
+						s.FontSize(13.5),
 						s.FontWeight(s.Semibold),
 						s.LineHeight(1.32),
 						s.MaxLines(2),
@@ -759,7 +918,7 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 				}
 				ui.Text(metaText).Style(
 					s.Width(s.Fill),
-					s.FontSize(11.5),
+					s.FontSize(12),
 					s.FontFeatures("tnum"),
 					s.SingleLine(true),
 					s.Ellipsis("…"),
@@ -771,20 +930,22 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 
 		// Top-right Hover Quick Action Overlay (Detail / Reveal / Delete)
 		quickActionStyle := s.Of(
-			s.Width(24),
-			s.Height(24),
-			s.Radius(12),
+			s.Width(26),
+			s.Height(26),
+			s.Radius(13),
+			s.BorderWidth(1),
+			s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
 			s.Align(s.Center),
 			s.Justify(s.Center),
-			s.Background(s.RGBA(0, 0, 0, 0.68)),
+			s.Background(s.RGBA(10, 12, 16, 0.72)),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(s.RGBA(0, 0, 0, 0.86))),
+			s.Hover(s.Background(s.RGBA(10, 12, 16, 0.90))),
 		)
 		ui.Row().
 			Style(
 				s.Position(s.Absolute),
-				s.Top(7),
-				s.Right(7),
+				s.Top(8),
+				s.Right(8),
 				s.ZIndex(3),
 				s.Gap(5),
 				ui.Animate(studio.RowTransition),
@@ -798,7 +959,7 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 			if task.MediaID != "" {
 				mediaID := task.MediaID
 				ui.ButtonBase().
-					Label(i18n.T("welcome.downloads.viewDetail")+" "+task.Title).
+					Label(i18n.T("welcome.downloads.viewDetail") + " " + task.Title).
 					Tooltip(i18n.T("welcome.downloads.viewDetail")).
 					OnClick(func() { w.OpenDetail(mediaID) }).
 					Style(quickActionStyle).
@@ -809,7 +970,7 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 			if task.LocalPath != "" {
 				localPath := task.LocalPath
 				ui.ButtonBase().
-					Label(i18n.T("welcome.downloads.reveal")+" "+task.Title).
+					Label(i18n.T("welcome.downloads.reveal") + " " + task.Title).
 					Tooltip(i18n.T("welcome.downloads.reveal")).
 					OnClick(func() { w.triggerReveal(localPath) }).
 					Style(quickActionStyle).
@@ -819,7 +980,7 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 			}
 			taskID := task.ID
 			ui.ButtonBase().
-				Label(i18n.T("welcome.downloads.delete")+" "+task.Title).
+				Label(i18n.T("welcome.downloads.delete") + " " + task.Title).
 				Tooltip(i18n.T("welcome.downloads.delete")).
 				OnClick(func() {
 					if w.deps.Downloads != nil {
@@ -836,48 +997,58 @@ func (w *WelcomeWindow) downloadCompletedCard(viewCtx context.Context, task Down
 }
 
 func (w *WelcomeWindow) renderFailedDownloadRow(task DownloadTaskView, colors func() studio.Colors) {
+	isFailed := task.State == DownloadFailed
+
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
-		s.Gap(12),
 		ui.Animate(studio.RowTransition),
 		s.Dynamic(func() s.Attr {
+			sc := colors()
+			layoutAttr := s.Of(s.Padding(14, studio.CardPadX), s.Gap(14))
 			if isCompactLayout() {
-				return s.Of(
-					s.Padding(12, 14),
-					s.Wrap(true),
-					s.Hover(s.Background(colors().HoverBg)),
-				)
+				layoutAttr = s.Of(s.Padding(12, 14), s.Gap(10), s.Wrap(true))
+			}
+			baseBg := s.Transparent
+			hoverBg := sc.HoverBg
+			if isFailed {
+				baseBg = sc.Danger.Alpha(0.04)
+				hoverBg = sc.Danger.Alpha(0.08)
 			}
 			return s.Of(
-				s.Padding(12, studio.CardPadX),
-				s.Hover(s.Background(colors().HoverBg)),
+				layoutAttr,
+				s.Background(baseBg),
+				s.Hover(s.Background(hoverBg)),
 			)
 		}),
 	).Children(func() {
-		// Left: 32x32 soft danger-tinted rounded-8 icon box
+		// Left: 40x40 borderless tinted icon well (matching Sources rows)
 		ui.Box().
 			Role(ui.RoleNone).
 			Style(
-				s.Width(32),
-				s.Height(32),
-				s.Radius(8),
-				s.BorderWidth(1),
+				s.Width(40),
+				s.Height(40),
+				s.Radius(10),
+				s.BorderWidth(0),
 				s.NoShrink(true),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Dynamic(func() s.Attr {
 					sc := colors()
-					return s.Of(
-						s.Background(sc.Danger.Alpha(0.10)),
-						s.BorderColor(sc.Danger.Alpha(0.22)),
-					)
+					if isFailed {
+						return s.Background(sc.Danger.Alpha(0.12))
+					}
+					return s.Background(sourcesIconWellBg(sc))
 				}),
 			).Children(func() {
-			welcomeLineIcon("x", 14, 2.0, detailDangerIconColor)
+			if isFailed {
+				welcomeLineIcon("x", 16, 2.0, detailDangerIconColor)
+			} else {
+				welcomeLineIcon("x", 16, 2.0, studio.MutedIconColor)
+			}
 		})
 
-		// Middle: Title + Source pill + Crisp red error caption
+		// Middle: Title + Source micro-tag + Crisp error caption
 		ui.Column().Style(
 			s.Grow(1),
 			s.Align(s.Stretch),
@@ -889,27 +1060,24 @@ func (w *WelcomeWindow) renderFailedDownloadRow(task DownloadTaskView, colors fu
 				return s.MinWidth(0)
 			}),
 		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(7)).Children(func() {
 				ui.Text(task.Title).
 					Role(ui.RoleNone).
-					Label("Download Title " + task.Title).
+					Label("Download Title "+task.Title).
 					Style(
 						s.MinWidth(0),
-						s.FontSize(13),
-						s.FontWeight(s.Medium),
+						s.FontSize(14),
+						s.FontWeight(s.Semibold),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
 						s.TextAlign(s.Start),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 					)
-				if task.SourceName != "" {
-					ui.Badge(task.SourceName).
-						Style(studio.BadgeStyle(colors, ""), s.Height(18), s.Padding(0, 6), s.FontSize(10), s.NoShrink(true))
-				}
+				renderDownloadSourceTag(task.SourceName, colors)
 			})
 
 			caption := i18n.T("welcome.downloads.stateCancelled")
-			if task.State == DownloadFailed {
+			if isFailed {
 				caption = i18n.T("welcome.downloads.stateFailed")
 				if errMsg := strings.TrimSpace(task.Error); errMsg != "" {
 					caption += " · " + errMsg
@@ -917,12 +1085,12 @@ func (w *WelcomeWindow) renderFailedDownloadRow(task DownloadTaskView, colors fu
 			}
 			ui.Text(caption).Style(
 				s.Width(s.Fill),
-				s.FontSize(11.5),
+				s.FontSize(12),
 				s.SingleLine(true),
 				s.Ellipsis("…"),
 				s.TextAlign(s.Start),
 				s.Dynamic(func() s.Attr {
-					if task.State == DownloadFailed {
+					if isFailed {
 						return s.TextColor(colors().Danger)
 					}
 					return s.TextColor(colors().TextSecondary)
@@ -930,33 +1098,44 @@ func (w *WelcomeWindow) renderFailedDownloadRow(task DownloadTaskView, colors fu
 			)
 		})
 
-		// Right: Compact Retry (for failed) + Delete
+		// Right: Quiet Retry pill + circular quiet Delete icon pill (matching Sources rows)
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-			if task.State == DownloadFailed {
+			if isFailed {
+				retryLabel := i18n.T("welcome.downloads.retry")
 				ui.ButtonBase().
-					Label(i18n.T("welcome.downloads.retry")+" "+task.Title).
+					Label(retryLabel+" "+task.Title).
+					Tooltip(retryLabel).
 					OnClick(func() {
 						if w.deps.Downloads != nil {
 							_ = w.deps.Downloads.Resume(task.ID)
 							w.Refresh()
 						}
 					}).
-					Style(studio.SecondaryBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
+					Style(aboutQuietPillStyle(colors, 30), s.Padding(0, 12)).
 					Children(func() {
-						ui.Text(i18n.T("welcome.downloads.retry")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+						ui.Text(retryLabel).Role(ui.RoleNone).Style(
+							s.FontSize(12),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+						)
 					})
 			}
+			deleteLabel := i18n.T("welcome.downloads.delete")
 			ui.ButtonBase().
-				Label(i18n.T("welcome.downloads.delete")+" "+task.Title).
+				Label(deleteLabel + " " + task.Title).
+				Tooltip(deleteLabel).
 				OnClick(func() {
 					if w.deps.Downloads != nil {
 						_ = w.deps.Downloads.Delete(task.ID)
 						w.Refresh()
 					}
 				}).
-				Style(studio.DangerBtnStyle(colors), s.Height(26), s.MinHeight(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center)).
+				Style(downloadQuietDangerIconBtnStyle(colors)).
 				Children(func() {
-					ui.Text(i18n.T("welcome.downloads.delete")).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
+					welcomeLineIcon("trash", 13.5, 1.8, func(dark bool) s.Color {
+						return colors().Danger.Alpha(0.85)
+					})
 				})
 		})
 	})

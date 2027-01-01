@@ -12,6 +12,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
@@ -121,17 +122,17 @@ func ComputeCinemaOSCLayout(stageWidth float32) CinemaOSCLayout {
 	if stageWidth >= cinemaOSCMediumBreakpoint {
 		return CinemaOSCLayout{
 			Mode:          CinemaOSCModeMedium,
-			PadX:          12,
-			RowGap:        10,
-			LeftGap:       4,
-			RightGap:      3,
-			ClusterGap:    6,
+			PadX:          14,
+			RowGap:        11,
+			LeftGap:       6,
+			RightGap:      5,
+			ClusterGap:    8,
 			PlayBtnSize:   30,
 			PlayIconSize:  17,
 			IconBtnSize:   30,
 			IconSize:      17,
-			HitSlop:       2,
-			TimeFontSize:  11.5,
+			HitSlop:       3,
+			TimeFontSize:  12,
 			TimePadX:      4,
 			SpeedFontSize: 12,
 			SpeedPadX:     4,
@@ -147,10 +148,10 @@ func ComputeCinemaOSCLayout(stageWidth float32) CinemaOSCLayout {
 	if stageWidth >= cinemaOSCNarrowBreakpoint {
 		return CinemaOSCLayout{
 			Mode:          CinemaOSCModeNarrow,
-			PadX:          10,
-			RowGap:        9,
-			LeftGap:       4,
-			RightGap:      4,
+			PadX:          12,
+			RowGap:        11,
+			LeftGap:       5,
+			RightGap:      5,
 			ClusterGap:    8,
 			PlayBtnSize:   28,
 			PlayIconSize:  16,
@@ -172,10 +173,10 @@ func ComputeCinemaOSCLayout(stageWidth float32) CinemaOSCLayout {
 	}
 	return CinemaOSCLayout{
 		Mode:          CinemaOSCModeUltraNarrow,
-		PadX:          8,
-		RowGap:        8,
-		LeftGap:       3,
-		RightGap:      3,
+		PadX:          10,
+		RowGap:        10,
+		LeftGap:       4,
+		RightGap:      4,
 		ClusterGap:    10,
 		PlayBtnSize:   26,
 		PlayIconSize:  16,
@@ -410,13 +411,18 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 	layout := ui.NewMemo(func() CinemaOSCLayout {
 		return ComputeCinemaOSCLayout(stageWidth.Get())
 	})
+	timeline := ui.NewMemo(func() bool { return w.snapSig.Get().CanSeek() })
 
 	bar.Style(s.Dynamic(func() s.Attr {
 		lay := layout.Get()
 		safe := safeArea.Get()
+		if w.IsEmbedded() || platform.IsMobile() {
+			// MyGo's root already pads by SafeArea on mobile; avoid double insets.
+			safe = ui.Insets{}
+		}
 		padLeft := lay.PadX + max(float32(0), safe.Left)
 		padRight := lay.PadX + max(float32(0), safe.Right)
-		padBottom := float32(12) + max(float32(0), safe.Bottom)
+		padBottom := float32(14) + max(float32(0), safe.Bottom)
 		attrs := []s.Attr{
 			s.Padding(26, padRight, padBottom, padLeft),
 			s.Gap(lay.RowGap),
@@ -693,8 +699,10 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 								renderBuiltinPlay()
 								renderBuiltinNext()
 								w.renderCinemaVolumeControl(layout, stageWidth)
-								timeBtn := w.renderCinemaTimeDisplay(layout)
-								w.renderCinemaChapterButton(layout, stageWidth, timeBtn)
+								if timeline.Get() {
+									timeBtn := w.renderCinemaTimeDisplay(layout)
+									w.renderCinemaChapterButton(layout, stageWidth, timeBtn)
+								}
 								return
 							}
 							var timeBtn ui.Element
@@ -710,7 +718,9 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 									case pluginui.AnchorMainOSCVolume:
 										w.renderCinemaVolumeControl(layout, stageWidth)
 									case pluginui.AnchorMainOSCTime:
-										timeBtn = w.renderCinemaTimeDisplay(layout)
+										if timeline.Get() {
+											timeBtn = w.renderCinemaTimeDisplay(layout)
+										}
 									case anchorMainOSCChapter:
 										if timeBtn.Valid() {
 											w.renderCinemaChapterButton(layout, stageWidth, timeBtn)
@@ -744,7 +754,7 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 							p := partition.Get()
 							if !p.hasRegistry {
 								ui.Show(func() bool {
-									return layout.Get().ShowSpeed
+									return timeline.Get() && layout.Get().ShowSpeed
 								}, func() {
 									w.renderCinemaSpeedControl(layout, stageWidth)
 								})
@@ -765,7 +775,7 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 									switch it.AnchorID {
 									case anchorMainOSCSpeed:
 										ui.Show(func() bool {
-											return layout.Get().ShowSpeed
+											return timeline.Get() && layout.Get().ShowSpeed
 										}, func() {
 											w.renderCinemaSpeedControl(layout, stageWidth)
 										})
@@ -1329,10 +1339,39 @@ func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
 }
 
 func (w *MainWindow) renderCinemaTimelineRow(layout ui.Reader[CinemaOSCLayout], stageWidth ui.Reader[float32]) {
+	timeline := ui.NewMemo(func() bool { return w.snapSig.Get().CanSeek() })
+	ui.Watch(timeline.Get, func(enabled, _ bool) {
+		if !enabled {
+			w.clearThumbnailPeek()
+			w.chaptersPopoverOpen.Set(false)
+			w.speedPopoverOpen.Set(false)
+		}
+	})
 	ui.Row().
 		Style(s.Of(s.Width(s.Fill), s.Align(s.Center))).
 		Children(func() {
+			ui.Show(func() bool { return w.snapSig.Get().Live }, func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true), s.Padding(3, 8), s.Margin(0, 8, 0, 0),
+					s.Radius(5), s.Background(s.RGBA(204, 32, 47, 0.88))).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 1)))
+					ui.Text(i18n.T("welcome.card.live")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.RGBA(255, 255, 255, 1)))
+				})
+			})
 			ui.Dynamic(func() {
+				if !timeline.Get() {
+					ui.Text(func() string {
+						snap := w.snapSig.Get()
+						if snap.Buffering || snap.PausedForCache || snap.State == model.StatePaused || snap.State == model.StateLoading {
+							return networkStatusLabel(snap)
+						}
+						if snap.VideoWidth > 0 && snap.VideoHeight > 0 {
+							return fmt.Sprintf("%d × %d", snap.VideoWidth, snap.VideoHeight)
+						}
+						return i18n.T("osc.network.title")
+					}).Label("Stream status").Style(s.MinWidth(0), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"),
+						s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(s.RGBA(255, 255, 255, 0.8)))
+					return
+				}
 				stage := w.pluginStageSig.Get()
 				var sliderEl ui.Element
 				// Full-width edge-to-edge PlaySlider with circular white knob + Mode C timeline segments/markers.
@@ -1379,10 +1418,7 @@ func (w *MainWindow) renderCinemaTimelineRow(layout ui.Reader[CinemaOSCLayout], 
 					OnHover: func(sec float64, relX float32) {
 						bounds := sliderEl.Bounds()
 						snap := w.snapSig.Peek()
-						var thumb *model.Thumbnail
-						if w.core != nil {
-							thumb = w.core.Info.ThumbnailAt(sec)
-						}
+						thumb := w.timelineThumbnail(snap, sec)
 						chTitle := ""
 						if ch, ok := components.ChapterAtTime(snap.Chapters, sec); ok {
 							chTitle = ch.Title

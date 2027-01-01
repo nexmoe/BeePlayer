@@ -59,27 +59,15 @@ func TestPackageSecurity(t *testing.T) {
 			}
 		}
 	})
-	t.Run("user sees dual catalog badges without replacing a trusted download", func(t *testing.T) {
-		// Given overlapping IINA and BeePlayer catalogs.
+	t.Run("user sees BeePlayer entries in a configured catalog", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/iina":
-				fmt.Fprint(w, `[{"id":"test.legacy","name":"IINA","url":"a/b"},{"id":"test.both","name":"Both","url":"a/c"}]`)
-			case "/native":
-				fmt.Fprint(w, `[{"id":"test.both","name":"Both","url":"d/e","capabilities":["ui"]},{"id":"test.native","name":"New","url":"a/d","capabilities":["agent"]}]`)
-			default:
-				http.NotFound(w, r)
-			}
+			fmt.Fprint(w, `[{"id":"test.legacy","name":"IINA","url":"a/b","compatibility":"iina"},{"id":"test.native","name":"Native","url":"d/e","official":true},{"id":"test.native","name":"Duplicate","url":"a/d"}]`)
 		}))
 		defer server.Close()
-		client := StoreClient{URL: server.URL + "/iina", Client: server.Client()}
-		// When both catalogs load, then the result is deduplicated with attribution.
-		got, e := client.FetchCombined(t.Context(), server.URL+"/native")
-		if e != nil || len(got) != 3 || got[0].Compatibility != "iina" || got[1].Compatibility != "dual" || got[1].URL != "a/c" || got[2].Source != "beeplayer" || got[2].Capabilities[0] != "agent" {
-			t.Fatal(got, e)
-		}
-		if partial, e := client.FetchCombined(t.Context(), server.URL+"/missing"); e == nil || len(partial) != 2 {
-			t.Fatal(partial, e)
+		client := StoreClient{URL: server.URL, Client: server.Client()}
+		got, err := client.Fetch(t.Context())
+		if err != nil || len(got) != 1 || got[0].URL != "d/e" || !got[0].IsOfficial() {
+			t.Fatal(got, err)
 		}
 	})
 }
@@ -130,7 +118,7 @@ func TestV2Contracts(t *testing.T) {
 				t.Fatal(method, e, got)
 			}
 		}
-		if _, e = i.Eval(`iina.utils.exec("go",["version"])`); e == nil {
+		if _, e = i.Eval(`beeplayer.utils.exec("go",["version"])`); e == nil {
 			t.Fatal("exec allowed")
 		}
 	})
@@ -142,7 +130,7 @@ func TestV2Contracts(t *testing.T) {
 		if e != nil || v.MinBeePlayerVersion != "0.4.0" || v.I18n.DefaultLocale != "en" || v.I18n.Dir != "locales" || !v.RequiredExtensions[0].Optional || v.Dependencies["test.service"] != "^1.0.0" || v.Contributes.Themes[0].File != "theme.json" || v.Contributes.AgentSkills[0].Name != "video" {
 			t.Fatal(v, e)
 		}
-		for _, code := range strings.Fields("ERR_MANIFEST_INVALID ERR_PERMISSION_MISSING ERR_DOMAIN_NOT_ALLOWED ERR_SLOT_UNKNOWN ERR_SLOT_PROTECTED ERR_SLOT_CONFLICT ERR_SDUI_SCHEMA ERR_WEBVIEW_CSP ERR_RUNTIME_TIMEOUT ERR_IINA_INCOMPAT WARN_SLOW_INPUT_HANDLER LOG_RATE_LIMITED") {
+		for _, code := range strings.Fields("ERR_MANIFEST_INVALID ERR_PERMISSION_MISSING ERR_DOMAIN_NOT_ALLOWED ERR_SLOT_UNKNOWN ERR_SLOT_PROTECTED ERR_SLOT_CONFLICT ERR_SDUI_SCHEMA ERR_WEBVIEW_CSP ERR_RUNTIME_TIMEOUT WARN_SLOW_INPUT_HANDLER LOG_RATE_LIMITED") {
 			if Hint(code) == "" {
 				t.Fatal(code)
 			}
@@ -161,7 +149,7 @@ func TestV2Contracts(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer i.Close()
-		mustEval(t, i, `iina.input.onKeyDown("a",()=>{while(true){}})`)
+		mustEval(t, i, `beeplayer.input.onKeyDown("a",()=>{while(true){}})`)
 		// When dispatched, then it is skipped with a diagnostic before the normal task deadline.
 		start := time.Now()
 		handled, e := i.DispatchInput("keyDown", "a")

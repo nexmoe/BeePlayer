@@ -96,16 +96,30 @@ func TestWelcomeResponsiveDesktopVsPhoneChromeAndSafeArea(t *testing.T) {
 	assertDIPNear(t, "phone bottomNav.W", bottomRect.W, 390, tol)
 	assertDIPNear(t, "phone bottomNav.Bottom", bottomRect.Y+bottomRect.H, 844, tol)
 
-	// 3. Bottom SafeArea inset expands bottom nav cleanly.
+	// 3. Bottom SafeArea inset shifts bottom nav above the home indicator without double-padding.
 	tt.SetInsets(0, 0, 34, 0)
 	tt.Frame()
 	bottomSafe, hasBottomSafe := tt.Find("Welcome Bottom Nav")
 	if !hasBottomSafe {
 		t.Fatal("expected Welcome Bottom Nav with safe area inset")
 	}
-	if bottomSafe.H < BottomNavHeight+34-tol {
-		t.Errorf("expected bottom nav height >= %.1f with 34 DIP bottom inset, got %.1f", BottomNavHeight+34, bottomSafe.H)
+	assertDIPNear(t, "phone bottomNav.H with safe area", bottomSafe.H, BottomNavHeight, tol)
+	if bottomSafe.Y+bottomSafe.H > 844-34+tol {
+		t.Errorf("expected bottom nav to clear 34 DIP bottom safe area (max Y %.1f), got %.1f", float32(844-34), bottomSafe.Y+bottomSafe.H)
 	}
+
+	// 3b. iPhone Duo iOS 27.1+ Reserved.VerticalBar == SideRight moves the 80 DIP Cinema rail to the right edge.
+	tt.SetInsets(0, 0, 0, 0)
+	tt.Resize(669, 951)
+	tt.SetReserved(ui.Reserved{VerticalBar: ui.SideRight})
+	tt.Frame()
+	tt.Frame()
+	rightRail, hasRightRail := tt.Find("Welcome Sidebar Rail")
+	if !hasRightRail {
+		t.Fatal("expected Welcome Sidebar Rail when iPhone Duo reports VerticalBar == SideRight")
+	}
+	assertDIPNear(t, "iPhone Duo right rail X", rightRail.X, 669-SidebarRailWidth, tol)
+	tt.SetReserved(ui.Reserved{})
 
 	// 4. Resize back to desktop (1080x720): sidebar rail returns and bottom nav disappears.
 	tt.SetInsets(0, 0, 0, 0)
@@ -127,11 +141,11 @@ func TestWelcomeResponsiveDesktopVsPhoneChromeAndSafeArea(t *testing.T) {
 
 func TestWelcomeResponsivePhoneNavigationAndViews(t *testing.T) {
 	viewports := []struct {
-		name string
-		w, h float32
+		name            string
+		w, h, pageInset float32
 	}{
-		{"iPhone_390x844", 390, 844},
-		{"iPhone_375x812", 375, 812},
+		{"iPhone_390x844", 390, 844, 20},
+		{"iPhone_375x812", 375, 812, 16},
 	}
 
 	for _, vp := range viewports {
@@ -167,7 +181,7 @@ func TestWelcomeResponsivePhoneNavigationAndViews(t *testing.T) {
 			assertWithinViewportX(t, "Welcome Bottom Nav", bottomNav, vp.w)
 
 			// Verify all 5 bottom nav buttons fit inside viewport width
-			for _, btnName := range []string{"Home", "Library", "Sources", "Downloads", "Settings…"} {
+			for _, btnName := range []string{"Home", "Library", "Sources", "Downloads", "Settings"} {
 				r := findButtonUnclipped(t, tt, btnName)
 				assertWithinViewportX(t, "bottomNav."+btnName, r, vp.w)
 				if r.Y < bottomNav.Y-tol {
@@ -187,7 +201,7 @@ func TestWelcomeResponsivePhoneNavigationAndViews(t *testing.T) {
 			assertDIPNear(t, "Home Hero Spotlight.W", heroRect.W, vp.w, tol)
 
 			activeContinue := findButtonUnclipped(t, tt, "Continue Severance")
-			assertDIPNear(t, "Home Active Continue Card.X", activeContinue.X, CompactPagePadX, tol)
+			assertDIPNear(t, "Home Active Continue Card.X", activeContinue.X, vp.pageInset, tol)
 			assertWithinViewportX(t, "Home Active Continue Card", activeContinue, vp.w)
 
 			// Tap Library in bottom nav
@@ -204,7 +218,7 @@ func TestWelcomeResponsivePhoneNavigationAndViews(t *testing.T) {
 			assertWithinViewportX(t, "Library Welcome Header", libHeader, vp.w)
 
 			posterGrid := findUnclipped(t, tt, "Poster Wall Grid")
-			assertDIPNear(t, "Library Poster Grid.X", posterGrid.X, CompactPagePadX, tol)
+			assertDIPNear(t, "Library Poster Grid.X", posterGrid.X, vp.pageInset, tol)
 			assertWithinViewportX(t, "Library Poster Grid", posterGrid, vp.w)
 
 			// Verify 2-column layout on phone (375–390 DIP): first two posters sit side-by-side on the same row
@@ -251,7 +265,7 @@ func TestWelcomeResponsivePhoneNavigationAndViews(t *testing.T) {
 			assertWithinViewportX(t, "Downloads Active Card", dlCard, vp.w)
 
 			// Tap Settings in bottom nav
-			if err := tt.Click("Settings…"); err != nil {
+			if err := tt.Click("Settings"); err != nil {
 				t.Fatalf("click bottom nav Settings: %v", err)
 			}
 			tt.Frame()

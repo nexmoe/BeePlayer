@@ -16,9 +16,9 @@ import (
 )
 
 const extraUsage = `
-  new <name> --template=iina|v2-basic|v2-welcome-page|v2-osc-stage|v2-scraper-source|dual-target
+  new <name> --template=v2-basic|v2-welcome-page|v2-osc-stage|v2-scraper-source
   pack <dir> -o <file.beeplugin>
-  types [dir] | check [dir] [--iina-compat] | test [dir] [files...] [--filter=name]
+  types [dir] | check [dir] | test [dir] [files...] [--filter=name]
   dev [dir] [--build=command] | ps | reload <id> [--mode=soft|cold]
   logs <id> [--follow] [--level=warn] [--source=name] [--trace=id] [--since=5m] [--instance=global] [--limit=30]
   eval <id> <expr> [--instance=global] | slots [--window=id] [--plugin=id]
@@ -32,7 +32,7 @@ const extraUsage = `
 
 var commandFlags = map[string]string{
 	"types":      "",
-	"check":      "iina-compat",
+	"check":      "",
 	"test":       "filter",
 	"dev":        "build",
 	"ps":         "",
@@ -56,6 +56,8 @@ type cli struct {
 	client       ipc.Client
 	out          io.Writer
 	json         bool
+	mcp          bool
+	mcpVersion   string
 }
 
 type flags map[string]string
@@ -86,7 +88,7 @@ func parseArgs(cmd string, args []string) ([]string, flags, error) {
 		if k != "json" && !slices.Contains(strings.Fields(commandFlags[cmd]), k) {
 			return nil, nil, fmt.Errorf("unknown %s option --%s", cmd, k)
 		}
-		if slices.Contains([]string{"json", "iina-compat", "tree", "state", "check", "follow"}, k) {
+		if slices.Contains([]string{"json", "tree", "state", "check", "follow"}, k) {
 			if !set {
 				v = "true"
 			} else if v != "true" && v != "false" {
@@ -106,6 +108,9 @@ func parseArgs(cmd string, args []string) ([]string, flags, error) {
 
 func runTool(args []string, cwd, plugins string, out, stderr io.Writer) int {
 	cmd := args[0]
+	if cmd == "mcp" {
+		return runMCPStdio(context.Background(), args[1:], cwd, Version, os.Stdin, out, stderr)
+	}
 	pos, f, err := parseArgs(cmd, args[1:])
 	if err != nil {
 		if slices.Contains(args, "--json") {
@@ -145,7 +150,7 @@ func runTool(args []string, cwd, plugins string, out, stderr io.Writer) int {
 				err = errors.New("check accepts one directory")
 				break
 			}
-			result := check(dir, f.has("iina-compat"))
+			result := check(dir)
 			value = result
 			if !result.OK {
 				code = 2
@@ -155,9 +160,6 @@ func runTool(args []string, cwd, plugins string, out, stderr io.Writer) int {
 		}
 	case "skill":
 		value, err = skillsCommand(pos, f)
-	case "mcp":
-		c.client.Endpoint = f["endpoint"]
-		err = c.serve(ctx, os.Stdin)
 	case "dev":
 		err = c.dev(ctx, pos, f)
 	default:

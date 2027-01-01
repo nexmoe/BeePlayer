@@ -3,9 +3,7 @@ package mainwin
 
 import (
 	"math"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -23,6 +22,7 @@ import (
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -120,6 +120,11 @@ type MainWindow struct {
 
 	mu                      sync.Mutex
 	win                     *mygo.Window
+	embedded                bool
+	embeddedHostWin         func() *mygo.Window
+	embeddedOnClose         func()
+	embeddedOnMin           func()
+	embeddedLandscape       atomic.Bool
 	blackouts               []*mygo.Window
 	unsubs                  []func()
 	viewCtx                 *ui.Context
@@ -197,6 +202,7 @@ type MainWindow struct {
 	osdMsgSig                 *ui.Signal[model.OSDMessage]
 	osdPosSig                 *ui.Signal[components.OSDPosition]
 	peekStateSig              *ui.Signal[components.ThumbnailPeekState]
+	timelinePreview          *timelinePreviewRequest
 	fileDragOverSig           *ui.Signal[bool]
 	rootDataDragOver          bool
 	edgeDataDragOver          bool
@@ -351,12 +357,15 @@ func (w *MainWindow) Open() {
 		MinHeight:              minWindowHeight,
 		TitleBarStyle:          mygo.TitleBarHiddenInset,
 		TitleBarHeight:         38,
+		HideWindowButtons:      studio.UseCustomWindowControlsForOS(w.goos),
 		BackgroundColor:        "#000000",
 		AlwaysOnTop:            onTop,
 		FullScreen:             w.cfg.Bool(config.KeyFullScreenWhenOpen),
 		ConsumeActivationClick: true,
 		Content:                ui.View(w.view),
 	})
+
+	win.SetWindowButtonsTheme(mygo.ThemeDark)
 
 	w.mu.Lock()
 	w.win = win
@@ -397,14 +406,27 @@ func (w *MainWindow) Open() {
 }
 
 // Window returns the underlying *mygo.Window (nil if not yet opened).
+// When mounted in single-window embedded mode, returns the host root window.
 func (w *MainWindow) Window() *mygo.Window {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.win
+	win := w.win
+	embedded := w.embedded
+	hostWin := w.embeddedHostWin
+	w.mu.Unlock()
+	if win != nil {
+		return win
+	}
+	if embedded && hostWin != nil {
+		return hostWin()
+	}
+	return nil
 }
 
 // Show displays and focuses the main window (opening it first if needed).
 func (w *MainWindow) Show() {
+	if w.IsEmbedded() {
+		return
+	}
 	if win := w.Window(); win != nil && !win.IsDestroyed() {
 		win.Show()
 		return
@@ -414,6 +436,11 @@ func (w *MainWindow) Show() {
 
 // Close closes the main window and tears down blackout windows, PiP, and subscriptions.
 func (w *MainWindow) Close() {
+	if w.IsEmbedded() {
+		w.cleanup()
+		w.requestEmbeddedClose()
+		return
+	}
 	w.closeBlackoutWindows()
 	w.mu.Lock()
 	pip := w.pip
@@ -611,6 +638,16 @@ func (w *MainWindow) renderPIP(vp *ui.VideoPlayer, pip platform.PIPController) {
 		Progress:          progress.Get,
 		Position:          position.Get,
 		Duration:          duration.Get,
+		StreamStatus: func() string {
+			snap := w.snapSig.Get()
+			if snap.CanSeek() {
+				return ""
+			}
+			if snap.Live {
+				return i18n.T("welcome.card.live")
+			}
+			return i18n.T("osc.network.title")
+		},
 		DisableAnimations: w.cfg != nil && w.cfg.Bool(config.KeyDisableAnimations),
 		OnTogglePlay: func() {
 			nextPaused := !paused.Peek()
@@ -859,17 +896,25 @@ func (w *MainWindow) dispatch(fn func()) {
 	fn()
 }
 
-// Player observers can run on mpv's event goroutine. Post their writes to
-// the view's host so they cannot mutate MyGo's reactive graph during a frame.
-func (w *MainWindow) postPlayerUpdate(fn func()) {
+// PostToView queues an update on the mounted view's host, which can exist
+// even when there is no desktop event loop. It reports whether it was queued.
+func (w *MainWindow) PostToView(fn func()) bool {
 	w.mu.Lock()
 	ctx := w.viewCtx
 	w.mu.Unlock()
-	if ctx != nil {
-		ctx.Post(fn)
-		return
+	if ctx == nil {
+		return false
 	}
-	w.dispatch(fn)
+	ctx.Post(fn)
+	return true
+}
+
+// Player observers can run on mpv's event goroutine. Post their writes to
+// the view's host so they cannot mutate MyGo's reactive graph during a frame.
+func (w *MainWindow) postPlayerUpdate(fn func()) {
+	if !w.PostToView(fn) {
+		w.dispatch(fn)
+	}
 }
 
 func (w *MainWindow) bindSubscriptions() {
@@ -886,6 +931,9 @@ func (w *MainWindow) bindSubscriptions() {
 			snap := w.core.Info.Snapshot()
 			w.postPlayerUpdate(func() {
 				previous := w.snapSig.Peek()
+				if previous.PlaybackGeneration != snap.PlaybackGeneration || snap.State == model.StateLoading {
+					w.clearThumbnailPeek()
+				}
 				w.snapSig.Set(snap)
 				w.updateHDRBadgeForSnapshot(previous, snap)
 				if snap.State == model.StatePlaying && previous.State != model.StatePlaying {
@@ -906,11 +954,15 @@ func (w *MainWindow) bindSubscriptions() {
 					w.isOnTopSig.Set(snap.IsOnTop)
 				}
 				if win := w.Window(); win != nil && !win.IsDestroyed() {
-					title := titleFromSnapshot(snap, w.useMediaTitleSig.Peek())
-					if title != win.Title() {
-						win.SetTitle(title)
+					if titleInputsChanged(previous, snap) {
+						title := titleFromSnapshot(snap, w.useMediaTitleSig.Peek())
+						if title != win.Title() {
+							win.SetTitle(title)
+						}
 					}
-					w.syncAspectLock()
+					if aspectLockInputsChanged(previous, snap) {
+						w.syncAspectLock()
+					}
 				}
 			})
 		}))
@@ -1289,9 +1341,11 @@ func (w *MainWindow) setControlsHovered(in bool) {
 }
 
 func (w *MainWindow) clearThumbnailPeek() {
+	w.cancelTimelinePreview()
 	st := w.peekStateSig.Peek()
 	if st.Visible {
 		st.Visible = false
+		st.Thumbnail = nil
 		w.peekStateSig.Set(st)
 	}
 }
@@ -1301,16 +1355,41 @@ func (w *MainWindow) windowTitle() string {
 }
 
 func titleFromSnapshot(snap player.Snapshot, useMediaTitle bool) string {
-	if useMediaTitle && strings.TrimSpace(snap.MediaTitle) != "" {
-		return snap.MediaTitle
-	}
-	if snap.Title != "" {
-		return snap.Title
-	}
-	if snap.CurrentURL != "" {
-		return filepath.Base(snap.CurrentURL)
+	if title := snap.DisplayTitle(useMediaTitle); title != "" {
+		return title
 	}
 	return "BeePlayer"
+}
+
+func titleInputsChanged(prev, next player.Snapshot) bool {
+	return prev.PlaybackGeneration != next.PlaybackGeneration ||
+		prev.CurrentURL != next.CurrentURL ||
+		prev.Title != next.Title ||
+		prev.MediaTitle != next.MediaTitle ||
+		prev.CurrentPlaylistIndex != next.CurrentPlaylistIndex ||
+		prev.State != next.State
+}
+
+func aspectLockInputsChanged(prev, next player.Snapshot) bool {
+	if prev.PlaybackGeneration != next.PlaybackGeneration ||
+		prev.CurrentURL != next.CurrentURL ||
+		prev.State != next.State ||
+		prev.IsFullScreen != next.IsFullScreen ||
+		prev.VideoWidth != next.VideoWidth ||
+		prev.VideoHeight != next.VideoHeight ||
+		prev.DisplayWidth != next.DisplayWidth ||
+		prev.DisplayHeight != next.DisplayHeight ||
+		prev.VideoAspect != next.VideoAspect ||
+		prev.VideoRotation != next.VideoRotation ||
+		prev.DisplayRotation != next.DisplayRotation ||
+		prev.Rotation != next.Rotation ||
+		prev.Aspect != next.Aspect ||
+		prev.Crop != next.Crop {
+		return true
+	}
+	pw, ph := playbackVideoSize(prev)
+	nw, nh := playbackVideoSize(next)
+	return pw != nw || ph != nh
 }
 
 // view builds BeePlayer's side-by-side HStack main window layout inside MyGo's native scene graph:
@@ -1329,6 +1408,7 @@ func (w *MainWindow) view() {
 	w.mu.Unlock()
 
 	ui.OnCleanup(func() {
+		w.clearThumbnailPeek()
 		w.cancelControlsAutoHide()
 		w.cancelOSDFade()
 		w.cancelHDRBadgeFade()
@@ -1395,6 +1475,18 @@ func (w *MainWindow) view() {
 	winSize := c.Size()
 	titleBar := c.TitleBar()
 	safeArea := c.SafeArea()
+	reserved := c.Reserved()
+	foldReserveBottom := ui.NewMemo(func() float32 {
+		if !w.IsEmbedded() && !platform.IsMobile() {
+			return 0
+		}
+		sz := winSize.Get()
+		_, bottom, ok := HorizontalFoldDivision(reserved.Get(), sz.Width, sz.Height)
+		if !ok {
+			return 0
+		}
+		return bottom
+	})
 	sidebarOverlay := ui.NewMemo(func() bool {
 		ww := winSize.Get().Width
 		return ww > 0 && ww < sidebar.SidebarOverlayBreakpoint
@@ -1440,9 +1532,15 @@ func (w *MainWindow) view() {
 
 	w.attachRootInputHandlers(root, c)
 	root.OnKey(func(ev ui.KeyEvent) bool {
-		if ev.Key == ui.KeyEscape && w.anyOSCPopoverOpenPeek() {
-			w.closeOSCPopovers()
-			return true
+		if ev.Key == ui.KeyEscape {
+			if w.anyOSCPopoverOpenPeek() {
+				w.closeOSCPopovers()
+				return true
+			}
+			if w.IsEmbedded() {
+				w.requestEmbeddedClose()
+				return true
+			}
 		}
 		return false
 	})
@@ -1537,7 +1635,22 @@ func (w *MainWindow) view() {
 						})
 
 						videoStage.Children(func() {
-							w.renderStageVideo(c, stageSize)
+	// Keep video above the horizontal hinge when iPhone Duo is half-open in tabletop mode,
+	// leaving the lower pane clean for touch playback controls.
+	videoBox := ui.Box().
+		PassThrough(true).
+		Style(s.Dynamic(func() s.Attr {
+			return s.Of(
+				s.Position(s.Absolute),
+				s.Top(0),
+				s.Left(0),
+				s.Right(0),
+				s.Bottom(foldReserveBottom.Get()),
+			)
+		}))
+	videoBox.Children(func() {
+		w.renderStageVideo(c, stageSize)
+	})
 
 							// Layer 2: Plugin WebView / custom overlay hook + Mode C StageState (Danmaku / HUD / SkipPrompt)
 							if w.actions.RenderPluginOverlay != nil {
@@ -1643,7 +1756,7 @@ func (w *MainWindow) view() {
 										PausedForCache: func() bool { return showBuffering.Get() && w.snapSig.Get().PausedForCache },
 										Seeking:        func() bool { return showSeeking.Get() && w.snapSig.Get().Seeking },
 										IsNetwork:      func() bool { return w.snapSig.Get().IsNetworkResource },
-										CacheUsed:      func() float64 { return w.snapSig.Get().CacheUsed },
+										CacheUsed:      func() float64 { return float64(w.snapSig.Get().CacheForwardBytes) },
 										CacheDuration:  func() float64 { return w.snapSig.Get().CacheDuration },
 										BufferPercent: func() int {
 											snap := w.snapSig.Get()
@@ -1658,6 +1771,8 @@ func (w *MainWindow) view() {
 										UseLiquidGlass: w.useVideoGlass,
 										Palette:        w.palette,
 									})
+
+									w.renderPlaybackFailure()
 
 									// 4e. AdditionalInfoView (fullscreen top-right clock, battery, title)
 									components.AdditionalInfoView(components.AdditionalInfoProps{

@@ -164,4 +164,167 @@ func TestStore(t *testing.T) {
 			t.Fatalf("expected partial stars from batch 1 to be preserved, got %#v", stars)
 		}
 	})
+
+	t.Run("FetchGitHubRepoStats merges search metadata and release downloads", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/search/repositories":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"items": []map[string]any{
+						{
+							"full_name":        "mhajder/iina-jellyfin",
+							"stargazers_count": 1240,
+							"forks_count":      84,
+							"pushed_at":        "2026-04-10T12:00:00Z",
+							"owner":            map[string]any{"login": "mhajder"},
+							"license":          map[string]any{"spdx_id": "MIT", "name": "MIT License"},
+						},
+						{
+							"full_name":        "iina/plugin-online-media",
+							"stargazers_count": 51,
+							"forks_count":      14,
+							"pushed_at":        "2026-03-01T08:00:00Z",
+							"owner":            map[string]any{"login": "iina"},
+							"license":          map[string]any{"spdx_id": "NOASSERTION", "name": "Other"},
+						},
+					},
+				})
+			case "/repos/mhajder/iina-jellyfin/releases":
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{
+						"tag_name":     "v1.5.0-beta.1",
+						"prerelease":   true,
+						"published_at": "2026-04-11T00:00:00Z",
+						"assets":       []map[string]any{{"download_count": 120}},
+					},
+					{
+						"tag_name":     "v1.4.2",
+						"prerelease":   false,
+						"published_at": "2026-04-08T00:00:00Z",
+						"assets": []map[string]any{
+							{"download_count": 10000},
+							{"download_count": 2330},
+						},
+					},
+					{
+						"tag_name": "v1.4.1",
+						"draft":    true,
+						"assets":   []map[string]any{{"download_count": 9999}},
+					},
+				})
+			case "/repos/iina/plugin-online-media/releases":
+				_ = json.NewEncoder(w).Encode([]map[string]any{})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		client := StoreClient{GitHubAPIBase: srv.URL, Client: srv.Client()}
+		stats, err := client.FetchGitHubRepoStats(context.Background(), []string{
+			"https://github.com/mhajder/iina-jellyfin",
+			"https://github.com/iina/plugin-online-media",
+		})
+		if err != nil {
+			t.Fatalf("FetchGitHubRepoStats: %v", err)
+		}
+		jf, ok := stats["mhajder/iina-jellyfin"]
+		if !ok {
+			t.Fatalf("missing mhajder/iina-jellyfin stats: %#v", stats)
+		}
+		if !jf.HasStars || jf.Stars != 1240 {
+			t.Errorf("Stars = (%d, %v), want (1240, true)", jf.Stars, jf.HasStars)
+		}
+		if !jf.HasDownloads || jf.Downloads != 12450 {
+			t.Errorf("Downloads = (%d, %v), want (12450, true)", jf.Downloads, jf.HasDownloads)
+		}
+		if !jf.HasForks || jf.Forks != 84 {
+			t.Errorf("Forks = (%d, %v), want (84, true)", jf.Forks, jf.HasForks)
+		}
+		if jf.LatestVersion != "v1.4.2" {
+			t.Errorf("LatestVersion = %q, want %q", jf.LatestVersion, "v1.4.2")
+		}
+		if jf.License != "MIT" {
+			t.Errorf("License = %q, want MIT", jf.License)
+		}
+		if jf.Author != "mhajder" {
+			t.Errorf("Author = %q, want mhajder", jf.Author)
+		}
+		if jf.UpdatedAt.IsZero() {
+			t.Error("expected non-zero UpdatedAt")
+		}
+
+		om := stats["iina/plugin-online-media"]
+		if om.HasDownloads {
+			t.Errorf("repo with empty releases should not set HasDownloads, got %+v", om)
+		}
+		if om.License != "" {
+			t.Errorf("NOASSERTION/Other license should be omitted, got %q", om.License)
+		}
+	})
+
+	t.Run("StoreEntry parses optional catalog metadata into FallbackStats", func(t *testing.T) {
+		raw := `[{"id":"org.bee.demo","name":"Demo","url":"https://example.com/demo","desc":"Demo","author":"BeeTeam","version":"v2.1.0","stars":320,"downloads":45600,"forks":19,"license":"Apache-2.0","updatedAt":"2026-04-12"}]`
+		var entries []StoreEntry
+		if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+			t.Fatal(err)
+		}
+		st := entries[0].FallbackStats()
+		if !st.HasStars || st.Stars != 320 || !st.HasDownloads || st.Downloads != 45600 || !st.HasForks || st.Forks != 19 {
+			t.Fatalf("unexpected FallbackStats: %+v", st)
+		}
+		if st.LatestVersion != "v2.1.0" || st.License != "Apache-2.0" || st.Author != "BeeTeam" || st.UpdatedAt.IsZero() {
+			t.Fatalf("unexpected FallbackStats strings/time: %+v", st)
+		}
+	})
+
+	t.Run("rate-limited GitHub API falls back seamlessly to ungh proxy", func(t *testing.T) {
+		ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "API rate limit exceeded", http.StatusForbidden)
+		}))
+		defer ghSrv.Close()
+
+		unghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/mhajder/iina-jellyfin":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"repo": map[string]any{
+						"repo":     "mhajder/iina-jellyfin",
+						"stars":    102,
+						"forks":    12,
+						"pushedAt": "2026-12-20T12:04:11Z",
+					},
+				})
+			case "/repos/mhajder/iina-jellyfin/releases":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"releases": []map[string]any{
+						{
+							"tag":         "v0.11.0",
+							"draft":       false,
+							"prerelease":  false,
+							"publishedAt": "2026-12-19T21:45:57Z",
+							"assets":      []map[string]any{{"downloadCount": 4266}},
+						},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer unghSrv.Close()
+
+		client := StoreClient{
+			GitHubAPIBase: ghSrv.URL,
+			UnghAPIBase:   unghSrv.URL,
+			Client:        ghSrv.Client(),
+		}
+		stats, err := client.FetchGitHubRepoStats(context.Background(), []string{"https://github.com/mhajder/iina-jellyfin"})
+		if err != nil {
+			t.Fatalf("expected fallback to succeed without error, got %v", err)
+		}
+		st := stats["mhajder/iina-jellyfin"]
+		if !st.HasStars || st.Stars != 102 || !st.HasDownloads || st.Downloads != 4266 || !st.HasForks || st.Forks != 12 || st.LatestVersion != "v0.11.0" {
+			t.Fatalf("unexpected fallback stats: %+v", st)
+		}
+	})
 }

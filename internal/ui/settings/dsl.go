@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -134,6 +135,10 @@ func fromStudioColors(c studio.Colors) kubaiColors {
 	}
 }
 
+func settingsEmptyStatePalette(colors func() kubaiColors) func() emptystate.Colors {
+	return studio.EmptyStatePalette(func() studio.Colors { return toStudioColors(colors()) })
+}
+
 func toStudioColors(c kubaiColors) studio.Colors {
 	return studio.Colors{
 		Dark:            c.dark,
@@ -193,111 +198,116 @@ func resolveKubaiTheme(pref config.Theme, systemDark bool) *ui.Theme {
 	return studio.ResolveTheme(pref, systemDark)
 }
 
-// kubaiInputStyle styles native ui.TextInput with Kubai's recessed control well.
+// kubaiInputStyle styles native ui.TextInput with Welcome's borderless frosted input well.
 func kubaiInputStyle(colors func() kubaiColors) s.Attr {
-	return s.Of(
-		s.Height(30),
-		s.MinHeight(30),
-		s.Padding(5, 10),
-		s.Radius(8),
-		s.BorderWidth(1),
-		s.FontSize(12.5),
-		ui.Animate(settingsRowTransition),
-		s.Dynamic(func() s.Attr {
-			sc := colors()
-			return s.Of(
-				s.Background(sc.wellBg),
-				s.BorderColor(sc.wellBorder),
-				s.TextColor(sc.textPrimary),
-				s.Hover(s.Background(sc.wellHoverBg), s.BorderColor(sc.wellHoverBorder)),
-				s.Focused(s.Background(sc.wellFocusBg), s.BorderColor(sc.ring)),
-			)
-		}),
-	)
-}
-
-// kubaiSearchStyle styles native ui.SearchField matching icons.kubai.design's crisp rounded input.
-func kubaiSearchStyle(colors func() kubaiColors) s.Attr {
 	return s.Of(
 		s.Height(34),
 		s.MinHeight(34),
-		s.Padding(6, 28, 6, 30),
+		s.Padding(6, 12),
 		s.Radius(10),
-		s.BorderWidth(1),
-		s.FontSize(12.5),
+		s.BorderWidth(0),
+		s.FontSize(13),
 		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			if sc.dark {
+				return s.Of(
+					s.Background(s.RGBA(255, 255, 255, 0.08)),
+					s.TextColor(sc.textPrimary),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12))),
+					s.Focused(s.Background(s.RGBA(255, 255, 255, 0.15))),
+				)
+			}
 			return s.Of(
-				s.Background(sc.wellBg),
-				s.BorderColor(sc.wellBorder),
+				s.Background(s.RGBA(15, 23, 42, 0.055)),
 				s.TextColor(sc.textPrimary),
-				s.Hover(s.Background(sc.wellHoverBg), s.BorderColor(sc.wellHoverBorder)),
-				s.Focused(s.Background(sc.wellFocusBg), s.BorderColor(sc.ring)),
+				s.Hover(s.Background(s.RGBA(15, 23, 42, 0.085))),
+				s.Focused(s.Background(s.RGBA(15, 23, 42, 0.11))),
 			)
 		}),
 	)
 }
 
-// kubaiSelectStyle styles native ui.SelectNamed with Kubai's raised control treatment.
-func kubaiSelectStyle(colors func() kubaiColors) s.Attr {
+// kubaiSearchStyle styles native ui.SearchField matching Welcome's frosted capsule search bar.
+func kubaiSearchStyle(colors func() kubaiColors) s.Attr {
 	return s.Of(
-		s.Height(30),
-		s.MinHeight(30),
-		s.Padding(0, 10),
-		s.Radius(8),
-		s.BorderWidth(1),
-		s.FontSize(12.5),
-		s.Cursor(s.CursorPointer),
+		s.Height(36),
+		s.MinHeight(36),
+		s.Padding(7, 28, 7, 32),
+		s.Radius(18),
+		s.BorderWidth(0),
+		s.FontSize(13),
 		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			if sc.dark {
+				return s.Of(
+					s.Background(s.RGBA(255, 255, 255, 0.08)),
+					s.TextColor(sc.textPrimary),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12))),
+					s.Focused(s.Background(s.RGBA(255, 255, 255, 0.15))),
+				)
+			}
 			return s.Of(
-				s.Background(sc.raisedBg),
-				s.BorderColor(sc.raisedBorder),
+				s.Background(s.RGBA(15, 23, 42, 0.055)),
 				s.TextColor(sc.textPrimary),
-				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.shadow}),
-				s.Hover(s.Background(sc.raisedHover)),
-				s.Pressed(s.Background(sc.raisedPressed)),
+				s.Hover(s.Background(s.RGBA(15, 23, 42, 0.085))),
+				s.Focused(s.Background(s.RGBA(15, 23, 42, 0.11))),
 			)
 		}),
 	)
 }
 
-// kubaiSecondaryBtnStyle styles native ui.Button with Kubai's raised monochrome surface.
+// kubaiSelectStyle styles a Select control with the unified borderless tvOS frosted pill look.
+func kubaiSelectStyle(colors func() kubaiColors) s.Attr {
+	return studio.SelectStyle(func() studio.Colors {
+		if colors().dark {
+			return studio.DarkColors
+		}
+		return studio.LightColors
+	})
+}
+
+// kubaiSecondaryBtnStyle styles native ui.Button with Welcome's borderless quiet frosted pill.
 func kubaiSecondaryBtnStyle(colors func() kubaiColors) s.Attr {
 	return s.Of(
-		s.Height(30),
-		s.MinHeight(30),
-		s.Padding(0, 12),
-		s.Radius(8),
-		s.BorderWidth(1),
+		s.Height(32),
+		s.MinHeight(32),
+		s.Padding(0, 14),
+		s.Radius(16),
+		s.BorderWidth(0),
 		s.FontSize(12.5),
 		s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer),
 		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			if sc.dark {
+				return s.Of(
+					s.Background(s.RGBA(255, 255, 255, 0.08)),
+					s.TextColor(sc.textPrimary),
+					s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
+					s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.19))),
+				)
+			}
 			return s.Of(
-				s.Background(sc.raisedBg),
-				s.BorderColor(sc.raisedBorder),
+				s.Background(s.RGBA(0, 0, 0, 0.06)),
 				s.TextColor(sc.textPrimary),
-				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.shadow}),
-				s.Hover(s.Background(sc.raisedHover)),
-				s.Pressed(s.Background(sc.raisedPressed)),
+				s.Hover(s.Background(s.RGBA(0, 0, 0, 0.11))),
+				s.Pressed(s.Background(s.RGBA(0, 0, 0, 0.15))),
 			)
 		}),
 	)
 }
 
-// kubaiPrimaryBtnStyle styles native ui.PrimaryButton with Kubai's solid monochrome action finish.
+// kubaiPrimaryBtnStyle styles native ui.PrimaryButton with Welcome's solid monochrome pill.
 func kubaiPrimaryBtnStyle(colors func() kubaiColors) s.Attr {
 	return s.Of(
-		s.Height(30),
-		s.MinHeight(30),
-		s.Padding(0, 14),
-		s.Radius(8),
-		s.BorderWidth(1),
+		s.Height(32),
+		s.MinHeight(32),
+		s.Padding(0, 15),
+		s.Radius(16),
+		s.BorderWidth(0),
 		s.FontSize(12.5),
 		s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer),
@@ -306,9 +316,7 @@ func kubaiPrimaryBtnStyle(colors func() kubaiColors) s.Attr {
 			sc := colors()
 			return s.Of(
 				s.Background(sc.primaryBg),
-				s.BorderColor(sc.primaryBorder),
 				s.TextColor(sc.primaryText),
-				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.shadow}),
 				s.Hover(s.Background(sc.primaryHover)),
 				s.Pressed(s.Background(sc.primaryPressed)),
 			)
@@ -316,17 +324,25 @@ func kubaiPrimaryBtnStyle(colors func() kubaiColors) s.Attr {
 	)
 }
 
-// kubaiDangerBtnStyle styles a destructive native ui.Button calmly in Kubai's aesthetic.
+// kubaiDangerBtnStyle styles a destructive button as a calm tinted borderless pill.
 func kubaiDangerBtnStyle(colors func() kubaiColors) s.Attr {
 	return s.Of(
-		kubaiSecondaryBtnStyle(colors),
+		s.Height(32),
+		s.MinHeight(32),
+		s.Padding(0, 14),
+		s.Radius(16),
+		s.BorderWidth(0),
+		s.FontSize(12.5),
+		s.FontWeight(s.Medium),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			return s.Of(
+				s.Background(sc.danger.Alpha(0.11)),
 				s.TextColor(sc.danger),
-				s.BorderColor(sc.danger.Alpha(0.35)),
-				s.Hover(s.Background(sc.danger.Alpha(0.08)), s.BorderColor(sc.danger.Alpha(0.55))),
-				s.Pressed(s.Background(sc.danger.Alpha(0.14))),
+				s.Hover(s.Background(sc.danger.Alpha(0.18))),
+				s.Pressed(s.Background(sc.danger.Alpha(0.24))),
 			)
 		}),
 	)
@@ -361,41 +377,44 @@ func kubaiBadgeStyle(colors func() kubaiColors, tone string) s.Attr {
 	)
 }
 
-// kubaiSegmentedStyle styles native ui.Segmented with Kubai's recessed well and raised thumb.
+// kubaiSegmentedStyle styles native ui.Segmented as a borderless frosted pill platter.
 func kubaiSegmentedStyle(colors func() kubaiColors) s.Attr {
 	return s.Of(
 		s.Padding(3),
 		s.Gap(2),
-		s.Radius(10),
-		s.BorderWidth(1),
+		s.Radius(17),
+		s.BorderWidth(0),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
-			return s.Of(
-				s.Background(sc.wellBg),
-				s.BorderColor(sc.cardBorder),
-			)
+			if sc.dark {
+				return s.Background(s.RGBA(255, 255, 255, 0.08))
+			}
+			return s.Background(s.RGBA(15, 23, 42, 0.06))
 		}),
 	)
 }
 
 func kubaiSegmentItemStyle(colors func() kubaiColors) s.Attr {
 	return s.Of(
-		s.Height(26),
+		s.Height(28),
 		s.Padding(0, 12),
-		s.Radius(7),
+		s.Radius(14),
 		s.FontSize(12.5),
 		s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer),
 		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			hovBg := s.RGBA(0, 0, 0, 0.05)
+			if sc.dark {
+				hovBg = s.RGBA(255, 255, 255, 0.07)
+			}
 			return s.Of(
 				s.TextColor(sc.textSecondary),
-				s.Hover(s.TextColor(sc.textPrimary), s.Background(sc.hoverBg)),
+				s.Hover(s.TextColor(sc.textPrimary), s.Background(hovBg)),
 				s.Checked(
-					s.Background(sc.raisedBg),
-					s.TextColor(sc.textPrimary),
-					s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.shadow}),
+					s.Background(sc.primaryBg),
+					s.TextColor(sc.primaryText),
 				),
 			)
 		}),
@@ -549,6 +568,7 @@ func IntOpt[T ~int](value T, label string) SelectOption {
 
 // Page represents one top-level Settings category page.
 type Page struct {
+	schemaPluginID  string // Owner of a compiled settingsSchema page, independent of its assigned ID.
 	ID              string
 	Title           string
 	Icon            string
@@ -658,6 +678,7 @@ type renderCtx struct {
 	highlightKey *ui.Signal[string]
 	disabled     func() bool
 	compact      func() bool
+	embedded     bool
 	indent       bool
 	iconColumn   bool
 }
@@ -684,7 +705,57 @@ func (rc *renderCtx) sc() kubaiColors {
 	return kubaiDarkColors
 }
 
+func (rc *renderCtx) studioColors() studio.Colors {
+	if rc.sc().dark {
+		return studio.DarkColors
+	}
+	return studio.LightColors
+}
+
+func settingsSelect[V ui.ListValue[string]](rc *renderCtx, selected *ui.Signal[string], options V) *studio.SelectElement {
+	return studio.Select(selected, options, rc.studioColors)
+}
+
+func settingsSelectNamed[V ui.ListValue[string]](rc *renderCtx, selected *ui.Signal[string], options V, name func(string) string) *studio.SelectElement {
+	return studio.SelectNamed(selected, options, name, rc.studioColors)
+}
+
+func settingsSwitch(rc *renderCtx, on *ui.Signal[bool], label string) ui.Element {
+	return studio.Switch(on, label, rc.studioColors)
+}
+
+func settingsCheckbox(rc *renderCtx, checked *ui.Signal[bool], label string) ui.Element {
+	return studio.Checkbox(checked, label, rc.studioColors)
+}
+
+func settingsSegmented(rc *renderCtx, selected *ui.Signal[int], labels ...string) *studio.SegmentedElement {
+	return studio.Segmented(selected, labels, rc.studioColors)
+}
+
+func settingsSlider(rc *renderCtx, value *ui.Signal[float64], minVal, maxVal, step float64) ui.Element {
+	if step > 0 {
+		return studio.Slider(value, minVal, maxVal, rc.studioColors, ui.SliderOptions{Step: step})
+	}
+	return studio.Slider(value, minVal, maxVal, rc.studioColors)
+}
+
+func (rc *renderCtx) cardPadX() float32 {
+	if rc != nil && rc.embedded {
+		return settingsEmbeddedCardPadX
+	}
+	return settingsCardPadX
+}
+
 func (rc *renderCtx) nestedLeftInset() float32 {
+	if rc != nil && rc.embedded {
+		if rc.iconColumn {
+			if rc.isCompact() {
+				return settingsEmbeddedCardPadX + 12
+			}
+			return settingsEmbeddedCardIconInset
+		}
+		return settingsEmbeddedCardPadX + 14
+	}
 	if rc != nil && rc.iconColumn {
 		if rc.isCompact() {
 			return settingsCardPadX + 12
@@ -742,21 +813,60 @@ func bindPref[T comparable](cfg *config.Store, key config.Key, read func() T, wr
 }
 
 func renderInsetHairline(rc *renderCtx, leftInset float32, beforeTitle string) {
+	padRight := rc.cardPadX()
 	ui.Box().Style(
 		s.Width(s.Fill),
-		s.Padding(0, settingsCardPadX, 0, leftInset),
+		s.Padding(0, padRight, 0, leftInset),
 	).Children(func() {
 		lbl := "Settings Inset Hairline"
 		if beforeTitle != "" {
 			lbl = "Hairline before " + beforeTitle
 		}
 		ui.Divider().Role(ui.RoleNone).Label(lbl).Style(s.Dynamic(func() s.Attr {
-			return s.Background(rc.sc().hairline)
+			sc := rc.sc()
+			if rc != nil && rc.embedded {
+				if sc.dark {
+					return s.Background(s.RGBA(255, 255, 255, 0.06))
+				}
+				return s.Background(s.RGBA(0, 0, 0, 0.055))
+			}
+			return s.Background(sc.hairline)
 		}))
 	})
 }
 
-func renderCardIconSlot(icon, title string) {
+func renderCardIconSlot(rc *renderCtx, icon, title string) {
+	if rc != nil && rc.embedded {
+		slot := ui.Box().
+			Role(ui.RoleNone).
+			Style(
+				s.Width(settingsEmbeddedIconWellSize),
+				s.Height(settingsEmbeddedIconWellSize),
+				s.Radius(settingsEmbeddedIconWellSize/2),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					if icon == "" {
+						return s.Background(s.Transparent)
+					}
+					if rc.sc().dark {
+						return s.Background(s.RGBA(255, 255, 255, 0.06))
+					}
+					return s.Background(s.RGBA(0, 0, 0, 0.05))
+				}),
+			)
+		if icon != "" && title != "" {
+			slot.Label("Row Icon " + title)
+		}
+		slot.Children(func() {
+			if icon != "" {
+				kubaiLineIconView(icon, 15, 1.7, kubaiMutedIconColor)
+			}
+		})
+		return
+	}
+
 	slot := ui.Box().
 		Role(ui.RoleNone).
 		Style(
@@ -797,42 +907,66 @@ func renderRowShellDyn(rc *renderCtx, icon, title string, descFn func() string, 
 }
 
 func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string, key config.Key, stackWhenCompact bool, control func()) {
-	leftPad := settingsCardPadX
+	padX := rc.cardPadX()
+	leftPad := padX
 	if rc.indent {
 		leftPad = rc.nestedLeftInset()
+	}
+	rowMinH := float32(46)
+	rowPadV := float32(10)
+	iconGap := settingsCardIconGap
+	titleFontSize := float32(13)
+	titleWeight := s.Medium
+	descFontSize := float32(11.5)
+	if rc != nil && rc.embedded {
+		rowMinH = 54
+		rowPadV = 13
+		iconGap = settingsEmbeddedIconGap
+		titleFontSize = 13.5
+		titleWeight = s.Semibold
+		descFontSize = 12
+	}
+	rowHoverBg := func(sc kubaiColors) s.Color {
+		if rc != nil && rc.embedded {
+			if sc.dark {
+				return s.RGBA(255, 255, 255, 0.035)
+			}
+			return s.RGBA(0, 0, 0, 0.025)
+		}
+		return sc.hoverBg
 	}
 
 	if stackWhenCompact && rc.isCompact() {
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.MinHeight(46),
-			s.Gap(8),
-			s.Padding(10, settingsCardPadX, 10, leftPad),
+			s.MinHeight(rowMinH),
+			s.Gap(10),
+			s.Padding(rowPadV, padX, rowPadV, leftPad),
 			ui.Animate(settingsRowTransition),
 			s.Dynamic(func() s.Attr {
 				sc := rc.sc()
 				if rc.isHighlighted(title, key) {
 					return s.Background(sc.brand.Alpha(0.12))
 				}
-				return s.Hover(s.Background(sc.hoverBg))
+				return s.Hover(s.Background(rowHoverBg(sc)))
 			}),
 		).Children(func() {
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
-				s.Gap(settingsCardIconGap),
+				s.Gap(iconGap),
 			).Children(func() {
 				if !rc.indent && (icon != "" || rc.iconColumn) {
-					renderCardIconSlot(icon, title)
+					renderCardIconSlot(rc, icon, title)
 				}
-				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					fontSize := float32(13)
+				ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					fontSize := titleFontSize
 					if rc.indent {
 						fontSize = 12.5
 					}
 					ui.Text(title).Style(
 						s.FontSize(fontSize),
-						s.FontWeight(s.Medium),
+						s.FontWeight(titleWeight),
 						s.Dynamic(func() s.Attr {
 							return s.TextColor(rc.sc().textPrimary)
 						}),
@@ -840,8 +974,8 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 					if descFn != nil {
 						ui.Show(func() bool { return descFn() != "" }, func() {
 							ui.Text(descFn).Style(
-								s.FontSize(11.5),
-								s.LineHeight(1.4),
+								s.FontSize(descFontSize),
+								s.LineHeight(1.42),
 								s.Dynamic(func() s.Attr {
 									return s.TextColor(rc.sc().textSecondary)
 								}),
@@ -863,31 +997,31 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 
 	ui.Row().Style(
 		s.Width(s.Fill),
-		s.MinHeight(46),
+		s.MinHeight(rowMinH),
 		s.Align(s.Center),
-		s.Gap(settingsCardIconGap),
-		s.Padding(10, settingsCardPadX, 10, leftPad),
+		s.Gap(iconGap),
+		s.Padding(rowPadV, padX, rowPadV, leftPad),
 		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := rc.sc()
 			if rc.isHighlighted(title, key) {
 				return s.Background(sc.brand.Alpha(0.12))
 			}
-			return s.Hover(s.Background(sc.hoverBg))
+			return s.Hover(s.Background(rowHoverBg(sc)))
 		}),
 	).Children(func() {
 		if !rc.indent && (icon != "" || rc.iconColumn) {
-			renderCardIconSlot(icon, title)
+			renderCardIconSlot(rc, icon, title)
 		}
 
-		ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			fontSize := float32(13)
+		ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			fontSize := titleFontSize
 			if rc.indent {
 				fontSize = 12.5
 			}
 			ui.Text(title).Style(
 				s.FontSize(fontSize),
-				s.FontWeight(s.Medium),
+				s.FontWeight(titleWeight),
 				s.Dynamic(func() s.Attr {
 					return s.TextColor(rc.sc().textPrimary)
 				}),
@@ -895,8 +1029,8 @@ func renderRowShellCore(rc *renderCtx, icon, title string, descFn func() string,
 			if descFn != nil {
 				ui.Show(func() bool { return descFn() != "" }, func() {
 					ui.Text(descFn).Style(
-						s.FontSize(11.5),
-						s.LineHeight(1.4),
+						s.FontSize(descFontSize),
+						s.LineHeight(1.42),
 						s.Dynamic(func() s.Attr {
 							return s.TextColor(rc.sc().textSecondary)
 						}),
@@ -923,7 +1057,7 @@ func SwitchRow(cfg *config.Store, key config.Key, title, desc string, keywords .
 			func(v bool) { _ = cfg.Set(key, v) },
 		)
 		renderCompactInlineRowShell(rc, it.Icon, title, desc, key, func() {
-			sw := ui.Switch(sig, "").Label(title)
+			sw := settingsSwitch(rc, sig, "").Label(title)
 			if rc.disabled != nil {
 				sw.Disabled(rc.disabled)
 			}
@@ -932,7 +1066,7 @@ func SwitchRow(cfg *config.Store, key config.Key, title, desc string, keywords .
 	return it
 }
 
-// SelectRow creates a native ui.SelectNamed dropdown row bound live to cfg[key].
+// SelectRow creates a unified borderless tvOS Select dropdown row bound live to cfg[key].
 func SelectRow(cfg *config.Store, key config.Key, title, desc string, options []SelectOption, keywords ...string) *Item {
 	kws := slices.Clone(keywords)
 	for _, opt := range options {
@@ -975,16 +1109,16 @@ func SelectRow(cfg *config.Store, key config.Key, title, desc string, options []
 		}
 		sig := bindPref(cfg, key, read, write)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			sel := ui.SelectNamed(sig, values, func(v string) string {
+			sel := settingsSelectNamed(rc, sig, values, func(v string) string {
 				if lbl, ok := labels[v]; ok {
 					return lbl
 				}
 				return v
 			}).Label(title)
 			if rc.isCompact() {
-				sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+				sel.Style(s.Width(s.Fill), s.MinWidth(0))
 			} else {
-				sel.Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+				sel.Style(s.MinWidth(176), s.MaxWidth(240))
 			}
 			if rc.disabled != nil {
 				sel.Disabled(rc.disabled)
@@ -1042,14 +1176,9 @@ func SegmentedRow(cfg *config.Store, key config.Key, title, desc string, options
 		}
 		sig := bindPref(cfg, key, read, write)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			seg := ui.Segmented(sig, labels...)
+			seg := settingsSegmented(rc, sig, labels...).Label(title)
 			if rc.isCompact() {
-				seg.Label(title).Style(kubaiSegmentedStyle(rc.sc), s.Wrap(true))
-			} else {
-				seg.Label(title).Style(kubaiSegmentedStyle(rc.sc))
-			}
-			for i := range options {
-				seg.Choice(i).Style(kubaiSegmentItemStyle(rc.sc))
+				seg.Style(s.Wrap(true))
 			}
 			if rc.disabled != nil {
 				seg.Disabled(rc.disabled)
@@ -1061,6 +1190,12 @@ func SegmentedRow(cfg *config.Store, key config.Key, title, desc string, options
 
 // IntRow creates an integer numeric input row bound live to cfg[key] using native ui.NumberInput.
 func IntRow(cfg *config.Store, key config.Key, title, desc string, minVal, maxVal int, unit string, keywords ...string) *Item {
+	return scaledIntRow(cfg, key, title, desc, minVal, maxVal, 1, 1, unit, keywords...)
+}
+
+// Limits and step use display units. Scale converts one display unit to
+// stored units, keeping existing preferences and the player API unchanged.
+func scaledIntRow(cfg *config.Store, key config.Key, title, desc string, minVal, maxVal, step, scale int, unit string, keywords ...string) *Item {
 	it := &Item{
 		Title:       title,
 		Description: desc,
@@ -1069,11 +1204,11 @@ func IntRow(cfg *config.Store, key config.Key, title, desc string, minVal, maxVa
 	}
 	it.Render = func(rc *renderCtx) {
 		sig := bindPref(cfg, key,
-			func() float64 { return float64(cfg.Int(key)) },
-			func(v float64) { _ = cfg.Set(key, int(math.Round(v))) },
+			func() float64 { return math.Round(float64(cfg.Int(key)) / float64(scale)) },
+			func(v float64) { _ = cfg.Set(key, int(math.Round(v))*scale) },
 		)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			num := ui.NumberInput(sig, float64(minVal), float64(maxVal), 1).
+			num := ui.NumberInput(sig, float64(minVal), float64(maxVal), float64(step)).
 				Label(title).
 				Style(s.Height(30), s.FontFeatures("tnum"))
 			if rc.disabled != nil {
@@ -1194,12 +1329,7 @@ func SliderRow(cfg *config.Store, key config.Key, title, desc string, minVal, ma
 				}
 				return fmt.Sprintf("%.1f", v)
 			}).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(34))
-			var sl ui.Element
-			if step > 0 {
-				sl = ui.StepSlider(sig, minVal, maxVal, step)
-			} else {
-				sl = ui.Slider(sig, minVal, maxVal)
-			}
+			sl := settingsSlider(rc, sig, minVal, maxVal, step)
 			if rc.isCompact() {
 				sl.Label(title).Style(s.Grow(1), s.MinWidth(0))
 			} else {
@@ -1318,9 +1448,9 @@ func ExpandableSection(title, desc string, defaultOpen bool, children []*Item, k
 				).
 				Children(func() {
 					if it.Icon != "" || rc.iconColumn {
-						renderCardIconSlot(it.Icon, title)
+						renderCardIconSlot(rc, it.Icon, title)
 					}
-					ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						ui.Text(title).Style(
 							s.FontSize(13),
 							s.FontWeight(s.Medium),
@@ -1435,9 +1565,9 @@ func CustomRow(title, desc string, render func(rc *renderCtx), keywords ...strin
 			if title != "" {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
 					if it.Icon != "" || rc.iconColumn {
-						renderCardIconSlot(it.Icon, title)
+						renderCardIconSlot(rc, it.Icon, title)
 					}
-					ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Column().Role(ui.RoleNone).Label("Row Text "+title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
 							return s.TextColor(rc.sc().textPrimary)
 						}))

@@ -1,6 +1,8 @@
 package studio
 
 import (
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -39,6 +41,90 @@ func SidebarOuterPadLeft(tb ui.TitleBar) float32 {
 	}
 	return DefaultControlsLeft
 }
+
+// DesktopHeaderInsets returns (topPad, rightPad) for a right-pane desktop header bar.
+// On macOS (tb.Right == 0), baseTop and baseRight are preserved unchanged.
+// On Windows/Linux with right-side caption buttons (tb.Right > 0), when tb.Bottom > 0
+// the header sits cleanly below the caption buttons so right-aligned controls stay flush
+// with content cards instead of shifting 138+ DIP inward; if tb.Bottom == 0 it reserves
+// horizontal room to the left of tb.Right.
+func DesktopHeaderInsets(tb ui.TitleBar, baseTop, baseRight float32) (topPad, rightPad float32) {
+	topPad = baseTop
+	rightPad = baseRight
+	if tb.Right > 0 {
+		if tb.Bottom > 0 {
+			topPad = max(baseTop, tb.Bottom+4)
+		} else {
+			rightPad = tb.Right + baseRight
+		}
+	}
+	return topPad, rightPad
+}
+
+// FormatShortcut formats a keyboard shortcut for the current OS:
+// macOS uses compact glyphs (e.g. "⌘K", "⇧⌘O", "⇧L") while Windows/Linux
+// use readable modifier names (e.g. "Ctrl+K", "Ctrl+Shift+O", "Shift+L").
+func FormatShortcut(cmd, shift bool, key string) string {
+	return FormatShortcutForOS(runtime.GOOS, cmd, shift, key)
+}
+
+// FormatShortcutForOS formats a keyboard shortcut for the specified GOOS.
+func FormatShortcutForOS(goos string, cmd, shift bool, key string) string {
+	if goos == "darwin" {
+		var b strings.Builder
+		if shift {
+			b.WriteString("⇧")
+		}
+		if cmd {
+			b.WriteString("⌘")
+		}
+		b.WriteString(key)
+		return b.String()
+	}
+	parts := make([]string, 0, 3)
+	if cmd {
+		parts = append(parts, "Ctrl")
+	}
+	if shift {
+		parts = append(parts, "Shift")
+	}
+	parts = append(parts, key)
+	return strings.Join(parts, "+")
+}
+
+var (
+	// Fluid Functionalism critically-damped traveling highlight springs matching VidBee's springs.ts:
+	// spring.moderate (160ms, bounce 0, exit 120ms) and spring.fast (80ms, bounce 0, exit 60ms).
+	SidebarSelectedTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Spring: ui.SpringOptions{
+				Duration: 160 * time.Millisecond,
+				Bounce:   0,
+			},
+			Oklab: true,
+		},
+		ExitDuration: 120 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+		Pose:         true,
+		Opacity:      true,
+		Colors:       true,
+	}
+
+	SidebarHoverTransition = &ui.Transition{
+		Animation: ui.Animation{
+			Spring: ui.SpringOptions{
+				Duration: 80 * time.Millisecond,
+				Bounce:   0,
+			},
+			Oklab: true,
+		},
+		ExitDuration: 60 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+		Pose:         true,
+		Opacity:      true,
+		Colors:       true,
+	}
+)
 
 // Shared Kubai Studio Oklab transitions.
 var (
@@ -401,117 +487,205 @@ func LineIconVariantView(ic *line.Icon, variant line.Variant, size float32, stro
 	})
 }
 
-// InputStyle styles a native ui.TextInput with Kubai's recessed control well.
+// InputStyle styles a text input with BeePlayer's borderless frosted input well.
 func InputStyle(colors func() Colors) s.Attr {
+	colors = ensureStudioColors(colors)
 	return s.Of(
-		s.Height(30),
-		s.MinHeight(30),
-		s.Padding(5, 10),
-		s.Radius(8),
-		s.BorderWidth(1),
-		s.FontSize(12.5),
+		s.Height(36),
+		s.MinHeight(36),
+		s.Padding(6, 12),
+		s.Radius(10),
+		s.BorderWidth(0),
+		s.FontSize(13),
 		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			bg, hover, active := PillSurfaceColors(sc)
 			return s.Of(
-				s.Background(sc.WellBg),
-				s.BorderColor(sc.WellBorder),
+				s.Background(bg),
 				s.TextColor(sc.TextPrimary),
-				s.Hover(s.Background(sc.WellHoverBg), s.BorderColor(sc.WellHoverBorder)),
-				s.Focused(s.Background(sc.WellFocusBg), s.BorderColor(sc.Ring)),
+				s.PlaceholderColor(sc.TextMuted),
+				s.CaretColor(sc.TextPrimary),
+				s.Hover(s.Background(hover)),
+				s.Focused(s.Background(active)),
 			)
 		}),
 	)
 }
 
-// SelectStyle styles a native ui.SelectNamed with Kubai's raised control treatment.
+// PillSurfaceColors returns the unified resting, hover, and active/open fill colors
+// for BeePlayer's borderless capsule controls (search inputs, select triggers, and
+// adjacent circular/pill toolbar buttons) so sibling controls share one cohesive surface.
+func PillSurfaceColors(sc Colors) (bg, hover, active s.Color) {
+	if sc.Dark {
+		return sc.MutedBg, s.Hex("#303030"), s.Hex("#383838")
+	}
+	return sc.MutedBg, s.Hex("#E7E7E7"), s.Hex("#DFDFDF")
+}
+
+// SelectStyle styles a Select control with BeePlayer's unified borderless tvOS frosted pill finish.
 func SelectStyle(colors func() Colors) s.Attr {
+	colors = ensureStudioColors(colors)
 	return s.Of(
-		s.Height(30),
-		s.MinHeight(30),
-		s.Padding(0, 10),
-		s.Radius(8),
-		s.BorderWidth(1),
-		s.FontSize(12.5),
-		s.Cursor(s.CursorPointer),
-		ui.Animate(RowTransition),
-		s.Dynamic(func() s.Attr {
-			sc := colors()
-			return s.Of(
-				s.Background(sc.RaisedBg),
-				s.BorderColor(sc.RaisedBorder),
-				s.TextColor(sc.TextPrimary),
-				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.Shadow}),
-				s.Hover(s.Background(sc.RaisedHover)),
-				s.Pressed(s.Background(sc.RaisedPressed)),
-			)
-		}),
-	)
-}
-
-// SecondaryBtnStyle styles a native ui.Button with Kubai's raised monochrome surface.
-func SecondaryBtnStyle(colors func() Colors) s.Attr {
-	return s.Of(
-		s.Height(30),
-		s.MinHeight(30),
-		s.Padding(0, 12),
-		s.Radius(8),
-		s.BorderWidth(1),
-		s.FontSize(12.5),
-		s.FontWeight(s.Medium),
-		s.Cursor(s.CursorPointer),
-		ui.Animate(RowTransition),
-		s.Dynamic(func() s.Attr {
-			sc := colors()
-			return s.Of(
-				s.Background(sc.RaisedBg),
-				s.BorderColor(sc.RaisedBorder),
-				s.TextColor(sc.TextPrimary),
-				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.Shadow}),
-				s.Hover(s.Background(sc.RaisedHover)),
-				s.Pressed(s.Background(sc.RaisedPressed)),
-			)
-		}),
-	)
-}
-
-// PrimaryBtnStyle styles a primary button with Kubai's solid monochrome action finish.
-func PrimaryBtnStyle(colors func() Colors) s.Attr {
-	return s.Of(
-		s.Height(30),
-		s.MinHeight(30),
+		s.Height(36),
+		s.MinHeight(36),
 		s.Padding(0, 14),
-		s.Radius(8),
-		s.BorderWidth(1),
-		s.FontSize(12.5),
+		s.Radius(18),
+		s.BorderWidth(0),
+		s.FontSize(13),
 		s.FontWeight(s.Medium),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(RowTransition),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			bg, hover, active := PillSurfaceColors(sc)
+			return s.Of(
+				s.Background(bg),
+				s.TextColor(sc.TextPrimary),
+				s.Hover(s.Background(hover)),
+				s.Focused(s.Background(active), s.Scale(1.03)),
+			)
+		}),
+	)
+}
+
+// SecondaryBtnStyle styles a secondary action button with BeePlayer's borderless frosted capsule.
+func SecondaryBtnStyle(colors func() Colors) s.Attr {
+	colors = ensureStudioColors(colors)
+	return s.Of(
+		s.Height(34),
+		s.MinHeight(34),
+		s.Padding(0, 16),
+		s.Radius(9999),
+		s.BorderWidth(0),
+		s.FontSize(13),
+		s.FontWeight(s.Medium),
+		s.NoShrink(true),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(RowTransition),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			bg, hover, active := PillSurfaceColors(sc)
+			return s.Of(
+				s.Background(bg),
+				s.TextColor(sc.TextPrimary),
+				s.Hover(s.Background(hover)),
+				s.Pressed(s.Background(active)),
+				s.Focused(s.Background(active), s.Scale(1.03)),
+				s.Disabled(s.Opacity(0.42)),
+			)
+		}),
+	)
+}
+
+// PrimaryBtnStyle styles a primary button with BeePlayer's solid monochrome borderless capsule.
+func PrimaryBtnStyle(colors func() Colors) s.Attr {
+	colors = ensureStudioColors(colors)
+	return s.Of(
+		s.Height(34),
+		s.MinHeight(34),
+		s.Padding(0, 18),
+		s.Radius(9999),
+		s.BorderWidth(0),
+		s.FontSize(13),
+		s.FontWeight(s.Semibold),
+		s.NoShrink(true),
 		s.Cursor(s.CursorPointer),
 		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			return s.Of(
 				s.Background(sc.PrimaryBg),
-				s.BorderColor(sc.PrimaryBorder),
 				s.TextColor(sc.PrimaryText),
-				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.Shadow}),
 				s.Hover(s.Background(sc.PrimaryHover)),
 				s.Pressed(s.Background(sc.PrimaryPressed)),
+				s.Focused(s.Background(sc.PrimaryHover), s.Scale(1.03)),
+				s.Disabled(s.Opacity(0.42)),
 			)
 		}),
 	)
 }
 
-// DangerBtnStyle styles a destructive button calmly in Kubai's aesthetic.
+// DangerBtnStyle styles a calm tinted destructive borderless capsule button.
 func DangerBtnStyle(colors func() Colors) s.Attr {
+	colors = ensureStudioColors(colors)
 	return s.Of(
-		SecondaryBtnStyle(colors),
+		s.Height(34),
+		s.MinHeight(34),
+		s.Padding(0, 16),
+		s.Radius(9999),
+		s.BorderWidth(0),
+		s.FontSize(13),
+		s.FontWeight(s.Medium),
+		s.NoShrink(true),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			return s.Of(
+				s.Background(sc.Danger.Alpha(0.13)),
 				s.TextColor(sc.Danger),
-				s.BorderColor(sc.Danger.Alpha(0.35)),
-				s.Hover(s.Background(sc.Danger.Alpha(0.08)), s.BorderColor(sc.Danger.Alpha(0.55))),
-				s.Pressed(s.Background(sc.Danger.Alpha(0.14))),
+				s.Hover(s.Background(sc.Danger.Alpha(0.20))),
+				s.Pressed(s.Background(sc.Danger.Alpha(0.26))),
+				s.Focused(s.Background(sc.Danger.Alpha(0.22)), s.Scale(1.03)),
+				s.Disabled(s.Opacity(0.42)),
+			)
+		}),
+	)
+}
+
+// DangerSolidBtnStyle styles a high-emphasis solid destructive confirmation capsule button.
+func DangerSolidBtnStyle(colors func() Colors) s.Attr {
+	colors = ensureStudioColors(colors)
+	return s.Of(
+		s.Height(34),
+		s.MinHeight(34),
+		s.Padding(0, 18),
+		s.Radius(9999),
+		s.BorderWidth(0),
+		s.FontSize(13),
+		s.FontWeight(s.Semibold),
+		s.NoShrink(true),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(RowTransition),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			return s.Of(
+				s.Background(sc.Danger),
+				s.TextColor(s.Hex("#FFFFFF")),
+				s.Hover(s.Background(sc.Danger.Alpha(0.88))),
+				s.Pressed(s.Background(sc.Danger.Alpha(0.78))),
+				s.Focused(s.Background(sc.Danger.Alpha(0.90)), s.Scale(1.03)),
+				s.Disabled(s.Opacity(0.42)),
+			)
+		}),
+	)
+}
+
+// GhostBtnStyle styles a transparent borderless capsule button that reveals a subtle fill on hover/focus.
+func GhostBtnStyle(colors func() Colors) s.Attr {
+	colors = ensureStudioColors(colors)
+	return s.Of(
+		s.Height(34),
+		s.MinHeight(34),
+		s.Padding(0, 14),
+		s.Radius(9999),
+		s.BorderWidth(0),
+		s.FontSize(13),
+		s.FontWeight(s.Medium),
+		s.NoShrink(true),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(RowTransition),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			_, hover, active := PillSurfaceColors(sc)
+			return s.Of(
+				s.Background(s.Transparent),
+				s.TextColor(sc.TextSecondary),
+				s.Hover(s.Background(hover), s.TextColor(sc.TextPrimary)),
+				s.Pressed(s.Background(active), s.TextColor(sc.TextPrimary)),
+				s.Focused(s.Background(hover), s.TextColor(sc.TextPrimary), s.Scale(1.03)),
+				s.Disabled(s.Opacity(0.42)),
 			)
 		}),
 	)
@@ -546,16 +720,17 @@ func BadgeStyle(colors func() Colors, tone string) s.Attr {
 	)
 }
 
-// PillBtnStyle styles a quiet filter or toggle pill button.
+// PillBtnStyle styles a quiet borderless filter or toggle pill button.
 func PillBtnStyle(colors func() Colors, active func() bool) s.Attr {
+	colors = ensureStudioColors(colors)
 	return s.Of(
-		s.Height(28),
-		s.Padding(0, 11),
-		s.Radius(999),
-		s.BorderWidth(1),
+		s.Height(30),
+		s.Padding(0, 12),
+		s.Radius(9999),
+		s.BorderWidth(0),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		s.FontSize(12),
+		s.FontSize(12.5),
 		s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer),
 		ui.Animate(RowTransition),
@@ -564,15 +739,15 @@ func PillBtnStyle(colors func() Colors, active func() bool) s.Attr {
 			if active != nil && active() {
 				return s.Of(
 					s.Background(sc.PrimaryBg),
-					s.BorderColor(sc.PrimaryBorder),
 					s.TextColor(sc.PrimaryText),
 				)
 			}
+			bg, hover, _ := PillSurfaceColors(sc)
 			return s.Of(
-				s.Background(sc.CardBg),
-				s.BorderColor(sc.CardBorder),
+				s.Background(bg),
 				s.TextColor(sc.TextSecondary),
-				s.Hover(s.Background(sc.HoverBg), s.TextColor(sc.TextPrimary)),
+				s.Hover(s.Background(hover), s.TextColor(sc.TextPrimary)),
+				s.Focused(s.Background(hover), s.TextColor(sc.TextPrimary), s.Scale(1.03)),
 			)
 		}),
 	)

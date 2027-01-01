@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -18,6 +19,7 @@ import (
 	unicodeencoding "golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
+	"golang.org/x/text/transform"
 
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
@@ -54,6 +56,18 @@ var legacyEncodings = map[string]encoding.Encoding{
 	"HZ-GB-2312": simplifiedchinese.HZGB2312, "BIG5": traditionalchinese.Big5, "BIG5-HKSCS": traditionalchinese.Big5,
 }
 
+// Pre-created stateless decoders avoid per-call allocation in DetectEncoding.
+// Stateful decoders (ISO-2022-JP, HZ-GB-2312) are excluded and created fresh.
+var statelessDecoders = func() map[string]*encoding.Decoder {
+	m := make(map[string]*encoding.Decoder, len(legacyEncodings))
+	for k, enc := range legacyEncodings {
+		if k == "ISO-2022-JP" || k == "HZ-GB-2312" {
+			continue
+		}
+		m[k] = enc.NewDecoder()
+	}
+	return m
+}()
 var encodingAliases = map[string]string{
 	"UTF8": "UTF-8", "UTF16": "UTF-16", "UTF16LE": "UTF-16LE", "UTF16BE": "UTF-16BE",
 	"SJIS": "SHIFT-JIS", "SHIFTJIS": "SHIFT-JIS", "CP932": "SHIFT-JIS", "EUCJP": "EUC-JP", "EUCKR": "EUC-KR",
@@ -65,9 +79,15 @@ var encodingAliases = map[string]string{
 // Decode converts subtitle text to UTF-8 and strips a Unicode BOM. Pass
 // preferred language codes after "auto" to disambiguate legacy code pages.
 func Decode(data []byte, code string, preferredLanguages ...string) ([]byte, error) {
-	code = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(code), "_", "-"))
-	if code == "" || code == "AUTO" {
+	code = strings.TrimSpace(code)
+	if code == "" || strings.EqualFold(code, "auto") {
 		code = DetectEncoding(data, preferredLanguages...)
+		if code == "UTF-8" && !bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) {
+			// Detection already validated all bytes. Keep independent ownership.
+			return bytes.Clone(data), nil
+		}
+	} else {
+		code = strings.ToUpper(strings.ReplaceAll(code, "_", "-"))
 	}
 	if alias, ok := encodingAliases[code]; ok {
 		code = alias
@@ -102,6 +122,19 @@ func Decode(data []byte, code string, preferredLanguages ...string) ([]byte, err
 		return unicodeencoding.UTF16(endianness, policy).NewDecoder().Bytes(data)
 	default:
 		if decoder := legacyEncodings[code]; decoder != nil {
+			switch code {
+			case "GB18030", "GBK", "BIG5", "BIG5-HKSCS", "SHIFT-JIS", "EUC-JP", "EUC-KR", "CP949":
+				// Most two-byte characters expand to three UTF-8 bytes. Append
+				// still grows the output if a different sequence needs more.
+				if len(data) > 0 && len(data) <= int(^uint(0)>>1)/3*2 {
+					dst := make([]byte, 0, len(data)+len(data)/2)
+					decoded, _, err := transform.Append(decoder.NewDecoder(), dst, data)
+					if err != nil {
+						return nil, err
+					}
+					return decoded, nil
+				}
+			}
 			return decoder.NewDecoder().Bytes(data)
 		}
 		return nil, fmt.Errorf("unsupported subtitle encoding %q", code)
@@ -118,11 +151,11 @@ func DetectEncoding(data []byte, preferredLanguages ...string) string {
 		return "UTF-16BE"
 	case bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}):
 		return "UTF-8"
-	case bytes.Contains(data, []byte("\x1b$B")) || bytes.Contains(data, []byte("\x1b$@")):
+	case bytes.IndexByte(data, 0x1b) >= 0 && (bytes.Contains(data, []byte("\x1b$B")) || bytes.Contains(data, []byte("\x1b$@"))):
 		return "ISO-2022-JP"
 	}
 	sample := data[:min(len(data), 8192)]
-	if len(sample)%2 == 0 && len(sample) >= 4 {
+	if len(sample)%2 == 0 && len(sample) >= 4 && bytes.IndexByte(sample, 0) >= 0 {
 		even, odd := 0, 0
 		for i := 0; i < len(sample); i += 2 {
 			if sample[i] == 0 {
@@ -143,35 +176,49 @@ func DetectEncoding(data []byte, preferredLanguages ...string) string {
 		return "UTF-8"
 	}
 
+	// Skip neutral ASCII headers before sampling, so long cue lists do not
+	// hide the first line that can distinguish legacy encodings.
+	for len(sample) > 0 && sample[0] < utf8.RuneSelf {
+		c := sample[0]
+		if (c < 32 && c != '\n' && c != '\r' && c != '\t') || c == 127 {
+			break
+		}
+		sample = sample[1:]
+	}
+
 	// Decode with a language-specific set first when the user supplies a
 	// preference. Invalid and control characters outweigh any script matches.
 	for _, hint := range preferredLanguages {
-		var codes []string
+		var codesBuf [3]string
+		var nCodes int
 		var script *unicode.RangeTable
 		switch LanguageCode(hint) {
 		case "zh":
-			codes, script = []string{"GB18030", "BIG5"}, unicode.Han
-			lower := strings.ToLower(hint)
-			if strings.Contains(lower, "hant") || strings.HasSuffix(lower, "-tw") || strings.HasSuffix(lower, "-hk") {
-				codes[0], codes[1] = codes[1], codes[0]
+			codesBuf[0], codesBuf[1], nCodes, script = "GB18030", "BIG5", 2, unicode.Han
+			if len(hint) > 2 {
+				lower := strings.ToLower(hint)
+				if strings.Contains(lower, "hant") || strings.HasSuffix(lower, "-tw") || strings.HasSuffix(lower, "-hk") {
+					codesBuf[0], codesBuf[1] = codesBuf[1], codesBuf[0]
+				}
 			}
 		case "ja":
-			codes, script = []string{"SHIFT-JIS", "EUC-JP"}, unicode.Hiragana
+			codesBuf[0], codesBuf[1], nCodes, script = "SHIFT-JIS", "EUC-JP", 2, unicode.Hiragana
 		case "ko":
-			codes, script = []string{"EUC-KR"}, unicode.Hangul
+			codesBuf[0], nCodes, script = "EUC-KR", 1, unicode.Hangul
 		case "ru", "uk", "bg", "sr":
-			codes, script = []string{"WINDOWS-1251", "KOI8-R", "KOI8-U"}, unicode.Cyrillic
+			codesBuf[0], codesBuf[1], codesBuf[2], nCodes, script = "WINDOWS-1251", "KOI8-R", "KOI8-U", 3, unicode.Cyrillic
 		case "el":
-			codes, script = []string{"WINDOWS-1253", "ISO-8859-7"}, unicode.Greek
+			codesBuf[0], codesBuf[1], nCodes, script = "WINDOWS-1253", "ISO-8859-7", 2, unicode.Greek
 		case "he":
-			codes, script = []string{"WINDOWS-1255", "ISO-8859-8"}, unicode.Hebrew
+			codesBuf[0], codesBuf[1], nCodes, script = "WINDOWS-1255", "ISO-8859-8", 2, unicode.Hebrew
 		case "ar", "fa":
-			codes, script = []string{"WINDOWS-1256", "ISO-8859-6"}, unicode.Arabic
+			codesBuf[0], codesBuf[1], nCodes, script = "WINDOWS-1256", "ISO-8859-6", 2, unicode.Arabic
 		case "th":
-			codes, script = []string{"TIS-620"}, unicode.Thai
+			codesBuf[0], nCodes, script = "TIS-620", 1, unicode.Thai
 		}
 		best, score := "", 0
-		for _, code := range codes {
+		for i := 0; i < nCodes; i++ {
+			code := codesBuf[i]
 			if points := decodedScriptScore(sample, code, script); points > score {
 				best, score = code, points
 			}
@@ -196,32 +243,66 @@ func DetectEncoding(data []byte, preferredLanguages ...string) string {
 	return best
 }
 
+const scriptSampleBytes = 4096
+
+var scriptBuffers = sync.Pool{New: func() any { return new([scriptSampleBytes * 3]byte) }}
+
 func decodedScriptScore(data []byte, code string, script *unicode.RangeTable) int {
-	decoded, err := legacyEncodings[code].NewDecoder().Bytes(data)
-	if err != nil {
+	buf := scriptBuffers.Get().(*[scriptSampleBytes * 3]byte)
+	defer scriptBuffers.Put(buf)
+	complete := len(data) <= scriptSampleBytes
+	data = data[:min(len(data), scriptSampleBytes)]
+	dec := statelessDecoders[code]
+	if dec == nil {
+		dec = legacyEncodings[code].NewDecoder()
+	}
+	n, _, err := dec.Transform(buf[:], data, complete)
+	if err != nil && (complete || err != transform.ErrShortSrc) {
 		return -1
 	}
 	points := 0
-	for _, r := range string(decoded) {
-		switch {
-		case r == utf8.RuneError || (unicode.IsControl(r) && !strings.ContainsRune("\n\r\t", r)):
+	isHiragana := script == unicode.Hiragana
+	isHan := script == unicode.Han
+	isHangul := script == unicode.Hangul
+	isCyrillic := script == unicode.Cyrillic
+	for decoded := buf[:n]; len(decoded) > 0; {
+		if c := decoded[0]; c < utf8.RuneSelf {
+			if (c < 32 && c != '\n' && c != '\r' && c != '\t') || c == 127 {
+				points -= 24
+			}
+			decoded = decoded[1:]
+			continue
+		}
+		r, size := utf8.DecodeRune(decoded)
+		decoded = decoded[size:]
+		if r == utf8.RuneError || (r >= 0x80 && r <= 0x9F) {
 			points -= 24
-		// Kana and Hangul give stronger evidence than Han, which many
-		// unrelated legacy byte pairs can decode to. Half-width kana occur
-		// often when a Korean byte stream is misread as Shift-JIS.
-		case script == unicode.Hiragana && (unicode.Is(unicode.Hiragana, r) ||
-			(unicode.Is(unicode.Katakana, r) && r < 0xff00)):
-			points += 5
-		case script == unicode.Hangul && unicode.Is(unicode.Hangul, r):
-			points += 5
-		case script == unicode.Hangul && r > unicode.MaxASCII && unicode.IsLetter(r):
-			points -= 5
-		case script == unicode.Cyrillic && unicode.Is(unicode.Cyrillic, r):
-			// Single-byte Cyrillic decoders can produce twice as many
-			// characters from the same number of bytes as CJK decoders.
-			points++
-		case script != unicode.Hiragana && unicode.Is(script, r):
-			points += 2
+			continue
+		}
+		switch {
+		case isHiragana:
+			if (r >= 0x3041 && r <= 0x3096) || (r >= 0x30A1 && r <= 0x30FA) ||
+				unicode.Is(unicode.Hiragana, r) || (r < 0xff00 && unicode.Is(unicode.Katakana, r)) {
+				points += 5
+			}
+		case isHan:
+			if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) || unicode.Is(unicode.Han, r) {
+				points += 2
+			}
+		case isHangul:
+			if (r >= 0xAC00 && r <= 0xD7AF) || unicode.Is(unicode.Hangul, r) {
+				points += 5
+			} else if unicode.IsLetter(r) {
+				points -= 5
+			}
+		case isCyrillic:
+			if (r >= 0x0400 && r <= 0x04FF) || unicode.Is(unicode.Cyrillic, r) {
+				points++
+			}
+		default:
+			if unicode.Is(script, r) {
+				points += 2
+			}
 		}
 	}
 	return points
@@ -309,6 +390,9 @@ func LanguageName(code string) string {
 // LanguageCode returns the preferred two-letter code where one exists and
 // otherwise returns the ISO 639-2 code. Unknown names return an empty string.
 func LanguageCode(name string) string {
+	if code := isoCodes[name]; code != "" {
+		return code
+	}
 	input := strings.ToLower(strings.TrimSpace(name))
 	if code := isoCodes[input]; code != "" {
 		return code

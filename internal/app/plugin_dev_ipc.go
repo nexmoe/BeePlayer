@@ -24,10 +24,14 @@ const pluginDeveloperMode = config.KeyPluginDeveloperMode
 
 func (a *Application) registerDevIPC() error {
 	update := func() {
-		a.IPC.SetDevAuthPolicy(ipc.DevAuthPolicy{DevModeEnabled: a.Config.Bool(pluginDeveloperMode), IsDevLinkedPlugin: func(id string) bool {
-			p := a.pluginHosts.managed(id)
-			return p != nil && p.IsExternal
-		}})
+		a.IPC.SetDevAuthPolicy(ipc.DevAuthPolicy{
+			DevModeEnabled:   a.Config.Bool(pluginDeveloperMode),
+			MCPServerEnabled: func() bool { return a.Config.Bool(config.KeyMCPServerEnabled) },
+			IsDevLinkedPlugin: func(id string) bool {
+				p := a.pluginHosts.managed(id)
+				return p != nil && p.IsExternal
+			},
+		})
 	}
 	a.devPrefOff = a.Config.Subscribe(pluginDeveloperMode, func(config.Key, any) { update() })
 	update()
@@ -140,7 +144,10 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 	}
 	switch req.Method {
 	case "dev_status":
-		status := map[string]any{"version": buildVersion(), "devMode": a.Config.Bool(pluginDeveloperMode), "safeMode": a.Plugins.SafeMode, "uiReady": a.uiReady}
+		status := map[string]any{
+			"version": buildVersion(), "mcpEnabled": a.Config.Bool(config.KeyMCPServerEnabled),
+			"devMode": a.Config.Bool(pluginDeveloperMode), "safeMode": a.Plugins.SafeMode, "uiReady": a.uiReady,
+		}
 		if id != "" && p.Dir != "" {
 			pl := a.pluginHosts.managed(id)
 			status["watching"] = pl != nil && pl.Enabled && pl.IsExternal && filepath.Clean(p.Dir) == pl.Root
@@ -332,11 +339,28 @@ func (a *Application) inspectPluginUI(id string, p ipc.DevUIInspectParams) (any,
 
 func (a *Application) devOpen(ctx context.Context, id, target string) error {
 	kind, value, _ := strings.Cut(target, ":")
+	if kind == "detail" {
+		if !a.Config.Bool(pluginDeveloperMode) {
+			return errors.New("ERR_PERMISSION_MISSING: library details require developer mode")
+		}
+		if err := a.ensureMediaPlatform(); err != nil {
+			return err
+		}
+		if _, err := a.LibraryDB.GetMediaItem(ctx, value); err != nil {
+			return err
+		}
+	}
 	run := func() error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		switch kind {
+		case "detail":
+			if a.WelcomeWindow == nil {
+				a.WelcomeWindow = a.newWelcomeWindow(Version)
+			}
+			a.showWelcome()
+			a.WelcomeWindow.OpenDetail(value)
 		case "welcome":
 			if a.WelcomeWindow == nil {
 				a.WelcomeWindow = a.newWelcomeWindow(Version)

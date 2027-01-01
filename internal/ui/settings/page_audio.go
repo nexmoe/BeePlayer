@@ -208,7 +208,7 @@ func audioDelayRow(cfg *config.Store) *Item {
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
 				if it.Icon != "" || rc.iconColumn {
-					renderCardIconSlot(it.Icon, title)
+					renderCardIconSlot(rc, it.Icon, title)
 				}
 				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
@@ -248,7 +248,7 @@ func audioDelayRow(cfg *config.Store) *Item {
 				if rc.isCompact() {
 					sliderMinW = 100
 				}
-				sl := ui.StepSlider(delaySig, -12.0, 12.0, 0.05).
+				sl := settingsSlider(rc, delaySig, -12.0, 12.0, 0.05).
 					Label(title).
 					Style(s.Grow(1), s.MinWidth(sliderMinW))
 				incBtn := ui.Button("+0.05s").
@@ -400,7 +400,7 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
 				if it.Icon != "" || rc.iconColumn {
-					renderCardIconSlot(it.Icon, title)
+					renderCardIconSlot(rc, it.Icon, title)
 				}
 				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
@@ -439,12 +439,12 @@ func audioEqualizerRow(cfg *config.Store) *Item {
 							s.FontWeight(s.Medium),
 							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 						)
-						sel := ui.SelectNamed(presetSig, presetNames, displayAudioEQPresetName).
+						sel := settingsSelectNamed(rc, presetSig, presetNames, displayAudioEQPresetName).
 							Label(i18n.T("settings.audio.eqPresetLabel"))
 						if rc.isCompact() {
-							sel.Style(s.MinWidth(128), s.MaxWidth(180), kubaiSelectStyle(rc.sc))
+							sel.Style(s.MinWidth(128), s.MaxWidth(180))
 						} else {
-							sel.Style(s.MinWidth(156), s.MaxWidth(200), kubaiSelectStyle(rc.sc))
+							sel.Style(s.MinWidth(156), s.MaxWidth(200))
 						}
 						if rc.disabled != nil {
 							sel.Disabled(rc.disabled)
@@ -648,16 +648,16 @@ func (w *SettingsWindow) renderAudioDeviceSelector(rc *renderCtx) {
 		}
 	}
 
-	sel := ui.SelectNamed(devSig, values, func(v string) string {
+	sel := settingsSelectNamed(rc, devSig, values, func(v string) string {
 		if lbl, ok := labels[v]; ok {
 			return lbl
 		}
 		return v
 	}).Label(i18n.T("settings.audio.device"))
 	if rc.isCompact() {
-		sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+		sel.Style(s.Width(s.Fill), s.MinWidth(0))
 	} else {
-		sel.Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+		sel.Style(s.MinWidth(176), s.MaxWidth(240))
 	}
 	devDescInit := false
 	ui.Watch(devSig.Get, func(v, _ string) {

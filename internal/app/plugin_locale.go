@@ -1,57 +1,24 @@
 package app
 
 import (
-	"cmp"
-	"encoding/json"
-	"path"
 	"strings"
-	"sync"
 
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 )
 
-// One catalog per manifest generation. Resolve $t: labels without starting
-// the JS runtime, even when restoring a large collection of lazy entries.
-type pluginCatalog struct {
-	manifest plugin.Manifest
-	mu       sync.Mutex
-	locale   string
-	messages map[string]string
-}
-
 func (h *pluginHostsV2) pluginText(id, value, locale string) string {
-	key, translated := strings.CutPrefix(value, "$t:")
-	if !translated {
+	if !strings.HasPrefix(value, "$t:") {
 		return value
 	}
-	b := h.find(id, "manifest", id, "static")
-	if b == nil {
-		return key
+	if binding := h.find(id, "manifest", id, "static"); binding != nil {
+		return binding.data.(*plugin.Localizer).Text(locale, value)
 	}
-	c := b.data.(*pluginCatalog)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.messages == nil || c.locale != locale {
-		c.locale = locale
-		c.messages = map[string]string{}
-		cfg := c.manifest.I18n
-		fallback := cmp.Or(cfg.DefaultLocale, "en")
-		for _, tag := range []string{fallback, locale} {
-			if tag == "" || strings.ContainsAny(tag, "/\\") {
-				continue
-			}
-			file, err := h.asset(id, path.Join(cmp.Or(cfg.Dir, "locales"), tag+".json"))
-			if err == nil {
-				_ = json.Unmarshal(file, &c.messages)
-			}
-			if fallback == locale {
-				break
-			}
-		}
+	if managed := h.managed(id); managed != nil {
+		return managed.Text(locale, value)
 	}
-	return cmp.Or(c.messages[key], key)
+	return strings.TrimPrefix(value, "$t:")
 }
 
 func (h *pluginHostsV2) putSlot(m pluginui.SlotMutation) error {
@@ -83,6 +50,11 @@ func (h *pluginHostsV2) localeChanged(locale string) {
 			win.SetTitle(i18n.T("plugin.devtool.title") + " · " + id)
 		}
 	}
+	h.onUI(func() {
+		if h.a.WelcomeWindow != nil {
+			h.a.WelcomeWindow.RefreshPluginLayout()
+		}
+	})
 	h.themeChanged()
 	h.emit("localeChanged", map[string]any{"locale": locale})
 }

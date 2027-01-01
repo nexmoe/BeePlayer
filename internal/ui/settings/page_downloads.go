@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 )
 
 // DownloadsPageState holds live inline status feedback for Offline Downloads folder actions.
@@ -22,6 +23,11 @@ func newDownloadsPageState() *DownloadsPageState {
 }
 
 func defaultDownloadDirectory() string {
+	if platform.IsMobile() {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, "Documents", "Downloads")
+		}
+	}
 	if mygo.App.IsReady() {
 		if downloads, err := mygo.App.Path(mygo.PathDownloads); err == nil && downloads != "" {
 			return filepath.Join(downloads, "BeePlayer")

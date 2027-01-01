@@ -4,18 +4,25 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/color"
 	"github.com/nexmoe/BeePlayer/internal/ui/menu"
 	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
+
+func (a *Application) studioEnabled() bool {
+	return !a.closing.Load() && a.Plugins.BuiltinEnabled(plugin.StudioID)
+}
 
 // EnsureReviewService only allocates the adapter. The registry lives inside
 // mediaPlatform even before Welcome initializes its providers or library.
@@ -29,6 +36,9 @@ func (a *Application) EnsureReviewService() *ReviewService {
 }
 
 func (s *PlayerSession) closePanels() {
+	if s.releaseReviewStream != nil {
+		s.releaseReviewStream()
+	}
 	if s.Review != nil {
 		s.Review.Close()
 	}
@@ -47,6 +57,11 @@ func (a *Application) stopReviewSessions() {
 	for _, s := range a.Sessions {
 		if s != nil {
 			s.closePanels()
+			// Unopened windows have no native close callback. Unsubscribe
+			// before parallel player shutdown can write to the UI graph.
+			if s.Main != nil && s.Main.Window() == nil {
+				s.Main.Close()
+			}
 		}
 	}
 }
@@ -102,11 +117,14 @@ func (s *PlayerReviewSession) enterStudio() bool {
 }
 
 func (a *Application) wireReview(s *PlayerSession) {
+	if !a.studioEnabled() || s.Review != nil || s.Core.Info.State() >= model.StateShuttingDown {
+		return
+	}
 	svc := a.EnsureReviewService()
 	if svc == nil {
 		return
 	}
-	r := NewPlayerReviewSession(s.Core, svc)
+	r := newPlayerReviewSession(s.Core, svc, s.Main.PostToView)
 	s.Review = r
 	actions := r.HUDActions()
 	r.onMarkersPane = func(open bool) {
@@ -150,6 +168,52 @@ func (a *Application) wireReview(s *PlayerSession) {
 	r.onWorkspace(r.HUD.Peek().WorkspaceMode == review.ModeStudio)
 }
 
+func (a *Application) syncStudioPlugin() {
+	if a.studioEnabled() {
+		for _, s := range a.Sessions {
+			a.wireReview(s)
+		}
+		if a.WelcomeWindow != nil && a.reviewHost == nil {
+			a.wireReviewWorkbench(a.WelcomeWindow)
+		}
+		return
+	}
+	if a.reviewOff != nil {
+		a.reviewOff()
+		a.reviewOff = nil
+	}
+	if a.reviewHost != nil {
+		if a.WelcomeWindow != nil {
+			a.WelcomeWindow.SetReviewCullHost(nil)
+		}
+		a.reviewHost.Close()
+		a.reviewHost = nil
+	}
+	for _, s := range a.Sessions {
+		if r := s.Review; r != nil {
+			r.Close()
+			mediaWarning("disable Studio player", s.Core.DetachReview())
+			s.Review = nil
+			s.Main.SetReviewHUD(nil, uireview.HUDActions{})
+			s.Main.SetAudioMeterReader(nil)
+			s.Main.SetLoupeReader(nil)
+			s.Main.SetDrawController(nil)
+			s.Main.SetOnDropLUT(nil)
+			s.Main.SetOnDropCompareB(nil)
+			s.Main.SetOnQuickMarker(nil)
+			s.Main.SetOnQuickRate(nil)
+			s.Main.SetOnQuickColorLabel(nil)
+			s.Main.SetOnToggleReject(nil)
+			s.Main.SetStudioSuggestBanner("", nil, nil)
+			if r.HUD.Peek().MarkersPaneOpen {
+				s.Sidebar.HideAll()
+			}
+			s.Sidebar.SetReviewMarkers(nil, nil, nil, uireview.MarkersPaneActions{})
+			s.Sidebar.SetOnTranscriptCreateSubclip(nil)
+		}
+	}
+}
+
 // Welcome asks for sources as soon as the host is installed. An empty list
 // defers both the volume scan and the initial directory read until Studio.
 type welcomeReviewHost struct {
@@ -189,6 +253,9 @@ func (a *Application) reviewCullHost() *ReviewCullHost {
 }
 
 func (a *Application) wireReviewWorkbench(w *welcome.WelcomeWindow) {
+	if !a.studioEnabled() {
+		return
+	}
 	host := &welcomeReviewHost{ReviewCullHost: a.reviewCullHost(), window: w}
 	w.SetReviewCullHost(host)
 	if a.reviewOff != nil {
@@ -198,7 +265,7 @@ func (a *Application) wireReviewWorkbench(w *welcome.WelcomeWindow) {
 	// Reload the selected directory, keeping its navigation and filters.
 	if mygo.App.IsReady() {
 		offProbe := host.SubscribeChanges(func(_, _ string) {
-			if !a.closing.Load() && w.WorkspaceMode() == review.ModeStudio {
+			if a.studioEnabled() && a.reviewHost == host.ReviewCullHost && w.WorkspaceMode() == review.ModeStudio {
 				// SetReviewCullHost synchronously asks for both lists. Serve a
 				// snapshot so background results never trigger UI-thread I/O.
 				host.refreshing = true
@@ -210,7 +277,7 @@ func (a *Application) wireReviewWorkbench(w *welcome.WelcomeWindow) {
 		// Refresh only the source strip on changes to the media platform.
 		offSources := a.media.changes.subscribe(func() {
 			mygo.App.WhenReady(func() {
-				if !a.closing.Load() && w.WorkspaceMode() == review.ModeStudio {
+				if a.studioEnabled() && a.reviewHost == host.ReviewCullHost && w.WorkspaceMode() == review.ModeStudio {
 					w.SetWorkspaceMode(review.ModeStudio)
 				}
 			})
@@ -221,25 +288,36 @@ func (a *Application) wireReviewWorkbench(w *welcome.WelcomeWindow) {
 
 // mpv ends and reopens A when starting or stopping comparison. A gateway
 // token belongs to the clip, and must survive those same-URL reloads.
-func (s *PlayerReviewSession) releaseStream() {
-	if s.closeStream != nil {
-		s.closeStream()
-		s.streamURL, s.closeStream = "", nil
+func (s *PlayerSession) holdReviewStream(url string, release func()) {
+	if s.releaseReviewStream != nil {
+		s.releaseReviewStream()
 	}
+	release = sync.OnceFunc(release)
+	off := s.Core.Info.OnChange(func() {
+		p := s.Core.Info.Snapshot()
+		if p.State >= model.StateShuttingDown || p.State != model.StateLoading && p.CurrentURL != url {
+			release()
+		}
+	})
+	s.releaseReviewStream = func() { off(); release() }
 }
 
 func (a *Application) openInStudio(sourceID, name string) {
+	if !a.studioEnabled() {
+		return
+	}
 	svc := a.EnsureReviewService()
 	if svc == nil || a.closing.Load() {
 		return
 	}
+	host := a.reviewHost
 	native := mygo.App.IsReady()
 	resolve := func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		input, release, err := svc.PlaybackURL(ctx, sourceID, name)
 		open := func() {
-			if a.closing.Load() {
+			if !a.studioEnabled() || a.reviewHost != host {
 				if release != nil {
 					release()
 				}
@@ -251,14 +329,17 @@ func (a *Application) openInStudio(sourceID, name string) {
 			}
 			core := a.Players.ActiveOrNewForMenuAction(a.Config.Bool(config.KeyAlwaysOpenInNewWindow))
 			session := a.session(core)
+			if session.Review == nil {
+				release()
+				return
+			}
 			media := player.TrackedMedia{URL: input, Loopback: strings.HasPrefix(input, "http://127.0.0.1:")}
 			if err := core.OpenTrackedMedia(media); err != nil {
 				release()
 				a.performCommand("open review clip", err)
 				return
 			}
-			session.Review.releaseStream()
-			session.Review.streamURL, session.Review.closeStream = input, release
+			session.holdReviewStream(input, release)
 			session.Review.enterStudio()
 			if a.uiReady && mygo.App.IsReady() {
 				if core.Info.Snapshot().InMiniPlayer && a.Actions.ToggleMusicMode != nil {
@@ -301,8 +382,9 @@ func (s *PlayerReviewSession) loadReviewLUT(path string) {
 }
 
 func (a *Application) withReviewMenu(d menu.MenuDeps) menu.MenuDeps {
+	d.ReviewEnabled = a.studioEnabled
 	session := func(c *player.Core) *PlayerReviewSession {
-		if c == nil || a.closing.Load() {
+		if c == nil || !a.studioEnabled() {
 			return nil
 		}
 		r := a.session(c).Review
@@ -327,7 +409,7 @@ func (a *Application) withReviewMenu(d menu.MenuDeps) menu.MenuDeps {
 		}
 	}
 	d.OnOpenStudioWorkbench = func() {
-		if a.closing.Load() {
+		if !a.studioEnabled() {
 			return
 		}
 		if a.WelcomeWindow == nil {

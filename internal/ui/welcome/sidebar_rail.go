@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
@@ -33,38 +34,6 @@ const (
 )
 
 var (
-	// Fluid Functionalism critically-damped traveling highlight springs matching VidBee's springs.ts:
-	// spring.moderate (160ms, bounce 0, exit 120ms) and spring.fast (80ms, bounce 0, exit 60ms).
-	railSelectedTransition = &ui.Transition{
-		Animation: ui.Animation{
-			Spring: ui.SpringOptions{
-				Duration: 160 * time.Millisecond,
-				Bounce:   0,
-			},
-			Oklab: true,
-		},
-		ExitDuration: 120 * time.Millisecond,
-		ExitEase:     ui.EaseOut,
-		Pose:         true,
-		Opacity:      true,
-		Colors:       true,
-	}
-
-	railHoverTransition = &ui.Transition{
-		Animation: ui.Animation{
-			Spring: ui.SpringOptions{
-				Duration: 80 * time.Millisecond,
-				Bounce:   0,
-			},
-			Oklab: true,
-		},
-		ExitDuration: 60 * time.Millisecond,
-		ExitEase:     ui.EaseOut,
-		Pose:         true,
-		Opacity:      true,
-		Colors:       true,
-	}
-
 	railIconColorTransition = &ui.Transition{
 		Animation: ui.Animation{
 			Duration: 120 * time.Millisecond,
@@ -181,6 +150,23 @@ type railItemSlot struct {
 	height float32
 }
 
+// sidebarRailTopSpacer returns the top draggable spacer above the 48x48 brand
+// container (which has 8 DIP vertical padding and centers the 40x40 logo mark).
+// When window controls sit on the rail's edge (macOS traffic lights on the left),
+// it clears tb.Bottom cleanly; on Windows/Linux with right-side caption buttons
+// (tb.Left == 0) or fullscreen, it uses a compact 8 DIP spacer so the logo sits at
+// Y=20 DIP (symmetric with its 20 DIP left/right inset inside the 80 DIP rail).
+func sidebarRailTopSpacer(tb ui.TitleBar, rightAligned bool) float32 {
+	hasControlsOnRailEdge := tb.Left > 0
+	if rightAligned {
+		hasControlsOnRailEdge = tb.Right > 0
+	}
+	if hasControlsOnRailEdge {
+		return max(tb.Bottom, float32(22)) + 10
+	}
+	return 8
+}
+
 // renderWelcomeSidebarRail renders the VidBee-desktop-style 80 DIP icon rail
 // with a pure solid background (no vibrancy/blur, no border), centered brand mark,
 // Fluid Functionalism traveling highlights, vertically centered primary destinations,
@@ -241,10 +227,10 @@ func (w *WelcomeWindow) renderWelcomeSidebarRail(
 				return s.Background(palette().bg)
 			}),
 		).Children(func() {
-		// Draggable top spacer clearing macOS traffic lights cleanly (mirrors VidBee's py-4 + mt-4).
+		// Draggable top spacer: clears macOS traffic lights when present on this rail's
+		// edge, and stays compact on Windows/Linux (right-side caption buttons) or fullscreen.
 		ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
-			tb := readTB()
-			top := max(tb.Bottom, float32(22)) + 10
+			top := sidebarRailTopSpacer(readTB(), isRightAlignedRail())
 			return s.Of(s.Width(s.Fill), s.Height(top), s.NoShrink(true))
 		}))
 
@@ -310,8 +296,10 @@ func (w *WelcomeWindow) renderWelcomeSidebarRail(
 				s.Align(s.Center),
 				s.Padding(8, 0, 16, 0),
 			).Children(func() {
-			bottomEntries := w.buildBottomRailEntries()
-			w.renderRailNavGroup("bottom", bottomEntries, palette)
+			ui.Dynamic(func() {
+				bottomEntries := w.buildBottomRailEntries()
+				w.renderRailNavGroup("bottom", bottomEntries, palette)
+			})
 		})
 	})
 }
@@ -374,7 +362,7 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 			showLabel:   false,
 			showTooltip: true,
 			indicatorColor: func(pal railPalette) (s.Color, bool) {
-				_ = w.dataRev.Get()
+				_ = w.progressRev.Get()
 				var hasErr bool
 				for _, src := range w.sources() {
 					if src.Status == SourceScanning {
@@ -390,7 +378,7 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 				return s.Color{}, false
 			},
 			indicatorPulse: func() bool {
-				_ = w.dataRev.Get()
+				_ = w.progressRev.Get()
 				for _, src := range w.sources() {
 					if src.Status == SourceScanning {
 						return true
@@ -426,12 +414,15 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 			showLabel:   false,
 			showTooltip: true,
 			renderBadge: func() {
-				ui.Dynamic(func() {
+				ui.DynamicOn(func() int {
 					_ = w.dataRev.Get()
-					if w.deps.Downloads != nil {
-						if active := w.deps.Downloads.ActiveCount(); active > 0 {
-							renderRailCornerBadge("Active Downloads Badge", fmt.Sprintf("%d", active), "danger", colors)
-						}
+					if w.deps.Downloads == nil {
+						return 0
+					}
+					return w.deps.Downloads.ActiveCount()
+				}, func(active int) {
+					if active > 0 {
+						renderRailCornerBadge("Active Downloads Badge", fmt.Sprintf("%d", active), "danger", colors)
 					}
 				})
 				if len(copied) > 0 {
@@ -467,11 +458,11 @@ func (w *WelcomeWindow) buildPrimaryRailEntries(colors func() studio.Colors) []r
 		}
 
 		return &railNavItem{
-			id:          navID,
-			label:       title,
-			tooltip:     firstNonEmptyStr(m.Surface.Tooltip, title),
-			icons:       pluginRailIconPair(iconName),
-			active:      func() bool { return w.isRailNavActive(navID) },
+			id:      navID,
+			label:   title,
+			tooltip: firstNonEmptyStr(m.Surface.Tooltip, title),
+			icons:   pluginRailIconPair(iconName),
+			active:  func() bool { return w.isRailNavActive(navID) },
 			onClick: func() {
 				if m.Surface.Route != "" || m.Surface.Action == "" {
 					w.NavigatePluginRoute(route)
@@ -633,8 +624,9 @@ func (w *WelcomeWindow) buildBottomRailEntries() []railNavEntry {
 		aboutLabel = welcomeText("About", "关于")
 	}
 
-	return []railNavEntry{
-		{
+	entries := make([]railNavEntry, 0, 3)
+	if !platform.IsMobile() && w.studio.available.Get() {
+		entries = append(entries, railNavEntry{
 			item: &railNavItem{
 				id:          "studio",
 				label:       "Switch to Studio Mode",
@@ -645,20 +637,22 @@ func (w *WelcomeWindow) buildBottomRailEntries() []railNavEntry {
 				showLabel:   false,
 				showTooltip: true,
 			},
-		},
-		{
+		})
+	}
+	entries = append(entries,
+		railNavEntry{
 			item: &railNavItem{
-				id:          "settings",
+				id:          NavSettings,
 				label:       settingsLabel,
-				tooltip:     settingsLabel + " (⌘,)",
+				tooltip:     strings.TrimSpace(strings.TrimRight(settingsLabel, "….")) + " (" + studio.FormatShortcut(true, false, ",") + ")",
 				icons:       builtinRailIconPair("settings"),
-				active:      func() bool { return false },
+				active:      func() bool { return w.isRailNavActive(NavSettings) },
 				onClick:     w.triggerSettings,
 				showLabel:   false,
 				showTooltip: true,
 			},
 		},
-		{
+		railNavEntry{
 			item: &railNavItem{
 				id:          NavAbout,
 				label:       aboutLabel,
@@ -670,14 +664,12 @@ func (w *WelcomeWindow) buildBottomRailEntries() []railNavEntry {
 				showTooltip: true,
 			},
 		},
-	}
+	)
+	return entries
 }
 
 func (w *WelcomeWindow) isRailNavActive(id string) bool {
-	if strings.TrimSpace(w.searchQuery.Get()) != "" {
-		return false
-	}
-	nav := w.selectedNav.Get()
+	nav := w.effectiveBrowseNav()
 	switch id {
 	case NavSources:
 		if nav == NavSources {
@@ -686,7 +678,7 @@ func (w *WelcomeWindow) isRailNavActive(id string) bool {
 		_, isSrc := ParseSourceNavID(nav)
 		return isSrc
 	case NavAllMedia:
-		return nav == NavAllMedia || nav == NavRecents || nav == NavMovies || nav == NavSeries || nav == NavVideos || nav == NavFavorites
+		return isLibraryNav(nav)
 	default:
 		return nav == id
 	}
@@ -792,7 +784,7 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 					s.Height(SidebarItemTileSize),
 					s.Radius(SidebarItemRadius),
 					s.ZIndex(0),
-					ui.Animate(railSelectedTransition),
+					ui.Animate(studio.SidebarSelectedTransition),
 					s.Enter(s.Opacity(0)),
 					s.Exit(s.Opacity(0)),
 					s.Dynamic(func() s.Attr {
@@ -823,7 +815,7 @@ func (w *WelcomeWindow) renderRailNavGroup(groupName string, entries []railNavEn
 					s.Height(SidebarItemTileSize),
 					s.Radius(SidebarItemRadius),
 					s.ZIndex(1),
-					ui.Animate(railHoverTransition),
+					ui.Animate(studio.SidebarHoverTransition),
 					s.Enter(s.Opacity(0)),
 					s.Exit(s.Opacity(0)),
 					s.Dynamic(func() s.Attr {

@@ -14,6 +14,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -226,18 +228,22 @@ func (w *HistoryWindow) View() {
 		Children(func() {
 			// Toolbar: Search + Group By + Clear All
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.SearchField(w.query).
+				windowSearchInput(w.cfg, w.query).
 					Placeholder(i18n.T("win.history.searchPlaceholder")).
 					Label(i18n.T("win.history.searchLabel")).
 					Style(s.Grow(1))
-				ui.Segmented(w.groupMode, i18n.T("win.history.groupDate"), i18n.T("win.history.groupFolder")).Label(i18n.T("win.history.groupBy"))
+				windowSegmented(w.cfg, w.groupMode, i18n.T("win.history.groupDate"), i18n.T("win.history.groupFolder")).Label(i18n.T("win.history.groupBy"))
 				ui.Button(i18n.T("win.history.clearAll")).OnClick(w.ClearAll)
 			})
 
 			// Grouped History List
 			ui.Show(func() bool { return len(sections.Get()) == 0 }, func() {
-				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Text(i18n.T("win.history.empty")).Style(s.FontSize(13), s.TextColor(p.TextMuted))
+				emptystate.Render(emptystate.Config{
+					Illustration: emptystate.HistoryIllustration(),
+					Title:        i18n.T("win.history.empty"),
+					Colors:       studio.EmptyStatePalette(windowStudioColors(w.cfg)),
+					Compact:      true,
+					FillHeight:   true,
 				})
 			}, func() {
 				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {

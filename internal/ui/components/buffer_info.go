@@ -19,7 +19,7 @@ type BufferIndicatorProps struct {
 	PausedForCache func() bool
 	Seeking        func() bool
 	IsNetwork      func() bool
-	CacheUsed      func() float64 // bytes
+	CacheUsed      func() float64 // bytes buffered ahead of the playhead
 	CacheDuration  func() float64 // seconds
 	BufferPercent  func() int     // 0..100, negative if unknown
 	UseLiquidGlass func() bool

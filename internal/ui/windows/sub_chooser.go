@@ -16,6 +16,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 // SubChooseWindow implements IINA's SubChooseViewController for choosing and
@@ -243,8 +245,12 @@ func (w *SubChooseWindow) View() {
 			})
 
 			ui.Show(func() bool { return len(w.candidates.Get()) == 0 }, func() {
-				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Text(i18n.T("win.subChooser.empty")).Style(s.FontSize(13), s.TextColor(p.TextMuted))
+				emptystate.Render(emptystate.Config{
+					Illustration: emptystate.SearchIllustration(),
+					Title:        i18n.T("win.subChooser.empty"),
+					Colors:       studio.EmptyStatePalette(windowStudioColors(w.cfg)),
+					Compact:      true,
+					FillHeight:   true,
 				})
 			}, func() {
 				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
@@ -285,7 +291,7 @@ func (w *SubChooseWindow) View() {
 										s.Gap(10),
 									)).
 									Children(func() {
-										ui.Checkbox(checked, "").Label(i18n.Tf("common.selectNamed", map[string]any{"name": cand.Name})).OnChange(func() {
+										windowCheckbox(w.cfg, checked, "").Label(i18n.Tf("common.selectNamed", map[string]any{"name": cand.Name})).OnChange(func() {
 											if checked.Peek() {
 												w.selectedIDs.Add(key)
 											} else {

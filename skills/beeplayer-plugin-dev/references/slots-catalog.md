@@ -37,14 +37,14 @@ Never target window controls, plugin management, approval dialogs, safe mode or 
 | `main.titlebar.trailing` | main | insert, augment, hide | builtin:main.titlebar.pin | MainWindow titlebar trailing controls |
 | `menu.app` | menu | insert |  | Application menu bar semantic groups (menu.app or menu.app.<group>) |
 | `menu.dock` | menu | insert |  | macOS Dock / Windows JumpList menu |
-| `menu.plugin` | menu | insert |  | Plugin top-level menu (IINA-compatible) |
+| `menu.plugin` | menu | insert |  | Plugin top-level menu |
 | `miniplayer.artwork.overlay` | miniplayer | insert, augment |  | MiniPlayer artwork overlay badges & micro-views |
 | `miniplayer.controls` | miniplayer | insert, augment | builtin:miniplayer.controls.prev, builtin:miniplayer.controls.playPause, builtin:miniplayer.controls.next | MiniPlayer transport deck controls |
 | `miniplayer.strip` | miniplayer | insert, augment |  | MiniPlayer expandable content strip (e.g., synced lyrics) |
 | `settings.page.<id>.sections` | settings | insert |  | SettingsWindow trailing Kubai Studio sections inside settings page <id> |
 | `settings.page.plugin` | settings | Protected Chrome |  | Settings -> Plugins management page — Protected Chrome |
 | `settings.pages` | settings | insert | builtin:settings.page.plugin | SettingsWindow sidebar custom settings pages |
-| `settings.plugin.preferences` | settings | insert |  | SettingsWindow plugin preferences subview (IINA preferencesPage / v2 schema / SDUI) |
+| `settings.plugin.preferences` | settings | insert |  | SettingsWindow plugin preferences subview (preferencesPage / v2 schema / SDUI) |
 | `system.permission.dialog` | system | Protected Chrome |  | Plugin permission & security approval dialog — Protected Chrome |
 | `system.window.controls` | system | Protected Chrome |  | OS window control buttons (traffic lights / caption buttons) — Protected Chrome |
 | `welcome.browser.actions` | welcome | insert |  | WelcomeWindow remote source browser toolbar actions |
@@ -55,7 +55,9 @@ Never target window controls, plugin management, approval dialogs, safe mode or 
 | `welcome.detail.meta` | welcome | insert, augment |  | WelcomeWindow detail page metadata chips & fields |
 | `welcome.detail.sections` | welcome | insert, augment |  | WelcomeWindow detail page plugin cards (SDUI or Bridged WebView) |
 | `welcome.header.actions` | welcome | insert |  | WelcomeWindow right-pane header trailing actions |
-| `welcome.home.sections` | welcome | insert, hide, reorder, replace, exclusive replacement | builtin:welcome.home.continueWatching, builtin:welcome.home.recentlyPlayed, builtin:welcome.home.recentlyAdded | WelcomeWindow Home page content sections |
+| `welcome.home.sections` | welcome | insert, hide, reorder, replace, exclusive replacement | builtin:welcome.home.continueWatching, builtin:welcome.home.spotlight, builtin:welcome.home.quickOpen, builtin:welcome.home.recents, builtin:welcome.home.recentlyPlayed, builtin:welcome.home.recentlyAdded, builtin:welcome.home.movies, builtin:welcome.home.series, builtin:welcome.home.videos, builtin:welcome.home.favorites, builtin:welcome.home.sources | WelcomeWindow Home page content sections |
+| `welcome.library.filters` | welcome | insert, hide, reorder | builtin:welcome.library.filters.genre, builtin:welcome.library.filters.region, builtin:welcome.library.filters.year, builtin:welcome.library.filters.sort, builtin:welcome.library.filters.source | Per-source library filters (library.layout) |
+| `welcome.library.tabs` | welcome | insert, hide, reorder | builtin:welcome.library.tabs.all, builtin:welcome.library.tabs.movies, builtin:welcome.library.tabs.series, builtin:welcome.library.tabs.videos | Per-source library tabs (library.layout) |
 | `welcome.page` | welcome | insert |  | WelcomeWindow full-canvas custom plugin pages & sub-routes |
 | `welcome.search.providers` | welcome | insert |  | WelcomeWindow global search (Cmd+K/Cmd+F) provider groups |
 | `welcome.sidebar.groups` | welcome | insert, augment, hide, reorder |  | WelcomeWindow sidebar section groups |

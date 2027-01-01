@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 
@@ -12,8 +13,18 @@ import (
 )
 
 func (i *PluginInstance) loadPreferences() error {
+	return loadPreferenceStore(i.opts.prefs, i.opts.PreferencesPath)
+}
+
+func loadPreferenceStore(h *StateHub, file string) error {
+	h.mu.RLock()
+	loaded := h.stores["preferences"] != nil
+	h.mu.RUnlock()
+	if loaded {
+		return nil
+	}
 	data := map[string]any{}
-	if file := i.opts.PreferencesPath; file != "" {
+	if file != "" {
 		raw, err := os.ReadFile(file)
 		if err == nil {
 			if err = json.Unmarshal(raw, &data); err != nil {
@@ -23,7 +34,7 @@ func (i *PluginInstance) loadPreferences() error {
 			return err
 		}
 	}
-	return i.opts.prefs.CreateStore("preferences", data, false)
+	return h.CreateStore("preferences", data, false)
 }
 
 func (i *PluginInstance) syncPreferences() error {
@@ -45,39 +56,123 @@ func (i *PluginInstance) validatePreference(key string, val any) error {
 	if schema == nil || i.opts.Manifest.BeePlayerAPIVersion != BeePlayerAPIVersionV2 {
 		return nil
 	}
-	for _, section := range schema.Sections {
-		for _, item := range section.Items {
-			if item.Key != key {
-				continue
-			}
-			valid := false
-			switch item.Type {
-			case "toggle":
-				_, valid = val.(bool)
-			case "number", "slider":
-				n, ok := val.(float64)
-				valid = ok && (item.Min == item.Max || n >= item.Min && n <= item.Max)
-			case "select":
-				for _, opt := range item.Options {
-					if m, ok := opt.(map[string]any); ok {
-						opt = m["value"]
-					}
-					if reflect.DeepEqual(opt, val) {
-						valid = true
-						break
-					}
+	if item, ok := schema.item(key); ok {
+		return item.validateValue(val)
+	}
+	return nil
+}
+
+func (schema *SettingsSchema) item(key string) (SettingsItem, bool) {
+	if schema != nil && key != "" {
+		for _, section := range schema.Sections {
+			for _, item := range section.Items {
+				if item.Key == key {
+					return item, true
 				}
-			case "secret":
-				return errors.New("use beeplayer.secrets for secret settings")
-			case "input", "path", "color":
-				_, valid = val.(string)
-			}
-			if !valid {
-				return fmt.Errorf("invalid %s value for %s", item.Type, key)
 			}
 		}
 	}
+	return SettingsItem{}, false
+}
+
+func (item SettingsItem) validateValue(val any) error {
+	valid := false
+	switch item.Type {
+	case "toggle":
+		_, valid = val.(bool)
+	case "number", "slider":
+		n, ok := val.(float64)
+		valid = ok && (item.Min == item.Max || n >= item.Min && n <= item.Max)
+	case "select":
+		for _, opt := range item.Options {
+			if m, ok := opt.(map[string]any); ok {
+				opt = m["value"]
+			}
+			if reflect.DeepEqual(opt, val) {
+				valid = true
+				break
+			}
+		}
+	case "secret":
+		return errors.New("use beeplayer.secrets for secret settings")
+	case "input", "path", "color":
+		_, valid = val.(string)
+	}
+	if !valid {
+		return fmt.Errorf("invalid %s value for %s", item.Type, item.Key)
+	}
 	return nil
+}
+
+// SetSetting commits a native settings control to the same store used by the
+// plugin's global and player instances, including preferences.onChange.
+func (m *Manager) SetSetting(id, key string, value any) error {
+	m.activationMu.Lock()
+	defer m.activationMu.Unlock()
+	m.mu.Lock()
+	p := m.plugins[id]
+	if m.closed || p == nil || !p.Enabled || p.prefs == nil || p.stopping {
+		m.mu.Unlock()
+		return errors.New("plugin unavailable")
+	}
+	h, schema := p.prefs, p.Manifest.SettingsSchema
+	m.mu.Unlock()
+	item, ok := schema.item(key)
+	if !ok {
+		return errors.New("unknown plugin setting")
+	}
+	value, err := jsonCopy(value)
+	if err != nil {
+		return err
+	}
+	if err = item.validateValue(value); err != nil {
+		return err
+	}
+	file := filepath.Join(m.dir, ".preferences", id+".json")
+	// A lazy plugin may not have created an instance yet.
+	if err := loadPreferenceStore(h, file); err != nil {
+		return err
+	}
+	return h.update("preferences", "", map[string]any{key: value}, true, file)
+}
+
+// LayoutSettings only exposes declared toggles and string choices. Other
+// preferences, including credentials, are never copied into a layout.
+func (m *Manager) LayoutSettings(id string) map[string]any {
+	m.mu.Lock()
+	p := m.plugins[id]
+	if p == nil || !p.Enabled || p.prefs == nil || p.Manifest.SettingsSchema == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	h, manifest := p.prefs, p.Manifest
+	m.mu.Unlock()
+	h.mu.RLock()
+	values := h.stores["preferences"] // immutable snapshot
+	h.mu.RUnlock()
+	out := make(map[string]any)
+	for _, section := range manifest.SettingsSchema.Sections {
+		for _, item := range section.Items {
+			if item.Type != "toggle" && item.Type != "select" {
+				continue
+			}
+			value, ok := values[item.Key]
+			if !ok {
+				value, ok = manifest.PreferenceDefaults[item.Key]
+				if !ok {
+					value = item.Default
+				}
+			}
+			if item.Type == "toggle" {
+				if flag, ok := value.(bool); ok {
+					out[item.Key] = flag
+				}
+			} else if choice, ok := value.(string); ok && item.validateValue(choice) == nil {
+				out[item.Key] = choice
+			}
+		}
+	}
+	return out
 }
 
 func (i *PluginInstance) preferencesAPI() map[string]any {

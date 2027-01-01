@@ -12,6 +12,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/review/compare"
 	"github.com/nexmoe/BeePlayer/internal/review/lut"
 	"github.com/nexmoe/BeePlayer/internal/review/timecode"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 // ColorPresetOption describes an explicit color output preset shown in the Color popover.
@@ -478,7 +479,7 @@ func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], ac
 			// Tiny inline LUT Bypass icon button (Shift+L)
 			ui.ButtonBase().
 				Label("Toggle LUT Bypass").
-				Tooltip(revT("review.lut.bypass", "Bypass LUTs") + " (⇧L)").
+				Tooltip(revT("review.lut.bypass", "Bypass LUTs")+" ("+studio.FormatShortcut(false, true, "L")+")").
 				OnClick(func() {
 					if actions.OnToggleLUTBypass != nil {
 						actions.OnToggleLUTBypass()
@@ -718,7 +719,7 @@ func RenderStudioBottomBar(ctrl *StudioHUDController, state ui.Reader[HUDState],
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 				ui.ButtonBase().
 					Label("Studio Timecode Pill").
-					Tooltip(revT("review.timecode.title", "Timecode") + " — Click to cycle TC / ELP / FRM").
+					Tooltip(revT("review.timecode.title", "Timecode")+" — Click to cycle TC / ELP / FRM").
 					OnClick(func() {
 						if actions.OnCycleTimecodeDisplay != nil {
 							actions.OnCycleTimecodeDisplay()
@@ -871,7 +872,7 @@ func RenderStudioBottomBar(ctrl *StudioHUDController, state ui.Reader[HUDState],
 				ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
 					ui.ButtonBase().
 						Label("Step Previous Frame").
-						Tooltip(revT("review.hud.stepBack", "Previous frame") + " (,)").
+						Tooltip(revT("review.hud.stepBack", "Previous frame")+" (,)").
 						OnClick(func() {
 							if actions.OnStepFrame != nil {
 								actions.OnStepFrame(-1)
@@ -882,7 +883,7 @@ func RenderStudioBottomBar(ctrl *StudioHUDController, state ui.Reader[HUDState],
 
 					ui.ButtonBase().
 						Label("Step Next Frame").
-						Tooltip(revT("review.hud.stepForward", "Next frame") + " (.)").
+						Tooltip(revT("review.hud.stepForward", "Next frame")+" (.)").
 						OnClick(func() {
 							if actions.OnStepFrame != nil {
 								actions.OnStepFrame(1)
@@ -930,7 +931,7 @@ func RenderStudioBottomBar(ctrl *StudioHUDController, state ui.Reader[HUDState],
 
 					ui.ButtonBase().
 						Label("Save Subclip").
-						Tooltip(revT("review.hud.saveSubclip", "Save subclip") + " (⇧A)").
+						Tooltip(revT("review.hud.saveSubclip", "Save subclip") + " (" + studio.FormatShortcut(false, true, "A") + ")").
 						OnClick(func() {
 							if actions.OnSaveSubclip != nil {
 								actions.OnSaveSubclip()
@@ -949,7 +950,7 @@ func RenderStudioBottomBar(ctrl *StudioHUDController, state ui.Reader[HUDState],
 
 					ui.ButtonBase().
 						Label("Quick Marker").
-						Tooltip(revT("review.hud.quickMarker", "Add marker") + " (M)").
+						Tooltip(revT("review.hud.quickMarker", "Add marker")+" (M)").
 						OnClick(func() {
 							if actions.OnQuickMarker != nil {
 								actions.OnQuickMarker()
@@ -1179,7 +1180,7 @@ func renderColorPresetPopover(anchor ui.Element, open *ui.Signal[bool], state ui
 				for _, opt := range AllColorPresets {
 					o := opt
 					ui.ButtonBase().
-						Label("Color Preset " + o.Short).
+						Label("Color Preset "+o.Short).
 						OnClick(func() {
 							if actions.OnSelectColorPreset != nil {
 								actions.OnSelectColorPreset(o.Preset)
@@ -1513,7 +1514,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 				})
 			})
 
-			// Search box
+			// Search box (Home-style borderless capsule)
 			ui.TextInput(ctrl.LUTQuery).
 				Search().
 				Placeholder(revT("review.lut.search", "Search LUTs…")).
@@ -1521,11 +1522,12 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 				Style(
 					s.Width(s.Fill),
 					s.Height(28),
-					s.Padding(4, 9),
-					s.Radius(6),
-					s.BorderWidth(1),
+					s.Padding(4, 11),
+					s.Radius(14),
+					s.BorderWidth(0),
 					s.Background(DarkHUD.WellBg),
-					s.BorderColor(DarkHUD.BorderSubtle),
+					s.Hover(s.Background(DarkHUD.ControlHover)),
+					s.Focused(s.Background(DarkHUD.WellFocusBg)),
 					s.FontSize(11.5),
 					s.TextColor(DarkHUD.TextPrimary),
 				)
@@ -1613,7 +1615,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 									}),
 								).Children(func() {
 								ui.ButtonBase().
-									Label("LUT Favorite " + e.Name).
+									Label("LUT Favorite "+e.Name).
 									OnClick(func() {
 										if actions.OnToggleLUTFavorite != nil {
 											actions.OnToggleLUTFavorite(e.Path, !e.Favorite)
@@ -1629,7 +1631,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 									})
 
 								ui.ButtonBase().
-									Label("LUT Select " + e.Name).
+									Label("LUT Select "+e.Name).
 									OnClick(func() {
 										if ctrl.LUTSlot.Peek() == "creative" {
 											if actions.OnSelectCreativeLUT != nil {
@@ -1708,7 +1710,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 func lutSliderRow(ariaKey, displayLabel string, sig *ui.Signal[float64], lo, hi float64, fmtFn func(float64) string) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Text(displayLabel).Style(s.Width(68), s.FontSize(11), s.TextColor(DarkHUD.TextSecondary), s.SingleLine(true), s.Ellipsis("…"))
-		ui.Slider(sig, lo, hi).Label("LUT Slider " + ariaKey).Style(s.Grow(1))
+		studio.Slider(sig, lo, hi, func() studio.Colors { return studio.DarkColors }).Label("LUT Slider " + ariaKey).Style(s.Grow(1))
 		ui.Text(func() string {
 			return fmtFn(sig.Get())
 		}).Style(MonoMetricStyle(10.5, DarkHUD.TextPrimary), s.Width(54), s.TextAlign(s.End))

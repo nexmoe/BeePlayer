@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -68,6 +69,8 @@ func (i *PluginInstance) httpAPI() map[string]any {
 			}
 			opts, _ = v.(map[string]any)
 		}
+		// Never save an HTTP error response as the requested download.
+		delete(opts, "allowHTTPError")
 		method := "GET"
 		if v, ok := opts["method"].(string); ok {
 			method = strings.ToUpper(v)
@@ -127,7 +130,15 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(i.ctx, method, u.String(), body)
+	ctx := i.ctx
+	v2 := i.opts.Manifest.BeePlayerAPIVersion >= BeePlayerAPIVersionV2
+	// moejs exports integral JS numbers as int64.
+	if ms, ok := opts["timeoutMs"].(int64); v2 && ok && ms > 0 && ms < i.httpClient.Timeout.Milliseconds() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +166,16 @@ func (i *PluginInstance) httpRequest(method, target string, opts map[string]any)
 	var decoded any
 	_ = json.Unmarshal(data, &decoded)
 	result := map[string]any{"statusCode": resp.StatusCode, "reason": resp.Status, "text": string(data), "data": decoded}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	// Optional on v2 so existing callbacks keep their response shape and
+	// rejection behavior. Never log headers or keep a shared cookie jar.
+	if v2 && opts["includeHeaders"] == true {
+		headers := make(map[string]any, len(resp.Header))
+		for k, values := range resp.Header {
+			headers[k] = strings.Join(values, "\n")
+		}
+		result["headers"] = headers
+	}
+	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && !(v2 && opts["allowHTTPError"] == true) {
 		return nil, fmt.Errorf("HTTP %s", resp.Status)
 	}
 	return result, nil

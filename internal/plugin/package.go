@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -18,9 +19,18 @@ import (
 
 const maxPackageSize = 256 << 20
 
-// PackPlugin writes an .iinaplgz or .beeplugin ZIP archive. Symlinks and
+const (
+	PackageExtension      = ".beeplugin"
+	DevelopmentLinkSuffix = ".beeplugin-dev"
+	installedBundleSuffix = ".beeplugin"
+)
+
+// PackPlugin writes a .beeplugin ZIP archive. Symlinks and
 // special files are rejected so the package cannot capture outside files.
 func PackPlugin(srcDir, outPath string) (err error) {
+	if !strings.EqualFold(filepath.Ext(outPath), PackageExtension) {
+		return fmt.Errorf("plugin package filename must end in %s", PackageExtension)
+	}
 	src, err := filepath.Abs(srcDir)
 	if err != nil {
 		return err
@@ -152,6 +162,60 @@ func (s StoreClient) InstallManaged(ctx context.Context, input string, manager *
 	})
 }
 
+// InstallBundled installs a package shipped with the plugin store.
+func (s StoreClient) InstallBundled(ctx context.Context, id string, m *Manager) (*ManagedPlugin, error) {
+	return s.withBundledPackage(ctx, id, m, func(archive string) (*ManagedPlugin, error) {
+		installed, _, err := m.InstallOrUpgradePackage(archive)
+		return installed, err
+	})
+}
+
+// MigrateBundled replaces a known legacy version with its bundled update before
+// RestoreEnabled reads the user's activation preferences.
+func (s StoreClient) MigrateBundled(ctx context.Context, id, fromVersion string, m *Manager) error {
+	if m == nil {
+		return fs.ErrNotExist
+	}
+	old := m.Plugin(id)
+	if old == nil || old.IsExternal || old.Development || old.Manifest.Version != fromVersion {
+		return nil
+	}
+	_, err := s.withBundledPackage(ctx, id, m, func(archive string) (*ManagedPlugin, error) {
+		installed, _, err := m.installOrUpgradePackage(archive, id, fromVersion)
+		return installed, err
+	})
+	return err
+}
+
+func (s StoreClient) withBundledPackage(ctx context.Context, id string, m *Manager, install func(string) (*ManagedPlugin, error)) (*ManagedPlugin, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.BundledPackages == nil || m == nil {
+		return nil, fs.ErrNotExist
+	}
+	for _, entry := range s.BundledEntries {
+		if entry.ID != id || !fs.ValidPath(entry.Bundle) {
+			continue
+		}
+		data, err := fs.ReadFile(s.BundledPackages, entry.Bundle)
+		if err != nil {
+			return nil, err
+		}
+		file, err := os.CreateTemp("", "beeplayer-store-*"+PackageExtension)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(file.Name())
+		_, err = file.Write(data)
+		if err = errors.Join(err, file.Close()); err != nil {
+			return nil, err
+		}
+		return install(file.Name())
+	}
+	return nil, fs.ErrNotExist
+}
+
 func (s StoreClient) install(ctx context.Context, input string, install func(string) (string, error)) (string, error) {
 	input = strings.TrimSpace(input)
 	repo := strings.Trim(input, "/")
@@ -174,6 +238,9 @@ func (s StoreClient) install(ctx context.Context, input string, install func(str
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return "", fmt.Errorf("enter a GitHub repository (owner/repo) or an HTTP(S) plugin archive URL")
+	}
+	if strings.EqualFold(path.Ext(u.Path), ".iinaplgz") {
+		return "", fmt.Errorf("IINA plugin packages are no longer supported")
 	}
 	return s.installDownload(ctx, u.String(), install)
 }
@@ -209,7 +276,7 @@ func (s StoreClient) releaseArchive(ctx context.Context, repo string) (string, e
 		return "", fmt.Errorf("read plugin release: %w", err)
 	}
 	for _, asset := range release.Assets {
-		if strings.EqualFold(path.Ext(asset.Name), ".iinaplgz") || strings.EqualFold(path.Ext(asset.Name), ".beeplugin") {
+		if strings.EqualFold(path.Ext(asset.Name), PackageExtension) {
 			u, err := url.Parse(asset.URL)
 			if err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, "github.com") && u.User == nil {
 				return u.String(), nil
@@ -232,7 +299,7 @@ func (s StoreClient) installDownload(ctx context.Context, archive string, instal
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download plugin: HTTP %s", resp.Status)
 	}
-	tmp, err := os.CreateTemp("", "beeplayer-plugin-*")
+	tmp, err := os.CreateTemp("", "beeplayer-plugin-*"+PackageExtension)
 	if err != nil {
 		return "", err
 	}
@@ -260,23 +327,32 @@ func InstallPlugin(archive, pluginsDir string) (string, error) {
 	return installPlugin(archive, pluginsDir, nil)
 }
 
-func installPlugin(archive, pluginsDir string, register func(Manifest) error) (string, error) {
+func stagePlugin(archive, pluginsDir string) (string, Manifest, func(), error) {
+	if strings.EqualFold(filepath.Ext(archive), ".iinaplgz") {
+		return "", Manifest{}, nil, fmt.Errorf("IINA plugin packages are no longer supported")
+	}
 	z, err := zip.OpenReader(archive)
 	if err != nil {
-		return "", err
+		return "", Manifest{}, nil, err
 	}
 	defer z.Close()
 	if err = os.MkdirAll(pluginsDir, 0700); err != nil {
-		return "", err
+		return "", Manifest{}, nil, err
 	}
 	tmp, err := os.MkdirTemp(pluginsDir, ".install-")
 	if err != nil {
-		return "", err
+		return "", Manifest{}, nil, err
 	}
-	defer os.RemoveAll(tmp)
+	cleanup := func() { _ = os.RemoveAll(tmp) }
+	ok := false
+	defer func() {
+		if !ok {
+			cleanup()
+		}
+	}()
 	root, err := os.OpenRoot(tmp)
 	if err != nil {
-		return "", err
+		return "", Manifest{}, nil, err
 	}
 	defer root.Close()
 	const maxSize = maxPackageSize
@@ -284,89 +360,105 @@ func installPlugin(archive, pluginsDir string, register func(Manifest) error) (s
 	for _, f := range z.File {
 		n := f.Name
 		if n == "" || strings.Contains(n, ":") || strings.Contains(n, "\\") || strings.HasPrefix(n, "/") || path.Clean(n) != strings.TrimSuffix(n, "/") || !fs.ValidPath(strings.TrimSuffix(n, "/")) {
-			return "", fmt.Errorf("invalid package path %q", n)
+			return "", Manifest{}, nil, fmt.Errorf("invalid package path %q", n)
 		}
 		if f.Mode()&os.ModeSymlink != 0 || (!f.FileInfo().IsDir() && !f.Mode().IsRegular()) {
-			return "", fmt.Errorf("unsupported package entry %q", n)
+			return "", Manifest{}, nil, fmt.Errorf("unsupported package entry %q", n)
 		}
 		total += f.UncompressedSize64
 		if total > maxSize || f.UncompressedSize64 > maxSize {
-			return "", fmt.Errorf("package too large")
+			return "", Manifest{}, nil, fmt.Errorf("package too large")
 		}
 		if f.FileInfo().IsDir() {
 			if err = root.MkdirAll(n, 0700); err != nil {
-				return "", err
+				return "", Manifest{}, nil, err
 			}
 			continue
 		}
 		if err = root.MkdirAll(path.Dir(n), 0700); err != nil {
-			return "", err
+			return "", Manifest{}, nil, err
 		}
 		in, e := f.Open()
 		if e != nil {
-			return "", e
+			return "", Manifest{}, nil, e
 		}
 		out, e := root.OpenFile(n, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if e != nil {
 			in.Close()
-			return "", e
+			return "", Manifest{}, nil, e
 		}
 		_, e = io.Copy(out, io.LimitReader(in, int64(f.UncompressedSize64)+1))
 		ce := out.Close()
 		ie := in.Close()
 		if e != nil {
-			return "", e
+			return "", Manifest{}, nil, e
 		}
 		if ce != nil {
-			return "", ce
+			return "", Manifest{}, nil, ce
 		}
 		if ie != nil {
-			return "", ie
+			return "", Manifest{}, nil, ie
 		}
 	}
 	// GitHub source archives wrap the repository in a single directory.
 	entries, err := os.ReadDir(tmp)
 	if err != nil {
-		return "", err
+		return "", Manifest{}, nil, err
 	}
+	contentDir := tmp
 	if len(entries) == 1 && entries[0].IsDir() {
-		root, err = root.OpenRoot(entries[0].Name())
+		sub, err := root.OpenRoot(entries[0].Name())
 		if err != nil {
-			return "", err
+			return "", Manifest{}, nil, err
 		}
-		defer root.Close()
-		entries, err = fs.ReadDir(root.FS(), ".")
-		if err != nil {
-			return "", err
-		}
+		defer sub.Close()
+		root = sub
+		contentDir = sub.Name()
 	}
 	manifestFile, err := root.Open("Info.json")
 	if err != nil {
-		return "", err
+		return "", Manifest{}, nil, err
 	}
 	m, err := ParseManifest(manifestFile)
 	_ = manifestFile.Close()
 	if err != nil {
-		return "", err
+		return "", Manifest{}, nil, err
 	}
 	if m.BeePlayerAPIVersion == BeePlayerAPIVersionV2 && m.GlobalEntry != "" {
 		if info, err := root.Stat(m.GlobalEntry); err != nil || !info.Mode().IsRegular() {
-			return "", fmt.Errorf("invalid globalEntry")
+			return "", Manifest{}, nil, fmt.Errorf("invalid globalEntry")
 		}
 	}
 	entry, err := root.Stat(m.Entry)
 	if err != nil {
-		return "", fmt.Errorf("plugin entry: %w", err)
+		return "", Manifest{}, nil, fmt.Errorf("plugin entry: %w", err)
 	}
 	if !entry.Mode().IsRegular() {
-		return "", fmt.Errorf("plugin entry is not a regular file")
+		return "", Manifest{}, nil, fmt.Errorf("plugin entry is not a regular file")
 	}
+	if err = os.Chmod(contentDir, 0700); err != nil {
+		return "", Manifest{}, nil, err
+	}
+	ok = true
+	return contentDir, m, cleanup, nil
+}
+
+func installPlugin(archive, pluginsDir string, register func(Manifest) error) (string, error) {
+	contentDir, m, cleanup, err := stagePlugin(archive, pluginsDir)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
 	if register != nil {
 		if err = register(m); err != nil {
 			return "", err
 		}
 	}
-	dest := filepath.Join(pluginsDir, m.Identifier+".iinaplugin")
+	entries, err := os.ReadDir(contentDir)
+	if err != nil {
+		return "", err
+	}
+	dest := filepath.Join(pluginsDir, m.Identifier+installedBundleSuffix)
 	// Reserve the destination before moving files; never replace an existing plugin.
 	if err = os.Mkdir(dest, 0700); err != nil {
 		return "", err
@@ -378,7 +470,7 @@ func installPlugin(archive, pluginsDir string, register func(Manifest) error) (s
 		}
 	}()
 	for _, entry := range entries {
-		if err = os.Rename(filepath.Join(root.Name(), entry.Name()), filepath.Join(dest, entry.Name())); err != nil {
+		if err = os.Rename(filepath.Join(contentDir, entry.Name()), filepath.Join(dest, entry.Name())); err != nil {
 			return "", err
 		}
 	}

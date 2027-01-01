@@ -193,6 +193,8 @@
                 "welcome.detail.sections",
                 "welcome.header.actions",
                 "welcome.home.sections",
+                "welcome.library.filters",
+                "welcome.library.tabs",
                 "welcome.page",
                 "welcome.search.providers",
                 "welcome.sidebar.groups",
@@ -252,6 +254,8 @@
                 "welcome.detail.sections",
                 "welcome.header.actions",
                 "welcome.home.sections",
+                "welcome.library.filters",
+                "welcome.library.tabs",
                 "welcome.page",
                 "welcome.search.providers",
                 "welcome.sidebar.groups",
@@ -533,7 +537,6 @@
     },
     "beeplayerApiVersion": {
       "enum": [
-        0,
         1,
         2
       ],
@@ -552,9 +555,6 @@
     },
     "ghVersion": {
       "type": "integer"
-    },
-    "global": {
-      "type": "string"
     },
     "globalEntry": {
       "type": "string"
@@ -643,7 +643,8 @@
     "identifier",
     "author",
     "entry",
-    "version"
+    "version",
+    "beeplayerApiVersion"
   ],
   "then": {
     "properties": {
@@ -688,6 +689,6 @@
       }
     }
   },
-  "title": "BeePlayer / IINA Info.json",
+  "title": "BeePlayer Info.json",
   "type": "object"
 }

@@ -9,11 +9,9 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/extman"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
-	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 var managedExtensionIDs = []string{
@@ -93,10 +91,14 @@ func (es *extmanPageState) refresh() []ExtensionItemView {
 			Deferred: deferred[id],
 		}
 		if mgr != nil {
-			if inst, err := mgr.Installed(id); err == nil {
+			inst, err := mgr.Installed(id)
+			if err == nil {
 				item.Installed = true
 				item.InstalledVersion = inst.Descriptor.Version
 				item.ABI = inst.Descriptor.ABI
+			}
+			if manager := es.w.deps.Plugins; manager != nil && (err == nil || errors.Is(err, fs.ErrNotExist)) {
+				manager.SyncBuiltinPackage(id, item.InstalledVersion)
 			}
 		}
 		if desc, err := cat.Select(id, platform, appVer, abi); err == nil {
@@ -118,7 +120,9 @@ func (ps *PluginPageState) RefreshExtensions() []ExtensionItemView {
 	if ps == nil || ps.ext == nil {
 		return nil
 	}
-	return ps.ext.refresh()
+	items := ps.ext.refresh()
+	ps.RefreshInstalled()
+	return items
 }
 
 // Extensions returns the current snapshot of managed on-demand extensions.
@@ -208,6 +212,7 @@ func (ps *PluginPageState) InstallExtension(ctx context.Context, id string) erro
 		return err
 	}
 
+	_, previousErr := mgr.Installed(id)
 	installed, err := mgr.Install(ctx, desc, func(done, total int64) {
 		msg := i18n.Tf("settings.network.ytdlpDownloadedMB", map[string]any{
 			"mb": fmt.Sprintf("%.1f", float64(done)/(1024*1024)),
@@ -244,6 +249,10 @@ func (ps *PluginPageState) InstallExtension(ctx context.Context, id string) erro
 		}
 		ps.ext.errMsg.Set("")
 		ps.ext.refresh()
+		if errors.Is(previousErr, fs.ErrNotExist) && !installed.Deferred && ps.w.deps.Plugins != nil {
+			_ = ps.w.deps.Plugins.Enable(id)
+		}
+		ps.RefreshInstalled()
 		if ps.w.deps.OnExtensionsChanged != nil {
 			ps.w.deps.OnExtensionsChanged()
 		}
@@ -295,6 +304,7 @@ func (ps *PluginPageState) ImportExtensionZipWithDescriptor(ctx context.Context,
 		ps.ext.errMsg.Set(err.Error())
 		return err
 	}
+	_, previousErr := mgr.Installed(desc.ID)
 	installed, err := mgr.InstallFromFile(ctx, desc, archivePath)
 	if err != nil {
 		ps.postMain(func() {
@@ -313,6 +323,10 @@ func (ps *PluginPageState) ImportExtensionZipWithDescriptor(ctx context.Context,
 		ps.ext.status.Set(i18n.Tf("settings.plugin.extInstalledMsg", map[string]any{"name": extensionDisplayName(desc.ID), "version": installed.Descriptor.Version}))
 		ps.ext.errMsg.Set("")
 		ps.ext.refresh()
+		if errors.Is(previousErr, fs.ErrNotExist) && !installed.Deferred && ps.w.deps.Plugins != nil {
+			_ = ps.w.deps.Plugins.Enable(desc.ID)
+		}
+		ps.RefreshInstalled()
 		if ps.w.deps.OnExtensionsChanged != nil {
 			ps.w.deps.OnExtensionsChanged()
 		}
@@ -338,6 +352,7 @@ func (ps *PluginPageState) RemoveExtension(id string) error {
 	ps.ext.status.Set(i18n.Tf("settings.plugin.extRemovedMsg", map[string]any{"name": extensionDisplayName(id)}))
 	ps.ext.errMsg.Set("")
 	ps.ext.refresh()
+	ps.RefreshInstalled()
 	if ps.w.deps.OnExtensionsChanged != nil {
 		ps.w.deps.OnExtensionsChanged()
 	}
@@ -366,299 +381,55 @@ func extensionDisplayDesc(id string) string {
 	}
 }
 
-func extensionIconName(id string) string {
-	switch id {
-	case extman.YTDLP:
-		return "download"
-	case extman.HDRScopes:
-		return "gauge"
-	default:
-		return "toolbox"
-	}
-}
-
-func (w *SettingsWindow) buildExtensionsSection() *Section {
-	return &Section{
-		ID:        sectionID(PagePlugin, "Extensions"),
-		Frameless: true,
-		Items: []*Item{
-			{
-				Title:       i18n.T("settings.plugin.sec.extensions"),
-				Description: i18n.T("settings.plugin.extManageDesc"),
-				Keywords: []string{
-					"extensions", "extman", "yt-dlp", "hdr-scopes", "zip", "offline",
-					extman.YTDLP, extman.HDRScopes,
-					i18n.T("settings.plugin.extManage"),
-					i18n.T("settings.plugin.ext.ytdlp.name"),
-					i18n.T("settings.plugin.ext.hdrScopes.name"),
-				},
-				Render: func(rc *renderCtx) { w.renderExtensionsSection(rc) },
-			},
-		},
-	}
-}
-
-func (w *SettingsWindow) renderExtensionsSection(rc *renderCtx) {
+func (w *SettingsWindow) renderExtensionStoreActions(rc *renderCtx) {
 	ps := w.pluginState
 	es := ps.ext
-	ps.bindUIContext(ui.Current())
-
-	lookup := func(id string) ExtensionItemView {
-		for _, it := range es.items.Get() {
-			if it.ID == id {
-				return it
-			}
-		}
-		return ExtensionItemView{ID: id, ABI: 1}
+	if w.deps.ExtMan == nil {
+		return
 	}
-
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		// Section Header Row: Title on left, Install from .zip… & Check Updates on right
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.Padding(0, 0, 0, settingsCardInnerRailX),
-			s.Align(s.Center),
-			s.Justify(s.SpaceBetween),
-			s.Gap(8),
-			s.Wrap(true),
-		).Children(func() {
-			ui.Text(i18n.T("settings.plugin.sec.extensions")).Style(
-				s.FontSize(12),
-				s.FontWeight(s.Semibold),
-				s.LetterSpacing(0.3),
-				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-			)
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				ui.Button(i18n.T("settings.plugin.extInstallZip")).
-					Label(i18n.T("settings.plugin.extInstallZip")).
-					Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
-					Disabled(func() bool { return w.deps.ExtMan == nil }).
-					OnClick(func() {
-						if !mygo.App.IsReady() {
-							return
-						}
-						go func() {
-							paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-								Parent:  w.Window(),
-								Title:   i18n.T("settings.plugin.extInstallZipTitle"),
-								Filters: []mygo.FileFilter{{Name: i18n.T("settings.plugin.extZipFilter"), Extensions: []string{"zip"}}},
-							})
-							if err != nil || len(paths) == 0 || paths[0] == "" {
-								return
-							}
-							_ = ps.ImportExtensionZip(context.Background(), paths[0])
-						}()
-					})
-
-				ui.Button(func() string {
-					if es.checking.Get() {
-						return i18n.T("settings.plugin.extChecking")
-					}
-					return i18n.T("settings.plugin.extCheckUpdates")
-				}).
-					Label(i18n.T("settings.plugin.extCheckUpdates")).
-					Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
-					Disabled(func() bool { return es.checking.Get() || w.deps.ExtMan == nil }).
-					OnClick(func() {
-						if es.checking.Peek() {
-							return
-						}
-						es.checking.Set(true)
-						if !mygo.App.IsReady() {
-							_ = ps.CheckExtensionUpdates(context.Background())
-							es.checking.Set(false)
-							return
-						}
-						go func() {
-							_ = ps.CheckExtensionUpdates(context.Background())
-							ps.postMain(func() { es.checking.Set(false) })
-						}()
-					})
-			})
-		})
-
-		ui.Show(func() bool { return es.status.Get() != "" }, func() {
-			renderPluginBanner(rc, es.status, false, func() { es.status.Set("") })
-		})
-		ui.Show(func() bool { return es.errMsg.Get() != "" }, func() {
-			renderPluginBanner(rc, es.errMsg, true, func() { es.errMsg.Set("") })
-		})
-
-		// Single unified StudioCard flush to content outer rails (no card-inside-a-card)
-		studio.StudioCard(
-			"Managed Extensions List",
-			func() studio.Colors { return toStudioColors(rc.sc()) },
-			studioCardLightShadowAttr(rc.sc),
-			func() {
-				for i, extID := range managedExtensionIDs {
-					id := extID
-					title := extensionDisplayName(id)
-					desc := extensionDisplayDesc(id)
-
-					if i > 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Padding(0, 16, 0, 60)).Children(func() {
-							ui.Divider().
-								Role(ui.RoleNone).
-								Label("Extension Hairline " + id).
-								Style(s.Dynamic(func() s.Attr {
-									return s.Background(rc.sc().hairline)
-								}))
-						})
-					}
-
-					ui.Row().
-						Role(ui.RoleNone).
-						Label("Extension Row " + id).
-						Style(
-							s.Width(s.Fill),
-							s.Padding(13, 16),
-							s.Align(s.Center),
-							s.Gap(12),
-							ui.Animate(settingsRowTransition),
-							s.Dynamic(func() s.Attr {
-								return s.Hover(s.Background(rc.sc().hoverBg))
-							}),
-						).
-						Children(func() {
-							// Left: 32x32 rounded tileSurface icon box with centered Kubai line icon
-							ui.Box().
-								Role(ui.RoleNone).
-								Label("Extension Icon " + id).
-								Style(
-									s.Width(32),
-									s.Height(32),
-									s.Radius(8),
-									s.BorderWidth(1),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.NoShrink(true),
-									s.Dynamic(func() s.Attr {
-										sc := rc.sc()
-										return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
-									}),
-								).Children(func() {
-								kubaiLineIconView(extensionIconName(id), 16, 1.65, kubaiMutedIconColor)
-							})
-
-							// Middle: Bold title + single status pill (ABI in tooltip) on line 1, description on line 2
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-									ui.Text(title).Style(
-										s.FontSize(13),
-										s.FontWeight(s.Semibold),
-										s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
-									)
-
-									ui.Badge(func() string {
-										it := lookup(id)
-										switch {
-										case it.Busy:
-											return i18n.T("win.subChooser.downloading")
-										case it.HasUpdate:
-											return i18n.T("settings.plugin.extStatusUpdate")
-										case it.Installed:
-											if it.InstalledVersion != "" {
-												return "v" + it.InstalledVersion
-											}
-											return i18n.T("common.installed")
-										default:
-											return i18n.T("common.notInstalled")
-										}
-									}).Tooltip(func() string {
-										return fmt.Sprintf("ABI %d", lookup(id).ABI)
-									}).Style(
-										s.Height(20),
-										s.Padding(0, 7),
-										s.Radius(999),
-										s.Align(s.Center),
-										s.Justify(s.Center),
-										s.FontSize(11),
-										s.FontWeight(s.Medium),
-										s.FontFeatures("tnum"),
-										s.Dynamic(func() s.Attr {
-											sc := rc.sc()
-											it := lookup(id)
-											switch {
-											case it.Busy || it.HasUpdate:
-												return s.Of(s.Background(sc.brand.Alpha(0.14)), s.TextColor(sc.brand))
-											case it.Installed:
-												return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
-											default:
-												return s.Of(s.Background(sc.mutedBg), s.TextColor(sc.textSecondary))
-											}
-										}),
-									)
-								})
-
-								ui.Text(func() string {
-									it := lookup(id)
-									if it.Progress != "" {
-										return it.Progress
-									}
-									if it.Deferred {
-										return i18n.T("settings.plugin.extDeferredHint")
-									}
-									return desc
-								}).Style(
-									s.FontSize(11.5),
-									s.LineHeight(1.4),
-									s.Dynamic(func() s.Attr {
-										it := lookup(id)
-										if it.Progress != "" {
-											return s.TextColor(rc.sc().brand)
-										}
-										return s.TextColor(rc.sc().textSecondary)
-									}),
-								)
-							})
-
-							// Right: crisp primary Install/Update and danger Remove buttons
-							ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-								ui.Show(func() bool {
-									it := lookup(id)
-									return !it.Installed || it.HasUpdate
-								}, func() {
-									ui.PrimaryButton(func() string {
-										if lookup(id).HasUpdate {
-											return i18n.T("settings.network.ytdlpUpdate")
-										}
-										return i18n.T("common.install")
-									}).
-										Label(func() string {
-											if lookup(id).HasUpdate {
-												return i18n.Tf("settings.plugin.extUpdateLabel", map[string]any{"name": title})
-											}
-											return i18n.Tf("settings.plugin.extInstallLabel", map[string]any{"name": title})
-										}).
-										Style(kubaiCompactPrimaryBtnStyle(rc.sc), s.Height(28), s.MinHeight(28)).
-										Disabled(func() bool {
-											it := lookup(id)
-											return it.Busy || w.deps.ExtMan == nil
-										}).
-										OnClick(func() {
-											if !mygo.App.IsReady() {
-												_ = ps.InstallExtension(context.Background(), id)
-												return
-											}
-											go func() {
-												_ = ps.InstallExtension(context.Background(), id)
-											}()
-										})
-								})
-
-								ui.Show(func() bool { return lookup(id).Installed }, func() {
-									ui.Button(i18n.T("common.remove")).
-										Label(i18n.Tf("settings.plugin.extRemoveLabel", map[string]any{"name": title})).
-										Style(kubaiCompactDangerBtnStyle(rc.sc), s.Height(28), s.MinHeight(28)).
-										Disabled(func() bool { return lookup(id).Busy || w.deps.ExtMan == nil }).
-										OnClick(func() {
-											_ = ps.RemoveExtension(id)
-										})
-								})
-							})
-						})
+	ui.Button(i18n.T("settings.plugin.extInstallZip")).
+		Label(i18n.T("settings.plugin.extInstallZip")).
+		Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
+		Disabled(func() bool { return w.deps.ExtMan == nil }).
+		OnClick(func() {
+			if !mygo.App.IsReady() {
+				return
+			}
+			go func() {
+				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+					Parent:  w.Window(),
+					Title:   i18n.T("settings.plugin.extInstallZipTitle"),
+					Filters: []mygo.FileFilter{{Name: i18n.T("settings.plugin.extZipFilter"), Extensions: []string{"zip"}}},
+				})
+				if err != nil || len(paths) == 0 || paths[0] == "" {
+					return
 				}
-			},
-		)
-	})
+				_ = ps.ImportExtensionZip(context.Background(), paths[0])
+			}()
+		})
+
+	ui.Button(func() string {
+		if es.checking.Get() {
+			return i18n.T("settings.plugin.extChecking")
+		}
+		return i18n.T("settings.plugin.extCheckUpdates")
+	}).
+		Label(i18n.T("settings.plugin.extCheckUpdates")).
+		Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
+		Disabled(func() bool { return es.checking.Get() || w.deps.ExtMan == nil }).
+		OnClick(func() {
+			if es.checking.Peek() {
+				return
+			}
+			es.checking.Set(true)
+			if !mygo.App.IsReady() {
+				_ = ps.CheckExtensionUpdates(context.Background())
+				es.checking.Set(false)
+				return
+			}
+			go func() {
+				_ = ps.CheckExtensionUpdates(context.Background())
+				ps.postMain(func() { es.checking.Set(false) })
+			}()
+		})
 }

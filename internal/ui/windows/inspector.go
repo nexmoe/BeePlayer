@@ -5,6 +5,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 	"math"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 const (
@@ -217,16 +220,16 @@ type InspectorWindow struct {
 // NewInspectorWindow creates a live media inspector window controller.
 func NewInspectorWindow(core *player.Core, cfg *config.Store) *InspectorWindow {
 	w := &InspectorWindow{
-		core:         core,
-		cfg:          cfg,
-		pollInterval: time.Second,
-		activeTab:    ui.NewSignal(0),
-		track:        ui.NewSignal(""),
-		snap:         ui.NewSignalFunc(player.InspectorSnapshot{}, nil),
-		sysInfo:      ui.NewSignal(player.ReadInspectorSystemInfo()),
-		watch:        ui.NewSignalFunc([]string{}, slices.Equal),
-		property:     ui.NewSignal(""),
-		copied:       ui.NewSignal(false),
+		core:           core,
+		cfg:            cfg,
+		pollInterval:   time.Second,
+		activeTab:      ui.NewSignal(0),
+		track:          ui.NewSignal(""),
+		snap:           ui.NewSignalFunc(player.InspectorSnapshot{}, nil),
+		sysInfo:        ui.NewSignal(player.ReadInspectorSystemInfo()),
+		watch:          ui.NewSignalFunc([]string{}, slices.Equal),
+		property:       ui.NewSignal(""),
+		copied:         ui.NewSignal(false),
 		pluginWebViews: make(map[string]ui.NativeWebView),
 		pluginUISig:    ui.NewSignal[uint64](0),
 		pluginRegRev:   ui.NewSignal[uint64](0),
@@ -484,17 +487,18 @@ func (w *InspectorWindow) Show() *mygo.Window {
 		return win
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:          i18n.T("win.inspector.title"),
-		Width:          452,
-		Height:         430,
-		MinWidth:       396,
-		MinHeight:      340,
-		TitleBarStyle:  mygo.TitleBarHiddenInset,
-		TitleBarHeight: 36,
-		Vibrancy:       mygo.VibrancyGlass,
-		VibrancyTint:   "rgba(14, 14, 18, 0.72)",
-		StateKey:       "beeplayer.inspector",
-		Content:        ui.View(w.View),
+		Title:             i18n.T("win.inspector.title"),
+		Width:             452,
+		Height:            430,
+		MinWidth:          396,
+		MinHeight:         340,
+		TitleBarStyle:     mygo.TitleBarHiddenInset,
+		TitleBarHeight:    36,
+		HideWindowButtons: studio.UseCustomWindowControls(),
+		Vibrancy:          mygo.VibrancyGlass,
+		VibrancyTint:      "rgba(14, 14, 18, 0.72)",
+		StateKey:          "beeplayer.inspector",
+		Content:           ui.View(w.View),
 	})
 	win.SetWindowButtonsTheme(mygo.ThemeDark)
 	w.win = win
@@ -750,7 +754,8 @@ func (w *InspectorWindow) View() {
 					s.Align(s.Stretch),
 				).
 				Children(func() {
-					// Frameless hidden-inset draggable header clearing macOS traffic lights cleanly.
+					// Frameless hidden-inset draggable header clearing macOS traffic lights or
+					// hosting BeePlayer's custom Windows caption buttons.
 					ui.Row().
 						DragWindow().
 						Style(s.Dynamic(func() s.Attr {
@@ -759,6 +764,17 @@ func (w *InspectorWindow) View() {
 								tb = titleBar.Get()
 							}
 							h := max(tb.Height, inspectorHeaderMinH)
+							if studio.ShowCustomWindowControls(runtime.GOOS, tb) {
+								return s.Of(
+									s.Width(s.Fill),
+									s.Height(h),
+									s.NoShrink(true),
+									s.Padding(0, 8, 0, 14),
+									s.Align(s.Center),
+									s.Justify(s.SpaceBetween),
+									s.Gap(8),
+								)
+							}
 							side := max(tb.Left, tb.Right)
 							if side < 72 {
 								side = 72
@@ -780,6 +796,23 @@ func (w *InspectorWindow) View() {
 								s.SingleLine(true),
 								s.TextColor(inspectorTextTitle),
 							)
+							ui.Show(func() bool {
+								var tb ui.TitleBar
+								if titleBar != nil {
+									tb = titleBar.Get()
+								}
+								return studio.ShowCustomWindowControls(runtime.GOOS, tb)
+							}, func() {
+								studio.WindowControls(studio.WindowControlsOptions{
+									Window:     func() *mygo.Window { w.mu.Lock(); defer w.mu.Unlock(); return w.win },
+									Variant:    studio.WindowControlsCinema,
+									ButtonSize: 26,
+									Radius:     6,
+									IconSize:   11.5,
+									Gap:        3,
+									ForceShow:  true,
+								})
+							})
 						})
 
 					// Floating borderless glass segmented tab bar.
@@ -1371,15 +1404,12 @@ func (w *InspectorWindow) renderTracksTab(topInset func() float32, bottomInset f
 				}),
 			).
 			Children(func() {
-				ui.Text(i18n.T("win.inspector.noTracks")).Style(
-					s.FontSize(12),
-					s.FontWeight(s.Medium),
-					s.TextColor(inspectorTextTitle),
-				)
-				ui.Text(i18n.T("win.inspector.openToInspect")).Style(
-					s.FontSize(11),
-					s.TextColor(inspectorTextMuted),
-				)
+				emptystate.Render(emptystate.Config{
+					Illustration: emptystate.MediaIllustration(),
+					Title:        i18n.T("win.inspector.noTracks"),
+					Description:  i18n.T("win.inspector.openToInspect"),
+					Compact:      true,
+				})
 			})
 	}, func() {
 		inspectorTabScrollBody(topInset, bottomInset, func() {
@@ -2115,7 +2145,7 @@ func (w *InspectorWindow) renderPluginInspectorTab(mut pluginui.SlotMutation, to
 
 	inspectorTabScrollBody(topInset, bottomInset, func() {
 		ui.Column().
-			Label("Inspector Plugin Tab: " + mut.ID).
+			Label("Inspector Plugin Tab: "+mut.ID).
 			Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Stretch)).
 			Children(func() {
 				if sduiStore != nil {
@@ -2160,7 +2190,7 @@ func (w *InspectorWindow) renderPluginSectionSlot(slotID string) {
 
 		inspectorSectionDivider()
 		ui.Column().
-			Label("Inspector Plugin Section: " + slotID).
+			Label("Inspector Plugin Section: "+slotID).
 			Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Stretch)).
 			Children(func() {
 				ui.Text("PLUGINS").Style(

@@ -22,11 +22,11 @@ const (
 )
 
 func (m *Manager) managed(manifest Manifest, root string, external bool) *ManagedPlugin {
-	return &ManagedPlugin{Manifest: manifest, Root: root, IsExternal: external, State: StateDiscovered, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
+	return &ManagedPlugin{Manifest: manifest, Root: root, localizer: bundleLocalizer(manifest.I18n, root), IsExternal: external, State: StateDiscovered, hub: &MessageHub{}, players: map[string]*PluginInstance{}, hosts: map[string]PlayerHost{}, starting: map[string]uint64{}}
 }
 
 func (p *ManagedPlugin) snapshot() *ManagedPlugin {
-	return &ManagedPlugin{Manifest: p.Manifest, Root: p.Root, IsExternal: p.IsExternal, Development: p.Development, Enabled: p.Enabled, State: p.State}
+	return &ManagedPlugin{Manifest: p.Manifest, Root: p.Root, localizer: p.localizer, IsExternal: p.IsExternal, Builtin: p.Builtin, Installed: p.Installed, OnDemand: p.OnDemand, Development: p.Development, Enabled: p.Enabled, State: p.State}
 }
 
 func (m *Manager) dataPath(v Manifest, base string) string {
@@ -226,6 +226,9 @@ func (m *Manager) report(id, source string, err error) {
 }
 
 func (m *Manager) Enable(id string) error {
+	if builtin, err := m.setBuiltinEnabled(id, true); builtin {
+		return err
+	}
 	m.activationMu.Lock()
 	defer m.activationMu.Unlock()
 	return m.activate(id, false, true)
@@ -237,6 +240,10 @@ func (m *Manager) activate(id string, trigger, persist bool) error {
 	if m.closed || p == nil {
 		m.mu.Unlock()
 		return errors.New("plugin unavailable")
+	}
+	if p.Builtin {
+		m.mu.Unlock()
+		return nil
 	}
 	if m.SafeMode {
 		p.State = StateDisabled
@@ -266,6 +273,13 @@ func (m *Manager) activate(id string, trigger, persist bool) error {
 		}
 	}
 	return nil
+}
+
+// ActivateOnDemand starts a single enabled lazy plugin and its dependencies.
+func (m *Manager) ActivateOnDemand(id string) error {
+	m.activationMu.Lock()
+	defer m.activationMu.Unlock()
+	return m.activate(id, true, true)
 }
 
 // TriggerActivation activates only matching lazy plugins and their required

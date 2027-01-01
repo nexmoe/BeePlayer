@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 const devtoolTabCount = 5
@@ -330,9 +332,10 @@ func (w *PluginDevToolWindow) Show() *mygo.Window {
 		Height:         620,
 		MinWidth:       680,
 		MinHeight:      460,
-		TitleBarStyle:  mygo.TitleBarHiddenInset,
-		TitleBarHeight: 36,
-		Vibrancy:       mygo.VibrancyGlass,
+		TitleBarStyle:     mygo.TitleBarHiddenInset,
+		TitleBarHeight:    36,
+		HideWindowButtons: studio.UseCustomWindowControls(),
+		Vibrancy:          mygo.VibrancyGlass,
 		VibrancyTint:   "rgba(14, 14, 18, 0.72)",
 		StateKey:       "beeplayer.pluginDevTool",
 		Content:        ui.View(w.View),
@@ -1059,7 +1062,8 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 	ui.Column().
 		Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Stretch)).
 		Children(func() {
-			// Draggable window header strip clearing macOS traffic lights cleanly.
+			// Draggable window header strip clearing macOS traffic lights or hosting
+			// BeePlayer's custom Windows caption buttons.
 			ui.Row().
 				DragWindow().
 				Style(s.Dynamic(func() s.Attr {
@@ -1068,6 +1072,17 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 						tb = titleBar.Get()
 					}
 					h := max(tb.Height, inspectorHeaderMinH)
+					if studio.ShowCustomWindowControls(runtime.GOOS, tb) {
+						return s.Of(
+							s.Width(s.Fill),
+							s.Height(h),
+							s.NoShrink(true),
+							s.Padding(0, 8, 0, 14),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Gap(8),
+						)
+					}
 					side := max(tb.Left, tb.Right)
 					if side < 72 {
 						side = 72
@@ -1091,6 +1106,23 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 						s.SingleLine(true),
 						s.TextColor(inspectorTextTitle),
 					)
+					ui.Show(func() bool {
+						var tb ui.TitleBar
+						if titleBar != nil {
+							tb = titleBar.Get()
+						}
+						return studio.ShowCustomWindowControls(runtime.GOOS, tb)
+					}, func() {
+						studio.WindowControls(studio.WindowControlsOptions{
+							Window:     func() *mygo.Window { w.mu.Lock(); defer w.mu.Unlock(); return w.win },
+							Variant:    studio.WindowControlsCinema,
+							ButtonSize: 26,
+							Radius:     6,
+							IconSize:   11.5,
+							Gap:        3,
+							ForceShow:  true,
+						})
+					})
 				})
 
 			// Plugin identity + lifecycle pill + action buttons.
@@ -1145,7 +1177,7 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 
 					// Optional plugin switcher when multiple plugins are discovered
 					ui.Show(func() bool { return len(pluginIDs.Get()) > 1 }, func() {
-						sel := ui.SelectNamed(w.pluginID, pluginIDs, func(id string) string {
+						sel := windowSelectNamed(w.deps.Config, w.pluginID, pluginIDs, func(id string) string {
 							for _, p := range w.pluginsSnap.Get() {
 								if p != nil && p.Manifest.Identifier == id {
 									return p.Manifest.Name + " (" + id + ")"
@@ -1162,7 +1194,7 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 								w.refreshLogs()
 								w.refreshStorage()
 							}).
-							Style(s.Width(170))
+							Style(s.Width(176), s.Height(32), s.MinHeight(32), s.Radius(16))
 					})
 
 					// Status message feedback
@@ -1384,12 +1416,12 @@ func (w *PluginDevToolWindow) renderConsoleTab() {
 			ui.Row().
 				Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(6), s.Align(s.Center), s.Wrap(true)).
 				Children(func() {
-					ui.SelectNamed(w.logInstance, instanceOptions, func(v string) string {
+					windowSelectNamed(w.deps.Config, w.logInstance, instanceOptions, func(v string) string {
 						if v == "All" {
 							return i18n.T("common.all")
 						}
 						return v
-					}).Label("Instance Filter").Style(s.Width(124))
+					}).Label("Instance Filter").Style(s.Width(128), s.Height(32), s.MinHeight(32), s.Radius(16))
 
 					// Level capsule pills: trace | debug | info | warn | error
 					ui.Row().
@@ -1422,17 +1454,17 @@ func (w *PluginDevToolWindow) renderConsoleTab() {
 							}
 						})
 
-					ui.SelectNamed(w.logSource, sourceOptions, func(v string) string {
+					windowSelectNamed(w.deps.Config, w.logSource, sourceOptions, func(v string) string {
 						if v == "All" {
 							return i18n.T("common.all")
 						}
 						return v
-					}).Label("Source Filter").Style(s.Width(134))
+					}).Label("Source Filter").Style(s.Width(138), s.Height(32), s.MinHeight(32), s.Radius(16))
 
-					ui.SearchField(w.logSearch).
+					windowSearchInput(w.deps.Config, w.logSearch).
 						Placeholder(func() string { return devtoolText("Search msg, code, traceId…", "搜索消息、错误码、traceId…") }).
 						Label("Log Search").
-						Style(s.Grow(1), s.MinWidth(140))
+						Style(s.Grow(1), s.MinWidth(140), s.Height(32), s.MinHeight(32), s.Radius(16))
 				})
 
 			// Log well
@@ -1512,9 +1544,9 @@ func (w *PluginDevToolWindow) renderConsoleTab() {
 					})
 
 					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.SelectNamed(w.replInstance, replTargets, func(v string) string { return v }).
+						windowSelectNamed(w.deps.Config, w.replInstance, replTargets, func(v string) string { return v }).
 							Label("REPL Target").
-							Style(s.Width(112))
+							Style(s.Width(116), s.Height(32), s.MinHeight(32), s.Radius(16))
 
 						ui.TextInput(w.replExpr).
 							Placeholder(func() string {
@@ -2199,10 +2231,10 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 					// Namespace selection + custom namespace load
 					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 						ui.Show(func() bool { return len(w.stateKnownNS.Get()) > 0 }, func() {
-							ui.SelectNamed(w.stateNamespace, w.stateKnownNS, func(ns string) string { return ns }).
+							windowSelectNamed(w.deps.Config, w.stateNamespace, w.stateKnownNS, func(ns string) string { return ns }).
 								Label("Namespace Select").
 								OnChange(w.refreshStorage).
-								Style(s.Width(160))
+								Style(s.Width(164), s.Height(32), s.MinHeight(32), s.Radius(16))
 						})
 						ui.TextInput(w.stateCustomNS).
 							Placeholder(func() string { return devtoolText("Namespace (e.g. feed)…", "命名空间（如 feed）…") }).

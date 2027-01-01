@@ -15,6 +15,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
 
+var Version = "0.5.0"
+
 func Main(args []string) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -133,11 +135,11 @@ func newPlugin(dst, name, template, profile string) (err error) {
 			os.RemoveAll(dst)
 		}
 	}()
-	if template != "" && profile != "" && profile != "iina" {
+	if template != "" && profile != "" {
 		return errors.New("--url supplies a complete project, choose either --url or a built-in template")
 	}
 	if template != "" {
-		if err := extractTemplate(template, dst, name); err != nil {
+		if err := extractTemplate(template, dst); err != nil {
 			return err
 		}
 	} else if err := scaffold(dst, name, profile); err != nil {
@@ -166,7 +168,7 @@ func scaffold(dst, name, profile string) error {
 		return err
 	}
 	files["Info.json"] = string(data) + "\n"
-	files["README.md"] = fmt.Sprintf("# %s\n\nSet your identity and author in Info.json. Run `beeplayer-plugin check .` and `beeplayer-plugin test .`. Link with `beeplayer-plugin link .` and enable the plugin in BeePlayer. Package with `beeplayer-plugin pack . -o ../plugin.iinaplgz`.\n", name)
+	files["README.md"] = fmt.Sprintf("# %s\n\nSet your identity and author in Info.json. Run `beeplayer-plugin check .` and `beeplayer-plugin test .`. Link with `beeplayer-plugin link .` and enable the plugin in BeePlayer. Package with `beeplayer-plugin pack . -o ../plugin.beeplugin`.\n", name)
 	for path, content := range files {
 		target := filepath.Join(dst, path)
 		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
@@ -222,14 +224,10 @@ func pack(dir, cwd, out string) (string, error) {
 		if !localComponent(manifest.Version) {
 			return "", errors.New("plugin version cannot be used in a package filename")
 		}
-		ext := ".iinaplgz"
-		if manifest.BeePlayerAPIVersion > 0 {
-			ext = ".beeplugin"
-		}
-		out = filepath.Join(cwd, filepath.Base(dir)+"-"+manifest.Version+ext)
+		out = filepath.Join(cwd, filepath.Base(dir)+"-"+manifest.Version+plugin.PackageExtension)
 	}
-	if !strings.EqualFold(filepath.Ext(out), ".iinaplgz") && !strings.EqualFold(filepath.Ext(out), ".beeplugin") {
-		return "", errors.New("package filename must end in .iinaplgz or .beeplugin")
+	if !strings.EqualFold(filepath.Ext(out), plugin.PackageExtension) {
+		return "", errors.New("package filename must end in .beeplugin")
 	}
 	if err := os.MkdirAll(filepath.Dir(out), 0700); err != nil {
 		return "", err
@@ -255,7 +253,7 @@ func pack(dir, cwd, out string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(stage)
-	archive := filepath.Join(stage, "plugin.iinaplgz")
+	archive := filepath.Join(stage, "plugin.beeplugin")
 	if err := plugin.PackPlugin(dir, archive); err != nil {
 		return "", err
 	}
@@ -280,7 +278,7 @@ func copyPackage(src, dst string) error {
 	return nil
 }
 
-const devSuffix = ".iinaplugin-dev"
+const devSuffix = plugin.DevelopmentLinkSuffix
 
 func link(src, pluginsDir string) (string, error) {
 	target, err := filepath.EvalSymlinks(src)

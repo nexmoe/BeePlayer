@@ -15,13 +15,11 @@ import (
 // plugin, import its dependencies or substitute values for unknown calls.
 type jsAudit struct {
 	*audit
-	guards  []syntax.Node
-	flags   map[*syntax.Binding]int
 	aliases map[*syntax.Binding]string
 }
 
 func (a *audit) javascript() {
-	j := &jsAudit{audit: a, flags: map[*syntax.Binding]int{}, aliases: map[*syntax.Binding]string{}}
+	j := &jsAudit{audit: a, aliases: map[*syntax.Binding]string{}}
 	s, err := syntax.ParseScript(a.file, a.source, syntax.Options{})
 	var root syntax.Node = s
 	var file *syntax.File
@@ -40,38 +38,15 @@ func (a *audit) javascript() {
 	} else {
 		file = s.File
 	}
-	blockEnd := map[*syntax.IfStmt]int{}
 	syntax.Inspect(root, func(n syntax.Node) bool {
 		pos, _ := n.Range()
 		line := file.Line(pos)
 		switch x := n.(type) {
-		case *syntax.BlockStmt:
-			for _, stmt := range x.Body {
-				if branch, ok := stmt.(*syntax.IfStmt); ok {
-					blockEnd[branch] = x.End
-				}
-			}
-		case *syntax.IfStmt:
-			j.branch(x.Cond, x.Then, x.Else)
-			if end := blockEnd[x]; end > x.End && j.guard(x.Cond) < 0 && exits(x.Then) {
-				j.guards = append(j.guards, syntax.Span{Pos: x.End, End: end})
-			}
-		case *syntax.CondExpr:
-			j.branch(x.Test, x.Cons, x.Alt)
-		case *syntax.LogicalExpr:
-			if x.Op == syntax.LogAnd {
-				j.branch(x.X, x.Y, nil)
-			} else if x.Op == syntax.LogOr {
-				j.branch(x.X, nil, x.Y)
-			}
 		case *syntax.Declarator:
 			name := j.name(x.Init)
-			if id, ok := x.Target.(*syntax.Ident); ok {
-				j.flags[id.Binding] = j.guard(x.Init)
-			}
 			j.alias(x.Target, name)
 		case *syntax.ImportDecl:
-			j.module(line, x.Source.Value, false)
+			j.module(line, x.Source.Value)
 			for _, s := range x.Specs {
 				j.alias(s.Local, x.Source.Value+"."+s.Imported.Name)
 			}
@@ -82,20 +57,10 @@ func (a *audit) javascript() {
 				j.alias(x.Default, x.Source.Value)
 			}
 		case *syntax.CallExpr:
-			j.call(x, line, j.guarded(pos))
+			j.call(x, line)
 		}
 		return true
 	})
-}
-
-func exits(stmt syntax.Stmt) bool {
-	switch s := stmt.(type) {
-	case *syntax.ReturnStmt, *syntax.ThrowStmt:
-		return true
-	case *syntax.BlockStmt:
-		return len(s.Body) > 0 && exits(s.Body[len(s.Body)-1])
-	}
-	return false
 }
 
 func (j *jsAudit) alias(p syntax.Pattern, name string) {
@@ -149,65 +114,7 @@ func (j *jsAudit) name(e syntax.Expr) string {
 	return ""
 }
 
-func (j *jsAudit) guard(e syntax.Expr) int {
-	switch x := e.(type) {
-	case *syntax.Ident:
-		return j.flags[x.Binding]
-	case *syntax.MemberExpr:
-		if j.name(e) == "beeplayer" {
-			return 1
-		}
-	case *syntax.UnaryExpr:
-		if x.Op == syntax.Not {
-			return -j.guard(x.X)
-		}
-	case *syntax.LogicalExpr:
-		if x.Op == syntax.LogAnd && j.guard(x.X) == 1 {
-			return 1
-		}
-	case *syntax.BinaryExpr:
-		u, ok := x.X.(*syntax.UnaryExpr)
-		if ok && u.Op == syntax.KwTypeof && j.name(u.X) == "beeplayer" {
-			v := key(x.Y)
-			if v != "undefined" && v != "object" {
-				return 0
-			}
-			sign := 1
-			if v == "undefined" {
-				sign = -1
-			}
-			switch x.Op {
-			case syntax.Eq, syntax.StrictEq:
-				return sign
-			case syntax.NotEq, syntax.StrictNeq:
-				return -sign
-			}
-		}
-	}
-	return 0
-}
-
-func (j *jsAudit) branch(e syntax.Expr, yes, no syntax.Node) {
-	sign := j.guard(e)
-	if sign < 0 {
-		yes = no
-	}
-	if sign != 0 && yes != nil {
-		j.guards = append(j.guards, yes)
-	}
-}
-
-func (j *jsAudit) guarded(pos int) bool {
-	for _, g := range j.guards {
-		start, end := g.Range()
-		if start <= pos && pos < end {
-			return true
-		}
-	}
-	return false
-}
-
-func (j *jsAudit) call(c *syntax.CallExpr, line int, guarded bool) {
+func (j *jsAudit) call(c *syntax.CallExpr, line int) {
 	name := j.name(c.Callee)
 	arg := func(i int) syntax.Expr {
 		if i < 0 || i >= len(c.Args) {
@@ -217,14 +124,15 @@ func (j *jsAudit) call(c *syntax.CallExpr, line int, guarded bool) {
 	}
 	first, _ := literal(arg(0)).(string)
 	if name == "require" {
-		j.module(line, first, guarded)
+		j.module(line, first)
 		return
 	}
-	if strings.HasPrefix(name, "beeplayer.") && j.compat && !guarded {
-		j.issue(line, plugin.ERR_IINA_INCOMPAT, "unguarded "+name, "")
+	if strings.HasPrefix(name, "iina.") {
+		j.issue(line, plugin.ERR_MANIFEST_INVALID, "IINA plugin API has been removed", "Use the BeePlayer plugin API.")
+		return
 	}
 	perm := j.perms[name]
-	if j.m.BeePlayerAPIVersion < 2 && strings.HasPrefix(name, "iina.") {
+	if j.m.BeePlayerAPIVersion < 2 && strings.HasPrefix(name, "beeplayer.") {
 		switch perm {
 		case plugin.PermissionExec:
 			perm = plugin.PermissionFileSystem
@@ -232,15 +140,12 @@ func (j *jsAudit) call(c *syntax.CallExpr, line int, guarded bool) {
 			perm = ""
 		}
 	}
-	if strings.HasPrefix(name, "beeplayer.") && j.m.BeePlayerAPIVersion == 0 && !guarded {
-		j.issue(line, plugin.ERR_MANIFEST_INVALID, name+" is unavailable in IINA mode", "Declare beeplayerApiVersion or guard the enhancement.")
-	}
 	j.permission(line, perm, name)
-	if strings.HasPrefix(name, "iina.http.") {
+	if strings.HasPrefix(name, "beeplayer.http.") {
 		j.network(line, first)
 	}
 	switch name {
-	case "iina.core.open", "iina.playlist.add":
+	case "beeplayer.core.open", "beeplayer.playlist.add":
 		if strings.HasPrefix(first, "https://") || strings.HasPrefix(first, "http://") {
 			j.permission(line, plugin.PermissionNetwork, name)
 			j.network(line, first)
@@ -253,9 +158,9 @@ func (j *jsAudit) call(c *syntax.CallExpr, line int, guarded bool) {
 				j.asset(line, s)
 			}
 		}
-	case "iina.overlay.loadFile", "iina.sidebar.loadFile", "iina.standaloneWindow.loadFile":
+	case "beeplayer.overlay.loadFile", "beeplayer.sidebar.loadFile", "beeplayer.standaloneWindow.loadFile":
 		j.asset(line, first)
-	case "iina.http.download":
+	case "beeplayer.http.download":
 		j.permission(line, plugin.PermissionFileSystem, name)
 	case "beeplayer.mpv.shaders.register":
 		if s, _ := literal(arg(len(c.Args) - 1)).(string); s != "" {

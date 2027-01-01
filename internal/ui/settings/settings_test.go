@@ -26,6 +26,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 type stubExtras struct {
@@ -146,7 +147,6 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		{"always float on top", PageGeneral},
 		{"auto-scan media library", PageLibrary},
 		{"tmdb api key", PageLibrary},
-		{"artwork & poster cache", PageLibrary},
 		{"download directory", PageLibrary},
 		{"concurrent downloads", PageLibrary},
 		{"enable cloud sync", PageLibrary},
@@ -167,7 +167,12 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 		{"default open folder", PageStorage},
 		{"screenshot", PageStorage},
 		{"playback history", PageStorage},
+		{"artwork & poster cache", PageStorage},
 		{"thumbnail cache", PageStorage},
+		{"plugin temporary cache", PageStorage},
+		{"clear all caches", PageStorage},
+		{"streaming playback cache", PageStorage},
+		{"enable cache", PageStorage},
 		{"autoplay", PageAssociations},
 		{"yt-dlp", PageNetwork},
 		{"codex", PageAI},
@@ -422,7 +427,7 @@ func TestLivePreferenceBindingsAndSmokeRenderAll11Pages(t *testing.T) {
 	// Plugin store test server
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(rw).Encode([]plugin.StoreEntry{
-			{Name: "Online Media", ID: "io.iina.ytdl", URL: "https://example.com/ytdl.iinaplgz", Description: "Play online videos"},
+			{Name: "Online Media", ID: "io.iina.ytdl", URL: "https://example.com/ytdl.beeplugin", Description: "Play online videos"},
 		})
 	}))
 	defer srv.Close()
@@ -1054,6 +1059,7 @@ func TestSettingsPixelAlignment(t *testing.T) {
 
 			// 5. Painted-ink pixel verification on the 2x headless render for default ControlsLeft=20.
 			if tc.name == "macos_inset_20" {
+				tt.Advance(250 * time.Millisecond)
 				img := tt.Image()
 				if img == nil {
 					t.Fatal("rendered image is nil")
@@ -1324,7 +1330,7 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				{PageLibrary, "Cloud Sync", "0", "Enable cloud sync"},
 				{PagePlayback, "Window & Speed", "0", "Initial window size & position"},
 				{PageKeyBindings, "Configuration", "0", "Profiles & Shortcuts"},
-				{PageStorage, "Default Folders", "0", "Default Open Folder"},
+				{PageStorage, "Clear Cache", "0", "Artwork & poster cache"},
 				{PageAssociations, "File Extensions", "0", "Associated formats"},
 				{PageAdvanced, "Master Toggle", "0", "Enable advanced settings"},
 			} {
@@ -1692,4 +1698,48 @@ func TestOpeningSettingsDoesNotPersistUntouchedDefaults(t *testing.T) {
 		}
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestSettingsWindowsCustomWindowControls(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(SettingsDeps{Config: cfg})
+	w.goos = "windows"
+
+	// Embedded desktop view aligns custom window controls at CenterY == 40 (matching Welcome logo & header).
+	tt := ui.NewTester(w.EmbeddedView(), 1000, 740)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{})
+	tt.Frame()
+
+	secHeader, okSec := tt.Find("Embedded Sidebar Header")
+	closeBtn, okClose := tt.Find("Close Window")
+	maxBtn, okMax := tt.Find("Maximize Window")
+	if !okSec || !okClose || !okMax {
+		t.Fatalf("missing embedded settings nodes: secHeader=%v close=%v max=%v", okSec, okClose, okMax)
+	}
+	assertDIPNear(t, "win.settings.layer2TopSpacer.H", secHeader.H, studio.CustomHeaderTopPad+2, 0.5)
+	assertDIPNear(t, "win.settings.close.CenterY", closeBtn.Y+closeBtn.H/2, 40, 1.0)
+	assertDIPNear(t, "win.settings.close.Right", closeBtn.X+closeBtn.W, 1000-studio.CustomHeaderRightPad, 1.0)
+	snapRect := tt.MaximizeButton()
+	assertDIPNear(t, "win.settings.snap.X", snapRect.X, maxBtn.X, 0.5)
+	assertDIPNear(t, "win.settings.snap.Y", snapRect.Y, maxBtn.Y, 0.5)
+	assertReactiveClean(t, tt)
+
+	// Compact view (Level 1 & Level 2) keeps custom window controls visible.
+	ttCompact := ui.NewTester(w.EmbeddedView(), 520, 740)
+	t.Cleanup(ttCompact.Close)
+	ttCompact.SetTitleBar(ui.TitleBar{})
+	ttCompact.Frame()
+	if _, ok := ttCompact.Find("Close Window"); !ok {
+		t.Fatal("expected custom Close Window button in compact Settings Level 1")
+	}
+	w.SelectPage(PageVideo)
+	ttCompact.Frame()
+	if _, ok := ttCompact.Find("Close Window"); !ok {
+		t.Fatal("expected custom Close Window button in compact Settings Level 2")
+	}
+	assertReactiveClean(t, ttCompact)
 }

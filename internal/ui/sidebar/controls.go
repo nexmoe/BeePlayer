@@ -6,67 +6,71 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
 
-// sidebarSearchStyle returns a VidBee-aligned flat bordered search-field style
-// matching TranscriptCaptionsPane's h-9 rounded-md border bg-background pl-8 text-sm input.
+// sidebarSearchStyle returns a Home-aligned borderless capsule search-field style
+// (36 DIP height, 18 DIP radius, zero border, muted surface fill, 12.5pt text).
 func sidebarSearchStyle() s.Attr {
 	tk := cinemaSidebarTokens
+	pillBg := s.RGBA(255, 255, 255, 0.07)
+	pillHover := s.RGBA(255, 255, 255, 0.10)
+	pillFocus := s.RGBA(255, 255, 255, 0.12)
 	return s.Of(
 		s.Height(36),
 		s.MinHeight(36),
-		s.Padding(6, 28, 6, 32),
-		s.Radius(6),
-		s.Background(tk.inputBg),
-		s.BorderWidth(1),
-		s.BorderColor(tk.inputBorder),
+		s.Padding(4, 30, 4, 34),
+		s.Radius(18),
+		s.Background(pillBg),
+		s.BorderWidth(0),
 		s.TextColor(tk.textPrimary),
 		s.CaretColor(tk.textPrimary),
 		s.CaretWidth(1.5),
 		s.PlaceholderColor(tk.textMuted),
 		s.SelectionColor(tk.accent.Alpha(0.32)),
-		s.FontSize(14),
+		s.FontSize(12.5),
 		ui.Animate(controlPressTransition),
-		s.Hover(s.Background(tk.inputHoverBg), s.BorderColor(tk.inputHoverBorder)),
-		s.Focused(s.Background(tk.inputFocusBg), s.BorderColor(tk.accent)),
+		s.Hover(s.Background(pillHover)),
+		s.Focused(s.Background(pillFocus)),
 	)
 }
 
-// compactSidebarSearchStyle returns a compact 32px variant of sidebarSearchStyle
-// preserving exact visual parity with the Transcript tab's search input.
+// compactSidebarSearchStyle returns a compact 30px borderless capsule variant
+// matching the Cinema Obsidian aesthetic in MiniPlayer mode.
 func compactSidebarSearchStyle() s.Attr {
 	tk := cinemaSidebarTokens
+	pillBg := s.RGBA(255, 255, 255, 0.065)
+	pillHover := s.RGBA(255, 255, 255, 0.095)
+	pillFocus := s.RGBA(255, 255, 255, 0.115)
 	return s.Of(
-		s.Height(32),
-		s.MinHeight(32),
-		s.Padding(4, 26, 4, 28),
-		s.Radius(6),
-		s.Background(tk.inputBg),
-		s.BorderWidth(1),
-		s.BorderColor(tk.inputBorder),
+		s.Height(30),
+		s.MinHeight(30),
+		s.Padding(4, 26, 4, 30),
+		s.Radius(15),
+		s.Background(pillBg),
+		s.BorderWidth(0),
 		s.TextColor(tk.textPrimary),
 		s.CaretColor(tk.textPrimary),
 		s.CaretWidth(1.5),
 		s.PlaceholderColor(tk.textMuted),
 		s.SelectionColor(tk.accent.Alpha(0.32)),
-		s.FontSize(13),
+		s.FontSize(12),
 		ui.Animate(controlPressTransition),
-		s.Hover(s.Background(tk.inputHoverBg), s.BorderColor(tk.inputHoverBorder)),
-		s.Focused(s.Background(tk.inputFocusBg), s.BorderColor(tk.accent)),
+		s.Hover(s.Background(pillHover)),
+		s.Focused(s.Background(pillFocus)),
 	)
 }
 
-// renderSidebarSearchInput renders a crisp flat bordered search input matching VidBee's
-// video detail sidebar (left search icon, clear button when non-empty, Escape clears).
+// renderSidebarSearchInput renders a Home-aligned borderless capsule search input
+// (left search icon, clear button when non-empty, Escape clears).
 func renderSidebarSearchInput(query *ui.Signal[string], placeholder, label string, onChange func()) *ui.TextInputElement {
-	return renderSearchInputStyled(query, placeholder, label, sidebarSearchStyle(), 10, 14, 8, onChange)
+	return renderSearchInputStyled(query, placeholder, label, sidebarSearchStyle(), 11, 13.5, 7, onChange)
 }
 
-// renderPlaylistSearchInput renders the playlist search input matching the Transcript
-// tab's search input styling (36px in the docked sidebar, 32px in compact MiniPlayer mode).
+// renderPlaylistSearchInput renders the playlist search input matching the Home
+// search pill styling (36px in the docked sidebar, 32px in compact MiniPlayer mode).
 func renderPlaylistSearchInput(query *ui.Signal[string], placeholder, label string, compact bool, onChange func()) *ui.TextInputElement {
 	if !compact {
 		return renderSidebarSearchInput(query, placeholder, label, onChange)
 	}
-	return renderSearchInputStyled(query, placeholder, label, compactSidebarSearchStyle(), 9, 13, 6, onChange)
+	return renderSearchInputStyled(query, placeholder, label, compactSidebarSearchStyle(), 10, 13, 6, onChange)
 }
 
 func renderSearchInputStyled(

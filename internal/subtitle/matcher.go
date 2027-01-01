@@ -14,10 +14,10 @@ import (
 )
 
 var (
-	seasonEpisode   = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])s([0-9]{1,3})[ ._\-]*e([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9])`)
-	crossEpisode    = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])([0-9]{1,3})x([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9a-z])`)
-	explicitEpisode = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])(?:ep(?:isode)?|e|ch(?:apter)?)[ ._\-]*([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9a-z])`)
-	chineseEpisode  = regexp.MustCompile(`第([0-9零〇一二两兩三四五六七八九十百千]+)[集話话]`)
+	seasonEpisode          = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])s([0-9]{1,3})[ ._\-]*e([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9])`)
+	crossEpisode           = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])([0-9]{1,3})x([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9a-z])`)
+	explicitEpisode        = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])(?:ep(?:isode)?|e|ch(?:apter)?)[ ._\-]*([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9a-z])`)
+	chineseEpisode         = regexp.MustCompile(`第([0-9零〇一二两兩三四五六七八九十百千]+)[集話话]`)
 	bareEpisode            = regexp.MustCompile(`(?i)(?:^|[ ._\-\[\(])([0-9]{1,4})(?:v[0-9]+)?(?:$|[^0-9a-z])`)
 	releaseTag             = regexp.MustCompile(`\[[^\]]*\]`)
 	downloaderFormatSuffix = regexp.MustCompile(`(?i)\.f[0-9]{2,}$`)
@@ -26,8 +26,17 @@ var (
 // StripDownloaderFormatSuffix removes yt-dlp's trailing format-id stem suffix
 // (for example ".f100027") when a non-empty base stem remains.
 func StripDownloaderFormatSuffix(stem string) string {
-	if stripped := downloaderFormatSuffix.ReplaceAllString(stem, ""); stripped != "" {
-		return stripped
+	n := len(stem)
+	if n < 5 {
+		return stem
+	}
+	i := n - 1
+	for i >= 0 && isDigit(stem[i]) {
+		i--
+	}
+	// Need at least 2 trailing digits preceded by ".f" or ".F" with non-empty prefix.
+	if n-1-i >= 2 && i >= 2 && (stem[i] == 'f' || stem[i] == 'F') && stem[i-1] == '.' {
+		return stem[:i-1]
 	}
 	return stem
 }
@@ -87,14 +96,17 @@ func SiblingMedia(mediaPath string) ([]string, error) {
 	if mediaPath == "" || !hasExtension(mediaPath, mediaExtensions) {
 		return nil, nil
 	}
-	files, err := scanDirectory(filepath.Dir(mediaPath))
+	dir := filepath.Dir(mediaPath)
+	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	media := make([]string, 0, len(files))
 	for _, file := range files {
-		if hasExtension(file, mediaExtensions) {
-			media = append(media, file)
+		if hasExtension(file.Name(), mediaExtensions) {
+			if full := regularPath(dir, file); full != "" {
+				media = append(media, full)
+			}
 		}
 	}
 	sort.Slice(media, func(i, j int) bool { return naturalCompare(media[i], media[j]) < 0 })
@@ -108,7 +120,7 @@ func (m AutoFileMatcher) Match(mediaPath string) (MatchResult, error) {
 	}
 	local = filepath.Clean(local)
 	dir := filepath.Dir(local)
-	files, err := scanDirectory(dir)
+	files, err := os.ReadDir(dir)
 	if err != nil {
 		return MatchResult{}, err
 	}
@@ -116,82 +128,109 @@ func (m AutoFileMatcher) Match(mediaPath string) (MatchResult, error) {
 	queue := []episode{current}
 	videos := []episode{current}
 	var subtitles []episode
-	seen := make(map[string]bool)
-	for _, file := range files {
-		switch {
-		case hasExtension(file, mediaExtensions) && file != local:
+	for _, entry := range files {
+		entryName := entry.Name()
+		media := isMediaFile(entryName)
+		if !media && !isSubtitleFile(entryName) {
+			continue
+		}
+		file := regularPath(dir, entry)
+		if file == "" || file == local && media {
+			continue
+		}
+		if media {
 			sibling := parseMediaEpisode(file)
 			videos = append(videos, sibling)
 			if current.Numbered && current.Prefix != "" && sibling.Numbered && sibling.Prefix == current.Prefix {
 				queue = append(queue, sibling)
 			}
-		case hasExtension(file, subtitleExtensions):
+		} else {
 			subtitles = append(subtitles, parseEpisode(file))
-			seen[file] = true
 		}
 	}
 	paths := m.SearchPaths
 	if paths == nil {
 		paths = []string{"./*"}
 	}
-	for _, folder := range searchFolders(dir, paths) {
-		files, err := scanDirectory(folder)
+	for _, folder := range searchFolders(dir, paths, files) {
+		files, err := os.ReadDir(folder)
 		if err != nil {
 			// Configured search folders can be absent, for example on a disk
 			// that has been unmounted.
 			continue
 		}
-		for _, file := range files {
-			if !seen[file] && hasExtension(file, subtitleExtensions) {
-				subtitles = append(subtitles, parseEpisode(file))
-				seen[file] = true
+		for _, entry := range files {
+			if isSubtitleFile(entry.Name()) {
+				if file := regularPath(folder, entry); file != "" {
+					subtitles = append(subtitles, parseEpisode(file))
+				}
 			}
 		}
 	}
 	sort.SliceStable(queue, func(i, j int) bool { return lessEpisode(queue[i].EpisodeFile, queue[j].EpisodeFile) })
-	result := MatchResult{Subtitles: make(map[string][]string)}
-	seasons := make(map[int]map[int]bool)
+	result := MatchResult{Queue: make([]string, 0, len(queue)), Subtitles: make(map[string][]string, len(queue))}
+	// Only the distinction between one and multiple seasons affects ranking.
+	seasons := make(map[int]int, len(queue))
 	for _, video := range queue {
 		if video.HasSeason {
-			if seasons[video.Episode] == nil {
-				seasons[video.Episode] = make(map[int]bool)
+			if prev, ok := seasons[video.Episode]; ok && prev != video.Season {
+				seasons[video.Episode] = -1
+			} else {
+				seasons[video.Episode] = video.Season
 			}
-			seasons[video.Episode][video.Season] = true
 		}
 	}
 	fuzzy := closestSeries(videos, subtitles)
+	prefs := preparePreferredLanguages(m.PreferredLanguages)
+	priorities := preparePriorityStrings(m.PriorityStrings)
+	// Multi-file queues contain only numbered episodes. Unnumbered
+	// subtitles must still participate in full-title matching for each one.
+	var byEpisode map[int][]episode
+	var unnumbered []episode
+	if len(queue) > 1 {
+		byEpisode = make(map[int][]episode, len(queue))
+		for _, sub := range subtitles {
+			if sub.Numbered {
+				byEpisode[sub.Episode] = append(byEpisode[sub.Episode], sub)
+			} else {
+				unnumbered = append(unnumbered, sub)
+			}
+		}
+	}
 	for _, video := range queue {
 		result.Queue = append(result.Queue, video.Path)
-		if ranked := m.rank(video, subtitles, len(seasons[video.Episode]), fuzzy); len(ranked) > 0 {
+		candidates := subtitles
+		if byEpisode != nil {
+			candidates = byEpisode[video.Episode]
+		}
+		if ranked := rankPrepared(video, candidates, unnumbered, seasons[video.Episode] < 0, fuzzy, prefs, priorities); len(ranked) > 0 {
 			result.Subtitles[video.Path] = ranked
 		}
 	}
 	return result, nil
 }
 
-func scanDirectory(dir string) ([]string, error) {
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
+func regularPath(dir string, file os.DirEntry) string {
+	name := file.Name()
+	if len(name) == 0 || name[0] == '.' {
+		return ""
 	}
-	result := make([]string, 0, len(files))
-	for _, file := range files {
-		if strings.HasPrefix(file.Name(), ".") {
-			continue
+	if file.Type().IsRegular() {
+		if len(dir) > 0 && dir[len(dir)-1] == filepath.Separator {
+			return dir + name
 		}
-		full := filepath.Join(dir, file.Name())
-		if file.Type().IsRegular() {
-			result = append(result, full)
-		} else if file.Type()&fs.ModeSymlink != 0 {
-			if info, err := os.Stat(full); err == nil && info.Mode().IsRegular() {
-				result = append(result, full)
-			}
+		return dir + string(filepath.Separator) + name
+	}
+	if file.Type()&fs.ModeSymlink != 0 {
+		full := filepath.Join(dir, name)
+		if info, err := os.Stat(full); err == nil && info.Mode().IsRegular() {
+			return full
 		}
 	}
-	return result, nil
+	return ""
 }
 
-func searchFolders(base string, paths []string) []string {
+func searchFolders(base string, paths []string, baseEntries []os.DirEntry) []string {
 	seen := map[string]bool{base: true}
 	var result []string
 	add := func(folder string) {
@@ -223,9 +262,13 @@ func searchFolders(base string, paths []string) []string {
 			add(folder)
 			continue
 		}
-		children, err := os.ReadDir(folder)
-		if err != nil {
-			continue
+		children := baseEntries
+		if folder != base {
+			var err error
+			children, err = os.ReadDir(folder)
+			if err != nil {
+				continue
+			}
 		}
 		for _, child := range children {
 			if child.IsDir() && !strings.HasPrefix(child.Name(), ".") {
@@ -234,6 +277,60 @@ func searchFolders(base string, paths []string) []string {
 		}
 	}
 	return result
+}
+
+func lowerExtNoDot(file string) ([8]byte, int) {
+	var buf [8]byte
+	dot := -1
+	for i := len(file) - 1; i >= 0; i-- {
+		c := file[i]
+		if c == '.' {
+			dot = i
+			break
+		}
+		if c == '/' || c == '\\' {
+			return buf, 0
+		}
+	}
+	if dot < 0 {
+		return buf, 0
+	}
+	ext := file[dot+1:]
+	if len(ext) == 0 || len(ext) > len(buf) {
+		return buf, 0
+	}
+	for i := 0; i < len(ext); i++ {
+		c := ext[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return buf, len(ext)
+}
+
+func isMediaFile(file string) bool {
+	buf, n := lowerExtNoDot(file)
+	if n == 0 {
+		return false
+	}
+	switch string(buf[:n]) {
+	case "mkv", "mp4", "avi", "m4v", "mov", "3gp", "ts", "mts", "m2ts", "wmv", "flv", "f4v", "asf", "webm", "rm", "rmvb", "qt", "dv", "mpg", "mpeg", "mxf", "vob", "gif", "ogv", "ogm", "mp3", "aac", "mka", "dts", "flac", "ogg", "oga", "mogg", "m4a", "ac3", "opus", "wav", "wv", "aiff", "aif", "ape", "tta", "tak":
+		return true
+	}
+	return false
+}
+
+func isSubtitleFile(file string) bool {
+	buf, n := lowerExtNoDot(file)
+	if n == 0 {
+		return false
+	}
+	switch string(buf[:n]) {
+	case "utf", "utf8", "utf-8", "idx", "sub", "srt", "smi", "rt", "ssa", "aqt", "jss", "js", "ass", "mks", "vtt", "sup", "scc", "lrc":
+		return true
+	}
+	return false
 }
 
 func hasExtension(file, choices string) bool {
@@ -267,11 +364,102 @@ func parseMediaEpisode(p string) episode {
 	return found
 }
 
+func isEpSep(c byte) bool {
+	return c == ' ' || c == '.' || c == '_' || c == '-' || c == '[' || c == '('
+}
+
+func isEpTrailSep(c byte) bool {
+	return c == ' ' || c == '.' || c == '_' || c == '-'
+}
+
+func isASCIILetterOrDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// matchSeasonEpisodeFast matches (?i)(?:^|[ ._\-\[\(])s([0-9]{1,3})[ ._\-]*e([0-9]{1,4})(?:[vV][0-9]+)?(?:$|[^0-9])
+func matchSeasonEpisodeFast(name string) (matchStart, season, ep, epEnd int, ok bool) {
+	n := len(name)
+	for i := 0; i < n; i++ {
+		if i > 0 && !isEpSep(name[i-1]) {
+			continue
+		}
+		c := name[i]
+		if c != 's' && c != 'S' {
+			continue
+		}
+		j := i + 1
+		if j >= n || !isDigit(name[j]) {
+			continue
+		}
+		sVal := 0
+		sDigits := 0
+		for j < n && isDigit(name[j]) && sDigits < 3 {
+			sVal = sVal*10 + int(name[j]-'0')
+			j++
+			sDigits++
+		}
+		for j < n && isEpTrailSep(name[j]) {
+			j++
+		}
+		if j >= n || (name[j] != 'e' && name[j] != 'E') {
+			continue
+		}
+		j++
+		if j >= n || !isDigit(name[j]) {
+			continue
+		}
+		eVal := 0
+		eDigits := 0
+		for j < n && isDigit(name[j]) && eDigits < 4 {
+			eVal = eVal*10 + int(name[j]-'0')
+			j++
+			eDigits++
+		}
+		eEnd := j
+		k := j
+		if k+1 < n && (name[k] == 'v' || name[k] == 'V') && isDigit(name[k+1]) {
+			k += 2
+			for k < n && isDigit(name[k]) {
+				k++
+			}
+		}
+		if k < n && isDigit(name[k]) {
+			continue
+		}
+		ms := i
+		if i > 0 {
+			ms = i - 1
+		}
+		return ms, sVal, eVal, eEnd, true
+	}
+	return 0, 0, 0, 0, false
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
+}
+
 func parseEpisodeName(p string, allowBare bool) episode {
-	name := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+	base := filepath.Base(p)
+	ext := filepath.Ext(base)
+	name := base[:len(base)-len(ext)]
 	title := cleanTitle(name)
 	found := episode{EpisodeFile: EpisodeFile{Path: p, Prefix: title}, title: title}
-	for _, re := range []*regexp.Regexp{seasonEpisode, crossEpisode, explicitEpisode, chineseEpisode} {
+	if ms, sVal, eVal, eEnd, ok := matchSeasonEpisodeFast(name); ok {
+		found.Season, found.HasSeason = sVal, true
+		found.Prefix, found.Numbered = cleanTitle(name[:ms]), true
+		found.Episode, found.tail = eVal, name[eEnd:]
+		return found
+	}
+	for _, re := range []*regexp.Regexp{crossEpisode, explicitEpisode, chineseEpisode} {
+		if re == chineseEpisode && !hasNonASCII(name) {
+			continue
+		}
 		match := re.FindStringSubmatchIndex(name)
 		if match == nil {
 			continue
@@ -365,38 +553,113 @@ func cleanTitle(title string) string {
 		}
 		title = tail
 	}
-	title = releaseTag.ReplaceAllString(title, " ")
-	return strings.Join(titleWords(title), " ")
+	if strings.IndexByte(title, '[') >= 0 {
+		title = releaseTag.ReplaceAllString(title, " ")
+	}
+	if !hasNonASCII(title) {
+		var out strings.Builder
+		out.Grow(len(title))
+		space := false
+		for i := 0; i < len(title); i++ {
+			c := title[i]
+			switch {
+			case c >= 'A' && c <= 'Z':
+				c += 'a' - 'A'
+			case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
+			default:
+				space = out.Len() != 0
+				continue
+			}
+			if space {
+				out.WriteByte(' ')
+				space = false
+			}
+			out.WriteByte(c)
+		}
+		return out.String()
+	}
+	var out strings.Builder
+	out.Grow(len(title))
+	space := false
+	for _, r := range title {
+		if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
+			space = out.Len() != 0
+			continue
+		}
+		if space {
+			out.WriteByte(' ')
+			space = false
+		}
+		out.WriteRune(unicode.ToLower(r))
+	}
+	return out.String()
 }
 
-func titleWords(s string) []string {
-	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+type preparedLang struct {
+	want    string
+	base    string
+	hasDash bool
 }
 
-func (m AutoFileMatcher) rank(video episode, subs []episode, seasons int, fuzzy map[string]string) []string {
+func preparePreferredLanguages(preferred []string) []preparedLang {
+	if len(preferred) == 0 {
+		return nil
+	}
+	out := make([]preparedLang, len(preferred))
+	for i, p := range preferred {
+		w := strings.ToLower(strings.TrimSpace(p))
+		out[i] = preparedLang{
+			want:    w,
+			base:    LanguageCode(w),
+			hasDash: strings.IndexByte(w, '-') >= 0,
+		}
+	}
+	return out
+}
+
+func preparePriorityStrings(priority []string) []string {
+	if len(priority) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(priority))
+	for _, p := range priority {
+		if w := strings.ToLower(strings.TrimSpace(p)); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func rankPrepared(video episode, subs, unnumbered []episode, multipleSeasons bool, fuzzy map[string]string, prefs []preparedLang, priorities []string) []string {
 	type match struct {
 		path                        string
 		quality, language, priority int
 	}
-	var result []match
-	for _, sub := range subs {
-		quality := similarity(video, sub, seasons, fuzzy)
-		if quality == 0 {
-			continue
-		}
-		tail := sub.tail
-		if tail == "" {
-			tail = strings.TrimPrefix(sub.title, video.title)
-		}
-		lang := languageRank(tail, m.PreferredLanguages)
-		priority := 0
-		name := strings.ToLower(filepath.Base(sub.Path))
-		for _, part := range m.PriorityStrings {
-			if word := strings.ToLower(strings.TrimSpace(part)); word != "" {
-				priority += strings.Count(name, word)
+	var resultBuf [8]match
+	result := resultBuf[:0]
+	for _, group := range [2][]episode{subs, unnumbered} {
+		for _, sub := range group {
+			quality := similarity(video, sub, multipleSeasons, fuzzy)
+			if quality == 0 {
+				continue
 			}
+			tail := sub.tail
+			if tail == "" {
+				tail = strings.TrimPrefix(sub.title, video.title)
+			}
+			lang := languageRankPrepared(tail, prefs)
+			priority := 0
+			if len(priorities) > 0 {
+				name := strings.ToLower(filepath.Base(sub.Path))
+				for _, word := range priorities {
+					priority += strings.Count(name, word)
+				}
+			}
+			result = append(result, match{sub.Path, quality, lang, priority})
 		}
-		result = append(result, match{sub.Path, quality, lang, priority})
+	}
+	if len(result) == 0 {
+		return nil
 	}
 	tier := 0
 	for _, s := range result {
@@ -404,20 +667,22 @@ func (m AutoFileMatcher) rank(video episode, subs []episode, seasons int, fuzzy 
 		// matches are only used when no direct match exists.
 		tier = max(tier, min(s.quality, 2))
 	}
-	sort.SliceStable(result, func(i, j int) bool {
-		a, b := result[i], result[j]
-		switch {
-		case a.priority != b.priority:
-			return a.priority > b.priority
-		case a.language != b.language:
-			return a.language > b.language
-		case a.quality != b.quality:
-			return a.quality > b.quality
-		default:
-			return naturalCompare(a.path, b.path) < 0
-		}
-	})
-	var paths []string
+	if len(result) > 1 {
+		sort.SliceStable(result, func(i, j int) bool {
+			a, b := result[i], result[j]
+			switch {
+			case a.priority != b.priority:
+				return a.priority > b.priority
+			case a.language != b.language:
+				return a.language > b.language
+			case a.quality != b.quality:
+				return a.quality > b.quality
+			default:
+				return naturalCompare(a.path, b.path) < 0
+			}
+		})
+	}
+	paths := make([]string, 0, len(result))
 	for _, match := range result {
 		if match.quality >= tier {
 			paths = append(paths, match.path)
@@ -426,11 +691,98 @@ func (m AutoFileMatcher) rank(video episode, subs []episode, seasons int, fuzzy 
 	return paths
 }
 
-func similarity(video, sub episode, seasons int, fuzzy map[string]string) int {
+func languageRankPrepared(tail string, preferred []preparedLang) int {
+	if len(preferred) == 0 || tail == "" {
+		return 0
+	}
+	if !hasNonASCII(tail) {
+		type span struct{ start, end int }
+		var spanBuf [16]span
+		spans := spanBuf[:0]
+		var lowerBuf [64]byte
+		lb := lowerBuf[:0]
+		start := -1
+		for i := 0; i <= len(tail); i++ {
+			isAlnum := false
+			var c byte
+			if i < len(tail) {
+				c = tail[i]
+				if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+					isAlnum = true
+				} else if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+					isAlnum = true
+				}
+			}
+			if isAlnum {
+				if start < 0 {
+					start = len(lb)
+				}
+				lb = append(lb, c)
+			} else if start >= 0 {
+				spans = append(spans, span{start, len(lb)})
+				start = -1
+			}
+		}
+		if len(spans) == 0 {
+			return 0
+		}
+		for index, pref := range preferred {
+			for i, sp := range spans {
+				w := lb[sp.start:sp.end]
+				if string(w) == pref.want {
+					return 2 * (len(preferred) - index)
+				}
+				if pref.hasDash && i+1 < len(spans) {
+					w2 := lb[spans[i+1].start:spans[i+1].end]
+					if len(w)+1+len(w2) == len(pref.want) && pref.want[len(w)] == '-' &&
+						string(w) == pref.want[:len(w)] && string(w2) == pref.want[len(w)+1:] {
+						return 2 * (len(preferred) - index)
+					}
+				}
+				if pref.base != "" && !pref.hasDash {
+					code := isoCodes[string(w)]
+					if code == "" && len(w) > 0 {
+						code = LanguageCode(string(w))
+					}
+					if code == pref.base {
+						return 2*(len(preferred)-index) - 1
+					}
+				}
+			}
+		}
+		return 0
+	}
+	words := titleWords(tail)
+	if len(words) == 0 {
+		return 0
+	}
+	for index, pref := range preferred {
+		for i, word := range words {
+			if word == pref.want || (pref.hasDash && i+1 < len(words) && len(word)+1+len(words[i+1]) == len(pref.want) && strings.HasPrefix(pref.want, word) && pref.want[len(word)] == '-' && strings.HasSuffix(pref.want, words[i+1])) {
+				return 2 * (len(preferred) - index)
+			}
+			if pref.base != "" && !pref.hasDash && LanguageCode(word) == pref.base {
+				return 2*(len(preferred)-index) - 1
+			}
+		}
+	}
+	return 0
+}
+
+func titleWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+}
+
+func (m AutoFileMatcher) rank(video episode, subs, unnumbered []episode, multipleSeasons bool, fuzzy map[string]string) []string {
+	return rankPrepared(video, subs, unnumbered, multipleSeasons, fuzzy, preparePreferredLanguages(m.PreferredLanguages), preparePriorityStrings(m.PriorityStrings))
+}
+
+func similarity(video, sub episode, multipleSeasons bool, fuzzy map[string]string) int {
 	if video.Numbered && sub.Numbered {
 		if video.Episode != sub.Episode ||
 			(video.HasSeason && sub.HasSeason && video.Season != sub.Season) ||
-			(video.HasSeason && !sub.HasSeason && seasons > 1) {
+			(video.HasSeason && !sub.HasSeason && multipleSeasons) {
 			return 0
 		}
 		if video.title == sub.title || strings.HasPrefix(sub.title, video.title+" ") {
@@ -515,6 +867,9 @@ func prefixDistance(a, b string) (int, bool) {
 }
 
 func languageRank(tail string, preferred []string) int {
+	if len(preferred) == 0 {
+		return 0
+	}
 	words := titleWords(tail)
 	for index, want := range preferred {
 		want = strings.ToLower(strings.TrimSpace(want))
@@ -547,9 +902,9 @@ func lessEpisode(a, b EpisodeFile) bool {
 
 func naturalCompare(a, b string) int {
 	originalA, originalB := a, b
-	a, b = strings.ToLower(a), strings.ToLower(b)
 	for len(a) > 0 && len(b) > 0 {
-		if isDigit(a[0]) && isDigit(b[0]) {
+		ca, cb := a[0], b[0]
+		if isDigit(ca) && isDigit(cb) {
 			x, y := digitCount(a), digitCount(b)
 			an, bn := strings.TrimLeft(a[:x], "0"), strings.TrimLeft(b[:y], "0")
 			if len(an) != len(bn) {
@@ -561,10 +916,28 @@ func naturalCompare(a, b string) int {
 			a, b = a[x:], b[y:]
 			continue
 		}
+		if ca < utf8.RuneSelf && cb < utf8.RuneSelf {
+			if ca != cb {
+				la, lb := ca, cb
+				if la >= 'A' && la <= 'Z' {
+					la += 'a' - 'A'
+				}
+				if lb >= 'A' && lb <= 'Z' {
+					lb += 'a' - 'A'
+				}
+				if la != lb {
+					return int(la) - int(lb)
+				}
+			}
+			a, b = a[1:], b[1:]
+			continue
+		}
 		ar, as := utf8.DecodeRuneInString(a)
 		br, bs := utf8.DecodeRuneInString(b)
 		if ar != br {
-			return int(ar - br)
+			if diff := unicode.ToLower(ar) - unicode.ToLower(br); diff != 0 {
+				return int(diff)
+			}
 		}
 		a, b = a[as:], b[bs:]
 	}

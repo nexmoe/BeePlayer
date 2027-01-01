@@ -9,6 +9,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -33,8 +34,9 @@ const (
 	titlebarItemGap       float32 = 8
 	titlebarActionGap     float32 = 4
 	titlebarEdgePad       float32 = 12
-	titlebarTrailingSlots float32 = 3
-	titlebarTrailingWidth float32 = titlebarTrailingSlots*titlebarButtonSize + (titlebarTrailingSlots-1)*titlebarActionGap
+	titlebarTrailingSlots    float32 = 3
+	titlebarTrailingWidth    float32 = titlebarTrailingSlots*titlebarButtonSize + (titlebarTrailingSlots-1)*titlebarActionGap
+	titlebarCustomWinCtrlW   float32 = 3*titlebarButtonSize + 2*titlebarActionGap + 1 + 12 + titlebarActionGap
 )
 
 var (
@@ -54,10 +56,16 @@ func ComputeTitlebarLayout(tb ui.TitleBar, fullScreen bool, goos string) Titleba
 func ComputeTitlebarLayoutWithSafeArea(tb ui.TitleBar, safe ui.Insets, fullScreen bool, goos string) TitlebarLayout {
 	const minH = float32(36)
 	h := max(tb.Height, minH)
+	if goos == "ios" || goos == "android" {
+		h = max(h, float32(44))
+	}
 	if fullScreen {
 		h = minH
 	}
 	topOffset := max(float32(0), safe.Top)
+	if (goos == "ios" || goos == "android") && topOffset > 0 {
+		topOffset += 4
+	}
 	padLeft := max(max(float32(0), tb.Left), max(float32(0), safe.Left)) + titlebarEdgePad
 	padRight := max(max(float32(0), tb.Right), max(float32(0), safe.Right)) + titlebarEdgePad
 	if fullScreen {
@@ -69,7 +77,7 @@ func ComputeTitlebarLayoutWithSafeArea(tb ui.TitleBar, safe ui.Insets, fullScree
 		PadLeft:     padLeft,
 		PadRight:    padRight,
 		TopOffset:   topOffset,
-		ShowMenuBtn: goos != "darwin",
+		ShowMenuBtn: goos != "darwin" && goos != "ios" && goos != "android",
 		ShowTitle:   !fullScreen,
 	}
 }
@@ -197,10 +205,39 @@ func cinemaTitlebarButton(iconName, label, tooltip string, activeFn func() bool,
 
 func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.Reader[ui.Size], headerDocked ui.Reader[bool]) {
 	titlebarHovered := ui.NewSignal(false)
-	safeArea := ui.Current().SafeArea()
+	c := ui.Current()
+	safeArea := c.SafeArea()
+	reserved := c.Reserved()
 	titleLayout := ui.NewMemo(func() TitlebarLayout {
-		return ComputeTitlebarLayoutWithSafeArea(titleBar.Get(), safeArea.Get(), w.isFullScreenSig.Get(), w.goos)
+		safe := safeArea.Get()
+		// MyGo's root already insets children by SafeArea on mobile/embedded windows;
+		// avoid double-padding top/left/right while still dodging iPhone Duo inner camera occlusions.
+		if w.IsEmbedded() || platform.IsMobile() {
+			safe = ui.Insets{}
+		}
+		lay := ComputeTitlebarLayoutWithSafeArea(titleBar.Get(), safe, w.isFullScreenSig.Get(), w.goos)
+		if res := reserved.Get(); len(res.Occlusions) > 0 {
+			ww := winSize.Get().Width
+			for _, occ := range res.Occlusions {
+				if occ.W <= 0 || occ.H <= 0 || occ.Y > 72 || ww <= 0 {
+					continue
+				}
+				if occ.X+occ.W <= ww*0.45 {
+					lay.PadLeft = max(lay.PadLeft, occ.X+occ.W+8)
+				} else if occ.X >= ww*0.55 {
+					lay.PadRight = max(lay.PadRight, (ww-occ.X)+8)
+				}
+			}
+		}
+		return lay
 	})
+
+	showCustomWinControls := func() bool {
+		if w.IsEmbedded() || platform.IsMobile() || w.isFullScreenSig.Get() {
+			return false
+		}
+		return studio.ShowCustomWindowControls(w.goos, titleBar.Get())
+	}
 
 	isDocked := func() bool {
 		return headerDocked != nil && headerDocked.Get()
@@ -283,8 +320,11 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 					return s.Of(attrs...)
 				})).
 				Children(func() {
-					// Leading slot: OS traffic lights (Protected Chrome, never hideable) + subtle app menu button on Windows/Linux + main.titlebar.leading plugin items.
-					if w.goos != "darwin" {
+					// Leading slot: embedded single-window Back/Minimize controls on mobile/TV, or desktop OS chrome.
+					if w.IsEmbedded() {
+						cinemaTitlebarButton("chevron-left", i18n.T("common.back"), i18n.T("common.back"), nil, w.requestEmbeddedClose)
+						cinemaTitlebarButton("chevron-down", "Minimize Player", "Minimize Player", nil, w.requestEmbeddedMinimize)
+					} else if w.goos != "darwin" && w.goos != "ios" && w.goos != "android" {
 						cinemaTitlebarButton("menu", i18n.T("osc.titlebar.appMenu"), i18n.T("osc.titlebar.menu"), nil, func() {
 							if w.actions.ShowAppContextMenu != nil {
 								w.actions.ShowAppContextMenu(w.Window())
@@ -332,6 +372,9 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 							ui.Text(func() string {
 								raw := titleFromSnapshot(w.snapSig.Get(), w.useMediaTitleSig.Get())
 								avail := computeTitleAvailableWidth(titleLayout.Get(), winSize.Get().Width)
+								if showCustomWinControls() {
+									avail = max(float32(0), avail-titlebarCustomWinCtrlW)
+								}
 								return truncateTitleForWidth(raw, avail)
 							}).
 								Label("Window Title").
@@ -386,6 +429,9 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 						)).
 						Children(func() {
 							renderBuiltinPin := func() {
+								if w.IsEmbedded() || platform.IsMobile() {
+									return
+								}
 								ui.Box().
 									PassThrough(true).
 									Style(s.Of(
@@ -413,6 +459,16 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 								)
 							}
 							renderBuiltinPIP := func() {
+								if platform.IsMobile() {
+									cinemaTitlebarButton(
+										"fullscreen",
+										"Rotate Screen",
+										"Rotate Screen",
+										func() bool { return w.embeddedLandscape.Load() },
+										w.toggleMobileOrientation,
+									)
+									return
+								}
 								cinemaTitlebarButton(
 									"cinema-pip",
 									i18n.T("osc.pip"),
@@ -458,6 +514,19 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 								for _, aug := range resolved.SlotAugments {
 									w.renderPluginTitlebarItem(pluginui.SlotMainTitlebarTrailing, aug)
 								}
+							})
+
+							ui.Show(showCustomWinControls, func() {
+								studio.WindowControls(studio.WindowControlsOptions{
+									Window:      w.Window,
+									Variant:     studio.WindowControlsCinema,
+									ButtonSize:  titlebarButtonSize,
+									Radius:      7,
+									IconSize:    12,
+									Gap:         titlebarActionGap,
+									ShowDivider: true,
+									ForceShow:   true,
+								})
 							})
 						})
 				})

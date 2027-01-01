@@ -418,7 +418,7 @@ func (w *WelcomeWindow) renderAboutHeroCard(colors func() studio.Colors) {
 					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 				)
 			})
-			ui.Switch(autoUpdateSig, "").Label(autoTitle)
+			studio.Switch(autoUpdateSig, "", colors).Label(autoTitle)
 		})
 	})
 }

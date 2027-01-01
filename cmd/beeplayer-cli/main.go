@@ -7,7 +7,7 @@ import (
 )
 
 // Preserve the standalone CLI's -X main.version override.
-var version = "0.1.0"
+var version = "1.0.0"
 
 func main() {
 	clicmd.Version = version

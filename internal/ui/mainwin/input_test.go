@@ -37,11 +37,11 @@ func TestUserPluginStageInput(t *testing.T) {
 			t.Fatal(err)
 		}
 		const id = "test.stage"
-		write("Info.json", `{"name":"Stage","identifier":"test.stage","version":"1","author":{"name":"Test"},"entry":"main.js"}`)
+		write("Info.json", `{"beeplayerApiVersion":1,"name":"Stage","identifier":"test.stage","version":"1","author":{"name":"Test"},"entry":"main.js"}`)
 		write("main.js", `
 			globalThis.consume = true;
 			globalThis.events = [];
-			const input = iina.input;
+			const input = beeplayer.input;
 			input.onMouseDown(input.MOUSE, e => { events.push("down:" + e.clickCount); return false; });
 			input.onMouseDrag(input.MOUSE, e => { events.push("drag"); return consume; });
 			input.onMouseUp(input.MOUSE, e => { events.push("up:" + e.clickCount); return consume; }, input.PRIORITY_HIGH);
@@ -770,12 +770,12 @@ type focusInputSidebarStub struct {
 	text *ui.Signal[string]
 }
 
-func (f *focusInputSidebarStub) Toggle(appui.SidebarTab)       {}
-func (f *focusInputSidebarStub) Show(appui.SidebarTab)         {}
-func (f *focusInputSidebarStub) HideAll()                      {}
-func (f *focusInputSidebarStub) IsAnyShowing() bool            { return true }
+func (f *focusInputSidebarStub) Toggle(appui.SidebarTab)         {}
+func (f *focusInputSidebarStub) Show(appui.SidebarTab)           {}
+func (f *focusInputSidebarStub) HideAll()                        {}
+func (f *focusInputSidebarStub) IsAnyShowing() bool              { return true }
 func (f *focusInputSidebarStub) IsShowing(appui.SidebarTab) bool { return false }
-func (f *focusInputSidebarStub) RenderLeading()                {}
+func (f *focusInputSidebarStub) RenderLeading()                  {}
 func (f *focusInputSidebarStub) RenderTrailing() {
 	ui.Column().Style(s.Width(260), s.Height(s.Fill), s.Padding(8)).Children(func() {
 		ui.TextInput(f.text).Label("Sidebar Search Input").Style(s.Width(s.Fill))

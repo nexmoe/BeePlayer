@@ -29,6 +29,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/color"
 	"github.com/nexmoe/BeePlayer/internal/review/compare"
@@ -38,6 +39,7 @@ import (
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/menu"
 	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
+	"github.com/nexmoe/BeePlayer/internal/ui/settings"
 	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -47,7 +49,89 @@ func reviewApp(t *testing.T) *Application {
 	a, err := NewApplication(t.TempDir())
 	reviewOK(t, err)
 	t.Cleanup(func() { reviewOK(t, a.Shutdown()) })
+	reviewOK(t, a.Plugins.Enable(plugin.StudioID))
 	return a
+}
+
+func TestBuiltinStudioLifecycle(t *testing.T) {
+	profile := t.TempDir()
+	a := v2App(t, profile)
+	plugins := a.Plugins.Plugins()
+	if !slices.ContainsFunc(plugins, func(p *plugin.ManagedPlugin) bool {
+		return p.Manifest.Identifier == plugin.StudioID && p.Builtin && p.Installed &&
+			p.CanToggle() && !p.OnDemand && !p.Enabled && p.State == plugin.StateDisabled
+	}) {
+		t.Fatal("Studio should be installed and disabled by default")
+	}
+	reviewOK(t, a.Config.Set(config.KeyReviewMode, string(review.ModeStudio)))
+	a.WelcomeWindow = a.newWelcomeWindow("test")
+	a.SettingsWindow = a.newSettingsWindow("test", "", &UpdateController{config: a.Config})
+	a.SettingsWindow.SelectPage(settings.PagePlugin)
+	settingsView := ui.NewTester(a.SettingsWindow.View(), 1180, 760)
+	settingsView.Frame()
+	switchLabel := i18n.Tf("settings.plugin.enableItem", map[string]any{"name": i18n.T("review.mode.studio")})
+	_, hasToggle := settingsView.Find(switchLabel)
+	settingsView.Close()
+	if !hasToggle {
+		t.Fatal("installed Studio plugin has no enable switch")
+	}
+	deps := a.withReviewMenu(menu.MenuDeps{Manager: a.Players, Config: a.Config})
+	a.Menu = menu.New(deps)
+	core := a.Players.NewPlayerCore()
+	session := a.session(core)
+	core.Info.Update(func(p *player.Snapshot) { p.CurrentURL, p.VideoCodec = "A001_C002.mov", "prores" })
+	welcomeView := ui.NewTester(a.WelcomeWindow.View(), 1180, 760)
+	defer welcomeView.Close()
+	checkDisabled := func() {
+		t.Helper()
+		a.WelcomeWindow.SetWorkspaceMode(review.ModeStudio)
+		deps.OnToggleStudioMode(core)
+		welcomeView.Frame()
+		if _, found := welcomeView.Find("Switch to Studio Mode"); found {
+			t.Fatal("disabled Studio still has a workspace entry")
+		}
+		if session.Review != nil || a.reviewHost != nil || a.WelcomeWindow.WorkspaceMode() != review.ModeCinema ||
+			a.Menu.BuildContextMenu(core).ItemByID("ctx.review") != nil ||
+			len(a.SettingsWindow.Search("reviewSidecarAutoSave")) != 0 {
+			t.Fatal("disabled Studio exposed its player, workbench, menu or settings")
+		}
+	}
+	checkDisabled()
+	if a.Review != nil {
+		t.Fatal("disabled Studio allocated its service")
+	}
+
+	reviewOK(t, a.Plugins.Enable(plugin.StudioID))
+	a.builtinPluginChanged(plugin.StudioID)
+	welcomeView.Frame()
+	if _, found := welcomeView.Find("Switch to Studio Mode"); !found {
+		t.Fatal("enabled Studio has no workspace entry")
+	}
+	if session.Review == nil || session.Review.HUD.Peek().WorkspaceMode != review.ModeStudio ||
+		a.Menu.BuildContextMenu(core).ItemByID("ctx.review") == nil ||
+		len(a.SettingsWindow.Search("reviewSidecarAutoSave")) != 1 {
+		t.Fatal("enabled Studio did not attach to the current player, menu or settings")
+	}
+	a.WelcomeWindow.SetWorkspaceMode(review.ModeStudio)
+	if a.WelcomeWindow.WorkspaceMode() != review.ModeStudio {
+		t.Fatal("enabled Studio did not enter the workbench")
+	}
+	reopened := v2App(t, profile)
+	if !reopened.Plugins.BuiltinEnabled(plugin.StudioID) {
+		t.Fatal("Studio enable preference did not persist")
+	}
+	reviewOK(t, reopened.Shutdown())
+
+	reviewOK(t, a.Plugins.Disable(plugin.StudioID))
+	a.builtinPluginChanged(plugin.StudioID)
+	checkDisabled()
+	if a.Config.ReviewMode() != review.ModeStudio {
+		t.Fatal("disabling the plugin overwrote the saved workspace preference")
+	}
+	reviewOK(t, a.Shutdown())
+	if v2App(t, profile).Plugins.BuiltinEnabled(plugin.StudioID) {
+		t.Fatal("Studio disable preference did not persist")
+	}
 }
 
 func TestReviewCinema(t *testing.T) {
@@ -99,7 +183,7 @@ func TestReviewCinema(t *testing.T) {
 		}
 	})
 	t.Run("user can find Studio defaults in application settings", func(t *testing.T) {
-		// Given a new installation.
+		// Given a profile with Studio enabled.
 		a := reviewApp(t)
 		// When searching settings for a Studio preference.
 		w := a.newSettingsWindow("test", "", &UpdateController{config: a.Config})
@@ -511,6 +595,7 @@ func TestReviewStudio(t *testing.T) {
 			t.Fatal("compare drop", r.LastError.Peek())
 		}
 		modes := []extman.HDRScopeMode{extman.HDRScopeWaveform, extman.HDRScopeVectorscope, extman.HDRScopeFalseColor}
+		a.Plugins.SyncBuiltinPackage(extman.HDRScopes, "1.0.0")
 		actions.OnUpdateScopes(extman.HDRScopesOptions{Tap: extman.ScopeTapPostLUT, FalseColorScale: extman.FalseColorIRE, Layout: extman.ScopeLayoutFullCanvas}, modes)
 		reviewClickMenu(t, a, "toggleScopes")
 		h = r.HUD.Peek()

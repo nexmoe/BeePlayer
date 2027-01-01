@@ -242,7 +242,7 @@ func TestSidebarLeftmostIconCoreTabGroup(t *testing.T) {
 		if err := os.MkdirAll(bundleDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		manifest := `{"name":"Demo Panel","identifier":"com.bee.demo","version":"1.0.0","author":{"name":"Bee"},"entry":"index.js","sidebarTab":{"name":"Demo Tab"}}`
+		manifest := `{"beeplayerApiVersion":1,"name":"Demo Panel","identifier":"com.bee.demo","version":"1.0.0","author":{"name":"Bee"},"entry":"index.js","sidebarTab":{"name":"Demo Tab"}}`
 		if err := os.WriteFile(filepath.Join(bundleDir, "Info.json"), []byte(manifest), 0o644); err != nil {
 			t.Fatal(err)
 		}

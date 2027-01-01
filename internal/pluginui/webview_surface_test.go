@@ -93,16 +93,15 @@ func TestBuildCSPAndThemeTokensAndPreload(t *testing.T) {
 		t.Fatalf("unexpected Cinema ThemeSnapshot: %+v", cinemaSnap)
 	}
 
-	// Unified preload exposes BOTH window.iina (with preferences) AND window.beeplayer + log batcher.
+	// Preload exposes the BeePlayer bridge, preferences and the log batcher.
 	preload := BuildPreloadScript(PreloadOptions{
-		SurfaceID:             "welcome.page:discover",
-		PluginID:              "io.test.anime",
-		InitialTheme:          studioSnap,
-		EnableIINAPreferences: true,
+		SurfaceID:         "welcome.page:discover",
+		PluginID:          "io.test.anime",
+		InitialTheme:      studioSnap,
+		EnablePreferences: true,
 	})
 	for _, needle := range []string{
-		"window.iina",
-		"iinaBridge.preferences",
+		"window.beeplayer.preferences",
 		"window.beeplayer",
 		"/.beeplayer-rpc",
 		"/.beeplayer-log",

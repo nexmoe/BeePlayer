@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/harness"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 // renderAgentReplyActions renders VidBee's reply action bar beneath completed &
@@ -51,7 +52,7 @@ func (c *Controller) renderAgentReplyActions(th harness.Thread, msg harness.Mess
 	siblings, siblingIdx := harness.SiblingVersions(&th, msg.ID)
 
 	actionIconBtn := func(label, iconName string, onClick func()) ui.Element {
-		return ui.ButtonBase().
+		btn := ui.ButtonBase().
 			Label(label).
 			Tooltip(label).
 			Style(
@@ -66,11 +67,13 @@ func (c *Controller) renderAgentReplyActions(th harness.Thread, msg harness.Mess
 				ui.Animate(controlPressTransition),
 				s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
 				s.Pressed(s.Scale(0.94)),
-			).
-			OnClick(onClick).
-			Children(func() {
-				ui.Icon(sbIcon(iconName)).Style(s.Width(13.5), s.Height(13.5))
-			})
+			)
+		if onClick != nil {
+			btn.OnClick(onClick)
+		}
+		return btn.Children(func() {
+			ui.Icon(sbIcon(iconName)).Style(s.Width(13.5), s.Height(13.5))
+		})
 	}
 
 	ui.Column().
@@ -127,23 +130,9 @@ func (c *Controller) renderAgentReplyActions(th harness.Thread, msg harness.Mess
 						a.shareDialogOpen.Set(true)
 					})
 
-					// More (⋯) floating popover toggle
-					moreBtn := actionIconBtn(agentT("sidebar.agent.actions.more", "More actions"), "more-horizontal", func() {
-						if a.replyMoreMsgID.Peek() == msg.ID {
-							a.replyMoreMsgID.Set("")
-						} else {
-							a.replyMoreMsgID.Set(msg.ID)
-						}
-					})
-					ui.PopoverBase(moreBtn, moreOpen, func(panel ui.Element) {
-						c.populateReplyMoreMenu(panel, th, msg, run, moreOpen)
-					}, ui.Placement{
-						Side:           ui.SideTop,
-						Align:          s.Start,
-						Offset:         6,
-						EdgeMargin:     8,
-						SwallowOutside: true,
-					})
+					// More (⋯) floating menu backed by studio.AttachMenu (ui.MenuBase)
+					moreBtn := actionIconBtn(agentT("sidebar.agent.actions.more", "More actions"), "more-horizontal", nil)
+					c.attachReplyMoreMenu(moreBtn, th, msg, run, moreOpen)
 
 					// Branch Switcher (< 1/N >) when len(siblings) > 1
 					if len(siblings) > 1 && siblingIdx >= 0 {
@@ -215,8 +204,8 @@ func (c *Controller) renderAgentReplyActions(th harness.Thread, msg harness.Mess
 		})
 }
 
-func (c *Controller) populateReplyMoreMenu(
-	panel ui.Element,
+func (c *Controller) attachReplyMoreMenu(
+	trigger ui.Element,
 	th harness.Thread,
 	msg harness.Message,
 	run *harness.Run,
@@ -225,40 +214,16 @@ func (c *Controller) populateReplyMoreMenu(
 	tk := cinemaSidebarTokens
 	a := c.agentShell
 	title, sourceURL, thinkingLabel := c.replyExportMeta(th, msg, run)
+	darkStudioColors := func() studio.Colors { return studio.DarkColors }
 
-	closeMenu := func() {
-		moreOpen.Set(false)
-		if a.replyMoreMsgID.Peek() == msg.ID {
-			a.replyMoreMsgID.Set("")
-		}
-	}
-
-	menuRow := func(label, iconName string, onClick func()) {
-		ui.ButtonBase().
-			Label(label).
-			Style(
-				s.Width(s.Fill),
-				s.Height(30),
-				s.Padding(0, 10),
-				s.Radius(6),
-				s.Gap(8),
-				s.Align(s.Center),
-				s.Justify(s.Start),
-				s.Background(s.Transparent),
-				s.TextColor(tk.textPrimary),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(tk.hoverBg)),
-			).
-			OnClick(func() {
-				closeMenu()
-				onClick()
-			}).
-			Children(func() {
-				ui.Icon(sbIcon(iconName)).Style(s.Width(13.5), s.Height(13.5), s.TextColor(tk.textSecondary), s.NoShrink(true))
-				ui.Text(label).Style(
+	studio.AttachMenu(trigger, moreOpen, "Reply More Menu", 210, darkStudioColors, func(m *studio.MenuBuilder) {
+		addItem := func(label, iconName string, onClick func()) {
+			m.Item(label, false, onClick, func() {
+				ui.Icon(sbIcon(iconName)).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary), s.NoShrink(true))
+				ui.Text(label).Role(ui.RoleNone).Style(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.FontSize(12.5),
+					s.FontSize(13),
 					s.FontWeight(s.Medium),
 					s.TextAlign(s.Start),
 					s.SingleLine(true),
@@ -266,45 +231,25 @@ func (c *Controller) populateReplyMoreMenu(
 					s.Ellipsis("…"),
 				)
 			})
-	}
-
-	panel.
-		Label("Reply More Menu").
-		Style(
-			s.Width(210),
-			s.MaxWidth(260),
-			s.Padding(5),
-			s.Radius(9),
-			s.Background(s.Hex("#141519")),
-			s.BorderWidth(1),
-			s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
-			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.50)}),
-		).
-		OnKey(func(ev ui.KeyEvent) bool {
-			switch ev.Key {
-			case ui.KeyEscape:
-				closeMenu()
-				return true
-			case ui.KeySpace, ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
-				return true
-			}
-			return false
-		}).
-		Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				menuRow(agentT("sidebar.agent.actions.rerun", "Rerun"), "rotate-cw", func() {
-					a.rerunMessage(msg.ID)
-				})
-				menuRow(agentT("sidebar.agent.actions.exportMarkdown", "Export Markdown"), "download", func() {
-					md := agent.FormatMarkdownExport(title, sourceURL, thinkingLabel, msg.Text)
-					a.saveBytesToFile(sanitizeExportFilename(title)+".md", []byte(md))
-				})
-				menuRow(agentT("sidebar.agent.actions.exportPrintHTML", "Export Print HTML / PDF"), "export", func() {
-					htmlDoc := agent.BuildPrintHTML(title, sourceURL, thinkingLabel, msg.Text, true)
-					a.saveBytesToFile(sanitizeExportFilename(title)+".html", []byte(htmlDoc))
-				})
-			})
+		}
+		addItem(agentT("sidebar.agent.actions.rerun", "Rerun"), "rotate-cw", func() {
+			a.rerunMessage(msg.ID)
 		})
+		addItem(agentT("sidebar.agent.actions.exportMarkdown", "Export Markdown"), "download", func() {
+			md := agent.FormatMarkdownExport(title, sourceURL, thinkingLabel, msg.Text)
+			a.saveBytesToFile(sanitizeExportFilename(title)+".md", []byte(md))
+		})
+		addItem(agentT("sidebar.agent.actions.exportPrintHTML", "Export Print HTML / PDF"), "export", func() {
+			htmlDoc := agent.BuildPrintHTML(title, sourceURL, thinkingLabel, msg.Text, true)
+			a.saveBytesToFile(sanitizeExportFilename(title)+".html", []byte(htmlDoc))
+		})
+	}, ui.Placement{
+		Side:           ui.SideTop,
+		Align:          s.Start,
+		Offset:         6,
+		EdgeMargin:     8,
+		SwallowOutside: true,
+	})
 }
 
 func (c *Controller) replyExportMeta(th harness.Thread, msg harness.Message, run *harness.Run) (title, sourceURL, thinkingLabel string) {
@@ -328,256 +273,157 @@ func (c *Controller) replyExportMeta(th harness.Thread, msg harness.Message, run
 }
 
 // renderAgentShareCardDialog renders the dark Share Card PNG preview dialog
-// strictly clamped inside the Sidebar bounds with Save PNG & Copy Image buttons.
+// backed by studio.ModalDialog (ui.DialogBase) with Save PNG & Copy Image pills.
 func (c *Controller) renderAgentShareCardDialog(panelWidth ui.Reader[float32]) {
-	tk := cinemaSidebarTokens
 	a := c.agentShell
 	ctx := ui.Current()
-
-	msg := a.shareDialogMsg.Peek()
-	title, sourceURL, thinkingLabel := c.replyExportMeta(harness.Thread{Title: c.snap.Peek().Title}, msg, nil)
+	sidebarColors := func() studio.Colors { return studio.DarkColors }
 
 	pngBytesSig := ui.NewSignalFunc[[]byte](nil, nil)
 	bmpSig := ui.NewSignal[*ui.Bitmap](nil)
 	errSig := ui.NewSignal("")
 	copiedImg := ui.NewSignal(false)
+	titleSig := ui.NewSignal("BeePlayer")
 
-	// Render PNG card once asynchronously so UI remains responsive.
-	go func() {
-		raw, err := agent.RenderShareCardPNG(agent.ShareCardRequest{
-			Title:         title,
-			SourceURL:     sourceURL,
-			ThinkingLabel: thinkingLabel,
-			MarkdownBody:  msg.Text,
-			Dark:          true,
-			Width:         900,
-		})
-		if err != nil {
-			c.dispatch(func() { errSig.Set(err.Error()) })
+	var renderSeq uint64
+	ui.Watch(a.shareDialogOpen.Get, func(open, prev bool) {
+		if !open {
 			return
 		}
-		bmp, decErr := ui.DecodeBitmap(raw)
-		c.dispatch(func() {
-			pngBytesSig.Set(raw)
-			if decErr == nil && bmp != nil {
-				bmpSig.Set(bmp)
-			}
-		})
-	}()
+		renderSeq++
+		seq := renderSeq
+		pngBytesSig.Set(nil)
+		bmpSig.Set(nil)
+		errSig.Set("")
+		copiedImg.Set(false)
 
-	ui.Box().
-		Label("Share Card Modal").
-		Style(
-			s.Position(s.Absolute),
-			s.Top(sidebarTabBarHeight),
-			s.Right(0),
-			s.Bottom(0),
-			s.Left(0),
-		).
-		OnKey(func(ev ui.KeyEvent) bool {
-			switch ev.Key {
-			case ui.KeyEscape:
-				a.shareDialogOpen.Set(false)
-				return true
-			case ui.KeySpace, ui.KeyLeft, ui.KeyRight, ui.KeyUp, ui.KeyDown:
-				return true
-			}
-			return false
-		}).
-		Children(func() {
-			// Sibling 1: Scrim backdrop — clicking outside the card hits this and closes cleanly.
-			ui.Box().
-				Label("Share Card Dialog Backdrop").
-				Style(
-					s.Position(s.Absolute),
-					s.Top(0),
-					s.Right(0),
-					s.Bottom(0),
-					s.Left(0),
-					s.Background(s.RGBA(0, 0, 0, 0.58)),
-				).
-				OnPointer(func(ev ui.PointerEvent) {
-					if ev.Kind == ui.PointerPress {
-						a.shareDialogOpen.Set(false)
+		msg := a.shareDialogMsg.Peek()
+		title, sourceURL, thinkingLabel := c.replyExportMeta(harness.Thread{Title: c.snap.Peek().Title}, msg, nil)
+		titleSig.Set(title)
+
+		go func() {
+			raw, err := agent.RenderShareCardPNG(agent.ShareCardRequest{
+				Title:         title,
+				SourceURL:     sourceURL,
+				ThinkingLabel: thinkingLabel,
+				MarkdownBody:  msg.Text,
+				Dark:          true,
+				Width:         900,
+			})
+			if err != nil {
+				c.dispatch(func() {
+					if renderSeq == seq {
+						errSig.Set(err.Error())
 					}
 				})
+				return
+			}
+			bmp, decErr := ui.DecodeBitmap(raw)
+			c.dispatch(func() {
+				if renderSeq != seq {
+					return
+				}
+				pngBytesSig.Set(raw)
+				if decErr == nil && bmp != nil {
+					bmpSig.Set(bmp)
+				}
+			})
+		}()
+	})
 
-			// Sibling 2: PassThrough centering container holding the non-passthrough dialog card.
-			ui.Box().
-				PassThrough(true).
+	studio.ModalDialog(a.shareDialogOpen, sidebarColors, studio.DialogOptions{
+		Label:         "Agent Share Card Dialog",
+		BackdropLabel: "Share Card Dialog Backdrop",
+		Title:         agentT("sidebar.agent.share.title", "Share Card"),
+		ShowClose:     true,
+		CloseLabel:    agentT("sidebar.agent.share.close", "Close Share Card"),
+		Width:           440,
+		MaxHeight:       520,
+		ScopeRightWidth: panelWidth,
+		ScopeTopInset:   sidebarTabBarHeight,
+		ScrollBody:      true,
+		Body: func() {
+			studio.DialogErrorBanner(errSig.Get, sidebarColors, "")
+			ui.Show(func() bool { return errSig.Get() == "" }, func() {
+				ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
+					ui.Image(func() ui.ImageSource { return bmpSig.Get() }).
+						Fit(ui.Contain).
+						Style(s.Width(s.Fill), s.MinHeight(200), s.Radius(12))
+				}, func() {
+					studio.SoftCard("", sidebarColors, s.Of(s.Height(180), s.Align(s.Center), s.Justify(s.Center)), func() {
+						ui.Text(agentT("sidebar.agent.share.rendering", "Rendering preview…")).Style(
+							s.FontSize(12.5),
+							s.Dynamic(func() s.Attr { return s.TextColor(sidebarColors().TextSecondary) }),
+						)
+					})
+				})
+			})
+		},
+		Footer: func() {
+			ui.ButtonBase().
+				Label(agentT("sidebar.agent.share.copyImage", "Copy Image")).
+				Disabled(func() bool { return len(pngBytesSig.Get()) == 0 }).
 				Style(
-					s.Position(s.Absolute),
-					s.Top(0),
-					s.Right(0),
-					s.Bottom(0),
-					s.Left(0),
-					s.Padding(12),
+					studio.SecondaryBtnStyle(sidebarColors),
+					s.Direction(s.Horizontal),
 					s.Align(s.Center),
 					s.Justify(s.Center),
+					s.Gap(6),
 				).
+				OnClick(func() {
+					raw := pngBytesSig.Peek()
+					if len(raw) == 0 {
+						return
+					}
+					a.mu.RLock()
+					fn := a.copyImageFn
+					a.mu.RUnlock()
+					if fn != nil {
+						_ = fn(raw)
+					} else if mygo.App.IsReady() {
+						_ = mygo.Clipboard.WriteImage(raw)
+					}
+					copiedImg.Set(true)
+					ctx.After(1500*time.Millisecond, func() { copiedImg.Set(false) })
+				}).
 				Children(func() {
-					ui.Column().
-						Label("Agent Share Card Dialog").
-						PassThrough(false).
-						Focusable().
-						OnPointer(func(ui.PointerEvent) {}).
-						Style(
-							s.Width(s.Fill),
-							s.Height(s.Fill),
-							s.MaxHeight(520),
-							s.Radius(12),
-							s.Background(s.Hex("#141519")),
-							s.BorderWidth(1),
-							s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
-							s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.65)}),
-							s.Overflow(s.Clip),
-						).
-						Children(func() {
-					// Dialog header
-					ui.Row().
-						Style(
-							s.Width(s.Fill),
-							s.NoShrink(true),
-							s.Padding(10, 12),
-							s.Align(s.Center),
-							s.Justify(s.SpaceBetween),
-							s.BorderWidth(0, 0, 1, 0),
-							s.BorderColor(tk.hairline),
-						).
-						Children(func() {
-							ui.Text(agentT("sidebar.agent.share.title", "Share Card")).Style(
-								s.FontSize(14),
-								s.FontWeight(s.Semibold),
-								s.TextColor(tk.textPrimary),
-							)
-							ui.ButtonBase().
-								Label(agentT("sidebar.agent.share.close", "Close Share Card")).
-								Style(
-									s.Width(26),
-									s.Height(26),
-									s.Radius(6),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Background(s.Transparent),
-									s.TextColor(tk.textSecondary),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
-								).
-								OnClick(func() { a.shareDialogOpen.Set(false) }).
-								Children(func() {
-									ui.Icon(sbIcon("x")).Style(s.Width(14), s.Height(14))
-								})
-						})
-
-					// Scrollable live PNG preview
-					ui.ScrollView().
-						Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(12)).
-						Children(func() {
-							ui.Show(func() bool { return errSig.Get() != "" }, func() {
-								ui.Text(func() string { return errSig.Get() }).Style(s.FontSize(12.5), s.TextColor(tk.danger))
-							}, func() {
-								ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
-									ui.Image(func() ui.ImageSource { return bmpSig.Get() }).
-										Fit(ui.Contain).
-										Style(s.Width(s.Fill), s.MinHeight(200), s.Radius(8))
-								}, func() {
-									ui.Box().Style(s.Width(s.Fill), s.Height(180), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-										ui.Text(agentT("sidebar.agent.share.rendering", "Rendering preview…")).Style(s.FontSize(12.5), s.TextColor(tk.textSecondary))
-									})
-								})
-							})
-						})
-
-					// Footer actions: Copy Image + Save PNG
-					ui.Row().
-						Style(
-							s.Width(s.Fill),
-							s.NoShrink(true),
-							s.Padding(10, 12),
-							s.Gap(8),
-							s.Justify(s.End),
-							s.BorderWidth(1, 0, 0, 0),
-							s.BorderColor(tk.hairline),
-						).
-						Children(func() {
-							ui.ButtonBase().
-								Label(agentT("sidebar.agent.share.copyImage", "Copy Image")).
-								Disabled(func() bool { return len(pngBytesSig.Get()) == 0 }).
-								Style(
-									s.Height(32),
-									s.Padding(0, 12),
-									s.Radius(7),
-									s.Gap(6),
-									s.Align(s.Center),
-									s.Background(s.Transparent),
-									s.BorderWidth(1),
-									s.BorderColor(tk.border),
-									s.TextColor(tk.textPrimary),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(tk.hoverBg)),
-									s.Disabled(s.Opacity(0.45)),
-								).
-								OnClick(func() {
-									raw := pngBytesSig.Peek()
-									if len(raw) == 0 {
-										return
-									}
-									a.mu.RLock()
-									fn := a.copyImageFn
-									a.mu.RUnlock()
-									if fn != nil {
-										_ = fn(raw)
-									} else if mygo.App.IsReady() {
-										_ = mygo.Clipboard.WriteImage(raw)
-									}
-									copiedImg.Set(true)
-									ctx.After(1500*time.Millisecond, func() { copiedImg.Set(false) })
-								}).
-								Children(func() {
-									ui.Icon(func() *ui.SVG {
-										if copiedImg.Get() {
-											return sbIcon("check")
-										}
-										return sbIcon("copy")
-									}).Style(s.Width(13), s.Height(13))
-									ui.Text(func() string {
-										if copiedImg.Get() {
-											return agentT("sidebar.agent.table.copied", "Copied")
-										}
-										return agentT("sidebar.agent.share.copyImage", "Copy Image")
-									}).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
-								})
-
-							ui.ButtonBase().
-								Label(agentT("sidebar.agent.share.savePNG", "Save PNG")).
-								Disabled(func() bool { return len(pngBytesSig.Get()) == 0 }).
-								Style(
-									s.Height(32),
-									s.Padding(0, 14),
-									s.Radius(7),
-									s.Gap(6),
-									s.Align(s.Center),
-									s.Background(tk.accent),
-									s.TextColor(tk.accentText),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(tk.accent.Alpha(0.90))),
-									s.Disabled(s.Opacity(0.45)),
-								).
-								OnClick(func() {
-									raw := pngBytesSig.Peek()
-									if len(raw) == 0 {
-										return
-									}
-									a.saveBytesToFile(sanitizeExportFilename(title)+"-card.png", raw)
-								}).
-								Children(func() {
-									ui.Icon(sbIcon("save")).Style(s.Width(13), s.Height(13))
-									ui.Text(agentT("sidebar.agent.share.savePNG", "Save PNG")).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
-								})
-						})
-						})
+					ui.Icon(func() *ui.SVG {
+						if copiedImg.Get() {
+							return sbIcon("check")
+						}
+						return sbIcon("copy")
+					}).Style(s.Width(13), s.Height(13))
+					ui.Text(func() string {
+						if copiedImg.Get() {
+							return agentT("sidebar.agent.table.copied", "Copied")
+						}
+						return agentT("sidebar.agent.share.copyImage", "Copy Image")
+					}).Style(s.FontSize(13), s.FontWeight(s.Medium))
 				})
-		})
+
+			ui.ButtonBase().
+				Label(agentT("sidebar.agent.share.savePNG", "Save PNG")).
+				Disabled(func() bool { return len(pngBytesSig.Get()) == 0 }).
+				Style(
+					studio.PrimaryBtnStyle(sidebarColors),
+					s.Direction(s.Horizontal),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Gap(6),
+				).
+				OnClick(func() {
+					raw := pngBytesSig.Peek()
+					if len(raw) == 0 {
+						return
+					}
+					a.saveBytesToFile(sanitizeExportFilename(titleSig.Peek())+"-card.png", raw)
+				}).
+				Children(func() {
+					ui.Icon(sbIcon("save")).Style(s.Width(13), s.Height(13))
+					ui.Text(agentT("sidebar.agent.share.savePNG", "Save PNG")).Style(s.FontSize(13), s.FontWeight(s.Semibold))
+				})
+		},
+	})
 }
 
 func sanitizeExportFilename(name string) string {

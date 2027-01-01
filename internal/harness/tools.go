@@ -188,6 +188,9 @@ func approveMCP(ctx context.Context, server, tool string, _ any) error {
 	if !ok || i.name != mcp.FormatToolName(server, tool) {
 		return ErrDenied
 	}
+	if server == BeePlayerMCPServerID {
+		return i.request(i.name, "Allow the BeePlayer MCP tool to run?")
+	}
 	return i.request(i.name, "Allow the external MCP tool to run?")
 }
 func (t *turn) invoke(tool Tool, id string, input any) (out ToolOutput, err error) {

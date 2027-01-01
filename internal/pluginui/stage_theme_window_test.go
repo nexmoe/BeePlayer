@@ -375,3 +375,91 @@ func TestWindowManagerLifecycleSingletonPopoverAndCleanup(t *testing.T) {
 		t.Fatal("expected native window handles to be closed on UnregisterPlugin")
 	}
 }
+
+// Measures the CPU render target and MyGo setup cost without overlay commands.
+func BenchmarkStageRenderDrawEmpty(b *testing.B) {
+	for b.Loop() {
+		_ = ui.RenderDraw(1280, 720, 1, func(*ui.Painter, ui.Rect) {})
+	}
+}
+
+// Time only the painter callback, excluding engine setup and CPU rasterization.
+func BenchmarkStageOverlayCallback(b *testing.B) {
+	eng := NewDanmakuEngine()
+	eng.LoadTrack("bench.dm", makeDenseDanmakuTrack(1200, 2))
+	_ = ui.RenderDraw(1280, 720, 1, func(p *ui.Painter, r ui.Rect) {
+		eng.RenderDanmakuOverlay(p, r, 35)
+	})
+	b.ResetTimer()
+	b.StopTimer()
+	for i := range b.N {
+		tSec := 35.0 + float64(i%60)*0.016
+		_ = ui.RenderDraw(1280, 720, 1, func(p *ui.Painter, r ui.Rect) {
+			b.StartTimer()
+			eng.RenderDanmakuOverlay(p, r, tSec)
+			b.StopTimer()
+		})
+	}
+}
+
+func BenchmarkStageDanmakuFrameInto(b *testing.B) {
+	eng := NewDanmakuEngine()
+	eng.LoadTrack("bench.dm", makeDenseDanmakuTrack(1200, 3))
+	dst := make([]PositionedDanmaku, 0, 192)
+	eng.FrameInto(30, 1920, 1080, dst)
+	b.ResetTimer()
+	for i := range b.N {
+		dst = eng.FrameInto(30+float64(i%1200)*0.016, 1920, 1080, dst)
+	}
+}
+
+// Exercise the same 60-frame sequence with a persistent MyGo scene and atlas.
+func BenchmarkStageDanmakuPlayback(b *testing.B) {
+	eng := NewDanmakuEngine()
+	eng.LoadTrack("bench.dm", makeDenseDanmakuTrack(1200, 2))
+	draws := 0
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+			eng.RenderDanmakuOverlay(p, r, 35+float64(draws%60)*0.016)
+			draws++
+			p.RepaintNext()
+		})
+	}, 1280, 720)
+	defer tt.Close()
+	for range 60 {
+		tt.Frame()
+	}
+	before := draws
+	b.ResetTimer()
+	for range b.N {
+		tt.Frame()
+	}
+	if draws-before != b.N {
+		b.Fatalf("painted %d frames, want %d", draws-before, b.N)
+	}
+}
+
+func TestDanmakuPreparedTrackConfigAndFrameOwnership(t *testing.T) {
+	eng := NewDanmakuEngine()
+	eng.LoadTrack("dm", []DanmakuComment{{ID: "1", Text: "Hello", Color: "#1248"}, {ID: "2", Text: "World", FontSize: 13}})
+	original := eng.Frame(1, 640, 360)
+	cfg := eng.Config()
+	cfg.FontSize *= 2
+	cfg.BlockedKeywords = []string{" wOrLD "}
+	eng.SetConfig(cfg)
+	cfg.BlockedKeywords[0] = "hello"
+	dst := make([]PositionedDanmaku, 0, 2)
+	got := eng.FrameInto(1, 640, 360, dst)
+	if len(original) != 2 || len(got) != 1 || got[0].Comment.ID != "1" || got[0].Width != 2*original[0].Width {
+		t.Fatalf("stale placement or changed snapshot: old=%+v new=%+v", original, got)
+	}
+	if allocs := testing.AllocsPerRun(100, func() { dst = eng.FrameInto(1, 640, 360, dst) }); allocs != 0 {
+		t.Errorf("FrameInto allocated %v times with sufficient capacity", allocs)
+	}
+	cfg.BlockedKeywords = nil
+	eng.SetConfig(cfg)
+	got = eng.FrameInto(1, 640, 360, dst)
+	if len(got) != 2 || got[1].Width != original[1].Width || got[0].Comment != original[0].Comment {
+		t.Fatalf("per-comment overrides changed: %+v", got)
+	}
+}

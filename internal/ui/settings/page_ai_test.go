@@ -69,6 +69,9 @@ func TestPageAIRegistrationSearchAndLazyInjection(t *testing.T) {
 	w := New(SettingsDeps{
 		Config: cfg,
 		Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras()},
+		MCPHTTPConnection: func() (string, string) {
+			return "http://127.0.0.1:32123/mcp", "Bearer test-token"
+		},
 	})
 
 	// 1. PageAI is registered and searchable before Agent service is injected.
@@ -110,6 +113,32 @@ func TestPageAIRegistrationSearchAndLazyInjection(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(i18n.T("settings.ai.serviceUnavailable")) {
 		t.Fatalf("expected placeholder text when Agent is nil")
+	}
+	if !platform.IsMobile() {
+		title := i18n.T("settings.ai.mcp.localServer")
+		if !cfg.Bool(config.KeyMCPServerEnabled) {
+			t.Fatal("BeePlayer MCP should be enabled by default")
+		}
+		if err := tt.Click(i18n.T("settings.ai.mcp.copyClientConfig")); err != nil {
+			t.Fatal(err)
+		}
+		var client struct {
+			MCPServers map[string]struct {
+				Type    string
+				URL     string
+				Headers map[string]string
+			}
+		}
+		if err := json.Unmarshal([]byte(tt.Clipboard()), &client); err != nil {
+			t.Fatal(err)
+		}
+		entry := client.MCPServers["beeplayer"]
+		if entry.Type != "http" || entry.URL != "http://127.0.0.1:32123/mcp" || entry.Headers["Authorization"] != "Bearer test-token" {
+			t.Fatalf("unexpected client configuration: %+v", entry)
+		}
+		if err := tt.Click(title); err != nil || cfg.Bool(config.KeyMCPServerEnabled) {
+			t.Fatalf("disable BeePlayer MCP from settings: %v", err)
+		}
 	}
 	assertReactiveClean(t, tt)
 

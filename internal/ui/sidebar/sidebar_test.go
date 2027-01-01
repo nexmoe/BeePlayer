@@ -561,7 +561,7 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 		if err := os.MkdirAll(bundleDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		manifest := `{"name":"Demo Panel","identifier":"com.bee.demo","version":"1.0.0","author":{"name":"Bee"},"entry":"index.js","sidebarTab":{"name":"Demo Tab"}}`
+		manifest := `{"beeplayerApiVersion":1,"name":"Demo Panel","identifier":"com.bee.demo","version":"1.0.0","author":{"name":"Bee"},"entry":"index.js","sidebarTab":{"name":"Demo Tab"}}`
 		if err := os.WriteFile(filepath.Join(bundleDir, "Info.json"), []byte(manifest), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -1079,9 +1079,11 @@ func (sc *stubSidebarCoordinator) PrepareSidebarOpen(preferred float32) Transiti
 	return TransitionPlan{TargetSidebarWidth: preferred}
 }
 
-func (sc *stubSidebarCoordinator) PrepareSidebarClose() TransitionPlan           { return TransitionPlan{} }
-func (sc *stubSidebarCoordinator) FinishSidebarTransition(bool, bool, float32)   {}
-func (sc *stubSidebarCoordinator) SidebarWidthChanged(width float32)             { sc.widthChanges = append(sc.widthChanges, width) }
+func (sc *stubSidebarCoordinator) PrepareSidebarClose() TransitionPlan         { return TransitionPlan{} }
+func (sc *stubSidebarCoordinator) FinishSidebarTransition(bool, bool, float32) {}
+func (sc *stubSidebarCoordinator) SidebarWidthChanged(width float32) {
+	sc.widthChanges = append(sc.widthChanges, width)
+}
 
 func TestHostedSidebarWidthRecoversWhenWindowWidens(t *testing.T) {
 	cfg := openTestConfig(t)

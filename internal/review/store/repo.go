@@ -210,12 +210,18 @@ func clipArgs(clip Clip) ([]any, error) {
 	if clip.ID == "" {
 		clip.ID = rand.Text()
 	}
-	meta, err := json.Marshal(clip.TechMeta)
-	if err != nil {
-		return nil, err
+	var metaStr string
+	if clip.TechMeta == (TechMeta{}) {
+		metaStr = "{}"
+	} else {
+		meta, err := json.Marshal(clip.TechMeta)
+		if err != nil {
+			return nil, err
+		}
+		metaStr = string(meta)
 	}
 	return []any{clip.ID, clip.SourceID, clip.Path, clip.FileSize, clip.MTimeNS, clip.ReelName, clip.StartTC,
-		clip.FPSNum, clip.FPSDen, clip.DropFrame, string(meta), clip.Rating, clip.ColorLabel,
+		clip.FPSNum, clip.FPSDen, clip.DropFrame, metaStr, clip.Rating, clip.ColorLabel,
 		clip.Rejected, clip.AssignedLUT, clip.Notes, stamped(clip.UpdatedAt).UnixMicro()}, nil
 }
 

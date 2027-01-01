@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 // ErrNoScrapers indicates that no metadata scrapers (e.g. TMDB or scraper plugins)
@@ -30,10 +31,46 @@ const (
 	NavFavorites    = "library-favorites"
 	NavSources      = "sources"
 	NavDownloads    = "downloads"
+	NavSettings     = "settings"
 	NavAbout        = "about"
 	NavSourcePrefix = "source:"
 	NavPluginPrefix = "plugin:"
 )
+
+// SettingsHost integrates BeePlayer's embedded Settings view as a first-class
+// route (NavSettings) inside WelcomeWindow with a two-layer sidebar layout.
+type SettingsHost interface {
+	EmbeddedView() func()
+	SelectPage(pageID string)
+	OnEnterSettings()
+	OnLeaveSettings()
+	ResetCompactRoot()
+	NavigateBack() bool
+	FocusSearch()
+	Close()
+}
+
+// PlayerRouteSnapshot carries lightweight live playback metadata rendered in
+// WelcomeWindow's single-window MiniPlayer bar.
+type PlayerRouteSnapshot struct {
+	Title     string
+	Subtitle  string
+	Playing   bool
+	Position  float64
+	Duration  float64
+	AudioOnly bool
+}
+
+// PlayerRouteHost integrates BeePlayer's embedded MainWindow player stage as a
+// first-class full-screen route + persistent MiniPlayer bar inside WelcomeWindow
+// on single-window platforms (iOS, Android, TV).
+type PlayerRouteHost interface {
+	EmbeddedView() func()
+	PlayerSnapshot() PlayerRouteSnapshot
+	TogglePlayPause()
+	ClosePlayerRoute()
+	WatchSnapshot(onChange func()) func()
+}
 
 // SourceNavID builds the sidebar navigation identifier for a source ID.
 func SourceNavID(sourceID string) string {
@@ -70,44 +107,32 @@ func welcomeText(en, zhHans string) string {
 }
 
 // SourceKind classifies a configured media or file source.
-type SourceKind string
+type SourceKind = vfs.SourceKind
 
 const (
-	SourceLocal    SourceKind = "local"
-	SourceS3       SourceKind = "s3" // Cloudflare R2 / AWS S3 / MinIO / S3-compatible
-	SourceSMB      SourceKind = "smb"
-	SourceWebDAV   SourceKind = "webdav"
-	SourceNFS      SourceKind = "nfs"
-	SourceSFTP     SourceKind = "sftp"
-	SourceFTP      SourceKind = "ftp"
-	SourceJellyfin SourceKind = "jellyfin"
-	SourceEmby     SourceKind = "emby"
-	SourcePlex     SourceKind = "plex"
-	SourcePlugin   SourceKind = "plugin"
+	SourceLocal    = vfs.SourceLocal
+	SourceS3       = vfs.SourceS3 // Cloudflare R2 / AWS S3 / MinIO / S3-compatible
+	SourceSMB      = vfs.SourceSMB
+	SourceWebDAV   = vfs.SourceWebDAV
+	SourceNFS      = vfs.SourceNFS
+	SourceSFTP     = vfs.SourceSFTP
+	SourceFTP      = vfs.SourceFTP
+	SourceJellyfin = vfs.SourceJellyfin
+	SourceEmby     = vfs.SourceEmby
+	SourcePlex     = vfs.SourcePlex
+	SourcePlugin   = vfs.SourcePlugin
 )
-
-// AllConfigurableSourceKinds lists all source kinds supported by the Add/Edit Source sheet.
-var AllConfigurableSourceKinds = []SourceKind{
-	SourceLocal,
-	SourceS3,
-	SourceSMB,
-	SourceWebDAV,
-	SourceNFS,
-	SourceSFTP,
-	SourceFTP,
-	SourceJellyfin,
-	SourceEmby,
-	SourcePlex,
-}
 
 // SourceStatus describes the live availability of a source.
 type SourceStatus string
 
 const (
-	SourceOnline   SourceStatus = "online"
-	SourceOffline  SourceStatus = "offline"
-	SourceScanning SourceStatus = "scanning"
-	SourceError    SourceStatus = "error"
+	SourceOnline        SourceStatus = "online"
+	SourceOffline       SourceStatus = "offline"
+	SourceNeedsPlugin   SourceStatus = "needs-plugin"
+	SourceMissingPlugin SourceStatus = "missing-plugin"
+	SourceScanning      SourceStatus = "scanning"
+	SourceError         SourceStatus = "error"
 )
 
 // MediaKind classifies a media library item or browser entry.
@@ -152,6 +177,7 @@ const (
 type LibrarySort string
 
 const (
+	SortRelevance     LibrarySort = "relevance"
 	SortRecentlyAdded LibrarySort = "added"
 	SortYear          LibrarySort = "year"
 	SortRating        LibrarySort = "rating"
@@ -185,6 +211,19 @@ const (
 	RecentsAll     RecentsFilter = "all"
 	RecentsLocal   RecentsFilter = "local"
 	RecentsNetwork RecentsFilter = "network"
+)
+
+// SourcesFilter filters connected media sources on the Sources Hub page.
+type SourcesFilter string
+
+const (
+	SourcesFilterAll    SourcesFilter = "all"
+	SourcesFilterLocal  SourcesFilter = "local"
+	SourcesFilterCloud  SourcesFilter = "cloud"
+	SourcesFilterNAS    SourcesFilter = "nas"
+	SourcesFilterMedia  SourcesFilter = "media"
+	SourcesFilterPlugin SourcesFilter = "plugin"
+	SourcesFilterIssue  SourcesFilter = "issue"
 )
 
 // ContinueItem represents a unified Continue Watching / Next Up 16:9 card
@@ -240,44 +279,51 @@ type MediaRating struct {
 
 // MediaCard represents one media library card (2:3 movie/series poster or 16:9 web video).
 type MediaCard struct {
-	Live           bool
-	ID             string
-	Kind           MediaKind // MediaMovie, MediaSeries, or MediaVideo
-	Title          string
-	OriginalTitle  string
-	Overview       string
-	Genres         []string
-	Status         string
-	Countries      []string
-	Creator        string
-	Platform       string // e.g. "youtube", "bilibili", "xiaoyuzhou", "web"
-	SourceURL      string
-	Duration       time.Duration
-	Year           int
-	Rating         float64
-	Ratings        []MediaRating
-	PosterKey      string
-	BackdropKey    string
-	SourceID       string
-	SourceName     string
-	Tags           []string // e.g. "4K", "DV", "HDR10+", "HDR"
-	Watched        bool
-	Unwatched      bool
-	UnwatchedCount int
-	WatchedCount   int
-	Position       time.Duration
-	ProgressDur    time.Duration
-	CurrentSeason  int
-	CurrentEpisode int
-	EpisodeCode    string
-	Favorite       bool
-	AddedAt        time.Time
-	PlayURL        string
-	IsOffline      bool
-	IsDownloading  bool
-	OfflineCount   int
-	EpisodeCount   int
-	OfflineBytes   int64
+	CatalogItemID   string // Opaque provider ID, used only with the matching source revision.
+	CatalogRevision uint64
+	Subtitle        string // Optional display text supplied by a catalog, separate from technical badges.
+	CatalogID       string // Stable host ID shared by indexed and on-demand representations.
+	ExternalIDs     map[string]string
+	MultipleSources bool
+	PluginLibrary   *vfs.PluginClassification
+	Live            bool
+	ID              string
+	Kind            MediaKind // MediaMovie, MediaSeries, or MediaVideo
+	Title           string
+	OriginalTitle   string
+	Overview        string
+	Genres          []string
+	Status          string
+	Countries       []string
+	Creator         string
+	Platform        string // e.g. "youtube", "bilibili", "xiaoyuzhou", "web"
+	SourceURL       string
+	Duration        time.Duration
+	Year            int
+	Rating          float64
+	Ratings         []MediaRating
+	PosterKey       string
+	BackdropKey     string
+	SourceID        string
+	SourceName      string
+	Tags            []string // e.g. "4K", "DV", "HDR10+", "HDR"
+	Watched         bool
+	Unwatched       bool
+	UnwatchedCount  int
+	WatchedCount    int
+	Position        time.Duration
+	ProgressDur     time.Duration
+	CurrentSeason   int
+	CurrentEpisode  int
+	EpisodeCode     string
+	Favorite        bool
+	AddedAt         time.Time
+	PlayURL         string
+	IsOffline       bool
+	IsDownloading   bool
+	OfflineCount    int
+	EpisodeCount    int
+	OfflineBytes    int64
 }
 
 // EpisodeProgressRatio returns the normalized playback ratio in [0, 1] for the
@@ -349,6 +395,7 @@ type MediaVersion struct {
 
 // Episode represents a single TV show episode in a season list.
 type Episode struct {
+	Versions      []MediaVersion
 	ID            string
 	SeasonNum     int
 	EpisodeNum    int
@@ -398,6 +445,7 @@ type Season struct {
 // MediaDetail holds the full detail view model for a movie or TV series.
 type MediaDetail struct {
 	MediaCard
+	ScrapeState   DetailScrapeState
 	Overview      string
 	Tagline       string
 	Genres        []string
@@ -416,6 +464,7 @@ type MediaDetail struct {
 	AudioFormat   string
 	Versions      []MediaVersion
 	Seasons       []Season
+	ResumeEpisode *Episode // Latest catalog episode, which may be outside the loaded pages.
 	Stills        []string
 	ScrapeLocked  bool
 	ExternalIDs   map[string]string
@@ -425,49 +474,7 @@ type MediaDetail struct {
 	RemotePath    string
 }
 
-// SourceConfig holds editable configuration fields for adding or updating a source.
-// Secret fields are passed through to the SourceBrowserProvider for secure storage.
-type SourceConfig struct {
-	Name string `json:"name,omitempty"`
-	Kind SourceKind
-
-	// Local folder
-	LocalPath string `json:"localPath,omitempty"`
-
-	// Cloudflare R2 / AWS S3 / MinIO
-	Endpoint        string `json:"endpoint,omitempty"`
-	Region          string // defaults to "auto" for Cloudflare R2 / S3 `json:"region,omitempty"`
-	Bucket          string `json:"bucket,omitempty"`
-	Prefix          string `json:"prefix,omitempty"`
-	ForcePathStyle  bool   `json:"forcePathStyle,omitempty"`
-	AccessKeyID     string `json:",omitempty"`
-	SecretAccessKey string `json:",omitempty"`
-	SessionToken    string `json:",omitempty"`
-	PublicBaseURL   string `json:"publicBaseURL,omitempty"`
-
-	// SMB / NFS / SFTP / FTP
-	Host           string `json:"host,omitempty"`
-	Port           string `json:"port,omitempty"`
-	Share          string `json:"share,omitempty"`
-	ExportPath     string `json:"root,omitempty"`
-	Username       string `json:",omitempty"`
-	Password       string `json:",omitempty"`
-	PrivateKeyPath string `json:",omitempty"`
-	KnownHostsPath string `json:"knownHostsPath,omitempty"`
-	Passphrase     string `json:",omitempty"`
-	Guest          bool   `json:"guest,omitempty"`
-	UseTLS         bool   `json:"useTLS,omitempty"`
-
-	// WebDAV / Jellyfin / Emby / Plex
-	URL    string `json:"url,omitempty"`
-	APIKey string `json:",omitempty"`
-	Token  string `json:",omitempty"`
-	UserID string `json:"userID,omitempty"`
-
-	// Plugin source
-	PluginID     string            `json:"pluginId,omitempty"`
-	PluginFields map[string]string `json:"pluginFields,omitempty"`
-}
+type SourceConfig = vfs.SourceConfig
 
 // PluginSearchItem represents a single result returned by a plugin instant-search provider.
 type PluginSearchItem struct {
@@ -499,22 +506,33 @@ type PluginSourceFieldOption struct {
 
 // PluginSourceField defines a single configuration field for a custom plugin source.
 type PluginSourceField struct {
-	Key         string
-	Label       string
-	Type        string // "text" | "input" | "secret" | "select" | "toggle" | "number" | "path"
-	Placeholder string
-	Default     string
-	Required    bool
-	Options     []string
-	Choices     []PluginSourceFieldOption
+	Key          string
+	Label        string
+	Type         string // "text" | "input" | "secret" | "select" | "toggle" | "number" | "path"
+	Placeholder  string
+	Default      string
+	Required     bool
+	Options      []string
+	Choices      []PluginSourceFieldOption
+	LegacyLabels map[string]string
+	VisibleWhen  *PluginFieldCondition
+}
+
+// PluginFieldCondition matches values of a select field in the same form.
+type PluginFieldCondition struct {
+	Key    string
+	Values []string
 }
 
 // PluginSourceSchema describes a custom source protocol contributed by a plugin.
 type PluginSourceSchema struct {
-	PluginID string
-	Label    string
-	Icon     string
-	Fields   []PluginSourceField
+	NeedsSetup  bool `json:"-"`
+	ProviderKey string
+	DefaultName string
+	PluginID    string
+	Label       string
+	Icon        string
+	Fields      []PluginSourceField
 }
 
 // RematchCandidate represents one interactive metadata match candidate returned by scrapers.
@@ -702,6 +720,13 @@ type SourceBrowserProvider interface {
 	Subscribe(fn func()) func()
 }
 
+// Sources with live search can supply indexed files immediately. The second
+// call runs in the background and returns only additional, deduplicated hits.
+type splitFileSearcher interface {
+	SearchLocalFiles(query string) []BrowserEntry
+	SearchPluginFiles(ctx context.Context, query string, local []BrowserEntry) []BrowserEntry
+}
+
 // DownloadProvider supplies offline download task listing and controls.
 type DownloadProvider interface {
 	ListTasks() []DownloadTaskView
@@ -730,8 +755,10 @@ type WelcomeActions struct {
 	OpenExternalURL    func(rawURL string)
 	PlayFiles          func(paths []string)
 	PlayURL            func(rawURL string)
-	RevealFile         func(path string)
-	ChooseFolder       func() (string, bool)
+	// LaunchPlayback reports completion on the UI thread after opening the player or failing.
+	LaunchPlayback func(rawURL string, done func(error))
+	RevealFile     func(path string)
+	ChooseFolder   func() (string, bool)
 }
 
 type DetailSection struct {
@@ -755,6 +782,7 @@ type WelcomeDeps struct {
 	Downloads     DownloadProvider
 	MediaAuth     MediaServerAuthProvider
 	DefaultPlayer DefaultPlayerProvider
+	Settings      SettingsHost
 
 	DetailSections func(*MediaDetail) []DetailSection
 	Actions        WelcomeActions
@@ -767,13 +795,18 @@ type WelcomeDeps struct {
 	HeroArtworkLoader func(ctx context.Context, key string) (*ui.Bitmap, bool)
 
 	// Optional v0.4 Plugin Platform UI integrations.
-	PluginSlots           *pluginui.SlotRegistry
-	PluginSDUI            *pluginui.SDUISurfaceStore
-	PluginSurfaces        *pluginui.SurfacePool
-	PluginThemes          *pluginui.ThemeManager
-	MountPluginWebView    func(pluginID, surfaceID, entry string) *pluginui.WebViewSurfaceHost
-	PluginSearchProviders func(query string) []PluginSearchGroup
-	PluginSourceSchemas   func() []PluginSourceSchema
-	OnPluginAction        func(pluginui.ActionEvent)
-	OnPluginRouteActivate func(route string)
+	PluginSlots              *pluginui.SlotRegistry
+	PluginSDUI               *pluginui.SDUISurfaceStore
+	PluginSurfaces           *pluginui.SurfacePool
+	PluginThemes             *pluginui.ThemeManager
+	MountPluginWebView       func(pluginID, surfaceID, entry string) *pluginui.WebViewSurfaceHost
+	PluginSearchProviders    func(query string) []PluginSearchGroup
+	PluginSearchProvidersCtx func(ctx context.Context, query string) []PluginSearchGroup
+	PluginSourceSchemas      func() []PluginSourceSchema
+	AvailableSourcePlugins   func() []PluginSourceSchema
+	PrepareSourcePlugin      func(context.Context, string) ([]PluginSourceSchema, error)
+	PrepareExistingSource    func(context.Context, string) error
+	BuiltinSourceKinds       func() []SourceKind
+	OnPluginAction           func(pluginui.ActionEvent)
+	OnPluginRouteActivate    func(route string)
 }

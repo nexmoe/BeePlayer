@@ -17,34 +17,6 @@ import (
 
 const PageReview = "review"
 
-// RegisterReviewPage adds the Studio page beside Video in the desktop host.
-// Keep the navigation, scroll state and search index in sync.
-func (w *SettingsWindow) RegisterReviewPage() {
-	// The same revision invalidates the sidebar and search results when
-	// extension pages change. Subscribe before these views mount.
-	if w.pageScrolls[PageReview] == nil {
-		w.pageScrolls[PageReview] = ui.NewScrollState()
-		ui.Watch(w.pagesRev.Get, func(_, _ uint64) { w.installReviewPage() })
-		return
-	}
-	w.installReviewPage()
-}
-
-func (w *SettingsWindow) installReviewPage() {
-	w.ensurePagesLocale()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.pagesByID[PageReview] != nil {
-		return
-	}
-	page := w.buildPageReview()
-	page.Group = i18n.T("settings.group.playback")
-	pos := slices.IndexFunc(w.pages, func(p *Page) bool { return p.ID == PageVideo })
-	w.pages = slices.Insert(slices.Clone(w.pages), pos+1, page)
-	w.pagesByID[PageReview] = page
-	w.searchIndex = NewSearchIndex(w.pages)
-}
-
 func (w *SettingsWindow) buildPageReview() *Page {
 	cfg := w.deps.Config
 	var guides []SelectOption
@@ -156,11 +128,11 @@ func reviewLogRules(cfg *config.Store) *Item {
 			rowStyle = append(rowStyle, s.Wrap(true))
 		}
 		ui.Row().Style(rowStyle...).Children(func() {
-			sel := ui.Select(selected, profiles).Label(i18n.T("review.color.transfer"))
+			sel := settingsSelect(rc, selected, profiles).Label(i18n.T("review.color.transfer"))
 			if rc.isCompact() {
-				sel.Style(kubaiSelectStyle(rc.sc), s.MinWidth(120))
+				sel.Style(s.MinWidth(120))
 			} else {
-				sel.Style(kubaiSelectStyle(rc.sc), s.MinWidth(140))
+				sel.Style(s.MinWidth(140))
 			}
 			ui.Dynamic(func() {
 				profile := lut.LogProfile(selected.Get())
@@ -195,11 +167,11 @@ func reviewDimming(cfg *config.Store) *Item {
 				_ = cfg.Set(key, float64(i+1)/4)
 			}
 		})
-		sel := ui.Select(value, levels).Label(title)
+		sel := settingsSelect(rc, value, levels).Label(title)
 		if rc.isCompact() {
-			sel.Style(kubaiSelectStyle(rc.sc), s.Width(s.Fill), s.MinWidth(0))
+			sel.Style(s.Width(s.Fill), s.MinWidth(0))
 		} else {
-			sel.Style(kubaiSelectStyle(rc.sc), s.MinWidth(176))
+			sel.Style(s.MinWidth(176))
 		}
 	})
 	item.PrefKey = key
@@ -225,7 +197,7 @@ func reviewScopePanels(cfg *config.Store) *Item {
 					}
 					_ = cfg.Set(key, modes)
 				})
-				ui.Checkbox(enabled, panel.Label).Label(panel.Label)
+				settingsCheckbox(rc, enabled, panel.Label).Label(panel.Label)
 			}
 		})
 	})

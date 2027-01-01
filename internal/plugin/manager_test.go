@@ -15,7 +15,7 @@ func TestManagerLifecycle(t *testing.T) {
 		if err := os.Mkdir(root, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, "Info.json"), []byte(`{"name":"Demo","identifier":"org.example.demo","version":"1","author":{"name":"A"},"entry":"main.js","globalEntry":"global.js"}`), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(root, "Info.json"), []byte(`{"beeplayerApiVersion":1,"name":"Demo","identifier":"org.example.demo","version":"1","author":{"name":"A"},"entry":"main.js","globalEntry":"global.js"}`), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(root, "global.js"), []byte(`globalThis.loaded=7`), 0600); err != nil {
@@ -68,7 +68,7 @@ func TestManagerReentrantPlayerCreation(t *testing.T) {
 		if e := os.Mkdir(root, 0700); e != nil {
 			t.Fatal(e)
 		}
-		for name, content := range map[string]string{"Info.json": `{"name":"Demo","identifier":"org.example.reentrant","version":"1","author":{"name":"A"},"entry":"main.js","globalEntry":"global.js"}`, "main.js": `globalThis.started=true`, "global.js": `globalThis.label=iina.global.createPlayerInstance({})`} {
+		for name, content := range map[string]string{"Info.json": `{"beeplayerApiVersion":1,"name":"Demo","identifier":"org.example.reentrant","version":"1","author":{"name":"A"},"entry":"main.js","globalEntry":"global.js"}`, "main.js": `globalThis.started=true`, "global.js": `globalThis.label=beeplayer.global.createPlayerInstance({})`} {
 			if e := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); e != nil {
 				t.Fatal(e)
 			}
@@ -114,7 +114,7 @@ func TestManagerCloseDuringStartup(t *testing.T) {
 		if e := os.Mkdir(root, 0700); e != nil {
 			t.Fatal(e)
 		}
-		for name, content := range map[string]string{"Info.json": `{"name":"Demo","identifier":"org.example.stop","version":"1","author":{"name":"A"},"entry":"main.js","globalEntry":"global.js"}`, "global.js": `iina.global.createPlayerInstance({});while(true){}`} {
+		for name, content := range map[string]string{"Info.json": `{"beeplayerApiVersion":1,"name":"Demo","identifier":"org.example.stop","version":"1","author":{"name":"A"},"entry":"main.js","globalEntry":"global.js"}`, "global.js": `beeplayer.global.createPlayerInstance({});while(true){}`} {
 			if e := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); e != nil {
 				t.Fatal(e)
 			}

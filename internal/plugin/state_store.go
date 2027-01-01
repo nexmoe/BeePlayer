@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,9 +40,66 @@ func NewStateHub(path ...string) *StateHub {
 }
 
 func jsonCopy(v any) (any, error) {
-	switch v.(type) {
+	switch x := v.(type) {
 	case nil, string, bool:
 		return v, nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil, fmt.Errorf("json: unsupported value: %v", x)
+		}
+		return x, nil
+	case int:
+		return float64(x), nil
+	case int64:
+		return float64(x), nil
+	case int32:
+		return float64(x), nil
+	case int16:
+		return float64(x), nil
+	case int8:
+		return float64(x), nil
+	case uint:
+		return float64(x), nil
+	case uint64:
+		return float64(x), nil
+	case uint32:
+		return float64(x), nil
+	case uint16:
+		return float64(x), nil
+	case uint8:
+		return float64(x), nil
+	case float32:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, fmt.Errorf("json: unsupported value: %v", x)
+		}
+		return f, nil
+	case map[string]any:
+		if x == nil {
+			return nil, nil
+		}
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			cp, err := jsonCopy(val)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = cp
+		}
+		return out, nil
+	case []any:
+		if x == nil {
+			return nil, nil
+		}
+		out := make([]any, len(x))
+		for i, val := range x {
+			cp, err := jsonCopy(val)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = cp
+		}
+		return out, nil
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -146,11 +204,11 @@ func writeJSON(name string, v any) error {
 
 func stateValue(tree map[string]any, path string) any {
 	var v any = tree
-	if path != "" {
-		for _, key := range strings.Split(path, ".") {
-			m, _ := v.(map[string]any)
-			v = m[key]
-		}
+	for path != "" {
+		key, rest, _ := strings.Cut(path, ".")
+		m, _ := v.(map[string]any)
+		v = m[key]
+		path = rest
 	}
 	return v
 }
@@ -163,9 +221,11 @@ func (h *StateHub) Get(ns, path string) any {
 	return snapshot
 }
 
-func (h *StateHub) Set(ns, path string, val any) error          { return h.update(ns, path, val, false) }
-func (h *StateHub) Patch(ns string, patch map[string]any) error { return h.update(ns, "", patch, true) }
-func (h *StateHub) update(ns, path string, val any, patch bool) error {
+func (h *StateHub) Set(ns, path string, val any) error { return h.update(ns, path, val, false, "") }
+func (h *StateHub) Patch(ns string, patch map[string]any) error {
+	return h.update(ns, "", patch, true, "")
+}
+func (h *StateHub) update(ns, path string, val any, patch bool, syncFile string) error {
 	val, err := jsonCopy(val)
 	if err != nil {
 		return err
@@ -193,15 +253,28 @@ func (h *StateHub) update(ns, path string, val any, patch bool) error {
 				root[k] = v
 			}
 		} else {
-			keys := strings.Split(path, ".")
 			branch := root
-			for _, key := range keys[:len(keys)-1] {
+			rem := path
+			for {
+				key, rest, hasDot := strings.Cut(rem, ".")
+				if !hasDot {
+					branch[key] = val
+					break
+				}
 				nested, _ := branch[key].(map[string]any)
 				child := cloneMap(nested)
 				branch[key] = child
 				branch = child
+				rem = rest
 			}
-			branch[keys[len(keys)-1]] = val
+		}
+	}
+	// Native preferences persist before publishing. A failed write must not
+	// notify listeners or leak a rejected value into the running plugin.
+	if syncFile != "" {
+		if err = writeJSON(syncFile, root); err != nil {
+			h.mu.Unlock()
+			return err
 		}
 	}
 	h.stores[ns] = root

@@ -11,14 +11,18 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/diagnostics"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/ui/settings"
 )
 
 var Version = "dev"
@@ -37,6 +41,7 @@ func buildVersion() string {
 
 // RunMain creates the application and runs its event loop on the main thread.
 func RunMain(args []string) error {
+	started := time.Now()
 	if len(args) == 1 && (args[0] == "--version") {
 		fmt.Printf("BeePlayer %s (%s, %s)\n", buildVersion(), Commit, BuildDate)
 		return nil
@@ -45,29 +50,40 @@ func RunMain(args []string) error {
 		fmt.Println("Usage: beeplayer [--safe-mode] [--mpv-OPTION[=VALUE]] [--separate-windows] [--music-mode] [--pip] [files...]")
 		return nil
 	}
+	initMobilePlatform()
 	cwd, err := os.Getwd()
 	if err != nil {
-		return err
+		if !platform.IsMobile() {
+			return err
+		}
+		cwd = ""
 	}
-	info, _ := os.Stdin.Stat()
-	piped := info != nil && (info.Mode().IsRegular() || info.Mode()&os.ModeNamedPipe != 0)
+	var piped bool
+	if !platform.IsMobile() {
+		info, _ := os.Stdin.Stat()
+		piped = info != nil && (info.Mode().IsRegular() || info.Mode()&os.ModeNamedPipe != 0)
+	}
 	request, err := parseArguments(args, cwd, piped)
 	if err != nil {
 		return err
 	}
-	dir, err := os.UserConfigDir()
+	dataDir, err := mobileAppDataDir()
 	if err != nil {
 		return err
 	}
-	a, err := newApplication(filepath.Join(dir, "BeePlayer"), safeModeRequested(args))
+	a, err := newApplication(dataDir, safeModeRequested(args))
 	if err != nil {
 		return err
 	}
-	return a.Run(request)
+	return a.runWithDiagnostics(request, started)
 }
 
 // Run configures the native lifecycle and blocks in MyGo's main loop.
 func (a *Application) Run(initial ipc.OpenRequest) error {
+	return a.runWithDiagnostics(initial, time.Now())
+}
+
+func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.Time) error {
 	if err := registerSurfacePages(); err != nil {
 		return err
 	}
@@ -79,8 +95,40 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 	mygo.App.SetVersion(version)
 	a.bindTheme()
 	a.bindLanguage()
-	if !mygo.App.RequestSingleInstanceLock() {
+	if !platform.IsMobile() && !mygo.App.RequestSingleInstanceLock() {
 		return a.Shutdown()
+	}
+	// Only the primary instance may rotate a session or truncate crash.log.
+	logsDir := filepath.Join(a.dataDir, "logs")
+	log := logger.Default()
+	log.SetSessionEvents(true)
+	defer log.SetSessionEvents(false)
+	if !log.HasFile() {
+		if err := log.SetRotatingFile(filepath.Join(logsDir, "beeplayer.log"), 10<<20, 5); err != nil {
+			logger.Event(logger.General, logger.LevelError, "app.log_open_failed", logger.Field{Key: "error", Value: err})
+		}
+	}
+	capture, captureErr := diagnostics.InstallCrashCapture(logsDir)
+	if captureErr != nil {
+		logger.Event(logger.General, logger.LevelError, "crash.install_failed", logger.Field{Key: "error", Value: captureErr})
+	}
+	watchdog := &diagnostics.Watchdog{
+		LogsDir: logsDir,
+		Ping:    func(ack func()) { mygo.App.WhenReady(func() { ack() }) },
+		StateProvider: func() map[string]any {
+			return map[string]any{"version": version, "commit": Commit, "players": a.diagnosticPlayers(true), "dropped_log_writes": log.Dropped()}
+		},
+	}
+	defer watchdog.Stop()
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() {
+			start := time.Now()
+			watchdog.Stop()
+			err := a.Shutdown()
+			logger.Event(logger.General, logger.LevelDebug, "app.shutdown", logger.Field{Key: "duration_ms", Value: time.Since(start).Milliseconds()}, logger.Field{Key: "ok", Value: err == nil})
+			_ = log.Close()
+		})
 	}
 	updates := a.configureUpdater(version)
 	logger.Default().Logf(logger.General, logger.LevelDebug, "BeePlayer %s commit %s built %s; system: %+v", version, Commit, BuildDate, a.Extras.SystemInfo())
@@ -110,12 +158,23 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 			}
 		})
 	})
+	mygo.App.OnOpenShare(func(share mygo.IncomingShare) {
+		if share.URL == "" {
+			return
+		}
+		openWhenReady(func() {
+			_, _ = a.openRequest(ipc.OpenRequest{Files: []string{share.URL}})
+		})
+	})
 	mygo.App.OnActivate(func(visible bool) {
 		if !launching && !visible {
 			a.activate()
 		}
 	})
 	mygo.App.OnWindowAllClosed(func() {
+		if platform.IsMobile() {
+			return
+		}
 		if runtime.GOOS != "darwin" || a.Config.Bool(config.KeyQuitWhenNoOpenedWindow) {
 			mygo.App.Quit()
 		}
@@ -137,45 +196,56 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 			a.activate()
 		}
 	})
-	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = a.Shutdown(); _ = logger.Default().Close() })
+	offQuit := mygo.App.OnWillQuit(func(*mygo.QuitEvent) { shutdown() })
+	defer offQuit()
+	offMobile := a.bindMobileLifecycle()
+	defer offMobile()
+	initMS := time.Since(started).Milliseconds()
 	var startErr error
 	mygo.App.WhenReady(func() {
+		watchdog.Start()
+		logger.Event(logger.General, logger.LevelDebug, "app.startup",
+			logger.Field{Key: "init_ms", Value: initMS}, logger.Field{Key: "ready_ms", Value: time.Since(started).Milliseconds()},
+			logger.Field{Key: "version", Value: version}, logger.Field{Key: "commit", Value: Commit})
 		a.initializeWindowsWithUpdater(version, Commit, updates)
-		a.IPC, startErr = ipc.Listen("", func(ctx context.Context, req ipc.OpenRequest, input io.Reader) (ipc.Session, error) {
-			var stream *inputStream
-			if req.Stdin {
+		if !platform.IsMobile() {
+			a.IPC, startErr = ipc.Listen("", func(ctx context.Context, req ipc.OpenRequest, input io.Reader) (ipc.Session, error) {
+				var stream *inputStream
+				if req.Stdin {
+					var err error
+					stream, err = newInputStream(input)
+					if err != nil {
+						return ipc.Session{}, err
+					}
+					req.Stdin = false
+					req.Files = replaceStdin(req.Files, stream.url)
+				}
+				var session ipc.Session
 				var err error
-				stream, err = newInputStream(input)
-				if err != nil {
-					return ipc.Session{}, err
-				}
-				req.Stdin = false
-				req.Files = replaceStdin(req.Files, stream.url)
-			}
-			var session ipc.Session
-			var err error
-			mygo.RunOnMain(func() { session, err = a.openRequest(req) })
-			if stream != nil {
-				if err != nil || session.Done == nil {
-					stream.Close()
-				} else {
-					go func() {
-						select {
-						case <-session.Done:
-						case <-ctx.Done():
-						}
+				mygo.RunOnMain(func() { session, err = a.openRequest(req) })
+				if stream != nil {
+					if err != nil || session.Done == nil {
 						stream.Close()
-					}()
+					} else {
+						go func() {
+							select {
+							case <-session.Done:
+							case <-ctx.Done():
+							}
+							stream.Close()
+						}()
+					}
 				}
+				return session, err
+			})
+			if startErr == nil {
+				startErr = a.registerDevIPC()
 			}
-			return session, err
-		})
-		if startErr == nil {
-			startErr = a.registerDevIPC()
-		}
-		if startErr != nil {
-			mygo.App.Quit()
-			return
+			if startErr != nil {
+				mygo.App.Quit()
+				return
+			}
+			a.registerMCPHTTP(ipc.Client{})
 		}
 		// MyGo delivers launch arguments after this WhenReady callback.
 		// Process CLI options first, then handle the remaining file and URL events.
@@ -218,11 +288,45 @@ func (a *Application) Run(initial ipc.OpenRequest) error {
 		})
 	})
 	err := mygo.App.Run()
-	_ = a.Shutdown()
+	shutdown()
+	// Keep crash output installed through panic unwinding and native shutdown.
+	_ = capture.Close()
 	if startErr != nil {
 		return startErr
 	}
 	return err
+}
+
+// DiagnosticReport collects only snapshots. It never queries mpv or walks
+// the main-thread-only window/session maps.
+func (a *Application) DiagnosticReport() diagnostics.DiagnosticReport {
+	return diagnostics.BuildReport(buildVersion(), Commit, filepath.Join(a.dataDir, "logs"), a.diagnosticPlayers(false), logger.Default().Entries())
+}
+
+func (a *Application) diagnosticPlayers(cachedOnly bool) []diagnostics.PlayerSnapshot {
+	if a.Players == nil {
+		return nil
+	}
+	active := a.Players.Active()
+	var snapshots []diagnostics.PlayerSnapshot
+	for _, core := range a.Players.All() {
+		// The UI can be stuck inside a PlaybackInfo update. In a hang dump,
+		// rely on the worker's last observation and the lock-free render stats.
+		health := diagnostics.PlaybackFor(core)
+		state := health.State
+		if !cachedOnly {
+			state = core.Info.State().String()
+		}
+		if state == model.StateShutDown.String() || (core != active && (state == "" || state == model.StateIdle.String())) {
+			continue
+		}
+		p := diagnostics.PlayerSnapshot{ID: core.ID, State: state, Active: core == active, Playback: health}
+		if core.Engine != nil {
+			p.Render = core.Engine.FrameStats()
+		}
+		snapshots = append(snapshots, p)
+	}
+	return snapshots
 }
 
 func launchKey(raw string) string {
@@ -269,6 +373,51 @@ func (a *Application) activate() {
 	a.showWelcome()
 }
 
+func pluginPackagePath(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	candidate := trimmed
+	if u, err := url.Parse(trimmed); err == nil && u.Scheme != "" {
+		if strings.EqualFold(u.Scheme, "file") {
+			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+				return "", false
+			}
+			decoded, err := url.PathUnescape(u.Path)
+			if err != nil || decoded == "" {
+				return "", false
+			}
+			candidate = filepath.FromSlash(decoded)
+			if runtime.GOOS == "windows" && strings.HasPrefix(candidate, `\`) {
+				candidate = strings.TrimPrefix(candidate, `\`)
+			}
+		} else if len(u.Scheme) > 1 {
+			return "", false
+		}
+	}
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(candidate), "."))
+	if ext != "beeplugin" {
+		return "", false
+	}
+	return candidate, true
+}
+
+func (a *Application) installOpenedPlugin(archivePath string) error {
+	a.showSettings(settings.PagePlugin)
+	if a.SettingsWindow == nil || a.SettingsWindow.Plugins() == nil {
+		if a.Plugins == nil {
+			return errors.New("plugin manager unavailable")
+		}
+		_, _, err := a.Plugins.InstallOrUpgradePackage(archivePath)
+		if err == nil {
+			a.pluginsChanged()
+		}
+		return err
+	}
+	return a.SettingsWindow.Plugins().InstallLocal(archivePath)
+}
+
 func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 	if req.Stdin {
 		return ipc.Session{}, errors.New("streamed stdin is not yet supported")
@@ -279,11 +428,29 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 	if len(req.Files) == 0 {
 		return ipc.Session{}, errors.New("no media specified")
 	}
+	var pluginFiles, mediaFiles []string
+	for _, file := range req.Files {
+		if pkg, ok := pluginPackagePath(file); ok {
+			pluginFiles = append(pluginFiles, pkg)
+		} else {
+			mediaFiles = append(mediaFiles, file)
+		}
+	}
+	var installErr error
+	for _, pkg := range pluginFiles {
+		if err := a.installOpenedPlugin(pkg); err != nil {
+			installErr = errors.Join(installErr, err)
+		}
+	}
+	if len(mediaFiles) == 0 {
+		return ipc.Session{}, installErr
+	}
+	req.Files = mediaFiles
 	a.prepareOnlinePlayback(req.Files)
 	var cores []*player.Core
 	for index := 0; index < len(req.Files); index++ {
 		media := req.Files[index]
-		if strings.HasPrefix(media, "beeplayer://") || strings.HasPrefix(media, "iina://") {
+		if strings.HasPrefix(media, "beeplayer://") {
 			if err := a.HandleURL(media); err != nil {
 				return ipc.Session{}, err
 			}
@@ -304,7 +471,7 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 			if !req.SeparateWindows {
 				for index+1 < len(req.Files) {
 					next := req.Files[index+1]
-					if strings.HasPrefix(next, "beeplayer://") || strings.HasPrefix(next, "iina://") {
+					if strings.HasPrefix(next, "beeplayer://") {
 						break
 					}
 					batch = append(batch, next)
@@ -318,6 +485,8 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 				a.Actions.ToggleMusicMode(core)
 			} else if req.PIP && a.Actions.TogglePIP != nil {
 				a.Actions.TogglePIP(core)
+			} else {
+				a.presentOpenSession(core)
 			}
 		} else {
 			if err := cores[len(cores)-1].AppendToPlaylist(media); err != nil {
@@ -361,14 +530,20 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 	return ipc.Session{ID: fmt.Sprint(cores[0].ID), Done: done}, nil
 }
 
-// HandleURL routes a parsed URL to a player.
+// HandleURL routes a parsed URL to a player or plugin package installer.
 func (a *Application) HandleURL(raw string) error {
+	if pkg, ok := pluginPackagePath(raw); ok {
+		return a.installOpenedPlugin(pkg)
+	}
 	request, err := ParseDeepLink(raw)
 	if err != nil {
 		return err
 	}
 	if request.PluginID != "" {
 		return a.handlePluginLink(request)
+	}
+	if pkg, ok := pluginPackagePath(request.URL); ok {
+		return a.installOpenedPlugin(pkg)
 	}
 	options := make(map[string]string)
 	for name, value := range request.MPVOptions {

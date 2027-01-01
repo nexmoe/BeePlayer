@@ -17,9 +17,11 @@ import (
 	"github.com/MoeForge/moejs/webapi"
 )
 
-const defaultBeePlayerVersion = "0.4.0"
+// Keep unversioned development builds aligned with the default in mygo.config.ts.
+const defaultBeePlayerVersion = "1.0.0"
 
 type InstanceOptions struct {
+	IncludeStudio     bool
 	UI                UIHost
 	Windows           WindowHost
 	Stage             StageHost
@@ -203,7 +205,7 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 	i.cancel = cancel
 	i.ctx = ctx
 	i.httpClient = i.newHTTPClient()
-	// fetch remains disabled; IINA's HTTP bridge applies plugin permission checks.
+	// fetch remains disabled; beeplayer.http applies plugin permission checks.
 	i.web, err = webapi.Install(loop, webapi.Options{Context: ctx, Client: (*http.Client)(nil)})
 	if err != nil {
 		cancel()
@@ -219,25 +221,16 @@ func NewInstance(opts InstanceOptions) (*PluginInstance, error) {
 		root.Close()
 		return nil, err
 	}
-	if err = rt.SetGlobal("iina", map[string]any{"http": i.httpAPI(), "global": i.globalAPI(), "event": i.eventAPI(), "console": console, "core": i.coreAPI(), "preferences": i.preferencesAPI(), "file": i.fileAPI(), "mpv": i.mpvAPI(), "input": i.inputAPI(), "playlist": i.playlistAPI(), "menu": i.menuAPI(), "subtitle": i.subtitleAPI(), "utils": i.utilsAPI(), "ws": i.wsAPI(), "overlay": i.webViewAPI("overlay", opts.Overlay, PermissionVideoOverlay), "sidebar": i.webViewAPI("sidebar", opts.Sidebar, ""), "standaloneWindow": i.windowAPI()}); err != nil {
+	err = rt.SetGlobal("beeplayer", i.beePlayerAPI())
+	if err == nil && opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
+		err = i.installBridge()
+	}
+	if err != nil {
 		cancel()
 		i.web.Close()
 		loop.Terminate()
 		root.Close()
 		return nil, err
-	}
-	if opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersion || opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
-		err = rt.SetGlobal("beeplayer", i.beePlayerAPI())
-		if err == nil && opts.Manifest.BeePlayerAPIVersion == BeePlayerAPIVersionV2 {
-			err = i.installBridge()
-		}
-		if err != nil {
-			cancel()
-			i.web.Close()
-			loop.Terminate()
-			root.Close()
-			return nil, err
-		}
 	}
 	if err = rt.SetGlobal("require", moejs.NativeFunc(i.require)); err != nil {
 		cancel()

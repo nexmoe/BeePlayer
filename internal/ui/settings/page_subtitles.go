@@ -309,7 +309,7 @@ func subScaleRow(cfg *config.Store) *Item {
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
 				if it.Icon != "" || rc.iconColumn {
-					renderCardIconSlot(it.Icon, title)
+					renderCardIconSlot(rc, it.Icon, title)
 				}
 				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
@@ -345,7 +345,7 @@ func subScaleRow(cfg *config.Store) *Item {
 				if rc.isCompact() {
 					scaleMinW = 100
 				}
-				sl := ui.StepSlider(scaleSig, 0.25, 4.00, 0.05).
+				sl := settingsSlider(rc, scaleSig, 0.25, 4.00, 0.05).
 					Label(title).
 					Style(s.Grow(1), s.MinWidth(scaleMinW))
 				resetBtn := ui.Button(i18n.T("common.reset")).
@@ -391,7 +391,7 @@ func subDelayRow(cfg *config.Store) *Item {
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(settingsCardIconGap)).Children(func() {
 				if it.Icon != "" || rc.iconColumn {
-					renderCardIconSlot(it.Icon, title)
+					renderCardIconSlot(rc, it.Icon, title)
 				}
 				ui.Column().Role(ui.RoleNone).Label("Row Text " + title).Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 					ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
@@ -431,7 +431,7 @@ func subDelayRow(cfg *config.Store) *Item {
 				if rc.isCompact() {
 					delayMinW = 100
 				}
-				sl := ui.StepSlider(delaySig, -12.0, 12.0, 0.05).
+				sl := settingsSlider(rc, delaySig, -12.0, 12.0, 0.05).
 					Label(title).
 					Style(s.Grow(1), s.MinWidth(delayMinW))
 				incBtn := ui.Button("+0.05s").
@@ -585,16 +585,16 @@ func (w *SettingsWindow) renderOnlineSubtitleProvider(rc *renderCtx) {
 		}
 	}
 
-	sel := ui.SelectNamed(provSig, ids, func(id string) string {
+	sel := settingsSelectNamed(rc, provSig, ids, func(id string) string {
 		if n, ok := names[id]; ok {
 			return n
 		}
 		return id
 	}).Label(i18n.T("settings.subtitles.provider"))
 	if rc.isCompact() {
-		sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+		sel.Style(s.Width(s.Fill), s.MinWidth(0))
 	} else {
-		sel.Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+		sel.Style(s.MinWidth(176), s.MaxWidth(240))
 	}
 }
 

@@ -596,6 +596,28 @@ func (w *MainWindow) handleMousePress(ev ui.PointerEvent) {
 		action := readEnum[config.MouseClickAction](w.cfg, config.KeyRightClickAction, config.MouseClickActionContextMenu)
 		w.executeMouseClickAction(action)
 	case ev.Button == 0: // Primary button
+		if w.IsEmbedded() || platform.IsMobile() {
+			if ev.Clicks >= 2 && ev.Clicks%2 == 0 {
+				w.cancelPendingSingleClick()
+				w.clearRecentSingleClick()
+				bounds := w.videoStage.Bounds()
+				if bounds.W > 0 {
+					relX := (ev.Window.X - bounds.X) / bounds.W
+					if relX < 0.30 {
+						_ = w.core.Seek(-10, w.exactSeekSig.Peek() == config.SeekOptionExact)
+						return
+					}
+					if relX > 0.70 {
+						_ = w.core.Seek(10, w.exactSeekSig.Peek() == config.SeekOptionExact)
+						return
+					}
+				}
+				w.executeMouseClickAction(config.MouseClickActionPause)
+				return
+			}
+			w.scheduleSingleClickAction(config.MouseClickActionHideOSC)
+			return
+		}
 		singleAction := readEnum[config.MouseClickAction](w.cfg, config.KeySingleClickAction, config.MouseClickActionPause)
 		doubleAction := readEnum[config.MouseClickAction](w.cfg, config.KeyDoubleClickAction, config.MouseClickActionFullscreen)
 		if doubleAction == config.MouseClickActionNone || doubleAction == singleAction {
@@ -1149,7 +1171,7 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 	}
 	var handled bool
 	if seconds, ok := keyboardSeekStep(w.cfg, ev); ok {
-		if ev.Mods == 0 && w.cfg.Bool(config.KeyArrowHoldSpeedEnabled) {
+		if ev.Mods == 0 && w.cfg.Bool(config.KeyArrowHoldSpeedEnabled) && w.snapSig.Peek().CanSeek() {
 			handled = w.handleArrowHoldKeyDown(ev, keyStr, seconds)
 		} else {
 			handled = w.core.HandleKeyEventWithDefault(keyStr, func() { _ = w.core.SeekBy(seconds) })

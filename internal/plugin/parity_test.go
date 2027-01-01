@@ -23,9 +23,9 @@ func TestInputPriority(t *testing.T) {
 		t.Cleanup(func() { _ = i.Close() })
 		_, err = i.Eval(`
 			globalThis.trace = [];
-			iina.input.onWheel("*mouse", () => trace.push("low"), 100);
-			iina.input.onWheel("*mouse", delta => { trace.push(delta); return true; }, {priority: 200.5});
-			iina.input.onWheel(() => { trace.push("high"); return false; }, 201);
+			beeplayer.input.onWheel("*mouse", () => trace.push("low"), 100);
+			beeplayer.input.onWheel("*mouse", delta => { trace.push(delta); return true; }, {priority: 200.5});
+			beeplayer.input.onWheel(() => { trace.push("high"); return false; }, 201);
 		`)
 		if err != nil {
 			t.Fatal(err)
@@ -63,7 +63,7 @@ func TestWebSocketInterface(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = i.Close() })
 			// When it starts the server, then the requested binding is applied or denied.
-			_, err = i.Eval(`iina.ws.createServer({port:0` + tc.host + `}); iina.ws.startServer();`)
+			_, err = i.Eval(`beeplayer.ws.createServer({port:0` + tc.host + `}); beeplayer.ws.startServer();`)
 			if !tc.permission && tc.host != "" {
 				if err == nil {
 					t.Fatal("ungranted explicit interface was accepted")
@@ -87,8 +87,8 @@ func TestWebSocketInterface(t *testing.T) {
 
 func TestUpstreamPackageArchives(t *testing.T) {
 	for _, tc := range []struct{ name, id string }{
-		{"iina-plugin-ytdl-0.9.10.iinaplgz", "io.iina.ytdl"},
-		{"iina-plugin-opensub-0.9.6.iinaplgz", "io.iina.opensub"},
+		{"iina-plugin-ytdl-0.9.10.beeplugin", "io.iina.ytdl"},
+		{"iina-plugin-opensub-0.9.6.beeplugin", "io.iina.opensub"},
 	} {
 		path := filepath.Join("/Applications/IINA.app/Contents/Resources/plugins", tc.name)
 		t.Run("user installs "+tc.id, func(t *testing.T) {
@@ -135,15 +135,15 @@ func TestPluginSandboxFileWorkflow(t *testing.T) {
 			script string
 			want   any
 		}{
-			{`iina.file.read("@plugin/asset.txt")`, "bundled"},
-			{`iina.file.exists("@data/subtitle")`, false},
-			{`iina.file.write("@data/subtitle", "ABCDE"); iina.file.list("@data/")[0].filename`, "subtitle"},
-			{`iina.utils.resolvePath("@data/subtitle").endsWith("/subtitle") || iina.utils.resolvePath("@data/subtitle").endsWith("\\subtitle")`, true},
-			{`(() => {const f=iina.file.handle("@data/subtitle","write"); f.seekTo(1); f.write([88,89]); let n=f.offset(); f.close(); return n;})()`, int64(3)},
-			{`(() => {const f=iina.file.handle("@data/subtitle","read"); f.seekTo(1); let a=Array.from(f.read(2)); a.push(...f.readToEnd()); f.seekToEnd(); a.push(f.offset()); f.close(); return a.join(",");})()`, "88,89,68,69,5"},
-			{`iina.file.delete("@data/subtitle"); iina.file.exists("@data/subtitle")`, false},
-			{`(() => {try {iina.file.write("@plugin/asset.txt","changed");} catch(e) {return e.message;}})()`, "write is limited to data and temporary files"},
-			{`(() => {try {iina.file.delete("@plugin/asset.txt");} catch(e) {return e.message;}})()`, "delete is limited to data and temporary files"},
+			{`beeplayer.file.read("@plugin/asset.txt")`, "bundled"},
+			{`beeplayer.file.exists("@data/subtitle")`, false},
+			{`beeplayer.file.write("@data/subtitle", "ABCDE"); beeplayer.file.list("@data/")[0].filename`, "subtitle"},
+			{`beeplayer.utils.resolvePath("@data/subtitle").endsWith("/subtitle") || beeplayer.utils.resolvePath("@data/subtitle").endsWith("\\subtitle")`, true},
+			{`(() => {const f=beeplayer.file.handle("@data/subtitle","write"); f.seekTo(1); f.write([88,89]); let n=f.offset(); f.close(); return n;})()`, int64(3)},
+			{`(() => {const f=beeplayer.file.handle("@data/subtitle","read"); f.seekTo(1); let a=Array.from(f.read(2)); a.push(...f.readToEnd()); f.seekToEnd(); a.push(f.offset()); f.close(); return a.join(",");})()`, "88,89,68,69,5"},
+			{`beeplayer.file.delete("@data/subtitle"); beeplayer.file.exists("@data/subtitle")`, false},
+			{`(() => {try {beeplayer.file.write("@plugin/asset.txt","changed");} catch(e) {return e.message;}})()`, "write is limited to data and temporary files"},
+			{`(() => {try {beeplayer.file.delete("@plugin/asset.txt");} catch(e) {return e.message;}})()`, "delete is limited to data and temporary files"},
 		}
 		for _, tc := range cases {
 			got, err := i.Eval(tc.script)
@@ -207,7 +207,7 @@ func TestXMLRPCTypedWorkflow(t *testing.T) {
 		// data and distinguishes protocol errors from application faults.
 		_, err = i.Eval(fmt.Sprintf(`
 			(async () => {
-				const rpc = iina.http.xmlrpc(%q);
+				const rpc = beeplayer.http.xmlrpc(%q);
 				const result = await rpc.call("Update", [{data:[1.25, 7, true, false, null, "Example"]}]);
 				const parts = [result.score,result.count,result.ok,result.list[0],result.list[1] === null,result.list[2],result.title];
 				for (const method of ["Denied","Unknown"]) {

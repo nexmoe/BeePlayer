@@ -44,7 +44,15 @@ func OpenPluginDB(ctx context.Context, path string, quota int64) (*PluginDB, err
 			db.Close()
 		}
 	}()
-	for _, sql := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=3000", "PRAGMA trusted_schema=OFF"} {
+	for _, sql := range []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA busy_timeout=3000",
+		"PRAGMA trusted_schema=OFF",
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA temp_store=MEMORY",
+		"PRAGMA cache_size=-16000",
+		"PRAGMA mmap_size=134217728",
+	} {
 		if _, err = db.Query(ctx, sql); err != nil {
 			return nil, err
 		}

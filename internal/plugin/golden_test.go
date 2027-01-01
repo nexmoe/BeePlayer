@@ -128,7 +128,7 @@ func TestGoldenPackages(t *testing.T) {
 			}
 			switch tc.name {
 			case "iina-legacy":
-				if result := mustEval(t, inst, `typeof beeplayer==="undefined" && iina.core.getVersion().apiVersion===2`); result != true {
+				if result := mustEval(t, inst, `typeof iina==="undefined" && beeplayer.apiVersion===1`); result != true {
 					t.Fatal(result)
 				}
 				menu, e := inst.BuildPlaylistMenu(4)
@@ -136,17 +136,6 @@ func TestGoldenPackages(t *testing.T) {
 					t.Fatal(menu, e)
 				}
 			case "dual-target":
-				legacy, e := NewInstance(InstanceOptions{Root: p.Root})
-				if e != nil {
-					t.Fatal(e)
-				}
-				defer legacy.Close()
-				if e = legacy.RunEntry("main.js"); e != nil {
-					t.Fatal(e)
-				}
-				if mustEval(t, legacy, "golden") != "legacy" {
-					t.Fatal("IINA fallback failed")
-				}
 				if tree := c.trees["main.osc.right"].(map[string]any); tree["type"] != "row" {
 					t.Fatal(tree)
 				}

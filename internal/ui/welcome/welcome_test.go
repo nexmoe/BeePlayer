@@ -32,20 +32,20 @@ type appliedRematchCall struct {
 }
 
 type stubLibrary struct {
-	mu              sync.Mutex
-	cont            []ContinueItem
-	cards           []MediaCard
-	details         map[string]*MediaDetail
-	watched         []string
-	rematch         map[string]string
-	searchQueries   []string
-	searchResult    []RematchCandidate
-	searchErr       error
-	appliedRematch  []appliedRematchCall
-	applyErr        error
-	scrapeProgress  *ScanProgressView
-	scraperStatus   *ScraperStatusView
-	subs            []func()
+	mu             sync.Mutex
+	cont           []ContinueItem
+	cards          []MediaCard
+	details        map[string]*MediaDetail
+	watched        []string
+	rematch        map[string]string
+	searchQueries  []string
+	searchResult   []RematchCandidate
+	searchErr      error
+	appliedRematch []appliedRematchCall
+	applyErr       error
+	scrapeProgress *ScanProgressView
+	scraperStatus  *ScraperStatusView
+	subs           []func()
 }
 
 func (l *stubLibrary) notify() {
@@ -848,11 +848,12 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 	var played []string
 
 	w := New(WelcomeDeps{
-		Config:    cfg,
-		History:   hist,
-		Library:   lib,
-		Sources:   srcs,
-		Downloads: dls,
+		BuiltinSourceKinds: testBuiltinSourceKinds,
+		Config:             cfg,
+		History:            hist,
+		Library:            lib,
+		Sources:            srcs,
+		Downloads:          dls,
 		Actions: WelcomeActions{
 			PlayURL:   func(u string) { played = append(played, u) },
 			PlayFiles: func(ps []string) { played = append(played, ps...) },
@@ -954,21 +955,19 @@ func TestWelcomeNavigationSearchDetailBrowserAndSourceForm(t *testing.T) {
 	tt.Resize(1080, 720)
 	tt.Frame()
 
-	// Filter to HDR · DV via unified Library Filter dropdown
-	if err := tt.Click("Library Filter"); err != nil {
-		t.Fatalf("open Library Filter dropdown: %v", err)
+	// Filter to 2024 directly via expanded Library Filter Panel
+	if err := tt.Click("2024"); err != nil {
+		t.Fatalf("select 2024 year filter chip: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("HDR · DV"); err != nil {
-		t.Fatalf("select HDR · DV filter option: %v", err)
-	}
-	tt.Frame()
-	if got := w.libraryFilter.Peek(); got != FilterHDR {
-		t.Fatalf("libraryFilter = %q, want %q", got, FilterHDR)
+	if got := w.libraryYear.Peek(); got != 2024 {
+		t.Fatalf("libraryYear = %d, want 2024", got)
 	}
 	if !tt.HasText("Dune: Part Two") {
-		t.Fatal("HDR filter should retain Dune: Part Two")
+		t.Fatal("2024 year filter should retain Dune: Part Two")
 	}
+	w.resetLibraryFilters()
+	tt.Frame()
 
 	// 2. Detail view push, interact (favorite, lock match, rematch), and pop back via Back / Esc
 	w.OpenDetail("m-dune")
@@ -1606,14 +1605,8 @@ func TestWelcomeLibraryFilteredEmptyResetFilter(t *testing.T) {
 		t.Fatal("expected Classic Drama in unfiltered library")
 	}
 
-	// Select HDR · DV filter -> filtered empty state with Reset Filter button (not Add Source).
-	if err := tt.Click("Library Filter"); err != nil {
-		t.Fatalf("open Library Filter dropdown: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("HDR · DV"); err != nil {
-		t.Fatalf("select HDR · DV: %v", err)
-	}
+	// Apply an unmatched filter -> filtered empty state with Reset Filter button (not Add Source).
+	w.libraryFilter.Set(FilterHDR)
 	tt.Frame()
 
 	if !tt.HasText("No titles match this filter") {
@@ -1947,7 +1940,7 @@ func TestWelcomeWebVideosTabSmartGridAndDetailView(t *testing.T) {
 	lib.cards = append(lib.cards, ytCard, biliCard)
 	lib.details[ytCard.ID] = &MediaDetail{
 		MediaCard: ytCard,
-		Overview:  "A practical deep dive into tone mapping and GPU shader pipelines.",
+		Overview:  "A practical deep dive into &quot;tone mapping&quot; and GPU shader pipelines.",
 		Runtime:   ytCard.Duration,
 	}
 	lib.details[biliCard.ID] = &MediaDetail{
@@ -2028,13 +2021,25 @@ func TestWelcomeWebVideosTabSmartGridAndDetailView(t *testing.T) {
 	w.searchQuery.Set("")
 	tt.Frame()
 
-	// 5. Detail View for MediaVideo shows 16:9 Detail Video Preview, Creator, Platform, Runtime, and Open Source Page inside More Actions menu.
+	// 5. Detail View for MediaVideo shares the unified full-window backdrop + Detail Hero Stage (no duplicate Detail Video Preview),
+	// decodes HTML entities in Overview, and shows Creator, Platform, Runtime, and Open Source Page inside More Actions menu.
 	w.OpenDetail(ytCard.ID)
 	tt.Frame()
-	if _, ok := tt.Find("Detail Video Preview"); !ok {
-		t.Fatal("expected Detail Video Preview box for MediaVideo detail")
+	if _, ok := tt.Find("Welcome Ambient Backdrop"); !ok {
+		t.Fatal("expected unified Welcome Ambient Backdrop for MediaVideo detail")
 	}
-	for _, want := range []string{"How Modern GPU Shaders Work", "YouTube", "Alex Morgan  ·  2026  ·  13:45"} {
+	if _, ok := tt.Find("Detail Hero Stage"); !ok {
+		t.Fatal("expected Detail Hero Stage for MediaVideo detail")
+	}
+	if _, ok := tt.Find("Detail Video Preview"); ok {
+		t.Fatal("unexpected duplicate Detail Video Preview box for MediaVideo detail")
+	}
+	for _, want := range []string{
+		"How Modern GPU Shaders Work",
+		"YouTube",
+		"Alex Morgan  ·  2026  ·  13:45",
+		`A practical deep dive into "tone mapping" and GPU shader pipelines.`,
+	} {
 		if !tt.HasText(want) {
 			t.Errorf("MediaVideo Detail missing %q, texts=%v", want, tt.Texts())
 		}
@@ -2847,13 +2852,7 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 	}
 
 	// 2. Library Offline filter isolates offline titles cleanly.
-	if err := tt.Click("Library Filter"); err != nil {
-		t.Fatalf("open Library Filter: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("Offline"); err != nil {
-		t.Fatalf("select Offline filter: %v", err)
-	}
+	w.libraryFilter.Set(FilterOffline)
 	tt.Frame()
 	if w.libraryFilter.Peek() != FilterOffline {
 		t.Fatalf("libraryFilter = %q, want %q", w.libraryFilter.Peek(), FilterOffline)
@@ -3069,9 +3068,10 @@ func TestOfflineVisibilityAndDownloadsRedesign(t *testing.T) {
 	w.SelectNav(NavDownloads)
 	w.Refresh()
 	tt.Frame()
-	if _, ok := tt.Find("Downloads Empty Card"); !ok {
-		t.Fatal("expected Downloads Empty Card when 0 tasks")
-	}
+	empty := findUnclipped(t, tt, "Downloads Empty Card")
+	viewport := findUnclipped(t, tt, "Welcome Downloads View")
+	assertDIPNear(t, "downloads.empty.height", empty.H, viewport.H-PagePadTop-PagePadBottom, 1)
+	assertDIPNear(t, "downloads.empty.centerY", empty.Y+empty.H/2, viewport.Y+(viewport.H+PagePadTop-PagePadBottom)/2, 1)
 	if err := tt.Click("Browse Library"); err != nil {
 		t.Fatalf("click Browse Library in empty state: %v", err)
 	}
@@ -3125,15 +3125,15 @@ func TestWelcomeDownloadsVisualSnapshotDump(t *testing.T) {
 	}
 
 	artworks := map[string]*ui.Bitmap{
-		"art-dune":       makeGradientArtwork(320, 180, color.RGBA{196, 122, 52, 255}, color.RGBA{48, 30, 18, 255}),
-		"art-dune-p":     makeGradientArtwork(200, 300, color.RGBA{204, 134, 60, 255}, color.RGBA{40, 24, 14, 255}),
-		"art-sev":        makeGradientArtwork(320, 180, color.RGBA{28, 108, 126, 255}, color.RGBA{14, 34, 48, 255}),
-		"art-sev-p":      makeGradientArtwork(200, 300, color.RGBA{34, 118, 138, 255}, color.RGBA{16, 36, 52, 255}),
-		"art-blade":      makeGradientArtwork(320, 180, color.RGBA{214, 96, 46, 255}, color.RGBA{28, 42, 68, 255}),
-		"art-blade-p":    makeGradientArtwork(200, 300, color.RGBA{214, 96, 46, 255}, color.RGBA{28, 42, 68, 255}),
-		"art-inter-p":    makeGradientArtwork(200, 300, color.RGBA{38, 62, 114, 255}, color.RGBA{10, 14, 28, 255}),
-		"art-yt-hdr":     makeGradientArtwork(320, 180, color.RGBA{86, 54, 168, 255}, color.RGBA{20, 118, 152, 255}),
-		"art-bili-doc":   makeGradientArtwork(320, 180, color.RGBA{216, 78, 128, 255}, color.RGBA{46, 28, 72, 255}),
+		"art-dune":     makeGradientArtwork(320, 180, color.RGBA{196, 122, 52, 255}, color.RGBA{48, 30, 18, 255}),
+		"art-dune-p":   makeGradientArtwork(200, 300, color.RGBA{204, 134, 60, 255}, color.RGBA{40, 24, 14, 255}),
+		"art-sev":      makeGradientArtwork(320, 180, color.RGBA{28, 108, 126, 255}, color.RGBA{14, 34, 48, 255}),
+		"art-sev-p":    makeGradientArtwork(200, 300, color.RGBA{34, 118, 138, 255}, color.RGBA{16, 36, 52, 255}),
+		"art-blade":    makeGradientArtwork(320, 180, color.RGBA{214, 96, 46, 255}, color.RGBA{28, 42, 68, 255}),
+		"art-blade-p":  makeGradientArtwork(200, 300, color.RGBA{214, 96, 46, 255}, color.RGBA{28, 42, 68, 255}),
+		"art-inter-p":  makeGradientArtwork(200, 300, color.RGBA{38, 62, 114, 255}, color.RGBA{10, 14, 28, 255}),
+		"art-yt-hdr":   makeGradientArtwork(320, 180, color.RGBA{86, 54, 168, 255}, color.RGBA{20, 118, 152, 255}),
+		"art-bili-doc": makeGradientArtwork(320, 180, color.RGBA{216, 78, 128, 255}, color.RGBA{46, 28, 72, 255}),
 	}
 
 	buildWindow := func(theme config.Theme) (*WelcomeWindow, *ui.Tester) {
@@ -3192,19 +3192,19 @@ func TestWelcomeDownloadsVisualSnapshotDump(t *testing.T) {
 			{
 				ID: "dl-3", Title: "Dune: Part Two", Subtitle: "2024", MediaID: "m-dune", MediaKind: MediaMovie,
 				SourceID: "src-r2", SourceName: "Cloudflare R2", BackdropKey: "art-dune", PosterKey: "art-dune-p",
-				LocalPath: "/Users/demo/Downloads/Dune.Part.Two.mkv",
+				LocalPath:  "/Users/demo/Downloads/Dune.Part.Two.mkv",
 				TotalBytes: 8200 * 1024 * 1024, DoneBytes: 8200 * 1024 * 1024, State: DownloadCompleted,
 			},
 			{
 				ID: "dl-4", Title: "Severance", Subtitle: "S1 E1 · Good News About Hell", MediaID: "s-severance", MediaKind: MediaSeries,
 				SourceID: "src-nas", SourceName: "Home NAS", BackdropKey: "art-sev", PosterKey: "art-sev-p",
-				LocalPath: "/Users/demo/Downloads/Severance.S01E01.mkv",
+				LocalPath:  "/Users/demo/Downloads/Severance.S01E01.mkv",
 				TotalBytes: 2400 * 1024 * 1024, DoneBytes: 2400 * 1024 * 1024, State: DownloadCompleted,
 			},
 			{
 				ID: "dl-5", Title: "Mastering Dolby Vision Color Science", Subtitle: "Cinema Lab", MediaID: "v-hdr", MediaKind: MediaVideo,
 				SourceID: "src-r2", SourceName: "Cloudflare R2", BackdropKey: "art-yt-hdr",
-				LocalPath: "/Users/demo/Downloads/HDR.Mastering.mp4",
+				LocalPath:  "/Users/demo/Downloads/HDR.Mastering.mp4",
 				TotalBytes: 940 * 1024 * 1024, DoneBytes: 940 * 1024 * 1024, State: DownloadCompleted,
 			},
 			{
@@ -3391,12 +3391,13 @@ func TestWelcomeMediaServerAuthJellyfinAndPlex(t *testing.T) {
 	var openedURLs []string
 	var urlMu sync.Mutex
 	w := New(WelcomeDeps{
-		Config:    cfg,
-		History:   hist,
-		Library:   lib,
-		Sources:   srcs,
-		Downloads: dls,
-		MediaAuth: auth,
+		BuiltinSourceKinds: testBuiltinSourceKinds,
+		Config:             cfg,
+		History:            hist,
+		Library:            lib,
+		Sources:            srcs,
+		Downloads:          dls,
+		MediaAuth:          auth,
 		Actions: WelcomeActions{
 			OpenExternalURL: func(raw string) {
 				urlMu.Lock()
@@ -3726,8 +3727,8 @@ func TestLibraryMergedRecentsTab(t *testing.T) {
 	if _, ok := tt.Find("Clear History"); !ok {
 		t.Fatal("expected Clear History button in header right on Recents tab")
 	}
-	if _, ok := tt.Find("Library Filter"); ok {
-		t.Fatal("did not expect Library Filter select on Recents tab")
+	if _, ok := tt.Find("Sort Library"); ok {
+		t.Fatal("did not expect Sort Library control on Recents tab")
 	}
 	if !tt.HasText("LocalClip.mp4") || !tt.HasText("Demo Live Stream") {
 		t.Fatalf("expected recent history items on Recents tab, texts=%v", tt.Texts())
@@ -3746,7 +3747,7 @@ func TestLibraryMergedRecentsTab(t *testing.T) {
 		t.Fatalf("Network filter did not isolate network history entries")
 	}
 
-	// Switching back to All Media via Library tab restores poster wall & Library Filter.
+	// Switching back to All Media via Library tab restores poster wall & Sort Library control.
 	if err := tt.Click("All Media"); err != nil {
 		t.Fatalf("click All Media tab: %v", err)
 	}
@@ -3754,8 +3755,8 @@ func TestLibraryMergedRecentsTab(t *testing.T) {
 	if got := w.libraryCategory.Peek(); got != CategoryAll {
 		t.Fatalf("libraryCategory = %q, want %q", got, CategoryAll)
 	}
-	if _, ok := tt.Find("Library Filter"); !ok {
-		t.Fatal("expected Library Filter select on All Media tab")
+	if _, ok := tt.Find("Sort Library"); !ok {
+		t.Fatal("expected Sort Library control on All Media tab")
 	}
 
 	// Legacy SelectNav(NavRecents) routes directly to Library -> Recents tab.
@@ -3819,5 +3820,3 @@ func TestDetailPlayPrefersSmartTargetEpisodeOverCardPlayURL(t *testing.T) {
 		t.Fatalf("playedURLs = %v, want [http://127.0.0.1:9999/s02e03.mkv]", playedURLs)
 	}
 }
-
-

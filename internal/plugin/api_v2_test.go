@@ -91,7 +91,7 @@ func TestPluginBoundaries(t *testing.T) {
 		// When constructing a keyed card, then both module shapes and metadata are stable.
 		got := mustEval(t, i, `const kit=require("beeplayer/ui");
  const tree=kit.h("card",{key:"art"},kit.text("Track"),kit.button("Play",{onClick:"play"}));
- [tree.key, tree.children[0].props.text,tree.children[1].props.onClick,beeplayer.app.getPlatform(),beeplayer.app.getVersion(),iina.core.getVersion().beeplayer].join("/")`)
+ [tree.key, tree.children[0].props.text,tree.children[1].props.onClick,beeplayer.app.getPlatform(),beeplayer.app.getVersion(),beeplayer.core.getVersion().beeplayer].join("/")`)
 		if got != "art/Track/play/"+runtime.GOOS+"/0.4.1/0.4.1" {
 			t.Fatal(got)
 		}
@@ -140,7 +140,7 @@ func TestPluginBoundaries(t *testing.T) {
 		off := i.SubscribeLogs(func(v LogEntry) { done <- v.Message })
 		defer off()
 		// When requesting the endpoint, then the promise rejects and audit records contain no credentials.
-		mustEval(t, i, fmt.Sprintf(`void iina.http.get(%q).catch(err=>console.warn(String(err)))`, s.URL))
+		mustEval(t, i, fmt.Sprintf(`void beeplayer.http.get(%q).catch(err=>console.warn(String(err)))`, s.URL))
 		select {
 		case v := <-done:
 			if strings.Contains(v, "never-public") {

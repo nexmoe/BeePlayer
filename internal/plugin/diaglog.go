@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	mathrand "math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,7 +29,6 @@ const (
 	ERR_SDUI_SCHEMA         = "ERR_SDUI_SCHEMA"
 	ERR_WEBVIEW_CSP         = "ERR_WEBVIEW_CSP"
 	ERR_RUNTIME_TIMEOUT     = "ERR_RUNTIME_TIMEOUT"
-	ERR_IINA_INCOMPAT       = "ERR_IINA_INCOMPAT"
 	WARN_SLOW_INPUT_HANDLER = "WARN_SLOW_INPUT_HANDLER"
 	LOG_RATE_LIMITED        = "LOG_RATE_LIMITED"
 )
@@ -43,13 +43,27 @@ var hints = map[string]string{
 	ERR_SDUI_SCHEMA:         "Check node type and props. Use a virtual list above 2,000 nodes.",
 	ERR_WEBVIEW_CSP:         "Load scripts from the plugin bundle and use the network bridge for requests.",
 	ERR_RUNTIME_TIMEOUT:     "Split long synchronous work into smaller asynchronous tasks.",
-	ERR_IINA_INCOMPAT:       `Guard BeePlayer APIs with typeof beeplayer !== "undefined".`,
 	WARN_SLOW_INPUT_HANDLER: "Return from input handlers within 50 ms.",
 	LOG_RATE_LIMITED:        "Reduce duplicate messages or aggregate counters.",
 }
 
+var traceRNGPool = sync.Pool{New: func() any {
+	var seed [32]byte
+	_, _ = rand.Read(seed[:])
+	return mathrand.NewChaCha8(seed)
+}}
+
 func Hint(code string) string { return hints[code] }
-func NewTraceID() string      { var b [12]byte; rand.Read(b[:]); return "tr_" + hex.EncodeToString(b[:]) }
+func NewTraceID() string {
+	rng := traceRNGPool.Get().(*mathrand.ChaCha8)
+	var b [12]byte
+	_, _ = rng.Read(b[:])
+	traceRNGPool.Put(rng)
+	var out [3 + 24]byte
+	out[0], out[1], out[2] = 't', 'r', '_'
+	hex.Encode(out[3:], b[:])
+	return string(out[:])
+}
 
 type DiagRecord struct {
 	TS            time.Time      `json:"ts"`
@@ -150,18 +164,157 @@ func (d *DiagLog) RegisterSecret(id, value string) {
 	sort.Slice(s.secrets, func(i, j int) bool { return len(s.secrets[i]) > len(s.secrets[j]) })
 }
 
+func isWordByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+func isASCIIWS(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
+}
+
+func redactSensitiveInline(v string) string {
+	// Fast zero-regex scanner matching headerValue and queryValue grammar.
+	if !strings.ContainsAny(v, "=:") {
+		return v
+	}
+	// Pass 1: headerValue (?i)(\b(?:authorization|cookie|set-cookie|x-api-key)["']?\s*[:=]\s*)[^\r\n]*
+	// Pass 2: queryValue  (?i)(\b(?:access_token|token|api_key|apikey|secret|password)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^&\s#,}]+)
+	var out strings.Builder
+	wrote := 0
+	for i := 0; i < len(v); {
+		if i > 0 && isWordByte(v[i-1]) {
+			i++
+			continue
+		}
+		c := v[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		rem := v[i:]
+		keyLen := 0
+		isHeader := false
+		switch c {
+		case 'a':
+			switch {
+			case len(rem) >= 13 && strings.EqualFold(rem[:13], "authorization"):
+				keyLen, isHeader = 13, true
+			case len(rem) >= 12 && strings.EqualFold(rem[:12], "access_token"):
+				keyLen = 12
+			case len(rem) >= 7 && strings.EqualFold(rem[:7], "api_key"):
+				keyLen = 7
+			case len(rem) >= 6 && strings.EqualFold(rem[:6], "apikey"):
+				keyLen = 6
+			}
+		case 'c':
+			if len(rem) >= 6 && strings.EqualFold(rem[:6], "cookie") {
+				keyLen, isHeader = 6, true
+			}
+		case 's':
+			if len(rem) >= 10 && strings.EqualFold(rem[:10], "set-cookie") {
+				keyLen, isHeader = 10, true
+			} else if len(rem) >= 6 && strings.EqualFold(rem[:6], "secret") {
+				keyLen = 6
+			}
+		case 'x':
+			if len(rem) >= 9 && strings.EqualFold(rem[:9], "x-api-key") {
+				keyLen, isHeader = 9, true
+			}
+		case 't':
+			if len(rem) >= 5 && strings.EqualFold(rem[:5], "token") {
+				keyLen = 5
+			}
+		case 'p':
+			if len(rem) >= 8 && strings.EqualFold(rem[:8], "password") {
+				keyLen = 8
+			}
+		}
+		if keyLen == 0 {
+			i++
+			continue
+		}
+		j := i + keyLen
+		// Optional closing quote right after key name: ["']?
+		if j < len(v) && (v[j] == '"' || v[j] == '\'') {
+			j++
+		} else if j < len(v) && isWordByte(v[j]) {
+			i++
+			continue
+		}
+		for j < len(v) && isASCIIWS(v[j]) {
+			j++
+		}
+		if j >= len(v) || (v[j] != ':' && v[j] != '=') {
+			i++
+			continue
+		}
+		j++
+		for j < len(v) && isASCIIWS(v[j]) {
+			j++
+		}
+		valStart := j
+		var valEnd int
+		if isHeader {
+			valEnd = j
+			for valEnd < len(v) && v[valEnd] != '\r' && v[valEnd] != '\n' {
+				valEnd++
+			}
+		} else {
+			if j >= len(v) {
+				i = j
+				continue
+			}
+			if v[j] == '"' || v[j] == '\'' {
+				q := v[j]
+				end := strings.IndexByte(v[j+1:], q)
+				if end >= 0 {
+					valEnd = j + 1 + end + 1
+				} else {
+					valEnd = j
+					for valEnd < len(v) && !isASCIIWS(v[valEnd]) && v[valEnd] != '&' && v[valEnd] != '#' && v[valEnd] != ',' && v[valEnd] != '}' {
+						valEnd++
+					}
+				}
+			} else {
+				valEnd = j
+				for valEnd < len(v) && !isASCIIWS(v[valEnd]) && v[valEnd] != '&' && v[valEnd] != '#' && v[valEnd] != ',' && v[valEnd] != '}' {
+					valEnd++
+				}
+			}
+			if valEnd == valStart {
+				i = j
+				continue
+			}
+		}
+		// Skip copying if the matched value is already literally "[REDACTED]".
+		if v[valStart:valEnd] == redacted {
+			i = valEnd
+			continue
+		}
+		if out.Cap() == 0 {
+			out.Grow(len(v) + 16)
+		}
+		out.WriteString(v[wrote:valStart])
+		out.WriteString(redacted)
+		wrote = valEnd
+		i = valEnd
+	}
+	if wrote == 0 {
+		return v
+	}
+	out.WriteString(v[wrote:])
+	return out.String()
+}
+
 func (s *diagStream) clean(v string) string {
 	if v == "" {
 		return ""
 	}
 	for _, secret := range s.secrets {
-		v = strings.ReplaceAll(v, secret, redacted)
+		if strings.Contains(v, secret) {
+			v = strings.ReplaceAll(v, secret, redacted)
+		}
 	}
-	if !strings.ContainsAny(v, "=:") {
-		return v
-	}
-	v = headerValue.ReplaceAllString(v, "${1}"+redacted)
-	return queryValue.ReplaceAllString(v, "${1}"+redacted)
+	return redactSensitiveInline(v)
 }
 
 func (s *diagStream) scrub(v any) any {
@@ -201,6 +354,18 @@ func copyFields(v map[string]any) map[string]any {
 
 func (r DiagRecord) clone() DiagRecord { r.Fields = copyFields(r.Fields); return r }
 
+func (d *DiagLog) clean(pluginID, v string) string {
+	if v == "" {
+		return ""
+	}
+	if d == nil {
+		return redactSensitiveInline(v)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.stream(pluginID).clean(v)
+}
+
 func (d *DiagLog) Record(r DiagRecord) (DiagRecord, bool) {
 	now := time.Now()
 	if r.TraceID == "" {
@@ -215,8 +380,35 @@ func (d *DiagLog) Record(r DiagRecord) (DiagRecord, bool) {
 	r.Fields = copyFields(r.Fields)
 	d.mu.Lock()
 	s := d.stream(r.PluginID)
-	for _, v := range []*string{&r.Msg, &r.Stack, &r.File, &r.Hint, &r.Instance, &r.Source, &r.TraceID, &r.Code, &r.PluginVersion, &r.Level} {
-		*v = s.clean(*v)
+	if r.Msg != "" {
+		r.Msg = s.clean(r.Msg)
+	}
+	if r.Stack != "" {
+		r.Stack = s.clean(r.Stack)
+	}
+	if r.File != "" {
+		r.File = s.clean(r.File)
+	}
+	if r.Hint != "" {
+		r.Hint = s.clean(r.Hint)
+	}
+	if r.Instance != "" {
+		r.Instance = s.clean(r.Instance)
+	}
+	if r.Source != "" {
+		r.Source = s.clean(r.Source)
+	}
+	if r.TraceID != "" {
+		r.TraceID = s.clean(r.TraceID)
+	}
+	if r.Code != "" {
+		r.Code = s.clean(r.Code)
+	}
+	if r.PluginVersion != "" {
+		r.PluginVersion = s.clean(r.PluginVersion)
+	}
+	if r.Level != "" {
+		r.Level = s.clean(r.Level)
 	}
 	if r.Fields != nil {
 		r.Fields = s.scrub(r.Fields).(map[string]any)

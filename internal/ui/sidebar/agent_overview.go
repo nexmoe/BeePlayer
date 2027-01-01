@@ -8,18 +8,19 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/harness"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 )
 
 func (c *Controller) renderAgentOverviewEmptyState(minH ui.Reader[float32]) {
 	a := c.agentShell
 	genLabel := agentT("sidebar.agent.overview.generate", "Generate Overview")
 
-	renderSidebarEmptyState(sidebarEmptyStateConfig{
+	emptystate.Render(emptystate.Config{
 		Label:        "Agent Overview Empty State",
 		Illustration: emptyIllusOverview(),
 		Title:        agentT("sidebar.agent.overview.emptyTitle", "Video Overview"),
 		Description:  agentT("sidebar.agent.overview.emptyDesc", "Generate timestamped chapters, key takeaways, and clickable quotes synced to video playback."),
-		Actions: []sidebarEmptyAction{
+		Actions: []emptystate.Action{
 			{
 				Label:   genLabel,
 				Primary: true,
@@ -293,7 +294,7 @@ func (c *Controller) renderOverviewQuoteCard(q agent.OverviewQuote) {
 	a := c.agentShell
 
 	ui.ButtonBase().
-		Label("Seek quote " + q.Clock).
+		Label("Seek quote "+q.Clock).
 		Tooltip(fmt.Sprintf("Seek to %s", q.Clock)).
 		Style(
 			s.Width(s.Fill),

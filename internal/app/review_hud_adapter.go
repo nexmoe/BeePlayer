@@ -62,13 +62,12 @@ type PlayerReviewSession struct {
 	off           []func()
 	queued        atomic.Bool
 	reviewChanged atomic.Bool
+	postToView    func(func()) bool
 	scopes        *uireview.ScopesWindow
 
 	path         string
 	codecProfile string
 	markerTicks  []uireview.TimelineMarkerTick
-	streamURL    string
-	closeStream  func()
 	generation   uint64
 	loadStarted  bool
 	suggestion   [4]string
@@ -82,9 +81,14 @@ type PlayerReviewSession struct {
 }
 
 func NewPlayerReviewSession(core *player.Core, service *ReviewService) *PlayerReviewSession {
+	return newPlayerReviewSession(core, service, nil)
+}
+
+func newPlayerReviewSession(core *player.Core, service *ReviewService, postToView func(func()) bool) *PlayerReviewSession {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &PlayerReviewSession{
-		core: core, controller: core.Review(), fit: true, service: service, ctx: ctx, cancel: cancel,
+		postToView: postToView,
+		core:       core, controller: core.Review(), fit: true, service: service, ctx: ctx, cancel: cancel,
 		HUD: ui.NewSignalFunc(uireview.HUDState{}, nil), AudioMeter: ui.NewSignalFunc(mpv.AudioMeterFrame{}, nil),
 		Loupe: ui.NewSignal(uireview.LoupeSample{}), Clip: ui.NewSignal[*store.Clip](nil),
 		Markers: ui.NewSignalFunc[[]store.Marker](nil, nil), Subclips: ui.NewSignalFunc[[]store.Subclip](nil, nil),
@@ -119,7 +123,6 @@ func (s *PlayerReviewSession) Close() {
 	s.closeOnce.Do(func() {
 		s.cancel()
 		s.afterLoad = nil
-		s.releaseStream()
 		for _, off := range s.off {
 			off()
 		}
@@ -147,10 +150,18 @@ func (s *PlayerReviewSession) changed(controller bool) {
 		s.reviewChanged.Store(true)
 	}
 	if !s.queued.Swap(true) {
-		s.dispatch(func() {
+		// Both the clock and the review controller can notify from mpv's
+		// event goroutine. Headless views also own a reactive graph.
+		refresh := func() {
 			s.queued.Store(false)
-			s.refreshSnapshot(s.reviewChanged.Swap(false))
-		})
+			if s.ctx.Err() == nil {
+				s.refreshSnapshot(s.reviewChanged.Swap(false))
+			}
+		}
+		if s.postToView != nil && !mygo.App.IsReady() && s.postToView(refresh) {
+			return
+		}
+		s.dispatch(refresh)
 	}
 }
 
@@ -176,9 +187,6 @@ func (s *PlayerReviewSession) refreshSnapshot(controllerReady bool) {
 		return
 	}
 	path := firstNonempty(p.CurrentURL, r.Path)
-	if s.closeStream != nil && path != s.streamURL && p.State != model.StateLoading {
-		s.releaseStream()
-	}
 	if path != s.path || s.generation != p.PlaybackGeneration {
 		if s.cancelLoad != nil {
 			s.cancelLoad()
@@ -812,12 +820,20 @@ func (s *PlayerReviewSession) HUDActions() uireview.HUDActions {
 			}
 		}
 	}
+	// Pan and zoom are direct UI gestures. A headless host can query
+	// the resulting viewport before it pumps the next playback update.
+	viewport := func(err error) {
+		s.report(err)
+		if err == nil && !mygo.App.IsReady() && s.queued.Load() && s.ctx.Err() == nil {
+			s.refresh()
+		}
+	}
 	zoom := func(scale float64) {
 		s.fit = scale == 0
 		if s.fit {
-			s.report(c.ResetZoom())
+			viewport(c.ResetZoom())
 		} else {
-			s.report(c.SetZoom(scale))
+			viewport(c.SetZoom(scale))
 		}
 	}
 	grade := func(edit func(*player.ReviewSnapshot)) {
@@ -877,7 +893,7 @@ func (s *PlayerReviewSession) HUDActions() uireview.HUDActions {
 		OnSetLUTStrength: func(strength float64) { grade(func(v *player.ReviewSnapshot) { v.LUTStrength = strength }) },
 		OnSetChannelSolo: func(channel compare.Channel) { grade(func(v *player.ReviewSnapshot) { v.ChannelSolo = channel }) },
 		OnSetZoom:        zoom,
-		OnSetPan:         func(x, y float64) { s.report(c.SetPan(x, y)) },
+		OnSetPan:         func(x, y float64) { viewport(c.SetPan(x, y)) },
 		OnResetZoom:      func() { zoom(0) },
 		OnUpdateGuides:   s.updateGuides,
 		OnToggleCompare:  run(s.toggleCompare), OnUpdateCompare: s.updateCompare, OnCloseCompare: run(c.StopCompare),

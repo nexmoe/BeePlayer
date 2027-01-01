@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"io/fs"
 	"path"
 	"reflect"
@@ -86,18 +88,9 @@ func (t *downloadRateTracker) sample(active map[string]activeDownloadProgress, n
 }
 
 func (b welcomeSources) ListSources() []welcome.SourceItem {
-	db, ctx, ok := b.db()
-	if !ok {
-		return nil
-	}
-	rows, _ := db.ListSources(ctx)
-	files, _ := db.ListAllMediaFiles(ctx)
-	counts := make(map[string]int)
-	for _, file := range files {
-		if !file.IsLocalCopy {
-			counts[file.SourceID]++
-		}
-	}
+	idx := (welcomeLibrary{b.welcomeBridge}).indexPtr()
+	rows := idx.sourceRows
+	counts := idx.sourceCounts
 	out := make([]welcome.SourceItem, 0, len(rows))
 	seen := make(map[string]bool, len(rows))
 	for _, row := range rows {
@@ -107,7 +100,10 @@ func (b welcomeSources) ListSources() []welcome.SourceItem {
 		// Skip stale plugin rows whose plugin is neither live nor configured with a PluginID.
 		if row.Kind == string(vfs.SourcePlugin) {
 			cfg, _ := sourceSettings(row)
-			_, live := b.app.VFSRegistry.Get(row.ID)
+			var live bool
+			if b.app.VFSRegistry != nil {
+				_, live = b.app.VFSRegistry.Get(row.ID)
+			}
 			if !live && cfg.PluginID == "" {
 				continue
 			}
@@ -117,11 +113,22 @@ func (b welcomeSources) ListSources() []welcome.SourceItem {
 		out = append(out, view)
 		seen[row.ID] = true
 	}
-	for _, p := range b.app.VFSRegistry.List() {
-		if p.Kind() == vfs.SourcePlugin && !seen[p.ID()] {
-			view := b.sourceItem(library.Source{ID: p.ID(), Name: providerName(p), Kind: string(p.Kind())})
-			view.ItemCount = counts[p.ID()]
-			out = append(out, view)
+	if b.app.VFSRegistry != nil {
+		for _, p := range b.app.VFSRegistry.List() {
+			if p.Kind() == vfs.SourcePlugin && !seen[p.ID()] {
+				// A live subscription can precede the asynchronous SQLite
+				// snapshot. Preserve its provider key and editable settings.
+				m := &b.app.media
+				m.sourceMu.Lock()
+				row, configured := m.liveSources[p.ID()]
+				m.sourceMu.Unlock()
+				if !configured {
+					row = library.Source{ID: p.ID(), Name: providerName(p), Kind: string(p.Kind())}
+				}
+				view := b.sourceItem(row)
+				view.ItemCount = counts[p.ID()]
+				out = append(out, view)
+			}
 		}
 	}
 	slices.SortFunc(out, func(a, b welcome.SourceItem) int { return strings.Compare(a.Name, b.Name) })
@@ -134,17 +141,42 @@ func (b welcomeSources) sourceItem(row library.Source) welcome.SourceItem {
 	out := welcome.SourceItem{ID: row.ID, Name: row.Name, Kind: welcome.SourceKind(row.Kind), Endpoint: row.Endpoint,
 		Status: welcome.SourceOffline, LastScanAt: m.scanTimes[row.ID], ScanDisabled: !row.ScanEnabled && row.Kind != string(vfs.SourcePlugin)}
 	out.Config, _ = sourceSettings(row)
-	if _, ok := m.sources.Get(row.ID); ok {
+	if p, ok := m.sources.Get(row.ID); ok {
+		out.ScanDisabled = out.ScanDisabled || !vfs.ScanAllowed(p)
 		out.Status = welcome.SourceOnline
 	}
 	if err := m.sourceErrors[row.ID]; err != nil {
 		out.Status = welcome.SourceError
 		out.LastError = err.Error()
+		if out.Kind == welcome.SourceLocal {
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				out.LastError = i18n.T("welcome.sources.folderMissing")
+			case errors.Is(err, fs.ErrPermission):
+				out.LastError = i18n.T("welcome.sources.folderPermission")
+			}
+		}
 	}
 	if m.scans[row.ID] != nil {
 		out.Status = welcome.SourceScanning
 	}
 	m.sourceMu.Unlock()
+	if out.Kind == welcome.SourcePlugin && out.Config.PluginID != "" && b.app.pluginHosts != nil {
+		p := b.app.sourcePlugin(out.Config.PluginID)
+		switch {
+		case p == nil && !bundledSourcePlugin(out.Config.PluginID):
+			out.Status, out.ScanDisabled, out.LastError = welcome.SourceMissingPlugin, true, ""
+		case p == nil || !p.Enabled || p.State == plugin.StateReadyLazy || out.Status == welcome.SourceOffline:
+			out.Status, out.ScanDisabled, out.LastError = welcome.SourceNeedsPlugin, true, ""
+		}
+		if meta, err := b.app.sourceBinding(out.Config); err == nil {
+			if msg := meta.library.MigrationNotice(out.Config.PluginFields); msg != "" {
+				out.Status = welcome.SourceError
+				out.LastError = msg
+				out.ScanDisabled = true
+			}
+		}
+	}
 	if progress, ok := b.app.SourceScanProgress(row.ID); ok {
 		view := toScanProgressView(progress)
 		out.ScanProgress = &view
@@ -159,7 +191,7 @@ func (b welcomeSources) ListDir(ctx context.Context, sourceID, dir string) ([]we
 	if !ok {
 		return nil, fs.ErrClosed
 	}
-	p, err := b.app.sourceProvider(ctx, sourceID)
+	p, err := b.app.sourceProviderForUse(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -289,96 +321,108 @@ func (b welcomeSources) PollPlexPIN(ctx context.Context, pinID int64) (string, [
 	return token, servers, true, nil
 }
 
+// SearchFiles keeps the combined, synchronous API for callers outside the grid.
+// The grid searches the index immediately and schedules live sources separately.
 func (b welcomeSources) SearchFiles(query string) []welcome.BrowserEntry {
-	db, ctx, ok := b.db()
+	_, ctx, ok := b.db()
 	if !ok {
 		return nil
 	}
+	local := b.SearchLocalFiles(query)
+	return append(local, b.searchPluginFiles(ctx, query, local, false)...)
+}
+
+func (b welcomeSources) SearchLocalFiles(query string) []welcome.BrowserEntry {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" {
 		return nil
 	}
-	rows, _ := db.ListAllMediaFiles(ctx)
-	tasks, _ := db.ListDownloads(ctx)
-	completedByFile := make(map[string]bool)
-	completedBySP := make(map[sourcePathKey]bool)
-	activeByFile := make(map[string]bool)
-	activeBySP := make(map[sourcePathKey]bool)
-	for _, dl := range tasks {
-		if dl.ParentID != "" {
+	idx := (welcomeLibrary{b.welcomeBridge}).indexPtr()
+	var out []welcome.BrowserEntry
+	retired := idx.retiredCatalogItems(b.app.libraryProviders())
+	for i, searchPath := range idx.lazySearchPaths() {
+		if !strings.Contains(searchPath, query) {
 			continue
 		}
-		sp := sourcePathKey{sourceID: dl.SourceID, remotePath: dl.RemotePath}
-		switch dl.State {
-		case download.StateCompleted:
-			if dl.OriginFileID != "" {
-				completedByFile[dl.OriginFileID] = true
-			}
-			completedBySP[sp] = true
-		case download.StateRunning, download.StateQueued:
-			if dl.OriginFileID != "" {
-				activeByFile[dl.OriginFileID] = true
-			}
-			activeBySP[sp] = true
+		file := &idx.allFiles[i]
+		if idx.retiredCatalogFile(file, retired) {
+			continue
 		}
+		_, offline := idx.completedDownload(*file)
+		out = append(out, welcome.BrowserEntry{SourceID: file.SourceID, Path: file.Path,
+			Name: firstNonempty(file.DisplayName, path.Base(file.Path)), Size: file.Size, ModTime: file.ModTime,
+			MediaKind: welcome.MediaVideo, PlayURL: filePlayURL(*file), IsOffline: offline, IsDownloading: idx.isDownloading(*file)})
+		if len(out) == 50 {
+			break
+		}
+	}
+	return out
+}
+
+// SearchPluginFiles returns only the additional live hits, keeping indexed files
+// first and deduplicating by source and path across the combined 50-file limit.
+func (b welcomeSources) SearchPluginFiles(ctx context.Context, query string, local []welcome.BrowserEntry) []welcome.BrowserEntry {
+	return b.searchPluginFiles(ctx, query, local, true)
+}
+
+func (b welcomeSources) searchPluginFiles(ctx context.Context, query string, local []welcome.BrowserEntry, libraryGrid bool) []welcome.BrowserEntry {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" || len(local) >= 50 || b.app.VFSRegistry == nil || ctx.Err() != nil {
+		return nil
 	}
 	var out []welcome.BrowserEntry
-	seen := make(map[sourcePathKey]bool)
-	for _, file := range rows {
-		if !file.IsLocalCopy && strings.Contains(strings.ToLower(file.Path), query) {
-			sp := sourcePathKey{sourceID: file.SourceID, remotePath: file.Path}
-			seen[sp] = true
-			isOff := completedByFile[file.ID] || completedBySP[sp]
-			isDl := activeByFile[file.ID] || activeBySP[sp]
-			out = append(out, welcome.BrowserEntry{SourceID: file.SourceID, Path: file.Path,
-				Name: firstNonempty(file.DisplayName, path.Base(file.Path)), Size: file.Size, ModTime: file.ModTime,
-				MediaKind: welcome.MediaVideo, PlayURL: filePlayURL(file), IsOffline: isOff, IsDownloading: isDl})
-			if len(out) == 50 {
-				break
+	var idx welcomeLibraryIndex
+	var seen map[sourcePathKey]bool
+	for _, p := range b.app.VFSRegistry.List() {
+		ps, ok := p.(*vfs.PluginSource)
+		if !ok {
+			continue
+		}
+		if caps, on := ps.CatalogCapabilities(); libraryGrid && on && caps.Search {
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		hits, err := ps.Search(sctx, query)
+		cancel()
+		if err != nil || len(hits) == 0 {
+			continue
+		}
+		if seen == nil {
+			idx = (welcomeLibrary{b.welcomeBridge}).index()
+			seen = make(map[sourcePathKey]bool, len(local))
+			for _, file := range local {
+				seen[sourcePathKey{sourceID: file.SourceID, remotePath: file.Path}] = true
 			}
 		}
-	}
-	// Also query live plugin sources that implement direct search(query).
-	if len(out) < 50 && b.app.VFSRegistry != nil {
-		for _, p := range b.app.VFSRegistry.List() {
-			ps, ok := p.(*vfs.PluginSource)
-			if !ok {
+		for _, hit := range hits {
+			sp := sourcePathKey{sourceID: ps.ID(), remotePath: hit.Path}
+			if seen[sp] {
 				continue
 			}
-			sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			hits, err := ps.Search(sctx, query)
-			cancel()
-			if err != nil {
-				continue
+			seen[sp] = true
+			_, offline := idx.completedBySourcePath[sp]
+			entry := welcome.BrowserEntry{
+				SourceID:      ps.ID(),
+				Path:          hit.Path,
+				Name:          firstNonempty(hit.Name, path.Base(hit.Path)),
+				IsDir:         hit.IsDir,
+				Size:          hit.Size,
+				ModTime:       hit.ModTime,
+				MediaKind:     welcome.MediaKind(firstNonempty(hit.MediaKind, string(welcome.MediaOther))),
+				ArtworkURL:    hit.ArtworkURL,
+				Subtitle:      firstNonempty(hit.Subtitle, hit.Meta["subtitle"], hit.Meta["remarks"]),
+				IsOffline:     offline,
+				IsDownloading: idx.activeBySourcePath[sp],
 			}
-			for _, hit := range hits {
-				sp := sourcePathKey{sourceID: ps.ID(), remotePath: hit.Path}
-				if seen[sp] {
-					continue
-				}
-				seen[sp] = true
-				artworkURL := hit.ArtworkURL
-				subtitle := firstNonempty(hit.Subtitle, hit.Meta["subtitle"], hit.Meta["remarks"])
-				entry := welcome.BrowserEntry{
-					SourceID:      ps.ID(),
-					Path:          hit.Path,
-					Name:          firstNonempty(hit.Name, path.Base(hit.Path)),
-					IsDir:         hit.IsDir,
-					Size:          hit.Size,
-					ModTime:       hit.ModTime,
-					MediaKind:     welcome.MediaKind(firstNonempty(hit.MediaKind, string(welcome.MediaOther))),
-					ArtworkURL:    artworkURL,
-					Subtitle:      subtitle,
-					IsOffline:     completedBySP[sp],
-					IsDownloading: activeBySP[sp],
-				}
-				if !hit.IsDir {
-					entry.PlayURL = sourcePlayURL(ps.ID(), hit.Path)
-				}
-				out = append(out, entry)
-				if len(out) == 50 {
-					return out
-				}
+			if !hit.IsDir {
+				entry.PlayURL = sourcePlayURL(ps.ID(), hit.Path)
+			}
+			out = append(out, entry)
+			if len(local)+len(out) == 50 {
+				return out
 			}
 		}
 	}
@@ -386,49 +430,10 @@ func (b welcomeSources) SearchFiles(query string) []welcome.BrowserEntry {
 }
 
 func (b welcomeDownloads) ListTasks() []welcome.DownloadTaskView {
-	db, ctx, ok := b.db()
-	if !ok {
+	idx := (welcomeLibrary{b.welcomeBridge}).indexPtr()
+	tasks := idx.downloads
+	if len(tasks) == 0 {
 		return nil
-	}
-	tasks, _ := db.ListDownloads(ctx)
-	sources, _ := db.ListSources(ctx)
-	names := make(map[string]string, len(sources))
-	for _, src := range sources {
-		names[src.ID] = src.Name
-	}
-
-	allFiles, _ := db.ListAllMediaFiles(ctx)
-	filesByID := make(map[string]library.MediaFile, len(allFiles))
-	filesBySP := make(map[sourcePathKey]library.MediaFile, len(allFiles))
-	for _, f := range allFiles {
-		filesByID[f.ID] = f
-		sp := sourcePathKey{sourceID: f.SourceID, remotePath: f.Path}
-		if existing, ok := filesBySP[sp]; !ok || (existing.IsLocalCopy && !f.IsLocalCopy) {
-			filesBySP[sp] = f
-		}
-	}
-
-	allItems, _ := db.ListMediaItems(ctx)
-	itemsByID := make(map[string]library.MediaItem, len(allItems))
-	for _, it := range allItems {
-		itemsByID[it.ID] = it
-	}
-	episodesBySeries := make(map[string]map[string]library.Episode)
-	lookupEpisode := func(seriesID, episodeID string) (library.Episode, bool) {
-		if seriesID == "" || episodeID == "" {
-			return library.Episode{}, false
-		}
-		epMap, loaded := episodesBySeries[seriesID]
-		if !loaded {
-			eps, _ := db.ListEpisodes(ctx, seriesID)
-			epMap = make(map[string]library.Episode, len(eps))
-			for _, ep := range eps {
-				epMap[ep.ID] = ep
-			}
-			episodesBySeries[seriesID] = epMap
-		}
-		ep, ok := epMap[episodeID]
-		return ep, ok
 	}
 
 	activeProgress := make(map[string]activeDownloadProgress)
@@ -454,7 +459,7 @@ func (b welcomeDownloads) ListTasks() []welcome.DownloadTaskView {
 		item := welcome.DownloadTaskView{
 			ID:         row.ID,
 			SourceID:   row.SourceID,
-			SourceName: names[row.SourceID],
+			SourceName: idx.sources[row.SourceID].Name,
 			Title:      path.Base(row.RemotePath),
 			RemotePath: row.RemotePath,
 			LocalPath:  row.LocalPath,
@@ -473,19 +478,25 @@ func (b welcomeDownloads) ListTasks() []welcome.DownloadTaskView {
 			item.PlayURL = sourcePlayURL(row.SourceID, row.RemotePath)
 		}
 
-		// Enrich with linked MediaItem / Episode metadata & artwork.
-		file, hasFile := filesByID[row.OriginFileID]
-		if !hasFile && row.SourceID != "" && row.RemotePath != "" {
-			file, hasFile = filesBySP[sourcePathKey{sourceID: row.SourceID, remotePath: row.RemotePath}]
+		// Enrich with linked MediaItem / Episode metadata & artwork from the cached snapshot.
+		file := idx.fileByID[row.OriginFileID]
+		if file == nil && row.SourceID != "" && row.RemotePath != "" {
+			file = idx.fileBySourcePath[sourcePathKey{sourceID: row.SourceID, remotePath: row.RemotePath}]
 		}
-		if hasFile {
-			if mediaItem, ok := itemsByID[file.ItemID]; ok {
+		if file != nil {
+			itemID := file.ItemID
+			if file.EpisodeID != "" {
+				if ep := idx.episodeByID[file.EpisodeID]; ep != nil {
+					itemID = firstNonempty(itemID, ep.SeriesID)
+				}
+			}
+			if mediaItem := idx.itemByID[itemID]; mediaItem != nil {
 				item.MediaID = mediaItem.ID
 				item.PosterKey = mediaItem.PosterKey
 				if file.EpisodeID != "" {
 					item.MediaKind = welcome.MediaSeries
 					item.Title = firstNonempty(mediaItem.Title, item.Title)
-					if ep, ok := lookupEpisode(mediaItem.ID, file.EpisodeID); ok {
+					if ep := idx.episodeByID[file.EpisodeID]; ep != nil {
 						if strings.TrimSpace(ep.Title) != "" {
 							item.Subtitle = fmt.Sprintf("S%d E%d · %s", ep.SeasonNum, ep.EpisodeNum, ep.Title)
 						} else {
@@ -513,14 +524,7 @@ func (b welcomeDownloads) ListTasks() []welcome.DownloadTaskView {
 }
 
 func (b welcomeDownloads) ActiveCount() int {
-	rows := b.ListTasks()
-	n := 0
-	for _, row := range rows {
-		if row.State == welcome.DownloadActive || row.State == welcome.DownloadQueued {
-			n++
-		}
-	}
-	return n
+	return (welcomeLibrary{b.welcomeBridge}).indexPtr().activeDownloads
 }
 
 func (b welcomeDownloads) Subscribe(fn func()) func() {
@@ -543,6 +547,9 @@ func (b welcomeDownloads) Subscribe(fn func()) func() {
 				rows, err := b.app.LibraryDB.ListDownloads(ctx)
 				if err == nil && !reflect.DeepEqual(previous, rows) {
 					previous = rows
+					if b.app.media.welcomeIndex.useAsync(b.app) {
+						b.app.media.welcomeIndex.scheduleRebuild(b.app, false)
+					}
 					fn()
 				}
 			}
@@ -569,7 +576,7 @@ func (a *Application) EnqueueDownload(ctx context.Context, sourceID, name string
 		return nil, err
 	}
 	defer done()
-	p, err := a.sourceProvider(ctx, sourceID)
+	p, err := a.sourceProviderForUse(ctx, sourceID)
 	if err != nil {
 		return nil, err
 	}

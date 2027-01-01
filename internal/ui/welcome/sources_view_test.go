@@ -1,7 +1,11 @@
 package welcome
 
 import (
+	"context"
+	"errors"
+	"image"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +23,8 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 	var openedURLs []string
 
 	w := New(WelcomeDeps{
-		Config: cfg,
+		BuiltinSourceKinds: testBuiltinSourceKinds,
+		Config:             cfg,
 		Actions: WelcomeActions{
 			OpenSettingsWindow: func(pageID string) { openedSettings = append(openedSettings, pageID) },
 			OpenExternalURL:    func(rawURL string) { openedURLs = append(openedURLs, rawURL) },
@@ -50,6 +55,10 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 
 	for _, lbl := range []string{
 		"Welcome Sources Hub",
+		"Sources Connected Section",
+		"Sources Connected Grid",
+		"Section Header Enabled Sources",
+		"Section Count Enabled Sources",
 		"Sources Page Intro",
 		"Sources Quick Connect Grid",
 		"Quick Connect emby",
@@ -62,6 +71,23 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 			t.Fatalf("expected %q in empty Sources view", lbl)
 		}
 	}
+
+	if !tt.HasText("0") || !tt.HasText("No enabled sources yet") {
+		t.Fatalf("expected the enabled list to show zero sources and onboarding, texts=%v", tt.Texts())
+	}
+	list := findUnclipped(t, tt, "Sources Connected Grid")
+	quickConnect := findUnclipped(t, tt, "Sources Quick Connect Grid")
+	if list.Y+list.H > quickConnect.Y {
+		t.Errorf("enabled sources should appear above quick connect, list=%+v, quick connect=%+v", list, quickConnect)
+	}
+	if err := tt.Click("Add Source"); err != nil {
+		t.Fatalf("click Add Source in enabled list: %v", err)
+	}
+	if !w.sourceModalOpen.Peek() {
+		t.Fatal("expected Add Source to open the source setup form")
+	}
+	w.closeSourceModal()
+	tt.Frame()
 
 	// Clicking a Quick Connect tile opens Add Source modal pre-selected to that protocol.
 	if err := tt.Click("Quick Connect s3"); err != nil {
@@ -150,13 +176,595 @@ func TestSourcesViewConnectedGrid(t *testing.T) {
 	if _, ok := tt.Find("Sources Page Intro"); ok {
 		t.Fatal("did not expect empty page intro when sources are configured")
 	}
-	if _, ok := tt.Find("Sources Connected Grid"); !ok {
+	gridRect, ok := tt.Find("Sources Connected Grid")
+	if !ok {
 		t.Fatal("expected Sources Connected Grid")
 	}
+	row1, ok := tt.Find("Source Row src-r2")
+	if !ok {
+		t.Fatal("expected Source Row src-r2")
+	}
+	row2, ok := tt.Find("Source Row src-nas")
+	if !ok {
+		t.Fatal("expected Source Row src-nas")
+	}
+	assertDIPNear(t, "source row 1 width", row1.W, gridRect.W, 1.0)
+	assertDIPNear(t, "source row 2 width", row2.W, gridRect.W, 1.0)
+	assertDIPNear(t, "source row X alignment", row1.X, row2.X, 1.0)
+	if row1.Y < gridRect.Y-1 || row2.Y+row2.H > gridRect.Y+gridRect.H+1 {
+		t.Fatalf("expected source rows inside unified card %+v, got row1=%+v row2=%+v", gridRect, row1, row2)
+	}
+	rowGap := row2.Y - (row1.Y + row1.H)
+	if rowGap < 0 || rowGap > 2.5 {
+		t.Fatalf("expected hairline divider between rows inside unified card, got gap=%.1f (row1=%+v row2=%+v)", rowGap, row1, row2)
+	}
+	status1, ok := tt.Find("Source Status src-r2")
+	if !ok {
+		t.Fatal("expected Source Status src-r2")
+	}
+	assertDIPNear(t, "source status vertical center", status1.Y+status1.H/2, row1.Y+row1.H/2, 2.0)
 	if _, ok := tt.Find("Source Card Progress src-scan"); !ok {
 		t.Fatal("expected live scan progress bar on scanning source card")
 	}
 	if _, ok := tt.Find("Sources Plugin Ecosystem"); !ok {
 		t.Fatal("expected Sources Plugin Ecosystem card")
+	}
+}
+
+func TestSourcesViewIndependentSectionsAndSpacing(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeDark)
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		PluginSourceSchemas: func() []PluginSourceSchema {
+			return []PluginSourceSchema{
+				{
+					PluginID: "org.community.alist",
+					Label:    "Alist Cloud",
+				},
+			}
+		},
+	})
+	w.SelectNav(NavSources)
+
+	tt := ui.NewTester(w.View(), 1160, 1400)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	secNames := []string{
+		"Sources Connected Section",
+		"Sources Quick Connect Section",
+		"Sources Installed Plugins Section",
+		"Sources Plugin Guide Section",
+	}
+	rects := make([]ui.Rect, len(secNames))
+	for i, name := range secNames {
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("expected section %q to be rendered", name)
+		}
+		if r.H <= 0 {
+			t.Fatalf("section %q has non-positive height %.1f", name, r.H)
+		}
+		rects[i] = r
+	}
+
+	for i := 1; i < len(rects); i++ {
+		gap := rects[i].Y - (rects[i-1].Y + rects[i-1].H)
+		assertDIPNear(t, secNames[i-1]+" -> "+secNames[i]+" gap", gap, sourcesSectionGap, 1.0)
+	}
+}
+
+func TestSourcesViewCRUDAndSearchFilter(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeDark)
+
+	srcs.mu.Lock()
+	srcs.sources = append(srcs.sources, SourceItem{
+		ID:        "src-err",
+		Name:      "Broken WebDAV",
+		Kind:      SourceWebDAV,
+		Endpoint:  "https://broken.example.com/dav",
+		Status:    SourceError,
+		LastError: "connection refused",
+		Config: SourceConfig{
+			Name: "Broken WebDAV",
+			Kind: SourceWebDAV,
+			URL:  "https://broken.example.com/dav",
+		},
+	})
+	srcs.mu.Unlock()
+
+	w := New(WelcomeDeps{
+		BuiltinSourceKinds: testBuiltinSourceKinds,
+		Config:             cfg,
+		History:            hist,
+		Library:            lib,
+		Sources:            srcs,
+		Downloads:          dls,
+	})
+	w.SelectNav(NavSources)
+
+	tt := ui.NewTester(w.View(), 1160, 1000)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	// 1. Header Left has category tabs aligned to content rail; Header Right has Search Sources
+	tabsRect := findUnclipped(t, tt, "Sources Category Tabs")
+	assertDIPNear(t, "sources.headerTabs.X", tabsRect.X, SidebarRailWidth+studio.ContentPadX, 1.0)
+	if _, ok := tt.Find("Search Sources"); !ok {
+		t.Fatal("expected Search Sources input in Sources Header")
+	}
+	if _, exists := tt.Find("Search Welcome"); exists {
+		t.Fatal("did not expect global Search Welcome input on Sources Hub")
+	}
+	w.sourcesSearchQuery.Set("r2")
+	tt.Frame()
+	if _, ok := tt.Find("Source Row src-r2"); !ok {
+		t.Fatal("expected Cloudflare R2 source card when searching 'r2'")
+	}
+	if _, ok := tt.Find("Source Row src-nas"); ok {
+		t.Fatal("did not expect NAS source card when searching 'r2'")
+	}
+
+	// Empty filter result + Clear Filters recovery
+	w.sourcesSearchQuery.Set("no-such-source-xyz")
+	tt.Frame()
+	if _, ok := tt.Find("Sources Filtered Empty"); !ok {
+		t.Fatal("expected Sources Filtered Empty state card")
+	}
+	if _, ok := tt.Find("Sources Connected Grid"); !ok {
+		t.Fatal("expected the enabled sources list to stay visible after filtering")
+	}
+	if err := tt.Click("Clear Source Filters"); err != nil {
+		t.Fatalf("click Clear Source Filters: %v", err)
+	}
+	tt.Frame()
+	if got := w.sourcesSearchQuery.Peek(); got != "" {
+		t.Fatalf("sourcesSearchQuery after clear = %q, want empty", got)
+	}
+
+	// Category / Attention filter tabs in Header Left
+	if err := tt.Click(sourceFilterOptionLabel(SourcesFilterIssue)); err != nil {
+		t.Fatalf("click Attention tab: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Source Row src-err"); !ok {
+		t.Fatal("expected Broken WebDAV in Attention filter")
+	}
+	if _, ok := tt.Find("Source Row src-r2"); ok {
+		t.Fatal("did not expect online Cloudflare R2 in Attention filter")
+	}
+	if err := tt.Click(sourceFilterOptionLabel(SourcesFilterAll)); err != nil {
+		t.Fatalf("click All tab: %v", err)
+	}
+	tt.Frame()
+
+	// 2. Update: click Edit on a source card, verify read-only protocol badge, save in place on NavSources
+	if err := tt.Click(i18n.T("welcome.sources.editBtn") + " Cloudflare R2"); err != nil {
+		t.Fatalf("click Edit Cloudflare R2: %v", err)
+	}
+	tt.Frame()
+	if !w.sourceModalOpen.Peek() {
+		t.Fatal("expected Edit Source modal to open")
+	}
+	if _, ok := tt.Find("Source Type ReadOnly"); !ok {
+		t.Fatal("expected read-only protocol indicator when editing an existing source")
+	}
+	if _, ok := tt.Find("Modal Remove Source"); !ok {
+		t.Fatal("expected Remove button in Edit Source modal footer")
+	}
+	w.sourceForm.name.Set("Cloudflare R2 Studio")
+	tt.Frame()
+	if err := tt.Click(i18n.T("welcome.sourceForm.save")); err != nil {
+		t.Fatalf("click Save Source: %v", err)
+	}
+	tt.Frame()
+	if w.sourceModalOpen.Peek() {
+		t.Fatalf("expected Edit Source modal to close after save, err=%q", w.sourceForm.errMsg.Peek())
+	}
+	if got := w.selectedNav.Peek(); got != NavSources {
+		t.Fatalf("expected editing from Sources Hub to stay on NavSources, got %q", got)
+	}
+	if _, ok := tt.Find("Cloudflare R2 Studio"); !ok {
+		t.Fatal("expected updated source title 'Cloudflare R2 Studio' in Sources Hub")
+	}
+
+	// 3. Delete via card action + safe confirmation dialog (cancel then confirm)
+	if err := tt.Click(i18n.T("welcome.sources.removeBtn") + " Broken WebDAV"); err != nil {
+		t.Fatalf("click Remove Broken WebDAV: %v", err)
+	}
+	tt.Frame()
+	if !w.deleteSourceOpen.Peek() {
+		t.Fatal("expected Delete Source confirmation dialog to open")
+	}
+	if _, ok := tt.Find("Delete Source Dialog"); !ok {
+		t.Fatal("expected Delete Source Dialog element")
+	}
+	// Cancel keeps the source intact
+	if err := tt.Click(i18n.T("common.cancel")); err != nil {
+		t.Fatalf("click Cancel on delete dialog: %v", err)
+	}
+	tt.Frame()
+	if w.deleteSourceOpen.Peek() {
+		t.Fatal("expected Delete Source dialog to close on Cancel")
+	}
+	if _, ok := tt.Find("Source Row src-err"); !ok {
+		t.Fatal("expected Broken WebDAV to remain after cancelling delete")
+	}
+
+	// Re-open and confirm deletion
+	if err := tt.Click(i18n.T("welcome.sources.removeBtn") + " Broken WebDAV"); err != nil {
+		t.Fatalf("re-click Remove Broken WebDAV: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Confirm Remove Source"); err != nil {
+		t.Fatalf("click Confirm Remove Source: %v", err)
+	}
+	tt.Frame()
+	if w.deleteSourceOpen.Peek() {
+		t.Fatal("expected Delete Source dialog to close after confirm")
+	}
+	if _, ok := tt.Find("Source Row src-err"); ok {
+		t.Fatal("expected Broken WebDAV to be removed after confirmation")
+	}
+
+	// 4. Delete from inside Edit Source modal footer
+	if err := tt.Click(i18n.T("welcome.sources.editBtn") + " Cloudflare R2 Studio"); err != nil {
+		t.Fatalf("click Edit Cloudflare R2 Studio: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Modal Remove Source"); err != nil {
+		t.Fatalf("click Modal Remove Source: %v", err)
+	}
+	tt.Frame()
+	if w.sourceModalOpen.Peek() {
+		t.Fatal("expected Edit modal to close when transitioning to delete dialog")
+	}
+	if !w.deleteSourceOpen.Peek() {
+		t.Fatal("expected Delete Source dialog to open from Edit modal")
+	}
+	if err := tt.Click("Confirm Remove Source"); err != nil {
+		t.Fatalf("confirm delete from Edit modal: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Source Row src-r2"); ok {
+		t.Fatal("expected Cloudflare R2 Studio to be removed")
+	}
+
+	// 5. Create via Quick Connect tile
+	if err := tt.Click("Quick Connect webdav"); err != nil {
+		t.Fatalf("click Quick Connect webdav: %v", err)
+	}
+	tt.Frame()
+	w.sourceForm.name.Set("Office WebDAV")
+	w.sourceForm.url.Set("https://office.local/dav")
+	tt.Frame()
+	if err := tt.Click(i18n.T("welcome.sourceForm.save")); err != nil {
+		t.Fatalf("save new WebDAV source: %v", err)
+	}
+	tt.Frame()
+	if w.sourceModalOpen.Peek() {
+		t.Fatalf("expected Add Source modal to close, err=%q", w.sourceForm.errMsg.Peek())
+	}
+	if len(srcs.added) != 1 || srcs.added[0].Name != "Office WebDAV" || srcs.added[0].Kind != SourceWebDAV {
+		t.Fatalf("unexpected added sources: %+v", srcs.added)
+	}
+	assertReactiveClean(t, tt)
+}
+
+type failingRemoveSources struct {
+	*stubSources
+	removeErr error
+}
+
+func (f *failingRemoveSources) RemoveSource(id string) error {
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	return f.stubSources.RemoveSource(id)
+}
+
+func TestSourcesViewBrowserDeleteConfirmAndErrorSurfacing(t *testing.T) {
+	cfg, hist, lib, baseSrcs, dls := makeFullFixture(t)
+	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeLight)
+
+	srcs := &failingRemoveSources{
+		stubSources: baseSrcs,
+		removeErr:   errors.New("source scan is in progress"),
+	}
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+	w.OpenSource("src-r2")
+
+	tt := ui.NewTester(w.View(), 1160, 900)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	// Open browser overflow menu -> Remove opens confirmation dialog
+	if err := tt.Click("Source Actions"); err != nil {
+		t.Fatalf("click Source Actions: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(i18n.T("welcome.sources.removeBtn")); err != nil {
+		t.Fatalf("click Remove in browser menu: %v", err)
+	}
+	tt.Frame()
+	if !w.deleteSourceOpen.Peek() {
+		t.Fatal("expected Delete Source dialog from browser menu")
+	}
+
+	// Failing RemoveSource keeps dialog open and surfaces error message
+	if err := tt.Click("Confirm Remove Source"); err != nil {
+		t.Fatalf("click Confirm Remove Source (failing): %v", err)
+	}
+	tt.Frame()
+	if !w.deleteSourceOpen.Peek() {
+		t.Fatal("expected Delete Source dialog to stay open when RemoveSource fails")
+	}
+	if got := w.deleteSourceErr.Peek(); got != "source scan is in progress" {
+		t.Fatalf("deleteSourceErr = %q, want %q", got, "source scan is in progress")
+	}
+
+	// Clear error and confirm again -> deletes and returns to NavSources
+	srcs.removeErr = nil
+	if err := tt.Click("Confirm Remove Source"); err != nil {
+		t.Fatalf("click Confirm Remove Source (succeeding): %v", err)
+	}
+	tt.Frame()
+	if w.deleteSourceOpen.Peek() {
+		t.Fatal("expected Delete Source dialog to close after successful delete")
+	}
+	if got := w.selectedNav.Peek(); got != NavSources {
+		t.Fatalf("selectedNav after deleting active browsed source = %q, want %q", got, NavSources)
+	}
+	if _, ok := tt.Find("Source Row src-r2"); ok {
+		t.Fatal("expected src-r2 to be removed from Sources Hub")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestIndeterminateBarSpanContinuity(t *testing.T) {
+	const w float32 = 240
+	var prevX0, prevX1 float32
+	var maxSpan float32
+	for i := 0; i <= 100; i++ {
+		u := float32(i) / 100
+		x0, x1 := indeterminateBarSpan(u, w)
+		if x0 < -1e-4 || x1 > w+1e-4 || x0 > x1+1e-4 {
+			t.Fatalf("u=%.2f: out of bounds span [%.3f, %.3f] for width %.1f", u, x0, x1, w)
+		}
+		if i > 0 && (x0 < prevX0-1e-4 || x1 < prevX1-1e-4) {
+			t.Fatalf("u=%.2f: non-monotonic span [%.3f, %.3f] after [%.3f, %.3f]", u, x0, x1, prevX0, prevX1)
+		}
+		if span := x1 - x0; span > maxSpan {
+			maxSpan = span
+		}
+		prevX0, prevX1 = x0, x1
+	}
+	if maxSpan < w*0.30 || maxSpan > w*0.55 {
+		t.Fatalf("peak indeterminate span = %.1f (%.1f%%), want 30%%..55%%", maxSpan, maxSpan/w*100)
+	}
+}
+
+func countRectPixelDiffs(a, b image.Image, r ui.Rect) int {
+	if a == nil || b == nil {
+		return 0
+	}
+	ba := a.Bounds()
+	x0 := max(ba.Min.X, int(r.X))
+	y0 := max(ba.Min.Y, int(r.Y))
+	x1 := min(ba.Max.X, int(r.X+r.W)+1)
+	y1 := min(ba.Max.Y, int(r.Y+r.H)+1)
+	diffs := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if a.At(x, y) != b.At(x, y) {
+				diffs++
+			}
+		}
+	}
+	return diffs
+}
+
+func TestScanProgressAnimationZeroLayoutAndZeroSourcesRemakes(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	srcs.sources[1].ItemCount = 24958
+	srcs.sources[1].ScanProgress = &ScanProgressView{
+		Phase:   "scanning",
+		Visited: 3077,
+		Updated: 3077,
+	}
+
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+	})
+	w.SelectNav(NavSources)
+
+	tt := ui.NewTester(w.View(), 1160, 760)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+	tt.Frame()
+
+	// Open the header scan progress popover so pill bar, popover bar, and source card bar all animate together.
+	if err := tt.Click("Header Scan Progress Pill"); err != nil {
+		t.Fatalf("click Header Scan Progress Pill: %v", err)
+	}
+	tt.Advance(350 * time.Millisecond)
+
+	pillBar, ok := tt.Find("Header Scan Progress Pill Bar")
+	if !ok {
+		t.Fatal("expected Header Scan Progress Pill Bar")
+	}
+	popBar, ok := tt.Find("Header Scan Progress Popover Bar")
+	if !ok {
+		t.Fatal("expected Header Scan Progress Popover Bar")
+	}
+
+	// 1. Stepping 20 animation frames must perform zero layout, restyle, bindings, or remakes.
+	img0 := tt.Image()
+	stBefore := tt.Stats()
+	remakesBefore := len(tt.Remakes())
+	for range 20 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	stAfter := tt.Stats()
+	img1 := tt.Image()
+
+	if d := stAfter.Restyled - stBefore.Restyled; d != 0 {
+		t.Fatalf("expected 0 restyles across 20 scan animation frames, got %d", d)
+	}
+	if d := stAfter.Measured - stBefore.Measured; d != 0 {
+		t.Fatalf("expected 0 layout measures across 20 scan animation frames, got %d", d)
+	}
+	if d := stAfter.Arranged - stBefore.Arranged; d != 0 {
+		t.Fatalf("expected 0 layout arranges across 20 scan animation frames, got %d", d)
+	}
+	if d := stAfter.Bindings - stBefore.Bindings; d != 0 {
+		t.Fatalf("expected 0 reactive bindings across 20 scan animation frames, got %d", d)
+	}
+	if d := stAfter.Made - stBefore.Made; d != 0 {
+		t.Fatalf("expected 0 nodes made across 20 scan animation frames, got %d", d)
+	}
+	if d := len(tt.Remakes()) - remakesBefore; d != 0 {
+		t.Fatalf("expected 0 view remakes across 20 scan animation frames, got %d", d)
+	}
+	if diff := countRectPixelDiffs(img0, img1, pillBar); diff == 0 {
+		t.Fatalf("expected Header Scan Progress Pill Bar pixels to animate in %+v", pillBar)
+	}
+	if diff := countRectPixelDiffs(img0, img1, popBar); diff == 0 {
+		t.Fatalf("expected Header Scan Progress Popover Bar pixels to animate in %+v", popBar)
+	}
+
+	// 2. Periodic 500ms scan progress refreshes must update leaf text without remaking the Sources view.
+	remakesBeforeRefresh := len(tt.Remakes())
+	for _, step := range []struct {
+		visited int
+		items   int
+	}{
+		{3142, 25023},
+		{3210, 25091},
+	} {
+		srcs.mu.Lock()
+		srcs.sources[1].ScanProgress = &ScanProgressView{
+			Phase:   "scanning",
+			Visited: step.visited,
+			Updated: step.visited,
+		}
+		srcs.sources[1].ItemCount = step.items
+		srcs.mu.Unlock()
+		w.Refresh()
+		tt.Frame()
+	}
+	if d := len(tt.Remakes()) - remakesBeforeRefresh; d != 0 {
+		t.Fatalf("expected 0 Sources view remakes across scan progress ticks, got %d: %v", d, tt.Remakes()[remakesBeforeRefresh:])
+	}
+	if !tt.HasText("3210") {
+		t.Fatalf("expected updated scan badge count 3210, texts=%v", tt.Texts())
+	}
+
+	assertReactiveClean(t, tt)
+}
+
+func TestSourcesViewRevalidatesRestoredOnDemandSource(t *testing.T) {
+	src := &hangSources{}
+	lib := &stubLibrary{}
+	w := New(WelcomeDeps{Library: lib, Sources: src})
+	t.Cleanup(w.Close)
+	if w.hasConfiguredSources() {
+		t.Fatal("expected a cold start")
+	}
+	item := SourceItem{ID: "catalog-only", Name: "On-demand", Kind: SourcePlugin, Status: SourceOnline, ScanDisabled: true}
+	// The source registry was populated before the window had a listener.
+	src.sources = []SourceItem{item}
+	tt := ui.NewTester(w.View(), 1060, 800)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if !w.hasConfiguredSources() {
+		t.Fatal("pre-mount empty snapshot survived startup")
+	}
+	// Exercise a late registry change without a scan or index update.
+	src.sources = append(src.sources, SourceItem{ID: "late-online", Name: "Second", Kind: SourcePlugin, Status: SourceOnline, ScanDisabled: true})
+	before := src.reads.Load()
+	w.SelectNav(NavSources)
+	tt.Frame()
+	for _, id := range []string{item.ID, "late-online"} {
+		if _, ok := tt.Find("Source Row " + id); !ok {
+			t.Fatalf("missing online subscription %s: %v", id, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("Sources Page Intro"); ok || src.reads.Load() != before+1 {
+		t.Fatal("incorrect empty state or repeated provider reads")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func testBuiltinSourceKinds() []SourceKind {
+	return []SourceKind{SourceLocal, SourceS3, SourceSMB, SourceWebDAV, SourceNFS, SourceSFTP, SourceFTP, SourceJellyfin, SourceEmby, SourcePlex}
+}
+
+func TestSourcePluginCardPreparesThenOpensConfiguration(t *testing.T) {
+	const id = "org.example.uninstalled"
+	schema := PluginSourceSchema{PluginID: id, ProviderKey: "catalog", Label: "Test Catalog",
+		Fields: []PluginSourceField{{Key: "endpoint", Label: "Catalog Address", Type: "text"}}}
+	var attempts atomic.Int32
+	w := New(WelcomeDeps{
+		BuiltinSourceKinds: testBuiltinSourceKinds,
+		AvailableSourcePlugins: func() []PluginSourceSchema {
+			if attempts.Load() < 2 {
+				return []PluginSourceSchema{{PluginID: id, Label: schema.Label, NeedsSetup: true}}
+			}
+			return nil
+		},
+		PluginSourceSchemas: func() []PluginSourceSchema {
+			if attempts.Load() >= 2 {
+				return []PluginSourceSchema{schema}
+			}
+			return nil
+		},
+		PrepareSourcePlugin: func(_ context.Context, got string) ([]PluginSourceSchema, error) {
+			if got != id {
+				return nil, errors.New("unexpected source choice")
+			}
+			if attempts.Add(1) == 1 {
+				return nil, errors.New("setup fixture failed")
+			}
+			return []PluginSourceSchema{schema}, nil
+		},
+	})
+	w.SelectNav(NavSources)
+	tt := ui.NewTester(w.View(), 1160, 900)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if attempts.Load() != 0 {
+		t.Fatal("view prepared a plugin before the user chose it")
+	}
+	if err := tt.Click("Plugin Source Provider " + id); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilCondition(t, tt, func() bool { return tt.HasText("setup fixture failed") })
+	if err := tt.Click(i18n.T("common.retry")); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilCondition(t, tt, func() bool { return tt.HasText("Catalog Address") })
+	if attempts.Load() != 2 || w.sourceForm.pluginID.Peek() != id || w.sourceForm.providerKey.Peek() != "catalog" {
+		t.Fatal("setup did not open the registered source configuration")
 	}
 }

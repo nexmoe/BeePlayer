@@ -10,17 +10,20 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 type mediaOrigin struct {
+	catalog           *library.CatalogPlayback
 	source, name, key string
 	server            vfs.MediaServerProvider
 	serverItem        string
@@ -66,6 +69,11 @@ func (a *Application) playMediaFile(ctx context.Context, file library.MediaFile)
 	}
 	defer done()
 	file = a.hydrateLibraryMediaFile(ctx, file)
+	if p, live := a.VFSRegistry.Get(file.SourceID); file.SourceID != "" && (!live || p.Kind() == vfs.SourcePlugin) {
+		if err := a.prepareExistingSource(ctx, file.SourceID); err != nil {
+			return err
+		}
+	}
 	media, err := a.buildTrackedMedia(ctx, file)
 	if err != nil {
 		return err
@@ -101,34 +109,44 @@ func (a *Application) playMediaFile(ctx context.Context, file library.MediaFile)
 			err = fs.ErrClosed
 			return
 		}
-		core := a.Players.ActiveOrNewForMenuAction(a.Config.Bool(config.KeyAlwaysOpenInNewWindow))
-		if len(playlistItems) > 1 && startIdx >= 0 && startIdx < len(playlistItems) {
+		core := a.Players.ActiveOrNewForMenuAction(a.Config.Bool(config.KeyAlwaysOpenInNewWindow) && !platform.IsSingleWindow())
+		if (len(playlistItems) > 1 || ctx.Value(catalogPlaybackKey{}) != nil) && startIdx >= 0 && startIdx < len(playlistItems) {
 			err = core.OpenTrackedPlaylist(playlistItems, startIdx, media)
 		} else {
 			err = core.OpenTrackedMedia(media)
 		}
 		if err == nil && a.uiReady {
 			if session := a.Sessions[core.ID]; session != nil && !core.Info.Snapshot().InMiniPlayer {
-				session.Main.Show()
+				a.presentPlayer(session)
 			}
 		}
 	}
 	if a.uiReady {
 		result := make(chan error, 1)
+		var claimed atomic.Bool
 		mygo.App.WhenReady(func() {
+			if claimed.Swap(true) {
+				return
+			}
 			open()
 			result <- err
 		})
+		var openErr error
 		select {
-		case openErr := <-result:
-			if openErr != nil {
-				media.Close()
-			}
-			return openErr
+		case openErr = <-result:
 		case <-ctx.Done():
-			media.Close()
-			return ctx.Err()
+			// Once the UI has claimed the media, wait for the real outcome.
+			// It may already be presenting a player that owns the streams.
+			if !claimed.Swap(true) {
+				media.Close()
+				return ctx.Err()
+			}
+			openErr = <-result
 		}
+		if openErr != nil {
+			media.Close()
+		}
+		return openErr
 	} else {
 		open()
 	}
@@ -175,6 +193,13 @@ func (a *Application) buildTrackedMedia(ctx context.Context, file library.MediaF
 	if err != nil {
 		return player.TrackedMedia{}, err
 	}
+	if play, ok := ctx.Value(catalogPlaybackKey{}).(*library.CatalogPlayback); ok && play.Record.SourceID == origin.source && play.Episode.Path == origin.name {
+		origin.catalog = play
+		item := catalogPlaylistItem(play.Record, play.Episode)
+		media.Title, media.Subtitle, media.ArtworkKey = item.Title, item.Subtitle, item.ArtworkKey
+		media.SeriesID, media.EpisodeID, media.ScopeKey = item.SeriesID, item.EpisodeID, item.ScopeKey
+		media.Live = play.Record.Card.Live
+	}
 	closeStreams := media.Release
 	write, closeProgress, err := a.trackMediaProgress(origin)
 	if err != nil {
@@ -189,7 +214,12 @@ func (a *Application) buildTrackedMedia(ctx context.Context, file library.MediaF
 	if provider, ok := origin.server.(vfs.SegmentProvider); ok {
 		a.prepareMediaSegments(&media, provider, origin.serverItem)
 	}
-	a.attachLibraryMetadata(ctx, file, origin, &media)
+	if origin.catalog == nil {
+		a.attachLibraryMetadata(ctx, file, origin, &media)
+	}
+	if media.Live {
+		media.Resume = 0
+	}
 	return media, nil
 }
 
@@ -221,6 +251,7 @@ func (a *Application) attachLibraryMetadata(ctx context.Context, file library.Me
 		if item, err := a.LibraryDB.GetMediaItem(ctx, file.ItemID); err == nil {
 			media.Title = firstNonempty(item.Title, file.DisplayName)
 			media.ArtworkKey = firstNonempty(item.BackdropKey, item.PosterKey)
+			media.Live = !media.OfflineCopy && library.DecodeMediaMetadata(item.MetadataJSON).Live
 		}
 	}
 	if media.ScopeKey == "" && origin.source != "" && origin.name != "" && media.Loopback {
@@ -271,6 +302,9 @@ func pickMatchingEpisodeFile(candidates []library.MediaFile, target library.Medi
 }
 
 func (a *Application) buildSeriesPlaylist(ctx context.Context, file library.MediaFile) ([]player.TrackedPlaylistItem, int) {
+	if session, ok := ctx.Value(catalogSessionKey{}).(*catalogPlaybackSession); ok {
+		return a.catalogPlaylist(ctx, session, file)
+	}
 	if a.LibraryDB == nil || file.EpisodeID == "" {
 		return nil, -1
 	}
@@ -405,6 +439,11 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 	if err != nil {
 		return media, origin, err
 	}
+	choice, _ := ctx.Value(playbackSourceKey{}).(string)
+	forceStream := choice != "" || ctx.Value(playbackRetryKey{}) != nil || ctx.Value(manualSourceKey{}) != nil
+	if forceStream {
+		out.LocalPath = ""
+	}
 	var providerErr error
 	p, _ := a.VFSRegistry.Get(file.SourceID)
 	if out.LocalPath == "" || p == nil && (a.isMediaServer(ctx, file.SourceID) || a.isLocalSource(ctx, file.SourceID)) {
@@ -458,10 +497,33 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 		// Plugin sources returning direct/HLS/DASH streams play straight through mpv
 		// with their validated HTTP headers instead of forcing single-file Range proxying.
 		if ps, ok := p.(*vfs.PluginSource); ok {
-			if resolved, rerr := ps.ResolvePlaybackStream(ctx, name); rerr == nil && resolved.Direct {
+			resolved, routes, rerr := a.playbackStream(ctx, file, name, choice, ps)
+			if forceStream {
+				if rerr != nil {
+					return media, origin, rerr
+				}
+				if !resolved.Direct {
+					return media, origin, errors.New("selected source requires direct playback")
+				}
+			}
+			// Source browser entries may have only an episode label for a name.
+			// Ask after resolving so plugins can reuse the cached detail response.
+			if file.ItemID == "" && file.EpisodeID == "" && ctx.Value(catalogPlaybackKey{}) == nil {
+				if entry, err := ps.Stat(ctx, name); err == nil {
+					media.Live = entry.Live
+					media.Title = firstNonempty(strings.TrimSpace(entry.Meta["playback_title"]), entry.Name)
+				}
+			}
+			if rerr == nil && resolved.Direct {
 				media.URL = resolved.URL
+				media.Routes = a.bindPlaybackChoices(ctx, ps, file, choice, routes)
 				media.DirectStream = true
 				media.HTTPHeaders = resolved.Headers
+				media.HLS = strings.EqualFold(resolved.Format, "hls") || strings.EqualFold(resolved.Format, "m3u8")
+				media.PreserveReferer = resolved.PreserveReferer
+				media.AdFilter = resolved.AdFilter
+				media.ExpiresAt = resolved.ExpiresAt
+				media.AllowsStreamURL = ps.AllowsStreamURL
 				if gw, gerr := a.gateway(); gerr == nil {
 					subCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 					subs, serr := gw.OpenSidecars(subCtx, p, name)
@@ -631,6 +693,7 @@ func (a *Application) trackMediaProgress(origin mediaOrigin) (func(player.Tracke
 		if !closed {
 			if n := len(pending); n != 0 && !pending[n-1].Final {
 				p.Watched = p.Watched || pending[n-1].Watched
+				p.Started = p.Started || pending[n-1].Started
 				pending[n-1] = p
 			} else {
 				pending = append(pending, p)
@@ -659,7 +722,11 @@ func (a *Application) trackMediaProgress(origin mediaOrigin) (func(player.Tracke
 			mu.Unlock()
 			for _, p := range batch {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				mediaWarning("write playback progress", a.writeMediaProgress(ctx, origin, p))
+				err := a.writeMediaProgress(ctx, origin, p)
+				if err == nil {
+					origin.catalog = nil
+				} // The episode mapping is stored with the first successful checkpoint.
+				mediaWarning("write playback progress", err)
 				cancel()
 			}
 			if finished {
@@ -673,14 +740,34 @@ func (a *Application) trackMediaProgress(origin mediaOrigin) (func(player.Tracke
 func (a *Application) writeMediaProgress(ctx context.Context, origin mediaOrigin, p player.TrackedProgress) error {
 	now := time.Now()
 	previous, err := a.LibraryDB.GetWatchProgress(ctx, origin.key)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	firstEntry := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !firstEntry {
 		return err
 	}
-	if err := a.LibraryDB.PutWatchProgress(ctx, library.WatchProgress{MediaKey: origin.key, PositionSec: p.Position,
-		DurationSec: p.Duration, Watched: p.Watched || previous.Watched, LastPlayedAt: now, UpdatedAt: now}); err != nil {
+	watched := !p.Live && (p.Watched || previous.Watched)
+	playedAt := p.RecordedAt
+	if playedAt.IsZero() {
+		playedAt = now
+	}
+	progress := library.WatchProgress{MediaKey: origin.key, PositionSec: p.Position,
+		DurationSec: p.Duration, Watched: watched, LastPlayedAt: playedAt, UpdatedAt: now}
+	if origin.catalog != nil {
+		err = a.LibraryDB.PutCatalogProgress(ctx, *origin.catalog, progress)
+	} else {
+		err = a.LibraryDB.PutWatchProgress(ctx, progress)
+	}
+	if err != nil {
 		return err
 	}
-	a.media.changes.notify()
+	// Routine 5-second playing checkpoints persist to SQLite without forcing a
+	// full WelcomeWindow rebuild on the shared main UI thread.
+	if firstEntry || p.Started || p.Paused || p.Final || watched != previous.Watched ||
+		(!p.Live && previous.PositionSec <= 0 && p.Position > 0) {
+		a.media.changes.notify()
+	}
+	if p.Live {
+		return nil
+	}
 	if h := a.pluginHosts; h != nil {
 		event := map[string]any{"mediaKey": origin.key, "position": p.Position, "duration": p.Duration, "watched": p.Watched}
 		h.emit("library.onProgress", event)

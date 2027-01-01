@@ -1,6 +1,7 @@
 package components
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -725,7 +726,11 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 
 	shortcut := props.ShortcutLabel
 	if shortcut == "" {
-		shortcut = "⌘,"
+		if runtime.GOOS == "darwin" {
+			shortcut = "⌘,"
+		} else {
+			shortcut = "Ctrl+,"
+		}
 	}
 
 	var (

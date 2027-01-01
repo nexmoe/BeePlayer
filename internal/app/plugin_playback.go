@@ -142,7 +142,7 @@ func (h *pluginHostsV2) Stage(_ context.Context, c plugin.HostCall) (plugin.Host
 func playbackSnapshot(c *player.Core) map[string]any {
 	s := c.Info.Snapshot()
 	return map[string]any{"label": c.Label(), "state": s.State, "paused": s.State == model.StatePaused, "position": s.Position, "duration": s.Duration, "speed": s.Speed, "volume": s.Volume, "muted": s.Muted,
-		"title": s.Title, "mediaTitle": s.MediaTitle, "url": s.CurrentURL, "mediaKey": s.WatchLaterHash, "videoWidth": s.VideoWidth, "videoHeight": s.VideoHeight, "videoHDR": s.VideoHDR, "hdrFormat": s.HDRFormat, "doviProfile": s.DoviProfile, "fps": s.FPS,
+		"title": s.DisplayTitle(false), "mediaTitle": s.MediaTitle, "url": s.CurrentURL, "mediaKey": s.WatchLaterHash, "videoWidth": s.VideoWidth, "videoHeight": s.VideoHeight, "videoHDR": s.VideoHDR, "hdrFormat": s.HDRFormat, "doviProfile": s.DoviProfile, "fps": s.FPS,
 		"videoTracks": s.VideoTracks, "audioTracks": s.AudioTracks, "subTracks": s.SubTracks, "chapters": s.Chapters, "playlist": s.Playlist}
 }
 

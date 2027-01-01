@@ -27,6 +27,9 @@ func writeTestPluginBundle(t *testing.T, pluginsDir, dirName string, manifest ma
 	if err := os.MkdirAll(bundleDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if _, ok := manifest["beeplayerApiVersion"]; !ok {
+		manifest["beeplayerApiVersion"] = 1
+	}
 	rawManifest, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +53,7 @@ func writeTestPluginBundle(t *testing.T, pluginsDir, dirName string, manifest ma
 	}
 }
 
-func TestV4IINAPreferencesAndHelpPageSheet(t *testing.T) {
+func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 	pluginsDir := t.TempDir()
 	writeTestPluginBundle(t, pluginsDir, "io.iina.prefs-demo.iinaplugin", map[string]any{
 		"name":            "Prefs Demo",
@@ -126,26 +129,26 @@ func TestV4IINAPreferencesAndHelpPageSheet(t *testing.T) {
 		t.Fatalf("unexpected surface host state: %+v", st)
 	}
 	preload := host.PreloadScript()
-	if !strings.Contains(preload, "ENABLE_IINA_PREFS = true") || !strings.Contains(preload, "iinaBridge.preferences") {
-		t.Fatalf("expected EnableIINAPreferences preload bridge, got %s", preload)
+	if !strings.Contains(preload, "ENABLE_PREFS = true") || !strings.Contains(preload, "window.beeplayer.preferences") {
+		t.Fatalf("expected EnablePreferences preload bridge, got %s", preload)
 	}
 	rendered := host.RenderedHTML()
 	if !strings.Contains(rendered, "--bp-canvas") || !strings.Contains(rendered, "--bp-brand") || !strings.Contains(rendered, "Content-Security-Policy") {
 		t.Fatalf("expected Kubai CSS tokens and CSP in RenderedHTML: %s", rendered)
 	}
 
-	// Simulate window.iina.preferences.set & sync over the surface HTTP endpoint.
-	setReq := httptest.NewRequest(http.MethodPost, "/.beeplayer-message", bytes.NewBufferString(`{"name":"__iina_pref_set","data":{"key":"autoPlay","value":false}}`))
+	// Simulate window.beeplayer.preferences.set & sync over the surface HTTP endpoint.
+	setReq := httptest.NewRequest(http.MethodPost, "/.beeplayer-message", bytes.NewBufferString(`{"name":"__bp_pref_set","data":{"key":"autoPlay","value":false}}`))
 	setRec := httptest.NewRecorder()
 	host.ServeHTTP(setRec, setReq)
 	if setRec.Code != http.StatusNoContent {
-		t.Fatalf("__iina_pref_set status = %d, want 204", setRec.Code)
+		t.Fatalf("__bp_pref_set status = %d, want 204", setRec.Code)
 	}
-	syncReq := httptest.NewRequest(http.MethodPost, "/.beeplayer-message", bytes.NewBufferString(`{"name":"__iina_pref_sync","data":{}}`))
+	syncReq := httptest.NewRequest(http.MethodPost, "/.beeplayer-message", bytes.NewBufferString(`{"name":"__bp_pref_sync","data":{}}`))
 	syncRec := httptest.NewRecorder()
 	host.ServeHTTP(syncRec, syncReq)
 	if syncRec.Code != http.StatusNoContent {
-		t.Fatalf("__iina_pref_sync status = %d, want 204", syncRec.Code)
+		t.Fatalf("__bp_pref_sync status = %d, want 204", syncRec.Code)
 	}
 
 	rawPrefs, err := os.ReadFile(filepath.Join(pluginsDir, ".preferences", "io.iina.prefs-demo.json"))
@@ -178,8 +181,8 @@ func TestV4IINAPreferencesAndHelpPageSheet(t *testing.T) {
 	if helpHost == nil || helpHost.State().Asset != "docs/help.html" {
 		t.Fatalf("expected help host with docs/help.html, got %v", helpHost)
 	}
-	if strings.Contains(helpHost.PreloadScript(), "ENABLE_IINA_PREFS = true") {
-		t.Fatal("helpPage should not enable iina.preferences bridge")
+	if strings.Contains(helpHost.PreloadScript(), "ENABLE_PREFS = true") {
+		t.Fatal("helpPage should not enable beeplayer.preferences bridge")
 	}
 	if err := tt.Click("Close Plugin Page"); err != nil {
 		t.Fatalf("close help sheet: %v", err)
@@ -576,11 +579,14 @@ func TestV4UISlotsOverridesWinnerSwitchAndReset(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Switch to Tab 1 ("UI Slots & Overrides").
-	if err := tt.Click("UI Slots & Overrides"); err != nil {
-		t.Fatalf("click UI Slots & Overrides tab: %v", err)
+	if _, ok := tt.Find("Plugin Page Tabs"); ok {
+		t.Fatal("expected a single plugin page without tabs")
 	}
-	tt.Frame()
+	for _, heading := range []string{"Installed Plugins", "Plugin Store", "On-Demand Extensions", "Modified & Conflicting UI Slots"} {
+		if !tt.HasText(heading) {
+			t.Fatalf("plugin page missing section %q", heading)
+		}
+	}
 
 	// Protected Chrome badges must be displayed.
 	for _, prot := range []string{
@@ -598,6 +604,13 @@ func TestV4UISlotsOverridesWinnerSwitchAndReset(t *testing.T) {
 	if !tt.HasText(pluginui.SlotMainStageOverlay) || !tt.HasText("Conflict") {
 		t.Fatalf("expected conflicting slot %q with Conflict badge, texts=%v", pluginui.SlotMainStageOverlay, tt.Texts())
 	}
+
+	w.searchQuery.Set("UI Slots & Overrides")
+	tt.Frame()
+	if err := tt.Click("UI Slots & Overrides — Plugins"); err != nil {
+		t.Fatalf("open UI slots from settings search: %v", err)
+	}
+	tt.Frame()
 
 	// Switch winning plugin to com.beta.overlay via UI button.
 	if err := tt.Click("Select Winner " + pluginui.SlotMainStageOverlay + " com.beta.overlay"); err != nil {
@@ -627,26 +640,10 @@ func TestV4UISlotsOverridesWinnerSwitchAndReset(t *testing.T) {
 		t.Fatalf("expected automatic winner com.alpha.overlay after reset, got %+v", resolved.ReplacedBy)
 	}
 
-	// Switch to Tab 2 ("Extensions (extman)") and back to Tab 0 ("Installed & Store").
-	if err := tt.Click("Extensions (extman)"); err != nil {
-		t.Fatalf("click Extensions tab: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("Managed Extensions") {
-		t.Fatal("expected Managed Extensions visible on Tab 2")
-	}
-	if err := tt.Click("Installed & Store"); err != nil {
-		t.Fatalf("click Installed & Store tab: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("Installed Plugins") {
-		t.Fatal("expected Installed Plugins visible back on Tab 0")
-	}
-
 	assertReactiveClean(t, tt)
 }
 
-func TestV4PermissionBadgesDiffModalAndDualSourceStore(t *testing.T) {
+func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 	pluginsDir := t.TempDir()
 	writeTestPluginBundle(t, pluginsDir, "org.bee.perms.iinaplugin", map[string]any{
 		"name":                "Tiered Perms Plugin",
@@ -729,10 +726,7 @@ func TestV4PermissionBadgesDiffModalAndDualSourceStore(t *testing.T) {
 
 	// Verify dual-source compatibility badges and capability pills render on store cards.
 	for _, want := range []string{
-		"IINA Compatible",
-		"BeePlayer v2",
-		"Dual Platform",
-		"subtitle",
+		"BeePlayer",
 		"sdui",
 		"gpu-hud",
 		"scrobble",
@@ -854,9 +848,9 @@ func TestV4ProtectedChromePagePluginCannotBeReplacedOrHidden(t *testing.T) {
 		PluginSlots: slots,
 	})
 
-	// Genuine PagePlugin must remain intact with its 4 exact sections.
+	// Colliding plugins cannot change the built-in plugin page.
 	pluginPage := w.pagesByID[PagePlugin]
-	if pluginPage == nil || len(pluginPage.Sections) != 4 {
+	if pluginPage == nil || len(pluginPage.Sections) != 3 {
 		t.Fatalf("PagePlugin was corrupted: %+v", pluginPage)
 	}
 	if pluginPage.Sections[0].ID != sectionID(PagePlugin, "Installed Plugins") {
@@ -876,6 +870,112 @@ func TestV4ProtectedChromePagePluginCannotBeReplacedOrHidden(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("Installed Plugins Card"); !ok {
 		t.Fatal("expected genuine Installed Plugins Card on PagePlugin")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestPluginSettingsCardAndSave(t *testing.T) {
+	const id = "org.test.charts"
+	dir := t.TempDir()
+	writeTestPluginBundle(t, dir, id+".iinaplugin", map[string]any{
+		"name": "Charts", "identifier": id, "version": "1", "beeplayerApiVersion": 2,
+		"author": map[string]any{"name": "Bee"}, "entry": "index.js",
+		"settingsSchema": map[string]any{
+			"page": map[string]any{"id": PagePlugin, "title": "Chart Preferences"},
+			"sections": []any{map[string]any{
+				"id": "charts", "title": "Charts on Home",
+				"items": []any{
+					map[string]any{"key": "visible", "type": "toggle", "title": "Show charts", "default": true},
+					map[string]any{"key": "layout", "type": "select", "title": "Layout", "default": "rank", "options": []any{
+						map[string]any{"value": "rank", "label": "Ranking"},
+						map[string]any{"value": "shelf", "label": "Poster shelf"},
+					}},
+				},
+			}},
+		},
+	}, nil)
+	mgr, err := plugin.NewManager(dir, plugin.InstanceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	if err := mgr.Enable(id); err != nil {
+		t.Fatal(err)
+	}
+	plug := mgr.Plugins()[0]
+	type change struct {
+		key   string
+		value any
+	}
+	var edits []change
+	reject := false
+	w := New(SettingsDeps{Plugins: mgr, PluginsDir: dir, OnPluginSettingChanged: func(pluginID, key string, value any) error {
+		if pluginID != id {
+			t.Fatalf("wrong plugin %s", pluginID)
+		}
+		edits = append(edits, change{key, value})
+		if reject {
+			return errors.New("settings disk busy")
+		}
+		return nil
+	}})
+	w.SelectPage(PagePlugin)
+	tt := ui.NewTester(w.EmbeddedView(), 1040, 900)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v", label, err)
+		}
+		tt.Frame()
+	}
+	click("Plugin Settings Charts")
+	if w.SelectedPage() != "plugin:"+id || !tt.HasText("Charts on Home") || len(edits) != 0 {
+		t.Fatalf("incorrect initial page or writes: %s, %v", w.SelectedPage(), edits)
+	}
+	click("Show charts")
+	clickSelectOption(t, tt, "Layout", "Poster shelf")
+	if !slices.Equal(edits, []change{{"visible", false}, {"layout", "shelf"}}) || w.pluginPrefs.Get(plug, "layout", nil) != "shelf" {
+		t.Fatalf("first changes did not reach host: %v", edits)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".preferences", id+".json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preferences were written twice: %v", err)
+	}
+	reject = true
+	click("Show charts")
+	tt.Frame()
+	if w.pluginPrefs.Get(plug, "visible", nil) != false || len(edits) != 3 || !tt.HasText("Could not save plugin settings. settings disk busy") {
+		t.Fatalf("failed change did not roll back: %v, %v", edits, tt.Texts())
+	}
+	reject = false
+	click("Show charts")
+	if w.pluginPrefs.Get(plug, "visible", nil) != true || len(edits) != 4 || tt.HasText("Could not save plugin settings. settings disk busy") {
+		t.Fatalf("retry did not restore switch: %v", edits)
+	}
+	w.SelectPage(PagePlugin)
+	tt.Resize(390, 800)
+	tt.Frame()
+	click("Plugin Settings Charts")
+	if w.SelectedPage() != "plugin:"+id || !tt.HasText("Charts on Home") || len(edits) != 4 {
+		t.Fatalf("compact settings navigation failed: %s, %v", w.SelectedPage(), edits)
+	}
+	reject = true
+	clickSelectOption(t, tt, "Layout", "Ranking")
+	tt.Frame()
+	if w.pluginPrefs.Get(plug, "layout", nil) != "shelf" || !tt.HasText("Poster shelf") || len(edits) != 5 {
+		t.Fatalf("failed layout change was not rolled back: %v, %v", edits, tt.Texts())
+	}
+	if err := mgr.Disable(id); err != nil {
+		t.Fatal(err)
+	}
+	w.Plugins().RefreshInstalled()
+	tt.Frame()
+	if w.SelectedPage() != PagePlugin || tt.HasText("Chart Preferences") || len(w.Search("Show charts")) != 0 {
+		t.Fatalf("missing plugin fallback: %q %v", w.SelectedPage(), w.Search("Show charts"))
+	}
+	if _, found := tt.Find("Plugin Settings Charts"); found {
+		t.Fatal("disabled plugin still shows settings action")
 	}
 	assertReactiveClean(t, tt)
 }

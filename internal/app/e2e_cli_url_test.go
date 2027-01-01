@@ -25,7 +25,7 @@ import (
 
 // surface: macOS CLI, Unix socket, URL dispatch and live libmpv.
 func TestCLIURLAndInspectorE2E(t *testing.T) {
-	t.Run("user opens a file and streamed audio from the CLI and opens both URL schemes", func(t *testing.T) {
+	t.Run("user opens a file, streamed audio, and BeePlayer deep links from the CLI", func(t *testing.T) {
 		// Given an isolated app, a real Unix socket, the compiled CLI and libmpv.
 		if runtime.GOOS != "darwin" {
 			t.Skip("requires macOS")
@@ -158,7 +158,7 @@ func TestCLIURLAndInspectorE2E(t *testing.T) {
 			speed float64
 		}{
 			{"beeplayer://weblink?mpv_speed=1.5&url=" + url.QueryEscape(media), 1.5},
-			{"iina://open?new_window=1&url=" + url.QueryEscape(media), 1},
+			{"beeplayer://open?new_window=1&url=" + url.QueryEscape(media), 1},
 		} {
 			run(nil, link.raw)
 			core = app.Players.Active()
@@ -267,7 +267,7 @@ func buildE2ECLI(t *testing.T, ctx context.Context) string {
 		for _, kind := range types {
 			schemes = append(schemes, kind.Schemes...)
 		}
-		if !slices.Contains(schemes, "beeplayer") || !slices.Contains(schemes, "iina") {
+		if !slices.Contains(schemes, "beeplayer") || slices.Contains(schemes, "iina") {
 			t.Fatalf("bundle URL scheme declarations = %v", schemes)
 		}
 		t.Log("using the temporary BeePlayer.app's packaged CLI")

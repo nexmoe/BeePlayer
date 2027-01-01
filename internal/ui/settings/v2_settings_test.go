@@ -59,34 +59,34 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 
 	// All v0.2 preference keys must be indexed on their dedicated pages with zero duplicates.
 	wantKeys := map[config.Key]string{
-		config.KeyActionAfterLaunch:             PageGeneral,
-		config.KeyLibraryAutoScan:               PageLibrary,
-		config.KeyTmdbMirrorURL:                 PageLibrary,
-		config.KeyTmdbImageMirrorURL:            PageLibrary,
-		config.KeyScraperBangumiEnabled:         PageLibrary,
-		config.KeyScraperTVmazeEnabled:          PageLibrary,
-		config.KeyScraperITunesEnabled:          PageLibrary,
-		config.KeyBangumiMirrorURL:              PageLibrary,
-		config.KeySkipIntroMode:                 PagePlayback,
-		config.KeySkipOutroMode:                 PagePlayback,
-		config.KeyMediaServerMaxBitrateMbps:     PagePlayback,
-		config.KeyDownloadDir:                   PageLibrary,
-		config.KeyDownloadConcurrency:           PageLibrary,
-		config.KeyDownloadSpeedLimitKB:          PageLibrary,
-		config.KeyDownloadPauseDuringPlayback:   PageLibrary,
-		config.KeyDownloadDeleteOnWatched:       PageLibrary,
-		config.KeyCloudSyncEnabled:              PageLibrary,
-		config.KeyCloudSyncSourceID:             PageLibrary,
-		config.KeyCloudSyncPath:                 PageLibrary,
-		config.KeyRenderMode:                    PageVideo,
-		config.KeyShowHdrBadge:                  PageVideo,
-		config.KeyHdrScopesEnabled:              PageVideo,
-		config.KeyHdrScopesMode:                 PageVideo,
-		config.KeyEnableToneMapping:             PageVideo,
-		config.KeyToneMappingAlgorithm:          PageVideo,
-		config.KeySubHdrPeak:                    PageSubtitles,
-		config.KeyImageSubsHdrPeak:              PageSubtitles,
-		config.KeyProtectBitmapSubPos:           PageSubtitles,
+		config.KeyActionAfterLaunch:           PageGeneral,
+		config.KeyLibraryAutoScan:             PageLibrary,
+		config.KeyTmdbMirrorURL:               PageLibrary,
+		config.KeyTmdbImageMirrorURL:          PageLibrary,
+		config.KeyScraperBangumiEnabled:       PageLibrary,
+		config.KeyScraperTVmazeEnabled:        PageLibrary,
+		config.KeyScraperITunesEnabled:        PageLibrary,
+		config.KeyBangumiMirrorURL:            PageLibrary,
+		config.KeySkipIntroMode:               PagePlayback,
+		config.KeySkipOutroMode:               PagePlayback,
+		config.KeyMediaServerMaxBitrateMbps:   PagePlayback,
+		config.KeyDownloadDir:                 PageLibrary,
+		config.KeyDownloadConcurrency:         PageLibrary,
+		config.KeyDownloadSpeedLimitKB:        PageLibrary,
+		config.KeyDownloadPauseDuringPlayback: PageLibrary,
+		config.KeyDownloadDeleteOnWatched:     PageLibrary,
+		config.KeyCloudSyncEnabled:            PageLibrary,
+		config.KeyCloudSyncSourceID:           PageLibrary,
+		config.KeyCloudSyncPath:               PageLibrary,
+		config.KeyRenderMode:                  PageVideo,
+		config.KeyShowHdrBadge:                PageVideo,
+		config.KeyHdrScopesEnabled:            PageVideo,
+		config.KeyHdrScopesMode:               PageVideo,
+		config.KeyEnableToneMapping:           PageVideo,
+		config.KeyToneMappingAlgorithm:        PageVideo,
+		config.KeySubHdrPeak:                  PageSubtitles,
+		config.KeyImageSubsHdrPeak:            PageSubtitles,
+		config.KeyProtectBitmapSubPos:         PageSubtitles,
 	}
 	indexed := make(map[config.Key]string)
 	for _, e := range w.searchIndex.Entries() {
@@ -614,9 +614,16 @@ func TestV2LibraryPageOverviewTMDBAndArtworkCache(t *testing.T) {
 		t.Fatalf("expected friendly no-scrapers notice, got err=%v status=%q", w.Library().scrapeIsErr.Peek(), w.Library().scrapeStatus.Peek())
 	}
 
-	// 3. Artwork & Poster Cache badge shows non-zero MB and clears cleanly.
+	// Verify Media & Sync no longer renders Artwork Cache (relocated to Storage).
+	if tt.HasText("Clear Artwork Cache") {
+		t.Fatal("Library page should no longer contain Clear Artwork Cache")
+	}
+
+	// 3. Artwork & Poster Cache now lives on Storage: badge shows non-zero MB and clears cleanly.
+	w.SelectPage(PageStorage)
+	tt.Frame()
 	if _, ok := scrollUntilVisible(tt, "Clear Artwork Cache", 14); !ok {
-		t.Fatal("Clear Artwork Cache button not found on Library page")
+		t.Fatal("Clear Artwork Cache button not found on Storage page")
 	}
 	if got := w.utilitiesState.artworkCacheMB.Peek(); got == "0.00 MB" {
 		t.Fatalf("expected non-zero artwork cache size before clear, got %q", got)
@@ -646,11 +653,14 @@ func TestV2DownloadsPageSettingsAndStorageCleanliness(t *testing.T) {
 	tt := ui.NewTester(w.View(), 960, 760)
 	t.Cleanup(tt.Close)
 
-	// Storage must no longer contain Offline Downloads or Artwork Cache.
+	// Storage must not contain Offline Downloads, while hosting consolidated Caches (Artwork & Streaming).
 	w.SelectPage(PageStorage)
 	tt.Frame()
-	if tt.HasText("Offline Downloads") || tt.HasText("Download directory") || tt.HasText("Artwork & poster cache") {
-		t.Fatal("Storage page should not contain Offline Downloads or Artwork Cache")
+	if tt.HasText("Offline Downloads") || tt.HasText("Download directory") {
+		t.Fatal("Storage page should not contain Offline Downloads")
+	}
+	if !tt.HasText("Artwork & poster cache") || !tt.HasText("Streaming Playback Cache") {
+		t.Fatal("Storage page should host Artwork & poster cache and Streaming Playback Cache")
 	}
 
 	// Unified Media & Sync page hosts all 5 Offline Download settings cleanly (and PageDownloads redirects to it).
@@ -879,11 +889,17 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	mgr, err := plugin.NewManager(t.TempDir(), plugin.InstanceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
 	var extChanges atomic.Int32
 	cfg, _ := config.OpenStore("")
 	w := New(SettingsDeps{
 		Config:              cfg,
 		ExtMan:              extMgr,
+		Plugins:             mgr,
 		OnExtensionsChanged: func() { extChanges.Add(1) },
 	})
 	w.SelectPage(PagePlugin)
@@ -892,67 +908,15 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Both managed extensions and the offline import button render.
-	for _, want := range []string{
-		"Managed Extensions",
-		"Install from .zip…",
-		"yt-dlp Resolver",
-		"HDR Analysis Scopes",
-	} {
+	for _, want := range []string{"On-Demand Extensions", "Install from .zip…", "yt-dlp Resolver", "HDR Analysis Scopes"} {
 		if !tt.HasText(want) {
-			t.Fatalf("Plugins page missing managed extension UI text %q", want)
+			t.Fatalf("plugin store missing %q", want)
 		}
 	}
-
-	// Verify single-column full-width Kubai Studio rows flush to the outer card rails (NO double-border inset).
-	wantCardLeft := settingsSidebarWidth + settingsContentPadX
-	wantCardRight := float32(940) - settingsContentPadX
-	listCard, ok := tt.Find("Managed Extensions List")
-	if !ok {
-		t.Fatal("missing Managed Extensions List StudioCard")
-	}
-	assertDIPNear(t, "extListCard.Left", listCard.X, wantCardLeft, 1.0)
-	assertDIPNear(t, "extListCard.Right", listCard.X+listCard.W, wantCardRight, 1.0)
-
-	// No noisy ABI pill or internal ID suffix should clutter the visible row copy.
-	if tt.HasText("ABI 1") {
-		t.Fatal("Managed Extensions rows should not display noisy ABI 1 badge text")
-	}
-	if tt.HasText("(beeplayer.ext.ytdlp)") || tt.HasText("(beeplayer.ext.hdr-scopes)") {
-		t.Fatal("Managed Extensions descriptions should not display raw internal IDs")
-	}
-
-	var prevY float32 = -1
-	var firstX, firstW float32
-	for i, id := range managedExtensionIDs {
-		rowRect, ok := tt.Find("Extension Row " + id)
-		if !ok {
-			t.Fatalf("missing single-column Extension Row %q", id)
-		}
-		assertDIPNear(t, "extRow("+id+").FlushLeft", rowRect.X, wantCardLeft+settingsCardBorderWidth, 1.0)
-		assertDIPNear(t, "extRow("+id+").FlushRight", rowRect.X+rowRect.W, wantCardRight-settingsCardBorderWidth, 1.0)
-		if i == 0 {
-			firstX, firstW = rowRect.X, rowRect.W
-			if rowRect.W < 500 {
-				t.Fatalf("Extension Row %q width = %.1f DIP, expected full-width single column (>= 500 DIP)", id, rowRect.W)
-			}
-		} else {
-			assertDIPNear(t, "extRow("+id+").Left", rowRect.X, firstX, 0.5)
-			assertDIPNear(t, "extRow("+id+").Width", rowRect.W, firstW, 0.5)
-			if rowRect.Y <= prevY {
-				t.Fatalf("Extension Row %q Y=%.1f not stacked below previous row Y=%.1f", id, rowRect.Y, prevY)
-			}
-			if _, ok := tt.Find("Extension Hairline " + id); !ok {
-				t.Fatalf("missing hairline divider before Extension Row %q", id)
-			}
-		}
-		iconRect, ok := tt.Find("Extension Icon " + id)
-		if !ok {
-			t.Fatalf("missing 32x32 Extension Icon %q", id)
-		}
-		assertDIPNear(t, "extIcon("+id+").W", iconRect.W, 32, 0.5)
-		assertDIPNear(t, "extIcon("+id+").H", iconRect.H, 32, 0.5)
-		prevY = rowRect.Y
+	first, firstOK := tt.Find("Store Card " + extman.YTDLP)
+	second, secondOK := tt.Find("Store Card " + extman.HDRScopes)
+	if !firstOK || !secondOK || first.Y != second.Y || first.X == second.X {
+		t.Fatalf("extensions should be peers in the store grid: %+v, %+v", first, second)
 	}
 
 	// Check Updates -> Install yt-dlp v1.0.0 via UI button.
@@ -1011,17 +975,25 @@ func TestV2PluginPageManagedExtensionsLifecycle(t *testing.T) {
 		t.Fatalf("expected HDR Scopes installed via .zip import, err=%v", err)
 	}
 
-	// Remove yt-dlp via UI Remove button.
-	if _, ok := scrollUntilVisible(tt, "Remove yt-dlp Resolver", 16); !ok {
-		t.Fatal("Remove yt-dlp Resolver button not found")
+	var installedPlugin *plugin.ManagedPlugin
+	for _, p := range mgr.Plugins() {
+		if p.Manifest.Identifier == extman.YTDLP {
+			installedPlugin = p
+		}
 	}
-	if err := tt.Click("Remove yt-dlp Resolver"); err != nil {
-		t.Fatalf("click Remove yt-dlp Resolver: %v", err)
+	if installedPlugin == nil || !installedPlugin.Builtin || !installedPlugin.Enabled {
+		t.Fatal("installed extension is missing from plugin manager")
 	}
-	tt.Frame()
+	if err := mgr.Disable(extman.YTDLP); err != nil || mgr.BuiltinEnabled(extman.YTDLP) {
+		t.Fatalf("disable managed extension: %v", err)
+	}
+	if err := w.Plugins().Uninstall(installedPlugin); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := extMgr.Installed(extman.YTDLP); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("expected yt-dlp removed, err=%v", err)
 	}
+
 	if extChanges.Load() < 3 {
 		t.Fatalf("expected OnExtensionsChanged invoked for install/update/import/remove, got %d", extChanges.Load())
 	}
@@ -1246,7 +1218,6 @@ func TestMergedMediaAndSyncPageRedirectsAndSearch(t *testing.T) {
 	for _, want := range []string{
 		"Scanning & Sources",
 		"Metadata Scraping",
-		"Artwork & Poster Cache",
 		"Offline Downloads",
 		"Cloud Sync",
 	} {
@@ -1254,21 +1225,24 @@ func TestMergedMediaAndSyncPageRedirectsAndSearch(t *testing.T) {
 			t.Fatalf("unified Media & Sync page missing section %q", want)
 		}
 	}
+	if tt.HasText("Artwork & Poster Cache") {
+		t.Fatal("Media & Sync page should not contain Artwork & Poster Cache (relocated to Storage)")
+	}
 
 	// Verify hidden status banners do NOT create phantom double gaps between adjacent sections.
-	artCard, okArt := tt.Find("Settings Card " + sectionID(PageLibrary, "Artwork & Poster Cache") + " 0")
+	metaCard, okMeta := tt.Find("Settings Card " + sectionID(PageLibrary, "Metadata Scraping") + " 2")
 	dlCard, okDL := tt.Find("Settings Card " + sectionID(PageLibrary, "Offline Downloads") + " 0")
 	dlCard2, okDL2 := tt.Find("Settings Card " + sectionID(PageLibrary, "Offline Downloads") + " 1")
 	syncCard, okSync := tt.Find("Settings Card " + sectionID(PageLibrary, "Cloud Sync") + " 0")
-	if !okArt || !okDL || !okDL2 || !okSync {
-		t.Fatalf("missing expected cards on Media & Sync page (art=%v dl0=%v dl1=%v sync=%v)", okArt, okDL, okDL2, okSync)
+	if !okMeta || !okDL || !okDL2 || !okSync {
+		t.Fatalf("missing expected cards on Media & Sync page (meta=%v dl0=%v dl1=%v sync=%v)", okMeta, okDL, okDL2, okSync)
 	}
 	// Normal section gap is 20 DIP + ~14-18 DIP section title + 10 DIP title-to-card gap (~46 DIP total).
 	// A phantom empty Frameless section would inflate this by an extra +20 DIP (~66+ DIP).
-	artToDL := dlCard.Y - (artCard.Y + artCard.H)
+	metaToDL := dlCard.Y - (metaCard.Y + metaCard.H)
 	dlToSync := syncCard.Y - (dlCard2.Y + dlCard2.H)
-	if artToDL > 56 {
-		t.Errorf("gap from Artwork card to Offline Downloads card = %.1f DIP, want <= 56 DIP (no phantom banner gap)", artToDL)
+	if metaToDL > 56 {
+		t.Errorf("gap from Metadata Scraping card to Offline Downloads card = %.1f DIP, want <= 56 DIP (no phantom banner gap)", metaToDL)
 	}
 	if dlToSync > 56 {
 		t.Errorf("gap from Offline Downloads card to Cloud Sync card = %.1f DIP, want <= 56 DIP (no phantom banner gap)", dlToSync)

@@ -20,11 +20,14 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/agent"
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/harness"
 	"github.com/nexmoe/BeePlayer/internal/harness/acpcli"
 	"github.com/nexmoe/BeePlayer/internal/harness/mcp"
 	"github.com/nexmoe/BeePlayer/internal/harness/skills"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 )
 
 type aiFeedback struct {
@@ -1319,6 +1322,25 @@ func (as *AIPageState) DeleteSkill(_ context.Context, name string) error {
 
 func (w *SettingsWindow) buildPageAI() *Page {
 	as := w.aiState
+	var mcpSettings []*Item
+	if !platform.IsMobile() {
+		mcpSettings = append(mcpSettings,
+			SwitchRow(w.deps.Config, config.KeyMCPServerEnabled,
+				i18n.T("settings.ai.mcp.localServer"), i18n.T("settings.ai.mcp.localServerDesc"),
+				"mcp", "streamable http", "localhost",
+			).WithIcon("plug"),
+			CustomRow(
+				i18n.T("settings.ai.mcp.clientConfig"), i18n.T("settings.ai.mcp.clientConfigDesc"),
+				w.renderMCPClientConfig, "mcp", "mcp.json", "streamable http",
+			).WithIcon("terminal"),
+		)
+	}
+	mcpSettings = append(mcpSettings, CustomRow(
+		i18n.T("settings.ai.mcp.title"),
+		i18n.T("settings.ai.mcp.desc"),
+		func(rc *renderCtx) { w.renderAISectionMCP(rc, as) },
+		"mcp", "model context protocol", "stdio", "sse", "http", "mcp.json", "tools", "server", "approval",
+	).WithIcon("plug").WithFullWidth())
 	return &Page{
 		ID:              PageAI,
 		Title:           i18n.T("settings.ai.title"),
@@ -1352,14 +1374,7 @@ func (w *SettingsWindow) buildPageAI() *Page {
 			{
 				ID:    sectionID(PageAI, "MCP Servers"),
 				Title: i18n.T("settings.ai.sec.mcp"),
-				Items: []*Item{
-					CustomRow(
-						i18n.T("settings.ai.mcp.title"),
-						i18n.T("settings.ai.mcp.desc"),
-						func(rc *renderCtx) { w.renderAISectionMCP(rc, as) },
-						"mcp", "model context protocol", "stdio", "sse", "http", "mcp.json", "tools", "server", "approval",
-					).WithIcon("plug").WithFullWidth(),
-				},
+				Items: mcpSettings,
 			},
 			{
 				ID:    sectionID(PageAI, "Skills Library"),
@@ -1372,7 +1387,7 @@ func (w *SettingsWindow) buildPageAI() *Page {
 						Keywords:    []string{"skills", "shared", "agents", "claude", "codex", "alma", "privacy"},
 						Render: func(rc *renderCtx) {
 							renderRowShell(rc, "folder-open", i18n.T("settings.ai.skills.shareTitle"), i18n.T("settings.ai.skills.shareDesc"), "", func() {
-								sw := ui.Switch(as.sharedSkills, "").
+								sw := settingsSwitch(rc, as.sharedSkills, "").
 									Label(i18n.T("settings.ai.skills.shareTitle")).
 									Disabled(func() bool { return !as.agentReady.Get() }).
 									OnChange(func() {
@@ -1617,7 +1632,7 @@ func (w *SettingsWindow) renderCLIRow(
 			})
 
 			enSig := ui.NewSignal(hasSaved && saved.Enabled)
-			ui.Switch(enSig, "").
+			settingsSwitch(rc, enSig, "").
 				Label(i18n.Tf("settings.ai.cli.enableLabel", map[string]any{"name": cli.Name})).
 				OnChange(func() {
 					_ = as.ToggleCLI(context.Background(), cli, enSig.Peek())
@@ -1698,21 +1713,11 @@ func (w *SettingsWindow) renderAISectionProviders(rc *renderCtx, as *AIPageState
 					}
 				}
 				if len(byok) == 0 {
-					ui.Box().Style(
-						s.Width(s.Fill),
-						s.Padding(12, 14),
-						s.Radius(10),
-						s.BorderWidth(1),
-						s.Dynamic(func() s.Attr {
-							sc := rc.sc()
-							return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
-						}),
-					).Children(func() {
-						ui.Text(i18n.T("settings.ai.providers.emptyHint")).Style(
-							s.FontSize(12),
-							s.LineHeight(1.4),
-							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-						)
+					emptystate.Render(emptystate.Config{
+						Illustration: emptystate.PluginsIllustration(),
+						Title:        i18n.T("settings.ai.providers.emptyHint"),
+						Colors:       settingsEmptyStatePalette(rc.sc),
+						Compact:      true,
 					})
 					return
 				}
@@ -1783,14 +1788,14 @@ func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState) {
 					s.FontSize(12),
 					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 				)
-				ui.SelectNamed(as.providerPreset, presetValues, func(v string) string {
+				settingsSelectNamed(rc, as.providerPreset, presetValues, func(v string) string {
 					if lbl, ok := presetLabels[v]; ok {
 						return lbl
 					}
 					return v
 				}).
 					Label(i18n.T("settings.ai.providers.presetLabel")).
-					Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc)).
+					Style(s.Width(s.Fill), s.MinWidth(0)).
 					OnChange(func() {
 						as.SelectPreset(as.providerPreset.Peek())
 					})
@@ -1802,14 +1807,14 @@ func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState) {
 					s.FontSize(12),
 					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 				)
-				ui.SelectNamed(as.providerPreset, presetValues, func(v string) string {
+				settingsSelectNamed(rc, as.providerPreset, presetValues, func(v string) string {
 					if lbl, ok := presetLabels[v]; ok {
 						return lbl
 					}
 					return v
 				}).
 					Label(i18n.T("settings.ai.providers.presetLabel")).
-					Style(s.Grow(1), kubaiSelectStyle(rc.sc)).
+					Style(s.Grow(1)).
 					OnChange(func() {
 						as.SelectPreset(as.providerPreset.Peek())
 					})
@@ -1974,7 +1979,7 @@ func (w *SettingsWindow) renderProviderCard(
 			})
 
 			enSig := ui.NewSignal(cfg.Enabled)
-			ui.Switch(enSig, "").
+			settingsSwitch(rc, enSig, "").
 				Label(i18n.Tf("settings.ai.providers.enableLabel", map[string]any{"name": cfg.Name})).
 				OnChange(func() {
 					_ = as.ToggleProvider(context.Background(), cfg, enSig.Peek())
@@ -2143,6 +2148,44 @@ func formatContextWindow(tokens int) string {
 	return fmt.Sprintf("%d ctx", tokens)
 }
 
+func (w *SettingsWindow) renderMCPClientConfig(rc *renderCtx) {
+	title := i18n.T("settings.ai.mcp.clientConfig")
+	copyLabel := i18n.T("settings.ai.mcp.copyClientConfig")
+	label := ui.NewSignal(copyLabel)
+	renderRowShell(rc, "terminal", title, i18n.T("settings.ai.mcp.clientConfigDesc"), "", func() {
+		ui.Button(label).Label(copyLabel).OnClick(func() {
+			var url, authorization string
+			if w.deps.MCPHTTPConnection != nil {
+				url, authorization = w.deps.MCPHTTPConnection()
+			}
+			if url == "" {
+				label.Set(i18n.T("settings.ai.mcp.localServerUnavailable"))
+				return
+			}
+			raw, _ := json.MarshalIndent(map[string]any{
+				"mcpServers": map[string]any{
+					"beeplayer": map[string]any{
+						"type":    "http",
+						"url":     url,
+						"headers": map[string]string{"Authorization": authorization},
+					},
+				},
+			}, "", "  ")
+			w.mu.Lock()
+			uiCtx := w.uiCtx
+			w.mu.Unlock()
+			if uiCtx != nil {
+				uiCtx.WriteClipboard(string(raw))
+			} else if mygo.App.IsReady() {
+				mygo.Clipboard.WriteText(string(raw))
+			} else {
+				return
+			}
+			label.Set(i18n.T("settings.ai.mcp.clientConfigCopied"))
+		})
+	})
+}
+
 func (w *SettingsWindow) renderAISectionMCP(rc *renderCtx, as *AIPageState) {
 	ui.Dynamic(func() {
 		if !as.agentReady.Get() {
@@ -2209,21 +2252,11 @@ func (w *SettingsWindow) renderAISectionMCP(rc *renderCtx, as *AIPageState) {
 			ui.Dynamic(func() {
 				srvs := as.mcpServers.Get()
 				if len(srvs) == 0 {
-					ui.Box().Style(
-						s.Width(s.Fill),
-						s.Padding(12, 14),
-						s.Radius(10),
-						s.BorderWidth(1),
-						s.Dynamic(func() s.Attr {
-							sc := rc.sc()
-							return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
-						}),
-					).Children(func() {
-						ui.Text(i18n.T("settings.ai.mcp.emptyHint")).Style(
-							s.FontSize(12),
-							s.LineHeight(1.4),
-							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-						)
+					emptystate.Render(emptystate.Config{
+						Illustration: emptystate.PluginsIllustration(),
+						Title:        i18n.T("settings.ai.mcp.emptyHint"),
+						Colors:       settingsEmptyStatePalette(rc.sc),
+						Compact:      true,
 					})
 					return
 				}
@@ -2301,12 +2334,12 @@ func (w *SettingsWindow) renderMCPForm(rc *renderCtx, as *AIPageState) {
 					s.FontSize(12),
 					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 				)
-				ui.SelectNamed(as.mcpTransport, transports, func(v string) string {
+				settingsSelectNamed(rc, as.mcpTransport, transports, func(v string) string {
 					if lbl, ok := transportLabels[v]; ok {
 						return lbl
 					}
 					return v
-				}).Label(i18n.T("settings.ai.mcp.transportLabel")).Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+				}).Label(i18n.T("settings.ai.mcp.transportLabel")).Style(s.Width(s.Fill), s.MinWidth(0))
 			})
 		} else {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -2315,12 +2348,12 @@ func (w *SettingsWindow) renderMCPForm(rc *renderCtx, as *AIPageState) {
 					s.FontSize(12),
 					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 				)
-				ui.SelectNamed(as.mcpTransport, transports, func(v string) string {
+				settingsSelectNamed(rc, as.mcpTransport, transports, func(v string) string {
 					if lbl, ok := transportLabels[v]; ok {
 						return lbl
 					}
 					return v
-				}).Label(i18n.T("settings.ai.mcp.transportLabel")).Style(s.Grow(1), kubaiSelectStyle(rc.sc))
+				}).Label(i18n.T("settings.ai.mcp.transportLabel")).Style(s.Grow(1))
 			})
 		}
 
@@ -2345,12 +2378,12 @@ func (w *SettingsWindow) renderMCPForm(rc *renderCtx, as *AIPageState) {
 					s.FontSize(12),
 					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 				)
-				ui.SelectNamed(as.mcpApproval, approvals, func(v string) string {
+				settingsSelectNamed(rc, as.mcpApproval, approvals, func(v string) string {
 					if lbl, ok := approvalLabels[v]; ok {
 						return lbl
 					}
 					return v
-				}).Label(i18n.T("settings.ai.mcp.approvalLabel")).Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+				}).Label(i18n.T("settings.ai.mcp.approvalLabel")).Style(s.Width(s.Fill), s.MinWidth(0))
 			})
 		} else {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -2359,12 +2392,12 @@ func (w *SettingsWindow) renderMCPForm(rc *renderCtx, as *AIPageState) {
 					s.FontSize(12),
 					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 				)
-				ui.SelectNamed(as.mcpApproval, approvals, func(v string) string {
+				settingsSelectNamed(rc, as.mcpApproval, approvals, func(v string) string {
 					if lbl, ok := approvalLabels[v]; ok {
 						return lbl
 					}
 					return v
-				}).Label(i18n.T("settings.ai.mcp.approvalLabel")).Style(s.Grow(1), kubaiSelectStyle(rc.sc))
+				}).Label(i18n.T("settings.ai.mcp.approvalLabel")).Style(s.Grow(1))
 			})
 		}
 
@@ -2521,7 +2554,7 @@ func (w *SettingsWindow) renderMCPRow(
 			})
 
 			enSig := ui.NewSignal(srv.Enabled)
-			ui.Switch(enSig, "").
+			settingsSwitch(rc, enSig, "").
 				Label(i18n.Tf("settings.ai.mcp.enableLabel", map[string]any{"name": srv.Name})).
 				OnChange(func() {
 					_ = as.ToggleMCP(context.Background(), srv, enSig.Peek())
@@ -2672,21 +2705,11 @@ func (w *SettingsWindow) renderAISectionSkills(rc *renderCtx, as *AIPageState) {
 			ui.Dynamic(func() {
 				list := as.skillsList.Get()
 				if len(list) == 0 {
-					ui.Box().Style(
-						s.Width(s.Fill),
-						s.Padding(12, 14),
-						s.Radius(10),
-						s.BorderWidth(1),
-						s.Dynamic(func() s.Attr {
-							sc := rc.sc()
-							return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
-						}),
-					).Children(func() {
-						ui.Text(i18n.T("settings.ai.skills.emptyHint")).Style(
-							s.FontSize(12),
-							s.LineHeight(1.4),
-							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-						)
+					emptystate.Render(emptystate.Config{
+						Illustration: emptystate.PluginsIllustration(),
+						Title:        i18n.T("settings.ai.skills.emptyHint"),
+						Colors:       settingsEmptyStatePalette(rc.sc),
+						Compact:      true,
 					})
 					return
 				}
@@ -2874,7 +2897,7 @@ func (w *SettingsWindow) renderSkillRow(rc *renderCtx, as *AIPageState, sk skill
 						s.FontSize(11.5),
 						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 					)
-					ui.Switch(pinSig, "").
+					settingsSwitch(rc, pinSig, "").
 						Label(i18n.Tf("settings.ai.skills.pinLabel", map[string]any{"name": sk.Name})).
 						OnChange(func() {
 							_ = as.SetSkillPinned(context.Background(), sk.Name, pinSig.Peek())
@@ -2887,7 +2910,7 @@ func (w *SettingsWindow) renderSkillRow(rc *renderCtx, as *AIPageState, sk skill
 						s.FontSize(11.5),
 						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 					)
-					ui.Switch(enSig, "").
+					settingsSwitch(rc, enSig, "").
 						Label(i18n.Tf("settings.ai.skills.enableLabel", map[string]any{"name": sk.Name})).
 						OnChange(func() {
 							_ = as.SetSkillEnabled(context.Background(), sk.Name, enSig.Peek())
@@ -3018,7 +3041,7 @@ func renderLabeledSwitch(rc *renderCtx, label string, sig *ui.Signal[bool], onCh
 			s.FontSize(12),
 			s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 		)
-		sw := ui.Switch(sig, "").Label(label)
+		sw := settingsSwitch(rc, sig, "").Label(label)
 		if onChange != nil {
 			sw.OnChange(onChange)
 		}

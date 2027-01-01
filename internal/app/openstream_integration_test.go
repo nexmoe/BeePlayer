@@ -2,6 +2,7 @@ package app
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/nexmoe/BeePlayer/internal/library"
@@ -37,14 +38,15 @@ func TestOpenStreamLive(t *testing.T) {
 		posters := 0
 		loaded := false
 		for _, row := range rows {
-			if row.Kind != "video" || !library.DecodeMediaMetadata(row.MetadataJSON).Live {
+			meta := library.DecodeMediaMetadata(row.MetadataJSON)
+			if row.Kind != "video" || !meta.Live || meta.PluginLibrary == nil || len(meta.PluginLibrary.Categories) != 1 || meta.PluginLibrary.Categories[0].Label != "电视直播" || len(meta.PluginLibrary.Filters) == 0 {
 				t.Fatalf("missing channel metadata for %s", row.Title)
 			}
 			if row.PosterKey == "" {
 				continue
 			}
 			posters++
-			if !loaded && posters <= 8 {
+			if !loaded && posters <= 10 && !strings.Contains(row.PosterKey, "i.imgur.com") {
 				if _, err := a.Library.Artwork.Get(t.Context(), row.PosterKey, library.ArtworkCard); err == nil {
 					t.Logf("loaded poster for %s", row.Title)
 					loaded = true

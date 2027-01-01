@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 	"io/fs"
 	"net/url"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
@@ -56,6 +59,7 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 	}
 	s.Main = mainwin.New(core, a.Config, s.Sidebar, mainActions)
 	s.Mini = miniplayer.New(core, a.Config, a.Actions)
+	s.Mini.SetPosterLoader(s.Sidebar.PosterLoader())
 	oldCommand := core.Input.IINACommand
 	core.Input.IINACommand = func(cmd string) bool {
 		if a.handleCommand(core, cmd) {
@@ -80,35 +84,65 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 }
 
 func (a *Application) openFiles(paths []string, invert bool) {
+	if err := a.openFilesWithResult(paths, invert); err != nil {
+		logger.Default().Logf(logger.General, logger.LevelWarning, "open: %v", err)
+	}
+}
+
+func (a *Application) openFilesWithResult(paths []string, invert bool) error {
+	mediaPaths, subtitles, expandedDir := prepareOpenedPaths(paths)
+	if len(mediaPaths) == 0 {
+		if len(subtitles) > 0 {
+			if core := a.Players.Active(); core != nil && core.Info.Snapshot().State != model.StateShutDown {
+				for _, sub := range subtitles {
+					_ = core.LoadExternalSubtitle(sub)
+				}
+				a.presentOpenSession(core)
+			}
+		}
+		return nil
+	}
+	paths = mediaPaths
+
 	newWindow := a.Config.Bool(config.KeyAlwaysOpenInNewWindow) != invert
 	separate := newWindow && !a.Config.Bool(config.KeyGroupSimultaneousOpensInPlaylist)
+	if expandedDir || len(subtitles) > 0 {
+		separate = false
+	}
 	if separate && !a.Config.Bool(config.KeyAllowDuplicatePlayers) {
 		pending := make([]string, 0, len(paths))
 		for _, path := range paths {
 			if core := a.Players.PlayingURL(path); core != nil {
 				a.Players.SetActive(core)
-				if session := a.Sessions[core.ID]; session != nil {
-					if core.Info.Snapshot().InMiniPlayer {
-						session.Mini.Show()
-					} else {
-						session.Main.Show()
-					}
-				}
+				a.presentOpenSession(core)
 			} else {
 				pending = append(pending, path)
 			}
 		}
 		paths = pending
 		if len(paths) == 0 {
-			return
+			return nil
 		}
 	}
-	if newWindow && !separate {
+	hasMedia := false
+	for _, p := range paths {
+		if _, ok := pluginPackagePath(p); !ok {
+			hasMedia = true
+			break
+		}
+	}
+	if newWindow && !separate && hasMedia {
 		a.Players.NewPlayerCore()
 	}
 	if _, err := a.openRequest(ipc.OpenRequest{Files: paths, SeparateWindows: separate}); err != nil {
-		logger.Default().Logf(logger.General, logger.LevelWarning, "open: %v", err)
+		return err
 	}
+	if len(subtitles) > 0 {
+		if core := a.Players.Active(); core != nil {
+			attachSubtitlesOnLoad(core, subtitles)
+		}
+	}
+	return nil
 }
 
 func (a *Application) openRecent(location string) {
@@ -189,9 +223,18 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	h.enableNative()
 	h.off = append(h.off, mygo.Theme.OnUpdated(func() { h.dark.Store(mygo.Theme.IsDark()); h.themeChanged() }), mygo.App.OnLocaleChanged(h.localeChanged))
 	a.Players.Deps.OnAudioLoaded = a.autoEnterMusicMode
+	a.Players.Deps.LoadArtwork = func(ctx context.Context, key string) ([]byte, error) {
+		if a.Library == nil || a.Library.Artwork == nil {
+			return nil, fs.ErrNotExist
+		}
+		return a.Library.Artwork.Get(ctx, key, library.ArtworkOriginal)
+	}
 	a.Players.Deps.OnPlaybackClose = func(c *player.Core) {
 		mygo.App.WhenReady(func() {
 			if s := a.Sessions[c.ID]; s != nil {
+				if platform.IsSingleWindow() && a.WelcomeWindow != nil {
+					a.WelcomeWindow.DetachPlayer(nil)
+				}
 				s.Main.Close()
 				s.Mini.Close()
 			}
@@ -213,8 +256,8 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		}
 	}
 	a.Actions.OpenURLWindow = func(newWindow bool) {
-		a.OpenURLWindow.OnOpenURL = func(raw string, enqueue bool) {
-			c := a.Players.ActiveOrNewForMenuAction(newWindow)
+		onOpen := func(raw string, enqueue bool) {
+			c := a.Players.ActiveOrNewForMenuAction(newWindow && !platform.IsSingleWindow())
 			if enqueue && len(c.Info.Snapshot().Playlist) > 0 {
 				a.prepareOnlinePlayback([]string{raw})
 				c.RefreshYTDLP()
@@ -223,6 +266,17 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 				_, _ = a.openRequest(ipc.OpenRequest{Files: []string{raw}})
 			}
 		}
+		if platform.IsSingleWindow() {
+			a.showWelcome()
+			if a.WelcomeWindow != nil {
+				a.WelcomeWindow.OpenInlineURLDialog(onOpen)
+			}
+			return
+		}
+		if a.OpenURLWindow == nil {
+			a.OpenURLWindow = windows.NewOpenURLWindow(a.Config, a.Secrets)
+		}
+		a.OpenURLWindow.OnOpenURL = onOpen
 		a.OpenURLWindow.Show()
 	}
 	a.Actions.OpenSettingsWindow = a.showSettings
@@ -244,17 +298,45 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		a.showWelcome()
 		a.WelcomeWindow.SelectNav(welcome.NavRecents)
 	}
-	a.Actions.OpenLogWindow = func() { a.LogWindow.Show() }
+	a.Actions.OpenLogWindow = func() {
+		if a.LogWindow == nil {
+			// NewLogWindow seeds the view from the logger's 4,000-entry history.
+			a.LogWindow = windows.NewLogWindow(logger.Default(), a.Config)
+		}
+		a.LogWindow.Show()
+	}
 	// About is integrated inline inside the Welcome Window's About pane (no separate About window).
 	a.Actions.OpenAboutWindow = func() {
+		if a.AboutWindow == nil {
+			a.AboutWindow = windows.NewAboutWindow(a.Config, version, build)
+			a.AboutWindow.OnCheckForUpdates = updates.CheckForUpdates
+		}
 		a.showWelcome()
 		if a.WelcomeWindow != nil {
 			a.WelcomeWindow.SelectNav(welcome.NavAbout)
 		}
 	}
-	a.Actions.OpenGuideWindow = func() { a.GuideWindow.Show() }
+	a.Actions.OpenGuideWindow = func() {
+		if a.GuideWindow == nil {
+			a.GuideWindow = windows.NewGuideWindow(a.Config)
+		}
+		a.GuideWindow.Show()
+	}
 	a.Actions.ToggleMusicMode = func(c *player.Core) {
 		if s := a.session(c); s != nil {
+			if platform.IsSingleWindow() && a.WelcomeWindow != nil {
+				if a.WelcomeWindow.IsPlayerMinimized() {
+					a.WelcomeWindow.RestorePlayer()
+					c.Info.Update(func(v *player.Snapshot) { v.InMiniPlayer = false })
+				} else {
+					if !a.WelcomeWindow.HasActivePlayer() {
+						a.presentPlayer(s)
+					}
+					a.WelcomeWindow.MinimizePlayer()
+					c.Info.Update(func(v *player.Snapshot) { v.InMiniPlayer = true })
+				}
+				return
+			}
 			if s.Mini.IsOpen() && s.Mini.Window().IsVisible() {
 				s.Mini.Window().Hide()
 				s.Main.Show()
@@ -345,16 +427,13 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	a.Actions.OpenPluginDevTool = a.openPluginDevTool
 	a.Actions.RenderPluginOverlay = a.renderPluginOverlays
 	a.initializeHistoryWindows(version)
-	a.OpenURLWindow = windows.NewOpenURLWindow(a.Config, a.Secrets)
-	a.LogWindow = windows.NewLogWindow(logger.Default(), a.Config)
-	a.AboutWindow = windows.NewAboutWindow(a.Config, version, build)
-	a.AboutWindow.OnCheckForUpdates = updates.CheckForUpdates
 	if a.WelcomeWindow != nil {
 		a.WelcomeWindow.SetCheckForUpdates(updates.CheckForUpdates)
 	}
-	a.GuideWindow = windows.NewGuideWindow(a.Config)
 	a.SettingsWindow = a.newSettingsWindow(version, build, updates)
-	h.off = append(h.off, mygo.App.OnLocaleChanged(func(string) { a.SettingsWindow.RegisterReviewPage() }))
+	if a.WelcomeWindow != nil {
+		a.WelcomeWindow.SetSettingsHost(a.SettingsWindow)
+	}
 	a.Menu = menu.New(a.withReviewMenu(menu.MenuDeps{
 		Manager:           a.Players,
 		Config:            a.Config,
@@ -389,9 +468,15 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		},
 		OnOpenSettingsPage: a.Actions.OpenSettingsWindow,
 	}))
-	a.menuOff = a.Menu.BindLifecycle()
+	if !platform.IsMobile() {
+		a.menuOff = a.Menu.BindLifecycle()
+	}
 	a.Players.OnCoreCreated(func(c *player.Core) {
 		s := a.session(c)
+		if platform.IsSingleWindow() {
+			a.presentPlayer(s)
+			return
+		}
 		s.Main.Show()
 		if win := s.Main.Window(); win != nil {
 			a.pluginHosts.track("main:"+c.Label(), win)
@@ -411,8 +496,11 @@ func (a *Application) newSettingsWindow(version, build string, updates *UpdateCo
 	w := settings.New(settings.SettingsDeps{
 		PluginSlots: a.PluginSlots, PluginSDUI: a.PluginSDUI, PluginSurfaces: a.PluginSurfaces, PluginThemes: a.PluginThemes,
 		OnPluginAction: a.onPluginAction, OnPluginsChanged: a.pluginsChanged,
+		OnBuiltinPluginChanged: a.builtinPluginChanged,
+		OnPluginSettingChanged: a.setPluginSetting,
 
 		Config:              a.Config,
+		MCPHTTPConnection:   a.mcpHTTPConnection,
 		Secrets:             a.Secrets,
 		History:             a.History,
 		Keybinds:            a.Keybinds,
@@ -421,9 +509,11 @@ func (a *Application) newSettingsWindow(version, build string, updates *UpdateCo
 		YTDLP:               a.YTDLP,
 		Plugins:             a.Plugins,
 		PluginsDir:          filepath.Join(a.dataDir, "plugins"),
+		PluginStore:         sourceplugin.Store(),
 		ThumbCache:          a.CacheManager,
 		SubCacheDir:         a.subtitleCacheDir(),
 		ArtworkCacheDir:     filepath.Join(a.dataDir, "artwork"),
+		PluginTempDir:       filepath.Join(a.dataDir, "plugin-tmp"),
 		Logger:              logger.Default(),
 		Extras:              a.Extras,
 		Players:             a.Players,
@@ -441,9 +531,16 @@ func (a *Application) newSettingsWindow(version, build string, updates *UpdateCo
 		OnOpenWelcomeSources: func() {
 			a.showWelcome()
 			if a.WelcomeWindow != nil {
-				a.WelcomeWindow.SelectNav(welcome.NavHome)
+				a.WelcomeWindow.SelectNav(welcome.NavSources)
 			}
 		},
+		HostWindow: func() *mygo.Window {
+			if a.WelcomeWindow != nil {
+				return a.WelcomeWindow.Window()
+			}
+			return nil
+		},
+		OnOpenHost:       a.showSettings,
 		OnScanLibraryNow: a.ScanAllSources,
 		OnScrapePendingNow: func(ctx context.Context) error {
 			if !a.HasScrapers() {
@@ -452,6 +549,5 @@ func (a *Application) newSettingsWindow(version, build string, updates *UpdateCo
 			return a.ScrapePendingAll(ctx)
 		},
 	})
-	w.RegisterReviewPage()
 	return w
 }

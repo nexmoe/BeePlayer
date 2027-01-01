@@ -11,6 +11,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -224,9 +225,9 @@ func (c *Controller) renderCustomPluginTabPane() {
 					activeKey = cp.PluginID + ":" + cp.ID
 				}
 				if activeMut == nil {
-					var actions []sidebarEmptyAction
+					var actions []emptystate.Action
 					if c.actions.OpenSettingsWindow != nil {
-						actions = append(actions, sidebarEmptyAction{
+						actions = append(actions, emptystate.Action{
 							Label:   i18n.T("sidebar.managePlugins"),
 							Primary: true,
 							OnClick: func() {
@@ -234,9 +235,9 @@ func (c *Controller) renderCustomPluginTabPane() {
 							},
 						})
 					}
-					renderSidebarEmptyState(sidebarEmptyStateConfig{
+					emptystate.Render(emptystate.Config{
 						Label:        "Plugin Tab Empty State",
-						Illustration: emptyIllusPlugins(),
+						Illustration: emptystate.PluginsIllustration(),
 						Title:        i18n.T("sidebar.noActivePluginTab"),
 						Description:  i18n.T("sidebar.noPluginTabsHint"),
 						Actions:      actions,
@@ -465,7 +466,7 @@ func appendParsedPlaylistMenuItems(
 			continue
 		}
 		mi := m.Item(it.Title).
-			ID(fmt.Sprintf("iina.playlist.item.%d", i)).
+			ID(fmt.Sprintf("beeplayer.playlist.item.%d", i)).
 			Disabled(!it.Enabled).
 			Checked(it.Checked)
 		if it.OnClick != nil {
@@ -477,7 +478,7 @@ func appendParsedPlaylistMenuItems(
 			}
 			mi.OnClick(func() {
 				onAction(pluginui.ActionEvent{
-					PluginID: "iina.playlist",
+					PluginID: "beeplayer.playlist",
 					Action:   action,
 					Payload:  map[string]any{"index": itemIndex, "title": it.Title},
 				})

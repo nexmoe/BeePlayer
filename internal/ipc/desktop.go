@@ -1,17 +1,31 @@
 package ipc
 
+type desktopAccess uint8
+
+const (
+	nonDesktopMethod desktopAccess = iota
+	mcpDesktopMethod
+	developerDesktopMethod
+)
+
 // Desktop tools have application-wide scope. The narrower exception for a
 // linked plugin must never authorize arbitrary directories or library access.
 func IsDesktopMethod(method string) bool {
+	return desktopMethodAccess(method) != nonDesktopMethod
+}
+
+func desktopMethodAccess(method string) desktopAccess {
 	switch method {
-	case "plugin_load_dev", "plugin_unload_dev", "plugin_sources", "plugin_source_preview",
-		"player_list", "player_control", "player_open",
+	case "player_list", "player_open", "player_control", "player_network",
 		"source_list", "source_browse", "source_search", "source_resolve", "source_scan", "source_play",
 		"library_search", "library_get", "library_play", "library_match_candidates", "library_rematch",
 		"downloads_list", "download_control":
-		return true
+		return mcpDesktopMethod
+	case "plugin_load_dev", "plugin_unload_dev", "plugin_sources", "plugin_source_preview", "player_network_limit":
+		return developerDesktopMethod
+	default:
+		return nonDesktopMethod
 	}
-	return false
 }
 
 type DesktopParams struct {
@@ -21,6 +35,7 @@ type DesktopParams struct {
 	Query      string            `json:"query,omitempty"`
 	SourceID   string            `json:"sourceId,omitempty"`
 	ItemID     string            `json:"itemId,omitempty"`
+	VersionID  string            `json:"versionId,omitempty"`
 	EpisodeID  string            `json:"episodeId,omitempty"`
 	ProviderID string            `json:"providerId,omitempty"`
 	ExternalID string            `json:"externalId,omitempty"`

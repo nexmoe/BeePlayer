@@ -10,7 +10,7 @@ func TestInputDispatch(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer i.Close()
-		_, e = i.Eval(`globalThis.pressed=''; iina.input.onKeyDown('meta+shift+k',()=>{pressed='yes';return true})`)
+		_, e = i.Eval(`globalThis.pressed=''; beeplayer.input.onKeyDown('meta+shift+k',()=>{pressed='yes';return true})`)
 		if e != nil {
 			t.Fatal(e)
 		}

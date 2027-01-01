@@ -99,6 +99,10 @@ func welcomeLineIcon(name string, size float32, stroke float64, colorFn func(dar
 		ic = line.ChevronLeft()
 	case "chevron-right":
 		ic = line.ChevronRight()
+	case "chevron-down":
+		ic = line.ChevronDown()
+	case "chevron-up":
+		ic = line.ChevronUp()
 	case "film":
 		ic = line.Film()
 	case "tv":
@@ -115,6 +119,14 @@ func welcomeLineIcon(name string, size float32, stroke float64, colorFn func(dar
 		ic = line.HardDrive()
 	case "grid":
 		ic = line.Layers()
+	case "layout-grid":
+		ic = line.LayoutGrid()
+	case "playlist":
+		ic = line.Playlist()
+	case "arrow-up":
+		ic = line.ArrowUp()
+	case "arrow-down":
+		ic = line.ArrowDown()
 	case "list":
 		ic = line.AlignJustify()
 	case "sliders":

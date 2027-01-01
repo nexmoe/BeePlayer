@@ -215,3 +215,8 @@ func versionMatches(version, rng string) bool {
 	}
 	return true
 }
+
+// IsNewerVersion reports whether candidate is a newer semantic plugin version.
+func IsNewerVersion(candidate, installed string) bool {
+	return versionPattern.MatchString(candidate) && versionMatches(candidate, ">"+installed)
+}

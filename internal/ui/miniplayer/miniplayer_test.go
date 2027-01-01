@@ -2,14 +2,18 @@ package miniplayer
 
 import (
 	"bytes"
+	"encoding/base64"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
@@ -28,6 +32,33 @@ func makeTestPNG(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// Surface: mini player transport controls.
+func TestMiniLiveTransport(t *testing.T) {
+	t.Run("user sees a live indicator instead of a seek slider on a station", func(t *testing.T) {
+		// Given a live broadcast with no seekable window.
+		cfg, err := config.OpenStore("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		core := player.NewCore(1, player.CoreDeps{Config: cfg})
+		core.Info.Update(func(s *player.Snapshot) {
+			s.State = model.StatePlaying
+			s.Live, s.IsNetworkResource, s.SeekDisabled = true, true, true
+		})
+		// When revealing mini player controls.
+		mp := New(core, cfg, beeui.AppActions{})
+		defer mp.Close()
+		tt := ui.NewTester(mp.View, 320, 560)
+		defer tt.Close()
+		mp.SetHovered(true)
+		tt.Frame()
+		// Then pause remains available but progress cannot be dragged.
+		if !tt.HasText(i18n.T("welcome.card.live")) || tt.HasText(i18n.T("mini.playbackProgress")) || !tt.HasText("Play or Pause") {
+			t.Fatal(tt.Texts())
+		}
+	})
 }
 
 func TestMiniPlayerStateAndPersistence(t *testing.T) {
@@ -335,6 +366,139 @@ func TestMiniPlayerZeroBottomVoidLayout(t *testing.T) {
 	mp.SetVideoVisible(false)
 	if got, want := mp.targetHeightForWidth(480), BaseHeight; got != want {
 		t.Fatalf("targetHeightForWidth(480) in compact mode = %d, want %d", got, want)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("owned writes: %v", ow)
+	}
+}
+
+func makeGradientArtworkPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			r := uint8(24 + (x*190)/max(1, w))
+			g := uint8(42 + (y*130)/max(1, h))
+			b := uint8(95 + ((x+y)*120)/max(1, w+h))
+			img.Set(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestMiniPlayerWebPArtworkAndPlaylistCoverDisplay(t *testing.T) {
+	// Valid 16x16 WebP artwork (previously failed under ui.DecodeBitmap alone).
+	webpBytes, err := base64.StdEncoding.DecodeString("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoQABAAAgA0JaQAA3AA/vv9UAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src := decodeArtwork(webpBytes); src == nil {
+		t.Fatal("expected decodeArtwork to decode WebP image bytes")
+	}
+
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := player.NewCore(1, player.CoreDeps{Config: cfg})
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.State = model.StatePlaying
+		sn.MediaTitle = "179: 蒸馏风暴：一场无人公开谈论的技术竞赛"
+		sn.Artist = "小宇宙播客"
+		sn.IsAudioOnly = model.MediaIsAudio
+		sn.Duration = 2974
+		sn.Position = 21
+		sn.Playlist = []model.PlaylistItem{
+			{
+				Filename:  "/podcasts/ep179.m4a",
+				Title:     "179: 蒸馏风暴：一场无人公开谈论的技术竞赛",
+				Artist:    "小宇宙播客",
+				Duration:  2974,
+				Progress:  21,
+				IsCurrent: true,
+				IsPlaying: true,
+			},
+		}
+	})
+
+	mp := New(core, cfg, beeui.AppActions{})
+	t.Cleanup(mp.Close)
+	mp.SetVideoVisible(false)
+	mp.SetPlaylistVisible(true)
+
+	tt := ui.NewTester(mp.View, 380, float32(BaseHeight+PlaylistHeight))
+	t.Cleanup(tt.Close)
+
+	// Async artwork arrives AFTER mount (simulating loadMediaMetadata / yt-dlp cover fetch).
+	artPNG := makeGradientArtworkPNG(t, 128, 128)
+	core.Info.Update(func(sn *player.Snapshot) {
+		sn.Artwork = artPNG
+	})
+	tt.Frame()
+
+	// Both the collapsed compact cover thumbnail and the playlist row cover must render colorful pixels.
+	thumbRect, ok := tt.Find(i18n.T("mini.albumArtwork"))
+	if !ok {
+		t.Fatal("collapsed compact cover thumbnail not found")
+	}
+	coverRect, ok := tt.Find("Playlist Item Cover")
+	if !ok {
+		t.Fatal("playlist item cover not found")
+	}
+	img := tt.Image()
+	thumbPx := img.RGBAAt(int(thumbRect.X+thumbRect.W*0.75), int(thumbRect.Y+thumbRect.H*0.75))
+	if thumbPx.R < 60 && thumbPx.G < 60 && thumbPx.B < 60 {
+		t.Fatalf("collapsed album cover did not render artwork pixels: %+v", thumbPx)
+	}
+	rowPx := img.RGBAAt(int(coverRect.X+coverRect.W*0.75), int(coverRect.Y+coverRect.H*0.75))
+	if rowPx.R < 60 && rowPx.G < 60 && rowPx.B < 60 {
+		t.Fatalf("playlist row cover did not render async snapshot artwork pixels: %+v", rowPx)
+	}
+
+	if outDir := os.Getenv("BEEPLAYER_SAVE_MINI_PREVIEW"); outDir != "" {
+		save := func(name string, tester *ui.Tester) {
+			var b bytes.Buffer
+			if err := png.Encode(&b, tester.Image()); err == nil {
+				_ = os.WriteFile(filepath.Join(outDir, name), b.Bytes(), 0644)
+			}
+		}
+		i18n.ApplyLocale("zh-Hans")
+		tt.Frame()
+		save("mini-collapsed-playlist-art.png", tt)
+
+		// Also render expanded cover stage + deck + multi-item playlist.
+		core.Info.Update(func(sn *player.Snapshot) {
+			sn.Playlist = append(sn.Playlist, model.PlaylistItem{
+				Filename: "/podcasts/ep178.m4a",
+				Title:    "178: 开源模型的下一站",
+				Artist:   "小宇宙播客",
+				Duration: 3120,
+			})
+		})
+		mp.SetVideoVisible(true)
+		mp.SetHovered(true)
+		tt.Resize(380, float32(VideoHeight+BaseHeight+PlaylistHeight))
+		save("mini-expanded-playlist-art.png", tt)
+
+		// Also render collapsed single-item without cover art to check clean fallback.
+		core.Info.Update(func(sn *player.Snapshot) {
+			sn.Artwork = nil
+			sn.Playlist = sn.Playlist[:1]
+		})
+		mp.SetVideoVisible(false)
+		mp.SetHovered(false)
+		tt.Resize(380, float32(BaseHeight+PlaylistHeight))
+		save("mini-collapsed-no-art.png", tt)
+
+		i18n.ApplyLocale("en")
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

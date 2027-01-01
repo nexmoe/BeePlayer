@@ -39,7 +39,7 @@ func TestPlaylistAPI(t *testing.T) {
 		}
 		defer i.Close()
 		// When the plugin adds and reorders media, then removes one item.
-		v, e := i.Eval(`iina.playlist.add('one');iina.playlist.add('two');iina.playlist.move(1,0);iina.playlist.remove(1);JSON.stringify([iina.playlist.count(),iina.playlist.list()[0].filename])`)
+		v, e := i.Eval(`beeplayer.playlist.add('one');beeplayer.playlist.add('two');beeplayer.playlist.move(1,0);beeplayer.playlist.remove(1);JSON.stringify([beeplayer.playlist.count(),beeplayer.playlist.list()[0].filename])`)
 		// Then the remaining playlist is observable through the same API.
 		if e != nil || v != `[1,"two"]` {
 			t.Fatalf("playlist %v %v", v, e)

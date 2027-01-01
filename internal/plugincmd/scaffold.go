@@ -14,16 +14,7 @@ func templateFiles(m *plugin.Manifest, profile string) (map[string]string, error
 	m.GlobalEntry = ""
 	var src, tests string
 	switch profile {
-	case "", "iina":
-		m.BeePlayerAPIVersion = 0
-		m.GlobalEntry = "src/global.js"
-		files[m.GlobalEntry] = "iina.console.log(\"Global plugin loaded\");\n"
-		src = `iina.console.log("Player plugin loaded");`
-		tests = `test("user opens a player", async ctx => {
-  await ctx.activate("onPlayerOpen");
-  expect(ctx.logs.all().map(row => row.msg)).toContain("Player plugin loaded");
-});`
-	case "v2-basic":
+	case "", "v2-basic":
 		src = `beeplayer.state.createStore("demo", {ready: true});`
 		tests = `test("user starts the plugin", async ctx => {
   await ctx.activate();
@@ -77,24 +68,6 @@ console.info("Providers registered");`
 		tests = `test("user starts both providers", async ctx => {
   await ctx.activate();
   expect(ctx.logs.all()[0].msg).toBe("Providers registered");
-});`
-	case "dual-target":
-		m.Permissions = []string{plugin.PermissionUISlots}
-		src = `if (typeof beeplayer !== "undefined" && beeplayer.apiVersion >= 2) {
-  const {text} = require("beeplayer/ui");
-  beeplayer.ui.mount("main.osc.right", "live", () => text("Live"));
-} else {
-  iina.playlist.registerMenuItemBuilder(() => [{title: "Live"}]);
-  iina.console.info("Playlist enabled");
-}`
-		tests = `test("user opens the BeePlayer control", async ctx => {
-  await ctx.activate("onPlayerOpen");
-  expect(ctx.renderSDUI("live").text()).toContain("Live");
-});
-test("user opens the IINA playlist", async ctx => {
-  ctx.iinaOnlyMode();
-  await ctx.activate("onPlayerOpen");
-  expect(ctx.logs.all()[0].msg).toBe("Playlist enabled");
 });`
 	default:
 		return nil, fmt.Errorf("unknown template %q", profile)

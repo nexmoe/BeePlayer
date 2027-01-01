@@ -81,7 +81,7 @@ var (
 	_ plugin.StandaloneWindowHost = (*pluginWebHost)(nil)
 )
 
-// Keep legacy inline-script IINA pages on a separate origin from CSP-locked v2 assets.
+// Keep inline-script plugin pages on a separate origin from CSP-locked v2 assets.
 const pluginWebScheme = "beeplayer-iina"
 
 type pluginPageMessage struct {

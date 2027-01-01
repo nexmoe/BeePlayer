@@ -27,8 +27,9 @@ func GenerateSkillReferences() map[string]string {
 	refs := map[string]string{}
 	var b strings.Builder
 	save := func(file string) { refs[file+".md"] = header + b.String(); b.Reset() }
-	b.WriteString("Info.json and activation\n\nUse UTF-8 JSON. Supply name, dotted identifier, version, author.name and a bundle-relative entry. The legacy global key aliases globalEntry. Omit beeplayerApiVersion for IINA, use 1 for backend providers or 2 for UI, state and lazy activation. Keep IINA-only manifests free of BeePlayer calls.\n\n")
+	b.WriteString("Info.json and activation\n\nUse UTF-8 JSON. Supply name, dotted identifier, version, author.name and a bundle-relative entry. Declare beeplayerApiVersion 2 for new plugins. Version 1 is supported for existing BeePlayer providers. Use globalEntry for a separate global script.\n\n")
 	b.WriteString("In v2, entry runs globally if globalEntry is absent. Declare globalEntry for shared providers when entry needs a player. Explicit activationEvents override inference. Use onStartup, onPlayerOpen, onWelcomeOpen, onSettingsOpen, onRoute:/discover/*, onCommand:refresh or onSlot:main.osc.right. Static navigation is visible before activation. Declare each HTTP host in allowedDomains and request network-request.\n\n")
+	b.WriteString("Localize display strings with $t:key and declare i18n.defaultLocale and i18n.dir in Info.json. Put flat key/value JSON catalogs such as en.json and zh-Hans.json in that directory. Manifest display labels, settings titles, and source fields can use the same keys. Scripts can call beeplayer.i18n.t(key) and beeplayer.i18n.getLocale(). Listen to localeChanged to refresh mounted UI. Keep IDs and option values stable across translations.\n\n")
 	b.WriteString("Set contributes.welcomeNav[].route to a local route and surface.mode to sdui or webview. Supply a local HTML entry for webview. Use a stable contribution id and a before:builtin:… or after:builtin:… anchor. Keep settings keys unique across sections. Store tokens through beeplayer.secrets.\n\n```ts\n")
 	manifestTypes(&b, manifestType, map[string]bool{})
 	b.WriteString("```\n")
@@ -72,7 +73,7 @@ func GenerateSkillReferences() map[string]string {
 	}
 	save("sdui-components")
 	b.WriteString("WebView bridge\n\nLoad bundle-relative HTML under `beeplayer-plugin://surface-<id>/`. Keep scripts local and navigation same-origin. Grant network-request and list resource domains explicitly. Send API requests through the backend. The default CSP is\n\n`" + pluginui.BuildCSP(nil, false) + "`\n\n")
-	fmt.Fprintf(&b, "Use window.beeplayer.postMessage and onMessage for events, invoke(method, params) for promises with traceId, state.get and state.subscribe for shared values. The IINA bridge retains window.iina messaging and preferences on preference pages. Use surface.setAutoHeight(px) within %.0f–%.0f DIP, surface.setClickable and surface.setHitRegions([{x,y,width,height}]) for input, surface.navigate and surface.close for routing. Console errors and unhandled rejections flow into logs. Save state before suspension.\n\n", pluginui.MinAutoHeight, pluginui.MaxAutoHeight)
+	fmt.Fprintf(&b, "Use window.beeplayer.postMessage and onMessage for events, invoke(method, params) for promises with traceId, state.get and state.subscribe for shared values. BeePlayer preference pages can use window.beeplayer.preferences. Use surface.setAutoHeight(px) within %.0f–%.0f DIP, surface.setClickable and surface.setHitRegions([{x,y,width,height}]) for input, surface.navigate and surface.close for routing. Console errors and unhandled rejections flow into logs. Save state before suspension.\n\n", pluginui.MinAutoHeight, pluginui.MaxAutoHeight)
 	tokens := pluginui.CSSDesignTokens(pluginui.SurfaceStyleStudio, studio.DarkColors, theme.Dark, "en").Tokens
 	b.WriteString("Read theme.get(), theme.onChange and locale.get(). The root carries data-bp-theme, data-bp-surface and data-bp-locale. Use CSS variables " + strings.Join(slices.Sorted(maps.Keys(tokens)), ", ") + ".\n")
 	save("webview-bridge")
@@ -100,18 +101,28 @@ func GenerateSkillReferences() map[string]string {
 			fmt.Fprintf(&b, "| `beeplayer.%s` | %s | %s |\n", n, p, strings.Join(groups[p], ", "))
 		}
 	}
+	b.WriteString("\n## Source library\n\nDeclare the provider’s `library.categories` and `library.filters` as arrays of `{id, label}`. On playable list entries, return `categories` as IDs and `filters` as a map from field ID to string arrays. The native library derives options from indexed entries after a scan. Use `getMetadata(path, ctx)` for runtimeSec, genres, cast, directors, countries, rating, artworkUrl and backdropUrl. Artwork accepts an allowed HTTP(S) URL or a bundled file such as `asset:artwork/cover.webp`. Keep private addresses and headers out of all display fields.\n")
+	b.WriteString("\nFor on-demand browsing declare `library.catalog` with version 1, categories and optional sorts. Implement `queryCatalog` or `searchCatalog`, and `getCatalogDetail`. Use `scan: false` for catalog-only providers. Hybrid sources must supply a bounded `listForScan` with optional `catalogId` links. The host never uses `list` to scan a catalog. Each callback receives the current sourceId and config. Handle the aggregate category `all`, respect limit (default 30, at most 100 cards or 200 episode entries), and use opaque cursors. Return stable IDs and relative paths. Resolve fresh stream URLs only when the user plays. Per-route `adFilter` can supply adPaths and numeric fingerprints for VOD playlists.\n")
+	b.WriteString("\nDeclare `library.layout.preset` as media, minimal or empty. Contributions in `welcome.library.tabs` bind to categories and those in `welcome.library.filters` bind to fields. Use `ui-slots` for insert and `ui-modify` for hide or reorder within your own preset. Use a sharedKey to opt into a shared tab across providers.\n")
+	b.WriteString("\n### Home sections\n\nAdd up to six native sections per subscription through `library.layout.slots[\"welcome.home.sections\"]`. Each insert requires `ui-slots` and `queryCatalog`. The host passes the section category as `req.category`. Use the implicit `all` or a value from `library.catalog.categories` such as `movies`, `series`, `videos` or `category:trending`. Declare custom IDs in `library.categories` too.\n")
+	b.WriteString("\nOnly Home inserts accept `presentation`. Omit it or use `\"shelf\"` for a horizontal row of up to 12 posters. Use `\"ranking\"` for a chart card previewing the first five results in provider order. Charts next to each other after slot resolution share a row. Each chart loads and retries independently. Selecting a chart title opens its scrollable list on Home and requests more results using `nextCursor`. Selecting an item opens its details.\n")
+	b.WriteString("\nHome inserts can bind `settings` to keys in the same plugin's `settingsSchema`. Bind at least one field or omit the object. Keys start with an ASCII letter or digit and allow up to 64 ASCII letters, digits, dots, hyphens and underscores. Missing or invalid preferences leave the declared defaults in place.\n\n")
+	b.WriteString("- `visible` names a toggle. A false value hides this section.\n")
+	b.WriteString("- `presentation` names a select with string values `ranking` and `shelf`.\n")
+	b.WriteString("- `order` names a select whose string values list the group's section IDs in display order, such as `theaters,hot` below. Only inserts from this provider on the same side of the same anchor with the same order key exchange their existing priorities. Other plugins keep their positions.\n")
+	b.WriteString("\nFor a public chart that is identical across subscriptions, set `sharedKey` on the insert. The host shows one section per provider and key, using the first browsable subscription in its stable order. Removing that subscription switches the section to the next eligible one. Different providers keep separate sections even when their keys match. Omit `sharedKey` for personalized or subscription-specific results.\n")
+	b.WriteString("\nUse a unique key within the Home slot. Library tabs have a separate key namespace. Start the key with an ASCII letter or digit and use up to 64 characters total, allowing letters, digits, dots, hyphens and underscores.\n")
+	b.WriteString("\nWith `ui-modify`, even an index-only provider can hide or reorder built-in Home sections. Set `targetAnchor` to a built-in listed under `welcome.home.sections` in the [slot catalog](slots-catalog.md). For placement use `first`, `last`, `start`, `end`, or `before` / `after` with a built-in `anchor`. Only reorder requires placement. Keep mutation IDs unique within the slot.\n")
+	b.WriteString("\nThis `library` example uses both permissions.\n\n```json\n" + homeLibraryExample + "\n```\n")
 	b.WriteString("\n## Manifest permissions\n\n")
 	for _, p := range permissions() {
 		sp, _ := plugin.LookupPermission(p)
 		fmt.Fprintf(&b, "- L%d `%s` — %s\n", sp.Level, p, sp.Description)
 	}
 	save("apis-v2")
-	b.WriteString("IINA compatibility\n\nGuard enhancements with `typeof beeplayer !== \"undefined\" && beeplayer.apiVersion >= 2`. Keep require(\"beeplayer/ui\") inside the guard. Avoid macOS-only osascript, hardcoded PATH and absolute files. Use @plugin/ for bundled assets, @data/ and @tmp/ for writes. Keep player calls in entry and shared setup in globalEntry. Prefer core.getVersion() feature detection to a hardcoded build.\n\n")
-	for _, n := range slices.Sorted(maps.Keys(iinaModules)) {
-		fmt.Fprintf(&b, "- `iina.%s` — %s\n", n, strings.Join(strings.Fields(iinaModules[n]), ", "))
-	}
-	b.WriteString("- `iina.http.xmlrpc(url).call(method, params)` uses the same domain restrictions as HTTP.\n\nKeep playlist menu builders quick. Return menu items for the selected index. Test overlay.setClickable(false) for pass-through and verify preferencesPage and helpPage paths on case-sensitive filesystems.\n")
-	save("iina-compat")
+	b.WriteString("Bundle assets\n\nUse @plugin/ for bundled assets, @data/ and @tmp/ for writes. Keep player calls in entry and shared setup in globalEntry.\n\n")
+	b.WriteString("- `beeplayer.http.xmlrpc(url).call(method, params)` uses the same domain restrictions as HTTP.\n\nKeep playlist menu builders quick. Return menu items for the selected index. Test overlay.setClickable(false) for pass-through and verify preferencesPage and helpPage paths on case-sensitive filesystems.\n")
+	save("bundle-assets")
 	b.WriteString("Plugin diagnostic codes\n\nFilter logs by traceId to identify the first failure.\n\n")
 	for _, code := range slices.Sorted(slices.Values(errorCodes)) {
 		fmt.Fprintf(&b, "- `%s` — %s\n", code, plugin.Hint(code))
@@ -119,6 +130,35 @@ func GenerateSkillReferences() map[string]string {
 	save("error-codes")
 	return refs
 }
+
+const homeLibraryExample = `{
+  "categories": [{ "id": "trending", "label": "Trending" }, { "id": "theaters", "label": "In theaters" }],
+  "catalog": { "version": 1, "categories": ["category:trending", "category:theaters"] },
+  "layout": {
+    "preset": "media",
+    "slots": {
+      "welcome.home.sections": [
+        {
+          "id": "hot", "kind": "insert", "label": "Trending", "presentation": "ranking",
+          "category": "category:trending", "sharedKey": "public-trending",
+          "settings": { "visible": "showTrending", "presentation": "homeStyle", "order": "homeOrder" },
+          "placement": { "position": "before", "anchor": "builtin:welcome.home.recentlyAdded", "priority": 10 }
+        },
+        {
+          "id": "theaters", "kind": "insert", "label": "In theaters", "presentation": "ranking",
+          "category": "category:theaters", "sharedKey": "public-theaters",
+          "settings": { "presentation": "homeStyle", "order": "homeOrder" },
+          "placement": { "position": "before", "anchor": "builtin:welcome.home.recentlyAdded", "priority": 20 }
+        },
+        { "id": "hideVideos", "kind": "hide", "targetAnchor": "builtin:welcome.home.videos" },
+        {
+          "id": "moveMovies", "kind": "reorder", "targetAnchor": "builtin:welcome.home.movies",
+          "placement": { "position": "first" }
+        }
+      ]
+    }
+  }
+}`
 
 // Export writes all formats in repository layout, or one format directly to
 // outDir. Check mode is read-only and reports every changed or missing path.

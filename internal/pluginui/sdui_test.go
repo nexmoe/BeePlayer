@@ -1,6 +1,7 @@
 package pluginui
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -396,5 +397,108 @@ func BenchmarkSDUIRender200Nodes(b *testing.B) {
 		}, 1080, 720)
 		tt.Frame()
 		tt.Close()
+	}
+}
+
+func TestSDUIPropertyPatchIsolationAndDiagnostics(t *testing.T) {
+	store := NewSDUISurfaceStore()
+	store.SetBatchInterval(0)
+	const key = "part\"one"
+	tree := &SDUINode{Type: "column", Key: "root", Children: []*SDUINode{
+		{Type: "column", Children: []*SDUINode{
+			{Type: "heading", Key: key, Props: map[string]any{"text": "First", "level": 1}, Style: map[string]any{"padding": 2}},
+			{Type: "heading", Key: key, Props: map[string]any{"text": "Second"}},
+		}},
+	}}
+	if err := store.Render("p", "s", tree); err != nil {
+		t.Fatal(err)
+	}
+	surface, _ := store.Get("p", "s")
+	before := surface.renderTree()
+	ops := []SDUIPatchOp{
+		{Op: PatchSetProps, TargetKey: "root", Props: map[string]any{"gap": 11}},
+		{Op: PatchSetProps, TargetKey: key, Props: map[string]any{"level": 5}},
+		{Op: PatchSetProps, TargetKey: key, Props: map[string]any{"level": 2, "text": "Edited"}, Style: map[string]any{"padding": nil}},
+	}
+	if err := store.Patch("p", "s", ops); err != nil {
+		t.Fatal(err)
+	}
+	after := surface.renderTree()
+	if before.Props != nil || before.Children[0].Children[0].Props["text"] != "First" || before.Children[0].Children[0].Style["padding"] != 2 {
+		t.Fatal("published snapshot mutated")
+	}
+	first, second := after.Children[0].Children[0], after.Children[0].Children[1]
+	if first.Props["text"] != "Edited" || first.Props["level"] != 2 || len(first.Style) != 0 || second.Props["text"] != "Second" || after.Props["gap"] != 11 {
+		t.Fatal("incorrect batch result")
+	}
+	surface.Tree().Children[0].Children[1].Props["text"] = "detached"
+	cloned, err := ApplySDUIPatches(after, ops, MaxSDUINodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloned.Children[0].Children[1].Props["text"] = "changed"
+	if second.Props["text"] != "Second" {
+		t.Fatal("public copy aliases a published tree")
+	}
+	var ve *SDUIValidationError
+	err = store.Patch("p", "s", ops[:2])
+	if !errors.As(err, &ve) || ve.Path != "$.children[0].children[\"part\\\"one\"].props.level" || surface.renderTree() != after {
+		t.Fatalf("invalid batch committed or wrong diagnostic: %v", err)
+	}
+	store.SetMaxNodes(2)
+	err = store.Patch("p", "s", ops[:1])
+	if !errors.As(err, &ve) || ve.Path != "$.children[0].children[\"part\\\"one\"]" || surface.renderTree() != after {
+		t.Fatalf("ignored reduced node budget: %v", err)
+	}
+}
+
+func TestSDUIMediaCardPaletteAndActionIsolation(t *testing.T) {
+	store := NewSDUISurfaceStore()
+	store.SetBatchInterval(0)
+	tree := makeBenchmarkSDUITree(2)
+	tree.Children[1].Type = "wideCard"
+	metadata := map[string]any{"name": "original"}
+	tree.Children[0].Props["onClick"] = map[string]any{"action": "open", "metadata": metadata}
+	if err := store.Render("p", "s", tree); err != nil {
+		t.Fatal(err)
+	}
+	metadata["name"] = "outside"
+	surface, _ := store.Get("p", "s")
+	dark := ui.NewSignal(true)
+	var clicked bool
+	ctx := RenderContext{VisualStyle: SurfaceStyleStudio, Dark: dark.Get, OnAction: func(event ActionEvent) {
+		data := event.Payload["metadata"].(map[string]any)
+		if data["name"] != "original" {
+			t.Fatalf("shared action metadata: %v", data)
+		}
+		data["name"] = "mutated"
+		clicked = true
+	}}
+	tt := ui.NewTester(func() { RenderSDUI(surface, ctx) }, 540, 360)
+	defer tt.Close()
+	tt.Frame()
+	initial := tt.Image()
+	dark.Set(false)
+	tt.Frame()
+	light := tt.Image()
+	for _, title := range []string{"Anime Title 0", "Anime Title 1"} {
+		r, ok := tt.Find(title)
+		if !ok {
+			t.Fatalf("missing %q", title)
+		}
+		x, y := int(r.X+r.W/2), int(r.Y+40)
+		if initial.At(x, y) == light.At(x, y) {
+			t.Fatalf("%s did not update on theme change", title)
+		}
+	}
+	dark.Set(true)
+	tt.Frame()
+	if !bytes.Equal(initial.Pix, tt.Image().Pix) {
+		t.Fatal("theme round trip changed image")
+	}
+	tt.Click("Anime Title 0")
+	tt.Click("Anime Title 0")
+	if !clicked || surface.Tree().Children[0].Props["onClick"].(map[string]any)["metadata"].(map[string]any)["name"] != "original" {
+		t.Fatal("click missing or mutated stored payload")
 	}
 }

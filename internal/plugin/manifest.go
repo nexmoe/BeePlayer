@@ -1,8 +1,9 @@
-// Package plugin contains the IINA-compatible plugin infrastructure.
+// Package plugin contains the BeePlayer plugin infrastructure.
 package plugin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -46,13 +47,11 @@ type Manifest struct {
 var identifierPattern = regexp.MustCompile(`^[\w-]+(?:\.[\w-]+)+$`)
 var githubRepoPattern = regexp.MustCompile(`^[\w-]+/[\w-]+$`)
 
+var errUnsupportedAPI = errors.New("BeePlayer plugins must declare beeplayerApiVersion 1 or 2")
+
 func ParseManifest(r io.Reader) (Manifest, error) {
-	var raw struct {
-		Manifest
-		Global string `json:"global"`
-	}
-	// v2 field names were not reserved by IINA. Ignore unrelated legacy
-	// fields even when they have a different JSON shape.
+	var m Manifest
+	// V1 plugins could use v2 field names for their own metadata.
 	var data json.RawMessage
 	dec := json.NewDecoder(r)
 	if err := dec.Decode(&data); err != nil {
@@ -64,11 +63,14 @@ func ParseManifest(r io.Reader) (Manifest, error) {
 	if err := json.Unmarshal(data, &header); err != nil {
 		return Manifest{}, fmt.Errorf("%s: %w", ERR_MANIFEST_INVALID, err)
 	}
+	if header.API != BeePlayerAPIVersion && header.API != BeePlayerAPIVersionV2 {
+		return Manifest{}, fmt.Errorf("%s: %w (got %d)", ERR_MANIFEST_INVALID, errUnsupportedAPI, header.API)
+	}
+	if dec.Decode(new(json.RawMessage)) != io.EOF {
+		return Manifest{}, fmt.Errorf("%s: trailing data in Info.json", ERR_MANIFEST_INVALID)
+	}
 	if header.API == BeePlayerAPIVersionV2 {
-		if dec.Decode(new(json.RawMessage)) != io.EOF {
-			return Manifest{}, fmt.Errorf("%s: trailing data in Info.json", ERR_MANIFEST_INVALID)
-		}
-		if err := json.Unmarshal(data, &raw); err != nil {
+		if err := json.Unmarshal(data, &m); err != nil {
 			return Manifest{}, fmt.Errorf("%s: Info.json: %w", ERR_MANIFEST_INVALID, err)
 		}
 	} else {
@@ -76,7 +78,6 @@ func ParseManifest(r io.Reader) (Manifest, error) {
 		// fields in exactly the same order as the original manifest.
 		legacy := struct {
 			*Manifest
-			Global              string          `json:"global"`
 			MinBeePlayerVersion json.RawMessage `json:"minBeePlayerVersion"`
 			I18n                json.RawMessage `json:"i18n"`
 			Dependencies        json.RawMessage `json:"dependencies"`
@@ -84,18 +85,23 @@ func ParseManifest(r io.Reader) (Manifest, error) {
 			ActivationEvents    json.RawMessage `json:"activationEvents"`
 			Contributes         json.RawMessage `json:"contributes"`
 			SettingsSchema      json.RawMessage `json:"settingsSchema"`
-		}{Manifest: &raw.Manifest}
+		}{Manifest: &m}
 		if err := json.Unmarshal(data, &legacy); err != nil {
 			return Manifest{}, fmt.Errorf("%s: Info.json: %w", ERR_MANIFEST_INVALID, err)
 		}
-		raw.Global = legacy.Global
+		var localization I18n
+		if len(legacy.I18n) != 0 && json.Unmarshal(legacy.I18n, &localization) == nil {
+			m.I18n = localization
+		}
 	}
-	m := raw.Manifest
-	if m.GlobalEntry == "" {
-		m.GlobalEntry = raw.Global
+	if m.I18n.DefaultLocale != "" && !localeTag.MatchString(m.I18n.DefaultLocale) {
+		return m, fmt.Errorf("%s: invalid i18n.defaultLocale", ERR_MANIFEST_INVALID)
+	}
+	if m.I18n.Dir != "" && (!fs.ValidPath(m.I18n.Dir) || strings.ContainsAny(m.I18n.Dir, ":\\")) {
+		return m, fmt.Errorf("%s: invalid i18n.dir", ERR_MANIFEST_INVALID)
 	}
 	if m.Name == "" || m.Author.Name == "" || m.Entry == "" || m.Version == "" || !identifierPattern.MatchString(m.Identifier) {
-		return m, fmt.Errorf("%s: invalid IINA plugin manifest (name, author.name, entry, version or identifier)", ERR_MANIFEST_INVALID)
+		return m, fmt.Errorf("%s: invalid BeePlayer plugin manifest (name, author.name, entry, version or identifier)", ERR_MANIFEST_INVALID)
 	}
 	if m.GHRepo != "" && !githubRepoPattern.MatchString(m.GHRepo) {
 		return m, fmt.Errorf("%s: invalid ghRepo", ERR_MANIFEST_INVALID)
@@ -104,8 +110,6 @@ func ParseManifest(r io.Reader) (Manifest, error) {
 		if err := m.validateV2(); err != nil {
 			return m, fmt.Errorf("%s: %w", ERR_MANIFEST_INVALID, err)
 		}
-	} else if m.BeePlayerAPIVersion != 0 && m.BeePlayerAPIVersion != BeePlayerAPIVersion {
-		return m, fmt.Errorf("%s: unsupported beeplayerApiVersion %d", ERR_MANIFEST_INVALID, m.BeePlayerAPIVersion)
 	}
 	return m, nil
 }

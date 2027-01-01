@@ -41,6 +41,9 @@ func (r *remote) do(ctx context.Context, method, url string, id int64, b []byte)
 		for k, v := range r.cfg.Headers {
 			req.Header.Set(k, v)
 		}
+		if r.cfg.authorization != "" {
+			req.Header.Set("Authorization", r.cfg.authorization)
+		}
 		if b != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}

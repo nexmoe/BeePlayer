@@ -70,8 +70,8 @@ func Generate(root string) ([]byte, error) {
 		return nil, err
 	}
 	defer i.Close()
-	for _, global := range []string{"iina", "beeplayer"} {
-		result, e := i.Eval(`Object.entries(` + global + `).filter(([k,v])=>typeof v==="object").map(([k,v])=>k+" "+Object.keys(v).sort().join(" ")).sort().join("\n")`)
+	for _, global := range []string{"beeplayer"} {
+		result, e := i.Eval(`Object.entries(` + global + `).filter(([k,v])=>typeof v==="object").map(([k,v])=>k+" "+Object.keys(v).filter(m=>k!=="mpv"||m!=="shaders").sort().join(" ")).sort().join("\n")`)
 		if e != nil {
 			return nil, e
 		}

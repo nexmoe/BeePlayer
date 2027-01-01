@@ -13,6 +13,13 @@ const (
 	shelfNavButtonSize float32 = 34
 	shelfSnapThreshold float32 = 24
 	shelfEdgeEpsilon   float32 = 2
+
+	// Vertical shadow bleed around the Overflow(ScrollX) clip viewport so elevated
+	// card shadows (up to Y:14, Blur:32) and hover lifts (Y:-3) are never clipped,
+	// while matching negative margins preserve the shelf's outer layout height and
+	// card coordinates.
+	shelfShadowBleedTop    float32 = 28
+	shelfShadowBleedBottom float32 = 52
 )
 
 var shelfScrollAnimation = ui.Animation{
@@ -66,7 +73,17 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 				Label(opts.label).
 				Scrollbars(false).
 				TrackScroll(scroll).
-				Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).
+				Style(
+					s.NoShrink(true),
+					s.Overflow(s.ScrollX),
+					s.Dynamic(func() s.Attr {
+						bleedX := float32(0)
+						if !opts.usePagePadX && opts.padX == 0 {
+							bleedX = currentPagePadX()
+						}
+						return s.Margin(-shelfShadowBleedTop, -bleedX, -shelfShadowBleedBottom, -bleedX)
+					}),
+				).
 				Children(func() {
 					ui.Row().
 						Style(
@@ -76,21 +93,21 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 								padR := float32(2)
 								padL := float32(0)
 								px := opts.padX
-								if opts.usePagePadX {
+								if opts.usePagePadX || px == 0 {
 									px = currentPagePadX()
 								}
 								if px > 0 {
 									padR = px
 									padL = px
 								}
-								return s.Padding(2, padR, 4, padL)
+								return s.Padding(2+shelfShadowBleedTop, padR, 4+shelfShadowBleedBottom, padL)
 							}),
 						).
 						Children(children)
 				})
 
-			// Floating Left "<" button (shown only when scrolled right past start)
-			ui.Show(func() bool { return scroll.X() > shelfEdgeEpsilon }, func() {
+			// Floating Left "<" button (desktop/medium only; hidden on compact where users scroll directly)
+			ui.Show(func() bool { return !isCompactLayout() && scroll.X() > shelfEdgeEpsilon }, func() {
 				renderShelfNavButton(
 					"Scroll Left "+opts.label,
 					i18n.T("welcome.shelf.prev"),
@@ -102,8 +119,11 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 				)
 			})
 
-			// Floating Right ">" button (shown only when content overflows and not yet at end)
+			// Floating Right ">" button (desktop/medium only; hidden on compact where users scroll directly)
 			ui.Show(func() bool {
+				if isCompactLayout() {
+					return false
+				}
 				maxX := scroll.MaxX()
 				return maxX > shelfEdgeEpsilon && scroll.X() < maxX-shelfEdgeEpsilon
 			}, func() {

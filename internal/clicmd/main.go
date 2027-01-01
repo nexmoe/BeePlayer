@@ -20,7 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 )
 
-var Version = "0.1.0"
+var Version = "1.0.0"
 
 type options struct {
 	request ipc.OpenRequest

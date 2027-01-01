@@ -1,8 +1,14 @@
 # BeePlayer
 
-BeePlayer is an in-progress cross-platform Go and MyGo rewrite of IINA, using libmpv for playback and moejs for the IINA-compatible plugin runtime. The project separates preferences, mpv, rendering, player state, plugins, IPC, platform support and native UI controllers under `internal/`.
+BeePlayer is an in-progress cross-platform Go and MyGo rewrite of IINA, using libmpv for playback and moejs for the native BeePlayer plugin runtime. The project separates preferences, mpv, rendering, player state, plugins, IPC, platform support and native UI controllers under `internal/`.
 
 Application integration is still in progress: the desktop lifecycle and basic playback wiring exist, but plugin UI hosts and some application actions are not yet integrated. The current build is not a complete IINA replacement.
+
+BeePlayer's ten native source adapters are available as soon as the app opens, including for sources saved in older versions. The Sources page also shows source plugins available to install. Choosing one installs or enables it on demand and continues to its configuration or saved source. The plugin store also offers downloadable extensions such as the yt-dlp resolver and HDR scopes.
+
+Developers can package a plugin with `beeplayer-plugin pack`. Use a BeePlayer API manifest, `beeplayer` in scripts, and `window.beeplayer` in WebViews. Declare locale catalogs for translated manifest, settings, and source labels. See the [plugin development guide](skills/beeplayer-plugin-dev/SKILL.md).
+
+Studio is a built-in plugin and starts disabled. Enable it under **Settings → Plugins → Installed** to use the Studio workbench and player review controls.
 
 ## Development
 
@@ -28,7 +34,7 @@ GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go test ./...
 GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go vet ./...
 ```
 
-`beeplayer-cli` sends media and mpv options to the running app over its per-user IPC endpoint, starting a sibling BeePlayer executable when necessary. The plugin CLI checks, tests, loads and watches development directories. Its local MCP server lets agents inspect plugins, preview sources, manage library metadata and control playback and downloads.
+`beeplayer-cli` sends media and mpv options to the running app over its per-user IPC endpoint, starting a sibling BeePlayer executable when necessary. BeePlayer's desktop MCP server uses Streamable HTTP and is enabled by default. Copy its connection configuration in Settings → AI Assistant → MCP. The plugin CLI checks, tests, loads and watches development directories.
 
 ## Building
 

@@ -272,20 +272,21 @@ func (w *LogWindow) View() {
 		Children(func() {
 			// Filter toolbar
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.SelectNamed(w.subsystem, subsystems, func(sub string) string {
+				windowSelectNamed(w.cfg, w.subsystem, subsystems, func(sub string) string {
 					if sub == "All" {
 						return i18n.T("common.all")
 					}
 					return sub
-				}).Label(i18n.T("win.log.subsystemFilter")).Style(s.Width(130))
-				ui.Segmented(
+				}).Label(i18n.T("win.log.subsystemFilter")).Style(s.Width(138))
+				windowSegmented(
+					w.cfg,
 					w.minLevel,
 					i18n.T("enum.logLevel.verbose"),
 					i18n.T("enum.logLevel.debug"),
 					i18n.T("enum.logLevel.warning"),
 					i18n.T("enum.logLevel.error"),
 				).Label(i18n.T("win.log.levelFilter"))
-				ui.SearchField(w.search).Placeholder(i18n.T("win.log.searchPlaceholder")).Label(i18n.T("win.log.searchLabel")).Style(s.Grow(1))
+				windowSearchInput(w.cfg, w.search).Placeholder(i18n.T("win.log.searchPlaceholder")).Label(i18n.T("win.log.searchLabel")).Style(s.Grow(1))
 			})
 
 			// Live log list
@@ -331,7 +332,7 @@ func (w *LogWindow) View() {
 
 			// Bottom action bar
 			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Checkbox(w.autoScroll, i18n.T("win.log.autoScroll")).Label(i18n.T("win.log.autoScroll"))
+				windowCheckbox(w.cfg, w.autoScroll, i18n.T("win.log.autoScroll")).Label(i18n.T("win.log.autoScroll"))
 				ui.Text(w.statusMsg.Get).Style(s.Grow(1), s.FontSize(11.5), s.TextColor(p.TextMuted), s.SingleLine(true))
 				ui.Button(i18n.T("common.copy")).OnClick(func() {
 					if ctx := ui.Current(); ctx != nil {

@@ -27,13 +27,15 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		t.Fatalf("starFilledSVG has unsupported SVG features: %v", unsup)
 	}
 
-	// Mock catalog + GitHub Search API server.
+	// Mock catalog + GitHub Search & Releases API server.
+	catalogDownloads := 3800
 	catalog := []plugin.StoreEntry{
 		{
 			Name:        "Online Media",
 			ID:          "io.iina.ytdl",
 			URL:         "https://github.com/iina/plugin-online-media",
 			Description: "Play online media using yt-dlp.",
+			Official:    true,
 		},
 		{
 			Name:        "Jellyfin",
@@ -58,6 +60,9 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 			ID:          "cc.notfire.listenbrainz",
 			URL:         "https://git.notfire.cc/notfire/iina-listenbrainz",
 			Description: "Scrobble your music playback directly to ListenBrainz.",
+			Downloads:   &catalogDownloads,
+			Version:     "1.0.4",
+			License:     "GPL-3.0",
 		},
 		{
 			Name:        "Userscript",
@@ -66,33 +71,86 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 			Description: "Run user scripts in IINA.",
 		},
 	}
-	starCounts := map[string]int{
-		"iina/plugin-online-media":             51,
-		"mhajder/iina-jellyfin":                1240,
-		"ozykhan/iina-airplay":                 50,
-		"karappo-yu/iina-plugin-danmaku-cosmos": 22,
-		"iina/plugin-userscript":               62,
+	type mockRepo struct {
+		stars     int
+		forks     int
+		downloads int
+		version   string
+		license   string
+		pushedAt  string
+	}
+	now := time.Now().UTC()
+	mockRepos := map[string]mockRepo{
+		"iina/plugin-online-media": {
+			stars: 51, forks: 14, downloads: 18400, version: "v1.2.0", license: "MIT",
+			pushedAt: now.Add(-48 * time.Hour).Format(time.RFC3339),
+		},
+		"mhajder/iina-jellyfin": {
+			stars: 1240, forks: 84, downloads: 42500, version: "v1.4.2", license: "MIT",
+			pushedAt: now.Add(-6 * time.Hour).Format(time.RFC3339),
+		},
+		"ozykhan/iina-airplay": {
+			stars: 50, forks: 7, downloads: 9600, version: "v0.9.1", license: "Apache-2.0",
+			pushedAt: now.Add(-20 * 24 * time.Hour).Format(time.RFC3339),
+		},
+		"karappo-yu/iina-plugin-danmaku-cosmos": {
+			stars: 22, forks: 3, downloads: 1520, version: "v2.0.0", license: "MIT",
+			pushedAt: now.Add(-60 * 24 * time.Hour).Format(time.RFC3339),
+		},
+		"iina/plugin-userscript": {
+			stars: 62, forks: 11, downloads: 6400, version: "v1.1.0", license: "GPL-3.0",
+			pushedAt: now.Add(-120 * 24 * time.Hour).Format(time.RFC3339),
+		},
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/catalog.json":
+		switch {
+		case r.URL.Path == "/catalog.json":
 			_ = json.NewEncoder(w).Encode(catalog)
-		case "/search/repositories":
+		case r.URL.Path == "/search/repositories":
 			q := r.URL.Query().Get("q")
+			type lic struct {
+				SPDXID string `json:"spdx_id"`
+			}
 			type item struct {
 				FullName        string `json:"full_name"`
 				StargazersCount int    `json:"stargazers_count"`
+				ForksCount      int    `json:"forks_count"`
+				PushedAt        string `json:"pushed_at"`
+				License         *lic   `json:"license,omitempty"`
 			}
 			var items []item
 			for _, f := range strings.Fields(q) {
 				if slug, ok := strings.CutPrefix(f, "repo:"); ok {
-					if cnt, exists := starCounts[strings.ToLower(slug)]; exists {
-						items = append(items, item{FullName: slug, StargazersCount: cnt})
+					if m, exists := mockRepos[strings.ToLower(slug)]; exists {
+						it := item{
+							FullName:        slug,
+							StargazersCount: m.stars,
+							ForksCount:      m.forks,
+							PushedAt:        m.pushedAt,
+						}
+						if m.license != "" {
+							it.License = &lic{SPDXID: m.license}
+						}
+						items = append(items, it)
 					}
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		case strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/releases"):
+			slug := strings.TrimPrefix(r.URL.Path, "/repos/")
+			slug = strings.TrimSuffix(slug, "/releases")
+			if m, exists := mockRepos[strings.ToLower(slug)]; exists && m.downloads > 0 {
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{
+						"tag_name":     m.version,
+						"published_at": m.pushedAt,
+						"assets":       []map[string]any{{"download_count": m.downloads}},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{})
 		default:
 			http.NotFound(w, r)
 		}
@@ -105,7 +163,7 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	if err := os.MkdirAll(bundleDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	manifestJSON := `{
+	manifestJSON := `{"beeplayerApiVersion":1,
 		"name": "Online Media",
 		"identifier": "io.iina.ytdl",
 		"version": "1.2.0",
@@ -150,8 +208,8 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	if _, err := w.Plugins().FetchStore(context.Background()); err != nil {
 		t.Fatalf("FetchStore: %v", err)
 	}
-	if _, err := w.Plugins().FetchStars(context.Background()); err != nil {
-		t.Fatalf("FetchStars: %v", err)
+	if _, err := w.Plugins().FetchRepoStats(context.Background()); err != nil {
+		t.Fatalf("FetchRepoStats: %v", err)
 	}
 
 	tt := ui.NewTester(w.View(), 900, 960)
@@ -163,7 +221,7 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	wantSectionIDs := []string{
 		sectionID(PagePlugin, "Installed Plugins"),
 		sectionID(PagePlugin, "Plugin Store"),
-		sectionID(PagePlugin, "Extensions"),
+		sectionID(PagePlugin, "UI Slots & Overrides"),
 	}
 	if len(pluginPage.Sections) != len(wantSectionIDs) {
 		t.Fatalf("expected %d sections on PagePlugin, got %d (%+v)", len(wantSectionIDs), len(pluginPage.Sections), pluginPage.Sections)
@@ -234,7 +292,8 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		t.Fatalf("expected card2 on row 2 below card0: card0=%+v card2=%+v", card0, card2)
 	}
 
-	// Verify GitHub repo addresses and formatted star counts are shown, while raw reverse-DNS IDs are omitted from card footers.
+	// Verify GitHub repo addresses, formatted star & download counts, versions, and licenses are shown,
+	// while raw reverse-DNS IDs are omitted from card footers.
 	for _, want := range []string{
 		"github.com/iina/plugin-online-media",
 		"github.com/mhajder/iina-jellyfin",
@@ -243,6 +302,12 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		"51",
 		"1.2k",
 		"50",
+		"18.4k",
+		"42.5k",
+		"9.6k",
+		"3.8k",
+		"v1.4.2",
+		"MIT",
 		"Official",
 		"Installed",
 	} {
@@ -254,18 +319,28 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		t.Error("store card footer should not clutter UI with raw reverse-DNS bundle ID")
 	}
 
-	// Non-GitHub repo must not display a bogus star pill.
+	// Non-GitHub repo must not display a bogus star pill, but catalog downloads pill is shown.
 	if _, ok := tt.Find("Stars notfire/iina-listenbrainz"); ok {
 		t.Error("non-GitHub repo should not render a GitHub star pill")
 	}
+	if _, ok := tt.Find("Downloads cc.notfire.listenbrainz"); !ok {
+		t.Error("expected catalog-provided Downloads pill for non-GitHub ListenBrainz plugin")
+	}
 
-	// Verify installed plugin row renders GitHub stars cleanly inside its bounds.
+	// Verify installed plugin row renders GitHub stars & downloads cleanly inside its bounds.
 	installedStars, ok := tt.Find("Stars iina/plugin-online-media")
 	if !ok {
 		t.Fatal("missing Stars pill on Installed Card io.iina.ytdl")
 	}
 	if installedStars.X+installedStars.W > installedCard.X+installedCard.W-10 {
 		t.Fatalf("installed card star pill overflowed card right edge: stars=%+v card=%+v", installedStars, installedCard)
+	}
+	installedDownloads, ok := tt.Find("Downloads iina/plugin-online-media")
+	if !ok {
+		t.Fatal("missing Downloads pill on Installed Card io.iina.ytdl")
+	}
+	if installedDownloads.X+installedDownloads.W > installedCard.X+installedCard.W-10 {
+		t.Fatalf("installed card downloads pill overflowed card right edge: downloads=%+v card=%+v", installedDownloads, installedCard)
 	}
 
 	// Clicking a GitHub repository chip opens the canonical HTTPS GitHub URL.
@@ -292,6 +367,36 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	}
 	if jellySorted.X >= userscriptSorted.X || jellySorted.Y > userscriptSorted.Y {
 		t.Fatalf("expected Jellyfin (1240★) before Userscript (62★): jelly=%+v userscript=%+v", jellySorted, userscriptSorted)
+	}
+
+	// Sorting by Most Downloads puts Jellyfin (42.5k) before Online Media (18.4k).
+	w.Plugins().storeSort.Set(pluginSortDownloads)
+	tt.Frame()
+	jellyDL, ok := tt.Find("Store Card dev.mhajder.iina-jellyfin")
+	if !ok {
+		t.Fatal("missing Jellyfin card after Most Downloads sort")
+	}
+	onlineMediaDL, ok := tt.Find("Store Card io.iina.ytdl")
+	if !ok {
+		t.Fatal("missing Online Media card after Most Downloads sort")
+	}
+	if jellyDL.X >= onlineMediaDL.X || jellyDL.Y > onlineMediaDL.Y {
+		t.Fatalf("expected Jellyfin (42.5k downloads) before Online Media (18.4k downloads): jelly=%+v onlineMedia=%+v", jellyDL, onlineMediaDL)
+	}
+
+	// Sorting by Recently Updated puts Jellyfin (6h ago) before Online Media (2d ago).
+	w.Plugins().storeSort.Set(pluginSortUpdated)
+	tt.Frame()
+	jellyUpd, ok := tt.Find("Store Card dev.mhajder.iina-jellyfin")
+	if !ok {
+		t.Fatal("missing Jellyfin card after Recently Updated sort")
+	}
+	onlineMediaUpd, ok := tt.Find("Store Card io.iina.ytdl")
+	if !ok {
+		t.Fatal("missing Online Media card after Recently Updated sort")
+	}
+	if jellyUpd.X >= onlineMediaUpd.X || jellyUpd.Y > onlineMediaUpd.Y {
+		t.Fatalf("expected Jellyfin (6h ago) before Online Media (2d ago): jelly=%+v onlineMedia=%+v", jellyUpd, onlineMediaUpd)
 	}
 
 	// Filtering to Official keeps only iina/* entries.
@@ -406,17 +511,17 @@ func TestFormatStarCount(t *testing.T) {
 }
 
 func TestPluginStoreConcurrentInstalls(t *testing.T) {
-	// Build two valid .iinaplgz archives on disk.
+	// Build two valid .beeplugin archives on disk.
 	makeArchive := func(id, name string) []byte {
 		src := t.TempDir()
-		manifest := `{"name":"` + name + `","identifier":"` + id + `","version":"1.0.0","author":{"name":"Test"},"entry":"index.js"}`
+		manifest := `{"beeplayerApiVersion":1,"name":"` + name + `","identifier":"` + id + `","version":"1.0.0","author":{"name":"Test"},"entry":"index.js"}`
 		if err := os.WriteFile(filepath.Join(src, "Info.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(src, "index.js"), []byte("// ok\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out := filepath.Join(t.TempDir(), id+".iinaplgz")
+		out := filepath.Join(t.TempDir(), id+".beeplugin")
 		if err := plugin.PackPlugin(src, out); err != nil {
 			t.Fatal(err)
 		}
@@ -440,14 +545,14 @@ func TestPluginStoreConcurrentInstalls(t *testing.T) {
 		switch r.URL.Path {
 		case "/catalog.json":
 			_ = json.NewEncoder(w).Encode([]plugin.StoreEntry{
-				{Name: "Alpha", ID: "org.test.alpha", URL: srv.URL + "/alpha.iinaplgz", Description: "First plugin"},
-				{Name: "Beta", ID: "org.test.beta", URL: srv.URL + "/beta.iinaplgz", Description: "Second plugin"},
+				{Name: "Alpha", ID: "org.test.alpha", URL: srv.URL + "/alpha.beeplugin", Description: "First plugin"},
+				{Name: "Beta", ID: "org.test.beta", URL: srv.URL + "/beta.beeplugin", Description: "Second plugin"},
 			})
-		case "/alpha.iinaplgz":
+		case "/alpha.beeplugin":
 			onceA.Do(func() { close(startedA) })
 			<-release
 			_, _ = w.Write(arcA)
-		case "/beta.iinaplgz":
+		case "/beta.beeplugin":
 			onceB.Do(func() { close(startedB) })
 			<-release
 			_, _ = w.Write(arcB)
@@ -531,6 +636,79 @@ func TestPluginStoreConcurrentInstalls(t *testing.T) {
 	}
 	if got := len(w.Plugins().installingIDs.Peek()); got != 0 {
 		t.Fatalf("expected installingIDs to be empty after completion, got %v", w.Plugins().installingIDs.Peek())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestPluginStoreAsyncFirstLoadPopulatesStarsAndDownloads(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/catalog.json":
+			_ = json.NewEncoder(w).Encode([]plugin.StoreEntry{
+				{
+					Name:        "Jellyfin",
+					ID:          "dev.mhajder.iina-jellyfin",
+					URL:         "https://github.com/mhajder/iina-jellyfin",
+					Description: "Jellyfin plugin",
+				},
+			})
+		case "/search/repositories":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{{
+					"full_name":        "mhajder/iina-jellyfin",
+					"stargazers_count": 102,
+					"forks_count":      12,
+					"pushed_at":        "2026-12-20T12:04:11Z",
+					"license":          map[string]any{"spdx_id": "MIT"},
+				}},
+			})
+		case "/repos/mhajder/iina-jellyfin/releases":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"tag_name":     "v0.11.0",
+				"published_at": "2026-12-19T21:45:57Z",
+				"assets":       []map[string]any{{"download_count": 4266}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(SettingsDeps{
+		Config: cfg,
+		PluginStore: &plugin.StoreClient{
+			URL:           srv.URL + "/catalog.json",
+			GitHubAPIBase: srv.URL,
+			Client:        srv.Client(),
+		},
+	})
+	w.SelectPage(PagePlugin)
+
+	tt := ui.NewTester(w.View(), 900, 860)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	// Trigger the exact same async first-load path that runs in the live app.
+	w.Plugins().EnsureStoreLoaded()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("102") && tt.HasText("4.3k") && tt.HasText("v0.11.0") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tt.Frame()
+
+	for _, want := range []string{"102", "4.3k", "v0.11.0", "MIT"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected async first-load to display %q, texts=%v", want, tt.Texts())
+		}
 	}
 	assertReactiveClean(t, tt)
 }

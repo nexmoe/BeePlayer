@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
 	"github.com/nexmoe/BeePlayer/internal/review/timecode"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 )
 
 var (
@@ -119,95 +120,19 @@ func reviewSubclipsEmptyIllustration() *ui.SVG {
 	return reviewSubclipsSVG
 }
 
-func renderReviewEmptyState(label string, illus *ui.SVG, title, desc string, compact bool, actionLabel string, onAction func()) {
-	illusW, illusH := float32(168), float32(110)
-	illusMB := float32(14)
-	padTop, padH, padBot := float32(20), float32(20), float32(36)
-	titleSize := float32(15)
-	descSize := float32(12.5)
-	btnH := float32(34)
-	if compact {
-		illusW, illusH = 144, 94
-		illusMB = 12
-		padTop, padH, padBot = 16, 16, 24
-		titleSize = 14.5
-		descSize = 12.5
-		btnH = 32
+func renderReviewEmptyState(label string, illustration *ui.SVG, title, description string, compact bool, actionLabel string, onAction func()) {
+	cfg := emptystate.Config{
+		Label:        label,
+		Illustration: illustration,
+		Title:        title,
+		Description:  description,
+		Compact:      compact,
+		FillHeight:   true,
 	}
-	ui.Column().
-		Label(label).
-		Style(
-			s.Width(s.Fill),
-			s.Height(s.Fill),
-			s.Grow(1),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Padding(padTop, padH, padBot, padH),
-			s.Gap(0),
-		).
-		Children(func() {
-			if illus != nil {
-				ui.Box().
-					Style(
-						s.Width(illusW),
-						s.Height(illusH),
-						s.Margin(0, 0, illusMB, 0),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.NoShrink(true),
-					).
-					Draw(func(p *ui.Painter, r ui.Rect) {
-						p.Image(illus, r, ui.Contain)
-					})
-			}
-			ui.Text(title).Style(
-				s.FontSize(titleSize),
-				s.FontWeight(s.Semibold),
-				s.LineHeight(1.35),
-				s.TextColor(DarkHUD.TextPrimary),
-				s.TextAlign(s.Center),
-			)
-			if desc != "" {
-				ui.Text(desc).Style(
-					s.Margin(6, 0, 0, 0),
-					s.FontSize(descSize),
-					s.LineHeight(1.55),
-					s.TextColor(DarkHUD.TextSecondary),
-					s.TextAlign(s.Center),
-					s.MaxWidth(268),
-				)
-			}
-			if actionLabel != "" && onAction != nil {
-				ui.Box().Style(s.Margin(16, 0, 0, 0)).Children(func() {
-					ui.ButtonBase().
-						Label(actionLabel).
-						OnClick(onAction).
-						Style(
-							s.Height(btnH),
-							s.MinWidth(116),
-							s.Padding(0, 16),
-							s.Radius(8),
-							s.Background(DarkHUD.ControlBg),
-							s.BorderWidth(1),
-							s.BorderColor(DarkHUD.BorderSubtle),
-							s.TextColor(DarkHUD.TextPrimary),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Cursor(s.CursorPointer),
-							ui.Animate(ControlTransition),
-							s.Hover(s.Background(DarkHUD.ControlHover)),
-							s.Pressed(s.Scale(0.97)),
-						).
-						Children(func() {
-							ui.Text(actionLabel).Style(
-								s.FontSize(13),
-								s.FontWeight(s.Medium),
-								s.SingleLine(true),
-							)
-						})
-				})
-			}
-		})
+	if actionLabel != "" && onAction != nil {
+		cfg.Actions = []emptystate.Action{{Label: actionLabel, OnClick: onAction}}
+	}
+	emptystate.Render(cfg)
 }
 
 // MarkersPaneTab selects between Markers and Subclips inside the right sidebar pane.
@@ -371,7 +296,7 @@ func RenderMarkersPane(
 				).Children(func() {
 				segTab := func(tab MarkersPaneTab, ariaTitle, displayTitle string, countFn func() int) {
 					ui.ButtonBase().
-						Label("Markers Tab " + ariaTitle).
+						Label("Markers Tab "+ariaTitle).
 						OnClick(func() { paneState.ActiveTab.Set(tab) }).
 						Style(
 							s.Height(24),
@@ -462,7 +387,7 @@ func RenderMarkersPane(
 						for _, colName := range ProColorLabels {
 							c := colName
 							ui.ButtonBase().
-								Label("Filter Color " + c).
+								Label("Filter Color "+c).
 								OnClick(func() {
 									if paneState.ColorFilter.Peek() == c {
 										paneState.ColorFilter.Set("")
@@ -632,7 +557,7 @@ func RenderMarkersPane(
 										m := item
 										tcStr := formatFrameTC(m.FrameNum, rate)
 										ui.Column().
-											Label("Marker Row " + m.ID).
+											Label("Marker Row "+m.ID).
 											Style(
 												s.Width(s.Fill),
 												s.Padding(8, 10),
@@ -646,7 +571,7 @@ func RenderMarkersPane(
 											// Row header: TC badge (click to seek) + color dot + category + drawing badge + resolve/delete
 											ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
 												ui.ButtonBase().
-													Label("Seek Marker " + m.ID).
+													Label("Seek Marker "+m.ID).
 													OnClick(func() {
 														if actions.OnSeekToFrame != nil {
 															actions.OnSeekToFrame(m.FrameNum, m.TimeSec)
@@ -667,7 +592,7 @@ func RenderMarkersPane(
 														})
 														if m.DrawingJSON != "" {
 															ui.Row().
-																Label("Marker Has Drawing " + m.ID).
+																Label("Marker Has Drawing "+m.ID).
 																Style(
 																	s.Height(17), s.Padding(0, 5), s.Radius(4),
 																	s.Background(DarkHUD.AccentAmber.Alpha(0.16)),
@@ -681,7 +606,7 @@ func RenderMarkersPane(
 
 												ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
 													ui.ButtonBase().
-														Label("Resolve Marker " + m.ID).
+														Label("Resolve Marker "+m.ID).
 														Tooltip(func() string {
 															if m.Resolved {
 																return revT("review.markers.reopen", "Reopen")
@@ -704,7 +629,7 @@ func RenderMarkersPane(
 
 													if actions.OnDeleteMarker != nil {
 														ui.ButtonBase().
-															Label("Delete Marker " + m.ID).
+															Label("Delete Marker "+m.ID).
 															Tooltip(revT("review.markers.delete", "Delete marker")).
 															OnClick(func() { actions.OnDeleteMarker(m.ID) }).
 															Style(HUDNeutralPillStyle(false), s.Height(20), s.Width(20), s.Padding(0)).
@@ -769,7 +694,7 @@ func RenderMarkersPane(
 										outTC := formatFrameTC(sub.OutFrame, rate)
 										durFrames := max(int64(0), sub.OutFrame-sub.InFrame)
 										ui.Column().
-											Label("Subclip Row " + sub.ID).
+											Label("Subclip Row "+sub.ID).
 											Style(
 												s.Width(s.Fill),
 												s.Padding(9, 10),
@@ -782,7 +707,7 @@ func RenderMarkersPane(
 											).Children(func() {
 											ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 												ui.ButtonBase().
-													Label("Seek Subclip " + sub.ID).
+													Label("Seek Subclip "+sub.ID).
 													OnClick(func() {
 														if actions.OnSeekToFrame != nil {
 															actions.OnSeekToFrame(sub.InFrame, sub.InSec)
@@ -802,7 +727,7 @@ func RenderMarkersPane(
 
 												if actions.OnDeleteSubclip != nil {
 													ui.ButtonBase().
-														Label("Delete Subclip " + sub.ID).
+														Label("Delete Subclip "+sub.ID).
 														Tooltip(revT("review.subclips.delete", "Delete subclip")).
 														OnClick(func() { actions.OnDeleteSubclip(sub.ID) }).
 														Style(HUDNeutralPillStyle(false), s.Height(20), s.Width(20), s.Padding(0)).
@@ -836,7 +761,7 @@ func renderExportMenuPopover(anchor ui.Element, open *ui.Signal[bool], onExport 
 			for _, meta := range AllExportFormats {
 				m := meta
 				ui.ButtonBase().
-					Label("Export Format " + m.Label).
+					Label("Export Format "+m.Label).
 					OnClick(func() {
 						open.Set(false)
 						if onExport != nil {

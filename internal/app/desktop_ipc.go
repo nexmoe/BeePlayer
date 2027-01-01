@@ -33,7 +33,7 @@ func desktopPage[T any](rows []T, p ipc.DesktopParams, key string, project func(
 }
 
 func catalogEntry(e vfs.Entry) desktopRow {
-	return desktopRow{"path": e.Path, "name": e.Name, "isDir": e.IsDir, "kind": e.MediaKind, "live": e.Live, "hasArtwork": e.ArtworkURL != "", "subtitle": e.Subtitle, "size": e.Size}
+	return desktopRow{"library": e.Classification, "path": e.Path, "name": e.Name, "isDir": e.IsDir, "kind": e.MediaKind, "live": e.Live, "hasArtwork": e.ArtworkURL != "", "subtitle": e.Subtitle, "size": e.Size}
 }
 
 func libraryEntry(item library.MediaItem) desktopRow {
@@ -80,11 +80,14 @@ func (a *Application) desktopCall(ctx context.Context, req ipc.DevRequest) (any,
 		for _, b := range a.pluginHosts.list(id, "source") {
 			meta := b.data.(pluginSourceMeta)
 			row := desktopRow{"pluginId": meta.pluginID, "providerId": meta.key, "name": meta.name, "multiInstance": meta.multiInstance, "autoScan": meta.scanEnabled, "customMetadata": meta.call.Callbacks["0.getMetadata"] != nil, "search": meta.call.Callbacks["0.search"] != nil}
+			if len(meta.library.Categories)+len(meta.library.Filters) > 0 || meta.library.Catalog != nil || meta.library.Layout != nil {
+				row["library"] = meta.library
+			}
 			if meta.scrape != nil {
 				row["scrape"] = *meta.scrape
 			}
 			for _, s := range schemas {
-				if s.PluginID == meta.pluginID {
+				if s.PluginID == meta.pluginID && (s.ProviderKey == "" || s.ProviderKey == meta.key) {
 					row["fields"] = s.Fields
 					break
 				}
@@ -103,7 +106,7 @@ func (a *Application) desktopCall(ctx context.Context, req ipc.DevRequest) (any,
 			if p.ProviderID != "" && b.key != p.ProviderID {
 				continue
 			}
-			for key := range a.pluginSecretFieldKeys(id) {
+			for key := range a.pluginSecretFieldKeys(id, b.key) {
 				a.Plugins.RegisterSecret(id, p.Config[key])
 			}
 			preview, err := buildPluginVFSProvider("preview-"+mediaID(), "", p.Config, b.data.(pluginSourceMeta))
@@ -123,13 +126,41 @@ func (a *Application) desktopCall(ctx context.Context, req ipc.DevRequest) (any,
 		rows := []desktopRow{}
 		for _, core := range a.Players.All() {
 			s := core.Info.Snapshot()
-			title := s.Title
+			title := s.DisplayTitle(false)
 			if strings.Contains(title, "://") {
 				title = ""
 			}
-			rows = append(rows, desktopRow{"player": core.Label(), "title": title, "state": s.State.String(), "position": s.Position, "duration": s.Duration, "speed": s.Speed, "volume": s.Volume, "muted": s.Muted, "network": s.IsNetworkResource, "bytesPerSecond": s.CacheSpeed, "bufferedSeconds": s.DemuxCacheDuration, "cacheBytes": s.CacheUsed, "buffering": s.Buffering, "bufferPercent": s.CacheBufferingState, "format": s.FileFormat, "videoBitrate": s.VideoBitrate, "audioBitrate": s.AudioBitrate})
+			rows = append(rows, desktopRow{
+				"player": core.Label(), "title": title, "state": s.State.String(), "position": s.Position, "duration": s.Duration,
+				"live": s.Live, "seekable": s.CanSeek(), "speed": s.Speed, "volume": s.Volume, "muted": s.Muted,
+				"network": s.IsNetworkResource, "bytesPerSecond": s.CacheSpeed, "bufferedSeconds": s.DemuxCacheDuration,
+				"quality": s.Quality, "cacheBytes": s.CacheUsed, "buffering": s.Buffering, "bufferPercent": s.CacheBufferingState,
+				"format": s.FileFormat, "videoBitrate": s.VideoBitrate, "audioBitrate": s.AudioBitrate,
+			})
 		}
 		return desktopRow{"players": rows}, nil
+	case "player_network", "player_network_limit":
+		core := a.pluginHosts.player(plugin.HostCall{Instance: p.Player})
+		if core == nil {
+			return nil, errors.New("no matching player")
+		}
+		if req.Method == "player_network_limit" {
+			if p.Value == nil {
+				return nil, errors.New("ERR_INVALID_REQUEST: expected integer KiB/s")
+			}
+			if err := core.LimitStream(*p.Value); err != nil {
+				return nil, err
+			}
+		}
+		s := core.Info.Snapshot()
+		s.Quality.BytesLimit = core.StreamLimit()
+		return desktopRow{
+			"player": core.Label(), "generation": s.PlaybackGeneration, "state": s.State.String(), "live": s.Live,
+			"position": s.Position, "network": s.IsNetworkResource, "speed": s.Speed,
+			"bytesPerSecond": s.CacheSpeed, "bufferedSeconds": s.DemuxCacheDuration, "buffering": s.Buffering,
+			"format": s.FileFormat, "videoBitrate": s.VideoBitrate, "audioBitrate": s.AudioBitrate,
+			"droppedFrames": s.DroppedFrames, "avSync": s.AVSync, "quality": s.Quality,
+		}, nil
 	case "player_open":
 		u, err := url.Parse(p.Path)
 		if !filepath.IsAbs(p.Path) && (err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http")) {
@@ -225,7 +256,7 @@ func (a *Application) desktopCall(ctx context.Context, req ipc.DevRequest) (any,
 		}
 		return desktopRow{"host": u.Host, "scheme": u.Scheme, "direct": stream.Direct, "format": stream.Format, "variantCount": len(stream.Variants)}, nil
 	case "source_scan":
-		result, err := a.ScanSource(ctx, p.SourceID)
+		result, err := a.scanSourcePath(ctx, p.SourceID, p.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -236,6 +267,10 @@ func (a *Application) desktopCall(ctx context.Context, req ipc.DevRequest) (any,
 		hits, err := a.Library.Search(ctx, p.Query, p.Limit)
 		if err != nil {
 			return nil, err
+		}
+		if providers := a.libraryProviders().groupedMovies(); len(providers) > 0 && len(hits) > 0 {
+			idx := (welcomeLibrary{welcomeBridge{app: a}}).index()
+			hits = idx.groupMovieHits(hits, providers)
 		}
 		items := make([]desktopRow, 0, len(hits))
 		for _, hit := range hits {
@@ -251,10 +286,37 @@ func (a *Application) desktopCall(ctx context.Context, req ipc.DevRequest) (any,
 		if err != nil {
 			return nil, err
 		}
+		var versions []desktopRow
+		if item.Kind == "movie" {
+			lib := welcomeLibrary{welcomeBridge{app: a}}
+			idx := lib.index()
+			idx.providers = a.libraryProviders()
+			if g := idx.movieGroup(item.ID); g != nil {
+				item = g.item
+			}
+			if det, ok := lib.GetDetail(item.ID); ok && len(det.Versions) > 1 {
+				for _, v := range det.Versions {
+					versions = append(versions, desktopRow{"versionId": v.ID, "label": v.Label, "offline": v.IsLocalCopy})
+				}
+			}
+		}
 		row := libraryEntry(item)
+		if len(versions) > 0 {
+			row["versions"] = versions
+		}
+		meta := library.DecodeMediaMetadata(item.MetadataJSON)
+		row["library"], row["hasBackdrop"], row["runtimeSec"] = a.libraryProviders().classify(meta.PluginLibrary), item.BackdropKey != "", meta.RuntimeSec
+		row["originalTitle"], row["genres"], row["countries"] = item.OriginalTitle, meta.Genres, meta.Countries
+		row["status"], row["tagline"], row["directors"], row["cast"] = meta.Status, meta.Tagline, meta.Directors, meta.Cast
 		row["overview"], row["creator"], row["rating"] = item.Overview, item.Creator, item.Rating
 		return row, nil
 	case "library_play":
+		if p.VersionID != "" {
+			if p.EpisodeID != "" {
+				return nil, errors.New("choose either episodeId or versionId")
+			}
+			return actionResult(a.playLibraryVersion(ctx, p.ItemID, p.VersionID))
+		}
 		return actionResult(a.PlayMediaItem(ctx, p.ItemID, p.EpisodeID))
 	case "library_match_candidates":
 		rows, err := a.SearchRematchCandidates(ctx, p.ItemID, p.Query)

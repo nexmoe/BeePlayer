@@ -4,11 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 type ManagedPlugin struct {
@@ -16,10 +20,14 @@ type ManagedPlugin struct {
 	stateHub      *StateHub
 	prefs         *StateHub
 	staticRelease func()
+	localizer     *Localizer
 
 	Manifest    Manifest
 	Root        string
 	IsExternal  bool
+	Builtin     bool
+	Installed   bool
+	OnDemand    bool
 	Development bool
 	original    *ManagedPlugin
 	Enabled     bool
@@ -36,13 +44,17 @@ type ManagedPlugin struct {
 
 type Manager struct {
 	*DiagLog
-	SafeMode     bool
-	activationMu sync.Mutex
-	mu           sync.Mutex
-	dir          string
-	opts         InstanceOptions
-	plugins      map[string]*ManagedPlugin
-	closed       bool
+	SafeMode       bool
+	activationMu   sync.Mutex
+	mu             sync.Mutex
+	dir            string
+	opts           InstanceOptions
+	plugins        map[string]*ManagedPlugin
+	closed         bool
+	builtinSources map[vfs.SourceKind]BuiltinSource
+	builtinOrder   []vfs.SourceKind
+	builtinIDs     []string
+	builtinPrefs   map[string]builtinPreference
 }
 
 func NewManager(dir string, opts InstanceOptions) (*Manager, error) {
@@ -58,7 +70,7 @@ func NewManager(dir string, opts InstanceOptions) (*Manager, error) {
 }
 
 // DiscoverManager loads manifests before starting any persisted plugin instances.
-func DiscoverManager(dir string, opts InstanceOptions) (*Manager, error) {
+func DiscoverManager(dir string, opts InstanceOptions, sources ...BuiltinSource) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -79,9 +91,15 @@ func DiscoverManager(dir string, opts InstanceOptions) (*Manager, error) {
 		opts.Diag = NewDiagLog(opts.LogsDir)
 	}
 	m := &Manager{dir: dir, opts: opts, SafeMode: opts.SafeMode, DiagLog: opts.Diag, plugins: map[string]*ManagedPlugin{}}
+	if err := m.registerBuiltinSources(sources); err != nil {
+		return nil, err
+	}
 	for _, entry := range entries {
-		external := strings.HasSuffix(entry.Name(), ".iinaplugin-dev")
-		if !external && (!entry.IsDir() || !strings.HasSuffix(entry.Name(), ".iinaplugin")) {
+		// Older BeePlayer releases used these directory suffixes for native
+		// packages too. Keep valid BeePlayer installs in place on upgrade.
+		legacy := strings.HasSuffix(entry.Name(), ".iinaplugin")
+		external := strings.HasSuffix(entry.Name(), DevelopmentLinkSuffix)
+		if !external && (!entry.IsDir() || !legacy && !strings.HasSuffix(entry.Name(), installedBundleSuffix)) {
 			continue
 		}
 		if external && entry.Type()&os.ModeSymlink == 0 {
@@ -105,10 +123,16 @@ func DiscoverManager(dir string, opts InstanceOptions) (*Manager, error) {
 		}
 		manifest, err := ParseManifest(file)
 		file.Close()
+		if legacy && errors.Is(err, errUnsupportedAPI) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		if m.plugins[manifest.Identifier] != nil {
+		if p := m.plugins[manifest.Identifier]; p != nil {
+			if p.Builtin {
+				continue
+			}
 			return nil, fmt.Errorf("duplicate plugin identifier %s", manifest.Identifier)
 		}
 		m.plugins[manifest.Identifier] = m.managed(manifest, root, external)
@@ -131,7 +155,7 @@ func (m *Manager) RestoreEnabled() error {
 	var enabled []string
 	m.mu.Lock()
 	for id, on := range state {
-		if on && m.plugins[id] != nil {
+		if on && m.plugins[id] != nil && !m.plugins[id].Builtin {
 			enabled = append(enabled, id)
 		}
 	}
@@ -141,7 +165,7 @@ func (m *Manager) RestoreEnabled() error {
 	defer m.activationMu.Unlock()
 	for _, id := range enabled {
 		if err := m.activate(id, false, false); err != nil {
-			return err
+			m.report(id, "startup", err)
 		}
 	}
 	return nil
@@ -208,6 +232,9 @@ func (m *Manager) saveLocked() error {
 	}
 	state := map[string]bool{}
 	for id, p := range m.plugins {
+		if p.Builtin {
+			continue
+		}
 		if p.Development {
 			if p.original == nil {
 				continue
@@ -241,6 +268,14 @@ func (m *Manager) startOne(id string, force, persist bool) (err error) {
 	if m.closed || p == nil {
 		m.mu.Unlock()
 		return errors.New("plugin unavailable")
+	}
+	if p.Builtin {
+		enabled := p.Enabled
+		m.mu.Unlock()
+		if !enabled {
+			return fmt.Errorf("built-in plugin %s is unavailable", id)
+		}
+		return nil
 	}
 	if p.stopping {
 		m.mu.Unlock()
@@ -408,6 +443,9 @@ func (m *Manager) stopPlugin(id string, persist bool) error {
 }
 
 func (m *Manager) Disable(id string) error {
+	if builtin, err := m.setBuiltinEnabled(id, false); builtin {
+		return err
+	}
 	m.mu.Lock()
 	closed := m.closed
 	m.mu.Unlock()
@@ -427,7 +465,7 @@ func (m *Manager) HasPlayerHost(id, label string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := m.plugins[id]
-	return p != nil && (p.Manifest.backendOnly() || p.hosts[label] != nil)
+	return p != nil && (p.Builtin || p.Manifest.backendOnly() || p.hosts[label] != nil)
 }
 
 func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {
@@ -453,7 +491,7 @@ func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {
 		m.mu.Unlock()
 		return errors.New("plugin is reloading")
 	}
-	if p.Manifest.backendOnly() {
+	if p.Builtin || p.Manifest.backendOnly() {
 		m.mu.Unlock()
 		return nil
 	}
@@ -504,7 +542,7 @@ func (m *Manager) AddPlayer(id string, host PlayerHost) (err error) {
 		return err
 	}
 	if instance.opts.Window != nil {
-		instance.Emit("iina.window-loaded")
+		instance.Emit("beeplayer.window-loaded")
 	}
 	return nil
 }
@@ -600,13 +638,25 @@ func (m *Manager) SubscribeLogs(id, label string, fn func(LogEntry)) (func(), er
 	return instance.SubscribeLogs(fn), nil
 }
 
+// Plugin returns a snapshot of an installed plugin.
+func (m *Manager) Plugin(id string) *ManagedPlugin {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p := m.plugins[id]; p != nil && (!p.Builtin || p.Installed) {
+		return p.snapshot()
+	}
+	return nil
+}
+
 // Plugins returns a snapshot slice of all discovered managed plugins.
 func (m *Manager) Plugins() []*ManagedPlugin {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]*ManagedPlugin, 0, len(m.plugins))
 	for _, p := range m.plugins {
-		out = append(out, p.snapshot())
+		if !p.Builtin || p.Installed {
+			out = append(out, p.snapshot())
+		}
 	}
 	return out
 }
@@ -686,7 +736,7 @@ func (m *Manager) DispatchInput(label string, event any, legacy ...any) bool {
 	return handled
 }
 
-// InstallPackage discovers an IINA or BeePlayer archive without activating it.
+// InstallPackage discovers a BeePlayer archive without activating it.
 func (m *Manager) InstallPackage(archive string) (*ManagedPlugin, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -707,4 +757,213 @@ func (m *Manager) InstallPackage(archive string) (*ManagedPlugin, error) {
 	p := m.managed(manifest, root, false)
 	m.plugins[manifest.Identifier] = p
 	return p.snapshot(), nil
+}
+
+// InstallOrUpgradePackage installs a .beeplugin archive, replacing
+// an existing installed copy of the same plugin identifier atomically, and
+// activates it immediately. On upgrade failure the previous bundle is restored.
+func (m *Manager) InstallOrUpgradePackage(archive string) (*ManagedPlugin, bool, error) {
+	return m.installOrUpgradePackage(archive, "", "")
+}
+
+func (m *Manager) installOrUpgradePackage(archive, migrationID, fromVersion string) (*ManagedPlugin, bool, error) {
+	m.activationMu.Lock()
+	defer m.activationMu.Unlock()
+
+	contentDir, manifest, cleanup, err := stagePlugin(archive, m.dir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer cleanup()
+
+	id := manifest.Identifier
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, false, errors.New("manager closed")
+	}
+	old := m.plugins[id]
+	migrating := migrationID != ""
+	if migrating && (migrationID != id || old == nil || old.Enabled || old.Manifest.Version != fromVersion ||
+		!IsNewerVersion(manifest.Version, fromVersion) || len(DiffPermissions(old.Manifest.Permissions, manifest.Permissions).Added) != 0 ||
+		!slices.Equal(old.Manifest.AllowedDomains, manifest.AllowedDomains)) {
+		m.mu.Unlock()
+		return nil, false, errors.New("bundled migration does not match the installed plugin")
+	}
+	review := m.opts.ReviewPermissions
+	if old != nil {
+		if old.Builtin {
+			m.mu.Unlock()
+			return nil, false, fmt.Errorf("cannot replace built-in source plugin %s", id)
+		}
+		if old.Development || old.IsExternal {
+			m.mu.Unlock()
+			return nil, false, fmt.Errorf("cannot replace linked development plugin %s; unload or unlink it first", id)
+		}
+		if old.stopping || len(old.starting) > 0 {
+			m.mu.Unlock()
+			return nil, false, errors.New("plugin unavailable")
+		}
+	}
+	m.mu.Unlock()
+
+	if old == nil {
+		dest := filepath.Join(m.dir, id+installedBundleSuffix)
+		if err := os.Rename(contentDir, dest); err != nil {
+			return nil, false, err
+		}
+		m.mu.Lock()
+		p := m.managed(manifest, dest, false)
+		m.plugins[id] = p
+		m.mu.Unlock()
+		if err := m.activate(id, false, true); err != nil {
+			m.mu.Lock()
+			snap := m.plugins[id].snapshot()
+			m.mu.Unlock()
+			return snap, false, err
+		}
+		m.mu.Lock()
+		snap := m.plugins[id].snapshot()
+		m.mu.Unlock()
+		m.Record(DiagRecord{PluginID: id, PluginVersion: snap.Manifest.Version, Instance: "host", Source: "lifecycle", Msg: "Plugin installed"})
+		return snap, false, nil
+	}
+
+	delta := DiffPermissions(old.Manifest.Permissions, manifest.Permissions)
+	approved := len(delta.AddedL4) == 0
+	if review != nil && len(delta.AddedL4)+len(delta.AddedL2) > 0 {
+		approved = review(id, delta)
+	}
+	if !approved {
+		return nil, false, fmt.Errorf("%s: upgrade requires approval for %v", ERR_PERMISSION_MISSING, delta.Added)
+	}
+
+	m.mu.Lock()
+	wasEnabled := old.Enabled
+	dest := old.Root
+	hosts := maps.Clone(old.hosts)
+	m.mu.Unlock()
+
+	if wasEnabled {
+		if err := m.stopPlugin(id, false); err != nil {
+			return nil, false, err
+		}
+	}
+
+	backup := filepath.Join(m.dir, ".upgrade-backup-"+NewTraceID())
+	hasBackup := false
+	if err := os.Rename(dest, backup); err == nil {
+		hasBackup = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		if wasEnabled {
+			_ = m.activate(id, false, false)
+		}
+		return nil, false, err
+	}
+	if err := os.Rename(contentDir, dest); err != nil {
+		if hasBackup {
+			_ = os.Rename(backup, dest)
+		}
+		if wasEnabled {
+			_ = m.activate(id, false, false)
+		}
+		return nil, false, err
+	}
+
+	next := m.managed(manifest, dest, false)
+	next.hosts = hosts
+	m.mu.Lock()
+	m.plugins[id] = next
+	m.mu.Unlock()
+
+	if migrating {
+		if hasBackup {
+			_ = os.RemoveAll(backup)
+		}
+		m.Record(DiagRecord{PluginID: id, PluginVersion: manifest.Version, Instance: "host", Source: "lifecycle", Msg: "Plugin migrated to native BeePlayer APIs"})
+		return next.snapshot(), true, nil
+	}
+
+	if err := m.activate(id, false, true); err != nil {
+		_ = m.stopPlugin(id, false)
+		_ = os.RemoveAll(dest)
+		if hasBackup {
+			_ = os.Rename(backup, dest)
+			restored := m.managed(old.Manifest, dest, false)
+			restored.hosts = hosts
+			m.mu.Lock()
+			m.plugins[id] = restored
+			m.mu.Unlock()
+			if wasEnabled {
+				_ = m.activate(id, false, true)
+			}
+		} else {
+			m.mu.Lock()
+			delete(m.plugins, id)
+			m.mu.Unlock()
+		}
+		return nil, false, err
+	}
+	if hasBackup {
+		_ = os.RemoveAll(backup)
+	}
+
+	m.mu.Lock()
+	snap := m.plugins[id].snapshot()
+	m.mu.Unlock()
+	m.Record(DiagRecord{PluginID: id, PluginVersion: snap.Manifest.Version, Instance: "host", Source: "lifecycle", Msg: "Plugin upgraded"})
+	return snap, true, nil
+}
+
+// Uninstall removes an installed package while keeping its preferences and data.
+func (m *Manager) Uninstall(id string) error {
+	m.activationMu.Lock()
+	defer m.activationMu.Unlock()
+
+	m.mu.Lock()
+	p := m.plugins[id]
+	if m.closed || p == nil || p.Builtin || p.IsExternal || p.Root == "" {
+		m.mu.Unlock()
+		return errors.New("installed plugin package unavailable")
+	}
+	wasEnabled := p.Enabled
+	m.mu.Unlock()
+
+	if err := m.stopPlugin(id, false); err != nil {
+		return err
+	}
+	backup := filepath.Join(m.dir, ".uninstall-"+NewTraceID())
+	moved := true
+	if err := os.Rename(p.Root, backup); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			if wasEnabled {
+				return errors.Join(err, m.activate(id, false, false))
+			}
+			return err
+		}
+		moved = false
+	}
+
+	m.mu.Lock()
+	delete(m.plugins, id)
+	err := m.saveLocked()
+	if err != nil {
+		m.plugins[id] = p
+	}
+	m.mu.Unlock()
+	if err != nil {
+		if moved {
+			if restoreErr := os.Rename(backup, p.Root); restoreErr != nil {
+				return errors.Join(err, restoreErr)
+			}
+		}
+		if wasEnabled {
+			err = errors.Join(err, m.activate(id, false, false))
+		}
+		return err
+	}
+	if moved {
+		return os.RemoveAll(backup)
+	}
+	return nil
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 )
 
 const (
@@ -46,9 +47,9 @@ const (
 )
 
 var (
-	mpFloatCurve   = ui.CubicBezier(0.22, 1, 0.36, 1)
-	mpCSSEaseOut   = ui.CubicBezier(0, 0, 0.58, 1)
-	mpThreadCurve  = ui.CubicBezier(0.25, 0.1, 0.25, 1)
+	mpFloatCurve          = ui.CubicBezier(0.22, 1, 0.36, 1)
+	mpCSSEaseOut          = ui.CubicBezier(0, 0, 0.58, 1)
+	mpThreadCurve         = ui.CubicBezier(0.25, 0.1, 0.25, 1)
 	agentScrollSmoothAnim = ui.Animation{
 		Spring: ui.SpringOptions{
 			Duration:  320 * time.Millisecond,
@@ -193,10 +194,10 @@ type agentShellState struct {
 	warmUpStarted  atomic.Bool
 	providersDirty atomic.Bool
 	ensureFn       func() (*agent.Service, error)
-	svc           *agent.Service
-	unsubEvents   func()
-	unbindMedia   func()
-	boundURL      string
+	svc            *agent.Service
+	unsubEvents    func()
+	unbindMedia    func()
+	boundURL       string
 
 	// Core reactive state.
 	configured     *ui.Signal[bool]
@@ -253,23 +254,23 @@ type agentShellState struct {
 	scanningCLIs     *ui.Signal[bool]
 
 	// Composer & overlays.
-	draft            *ui.Signal[string]
-	attachments      *ui.Signal[[]harness.ImageAttachment]
-	mentionOpen      *ui.Signal[bool]
-	mentionQuery     *ui.Signal[string]
-	mentionStartRune *ui.Signal[int]
-	mentionIdx       *ui.Signal[int]
-	modelMenuOpen    *ui.Signal[bool]
-	modelSearch      *ui.Signal[string]
-	skillMenuOpen    *ui.Signal[bool]
-	historyOpen      *ui.Signal[bool]
-	shareDialogOpen  *ui.Signal[bool]
-	shareDialogMsg   *ui.Signal[harness.Message]
-	replyMoreMsgID   *ui.Signal[string]
-	editingMsgID     *ui.Signal[string]
-	editingThreadID  string
-	editingParentID  string
-	editingImageIDs  []string
+	draft                   *ui.Signal[string]
+	attachments             *ui.Signal[[]harness.ImageAttachment]
+	mentionOpen             *ui.Signal[bool]
+	mentionQuery            *ui.Signal[string]
+	mentionStartRune        *ui.Signal[int]
+	mentionIdx              *ui.Signal[int]
+	modelMenuOpen           *ui.Signal[bool]
+	modelSearch             *ui.Signal[string]
+	skillMenuOpen           *ui.Signal[bool]
+	historyOpen             *ui.Signal[bool]
+	shareDialogOpen         *ui.Signal[bool]
+	shareDialogMsg          *ui.Signal[harness.Message]
+	replyMoreMsgID          *ui.Signal[string]
+	editingMsgID            *ui.Signal[string]
+	editingThreadID         string
+	editingParentID         string
+	editingImageIDs         []string
 	composerFocusReq        *ui.Signal[uint64]
 	overviewRawMode         *ui.Signal[bool]
 	composerError           *ui.Signal[string]
@@ -288,59 +289,59 @@ func newAgentShellState(ctrl *Controller) *agentShellState {
 		initURL = ctrl.snap.Peek().CurrentURL
 	}
 	return &agentShellState{
-		ctrl:             ctrl,
-		configured:       ui.NewSignal(false),
-		initErr:          ui.NewSignal(""),
-		mediaKey:         ui.NewSignal(agent.MediaKeyForURL(initURL)),
-		activeTabKey:     ui.NewSignal(agentOverviewTabKey),
-		activeThreadID:   ui.NewSignal(""),
-		tabsRev:           ui.NewSignal[uint64](0),
-		statusRev:         ui.NewSignal[uint64](0),
-		historyRev:        ui.NewSignal[uint64](0),
-		providersRev:      ui.NewSignal[uint64](0),
-		branchRev:         ui.NewSignal[uint64](0),
-		scrollState:       ui.NewScrollState(),
-		stickToBottom:     ui.NewSignal(true),
-		scrollToBottomReq: ui.NewSignal(agentScrollReq{}),
-		streamMsgID:       ui.NewSignal(""),
-		streamMsg:         ui.NewSignalFunc(harness.Message{}, nil),
-		streamRun:         ui.NewSignalFunc[*harness.Run](nil, nil),
-		streamArts:        ui.NewSignalFunc[[]agent.ArtifactRef](nil, nil),
-		streamActive:      ui.NewSignal(false),
-		contextStatus:     ui.NewSignalFunc[*harness.ContextStatus](nil, nil),
-		threads:           make(map[string]*harness.Thread),
-		latestRuns:        make(map[string]*harness.Run),
-		artifacts:         make(map[string][]agent.ArtifactRef),
-		tabStatuses:       make(map[string]*agentTabStatus),
-		threadToTab:       make(map[string]string),
-		userEntryAt:       make(map[string]time.Time),
-		providerModels:   make(map[string][]acpcli.ModelInfo),
-		probingProviders: make(map[string]bool),
-		probedProviders:  make(map[string]bool),
-		replyUIStates:    make(map[string]*AgentReplyUIState),
-		revealedSigs:     make(map[string]*ui.Signal[bool]),
-		selectedModelRef: ui.NewSignal(""),
-		selectedThinking: ui.NewSignal(harness.ThinkingLevel("")),
-		scanningCLIs:     ui.NewSignal(false),
-		draft:            ui.NewSignal(""),
-		attachments:      ui.NewSignalFunc[[]harness.ImageAttachment](nil, nil),
-		mentionOpen:      ui.NewSignal(false),
-		mentionQuery:     ui.NewSignal(""),
-		mentionStartRune: ui.NewSignal(-1),
-		mentionIdx:       ui.NewSignal(0),
-		modelMenuOpen:    ui.NewSignal(false),
-		modelSearch:      ui.NewSignal(""),
-		skillMenuOpen:    ui.NewSignal(false),
-		historyOpen:      ui.NewSignal(false),
-		shareDialogOpen:  ui.NewSignal(false),
-		shareDialogMsg:   ui.NewSignalFunc(harness.Message{}, nil),
-		replyMoreMsgID:   ui.NewSignal(""),
-		editingMsgID:     ui.NewSignal(""),
+		ctrl:                    ctrl,
+		configured:              ui.NewSignal(false),
+		initErr:                 ui.NewSignal(""),
+		mediaKey:                ui.NewSignal(agent.MediaKeyForURL(initURL)),
+		activeTabKey:            ui.NewSignal(agentOverviewTabKey),
+		activeThreadID:          ui.NewSignal(""),
+		tabsRev:                 ui.NewSignal[uint64](0),
+		statusRev:               ui.NewSignal[uint64](0),
+		historyRev:              ui.NewSignal[uint64](0),
+		providersRev:            ui.NewSignal[uint64](0),
+		branchRev:               ui.NewSignal[uint64](0),
+		scrollState:             ui.NewScrollState(),
+		stickToBottom:           ui.NewSignal(true),
+		scrollToBottomReq:       ui.NewSignal(agentScrollReq{}),
+		streamMsgID:             ui.NewSignal(""),
+		streamMsg:               ui.NewSignalFunc(harness.Message{}, nil),
+		streamRun:               ui.NewSignalFunc[*harness.Run](nil, nil),
+		streamArts:              ui.NewSignalFunc[[]agent.ArtifactRef](nil, nil),
+		streamActive:            ui.NewSignal(false),
+		contextStatus:           ui.NewSignalFunc[*harness.ContextStatus](nil, nil),
+		threads:                 make(map[string]*harness.Thread),
+		latestRuns:              make(map[string]*harness.Run),
+		artifacts:               make(map[string][]agent.ArtifactRef),
+		tabStatuses:             make(map[string]*agentTabStatus),
+		threadToTab:             make(map[string]string),
+		userEntryAt:             make(map[string]time.Time),
+		providerModels:          make(map[string][]acpcli.ModelInfo),
+		probingProviders:        make(map[string]bool),
+		probedProviders:         make(map[string]bool),
+		replyUIStates:           make(map[string]*AgentReplyUIState),
+		revealedSigs:            make(map[string]*ui.Signal[bool]),
+		selectedModelRef:        ui.NewSignal(""),
+		selectedThinking:        ui.NewSignal(harness.ThinkingLevel("")),
+		scanningCLIs:            ui.NewSignal(false),
+		draft:                   ui.NewSignal(""),
+		attachments:             ui.NewSignalFunc[[]harness.ImageAttachment](nil, nil),
+		mentionOpen:             ui.NewSignal(false),
+		mentionQuery:            ui.NewSignal(""),
+		mentionStartRune:        ui.NewSignal(-1),
+		mentionIdx:              ui.NewSignal(0),
+		modelMenuOpen:           ui.NewSignal(false),
+		modelSearch:             ui.NewSignal(""),
+		skillMenuOpen:           ui.NewSignal(false),
+		historyOpen:             ui.NewSignal(false),
+		shareDialogOpen:         ui.NewSignal(false),
+		shareDialogMsg:          ui.NewSignalFunc(harness.Message{}, nil),
+		replyMoreMsgID:          ui.NewSignal(""),
+		editingMsgID:            ui.NewSignal(""),
 		composerFocusReq:        ui.NewSignal[uint64](0),
 		overviewRawMode:         ui.NewSignal(false),
 		composerError:           ui.NewSignal(""),
 		composerErrorMissingSub: ui.NewSignal(false),
-		playbackOverride: ui.NewSignal(agentPlaybackTime{}),
+		playbackOverride:        ui.NewSignal(agentPlaybackTime{}),
 	}
 }
 
@@ -2669,12 +2670,12 @@ func (c *Controller) renderAgentZeroConfigState(minH ui.Reader[float32]) {
 	settingsLabel := agentT("sidebar.agent.openAISettings", "Manage AI Settings…")
 	scanLabel := agentT("sidebar.agent.scanCLIs", "Scan Local CLIs")
 
-	renderSidebarEmptyState(sidebarEmptyStateConfig{
+	emptystate.Render(emptystate.Config{
 		Label:        "Agent Zero Config Empty State",
 		Illustration: emptyIllusAgentSetup(),
 		Title:        agentT("sidebar.agent.zeroConfigTitle", "Configure AI Provider or Local CLI"),
 		Description:  agentT("sidebar.agent.zeroConfigDesc", "Connect a local Coding CLI (Codex, Claude Code, Gemini) or add an API provider to ask questions, generate overviews, and explore this video."),
-		Actions: []sidebarEmptyAction{
+		Actions: []emptystate.Action{
 			{
 				Label:   settingsLabel,
 				Primary: true,
@@ -2718,12 +2719,12 @@ func (c *Controller) renderAgentSkillEmptyState(skillName string, minH ui.Reader
 
 	runLabel := agentTf("sidebar.agent.runSkill", "Run {skill}", map[string]any{"skill": label})
 
-	renderSidebarEmptyState(sidebarEmptyStateConfig{
+	emptystate.Render(emptystate.Config{
 		Label:        "Agent Skill Empty State",
 		Illustration: emptyIllusSkill(skillName),
 		Title:        label,
 		Description:  desc,
-		Actions: []sidebarEmptyAction{
+		Actions: []emptystate.Action{
 			{
 				Label:   runLabel,
 				Primary: true,
@@ -2737,7 +2738,7 @@ func (c *Controller) renderAgentSkillEmptyState(skillName string, minH ui.Reader
 }
 
 func (c *Controller) renderAgentChatEmptyState(minH ui.Reader[float32]) {
-	renderSidebarEmptyState(sidebarEmptyStateConfig{
+	emptystate.Render(emptystate.Config{
 		Label:        "Agent Chat Empty State",
 		Illustration: emptyIllusChat(),
 		Title:        agentT("sidebar.agent.chatEmptyTitle", "Ask anything about this video"),
@@ -3419,9 +3420,7 @@ func (c *Controller) renderAgentOverlays(panelWidth ui.Reader[float32]) {
 	ui.Show(a.historyOpen.Get, func() {
 		c.renderAgentHistorySheet(panelWidth)
 	})
-	ui.Show(a.shareDialogOpen.Get, func() {
-		c.renderAgentShareCardDialog(panelWidth)
-	})
+	c.renderAgentShareCardDialog(panelWidth)
 }
 
 func harnessArtifactsToRefs(list []harness.Artifact) []agent.ArtifactRef {

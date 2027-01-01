@@ -1,13 +1,13 @@
-const api = iina.preferences.get("apiBase")
+const api = beeplayer.preferences.get("apiBase")
 beeplayer.source.registerProvider({
   id: "video-api",
   name: "Video API",
   async list(path) {
-    const response = await iina.http.get(api + "/catalog", { params: { folder: path } })
+    const response = await beeplayer.http.get(api + "/catalog", { params: { folder: path } })
     return response.data.entries
   },
   async stat(path) {
-    const response = await iina.http.get(api + "/catalog", { params: { folder: "" } })
+    const response = await beeplayer.http.get(api + "/catalog", { params: { folder: "" } })
     return response.data.entries.find(item => item.path === path) || null
   },
   resolveStream(path) {

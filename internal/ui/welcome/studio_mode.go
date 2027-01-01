@@ -15,6 +15,7 @@ import (
 type studioModeState struct {
 	mu        sync.RWMutex
 	cullHost  uireview.CullHost
+	available *ui.Signal[bool]
 	mode      *ui.Signal[review.WorkspaceMode]
 	cullState *uireview.CullWorkspaceState
 	rev       *ui.Signal[uint64]
@@ -22,6 +23,7 @@ type studioModeState struct {
 
 func (w *WelcomeWindow) initStudioMode() {
 	w.studio.mode = ui.NewSignal(review.ModeCinema)
+	w.studio.available = ui.NewSignal(false)
 	w.studio.cullState = uireview.NewCullWorkspaceState()
 	w.studio.rev = ui.NewSignal[uint64](0)
 }
@@ -58,9 +60,12 @@ func (w *WelcomeWindow) SetReviewCullHost(host uireview.CullHost) {
 
 	if host != nil {
 		w.refreshCullWorkspace(host, true)
+	} else {
+		w.SetWorkspaceMode(review.ModeCinema)
 	}
 	if w.studio.rev != nil {
 		w.poster.post(func() {
+			w.studio.available.Set(host != nil)
 			w.studio.rev.Set(w.studio.rev.Peek() + 1)
 		})
 	}
@@ -69,7 +74,8 @@ func (w *WelcomeWindow) SetReviewCullHost(host uireview.CullHost) {
 // SetWorkspaceMode switches WelcomeWindow between Cinema Library (ModeCinema)
 // and the full-bleed Studio Culling Workbench (ModeStudio).
 func (w *WelcomeWindow) SetWorkspaceMode(mode review.WorkspaceMode) {
-	if mode != review.ModeStudio {
+	host := w.currentReviewCullHost()
+	if mode != review.ModeStudio || host == nil {
 		mode = review.ModeCinema
 	}
 	if w.studio.mode == nil {
@@ -77,9 +83,7 @@ func (w *WelcomeWindow) SetWorkspaceMode(mode review.WorkspaceMode) {
 	}
 	w.studio.mode.Set(mode)
 	if mode == review.ModeStudio {
-		if host := w.currentReviewCullHost(); host != nil {
-			w.refreshCullWorkspace(host, len(w.studio.cullState.Sources.Peek()) == 0)
-		}
+		w.refreshCullWorkspace(host, len(w.studio.cullState.Sources.Peek()) == 0)
 	}
 }
 
@@ -216,7 +220,7 @@ func (w *WelcomeWindow) renderSidebarStudioFooterEntry(colors func() studio.Colo
 				s.Ellipsis("…"),
 				s.TextAlign(s.Start),
 			)
-		ui.Text("⇧⌘P").Style(
+		ui.Text(studio.FormatShortcut(true, true, "P")).Style(
 			s.FontSize(11),
 			s.FontWeight(s.Regular),
 			s.NoShrink(true),
@@ -246,11 +250,13 @@ func (w *WelcomeWindow) renderStudioWorkbenchView(titleBar ui.Reader[ui.TitleBar
 				_ = w.studio.rev.Get()
 			}
 			uireview.RenderCullWorkspaceWithChrome(w.studio.cullState, w.currentReviewCullHost(), uireview.CullWorkspaceChrome{
-				TitleBar:       titleBar,
-				OnBackToCinema: func() { w.SetWorkspaceMode(review.ModeCinema) },
-				BackLabel:      backToLibraryLabel(),
-				DragWindow:     true,
-				PostUI:         w.poster.post,
+				TitleBar:             titleBar,
+				OnBackToCinema:       func() { w.SetWorkspaceMode(review.ModeCinema) },
+				BackLabel:            backToLibraryLabel(),
+				DragWindow:           true,
+				PostUI:               w.poster.post,
+				ShowWindowControls:   w.useCustomWindowControls(),
+				WindowControlActions: studio.WindowControlActionsFromWindow(w.Window),
 			})
 		})
 	})

@@ -36,9 +36,7 @@ func (a *Application) prepareOnlinePlayback(files []string) {
 			mediaWarning("open extensions", err)
 			return
 		}
-		if installed, err := manager.Installed(extman.YTDLP); err == nil {
-			a.YTDLP.SetManagedExecutable(extensionExecutable(installed.Directory, "yt-dlp"))
-		}
+		a.applyExtensionPackages(manager)
 		return
 	}
 }
@@ -61,10 +59,36 @@ func (a *Application) refreshExtensions() {
 }
 
 func (a *Application) refreshExtensionsLocked() {
-	if installed, err := a.ExtMan.Installed(extman.YTDLP); err == nil {
-		a.YTDLP.SetManagedExecutable(extensionExecutable(installed.Directory, "yt-dlp"))
-	} else if errors.Is(err, fs.ErrNotExist) {
-		a.YTDLP.SetManagedExecutable("")
+	a.applyExtensionPackages(a.ExtMan)
+}
+
+func (a *Application) applyExtensionPackages(manager *extman.Manager) {
+	if manager == nil {
+		return
+	}
+	hadScopes := a.Plugins.BuiltinEnabled(extman.HDRScopes)
+	for _, id := range []string{extman.YTDLP, extman.HDRScopes} {
+		installed, err := manager.Installed(id)
+		switch {
+		case err == nil:
+			a.Plugins.SyncBuiltinPackage(id, installed.Descriptor.Version)
+		case errors.Is(err, fs.ErrNotExist):
+			a.Plugins.SyncBuiltinPackage(id, "")
+		default:
+			mediaWarning("read extension package", err)
+		}
+		if id == extman.YTDLP {
+			if err == nil && a.Plugins.BuiltinEnabled(id) {
+				a.YTDLP.SetManagedExecutable(extensionExecutable(installed.Directory, "yt-dlp"))
+			} else {
+				a.YTDLP.SetManagedExecutable("")
+			}
+		}
+	}
+	if hadScopes != a.Plugins.BuiltinEnabled(extman.HDRScopes) {
+		for _, core := range a.Players.All() {
+			core.RefreshHDRScopes()
+		}
 	}
 }
 

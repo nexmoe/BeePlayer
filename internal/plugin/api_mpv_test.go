@@ -44,7 +44,7 @@ func TestMPVHooks(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer i.Close()
-		_, e = i.Eval(`iina.mpv.addHook('sync',0,()=>{}); iina.mpv.addHook('async',0,async next=>{await new Promise(resolve=>setTimeout(resolve,0));next()})`)
+		_, e = i.Eval(`beeplayer.mpv.addHook('sync',0,()=>{}); beeplayer.mpv.addHook('async',0,async next=>{await new Promise(resolve=>setTimeout(resolve,0));next()})`)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -67,7 +67,7 @@ func TestClosePendingHook(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = i.Eval(`iina.mpv.addHook('pending',0,async next=>{await new Promise(()=>{})})`); err != nil {
+		if _, err = i.Eval(`beeplayer.mpv.addHook('pending',0,async next=>{await new Promise(()=>{})})`); err != nil {
 			t.Fatal(err)
 		}
 		// When the host fires the hook and the plugin closes.

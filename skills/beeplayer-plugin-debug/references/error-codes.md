@@ -5,7 +5,6 @@
 Filter logs by traceId to identify the first failure.
 
 - `ERR_DOMAIN_NOT_ALLOWED` — Check the target and redirect hosts against allowedDomains.
-- `ERR_IINA_INCOMPAT` — Guard BeePlayer APIs with typeof beeplayer !== "undefined".
 - `ERR_MANIFEST_INVALID` — Check the indicated Info.json field and reload.
 - `ERR_PERMISSION_MISSING` — Declare the required permission in Info.json and request approval.
 - `ERR_RUNTIME_TIMEOUT` — Split long synchronous work into smaller asynchronous tasks.

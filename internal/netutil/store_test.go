@@ -2,37 +2,26 @@ package netutil_test
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"slices"
-	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/nexmoe/BeePlayer/internal/netutil"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
 
-func TestOfflineCatalog(t *testing.T) {
-	t.Run("user sees official plugins when the online catalog is unavailable", func(t *testing.T) {
-		// Given the active proxy cannot connect to the catalog host.
-		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "destination unavailable", http.StatusServiceUnavailable)
-		}))
-		defer proxy.Close()
-		t.Cleanup(netutil.BindProxyPreference(func() string { return proxy.URL }))
-		// When the user opens Plugin Store.
-		entries, warning := plugin.FetchStoreCatalog(t.Context())
-		// Then the outage is reported and the official entries are still available.
-		if warning == nil || !strings.Contains(warning.Error(), "showing built-in IINA plugins") {
-			t.Fatalf("expected an offline catalog warning, got %v", warning)
-		}
-		for id, repo := range map[string]string{
-			"io.iina.ytdl": "iina/plugin-online-media", "io.iina.opensub": "iina/plugin-opensub", "io.iina.user-script": "iina/plugin-userscript",
-		} {
-			if !slices.ContainsFunc(entries, func(entry plugin.StoreEntry) bool {
-				return entry.ID == id && entry.URL == "https://github.com/"+repo
-			}) {
-				t.Errorf("missing official plugin %s (%s)", id, repo)
-			}
-		}
-	})
+type catalogTransport func(*http.Request) (*http.Response, error)
+
+func (t catalogTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return t(r)
+}
+
+func TestDefaultCatalogMakesNoLegacyRequest(t *testing.T) {
+	var calls atomic.Int32
+	client := plugin.StoreClient{Client: &http.Client{Transport: catalogTransport(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return nil, nil
+	})}}
+	entries, err := client.Fetch(t.Context())
+	if err != nil || len(entries) != 0 || calls.Load() != 0 {
+		t.Fatal(entries, err, calls.Load())
+	}
 }

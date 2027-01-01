@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -99,6 +98,20 @@ type shapedLayoutKey struct {
 	fontSize uint16
 }
 
+type preparedDanmaku struct {
+	*DanmakuComment
+	width      float32
+	fontSize   float32
+	layoutSize uint16
+	color      s.Color
+}
+
+// A placement refers to the sorted track only while the engine is locked.
+type danmakuPlacement struct {
+	index, lane int
+	x, y        float32
+}
+
 // DanmakuEngine performs deterministic non-overlapping vertical lane allocation and
 // high-FPS GPU rendering for 1,000+ comments/min in < 1.5ms/frame.
 type DanmakuEngine struct {
@@ -109,19 +122,20 @@ type DanmakuEngine struct {
 	pausedAtSec  float64
 	playbackRate float64
 
-	tracks       map[danmakuTrackKey][]DanmakuComment
-	sorted       []DanmakuComment
-	dirty        bool
+	tracks      map[danmakuTrackKey][]DanmakuComment
+	sorted      []preparedDanmaku
+	hasComments bool
+	dirty       bool
 
 	// Reusable per-frame lane occupancy scratch buffers to avoid allocations in hot loops.
-	scrollEndX   []float32
-	scrollSpeed  []float32
-	topOccupied  []bool
-	botOccupied  []bool
-	frameOut     []PositionedDanmaku
+	scrollEndX  []float32
+	scrollSpeed []float32
+	placements  []danmakuPlacement
 
 	// Bounded text layout cache for RenderDanmakuOverlay (avoids re-shaping static strings every frame).
 	layoutCache map[shapedLayoutKey]*ui.TextLayout
+	layoutKeys  []shapedLayoutKey
+	nextLayout  int
 }
 
 // NewDanmakuEngine constructs a ready-to-use native GPU DanmakuEngine.
@@ -160,7 +174,11 @@ func (e *DanmakuEngine) SetConfig(cfg DanmakuConfig) {
 			blocked = append(blocked, k)
 		}
 	}
+	cfg.BlockedKeywords = slices.Clone(cfg.BlockedKeywords)
 	e.mu.Lock()
+	if cfg.FontSize != e.cfg.FontSize || !slices.Equal(e.blockedLower, blocked) {
+		e.dirty = true
+	}
 	e.cfg = cfg
 	e.blockedLower = blocked
 	e.mu.Unlock()
@@ -254,15 +272,33 @@ func (e *DanmakuEngine) rebuildSortedLocked() {
 	for _, list := range e.tracks {
 		total += len(list)
 	}
+	e.hasComments = total > 0
 	if cap(e.sorted) < total {
-		e.sorted = make([]DanmakuComment, 0, total)
+		e.sorted = make([]preparedDanmaku, 0, total)
 	} else {
+		clear(e.sorted)
 		e.sorted = e.sorted[:0]
 	}
 	for _, list := range e.tracks {
-		e.sorted = append(e.sorted, list...)
+		for i := range list {
+			c := &list[i]
+			if e.isBlockedLocked(c.Text) {
+				continue
+			}
+			fs := c.FontSize
+			if fs <= 0 {
+				fs = e.cfg.FontSize
+			}
+			e.sorted = append(e.sorted, preparedDanmaku{
+				DanmakuComment: c,
+				width:          estimateTextWidth(c.Text, fs),
+				fontSize:       fs,
+				layoutSize:     uint16(math.Round(float64(fs))),
+				color:          parseColorOrDefault(c.Color, s.RGB(255, 255, 255)),
+			})
+		}
 	}
-	slices.SortStableFunc(e.sorted, func(a, b DanmakuComment) int {
+	slices.SortStableFunc(e.sorted, func(a, b preparedDanmaku) int {
 		if a.TimeSec < b.TimeSec {
 			return -1
 		}
@@ -277,15 +313,37 @@ func (e *DanmakuEngine) rebuildSortedLocked() {
 // Frame computes positioned active comments for nowSec inside viewportW x viewportH
 // using deterministic non-overlapping lane allocation for scroll, top, and bottom modes.
 func (e *DanmakuEngine) Frame(nowSec float64, viewportW, viewportH float32) []PositionedDanmaku {
+	return e.FrameInto(nowSec, viewportW, viewportH, nil)
+}
+
+// FrameInto writes a frame into caller-owned storage, reusing dst's capacity.
+// The result is independent of subsequent calls unless dst is reused.
+func (e *DanmakuEngine) FrameInto(nowSec float64, viewportW, viewportH float32, dst []PositionedDanmaku) []PositionedDanmaku {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	items, laneH := e.frameLocked(nowSec, viewportW, viewportH)
+	if items == nil {
+		return dst[:0]
+	}
+	if cap(dst) < len(items) || dst == nil {
+		dst = make([]PositionedDanmaku, len(items))
+	} else {
+		dst = dst[:len(items)]
+	}
+	for i, item := range items {
+		c := &e.sorted[item.index]
+		dst[i] = PositionedDanmaku{Comment: *c.DanmakuComment, X: item.x, Y: item.y, Width: c.width, Height: laneH, Lane: item.lane, Alpha: e.cfg.Opacity}
+	}
+	return dst
+}
 
+func (e *DanmakuEngine) frameLocked(nowSec float64, viewportW, viewportH float32) ([]danmakuPlacement, float32) {
 	if !e.cfg.Visible || viewportW <= 0 || viewportH <= 0 {
-		return nil
+		return nil, 0
 	}
 	e.rebuildSortedLocked()
-	if len(e.sorted) == 0 {
-		return nil
+	if !e.hasComments {
+		return nil, 0
 	}
 
 	effNow := nowSec
@@ -323,38 +381,27 @@ func (e *DanmakuEngine) Frame(nowSec float64, viewportW, viewportH float32) []Po
 	if cap(e.scrollEndX) < maxLanes {
 		e.scrollEndX = make([]float32, maxLanes)
 		e.scrollSpeed = make([]float32, maxLanes)
-		e.topOccupied = make([]bool, maxLanes)
-		e.botOccupied = make([]bool, maxLanes)
 	} else {
 		e.scrollEndX = e.scrollEndX[:maxLanes]
 		e.scrollSpeed = e.scrollSpeed[:maxLanes]
-		e.topOccupied = e.topOccupied[:maxLanes]
-		e.botOccupied = e.botOccupied[:maxLanes]
 	}
 	for i := range maxLanes {
 		e.scrollEndX[i] = -1e9
 		e.scrollSpeed[i] = 0
-		e.topOccupied[i] = false
-		e.botOccupied[i] = false
 	}
-	e.frameOut = e.frameOut[:0]
+	// Fixed comments always fill successive lanes, independently at each edge.
+	top, bottom := 0, 0
+	e.placements = e.placements[:0]
 
 	const laneGapX float32 = 24
 	const topPad float32 = 8
 
 	for i := startIdx; i < len(e.sorted); i++ {
-		c := e.sorted[i]
+		c := &e.sorted[i]
 		if c.TimeSec > effNow {
 			break
 		}
-		if e.isBlockedLocked(c.Text) {
-			continue
-		}
-		fs := c.FontSize
-		if fs <= 0 {
-			fs = baseFont
-		}
-		textW := estimateTextWidth(c.Text, fs)
+		textW := c.width
 		age := effNow - c.TimeSec
 
 		switch c.Mode {
@@ -400,73 +447,29 @@ func (e *DanmakuEngine) Frame(nowSec float64, viewportW, viewportH float32) []Po
 			}
 			e.scrollEndX[lane] = rightEdge
 			e.scrollSpeed[lane] = velocity
-			e.frameOut = append(e.frameOut, PositionedDanmaku{
-				Comment: c,
-				X:       x,
-				Y:       topPad + float32(lane)*laneH,
-				Width:   textW,
-				Height:  laneH,
-				Lane:    lane,
-				Alpha:   e.cfg.Opacity,
-			})
-
-		case DanmakuTop:
+			e.placements = append(e.placements, danmakuPlacement{index: i, lane: lane, x: x, y: topPad + float32(lane)*laneH})
+		case DanmakuTop, DanmakuBottom:
 			if age < 0 || age > fixedDuration {
 				continue
 			}
-			lane := -1
-			for l := range maxLanes {
-				if !e.topOccupied[l] {
-					lane = l
-					break
-				}
+			lane := top
+			y := topPad + float32(lane)*laneH
+			if c.Mode == DanmakuBottom {
+				lane = bottom
+				y = viewportH - topPad - float32(lane+1)*laneH
+				bottom++
+			} else {
+				top++
 			}
-			if lane < 0 {
-				continue
+			if lane < maxLanes {
+				e.placements = append(e.placements, danmakuPlacement{index: i, lane: lane, x: (viewportW - textW) / 2, y: y})
 			}
-			e.topOccupied[lane] = true
-			e.frameOut = append(e.frameOut, PositionedDanmaku{
-				Comment: c,
-				X:       (viewportW - textW) / 2,
-				Y:       topPad + float32(lane)*laneH,
-				Width:   textW,
-				Height:  laneH,
-				Lane:    lane,
-				Alpha:   e.cfg.Opacity,
-			})
-
-		case DanmakuBottom:
-			if age < 0 || age > fixedDuration {
-				continue
-			}
-			lane := -1
-			for l := range maxLanes {
-				if !e.botOccupied[l] {
-					lane = l
-					break
-				}
-			}
-			if lane < 0 {
-				continue
-			}
-			e.botOccupied[lane] = true
-			y := viewportH - topPad - float32(lane+1)*laneH
-			e.frameOut = append(e.frameOut, PositionedDanmaku{
-				Comment: c,
-				X:       (viewportW - textW) / 2,
-				Y:       y,
-				Width:   textW,
-				Height:  laneH,
-				Lane:    lane,
-				Alpha:   e.cfg.Opacity,
-			})
 		}
 	}
-
-	// Return a copy slice so callers outside the lock never race on internal scratch space.
-	result := make([]PositionedDanmaku, len(e.frameOut))
-	copy(result, e.frameOut)
-	return result
+	if e.placements == nil {
+		return []danmakuPlacement{}, laneH
+	}
+	return e.placements, laneH
 }
 
 func (e *DanmakuEngine) isBlockedLocked(text string) bool {
@@ -497,7 +500,7 @@ func estimateTextWidth(text string, fontSize float32) float32 {
 			w += fontSize * 0.58
 		}
 	}
-	if w < fontSize && utf8.RuneCountInString(text) > 0 {
+	if w < fontSize {
 		return fontSize
 	}
 	return w
@@ -509,44 +512,39 @@ func (e *DanmakuEngine) RenderDanmakuOverlay(p *ui.Painter, bounds ui.Rect, nowS
 	if p == nil || bounds.W <= 0 || bounds.H <= 0 {
 		return 0
 	}
-	items := e.Frame(nowSec, bounds.W, bounds.H)
+	// Keep the placement scratch and layout cache private throughout drawing.
+	// Painter records glyph commands synchronously, without retaining items.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	items, _ := e.frameLocked(nowSec, bounds.W, bounds.H)
 	if len(items) == 0 {
 		return 0
 	}
-
-	e.mu.Lock()
-	baseFS := e.cfg.FontSize
-	if baseFS <= 0 {
-		baseFS = 22
-	}
-	if len(e.layoutCache) > 2048 {
-		clear(e.layoutCache)
-	}
-	e.mu.Unlock()
-
+	shadow := s.RGBA(0, 0, 0, 0.72*e.cfg.Opacity)
 	p.Clip(bounds, 0, func() {
 		for _, item := range items {
-			fs := item.Comment.FontSize
-			if fs <= 0 {
-				fs = baseFS
-			}
-			key := shapedLayoutKey{text: item.Comment.Text, fontSize: uint16(math.Round(float64(fs)))}
-			e.mu.RLock()
-			layout := e.layoutCache[key]
-			e.mu.RUnlock()
+			c := &e.sorted[item.index]
+			key := shapedLayoutKey{text: c.Text, fontSize: c.layoutSize}
+			layout, found := e.layoutCache[key]
 			if layout == nil {
-				layout = p.ShapeText(item.Comment.Text, s.Of(s.FontSize(fs), s.FontWeight(s.Semibold)), 0)
-				e.mu.Lock()
+				layout = p.ShapeText(c.Text, s.Of(s.FontSize(c.fontSize), s.FontWeight(s.Semibold)), 0)
+				// Evict one old entry at capacity, keeping the rest of the active
+				// layouts warm instead of reshaping an entire frame.
+				if !found {
+					const limit = 2048
+					if len(e.layoutKeys) < limit {
+						e.layoutKeys = append(e.layoutKeys, key)
+					} else {
+						delete(e.layoutCache, e.layoutKeys[e.nextLayout])
+						e.layoutKeys[e.nextLayout] = key
+						e.nextLayout = (e.nextLayout + 1) % limit
+					}
+				}
 				e.layoutCache[key] = layout
-				e.mu.Unlock()
 			}
-			col := parseColorOrDefault(item.Comment.Color, s.RGB(255, 255, 255)).Alpha(item.Alpha)
-			shadowCol := s.RGBA(0, 0, 0, 0.72*item.Alpha)
-			drawX := bounds.X + item.X
-			drawY := bounds.Y + item.Y
-			// Crisp cinema readability shadow behind danmaku glyphs.
-			p.Text(layout, drawX+1, drawY+1, shadowCol)
-			p.Text(layout, drawX, drawY, col)
+			x, y := bounds.X+item.x, bounds.Y+item.y
+			p.Text(layout, x+1, y+1, shadow)
+			p.Text(layout, x, y, c.color.Alpha(e.cfg.Opacity))
 		}
 	})
 	return len(items)

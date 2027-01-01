@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -19,6 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -81,6 +83,14 @@ func playlistDisplayTitle(it model.PlaylistItem) string {
 }
 
 func playlistFilename(it model.PlaylistItem) string {
+	// The player uses stable keys for entries resolved on demand. These have
+	// no user-facing filename, even when playlist metadata is hidden.
+	if internalPlaylistKey(it.Filename) {
+		if title := strings.TrimSpace(it.Title); title != "" {
+			return title
+		}
+		return i18n.T("common.untitled")
+	}
 	if it.Filename == "" {
 		return i18n.T("common.untitled")
 	}
@@ -340,6 +350,19 @@ func RenderPlaylistPanel(
 	renderPlaylistPanel(core, cfg, actions, snap, compact, nil, nil, nil)
 }
 
+// RenderPlaylistPanelWithPosters renders the playlist panel backed by an explicit poster loader
+// so MiniPlayerWindow shares FFmpeg/thumbnail/artwork caches with the main sidebar.
+func RenderPlaylistPanelWithPosters(
+	core *player.Core,
+	cfg *config.Store,
+	actions beeui.AppActions,
+	snap *ui.Signal[player.Snapshot],
+	compact bool,
+	posters *PlaylistPosterLoader,
+) {
+	renderPlaylistPanel(core, cfg, actions, snap, compact, posters, nil, nil)
+}
+
 func renderPlaylistPanel(
 	core *player.Core,
 	cfg *config.Store,
@@ -380,7 +403,7 @@ func renderPlaylistPanel(
 	rowInnerPadX := float32(8)
 	toolbarPadY := float32(12)
 	toolbarCtrlH := float32(36)
-	toolbarRadius := float32(6)
+	toolbarRadius := float32(18)
 	coverW, coverH := float32(84), float32(48)
 	coverRadius := float32(7)
 	rowRadius := float32(10)
@@ -391,22 +414,29 @@ func renderPlaylistPanel(
 		rowOuterPadX = 6
 		rowInnerPadX = 6
 		toolbarPadY = 8
-		toolbarCtrlH = 32
-		toolbarRadius = 6
+		toolbarCtrlH = 30
+		toolbarRadius = 15
 		coverW, coverH = 56, 32
-		coverRadius = 5
+		coverRadius = 6
 		rowRadius = 8
-		summaryRowH = 24
-		queueBarH = 3
+		summaryRowH = 22
+		queueBarH = 2.5
 	}
 
-	surfaceSoftHover := s.RGBA(255, 255, 255, 0.11)
-	surfaceSoftPress := s.RGBA(255, 255, 255, 0.15)
-	rowHoverBg := s.RGBA(255, 255, 255, 0.055)
+	surfaceSoftHover := s.RGBA(255, 255, 255, 0.10)
+	surfaceSoftPress := s.RGBA(255, 255, 255, 0.14)
+	rowHoverBg := s.RGBA(255, 255, 255, 0.05)
 	rowSelectedBg := s.RGBA(255, 255, 255, 0.085)
 	rowSelectedHoverBg := s.RGBA(255, 255, 255, 0.11)
-	coverSurfaceBg := s.RGBA(255, 255, 255, 0.075)
-	footerDockBg := s.RGBA(255, 255, 255, 0.025)
+	rowActiveBg := s.RGBA(255, 255, 255, 0.075)
+	rowActiveHoverBg := s.RGBA(255, 255, 255, 0.11)
+	coverSurfaceBg := s.RGBA(255, 255, 255, 0.065)
+	footerDockBg := s.Transparent
+	if !compact {
+		rowActiveBg = cinemaSidebarTokens.accent.Alpha(0.12)
+		rowActiveHoverBg = cinemaSidebarTokens.accent.Alpha(0.17)
+		footerDockBg = s.RGBA(255, 255, 255, 0.025)
+	}
 
 	query := ui.NewSignal("")
 	selectedKey := ui.NewSignal("")
@@ -422,6 +452,15 @@ func renderPlaylistPanel(
 
 	currentURLMemo := ui.NewMemo(func() string {
 		return snap.Get().CurrentURL
+	})
+	currentArtworkMemo := ui.NewMemoFunc(func() []byte {
+		return snap.Get().Artwork
+	}, bytes.Equal)
+	currentArtworkBmp := ui.NewMemo(func() *ui.Bitmap {
+		return decodeCoverBitmap(currentArtworkMemo.Get())
+	})
+	isAudioSessionMemo := ui.NewMemo(func() bool {
+		return snap.Get().IsAudioOnly == model.MediaIsAudio
 	})
 	loopMemo := ui.NewMemo(func() bool {
 		return snap.Get().PlaylistLoop
@@ -466,7 +505,9 @@ func renderPlaylistPanel(
 		if !metadata.Get() {
 			items = append([]model.PlaylistItem(nil), items...)
 			for i := range items {
-				items[i].Title = ""
+				if !internalPlaylistKey(items[i].Filename) {
+					items[i].Title = ""
+				}
 			}
 		}
 		return FilterPlaylistItems(items, query.Get())
@@ -544,9 +585,9 @@ func renderPlaylistPanel(
 		Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).
 		Children(func() {
 			ui.Show(func() bool { return len(playlistItemsMemo.Get()) == 0 }, func() {
-				var emptyActions []sidebarEmptyAction
+				var emptyActions []emptystate.Action
 				if actions.OpenFileDialog != nil {
-					emptyActions = append(emptyActions, sidebarEmptyAction{
+					emptyActions = append(emptyActions, emptystate.Action{
 						Label:   i18n.T("sidebar.addFile"),
 						Primary: true,
 						OnClick: func() {
@@ -555,7 +596,7 @@ func renderPlaylistPanel(
 					})
 				}
 				if actions.OpenURLWindow != nil {
-					emptyActions = append(emptyActions, sidebarEmptyAction{
+					emptyActions = append(emptyActions, emptystate.Action{
 						Label:   i18n.T("sidebar.addURL"),
 						Primary: len(emptyActions) == 0,
 						OnClick: func() {
@@ -563,9 +604,9 @@ func renderPlaylistPanel(
 						},
 					})
 				}
-				renderSidebarEmptyState(sidebarEmptyStateConfig{
+				emptystate.Render(emptystate.Config{
 					Label:        "Playlist Empty State",
-					Illustration: emptyIllusPlaylist(),
+					Illustration: emptystate.MediaIllustration(),
 					Title:        i18n.T("sidebar.playlistEmpty"),
 					Description:  i18n.T("sidebar.playlistEmptyHint"),
 					Actions:      emptyActions,
@@ -573,1073 +614,1203 @@ func renderPlaylistPanel(
 					FillHeight:   true,
 				})
 			}, func() {
-			// Top toolbar: matches the Transcript tab's search input + right icon button styling.
-			toolbarPadBottom := float32(10)
-			if compact {
-				toolbarPadBottom = 8
-			}
-			ui.Row().
-				Style(
-					s.Width(s.Fill),
-					s.NoShrink(true),
-					s.Gap(6),
-					s.Align(s.Center),
-					s.Dynamic(func() s.Attr {
-						px := getPadX()
-						return s.Padding(toolbarPadY, px, toolbarPadBottom, px)
-					}),
-				).
-				Children(func() {
-					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-						renderPlaylistSearchInput(
-							query,
-							i18n.T("sidebar.filterPlaylistPlaceholder"),
-							i18n.T("sidebar.filterPlaylistLabel"),
-							compact,
-							nil,
-						)
-					})
-
-					ui.ButtonBase().
-						Label(i18n.T("sidebar.openContainingFolder")).
-						Tooltip(func() string {
-							target := activeFolderTarget.Get()
-							if target == "" {
-								return i18n.T("sidebar.openContainingFolder")
-							}
-							dir := filepath.Base(filepath.Dir(target))
-							if dir == "" || dir == "." || dir == string(filepath.Separator) {
-								return i18n.T("sidebar.openContainingFolder")
-							}
-							return i18n.T("sidebar.openContainingFolder") + " · " + dir
-						}).
-						Disabled(func() bool { return activeFolderTarget.Get() == "" }).
-						Style(
-							s.Width(toolbarCtrlH),
-							s.Height(toolbarCtrlH),
-							s.Radius(toolbarRadius),
-							s.BorderWidth(1),
-							s.NoShrink(true),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Cursor(s.CursorPointer),
-							ui.Animate(controlPressTransition),
-							s.Pressed(s.Scale(0.96)),
-							s.Dynamic(func() s.Attr {
-								if activeFolderTarget.Get() == "" {
-									return s.Of(
-										s.BorderColor(tk.hairline),
-										s.Background(tk.inputBg),
-										s.TextColor(tk.textMuted),
-									)
-								}
-								return s.Of(
-									s.BorderColor(tk.inputBorder),
-									s.Background(tk.inputBg),
-									s.TextColor(tk.textSecondary),
-									s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder), s.TextColor(tk.textPrimary)),
-								)
-							}),
-						).
-						OnClick(func() {
-							if target := activeFolderTarget.Peek(); target != "" {
-								revealPlaylistPath(actions, target)
-							}
-						}).
-						Children(func() {
-							folderIconSize := float32(16)
-							if compact {
-								folderIconSize = 14
-							}
-							ui.Icon(sbIcon("folder")).Style(s.Width(folderIconSize), s.Height(folderIconSize))
-						})
-				})
-
-			// Fixed-height summary & playback-mode strip (zero vertical CLS).
-			ui.Row().
-				Style(
-					s.Width(s.Fill),
-					s.Height(summaryRowH+6),
-					s.NoShrink(true),
-					s.Gap(6),
-					s.Align(s.Center),
-					s.Dynamic(func() s.Attr {
-						px := getPadX()
-						return s.Padding(0, px, 6, px)
-					}),
-				).
-				Children(func() {
-					ui.Text(func() string {
-						total := len(playlistItemsMemo.Get())
-						q := strings.TrimSpace(query.Get())
-						if q != "" {
-							return i18n.Tf("sidebar.playlistPositionCount", map[string]any{
-								"current": len(filtered.Get()),
-								"total":   total,
-							})
-						}
-						if idx := activeIndexMemo.Get(); idx >= 0 && total > 0 {
-							return i18n.Tf("sidebar.playlistPositionCount", map[string]any{
-								"current": idx + 1,
-								"total":   total,
-							})
-						}
-						return i18n.Tf("sidebar.playlistCount", map[string]any{"count": total})
-					}).Style(
-						s.FontSize(12),
-						s.FontWeight(s.Medium),
-						s.FontFeatures("tnum"),
-						s.TextColor(tk.textSecondary),
-						s.NoWrap(true),
-						s.NoShrink(true),
-					)
-
-					if !compact {
-						ui.Show(func() bool {
-							if activeFolderTarget.Get() != "" {
-								return true
-							}
-							if idx := activeIndexMemo.Get(); idx >= 0 {
-								items := playlistItemsMemo.Get()
-								if idx < len(items) && strings.TrimSpace(items[idx].Subtitle) != "" {
-									return true
-								}
-							}
-							return false
-						}, func() {
-							ui.Text(func() string {
-								if idx := activeIndexMemo.Get(); idx >= 0 {
-									items := playlistItemsMemo.Get()
-									if idx < len(items) {
-										if sub := strings.TrimSpace(items[idx].Subtitle); sub != "" {
-											return "· " + sub
-										}
-									}
-								}
-								dir := filepath.Base(filepath.Dir(activeFolderTarget.Get()))
-								if dir == "" || dir == "." || dir == string(filepath.Separator) {
-									return ""
-								}
-								return "· " + dir
-							}).Style(
-								s.Grow(1),
-								s.MinWidth(0),
-								s.FontSize(11.5),
-								s.SingleLine(true),
-								s.TextColor(tk.textMuted),
-							)
-						}, func() {
-							ui.Box().Style(s.Grow(1))
-						})
-					} else {
-						ui.Box().Style(s.Grow(1))
-					}
-
-					// Compact overall queue completion readout when playback progress exists.
-					ui.Show(func() bool {
-						q := queueSummaryMemo.Get()
-						return q.total > 0 && q.hasProgress
-					}, func() {
-						ui.Text(func() string {
-							q := queueSummaryMemo.Get()
-							return fmt.Sprintf("%d%%", q.percent)
-						}).
-							Tooltip(func() string {
-								q := queueSummaryMemo.Get()
-								return i18n.Tf("sidebar.playlistQueueProgress", map[string]any{
-									"watched": q.watched,
-									"total":   q.total,
-									"percent": q.percent,
-								})
-							}).
-							Style(
-								s.FontSize(11),
-								s.FontWeight(s.Medium),
-								s.FontFeatures("tnum"),
-								s.NoWrap(true),
-								s.NoShrink(true),
-								s.Padding(0, 4, 0, 0),
-								s.Dynamic(func() s.Attr {
-									q := queueSummaryMemo.Get()
-									if q.total > 0 && q.watched >= q.total {
-										return s.TextColor(playlistWatchedGreen.Alpha(0.90))
-									}
-									return s.TextColor(theme.BrandBlueLight.Alpha(0.88))
-								}),
-							)
-					})
-
-					toggleBtnW, toggleBtnH := float32(28), float32(26)
-					if compact {
-						toggleBtnW, toggleBtnH = 26, 24
-					}
-					toggleModeBtn := func(label, tooltip, iconName string, active func() bool, onClick func()) {
-						ui.ButtonBase().
-							Label(label).
-							Tooltip(tooltip).
-							Style(
-								s.Width(toggleBtnW),
-								s.Height(toggleBtnH),
-								s.Radius(6),
-								s.NoShrink(true),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Cursor(s.CursorPointer),
-								ui.Animate(controlPressTransition),
-								s.Pressed(s.Scale(0.93)),
-								s.Dynamic(func() s.Attr {
-									if active() {
-										return s.Of(
-											s.Background(tk.accent.Alpha(0.16)),
-											s.TextColor(tk.accent),
-											s.Hover(s.Background(tk.accent.Alpha(0.24))),
-										)
-									}
-									return s.Of(
-										s.Background(s.Transparent),
-										s.TextColor(tk.textMuted),
-										s.Hover(s.Background(surfaceSoftHover), s.TextColor(tk.textPrimary)),
-									)
-								}),
-							).
-							OnClick(onClick).
-							Children(func() {
-								ui.Icon(sbIcon(iconName)).Style(s.Width(13.5), s.Height(13.5))
-							})
-					}
-
-					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-						toggleModeBtn(
-							i18n.T("sidebar.loopPlaylist"),
-							i18n.T("sidebar.toggleLoopPlaylist"),
-							"repeat",
-							loopMemo.Get,
-							func() {
-								if core != nil {
-									_ = core.TogglePlaylistLoop()
-								}
-							},
-						)
-						toggleModeBtn(
-							i18n.T("sidebar.shufflePlaylist"),
-							i18n.T("sidebar.toggleShuffle"),
-							"shuffle",
-							shuffleMemo.Get,
-							func() {
-								if core != nil {
-									_ = core.ToggleShuffle()
-								}
-							},
-						)
-					})
-				})
-
-			// Sleek segmented playlist queue progress rail (fixed height -> zero CLS).
-			ui.Show(func() bool { return len(playlistItemsMemo.Get()) > 0 }, func() {
-				ui.Box().
+				// Top toolbar: matches the Transcript tab's search input + right icon button styling.
+				toolbarPadBottom := float32(10)
+				if compact {
+					toolbarPadBottom = 8
+				}
+				ui.Row().
 					Style(
 						s.Width(s.Fill),
 						s.NoShrink(true),
+						s.Gap(6),
+						s.Align(s.Center),
 						s.Dynamic(func() s.Attr {
 							px := getPadX()
-							return s.Padding(0, px, 7, px)
+							return s.Padding(toolbarPadY, px, toolbarPadBottom, px)
 						}),
 					).
 					Children(func() {
-						var queueBar ui.Element
-						queueBar = ui.Box().
-							Label("Playlist Progress").
-							Tooltip(func() string {
-								q := queueSummaryMemo.Get()
-								return i18n.Tf("sidebar.playlistQueueProgress", map[string]any{
-									"watched": q.watched,
-									"total":   q.total,
-									"percent": q.percent,
+						ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+							renderPlaylistSearchInput(
+								query,
+								i18n.T("sidebar.filterPlaylistPlaceholder"),
+								i18n.T("sidebar.filterPlaylistLabel"),
+								compact,
+								nil,
+							)
+						})
+
+						folder := func() {
+							ui.ButtonBase().
+								Label(i18n.T("sidebar.openContainingFolder")).
+								Tooltip(func() string {
+									target := activeFolderTarget.Get()
+									if target == "" {
+										return i18n.T("sidebar.openContainingFolder")
+									}
+									dir := filepath.Base(filepath.Dir(target))
+									if dir == "" || dir == "." || dir == string(filepath.Separator) {
+										return i18n.T("sidebar.openContainingFolder")
+									}
+									return i18n.T("sidebar.openContainingFolder") + " · " + dir
+								}).
+								Disabled(func() bool { return activeFolderTarget.Get() == "" }).
+								Style(
+									s.Width(toolbarCtrlH),
+									s.Height(toolbarCtrlH),
+									s.Radius(toolbarRadius),
+									s.BorderWidth(0),
+									s.NoShrink(true),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									ui.Animate(controlPressTransition),
+									s.Pressed(s.Scale(0.94)),
+									s.Dynamic(func() s.Attr {
+										pillBg := s.RGBA(255, 255, 255, 0.07)
+										if compact {
+											pillBg = s.RGBA(255, 255, 255, 0.065)
+										}
+										if activeFolderTarget.Get() == "" {
+											return s.Of(
+												s.Background(s.RGBA(255, 255, 255, 0.04)),
+												s.TextColor(tk.textMuted),
+											)
+										}
+										return s.Of(
+											s.Background(pillBg),
+											s.TextColor(tk.textSecondary),
+											s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12)), s.TextColor(tk.textPrimary)),
+										)
+									}),
+								).
+								OnClick(func() {
+									if target := activeFolderTarget.Peek(); target != "" {
+										revealPlaylistPath(actions, target)
+									}
+								}).
+								Children(func() {
+									folderIconSize := float32(16)
+									if compact {
+										folderIconSize = 14
+									}
+									ui.Icon(sbIcon("folder")).Style(s.Width(folderIconSize), s.Height(folderIconSize))
 								})
-							}).
-							Style(
-								s.Width(s.Fill),
-								s.Height(queueBarH),
-								s.Radius(queueBarH/2),
-								s.Overflow(s.Clip),
-							).
-							Draw(func(p *ui.Painter, r ui.Rect) {
-								q := ui.Untrack(queueSummaryMemo.Get)
-								drawPlaylistQueueProgressBar(p, r, q)
+						}
+						if core == nil {
+							folder()
+							return
+						}
+						renderPlaylistSourceSlot(core, snap, toolbarCtrlH, folder)
+					})
+
+				// Fixed-height summary & playback-mode strip (zero vertical CLS).
+				ui.Row().
+					Style(
+						s.Width(s.Fill),
+						s.Height(summaryRowH+6),
+						s.NoShrink(true),
+						s.Gap(6),
+						s.Align(s.Center),
+						s.Dynamic(func() s.Attr {
+							px := getPadX()
+							return s.Padding(0, px, 6, px)
+						}),
+					).
+					Children(func() {
+						ui.Text(func() string {
+							total := len(playlistItemsMemo.Get())
+							q := strings.TrimSpace(query.Get())
+							if q != "" {
+								return i18n.Tf("sidebar.playlistPositionCount", map[string]any{
+									"current": len(filtered.Get()),
+									"total":   total,
+								})
+							}
+							if idx := activeIndexMemo.Get(); idx >= 0 && total > 0 {
+								return i18n.Tf("sidebar.playlistPositionCount", map[string]any{
+									"current": idx + 1,
+									"total":   total,
+								})
+							}
+							return i18n.Tf("sidebar.playlistCount", map[string]any{"count": total})
+						}).Style(
+							s.FontSize(12),
+							s.FontWeight(s.Medium),
+							s.FontFeatures("tnum"),
+							s.TextColor(tk.textSecondary),
+							s.NoWrap(true),
+							s.NoShrink(true),
+						)
+
+						if !compact {
+							ui.Show(func() bool {
+								if activeFolderTarget.Get() != "" {
+									return true
+								}
+								if idx := activeIndexMemo.Get(); idx >= 0 {
+									items := playlistItemsMemo.Get()
+									if idx < len(items) && strings.TrimSpace(items[idx].Subtitle) != "" {
+										return true
+									}
+								}
+								return false
+							}, func() {
+								ui.Text(func() string {
+									if idx := activeIndexMemo.Get(); idx >= 0 {
+										items := playlistItemsMemo.Get()
+										if idx < len(items) {
+											if sub := strings.TrimSpace(items[idx].Subtitle); sub != "" {
+												return "· " + sub
+											}
+										}
+									}
+									dir := filepath.Base(filepath.Dir(activeFolderTarget.Get()))
+									if dir == "" || dir == "." || dir == string(filepath.Separator) {
+										return ""
+									}
+									return "· " + dir
+								}).Style(
+									s.Grow(1),
+									s.MinWidth(0),
+									s.FontSize(11.5),
+									s.SingleLine(true),
+									s.TextColor(tk.textMuted),
+								)
+							}, func() {
+								ui.Box().Style(s.Grow(1))
 							})
-						ui.Effect(func() {
-							_ = queueSummaryMemo.Get()
-							queueBar.Repaint()
+						} else {
+							ui.Box().Style(s.Grow(1))
+						}
+
+						// Compact overall queue completion readout when playback progress exists
+						// (skip redundant single-item % readout in MiniPlayer compact mode where the seek bar sits right above).
+						ui.Show(func() bool {
+							q := queueSummaryMemo.Get()
+							if compact && q.total <= 1 {
+								return false
+							}
+							return q.total > 0 && q.hasProgress
+						}, func() {
+							ui.Text(func() string {
+								q := queueSummaryMemo.Get()
+								return fmt.Sprintf("%d%%", q.percent)
+							}).
+								Tooltip(func() string {
+									q := queueSummaryMemo.Get()
+									return i18n.Tf("sidebar.playlistQueueProgress", map[string]any{
+										"watched": q.watched,
+										"total":   q.total,
+										"percent": q.percent,
+									})
+								}).
+								Style(
+									s.FontSize(11),
+									s.FontWeight(s.Medium),
+									s.FontFeatures("tnum"),
+									s.NoWrap(true),
+									s.NoShrink(true),
+									s.Padding(0, 4, 0, 0),
+									s.Dynamic(func() s.Attr {
+										q := queueSummaryMemo.Get()
+										if q.total > 0 && q.watched >= q.total {
+											return s.TextColor(playlistWatchedGreen.Alpha(0.90))
+										}
+										return s.TextColor(theme.BrandBlueLight.Alpha(0.88))
+									}),
+								)
+						})
+
+						toggleBtnW, toggleBtnH := float32(28), float32(26)
+						if compact {
+							toggleBtnW, toggleBtnH = 26, 24
+						}
+						toggleModeBtn := func(label, tooltip, iconName string, active func() bool, onClick func()) {
+							ui.ButtonBase().
+								Label(label).
+								Tooltip(tooltip).
+								Style(
+									s.Width(toggleBtnW),
+									s.Height(toggleBtnH),
+									s.Radius(6),
+									s.NoShrink(true),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									ui.Animate(controlPressTransition),
+									s.Pressed(s.Scale(0.93)),
+									s.Dynamic(func() s.Attr {
+										if active() {
+											return s.Of(
+												s.Background(tk.accent.Alpha(0.16)),
+												s.TextColor(tk.accent),
+												s.Hover(s.Background(tk.accent.Alpha(0.24))),
+											)
+										}
+										return s.Of(
+											s.Background(s.Transparent),
+											s.TextColor(tk.textMuted),
+											s.Hover(s.Background(surfaceSoftHover), s.TextColor(tk.textPrimary)),
+										)
+									}),
+								).
+								OnClick(onClick).
+								Children(func() {
+									ui.Icon(sbIcon(iconName)).Style(s.Width(13.5), s.Height(13.5))
+								})
+						}
+
+						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+							toggleModeBtn(
+								i18n.T("sidebar.loopPlaylist"),
+								i18n.T("sidebar.toggleLoopPlaylist"),
+								"repeat",
+								loopMemo.Get,
+								func() {
+									if core != nil {
+										_ = core.TogglePlaylistLoop()
+									}
+								},
+							)
+							toggleModeBtn(
+								i18n.T("sidebar.shufflePlaylist"),
+								i18n.T("sidebar.toggleShuffle"),
+								"shuffle",
+								shuffleMemo.Get,
+								func() {
+									if core != nil {
+										_ = core.ToggleShuffle()
+									}
+								},
+							)
 						})
 					})
-			})
 
-			// Full-bleed cover-first playlist list directly on the sidebar background.
-			ui.Column().
-				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).
-				Children(func() {
-					ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
-						renderSidebarEmptyState(sidebarEmptyStateConfig{
-							Label:        "Playlist No Matches Empty State",
-							Illustration: emptyIllusSearchEmpty(),
-							Title:        i18n.T("sidebar.playlistNoMatches"),
-							Description:  i18n.T("sidebar.playlistNoMatchesHint"),
-							Actions: []sidebarEmptyAction{
-								{
-									Label:     i18n.T("sidebar.transcript.clearSearch"),
-									AriaLabel: "Reset Playlist Search",
-									Primary:   false,
-									OnClick: func() {
-										query.Set("")
+				// Sleek segmented playlist queue progress rail (fixed height -> zero CLS;
+				// omitted in compact MiniPlayer mode for single-item queues to avoid duplicating the seek bar).
+				ui.Show(func() bool {
+					n := len(playlistItemsMemo.Get())
+					if compact {
+						return n > 1
+					}
+					return n > 0
+				}, func() {
+					ui.Box().
+						Style(
+							s.Width(s.Fill),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr {
+								px := getPadX()
+								return s.Padding(0, px, 7, px)
+							}),
+						).
+						Children(func() {
+							var queueBar ui.Element
+							queueBar = ui.Box().
+								Label("Playlist Progress").
+								Tooltip(func() string {
+									q := queueSummaryMemo.Get()
+									return i18n.Tf("sidebar.playlistQueueProgress", map[string]any{
+										"watched": q.watched,
+										"total":   q.total,
+										"percent": q.percent,
+									})
+								}).
+								Style(
+									s.Width(s.Fill),
+									s.Height(queueBarH),
+									s.Radius(queueBarH/2),
+									s.Overflow(s.Clip),
+								).
+								Draw(func(p *ui.Painter, r ui.Rect) {
+									q := ui.Untrack(queueSummaryMemo.Get)
+									drawPlaylistQueueProgressBar(p, r, q)
+								})
+							ui.Effect(func() {
+								_ = queueSummaryMemo.Get()
+								queueBar.Repaint()
+							})
+						})
+				})
+
+				// Full-bleed cover-first playlist list directly on the sidebar background.
+				ui.Column().
+					Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).
+					Children(func() {
+						ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
+							emptystate.Render(emptystate.Config{
+								Label:        "Playlist No Matches Empty State",
+								Illustration: emptystate.SearchIllustration(),
+								Title:        i18n.T("sidebar.playlistNoMatches"),
+								Description:  i18n.T("sidebar.playlistNoMatchesHint"),
+								Actions: []emptystate.Action{
+									{
+										Label:     i18n.T("sidebar.transcript.clearSearch"),
+										AriaLabel: "Reset Playlist Search",
+										Primary:   false,
+										OnClick: func() {
+											query.Set("")
+										},
 									},
 								},
-							},
-							Compact:    compact,
-							FillHeight: true,
-						})
-					}, func() {
-						ui.List(filtered, func(e PlaylistEntry) string {
-							return e.RowKey
-						}, func(e PlaylistEntry, row ui.ListRow) {
-							rowKey := e.RowKey
-							initialEntry := e
-							rowHovered := ui.NewSignal(false)
-							_, isLocal := localPlaylistPath(initialEntry.Item.Filename)
-							locationLabel := playlistLocationLabel(initialEntry.Item)
+								Compact:    compact,
+								FillHeight: true,
+							})
+						}, func() {
+							list := ui.List(filtered, func(e PlaylistEntry) string {
+								return e.RowKey
+							}, func(e PlaylistEntry, row ui.ListRow) {
+								rowKey := e.RowKey
+								initialEntry := e
+								rowHovered := ui.NewSignal(false)
+								_, isLocal := localPlaylistPath(initialEntry.Item.Filename)
+								locationLabel := playlistLocationLabel(initialEntry.Item)
 
-							// Reactive entry lookup keyed by stable RowKey: index, duration,
-							// artist, and recorded progress update smoothly in-place with zero remounts.
-							liveEntry := ui.NewMemo(func() PlaylistEntry {
-								if cur, ok := entriesByKeyMemo.Get()[rowKey]; ok {
-									return cur
+								// Reactive entry lookup keyed by stable RowKey: index, duration,
+								// artist, and recorded progress update smoothly in-place with zero remounts.
+								liveEntry := ui.NewMemo(func() PlaylistEntry {
+									if cur, ok := entriesByKeyMemo.Get()[rowKey]; ok {
+										return cur
+									}
+									return initialEntry
+								})
+
+								isActive := ui.NewMemo(func() bool {
+									it := liveEntry.Get().Item
+									return it.IsCurrent || it.IsPlaying
+								})
+
+								// Reactive progress state: inactive rows do NOT subscribe to liveMetricMemo,
+								// avoiding 10Hz re-evaluations across non-playing rows.
+								progressState := ui.NewMemo(func() itemProgressState {
+									it := liveEntry.Get().Item
+									if it.IsCurrent || it.IsPlaying {
+										return computeItemProgress(it, liveMetricMemo.Get())
+									}
+									return computeItemProgress(it, livePlaybackMetric{})
+								})
+
+								// Synchronous RAM cache hit on mount; async FFmpeg/cache/artwork load otherwise.
+								var initBmp *ui.Bitmap
+								if posters != nil {
+									initBmp, _ = posters.peekItem(initialEntry.Item)
 								}
-								return initialEntry
-							})
-
-							isActive := ui.NewMemo(func() bool {
-								it := liveEntry.Get().Item
-								return it.IsCurrent || it.IsPlaying
-							})
-
-							// Reactive progress state: inactive rows do NOT subscribe to liveMetricMemo,
-							// avoiding 10Hz re-evaluations across non-playing rows.
-							progressState := ui.NewMemo(func() itemProgressState {
-								it := liveEntry.Get().Item
-								if it.IsCurrent || it.IsPlaying {
-									return computeItemProgress(it, liveMetricMemo.Get())
-								}
-								return computeItemProgress(it, livePlaybackMetric{})
-							})
-
-							// Synchronous RAM cache hit on mount; async FFmpeg/cache/artwork load otherwise.
-							var initBmp *ui.Bitmap
-							if posters != nil {
-								initBmp, _ = posters.peekItem(initialEntry.Item)
-							}
-							coverSig := ui.NewSignal[*ui.Bitmap](initBmp)
-							if initBmp == nil && posters != nil && posters.canLoad(initialEntry.Item, snap.Peek().Artwork) {
+								coverSig := ui.NewSignal[*ui.Bitmap](initBmp)
+								effectiveCover := ui.NewMemo(func() *ui.Bitmap {
+									if bmp := coverSig.Get(); bmp != nil {
+										return bmp
+									}
+									if isActive.Get() {
+										return currentArtworkBmp.Get()
+									}
+									return nil
+								})
 								reqCtx, cancel := context.WithCancel(context.Background())
 								ui.OnCleanup(cancel)
-								posters.request(reqCtx, initialEntry.Item, snap.Peek().Artwork, func(bmp *ui.Bitmap) {
-									if reqCtx.Err() != nil || bmp == nil {
+								requestedKey := ""
+								requestCover := func(it model.PlaylistItem) {
+									if posters == nil {
 										return
 									}
-									viewCtx.Post(func() {
-										if reqCtx.Err() == nil {
-											coverSig.Set(bmp)
-										}
-									})
-								})
-							}
-
-							rowPaddingV := float32(8)
-							rowOuterPadV := float32(2)
-							rowGap := float32(11)
-							if compact {
-								rowPaddingV = 6
-								rowOuterPadV = 1.5
-								rowGap = 8
-							}
-
-							ui.Box().
-								Style(s.Width(s.Fill), s.Padding(rowOuterPadV, rowOuterPadX)).
-								Children(func() {
-									itemRow := ui.Row().
-										Style(
-											s.Position(s.Relative),
-											s.Width(s.Fill),
-											s.Padding(rowPaddingV, rowInnerPadX),
-											s.Gap(rowGap),
-											s.Radius(rowRadius),
-											s.Align(s.Center),
-											s.Cursor(s.CursorPointer),
-											ui.Animate(rowHoverTransition),
-											s.Dynamic(func() s.Attr {
-												if isActive.Get() {
-													return s.Of(
-														s.Background(tk.accent.Alpha(0.12)),
-														s.Hover(s.Background(tk.accent.Alpha(0.17))),
-													)
-												}
-												if selectedKeySel.Is(rowKey) {
-													return s.Of(
-														s.Background(rowSelectedBg),
-														s.Hover(s.Background(rowSelectedHoverBg)),
-													)
-												}
-												return s.Of(
-													s.Background(s.Transparent),
-													s.Hover(s.Background(rowHoverBg)),
-												)
-											}),
-										).
-										OnHover(func(in bool) {
-											rowHovered.Set(in)
-										}).
-										OnPointer(func(ev ui.PointerEvent) {
-											if ev.Kind == ui.PointerPress && ev.Button == 0 {
-												selectedKey.Set(rowKey)
-												if ev.Clicks >= 2 && core != nil {
-													_ = core.PlayPlaylistIndex(liveEntry.Peek().Index)
-												}
-											}
-										}).
-										ContextMenu(func(m *ui.Menu) {
-											cur := liveEntry.Peek()
-											st := progressState.Peek()
-											m.Item(i18n.T("sidebar.playlistPlayItem")).OnClick(func() {
-												if core != nil {
-													_ = core.PlayPlaylistIndex(cur.Index)
-												}
-											})
-											if isLocal {
-												m.Item(i18n.T("sidebar.openContainingFolder")).OnClick(func() {
-													revealPlaylistPath(actions, cur.Item.Filename)
-												})
-											}
-											if core != nil {
-												m.Separator()
-												if !st.isWatched {
-													m.Item(i18n.T("sidebar.markWatched")).OnClick(func() {
-														core.MarkPlaylistItemWatched(cur.Index)
-													})
-												}
-												if st.hasProgress || st.isWatched {
-													m.Item(i18n.T("sidebar.resetProgress")).OnClick(func() {
-														core.ResetPlaylistItemProgress(cur.Index)
-													})
-												}
-											}
-											m.Separator()
-											total := len(playlistItemsMemo.Peek())
-											m.Item(i18n.T("sidebar.moveUp")).
-												Disabled(cur.Index <= 0).
-												OnClick(func() {
-													if core != nil && cur.Index > 0 {
-														_ = core.MovePlaylistItem(cur.Index, cur.Index-1)
-													}
-												})
-											m.Item(i18n.T("sidebar.moveDown")).
-												Disabled(cur.Index+1 >= total).
-												OnClick(func() {
-													if core != nil && cur.Index+1 < len(playlistItemsMemo.Peek()) {
-														_ = core.MovePlaylistItem(cur.Index, cur.Index+2)
-													}
-												})
-											m.Separator()
-											m.Item(i18n.T("common.remove")).
-												Danger().
-												OnClick(func() {
-													if core != nil {
-														_ = core.RemovePlaylistItem(cur.Index)
-													}
-												})
-
-											// IINA Compat: wire plugin.Manager.InstancesForPlayer(core.Label()) -> BuildPlaylistMenu(index)
-											// guarded by a 150ms per-plugin timeout so a slow plugin never stalls the menu.
-											if pctx != nil && pctx.plugins != nil && core != nil {
-												timeout := pctx.menuTimeout
-												if timeout <= 0 {
-													timeout = playlistPluginMenuTimeout
-												}
-												if iinaItems := collectIINAPlaylistMenuItems(pctx.plugins, core.Label(), cur.Index, timeout); len(iinaItems) > 0 {
-													m.Separator()
-													appendParsedPlaylistMenuItems(m, iinaItems, cur.Index, pctx.onAction)
-												}
-											}
-
-											// BeePlayer v2 Slot: main.sidebar.playlist.item context menu actions.
-											if slotMuts := playlistSlotMuts.Peek(); len(slotMuts) > 0 {
-												addedHeader := false
-												for _, mut := range slotMuts {
-													if mut.Kind != pluginui.MutationInsert && mut.Surface.Action == "" {
-														continue
-													}
-													title := strings.TrimSpace(mut.Surface.Title)
-													if title == "" {
-														title = mut.ID
-													}
-													if !addedHeader {
-														m.Separator()
-														addedHeader = true
-													}
-													cm := mut
-													itemIdx := cur.Index
-													itemFile := cur.Item.Filename
-													itemTitle := cur.Item.Title
-													m.Item(title).
-														ID("plugin.playlist." + cm.PluginID + "." + cm.ID).
-														OnClick(func() {
-															if pctx != nil && pctx.onAction != nil {
-																act := cm.Surface.Action
-																if act == "" {
-																	act = cm.ID
-																}
-																pctx.onAction(pluginui.ActionEvent{
-																	PluginID:  cm.PluginID,
-																	SurfaceID: cm.Surface.SurfaceID,
-																	Action:    act,
-																	Payload: map[string]any{
-																		"slot":       pluginui.SlotMainSidebarPlaylistItem,
-																		"mutationId": cm.ID,
-																		"index":      itemIdx,
-																		"filename":   itemFile,
-																		"title":      itemTitle,
-																	},
-																})
-															}
-														})
-												}
+									key := playlistPosterCacheKey(it)
+									if key == "" || key == requestedKey {
+										return
+									}
+									if cached, ok := posters.peekItem(it); ok && cached != nil {
+										requestedKey = key
+										viewCtx.Post(func() {
+											if reqCtx.Err() == nil {
+												coverSig.Set(cached)
 											}
 										})
+										return
+									}
+									artRaw := currentArtworkMemo.Peek()
+									if !posters.canLoad(it, artRaw) {
+										return
+									}
+									requestedKey = key
+									posters.request(reqCtx, it, artRaw, func(bmp *ui.Bitmap) {
+										if reqCtx.Err() != nil || bmp == nil {
+											return
+										}
+										viewCtx.Post(func() {
+											if reqCtx.Err() == nil {
+												coverSig.Set(bmp)
+											}
+										})
+									})
+								}
+								if initBmp == nil {
+									requestCover(initialEntry.Item)
+								}
+								// Reactively trigger async poster fetch if an item's ArtworkKey arrives later.
+								ui.Effect(func() {
+									curItem := liveEntry.Get().Item
+									if coverSig.Peek() == nil && curItem.ArtworkKey != "" {
+										requestCover(curItem)
+									}
+								})
 
-									itemRow.Children(func() {
-										// Borderless 16:9 Cover thumbnail surface with progress bar,
-										// watched badge, active playing equalizer, and fixed-position duration pill.
-										ui.Box().
-											Label("Playlist Item Cover").
+								rowPaddingV := float32(8)
+								rowOuterPadV := float32(2)
+								rowGap := float32(11)
+								if compact {
+									rowPaddingV = 6
+									rowOuterPadV = 1.5
+									rowGap = 8
+								}
+
+								ui.Box().
+									Style(s.Width(s.Fill), s.Padding(rowOuterPadV, rowOuterPadX)).
+									Children(func() {
+										itemRow := ui.Row().
 											Style(
 												s.Position(s.Relative),
-												s.Radius(coverRadius),
-												s.NoShrink(true),
-												s.Overflow(s.Clip),
+												s.Width(s.Fill),
+												s.Padding(rowPaddingV, rowInnerPadX),
+												s.Gap(rowGap),
+												s.Radius(rowRadius),
 												s.Align(s.Center),
-												s.Justify(s.Center),
+												s.Cursor(s.CursorPointer),
+												ui.Animate(rowHoverTransition),
 												s.Dynamic(func() s.Attr {
-													cw, ch := coverW, coverH
-													if isNarrow.Get() {
-														cw, ch = 72, 41
+													if isActive.Get() {
+														return s.Of(
+															s.Background(rowActiveBg),
+															s.Hover(s.Background(rowActiveHoverBg)),
+														)
 													}
-													if isActive.Get() && coverSig.Get() == nil {
-														return s.Of(s.Width(cw), s.Height(ch), s.Background(tk.accent.Alpha(0.14)))
+													if selectedKeySel.Is(rowKey) {
+														return s.Of(
+															s.Background(rowSelectedBg),
+															s.Hover(s.Background(rowSelectedHoverBg)),
+														)
 													}
-													return s.Of(s.Width(cw), s.Height(ch), s.Background(coverSurfaceBg))
+													return s.Of(
+														s.Background(s.Transparent),
+														s.Hover(s.Background(rowHoverBg)),
+													)
 												}),
 											).
-											Children(func() {
-												ui.Show(func() bool { return coverSig.Get() != nil }, func() {
-													ui.Image(func() ui.ImageSource { return coverSig.Get() }).
-														Fit(ui.Cover).
-														Style(s.Width(s.Fill), s.Height(s.Fill))
-												}, func() {
-													iconSize := float32(15)
-													iconMarginBottom := float32(0)
-													if compact {
-														iconSize = 13
-													} else if !isAudioPlaylistFile(initialEntry.Item.Filename) && initialEntry.Item.Artist == "" {
-														// Fixed upward clearance for the bottom-right duration pill
-														// (constant regardless of Duration arrival -> zero CLS).
-														iconMarginBottom = 6
+											OnHover(func(in bool) {
+												rowHovered.Set(in)
+											}).
+											OnPointer(func(ev ui.PointerEvent) {
+												if ev.Kind == ui.PointerPress && ev.Button == 0 {
+													selectedKey.Set(rowKey)
+													if ev.Clicks >= 2 && core != nil {
+														_ = core.PlayPlaylistIndex(liveEntry.Peek().Index)
 													}
-													ui.Icon(sbIcon(playlistPlaceholderIcon(initialEntry.Item))).Style(
-														s.Width(iconSize),
-														s.Height(iconSize),
-														s.Margin(0, 0, iconMarginBottom, 0),
-														s.TextColor(tk.textSecondary.Alpha(0.75)),
-													)
-												})
-
-												// Subtle dimming veil on completed covers so active/unwatched items pop.
-												ui.Show(func() bool {
-													st := progressState.Get()
-													return st.isWatched && !st.isActive
-												}, func() {
-													ui.Box().
-														PassThrough(true).
-														Style(
-															s.Position(s.Absolute),
-															s.Insets(0),
-															s.Background(s.RGBA(0, 0, 0, 0.24)),
-														)
-												})
-
-												// Top-left circular status badge: active equalizer/play or watched check.
-												ui.Show(func() bool {
-													st := progressState.Get()
-													return st.isActive || st.isWatched
-												}, func() {
-													badgeSize := float32(18)
-													inset := float32(5)
-													if compact {
-														badgeSize = 15
-														inset = 3.5
+												}
+											}).
+											ContextMenu(func(m *ui.Menu) {
+												cur := liveEntry.Peek()
+												st := progressState.Peek()
+												m.Item(i18n.T("sidebar.playlistPlayItem")).OnClick(func() {
+													if core != nil {
+														_ = core.PlayPlaylistIndex(cur.Index)
 													}
-													ui.Box().
-														PassThrough(true).
-														Style(
-															s.Position(s.Absolute),
-															s.Left(inset),
-															s.Top(inset),
-															s.Width(badgeSize),
-															s.Height(badgeSize),
-															s.Radius(badgeSize/2),
-															s.Shadow(s.BoxShadow{Y: 1, Blur: 4, Color: s.RGBA(0, 0, 0, 0.42)}),
-															s.Align(s.Center),
-															s.Justify(s.Center),
-															s.Dynamic(func() s.Attr {
-																if progressState.Get().isActive {
-																	return s.Background(tk.accent)
+												})
+												if isLocal {
+													m.Item(i18n.T("sidebar.openContainingFolder")).OnClick(func() {
+														revealPlaylistPath(actions, cur.Item.Filename)
+													})
+												}
+												if core != nil {
+													m.Separator()
+													if !st.isWatched {
+														m.Item(i18n.T("sidebar.markWatched")).OnClick(func() {
+															core.MarkPlaylistItemWatched(cur.Index)
+														})
+													}
+													if st.hasProgress || st.isWatched {
+														m.Item(i18n.T("sidebar.resetProgress")).OnClick(func() {
+															core.ResetPlaylistItemProgress(cur.Index)
+														})
+													}
+												}
+												m.Separator()
+												total := len(playlistItemsMemo.Peek())
+												m.Item(i18n.T("sidebar.moveUp")).
+													Disabled(cur.Index <= 0).
+													OnClick(func() {
+														if core != nil && cur.Index > 0 {
+															_ = core.MovePlaylistItem(cur.Index, cur.Index-1)
+														}
+													})
+												m.Item(i18n.T("sidebar.moveDown")).
+													Disabled(cur.Index+1 >= total).
+													OnClick(func() {
+														if core != nil && cur.Index+1 < len(playlistItemsMemo.Peek()) {
+															_ = core.MovePlaylistItem(cur.Index, cur.Index+2)
+														}
+													})
+												m.Separator()
+												m.Item(i18n.T("common.remove")).
+													Danger().
+													OnClick(func() {
+														if core != nil {
+															_ = core.RemovePlaylistItem(cur.Index)
+														}
+													})
+
+												// IINA Compat: wire plugin.Manager.InstancesForPlayer(core.Label()) -> BuildPlaylistMenu(index)
+												// guarded by a 150ms per-plugin timeout so a slow plugin never stalls the menu.
+												if pctx != nil && pctx.plugins != nil && core != nil {
+													timeout := pctx.menuTimeout
+													if timeout <= 0 {
+														timeout = playlistPluginMenuTimeout
+													}
+													if iinaItems := collectIINAPlaylistMenuItems(pctx.plugins, core.Label(), cur.Index, timeout); len(iinaItems) > 0 {
+														m.Separator()
+														appendParsedPlaylistMenuItems(m, iinaItems, cur.Index, pctx.onAction)
+													}
+												}
+
+												// BeePlayer v2 Slot: main.sidebar.playlist.item context menu actions.
+												if slotMuts := playlistSlotMuts.Peek(); len(slotMuts) > 0 {
+													addedHeader := false
+													for _, mut := range slotMuts {
+														if mut.Kind != pluginui.MutationInsert && mut.Surface.Action == "" {
+															continue
+														}
+														title := strings.TrimSpace(mut.Surface.Title)
+														if title == "" {
+															title = mut.ID
+														}
+														if !addedHeader {
+															m.Separator()
+															addedHeader = true
+														}
+														cm := mut
+														itemIdx := cur.Index
+														itemFile := cur.Item.Filename
+														itemTitle := cur.Item.Title
+														m.Item(title).
+															ID("plugin.playlist." + cm.PluginID + "." + cm.ID).
+															OnClick(func() {
+																if pctx != nil && pctx.onAction != nil {
+																	act := cm.Surface.Action
+																	if act == "" {
+																		act = cm.ID
+																	}
+																	pctx.onAction(pluginui.ActionEvent{
+																		PluginID:  cm.PluginID,
+																		SurfaceID: cm.Surface.SurfaceID,
+																		Action:    act,
+																		Payload: map[string]any{
+																			"slot":       pluginui.SlotMainSidebarPlaylistItem,
+																			"mutationId": cm.ID,
+																			"index":      itemIdx,
+																			"filename":   itemFile,
+																			"title":      itemTitle,
+																		},
+																	})
 																}
-																return s.Background(s.RGBA(12, 12, 16, 0.78))
-															}),
-														).
-														Children(func() {
+															})
+													}
+												}
+											})
+
+										itemRow.Children(func() {
+											// Borderless Cover thumbnail surface: square 1:1 album cover for audio
+											// tracks in compact MiniPlayer mode, 16:9 frame for videos.
+											ui.Box().
+												Label("Playlist Item Cover").
+												Style(
+													s.Position(s.Relative),
+													s.Radius(coverRadius),
+													s.NoShrink(true),
+													s.Overflow(s.Clip),
+													s.Align(s.Center),
+													s.Justify(s.Center),
+													s.Dynamic(func() s.Attr {
+														cw, ch := coverW, coverH
+														if compact {
+															it := liveEntry.Get().Item
+															if isAudioPlaylistFile(it.Filename) || it.Artist != "" || isAudioSessionMemo.Get() {
+																cw, ch = 38, 38
+															}
+														} else if isNarrow.Get() {
+															cw, ch = 72, 41
+														}
+														if isActive.Get() && effectiveCover.Get() == nil {
+															if compact {
+																return s.Of(s.Width(cw), s.Height(ch), s.Background(s.RGBA(255, 255, 255, 0.09)))
+															}
+															return s.Of(s.Width(cw), s.Height(ch), s.Background(tk.accent.Alpha(0.14)))
+														}
+														return s.Of(s.Width(cw), s.Height(ch), s.Background(coverSurfaceBg))
+													}),
+												).
+												Children(func() {
+													ui.Show(func() bool { return effectiveCover.Get() != nil }, func() {
+														ui.Image(func() ui.ImageSource { return effectiveCover.Get() }).
+															Fit(ui.Cover).
+															Style(s.Width(s.Fill), s.Height(s.Fill))
+													}, func() {
+														// When active with no cover art in compact mode, render a single clean
+														// centered equalizer/play glyph instead of colliding badge + music note.
+														if compact {
 															ui.Show(func() bool { return progressState.Get().isActive }, func() {
 																ui.Show(func() bool { return progressState.Get().isPlaying }, func() {
-																	eqSize := float32(10)
-																	if compact {
-																		eqSize = 8.5
-																	}
 																	ui.Box().
 																		PassThrough(true).
-																		Style(s.Width(eqSize), s.Height(eqSize)).
+																		Style(s.Width(13), s.Height(13)).
 																		Draw(func(p *ui.Painter, r ui.Rect) {
-																			drawEqualizerGlyph(p, r, s.RGB(255, 255, 255))
+																			drawEqualizerGlyph(p, r, tk.accent)
 																		})
 																}, func() {
-																	playIconSize := float32(9)
-																	if compact {
-																		playIconSize = 7.5
-																	}
 																	ui.Icon(theme.Icon("play")).Style(
-																		s.Width(playIconSize),
-																		s.Height(playIconSize),
+																		s.Width(13),
+																		s.Height(13),
 																		s.MarginLeft(1),
-																		s.TextColor(s.RGB(255, 255, 255)),
+																		s.TextColor(tk.accent),
 																	)
 																})
 															}, func() {
-																checkSize := float32(10)
-																if compact {
-																	checkSize = 8.5
-																}
-																ui.Icon(sbIcon("check")).Style(
-																	s.Width(checkSize),
-																	s.Height(checkSize),
-																	s.TextColor(playlistWatchedGreen),
+																ui.Icon(sbIcon(playlistPlaceholderIcon(initialEntry.Item))).Style(
+																	s.Width(14),
+																	s.Height(14),
+																	s.TextColor(tk.textSecondary.Alpha(0.70)),
 																)
 															})
-														})
-												})
+															return
+														}
+														iconSize := float32(15)
+														iconMarginBottom := float32(0)
+														if !isAudioPlaylistFile(initialEntry.Item.Filename) && initialEntry.Item.Artist == "" {
+															// Fixed upward clearance for the bottom-right duration pill
+															// (constant regardless of Duration arrival -> zero CLS).
+															iconMarginBottom = 6
+														}
+														ui.Icon(sbIcon(playlistPlaceholderIcon(initialEntry.Item))).Style(
+															s.Width(iconSize),
+															s.Height(iconSize),
+															s.Margin(0, 0, iconMarginBottom, 0),
+															s.TextColor(tk.textSecondary.Alpha(0.75)),
+														)
+													})
 
-												// Bottom-right duration overlay pill on full-size video covers
-												// (fixed Bottom(6) inset clears the bottom progress bar with zero CLS).
-												if !compact {
+													// Subtle dimming veil on completed covers so active/unwatched items pop.
 													ui.Show(func() bool {
-														if !metadata.Get() {
-															return false
-														}
-														it := liveEntry.Get().Item
-														if it.Artist != "" {
-															return false
-														}
-														return progressState.Get().duration > 0
+														st := progressState.Get()
+														return st.isWatched && !st.isActive
 													}, func() {
 														ui.Box().
 															PassThrough(true).
 															Style(
 																s.Position(s.Absolute),
-																s.Right(4),
-																s.Bottom(6),
-																s.Padding(1.5, 5),
-																s.Radius(4),
-																s.Background(s.RGBA(0, 0, 0, 0.72)),
+																s.Insets(0),
+																s.Background(s.RGBA(0, 0, 0, 0.24)),
+															)
+													})
+
+													// Top-left circular status badge: active equalizer/play or watched check.
+													// In compact mode with no cover art, active status is already centered cleanly above.
+													ui.Show(func() bool {
+														st := progressState.Get()
+														if compact && st.isActive && effectiveCover.Get() == nil {
+															return false
+														}
+														return st.isActive || st.isWatched
+													}, func() {
+														badgeSize := float32(18)
+														inset := float32(5)
+														if compact {
+															badgeSize = 15
+															inset = 3.5
+														}
+														ui.Box().
+															PassThrough(true).
+															Style(
+																s.Position(s.Absolute),
+																s.Left(inset),
+																s.Top(inset),
+																s.Width(badgeSize),
+																s.Height(badgeSize),
+																s.Radius(badgeSize/2),
+																s.Shadow(s.BoxShadow{Y: 1, Blur: 4, Color: s.RGBA(0, 0, 0, 0.42)}),
+																s.Align(s.Center),
+																s.Justify(s.Center),
+																s.Dynamic(func() s.Attr {
+																	if progressState.Get().isActive {
+																		return s.Background(tk.accent)
+																	}
+																	return s.Background(s.RGBA(12, 12, 16, 0.78))
+																}),
 															).
 															Children(func() {
-																ui.Text(func() string {
-																	return model.FormatVideoTime(progressState.Get().duration, false)
-																}).Style(
-																	s.FontSize(9.5),
-																	s.FontWeight(s.Medium),
-																	s.FontFeatures("tnum"),
-																	s.SingleLine(true),
-																	s.TextColor(s.RGBA(255, 255, 255, 0.94)),
-																)
+																ui.Show(func() bool { return progressState.Get().isActive }, func() {
+																	ui.Show(func() bool { return progressState.Get().isPlaying }, func() {
+																		eqSize := float32(10)
+																		if compact {
+																			eqSize = 8.5
+																		}
+																		ui.Box().
+																			PassThrough(true).
+																			Style(s.Width(eqSize), s.Height(eqSize)).
+																			Draw(func(p *ui.Painter, r ui.Rect) {
+																				drawEqualizerGlyph(p, r, s.RGB(255, 255, 255))
+																			})
+																	}, func() {
+																		playIconSize := float32(9)
+																		if compact {
+																			playIconSize = 7.5
+																		}
+																		ui.Icon(theme.Icon("play")).Style(
+																			s.Width(playIconSize),
+																			s.Height(playIconSize),
+																			s.MarginLeft(1),
+																			s.TextColor(s.RGB(255, 255, 255)),
+																		)
+																	})
+																}, func() {
+																	checkSize := float32(10)
+																	if compact {
+																		checkSize = 8.5
+																	}
+																	ui.Icon(sbIcon("check")).Style(
+																		s.Width(checkSize),
+																		s.Height(checkSize),
+																		s.TextColor(playlistWatchedGreen),
+																	)
+																})
 															})
 													})
-												}
 
-												// Bottom-edge playback progress bar inside cover clip (zero CLS).
-												coverBarH := float32(3.5)
-												if compact {
-													coverBarH = 2.5
-												}
-												var coverProgBar ui.Element
-												coverProgBar = ui.Box().
-													PassThrough(true).
-													Style(
-														s.Position(s.Absolute),
-														s.Left(0),
-														s.Right(0),
-														s.Bottom(0),
-														s.Height(coverBarH),
-													).
-													Draw(func(p *ui.Painter, r ui.Rect) {
-														st := ui.Untrack(progressState.Get)
-														drawCoverProgressBar(p, r, st)
+													// Bottom-right duration overlay pill on full-size video covers
+													// (fixed Bottom(6) inset clears the bottom progress bar with zero CLS).
+													if !compact {
+														ui.Show(func() bool {
+															if !metadata.Get() {
+																return false
+															}
+															it := liveEntry.Get().Item
+															if it.Artist != "" {
+																return false
+															}
+															return progressState.Get().duration > 0
+														}, func() {
+															ui.Box().
+																PassThrough(true).
+																Style(
+																	s.Position(s.Absolute),
+																	s.Right(4),
+																	s.Bottom(6),
+																	s.Padding(1.5, 5),
+																	s.Radius(4),
+																	s.Background(s.RGBA(0, 0, 0, 0.72)),
+																).
+																Children(func() {
+																	ui.Text(func() string {
+																		return model.FormatVideoTime(progressState.Get().duration, false)
+																	}).Style(
+																		s.FontSize(9.5),
+																		s.FontWeight(s.Medium),
+																		s.FontFeatures("tnum"),
+																		s.SingleLine(true),
+																		s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+																	)
+																})
+														})
+													}
+
+													// Bottom-edge playback progress bar inside cover clip (zero CLS).
+													coverBarH := float32(3.5)
+													if compact {
+														coverBarH = 2.5
+													}
+													var coverProgBar ui.Element
+													coverProgBar = ui.Box().
+														PassThrough(true).
+														Style(
+															s.Position(s.Absolute),
+															s.Left(0),
+															s.Right(0),
+															s.Bottom(0),
+															s.Height(coverBarH),
+														).
+														Draw(func(p *ui.Painter, r ui.Rect) {
+															st := ui.Untrack(progressState.Get)
+															drawCoverProgressBar(p, r, st)
+														})
+													ui.Effect(func() {
+														_ = progressState.Get()
+														coverProgBar.Repaint()
 													})
-												ui.Effect(func() {
-													_ = progressState.Get()
-													coverProgBar.Repaint()
 												})
-											})
 
-										// Title + Metadata / Progress subtitle (fixed FontWeight & X rail -> zero CLS).
-										ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-											titleAttrs := []s.Attr{
-												s.FontSize(13),
-												s.FontWeight(s.Medium),
-												s.LineHeight(1.34),
-											}
-											if compact {
-												titleAttrs = append(titleAttrs, s.FontSize(12.5), s.SingleLine(true))
-											} else {
-												titleAttrs = append(titleAttrs, s.MaxLines(2))
-											}
-											ui.Text(func() string { return display(liveEntry.Get().Item) }).Style(
-												s.Of(titleAttrs...),
-												s.Dynamic(func() s.Attr {
-													st := progressState.Get()
-													if st.isActive {
-														return s.TextColor(s.RGB(255, 255, 255))
-													}
-													if st.isWatched {
-														return s.TextColor(tk.textPrimary.Alpha(0.56))
-													}
-													return s.TextColor(tk.textPrimary.Alpha(0.90))
-												}),
-											)
-
-											ui.Show(func() bool {
-												if !metadata.Get() {
-													return false
-												}
-												cur := liveEntry.Get()
-												st := progressState.Get()
-												if cur.Item.Artist != "" {
-													return playlistMetadata(cur.Item) != "" || st.duration > 0
+											// Title + Metadata / Progress subtitle (fixed FontWeight & X rail -> zero CLS).
+											ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+												titleAttrs := []s.Attr{
+													s.FontSize(13),
+													s.FontWeight(s.Medium),
+													s.LineHeight(1.34),
 												}
 												if compact {
-													return st.duration > 0 || st.hasProgress || st.isWatched
+													titleAttrs = append(titleAttrs, s.FontSize(12.5), s.SingleLine(true))
+												} else {
+													titleAttrs = append(titleAttrs, s.MaxLines(2))
 												}
-												return true
-											}, func() {
-												subFontSize := float32(11.5)
-												if compact {
-													subFontSize = 11
-												}
-												ui.Text(func() string {
-													cur := liveEntry.Get()
-													st := progressState.Get()
-													return formatPlaylistSubtitle(cur, locationLabel, st, compact)
-												}).Style(
-													s.FontSize(subFontSize),
-													s.FontFeatures("tnum"),
-													s.SingleLine(true),
+												ui.Text(func() string { return display(liveEntry.Get().Item) }).Style(
+													s.Of(titleAttrs...),
 													s.Dynamic(func() s.Attr {
 														st := progressState.Get()
 														if st.isActive {
-															return s.TextColor(theme.BrandBlueLight.Alpha(0.92))
+															return s.TextColor(s.RGB(255, 255, 255))
 														}
 														if st.isWatched {
-															return s.TextColor(playlistWatchedGreen.Alpha(0.82))
+															return s.TextColor(tk.textPrimary.Alpha(0.56))
 														}
-														if st.hasProgress {
-															return s.TextColor(theme.BrandBlueLight.Alpha(0.82))
-														}
-														if liveEntry.Get().Item.Artist != "" {
-															return s.TextColor(tk.textSecondary)
-														}
-														return s.TextColor(tk.textMuted)
+														return s.TextColor(tk.textPrimary.Alpha(0.90))
 													}),
 												)
-											})
 
-											// Plugin row augmentation badges from main.sidebar.playlist.item.
-											ui.Dynamic(func() {
-												muts := playlistSlotMuts.Get()
-												var badges []string
-												for _, mut := range muts {
-													if b := strings.TrimSpace(mut.Surface.Badge); b != "" {
-														badges = append(badges, b)
+												ui.Show(func() bool {
+													if !metadata.Get() {
+														return false
 													}
-												}
-												if len(badges) == 0 {
-													return
-												}
-												ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
-													for _, b := range badges {
-														ui.Box().Style(
-															s.Padding(1, 5),
-															s.Radius(999),
-															s.Background(tk.accent.Alpha(0.18)),
-														).Children(func() {
-															ui.Text(b).Style(
-																s.FontSize(9.5),
-																s.FontWeight(s.Semibold),
-																s.TextColor(tk.textPrimary),
-																s.NoWrap(true),
-															)
-														})
+													cur := liveEntry.Get()
+													st := progressState.Get()
+													if cur.Item.Artist != "" {
+														return playlistMetadata(cur.Item) != "" || st.duration > 0
 													}
+													if compact {
+														return st.duration > 0 || st.hasProgress || st.isWatched
+													}
+													return true
+												}, func() {
+													subFontSize := float32(11.5)
+													if compact {
+														subFontSize = 11
+													}
+													ui.Text(func() string {
+														cur := liveEntry.Get()
+														st := progressState.Get()
+														return formatPlaylistSubtitle(cur, locationLabel, st, compact)
+													}).Style(
+														s.FontSize(subFontSize),
+														s.FontFeatures("tnum"),
+														s.SingleLine(true),
+														s.Dynamic(func() s.Attr {
+															st := progressState.Get()
+															if st.isActive {
+																if compact {
+																	return s.TextColor(s.RGBA(255, 255, 255, 0.62))
+																}
+																return s.TextColor(theme.BrandBlueLight.Alpha(0.92))
+															}
+															if st.isWatched {
+																return s.TextColor(playlistWatchedGreen.Alpha(0.82))
+															}
+															if st.hasProgress {
+																if compact {
+																	return s.TextColor(s.RGBA(255, 255, 255, 0.56))
+																}
+																return s.TextColor(theme.BrandBlueLight.Alpha(0.82))
+															}
+															if liveEntry.Get().Item.Artist != "" {
+																return s.TextColor(tk.textSecondary)
+															}
+															return s.TextColor(tk.textMuted)
+														}),
+													)
+												})
+
+												// Plugin row augmentation badges from main.sidebar.playlist.item.
+												ui.Dynamic(func() {
+													muts := playlistSlotMuts.Get()
+													var badges []string
+													for _, mut := range muts {
+														if b := strings.TrimSpace(mut.Surface.Badge); b != "" {
+															badges = append(badges, b)
+														}
+													}
+													if len(badges) == 0 {
+														return
+													}
+													ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
+														for _, b := range badges {
+															ui.Box().Style(
+																s.Padding(1, 5),
+																s.Radius(999),
+																s.Background(tk.accent.Alpha(0.18)),
+															).Children(func() {
+																ui.Text(b).Style(
+																	s.FontSize(9.5),
+																	s.FontWeight(s.Semibold),
+																	s.TextColor(tk.textPrimary),
+																	s.NoWrap(true),
+																)
+															})
+														}
+													})
 												})
 											})
-										})
 
-										// Borderless floating hover quick-action pill anchored at bottom-right so titles
-										// stay 100% unobstructed while hovering.
-										ui.Show(rowHovered.Get, func() {
-											pillOffsetRight := float32(8)
-											pillOffsetBottom := float32(6)
-											pillBtnSize := float32(24)
-											pillRadius := float32(8)
-											pillBtnRadius := float32(6)
-											pillPad := float32(2.5)
-											if compact {
-												pillOffsetRight = 6
-												pillOffsetBottom = 4
-												pillBtnSize = 22
-												pillRadius = 7
-												pillBtnRadius = 5
-												pillPad = 2
-											}
-											ui.Box().
-												PassThrough(true).
-												Style(
-													s.Position(s.Absolute),
-													s.Right(pillOffsetRight),
-													s.Bottom(pillOffsetBottom),
-													s.Align(s.End),
-													s.Justify(s.End),
-												).
-												Children(func() {
-													ui.Row().
-														Style(
-															s.Padding(pillPad),
-															s.Gap(2),
-															s.Radius(pillRadius),
-															s.Background(s.RGBA(28, 28, 33, 0.94)),
-															s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.48)}),
-															s.Align(s.Center),
-														).
-														Children(func() {
-															pillBtnStyle := s.Of(
-																s.Width(pillBtnSize),
-																s.Height(pillBtnSize),
-																s.Radius(pillBtnRadius),
+											// Borderless floating hover quick-action pill anchored at bottom-right so titles
+											// stay 100% unobstructed while hovering.
+											ui.Show(rowHovered.Get, func() {
+												pillOffsetRight := float32(8)
+												pillOffsetBottom := float32(6)
+												pillBtnSize := float32(24)
+												pillRadius := float32(8)
+												pillBtnRadius := float32(6)
+												pillPad := float32(2.5)
+												if compact {
+													pillOffsetRight = 6
+													pillOffsetBottom = 4
+													pillBtnSize = 22
+													pillRadius = 7
+													pillBtnRadius = 5
+													pillPad = 2
+												}
+												ui.Box().
+													PassThrough(true).
+													Style(
+														s.Position(s.Absolute),
+														s.Right(pillOffsetRight),
+														s.Bottom(pillOffsetBottom),
+														s.Align(s.End),
+														s.Justify(s.End),
+													).
+													Children(func() {
+														ui.Row().
+															Style(
+																s.Padding(pillPad),
+																s.Gap(2),
+																s.Radius(pillRadius),
+																s.Background(s.RGBA(28, 28, 33, 0.94)),
+																s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.48)}),
 																s.Align(s.Center),
-																s.Justify(s.Center),
-																s.Background(s.Transparent),
-																s.TextColor(tk.textSecondary),
-																s.Cursor(s.CursorPointer),
-																ui.Animate(controlPressTransition),
-																s.Hover(s.Background(surfaceSoftHover), s.TextColor(tk.textPrimary)),
-																s.Pressed(s.Scale(0.92)),
-															)
+															).
+															Children(func() {
+																pillBtnStyle := s.Of(
+																	s.Width(pillBtnSize),
+																	s.Height(pillBtnSize),
+																	s.Radius(pillBtnRadius),
+																	s.Align(s.Center),
+																	s.Justify(s.Center),
+																	s.Background(s.Transparent),
+																	s.TextColor(tk.textSecondary),
+																	s.Cursor(s.CursorPointer),
+																	ui.Animate(controlPressTransition),
+																	s.Hover(s.Background(surfaceSoftHover), s.TextColor(tk.textPrimary)),
+																	s.Pressed(s.Scale(0.92)),
+																)
 
-															ui.ButtonBase().
-																Label(i18n.Tf("sidebar.playItem", map[string]any{"name": playlistFilename(initialEntry.Item)})).
-																Tooltip(i18n.T("sidebar.playlistPlayItem")).
-																Style(
-																	pillBtnStyle,
-																	s.Hover(s.Background(tk.accent.Alpha(0.18)), s.TextColor(tk.accent)),
-																).
-																OnClick(func() {
-																	if core == nil {
-																		return
-																	}
-																	cur := liveEntry.Peek()
-																	if cur.Item.IsCurrent || cur.Item.IsPlaying {
-																		_ = core.Play()
-																		return
-																	}
-																	if err := core.PlayPlaylistIndex(cur.Index); err == nil {
-																		if core.Info != nil && core.Info.Snapshot().State == model.StatePaused {
-																			_ = core.Play()
-																		}
-																	}
-																}).
-																Children(func() {
-																	ui.Icon(sbIcon("play")).Style(s.Width(12), s.Height(12), s.MarginLeft(1))
-																})
-
-															if isLocal {
 																ui.ButtonBase().
-																	Label(i18n.Tf("sidebar.openItemFolder", map[string]any{"name": playlistFilename(initialEntry.Item)})).
-																	Tooltip(i18n.T("sidebar.openContainingFolder")).
-																	Style(pillBtnStyle).
+																	Label(i18n.Tf("sidebar.playItem", map[string]any{"name": playlistFilename(initialEntry.Item)})).
+																	Tooltip(i18n.T("sidebar.playlistPlayItem")).
+																	Style(
+																		pillBtnStyle,
+																		s.Hover(s.Background(tk.accent.Alpha(0.18)), s.TextColor(tk.accent)),
+																	).
 																	OnClick(func() {
-																		revealPlaylistPath(actions, liveEntry.Peek().Item.Filename)
+																		if core == nil {
+																			return
+																		}
+																		cur := liveEntry.Peek()
+																		if cur.Item.IsCurrent || cur.Item.IsPlaying {
+																			_ = core.Play()
+																			return
+																		}
+																		if err := core.PlayPlaylistIndex(cur.Index); err == nil {
+																			if core.Info != nil && core.Info.Snapshot().State == model.StatePaused {
+																				_ = core.Play()
+																			}
+																		}
 																	}).
 																	Children(func() {
-																		ui.Icon(sbIcon("folder")).Style(s.Width(13), s.Height(13))
+																		ui.Icon(sbIcon("play")).Style(s.Width(12), s.Height(12), s.MarginLeft(1))
 																	})
-															}
 
-															ui.ButtonBase().
-																Label(func() string {
-																	return i18n.Tf("sidebar.removeItem", map[string]any{"index": liveEntry.Get().Index + 1})
-																}).
-																Tooltip(i18n.T("common.remove")).
-																Style(
-																	pillBtnStyle,
-																	s.Hover(s.Background(tk.danger.Alpha(0.18)), s.TextColor(tk.danger)),
-																).
-																OnClick(func() {
-																	if core != nil {
-																		_ = core.RemovePlaylistItem(liveEntry.Peek().Index)
-																	}
-																}).
-																Children(func() {
-																	ui.Icon(sbIcon("x")).Style(s.Width(12), s.Height(12))
-																})
-														})
-												})
+																if isLocal {
+																	ui.ButtonBase().
+																		Label(i18n.Tf("sidebar.openItemFolder", map[string]any{"name": playlistFilename(initialEntry.Item)})).
+																		Tooltip(i18n.T("sidebar.openContainingFolder")).
+																		Style(pillBtnStyle).
+																		OnClick(func() {
+																			revealPlaylistPath(actions, liveEntry.Peek().Item.Filename)
+																		}).
+																		Children(func() {
+																			ui.Icon(sbIcon("folder")).Style(s.Width(13), s.Height(13))
+																		})
+																}
+
+																ui.ButtonBase().
+																	Label(func() string {
+																		return i18n.Tf("sidebar.removeItem", map[string]any{"index": liveEntry.Get().Index + 1})
+																	}).
+																	Tooltip(i18n.T("common.remove")).
+																	Style(
+																		pillBtnStyle,
+																		s.Hover(s.Background(tk.danger.Alpha(0.18)), s.TextColor(tk.danger)),
+																	).
+																	OnClick(func() {
+																		if core != nil {
+																			_ = core.RemovePlaylistItem(liveEntry.Peek().Index)
+																		}
+																	}).
+																	Children(func() {
+																		ui.Icon(sbIcon("x")).Style(s.Width(12), s.Height(12))
+																	})
+															})
+													})
+											})
 										})
 									})
-								})
-						}).
-							OnActivate(func(e PlaylistEntry) {
-								if core != nil {
-									cur := e
-									if live, ok := entriesByKeyMemo.Peek()[e.RowKey]; ok {
-										cur = live
-									}
-									_ = core.PlayPlaylistIndex(cur.Index)
-								}
 							}).
-							RowLabel(func(e PlaylistEntry) string { return display(e.Item) }).
-							Label("Playlist Items").
-							Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, 0, 10, 0))
-					})
-				})
-
-			// Borderless tonal bottom action dock.
-			footerPadTop, footerPadBottom := float32(10), float32(12)
-			footerBtnH := float32(30)
-			footerBtnPadX := float32(11)
-			footerBtnRadius := float32(7)
-			if compact {
-				footerPadTop, footerPadBottom = 8, 10
-				footerBtnH = 28
-				footerBtnPadX = 9
-				footerBtnRadius = 6
-			}
-			ui.Row().
-				Style(
-					s.Width(s.Fill),
-					s.NoShrink(true),
-					s.Wrap(true),
-					s.Align(s.Center),
-					s.Background(footerDockBg),
-					s.Dynamic(func() s.Attr {
-						px := getPadX()
-						gap := float32(6)
-						if isNarrow.Get() {
-							gap = 4
-						}
-						return s.Of(s.Padding(footerPadTop, px, footerPadBottom, px), s.Gap(gap))
-					}),
-				).
-				Children(func() {
-					tonalBtn := func(label, aria string, onClick func()) {
-						ui.ButtonBase().
-							Label(aria).
-							Style(
-								s.Height(footerBtnH),
-								s.Radius(footerBtnRadius),
-								s.NoShrink(true),
-								s.Background(s.RGBA(255, 255, 255, 0.075)),
-								s.TextColor(tk.textPrimary),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Cursor(s.CursorPointer),
-								ui.Animate(controlPressTransition),
-								s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13))),
-								s.Pressed(s.Scale(0.97), s.Background(surfaceSoftPress)),
-								s.Dynamic(func() s.Attr {
-									px := footerBtnPadX
-									if isNarrow.Get() {
-										px = 8
+								OnActivate(func(e PlaylistEntry) {
+									if core != nil {
+										cur := e
+										if live, ok := entriesByKeyMemo.Peek()[e.RowKey]; ok {
+											cur = live
+										}
+										_ = core.PlayPlaylistIndex(cur.Index)
 									}
-									return s.Padding(0, px)
-								}),
-							).
-							OnClick(onClick).
-							Children(func() {
-								ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
+								}).
+								RowLabel(func(e PlaylistEntry) string { return display(e.Item) }).
+								Label("Playlist Items")
+							list.Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(2, 0, 10, 0))
+							// Follow on mount, when the playing row changes, and when a
+							// search clears. Progress and metadata updates should never
+							// pull the user away from a different part of the queue.
+							ui.Watch(func() int {
+								if strings.TrimSpace(query.Get()) != "" {
+									return -1
+								}
+								return activeIndexMemo.Get()
+							}, func(index, _ int) {
+								if index >= 0 {
+									list.ScrollTo(index, s.Center)
+								}
 							})
-					}
-
-					tonalBtn(i18n.T("sidebar.addFileBtn"), i18n.T("sidebar.addFile"), func() {
-						if actions.OpenFileDialog != nil {
-							actions.OpenFileDialog(false)
-						}
-					})
-					tonalBtn(i18n.T("sidebar.addURLBtn"), i18n.T("sidebar.addURL"), func() {
-						if actions.OpenURLWindow != nil {
-							actions.OpenURLWindow(false)
-						}
+						})
 					})
 
-					ui.Box().Style(s.Grow(1))
+				// Borderless tonal bottom action dock.
+				footerPadTop, footerPadBottom := float32(10), float32(12)
+				footerBtnH := float32(30)
+				footerBtnPadX := float32(11)
+				footerBtnRadius := float32(7)
+				footerBorderTop := float32(0)
+				if compact {
+					footerPadTop, footerPadBottom = 7, 9
+					footerBtnH = 26
+					footerBtnPadX = 9
+					footerBtnRadius = 6
+					footerBorderTop = 1
+				}
+				ui.Row().
+					Style(
+						s.Width(s.Fill),
+						s.NoShrink(true),
+						s.Wrap(true),
+						s.Align(s.Center),
+						s.Background(footerDockBg),
+						s.BorderWidth(footerBorderTop, 0, 0, 0),
+						s.BorderColor(s.RGBA(255, 255, 255, 0.07)),
+						s.Dynamic(func() s.Attr {
+							px := getPadX()
+							gap := float32(6)
+							if isNarrow.Get() {
+								gap = 4
+							}
+							return s.Of(s.Padding(footerPadTop, px, footerPadBottom, px), s.Gap(gap))
+						}),
+					).
+					Children(func() {
+						tonalBtn := func(label, aria string, onClick func()) {
+							btnBg := s.RGBA(255, 255, 255, 0.075)
+							btnHover := s.RGBA(255, 255, 255, 0.13)
+							btnFont := float32(12)
+							if compact {
+								btnBg = s.RGBA(255, 255, 255, 0.06)
+								btnHover = s.RGBA(255, 255, 255, 0.11)
+								btnFont = 11.5
+							}
+							ui.ButtonBase().
+								Label(aria).
+								Style(
+									s.Height(footerBtnH),
+									s.Radius(footerBtnRadius),
+									s.NoShrink(true),
+									s.Background(btnBg),
+									s.TextColor(tk.textPrimary),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									ui.Animate(controlPressTransition),
+									s.Hover(s.Background(btnHover)),
+									s.Pressed(s.Scale(0.97), s.Background(surfaceSoftPress)),
+									s.Dynamic(func() s.Attr {
+										px := footerBtnPadX
+										if isNarrow.Get() {
+											px = 8
+										}
+										return s.Padding(0, px)
+									}),
+								).
+								OnClick(onClick).
+								Children(func() {
+									ui.Text(label).Style(s.FontSize(btnFont), s.FontWeight(s.Medium), s.NoWrap(true))
+								})
+						}
 
-					ghostTextBtn := func(aria, text string, danger bool, onClick func()) {
-						hoverAttr := s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.textPrimary))
-						if danger {
-							hoverAttr = s.Hover(s.Background(tk.danger.Alpha(0.14)), s.TextColor(tk.danger))
-						}
-						ui.ButtonBase().
-							Label(aria).
-							Style(
-								s.Height(footerBtnH),
-								s.Padding(0, 9),
-								s.Radius(footerBtnRadius),
-								s.NoShrink(true),
-								s.Background(s.Transparent),
-								s.TextColor(tk.textSecondary),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Cursor(s.CursorPointer),
-								ui.Animate(controlPressTransition),
-								hoverAttr,
-								s.Pressed(s.Scale(0.96)),
-							).
-							OnClick(onClick).
-							Children(func() { ui.Text(text).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true)) })
-					}
+						tonalBtn(i18n.T("sidebar.addFileBtn"), i18n.T("sidebar.addFile"), func() {
+							if actions.OpenFileDialog != nil {
+								actions.OpenFileDialog(false)
+							}
+						})
+						tonalBtn(i18n.T("sidebar.addURLBtn"), i18n.T("sidebar.addURL"), func() {
+							if actions.OpenURLWindow != nil {
+								actions.OpenURLWindow(false)
+							}
+						})
 
-					ghostTextBtn(i18n.T("sidebar.savePlaylist"), i18n.T("common.save"), false, func() {
-						if actions.SavePlaylistDialog != nil {
-							actions.SavePlaylistDialog(core)
+						ui.Box().Style(s.Grow(1))
+
+						ghostTextBtn := func(aria, text string, danger bool, onClick func()) {
+							hoverAttr := s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.textPrimary))
+							if danger {
+								hoverAttr = s.Hover(s.Background(tk.danger.Alpha(0.14)), s.TextColor(tk.danger))
+							}
+							ui.ButtonBase().
+								Label(aria).
+								Style(
+									s.Height(footerBtnH),
+									s.Padding(0, 9),
+									s.Radius(footerBtnRadius),
+									s.NoShrink(true),
+									s.Background(s.Transparent),
+									s.TextColor(tk.textSecondary),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Cursor(s.CursorPointer),
+									ui.Animate(controlPressTransition),
+									hoverAttr,
+									s.Pressed(s.Scale(0.96)),
+								).
+								OnClick(onClick).
+								Children(func() { ui.Text(text).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true)) })
 						}
+
+						ghostTextBtn(i18n.T("sidebar.savePlaylist"), i18n.T("common.save"), false, func() {
+							if actions.SavePlaylistDialog != nil {
+								actions.SavePlaylistDialog(core)
+							}
+						})
+						ghostTextBtn(i18n.T("sidebar.clearPlaylist"), i18n.T("common.clear"), true, func() {
+							if core != nil {
+								_ = core.ClearPlaylist()
+							}
+						})
 					})
-					ghostTextBtn(i18n.T("sidebar.clearPlaylist"), i18n.T("common.clear"), true, func() {
-						if core != nil {
-							_ = core.ClearPlaylist()
-						}
-					})
-				})
 			})
 		})
 }

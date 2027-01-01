@@ -2,9 +2,13 @@ package app
 
 import (
 	"cmp"
+	"context"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/protocol"
@@ -77,6 +81,9 @@ func (a *Application) mountPluginWebView(id, surface, entry string) *pluginui.We
 			a.onPluginAction(pluginui.ActionEvent{PluginID: id, SurfaceID: surface, Action: name, Payload: map[string]any{"data": data}})
 		},
 		OnInvoke: func(r pluginui.WebViewRPCRequest) (any, error) {
+			if r.Method == "i18n.t" {
+				return h.pluginText(id, "$t:"+str(object(r.Params)["key"]), i18n.Locale()), nil
+			}
 			return h.dispatch(h.ctx, pluginui.ActionEvent{PluginID: id, SurfaceID: surface, Action: r.Method, Payload: object(r.Params), TraceID: plugin.NewTraceID()}, "global")
 		},
 		OnNavigate: func(route string) {
@@ -114,26 +121,86 @@ func (h *pluginHostsV2) clearSurfaces(id string) {
 }
 
 func (a *Application) pluginSearchProviders(query string) []welcome.PluginSearchGroup {
-	if a.PluginSlots == nil {
+	if a.pluginHosts == nil {
 		return nil
 	}
-	var groups []welcome.PluginSearchGroup
-	for _, item := range a.PluginSlots.ResolveSlot(pluginui.SlotWelcomeSearchProviders, nil, nil).Items {
+	return a.pluginSearchProvidersCtx(a.pluginHosts.ctx, query)
+}
+
+func (a *Application) pluginSearchProvidersCtx(ctx context.Context, query string) []welcome.PluginSearchGroup {
+	if ctx.Err() != nil || a.PluginSlots == nil {
+		return nil
+	}
+	slots := a.PluginSlots.ResolveSlot(pluginui.SlotWelcomeSearchProviders, nil, nil).Items
+	if len(slots) == 0 {
+		return nil
+	}
+	type result struct {
+		index int
+		group welcome.PluginSearchGroup
+	}
+	// One buffered reply per provider lets the caller return on cancellation
+	// even if a provider is still unwinding. Only the collector writes ordered.
+	replies := make(chan result, len(slots))
+	ordered := make([]welcome.PluginSearchGroup, len(slots))
+	pending := 0
+	for i, item := range slots {
+		if ctx.Err() != nil {
+			return nil
+		}
 		m := item.Mutation
 		if m == nil {
 			continue
 		}
-		var items []welcome.PluginSearchItem
-		if b := a.pluginHosts.find(m.PluginID, "search", cmp.Or(m.Surface.SurfaceID, m.ID), "global"); b != nil {
-			v, e := b.invoke(a.pluginHosts.ctx, map[string]any{"query": query})
-			if e != nil {
-				continue
-			}
-			_ = decode(v, &items)
-		} else if m.Surface.Meta != nil {
-			_ = decode(m.Surface.Meta["items"], &items)
+		group := welcome.PluginSearchGroup{PluginID: m.PluginID, Title: m.Surface.Title}
+		var b *pluginBinding
+		if a.pluginHosts != nil {
+			b = a.pluginHosts.find(m.PluginID, "search", cmp.Or(m.Surface.SurfaceID, m.ID), "global")
 		}
-		groups = append(groups, welcome.PluginSearchGroup{PluginID: m.PluginID, Title: m.Surface.Title, Items: items})
+		if b == nil {
+			if m.Surface.Meta != nil {
+				_ = decode(m.Surface.Meta["items"], &group.Items)
+			}
+			ordered[i] = group
+			continue
+		}
+		pending++
+		go func() {
+			child, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			// A provider may return late even after its deadline. Either the
+			// deadline or the normal return publishes exactly one reply.
+			stopTimeout := context.AfterFunc(child, func() { replies <- result{index: i} })
+			if child.Err() != nil {
+				return
+			}
+			v, err := b.invoke(child, map[string]any{"query": query})
+			r := result{index: i}
+			if err == nil && child.Err() == nil {
+				_ = decode(v, &group.Items)
+				r.group = group
+			}
+			if stopTimeout() {
+				replies <- r
+			}
+		}()
+	}
+	for range pending {
+		select {
+		case <-ctx.Done():
+			return nil
+		case r := <-replies:
+			ordered[r.index] = r.group
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	var groups []welcome.PluginSearchGroup
+	for _, group := range ordered {
+		if group.PluginID != "" {
+			groups = append(groups, group)
+		}
 	}
 	return groups
 }
@@ -151,6 +218,29 @@ func (a *Application) pluginSourceSchemas() []welcome.PluginSourceSchema {
 			schema := welcome.PluginSourceSchema{PluginID: m.PluginID, Label: m.Surface.Title, Icon: m.Surface.Icon}
 			_ = decode(m.Surface.Meta["fields"], &schema.Fields)
 			out = append(out, schema)
+		}
+	}
+	for _, binding := range a.pluginHosts.list("", "source") {
+		meta := binding.data.(pluginSourceMeta)
+		if !slices.ContainsFunc(out, func(schema welcome.PluginSourceSchema) bool {
+			return schema.PluginID == meta.pluginID && schema.ProviderKey == meta.key
+		}) {
+			out = append(out, welcome.PluginSourceSchema{PluginID: meta.pluginID, ProviderKey: meta.key, Label: meta.name})
+		}
+	}
+	locale := i18n.Locale()
+	for i := range out {
+		schema := &out[i]
+		t := func(value string) string { return a.pluginHosts.pluginText(schema.PluginID, value, locale) }
+		schema.Label, schema.DefaultName = t(schema.Label), t(schema.DefaultName)
+		schema.Fields = slices.Clone(schema.Fields)
+		for j := range schema.Fields {
+			f := &schema.Fields[j]
+			f.Label, f.Placeholder = t(f.Label), t(f.Placeholder)
+			f.Choices = slices.Clone(f.Choices)
+			for k := range f.Choices {
+				f.Choices[k].Label = t(f.Choices[k].Label)
+			}
 		}
 	}
 	return out

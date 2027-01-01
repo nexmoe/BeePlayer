@@ -14,6 +14,8 @@ type Key = string
 
 const (
 	KeyPluginDeveloperMode                     Key = "pluginDeveloperMode"
+	KeyMCPServerEnabled                        Key = "mcpServerEnabled"
+	KeyMCPServerPort                           Key = "mcpServerPort"
 	KeyAppLanguage                             Key = "appLanguage"
 	KeyAutoCheckUpdates                        Key = "autoCheckUpdates"
 	KeyAutoDownloadUpdates                     Key = "autoDownloadUpdates"
@@ -226,6 +228,15 @@ const (
 	KeyDefaultEncoding                         Key = "defaultEncoding"
 	KeyAutoSearchOnlineSub                     Key = "autoSearchOnlineSub"
 	KeyAutoSearchThreshold                     Key = "autoSearchThreshold"
+	KeyHLSPreload                              Key = "hlsPreload"
+	KeyAdaptiveBuffer                          Key = "adaptiveBuffer"
+	KeyStartupSeconds                          Key = "startupSeconds"
+	KeyPausedReadAhead                         Key = "pausedReadAhead"
+	KeyRewindSeconds                           Key = "rewindSeconds"
+	KeyStreamDiskBudgetMB                      Key = "streamDiskBudgetMB"
+	KeyPreloadNext                             Key = "preloadNext"
+	KeyAutoFailover                            Key = "autoFailover"
+	KeyDiskBuffer                              Key = "diskBuffer"
 	KeyEnableCache                             Key = "enableCache"
 	KeyDefaultCacheSize                        Key = "defaultCacheSize"
 	KeyCachePauseInitial                       Key = "cachePauseInitial"
@@ -346,6 +357,8 @@ const (
 // userEQPresets has no registered default in IINA. A missing value remains absent.
 var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyPluginDeveloperMode:                     false,
+	KeyMCPServerEnabled:                        true,
+	KeyMCPServerPort:                           0,
 	KeyAppLanguage:                             "",
 	KeyAutoCheckUpdates:                        true,
 	KeyAutoDownloadUpdates:                     true,
@@ -557,11 +570,20 @@ var preferenceDefaults = encodeDefaults(map[Key]any{
 	KeyDefaultEncoding:                         "auto",
 	KeyAutoSearchOnlineSub:                     false,
 	KeyAutoSearchThreshold:                     20,
+	KeyHLSPreload:                              true,
+	KeyAdaptiveBuffer:                          true,
+	KeyStartupSeconds:                          3,
+	KeyPausedReadAhead:                         600,
+	KeyRewindSeconds:                           120,
+	KeyStreamDiskBudgetMB:                      10240,
+	KeyPreloadNext:                             true,
+	KeyAutoFailover:                            true,
+	KeyDiskBuffer:                              true,
 	KeyEnableCache:                             true,
-	KeyDefaultCacheSize:                        153600,
-	KeyCachePauseInitial:                       false,
-	KeyCachePauseWait:                          float64(1),
-	KeySecPrefech:                              36000,
+	KeyDefaultCacheSize:                        DefaultNetworkCacheKiB,
+	KeyCachePauseInitial:                       true,
+	KeyCachePauseWait:                          DefaultNetworkRecoverySeconds,
+	KeySecPrefech:                              DefaultNetworkReadAheadSeconds,
 	KeyShowBufferingThrobber:                   true,
 	KeyShowSeekingThrobber:                     true,
 	KeyUserAgent:                               "",
@@ -685,6 +707,15 @@ func encodeDefaults(values map[Key]any) map[Key]json.RawMessage {
 	}
 	return defaults
 }
+
+// Forward buffering limits for on-demand network media.
+const (
+	// Five minutes plus headroom for segment boundaries. The byte limit
+	// is a ceiling, not a reservation. It must be set before mpv goes idle.
+	DefaultNetworkReadAheadSeconds = 330
+	DefaultNetworkCacheKiB         = 2 * 1024 * 1024
+	DefaultNetworkRecoverySeconds  = 8.0
+)
 
 // Defaults returns an independent snapshot of the registered defaults.
 func Defaults() map[Key]json.RawMessage {

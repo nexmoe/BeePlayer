@@ -3,221 +3,8 @@ package sidebar
 import (
 	"sync"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
-
-// sidebarEmptyAction configures a primary or secondary CTA pill in a sidebar empty screen.
-type sidebarEmptyAction struct {
-	Label     string
-	AriaLabel string
-	Primary   bool
-	Disabled  func() bool
-	TextFn    func() string
-	OnClick   func()
-}
-
-// sidebarEmptyStateConfig defines BeePlayer's desktop-proportioned sidebar empty screen:
-// tight isometric illustration (~138px drawn width) -> 15px semibold title -> 12.5px
-// calm description (max 268px) -> desktop-scale 34px rounded-9 CTA pill(s).
-type sidebarEmptyStateConfig struct {
-	Label        string
-	Illustration *ui.SVG
-	Title        string
-	Description  string
-	Actions      []sidebarEmptyAction
-	Compact      bool
-	FillHeight   bool
-	MinHeight    ui.Reader[float32]
-}
-
-func renderSidebarEmptyState(cfg sidebarEmptyStateConfig) {
-	tk := cinemaSidebarTokens
-
-	// Optical desktop scale harmonized with the 420px cinema sidebar chrome:
-	//   Illustration drawn width ~138px (168x110 tight viewBox)
-	//   Title 15px Semibold -> 6px gap -> Desc 12.5px (max 268px) -> 18px gap -> 34px button(s)
-	illusW, illusH := float32(168), float32(110)
-	illusMB := float32(14)
-	padTop, padH, padBot := float32(20), float32(24), float32(36)
-	titleSize := float32(15)
-	descSize := float32(12.5)
-	descLH := float32(1.55)
-	descMT := float32(6)
-	descMaxW := float32(268)
-	actionsMT := float32(18)
-	actionsGap := float32(8)
-	btnH := float32(34)
-	btnRadius := float32(9)
-	btnFontSize := float32(13)
-	btnPadH := float32(18)
-	primaryMinW := float32(136)
-	secondaryMinW := float32(104)
-	if len(cfg.Actions) > 1 {
-		primaryMinW = 112
-		btnPadH = 14
-	}
-
-	if cfg.MinHeight != nil && !cfg.Compact {
-		padTop, padH, padBot = 12, 4, 24
-	}
-	if cfg.Compact {
-		illusW, illusH = 124, 82
-		illusMB = 10
-		padTop, padH, padBot = 12, 16, 16
-		titleSize = 13.5
-		descSize = 12
-		descLH = 1.48
-		descMT = 5
-		descMaxW = 228
-		actionsMT = 12
-		actionsGap = 8
-		btnH = 30
-		btnRadius = 8
-		btnFontSize = 12
-		btnPadH = 12
-		primaryMinW = 92
-		secondaryMinW = 88
-	}
-
-	attrs := []s.Attr{
-		s.Width(s.Fill),
-		s.Align(s.Center),
-		s.Justify(s.Center),
-		s.Padding(padTop, padH, padBot, padH),
-		s.Gap(0),
-	}
-	if cfg.FillHeight {
-		attrs = append(attrs, s.Height(s.Fill), s.Grow(1))
-	}
-	if cfg.MinHeight != nil {
-		attrs = append(attrs, s.Dynamic(func() s.Attr {
-			if mh := cfg.MinHeight.Get(); mh > 0 {
-				return s.MinHeight(mh)
-			}
-			return s.Of()
-		}))
-	}
-
-	col := ui.Column().Style(attrs...)
-	if cfg.Label != "" {
-		col.Label(cfg.Label)
-	}
-	col.Children(func() {
-		if cfg.Illustration != nil {
-			illus := cfg.Illustration
-			ui.Box().
-				Style(
-					s.Width(illusW),
-					s.Height(illusH),
-					s.Margin(0, 0, illusMB, 0),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-				).
-				Draw(func(p *ui.Painter, r ui.Rect) {
-					p.Image(illus, r, ui.Contain)
-				})
-		}
-
-		if cfg.Title != "" {
-			ui.Text(cfg.Title).Style(
-				s.FontSize(titleSize),
-				s.FontWeight(s.Semibold),
-				s.LineHeight(1.35),
-				s.TextColor(tk.textPrimary),
-				s.TextAlign(s.Center),
-			)
-		}
-
-		if cfg.Description != "" {
-			ui.Text(cfg.Description).Style(
-				s.Margin(descMT, 0, 0, 0),
-				s.FontSize(descSize),
-				s.LineHeight(descLH),
-				s.TextColor(tk.textSecondary),
-				s.TextAlign(s.Center),
-				s.MaxWidth(descMaxW),
-			)
-		}
-
-		if len(cfg.Actions) > 0 {
-			ui.Row().
-				Style(
-					s.Margin(actionsMT, 0, 0, 0),
-					s.Gap(actionsGap),
-					s.Wrap(true),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).
-				Children(func() {
-					for _, act := range cfg.Actions {
-						a := act
-						aria := a.AriaLabel
-						if aria == "" {
-							aria = a.Label
-						}
-						minW := secondaryMinW
-						if a.Primary {
-							minW = primaryMinW
-						}
-
-						btnStyle := []s.Attr{
-							s.Height(btnH),
-							s.MinWidth(minW),
-							s.Padding(0, btnPadH),
-							s.Radius(btnRadius),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Cursor(s.CursorPointer),
-							ui.Animate(controlPressTransition),
-							s.Pressed(s.Scale(0.97)),
-						}
-						if a.Primary {
-							btnStyle = append(btnStyle,
-								s.Background(tk.accent),
-								s.TextColor(tk.accentText),
-								s.Hover(s.Background(tk.accent.Alpha(0.90))),
-							)
-						} else {
-							btnStyle = append(btnStyle,
-								s.Background(s.RGBA(255, 255, 255, 0.06)),
-								s.BorderWidth(1),
-								s.BorderColor(tk.border),
-								s.TextColor(tk.textPrimary),
-								s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11)), s.BorderColor(tk.inputHoverBorder)),
-							)
-						}
-
-						btn := ui.ButtonBase().
-							Label(aria).
-							Style(btnStyle...)
-						if a.Disabled != nil {
-							btn.Disabled(a.Disabled)
-						}
-						if a.OnClick != nil {
-							btn.OnClick(a.OnClick)
-						}
-						btn.Children(func() {
-							if a.TextFn != nil {
-								ui.Text(a.TextFn).Style(
-									s.FontSize(btnFontSize),
-									s.FontWeight(s.Medium),
-									s.SingleLine(true),
-								)
-								return
-							}
-							ui.Text(a.Label).Style(
-								s.FontSize(btnFontSize),
-								s.FontWeight(s.Medium),
-								s.SingleLine(true),
-							)
-						})
-					}
-				})
-		}
-	})
-}
 
 // ---------------------------------------------------------------------------
 // Isometric Sidebar Empty-State Illustrations (shared dark + BrandBlue grammar)
@@ -240,17 +27,14 @@ func (c *cachedSVG) get(raw string) *ui.SVG {
 var (
 	svgNoSubtitles     cachedSVG
 	svgBitmapSubtitles cachedSVG
-	svgPlaylistEmpty   cachedSVG
-	svgSearchEmpty     cachedSVG
-	svgOverviewEmpty   cachedSVG
-	svgAgentSetup      cachedSVG
-	svgChatEmpty       cachedSVG
-	svgSkillMindmap    cachedSVG
-	svgSkillFAQ        cachedSVG
-	svgSkillTranslate  cachedSVG
-	svgSkillDefault    cachedSVG
-	svgHistoryEmpty    cachedSVG
-	svgPluginsEmpty    cachedSVG
+
+	svgOverviewEmpty  cachedSVG
+	svgAgentSetup     cachedSVG
+	svgChatEmpty      cachedSVG
+	svgSkillMindmap   cachedSVG
+	svgSkillFAQ       cachedSVG
+	svgSkillTranslate cachedSVG
+	svgSkillDefault   cachedSVG
 )
 
 // vidbeeNoSubtitlesIllustration returns the crisp isometric video frame + waveform +
@@ -311,68 +95,6 @@ func emptyIllusBitmapSubtitles() *ui.SVG {
     <rect x="-20" y="-1" width="40" height="18" rx="4.5" fill="#0A0A0B" stroke="#5393FF" stroke-width="1.6"/>
     <circle cx="-11" cy="5" r="2.2" fill="#5393FF"/>
     <path d="M-14.5 13 L-6 6.2 L-0.5 10.6 L6.2 5.2 L14.5 13" stroke="#5393FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
-</svg>`)
-}
-
-// emptyIllusPlaylist renders an isometric queue tray with dimmed rows and a lifted blue media card.
-func emptyIllusPlaylist() *ui.SVG {
-	return svgPlaylistEmpty.get(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 108" fill="none">
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 67)">
-    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#23252A" fill-opacity="0.72" stroke="#363A42" stroke-width="1.25"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 62)">
-    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#18191D" stroke="#3A3F47" stroke-width="1.25"/>
-    <rect x="-29" y="-24" width="58" height="48" rx="5.5" fill="#0A0A0B" stroke="#32363E" stroke-width="1.15"/>
-    <rect x="-23" y="-17" width="46" height="14" rx="4" fill="#5393FF" fill-opacity="0.16"/>
-    <rect x="-22" y="0.5" width="12.5" height="8" rx="2" stroke="#888E96" stroke-opacity="0.55" stroke-width="1.2"/>
-    <line x1="-5.5" y1="2.8" x2="19" y2="2.8" stroke="#888E96" stroke-opacity="0.58" stroke-width="1.8" stroke-linecap="round"/>
-    <line x1="-5.5" y1="6.4" x2="8.5" y2="6.4" stroke="#888E96" stroke-opacity="0.40" stroke-width="1.6" stroke-linecap="round"/>
-    <rect x="-22" y="11.5" width="12.5" height="8" rx="2" stroke="#888E96" stroke-opacity="0.42" stroke-width="1.2"/>
-    <line x1="-5.5" y1="13.8" x2="14.5" y2="13.8" stroke="#888E96" stroke-opacity="0.45" stroke-width="1.8" stroke-linecap="round"/>
-    <line x1="-5.5" y1="17.4" x2="5.5" y2="17.4" stroke="#888E96" stroke-opacity="0.32" stroke-width="1.6" stroke-linecap="round"/>
-  </g>
-  <line x1="66.1" y1="33.9" x2="66.1" y2="49.4" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <line x1="103.8" y1="55.7" x2="103.8" y2="71.2" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 46.5)">
-    <rect x="-23" y="-17" width="46" height="14" rx="4" fill="#5393FF" fill-opacity="0.28" stroke="#5393FF" stroke-opacity="0.7" stroke-width="1.2"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 44)">
-    <rect x="-23" y="-17" width="46" height="14" rx="4" fill="#0A0A0B" stroke="#5393FF" stroke-width="1.6"/>
-    <polygon points="-15.5,-13.2 -15.5,-6.8 -9.8,-10" fill="#5393FF" stroke="#5393FF" stroke-width="1" stroke-linejoin="round"/>
-    <line x1="-4" y1="-11.7" x2="15.5" y2="-11.7" stroke="#5393FF" stroke-width="2.2" stroke-linecap="round"/>
-    <line x1="-4" y1="-7.9" x2="8" y2="-7.9" stroke="#5393FF" stroke-opacity="0.65" stroke-width="1.7" stroke-linecap="round"/>
-  </g>
-</svg>`)
-}
-
-// emptyIllusSearchEmpty renders an isometric list card with a lifted blue magnifying glass.
-func emptyIllusSearchEmpty() *ui.SVG {
-	return svgSearchEmpty.get(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 108" fill="none">
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 67)">
-    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#23252A" fill-opacity="0.72" stroke="#363A42" stroke-width="1.25"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 62)">
-    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#18191D" stroke="#3A3F47" stroke-width="1.25"/>
-    <rect x="-29" y="-24" width="58" height="48" rx="5.5" fill="#0A0A0B" stroke="#32363E" stroke-width="1.15"/>
-    <line x1="-21" y1="-14.5" x2="17" y2="-14.5" stroke="#888E96" stroke-opacity="0.42" stroke-width="1.7" stroke-linecap="round"/>
-    <line x1="-21" y1="-5" x2="10" y2="-5" stroke="#888E96" stroke-opacity="0.36" stroke-width="1.7" stroke-linecap="round"/>
-    <line x1="-21" y1="4.5" x2="19" y2="4.5" stroke="#888E96" stroke-opacity="0.36" stroke-width="1.7" stroke-linecap="round"/>
-    <line x1="-21" y1="14" x2="6" y2="14" stroke="#888E96" stroke-opacity="0.30" stroke-width="1.7" stroke-linecap="round"/>
-    <circle cx="-4" cy="-3" r="13.5" fill="#5393FF" fill-opacity="0.16"/>
-    <line x1="9.5" y1="-3" x2="22" y2="-3" stroke="#5393FF" stroke-opacity="0.18" stroke-width="4.6" stroke-linecap="round"/>
-  </g>
-  <line x1="64.6" y1="43" x2="64.6" y2="58.5" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <line x1="81.1" y1="52.5" x2="81.1" y2="68" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <line x1="103.7" y1="56" x2="103.7" y2="71.5" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 46.5)">
-    <line x1="9.5" y1="-3" x2="22" y2="-3" stroke="#5393FF" stroke-opacity="0.65" stroke-width="4.3" stroke-linecap="round"/>
-    <circle cx="-4" cy="-3" r="13.5" fill="#5393FF" fill-opacity="0.28" stroke="#5393FF" stroke-opacity="0.7" stroke-width="1.2"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 44)">
-    <line x1="9.5" y1="-3" x2="22" y2="-3" stroke="#5393FF" stroke-width="3.7" stroke-linecap="round"/>
-    <circle cx="-4" cy="-3" r="13.5" fill="#0A0A0B" stroke="#5393FF" stroke-width="1.75"/>
-    <line x1="-8.8" y1="-3" x2="0.8" y2="-3" stroke="#5393FF" stroke-width="2.1" stroke-linecap="round"/>
   </g>
 </svg>`)
 }
@@ -595,61 +317,6 @@ func emptyIllusSkillDefault() *ui.SVG {
     <line x1="-6" y1="3.8" x2="10" y2="3.8" stroke="#5393FF" stroke-opacity="0.78" stroke-width="2" stroke-linecap="round"/>
     <circle cx="-12" cy="8.8" r="1.9" fill="#5393FF" fill-opacity="0.56"/>
     <line x1="-6" y1="8.8" x2="6" y2="8.8" stroke="#5393FF" stroke-opacity="0.56" stroke-width="2" stroke-linecap="round"/>
-  </g>
-</svg>`)
-}
-
-// emptyIllusHistory renders an isometric archive plate with a floating blue clock disc.
-func emptyIllusHistory() *ui.SVG {
-	return svgHistoryEmpty.get(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 108" fill="none">
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 67)">
-    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#23252A" fill-opacity="0.72" stroke="#363A42" stroke-width="1.25"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 62)">
-    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#18191D" stroke="#3A3F47" stroke-width="1.25"/>
-    <rect x="-29" y="-24" width="58" height="48" rx="5.5" fill="#0A0A0B" stroke="#32363E" stroke-width="1.15"/>
-    <line x1="-22" y1="-16" x2="-10" y2="-16" stroke="#888E96" stroke-opacity="0.45" stroke-width="1.6" stroke-linecap="round"/>
-    <line x1="10" y1="16" x2="22" y2="16" stroke="#888E96" stroke-opacity="0.45" stroke-width="1.6" stroke-linecap="round"/>
-    <circle cx="0" cy="0" r="14.5" fill="#5393FF" fill-opacity="0.16"/>
-  </g>
-  <line x1="64.2" y1="46.5" x2="64.2" y2="62" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <line x1="99.8" y1="46.5" x2="99.8" y2="62" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 46.5)">
-    <circle cx="0" cy="0" r="14.5" fill="#5393FF" fill-opacity="0.28" stroke="#5393FF" stroke-opacity="0.7" stroke-width="1.2"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 44)">
-    <circle cx="0" cy="0" r="14.5" fill="#0A0A0B" stroke="#5393FF" stroke-width="1.7"/>
-    <line x1="0" y1="0" x2="0" y2="-7.8" stroke="#5393FF" stroke-width="2.2" stroke-linecap="round"/>
-    <line x1="0" y1="0" x2="6.5" y2="3.2" stroke="#5393FF" stroke-width="2.2" stroke-linecap="round"/>
-    <circle cx="0" cy="0" r="1.9" fill="#5393FF"/>
-  </g>
-</svg>`)
-}
-
-// emptyIllusPlugins renders an isometric 2x2 extension board with a lifted glowing plugin module.
-func emptyIllusPlugins() *ui.SVG {
-	return svgPluginsEmpty.get(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 108" fill="none">
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 67)">
-    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#23252A" fill-opacity="0.72" stroke="#363A42" stroke-width="1.25"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 62)">
-    <rect x="-42" y="-36" width="84" height="72" rx="11" fill="#18191D" stroke="#3A3F47" stroke-width="1.25"/>
-    <rect x="-29" y="-24" width="58" height="48" rx="5.5" fill="#0A0A0B" stroke="#32363E" stroke-width="1.15"/>
-    <rect x="-24" y="-19" width="21" height="17" rx="4" stroke="#888E96" stroke-opacity="0.46" stroke-width="1.2"/>
-    <rect x="-24" y="2" width="21" height="17" rx="4" stroke="#888E96" stroke-opacity="0.46" stroke-width="1.2"/>
-    <rect x="1" y="2" width="23" height="17" rx="4" stroke="#888E96" stroke-opacity="0.46" stroke-width="1.2"/>
-    <rect x="1" y="-19" width="23" height="19" rx="4" fill="#5393FF" fill-opacity="0.18"/>
-  </g>
-  <line x1="84.3" y1="46.4" x2="84.3" y2="62.9" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <line x1="102.2" y1="56.6" x2="102.2" y2="73.2" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <line x1="117.5" y1="48.2" x2="117.5" y2="64.7" stroke="#5393FF" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="2.5 2.5"/>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 45.5)">
-    <rect x="1" y="-19" width="23" height="19" rx="4" fill="#5393FF" fill-opacity="0.28" stroke="#5393FF" stroke-opacity="0.7" stroke-width="1.2"/>
-  </g>
-  <g transform="matrix(0.866 0.5 -0.866 0.5 82 43)">
-    <rect x="1" y="-19" width="23" height="19" rx="4" fill="#0A0A0B" stroke="#5393FF" stroke-width="1.6"/>
-    <line x1="12.5" y1="-14" x2="12.5" y2="-5" stroke="#5393FF" stroke-width="2.2" stroke-linecap="round"/>
-    <line x1="8" y1="-9.5" x2="17" y2="-9.5" stroke="#5393FF" stroke-width="2.2" stroke-linecap="round"/>
   </g>
 </svg>`)
 }

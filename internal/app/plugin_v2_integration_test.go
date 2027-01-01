@@ -27,12 +27,12 @@ import (
 // Surface: real application, plugin runtime, windows and authenticated local IPC.
 func installV2(t *testing.T, dir, id string, dev bool, manifest map[string]any, script string) string {
 	t.Helper()
-	root := filepath.Join(dir, "plugins", id+".iinaplugin")
+	root := filepath.Join(dir, "plugins", id+plugin.PackageExtension)
 	if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if dev {
-		link := root + "-dev"
+		link := filepath.Join(dir, "plugins", id+plugin.DevelopmentLinkSuffix)
 		root = t.TempDir()
 		if err := os.Symlink(root, link); err != nil {
 			t.Fatal(err)
@@ -428,11 +428,17 @@ func TestPluginV2DevIPC(t *testing.T) {
 		if v := call("ui_inspect", `{"surfaceId":"demo","tree":true,"state":true}`); !strings.Contains(v, "After") || !strings.Contains(v, "configured") {
 			t.Fatal(v)
 		}
-		for _, target := range []string{"welcome:/demo", "settings:general", "devtool:" + dev} {
-			call("open", fmt.Sprintf(`{"target":%q}`, target))
+		call("open", `{"target":"welcome:/demo"}`)
+		if stack := a.WelcomeWindow.PluginRouteStack(); len(stack) != 1 || stack[0] != "/demo" {
+			t.Fatal("welcome plugin routing failed")
 		}
-		if stack := a.WelcomeWindow.PluginRouteStack(); len(stack) != 1 || stack[0] != "/demo" || a.PluginDevTools[dev] == nil {
-			t.Fatal("window routing failed")
+		call("open", `{"target":"settings:general"}`)
+		if a.SettingsWindow == nil || a.SettingsWindow.SelectedPage() != "general" {
+			t.Fatal("inline settings routing failed")
+		}
+		call("open", fmt.Sprintf(`{"target":%q}`, "devtool:"+dev))
+		if a.PluginDevTools[dev] == nil {
+			t.Fatal("devtool routing failed")
 		}
 		if v := call("reload", `{"mode":"soft"}`); !strings.Contains(v, "soft") {
 			t.Fatal(v)

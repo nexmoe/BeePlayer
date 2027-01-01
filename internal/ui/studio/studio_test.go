@@ -313,3 +313,199 @@ func TestBrandWordmarkAndSidebarHeader(t *testing.T) {
 		t.Fatal("BeePlayer Brand Logo missing after switching to dark theme")
 	}
 }
+
+func TestWindowsTitleBarInsetsAndShortcuts(t *testing.T) {
+	// macOS: preserves baseTop and baseRight unchanged.
+	top, right := DesktopHeaderInsets(ui.TitleBar{Height: 52, Left: 78, Right: 0, Bottom: 22}, ContentPadX, ContentPadX)
+	assertNear(t, "mac.topPad", top, ContentPadX, 0.01)
+	assertNear(t, "mac.rightPad", right, ContentPadX, 0.01)
+
+	// Windows: right-side 138x32 caption buttons clear vertically (32+4=36) and keep rightPad flush.
+	top, right = DesktopHeaderInsets(ui.TitleBar{Height: 32, Left: 0, Right: 138, Bottom: 32}, ContentPadX, ContentPadX)
+	assertNear(t, "win.topPad", top, 36, 0.01)
+	assertNear(t, "win.rightPad", right, ContentPadX, 0.01)
+
+	// Synthetic right-side controls without Bottom fall back to horizontal clearance.
+	top, right = DesktopHeaderInsets(ui.TitleBar{Height: 32, Left: 0, Right: 138, Bottom: 0}, ContentPadX, ContentPadX)
+	assertNear(t, "winNoBottom.topPad", top, ContentPadX, 0.01)
+	assertNear(t, "winNoBottom.rightPad", right, 138+ContentPadX, 0.01)
+
+	// Platform-native shortcut formatting.
+	if got := FormatShortcutForOS("darwin", true, false, "K"); got != "⌘K" {
+		t.Fatalf("darwin Cmd+K = %q, want ⌘K", got)
+	}
+	if got := FormatShortcutForOS("windows", true, false, "K"); got != "Ctrl+K" {
+		t.Fatalf("windows Cmd+K = %q, want Ctrl+K", got)
+	}
+	if got := FormatShortcutForOS("darwin", true, true, "O"); got != "⇧⌘O" {
+		t.Fatalf("darwin Shift+Cmd+O = %q, want ⇧⌘O", got)
+	}
+	if got := FormatShortcutForOS("windows", true, true, "O"); got != "Ctrl+Shift+O" {
+		t.Fatalf("windows Shift+Cmd+O = %q, want Ctrl+Shift+O", got)
+	}
+	if got := FormatShortcutForOS("darwin", false, true, "L"); got != "⇧L" {
+		t.Fatalf("darwin Shift+L = %q, want ⇧L", got)
+	}
+	if got := FormatShortcutForOS("windows", false, true, "L"); got != "Shift+L" {
+		t.Fatalf("windows Shift+L = %q, want Shift+L", got)
+	}
+
+	// Standalone SidebarContainer avoids macOS traffic-light spacer when controls are on the right (Windows).
+	query := ui.NewSignal("")
+	colors := func() Colors { return DarkColors }
+	tt := ui.NewTester(func() {
+		tb := ui.Current().TitleBar()
+		ui.Themed(DarkUITheme).Style(s.Width(s.Fill), s.Height(s.Fill), s.Direction(s.Horizontal)).Children(func() {
+			SidebarContainer(tb, colors, SidebarOptions{
+				ScrollLabel: "Win Nav",
+				Search: func() {
+					SidebarSearchField(query, colors, SearchFieldOptions{Label: "Win Search", Placeholder: "Search"})
+				},
+			}, func() {})
+		})
+	}, 900, 620)
+	t.Cleanup(tt.Close)
+	tt.SetTitleBar(ui.TitleBar{Height: 32, Left: 0, Right: 138, Bottom: 32})
+	tt.Frame()
+
+	searchRect, ok := tt.Find("Win Search")
+	if !ok {
+		t.Fatal("Win Search not found")
+	}
+	assertNear(t, "win standalone sidebar search.Top", searchRect.Y, DefaultControlsLeft, 0.5)
+}
+
+func TestCustomWindowControlsBehaviorAndSnapLayout(t *testing.T) {
+	if !ShowCustomWindowControls("windows", ui.TitleBar{}) {
+		t.Fatal("expected ShowCustomWindowControls(windows, empty) == true")
+	}
+	if ShowCustomWindowControls("windows", ui.TitleBar{Height: 32, Right: 138, Bottom: 32}) {
+		t.Fatal("expected ShowCustomWindowControls == false when native right controls are present")
+	}
+	if ShowCustomWindowControls("darwin", ui.TitleBar{}) {
+		t.Fatal("expected ShowCustomWindowControls(darwin, empty) == false")
+	}
+
+	var (
+		minCount    int
+		maxCount    int
+		unmaxCount  int
+		closeCount  int
+		isMax       bool
+		onMaxCB     func()
+		onUnmaxCB   func()
+		immersiveOn = ui.NewSignal(false)
+	)
+	actions := WindowControlActions{
+		Minimize:    func() { minCount++ },
+		Maximize:    func() { maxCount++; isMax = true },
+		Unmaximize:  func() { unmaxCount++; isMax = false },
+		Close:       func() { closeCount++ },
+		IsMaximized: func() bool { return isMax },
+		OnMaximize: func(fn func()) func() {
+			onMaxCB = fn
+			return func() { onMaxCB = nil }
+		},
+		OnUnmaximize: func(fn func()) func() {
+			onUnmaxCB = fn
+			return func() { onUnmaxCB = nil }
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ui.Themed(DarkUITheme).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+				WindowControls(WindowControlsOptions{
+					Actions:     actions,
+					Colors:      func() Colors { return DarkColors },
+					Immersive:   immersiveOn.Get,
+					ShowDivider: true,
+					ForceShow:   true,
+				})
+			})
+		})
+	}, 480, 120)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	minRect, okMin := tt.Find("Minimize Window")
+	maxRect, okMax := tt.Find("Maximize Window")
+	closeRect, okClose := tt.Find("Close Window")
+	if !okMin || !okMax || !okClose {
+		t.Fatalf("missing custom window buttons: min=%v max=%v close=%v", okMin, okMax, okClose)
+	}
+	if !(minRect.X < maxRect.X && maxRect.X < closeRect.X) {
+		t.Fatalf("expected left-to-right Minimize -> Maximize -> Close order, got min=%+v max=%+v close=%+v", minRect, maxRect, closeRect)
+	}
+
+	// Windows 11 Snap Layouts rect must match the Maximize button bounds.
+	snapRect := tt.MaximizeButton()
+	assertNear(t, "snap.X", snapRect.X, maxRect.X, 0.5)
+	assertNear(t, "snap.Y", snapRect.Y, maxRect.Y, 0.5)
+	assertNear(t, "snap.W", snapRect.W, maxRect.W, 0.5)
+	assertNear(t, "snap.H", snapRect.H, maxRect.H, 0.5)
+
+	if err := tt.Click("Minimize Window"); err != nil {
+		t.Fatalf("click Minimize Window: %v", err)
+	}
+	if minCount != 1 {
+		t.Fatalf("minCount = %d, want 1", minCount)
+	}
+
+	if err := tt.Click("Maximize Window"); err != nil {
+		t.Fatalf("click Maximize Window: %v", err)
+	}
+	tt.Frame()
+	if maxCount != 1 {
+		t.Fatalf("maxCount = %d, want 1", maxCount)
+	}
+	if _, ok := tt.Find("Restore Window"); !ok {
+		t.Fatal("expected Maximize Window label to switch to Restore Window after maximizing")
+	}
+
+	if err := tt.Click("Restore Window"); err != nil {
+		t.Fatalf("click Restore Window: %v", err)
+	}
+	tt.Frame()
+	if unmaxCount != 1 {
+		t.Fatalf("unmaxCount = %d, want 1", unmaxCount)
+	}
+	if _, ok := tt.Find("Maximize Window"); !ok {
+		t.Fatal("expected Restore Window label to switch back to Maximize Window after restoring")
+	}
+
+	// External OS maximize/unmaximize events update button state cleanly.
+	if onMaxCB != nil {
+		isMax = true
+		onMaxCB()
+		tt.Frame()
+		if _, ok := tt.Find("Restore Window"); !ok {
+			t.Fatal("expected OnMaximize callback to update button to Restore Window")
+		}
+	}
+	if onUnmaxCB != nil {
+		isMax = false
+		onUnmaxCB()
+		tt.Frame()
+		if _, ok := tt.Find("Maximize Window"); !ok {
+			t.Fatal("expected OnUnmaximize callback to update button to Maximize Window")
+		}
+	}
+
+	// Immersive frosted capsule treatment renders cleanly without reactivity errors.
+	immersiveOn.Set(true)
+	tt.Frame()
+	if err := tt.Click("Close Window"); err != nil {
+		t.Fatalf("click Close Window: %v", err)
+	}
+	if closeCount != 1 {
+		t.Fatalf("closeCount = %d, want 1", closeCount)
+	}
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("unexpected untracked reads: %s", strings.Join(u, "\n"))
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Errorf("unexpected owned writes: %s", strings.Join(ow, "\n"))
+	}
+}

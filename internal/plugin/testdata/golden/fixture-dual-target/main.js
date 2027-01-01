@@ -3,6 +3,6 @@ if (typeof beeplayer !== "undefined" && beeplayer.apiVersion >= 2) {
   beeplayer.ui.render("main.osc.right", row({}, [text("Live")]));
   globalThis.golden = "enhanced";
 } else {
-  iina.playlist.registerMenuItemBuilder(() => [{ title: "Live" }]);
+  beeplayer.playlist.registerMenuItemBuilder(() => [{ title: "Live" }]);
   globalThis.golden = "legacy";
 }

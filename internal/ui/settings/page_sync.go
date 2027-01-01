@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
@@ -211,16 +212,16 @@ func (w *SettingsWindow) cloudSyncSourceRow() *Item {
 						labels[cur] = cur
 					}
 
-					sel := ui.SelectNamed(sig, values, func(v string) string {
+					sel := settingsSelectNamed(rc, sig, values, func(v string) string {
 						if lbl, ok := labels[v]; ok {
 							return lbl
 						}
 						return v
 					}).Label(title)
 					if rc.isCompact() {
-						sel.Style(s.Grow(1), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+						sel.Style(s.Grow(1), s.MinWidth(0))
 					} else {
-						sel.Style(s.MinWidth(196), s.MaxWidth(260), kubaiSelectStyle(rc.sc))
+						sel.Style(s.MinWidth(196), s.MaxWidth(260))
 					}
 					if rc.disabled != nil {
 						sel.Disabled(rc.disabled)
@@ -245,34 +246,16 @@ func (w *SettingsWindow) cloudSyncSourceRow() *Item {
 			})
 
 			ui.Show(func() bool { return len(ss.syncSources.Get()) == 0 }, func() {
-				leftPad := rc.nestedLeftInset()
-				if rc.isCompact() {
-					leftPad = settingsCardPadX
-				}
-				hintRowStyle := []s.Attr{
-					s.Width(s.Fill),
-					s.Padding(0, settingsCardPadX, 12, leftPad),
-					s.Align(s.Center),
-					s.Justify(s.SpaceBetween),
-					s.Gap(10),
-				}
-				if rc.isCompact() {
-					hintRowStyle = append(hintRowStyle, s.Wrap(true))
-				}
-				ui.Row().
-					Label("Cloud Sync Empty Sources Hint").
-					Style(hintRowStyle...).Children(func() {
-					ui.Text(i18n.T("settings.sync.noSourcesHint")).Style(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.FontSize(11.5),
-						s.LineHeight(1.4),
-						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-					)
-					ui.Button(i18n.T("settings.library.manageSources")).
-						Label(i18n.T("settings.library.manageSources")).
-						Style(kubaiSecondaryBtnStyle(rc.sc), s.Height(26), s.MinHeight(26), s.Padding(0, 10), s.FontSize(11.5), s.NoShrink(true)).
-						OnClick(func() { w.openWelcomeSources() })
+				emptystate.Render(emptystate.Config{
+					Label:        "Cloud Sync Empty Sources Hint",
+					Illustration: emptystate.FolderIllustration(),
+					Title:        i18n.T("settings.sync.noSourcesHint"),
+					Colors:       settingsEmptyStatePalette(rc.sc),
+					Compact:      true,
+					Actions: []emptystate.Action{{
+						Label:   i18n.T("settings.library.manageSources"),
+						OnClick: func() { w.openWelcomeSources() },
+					}},
 				})
 			})
 		})

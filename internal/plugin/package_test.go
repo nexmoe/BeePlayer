@@ -15,14 +15,14 @@ func TestPackage(t *testing.T) {
 		if err := os.Mkdir(src, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(src, "Info.json"), []byte(`{"name":"Demo","identifier":"org.example.demo","version":"1","author":{"name":"A"},"entry":"main.js"}`), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(src, "Info.json"), []byte(`{"beeplayerApiVersion":1,"name":"Demo","identifier":"org.example.demo","version":"1","author":{"name":"A"},"entry":"main.js"}`), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(src, "main.js"), []byte("42"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		// When the user packs and installs the plugin.
-		archive := filepath.Join(base, "demo.iinaplgz")
+		archive := filepath.Join(base, "demo.beeplugin")
 		if err := PackPlugin(src, archive); err != nil {
 			t.Fatal(err)
 		}
@@ -63,4 +63,50 @@ func TestPackage(t *testing.T) {
 			t.Fatalf("unexpected file: %v", err)
 		}
 	})
+}
+
+func TestInstallOrUpgradePackage(t *testing.T) {
+	pack := func(version, script string) string {
+		src := t.TempDir()
+		manifest := `{"beeplayerApiVersion":2,"identifier":"org.example.upgrade","name":"UpgradeTest","version":"` + version + `","author":{"name":"Test"},"entry":"main.js","globalEntry":"main.js","activationEvents":["onStartup"],"permissions":["console"]}`
+		if err := os.WriteFile(filepath.Join(src, "Info.json"), []byte(manifest), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "main.js"), []byte(script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(t.TempDir(), "upgrade-"+version+".beeplugin")
+		if err := PackPlugin(src, out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	dir := filepath.Join(t.TempDir(), "plugins")
+	m, err := NewManager(dir, InstanceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	// Fresh install.
+	p1, upgraded, err := m.InstallOrUpgradePackage(pack("1.0.0", `globalThis.v = "1.0.0";`))
+	if err != nil || upgraded || !p1.Enabled || p1.Manifest.Version != "1.0.0" {
+		t.Fatalf("fresh install: p=%+v upgraded=%v err=%v", p1, upgraded, err)
+	}
+
+	// Upgrade in-place to 2.0.0.
+	p2, upgraded, err := m.InstallOrUpgradePackage(pack("2.0.0", `globalThis.v = "2.0.0";`))
+	if err != nil || !upgraded || !p2.Enabled || p2.Manifest.Version != "2.0.0" {
+		t.Fatalf("upgrade: p=%+v upgraded=%v err=%v", p2, upgraded, err)
+	}
+
+	// Broken upgrade rolls back cleanly to 2.0.0.
+	if _, _, err := m.InstallOrUpgradePackage(pack("3.0.0", `throw new Error("boom");`)); err == nil {
+		t.Fatal("expected broken upgrade to fail")
+	}
+	got := m.Plugins()
+	if len(got) != 1 || got[0].Manifest.Version != "2.0.0" || !got[0].Enabled {
+		t.Fatalf("expected rollback to 2.0.0 enabled, got %+v", got)
+	}
 }

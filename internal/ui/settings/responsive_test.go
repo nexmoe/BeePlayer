@@ -253,14 +253,6 @@ func TestResponsiveRepresentativePagesNoOverflow(t *testing.T) {
 				}
 				assertNoHorizontalOverflow(t, tt, vp.w, vp.name+"/"+pid)
 			}
-
-			// Verify all 3 Plugin tabs render cleanly with zero horizontal overflow in compact mode.
-			w.SelectPage(PagePlugin)
-			for tab := 0; tab < 3; tab++ {
-				w.pluginState.activeTab.Set(tab)
-				tt.Frame()
-				assertNoHorizontalOverflow(t, tt, vp.w, vp.name+"/plugin-tab")
-			}
 		})
 	}
 }

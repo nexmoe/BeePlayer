@@ -46,7 +46,6 @@ type hosts struct {
 	inst, global, perPlayer *plugin.PluginInstance
 	hub                     plugin.MessageHub
 	state                   *plugin.StateHub
-	iinaOnly                bool
 	welcome                 *mockWelcome
 	mu                      sync.Mutex
 	http                    mockHTTP
@@ -86,11 +85,6 @@ func (h *hosts) close() {
 
 func (h *hosts) activate(event string) error {
 	m := h.manifest
-	if h.iinaOnly {
-		m.BeePlayerAPIVersion = 0
-		m.Contributes = plugin.Contributes{}
-		m.ActivationEvents = nil
-	}
 	if h.inst == nil {
 		for _, mutation := range StaticMutations(m) {
 			perm := plugin.PermissionUISlots
@@ -144,7 +138,7 @@ func (h *hosts) activate(event string) error {
 		if err := h.start(m, m.Entry, h.player); err != nil {
 			return err
 		}
-		h.perPlayer.EmitEvent("iina.window-loaded")
+		h.perPlayer.EmitEvent("beeplayer.window-loaded")
 	}
 	if h.inst != nil {
 		h.inst.EmitEvent(event)
@@ -194,12 +188,12 @@ func (h *hosts) installHTTP(inst *plugin.Instance) error {
 	_, e = inst.Eval(`(()=>{
  const mocks = ` + string(data) + `;
  const offline = () => {throw Error("operation unavailable in headless tests")};
- iina.utils.exec=offline;
- iina.ws.createServer=offline;
- iina.http.xmlrpc=offline;
- iina.http.download=offline;
+ beeplayer.utils.exec=offline;
+ beeplayer.ws.createServer=offline;
+ beeplayer.http.xmlrpc=offline;
+ beeplayer.http.download=offline;
  for (const method of ["get","post","put","patch","delete"]) {
-   iina.http[method] = async (url) => {
+   beeplayer.http[method] = async (url) => {
      const key = method.toUpperCase()+" "+url;
      const r = mocks[key];
      if (!r) throw Error("unmocked HTTP "+key);
@@ -216,12 +210,7 @@ func (h *hosts) installHTTP(inst *plugin.Instance) error {
 func (h *hosts) handle(op string, a []any) (any, error) {
 	key := str(a, 0)
 	switch op {
-	case "iinaOnly":
-		if h.inst != nil {
-			return nil, fmt.Errorf("select IINA mode before activation")
-		}
-		h.iinaOnly = true
-		return nil, nil
+
 	case "activate":
 		return nil, h.activate(key)
 	case "eval":
@@ -282,7 +271,7 @@ func (h *hosts) handle(op string, a []any) (any, error) {
 		}
 		k, _ := json.Marshal(key)
 		if op == "setting" {
-			return h.inst.Eval("iina.preferences.get(" + string(k) + ")")
+			return h.inst.Eval("beeplayer.preferences.get(" + string(k) + ")")
 		}
 		if len(a) != 2 {
 			return nil, fmt.Errorf("missing setting value")
@@ -293,7 +282,7 @@ func (h *hosts) handle(op string, a []any) (any, error) {
 		}
 		for _, inst := range []*plugin.Instance{h.global, h.perPlayer} {
 			if inst != nil {
-				if _, e = inst.Eval("iina.preferences.set(" + string(k) + "," + string(v) + ");iina.preferences.sync()"); e != nil {
+				if _, e = inst.Eval("beeplayer.preferences.set(" + string(k) + "," + string(v) + ");beeplayer.preferences.sync()"); e != nil {
 					return nil, e
 				}
 			}

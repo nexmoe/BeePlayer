@@ -18,7 +18,7 @@ func TestUserPluginMenusAreScopedToPlayer(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	files := map[string]string{"Info.json": `{"name":"Demo","identifier":"org.example.demo","version":"1","author":{"name":"A"},"entry":"main.js","globalEntry":"global.js"}`, "main.js": `iina.menu.addItem(iina.menu.item('Player',()=>{}));`, "global.js": `iina.menu.addItem(iina.menu.item('Global',()=>{}));`}
+	files := map[string]string{"Info.json": `{"beeplayerApiVersion":1,"name":"Demo","identifier":"org.example.demo","version":"1","author":{"name":"A"},"entry":"main.js","globalEntry":"global.js"}`, "main.js": `beeplayer.menu.addItem(beeplayer.menu.item('Player',()=>{}));`, "global.js": `beeplayer.menu.addItem(beeplayer.menu.item('Global',()=>{}));`}
 	for name, value := range files {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0600); err != nil {
 			t.Fatal(err)

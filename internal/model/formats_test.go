@@ -13,7 +13,7 @@ import (
 // Info.plist (196d9ba7), excluding its wildcard.
 const iinaDocumentExtensions = `
 	3g2 3gp 3gp2 3gpp a52 aa3 aac ac3 acm aif aiff amv ape asf avi caf cue dat
-	dff divx dsf dv f4a f4b f4p f4v flac flv gif iinaplgz iinaplugin m1v m2a
+	dff divx dsf dv f4a f4b f4p f4v flac flv gif m1v m2a
 	m2p m2ts m2v m3u m3u8 m4a m4b m4v mcf mk3d mka mks mkv moov mov mp1 mp2
 	mp3 mp4 mpa mpeg mpeg1 mpeg2 mpeg4 mpg mpg3 mpv mt2s mts mxf oga ogg ogm
 	ogv opus pcm pls ps qt ra ram rm rmvb swf tak ts tta vob vox wav webm wma
@@ -24,8 +24,8 @@ func TestIINADocumentFormatParity(t *testing.T) {
 	t.Run("user can associate every explicit IINA document extension", func(t *testing.T) {
 		// Given IINA's explicit document extensions and BeePlayer's format catalog.
 		iinaExtensions := strings.Fields(iinaDocumentExtensions)
-		if len(iinaExtensions) != 91 {
-			t.Fatalf("IINA fixture has %d extensions, want 91", len(iinaExtensions))
+		if len(iinaExtensions) != 89 {
+			t.Fatalf("IINA fixture has %d extensions, want 89", len(iinaExtensions))
 		}
 		catalog := make(map[string]string)
 		addUniqueExtensions(t, catalog, "video", VideoExtensions)
@@ -89,7 +89,7 @@ func TestAdditionalFormats(t *testing.T) {
 			{"audio", "alac dts dtshd eac3 mogg thd", AudioExtensions},
 			{"playlist", "cue m3u m3u8 pls", PlaylistExtensions},
 			{"subtitle", "aqt ass idx js jss lrc mks mpl rt scc smi srt ssa sub sup txt utf utf-8 utf8 vtt", SubtitleExtensions},
-			{"plugin", "iinaplgz iinaplugin", PluginExtensions},
+			{"plugin", "beeplugin", PluginExtensions},
 		}
 		// When the app lists formats by category, Then each appears in its expected category.
 		for _, test := range cases {
@@ -162,8 +162,8 @@ func TestDarwinImportedTypeDeclarations(t *testing.T) {
 	// Extensions that have no built-in macOS CoreTypes UTI (including all 16
 	// extensions that fail Launch Services with status -50 without declarations).
 	required := strings.Fields(`
-		aa3 acm alac amv apng av1 cue dat dff divx dsf dts dtshd h264 h265 hevc
-		iinaplgz iinaplugin m1v m2a m2p mcf mk3d mka mks mkv mogg moov mp1 mpa
+		aa3 acm alac amv apng av1 beeplugin cue dat dff divx dsf dts dtshd h264 h265 hevc
+		m1v m2a m2p mcf mk3d mka mks mkv mogg moov mp1 mpa
 		mpeg1 mpeg2 mpeg4 mpg3 mpv mt2s ogm ogv pcm swf tak thd tta vob vox wtv
 		wv xm xvid yuv a52 ape
 		aqt ass idx jss lrc mpl rt smi srt ssa sub sup utf utf-8 utf8

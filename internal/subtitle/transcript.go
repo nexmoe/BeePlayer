@@ -7,7 +7,6 @@ import (
 	"html"
 	"math"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,8 +73,6 @@ func ParseTranscript(data []byte, filenameOrExt, codepage string, preferredLangs
 		}
 	}
 	text := strings.TrimPrefix(string(decoded), "\uFEFF")
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
 
 	ext := strings.ToLower(filepath.Ext(filenameOrExt))
 	trimmed := strings.TrimSpace(text)
@@ -113,18 +110,37 @@ func bytesHasBOMOrNUL(data []byte) bool {
 
 func isASSContent(trimmed string) bool {
 	return strings.HasPrefix(trimmed, "[Script Info]") ||
-		strings.Contains(trimmed, "\n[Events]") ||
+		strings.Contains(trimmed, "\n[Events]") || strings.Contains(trimmed, "\r[Events]") ||
 		strings.HasPrefix(trimmed, "[Events]")
 }
 
-var (
-	reArrowTiming   = regexp.MustCompile(`^\s*(\S+)\s+-->\s+(\S+)`)
-	reVTTVoiceTag   = regexp.MustCompile(`(?i)<v(?:\.[^>\s]+)*\s+([^>]+)>`)
-	reHTMLOrVTTTag  = regexp.MustCompile(`<[^>]+>`)
-	reASSOverride   = regexp.MustCompile(`\{[^}]*\}`)
-	reASSDrawingTag = regexp.MustCompile(`\{[^}]*\\p[1-9][^}]*\}`)
-	reTrailingClock = regexp.MustCompile(`^(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})$`)
-)
+// nextSubtitleLine handles LF, CRLF and legacy Mac CR without copying the
+// document. Bound the initial LF search so CR-only input stays linear too.
+func nextSubtitleLine(s string) (line, rest string) {
+	n := strings.IndexByte(s[:min(256, len(s))], '\n')
+	if n < 0 {
+		n = len(s)
+		if n > 256 {
+			for i := 0; i < n; i++ {
+				if s[i] == '\r' || s[i] == '\n' {
+					n = i
+					break
+				}
+			}
+		}
+	}
+	if cr := strings.IndexByte(s[:n], '\r'); cr >= 0 {
+		n = cr
+	}
+	if n == len(s) {
+		return s, ""
+	}
+	end := n + 1
+	if s[n] == '\r' && end < len(s) && s[end] == '\n' {
+		end++
+	}
+	return s[:n], s[end:]
+}
 
 // ParseSRT parses SubRip (.srt) text into cues.
 func ParseSRT(document string) []Cue {
@@ -138,250 +154,544 @@ func ParseVTT(document string) []Cue {
 
 func parseTimedBlocks(document string, isVTT bool) []Cue {
 	doc := strings.TrimPrefix(document, "\uFEFF")
-	doc = strings.ReplaceAll(doc, "\r\n", "\n")
-	doc = strings.ReplaceAll(doc, "\r", "\n")
-
-	rawLines := strings.Split(doc, "\n")
-	var blocks [][]string
-	var cur []string
-	for _, line := range rawLines {
-		if strings.TrimSpace(line) == "" {
-			if len(cur) > 0 {
-				blocks = append(blocks, cur)
-				cur = nil
+	// Limit the hint for malformed input with many arrows but few actual cues.
+	cues := make([]Cue, 0, min(strings.Count(doc, "-->"), len(doc)/16))
+	var scratch strings.Builder
+	for len(doc) > 0 {
+		line, rest := nextSubtitleLine(doc)
+		doc = rest
+		first := strings.TrimSpace(line)
+		if first == "" {
+			continue
+		}
+		skip := isVTT && (strings.HasPrefix(first, "WEBVTT") || strings.HasPrefix(first, "NOTE") || strings.HasPrefix(first, "STYLE") || strings.HasPrefix(first, "REGION"))
+		// A block can have identifiers or metadata before its first timing line.
+		for !skip && len(doc) > 0 {
+			if (len(line) >= 16 && line[13:16] == "-->") || strings.Contains(line, "-->") {
+				break
 			}
-			continue
-		}
-		cur = append(cur, line)
-	}
-	if len(cur) > 0 {
-		blocks = append(blocks, cur)
-	}
-
-	cues := make([]Cue, 0, len(blocks))
-	for _, lines := range blocks {
-		if len(lines) == 0 {
-			continue
-		}
-		first := strings.TrimSpace(lines[0])
-		if isVTT && (strings.HasPrefix(first, "WEBVTT") || strings.HasPrefix(first, "NOTE") || strings.HasPrefix(first, "STYLE") || strings.HasPrefix(first, "REGION")) {
-			continue
-		}
-		arrowIdx := -1
-		for i, l := range lines {
-			if strings.Contains(l, "-->") {
-				arrowIdx = i
+			line, doc = nextSubtitleLine(doc)
+			if line == "" || strings.TrimSpace(line) == "" {
+				line = ""
 				break
 			}
 		}
-		if arrowIdx < 0 || arrowIdx+1 >= len(lines) {
+		if len(doc) == 0 || line == "" {
 			continue
 		}
-		m := reArrowTiming.FindStringSubmatch(lines[arrowIdx])
-		if len(m) < 3 {
-			continue
-		}
-		startMs, ok1 := parseClockMs(m[1])
-		endMs, ok2 := parseClockMs(m[2])
-		if !ok1 || !ok2 || endMs < startMs {
-			continue
-		}
-		rawBody := strings.Join(lines[arrowIdx+1:], "\n")
-		speaker := ""
-		if isVTT {
-			if vm := reVTTVoiceTag.FindStringSubmatch(rawBody); len(vm) >= 2 {
-				speaker = strings.TrimSpace(html.UnescapeString(vm[1]))
+		timing := line
+		body := doc
+		size := 0
+		for len(doc) > 0 {
+			line, rest = nextSubtitleLine(doc)
+			if line == "" || strings.TrimSpace(line) == "" {
+				doc = rest
+				break
 			}
+			size = len(body) - len(doc) + len(line)
+			doc = rest
 		}
-		cleaned := cleanSubtitleBody(rawBody)
-		if cleaned == "" {
+		if skip || size == 0 {
 			continue
 		}
-		cues = append(cues, Cue{
-			StartMs: startMs,
-			EndMs:   endMs,
-			Speaker: speaker,
-			Text:    cleaned,
-		})
+		start, end, ok := parseTiming(timing)
+		if !ok {
+			continue
+		}
+		raw := body[:size]
+		var speaker string
+		if isVTT {
+			speaker = vttSpeaker(raw)
+		}
+		text := cleanCueText(raw, false, &scratch, len(document))
+		if text != "" {
+			cues = append(cues, Cue{StartMs: start, EndMs: end, Speaker: speaker, Text: text})
+		}
 	}
 	return cues
+}
+
+// Regex \s in the timing and voice grammars denotes ASCII whitespace only.
+func subtitleSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+func parseTiming(line string) (int64, int64, bool) {
+	if len(line) >= 29 && line[12:17] == " --> " && (len(line) == 29 || subtitleSpace(line[29])) {
+		start, ok1 := fixedClock(line[:12])
+		end, ok2 := fixedClock(line[17:29])
+		if ok1 && ok2 {
+			return start, end, end >= start
+		}
+	}
+	left, right, ok := strings.Cut(line, "-->")
+	if !ok || len(left) == 0 || len(right) == 0 || !subtitleSpace(left[len(left)-1]) || !subtitleSpace(right[0]) {
+		return 0, 0, false
+	}
+	left = strings.Trim(left, " \t\r\n\f")
+	if strings.IndexAny(left, " \t\r\n\f") >= 0 {
+		return 0, 0, false
+	}
+	for len(right) > 0 && subtitleSpace(right[0]) {
+		right = right[1:]
+	}
+	n := 0
+	for n < len(right) && !subtitleSpace(right[n]) {
+		n++
+	}
+	start, ok1 := parseClockMs(left)
+	end, ok2 := parseClockMs(right[:n])
+	return start, end, ok1 && ok2 && end >= start
+}
+
+// Most ASS columns (layer, margins and effect) have zero or one byte.
+func assField(s string) (string, string) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == ',' {
+			return s[:i], s[i+1:]
+		}
+	}
+	return s, ""
+}
+
+func assTimeField(s string) (int64, string, bool) {
+	// An ASS field cannot contain a comma, including its decimal separator.
+	if len(s) >= 12 && s[11] == ',' && s[8] == '.' {
+		if ms, ok := fixedClock(s[:11]); ok {
+			return ms, s[12:], true
+		}
+	}
+	if len(s) >= 11 && s[10] == ',' && s[7] == '.' {
+		if ms, ok := fixedClock(s[:10]); ok {
+			return ms, s[11:], true
+		}
+	}
+	field, rest := assField(s)
+	ms, ok := parseASSClockMs(strings.TrimSpace(field))
+	return ms, rest, ok
 }
 
 // ParseASS parses SubStation Alpha (.ass / .ssa) dialogue events into cues,
 // extracting the Actor/Name column as Cue.Speaker when present.
 func ParseASS(document string) []Cue {
 	doc := strings.TrimPrefix(document, "\uFEFF")
-	doc = strings.ReplaceAll(doc, "\r\n", "\n")
-	doc = strings.ReplaceAll(doc, "\r", "\n")
-
-	lines := strings.Split(doc, "\n")
 	inEvents := false
 	startIdx, endIdx, nameIdx, textIdx := 1, 2, 4, 9
 	formatLen := 10
-
 	var cues []Cue
-	for _, raw := range lines {
+	var scratch strings.Builder
+	for len(doc) > 0 {
+		raw, rest := nextSubtitleLine(doc)
+		doc = rest
 		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, ";") {
+		if line == "" || line[0] == ';' {
 			continue
 		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+		if line[0] == '[' && strings.HasSuffix(line, "]") {
 			inEvents = strings.EqualFold(line, "[Events]")
 			continue
 		}
-		if strings.HasPrefix(line, "Format:") && inEvents {
-			fields := strings.Split(strings.TrimSpace(strings.TrimPrefix(line, "Format:")), ",")
-			formatLen = len(fields)
-			for i, f := range fields {
-				switch strings.ToLower(strings.TrimSpace(f)) {
-				case "start":
-					startIdx = i
-				case "end":
-					endIdx = i
-				case "name", "actor":
-					nameIdx = i
-				case "text":
-					textIdx = i
+		if inEvents && strings.HasPrefix(line, "Format:") {
+			formatLen = 0
+			for field := range strings.SplitSeq(line[len("Format:"):], ",") {
+				field = strings.TrimSpace(field)
+				switch {
+				case strings.EqualFold(field, "Start"):
+					startIdx = formatLen
+				case strings.EqualFold(field, "End"):
+					endIdx = formatLen
+				case strings.EqualFold(field, "Name"), strings.EqualFold(field, "Actor"):
+					nameIdx = formatLen
+				case strings.EqualFold(field, "Text"):
+					textIdx = formatLen
 				}
+				formatLen++
 			}
 			continue
 		}
-		if !strings.HasPrefix(line, "Dialogue:") {
+		payload, ok := strings.CutPrefix(line, "Dialogue:")
+		if !ok {
 			continue
 		}
-		payload := strings.TrimSpace(strings.TrimPrefix(line, "Dialogue:"))
-		parts := strings.SplitN(payload, ",", max(formatLen, textIdx+1))
-		if len(parts) <= textIdx || len(parts) <= startIdx || len(parts) <= endIdx {
-			continue
+		payload = strings.TrimSpace(payload)
+		// Only the final column may contain commas. Extract four fields
+		// without allocating a slice for each event.
+		var name, text string
+		var startMs, endMs int64
+		var ok1, ok2 bool
+		last := max(formatLen-1, textIdx)
+		if last == 9 && startIdx == 1 && endIdx == 2 && nameIdx == 4 && textIdx == 9 {
+			_, payload = assField(payload)
+			startMs, payload, ok1 = assTimeField(payload)
+			endMs, payload, ok2 = assTimeField(payload)
+			_, payload = assField(payload)
+			name, payload = assField(payload)
+			for range 4 {
+				_, payload = assField(payload)
+			}
+			text = payload
+		} else {
+			for i := 0; i <= last && payload != ""; i++ {
+				field := payload
+				if i < last {
+					field, payload = assField(payload)
+				}
+				if i == startIdx {
+					startMs, ok1 = parseASSClockMs(strings.TrimSpace(field))
+				}
+				if i == endIdx {
+					endMs, ok2 = parseASSClockMs(strings.TrimSpace(field))
+				}
+				if i == nameIdx {
+					name = field
+				}
+				if i == textIdx {
+					text = field
+				}
+			}
 		}
-		startMs, ok1 := parseASSClockMs(strings.TrimSpace(parts[startIdx]))
-		endMs, ok2 := parseASSClockMs(strings.TrimSpace(parts[endIdx]))
 		if !ok1 || !ok2 || endMs < startMs {
 			continue
 		}
-		rawText := parts[textIdx]
-		if reASSDrawingTag.MatchString(rawText) {
-			continue
-		}
-		speaker := ""
-		if nameIdx >= 0 && nameIdx < len(parts) {
-			speaker = strings.TrimSpace(parts[nameIdx])
-		}
-		cleaned := cleanASSText(rawText)
+		cleaned := cleanCueText(text, true, &scratch, len(document))
 		if cleaned == "" {
 			continue
 		}
-		cues = append(cues, Cue{
-			StartMs: startMs,
-			EndMs:   endMs,
-			Speaker: speaker,
-			Text:    cleaned,
-		})
+		if cues == nil {
+			cues = make([]Cue, 0, min(strings.Count(document, "\n")+1, len(document)/16+1))
+		}
+		cues = append(cues, Cue{StartMs: startMs, EndMs: endMs, Speaker: strings.TrimSpace(name), Text: cleaned})
 	}
 	return cues
 }
 
+// fixedClock parses H[H]:MM:SS.xx[x]. The timing line and field parsers
+// select permitted lengths and separators for each subtitle format.
+func fixedClock(s string) (int64, bool) {
+	var hours byte
+	switch len(s) {
+	case 10:
+		if s[0]-'0' > 9 || s[1] != ':' {
+			return 0, false
+		}
+		hours = s[0] - '0'
+		s = s[2:]
+	case 11, 12:
+		if s[0]-'0' > 9 || s[1]-'0' > 9 || s[2] != ':' {
+			return 0, false
+		}
+		hours = (s[0]-'0')*10 + s[1] - '0'
+		s = s[3:]
+	default:
+		return 0, false
+	}
+	if s[2] != ':' || (s[5] != '.' && s[5] != ',') {
+		return 0, false
+	}
+	m0, m1 := s[0]-'0', s[1]-'0'
+	s0, s1 := s[3]-'0', s[4]-'0'
+	f0, f1 := s[6]-'0', s[7]-'0'
+	if m0 > 5 || m1 > 9 || s0 > 5 || s1 > 9 || f0 > 9 || f1 > 9 {
+		return 0, false
+	}
+	ms := ((int64(hours)*60+int64(m0*10+m1))*60+int64(s0*10+s1))*1000 + int64(f0*10+f1)*10
+	if len(s) == 9 {
+		if s[8]-'0' > 9 {
+			return 0, false
+		}
+		ms += int64(s[8] - '0')
+	}
+	return ms, true
+}
+
+func clockDigits(s string) (int64, bool) {
+	if len(s) == 0 {
+		return 0, false
+	}
+	var n int64
+	for i := 0; i < len(s); i++ {
+		d := s[i] - '0'
+		if d > 9 || n > (math.MaxInt64-int64(d))/10 {
+			return 0, false
+		}
+		n = n*10 + int64(d)
+	}
+	return n, true
+}
+
 func parseClockMs(value string) (int64, bool) {
-	m := reTrailingClock.FindStringSubmatch(strings.TrimSpace(value))
-	if len(m) < 5 {
+	value = strings.TrimSpace(value)
+	first, rest, ok := strings.Cut(value, ":")
+	if !ok {
 		return 0, false
 	}
 	var hours int64
-	if m[1] != "" {
-		h, err := strconv.ParseInt(m[1], 10, 64)
-		if err != nil {
+	if minutes, tail, found := strings.Cut(rest, ":"); found {
+		hours, ok = clockDigits(first)
+		if !ok {
 			return 0, false
 		}
-		hours = h
+		first, rest = minutes, tail
 	}
-	mins, err1 := strconv.ParseInt(m[2], 10, 64)
-	secs, err2 := strconv.ParseInt(m[3], 10, 64)
-	fracStr := m[4]
-	for len(fracStr) < 3 {
-		fracStr += "0"
-	}
-	millis, err3 := strconv.ParseInt(fracStr[:3], 10, 64)
-	if err1 != nil || err2 != nil || err3 != nil || mins > 59 || secs > 59 {
+	if len(first) > 2 || len(rest) < 4 || len(rest) > 6 || (rest[2] != '.' && rest[2] != ',') {
 		return 0, false
+	}
+	mins, ok1 := clockDigits(first)
+	secs, ok2 := clockDigits(rest[:2])
+	millis, ok3 := clockDigits(rest[3:])
+	if !ok1 || !ok2 || !ok3 || mins > 59 || secs > 59 {
+		return 0, false
+	}
+	switch len(rest) {
+	case 4:
+		millis *= 100
+	case 5:
+		millis *= 10
 	}
 	return ((hours*60+mins)*60+secs)*1000 + millis, true
 }
 
 func parseASSClockMs(value string) (int64, bool) {
-	// H:MM:SS.cc (centiseconds)
-	parts := strings.Split(value, ":")
-	if len(parts) != 3 {
+	// H:MM:SS.cc. Also accept the signed/variable-length fields and
+	// truncated millisecond fractions used by legacy SSA tracks.
+	if ms, ok := fixedClock(value); ok {
+		return ms, true
+	}
+	h, rest, _ := strings.Cut(value, ":")
+	m, rest, _ := strings.Cut(rest, ":")
+	if strings.IndexByte(rest, ':') >= 0 {
 		return 0, false
 	}
-	hours, err1 := strconv.ParseInt(parts[0], 10, 64)
-	mins, err2 := strconv.ParseInt(parts[1], 10, 64)
-	secPart, fracPart, hasDot := strings.Cut(parts[2], ".")
-	if !hasDot {
-		secPart, fracPart, _ = strings.Cut(parts[2], ",")
+	sec, frac, dot := strings.Cut(rest, ".")
+	if !dot {
+		sec, frac, _ = strings.Cut(rest, ",")
 	}
-	secs, err3 := strconv.ParseInt(secPart, 10, 64)
+	hours, err1 := strconv.ParseInt(h, 10, 64)
+	mins, err2 := strconv.ParseInt(m, 10, 64)
+	secs, err3 := strconv.ParseInt(sec, 10, 64)
 	if err1 != nil || err2 != nil || err3 != nil || mins > 59 || secs > 59 {
 		return 0, false
 	}
 	var millis int64
-	if fracPart != "" {
-		for len(fracPart) < 3 {
-			fracPart += "0"
-		}
-		m, err := strconv.ParseInt(fracPart[:3], 10, 64)
+	if frac != "" {
+		digits := [3]byte{'0', '0', '0'}
+		copy(digits[:], frac)
+		var err error
+		millis, err = strconv.ParseInt(string(digits[:]), 10, 64)
 		if err != nil {
 			return 0, false
 		}
-		millis = m
 	}
 	return ((hours*60+mins)*60+secs)*1000 + millis, true
 }
 
-func cleanSubtitleBody(raw string) string {
-	s := reASSOverride.ReplaceAllString(raw, "")
-	s = reHTMLOrVTTTag.ReplaceAllString(s, "")
-	s = html.UnescapeString(s)
-	return cleanLines(s)
-}
-
-func cleanASSText(raw string) string {
-	s := reASSOverride.ReplaceAllString(raw, "")
-	s = strings.ReplaceAll(s, `\N`, "\n")
-	s = strings.ReplaceAll(s, `\n`, "\n")
-	s = strings.ReplaceAll(s, `\h`, " ")
-	s = reHTMLOrVTTTag.ReplaceAllString(s, "")
-	s = html.UnescapeString(s)
-	return cleanLines(s)
-}
-
-func cleanLines(raw string) string {
-	lines := strings.Split(raw, "\n")
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
+// vttSpeaker finds the first voice tag, including class-qualified tags.
+// Inspect the raw body before removing any formatting.
+func vttSpeaker(raw string) string {
+	for {
+		i := strings.IndexByte(raw, '<')
+		if i < 0 {
+			return ""
+		}
+		raw = raw[i+1:]
+		if len(raw) < 3 || (raw[0] != 'v' && raw[0] != 'V') {
 			continue
 		}
-		out = append(out, line)
+		n := 1
+		if raw[n] == '.' {
+			n++
+			for n < len(raw) && !subtitleSpace(raw[n]) && raw[n] != '>' {
+				n++
+			}
+			if n == len(raw) {
+				return ""
+			}
+			if raw[n] == '>' {
+				raw = raw[n+1:]
+				continue
+			}
+			if n == 2 {
+				continue
+			}
+		}
+		if n >= len(raw) || !subtitleSpace(raw[n]) {
+			continue
+		}
+		end := strings.IndexByte(raw[n:], '>')
+		if end < 0 {
+			return ""
+		}
+		if end > 1 && raw[n:n+end] != "\r\n" {
+			speaker := raw[n+1 : n+end]
+			if strings.IndexByte(speaker, '\r') >= 0 {
+				speaker = normalizeLineBreaks(speaker, false, &strings.Builder{})
+			}
+			return strings.TrimSpace(html.UnescapeString(speaker))
+		}
 	}
-	return strings.Join(out, "\n")
+}
+
+// A builder is shared by all transformed spans in a document. Strings already
+// returned by Builder.String remain immutable as later cues are appended.
+func stripCueTags(raw string, i int, open, close byte, drawing bool, buf *strings.Builder) string {
+	start, from := buf.Len(), 0
+	for i >= 0 {
+		end := strings.IndexByte(raw[i+1:], close)
+		if end < 0 {
+			break
+		}
+		end += i + 1
+		if drawing {
+			for k := i + 1; k+2 < end; k++ {
+				if raw[k] == '\\' && raw[k+1] == 'p' && raw[k+2] >= '1' && raw[k+2] <= '9' {
+					return ""
+				}
+			}
+		}
+		// An empty <> is literal text. Empty ASS overrides are removed.
+		if open != '<' || end > i+1 {
+			if from < i {
+				buf.WriteString(raw[from:i])
+			}
+			from = end + 1
+		}
+		i = strings.IndexByte(raw[end+1:], open)
+		if i >= 0 {
+			i += end + 1
+		}
+	}
+	if from == 0 {
+		return raw
+	}
+	if from < len(raw) {
+		buf.WriteString(raw[from:])
+	}
+	return buf.String()[start:]
+}
+
+func normalizeLineBreaks(raw string, ass bool, buf *strings.Builder) string {
+	marker := byte('\r')
+	if ass {
+		marker = '\\'
+	}
+	start := buf.Len()
+	from := 0
+	for i := 0; i < len(raw); {
+		n := strings.IndexByte(raw[i:], marker)
+		if n < 0 {
+			break
+		}
+		i += n + 1
+		replacement := byte('\n')
+		if ass {
+			if i == len(raw) {
+				break
+			}
+			switch raw[i] {
+			case 'N', 'n':
+			case 'h':
+				replacement = ' '
+			default:
+				continue
+			}
+		}
+		buf.WriteString(raw[from : i-1])
+		buf.WriteByte(replacement)
+		if ass || (i < len(raw) && raw[i] == '\n') {
+			i++
+		}
+		from = i
+	}
+	if from == 0 {
+		return raw
+	}
+	buf.WriteString(raw[from:])
+	return buf.String()[start:]
+}
+
+func cleanCueText(raw string, ass bool, buf *strings.Builder, docSize int) string {
+	br := byte('\r')
+	if ass {
+		br = '\\'
+	}
+	override := strings.IndexByte(raw, '{')
+	tag := strings.IndexByte(raw, '<')
+	hasBreak := strings.IndexByte(raw, br) >= 0
+	if override >= 0 || tag >= 0 || hasBreak {
+		// Start a fresh chunk instead of copying the preceding cues on growth.
+		if buf.Cap()-buf.Len() < len(raw)*2 {
+			buf.Reset()
+			buf.Grow(min(docSize/2, 1<<20))
+		}
+		if !ass && hasBreak {
+			raw = normalizeLineBreaks(raw, false, buf)
+			if override >= 0 {
+				override = strings.IndexByte(raw, '{')
+			}
+		}
+		if override >= 0 {
+			raw = stripCueTags(raw, override, '{', '}', ass, buf)
+		}
+		if ass && hasBreak {
+			raw = normalizeLineBreaks(raw, true, buf)
+		}
+		if tag >= 0 {
+			if override >= 0 || hasBreak {
+				tag = strings.IndexByte(raw, '<')
+			}
+			raw = stripCueTags(raw, tag, '<', '>', false, buf)
+		}
+	}
+	if strings.IndexByte(raw, '&') >= 0 {
+		raw = html.UnescapeString(raw)
+	}
+	raw = strings.TrimSpace(raw)
+	if strings.IndexByte(raw, '\n') < 0 {
+		return raw
+	}
+	return trimCueLines(raw, buf)
+}
+
+// Defer copying until a line actually needs trimming or removal.
+func trimCueLines(raw string, buf *strings.Builder) string {
+	start, from, pos := buf.Len(), 0, 0
+	for line := range strings.SplitSeq(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if len(trimmed) != len(line) || line == "" {
+			buf.WriteString(raw[from:pos])
+			buf.WriteString(trimmed)
+			from = pos + len(line)
+			if trimmed == "" {
+				from++
+			}
+		}
+		pos += len(line) + 1
+	}
+	if from == 0 {
+		return raw
+	}
+	buf.WriteString(raw[from:])
+	return buf.String()[start:]
 }
 
 func normalizeCues(in []Cue) []Cue {
 	if len(in) == 0 {
 		return nil
 	}
-	sorted := slices.Clone(in)
-	slices.SortStableFunc(sorted, func(a, b Cue) int {
+	// The parsers transfer ownership of the cue slice to normalization.
+	compare := func(a, b Cue) int {
 		if c := cmp.Compare(a.StartMs, b.StartMs); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.EndMs, b.EndMs)
-	})
+	}
+	if !slices.IsSortedFunc(in, compare) {
+		slices.SortStableFunc(in, compare)
+	}
 
 	// Deduplicate rolling YouTube-style cues where identical text repeats consecutively with overlapping times.
-	out := make([]Cue, 0, len(sorted))
-	for _, cue := range sorted {
+	out := in[:0]
+	for _, cue := range in {
 		if cue.Text == "" {
 			continue
 		}
@@ -399,8 +709,15 @@ func normalizeCues(in []Cue) []Cue {
 		}
 		out = append(out, cue)
 	}
+	clear(in[len(out):])
+	var ids strings.Builder
+	ids.Grow(len(out) * 8)
+	var digits [20]byte
 	for i := range out {
-		out[i].ID = fmt.Sprintf("cue-%d", i)
+		start := ids.Len()
+		ids.WriteString("cue-")
+		ids.Write(strconv.AppendInt(digits[:0], int64(i), 10))
+		out[i].ID = ids.String()[start:]
 	}
 	return out
 }
@@ -520,52 +837,58 @@ func SplitHighlightedParts(text, query string) []HighlightPart {
 	}
 	lowerText := strings.ToLower(text)
 	lowerNeedle := strings.ToLower(needle)
-	// Fast path when byte lengths match (true for ASCII and almost all UTF-8).
-	if len(lowerText) == len(text) {
-		var parts []HighlightPart
-		pos := 0
-		for {
-			idx := strings.Index(lowerText[pos:], lowerNeedle)
-			if idx < 0 {
-				if pos < len(text) {
-					parts = append(parts, HighlightPart{Text: text[pos:], Match: false})
-				}
-				break
-			}
-			if idx > 0 {
-				parts = append(parts, HighlightPart{Text: text[pos : pos+idx], Match: false})
-			}
-			end := pos + idx + len(lowerNeedle)
-			parts = append(parts, HighlightPart{Text: text[pos+idx : end], Match: true})
-			pos = end
+	// When lowercasing changes UTF-8 widths, match using Unicode simple
+	// folding and advance through the original by rune count, not byte count.
+	remap := len(lowerText) != len(text)
+	if remap {
+		if !utf8.ValidString(needle) {
+			return []HighlightPart{{Text: text}}
 		}
-		if len(parts) == 0 {
-			return []HighlightPart{{Text: text, Match: false}}
+		lowerText = strings.Map(foldRune, text)
+		lowerNeedle = strings.Map(foldRune, needle)
+	}
+	matches := strings.Count(lowerText, lowerNeedle)
+	if matches == 0 {
+		return []HighlightPart{{Text: text}}
+	}
+	parts := make([]HighlightPart, 0, 2*matches+1)
+	for range matches {
+		i := strings.Index(lowerText, lowerNeedle)
+		start, end := i, i+len(lowerNeedle)
+		if remap {
+			start = originalWidth(text, lowerText[:i])
+			end = start + originalWidth(text[start:], lowerNeedle)
 		}
-		return parts
-	}
-	// Rune-safe fallback for rare Unicode case-fold byte length changes (e.g. İ / ß).
-	re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(needle))
-	if err != nil {
-		return []HighlightPart{{Text: text, Match: false}}
-	}
-	locs := re.FindAllStringIndex(text, -1)
-	if len(locs) == 0 {
-		return []HighlightPart{{Text: text, Match: false}}
-	}
-	parts := make([]HighlightPart, 0, len(locs)*2+1)
-	pos := 0
-	for _, loc := range locs {
-		if loc[0] > pos {
-			parts = append(parts, HighlightPart{Text: text[pos:loc[0]], Match: false})
+		if start > 0 {
+			parts = append(parts, HighlightPart{Text: text[:start]})
 		}
-		parts = append(parts, HighlightPart{Text: text[loc[0]:loc[1]], Match: true})
-		pos = loc[1]
+		parts = append(parts, HighlightPart{Text: text[start:end], Match: true})
+		text, lowerText = text[end:], lowerText[i+len(lowerNeedle):]
 	}
-	if pos < len(text) {
-		parts = append(parts, HighlightPart{Text: text[pos:], Match: false})
+	if text != "" {
+		parts = append(parts, HighlightPart{Text: text})
 	}
 	return parts
+}
+
+// SimpleFold cycles through a rune's equivalence class in ascending order.
+func foldRune(r rune) rune {
+	for {
+		next := unicode.SimpleFold(r)
+		if next <= r {
+			return next
+		}
+		r = next
+	}
+}
+
+func originalWidth(text, folded string) int {
+	n := 0
+	for range folded {
+		_, width := utf8.DecodeRuneInString(text[n:])
+		n += width
+	}
+	return n
 }
 
 // FormatTranscriptClock formats milliseconds as M:SS (or H:MM:SS when >= 1 hour),
@@ -605,6 +928,9 @@ func SpeakerInitials(name string) string {
 }
 
 func isCJKScript(r rune) bool {
+	if r < 128 {
+		return false
+	}
 	return unicode.Is(unicode.Han, r) ||
 		unicode.Is(unicode.Hiragana, r) ||
 		unicode.Is(unicode.Katakana, r) ||
@@ -612,6 +938,9 @@ func isCJKScript(r rune) bool {
 }
 
 func isWordRune(r rune) bool {
+	if r < 128 {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+	}
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Mn, r)
 }
 
@@ -621,89 +950,72 @@ func WordsForCue(cue Cue) []TimedWord {
 	if strings.TrimSpace(cue.Text) == "" {
 		return nil
 	}
-	type rawToken struct {
-		text   string
-		weight int
+	text := cue.Text
+	if !utf8.ValidString(text) {
+		text = string([]rune(text))
 	}
-	runes := []rune(cue.Text)
-	var tokens []rawToken
-	// Keep the original spacing so word highlighting uses the same line breaks as plain text.
+	// Keep token text as slices of the original, and store cumulative rune
+	// weights in EndMs until the total is known for interpolation.
+	words := make([]TimedWord, 0, strings.Count(text, " ")+1)
 	spanStart := 0
-
-	for i := 0; i < len(runes); {
-		r := runes[i]
+	var weight int64
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		i += size
 		if unicode.IsSpace(r) {
 			if r == '\n' {
-				tokens = append(tokens, rawToken{text: string(runes[spanStart : i+1])})
-				spanStart = i + 1
+				words = append(words, TimedWord{Text: text[spanStart:i], EndMs: weight})
+				spanStart = i
 			}
-			i++
 			continue
 		}
-		start := i
-		if isCJKScript(r) {
-			i++
-			// Attach immediately following punctuation to the CJK character.
-			for i < len(runes) && !unicode.IsSpace(runes[i]) && !isWordRune(runes[i]) && !isCJKScript(runes[i]) {
-				i++
-			}
-		} else if isWordRune(r) {
-			i++
-			for i < len(runes) {
-				cur := runes[i]
+		weight++
+		if !isCJKScript(r) && isWordRune(r) {
+			for i < len(text) {
+				cur, w := utf8.DecodeRuneInString(text[i:])
 				if isCJKScript(cur) {
 					break
 				}
-				if isWordRune(cur) {
-					i++
-					continue
+				if !isWordRune(cur) {
+					if cur != '\'' && cur != '’' && cur != '-' {
+						break
+					}
+					next, _ := utf8.DecodeRuneInString(text[i+w:])
+					if !isWordRune(next) || isCJKScript(next) {
+						break
+					}
 				}
-				if (cur == '\'' || cur == '’' || cur == '-') && i+1 < len(runes) && isWordRune(runes[i+1]) && !isCJKScript(runes[i+1]) {
-					i++
-					continue
-				}
-				break
-			}
-			// Attach trailing punctuation (e.g. "word," or "end.").
-			for i < len(runes) && !unicode.IsSpace(runes[i]) && !isWordRune(runes[i]) && !isCJKScript(runes[i]) {
-				i++
-			}
-		} else {
-			i++
-			for i < len(runes) && !unicode.IsSpace(runes[i]) && !isWordRune(runes[i]) && !isCJKScript(runes[i]) {
-				i++
+				i += w
+				weight++
 			}
 		}
-		tokens = append(tokens, rawToken{text: string(runes[spanStart:i]), weight: i - start})
+		// Attach punctuation to the preceding word or CJK glyph.
+		for i < len(text) {
+			cur, w := utf8.DecodeRuneInString(text[i:])
+			if unicode.IsSpace(cur) || isWordRune(cur) || isCJKScript(cur) {
+				break
+			}
+			i += w
+			weight++
+		}
+		words = append(words, TimedWord{Text: text[spanStart:i], EndMs: weight})
 		spanStart = i
 	}
-
-	totalWeight := 0
-	for _, t := range tokens {
-		totalWeight += t.weight
-	}
-	if totalWeight == 0 {
+	if weight == 0 {
 		return nil
 	}
 	duration := max(int64(1), cue.EndMs-cue.StartMs)
-	seen := 0
-	out := make([]TimedWord, 0, len(tokens))
-	for _, t := range tokens {
-		if t.weight == 0 {
-			// Preserve explicit line break with zero duration at current offset.
-			curMs := cue.StartMs + int64(math.Round(float64(seen)/float64(totalWeight)*float64(duration)))
-			out = append(out, TimedWord{StartMs: curMs, EndMs: curMs, Text: t.text})
-			continue
+	start, previous := cue.StartMs, int64(0)
+	for i := range words {
+		total := words[i].EndMs
+		end := cue.StartMs + int64(math.Round(float64(total)/float64(weight)*float64(duration)))
+		words[i].StartMs, words[i].EndMs = start, end
+		if total > previous && end <= start {
+			words[i].EndMs = start + 1
 		}
-		sMs := cue.StartMs + int64(math.Round(float64(seen)/float64(totalWeight)*float64(duration)))
-		seen += t.weight
-		eMs := cue.StartMs + int64(math.Round(float64(seen)/float64(totalWeight)*float64(duration)))
-		if eMs <= sMs {
-			eMs = sMs + 1
-		}
-		out = append(out, TimedWord{StartMs: sMs, EndMs: eMs, Text: t.text})
+		start, previous = end, total
 	}
-	return out
+	return words
 }
 
 // ActiveWordIndex returns the index of the most recently started spoken word at currentMs.

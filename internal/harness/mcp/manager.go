@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -63,6 +64,18 @@ type Manager struct {
 }
 
 func NewManager() *Manager { return &Manager{servers: map[string]*server{}} }
+
+// ConnectLoopback uses an application-owned credential that never enters an
+// imported configuration, server snapshot or model tool definition.
+func (m *Manager) ConnectLoopback(ctx context.Context, name, endpoint, authorization string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() != "127.0.0.1" || u.Scheme != "http" || authorization == "" {
+		return errors.New("expected an authenticated local MCP HTTP endpoint")
+	}
+	return m.Connect(ctx, name, ServerConfig{
+		Type: "http", URL: endpoint, ApprovalMode: Ask, authorization: authorization,
+	})
+}
 
 func (m *Manager) Connect(ctx context.Context, name string, cfg ServerConfig) error {
 	if !validServer(name) {

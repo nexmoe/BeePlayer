@@ -386,16 +386,16 @@ func videoAspectRow(cfg *config.Store) *Item {
 
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			renderRowShell(rc, it.Icon, title, desc, config.KeyVideoAspect, func() {
-				sel := ui.SelectNamed(modeSig, options, func(v string) string {
+				sel := settingsSelectNamed(rc, modeSig, options, func(v string) string {
 					if lbl, ok := optionLabels[v]; ok {
 						return lbl
 					}
 					return v
 				}).Label(title)
 				if rc.isCompact() {
-					sel.Style(s.Width(s.Fill), s.MinWidth(0), kubaiSelectStyle(rc.sc))
+					sel.Style(s.Width(s.Fill), s.MinWidth(0))
 				} else {
-					sel.Style(s.MinWidth(176), s.MaxWidth(240), kubaiSelectStyle(rc.sc))
+					sel.Style(s.MinWidth(176), s.MaxWidth(240))
 				}
 				if rc.disabled != nil {
 					sel.Disabled(rc.disabled)
@@ -479,7 +479,7 @@ func videoEqSliderRow(cfg *config.Store, key config.Key, title, desc string, key
 				kubaiDynamicBadgeStyle(rc.sc, func() bool { return int(math.Round(sig.Get())) != 0 }),
 				s.MinWidth(44),
 			)
-			sl := ui.StepSlider(sig, -100, 100, 1).
+			sl := settingsSlider(rc, sig, -100, 100, 1).
 				Label(title)
 			if rc.isCompact() {
 				sl.Style(s.Grow(1), s.MinWidth(0))

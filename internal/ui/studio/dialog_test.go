@@ -1,6 +1,9 @@
 package studio
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -346,5 +349,151 @@ func TestStudioDialogPanelInterpolationAndDarkScrim(t *testing.T) {
 	afterExitPanelG := panelG()
 	if !(midExitPanelG > 0 && midExitPanelG < afterExitPanelG && afterExitPanelG == 255) {
 		t.Errorf("expected panel to interpolate on exit: midExitPanelG=%d afterExitPanelG=%d", midExitPanelG, afterExitPanelG)
+	}
+}
+
+func TestStudioModalDialogAndConfirmDialogBaseComponents(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		dark  bool
+		theme *ui.Theme
+		col   Colors
+	}{
+		{"light", false, LightUITheme, LightColors},
+		{"dark", true, DarkUITheme, DarkColors},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modalOpen := ui.NewSignal(false)
+			confirmOpen := ui.NewSignal(false)
+			draft := ui.NewSignal("Cloudflare R2")
+			errMsg := ui.NewSignal("Endpoint is required.")
+			saved := 0
+			confirmed := 0
+			colors := func() Colors { return tc.col }
+
+			view := func() {
+				ui.Themed(tc.theme).Style(
+					s.Width(s.Fill),
+					s.Height(s.Fill),
+					s.Background(tc.col.Canvas),
+				).Children(func() {
+					ui.Text("Main Canvas")
+					ModalDialog(modalOpen, colors, DialogOptions{
+						Label:      "Edit Source Modal",
+						Title:      "Edit Media Source",
+						Subtitle:   "Update connection settings for your remote media source.",
+						ShowClose:  true,
+						CloseLabel: "Close Modal",
+						Width:      440,
+						Body: func() {
+							TextInput(draft, colors).
+								Label("Source Name").
+								Placeholder("My Media Source").
+								Style(s.Width(s.Fill))
+							DialogErrorBanner(errMsg.Get, colors, "Modal Error Banner")
+						},
+						Footer: func() {
+							Button("Cancel", ButtonSecondary, colors, func() { modalOpen.Set(false) })
+							Button("Save Changes", ButtonPrimary, colors, func() {
+								saved++
+								modalOpen.Set(false)
+							})
+						},
+					})
+
+					ConfirmDialog(confirmOpen, colors, ConfirmDialogOptions{
+						Label:        "Confirm Delete Modal",
+						Title:        "Remove Media Source",
+						Description:  "Original files on disk will not be deleted.",
+						ShowClose:    true,
+						CloseLabel:   "Close Confirm",
+						Width:        420,
+						CancelText:   "Cancel",
+						ConfirmText:  "Remove Source",
+						ConfirmLabel: "Confirm Delete Action",
+						Danger:       true,
+						OnConfirm: func() {
+							confirmed++
+							confirmOpen.Set(false)
+						},
+					})
+				})
+			}
+
+			tt := ui.NewTester(view, 720, 480)
+			t.Cleanup(tt.Close)
+			tt.SetDark(tc.dark)
+			tt.Frame()
+
+			// 1. Open ModalDialog, verify structure, preview snapshot, and Save button.
+			modalOpen.Set(true)
+			tt.Frame()
+			tt.Advance(260 * time.Millisecond)
+			tt.Frame()
+
+			if _, ok := tt.Find("Edit Source Modal"); !ok {
+				t.Fatal("Edit Source Modal not found")
+			}
+			if _, ok := tt.Find("Modal Error Banner"); !ok {
+				t.Fatal("Modal Error Banner not found")
+			}
+			if _, ok := tt.Find("Close Modal"); !ok {
+				t.Fatal("circular close button not found")
+			}
+			if outDir := os.Getenv("BEEPLAYER_DUMP_DIALOG_DIR"); outDir != "" {
+				_ = os.MkdirAll(outDir, 0o755)
+				if img := tt.Image(); img != nil {
+					if f, err := os.Create(filepath.Join(outDir, "modal-"+tc.name+".png")); err == nil {
+						_ = png.Encode(f, img)
+						_ = f.Close()
+					}
+				}
+			}
+			if err := tt.Click("Save Changes"); err != nil {
+				t.Fatalf("click Save Changes: %v", err)
+			}
+			tt.Frame()
+			tt.Advance(200 * time.Millisecond)
+			if saved != 1 || modalOpen.Peek() {
+				t.Fatalf("after Save Changes: saved=%d open=%v, want 1, false", saved, modalOpen.Peek())
+			}
+
+			// 2. Open ConfirmDialog, capture preview snapshot, and confirm destructive action.
+			confirmOpen.Set(true)
+			tt.Frame()
+			tt.Advance(260 * time.Millisecond)
+			tt.Frame()
+
+			if _, ok := tt.Find("Confirm Delete Modal"); !ok {
+				t.Fatal("Confirm Delete Modal not found")
+			}
+			if outDir := os.Getenv("BEEPLAYER_DUMP_DIALOG_DIR"); outDir != "" {
+				_ = os.MkdirAll(outDir, 0o755)
+				if img := tt.Image(); img != nil {
+					if f, err := os.Create(filepath.Join(outDir, "confirm-"+tc.name+".png")); err == nil {
+						_ = png.Encode(f, img)
+						_ = f.Close()
+					}
+				}
+			}
+			if err := tt.Click("Confirm Delete Action"); err != nil {
+				t.Fatalf("click Confirm Delete Action: %v", err)
+			}
+			tt.Frame()
+			tt.Advance(200 * time.Millisecond)
+			if confirmed != 1 || confirmOpen.Peek() {
+				t.Fatalf("after Confirm: confirmed=%d open=%v, want 1, false", confirmed, confirmOpen.Peek())
+			}
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Errorf("unexpected untracked reads: %s", strings.Join(u, "\n"))
+			}
+			if ow := tt.OwnedWrites(); len(ow) > 0 {
+				t.Errorf("unexpected owned writes: %s", strings.Join(ow, "\n"))
+			}
+			if se := tt.StaticEffects(); len(se) > 0 {
+				t.Errorf("unexpected static effects: %s", strings.Join(se, "\n"))
+			}
+		})
 	}
 }

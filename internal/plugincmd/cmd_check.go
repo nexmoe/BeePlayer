@@ -48,7 +48,6 @@ type audit struct {
 	root   *os.Root
 	file   string
 	source string
-	compat bool
 	perms  map[string]string
 }
 
@@ -90,8 +89,8 @@ func (a *audit) asset(line int, name string) {
 	}
 }
 
-func check(dir string, compat bool) checkResult {
-	a := &audit{checkResult: checkResult{true, []diagnostic{}}, file: "Info.json", compat: compat, perms: docsgen.APIPermissions()}
+func check(dir string) checkResult {
+	a := &audit{checkResult: checkResult{true, []diagnostic{}}, file: "Info.json", perms: docsgen.APIPermissions()}
 	invalid := func(err error) checkResult {
 		a.issue(1, plugin.ERR_MANIFEST_INVALID, err.Error(), "")
 		return a.checkResult
@@ -247,11 +246,8 @@ func distance(x, y string) int {
 	return row[len(y)]
 }
 
-func (a *audit) module(line int, s string, guard bool) {
+func (a *audit) module(line int, s string) {
 	if s == "beeplayer/ui" {
-		if a.compat && !guard {
-			a.issue(line, plugin.ERR_IINA_INCOMPAT, "unguarded "+s, "Move require into a BeePlayer feature guard.")
-		}
 		return
 	}
 	if s != "" {

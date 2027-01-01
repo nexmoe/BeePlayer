@@ -33,7 +33,18 @@ func (a *Application) attachPlugins(c *player.Core) {
 	}
 }
 
+func (a *Application) setPluginSetting(id, key string, value any) error {
+	if err := a.Plugins.SetSetting(id, key, value); err != nil {
+		return err
+	}
+	if w := a.WelcomeWindow; w != nil {
+		w.RefreshPluginLayout()
+	}
+	return nil
+}
+
 func (a *Application) pluginsChanged() {
+	a.syncStudioPlugin()
 	for _, c := range a.Players.All() {
 		a.attachPlugins(c)
 	}
@@ -44,7 +55,19 @@ func (a *Application) pluginsChanged() {
 		a.Menu.Refresh()
 	}
 	if a.WelcomeWindow != nil {
+		a.WelcomeWindow.RefreshPluginLayout()
 		a.WelcomeWindow.Refresh()
+	}
+}
+
+func (a *Application) builtinPluginChanged(id string) {
+	a.pluginsChanged()
+	if id == plugin.StudioID {
+		return
+	}
+	mediaWarning("refresh built-in extension", a.RefreshExtensions())
+	for _, core := range a.Players.All() {
+		core.RefreshHDRScopes()
 	}
 }
 
@@ -62,12 +85,23 @@ func (a *Application) showSettings(page string) {
 	if a.SettingsWindow == nil {
 		a.SettingsWindow = a.newSettingsWindow(Version, Commit, &UpdateController{config: a.Config, version: Version})
 	}
+	if a.WelcomeWindow != nil {
+		a.WelcomeWindow.SetSettingsHost(a.SettingsWindow)
+	}
 	if !a.uiReady || !mygo.App.IsReady() {
-		a.SettingsWindow.SelectPage(page)
+		if a.WelcomeWindow != nil {
+			a.WelcomeWindow.OpenSettings(page)
+		} else if page != "" {
+			a.SettingsWindow.SelectPage(page)
+		} else {
+			a.SettingsWindow.OnEnterSettings()
+		}
 		return
 	}
-	a.SettingsWindow.Open(page)
-	a.pluginHosts.track("settings", a.SettingsWindow.Window())
+	a.showWelcome()
+	if a.WelcomeWindow != nil {
+		a.WelcomeWindow.OpenSettings(page)
+	}
 }
 
 func (a *Application) openPluginDevTool(id string) {

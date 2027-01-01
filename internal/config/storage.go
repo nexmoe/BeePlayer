@@ -69,6 +69,42 @@ func init() {
 // DefaultStorageFolder returns the platform default without creating the directory.
 func DefaultStorageFolder(kind StorageFolderKind) string {
 	home, _ := os.UserHomeDir()
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		base := ""
+		if runtime.GOOS == "ios" && home != "" {
+			base = filepath.Join(home, "Documents")
+		} else if root, err := os.UserConfigDir(); err == nil && root != "" {
+			base = filepath.Join(root, "BeePlayer")
+		} else if home != "" {
+			base = filepath.Join(home, "BeePlayer")
+		} else {
+			base = filepath.Join(os.TempDir(), "BeePlayer")
+		}
+		switch kind {
+		case StorageDefaultOpen:
+			return base
+		case StoragePlaylists:
+			return filepath.Join(base, "Playlists")
+		case StorageTemp, StorageSubtitles:
+			root, err := os.UserCacheDir()
+			if err != nil || root == "" {
+				root = os.TempDir()
+			}
+			return filepath.Join(root, "BeePlayer", string(kind))
+		case StorageScreenshots:
+			return filepath.Join(base, "Screenshots")
+		case StorageRecordVideo:
+			return filepath.Join(base, "Recordings")
+		case StorageRecordAudio:
+			return filepath.Join(base, "AudioRecordings")
+		case StorageRecordStream:
+			return filepath.Join(base, "Streams")
+		case StorageRecordLive:
+			return filepath.Join(base, "Live")
+		default:
+			return ""
+		}
+	}
 	videoDir := "Videos"
 	if runtime.GOOS == "darwin" {
 		videoDir = "Movies"
@@ -124,6 +160,9 @@ func DefaultStorageFolder(kind StorageFolderKind) string {
 func ConfiguredStorageFolder(cfg *Store, kind StorageFolderKind) string {
 	if pref, ok := storagePreferences[kind]; ok && cfg != nil {
 		if dir := strings.TrimSpace(cfg.String(pref.folder)); dir != "" {
+			if (runtime.GOOS == "ios" || runtime.GOOS == "android") && kind == StorageScreenshots && dir == "~/Pictures/Screenshots" {
+				return DefaultStorageFolder(kind)
+			}
 			home, _ := os.UserHomeDir()
 			if dir = expandStorageHome(dir, home); dir != "" {
 				return dir

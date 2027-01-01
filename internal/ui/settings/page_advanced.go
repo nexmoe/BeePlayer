@@ -295,7 +295,7 @@ func (w *SettingsWindow) renderLuaScriptsToggle(rc *renderCtx) {
 		_ = cfg.Set(config.KeyUserOptions, opts)
 	})
 
-	sw := ui.Switch(sig, "").Label(i18n.T("settings.advanced.luaScripts"))
+	sw := settingsSwitch(rc, sig, "").Label(i18n.T("settings.advanced.luaScripts"))
 	if rc.disabled != nil {
 		sw.Disabled(rc.disabled)
 	}

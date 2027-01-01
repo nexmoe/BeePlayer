@@ -3,13 +3,14 @@ package settings
 import (
 	"context"
 	"fmt"
-	"maps"
 	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/download"
 	"github.com/nexmoe/BeePlayer/internal/extman"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	syncpkg "github.com/nexmoe/BeePlayer/internal/sync"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
+	"maps"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	bui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -40,15 +42,23 @@ const (
 	settingsSidebarIconGap      float32 = studio.SidebarIconGap
 	settingsDefaultControlsLeft float32 = studio.DefaultControlsLeft
 
-	settingsContentPadX        float32 = studio.ContentPadX
-	settingsCompactBreakpoint  float32 = 680
-	settingsCompactContentPadX float32 = 16
-	settingsCardBorderWidth    float32 = studio.CardBorderWidth
-	settingsCardPadX        float32 = studio.CardPadX
-	settingsCardInnerRailX  float32 = studio.CardInnerRailX
-	settingsCardIconBoxSize float32 = studio.CardIconBoxSize
-	settingsCardIconGap     float32 = studio.CardIconGap
-	settingsCardIconInset   float32 = studio.CardIconInset
+	settingsContentPadX               float32 = studio.ContentPadX
+	settingsCompactBreakpoint         float32 = 680
+	settingsEmbeddedCompactBreakpoint float32 = 760 // 80 DIP outer rail + 680 DIP settings pane
+	settingsOuterRailBreakpoint       float32 = 680
+	settingsCompactContentPadX        float32 = 16
+	settingsCardBorderWidth           float32 = studio.CardBorderWidth
+	settingsCardPadX                  float32 = studio.CardPadX
+	settingsCardInnerRailX            float32 = studio.CardInnerRailX
+	settingsCardIconBoxSize           float32 = studio.CardIconBoxSize
+	settingsCardIconGap               float32 = studio.CardIconGap
+	settingsCardIconInset             float32 = studio.CardIconInset
+
+	// Embedded Welcome-harmonized card metrics (borderless soft tonal cards matching About/Sources).
+	settingsEmbeddedCardPadX      float32 = 18
+	settingsEmbeddedIconWellSize  float32 = 32
+	settingsEmbeddedIconGap       float32 = 14
+	settingsEmbeddedCardIconInset float32 = settingsEmbeddedCardPadX + settingsEmbeddedIconWellSize + settingsEmbeddedIconGap
 )
 
 // sidebarOuterPadLeft returns the sidebar outer left/right padding aligned directly
@@ -59,62 +69,71 @@ func sidebarOuterPadLeft(tb ui.TitleBar) float32 {
 
 // SettingsDeps bundles all application services consumed by the 13 settings pages.
 type SettingsDeps struct {
-	Agent                *agent.Service
-	ExtMan               *extman.Manager
-	Library              *library.Service
-	VFSRegistry          *vfs.Registry
-	Downloads            *download.Manager
-	CloudSync            *syncpkg.Service
-	Config               *config.Store
-	Secrets              *config.SecretsStore
-	History              *config.HistoryStore
-	Keybinds             *keybind.Manager
-	KeybindsDir          string
-	Subtitles            *subtitle.Registry
-	YTDLP                *subtitle.YTDLPManager
-	Plugins              *plugin.Manager
-	PluginsDir           string
-	PluginStore          *plugin.StoreClient
-	PluginSlots          *pluginui.SlotRegistry
-	PluginSDUI           *pluginui.SDUISurfaceStore
-	PluginSurfaces       *pluginui.SurfacePool
-	PluginThemes         *pluginui.ThemeManager
-	OnPluginAction       func(pluginui.ActionEvent)
-	OnOpenPluginPage     func(pluginID, pagePath string)
-	ThumbCache           *ffmpeg.CacheManager
-	SubCacheDir          string
-	ArtworkCacheDir      string
-	LogDir               string
-	Logger               *logger.Logger
-	Extras               platform.PlatformExtras
-	Players              *player.Manager
-	Actions              bui.AppActions
-	Version              string
-	Build                string
-	MPVVersion           string
-	FFmpegVersion        string
-	OnCheckForUpdates    func()
-	OnPageSelected       func(string)
-	OnKeybindsChanged    func(profile string)
-	OnPluginsChanged     func()
-	OnTMDBKeyChanged     func()
-	OnTestTMDBKey        func(ctx context.Context, rawKey, mirrorURL string) (library.TMDBTestResult, error)
-	OnOMDbKeyChanged     func()
-	OnTestOMDbKey        func(ctx context.Context, rawKey, mirrorURL string) (library.OMDbTestResult, error)
-	OnCloudSync          func(context.Context) error
-	OnExtensionsChanged  func()
-	OnOpenWelcomeSources func()
-	OnScanLibraryNow     func(context.Context) error
-	OnScrapePendingNow   func(context.Context) error
+	Agent                  *agent.Service
+	MCPHTTPConnection      func() (url, authorization string)
+	ExtMan                 *extman.Manager
+	Library                *library.Service
+	VFSRegistry            *vfs.Registry
+	Downloads              *download.Manager
+	CloudSync              *syncpkg.Service
+	Config                 *config.Store
+	Secrets                *config.SecretsStore
+	History                *config.HistoryStore
+	Keybinds               *keybind.Manager
+	KeybindsDir            string
+	Subtitles              *subtitle.Registry
+	YTDLP                  *subtitle.YTDLPManager
+	Plugins                *plugin.Manager
+	PluginsDir             string
+	PluginStore            *plugin.StoreClient
+	PluginSlots            *pluginui.SlotRegistry
+	PluginSDUI             *pluginui.SDUISurfaceStore
+	PluginSurfaces         *pluginui.SurfacePool
+	PluginThemes           *pluginui.ThemeManager
+	OnPluginAction         func(pluginui.ActionEvent)
+	OnOpenPluginPage       func(pluginID, pagePath string)
+	ThumbCache             *ffmpeg.CacheManager
+	SubCacheDir            string
+	ArtworkCacheDir        string
+	PluginTempDir          string
+	LogDir                 string
+	Logger                 *logger.Logger
+	Extras                 platform.PlatformExtras
+	Players                *player.Manager
+	Actions                bui.AppActions
+	Version                string
+	Build                  string
+	MPVVersion             string
+	FFmpegVersion          string
+	OnCheckForUpdates      func()
+	OnPageSelected         func(string)
+	OnKeybindsChanged      func(profile string)
+	OnBuiltinPluginChanged func(string)
+	OnPluginsChanged       func()
+	OnPluginSettingChanged func(pluginID, key string, value any) error
+	OnTMDBKeyChanged       func()
+	OnTestTMDBKey          func(ctx context.Context, rawKey, mirrorURL string) (library.TMDBTestResult, error)
+	OnOMDbKeyChanged       func()
+	OnTestOMDbKey          func(ctx context.Context, rawKey, mirrorURL string) (library.OMDbTestResult, error)
+	OnCloudSync            func(context.Context) error
+	OnExtensionsChanged    func()
+	OnOpenWelcomeSources   func()
+	OnScanLibraryNow       func(context.Context) error
+	OnScrapePendingNow     func(context.Context) error
+	HostWindow             func() *mygo.Window
+	OnOpenHost             func(pageID string)
 }
 
-// SettingsWindow manages BeePlayer's 13-page preferences window.
+// SettingsWindow manages BeePlayer's 13-page preferences view embedded inside
+// the main Welcome window as a two-layer sidebar route.
 type SettingsWindow struct {
 	deps SettingsDeps
 
-	mu    sync.Mutex
-	win   *mygo.Window
-	uiCtx *ui.Context
+	mu          sync.Mutex
+	uiCtx       *ui.Context
+	searchInput *ui.TextInputElement
+	embedded    bool
+	goos        string
 
 	pagesLocale  string
 	pagesDirty   bool
@@ -134,16 +153,16 @@ type SettingsWindow struct {
 	highlightKey         *ui.Signal[string]
 	advEnabled           *ui.Signal[bool]
 	compactShowingDetail *ui.Signal[bool]
-	libraryState   *LibraryPageState
-	downloadsState *DownloadsPageState
-	syncState      *SyncPageState
-	keybindState   *KeyBindingsState
-	aiState        *AIPageState
-	pluginState    *PluginPageState
-	utilitiesState *UtilitiesPageState
-	networkState   *NetworkPageState
-	assocState     *AssociationsPageState
-	storageState   *StoragePageState
+	libraryState         *LibraryPageState
+	downloadsState       *DownloadsPageState
+	syncState            *SyncPageState
+	keybindState         *KeyBindingsState
+	aiState              *AIPageState
+	pluginState          *PluginPageState
+	utilitiesState       *UtilitiesPageState
+	networkState         *NetworkPageState
+	assocState           *AssociationsPageState
+	storageState         *StoragePageState
 
 	sduiRev  *ui.Signal[uint64]
 	slotsRev *ui.Signal[uint64]
@@ -259,12 +278,12 @@ func New(deps SettingsDeps) *SettingsWindow {
 	}
 
 	w := &SettingsWindow{
-		deps:          deps,
-		pagesByID:     make(map[string]*Page, 13),
-		pageScrolls:   make(map[string]*ui.ScrollState, 13),
-		pagesRev:      ui.NewSignal[uint64](0),
-		pluginPrefs:   newPluginPrefStore(deps.PluginsDir),
-		embeddedHosts: make(map[string]*pluginui.WebViewSurfaceHost),
+		deps:                 deps,
+		pagesByID:            make(map[string]*Page, 13),
+		pageScrolls:          make(map[string]*ui.ScrollState, 13),
+		pagesRev:             ui.NewSignal[uint64](0),
+		pluginPrefs:          newPluginPrefStore(deps.PluginsDir),
+		embeddedHosts:        make(map[string]*pluginui.WebViewSurfaceHost),
 		selectedPage:         ui.NewSignal(PageGeneral),
 		selectedSec:          ui.NewSignal(""),
 		searchQuery:          ui.NewSignal(""),
@@ -280,6 +299,7 @@ func New(deps SettingsDeps) *SettingsWindow {
 	} {
 		w.pageScrolls[id] = ui.NewScrollState()
 	}
+	_ = deps.Config.Subscribe(config.KeyStreamDiskBudgetMB, func(config.Key, any) { go player.StreamDiskCache(deps.Config) })
 	_ = deps.Config.Subscribe(config.KeyEnableAdvancedSettings, func(config.Key, any) {
 		w.advEnabled.Set(deps.Config.Bool(config.KeyEnableAdvancedSettings))
 	})
@@ -305,10 +325,25 @@ func New(deps SettingsDeps) *SettingsWindow {
 
 func (w *SettingsWindow) invalidatePages() {
 	w.mu.Lock()
+	previous := w.pagesByID
 	w.pagesDirty = true
 	w.mu.Unlock()
 	if w.pagesRev != nil {
 		w.postMain(func() {
+			if w.selectedPage.Peek() == PageReview && !w.deps.Plugins.BuiltinEnabled(plugin.StudioID) {
+				w.SelectPage(PagePlugin)
+			}
+			// A removed plugin can free a page ID for another plugin. Keep the
+			// selected owner when possible, never redirect to the new occupant.
+			if old := previous[w.selectedPage.Peek()]; old != nil && old.schemaPluginID != "" {
+				next := w.schemaPageID(old.schemaPluginID)
+				if next == "" {
+					next = PagePlugin
+				}
+				if next != old.ID {
+					w.SelectPage(next)
+				}
+			}
 			w.pagesRev.Set(w.pagesRev.Peek() + 1)
 		})
 	}
@@ -333,12 +368,19 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 		withGroup(i18n.T("settings.group.playback"), w.buildPageControl()),
 		// Group 2: System & Files
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageStorage()),
-		withGroup(i18n.T("settings.group.systemFiles"), associations),
+	}
+	if !platform.IsMobile() {
+		pages = append(pages, withGroup(i18n.T("settings.group.systemFiles"), associations))
+	}
+	pages = append(pages,
 		withGroup(i18n.T("settings.group.systemFiles"), w.buildPageNetwork()),
 		// Group 3: Extensions & Tools
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAI()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPagePlugin()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAdvanced()),
+	)
+	if w.deps.Plugins.BuiltinEnabled(plugin.StudioID) {
+		pages = append(pages, withGroup(pluginSettingsGroup(loc), w.buildPageReview()))
 	}
 
 	// Append slot-contributed sections (settings.page.<id>.sections) to built-in pages,
@@ -389,68 +431,27 @@ func (w *SettingsWindow) pagesForLocale(loc string) ([]*Page, map[string]*Page, 
 	return w.pages, w.pagesByID, w.searchIndex
 }
 
-// UpdateTitle refreshes the native window title to match the active locale.
-func (w *SettingsWindow) UpdateTitle() {
-	w.mu.Lock()
-	win := w.win
-	w.mu.Unlock()
-	if win != nil && !win.IsDestroyed() {
-		win.SetTitle(i18n.T("settings.windowTitle"))
-	}
-}
+// UpdateTitle is a no-op because Settings now renders inline inside the main
+// Welcome window rather than in a standalone preferences window.
+func (w *SettingsWindow) UpdateTitle() {}
 
-// Open opens or focuses the Settings window, optionally navigating to pageID.
+// Open selects pageID (if non-empty) and asks the host main window to focus the
+// inline Settings route. Standalone Settings windows are deprecated.
 func (w *SettingsWindow) Open(pageID string) {
 	if pageID != "" {
 		w.SelectPage(pageID)
 	}
-	w.mu.Lock()
-	existing := w.win
-	w.mu.Unlock()
-	if existing != nil {
-		existing.Show()
-		existing.Focus()
-		return
+	if w.deps.OnOpenHost != nil {
+		w.deps.OnOpenHost(pageID)
 	}
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:         i18n.T("settings.windowTitle"),
-		Width:         940,
-		Height:        680,
-		MinWidth:      360,
-		MinHeight:     520,
-		StateKey:      "beeplayer-settings",
-		TitleBarStyle: mygo.TitleBarHiddenInset,
-		Content:       ui.View(w.View()),
-	})
-	win.OnClose(func(*mygo.CloseEvent) {
-		w.mu.Lock()
-		if w.win == win {
-			w.win = nil
-		}
-		w.mu.Unlock()
-		if w.aiState != nil {
-			w.aiState.Close()
-		}
-		w.cleanupPluginHosts()
-	})
-	w.mu.Lock()
-	w.win = win
-	w.mu.Unlock()
 }
 
-// Close closes the settings window if it is currently open.
+// Close releases active AI subscriptions and plugin webview hosts.
 func (w *SettingsWindow) Close() {
-	w.mu.Lock()
-	win := w.win
-	w.win = nil
-	w.mu.Unlock()
 	if w.aiState != nil {
 		w.aiState.Close()
 	}
 	w.cleanupPluginHosts()
-	if win != nil {
-		win.Close()
-	}
 }
 
 func (w *SettingsWindow) cleanupPluginHosts() {
@@ -468,11 +469,105 @@ func (w *SettingsWindow) cleanupPluginHosts() {
 	}
 }
 
-// Window returns the underlying *mygo.Window, or nil when closed.
+// Window returns the host main *mygo.Window when attached, or nil otherwise.
 func (w *SettingsWindow) Window() *mygo.Window {
+	if w.deps.HostWindow != nil {
+		return w.deps.HostWindow()
+	}
+	return nil
+}
+
+func (w *SettingsWindow) useCustomWindowControls() bool {
+	goos := w.goos
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	return studio.UseCustomWindowControlsForOS(goos)
+}
+
+func (w *SettingsWindow) renderWindowControls(colors func() studio.Colors) {
+	if !w.useCustomWindowControls() {
+		return
+	}
+	studio.WindowControls(studio.WindowControlsOptions{
+		Window:    w.Window,
+		Colors:    colors,
+		ForceShow: true,
+	})
+}
+
+// IsMounted reports whether the Settings UI is currently mounted in a live view.
+func (w *SettingsWindow) IsMounted() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.win
+	return w.uiCtx != nil
+}
+
+// SelectedPage returns the currently active settings page ID.
+func (w *SettingsWindow) SelectedPage() string {
+	return w.selectedPage.Peek()
+}
+
+// OnEnterSettings notifies lazy service hooks and refreshes live page state
+// whenever the user navigates to the inline Settings route.
+func (w *SettingsWindow) OnEnterSettings() {
+	pageID := w.selectedPage.Peek()
+	if pageID == "" {
+		pageID = PageGeneral
+	}
+	if w.deps.OnPageSelected != nil {
+		w.deps.OnPageSelected(pageID)
+	}
+	w.refreshPageState(pageID)
+}
+
+// OnLeaveSettings disposes embedded plugin webview hosts and pauses AI event
+// subscriptions when navigating away from the inline Settings route.
+func (w *SettingsWindow) OnLeaveSettings() {
+	w.Close()
+}
+
+// ResetCompactRoot returns compact Settings navigation to the Level 1 category list.
+func (w *SettingsWindow) ResetCompactRoot() {
+	if w.compactShowingDetail != nil {
+		w.compactShowingDetail.Set(false)
+	}
+}
+
+// NavigateBack handles Escape / Cmd+[ while the inline Settings route is active.
+func (w *SettingsWindow) NavigateBack() bool {
+	if strings.TrimSpace(w.searchQuery.Peek()) != "" {
+		w.searchQuery.Set("")
+		return true
+	}
+	w.mu.Lock()
+	c := w.uiCtx
+	embedded := w.embedded
+	w.mu.Unlock()
+	if w.compactShowingDetail != nil && w.compactShowingDetail.Peek() {
+		breakpoint := settingsCompactBreakpoint
+		if embedded {
+			breakpoint = settingsEmbeddedCompactBreakpoint
+		}
+		if c != nil {
+			sz := c.Size().Peek()
+			if sz.Width > 0 && sz.Width < breakpoint {
+				w.compactShowingDetail.Set(false)
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// FocusSearch focuses the Settings sidebar search field when mounted.
+func (w *SettingsWindow) FocusSearch() {
+	w.mu.Lock()
+	inp := w.searchInput
+	w.mu.Unlock()
+	if inp != nil {
+		inp.Focus()
+	}
 }
 
 // Pages returns all 13 settings pages in display order for the active locale.
@@ -568,28 +663,53 @@ func (w *SettingsWindow) Storage() *StoragePageState { return w.storageState }
 // Network returns the network page controller for testing and integration.
 func (w *SettingsWindow) Network() *NetworkPageState { return w.networkState }
 
-// View returns the root MyGo native UI view for the Settings window.
+// View returns the root MyGo native UI view for Settings (standalone layout,
+// preserved for unit tests and direct rendering).
 func (w *SettingsWindow) View() func() {
+	return w.renderRoot(false)
+}
+
+// EmbeddedView returns the MyGo native UI view for Settings embedded inside the
+// main WelcomeWindow to the right of its 80 DIP outer icon rail (two-layer sidebar).
+func (w *SettingsWindow) EmbeddedView() func() {
+	return w.renderRoot(true)
+}
+
+func (w *SettingsWindow) renderRoot(embedded bool) func() {
 	return func() {
 		c := ui.Current()
+		w.mu.Lock()
+		w.embedded = embedded
+		w.mu.Unlock()
 		w.bindUIContext(c)
+		if embedded {
+			ui.OnCleanup(func() {
+				w.OnLeaveSettings()
+			})
+		}
 		titleBar := c.TitleBar()
 		winSize := c.Size()
 		safeArea := c.SafeArea()
+		compactBreakpoint := settingsCompactBreakpoint
+		if embedded {
+			compactBreakpoint = settingsEmbeddedCompactBreakpoint
+		}
 		isCompact := ui.NewMemo(func() bool {
 			sz := winSize.Get()
-			return sz.Width > 0 && sz.Width < settingsCompactBreakpoint
+			return sz.Width > 0 && sz.Width < compactBreakpoint
 		})
 
-		ui.Shortcut(0, ui.KeyEscape, func() {
-			if !isCompact.Get() || w.compactShowingDetail == nil || !w.compactShowingDetail.Peek() {
-				return
-			}
-			if c.FocusInOverlay() || c.PopoverMenuOpen() {
-				return
-			}
-			w.compactShowingDetail.Set(false)
-		})
+		if !embedded {
+			ui.Shortcut(0, ui.KeyEscape, func() {
+				if !isCompact.Get() || w.compactShowingDetail == nil || !w.compactShowingDetail.Peek() {
+					return
+				}
+				if c.FocusInOverlay() || c.PopoverMenuOpen() {
+					return
+				}
+				w.compactShowingDetail.Set(false)
+			})
+		}
 		// The descriptors and search index contain translated strings built together.
 		// Read the window locale even on a cache hit so MyGo refreshes them on a switch.
 		curLocale := func() string {
@@ -690,52 +810,62 @@ func (w *SettingsWindow) View() func() {
 			}
 		})
 
-		// Wrap the entire Settings window in ui.Themed so every native MyGo control,
+		// Wrap the Settings view in ui.Themed so every native MyGo control,
 		// popup, select, table, switch, slider, number input, and dialog shares the exact Kubai palette.
-		ui.Themed(uiTheme).Style(
-			s.Width(s.Fill),
-			s.Height(s.Fill),
-			s.MinHeight(0),
-			s.Direction(s.Horizontal),
-			s.Align(s.Stretch),
-			s.Dynamic(func() s.Attr {
-				sc := colors()
-				return s.Of(
-					s.Background(sc.canvas),
-					s.TextColor(sc.textPrimary),
-				)
-			}),
-		).Children(func() {
+		ui.Themed(uiTheme).
+			Label("Settings Root").
+			Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.MinWidth(0),
+				s.MinHeight(0),
+				s.Grow(1),
+				s.Direction(s.Horizontal),
+				s.Align(s.Stretch),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(
+						s.Background(sc.canvas),
+						s.TextColor(sc.textPrimary),
+					)
+				}),
+			).Children(func() {
 			ui.Dynamic(func() {
 				if isCompact.Get() {
-					w.renderCompactView(titleBar, safeArea, studioColors, colors, curLocale, slotsRev, pageScrolls, isCompact.Get)
+					w.renderCompactView(titleBar, winSize, safeArea, embedded, studioColors, colors, curLocale, slotsRev, pageScrolls, isCompact.Get)
 					return
 				}
 
-				// Left Sidebar Rail (236 DIP — shared Kubai Studio rail)
-				studio.SidebarContainer(titleBar, studioColors, studio.SidebarOptions{
-					ScrollLabel: "Settings Categories",
+				// Left Sidebar Rail (236 DIP — Layer 2 secondary sidebar when embedded inside WelcomeWindow)
+				customCtrl := w.useCustomWindowControls()
+				sidebarOpts := studio.SidebarOptions{
+					ScrollLabel:          "Settings Categories",
+					CustomWindowControls: customCtrl,
 					Search: func() {
-						w.renderSidebarSearchField(studioColors)
+						w.renderSidebarSearchField(studioColors, embedded)
 					},
-				}, func() {
+				}
+				if embedded {
+					sidebarOpts.Label = "Settings Secondary Sidebar"
+					sidebarOpts.Embedded = true
+				}
+				studio.SidebarContainer(titleBar, studioColors, sidebarOpts, func() {
 					ui.Dynamic(func() {
 						_ = slotsRev.Get()
 						_ = w.pagesRev.Get()
 						pages, _, _ := w.pagesForLocale(curLocale())
-						lastGroup := ""
-						for i, p := range pages {
-							page := p
-							if page.Group != "" && page.Group != lastGroup {
-								studio.SidebarGroupHeader(page.Group, i == 0, studioColors, nil)
-								lastGroup = page.Group
-							}
-							w.renderSidebarCategoryRow(page, studioColors)
+						entries := make([]studio.NavListEntry, 0, len(pages))
+						for _, page := range pages {
+							entries = append(entries, studio.NavListEntry{
+								Group: page.Group,
+								Row:   w.sidebarCategoryRow(page, embedded),
+							})
 						}
+						studio.SidebarNavList(entries, studioColors)
 					})
 				})
 
-				// Right Content Canvas: Calm Page Header + Grouped Studio Cards / Search Results
+				// Right Content Canvas: Calm Page Header + Borderless Soft Cards (embedded) / Studio Cards (standalone)
 				ui.Column().Style(
 					s.Grow(1),
 					s.MinWidth(0),
@@ -745,23 +875,70 @@ func (w *SettingsWindow) View() func() {
 						return s.Background(colors().canvas)
 					}),
 				).Children(func() {
-					// Compact, calm draggable top titlebar header aligned with macOS traffic lights
-					studio.HeaderBar(titleBar, studioColors, studio.HeaderBarOptions{
-						Label:      "Settings Header",
-						TitleLabel: "Settings Page Title",
-						Title: func() string {
-							_ = slotsRev.Get()
-							_ = w.pagesRev.Get()
-							if q := strings.TrimSpace(w.searchQuery.Get()); q != "" {
-								return i18n.Tf("settings.searchResultsFor", map[string]any{"query": q})
-							}
-							_, pagesByID, _ := w.pagesForLocale(curLocale())
-							if cur := pagesByID[w.selectedPage.Get()]; cur != nil {
-								return cur.Title
-							}
-							return ""
-						},
-					})
+					pageTitleFn := func() string {
+						_ = slotsRev.Get()
+						_ = w.pagesRev.Get()
+						if q := strings.TrimSpace(w.searchQuery.Get()); q != "" {
+							return i18n.Tf("settings.searchResultsFor", map[string]any{"query": q})
+						}
+						_, pagesByID, _ := w.pagesForLocale(curLocale())
+						if cur := pagesByID[w.selectedPage.Get()]; cur != nil {
+							return cur.Title
+						}
+						return ""
+					}
+
+					if embedded {
+						// Harmonized Welcome header rhythm: Top=28 (PagePadX) on macOS, Top=20 on
+						// Windows with custom window controls (Row=40 centered at Y=40 matching the
+						// left-rail BeePlayer logo), Bottom=16, flush-left bold editorial title.
+						ui.Row().
+							DragWindow().
+							Label("Settings Header").
+							Style(
+								s.Width(s.Fill),
+								s.NoShrink(true),
+								s.Align(s.Center),
+								s.Gap(10),
+								s.Dynamic(func() s.Attr {
+									b := ui.TitleBar{}
+									if titleBar != nil {
+										b = titleBar.Get()
+									}
+									topPad, rightPad := studio.HeaderChromeInsets(b, customCtrl, settingsContentPadX, settingsContentPadX)
+									return s.Of(
+										s.Height(topPad+40+16),
+										s.Padding(topPad, rightPad, 16, settingsContentPadX),
+									)
+								}),
+							).Children(func() {
+							ui.Text(pageTitleFn).
+								Label("Settings Page Title").
+								Style(
+									s.Grow(1),
+									s.MinWidth(0),
+									s.FontSize(20),
+									s.FontWeight(s.Bold),
+									s.LetterSpacing(-0.35),
+									s.SingleLine(true),
+									s.Ellipsis("…"),
+									s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+								)
+							w.renderWindowControls(studioColors)
+						})
+					} else {
+						// Compact, calm draggable top titlebar header aligned with macOS traffic lights
+						var trailing func()
+						if customCtrl {
+							trailing = func() { w.renderWindowControls(studioColors) }
+						}
+						studio.HeaderBar(titleBar, studioColors, studio.HeaderBarOptions{
+							Label:      "Settings Header",
+							TitleLabel: "Settings Page Title",
+							Title:      pageTitleFn,
+							Trailing:   trailing,
+						})
+					}
 
 					// Scrollable page content or instant search results
 					ui.Dynamic(func() {
@@ -770,7 +947,7 @@ func (w *SettingsWindow) View() func() {
 						_, pagesByID, searchIndex := w.pagesForLocale(curLocale())
 						q := strings.TrimSpace(w.searchQuery.Get())
 						if q != "" {
-							w.renderSearchResults(searchIndex, q, colors, false, nil)
+							w.renderSearchResults(searchIndex, q, colors, false, embedded, nil)
 							return
 						}
 						pageID := w.selectedPage.Get()
@@ -783,14 +960,20 @@ func (w *SettingsWindow) View() func() {
 							scroll = ui.NewScrollState()
 							pageScrolls[pageID] = scroll
 						}
+						topPad := float32(6)
+						secGap := float32(20)
+						if embedded {
+							topPad = 2
+							secGap = 24
+						}
 						ui.ScrollView().TrackScroll(scroll).Style(
 							s.Grow(1),
 							s.MinHeight(0),
 							s.Width(s.Fill),
-							s.Padding(6, settingsContentPadX, 32, settingsContentPadX),
-							s.Gap(20),
+							s.Padding(topPad, settingsContentPadX, 32, settingsContentPadX),
+							s.Gap(secGap),
 						).Children(func() {
-							w.renderPageContent(pageID, cur, colors, nil)
+							w.renderPageContent(cur, colors, nil, embedded)
 						})
 					})
 				})
@@ -803,21 +986,31 @@ func (w *SettingsWindow) View() func() {
 
 // renderSidebarSearchField delegates to studio.SidebarSearchField to preserve exact
 // traffic-light and icon-rail alignment across Settings and Welcome.
-func (w *SettingsWindow) renderSidebarSearchField(colors func() studio.Colors) {
-	studio.SidebarSearchField(w.searchQuery, colors, studio.SearchFieldOptions{
+func (w *SettingsWindow) renderSidebarSearchField(colors func() studio.Colors, _ bool) {
+	inp := studio.SidebarSearchField(w.searchQuery, colors, studio.SearchFieldOptions{
 		Label:       i18n.T("settings.searchLabel"),
 		Placeholder: i18n.T("settings.searchPlaceholder"),
 		IconLabel:   "Settings Search Icon",
 		ClearLabel:  i18n.T("settings.clearSearch"),
 	})
+	w.mu.Lock()
+	w.searchInput = inp
+	w.mu.Unlock()
+	ui.OnCleanup(func() {
+		w.mu.Lock()
+		if w.searchInput == inp {
+			w.searchInput = nil
+		}
+		w.mu.Unlock()
+	})
 }
 
-// renderSidebarCategoryRow delegates to studio.SidebarNavRow with Kubai layered page icons.
-func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() studio.Colors) {
-	studio.SidebarNavRow(studio.NavRowOptions{
+func (w *SettingsWindow) sidebarCategoryRow(page *Page, soft bool) studio.NavRowOptions {
+	return studio.NavRowOptions{
 		ID:       page.ID,
 		Label:    page.Title,
 		Title:    page.Title,
+		Soft:     soft,
 		Selected: func() bool { return w.selectedPage.Get() == page.ID },
 		OnClick: func() {
 			w.setSelectedPage(page.ID)
@@ -829,46 +1022,22 @@ func (w *SettingsWindow) renderSidebarCategoryRow(page *Page, colors func() stud
 		RenderIcon: func(hovered func() bool) ui.Element {
 			return kubaiPageIconView(page.Icon, settingsSidebarIconBoxSize, hovered)
 		},
-	}, colors)
+	}
 }
 
-func (w *SettingsWindow) renderPageContent(pageID string, cur *Page, colors func() kubaiColors, compact func() bool) {
-	if pageID == PagePlugin {
-		w.renderPagePluginTabs(colors, compact != nil && compact())
-		ui.Dynamic(func() {
-			switch w.pluginState.activeTab.Get() {
-			case 1:
-				w.renderUISlotsOverridesView(&renderCtx{
-					colors:       colors,
-					highlightKey: w.highlightKey,
-					compact:      compact,
-				})
-			case 2:
-				extID := sectionID(PagePlugin, "Extensions")
-				for _, sec := range cur.Sections {
-					if sec.ID == extID {
-						w.renderSectionWithMode(sec, colors, compact)
-						break
-					}
-				}
-			default:
-				for _, sec := range cur.Sections {
-					w.renderSectionWithMode(sec, colors, compact)
-				}
-			}
-		})
-		return
-	}
+func (w *SettingsWindow) renderPageContent(cur *Page, colors func() kubaiColors, compact func() bool, embedded bool) {
 	for _, sec := range cur.Sections {
-		w.renderSectionWithMode(sec, colors, compact)
+		w.renderSectionWithMode(sec, colors, compact, embedded)
 	}
 }
 
 // renderCompactView renders the Cupertino + Kubai two-level mobile navigation stack
-// when viewport width is narrower than settingsCompactBreakpoint (680 DIP).
+// when viewport width is narrower than the active compact breakpoint.
 func (w *SettingsWindow) renderCompactView(
 	titleBar ui.Reader[ui.TitleBar],
+	winSize ui.Reader[ui.Size],
 	safeArea ui.Reader[ui.Insets],
+	embedded bool,
 	studioColors func() studio.Colors,
 	colors func() kubaiColors,
 	curLocale func() string,
@@ -876,20 +1045,46 @@ func (w *SettingsWindow) renderCompactView(
 	pageScrolls map[string]*ui.ScrollState,
 	compact func() bool,
 ) {
+	hasOuterLeftRail := func() bool {
+		if !embedded || winSize == nil {
+			return false
+		}
+		vw := winSize.Get().Width
+		return vw >= settingsOuterRailBreakpoint
+	}
 	readTopInset := func() float32 {
-		var top float32
-		if safeArea != nil {
-			top = max(top, safeArea.Get().Top)
+		// MyGo's root already applies Context.SafeArea() padding on mobile, so only
+		// add top clearance for desktop window controls (titleBar.Bottom > 0).
+		if titleBar == nil {
+			return 0
 		}
-		if titleBar != nil {
-			top = max(top, titleBar.Get().Bottom)
+		tb := titleBar.Get()
+		if tb.Bottom <= 0 {
+			return 0
 		}
-		return top
+		// Always clear right-side caption buttons (Windows/Linux) even when the outer left rail is shown.
+		if tb.Right > 0 {
+			return tb.Bottom + 4
+		}
+		if !hasOuterLeftRail() {
+			return tb.Bottom + 10
+		}
+		return 0
+	}
+	readPadX := func() float32 {
+		if winSize != nil {
+			vw := winSize.Get().Width
+			if vw >= 600 {
+				return 24
+			}
+			if vw >= 380 {
+				return 20
+			}
+		}
+		return settingsCompactContentPadX
 	}
 	readBottomInset := func() float32 {
-		if safeArea != nil {
-			return safeArea.Get().Bottom
-		}
+		// MyGo's root already pads by Context.SafeArea().Bottom on mobile.
 		return 0
 	}
 
@@ -902,15 +1097,23 @@ func (w *SettingsWindow) renderCompactView(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
 			s.Dynamic(func() s.Attr {
-				return s.Background(colors().canvas)
+				sc := colors()
+				if hasOuterLeftRail() {
+					return s.Of(
+						s.Background(sc.canvas),
+						s.BorderWidth(0, 0, 0, 1),
+						s.BorderColor(sc.sidebarBorder),
+					)
+				}
+				return s.Background(sc.canvas)
 			}),
 		).Children(func() {
 		ui.Dynamic(func() {
 			if w.compactShowingDetail.Get() {
-				w.renderCompactDetailView(readTopInset, readBottomInset, safeArea, colors, curLocale, slotsRev, pageScrolls, compact)
+				w.renderCompactDetailView(readTopInset, readBottomInset, readPadX, safeArea, embedded, studioColors, colors, curLocale, slotsRev, pageScrolls, func() bool { return true })
 				return
 			}
-			w.renderCompactRootView(readTopInset, readBottomInset, safeArea, studioColors, colors, curLocale, slotsRev)
+			w.renderCompactRootView(readTopInset, readBottomInset, readPadX, safeArea, embedded, studioColors, colors, curLocale, slotsRev)
 		})
 	})
 }
@@ -918,7 +1121,9 @@ func (w *SettingsWindow) renderCompactView(
 func (w *SettingsWindow) renderCompactRootView(
 	readTopInset func() float32,
 	readBottomInset func() float32,
+	readPadX func() float32,
 	safeArea ui.Reader[ui.Insets],
+	embedded bool,
 	studioColors func() studio.Colors,
 	colors func() kubaiColors,
 	curLocale func() string,
@@ -930,7 +1135,7 @@ func (w *SettingsWindow) renderCompactRootView(
 		return s.Of(s.Width(s.Fill), s.Height(top), s.NoShrink(true))
 	}))
 
-	// Compact root title header
+	// Compact root title header (Cupertino Large Title rhythm)
 	ui.Row().
 		DragWindow().
 		Label("Settings Compact Header").
@@ -938,7 +1143,15 @@ func (w *SettingsWindow) renderCompactRootView(
 			s.Width(s.Fill),
 			s.NoShrink(true),
 			s.Align(s.Center),
-			s.Padding(12, settingsCompactContentPadX, 8, settingsCompactContentPadX),
+			s.Gap(8),
+			s.Dynamic(func() s.Attr {
+				px := readPadX()
+				rightPad := px
+				if w.useCustomWindowControls() {
+					rightPad = 12
+				}
+				return s.Padding(12, rightPad, 10, px)
+			}),
 		).Children(func() {
 		ui.Text(func() string {
 			_ = curLocale()
@@ -948,22 +1161,26 @@ func (w *SettingsWindow) renderCompactRootView(
 			Style(
 				s.Grow(1),
 				s.MinWidth(0),
-				s.FontSize(20),
+				s.FontSize(26),
 				s.FontWeight(s.Bold),
-				s.LetterSpacing(-0.3),
+				s.LetterSpacing(-0.45),
 				s.SingleLine(true),
 				s.Ellipsis("…"),
 				s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
 			)
+		w.renderWindowControls(studioColors)
 	})
 
 	// Full-width search bar at top of Level 1
 	ui.Box().Style(
 		s.Width(s.Fill),
 		s.NoShrink(true),
-		s.Padding(0, settingsCompactContentPadX, 10, settingsCompactContentPadX),
+		s.Dynamic(func() s.Attr {
+			px := readPadX()
+			return s.Padding(0, px, 16, px)
+		}),
 	).Children(func() {
-		w.renderSidebarSearchField(studioColors)
+		w.renderSidebarSearchField(studioColors, embedded)
 	})
 
 	// Either inline search results or grouped category list
@@ -972,12 +1189,12 @@ func (w *SettingsWindow) renderCompactRootView(
 		_ = w.pagesRev.Get()
 		pages, _, searchIndex := w.pagesForLocale(curLocale())
 		if q := strings.TrimSpace(w.searchQuery.Get()); q != "" {
-			w.renderSearchResults(searchIndex, q, colors, true, safeArea)
+			w.renderSearchResults(searchIndex, q, colors, true, embedded, readBottomInset)
 			return
 		}
 
 		// Group consecutive pages by Page.Group so ungrouped entries form a top card
-		// and each named group gets a studio.SidebarGroupHeader + grouped Cupertino card.
+		// and each named group gets a studio.SidebarGroupHeader + grouped card.
 		type pageGroup struct {
 			name  string
 			pages []*Page
@@ -1000,9 +1217,10 @@ func (w *SettingsWindow) renderCompactRootView(
 			).Children(func() {
 			ui.Column().Style(
 				s.Width(s.Fill),
-				s.Gap(6),
+				s.Gap(12),
 				s.Dynamic(func() s.Attr {
-					return s.Padding(2, settingsCompactContentPadX, 24+readBottomInset(), settingsCompactContentPadX)
+					px := readPadX()
+					return s.Padding(2, px, 28+readBottomInset(), px)
 				}),
 			).Children(func() {
 				for gi, grp := range groups {
@@ -1010,7 +1228,11 @@ func (w *SettingsWindow) renderCompactRootView(
 					if group.name != "" {
 						studio.SidebarGroupHeader(group.name, gi == 0, studioColors, nil)
 					}
-					studio.StudioCard(
+					renderCard := studio.StudioCard
+					if embedded {
+						renderCard = studio.SoftCard
+					}
+					renderCard(
 						fmt.Sprintf("Compact Category Group %d", gi),
 						studioColors,
 						s.Attr{},
@@ -1023,7 +1245,14 @@ func (w *SettingsWindow) renderCompactRootView(
 										s.Padding(0, settingsCardPadX, 0, settingsCardIconInset),
 									).Children(func() {
 										ui.Divider().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
-											return s.Background(colors().hairline)
+											sc := colors()
+											if embedded {
+												if sc.dark {
+													return s.Background(s.RGBA(255, 255, 255, 0.06))
+												}
+												return s.Background(s.RGBA(0, 0, 0, 0.055))
+											}
+											return s.Background(sc.hairline)
 										}))
 									})
 								}
@@ -1053,11 +1282,11 @@ func (w *SettingsWindow) renderCompactCategoryRow(page *Page, colors func() kuba
 		}).
 		Style(
 			s.Width(s.Fill),
-			s.MinHeight(46),
-			s.Padding(10, 14),
+			s.MinHeight(50),
+			s.Padding(12, 16),
 			s.Align(s.Center),
 			s.Justify(s.Start),
-			s.Gap(12),
+			s.Gap(14),
 			s.Cursor(s.CursorPointer),
 			ui.Animate(settingsRowTransition),
 			s.Dynamic(func() s.Attr {
@@ -1085,7 +1314,7 @@ func (w *SettingsWindow) renderCompactCategoryRow(page *Page, colors func() kuba
 		}
 		ui.Text(page.Title).
 			Role(ui.RoleNone).
-			Label("Compact Category Label " + page.ID).
+			Label("Compact Category Label "+page.ID).
 			Style(
 				s.Grow(1),
 				s.MinWidth(0),
@@ -1112,7 +1341,10 @@ func (w *SettingsWindow) renderCompactCategoryRow(page *Page, colors func() kuba
 func (w *SettingsWindow) renderCompactDetailView(
 	readTopInset func() float32,
 	readBottomInset func() float32,
+	readPadX func() float32,
 	safeArea ui.Reader[ui.Insets],
+	embedded bool,
+	studioColors func() studio.Colors,
 	colors func() kubaiColors,
 	curLocale func() string,
 	slotsRev *ui.Signal[uint64],
@@ -1125,17 +1357,17 @@ func (w *SettingsWindow) renderCompactDetailView(
 		return s.Of(s.Width(s.Fill), s.Height(top), s.NoShrink(true))
 	}))
 
-	// Compact Level 2 navigation header bar: Back button + current page title
+	// Compact Level 2 Cupertino navigation header bar: Back left, centered title, right balance spacer.
 	ui.Row().
 		DragWindow().
 		Label("Settings Header").
 		Style(
 			s.Width(s.Fill),
-			s.Height(48),
+			s.Height(52),
 			s.NoShrink(true),
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(0, settingsCompactContentPadX, 0, 8),
+			s.Padding(0, 12, 0, 8),
 			s.BorderWidth(0, 0, 1, 0),
 			s.Dynamic(func() s.Attr {
 				sc := colors()
@@ -1146,41 +1378,43 @@ func (w *SettingsWindow) renderCompactDetailView(
 			}),
 		).Children(func() {
 		backLabel := i18n.T("common.back")
-		ui.ButtonBase().
-			Label(backLabel).
-			OnClick(func() {
-				w.compactShowingDetail.Set(false)
-			}).
-			Style(
-				s.Height(34),
-				s.Padding(0, 10, 0, 6),
-				s.Radius(8),
-				s.Align(s.Center),
-				s.Gap(4),
-				s.NoShrink(true),
-				s.Cursor(s.CursorPointer),
-				ui.Animate(settingsRowTransition),
-				s.Dynamic(func() s.Attr {
-					sc := colors()
-					return s.Of(
-						s.TextColor(sc.brand),
-						s.Hover(s.Background(sc.hoverBg)),
-						s.Pressed(s.Background(sc.pressedBg)),
-					)
-				}),
-			).Children(func() {
-			kubaiLineIconView("chevron-left", 16, 1.9, func(bool) s.Color { return colors().brand })
-			ui.Text(func() string {
-				_ = curLocale()
-				return i18n.T("common.back")
-			}).
-				Role(ui.RoleNone).
+		ui.Box().Style(s.Width(76), s.NoShrink(true), s.Align(s.Start), s.Justify(s.Center)).Children(func() {
+			ui.ButtonBase().
+				Label(backLabel).
+				OnClick(func() {
+					w.compactShowingDetail.Set(false)
+				}).
 				Style(
-					s.FontSize(13.5),
-					s.FontWeight(s.Medium),
-					s.SingleLine(true),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().brand) }),
-				)
+					s.Height(36),
+					s.Padding(0, 10, 0, 6),
+					s.Radius(8),
+					s.Align(s.Center),
+					s.Gap(4),
+					s.NoShrink(true),
+					s.Cursor(s.CursorPointer),
+					ui.Animate(settingsRowTransition),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						return s.Of(
+							s.TextColor(sc.brand),
+							s.Hover(s.Background(sc.hoverBg)),
+							s.Pressed(s.Background(sc.pressedBg)),
+						)
+					}),
+				).Children(func() {
+				kubaiLineIconView("chevron-left", 16, 1.9, func(bool) s.Color { return colors().brand })
+				ui.Text(func() string {
+					_ = curLocale()
+					return i18n.T("common.back")
+				}).
+					Role(ui.RoleNone).
+					Style(
+						s.FontSize(14),
+						s.FontWeight(s.Medium),
+						s.SingleLine(true),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().brand) }),
+					)
+			})
 		})
 
 		ui.Text(func() string {
@@ -1196,13 +1430,21 @@ func (w *SettingsWindow) renderCompactDetailView(
 			Style(
 				s.Grow(1),
 				s.MinWidth(0),
-				s.FontSize(15.5),
+				s.FontSize(16),
 				s.FontWeight(s.Semibold),
 				s.LetterSpacing(-0.2),
 				s.SingleLine(true),
 				s.Ellipsis("…"),
+				s.TextAlign(s.Center),
 				s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
 			)
+
+		if w.useCustomWindowControls() {
+			w.renderWindowControls(studioColors)
+		} else {
+			// Symmetrical trailing balance box so the page title remains optically centered.
+			ui.Box().Role(ui.RoleNone).Style(s.Width(76), s.NoShrink(true))
+		}
 	})
 
 	// Scrollable detail page content with compact 16 DIP horizontal padding + SafeArea bottom inset
@@ -1224,31 +1466,32 @@ func (w *SettingsWindow) renderCompactDetailView(
 			s.Grow(1),
 			s.MinHeight(0),
 			s.Width(s.Fill),
-			s.Gap(16),
+			s.Gap(20),
 			s.Dynamic(func() s.Attr {
-				return s.Padding(12, settingsCompactContentPadX, 24+readBottomInset(), settingsCompactContentPadX)
+				px := readPadX()
+				return s.Padding(14, px, 28+readBottomInset(), px)
 			}),
 		).Children(func() {
-			w.renderPageContent(pageID, cur, colors, compact)
+			w.renderPageContent(cur, colors, compact, embedded)
 		})
 	})
 }
 
 func (w *SettingsWindow) renderSection(sec *Section, colors func() kubaiColors) {
-	w.renderSectionWithMode(sec, colors, nil)
+	w.renderSectionWithMode(sec, colors, nil, false)
 }
 
-func (w *SettingsWindow) renderSectionWithMode(sec *Section, colors func() kubaiColors, compact func() bool) {
+func (w *SettingsWindow) renderSectionWithMode(sec *Section, colors func() kubaiColors, compact func() bool, embedded bool) {
 	if sec.Visible != nil {
 		ui.Show(sec.Visible, func() {
-			w.renderSectionBody(sec, colors, compact)
+			w.renderSectionBody(sec, colors, compact, embedded)
 		})
 		return
 	}
-	w.renderSectionBody(sec, colors, compact)
+	w.renderSectionBody(sec, colors, compact, embedded)
 }
 
-func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColors, compact func() bool) {
+func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColors, compact func() bool, embedded bool) {
 	secID := sec.ID
 	var secElem ui.Element
 
@@ -1275,21 +1518,36 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 		groups = append(groups, current)
 	}
 
-	ui.Column().Ref(&secElem).Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+	sectionGap := float32(10)
+	if embedded {
+		sectionGap = 12
+	}
+	ui.Column().Ref(&secElem).Style(s.Width(s.Fill), s.Gap(sectionGap)).Children(func() {
 		if sec.Title != "" {
-			ui.Box().Style(
-				s.Width(s.Fill),
-				s.Padding(0, 0, 0, settingsCardInnerRailX),
-			).Children(func() {
+			if embedded {
 				ui.Text(sec.Title).Style(
-					s.FontSize(12),
+					s.FontSize(14),
 					s.FontWeight(s.Semibold),
-					s.LetterSpacing(0.3),
+					s.LetterSpacing(-0.1),
 					s.Dynamic(func() s.Attr {
-						return s.TextColor(colors().textSecondary)
+						return s.TextColor(colors().textPrimary)
 					}),
 				)
-			})
+			} else {
+				ui.Box().Style(
+					s.Width(s.Fill),
+					s.Padding(0, 0, 0, settingsCardInnerRailX),
+				).Children(func() {
+					ui.Text(sec.Title).Style(
+						s.FontSize(12),
+						s.FontWeight(s.Semibold),
+						s.LetterSpacing(0.3),
+						s.Dynamic(func() s.Attr {
+							return s.TextColor(colors().textSecondary)
+						}),
+					)
+				})
+			}
 		}
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
@@ -1298,6 +1556,7 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 				highlightKey: w.highlightKey,
 				disabled:     sec.Disabled,
 				compact:      compact,
+				embedded:     embedded,
 			}
 
 			if sec.Frameless {
@@ -1321,10 +1580,19 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 				cardRC := *rc
 				cardRC.iconColumn = hasIcons
 				inset := settingsCardPadX
-				if hasIcons {
+				if embedded {
+					inset = settingsEmbeddedCardPadX
+					if hasIcons {
+						inset = settingsEmbeddedCardIconInset
+					}
+				} else if hasIcons {
 					inset = settingsCardIconInset
 				}
-				studio.StudioCard(
+				renderCard := studio.StudioCard
+				if embedded {
+					renderCard = studio.SoftCard
+				}
+				renderCard(
 					fmt.Sprintf("Settings Card %s %d", secID, gi),
 					func() studio.Colors { return toStudioColors(colors()) },
 					s.Attr{},
@@ -1350,7 +1618,7 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 	}
 }
 
-func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query string, colors func() kubaiColors, compact bool, safeArea ui.Reader[ui.Insets]) {
+func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query string, colors func() kubaiColors, compact bool, embedded bool, readBottomInset func() float32) {
 	results := searchIndex.Search(query)
 	padX := settingsContentPadX
 	if compact {
@@ -1365,66 +1633,63 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 			bottom := float32(32)
 			if compact {
 				bottom = 24
-				if safeArea != nil {
-					bottom += safeArea.Get().Bottom
+				if readBottomInset != nil {
+					bottom += readBottomInset()
 				}
 			}
 			return s.Padding(6, padX, bottom, padX)
 		}),
 	).Children(func() {
 		if len(results) == 0 {
-			ui.Column().
-				Role(ui.RoleNone).
-				Label("Settings Search Empty Card").
-				Style(
-					s.Width(s.Fill),
-					s.Padding(40, 20),
-					s.Radius(12),
-					s.BorderWidth(1),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Dynamic(func() s.Attr {
-						sc := colors()
-						return s.Of(s.Background(sc.cardBg), s.BorderColor(sc.cardBorder))
-					}),
-				).Children(func() {
-				kubaiPageIconView("search", 28, nil)
-				ui.Text(i18n.T("settings.noMatchingTitle")).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Dynamic(func() s.Attr {
-					return s.TextColor(colors().textPrimary)
-				}))
-				ui.Text(i18n.T("settings.noMatchingHint")).Style(
-					s.FontSize(12),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
-				)
+			emptystate.Render(emptystate.Config{
+				Label:        "Settings Search Empty Card",
+				Style:        s.MinHeight(s.Percent(100)),
+				Illustration: emptystate.SearchIllustration(),
+				Title:        i18n.T("settings.noMatchingTitle"),
+				Description:  i18n.T("settings.noMatchingHint"),
+				Colors:       settingsEmptyStatePalette(colors),
 			})
 			return
 		}
 
+		countPadLeft := settingsCardInnerRailX
+		if embedded {
+			countPadLeft = 0
+		}
 		ui.Row().Style(
 			s.Align(s.Center),
 			s.Gap(8),
-			s.Padding(0, 0, 0, settingsCardInnerRailX),
+			s.Padding(0, 0, 0, countPadLeft),
 		).Children(func() {
 			ui.Text(i18n.Tf("settings.matchingCount", map[string]any{"count": len(results)})).
 				Label("Settings Search Results Count").
 				Style(
-					s.FontSize(12),
+					s.FontSize(12.5),
 					s.FontWeight(s.Medium),
 					s.FontFeatures("tnum"),
 					s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
 				)
 		})
 
+		resRadius := float32(12)
+		resBorder := float32(1)
+		if embedded {
+			resRadius = 14
+			resBorder = 0
+		}
 		ui.Column().
 			Role(ui.RoleNone).
 			Label("Settings Search Results Card").
 			Style(
 				s.Width(s.Fill),
-				s.Radius(12),
-				s.BorderWidth(1),
+				s.Radius(resRadius),
+				s.BorderWidth(resBorder),
 				s.Overflow(s.Clip),
 				s.Dynamic(func() s.Attr {
 					sc := colors()
+					if embedded {
+						return s.Background(studio.SoftCardBg(toStudioColors(sc)))
+					}
 					return s.Of(s.Background(sc.cardBg), s.BorderColor(sc.cardBorder))
 				}),
 			).Children(func() {
@@ -1438,9 +1703,6 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 				}
 				e := entry
 				ui.ButtonBase().Label(e.Title+" — "+e.PageTitle).OnClick(func() {
-					if e.PageID == PagePlugin && w.pluginState != nil {
-						w.pluginState.activeTab.Set(0)
-					}
 					w.setSelectedPage(e.PageID)
 					w.refreshPageState(e.PageID)
 					if e.SectionID != "" {

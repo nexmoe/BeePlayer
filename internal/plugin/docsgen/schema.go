@@ -17,7 +17,7 @@ type object = map[string]any
 
 var manifestType = reflect.TypeFor[plugin.Manifest]()
 var required = map[string][]string{
-	"Manifest": {"name", "identifier", "author", "entry", "version"},
+	"Manifest": {"name", "identifier", "author", "entry", "version", "beeplayerApiVersion"},
 	"Author":   {"name"}, "RequiredExtension": {"id"}, "SurfaceSpec": {"mode"},
 	"SettingsSchema": {"page", "sections"}, "SettingsPage": {"id", "title"},
 	"SettingsSection": {"id", "items"}, "SettingsItem": {"type"},
@@ -35,9 +35,6 @@ func fields(t reflect.Type) map[string]reflect.Type {
 		f := t.Field(i)
 		k, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		out[k] = f.Type
-	}
-	if t == manifestType {
-		out["global"] = reflect.TypeFor[string]()
 	}
 	return out
 }
@@ -138,13 +135,14 @@ func manifestSchema() object {
 	v2["minBeePlayerVersion"].(object)["pattern"] = version
 	v2["dependencies"].(object)["propertyNames"] = object{"pattern": identifier}
 	v2["activationEvents"].(object)["items"] = object{"type": "string", "pattern": `^on.*[^:]$`}
-	// Legacy IINA bundles can use unrelated shapes for the extension keys.
+	// V1 bundles can use unrelated shapes for the extension keys.
+	props["beeplayerApiVersion"].(object)["enum"] = []int{1, 2}
 	props["permissions"].(object)["items"] = object{"type": "string", "enum": permissions()}
 	s["if"] = object{"required": []string{"beeplayerApiVersion"}, "properties": object{"beeplayerApiVersion": object{"const": 2}}}
 	s["then"] = object{"properties": v2}
 	s["$defs"] = defs
 	s["$schema"] = "https://json-schema.org/draft/2020-12/schema"
-	s["title"] = "BeePlayer / IINA Info.json"
+	s["title"] = "BeePlayer Info.json"
 	return s
 }
 

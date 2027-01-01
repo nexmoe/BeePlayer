@@ -13,7 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 )
 
-const cinemaNetworkPopoverDefaultW = float32(280)
+const cinemaNetworkPopoverDefaultW = float32(314)
 
 // FormatNetworkSpeed formats bytes-per-second into a compact tabular speed string.
 func FormatNetworkSpeed(bytesPerSec int64) string {
@@ -98,7 +98,7 @@ func formatNetworkSourceHost(rawURL string) string {
 }
 
 func networkStatusColor(snap player.Snapshot) s.Color {
-	if snap.State == model.StateLoading || snap.PausedForCache || snap.Buffering {
+	if snap.State == model.StateLoading || snap.PausedForCache || snap.Buffering || snap.Quality.AtRisk || snap.Quality.Cause == "frame-drops" || snap.Quality.Cause == "av-sync" {
 		return s.Hex("#F59E0B") // Amber: connecting / buffering
 	}
 	return s.Hex("#22C55E") // Green: healthy stream
@@ -116,6 +116,15 @@ func networkStatusLabel(snap player.Snapshot) string {
 	}
 	if snap.State == model.StatePaused {
 		return i18n.T("osc.network.paused")
+	}
+	switch snap.Quality.Cause {
+	case "frame-drops":
+		return i18n.T("osc.network.drops")
+	case "av-sync":
+		return i18n.T("osc.network.sync")
+	}
+	if snap.Quality.AtRisk {
+		return i18n.T("osc.network.atRisk")
 	}
 	return i18n.T("osc.network.statusHealthy")
 }
@@ -138,7 +147,6 @@ func (w *MainWindow) renderCinemaNetworkControl(layout ui.Reader[CinemaOSCLayout
 				s.NoShrink(true),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Gap(5),
 				s.Cursor(s.CursorPointer),
 				s.Radius(6),
 				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13))),
@@ -151,14 +159,14 @@ func (w *MainWindow) renderCinemaNetworkControl(layout ui.Reader[CinemaOSCLayout
 				if w.networkPopoverOpen.Get() {
 					bg = s.RGBA(255, 255, 255, 0.14)
 				}
-				btnW := float32(110)
+				btnW := float32(88)
 				marginL := float32(6)
 				switch lay.Mode {
 				case CinemaOSCModeNarrow:
-					btnW = 92
+					btnW = 74
 					marginL = 4
 				case CinemaOSCModeUltraNarrow:
-					btnW = 86
+					btnW = 70
 					marginL = 4
 				}
 				return s.Of(
@@ -173,22 +181,9 @@ func (w *MainWindow) renderCinemaNetworkControl(layout ui.Reader[CinemaOSCLayout
 			})
 
 		netBtn.Children(func() {
-			// Status dot (green = healthy, amber = buffering/connecting)
-			ui.Box().
-				Role(ui.RoleNone).
-				Style(s.Dynamic(func() s.Attr {
-					return s.Of(
-						s.Width(6),
-						s.Height(6),
-						s.Radius(3),
-						s.NoShrink(true),
-						s.Background(networkStatusColor(w.snapSig.Get())),
-					)
-				}))
-
 			// Live tabular download speed
 			ui.Text(func() string {
-				return "↓ " + FormatNetworkSpeed(w.snapSig.Get().CacheSpeed)
+				return FormatNetworkSpeed(w.snapSig.Get().CacheSpeed)
 			}).
 				Role(ui.RoleNone).
 				Label("OSC Network Speed").
@@ -332,7 +327,50 @@ func (w *MainWindow) renderCinemaNetworkPopover(anchor ui.Element, stageWidth ui
 					})
 				}
 
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				section := ui.NewSignal(0)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(3), s.Padding(3), s.Radius(8), s.Background(s.RGBA(255, 255, 255, .07))).Children(func() {
+					for i, key := range []string{"overview", "quality", "cache"} {
+						label := i18n.T("osc.network." + key)
+						ui.ButtonBase().Label(label).Style(s.Dynamic(func() s.Attr {
+							bg := s.Transparent
+							if section.Get() == i {
+								bg = s.RGBA(255, 255, 255, .15)
+							}
+							return s.Of(s.Width(0), s.Grow(1), s.Height(23), s.MinWidth(0), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(s.RGBA(255, 255, 255, .2))))
+						})).OnClick(func() { section.Set(i) }).Children(func() {
+							ui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(s.RGBA(255, 255, 255, .95)), s.SingleLine(true), s.Ellipsis("…"))
+						})
+					}
+				})
+				quality := func() player.StreamQuality { return w.snapSig.Get().Quality }
+				detail := func(key string, read func(player.StreamQuality) string) {
+					kvRow(i18n.T("osc.network."+key), func() string { return read(quality()) })
+				}
+				millis := func(v int64) string {
+					if v <= 0 {
+						return "—"
+					}
+					return fmt.Sprintf("%d ms", v)
+				}
+				seconds := func(sec float64) string {
+					if sec <= 0 {
+						return "—"
+					}
+					return formatNetworkBufferDuration(sec)
+				}
+				page := func(index int, body func()) {
+					ui.Show(func() bool { return section.Get() == index }, func() {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(body)
+					})
+				}
+				page(0, func() {
+					detail("route", func(q player.StreamQuality) string {
+						if q.Route != "" {
+							return q.Route
+						}
+						return "—"
+					})
+					detail("backup", func(q player.StreamQuality) string { return fmt.Sprint(q.Alternatives) })
 					kvRow(i18n.T("osc.network.cacheUsed"), func() string {
 						return formatNetworkCacheBytes(w.snapSig.Get().CacheUsed)
 					})
@@ -350,6 +388,50 @@ func (w *MainWindow) renderCinemaNetworkPopover(anchor ui.Element, stageWidth ui
 					})
 					kvRow(i18n.T("osc.network.source"), func() string {
 						return formatNetworkSourceHost(w.snapSig.Get().CurrentURL)
+					})
+				})
+				page(1, func() {
+					detail("rate", func(q player.StreamQuality) string {
+						if q.Consumption <= 0 {
+							return "—"
+						}
+						return FormatNetworkSpeed(q.Consumption)
+					})
+					detail("ratio", func(q player.StreamQuality) string {
+						if q.Consumption <= 0 {
+							return "—"
+						}
+						return fmt.Sprintf("%.2f×", q.Ratio)
+					})
+					detail("depletion", func(q player.StreamQuality) string { return seconds(q.DepletionSeconds) })
+					detail("initial", func(q player.StreamQuality) string { return millis(q.StartupMillis) })
+					detail("stalls", func(q player.StreamQuality) string { return fmt.Sprintf("%d / %.1f s", q.Stalls, q.StallSeconds) })
+					detail("switches", func(q player.StreamQuality) string { return fmt.Sprint(q.Switches) })
+					detail("abr", func(q player.StreamQuality) string { return fmt.Sprint(q.ABRSwitches) })
+					detail("frameLoss", func(q player.StreamQuality) string { return fmt.Sprintf("%.2f%%", q.DroppedPercent) })
+				})
+				page(2, func() {
+					detail("memory", func(q player.StreamQuality) string { return formatNetworkCacheBytes(float64(q.MemoryBytes)) })
+					detail("disk", func(q player.StreamQuality) string { return formatNetworkCacheBytes(float64(q.DiskBytes)) })
+					detail("goal", func(q player.StreamQuality) string { return seconds(float64(q.TargetSeconds)) })
+					detail("recovery", func(q player.StreamQuality) string { return seconds(q.Recovery) })
+					detail("requests", func(q player.StreamQuality) string {
+						if q.Target <= 0 {
+							return "—"
+						}
+						return fmt.Sprintf("%d / %d", q.Active, q.Target)
+					})
+					detail("firstByte", func(q player.StreamQuality) string { return millis(q.TTFBMillis) })
+					detail("retry", func(q player.StreamQuality) string { return fmt.Sprint(q.Retries) })
+					detail("segmentHits", func(q player.StreamQuality) string { return fmt.Sprint(q.CacheHits) })
+					detail("preload", func(q player.StreamQuality) string {
+						switch q.NextEpisode {
+						case "ready", "failed":
+							return i18n.T("osc.network." + q.NextEpisode)
+						case "resolving":
+							return i18n.T("osc.network.preparing")
+						}
+						return "—"
 					})
 				})
 			})

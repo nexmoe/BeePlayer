@@ -178,27 +178,27 @@ func sanitizeCSPDomains(domains []string) []string {
 
 // PreloadOptions configures the unified preload bridge injected into a sandboxed WebView surface.
 type PreloadOptions struct {
-	SurfaceID             string
-	PluginID              string
-	InitialTheme          ThemeSnapshot
-	EnableIINAPreferences bool
+	SurfaceID         string
+	PluginID          string
+	InitialTheme      ThemeSnapshot
+	EnablePreferences bool
 }
 
 // BuildPreloadScript generates the unified JS preload exposing both backward-compatible
-// `window.iina` and v2 `window.beeplayer` plus 50ms-batched console/error log forwarding.
+// `window.beeplayer` plus 50ms-batched console/error log forwarding.
 func BuildPreloadScript(opts PreloadOptions) string {
 	themeJSON, _ := json.Marshal(opts.InitialTheme)
 	surfaceJSON, _ := json.Marshal(opts.SurfaceID)
 	pluginJSON, _ := json.Marshal(opts.PluginID)
 	enablePrefs := "false"
-	if opts.EnableIINAPreferences {
+	if opts.EnablePreferences {
 		enablePrefs = "true"
 	}
 
 	return fmt.Sprintf(`(() => {
   const SURFACE_ID = %s;
   const PLUGIN_ID = %s;
-  const ENABLE_IINA_PREFS = %s;
+  const ENABLE_PREFS = %s;
   let currentTheme = %s;
 
   const msgListeners = new Map();
@@ -259,29 +259,6 @@ func BuildPreloadScript(opts PreloadOptions) string {
     });
   }
 
-  // Backward-compatible IINA bridge
-  const iinaBridge = {
-    onMessage(name, fn) { return addListener(name, fn); },
-    postMessage(name, data = null) { return postHostMessage(name, data); }
-  };
-  if (ENABLE_IINA_PREFS) {
-    iinaBridge.preferences = {
-      get(key, cb) {
-        const val = prefCache[key];
-        if (typeof cb === "function") cb(val);
-        return val;
-      },
-      set(key, value) {
-        prefCache[key] = value;
-        return postHostMessage("__iina_pref_set", { key, value });
-      },
-      sync() {
-        return postHostMessage("__iina_pref_sync", {});
-      }
-    };
-  }
-  window.iina = iinaBridge;
-
   // BeePlayer v2 bridge
   window.beeplayer = {
     surfaceId: SURFACE_ID,
@@ -322,7 +299,8 @@ func BuildPreloadScript(opts PreloadOptions) string {
       }
     },
     locale: {
-      get() { return (currentTheme && currentTheme.locale) || "en"; }
+      get() { return (currentTheme && currentTheme.locale) || "en"; },
+      t(key) { return window.beeplayer.invoke("i18n.t", { key: String(key) }); }
     },
     surface: {
       setAutoHeight(px) {
@@ -344,6 +322,23 @@ func BuildPreloadScript(opts PreloadOptions) string {
     }
   };
 
+  if (ENABLE_PREFS) {
+    window.beeplayer.preferences = {
+      get(key, cb) {
+        const val = prefCache[key];
+        if (typeof cb === "function") cb(val);
+        return val;
+      },
+      set(key, value) {
+        prefCache[key] = value;
+        return postHostMessage("__bp_pref_set", { key, value });
+      },
+      sync() {
+        return postHostMessage("__bp_pref_sync", {});
+      }
+    };
+  }
+
   if (window.mygo && typeof window.mygo.on === "function") {
     window.mygo.on("beeplayer:pluginui-surface-message", ({ name, data }) => {
       if (name === "__bp_theme_sync") { applyTheme(data); return; }
@@ -353,13 +348,13 @@ func BuildPreloadScript(opts PreloadOptions) string {
         if (set) { for (const fn of set) { try { fn(data.value); } catch (_) {} } }
         return;
       }
-      if (name === "__iina_prefs_hydrate" && data && typeof data === "object") {
+      if (name === "__bp_prefs_hydrate" && data && typeof data === "object") {
         Object.assign(prefCache, data);
         return;
       }
       const set = msgListeners.get(name);
       if (set) { for (const fn of set) { try { fn(data); } catch (_) {} } }
-      window.dispatchEvent(new CustomEvent("iina:" + name, { detail: data }));
+      window.dispatchEvent(new CustomEvent("beeplayer:" + name, { detail: data }));
     });
   }
 
