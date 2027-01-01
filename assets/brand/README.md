@@ -16,6 +16,7 @@ BeePlayer shares the Bee product family visual language (VidBee, DayBee, MetriBe
 | `app-icon.png` | Flattened macOS squircle counterpart with top specular sheen and soft contact shadow. Its copy at `internal/app/assets/beeplayer.png` supplies Windows, Linux, and the macOS fallback. | 1024×1024 PNG |
 | `logo.png` / `logo.svg` | Tight squircle standalone mark (also used as Android adaptive icon foreground) and SVG compatibility export. | 1024×1024 PNG / 256×256 SVG |
 | `logo-mono-light.{svg,png}` / `logo-mono-dark.{svg,png}` | Single-color pure-vector silhouette for light & dark surfaces. | Vector SVG / 1024×1024 PNG |
+| `tray.svg` | System tray template with a wider play cutout and simplified stripes for small sizes. Regenerate the embedded PNG with `rsvg-convert assets/brand/tray.svg -o internal/app/assets/tray.png`. | 18 pt / 36×36 PNG |
 | `lettering.svg` | Theme-adaptive text-only wordmark (`currentColor` + `#f5b400`). | 508×112 SVG |
 | `lettering-light.{svg,png}` / `lettering-dark.{svg,png}` | Standalone text wordmarks for light & dark surfaces. | 508×112 SVG / 2032×448 PNG (4×) |
 | `wordmark.{svg,png}` / `wordmark-dark.{svg,png}` | Horizontal color lockups (rounded-squircle `R4-C` icon + `BeePlayer`). | 620×112 SVG / 2480×448 PNG (4×) |

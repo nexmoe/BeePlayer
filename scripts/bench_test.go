@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -27,7 +29,7 @@ func TestVideoBenchmarks(t *testing.T) {
 		// Then opting in explicitly reports the skips and omits ordinary benchmarks.
 		out.Reset()
 		err = runBenchmarks(t.Context(), []string{"-e2e-video"}, &out, &stderr)
-		if err != nil || strings.Count(out.String(), "--- SKIP: BenchmarkRealMPV") != 5 || strings.Contains(out.String(), "BenchmarkSeekCoalesceStorm") {
+		if err != nil || strings.Count(out.String(), "--- SKIP: BenchmarkRealMPV") != 6 || strings.Contains(out.String(), "BenchmarkSeekCoalesceStorm") {
 			t.Fatalf("video run: %v\n%s%s", err, &out, &stderr)
 		}
 	})
@@ -201,4 +203,45 @@ func TestBudgetViolationsCheckEachSampleAndBinary(t *testing.T) {
 	if violations := budgetViolations(run, packages); len(violations) != 1 {
 		t.Fatalf("expected missing allocation metric violation, got %v", violations)
 	}
+}
+
+func TestPlaybackSuite(t *testing.T) {
+	t.Run("user saves playback-only samples with their workload and compares them to the same benchmark", func(t *testing.T) {
+		// Given an isolated location for a short measurement.
+		t.Chdir("..")
+		path := filepath.Join(t.TempDir(), "playback.json")
+		var out, stderr bytes.Buffer
+		// When the user captures just renderer throughput.
+		err := runBenchmarks(t.Context(), []string{"-playback", "-pkg=internal/render", "-benchtime=1x", "-save=" + path}, &out, &stderr)
+		if err != nil {
+			t.Fatalf("run: %v %s", err, &stderr)
+		}
+		// Then the log identifies the suite, duration and both rendering resolutions.
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved struct {
+			Suite, Benchtime string
+			Samples          []benchmarkSample
+		}
+		if err = json.Unmarshal(data, &saved); err != nil || saved.Suite != "playback" || saved.Benchtime != "1x" || len(saved.Samples) < 2 {
+			t.Fatalf("invalid playback log: %s (%v)", data, err)
+		}
+		for _, sample := range saved.Samples {
+			if sample.Package != modulePath+"/internal/render" || sample.Iterations != 1 || sample.Metrics["ns/op"] <= 0 {
+				t.Fatalf("wrong sample %+v", sample)
+			}
+		}
+	})
+	t.Run("user cannot compare incompatible playback and real video suites", func(t *testing.T) {
+		// Given two different workload selectors.
+		var out, stderr bytes.Buffer
+		// When a single run requests both.
+		err := runBenchmarks(t.Context(), []string{"-playback", "-e2e-video"}, &out, &stderr)
+		// Then the runner explains which selectors conflict before taking samples.
+		if err == nil || !strings.Contains(err.Error(), "choose either -playback or -e2e-video") || out.Len() != 0 {
+			t.Fatalf("conflicting selectors: %v %s", err, &out)
+		}
+	})
 }

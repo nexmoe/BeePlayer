@@ -21,6 +21,18 @@ env:
   BEEPLAYER_E2E_MACOS_BUNDLE: "0"
 
 jobs:
+  i18n:
+    name: i18n lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -count=1 ./internal/i18n/...
+
   test:
     name: Headless tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -37,7 +49,7 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -count=1 -skip "TestNativePIP|TestAspectLockDarwin|TestCommunityPluginE2E|TestPluginMenuLive" ./...
-      - run: go test -count=1 ./internal/i18n/... ./scripts/medialicense/...
+      - run: go test -count=1 ./scripts/medialicense/...
 
   cross-build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})

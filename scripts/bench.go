@@ -26,16 +26,20 @@ import (
 const (
 	modulePath       = "github.com/nexmoe/BeePlayer"
 	videoBenchmark   = "BenchmarkRealMPV"
+	playbackPattern  = "^Benchmark(Playback|ThumbnailCache|DecodePixels|StreamThumbnails|SeekCoalesce|ControllerEventDispatch|Frame|Logger|StageDanmakuPlayback|StageDanmakuFrameInto|MainWindow|MenuController|BlockCache|GatewayServeRange|FilterPlaylist|FillOpaqueAlpha)"
 	baselineVersion  = 1
 	regressionBudget = 25.0 // Percent relative to the baseline median.
 	mib              = 1 << 20
 )
 
-var benchmarkPackages = []string{
-	"./internal/app", "./internal/diagnostics", "./internal/ffmpeg", "./internal/ipc", "./internal/library",
-	"./internal/logger", "./internal/mpv", "./internal/player", "./internal/plugin", "./internal/pluginui",
-	"./internal/subtitle", "./internal/ui/welcome", "./internal/vfs",
+var playbackPackages = []string{
+	"./internal/app", "./internal/diagnostics", "./internal/ffmpeg", "./internal/hls", "./internal/logger", "./internal/mpv",
+	"./internal/player", "./internal/pluginui", "./internal/render", "./internal/ui/mainwin", "./internal/ui/menu", "./internal/vfs",
 }
+
+var benchmarkPackages = slices.Concat(playbackPackages, []string{
+	"./internal/ipc", "./internal/library", "./internal/plugin", "./internal/subtitle", "./internal/ui/welcome",
+})
 
 var binaryTargets = []struct {
 	name, pkg string
@@ -63,6 +67,10 @@ type benchmarkSample struct {
 
 type benchmarkRun struct {
 	Version   int                 `json:"version"`
+	Suite     string              `json:"suite,omitempty"`
+	Benchtime string              `json:"benchtime,omitempty"`
+	Count     int                 `json:"count,omitempty"`
+	Procs     int                 `json:"gomaxprocs,omitempty"`
 	GOOS      string              `json:"goos"`
 	GOARCH    string              `json:"goarch"`
 	GoVersion string              `json:"go_version"`
@@ -86,6 +94,7 @@ func runBenchmarks(ctx context.Context, args []string, stdout, stderr io.Writer)
 	flags.SetOutput(stderr)
 	count := flags.Int("count", 1, "samples per benchmark")
 	video := flags.Bool("e2e-video", false, "run only the real libmpv playback benchmarks (macOS, requires ffmpeg)")
+	playback := flags.Bool("playback", false, "measure the playback pipeline, including preview cache, UI and rendering")
 	benchtime := ""
 	flags.Func("benchtime", "Go duration or iteration count (default 1s, or 3x with -e2e-video)", func(s string) error {
 		if s == "" {
@@ -108,15 +117,22 @@ func runBenchmarks(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if *count < 1 || flags.NArg() != 0 {
 		return errors.New("expected -count >= 1 and no positional arguments")
 	}
+	if *playback && *video {
+		return errors.New("choose either -playback or -e2e-video")
+	}
 	packages := make(map[string]bool)
 	goArgs := []string{"test", "-mod=readonly", "-p=1", "-run=^$", "-benchmem", "-count=" + strconv.Itoa(*count)}
-	selected := benchmarkPackages
+	suite, selected := "default", benchmarkPackages
 	if *video {
-		selected = []string{"./internal/player"}
+		suite, selected = "e2e-video", []string{"./internal/player"}
 		goArgs = append(goArgs, "-v", "-bench=^"+videoBenchmark)
 		benchtime = cmp.Or(benchtime, "3x")
 	} else {
-		goArgs = append(goArgs, "-bench=.", "-skip=^"+videoBenchmark)
+		pattern := "."
+		if *playback {
+			suite, selected, pattern = "playback", playbackPackages, playbackPattern
+		}
+		goArgs = append(goArgs, "-bench="+pattern, "-skip=^"+videoBenchmark)
 		benchtime = cmp.Or(benchtime, "1s")
 	}
 	goArgs = append(goArgs, "-benchtime="+benchtime)
@@ -145,6 +161,12 @@ func runBenchmarks(ctx context.Context, args []string, stdout, stderr io.Writer)
 		if baseline.GOOS != runtime.GOOS || baseline.GOARCH != runtime.GOARCH {
 			return fmt.Errorf("baseline is for %s/%s, running on %s/%s", baseline.GOOS, baseline.GOARCH, runtime.GOOS, runtime.GOARCH)
 		}
+		if baseline.Suite != "" && baseline.Suite != suite {
+			return fmt.Errorf("baseline suite %q differs from %q", baseline.Suite, suite)
+		}
+		if baseline.Benchtime != "" && baseline.Benchtime != benchtime {
+			return fmt.Errorf("baseline uses -benchtime=%s, running with %s", baseline.Benchtime, benchtime)
+		}
 	}
 
 	var raw bytes.Buffer
@@ -166,6 +188,7 @@ func runBenchmarks(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return errors.New("Go produced no benchmark samples")
 	}
 	current.Version, current.GoVersion = baselineVersion, runtime.Version()
+	current.Suite, current.Benchtime, current.Count, current.Procs = suite, benchtime, *count, runtime.GOMAXPROCS(0)
 	if *size {
 		current.Sizes, err = measureBinaries(ctx, stdout, stderr)
 		if err != nil {
@@ -243,7 +266,7 @@ func parseBenchmarks(r io.Reader) (benchmarkRun, error) {
 		video := strings.HasPrefix(sample.Name, videoBenchmark)
 		for i := 2; i < len(fields); i += 2 {
 			unit := fields[i+1]
-			if !video && unit != "ns/op" && unit != "B/op" && unit != "allocs/op" && unit != "MB/s" {
+			if !video && unit != "ns/op" && unit != "B/op" && unit != "allocs/op" && unit != "MB/s" && unit != "cpu-us/op" {
 				continue
 			}
 			value, err := strconv.ParseFloat(fields[i], 64)

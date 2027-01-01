@@ -8,7 +8,54 @@ In v2, entry runs globally if globalEntry is absent. Declare globalEntry for sha
 
 Localize display strings with $t:key and declare i18n.defaultLocale and i18n.dir in Info.json. Put flat key/value JSON catalogs such as en.json and zh-Hans.json in that directory. Manifest display labels, settings titles, and source fields can use the same keys. Scripts can call beeplayer.i18n.t(key) and beeplayer.i18n.getLocale(). Listen to localeChanged to refresh mounted UI. Keep IDs and option values stable across translations. Localized README files can be placed at the plugin root (e.g. README.md, README.zh-Hans.md, README.ja.md, README.ko.md) or inside i18n.dir (e.g. locales/README.zh-Hans.md).
 
+Use description for a short overview and changelog for this version’s plain-text release notes. Both accept $t: labels. List up to eight different bundle-relative PNG/JPEG paths in screenshots, for example ["screenshots/home.png"]. Each file must be at most 4 MiB, 4096 pixels per side and 8,847,360 pixels total. check and pack validate the images. release-info exports the default-locale description, notes and compact JPEG data URIs for the selected release. Keep the original paths in manifest and the full catalog under 8 MiB.
+
 Set icon to a bundle-relative PNG or JPEG, for example assets/icon.png. The app uses it in installed plugins and source cards. The bundled store reads the same Info.json field directly from the package. External catalogs can project the plugin icon by setting icon to a PNG or JPEG data URI. Icons may be at most 512 KiB and 1024 pixels in either dimension.
+
+Set the top-level `category` to `media-server`, `nas`, `cloud`, `online`, `scraper`, `subtitle` or `playback` for the store and installed list. Use `source` for generic file and protocol adapters. The `source` filter in MCP includes all source categories. The source picker uses a separate `configSchema.category`.
+
+## Compatibility and consent
+
+Use `hostCapabilities.required` for services the plugin cannot run without and `hostCapabilities.optional` for features with a fallback. Match the exact major version. Set `minBeePlayerVersion` to 1.3.18 or higher for required capabilities, `optionalPermissions`, or any static contribution guarded by `requiresCapability`. Keep `features` complete and use stable IDs across releases. Each item needs a localizable title and a `requires` array of declared capabilities. Use an empty array for a feature that only uses the base API.
+
+Declare required permissions in `permissions`. For optional download management declare `downloads.enqueue@1` in `hostCapabilities.optional` and `downloads` in `optionalPermissions`. Explain that the plugin can add, pause, and cancel tasks before requesting access. Only call `request` directly from a user action. A denial persists until the user changes it in Settings. Always handle revocation and missing services.
+
+```js
+const key = 'downloads.enqueue@1'
+function canDownload() { return beeplayer.capabilities?.has(key) === true }
+async function enableDownload() {
+  if (beeplayer.capabilities?.status(key) === 'needsConsent') {
+    return await beeplayer.capabilities.request(key)
+  }
+  return canDownload()
+}
+```
+
+| Capability | Permission |
+|---|---|
+| `agent.registerTool@1` | `agent-extend` |
+| `danmaku.replace@1` | `beeplayer-danmaku` |
+| `downloads.enqueue@1` | `downloads` |
+| `extman.call@1` | `extman-call` |
+| `library.query@1` | `library-read` |
+| `mpv.shaders@1` | `mpv-shaders` |
+| `player.control@1` | `playback-control` |
+| `player.skipSegments@1` | `playback-control` |
+| `player.snapshot@1` | `playback-read` |
+| `stage.hud@1` | `ui-slots` |
+| `store.cast@1` | `network-request` |
+| `theme.styles@1` | `theme-override` |
+| `transcript.getCues@1` | `transcript-read` |
+| `ui.layout@1` | `ui-modify` |
+| `ui.render@1` | `ui-slots` |
+| `utils.exec@1` | `exec` |
+| `vfs.catalog@1` | `beeplayer-source` |
+| `vfs.registerProvider@1` | `beeplayer-source` |
+| `windows.open@1` | `ui-windows` |
+
+Use `danmaku.replace@1` for `beeplayer.danmaku.push(rows, {replace:true})`. An empty array clears only the calling plugin’s track. With `player.skipSegments@1`, check `snapshot.skipSegments` and pass `{generation:snapshot.generation, segments:[{kind:'intro',start:0,end:60}]}` to `beeplayer.player.control('setSkipSegments', options)`. Release the returned registration when replacing or clearing markers. The `store.cast@1` companion is reserved for BeePlayer’s official Cast package.
+
+## Manifest fields
 
 Set contributes.welcomeNav[].route to a local route and surface.mode to sdui or webview. Supply a local HTML entry for webview. Use a stable contribution id and a before:builtin:… or after:builtin:… anchor. Keep settings keys unique across sections. Store tokens through beeplayer.secrets.
 
@@ -17,6 +64,13 @@ interface Author {
   email?: string;
   name: string;
   url?: string;
+}
+interface Layout {
+  navigation?: "auto" | "left" | "right" | "bottom";
+  pagePadding?: number;
+  playerSidebar?: "auto" | "left" | "right";
+  railWidth?: number;
+  shelfGap?: number;
 }
 interface Placement {
   anchor?: string;
@@ -31,7 +85,7 @@ interface SurfaceSpec {
 }
 interface Contribution {
   anchor?: string;
-  base?: string;
+  base?: "dark" | "light";
   command?: string;
   defaultShortcut?: string;
   file?: string;
@@ -40,10 +94,12 @@ interface Contribution {
   id?: string;
   kind?: "insert" | "augment" | "hide" | "reorder" | "replace";
   label?: string;
+  layout?: Layout;
   name?: string;
   overflowPriority?: number;
   path?: string;
   placement?: Placement;
+  requiresCapability?: string;
   route?: string;
   showInSidebar?: boolean;
   slot?: SlotID;
@@ -51,6 +107,7 @@ interface Contribution {
   surface?: SurfaceSpec;
   targetAnchor?: string;
   title?: string;
+  tokens?: BPThemeTokens;
   topLevel?: boolean;
   when?: string;
 }
@@ -64,6 +121,14 @@ interface Contributes {
   themes?: Contribution[];
   welcomeHomeSections?: Contribution[];
   welcomeNav?: Contribution[];
+}
+interface Feature {
+  requires: string[];
+  title: string;
+}
+interface CapabilityRequirements {
+  optional?: string[];
+  required?: string[];
 }
 interface I18n {
   defaultLocale?: string;
@@ -108,13 +173,17 @@ interface SettingsItem {
   description?: string;
   key?: string;
   keywords?: string[];
+  linkLabel?: string;
+  linkUrl?: string;
   max?: number;
   min?: number;
   options?: unknown[];
   placeholder?: string;
+  sensitive?: boolean;
   step?: number;
+  syncable?: boolean;
   title?: string;
-  type: "toggle" | "select" | "input" | "textarea" | "secret" | "path" | "button" | "color" | "number" | "slider" | "collection-list";
+  type: "toggle" | "select" | "input" | "textarea" | "secret" | "path" | "button" | "color" | "number" | "slider" | "collection-list" | "note";
 }
 interface SettingsSection {
   id: string;
@@ -131,23 +200,28 @@ interface Manifest {
   author: Author;
   beeplayerApiVersion: 1 | 2;
   category?: string;
+  changelog?: string;
   contributes?: Contributes;
   dependencies?: Record<string, string>;
   description?: string;
   entry: string;
+  features?: Record<string, Feature>;
   ghRepo?: string;
   ghVersion?: number;
   globalEntry?: string;
   helpPage?: string;
+  hostCapabilities?: CapabilityRequirements;
   i18n?: I18n;
   icon?: string;
   identifier: string;
   minBeePlayerVersion?: string;
   name: string;
+  optionalPermissions?: ("downloads")[];
   permissions?: Permission[];
   preferenceDefaults?: Record<string, unknown>;
   preferencesPage?: string;
   requiredExtensions?: RequiredExtension[];
+  screenshots?: string[];
   settingsSchema?: SettingsSchema;
   sidebarTab?: Record<string, string>;
   subtitleProviders?: Record<string, string>[];

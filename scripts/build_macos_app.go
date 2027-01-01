@@ -23,6 +23,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/nexmoe/BeePlayer/internal/buildversion"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/scripts/medialicense"
 )
@@ -36,7 +37,7 @@ const (
 func main() {
 	out := flag.String("out", "build/BeePlayer.app", "output app bundle")
 	arch := flag.String("arch", runtime.GOARCH, "target architecture (arm64 or amd64)")
-	version := flag.String("version", "1.3.17", "BeePlayer version")
+	version := flag.String("version", buildversion.Default, "BeePlayer version")
 	requireLGPL := flag.Bool("require-lgpl", false, "require LGPL verification when packaging (enable for release and Store builds)")
 	verifyLGPL := flag.Bool("verify-lgpl", false, "verify the target media libraries or the Frameworks of a supplied .app without building")
 	stageMedia := flag.String("stage-media", "", "stage media in an existing MyGo .app before signing")
@@ -161,6 +162,9 @@ func buildBundle(out, arch, version string, requireLGPL bool) error {
 	}
 	if err := copyNotices(resources, mediaDir); err != nil {
 		return err
+	}
+	if err := os.CopyFS(resources, os.DirFS("assets/apple")); err != nil {
+		return fmt.Errorf("package localized permissions: %w", err)
 	}
 	hasCatalog, err := makeIcon(work, resources)
 	if err != nil {
@@ -609,9 +613,9 @@ var infoPlist = template.Must(template.New("Info.plist").Parse(`<?xml version="1
   <key>CFBundleVersion</key><string>{{.Version | html}}</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>BeePlayer connects to local media servers and discovers nearby devices to speed up iCloud sync.</string>
+  <string>BeePlayer connects to media servers, finds nearby TVs for casting, and discovers devices for iCloud sync.</string>
   <key>NSBonjourServices</key>
-  <array><string>_beeplayer-sync._udp</string></array>
+  <array><string>_beeplayer-sync._udp</string><string>_googlecast._tcp</string><string>_airplay._tcp</string></array>
   <key>LSMinimumSystemVersion</key><string>` + minimumSystemVersion + `</string>
   <key>CFBundleURLTypes</key>
   <array>

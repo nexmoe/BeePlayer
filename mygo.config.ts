@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const media = (ext: string[], name: string, mimeType: string) => ({
@@ -115,9 +115,13 @@ const useRoundedDesktopIcon =
   buildPlatform.startsWith("windows") ||
   buildPlatform.startsWith("linux") ||
   Boolean(windowsMedia);
-const version = process.env.BEEPLAYER_VERSION || "1.3.17";
+const version = process.env.BEEPLAYER_VERSION || readFileSync("internal/buildversion/VERSION", "utf8").trim();
 const bundleVersion = version.split(/[-+]/, 1)[0];
+const appleLocalizations = ["en", "zh-Hans", "ja", "ko"];
 const resources = ["LICENSE", "THIRD_PARTY_LICENSES.md"];
+if (!buildPlatform || /^(darwin|mac|ios)/.test(buildPlatform)) {
+  resources.push(...appleLocalizations.map((tag) => `assets/apple/${tag}.lproj`));
+}
 
 if (macMedia) {
   resources.push(`deps/darwin-${macMediaArch}/MediaNotices`);
@@ -233,10 +237,10 @@ export default {
     ...(macEntitlements && { entitlements: macEntitlements }),
     infoPlist: {
       NSLocalNetworkUsageDescription:
-        "BeePlayer connects to local media servers and discovers nearby devices to speed up iCloud sync.",
-      NSBonjourServices: ["_beeplayer-sync._udp"],
+        "BeePlayer connects to media servers, finds nearby TVs for casting, and discovers devices for iCloud sync.",
+      NSBonjourServices: ["_beeplayer-sync._udp", "_googlecast._tcp", "_airplay._tcp"],
       CFBundleDevelopmentRegion: "en",
-      CFBundleLocalizations: ["en", "zh-Hans", "ja", "ko"],
+      CFBundleLocalizations: appleLocalizations,
       UTExportedTypeDeclarations: exportedTypes,
       UTImportedTypeDeclarations: importedTypes,
       ...(bundleVersion !== version && {
@@ -276,7 +280,7 @@ export default {
     },
     infoPlist: {
       CFBundleDevelopmentRegion: "en",
-      CFBundleLocalizations: ["en", "zh-Hans", "ja", "ko"],
+      CFBundleLocalizations: appleLocalizations,
       UTExportedTypeDeclarations: exportedTypes,
       UTImportedTypeDeclarations: importedTypes,
       UIFileSharingEnabled: true,

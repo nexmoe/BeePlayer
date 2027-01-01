@@ -80,8 +80,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Lint translations on the tagged commit
+        run: go test -count=1 ./internal/i18n/...
       - run: go vet ./...
-      - run: go test -count=1 ./internal/i18n/... ./scripts/medialicense/...
+      - name: Verify the plugin SDK and plugin compatibility before packaging
+        run: |
+          go run ./cmd/beeplayer-plugin docs export --check
+          go test -count=1 ./internal/plugin/... ./internal/plugincmd ./cmd/beeplayer-plugin
+          go test -count=1 ./internal/app ./internal/ui/settings -run '^Test(PluginCapabilityConsent|SyncV2PluginCompatibility|DesktopMCPPluginFullSuite|PluginCompatibilityDialog|BeePluginDrop|FailedPluginUpgradeKeepsErrorVisible|OpenBeePluginOpensDetailsDialogForUserInstallAndUpgrade)$'
+      - run: go test -count=1 ./scripts/medialicense/...
       - name: Create or reuse the draft release
         id: release
         env:
@@ -322,6 +329,10 @@ jobs:
               test -s "$dist/BeePlayer.app/Contents/Resources/AppIcon.icns"
               test -s "$dist/BeePlayer.app/Contents/Frameworks/libSqlitecore.dylib"
               plutil -lint "$dist/BeePlayer.app/Contents/Info.plist"
+              for locale in en zh-Hans ja ko; do
+                strings="$dist/BeePlayer.app/Contents/Resources/$locale.lproj/InfoPlist.strings"
+                plutil -extract NSLocalNetworkUsageDescription raw -o - "$strings" | grep -F BeePlayer
+              done
               codesign --verify --deep --strict "$dist/BeePlayer.app"
               go run ./scripts/build_macos_app.go -arch arm64 -verify-lgpl "$dist/BeePlayer.app"
               "$bin/BeePlayer" --version | grep -F "BeePlayer $BEEPLAYER_VERSION ("

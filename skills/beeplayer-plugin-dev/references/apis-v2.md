@@ -9,6 +9,7 @@ Check beeplayer.apiVersion >= 2 before using v2. Register providers globally. Us
 | `beeplayer.agent` | agent-extend | registerTool |
 | `beeplayer.app` | implicit | getLocale, getPlatform, getVersion, listWindows, on, onLocaleChanged, onThemeChanged, onWindowClosed, onWindowFocused, onWindowOpened |
 | `beeplayer.app` | ui-windows | focusWindow, navigate |
+| `beeplayer.capabilities` | implicit | has, request, status |
 | `beeplayer.commands` | commands | execute, register, unregister |
 | `beeplayer.console` | implicit | debug, error, info, log, trace, warn |
 | `beeplayer.core` | implicit | getChapters, getHistory, getVersion, open, pause, playChapter, resume, seek, seekTo, setSpeed, setUIVisibility, stop |
@@ -50,7 +51,8 @@ Check beeplayer.apiVersion >= 2 before using v2. Register providers globally. Us
 | `beeplayer.theme` | theme-override | override, patch, register, registerTheme, reset |
 | `beeplayer.transcript` | transcript-read | getCues, getCurrentCue, onActiveCueChanged, onCueChange |
 | `beeplayer.transcript` | transcript-write | clearAnnotations, registerProvider, setAnnotations, setTranslations |
-| `beeplayer.ui` | ui-modify | modifySlot, removeSlot |
+| `beeplayer.ui` | implicit | getLayout |
+| `beeplayer.ui` | ui-modify | modifySlot, removeSlot, resetLayout, setLayout |
 | `beeplayer.ui` | ui-slots | mount, patch, registerSurface, render |
 | `beeplayer.utils` | exec | exec |
 | `beeplayer.utils` | file-system | fileInPath, resolvePath |
@@ -71,7 +73,11 @@ Declare `library.layout.preset` as media, minimal or empty. Contributions in `we
 
 ### Home sections
 
-Add up to six native sections per subscription through `library.layout.slots["welcome.home.sections"]`. Each insert requires `ui-slots` and `queryCatalog`. The host passes the section category as `req.category`. Use the implicit `all` or a value from `library.catalog.categories` such as `movies`, `series`, `videos` or `category:trending`. Declare custom IDs in `library.categories` too.
+Declare up to 64 mutations per slot through `library.layout.slots["welcome.home.sections"]`. Each insert requires `ui-slots` and `queryCatalog`. The host passes the section category as `req.category`. Use the implicit `all` or a value from `library.catalog.categories` such as `movies`, `series`, `videos` or `category:trending`. Declare custom IDs in `library.categories` too.
+
+For a standalone Home plugin set `library.catalog.homeOnly: true`, `layout.preset: "empty"` and `scan: false`. Register a single provider without subscription fields, library tabs, filters, search or scan callbacks. Home and details still use `queryCatalog` and `getCatalogDetail`. Return `episodes: []` and a localized `unavailableReason` for metadata-only titles. Include stable external IDs, type, year and original title so the host can match other sources.
+
+A `collection-list` default can point to a `$t:key` containing newline-separated collection IDs in locale-specific order. Resolve the key with `beeplayer.i18n.t` in the plugin. The settings editor saves an empty name for unchanged translated presets. Preserve custom names, an explicitly empty list and per-item presentation. Reset restores the default key. Use `ctx.app.setLocale("ja")` before or after activation in plugin tests.
 
 Only Home inserts accept `presentation`. Omit it or use `"shelf"` for a horizontal row of up to 12 posters. Use `"ranking"` for a chart card previewing the first five results in provider order. Charts next to each other after slot resolution share a row. Each chart loads and retries independently. Selecting a chart title opens its scrollable list on Home and requests more results using `nextCursor`. Selecting an item opens its details.
 

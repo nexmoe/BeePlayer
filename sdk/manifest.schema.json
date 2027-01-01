@@ -18,6 +18,27 @@
       ],
       "type": "object"
     },
+    "CapabilityRequirements": {
+      "properties": {
+        "optional": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)*@[1-9][0-9]*$",
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "required": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)*@[1-9][0-9]*$",
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
     "CollectionListConfig": {
       "properties": {
         "addLabel": {
@@ -162,6 +183,10 @@
           "type": "string"
         },
         "base": {
+          "enum": [
+            "dark",
+            "light"
+          ],
           "type": "string"
         },
         "command": {
@@ -196,6 +221,9 @@
         "label": {
           "type": "string"
         },
+        "layout": {
+          "$ref": "#/$defs/Layout"
+        },
         "name": {
           "minLength": 1,
           "type": "string"
@@ -208,6 +236,10 @@
         },
         "placement": {
           "$ref": "#/$defs/Placement"
+        },
+        "requiresCapability": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)*@[1-9][0-9]*$",
+          "type": "string"
         },
         "route": {
           "type": "string"
@@ -346,6 +378,65 @@
         "title": {
           "type": "string"
         },
+        "tokens": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "enum": [
+              "brand",
+              "button.background",
+              "button.foreground",
+              "button.padding",
+              "button.radius",
+              "canvas",
+              "card.background",
+              "card.foreground",
+              "card.padding",
+              "card.radius",
+              "cardBg",
+              "cardBorder",
+              "danger",
+              "density",
+              "dialog.background",
+              "dialog.foreground",
+              "dialog.padding",
+              "dialog.radius",
+              "fontFamily",
+              "fontSizeScale",
+              "fontWeight",
+              "hairline",
+              "hoverBg",
+              "iconScale",
+              "iconStyle",
+              "input.background",
+              "input.foreground",
+              "input.padding",
+              "input.radius",
+              "material",
+              "motionScale",
+              "mutedBg",
+              "positive",
+              "poster.background",
+              "poster.foreground",
+              "poster.padding",
+              "poster.radius",
+              "radiusScale",
+              "sidebar.background",
+              "sidebar.foreground",
+              "sidebar.padding",
+              "sidebar.radius",
+              "sidebarBg",
+              "sidebarBorder",
+              "spacingScale",
+              "textMuted",
+              "textPrimary",
+              "textSecondary",
+              "warning"
+            ]
+          },
+          "type": "object"
+        },
         "topLevel": {
           "type": "boolean"
         },
@@ -355,6 +446,27 @@
       },
       "type": "object"
     },
+    "Feature": {
+      "properties": {
+        "requires": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)*@[1-9][0-9]*$",
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "title": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "requires"
+      ],
+      "type": "object"
+    },
     "I18n": {
       "properties": {
         "defaultLocale": {
@@ -362,6 +474,44 @@
         },
         "dir": {
           "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Layout": {
+      "additionalProperties": false,
+      "properties": {
+        "navigation": {
+          "enum": [
+            "auto",
+            "left",
+            "right",
+            "bottom"
+          ],
+          "type": "string"
+        },
+        "pagePadding": {
+          "maximum": 48,
+          "minimum": 12,
+          "type": "number"
+        },
+        "playerSidebar": {
+          "enum": [
+            "auto",
+            "left",
+            "right"
+          ],
+          "type": "string"
+        },
+        "railWidth": {
+          "maximum": 112,
+          "minimum": 64,
+          "type": "number"
+        },
+        "shelfGap": {
+          "maximum": 48,
+          "minimum": 8,
+          "type": "number"
         }
       },
       "type": "object"
@@ -409,20 +559,29 @@
       "type": "object"
     },
     "SettingsItem": {
-      "anyOf": [
-        {
-          "required": [
-            "key"
-          ]
-        },
-        {
-          "properties": {
-            "type": {
-              "const": "button"
+      "else": {
+        "anyOf": [
+          {
+            "required": [
+              "key"
+            ]
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "button"
+              }
             }
           }
+        ]
+      },
+      "if": {
+        "properties": {
+          "type": {
+            "const": "note"
+          }
         }
-      ],
+      },
       "properties": {
         "action": {
           "type": "string"
@@ -443,6 +602,12 @@
           },
           "type": "array"
         },
+        "linkLabel": {
+          "type": "string"
+        },
+        "linkUrl": {
+          "type": "string"
+        },
         "max": {
           "type": "number"
         },
@@ -456,8 +621,14 @@
         "placeholder": {
           "type": "string"
         },
+        "sensitive": {
+          "type": "boolean"
+        },
         "step": {
           "type": "number"
+        },
+        "syncable": {
+          "type": "boolean"
         },
         "title": {
           "type": "string"
@@ -474,7 +645,8 @@
             "color",
             "number",
             "slider",
-            "collection-list"
+            "collection-list",
+            "note"
           ],
           "minLength": 1,
           "type": "string"
@@ -483,6 +655,22 @@
       "required": [
         "type"
       ],
+      "then": {
+        "properties": {
+          "default": {
+            "type": "null"
+          },
+          "key": {
+            "const": ""
+          },
+          "title": {
+            "pattern": "\\S"
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
       "type": "object"
     },
     "SettingsPage": {
@@ -733,6 +921,9 @@
         },
         "type": "array"
       },
+      "changelog": {
+        "type": "string"
+      },
       "contributes": {
         "$ref": "#/$defs/Contributes"
       },
@@ -745,6 +936,18 @@
         },
         "type": "object"
       },
+      "features": {
+        "additionalProperties": {
+          "$ref": "#/$defs/Feature"
+        },
+        "propertyNames": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+        },
+        "type": "object"
+      },
+      "hostCapabilities": {
+        "$ref": "#/$defs/CapabilityRequirements"
+      },
       "i18n": {
         "$ref": "#/$defs/I18n"
       },
@@ -752,11 +955,33 @@
         "pattern": "^v?[0-9]+(?:\\.[0-9]+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
         "type": "string"
       },
+      "optionalPermissions": {
+        "items": {
+          "enum": [
+            "downloads"
+          ],
+          "type": "string"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
       "requiredExtensions": {
         "items": {
           "$ref": "#/$defs/RequiredExtension"
         },
         "type": "array"
+      },
+      "screenshots": {
+        "items": {
+          "not": {
+            "pattern": "(?:^|/)\\.{1,2}(?:/|$)"
+          },
+          "pattern": "^(?:[^/:\\\\]+/)*[^/:\\\\]*\\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg])$",
+          "type": "string"
+        },
+        "maxItems": 8,
+        "type": "array",
+        "uniqueItems": true
       },
       "settingsSchema": {
         "$ref": "#/$defs/SettingsSchema"
