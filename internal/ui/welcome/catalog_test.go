@@ -311,6 +311,75 @@ func TestCatalogSharedSearchAndSlotNarrow(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
+func TestCatalogFilterChipsStayInPlaceAcrossQueries(t *testing.T) {
+	w, f, tt := catalogFixture(t, 1440, []CatalogSource{catalogFixtureSource("A", "anim")}, []MediaCard{
+		{ID: "local", SourceID: "nas", Title: "Local documentary", Kind: MediaMovie, Genres: []string{"Documentary"}, Countries: []string{"GB"}},
+	})
+	first := nextCatalogCall(t, f.requests)
+	first.reply <- CatalogPage{Items: []MediaCard{
+		{ID: "catalog:1", SourceID: "A", Title: "Crime story", Kind: MediaMovie, Genres: []string{"Mystery"}, Countries: []string{"US"}},
+		{ID: "catalog:2", SourceID: "A", Title: "Unsolved case", Kind: MediaMovie, Genres: []string{"Mystery"}, Countries: []string{"US"}},
+		{ID: "catalog:3", SourceID: "A", Title: "Comedy special", Kind: MediaMovie, Genres: []string{"Comedy"}, Countries: []string{"CA"}},
+	}}
+	waitUntilWelcome(t, tt, func() bool { return tt.HasExactText("Comedy special") }, "unfiltered catalog")
+
+	names := []string{"Genre All", "Mystery", "Comedy", "Documentary", "Region All",
+		localizeLibraryRegion("US"), localizeLibraryRegion("CA"), localizeLibraryRegion("GB")}
+	positions := make(map[string]ui.Rect, len(names))
+	for _, name := range names {
+		positions[name] = findButtonUnclipped(t, tt, name)
+	}
+	checkPositions := func(stage string) {
+		t.Helper()
+		for _, name := range names {
+			want := positions[name].Center()
+			got, ok := tt.Find(name)
+			if !ok {
+				t.Errorf("%s: %q disappeared", stage, name)
+			} else if center := got.Center(); abs32(center.X-want.X) > 0.01 || abs32(center.Y-want.Y) > 0.01 {
+				t.Errorf("%s: %q moved from %v to %v", stage, name, want, center)
+			}
+		}
+	}
+
+	clickLibraryOption(t, tt, "Mystery")
+	filtered := nextCatalogCall(t, f.requests)
+	if filtered.req.Genre != "Mystery" || w.libraryGenre.Peek() != "Mystery" {
+		t.Fatalf("selected genre did not reach the catalog: %+v", filtered.req)
+	}
+	checkPositions("while loading")
+	filtered.reply <- CatalogPage{Items: []MediaCard{
+		{ID: "catalog:4", SourceID: "A", Title: "Another mystery", Kind: MediaMovie, Genres: []string{"Mystery", "Drama"}, Countries: []string{"US"}},
+	}}
+	waitUntilWelcome(t, tt, func() bool { return tt.HasExactText("Another mystery") }, "filtered catalog")
+	if tt.HasExactText("Comedy special") || tt.HasExactText("Local documentary") {
+		t.Fatal("results were not filtered")
+	}
+	checkPositions("after loading")
+	findButtonUnclipped(t, tt, "Drama")
+
+	clickLibraryOption(t, tt, localizeLibraryRegion("US"))
+	region := nextCatalogCall(t, f.requests)
+	if region.req.Genre != "Mystery" || region.req.Region != "US" {
+		t.Fatalf("genre and region were not combined: %+v", region.req)
+	}
+	checkPositions("after selecting a region")
+
+	clickLibraryOption(t, tt, "Mystery")
+	cleared := nextCatalogCall(t, f.requests)
+	if cleared.req.Genre != "" || cleared.req.Region != "US" {
+		t.Fatalf("clearing the same chip did not preserve the region: %+v", cleared.req)
+	}
+	checkPositions("after clearing")
+
+	w.selectCatalogSource(indexScope)
+	tt.Frame()
+	if !tt.HasExactText("Local documentary") || tt.HasExactText("Drama") || tt.HasExactText("Mystery") {
+		t.Fatalf("online filter choices survived switching to the local index: %v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}
+
 func TestCatalogPageRetryScrollAndReload(t *testing.T) {
 	// user browses the library without a refresh button and can retry a failed page.
 	// Given local and online titles in the same library.

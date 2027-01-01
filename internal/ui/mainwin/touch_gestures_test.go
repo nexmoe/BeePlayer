@@ -392,9 +392,13 @@ func TestTouchGestureDoubleTapAccumulation(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
+	dispatched := 0
 	tap := func(x, y float32, clicks int) {
 		mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: clicks, Window: ui.Point{X: x, Y: y}})
 		mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerRelease, Button: 0, Clicks: clicks, Window: ui.Point{X: x, Y: y}})
+		// Advancing the UI clock alone does not run the player's seek worker.
+		dispatched++
+		backend.waitSeekCount(t, dispatched)
 	}
 
 	// Left double-tap (< 30%) accumulates -10s -> -20s -> -30s within 650ms without side prompt overlays.
@@ -778,15 +782,16 @@ func TestMobileLandscapeUniformOuterMarginsAndSingleItemChrome(t *testing.T) {
 		t.Fatalf("landscape 951x669 outer margins = (T=%.1f R=%.1f B=%.1f L=%.1f), want uniform (20, 20, 20, 20)",
 			topGap, rightGap, bottomGap, leftGap)
 	}
-	if math.Abs(float64(sliderRect.X-20)) > 1 {
-		t.Fatalf("PlaySlider should start at left outer margin 20, got %+v", sliderRect)
+	if math.Abs(float64(sliderRect.X-20)) > 1 || math.Abs(float64(951-(sliderRect.X+sliderRect.W)-20)) > 1 {
+		t.Fatalf("PlaySlider should span both 20 DIP outer margins, got %+v", sliderRect)
 	}
 	netRect, okNet := tt.Find("Network Info")
 	if !okNet {
 		t.Fatalf("expected steady Network Info button on active network stream, texts=%v", tt.Texts())
 	}
-	if rightGap := 951 - (netRect.X + netRect.W); math.Abs(float64(rightGap-20)) > 1 {
-		t.Fatalf("network speed button right edge should align at outer margin 20, got rightGap=%.1f rect=%+v", rightGap, netRect)
+	settingsRect, okSettings := tt.Find("Quick Settings")
+	if !okSettings || netRect.X < 951/2 || netRect.X+netRect.W > settingsRect.X || netRect.Y < oscRow.Y || netRect.Y+netRect.H > oscRow.Y+oscRow.H {
+		t.Fatalf("network speed should be in the bottom-right controls: net=%+v settings=%+v row=%+v", netRect, settingsRect, oscRow)
 	}
 	if _, hasPrev := tt.Find("Previous Item"); hasPrev {
 		t.Fatal("did not expect Previous Item button for single-item playlist")
@@ -812,16 +817,17 @@ func TestMobileLandscapeUniformOuterMarginsAndSingleItemChrome(t *testing.T) {
 func TestTouchLongPressSpeedSyncsWithDesktopConfigAndShowsSingleIndicator(t *testing.T) {
 	mw, core, _ := newEmbeddedTestPlayer(t)
 	mw.goos = "ios"
+	const holdSpeed = 4.25
 	_ = mw.cfg.Set(config.KeyEnableOSD, true)
 	_ = mw.cfg.Set(config.KeyArrowHoldSpeedEnabled, true)
-	_ = mw.cfg.Set(config.KeyArrowHoldSpeedForward, 3.0)
+	_ = mw.cfg.Set(config.KeyArrowHoldSpeedForward, holdSpeed)
 	core.Info.Update(func(s *player.Snapshot) { s.Speed = 1.0 })
 
 	tt := ui.NewTester(mw.EmbeddedView(), 402, 874)
 	defer tt.Close()
 	tt.Frame()
 
-	// 1. Long-press uses desktop's configured KeyArrowHoldSpeedForward (3.0x)
+	// 1. Long-press uses desktop's configured KeyArrowHoldSpeedForward
 	//    and shows ONLY ONE top-center speed indicator (no duplicate OSD Toast).
 	mw.handleStagePointer(ui.PointerEvent{Kind: ui.PointerPress, Button: 0, Clicks: 1, Window: ui.Point{X: 201, Y: 420}})
 	tt.Advance(450 * time.Millisecond)
@@ -830,11 +836,11 @@ func TestTouchLongPressSpeedSyncsWithDesktopConfigAndShowsSingleIndicator(t *tes
 	if !mw.IsTouchTempSpeed2xActive() {
 		t.Fatal("expected mobile long-press temporary speed active")
 	}
-	if got := core.Info.Snapshot().Speed; math.Abs(got-3.0) > 0.01 {
-		t.Fatalf("playback speed during long-press = %.2f, want synced desktop config 3.0", got)
+	if got := core.Info.Snapshot().Speed; math.Abs(got-holdSpeed) > 0.01 {
+		t.Fatalf("playback speed during long-press = %.2f, want synced desktop config %.2f", got, holdSpeed)
 	}
-	if !tt.HasText("3x >>") {
-		t.Fatalf("expected synced '3x >>' capsule rendered, texts=%v", tt.Texts())
+	if !tt.HasText("4.25x >>") {
+		t.Fatalf("expected synced '4.25x >>' capsule rendered, texts=%v", tt.Texts())
 	}
 	if _, hasDupOSD := tt.Find("OSD Toast"); hasDupOSD {
 		t.Fatalf("expected NO duplicate OSD Toast alongside mobile temporary speed capsule, texts=%v", tt.Texts())

@@ -71,7 +71,7 @@ func (idx *welcomeLibraryIndex) retiredCatalogItems(providers libraryProviders) 
 	referenced := func(id string) bool { _, ok := idx.progress[id]; return ok || idx.favorites[id] || keep[id] }
 	for _, file := range idx.allFiles {
 		id := file.ItemID
-		if ep := idx.episodeByID[file.EpisodeID]; ep != nil {
+		if ep := idx.lookupEpisode(file.EpisodeID); ep != nil {
 			id = ep.SeriesID
 		}
 		if id == "" || keep[id] {
@@ -97,7 +97,7 @@ func (idx *welcomeLibraryIndex) retiredCatalogFile(file *library.MediaFile, hidd
 	if hidden == nil {
 		return false
 	}
-	if ep := idx.episodeByID[file.EpisodeID]; ep != nil {
+	if ep := idx.lookupEpisode(file.EpisodeID); ep != nil {
 		return hidden[ep.SeriesID]
 	}
 	return hidden[file.ItemID]

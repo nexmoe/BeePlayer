@@ -562,6 +562,8 @@ func TestPluginPosterCardBadgesAndContextMenu(t *testing.T) {
 	}
 
 	// Right-click Dune: Part Two -> choose plugin context menu item -> fires OnPluginAction with mediaId
+	w.scrollFor(NavHome).ScrollTo(0, 150)
+	tt.Frame()
 	if err := tt.RightClick("Dune: Part Two"); err != nil {
 		t.Fatalf("RightClick Dune: Part Two failed: %v", err)
 	}

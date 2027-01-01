@@ -320,6 +320,25 @@ func TestTranscriptLoaderEmbeddedSelectorAndCache(t *testing.T) {
 	}
 }
 
+func TestTranscriptCacheEvictsByBytes(t *testing.T) {
+	loader := newTranscriptLoader(nil)
+	loader.customF = func(_ context.Context, _ string, _ model.Track, _ []model.Track, _ string, _ []string) ([]subtitle.Cue, error) {
+		return []subtitle.Cue{{Text: strings.Repeat("x", maxTranscriptCacheBytes/2)}}, nil
+	}
+	track := model.Track{ID: 1}
+	for _, path := range []string{"/movies/a.mkv", "/movies/b.mkv"} {
+		if cues, err := loader.load(t.Context(), path, track, nil, "auto", nil, false); err != nil || len(cues) != 1 {
+			t.Fatalf("load %s: %d cues, %v", path, len(cues), err)
+		}
+	}
+	if _, _, hit := loader.peekCache("/movies/a.mkv", track, "auto"); hit {
+		t.Fatal("old track exceeded the byte budget")
+	}
+	if _, _, hit := loader.peekCache("/movies/b.mkv", track, "auto"); !hit {
+		t.Fatal("latest track wasn't cached")
+	}
+}
+
 func TestTranscriptReopenUsesCacheWithoutLoadingFlash(t *testing.T) {
 	dir := t.TempDir()
 	subPath := filepath.Join(dir, "clip.vtt")
@@ -547,7 +566,7 @@ We keep every episode on the laptop first so search stays instant and offline.
 	_ = os.WriteFile(filepath.Join(bundleDir, "index.js"), []byte(""), 0o644)
 	pm, _ := plugin.NewManager(plugDir, plugin.InstanceOptions{})
 	t.Cleanup(func() { _ = pm.Close() })
-	_ = pm.Enable("com.bee.demo")
+	_ = pm.PrepareInstalled("com.bee.demo")
 
 	core2 := player.NewCore(2, player.CoreDeps{})
 	core2.Info.Update(func(sn *player.Snapshot) {

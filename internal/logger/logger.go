@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Level is the message severity (0=verbose, 1=debug, 2=warning, 3=error).
@@ -73,6 +74,7 @@ type Logger struct {
 	minLevel      Level
 	entries       []Entry
 	head, count   int
+	historyBytes  int
 	sessionEvents bool
 	// outputs is shared by producers and exclusive only during sink changes.
 	// Take it before mu. The writer goroutine never takes either lock.
@@ -85,6 +87,11 @@ type Logger struct {
 	subscribers map[uint64]func(Entry)
 	nextSubID   uint64
 }
+
+const (
+	maxLogMessageBytes = 16 << 10
+	maxLogHistoryBytes = 4 << 20
+)
 
 var defaultLogger = New(4000)
 
@@ -180,13 +187,23 @@ func (l *Logger) record(sub Subsystem, level Level, msg string, event bool) {
 		l.outputs.RUnlock()
 		return
 	}
-	entry := Entry{Time: time.Now(), Subsystem: sub.Name, Icon: sub.Icon, Level: level, Message: msg}
-	l.entries[(l.head+l.count)%len(l.entries)] = entry
-	if l.count == len(l.entries) {
-		l.head = (l.head + 1) % len(l.entries)
-	} else {
-		l.count++
+	if len(msg) > maxLogMessageBytes {
+		end := maxLogMessageBytes - len("…")
+		for !utf8.RuneStart(msg[end]) && end > maxLogMessageBytes-utf8.UTFMax-len("…") {
+			end--
+		}
+		msg = msg[:end] + "…"
 	}
+	entry := Entry{Time: time.Now(), Subsystem: sub.Name, Icon: sub.Icon, Level: level, Message: msg}
+	for l.count == len(l.entries) || (l.count > 0 && l.historyBytes+len(msg) > maxLogHistoryBytes) {
+		l.historyBytes -= len(l.entries[l.head].Message)
+		l.entries[l.head] = Entry{}
+		l.head = (l.head + 1) % len(l.entries)
+		l.count--
+	}
+	l.entries[(l.head+l.count)%len(l.entries)] = entry
+	l.count++
+	l.historyBytes += len(msg)
 
 	var subs []func(Entry)
 	if len(l.subscribers) != 0 {

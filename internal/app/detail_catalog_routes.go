@@ -238,10 +238,14 @@ func (b welcomeLibrary) matchingCatalogRoutes(idx *welcomeLibraryIndex, target d
 			continue
 		}
 		identity := idx.workIdentity(id, catalogDetailIdentity(v))
-		if ok, _ := target.match(identity); !ok {
+		ok, strong := target.match(identity)
+		if !ok {
 			continue
 		}
 		_, src, active := b.app.activeCatalog(v.record.SourceID)
+		if src.ExternalOnly && (!strong || v.externalUnavailable) {
+			continue
+		}
 		if active && (v.source.ID == "" || v.source == sourceVersion(src)) {
 			matches = append(matches, detailCatalogMatch{id, v, src})
 		}
@@ -304,7 +308,13 @@ func (b welcomeLibrary) catalogDetailRoutes(ctx context.Context, id string, seas
 func (b welcomeLibrary) discoverDetailRoutes(ctx context.Context, idx *welcomeLibraryIndex, target detailIdentity, title, originalTitle, id string, season int) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	b.visitCatalogMatches(ctx, idx, target, title, originalTitle, id, func(m detailCatalogMatch) bool {
+	b.visitCatalogCandidates(ctx, idx, target, title, originalTitle, id, true, func(m detailCatalogMatch) bool {
+		if m.src.ExternalOnly {
+			// The local index already matched the platform ID. It has no
+			// episode pages or playback routes to resolve.
+			b.app.media.changes.notifyUI()
+			return false
+		}
 		hasSeason := season == 0 || m.view.loadedSeasons[season] ||
 			slices.ContainsFunc(m.view.episodes, func(ep vfs.CatalogEpisode) bool { return ep.Season == season })
 		if len(m.view.episodes) > 0 && hasSeason && !m.view.anchored && m.view.nextCursor == "" && m.view.seasonCursors[season] == "" {
@@ -351,6 +361,10 @@ func (b welcomeLibrary) discoverDetailRoutes(ctx context.Context, idx *welcomeLi
 // catalogs. Only the failed card is excluded during recovery. A provider can
 // expose several independent cards for the same work.
 func (b welcomeLibrary) visitCatalogMatches(ctx context.Context, idx *welcomeLibraryIndex, target detailIdentity, title, originalTitle, excludeID string, visit func(detailCatalogMatch) bool) {
+	b.visitCatalogCandidates(ctx, idx, target, title, originalTitle, excludeID, false, visit)
+}
+
+func (b welcomeLibrary) visitCatalogCandidates(ctx context.Context, idx *welcomeLibraryIndex, target detailIdentity, title, originalTitle, excludeID string, includeExternal bool, visit func(detailCatalogMatch) bool) {
 	if target.Kind != "movie" && target.Kind != "series" {
 		return
 	}
@@ -361,6 +375,12 @@ func (b welcomeLibrary) visitCatalogMatches(ctx context.Context, idx *welcomeLib
 	for _, m := range b.matchingCatalogRoutes(idx, target) {
 		if ctx.Err() != nil {
 			return
+		}
+		if m.src.ExternalOnly && !includeExternal {
+			continue
+		}
+		if m.src.ExternalOnly {
+			knownSource[m.src.ID] = true
 		}
 		if seen[m.id] {
 			continue
@@ -389,10 +409,23 @@ func (b welcomeLibrary) visitCatalogMatches(ctx context.Context, idx *welcomeLib
 	results := make(chan detailCatalogMatch)
 	var workers sync.WaitGroup
 	for _, src := range b.CatalogSources() {
+		if src.ExternalOnly && (!includeExternal || knownSource[src.ID]) {
+			continue
+		}
 		if !src.Search || excludeID == "" && knownSource[src.ID] {
 			continue
 		}
 		workers.Go(func() {
+			if src.ExternalOnly && (target.ExternalIDs["tmdb"] != "" || target.ExternalIDs["imdb"] != "") {
+				m, ok := b.lookupExternalMatch(ctx, src, target)
+				if ok {
+					select {
+					case results <- m:
+					case <-ctx.Done():
+					}
+				}
+				return
+			}
 			for _, query := range queries {
 				if ctx.Err() != nil {
 					return
@@ -452,7 +485,7 @@ func (b welcomeLibrary) visitCatalogMatches(ctx context.Context, idx *welcomeLib
 	}
 }
 
-func (b welcomeLibrary) addCatalogDetailRoutes(idx *welcomeLibraryIndex, d *welcome.MediaDetail, identity detailIdentity, primary catalogView) {
+func (b welcomeLibrary) addCatalogDetailRoutes(idx *welcomeLibraryIndex, d *welcome.MediaDetail, identity detailIdentity, primary catalogView, externalOnly bool) {
 	indexed := !strings.HasPrefix(d.ID, "catalog:")
 	var positions detailEpisodeIndex
 	matches := b.matchingCatalogRoutes(idx, identity)
@@ -464,12 +497,28 @@ func (b welcomeLibrary) addCatalogDetailRoutes(idx *welcomeLibraryIndex, d *welc
 		})
 	}
 	for _, m := range matches {
-		if m.id == d.ID || len(m.view.episodes) == 0 {
+		if m.id == d.ID {
 			continue
+		}
+		if m.src.ExternalOnly {
+			if !slices.ContainsFunc(d.ExternalTargets, func(t welcome.ExternalCatalogRef) bool { return t.SourceID == m.src.ID }) {
+				d.ExternalTargets = append(d.ExternalTargets, externalRef(m.src, m.view.record.Card.ID))
+			}
+			continue
+		}
+		// Leave recovery of an empty internal listing to its original
+		// recovery path. Platform actions above are independent of that path.
+		if len(m.view.episodes) == 0 || !indexed && !externalOnly && d.PlayURL == "" {
+			continue
+		}
+		if externalOnly {
+			if ok, strong := identity.match(idx.workIdentity(m.id, catalogDetailIdentity(m.view))); !ok || !strong {
+				continue
+			}
 		}
 		if !d.ScrapeLocked {
 			card := idx.onlineCard(m.src, m.view.record, m.view.language)
-			mergeLibraryHeader(d, catalogDetailHeader(card, m.view.record.Card))
+			mergeLibraryHeader(d, catalogDetailHeader(card, m.view.record.Card), idx.language)
 		}
 		duplicates := primary.duplicateSpecialRoutes(m.view)
 		// A second card from this plugin may be a disk snapshot too.
@@ -520,7 +569,7 @@ func (b welcomeLibrary) addCatalogDetailRoutes(idx *welcomeLibraryIndex, d *welc
 				s := detailSeason(d, cs.Number)
 				s.EpisodeCount = max(s.EpisodeCount, cs.EpisodeCount)
 				if !d.ScrapeLocked {
-					mergeLibrarySeason(s, catalogSeasonHeader(cs))
+					mergeLibrarySeason(s, catalogSeasonHeader(cs), idx.language)
 				}
 			}
 		}

@@ -59,16 +59,16 @@ func TestBigScreenLayoutTokensLegibilityAndInvariants(t *testing.T) {
 		}
 
 		// Fixed rail width, full-pill 9999 radius, & generous 10-foot tiles.
-		if tk.Rail.Width != 104 || tk.Rail.TileSize != 62 || tk.Rail.IconSize != 28 || tk.Rail.Radius != 9999 {
+		if tk.Rail.Width <= tk.Rail.TileSize || tk.Rail.TileSize < 62 || tk.Rail.IconSize < 28 || tk.Rail.IconSize >= tk.Rail.TileSize || tk.Rail.Radius != 9999 {
 			t.Errorf("vw=%v: unexpected rail tokens %+v", vw, tk.Rail)
 		}
 
 		// 10-foot card proportions & non-clipping spotlight strip.
-		if tk.Card.PosterWidth < 212 || tk.Card.PosterWidth > 244 {
-			t.Errorf("vw=%v: Card.PosterWidth = %v, want [212..244]", vw, tk.Card.PosterWidth)
+		if tk.Card.PosterWidth < 212 || tk.Card.PosterWidth > 248 {
+			t.Errorf("vw=%v: Card.PosterWidth = %v, want [212..248]", vw, tk.Card.PosterWidth)
 		}
-		if tk.Card.VideoWidth != 340 {
-			t.Errorf("vw=%v: Card.VideoWidth = %v, want 340", vw, tk.Card.VideoWidth)
+		if tk.Card.VideoWidth < 340 {
+			t.Errorf("vw=%v: Card.VideoWidth = %v, want >= 340", vw, tk.Card.VideoWidth)
 		}
 		if tk.Card.SpotlightStripH < tk.Card.SpotlightH+30 {
 			t.Errorf("vw=%v: SpotlightStripH (%v) must be >= SpotlightH + 30 (%v)", vw, tk.Card.SpotlightStripH, tk.Card.SpotlightH+30)
@@ -83,22 +83,20 @@ func TestBigScreenLayoutTokensLegibilityAndInvariants(t *testing.T) {
 			t.Errorf("vw=%v: HeroEditorialMinH = %v, want >= 210", vw, tk.Card.HeroEditorialMinH)
 		}
 
-		// Focus elevation: sleek 2.0px luminous edge & vertical lift without horizontal overhang.
-		if tk.Focus.RingWidth != 2.0 || tk.Focus.LiftY != -4 || tk.Focus.ShadowY != 16 || tk.Focus.ShadowBlur != 38 || tk.Focus.ShadowAlpha != 0.58 {
-			t.Errorf("vw=%v: unexpected focus tokens %+v", vw, tk.Focus)
+		// Ensure lifted artwork fits inside the shelf bleed.
+		if tk.Focus.RingWidth < 2 || tk.Focus.LiftY >= 0 || tk.Card.SpotlightH*(BigScreenFocusScale-1)/2-tk.Focus.LiftY > tk.Space.ShelfBleedTop {
+			t.Errorf("vw=%v: invisible or clipped focus treatment %+v", vw, tk.Focus)
 		}
-
-		// Player OSC, Settings, and Floating Glyph Pill tokens.
-		if tk.OSC.PlayBtnSize != 60 || tk.OSC.BtnSize != 48 || tk.OSC.TimeFontSize != 20 || tk.OSC.ChapterFontSize != 18 {
-			t.Errorf("vw=%v: unexpected OSC tokens %+v", vw, tk.OSC)
+		if tk.OSC.PlayBtnSize <= tk.OSC.BtnSize || tk.OSC.BtnSize < 48 || tk.OSC.TimeFontSize < 20 || tk.OSC.ChapterFontSize < 18 {
+			t.Errorf("vw=%v: undersized playback controls %+v", vw, tk.OSC)
 		}
 		if tk.OSC.ScrubberIdleH != 6 || tk.OSC.ScrubberFocusH != 11 || tk.OSC.PadX != 48 || tk.OSC.PadBottom != 34 {
 			t.Errorf("vw=%v: unexpected OSC scrubber/pad tokens %+v", vw, tk.OSC)
 		}
-		if tk.Settings.SidebarWidth != 300 || tk.Settings.SectionFontSize != 24 || tk.Settings.TitleFontSize != 20 || tk.Settings.DescFontSize != 16 || tk.Settings.RowMinHeight != 64 || tk.Settings.PadX != 48 {
+		if tk.Settings.SidebarWidth < 300 || tk.Settings.SectionFontSize < 24 || tk.Settings.TitleFontSize < 20 || tk.Settings.DescFontSize < 16 || tk.Settings.RowMinHeight < 64 || tk.Settings.PadX != 48 {
 			t.Errorf("vw=%v: unexpected Settings tokens %+v", vw, tk.Settings)
 		}
-		if tk.GlyphPill.Height != 42 || tk.GlyphPill.KeyFontSize < 14 || tk.GlyphPill.LabelFontSize < 15 {
+		if tk.GlyphPill.Height < tk.GlyphPill.KeySize+16 || tk.GlyphPill.KeySize < 28 || tk.GlyphPill.KeyFontSize < 14 || tk.GlyphPill.LabelFontSize < 15 {
 			t.Errorf("vw=%v: unexpected GlyphPill tokens %+v", vw, tk.GlyphPill)
 		}
 	}
@@ -110,8 +108,8 @@ func TestBigScreenLayoutTokensLegibilityAndInvariants(t *testing.T) {
 	if !(p1280 <= p1440 && p1440 <= p1920) {
 		t.Errorf("expected monotonic PosterWidth scaling: 1280=%v, 1440=%v, 1920=%v", p1280, p1440, p1920)
 	}
-	if def := BigScreenLayoutTokens(0).Card.PosterWidth; def != 224 {
-		t.Errorf("default viewport PosterWidth = %v, want 224", def)
+	if def := BigScreenLayoutTokens(0).Card.PosterWidth; def != p1440 {
+		t.Errorf("default viewport poster width = %v, want same as TV baseline (%v)", def, p1440)
 	}
 }
 

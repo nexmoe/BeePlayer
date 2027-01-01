@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -175,7 +174,7 @@ func (w *SettingsWindow) BeginSafeApply(label string, apply func() error, rollba
 		w.safeApply = tvcontrol.NewSafeApplyController()
 	}
 	if label == "" {
-		label = "display/audio setting"
+		label = i18n.T("settings.tv.defaultSetting")
 	}
 	wrappedRollback := func() {
 		if rollback != nil {
@@ -263,11 +262,11 @@ func (w *SettingsWindow) SafeApplyBannerText() string {
 			rem = live
 		}
 	}
-	lbl := "display/audio setting"
+	lbl := i18n.T("settings.tv.defaultSetting")
 	if w.safeApplyLabel != nil && w.safeApplyLabel.Peek() != "" {
 		lbl = w.safeApplyLabel.Peek()
 	}
-	return fmt.Sprintf("Keep %s? Reverting in %ds", lbl, rem)
+	return i18n.Tf("settings.tv.confirm", map[string]any{"setting": lbl, "seconds": rem})
 }
 
 func (w *SettingsWindow) stopSafeApplyTicker() {
@@ -329,12 +328,12 @@ func (w *SettingsWindow) renderSafeApplyBanner(colors func() kubaiColors) {
 			).
 			Children(func() {
 				ui.Text(func() string {
-					lbl := "display/audio setting"
+					lbl := i18n.T("settings.tv.defaultSetting")
 					if w.safeApplyLabel != nil && w.safeApplyLabel.Get() != "" {
 						lbl = w.safeApplyLabel.Get()
 					}
 					rem := w.safeApplyRemaining.Get()
-					return fmt.Sprintf("Keep %s? Reverting in %ds", lbl, rem)
+					return i18n.Tf("settings.tv.confirm", map[string]any{"setting": lbl, "seconds": rem})
 				}).
 					Label("Safe Apply Countdown Text").
 					Style(
@@ -349,7 +348,7 @@ func (w *SettingsWindow) renderSafeApplyBanner(colors func() kubaiColors) {
 						}),
 					)
 				ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
-					ui.Button("Keep").
+					ui.Button(i18n.T("settings.tv.keep")).
 						FocusRing(false).
 						Label("Keep Setting").
 						Style(
@@ -365,7 +364,7 @@ func (w *SettingsWindow) renderSafeApplyBanner(colors func() kubaiColors) {
 							}),
 						).
 						OnClick(func() { w.ConfirmSafeApply() })
-					ui.Button("Revert").
+					ui.Button(i18n.T("settings.tv.revert")).
 						FocusRing(false).
 						Label("Revert Setting").
 						Style(

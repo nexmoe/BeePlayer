@@ -13,9 +13,9 @@ import (
 // their latest values per live instance instead of retaining one callback per
 // frame. The factory's overlay is disposed exactly once on instance close.
 type pluginLayer struct {
-	id, label string
-	trees     map[string]*pluginui.SDUINode
-	stages    map[*pluginui.StageState]*stageLayer
+	id, label, appearanceKey string
+	trees                    map[string]*pluginui.SDUINode
+	stages                   map[*pluginui.StageState]*stageLayer
 }
 
 type stageLayer struct {
@@ -24,7 +24,7 @@ type stageLayer struct {
 }
 
 func (h *pluginHostsV2) newLayer(id, label string) func() {
-	layer := &pluginLayer{id: id, label: cmp.Or(label, "global"), trees: map[string]*pluginui.SDUINode{}, stages: map[*pluginui.StageState]*stageLayer{}}
+	layer := &pluginLayer{appearanceKey: id + "/" + plugin.NewTraceID(), id: id, label: cmp.Or(label, "global"), trees: map[string]*pluginui.SDUINode{}, stages: map[*pluginui.StageState]*stageLayer{}}
 	h.layerMu.Lock()
 	h.layers = append(h.layers, layer)
 	h.layerMu.Unlock()
@@ -60,13 +60,23 @@ func (h *pluginHostsV2) rememberStage(c plugin.HostCall, st *pluginui.StageState
 	h.onUI(apply)
 }
 
-func (h *pluginHostsV2) rememberComments(c plugin.HostCall, st *pluginui.StageState, comments []pluginui.DanmakuComment) {
+func (h *pluginHostsV2) rememberComments(c plugin.HostCall, st *pluginui.StageState, comments []pluginui.DanmakuComment, replace bool) {
 	h.layerMu.Lock()
 	defer h.layerMu.Unlock()
 	if l := h.stageLayer(c, st); l != nil {
-		l.comments = append(l.comments, comments...)
+		if replace {
+			l.comments = comments
+		} else {
+			l.comments = append(l.comments, comments...)
+		}
 	}
-	st.Danmaku().Push(c.PluginID, comments)
+	if replace {
+		st.Danmaku().LoadTrack(c.PluginID, comments)
+	} else {
+		st.Danmaku().Push(c.PluginID, comments)
+	}
+	// A paused player emits no new snapshots to redraw the overlay.
+	h.onUI(st.InvalidateDanmaku)
 }
 
 func (h *pluginHostsV2) retire(old *pluginLayer) {
@@ -79,8 +89,10 @@ func (h *pluginHostsV2) retire(old *pluginLayer) {
 	}
 	defer h.layerMu.Unlock()
 	h.layers = slices.DeleteFunc(h.layers, func(l *pluginLayer) bool { return l == old })
-	// Keep the same reactive surface when a new generation renders it
-	// again. Only rebuild the plugin's store if it dropped an old tree.
+	// Different player instances and hot reload generations may overlap.
+	h.a.PluginThemes.UnregisterPlugin(old.appearanceKey)
+	// Keep the same reactive surface when another generation renders it.
+	// Closing one player must not detach surfaces used in other windows.
 	trees := make(map[string]*pluginui.SDUINode)
 	for _, l := range h.layers {
 		if l.id == old.id {
@@ -89,8 +101,7 @@ func (h *pluginHostsV2) retire(old *pluginLayer) {
 	}
 	for id := range old.trees {
 		if trees[id] == nil {
-			h.a.PluginSDUI.UnregisterPlugin(old.id)
-			break
+			h.a.PluginSDUI.UnregisterSurface(old.id, id)
 		}
 	}
 	if len(old.trees) > 0 {

@@ -13,11 +13,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
-const (
-	secretKeyOpenSubPassword = "opensubtitles.password"
-	secretKeyAssrtToken      = "assrt.token"
-)
-
 type subtitleColorSwatch struct {
 	NameKey string
 	Value   string
@@ -80,7 +75,7 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 							"./*",
 							"search path",
 						),
-					}, "auto-load", "search path").WithIcon("sliders"),
+					}, "auto-load", "search path").WithIcon("sliders").inlineOnTV(),
 					TextModalRow(cfg, config.KeySubLang,
 						i18n.T("settings.subtitles.preferredLang"),
 						"",
@@ -137,9 +132,17 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 				Title: i18n.T("settings.subtitles.sec.online"),
 				Items: []*Item{
 					w.onlineSubtitleProviderRow(),
+					SwitchRow(cfg, config.KeyOnlineSubBilingual,
+						i18n.T("settings.subtitles.preferBilingual"), "", "online", "bilingual",
+					),
+					SelectRow(cfg, config.KeyOnlineSubFormat,
+						i18n.T("settings.subtitles.preferredFormat"), "",
+						[]SelectOption{StrOpt("", i18n.T("common.default")), StrOpt("ass", "ASS"), StrOpt("srt", "SRT")},
+						"online", "format",
+					),
 					SwitchRow(cfg, config.KeyAutoSearchOnlineSub,
 						i18n.T("settings.subtitles.autoSearch"),
-						"",
+						i18n.T("settings.subtitles.autoSearchDesc"),
 						"online", "auto search",
 					).WithNestedWhen(cfg, config.KeyAutoSearchOnlineSub,
 						IntRow(cfg, config.KeyAutoSearchThreshold,
@@ -149,16 +152,11 @@ func (w *SettingsWindow) buildPageSubtitles() *Page {
 							"online", "threshold",
 						),
 					),
-					ModalEditRow(ModalEditRowOptions{
-						Title:          i18n.T("settings.subtitles.credentials"),
-						Icon:           "save",
-						DialogSubtitle: i18n.T("settings.subtitles.credentialsDesc"),
-						DialogWidth:    480,
-						Keywords:       []string{"opensubtitles", "password", "assrt", "token", "account", "secrets"},
-						RenderBody: func(rc *renderCtx, _ func()) {
-							w.renderSubtitleCredentials(rc)
-						},
-					}),
+					SwitchRow(cfg, config.KeyAutoLoadOnlineSub,
+						i18n.T("settings.subtitles.autoLoadOnline"),
+						i18n.T("settings.subtitles.autoLoadOnlineDesc"),
+						"online", "auto load",
+					),
 				},
 			},
 			{
@@ -322,7 +320,7 @@ func subScaleRow(cfg *config.Store) *Item {
 				if rc.isCompact() {
 					scaleMinW = 100
 				}
-				sl := settingsSlider(rc, scaleSig, 0.25, 4.00, 0.05).
+				sl := settingsSlider(rc, it.PrefKey, scaleSig, 0.25, 4.00, 0.05).
 					Label(title).
 					Style(s.Grow(1), s.MinWidth(scaleMinW))
 				resetBtn := ui.Button(i18n.T("common.reset")).
@@ -378,7 +376,7 @@ func subDelayRow(cfg *config.Store) *Item {
 				if rc.isCompact() {
 					delayMinW = 100
 				}
-				sl := settingsSlider(rc, delaySig, -12.0, 12.0, 0.05).
+				sl := settingsSlider(rc, it.PrefKey, delaySig, -12.0, 12.0, 0.05).
 					Label(title).
 					Style(s.Grow(1), s.MinWidth(delayMinW))
 				incBtn := ui.Button("+0.05s").
@@ -579,144 +577,4 @@ func subTextColorRow(cfg *config.Store) *Item {
 		})
 	}
 	return it
-}
-
-func (w *SettingsWindow) onlineSubtitleProviderRow() *Item {
-	title := i18n.T("settings.subtitles.provider")
-	it := &Item{
-		Title:    title,
-		Icon:     "network",
-		Keywords: []string{"opensubtitles", "shooter", "assrt", "online", "provider"},
-		PrefKey:  config.KeyOnlineSubProvider,
-	}
-	it.Render = func(rc *renderCtx) {
-		cfg := w.deps.Config
-		provSig := bindPref(cfg, config.KeyOnlineSubProvider,
-			func() string {
-				v := cfg.String(config.KeyOnlineSubProvider)
-				if v == "" {
-					return subtitle.OpenSubID
-				}
-				return v
-			},
-			func(v string) { _ = cfg.Set(config.KeyOnlineSubProvider, v) },
-		)
-
-		ids := []string{subtitle.OpenSubID, subtitle.ShooterID, subtitle.AssrtID}
-		names := map[string]string{
-			subtitle.OpenSubID: "OpenSubtitles",
-			subtitle.ShooterID: "Shooter",
-			subtitle.AssrtID:   "Assrt",
-		}
-		if w.deps.Subtitles != nil {
-			for _, p := range w.deps.Subtitles.Providers() {
-				if _, ok := names[p.ID()]; !ok {
-					ids = append(ids, p.ID())
-				}
-				names[p.ID()] = p.Name()
-			}
-		}
-
-		renderSelectOrDrawerRow(rc, it.Icon, title, "", config.KeyOnlineSubProvider, provSig, ids, func(id string) string {
-			if n, ok := names[id]; ok {
-				return n
-			}
-			return id
-		}, 176, 240)
-	}
-	return it
-}
-
-func (w *SettingsWindow) renderSubtitleCredentials(rc *renderCtx) {
-	cfg := w.deps.Config
-	secrets := w.deps.Secrets
-
-	userSig := bindPref(cfg, config.KeyOpenSubUsername,
-		func() string { return cfg.String(config.KeyOpenSubUsername) },
-		func(v string) { _ = cfg.Set(config.KeyOpenSubUsername, v) },
-	)
-
-	initPass := ""
-	if b, err := secrets.Get(secretKeyOpenSubPassword); err == nil {
-		initPass = string(b)
-	}
-	initToken := ""
-	if b, err := secrets.Get(secretKeyAssrtToken); err == nil {
-		initToken = string(b)
-	}
-
-	passSig := ui.NewSignal(initPass)
-	tokenSig := ui.NewSignal(initToken)
-	statusSig := ui.NewSignal("")
-
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		if rc.isCompact() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				ui.Text(i18n.T("settings.subtitles.openSubAccount")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.sc().textSecondary)
-				}))
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-					ui.TextInput(userSig).Placeholder(i18n.T("win.openURL.username")).Label("OpenSubtitles "+i18n.T("win.openURL.username")).Style(s.Grow(1), s.MinWidth(110), kubaiInputStyle(rc.sc))
-					ui.TextInput(passSig).Password(true).Placeholder(i18n.T("win.openURL.password")).Label("OpenSubtitles "+i18n.T("win.openURL.password")).Style(s.Grow(1), s.MinWidth(110), kubaiInputStyle(rc.sc))
-					ui.Button(i18n.T("common.save")).Label("Save OpenSubtitles Credentials").Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).OnClick(func() {
-						if err := secrets.Set(secretKeyOpenSubPassword, []byte(passSig.Peek())); err != nil {
-							statusSig.Set(i18n.Tf("settings.subtitles.errSavePass", map[string]any{"err": err.Error()}))
-							return
-						}
-						statusSig.Set(i18n.T("settings.subtitles.savedOpenSub"))
-					})
-				})
-			})
-			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				ui.Text(i18n.T("settings.subtitles.assrtToken")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.sc().textSecondary)
-				}))
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-					ui.TextInput(tokenSig).Password(true).Placeholder(i18n.T("settings.subtitles.apiTokenPlaceholder")).Label(i18n.T("settings.subtitles.assrtToken")).Style(s.Grow(1), s.MinWidth(140), kubaiInputStyle(rc.sc))
-					ui.Button(i18n.T("common.save")).Label("Save Assrt Token").Style(kubaiSecondaryBtnStyle(rc.sc), s.NoShrink(true)).OnClick(func() {
-						tok := tokenSig.Peek()
-						if err := secrets.Set(secretKeyAssrtToken, []byte(tok)); err != nil {
-							statusSig.Set(i18n.Tf("settings.subtitles.errSaveToken", map[string]any{"err": err.Error()}))
-							return
-						}
-						statusSig.Set(i18n.T("settings.subtitles.savedAssrt"))
-					})
-				})
-			})
-		} else {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(i18n.T("settings.subtitles.openSubAccount")).Style(s.Width(148), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.sc().textSecondary)
-				}))
-				ui.TextInput(userSig).Placeholder(i18n.T("win.openURL.username")).Label("OpenSubtitles "+i18n.T("win.openURL.username")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
-				ui.TextInput(passSig).Password(true).Placeholder(i18n.T("win.openURL.password")).Label("OpenSubtitles "+i18n.T("win.openURL.password")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
-				ui.Button(i18n.T("common.save")).Label("Save OpenSubtitles Credentials").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
-					if err := secrets.Set(secretKeyOpenSubPassword, []byte(passSig.Peek())); err != nil {
-						statusSig.Set(i18n.Tf("settings.subtitles.errSavePass", map[string]any{"err": err.Error()}))
-						return
-					}
-					statusSig.Set(i18n.T("settings.subtitles.savedOpenSub"))
-				})
-			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(i18n.T("settings.subtitles.assrtToken")).Style(s.Width(148), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-					return s.TextColor(rc.sc().textSecondary)
-				}))
-				ui.TextInput(tokenSig).Password(true).Placeholder(i18n.T("settings.subtitles.apiTokenPlaceholder")).Label(i18n.T("settings.subtitles.assrtToken")).Style(s.Grow(1), kubaiInputStyle(rc.sc))
-				ui.Button(i18n.T("common.save")).Label("Save Assrt Token").Style(kubaiSecondaryBtnStyle(rc.sc)).OnClick(func() {
-					tok := tokenSig.Peek()
-					if err := secrets.Set(secretKeyAssrtToken, []byte(tok)); err != nil {
-						statusSig.Set(i18n.Tf("settings.subtitles.errSaveToken", map[string]any{"err": err.Error()}))
-						return
-					}
-					statusSig.Set(i18n.T("settings.subtitles.savedAssrt"))
-				})
-			})
-		}
-		ui.Show(func() bool { return statusSig.Get() != "" }, func() {
-			ui.Text(statusSig).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-				return s.TextColor(rc.sc().positive)
-			}))
-		})
-	})
 }

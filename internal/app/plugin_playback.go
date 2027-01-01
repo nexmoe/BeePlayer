@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -117,7 +118,7 @@ func (h *pluginHostsV2) Stage(_ context.Context, c plugin.HostCall) (plugin.Host
 			return result(nil, e)
 		}
 
-		h.rememberComments(c, st, comments)
+		h.rememberComments(c, st, comments, object(arg(c, 1))["replace"] == true)
 		return result(nil, nil)
 	case "danmaku.setConfig", "danmaku.setVisible":
 		cfg := st.Danmaku().Config()
@@ -140,10 +141,13 @@ func (h *pluginHostsV2) Stage(_ context.Context, c plugin.HostCall) (plugin.Host
 }
 
 func playbackSnapshot(c *player.Core) map[string]any {
-	s := c.Info.Snapshot()
+	// Only these five collections cross the plugin boundary. Keep them
+	// detached without copying artwork or filter maps on every clock sample.
+	s := c.PlaybackView()
 	return map[string]any{"label": c.Label(), "state": s.State, "paused": s.State == model.StatePaused, "position": s.Position, "duration": s.Duration, "speed": s.Speed, "volume": s.Volume, "muted": s.Muted,
+		"generation": s.PlaybackGeneration, "seriesId": s.SeriesID, "episodeId": s.EpisodeID, "skipSegments": s.AcceptsSkipSegments(),
 		"title": s.DisplayTitle(false), "mediaTitle": s.MediaTitle, "url": s.CurrentURL, "mediaKey": s.WatchLaterHash, "videoWidth": s.VideoWidth, "videoHeight": s.VideoHeight, "videoHDR": s.VideoHDR, "hdrFormat": s.HDRFormat, "doviProfile": s.DoviProfile, "fps": s.FPS,
-		"videoTracks": s.VideoTracks, "audioTracks": s.AudioTracks, "subTracks": s.SubTracks, "chapters": s.Chapters, "playlist": s.Playlist}
+		"videoTracks": slices.Clone(s.VideoTracks), "audioTracks": slices.Clone(s.AudioTracks), "subTracks": slices.Clone(s.SubTracks), "chapters": slices.Clone(s.Chapters), "playlist": slices.Clone(s.Playlist)}
 }
 
 // Coalesce notifications from playback/worker threads. A slow JS listener
@@ -177,6 +181,9 @@ func (h *pluginHostsV2) subscribe(c plugin.HostCall, listen func(func()) func(),
 }
 
 func (h *pluginHostsV2) Playback(ctx context.Context, c plugin.HostCall) (plugin.HostResult, error) {
+	if c.Method == "player.cast" {
+		return h.cast(ctx, c)
+	}
 	if c.Method == "player.list" || c.Method == "player.listPlayers" {
 		var out []map[string]any
 		for _, core := range h.a.Players.All() {
@@ -193,6 +200,8 @@ func (h *pluginHostsV2) Playback(ctx context.Context, c plugin.HostCall) (plugin
 	if method == "control" {
 		method = str(v)
 		switch method {
+		case "setSkipSegments":
+			return setPluginSkipSegments(core, arg(c, 1))
 		case "open", "play", "resume", "pause", "stop", "seek", "seekTo", "setSpeed":
 		default:
 			return result(nil, fs.ErrInvalid)
@@ -205,7 +214,7 @@ func (h *pluginHostsV2) Playback(ctx context.Context, c plugin.HostCall) (plugin
 	case "subscribe", "onChange", "onSnapshot":
 		return h.subscribe(c, core.Info.OnChange, func() (any, bool) { return playbackSnapshot(core), true })
 	case "captureFrame":
-		snap := core.Info.Snapshot()
+		snap := core.Info.Published()
 		if snap.CurrentURL == "" {
 			return result(nil, errors.New("no video loaded"))
 		}
@@ -253,7 +262,7 @@ func (h *pluginHostsV2) Playback(ctx context.Context, c plugin.HostCall) (plugin
 }
 
 func (h *pluginHostsV2) cues(ctx context.Context, core *player.Core) ([]subtitle.Cue, error) {
-	snap := core.Info.Snapshot()
+	snap := core.Info.Published()
 	for n, t := range snap.SubTracks {
 		if t.ID != snap.SID && !t.Selected {
 			continue
@@ -344,7 +353,7 @@ func (h *pluginHostsV2) Transcript(ctx context.Context, c plugin.HostCall) (plug
 		return result(rows, nil)
 	}
 	current := func() *subtitle.Cue {
-		ms := int64(core.Info.Snapshot().Position * 1000)
+		ms := int64(core.Info.Published().Position * 1000)
 		for i := range cues {
 			if cues[i].StartMs <= ms && ms < cues[i].EndMs {
 				return &cues[i]

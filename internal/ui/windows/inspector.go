@@ -911,9 +911,11 @@ func (w *InspectorWindow) renderSegmentedTabs() {
 		Role(ui.RoleTabList).
 		Label("Inspector Tabs").
 		Material(glass.Glass{
-			Style:   glass.Regular,
-			Tint:    inspectorSegTrackTint,
-			Clarity: 0.30,
+			Interactive: true,
+			Native:      true,
+			Style:       glass.Regular,
+			Tint:        inspectorSegTrackTint,
+			Clarity:     0.30,
 		}).
 		Style(
 			s.Width(s.Fill),
@@ -1018,6 +1020,7 @@ func (w *InspectorWindow) renderFooterBar(onClose func()) {
 				Label(i18n.T("common.copyToClipboard")).
 				OnClick(w.copyFullReport).
 				Material(glass.Glass{
+					Native:      true,
 					Style:       glass.Regular,
 					Tint:        inspectorGlassBtnTint,
 					Interactive: true,
@@ -1075,6 +1078,7 @@ func (w *InspectorWindow) renderFooterBar(onClose func()) {
 				Label(i18n.T("common.close")).
 				OnClick(closeAction).
 				Material(glass.Glass{
+					Native:      true,
 					Style:       glass.Regular,
 					Tint:        inspectorGlassBtnTint,
 					Interactive: true,
@@ -1350,6 +1354,12 @@ func (w *InspectorWindow) renderGeneralTab(topInset func() float32, bottomInset 
 					inspectorKVRow(i18n.T("win.inspector.dolbyVision"), false, func() string {
 						return formatInspectorDovi(w.snap.Get())
 					})
+				})
+
+				ui.Show(func() bool { return w.snap.Get().VideoSignal.TrackID > 0 }, func() {
+					for i, key := range videoDetailKeys {
+						inspectorKVRow(i18n.T(key), false, func() string { return videoDetails(w.snap.Get())[i] })
+					}
 				})
 
 				inspectorKVRow("Color Primaries", false, func() string {
@@ -2174,7 +2184,7 @@ func (w *InspectorWindow) renderPluginInspectorTab(mut pluginui.SlotMutation, to
 							Label("Inspector Plugin WebView").
 							Style(s.Width(s.Fill), s.Height(s.Fill))
 					} else {
-						ui.Text("Loading plugin inspector view…").Style(
+						ui.Text(i18n.T("win.inspector.loadingPlugin")).Style(
 							s.FontSize(12),
 							s.TextColor(inspectorTextMuted),
 						)
@@ -2234,7 +2244,7 @@ func (w *InspectorWindow) renderPluginSectionSlot(slotID string) {
 			Label("Inspector Plugin Section: "+slotID).
 			Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Stretch)).
 			Children(func() {
-				ui.Text("PLUGINS").Style(
+				ui.Text(i18n.T("sidebar.plugins")).Style(
 					s.FontSize(10),
 					s.FontWeight(s.Semibold),
 					s.LetterSpacing(0.65),
@@ -2332,6 +2342,11 @@ func FormatInspectorReport(snap player.InspectorSnapshot, sys player.InspectorSy
 	}
 	if dovi := formatInspectorDovi(snap); dovi != "" {
 		writeKV(i18n.T("win.inspector.dolbyVision"), dovi)
+	}
+	if snap.VideoSignal.TrackID > 0 {
+		for i, value := range videoDetails(snap) {
+			writeKV(i18n.T(videoDetailKeys[i]), value)
+		}
 	}
 	primaries := inspectorOrDash(snap.Primaries)
 	if snap.Primaries != "" && snap.SignalPeak > 1 {
@@ -3121,6 +3136,65 @@ func formatVideoSizeInOut(sn player.InspectorSnapshot) string {
 	default:
 		return "—"
 	}
+}
+
+var videoDetailKeys = [...]string{
+	"win.inspector.selectedSignal", "win.inspector.actualVideo", "win.inspector.requestedOutput", "win.inspector.outputReason", "win.inspector.displayReadback",
+}
+
+func videoDetails(sn player.InspectorSnapshot) [len(videoDetailKeys)]string {
+	sig, out := sn.VideoSignal, sn.Snapshot.VideoOutput
+	source := fmt.Sprintf("#%d · %s", sig.TrackID, inspectorOrDash(sig.Codec))
+	if sig.Profile != "" {
+		source += " · " + sig.Profile
+	}
+	if sig.BitDepth > 0 {
+		source += fmt.Sprintf(" · %d-bit", sig.BitDepth)
+	}
+	if sig.DVLevel > 0 {
+		source += fmt.Sprintf(" · L%d", sig.DVLevel)
+	}
+	if sig.DVCompat > 0 {
+		source += fmt.Sprintf(" · BL %d", sig.DVCompat)
+	}
+	if sig.HDR10Plus {
+		source += " · HDR10+"
+	}
+	actual := inspectorOrDash(out.Hardware) + " · " + inspectorOrDash(out.VO)
+	if out.Processing != "" {
+		actual += " · " + out.Processing
+	}
+	request := strings.ToUpper(inspectorOrDash(out.Range))
+	if out.RequestedFPS > 0 {
+		request += fmt.Sprintf(" · %.3f fps", out.RequestedFPS)
+	}
+	if out.PeakNits > 0 {
+		request += fmt.Sprintf(" · %d nits", out.PeakNits)
+	}
+	switch out.Mapping {
+	case "renderer":
+		request += " · " + i18n.T("win.inspector.rendererMapping")
+	case "display":
+		request += " · " + i18n.T("win.inspector.displayMapping")
+	}
+	reason := inspectorOrDash(out.Reason)
+	if out.Decode != "" {
+		reason = out.Decode + " · " + reason
+	}
+	if out.Recovery != "" {
+		reason += " · " + out.Recovery
+	}
+	observed := out.ConfirmedRange
+	if observed == "" {
+		observed = i18n.T("win.inspector.rangeUnknown")
+	}
+	if out.RefreshHz > 0 {
+		observed += fmt.Sprintf(" · %.3f Hz", out.RefreshHz)
+	}
+	if out.DisplayID != "" {
+		observed += " · " + out.DisplayID
+	}
+	return [len(videoDetailKeys)]string{source, actual, request, reason, observed}
 }
 
 func formatInspectorHDRFormat(sn player.InspectorSnapshot) string {

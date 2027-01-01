@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin/cloud"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin/nas"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -22,6 +24,26 @@ import (
 type sourceCredentials = vfs.SourceCredentials
 
 func sourceConfig(cfg welcome.SourceConfig) (welcome.SourceConfig, sourceCredentials, error) {
+	// A platform index has no server or account. Ignore credential fields even
+	// when a legacy form or IPC client supplies them.
+	if cfg.Kind.IsStreaming() {
+		return welcome.SourceConfig{
+			Kind: cfg.Kind, Name: firstNonempty(strings.TrimSpace(cfg.Name), cfg.Kind.StreamingName()),
+			Market: strings.ToLower(strings.TrimSpace(cfg.Market)),
+		}, sourceCredentials{}, nil
+	}
+	if cfg.Kind.IsNASShare() {
+		public, err := nas.ShareConfig(cfg, false)
+		return public, sourceCredentials{Username: strings.TrimSpace(cfg.Username), Password: cfg.Password}, err
+	}
+	if cfg.Kind.IsNASMedia() {
+		address, err := vfs.NASMediaURL(cfg.Kind, cfg.URL)
+		if err != nil {
+			return welcome.SourceConfig{}, sourceCredentials{}, errors.New(i18n.T("welcome.sourceForm.errURLRequired"))
+		}
+		return welcome.SourceConfig{Kind: cfg.Kind, Name: firstNonempty(strings.TrimSpace(cfg.Name), nas.DisplayName(cfg.Kind)), URL: address, UserID: cfg.UserID},
+			sourceCredentials{Token: firstNonempty(cfg.Token, cfg.APIKey)}, nil
+	}
 	secrets := sourceCredentials{Username: cfg.Username, Password: cfg.Password, APIKey: cfg.APIKey,
 		Token: cfg.Token, AccessKeyID: cfg.AccessKeyID, SecretAccessKey: cfg.SecretAccessKey,
 		SessionToken: cfg.SessionToken, Passphrase: cfg.Passphrase}
@@ -43,6 +65,20 @@ func sourceConfig(cfg welcome.SourceConfig) (welcome.SourceConfig, sourceCredent
 	cfg.Name = strings.TrimSpace(cfg.Name)
 	if cfg.Kind == "r2" {
 		cfg.Kind = welcome.SourceS3
+	}
+	if d, ok := cloud.Lookup(cfg.Kind); ok {
+		var err error
+		cfg.URL, err = d.Server(cfg.URL)
+		if err != nil {
+			return cfg, secrets, errors.New(i18n.T("welcome.sourceForm.driveInvalidURL"))
+		}
+		cfg.ExportPath, err = d.Folder(cfg.ExportPath)
+		if err != nil {
+			return cfg, secrets, errors.New(i18n.T("welcome.sourceForm.driveInvalidFolder"))
+		}
+		cfg = welcome.SourceConfig{Kind: cfg.Kind, Name: firstNonempty(cfg.Name, d.DisplayName()), URL: cfg.URL,
+			ExportPath: cfg.ExportPath, BrowseOnly: cfg.BrowseOnly}
+		secrets = sourceCredentials{Username: secrets.Username, Password: secrets.Password}
 	}
 	if cfg.Name == "" {
 		return cfg, secrets, errors.New("source name is required")
@@ -72,7 +108,7 @@ func (a *Application) providerForSource(ctx context.Context, id string, cfg welc
 }
 
 func (a *Application) AuthenticateJellyfinSource(ctx context.Context, kind welcome.SourceKind, serverURL, username, password string) (vfs.JellyfinAuthResult, error) {
-	if kind != welcome.SourceJellyfin && kind != welcome.SourceEmby && kind != welcome.SourceFnOS {
+	if !kind.IsMediaServer() || kind == welcome.SourcePlex {
 		return vfs.JellyfinAuthResult{}, fs.ErrInvalid
 	}
 	if _, enabled := a.Plugins.NativeSource(kind); !enabled {
@@ -148,6 +184,11 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 		return library.Source{}, err
 	}
 	defer done()
+	if a.Plugins.InstallableSource(cfg.Kind) {
+		if _, active := a.Plugins.NativeSource(cfg.Kind); !active {
+			return library.Source{}, errors.New(i18n.T("welcome.sources.pluginUnavailable"))
+		}
+	}
 	if cfg.Kind == welcome.SourcePlugin && cfg.PluginID != "" && a.pluginHosts != nil {
 		row, err := a.configurePluginSource(ctx, id, cfg)
 		if err == nil {
@@ -189,8 +230,43 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 	if err != nil {
 		return old, err
 	}
+	if cfg.Kind.IsStreaming() && isNew {
+		rows, err := a.LibraryDB.ListSources(ctx)
+		if err != nil {
+			return old, err
+		}
+		for _, r := range rows {
+			if r.Kind == string(cfg.Kind) {
+				return old, errors.New(i18n.T("welcome.streaming.duplicate"))
+			}
+		}
+	}
+	if cfg.Kind.IsWebDAVDrive() && old.SecretRef != "" && old.Endpoint != cfg.URL && (supplied.Username == "" || supplied.Password == "") {
+		return old, errors.New(i18n.T("welcome.sourceForm.driveServerChanged"))
+	}
+	if cfg.Kind.IsNASShare() && old.SecretRef != "" {
+		prev, err := sourceSettings(old)
+		if err != nil {
+			return old, err
+		}
+		if (prev.Host != cfg.Host || prev.Port != cfg.Port) && (supplied.Username == "" || supplied.Password == "") {
+			return old, errors.New(i18n.T("welcome.sourceForm.nasCredentials"))
+		}
+	}
+	if cfg.Kind.IsNASMedia() && supplied.Token == "" {
+		if old.SecretRef == "" {
+			return old, errors.New(i18n.T("welcome.sourceForm.nasLogin"))
+		}
+		prev, err := sourceSettings(old)
+		if err != nil {
+			return old, err
+		}
+		if cfg.URL != old.Endpoint || cfg.UserID != prev.UserID {
+			return old, errors.New(i18n.T("welcome.sourceForm.nasChanged"))
+		}
+	}
 	var auth sourceCredentials
-	if old.SecretRef != "" {
+	if old.SecretRef != "" && !cfg.Kind.IsStreaming() {
 		if data, err := a.Secrets.Get(old.SecretRef); err == nil {
 			if err := json.Unmarshal(data, &auth); err != nil {
 				return old, err
@@ -224,7 +300,7 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 	}
 	row := library.Source{ID: id, Kind: string(p.Kind()), Name: cfg.Name,
 		Endpoint:   firstNonempty(cfg.URL, cfg.Endpoint, cfg.LocalPath, cfg.Host),
-		ConfigJSON: string(settings), SecretRef: ref, ScanEnabled: true}
+		ConfigJSON: string(settings), SecretRef: ref, ScanEnabled: vfs.ScanAllowed(p) && !((cfg.Kind.IsWebDAVDrive() || cfg.Kind.IsNASShare()) && cfg.BrowseOnly)}
 	if err := a.LibraryDB.PutSource(ctx, row); err != nil {
 		p.Close()
 		if ref != "" {
@@ -243,7 +319,7 @@ func (a *Application) saveVFSSource(ctx context.Context, id string, cfg welcome.
 	m.liveSources[id] = row
 	defer a.SyncV2.sourceChanged(row)
 	a.Downloads.Wake()
-	if row.ScanEnabled && (isNew || a.automaticScanAllowed() && a.Config.Bool(config.KeyLibraryAutoScan)) {
+	if row.ScanEnabled && (isNew || a.automaticScanAllowed()) {
 		scanCtx, done, err := a.startMediaWork()
 		if err == nil {
 			scan := m.beginSourceScan(id)
@@ -345,6 +421,20 @@ func sourceSettings(row library.Source) (welcome.SourceConfig, error) {
 		}
 	}
 	cfg.Name, cfg.Kind = row.Name, welcome.SourceKind(row.Kind)
+	if cfg.Kind.IsNASShare() {
+		cfg.Host = firstNonempty(cfg.Host, row.Endpoint)
+		cfg.BrowseOnly = !row.ScanEnabled
+		return cfg, nil
+	}
+	if cfg.Kind.IsNASMedia() {
+		cfg.URL = firstNonempty(cfg.URL, row.Endpoint)
+		return cfg, nil
+	}
+	if cfg.Kind.IsWebDAVDrive() {
+		cfg.URL = firstNonempty(cfg.URL, row.Endpoint)
+		cfg.BrowseOnly = !row.ScanEnabled
+		return cfg, nil
+	}
 	switch cfg.Kind {
 	case welcome.SourceLocal:
 		cfg.LocalPath = firstNonempty(cfg.LocalPath, row.Endpoint)
@@ -368,22 +458,27 @@ func (a *Application) restoreSources(ctx context.Context, autoScan bool) {
 		mediaWarning("load sources", err)
 		return
 	}
+	var wg sync.WaitGroup
 	for _, row := range rows {
 		if row.ID == "beeplayer.offline" {
 			continue
 		}
-		if row.Kind == string(vfs.SourcePlugin) {
-			if a.restorePluginSource(ctx, row) && autoScan && row.ScanEnabled && a.Config.Bool(config.KeyLibraryAutoScan) {
-				rowID := row.ID
-				a.mediaBackground(func(ctx context.Context) { _, err := a.ScanSource(ctx, rowID); mediaWarning("scan source", err) })
+		row := row
+		wg.Go(func() {
+			if row.Kind == string(vfs.SourcePlugin) {
+				if a.restorePluginSource(ctx, row) && autoScan && row.ScanEnabled {
+					rowID := row.ID
+					a.mediaBackground(func(ctx context.Context) { _, err := a.ScanSource(ctx, rowID); mediaWarning("scan source", err) })
+				}
+				return
 			}
-			continue
-		}
-		a.restoreSource(ctx, row)
-		if autoScan && row.ScanEnabled && a.Config.Bool(config.KeyLibraryAutoScan) {
-			a.mediaBackground(func(ctx context.Context) { _, err := a.ScanSource(ctx, row.ID); mediaWarning("scan source", err) })
-		}
+			a.restoreSource(ctx, row)
+			if _, active := a.Plugins.NativeSource(vfs.SourceKind(row.Kind)); active && autoScan && row.ScanEnabled {
+				a.mediaBackground(func(ctx context.Context) { _, err := a.ScanSource(ctx, row.ID); mediaWarning("scan source", err) })
+			}
+		})
 	}
+	wg.Wait()
 	m := &a.media
 	m.sourceMu.Lock()
 	for id, row := range m.liveSources {
@@ -445,8 +540,11 @@ func (a *Application) restoreSource(ctx context.Context, row library.Source) {
 	dialCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	cfg, err := sourceSettings(row)
+	if !active && a.Plugins.InstallableSource(cfg.Kind) {
+		err = errors.New(i18n.T("welcome.sources.pluginUnavailable"))
+	}
 	var auth sourceCredentials
-	if err == nil && row.SecretRef != "" {
+	if err == nil && row.SecretRef != "" && !cfg.Kind.IsStreaming() {
 		var data []byte
 		data, err = a.Secrets.Get(row.SecretRef)
 		if err == nil {
@@ -715,7 +813,7 @@ func (a *Application) ScanAllSources(ctx context.Context) error {
 		}
 		if row.Kind == string(vfs.SourcePlugin) {
 			if cfg, err := sourceSettings(row); err == nil && cfg.PluginID != "" {
-				if p := a.sourcePlugin(cfg.PluginID); p == nil || !p.Enabled {
+				if p := a.sourcePlugin(cfg.PluginID); p == nil || !p.Available() {
 					continue
 				}
 			}
@@ -726,7 +824,7 @@ func (a *Application) ScanAllSources(ctx context.Context) error {
 		}
 	}
 	for _, p := range a.VFSRegistry.List() {
-		if p.Kind() == vfs.SourcePlugin && p.ID() != "" && !seen[p.ID()] {
+		if p.Kind() == vfs.SourcePlugin && p.ID() != "" && !seen[p.ID()] && vfs.ScanAllowed(p) {
 			scanned++
 			if _, err := a.ScanSource(ctx, p.ID()); err != nil {
 				scanErr = errors.Join(scanErr, err)

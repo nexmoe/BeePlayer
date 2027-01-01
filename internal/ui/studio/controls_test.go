@@ -128,6 +128,67 @@ func TestStudioBaseControlsInteractionsAndCleanliness(t *testing.T) {
 	assertStudioReactiveClean(t, tt)
 }
 
+func TestStudioMenusRefractWindowContent(t *testing.T) {
+	for _, colors := range []Colors{DarkColors, LightColors} {
+		mode := "light"
+		if colors.Dark {
+			mode = "dark"
+		}
+		t.Run(mode, func(t *testing.T) {
+			red, blue := s.Hex("#EE3020"), s.Hex("#2050EE")
+			backdrop := ui.NewSignal(red)
+			tt := ui.NewTester(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Start), s.Padding(20), s.Gap(28),
+					s.Dynamic(func() s.Attr { return s.Background(backdrop.Get()) }),
+				).Children(func() {
+					palette := func() Colors { return colors }
+					Select(ui.NewSignal("Smart"), []string{"Smart", "Source B"}, palette).Label("Source")
+					btn := ui.ButtonBase().Label("More").Style(s.Width(48), s.Height(38))
+					AttachMenu(btn, ui.NewSignal(false), "More Actions", 180, palette, func(m *MenuBuilder) {
+						m.Item("Refresh", false, func() {})
+						m.Item("Lock Match", false, func() {})
+					})
+				})
+			}, 440, 260)
+			defer tt.Close()
+			tt.SetDark(colors.Dark)
+			tt.SetNativeGlass(true)
+			for _, menu := range []struct{ trigger, panel string }{
+				{"Source", "Source Menu"}, {"More", "More Actions"},
+			} {
+				tt.SetPreferences(ui.Preferences{})
+				backdrop.Set(red)
+				tt.Frame()
+				if err := tt.Click(menu.trigger); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(time.Second)
+				panel, ok := tt.Find(menu.panel)
+				if !ok {
+					t.Fatalf("%s did not open", menu.panel)
+				}
+				x, y := int(panel.X+0.75*panel.W), int(panel.Y+0.5*panel.H)
+				onRed := tt.Image().RGBAAt(x, y)
+				backdrop.Set(blue)
+				tt.Frame()
+				onBlue := tt.Image().RGBAAt(x, y)
+				if onRed.R <= onBlue.R || onBlue.B <= onRed.B {
+					t.Fatalf("%s did not refract the painted backdrop: red=%v blue=%v", menu.panel, onRed, onBlue)
+				}
+				tt.SetPreferences(ui.Preferences{ReduceTransparency: true})
+				opaqueOnBlue := tt.Image().RGBAAt(x, y)
+				backdrop.Set(red)
+				tt.Frame()
+				if opaqueOnRed := tt.Image().RGBAAt(x, y); opaqueOnRed != opaqueOnBlue {
+					t.Fatalf("%s should be opaque with reduced transparency: red=%v blue=%v", menu.panel, opaqueOnRed, opaqueOnBlue)
+				}
+				tt.Key(0, ui.KeyEscape)
+				tt.Advance(time.Second)
+			}
+		})
+	}
+}
+
 func TestStudioTabsSlideAnimation(t *testing.T) {
 	colors := func() Colors { return DarkColors }
 

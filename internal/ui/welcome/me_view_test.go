@@ -180,6 +180,9 @@ func TestMeNativeIOSTabAndBigScreenCycle(t *testing.T) {
 
 	wTV.SelectNav(NavSources)
 	ttTV.Frame()
+	if err := ttTV.Focus("Sources"); err != nil || wTV.tvRail.Peek() != NavSources {
+		t.Fatalf("expected Sources in the sidebar before cycling destinations, got %q on %q", wTV.tvRail.Peek(), wTV.CurrentNav())
+	}
 	if !wTV.HandleGamepadAction(gamepad.Event{Action: gamepad.ActionNextTab, Pressed: true, Device: gamepad.DeviceXbox}) {
 		t.Fatal("expected ActionNextTab from Sources to be handled")
 	}

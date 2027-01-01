@@ -33,7 +33,7 @@ func TestUserPluginMenusAreScopedToPlayer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close()
-	if err := manager.Enable("org.example.demo"); err != nil {
+	if err := manager.PrepareInstalled("org.example.demo"); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []int{1, 2} {

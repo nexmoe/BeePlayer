@@ -16,6 +16,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/review/timecode"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/chrome"
 )
 
 const reviewMarkersTabKey = "review_markers"
@@ -353,7 +354,7 @@ func (c *Controller) renderTranscriptSubclipBar(
 	selectedCueIDs *ui.Signal[[]string],
 	selectionAnchorID *ui.Signal[string],
 ) {
-	tk := cinemaSidebarTokens
+	tk := chrome.Cinema
 	ui.Show(func() bool {
 		return c.hasTranscriptSubclipCallbackTracked() && len(selectedCueIDs.Get()) > 0
 	}, func() {
@@ -366,9 +367,9 @@ func (c *Controller) renderTranscriptSubclipBar(
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
 				s.NoShrink(true),
-				s.Background(tk.popupBg),
+				s.Background(tk.PopupBg),
 				s.BorderWidth(1, 0, 0, 0),
-				s.BorderColor(tk.hairline),
+				s.BorderColor(tk.Hairline),
 			).Children(func() {
 			ui.Text(func() string {
 				startSec, endSec, _, count, ok := BuildTranscriptSubclipRange(cuesMemo.Get(), selectedCueIDs.Get())
@@ -383,14 +384,14 @@ func (c *Controller) renderTranscriptSubclipBar(
 			}).Label("Transcript Subclip Range Summary").Style(
 				s.FontSize(11.5),
 				s.FontFeatures("tnum"),
-				s.TextColor(tk.textSecondary),
+				s.TextColor(tk.TextSecondary),
 				s.SingleLine(true),
 			)
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 				ui.ButtonBase().
 					Label("Clear transcript selection").
-					Tooltip("Clear selection").
+					Tooltip(i18n.T("review.markers.clearSelection")).
 					OnClick(func() {
 						selectedCueIDs.Set(nil)
 						selectionAnchorID.Set("")
@@ -401,14 +402,14 @@ func (c *Controller) renderTranscriptSubclipBar(
 						s.Radius(13),
 						s.Background(s.Transparent),
 						s.BorderWidth(1),
-						s.BorderColor(tk.border),
-						s.TextColor(tk.textSecondary),
+						s.BorderColor(tk.Border),
+						s.TextColor(tk.TextSecondary),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+						s.Hover(s.Background(tk.HoverBg), s.TextColor(tk.TextPrimary)),
 					).Children(func() {
-					ui.Icon(sbIcon("x")).Style(s.Width(12), s.Height(12))
+					ui.Icon(chrome.Icon("x")).Style(s.Width(12), s.Height(12))
 				})
 
 				pillLabel := transcriptCreateSubclipLabel()
@@ -428,17 +429,17 @@ func (c *Controller) renderTranscriptSubclipBar(
 						s.Height(26),
 						s.Padding(0, 11),
 						s.Radius(13),
-						s.Background(tk.accent),
-						s.TextColor(tk.accentText),
+						s.Background(tk.Accent),
+						s.TextColor(tk.AccentText),
 						s.Gap(5),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Cursor(s.CursorPointer),
-						ui.Animate(controlPressTransition),
-						s.Hover(s.Background(tk.accent.Alpha(0.88))),
+						ui.Animate(chrome.ControlPress),
+						s.Hover(s.Background(tk.Accent.Alpha(0.88))),
 						s.Pressed(s.Scale(0.97)),
 					).Children(func() {
-					ui.Icon(sbIcon("bookmark")).Style(s.Width(12), s.Height(12), s.NoShrink(true))
+					ui.Icon(chrome.Icon("bookmark")).Style(s.Width(12), s.Height(12), s.NoShrink(true))
 					ui.Text(pillLabel).Style(
 						s.FontSize(11.5),
 						s.FontWeight(s.Semibold),

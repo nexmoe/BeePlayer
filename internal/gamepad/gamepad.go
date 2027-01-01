@@ -4,6 +4,7 @@ package gamepad
 import (
 	"context"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -38,15 +39,20 @@ const (
 	ActionAudio
 	ActionMenu
 	ActionPlayPause
+	ActionScroll
 )
 
 const (
-	stickDeadzone    = 0.25
-	firstRepeatDelay = 360 * time.Millisecond
-	repeatInterval   = 110 * time.Millisecond
-	confirmHold      = 480 * time.Millisecond
-	connectedPoll    = time.Second / 60
-	idlePoll         = time.Second
+	stickDeadzone         = 0.20
+	rightStickScrollSpeed = 1100.0 // DIPs/sec at full right-stick deflection.
+	maxScrollStep         = 50 * time.Millisecond
+	firstRepeatDelay      = 350 * time.Millisecond
+	repeatInterval        = 100 * time.Millisecond
+	fastRepeatInterval    = 60 * time.Millisecond
+	accelerateAfter       = 1200 * time.Millisecond
+	confirmHold           = 500 * time.Millisecond
+	connectedPoll         = time.Second / 60
+	idlePoll              = time.Second
 )
 
 type Event struct {
@@ -54,6 +60,8 @@ type Event struct {
 	Pressed        bool
 	Repeat         bool
 	LongPress      bool
+	ScrollX        float64
+	ScrollY        float64
 	Device         InputDeviceKind
 	ControllerName string
 	Timestamp      time.Time
@@ -65,13 +73,14 @@ type ControllerInfo struct {
 	Kind InputDeviceKind
 }
 
-type actionSet uint16
+type actionSet uint32
 
 func actionBit(action Action) actionSet { return 1 << action }
 
 type controls struct {
 	buttons actionSet
-	x, y    float64 // Positive right and down.
+	x, y    float64 // Left stick: positive right and down.
+	rx, ry  float64 // Right stick: positive right and down.
 }
 
 func normalizeAxis(value int16) float64 {
@@ -115,11 +124,13 @@ func (inactivePoller) poll() []controllerSample { return nil }
 func (inactivePoller) close()                   {}
 
 type heldAction struct {
-	next time.Time
-	long bool
+	accelerate time.Time
+	next       time.Time
+	long       bool
 }
 
 type inputState struct {
+	swap    bool
 	buttons actionSet
 	held    [ActionPlayPause + 1]heldAction
 }
@@ -138,6 +149,7 @@ func (s *inputState) edge(event Event, events []Event) []Event {
 			return events
 		case event.Action <= ActionRight:
 			held.next = event.Timestamp.Add(firstRepeatDelay)
+			held.accelerate = event.Timestamp.Add(accelerateAfter)
 		}
 		return append(events, event)
 	}
@@ -171,7 +183,11 @@ func (s *inputState) advance(event Event, events []Event) ([]Event, time.Time) {
 			if action == ActionConfirm {
 				*held = heldAction{long: true}
 			} else {
-				held.next = event.Timestamp.Add(repeatInterval)
+				interval := repeatInterval
+				if !event.Timestamp.Before(held.accelerate) {
+					interval = fastRepeatInterval
+				}
+				held.next = event.Timestamp.Add(interval)
 			}
 		}
 		next = earlier(next, held.next)
@@ -228,8 +244,10 @@ type Manager struct {
 	mu          sync.Mutex
 	session     *pollSession
 	active      InputDeviceKind
+	swap        bool
 	controllers []ControllerInfo
 	inputs      map[inputSource]*inputState
+	scrollTime  map[inputSource]time.Time
 
 	nextSubscriber      uint64
 	eventListeners      map[uint64]func(Event)
@@ -282,6 +300,7 @@ func (m *Manager) clearInput(now time.Time) {
 		events = state.release(source.event(now), events)
 	}
 	m.inputs = nil
+	m.scrollTime = nil
 	m.queueEvents(events)
 	m.setControllers(nil)
 }
@@ -336,6 +355,7 @@ func (m *Manager) pollControllers(samples []controllerSample, now time.Time) {
 				events = state.release(source.event(now), events)
 				delete(m.inputs, source)
 			}
+			delete(m.scrollTime, source)
 		}
 	}
 	m.setControllers(controllers)
@@ -345,14 +365,67 @@ func (m *Manager) pollControllers(samples []controllerSample, now time.Time) {
 			events = m.applyActions(source, state.actions(), now, events)
 		}
 		events = m.applyActions(source, sample.state.actions(), now, events)
+		events = m.applyRightStick(source, sample.state.rx, sample.state.ry, now, events)
 	}
 	m.queueEvents(events)
+}
+
+func (m *Manager) applyRightStick(source inputSource, rx, ry float64, now time.Time, events []Event) []Event {
+	mag := math.Hypot(rx, ry)
+	if mag <= stickDeadzone {
+		delete(m.scrollTime, source)
+		return events
+	}
+	dt := connectedPoll
+	if prev, ok := m.scrollTime[source]; ok {
+		dt = now.Sub(prev)
+		if dt <= 0 {
+			dt = time.Millisecond
+		} else if dt > maxScrollStep {
+			dt = maxScrollStep
+		}
+	}
+	if m.scrollTime == nil {
+		m.scrollTime = make(map[inputSource]time.Time)
+	}
+	m.scrollTime[source] = now
+
+	norm := min(1.0, (mag-stickDeadzone)/(1.0-stickDeadzone))
+	speed := math.Pow(norm, 1.5) * rightStickScrollSpeed * dt.Seconds()
+	ux, uy := rx/mag, ry/mag
+	// Lock clearly vertical or horizontal tilts to one axis to avoid drift wobble.
+	switch {
+	case math.Abs(ry) >= math.Abs(rx)*1.5:
+		ux = 0
+		if ry > 0 {
+			uy = 1
+		} else {
+			uy = -1
+		}
+	case math.Abs(rx) >= math.Abs(ry)*1.5:
+		uy = 0
+		if rx > 0 {
+			ux = 1
+		} else {
+			ux = -1
+		}
+	}
+	m.active = source.device
+	ev := source.event(now)
+	ev.Action = ActionScroll
+	ev.Pressed = true
+	ev.ScrollX = ux * speed
+	ev.ScrollY = uy * speed
+	return append(events, ev)
 }
 
 func (m *Manager) applyActions(source inputSource, buttons actionSet, now time.Time, events []Event) []Event {
 	var previous actionSet
 	if state := m.inputs[source]; state != nil {
 		previous = state.buttons
+		if state.swap {
+			previous = swapButtons(previous)
+		}
 	}
 	changed := previous ^ buttons
 	if changed == 0 {
@@ -378,11 +451,14 @@ func (m *Manager) applyEdge(source inputSource, event Event, events []Event) []E
 		if !event.Pressed {
 			return events
 		}
-		state = &inputState{}
+		state = &inputState{swap: m.swap && source.device.IsController()}
 		if m.inputs == nil {
 			m.inputs = make(map[inputSource]*inputState)
 		}
 		m.inputs[source] = state
+	}
+	if state.swap {
+		event.Action = swapFace(event.Action)
 	}
 	if event.Pressed && state.buttons&actionBit(event.Action) == 0 {
 		m.active = event.Device
@@ -410,17 +486,28 @@ func (m *Manager) advance(now time.Time) time.Time {
 // bridge already handles timing, events marked Repeat or LongPress can also be
 // forwarded. Start enables timed repeats and long-press notifications while held.
 func (m *Manager) InjectEvent(event Event) {
-	if event.Action < ActionUp || event.Action > ActionPlayPause {
+	if event.Action < ActionUp || event.Action > ActionScroll {
 		return
 	}
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now()
 	}
 	m.mu.Lock()
+	if event.Action == ActionScroll {
+		if event.ScrollX != 0 || event.ScrollY != 0 {
+			if event.Pressed {
+				m.active = event.Device
+			}
+			m.queueEvents([]Event{event})
+		}
+		m.unlockAndDispatch()
+		return
+	}
 	source := inputSource{device: event.Device, name: event.ControllerName}
 	state := m.inputs[source]
 	switch {
 	case event.LongPress:
+		// Pre-classified events are semantic, including their release.
 		if event.Pressed {
 			m.active = event.Device
 		}
@@ -429,6 +516,9 @@ func (m *Manager) InjectEvent(event Event) {
 		} else if !event.Pressed {
 			// A classified release also clears any unclassified press.
 			state.held[ActionConfirm] = heldAction{long: true}
+			if state.swap {
+				event.Action = swapFace(event.Action)
+			}
 			m.queueEvents(m.applyEdge(source, event, nil))
 		} else if !state.held[ActionConfirm].long {
 			state.held[ActionConfirm] = heldAction{long: true}
@@ -448,6 +538,36 @@ func (m *Manager) InjectEvent(event Event) {
 		}
 	}
 	m.unlockAndDispatch()
+}
+
+// The preference applies to controller button edges before hold classification.
+// Keep a held input on its original mapping until it has been released.
+func (m *Manager) SetSwapConfirmBack(swap bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.swap = swap
+}
+
+func (d InputDeviceKind) IsController() bool {
+	return d >= DeviceXbox && d <= DeviceGeneric
+}
+
+func swapFace(a Action) Action {
+	switch a {
+	case ActionBack:
+		return ActionConfirm
+	case ActionConfirm:
+		return ActionBack
+	}
+	return a
+}
+
+func swapButtons(buttons actionSet) actionSet {
+	pair := actionBit(ActionConfirm) | actionBit(ActionBack)
+	if b := buttons & pair; b != 0 && b != pair {
+		return buttons ^ pair
+	}
+	return buttons
 }
 
 func (m *Manager) ActiveDevice() InputDeviceKind {
@@ -538,6 +658,19 @@ func (m *Manager) unlockAndDispatch() {
 	m.mu.Unlock()
 }
 
+// ControllerKind resolves an Android gamepad or remote without storing its name.
+func ControllerKind(vendorID int, name string) InputDeviceKind {
+	switch vendorID {
+	case 0x054c:
+		return DevicePlayStation
+	case 0x057e:
+		return DeviceSwitch
+	case 0x045e:
+		return DeviceXbox
+	}
+	return classifyController(name)
+}
+
 func classifyController(name string) InputDeviceKind {
 	name = strings.ToLower(name)
 	switch {
@@ -548,7 +681,7 @@ func classifyController(name string) InputDeviceKind {
 		strings.Contains(name, "ps4 controller"), strings.Contains(name, "ps5 controller"),
 		strings.Contains(name, "sony interactive"), strings.Contains(name, "sony computer"):
 		return DevicePlayStation
-	case strings.Contains(name, "nintendo"), strings.Contains(name, "switch"), strings.Contains(name, "joy-con"):
+	case name == "pro controller", strings.Contains(name, "nintendo"), strings.Contains(name, "switch"), strings.Contains(name, "joy-con"):
 		return DeviceSwitch
 	case strings.Contains(name, "remote"):
 		return DeviceRemote
@@ -563,8 +696,15 @@ type GlyphHint struct {
 	Button string
 }
 
-// GlyphHints returns legends in confirm, back, tabs, seek, subtitle, audio, menu order.
+// GlyphHints returns legends in confirm, back, tabs, seek, subtitle, audio, menu order
+// adapted to the current operating system when device is DeviceKeyboard.
 func GlyphHints(device InputDeviceKind) []GlyphHint {
+	return GlyphHintsForOS(runtime.GOOS, device)
+}
+
+// GlyphHintsForOS returns legends in confirm, back, tabs, seek, subtitle, audio, menu order
+// for the given operating system (e.g. "darwin" vs "windows"/"linux").
+func GlyphHintsForOS(goos string, device InputDeviceKind) []GlyphHint {
 	actions := [...]Action{
 		ActionConfirm, ActionBack, ActionPrevTab, ActionNextTab,
 		ActionSeekBack, ActionSeekForward, ActionSubtitle, ActionAudio, ActionMenu,
@@ -576,17 +716,39 @@ func GlyphHints(device InputDeviceKind) []GlyphHint {
 	case DevicePlayStation:
 		labels = [...]string{"×", "○", "L1", "R1", "L2", "R2", "□", "△", "Options"}
 	case DeviceSwitch:
-		labels = [...]string{"A", "B", "L", "R", "ZL", "ZR", "X", "Y", "+"}
+		labels = [...]string{"A", "B", "L", "R", "ZL", "ZR", "Y", "X", "+"}
 	case DeviceGeneric:
 		labels = [...]string{"A", "B", "L", "R", "L2", "R2", "X", "Y", "Start"}
 	case DeviceRemote:
 		labels = [...]string{"OK", "BACK", "CH−", "CH+", "◀", "▶", "CC", "AUDIO", "MENU"}
 	default:
-		labels = [...]string{"Enter", "Esc", "PgUp", "PgDn", "←", "→", "S", "A", "Menu"}
+		if goos == "darwin" {
+			labels = [...]string{"Return", "Esc", "[", "]", "←", "→", "S", "A", "M"}
+		} else {
+			labels = [...]string{"Enter", "Esc", "PgUp", "PgDn", "←", "→", "S", "A", "Menu"}
+		}
 	}
 	hints := make([]GlyphHint, len(actions))
 	for i, action := range actions {
 		hints[i] = GlyphHint{Action: action, Button: labels[i]}
 	}
 	return hints
+}
+
+// ButtonLabel uses the same logical button mapping as the input manager.
+func ButtonLabel(device InputDeviceKind, action Action, swap bool) string {
+	return ButtonLabelForOS(runtime.GOOS, device, action, swap)
+}
+
+// ButtonLabelForOS returns the platform-adapted button label for the given OS.
+func ButtonLabelForOS(goos string, device InputDeviceKind, action Action, swap bool) string {
+	if swap && device.IsController() {
+		action = swapFace(action)
+	}
+	for _, hint := range GlyphHintsForOS(goos, device) {
+		if hint.Action == action {
+			return hint.Button
+		}
+	}
+	return ""
 }

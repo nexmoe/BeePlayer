@@ -9,10 +9,12 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ui/appearance"
 )
 
 // Palette defines semantic player colors for dark and light themes.
 type Palette struct {
+	Appearance        appearance.Style
 	WindowBg          s.Color
 	SurfaceBg         s.Color
 	ElevatedBg        s.Color
@@ -122,9 +124,11 @@ func SurfaceMaterial(useLiquidGlass bool, clearOverVideo bool, tint s.Color) ui.
 			st = glass.Clear
 		}
 		return glass.Glass{
-			Style:   st,
-			Tint:    tint,
-			Clarity: 0.25,
+			Interactive: true,
+			Native:      true,
+			Style:       st,
+			Tint:        tint,
+			Clarity:     0.25,
 		}
 	}
 	return glass.Blur{Radius: 18}
@@ -134,12 +138,44 @@ func SurfaceMaterial(useLiquidGlass bool, clearOverVideo bool, tint s.Color) ui.
 func InteractiveGlassMaterial(useLiquidGlass bool, tint s.Color) ui.Material {
 	if useLiquidGlass {
 		return glass.Glass{
+			Native:      true,
 			Style:       glass.Regular,
 			Tint:        tint,
 			Interactive: true,
 		}
 	}
 	return glass.Blur{Radius: 14}
+}
+
+// PopupGlassMaterial refracts the window's artwork and controls behind a floating panel.
+func PopupGlassMaterial(tint s.Color) ui.Material {
+	return popupGlass{Style: glass.Regular, Tint: tint, Clarity: 0.22}
+}
+
+// StyledMaterial selects a skin's native surface treatment. Callers provide
+// the opaque background for solid surfaces and their default material for auto.
+func StyledMaterial(style appearance.Style, fallback ui.Material, tint s.Color) ui.Material {
+	switch style.Material {
+	case "solid":
+		return nil
+	case "blur":
+		return glass.Blur{Radius: 18}
+	case "glass":
+		return PopupGlassMaterial(tint)
+	default:
+		return fallback
+	}
+}
+
+type popupGlass glass.Glass
+
+func (g popupGlass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
+	if p.Preferences().ReduceTransparency && g.Tint.A > 0 {
+		// MyGo blends the tint into its reduced-transparency fill, including
+		// the tint's alpha. Use an opaque tint so that fill stays opaque.
+		g.Tint.A = 255
+	}
+	glass.Glass(g).PaintMaterial(p, box, radii)
 }
 
 // Metrics scales spacing and radii consistently for standard vs compact UI mode.
@@ -206,8 +242,9 @@ func ResolveMetrics(compact bool) Metrics {
 
 // Icon cache for crisp vector Kubai Line icons across all playback views and platforms.
 var (
-	iconMu    sync.RWMutex
-	iconCache = map[string]*ui.SVG{}
+	iconMu          sync.RWMutex
+	iconCache       = map[string]*ui.SVG{}
+	filledIconCache = map[string]*ui.SVG{}
 )
 
 // LineStrokeWidth is the unified stroke width used by every Kubai Line icon
@@ -244,28 +281,40 @@ func IconNames() []string {
 // When drawn with ui.Icon(theme.Icon(name)), MyGo tints the icon dynamically
 // using the element's TextColor.
 func Icon(name string) *ui.SVG {
+	return cachedIcon(name, name == "star-filled")
+}
+
+// StyledIcon uses only built-in glyphs. Keep active-state symbols filled
+// even in an outline skin so the selection remains visible.
+func StyledIcon(name string, style appearance.Style) *ui.SVG {
+	if !HasIcon(name) && name != "star-filled" {
+		name = "circle"
+	}
+	return cachedIcon(name, style.IconStyle == "filled" || name == "star-filled")
+}
+
+func cachedIcon(name string, filled bool) *ui.SVG {
+	cache := iconCache
+	variant := line.Outline
+	if filled {
+		cache = filledIconCache
+		variant = line.Fill
+	}
 	iconMu.RLock()
-	if svg, ok := iconCache[name]; ok {
+	if svg, ok := cache[name]; ok {
 		iconMu.RUnlock()
 		return svg
 	}
 	iconMu.RUnlock()
 
-	var parsed *ui.SVG
+	ic := LineIcon(name)
 	if name == "star-filled" {
-		parsed = line.Star().SVG(line.Options{
-			Variant:     line.Fill,
-			StrokeWidth: LineStrokeWidth,
-		}, false)
-	} else {
-		parsed = LineIcon(name).SVG(line.Options{
-			Variant:     line.Outline,
-			StrokeWidth: LineStrokeWidth,
-		}, false)
+		ic = line.Star()
 	}
+	parsed := ic.SVG(line.Options{Variant: variant, StrokeWidth: LineStrokeWidth}, false)
 
 	iconMu.Lock()
-	iconCache[name] = parsed
+	cache[name] = parsed
 	iconMu.Unlock()
 	return parsed
 }
@@ -280,6 +329,7 @@ var iconCtors = map[string]func() *line.Icon{
 	"next":         line.SkipForward,
 	"cinema-play":  line.Play,
 	"cinema-pause": line.Pause,
+	"cast":         line.Cast,
 
 	// Volume & audio
 	"volume":             line.Volume2,

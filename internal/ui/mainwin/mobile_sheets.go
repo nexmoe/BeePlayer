@@ -1,6 +1,7 @@
 package mainwin
 
 import (
+	"errors"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -25,13 +26,13 @@ const (
 )
 
 const (
-	mobileSheetLandscapeMaxW   float32 = 360
-	mobileSheetLandscapeWFrac  float32 = 0.46
-	mobileSheetPortraitMaxW    float32 = 336
-	mobileSheetPortraitMaxH    float32 = 540
-	mobileSheetDrawerRadius    float32 = 20
-	mobileCenterPlaySize       float32 = 64
-	mobileCenterSkipSize       float32 = 48
+	mobileSheetLandscapeMaxW  float32 = 360
+	mobileSheetLandscapeWFrac float32 = 0.46
+	mobileSheetPortraitMaxW   float32 = 336
+	mobileSheetPortraitMaxH   float32 = 540
+	mobileSheetDrawerRadius   float32 = 20
+	mobileCenterPlaySize      float32 = 64
+	mobileCenterSkipSize      float32 = 48
 )
 
 var (
@@ -170,13 +171,18 @@ func (w *MainWindow) SetVideoFill(fill bool) {
 	if w.videoFillSig != nil {
 		w.videoFillSig.Set(fill)
 	}
-	if w.core != nil && w.core.MPV != nil {
-		panscan := 0.0
-		if fill {
-			panscan = 1.0
-		}
-		_ = w.core.MPV.SetDouble("panscan", panscan)
+	_ = w.applyVideoFill(fill)
+}
+
+func (w *MainWindow) applyVideoFill(fill bool) error {
+	if w.core == nil || w.core.MPV == nil {
+		return errors.New("video fill requires an active playback engine")
 	}
+	panscan := 0.0
+	if fill {
+		panscan = 1.0
+	}
+	return w.core.MPV.SetDouble("panscan", panscan)
 }
 
 func (w *MainWindow) toggleVideoFill() {
@@ -435,13 +441,13 @@ func (w *MainWindow) renderMobileCenterTransport(foldMetrics ui.Reader[TabletopF
 					components.CinemaGlassButton(components.CinemaGlassButtonOptions{
 						Label: "Center Play Pause",
 						TooltipFunc: func() string {
-							if w.snapSig.Get().State == model.StatePlaying {
+							if w.structSnapSig.Get().State == model.StatePlaying {
 								return i18n.T("common.pause")
 							}
 							return i18n.T("common.play")
 						},
 						IconFunc: func() *ui.SVG {
-							if w.snapSig.Get().State == model.StatePlaying {
+							if w.structSnapSig.Get().State == model.StatePlaying {
 								return theme.Icon("cinema-pause")
 							}
 							return theme.Icon("cinema-play")

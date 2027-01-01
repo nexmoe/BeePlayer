@@ -2,11 +2,8 @@ package app
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -174,53 +171,15 @@ func (a *Application) performCommand(command string, err error) {
 }
 
 func (a *Application) showOnlineSubtitleChooser(c *player.Core) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-		if err := a.prepareSubtitleProvider(ctx); err != nil {
-			mygo.RunOnMain(func() { a.performCommand("find-online-subs", err) })
-			return
-		}
-		candidates, err := c.SearchOnlineSubtitles(ctx)
-		if err != nil {
-			logger.Default().Logf(logger.General, logger.LevelWarning, "subtitle search: %v", err)
-			return
-		}
-		if len(candidates) == 0 {
-			return
-		}
-		mygo.RunOnMain(func() {
-			a.showSubtitleCandidates(c, candidates)
-		})
-	}()
+	if s := a.session(c); s != nil {
+		s.Sidebar.ShowOnlineSubtitles()
+	}
 }
 
 func (a *Application) prepareSubtitleProvider(ctx context.Context) error {
-	provider, _ := a.Subtitles.Get(a.Config.String(config.KeyOnlineSubProvider))
-	switch p := provider.(type) {
-	case *subtitle.AssrtProvider:
-		token, err := a.Secrets.Get("assrt.token")
-		if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
-			return err
-		}
-		value := strings.TrimSpace(string(token))
-		if value == "" {
-			value = a.Config.String(config.KeyAssrtToken)
-		}
-		if value == "" {
-			value = os.Getenv("ASSRT_API_TOKEN")
-		}
-		p.SetToken(value)
-	case *subtitle.OpenSubProvider:
-		if username := a.Config.String(config.KeyOpenSubUsername); username != "" && !p.LoggedIn() {
-			password, err := a.Secrets.Get("opensubtitles.password")
-			if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
-				return err
-			}
-			if len(password) > 0 {
-				return p.Login(ctx, username, string(password))
-			}
-		}
+	provider, ok := a.Subtitles.Get(a.Config.String(config.KeyOnlineSubProvider))
+	if !ok {
+		return subtitle.ErrSourceNotConfigured
 	}
-	return nil
+	return a.prepareOnlineSubtitleProvider(ctx, provider)
 }

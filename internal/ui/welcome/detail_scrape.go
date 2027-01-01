@@ -51,18 +51,12 @@ func (w *WelcomeWindow) enrichDetailSeason(det *MediaDetail, season int, initial
 	}
 }
 
-func (w *WelcomeWindow) renderDetailScrapeStatus(det *MediaDetail, active *Season, colors func() studio.Colors) {
+func (w *WelcomeWindow) renderDetailScrapeStatus(det *MediaDetail, active *Season, state DetailScrapeState, colors func() studio.Colors) {
 	var text string
 	retry := false
 	season := 0
 	if active != nil {
 		season = active.Number
-	}
-	state := det.ScrapeState
-	if lib, ok := w.deps.Library.(interface {
-		DetailScrapeState(*MediaDetail, int) DetailScrapeState
-	}); ok {
-		state = lib.DetailScrapeState(det, season)
 	}
 	switch state {
 	case DetailScraping:
@@ -116,15 +110,16 @@ func (w *WelcomeWindow) renderDetailScrapeStatus(det *MediaDetail, active *Seaso
 		}
 		label := i18n.T("welcome.detail.scrapeRetry")
 		requested := false
-		ui.ButtonBase().Label(label).OnClick(func() {
+		btn := ui.ButtonBase().Label(label).OnClick(func() {
 			if requested {
 				return
 			}
 			requested = true
 			run()
 			w.Refresh()
-		}).Style(s.MinHeight(44), s.Padding(0, 8), s.Cursor(s.CursorPointer), s.Dynamic(func() s.Attr { return s.TextColor(colors().Brand) })).Children(func() {
+		}).Style(s.MinHeight(44), s.Padding(0, 8), s.Radius(999), s.Cursor(s.CursorPointer), s.Dynamic(func() s.Attr { return s.TextColor(colors().Brand) })).Children(func() {
 			ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Medium))
 		})
+		w.applyHeroActionGlass(btn, colors, heroActionSecondary)
 	})
 }

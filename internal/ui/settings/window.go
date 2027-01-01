@@ -70,6 +70,16 @@ const (
 	settingsContentBottomPad  float32 = 48
 )
 
+// settingsCardInnerRail returns the horizontal distance from a settings card's
+// outer left edge to its inner leading content/icon rail (18 DIP for borderless
+// embedded SoftCards; 17 DIP = 1 border + 16 pad for standalone StudioCards).
+func settingsCardInnerRail(embedded bool) float32 {
+	if embedded {
+		return settingsEmbeddedCardPadX
+	}
+	return settingsCardInnerRailX
+}
+
 // sidebarOuterPadLeft returns the sidebar outer left/right padding aligned directly
 // with the macOS red traffic light's leftmost edge (TitleBar.ControlsLeft).
 func sidebarOuterPadLeft(tb ui.TitleBar) float32 {
@@ -95,77 +105,86 @@ func (w *SettingsWindow) activeContentMaxWidth() float32 {
 
 // SettingsDeps bundles all application services consumed by the 12 settings pages.
 type SettingsDeps struct {
-	Agent                  *agent.Service
-	MCPHTTPConnection      func() (url, authorization string)
-	Library                *library.Service
-	VFSRegistry            *vfs.Registry
-	Downloads              *download.Manager
-	CloudSync              *syncpkg.Service
-	SyncV2                 SyncV2Controller
-	Config                 *config.Store
-	Secrets                *config.SecretsStore
-	History                *config.HistoryStore
-	Keybinds               *keybind.Manager
-	KeybindsDir            string
-	Subtitles              *subtitle.Registry
-	PluginTools            map[string]plugin.ExecutableTool
-	OnPluginToolUpdated    func()
-	Plugins                *plugin.Manager
-	PluginsDir             string
-	PluginStore            *plugin.StoreClient
-	PluginSlots            *pluginui.SlotRegistry
-	PluginSDUI             *pluginui.SDUISurfaceStore
-	PluginSurfaces         *pluginui.SurfacePool
-	PluginThemes           *pluginui.ThemeManager
-	OnPluginAction         func(pluginui.ActionEvent)
-	OnOpenPluginPage       func(pluginID, pagePath string)
-	ThumbCache             *ffmpeg.CacheManager
-	SubCacheDir            string
-	ArtworkCacheDir        string
-	PluginTempDir          string
-	LogDir                 string
-	Logger                 *logger.Logger
-	Extras                 platform.PlatformExtras
-	Players                *player.Manager
-	Actions                bui.AppActions
-	Version                string
-	Build                  string
-	MPVVersion             string
-	FFmpegVersion          string
-	OnCheckForUpdates      func()
-	OpenExternalURL        func(string)
-	OnPageSelected         func(string)
-	OnKeybindsChanged      func(profile string)
-	OnPluginsChanged       func()
-	OnPluginSettingChanged func(pluginID, key string, value any) error
-	OnTMDBKeyChanged       func()
-	OnTestTMDBKey          func(ctx context.Context, rawKey, mirrorURL string) (library.TMDBTestResult, error)
-	OnOMDbKeyChanged       func()
-	OnTestOMDbKey          func(ctx context.Context, rawKey, mirrorURL string) (library.OMDbTestResult, error)
-	OnCloudSync            func(context.Context) error
-	OnOpenWelcomeSources   func()
-	OnScanLibraryNow       func(context.Context) error
-	OnScrapePendingNow     func(context.Context) error
-	HostWindow             func() *mygo.Window
-	OnOpenHost             func(pageID string)
+	Agent                       *agent.Service
+	MCPHTTPConnection           func() (url, authorization string)
+	Library                     *library.Service
+	VFSRegistry                 *vfs.Registry
+	Downloads                   *download.Manager
+	CloudSync                   *syncpkg.Service
+	SyncV2                      SyncV2Controller
+	Config                      *config.Store
+	Secrets                     *config.SecretsStore
+	History                     *config.HistoryStore
+	Keybinds                    *keybind.Manager
+	KeybindsDir                 string
+	Subtitles                   *subtitle.Registry
+	SubtitleSourceConfiguration func(string) SubtitleSourceConfiguration
+	ConfigureSubtitleSource     func(context.Context, string, SubtitleSourceDraft) error
+	ClearSubtitleSource         func(string) error
+	PluginTools                 map[string]plugin.ExecutableTool
+	OnPluginToolUpdated         func()
+	Plugins                     *plugin.Manager
+	PluginsDir                  string
+	PluginStore                 *plugin.StoreClient
+	PluginSlots                 *pluginui.SlotRegistry
+	PluginSDUI                  *pluginui.SDUISurfaceStore
+	PluginSurfaces              *pluginui.SurfacePool
+	PluginThemes                *pluginui.ThemeManager
+	OnPluginAction              func(pluginui.ActionEvent)
+	OnOpenPluginPage            func(pluginID, pagePath string)
+	ThumbCache                  *ffmpeg.CacheManager
+	SubCacheDir                 string
+	ArtworkCacheDir             string
+	PluginTempDir               string
+	LogDir                      string
+	Logger                      *logger.Logger
+	Extras                      platform.PlatformExtras
+	Players                     *player.Manager
+	Actions                     bui.AppActions
+	Version                     string
+	Build                       string
+	MPVVersion                  string
+	FFmpegVersion               string
+	OnCheckForUpdates           func()
+	OpenExternalURL             func(string)
+	OnPageSelected              func(string)
+	OnKeybindsChanged           func(profile string)
+	OnPluginsChanged            func()
+	OfferSourceSetup            func(pluginID string) bool
+	OnPluginSettingChanged      func(pluginID, key string, value any) error
+	SavePluginPreferences       func(pluginID string, values map[string]any) error
+	OnTMDBKeyChanged            func()
+	OnTestTMDBKey               func(ctx context.Context, rawKey, mirrorURL string) (library.TMDBTestResult, error)
+	OnOMDbKeyChanged            func()
+	OnTestOMDbKey               func(ctx context.Context, rawKey, mirrorURL string) (library.OMDbTestResult, error)
+	OnCloudSync                 func(context.Context) error
+	OnOpenWelcomeSources        func()
+	OnScanLibraryNow            func(context.Context) error
+	OnScrapePendingNow          func(context.Context) error
+	HostWindow                  func() *mygo.Window
+	OnOpenHost                  func(pageID string)
 }
 
 // SettingsWindow manages BeePlayer's 12-page preferences view embedded inside
 // the main Welcome window as a two-layer sidebar route.
 type SettingsWindow struct {
+	tvControl studio.TVControls
+
 	deps SettingsDeps
 
-	mu          sync.Mutex
-	uiCtx       *ui.Context
-	uiCtxs      map[*ui.Context]struct{}
-	searchInput *ui.TextInputElement
-	embedded    bool
-	goos        string
-	lastSysDark bool
+	mu           sync.Mutex
+	uiCtx        *ui.Context
+	uiCtxs       map[*ui.Context]int
+	mountedViews int
+	searchInput  *ui.TextInputElement
+	embedded     bool
+	goos         string
+	lastSysDark  bool
 
 	// Native iOS UINavigationController pushed detail window state.
-	pushedDetailWin *mygo.Window
-	nativePushHook  func(hostWin *mygo.Window, page *Page) bool
+	pushedDetailWin   *mygo.Window
+	nativePushHook    func(hostWin *mygo.Window, page *Page) bool
+	forceAsyncSecrets bool
 
 	pagesLocale  string
 	pagesDirty   bool
@@ -179,6 +198,8 @@ type SettingsWindow struct {
 	pluginPrefs   *pluginPrefStore
 	embeddedHosts map[string]*pluginui.WebViewSurfaceHost
 
+	subtitleSourceTarget *ui.Signal[string]
+	subtitleSourceReturn *ui.Signal[func()]
 	selectedPage         *ui.Signal[string]
 	selectedSec          *ui.Signal[string]
 	searchQuery          *ui.Signal[string]
@@ -214,15 +235,31 @@ type SettingsWindow struct {
 	lastSystemBarStyle mygo.BarStyle
 }
 
+// The plugin dialog also binds a context on Sources and Home so a Store
+// install can finish there. Only actual Settings views count as mounted.
+func (w *SettingsWindow) bindSettingsView(c *ui.Context) {
+	w.bindUIContext(c)
+	w.mu.Lock()
+	w.mountedViews++
+	w.mu.Unlock()
+	ui.OnCleanup(func() {
+		w.mu.Lock()
+		w.mountedViews--
+		w.mu.Unlock()
+	})
+}
+
 func (w *SettingsWindow) bindUIContext(c *ui.Context) {
 	if c == nil {
 		return
 	}
 	w.mu.Lock()
 	if w.uiCtxs == nil {
-		w.uiCtxs = make(map[*ui.Context]struct{}, 2)
+		w.uiCtxs = make(map[*ui.Context]int, 2)
 	}
-	w.uiCtxs[c] = struct{}{}
+	// During navigation the plugin dialog and embedded settings can share
+	// the same context. Keep posting installs there until both unmount.
+	w.uiCtxs[c]++
 	// Keep the root context preferred if one is already mounted; only promote c
 	// when no primary uiCtx is bound yet so pushing/popping a native iOS detail
 	// window never clobbers the root Settings tab's uiCtx.
@@ -237,6 +274,11 @@ func (w *SettingsWindow) bindUIContext(c *ui.Context) {
 	}
 	ui.OnCleanup(func() {
 		w.mu.Lock()
+		w.uiCtxs[c]--
+		if w.uiCtxs[c] > 0 {
+			w.mu.Unlock()
+			return
+		}
 		delete(w.uiCtxs, c)
 		if w.uiCtx == c {
 			w.uiCtx = nil
@@ -367,7 +409,10 @@ func (w *SettingsWindow) SetAgentService(svc *agent.Service) {
 func (w *SettingsWindow) RefreshMediaViews() {
 	w.postMain(func() {
 		if w.utilitiesState != nil {
-			w.utilitiesState.RefreshStats()
+			switch w.selectedPage.Peek() {
+			case PageStorage, PageAdvanced:
+				w.utilitiesState.RefreshStats()
+			}
 		}
 		if w.libraryState != nil {
 			w.libraryState.RefreshStats()
@@ -400,6 +445,8 @@ func New(deps SettingsDeps) *SettingsWindow {
 		pagesRev:             ui.NewSignal[uint64](0),
 		pluginPrefs:          newPluginPrefStore(deps.PluginsDir),
 		embeddedHosts:        make(map[string]*pluginui.WebViewSurfaceHost),
+		subtitleSourceTarget: ui.NewSignal(""),
+		subtitleSourceReturn: ui.NewSignalFunc[func()](nil, nil),
 		selectedPage:         ui.NewSignal(PageGeneral),
 		selectedSec:          ui.NewSignal(""),
 		searchQuery:          ui.NewSignal(""),
@@ -415,7 +462,7 @@ func New(deps SettingsDeps) *SettingsWindow {
 		safeApplyRemaining:   ui.NewSignal(0),
 	}
 	for _, id := range []string{
-		PageGeneral, PageLibrary,
+		PageGeneral,
 		PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl,
 		PageStorage, PageAssociations,
 		PageAI, PagePlugin, PageAdvanced, PageAbout,
@@ -441,8 +488,11 @@ func New(deps SettingsDeps) *SettingsWindow {
 	w.assocState = newAssociationsPageState(w)
 	w.storageState = newStoragePageState(w)
 	w.aboutState = newAboutPageState(w)
-
-	w.rebuildPagesLocked(i18n.Locale())
+	// Defer building all 13 settings pages and the full-text search index until
+	// Settings is opened in a live desktop session.
+	if !mygo.App.IsReady() {
+		w.rebuildPagesLocked(i18n.Locale())
+	}
 	return w
 }
 
@@ -453,8 +503,16 @@ func (w *SettingsWindow) invalidatePages() {
 	w.mu.Unlock()
 	if w.pagesRev != nil {
 		w.postMain(func() {
-			if w.selectedPage.Peek() == PageReview && !w.deps.Plugins.BuiltinEnabled(plugin.StudioID) {
-				w.SelectPage(PagePlugin)
+			// A plugin can remove its own page during deactivation. Repair the
+			// selection without firing onSettingsOpen or recursively refreshing
+			// the plugin list while that lifecycle transaction is still active.
+			repairSelection := func(next string) {
+				w.selectedPage.Set(next)
+				w.selectedSec.Set("")
+				w.highlightKey.Set("")
+			}
+			if w.selectedPage.Peek() == PageReview && !w.deps.Plugins.Active(plugin.StudioID) {
+				repairSelection(PagePlugin)
 			}
 			// A removed plugin can free a page ID for another plugin. Keep the
 			// selected owner when possible, never redirect to the new occupant.
@@ -464,7 +522,7 @@ func (w *SettingsWindow) invalidatePages() {
 					next = PagePlugin
 				}
 				if next != old.ID {
-					w.SelectPage(next)
+					repairSelection(next)
 				}
 			}
 			w.pagesRev.Set(w.pagesRev.Peek() + 1)
@@ -480,9 +538,8 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 	associations := w.buildPageAssociations()
 	associations.Title = i18n.T("settings.associations.title")
 	pages := []*Page{
-		// Standalone ungrouped top entries
+		// Standalone ungrouped top entry
 		withGroup("", w.buildPageGeneral()),
-		withGroup("", w.buildPageLibrary()),
 		// Group 1: Playback
 		withGroup(i18n.T("settings.group.playback"), w.buildPagePlayback()),
 		withGroup(i18n.T("settings.group.playback"), w.buildPageVideo()),
@@ -502,8 +559,8 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAdvanced()),
 		withGroup(i18n.T("settings.group.extensionsTools"), w.buildPageAbout()),
 	)
-	if !isMobileSettings() && w.deps.Plugins.BuiltinEnabled(plugin.StudioID) {
-		pages = append(pages, withGroup(pluginSettingsGroup(loc), w.buildPageReview()))
+	if !isMobileSettings() && w.deps.Plugins.Active(plugin.StudioID) {
+		pages = append(pages, stripPageItemIcons(withGroup(pluginSettingsGroup(loc), w.buildPageReview())))
 	}
 
 	// Filter DesktopOnly sections and items cleanly when running on mobile.
@@ -529,11 +586,14 @@ func (w *SettingsWindow) rebuildPagesLocked(loc string) {
 	}
 
 	// Append plugin settingsSchema pages and settings.pages slot pages.
+	// Plugin settings pages are strictly forbidden from using item icons.
 	for _, p := range w.buildPluginSchemaPages(loc, byID) {
+		stripPageItemIcons(p)
 		pages = append(pages, p)
 		byID[p.ID] = p
 	}
 	for _, p := range w.buildSlotSettingsPages(loc, byID) {
+		stripPageItemIcons(p)
 		pages = append(pages, p)
 		byID[p.ID] = p
 	}
@@ -584,6 +644,10 @@ func (w *SettingsWindow) Open(pageID string) {
 
 // Close releases active AI subscriptions, pushed detail windows, and plugin webview hosts.
 func (w *SettingsWindow) Close() {
+	if w.pluginState != nil {
+		w.pluginState.finishPermissionReview(false)
+		w.ClosePluginDialog()
+	}
 	w.stopSafeApplyTicker()
 	w.popNativeIOSDetail()
 	if w.aboutState != nil {
@@ -641,12 +705,55 @@ func (w *SettingsWindow) renderWindowControls(colors func() studio.Colors) {
 func (w *SettingsWindow) IsMounted() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.activeUIContextLocked() != nil
+	return w.mountedViews > 0
 }
 
 // SelectedPage returns the currently active settings page ID.
 func (w *SettingsWindow) SelectedPage() string {
 	return w.selectedPage.Peek()
+}
+
+// ScrollTVPage scrolls the active settings content or search results list by dy DIPs.
+func (w *SettingsWindow) ScrollTVPage(dy float32) bool {
+	if dy == 0 {
+		return false
+	}
+	key := w.selectedPage.Peek()
+	if strings.TrimSpace(w.searchQuery.Peek()) != "" {
+		key = "__search__"
+	}
+	scroll := w.pageScrolls[key]
+	if scroll == nil {
+		return false
+	}
+	baseY := scroll.Y()
+	if _, ty, ok := scroll.Target(); ok {
+		baseY = ty
+	}
+	nextY := max(float32(0), min(scroll.MaxY(), baseY+dy))
+	if nextY == baseY {
+		return false
+	}
+	scroll.ScrollTo(scroll.X(), nextY, ui.Animation{
+		Duration: 90 * time.Millisecond,
+		Ease:     ui.EaseOut,
+	})
+	return true
+}
+
+// NavigationLocation describes the visible settings destination without
+// exposing any editable setting or credential values.
+func (w *SettingsWindow) NavigationLocation() (page, section, query string) {
+	compact := w.isCompactViewport()
+	if !compact || !w.compactShowingDetail.Peek() {
+		if q := strings.TrimSpace(w.searchQuery.Peek()); q != "" {
+			return "", "", q
+		}
+		if compact {
+			return "", "", ""
+		}
+	}
+	return w.selectedPage.Peek(), w.selectedSec.Peek(), ""
 }
 
 // OnEnterSettings notifies lazy service hooks and refreshes live page state
@@ -665,6 +772,7 @@ func (w *SettingsWindow) OnEnterSettings() {
 // OnLeaveSettings disposes embedded plugin webview hosts and pauses AI event
 // subscriptions when navigating away from the inline Settings route.
 func (w *SettingsWindow) OnLeaveSettings() {
+	w.subtitleSourceReturn.Set(nil)
 	w.Close()
 }
 
@@ -678,9 +786,17 @@ func (w *SettingsWindow) ResetCompactRoot() {
 
 // NavigateBack handles Escape / Cmd+[ while the inline Settings route is active.
 func (w *SettingsWindow) NavigateBack() bool {
+	if w.pluginState != nil && w.pluginState.permDiffOpen.Peek() {
+		w.pluginState.finishPermissionReview(false)
+		return true
+	}
 	if w.ClosePluginDialog() {
 		return true
 	}
+	if w.selectedPage.Peek() == PageSubtitles && w.returnFromOnlineSubtitleSettings() {
+		return true
+	}
+
 	if strings.TrimSpace(w.searchQuery.Peek()) != "" {
 		w.searchQuery.Set("")
 		return true
@@ -739,9 +855,12 @@ func (w *SettingsWindow) SelectPage(pageID string) {
 	switch pageID {
 	case PageUI:
 		pageID = PageGeneral
+	case PageLibrary:
+		w.showProviderPlugins(storeCategoryScraper)
+		return
 	case PageDownloads:
-		pageID = PageLibrary
-		targetSec = sectionID(PageLibrary, "Offline Downloads")
+		pageID = PageAdvanced
+		targetSec = sectionID(PageAdvanced, "Offline Downloads")
 	case PageSync, "cloud-sync":
 		pageID = PageGeneral
 		if config.CloudSyncFeatureEnabled {
@@ -810,11 +929,48 @@ func (w *SettingsWindow) resolveCanvasHex() string {
 	return colorToHex(sc.Canvas)
 }
 
+func (w *SettingsWindow) shouldLoadSecretsAsync() bool {
+	if w != nil && w.forceAsyncSecrets {
+		return true
+	}
+	return mygo.App.IsReady()
+}
+
+func (w *SettingsWindow) isCurrentPushedDetail(dw *mygo.Window) bool {
+	if w == nil || dw == nil {
+		return true
+	}
+	if dw.IsDestroyed() {
+		return false
+	}
+	w.mu.Lock()
+	cur := w.pushedDetailWin
+	w.mu.Unlock()
+	return cur == dw
+}
+
 func (w *SettingsWindow) openCompactDetail(pageID, targetSec, highlight string) {
+	w.openCompactDetailWithMode(pageID, targetSec, highlight, false)
+}
+
+func (w *SettingsWindow) openCompactDetailFromRoot(pageID, targetSec, highlight string) {
+	w.openCompactDetailWithMode(pageID, targetSec, highlight, true)
+}
+
+func (w *SettingsWindow) openCompactDetailWithMode(pageID, targetSec, highlight string, fromRoot bool) {
 	_, pagesByID, _ := w.ensurePagesLocale()
 	page := pagesByID[pageID]
 	if page == nil {
 		return
+	}
+	if fromRoot && w.isNativeIOS() {
+		// Tapping a Level 1 row means the root list is already visible on screen;
+		// any existing pushedDetailWin is either popping or awaiting EventPopped.
+		// Detach it BEFORE mutating selectedPage so its Dynamic/Effects do not
+		// re-render the dying window, and so pushNativeIOSDetail pushes a fresh one.
+		w.mu.Lock()
+		w.pushedDetailWin = nil
+		w.mu.Unlock()
 	}
 	w.setSelectedPage(pageID)
 	w.refreshPageState(pageID)
@@ -939,7 +1095,7 @@ func (w *SettingsWindow) popNativeIOSDetail() bool {
 	if w.nativeDetailOpen != nil {
 		w.nativeDetailOpen.Set(false)
 	}
-	if detailWin == nil || detailWin.IsDestroyed() {
+	if detailWin == nil || detailWin.IsDestroyed() || !mygo.App.IsReady() {
 		return false
 	}
 	detailWin.Pop()
@@ -959,10 +1115,6 @@ func (w *SettingsWindow) refreshPageState(pageID string) {
 	switch pageID {
 	case PageGeneral:
 		w.syncState.RefreshSyncSources()
-	case PageLibrary:
-		w.libraryState.EnsureTMDBKeyLoaded()
-		w.libraryState.RefreshStats()
-		w.utilitiesState.RefreshStats()
 	case PageStorage, PageAdvanced:
 		w.utilitiesState.RefreshStats()
 	case PageAI:
@@ -1008,6 +1160,12 @@ func (w *SettingsWindow) Storage() *StoragePageState { return w.storageState }
 // preserved for unit tests and direct rendering).
 func (w *SettingsWindow) View() func() {
 	return w.renderRoot(false)
+}
+
+// SetTVControls connects the embedded category list and settings to the
+// welcome window's directional navigation for the lifetime of this view.
+func (w *SettingsWindow) SetTVControls(register studio.TVControls) {
+	w.tvControl = register
 }
 
 // EmbeddedView returns the MyGo native UI view for Settings embedded inside the
@@ -1197,7 +1355,7 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 		w.mu.Lock()
 		w.embedded = embedded
 		w.mu.Unlock()
-		w.bindUIContext(c)
+		w.bindSettingsView(c)
 		if embedded {
 			ui.OnCleanup(func() {
 				w.OnLeaveSettings()
@@ -1319,7 +1477,7 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 			if bigScreen {
 				cp.Focus = s.Transparent
 			}
-			return &cp
+			return sc.Appearance.Theme(&cp)
 		})
 
 		pageScrolls := w.pageScrolls
@@ -1462,7 +1620,11 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 						if titleBar != nil {
 							b = titleBar.Get()
 						}
-						if w.isBigScreen() || w.isNativeIOS() {
+						if w.isBigScreen() {
+							tk := studio.BigScreenLayoutTokens(0)
+							return tk.BigScreenHeaderCenterY(b, customCtrl) - tk.Chrome.SearchHeight/2
+						}
+						if w.isNativeIOS() {
 							topPad, _ := studio.HeaderChromeInsets(b, customCtrl, studio.ContentPadX, studio.ContentPadX)
 							return topPad + 2
 						}
@@ -1471,6 +1633,10 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 					}
 				}
 				studio.SidebarContainer(titleBar, studioColors, sidebarOpts, func() {
+					// Leave room above the first category for the TV focus lift.
+					ui.Show(w.isBigScreen, func() {
+						ui.Box().Style(s.Height(2), s.NoShrink(true))
+					})
 					ui.Dynamic(func() {
 						_ = slotsRev.Get()
 						_ = w.pagesRev.Get()
@@ -1482,7 +1648,12 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 								Row:   w.sidebarCategoryRow(page, embedded),
 							})
 						}
-						studio.SidebarNavList(entries, studioColors)
+						rows := studio.SidebarNavList(entries, studioColors)
+						if embedded && w.tvControl.Register != nil {
+							for i, entry := range entries {
+								w.tvControl.Register("category:"+entry.Row.ID, rows[i], entry.Row.OnClick)
+							}
+						}
 					})
 				})
 
@@ -1532,8 +1703,9 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 									topPad, headerRightPad := studio.HeaderChromeInsets(b, customCtrl, settingsContentPadX, padX)
 									bottomPad := float32(16)
 									if m.IsBigScreen {
-										rowH = studio.BigScreenLayoutTokens(0).Chrome.HeaderHeight
-										topPad = max(topPad, studio.BigScreenLayoutTokens(0).Space.OverscanPadY)
+										tk := studio.BigScreenLayoutTokens(0)
+										rowH = tk.Chrome.HeaderHeight
+										topPad = tk.BigScreenHeaderCenterY(b, customCtrl) - rowH/2
 										bottomPad = topPad
 									} else if !(embedded && w.isNativeIOS()) {
 										topPad, rowH = studio.EmbeddedRailHeaderMetrics(b, customCtrl)
@@ -1571,10 +1743,14 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 								s.Align(s.Center),
 								s.Gap(10),
 								s.Dynamic(func() s.Attr {
+									padLeft := settingsCardInnerRail(true)
 									if mw := w.activeContentMaxWidth(); mw > 0 {
-										return s.MaxWidth(mw)
+										return s.Of(
+											s.MaxWidth(mw),
+											s.Padding(0, 0, 0, padLeft),
+										)
 									}
-									return s.Attr{}
+									return s.Padding(0, 0, 0, padLeft)
 								}),
 							).Children(func() {
 								ui.Text(pageTitleFn).
@@ -1588,7 +1764,8 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 										s.Ellipsis("…"),
 										s.Dynamic(func() s.Attr {
 											m := SettingsTVMetrics(w.isBigScreen(), 0, 0)
-											return s.Of(s.FontSize(m.PageTitleFontSize), s.TextColor(colors().textPrimary))
+											sc := colors()
+											return s.Of(s.FontSize(m.PageTitleFontSize), sc.appearance.Typography(m.PageTitleFontSize), s.TextColor(sc.textPrimary))
 										}),
 									)
 								w.renderExitBigScreenButton(colors)
@@ -1675,10 +1852,14 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 							ui.Box().Style(
 								s.Width(s.Fill),
 								s.Dynamic(func() s.Attr {
+									padLeft := settingsCardInnerRail(true)
 									if mw := w.activeContentMaxWidth(); mw > 0 {
-										return s.MaxWidth(mw)
+										return s.Of(
+											s.MaxWidth(mw),
+											s.Padding(0, 0, 0, padLeft),
+										)
 									}
-									return s.Attr{}
+									return s.Padding(0, 0, 0, padLeft)
 								}),
 							).Children(func() {
 								w.renderSafeApplyBanner(colors)
@@ -1687,23 +1868,22 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 					})
 
 					// Scrollable page content or instant search results
-					readWideDockInset := func() float32 {
-						if embedded && w.isNativeIOS() {
-							return nativeIOSDockInset(safeArea)
-						}
-						return 0
+					readWideBottomInset := func() float32 {
+						return w.scrollBottomInset(embedded, safeArea)
 					}
 					readWideEdgeInsets := func() (float32, float32) {
 						_, dockR := w.nativeIOSHorizontalDockInsets(safeArea, reserved, embedded && w.isNativeIOS())
 						return 0, dockR
 					}
+					lastWidePage := ""
 					ui.Dynamic(func() {
 						_ = slotsRev.Get()
 						_ = w.pagesRev.Get()
 						_, pagesByID, searchIndex := w.pagesForLocale(curLocale())
 						q := strings.TrimSpace(w.searchQuery.Get())
 						if q != "" {
-							w.renderSearchResults(searchIndex, q, colors, false, embedded, readWideDockInset, readWideEdgeInsets)
+							lastWidePage = ""
+							w.renderSearchResults(searchIndex, q, colors, false, embedded, readWideBottomInset, readWideEdgeInsets)
 							return
 						}
 						pageID := w.selectedPage.Get()
@@ -1711,6 +1891,8 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 						if cur == nil {
 							return
 						}
+						animatePage := w.isBigScreen() && lastWidePage != "" && lastWidePage != pageID
+						lastWidePage = pageID
 						scroll := pageScrolls[pageID]
 						if scroll == nil {
 							scroll = ui.NewScrollState()
@@ -1720,6 +1902,22 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 						if embedded {
 							topPad = 4
 						}
+						colAttrs := []s.Attr{
+							s.Width(s.Fill),
+							s.Gap(settingsSectionGap),
+							s.Dynamic(func() s.Attr {
+								if w.isBigScreen() || pageUsesFullWidth(pageID) {
+									return s.Attr{}
+								}
+								return s.MaxWidth(settingsContentMaxWidth)
+							}),
+						}
+						if animatePage {
+							colAttrs = append(colAttrs,
+								ui.Animate(studio.BigScreenPageTransition),
+								s.Enter(s.Opacity(0), s.Y(8)),
+							)
+						}
 						ui.ScrollView().TrackScroll(scroll).Style(
 							s.Grow(1),
 							s.MinHeight(0),
@@ -1728,19 +1926,10 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 							s.Dynamic(func() s.Attr {
 								px := SettingsTVMetrics(w.isBigScreen(), 0, 0).ContentPadX
 								_, dockR := readWideEdgeInsets()
-								return s.Padding(topPad, px+dockR, settingsContentBottomPad+readWideDockInset(), px)
+								return s.Padding(topPad, px+dockR, settingsContentBottomPad+readWideBottomInset(), px)
 							}),
 						).Children(func() {
-							ui.Column().Style(
-								s.Width(s.Fill),
-								s.Gap(settingsSectionGap),
-								s.Dynamic(func() s.Attr {
-									if w.isBigScreen() || pageUsesFullWidth(pageID) {
-										return s.Attr{}
-									}
-									return s.MaxWidth(settingsContentMaxWidth)
-								}),
-							).Children(func() {
+							ui.Column().Style(colAttrs...).Children(func() {
 								w.renderPageContent(cur, colors, nil, embedded)
 							})
 						})
@@ -1755,13 +1944,20 @@ func (w *SettingsWindow) renderRoot(embedded bool) func() {
 
 // renderSidebarSearchField delegates to studio.SidebarSearchField to preserve exact
 // traffic-light and icon-rail alignment across Settings and Welcome.
-func (w *SettingsWindow) renderSidebarSearchField(colors func() studio.Colors, _ bool) {
+func (w *SettingsWindow) renderSidebarSearchField(colors func() studio.Colors, embedded bool) {
 	inp := studio.SidebarSearchField(w.searchQuery, colors, studio.SearchFieldOptions{
 		Label:       i18n.T("settings.searchLabel"),
 		Placeholder: i18n.T("settings.searchPlaceholder"),
 		IconLabel:   "Settings Search Icon",
 		ClearLabel:  i18n.T("settings.clearSearch"),
 	})
+	if embedded && w.tvControl.RegisterSearch != nil {
+		w.tvControl.RegisterSearch(inp, w.searchQuery)
+		inp.Style(s.Dynamic(func() s.Attr {
+			tk := studio.BigScreenLayoutTokens(0)
+			return s.Of(s.Height(tk.Chrome.SearchHeight), s.Radius(tk.Chrome.SearchHeight/2), s.FontSize(tk.Type.Body), studio.BigScreenHeaderFocusAttr(colors(), tk))
+		}))
+	}
 	w.mu.Lock()
 	w.searchInput = inp
 	w.mu.Unlock()
@@ -1790,6 +1986,17 @@ func (w *SettingsWindow) sidebarCategoryRow(page *Page, soft bool) studio.NavRow
 			w.searchQuery.Set("")
 		},
 		RenderIcon: func(hovered func() bool) ui.Element {
+			if page.IconImage != nil {
+				return ui.Box().Style(
+					s.Width(settingsSidebarIconBoxSize),
+					s.Height(settingsSidebarIconBoxSize),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+				).Children(func() {
+					studio.RenderPluginIcon(page.IconImage, page.ID, settingsSidebarIconBoxSize, 5)
+				})
+			}
 			return kubaiPageIconView(page.Icon, settingsSidebarIconBoxSize, hovered)
 		},
 	}
@@ -1908,7 +2115,7 @@ func (w *SettingsWindow) renderCompactSearchField(colors func() studio.Colors) {
 func (w *SettingsWindow) renderNativeIOSDetailView(winFn func() *mygo.Window) func() {
 	return func() {
 		c := ui.Current()
-		w.bindUIContext(c)
+		w.bindSettingsView(c)
 		winSize := c.Size()
 		safeArea := c.SafeArea()
 		reserved := c.Reserved()
@@ -1980,7 +2187,7 @@ func (w *SettingsWindow) renderNativeIOSDetailView(winFn func() *mygo.Window) fu
 			cp.Danger = sc.Danger
 			cp.Warning = sc.Warning
 			cp.Success = sc.Positive
-			return &cp
+			return sc.Appearance.Theme(&cp)
 		})
 
 		ui.Effect(func() {
@@ -1989,8 +2196,8 @@ func (w *SettingsWindow) renderNativeIOSDetailView(winFn func() *mygo.Window) fu
 			w.mu.Lock()
 			w.lastSysDark = sd
 			w.mu.Unlock()
-			if winFn != nil {
-				if dw := winFn(); dw != nil && !dw.IsDestroyed() {
+			if winFn != nil && mygo.App.IsReady() {
+				if dw := winFn(); dw != nil && w.isCurrentPushedDetail(dw) {
 					_ = dw.SetBackgroundColor(colorToHex(sc.canvas))
 				}
 			}
@@ -1998,10 +2205,13 @@ func (w *SettingsWindow) renderNativeIOSDetailView(winFn func() *mygo.Window) fu
 		ui.Effect(func() {
 			_ = slotsRev.Get()
 			_ = w.pagesRev.Get()
+			if winFn != nil && !w.isCurrentPushedDetail(winFn()) {
+				return
+			}
 			_, pagesByID, _ := w.pagesForLocale(curLocale())
 			cur := pagesByID[w.selectedPage.Get()]
-			if cur != nil && winFn != nil {
-				if dw := winFn(); dw != nil && !dw.IsDestroyed() {
+			if cur != nil && winFn != nil && mygo.App.IsReady() {
+				if dw := winFn(); dw != nil && w.isCurrentPushedDetail(dw) {
 					dw.SetTitle(cur.Title)
 				}
 			}
@@ -2093,6 +2303,9 @@ func (w *SettingsWindow) renderNativeIOSDetailView(winFn func() *mygo.Window) fu
 				ui.Dynamic(func() {
 					_ = slotsRev.Get()
 					_ = w.pagesRev.Get()
+					if winFn != nil && !w.isCurrentPushedDetail(winFn()) {
+						return
+					}
 					_, pagesByID, _ := w.pagesForLocale(curLocale())
 					pageID := w.selectedPage.Get()
 					cur := pagesByID[pageID]
@@ -2213,15 +2426,7 @@ func (w *SettingsWindow) renderCompactView(
 		return settingsCompactContentPadX
 	}
 	readBottomInset := func() float32 {
-		// MyGo's root already pads by Context.SafeArea().Bottom on mobile.
-		// When embedded on iOS native tabs, Welcome's browse stage bleeds behind
-		// the floating Liquid Glass dock, so add safe.Bottom (when not software
-		// keyboard) to inner scroll padding so rows glide behind the dock while
-		// the last card lifts comfortably clear above it.
-		if embedded && w.isNativeIOS() {
-			return nativeIOSDockInset(safeArea)
-		}
-		return 0
+		return w.scrollBottomInset(embedded, safeArea)
 	}
 	readDockEdgeInsets := func() (float32, float32) {
 		return w.nativeIOSHorizontalDockInsets(safeArea, reserved, embedded && w.isNativeIOS())
@@ -2349,7 +2554,7 @@ func (w *SettingsWindow) renderCompactRootView(
 					px := readPadX()
 					dockL, dockR := readDockEdgeInsets()
 					occL, occR := readOcclusionInsets(12)
-					leftPad := max(px, occL) + dockL
+					leftPad := max(px+settingsCardInnerRail(embedded), occL) + dockL
 					rightPad := max(px, occR) + dockR
 					if w.useCustomWindowControls() {
 						rightPad = max(float32(12), occR) + dockR
@@ -2370,7 +2575,10 @@ func (w *SettingsWindow) renderCompactRootView(
 					s.LetterSpacing(-0.45),
 					s.SingleLine(true),
 					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						return s.Of(s.TextColor(sc.textPrimary), sc.appearance.Typography(26))
+					}),
 				)
 			w.renderWindowControls(studioColors)
 		})
@@ -2440,10 +2648,37 @@ func (w *SettingsWindow) renderCompactRootView(
 					return s.Padding(2, px+dockR, 44+readBottomInset(), px+dockL)
 				}),
 			).Children(func() {
+				compactRowPadX := settingsCardPadX
+				if embedded {
+					compactRowPadX = settingsEmbeddedCardPadX
+				}
+				compactInnerRail := settingsCardInnerRail(embedded)
 				for gi, grp := range groups {
 					group := grp
 					if group.name != "" {
-						studio.SidebarGroupHeader(group.name, gi == 0, studioColors, nil)
+						topPad := float32(14)
+						if gi == 0 {
+							topPad = 4
+						}
+						ui.Box().
+							Role(ui.RoleNone).
+							Label("Sidebar Group "+group.name).
+							Style(
+								s.Width(s.Fill),
+								s.Padding(topPad, compactInnerRail, 4, compactInnerRail),
+							).Children(func() {
+							ui.Text(group.name).
+								Label("Sidebar Group Label "+group.name).
+								Style(
+									s.FontSize(11),
+									s.FontWeight(s.Semibold),
+									s.LetterSpacing(0.2),
+									s.SingleLine(true),
+									s.Dynamic(func() s.Attr {
+										return s.TextColor(studioColors().TextMuted)
+									}),
+								)
+						})
 					}
 					renderCard := studio.StudioCard
 					if embedded {
@@ -2458,10 +2693,10 @@ func (w *SettingsWindow) renderCompactRootView(
 								page := p
 								if pi > 0 {
 									// 1px inset hairline aligned with category title text:
-									// 16 DIP row left pad + 24 DIP Kubai icon slot + 14 DIP gap = 54 DIP.
+									// row left pad + 24 DIP Kubai icon slot + 14 DIP gap.
 									ui.Box().Style(
 										s.Width(s.Fill),
-										s.Padding(0, 16, 0, 54),
+										s.Padding(0, compactRowPadX, 0, compactRowPadX+24+14),
 									).Children(func() {
 										ui.Divider().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
 											sc := colors()
@@ -2487,6 +2722,10 @@ func (w *SettingsWindow) renderCompactRootView(
 }
 
 func (w *SettingsWindow) renderCompactCategoryRow(page *Page, embedded bool, colors func() kubaiColors) {
+	rowPadX := settingsCardPadX
+	if embedded {
+		rowPadX = settingsEmbeddedCardPadX
+	}
 	btn := ui.ButtonBase().
 		FocusRing(false).
 		Label(page.Title).
@@ -2495,12 +2734,12 @@ func (w *SettingsWindow) renderCompactCategoryRow(page *Page, embedded bool, col
 				mygo.Haptics.Selection()
 			}
 			w.searchQuery.Set("")
-			w.openCompactDetail(page.ID, "", "")
+			w.openCompactDetailFromRoot(page.ID, "", "")
 		}).
 		Style(
 			s.Width(s.Fill),
 			s.MinHeight(54),
-			s.Padding(11, 16),
+			s.Padding(11, rowPadX),
 			s.Align(s.Center),
 			s.Justify(s.Start),
 			s.Gap(14),
@@ -2529,7 +2768,7 @@ func (w *SettingsWindow) renderCompactCategoryRow(page *Page, embedded bool, col
 		)
 
 	btn.Children(func() {
-		compactCategoryIconView(page.Icon, "Compact Category Badge "+page.ID)
+		compactCategoryIconView(page.Icon, page.IconImage, page.ID, "Compact Category Badge "+page.ID)
 		ui.Text(page.Title).
 			Role(ui.RoleNone).
 			Label("Compact Category Label "+page.ID).
@@ -2540,7 +2779,10 @@ func (w *SettingsWindow) renderCompactCategoryRow(page *Page, embedded bool, col
 				s.FontWeight(s.Medium),
 				s.SingleLine(true),
 				s.Ellipsis("…"),
-				s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+				s.Dynamic(func() s.Attr {
+					sc := colors()
+					return s.Of(s.TextColor(sc.textPrimary), sc.appearance.Typography(15))
+				}),
 			)
 		ui.Box().
 			Role(ui.RoleNone).
@@ -2699,7 +2941,10 @@ func (w *SettingsWindow) renderCompactDetailView(
 					s.SingleLine(true),
 					s.Ellipsis("…"),
 					s.TextAlign(s.Center),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary) }),
+					s.Dynamic(func() s.Attr {
+						sc := colors()
+						return s.Of(s.TextColor(sc.textPrimary), sc.appearance.Typography(16))
+					}),
 				)
 
 			if w.useCustomWindowControls() {
@@ -2840,6 +3085,10 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 		if it.Render == nil {
 			continue
 		}
+		if embedded && w.tvControl.RegisterInput != nil && it.inlineTV {
+			current = append(current, it.Children...)
+			continue
+		}
 		current = append(current, it)
 	}
 	if len(current) > 0 {
@@ -2848,23 +3097,24 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 
 	ui.Column().Ref(&secElem).Style(s.Width(s.Fill), s.Gap(settingsSectionTitleGap)).Children(func() {
 		if sec.Title != "" {
-			if embedded {
-				ui.Text(sec.Title).Style(
-					s.FontWeight(s.Semibold),
-					s.LetterSpacing(-0.1),
-					s.Dynamic(func() s.Attr {
-						fs := float32(14)
-						if w.isBigScreen() {
-							fs = SettingsTVMetrics(true, 0, 0).SectionHeaderFontSize
-						}
-						return s.Of(s.FontSize(fs), s.TextColor(colors().textPrimary))
-					}),
-				)
-			} else {
-				ui.Box().Style(
-					s.Width(s.Fill),
-					s.Padding(0, 0, 0, settingsCardInnerRailX),
-				).Children(func() {
+			ui.Box().Style(
+				s.Width(s.Fill),
+				s.Padding(0, 0, 0, settingsCardInnerRail(embedded)),
+			).Children(func() {
+				if embedded {
+					ui.Text(sec.Title).Style(
+						s.FontWeight(s.Semibold),
+						s.LetterSpacing(-0.1),
+						s.Dynamic(func() s.Attr {
+							fs := float32(14)
+							if w.isBigScreen() {
+								fs = SettingsTVMetrics(true, 0, 0).SectionHeaderFontSize
+							}
+							sc := colors()
+							return s.Of(s.FontSize(fs), sc.appearance.Typography(fs), s.TextColor(sc.textPrimary))
+						}),
+					)
+				} else {
 					ui.Text(sec.Title).Style(
 						s.FontWeight(s.Semibold),
 						s.LetterSpacing(0.3),
@@ -2873,11 +3123,12 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 							if w.isBigScreen() {
 								fs = SettingsTVMetrics(true, 0, 0).SectionHeaderFontSize
 							}
-							return s.Of(s.FontSize(fs), s.TextColor(colors().textSecondary))
+							sc := colors()
+							return s.Of(s.FontSize(fs), sc.appearance.Typography(fs), s.TextColor(sc.textSecondary))
 						}),
 					)
-				})
-			}
+				}
+			})
 		}
 
 		bodyGap := settingsSectionCardGap
@@ -2888,6 +3139,7 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 			rc := &renderCtx{
 				colors:        colors,
 				highlightKey:  w.highlightKey,
+				tvControl:     w.tvControl,
 				disabled:      sec.Disabled,
 				compact:       compact,
 				bigScreen:     w.isBigScreen,
@@ -2916,6 +3168,11 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 				}
 				cardRC := *rc
 				cardRC.iconColumn = hasIcons
+				// Keep the appearance recovery controls legible even if the
+				// active plugin uses identical foreground and background colors.
+				if items[0].PrefKey == config.KeyPluginUIEnabled {
+					cardRC.colors = builtinSettingsColors(colors)
+				}
 				inset := settingsCardPadX
 				if embedded {
 					inset = settingsEmbeddedCardPadX
@@ -2935,7 +3192,7 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 				}
 				renderCard(
 					fmt.Sprintf("Settings Card %s %d", secID, gi),
-					func() studio.Colors { return toStudioColors(colors()) },
+					func() studio.Colors { return toStudioColors(cardRC.sc()) },
 					cardExtra,
 					func() {
 						for i, item := range items {
@@ -2956,6 +3213,57 @@ func (w *SettingsWindow) renderSectionBody(sec *Section, colors func() kubaiColo
 				secElem.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Start, NearestContainer: true})
 			}
 		})
+	}
+}
+
+// TVSearch exposes ranked settings actions to the embedded search overlay
+// without applying its draft to the category sidebar.
+func (w *SettingsWindow) TVSearch(query string, add func(id, title, page string, open func())) {
+	_, _, index := w.ensurePagesLocale()
+	entries := index.search(query, library.PinyinQuery(query))
+	if strings.TrimSpace(query) == "" {
+		for _, entry := range index.entries {
+			switch entry.PrefKey {
+			case config.KeyAppLanguage, config.KeyThemeMaterial, config.KeyHardwareDecoder, config.KeyVideoBrightness, config.KeySubVisible:
+				entries = append(entries, entry)
+			}
+		}
+	}
+	for _, entry := range entries {
+		id := entry.PageID + ":" + entry.SectionID + ":" + string(entry.PrefKey) + ":" + entry.Title
+		add(id, entry.Title, entry.PageTitle, func() { w.openSearchEntry(entry, false) })
+	}
+}
+
+func (w *SettingsWindow) openSearchEntry(e SearchEntry, compact bool) {
+	if compact && (platform.IsMobile() || w.isNativeIOS()) {
+		mygo.Haptics.Selection()
+	}
+	secID := e.SectionID
+	if secID == "" {
+		secID = sectionID(e.PageID, e.Section)
+	}
+	highlight := e.Title
+	if e.PrefKey != "" {
+		highlight = string(e.PrefKey)
+	}
+	if compact {
+		w.searchQuery.Set("")
+		w.openCompactDetailFromRoot(e.PageID, secID, highlight)
+		return
+	}
+	w.setSelectedPage(e.PageID)
+	w.refreshPageState(e.PageID)
+	w.selectedSec.Set(secID)
+	w.highlightKey.Set(highlight)
+	// Publish the target before replacing the results with its page.
+	w.searchQuery.Set("")
+	if w.tvControl.FocusSearchHit != nil {
+		key := "setting:" + string(e.PrefKey)
+		if e.PrefKey == "" {
+			key = "setting:action:" + e.Title
+		}
+		w.tvControl.FocusSearchHit(key)
 	}
 }
 
@@ -2988,7 +3296,12 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 	if !compact {
 		scrollStyle = append(scrollStyle, s.Align(s.Center))
 	}
-	ui.ScrollView().Style(scrollStyle...).Children(func() {
+	searchScroll := w.pageScrolls["__search__"]
+	if searchScroll == nil {
+		searchScroll = ui.NewScrollState()
+		w.pageScrolls["__search__"] = searchScroll
+	}
+	ui.ScrollView().TrackScroll(searchScroll).Style(scrollStyle...).Children(func() {
 		if len(results) == 0 {
 			emptystate.Render(emptystate.Config{
 				Label:        "Settings Search Empty Card",
@@ -3002,10 +3315,11 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 		}
 
 		renderResultsBody := func() {
-			countPadLeft := settingsCardInnerRailX
+			rowPadX := settingsCardPadX
 			if embedded {
-				countPadLeft = 0
+				rowPadX = settingsEmbeddedCardPadX
 			}
+			countPadLeft := settingsCardInnerRail(embedded)
 			ui.Row().Style(
 				s.Align(s.Center),
 				s.Gap(8),
@@ -3048,108 +3362,98 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 						return s.Of(s.Background(sc.cardBg), s.BorderColor(sc.cardBorder))
 					}),
 				).Children(func() {
-			for i, entry := range results {
-				if i > 0 {
-					insetLeft := settingsCardIconInset
-					if compact {
-						insetLeft = 54
-					}
-					ui.Box().Style(s.Width(s.Fill), s.Padding(0, settingsCardPadX, 0, insetLeft)).Children(func() {
-						ui.Divider().Style(s.Dynamic(func() s.Attr {
-							return s.Background(colors().hairline)
-						}))
-					})
-				}
-				e := entry
-				ui.ButtonBase().FocusRing(false).Label(e.Title+" — "+e.PageTitle).OnClick(func() {
-					if compact && (platform.IsMobile() || w.isNativeIOS()) {
-						mygo.Haptics.Selection()
-					}
-					secID := e.SectionID
-					if secID == "" {
-						secID = sectionID(e.PageID, e.Section)
-					}
-					highlight := e.Title
-					if e.PrefKey != "" {
-						highlight = string(e.PrefKey)
-					}
-					w.searchQuery.Set("")
-					if compact {
-						w.openCompactDetail(e.PageID, secID, highlight)
-						return
-					}
-					w.setSelectedPage(e.PageID)
-					w.refreshPageState(e.PageID)
-					w.selectedSec.Set(secID)
-					w.highlightKey.Set(highlight)
-				}).Style(
-					s.Width(s.Fill),
-					s.Padding(12, settingsCardPadX),
-					s.Cursor(s.CursorPointer),
-					ui.Animate(settingsRowTransition),
-					s.Dynamic(func() s.Attr {
-						sc := colors()
-						return s.Of(
-							s.Hover(s.Background(sc.hoverBg)),
-							s.Pressed(s.Background(sc.pressedBg)),
-						)
-					}),
-				).Children(func() {
-					crumb := e.PageTitle
-					if e.Section != "" {
-						crumb += " › " + e.Section
-					}
-					gap := settingsCardIconGap
-					if compact {
-						gap = 14
-					}
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(gap)).Children(func() {
+				for i, entry := range results {
+					if i > 0 {
+						insetLeft := rowPadX + settingsCardIconBoxSize + settingsCardIconGap
 						if compact {
-							compactCategoryIconView(e.PageIcon, "")
-						} else {
-							ui.Box().Style(
-								s.Width(settingsCardIconBoxSize),
-								s.Height(settingsCardIconBoxSize),
-								s.Align(s.Start),
-								s.Justify(s.Center),
-								s.NoShrink(true),
-							).Children(func() {
-								kubaiPageIconView(e.PageIcon, 18, nil)
-							})
+							insetLeft = rowPadX + 24 + 14
 						}
-						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-							ui.Text(e.Title).Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
-								return s.TextColor(colors().textPrimary)
+						ui.Box().Style(s.Width(s.Fill), s.Padding(0, rowPadX, 0, insetLeft)).Children(func() {
+							ui.Divider().Style(s.Dynamic(func() s.Attr {
+								return s.Background(colors().hairline)
 							}))
-							if e.Description != "" {
-								ui.Text(e.Description).Style(s.FontSize(11.5), s.LineHeight(1.4), s.Dynamic(func() s.Attr {
-									return s.TextColor(colors().textSecondary)
-								}))
-							}
-							if compact {
-								ui.Box().Style(s.Padding(4, 0, 0, 0), s.AlignSelf(s.Start)).Children(func() {
-									ui.Badge(crumb).Style(kubaiBadgeStyle(colors, ""))
-								})
-							}
 						})
+					}
+					e := entry
+					open := func() { w.openSearchEntry(e, compact) }
+					btn := ui.ButtonBase().FocusRing(false).Label(e.Title + " — " + e.PageTitle).OnClick(open)
+					if embedded && w.tvControl.Register != nil {
+						w.tvControl.Register(fmt.Sprintf("setting:result:%d", i), btn, open)
+						btn.Style(s.Dynamic(func() s.Attr {
+							return studio.BigScreenFocusPillAttr(toStudioColors(colors()), studio.BigScreenLayoutTokens(0))
+						}))
+					}
+					btn.Style(
+						s.Width(s.Fill),
+						s.Padding(12, rowPadX),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(settingsRowTransition),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							return s.Of(
+								s.Hover(s.Background(sc.hoverBg)),
+								s.Pressed(s.Background(sc.pressedBg)),
+							)
+						}),
+					).Children(func() {
+						crumb := e.PageTitle
+						if e.Section != "" {
+							crumb += " › " + e.Section
+						}
+						gap := settingsCardIconGap
 						if compact {
-							ui.Box().
-								Role(ui.RoleNone).
-								Style(
-									s.Width(16),
-									s.Height(16),
-									s.Align(s.Center),
+							gap = 14
+						}
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(gap)).Children(func() {
+							if compact {
+								compactCategoryIconView(e.PageIcon, e.PageIconImage, e.PageID, "")
+							} else {
+								ui.Box().Style(
+									s.Width(settingsCardIconBoxSize),
+									s.Height(settingsCardIconBoxSize),
+									s.Align(s.Start),
 									s.Justify(s.Center),
 									s.NoShrink(true),
 								).Children(func() {
-								kubaiLineIconView("chevron-right", 14, 1.9, kubaiSubtleIconColor)
+									if studio.RenderPluginIcon(e.PageIconImage, e.PageID, 18, 4.5) {
+										return
+									}
+									kubaiPageIconView(e.PageIcon, 18, nil)
+								})
+							}
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+								ui.Text(e.Title).Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr {
+									return s.TextColor(colors().textPrimary)
+								}))
+								if e.Description != "" {
+									ui.Text(e.Description).Style(s.FontSize(11.5), s.LineHeight(1.4), s.Dynamic(func() s.Attr {
+										return s.TextColor(colors().textSecondary)
+									}))
+								}
+								if compact {
+									ui.Box().Style(s.Padding(4, 0, 0, 0), s.AlignSelf(s.Start)).Children(func() {
+										ui.Badge(crumb).Style(kubaiBadgeStyle(colors, ""))
+									})
+								}
 							})
-						} else {
-							ui.Badge(crumb).Style(kubaiBadgeStyle(colors, ""), s.NoShrink(true))
-						}
+							if compact {
+								ui.Box().
+									Role(ui.RoleNone).
+									Style(
+										s.Width(16),
+										s.Height(16),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.NoShrink(true),
+									).Children(func() {
+									kubaiLineIconView("chevron-right", 14, 1.9, kubaiSubtleIconColor)
+								})
+							} else {
+								ui.Badge(crumb).Style(kubaiBadgeStyle(colors, ""), s.NoShrink(true))
+							}
+						})
 					})
-				})
-			}
+				}
 			})
 		}
 		if compact {
@@ -3171,6 +3475,20 @@ func (w *SettingsWindow) renderSearchResults(searchIndex *SearchIndex, query str
 
 func sectionID(pageID, title string) string {
 	return pageID + ":" + strings.ToLower(strings.ReplaceAll(strings.TrimSpace(title), " ", "-"))
+}
+
+// Embedded Settings shares the floating controls of the surrounding window.
+func (w *SettingsWindow) scrollBottomInset(embedded bool, safeArea ui.Reader[ui.Insets]) float32 {
+	if !embedded {
+		return 0
+	}
+	if w.isBigScreen() {
+		return studio.TVPromptInset()
+	}
+	if w.isNativeIOS() {
+		return nativeIOSDockInset(safeArea)
+	}
+	return 0
 }
 
 // nativeIOSDockInset returns safeArea.Bottom when it reflects a floating Liquid

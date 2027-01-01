@@ -40,6 +40,11 @@ func TestBigScreenLaunch(t *testing.T) {
 
 func newBigScreenDesktop(t *testing.T) *Application {
 	t.Helper()
+	return newDesktopWithUpdater(t, &UpdateController{version: "test"})
+}
+
+func newDesktopWithUpdater(t *testing.T, updates *UpdateController) *Application {
+	t.Helper()
 	// MyGo's simulated desktop is process-global. Isolate it as in TestStorageDesktop.
 	const child = storageDesktopTest
 	if os.Getenv(child) != "1" {
@@ -64,8 +69,39 @@ func newBigScreenDesktop(t *testing.T) *Application {
 	a.Secrets = config.NewMemorySecretsStore()
 	setStoragePreference(t, a.Config, config.KeyDownloadDir, t.TempDir())
 	t.Cleanup(func() { mygo.RunOnMain(func() { _ = a.Shutdown() }) })
-	mygo.RunOnMain(func() { a.initializeWindows("test", "test") })
+	updates.config = a.Config
+	mygo.RunOnMain(func() { a.initializeWindowsWithUpdater(updates.version, "test", updates) })
 	return a
+}
+
+func TestBigScreenBackgroundPreview(t *testing.T) {
+	a := newBigScreenDesktop(t)
+	if a == nil {
+		return
+	}
+	// Given a parked preview. Simulate the native placement since the
+	// test desktop's window handle cannot receive AppKit messages.
+	w := a.WelcomeWindow
+	screen, left := platform.PreviewScreen(mygo.Screen.Displays())
+	want := platform.PreviewWindowPosition(screen, left, welcome.DefaultWindowWidth, welcome.DefaultWindowHeight)
+	mygo.RunOnMain(func() {
+		win := w.Show()
+		win.SetFullScreen(false)
+		win.SetPosition(want.X, want.Y)
+		win.Blur()
+		w.PrepareBackgroundPreview()
+		// When TV mode is enabled and startup activation runs again.
+		a.SetBigScreenMode(true)
+		a.activate()
+	})
+	// Then the TV layout stays at the edge without taking focus.
+	win := w.Window()
+	if !platform.IsBigScreen() || !w.IsBackgroundPreview() || win.IsFullScreen() || win.IsFocused() {
+		t.Fatal("TV preview should remain inactive and windowed")
+	}
+	if x, y := win.Position(); x != want.X || y != want.Y {
+		t.Fatalf("preview at (%d, %d), want %v", x, y, want)
+	}
 }
 
 // A native full-screen window creates a separate Space on macOS.
@@ -242,6 +278,12 @@ func TestBigScreenInput(t *testing.T) {
 		s := a.session(a.Players.NewPlayerCore())
 		s.Core.Info.SetState(model.StatePlaying)
 		a.presentPlayer(s)
+		// Back dismisses visible playback controls before arming the guard.
+		a.handleMobileKey(mobilebridge.KeyEvent{Name: "KEYCODE_BACK", Down: true})
+		a.handleMobileKey(mobilebridge.KeyEvent{Name: "KEYCODE_BACK"})
+		if s.Main.BackGuardToast() != "" || !w.IsPlayerFullScreen() {
+			t.Fatal("dismissing controls triggered exit")
+		}
 		a.handleMobileKey(mobilebridge.KeyEvent{Name: "KEYCODE_BACK", Down: true})
 		if s.Main.InputDevice() != gamepad.DeviceRemote || w.InputDevice() != gamepad.DeviceRemote || s.Main.BackGuardToast() == "" || !w.IsPlayerFullScreen() {
 			t.Fatal("remote did not reach the playing movie's Back guard")

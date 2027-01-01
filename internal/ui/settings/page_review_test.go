@@ -13,6 +13,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/color"
 	"github.com/nexmoe/BeePlayer/internal/review/lut"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 )
 
 func TestReviewSettings(t *testing.T) {
@@ -23,11 +24,11 @@ func TestReviewSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		plugins, err := plugin.DiscoverManager(t.TempDir(), plugin.InstanceOptions{IncludeStudio: true})
+		plugins, err := plugin.DiscoverManager(t.TempDir(), plugin.InstanceOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := plugins.Enable(plugin.StudioID); err != nil {
+		if _, err := sourceplugin.Store().InstallBundled(t.Context(), plugin.StudioID, plugins); err != nil {
 			t.Fatal(err)
 		}
 		w := New(SettingsDeps{Config: cfg, Plugins: plugins})
@@ -64,6 +65,9 @@ func TestReviewSettings(t *testing.T) {
 		for key, label := range indexed {
 			if _, found := tt.Find(label); !found {
 				t.Errorf("missing rendered control for %s (%s)", key, label)
+			}
+			if _, found := tt.Find("Row Icon " + label); found {
+				t.Errorf("plugin settings item %q must not render a row icon", label)
 			}
 		}
 		// When changing each type of preference through the rendered controls.

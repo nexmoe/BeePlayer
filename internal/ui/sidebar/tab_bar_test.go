@@ -3,7 +3,6 @@ package sidebar
 import (
 	"context"
 	"image/png"
-	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,186 +15,15 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/internal/sidebartest"
 )
 
-func TestSidebarLeftmostIconCoreTabGroup(t *testing.T) {
-	t.Run("agent enabled places Transcript, Overview, Playlist as icon-only leftmost group", func(t *testing.T) {
+func TestSidebarTextTabs(t *testing.T) {
+	t.Run("core tabs display localized text", func(t *testing.T) {
 		cfg := openTestConfig(t)
-		core := newAgentTestCore("/movies/icon-group.mp4")
-		svc := newTestAgentService(t, true)
-		mediaKey := agent.MediaKeyForURL("/movies/icon-group.mp4")
-
-		chat, err := svc.CreateThread(context.Background(), mediaKey, "Color Notes")
-		if err != nil {
-			t.Fatalf("CreateThread: %v", err)
-		}
-
-		ctrl := New(core, cfg, nil, beeui.AppActions{})
-		t.Cleanup(ctrl.Close)
-		ctrl.SetAgentService(svc)
-		ctrl.Show(beeui.SidebarTranscript)
-
-		tt := ui.NewTester(renderSidebarHostView(ctrl), 1100, 640)
-		t.Cleanup(tt.Close)
-		tt.Advance(260 * time.Millisecond)
-
-		txRect, okTx := tt.Find("Transcript")
-		ovRect, okOv := tt.Find("Overview")
-		plRect, okPl := tt.Find("Playlist")
-		faqRect, okFAQ := tt.Find("FAQ")
-		mmRect, okMM := tt.Find("Mind Map")
-		if !okTx || !okOv || !okPl || !okFAQ || !okMM {
-			t.Fatalf("missing expected tabs: tx=%v ov=%v pl=%v faq=%v mm=%v", okTx, okOv, okPl, okFAQ, okMM)
-		}
-
-		// Leftmost group order: Transcript -> Overview -> Playlist -> (divider) -> FAQ -> Mind Map -> Chat.
-		if !(txRect.X < ovRect.X && ovRect.X < plRect.X && plRect.X < faqRect.X && faqRect.X < mmRect.X) {
-			t.Fatalf("unexpected tab horizontal order: tx=%.1f ov=%.1f pl=%.1f faq=%.1f mm=%.1f",
-				txRect.X, ovRect.X, plRect.X, faqRect.X, mmRect.X)
-		}
-
-		// Icon-only geometry: all three core tabs have compact fixed sidebarIconTabWidth.
-		for name, r := range map[string]ui.Rect{
-			"Transcript": txRect,
-			"Overview":   ovRect,
-			"Playlist":   plRect,
-		} {
-			if math.Abs(float64(r.W-sidebarIconTabWidth)) > 0.5 {
-				t.Fatalf("expected icon-only tab %q width=%.1f, got %.1f (%+v)", name, sidebarIconTabWidth, r.W, r)
-			}
-		}
-
-		// Core icon tabs sit flush together with zero gap, separated from FAQ by the vertical divider.
-		if math.Abs(float64((txRect.X+txRect.W)-ovRect.X)) > 0.5 || math.Abs(float64((ovRect.X+ovRect.W)-plRect.X)) > 0.5 {
-			t.Fatalf("expected core icon tabs flush in one group: tx=%+v ov=%+v pl=%+v", txRect, ovRect, plRect)
-		}
-		if gap := faqRect.X - (plRect.X + plRect.W); gap < 10 {
-			t.Fatalf("expected vertical divider gap between Playlist icon and FAQ tab, got %.1f", gap)
-		}
-
-		// Overview status dot overlays cleanly inside the icon tab without changing tab width or shifting Playlist.
-		ovThread, err := svc.EnsureSkillThread(context.Background(), mediaKey, "overview")
-		if err != nil {
-			t.Fatalf("EnsureSkillThread overview: %v", err)
-		}
-		ctrl.agentShell.applyThreadPatchOnUI(&harness.ThreadPatch{
-			ThreadID: ovThread.ID,
-			Seq:      1,
-			Run:      &harness.Run{ID: "r1", ThreadID: ovThread.ID, Status: harness.RunRunning},
-		})
-		tt.Frame()
-
-		dotRect, okDot := tt.Find("Tab status " + agentOverviewTabKey)
-		if !okDot {
-			t.Fatal("expected Overview status dot inside icon-only tab")
-		}
-		ovRectAfter, _ := tt.Find("Overview")
-		plRectAfter, _ := tt.Find("Playlist")
-		if math.Abs(float64(ovRectAfter.W-ovRect.W)) > 0.5 || math.Abs(float64(plRectAfter.X-plRect.X)) > 0.5 {
-			t.Fatalf("status dot caused layout shift: ov %+v->%+v pl %+v->%+v", ovRect, ovRectAfter, plRect, plRectAfter)
-		}
-		if dotRect.X < ovRectAfter.X || dotRect.X+dotRect.W > ovRectAfter.X+ovRectAfter.W ||
-			dotRect.Y < ovRectAfter.Y || dotRect.Y+dotRect.H > ovRectAfter.Y+ovRectAfter.H {
-			t.Fatalf("status dot %+v falls outside Overview icon tab %+v", dotRect, ovRectAfter)
-		}
-
-		// Workspace dropdown lists Transcript, Overview, Playlist together in the top group before FAQ.
-		if err := tt.Click("Skills & tabs"); err != nil {
-			t.Fatalf("Click Skills & tabs: %v", err)
-		}
-		tt.Frame()
-		menuRect, okMenu := tt.Find("Agent Skill Switcher Menu")
-		if !okMenu {
-			t.Fatal("expected Agent Skill Switcher Menu")
-		}
-		rowTx, okRTx := tt.Find("Transcript")
-		rowOv, okROv := tt.Find("Overview")
-		rowPl, okRPl := tt.Find("Playlist")
-		rowFAQ, okRFAQ := tt.Find("FAQ")
-		if !okRTx || !okROv || !okRPl || !okRFAQ {
-			t.Fatalf("missing rows in switcher menu %+v: tx=%v ov=%v pl=%v faq=%v", menuRect, okRTx, okROv, okRPl, okRFAQ)
-		}
-		if !(rowTx.Y < rowOv.Y && rowOv.Y < rowPl.Y && rowPl.Y < rowFAQ.Y) {
-			t.Fatalf("unexpected switcher menu row order: tx=%.1f ov=%.1f pl=%.1f faq=%.1f",
-				rowTx.Y, rowOv.Y, rowPl.Y, rowFAQ.Y)
-		}
-		tt.ClickAt(ui.Point{X: 40, Y: 40})
-		tt.Frame()
-
-		// Switch to chat tab and verify the underline glides onto the chat tab and scrolls it into view.
-		ctrl.OpenAgentFreeChat(chat.ID)
-		tt.Frame()
-		tt.Advance(260 * time.Millisecond)
-		bar, okBar := tt.Find("Sidebar Tab Underline")
-		track, okTrack := tt.Find("Sidebar Tab Track")
-		chatRect, okChat := tt.Find("Color Notes")
-		if !okBar || !okTrack || !okChat {
-			t.Fatalf("missing underline/track/chat: bar=%v track=%v chat=%v", okBar, okTrack, okChat)
-		}
-		img := tt.Image()
-		y := int(bar.Y + bar.H/2)
-		minX, maxX := 1<<30, -1
-		for x := int(bar.X); x < int(bar.X+bar.W); x++ {
-			px := img.RGBAAt(x, y)
-			if px.B > 180 && px.R < 130 {
-				if x < minX {
-					minX = x
-				}
-				if x > maxX {
-					maxX = x
-				}
-			}
-		}
-		if maxX < 0 || math.Abs(float64(minX)-float64(chatRect.X)) > 2 {
-			t.Fatalf("underline did not move to Color Notes! underline=[%d,%d] chat=%+v track=%+v bar=%+v",
-				minX, maxX, chatRect, track, bar)
-		}
-
-		// Optional visual snapshot dump for manual inspection.
-		if dumpDir := os.Getenv("BEEPLAYER_DUMP_SIDEBAR_TABBAR_DIR"); dumpDir != "" {
-			_ = os.MkdirAll(dumpDir, 0o755)
-			save := func(name string) {
-				t.Helper()
-				f, err := os.Create(filepath.Join(dumpDir, name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer f.Close()
-				if err := png.Encode(f, tt.Image()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			ctrl.Show(beeui.SidebarTranscript)
-			tt.Frame()
-			tt.Advance(260 * time.Millisecond)
-			save("01_en_agent_transcript_with_dot.png")
-
-			ctrl.OpenAgentOverview()
-			tt.Frame()
-			tt.Advance(260 * time.Millisecond)
-			save("02_en_agent_overview.png")
-
-			ctrl.Show(beeui.SidebarPlaylist)
-			tt.Frame()
-			tt.Advance(260 * time.Millisecond)
-			save("03_en_agent_playlist.png")
-
-			ctrl.OpenAgentFreeChat(chat.ID)
-			tt.Frame()
-			tt.Advance(260 * time.Millisecond)
-			save("04_en_agent_chat.png")
-		}
-	})
-
-	t.Run("zh-Hans agent tab bar visual check", func(t *testing.T) {
-		origLocale := i18n.Locale()
-		i18n.ApplyLocale("zh-Hans")
-		t.Cleanup(func() { i18n.ApplyLocale(origLocale) })
-
-		cfg := openTestConfig(t)
-		core := newAgentTestCore("/movies/icon-group-zh.mp4")
-		svc := newTestAgentService(t, true)
-		mediaKey := agent.MediaKeyForURL("/movies/icon-group-zh.mp4")
+		core := sidebartest.NewPlayer("/movies/text-tabs-zh.mp4")
+		svc := sidebartest.NewService(t, true)
+		mediaKey := agent.MediaKeyForURL("/movies/text-tabs-zh.mp4")
 		_, err := svc.CreateThread(context.Background(), mediaKey, "画面调色笔记")
 		if err != nil {
 			t.Fatalf("CreateThread: %v", err)
@@ -206,18 +34,22 @@ func TestSidebarLeftmostIconCoreTabGroup(t *testing.T) {
 		ctrl.SetAgentService(svc)
 		ctrl.Show(beeui.SidebarTranscript)
 
-		tt := ui.NewTester(renderSidebarHostView(ctrl), 1100, 640)
+		tt := ui.NewTester(sidebartest.View(ctrl.RenderTrailing), 1100, 640)
 		t.Cleanup(tt.Close)
+		tt.SetLocale("zh-Hans")
 		tt.Advance(260 * time.Millisecond)
 
-		txRect, okTx := tt.Find(i18n.T("sidebar.transcript"))
-		ovRect, okOv := tt.Find(i18n.T("sidebar.agent.overview"))
-		plRect, okPl := tt.Find(i18n.T("sidebar.playlist"))
+		txRect, okTx := tt.Find(i18n.In("zh-Hans", "sidebar.transcript"))
+		ovRect, okOv := tt.Find(i18n.In("zh-Hans", "sidebar.agent.overview"))
+		plRect, okPl := tt.Find(i18n.In("zh-Hans", "sidebar.playlist"))
 		if !okTx || !okOv || !okPl {
-			t.Fatalf("missing localized core icon tabs: tx=%v ov=%v pl=%v", okTx, okOv, okPl)
+			t.Fatalf("missing localized core tabs: tx=%v ov=%v pl=%v", okTx, okOv, okPl)
 		}
 		if !(txRect.X < ovRect.X && ovRect.X < plRect.X) {
-			t.Fatalf("unexpected zh-Hans core icon tab order: tx=%.1f ov=%.1f pl=%.1f", txRect.X, ovRect.X, plRect.X)
+			t.Fatalf("unexpected zh-Hans core tab order: tx=%.1f ov=%.1f pl=%.1f", txRect.X, ovRect.X, plRect.X)
+		}
+		if plRect.W <= txRect.W || plRect.W <= ovRect.W {
+			t.Fatalf("expected widths to fit localized tab labels: tx=%.1f ov=%.1f pl=%.1f", txRect.W, ovRect.W, plRect.W)
 		}
 
 		if dumpDir := os.Getenv("BEEPLAYER_DUMP_SIDEBAR_TABBAR_DIR"); dumpDir != "" {
@@ -233,7 +65,7 @@ func TestSidebarLeftmostIconCoreTabGroup(t *testing.T) {
 		}
 	})
 
-	t.Run("agent disabled places Transcript and Playlist as icon-only leftmost group before Plugins", func(t *testing.T) {
+	t.Run("Transcript, Playlist and Plugins display as text with Agent disabled", func(t *testing.T) {
 		cfg := openTestConfig(t)
 		core := newTestCore()
 
@@ -254,7 +86,7 @@ func TestSidebarLeftmostIconCoreTabGroup(t *testing.T) {
 			t.Fatalf("plugin.NewManager: %v", err)
 		}
 		t.Cleanup(func() { _ = pm.Close() })
-		if err := pm.Enable("com.bee.demo"); err != nil {
+		if err := pm.PrepareInstalled("com.bee.demo"); err != nil {
 			t.Fatalf("plugin.Enable: %v", err)
 		}
 
@@ -283,12 +115,8 @@ func TestSidebarLeftmostIconCoreTabGroup(t *testing.T) {
 		if !(txRect.X < plRect.X && plRect.X < plugRect.X) {
 			t.Fatalf("unexpected non-agent tab order: tx=%.1f pl=%.1f plug=%.1f", txRect.X, plRect.X, plugRect.X)
 		}
-		if math.Abs(float64(txRect.W-sidebarIconTabWidth)) > 0.5 || math.Abs(float64(plRect.W-sidebarIconTabWidth)) > 0.5 {
-			t.Fatalf("expected icon-only Transcript & Playlist widths %.1f, got tx=%.1f pl=%.1f",
-				sidebarIconTabWidth, txRect.W, plRect.W)
-		}
-		if plugRect.W <= sidebarIconTabWidth {
-			t.Fatalf("expected Plugins tab to retain its text label (width > %.1f), got %.1f", sidebarIconTabWidth, plugRect.W)
+		if txRect.W <= plRect.W || txRect.W <= plugRect.W {
+			t.Fatalf("expected widths to fit tab labels: tx=%.1f pl=%.1f plug=%.1f", txRect.W, plRect.W, plugRect.W)
 		}
 
 		if dumpDir := os.Getenv("BEEPLAYER_DUMP_SIDEBAR_TABBAR_DIR"); dumpDir != "" {
@@ -301,6 +129,105 @@ func TestSidebarLeftmostIconCoreTabGroup(t *testing.T) {
 			if err := png.Encode(f, tt.Image()); err != nil {
 				t.Fatal(err)
 			}
+		}
+	})
+}
+
+func TestSidebarAgentSkillNavigation(t *testing.T) {
+	t.Run("user opens an unpinned skill from the menu and returns to it from the tab bar", func(t *testing.T) {
+		// Given the playlist is open and Bullet Points is enabled but unpinned.
+		svc := sidebartest.NewService(t, true)
+		if err := svc.SetSkillPref(t.Context(), harness.SkillPref{SkillName: "bullet-points", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		ctrl := New(sidebartest.NewPlayer("/movies/skills.mp4"), openTestConfig(t), nil, beeui.AppActions{})
+		t.Cleanup(ctrl.Close)
+		ctrl.SetAgentService(svc)
+		ctrl.Show(beeui.SidebarPlaylist)
+		tt := ui.NewTester(sidebartest.View(ctrl.RenderTrailing), 1100, 680)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+		if _, ok := tt.Find("Bullet Points"); ok {
+			t.Fatal("unpinned skill already visible in tab bar")
+		}
+		click := func(label string) {
+			t.Helper()
+			if err := tt.Click(label); err != nil {
+				t.Fatalf("click %q: %v", label, err)
+			}
+			tt.Frame()
+		}
+
+		// When the user picks the skill from the menu.
+		click("Skills & tabs")
+		click("Bullet Points")
+
+		// Then the menu closes and the skill can be reopened directly after switching tabs.
+		if ctrl.HasActiveOverlay() || !tt.HasText("Run Bullet Points") {
+			t.Fatalf("expected Bullet Points with the switcher closed, got %v", tt.Texts())
+		}
+		click("Playlist")
+		if !ctrl.IsShowing(beeui.SidebarPlaylist) {
+			t.Fatal("could not return to playlist")
+		}
+		tt.Advance(260 * time.Millisecond)
+		strip, ok := tt.Find("Sidebar Tab Scroll")
+		if !ok {
+			t.Fatal("expected the scrollable tab strip")
+		}
+		tt.Scroll(strip.Center(), 400, 0)
+		click("Bullet Points")
+		if !tt.HasText("Run Bullet Points") {
+			t.Fatalf("expected skill to reopen, got %v", tt.Texts())
+		}
+	})
+}
+
+func TestSidebarAgentConversationTabs(t *testing.T) {
+	t.Run("closing a conversation tab keeps its saved messages", func(t *testing.T) {
+		// Given a conversation with a saved question for the current video.
+		const video = "/movies/chat-history.mp4"
+		svc := sidebartest.NewService(t, true)
+		chat, err := svc.CreateThread(t.Context(), agent.MediaKeyForURL(video), "Lighting")
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := harness.Message{ID: "light", ThreadID: chat.ID, Role: "user", Text: "Where is the key light?", CreatedAt: time.Now()}
+		if err := svc.Store.PutMessage(t.Context(), msg); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Store.SetLeafID(t.Context(), chat.ID, msg.ID); err != nil {
+			t.Fatal(err)
+		}
+		ctrl := New(sidebartest.NewPlayer(video), openTestConfig(t), nil, beeui.AppActions{})
+		t.Cleanup(ctrl.Close)
+		ctrl.SetAgentService(svc)
+		ctrl.SetTrailingWidth(640)
+		ctrl.Show(beeui.SidebarAgent)
+		for _, tab := range ctrl.Agent().Tabs(true) {
+			if tab.Close != nil {
+				t.Fatalf("saved history added %q to the docked tabs", tab.Label)
+			}
+		}
+		ctrl.OpenAgentFreeChat(chat.ID)
+		tt := ui.NewTester(sidebartest.View(ctrl.RenderTrailing), 1200, 680)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+
+		// When closing the active chat, the user lands back on the overview.
+		if err := tt.Click("Close Lighting"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if _, open := tt.Find("Close Lighting"); open || !tt.HasText("Video Overview") {
+			t.Fatalf("expected only the overview after closing the chat, got %v", tt.Texts())
+		}
+
+		// Reopening the thread restores its original question.
+		ctrl.OpenAgentFreeChat(chat.ID)
+		tt.Frame()
+		if _, open := tt.Find("Close Lighting"); !open || ctrl.HasActiveOverlay() || !tt.HasText(msg.Text) {
+			t.Fatalf("expected the original conversation, got %v", tt.Texts())
 		}
 	})
 }

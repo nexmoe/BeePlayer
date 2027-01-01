@@ -29,7 +29,8 @@ func TestUpdaterOptions(t *testing.T) {
 		cfg.Int(config.KeyAutoUpdateIntervalHours) != 24 {
 		t.Fatal("unexpected auto-update defaults")
 	}
-	opts := updaterOptions(cfg)
+	controller := &UpdateController{config: cfg}
+	opts := controller.updaterOptions()
 	if opts.Interval != 24*time.Hour || opts.DisableAutomaticChecks || !opts.OfferRelaunch || opts.ErrorDetail == nil {
 		t.Fatalf("unexpected updater options: %+v", opts)
 	}
@@ -41,12 +42,12 @@ func TestUpdaterOptions(t *testing.T) {
 		want  time.Duration
 	}{{0, time.Hour}, {60, 60 * time.Hour}, {999, 168 * time.Hour}, {"invalid", 24 * time.Hour}} {
 		setStoragePreference(t, cfg, config.KeyAutoUpdateIntervalHours, tt.hours)
-		if got := updaterOptions(cfg).Interval; got != tt.want {
+		if got := controller.updaterOptions().Interval; got != tt.want {
 			t.Errorf("interval for %v = %v, want %v", tt.hours, got, tt.want)
 		}
 	}
 	setStoragePreference(t, cfg, config.KeyAutoCheckUpdates, false)
-	if !updaterOptions(cfg).DisableAutomaticChecks {
+	if !controller.updaterOptions().DisableAutomaticChecks {
 		t.Fatal("stored automatic checks preference ignored")
 	}
 }

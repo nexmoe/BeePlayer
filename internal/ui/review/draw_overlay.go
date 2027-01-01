@@ -5,6 +5,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
 )
 
@@ -455,7 +456,7 @@ func RenderDrawOverlay(ctrl *DrawController, videoAspect ui.Reader[float64], onD
 							hx := hexColor
 							swatchCol := s.Hex(hx)
 							ui.ButtonBase().
-								Label("Draw Color " + hx).
+								Label("Draw Color "+hx).
 								OnClick(func() { ctrl.SetColor(hx) }).
 								Style(
 									s.Width(16),
@@ -536,7 +537,7 @@ func RenderDrawOverlay(ctrl *DrawController, videoAspect ui.Reader[float64], onD
 							s.Gap(4),
 						).Children(func() {
 						revIcon("check", 12, s.Hex("#FFFFFF"))
-						ui.Text("Done").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+						ui.Text(i18n.T("review.draw.done")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
 					})
 				})
 			})

@@ -773,3 +773,66 @@ func TestPlaylistLocalizedSeasonEpisodeDisplayAndFilter(t *testing.T) {
 		t.Fatalf("FilterPlaylistItems(S01E02) = %+v, want index 1", got)
 	}
 }
+
+func TestPlaylistCoverKeepsOldImageUntilArtworkKeyReplacement(t *testing.T) {
+	cfg := openTestConfig(t)
+	core := player.NewCore(1, player.CoreDeps{})
+	update := func(key string) {
+		core.Info.Update(func(sn *player.Snapshot) {
+			sn.State = model.StatePlaying
+			sn.CurrentURL = "/movies/s01e01.mkv"
+			sn.Playlist = []model.PlaylistItem{{
+				Filename: sn.CurrentURL, Title: "Episode One", ArtworkKey: key, IsPlaying: true, IsCurrent: true,
+			}}
+		})
+	}
+	update("old")
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	ctrl := New(core, cfg, nil, beeui.AppActions{})
+	t.Cleanup(ctrl.Close)
+	ctrl.SetPlaylistPosterLoader(func(ctx context.Context, it model.PlaylistItem) (model.Thumbnail, bool) {
+		if it.ArtworkKey == "old" {
+			return makeGradientPoster(96, 54, 15, 220, 35, 15, 220, 35), true
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return makeGradientPoster(96, 54, 15, 30, 235, 15, 30, 235), true
+		case <-ctx.Done():
+			return model.Thumbnail{}, false
+		}
+	})
+	ctrl.Show(beeui.SidebarPlaylist)
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Box().Style(s.Grow(1))
+			ctrl.RenderTrailing()
+		})
+	}, 960, 620)
+	t.Cleanup(tt.Close)
+	sample := func() color.RGBA {
+		rect, ok := tt.Find("Playlist Item Cover")
+		if !ok {
+			return color.RGBA{}
+		}
+		return tt.Image().RGBAAt(int(rect.X+rect.W/3), int(rect.Y+rect.H/3))
+	}
+	waitForCondition(t, tt, 2*time.Second, func() bool { return sample().G > 160 })
+	update("new")
+	waitForCondition(t, tt, 2*time.Second, func() bool {
+		select {
+		case <-started:
+			return true
+		default:
+			return false
+		}
+	})
+	if got := sample(); got.G < 160 {
+		t.Errorf("playlist cover disappeared before replacement loaded: %v", got)
+	}
+	close(release)
+	waitForCondition(t, tt, 2*time.Second, func() bool { return sample().B > 160 })
+}

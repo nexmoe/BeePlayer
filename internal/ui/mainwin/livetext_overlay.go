@@ -57,7 +57,12 @@ func (w *MainWindow) renderLiveText(c *ui.Context, stage ui.Reader[ui.Size]) {
 		if !enabled.Get() || seeking.Get() || w.cropActiveSig.Get() || w.pipStatusSig.Get() != platform.PIPNotInPIP {
 			return liveTextFrame{}
 		}
-		return pausedVideoFrame(w.snapSig.Get())
+		snap := w.structSnapSig.Get()
+		if snap.State != model.StatePaused {
+			return liveTextFrame{}
+		}
+		snap.Position = w.posSig.Get()
+		return pausedVideoFrame(snap)
 	})
 	type liveTextKey struct {
 		frame      liveTextFrame

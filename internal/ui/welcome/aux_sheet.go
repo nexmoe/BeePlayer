@@ -296,7 +296,7 @@ func (w *WelcomeWindow) renderAuxSheetOverlay(colors func() studio.Colors) {
 
 					closeLabel := i18n.T("common.close")
 					if closeLabel == "" || closeLabel == "common.close" {
-						closeLabel = welcomeText("Close", "关闭")
+						closeLabel = i18n.T("common.close")
 					}
 					ui.ButtonBase().
 						FocusRing(false).

@@ -253,21 +253,8 @@ func (w *SettingsWindow) renderAboutHeroCard(rc *renderCtx) {
 				return s.Padding(18, 20)
 			}),
 		).Children(func() {
-			ui.Box().
-				Role(ui.RoleNone).
-				Label("About BeePlayer Logo").
-				Style(
-					s.Width(54),
-					s.Height(54),
-					s.Radius(14),
-					s.Overflow(s.Clip),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-				).Children(func() {
-				if bm := studio.BrandAppIconBitmap(); bm != nil {
-					ui.Image(bm).Fit(ui.Contain).Style(s.Width(54), s.Height(54), s.Radius(14))
-				}
+			w.deps.Actions.LogoButton(func() {
+				studio.BrandAppIcon(54).Label("About BeePlayer Logo").Style(s.Radius(14))
 			})
 
 			ui.Column().Style(

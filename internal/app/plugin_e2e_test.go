@@ -10,13 +10,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/apptest"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
-
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
 
@@ -68,6 +71,43 @@ func TestPluginMenuLive(t *testing.T) {
 
 const nativePluginTest = "BEEPLAYER_NATIVE_PLUGIN_E2E"
 
+// The developer tool normally remembers its position. Never restore a saved
+// position or persist the offscreen preview in the user's window-state file.
+type pluginPreviewState struct{}
+
+func (pluginPreviewState) LoadWindowStates() (map[string]mygo.WindowState, error) { return nil, nil }
+func (pluginPreviewState) SaveWindowStates(map[string]mygo.WindowState) error     { return nil }
+
+func preparePluginPreview(tookFocus *atomic.Bool) {
+	// MyGo reads and removes MYGO_DEV_BACKGROUND during package initialization.
+	// Re-exec once so go test still owns the same PID, arguments and exit status.
+	const marker = "BEEPLAYER_PLUGIN_PREVIEW_STARTED"
+	if _, restarted := os.LookupEnv(marker); !restarted {
+		exe, err := os.Executable()
+		if err != nil {
+			panic(err)
+		}
+		env := append(os.Environ(), marker+"=1", "MYGO_DEV_BACKGROUND=1")
+		if err := syscall.Exec(exe, os.Args, env); err != nil {
+			panic(err)
+		}
+	}
+	os.Unsetenv(marker)
+	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	mygo.App.OnDidBecomeActive(func() { tookFocus.Store(true) })
+	mygo.App.SetWindowStateStore(pluginPreviewState{})
+	// OnWindowCreated runs before the first Show, including after a plugin reload.
+	mygo.App.OnWindowCreated(func(win *mygo.Window) {
+		win.OnFocus(func() { tookFocus.Store(true) })
+		screen, left := platform.PreviewScreen(mygo.Screen.Displays())
+		if screen.Bounds.Width > 0 {
+			r := win.Bounds()
+			p := platform.PreviewWindowPosition(screen, left, r.Width, r.Height)
+			platform.ParkPreviewOnShow(win, p)
+		}
+	})
+}
+
 // Launch the real MyGo event loop on the process's main thread.
 func TestMain(m *testing.M) {
 	if os.Getenv(storageDesktopTest) == "1" {
@@ -75,6 +115,10 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv(nativePluginTest) != "1" {
 		os.Exit(m.Run())
+	}
+	var tookFocus atomic.Bool
+	if runtime.GOOS == "darwin" {
+		preparePluginPreview(&tookFocus)
 	}
 	if err := registerSurfacePages(); err != nil {
 		panic(err)
@@ -92,6 +136,10 @@ func TestMain(m *testing.M) {
 	})
 	if err := mygo.App.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if tookFocus.Load() {
+		fmt.Fprintln(os.Stderr, "native plugin tests took focus from the desktop")
 		os.Exit(1)
 	}
 	os.Exit(<-code)

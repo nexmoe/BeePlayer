@@ -6,13 +6,17 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/gamepad"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/platform"
+	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/tvcontrol"
+	"github.com/nexmoe/BeePlayer/internal/ui/appearance"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
+	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
 // NavTab identifies a primary navigation route in WelcomeWindow (e.g. NavHome, NavAllMedia, NavSources).
@@ -20,37 +24,87 @@ type NavTab = string
 
 // BigScreen 10-foot UI baseline metrics (in DIPs / pt), derived from studio.BigScreenLayoutTokens.
 const (
-	BigScreenRailWidth      float32 = 104
-	BigScreenRailTileSize   float32 = 62
-	BigScreenRailIconSize   float32 = 28
-	BigScreenRowMinHeight   float32 = 60
+	BigScreenRailWidth      float32 = 120
+	BigScreenRailTileSize   float32 = 72
+	BigScreenRailIconSize   float32 = 36
+	BigScreenRowMinHeight   float32 = 72
 	BigScreenOverscanPadX   float32 = 48
 	BigScreenTVOverscanPadX float32 = 48
 	BigScreenOverscanPadY   float32 = 24
-	BigScreenFocusRingWidth float32 = 2.0
-	BigScreenFocusScale     float32 = 1.0
+	BigScreenFocusRingWidth float32 = 3
+	BigScreenFocusScale     float32 = studio.BigScreenFocusScale
 	BigScreenShelfGap       float32 = 24
-	BigScreenGlyphBarHeight float32 = 42
+	BigScreenGlyphBarHeight float32 = 50
 )
+
+// Free layout helpers run inside the mounted MyGo context. Key both the TV
+// signal and the desktop overrides by the view, so a second window never
+// inherits this window's plugin preferences.
+type welcomeLayoutContext struct {
+	bigScreen *ui.Signal[bool]
+	desktop   *ui.Memo[pluginui.Layout]
+	style     *ui.Memo[appearance.Style]
+}
 
 var (
-	bigScreenCtxSignals sync.Map // map[*ui.Context]*ui.Signal[bool]
-	bigScreenCtxCount   atomic.Int32
+	welcomeContexts     sync.Map // map[*ui.Context]welcomeLayoutContext
+	welcomeContextCount atomic.Int32
 )
 
-func registerBigScreenContext(c *ui.Context, sig *ui.Signal[bool]) func() {
-	if c == nil || sig == nil {
-		return func() {}
+func (w *WelcomeWindow) bindLayoutContext(c *ui.Context, colors func() studio.Colors) {
+	desktop := ui.NewMemo(func() pluginui.Layout {
+		if w.isBigScreen() || w.isStudioModeTracked() || w.windowOS() == "ios" || w.windowOS() == "android" {
+			return pluginui.Layout{}
+		}
+		// A plugin cannot displace system navigation or compact touch controls.
+		r := c.Reserved().Get()
+		if c.Size().Get().Width < CompactBreakpoint || r.VerticalBar != 0 || len(r.Divisions) != 0 || len(r.Occlusions) != 0 {
+			return pluginui.Layout{}
+		}
+		_ = w.pluginRev.Get()
+		if tm := w.pluginThemes(); tm != nil {
+			return tm.Layout()
+		}
+		return pluginui.Layout{}
+	})
+	style := ui.NewMemo(func() appearance.Style {
+		a := colors().Appearance
+		if w.isBigScreen() {
+			return a.ForTV()
+		}
+		return a
+	})
+	welcomeContexts.Store(c, welcomeLayoutContext{bigScreen: w.bigScreen, desktop: desktop, style: style})
+	welcomeContextCount.Add(1)
+	ui.OnCleanup(func() {
+		welcomeContexts.Delete(c)
+		welcomeContextCount.Add(-1)
+	})
+}
+
+func currentWelcomeLayout() welcomeLayoutContext {
+	if welcomeContextCount.Load() > 0 {
+		if c := currentUIContextSafe(); c != nil {
+			if v, ok := welcomeContexts.Load(c); ok {
+				return v.(welcomeLayoutContext)
+			}
+		}
 	}
-	bigScreenCtxSignals.Store(c, sig)
-	bigScreenCtxCount.Add(1)
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			bigScreenCtxSignals.Delete(c)
-			bigScreenCtxCount.Add(-1)
-		})
+	return welcomeLayoutContext{}
+}
+
+func desktopPluginLayout() pluginui.Layout {
+	if m := currentWelcomeLayout().desktop; m != nil {
+		return m.Get()
 	}
+	return pluginui.Layout{}
+}
+
+func currentWelcomeAppearance() appearance.Style {
+	if m := currentWelcomeLayout().style; m != nil {
+		return m.Get()
+	}
+	return appearance.Style{}
 }
 
 func currentUIContextSafe() (c *ui.Context) {
@@ -66,12 +120,8 @@ func currentUIContextSafe() (c *ui.Context) {
 // for the current mounted UI context, falling back to platform state when called
 // outside a mounted view.
 func isBigScreenActive() bool {
-	if bigScreenCtxCount.Load() > 0 {
-		if c := currentUIContextSafe(); c != nil {
-			if v, ok := bigScreenCtxSignals.Load(c); ok {
-				return v.(*ui.Signal[bool]).Get() || platform.IsTVOrBigScreen()
-			}
-		}
+	if sig := currentWelcomeLayout().bigScreen; sig != nil {
+		return sig.Get() || platform.IsTVOrBigScreen()
 	}
 	return platform.IsTVOrBigScreen()
 }
@@ -110,6 +160,10 @@ type ScaleTokens struct {
 // by delegating to studio.ResolveLayoutTokens.
 func ScaleTokensFor(bigScreen bool, viewportW float32) ScaleTokens {
 	tk := studio.ResolveLayoutTokens(bigScreen, viewportW)
+	focusScale := float32(1)
+	if bigScreen {
+		focusScale = BigScreenFocusScale
+	}
 	return ScaleTokens{
 		BigScreen:         tk.BigScreen,
 		HeroTitleFontSize: tk.Type.DisplayHero,
@@ -127,7 +181,7 @@ func ScaleTokensFor(bigScreen bool, viewportW float32) ScaleTokens {
 		PosterCardWidth:   tk.Card.PosterWidth,
 		ShelfGap:          tk.Space.CardGap,
 		FocusRingWidth:    tk.Focus.RingWidth,
-		FocusScale:        1.0,
+		FocusScale:        focusScale,
 		HideHoverMicro:    tk.BigScreen,
 	}
 }
@@ -139,7 +193,7 @@ func CurrentScaleTokens() ScaleTokens {
 
 // currentLayoutTokens reactively resolves studio.LayoutTokens for the mounted UI context.
 func currentLayoutTokens() studio.LayoutTokens {
-	return studio.ResolveLayoutTokens(isBigScreenActive(), viewportWidth())
+	return welcomeLayoutTokens(isBigScreenActive())
 }
 
 func (w *WelcomeWindow) isBigScreen() bool {
@@ -157,7 +211,25 @@ func (w *WelcomeWindow) isBigScreenPeek() bool {
 }
 
 func (w *WelcomeWindow) layoutTokens() studio.LayoutTokens {
-	return studio.ResolveLayoutTokens(w.isBigScreen(), viewportWidth())
+	return welcomeLayoutTokens(w.isBigScreen())
+}
+
+func welcomeLayoutTokens(big bool) studio.LayoutTokens {
+	tk := studio.ResolveLayoutTokens(big, viewportWidth())
+	a := currentWelcomeAppearance()
+	if a == (appearance.Style{}) {
+		return tk
+	}
+	tk.Rail.IconSize = a.IconSize(tk.Rail.IconSize)
+	tk.Rail.Gap = a.Padding("sidebar", tk.Rail.Gap)
+	tk.Rail.Radius = a.Radius("sidebar", min(tk.Rail.Radius, tk.Rail.TileSize/2))
+	tk.Space.ShelfHeaderGap = a.Spacing(tk.Space.ShelfHeaderGap)
+	tk.Space.CardGap = a.Spacing(tk.Space.CardGap)
+	tk.Space.GridGap = a.Spacing(tk.Space.GridGap)
+	tk.Chrome.UnderlineTabHeight = a.Height(tk.Chrome.UnderlineTabHeight)
+	tk.Chrome.UnderlineTabGap = a.Spacing(tk.Chrome.UnderlineTabGap)
+	tk.Chrome.TabPillPadX = a.Spacing(tk.Chrome.TabPillPadX)
+	return tk
 }
 
 func (w *WelcomeWindow) scaleTokens() ScaleTokens {
@@ -184,9 +256,14 @@ func (w *WelcomeWindow) isReducedGlass() bool {
 	return w.reducedGlass != nil && w.reducedGlass.Get()
 }
 
-// ClearPosterCache evicts all in-memory decoded poster bitmaps (for OnMemoryWarning).
+// ClearPosterCache resets decoded artwork and retry backoff.
 func (w *WelcomeWindow) ClearPosterCache() {
-	w.clearPosters()
+	w.clearPosters(false)
+}
+
+// PrunePosterCache releases decoded artwork when the system is low on memory.
+func (w *WelcomeWindow) PrunePosterCache() {
+	w.clearPosters(true)
 }
 
 // CurrentNav returns the currently active primary navigation route for state preservation.
@@ -228,6 +305,7 @@ func (w *WelcomeWindow) FocusMemory() *tvcontrol.FocusMemory {
 
 // CardContextTarget describes the card currently targeted by a long-press context menu.
 type CardContextTarget struct {
+	actions     *posterActions
 	MediaID     string
 	ContinueID  string
 	Title       string
@@ -250,147 +328,30 @@ func (w *WelcomeWindow) rememberFocus(scope, key string) {
 		return
 	}
 	w.focusMemory.Remember(scope, key)
-}
-
-type gamepadTarget struct {
-	ui.Element
-	activate func()
-}
-
-// NavigateGamepadFocus moves desktop focus among registered cards and rail
-// buttons. MyGo exposes spatial navigation for native keys but no public
-// key injection API. Use the same layout bounds and actions as the UI.
-func (w *WelcomeWindow) NavigateGamepadFocus(action gamepad.Action) {
-	if action < gamepad.ActionUp || action > gamepad.ActionConfirm || w.hasBlockingOverlayPeek() {
-		return
-	}
-	scope := w.currentFocusScope() + "|"
-	var current, best gamepadTarget
-	w.focusElMu.Lock()
-	for _, target := range w.focusEls {
-		if target.Valid() && target.Focused() {
-			current = target
-			break
-		}
-	}
-	if action == gamepad.ActionConfirm {
-		w.focusElMu.Unlock()
-		if current.activate != nil {
-			current.activate()
-		}
-		return
-	}
-	var origin ui.Rect
-	if current.Valid() {
-		origin = current.Bounds()
-	}
-	var score float32
-	for key, target := range w.focusEls {
-		if !target.Valid() || target.Element == current.Element || !(strings.HasPrefix(key, scope) || strings.HasPrefix(key, "rail|")) {
-			continue
-		}
-		r := target.Bounds()
-		if r.W <= 0 || r.H <= 0 {
-			continue
-		}
-		dx, dy := r.X-origin.X+(r.W-origin.W)/2, r.Y-origin.Y+(r.H-origin.H)/2
-		if current.Valid() {
-			if action == gamepad.ActionDown || action == gamepad.ActionUp {
-				dx, dy = dy, dx
-			}
-			if action == gamepad.ActionLeft || action == gamepad.ActionUp {
-				dx = -dx
-			}
-			if dx <= 0 {
-				continue
-			}
-		}
-		if d := dx*dx + 4*dy*dy; !best.Valid() || d < score {
-			best, score = target, d
-		}
-	}
-	w.focusElMu.Unlock()
-	if best.Valid() {
-		best.Focus()
+	if results := w.resultsScope(scope); results != "" && tvSectionFor(key) == tvResults {
+		w.focusMemory.Remember(results, key)
 	}
 }
 
-func (w *WelcomeWindow) registerFocusElement(scope, key string, el ui.Element, autoFocusDefault bool, activate func()) {
-	if scope == "" || key == "" || !el.Valid() {
-		return
-	}
-	w.focusElMu.Lock()
-	if w.focusEls == nil {
-		w.focusEls = make(map[string]gamepadTarget)
-	}
-	fullKey := scope + "|" + key
-	w.focusEls[fullKey] = gamepadTarget{el, activate}
-	w.focusElMu.Unlock()
-
-	ui.OnCleanup(func() {
-		w.focusElMu.Lock()
-		if cur, ok := w.focusEls[fullKey]; ok && cur.Element == el {
-			delete(w.focusEls, fullKey)
-		}
-		w.focusElMu.Unlock()
-	})
-
-	if !w.isBigScreenPeek() {
-		return
-	}
-	remembered, hasRem := "", false
-	if w.focusMemory != nil {
-		remembered, hasRem = w.focusMemory.Restore(scope)
-	}
-	shouldFocus := (hasRem && remembered == key) || (!hasRem && autoFocusDefault)
-	if shouldFocus {
-		w.poster.post(func() {
-			if el.Valid() && !w.hasBlockingOverlayPeek() {
-				el.Focus(ui.FocusOptions{PreventScroll: true})
-			}
-		})
-	}
-}
-
-func (w *WelcomeWindow) restoreRememberedFocus() {
-	if !w.isBigScreenPeek() || w.focusMemory == nil {
-		return
-	}
-	scope := w.currentFocusScope()
-	key, ok := w.focusMemory.Restore(scope)
-	if !ok || key == "" {
-		return
-	}
-	w.focusElMu.Lock()
-	el, exists := w.focusEls[scope+"|"+key]
-	w.focusElMu.Unlock()
-	if exists && el.Valid() {
-		el.Focus(ui.FocusOptions{PreventScroll: true})
-	}
-}
-
-func (w *WelcomeWindow) setFocusedCard(target CardContextTarget) {
-	w.focusElMu.Lock()
-	w.focusedCard = target
-	w.hasFocusedCard = true
-	w.focusElMu.Unlock()
-	if target.Scope != "" && target.FocusKey != "" {
-		w.rememberFocus(target.Scope, target.FocusKey)
+func (w *WelcomeWindow) focusCard(el ui.Element, target CardContextTarget) {
+	previous, _ := w.focusMemory.Restore(target.Scope)
+	w.tvCard.Set(target)
+	w.rememberFocus(target.Scope, target.FocusKey)
+	// Refocusing the same card must not recenter it after its focus lift.
+	if previous != target.FocusKey {
+		w.scrollFocusedIntoView(el)
 	}
 }
 
 func (w *WelcomeWindow) clearFocusedCard(focusKey string) {
-	w.focusElMu.Lock()
-	if w.hasFocusedCard && (focusKey == "" || w.focusedCard.FocusKey == focusKey) {
-		w.hasFocusedCard = false
+	if focusKey == "" || w.tvCard.Peek().FocusKey == focusKey {
+		w.tvCard.Set(CardContextTarget{})
 	}
-	w.focusElMu.Unlock()
 }
 
 func (w *WelcomeWindow) activeFocusedCard() (CardContextTarget, bool) {
-	w.focusElMu.Lock()
-	defer w.focusElMu.Unlock()
-	return w.focusedCard, w.hasFocusedCard
+	card := w.tvCard.Peek()
+	return card, card.FocusKey != "" && card.Scope == w.currentFocusScope()
 }
 
 // OpenCardContextMenu opens the TV-friendly inline long-press context menu for target.
@@ -425,11 +386,18 @@ func (w *WelcomeWindow) hasBlockingOverlayPeek() bool {
 
 // HasModalOverlay reports when a dialog takes input ahead of the player.
 func (w *WelcomeWindow) HasModalOverlay() bool {
-	return w.HasCardContextMenu() ||
+	if host, ok := w.settingsHost().(interface{ IsPluginDialogOpen() bool }); ok && host.IsPluginDialogOpen() {
+		return true
+	}
+	return (w.tvKeyboard != nil && w.tvKeyboard.Peek() != nil) || w.activeTVMenu() != nil || w.HasCardContextMenu() ||
 		w.HasAuxSheet() ||
+		(w.homeAgent.open != nil && w.homeAgent.open.Peek()) ||
+		(w.sourceSetup.open != nil && w.sourceSetup.open.Peek()) ||
 		(w.openURLModalOpen != nil && w.openURLModalOpen.Peek()) ||
 		(w.sourceModalOpen != nil && w.sourceModalOpen.Peek()) ||
 		(w.deleteSourceOpen != nil && w.deleteSourceOpen.Peek()) ||
+		(w.reviewOpen != nil && w.reviewOpen.Peek()) ||
+		(w.gallery.open != nil && w.gallery.open.Peek()) ||
 		(w.rematchOpen != nil && w.rematchOpen.Peek())
 }
 
@@ -447,18 +415,11 @@ var bigScreenPrimaryTabs = []NavTab{
 	NavSources,
 	NavMe,
 	NavSettings,
-	NavAbout,
 }
 
 func (w *WelcomeWindow) cyclePrimaryTab(delta int) bool {
-	cur := w.CurrentNav()
-	if isLibraryNav(cur) {
-		cur = NavAllMedia
-	} else if isMeNav(cur) {
-		cur = NavMe
-	} else if _, ok := ParseSourceNavID(cur); ok {
-		cur = NavSources
-	}
+	onRail := w.tvRail.Peek() != ""
+	cur := w.activeRailID()
 	idx := 0
 	for i, tab := range bigScreenPrimaryTabs {
 		if tab == cur {
@@ -473,45 +434,27 @@ func (w *WelcomeWindow) cyclePrimaryTab(delta int) bool {
 	} else {
 		w.SelectNav(nextTab)
 	}
+	if onRail {
+		return w.focusRail()
+	}
+	w.restoreRememberedFocus()
 	return true
-}
-
-func (w *WelcomeWindow) fallbackBrowseContextTarget() (CardContextTarget, bool) {
-	if target, ok := w.activeFocusedCard(); ok {
-		return target, true
-	}
-	// If on Home and no card reported explicit focus yet, fall back to active Continue/Spotlight item.
-	if w.CurrentNav() == NavHome {
-		if cont := w.mergedContinueItems(); len(cont) > 0 {
-			idx := 0
-			if w.spotlightIdx != nil {
-				raw := w.spotlightIdx.Peek()
-				idx = ((raw % len(cont)) + len(cont)) % len(cont)
-			}
-			ci := cont[idx]
-			return w.continueContextTarget(ci, "nav:"+NavHome, "continue:"+ci.ID), true
-		}
-		if items := w.effectiveSpotlightItems(w.dataRev.Peek()); len(items) > 0 {
-			idx := 0
-			if w.spotlightIdx != nil {
-				raw := w.spotlightIdx.Peek()
-				idx = ((raw % len(items)) + len(items)) % len(items)
-			}
-			card := items[idx]
-			return w.mediaCardContextTarget(card, "nav:"+NavHome, "spotlight:"+card.ID), true
-		}
-	}
-	return CardContextTarget{}, false
 }
 
 func (w *WelcomeWindow) mediaCardContextTarget(card MediaCard, scope, key string) CardContextTarget {
 	hasVersions := false
+	actions := &posterActions{targets: card.ExternalTargets}
 	if card.ID != "" && w.deps.Library != nil {
-		if det, ok := w.deps.Library.GetDetail(card.ID); ok && det != nil && len(det.Versions) > 1 {
-			hasVersions = true
+		if det, ok := w.deps.Library.GetDetail(card.ID); ok && det != nil {
+			hasVersions = len(det.Versions) > 1
+			actions.includeDetail(det)
 		}
 	}
+	if len(actions.targets) == 0 {
+		actions = nil
+	}
 	return CardContextTarget{
+		actions:     actions,
 		MediaID:     card.ID,
 		Title:       card.Title,
 		Watched:     card.Watched,
@@ -545,16 +488,25 @@ func (w *WelcomeWindow) continueContextTarget(item ContinueItem, scope, key stri
 
 // HandleGamepadAction routes semantic gamepad/remote actions into WelcomeWindow:
 //   - Updates active device glyph hints
-//   - ActionPrevTab / ActionNextTab: cycles primary tabs
+//   - ActionPrevTab / ActionNextTab: switches local tabs, or pages from the sidebar
 //   - ActionBack: closes card menu / aux sheet / LAN modal / detail / overlays
 //   - ActionConfirm (LongPress): opens inline TV card context menu in browse mode
-//   - ActionMenu: opens Settings (or returns Home if already on Settings)
+//   - ActionMenu: opens the current item's actions, or Settings on the sidebar
 func (w *WelcomeWindow) HandleGamepadAction(ev gamepad.Event) bool {
 	if ev.Pressed {
 		w.SetInputDevice(ev.Device)
 	}
-	if !ev.Pressed {
-		return false
+	return w.dispatchTVInput(ev, false)
+}
+
+func (w *WelcomeWindow) handleTVShortcut(ev gamepad.Event) bool {
+	if id := w.detailID.Peek(); id != "" && !w.hasBlockingOverlayPeek() && w.isBigScreenPeek() {
+		switch ev.Action {
+		case gamepad.ActionMenu:
+			return w.activateTVControl("more")
+		case gamepad.ActionSubtitle:
+			return w.activateTVControl("favorite")
+		}
 	}
 
 	switch ev.Action {
@@ -562,25 +514,30 @@ func (w *WelcomeWindow) HandleGamepadAction(ev gamepad.Event) bool {
 		return w.NavigateBack()
 
 	case gamepad.ActionPrevTab:
-		if w.hasBlockingOverlayPeek() || (w.detailID != nil && w.detailID.Peek() != "") {
-			return false
-		}
-		return w.cyclePrimaryTab(-1)
-
+		return w.cycleTVTab(-1)
 	case gamepad.ActionNextTab:
-		if w.hasBlockingOverlayPeek() || (w.detailID != nil && w.detailID.Peek() != "") {
-			return false
-		}
-		return w.cyclePrimaryTab(1)
+		return w.cycleTVTab(1)
 
-	case gamepad.ActionConfirm:
-		if !ev.LongPress {
+	case gamepad.ActionAudio:
+		if !w.hasBlockingOverlayPeek() && w.detailID.Peek() == "" {
+			if w.CurrentNav() == NavSources {
+				return w.focusTVControl("header:search")
+			}
+			w.OpenLibrarySearch()
+			return true
+		}
+		return false
+	case gamepad.ActionConfirm, gamepad.ActionSubtitle:
+		if ev.Action == gamepad.ActionConfirm && !ev.LongPress {
 			return false
 		}
 		if w.hasBlockingOverlayPeek() || (w.detailID != nil && w.detailID.Peek() != "") {
 			return false
 		}
-		if target, ok := w.fallbackBrowseContextTarget(); ok {
+		if w.openTVRowActions() {
+			return true
+		}
+		if target, ok := w.activeFocusedCard(); ok {
 			w.OpenCardContextMenu(target)
 			return true
 		}
@@ -591,14 +548,25 @@ func (w *WelcomeWindow) HandleGamepadAction(ev gamepad.Event) bool {
 			w.CloseCardContextMenu()
 			return true
 		}
-		if w.IsPlayerFullScreen() || w.HasAuxSheet() {
+		if w.hasBlockingOverlayPeek() || w.detailID.Peek() != "" {
 			return false
 		}
-		if w.CurrentNav() == NavSettings && (w.detailID == nil || w.detailID.Peek() == "") {
+		if w.openTVRowActions() {
+			return true
+		}
+		if target, ok := w.activeFocusedCard(); ok {
+			w.OpenCardContextMenu(target)
+			return true
+		}
+		if w.CurrentNav() == NavSources || strings.HasPrefix(w.CurrentNav(), NavSourcePrefix) {
+			return false
+		}
+		if w.CurrentNav() == NavSettings {
 			w.SelectNav(NavHome)
 			return true
 		}
 		w.OpenSettings("")
+		w.restoreRememberedFocus()
 		return true
 	}
 
@@ -613,8 +581,7 @@ func bigScreenFocusShadowAttr(sc studio.Colors) s.Attr {
 	return studio.BigScreenFocusShadow(sc, studio.BigScreenLayoutTokens(0))
 }
 
-// bigScreenFocusAttr returns Apple TV-grade 10-foot focus visuals (2.0 DIP luminous rim,
-// vertical -4 DIP lift with zero horizontal overhang, and deep ambient cinema shadow).
+// bigScreenFocusAttr uses the shared TV ring and shadow.
 func bigScreenFocusAttr(sc studio.Colors, tk ScaleTokens) s.Attr {
 	if !tk.BigScreen {
 		return s.Attr{}
@@ -636,6 +603,11 @@ func bigScreenFocusPrimaryCTAAttr(sc studio.Colors, tk studio.LayoutTokens) s.At
 
 func (w *WelcomeWindow) scrollFocusedIntoView(el ui.Element) {
 	if !w.isBigScreenPeek() || !el.Valid() {
+		return
+	}
+	// A focus restore must not center an already visible card a second time.
+	// Its focus lift changes the visual bounds even when the scroll is correct.
+	if visible, full := el.Shown(), el.Bounds(); !visible.Empty() && visible.W+1 >= full.W && visible.H+1 >= full.H {
 		return
 	}
 	el.ScrollIntoView(ui.ScrollIntoViewOptions{
@@ -662,15 +634,29 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 				ui.Animate(auxSheetTransition),
 				s.Enter(s.Opacity(0)),
 				s.Exit(s.Opacity(0)),
-				s.Background(s.RGBA(8, 10, 14, 0.78)),
+				s.Dynamic(func() s.Attr {
+					opacity := float32(0.46)
+					if w.isReducedGlass() {
+						opacity = 0.78
+					}
+					return s.Background(s.RGBA(8, 10, 14, opacity))
+				}),
 			).Children(func() {
 			ui.Dynamic(func() {
 				target := w.cardMenuTarget.Get()
 				ui.Column().
 					Label("TV Card Context Menu").
 					OnClick(func() {}).
+					MaterialFunc(func() ui.Material {
+						if w.isReducedGlass() {
+							return nil
+						}
+						sc := colors()
+						return theme.PopupGlassMaterial(sc.CardBg.Alpha(0.62))
+					}).
 					Style(
-						s.Width(clampedModalWidth(460)),
+						s.Width(clampedModalWidth(560)),
+						s.MaxHeight(s.Fill), s.Overflow(s.Scroll),
 						s.Radius(20),
 						s.BorderWidth(1),
 						s.Padding(24),
@@ -684,9 +670,13 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 							if w.isReducedGlass() && sc.Dark {
 								bg = s.RGBA(18, 20, 26, 0.98)
 							}
+							border := s.Transparent
+							if w.isReducedGlass() {
+								border = sc.CardBorder
+							}
 							return s.Of(
 								s.Background(bg),
-								s.BorderColor(sc.CardBorder),
+								s.BorderColor(border),
 								s.Shadow(s.BoxShadow{Y: 16, Blur: 42, Color: s.RGBA(0, 0, 0, 0.58)}),
 							)
 						}),
@@ -703,6 +693,7 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 							}),
 						)
 
+					firstRow := true
 					renderRow := func(label, icon string, danger bool, onClick func()) {
 						btn := ui.ButtonBase().
 							FocusRing(false).
@@ -736,8 +727,10 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 									)
 								}),
 							)
+						w.registerFocusElement(cardMenuScope, label, btn, firstRow, onClick)
+						firstRow = false
 						btn.Children(func() {
-							welcomeLineIcon(icon, 22, 1.9, func(dark bool) s.Color {
+							welcomeLineIcon(icon, 28, 1.9, func(dark bool) s.Color {
 								if danger {
 									return colors().Danger
 								}
@@ -751,10 +744,24 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 						})
 					}
 
+					if actions := target.actions; actions != nil {
+						for _, ref := range actions.targets {
+							renderRow(externalLabel(ref), "external", false, func() {
+								w.CloseCardContextMenu()
+								w.openExternalCatalog(ref)
+							})
+						}
+						if actions.internal != "" {
+							renderRow(i18n.T("welcome.spotlight.playNow"), "play", false, func() {
+								w.CloseCardContextMenu()
+								w.playURL(actions.internal)
+							})
+						}
+					}
 					if target.MediaID != "" && w.deps.Library != nil {
-						watchLabel := welcomeText("Mark Watched", "标记为已看")
+						watchLabel := i18n.T("welcome.detail.markWatched")
 						if target.Watched {
-							watchLabel = welcomeText("Mark Unwatched", "标记为未看")
+							watchLabel = i18n.T("welcome.detail.markUnwatched")
 						}
 						renderRow(watchLabel, "check", false, func() {
 							_ = w.deps.Library.MarkWatched(target.MediaID, "", !target.Watched)
@@ -762,12 +769,23 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 							w.CloseCardContextMenu()
 						})
 
-						renderRow(welcomeText("Switch Version", "切换版本"), "layers", false, func() {
+						favLabel := i18n.T("welcome.detail.favorite")
+						if det, ok := w.deps.Library.GetDetail(target.MediaID); ok && det != nil && det.Favorite {
+							favLabel = i18n.T("welcome.detail.favorited")
+						}
+						renderRow(favLabel, "star", false, func() {
+							_, _ = w.deps.Library.ToggleFavorite(target.MediaID)
+							w.Refresh()
 							w.CloseCardContextMenu()
-							w.OpenDetail(target.MediaID)
 						})
+						if target.HasVersions {
+							renderRow(i18n.T("welcome.detail.switchVersion"), "layers", false, func() {
+								w.CloseCardContextMenu()
+								w.OpenDetail(target.MediaID)
+							})
+						}
 
-						renderRow(welcomeText("Fix Match", "修正刮削匹配"), "sparkles", false, func() {
+						renderRow(i18n.T("welcome.detail.fixMatch"), "sparkles", false, func() {
 							w.CloseCardContextMenu()
 							w.OpenDetail(target.MediaID)
 							w.openRematchDialog(w.viewCtxOrBackground(), target.MediaID, target.Title)
@@ -775,7 +793,7 @@ func (w *WelcomeWindow) renderCardContextMenuOverlay(colors func() studio.Colors
 					}
 
 					if target.IsContinue && target.ContinueID != "" {
-						renderRow(welcomeText("Remove from Continue Watching", "从继续观看移除"), "trash", true, func() {
+						renderRow(i18n.T("welcome.continue.remove"), "trash", true, func() {
 							if strings.HasPrefix(target.ContinueID, "hist:") {
 								if w.deps.History != nil {
 									_ = w.deps.History.Remove(strings.TrimPrefix(target.ContinueID, "hist:"))
@@ -802,139 +820,134 @@ func (w *WelcomeWindow) viewCtxOrBackground() context.Context {
 	return context.Background()
 }
 
-func glyphActionLabel(a gamepad.Action) string {
-	switch a {
-	case gamepad.ActionConfirm:
-		return welcomeText("Select", "确认")
-	case gamepad.ActionBack:
-		return welcomeText("Back", "返回")
-	case gamepad.ActionPrevTab:
-		return welcomeText("Prev Tab", "上一页")
-	case gamepad.ActionNextTab:
-		return welcomeText("Next Tab", "下一页")
-	case gamepad.ActionMenu:
-		return welcomeText("Menu", "菜单")
-	default:
-		return ""
-	}
-}
-
-// renderInputGlyphLegendBar renders a compact, unobtrusive floating bottom-right
-// translucent pill in Big Screen / TV mode driven by gamepad.GlyphHints(device),
-// reserving zero vertical layout space from the sidebar or home feed.
 func (w *WelcomeWindow) renderInputGlyphLegendBar(colors func() studio.Colors) {
 	ui.Show(func() bool {
-		return w.isBigScreen() && !w.IsPlayerFullScreen()
+		return w.isBigScreen() && w.tvKeyboard.Get() == nil && !(w.playerOpen.Get() && !w.playerMinimized.Get()) && !(w.homeAgent.open != nil && w.homeAgent.open.Get()) && !w.cardMenuOpen.Get() && !w.auxSheetOpen.Get() && !w.sourceModalOpen.Get() && !w.openURLModalOpen.Get() && !w.reviewOpen.Get() && !w.gallery.open.Get() && !w.rematchOpen.Get() && !w.deleteSourceOpen.Get() && !w.sourceSetup.open.Get()
 	}, func() {
 		gp := studio.BigScreenLayoutTokens(0).GlyphPill
-		ui.Row().
-			Label("Input Glyph Legend Bar").
-			PassThrough(true).
-			Style(
-				s.Position(s.Absolute),
-				s.Right(gp.Right),
-				s.Bottom(gp.Bottom),
-				s.ZIndex(11),
-				s.Height(gp.Height),
-				s.Padding(0, gp.PadX),
-				s.Radius(999),
-				s.BorderWidth(1),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Gap(18),
-				s.Dynamic(func() s.Attr {
-					sc := colors()
-					if !sc.Dark {
-						return s.Of(
-							s.Background(s.RGBA(255, 255, 255, 0.88)),
-							s.BorderColor(s.RGBA(15, 23, 42, 0.12)),
-							s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(15, 23, 42, 0.14)}),
-						)
+		swapped := studio.TVButtonSwap(w.deps.Config)
+		ui.Row().Label("Input Glyph Legend Bar").IgnoreInput(true).MaterialFunc(func() ui.Material {
+			if w.isReducedGlass() {
+				return nil
+			}
+			tint := s.RGBA(14, 15, 20, 0.76)
+			if !colors().Dark {
+				tint = s.RGBA(250, 251, 254, 0.84)
+			}
+			return glass.Glass{
+				Interactive: true,
+				Native:      true,
+				Style:       glass.Regular,
+				Tint:        tint,
+				Clarity:     0.10,
+			}
+		}).Style(
+			s.Position(s.Absolute), s.Right(gp.Right), s.Bottom(gp.Bottom), s.ZIndex(11),
+			s.Height(gp.Height), s.Padding(0, gp.PadX), s.Radius(gp.Height/2), s.Align(s.Center), s.Gap(studio.TVPromptItemGap),
+			ui.Animate(studio.BigScreenOverlayTransition),
+			s.Enter(s.Opacity(0), s.Y(10)),
+			s.Exit(s.Opacity(0), s.Y(10)),
+			s.Dynamic(func() s.Attr {
+				dark := colors().Dark
+				drop := s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.44)}
+				if !dark {
+					drop = s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(15, 23, 42, 0.12)}
+				}
+				if w.isReducedGlass() {
+					bg := s.RGBA(16, 17, 22, 0.92)
+					rim := s.BoxShadow{Spread: 1, Color: s.RGBA(255, 255, 255, 0.12), Inset: true}
+					if !dark {
+						bg = s.RGBA(248, 249, 252, 0.95)
+						rim = s.BoxShadow{Spread: 1, Color: s.RGBA(15, 23, 42, 0.10), Inset: true}
 					}
-					bg := s.RGBA(14, 16, 22, 0.78)
-					if w.isReducedGlass() {
-						bg = s.RGBA(14, 16, 22, 0.92)
-					}
-					return s.Of(
-						s.Background(bg),
-						s.BorderColor(s.RGBA(255, 255, 255, 0.14)),
-						s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.44)}),
-					)
-				}),
-			).Children(func() {
+					return s.Of(s.Background(bg), s.Shadow(drop, rim))
+				}
+				return s.Shadow(drop)
+			}),
+		).Children(func() {
 			ui.Dynamic(func() {
-				dev := gamepad.DeviceKeyboard
-				if w.inputDevice != nil {
-					dev = w.inputDevice.Get()
+				dark := colors().Dark
+				dev := w.inputDevice.Get()
+				detail := w.detailID.Get() != ""
+				rail := w.tvRail.Get()
+				card := w.tvCard.Get()
+				nav := w.selectedNav.Get()
+				inBrowser := strings.HasPrefix(nav, NavSourcePrefix)
+				sourceKey := ""
+				if nav == NavSources && rail == "" && !detail {
+					sourceKey = w.tvFocused(sourcesTVScope).key
 				}
-				hints := gamepad.GlyphHints(dev)
-				shownActions := map[gamepad.Action]bool{
-					gamepad.ActionConfirm: true,
-					gamepad.ActionBack:    true,
-					gamepad.ActionPrevTab: true,
-					gamepad.ActionNextTab: true,
-					gamepad.ActionMenu:    true,
+				sourceRow := strings.HasPrefix(sourceKey, "source:")
+				confirm, back := i18n.T("tv.select"), i18n.T("common.back")
+				open := w.tvPopup.Get()
+				if open != nil && open.Get() {
+					studio.RenderTVPromptsOn(dark, dev, swapped(), viewportWidth()-w.layoutTokens().Rail.Width-gp.Right-2*gp.PadX-24,
+						studio.TVPrompt{Action: gamepad.ActionConfirm, Label: confirm},
+						studio.TVPrompt{Action: gamepad.ActionBack, Label: back})
+					return
 				}
-				for _, hint := range hints {
-					if !shownActions[hint.Action] {
-						continue
+				if rail != "" {
+					confirm = i18n.T("tv.open")
+				} else if !detail {
+					switch {
+					case inBrowser, sourceKey == "header:search" && w.sourcesSearchQuery.Get() == "", strings.HasPrefix(sourceKey, "more:source:"):
+						back = i18n.T("common.back")
+					case nav == NavSources && w.sourcesSearchQuery.Get() != "":
+						back = i18n.T("welcome.clearSearch")
+					case w.tvFiltersOpen.Get():
+						back = i18n.T("tv.closeFilters")
+					case strings.TrimSpace(w.searchQuery.Get()) != "":
+						back = i18n.T("welcome.clearSearch")
+					default:
+						back = i18n.T("tv.sidebar")
 					}
-					lbl := glyphActionLabel(hint.Action)
-					if lbl == "" {
-						continue
+					if sourceRow {
+						confirm = i18n.T("tv.open")
+					} else if strings.HasPrefix(sourceKey, "more:source:") {
+						confirm = i18n.T("tv.more")
+					} else if card.IsContinue {
+						confirm = i18n.T("common.play")
+					} else if card.MediaID != "" {
+						confirm = i18n.T("tv.details")
 					}
-					ui.Row().
-						Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).
-						Children(func() {
-							ui.Box().
-								Label("Glyph Button "+hint.Button).
-								Style(
-									s.MinWidth(26),
-									s.Height(26),
-									s.Padding(0, 8),
-									s.Radius(7),
-									s.BorderWidth(1),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Dynamic(func() s.Attr {
-										sc := colors()
-										if !sc.Dark {
-											return s.Of(
-												s.Background(s.RGBA(15, 23, 42, 0.06)),
-												s.BorderColor(s.RGBA(15, 23, 42, 0.14)),
-											)
-										}
-										return s.Of(
-											s.Background(s.RGBA(255, 255, 255, 0.12)),
-											s.BorderColor(s.RGBA(255, 255, 255, 0.18)),
-										)
-									}),
-								).Children(func() {
-								ui.Text(hint.Button).Style(
-									s.FontSize(gp.KeyFontSize),
-									s.FontWeight(s.Bold),
-									s.SingleLine(true),
-									s.Dynamic(func() s.Attr {
-										if colors().Dark {
-											return s.TextColor(s.RGBA(255, 255, 255, 0.94))
-										}
-										return s.TextColor(colors().TextPrimary)
-									}),
-								)
-							})
-							ui.Text(lbl).Style(
-								s.FontSize(gp.LabelFontSize),
-								s.FontWeight(s.Medium),
-								s.SingleLine(true),
-								s.Dynamic(func() s.Attr {
-									if colors().Dark {
-										return s.TextColor(s.RGBA(255, 255, 255, 0.80))
-									}
-									return s.TextColor(colors().TextSecondary)
-								}),
-							)
-						})
 				}
+				items := []studio.TVPrompt{{Action: gamepad.ActionConfirm, Label: confirm}, {Action: gamepad.ActionBack, Label: back}}
+				if detail {
+					if dev.IsController() {
+						items = append(items, studio.TVPrompt{Action: gamepad.ActionSubtitle, Label: i18n.T("welcome.detail.favorite")})
+					} else if dev == gamepad.DeviceKeyboard {
+						items = append(items, studio.TVPrompt{Key: "F", Label: i18n.T("welcome.detail.favorite")})
+					}
+				}
+				if !detail {
+					if rail == "" && (card.FocusKey != "" || sourceRow || inBrowser) {
+						prompt := studio.TVPrompt{Action: gamepad.ActionSubtitle, Label: i18n.T("tv.more")}
+						if dev == gamepad.DeviceRemote {
+							prompt = studio.TVPrompt{Action: gamepad.ActionConfirm, Label: i18n.T("tv.hold") + " · " + i18n.T("tv.more")}
+						}
+						if dev == gamepad.DeviceKeyboard {
+							prompt.Action = gamepad.ActionMenu
+						}
+						items = append(items, prompt)
+					}
+					if dev != gamepad.DeviceRemote {
+						label := i18n.T("tv.pages")
+						if rail == "" && (nav == NavAllMedia || nav == NavMe) {
+							label = i18n.T("tv.tabs")
+						}
+						items = append(items, studio.TVPrompt{Action: gamepad.ActionPrevTab, Pair: gamepad.ActionNextTab, Label: label})
+					}
+					if dev.IsController() && !inBrowser && (nav != NavSources || len(w.sources()) > 0) {
+						items = append(items, studio.TVPrompt{Action: gamepad.ActionAudio, Label: i18n.T("tv.search")})
+					} else if dev == gamepad.DeviceKeyboard {
+						items = append(items, studio.TVPrompt{Key: studio.FormatShortcut(true, false, "K"), Label: i18n.T("tv.search")})
+					}
+				}
+				reserved := w.layoutTokens().Rail.Width
+				if rail != "" {
+					reserved = tvDrawerWidth
+				}
+				studio.RenderTVPromptsOn(dark, dev, swapped(), viewportWidth()-reserved-gp.Right-2*gp.PadX-24, items...)
 			})
 		})
 	})

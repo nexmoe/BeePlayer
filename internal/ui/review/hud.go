@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	corereview "github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/color"
 	"github.com/nexmoe/BeePlayer/internal/review/compare"
@@ -17,49 +18,49 @@ import (
 
 // ColorPresetOption describes an explicit color output preset shown in the Color popover.
 type ColorPresetOption struct {
-	Preset   color.Preset
-	Label    string
-	I18nKey  string
-	Short    string
-	Subtitle string
+	Preset      color.Preset
+	Label       string
+	I18nKey     string
+	Short       string
+	SubtitleKey string
 }
 
 // AllColorPresets lists BeePlayer's explicit, transparent Studio color output presets.
 var AllColorPresets = []ColorPresetOption{
 	{
-		Preset:   color.PresetRec709Gamma24,
-		Label:    "Rec.709 (Gamma 2.4)",
-		I18nKey:  "review.color.rec709Gamma24",
-		Short:    "Rec.709 2.4",
-		Subtitle: "Reference broadcast / Resolve target",
+		Preset:      color.PresetRec709Gamma24,
+		Label:       "Rec.709 (Gamma 2.4)",
+		I18nKey:     "review.color.rec709Gamma24",
+		Short:       "Rec.709 2.4",
+		SubtitleKey: "review.color.broadcastHint",
 	},
 	{
-		Preset:   color.PresetRec709Gamma22,
-		Label:    "Rec.709 / sRGB (Gamma 2.2)",
-		I18nKey:  "review.color.rec709Gamma22",
-		Short:    "Rec.709 2.2",
-		Subtitle: "Web & mobile delivery preview",
+		Preset:      color.PresetRec709Gamma22,
+		Label:       "Rec.709 / sRGB (Gamma 2.2)",
+		I18nKey:     "review.color.rec709Gamma22",
+		Short:       "Rec.709 2.2",
+		SubtitleKey: "review.color.webHint",
 	},
 	{
-		Preset:   color.PresetAppleQuickTime196,
-		Label:    "QuickTime 1.96 Simulation",
-		I18nKey:  "review.color.appleQuickTime196",
-		Short:    "QT 1.96",
-		Subtitle: "Apple 1-1-1 gamma shift check",
+		Preset:      color.PresetAppleQuickTime196,
+		Label:       "QuickTime 1.96 Simulation",
+		I18nKey:     "review.color.appleQuickTime196",
+		Short:       "QT 1.96",
+		SubtitleKey: "review.color.appleHint",
 	},
 	{
-		Preset:   color.PresetDisplayP3,
-		Label:    "Display P3",
-		I18nKey:  "review.color.displayP3",
-		Short:    "Display P3",
-		Subtitle: "Wide-gamut P3 monitor output",
+		Preset:      color.PresetDisplayP3,
+		Label:       "Display P3",
+		I18nKey:     "review.color.displayP3",
+		Short:       "Display P3",
+		SubtitleKey: "review.color.p3Hint",
 	},
 	{
-		Preset:   color.PresetNativeHDR,
-		Label:    "Native HDR (PQ / HLG)",
-		I18nKey:  "review.color.nativeHDR",
-		Short:    "Native HDR",
-		Subtitle: "Hardware EDR / HDR underlay",
+		Preset:      color.PresetNativeHDR,
+		Label:       "Native HDR (PQ / HLG)",
+		I18nKey:     "review.color.nativeHDR",
+		Short:       "Native HDR",
+		SubtitleKey: "review.color.hdrHint",
 	},
 }
 
@@ -451,7 +452,7 @@ func RenderStudioTopBar(ctrl *StudioHUDController, state ui.Reader[HUDState], ac
 					}
 					st := state.Get()
 					if st.LUTBypass {
-						return "BYPASS"
+						return i18n.T("review.lut.bypassBadge")
 					}
 					lbl := st.ActiveLUTLabel()
 					if lbl == "No LUT" {
@@ -719,7 +720,7 @@ func RenderStudioBottomBar(ctrl *StudioHUDController, state ui.Reader[HUDState],
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 				ui.ButtonBase().
 					Label("Studio Timecode Pill").
-					Tooltip(revT("review.timecode.title", "Timecode")+" — Click to cycle TC / ELP / FRM").
+					Tooltip(revT("review.timecode.title", "Timecode")+" — "+i18n.T("review.timecode.cycle")).
 					OnClick(func() {
 						if actions.OnCycleTimecodeDisplay != nil {
 							actions.OnCycleTimecodeDisplay()
@@ -844,11 +845,11 @@ func RenderStudioBottomBar(ctrl *StudioHUDController, state ui.Reader[HUDState],
 						).Children(func() {
 						ui.Text(func() string {
 							if state == nil {
-								return "PAUSE"
+								return strings.ToUpper(i18n.T("review.hud.pause"))
 							}
 							st := state.Get()
 							if !st.Playing || math.Abs(st.ShuttleSpeed) < 0.01 {
-								return "PAUSE"
+								return strings.ToUpper(i18n.T("review.hud.pause"))
 							}
 							return FormatShuttleBadge(st.ShuttleSpeed, st.Playing)
 						}).Style(s.Dynamic(func() s.Attr {
@@ -974,7 +975,7 @@ func RenderStudioBottomBar(ctrl *StudioHUDController, state ui.Reader[HUDState],
 					revIconInherit("zoom", 14)
 					ui.Text(func() string {
 						if state == nil {
-							return "Fit"
+							return i18n.T("review.zoom.fitBadge")
 						}
 						return FormatZoomLabel(state.Get().ZoomLevel)
 					}).Style(MonoMetricStyle(11, DarkHUD.TextPrimary))
@@ -1165,7 +1166,7 @@ func renderPrecisionScrubber(state ui.Reader[HUDState], actions HUDActions) {
 
 func renderColorPresetPopover(anchor ui.Element, open *ui.Signal[bool], state ui.Reader[HUDState], actions HUDActions) {
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Label("Studio Color Preset Popover").Style(HUDPopoverPanelStyle(288))
+		styleHUDPopoverPanel(panel.Label("Studio Color Preset Popover"), 288)
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.Text(strings.ToUpper(revT("review.color.output", "Display output"))).Style(
@@ -1216,7 +1217,7 @@ func renderColorPresetPopover(anchor ui.Element, open *ui.Signal[bool], state ui
 							}),
 						).Children(func() {
 						ui.Text(revT(o.I18nKey, o.Label)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextPrimary))
-						ui.Text(o.Subtitle).Style(s.FontSize(10.5), s.TextColor(DarkHUD.TextMuted))
+						ui.Text(i18n.T(o.SubtitleKey)).Style(s.FontSize(10.5), s.TextColor(DarkHUD.TextMuted))
 					})
 				}
 			})
@@ -1278,7 +1279,7 @@ func renderGuidesPopover(anchor ui.Element, open *ui.Signal[bool], state ui.Read
 	}
 
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Label("Studio Guides Popover").Style(HUDPopoverPanelStyle(276))
+		styleHUDPopoverPanel(panel.Label("Studio Guides Popover"), 276)
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(9)).Children(func() {
 			ui.Text(strings.ToUpper(revT("review.guides.aspect", "Aspect mask"))).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted))
@@ -1375,7 +1376,7 @@ func renderTimecodeJumpPopover(anchor ui.Element, ctrl *StudioHUDController, sta
 	}
 
 	ui.PopoverBase(anchor, ctrl.TCJumpPopoverOpen, func(panel ui.Element) {
-		panel.Label("Studio Timecode Jump Popover").Style(HUDPopoverPanelStyle(264))
+		styleHUDPopoverPanel(panel.Label("Studio Timecode Jump Popover"), 264)
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			ui.Text(strings.ToUpper(revT("review.timecode.jump", "Go to timecode"))).Style(
@@ -1413,12 +1414,9 @@ func renderTimecodeJumpPopover(anchor ui.Element, ctrl *StudioHUDController, sta
 						return revT("review.timecode.invalid", "Invalid timecode")
 					}
 					if jump.Relative {
-						if jump.Offset >= 0 {
-							return fmt.Sprintf("Step +%d frames", jump.Offset)
-						}
-						return fmt.Sprintf("Step %d frames", jump.Offset)
+						return i18n.Tf("review.timecode.stepPreview", map[string]any{"offset": fmt.Sprintf("%+d", jump.Offset)})
 					}
-					return "Jump -> " + jump.Timecode.String()
+					return i18n.Tf("review.timecode.jumpPreview", map[string]any{"time": jump.Timecode.String()})
 				}).Label("Timecode Jump Preview").Style(s.Dynamic(func() s.Attr {
 					raw := strings.TrimSpace(ctrl.TCJumpInput.Get())
 					if raw == "" {
@@ -1446,7 +1444,7 @@ func renderTimecodeJumpPopover(anchor ui.Element, ctrl *StudioHUDController, sta
 						s.Justify(s.Center),
 						s.Cursor(s.CursorPointer),
 					).Children(func() {
-					ui.Text("Go").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+					ui.Text(i18n.T("review.timecode.go")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
 				})
 			})
 		})
@@ -1489,7 +1487,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 	})
 
 	ui.PopoverBase(anchor, ctrl.LUTPopoverOpen, func(panel ui.Element) {
-		panel.Label("Studio LUT Popover").Style(HUDPopoverPanelStyle(332))
+		styleHUDPopoverPanel(panel.Label("Studio LUT Popover"), 332)
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(9)).Children(func() {
 			// Header + Technical / Creative slot tabs
@@ -1656,7 +1654,7 @@ func renderLUTPopover(anchor ui.Element, ctrl *StudioHUDController, state ui.Rea
 						}
 
 						if shown == 0 && len(entries) > 0 {
-							ui.Text("No matching LUTs").Style(s.Padding(8), s.FontSize(11), s.TextColor(DarkHUD.TextMuted))
+							ui.Text(i18n.T("review.lut.noMatches")).Style(s.Padding(8), s.FontSize(11), s.TextColor(DarkHUD.TextMuted))
 						}
 					})
 				})
@@ -1719,7 +1717,7 @@ func lutSliderRow(ariaKey, displayLabel string, sig *ui.Signal[float64], lo, hi 
 
 func renderZoomPopover(anchor ui.Element, open *ui.Signal[bool], state ui.Reader[HUDState], actions HUDActions) {
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Label("Studio Zoom Popover").Style(HUDPopoverPanelStyle(140))
+		styleHUDPopoverPanel(panel.Label("Studio Zoom Popover"), 140)
 		ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 			for _, z := range ZoomPresets {
 				preset := z

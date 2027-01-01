@@ -300,6 +300,8 @@ func (w *SettingsWindow) buildPageVideo() *Page {
 			IntRow(cfg, config.KeyHDMIHandshakeDelayMS, i18n.T("settings.tv.hdmiDelay"),
 				i18n.T("settings.tv.hdmiDelayDesc"), 0, 5000, "ms", "hdmi", "tv"),
 			SwitchRow(cfg, config.KeyTVBackDoublePressExit, i18n.T("settings.tv.doubleBack"), "", "tv"),
+			SwitchRow(cfg, config.KeyTVSwapConfirmBack, i18n.T("settings.tv.swapConfirmBack"), "", "tv", "gamepad"),
+			SwitchRow(cfg, config.KeyTVNavigationSounds, i18n.T("settings.tv.navigationSounds"), "", "tv", "gamepad", "sound"),
 			SwitchRow(cfg, config.KeyTVLowEndNoGlass, i18n.T("settings.tv.reduceGlass"), "", "tv"),
 		},
 	})
@@ -490,7 +492,7 @@ func videoEqSliderRow(cfg *config.Store, key config.Key, title, desc string, key
 				kubaiDynamicBadgeStyle(rc.sc, func() bool { return int(math.Round(sig.Get())) != 0 }),
 				s.MinWidth(44),
 			)
-			sl := settingsSlider(rc, sig, -100, 100, 1).
+			sl := settingsSlider(rc, key, sig, -100, 100, 1).
 				Label(title)
 			if rc.isCompact() {
 				sl.Style(s.Grow(1), s.MinWidth(0))

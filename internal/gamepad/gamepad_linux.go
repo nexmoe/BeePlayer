@@ -21,6 +21,8 @@ const (
 	absX     = 0x00
 	absY     = 0x01
 	absZ     = 0x02
+	absRX    = 0x03
+	absRY    = 0x04
 	absRZ    = 0x05
 	absGas   = 0x09
 	absBrake = 0x0a
@@ -172,6 +174,10 @@ func (d *linuxJoystick) applyPacket(kind, number byte, value int16) {
 			d.stick.x = normalizeAxis(value)
 		case absY:
 			d.stick.y = normalizeAxis(value)
+		case absRX:
+			d.stick.rx = normalizeAxis(value)
+		case absRY:
+			d.stick.ry = normalizeAxis(value)
 		case absHatX:
 			setAction(&d.hat, ActionLeft, value < 0)
 			setAction(&d.hat, ActionRight, value > 0)
@@ -212,12 +218,12 @@ func linuxButton(code uint16, kind InputDeviceKind) Action {
 		}
 		return ActionBack
 	case 0x133: // BTN_NORTH (also BTN_X, used by xpad for Xbox X)
-		if kind == DeviceXbox || kind == DeviceSwitch {
+		if kind == DeviceXbox {
 			return ActionSubtitle
 		}
 		return ActionAudio
 	case 0x134: // BTN_WEST (also BTN_Y, used by xpad for Xbox Y)
-		if kind == DeviceXbox || kind == DeviceSwitch {
+		if kind == DeviceXbox {
 			return ActionAudio
 		}
 		return ActionSubtitle

@@ -241,10 +241,15 @@ func TestCatalogPersonalStateFollowsReplacementSource(t *testing.T) {
 
 func installTestCatalog(t *testing.T, dir string) {
 	t.Helper()
+	installTestCatalogForWork(t, dir, "9")
+}
+
+func installTestCatalogForWork(t *testing.T, dir, tmdb string) {
+	t.Helper()
 	installV2(t, dir, catalogTestID, false, map[string]any{"permissions": []string{"beeplayer-source", "network-request", "ui-slots", "ui-modify"}, "allowedDomains": []string{"example.org"}}, `
  globalThis.counts={scans:0,details:0,streams:0,removed:""};
  function provider(id){
-  const card=c=>({id:"item:with:colons",mediaKind:"series",title:c.config.name||id,artworkUrl:"https://example.org/cover?secret=bad",categories:["animation"],filters:{route:["North","South"]},externalIds:{tmdb:"9"}});
+  const card=c=>({id:"item:with:colons",mediaKind:"series",title:c.config.name||id,artworkUrl:"https://example.org/cover?secret=bad",categories:["animation"],filters:{route:["North","South"]},externalIds:{tmdb:`+strconv.Quote(tmdb)+`}});
   const page=(r,c)=>({items:[card(c),{id:"bad",mediaKind:"video",title:"bad",rating:20}],nextCursor:String(Number(r.cursor||0)+1),facets:{genres:["冒险"]}});
   const p={id,name:id,multiInstance:id!=="single",scan:false,scrape:false,configSchema:{fields:[{key:"name",type:"text",label:"Name"}]},
    library:{catalog:{version:1,categories:["series","category:animation"],sorts:["year",{id:"sort:hot",label:"热门"}]},
@@ -272,6 +277,12 @@ func addCatalog(t *testing.T, a *Application, key, title string) library.Source 
 }
 
 func TestOnlineCatalog(t *testing.T) {
+	// Count this plugin's subscriptions independently of Home-only catalogs.
+	subscriptions := func(lib welcomeLibrary) []welcome.CatalogSource {
+		return slices.DeleteFunc(lib.CatalogSources(), func(src welcome.CatalogSource) bool {
+			return src.Schema.Catalog != nil && src.Schema.Catalog.HomeOnly
+		})
+	}
 	dir := t.TempDir()
 	installTestCatalog(t, dir)
 	var savedID, source string
@@ -287,7 +298,7 @@ func TestOnlineCatalog(t *testing.T) {
 		second := addCatalog(t, a, "both", "第二账号")
 		browse := addCatalog(t, a, "browse", "browse")
 		search := addCatalog(t, a, "search", "search")
-		if len(lib.CatalogSources()) != 5 {
+		if len(subscriptions(lib)) != 5 {
 			t.Fatalf("active subscriptions: %+v", lib.CatalogSources())
 		}
 		for _, s := range []library.Source{single, first, second, browse, search} {
@@ -417,8 +428,8 @@ func TestOnlineCatalog(t *testing.T) {
 		if full.Detail.EpisodeCount != 1 || full.Detail.Seasons[0].Episodes[0].EpisodeNum != 2 {
 			t.Fatal(full)
 		}
-		checkPluginE2E(t, a.Plugins.Disable(catalogTestID))
-		if len(lib.CatalogSources()) != 0 {
+		checkPluginE2E(t, a.Plugins.Uninstall(catalogTestID))
+		if len(subscriptions(lib)) != 0 {
 			t.Fatal("disabled source still visible")
 		}
 		if d, ok := lib.GetDetail(savedID); !ok || !d.Favorite || d.PlayURL != "" {
@@ -466,7 +477,7 @@ func testCatalogPackage(t *testing.T, root, key string) {
 	const version = "1.0.0"
 	installed, err := a.Plugins.InstallPackage(filepath.Join(root, id+"-"+version+".beeplugin"))
 	checkPluginE2E(t, err)
-	checkPluginE2E(t, a.Plugins.Enable(installed.Manifest.Identifier))
+	checkPluginE2E(t, a.Plugins.PrepareInstalled(installed.Manifest.Identifier))
 	ctx := t.Context()
 	testPackagedCatalog(t, ctx, a, id, key)
 }

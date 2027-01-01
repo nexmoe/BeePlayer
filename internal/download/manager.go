@@ -54,23 +54,25 @@ type activeDownload struct {
 }
 
 type Manager struct {
-	db        *library.DB
-	providers *vfs.Registry
-	opts      Options
-	root      *os.Root
-	directory string
-	limiter   *tokenBucket
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wake      chan struct{}
-	mu        sync.Mutex
-	active    map[string]*activeDownload
-	blocked   map[string]bool
-	control   sync.Mutex
-	playing   bool
-	work      sync.WaitGroup
-	closeOnce sync.Once
-	closeErr  error
+	db         *library.DB
+	providers  *vfs.Registry
+	opts       Options
+	rootMu     sync.Mutex
+	root       *os.Root
+	rootClosed bool
+	directory  string
+	limiter    *tokenBucket
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wake       chan struct{}
+	mu         sync.Mutex
+	active     map[string]*activeDownload
+	blocked    map[string]bool
+	control    sync.Mutex
+	playing    bool
+	work       sync.WaitGroup
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 func NewManager(ctx context.Context, db *library.DB, providers *vfs.Registry, opts Options) (*Manager, error) {
@@ -84,24 +86,61 @@ func NewManager(ctx context.Context, db *library.DB, providers *vfs.Registry, op
 	if err != nil {
 		return nil, err
 	}
-	if err = os.MkdirAll(directory, 0700); err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(directory)
-	if err != nil {
-		return nil, err
-	}
 	life, cancel := context.WithCancel(context.Background())
-	m := &Manager{db: db, providers: providers, opts: opts, root: root, directory: directory,
+	m := &Manager{db: db, providers: providers, opts: opts, directory: directory,
 		limiter: newLimiter(opts.GlobalBytesPerSecond), playing: opts.PlaybackActive, ctx: life, cancel: cancel, wake: make(chan struct{}, 1), active: make(map[string]*activeDownload), blocked: make(map[string]bool)}
 	if err := m.recoverQueue(ctx); err != nil {
 		cancel()
-		root.Close()
 		return nil, err
 	}
 	m.work.Go(m.schedule)
 	m.signal()
 	return m, nil
+}
+
+// openRoot lazily opens the download directory so app startup never touches
+// protected folders like ~/Downloads until a download actually accesses disk.
+func (m *Manager) openRoot(create bool) (*os.Root, error) {
+	m.rootMu.Lock()
+	if m.rootClosed || m.ctx.Err() != nil {
+		m.rootMu.Unlock()
+		return nil, fs.ErrClosed
+	}
+	if m.root != nil {
+		root := m.root
+		m.rootMu.Unlock()
+		return root, nil
+	}
+	m.rootMu.Unlock()
+
+	if create {
+		if err := os.MkdirAll(m.directory, 0700); err != nil {
+			return nil, err
+		}
+	}
+	root, err := os.OpenRoot(m.directory)
+	if err != nil {
+		if !create && errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	m.rootMu.Lock()
+	if m.rootClosed || m.ctx.Err() != nil {
+		m.rootMu.Unlock()
+		_ = root.Close()
+		return nil, fs.ErrClosed
+	}
+	if m.root != nil {
+		existing := m.root
+		m.rootMu.Unlock()
+		_ = root.Close()
+		return existing, nil
+	}
+	m.root = root
+	m.rootMu.Unlock()
+	return root, nil
 }
 
 func (m *Manager) recoverQueue(ctx context.Context) error {
@@ -142,7 +181,16 @@ func (m *Manager) Close() error {
 	m.closeOnce.Do(func() {
 		m.cancel()
 		m.work.Wait()
-		m.closeErr = m.root.Close()
+		m.control.Lock()
+		m.rootMu.Lock()
+		m.rootClosed = true
+		root := m.root
+		m.root = nil
+		m.rootMu.Unlock()
+		m.control.Unlock()
+		if root != nil {
+			m.closeErr = root.Close()
+		}
 	})
 	return m.closeErr
 }
@@ -178,6 +226,13 @@ func (m *Manager) SetLimits(concurrency int, bytesPerSecond int64) {
 }
 
 // Wake schedules queued tasks after a source is added to the registry.
+// HasActive includes tasks still releasing their provider after cancellation.
+func (m *Manager) HasActive() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.active) > 0
+}
+
 func (m *Manager) Wake() { m.signal() }
 
 func (m *Manager) schedule() {

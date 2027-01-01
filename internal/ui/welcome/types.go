@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
-	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
@@ -102,29 +102,33 @@ func ParsePluginNavID(navID string) (string, bool) {
 	return "", false
 }
 
-func welcomeText(en, zhHans string) string {
-	if strings.HasPrefix(strings.ToLower(i18n.Locale()), "zh") && zhHans != "" {
-		return zhHans
-	}
-	return en
-}
-
 // SourceKind classifies a configured media or file source.
 type SourceKind = vfs.SourceKind
 
 const (
-	SourceLocal    = vfs.SourceLocal
-	SourceS3       = vfs.SourceS3 // Cloudflare R2 / AWS S3 / MinIO / S3-compatible
-	SourceSMB      = vfs.SourceSMB
-	SourceWebDAV   = vfs.SourceWebDAV
-	SourceNFS      = vfs.SourceNFS
-	SourceSFTP     = vfs.SourceSFTP
-	SourceFTP      = vfs.SourceFTP
-	SourceJellyfin = vfs.SourceJellyfin
-	SourceEmby     = vfs.SourceEmby
-	SourcePlex     = vfs.SourcePlex
-	SourceFnOS     = vfs.SourceFnOS
-	SourcePlugin   = vfs.SourcePlugin
+	SourceLocal       = vfs.SourceLocal
+	SourceS3          = vfs.SourceS3 // Cloudflare R2 / AWS S3 / MinIO / S3-compatible
+	SourceSMB         = vfs.SourceSMB
+	SourceWebDAV      = vfs.SourceWebDAV
+	Source123Pan      = vfs.Source123Pan
+	SourcePikPak      = vfs.SourcePikPak
+	SourceJianguoyun  = vfs.SourceJianguoyun
+	SourceNextcloud   = vfs.SourceNextcloud
+	SourceKoofr       = vfs.SourceKoofr
+	SourceInfiniCloud = vfs.SourceInfiniCloud
+	SourceYandexDisk  = vfs.SourceYandexDisk
+	SourcePCloud      = vfs.SourcePCloud
+	SourceNetflix     = vfs.SourceNetflix
+	SourceAppleTV     = vfs.SourceAppleTV
+	SourceDisneyPlus  = vfs.SourceDisneyPlus
+	SourceNFS         = vfs.SourceNFS
+	SourceSFTP        = vfs.SourceSFTP
+	SourceFTP         = vfs.SourceFTP
+	SourceJellyfin    = vfs.SourceJellyfin
+	SourceEmby        = vfs.SourceEmby
+	SourcePlex        = vfs.SourcePlex
+	SourceFnOS        = vfs.SourceFnOS
+	SourcePlugin      = vfs.SourcePlugin
 )
 
 // SourceStatus describes the live availability of a source.
@@ -217,19 +221,6 @@ const (
 	RecentsNetwork RecentsFilter = "network"
 )
 
-// SourcesFilter filters connected media sources on the Sources Hub page.
-type SourcesFilter string
-
-const (
-	SourcesFilterAll    SourcesFilter = "all"
-	SourcesFilterLocal  SourcesFilter = "local"
-	SourcesFilterCloud  SourcesFilter = "cloud"
-	SourcesFilterNAS    SourcesFilter = "nas"
-	SourcesFilterMedia  SourcesFilter = "media"
-	SourcesFilterPlugin SourcesFilter = "plugin"
-	SourcesFilterIssue  SourcesFilter = "issue"
-)
-
 // ActivePlaybackDevice describes one device currently playing a media item.
 type ActivePlaybackDevice struct {
 	DeviceID        string
@@ -274,6 +265,7 @@ type ContinueItem struct {
 	SourceBadge      string
 	PosterKey        string
 	BackdropKey      string
+	EpisodeStillKey  string
 	Position         time.Duration
 	Duration         time.Duration
 	Remaining        time.Duration
@@ -352,10 +344,17 @@ type MediaRating struct {
 	Label  string
 }
 
+// ExternalCatalogRef identifies an action. Official links stay inside the provider.
+type ExternalCatalogRef struct {
+	SourceID, ItemID, Name string
+	Revision               uint64
+}
+
 // MediaCard represents one media library card (2:3 movie/series poster or 16:9 web video).
 type MediaCard struct {
-	WorkID          string `json:"-"` // Internal identity shared by persisted catalog and indexed entries.
-	CatalogItemID   string // Opaque provider ID, used only with the matching source revision.
+	ExternalTargets []ExternalCatalogRef `json:"-"`
+	WorkID          string               `json:"-"` // Internal identity shared by persisted catalog and indexed entries.
+	CatalogItemID   string               // Opaque provider ID, used only with the matching source revision.
 	CatalogRevision uint64
 	CatalogTitle    string    `json:"-"` // Original listing before localized work projection.
 	LastPlayedAt    time.Time `json:"-"`
@@ -559,6 +558,7 @@ type MediaDetail struct {
 	Seasons              []Season
 	ResumeEpisode        *Episode // Latest catalog episode, which may be outside the loaded pages.
 	Stills               []string
+	ReviewsDisabled      bool // The source opted out of external lookups.
 	ScrapeLocked         bool
 	ExternalIDs          map[string]string
 	IsOffline            bool
@@ -757,6 +757,7 @@ type HistoryMetadata struct {
 	EpisodeCode      string
 	PosterKey        string
 	BackdropKey      string
+	EpisodeStillKey  string
 	SourceID         string
 	SourceName       string
 	SourceKind       SourceKind
@@ -860,16 +861,17 @@ type DefaultPlayerProvider interface {
 
 // WelcomeActions binds window-level player and OS actions for WelcomeWindow.
 type WelcomeActions struct {
-	OpenFileDialog     func(inNewWindow bool)
-	OpenURLWindow      func(inNewWindow bool)
-	OpenSettingsWindow func(pageID string)
-	OpenAboutWindow    func()
-	OnCheckForUpdates  func()
-	OpenExternalURL    func(rawURL string)
-	PlayFiles          func(paths []string)
-	PlayURL            func(rawURL string)
-	RevealFile         func(path string)
-	ChooseFolder       func() (string, bool)
+	OpenFileDialog      func(inNewWindow bool)
+	OpenURLWindow       func(inNewWindow bool)
+	OpenSettingsWindow  func(pageID string)
+	OpenAboutWindow     func()
+	OnCheckForUpdates   func()
+	OpenExternalURL     func(rawURL string)
+	OpenCatalogExternal func(context.Context, ExternalCatalogRef) error
+	PlayFiles           func(paths []string)
+	PlayURL             func(rawURL string)
+	RevealFile          func(path string)
+	ChooseFolder        func() (string, bool)
 }
 
 type DetailSection struct {
@@ -883,10 +885,12 @@ type DetailSection struct {
 
 // WelcomeDeps bundles all optional and required dependencies for WelcomeWindow.
 type WelcomeDeps struct {
-	Config     *config.Store
-	History    *config.HistoryStore
-	FFmpeg     *ffmpeg.Controller
-	ThumbCache *ffmpeg.ThumbnailCache
+	AgentApprovals *AgentApprovals
+	EnsureAgent    func() (*agent.Service, error)
+	Config         *config.Store
+	History        *config.HistoryStore
+	FFmpeg         *ffmpeg.Controller
+	ThumbCache     *ffmpeg.ThumbnailCache
 
 	Library       LibraryProvider
 	Sources       SourceBrowserProvider

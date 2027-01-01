@@ -22,7 +22,7 @@ func (b welcomeLibrary) catalogSnapshotKey(ctx context.Context, view catalogView
 	owner, _, _ := strings.Cut(view.source.Provider, "/")
 	owner, _ = url.PathUnescape(owner)
 	p := b.app.Plugins.Plugin(owner)
-	if p == nil || !p.Enabled {
+	if p == nil || !p.Available() {
 		return key
 	}
 	providerKey := view.source.Provider + "@" + p.Manifest.Version
@@ -77,7 +77,7 @@ func (b welcomeLibrary) cachedCatalogView(ctx context.Context, id string, season
 		metadata := idx.libraryDetailMetadata(matches, view.record.Card.MediaKind == "series")
 		// Eviction of the in-memory projection must not re-run a scrape.
 		// This path can also observe an edit imported from another device.
-		if w := idx.works[id]; w != nil {
+		if w := idx.fullWork(id); w != nil {
 			if view.enriched == nil || w.UpdatedAt.After(view.enriched.work.UpdatedAt) {
 				b.publishCatalogWork(id, view, *w, false)
 			}

@@ -174,7 +174,7 @@ func TestCollectionListSettingsUIInteractions(t *testing.T) {
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	if err := mgr.Enable("org.example.catalog"); err != nil {
+	if err := mgr.PrepareInstalled("org.example.catalog"); err != nil {
 		t.Fatalf("Enable: %v", err)
 	}
 
@@ -213,7 +213,7 @@ func TestCollectionListSettingsUIInteractions(t *testing.T) {
 	}
 
 	// Toggle presentation from ranking -> shelf.
-	if err := tt.Click("Style shelf Trending Now"); err != nil {
+	if err := tt.Click("Show Trending Now as Poster"); err != nil {
 		t.Fatalf("click shelf toggle: %v", err)
 	}
 	tt.Frame()

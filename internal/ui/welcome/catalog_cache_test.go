@@ -465,6 +465,13 @@ func TestDetailMenusStayOpenAcrossDataRefresh(t *testing.T) {
 	}
 
 	// Simulate background scrape/artwork updates that bump w.dataRev while the menu is open.
+	if err := tt.Focus("魔都资源"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.Focused("魔都资源") {
+		t.Fatal("could not focus the second source before refresh")
+	}
 	f.mu.Lock()
 	det.ScrapeState = DetailScraped
 	det.Overview = "Updated overview after background artwork sync"
@@ -475,6 +482,9 @@ func TestDetailMenusStayOpenAcrossDataRefresh(t *testing.T) {
 	tt.Frame()
 
 	// The source menu must remain open and interactive.
+	if !tt.Focused("魔都资源") {
+		t.Fatal("background refresh recreated the menu and reset the focused source")
+	}
 	if !tt.HasText("量子资源") || !tt.HasText("魔都资源") {
 		t.Fatalf("source menu closed unexpectedly after background Refresh; texts=%v", tt.Texts())
 	}

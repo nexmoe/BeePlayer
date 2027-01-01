@@ -383,7 +383,7 @@ func TestPluginMCPAuthPolicy(t *testing.T) {
 	}
 	for _, method := range []string{
 		"plugin_store_list", "plugin_store_get", "plugin_install",
-		"plugin_get", "plugin_enable", "plugin_disable", "plugin_activate", "plugin_uninstall",
+		"plugin_get", "plugin_activate", "plugin_uninstall",
 		"plugin_settings_get", "plugin_settings_set",
 		"plugin_commands", "plugin_command_run", "plugin_surface_action",
 		"plugin_tools_list", "plugin_tool_call", "plugin_skills_list", "plugin_skill_read", "plugin_search",

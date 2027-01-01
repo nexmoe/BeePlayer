@@ -259,7 +259,7 @@ func TestBuildContextMenuAndDockMenu(t *testing.T) {
 	mc := New(deps)
 
 	ctxMenu := mc.BuildContextMenu(core)
-	for _, id := range []string{"ctx.togglePause", "ctx.stop", "ctx.videoTrack", "ctx.audioTrack", "ctx.subTrack", "ctx.chapters", "ctx.screenshot", "ctx.fullScreen", "ctx.pip", "ctx.musicMode", "ctx.inspector", "ctx.settings", "ctx.about"} {
+	for _, id := range []string{"ctx.togglePause", "ctx.stop", "ctx.videoTrack", "ctx.audioTrack", "ctx.subTrack", "ctx.secondSubTrack", "ctx.chapters", "ctx.screenshot", "ctx.fullScreen", "ctx.pip", "ctx.musicMode", "ctx.inspector", "ctx.settings", "ctx.about"} {
 		if ctxMenu.ItemByID(id) == nil {
 			t.Errorf("context menu missing item %q", id)
 		}
@@ -273,6 +273,36 @@ func TestBuildContextMenuAndDockMenu(t *testing.T) {
 		if dockMenu.ItemByID(id) == nil {
 			t.Errorf("dock menu missing item %q", id)
 		}
+	}
+}
+
+func TestContextMenuSubtitleActionsWithoutTracks(t *testing.T) {
+	deps, core, _ := setupTestMenuDeps(t)
+	t.Cleanup(core.Shutdown)
+	core.Info.Update(func(s *player.Snapshot) {
+		s.SID = 0
+		s.SubTracks = nil
+	})
+	var loadTarget, searchTarget *player.Core
+	deps.Actions.LoadExternalSubDialog = func(c *player.Core) { loadTarget = c }
+	deps.Actions.ShowOnlineSubChooser = func(c *player.Core) { searchTarget = c }
+	// Build the context menu for the clicked player with another player active.
+	other := deps.Manager.NewPlayerCore()
+	t.Cleanup(other.Shutdown)
+	menu := New(deps).BuildContextMenu(core)
+	primary := menu.ItemByID("ctx.subTrack")
+	if primary == nil || len(primary.Submenu) != 4 || !primary.Submenu[0].IsChecked() {
+		t.Fatalf("expected Off, a separator, and both subtitle actions, got %+v", primary)
+	}
+	for _, id := range []string{"ctx.loadExternalSub", "ctx.searchOnlineSub"} {
+		item := menu.ItemByID(id)
+		if item == nil || !item.IsEnabled() || item.Click == nil {
+			t.Fatalf("missing enabled subtitle action %s: %+v", id, item)
+		}
+		item.Click(item, nil)
+	}
+	if loadTarget != core || searchTarget != core {
+		t.Fatal("subtitle actions did not target the right-clicked player")
 	}
 }
 
@@ -419,8 +449,14 @@ func TestSubtitleMenuTracksFollowSelectionAndVisibility(t *testing.T) {
 		if target == nil {
 			t.Fatalf("%s: missing track %s", submenu, want)
 		}
-		if strings.HasSuffix(want, ".none") && target.Label != i18n.T("common.noneAngle") {
-			t.Fatalf("%s: off row label = %q", submenu, target.Label)
+		if strings.HasSuffix(want, ".none") {
+			label := i18n.T("common.noneAngle")
+			if strings.HasPrefix(submenu, "ctx.") {
+				label = i18n.T("common.off")
+			}
+			if target.Label != label {
+				t.Fatalf("%s: off row label = %q, want %q", submenu, target.Label, label)
+			}
 		}
 		return target
 	}
@@ -463,17 +499,21 @@ func TestSubtitleMenuTracksFollowSelectionAndVisibility(t *testing.T) {
 	check(contextMenu(), "ctx.subTrack", "track.sub.3")
 
 	check(top(), "sub.secondTrack", "track.secondSub.none")
-	click(top(), "sub.secondTrack", "track.secondSub.4")
+	check(contextMenu(), "ctx.secondSubTrack", "track.secondSub.none")
+	click(contextMenu(), "ctx.secondSubTrack", "track.secondSub.4")
 	check(top(), "sub.secondTrack", "track.secondSub.4")
+	check(contextMenu(), "ctx.secondSubTrack", "track.secondSub.4")
 	if err := core.SetSecondSubVisible(false); err != nil {
 		t.Fatal(err)
 	}
 	// A visibility-only update must refresh the top menu even with a nonzero ID.
 	check(top(), "sub.secondTrack", "track.secondSub.none")
+	check(contextMenu(), "ctx.secondSubTrack", "track.secondSub.none")
 	click(top(), "sub.secondTrack", "track.secondSub.4")
-	check(top(), "sub.secondTrack", "track.secondSub.4")
-	click(top(), "sub.secondTrack", "track.secondSub.none")
+	check(contextMenu(), "ctx.secondSubTrack", "track.secondSub.4")
+	click(contextMenu(), "ctx.secondSubTrack", "track.secondSub.none")
 	check(top(), "sub.secondTrack", "track.secondSub.none")
+	check(contextMenu(), "ctx.subTrack", "track.sub.3")
 }
 
 type recordingMenuBackend struct {

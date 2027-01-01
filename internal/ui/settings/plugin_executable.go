@@ -66,7 +66,7 @@ func (w *SettingsWindow) renderPluginExecutable(rc *renderCtx, plug *plugin.Mana
 	}
 	unsub := w.pluginPrefs.Subscribe(plug.Manifest.Identifier, "", func() { post(func() { status.Set(tool.Status(ctx, false)) }) })
 	ui.OnCleanup(unsub)
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(14, rc.cardPadX()), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 			ui.Text(item.Title).Style(s.Grow(1), s.MinWidth(0), s.FontSize(13), s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }))
 			ui.Badge(func() string {

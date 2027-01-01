@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/compare"
@@ -54,12 +55,20 @@ func IsLUTFile(path string) bool {
 	return lutExtensions[ext]
 }
 
-// SplitDroppedPathsWithLUTs partitions dropped paths into LUT files (.cube/.3dl),
-// external subtitle files, and remaining media files/URLs.
+// SplitDroppedPathsWithLUTs returns the files handled by the player, excluding plugin packages.
 func SplitDroppedPathsWithLUTs(paths []string) (luts, subtitles, media []string) {
+	_, luts, subtitles, media = splitDroppedPaths(paths)
+	return
+}
+
+func splitDroppedPaths(paths []string) (packages, luts, subtitles, media []string) {
 	for _, p := range paths {
 		p = strings.TrimSpace(p)
 		if p == "" {
+			continue
+		}
+		if pkg, ok := model.PluginPackagePath(p); ok {
+			packages = append(packages, pkg)
 			continue
 		}
 		switch {
@@ -71,7 +80,7 @@ func SplitDroppedPathsWithLUTs(paths []string) (luts, subtitles, media []string)
 			media = append(media, p)
 		}
 	}
-	return luts, subtitles, media
+	return packages, luts, subtitles, media
 }
 
 func (w *MainWindow) initReviewStudio() {
@@ -486,6 +495,7 @@ func (w *MainWindow) handleReviewKeyEvent(ev ui.KeyEvent) bool {
 }
 
 // HandleDroppedPathsWithMods routes dropped files with explicit modifier awareness:
+//   - Local plugin packages open for review without entering the playlist or comparison;
 //   - .cube / .3dl files invoke onDropLUT(path) instead of opening as media;
 //   - Subtitle files load via core.LoadExternalSubtitle;
 //   - Video files dropped while holding Alt/Option in Studio mode invoke onDropCompareB(path);
@@ -494,7 +504,10 @@ func (w *MainWindow) HandleDroppedPathsWithMods(paths []string, altHeld bool) {
 	if len(paths) == 0 {
 		return
 	}
-	luts, subs, media := SplitDroppedPathsWithLUTs(paths)
+	packages, luts, subs, media := splitDroppedPaths(paths)
+	if len(packages) > 0 && w.actions.OpenPluginPackages != nil {
+		w.actions.OpenPluginPackages(packages)
+	}
 
 	if len(luts) > 0 {
 		w.review.mu.RLock()
@@ -737,11 +750,7 @@ func (w *MainWindow) renderStudioSuggestBannerInline() {
 			)
 			ui.Text(func() string {
 				reason := w.review.suggestSig.Get().reason
-				msg := i18n.Tf("review.mode.suggest", map[string]any{"reason": reason})
-				if msg == "" || msg == "review.mode.suggest" {
-					return reason + " detected · Switch to Studio"
-				}
-				return msg
+				return i18n.Tf("review.mode.suggest", map[string]any{"reason": reason})
 			}).Label("Studio Suggest Message").Style(
 				s.FontSize(12),
 				s.FontWeight(s.Medium),
@@ -785,7 +794,7 @@ func (w *MainWindow) renderStudioSuggestBannerInline() {
 
 			ui.ButtonBase().
 				Label("Dismiss Studio Suggestion").
-				Tooltip("Dismiss").
+				Tooltip(i18n.T("common.dismiss")).
 				OnClick(func() {
 					st := w.review.suggestSig.Peek()
 					w.review.suggestSig.Set(studioSuggestState{})

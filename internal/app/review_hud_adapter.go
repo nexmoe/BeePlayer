@@ -177,7 +177,7 @@ func (s *PlayerReviewSession) report(err error) {
 func (s *PlayerReviewSession) refresh() { s.refreshSnapshot(true) }
 
 func (s *PlayerReviewSession) refreshSnapshot(controllerReady bool) {
-	p, r := s.core.Info.Snapshot(), s.controller.Snapshot()
+	p, r := *s.core.Info.Published(), s.controller.Snapshot()
 	if p.State == model.StateShuttingDown || p.State == model.StateShutDown {
 		s.Close()
 		return
@@ -592,7 +592,7 @@ func (s *PlayerReviewSession) reload(id string) error {
 	s.Clip.Set(&clip)
 	s.setMarkers(markers)
 	s.Subclips.Set(subs)
-	s.publishHUD(s.core.Info.Snapshot(), s.controller.Snapshot())
+	s.publishHUD(*s.core.Info.Published(), s.controller.Snapshot())
 	return nil
 }
 

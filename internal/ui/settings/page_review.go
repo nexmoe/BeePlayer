@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"image"
 	"slices"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/color"
 	"github.com/nexmoe/BeePlayer/internal/review/lut"
@@ -27,18 +29,22 @@ func (w *SettingsWindow) buildPageReview() *Page {
 		}
 		guides = append(guides, StrOpt(string(aspect), label))
 	}
-	return &Page{ID: PageReview, Title: i18n.T("review.settings.title"), Icon: "sliders", ShowSubSections: true, Sections: []*Section{
+	var iconImg image.Image
+	if w.deps.Plugins != nil {
+		iconImg = w.pluginPageIconImage(w.deps.Plugins.Plugin(plugin.StudioID))
+	}
+	return &Page{ID: PageReview, Title: i18n.T("review.settings.title"), Icon: "sliders", IconImage: iconImg, ShowSubSections: true, Sections: []*Section{
 		{ID: sectionID(PageReview, "Workspace"), Title: i18n.T("review.hud.title"), DesktopOnly: true, Items: []*Item{
 			SelectRow(cfg, config.KeyReviewMode, i18n.T("review.settings.mode"), "", []SelectOption{
 				StrOpt(string(review.ModeCinema), i18n.T("review.mode.cinema")),
 				StrOpt(string(review.ModeStudio), i18n.T("review.mode.studio")),
-			}).WithIcon("layout"),
-			SwitchRow(cfg, config.KeyReviewAutoSuggestStudio, i18n.T("review.settings.autoSuggestStudio"), "", "ProRes", "Log", "camera").WithIcon("sparkles"),
+			}),
+			SwitchRow(cfg, config.KeyReviewAutoSuggestStudio, i18n.T("review.settings.autoSuggestStudio"), "", "ProRes", "Log", "camera"),
 			SelectRow(cfg, config.KeyReviewTimecodeDisplay, i18n.T("review.settings.timecodeDisplay"), "", []SelectOption{
 				StrOpt(string(config.TimecodeSource), i18n.T("review.timecode.source")),
 				StrOpt(string(config.TimecodeElapsed), i18n.T("review.timecode.elapsed")),
 				StrOpt(string(config.TimecodeFrames), i18n.T("review.timecode.frames")),
-			}, "SMPTE", "TC").WithIcon("clock"),
+			}, "SMPTE", "TC"),
 		}},
 		{ID: sectionID(PageReview, "Color"), Title: i18n.T("review.color.title"), DesktopOnly: true, Items: []*Item{
 			SelectRow(cfg, config.KeyReviewColorPreset, i18n.T("review.settings.colorPreset"), "", []SelectOption{
@@ -47,20 +53,20 @@ func (w *SettingsWindow) buildPageReview() *Page {
 				StrOpt(string(color.PresetAppleQuickTime196), i18n.T("review.color.appleQuickTime196")),
 				StrOpt(string(color.PresetDisplayP3), i18n.T("review.color.displayP3")),
 				StrOpt(string(color.PresetNativeHDR), i18n.T("review.color.nativeHDR")),
-			}, "Rec.709").WithIcon("video"),
+			}, "Rec.709"),
 			SelectRow(cfg, config.KeyReviewColorRange, i18n.T("review.settings.colorRange"), "", []SelectOption{
 				StrOpt(string(color.RangeAuto), i18n.T("review.color.rangeAuto")),
 				StrOpt(string(color.RangeFull), i18n.T("review.color.rangeFull")),
 				StrOpt(string(color.RangeLimited), i18n.T("review.color.rangeLimited")),
 			}, "range"),
 			CardBreak(),
-			SwitchRow(cfg, config.KeyReviewAutoMatchLUT, i18n.T("review.settings.autoMatchLUT"), "", "Log").WithIcon("layers"),
+			SwitchRow(cfg, config.KeyReviewAutoMatchLUT, i18n.T("review.settings.autoMatchLUT"), "", "Log"),
 			reviewLUTPaths(cfg, config.KeyReviewLUTDirs, i18n.T("review.settings.lutDirs")),
 			reviewLUTPaths(cfg, config.KeyReviewFavoriteLUTs, i18n.T("review.settings.favoriteLUTs")),
 			reviewLogRules(cfg),
 		}},
 		{ID: sectionID(PageReview, "Guides"), Title: i18n.T("review.settings.guides"), DesktopOnly: true, Items: []*Item{
-			SelectRow(cfg, config.KeyReviewGuideAspect, i18n.T("review.guides.aspect"), "", guides).WithIcon("layout"),
+			SelectRow(cfg, config.KeyReviewGuideAspect, i18n.T("review.guides.aspect"), "", guides),
 			reviewDimming(cfg),
 			SwitchRow(cfg, config.KeyReviewGuideSafeAction, i18n.T("review.guides.safeAction"), ""),
 			SwitchRow(cfg, config.KeyReviewGuideSafeTitle, i18n.T("review.guides.safeTitle"), ""),
@@ -69,7 +75,7 @@ func (w *SettingsWindow) buildPageReview() *Page {
 			CardBreak(),
 			SelectRow(cfg, config.KeyReviewScopesLayout, i18n.T("review.settings.scopes"), "", []SelectOption{
 				StrOpt("corner", i18n.T("review.scopes.corner")), StrOpt("canvas", i18n.T("review.scopes.canvas")),
-			}).WithIcon("gauge"),
+			}),
 			SelectRow(cfg, config.KeyReviewScopesTap, i18n.T("review.scopes.tap"), "", []SelectOption{
 				StrOpt("pre-lut", i18n.T("review.scopes.preLUT")), StrOpt("post-lut", i18n.T("review.scopes.postLUT")),
 			}),
@@ -78,7 +84,7 @@ func (w *SettingsWindow) buildPageReview() *Page {
 			}),
 			reviewScopePanels(cfg),
 			CardBreak(),
-			SwitchRow(cfg, config.KeyReviewSidecarAutoSave, i18n.T("review.settings.sidecarAutoSave"), i18n.T("review.settings.sidecarDescription"), "sidecar").WithIcon("save"),
+			SwitchRow(cfg, config.KeyReviewSidecarAutoSave, i18n.T("review.settings.sidecarAutoSave"), i18n.T("review.settings.sidecarDescription"), "sidecar"),
 		}},
 	}}
 }

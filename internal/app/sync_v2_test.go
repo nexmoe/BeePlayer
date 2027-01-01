@@ -21,6 +21,7 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/harness"
+	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -693,7 +694,7 @@ func seedReview(t *testing.T, a *Application) {
 	_, err = db.CreateMarker(ctx, store.Marker{ID: "marker", ClipID: "clip", Body: "Correct here", TimeSec: 7, DrawingJSON: `[{"shape":"arrow","points":[{"x":0,"y":0},{"x":1,"y":1}],"stroke_width":0.02}]`})
 	checkPluginE2E(t, err)
 	checkPluginE2E(t, a.Config.Set(config.KeyReviewFavoriteLUTs, []string{"/private/looks/Grade.cube"}))
-	_, _, err = sourceplugin.Store().InstallOrUpgradeBundled(ctx, "io.beeplayer.source.emby", a.Plugins, false)
+	_, _, err = sourceplugin.Store().InstallOrUpgradeBundled(ctx, "io.beeplayer.source.emby", a.Plugins)
 	checkPluginE2E(t, err)
 	archive := packTestBeePlugin(t, "org.example.unsynced", "PrivatePlugin", "1.0.0", "/* no executable payload */")
 	_, err = a.Plugins.InstallPackage(archive)
@@ -718,8 +719,8 @@ func assertReview(t *testing.T, a *Application) {
 	if !slices.Equal(a.Config.ReviewFavoriteLUTs(), []string{"Grade.cube"}) {
 		t.Fatal("favorite LUT names missing")
 	}
-	if p := a.Plugins.Plugin("io.beeplayer.source.emby"); p == nil || p.Enabled {
-		t.Fatal("disabled bundled plugin was not restored")
+	if p := a.Plugins.Plugin("io.beeplayer.source.emby"); p == nil || !p.Available() {
+		t.Fatal("bundled plugin installation was not restored")
 	}
 	if a.Plugins.Plugin("org.example.unsynced") != nil {
 		t.Fatal("local plugin restored")
@@ -1069,7 +1070,7 @@ func TestSyncV2PluginAllowlist(t *testing.T) {
 	a, b := newSyncV2App(t, backend), newSyncV2App(t, backend)
 	const id = "org.example.portable"
 	dir := t.TempDir()
-	info := `{"beeplayerApiVersion":2,"identifier":"org.example.portable","name":"Portable","version":"1.0.0","author":{"name":"Test"},"entry":"main.js","settingsSchema":{"sections":[{"title":"General","items":[{"key":"style","type":"input","title":"Style","syncable":true},{"key":"apiKey","type":"input","title":"API Key","syncable":true},{"key":"machine","type":"input","title":"Machine"}]}]}}`
+	info := `{"beeplayerApiVersion":2,"identifier":"org.example.portable","name":"Portable","version":"1.0.0","author":{"name":"Test"},"entry":"main.js","globalEntry":"main.js","settingsSchema":{"sections":[{"title":"General","items":[{"key":"style","type":"input","title":"Style","syncable":true},{"key":"apiKey","type":"input","title":"API Key","syncable":true},{"key":"machine","type":"input","title":"Machine"}]}]}}`
 	checkPluginE2E(t, os.WriteFile(filepath.Join(dir, "Info.json"), []byte(info), 0600))
 	checkPluginE2E(t, os.WriteFile(filepath.Join(dir, "main.js"), []byte("// test"), 0600))
 	archive := filepath.Join(t.TempDir(), "portable.beeplugin")
@@ -1083,17 +1084,81 @@ func TestSyncV2PluginAllowlist(t *testing.T) {
 	for k, v := range map[string]string{"style": "contrast", "apiKey": "do-not-leak", "machine": "also-private"} {
 		checkPluginE2E(t, a.Plugins.SetPreference(id, k, v))
 	}
-	checkPluginE2E(t, a.Plugins.Enable(id))
+	checkPluginE2E(t, a.Plugins.ActivateOnDemand(id))
 	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
 	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
 	prefs, err := b.Plugins.PreferencesSnapshot(id)
 	checkPluginE2E(t, err)
-	if !b.Plugins.Plugin(id).Enabled || prefs["style"] != "contrast" || prefs["apiKey"] != nil || prefs["machine"] != nil {
+	if !b.Plugins.Plugin(id).Available() || prefs["style"] != "contrast" || prefs["apiKey"] != nil || prefs["machine"] != nil {
 		t.Fatalf("plugin boundary failed: %v", prefs)
 	}
 	if syncPluginSource(&plugin.ManagedPlugin{Development: true, Origin: plugin.OriginStore}) != "" || syncPluginSource(&plugin.ManagedPlugin{IsExternal: true}) != "" {
 		t.Fatal("development plugin included")
 	}
+	instance := a.Plugins.GlobalInstance(id)
+	if instance == nil {
+		t.Fatal("portable plugin has no running instance")
+	}
+	_, err = instance.Eval(`beeplayer.preferences.set("style", "compact"); beeplayer.preferences.sync()`)
+	checkPluginE2E(t, err)
+	waitForStyle := func(want string) {
+		syncEventually(t, func() bool {
+			checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+			prefs, err := b.Plugins.PreferencesSnapshot(id)
+			checkPluginE2E(t, err)
+			return prefs["style"] == want
+		})
+	}
+	waitForStyle("compact")
+	_, err = a.mcpPluginSettingsSet(ipc.DevRequest{PluginID: id, Params: json.RawMessage(`{"values":{"style":"wide"}}`)})
+	checkPluginE2E(t, err)
+	waitForStyle("wide")
+}
+
+func TestSyncV2OfficialPluginPreferences(t *testing.T) {
+	ctx := t.Context()
+	backend := syncv2.NewMemoryCloudKitBackend()
+	a, b := newSyncV2App(t, backend), newSyncV2App(t, backend)
+	const charts = "org.beeplayer.charts"
+	const skip = "io.beeplayer.skip-intro"
+	const douban = "org.beeplayer.douban-watch-history"
+	const selection = `[{"id":"trending","collection":"tv_hot","presentation":"shelf"}]`
+	_, _, err := sourceplugin.Store().InstallOrUpgradeBundled(ctx, skip, a.Plugins)
+	checkPluginE2E(t, err)
+	// An existing Douban installation should upload its saved ID without
+	// requiring the user to replace the package or re-enter the setting.
+	legacyDir := t.TempDir()
+	legacyInfo := `{"beeplayerApiVersion":2,"identifier":"org.beeplayer.douban-watch-history","name":"Douban","version":"1.1.0","author":{"name":"BeePlayer"},"entry":"main.js","settingsSchema":{"sections":[{"items":[{"key":"userId","type":"input","title":"User ID","default":""}]}]}}`
+	checkPluginE2E(t, os.WriteFile(filepath.Join(legacyDir, "Info.json"), []byte(legacyInfo), 0600))
+	checkPluginE2E(t, os.WriteFile(filepath.Join(legacyDir, "main.js"), []byte("// fixture"), 0600))
+	archive := filepath.Join(t.TempDir(), "douban.beeplugin")
+	checkPluginE2E(t, plugin.PackPlugin(legacyDir, archive))
+	_, err = a.Plugins.InstallPackage(archive)
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.Plugins.SetInstallOrigin(douban, plugin.OriginStore))
+	settings := []struct {
+		id, key string
+		value   any
+	}{{charts, "homeCharts", selection}, {skip, "detectChapters", false}, {douban, "userId", "public-example"}}
+	for _, setting := range settings {
+		checkPluginE2E(t, a.Plugins.SetPreference(setting.id, setting.key, setting.value))
+	}
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+	for _, want := range settings {
+		prefs, err := b.Plugins.PreferencesSnapshot(want.id)
+		checkPluginE2E(t, err)
+		if got := prefs[want.key]; got != want.value {
+			t.Errorf("%s.%s on the second device = %v, want %v", want.id, want.key, got, want.value)
+		}
+	}
+	checkPluginE2E(t, b.setPluginSetting(douban, "userId", ""))
+	syncEventually(t, func() bool {
+		checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+		prefs, err := a.Plugins.PreferencesSnapshot(douban)
+		checkPluginE2E(t, err)
+		return prefs["userId"] == ""
+	})
 }
 
 func TestSyncV2CredentialBeforeSource(t *testing.T) {
@@ -1440,5 +1505,339 @@ func TestSyncV2NowPlayingCrossDeviceAndContinueWatching(t *testing.T) {
 		if it.IsPlaying {
 			t.Fatalf("stopped item should not show IsPlaying: %+v", it)
 		}
+	}
+}
+
+func TestSyncV2AIMemories(t *testing.T) {
+	backend := syncv2.NewMemoryCloudKitBackend()
+	a, b := newSyncV2App(t, backend), newSyncV2App(t, backend)
+	ctx := t.Context()
+
+	// Device A creates two AI memories (Device B has never opened Agent yet).
+	svcA, err := a.EnsureAgent()
+	checkPluginE2E(t, err)
+	m1, err := svcA.SaveMemory(ctx, harness.Memory{Category: "subtitle", Key: "language", Content: "Prefer Japanese audio with Chinese subtitles"})
+	checkPluginE2E(t, err)
+	_, err = svcA.SaveMemory(ctx, harness.Memory{Category: "viewing", Key: "genre", Content: "Likes sci-fi and anime"})
+	checkPluginE2E(t, err)
+
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+
+	// Device B receives both memories and enabled state.
+	svcB := b.Agent()
+	if svcB == nil {
+		t.Fatal("expected Device B agent to be initialized on incoming AI memory")
+	}
+	rowsB, err := svcB.ListMemories(ctx)
+	checkPluginE2E(t, err)
+	if len(rowsB) != 2 {
+		t.Fatalf("Device B memories len = %d, want 2: %+v", len(rowsB), rowsB)
+	}
+	byKey := func(rows []harness.Memory) map[string]string {
+		out := map[string]string{}
+		for _, r := range rows {
+			out[r.Category+"\t"+r.Key] = r.Content
+		}
+		return out
+	}
+	gotB := byKey(rowsB)
+	if gotB["subtitle\tlanguage"] != "Prefer Japanese audio with Chinese subtitles" || gotB["viewing\tgenre"] != "Likes sci-fi and anime" {
+		t.Fatalf("Device B memories mismatch: %+v", gotB)
+	}
+
+	// No echo loop: a follow-up sync produces zero new batches.
+	beforeBatches, err := backend.ListRecords(ctx, syncv2.RecordBatch)
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+	afterBatches, err := backend.ListRecords(ctx, syncv2.RecordBatch)
+	checkPluginE2E(t, err)
+	if len(afterBatches) != len(beforeBatches) {
+		t.Fatalf("unexpected echo batches: before=%d after=%d", len(beforeBatches), len(afterBatches))
+	}
+
+	// Device B edits content, deletes one memory, and toggles memory off.
+	for _, r := range rowsB {
+		switch r.Key {
+		case "language":
+			r.Content = "Prefer bilingual zh/ja subtitles"
+			_, err = svcB.SaveMemory(ctx, r)
+			checkPluginE2E(t, err)
+		case "genre":
+			checkPluginE2E(t, svcB.DeleteMemory(ctx, r.ID))
+		}
+	}
+	checkPluginE2E(t, svcB.SetMemoryEnabled(ctx, false))
+	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+
+	rowsA, err := svcA.ListMemories(ctx)
+	checkPluginE2E(t, err)
+	if len(rowsA) != 1 || rowsA[0].ID != m1.ID || rowsA[0].Content != "Prefer bilingual zh/ja subtitles" {
+		t.Fatalf("Device A memories after update/delete = %+v", rowsA)
+	}
+	enabledA, err := svcA.MemoryEnabled(ctx)
+	checkPluginE2E(t, err)
+	if enabledA {
+		t.Fatal("expected Device A memory enabled=false after sync")
+	}
+
+	// Renaming category/key on Device A deletes the old key and creates the new one on Device B.
+	renamed := rowsA[0]
+	renamed.Category, renamed.Key = "interaction", "subtitles"
+	_, err = svcA.SaveMemory(ctx, renamed)
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+
+	rowsB, err = svcB.ListMemories(ctx)
+	checkPluginE2E(t, err)
+	if len(rowsB) != 1 || rowsB[0].Category != "interaction" || rowsB[0].Key != "subtitles" || rowsB[0].Content != "Prefer bilingual zh/ja subtitles" {
+		t.Fatalf("Device B memories after rename = %+v", rowsB)
+	}
+
+	// Concurrent creation of the same (category, key) on both devices converges without UNIQUE error.
+	_, err = svcA.SaveMemory(ctx, harness.Memory{Category: "personal", Key: "city", Content: "Tokyo"})
+	checkPluginE2E(t, err)
+	_, err = svcB.SaveMemory(ctx, harness.Memory{Category: "personal", Key: "city", Content: "Osaka"})
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+
+	rowsA, err = svcA.ListMemories(ctx)
+	checkPluginE2E(t, err)
+	rowsB, err = svcB.ListMemories(ctx)
+	checkPluginE2E(t, err)
+	if byKey(rowsA)["personal\tcity"] != byKey(rowsB)["personal\tcity"] {
+		t.Fatalf("concurrent memory conflict did not converge: A=%q B=%q", byKey(rowsA)["personal\tcity"], byKey(rowsB)["personal\tcity"])
+	}
+
+	// Invalid ai_memory ops are rejected.
+	badOps := []syncv2.SyncOp{
+		{Domain: syncv2.DomainSettings, Kind: "ai_memory", EntityKey: "no-tab", Payload: json.RawMessage(`{"category":"a","key":"b","content":"c"}`), HLC: b.SyncV2.clock.Now()},
+		{Domain: syncv2.DomainSettings, Kind: "ai_memory", EntityKey: "other\tbad", Payload: json.RawMessage(`{"category":"other","key":"mismatch","content":"c"}`), HLC: b.SyncV2.clock.Now()},
+		{Domain: syncv2.DomainSettings, Kind: "ai_memory", EntityKey: "other\timg", Payload: json.RawMessage(`{"category":"other","key":"img","content":"data:image/png;base64,AA=="}`), HLC: b.SyncV2.clock.Now()},
+	}
+	checkPluginE2E(t, b.SyncV2.ApplyOps(ctx, badOps))
+	rowsB2, err := svcB.ListMemories(ctx)
+	checkPluginE2E(t, err)
+	if len(rowsB2) != len(rowsB) {
+		t.Fatalf("invalid ai_memory ops were accepted: before=%d after=%d", len(rowsB), len(rowsB2))
+	}
+
+	// Encrypted .beebackup export/import preserves AI memories and enabled state.
+	backupPath := filepath.Join(t.TempDir(), "ai-memory.beebackup")
+	material := syncv2.BackupKeyMaterial{Passphrase: "backup-pass"}
+	checkPluginE2E(t, a.SyncV2.ExportBackupToPath(ctx, backupPath, material))
+	c := newSyncV2App(t, syncv2.NewMemoryCloudKitBackend())
+	checkPluginE2E(t, c.SyncV2.ImportBackupFromPath(ctx, backupPath, material))
+	svcC := c.Agent()
+	if svcC == nil {
+		t.Fatal("expected Device C agent to be initialized by backup import")
+	}
+	rowsC, err := svcC.ListMemories(ctx)
+	checkPluginE2E(t, err)
+	if len(rowsC) != len(rowsA) || byKey(rowsC)["interaction\tsubtitles"] != "Prefer bilingual zh/ja subtitles" {
+		t.Fatalf("Device C backup memories mismatch: %+v", rowsC)
+	}
+	enabledC, err := svcC.MemoryEnabled(ctx)
+	checkPluginE2E(t, err)
+	if enabledC {
+		t.Fatal("expected Device C memory enabled=false after backup import")
+	}
+}
+
+func TestSyncV2AgentSettingsAndExpandedPreferences(t *testing.T) {
+	backend := syncv2.NewMemoryCloudKitBackend()
+	a, b := newSyncV2App(t, backend), newSyncV2App(t, backend)
+	ctx := t.Context()
+
+	// Expanded portable preferences on Device A (AI model prefs, playback/subtitle/TV prefs).
+	checkPluginE2E(t, a.Config.Set(config.KeyAgentModelPreferences, `{"default":"openai/gpt-5"}`))
+	checkPluginE2E(t, a.Config.Set(config.KeyAutoSwitchToMusicMode, true))
+	checkPluginE2E(t, a.Config.Set(config.KeyRecordPlaybackHistory, false))
+	checkPluginE2E(t, a.Config.Set(config.KeyProtectBitmapSubPos, false))
+	checkPluginE2E(t, a.Config.Set(config.KeyReplayGain, "album"))
+	checkPluginE2E(t, a.Config.Set(config.KeyTVBackDoublePressExit, true))
+	checkPluginE2E(t, a.Config.Set(config.KeyTVSwapConfirmBack, true))
+	checkPluginE2E(t, a.Config.Set(config.KeyTVNavigationSounds, false))
+
+	svcA, err := a.EnsureAgent()
+	checkPluginE2E(t, err)
+
+	// 1. Personal skill, skill preference, skill extraction.
+	skillDoc := "---\nname: movie-club\ndescription: Movie club notes\n---\nSummarize themes and cinematography."
+	checkPluginE2E(t, svcA.SaveSkill("movie-club", skillDoc))
+	checkPluginE2E(t, svcA.SetSkillPref(ctx, harness.SkillPref{
+		SkillName: "movie-club", Enabled: false, ShowInSidebar: true, SortOrder: 3,
+	}))
+	checkPluginE2E(t, svcA.SetSkillExtraction(harness.SkillExtraction{
+		Enabled: false, MinToolCalls: 8, AutoSave: true,
+	}))
+
+	// 2. Default permission mode (set via thread permission update; threads themselves must NOT sync).
+	threadA, err := svcA.CreateThread(ctx, "", "Local private chat")
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, svcA.SetThreadPermissionMode(ctx, threadA.ID, harness.PermissionModeBypass))
+
+	// 3. Keyless BYOK provider (synced via DomainSettings) + local CLI provider (must NOT sync).
+	checkPluginE2E(t, svcA.SaveProvider(ctx, harness.ProviderConfig{
+		ID: "ollama-local", Kind: harness.ProviderBYOK, PresetID: "ollama",
+		Name: "Ollama", BaseURL: "http://192.168.1.10:11434/v1", ModelID: "qwen2.5", Enabled: true,
+	}, ""))
+	checkPluginE2E(t, svcA.SaveProvider(ctx, harness.ProviderConfig{
+		ID: "cli-codex", Kind: harness.ProviderACPCLI, CLICommand: "/usr/local/bin/codex", Enabled: true,
+	}, ""))
+
+	// 4. Remote MCP servers: headerless (DomainSettings), authenticated (DomainSecrets), and local stdio (must NOT sync).
+	checkPluginE2E(t, svcA.SaveMCPServer(ctx, harness.MCPServerConfig{
+		ID: "remote-public", Name: "Public MCP", Transport: "http", Enabled: true,
+		Config: map[string]any{"type": "http", "url": "https://mcp.example.test/public"},
+	}))
+	checkPluginE2E(t, svcA.SaveMCPServer(ctx, harness.MCPServerConfig{
+		ID: "remote-auth", Name: "Auth MCP", Transport: "sse", Enabled: true,
+		Config: map[string]any{
+			"type":    "sse",
+			"url":     "https://mcp.example.test/private",
+			"headers": map[string]any{"X-Workspace": "studio-east-custom"},
+		},
+	}))
+	checkPluginE2E(t, svcA.SaveMCPServer(ctx, harness.MCPServerConfig{
+		ID: "local-stdio", Name: "Local Tool", Transport: "stdio", Enabled: true,
+		Config: map[string]any{"type": "stdio", "command": "/usr/local/bin/my-mcp"},
+	}))
+
+	// Sync A -> B.
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+
+	// Verify expanded preferences on B.
+	if b.Config.String(config.KeyAgentModelPreferences) != `{"default":"openai/gpt-5"}` ||
+		!b.Config.Bool(config.KeyAutoSwitchToMusicMode) ||
+		b.Config.Bool(config.KeyRecordPlaybackHistory) ||
+		b.Config.Bool(config.KeyProtectBitmapSubPos) ||
+		b.Config.String(config.KeyReplayGain) != "album" ||
+		!b.Config.Bool(config.KeyTVBackDoublePressExit) ||
+		!b.Config.Bool(config.KeyTVSwapConfirmBack) ||
+		b.Config.Bool(config.KeyTVNavigationSounds) {
+		t.Fatal("expanded portable preferences did not sync to Device B")
+	}
+
+	svcB := b.Agent()
+	if svcB == nil {
+		t.Fatal("expected Device B agent to be initialized")
+	}
+
+	// Verify chat threads did NOT sync.
+	threadsB, err := svcB.Store.ListHistory(ctx)
+	checkPluginE2E(t, err)
+	if len(threadsB) != 0 {
+		t.Fatalf("chat history must not sync, got %+v", threadsB)
+	}
+
+	// Verify skill, skill pref, skill extraction, default permission mode on B.
+	gotSkill, err := svcB.ReadPersonalSkill("movie-club")
+	checkPluginE2E(t, err)
+	if gotSkill != skillDoc {
+		t.Fatalf("Device B skill = %q, want %q", gotSkill, skillDoc)
+	}
+	prefsB, err := svcB.ListSkillPrefs(ctx)
+	checkPluginE2E(t, err)
+	var movieClubPref *harness.SkillPref
+	for i := range prefsB {
+		if prefsB[i].SkillName == "movie-club" {
+			movieClubPref = &prefsB[i]
+			break
+		}
+	}
+	if movieClubPref == nil || movieClubPref.Enabled || !movieClubPref.ShowInSidebar || movieClubPref.SortOrder != 3 {
+		t.Fatalf("Device B movie-club skill pref = %+v (all=%+v)", movieClubPref, prefsB)
+	}
+	if ext := svcB.SkillExtraction(); ext.Enabled || ext.MinToolCalls != 8 || !ext.AutoSave {
+		t.Fatalf("Device B skill extraction = %+v", ext)
+	}
+	modeB, setB, err := svcB.DefaultPermissionModeState(ctx)
+	checkPluginE2E(t, err)
+	if !setB || modeB != harness.PermissionModeBypass {
+		t.Fatalf("Device B default permission mode = (%q, %v), want (bypass, true)", modeB, setB)
+	}
+
+	// Verify keyless BYOK synced and CLI provider did NOT sync.
+	providersB, err := svcB.ListProviders(ctx)
+	checkPluginE2E(t, err)
+	if len(providersB) != 1 || providersB[0].ID != "ollama-local" || providersB[0].ModelID != "qwen2.5" {
+		t.Fatalf("Device B providers = %+v, want only ollama-local", providersB)
+	}
+
+	// Verify remote MCP servers synced and local stdio did NOT sync.
+	serversB, err := svcB.ListMCPServers(ctx)
+	checkPluginE2E(t, err)
+	byServer := map[string]harness.MCPServerConfig{}
+	for _, s := range serversB {
+		byServer[s.ID] = s
+	}
+	if len(byServer) != 2 || byServer["remote-public"].ID == "" || byServer["remote-auth"].ID == "" {
+		t.Fatalf("Device B MCP servers = %+v, want remote-public and remote-auth only", serversB)
+	}
+	if _, ok := byServer["local-stdio"]; ok {
+		t.Fatal("local stdio MCP server must not sync")
+	}
+	authCfg, remote, hasHeaders := harness.RemoteMCPServer(byServer["remote-auth"])
+	if !remote || !hasHeaders || authCfg.Headers["X-Workspace"] != "studio-east-custom" {
+		t.Fatalf("Device B remote-auth MCP config mismatch: %+v", authCfg)
+	}
+
+	// Verify MCP custom headers are NEVER present in DomainSettings batches.
+	records, err := backend.ListRecords(ctx, syncv2.RecordBatch)
+	checkPluginE2E(t, err)
+	keys := syncTestKeys(t, a)
+	for _, record := range records {
+		var batch syncv2.DeltaBatch
+		checkPluginE2E(t, json.Unmarshal(record.Data, &batch))
+		if batch.Domain != syncv2.DomainSettings {
+			continue
+		}
+		raw, err := syncv2.OpenEnvelope(&keys, batch.Envelope)
+		checkPluginE2E(t, err)
+		for _, forbidden := range []string{"studio-east-custom", "local-stdio", "cli-codex", "Local private chat"} {
+			if bytes.Contains(raw, []byte(forbidden)) {
+				t.Fatalf("forbidden data %q leaked into DomainSettings batch", forbidden)
+			}
+		}
+	}
+
+	// No echo loop on follow-up sync.
+	beforeBatches, err := backend.ListRecords(ctx, syncv2.RecordBatch)
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+	afterBatches, err := backend.ListRecords(ctx, syncv2.RecordBatch)
+	checkPluginE2E(t, err)
+	if len(afterBatches) != len(beforeBatches) {
+		t.Fatalf("unexpected echo batches: before=%d after=%d", len(beforeBatches), len(afterBatches))
+	}
+
+	// Deletions on Device B propagate cleanly to Device A.
+	checkPluginE2E(t, svcB.DeleteSkill("movie-club"))
+	checkPluginE2E(t, svcB.DeleteProvider(ctx, "ollama-local"))
+	checkPluginE2E(t, svcB.DeleteMCPServer(ctx, "remote-public"))
+	checkPluginE2E(t, svcB.DeleteMCPServer(ctx, "remote-auth"))
+	checkPluginE2E(t, b.SyncV2.SyncNow(ctx))
+	checkPluginE2E(t, a.SyncV2.SyncNow(ctx))
+
+	if _, err := svcA.ReadPersonalSkill("movie-club"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected movie-club skill deleted on A, err=%v", err)
+	}
+	providersA, err := svcA.ListProviders(ctx)
+	checkPluginE2E(t, err)
+	if len(providersA) != 1 || providersA[0].ID != "cli-codex" {
+		t.Fatalf("expected only local cli-codex left on A, got %+v", providersA)
+	}
+	serversA, err := svcA.ListMCPServers(ctx)
+	checkPluginE2E(t, err)
+	if len(serversA) != 1 || serversA[0].ID != "local-stdio" {
+		t.Fatalf("expected only local-stdio left on A, got %+v", serversA)
 	}
 }

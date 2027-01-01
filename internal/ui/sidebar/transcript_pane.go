@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -20,6 +19,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/chrome"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -209,19 +209,6 @@ func (c *Controller) seekTranscriptSeconds(sec float64) {
 	_ = c.core.SeekTo(sec)
 }
 
-func copyTextToClipboard(ctx *ui.Context, text string) {
-	if text == "" {
-		return
-	}
-	if ctx != nil {
-		ctx.WriteClipboard(text)
-		return
-	}
-	if mygo.App.IsReady() {
-		mygo.Clipboard.WriteText(text)
-	}
-}
-
 func formatFullTranscriptForCopy(cues []subtitle.Cue, secondary map[string]string, bilingual bool) string {
 	var b strings.Builder
 	for i, cue := range cues {
@@ -261,14 +248,14 @@ type secondaryLoadResult struct {
 // right sidebar, keeping 1:1 visual and interaction parity with TranscriptCaptionsPane
 // without AI/ASR/cloud/share-card features.
 func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
-	tk := cinemaSidebarTokens
+	tk := chrome.Cinema
 	ctx := ui.Current()
 	isNarrow := ui.NewMemo(func() bool {
 		if panelWidth == nil {
 			return false
 		}
 		w := panelWidth.Get()
-		return w > 0 && w < 390
+		return w > 0 && w < chrome.CompactBreakpoint
 	})
 
 	query := ui.NewSignal("")
@@ -1008,7 +995,7 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 								}).Style(
 									s.FontSize(12),
 									s.FontFeatures("tnum"),
-									s.TextColor(tk.textSecondary),
+									s.TextColor(tk.TextSecondary),
 									s.Padding(0, 4),
 									s.NoWrap(true),
 								)
@@ -1025,15 +1012,15 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 											s.Align(s.Center),
 											s.Justify(s.Center),
 											s.Background(s.Transparent),
-											s.TextColor(tk.textSecondary),
+											s.TextColor(tk.TextSecondary),
 											s.Cursor(s.CursorPointer),
-											ui.Animate(controlPressTransition),
-											s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+											ui.Animate(chrome.ControlPress),
+											s.Hover(s.Background(tk.HoverBg), s.TextColor(tk.TextPrimary)),
 											s.Pressed(s.Scale(0.93)),
 										).
 										OnClick(func() { jumpMatch(delta) }).
 										Children(func() {
-											ui.Icon(sbIcon(iconName)).Style(s.Width(16), s.Height(16))
+											ui.Icon(chrome.Icon(iconName)).Style(s.Width(16), s.Height(16))
 										})
 								}
 								navBtn(i18n.T("sidebar.transcript.searchPrevious"), "chevron-up", -1)
@@ -1051,27 +1038,27 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 									Style(
 										s.Width(36),
 										s.Height(36),
-										s.Radius(6, 0, 0, 6),
+										s.Radius(sidebarControlRadius, 0, 0, sidebarControlRadius),
 										s.BorderWidth(1),
 										s.Align(s.Center),
 										s.Justify(s.Center),
 										s.Cursor(s.CursorPointer),
-										ui.Animate(controlPressTransition),
-										s.Pressed(s.Scale(0.96)),
+										ui.Animate(chrome.ControlPress),
+										s.Pressed(s.Scale(0.96), s.Background(tk.InputPressedBg)),
 										s.Dynamic(func() s.Attr {
 											if showBilingual.Get() {
 												return s.Of(
-													s.BorderColor(tk.accent.Alpha(0.40)),
-													s.Background(tk.accent.Alpha(0.10)),
-													s.TextColor(tk.textPrimary),
-													s.Hover(s.Background(tk.accent.Alpha(0.15))),
+													s.BorderColor(tk.Accent.Alpha(0.40)),
+													s.Background(tk.Accent.Alpha(0.10)),
+													s.TextColor(tk.TextPrimary),
+													s.Hover(s.Background(tk.Accent.Alpha(0.15))),
 												)
 											}
 											return s.Of(
-												s.BorderColor(tk.inputBorder),
-												s.Background(tk.inputBg),
-												s.TextColor(tk.textSecondary),
-												s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+												s.BorderColor(tk.InputBorder),
+												s.Background(tk.InputBg),
+												s.TextColor(tk.TextSecondary),
+												s.Hover(s.Background(tk.InputHoverBg), s.BorderColor(tk.InputHoverBorder), s.TextColor(tk.TextPrimary)),
 											)
 										}),
 									).
@@ -1088,7 +1075,7 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 										bilingualMenuOpen.Set(!bilingualMenuOpen.Peek())
 									}).
 									Children(func() {
-										ui.Icon(sbIcon("languages")).Style(s.Width(16), s.Height(16))
+										ui.Icon(chrome.Icon("languages")).Style(s.Width(16), s.Height(16))
 									})
 
 								dropBtn := ui.ButtonBase().
@@ -1097,39 +1084,38 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 									Style(
 										s.Width(28),
 										s.Height(36),
-										s.Radius(0, 6, 6, 0),
+										s.Radius(0, sidebarControlRadius, sidebarControlRadius, 0),
 										s.BorderWidth(1, 1, 1, 0),
 										s.Align(s.Center),
 										s.Justify(s.Center),
 										s.Cursor(s.CursorPointer),
-										ui.Animate(controlPressTransition),
-										s.Pressed(s.Scale(0.96)),
+										ui.Animate(chrome.ControlPress),
+										s.Pressed(s.Scale(0.96), s.Background(tk.InputPressedBg)),
 										s.Dynamic(func() s.Attr {
 											if showBilingual.Get() {
 												return s.Of(
-													s.BorderColor(tk.accent.Alpha(0.40)),
-													s.Background(tk.accent.Alpha(0.10)),
-													s.TextColor(tk.textPrimary),
-													s.Hover(s.Background(tk.accent.Alpha(0.15))),
+													s.BorderColor(tk.Accent.Alpha(0.40)),
+													s.Background(tk.Accent.Alpha(0.10)),
+													s.TextColor(tk.TextPrimary),
+													s.Hover(s.Background(tk.Accent.Alpha(0.15))),
 												)
 											}
 											return s.Of(
-												s.BorderColor(tk.inputBorder),
-												s.Background(tk.inputBg),
-												s.TextColor(tk.textSecondary),
-												s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+												s.BorderColor(tk.InputBorder),
+												s.Background(tk.InputBg),
+												s.TextColor(tk.TextSecondary),
+												s.Hover(s.Background(tk.InputHoverBg), s.BorderColor(tk.InputHoverBorder), s.TextColor(tk.TextPrimary)),
 											)
 										}),
 									).
 									Children(func() {
-										ui.Icon(sbIcon("chevron-down")).Style(s.Width(14), s.Height(14))
+										ui.Icon(chrome.Icon("chevron-down")).Style(s.Width(14), s.Height(14))
 									})
 
 								darkStudioColors := func() studio.Colors { return studio.DarkColors }
 								bilingualMenu := dropBtn.MenuBase(bilingualMenuOpen)
 								bilingualMenu.Popup(func(panel ui.Element) {
-									panel.Style(
-										studio.PopoverPanelStyle(darkStudioColors, 210),
+									studio.StylePopoverPanel(panel, darkStudioColors, 210).Style(
 										s.Gap(2),
 										s.Overflow(s.Scroll),
 										s.Dynamic(func() s.Attr {
@@ -1155,7 +1141,7 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 											ui.Text(headerText).Style(
 												s.FontSize(11.5),
 												s.FontWeight(s.Semibold),
-												s.TextColor(tk.textSecondary),
+												s.TextColor(tk.TextSecondary),
 											)
 										})
 
@@ -1183,10 +1169,10 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 													s.Align(s.Center),
 													s.Justify(s.Start),
 													s.Background(s.Transparent),
-													s.TextColor(tk.textPrimary),
+													s.TextColor(tk.TextPrimary),
 													s.Cursor(s.CursorPointer),
-													s.Hover(s.Background(tk.hoverBg)),
-													s.Focused(s.Background(tk.hoverBg), s.Scale(1.02)),
+													s.Hover(s.Background(tk.HoverBg)),
+													s.Focused(s.Background(tk.HoverBg), s.Scale(1.02)),
 												).
 												OnClick(func() {
 													rememberBilingual(bilingualPreference{
@@ -1197,20 +1183,20 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 												Children(func() {
 													ui.Box().Role(ui.RoleNone).Style(s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 														if checked {
-															ui.Icon(sbIcon("check")).Style(s.Width(13), s.Height(13), s.TextColor(tk.accent))
+															ui.Icon(chrome.Icon("check")).Style(s.Width(13), s.Height(13), s.TextColor(tk.Accent))
 														}
 													})
 													ui.Text(trackDisplayLabel(tr)).Role(ui.RoleNone).Style(
 														s.Grow(1),
 														s.FontSize(13),
 														s.SingleLine(true),
-														s.TextColor(tk.textPrimary),
+														s.TextColor(tk.TextPrimary),
 													)
 												})
 										}
 
 										if c.actions.LoadExternalSubDialog != nil {
-											bilingualMenu.Separator().Style(s.Width(s.Fill), s.Height(1), s.Margin(4, 8), s.Background(tk.hairline))
+											bilingualMenu.Separator().Style(s.Width(s.Fill), s.Height(1), s.Margin(4, 8), s.Background(tk.Hairline))
 											bilingualMenu.Item().
 												Label(i18n.T("sidebar.transcript.loadExternalSubtitle")).
 												Style(
@@ -1224,16 +1210,16 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 													s.Align(s.Center),
 													s.Justify(s.Start),
 													s.Background(s.Transparent),
-													s.TextColor(tk.textPrimary),
+													s.TextColor(tk.TextPrimary),
 													s.Cursor(s.CursorPointer),
-													s.Hover(s.Background(tk.hoverBg)),
-													s.Focused(s.Background(tk.hoverBg), s.Scale(1.02)),
+													s.Hover(s.Background(tk.HoverBg)),
+													s.Focused(s.Background(tk.HoverBg), s.Scale(1.02)),
 												).
 												OnClick(func() {
 													c.actions.LoadExternalSubDialog(c.core)
 												}).
 												Children(func() {
-													ui.Icon(sbIcon("folder")).Style(s.Width(14), s.Height(14), s.TextColor(tk.textSecondary), s.NoShrink(true))
+													ui.Icon(chrome.Icon("folder")).Style(s.Width(14), s.Height(14), s.TextColor(tk.TextSecondary), s.NoShrink(true))
 													ui.Text(i18n.T("sidebar.transcript.loadExternalSubtitle")).Role(ui.RoleNone).Style(
 														s.Grow(1),
 														s.FontSize(13),
@@ -1246,10 +1232,8 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 							})
 
 						// AI Translate button (shown only when Agent is configured; lazily initializes Agent on click).
-						ui.Show(func() bool {
-							return c.agentShell != nil && c.agentShell.isConfiguredTracked()
-						}, func() {
-							translateLabel := agentT("sidebar.agent.translate", "Translate")
+						ui.Show(c.workspace.Configured, func() {
+							translateLabel := i18n.T("sidebar.agent.translate")
 							showText := func() bool {
 								return !isNarrow.Get() && !hasQueryMemo.Get()
 							}
@@ -1257,20 +1241,10 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 								Label(translateLabel).
 								Tooltip(translateLabel).
 								Style(
+									sidebarToolbarButtonStyle(),
 									s.Height(36),
-									s.Radius(6),
-									s.BorderWidth(1),
-									s.BorderColor(tk.inputBorder),
-									s.Background(tk.inputBg),
-									s.TextColor(tk.textSecondary),
 									s.Gap(5),
 									s.NoShrink(true),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Cursor(s.CursorPointer),
-									ui.Animate(controlPressTransition),
-									s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder), s.TextColor(tk.textPrimary)),
-									s.Pressed(s.Scale(0.96)),
 									s.Dynamic(func() s.Attr {
 										if showText() {
 											return s.Padding(0, 10)
@@ -1282,7 +1256,7 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 									c.OpenAgentTranslate()
 								}).
 								Children(func() {
-									ui.Icon(sbIcon("sparkles")).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+									ui.Icon(chrome.Icon("sparkles")).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 									ui.Show(showText, func() {
 										ui.Text(translateLabel).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.NoWrap(true))
 									})
@@ -1321,27 +1295,17 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 										Label(lbl).
 										Tooltip(tip).
 										Style(
+											sidebarToolbarButtonStyle(),
 											s.Height(36),
 											s.MinWidth(36),
 											s.Padding(0, 8),
-											s.Radius(6),
-											s.BorderWidth(1),
-											s.BorderColor(tk.inputBorder),
-											s.Background(tk.inputBg),
-											s.TextColor(tk.textSecondary),
 											s.Gap(5),
-											s.Align(s.Center),
-											s.Justify(s.Center),
-											s.Cursor(s.CursorPointer),
-											ui.Animate(controlPressTransition),
-											s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder), s.TextColor(tk.textPrimary)),
-											s.Pressed(s.Scale(0.96)),
 										).
 										OnClick(func() {
 											c.dispatchPluginAction(mut, pluginui.SlotMainSidebarTranscriptToolbar, nil)
 										}).
 										Children(func() {
-											ui.Icon(resolveSidebarPluginIcon(mut.Surface.Icon)).Style(s.Width(15), s.Height(15), s.NoShrink(true))
+											ui.Icon(chrome.TabIcon(mut.Surface.Icon)).Style(s.Width(15), s.Height(15), s.NoShrink(true))
 											if mut.Surface.Badge != "" {
 												ui.Text(mut.Surface.Badge).Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
 											}
@@ -1361,7 +1325,7 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 					Children(func() {
 						ui.Text(i18n.T("sidebar.transcript.loadError")).Style(
 							s.FontSize(12),
-							s.TextColor(tk.textSecondary),
+							s.TextColor(tk.TextSecondary),
 						)
 						ui.ButtonBase().
 							Label(i18n.T("sidebar.transcript.retry")).
@@ -1369,9 +1333,9 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 								s.Padding(3, 8),
 								s.Radius(5),
 								s.Background(s.Transparent),
-								s.TextColor(tk.textPrimary),
+								s.TextColor(tk.TextPrimary),
 								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(tk.hoverBg)),
+								s.Hover(s.Background(tk.HoverBg)),
 							).
 							OnClick(func() {
 								secRetryRev.Update(func(v int) int { return v + 1 })
@@ -1394,7 +1358,7 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 								Children(func() {
 									ui.Text(i18n.T("sidebar.transcript.loading")).Style(
 										s.FontSize(13),
-										s.TextColor(tk.textSecondary),
+										s.TextColor(tk.TextSecondary),
 									)
 								})
 							return
@@ -1417,14 +1381,14 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 									ui.Text(i18n.T("sidebar.transcript.loadError")).Style(
 										s.FontSize(14),
 										s.FontWeight(s.Medium),
-										s.TextColor(tk.danger),
+										s.TextColor(tk.Danger),
 									)
 									if detail := strings.TrimSpace(st.err.Error()); detail != "" {
 										ui.Box().
 											Style(
 												s.Width(s.Fill),
 												s.Radius(6),
-												s.Background(tk.mutedBg.Alpha(0.45)),
+												s.Background(tk.MutedBg.Alpha(0.45)),
 												s.Padding(8),
 											).
 											Children(func() {
@@ -1432,7 +1396,7 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 													s.Width(s.Fill),
 													s.FontSize(12),
 													s.LineHeight(1.5),
-													s.TextColor(tk.textSecondary),
+													s.TextColor(tk.TextSecondary),
 												)
 											})
 									}
@@ -1443,20 +1407,20 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 											s.Padding(0, 12),
 											s.Gap(6),
 											s.Radius(6),
-											s.Background(tk.accent),
-											s.TextColor(tk.accentText),
+											s.Background(tk.Accent),
+											s.TextColor(tk.AccentText),
 											s.Align(s.Center),
 											s.Justify(s.Center),
 											s.Cursor(s.CursorPointer),
-											ui.Animate(controlPressTransition),
-											s.Hover(s.Background(tk.accent.Alpha(0.90))),
+											ui.Animate(chrome.ControlPress),
+											s.Hover(s.Background(tk.Accent.Alpha(0.90))),
 											s.Pressed(s.Scale(0.97)),
 										).
 										OnClick(func() {
 											retryRev.Update(func(v int) int { return v + 1 })
 										}).
 										Children(func() {
-											ui.Icon(sbIcon("rotate-cw")).Style(s.Width(14), s.Height(14))
+											ui.Icon(chrome.Icon("rotate-cw")).Style(s.Width(14), s.Height(14))
 											ui.Text(i18n.T("sidebar.transcript.retry")).Style(s.FontSize(13), s.FontWeight(s.Medium))
 										})
 								})
@@ -1490,6 +1454,7 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 							})
 							c.renderTranscriptCueRow(
 								ctx,
+								isNarrow,
 								cue,
 								cuesMemo,
 								speakerOrderMemo,
@@ -1584,25 +1549,25 @@ func (c *Controller) renderTranscriptPane(panelWidth ui.Reader[float32]) {
 										s.Width(40),
 										s.Height(40),
 										s.Radius(20),
-										s.Background(tk.panelBg),
+										s.Background(tk.PanelBg),
 										s.BorderWidth(1),
-										s.BorderColor(tk.border),
-										s.TextColor(tk.textPrimary),
+										s.BorderColor(tk.Border),
+										s.TextColor(tk.TextPrimary),
 										s.Align(s.Center),
 										s.Justify(s.Center),
 										s.Cursor(s.CursorPointer),
 										s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.50)}),
-										ui.Animate(controlPressTransition),
-										s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder)),
+										ui.Animate(chrome.ControlPress),
+										s.Hover(s.Background(tk.HoverBg), s.BorderColor(tk.InputHoverBorder)),
 										s.Pressed(s.Scale(0.94)),
 									).
 									OnClick(resumeFollow).
 									Children(func() {
 										ui.Icon(func() *ui.SVG {
 											if resumeDir.Get() == "down" {
-												return sbIcon("chevron-down")
+												return chrome.Icon("chevron-down")
 											}
-											return sbIcon("chevron-up")
+											return chrome.Icon("chevron-up")
 										}).Style(s.Width(16), s.Height(16))
 									})
 							})
@@ -1621,11 +1586,18 @@ func (c *Controller) renderTranscriptEmptyState(iconName, title, desc string, sh
 	}
 
 	var actions []emptystate.Action
+	if showLoadButton && c.core != nil && c.snap.Peek().CurrentURL != "" {
+		actions = append(actions, emptystate.Action{
+			Label:   i18n.T("osc.quick.searchOnlineSub"),
+			Primary: true,
+			OnClick: c.ShowOnlineSubtitles,
+		})
+	}
 	if showLoadButton && c.actions.LoadExternalSubDialog != nil {
 		label := i18n.T("sidebar.transcript.loadExternalSubtitle")
 		actions = append(actions, emptystate.Action{
 			Label:   label,
-			Primary: true,
+			Primary: len(actions) == 0,
 			OnClick: func() {
 				c.actions.LoadExternalSubDialog(c.core)
 			},
@@ -1644,6 +1616,7 @@ func (c *Controller) renderTranscriptEmptyState(iconName, title, desc string, sh
 
 func (c *Controller) renderTranscriptCueRow(
 	ctx *ui.Context,
+	isNarrow ui.Reader[bool],
 	cue subtitle.Cue,
 	allCues ui.Reader[[]subtitle.Cue],
 	speakerOrder ui.Reader[map[string]int],
@@ -1662,7 +1635,7 @@ func (c *Controller) renderTranscriptCueRow(
 	cueMuts ui.Reader[[]pluginui.SlotMutation],
 	onSelectMatch func(cueID string),
 ) {
-	tk := cinemaSidebarTokens
+	tk := chrome.Cinema
 	clockStr := subtitle.FormatTranscriptClock(cue.StartMs)
 	hasSpeaker := cue.Speaker != ""
 
@@ -1704,20 +1677,20 @@ func (c *Controller) renderTranscriptCueRow(
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Cursor(s.CursorPointer),
-					ui.Animate(controlPressTransition),
+					ui.Animate(chrome.ControlPress),
 					s.Dynamic(func() s.Attr {
 						if isSelected() {
 							return s.Of(
-								s.Background(tk.accent),
-								s.BorderColor(tk.accent),
-								s.TextColor(tk.accentText),
+								s.Background(tk.Accent),
+								s.BorderColor(tk.Accent),
+								s.TextColor(tk.AccentText),
 							)
 						}
 						return s.Of(
 							s.Background(s.Transparent),
-							s.BorderColor(tk.border),
-							s.TextColor(tk.textMuted),
-							s.Hover(s.Background(tk.hoverBg), s.BorderColor(tk.inputHoverBorder), s.TextColor(tk.textPrimary)),
+							s.BorderColor(tk.Border),
+							s.TextColor(tk.TextMuted),
+							s.Hover(s.Background(tk.HoverBg), s.BorderColor(tk.InputHoverBorder), s.TextColor(tk.TextPrimary)),
 						)
 					}),
 				).
@@ -1728,7 +1701,7 @@ func (c *Controller) renderTranscriptCueRow(
 				}).
 				Children(func() {
 					ui.Show(isSelected, func() {
-						ui.Icon(sbIcon("check")).Style(s.Width(11), s.Height(11), s.NoShrink(true))
+						ui.Icon(chrome.Icon("check")).Style(s.Width(11), s.Height(11), s.NoShrink(true))
 					})
 				})
 		})
@@ -1773,12 +1746,12 @@ func (c *Controller) renderTranscriptCueRow(
 						ui.Box().Style(
 							s.Padding(1, 5),
 							s.Radius(999),
-							s.Background(tk.accent.Alpha(0.18)),
+							s.Background(tk.Accent.Alpha(0.18)),
 						).Children(func() {
 							ui.Text(badge).Style(
 								s.FontSize(10),
 								s.FontWeight(s.Semibold),
-								s.TextColor(tk.textPrimary),
+								s.TextColor(tk.TextPrimary),
 								s.NoWrap(true),
 							)
 						})
@@ -1799,16 +1772,16 @@ func (c *Controller) renderTranscriptCueRow(
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Background(s.Transparent),
-							s.TextColor(tk.textMuted),
+							s.TextColor(tk.TextMuted),
 							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary)),
+							s.Hover(s.Background(tk.HoverBg), s.TextColor(tk.TextPrimary)),
 						).
 						OnClick(func() {
 							c.dispatchPluginAction(mut, pluginui.SlotMainSidebarTranscriptCue, cuePayload)
 						}).
 						Children(func() {
 							if mut.Surface.Icon != "" {
-								ui.Icon(resolveSidebarPluginIcon(mut.Surface.Icon)).Style(s.Width(12), s.Height(12), s.NoShrink(true))
+								ui.Icon(chrome.TabIcon(mut.Surface.Icon)).Style(s.Width(12), s.Height(12), s.NoShrink(true))
 							}
 							if badge := strings.TrimSpace(mut.Surface.Badge); badge != "" {
 								ui.Text(badge).Style(s.FontSize(10), s.FontWeight(s.Medium), s.NoWrap(true))
@@ -1821,10 +1794,18 @@ func (c *Controller) renderTranscriptCueRow(
 		})
 	}
 
-	// Outer px-2 + inner px-2 keeps content aligned flush at 16px (VidBee px-4)
-	// while giving search hit/hover backgrounds a clean 8px horizontal pill inset.
+	// Outer horizontal inset + inner 8px padding keeps content aligned flush with
+	// sidebarContentInset (12px narrow / 16px wide) while giving hover/hit pills clean inset.
 	rowEl := ui.Box().
-		Style(s.Width(s.Fill), s.Padding(0, 8)).
+		Style(
+			s.Width(s.Fill),
+			s.Dynamic(func() s.Attr {
+				if isNarrow.Get() {
+					return s.Padding(0, 4)
+				}
+				return s.Padding(0, 8)
+			}),
+		).
 		Children(func() {
 			ui.Column().
 				Style(
@@ -1832,20 +1813,20 @@ func (c *Controller) renderTranscriptCueRow(
 					s.Padding(8, 8),
 					s.Gap(4),
 					s.Radius(6),
-					ui.Animate(rowHoverTransition),
+					ui.Animate(chrome.RowHover),
 					s.Dynamic(func() s.Attr {
 						if isSelected() {
 							return s.Of(
-								s.Background(tk.accent.Alpha(0.14)),
+								s.Background(tk.Accent.Alpha(0.14)),
 								s.BorderWidth(1),
-								s.BorderColor(tk.accent.Alpha(0.35)),
+								s.BorderColor(tk.Accent.Alpha(0.35)),
 							)
 						}
 						if isHit() {
-							return s.Background(tk.accent.Alpha(0.10))
+							return s.Background(tk.Accent.Alpha(0.10))
 						}
 						if hasQuery.Get() {
-							return s.Hover(s.Background(tk.mutedBg.Alpha(0.50)))
+							return s.Hover(s.Background(tk.MutedBg.Alpha(0.50)))
 						}
 						return s.Attr{}
 					}),
@@ -1906,7 +1887,7 @@ func (c *Controller) renderTranscriptCueRow(
 										}).Style(
 											s.FontSize(14),
 											s.FontWeight(s.Medium),
-											s.TextColor(tk.textPrimary),
+											s.TextColor(tk.TextPrimary),
 											s.SingleLine(true),
 										)
 									})
@@ -1925,7 +1906,7 @@ func (c *Controller) renderTranscriptCueRow(
 											s.FontSize(12),
 											s.FontWeight(s.Regular),
 											s.FontFeatures("tnum"),
-											s.TextColor(tk.textSecondary),
+											s.TextColor(tk.TextSecondary),
 											s.NoWrap(true),
 										)
 									})
@@ -1943,15 +1924,19 @@ func (c *Controller) renderTranscriptCueRow(
 						})
 					} else {
 						// Clean timestamp header for standard subtitles without speaker tags.
-						ui.Row().Style(s.Width(s.Fill), s.Height(20), s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(s.Position(s.Relative), s.Width(s.Fill), s.Height(20), s.Gap(6), s.Align(s.Center)).Children(func() {
 							ui.Show(isActive, func() {
-								ui.Box().Style(
-									s.Width(6),
-									s.Height(6),
-									s.Radius(3),
-									s.NoShrink(true),
-									s.Background(tk.accent),
-								)
+								ui.Box().
+									PassThrough(true).
+									Style(
+										s.Position(s.Absolute),
+										s.Left(-10),
+										s.Top(7),
+										s.Width(6),
+										s.Height(6),
+										s.Radius(3),
+										s.Background(tk.Accent),
+									)
 							})
 							ui.ButtonBase().
 								Label(clockStr).
@@ -1969,9 +1954,9 @@ func (c *Controller) renderTranscriptCueRow(
 										ui.Animate(tabLabelTransition),
 										s.Dynamic(func() s.Attr {
 											if isActive() {
-												return s.Of(s.FontWeight(s.Medium), s.TextColor(tk.accent))
+												return s.Of(s.FontWeight(s.Medium), s.TextColor(tk.Accent))
 											}
-											return s.Of(s.FontWeight(s.Regular), s.TextColor(tk.textSecondary))
+											return s.Of(s.FontWeight(s.Regular), s.TextColor(tk.TextSecondary))
 										}),
 									)
 								})
@@ -2020,11 +2005,11 @@ func (c *Controller) renderTranscriptCueRow(
 						}
 					}
 				}
-				copyTextToClipboard(ctx, line)
+				chrome.CopyText(ctx, line)
 			})
 		m.Item(i18n.T("sidebar.transcript.copyAll")).
 			OnClick(func() {
-				copyTextToClipboard(ctx, formatFullTranscriptForCopy(allCues.Peek(), alignedSecondary.Peek(), showBilingual.Peek()))
+				chrome.CopyText(ctx, formatFullTranscriptForCopy(allCues.Peek(), alignedSecondary.Peek(), showBilingual.Peek()))
 			})
 	})
 }
@@ -2037,7 +2022,7 @@ func (c *Controller) renderCueTextBody(
 	currentTimeMs ui.Reader[int64],
 	openCaption func(),
 ) {
-	tk := cinemaSidebarTokens
+	tk := chrome.Cinema
 	hasWords := strings.TrimSpace(cue.Text) != ""
 	renderPlain := func() {
 		ui.ButtonBase().
@@ -2056,7 +2041,7 @@ func (c *Controller) renderCueTextBody(
 					s.FontSize(14),
 					s.FontWeight(s.Regular),
 					s.LineHeight(1.625),
-					s.TextColor(tk.textPrimary.Alpha(0.90)),
+					s.TextColor(tk.TextPrimary.Alpha(0.90)),
 				)
 			})
 	}
@@ -2091,7 +2076,7 @@ func (c *Controller) renderCueTextBody(
 						s.FontSize(14),
 						s.FontWeight(s.Regular),
 						s.LineHeight(1.625),
-						s.TextColor(tk.textPrimary.Alpha(0.90)),
+						s.TextColor(tk.TextPrimary.Alpha(0.90)),
 					)
 				})
 		case cueBodyActiveKaraoke:
@@ -2126,14 +2111,14 @@ func (c *Controller) renderCueTextBody(
 							s.Dynamic(func() s.Attr {
 								if activeWordSel.Is(idx) {
 									return s.Of(
-										s.Background(tk.accent),
-										s.TextColor(tk.accentText),
+										s.Background(tk.Accent),
+										s.TextColor(tk.AccentText),
 										s.Radius(4),
 									)
 								}
 								return s.Of(
-									s.TextColor(tk.textPrimary.Alpha(0.90)),
-									s.Hover(s.Background(tk.mutedBg), s.Radius(4)),
+									s.TextColor(tk.TextPrimary.Alpha(0.90)),
+									s.Hover(s.Background(tk.MutedBg), s.Radius(4)),
 								)
 							}),
 						).
@@ -2146,7 +2131,7 @@ func (c *Controller) renderCueTextBody(
 				s.FontSize(14),
 				s.FontWeight(s.Regular),
 				s.LineHeight(1.625),
-				s.TextColor(tk.textPrimary.Alpha(0.90)),
+				s.TextColor(tk.TextPrimary.Alpha(0.90)),
 			)
 		default:
 			renderPlain()
@@ -2161,7 +2146,7 @@ func (c *Controller) renderCueSecondaryText(
 	query *ui.Signal[string],
 	openCaption func(),
 ) {
-	tk := cinemaSidebarTokens
+	tk := chrome.Cinema
 	secText := ui.NewMemo(func() string {
 		if !showBilingual.Get() {
 			return ""
@@ -2192,13 +2177,13 @@ func (c *Controller) renderCueSecondaryText(
 					s.FontSize(14),
 					s.FontWeight(s.Regular),
 					s.LineHeight(1.625),
-					s.TextColor(tk.textSecondary),
+					s.TextColor(tk.TextSecondary),
 				)
 			})
 	})
 }
 
-func buildHighlightSpans(text, query string, tk sidebarVisualTokens) []ui.Span {
+func buildHighlightSpans(text, query string, tk chrome.Palette) []ui.Span {
 	parts := subtitle.SplitHighlightedParts(text, query)
 	spans := make([]ui.Span, 0, len(parts))
 	for _, p := range parts {
@@ -2208,7 +2193,7 @@ func buildHighlightSpans(text, query string, tk sidebarVisualTokens) []ui.Span {
 		sp := ui.Span{Text: p.Text}
 		if p.Match {
 			sp.Style = s.Of(
-				s.Background(tk.accent.Alpha(0.25)),
+				s.Background(tk.Accent.Alpha(0.25)),
 				s.Radius(4),
 				s.Padding(0, 2),
 			)

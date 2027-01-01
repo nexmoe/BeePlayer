@@ -184,7 +184,7 @@ func TestIPhoneDuoTabletopFlexDeckActivationHidesOSCAndControlsPlayback(t *testi
 	if !okBack || !okFwd || backRect.W < 44 || backRect.H < 44 || fwdRect.W < 44 || fwdRect.H < 44 {
 		t.Fatalf("expected >=44x44 ±10s transport buttons, back=%+v(%v) fwd=%+v(%v)", backRect, okBack, fwdRect, okFwd)
 	}
-	for _, label := range []string{"Flex Deck Speed", "Flex Deck Subtitles", "Flex Deck Audio", "Flex Deck Lock", "Flex Deck Minimize"} {
+	for _, label := range []string{"Flex Deck Speed", "Flex Deck Settings", "Flex Deck Audio", "Flex Deck Lock", "Flex Deck Minimize"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("missing Flex Deck quick action pill %q", label)
@@ -207,6 +207,8 @@ func TestIPhoneDuoTabletopFlexDeckActivationHidesOSCAndControlsPlayback(t *testi
 	if err := tt.Click("Flex Deck Seek Back 10s"); err != nil {
 		t.Fatalf("click Flex Deck Seek Back 10s: %v", err)
 	}
+	// Wait for the first action so rapid opposite seeks cannot coalesce.
+	backend.waitSeekCount(t, 1)
 	if err := tt.Click("Flex Deck Seek Forward 10s"); err != nil {
 		t.Fatalf("click Flex Deck Seek Forward 10s: %v", err)
 	}
@@ -215,7 +217,7 @@ func TestIPhoneDuoTabletopFlexDeckActivationHidesOSCAndControlsPlayback(t *testi
 		t.Fatalf("expected -10 and +10 seeks from Flex Deck transport, got %v", seeks)
 	}
 
-	// 5. Quick action popovers (Speed, Subtitles, Audio) open cleanly in Flex Deck mode.
+	// 5. Speed and Quick Settings open in Flex Deck mode.
 	if err := tt.Click("Flex Deck Speed"); err != nil {
 		t.Fatalf("click Flex Deck Speed: %v", err)
 	}
@@ -224,12 +226,18 @@ func TestIPhoneDuoTabletopFlexDeckActivationHidesOSCAndControlsPlayback(t *testi
 		t.Fatal("expected Speed Menu popover from Flex Deck Speed pill")
 	}
 
-	if err := tt.Click("Flex Deck Subtitles"); err != nil {
-		t.Fatalf("click Flex Deck Subtitles: %v", err)
+	if err := tt.Click("Flex Deck Settings"); err != nil {
+		t.Fatalf("click Flex Deck Settings: %v", err)
 	}
 	tt.Frame()
 	if _, ok := tt.Find("Quick Settings Popover"); !ok {
-		t.Fatal("expected Quick Settings Popover from Flex Deck Subtitles pill")
+		t.Fatal("expected Quick Settings Popover from Flex Deck Settings pill")
+	}
+	if err := tt.Click("Primary Subtitle"); err != nil {
+		t.Fatalf("click Primary Subtitle: %v", err)
+	}
+	if !tt.HasText("Load External Subtitle…") {
+		t.Fatal("expected subtitle actions in Flex Deck Quick Settings")
 	}
 
 	// 6. Lock pill switches Flex Deck into locked state with Unlock button, and Minimize invokes callback.
@@ -240,6 +248,23 @@ func TestIPhoneDuoTabletopFlexDeckActivationHidesOSCAndControlsPlayback(t *testi
 	if !mw.IsTouchLocked() {
 		t.Fatal("expected Flex Deck Lock pill to engage Screen Lock")
 	}
+	t.Run("user can find Unlock after changing language while locked", func(t *testing.T) {
+		// Given the player is locked in tabletop mode.
+		defer tt.SetLocale("")
+		for _, tc := range []struct{ locale, status, unlock string }{
+			{"ja", "タッチ操作をロック中", "ロック解除"},
+			{"ko", "터치 조작 잠김", "잠금 해제"},
+		} {
+			// When the language changes without reopening the player.
+			tt.SetLocale(tc.locale)
+			tt.Frame()
+			// Then the status and recovery action follow the new language.
+			if !tt.HasExactText(tc.status) || !tt.HasExactText(tc.unlock) {
+				t.Errorf("%s: missing lock controls in %v", tc.locale, tt.Texts())
+			}
+		}
+	})
+	tt.Frame()
 	if err := tt.Click("Flex Deck Unlock"); err != nil {
 		t.Fatalf("click Flex Deck Unlock: %v", err)
 	}

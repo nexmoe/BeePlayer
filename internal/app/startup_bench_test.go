@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
@@ -139,4 +140,128 @@ func BenchmarkWelcomeLibraryIndex1000(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestLazyEpisodesAndWorkProjectionEquivalence(t *testing.T) {
+	ctx := t.Context()
+	db, err := library.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(db.PutSource(ctx, library.Source{ID: "src", Kind: "local", Name: "Local"}))
+	// Active series with files & watch progress.
+	check(db.PutMediaItem(ctx, library.MediaItem{ID: "s-active", Title: "Active Series", Kind: "series", Year: 2025}))
+	for j := 1; j <= 4; j++ {
+		ep := library.Episode{ID: fmt.Sprintf("s-active-e%d", j), SeriesID: "s-active", SeasonNum: 1, EpisodeNum: j, Title: fmt.Sprintf("Ep %d", j)}
+		check(db.PutEpisode(ctx, ep))
+		check(db.PutMediaFile(ctx, library.MediaFile{ID: "f-" + ep.ID, ItemID: "s-active", EpisodeID: ep.ID, SourceID: "src", Path: ep.ID + ".mkv", DurationSec: 1800}))
+	}
+	check(db.PutWatchProgress(ctx, library.WatchProgress{MediaKey: "f-s-active-e1", PositionSec: 600, DurationSec: 1800, LastPlayedAt: time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)}))
+
+	// Inactive metadata-only series (single season > 1) with no files or progress.
+	s2Meta := library.EncodeMediaMetadata(library.MediaMetadata{
+		Seasons: map[int]library.SeasonMetadata{2: {Number: 2, Title: "Season 2", Overview: "S2 overview"}},
+	})
+	check(db.PutMediaItem(ctx, library.MediaItem{ID: "s-inactive", Title: "Inactive Series", Kind: "series", Year: 2024, MetadataJSON: s2Meta}))
+	for j := 1; j <= 6; j++ {
+		ep := library.Episode{ID: fmt.Sprintf("s-inactive-e%d", j), SeriesID: "s-inactive", SeasonNum: 2, EpisodeNum: j, Title: fmt.Sprintf("S2 Ep %d", j)}
+		check(db.PutEpisode(ctx, ep))
+	}
+
+	// Projected work with work_episodes (loaded lazily via WorkProjectionHeaders + WorkEpisodes).
+	workItem := library.MediaItem{
+		ID: "s-active", Kind: "series", Title: "Localized Active Series", Year: 2025,
+		MetadataJSON: library.EncodeMediaMetadata(library.MediaMetadata{ScrapeLanguage: "zh-CN", ManualMatch: true}),
+	}
+	workEps := []library.Episode{{SeriesID: "s-active", SeasonNum: 1, EpisodeNum: 1, Title: "第一集", StillKey: "still-1"}}
+	if _, err := db.PutWork(ctx, "s-active", workItem, workEps); err != nil {
+		t.Fatal(err)
+	}
+
+	runMode := func(threshold int) ([]welcome.MediaCard, *welcome.MediaDetail, *welcome.MediaDetail, library.PlaybackEntry) {
+		prev := lazyEpisodeThreshold
+		lazyEpisodeThreshold = threshold
+		t.Cleanup(func() { lazyEpisodeThreshold = prev })
+
+		a := &Application{LibraryDB: db}
+		a.media.ctx = ctx
+		a.media.once.Do(func() {})
+		wl := welcomeLibrary{welcomeBridge{app: a}}
+
+		idx, ok := loadWelcomeIndexForLanguage(ctx, db, "zh-CN")
+		if !ok {
+			t.Fatalf("loadWelcomeIndexForLanguage failed for threshold=%d", threshold)
+		}
+		if threshold > 0 && !idx.episodesLazy {
+			t.Fatal("expected episodesLazy=true")
+		}
+		if threshold == 0 && idx.episodesLazy {
+			t.Fatal("expected episodesLazy=false")
+		}
+		a.media.welcomeIndex.db = db
+		a.media.welcomeIndex.snapshot = &idx
+		a.media.welcomeIndex.published.Store(&idx)
+
+		cards := wl.ListMedia(welcome.MediaAll, false)
+		detActive, ok1 := wl.GetDetail("s-active")
+		detInactive, ok2 := wl.GetDetail("s-inactive")
+		if !ok1 || !ok2 {
+			t.Fatalf("GetDetail missing: active=%v inactive=%v", ok1, ok2)
+		}
+		disp := idx.displayPlayback(library.PlaybackEntry{
+			Item:    library.MediaItem{ID: "s-active", Kind: "series", Title: "Active Series"},
+			Episode: &library.Episode{ID: "s-active-e1", SeriesID: "s-active", SeasonNum: 1, EpisodeNum: 1, Title: "Ep 1"},
+		})
+		return cards, detActive, detInactive, disp
+	}
+
+	eagerCards, eagerActive, eagerInactive, eagerDisp := runMode(0)
+	lazyCards, lazyActive, lazyInactive, lazyDisp := runMode(1)
+
+	if !reflect.DeepEqual(eagerCards, lazyCards) {
+		t.Fatalf("cards mismatch:\neager=%+v\nlazy =%+v", eagerCards, lazyCards)
+	}
+	if !reflect.DeepEqual(eagerActive, lazyActive) {
+		t.Fatalf("active detail mismatch:\neager=%+v\nlazy =%+v", eagerActive, lazyActive)
+	}
+	if !reflect.DeepEqual(eagerInactive, lazyInactive) {
+		t.Fatalf("inactive detail mismatch:\neager=%+v\nlazy =%+v", eagerInactive, lazyInactive)
+	}
+	if !reflect.DeepEqual(eagerDisp, lazyDisp) {
+		t.Fatalf("displayPlayback mismatch:\neager=%+v\nlazy =%+v", eagerDisp, lazyDisp)
+	}
+	if lazyDisp.Episode == nil || lazyDisp.Episode.Title != "第一集" || lazyDisp.Episode.StillKey != "still-1" {
+		t.Fatalf("lazy work episodes not applied: %+v", lazyDisp.Episode)
+	}
+}
+
+func TestStartupPipelinedCoreAndWait(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newApplicationCore(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.startupAsync.Store(true)
+	a.startStartupPlugins()
+	mediaDone := make(chan error, 1)
+	go func() {
+		mediaDone <- a.ensureMediaPlatform()
+	}()
+	if err := a.waitStartupPlugins(t.Context()); err != nil {
+		t.Fatalf("waitStartupPlugins: %v", err)
+	}
+	if err := <-mediaDone; err != nil {
+		t.Fatalf("prewarm ensureMediaPlatform: %v", err)
+	}
+	if err := a.Shutdown(); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
 }

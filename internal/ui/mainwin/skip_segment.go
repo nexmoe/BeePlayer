@@ -41,10 +41,7 @@ func FormatSkipSegmentLabel(seg model.MediaSegment) string {
 
 func (w *MainWindow) skipSegmentBottomInset() float32 {
 	if w.isBigScreen() {
-		if w.shouldShowFadeableControls() {
-			return 148
-		}
-		return tvOverscanMinY
+		return w.tvActionBottom(tvOverscanMinY)
 	}
 	if w.shouldShowFadeableControls() {
 		return skipSegmentBottomWithOSC
@@ -71,8 +68,8 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size], foldMet
 	}
 
 	ui.Show(func() bool {
-		snap := w.snapSig.Get()
-		return snap.ActiveSegment != nil && !w.cropActiveSig.Get() && !snap.InMiniPlayer
+		snap := w.structSnapSig.Get()
+		return snap.ActiveSegment != nil && !w.cropActiveSig.Get() && !snap.InMiniPlayer && (!w.isBigScreen() || !w.tvControlsOwnConfirm())
 	}, func() {
 		ui.Box().
 			Style(s.Dynamic(func() s.Attr {
@@ -181,7 +178,7 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size], foldMet
 									s.Background(s.RGBA(255, 255, 255, 0.16)),
 								).Children(func() {
 									ui.Text(func() string {
-										return confirmGlyphLabel(w.bigScreen.inputDeviceSig.Get())
+										return w.confirmGlyphLabel(w.bigScreen.inputDeviceSig.Get())
 									}).PassThrough(true).Style(
 										s.FontSize(tk.Type.Badge),
 										s.FontWeight(s.Bold),
@@ -190,7 +187,7 @@ func (w *MainWindow) renderSkipSegmentPill(stageSize ui.Reader[ui.Size], foldMet
 								})
 							})
 							ui.Text(func() string {
-								snap := w.snapSig.Get()
+								snap := w.structSnapSig.Get()
 								if snap.ActiveSegment == nil {
 									return ""
 								}

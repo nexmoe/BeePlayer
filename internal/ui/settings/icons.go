@@ -1,10 +1,13 @@
 package settings
 
 import (
+	"image"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -246,7 +249,7 @@ func whiteIconColor(bool) s.Color {
 // compactCategoryIconView renders the same layered Kubai page icon used in the
 // desktop Settings sidebar (22 DIP inside a 24x24 slot) so mobile Level 1 and
 // compact search results match desktop icons 1:1 in shape, palette, and theme variant.
-func compactCategoryIconView(iconName, label string) ui.Element {
+func compactCategoryIconView(iconName string, art image.Image, iconLabel, label string) ui.Element {
 	slot := ui.Box().
 		Role(ui.RoleNone).
 		Style(
@@ -260,6 +263,9 @@ func compactCategoryIconView(iconName, label string) ui.Element {
 		slot.Label(label)
 	}
 	slot.Children(func() {
+		if studio.RenderPluginIcon(art, iconLabel, 22, 5.5) {
+			return
+		}
 		kubaiPageIconView(iconName, 22, nil)
 	})
 	return slot

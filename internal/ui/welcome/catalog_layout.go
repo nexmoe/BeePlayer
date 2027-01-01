@@ -79,10 +79,14 @@ func sourceControls(src CatalogSource, tab string) []vfs.LibraryMutation {
 	var fields []vfs.LibraryMutation
 	preset := sourcePreset(src)
 	if preset != "empty" {
-		fields = append(fields, vfs.LibraryMutation{ID: "source", Field: "source", Label: welcomeText("Source", "来源")})
+		fields = append(fields, vfs.LibraryMutation{ID: "source", Field: "source", Label: i18n.T("welcome.catalog.source")})
 	}
 	if preset == "media" {
-		for _, id := range []string{"genre", "region", "decade", "year", "rating", "sort"} {
+		controls := []string{"genre", "region", "decade", "year", "rating", "sort"}
+		if src.ExternalOnly {
+			controls = []string{"decade", "year", "sort"}
+		}
+		for _, id := range controls {
 			fields = append(fields, vfs.LibraryMutation{ID: id, Field: id})
 		}
 	}
@@ -117,7 +121,18 @@ type catalogLayout struct {
 	local    bool
 }
 
+// Home-only providers are available to Home and detail sessions. They should
+// never switch a local library into online mode or appear as a source facet.
 func (w *WelcomeWindow) catalogSources() []CatalogSource {
+	sources := w.allCatalogSources()
+	homeOnly := func(s CatalogSource) bool { return s.Schema.Catalog != nil && s.Schema.Catalog.HomeOnly }
+	if !slices.ContainsFunc(sources, homeOnly) {
+		return sources
+	}
+	return slices.DeleteFunc(slices.Clone(sources), homeOnly)
+}
+
+func (w *WelcomeWindow) allCatalogSources() []CatalogSource {
 	lib, ok := w.deps.Library.(CatalogLibrary)
 	if !ok {
 		return nil
@@ -338,11 +353,15 @@ func (l catalogLayout) controls(cat LibraryCategory) []catalogControl {
 }
 
 func (w *WelcomeWindow) sourceOptions(sources []CatalogSource) []libraryFacetOption {
-	opts := []libraryFacetOption{{indexScope, welcomeText("Indexed only", "仅本地索引")}}
+	opts := []libraryFacetOption{{indexScope, i18n.T("welcome.catalog.indexedOnly")}}
 	seen := map[string]bool{}
 	for _, src := range w.sources() {
 		seen[src.ID] = true
-		opts = append(opts, libraryFacetOption{src.ID, src.Name})
+		name := src.Name
+		if src.Kind.IsStreaming() {
+			name += " ↗"
+		}
+		opts = append(opts, libraryFacetOption{src.ID, name})
 	}
 	for _, src := range sources {
 		if !seen[src.ID] {
@@ -356,6 +375,11 @@ func catalogSortOptions(sources []catalogBinding, scope string) []libraryFacetOp
 	opts := []libraryFacetOption{{string(SortRecentlyAdded), i18n.T("welcome.library.sortAdded")}, {string(SortYear), i18n.T("welcome.library.sortYear")}, {string(SortRating), i18n.T("welcome.library.sortRating")}, {string(SortTitle), i18n.T("welcome.library.sortTitle")}}
 	for _, src := range sources {
 		if scope == src.source.ID && src.source.Schema.Catalog != nil {
+			if src.source.ExternalOnly {
+				opts = slices.DeleteFunc(opts, func(o libraryFacetOption) bool {
+					return o.value == string(SortRecentlyAdded) || o.value == string(SortRating)
+				})
+			}
 			for _, s := range src.source.Schema.Catalog.Sorts {
 				if strings.HasPrefix(s.ID, "sort:") {
 					opts = append(opts, libraryFacetOption{s.ID, firstNonEmptyStr(s.Label, s.ID)})

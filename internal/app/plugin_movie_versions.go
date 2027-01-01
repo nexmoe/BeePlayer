@@ -41,11 +41,27 @@ func (a *Application) playIndexedURL(ctx context.Context, u *url.URL) error {
 }
 
 func (a *Application) playLibraryVersion(ctx context.Context, id, version string) error {
+	return a.playLibraryEpisodeVersion(ctx, id, "", version)
+}
+
+func (a *Application) playLibraryEpisodeVersion(ctx context.Context, id, episode, version string) error {
 	detail, ok := (welcomeLibrary{welcomeBridge{app: a}}).GetDetail(id)
 	if !ok {
 		return fs.ErrNotExist
 	}
-	for _, v := range detail.Versions {
+	versions := detail.Versions
+	if episode != "" {
+		versions = nil
+		for _, season := range detail.Seasons {
+			for _, ep := range season.Episodes {
+				if ep.ID == episode {
+					versions = ep.Versions
+					break
+				}
+			}
+		}
+	}
+	for _, v := range versions {
 		if v.ID != version {
 			continue
 		}
@@ -65,7 +81,7 @@ func (a *Application) playLibraryVersion(ctx context.Context, id, version string
 		}
 		break
 	}
-	return fmt.Errorf("unknown version for this item")
+	return fmt.Errorf("ERR_NOT_FOUND: unknown version for this item or episode")
 }
 
 func filterValues(p *vfs.PluginClassification, id string) []string {

@@ -4,12 +4,14 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
+	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
 // SelectOpt configures optional visual and interactive enhancements on studio.Select / studio.SelectNamed.
 type SelectOpt func(*selectConfig)
 
 type selectConfig struct {
+	tv            TVControls
 	leadingIcon   func(active bool) ui.Element
 	highlighted   func() bool
 	immersive     func() bool
@@ -21,6 +23,11 @@ type selectConfig struct {
 	menuDetail    func(string) string
 	menuRow       func(value, label string)
 	menuSecondary func(string) string
+}
+
+// WithSelectTV binds the choices of a Select with a caller-owned open signal.
+func WithSelectTV(tv TVControls) SelectOpt {
+	return func(c *selectConfig) { c.tv = tv }
 }
 
 // WithSelectOpen shares a caller-owned open signal with ui.SelectBaseOpen so
@@ -80,6 +87,7 @@ func WithSelectMenuRow(render func(value, label string)) SelectOpt {
 // and its floating glass popover menu, providing fluent drop-in method chaining.
 type SelectElement struct {
 	trigger    ui.Element
+	onChange   func()
 	menuLabel  string
 	disabledFn func() bool
 }
@@ -117,6 +125,7 @@ func (el *SelectElement) OnChange(fn func()) *SelectElement {
 	if el == nil {
 		return nil
 	}
+	el.onChange = fn
 	el.trigger.OnChange(fn)
 	return el
 }
@@ -161,29 +170,50 @@ func (el *SelectElement) Element() ui.Element {
 	return el.trigger
 }
 
-// PopoverPanelStyle styles a borderless, floating tvOS glass popover menu.
-func PopoverPanelStyle(colors func() Colors, width float32) s.Attr {
+// StylePopoverPanel applies the shared menu material, layout and motion.
+func StylePopoverPanel(panel ui.Element, colors func() Colors, width float32) ui.Element {
 	colors = ensureStudioColors(colors)
-	return s.Of(
-		s.Width(width),
+	ctx := ui.Current()
+	panel.MaterialFunc(func() ui.Material {
+		sc := colors()
+		tint, opacity := s.Hex("#FFFFFF"), float32(0.56)
+		if sc.Dark {
+			tint, opacity = s.Hex("#1E1E1E"), 0.62
+		}
+		// Controls can use a palette that differs from the window's glass appearance.
+		if sc.Dark != ctx.Theme().Dark {
+			opacity = 0.86
+		}
+		tint = tint.Alpha(opacity)
+		return theme.StyledMaterial(sc.Appearance, theme.PopupGlassMaterial(tint), tint)
+	})
+	if width > 0 {
+		panel.Style(s.Width(width))
+	}
+	return panel.Style(
 		s.Padding(6),
 		s.Radius(16),
 		s.BorderWidth(0),
-		ui.Animate(RowTransition),
 		s.Enter(s.Y(-3), s.Scale(0.98)),
 		s.Exit(s.Opacity(0), s.Y(-3), s.Scale(0.98)),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
-			if sc.Dark {
-				return s.Of(
-					s.Background(s.Hex("#1E1E1E")),
-					s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.56)}),
-				)
+			var bg s.Attr
+			switch sc.Appearance.Material {
+			case "solid":
+				opaque := sc.CardBg
+				opaque.A = 255
+				bg = s.Background(opaque)
+			case "blur":
+				bg = s.Background(sc.CardBg.Alpha(.75))
 			}
-			return s.Of(
-				s.Background(s.Hex("#FFFFFF")),
-				s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(15, 23, 42, 0.14)}),
-			)
+			return s.Of(bg, s.Radius(sc.Appearance.Radius("", 16)), ui.Animate(sc.Appearance.Transition(RowTransition)))
+		}),
+		s.Dynamic(func() s.Attr {
+			if colors().Dark {
+				return s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.56)})
+			}
+			return s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(15, 23, 42, 0.14)})
 		}),
 	)
 }
@@ -427,6 +457,8 @@ func SelectNamed[V ui.ListValue[string]](
 					s.TextColor(sc.TextPrimary),
 					s.Hover(s.Background(hover)),
 					s.Focused(s.Background(activeBg), s.Scale(1.03)),
+					sc.Appearance.Control("input", 38, 14, 19, 13.5),
+					ui.Animate(sc.Appearance.Transition(RowTransition)),
 				)
 			}),
 		).Children(func() {
@@ -434,15 +466,17 @@ func SelectNamed[V ui.ListValue[string]](
 			if cfg.leadingIcon != nil {
 				cfg.leadingIcon(active())
 			}
-			labelSize := s.FontSize(13.5)
+			var labelSize s.Attr
 			if cfg.fontSize != nil {
 				labelSize = s.Dynamic(func() s.Attr { return s.FontSize(cfg.fontSize()) })
+			} else {
+				labelSize = s.Dynamic(func() s.Attr { return s.Of(s.FontSize(13.5), colors().Appearance.Typography(13.5)) })
 			}
 			ui.Text(currentLabel).
 				Role(ui.RoleNone).
 				Style(
-					labelSize,
 					s.FontWeight(s.Medium),
+					labelSize,
 					s.SingleLine(true),
 					s.Ellipsis("…"),
 					s.TextAlign(s.Start),
@@ -461,9 +495,9 @@ func SelectNamed[V ui.ListValue[string]](
 			return SubtleIconColor(dark)
 		}
 		ui.Show(parts.Open, func() {
-			LineIconView(line.ChevronUp(), 12.5, 1.9, chevronColor)
+			themeLineIcon(colors, line.ChevronUp(), 12.5, 1.9, chevronColor)
 		}, func() {
-			LineIconView(line.ChevronDown(), 12.5, 1.9, chevronColor)
+			themeLineIcon(colors, line.ChevronDown(), 12.5, 1.9, chevronColor)
 		})
 	})
 
@@ -488,12 +522,24 @@ func SelectNamed[V ui.ListValue[string]](
 		if menuW > 340 {
 			menuW = 340
 		}
-		panel.Style(PopoverPanelStyle(colors, menuW), s.Gap(2), s.Overflow(s.Scroll))
+		var tvItem func(string, ui.Element, func())
+		if cfg.tv.Popup != nil && cfg.open != nil {
+			tvItem = cfg.tv.Popup(cfg.open)
+			if tvItem != nil {
+				menuW = max(menuW, 340)
+			}
+		}
+		StylePopoverPanel(panel, colors, menuW).Style(s.Gap(2), s.Overflow(s.Scroll))
 		rowHeight := float32(38)
 		if cfg.menuRow != nil {
 			rowHeight = 50
 		} else if cfg.menuSecondary != nil {
 			rowHeight = 48
+		}
+		fontSize := float32(13.5)
+		if tvItem != nil {
+			rowHeight = 60
+			fontSize = BigScreenLayoutTokens(0).Type.Control
 		}
 		renderItem := func(raw string) {
 			val := raw
@@ -501,8 +547,19 @@ func SelectNamed[V ui.ListValue[string]](
 			isSel := func() bool {
 				return selected.Get() == val
 			}
-			parts.Item(val).
-				Label(lbl).
+			row := parts.Item(val)
+			if tvItem != nil {
+				tvItem("option:"+val, row, func() {
+					if selected.Peek() != val {
+						selected.Set(val)
+						if handle.onChange != nil {
+							handle.onChange()
+						}
+					}
+				})
+				row.Style(s.Dynamic(func() s.Attr { return BigScreenFocusPillAttr(colors(), BigScreenLayoutTokens(0)) }))
+			}
+			row.Label(lbl).
 				Style(
 					s.Direction(s.Horizontal),
 					s.Width(s.Fill),
@@ -542,7 +599,7 @@ func SelectNamed[V ui.ListValue[string]](
 				).Children(func() {
 				check := func() {
 					ui.Show(isSel, func() {
-						LineIconView(line.Check(), 14, 2.2, func(bool) s.Color { return colors().Brand })
+						themeLineIcon(colors, line.Check(), 14, 2.2, func(bool) s.Color { return colors().Brand })
 					})
 				}
 				if cfg.menuRow != nil {
@@ -553,7 +610,7 @@ func SelectNamed[V ui.ListValue[string]](
 						Style(
 							s.Grow(1),
 							s.MinWidth(0),
-							s.FontSize(13.5),
+							s.FontSize(fontSize),
 							s.SingleLine(true),
 							s.Ellipsis("…"),
 							s.TextAlign(s.Start),

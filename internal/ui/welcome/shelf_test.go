@@ -1,8 +1,11 @@
 package welcome
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
@@ -83,4 +86,107 @@ func TestHorizontalShelfShadowBleedDoesNotClipOrBlockHeader(t *testing.T) {
 	}
 
 	assertReactiveClean(t, tt)
+}
+
+func TestShelfNavButtonsUseNativeLiquidGlass(t *testing.T) {
+	mat, ok := shelfNavGlassMaterial(false).(glass.Glass)
+	if !ok || mat.Style != glass.Regular || mat.Clarity != 0 || !mat.Interactive || mat.Native {
+		t.Fatalf("shelfNavGlassMaterial(false) = %#v, want Regular Interactive shader glass.Glass", shelfNavGlassMaterial(false))
+	}
+	if got := shelfNavGlassMaterial(true); got != nil {
+		t.Fatalf("shelfNavGlassMaterial(true) = %#v, want nil", got)
+	}
+
+	cfg, _, lib, srcs, dls := makeFullFixture(t)
+	lib.mu.Lock()
+	lib.cont = nil
+	for i := 1; i <= 10; i++ {
+		id := fmt.Sprintf("m-glass-shelf-%02d", i)
+		card := MediaCard{
+			ID:     id,
+			Kind:   MediaMovie,
+			Title:  fmt.Sprintf("Glass Shelf Movie %02d", i),
+			Year:   2020 + (i % 6),
+			Rating: 8.4,
+		}
+		lib.cards = append(lib.cards, card)
+		lib.details[id] = &MediaDetail{MediaCard: card}
+	}
+	lib.mu.Unlock()
+
+	for _, tc := range []struct {
+		name  string
+		theme config.Theme
+	}{
+		{name: "dark", theme: config.ThemeDark},
+		{name: "light", theme: config.ThemeLight},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = cfg.Set(config.KeyThemeMaterial, tc.theme)
+			w := New(WelcomeDeps{
+				Config:    cfg,
+				Library:   lib,
+				Sources:   srcs,
+				Downloads: dls,
+			})
+			tt := ui.NewTester(w.View(), 1080, 2200)
+			t.Cleanup(tt.Close)
+			tt.Frame()
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+
+			rightBtn := findButtonUnclipped(t, tt, "Scroll Right Movies Featured Row")
+			assertDIPNear(t, "padded shelf right margin", 1080-(rightBtn.X+rightBtn.W), studio.ContentPadX, 0.5)
+			if err := tt.Click("Scroll Right Movies Featured Row"); err != nil {
+				t.Fatalf("click Scroll Right Movies Featured Row: %v", err)
+			}
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+			leftBtn := findButtonUnclipped(t, tt, "Scroll Left Movies Featured Row")
+			assertDIPNear(t, "padded shelf left inset from rail", leftBtn.X-SidebarRailWidth, studio.ContentPadX, 0.5)
+
+			// Full-bleed hero shelf (usePagePadX: true) must align its left/right nav buttons
+			// to the exact same header/page margin as padded shelves and the Home Agent capsule.
+			heroRight := findButtonUnclipped(t, tt, "Scroll Right Home Spotlight Strip")
+			assertDIPNear(t, "hero shelf right margin", 1080-(heroRight.X+heroRight.W), studio.ContentPadX, 0.5)
+			assertDIPNear(t, "hero vs padded right X", heroRight.X, rightBtn.X, 0.5)
+			if err := tt.Click("Scroll Right Home Spotlight Strip"); err != nil {
+				t.Fatalf("click Scroll Right Home Spotlight Strip: %v", err)
+			}
+			tt.Advance(400 * time.Millisecond)
+			tt.Frame()
+			heroLeft := findButtonUnclipped(t, tt, "Scroll Left Home Spotlight Strip")
+			assertDIPNear(t, "hero shelf left inset from rail", heroLeft.X-SidebarRailWidth, studio.ContentPadX, 0.5)
+			assertDIPNear(t, "hero vs padded left X", heroLeft.X, leftBtn.X, 0.5)
+
+			// Header Quick Open button and Home Agent desktop inset must share the same trailing edge.
+			quickOpen := findUnclipped(t, tt, "Quick Open")
+			assertDIPNear(t, "shelf vs header right edge", rightBtn.X+rightBtn.W, quickOpen.X+quickOpen.W, 0.5)
+			assertDIPNear(t, "home agent desktop inset", homeAgentDesktopInset, studio.ContentPadX, 0.5)
+
+			glassImg := tt.Image()
+			w.SetReducedGlass(true)
+			tt.Frame()
+			reducedImg := tt.Image()
+
+			for _, btn := range []struct {
+				name string
+				rect ui.Rect
+			}{
+				{name: "right", rect: rightBtn},
+				{name: "left", rect: leftBtn},
+			} {
+				assertDIPNear(t, btn.name+" width", btn.rect.W, shelfNavButtonSize, 0.5)
+				assertDIPNear(t, btn.name+" height", btn.rect.H, shelfNavButtonSize, 0.5)
+				// Sample off-center inside the circular button to avoid the centered chevron stroke.
+				sampleX := int(btn.rect.X + btn.rect.W*0.25)
+				sampleY := int(btn.rect.Y + btn.rect.H*0.25)
+				if glassImg.RGBAAt(sampleX, sampleY) == reducedImg.RGBAAt(sampleX, sampleY) {
+					t.Fatalf("%s shelf nav button pixel at (%d,%d) matched reduced-glass fallback", btn.name, sampleX, sampleY)
+				}
+			}
+
+			assertReactiveClean(t, tt)
+		})
+	}
 }

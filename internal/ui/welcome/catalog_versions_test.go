@@ -3,6 +3,7 @@ package welcome
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -198,20 +199,28 @@ func TestCatalogVersionSelectMatchesHeroActionButtons(t *testing.T) {
 				t.Fatalf("expected compact content-hugging select width for short label Smart, got %.1f", version.W)
 			}
 
-			// Sample surface brightness inside the select pill vs favorite button in light mode.
-			img := tt.Image()
-			sampleLuma := func(x, y int) float64 {
-				c := img.RGBAAt(x, y)
-				return 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
-			}
-			if tc.theme == config.ThemeLight {
-				// Top-center interior of both pills avoids text/icon ink while testing frosted fill.
-				selLuma := sampleLuma(int(version.X+version.W/2), int(version.Y+8))
-				favLuma := sampleLuma(int(favorite.X+favorite.W/2), int(favorite.Y+8))
-				if selLuma < 242 || favLuma < 242 {
-					t.Fatalf("expected bright frosted white glass fill matching favorite button: select=%.1f favorite=%.1f", selLuma, favLuma)
+			glassImage := tt.Image()
+			w.SetReducedGlass(true)
+			tt.Advance(250 * time.Millisecond)
+			fallbackImage := tt.Image()
+			for _, button := range []ui.Rect{play, version, favorite} {
+				x, y := int(button.Center().X), int(button.Y+8)
+				if glassImage.RGBAAt(x, y) == fallbackImage.RGBAAt(x, y) {
+					t.Fatalf("expected Liquid Glass to paint a different surface from the fallback at %+v", button)
 				}
 			}
+			if tc.theme == config.ThemeLight {
+				luma := func(button ui.Rect) float64 {
+					c := glassImage.RGBAAt(int(button.Center().X), int(button.Y+8))
+					return 0.299*float64(c.R) + 0.587*float64(c.G) + 0.114*float64(c.B)
+				}
+				selectLuma, favoriteLuma := luma(version), luma(favorite)
+				if min(selectLuma, favoriteLuma) < 165 || max(selectLuma, favoriteLuma)-min(selectLuma, favoriteLuma) > 12 {
+					t.Fatalf("expected matching light glass surfaces for dark labels: select=%.1f favorite=%.1f", selectLuma, favoriteLuma)
+				}
+			}
+			w.SetReducedGlass(false)
+			tt.Advance(250 * time.Millisecond)
 
 			// Click open and select Smart so the trigger retains focus, verifying height stays locked.
 			if err := tt.Click("Version"); err != nil {
@@ -232,6 +241,103 @@ func TestCatalogVersionSelectMatchesHeroActionButtons(t *testing.T) {
 			assertReactiveClean(t, tt)
 		})
 	}
+}
+
+type incrementalProbeLibrary struct {
+	*stubLibrary
+	reports map[string]func(string, vfs.StreamSize, vfs.StreamNetworkSample)
+	counts  map[string]int
+}
+
+func (f *incrementalProbeLibrary) ProbeVersionDetails(_ context.Context, versions []MediaVersion, report func(string, vfs.StreamSize, vfs.StreamNetworkSample)) {
+	for _, v := range versions {
+		if v.Automatic {
+			report(v.ID, vfs.StreamSize{}, vfs.StreamNetworkSample{})
+			continue
+		}
+		f.reports[v.ID] = report
+		f.counts[v.ID]++
+	}
+}
+
+func TestDetailSourceMenuDuringProbes(t *testing.T) {
+	det := MediaDetail{
+		MediaCard:  MediaCard{ID: "indexed-show", Title: "Show", SourceID: "A", Kind: MediaSeries},
+		SourceKind: SourcePlugin, RemotePath: "ep/1",
+	}
+	det.PlayURL = "auto"
+	site := func(label string) MediaVersion {
+		return MediaVersion{ID: label, Label: label, SourceID: "A", SourceKind: SourcePlugin, Path: det.RemotePath, PlayURL: label}
+	}
+	ep := Episode{ID: "ep1", SeasonNum: 1, EpisodeNum: 1, SourceID: "A", SourceKind: SourcePlugin, RemotePath: det.RemotePath, PlayURL: "auto",
+		Versions: []MediaVersion{site("红牛资源"), site("光速资源"), site("懂片帝")}}
+	det.Seasons = []Season{{Number: 1, Episodes: []Episode{ep}}}
+	f := &incrementalProbeLibrary{
+		stubLibrary: &stubLibrary{details: map[string]*MediaDetail{det.ID: &det}},
+		reports:     make(map[string]func(string, vfs.StreamSize, vfs.StreamNetworkSample)), counts: make(map[string]int),
+	}
+	w := New(WelcomeDeps{Library: f})
+	defer w.Close()
+	w.OpenDetail(det.ID)
+	tt := ui.NewTester(w.View(), 1100, 780)
+	defer tt.Close()
+	tt.Frame()
+	waitUntilWelcome(t, tt, func() bool { return len(f.reports) == 3 }, "background measurements")
+	open := func() {
+		t.Helper()
+		if err := tt.Click(i18n.T("welcome.detail.version")); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+	}
+	open()
+	if err := tt.Focus("光速资源"); err != nil {
+		t.Fatal(err)
+	}
+	// Each result can change the sort order, and artwork or plugin refreshes
+	// can land in the same frame. Reopening a fresh menu would reset focus.
+	for i, name := range []string{"红牛资源", "光速资源", "懂片帝"} {
+		f.reports[name](name, vfs.StreamSize{Resolution: "1080p"}, vfs.StreamNetworkSample{TTFBMillis: 818, BytesPerSecond: int64(i+1) << 20})
+		if i == 1 {
+			f.mu.Lock()
+			ep.Versions = append(ep.Versions, site("量子资源"))
+			det.Seasons = []Season{{Number: 1, Episodes: []Episode{ep}}}
+			f.mu.Unlock()
+			w.Refresh()
+		}
+		if i == 2 {
+			w.bumpPluginRev()
+		}
+		for range 4 {
+			tt.Advance(40 * time.Millisecond)
+			tt.Frame()
+			if !tt.Focused("光速资源") || !tt.HasText("818 ms") {
+				t.Fatalf("menu lost focus or measurements after %s: %v", name, tt.Texts())
+			}
+		}
+	}
+	if !tt.HasExactText("量子资源") || f.reports["量子资源"] == nil {
+		t.Fatal("new site was not added and measured in the open menu")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	f.reports["量子资源"]("量子资源", vfs.StreamSize{Resolution: "1080p"}, vfs.StreamNetworkSample{TTFBMillis: 123, BytesPerSecond: 8 << 20})
+	w.Refresh()
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("量子资源") || tt.HasText("123 ms") {
+		t.Fatal("a late measurement reopened the dismissed menu")
+	}
+	open()
+	want := i18n.Tf("playbackSource.recommendation", map[string]any{"source": "量子资源"})
+	waitUntilWelcome(t, tt, func() bool { return tt.HasExactText(want) && tt.HasText("123 ms") }, "final result on reopen")
+	for id, count := range f.counts {
+		if count != 1 {
+			t.Fatalf("measured %s %d times", id, count)
+		}
+	}
+	assertReactiveClean(t, tt)
 }
 
 type stagedProbeLibrary struct {

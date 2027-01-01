@@ -25,7 +25,7 @@ func (a *Application) openPluginArtwork(id, name string) (*os.File, error) {
 		return nil, fs.ErrInvalid
 	}
 	for _, p := range a.Plugins.Plugins() {
-		if p.Manifest.Identifier != id || !p.Enabled {
+		if p.Manifest.Identifier != id || !p.Available() {
 			continue
 		}
 		// OpenRoot keeps a symlink in the development checkout inside its root.

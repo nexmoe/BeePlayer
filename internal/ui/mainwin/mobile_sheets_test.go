@@ -354,8 +354,13 @@ func TestMobileCenterTransportVisibilityAndActions(t *testing.T) {
 	}
 }
 
-func TestMobileOSCHidesVolumeExposesSpeedSubtitlesAndTouchSliderAt402DIP(t *testing.T) {
-	mw, _, _ := setupMobileSheetTestPlayer(t)
+func TestMobileOSCControlsAndTouchSliderAt402DIP(t *testing.T) {
+	mw, core, _ := setupMobileSheetTestPlayer(t)
+	core.Info.Update(func(s *player.Snapshot) {
+		s.IsNetworkResource = true
+		s.CurrentURL = "https://example.com/movie.m3u8"
+		s.CacheSpeed = 2 * 1024 * 1024
+	})
 	tt := ui.NewTester(mw.EmbeddedView(), 402, 874)
 	defer tt.Close()
 	tt.SetInsets(59, 0, 34, 0)
@@ -367,20 +372,19 @@ func TestMobileOSCHidesVolumeExposesSpeedSubtitlesAndTouchSliderAt402DIP(t *test
 		t.Fatal("expected desktop hover Toggle Mute button hidden on mobile OSC")
 	}
 
-	// 2. Layout guarantees Speed & Subtitles down to 360 DIP with >= 44 DIP touch targets.
+	// 2. Layout guarantees Speed down to 360 DIP with >= 44 DIP touch targets.
 	for _, w := range []float32{360, 402, 466, 874} {
 		lay := ComputeCinemaOSCLayoutForPlatform(w, false, true)
-		if !lay.ShowSpeed || !lay.ShowSubtitles {
-			t.Fatalf("mobile width %.0f: expected ShowSpeed=true and ShowSubtitles=true, got %+v", w, lay)
+		if !lay.ShowSpeed {
+			t.Fatalf("mobile width %.0f: expected ShowSpeed=true, got %+v", w, lay)
 		}
 		if lay.IconBtnSize+2*lay.HitSlop < 44 || lay.PlayBtnSize+2*lay.HitSlop < 44 {
 			t.Fatalf("mobile width %.0f: touch targets < 44 DIP: %+v", w, lay)
 		}
 	}
 
-	// 3. Speed, Subtitles, Playlist, Quick Settings are rendered inside 402 DIP portrait bar,
-	// while the desktop Right-Sidebar Toggle [|] icon is hidden on mobile.
-	for _, label := range []string{"Playback Speed", "Subtitles", "Playlist", "Quick Settings"} {
+	// 3. Network rate, Speed, Playlist, and Quick Settings fit inside the 402 DIP portrait bar.
+	for _, label := range []string{i18n.T("osc.network.label"), "Playback Speed", "Playlist", "Quick Settings"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("expected %q button on 402 DIP mobile OSC bar", label)
@@ -390,6 +394,9 @@ func TestMobileOSCHidesVolumeExposesSpeedSubtitlesAndTouchSliderAt402DIP(t *test
 	if _, hasSidebarToggle := tt.Find("Toggle Sidebar"); hasSidebarToggle {
 		t.Fatal("expected desktop Toggle Sidebar button hidden on mobile OSC")
 	}
+	if _, found := tt.Find("Subtitles"); found {
+		t.Fatal("expected subtitle controls inside Quick Settings")
+	}
 
 	// 4. PlaySlider uses comfortable 32 DIP mobile touch hit height.
 	sliderRect, okSlider := tt.Find("Playback Position")
@@ -398,6 +405,13 @@ func TestMobileOSCHidesVolumeExposesSpeedSubtitlesAndTouchSliderAt402DIP(t *test
 	}
 	if math.Abs(float64(sliderRect.H-32)) > 0.5 {
 		t.Fatalf("mobile PlaySlider height = %.1f, want 32 DIP", sliderRect.H)
+	}
+	rate, _ := tt.Find(i18n.T("osc.network.label"))
+	speed, _ := tt.Find(i18n.T("osc.playbackSpeed"))
+	play, playOK := tt.Find(i18n.T("osc.playOrPause"))
+	if !playOK || play.W < 36 || play.X+play.W > rate.X || rate.X+rate.W > speed.X || rate.Y < sliderRect.Y+sliderRect.H || !tt.HasText("2.00 MiB/s") {
+		t.Fatalf("mobile network rate must fit between play and speed below the timeline: play=%+v rate=%+v speed=%+v timeline=%+v",
+			play, rate, speed, sliderRect)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -685,7 +699,6 @@ func TestMobileTopBarIOSChromeFillFitQuickSettingsMinimizeAndSystemBars(t *testi
 		t.Errorf("owned writes: %v", ow)
 	}
 }
-
 
 func TestMobileSheetLayoutSymmetryAndChineseVideoFillLocalization(t *testing.T) {
 	// 1. Portrait right-side floating drawer on iPhone Duo (669x951) ignores asymmetric

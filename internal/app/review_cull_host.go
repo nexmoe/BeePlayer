@@ -21,6 +21,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/review/export"
 	"github.com/nexmoe/BeePlayer/internal/review/lut"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
@@ -40,9 +41,15 @@ type reviewPoster struct {
 }
 
 const (
-	reviewPosterLimit = 256
 	reviewPosterScale = 20 // 16:9 at 320x180
 )
+
+func reviewPosterLimit() int {
+	if platform.IsMobile() {
+		return 64
+	}
+	return 256
+}
 
 type ReviewCullHost struct {
 	service          *ReviewService
@@ -162,8 +169,7 @@ func (h *ReviewCullHost) ListSources(ctx context.Context) ([]uireview.CullSource
 		if _, server := p.(vfs.MediaServerProvider); server {
 			continue
 		}
-		switch p.Kind() {
-		case vfs.SourceJellyfin, vfs.SourceEmby, vfs.SourcePlex, vfs.SourceFnOS:
+		if p.Kind().IsMediaServer() {
 			continue
 		}
 		name := providerName(p)
@@ -386,7 +392,7 @@ func (h *ReviewCullHost) cachedPoster(key reviewProbeKey) *ui.Bitmap {
 func (h *ReviewCullHost) cachePosterLocked(key reviewProbeKey, bmp *ui.Bitmap) {
 	if existing := h.posters[key]; existing != nil {
 		h.recency.Remove(existing)
-	} else if h.recency.Len() >= reviewPosterLimit {
+	} else if h.recency.Len() >= reviewPosterLimit() {
 		last := h.recency.Back()
 		delete(h.posters, h.recency.Remove(last).(reviewPoster).key)
 	}
@@ -575,9 +581,10 @@ func (h *ReviewCullHost) probeDirectory(parent context.Context, location reviewD
 			submit(func(ctx context.Context) { s.prefetch(ctx, p, files[1]) })
 		}
 		// The visible snapshot retains even evicted bitmaps. On large shoots
-		// size new frames to roughly the same 56 MiB pixel budget as the LRU.
+		// size new frames to roughly the same pixel budget as the LRU.
 		scale := reviewPosterScale
-		for scale > 1 && len(files)*scale*scale > reviewPosterLimit*reviewPosterScale*reviewPosterScale {
+		budget := reviewPosterLimit() * reviewPosterScale * reviewPosterScale
+		for scale > 1 && len(files) > budget/(scale*scale) {
 			scale--
 		}
 		for _, job := range pending {

@@ -73,8 +73,8 @@ func (m *Manager) execute(ctx context.Context, p vfs.Provider, task library.Down
 	_ = m.db.PutDownload(save, task)
 }
 
-func (m *Manager) loadPartial(filename string) (partial, error) {
-	f, err := m.root.Open(filename)
+func (m *Manager) loadPartial(root *os.Root, filename string) (partial, error) {
+	f, err := root.Open(filename)
 	if err != nil {
 		return partial{}, err
 	}
@@ -84,13 +84,13 @@ func (m *Manager) loadPartial(filename string) (partial, error) {
 	return out, err
 }
 
-func (m *Manager) savePartial(filename string, v partial) error {
+func (m *Manager) savePartial(root *os.Root, filename string, v partial) error {
 	temp := filename + "." + rand.Text() + ".tmp"
-	f, err := m.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	defer m.root.Remove(temp)
+	defer root.Remove(temp)
 	err = json.NewEncoder(f).Encode(v)
 	if err == nil {
 		err = f.Sync()
@@ -99,32 +99,36 @@ func (m *Manager) savePartial(filename string, v partial) error {
 	if err != nil {
 		return err
 	}
-	return m.root.Rename(temp, filename)
+	return root.Rename(temp, filename)
 }
 
 func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Download, shared *tokenBucket) error {
+	root, err := m.openRoot(true)
+	if err != nil {
+		return err
+	}
 	final, err := m.relative(task.LocalPath)
 	if err != nil {
 		return err
 	}
-	if err = m.root.MkdirAll(filepath.Dir(final), 0700); err != nil {
+	if err = root.MkdirAll(filepath.Dir(final), 0700); err != nil {
 		return err
 	}
 	stage, metadata, err := stagePaths(task.ID)
 	if err != nil {
 		return err
 	}
-	if err = m.root.MkdirAll(stagingDirectory, 0700); err != nil {
+	if err = root.MkdirAll(stagingDirectory, 0700); err != nil {
 		return err
 	}
-	rec, metaErr := m.loadPartial(metadata)
+	rec, metaErr := m.loadPartial(root, metadata)
 	// Recover a rename committed immediately before a crash or DB failure,
 	// using the durable digest without contacting an offline source.
 	if rec.TaskID == task.ID && rec.SHA256 != "" && rec.DoneBytes == rec.Size {
-		if matches, err := m.matchFile(ctx, final, rec); err != nil {
+		if matches, err := m.matchFile(ctx, root, final, rec); err != nil {
 			return err
 		} else if matches {
-			return m.complete(ctx, task, final, stage, metadata, rec)
+			return m.complete(ctx, root, task, final, stage, metadata, rec)
 		}
 	}
 	e, err := p.Stat(ctx, task.RemotePath)
@@ -140,7 +144,7 @@ func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Do
 		// response is authoritative and is checked again during transfer.
 		pluginObject(&e, task.Route, task.TotalBytes)
 	}
-	if _, err = m.root.Lstat(final); err == nil {
+	if _, err = root.Lstat(final); err == nil {
 		return fs.ErrExist
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -149,7 +153,7 @@ func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Do
 		e.Size >= 0 && rec.ETag == e.ETag && rec.Size == e.Size && rec.DoneBytes >= 0 && rec.DoneBytes <= rec.Size
 	// A regular staging file is always owned by this manager. Reject links
 	// so a pre-existing path cannot change the file we intend to publish.
-	info, statErr := m.root.Lstat(stage)
+	info, statErr := root.Lstat(stage)
 	if statErr == nil && !info.Mode().IsRegular() {
 		return fs.ErrInvalid
 	}
@@ -159,7 +163,7 @@ func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Do
 	if !canResume || info == nil || info.Size() < rec.DoneBytes {
 		rec = partial{TaskID: task.ID, ETag: e.ETag, Size: e.Size}
 	}
-	f, err := m.root.OpenFile(stage, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := root.OpenFile(stage, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
@@ -176,7 +180,7 @@ func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Do
 		if err := f.Sync(); err != nil {
 			return err
 		}
-		if err := m.savePartial(metadata, rec); err != nil {
+		if err := m.savePartial(root, metadata, rec); err != nil {
 			return err
 		}
 		task.DoneBytes, task.TotalBytes = rec.DoneBytes, rec.Size
@@ -233,18 +237,18 @@ func (m *Manager) download(ctx context.Context, p vfs.Provider, task *library.Do
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = m.savePartial(metadata, rec); err != nil {
+	if err = m.savePartial(root, metadata, rec); err != nil {
 		return err
 	}
 	// Enqueued destinations are unique in the DB. A no-replace hard link
 	// also prevents an unrelated file appearing during transfer from being overwritten.
-	if err = m.root.Link(stage, final); err != nil {
+	if err = root.Link(stage, final); err != nil {
 		return err
 	}
-	if err = m.root.Remove(stage); err != nil {
+	if err = root.Remove(stage); err != nil {
 		return err
 	}
-	return m.complete(ctx, task, final, stage, metadata, rec)
+	return m.complete(ctx, root, task, final, stage, metadata, rec)
 }
 
 func hashFile(ctx context.Context, r io.Reader) (string, error) {
@@ -270,8 +274,8 @@ func hashFile(ctx context.Context, r io.Reader) (string, error) {
 	}
 }
 
-func (m *Manager) matchFile(ctx context.Context, name string, rec partial) (bool, error) {
-	info, err := m.root.Lstat(name)
+func (m *Manager) matchFile(ctx context.Context, root *os.Root, name string, rec partial) (bool, error) {
+	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -281,7 +285,7 @@ func (m *Manager) matchFile(ctx context.Context, name string, rec partial) (bool
 	if !info.Mode().IsRegular() || info.Size() != rec.Size {
 		return false, nil
 	}
-	f, err := m.root.Open(name)
+	f, err := root.Open(name)
 	if err != nil {
 		return false, err
 	}
@@ -290,11 +294,11 @@ func (m *Manager) matchFile(ctx context.Context, name string, rec partial) (bool
 	return hash == rec.SHA256, err
 }
 
-func (m *Manager) complete(ctx context.Context, task *library.Download, final, stage, metadata string, rec partial) error {
+func (m *Manager) complete(ctx context.Context, root *os.Root, task *library.Download, final, stage, metadata string, rec partial) error {
 	finished := *task
 	finished.State, finished.Error = StateCompleted, ""
 	finished.DoneBytes, finished.TotalBytes, finished.ETag = rec.Size, rec.Size, rec.ETag
-	info, err := m.root.Lstat(final)
+	info, err := root.Lstat(final)
 	if err != nil {
 		return err
 	}
@@ -316,8 +320,8 @@ func (m *Manager) complete(ctx context.Context, task *library.Download, final, s
 		return err
 	}
 	*task = finished
-	_ = m.root.Remove(stage)
-	_ = m.root.Remove(metadata)
+	_ = root.Remove(stage)
+	_ = root.Remove(metadata)
 	return nil
 }
 

@@ -27,6 +27,7 @@ func TestMiniPlayerPluginUISlots(t *testing.T) {
 	mp := New(core, cfg, beeui.AppActions{})
 	t.Cleanup(mp.Close)
 	mp.SetVideoVisible(true)
+	mp.showArtworkPage()
 
 	reg := pluginui.NewSlotRegistry()
 	sdui := pluginui.NewSDUISurfaceStore()
@@ -95,7 +96,7 @@ func TestMiniPlayerPluginUISlots(t *testing.T) {
 		t.Fatalf("RegisterMutation(miniplayer.artwork.overlay): %v", err)
 	}
 
-	tt := ui.NewTester(mp.View, DefaultWidth, 380)
+	tt := ui.NewTester(mp.View, 390, 700)
 	t.Cleanup(tt.Close)
 
 	if !tt.HasText("Cruising down the neon highway") {
@@ -113,6 +114,20 @@ func TestMiniPlayerPluginUISlots(t *testing.T) {
 	mu.Unlock()
 	if len(got) != 1 || got[0].Action != "toggle-favorite" {
 		t.Fatalf("expected toggle-favorite ActionEvent, got %+v", got)
+	}
+	mp.toggleLyricsPage()
+	tt.Resize(1024, 700)
+	if !tt.HasText("Cruising down the neon highway") || !tt.HasText("HI-RES 24bit") {
+		t.Fatalf("expected music mode to render both plugin slots: %v", tt.Texts())
+	}
+	if err := tt.Click("Favorite Track"); err != nil {
+		t.Fatalf("click Favorite Track in music mode: %v", err)
+	}
+	mu.Lock()
+	got = append(got[:0], actions...)
+	mu.Unlock()
+	if len(got) != 2 || got[1].Action != "toggle-favorite" {
+		t.Fatalf("expected music mode to dispatch the plugin action, got %+v", got)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {

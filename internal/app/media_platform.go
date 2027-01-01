@@ -35,6 +35,7 @@ type mediaPlatform struct {
 	catalog            catalogState
 	workSyncPending    atomic.Bool
 	activatingScrapers atomic.Bool
+	initMu             sync.Mutex
 	once               sync.Once
 	mu                 sync.Mutex
 	err                error
@@ -44,9 +45,6 @@ type mediaPlatform struct {
 	work               sync.WaitGroup
 	sources            vfs.Registry
 	scrapers           library.ScraperRegistry
-	tmdbMu             sync.Mutex
-	omdbMu             sync.Mutex
-	builtinMu          sync.Mutex
 	sourceMu           sync.Mutex
 	syncDeviceMu       sync.Mutex
 	localDeviceOnce    sync.Once
@@ -56,6 +54,7 @@ type mediaPlatform struct {
 	activity           chan struct{}
 	sourceErrors       map[string]error
 	scans              map[string]*sourceScan
+	mcpScans           map[string]*desktopScanJob
 	deletingSources    map[string]bool
 	scanProgress       map[string]library.ScanProgress
 	scanTimes          map[string]time.Time
@@ -100,9 +99,12 @@ func (a *Application) defaultDownloadDir() string {
 
 func (a *Application) ensureMediaPlatform() error {
 	m := &a.media
+	m.initMu.Lock()
+	defer m.initMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed || a.closing.Load() {
+	closed := m.closed || a.closing.Load()
+	m.mu.Unlock()
+	if closed {
 		return fs.ErrClosed
 	}
 	m.once.Do(func() { m.err = a.openMediaPlatform() })
@@ -117,28 +119,27 @@ func (a *Application) openMediaPlatform() (err error) {
 		cancel()
 		return err
 	}
+	var downloads *download.Manager
+	var syncMgr *SyncV2Manager
 	defer func() {
 		if err != nil {
 			cancel()
+			for _, off := range m.settingsOff {
+				off()
+			}
+			m.settingsOff = nil
+			if syncMgr != nil {
+				syncMgr.close()
+			}
+			if downloads != nil {
+				_ = downloads.Close()
+			}
 			_ = db.Close()
 		}
 	}()
 	device, err := a.syncDeviceID()
 	if err != nil {
 		return err
-	}
-	youtube, err := library.NewYouTubeScraper(library.WebVideoScraperOptions{})
-	if err != nil {
-		return err
-	}
-	bilibili, err := library.NewBilibiliScraper(library.WebVideoScraperOptions{})
-	if err != nil {
-		return err
-	}
-	for _, scraper := range []library.ScraperProvider{youtube, bilibili} {
-		if err := m.scrapers.RegisterProvider(scraper); err != nil {
-			return err
-		}
 	}
 	// Bound simultaneous FFmpeg decodes for visible library thumbnails.
 	artworkSlot := make(chan struct{}, max(2, min(4, runtime.NumCPU()/2)))
@@ -203,7 +204,7 @@ func (a *Application) openMediaPlatform() (err error) {
 	if dir == "" {
 		dir = a.defaultDownloadDir()
 	}
-	downloads, err := download.NewManager(ctx, db, &m.sources, download.Options{
+	downloads, err = download.NewManager(ctx, db, &m.sources, download.Options{
 		OnFinished: m.changes.notify, OnProgress: m.changes.notifyProgress,
 		Root: dir, MaxConcurrent: a.Config.Int(config.KeyDownloadConcurrency),
 		GlobalBytesPerSecond: a.downloadRate(),
@@ -213,7 +214,6 @@ func (a *Application) openMediaPlatform() (err error) {
 		return err
 	}
 
-	m.ctx, m.cancel = ctx, cancel
 	m.sourceMu.Lock()
 	m.sourceErrors = make(map[string]error)
 	m.liveSources = make(map[string]library.Source)
@@ -222,17 +222,30 @@ func (a *Application) openMediaPlatform() (err error) {
 	m.scanProgress = make(map[string]library.ScanProgress)
 	m.scanTimes = make(map[string]time.Time)
 	m.sourceMu.Unlock()
-	a.VFSRegistry, a.LibraryDB, a.Downloads = &m.sources, db, downloads
-	a.Library = library.NewService(db, a.VFSRegistry, &m.scrapers, artwork, library.ScrapeQueueOptions{
+
+	lib := library.NewService(db, &m.sources, &m.scrapers, artwork, library.ScrapeQueueOptions{
 		LanguageFunc: a.scrapeLanguage,
 		PriorityFunc: a.scraperPriority,
 	})
-	a.Library.Scanner.Probe = a.probeLibraryMedia
-	a.DownloadResolver = &download.Resolver{DB: db}
-	a.SyncV2, err = newSyncV2Manager(a, device, a.syncFactory)
+	lib.Scanner.Probe = a.probeLibraryMedia
+	resolver := &download.Resolver{DB: db}
+	syncMgr, err = newSyncV2Manager(a, db, device, a.syncFactory)
 	if err != nil {
 		return err
 	}
+
+	m.mu.Lock()
+	if m.closed || a.closing.Load() {
+		m.mu.Unlock()
+		return fs.ErrClosed
+	}
+	m.ctx, m.cancel = ctx, cancel
+	a.VFSRegistry, a.LibraryDB, a.Downloads = &m.sources, db, downloads
+	a.Library = lib
+	a.DownloadResolver = resolver
+	a.SyncV2 = syncMgr
+	m.mu.Unlock()
+	downloads.Wake()
 	for _, key := range []config.Key{config.KeyTmdbMirrorURL, config.KeyTmdbImageMirrorURL, config.KeyAppLanguage} {
 		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(config.Key, any) {
 			if mygo.App.IsReady() {
@@ -249,7 +262,7 @@ func (a *Application) openMediaPlatform() (err error) {
 			a.configureTMDB()
 		}
 	}))
-	if mygo.App.IsReady() {
+	if mygo.App.IsReady() || a.startupAsync.Load() {
 		go a.configureTMDB()
 		go a.configureOMDb()
 	} else {
@@ -263,20 +276,9 @@ func (a *Application) openMediaPlatform() (err error) {
 			a.configureOMDb()
 		}
 	}))
-	for _, key := range []config.Key{
-		config.KeyScraperDoubanEnabled, config.KeyDoubanMirrorURL,
-		config.KeyScraperBangumiEnabled, config.KeyScraperTVmazeEnabled, config.KeyScraperITunesEnabled,
-		config.KeyBangumiMirrorURL, config.KeyScraperPriority,
-	} {
-		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(changed config.Key, _ any) {
-			// The queue reads priority directly from the current preferences.
-			if changed != config.KeyScraperPriority {
-				a.configureBuiltinScrapers(changed)
-			}
-			m.changes.notify()
-		}))
-	}
-	a.configureBuiltinScrapers()
+	m.settingsOff = append(m.settingsOff, a.Config.Subscribe(config.KeyScraperPriority, func(config.Key, any) {
+		m.changes.notify()
+	}))
 	for _, key := range []config.Key{config.KeyDownloadConcurrency, config.KeyDownloadSpeedLimitKB, config.KeyDownloadPauseDuringPlayback} {
 		m.settingsOff = append(m.settingsOff, a.Config.Subscribe(key, func(config.Key, any) {
 			downloads.SetLimits(a.Config.Int(config.KeyDownloadConcurrency), a.downloadRate())
@@ -299,6 +301,9 @@ func (a *Application) openMediaPlatform() (err error) {
 			m.welcomeIndex.scheduleRebuild(a, urgent)
 		}
 	})
+	if a.startupAsync.Load() {
+		m.welcomeIndex.setAsyncMode(true)
+	}
 	if m.welcomeIndex.useAsync(a) {
 		m.welcomeIndex.scheduleRebuild(a, true)
 	}
@@ -326,77 +331,11 @@ func (a *Application) scraperPriority() []string {
 	return strings.Split(a.Config.String(config.KeyScraperPriority), ",")
 }
 
-func (a *Application) configureBuiltinScrapers(changed ...config.Key) {
-	m := &a.media
-	m.builtinMu.Lock()
-	defer m.builtinMu.Unlock()
-	for _, builtin := range []struct {
-		id          string
-		enabled     config.Key
-		mirror      config.Key
-		newProvider func() (library.ScraperProvider, error)
-	}{
-		{library.DoubanID, config.KeyScraperDoubanEnabled, config.KeyDoubanMirrorURL, func() (library.ScraperProvider, error) {
-			return library.NewDouban(library.DoubanOptions{BaseURL: a.Config.String(config.KeyDoubanMirrorURL)})
-		}},
-		{library.BangumiID, config.KeyScraperBangumiEnabled, config.KeyBangumiMirrorURL, func() (library.ScraperProvider, error) {
-			return library.NewBangumi(library.BangumiOptions{BaseURL: a.Config.String(config.KeyBangumiMirrorURL)})
-		}},
-		{library.TVmazeID, config.KeyScraperTVmazeEnabled, "", func() (library.ScraperProvider, error) {
-			return library.NewTVmaze(library.TVmazeOptions{})
-		}},
-		{library.ITunesID, config.KeyScraperITunesEnabled, "", func() (library.ScraperProvider, error) {
-			return library.NewITunes(library.ITunesOptions{})
-		}},
-	} {
-		if len(changed) > 0 && !slices.Contains(changed, builtin.enabled) && !slices.Contains(changed, builtin.mirror) {
-			continue
-		}
-		if !a.Config.Bool(builtin.enabled) {
-			_ = m.scrapers.UnregisterProvider(builtin.id)
-			continue
-		}
-		provider, err := builtin.newProvider()
-		if err != nil {
-			mediaWarning("configure "+builtin.id, err)
-			continue
-		}
-		mediaWarning("register "+builtin.id, m.scrapers.ReplaceProvider(provider))
-	}
-}
-
 func (a *Application) configureTMDB() bool {
 	if a.closing.Load() {
 		return false
 	}
-	m := &a.media
-	m.tmdbMu.Lock()
-	defer m.tmdbMu.Unlock()
-	if a.closing.Load() {
-		return false
-	}
-	key, err := a.Secrets.Get(config.TMDBAPIKeySecret)
-	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
-		mediaWarning("read TMDB credential", err)
-		return false
-	}
-	if strings.TrimSpace(string(key)) == "" {
-		m.scrapers.UnregisterProvider(library.TMDBID)
-		return false
-	}
-	provider, err := library.NewTMDB(library.TMDBOptions{
-		APIKey:       string(key),
-		BaseURL:      a.Config.String(config.KeyTmdbMirrorURL),
-		ImageBaseURL: a.Config.String(config.KeyTmdbImageMirrorURL),
-		Language:     a.scrapeLanguage(),
-	})
-	if err != nil {
-		mediaWarning("configure TMDB", err)
-		return false
-	}
-	err = m.scrapers.ReplaceProvider(provider)
-	mediaWarning("register TMDB", err)
-	return err == nil
+	return a.providers.Refresh(library.TMDBID)
 }
 
 // reloadTMDB also handles credential changes saved directly by Settings.
@@ -470,32 +409,7 @@ func (a *Application) configureOMDb() bool {
 	if a.closing.Load() {
 		return false
 	}
-	m := &a.media
-	m.omdbMu.Lock()
-	defer m.omdbMu.Unlock()
-	if a.closing.Load() {
-		return false
-	}
-	key, err := a.Secrets.Get(config.OMDBAPIKeySecret)
-	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
-		mediaWarning("read OMDb credential", err)
-		return false
-	}
-	if strings.TrimSpace(string(key)) == "" {
-		_ = m.scrapers.UnregisterProvider(library.OMDbID)
-		return false
-	}
-	provider, err := library.NewOMDb(library.OMDbOptions{
-		APIKey:  string(key),
-		BaseURL: a.Config.String(config.KeyOmdbMirrorURL),
-	})
-	if err != nil {
-		mediaWarning("configure OMDb", err)
-		return false
-	}
-	err = m.scrapers.ReplaceProvider(provider)
-	mediaWarning("register OMDb", err)
-	return err == nil
+	return a.providers.Refresh(library.OMDbID)
 }
 
 func (a *Application) reloadOMDb() {
@@ -590,7 +504,14 @@ func (a *Application) registeredScraperNames() []string {
 	for _, scraper := range a.Library.ScrapeQueue.OrderedProviders() {
 		kinds := scraper.Kinds()
 		if slices.Contains(kinds, "movie") || slices.Contains(kinds, "series") {
-			names = append(names, scraper.Name())
+			name := scraper.Name()
+			if owner, ok := scraper.(interface{ PluginID() string }); ok && a.Plugins != nil {
+				// Startup scripts may register before the UI language is changed.
+				if p := a.Plugins.Plugin(owner.PluginID()); p != nil && strings.HasPrefix(p.Manifest.Name, "$t:") {
+					name = p.Text(a.effectiveLocale(), p.Manifest.Name)
+				}
+			}
+			names = append(names, name)
 		}
 	}
 	return names
@@ -823,7 +744,12 @@ func (a *Application) GlobalScrapeProgress() (library.ScanProgress, bool) {
 func (a *Application) runMediaPlatform() {
 	m := &a.media
 	a.refreshPlaybackActivity()
-	a.mediaBackground(func(ctx context.Context) { a.restoreSources(ctx, a.automaticScanAllowed()) })
+	a.mediaBackground(func(ctx context.Context) {
+		if err := a.waitStartupPlugins(ctx); err != nil && ctx.Err() != nil {
+			return
+		}
+		a.restoreSources(ctx, a.automaticScanAllowed())
+	})
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -906,7 +832,7 @@ func (a *Application) collectLocalPlayingSessions() []welcome.ActivePlaybackSess
 		if core == nil {
 			continue
 		}
-		s := core.Info.Snapshot()
+		s := core.Info.Published()
 		if s.State != model.StatePlaying && s.State != model.StatePaused {
 			continue
 		}
@@ -1076,7 +1002,11 @@ func (a *Application) gateway() (*vfs.Gateway, error) {
 	}
 	if a.VFSGateway == nil {
 		var err error
-		a.VFSGateway, err = vfs.NewGateway(vfs.GatewayOptions{CacheBytes: 64 << 20})
+		cacheBytes := 64 << 20
+		if platform.IsMobile() {
+			cacheBytes = 16 << 20
+		}
+		a.VFSGateway, err = vfs.NewGateway(vfs.GatewayOptions{CacheBytes: cacheBytes})
 		if err != nil {
 			return nil, err
 		}
@@ -1136,10 +1066,21 @@ func (a *Application) closeMediaPlatform() error {
 	m := &a.media
 	m.mu.Lock()
 	m.closed = true
-	if m.cancel != nil {
-		m.cancel()
-	}
+	cancel := m.cancel
 	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	// Wait for any in-flight initialization to finish publishing or aborting
+	// before draining workers and closing resources.
+	m.initMu.Lock()
+	m.mu.Lock()
+	cancel = m.cancel
+	m.mu.Unlock()
+	m.initMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	m.catalog.clear()
 	m.work.Wait()
 	if a.SyncV2 != nil {

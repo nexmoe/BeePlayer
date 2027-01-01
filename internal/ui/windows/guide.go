@@ -19,50 +19,6 @@ type GuidePage struct {
 	Highlights  []string
 }
 
-// DefaultGuidePages defines BeePlayer's onboarding / release highlights slides.
-var DefaultGuidePages = []GuidePage{
-	{
-		Icon:        "play",
-		Title:       "Welcome to BeePlayer",
-		Description: "A fast, cross-platform media player powered by libmpv.",
-		Highlights: []string{
-			"Hardware-accelerated 4K HDR playback with zero-copy GPU rendering",
-			"Consistent Liquid Glass UI across macOS, Windows, and Linux",
-			"Full mpv keybindings and input.conf compatibility",
-		},
-	},
-	{
-		Icon:        "layout",
-		Title:       "Dual Sidebars & Quick Settings",
-		Description: "Dock Quick Settings, Playlist & Chapters, or Plugin panels on either edge of your player.",
-		Highlights: []string{
-			"Instant aspect ratio, crop, rotation, and 5-band Video Equalizer",
-			"10-band Audio Equalizer with presets and live delay tuning",
-			"Primary & secondary subtitles with online subtitle search",
-		},
-	},
-	{
-		Icon:        "music",
-		Title:       "Zero-Interruption Music Mode",
-		Description: "Switch seamlessly between the full player window and the compact MiniPlayer without pausing audio or video.",
-		Highlights: []string{
-			"Compact 300×72 frameless player with hover controls",
-			"Toggleable album artwork or live video preview",
-			"Expandable playlist drawer shared with the main sidebar",
-		},
-	},
-	{
-		Icon:        "plugins",
-		Title:       "BeePlayer Plugin System",
-		Description: "Extend BeePlayer with JavaScript plugins, custom sidebar panels, and online subtitle providers.",
-		Highlights: []string{
-			"Sandboxed pure-Go JS runtime with granular permissions",
-			"Embedded plugin sidebar views and developer tools",
-			"Built-in Inspector, Filters, History, and live Log Viewer",
-		},
-	},
-}
-
 func defaultGuidePages() []GuidePage {
 	return []GuidePage{
 		{
@@ -126,7 +82,7 @@ type GuideWindow struct {
 func NewGuideWindow(cfg *config.Store, pages ...GuidePage) *GuideWindow {
 	custom := len(pages) > 0
 	if !custom {
-		pages = DefaultGuidePages
+		pages = defaultGuidePages()
 	}
 	return &GuideWindow{
 		cfg:         cfg,

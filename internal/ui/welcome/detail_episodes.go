@@ -281,6 +281,10 @@ func initialEpisodePageForSeason(season *Season, desc bool) int {
 }
 
 func filterSeasonEpisodes(ordered []Episode, rawQuery string) (matches []Episode, totalMatches int) {
+	return filterSeasonEpisodesWithPinyin(ordered, rawQuery, "")
+}
+
+func filterSeasonEpisodesWithPinyin(ordered []Episode, rawQuery, pinyin string) (matches []Episode, totalMatches int) {
 	q := strings.TrimSpace(rawQuery)
 	if q == "" || len(ordered) == 0 {
 		return nil, 0
@@ -351,7 +355,7 @@ func filterSeasonEpisodes(ordered []Episode, rawQuery string) (matches []Episode
 		if strings.Contains(strings.ToLower(ep.Title), qLower) ||
 			strings.Contains(strings.ToLower(ep.Overview), qLower) ||
 			strings.Contains(epCode, qLower) ||
-			strings.Contains(strconv.Itoa(ep.EpisodeNum), qLower) {
+			strings.Contains(strconv.Itoa(ep.EpisodeNum), qLower) || tvPinyinMatch(ep.Title, pinyin) {
 			totalMatches++
 			if len(matches) < episodeSearchMaxResults {
 				matches = append(matches, ep)
@@ -379,6 +383,7 @@ func episodeProgressPct(ep Episode) float32 {
 // with more than largeEpisodeThreshold episodes (e.g. 40, 120, 1286 episodes).
 func (w *WelcomeWindow) renderLargeSeasonEpisodes(
 	viewCtx context.Context,
+	stills *episodeStillHistory,
 	det *MediaDetail,
 	activeSeason *Season,
 	paginating bool,
@@ -388,6 +393,14 @@ func (w *WelcomeWindow) renderLargeSeasonEpisodes(
 	if activeSeason == nil || len(activeSeason.Episodes) == 0 {
 		return
 	}
+	// Search the same timeline shown by the toolbar, including any newly
+	// loaded catalog episodes that are absent from the local library cache.
+	w.tvSearchSeason.Set(activeSeason)
+	ui.OnCleanup(func() {
+		if w.tvSearchSeason.Peek() == activeSeason {
+			w.tvSearchSeason.Set(nil)
+		}
+	})
 
 	var targetEp *Episode
 	if seasonHasAnyWatchActivity(activeSeason) {
@@ -428,7 +441,7 @@ func (w *WelcomeWindow) renderLargeSeasonEpisodes(
 								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
 							)
 						}
-						w.renderEpisodeCollection(viewCtx, det, activeSeason, matches, targetEp, viewMode, false, scraping, colors)
+						w.renderEpisodeCollection(viewCtx, stills, det, activeSeason, matches, targetEp, viewMode, false, scraping, colors)
 					})
 					return
 				}
@@ -450,10 +463,29 @@ func (w *WelcomeWindow) renderLargeSeasonEpisodes(
 					if len(ranges) > 1 {
 						w.renderEpisodeRangeBar(det.ID, activeSeason.Number, ranges, pageIdx, targetEp, colors)
 					}
-					w.renderEpisodeCollection(viewCtx, det, activeSeason, activeRange.episodes, targetEp, viewMode, showTrailing, scraping, colors)
+					w.renderEpisodeCollection(viewCtx, stills, det, activeSeason, activeRange.episodes, targetEp, viewMode, showTrailing, scraping, colors)
 				})
 			})
 		})
+}
+
+func (w *WelcomeWindow) episodePillSize() s.Attr {
+	return s.Dynamic(func() s.Attr {
+		if tk := w.layoutTokens(); tk.BigScreen {
+			h := tk.Chrome.TabPillHeight
+			return s.Of(s.Height(h), s.MinHeight(h), s.Radius(h/2))
+		}
+		return s.Attr{}
+	})
+}
+
+func (w *WelcomeWindow) episodeToolbarFont(size float32) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		if tk := w.layoutTokens(); tk.BigScreen {
+			return s.FontSize(tk.Type.Meta)
+		}
+		return s.FontSize(size)
+	})
 }
 
 func (w *WelcomeWindow) renderLargeEpisodeToolbar(
@@ -486,14 +518,9 @@ func (w *WelcomeWindow) renderLargeEpisodeToolbar(
 			).Children(func() {
 			inp := ui.TextInputBase(w.detailEpisodeQuery).
 				Search().
-				Placeholder(i18n.T("welcome.detail.epSearchPlaceholder")).
-				OnTextKey(func(k ui.TextKey) bool {
-					if k.Key == ui.KeyEscape && k.Mods == 0 && k.Text() != "" {
-						k.SetText("")
-						return true
-					}
-					return false
-				})
+				Placeholder(i18n.T("welcome.detail.epSearchPlaceholder"))
+			w.registerTVInput(w.currentFocusScope(), "episode-search", inp, w.detailEpisodeQuery, false, nil)
+			w.bindTVSearchKeys(inp)
 			inp.Label("Detail Episode Search")
 
 			inp.Style(
@@ -522,6 +549,11 @@ func (w *WelcomeWindow) renderLargeEpisodeToolbar(
 						}
 					}
 					widthAttr := s.Width(204)
+					if tk := w.layoutTokens(); tk.BigScreen {
+						h := tk.Chrome.TabPillHeight
+						widthAttr = s.Of(s.Width(tk.Chrome.SearchWidth), s.Height(h), s.MinHeight(h), s.Radius(h/2),
+							s.Padding(3, 12, 3, 32), s.FontSize(tk.Type.Body), studio.BigScreenFocusPillAttr(sc, tk))
+					}
 					if isCompactLayout() && !isFoldableUnfoldedPortrait() {
 						widthAttr = s.Width(s.Fill)
 					}
@@ -556,7 +588,7 @@ func (w *WelcomeWindow) renderLargeEpisodeToolbar(
 					})
 				})
 
-				ui.Show(func() bool { return w.detailEpisodeQuery.Get() != "" }, func() {
+				ui.Show(func() bool { return !w.isBigScreen() && w.detailEpisodeQuery.Get() != "" }, func() {
 					ui.Box().Style(
 						s.Position(s.Absolute),
 						s.Top(0),
@@ -597,6 +629,13 @@ func (w *WelcomeWindow) renderLargeEpisodeToolbar(
 					})
 				})
 			})
+			// Place the TV clear action beside the input so the D-pad can
+			// reach it without moving the text caret.
+			ui.Show(func() bool { return w.isBigScreen() && w.detailEpisodeQuery.Get() != "" }, func() {
+				w.tvButton("episode-clear", w.clearEpisodeSearch).Label("Clear Episode Search").Style(tvTactileIconBtnStyle(colors)).Children(func() {
+					welcomeLineIcon("x", 18, 2.1, studio.PrimaryIconColor)
+				})
+			})
 		})
 
 		// Right cluster: Watched summary + Sort Order + View Mode switcher
@@ -610,7 +649,7 @@ func (w *WelcomeWindow) renderLargeEpisodeToolbar(
 							"watched": watchedCount,
 							"total":   len(activeSeason.Episodes),
 						})).Style(
-							s.FontSize(12),
+							w.episodeToolbarFont(12),
 							s.FontWeight(s.Medium),
 							s.FontFeatures("tnum"),
 							s.SingleLine(true),
@@ -620,19 +659,17 @@ func (w *WelcomeWindow) renderLargeEpisodeToolbar(
 				}
 
 				// Sort order pill (Asc / Desc)
-				ui.ButtonBase().
-					FocusRing(false).
-					Label("Detail Episode Sort Order").
-					OnClick(func() {
-						next := !w.detailEpisodeDesc.Peek()
-						w.detailEpisodeDesc.Set(next)
-						w.detailEpisodePage.Set(0)
-					}).
+				w.tvButton("episode-sort", func() {
+					next := !w.detailEpisodeDesc.Peek()
+					w.detailEpisodeDesc.Set(next)
+					w.detailEpisodePage.Set(0)
+				}).FocusRing(false).Label("Detail Episode Sort Order").
 					Style(
 						s.Height(32),
 						s.MinHeight(32),
 						s.Padding(0, 11),
 						s.Radius(16),
+						w.episodePillSize(),
 						s.BorderWidth(0),
 						s.Align(s.Center),
 						s.Justify(s.Center),
@@ -667,7 +704,7 @@ func (w *WelcomeWindow) renderLargeEpisodeToolbar(
 						ui.Row().Role(ui.RoleNone).Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 							welcomeLineIcon(iconName, 12.5, 2.0, studio.PrimaryIconColor)
 							ui.Text(lbl).Role(ui.RoleNone).Style(
-								s.FontSize(12),
+								w.episodeToolbarFont(12),
 								s.FontWeight(s.Medium),
 								s.SingleLine(true),
 								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
@@ -704,6 +741,7 @@ func (w *WelcomeWindow) renderEpisodeViewModeToggle(eps []Episode, colors func()
 			s.Padding(3),
 			s.Gap(2),
 			s.Radius(16),
+			w.episodePillSize(),
 			s.Align(s.Center),
 			s.NoShrink(true),
 			s.Dynamic(func() s.Attr {
@@ -716,17 +754,20 @@ func (w *WelcomeWindow) renderEpisodeViewModeToggle(eps []Episode, colors func()
 		).Children(func() {
 		for _, ch := range choices {
 			choice := ch
-			ui.ButtonBase().
-				FocusRing(false).
-				Label(choice.label).
-				Tooltip(choice.tooltip).
-				OnClick(func() {
-					w.detailEpisodeView.Set(choice.mode)
-				}).
+			w.tvButton("episode-view:"+choice.mode, func() {
+				w.detailEpisodeView.Set(choice.mode)
+			}).FocusRing(false).Label(choice.label).Tooltip(choice.tooltip).
 				Style(
 					s.Width(28),
 					s.Height(26),
 					s.Radius(13),
+					s.Dynamic(func() s.Attr {
+						if tk := w.layoutTokens(); tk.BigScreen {
+							h := tk.Chrome.TabPillHeight - 6
+							return s.Of(s.Width(h), s.Height(h), s.Radius(h/2))
+						}
+						return s.Attr{}
+					}),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Cursor(s.CursorPointer),
@@ -813,6 +854,7 @@ func (w *WelcomeWindow) renderEpisodeRangeBar(
 					Label("Detail Episode Range Strip").
 					Scrollbars(false).
 					TrackScroll(scroll).
+					OnScroll(w.shelfScrollHandler(scroll, w.scrollFor("detail"))).
 					Style(s.Width(s.Fill), s.Overflow(s.ScrollX)).
 					Children(func() {
 						ui.Row().
@@ -821,46 +863,48 @@ func (w *WelcomeWindow) renderEpisodeRangeBar(
 								for _, r := range ranges {
 									chunk := r
 									isActive := chunk.index == activePage
-									ui.ButtonBase().
-										FocusRing(false).
-										Label("Episode Range "+chunk.label).
-										OnClick(func() {
-											w.detailEpisodePage.Set(chunk.index)
-										}).
-										Style(
-											s.Height(28),
-											s.MinHeight(28),
-											s.Padding(0, 11),
-											s.Radius(14),
-											s.BorderWidth(0),
-											s.Align(s.Center),
-											s.Justify(s.Center),
-											s.Gap(5),
-											s.NoShrink(true),
-											s.Cursor(s.CursorPointer),
-											ui.Animate(studio.RowTransition),
-											s.Dynamic(func() s.Attr {
-												sc := colors()
-												if isActive {
-													return s.Of(
-														s.Background(sc.PrimaryBg),
-														s.TextColor(sc.PrimaryText),
-													)
-												}
-												if sc.Dark {
-													return s.Of(
-														s.Background(s.RGBA(255, 255, 255, 0.07)),
-														s.TextColor(sc.TextSecondary),
-														s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13)), s.TextColor(sc.TextPrimary)),
-													)
-												}
+									choose := func() { w.detailEpisodePage.Set(chunk.index) }
+									btn := ui.ButtonBase().FocusRing(false).Label("Episode Range " + chunk.label).OnClick(choose)
+									btn.Style(
+										s.Dynamic(func() s.Attr {
+											if tk := w.layoutTokens(); tk.BigScreen {
+												return s.Height(tk.Chrome.TabPillHeight)
+											}
+											return s.Of(s.Height(28), s.MinHeight(28))
+										}),
+										s.Padding(0, 11),
+										s.Radius(14),
+										s.BorderWidth(0),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Gap(5),
+										s.NoShrink(true),
+										s.Cursor(s.CursorPointer),
+										ui.Animate(studio.RowTransition),
+										s.Dynamic(func() s.Attr {
+											sc := colors()
+											if isActive {
 												return s.Of(
-													s.Background(s.RGBA(15, 23, 42, 0.045)),
-													s.TextColor(sc.TextSecondary),
-													s.Hover(s.Background(s.RGBA(15, 23, 42, 0.09)), s.TextColor(sc.TextPrimary)),
+													s.Background(sc.PrimaryBg),
+													s.TextColor(sc.PrimaryText),
 												)
-											}),
-										).Children(func() {
+											}
+											if sc.Dark {
+												return s.Of(
+													s.Background(s.RGBA(255, 255, 255, 0.07)),
+													s.TextColor(sc.TextSecondary),
+													s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13)), s.TextColor(sc.TextPrimary)),
+												)
+											}
+											return s.Of(
+												s.Background(s.RGBA(15, 23, 42, 0.045)),
+												s.TextColor(sc.TextSecondary),
+												s.Hover(s.Background(s.RGBA(15, 23, 42, 0.09)), s.TextColor(sc.TextPrimary)),
+											)
+										}),
+									)
+									w.bindTVTab(btn, "episode-range:"+strconv.Itoa(chunk.index), func() bool { return isActive }, choose, colors)
+									btn.Children(func() {
 										if chunk.hasTarget {
 											ui.Box().Role(ui.RoleNone).Style(
 												s.Width(5),
@@ -873,7 +917,12 @@ func (w *WelcomeWindow) renderEpisodeRangeBar(
 											)
 										}
 										ui.Text(chunk.label).Role(ui.RoleNone).Style(
-											s.FontSize(12),
+											s.Dynamic(func() s.Attr {
+												if tk := w.layoutTokens(); tk.BigScreen {
+													return s.FontSize(tk.Type.Meta)
+												}
+												return s.FontSize(12)
+											}),
 											s.FontFeatures("tnum"),
 											s.SingleLine(true),
 											s.FontWeight(func() s.Weight {
@@ -897,36 +946,37 @@ func (w *WelcomeWindow) renderEpisodeRangeBar(
 					})
 
 				// Compact left/right stepper buttons for long range strips (desktop only)
-				ui.Show(func() bool { return !isCompactLayout() && scroll.X() > shelfEdgeEpsilon }, func() {
-					renderCompactRangeArrow("Scroll Left Episode Ranges", "chevron-left", s.Left(0), func() { step(-260) }, colors)
+				ui.Show(func() bool { return !w.isBigScreen() && !isCompactLayout() && scroll.X() > shelfEdgeEpsilon }, func() {
+					w.renderCompactRangeArrow("Scroll Left Episode Ranges", "chevron-left", s.Left(0), func() { step(-260) }, colors)
 				})
 				ui.Show(func() bool {
-					if isCompactLayout() {
+					if w.isBigScreen() || isCompactLayout() {
 						return false
 					}
 					maxX := scroll.MaxX()
 					return maxX > shelfEdgeEpsilon && scroll.X() < maxX-shelfEdgeEpsilon
 				}, func() {
-					renderCompactRangeArrow("Scroll Right Episode Ranges", "chevron-right", s.Right(0), func() { step(260) }, colors)
+					w.renderCompactRangeArrow("Scroll Right Episode Ranges", "chevron-right", s.Right(0), func() { step(260) }, colors)
 				})
 			})
 
 		// Locate current/next-up episode pill when it lives on another page
 		if targetEp != nil && targetPage >= 0 && targetPage != activePage {
-			ui.ButtonBase().
-				FocusRing(false).
-				Label("Locate Current Episode").
-				OnClick(func() {
-					w.detailEpisodePage.Set(targetPage)
-					if maxX := scroll.MaxX(); maxX > 0 {
-						scroll.ScrollTo(min(maxX, max(float32(0), float32(targetPage)*82-120)), 0, shelfScrollAnimation)
-					}
-				}).
+			w.tvButton("episode-locate", func() {
+				if w.isBigScreenPeek() {
+					w.rememberFocus(w.currentFocusScope(), fmt.Sprintf("episode:S%02dE%02d", targetEp.SeasonNum, targetEp.EpisodeNum))
+				}
+				w.detailEpisodePage.Set(targetPage)
+				if maxX := scroll.MaxX(); maxX > 0 {
+					scroll.ScrollTo(min(maxX, max(float32(0), float32(targetPage)*82-120)), 0, shelfScrollAnimation)
+				}
+			}).FocusRing(false).Label("Locate Current Episode").
 				Style(
 					s.Height(28),
 					s.MinHeight(28),
 					s.Padding(0, 10),
 					s.Radius(14),
+					w.episodePillSize(),
 					s.BorderWidth(0),
 					s.Align(s.Center),
 					s.Justify(s.Center),
@@ -954,7 +1004,7 @@ func (w *WelcomeWindow) renderEpisodeRangeBar(
 				ui.Text(i18n.Tf("welcome.detail.epLocateCurrent", map[string]any{
 					"episode": targetEp.EpisodeNum,
 				})).Role(ui.RoleNone).Style(
-					s.FontSize(11.5),
+					w.episodeToolbarFont(11.5),
 					s.FontWeight(s.Semibold),
 					s.FontFeatures("tnum"),
 					s.SingleLine(true),
@@ -972,15 +1022,19 @@ func (w *WelcomeWindow) renderEpisodeRangeBar(
 				labels[k] = r.label
 			}
 			selSig := ui.NewSignal(strconv.Itoa(activePage))
-			studio.SelectNamed(selSig, vals, func(k string) string {
+			open := ui.NewSignal(false)
+			picker := studio.SelectNamed(selSig, vals, func(k string) string {
 				if lbl, ok := labels[k]; ok {
 					return lbl
 				}
 				return k
-			}, colors, studio.WithSelectMenuMinWidth(136)).
+			}, colors, studio.WithSelectMenuMinWidth(136), studio.WithSelectOpen(open),
+				studio.WithSelectTV(studio.TVControls{Popup: w.bindTVMenu})).
 				Label("Detail Episode Range Select").
 				Tooltip(i18n.T("welcome.detail.epRangeSelect")).
-				Style(s.Height(28), s.MinHeight(28), s.NoShrink(true)).
+				Style(s.Height(28), s.MinHeight(28), s.NoShrink(true), w.episodePillSize(), s.Dynamic(func() s.Attr {
+					return studio.BigScreenFocusPillAttr(colors(), w.layoutTokens())
+				})).
 				OnChange(func() {
 					if idx, err := strconv.Atoi(selSig.Peek()); err == nil && idx >= 0 && idx < len(ranges) {
 						w.detailEpisodePage.Set(idx)
@@ -989,48 +1043,45 @@ func (w *WelcomeWindow) renderEpisodeRangeBar(
 						}
 					}
 				})
+			picker.Element().OnKey(w.tvKey)
+			w.registerFocusElement(w.currentFocusScope(), "episode-picker", picker.Element(), false, func() { open.Set(true) })
 		}
 	})
 }
 
-func renderCompactRangeArrow(label, iconName string, sideAttr s.Attr, onClick func(), colors func() studio.Colors) {
+func (w *WelcomeWindow) renderCompactRangeArrow(label, iconName string, sideAttr s.Attr, onClick func(), colors func() studio.Colors) {
 	ui.ButtonBase().
 		FocusRing(false).
 		Label(label).
 		OnClick(onClick).
+		MaterialFunc(func() ui.Material {
+			return shelfNavGlassMaterial(w.isReducedGlass())
+		}).
 		Style(
 			s.Position(s.Absolute),
-			s.Top(1),
+			s.Top(0),
 			sideAttr,
 			s.ZIndex(4),
-			s.Width(26),
-			s.Height(26),
-			s.Radius(13),
-			s.BorderWidth(1),
+			s.Width(28),
+			s.Height(28),
+			s.Radius(14),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Cursor(s.CursorPointer),
 			ui.Animate(studio.RowTransition),
+			s.Enter(s.Opacity(0), s.Scale(0.9)),
+			s.Exit(s.Opacity(0), s.Scale(0.9)),
 			s.Dynamic(func() s.Attr {
-				sc := colors()
-				return s.Of(
-					s.Background(sc.CardBg.Alpha(0.95)),
-					s.BorderColor(sc.CardBorder),
-					s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: sc.Shadow}),
-					s.Hover(s.Background(sc.CardBg), s.BorderColor(sc.WellHoverBorder)),
-				)
+				return shelfNavGlassStyle(colors(), w.isReducedGlass())
 			}),
 		).Children(func() {
-		welcomeLineIcon(iconName, 13, 2.0, studio.PrimaryIconColor)
+		welcomeLineIcon(iconName, 14, 2.0, studio.PrimaryIconColor)
 	})
-}
-
-func (w *WelcomeWindow) episodeGridArtwork(ctx context.Context, keys ...string) *ui.Signal[artworkSlot] {
-	return w.loadRankedArtwork(ctx, nil, keys)
 }
 
 func (w *WelcomeWindow) renderEpisodeCollection(
 	viewCtx context.Context,
+	stills *episodeStillHistory,
 	det *MediaDetail,
 	activeSeason *Season,
 	episodes []Episode,
@@ -1112,7 +1163,7 @@ func (w *WelcomeWindow) renderEpisodeCollection(
 				seasonPoster = activeSeason.PosterKey
 			}
 			ui.For(visibleCards, func(ic indexedCardEp) int { return ic.idx }, func(ic indexedCardEp) {
-				art := w.episodeGridArtwork(viewCtx, ic.ep.StillKey, seasonBackdrop, det.BackdropKey, seasonPoster, det.PosterKey)
+				art := w.episodeArtwork(viewCtx, stills, ic.ep, nil, seasonBackdrop, det.BackdropKey, seasonPoster, det.PosterKey)
 				w.renderEpisodeCardSized(det, ic.ep, art, true, scraping, colors)
 			})
 			ui.Show(func() bool { return limit.Get() < len(episodes) || showTrailing }, func() {
@@ -1263,14 +1314,13 @@ func (w *WelcomeWindow) renderEpisodeNumberTile(
 	progressPct := episodeProgressPct(ep)
 
 	var tileBtn ui.Element
-	tileBtn = ui.ButtonBase().
+	tileBtn = w.tvButton("episode:"+epCode, func() {
+		w.capturePlayerLaunchOrigin(tileBtn, 10)
+		w.playEpisode(&ep)
+	}).
 		FocusRing(false).
 		Label(epCode+" "+epTitle).
 		Tooltip(episodeTooltipText(ep)).
-		OnClick(func() {
-			w.capturePlayerLaunchOrigin(tileBtn, 10)
-			w.playEpisode(&ep)
-		}).
 		Style(
 			s.Position(s.Relative),
 			s.Width(s.Fill),
@@ -1417,6 +1467,30 @@ func (w *WelcomeWindow) renderEpisodeNumberTile(
 	_ = det
 }
 
+func (w *WelcomeWindow) episodeContextMenu(det *MediaDetail, ep Episode, epCode string, play func()) func(*ui.Menu) {
+	return func(m *ui.Menu) {
+		m.Item(i18n.T("welcome.spotlight.playNow")).OnClick(play)
+		if det == nil {
+			return
+		}
+		if det.ID != "" && ep.ID != "" && w.deps.Library != nil {
+			watchLabel := i18n.T("welcome.detail.markWatched")
+			if ep.Watched {
+				watchLabel = i18n.T("welcome.detail.markUnwatched")
+			}
+			m.Item(watchLabel).OnClick(func() {
+				_ = w.deps.Library.MarkWatched(det.ID, ep.ID, !ep.Watched)
+				w.Refresh()
+			})
+		}
+		if req, available := w.selectedDownload(det, &ep, epCode); available {
+			m.Item(i18n.T("welcome.detail.download")).OnClick(func() {
+				w.enqueueDetailDownload(req)
+			})
+		}
+	}
+}
+
 func (w *WelcomeWindow) renderEpisodeCompactRow(
 	det *MediaDetail,
 	ep Episode,
@@ -1501,31 +1575,15 @@ func (w *WelcomeWindow) renderEpisodeCompactRow(
 			}),
 		).Children(func() {
 		var rowBtn ui.Element
-		rowBtn = ui.ButtonBase().
+		play := func() {
+			w.capturePlayerLaunchOrigin(rowBtn, 10)
+			w.playEpisode(&ep)
+		}
+		rowBtn = w.tvButton("episode:"+epCode, play).
 			FocusRing(false).
 			Label(epCode+" "+epTitle).
 			Tooltip(episodeTooltipText(ep)).
-			OnClick(func() {
-				w.capturePlayerLaunchOrigin(rowBtn, 10)
-				w.playEpisode(&ep)
-			}).
-			ContextMenu(func(m *ui.Menu) {
-				epCopy := ep
-				m.Item(i18n.T("welcome.spotlight.playNow")).OnClick(func() {
-					w.capturePlayerLaunchOrigin(rowBtn, 10)
-					w.playEpisode(&epCopy)
-				})
-				if det != nil && det.ID != "" && epCopy.ID != "" && w.deps.Library != nil {
-					watchLabel := i18n.T("welcome.detail.markWatched")
-					if epCopy.Watched {
-						watchLabel = i18n.T("welcome.detail.markUnwatched")
-					}
-					m.Item(watchLabel).OnClick(func() {
-						_ = w.deps.Library.MarkWatched(det.ID, epCopy.ID, !epCopy.Watched)
-						w.Refresh()
-					})
-				}
-			}).
+			ContextMenu(w.episodeContextMenu(det, ep, epCode, play)).
 			Style(
 				s.Width(s.Fill),
 				s.Height(s.Fill),
@@ -1625,8 +1683,7 @@ func (w *WelcomeWindow) renderEpisodeCompactRow(
 					}
 				})
 
-			// Subtle trailing status when not hovered
-			ui.Show(func() bool { return !hovered.Get() && (ep.Watched || ep.IsOffline || ep.IsDownloading) }, func() {
+			if ep.Watched || ep.IsOffline || ep.IsDownloading {
 				ui.Row().Role(ui.RoleNone).Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
 					if ep.IsOffline || ep.IsDownloading {
 						ui.Box().Role(ui.RoleNone).Style(
@@ -1645,89 +1702,7 @@ func (w *WelcomeWindow) renderEpisodeCompactRow(
 						welcomeLineIcon("check", 12, 2.2, detailPositiveIconColor)
 					}
 				})
-			})
-		})
-
-		// Hover quick actions (Mark Watched / Download)
-		ui.Show(func() bool { return hovered.Get() }, func() {
-			ui.Row().
-				Style(
-					s.Position(s.Absolute),
-					s.Right(8),
-					s.Top(0),
-					s.Bottom(0),
-					s.ZIndex(3),
-					s.Gap(4),
-					s.Align(s.Center),
-				).Children(func() {
-				watchLabel := i18n.T("welcome.detail.markWatched")
-				if ep.Watched {
-					watchLabel = i18n.T("welcome.detail.markUnwatched")
-				}
-				ui.ButtonBase().
-					FocusRing(false).
-					Label(watchLabel+" "+epCode).
-					Tooltip(watchLabel).
-					OnClick(func() {
-						if w.deps.Library != nil {
-							_ = w.deps.Library.MarkWatched(det.ID, ep.ID, !ep.Watched)
-							w.Refresh()
-						}
-					}).
-					Style(
-						s.Width(24),
-						s.Height(24),
-						s.Radius(6),
-						s.BorderWidth(1),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
-						s.Dynamic(func() s.Attr {
-							sc := colors()
-							return s.Of(
-								s.Background(sc.CardBg.Alpha(0.95)),
-								s.BorderColor(sc.CardBorder),
-								s.Hover(s.Background(sc.HoverBg), s.BorderColor(sc.WellHoverBorder)),
-							)
-						}),
-					).Children(func() {
-					welcomeLineIcon("check", 12, 2.0, func(dark bool) s.Color {
-						if ep.Watched {
-							return colors().Positive
-						}
-						return studio.PrimaryIconColor(dark)
-					})
-				})
-
-				if req, available := w.selectedDownload(det, &ep, epCode); available {
-					ui.ButtonBase().
-						FocusRing(false).
-						Label(i18n.T("welcome.detail.download")+" "+epCode).
-						Tooltip(i18n.T("welcome.detail.download")).
-						OnClick(func() {
-							w.enqueueDetailDownload(req)
-						}).
-						Style(
-							s.Width(24),
-							s.Height(24),
-							s.Radius(6),
-							s.BorderWidth(1),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Cursor(s.CursorPointer),
-							s.Dynamic(func() s.Attr {
-								sc := colors()
-								return s.Of(
-									s.Background(sc.CardBg.Alpha(0.95)),
-									s.BorderColor(sc.CardBorder),
-									s.Hover(s.Background(sc.HoverBg), s.BorderColor(sc.WellHoverBorder)),
-								)
-							}),
-						).Children(func() {
-						welcomeLineIcon("download", 12, 1.9, studio.PrimaryIconColor)
-					})
-				}
-			})
+			}
 		})
 
 		// Bottom 2.5px progress bar
@@ -1758,8 +1733,15 @@ func (w *WelcomeWindow) renderEpisodeCompactRow(
 	})
 }
 
+func (w *WelcomeWindow) clearEpisodeSearch() {
+	w.detailEpisodeQuery.Set("")
+	if w.isBigScreenPeek() {
+		w.focusTVControl("episode-search")
+	}
+}
+
 func (w *WelcomeWindow) renderEpisodeEmptySearch(colors func() studio.Colors) {
-	emptystate.Render(emptystate.Config{
+	w.renderEmptyState(emptystate.Config{
 		Label:        "Detail Episode Search Empty",
 		Illustration: emptystate.SearchIllustration(),
 		Title:        i18n.T("welcome.detail.epNoMatch"),
@@ -1768,7 +1750,7 @@ func (w *WelcomeWindow) renderEpisodeEmptySearch(colors func() studio.Colors) {
 		Actions: []emptystate.Action{{
 			Label:     i18n.T("welcome.detail.epClearSearch"),
 			AriaLabel: "Clear Episode Search Empty",
-			OnClick:   func() { w.detailEpisodeQuery.Set("") },
+			OnClick:   w.clearEpisodeSearch,
 		}},
 	})
 }

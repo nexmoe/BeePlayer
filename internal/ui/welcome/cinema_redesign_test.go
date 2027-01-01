@@ -59,6 +59,7 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 
 	// Enrich fixture with rich scraped metadata matching reference layouts
 	lib.mu.Lock()
+	lib.scraperStatus = &ScraperStatusView{} // No configured scraper or pending media to prompt for.
 	lib.cards[0].Genres = []string{"Sci-Fi", "Adventure"}
 	lib.cards[0].Countries = []string{"US"}
 	lib.cards[0].Status = "Released"
@@ -122,8 +123,8 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 	assertDIPNear(t, "home.hero.Y", hero.Y, 0, tol)
 	assertDIPNear(t, "home.hero.W", hero.W, 1200, 1.0)
 	assertDIPNear(t, "home.spotTitle.X", spotTitle.X, wantHomeX, tol)
-	if spotTitle.Y < 170 {
-		t.Errorf("expected generous top whitespace above Spotlight Title (Y >= 170), got %.1f", spotTitle.Y)
+	if spotTitle.Y < 240 {
+		t.Errorf("expected generous top whitespace above Spotlight Title (Y >= 240), got %.1f", spotTitle.Y)
 	}
 	assertDIPNear(t, "home.contHeading.X", contHeading.X, wantHomeX, tol)
 	assertDIPNear(t, "home.card1.X", card1.X, wantHomeX, tol)
@@ -148,6 +149,11 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 			t.Errorf("expected single-row Home shelf %q", wantShelf)
 		}
 	}
+	recentHeader := findUnclipped(t, tt, "Section Header Recently Added")
+	recentRow := findUnclipped(t, tt, "Recently Added Row")
+	movieSection := findUnclipped(t, tt, "Home Library movies")
+	assertDIPNear(t, "Home Hero to Recently Added", recentHeader.Y-(hero.Y+hero.H), 48, tol)
+	assertDIPNear(t, "Recently Added to Movies", movieSection.Y-(recentRow.Y+recentRow.H-shelfShadowBleedBottom), 48, tol)
 
 	// ZERO-CLS verification: switching from a rich library Continue item (with overview/rating) to a local file
 	// (no rating, short subtitle) must NOT shift Section Title Continue Watching.Y or Continue Watching Row.Y!
@@ -236,6 +242,8 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 	}
 
 	// 2a. Clicking a poster card opens Video Detail with a NON-LINEAR spring transition & Magic Move Cover Morph!
+	w.scrollFor(NavHome).ScrollTo(0, 150)
+	tt.Frame()
 	sevPoster := findButtonUnclipped(t, tt, "Severance")
 	tt.ClickAt(ui.Point{X: sevPoster.X + sevPoster.W/2, Y: sevPoster.Y + sevPoster.H/2})
 	tt.Frame()
@@ -290,9 +298,7 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 	assertDIPNear(t, "detail.hero.W", detHero.W, 1200, 1.0)
 	assertDIPNear(t, "detail.back.X (flush with content rail)", detBack.X, wantDetailX, tol)
 	assertDIPNear(t, "detail.title.X", detTitle.X, wantDetailX, tol)
-	if detTitle.Y < 180 {
-		t.Errorf("expected generous top whitespace above Detail Hero Title (Y >= 180), got %.1f", detTitle.Y)
-	}
+	assertDIPNear(t, "Home and Detail title top alignment", detTitle.Y, spotTitle.Y, .5)
 	assertDIPNear(t, "detail.meta1.X", detMeta1.X, wantDetailX, tol)
 	assertDIPNear(t, "detail.meta2.X", detMeta2.X, wantDetailX, tol)
 	assertDIPNear(t, "detail.status.X", detStatus.X, wantDetailX, tol)
@@ -300,6 +306,8 @@ func TestHomeExpandingShowcaseAndDetailSidebarHiddenLeftAlignment(t *testing.T) 
 	assertDIPNear(t, "detail.actions.X", detActions.X, wantDetailX, tol)
 	assertDIPNear(t, "detail.playBtn.X", detPlay.X, wantDetailX, tol)
 	assertDIPNear(t, "detail.seasonTabs.X", detSeasonTabs.X, wantDetailX, tol)
+	seasonStrip := findUnclipped(t, tt, "Detail Season Tabs Strip")
+	assertDIPNear(t, "Detail Hero to Seasons", seasonStrip.Y-(detHero.Y+detHero.H), 48, tol)
 
 	for _, wantText := range []string{"Drama • Crime", "2026-", "IMDb", "6.2", "Ongoing", "56m", "Brazil", "S1 E2"} {
 		if !tt.HasText(wantText) {
@@ -1209,6 +1217,9 @@ func TestDetailSeasonSwitchUpdatesMetadataCastAndArtwork(t *testing.T) {
 	if v1.BackdropKey != "s1-backdrop" || v1.PosterKey != "s1-poster" {
 		t.Fatalf("Season 1 artwork = (%q, %q), want (s1-backdrop, s1-poster)", v1.BackdropKey, v1.PosterKey)
 	}
+	if got := w.detailBackdrop.Peek().artKey; got != "s1e1-still" {
+		t.Fatalf("Season 1 Hero artwork = %q, want s1e1-still", got)
+	}
 
 	// Switch to Season 2 tab: hero title, year, rating, overview, runtime, cast, file footer, Play CTA, and artwork must all update!
 	if err := tt.Click("第 2 季"); err != nil {
@@ -1230,10 +1241,25 @@ func TestDetailSeasonSwitchUpdatesMetadataCastAndArtwork(t *testing.T) {
 	if v2.PosterKey != "s2-poster" || v2.BackdropKey != "" {
 		t.Fatalf("Season 2 artwork = (%q, %q), want (\"\", s2-poster)", v2.BackdropKey, v2.PosterKey)
 	}
+	if got := w.detailBackdrop.Peek().artKey; got != "s2e1-still" {
+		t.Fatalf("Season 2 Hero artwork = %q, want s2e1-still", got)
+	}
 	w.playDetailMediaForSeason(v2, s2)
 	if len(played) != 1 || played[0] != "play://s2e1" {
 		t.Fatalf("Season 2 Play CTA played %v, want [play://s2e1]", played)
 	}
+
+	lib.mu.Lock()
+	updated := lib.details["s-edge"]
+	updated.Seasons = slices.Clone(updated.Seasons)
+	updated.Seasons[1].Episodes = slices.Clone(updated.Seasons[1].Episodes)
+	updated.Seasons[1].Episodes[0].StillKey = ""
+	lib.mu.Unlock()
+	w.Refresh()
+	waitUntilWelcome(t, tt, func() bool {
+		art := w.detailBackdrop.Peek()
+		return art.artKey == "s2-poster" && art.ambientFallback
+	}, "Season 2 Hero falls back to its season poster")
 
 	// Switch back to Season 1: all info must revert cleanly.
 	if err := tt.Click("第 1 季"); err != nil {
@@ -1364,7 +1390,6 @@ func TestHomeSpotlightMetaRowNoWrapOrClipWithMultiRatings(t *testing.T) {
 					Ratings: []MediaRating{
 						{Source: "douban", Value: 9.2, Scale: 10},
 						{Source: "bangumi", Value: 7.5, Scale: 10},
-						{Source: "tvmaze", Value: 6.5, Scale: 10},
 						{Source: "tmdb", Value: 8.1, Scale: 10},
 					},
 				},
@@ -1397,9 +1422,8 @@ func TestHomeSpotlightMetaRowNoWrapOrClipWithMultiRatings(t *testing.T) {
 				want, rect.X, rect.X+rect.W, row.X, row.X+row.W)
 		}
 	}
-	// Compact spotlight caps ratings to top 2 so TVmaze does not overflow the single-line row.
-	if _, ok := tt.Find("TVmaze"); ok {
-		t.Fatalf("Compact Spotlight Meta Row should cap ratings to top 2, unexpectedly found TVmaze")
+	if _, ok := tt.Find("TMDB"); ok {
+		t.Fatalf("Compact Spotlight Meta Row should cap ratings to top 2, unexpectedly found TMDB")
 	}
 }
 
@@ -1759,11 +1783,11 @@ func TestRatingPlatformURL(t *testing.T) {
 			want:   "https://bgm.tv/subject/309311",
 		},
 		{
-			name:   "tvmaze",
+			name:   "retired TVmaze rating",
 			source: "tvmaze",
 			kind:   MediaSeries,
 			ids:    map[string]string{"tvmaze": "25"},
-			want:   "https://www.tvmaze.com/shows/25",
+			want:   "",
 		},
 		{
 			name:   "rotten tomatoes unsupported",
@@ -1891,13 +1915,16 @@ func TestDetailRatingBadgesClickOpensPlatformPage(t *testing.T) {
 		t.Fatalf("movie opened URLs = %v, want %v", opened, wantMovie)
 	}
 
-	// Series ratings: TMDB uses /tv/{id}, TVmaze uses /shows/{id}, and Bangumi updates per season.
+	// TMDB links to the series page and Bangumi updates per season.
 	opened = nil
 	w.OpenDetail("s-edge")
 	tt.Frame()
 	tt.Frame()
 
-	for _, clickText := range []string{"BGM", "TMDB", "TVmaze"} {
+	if _, ok := tt.Find("8.1"); ok {
+		t.Fatal("detail displayed the legacy TVmaze score")
+	}
+	for _, clickText := range []string{"BGM", "TMDB"} {
 		if err := tt.Click(clickText); err != nil {
 			t.Fatalf("click %q on series S1: %v", clickText, err)
 		}
@@ -1916,7 +1943,6 @@ func TestDetailRatingBadgesClickOpensPlatformPage(t *testing.T) {
 	wantSeries := []string{
 		"https://bgm.tv/subject/309311",
 		"https://www.themoviedb.org/tv/1002",
-		"https://www.tvmaze.com/shows/42",
 		"https://bgm.tv/subject/513878",
 	}
 	if !slices.Equal(opened, wantSeries) {
@@ -2015,6 +2041,10 @@ func TestDetailHorizontalShelvesBleedUnderSidebarRail(t *testing.T) {
 	stillsShelf := findUnclipped(t, tt, "Detail Stills Row")
 	assertDIPNear(t, "detail.stillsShelf.X", stillsShelf.X, 0, tol)
 	assertDIPNear(t, "detail.stillsShelf.W", stillsShelf.W, 1200, tol)
+	castHeader := findUnclipped(t, tt, "Section Header Cast & Crew")
+	stillsHeader := findUnclipped(t, tt, "Section Header Stills")
+	assertDIPNear(t, "Episodes to Cast & Crew", castHeader.Y-(epShelf.Y+epShelf.H-shelfShadowBleedBottom), 48, tol)
+	assertDIPNear(t, "Cast & Crew to Stills", stillsHeader.Y-(castShelf.Y+castShelf.H-shelfShadowBleedBottom), 48, tol)
 
 	// 3. Floating sidebar rail remains interactive (ZIndex 5 > Detail Stage ZIndex 4) while Detail is open.
 	if err := tt.Click("Library"); err != nil {

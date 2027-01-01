@@ -374,6 +374,10 @@ func BrandLogoMark(size float32) ui.Element {
 		)
 }
 
+// BrandAppIconPNG provides the embedded icon for offscreen exports. Each
+// worker decodes its own bitmap so it never shares the window's texture cache.
+func BrandAppIconPNG() []byte { return brandAppIconPNG }
+
 // BrandAppIconBitmap returns the lazily decoded rounded-square BeePlayer app icon bitmap.
 func BrandAppIconBitmap() *ui.Bitmap {
 	brandAppIconOnce.Do(func() {

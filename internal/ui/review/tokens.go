@@ -10,6 +10,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
+	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
 // ProHUDTokens captures BeePlayer's calibrated Color-Neutral Dark Room palette:
@@ -318,15 +319,12 @@ func HUDPillStyle(active bool, accent s.Color) s.Attr {
 	)
 }
 
-// HUDPopoverPanelStyle styles a calibrated Dark Room Pro HUD popover panel.
-func HUDPopoverPanelStyle(width float32) s.Attr {
-	return s.Of(
+func styleHUDPopoverPanel(panel ui.Element, width float32) ui.Element {
+	return panel.Material(theme.PopupGlassMaterial(DarkHUD.SurfacePopover.Alpha(0.76))).Style(
 		s.Width(width),
 		s.Padding(11),
 		s.Radius(9),
-		s.BorderWidth(1),
-		s.Background(DarkHUD.SurfacePopover),
-		s.BorderColor(DarkHUD.BorderSubtle),
+		s.BorderWidth(0),
 		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: DarkHUD.Shadow}),
 		s.Gap(9),
 	)

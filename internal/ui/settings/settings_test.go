@@ -53,15 +53,14 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 	})
 
 	pages := w.Pages()
-	if len(pages) != 13 {
-		t.Fatalf("expected 13 settings pages, got %d", len(pages))
+	if len(pages) != 12 {
+		t.Fatalf("expected 12 settings pages, got %d", len(pages))
 	}
 	wantPages := []struct {
 		id    string
 		group string
 	}{
 		{PageGeneral, ""},
-		{PageLibrary, ""},
 		{PagePlayback, "Playback"},
 		{PageVideo, "Playback"},
 		{PageAudio, "Playback"},
@@ -84,18 +83,28 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 	}
 
 	// Backward-compatible redirects:
-	// SelectPage(PageUI/PageSync/"cloud-sync") -> PageGeneral, SelectPage(PageDownloads) -> PageLibrary,
-	// SelectPage(PageKeyBindings) -> PageControl, SelectPage(PageNetwork/PageUtilities) -> PageAdvanced.
+	// SelectPage(PageUI/PageSync/"cloud-sync") -> PageGeneral, SelectPage(PageLibrary) -> PagePlugin (Scrapers),
+	// SelectPage(PageDownloads/PageNetwork/PageUtilities) -> PageAdvanced, SelectPage(PageKeyBindings) -> PageControl.
 	w.SelectPage(PageVideo)
 	w.SelectPage(PageUI)
 	if got := w.selectedPage.Peek(); got != PageGeneral {
 		t.Errorf("SelectPage(PageUI) selected %q, want %q", got, PageGeneral)
 	}
-	w.SelectPage(PageDownloads)
-	if got := w.selectedPage.Peek(); got != PageLibrary {
-		t.Errorf("SelectPage(PageDownloads) selected %q, want %q", got, PageLibrary)
-	}
 	w.SelectPage(PageLibrary)
+	if got := w.selectedPage.Peek(); got != PagePlugin {
+		t.Errorf("SelectPage(PageLibrary) selected %q, want %q", got, PagePlugin)
+	}
+	if got := w.pluginState.storeCategory.Peek(); got != storeCategoryScraper {
+		t.Errorf("SelectPage(PageLibrary) storeCategory = %d, want %d", got, storeCategoryScraper)
+	}
+	w.SelectPage(PageDownloads)
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Errorf("SelectPage(PageDownloads) selected %q, want %q", got, PageAdvanced)
+	}
+	if got := w.selectedSec.Peek(); got != sectionID(PageAdvanced, "Offline Downloads") {
+		t.Errorf("SelectPage(PageDownloads) selectedSec = %q, want %q", got, sectionID(PageAdvanced, "Offline Downloads"))
+	}
+	w.SelectPage(PageVideo)
 	w.SelectPage(PageSync)
 	if got := w.selectedPage.Peek(); got != PageGeneral {
 		t.Errorf("SelectPage(PageSync) selected %q, want %q", got, PageGeneral)
@@ -103,7 +112,7 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 	if got := w.selectedSec.Peek(); got != sectionID(PageGeneral, "Cloud Sync") {
 		t.Errorf("SelectPage(PageSync) selectedSec = %q, want %q", got, sectionID(PageGeneral, "Cloud Sync"))
 	}
-	w.SelectPage(PageLibrary)
+	w.SelectPage(PageVideo)
 	w.SelectPage("cloud-sync")
 	if got := w.selectedPage.Peek(); got != PageGeneral {
 		t.Errorf("SelectPage(\"cloud-sync\") selected %q, want %q", got, PageGeneral)
@@ -167,10 +176,8 @@ func TestAll11PagesPresentAndSearchable(t *testing.T) {
 	}{
 		{"allow multiple player windows", PageGeneral},
 		{"always float on top", PageGeneral},
-		{"auto-scan media library", PageLibrary},
-		{"tmdb api key", PageLibrary},
-		{"download directory", PageLibrary},
-		{"concurrent downloads", PageLibrary},
+		{"download directory", PageAdvanced},
+		{"concurrent downloads", PageAdvanced},
 		{"seek intervals", PagePlayback},
 		{"picture in picture", PagePlayback},
 		{"tone mapping", PageVideo},
@@ -663,7 +670,6 @@ func TestSidebarFlatWithoutSecondarySubmenus(t *testing.T) {
 
 	wantCategories := []string{
 		"General",
-		"Library",
 		"Playback", "Video", "Audio", "Subtitles", "Controls & Shortcuts",
 		"Storage", "Associations",
 		"AI Assistant", "Plugins", "Advanced", "About",
@@ -996,14 +1002,14 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				}
 				assertDIPNear(t, "sidebarGroup("+g+").Left", grpRect.X, wantIconBoxX, tol)
 			}
-			// Standalone General and Library sit above the first named group header ("Playback") with breathing room.
-			msPillInfoTop, okMS := tt.AccessByRole(ui.RoleButton, "Library")
+			// Standalone General sits above the first named group header ("Playback") with breathing room.
+			genPillInfoTop, okGen := tt.AccessByRole(ui.RoleButton, "General")
 			pbGrpTop, okPB := tt.Find("Sidebar Group Label Playback")
-			if !okMS || !okPB {
-				t.Fatal("missing Library pill or Playback group header")
+			if !okGen || !okPB {
+				t.Fatal("missing General pill or Playback group header")
 			}
-			if gap := pbGrpTop.Y - (msPillInfoTop.UnclippedBounds.Y + msPillInfoTop.UnclippedBounds.H); gap < 10 {
-				t.Errorf("breathing room between Library pill and Playback group header = %.2f DIP, want >= 10 DIP", gap)
+			if gap := pbGrpTop.Y - (genPillInfoTop.UnclippedBounds.Y + genPillInfoTop.UnclippedBounds.H); gap < 10 {
+				t.Errorf("breathing room between General pill and Playback group header = %.2f DIP, want >= 10 DIP", gap)
 			}
 			for _, page := range w.Pages() {
 				pillInfo, ok := tt.AccessByRole(ui.RoleButton, page.Title)
@@ -1341,8 +1347,7 @@ func TestSettingsPixelAlignment(t *testing.T) {
 				cardIdx string
 				rowIcon string
 			}{
-				{PageLibrary, "Scanning & Sources", "0", "Library overview"},
-				{PageLibrary, "Offline Downloads", "0", "Download directory"},
+				{PageAdvanced, "Offline Downloads", "0", "Download directory"},
 				{PagePlayback, "Window & Speed", "0", "Initial window size & position"},
 				{PageKeyBindings, "Configuration", "0", "Profiles & Shortcuts"},
 				{PageStorage, "Clear Cache", "0", "Artwork & poster cache"},
@@ -1605,7 +1610,6 @@ func TestSettingsLiveLocaleSwitchingAndLanguageSelector(t *testing.T) {
 			}
 		}
 		for _, page := range []struct{ id, titleKey string }{
-			{PageLibrary, "settings.library.title"},
 			{PageControl, "settings.control.mergedTitle"},
 			{PageAssociations, "settings.associations.title"},
 			{PageStorage, "settings.storage.title"},
@@ -1698,7 +1702,7 @@ func TestOpeningSettingsDoesNotPersistUntouchedDefaults(t *testing.T) {
 	tt := ui.NewTester(w.View(), 960, 820)
 	t.Cleanup(tt.Close)
 
-	for _, page := range []string{PageGeneral, PageLibrary, PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl, PageAdvanced} {
+	for _, page := range []string{PageGeneral, PagePlayback, PageVideo, PageAudio, PageSubtitles, PageControl, PageAdvanced} {
 		w.SelectPage(page)
 		tt.Frame()
 	}
@@ -1848,31 +1852,42 @@ func TestSettingsWideCenteredMaxWidthColumn(t *testing.T) {
 		if !ok {
 			t.Fatal("missing Appearance & Language card 0")
 		}
+		langIcon, ok := tt.Find("Row Icon Language")
+		if !ok {
+			t.Fatal("missing Row Icon Language")
+		}
+		wantEmbeddedInnerLeft := wantColLeft + settingsEmbeddedCardPadX
 		assertDIPNear(t, "embedded card0.W", card0.W, settingsContentMaxWidth, tol)
 		assertDIPNear(t, "embedded card0.Left", card0.X, wantColLeft, tol)
-		assertDIPNear(t, "embedded title.Left", title.X, wantColLeft, tol)
-		assertDIPNear(t, "embedded secHeader.Left", secHeader.X, wantColLeft, tol)
+		assertDIPNear(t, "embedded title.Left", title.X, wantEmbeddedInnerLeft, tol)
+		assertDIPNear(t, "embedded secHeader.Left", secHeader.X, wantEmbeddedInnerLeft, tol)
+		assertDIPNear(t, "embedded langIcon.Left", langIcon.X, wantEmbeddedInnerLeft, tol)
 
-		// Search results card shares the same centered max-width column.
+		// Search results card shares the same centered max-width column, and count aligns to inner rail.
 		w.searchQuery.Set("language")
 		tt.Frame()
 		resCard, ok := tt.Find("Settings Search Results Card")
 		if !ok {
 			t.Fatal("missing Settings Search Results Card")
 		}
+		resCount, ok := tt.Find("Settings Search Results Count")
+		if !ok {
+			t.Fatal("missing Settings Search Results Count")
+		}
 		assertDIPNear(t, "embedded searchCard.W", resCard.W, settingsContentMaxWidth, tol)
 		assertDIPNear(t, "embedded searchCard.Left", resCard.X, wantColLeft, tol)
+		assertDIPNear(t, "embedded searchCount.Left", resCount.X, wantEmbeddedInnerLeft, tol)
 		w.searchQuery.Set("")
 		tt.Frame()
 
-		// Plugins page stays full-width for its multi-column store/installed grid.
+		// Plugins page stays full-width for its multi-column store/installed grid, with title aligned to inner rail.
 		w.SelectPage(PagePlugin)
 		tt.Frame()
 		pluginTitle, ok := tt.Find("Settings Page Title")
 		if !ok {
 			t.Fatal("missing Plugins Settings Page Title")
 		}
-		assertDIPNear(t, "embedded plugins title.Left", pluginTitle.X, settingsSidebarWidth+settingsContentPadX, tol)
+		assertDIPNear(t, "embedded plugins title.Left", pluginTitle.X, settingsSidebarWidth+settingsContentPadX+settingsEmbeddedCardPadX, tol)
 		assertReactiveClean(t, tt)
 	})
 
@@ -1928,9 +1943,122 @@ func TestSettingsWideCenteredMaxWidthColumn(t *testing.T) {
 		}
 		assertDIPNear(t, "win card0.W", card0.W, settingsContentMaxWidth, tol)
 		assertDIPNear(t, "win card0.Left", card0.X, wantColLeft, tol)
-		assertDIPNear(t, "win title.Left", title.X, wantColLeft, tol)
+		assertDIPNear(t, "win title.Left", title.X, wantColLeft+settingsEmbeddedCardPadX, tol)
 		assertDIPNear(t, "win close.Right", closeBtn.X+closeBtn.W, winW-studio.CustomHeaderRightPad, tol)
 		assertDIPNear(t, "win close.CenterY", closeBtn.Y+closeBtn.H/2, 40, tol)
 		assertReactiveClean(t, tt)
+	})
+}
+
+func TestSettingsEmbeddedInnerRailAlignmentAllPagesAndCompact(t *testing.T) {
+	const tol float32 = 1.0
+
+	t.Run("wide_embedded_all_pages_and_sections", func(t *testing.T) {
+		cfg, err := config.OpenStore("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		w := New(SettingsDeps{
+			Config:      cfg,
+			Keybinds:    keybind.NewManager(dir),
+			KeybindsDir: dir,
+			Extras:      &stubExtras{PlatformExtras: platform.NewPlatformExtras(), liveText: true, forceTouch: true},
+		})
+		w.goos = "darwin"
+		const winW, winH float32 = 1040, 820
+		tt := ui.NewTester(w.EmbeddedView(), winW, winH)
+		t.Cleanup(tt.Close)
+		tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
+
+		wantCardLeft := settingsSidebarWidth + settingsContentPadX
+		wantInnerLeft := wantCardLeft + settingsEmbeddedCardPadX
+
+		for _, p := range w.Pages() {
+			w.SelectPage(p.ID)
+			tt.Frame()
+
+			pt, ok := tt.Find("Settings Page Title")
+			if !ok {
+				t.Fatalf("page %q missing Settings Page Title", p.ID)
+			}
+			assertDIPNear(t, p.ID+".pageTitle.Left", pt.X, wantInnerLeft, tol)
+
+			for _, sec := range p.Sections {
+				if sec.Title == "" || (sec.Visible != nil && !sec.Visible()) {
+					continue
+				}
+				sh, ok := tt.Find(sec.Title)
+				if !ok {
+					continue
+				}
+				assertDIPNear(t, p.ID+".section("+sec.Title+").Left", sh.X, wantInnerLeft, tol)
+				if !sec.Frameless {
+					if card, ok := tt.Find("Settings Card " + sec.ID + " 0"); ok {
+						assertDIPNear(t, p.ID+".card("+sec.Title+").Left", card.X, wantCardLeft, tol)
+					}
+				}
+			}
+		}
+
+		// Plugin page "Developer & System" heading also aligns with the embedded inner rail.
+		w.SelectPage(PagePlugin)
+		tt.Frame()
+		if devSec, ok := tt.Find(i18n.T("settings.plugin.developerSystem")); ok {
+			assertDIPNear(t, "plugin.developerSystem.Left", devSec.X, wantInnerLeft, tol)
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("compact_level1_root_and_groups", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			embedded  bool
+			wantInset float32
+		}{
+			{name: "embedded", embedded: true, wantInset: settingsEmbeddedCardPadX},
+			{name: "standalone", embedded: false, wantInset: settingsCardInnerRailX},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg, err := config.OpenStore("")
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := New(SettingsDeps{Config: cfg})
+				w.goos = "darwin"
+				view := w.View()
+				if tc.embedded {
+					view = w.EmbeddedView()
+				}
+				tt := ui.NewTester(view, 402, 874)
+				t.Cleanup(tt.Close)
+				tt.Frame()
+
+				card0, ok := tt.Find("Compact Category Group 0")
+				if !ok {
+					t.Fatal("missing Compact Category Group 0")
+				}
+				wantInnerLeft := card0.X + tc.wantInset
+
+				rootTitle, ok := tt.Find("Settings Compact Root Title")
+				if !ok {
+					t.Fatal("missing Settings Compact Root Title")
+				}
+				assertDIPNear(t, "compactRootTitle.Left", rootTitle.X, wantInnerLeft, tol)
+
+				genBadge, ok := tt.Find("Compact Category Badge " + PageGeneral)
+				if !ok {
+					t.Fatal("missing Compact Category Badge general")
+				}
+				assertDIPNear(t, "compactGeneralBadge.Left", genBadge.X, wantInnerLeft, tol)
+
+				pbGroup, ok := tt.Find("Sidebar Group Label Playback")
+				if !ok {
+					t.Fatal("missing Sidebar Group Label Playback")
+				}
+				assertDIPNear(t, "compactPlaybackGroup.Left", pbGroup.X, wantInnerLeft, tol)
+				assertReactiveClean(t, tt)
+			})
+		}
 	})
 }

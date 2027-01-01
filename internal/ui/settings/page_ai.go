@@ -27,6 +27,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/harness/skills"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
 type aiFeedback struct {
@@ -53,7 +54,6 @@ type AIPageState struct {
 	cliProbing     *ui.Signal[map[string]bool]
 	cliModels      *ui.Signal[map[string][]acpcli.ModelInfo]
 	cliFeedback    *ui.Signal[map[string]aiFeedback]
-	cliStatus      *ui.Signal[string]
 
 	// Section 2: Model Providers (BYOK + CLI configs stored in agent.Service)
 	providers           *ui.Signal[[]harness.ProviderConfig]
@@ -66,6 +66,7 @@ type AIPageState struct {
 	providerName        *ui.Signal[string]
 	providerBaseURL     *ui.Signal[string]
 	providerAPIKey      *ui.Signal[string]
+	providerOptions     *ui.Signal[string]
 	providerModelID     *ui.Signal[string]
 	providerCapsOpen    *ui.Signal[bool]
 	providerCtxWindow   *ui.Signal[string]
@@ -100,33 +101,37 @@ type AIPageState struct {
 	mcpImportErr    *ui.Signal[string]
 	mcpExportOutput *ui.Signal[string]
 
-	// Section 4: Skills Library
-	sharedSkills       *ui.Signal[bool]
-	skillsList         *ui.Signal[[]skills.Skill]
-	skillPrefs         *ui.Signal[map[string]harness.SkillPref]
-	skillNotice        *ui.Signal[string]
-	skillNoticeIsErr   *ui.Signal[bool]
-	skillEditorOpen    *ui.Signal[bool]
-	skillEditorIsNew   *ui.Signal[bool]
-	skillEditorName    *ui.Signal[string]
-	skillEditorContent *ui.Signal[string]
-	skillEditorErr     *ui.Signal[string]
-	skillImportOpen    *ui.Signal[bool]
-	skillImportPath    *ui.Signal[string]
-	skillImportErr     *ui.Signal[string]
+	memory aiMemoryState
+
+	// Skills Library
+	sharedSkills                 *ui.Signal[bool]
+	extractSkills, autoSaveSkill *ui.Signal[bool]
+	extractMin                   *ui.Signal[float64]
+	skillsList                   *ui.Signal[[]skills.Skill]
+	skillPrefs                   *ui.Signal[map[string]harness.SkillPref]
+	skillNotice                  *ui.Signal[string]
+	skillNoticeIsErr             *ui.Signal[bool]
+	skillEditorOpen              *ui.Signal[bool]
+	skillEditorIsNew             *ui.Signal[bool]
+	skillEditorName              *ui.Signal[string]
+	skillEditorContent           *ui.Signal[string]
+	skillEditorErr               *ui.Signal[string]
+	skillImportOpen              *ui.Signal[bool]
+	skillImportPath              *ui.Signal[string]
+	skillImportErr               *ui.Signal[string]
 }
 
 func newAIPageState(w *SettingsWindow) *AIPageState {
 	as := &AIPageState{
 		w:                   w,
 		agentReady:          ui.NewSignal(false),
+		memory:              newAIMemoryState(),
 		clis:                ui.NewSignalFunc([]acpcli.CLI{}, nil),
 		cliScanning:         ui.NewSignal(false),
 		cliScannedOnce:      ui.NewSignal(false),
 		cliProbing:          ui.NewSignalFunc(map[string]bool{}, nil),
 		cliModels:           ui.NewSignalFunc(map[string][]acpcli.ModelInfo{}, nil),
 		cliFeedback:         ui.NewSignalFunc(map[string]aiFeedback{}, nil),
-		cliStatus:           ui.NewSignal(""),
 		providers:           ui.NewSignalFunc([]harness.ProviderConfig{}, nil),
 		providerBusy:        ui.NewSignalFunc(map[string]bool{}, nil),
 		providerFeedback:    ui.NewSignalFunc(map[string]aiFeedback{}, nil),
@@ -137,6 +142,7 @@ func newAIPageState(w *SettingsWindow) *AIPageState {
 		providerName:        ui.NewSignal(""),
 		providerBaseURL:     ui.NewSignal(""),
 		providerAPIKey:      ui.NewSignal(""),
+		providerOptions:     ui.NewSignal(""),
 		providerModelID:     ui.NewSignal(""),
 		providerCapsOpen:    ui.NewSignal(false),
 		providerCtxWindow:   ui.NewSignal(""),
@@ -169,18 +175,19 @@ func newAIPageState(w *SettingsWindow) *AIPageState {
 		mcpImportErr:        ui.NewSignal(""),
 		mcpExportOutput:     ui.NewSignal(""),
 		sharedSkills:        ui.NewSignal(false),
-		skillsList:          ui.NewSignalFunc([]skills.Skill{}, nil),
-		skillPrefs:          ui.NewSignalFunc(map[string]harness.SkillPref{}, nil),
-		skillNotice:         ui.NewSignal(""),
-		skillNoticeIsErr:    ui.NewSignal(false),
-		skillEditorOpen:     ui.NewSignal(false),
-		skillEditorIsNew:    ui.NewSignal(false),
-		skillEditorName:     ui.NewSignal(""),
-		skillEditorContent:  ui.NewSignal(""),
-		skillEditorErr:      ui.NewSignal(""),
-		skillImportOpen:     ui.NewSignal(false),
-		skillImportPath:     ui.NewSignal(""),
-		skillImportErr:      ui.NewSignal(""),
+		extractSkills:       ui.NewSignal(true), extractMin: ui.NewSignal(5.0), autoSaveSkill: ui.NewSignal(false),
+		skillsList:         ui.NewSignalFunc([]skills.Skill{}, nil),
+		skillPrefs:         ui.NewSignalFunc(map[string]harness.SkillPref{}, nil),
+		skillNotice:        ui.NewSignal(""),
+		skillNoticeIsErr:   ui.NewSignal(false),
+		skillEditorOpen:    ui.NewSignal(false),
+		skillEditorIsNew:   ui.NewSignal(false),
+		skillEditorName:    ui.NewSignal(""),
+		skillEditorContent: ui.NewSignal(""),
+		skillEditorErr:     ui.NewSignal(""),
+		skillImportOpen:    ui.NewSignal(false),
+		skillImportPath:    ui.NewSignal(""),
+		skillImportErr:     ui.NewSignal(""),
 	}
 	as.Refresh()
 	return as
@@ -213,7 +220,13 @@ func (as *AIPageState) bindServiceEvents() {
 	as.unsubEvents = nil
 	if svc != nil {
 		as.unsubEvents = svc.Subscribe(func(ev harness.Event) {
-			if ev.Type != "providers.updated" {
+			if ev.Type == "memories.updated" {
+				if !as.w.postMainAsync(as.refreshMemory) {
+					as.providersDirty.Store(true)
+				}
+				return
+			}
+			if ev.Type != "providers.updated" && ev.Type != "skills.updated" && ev.Type != "mcp.updated" {
 				return
 			}
 			if !as.w.postMainAsync(func() {
@@ -245,6 +258,7 @@ func (as *AIPageState) Close() {
 func (as *AIPageState) Refresh() {
 	as.providersDirty.Store(false)
 	as.bindServiceEvents()
+	as.refreshMemory()
 	svc := as.svc()
 	if svc == nil {
 		as.agentReady.Set(false)
@@ -268,17 +282,19 @@ func (as *AIPageState) Refresh() {
 
 	// Keep instant/cached CLI model counts up to date automatically.
 	mMap := make(map[string][]acpcli.ModelInfo)
-	for _, p := range providers {
-		if p.Kind == harness.ProviderACPCLI {
-			if models := svc.InstantCLIModels(p.ID); len(models) > 0 {
-				mMap[p.ID] = models
+	if !isMobileSettings() && svc.SupportsLocalCLIs() {
+		for _, p := range providers {
+			if p.Kind == harness.ProviderACPCLI {
+				if models := svc.InstantCLIModels(p.ID); len(models) > 0 {
+					mMap[p.ID] = models
+				}
 			}
 		}
-	}
-	for _, c := range as.clis.Peek() {
-		if _, ok := mMap[c.ID]; !ok && (c.Path != "" || c.AdapterPath != "") {
-			if models := svc.InstantCLIModels(c.ID); len(models) > 0 {
-				mMap[c.ID] = models
+		for _, c := range as.clis.Peek() {
+			if _, ok := mMap[c.ID]; !ok && (c.Path != "" || c.AdapterPath != "") {
+				if models := svc.InstantCLIModels(c.ID); len(models) > 0 {
+					mMap[c.ID] = models
+				}
 			}
 		}
 	}
@@ -294,6 +310,10 @@ func (as *AIPageState) Refresh() {
 	as.mcpSnapshots.Set(snapMap)
 
 	as.sharedSkills.Set(svc.SharedSkillsEnabled())
+	extraction := svc.SkillExtraction()
+	as.extractSkills.Set(extraction.Enabled)
+	as.extractMin.Set(float64(extraction.MinToolCalls))
+	as.autoSaveSkill.Set(extraction.AutoSave)
 	as.skillsList.Set(svc.ListSkills())
 
 	prefMap := make(map[string]harness.SkillPref)
@@ -307,21 +327,8 @@ func (as *AIPageState) Refresh() {
 
 // EnsureCLIsSynced triggers automatic local CLI sync when PageAI opens.
 func (as *AIPageState) EnsureCLIsSynced() {
-	if as.svc() == nil || as.cliScannedOnce.Peek() || as.cliScanning.Peek() {
-		return
-	}
-	as.syncCLIsAsync(false)
-}
-
-func (as *AIPageState) syncCLIsAsync(force bool) {
 	svc := as.svc()
-	if svc == nil {
-		return
-	}
-	if !force && as.cliScannedOnce.Peek() {
-		return
-	}
-	if as.cliScanning.Peek() {
+	if isMobileSettings() || svc == nil || !svc.SupportsLocalCLIs() || as.cliScanning.Peek() {
 		return
 	}
 	as.cliScanning.Set(true)
@@ -331,40 +338,9 @@ func (as *AIPageState) syncCLIsAsync(force bool) {
 			as.clis.Set(found)
 			as.cliScannedOnce.Set(true)
 			as.cliScanning.Set(false)
-			detected := 0
-			for _, c := range found {
-				if c.Path != "" || c.AdapterPath != "" {
-					detected++
-				}
-			}
-			as.cliStatus.Set(i18n.Tf("settings.ai.cli.scanDone", map[string]any{"count": detected}))
 			as.Refresh()
 		})
 	})
-}
-
-// ScanCLIs discovers and registers locally installed Coding CLIs through agent.Service.
-func (as *AIPageState) ScanCLIs(ctx context.Context) []acpcli.CLI {
-	svc := as.svc()
-	if svc == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	found, _ := svc.SyncLocalCLIs(ctx)
-	as.clis.Set(found)
-	as.cliScannedOnce.Set(true)
-
-	detected := 0
-	for _, c := range found {
-		if c.Path != "" || c.AdapterPath != "" {
-			detected++
-		}
-	}
-	as.cliStatus.Set(i18n.Tf("settings.ai.cli.scanDone", map[string]any{"count": detected}))
-	as.Refresh()
-	return found
 }
 
 func (as *AIPageState) findSavedProvider(id string) (harness.ProviderConfig, bool) {
@@ -517,6 +493,7 @@ func (as *AIPageState) setCLIProbing(id string, busy bool) {
 // OpenNewProviderForm resets and opens the inline BYOK provider form.
 func (as *AIPageState) OpenNewProviderForm() {
 	as.providerEditID.Set("")
+	as.providerOptions.Set("")
 	as.providerAPIKey.Set("")
 	as.providerCapsOpen.Set(false)
 	as.providerCtxWindow.Set("")
@@ -536,6 +513,7 @@ func (as *AIPageState) OpenEditProviderForm(p harness.ProviderConfig) {
 	as.providerPreset.Set(p.PresetID)
 	as.providerName.Set(p.Name)
 	as.providerBaseURL.Set(p.BaseURL)
+	as.providerOptions.Set("")
 	as.providerAPIKey.Set("") // Blank on edit preserves existing OS Keychain secret.
 	as.providerModelID.Set(p.ModelID)
 
@@ -558,6 +536,9 @@ func (as *AIPageState) OpenEditProviderForm(p harness.ProviderConfig) {
 
 // SelectPreset updates preset defaults (BaseURL, ModelID, Name) in the BYOK form.
 func (as *AIPageState) SelectPreset(presetID string) {
+	if as.providerPreset.Peek() != presetID {
+		as.providerOptions.Set("")
+	}
 	as.providerPreset.Set(presetID)
 	for _, p := range harness.BuiltinPresets() {
 		if p.ID == presetID {
@@ -623,6 +604,9 @@ func (as *AIPageState) buildProviderFromForm() (harness.ProviderConfig, string, 
 		Enabled:   enabled,
 		SortOrder: sortOrder,
 	}
+	if err := cfg.SetGatewayOptions(as.providerOptions.Peek()); err != nil {
+		return harness.ProviderConfig{}, "", err
+	}
 	return cfg, strings.TrimSpace(as.providerAPIKey.Peek()), nil
 }
 
@@ -671,6 +655,7 @@ func (as *AIPageState) SaveProviderForm(ctx context.Context) error {
 		as.providerFormStatus.Set(err.Error())
 		return err
 	}
+	as.providerOptions.Set("")
 	as.providerAPIKey.Set("")
 	as.providerFormStatus.Set("")
 	as.providerFormIsErr.Set(false)
@@ -1366,7 +1351,7 @@ func (w *SettingsWindow) buildPageAI() *Page {
 						i18n.T("settings.ai.cli.title"),
 						i18n.T("settings.ai.cli.desc"),
 						func(rc *renderCtx) { w.renderAISectionCLIs(rc, as) },
-						"cli", "codex", "claude", "gemini", "antigravity", "deepseek", "acp", "scan", "local",
+						"cli", "codex", "claude", "gemini", "antigravity", "deepseek", "acp", "local",
 					).WithFullWidth(),
 				},
 			},
@@ -1388,9 +1373,21 @@ func (w *SettingsWindow) buildPageAI() *Page {
 				Items: mcpSettings,
 			},
 			{
+				ID:    sectionID(PageAI, "Memory"),
+				Title: i18n.T("settings.ai.sec.memory"),
+				Items: []*Item{
+					{Title: i18n.T("settings.ai.memory.enabled"), Description: i18n.T("settings.ai.memory.about"), Keywords: []string{"memory", "memories", "recall", "remember", "forget", i18n.T("settings.ai.memory.manage")}, Render: as.renderMemory},
+				},
+			},
+			{
 				ID:    sectionID(PageAI, "Skills Library"),
 				Title: i18n.T("settings.ai.sec.skills"),
 				Items: []*Item{
+					{
+						Title:    i18n.T("settings.ai.skills.extract"),
+						Keywords: []string{"skills", "extraction", "auto save", "tool calls", i18n.T("settings.ai.skills.minCalls"), i18n.T("settings.ai.skills.autoSave")},
+						Render:   as.renderSkillExtraction,
+					},
 					{
 						Title:       i18n.T("settings.ai.skills.shareTitle"),
 						Description: i18n.T("settings.ai.skills.shareDesc"),
@@ -1452,46 +1449,11 @@ func (w *SettingsWindow) renderAISectionCLIs(rc *renderCtx, as *AIPageState) {
 			return
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-			// Quiet status header explaining automatic detection + subtle Refresh icon button.
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
-				ui.Text(i18n.T("settings.ai.cli.autoDesc")).Style(
-					s.Grow(1),
-					s.MinWidth(0),
-					s.FontSize(12),
-					s.LineHeight(1.45),
-					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-				)
-				ui.ButtonBase().
-					Label(i18n.T("settings.ai.cli.refreshBtn")).
-					Tooltip(i18n.T("settings.ai.cli.refreshBtn")).
-					Disabled(as.cliScanning.Get).
-					Style(
-						s.Width(26),
-						s.Height(26),
-						s.Radius(7),
-						s.NoShrink(true),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Background(s.Transparent),
-						s.Cursor(s.CursorPointer),
-						s.Dynamic(func() s.Attr {
-							sc := rc.sc()
-							return s.Of(
-								s.TextColor(sc.textSecondary),
-								s.Hover(s.Background(sc.tileSurface), s.TextColor(sc.textPrimary)),
-							)
-						}),
-						s.Disabled(s.Opacity(0.45)),
-					).
-					OnClick(func() {
-						as.syncCLIsAsync(true)
-					}).
-					Children(func() {
-						kubaiLineIconView("rotate-cw", 13.5, 1.8, func(dark bool) s.Color {
-							return rc.sc().textSecondary
-						})
-					})
-			})
+			ui.Text(i18n.T("settings.ai.cli.autoDesc")).Style(
+				s.FontSize(12),
+				s.LineHeight(1.45),
+				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
+			)
 
 			ui.Dynamic(func() {
 				clis := as.clis.Get()
@@ -1516,7 +1478,12 @@ func (w *SettingsWindow) renderAISectionCLIs(rc *renderCtx, as *AIPageState) {
 							return s.Of(s.Background(sc.tileSurface), s.BorderColor(sc.cardBorder))
 						}),
 					).Children(func() {
-						ui.Text(i18n.T("settings.ai.cli.autoEmptyHint")).Style(
+						ui.Text(func() string {
+							if as.cliScanning.Get() || !as.cliScannedOnce.Get() {
+								return i18n.T("sidebar.agent.detectingCLIs")
+							}
+							return i18n.T("settings.ai.cli.autoEmptyHint")
+						}).Style(
 							s.FontSize(12),
 							s.LineHeight(1.4),
 							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
@@ -1642,11 +1609,14 @@ func (w *SettingsWindow) renderCLIRow(
 			})
 
 			enSig := ui.NewSignal(hasSaved && saved.Enabled)
-			settingsSwitch(rc, enSig, "").
+			change := func() { _ = as.ToggleCLI(context.Background(), cli, enSig.Peek()) }
+			sw := settingsSwitch(rc, enSig, "").
 				Label(i18n.Tf("settings.ai.cli.enableLabel", map[string]any{"name": cli.Name})).
-				OnChange(func() {
-					_ = as.ToggleCLI(context.Background(), cli, enSig.Peek())
-				})
+				OnChange(change)
+			rc.registerTV("ai:cli:"+cli.ID, sw, func() {
+				enSig.Set(!enSig.Peek())
+				change()
+			})
 		})
 
 		if resolvedPath != "" {
@@ -1676,6 +1646,20 @@ func (w *SettingsWindow) renderCLIRow(
 	})
 }
 
+func aiProviderActionStyle(rc *renderCtx) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		if rc.isBigScreen() {
+			tk := studio.BigScreenLayoutTokens(0)
+			return s.Of(s.Height(tk.Chrome.TabPillHeight), s.MinHeight(tk.Chrome.TabPillHeight),
+				s.FontSize(tk.Type.Body), rc.bigScreenPillFocusAttr())
+		}
+		if isMobileSettings() {
+			return s.Of(s.Height(44), s.MinHeight(44))
+		}
+		return s.Attr{}
+	})
+}
+
 func (w *SettingsWindow) renderAISectionProviders(rc *renderCtx, as *AIPageState) {
 	ui.Dynamic(func() {
 		if !as.agentReady.Get() {
@@ -1683,22 +1667,25 @@ func (w *SettingsWindow) renderAISectionProviders(rc *renderCtx, as *AIPageState
 			return
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+			var addButton ui.Element
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-				ui.PrimaryButton(func() string {
+				toggleForm := func() {
+					if as.providerFormOpen.Peek() {
+						as.providerFormOpen.Set(false)
+						return
+					}
+					as.OpenNewProviderForm()
+				}
+				addButton = ui.PrimaryButton(func() string {
 					if as.providerFormOpen.Get() {
 						return i18n.T("common.close")
 					}
 					return i18n.T("settings.ai.providers.addBtn")
 				}).
 					Label(i18n.T("settings.ai.providers.addBtn")).
-					Style(kubaiPrimaryBtnStyle(rc.sc), s.NoShrink(true)).
-					OnClick(func() {
-						if as.providerFormOpen.Peek() {
-							as.providerFormOpen.Set(false)
-							return
-						}
-						as.OpenNewProviderForm()
-					})
+					Style(kubaiPrimaryBtnStyle(rc.sc), s.NoShrink(true), aiProviderActionStyle(rc)).
+					OnClick(toggleForm)
+				rc.registerTV("ai:provider:add", addButton, toggleForm)
 
 				ui.Badge(func() string {
 					count := 0
@@ -1712,7 +1699,11 @@ func (w *SettingsWindow) renderAISectionProviders(rc *renderCtx, as *AIPageState
 			})
 
 			ui.Show(as.providerFormOpen.Get, func() {
-				w.renderProviderForm(rc, as)
+				w.renderProviderForm(rc, as, func() {
+					if rc.isBigScreenPeek() && addButton.Valid() {
+						addButton.Focus(ui.FocusOptions{FocusVisible: true})
+					}
+				})
 			})
 
 			ui.Dynamic(func() {
@@ -1759,13 +1750,32 @@ func (w *SettingsWindow) renderAISectionProviders(rc *renderCtx, as *AIPageState
 	})
 }
 
-func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState) {
+func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState, restoreFocus func()) {
 	presets := harness.BuiltinPresets()
 	presetValues := make([]string, len(presets))
 	presetLabels := make(map[string]string, len(presets))
 	for i, p := range presets {
 		presetValues[i] = p.ID
 		presetLabels[p.ID] = p.Name
+	}
+
+	actionStyle := aiProviderActionStyle(rc)
+
+	renderPreset := func(layout s.Attr) {
+		label := i18n.T("settings.ai.providers.presetLabel")
+		name := func(v string) string {
+			if lbl, ok := presetLabels[v]; ok {
+				return lbl
+			}
+			return v
+		}
+		open := ui.NewSignal(false)
+		sel := studio.SelectNamed(as.providerPreset, presetValues, name, rc.studioColors,
+			studio.WithSelectOpen(open), studio.WithSelectTV(rc.tvControl)).
+			Label(label).
+			Style(layout, settingsSelectBgAttr(rc), actionStyle).
+			OnChange(func() { as.SelectPreset(as.providerPreset.Peek()) })
+		rc.registerTV("ai:provider:preset", sel.Element(), func() { open.Set(true) })
 	}
 
 	ui.Column().
@@ -1798,17 +1808,7 @@ func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState) {
 					s.FontSize(12),
 					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 				)
-				settingsSelectNamed(rc, as.providerPreset, presetValues, func(v string) string {
-					if lbl, ok := presetLabels[v]; ok {
-						return lbl
-					}
-					return v
-				}).
-					Label(i18n.T("settings.ai.providers.presetLabel")).
-					Style(s.Width(s.Fill), s.MinWidth(0)).
-					OnChange(func() {
-						as.SelectPreset(as.providerPreset.Peek())
-					})
+				renderPreset(s.Of(s.Width(s.Fill), s.MinWidth(0)))
 			})
 		} else {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -1817,17 +1817,7 @@ func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState) {
 					s.FontSize(12),
 					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 				)
-				settingsSelectNamed(rc, as.providerPreset, presetValues, func(v string) string {
-					if lbl, ok := presetLabels[v]; ok {
-						return lbl
-					}
-					return v
-				}).
-					Label(i18n.T("settings.ai.providers.presetLabel")).
-					Style(s.Grow(1)).
-					OnChange(func() {
-						as.SelectPreset(as.providerPreset.Peek())
-					})
+				renderPreset(s.Grow(1))
 			})
 		}
 
@@ -1842,18 +1832,24 @@ func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState) {
 		renderFormInputRow(rc, i18n.T("settings.ai.providers.modelIDLabel"), "gpt-5 / claude-sonnet-4-6", as.providerModelID, false)
 
 		// Optional capability overrides disclosure
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Button(func() string {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+			toggleCaps := func() { as.providerCapsOpen.Set(!as.providerCapsOpen.Peek()) }
+			btn := ui.Button(func() string {
 				if as.providerCapsOpen.Get() {
 					return i18n.T("settings.ai.providers.hideCaps")
 				}
 				return i18n.T("settings.ai.providers.showCaps")
 			}).
 				Label(i18n.T("settings.ai.providers.showCaps")).
-				Style(kubaiSecondaryBtnStyle(rc.sc), s.Height(26), s.MinHeight(26), s.Padding(0, 10), s.FontSize(11.5)).
-				OnClick(func() {
-					as.providerCapsOpen.Set(!as.providerCapsOpen.Peek())
-				})
+				Style(kubaiSecondaryBtnStyle(rc.sc), s.Height(26), s.MinHeight(26), s.Padding(0, 10), s.FontSize(11.5),
+					actionStyle, s.Dynamic(func() s.Attr {
+						if rc.isBigScreen() {
+							return s.Width(s.Fill)
+						}
+						return s.Attr{}
+					})).
+				OnClick(toggleCaps)
+			rc.registerTV("ai:provider:capabilities", btn, toggleCaps)
 		})
 
 		ui.Show(as.providerCapsOpen.Get, func() {
@@ -1868,6 +1864,12 @@ func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState) {
 					return s.Of(s.Background(sc.cardBg), s.BorderColor(sc.cardBorder))
 				}),
 			).Children(func() {
+				ui.Show(func() bool {
+					preset := as.providerPreset.Get()
+					return preset == "custom" || preset == "openai-compatible"
+				}, func() {
+					renderFormInputRow(rc, i18n.T("settings.ai.providers.gatewayOptions"), i18n.T("settings.ai.providers.gatewayOptionsHint"), as.providerOptions, true)
+				})
 				renderFormInputRow(rc, i18n.T("settings.ai.providers.contextWindow"), "128000", as.providerCtxWindow, false)
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Wrap(true)).Children(func() {
 					renderLabeledSwitch(rc, i18n.T("settings.ai.providers.capVision"), as.providerVision, func() {
@@ -1896,61 +1898,72 @@ func (w *SettingsWindow) renderProviderForm(rc *renderCtx, as *AIPageState) {
 			)
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-			ui.Button(i18n.T("common.cancel")).
-				Style(kubaiSecondaryBtnStyle(rc.sc)).
-				OnClick(func() { as.providerFormOpen.Set(false) })
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Wrap(true)).Children(func() {
+			cancel := func() {
+				as.providerFormOpen.Set(false)
+				restoreFocus()
+			}
+			cancelButton := ui.Button(i18n.T("common.cancel")).
+				Style(kubaiSecondaryBtnStyle(rc.sc), actionStyle).
+				OnClick(cancel)
+			rc.registerTV("ai:provider:cancel", cancelButton, cancel)
 
-			ui.Button(func() string {
+			test := func() {
+				if as.providerFormTesting.Peek() {
+					return
+				}
+				as.providerFormTesting.Set(true)
+				as.providerFormIsErr.Set(false)
+				as.providerFormStatus.Set(i18n.T("settings.ai.providers.testing"))
+				cfg, secret, buildErr := as.buildProviderFromForm()
+				if buildErr != nil {
+					as.providerFormIsErr.Set(true)
+					as.providerFormStatus.Set(buildErr.Error())
+					as.providerFormTesting.Set(false)
+					return
+				}
+				as.runAsync(func(post func(func())) {
+					svc := as.svc()
+					var err error
+					if svc == nil {
+						err = errors.New("agent service unavailable")
+					} else {
+						err = svc.TestProvider(context.Background(), cfg, secret)
+					}
+					post(func() {
+						as.providerFormTesting.Set(false)
+						if err != nil {
+							as.providerFormIsErr.Set(true)
+							as.providerFormStatus.Set(err.Error())
+							return
+						}
+						as.providerFormIsErr.Set(false)
+						as.providerFormStatus.Set(i18n.T("settings.ai.providers.testOK"))
+					})
+				})
+			}
+			testButton := ui.Button(func() string {
 				if as.providerFormTesting.Get() {
 					return i18n.T("settings.ai.providers.testing")
 				}
 				return i18n.T("settings.ai.providers.testBtn")
 			}).
 				Label(i18n.T("settings.ai.providers.testBtn")).
-				Style(kubaiSecondaryBtnStyle(rc.sc)).
+				Style(kubaiSecondaryBtnStyle(rc.sc), actionStyle).
 				Disabled(as.providerFormTesting.Get).
-				OnClick(func() {
-					if as.providerFormTesting.Peek() {
-						return
-					}
-					as.providerFormTesting.Set(true)
-					as.providerFormIsErr.Set(false)
-					as.providerFormStatus.Set(i18n.T("settings.ai.providers.testing"))
-					cfg, secret, buildErr := as.buildProviderFromForm()
-					if buildErr != nil {
-						as.providerFormIsErr.Set(true)
-						as.providerFormStatus.Set(buildErr.Error())
-						as.providerFormTesting.Set(false)
-						return
-					}
-					as.runAsync(func(post func(func())) {
-						svc := as.svc()
-						var err error
-						if svc == nil {
-							err = errors.New("agent service unavailable")
-						} else {
-							err = svc.TestProvider(context.Background(), cfg, secret)
-						}
-						post(func() {
-							as.providerFormTesting.Set(false)
-							if err != nil {
-								as.providerFormIsErr.Set(true)
-								as.providerFormStatus.Set(err.Error())
-								return
-							}
-							as.providerFormIsErr.Set(false)
-							as.providerFormStatus.Set(i18n.T("settings.ai.providers.testOK"))
-						})
-					})
-				})
+				OnClick(test)
+			rc.registerTV("ai:provider:test", testButton, test)
 
-			ui.PrimaryButton(i18n.T("settings.ai.providers.saveBtn")).
+			save := func() {
+				if as.SaveProviderForm(context.Background()) == nil {
+					restoreFocus()
+				}
+			}
+			saveButton := ui.PrimaryButton(i18n.T("settings.ai.providers.saveBtn")).
 				Label(i18n.T("settings.ai.providers.saveBtn")).
-				Style(kubaiPrimaryBtnStyle(rc.sc)).
-				OnClick(func() {
-					_ = as.SaveProviderForm(context.Background())
-				})
+				Style(kubaiPrimaryBtnStyle(rc.sc), actionStyle).
+				OnClick(save)
+			rc.registerTV("ai:provider:save", saveButton, save)
 		})
 	})
 }
@@ -2961,31 +2974,26 @@ func kubaiTextAreaStyle(colors func() kubaiColors) s.Attr {
 }
 
 func renderFormInputRow(rc *renderCtx, label, placeholder string, sig *ui.Signal[string], password bool) {
+	row, text, field := s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)), s.Width(100), s.Grow(1)
 	if rc.isCompact() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(label).Style(
-				s.FontSize(12),
-				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-			)
-			inp := ui.TextInput(sig).Placeholder(placeholder)
-			if password {
-				inp.Password(true)
-			}
-			inp.Label(label).Style(s.Width(s.Fill), s.MinWidth(0), kubaiInputStyle(rc.sc))
-		})
-		return
+		row, text, field = s.Of(s.Direction(s.Vertical), s.Gap(4)), s.Width(s.Fill), s.Of(s.Width(s.Fill), s.MinWidth(0))
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+	ui.Box().Style(s.Width(s.Fill), row).Children(func() {
 		ui.Text(label).Style(
-			s.Width(100),
+			text,
 			s.FontSize(12),
 			s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 		)
-		inp := ui.TextInput(sig).Placeholder(placeholder)
-		if password {
-			inp.Password(true)
+		inp := ui.TextInput(sig).Placeholder(placeholder).Password(password)
+		inp.Label(label).Style(field, kubaiInputStyle(rc.sc))
+		if rc.embedded && rc.tvControl.RegisterInput != nil {
+			tk := studio.BigScreenLayoutTokens(0)
+			inp.Style(s.Height(tk.Chrome.TabPillHeight), s.MinHeight(tk.Chrome.TabPillHeight),
+				s.FontSize(tk.Type.Body), s.Dynamic(rc.bigScreenPillFocusAttr))
+			rc.tvControl.RegisterInput("setting:ai:field:"+label, inp, sig, password)
+		} else if isMobileSettings() {
+			inp.Style(s.Height(44), s.MinHeight(44))
 		}
-		inp.Label(label).Style(s.Grow(1), kubaiInputStyle(rc.sc))
 	})
 }
 
@@ -3026,8 +3034,53 @@ func renderLabeledSwitch(rc *renderCtx, label string, sig *ui.Signal[bool], onCh
 			s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 		)
 		sw := settingsSwitch(rc, sig, "").Label(label)
+		rc.registerTV("ai:switch:"+label, sw, func() {
+			sig.Set(!sig.Peek())
+			if onChange != nil {
+				onChange()
+			}
+		})
 		if onChange != nil {
 			sw.OnChange(onChange)
 		}
+	})
+}
+
+// Adapted from Alma desktop-native/internal/app/settings_skills.go (skExtraction).
+func (as *AIPageState) renderSkillExtraction(rc *renderCtx) {
+	save := func() {
+		if svc := as.svc(); svc != nil {
+			if err := svc.SetSkillExtraction(harness.SkillExtraction{Enabled: as.extractSkills.Peek(), MinToolCalls: int(as.extractMin.Peek()), AutoSave: as.autoSaveSkill.Peek()}); err != nil {
+				as.Refresh()
+				as.setSkillNotice(err.Error(), true)
+			}
+		}
+	}
+	row := func(key string, sig *ui.Signal[bool]) {
+		label := i18n.T("settings.ai.skills." + key)
+		renderRowShell(rc, "", label, "", "", func() {
+			settingsSwitch(rc, sig, "").Label("AI · " + label).Disabled(func() bool { return !as.agentReady.Get() }).OnChange(save)
+		})
+	}
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		row("extract", as.extractSkills)
+		ui.Show(as.extractSkills.Get, func() {
+			label := i18n.T("settings.ai.skills.minCalls")
+			renderRowShell(rc, "", label, i18n.T("settings.ai.skills.minCallsHint"), "", func() {
+				ui.Badge(func() string { return strconv.Itoa(int(as.extractMin.Get())) }).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(34), s.NoShrink(true))
+				sl := settingsSlider(rc, "ai.skillExtraction.minToolCalls", as.extractMin, 3, 15, 1).Label("AI · " + label).Disabled(func() bool { return !as.agentReady.Get() })
+				if rc.isCompact() {
+					sl.Style(s.Grow(1), s.MinWidth(0))
+				} else {
+					sl.Style(s.Width(156))
+				}
+				ui.Watch(as.extractMin.Get, func(v, old float64) {
+					if v != old {
+						save()
+					}
+				})
+			})
+			row("autoSave", as.autoSaveSkill)
+		})
 	})
 }

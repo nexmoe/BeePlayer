@@ -173,7 +173,7 @@ func (b welcomeLibrary) RetryCatalogDetailScrape(id string, season int) {
 		}
 	}
 	cache.mu.Lock()
-	if w := idx.works[id]; w != nil {
+	if w := idx.fullWork(id); w != nil {
 		cache.rememberWorkLocked(id, projectCatalogWork(view, w.Localized(b.app.scrapeLanguage())))
 	}
 	work := cache.prepareEnrichmentLocked(b.app, id, view, season, metadata, true)
@@ -201,27 +201,28 @@ func (b welcomeLibrary) prepareIndexedDetail(d *welcome.MediaDetail, season int,
 	if row == nil || row.ScrapeLocked {
 		return nil
 	}
-	meta := idx.decodedItemMeta(*row)
+	meta := library.DecodeMediaMetadata(row.MetadataJSON)
 	onOpen := meta.PluginLibrary != nil && b.app.libraryProviders()[meta.PluginLibrary.Provider].ScrapeOnOpen
 	if meta.Live || !retry && !onOpen && meta.ScrapeDisabled {
 		return nil
 	}
 	season = detailScrapeSeason(d, season)
 	var episodes []library.Episode
+	allSeriesEpisodes := idx.seriesEpisodes(id)
 	if d.Kind == welcome.MediaSeries {
-		for _, ep := range idx.episodes[id] {
+		for _, ep := range allSeriesEpisodes {
 			if ep.SeasonNum == season {
 				episodes = append(episodes, ep)
 			}
 		}
-		if len(episodes) == 0 && len(idx.episodes[id]) > 0 {
+		if len(episodes) == 0 && len(allSeriesEpisodes) > 0 {
 			return nil
 		}
 	}
 	identity := itemDetailIdentity(*row)
 	matches := append([]detailMatch{{*row, meta, identity.ExternalIDs}}, idx.matchingDetailItems(identity, id, "")...)
-	saved := library.Work{ID: cmp.Or(idx.workIDs[id], d.WorkID), Item: *row, UpdatedAt: row.UpdatedAt, Episodes: idx.episodes[id]}
-	if w := idx.works[id]; w != nil {
+	saved := library.Work{ID: cmp.Or(idx.workIDs[id], d.WorkID), Item: *row, UpdatedAt: row.UpdatedAt, Episodes: allSeriesEpisodes}
+	if w := idx.fullWork(id); w != nil {
 		saved = *w
 	}
 	r := detailScrapeRequest{
@@ -248,7 +249,7 @@ func (r detailScrapeRequest) covered() bool {
 		return true
 	}
 	m := r.metadata
-	if !m.validFor(r.language) || !m.completeHeader() {
+	if !m.validFor(r.language, r.season) || !m.completeHeader() {
 		return false
 	}
 	if len(r.episodes) == 0 && r.count == 0 {
@@ -445,7 +446,7 @@ func (b welcomeLibrary) DetailScrapeState(d *welcome.MediaDetail, season int) we
 		if w := idx.works[d.ID]; w != nil {
 			meta = library.DecodeMediaMetadata(w.Item.MetadataJSON)
 		} else if row := idx.itemByID[d.ID]; row != nil {
-			meta = idx.decodedItemMeta(*row)
+			meta = library.DecodeMediaMetadata(row.MetadataJSON)
 		}
 	}
 	if meta.ScrapeLanguage == language && (d.Kind == welcome.MediaMovie || slices.Contains(meta.ScrapedSeasons, season) || meta.SeasonScrapedAt[season] != 0) {

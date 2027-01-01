@@ -3,6 +3,7 @@ package welcome
 import (
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
@@ -10,9 +11,11 @@ import (
 )
 
 const (
-	shelfNavButtonSize float32 = 34
-	shelfSnapThreshold float32 = 24
-	shelfEdgeEpsilon   float32 = 2
+	shelfNavButtonSize     float32 = 44
+	shelfNavIconSize       float32 = 20
+	shelfNavBaseButtonSize float32 = 34 // caller arrowTop offsets are centered for 34 DIP circles
+	shelfSnapThreshold     float32 = 24
+	shelfEdgeEpsilon       float32 = 2
 
 	// Vertical shadow bleed around the Overflow(ScrollX) clip viewport so elevated
 	// card shadows (up to Y:14, Blur:32) and hover lifts (Y:-3) are never clipped,
@@ -41,8 +44,16 @@ type horizontalShelfOpts struct {
 // renderHorizontalShelf renders a Kubai Studio horizontal card strip with hidden
 // scrollbars and floating circular left/right navigation buttons positioned over
 // the thumbnail strip.
-func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors func() studio.Colors, children func()) {
+func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, pageScroll *ui.ScrollState, colors func() studio.Colors, children func()) {
 	scroll := w.scrollFor("shelf:" + opts.key)
+	type verticalBleed struct{ top, bottom float32 }
+	shadowBleed := ui.NewMemo(func() verticalBleed {
+		if w.isBigScreen() {
+			space := w.layoutTokens().Space
+			return verticalBleed{top: space.ShelfBleedTop, bottom: space.ShelfBleedBottom}
+		}
+		return verticalBleed{top: shelfShadowBleedTop, bottom: shelfShadowBleedBottom}
+	})
 
 	step := func(delta float32) {
 		maxX := scroll.MaxX()
@@ -74,6 +85,12 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 				Label(opts.label).
 				Scrollbars(false).
 				TrackScroll(scroll).
+				OnScroll(w.shelfScrollHandler(scroll, pageScroll)).
+				HitTest(func(_, y float32, bounds ui.Rect) bool {
+					// The shadow room overlaps adjacent rows and their header buttons.
+					bleed := shadowBleed.Peek()
+					return y >= bounds.Y+bleed.top && y < bounds.Y+bounds.H-bleed.bottom
+				}).
 				Style(
 					s.NoShrink(true),
 					s.Overflow(s.ScrollX),
@@ -89,14 +106,8 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 								bleedR = effectivePagePadRight()
 							}
 						}
-						bleedTop := shelfShadowBleedTop
-						bleedBottom := shelfShadowBleedBottom
-						if w.isBigScreen() {
-							tk := w.layoutTokens()
-							bleedTop = tk.Space.ShelfBleedTop
-							bleedBottom = tk.Space.ShelfBleedBottom
-						}
-						return s.Margin(-bleedTop, -bleedR, -bleedBottom, -bleedL)
+						bleed := shadowBleed.Get()
+						return s.Margin(-bleed.top, -bleedR, -bleed.bottom, -bleedL)
 					}),
 				).
 				Children(func() {
@@ -120,17 +131,13 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 									padR = opts.padX + dockR
 								}
 								gap := opts.gap
-								bleedTop := shelfShadowBleedTop
-								bleedBottom := shelfShadowBleedBottom
 								if w.isBigScreen() {
-									tk := w.layoutTokens()
-									gap = max(opts.gap, tk.Space.CardGap)
-									bleedTop = tk.Space.ShelfBleedTop
-									bleedBottom = tk.Space.ShelfBleedBottom
+									gap = max(opts.gap, w.layoutTokens().Space.CardGap)
 								}
+								bleed := shadowBleed.Get()
 								return s.Of(
 									s.Gap(gap),
-									s.Padding(2+bleedTop, padR, 4+bleedBottom, padL),
+									s.Padding(2+bleed.top, padR, 4+bleed.bottom, padL),
 								)
 							}),
 						).
@@ -139,22 +146,11 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 
 			// Floating Left "<" button (desktop/medium only; hidden on compact and Big Screen TV)
 			ui.Show(func() bool { return !isCompactLayout() && !w.isBigScreen() && scroll.X() > shelfEdgeEpsilon }, func() {
-				leftSideAttr := s.Left(8)
-				if opts.usePagePadX {
-					leftSideAttr = s.Dynamic(func() s.Attr {
-						dockL, _ := nativeDockEdgeInsets()
-						railL := float32(0)
-						if opts.bleedUnderRail {
-							railL = currentRailLeftOffset()
-						}
-						return s.Left(railL + 8 + dockL)
-					})
-				}
-				renderShelfNavButton(
+				w.renderShelfNavButton(
 					"Scroll Left "+opts.label,
 					i18n.T("welcome.shelf.prev"),
 					"chevron-left",
-					leftSideAttr,
+					shelfNavSideAttr(opts, ui.SideLeft),
 					opts.arrowTop,
 					func() { step(-effectiveShelfStepPx(opts.stepPx)) },
 					colors,
@@ -169,22 +165,11 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 				maxX := scroll.MaxX()
 				return maxX > shelfEdgeEpsilon && scroll.X() < maxX-shelfEdgeEpsilon
 			}, func() {
-				rightSideAttr := s.Right(8)
-				if opts.usePagePadX {
-					rightSideAttr = s.Dynamic(func() s.Attr {
-						_, dockR := nativeDockEdgeInsets()
-						railR := float32(0)
-						if opts.bleedUnderRail {
-							railR = currentRailRightOffset()
-						}
-						return s.Right(railR + 8 + dockR)
-					})
-				}
-				renderShelfNavButton(
+				w.renderShelfNavButton(
 					"Scroll Right "+opts.label,
 					i18n.T("welcome.shelf.next"),
 					"chevron-right",
-					rightSideAttr,
+					shelfNavSideAttr(opts, ui.SideRight),
 					opts.arrowTop,
 					func() { step(effectiveShelfStepPx(opts.stepPx)) },
 					colors,
@@ -193,7 +178,78 @@ func (w *WelcomeWindow) renderHorizontalShelf(opts horizontalShelfOpts, colors f
 		})
 }
 
-func renderShelfNavButton(
+func shelfNavSideAttr(opts horizontalShelfOpts, side ui.Side) s.Attr {
+	if !opts.usePagePadX && opts.padX == 0 {
+		// Padded shelves already sit inside a parent padded by homePagePad/effectivePagePad,
+		// so 0 aligns the buttons flush with the header and section right/left margins.
+		if side == ui.SideLeft {
+			return s.Left(0)
+		}
+		return s.Right(0)
+	}
+	return s.Dynamic(func() s.Attr {
+		dockL, dockR := nativeDockEdgeInsets()
+		padX := currentPagePadX()
+		if side == ui.SideLeft {
+			railL := float32(0)
+			if opts.bleedUnderRail {
+				railL = currentRailLeftOffset()
+			}
+			return s.Left(railL + padX + dockL)
+		}
+		railR := float32(0)
+		if opts.bleedUnderRail {
+			railR = currentRailRightOffset()
+		}
+		return s.Right(railR + padX + dockR)
+	})
+}
+
+func shelfNavGlassMaterial(reduced bool) ui.Material {
+	if reduced {
+		return nil
+	}
+	// Use MyGo's Regular interactive Liquid Glass shader (matching Home Agent):
+	// it samples posters painted in this window, softens busy artwork behind the
+	// chevron, and guarantees icon contrast on both bright and dark covers.
+	return glass.Glass{
+		Style:       glass.Regular,
+		Interactive: true,
+	}
+}
+
+func shelfNavGlassStyle(sc studio.Colors, reduced bool) s.Attr {
+	if reduced {
+		return s.Of(
+			s.BorderWidth(1),
+			s.Background(sc.CardBg.Alpha(0.94)),
+			s.BorderColor(sc.CardBorder),
+			s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: sc.Shadow}),
+			s.Hover(
+				s.Background(sc.CardBg),
+				s.BorderColor(sc.WellHoverBorder),
+			),
+		)
+	}
+	if !sc.Dark {
+		return s.Of(
+			s.Background(s.Transparent),
+			s.BorderWidth(0),
+			s.Shadow(
+				s.BoxShadow{Spread: 0.5, Color: s.RGBA(0, 0, 0, 0.10)},
+				s.BoxShadow{Y: 2, Blur: 6, Color: s.RGBA(0, 0, 0, 0.08)},
+				s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.10)},
+			),
+		)
+	}
+	return s.Of(
+		s.Background(s.Transparent),
+		s.BorderWidth(0),
+		s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.36)}),
+	)
+}
+
+func (w *WelcomeWindow) renderShelfNavButton(
 	label string,
 	tooltip string,
 	iconName string,
@@ -202,20 +258,23 @@ func renderShelfNavButton(
 	onClick func(),
 	colors func() studio.Colors,
 ) {
+	top := max(float32(0), arrowTop-(shelfNavButtonSize-shelfNavBaseButtonSize)/2)
 	ui.ButtonBase().
 		FocusRing(false).
 		Label(label).
 		Tooltip(tooltip).
 		OnClick(onClick).
+		MaterialFunc(func() ui.Material {
+			return shelfNavGlassMaterial(w.isReducedGlass())
+		}).
 		Style(
 			s.Position(s.Absolute),
-			s.Top(arrowTop),
+			s.Top(top),
 			sideAttr,
 			s.ZIndex(5),
 			s.Width(shelfNavButtonSize),
 			s.Height(shelfNavButtonSize),
 			s.Radius(shelfNavButtonSize/2),
-			s.BorderWidth(1),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Cursor(s.CursorPointer),
@@ -223,18 +282,9 @@ func renderShelfNavButton(
 			s.Enter(s.Opacity(0), s.Scale(0.9)),
 			s.Exit(s.Opacity(0), s.Scale(0.9)),
 			s.Dynamic(func() s.Attr {
-				sc := colors()
-				return s.Of(
-					s.Background(sc.CardBg.Alpha(0.94)),
-					s.BorderColor(sc.CardBorder),
-					s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: sc.Shadow}),
-					s.Hover(
-						s.Background(sc.CardBg),
-						s.BorderColor(sc.WellHoverBorder),
-					),
-				)
+				return shelfNavGlassStyle(colors(), w.isReducedGlass())
 			}),
 		).Children(func() {
-		welcomeLineIcon(iconName, 16, 2.0, studio.PrimaryIconColor)
+		welcomeLineIcon(iconName, shelfNavIconSize, 2.0, studio.PrimaryIconColor)
 	})
 }

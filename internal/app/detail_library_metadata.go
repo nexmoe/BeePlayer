@@ -18,6 +18,8 @@ type detailLibraryMetadata struct {
 	locked                    bool
 	legacyPortraitlessCast    bool
 	legacyPortraitlessSeasons map[int]bool
+	legacyHeaderCredits       bool
+	legacySeasonCredits       map[int]bool
 }
 
 func (idx *welcomeLibraryIndex) libraryDetailMetadata(matches []detailMatch, series bool) detailLibraryMetadata {
@@ -35,15 +37,16 @@ func (idx *welcomeLibraryIndex) libraryDetailMetadata(matches []detailMatch, ser
 		if slices.ContainsFunc(meta.CastMembers, func(cm library.CastMember) bool { return cm.Role == "Actor" }) {
 			out.legacyPortraitlessCast = true
 		}
+		out.legacyHeaderCredits = out.legacyHeaderCredits || library.NeedsLocalizedCredits("en", meta.LocalizedCredits, meta.Directors, meta.Cast, meta.CastMembers)
 		mergeLibraryHeader(&out.header, welcome.MediaDetail{
 			MediaCard: welcome.MediaCard{
 				OriginalTitle: row.OriginalTitle, Year: row.Year, PosterKey: row.PosterKey, BackdropKey: row.BackdropKey, LogoKey: meta.LogoURL,
 				Rating: row.Rating, Ratings: welcomeRatings(meta.Ratings),
 			},
-			Overview: row.Overview, Tagline: meta.Tagline, Runtime: mediaDuration(meta.RuntimeSec),
+			Overview: row.Overview, Tagline: meta.Tagline, Stills: meta.StillURLs, Runtime: mediaDuration(meta.RuntimeSec),
 			Status: meta.Status, Genres: meta.Genres, Countries: meta.Countries, Directors: meta.Directors,
 			Cast: meta.Cast, CastMembers: welcomeCastMembers(meta.CastMembers), ExternalIDs: match.ids,
-		})
+		}, "")
 		if !series {
 			continue
 		}
@@ -55,10 +58,16 @@ func (idx *welcomeLibraryIndex) libraryDetailMetadata(matches []detailMatch, ser
 				out.legacyPortraitlessSeasons[number] = true
 			}
 			s := out.seasons[number]
-			mergeLibrarySeason(&s, indexedSeasonMetadata(number, sm))
+			if library.NeedsLocalizedCredits("en", sm.LocalizedCredits, sm.Directors, sm.Cast, sm.CastMembers) {
+				if out.legacySeasonCredits == nil {
+					out.legacySeasonCredits = make(map[int]bool)
+				}
+				out.legacySeasonCredits[number] = true
+			}
+			mergeLibrarySeason(&s, indexedSeasonMetadata(number, sm), "")
 			out.seasons[number] = s
 		}
-		for _, row := range idx.episodes[row.ID] {
+		for _, row := range idx.seriesEpisodes(row.ID) {
 			key := detailEpisodeNumber{row.SeasonNum, row.EpisodeNum}
 			ep := out.episodes[key]
 			ep.SeasonNum, ep.EpisodeNum = row.SeasonNum, row.EpisodeNum
@@ -72,9 +81,10 @@ func (idx *welcomeLibraryIndex) libraryDetailMetadata(matches []detailMatch, ser
 	return out
 }
 
-func (m detailLibraryMetadata) validFor(language string) bool {
+func (m detailLibraryMetadata) validFor(language string, season int) bool {
 	source := library.MediaMetadata{ScrapeLanguage: m.language, LocalizedMerge: m.localizedMerge}
-	return !source.NeedsLocalization(language, m.header.Overview)
+	return !source.NeedsLocalization(language, m.header.Overview) &&
+		(language != "en-US" || !m.legacyHeaderCredits && !m.legacySeasonCredits[season])
 }
 
 func (m detailLibraryMetadata) completeHeader() bool {
@@ -119,7 +129,7 @@ func (m detailLibraryMetadata) apply(d *welcome.MediaDetail, language string) {
 		d.Tagline = library.LocalizedText(language, d.Tagline, m.header.Tagline)
 		d.Genres = library.LocalizedLabels(language, d.Genres, m.header.Genres)
 	}
-	mergeLibraryHeader(d, m.header)
+	mergeLibraryHeader(d, m.header, language)
 	var seenStills map[string]struct{}
 	if len(d.Stills) > 0 && len(m.episodes) > 0 {
 		seenStills = make(map[string]struct{}, len(d.Stills))
@@ -135,7 +145,7 @@ func (m detailLibraryMetadata) apply(d *welcome.MediaDetail, language string) {
 			s.Overview = library.LocalizedText(language, s.Overview, season.Overview)
 			s.Genres = library.LocalizedLabels(language, s.Genres, season.Genres)
 		}
-		mergeLibrarySeason(s, season)
+		mergeLibrarySeason(s, season, language)
 		for j := range s.Episodes {
 			ep := &s.Episodes[j]
 			incoming := m.episodes[detailEpisodeNumber{s.Number, ep.EpisodeNum}]
@@ -172,7 +182,7 @@ func reuseDetailList[T any](current, incoming []T) []T {
 	return slices.Clone(incoming)
 }
 
-func mergeLibraryHeader(d *welcome.MediaDetail, incoming welcome.MediaDetail) {
+func mergeLibraryHeader(d *welcome.MediaDetail, incoming welcome.MediaDetail, language string) {
 	d.ExternalIDs = catalogIDs(d.ExternalIDs, incoming.ExternalIDs)
 	d.MediaCard.ExternalIDs = d.ExternalIDs
 	d.OriginalTitle = cmp.Or(d.OriginalTitle, incoming.OriginalTitle)
@@ -180,6 +190,7 @@ func mergeLibraryHeader(d *welcome.MediaDetail, incoming welcome.MediaDetail) {
 	d.PosterKey = catalogPoster(d.PosterKey, incoming.PosterKey)
 	d.BackdropKey = cmp.Or(d.BackdropKey, incoming.BackdropKey)
 	d.LogoKey = cmp.Or(d.LogoKey, incoming.LogoKey)
+	d.Stills = reuseDetailList(d.Stills, incoming.Stills)
 	d.Overview = cmp.Or(d.Overview, incoming.Overview)
 	d.MediaCard.Overview = d.Overview
 	d.Tagline = cmp.Or(d.Tagline, incoming.Tagline)
@@ -188,9 +199,9 @@ func mergeLibraryHeader(d *welcome.MediaDetail, incoming welcome.MediaDetail) {
 	d.Status = cmp.Or(d.Status, incoming.Status)
 	d.Genres = reuseDetailList(d.Genres, incoming.Genres)
 	d.Countries = reuseDetailList(d.Countries, incoming.Countries)
-	d.Directors = reuseDetailList(d.Directors, incoming.Directors)
-	d.Cast = reuseDetailList(d.Cast, incoming.Cast)
-	d.CastMembers = mergeDetailCast(d.CastMembers, incoming.CastMembers)
+	d.Directors = library.LocalizedCreditNames(language, d.Directors, incoming.Directors)
+	d.Cast = library.LocalizedCreditNames(language, d.Cast, incoming.Cast)
+	d.CastMembers = mergeDetailCast(language, d.CastMembers, incoming.CastMembers)
 	d.Rating = cmp.Or(d.Rating, incoming.Rating)
 	d.Ratings = welcome.MergeSeasonRatings(d.Ratings, incoming.Ratings)
 	d.MediaCard.Genres, d.MediaCard.Countries, d.MediaCard.Status = d.Genres, d.Countries, d.Status
@@ -212,7 +223,7 @@ func indexedSeasonMetadata(number int, sm library.SeasonMetadata) welcome.Season
 	return s
 }
 
-func mergeLibrarySeason(s *welcome.Season, incoming welcome.Season) {
+func mergeLibrarySeason(s *welcome.Season, incoming welcome.Season, language string) {
 	s.DisplayTitle = cmp.Or(s.DisplayTitle, incoming.DisplayTitle)
 	s.OriginalTitle = cmp.Or(s.OriginalTitle, incoming.OriginalTitle)
 	s.Year = cmp.Or(s.Year, incoming.Year)
@@ -226,9 +237,9 @@ func mergeLibrarySeason(s *welcome.Season, incoming welcome.Season) {
 	s.Runtime = cmp.Or(s.Runtime, incoming.Runtime)
 	s.Genres = reuseDetailList(s.Genres, incoming.Genres)
 	s.Countries = reuseDetailList(s.Countries, incoming.Countries)
-	s.Directors = reuseDetailList(s.Directors, incoming.Directors)
-	s.Cast = reuseDetailList(s.Cast, incoming.Cast)
-	s.CastMembers = mergeDetailCast(s.CastMembers, incoming.CastMembers)
+	s.Directors = library.LocalizedCreditNames(language, s.Directors, incoming.Directors)
+	s.Cast = library.LocalizedCreditNames(language, s.Cast, incoming.Cast)
+	s.CastMembers = mergeDetailCast(language, s.CastMembers, incoming.CastMembers)
 	s.ExternalIDs = catalogIDs(s.ExternalIDs, incoming.ExternalIDs)
 }
 

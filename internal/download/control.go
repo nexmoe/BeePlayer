@@ -116,8 +116,12 @@ func (m *Manager) removeFiles(ctx context.Context, task library.Download, comple
 			paths = append(paths, local)
 		}
 	}
+	root, err := m.openRoot(false)
+	if err != nil || root == nil {
+		return err
+	}
 	for _, name := range paths {
-		if err := m.root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}

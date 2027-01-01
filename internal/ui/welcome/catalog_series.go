@@ -16,30 +16,28 @@ import (
 // A search collection is only a presentation. Each entry keeps its own
 // source, provider IDs, routes, metadata, favorite and playback checkpoint.
 type catalogSeriesEntry struct {
-	card         MediaCard
-	base         string
-	season, part int
+	card           MediaCard
+	base, original string
+	season, part   int
 }
 
 func seriesEntry(card MediaCard, title string) catalogSeriesEntry {
 	base, n, p, marked := series.ParseTitle(title)
-	if card.OriginalTitle != "" {
-		_, on, op, om := series.ParseTitle(card.OriginalTitle)
-		if !marked && om {
-			n = on
-		}
-		if p == 0 && (!om || on == n) {
-			p = op
-		}
+	original, on, op, om := series.ParseTitle(card.OriginalTitle)
+	if !marked && om {
+		n = on
 	}
-	return catalogSeriesEntry{card, base, n, p}
+	if p == 0 && (!om || on == n) {
+		p = op
+	}
+	return catalogSeriesEntry{card: card, base: base, original: normalizeCompareTitle(original), season: n, part: p}
 }
 
 func coherentSeries(entries []catalogSeriesEntry) bool {
 	if len(entries) < 2 {
 		return false
 	}
-	var original, region string
+	var original string
 	// Douban and Bangumi IDs can vary by season. Show-level IDs cannot.
 	var tmdb, tvdb string
 	for i, e := range entries {
@@ -50,33 +48,28 @@ func coherentSeries(entries []catalogSeriesEntry) bool {
 				return false
 			}
 		}
-		if id := e.card.ExternalIDs["tmdb"]; id != "" {
-			if tmdb != "" && id != tmdb {
-				return false
-			}
-			tmdb = id
+		tmdbID, tvdbID := e.card.ExternalIDs["tmdb"], e.card.ExternalIDs["tvdb"]
+		if tmdb != "" && tmdbID != "" && tmdb != tmdbID ||
+			tvdb != "" && tvdbID != "" && tvdb != tvdbID ||
+			original != "" && e.original != "" && original != e.original {
+			return false
 		}
-		if id := e.card.ExternalIDs["tvdb"]; id != "" {
-			if tvdb != "" && id != tvdb {
+		tmdb, tvdb = cmp.Or(tmdb, tmdbID), cmp.Or(tvdb, tvdbID)
+		original = cmp.Or(original, e.original)
+		// Production countries can change between seasons. Use them only for
+		// pairs without a matching original title or a shared show ID.
+		for _, prev := range entries[:i] {
+			if len(e.card.Countries) == 0 || len(prev.card.Countries) == 0 ||
+				e.original != "" && e.original == prev.original ||
+				tmdbID != "" && tmdbID == prev.card.ExternalIDs["tmdb"] ||
+				tvdbID != "" && tvdbID == prev.card.ExternalIDs["tvdb"] {
+				continue
+			}
+			if !slices.ContainsFunc(e.card.Countries, func(country string) bool {
+				return cardMatchesRegion(&prev.card, normalizeLibraryRegionKey(country))
+			}) {
 				return false
 			}
-			tvdb = id
-		}
-		if len(e.card.Countries) > 0 {
-			if region != "" && !slices.Contains(e.card.Countries, region) {
-				return false
-			}
-			if region == "" {
-				region = e.card.Countries[0]
-			}
-		}
-		if e.card.OriginalTitle != "" {
-			base, _, _, _ := series.ParseTitle(e.card.OriginalTitle)
-			key := normalizeCompareTitle(base)
-			if original != "" && key != original {
-				return false
-			}
-			original = key
 		}
 	}
 	return true

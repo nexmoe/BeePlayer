@@ -1,7 +1,6 @@
 package review
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/extman"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 )
 
 // ScopeDescriptor maps an extman.HDRScopeMode to human-readable labels for the Scopes Panel.
@@ -133,9 +133,9 @@ func RenderScopesControlPanel(state ui.Reader[HUDState], actions HUDActions) {
 					})).Children(func() {
 					ui.Text(func() string {
 						if state.Get().ScopesActive {
-							return "ON"
+							return strings.ToUpper(i18n.T("common.on"))
 						}
-						return "OFF"
+						return strings.ToUpper(i18n.T("common.off"))
 					}).Style(MonoMetricStyle(9.5, DarkHUD.TextPrimary), s.FontWeight(s.Bold))
 				})
 
@@ -159,7 +159,7 @@ func RenderScopesControlPanel(state ui.Reader[HUDState], actions HUDActions) {
 				ui.Text(func() string {
 					st := state.Get()
 					modes := EffectiveScopeModes(st.ScopesOptions, st.ScopesModes)
-					return fmt.Sprintf("%d active", len(modes))
+					return i18n.Tf("review.scopes.activeCount", map[string]any{"count": len(modes)})
 				}).Style(MonoMetricStyle(10, DarkHUD.TextSecondary))
 			})
 
@@ -322,7 +322,7 @@ func (w *ScopesWindow) Show() *mygo.Window {
 	w.mu.Unlock()
 
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:     "BeePlayer Scopes",
+		Title:     i18n.T("review.scopes.window"),
 		Width:     320,
 		Height:    420,
 		MinWidth:  304,

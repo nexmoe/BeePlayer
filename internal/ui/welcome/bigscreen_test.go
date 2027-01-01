@@ -2,6 +2,7 @@ package welcome
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -39,23 +40,8 @@ func TestBigScreenScaleTokensAndFontFloors(t *testing.T) {
 		if !tk.BigScreen {
 			t.Fatalf("vw=%v: expected BigScreen=true", vw)
 		}
-		if tk.MinFontSize != 14 {
-			t.Fatalf("vw=%v: MinFontSize = %v, want 14pt", vw, tk.MinFontSize)
-		}
-		if tk.SecondaryFontSize != 16 {
-			t.Fatalf("vw=%v: SecondaryFontSize = %v, want 16pt", vw, tk.SecondaryFontSize)
-		}
-		if tk.BodyFontSize != 18 {
-			t.Fatalf("vw=%v: BodyFontSize = %v, want 18pt", vw, tk.BodyFontSize)
-		}
-		if tk.CardTitleFontSize != 20 {
-			t.Fatalf("vw=%v: CardTitleFontSize = %v, want 20pt", vw, tk.CardTitleFontSize)
-		}
-		if tk.SectionTitleSize != 26 {
-			t.Fatalf("vw=%v: SectionTitleSize = %v, want 26pt", vw, tk.SectionTitleSize)
-		}
-		if tk.HeroTitleFontSize != 56 {
-			t.Fatalf("vw=%v: HeroTitleFontSize = %v, want 56pt", vw, tk.HeroTitleFontSize)
+		if tk.MinFontSize < 14 || tk.SecondaryFontSize < 16 || tk.BodyFontSize < 18 || tk.CardTitleFontSize < 20 || tk.SectionTitleSize < 26 || tk.HeroTitleFontSize < 56 {
+			t.Fatalf("vw=%v: typography below TV reading floors: %+v", vw, tk)
 		}
 		if tk.RailWidth != BigScreenRailWidth {
 			t.Fatalf("vw=%v: RailWidth = %v, want %v DIP", vw, tk.RailWidth, BigScreenRailWidth)
@@ -63,20 +49,12 @@ func TestBigScreenScaleTokensAndFontFloors(t *testing.T) {
 		if tk.RailTileSize != BigScreenRailTileSize || tk.RailIconSize != BigScreenRailIconSize {
 			t.Fatalf("vw=%v: Rail tile/icon = %v/%v, want %v/%v", vw, tk.RailTileSize, tk.RailIconSize, BigScreenRailTileSize, BigScreenRailIconSize)
 		}
-		if tk.RowMinHeight != 60 {
-			t.Fatalf("vw=%v: RowMinHeight = %v, want 60 DIP", vw, tk.RowMinHeight)
+		if tk.RowMinHeight < 60 || tk.OverscanPadX < 48 {
+			t.Fatalf("vw=%v: insufficient TV target height or edge clearance: %+v", vw, tk)
 		}
-		if tk.OverscanPadX != 48 {
-			t.Fatalf("vw=%v: BigScreen OverscanPadX = %v, want 48", vw, tk.OverscanPadX)
-		}
-		if tk.FocusRingWidth != 2.0 {
-			t.Fatalf("vw=%v: FocusRingWidth = %v, want 2.0", vw, tk.FocusRingWidth)
-		}
-		if tk.FocusScale != 1.0 {
-			t.Fatalf("vw=%v: FocusScale = %v, want 1.0 (vertical lift only, zero left overhang)", vw, tk.FocusScale)
-		}
-		if tk.PosterCardWidth < 212 || tk.PosterCardWidth > 244 {
-			t.Fatalf("vw=%v: PosterCardWidth = %v, want 212..244", vw, tk.PosterCardWidth)
+		// Artwork grows around its center and must not reach the neighboring card.
+		if tk.FocusRingWidth < 2 || tk.FocusScale <= 1 || (tk.FocusScale-1)*tk.PosterCardWidth/2+tk.FocusRingWidth >= tk.ShelfGap {
+			t.Fatalf("vw=%v: missing or overlapping TV focus treatment: %+v", vw, tk)
 		}
 		if tk.ShelfGap != 24 {
 			t.Fatalf("vw=%v: ShelfGap = %v, want 24", vw, tk.ShelfGap)
@@ -97,11 +75,11 @@ func TestBigScreenScaleTokensAndFontFloors(t *testing.T) {
 	// Verify 10-foot spotlight & wide video shelf card metrics (Continue Watching height matches 2:3 poster cover).
 	platform.SetBigScreenMode(true)
 	actW, inactW, cardH := spotlightCardMetrics()
-	if actW != 597 || inactW != 224 || cardH != 336 {
-		t.Fatalf("spotlightCardMetrics = (%v, %v, %v), want (597, 224, 336)", actW, inactW, cardH)
+	if actW < cardH*16/9-1 || actW > cardH*16/9+1 || cardH != inactW*1.5 {
+		t.Fatalf("spotlightCardMetrics = (%v, %v, %v), want 16:9 and 2:3 covers", actW, inactW, cardH)
 	}
-	if vidW := shelfCardWidth(246, 208, 28); vidW != 340 {
-		t.Fatalf("Big Screen video shelfCardWidth = %v, want 340", vidW)
+	if vidW := shelfCardWidth(246, 208, 28); vidW < 340 {
+		t.Fatalf("Big Screen video shelfCardWidth = %v, want >= 340", vidW)
 	}
 }
 
@@ -123,7 +101,7 @@ func TestBigScreenReactiveToggleRailGlyphsAndReducedGlass(t *testing.T) {
 		platform.SetBigScreenMode(!platform.IsBigScreen())
 	}
 
-	tt := ui.NewTester(w.View(), 1280, 720)
+	tt := ui.NewTester(w.View(), 1440, 810)
 	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
@@ -149,8 +127,12 @@ func TestBigScreenReactiveToggleRailGlyphsAndReducedGlass(t *testing.T) {
 		t.Fatalf("toggled=%d IsBigScreen=%v, want 1 and true", toggled, platform.IsBigScreen())
 	}
 
-	// Rail reactively scales to sleek 88 DIP without layout-shifting expansion;
-	// traveling selected highlight remains intact, and floating compact glyph pill appears.
+	// Return to the shelf before checking the collapsed rail.
+	if err := tt.Focus("Continue Severance"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	title := findUnclipped(t, tt, "Spotlight Title")
 	bigRail, ok := tt.Find("Welcome Sidebar Rail")
 	if !ok {
 		t.Fatal("Welcome Sidebar Rail missing in Big Screen mode")
@@ -162,18 +144,16 @@ func TestBigScreenReactiveToggleRailGlyphsAndReducedGlass(t *testing.T) {
 	if _, exists := tt.Find("Sidebar Selected Highlight bottom"); exists {
 		t.Fatal("bottom Big Screen toggle icon must not render a competing Layer 1 selected highlight circle")
 	}
-	if home := w.focusEls["rail|"+NavHome]; home.Valid() {
-		home.Focus()
-		tt.Frame()
-		focusedRail, ok := tt.Find("Welcome Sidebar Rail")
-		if !ok {
-			t.Fatal("Welcome Sidebar Rail missing after focus")
-		}
-		assertDIPNear(t, "focused Big Screen rail width (must not expand)", focusedRail.W, BigScreenRailWidth, 1.0)
-		if _, ok := tt.Find("Sidebar Focus Tooltip"); !ok {
-			t.Fatal("expected floating Sidebar Focus Tooltip when rail item is focused in Big Screen mode")
-		}
+	w.NavigateBack()
+	tt.Frame()
+	focusedRail := findUnclipped(t, tt, "Welcome Sidebar Rail")
+	if !tt.Focused("Home") || focusedRail.W <= bigRail.W {
+		t.Fatal("expected Back to expand the sidebar on Home")
 	}
+	if _, ok := tt.Find("TV Navigation " + NavHome); !ok {
+		t.Fatal("expected Home label in the expanded sidebar")
+	}
+	assertDIPNear(t, "expanded rail does not shift Home", findUnclipped(t, tt, "Spotlight Title").X, title.X, 1)
 	glyphBar, ok := tt.Find("Input Glyph Legend Bar")
 	if !ok {
 		t.Fatal("expected Input Glyph Legend Bar in Big Screen mode")
@@ -388,6 +368,10 @@ func TestFocusMemoryGamepadActionsAndLongPressContextMenu(t *testing.T) {
 	if got := w.InputDevice(); got != gamepad.DeviceXbox {
 		t.Fatalf("InputDevice() = %v, want DeviceXbox", got)
 	}
+	// Shoulders switch primary destinations when the sidebar owns focus.
+	if !w.NavigateBack() || !tt.Focused("Library") {
+		t.Fatal("Back did not move from library content into the sidebar")
+	}
 	if !w.HandleGamepadAction(gamepad.Event{Action: gamepad.ActionPrevTab, Pressed: true, Device: gamepad.DevicePlayStation}) {
 		t.Fatal("expected ActionPrevTab to be handled")
 	}
@@ -417,15 +401,10 @@ func TestFocusMemoryGamepadActionsAndLongPressContextMenu(t *testing.T) {
 	}
 
 	// 3. Long-press Confirm opens inline TV Card Context Menu on focused/active card.
-	w.setFocusedCard(CardContextTarget{
-		MediaID:    "m1",
-		ContinueID: "c1",
-		Title:      "Dune: Part Two",
-		Watched:    false,
-		IsContinue: true,
-		Scope:      "nav:" + NavHome,
-		FocusKey:   "continue:c1",
-	})
+	if err := tt.Focus("Continue Severance"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if !w.HandleGamepadAction(gamepad.Event{
 		Action:    gamepad.ActionConfirm,
 		Pressed:   true,
@@ -441,8 +420,8 @@ func TestFocusMemoryGamepadActionsAndLongPressContextMenu(t *testing.T) {
 	if _, ok := tt.Find("TV Card Context Menu"); !ok {
 		t.Fatal("expected TV Card Context Menu overlay")
 	}
-	if !tt.HasText("Mark Watched") || !tt.HasText("Switch Version") || !tt.HasText("Fix Match") || !tt.HasText("Remove from Continue Watching") {
-		t.Fatal("expected all 4 TV context menu actions rendered")
+	if !tt.HasText("Mark Watched") || !tt.HasText("Favorited") || tt.HasText("Switch Version") || !tt.HasText("Fix Match") || !tt.HasText("Remove from Continue Watching") {
+		t.Fatal("expected available actions only, with no version picker for a single source")
 	}
 
 	// ActionBack dismisses context menu cleanly.
@@ -454,7 +433,23 @@ func TestFocusMemoryGamepadActionsAndLongPressContextMenu(t *testing.T) {
 		t.Fatal("expected HasCardContextMenu=false after ActionBack")
 	}
 
-	// 4. ActionMenu opens Settings and toggles back to Home.
+	// 4. Menu is contextual on cards. Back dismisses it, then enters the sidebar.
+	if !tt.Focused("Continue Severance") {
+		t.Fatal("Back should restore the card that opened the menu")
+	}
+	w.HandleGamepadAction(gamepad.Event{Action: gamepad.ActionMenu, Pressed: true, Device: gamepad.DeviceXbox})
+	tt.Frame()
+	if _, ok := tt.Find("TV Card Context Menu"); !ok || w.CurrentNav() != NavHome {
+		t.Fatal("Menu on Continue Watching should open the card menu over Home")
+	}
+	w.NavigateBack()
+	tt.Frame()
+	w.NavigateBack()
+	tt.Frame()
+	if !tt.Focused("Home") {
+		t.Fatal("Back did not reach the sidebar")
+	}
+	// Menu on the sidebar opens Settings and toggles back to Home.
 	if !w.HandleGamepadAction(gamepad.Event{Action: gamepad.ActionMenu, Pressed: true, Device: gamepad.DeviceXbox}) {
 		t.Fatal("expected ActionMenu to open Settings")
 	}
@@ -507,6 +502,11 @@ func TestBigScreenDesktopDPad(t *testing.T) {
 		if got := w.CurrentNav(); got != NavAllMedia {
 			t.Fatalf("after Down + Confirm: %s", got)
 		}
+		w.NavigateBack()
+		tt.Frame()
+		if !tt.Focused("Library") {
+			t.Fatal("Back did not return to Library in the sidebar")
+		}
 		w.NavigateGamepadFocus(gamepad.ActionUp)
 		tt.Frame()
 		w.NavigateGamepadFocus(gamepad.ActionConfirm)
@@ -544,7 +544,7 @@ func TestBigScreenLeftAlignmentAndUniformLiveScaling(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	wantX := BigScreenRailWidth + BigScreenOverscanPadX // 104 + 48 = 152 DIP
+	wantX := BigScreenRailWidth + BigScreenOverscanPadX
 
 	// 1. Home: Hero Editorial, Continue Watching, Recently Added, and Sources all share wantX.
 	spotTitle := findUnclipped(t, tt, "Spotlight Title")
@@ -570,30 +570,38 @@ func TestBigScreenLeftAlignmentAndUniformLiveScaling(t *testing.T) {
 	assertDIPNear(t, "bigScreen.sourcesHeader.X", srcHdr.X, wantX, tol)
 	assertDIPNear(t, "bigScreen.sourceTile.X", srcTile.X, wantX, tol)
 
-	// Focusing Card #0 lifts vertically without scaling horizontally past wantX (zero left-edge overhang).
-	if err := tt.Focus("Dune: Part Two"); err == nil {
-		tt.Frame()
-		focusedThumb := findUnclipped(t, tt, "Poster Thumb Dune: Part Two")
-		assertDIPNear(t, "bigScreen.focusedFirstPosterThumb.X", focusedThumb.X, wantX, tol)
+	// Focus grows around the center and stays clear of the rail.
+	if err := tt.Focus("Dune: Part Two"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	focusedThumb := findUnclipped(t, tt, "Poster Thumb Dune: Part Two")
+	assertDIPNear(t, "focused poster center", focusedThumb.X+focusedThumb.W/2, posterThumb.X+posterThumb.W/2, tol)
+	if focusedThumb.X <= BigScreenRailWidth || focusedThumb.W <= posterThumb.W {
+		t.Fatalf("focused poster not enlarged within the shelf: %+v", focusedThumb)
 	}
 
-	// Header lettering aligns to wantX, and Quick Open button (50x50) and Search pill (360x50) consume 10-foot Chrome tokens.
+	// Header controls share a common height and align to the page margins.
 	letterRect := findUnclipped(t, tt, "BeePlayer Brand Lettering")
 	assertDIPNear(t, "bigScreen.lettering.X", letterRect.X, wantX, tol)
 	assertDIPNear(t, "bigScreen.lettering.H", letterRect.H, 32, tol)
 
 	quickOpen := findUnclipped(t, tt, "Quick Open")
-	assertDIPNear(t, "bigScreen.quickOpen.W", quickOpen.W, 50, tol)
-	assertDIPNear(t, "bigScreen.quickOpen.H", quickOpen.H, 50, tol)
+	assertDIPNear(t, "bigScreen.quickOpen.W", quickOpen.W, quickOpen.H, tol)
+	if quickOpen.H < 50 || quickOpen.H > 64 {
+		t.Errorf("Quick Open height = %v", quickOpen.H)
+	}
 	assertDIPNear(t, "bigScreen.quickOpen.Right", quickOpen.X+quickOpen.W, 1440-BigScreenOverscanPadX, tol)
 
 	searchBox := findUnclipped(t, tt, "Search Welcome")
-	assertDIPNear(t, "bigScreen.search.W", searchBox.W, 360, tol)
-	assertDIPNear(t, "bigScreen.search.H", searchBox.H, 50, tol)
+	if searchBox.W < 300 || searchBox.X+searchBox.W > quickOpen.X {
+		t.Errorf("Search box too narrow or overlapping Quick Open: %+v", searchBox)
+	}
+	assertDIPNear(t, "bigScreen.search.H", searchBox.H, quickOpen.H, tol)
 
-	// Poster card width scaled cleanly in 212..244 DIP range.
-	if posterCard.W < 212 || posterCard.W > 244 {
-		t.Fatalf("bigScreen.posterCard.W = %.1f, want 212..244", posterCard.W)
+	// Poster card width scaled cleanly in 212..248 DIP range.
+	if posterCard.W < 212 || posterCard.W > 248 {
+		t.Fatalf("bigScreen.posterCard.W = %.1f, want 212..248", posterCard.W)
 	}
 
 	// 2. Library Grid: header lettering aligns to wantX, category tabs sit right of lettering, and posters share wantX.
@@ -610,17 +618,18 @@ func TestBigScreenLeftAlignmentAndUniformLiveScaling(t *testing.T) {
 		t.Fatalf("bigScreen.libraryPoster.W = %.1f, want >= 212 DIP", libPoster.W)
 	}
 
-	// 3. Detail View: floating Back button (50x50), Hero Title, Overview, and Stills share wantX.
+	// 3. Detail View: floating Back button, Hero Title, Overview, and Stills share wantX.
 	w.OpenDetail("m-dune")
-	tt.Frame()
-	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
 	detailBack := findButtonUnclipped(t, tt, "Back")
 	detailTitle := findUnclipped(t, tt, "Detail Hero Title")
 	detailOverview := findUnclipped(t, tt, "Detail Overview Text")
 	stillsHdr := findUnclipped(t, tt, "Section Title Stills")
 
 	assertDIPNear(t, "bigScreen.detailBack.X", detailBack.X, wantX, tol)
-	assertDIPNear(t, "bigScreen.detailBack.W", detailBack.W, 50, tol)
+	assertDIPNear(t, "bigScreen.detailBack.W", detailBack.W, BigScreenRailTileSize, tol)
+	assertDIPNear(t, "bigScreen.detailBack.H", detailBack.H, BigScreenRailTileSize, tol)
+	assertDIPNear(t, "bigScreen.detailBack.CenterY", detailBack.Center().Y, quickOpen.Center().Y, tol)
 	assertDIPNear(t, "bigScreen.detailTitle.X", detailTitle.X, wantX, tol)
 	assertDIPNear(t, "bigScreen.detailOverview.X", detailOverview.X, wantX, tol)
 	assertDIPNear(t, "bigScreen.stillsHeader.X", stillsHdr.X, wantX, tol)

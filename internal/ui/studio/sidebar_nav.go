@@ -14,7 +14,7 @@ type NavListEntry struct {
 }
 
 // SidebarNavList layers two traveling highlights behind a scrollable sidebar's rows.
-func SidebarNavList(entries []NavListEntry, colors func() Colors) {
+func SidebarNavList(entries []NavListEntry, colors func() Colors) []ui.Element {
 	rows := make([]ui.Element, len(entries))
 	hovered := ui.NewSignal(-1)
 	hasHover := ui.NewSignal(false)
@@ -66,7 +66,7 @@ func SidebarNavList(entries []NavListEntry, colors func() Colors) {
 					s.Left(0),
 					s.Width(s.Fill),
 					s.Radius(sidebarNavRadius),
-					ui.Animate(transition),
+					s.Dynamic(func() s.Attr { return ui.Animate(colors().Appearance.Transition(transition)) }),
 					s.Enter(s.Opacity(0)),
 					s.Exit(s.Opacity(0)),
 					s.Dynamic(func() s.Attr {
@@ -87,10 +87,12 @@ func SidebarNavList(entries []NavListEntry, colors func() Colors) {
 								s.Opacity(0),
 							)
 						}
+						sc := colors()
 						return s.Of(
 							s.Y(bounds.Y),
 							s.Height(bounds.H),
-							s.Background(sidebarNavHighlightColor(colors(), entries[i].Row.Soft, isSelected)),
+							s.Radius(sc.Appearance.Radius("sidebar", bounds.H/2)),
+							s.Background(sidebarNavHighlightColor(sc, entries[i].Row.Soft, isSelected)),
 							s.Opacity(1),
 						)
 					}),
@@ -118,6 +120,7 @@ func SidebarNavList(entries []NavListEntry, colors func() Colors) {
 			}).Style(s.ZIndex(1))
 		}
 	})
+	return rows
 }
 
 func sidebarNavHighlightColor(sc Colors, soft, selected bool) s.Color {

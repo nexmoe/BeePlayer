@@ -8,6 +8,8 @@ import (
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin/cloud"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin/nas"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -28,21 +30,6 @@ var navIconSpecs = map[string]navIconSpec{
 	NavDownloads: {icon: kubai.Download, color: studio.AccentGreen},
 }
 
-var sourceIconSpecs = map[SourceKind]navIconSpec{
-	SourceLocal:    {icon: kubai.Folder, color: studio.AccentOrange},
-	SourceS3:       {icon: kubai.CloudUpload, color: studio.AccentAmber},
-	SourceSMB:      {icon: kubai.Server, color: studio.AccentBlue},
-	SourceWebDAV:   {icon: kubai.Globe, color: studio.AccentCyan},
-	SourceNFS:      {icon: kubai.HardDrive, color: studio.AccentSlate},
-	SourceSFTP:     {icon: kubai.Shield, color: studio.AccentGreen},
-	SourceFTP:      {icon: kubai.Network, color: studio.AccentViolet},
-	SourceJellyfin: {icon: kubai.Play, color: studio.AccentViolet},
-	SourceEmby:     {icon: kubai.Play, color: studio.AccentGreen},
-	SourcePlex:     {icon: kubai.Play, color: studio.AccentAmber},
-	SourceFnOS:     {icon: kubai.Play, color: studio.AccentBlue},
-	SourcePlugin:   {icon: kubai.Puzzle, color: studio.AccentPink},
-}
-
 func navLayeredIcon(navID string, size float32, hovered func() bool) ui.Element {
 	spec, ok := navIconSpecs[navID]
 	if !ok {
@@ -51,12 +38,8 @@ func navLayeredIcon(navID string, size float32, hovered func() bool) ui.Element 
 	return studio.LayeredIconView(spec.icon(), spec.color, size, hovered)
 }
 
-func sourceLayeredIcon(kind SourceKind, size float32, hovered func() bool) ui.Element {
-	spec, ok := sourceIconSpecs[kind]
-	if !ok {
-		spec = sourceIconSpecs[SourceLocal]
-	}
-	return studio.LayeredIconView(spec.icon(), spec.color, size, hovered)
+func pluginPlaceholderIcon(size float32, hovered func() bool) ui.Element {
+	return studio.LayeredIconView(kubai.Puzzle(), studio.AccentPink, size, hovered)
 }
 
 func welcomeLineIcon(name string, size float32, stroke float64, colorFn func(dark bool) s.Color) ui.Element {
@@ -243,6 +226,15 @@ func sourceKindBadgeLabel(kind SourceKind) string {
 	case SourcePlugin:
 		return "Plugin"
 	default:
+		if kind.IsNASShare() || kind.IsNASMedia() {
+			return nas.DisplayName(kind)
+		}
+		if d, ok := cloud.Lookup(kind); ok {
+			return d.DisplayName()
+		}
+		if kind.IsStreaming() {
+			return kind.StreamingName()
+		}
 		return string(kind)
 	}
 }

@@ -35,21 +35,14 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 
 	// All v0.2 preference keys must be indexed on their dedicated pages with zero duplicates.
 	wantKeys := map[config.Key]string{
-		config.KeyLibraryAutoScan:             PageLibrary,
-		config.KeyTmdbMirrorURL:               PageLibrary,
-		config.KeyTmdbImageMirrorURL:          PageLibrary,
-		config.KeyScraperBangumiEnabled:       PageLibrary,
-		config.KeyScraperTVmazeEnabled:        PageLibrary,
-		config.KeyScraperITunesEnabled:        PageLibrary,
-		config.KeyBangumiMirrorURL:            PageLibrary,
 		config.KeySkipIntroMode:               PagePlayback,
 		config.KeySkipOutroMode:               PagePlayback,
 		config.KeyMediaServerMaxBitrateMbps:   PagePlayback,
-		config.KeyDownloadDir:                 PageLibrary,
-		config.KeyDownloadConcurrency:         PageLibrary,
-		config.KeyDownloadSpeedLimitKB:        PageLibrary,
-		config.KeyDownloadPauseDuringPlayback: PageLibrary,
-		config.KeyDownloadDeleteOnWatched:     PageLibrary,
+		config.KeyDownloadDir:                 PageAdvanced,
+		config.KeyDownloadConcurrency:         PageAdvanced,
+		config.KeyDownloadSpeedLimitKB:        PageAdvanced,
+		config.KeyDownloadPauseDuringPlayback: PageAdvanced,
+		config.KeyDownloadDeleteOnWatched:     PageAdvanced,
 		config.KeyCloudSyncEnabled:            PageGeneral,
 		config.KeyRenderMode:                  PageVideo,
 		config.KeyShowHdrBadge:                PageVideo,
@@ -216,79 +209,11 @@ func TestV2SettingsControlsSearchAndAlignment(t *testing.T) {
 		t.Fatal("expected KeyProtectBitmapSubPos=true after toggle")
 	}
 
-	// 4. Library page: Built-in Zero-Key Scrapers card (CardBreak -> card 1) with
-	//    Bangumi collapsible nested Mirror URL at 0px alignment delta + TVmaze & Apple TV toggles.
+	// 4. Retired PageLibrary redirects to Plugin Store.
 	w.SelectPage(PageLibrary)
 	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Bangumi (Anime)", 16); !ok {
-		t.Fatal("Bangumi (Anime) switch not found on Library page")
-	}
-	scraperCard, ok := tt.Find("Settings Card " + sectionID(PageLibrary, "Metadata Scraping") + " 1")
-	if !ok {
-		t.Fatal("expected dedicated Kubai card for Built-in Zero-Key Scrapers via CardBreak()")
-	}
-	assertDIPNear(t, "library.zeroKeyScrapersCard.Left", scraperCard.X, wantContentLeft, tol)
-
-	bgmParent, ok := tt.Find("Row Text Bangumi (Anime)")
-	if !ok {
-		t.Fatal("Row Text Bangumi (Anime) not found")
-	}
-	bgmMirror, ok := tt.Find("Row Text Bangumi mirror URL")
-	if !ok {
-		t.Fatal("nested Row Text Bangumi mirror URL not found when Bangumi is enabled")
-	}
-	bgmHL, ok := tt.Find("Hairline before Bangumi mirror URL")
-	if !ok {
-		t.Fatal("Hairline before Bangumi mirror URL not found")
-	}
-	assertDIPNear(t, "library.bangumiNestedText.Left", bgmMirror.X, bgmParent.X, 0.01)
-	assertDIPNear(t, "library.bangumiNestedHairline.Left", bgmHL.X, bgmParent.X, 0.01)
-
-	// Toggle Bangumi OFF -> nested Bangumi mirror URL collapses cleanly.
-	if err := tt.Click("Bangumi (Anime)"); err != nil {
-		t.Fatalf("click Bangumi (Anime) off: %v", err)
-	}
-	tt.Frame()
-	if cfg.Bool(config.KeyScraperBangumiEnabled) {
-		t.Fatal("expected KeyScraperBangumiEnabled=false after toggle")
-	}
-	if _, ok := tt.Find("Row Text Bangumi mirror URL"); ok {
-		t.Fatal("expected Bangumi mirror URL to collapse when Bangumi is disabled")
-	}
-
-	// Toggle Bangumi back ON -> nested Bangumi mirror URL reappears at exact 0px delta.
-	if err := tt.Click("Bangumi (Anime)"); err != nil {
-		t.Fatalf("click Bangumi (Anime) on: %v", err)
-	}
-	tt.Frame()
-	if !cfg.Bool(config.KeyScraperBangumiEnabled) {
-		t.Fatal("expected KeyScraperBangumiEnabled=true after second toggle")
-	}
-	bgmMirrorAgain, ok := tt.Find("Row Text Bangumi mirror URL")
-	if !ok {
-		t.Fatal("expected Bangumi mirror URL to reappear when Bangumi is enabled")
-	}
-	assertDIPNear(t, "library.bangumiNestedTextReopen.Left", bgmMirrorAgain.X, bgmParent.X, 0.01)
-
-	if _, ok := scrollUntilVisible(tt, "TVmaze (TV Series)", 10); !ok {
-		t.Fatal("TVmaze (TV Series) not found on Library page")
-	}
-	if err := tt.Click("TVmaze (TV Series)"); err != nil {
-		t.Fatalf("click TVmaze (TV Series): %v", err)
-	}
-	tt.Frame()
-	if cfg.Bool(config.KeyScraperTVmazeEnabled) {
-		t.Fatal("expected KeyScraperTVmazeEnabled=false after toggle")
-	}
-	if _, ok := scrollUntilVisible(tt, "Apple TV / iTunes (Movies)", 10); !ok {
-		t.Fatal("Apple TV / iTunes (Movies) not found on Library page")
-	}
-	if err := tt.Click("Apple TV / iTunes (Movies)"); err != nil {
-		t.Fatalf("click Apple TV / iTunes (Movies): %v", err)
-	}
-	tt.Frame()
-	if cfg.Bool(config.KeyScraperITunesEnabled) {
-		t.Fatal("expected KeyScraperITunesEnabled=false after toggle")
+	if got := w.selectedPage.Peek(); got != PagePlugin {
+		t.Fatalf("SelectPage(PageLibrary) selectedPage = %q, want %q", got, PagePlugin)
 	}
 
 	// 5. Playback page: Intro & Media Servers section (Skip intro, Skip credits, Media server bitrate).
@@ -363,14 +288,6 @@ func TestV2Wave2SettingsPreviewPNG(t *testing.T) {
 		}
 	}
 
-	w.SelectPage(PageLibrary)
-	tt.Frame()
-	if _, ok := scrollUntilVisible(tt, "Scrape Pending", 16); !ok {
-		t.Fatal("Scrape Pending not visible on Library preview")
-	}
-	tt.Frame()
-	savePNG("settings-library-scrapers.png")
-
 	w.SelectPage(PagePlayback)
 	tt.Frame()
 	if _, ok := scrollUntilVisible(tt, "Media server streaming quality", 36); !ok {
@@ -413,47 +330,14 @@ func TestV2LibraryPageOverviewTMDBAndArtworkCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Setup an enabled JS scraper plugin to verify active scraper summary row.
-	plugDir := t.TempDir()
-	scraperRoot := filepath.Join(plugDir, "bangumi.beeplugin")
-	if err := os.MkdirAll(scraperRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(plugDir, ".enabled.json"), []byte(`{"io.test.bangumi":true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(scraperRoot, "Info.json"), []byte(`{
-		"name":"Bangumi Scraper","identifier":"io.test.bangumi","version":"1.0.0",
-		"author":{"name":"Tests"},"entry":"main.js","beeplayerApiVersion":1,
-		"permissions":["beeplayer-scraper"]
-	}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(scraperRoot, "main.js"), []byte(`// noop`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	plugMgr, err := plugin.NewManager(plugDir, plugin.InstanceOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = plugMgr.Close() })
-
 	var tmdbReloads atomic.Int32
-	var openedSources atomic.Int32
-	var scanCalls atomic.Int32
 	var scrapeCalls atomic.Int32
 	var scrapeErr atomic.Pointer[error]
 	w := New(SettingsDeps{
-		Config:               cfg,
-		Secrets:              secrets,
-		Library:              &library.Service{DB: db, Artwork: artCache},
-		Plugins:              plugMgr,
-		OnTMDBKeyChanged:     func() { tmdbReloads.Add(1) },
-		OnOpenWelcomeSources: func() { openedSources.Add(1) },
-		OnScanLibraryNow: func(context.Context) error {
-			scanCalls.Add(1)
-			return nil
-		},
+		Config:           cfg,
+		Secrets:          secrets,
+		Library:          &library.Service{DB: db, Artwork: artCache},
+		OnTMDBKeyChanged: func() { tmdbReloads.Add(1) },
 		OnScrapePendingNow: func(context.Context) error {
 			scrapeCalls.Add(1)
 			if p := scrapeErr.Load(); p != nil {
@@ -462,61 +346,11 @@ func TestV2LibraryPageOverviewTMDBAndArtworkCache(t *testing.T) {
 			return nil
 		},
 	})
-	w.SelectPage(PageLibrary)
 
-	tt := ui.NewTester(w.View(), 960, 760)
-	t.Cleanup(tt.Close)
-	tt.Frame()
-
-	// 1. Live Library Overview counts + Manage Sources + Scan All Now + Auto-scan toggle.
-	for _, want := range []string{"1 source", "1 movie", "1 TV show", "Manage Sources…", "Scan All Now"} {
-		if !tt.HasText(want) {
-			t.Fatalf("Library page missing overview text %q, texts=%v", want, tt.Texts())
-		}
+	// 1. TMDB API key persists strictly in SecretsStore (never prefs.json) and clears cleanly.
+	if err := w.Library().SaveTMDBAPIKey("secret-tmdb-token-123"); err != nil {
+		t.Fatalf("SaveTMDBAPIKey: %v", err)
 	}
-	if err := tt.Click("Manage Sources…"); err != nil {
-		t.Fatalf("click Manage Sources…: %v", err)
-	}
-	if openedSources.Load() != 1 {
-		t.Fatalf("OnOpenWelcomeSources calls = %d, want 1", openedSources.Load())
-	}
-	if err := tt.Click("Scan All Now"); err != nil {
-		t.Fatalf("click Scan All Now: %v", err)
-	}
-	tt.Frame()
-	if scanCalls.Load() != 1 {
-		t.Fatalf("OnScanLibraryNow calls = %d, want 1", scanCalls.Load())
-	}
-	if !strings.Contains(w.Library().scanStatus.Peek(), "Library scan completed at") {
-		t.Fatalf("unexpected scan status: %q", w.Library().scanStatus.Peek())
-	}
-	if err := tt.Click("Auto-scan media library sources"); err != nil {
-		t.Fatalf("click Auto-scan media library sources: %v", err)
-	}
-	tt.Frame()
-	if !cfg.Bool(config.KeyLibraryAutoScan) {
-		t.Fatal("expected KeyLibraryAutoScan=true after toggle")
-	}
-
-	// 2. Metadata Scraping: TMDB API key strictly stored in SecretsStore (never prefs.json) + active JS scraper plugin readout.
-	if _, ok := scrollUntilVisible(tt, "TMDB API key", 12); !ok {
-		t.Fatal("TMDB API key row not found on Library page")
-	}
-	if err := tt.Click("TMDB API key"); err != nil {
-		t.Fatalf("open TMDB API key modal: %v", err)
-	}
-	tt.Frame()
-	tt.Advance(250 * time.Millisecond)
-	tt.Frame()
-	if err := tt.Click("TMDB API key Input"); err != nil {
-		t.Fatalf("focus TMDB API key input: %v", err)
-	}
-	tt.Type("secret-tmdb-token-123")
-	tt.Frame()
-	if err := tt.Click("Save TMDB API Key"); err != nil {
-		t.Fatalf("click Save TMDB API Key: %v", err)
-	}
-	tt.Frame()
 	gotSecret, err := secrets.Get(config.TMDBAPIKeySecret)
 	if err != nil || string(gotSecret) != "secret-tmdb-token-123" {
 		t.Fatalf("Secrets.Get(%q) = %q, err=%v", config.TMDBAPIKeySecret, string(gotSecret), err)
@@ -527,78 +361,30 @@ func TestV2LibraryPageOverviewTMDBAndArtworkCache(t *testing.T) {
 	if rawPrefs, err := os.ReadFile(storePath); err == nil && strings.Contains(string(rawPrefs), "secret-tmdb-token-123") {
 		t.Fatal("TMDB API key leaked into plaintext preferences file!")
 	}
-	if err := tt.Click("Clear TMDB API Key"); err != nil {
-		t.Fatalf("click Clear TMDB API Key: %v", err)
+	if err := w.Library().ClearTMDBAPIKey(); err != nil {
+		t.Fatalf("ClearTMDBAPIKey: %v", err)
 	}
-	tt.Frame()
 	if _, err := secrets.Get(config.TMDBAPIKeySecret); !errors.Is(err, mygo.ErrSecretNotFound) {
 		t.Fatalf("expected ErrSecretNotFound after Clear, got %v", err)
 	}
-	if err := tt.Click("Close"); err != nil {
-		t.Fatalf("close TMDB API key modal: %v", err)
-	}
-	tt.Frame()
 
-	if _, ok := scrollUntilVisible(tt, "TMDB image mirror URL", 10); !ok {
-		t.Fatal("TMDB image mirror URL row not found on Library page")
+	// 2. ScrapePendingNow feedback and ErrNoScrapers notice.
+	if err := w.Library().ScrapePendingNow(t.Context()); err != nil {
+		t.Fatalf("ScrapePendingNow: %v", err)
 	}
-	if err := tt.Click("TMDB image mirror URL"); err != nil {
-		t.Fatalf("open TMDB image mirror URL modal: %v", err)
+	if scrapeCalls.Load() != 1 || !strings.Contains(w.Library().scrapeStatus.Peek(), "Metadata scrape completed at") {
+		t.Fatalf("unexpected scrape status: calls=%d status=%q", scrapeCalls.Load(), w.Library().scrapeStatus.Peek())
 	}
-	tt.Frame()
-	tt.Advance(250 * time.Millisecond)
-	tt.Frame()
-	if err := tt.Click("TMDB image mirror URL Input"); err != nil {
-		t.Fatalf("focus TMDB image mirror URL input: %v", err)
-	}
-	tt.Type("https://img.mirror.example/t/p")
-	tt.Frame()
-	if err := tt.Click("Save"); err != nil {
-		t.Fatalf("save TMDB image mirror URL: %v", err)
-	}
-	tt.Frame()
-	if got := cfg.String(config.KeyTmdbImageMirrorURL); got != "https://img.mirror.example/t/p" {
-		t.Fatalf("KeyTmdbImageMirrorURL = %q, want https://img.mirror.example/t/p", got)
-	}
-
-	if _, ok := scrollUntilVisible(tt, "Metadata scrapers", 10); !ok {
-		t.Fatal("Metadata scrapers row not found on Library page")
-	}
-	if !tt.HasText("Bangumi Scraper") || !tt.HasText("+1 scraper plugin") {
-		t.Fatalf("expected active scraper plugin summary on Library page, texts=%v", tt.Texts())
-	}
-
-	// Scrape Pending action: success feedback and friendly ErrNoScrapers notice.
-	if _, ok := scrollUntilVisible(tt, "Scrape Pending", 10); !ok {
-		t.Fatal("Scrape Pending button not found on Library page")
-	}
-	if err := tt.Click("Scrape Pending"); err != nil {
-		t.Fatalf("click Scrape Pending: %v", err)
-	}
-	tt.Frame()
-	if scrapeCalls.Load() != 1 {
-		t.Fatalf("OnScrapePendingNow calls = %d, want 1", scrapeCalls.Load())
-	}
-	if !strings.Contains(w.Library().scrapeStatus.Peek(), "Metadata scrape completed at") {
-		t.Fatalf("unexpected scrape status: %q", w.Library().scrapeStatus.Peek())
-	}
-
 	noScrapersErr := library.ErrNoScrapers
 	scrapeErr.Store(&noScrapersErr)
-	if err := tt.Click("Scrape Pending"); err != nil {
-		t.Fatalf("click Scrape Pending (no scrapers): %v", err)
-	}
-	tt.Frame()
+	_ = w.Library().ScrapePendingNow(t.Context())
 	if !w.Library().scrapeIsErr.Peek() || !strings.Contains(w.Library().scrapeStatus.Peek(), "No metadata scrapers configured") {
 		t.Fatalf("expected friendly no-scrapers notice, got err=%v status=%q", w.Library().scrapeIsErr.Peek(), w.Library().scrapeStatus.Peek())
 	}
 
-	// Verify Media & Sync no longer renders Artwork Cache (relocated to Storage).
-	if tt.HasText("Clear Artwork Cache") {
-		t.Fatal("Library page should no longer contain Clear Artwork Cache")
-	}
-
-	// 3. Artwork & Poster Cache now lives on Storage: badge shows non-zero MB and clears cleanly.
+	// 3. Artwork & Poster Cache lives on Storage: badge shows non-zero MB and clears cleanly.
+	tt := ui.NewTester(w.View(), 960, 760)
+	t.Cleanup(tt.Close)
 	w.SelectPage(PageStorage)
 	tt.Frame()
 	if _, ok := scrollUntilVisible(tt, "Clear Artwork Cache", 14); !ok {
@@ -642,11 +428,12 @@ func TestV2DownloadsPageSettingsAndStorageCleanliness(t *testing.T) {
 		t.Fatal("Storage page should host Artwork & poster cache and Streaming Playback Cache")
 	}
 
-	// Unified Media & Sync page hosts all 5 Offline Download settings cleanly (and PageDownloads redirects to it).
+	// Advanced page hosts all 5 Offline Download settings cleanly (and PageDownloads redirects to it),
+	// remaining usable even while KeyEnableAdvancedSettings is disabled.
 	w.SelectPage(PageDownloads)
 	tt.Frame()
-	if got := w.selectedPage.Peek(); got != PageLibrary {
-		t.Fatalf("SelectPage(PageDownloads) selectedPage = %q, want %q", got, PageLibrary)
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Fatalf("SelectPage(PageDownloads) selectedPage = %q, want %q", got, PageAdvanced)
 	}
 	for _, title := range []string{
 		"Offline Downloads",
@@ -657,7 +444,7 @@ func TestV2DownloadsPageSettingsAndStorageCleanliness(t *testing.T) {
 		"Delete offline copy when watched",
 	} {
 		if _, ok := scrollUntilVisible(tt, title, 36); !ok {
-			t.Fatalf("Media & Sync page missing %q", title)
+			t.Fatalf("Advanced page missing %q", title)
 		}
 	}
 
@@ -773,7 +560,7 @@ func TestPlaybackPluginStore(t *testing.T) {
 		id, name string
 		category int
 	}{
-		{extman.YTDLP, "yt-dlp Resolver", storeCategorySource},
+		{extman.YTDLP, "yt-dlp Resolver", storeCategoryOnline},
 		{extman.HDRScopes, "HDR Analysis Scopes", storeCategoryPlayback},
 	} {
 		t.Run("user installs and removes "+item.name+" from the official store", func(t *testing.T) {
@@ -795,7 +582,6 @@ func TestPlaybackPluginStore(t *testing.T) {
 			}
 			// When searching the official catalog and installing the matching plugin.
 			w.Plugins().storeCategory.Set(item.category)
-			w.Plugins().storeFilter.Set(1)
 			w.Plugins().storeQuery.Set(item.name)
 			tt.Frame()
 			if _, ok := tt.Find("Store Card " + item.id); !ok {
@@ -805,23 +591,13 @@ func TestPlaybackPluginStore(t *testing.T) {
 			if err := tt.Click("Install " + item.name); err != nil {
 				t.Fatal(err)
 			}
-			waitForInstalled := func(present bool) {
-				t.Helper()
-				deadline := time.Now().Add(3 * time.Second)
-				for time.Now().Before(deadline) {
-					tt.Frame()
-					if (mgr.Plugin(item.id) != nil) == present && !w.Plugins().installingIDs.Peek()[item.id] {
-						return
-					}
-				}
-				t.Fatalf("expected installed=%t for %s, page shows %v", present, item.id, tt.Texts())
-			}
-			waitForInstalled(true)
+			waitForPluginText(t, tt, "Reload "+item.name)
 			w.ClosePluginDialog()
-			w.Plugins().storeCategory.Set(storeTabInstalled)
-			tt.Frame()
+			tt.Advance(200 * time.Millisecond)
+			clickSelectOption(t, tt, "Filter Plugins", "Installed")
+			tt.Advance(200 * time.Millisecond)
 			if _, ok := tt.Find("Installed Card " + item.id); !ok {
-				t.Fatalf("missing installed card %s on Installed tab, texts=%v", item.id, tt.Texts())
+				t.Fatalf("missing installed card %s on Installed filter, texts=%v", item.id, tt.Texts())
 			}
 			// Then the standard installed card offers reload and uninstall, and removal restores Install.
 			openInstalledPluginDetails(t, tt, "Installed Card "+item.id)
@@ -831,10 +607,8 @@ func TestPlaybackPluginStore(t *testing.T) {
 			if err := tt.Click("Uninstall " + item.name); err != nil {
 				t.Fatal(err)
 			}
-			waitForInstalled(false)
-			w.Plugins().storeCategory.Set(item.category)
-			tt.Frame()
-			if _, ok := tt.Find("Store Card " + item.id); !ok || mgr.Plugin(item.id) != nil {
+			waitForPluginText(t, tt, "Store Card "+item.id)
+			if mgr.Plugin(item.id) != nil {
 				t.Fatal("uninstalled plugin did not return to the catalog")
 			}
 			assertReactiveClean(t, tt)
@@ -867,87 +641,40 @@ func TestV2LibraryTMDBKeyTest(t *testing.T) {
 			return testRes, testErr
 		},
 	})
-	w.SelectPage(PageLibrary)
 
-	tt := ui.NewTester(w.View(), 960, 760)
-	t.Cleanup(tt.Close)
-	tt.Frame()
-
-	if _, ok := scrollUntilVisible(tt, "TMDB API key", 12); !ok {
-		t.Fatal("TMDB API key row not found on Library page")
+	// 1. Testing an empty key shows empty-key warning without calling OnTestTMDBKey.
+	if err := w.Library().TestTMDBAPIKey(t.Context(), ""); err == nil {
+		t.Fatal("expected error for empty key")
 	}
-	if err := tt.Click("TMDB API key"); err != nil {
-		t.Fatalf("open TMDB API key modal: %v", err)
-	}
-	tt.Frame()
-	tt.Advance(250 * time.Millisecond)
-	tt.Frame()
-	if _, ok := tt.Find("Test"); !ok {
-		t.Fatal("Test button not found in TMDB API key modal")
-	}
-
-	// 1. Clicking "Test" with an empty key shows empty-key warning without calling OnTestTMDBKey.
-	if err := tt.Click("Test"); err != nil {
-		t.Fatalf("click Test (empty): %v", err)
-	}
-	tt.Frame()
 	if testCalls.Load() != 0 {
 		t.Fatalf("OnTestTMDBKey calls = %d, want 0 for empty key", testCalls.Load())
 	}
-	if !w.Library().tmdbIsErr.Peek() {
-		t.Fatal("expected tmdbIsErr=true for empty key")
-	}
-	if !strings.Contains(w.Library().tmdbStatus.Peek(), "Enter a TMDB API key") {
-		t.Fatalf("unexpected empty-key status: %q", w.Library().tmdbStatus.Peek())
+	if !w.Library().tmdbIsErr.Peek() || !strings.Contains(w.Library().tmdbStatus.Peek(), "Enter a TMDB API key") {
+		t.Fatalf("unexpected empty-key status: err=%v status=%q", w.Library().tmdbIsErr.Peek(), w.Library().tmdbStatus.Peek())
 	}
 
-	// 2. Clicking "Test" with a typed key invokes OnTestTMDBKey with typed key + mirror URL and shows green success status.
+	// 2. Testing a valid key invokes OnTestTMDBKey with typed key + mirror URL and shows success status.
 	testRes = library.TMDBTestResult{AuthKind: "v4", Latency: 42 * time.Millisecond}
 	testErr = nil
-	if err := tt.Click("TMDB API key Input"); err != nil {
-		t.Fatalf("focus TMDB API key input: %v", err)
+	if err := w.Library().TestTMDBAPIKey(t.Context(), "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig"); err != nil {
+		t.Fatalf("TestTMDBAPIKey(valid): %v", err)
 	}
-	tt.Type("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig")
-	tt.Frame()
-	if err := tt.Click("Test"); err != nil {
-		t.Fatalf("click Test (valid): %v", err)
+	if testCalls.Load() != 1 || gotKey != "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig" || gotMirror != "https://tmdb-mirror.example/3" {
+		t.Fatalf("unexpected callback args: calls=%d key=%q mirror=%q", testCalls.Load(), gotKey, gotMirror)
 	}
-	tt.Frame()
-	if testCalls.Load() != 1 {
-		t.Fatalf("OnTestTMDBKey calls = %d, want 1", testCalls.Load())
-	}
-	if gotKey != "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig" {
-		t.Fatalf("OnTestTMDBKey key = %q, want typed key", gotKey)
-	}
-	if gotMirror != "https://tmdb-mirror.example/3" {
-		t.Fatalf("OnTestTMDBKey mirror = %q, want https://tmdb-mirror.example/3", gotMirror)
-	}
-	if w.Library().tmdbIsErr.Peek() {
-		t.Fatalf("expected tmdbIsErr=false on success, status=%q", w.Library().tmdbStatus.Peek())
-	}
-	status := w.Library().tmdbStatus.Peek()
-	if !strings.Contains(status, "v4 Token") || !strings.Contains(status, "42 ms") {
-		t.Fatalf("unexpected success status: %q", status)
+	if w.Library().tmdbIsErr.Peek() || !strings.Contains(w.Library().tmdbStatus.Peek(), "v4 Token") || !strings.Contains(w.Library().tmdbStatus.Peek(), "42 ms") {
+		t.Fatalf("unexpected success status: err=%v status=%q", w.Library().tmdbIsErr.Peek(), w.Library().tmdbStatus.Peek())
 	}
 
-	// 3. Clicking "Test" when OnTestTMDBKey returns ErrTMDBUnauthorized displays 401 unauthorized error status.
+	// 3. Testing an unauthorized key displays 401 unauthorized error status.
 	testRes = library.TMDBTestResult{}
 	testErr = library.ErrTMDBUnauthorized
-	if err := tt.Click("Test"); err != nil {
-		t.Fatalf("click Test (401): %v", err)
+	if err := w.Library().TestTMDBAPIKey(t.Context(), "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig"); !errors.Is(err, library.ErrTMDBUnauthorized) {
+		t.Fatalf("expected ErrTMDBUnauthorized, got %v", err)
 	}
-	tt.Frame()
-	if testCalls.Load() != 2 {
-		t.Fatalf("OnTestTMDBKey calls = %d, want 2", testCalls.Load())
+	if testCalls.Load() != 2 || !w.Library().tmdbIsErr.Peek() || !strings.Contains(w.Library().tmdbStatus.Peek(), "HTTP 401") {
+		t.Fatalf("unexpected unauthorized status: calls=%d err=%v status=%q", testCalls.Load(), w.Library().tmdbIsErr.Peek(), w.Library().tmdbStatus.Peek())
 	}
-	if !w.Library().tmdbIsErr.Peek() {
-		t.Fatal("expected tmdbIsErr=true on 401 unauthorized")
-	}
-	if !strings.Contains(w.Library().tmdbStatus.Peek(), "HTTP 401") {
-		t.Fatalf("unexpected unauthorized status: %q", w.Library().tmdbStatus.Peek())
-	}
-
-	assertReactiveClean(t, tt)
 }
 
 func TestMergedControlsAndShortcutsTabsAndSearch(t *testing.T) {
@@ -1040,71 +767,44 @@ func TestMergedMediaAndSyncPageRedirectsAndSearch(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// 1. Sidebar has ONE "Library" entry (no "Media & Sync" or separate Downloads/Cloud Sync items).
+	// 1. Sidebar has no Library, Media & Sync, Downloads, or Cloud Sync items.
 	if _, ok := tt.Find("Sidebar Group Label Media & Sync"); ok {
 		t.Fatal("orphan Media & Sync sidebar group header should not exist")
 	}
-	var foundLibrary, foundUnexpected bool
+	var foundUnexpected bool
 	for _, info := range tt.AccessAll() {
 		if info.Role == ui.RoleButton && info.UnclippedBounds.X < 224 {
 			switch info.Name {
-			case "Library":
-				foundLibrary = true
-			case "Media & Sync", "Downloads", "Cloud Sync":
+			case "Library", "Media & Sync", "Downloads", "Cloud Sync":
 				foundUnexpected = true
 			}
 		}
 	}
-	if !foundLibrary {
-		t.Fatal("expected Library button in sidebar")
-	}
 	if foundUnexpected {
-		t.Fatal("did not expect Media & Sync, Downloads, or Cloud Sync buttons in sidebar")
+		t.Fatal("did not expect Library, Media & Sync, Downloads, or Cloud Sync buttons in sidebar")
 	}
 
-	// 2. Navigate to Library -> renders Library and Offline Downloads (Cloud Sync moved to General).
+	// 2. Backwards-compatible SelectPage(PageLibrary) redirects to Plugin Store.
 	w.SelectPage(PageLibrary)
 	tt.Frame()
-	for _, want := range []string{
-		"Scanning & Sources",
-		"Metadata Scraping",
-		"Offline Downloads",
-	} {
-		if !tt.HasText(want) {
-			t.Fatalf("Library page missing section %q", want)
-		}
-	}
-	if tt.HasText("Cloud Sync") {
-		t.Fatal("Library page should not contain Cloud Sync (relocated to General)")
-	}
-	if tt.HasText("Artwork & Poster Cache") {
-		t.Fatal("Library page should not contain Artwork & Poster Cache (relocated to Storage)")
+	if got := w.selectedPage.Peek(); got != PagePlugin {
+		t.Fatalf("SelectPage(PageLibrary) selectedPage = %q, want %q", got, PagePlugin)
 	}
 
-	// Verify hidden status banners do NOT create phantom double gaps between adjacent sections.
-	metaCard, okMeta := tt.Find("Settings Card " + sectionID(PageLibrary, "Metadata Scraping") + " 2")
-	dlCard, okDL := tt.Find("Settings Card " + sectionID(PageLibrary, "Offline Downloads") + " 0")
-	_, okDL2 := tt.Find("Settings Card " + sectionID(PageLibrary, "Offline Downloads") + " 1")
-	if !okMeta || !okDL || !okDL2 {
-		t.Fatalf("missing expected cards on Library page (meta=%v dl0=%v dl1=%v)", okMeta, okDL, okDL2)
-	}
-	// Normal section gap is settingsSectionGap (32 DIP) + ~14-18 DIP section title + settingsSectionTitleGap (12 DIP) (~60 DIP total).
-	// A phantom empty Frameless section would inflate this by an extra +32 DIP (~92+ DIP).
-	maxNormalGap := settingsSectionGap + settingsSectionTitleGap + 28
-	metaToDL := dlCard.Y - (metaCard.Y + metaCard.H)
-	if metaToDL > maxNormalGap {
-		t.Errorf("gap from Metadata Scraping card to Offline Downloads card = %.1f DIP, want <= %.1f DIP (no phantom banner gap)", metaToDL, maxNormalGap)
-	}
-
-	// 3. Backwards-compatible SelectPage redirects target Library and General cleanly.
+	// 3. Backwards-compatible SelectPage redirects target Advanced and General cleanly.
 	w.SelectPage(PageGeneral)
 	w.SelectPage(PageDownloads)
 	tt.Frame()
-	if got := w.selectedPage.Peek(); got != PageLibrary {
-		t.Fatalf("SelectPage(PageDownloads) selectedPage = %q, want %q", got, PageLibrary)
+	if got := w.selectedPage.Peek(); got != PageAdvanced {
+		t.Fatalf("SelectPage(PageDownloads) selectedPage = %q, want %q", got, PageAdvanced)
 	}
-	if got := w.selectedSec.Peek(); got != sectionID(PageLibrary, "Offline Downloads") {
-		t.Fatalf("SelectPage(PageDownloads) selectedSec = %q, want %q", got, sectionID(PageLibrary, "Offline Downloads"))
+	if got := w.selectedSec.Peek(); got != sectionID(PageAdvanced, "Offline Downloads") {
+		t.Fatalf("SelectPage(PageDownloads) selectedSec = %q, want %q", got, sectionID(PageAdvanced, "Offline Downloads"))
+	}
+	dlCard, okDL := tt.Find("Settings Card " + sectionID(PageAdvanced, "Offline Downloads") + " 0")
+	_, okDL2 := tt.Find("Settings Card " + sectionID(PageAdvanced, "Offline Downloads") + " 1")
+	if !okDL || !okDL2 || dlCard.H <= 0 {
+		t.Fatalf("missing expected Offline Downloads cards on Advanced page (dl0=%v dl1=%v)", okDL, okDL2)
 	}
 
 	w.SelectPage(PageLibrary)
@@ -1127,14 +827,13 @@ func TestMergedMediaAndSyncPageRedirectsAndSearch(t *testing.T) {
 		t.Fatalf("SelectPage(\"cloud-sync\") selectedSec = %q, want %q", got, sectionID(PageGeneral, "Cloud Sync"))
 	}
 
-	// 4. Global search routes library/download hits to PageLibrary ("Library") and sync hits to PageGeneral ("General").
+	// 4. Global search routes download hits to PageAdvanced ("Advanced") and sync hits to PageGeneral ("General").
 	for _, tc := range []struct {
 		query    string
 		label    string
 		wantPage string
 	}{
-		{"download directory", "Download directory — Library", PageLibrary},
-		{"auto-scan media library", "Auto-scan media library sources — Library", PageLibrary},
+		{"download directory", "Download directory — Advanced", PageAdvanced},
 		{"icloud cloud sync", "iCloud Cloud Sync — General", PageGeneral},
 		{"beebackup", "Local Encrypted Backup (.beebackup) — General", PageGeneral},
 	} {
@@ -1188,7 +887,7 @@ func TestResolverPluginPage(t *testing.T) {
 			}
 		}
 		// Then disabling the plugin also removes its settings page.
-		if err := mgr.Disable(extman.YTDLP); err != nil {
+		if err := mgr.Uninstall(extman.YTDLP); err != nil {
 			t.Fatal(err)
 		}
 		tool.Refresh()
@@ -1198,4 +897,88 @@ func TestResolverPluginPage(t *testing.T) {
 			t.Fatal("disabled resolver kept its page")
 		}
 	})
+}
+
+func TestPluginStoreCategoryNavigation(t *testing.T) {
+	// The default profile has built-in protocols alongside the six store tabs.
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := plugin.DiscoverManager(t.TempDir(), plugin.InstanceOptions{}, sourceplugin.NativeSources(cfg, t.TempDir())...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	store := sourceplugin.Store()
+	w := New(SettingsDeps{Config: cfg, Plugins: mgr, PluginStore: store})
+	t.Cleanup(w.Close)
+	w.SelectPage(PagePlugin)
+	tt := ui.NewTester(w.View(), 1400, 1000)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	ps := w.Plugins()
+	if _, ok := tt.AccessByRole(ui.RoleTab, "Other Sources"); ok {
+		t.Fatal("built-in protocols should not add a tab to the store")
+	}
+	for _, tc := range []struct{ label, id string }{
+		{"Media Servers", "io.beeplayer.source.emby"},
+		{"NAS", "io.beeplayer.source.ugreen"},
+		{"Cloud Drives", "io.beeplayer.source.nextcloud"},
+		{"Online Video", extman.YTDLP},
+		{"Scrapers", "io.beeplayer.scraper.bilibili-pgc"},
+		{"Playback", "io.beeplayer.danmaku"},
+	} {
+		tab, ok := tt.AccessByRole(ui.RoleTab, tc.label)
+		if !ok || tab.Offscreen {
+			t.Fatalf("missing category %s", tc.label)
+		}
+		tt.ClickAt(tab.Bounds.Center())
+		tt.Advance(250 * time.Millisecond)
+		if _, ok := tt.Find("Store Card " + tc.id); !ok {
+			t.Fatalf("%s did not show %s", tc.label, tc.id)
+		}
+	}
+	// Search is additive to tabs and still understands the original Sources label.
+	ps.storeCategory.Set(storeAll)
+	ps.storeQuery.Set("Sources UGREEN")
+	tt.Frame()
+	const id = "io.beeplayer.source.ugreen"
+	if _, ok := tt.Find("Store Card " + id); !ok {
+		t.Fatal("legacy source query lost NAS matches")
+	}
+	ps.storeQuery.Set("NAS UGREEN")
+	tt.Frame()
+	if _, ok := tt.Find("Store Card " + id); !ok {
+		t.Fatal("NAS search lost its matching plugin")
+	}
+	if _, err := store.InstallBundled(t.Context(), id, mgr); err != nil {
+		t.Fatal(err)
+	}
+	ps.RefreshInstalled()
+	ps.storeCategory.Set(storeCategoryNAS)
+	ps.storeFilter.Set(pluginFilterInstalled)
+	tt.Advance(250 * time.Millisecond)
+	if _, ok := tt.Find("Installed Card " + id); !ok {
+		t.Fatal("NAS category or search changed after installation")
+	}
+	ps.storeQuery.Set("")
+	ps.storeCategory.Set(storeCategorySource)
+	tt.Frame()
+	if _, ok := tt.Find("Installed Card io.beeplayer.source.smb"); !ok {
+		t.Fatal("generic protocols missing from Other Sources")
+	}
+	if _, ok := tt.Find("Installed Card " + id); ok {
+		t.Fatal("NAS plugin duplicated in Other Sources")
+	}
+	ps.storeFilter.Set(pluginFilterNone)
+	tt.Advance(250 * time.Millisecond)
+	tt.Resize(360, 800)
+	tt.Advance(250 * time.Millisecond)
+	ps.storeCategory.Set(storeCategoryPlayback)
+	tt.Advance(250 * time.Millisecond)
+	if tab, ok := tt.AccessByRole(ui.RoleTab, "Playback"); !ok || !tab.Selected || tab.Offscreen {
+		t.Fatal("the last tab did not scroll into view at 360px")
+	}
+	assertReactiveClean(t, tt)
 }

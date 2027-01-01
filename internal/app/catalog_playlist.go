@@ -81,34 +81,42 @@ func episodeSites(ep vfs.CatalogEpisode, rows []vfs.CatalogEpisode) []string {
 
 // A queue built from SQLite can outlive the detail's background site lookup.
 // Copy only site names for the same episode, leaving the queue snapshot intact.
-func (s *catalogPlaybackSession) withLiveSites(a *Application, ep vfs.CatalogEpisode) vfs.CatalogEpisode {
-	if len(ep.Sources) != 0 {
+func (s *catalogPlaybackSession) withLiveSites(a *Application, ep vfs.CatalogEpisode, preferLive bool) vfs.CatalogEpisode {
+	if !preferLive && len(ep.Sources) != 0 {
 		return ep
 	}
 	id := library.CatalogItemID(s.view.source.ID, s.view.record.Card.ID)
 	if view, ok := a.media.catalog.lookup(id, cmp.Or(s.view.language, a.scrapeLanguage())); ok && view.source == s.view.source {
-		ep.Sources = episodeSites(ep, view.episodes)
+		if sites := episodeSites(ep, view.episodes); len(sites) != 0 {
+			ep.Sources = sites
+		}
 	}
 	return ep
 }
 
-// Disk snapshots deliberately omit sites. Restore them for the same episode
-// before asking the plugin to resolve a stream, even for a home/history URL
-// that bypasses the playlist resolver. Never change the queue's snapshot.
-func (s *catalogPlaybackSession) playbackEpisode(ctx context.Context, a *Application, ep vfs.CatalogEpisode) (vfs.CatalogEpisode, error) {
+// Restore site lists omitted by disk snapshots. An explicit retry refreshes
+// them even when the queue already has sites for the episode.
+func (s *catalogPlaybackSession) playbackEpisode(ctx context.Context, a *Application, ep vfs.CatalogEpisode, refresh bool) (vfs.CatalogEpisode, error) {
 	cp, src, ok := a.activeCatalog(s.view.source.ID)
 	if !ok || sourceVersion(src) != s.view.source {
 		return ep, fs.ErrClosed
 	}
-	ep = s.withLiveSites(a, ep)
-	if len(ep.Sources) != 0 || s.view.record.Card.Live || src.Schema.PlaybackSourceFilter == "" {
+	ep = s.withLiveSites(a, ep, refresh)
+	if (!refresh && len(ep.Sources) != 0) || s.view.record.Card.Live || src.Schema.PlaybackSourceFilter == "" {
 		return ep, nil
+	}
+	requestCtx := ctx
+	if refresh {
+		// Leave time for stream resolution and startup probes if the catalog is slow.
+		var cancel context.CancelFunc
+		requestCtx, cancel = context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
 	}
 	var page vfs.CatalogDetail
 	var err error
 	if ids := s.view.listingIDs(ep.Season); len(ids) > 0 {
 		loader := catalogSeasonLoader{welcomeLibrary: welcomeLibrary{welcomeBridge{app: a}}, cp: cp, src: src}
-		page, _, err = loader.readCatalogListings(ctx, s.view, ep.Season, ids, false)
+		page, _, err = loader.readCatalogListings(requestCtx, s.view, ep.Season, ids, refresh)
 	} else {
 		// Share the first page with an in-flight detail request. For long
 		// seasons and later pages, request the page containing this path.
@@ -116,10 +124,10 @@ func (s *catalogPlaybackSession) playbackEpisode(ctx context.Context, a *Applica
 		if ep.Episode > 200 {
 			req.AnchorPath = ep.Path
 		}
-		page, err = a.media.catalog.requests.Detail(ctx, s.view.source, cp, req, false)
+		page, err = a.media.catalog.requests.Detail(requestCtx, s.view.source, cp, req, refresh)
 		if err == nil && req.AnchorPath == "" && page.NextCursor != "" && !slices.ContainsFunc(page.Episodes, func(row vfs.CatalogEpisode) bool { return row.Path == ep.Path }) {
 			req.AnchorPath = ep.Path
-			page, err = a.media.catalog.requests.Detail(ctx, s.view.source, cp, req, false)
+			page, err = a.media.catalog.requests.Detail(requestCtx, s.view.source, cp, req, refresh)
 		}
 		if page.Card.ID != req.ID {
 			page = vfs.CatalogDetail{}
@@ -132,7 +140,9 @@ func (s *catalogPlaybackSession) playbackEpisode(ctx context.Context, a *Applica
 		return ep, ctx.Err()
 	}
 	if err == nil {
-		ep.Sources = episodeSites(ep, catalogPageEpisodes(page, ep.Season))
+		if sites := episodeSites(ep, catalogPageEpisodes(page, ep.Season)); len(sites) != 0 {
+			ep.Sources = sites
+		}
 	}
 	// A provider may still resolve streams if its detail service failed.
 	// Manual switches require a verified site even in that case.
@@ -145,7 +155,7 @@ func (s *catalogPlaybackSession) resolve(ctx context.Context, a *Application, ep
 	}
 	if choice != "" {
 		var err error
-		ep, err = s.playbackEpisode(ctx, a, ep)
+		ep, err = s.playbackEpisode(ctx, a, ep, false)
 		if err != nil {
 			return player.TrackedMedia{}, err
 		}

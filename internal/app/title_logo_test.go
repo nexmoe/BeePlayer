@@ -15,11 +15,58 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
+
+func TestCatalogEnglishTitleLogoBackfill(t *testing.T) {
+	b, source := enrichmentCatalog(t)
+	ctx := t.Context()
+	checkPluginE2E(t, b.app.Config.Set(config.KeyAppLanguage, "en"))
+	id := library.CatalogItemID(source, "screen")
+	view, ok := b.catalogView(id)
+	if !ok {
+		t.Fatal("missing catalog listing")
+	}
+	key, err := b.catalogWorkKey(ctx, view)
+	checkPluginE2E(t, err)
+	now := time.Now().UnixMicro()
+	meta := library.MediaMetadata{ScrapeLanguage: "en-US", LocalizedMerge: true, ScrapedAt: now,
+		SeasonScrapedAt: map[int]int64{1: now}}
+	work, err := b.app.LibraryDB.PutCatalogWork(ctx, key, library.MediaItem{Kind: "series", Title: "City",
+		Overview: "City overview", ExternalIDsJSON: `{"imdb":"tt33"}`, MetadataJSON: library.EncodeMediaMetadata(meta),
+		UpdatedAt: time.Now()}, nil)
+	checkPluginE2E(t, err)
+	if !work.ScrapeCovers("en-US", []library.Episode{{SeasonNum: 1, EpisodeNum: 1}}) {
+		t.Fatal("the old English metadata should already cover the detail")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/find/tt33":
+			fmt.Fprint(w, `{"tv_results":[{"id":7}]}`)
+		case "/tv/7":
+			fmt.Fprint(w, `{"id":7,"name":"City","external_ids":{"imdb_id":"tt33"},"images":{"logos":[{"iso_639_1":"en","file_path":"/title.png"}]}}`)
+		case "/tv/7/season/1":
+			fmt.Fprint(w, `{"id":8,"name":"Season 1","episodes":[{"episode_number":1,"name":"Pilot"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	provider, err := library.NewTMDB(library.TMDBOptions{APIKey: "test", BaseURL: srv.URL})
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, b.app.Library.Scrapers.RegisterProvider(provider))
+
+	_, err = b.CatalogDetail(ctx, id, "", "", false)
+	checkPluginE2E(t, err)
+	waitForPlugin(t, "English artwork on the cached catalog detail", func() bool {
+		detail, ok := b.GetDetail(id)
+		return ok && detail.LogoKey == "https://image.tmdb.org/t/p/w500/title.png"
+	})
+}
 
 // Surface: native library, home and detail.
 func TestTitleLogoOnOpen(t *testing.T) {

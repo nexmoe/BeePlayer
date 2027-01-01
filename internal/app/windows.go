@@ -2,13 +2,16 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
+	mygoui "github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
@@ -53,6 +56,7 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 	})
 	// MainWindow supplies its built-in PiP implementation when TogglePIP is nil.
 	mainActions := a.Actions
+	mainActions.OpenPluginPackages = a.openDroppedFiles
 	mainActions.TogglePIP = nil
 	mainActions.ShowAppContextMenu = func(w *mygo.Window) {
 		if a.Menu != nil {
@@ -61,6 +65,7 @@ func (a *Application) session(core *player.Core) *PlayerSession {
 	}
 	s.Main = mainwin.New(core, a.Config, s.Sidebar, mainActions)
 	s.Mini = miniplayer.New(core, a.Config, a.Actions)
+	s.Mini.OnOpenFiles = func(paths []string) { s.Main.HandleDroppedPathsWithMods(paths, false) }
 	s.Mini.SetPosterLoader(s.Sidebar.PosterLoader())
 	oldCommand := core.Input.AppCommand
 	core.Input.AppCommand = func(cmd string) bool {
@@ -95,7 +100,7 @@ func (a *Application) openFilesWithResult(paths []string, invert bool) error {
 	mediaPaths, subtitles, expandedDir := prepareOpenedPaths(paths)
 	if len(mediaPaths) == 0 {
 		if len(subtitles) > 0 {
-			if core := a.Players.Active(); core != nil && core.Info.Snapshot().State != model.StateShutDown {
+			if core := a.selectPlaybackCore(); core != nil && core.Info.Snapshot().State != model.StateShutDown {
 				for _, sub := range subtitles {
 					_ = core.LoadExternalSubtitle(sub)
 				}
@@ -106,7 +111,7 @@ func (a *Application) openFilesWithResult(paths []string, invert bool) error {
 	}
 	paths = mediaPaths
 
-	newWindow := a.Config.Bool(config.KeyAlwaysOpenInNewWindow) != invert
+	newWindow := !platform.IsTVOrBigScreen() && a.Config.Bool(config.KeyAlwaysOpenInNewWindow) != invert
 	separate := newWindow && !a.Config.Bool(config.KeyGroupSimultaneousOpensInPlaylist)
 	if expandedDir || len(subtitles) > 0 {
 		separate = false
@@ -128,7 +133,7 @@ func (a *Application) openFilesWithResult(paths []string, invert bool) error {
 	}
 	hasMedia := false
 	for _, p := range paths {
-		if _, ok := pluginPackagePath(p); !ok {
+		if _, ok := model.PluginPackagePath(p); !ok {
 			hasMedia = true
 			break
 		}
@@ -178,6 +183,40 @@ func (a *Application) showWelcome() {
 	a.pluginHosts.track("welcome", a.WelcomeWindow.Show())
 }
 
+func (a *Application) openMediaLink(link model.MediaLink) error {
+	if a.WelcomeWindow == nil || !a.uiReady || !mygo.App.IsReady() {
+		return errors.New("media library UI is unavailable")
+	}
+	revision := a.mediaLinkRevision.Add(1)
+	a.showWelcome()
+	if link.SourceID != "" {
+		a.mediaBackground(func(ctx context.Context) {
+			prepare, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			id, _, err := a.ensureCatalogHeader(prepare, "", link.SourceID, link.ItemID)
+			if err == nil {
+				lib := welcomeLibrary{welcomeBridge{app: a}}
+				_, err = lib.catalogDetailSeason(prepare, id, 0, "", "", false, false)
+			}
+			target := model.MediaLink{ItemID: id}
+			if err != nil {
+				if link.Query == "" {
+					return
+				}
+				target = model.MediaLink{Query: link.Query}
+			}
+			a.pluginHosts.onUI(func() {
+				if !a.closing.Load() && a.mediaLinkRevision.Load() == revision {
+					a.WelcomeWindow.OpenMediaLink(target)
+				}
+			})
+		})
+		return nil
+	}
+	a.WelcomeWindow.OpenMediaLink(link)
+	return nil
+}
+
 func (a *Application) prepareSettingsPage(page string) {
 	if a.Plugins != nil {
 		_ = a.Plugins.TriggerActivation("onSettingsOpen")
@@ -213,7 +252,7 @@ func (a *Application) prepareSettingsPage(page string) {
 // Tools opened while browsing must not create an empty player behind the sheet.
 func (a *Application) auxiliaryCore() *player.Core {
 	if platform.IsSingleWindow() {
-		return a.Players.Active()
+		return a.selectPlaybackCore()
 	}
 	return a.Players.ActiveOrNew()
 }
@@ -242,10 +281,18 @@ func (a *Application) initializeWindows(version, build string) {
 }
 
 func (a *Application) initializeWindowsWithUpdater(version, build string, updates *UpdateController) {
+	// Restored plugins may have chosen their Home sections using LANG before
+	// the native desktop's preferred language was available.
+	utility := pluginUtilityHost{app: a}
+	startupLocale := utility.PreferredLocalizations()[0]
 	a.uiReady = true
 	h := a.pluginHosts
 	h.enableNative()
+	h.startUpdates()
 	h.off = append(h.off, mygo.Theme.OnUpdated(func() { h.dark.Store(mygo.Theme.IsDark()); h.themeChanged() }), mygo.App.OnLocaleChanged(h.localeChanged))
+	if locale := utility.PreferredLocalizations()[0]; locale != startupLocale {
+		h.emit("localeChanged", map[string]any{"locale": locale})
+	}
 	a.Players.Deps.OnAudioLoaded = a.autoEnterMusicMode
 	a.Players.Deps.LoadArtwork = func(ctx context.Context, key string) ([]byte, error) {
 		if a.Library == nil || a.Library.Artwork == nil {
@@ -263,10 +310,15 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	}
 	a.Players.Deps.CopyScreenshot = mygo.Clipboard.WriteImage
 	a.Players.Deps.PrepareSubtitleProvider = a.prepareSubtitleProvider
-	a.Players.Deps.OnAutomaticSubtitles = a.showAutomaticSubtitleResults
+	a.Players.Deps.OnOnlineSubtitleResults = a.showAutomaticSubtitleSidebarResults
 	a.Actions = beeui.AppActions{}
+	if !platform.IsMobile() {
+		a.Actions.QuickMenu = a.populateLogoMenu
+	}
 	a.Actions.ToggleBigScreenMode = a.ToggleBigScreenMode
 	a.Actions.OpenInitialWindow = a.showWelcome
+	a.Actions.OpenMediaLink = a.openMediaLink
+	a.Actions.OpenAgentOrigin = a.openAgentOrigin
 	a.Actions.OpenFileDialog = func(newWindow bool) {
 		dir := config.ConfiguredStorageFolder(a.Config, config.StorageDefaultOpen)
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
@@ -279,7 +331,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	}
 	a.Actions.OpenURLWindow = func(newWindow bool) {
 		onOpen := func(raw string, enqueue bool) {
-			c := a.Players.ActiveOrNewForMenuAction(newWindow && !platform.IsSingleWindow())
+			c := a.coreForOpen(newWindow && !platform.IsSingleWindow())
 			if enqueue && len(c.Info.Snapshot().Playlist) > 0 {
 				_ = c.AppendToPlaylist(raw)
 			} else {
@@ -348,6 +400,10 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 	a.Actions.ToggleMusicMode = func(c *player.Core) {
 		if s := a.session(c); s != nil {
 			if platform.IsSingleWindow() {
+				// A delayed audio-loaded callback can outlive a TV route.
+				if platform.IsTVOrBigScreen() && a.embeddedSession() != s {
+					return
+				}
 				if a.WelcomeWindow == nil {
 					a.WelcomeWindow = a.newWelcomeWindow(Version)
 				}
@@ -414,12 +470,24 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		}
 	}
 	a.Actions.ShowOnlineSubChooser = a.showOnlineSubtitleChooser
+	a.Actions.ConfigureSubtitleSource = a.openOnlineSubtitleSettings
+	a.Actions.OpenPlayerTextKeyboard = func(source mygoui.Element, value *mygoui.Signal[string], submit func()) {
+		if a.WelcomeWindow != nil {
+			a.WelcomeWindow.OpenPlayerTextKeyboard(source, value, submit)
+		}
+	}
 	a.Actions.ShowAppContextMenu = func(w *mygo.Window) {
 		if a.Menu != nil && w != nil {
 			a.Menu.BuildContextMenu(a.Players.Active()).Popup(w)
 		}
 	}
-	a.Actions.NewWindow = func() { a.Players.NewPlayerCore() }
+	a.Actions.NewWindow = func() {
+		if platform.IsTVOrBigScreen() {
+			a.showWelcome()
+			return
+		}
+		a.Players.NewPlayerCore()
+	}
 	a.Actions.QuitApp = mygo.App.Quit
 	a.Actions.ShowExternalFile = func(path string) { _ = a.Extras.OpenInFileManager(path) }
 	a.Actions.DeleteCurrentFile = func(c *player.Core) {
@@ -474,8 +542,13 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		PluginMenus:       a.PluginMenus,
 		PluginUI:          a.PluginSlots,
 		OnPluginAction:    a.onPluginAction,
-		Extras:            a.Extras,
-		Actions:           a.Actions,
+		OnOpenPluginTab: func(core *player.Core, key string) {
+			if s := a.session(core); s != nil {
+				s.Sidebar.ShowPluginTab(key)
+			}
+		},
+		Extras:  a.Extras,
+		Actions: a.Actions,
 		OnOpenScreenshotFolder: func() {
 			folder := config.ConfiguredStorageFolder(a.Config, config.StorageScreenshots)
 			if folder != "" {
@@ -497,7 +570,7 @@ func (a *Application) initializeWindowsWithUpdater(version, build string, update
 		OnOpenSettingsPage: a.Actions.OpenSettingsWindow,
 	}))
 	if !platform.IsMobile() {
-		a.menuOff = a.Menu.BindLifecycle()
+		a.menuOff = a.bindDesktopMenus(updates)
 	}
 	a.Players.OnCoreCreated(func(c *player.Core) {
 		s := a.session(c)
@@ -531,7 +604,11 @@ func (a *Application) showDesktopPlayer(s *PlayerSession) {
 	s.Main.Show()
 	if win := s.Main.Window(); win != nil {
 		a.pluginHosts.track("main:"+c.Label(), win)
-		win.OnFocus(func() { a.Players.SetActive(c) })
+		win.OnFocus(func() {
+			if !platform.IsTVOrBigScreen() {
+				a.Players.SetActive(c)
+			}
+		})
 		win.OnClosed(func() {
 			if mini := s.Mini.Window(); mini == nil || mini.IsDestroyed() || !mini.IsVisible() {
 				s.closePanels()
@@ -554,45 +631,52 @@ func (a *Application) newSettingsWindow(version, build string, updates *UpdateCo
 	w := settings.New(settings.SettingsDeps{
 		SyncV2:      ctrl,
 		PluginSlots: a.PluginSlots, PluginSDUI: a.PluginSDUI, PluginSurfaces: a.PluginSurfaces, PluginThemes: a.PluginThemes,
-		OnPluginAction: a.onPluginAction, OnPluginsChanged: func() { a.pluginsChanged(); a.syncChanged(syncv2.DomainPluginsReview) },
-		OnPluginSettingChanged: func(id, key string, value any) error {
-			err := a.setPluginSetting(id, key, value)
-			if err == nil {
-				a.syncChanged(syncv2.DomainPluginsReview)
+		OfferSourceSetup: a.offerInstalledSource,
+		OnPluginAction:   a.onPluginAction, OnPluginsChanged: func() { a.pluginsChanged(); a.syncChanged(syncv2.DomainPluginsReview) },
+		OnPluginSettingChanged: a.setPluginSetting,
+		SavePluginPreferences: func(id string, values map[string]any) error {
+			if err := a.Plugins.SetPagePreferences(id, values); err != nil {
+				return err
 			}
-			return err
+			a.resetSubtitleProviderSettingsForPlugin(id)
+			a.syncChanged(syncv2.DomainPluginsReview)
+			return nil
 		},
 
-		Config:              a.Config,
-		MCPHTTPConnection:   a.mcpHTTPConnection,
-		Secrets:             a.Secrets,
-		History:             a.History,
-		Keybinds:            a.Keybinds,
-		OnKeybindsChanged:   func(string) { a.syncChanged(syncv2.DomainSettings) },
-		KeybindsDir:         filepath.Join(a.dataDir, "keybindings"),
-		Subtitles:           a.Subtitles,
-		PluginTools:         map[string]plugin.ExecutableTool{ytdlp.ID: a.resolver},
-		OnPluginToolUpdated: a.refreshResolver,
-		Plugins:             a.Plugins,
-		PluginsDir:          filepath.Join(a.dataDir, "plugins"),
-		PluginStore:         a.pluginStore(),
-		ThumbCache:          a.CacheManager,
-		SubCacheDir:         a.subtitleCacheDir(),
-		ArtworkCacheDir:     filepath.Join(a.dataDir, "artwork"),
-		PluginTempDir:       filepath.Join(a.dataDir, "plugin-tmp"),
-		Logger:              logger.Default(),
-		Extras:              a.Extras,
-		Players:             a.Players,
-		Actions:             a.Actions,
-		Version:             version,
-		Build:               build,
-		OnCheckForUpdates:   updates.CheckForUpdates,
-		OnPageSelected:      a.prepareSettingsPage,
-		OnTMDBKeyChanged:    a.reloadTMDB,
-		OnTestTMDBKey:       a.TestTMDBKey,
-		OnOMDbKeyChanged:    a.reloadOMDb,
-		OnTestOMDbKey:       a.TestOMDbKey,
-		OnCloudSync:         a.SyncCloud,
+		Config:                      a.Config,
+		MCPHTTPConnection:           a.mcpHTTPConnection,
+		Secrets:                     a.Secrets,
+		History:                     a.History,
+		Keybinds:                    a.Keybinds,
+		OnKeybindsChanged:           func(string) { a.syncChanged(syncv2.DomainSettings) },
+		KeybindsDir:                 filepath.Join(a.dataDir, "keybindings"),
+		Subtitles:                   a.Subtitles,
+		SubtitleSourceConfiguration: a.subtitleSourceConfiguration,
+		ConfigureSubtitleSource:     a.configureOnlineSubtitleProvider,
+		ClearSubtitleSource:         a.clearOnlineSubtitleProvider,
+		OpenExternalURL:             a.openExternalURL,
+		PluginTools:                 map[string]plugin.ExecutableTool{ytdlp.ID: a.resolver},
+		OnPluginToolUpdated:         a.refreshResolver,
+		Plugins:                     a.Plugins,
+		PluginsDir:                  filepath.Join(a.dataDir, "plugins"),
+		PluginStore:                 a.pluginStore(),
+		ThumbCache:                  a.CacheManager,
+		SubCacheDir:                 a.subtitleCacheDir(),
+		ArtworkCacheDir:             filepath.Join(a.dataDir, "artwork"),
+		PluginTempDir:               filepath.Join(a.dataDir, "plugin-tmp"),
+		Logger:                      logger.Default(),
+		Extras:                      a.Extras,
+		Players:                     a.Players,
+		Actions:                     a.Actions,
+		Version:                     version,
+		Build:                       build,
+		OnCheckForUpdates:           updates.CheckForUpdates,
+		OnPageSelected:              a.prepareSettingsPage,
+		OnTMDBKeyChanged:            a.reloadTMDB,
+		OnTestTMDBKey:               a.TestTMDBKey,
+		OnOMDbKeyChanged:            a.reloadOMDb,
+		OnTestOMDbKey:               a.TestOMDbKey,
+		OnCloudSync:                 a.SyncCloud,
 		OnOpenWelcomeSources: func() {
 			a.showWelcome()
 			if a.WelcomeWindow != nil {

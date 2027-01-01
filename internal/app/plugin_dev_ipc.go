@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -67,7 +68,8 @@ func (a *Application) handleDev(ctx context.Context, req ipc.DevRequest) (ipc.De
 		req.Params = json.RawMessage("{}")
 	}
 	if ipc.IsDesktopMethod(req.Method) {
-		return devResponse(a.desktopCall(ctx, req)), nil
+		data, err := a.desktopCall(ctx, req)
+		return desktopDevResponse(req.Method, data, err), nil
 	}
 	if req.Method == "logs" {
 		var p ipc.DevLogsParams
@@ -128,22 +130,73 @@ func (a *Application) handleDev(ctx context.Context, req ipc.DevRequest) (ipc.De
 	return devResponse(a.devCall(ctx, req)), nil
 }
 
+func desktopDevResponse(method string, data any, err error) ipc.DevResponse {
+	if err == nil {
+		return devResponse(data, nil)
+	}
+	r := devResponse(nil, err)
+	if r.Code == "ERR_PLUGIN" {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			r.Code = "ERR_TIMEOUT"
+		case errors.Is(err, context.Canceled):
+			r.Code = "ERR_CANCELLED"
+		case errors.Is(err, fs.ErrNotExist):
+			r.Code = "ERR_NOT_FOUND"
+		case errors.Is(err, fs.ErrInvalid):
+			r.Code = "ERR_INVALID_REQUEST"
+		case errors.Is(err, fs.ErrClosed):
+			r.Code = "ERR_UNAVAILABLE"
+		}
+	}
+	if r.Code == "ERR_PLUGIN" && (method == "player_capture" || method == "player_clip") {
+		r.Code, r.Error = "ERR_EXPORT_FAILED", "Could not export from the current media."
+		r.Hint = "Verify the media is still playing, the range is available, and the configured recording folder is writable."
+	}
+	switch r.Code {
+	case "ERR_NOT_FOUND":
+		r.Hint = "Refresh the corresponding search or list and use a returned identifier."
+		if strings.HasPrefix(method, "source_") || strings.HasPrefix(method, "catalog_") {
+			r.Hint = "Check source_list or catalog_list and verify the source is connected."
+		}
+	case "ERR_NO_PLAYER":
+		r.Hint = "Check player_list or start playback first."
+	case "ERR_PLAYBACK_OPEN":
+		r.Hint = "Check the local file or source connection. Use player_list to verify the player state."
+	case "ERR_NO_MEDIA":
+		r.Hint = "Open a video in the requested player."
+	case "ERR_NO_TRANSCRIPT":
+		r.Hint = "Select a text subtitle track or load a subtitle in the player."
+	case "ERR_TIMEOUT":
+		r.Hint = "Read the current state before retrying. For long scans use source_scan_start."
+	case "ERR_MEDIA_CHANGED":
+		r.Hint = "Read the active player again before retrying."
+	case "ERR_INVALID_REQUEST":
+		r.Hint = "Check the tool's parameter schema and use the identifiers returned by BeePlayer."
+	case "ERR_UNAVAILABLE":
+		r.Hint = "Open BeePlayer and check beeplayer_status before retrying."
+	case "ERR_EXTERNAL_ONLY":
+		r.Hint = "Open the catalog detail link and choose the service's playback action."
+	}
+	return r
+}
+
 func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, error) {
 	id := req.PluginID
 	var p struct {
 		ipc.DevReloadParams
 		ipc.DevEvalParams
 		ipc.DevUIInspectParams
-		Dir            string         `json:"dir"`
-		Target         string         `json:"target"`
-		Window         string         `json:"window"`
-		Out            string         `json:"out"`
-		Action         string         `json:"action"`
-		Payload        map[string]any `json:"payload"`
-		Category       string         `json:"category"`
-		Enabled        *bool          `json:"enabled"`
-		Query          string         `json:"query"`
-		IncludeBuiltin *bool          `json:"includeBuiltin"`
+		Dir      string         `json:"dir"`
+		Target   string         `json:"target"`
+		Window   string         `json:"window"`
+		Out      string         `json:"out"`
+		Action   string         `json:"action"`
+		Payload  map[string]any `json:"payload"`
+		Category string         `json:"category"`
+
+		Query          string `json:"query"`
+		IncludeBuiltin *bool  `json:"includeBuiltin"`
 	}
 	if e := json.Unmarshal(req.Params, &p); e != nil {
 		return nil, fmt.Errorf("ERR_INVALID_REQUEST: %w", e)
@@ -154,15 +207,20 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 			"version": buildVersion(), "mcpEnabled": a.Config.Bool(config.KeyMCPServerEnabled),
 			"devMode": a.Config.Bool(pluginDeveloperMode), "safeMode": a.Plugins.SafeMode, "uiReady": a.uiReady,
 		}
+		// dev_status is also the MCP connectivity probe when desktop access
+		// is disabled. Do not disclose the plugin inventory on that path.
+		if !req.MCP || a.Config.Bool(config.KeyMCPServerEnabled) {
+			status["hostProfile"] = a.Plugins.TargetProfile()
+		}
 		if id != "" && p.Dir != "" {
 			pl := a.pluginHosts.managed(id)
-			status["watching"] = pl != nil && pl.Enabled && pl.IsExternal && filepath.Clean(p.Dir) == pl.Root
+			status["watching"] = pl != nil && pl.Available() && pl.IsExternal && filepath.Clean(p.Dir) == pl.Root
 		}
 		return status, nil
 	case "ps":
 		wantCat := plugin.NormalizeCategory(p.Category)
 		if p.Category != "" && wantCat == "" {
-			return nil, errors.New("ERR_INVALID_REQUEST: category must be source, scraper or playback")
+			return nil, fmt.Errorf("ERR_INVALID_REQUEST: category must be one of %s", strings.Join(plugin.CategoryFilters(), ", "))
 		}
 		includeBuiltin := p.IncludeBuiltin == nil || *p.IncludeBuiltin
 		locale := i18n.Locale()
@@ -179,10 +237,7 @@ func (a *Application) devCall(ctx context.Context, req ipc.DevRequest) (any, err
 			if !includeBuiltin && pl.Builtin {
 				continue
 			}
-			if wantCat != "" && pl.EffectiveCategory() != wantCat {
-				continue
-			}
-			if p.Enabled != nil && pl.Enabled != *p.Enabled {
+			if !pl.EffectiveCategory().MatchesFilter(wantCat) {
 				continue
 			}
 			if p.Query != "" {
@@ -425,7 +480,7 @@ func (a *Application) devOpen(ctx context.Context, id, target string) error {
 			if !a.uiReady {
 				return errors.New("ERR_WINDOW_CLOSED: UI is not ready")
 			}
-			s := a.session(a.Players.ActiveOrNew())
+			s := a.session(a.coreForOpen(false))
 			if platform.IsSingleWindow() {
 				a.presentPlayer(s)
 			} else {

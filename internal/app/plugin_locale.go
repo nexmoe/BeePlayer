@@ -28,8 +28,14 @@ func (h *pluginHostsV2) putSlot(m pluginui.SlotMutation) error {
 
 func (h *pluginHostsV2) putTheme(t pluginui.ThemePreset) error {
 	t.Label = h.pluginText(t.PluginID, t.Label, i18n.Locale())
-	_, err := h.a.PluginThemes.RegisterTheme(t)
-	return err
+	if _, err := h.a.PluginThemes.RegisterTheme(t); err != nil {
+		return err
+	}
+	// The saved owner must match even when another package reuses this theme ID.
+	if wanted := h.savedPluginTheme(); wanted.ThemeID == t.ID && wanted.PluginID == t.PluginID {
+		return h.a.PluginThemes.SelectOwnedTheme(t.PluginID, t.ID)
+	}
+	return nil
 }
 
 func (h *pluginHostsV2) localeChanged(locale string) {

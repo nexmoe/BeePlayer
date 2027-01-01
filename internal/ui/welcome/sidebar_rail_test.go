@@ -235,6 +235,8 @@ func TestWelcomeVidBeeSidebarRailGeometryAndInteractions(t *testing.T) {
 	homeTile := findButtonUnclipped(t, tt, "Home")
 	backBtn := findButtonUnclipped(t, tt, "Back")
 	assertDIPNear(t, "detailBack.CenterY == homeTile.CenterY", backBtn.Y+backBtn.H/2, homeTile.Y+homeTile.H/2, tol)
+	assertDIPNear(t, "detailBack.W == homeTile.W", backBtn.W, homeTile.W, tol)
+	assertDIPNear(t, "detailBack.H == homeTile.H", backBtn.H, homeTile.H, tol)
 
 	assertReactiveClean(t, tt)
 }

@@ -217,6 +217,8 @@ func TestCatalogHomeRankingCards(t *testing.T) {
 	if a.X+a.W > 375 || b.X >= 375 || a.Y != b.Y || len(f.requests) > 0 {
 		t.Fatalf("compact layout: %v %v", a, b)
 	}
+	w.scrollFor(NavHome).ScrollTo(0, 100)
+	tt.Frame()
 	click("View All Trending")
 	waitUntilWelcome(t, tt, func() bool { return tt.HasText("Six") }, "reopen without reloading pages")
 	click("Six")

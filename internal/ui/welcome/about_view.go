@@ -217,7 +217,7 @@ func (w *WelcomeWindow) renderAboutView(_ context.Context, colors func() studio.
 			s.Width(s.Fill),
 			s.Gap(14),
 			s.Dynamic(func() s.Attr {
-				return s.Padding(PagePadTop, effectivePagePadRight(), PagePadBottom+nativeDockScrollBottomInset(), effectivePagePadLeft())
+				return s.Padding(PagePadTop, effectivePagePadRight(), w.pageBottomPadding(), effectivePagePadLeft())
 			}),
 		).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
@@ -263,21 +263,8 @@ func (w *WelcomeWindow) renderAboutHeroCard(colors func() studio.Colors) {
 				return s.Padding(18, 20)
 			}),
 		).Children(func() {
-			ui.Box().
-				Role(ui.RoleNone).
-				Label("About BeePlayer Logo").
-				Style(
-					s.Width(54),
-					s.Height(54),
-					s.Radius(14),
-					s.Overflow(s.Clip),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-				).Children(func() {
-				if bm := studio.BrandAppIconBitmap(); bm != nil {
-					ui.Image(bm).Fit(ui.Contain).Style(s.Width(54), s.Height(54), s.Radius(14))
-				}
+			w.deps.AppActions.LogoButton(func() {
+				studio.BrandAppIcon(54).Label("About BeePlayer Logo").Style(s.Radius(14))
 			})
 
 			ui.Column().Style(

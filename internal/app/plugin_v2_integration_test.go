@@ -326,9 +326,10 @@ func TestPluginV2Windows(t *testing.T) {
 			t.Errorf("devtool %v", dev.Texts())
 		}
 		dev.Close()
-		checkPluginE2E(t, a.Plugins.Disable(id))
+		checkPluginE2E(t, a.Plugins.Uninstall(id))
 		if len(a.PluginWindows.WindowsByPlugin(id)) != 0 || len(s.Stage.AllSegments()) != 0 || len(s.Stage.HUDItems(pluginui.HUDTopLeft)) != 0 || len(a.PluginThemes.Presets()) != 0 || len(a.PluginSDUI.Snapshot()) != 0 {
-			t.Fatal("disabled plugin still rendering")
+			t.Fatalf("disabled plugin still rendering: windows=%d segments=%d hud=%d themes=%v sdui=%v",
+				len(a.PluginWindows.WindowsByPlugin(id)), len(s.Stage.AllSegments()), len(s.Stage.HUDItems(pluginui.HUDTopLeft)), a.PluginThemes.Presets(), a.PluginSDUI.Snapshot())
 		}
 	})
 }
@@ -511,7 +512,7 @@ func TestPluginV2Cleanup(t *testing.T) {
 			return strings.Count(dump.String(), "moejs/eventloop.")
 		}
 		before := count()
-		checkPluginE2E(t, a.Plugins.Enable(id))
+		checkPluginE2E(t, a.Plugins.PrepareInstalled(id))
 		inst := a.Plugins.GlobalInstance(id)
 		_, e := inst.Eval(`beeplayer.secrets.set("token","private-secret-123");console.info(beeplayer.secrets.get("token"))`)
 		checkPluginE2E(t, e)
@@ -565,7 +566,7 @@ func TestPluginV2Cleanup(t *testing.T) {
 		if a.PluginAgentTools().Len() != 2 || len(a.PluginSlots.Snapshot().Mutations) != 1 {
 			t.Fatal("replacement registration lost")
 		}
-		checkPluginE2E(t, a.Plugins.Disable(id))
+		checkPluginE2E(t, a.Plugins.Uninstall(id))
 		// Then no JS workers or registered surfaces remain.
 		if a.PluginAgentTools().Len() != 0 || len(a.PluginAgentSkills()) != 0 || len(a.PluginSlots.Snapshot().Mutations) != 0 || len(a.PluginSDUI.Snapshot()) != 0 || len(a.PluginSurfaces.Snapshot()) != 0 || len(a.PluginThemes.Presets()) != 0 || a.HandleURL("beeplayer://plugin/"+id+"/oauth?code=1") == nil {
 			t.Fatal("stale plugin resources")

@@ -19,14 +19,9 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 		return !w.advEnabled.Get()
 	}
 
-	return &Page{
-		ID:              PageAdvanced,
-		Title:           i18n.T("settings.advanced.title"),
-		Icon:            "advanced",
-		ShowSubSections: false,
-		Sections: []*Section{
-			{
-				ID:    sectionID(PageAdvanced, "Master Toggle"),
+	sections := []*Section{
+		{
+			ID:    sectionID(PageAdvanced, "Master Toggle"),
 				Title: i18n.T("settings.advanced.sec.master"),
 				Items: []*Item{
 					SwitchRow(cfg, config.KeyEnableAdvancedSettings,
@@ -168,8 +163,11 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 					),
 				},
 			},
-			{
-				ID:          sectionID(PageAdvanced, "Command Line"),
+	}
+	sections = append(sections, w.buildDownloadsSections()...)
+	sections = append(sections,
+		&Section{
+			ID:          sectionID(PageAdvanced, "Command Line"),
 				Title:       i18n.T("settings.utilities.sec.cli"),
 				DesktopOnly: true,
 				Items: []*Item{
@@ -201,8 +199,8 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 					),
 				},
 			},
-			{
-				ID:    sectionID(PageAdvanced, "Reset"),
+		&Section{
+			ID:    sectionID(PageAdvanced, "Reset"),
 				Title: i18n.T("settings.utilities.sec.reset"),
 				Items: []*Item{
 					ActionRow(i18n.T("settings.utilities.resetTitle"),
@@ -220,7 +218,13 @@ func (w *SettingsWindow) buildPageAdvanced() *Page {
 					),
 				},
 			},
-		},
+	)
+	return &Page{
+		ID:              PageAdvanced,
+		Title:           i18n.T("settings.advanced.title"),
+		Icon:            "advanced",
+		ShowSubSections: false,
+		Sections:        sections,
 	}
 }
 

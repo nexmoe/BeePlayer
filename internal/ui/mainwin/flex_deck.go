@@ -2,7 +2,6 @@ package mainwin
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -93,7 +92,7 @@ func (w *MainWindow) renderTabletopFlexDeck(foldMetrics ui.Reader[TabletopFoldMe
 						s.Gap(12),
 					).
 					Children(func() {
-						ui.Text("Touch Controls Locked").Style(
+						ui.Text(i18n.T("player.touchLocked")).Style(
 							s.FontSize(13),
 							s.FontWeight(s.Medium),
 							s.TextColor(s.RGBA(255, 255, 255, 0.62)),
@@ -119,7 +118,7 @@ func (w *MainWindow) renderTabletopFlexDeck(foldMetrics ui.Reader[TabletopFoldMe
 								if ic := mobileUnlockIcon(); ic != nil {
 									ui.Icon(ic).PassThrough(true).Style(s.Width(17), s.Height(17), s.NoShrink(true))
 								}
-								ui.Text("Unlock").PassThrough(true).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+								ui.Text(i18n.T("player.unlock")).PassThrough(true).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 							})
 					})
 			}, func() {
@@ -371,7 +370,7 @@ func (w *MainWindow) renderTabletopFlexDeck(foldMetrics ui.Reader[TabletopFoldMe
 							})
 					})
 
-				// 4. Quick action pills (>= 44 DIP touch targets): Speed, Subtitles, Audio, Lock, Minimize/Exit
+				// 4. Quick action pills (>= 44 DIP touch targets): Speed, Settings, Audio, Lock, Minimize/Exit
 				showPillLabels := ui.NewMemo(func() bool {
 					return stageWidth.Get() >= 520
 				})
@@ -398,32 +397,22 @@ func (w *MainWindow) renderTabletopFlexDeck(foldMetrics ui.Reader[TabletopFoldMe
 						)
 						w.renderAnchoredSpeedPopover(speedPill, stageWidth)
 
-						// Subtitles pill + shared Quick Settings popover anchor
-						subPill := w.flexDeckActionPill(
-							"Flex Deck Subtitles",
-							func() *ui.SVG { return theme.Icon("cinema-subtitles") },
-							func() string { return i18n.T("osc.subtitles") },
+						settingsPill := w.flexDeckActionPill(
+							"Flex Deck Settings",
+							func() *ui.SVG { return theme.Icon("cinema-settings") },
+							func() string { return i18n.T("osc.quickSettings") },
 							showPillLabels.Get,
-							func() bool {
-								if !w.settingsPopoverOpen.Get() {
-									return false
-								}
-								pg := w.settingsPopoverPage.Get()
-								return pg == components.QuickSettingsPagePrimarySub || pg == components.QuickSettingsPageSecondarySub
-							},
-							w.togglePrimarySubtitlePopover,
+							w.settingsPopoverOpen.Get,
+							w.toggleQuickSettingsPopover,
 						)
-						w.renderAnchoredQuickSettingsPopover(subPill, stageWidth)
+						w.renderAnchoredQuickSettingsPopover(settingsPill, stageWidth)
 
 						// Audio pill
 						w.flexDeckActionPill(
 							"Flex Deck Audio",
 							func() *ui.SVG { return theme.Icon("cinema-audio") },
 							func() string {
-								if t := strings.TrimSpace(i18n.T("common.audio")); t != "" && t != "common.audio" {
-									return t
-								}
-								return "Audio"
+								return i18n.T("common.audio")
 							},
 							showPillLabels.Get,
 							func() bool {
@@ -436,7 +425,7 @@ func (w *MainWindow) renderTabletopFlexDeck(foldMetrics ui.Reader[TabletopFoldMe
 						w.flexDeckActionPill(
 							"Flex Deck Lock",
 							func() *ui.SVG { return mobileLockIcon() },
-							func() string { return "Lock" },
+							func() string { return i18n.T("player.lock") },
 							showPillLabels.Get,
 							func() bool { return w.touchLockedSig != nil && w.touchLockedSig.Get() },
 							w.ToggleTouchLock,

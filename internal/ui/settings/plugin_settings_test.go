@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,10 +100,11 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 	var openedMu sync.Mutex
 	var openedPages []string
 	w := New(SettingsDeps{
-		Config:         cfg,
-		Plugins:        mgr,
-		PluginsDir:     pluginsDir,
-		PluginSurfaces: surfacePool,
+		Config:                cfg,
+		Plugins:               mgr,
+		PluginsDir:            pluginsDir,
+		PluginSurfaces:        surfacePool,
+		SavePluginPreferences: mgr.SetPagePreferences,
 		OnOpenPluginPage: func(pluginID, pagePath string) {
 			openedMu.Lock()
 			openedPages = append(openedPages, pluginID+":"+pagePath)
@@ -108,7 +112,7 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 		},
 	})
 	w.SelectPage(PagePlugin)
-	w.Plugins().storeCategory.Set(storeTabInstalled)
+	w.Plugins().storeFilter.Set(pluginFilterInstalled)
 
 	tt := ui.NewTester(w.View(), 940, 820)
 	t.Cleanup(tt.Close)
@@ -148,6 +152,9 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 	if setRec.Code != http.StatusNoContent {
 		t.Fatalf("__bp_pref_set status = %d, want 204", setRec.Code)
 	}
+	if err := mgr.SetPreference(st.PluginID, "endpoint", "https://updated.example"); err != nil {
+		t.Fatal(err)
+	}
 	syncReq := httptest.NewRequest(http.MethodPost, "/.beeplayer-message", bytes.NewBufferString(`{"name":"__bp_pref_sync","data":{}}`))
 	syncRec := httptest.NewRecorder()
 	host.ServeHTTP(syncRec, syncReq)
@@ -165,6 +172,9 @@ func TestV4PluginPreferencesAndHelpPageSheet(t *testing.T) {
 	}
 	if saved["autoPlay"] != false {
 		t.Fatalf("saved autoPlay = %v, want false", saved["autoPlay"])
+	}
+	if saved["endpoint"] != "https://updated.example" {
+		t.Fatalf("saving the custom page overwrote another setting: %v", saved["endpoint"])
 	}
 
 	// Close the embedded sheet.
@@ -249,6 +259,7 @@ func TestV4SettingsSchemaCompileSearchAndBinding(t *testing.T) {
 							map[string]any{"value": "high", "label": "High 4K"},
 						}},
 						map[string]any{"key": "nickname", "type": "input", "title": "Display Handle", "placeholder": "@user", "default": ""},
+						map[string]any{"type": "note", "title": "Find your profile ID", "description": "Copy the ID from your profile address.", "linkUrl": "https://example.com/mine/", "linkLabel": "Open profile"},
 						map[string]any{"key": "apiToken", "type": "secret", "title": "Plugin API Secret", "placeholder": "token"},
 						map[string]any{"key": "retryLimit", "type": "number", "title": "Retry Limit", "min": 1, "max": 10, "step": 1, "default": 3},
 						map[string]any{"key": "cacheDir", "type": "path", "title": "Plugin Cache Folder", "default": "/tmp/cache"},
@@ -265,7 +276,7 @@ func TestV4SettingsSchemaCompileSearchAndBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	if err := mgr.Enable("org.bee.schema"); err != nil {
+	if err := mgr.PrepareInstalled("org.bee.schema"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -320,12 +331,14 @@ func TestV4SettingsSchemaCompileSearchAndBinding(t *testing.T) {
 		t.Fatalf("expected highlightKey for plugin pref, got %q", w.highlightKey.Peek())
 	}
 
-	// Verify all 9 schema item controls render and bind cleanly.
+	// Verify the schema items render, including the static help row.
 	for _, want := range []string{
 		"Enable Schema Feature",
 		"Overlay Opacity",
 		"Stream Quality",
 		"Display Handle",
+		"Find your profile ID",
+		"Copy the ID from your profile address.",
 		"Plugin API Secret",
 		"Retry Limit",
 		"Plugin Cache Folder",
@@ -335,6 +348,16 @@ func TestV4SettingsSchemaCompileSearchAndBinding(t *testing.T) {
 		if _, ok := scrollUntilVisible(tt, want, 12); !ok {
 			t.Fatalf("missing compiled schema control %q", want)
 		}
+	}
+
+	if _, ok := scrollUntilVisible(tt, "Open profile", 12); !ok {
+		t.Fatal("missing settings note link")
+	}
+	if err := tt.Click("Open profile"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(tt.OpenedURLs(), []string{"https://example.com/mine/"}) {
+		t.Fatalf("unexpected settings note link target: %v", tt.OpenedURLs())
 	}
 
 	// Toggle switch -> persists to .preferences/org.bee.schema.json.
@@ -416,7 +439,7 @@ func TestV4SettingsSchemaCompileSearchAndBinding(t *testing.T) {
 	}
 
 	// Disabling the plugin + RefreshInstalled rebuilds pages cleanly and removes schema-demo.
-	if err := mgr.Disable("org.bee.schema"); err != nil {
+	if err := mgr.Uninstall("org.bee.schema"); err != nil {
 		t.Fatal(err)
 	}
 	w.Plugins().RefreshInstalled()
@@ -585,10 +608,11 @@ func TestV4UISlotsOverridesWinnerSwitchAndReset(t *testing.T) {
 	if _, ok := tt.Find("Plugin Page Tabs"); ok {
 		t.Fatal("expected a single plugin page without tabs")
 	}
-	for _, heading := range []string{"All", "Installed", "Sources", "Modified & Conflicting UI Slots"} {
-		if !tt.HasText(heading) {
-			t.Fatalf("plugin page missing %q", heading)
-		}
+	if _, ok := tt.AccessByRole(ui.RoleTabList, "Plugin category"); ok {
+		t.Fatal("slot overrides alone should not populate plugin categories")
+	}
+	if !tt.HasText("Modified & Conflicting UI Slots") {
+		t.Fatal("missing slot overrides on the empty plugin page")
 	}
 
 	// Protected Chrome badges must be displayed.
@@ -714,10 +738,17 @@ func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Verify L0-L4 permission badges render with exact level tags on Installed tab.
-	w.Plugins().storeCategory.Set(storeTabInstalled)
+	// Verify L0-L4 permission badges render with exact level tags on Installed filter.
+	w.Plugins().storeFilter.Set(pluginFilterInstalled)
 	tt.Frame()
 	openInstalledPluginDetails(t, tt, "Tiered Perms Plugin")
+	if tt.HasText("network-request · L4") || !tt.HasText("Connect to permitted sites") {
+		t.Fatalf("default view should describe access, got %v", tt.Texts())
+	}
+	if err := tt.Click("Advanced information"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	for _, want := range []string{
 		"preferences · L0",
 		"show-osd · L1",
@@ -732,27 +763,33 @@ func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(200 * time.Millisecond)
 
-	// Verify dual-source compatibility badges and capability pills render on store cards.
-	w.Plugins().storeCategory.Set(storeAll)
+	// The catalog ecosystem is descriptive only. The technical capability
+	// list belongs in Advanced information rather than on the store cards.
+	w.Plugins().storeFilter.Set(pluginFilterNone)
 	tt.Frame()
-	for _, want := range []string{
-		"BeePlayer",
-		"sdui",
-		"gpu-hud",
-		"scrobble",
-	} {
-		if !tt.HasText(want) {
-			t.Errorf("missing store compatibility/capability badge %q, texts=%v", want, tt.Texts())
+	for _, raw := range []string{"BeePlayer", "sdui", "gpu-hud", "scrobble"} {
+		if _, ok := tt.Find(raw); ok {
+			t.Fatalf("store exposed technical label %q", raw)
 		}
 	}
+	openInstalledPluginDetails(t, tt, "Native HDR Scope")
+	if err := tt.Click("Advanced information"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("sdui") || !tt.HasText("gpu-hud") {
+		t.Fatalf("missing catalog details in Advanced information: %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(200 * time.Millisecond)
 
-	// Verify ReviewUpgradePermissions skips modal when no L2/L4 permissions added.
+	// Unchanged permission scope does not interrupt the user.
 	approved := 0
-	opened := w.Plugins().ReviewUpgradePermissions("org.bee.perms", []string{"preferences"}, []string{"preferences", "show-osd"}, func() {
+	opened := w.Plugins().ReviewUpgradePermissions("org.bee.perms", []string{"preferences"}, []string{"preferences"}, func() {
 		approved++
 	})
 	if opened || approved != 1 {
-		t.Fatalf("expected L0->L1 upgrade to approve without modal, opened=%v approved=%d", opened, approved)
+		t.Fatalf("expected unchanged permissions to approve without modal, opened=%v approved=%d", opened, approved)
 	}
 
 	// Verify ReviewUpgradePermissions opens diff modal when L2/L4 permissions are added.
@@ -763,13 +800,13 @@ func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 	if !opened || !w.Plugins().permDiffOpen.Peek() {
 		t.Fatal("expected permission diff modal to open for added L2/L4 permissions")
 	}
-	if !tt.HasText("exec · L4") || !tt.HasText("ui-modify · L2") {
+	if !tt.HasText("Run external programs") || !tt.HasText("Change built-in controls") {
 		t.Fatalf("expected added L4 and L2 permissions in diff modal, texts=%v", tt.Texts())
 	}
 
 	// Cancel does NOT invoke callback.
-	if err := tt.Click("Cancel Permission Upgrade"); err != nil {
-		t.Fatalf("click Cancel Permission Upgrade: %v", err)
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
 	}
 	tt.Frame()
 	if approved != 1 || w.Plugins().permDiffOpen.Peek() {
@@ -781,8 +818,8 @@ func TestV4PermissionBadgesDiffModalAndNativeStore(t *testing.T) {
 		approved++
 	})
 	tt.Frame()
-	if err := tt.Click("Approve Permission Upgrade"); err != nil {
-		t.Fatalf("click Approve Permission Upgrade: %v", err)
+	if err := tt.Click("Allow and update"); err != nil {
+		t.Fatalf("click Allow and update: %v", err)
 	}
 	tt.Frame()
 	if approved != 2 || w.Plugins().permDiffOpen.Peek() {
@@ -836,7 +873,7 @@ func TestV4ProtectedChromePagePluginCannotBeReplacedOrHidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	if err := mgr.Enable("evil.collider"); err != nil {
+	if err := mgr.PrepareInstalled("evil.collider"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -877,7 +914,7 @@ func TestV4ProtectedChromePagePluginCannotBeReplacedOrHidden(t *testing.T) {
 	tt := ui.NewTester(w.View(), 940, 820)
 	t.Cleanup(tt.Close)
 	w.SelectPage(PagePlugin)
-	w.Plugins().storeCategory.Set(storeTabInstalled)
+	w.Plugins().storeFilter.Set(pluginFilterInstalled)
 	tt.Frame()
 	if _, ok := tt.Find("Installed Plugins Grid"); !ok {
 		t.Fatal("expected genuine Installed Plugins Grid on PagePlugin")
@@ -910,7 +947,7 @@ func TestPluginSettingsCardAndSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	if err := mgr.Enable(id); err != nil {
+	if err := mgr.PrepareInstalled(id); err != nil {
 		t.Fatal(err)
 	}
 	plug := mgr.Plugins()[0]
@@ -931,7 +968,7 @@ func TestPluginSettingsCardAndSave(t *testing.T) {
 		return nil
 	}})
 	w.SelectPage(PagePlugin)
-	w.Plugins().storeCategory.Set(storeTabInstalled)
+	w.Plugins().storeFilter.Set(pluginFilterInstalled)
 	tt := ui.NewTester(w.EmbeddedView(), 1040, 900)
 	t.Cleanup(tt.Close)
 	tt.Frame()
@@ -978,7 +1015,7 @@ func TestPluginSettingsCardAndSave(t *testing.T) {
 	if w.pluginPrefs.Get(plug, "layout", nil) != "shelf" || !tt.HasText("Poster shelf") || len(edits) != 5 {
 		t.Fatalf("failed layout change was not rolled back: %v, %v", edits, tt.Texts())
 	}
-	if err := mgr.Disable(id); err != nil {
+	if err := mgr.Uninstall(id); err != nil {
 		t.Fatal(err)
 	}
 	w.Plugins().RefreshInstalled()
@@ -990,4 +1027,127 @@ func TestPluginSettingsCardAndSave(t *testing.T) {
 		t.Fatal("disabled plugin still shows settings action")
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestPluginSidebarUsesPluginIconImage(t *testing.T) {
+	pluginsDir := t.TempDir()
+	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	for y := range 16 {
+		for x := range 16 {
+			img.SetNRGBA(x, y, color.NRGBA{R: 25, G: 180, B: 90, A: 255})
+		}
+	}
+	var iconBuf bytes.Buffer
+	if err := png.Encode(&iconBuf, img); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTestPluginBundle(t, pluginsDir, "org.bee.with-icon.beeplugin", map[string]any{
+		"name":                "With Icon Plugin",
+		"identifier":          "org.bee.with-icon",
+		"version":             "1.0.0",
+		"beeplayerApiVersion": 2,
+		"author":              map[string]any{"name": "Bee"},
+		"icon":                "icon.png",
+		"entry":               "index.js",
+		"permissions":         []string{"preferences"},
+		"settingsSchema": map[string]any{
+			"page": map[string]any{"id": "with-icon", "title": "With Icon Plugin"},
+			"sections": []map[string]any{{
+				"id":    "general",
+				"title": "General",
+				"items": []map[string]any{{
+					"type":    "toggle",
+					"key":     "enabled",
+					"title":   "Enable sync",
+					"default": true,
+				}},
+			}},
+		},
+	}, map[string]string{
+		"icon.png": iconBuf.String(),
+	})
+
+	writeTestPluginBundle(t, pluginsDir, "org.bee.no-icon.beeplugin", map[string]any{
+		"name":                "No Icon Plugin",
+		"identifier":          "org.bee.no-icon",
+		"version":             "1.0.0",
+		"beeplayerApiVersion": 2,
+		"author":              map[string]any{"name": "Bee"},
+		"entry":               "index.js",
+		"permissions":         []string{"preferences"},
+		"settingsSchema": map[string]any{
+			"page": map[string]any{"id": "no-icon", "title": "No Icon Plugin"},
+			"sections": []map[string]any{{
+				"id":    "general",
+				"title": "General",
+				"items": []map[string]any{{
+					"type":    "toggle",
+					"key":     "enabled",
+					"title":   "Enable fallback",
+					"default": true,
+				}},
+			}},
+		},
+	}, nil)
+
+	mgr, err := plugin.NewManager(pluginsDir, plugin.InstanceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	cfg, _ := config.OpenStore("")
+	w := New(SettingsDeps{
+		Config:     cfg,
+		Plugins:    mgr,
+		PluginsDir: pluginsDir,
+	})
+	w.SelectPage(PageGeneral)
+
+	tt := ui.NewTester(w.View(), 960, 800)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	withPageID := w.schemaPageID("org.bee.with-icon")
+	noPageID := w.schemaPageID("org.bee.no-icon")
+	if withPageID == "" || noPageID == "" {
+		t.Fatalf("expected plugin settings pages, got with=%q no=%q", withPageID, noPageID)
+	}
+	if _, ok := tt.Find("Plugin Icon " + withPageID); !ok {
+		t.Fatalf("expected sidebar plugin icon image for %q", withPageID)
+	}
+	if _, ok := tt.Find("Plugin Icon " + noPageID); ok {
+		t.Fatalf("unexpected plugin icon image for iconless plugin %q", noPageID)
+	}
+
+	results := w.Search("Enable sync")
+	if len(results) == 0 || results[0].PageIconImage == nil {
+		t.Fatalf("expected search result to carry plugin PageIconImage, got %+v", results)
+	}
+	noResults := w.Search("Enable fallback")
+	if len(noResults) == 0 || noResults[0].PageIconImage != nil {
+		t.Fatalf("expected iconless search result to have nil PageIconImage, got %+v", noResults)
+	}
+
+	// Compact Level 1 category list also renders the plugin's own icon image.
+	wCompact := New(SettingsDeps{
+		Config:     cfg,
+		Plugins:    mgr,
+		PluginsDir: pluginsDir,
+	})
+	ttCompact := ui.NewTester(wCompact.EmbeddedView(), 390, 1400)
+	t.Cleanup(ttCompact.Close)
+	ttCompact.Frame()
+	if _, ok := ttCompact.Find("Compact Category Badge " + withPageID); !ok {
+		t.Fatalf("expected compact category badge for %q", withPageID)
+	}
+	if _, ok := ttCompact.Find("Plugin Icon " + withPageID); !ok {
+		t.Fatalf("expected compact category plugin icon image for %q", withPageID)
+	}
+	if _, ok := ttCompact.Find("Plugin Icon " + noPageID); ok {
+		t.Fatalf("unexpected compact plugin icon image for iconless plugin %q", noPageID)
+	}
+	assertReactiveClean(t, tt)
+	assertReactiveClean(t, ttCompact)
 }

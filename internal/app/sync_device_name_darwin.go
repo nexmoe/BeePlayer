@@ -4,6 +4,7 @@ package app
 
 import (
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/ebitengine/purego/objc"
@@ -11,6 +12,9 @@ import (
 
 func friendlyDeviceName() string {
 	if cls := objc.GetClass("NSHost"); cls != 0 {
+		// NSHost can block. Drain its autorelease pool on the thread that created it.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 		pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
 		defer pool.Send(objc.RegisterName("drain"))
 		if host := objc.ID(cls).Send(objc.RegisterName("currentHost")); host != 0 {

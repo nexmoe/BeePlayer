@@ -1,7 +1,6 @@
 package welcome
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
@@ -179,10 +178,13 @@ func verticalBarEdge() ui.Side {
 	return viewportReserved().VerticalBar
 }
 
-// isRightAlignedRail reports whether the Cinema icon rail should dock on the
-// trailing (right) edge per iPhone Duo's iOS 27.1+ Reserved.VerticalBar hint.
+// Hardware placement takes precedence over any desktop preference.
 func isRightAlignedRail() bool {
-	return !isCompactLayout() && verticalBarEdge() == ui.SideRight
+	return !isCompactLayout() && (verticalBarEdge() == ui.SideRight || desktopPluginLayout().Navigation == "right")
+}
+
+func usesBottomNav() bool {
+	return isCompactLayout() || desktopPluginLayout().Navigation == "bottom"
 }
 
 // reservedTopOcclusionInsetsForRegion inspects iPhone Duo's Reserved.Occlusions
@@ -343,11 +345,7 @@ func isCompactLayout() bool {
 
 func isCompactLayoutPeek() bool {
 	if c := currentUIContextSafe(); c != nil {
-		if bigScreenCtxCount.Load() > 0 {
-			if v, ok := bigScreenCtxSignals.Load(c); ok && v.(*ui.Signal[bool]).Peek() {
-				return false
-			}
-		} else if platform.IsTVOrBigScreen() {
+		if sig := currentWelcomeLayout().bigScreen; sig != nil && sig.Peek() || platform.IsTVOrBigScreen() {
 			return false
 		}
 		vw := c.Size().Peek().Width
@@ -387,7 +385,10 @@ func currentPagePadX() float32 {
 	if isFoldableUnfoldedLandscape() {
 		return 24
 	}
-	return PagePadX
+	if pad := desktopPluginLayout().PagePadding; pad != 0 {
+		return pad
+	}
+	return currentWelcomeAppearance().Spacing(PagePadX)
 }
 
 // compactHeaderTopPad returns generous top clearance for compact headers.
@@ -420,59 +421,49 @@ func compactHeaderRightPad(tb ui.TitleBar, topPad, padX float32) float32 {
 	return padX
 }
 
-// compactHeroTopPad returns generous Apple TV+ / Infuse-style top breathing room
-// for the Home Spotlight / Continue Hero editorial block in compact mode so full-bleed
-// cover artwork shines and the floating search bar never crowds the title, while
-// scaling gracefully for short folded cover displays like iPhone Duo (466×678 DIP).
-func compactHeroTopPad(tb ui.TitleBar) float32 {
-	headerBottom := compactHeaderTopPad(tb) + HeaderRowH
+// heroTopPad places the Home and Detail editorial blocks at the same height
+// below the safe area. On TV it starts below the in-flow Home header.
+func heroTopPad(tb ui.TitleBar) float32 {
 	vh := viewportSize().Height
-	var target float32
-	switch {
-	case isFoldableCoverPosture():
-		target = 132
-	case platform.IsShortViewport(vh):
-		target = 136
-	case vh > 0:
-		target = min(float32(216), max(float32(168), vh*0.23))
-	default:
-		target = 184
+	if isCompactLayout() {
+		target := min(float32(256), max(float32(208), vh*0.23+36))
+		if isFoldableCoverPosture() {
+			target = 156
+		} else if platform.IsShortViewport(vh) {
+			target = 160
+		}
+		return max(target, compactHeaderTopPad(tb)+44+48)
 	}
-	return max(target, headerBottom+44)
-}
-
-// mobileLandscapeHeroTopPad returns generous top clearance for Home Spotlight /
-// Continue Hero on wide short-height mobile viewports (such as iPhone Duo unfolded
-// landscape 951×669) so the hero title sits comfortably below the floating search bar.
-func mobileLandscapeHeroTopPad() float32 {
-	return 136
-}
-
-// compactDetailHeroTopPad returns spacious editorial top padding for Detail Hero
-// Content in compact mode so the title/poster sits calmly below the 44 DIP floating
-// Back button across iPhone 17 & iPhone Duo postures.
-func compactDetailHeroTopPad(tb ui.TitleBar) float32 {
-	backBottom := compactHeaderTopPad(tb) + 44
-	vh := viewportSize().Height
-	var target float32
-	switch {
-	case isFoldableCoverPosture():
-		target = 132
-	case platform.IsShortViewport(vh):
-		target = 136
-	case vh > 0:
-		target = min(float32(208), max(float32(164), vh*0.22))
-	default:
-		target = 176
+	if isMobileShortLandscape() {
+		// The spotlight card already uses the available height in landscape.
+		return 142
 	}
-	return max(target, backBottom+48)
+	if isBigScreenActive() {
+		if vh < tvCompactHeroHeight {
+			return 98
+		}
+		return 128
+	}
+	return min(float32(248), max(float32(208), float32(math.Round(float64(vh)*0.25+23))))
 }
 
-// mobileLandscapeDetailHeroTopPad returns generous top clearance for Detail Hero
-// Content on wide short-height mobile viewports (such as iPhone Duo unfolded
-// landscape 951×669) so the hero lockup never crowds the floating Back button.
-func mobileLandscapeDetailHeroTopPad() float32 {
-	return 132
+func (w *WelcomeWindow) mediaSectionGap() float32 {
+	if w.isBigScreen() {
+		return 56
+	}
+	if isCompactLayout() || isMobileShortLandscape() {
+		return 40
+	}
+	if gap := desktopPluginLayout().ShelfGap; gap != 0 {
+		return gap
+	}
+	return currentWelcomeAppearance().Spacing(48)
+}
+
+func tvBrowseHeaderMetrics(tk studio.LayoutTokens, tb ui.TitleBar, customControls bool) (top, height float32) {
+	rowHeight := max(tk.Chrome.HeaderHeight, headerControlHeight(tk))
+	top = tk.BigScreenHeaderCenterY(tb, customControls) - rowHeight/2
+	return top, top + rowHeight + 10
 }
 
 // isMobileShortLandscape reports a wide mobile viewport with constrained height,
@@ -489,7 +480,7 @@ func isMobileShortLandscape() bool {
 }
 
 func effectiveRailWidth() float32 {
-	if isCompactLayout() || isNativeTabUIContext() {
+	if usesBottomNav() || isNativeTabUIContext() {
 		return 0
 	}
 	if isBigScreenActive() {
@@ -497,6 +488,9 @@ func effectiveRailWidth() float32 {
 	}
 	if isFoldableUnfoldedLandscape() {
 		return DuoUnfoldedRailWidth
+	}
+	if width := desktopPluginLayout().RailWidth; width != 0 {
+		return width
 	}
 	return currentLayoutTokens().Rail.Width
 }
@@ -534,17 +528,14 @@ func compactBottomNavHeight() float32 {
 }
 
 func bottomNavTotalHeight() float32 {
-	if !isCompactLayout() || isSoftwareKeyboardOpen() || isNativeTabUIContext() {
+	if !usesBottomNav() || isSoftwareKeyboardOpen() || isNativeTabUIContext() {
 		return 0
 	}
 	return compactBottomNavHeight()
 }
 
 func bottomNavTotalHeightPeek() float32 {
-	if !isCompactLayoutPeek() || isNativeTabUIContext() {
-		return 0
-	}
-	return compactBottomNavHeight()
+	return ui.Untrack(bottomNavTotalHeight)
 }
 
 // headerControlHeight returns the unified optical height (in DIPs) for every
@@ -578,6 +569,19 @@ func mobileHeaderSearchPillStyle(tk studio.LayoutTokens) s.Attr {
 		s.FontSize(14),
 		s.Padding(4, 34, 4, 38),
 	)
+}
+
+// Let content scroll behind floating controls and clear them at the end.
+func (w *WelcomeWindow) pageBottomPadding() float32 {
+	if w.isBigScreen() {
+		return PagePadBottom + studio.TVPromptInset()
+	}
+	bottom := PagePadBottom + nativeDockScrollBottomInset()
+	if w.deps.EnsureAgent != nil {
+		_, inset := w.homeAgentInsets()
+		bottom = max(bottom, nativeDockScrollBottomInset()+inset+homeAgentButtonSize+12)
+	}
+	return bottom
 }
 
 // nativeDockScrollBottomInset returns extra bottom padding inside scrollable
@@ -699,6 +703,9 @@ func posterRowCardWidthFor(tk studio.LayoutTokens) float32 {
 	return tk.Card.PosterWidth
 }
 
+// Short TV layouts omit the synopsis so the focused card stays above the prompts.
+const tvCompactHeroHeight float32 = 960
+
 // spotlightCardMetrics returns (activeW, inactiveW, cardH) for Home Hero expanding cards.
 // Its height and inactive 2:3 poster width match the Home poster-wall shelves below
 // across desktop (148×222 / 395×222), compact phones (124×186), foldable postures,
@@ -706,6 +713,11 @@ func posterRowCardWidthFor(tk studio.LayoutTokens) float32 {
 func spotlightCardMetrics() (activeW, inactiveW, cardH float32) {
 	tk := currentLayoutTokens()
 	if tk.BigScreen {
+		if h := viewportHeight(); h > 0 && h < tvCompactHeroHeight {
+			// Leave room for the Hero actions and keep the artwork above the prompts.
+			height := min(tk.Card.SpotlightH, h*.317)
+			return height * 16 / 9, height * 2 / 3, height
+		}
 		return tk.Card.SpotlightActiveW, tk.Card.SpotlightInactiveW, tk.Card.SpotlightH
 	}
 	posterW := posterRowCardWidthFor(tk)
@@ -738,7 +750,8 @@ func spotlightCardMetrics() (activeW, inactiveW, cardH float32) {
 // strip so vertical CLS stays 0.00 DIP across active card transitions without clipping.
 func spotlightStripHeight() float32 {
 	if isBigScreenActive() {
-		return currentLayoutTokens().Card.SpotlightStripH
+		_, _, h := spotlightCardMetrics()
+		return h + 36
 	}
 	_, _, cardH := spotlightCardMetrics()
 	return cardH + 10
@@ -817,13 +830,67 @@ func effectiveShelfStepPx(desktopStep float32) float32 {
 	return min(desktopStep, max(float32(200), vw*0.75))
 }
 
-// renderWelcomeBottomNavBar renders the compact/phone Cupertino + Kubai 5-item bottom
-// navigation bar (Home, Library, Sources, Me, Settings) with safe-area bottom inset,
-// reusing the desktop rail icons, active highlight, scan status indicator, and downloads badge.
-func (w *WelcomeWindow) renderWelcomeBottomNavBar(
-	colors func() studio.Colors,
-	isImmersive func() bool,
-) {
+// Keep the dock and rail on the same resolved order, including plugin badges,
+// actions and hidden destinations. Settings always stays outside overflow.
+func (w *WelcomeWindow) renderWelcomeBottomNavBar(colors func() studio.Colors, isImmersive func() bool) {
+	capacity := ui.NewMemo(func() int {
+		// Reserve 12 DIP side insets and a 4 DIP gap between buttons.
+		step := float32(56)
+		if !isCompactLayout() {
+			step = 84
+		}
+		return max(2, int((safeViewportWidth()-20)/step))
+	})
+	ui.Dynamic(func() {
+		_ = w.pluginRev.Get()
+		var items []railNavItem
+		for _, entry := range w.buildPrimaryRailEntries(colors) {
+			if entry.item != nil {
+				items = append(items, *entry.item)
+			}
+		}
+		var settings railNavItem
+		for _, entry := range w.buildBottomRailEntries() {
+			if entry.item == nil {
+				continue
+			}
+			item := *entry.item
+			if item.id == NavSettings {
+				settings = item
+				settings.label = strings.TrimSpace(strings.TrimRight(settings.label, "…."))
+			} else if !isCompactLayout() {
+				if item.id == "studio" {
+					item.label = item.tooltip
+				}
+				items = append(items, item)
+			}
+		}
+		if limit := capacity.Get(); len(items)+1 > limit {
+			n := limit - 2
+			extra := items[n:]
+			more := railNavItem{
+				id: "more", label: i18n.T("welcome.detail.more"), icons: builtinRailIconPair("more"),
+				active: func() bool {
+					for _, item := range extra {
+						if item.active != nil && item.active() {
+							return true
+						}
+					}
+					return false
+				},
+				contextMenu: func(menu *ui.Menu) {
+					for _, item := range extra {
+						menu.Item(item.label).OnClick(item.onClick)
+					}
+				},
+			}
+			items = append(items[:n:n], more)
+		}
+		w.renderBottomNavItems(colors, isImmersive, append(items, settings))
+	})
+}
+
+func (w *WelcomeWindow) renderBottomNavItems(colors func() studio.Colors, isImmersive func() bool, items []railNavItem) {
 	palette := func() railPalette {
 		sc := colors()
 		pal := resolveRailPalette(sc)
@@ -838,105 +905,7 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 				pal.selectedBg = s.RGBA(15, 23, 42, 0.08)
 			}
 		}
-		return pal
-	}
-
-	type bottomNavSpec struct {
-		id             string
-		label          string
-		shortLabel     string
-		icons          railIconPair
-		active         func() bool
-		onClick        func()
-		indicatorColor func(railPalette) (s.Color, bool)
-		indicatorPulse func() bool
-		renderBadge    func()
-	}
-
-	cleanNavLabel := func(lbl string) string {
-		return strings.TrimSpace(strings.TrimRight(lbl, "…."))
-	}
-
-	items := []bottomNavSpec{
-		{
-			id:         NavHome,
-			label:      cleanNavLabel(i18n.T("welcome.nav.home")),
-			shortLabel: cleanNavLabel(i18n.T("welcome.nav.home")),
-			icons:      builtinRailIconPair(NavHome),
-			active:     func() bool { return w.isRailNavActive(NavHome) },
-			onClick:    func() { w.SelectNav(NavHome) },
-		},
-		{
-			id:         NavAllMedia,
-			label:      cleanNavLabel(i18n.T("welcome.group.library")),
-			shortLabel: cleanNavLabel(i18n.T("welcome.group.library")),
-			icons:      builtinRailIconPair(NavAllMedia),
-			active:     func() bool { return w.isRailNavActive(NavAllMedia) },
-			onClick:    func() { w.SelectNav(NavAllMedia) },
-		},
-		{
-			id:         NavSources,
-			label:      cleanNavLabel(i18n.T("welcome.group.sources")),
-			shortLabel: cleanNavLabel(i18n.T("welcome.group.sources")),
-			icons:      builtinRailIconPair(NavSources),
-			active:     func() bool { return w.isRailNavActive(NavSources) },
-			onClick:    func() { w.SelectNav(NavSources) },
-			indicatorColor: func(pal railPalette) (s.Color, bool) {
-				_ = w.progressRev.Get()
-				var hasErr bool
-				for _, src := range w.sources() {
-					if src.Status == SourceScanning {
-						return pal.statusActive, true
-					}
-					if src.Status == SourceError {
-						hasErr = true
-					}
-				}
-				if hasErr {
-					return pal.indicatorRed, true
-				}
-				return s.Color{}, false
-			},
-			indicatorPulse: func() bool {
-				_ = w.progressRev.Get()
-				for _, src := range w.sources() {
-					if src.Status == SourceScanning {
-						return true
-					}
-				}
-				return false
-			},
-		},
-		{
-			id:         NavMe,
-			label:      cleanNavLabel(i18n.T("welcome.nav.me")),
-			shortLabel: cleanNavLabel(i18n.T("welcome.nav.me")),
-			icons:      builtinRailIconPair(NavMe),
-			active:     func() bool { return w.isRailNavActive(NavMe) },
-			onClick:    func() { w.SelectNav(NavMe) },
-			renderBadge: func() {
-				ui.DynamicOn(func() int {
-					_ = w.dataRev.Get()
-					_ = w.progressRev.Get()
-					if w.deps.Downloads == nil {
-						return 0
-					}
-					return w.deps.Downloads.ActiveCount()
-				}, func(active int) {
-					if active > 0 {
-						renderRailCornerBadge("Active Downloads Badge", fmt.Sprintf("%d", active), "danger", colors)
-					}
-				})
-			},
-		},
-		{
-			id:         NavSettings,
-			label:      cleanNavLabel(i18n.T("welcome.footer.settings")),
-			shortLabel: cleanNavLabel(i18n.T("welcome.footer.settings")),
-			icons:      builtinRailIconPair("settings"),
-			active:     func() bool { return w.isRailNavActive(NavSettings) },
-			onClick:    w.triggerSettings,
-		},
+		return applyRailStyle(sc, pal)
 	}
 
 	itemEls := make([]ui.Element, len(items))
@@ -1075,7 +1044,7 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 					s.Gap(3),
 					s.Background(s.Transparent),
 					s.Cursor(s.CursorPointer),
-					ui.Animate(railIconColorTransition),
+					s.Dynamic(func() s.Attr { return ui.Animate(colors().Appearance.Transition(railIconColorTransition)) }),
 					s.Dynamic(func() s.Attr {
 						pal := palette()
 						btnH := max(float32(44), compactBottomNavHeight()-10)
@@ -1097,10 +1066,10 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 						s.Position(s.Relative),
 						s.Width(44),
 						s.Height(28),
-						s.Radius(14),
+						s.Dynamic(func() s.Attr { return s.Radius(colors().Appearance.Radius("sidebar", 14)) }),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						ui.Animate(railIconColorTransition),
+						s.Dynamic(func() s.Attr { return ui.Animate(colors().Appearance.Transition(railIconColorTransition)) }),
 						s.Dynamic(func() s.Attr {
 							pal := palette()
 							if isActive() {
@@ -1113,7 +1082,7 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 						}),
 					).Children(func() {
 					ui.Icon(func() *ui.SVG {
-						if isActive() {
+						if railIconFilled(colors().Appearance.IconStyle, isActive()) {
 							return it.icons.active
 						}
 						return it.icons.inactive
@@ -1121,8 +1090,10 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 						Role(ui.RoleNone).
 						Label("Bottom Nav Icon "+it.id).
 						Style(
-							s.Width(19),
-							s.Height(19),
+							s.Dynamic(func() s.Attr {
+								size := colors().Appearance.IconSize(19)
+								return s.Of(s.Width(size), s.Height(size))
+							}),
 							s.NoShrink(true),
 						)
 
@@ -1180,7 +1151,7 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 					}
 				})
 
-				ui.Text(it.shortLabel).
+				ui.Text(it.label).
 					Role(ui.RoleNone).
 					Label("Bottom Nav Label "+it.id).
 					Style(
@@ -1193,12 +1164,17 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 						s.TextAlign(s.Center),
 						s.Dynamic(func() s.Attr {
 							if isActive() {
-								return s.FontWeight(s.Semibold)
+								return s.Of(s.FontWeight(s.Semibold), colors().Appearance.Typography(10.5))
 							}
-							return s.FontWeight(s.Medium)
+							return s.Of(s.FontWeight(s.Medium), colors().Appearance.Typography(10.5))
 						}),
 					)
 			})
+			if it.id == "more" {
+				btn.PopoverMenuButton(it.contextMenu, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideTop}})
+			} else if it.contextMenu != nil {
+				btn.ContextMenu(it.contextMenu)
+			}
 			itemEls[i] = btn
 		}
 	})
@@ -1207,7 +1183,7 @@ func (w *WelcomeWindow) renderWelcomeBottomNavBar(
 func (w *WelcomeWindow) renderCompactAboutHeaderBtn(colors func() studio.Colors, isImmersive func() bool) {
 	aboutLabel := i18n.T("settings.about.title")
 	if aboutLabel == "" || aboutLabel == "settings.about.title" {
-		aboutLabel = welcomeText("About", "关于")
+		aboutLabel = i18n.T("welcome.footer.about")
 	}
 	ui.ButtonBase().
 		Label(aboutLabel).

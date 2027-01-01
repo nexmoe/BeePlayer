@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
 	"github.com/nexmoe/BeePlayer/internal/review/timecode"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
@@ -418,7 +419,7 @@ func RenderMarkersPane(
 						Style(s.Dynamic(func() s.Attr {
 							return s.Of(HUDPillStyle(paneState.HideResolved.Get(), s.Color{}), s.Height(22), s.Padding(0, 7))
 						})).Children(func() {
-						ui.Text("Hide Resolved").Style(s.FontSize(10.5), s.FontWeight(s.Medium))
+						ui.Text(i18n.T("review.markers.hideResolved")).Style(s.FontSize(10.5), s.FontWeight(s.Medium))
 					})
 				})
 			})
@@ -450,7 +451,7 @@ func RenderMarkersPane(
 							return s.Of(HUDPillStyle(paneState.AttachDrawing.Get(), DarkHUD.AccentAmber), s.Height(20), s.Padding(0, 6), s.Gap(4))
 						})).Children(func() {
 						revIconInherit("draw", 11)
-						ui.Text("Drawing").Style(s.FontSize(10), s.FontWeight(s.Medium))
+						ui.Text(i18n.T("review.markers.drawing")).Style(s.FontSize(10), s.FontWeight(s.Medium))
 					})
 				})
 
@@ -499,7 +500,7 @@ func RenderMarkersPane(
 							s.Justify(s.Center),
 							s.Cursor(s.CursorPointer),
 						).Children(func() {
-						ui.Text("Add").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+						ui.Text(i18n.T("common.add")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
 					})
 				})
 			})
@@ -599,7 +600,7 @@ func RenderMarkersPane(
 																	s.Align(s.Center), s.Gap(3),
 																).Children(func() {
 																revIcon("draw", 9.5, DarkHUD.AccentAmber)
-																ui.Text("DRAW").Style(MonoMetricStyle(8.5, DarkHUD.AccentAmber), s.FontWeight(s.Bold))
+																ui.Text(i18n.T("review.markers.draw")).Style(MonoMetricStyle(8.5, DarkHUD.AccentAmber), s.FontWeight(s.Bold))
 															})
 														}
 													})
@@ -623,7 +624,7 @@ func RenderMarkersPane(
 															if m.Resolved {
 																revIcon("check", 10.5, DarkHUD.AccentGreen)
 															} else {
-																ui.Text("Open").Style(s.FontSize(10))
+																ui.Text(i18n.T("common.open")).Style(s.FontSize(10))
 															}
 														})
 
@@ -751,7 +752,7 @@ func RenderMarkersPane(
 
 func renderExportMenuPopover(anchor ui.Element, open *ui.Signal[bool], onExport func(ExportFormat)) {
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panel.Label("NLE Export Format Menu").Style(HUDPopoverPanelStyle(256))
+		styleHUDPopoverPanel(panel.Label("NLE Export Format Menu"), 256)
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 			ui.Text(strings.ToUpper(revT("review.export.title", "Export to NLE / Report"))).Style(
@@ -779,10 +780,10 @@ func renderExportMenuPopover(anchor ui.Element, open *ui.Signal[bool], onExport 
 						s.Hover(s.Background(DarkHUD.ControlHover)),
 					).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-						ui.Text(m.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextPrimary))
+						ui.Text(i18n.T(m.TitleKey)).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextPrimary))
 						ui.Text(m.Ext).Style(MonoMetricStyle(10, DarkHUD.TextSecondary))
 					})
-					ui.Text(m.Subtitle).Style(s.FontSize(10.5), s.TextColor(DarkHUD.TextMuted))
+					ui.Text(i18n.T(m.SubtitleKey)).Style(s.FontSize(10.5), s.TextColor(DarkHUD.TextMuted))
 				})
 			}
 		})

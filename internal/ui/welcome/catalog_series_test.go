@@ -1,6 +1,7 @@
 package welcome
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,6 +11,62 @@ import (
 
 // Surface: native library search and catalog detail.
 func TestCatalogSeriesSearch(t *testing.T) {
+	t.Run("user opens seven seasons of a series listed across production countries", func(t *testing.T) {
+		w, f, tt := catalogFixture(t, 1600, []CatalogSource{catalogFixtureSource("pdd", "series")}, nil)
+		_ = nextCatalogCall(t, f.requests)
+		years := []int{2011, 2013, 2016, 2017, 2019, 2023, 2025}
+		countries := [][]string{{"英国"}, {"英国"}, {"美国", "英国"}, {"美国"}, {"美国", "英国"}, {"美国"}, {"美国"}}
+		var seasons []MediaCard
+		for i, label := range []string{"第一季", "第二季", "第三季", "第四季", "第五季", "第六季", "第七季"} {
+			item := fmt.Sprintf("s%d", i+1)
+			card := MediaCard{
+				ID: "catalog:" + item, SourceID: "pdd", CatalogItemID: item, Kind: MediaSeries,
+				Title: "黑镜 " + label, OriginalTitle: fmt.Sprintf("Black Mirror Season %d", i+1),
+				Year: years[i], Countries: countries[i], ExternalIDs: map[string]string{"douban": item},
+			}
+			seasons = append(seasons, card)
+			f.details[card.ID] = &MediaDetail{MediaCard: card}
+		}
+		special := MediaCard{ID: "catalog:special", SourceID: "pdd", Kind: MediaSeries, Title: "黑镜：圣诞特别篇", OriginalTitle: "Black Mirror: White Christmas"}
+		film := MediaCard{ID: "catalog:film", SourceID: "pdd", Kind: MediaMovie, Title: "黑镜：潘达斯奈基", OriginalTitle: "Black Mirror: Bandersnatch"}
+		w.searchQuery.Set("黑镜")
+		tt.Frame()
+		results := []MediaCard{seasons[0], seasons[6], seasons[1], seasons[2], seasons[3], seasons[5], seasons[4], special, film}
+		nextCatalogCall(t, f.requests).reply <- CatalogPage{Items: results}
+		waitUntilWelcome(t, tt, func() bool { return tt.HasText(film.Title) }, "search results")
+		if !tt.HasExactText("Poster Title 黑镜") || !tt.HasExactText("Poster Title "+special.Title) {
+			t.Fatalf("expected a series poster and a separate special: %v", tt.Texts())
+		}
+		for _, card := range seasons {
+			if tt.HasText("Poster Title " + card.Title) {
+				t.Errorf("season still has its own poster: %s", card.Title)
+			}
+		}
+		listings := CatalogSeriesListings(results, seasons[0].ID)
+		for i, season := range seasons {
+			if ids := listings[i+1]; len(ids) != 1 || ids[0] != season.CatalogItemID {
+				t.Fatalf("season %d discovered as %v, want %s", i+1, ids, season.CatalogItemID)
+			}
+		}
+		if err := tt.Click("Poster Title 黑镜"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		req := nextCatalogCall(t, f.detailsRequested)
+		if req.id != seasons[0].ID {
+			t.Fatalf("opened %s instead of the first season", req.id)
+		}
+		req.reply <- CatalogDetailPage{Detail: MediaDetail{MediaCard: seasons[0], Seasons: []Season{{Number: 1, Episodes: []Episode{{EpisodeNum: 1, SeasonNum: 1, Title: "Opening"}}}}}, DefaultSeason: 1}
+		waitUntilWelcome(t, tt, func() bool { return tt.HasText("Opening") }, "first season")
+		seventh := i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": 7})
+		if err := tt.Click(seventh); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if req := nextCatalogCall(t, f.detailsRequested); req.id != seasons[6].ID || req.season != 0 {
+			t.Fatalf("season 7 opened route %s season %d", req.id, req.season)
+		}
+	})
 	t.Run("user opens a series once and can still select its separately listed second part", func(t *testing.T) {
 		// Given a series, two split parts, a special and a movie at one source.
 		w, f, tt := catalogFixture(t, 1280, []CatalogSource{catalogFixtureSource("A", "anim")}, nil)
@@ -208,7 +265,7 @@ func TestSeriesSearchSafety(t *testing.T) {
 			{Title: "北境 第二季", Year: 1990},
 			{Title: "北境 第二季", OriginalTitle: "South"},
 			{Title: "北境 第二季", Countries: []string{"France"}},
-			{Title: "北境 第二季", ExternalIDs: map[string]string{"tmdb": "102"}},
+			{Title: "北境 第二季", OriginalTitle: "North Season 2", ExternalIDs: map[string]string{"tmdb": "102"}},
 			{Title: "北境 第二季 国语版"},
 		} {
 			c.ID, c.SourceID, c.Kind = "catalog:2", first.SourceID, MediaSeries
@@ -217,6 +274,29 @@ func TestSeriesSearchSafety(t *testing.T) {
 			if got := wall.groupSearchSeries([]MediaCard{first, c}, "北境"); len(got) != 2 {
 				t.Errorf("lost %q year=%d original=%q countries=%v ids=%v", c.Title, c.Year, c.OriginalTitle, c.Countries, c.ExternalIDs)
 			}
+		}
+	})
+	t.Run("user finds the same series across regions when its show ID matches", func(t *testing.T) {
+		first := MediaCard{ID: "catalog:1", SourceID: "A", Title: "North Series 1", Year: 2021, Kind: MediaSeries, Countries: []string{"IE", "GB"}, ExternalIDs: map[string]string{"tvdb": "101"}}
+		later := MediaCard{ID: "catalog:2", SourceID: "A", Title: "North Season 2", Year: 2024, Kind: MediaSeries, Countries: []string{"US"}, ExternalIDs: map[string]string{"tvdb": "101"}}
+		for _, tc := range []struct {
+			name      string
+			countries []string
+			ids       map[string]string
+			want      int
+		}{
+			{"shared show ID", later.Countries, later.ExternalIDs, 1},
+			{"one overlapping country", []string{"US", "GB"}, nil, 1},
+			{"only the displayed title matches", later.Countries, nil, 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				card := later
+				card.Countries, card.ExternalIDs = tc.countries, tc.ids
+				var wall catalogWall
+				if got := wall.groupSearchSeries([]MediaCard{first, card}, "North"); len(got) != tc.want {
+					t.Errorf("got %d posters, want %d", len(got), tc.want)
+				}
+			})
 		}
 	})
 	t.Run("user sees a season title only once even with a Roman numeral inside the title", func(t *testing.T) {

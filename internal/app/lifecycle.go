@@ -85,10 +85,11 @@ func RunMain(args []string) error {
 	if err != nil {
 		return err
 	}
-	a, err := newApplication(dataDir, safeModeRequested(args))
+	a, err := newApplicationCore(dataDir, safeModeRequested(args))
 	if err != nil {
 		return err
 	}
+	a.startupAsync.Store(true)
 	return a.runWithDiagnostics(request, started)
 }
 
@@ -113,8 +114,31 @@ func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.T
 	mygo.App.SetVersion(version)
 	a.bindTheme()
 	a.bindLanguage()
-	if !platform.IsMobile() && !mygo.App.RequestSingleInstanceLock() {
+	if !platform.IsMobile() && !profile.IsDesktopTest() && !mygo.App.RequestSingleInstanceLock() {
 		return a.Shutdown()
+	}
+	if a.startupAsync.Load() {
+		// Overlap plugin restoration and SQLite/catalog pre-warming with native
+		// AppKit/UIKit launch instead of running them serially before App.Run().
+		a.startStartupPlugins()
+		go func() {
+			if !a.closing.Load() {
+				mediaWarning("prewarm media platform", a.ensureMediaPlatform())
+			}
+		}()
+	}
+	// Only automated desktop previews should park at the screen edge.
+	preview := runtime.GOOS == "darwin" && profile.IsDesktopTest() &&
+		len(initial.Files) == 0 && !initial.Stdin && os.Getenv("BEEPLAYER_DEV_WINDOW") != "normal"
+	if preview {
+		mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		var off func()
+		off = mygo.App.OnDidBecomeActive(func() {
+			// Restore the Dock and menu bar once the user activates the app.
+			off()
+			mygo.App.SetActivationPolicy(mygo.ActivationPolicyRegular)
+		})
+		defer off()
 	}
 	// Only the primary instance may rotate a session or truncate crash.log.
 	logsDir := filepath.Join(a.dataDir, "logs")
@@ -149,7 +173,18 @@ func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.T
 		})
 	}
 	updates := a.configureUpdater(version)
-	logger.Default().Logf(logger.General, logger.LevelDebug, "BeePlayer %s commit %s built %s; system: %+v", version, Commit, BuildDate, a.Extras.SystemInfo())
+	logger.Default().Logf(logger.General, logger.LevelDebug, "BeePlayer %s commit %s built %s", version, Commit, BuildDate)
+	if extras := a.Extras; extras != nil {
+		go func() {
+			if a.closing.Load() {
+				return
+			}
+			info := extras.SystemInfo()
+			if !a.closing.Load() {
+				logger.Default().Logf(logger.General, logger.LevelDebug, "BeePlayer system: %+v", info)
+			}
+		}()
+	}
 	launching := true
 	var launchOpens []func()
 	openWhenReady := func(open func()) {
@@ -159,6 +194,14 @@ func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.T
 		}
 		open()
 	}
+	// MyGo dispatches to the innermost drop target first. The window handler
+	// receives only unclaimed files, including drops on auxiliary windows.
+	offDrops := mygo.App.OnWindowCreated(func(win *mygo.Window) {
+		if win.Page() == nil {
+			win.OnFileDrop(a.handleWindowFileDrop)
+		}
+	})
+	defer offDrops()
 	mygo.App.OnOpenFile(func(path string) {
 		openWhenReady(func() {
 			if !a.consumeLaunch(path) {
@@ -222,10 +265,18 @@ func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.T
 	var startErr error
 	mygo.App.WhenReady(func() {
 		watchdog.Start()
+		if err := a.waitStartupPlugins(nil); err != nil && !a.SafeMode {
+			startErr = err
+			mygo.App.Quit()
+			return
+		}
 		logger.Event(logger.General, logger.LevelDebug, "app.startup",
 			logger.Field{Key: "init_ms", Value: initMS}, logger.Field{Key: "ready_ms", Value: time.Since(started).Milliseconds()},
 			logger.Field{Key: "version", Value: version}, logger.Field{Key: "commit", Value: Commit})
 		a.initializeWindowsWithUpdater(version, Commit, updates)
+		if preview && a.WelcomeWindow != nil {
+			a.WelcomeWindow.PrepareBackgroundPreview()
+		}
 		if initial.BigScreen {
 			a.SetBigScreenMode(true)
 		} else if platform.IsTVOrBigScreen() {
@@ -271,7 +322,9 @@ func (a *Application) runWithDiagnostics(initial ipc.OpenRequest, started time.T
 				mygo.App.Quit()
 				return
 			}
-			a.registerMCPHTTP(ipc.Client{})
+			if !profile.IsDesktopTest() {
+				a.registerMCPHTTP(ipc.Client{})
+			}
 		}
 		// MyGo delivers launch arguments after this WhenReady callback.
 		// Process CLI options first, then handle the remaining file and URL events.
@@ -399,51 +452,16 @@ func (a *Application) activate() {
 	a.showWelcome()
 }
 
-func pluginPackagePath(raw string) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", false
-	}
-	candidate := trimmed
-	if u, err := url.Parse(trimmed); err == nil && u.Scheme != "" {
-		if strings.EqualFold(u.Scheme, "file") {
-			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-				return "", false
-			}
-			decoded, err := url.PathUnescape(u.Path)
-			if err != nil || decoded == "" {
-				return "", false
-			}
-			candidate = filepath.FromSlash(decoded)
-			if runtime.GOOS == "windows" && strings.HasPrefix(candidate, `\`) {
-				candidate = strings.TrimPrefix(candidate, `\`)
-			}
-		} else if len(u.Scheme) > 1 {
-			return "", false
-		}
-	}
-	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(candidate), "."))
-	if ext != "beeplugin" {
-		return "", false
-	}
-	return candidate, true
-}
-
 func (a *Application) openPluginPackage(archivePath string) error {
-	preview, err := plugin.InspectPackage(archivePath)
-	if err != nil {
-		a.showSettings(settings.PagePlugin)
-		if a.SettingsWindow != nil && a.SettingsWindow.Plugins() != nil {
-			a.SettingsWindow.Plugins().ShowError(err.Error())
-		}
-		return err
+	// In single-window mode the player covers the embedded Settings page.
+	if w := a.WelcomeWindow; w != nil && w.IsPlayerFullScreen() {
+		w.MinimizePlayer()
 	}
 	a.showSettings(settings.PagePlugin)
 	if a.SettingsWindow == nil {
 		return errors.New("settings window unavailable")
 	}
-	a.SettingsWindow.OpenLocalPluginDialog(preview)
-	return nil
+	return a.SettingsWindow.OpenLocalPluginPackage(archivePath)
 }
 
 func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
@@ -464,7 +482,7 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 	}
 	var pluginFiles, mediaFiles []string
 	for _, file := range req.Files {
-		if pkg, ok := pluginPackagePath(file); ok {
+		if pkg, ok := model.PluginPackagePath(file); ok {
 			pluginFiles = append(pluginFiles, pkg)
 		} else {
 			mediaFiles = append(mediaFiles, file)
@@ -480,6 +498,9 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 		return ipc.Session{}, openErr
 	}
 	req.Files = mediaFiles
+	if platform.IsTVOrBigScreen() {
+		req.SeparateWindows = false
+	}
 	var cores []*player.Core
 	for index := 0; index < len(req.Files); index++ {
 		media := req.Files[index]
@@ -494,7 +515,7 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 			if req.SeparateWindows || len(req.MPVOptions) > 0 {
 				core = a.Players.NewPlayerCoreWithOptions(req.MPVOptions)
 			} else {
-				core = a.Players.ActiveOrNew()
+				core = a.coreForOpen(false)
 			}
 			cores = append(cores, core)
 			if a.uiReady {
@@ -545,7 +566,7 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 		var lock sync.Mutex
 		finished := false
 		callback := func() {
-			st := core.Info.Snapshot().State
+			st := core.Info.State()
 			if st != model.StateIdle && st != model.StateShutDown {
 				return
 			}
@@ -568,9 +589,9 @@ func (a *Application) openRequest(req ipc.OpenRequest) (ipc.Session, error) {
 	return ipc.Session{ID: fmt.Sprint(cores[0].ID), Done: done}, nil
 }
 
-// HandleURL routes a parsed URL to a player or plugin package preview dialog.
+// HandleURL routes a parsed URL to the corresponding BeePlayer surface.
 func (a *Application) HandleURL(raw string) error {
-	if pkg, ok := pluginPackagePath(raw); ok {
+	if pkg, ok := model.PluginPackagePath(raw); ok {
 		return a.openPluginPackage(pkg)
 	}
 	request, err := ParseDeepLink(raw)
@@ -580,7 +601,10 @@ func (a *Application) HandleURL(raw string) error {
 	if request.PluginID != "" {
 		return a.handlePluginLink(request)
 	}
-	if pkg, ok := pluginPackagePath(request.URL); ok {
+	if request.MediaLink != (model.MediaLink{}) {
+		return a.openMediaLink(request.MediaLink)
+	}
+	if pkg, ok := model.PluginPackagePath(request.URL); ok {
 		return a.openPluginPackage(pkg)
 	}
 	options := make(map[string]string)
@@ -590,11 +614,17 @@ func (a *Application) HandleURL(raw string) error {
 		}
 	}
 	last := a.Players.LastActive()
+	if platform.IsTVOrBigScreen() {
+		last = a.selectPlaybackCore()
+		if request.Enqueue && last != nil && len(last.Info.Snapshot().Playlist) > 0 {
+			return last.AppendToPlaylist(request.URL)
+		}
+	}
 	var c *player.Core
-	if request.NewWindow || len(options) > 0 {
+	if len(options) > 0 {
 		c = a.Players.NewPlayerCoreWithOptions(options)
 	} else {
-		c = a.Players.ActiveOrNew()
+		c = a.coreForOpen(request.NewWindow)
 	}
 	if err := c.Start(); err != nil {
 		return err
@@ -606,6 +636,9 @@ func (a *Application) HandleURL(raw string) error {
 	} else {
 		if c.OpenURLs([]string{request.URL}) == 0 {
 			return fmt.Errorf("could not open %q", request.URL)
+		}
+		if platform.IsTVOrBigScreen() {
+			a.presentOpenSession(c)
 		}
 	}
 	if request.FullScreen {

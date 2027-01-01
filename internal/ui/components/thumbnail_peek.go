@@ -148,6 +148,24 @@ func ThumbnailToBitmap(thumb *model.Thumbnail) *ui.Bitmap {
 	return ui.NewBitmap(img)
 }
 
+// thumbnailToBitmapReadOnly creates a *ui.Bitmap directly from an immutable
+// *model.Thumbnail without allocating an extra intermediate RGBA copy.
+func thumbnailToBitmapReadOnly(thumb *model.Thumbnail) *ui.Bitmap {
+	if thumb == nil || thumb.Width <= 0 || thumb.Height <= 0 {
+		return nil
+	}
+	expected := thumb.Width * thumb.Height * 4
+	if len(thumb.RGBA) < expected {
+		return nil
+	}
+	img := &image.RGBA{
+		Pix:    thumb.RGBA[:expected],
+		Stride: thumb.Width * 4,
+		Rect:   image.Rect(0, 0, thumb.Width, thumb.Height),
+	}
+	return ui.NewBitmap(img)
+}
+
 func hasValidThumbnail(thumb *model.Thumbnail) bool {
 	return thumb != nil && thumb.Width > 0 && thumb.Height > 0 && len(thumb.RGBA) >= thumb.Width*thumb.Height*4
 }
@@ -201,9 +219,8 @@ func TimePreviewView(props TimePreviewProps) ui.Element {
 
 	return pill.Children(func() {
 		if props.TimeSec != nil {
-			ui.Text(func() string {
+			timeText := ui.NewMemo(func() string {
 				sec := props.TimeSec()
-				text := model.FormatVideoTime(sec, false)
 				if props.ShowMilliseconds != nil && props.ShowMilliseconds() {
 					// Preserve the padded minute field used in hover previews.
 					formatted := FormatPlaybackTime(sec, false, true)
@@ -212,8 +229,9 @@ func TimePreviewView(props TimePreviewProps) ui.Element {
 					}
 					return formatted
 				}
-				return text
-			}).Style(s.Of(
+				return model.FormatVideoTime(sec, false)
+			})
+			ui.Text(timeText.Get).Style(s.Of(
 				s.FontSize(12.5),
 				s.FontWeight(s.Semibold),
 				s.FontFeatures("tnum"),
@@ -223,8 +241,9 @@ func TimePreviewView(props TimePreviewProps) ui.Element {
 			))
 		}
 
-		ui.Show(func() bool { return getChapter() != "" }, func() {
-			ui.Text(getChapter).Style(s.Of(
+		chapterMemo := ui.NewMemo(getChapter)
+		ui.Show(func() bool { return chapterMemo.Get() != "" }, func() {
+			ui.Text(chapterMemo.Get).Style(s.Of(
 				s.FontSize(12.5),
 				s.FontWeight(s.Medium),
 				s.TextColor(s.RGBA(255, 255, 255, 0.92)),
@@ -257,16 +276,25 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		}
 		return 0
 	}
-	showThumbFrame := func() bool {
+	showThumbFrameMemo := ui.NewMemo(func() bool {
 		return getState().Status != ThumbnailPreviewHidden && (props.ShowThumbnail == nil || props.ShowThumbnail())
-	}
-	hasThumbImage := func() bool {
-		return showThumbFrame() && hasValidThumbnail(getState().Thumbnail)
-	}
-	showChapter := func() bool {
+	})
+	showThumbFrame := showThumbFrameMemo.Get
+	thumbPtrMemo := ui.NewMemo(func() *model.Thumbnail {
+		return getState().Thumbnail
+	})
+	hasThumbImageMemo := ui.NewMemo(func() bool {
+		return showThumbFrame() && hasValidThumbnail(thumbPtrMemo.Get())
+	})
+	hasThumbImage := hasThumbImageMemo.Get
+	chapterTitleMemo := ui.NewMemo(func() string {
+		return strings.TrimSpace(getState().ChapterTitle)
+	})
+	showChapterMemo := ui.NewMemo(func() bool {
 		return showThumbFrame() && (props.ShowChapterTitle == nil || props.ShowChapterTitle()) &&
-			strings.TrimSpace(getState().ChapterTitle) != ""
-	}
+			chapterTitleMemo.Get() != ""
+	})
+	showChapter := showChapterMemo.Get
 	segmentHintText := func(st ThumbnailPeekState) string {
 		seg := strings.TrimSpace(st.SegmentLabel)
 		mk := strings.TrimSpace(st.MarkerTooltip)
@@ -278,15 +306,23 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		}
 		return mk
 	}
-	showSegmentHint := func() bool {
-		return segmentHintText(getState()) != ""
-	}
-	showTimestamp := func() bool {
+	segmentHintMemo := ui.NewMemo(func() string {
+		return segmentHintText(getState())
+	})
+	showSegmentHintMemo := ui.NewMemo(func() bool {
+		return segmentHintMemo.Get() != ""
+	})
+	showSegmentHint := showSegmentHintMemo.Get
+	showTimestampMemo := ui.NewMemo(func() bool {
 		if showThumbFrame() {
 			return props.ShowTimestamp == nil || props.ShowTimestamp()
 		}
 		return props.ShowHoverTime == nil || props.ShowHoverTime()
-	}
+	})
+	showTimestamp := showTimestampMemo.Get
+	statusMemo := ui.NewMemo(func() ThumbnailPreviewStatus {
+		return getState().Status
+	})
 	labelHeight := func() float32 {
 		var height float32
 		if showChapter() {
@@ -300,6 +336,7 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		}
 		return height
 	}
+	type thumbDimKey struct{ w, h float32 }
 	computeThumbSize := func(st ThumbnailPeekState) (float32, float32) {
 		videoW, videoH := st.VideoWidth, st.VideoHeight
 		if (videoW <= 0 || videoH <= 0) && hasValidThumbnail(st.Thumbnail) {
@@ -317,46 +354,87 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 		}
 		return w, h
 	}
+	thumbSizeMemo := ui.NewMemo(func() thumbDimKey {
+		w, h := computeThumbSize(getState())
+		return thumbDimKey{w: w, h: h}
+	})
 
+	const maxCachedThumbBitmaps = 32
 	var cachedThumb *model.Thumbnail
 	var cachedBmp *ui.Bitmap
-	thumbSource := func() ui.ImageSource {
-		st := getState()
-		if st.Thumbnail == nil {
+	bmpCache := make(map[*model.Thumbnail]*ui.Bitmap, maxCachedThumbBitmaps)
+	var bmpOrder []*model.Thumbnail
+	thumbSourceMemo := ui.NewMemo(func() ui.ImageSource {
+		thumb := thumbPtrMemo.Get()
+		if thumb == nil {
+			if len(bmpCache) > 0 {
+				clear(bmpCache)
+				bmpOrder = bmpOrder[:0]
+			}
+			cachedThumb = nil
+			cachedBmp = nil
 			return nil
 		}
-		if st.Thumbnail != cachedThumb {
-			cachedThumb = st.Thumbnail
-			cachedBmp = ThumbnailToBitmap(st.Thumbnail)
+		if thumb == cachedThumb {
+			if cachedBmp == nil {
+				return nil
+			}
+			return cachedBmp
 		}
+		if bmp, ok := bmpCache[thumb]; ok {
+			cachedThumb = thumb
+			cachedBmp = bmp
+			if cachedBmp == nil {
+				return nil
+			}
+			return cachedBmp
+		}
+		bmp := thumbnailToBitmapReadOnly(thumb)
+		if len(bmpOrder) >= maxCachedThumbBitmaps {
+			evict := bmpOrder[0]
+			copy(bmpOrder, bmpOrder[1:])
+			bmpOrder = bmpOrder[:len(bmpOrder)-1]
+			delete(bmpCache, evict)
+		}
+		bmpCache[thumb] = bmp
+		bmpOrder = append(bmpOrder, thumb)
+		cachedThumb = thumb
+		cachedBmp = bmp
 		if cachedBmp == nil {
 			return nil
 		}
 		return cachedBmp
-	}
+	})
+	thumbSource := thumbSourceMemo.Get
 
-	ui.Show(func() bool { return getState().Visible && (showThumbFrame() || showTimestamp()) }, func() {
+	isVisibleMemo := ui.NewMemo(func() bool { return getState().Visible && (showThumbFrame() || showTimestamp()) })
+	ui.Show(isVisibleMemo.Get, func() {
 		ui.Column().
 			Label("Thumbnail Peek Stack").
 			IgnoreInput(true).
+			Style(s.Of(
+				s.Position(s.Absolute),
+				s.Align(s.Center),
+				s.Gap(thumbnailPeekStackGap),
+			)).
 			Style(thumbnailPeekAnim).
 			Style(s.Dynamic(func() s.Attr {
 				st := getState()
 				var stackW float32
 				stackH := labelHeight()
 				if showThumbFrame() {
-					frameW, frameH := computeThumbSize(st)
-					stackW, stackH = frameW, stackH+frameH
+					dim := thumbSizeMemo.Get()
+					stackW, stackH = dim.w, stackH+dim.h
 				} else {
 					stackH = max(0, stackH-thumbnailPeekStackGap)
 				}
 				if showChapter() {
-					stackW = max(stackW, estimatePreviewPillWidth("", st.ChapterTitle))
+					stackW = max(stackW, estimatePreviewPillWidth("", chapterTitleMemo.Get()))
 				}
-				if hint := segmentHintText(st); hint != "" {
+				if hint := segmentHintMemo.Get(); hint != "" {
 					stackW = max(stackW, estimatePreviewPillWidth("", hint)+14)
 				}
-				if showTimestamp() {
+				if showTimestamp() && stackW < 120 {
 					timeStr := FormatPlaybackTime(st.TimeSec, false, props.ShowMilliseconds != nil && props.ShowMilliseconds())
 					stackW = max(stackW, estimatePreviewPillWidth(timeStr, ""))
 				}
@@ -370,23 +448,15 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 				}
 				left := ClampPeekX(st.AnchorX, stackW, containerW, thumbnailPeekEdgeMargin)
 				top := max(8, st.AnchorY-stackH-10)
-				attrs := []s.Attr{
-					s.Position(s.Absolute),
-					s.Left(left),
-					s.Top(top),
-					s.MinWidth(stackW),
-					s.Align(s.Center),
-					s.Gap(thumbnailPeekStackGap),
-				}
 				if maxStackW > 0 {
-					attrs = append(attrs, s.MaxWidth(maxStackW))
+					return s.Of(s.Left(left), s.Top(top), s.MinWidth(stackW), s.MaxWidth(maxStackW))
 				}
-				return s.Of(attrs...)
+				return s.Of(s.Left(left), s.Top(top), s.MinWidth(stackW))
 			})).
 			Children(func() {
 				ui.Show(showChapter, func() {
 					TimePreviewView(TimePreviewProps{
-						ChapterTitle:   func() string { return getState().ChapterTitle },
+						ChapterTitle:   chapterTitleMemo.Get,
 						UseLiquidGlass: props.UseLiquidGlass,
 						Palette:        props.Palette,
 					}).Label("Chapter Preview Pill")
@@ -395,17 +465,16 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 				ui.Show(showThumbFrame, func() {
 					ui.Box().
 						Label("Thumbnail Preview Frame").
+						Style(s.Of(
+							s.Radius(thumbnailPeekRadius),
+							s.Overflow(s.Clip),
+							s.NoShrink(true),
+							s.Background(thumbnailPeekMatteBg),
+							s.Shadow(s.BoxShadow{Y: 6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.52)}),
+						)).
 						Style(s.Dynamic(func() s.Attr {
-							thumbW, thumbH := computeThumbSize(getState())
-							return s.Of(
-								s.Width(thumbW),
-								s.Height(thumbH),
-								s.Radius(thumbnailPeekRadius),
-								s.Overflow(s.Clip),
-								s.NoShrink(true),
-								s.Background(thumbnailPeekMatteBg),
-								s.Shadow(s.BoxShadow{Y: 6, Blur: 22, Color: s.RGBA(0, 0, 0, 0.52)}),
-							)
+							dim := thumbSizeMemo.Get()
+							return s.Of(s.Width(dim.w), s.Height(dim.h))
 						})).
 						Children(func() {
 							ui.Show(hasThumbImage, func() {
@@ -425,13 +494,12 @@ func ThumbnailPeekView(props ThumbnailPeekProps) {
 									)).
 									Children(func() {
 										ui.Show(func() bool {
-											_, height := computeThumbSize(getState())
-											return height >= 54 && getState().Status == ThumbnailPreviewLoading
+											return thumbSizeMemo.Get().h >= 54 && statusMemo.Get() == ThumbnailPreviewLoading
 										}, func() {
-											ui.Spinner().Style(s.Width(16), s.Height(16))
+											ui.Spinner().Style(s.Width(16), s.Height(16), s.TextColor(s.RGBA(255, 255, 255, 0.78)))
 										})
 										ui.Text(func() string {
-											switch getState().Status {
+											switch statusMemo.Get() {
 											case ThumbnailPreviewLoading:
 												return i18n.T("osc.preview.loading")
 											case ThumbnailPreviewFailed:

@@ -24,6 +24,7 @@ func (d *catalogDetailSession) cancelPrefetch() {
 
 func cloneMediaCard(card MediaCard) MediaCard {
 	card.ExternalIDs = maps.Clone(card.ExternalIDs)
+	card.ExternalTargets = slices.Clone(card.ExternalTargets)
 	card.Genres = slices.Clone(card.Genres)
 	card.Countries = slices.Clone(card.Countries)
 	card.Ratings = slices.Clone(card.Ratings)
@@ -64,7 +65,7 @@ func (d *catalogDetailSession) startPrefetch(w *WelcomeWindow) {
 	if w.detailID.Peek() != d.id || d.busy || d.partial || !d.loaded || d.detail == nil {
 		return
 	}
-	if d.detail.Kind != MediaSeries || d.detail.Live || d.err != nil || d.reason != "" || d.missingAnchor {
+	if d.externalOnly || d.detail.Kind != MediaSeries || d.detail.Live || d.err != nil || d.reason != "" || d.missingAnchor {
 		return
 	}
 	if d.routeID == "" || d.source == "" {
@@ -196,12 +197,7 @@ func (d *catalogDetailSession) applyPrefetch(
 	if remapActive && w.detailSeason.Peek() != nextSeason.Number {
 		w.detailSeason.Set(nextSeason.Number)
 	}
-	if d.sourcePopupOpen {
-		d.pendingRevSync = true
-	} else {
-		d.pendingRevSync = false
-		d.rev.Set(d.rev.Peek() + 1)
-	}
+	d.rev.Set(d.rev.Peek() + 1)
 }
 
 func resolvePrefetchActiveSeason(cur, next *MediaDetail, active int) (*Season, bool, bool) {

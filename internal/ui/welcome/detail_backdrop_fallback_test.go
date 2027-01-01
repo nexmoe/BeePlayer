@@ -77,8 +77,12 @@ func TestDetailUsesPosterBackdropFallbackHelper(t *testing.T) {
 		{name: "no artwork", det: &MediaDetail{MediaCard: MediaCard{Kind: MediaMovie}}, want: false},
 	}
 	for _, tc := range cases {
-		if got := detailUsesPosterBackdropFallback(tc.det); got != tc.want {
-			t.Errorf("%s: detailUsesPosterBackdropFallback = %v, want %v", tc.name, got, tc.want)
+		var kind MediaKind
+		if tc.det != nil {
+			kind = tc.det.Kind
+		}
+		if got := detailHeroArtwork(tc.det, nil, "").usesPosterBackdrop(kind); got != tc.want {
+			t.Errorf("%s: usesPosterBackdrop = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -294,6 +298,8 @@ func TestDetailBackdropFallbackAsyncEnrichmentAndCardMorph(t *testing.T) {
 			tt.Frame()
 
 			if viaCardMorph {
+				w.scrollFor(NavHome).ScrollTo(0, 150)
+				tt.Frame()
 				if err := tt.Click("Dune: Part Two"); err != nil {
 					t.Fatalf("click Dune: Part Two poster card: %v", err)
 				}
@@ -349,6 +355,304 @@ func TestDetailBackdropFallbackAsyncEnrichmentAndCardMorph(t *testing.T) {
 				t.Errorf("expected crisp widescreen backdrop after enrichment (after=%.3f vs before=%.3f)", afterEnergy, beforeEnergy)
 			}
 
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+func TestDetailKeepsBackdropWhileReplacementLoads(t *testing.T) {
+	w, lib, id := makeDetailPerfWindow(t, false, 0, 0, 0)
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	replacement := makeHighContrastStripesBitmap(640, 360, 18, color.RGBA{253, 224, 71, 255}, color.RGBA{160, 55, 26, 255})
+	w.putPosterLocked("art:new-backdrop", replacement)
+	load := w.deps.HeroArtworkLoader
+	w.deps.HeroArtworkLoader = func(ctx context.Context, key string) (*ui.Bitmap, bool) {
+		if key != "new-backdrop" {
+			return load(ctx, key)
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return replacement, true
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+	tt := ui.NewTester(w.View(), 1200, 900)
+	t.Cleanup(tt.Close)
+	t.Cleanup(w.Close)
+	tt.Frame()
+	w.OpenDetail(id)
+	tt.Advance(time.Second)
+	tt.Frame()
+	before := tt.Image().At(1010, 180)
+
+	lib.mu.Lock()
+	lib.details[id].BackdropKey, lib.details[id].PosterKey = "", ""
+	lib.mu.Unlock()
+	w.Refresh()
+	tt.Frame()
+	if got := tt.Image().At(1010, 180); got != before {
+		t.Errorf("incomplete metadata cleared the visible backdrop: got %v, want %v", got, before)
+	}
+
+	lib.mu.Lock()
+	lib.details[id].BackdropKey = "new-backdrop"
+	lib.mu.Unlock()
+	w.Refresh()
+	waitUntilWelcome(t, tt, func() bool {
+		select {
+		case <-started:
+			return true
+		default:
+			return false
+		}
+	}, "replacement backdrop request")
+	if got := tt.Image().At(1010, 180); got != before {
+		t.Errorf("backdrop changed before the replacement loaded: got %v, want %v", got, before)
+	}
+
+	close(release)
+	waitUntilWelcome(t, tt, func() bool {
+		bmp, _ := w.peekPoster("hero:new-backdrop")
+		return bmp != nil && tt.Image().At(1010, 180) != before
+	}, "replacement backdrop displayed")
+	assertReactiveClean(t, tt)
+}
+
+func TestDetailKeepsFramedPosterDuringMetadataRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		width, height float32
+		ios           bool
+	}{
+		{name: "desktop", width: 1200, height: 900},
+		{name: "Duo landscape", width: 951, height: 669, ios: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, lib, id := makeDetailPerfWindow(t, true, 8, 32, 0)
+			holdPoster := func(load func(context.Context, string) (*ui.Bitmap, bool)) func(context.Context, string) (*ui.Bitmap, bool) {
+				return func(ctx context.Context, key string) (*ui.Bitmap, bool) {
+					if key != "perf-poster" {
+						return load(ctx, key)
+					}
+					<-ctx.Done()
+					return nil, false
+				}
+			}
+			w.deps.HeroArtworkLoader = holdPoster(w.deps.HeroArtworkLoader)
+			w.deps.ArtworkLoader = holdPoster(w.deps.ArtworkLoader)
+
+			view := w.View()
+			if tc.ios {
+				w.goos = "ios"
+				w.nativeActiveTab.Set(nativeTabHome)
+				view = w.viewForNativeTab(nativeTabHome, NavHome)
+			}
+			tt := ui.NewTester(view, tc.width, tc.height)
+			if tc.ios {
+				tt.SetInsets(20, 84, 0, 0)
+				tt.SetReserved(ui.Reserved{VerticalBar: ui.SideRight})
+			}
+			t.Cleanup(tt.Close)
+			t.Cleanup(w.Close)
+			tt.Frame()
+			w.OpenDetail(id)
+			tt.Advance(time.Second)
+			tt.Frame()
+			detail, ok := lib.GetDetail(id)
+			if !ok {
+				t.Fatal("fixture detail is missing")
+			}
+			play := detailPlayCTALabelForSeason(detail, detailSeasonByNumber(detail, 1))
+			if err := tt.Focus(play); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+
+			rect, found := tt.Find("Detail Hero Poster")
+			if !found {
+				t.Fatal("framed poster is missing before the refresh")
+			}
+			x, y := int(rect.X+rect.W/2), int(rect.Y+rect.H/2)
+			before := tt.Image().At(x, y)
+
+			// A low-memory eviction leaves the displayed poster intact. If the
+			// metadata refresh remounts it, the new view has to wait on another load.
+			w.PrunePosterCache()
+			lib.mu.Lock()
+			lib.details[id].Overview = "Updated while the poster is already on screen."
+			lib.mu.Unlock()
+			w.Refresh()
+			tt.Frame()
+			if !tt.HasText("Updated while the poster is already on screen.") {
+				t.Fatal("detail did not receive the background metadata update")
+			}
+			if !tt.Focused(play) {
+				t.Fatal("a synopsis-only update moved focus off Play")
+			}
+
+			if got := tt.Image().At(x, y); got != before {
+				t.Fatalf("framed poster changed during metadata refresh: got %v, want %v", got, before)
+			}
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+func TestDetailKeepsFramedPosterUntilReplacementIsReady(t *testing.T) {
+	w, lib, id := makeDetailPerfWindow(t, true, 0, 0, 0)
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	replacement := makeHighContrastStripesBitmap(240, 360, 12, color.RGBA{64, 240, 120, 255}, color.RGBA{12, 72, 60, 255})
+	load := w.deps.HeroArtworkLoader
+	w.deps.HeroArtworkLoader = func(ctx context.Context, key string) (*ui.Bitmap, bool) {
+		if key != "new-poster" {
+			return load(ctx, key)
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return replacement, true
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+	tt := ui.NewTester(w.View(), 1200, 900)
+	t.Cleanup(tt.Close)
+	t.Cleanup(w.Close)
+	tt.Frame()
+	w.OpenDetail(id)
+	tt.Advance(time.Second)
+	tt.Frame()
+	rect, found := tt.Find("Detail Hero Poster")
+	if !found {
+		t.Fatal("missing initial framed poster")
+	}
+	x, y := int(rect.X+rect.W/2), int(rect.Y+rect.H/2)
+	before := tt.Image().At(x, y)
+
+	lib.mu.Lock()
+	lib.details[id].PosterKey = "new-poster"
+	lib.mu.Unlock()
+	w.Refresh()
+	waitUntilWelcome(t, tt, func() bool {
+		select {
+		case <-started:
+			return true
+		default:
+			return false
+		}
+	}, "replacement poster request")
+	if got := tt.Image().At(x, y); got != before {
+		t.Fatalf("old poster disappeared before replacement: got %v, want %v", got, before)
+	}
+	close(release)
+	waitUntilWelcome(t, tt, func() bool {
+		bmp, _ := w.peekPoster("hero:new-poster")
+		return bmp != nil && tt.Image().At(x, y).(color.RGBA).G > 150
+	}, "replacement poster displayed")
+	assertReactiveClean(t, tt)
+}
+
+func TestDetailEpisodeKeepsStillOnProgressRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+	}{
+		{name: "horizontal shelf", count: 8},
+		{name: "episode cards grid", count: 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, lib, id := makeDetailPerfWindow(t, false, tc.count, 0, 1)
+			still := makeHighContrastStripesBitmap(320, 180, 12, color.RGBA{20, 240, 30, 255}, color.RGBA{20, 210, 30, 255})
+			fallback := makeHighContrastStripesBitmap(320, 180, 12, color.RGBA{230, 20, 30, 255}, color.RGBA{210, 20, 30, 255})
+			w.putPosterLocked("art:still-000", still)
+			w.putPosterLocked("art:perf-backdrop", fallback)
+			replacement := makeHighContrastStripesBitmap(320, 180, 12, color.RGBA{20, 30, 220, 255}, color.RGBA{20, 30, 200, 255})
+			started, release := make(chan struct{}, 1), make(chan struct{})
+			w.deps.ArtworkLoader = func(ctx context.Context, key string) (*ui.Bitmap, bool) {
+				switch key {
+				case "still-000":
+					<-ctx.Done()
+					return nil, false
+				case "new-still":
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					select {
+					case <-release:
+						return replacement, true
+					case <-ctx.Done():
+						return nil, false
+					}
+				default:
+					return fallback, true
+				}
+			}
+			tt := ui.NewTester(w.View(), 1200, 950)
+			t.Cleanup(tt.Close)
+			t.Cleanup(w.Close)
+			tt.Frame()
+			w.OpenDetail(id)
+			if tc.count > largeEpisodeThreshold {
+				w.detailEpisodeView.Set(episodeViewCards)
+			}
+			tt.Advance(time.Second)
+			tt.Frame()
+			sample := func() color.RGBA {
+				t.Helper()
+				rect, ok := tt.Find("Episode Thumb S01E01")
+				if !ok {
+					t.Fatal("first episode artwork is missing")
+				}
+				return tt.Image().RGBAAt(int(rect.X+rect.W/3), int(rect.Y+rect.H/3))
+			}
+			if c := sample(); c.G < 160 {
+				t.Fatalf("first episode did not start with its own still: %v", c)
+			}
+
+			// The painted card still owns the image after the shared cache evicts it.
+			w.dropPoster("art:still-000")
+			update := func(key string) {
+				lib.mu.Lock()
+				det := *lib.details[id]
+				det.Seasons = append([]Season(nil), det.Seasons...)
+				season := &det.Seasons[0]
+				season.Episodes = append([]Episode(nil), season.Episodes...)
+				season.Episodes[0].Progress += time.Minute
+				season.Episodes[0].StillKey = key
+				lib.details[id] = &det
+				lib.mu.Unlock()
+				w.Refresh()
+				tt.Frame()
+			}
+			for _, key := range []string{"still-000", "", "still-000"} {
+				update(key)
+				if c := sample(); c.G < 160 {
+					t.Errorf("progress update with still key %q replaced the episode image: %v", key, c)
+				}
+			}
+			update("new-still")
+			waitUntilWelcome(t, tt, func() bool {
+				select {
+				case <-started:
+					return true
+				default:
+					return false
+				}
+			}, "request for the newer episode still")
+			if c := sample(); c.G < 160 {
+				t.Errorf("episode lost its current still before the replacement loaded: %v", c)
+			}
+			close(release)
+			waitUntilWelcome(t, tt, func() bool { return sample().B > 160 }, "new episode still painted")
 			assertReactiveClean(t, tt)
 		})
 	}

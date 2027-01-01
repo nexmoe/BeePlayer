@@ -9,6 +9,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 )
 
 type stubPlaybackSourceProvider struct {
@@ -58,9 +60,22 @@ func (p *stubPlaybackSourceProvider) SwitchRecommendedSource(_ uint64, choice pl
 func (p *stubPlaybackSourceProvider) OSD(string) error { return nil }
 
 func TestOSCPlaybackSourceSelectorDesktopAndMobile(t *testing.T) {
-	// 1. Desktop: rendered directly to the left of Playback Speed when >= 2 sources exist,
-	// opens popover with probe details, and switches routes cleanly.
-	mw, core, _, _ := newTestMainWindow(t)
+	assertNeighbors := func(tt *ui.Tester, layout CinemaOSCLayout) ui.Rect {
+		t.Helper()
+		rate, rateOK := tt.Find(i18n.T("osc.network.label"))
+		source, sourceOK := tt.Find(i18n.T("sidebar.switchSource"))
+		gap := source.X - (rate.X + rate.W)
+		if !rateOK || !sourceOK || gap < 0 || gap > layout.RightGap+0.5 || rate.Y != source.Y || rate.W != source.W || rate.H != source.H {
+			t.Fatalf("expected matching network and source buttons side by side: rate=%+v source=%+v", rate, source)
+		}
+		return source
+	}
+
+	// 1. Desktop: the source selector sits next to network rate and opens route details.
+	mw, core, cfg, _ := newTestMainWindow(t)
+	ctrl := sidebar.New(core, cfg, nil, beeui.AppActions{})
+	mw.sidebars = ctrl
+	t.Cleanup(ctrl.Close)
 	tt := ui.NewTester(mw.View, 960, 540)
 	defer tt.Close()
 	tt.Frame()
@@ -81,19 +96,26 @@ func TestOSCPlaybackSourceSelectorDesktopAndMobile(t *testing.T) {
 		},
 	}
 	mw.sourceProvider = prov
-	core.Info.Update(func(s *player.Snapshot) { s.SourceRevision++ })
+	core.Info.Update(func(s *player.Snapshot) {
+		s.IsNetworkResource = true
+		s.CacheSpeed = 2 * 1024 * 1024
+		s.SourceRevision++
+	})
 	tt.Frame()
 
-	srcRect, okSrc := tt.Find(i18n.T("sidebar.switchSource"))
+	srcRect := assertNeighbors(tt, ComputeCinemaOSCLayout(960))
 	speedRect, okSpeed := tt.Find("Playback Speed")
-	if !okSrc || !okSpeed {
-		t.Fatalf("expected source selector and speed button in OSC, src=%v speed=%v", okSrc, okSpeed)
+	if !okSpeed {
+		t.Fatal("expected the speed button in the OSC")
 	}
 	if !tt.HasExactText(i18n.T("playbackSource.label")) || tt.HasExactText(prov.active) {
 		t.Fatalf("expected a fixed source label in the toolbar, texts=%v", tt.Texts())
 	}
-	if srcRect.X+srcRect.W > speedRect.X+1 {
-		t.Fatalf("expected source selector immediately to the left of Playback Speed: src=%+v speed=%+v", srcRect, speedRect)
+	agentLabel := i18n.T("settings.ai.title")
+	agentRect, okAgent := tt.Find(agentLabel)
+	gap := agentRect.X - (srcRect.X + srcRect.W)
+	if !okAgent || agentRect.H <= 0 || agentRect.H > 28 || gap < 0 || gap > 8 || agentRect.X+agentRect.W > speedRect.X {
+		t.Fatalf("expected the stream controls directly to the left of Agent: source=%+v agent=%+v speed=%+v", srcRect, agentRect, speedRect)
 	}
 
 	if err := tt.Click(i18n.T("sidebar.switchSource")); err != nil {
@@ -129,8 +151,16 @@ func TestOSCPlaybackSourceSelectorDesktopAndMobile(t *testing.T) {
 	if !tt.HasExactText(i18n.T("playbackSource.label")) {
 		t.Fatal("source label changed after a manual switch")
 	}
+	tt.Resize(400, 540)
+	tt.Frame()
+	tt.Frame()
+	compactSource := assertNeighbors(tt, ComputeCinemaOSCLayout(400))
+	compactAgent, okCompact := tt.Find(agentLabel)
+	if !okCompact || compactAgent.W >= agentRect.W || compactSource.X+compactSource.W > compactAgent.X {
+		t.Fatalf("expected the Agent capsule to shrink and retain its position on narrow stages: source=%+v agent=%+v", compactSource, compactAgent)
+	}
 
-	// 2. Mobile: also placed to the left of Playback Speed and opens inside the unified
+	// 2. Mobile: also placed next to network rate and opens inside the unified
 	// right-side floating glass drawer.
 	mobMW, mobCore, _ := setupMobileSheetTestPlayer(t)
 	mobMW.goos = "ios"
@@ -145,13 +175,18 @@ func TestOSCPlaybackSourceSelectorDesktopAndMobile(t *testing.T) {
 		},
 	}
 	mobMW.sourceProvider = mobProv
-	mobCore.Info.Update(func(s *player.Snapshot) { s.SourceRevision++ })
+	mobCore.Info.Update(func(s *player.Snapshot) {
+		s.IsNetworkResource = true
+		s.CacheSpeed = 2 * 1024 * 1024
+		s.SourceRevision++
+	})
 
 	mobTT := ui.NewTester(mobMW.EmbeddedView(), 874, 402)
 	defer mobTT.Close()
 	mobTT.SetInsets(0, 59, 21, 59)
 	mobTT.Frame()
 	mobTT.Frame()
+	assertNeighbors(mobTT, ComputeCinemaOSCLayoutForPlatform(874, false, true))
 
 	mSrc, okMSrc := mobTT.Find(i18n.T("sidebar.switchSource"))
 	mSpeed, okMSpeed := mobTT.Find("Playback Speed")

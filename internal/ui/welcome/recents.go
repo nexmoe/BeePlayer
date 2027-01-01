@@ -133,7 +133,7 @@ func (w *WelcomeWindow) renderRecentsHeaderRight(colors func() studio.Colors) {
 			{id: string(RecentsLocal), label: i18n.T("welcome.recents.filterLocal")},
 			{id: string(RecentsNetwork), label: i18n.T("welcome.recents.filterNetwork")},
 		}
-		renderTVSelectPopover(
+		w.renderTVSelectPopover(
 			"Recents Filter",
 			"sliders",
 			filterOptions,
@@ -148,20 +148,18 @@ func (w *WelcomeWindow) renderRecentsHeaderRight(colors func() studio.Colors) {
 			colors,
 		)
 
-		ui.Show(func() bool {
+		ui.Dynamic(func() {
 			_ = w.dataRev.Get()
-			return len(w.recentEntries()) > 0
-		}, func() {
-			ui.ButtonBase().
-				FocusRing(false).
-				Label(i18n.T("welcome.recents.clearAll")).
-				OnClick(func() {
-					w.clearPosters()
-					if w.deps.History != nil {
-						_ = w.deps.History.Clear()
-					}
-					w.Refresh()
-				}).
+			if len(w.recentEntries()) == 0 {
+				return
+			}
+			w.meClearButton("clear-history", i18n.T("welcome.recents.clearAll"), colors, func() {
+				w.ClearPosterCache()
+				if w.deps.History != nil {
+					_ = w.deps.History.Clear()
+				}
+				w.Refresh()
+			}).FocusRing(false).
 				Style(
 					s.BorderWidth(0),
 					s.Align(s.Center),
@@ -227,7 +225,7 @@ func (w *WelcomeWindow) recentMetadata(entries []model.HistoryEntry) map[string]
 	return w.resolveHistoryMetadata(urls)
 }
 
-func searchRecentEntries(entries []model.HistoryEntry, metadata map[string]HistoryMetadata, query string) []model.HistoryEntry {
+func searchRecentEntries(entries []model.HistoryEntry, metadata map[string]HistoryMetadata, query, pinyin string) []model.HistoryEntry {
 	if query == "" {
 		return entries
 	}
@@ -236,6 +234,10 @@ func searchRecentEntries(entries []model.HistoryEntry, metadata map[string]Histo
 	for _, e := range entries {
 		meta := metadata[e.URL]
 		title, subtitle, _ := recentDisplayInfo(e, meta)
+		if tvPinyinMatch(title, pinyin) {
+			filtered = append(filtered, e)
+			continue
+		}
 		for _, value := range []string{title, subtitle, meta.SourceName, e.SourceName, e.Name, e.URL} {
 			if strings.Contains(strings.ToLower(value), query) {
 				filtered = append(filtered, e)
@@ -250,10 +252,19 @@ func (w *WelcomeWindow) renderRecentsContent(viewCtx context.Context, query stri
 	entries := filterRecentEntries(w.recentEntries(), w.recentsFilter.Get())
 	resolvedMeta := w.recentMetadata(entries)
 	q := strings.TrimSpace(query)
-	entries = searchRecentEntries(entries, resolvedMeta, q)
+	entries = searchRecentEntries(entries, resolvedMeta, q, "")
+	w.bindAgentPage(NavMe, func(fields map[string]any) {
+		fields["count"] = len(entries)
+		var titles []string
+		for _, entry := range entries[:min(len(entries), 8)] {
+			title, _, _ := recentDisplayInfo(entry, resolvedMeta[entry.URL])
+			titles = append(titles, agentText(title))
+		}
+		fields["firstTitles"] = titles
+	})
 	if len(entries) == 0 {
 		if q != "" {
-			emptystate.Render(emptystate.Config{
+			w.renderEmptyState(emptystate.Config{
 				Label:        "Welcome Search Empty Card",
 				FillHeight:   true,
 				Illustration: emptystate.SearchIllustration(),
@@ -273,7 +284,7 @@ func (w *WelcomeWindow) renderRecentsContent(viewCtx context.Context, query stri
 			})
 			return
 		}
-		emptystate.Render(emptystate.Config{
+		w.renderEmptyState(emptystate.Config{
 			Label:        "Recents Empty Card",
 			FillHeight:   true,
 			Illustration: emptystate.HistoryIllustration(),
@@ -363,6 +374,35 @@ func recentIconName(entry model.HistoryEntry) string {
 	return "video"
 }
 
+func (w *WelcomeWindow) recentCardActions(entry model.HistoryEntry, title string) []meMediaCardAction {
+	var actions []meMediaCardAction
+	if !entry.IsNetwork && !isSourceHistoryURL(entry.URL) {
+		revealURL := entry.URL
+		actions = append(actions, meMediaCardAction{
+			Label:   i18n.T("welcome.recents.reveal") + " " + title,
+			Tooltip: i18n.T("welcome.recents.reveal"),
+			Icon:    "folder-open",
+			OnClick: func() { w.triggerReveal(revealURL) },
+		})
+	}
+	removeURL := entry.URL
+	actions = append(actions, meMediaCardAction{
+		Danger:  true,
+		Label:   i18n.Tf("welcome.recents.removeEntry", map[string]any{"name": title}),
+		Tooltip: i18n.T("welcome.recents.removeTooltip"),
+		Icon:    "x",
+		OnClick: func() {
+			w.dropPoster("hist:" + removeURL)
+			if w.deps.History != nil {
+				_ = w.deps.History.Remove(removeURL)
+			}
+			w.Refresh()
+		},
+	})
+
+	return actions
+}
+
 func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.HistoryEntry, meta HistoryMetadata, colors func() studio.Colors) {
 	title, hint, playURL := recentDisplayInfo(entry, meta)
 	var ratio float32
@@ -383,37 +423,19 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 		}
 	}
 
-	var actions []meMediaCardAction
-	if !entry.IsNetwork && !isSourceHistoryURL(entry.URL) {
-		revealURL := entry.URL
-		actions = append(actions, meMediaCardAction{
-			Label:   i18n.T("welcome.recents.reveal") + " " + title,
-			Tooltip: i18n.T("welcome.recents.reveal"),
-			Icon:    "folder-open",
-			OnClick: func() { w.triggerReveal(revealURL) },
-		})
+	var playLabel string
+	if playURL != "" {
+		playLabel = i18n.T("welcome.spotlight.playNow")
 	}
-	removeURL := entry.URL
-	actions = append(actions, meMediaCardAction{
-		Label:   i18n.Tf("welcome.recents.removeEntry", map[string]any{"name": title}),
-		Tooltip: i18n.T("welcome.recents.removeTooltip"),
-		Icon:    "x",
-		OnClick: func() {
-			w.dropPoster("hist:" + removeURL)
-			if w.deps.History != nil {
-				_ = w.deps.History.Remove(removeURL)
-			}
-			w.Refresh()
-		},
-	})
-
 	w.renderMeMediaCard(meMediaCardConfig{
+		FocusID:          "recent:" + entry.URL,
 		Label:            title,
 		Tooltip:          title,
 		ThumbLabel:       "Recent Thumb " + title,
 		TitleLabel:       "Recent Grid Title " + title,
 		PlayOverlayLabel: "Recent Play Overlay " + title,
-		ShowPlayOverlay:  playURL != "",
+		PlayLabel:        playLabel,
+		DetailID:         meta.MediaID,
 		OnClick: func(cardBtn ui.Element) {
 			w.capturePlayerLaunchOrigin(cardBtn, 12)
 			w.playURL(playURL)
@@ -424,7 +446,7 @@ func (w *WelcomeWindow) recentGridCard(viewCtx context.Context, entry model.Hist
 		ProgressRatio:    ratio,
 		Title:            title,
 		Subtitle:         hint,
-		Actions:          actions,
+		Actions:          w.recentCardActions(entry, title),
 	}, colors)
 }
 
@@ -447,14 +469,12 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, meta HistoryMeta
 				return s.Of(s.MinHeight(tk.Chrome.RowMinHeight), s.Hover(s.Background(colors().HoverBg)))
 			}),
 		).Children(func() {
+		key := "media:recent:" + entry.URL
 		var rowBtn ui.Element
-		rowBtn = ui.ButtonBase().
-			FocusRing(false).
-			Label(title).
-			OnClick(func() {
-				w.capturePlayerLaunchOrigin(rowBtn, 10)
-				w.playURL(playURL)
-			}).
+		rowBtn = w.tvButton(key, func() {
+			w.capturePlayerLaunchOrigin(rowBtn, 10)
+			w.playURL(playURL)
+		}).FocusRing(false).Label(title).
 			Style(
 				s.Grow(1),
 				s.MinWidth(0),
@@ -528,6 +548,10 @@ func (w *WelcomeWindow) recentListRow(entry model.HistoryEntry, meta HistoryMeta
 			)
 		}
 
+		if w.isBigScreen() {
+			w.meTVActions(key, title, w.recentCardActions(entry, title), colors)
+			return
+		}
 		if !entry.IsNetwork && !isSourceHistoryURL(entry.URL) && strings.TrimSpace(entry.URL) != "" {
 			ui.ButtonBase().
 				FocusRing(false).

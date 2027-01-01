@@ -21,16 +21,20 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/nexmoe/BeePlayer/internal/agent"
 	"github.com/nexmoe/BeePlayer/internal/compat"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/harness"
+	"github.com/nexmoe/BeePlayer/internal/harness/skills"
 	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
 	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	"github.com/nexmoe/BeePlayer/internal/syncv2"
 	"github.com/nexmoe/BeePlayer/internal/ui/settings"
+	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
 var _ settings.SyncV2Controller = (*SyncV2Manager)(nil)
@@ -102,13 +106,13 @@ type SyncV2Manager struct {
 	nowPlayingTimer  *time.Timer
 }
 
-func newSyncV2Manager(a *Application, device string, factory func() syncv2.SyncTransport) (*SyncV2Manager, error) {
+func newSyncV2Manager(a *Application, db *library.DB, device string, factory func() syncv2.SyncTransport) (*SyncV2Manager, error) {
 	c, err := syncv2.NewClock(device)
 	if err != nil {
 		return nil, err
 	}
 	name := friendlyDeviceName()
-	m := &SyncV2Manager{app: a, db: a.LibraryDB, clock: c, factory: factory, keychain: platformSyncKeychain{},
+	m := &SyncV2Manager{app: a, db: db, clock: c, factory: factory, keychain: platformSyncKeychain{},
 		foreground:    true,
 		device:        syncv2.DeviceInfo{DeviceID: device, Name: name, Platform: runtime.GOOS, AppVersion: Version},
 		checkpoints:   map[string]uint64{},
@@ -120,7 +124,7 @@ func newSyncV2Manager(a *Application, device string, factory func() syncv2.SyncT
 		m.factory = func() syncv2.SyncTransport { return syncv2.NewICloudTransport() }
 		m.pollInterval = syncv2.DefaultForegroundPollInterval
 		m.wakeup = syncv2.NewPlatformLANWakeupBackend()
-		if mygo.App.IsReady() {
+		if mygo.App.IsReady() || a.startupAsync.Load() {
 			// Lazy media initialization holds the media lock. Query activation
 			// on the UI loop without waiting for it while holding that lock.
 			m.foreground = false
@@ -1144,11 +1148,54 @@ func allowedOp(op syncv2.SyncOp) bool {
 		var s library.SyncSourceValue
 		return op.Deleted || json.Unmarshal(op.Payload, &s) == nil && library.IsConfigSyncableSourceKind(s.Kind)
 	case syncv2.DomainSettings:
-		return op.Kind == "preference" && portable(preferenceKeyForSync(k)) || op.Kind == "keybinding" && !keybind.IsBuiltin(k) && !strings.ContainsAny(k, "/\\")
+		switch op.Kind {
+		case "preference":
+			return portable(preferenceKeyForSync(k))
+		case "keybinding":
+			return !keybind.IsBuiltin(k) && !strings.ContainsAny(k, "/\\")
+		case "ai_memory":
+			return validAIMemoryOp(op)
+		case "ai_memory_enabled":
+			if k != "enabled" {
+				return false
+			}
+			if op.Deleted {
+				return true
+			}
+			var enabled bool
+			return json.Unmarshal(op.Payload, &enabled) == nil
+		case "ai_skill":
+			return validAISkillOp(op)
+		case "ai_skill_pref":
+			return validAISkillPrefOp(op)
+		case "ai_skill_extraction":
+			if k != "config" {
+				return false
+			}
+			if op.Deleted {
+				return true
+			}
+			var opt harness.SkillExtraction
+			return json.Unmarshal(op.Payload, &opt) == nil && opt.MinToolCalls >= 3 && opt.MinToolCalls <= 15
+		case "ai_permission_mode":
+			if k != "default" {
+				return false
+			}
+			if op.Deleted {
+				return true
+			}
+			var mode string
+			return json.Unmarshal(op.Payload, &mode) == nil && harness.ParseObservedPermissionMode(mode) != ""
+		case "ai_provider":
+			return validAIProviderOp(op)
+		case "ai_mcp_server":
+			return validAIMCPServerOp(op)
+		}
+		return false
 	case syncv2.DomainPluginsReview:
 		return op.Kind == "plugin" || op.Kind == "review_clips" || op.Kind == "review_subclips" || op.Kind == "review_markers" || op.Kind == "lut_favorites" && k == string(config.KeyReviewFavoriteLUTs)
 	case syncv2.DomainSecrets:
-		return op.Kind == "credential" && (slices.Contains(serviceSecrets, k) || strings.HasPrefix(k, "source:") || strings.HasPrefix(k, "byok:"))
+		return op.Kind == "credential" && (slices.Contains(serviceSecrets, k) || strings.HasPrefix(k, "source:") || strings.HasPrefix(k, "byok:") || strings.HasPrefix(k, "mcp:"))
 	}
 	return false
 }
@@ -1387,6 +1434,9 @@ func (m *SyncV2Manager) project(ctx context.Context, d syncv2.Domain) ([]syncv2.
 				}
 			}
 		}
+		if err := m.projectAgentSettings(ctx, add); err != nil {
+			return nil, err
+		}
 	case syncv2.DomainPluginsReview:
 		if err := m.pluginsReview(ctx, add); err != nil {
 			return nil, err
@@ -1540,7 +1590,8 @@ func (m *SyncV2Manager) applyGroup(ctx context.Context, d syncv2.Domain, ops []s
 				}
 			}
 		case syncv2.DomainSettings:
-			if op.Kind == "keybinding" {
+			switch op.Kind {
+			case "keybinding":
 				if op.Deleted {
 					err = m.app.Keybinds.Delete(op.EntityKey)
 					if errors.Is(err, fs.ErrNotExist) {
@@ -1552,8 +1603,26 @@ func (m *SyncV2Manager) applyGroup(ctx context.Context, d syncv2.Domain, ops []s
 						err = m.app.Keybinds.Save(op.EntityKey, keybind.ParseInputConf(conf))
 					}
 				}
-			} else if k := preferenceKeyForSync(op.EntityKey); portable(k) {
-				err = m.setPreference(k, op.Payload)
+			case "ai_memory":
+				err = m.applyAIMemory(ctx, op)
+			case "ai_memory_enabled":
+				err = m.applyAIMemoryEnabled(ctx, op)
+			case "ai_skill":
+				err = m.applyAISkill(ctx, op)
+			case "ai_skill_pref":
+				err = m.applyAISkillPref(ctx, op)
+			case "ai_skill_extraction":
+				err = m.applyAISkillExtraction(ctx, op)
+			case "ai_permission_mode":
+				err = m.applyAIPermissionMode(ctx, op)
+			case "ai_provider":
+				err = m.applyAIProvider(ctx, op)
+			case "ai_mcp_server":
+				err = m.applyAIMCPServer(ctx, op)
+			default:
+				if k := preferenceKeyForSync(op.EntityKey); portable(k) {
+					err = m.setPreference(k, op.Payload)
+				}
 			}
 		case syncv2.DomainPluginsReview:
 			err = m.applyPluginReview(ctx, op)
@@ -1783,7 +1852,7 @@ func (m *SyncV2Manager) ExportDomainCheckpoint(ctx context.Context, d syncv2.Dom
 		p.Ops = append(p.Ops, op)
 	}
 	if d == syncv2.DomainLibrary {
-		var indexes []library.LibrarySourceIndex
+		var indexes []byte
 		for _, op := range p.Ops {
 			var source library.SyncSourceValue
 			if op.Kind != library.SyncKindSource || op.Deleted || json.Unmarshal(op.Payload, &source) != nil || !library.IsIndexSyncableSourceKind(source.Kind) {
@@ -1793,17 +1862,28 @@ func (m *SyncV2Manager) ExportDomainCheckpoint(ctx context.Context, d syncv2.Dom
 			if err != nil {
 				return p, err
 			}
-			if sourceID != "" {
-				p.Data, err = json.Marshal(idx)
+			encoded, err := json.Marshal(idx)
+			if err != nil {
 				return p, err
 			}
-			indexes = append(indexes, idx)
+			if sourceID != "" {
+				p.Data = encoded
+				return p, nil
+			}
+			// Release each decoded source index after encoding it. A full
+			// backup only keeps the serialized payloads of preceding sources.
+			if len(indexes) == 0 {
+				indexes = append(indexes, '[')
+			} else {
+				indexes = append(indexes, ',')
+			}
+			indexes = append(indexes, encoded...)
 		}
 		if sourceID != "" {
 			return p, syncv2.ErrInvalidRecord
 		}
 		if len(indexes) > 0 {
-			p.Data, err = json.Marshal(indexes)
+			p.Data = append(indexes, ']')
 		}
 	}
 	return p, err
@@ -1939,6 +2019,428 @@ func (m *SyncV2Manager) ImportBackupFromPath(ctx context.Context, path string, k
 
 var serviceSecrets = []string{config.TMDBAPIKeySecret, config.OMDBAPIKeySecret, "assrt.token", "opensubtitles.password"}
 
+type syncAIMemory struct {
+	Category string `json:"category"`
+	Key      string `json:"key"`
+	Content  string `json:"content"`
+}
+
+func aiMemoryEntityKey(category, key string) string {
+	return category + "\t" + key
+}
+
+func validAIMemoryOp(op syncv2.SyncOp) bool {
+	cat, key, ok := strings.Cut(op.EntityKey, "\t")
+	if !ok || !harness.ValidMemoryIdentity(cat, key) {
+		return false
+	}
+	if op.Deleted {
+		return true
+	}
+	var v syncAIMemory
+	return json.Unmarshal(op.Payload, &v) == nil && v.Category == cat && v.Key == key && harness.ValidMemoryContent(v.Content)
+}
+
+func (m *SyncV2Manager) agentForProject() (*agent.Service, error) {
+	if svc := m.app.Agent(); svc != nil {
+		return svc, nil
+	}
+	if m.app.dataDir == "" {
+		return nil, nil
+	}
+	if _, err := os.Stat(filepath.Join(m.app.dataDir, "agent", "agent.sqlite")); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return m.app.EnsureAgent()
+}
+
+const maxSyncedSkillBytes = 256 * 1024
+
+type syncAISkill struct {
+	Name    string `json:"name"`
+	Content string `json:"content"`
+}
+
+type syncAISkillPref struct {
+	SkillName     string `json:"skillName"`
+	Enabled       bool   `json:"enabled"`
+	ShowInSidebar bool   `json:"showInSidebar"`
+	SortOrder     int    `json:"sortOrder"`
+}
+
+func validAISkillOp(op syncv2.SyncOp) bool {
+	if !skills.ValidName(op.EntityKey) {
+		return false
+	}
+	if op.Deleted {
+		return true
+	}
+	var v syncAISkill
+	return json.Unmarshal(op.Payload, &v) == nil && v.Name == op.EntityKey && len(v.Content) <= maxSyncedSkillBytes && skills.ValidMarkdown(v.Name, v.Content)
+}
+
+func validAISkillPrefOp(op syncv2.SyncOp) bool {
+	if !skills.ValidName(op.EntityKey) {
+		return false
+	}
+	if op.Deleted {
+		return true
+	}
+	var v syncAISkillPref
+	return json.Unmarshal(op.Payload, &v) == nil && v.SkillName == op.EntityKey
+}
+
+func validAIProviderOp(op syncv2.SyncOp) bool {
+	if strings.ContainsAny(op.EntityKey, "/\\") {
+		return false
+	}
+	if op.Deleted {
+		return true
+	}
+	var p harness.ProviderConfig
+	return json.Unmarshal(op.Payload, &p) == nil && p.ID == op.EntityKey && p.Kind == harness.ProviderBYOK && p.CLICommand == "" && p.SecretRef == ""
+}
+
+func validAIMCPServerOp(op syncv2.SyncOp) bool {
+	if op.EntityKey == harness.BeePlayerMCPServerID || strings.ContainsAny(op.EntityKey, "/\\") {
+		return false
+	}
+	if op.Deleted {
+		return true
+	}
+	var srv harness.MCPServerConfig
+	if json.Unmarshal(op.Payload, &srv) != nil || srv.ID != op.EntityKey || srv.SecretRef != "" {
+		return false
+	}
+	_, remote, hasHeaders := harness.RemoteMCPServer(srv)
+	return remote && !hasHeaders
+}
+
+func (m *SyncV2Manager) projectAgentSettings(ctx context.Context, add func(string, string, any) error) error {
+	svc, err := m.agentForProject()
+	if err != nil || svc == nil {
+		return err
+	}
+	enabled, set, err := svc.MemoryEnabledState(ctx)
+	if err != nil {
+		return err
+	}
+	if set {
+		if err := add("ai_memory_enabled", "enabled", enabled); err != nil {
+			return err
+		}
+	}
+	rows, err := svc.ListMemories(ctx)
+	if err != nil {
+		return err
+	}
+	for _, mem := range rows {
+		if err := add("ai_memory", aiMemoryEntityKey(mem.Category, mem.Key), syncAIMemory{
+			Category: mem.Category,
+			Key:      mem.Key,
+			Content:  mem.Content,
+		}); err != nil {
+			return err
+		}
+	}
+	for _, sk := range svc.ListSkills() {
+		if sk.Source != skills.Personal || sk.Error != "" {
+			continue
+		}
+		content, err := svc.ReadPersonalSkill(sk.Name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if len(content) > maxSyncedSkillBytes || !skills.ValidMarkdown(sk.Name, content) {
+			continue
+		}
+		if err := add("ai_skill", sk.Name, syncAISkill{Name: sk.Name, Content: content}); err != nil {
+			return err
+		}
+	}
+	prefs, err := svc.ListSkillPrefs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, pref := range prefs {
+		if !skills.ValidName(pref.SkillName) {
+			continue
+		}
+		if err := add("ai_skill_pref", pref.SkillName, syncAISkillPref{
+			SkillName:     pref.SkillName,
+			Enabled:       pref.Enabled,
+			ShowInSidebar: pref.ShowInSidebar,
+			SortOrder:     pref.SortOrder,
+		}); err != nil {
+			return err
+		}
+	}
+	if opt, set, err := svc.SkillExtractionState(ctx); err != nil {
+		return err
+	} else if set {
+		if err := add("ai_skill_extraction", "config", opt); err != nil {
+			return err
+		}
+	}
+	if mode, set, err := svc.DefaultPermissionModeState(ctx); err != nil {
+		return err
+	} else if set {
+		if err := add("ai_permission_mode", "default", mode); err != nil {
+			return err
+		}
+	}
+	providers, err := svc.ListProviders(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range providers {
+		if p.Kind != harness.ProviderBYOK || p.SecretRef != "" || p.CLICommand != "" {
+			continue
+		}
+		p.UpdatedAt = time.Time{}
+		if err := add("ai_provider", p.ID, p); err != nil {
+			return err
+		}
+	}
+	servers, err := svc.ListMCPServers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, srv := range servers {
+		_, remote, hasHeaders := harness.RemoteMCPServer(srv)
+		if !remote || hasHeaders {
+			continue
+		}
+		srv.SecretRef = ""
+		srv.UpdatedAt = time.Time{}
+		if err := add("ai_mcp_server", srv.ID, srv); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *SyncV2Manager) applyAISkill(ctx context.Context, op syncv2.SyncOp) error {
+	if !skills.ValidName(op.EntityKey) {
+		return syncv2.ErrInvalidRecord
+	}
+	if op.Deleted {
+		svc, err := m.agentForProject()
+		if err != nil || svc == nil {
+			return err
+		}
+		return svc.DeleteSyncedSkill(op.EntityKey)
+	}
+	var v syncAISkill
+	if json.Unmarshal(op.Payload, &v) != nil || v.Name != op.EntityKey || len(v.Content) > maxSyncedSkillBytes || !skills.ValidMarkdown(v.Name, v.Content) {
+		return syncv2.ErrInvalidRecord
+	}
+	svc, err := m.app.EnsureAgent()
+	if err != nil {
+		return err
+	}
+	return svc.ApplySyncedSkill(v.Name, v.Content)
+}
+
+func (m *SyncV2Manager) applyAISkillPref(ctx context.Context, op syncv2.SyncOp) error {
+	if !skills.ValidName(op.EntityKey) {
+		return syncv2.ErrInvalidRecord
+	}
+	if op.Deleted {
+		svc, err := m.agentForProject()
+		if err != nil || svc == nil {
+			return err
+		}
+		return svc.DeleteSyncedSkillPref(ctx, op.EntityKey)
+	}
+	var v syncAISkillPref
+	if json.Unmarshal(op.Payload, &v) != nil || v.SkillName != op.EntityKey {
+		return syncv2.ErrInvalidRecord
+	}
+	svc, err := m.app.EnsureAgent()
+	if err != nil {
+		return err
+	}
+	return svc.ApplySyncedSkillPref(ctx, harness.SkillPref{
+		SkillName:     v.SkillName,
+		Enabled:       v.Enabled,
+		ShowInSidebar: v.ShowInSidebar,
+		SortOrder:     v.SortOrder,
+	})
+}
+
+func (m *SyncV2Manager) applyAISkillExtraction(ctx context.Context, op syncv2.SyncOp) error {
+	if op.EntityKey != "config" {
+		return syncv2.ErrInvalidRecord
+	}
+	if op.Deleted {
+		svc, err := m.agentForProject()
+		if err != nil || svc == nil {
+			return err
+		}
+		return svc.SetSyncedSkillExtraction(ctx, harness.SkillExtraction{Enabled: true, MinToolCalls: 5})
+	}
+	var opt harness.SkillExtraction
+	if json.Unmarshal(op.Payload, &opt) != nil || opt.MinToolCalls < 3 || opt.MinToolCalls > 15 {
+		return syncv2.ErrInvalidRecord
+	}
+	svc, err := m.app.EnsureAgent()
+	if err != nil {
+		return err
+	}
+	return svc.SetSyncedSkillExtraction(ctx, opt)
+}
+
+func (m *SyncV2Manager) applyAIPermissionMode(ctx context.Context, op syncv2.SyncOp) error {
+	if op.EntityKey != "default" {
+		return syncv2.ErrInvalidRecord
+	}
+	if op.Deleted {
+		svc, err := m.agentForProject()
+		if err != nil || svc == nil {
+			return err
+		}
+		return svc.SetSyncedDefaultPermissionMode(ctx, harness.PermissionModeAuto)
+	}
+	var mode string
+	if json.Unmarshal(op.Payload, &mode) != nil || harness.ParseObservedPermissionMode(mode) == "" {
+		return syncv2.ErrInvalidRecord
+	}
+	svc, err := m.app.EnsureAgent()
+	if err != nil {
+		return err
+	}
+	return svc.SetSyncedDefaultPermissionMode(ctx, mode)
+}
+
+func (m *SyncV2Manager) applyAIProvider(ctx context.Context, op syncv2.SyncOp) error {
+	if strings.ContainsAny(op.EntityKey, "/\\") {
+		return syncv2.ErrInvalidRecord
+	}
+	if op.Deleted {
+		svc, err := m.agentForProject()
+		if err != nil || svc == nil {
+			return err
+		}
+		existing, err := svc.Store.GetProvider(ctx, op.EntityKey)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Do not delete CLI providers or providers that now carry a credential in DomainSecrets.
+		if existing.Kind != harness.ProviderBYOK || existing.SecretRef != "" {
+			return nil
+		}
+		return svc.DeleteSyncedProvider(ctx, op.EntityKey)
+	}
+	var p harness.ProviderConfig
+	if json.Unmarshal(op.Payload, &p) != nil || p.ID != op.EntityKey || p.Kind != harness.ProviderBYOK || p.CLICommand != "" || p.SecretRef != "" {
+		return syncv2.ErrInvalidRecord
+	}
+	svc, err := m.app.EnsureAgent()
+	if err != nil {
+		return err
+	}
+	return svc.ApplySyncedProvider(ctx, p, "")
+}
+
+func (m *SyncV2Manager) applyAIMCPServer(ctx context.Context, op syncv2.SyncOp) error {
+	if op.EntityKey == harness.BeePlayerMCPServerID || strings.ContainsAny(op.EntityKey, "/\\") {
+		return syncv2.ErrInvalidRecord
+	}
+	if op.Deleted {
+		svc, err := m.agentForProject()
+		if err != nil || svc == nil {
+			return err
+		}
+		existing, err := svc.Store.GetMCPServer(ctx, op.EntityKey)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		// Do not delete local stdio servers or authenticated servers owned by DomainSecrets.
+		if _, remote, hasHeaders := harness.RemoteMCPServer(existing); !remote || hasHeaders {
+			return nil
+		}
+		return svc.DeleteSyncedMCPServer(ctx, op.EntityKey)
+	}
+	var srv harness.MCPServerConfig
+	if json.Unmarshal(op.Payload, &srv) != nil || srv.ID != op.EntityKey || srv.SecretRef != "" {
+		return syncv2.ErrInvalidRecord
+	}
+	if _, remote, hasHeaders := harness.RemoteMCPServer(srv); !remote || hasHeaders {
+		return syncv2.ErrInvalidRecord
+	}
+	svc, err := m.app.EnsureAgent()
+	if err != nil {
+		return err
+	}
+	return svc.ApplySyncedMCPServer(ctx, srv)
+}
+
+func (m *SyncV2Manager) applyAIMemory(ctx context.Context, op syncv2.SyncOp) error {
+	cat, key, ok := strings.Cut(op.EntityKey, "\t")
+	if !ok || !harness.ValidMemoryIdentity(cat, key) {
+		return syncv2.ErrInvalidRecord
+	}
+	if op.Deleted {
+		svc, err := m.agentForProject()
+		if err != nil || svc == nil {
+			return err
+		}
+		return svc.DeleteSyncedMemory(ctx, cat, key)
+	}
+	var v syncAIMemory
+	if json.Unmarshal(op.Payload, &v) != nil || v.Category != cat || v.Key != key || !harness.ValidMemoryContent(v.Content) {
+		return syncv2.ErrInvalidRecord
+	}
+	svc, err := m.app.EnsureAgent()
+	if err != nil {
+		return err
+	}
+	var updatedAt time.Time
+	if op.HLC.PhysicalMS > 0 {
+		updatedAt = time.UnixMilli(int64(op.HLC.PhysicalMS)).UTC()
+	}
+	return svc.ApplySyncedMemory(ctx, harness.Memory{
+		Category:  v.Category,
+		Key:       v.Key,
+		Content:   v.Content,
+		UpdatedAt: updatedAt,
+	})
+}
+
+func (m *SyncV2Manager) applyAIMemoryEnabled(ctx context.Context, op syncv2.SyncOp) error {
+	if op.EntityKey != "enabled" {
+		return syncv2.ErrInvalidRecord
+	}
+	if op.Deleted {
+		svc, err := m.agentForProject()
+		if err != nil || svc == nil {
+			return err
+		}
+		return svc.SetSyncedMemoryEnabled(ctx, true)
+	}
+	var enabled bool
+	if err := json.Unmarshal(op.Payload, &enabled); err != nil {
+		return syncv2.ErrInvalidRecord
+	}
+	svc, err := m.app.EnsureAgent()
+	if err != nil {
+		return err
+	}
+	return svc.SetSyncedMemoryEnabled(ctx, enabled)
+}
+
 type credential struct {
 	Value    []byte                  `json:"value"`
 	Provider *harness.ProviderConfig `json:"provider,omitempty"`
@@ -1979,7 +2481,7 @@ func (m *SyncV2Manager) secretOps(ctx context.Context) ([]syncv2.SyncOp, error) 
 		return nil, err
 	}
 	for _, s := range sources {
-		if !library.IsConfigSyncableSourceKind(s.Kind) {
+		if !library.IsConfigSyncableSourceKind(s.Kind) || vfs.SourceKind(s.Kind).LocalCredentialsOnly() {
 			continue
 		}
 		id := "source:" + s.ID
@@ -1991,15 +2493,12 @@ func (m *SyncV2Manager) secretOps(ctx context.Context) ([]syncv2.SyncOp, error) 
 			return nil, err
 		}
 	}
-	svc := a.Agent()
+	svc, err := m.agentForProject()
+	if err != nil {
+		return nil, err
+	}
 	if svc == nil {
-		if _, err := os.Stat(filepath.Join(a.dataDir, "agent", "agent.sqlite")); errors.Is(err, fs.ErrNotExist) {
-			return ops, nil
-		}
-		svc, err = a.EnsureAgent()
-		if err != nil {
-			return nil, err
-		}
+		return ops, nil
 	}
 	providers, err := svc.ListProviders(ctx)
 	if err != nil {
@@ -2015,6 +2514,27 @@ func (m *SyncV2Manager) secretOps(ctx context.Context) ([]syncv2.SyncOp, error) 
 		if err = add("byok:"+p.ID, ref, &p); err != nil {
 			return nil, err
 		}
+	}
+	servers, err := svc.ListMCPServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, srv := range servers {
+		_, remote, hasHeaders := harness.RemoteMCPServer(srv)
+		if !remote || !hasHeaders {
+			continue
+		}
+		srv.SecretRef = ""
+		srv.UpdatedAt = time.Time{}
+		raw, err := json.Marshal(srv)
+		if err != nil {
+			return nil, err
+		}
+		data, err := json.Marshal(credential{Value: raw})
+		if err != nil {
+			return nil, err
+		}
+		ops = append(ops, syncv2.SyncOp{Domain: syncv2.DomainSecrets, Kind: "credential", EntityKey: "mcp:" + srv.ID, Payload: data})
 	}
 	return ops, nil
 }
@@ -2032,8 +2552,8 @@ func (m *SyncV2Manager) applySecret(ctx context.Context, op syncv2.SyncOp) error
 	id := op.EntityKey
 	if provider, ok := strings.CutPrefix(id, "byok:"); ok {
 		if op.Deleted {
-			svc, err := a.EnsureAgent()
-			if err != nil {
+			svc, err := m.agentForProject()
+			if err != nil || svc == nil {
 				return err
 			}
 			p, err := svc.Store.GetProvider(ctx, provider)
@@ -2046,12 +2566,7 @@ func (m *SyncV2Manager) applySecret(ctx context.Context, op syncv2.SyncOp) error
 			if p.Kind != harness.ProviderBYOK || !strings.HasPrefix(p.SecretRef, "provider.") {
 				return nil
 			}
-			ref := p.SecretRef
-			p.SecretRef = ""
-			if err = svc.Store.PutProvider(ctx, p); err != nil {
-				return err
-			}
-			return (agentSecrets{a.Secrets}).Delete(ref)
+			return svc.DeleteSyncedProvider(ctx, provider)
 		}
 		if c.Provider == nil || c.Provider.ID != provider || c.Provider.Kind != harness.ProviderBYOK || c.Provider.CLICommand != "" || c.Provider.SecretRef != "" {
 			return syncv2.ErrInvalidRecord
@@ -2060,7 +2575,41 @@ func (m *SyncV2Manager) applySecret(ctx context.Context, op syncv2.SyncOp) error
 		if err != nil {
 			return err
 		}
-		return svc.SaveProvider(ctx, *c.Provider, string(c.Value))
+		return svc.ApplySyncedProvider(ctx, *c.Provider, string(c.Value))
+	}
+	if serverID, ok := strings.CutPrefix(id, "mcp:"); ok {
+		if serverID == "" || serverID == harness.BeePlayerMCPServerID || strings.ContainsAny(serverID, "/\\") {
+			return syncv2.ErrInvalidRecord
+		}
+		if op.Deleted {
+			svc, err := m.agentForProject()
+			if err != nil || svc == nil {
+				return err
+			}
+			existing, err := svc.Store.GetMCPServer(ctx, serverID)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if _, remote, hasHeaders := harness.RemoteMCPServer(existing); !remote || !hasHeaders {
+				return nil
+			}
+			return svc.DeleteSyncedMCPServer(ctx, serverID)
+		}
+		var srv harness.MCPServerConfig
+		if json.Unmarshal(c.Value, &srv) != nil || srv.ID != serverID || srv.SecretRef != "" {
+			return syncv2.ErrInvalidRecord
+		}
+		if _, remote, hasHeaders := harness.RemoteMCPServer(srv); !remote || !hasHeaders {
+			return syncv2.ErrInvalidRecord
+		}
+		svc, err := a.EnsureAgent()
+		if err != nil {
+			return err
+		}
+		return svc.ApplySyncedMCPServer(ctx, srv)
 	}
 	if !slices.Contains(serviceSecrets, id) && !strings.HasPrefix(id, "source:") {
 		return syncv2.ErrInvalidRecord
@@ -2073,7 +2622,7 @@ func (m *SyncV2Manager) applySecret(ctx context.Context, op syncv2.SyncOp) error
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if row.ID != "" && !library.IsConfigSyncableSourceKind(row.Kind) {
+		if row.ID != "" && (!library.IsConfigSyncableSourceKind(row.Kind) || vfs.SourceKind(row.Kind).LocalCredentialsOnly()) {
 			return nil
 		}
 		// A local edit may already own a keychain slot. Never follow a
@@ -2108,13 +2657,19 @@ func (m *SyncV2Manager) applySecret(ctx context.Context, op syncv2.SyncOp) error
 	if id == config.OMDBAPIKeySecret {
 		a.configureOMDb()
 	}
+	if id == "assrt.token" {
+		a.resetOnlineSubtitleSources(subtitle.AssrtID)
+	}
+	if id == "opensubtitles.password" {
+		a.resetOnlineSubtitleSources(subtitle.OpenSubID)
+	}
 	return nil
 }
 
 // Library and secrets can travel on separate change pages in either order.
 func (m *SyncV2Manager) linkPendingCredential(ctx context.Context, source string) error {
 	row, err := m.db.GetSource(ctx, source)
-	if errors.Is(err, fs.ErrNotExist) || row.SecretRef != "" {
+	if errors.Is(err, fs.ErrNotExist) || row.SecretRef != "" || vfs.SourceKind(row.Kind).LocalCredentialsOnly() || vfs.SourceKind(row.Kind).IsStreaming() {
 		return nil
 	}
 	if err != nil {
@@ -2157,8 +2712,9 @@ type syncPlugin struct {
 	Source      string         `json:"install_source"`
 	URL         string         `json:"url,omitempty"`
 	Version     string         `json:"version"`
-	Enabled     bool           `json:"enabled"`
 	Preferences map[string]any `json:"preferences,omitempty"`
+	// Older receivers need this fixed value to keep restored packages available.
+	LegacyEnabled bool `json:"enabled,omitempty"`
 }
 
 func bundledStore(id string) *plugin.StoreClient {
@@ -2191,33 +2747,17 @@ func syncPluginSource(p *plugin.ManagedPlugin) string {
 	return ""
 }
 
-// SettingsItem currently drops extension fields. Read only the explicit
-// syncable flag from the installed manifest and trust the local schema alone.
 func syncPluginKeys(p *plugin.ManagedPlugin) map[string]bool {
 	keys := map[string]bool{}
-	if p.Builtin || p.Manifest.SettingsSchema == nil {
+	if p.Manifest.SettingsSchema == nil {
 		return keys
 	}
-	data, err := os.ReadFile(filepath.Join(p.Root, "Info.json"))
-	if err != nil {
-		return keys
-	}
-	var info struct {
-		SettingsSchema struct {
-			Sections []struct {
-				Items []struct {
-					Key, Type           string
-					Syncable, Sensitive bool
-				}
-			}
-		}
-	}
-	if json.Unmarshal(data, &info) != nil {
-		return keys
-	}
-	for _, s := range info.SettingsSchema.Sections {
+	for _, s := range p.Manifest.SettingsSchema.Sections {
 		for _, i := range s.Items {
-			if !i.Syncable || i.Sensitive || slices.Contains([]string{"secret", "password", "path", "action", "button", "file", "directory"}, strings.ToLower(i.Type)) {
+			if i.Key == "" || i.Sensitive || slices.Contains([]string{"secret", "password", "path", "action", "button", "file", "directory", "note"}, strings.ToLower(i.Type)) {
+				continue
+			}
+			if !i.Syncable && !legacyPluginSyncKey(p, i) {
 				continue
 			}
 			name := strings.ToLower(strings.NewReplacer("_", "", "-", "", ".", "").Replace(i.Key))
@@ -2228,6 +2768,22 @@ func syncPluginKeys(p *plugin.ManagedPlugin) map[string]bool {
 		}
 	}
 	return keys
+}
+
+// These shipped versions already stored the same portable settings before the
+// package manifests declared them. Keep those installations eligible too.
+func legacyPluginSyncKey(p *plugin.ManagedPlugin, item plugin.SettingsItem) bool {
+	if p.Origin != plugin.OriginStore {
+		return false
+	}
+	switch p.Manifest.Identifier {
+	case "org.beeplayer.douban-watch-history":
+		return p.Manifest.Version == "1.1.0" && item.Type == "input" && item.Key == "userId"
+	case "io.beeplayer.skip-intro":
+		return p.Manifest.Version == "1.0.0" && item.Type == "toggle" && (item.Key == "detectChapters" || item.Key == "reuseSeries")
+	default:
+		return false
+	}
 }
 
 func lutNames(paths []string) []string {
@@ -2250,7 +2806,7 @@ func (m *SyncV2Manager) pluginsReview(ctx context.Context, add func(string, stri
 				continue
 			}
 			id := p.Manifest.Identifier
-			v := syncPlugin{ID: id, Version: p.Manifest.Version, Enabled: p.Enabled, Source: origin}
+			v := syncPlugin{ID: id, Version: p.Manifest.Version, Source: origin, LegacyEnabled: true}
 			if repo := p.Manifest.GHRepo; fs.ValidPath(repo) && strings.Count(repo, "/") == 1 && !strings.ContainsAny(repo, "?#@:%\\") {
 				v.URL = "https://github.com/" + repo
 			} else if origin == "store" || origin == "url" {
@@ -2265,9 +2821,10 @@ func (m *SyncV2Manager) pluginsReview(ctx context.Context, add func(string, stri
 				}
 			}
 			if keys := syncPluginKeys(p); len(keys) > 0 {
-				prefs, err := a.Plugins.PreferencesSnapshot(id)
+				prefs, err := a.Plugins.SavedPreferencesSnapshot(id)
 				if err != nil {
-					return err
+					mediaWarning("read synchronized plugin preferences", err)
+					continue
 				}
 				v.Preferences = map[string]any{}
 				for key := range keys {
@@ -2359,37 +2916,65 @@ func (m *SyncV2Manager) applyPlugin(ctx context.Context, op syncv2.SyncOp) error
 		if v.Source != "bundled" && v.Source != "store" {
 			return nil
 		}
+		var err error
 		if catalog := bundledStore(v.ID); catalog != nil {
-			var err error
-			p, _, err = catalog.InstallOrUpgradeBundled(ctx, v.ID, a.Plugins, v.Enabled)
-			if err != nil {
-				return err
-			}
+			p, _, err = catalog.InstallOrUpgradeBundled(ctx, v.ID, a.Plugins)
 		} else {
 			return m.queueStoreRestore(ctx, v, op)
 		}
+		if err != nil {
+			if isLocalPluginRestoreRefusal(err) {
+				mediaWarning("skipping synchronized plugin on this device", err)
+				return nil
+			}
+			return err
+		}
+		defer a.pluginHosts.onUI(a.pluginsChanged)
 	}
 	if syncPluginSource(p) == "" {
 		return nil
 	}
-	if p.CanToggle() && p.Enabled != v.Enabled {
-		toggle := a.Plugins.Disable
-		if v.Enabled {
-			toggle = a.Plugins.Enable
-		}
-		if err := toggle(v.ID); err != nil {
-			return err
-		}
-	}
 	keys := syncPluginKeys(p)
+	applied := map[string]any{}
 	for key, val := range v.Preferences {
 		if keys[key] {
 			if err := a.Plugins.SetPreference(v.ID, key, val); err != nil {
 				return err
 			}
+			applied[key] = val
 		}
 	}
+	if len(applied) > 0 {
+		a.pluginHosts.onUI(func() {
+			if w := a.SettingsWindow; w != nil {
+				w.RefreshPluginPreferences(p, applied)
+			}
+			if w := a.WelcomeWindow; w != nil {
+				w.RefreshPluginLayout()
+			}
+		})
+	}
 	return nil
+}
+
+func isLocalPluginRestoreRefusal(err error) bool {
+	switch err := err.(type) {
+	case nil:
+		return false
+	case plugin.CompatibilityError, plugin.PermissionError:
+		return true
+	case interface{ Unwrap() []error }:
+		// A failed rollback is significant even when activation was refused.
+		causes := err.Unwrap()
+		for _, cause := range causes {
+			if !isLocalPluginRestoreRefusal(cause) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	default:
+		return err == plugin.ErrApprovalRequired || isLocalPluginRestoreRefusal(errors.Unwrap(err))
+	}
 }
 
 func (m *SyncV2Manager) queueStoreRestore(ctx context.Context, v syncPlugin, op syncv2.SyncOp) error {
@@ -2407,18 +2992,19 @@ func (m *SyncV2Manager) queueStoreRestore(ctx context.Context, v syncPlugin, op 
 			if entry.ID != v.ID || !entry.IsOfficial() || m.app.Plugins.Plugin(v.ID) != nil {
 				continue
 			}
+			entry, _ = catalog.Recommend(entry, m.app.Plugins)
 			u, err := url.Parse(entry.URL)
-			if err != nil || u.Scheme != "https" || u.User != nil {
+			if err != nil || u.Scheme != "https" || u.User != nil || !entry.TrustedRelease() {
 				continue
 			}
-			// Install disabled, then check the installed identity and the
-			// latest remote revision before applying preferences or enabling it.
-			installed, _, err := catalog.InstallOrUpgradeManaged(ctx, entry.URL, m.app.Plugins, false)
-			if err == nil && (installed == nil || installed.Manifest.Identifier != v.ID) {
-				err = syncv2.ErrInvalidRecord
-			}
+			// Use local catalog identity, never the URL from the incoming change.
+			plan, err := catalog.Prepare(ctx, entry, m.app.Plugins)
 			if err == nil {
-				err = m.finishStoreRestore(ctx, op)
+				defer plan.Close()
+				if m.app.Plugins.Plugin(v.ID) != nil {
+					return
+				}
+				err = m.finishStoreRestore(ctx, op, plan)
 			}
 			mediaWarning("restore store plugin", err)
 			return
@@ -2427,7 +3013,7 @@ func (m *SyncV2Manager) queueStoreRestore(ctx context.Context, v syncPlugin, op 
 	return ctx.Err()
 }
 
-func (m *SyncV2Manager) finishStoreRestore(ctx context.Context, op syncv2.SyncOp) error {
+func (m *SyncV2Manager) finishStoreRestore(ctx context.Context, op syncv2.SyncOp, plan *plugin.InstallPlan) error {
 	m.local.Lock()
 	defer m.local.Unlock()
 	revs, err := m.revisions(ctx, op.Domain)
@@ -2437,6 +3023,14 @@ func (m *SyncV2Manager) finishStoreRestore(ctx context.Context, op syncv2.SyncOp
 	r := revs[entity(op)]
 	if r.HLC != op.HLC || r.Deleted || !m.domainEnabled(op.Domain) {
 		return nil
+	}
+	if plan != nil {
+		if plan.Manifest.Identifier != op.EntityKey || m.app.Plugins.Plugin(op.EntityKey) != nil {
+			return syncv2.ErrInvalidRecord
+		}
+		if _, _, err := plan.Apply(ctx, false); err != nil {
+			return err
+		}
 	}
 	p := m.app.Plugins.Plugin(op.EntityKey)
 	if p == nil || p.Development || p.IsExternal || p.Origin == plugin.OriginLocal || p.Origin == plugin.OriginDev {
@@ -2555,7 +3149,7 @@ func (m *SyncV2Manager) sourceChanged(row library.Source) {
 		return
 	}
 	m.app.syncChanged(syncv2.DomainLibrary)
-	if m.domainEnabled(syncv2.DomainSecrets) {
+	if !vfs.SourceKind(row.Kind).LocalCredentialsOnly() && m.domainEnabled(syncv2.DomainSecrets) {
 		m.app.mediaBackground(func(ctx context.Context) {
 			mediaWarning("enqueue source credential", m.capture(ctx, syncv2.DomainSecrets, func(op syncv2.SyncOp) bool {
 				return op.EntityKey == "source:"+row.ID

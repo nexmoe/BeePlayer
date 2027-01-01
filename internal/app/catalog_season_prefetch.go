@@ -352,6 +352,41 @@ func (b welcomeLibrary) PrefetchCatalogSeasons(ctx context.Context, id string, a
 	}
 }
 
+// The caller owns the episode slice and season maps. Headers may still be
+// shared with a previous view when a provider omitted season metadata.
+func (v *catalogView) retainSiblingSeasons(current catalogView, requested int) {
+	var missing map[int]bool
+	for _, header := range current.seasons {
+		n := header.Number
+		if n == requested || !current.completeSeasons[n] || v.completeSeasons[n] {
+			continue
+		}
+		if missing == nil {
+			missing = make(map[int]bool)
+			v.seasons = slices.Clone(v.seasons)
+		}
+		missing[n] = true
+		if i := slices.IndexFunc(v.seasons, func(h vfs.CatalogSeason) bool { return h.Number == n }); i >= 0 {
+			v.seasons[i] = header
+		} else {
+			v.seasons = append(v.seasons, header)
+		}
+		v.loadedSeasons[n], v.completeSeasons[n], v.staleSeasons[n] = true, true, current.staleSeasons[n]
+		delete(v.seasonReasons, n)
+		delete(v.seasonCursors, n)
+	}
+	if missing == nil {
+		return
+	}
+	slices.SortFunc(v.seasons, func(a, b vfs.CatalogSeason) int { return cmp.Compare(a.Number, b.Number) })
+	v.episodes = slices.DeleteFunc(v.episodes, func(e vfs.CatalogEpisode) bool { return missing[e.Season] })
+	for _, ep := range current.episodes {
+		if missing[ep.Season] {
+			v.episodes = append(v.episodes, ep)
+		}
+	}
+}
+
 func (v catalogView) seasonDetail(n int) vfs.CatalogDetail {
 	d := vfs.CatalogDetail{Card: v.record.Card, Seasons: v.seasons, DefaultSeason: v.defaultSeason}
 	for _, ep := range v.episodes {

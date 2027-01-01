@@ -93,13 +93,13 @@ func TestOpenBeePluginOpensDetailsDialogForUserInstallAndUpgrade(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
-		if p := a.Plugins.Plugin(id); p != nil && p.Enabled && p.Manifest.Version == "1.0.0" && a.SettingsWindow.PendingLocalPluginArchive() == "" {
+		if p := a.Plugins.Plugin(id); p != nil && p.Available() && p.Manifest.Version == "1.0.0" && a.SettingsWindow.PendingLocalPluginArchive() == "" {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	found := a.Plugins.Plugin(id)
-	if found == nil || !found.Enabled || found.Manifest.Version != "1.0.0" {
+	if found == nil || !found.Available() || found.Manifest.Version != "1.0.0" {
 		t.Fatalf("expected v1.0.0 enabled after dialog install, got %+v", found)
 	}
 
@@ -126,13 +126,13 @@ func TestOpenBeePluginOpensDetailsDialogForUserInstallAndUpgrade(t *testing.T) {
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
-		if p := a.Plugins.Plugin(id); p != nil && p.Enabled && p.Manifest.Version == "1.1.0" && a.SettingsWindow.PendingLocalPluginArchive() == "" {
+		if p := a.Plugins.Plugin(id); p != nil && p.Available() && p.Manifest.Version == "1.1.0" && a.SettingsWindow.PendingLocalPluginArchive() == "" {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	found = a.Plugins.Plugin(id)
-	if found == nil || !found.Enabled || found.Manifest.Version != "1.1.0" {
+	if found == nil || !found.Available() || found.Manifest.Version != "1.1.0" {
 		t.Fatalf("expected v1.1.0 enabled after dialog upgrade, got %+v", found)
 	}
 
@@ -193,7 +193,7 @@ func TestPluginUpgradeCompletesWhileUIThreadIsBusy(t *testing.T) {
 		t.Fatal("plugin upgrade waited for a native menu refresh on the UI thread")
 	}
 	checkPluginE2E(t, err)
-	if p := a.Plugins.Plugin(id); p == nil || !p.Enabled || p.Manifest.Version != "2.0.0" {
+	if p := a.Plugins.Plugin(id); p == nil || !p.Available() || p.Manifest.Version != "2.0.0" {
 		t.Fatalf("updated plugin = %+v", p)
 	}
 }
@@ -211,7 +211,7 @@ func TestPluginActivationUsesPackagedAppVersion(t *testing.T) {
 	dir := t.TempDir()
 	installV2(t, dir, id, false, map[string]any{"minBeePlayerVersion": "1.3.0"}, "")
 	a := v2App(t, dir)
-	checkPluginE2E(t, a.Plugins.Enable(id))
+	checkPluginE2E(t, a.Plugins.PrepareInstalled(id))
 }
 
 func TestPluginActivationUsesDevBuildVersion(t *testing.T) {
@@ -231,7 +231,7 @@ func TestPluginActivationUsesDevBuildVersion(t *testing.T) {
 		dir := t.TempDir()
 		installV2(t, dir, id, false, map[string]any{"minBeePlayerVersion": "9.9.0"}, "")
 		a := v2App(t, dir)
-		checkPluginE2E(t, a.Plugins.Enable(id))
+		checkPluginE2E(t, a.Plugins.PrepareInstalled(id))
 	})
 	t.Run("unpackaged dev build falls back to aligned default version", func(t *testing.T) {
 		t.Setenv("MYGO_ENV", "development")
@@ -246,8 +246,18 @@ func TestPluginActivationUsesDevBuildVersion(t *testing.T) {
 		dir := t.TempDir()
 		installV2(t, dir, id, false, map[string]any{"minBeePlayerVersion": "1.3.0"}, "")
 		a := v2App(t, dir)
-		checkPluginE2E(t, a.Plugins.Enable(id))
+		checkPluginE2E(t, a.Plugins.PrepareInstalled(id))
 	})
+}
+
+func confirmLegacyUpdate(t *testing.T, tt *ui.Tester, version string) {
+	t.Helper()
+	waitForPlugin(t, "the reviewed version and feature warning", func() bool {
+		tt.Frame()
+		return tt.HasText("Cancel") && tt.HasText("Feature changes could not be verified.")
+	})
+	tt.Advance(250 * time.Millisecond)
+	checkPluginE2E(t, tt.Click("Update to "+version))
 }
 
 func TestFailedPluginUpgradeKeepsErrorVisible(t *testing.T) {
@@ -267,13 +277,14 @@ func TestFailedPluginUpgradeKeepsErrorVisible(t *testing.T) {
 	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
 	checkPluginE2E(t, tt.Click("Update Upgrade"))
+	confirmLegacyUpdate(t, tt, "2.0.0")
 	waitForPlugin(t, "an update error visible on the phone-sized dialog", func() bool {
 		tt.Frame()
-		return tt.HasText("fixture startup failed") && tt.HasExactText("Retry")
+		return tt.HasText("Update failed. Restored 1.0.0.") && tt.HasExactText("Choose another file")
 	})
 	var message string
 	for _, line := range tt.Texts() {
-		if strings.Contains(line, "fixture startup failed") {
+		if strings.Contains(line, "Update failed. Restored 1.0.0.") {
 			message = line
 			break
 		}
@@ -282,14 +293,12 @@ func TestFailedPluginUpgradeKeepsErrorVisible(t *testing.T) {
 	if !ok || errorBox.Y < 0 || errorBox.Y+errorBox.H > 760 {
 		t.Fatalf("error is outside the dialog viewport: %+v", errorBox)
 	}
-	if p := a.Plugins.Plugin(id); p == nil || !p.Enabled || p.Manifest.Version != "1.0.0" {
+	if p := a.Plugins.Plugin(id); p == nil || !p.Available() || p.Manifest.Version != "1.0.0" {
 		t.Fatalf("previous plugin after a failed update = %+v", p)
 	}
-	checkPluginE2E(t, tt.Click("Update Upgrade"))
-	waitForPlugin(t, "the failed retry to finish", func() bool {
-		tt.Frame()
-		return tt.HasText("fixture startup failed") && tt.HasExactText("Retry")
-	})
+	if tt.HasExactText("Retry") {
+		t.Fatal("activation failure offered as a temporary network error")
+	}
 }
 
 func TestWelcomeScraperStatusDuringPluginUpgrade(t *testing.T) {

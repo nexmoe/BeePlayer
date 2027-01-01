@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
@@ -73,7 +75,7 @@ func TestCatalogOfflineMedia(t *testing.T) {
       list:()=>{throw Error("catalog navigation has no filesystem")},stat:path=>({path,live:path==="live"}),
       resolveStream:(path,c)=>{
         if(path==="offline")throw new Error("unavailable");
-        const route=c.playbackSource||(path==="movie"?"File":"Live");
+        const route=c.playbackSource||((path==="movie"||path==="mcp.wav")?"File":"Live");
         const name=path==="redirect"?"redirect.wav":path==="slow"?"slow.wav":path==="wrong"?"wrong.wav":route==="Live"?"feed.m3u8":"file.wav";
         return {url:%q+"/"+name+"?sig=temporary-signature",headers:{Authorization:"Bearer offline-secret"},direct:true,sourceLabel:route}
       }
@@ -291,6 +293,42 @@ func TestCatalogOfflineMedia(t *testing.T) {
 			}
 		}
 		t.Fatal("download missing after correction")
+	})
+	t.Run("MCP downloads report completion and support cancellation", func(t *testing.T) {
+		call := func(method string, p ipc.DesktopParams) desktopRow {
+			t.Helper()
+			params, err := json.Marshal(p)
+			checkPluginE2E(t, err)
+			response, _ := a.handleDev(ctx, ipc.DevRequest{Method: method, Params: params, MCP: true})
+			if !response.OK {
+				t.Fatalf("%s: %+v", method, response)
+			}
+			var data desktopRow
+			checkPluginE2E(t, json.Unmarshal(response.Data, &data))
+			return data
+		}
+		started := call("download_start", ipc.DesktopParams{SourceID: src.ID, Path: "mcp.wav"})
+		id := started["downloads"].([]any)[0].(map[string]any)["downloadId"].(string)
+		t.Cleanup(func() {
+			// This parent test restarts the app itself. The task is removed below on success.
+			if !a.closing.Load() {
+				if _, err := a.LibraryDB.GetDownload(ctx, id); err == nil {
+					_ = a.Downloads.Delete(ctx, id)
+				}
+			}
+		})
+		waitForPlugin(t, "MCP download completion", func() bool {
+			task := call("download_get", ipc.DesktopParams{DownloadID: id})["download"].(map[string]any)
+			return task["state"] == "completed" && task["doneBytes"] == float64(len(audio))
+		})
+		checkPluginE2E(t, a.Downloads.Delete(ctx, id))
+		const paused = "mcp-paused-fixture"
+		checkPluginE2E(t, a.LibraryDB.PutDownload(ctx, library.Download{ID: paused, SourceID: src.ID, RemotePath: "paused.wav", State: "paused"}))
+		call("download_control", ipc.DesktopParams{DownloadID: paused, Action: "cancel"})
+		if task := call("download_get", ipc.DesktopParams{DownloadID: paused})["download"].(map[string]any); task["state"] != "cancelled" {
+			t.Fatalf("download was not cancelled: %+v", task)
+		}
+		checkPluginE2E(t, a.Downloads.Delete(ctx, paused))
 	})
 	t.Run("user reopens a saved episode after restart without the network", func(t *testing.T) {
 		// Given no previous playback progress, a stopped server, and no live detail session.

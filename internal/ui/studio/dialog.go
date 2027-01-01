@@ -433,9 +433,26 @@ func DialogScrimColor(dark bool) s.Color {
 // so dialogs float distinctly above both the canvas and soft tonal cards.
 func DialogSurfaceColors(sc Colors) (bg, shadow s.Color) {
 	if sc.Dark {
-		return s.Hex("#1C1C1E"), s.RGBA(0, 0, 0, 0.56)
+		return sc.Appearance.Background("dialog", s.Hex("#1C1C1E")), s.RGBA(0, 0, 0, 0.56)
 	}
-	return s.Hex("#FFFFFF"), s.RGBA(15, 23, 42, 0.18)
+	return sc.Appearance.Background("dialog", s.Hex("#FFFFFF")), s.RGBA(15, 23, 42, 0.18)
+}
+
+func dialogInsets(colors func() Colors, top, side, bottom float32) s.Attr {
+	a := colors().Appearance
+	x := a.Padding("dialog", side)
+	return s.Padding(a.Spacing(top), x, a.Spacing(bottom), x)
+}
+
+func dialogText(colors func() Colors, size float32, secondary bool) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		sc := colors()
+		text := sc.TextPrimary
+		if secondary {
+			text = sc.TextSecondary
+		}
+		return s.Of(s.TextColor(sc.Appearance.Foreground("dialog", text)), sc.Appearance.Typography(size))
+	})
 }
 
 // ClampedDialogWidth clamps a preferred desktop modal width to the current viewport
@@ -528,7 +545,7 @@ func Dialog(open *ui.Signal[bool], colors func() Colors, fn func(panel ui.Elemen
 		}
 
 		backdrop.Style(
-			ui.Animate(BackdropTransition),
+			s.Dynamic(func() s.Attr { return ui.Animate(colors().Appearance.Transition(BackdropTransition)) }),
 			s.Enter(s.Opacity(0)),
 			s.Exit(s.Opacity(0)),
 			s.Dynamic(func() s.Attr {
@@ -560,11 +577,12 @@ func Dialog(open *ui.Signal[bool], colors func() Colors, fn func(panel ui.Elemen
 					safe := currentSafeArea()
 					dy := dragY.Get()
 					attrs := []s.Attr{
-						s.Radius(22, 22, 0, 0),
+						s.Radius(sc.Appearance.Radius("dialog", 22), sc.Appearance.Radius("dialog", 22), 0, 0),
 						s.BorderWidth(1, 0, 0, 0),
 						s.BorderColor(drawerTopHairlineColor(sc.Dark)),
 						s.Background(bg),
-						s.TextColor(sc.TextPrimary),
+						s.TextColor(sc.Appearance.Foreground("dialog", sc.TextPrimary)),
+						sc.Appearance.Typography(0),
 						s.Shadow(s.BoxShadow{Y: -10, Blur: 36, Color: shadow}),
 						s.PaddingBottom(drawerBottomPadding(safe)),
 						s.Y(dy),
@@ -572,7 +590,7 @@ func Dialog(open *ui.Signal[bool], colors func() Colors, fn func(panel ui.Elemen
 					if dragging.Get() {
 						attrs = append(attrs, ui.Animate(nil), DrawerEnter, DrawerExit)
 					} else {
-						attrs = append(attrs, DrawerMotion())
+						attrs = append(attrs, ui.Animate(sc.Appearance.Transition(DrawerTransition)), DrawerEnter, DrawerExit)
 					}
 					if vw >= drawerNarrowMaxWidth {
 						attrs = append(attrs, s.Width(drawerWideWidth(vw, 440)))
@@ -585,12 +603,13 @@ func Dialog(open *ui.Signal[bool], colors func() Colors, fn func(panel ui.Elemen
 					return s.Of(attrs...)
 				}
 				return s.Of(
-					s.Radius(20),
+					s.Radius(sc.Appearance.Radius("dialog", 20)),
 					s.BorderWidth(0),
 					s.Background(bg),
-					s.TextColor(sc.TextPrimary),
+					s.TextColor(sc.Appearance.Foreground("dialog", sc.TextPrimary)),
+					sc.Appearance.Typography(0),
 					s.Shadow(s.BoxShadow{Y: 22, Blur: 52, Color: shadow}),
-					DialogMotion(),
+					ui.Animate(sc.Appearance.Transition(DialogTransition)), DialogEnter, DialogExit,
 				)
 			}),
 		)
@@ -641,32 +660,34 @@ func Dialog(open *ui.Signal[bool], colors func() Colors, fn func(panel ui.Elemen
 // DialogOptions configures ModalDialog, BeePlayer's standardized project-wide modal dialog
 // built on ui.DialogBase, ui.ButtonBase, and borderless tvOS/Cupertino spacing.
 type DialogOptions struct {
-	Label          string        // Accessible label for the dialog panel
-	BackdropLabel  string        // Optional accessible label for the scrim backdrop
-	Title          string        // Static title text
-	TitleFn        func() string // Reactive title text (takes precedence over Title)
-	Subtitle       string        // Optional static subtitle below the title
-	SubtitleFn     func() string // Optional reactive subtitle below the title
-	Leading        func()        // Optional icon/mark placed before the title
-	HeaderTrailing func()        // Optional trailing element (e.g. badge/keycap preview) before close button
-	ShowClose      bool          // Renders a 32x32 circular frosted close button in the top-right header
-	CloseLabel     string        // Accessible label for the close button (defaults to "Close")
-	OnClose        func()        // Custom close callback (defaults to open.Set(false))
-	Width          float32       // Preferred desktop width (auto-clamped to viewport; defaults to 440)
-	MaxHeight      float32       // Optional preferred max-height (auto-clamped to viewport; 0 = unconstrained)
-	ScrollBody     bool          // Wraps Body inside a flexible ui.ScrollView when true
-	FlexBody       bool          // Renders Body in a bounded flexible ui.Column (for self-scrolling children like ui.List) instead of ui.ScrollView
-	BodyLabel      string        // Optional accessible label on the Body/ScrollView container
-	BodyGap        float32       // Vertical gap between Body children (defaults to 14)
-	HeaderExtra    func()        // Optional pinned strip directly beneath the header (e.g. search bar)
-	Body           func()        // Main dialog body content
-	FooterLeading  func()        // Optional left-aligned footer controls (e.g. checkbox or remove button)
-	Footer         func()        // Right-aligned footer action buttons (studio.Button pills)
+	Label          string          // Accessible label for the dialog panel
+	BackdropLabel  string          // Optional accessible label for the scrim backdrop
+	Title          string          // Static title text
+	TitleFn        func() string   // Reactive title text (takes precedence over Title)
+	Subtitle       string          // Optional static subtitle below the title
+	SubtitleFn     func() string   // Optional reactive subtitle below the title
+	Leading        func()          // Optional icon/mark placed before the title
+	HeaderTrailing func()          // Optional trailing element (e.g. badge/keycap preview) before close button
+	ShowClose      bool            // Renders a 32x32 circular frosted close button in the top-right header
+	CloseLabel     string          // Accessible label for the close button (defaults to "Close")
+	OnClose        func()          // Custom close callback (defaults to open.Set(false))
+	Width          float32         // Preferred desktop width (auto-clamped to viewport; defaults to 440)
+	MaxHeight      float32         // Optional preferred max-height (auto-clamped to viewport; 0 = unconstrained)
+	ScrollBody     bool            // Wraps Body inside a flexible ui.ScrollView when true
+	ScrollState    *ui.ScrollState // Optional scroll state when ScrollBody is true
+	FlexBody       bool            // Renders Body in a bounded flexible ui.Column (for self-scrolling children like ui.List) instead of ui.ScrollView
+	BodyLabel      string          // Optional accessible label on the Body/ScrollView container
+	BodyGap        float32         // Vertical gap between Body children (defaults to 14)
+	HeaderExtra    func()          // Optional pinned strip directly beneath the header (e.g. search bar)
+	Body           func()          // Main dialog body content
+	FooterLeading  func()          // Optional left-aligned footer controls (e.g. checkbox or remove button)
+	Footer         func()          // Right-aligned footer action buttons (studio.Button pills)
 	// ScopeRightWidth optionally confines the dialog backdrop and centering box to a
 	// right-docked pane of the given width (e.g. the player's AI sidebar), leaving
 	// the live video stage on the left unobstructed while keeping ui.DialogBase focus trapping.
 	ScopeRightWidth ui.Reader[float32]
 	ScopeTopInset   float32
+	BindClose       func(ui.Element) // Optional controller navigation for the close button
 }
 
 // ModalDialog renders a structured, borderless, responsive BeePlayer modal dialog
@@ -713,7 +734,10 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 		}
 		dragging := ui.NewSignal(false)
 		dragY := ui.NewSignal(float32(0))
-		bodyScroll := ui.NewScrollState()
+		bodyScroll := opts.ScrollState
+		if bodyScroll == nil {
+			bodyScroll = ui.NewScrollState()
+		}
 		drag := &drawerDragController{
 			clock:         clockFn,
 			dragging:      dragging,
@@ -741,7 +765,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 			backdrop.Label(opts.BackdropLabel)
 		}
 		backdrop.Style(
-			ui.Animate(BackdropTransition),
+			s.Dynamic(func() s.Attr { return ui.Animate(colors().Appearance.Transition(BackdropTransition)) }),
 			s.Enter(s.Opacity(0)),
 			s.Exit(s.Opacity(0)),
 			s.Dynamic(func() s.Attr {
@@ -795,18 +819,19 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 					dy := dragY.Get()
 					isDragging := dragging.Get()
 					attrs := []s.Attr{
-						s.Radius(22, 22, 0, 0),
+						s.Radius(sc.Appearance.Radius("dialog", 22), sc.Appearance.Radius("dialog", 22), 0, 0),
 						s.BorderWidth(1, 0, 0, 0),
 						s.BorderColor(drawerTopHairlineColor(sc.Dark)),
 						s.Background(bg),
-						s.TextColor(sc.TextPrimary),
+						s.TextColor(sc.Appearance.Foreground("dialog", sc.TextPrimary)),
+						sc.Appearance.Typography(0),
 						s.Shadow(s.BoxShadow{Y: -10, Blur: 36, Color: shadow}),
 						s.Y(dy),
 					}
 					if isDragging {
 						attrs = append(attrs, ui.Animate(nil), DrawerEnter, DrawerExit)
 					} else {
-						attrs = append(attrs, DrawerMotion())
+						attrs = append(attrs, ui.Animate(sc.Appearance.Transition(DrawerTransition)), DrawerEnter, DrawerExit)
 					}
 					if vw >= drawerNarrowMaxWidth {
 						attrs = append(attrs, s.Width(drawerWideWidth(vw, width)))
@@ -832,13 +857,14 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 					}
 				}
 				attrs := []s.Attr{
-					s.Radius(20),
+					s.Radius(sc.Appearance.Radius("dialog", 20)),
 					s.BorderWidth(0),
 					s.Width(w),
 					s.Background(bg),
-					s.TextColor(sc.TextPrimary),
+					s.TextColor(sc.Appearance.Foreground("dialog", sc.TextPrimary)),
+					sc.Appearance.Typography(0),
 					s.Shadow(s.BoxShadow{Y: 22, Blur: 52, Color: shadow}),
-					DialogMotion(),
+					ui.Animate(sc.Appearance.Transition(DialogTransition)), DialogEnter, DialogExit,
 				}
 				if opts.MaxHeight > 0 {
 					attrs = append(attrs, s.MaxHeight(ClampedDialogMaxHeight(opts.MaxHeight)))
@@ -901,7 +927,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 							}
 							return s.Padding(6, 20, bp, 20)
 						}
-						return s.Padding(22, 24, bottomPad, 24)
+						return dialogInsets(colors, 22, 24, bottomPad)
 					}),
 				)
 			headerRow.Children(func() {
@@ -918,7 +944,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 							s.SingleLine(true),
 							s.Ellipsis("…"),
 							s.TextAlign(s.Start),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							dialogText(colors, 17, false),
 						)
 					} else if opts.Title != "" {
 						ui.Text(opts.Title).Style(
@@ -929,7 +955,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 							s.SingleLine(true),
 							s.Ellipsis("…"),
 							s.TextAlign(s.Start),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							dialogText(colors, 17, false),
 						)
 					}
 					if opts.SubtitleFn != nil {
@@ -939,7 +965,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 								s.FontSize(12.5),
 								s.LineHeight(1.45),
 								s.TextAlign(s.Start),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+								dialogText(colors, 12.5, true),
 							)
 						})
 					} else if opts.Subtitle != "" {
@@ -948,7 +974,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 							s.FontSize(12.5),
 							s.LineHeight(1.45),
 							s.TextAlign(s.Start),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+							dialogText(colors, 12.5, true),
 						)
 					}
 				})
@@ -957,8 +983,11 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 				}
 				if opts.ShowClose && closeAction != nil {
 					closeBtn := IconButton(closeLabel, 30, colors, closeAction, func() {
-						LineIconView(line.X(), 14, 1.9, MutedIconColor)
+						themeLineIcon(colors, line.X(), 14, 1.9, MutedIconColor)
 					})
+					if opts.BindClose != nil {
+						opts.BindClose(closeBtn)
+					}
 					closeBtn.Style(s.Dynamic(func() s.Attr {
 						if isDrawer() {
 							// 30 DIP icon circle + 7 DIP HitSlop on each side = 44x44 DIP touch target.
@@ -982,7 +1011,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 						}
 						return s.Padding(0, 20, bp, 20)
 					}
-					return s.Padding(0, 24, 14, 24)
+					return dialogInsets(colors, 0, 24, 14)
 				}),
 			).Children(opts.HeaderExtra)
 		}
@@ -1009,7 +1038,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 					}
 					return s.Padding(top, 20, bottom, 20)
 				}
-				return s.Padding(bodyPadTop, 24, bodyPadBottom, 24)
+				return dialogInsets(colors, bodyPadTop, 24, bodyPadBottom)
 			})
 			if useScrollBody {
 				svAttrs := []s.Attr{
@@ -1017,7 +1046,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 					s.MinHeight(0),
 					s.Width(s.Fill),
 					s.Align(s.Stretch),
-					s.Gap(bodyGap),
+					s.Dynamic(func() s.Attr { return s.Gap(colors().Appearance.Spacing(bodyGap)) }),
 					bodyPaddingAttr,
 				}
 				if opts.ScrollBody {
@@ -1035,7 +1064,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 				colAttrs := []s.Attr{
 					s.Width(s.Fill),
 					s.Align(s.Stretch),
-					s.Gap(bodyGap),
+					s.Dynamic(func() s.Attr { return s.Gap(colors().Appearance.Spacing(bodyGap)) }),
 					bodyPaddingAttr,
 				}
 				if opts.FlexBody {
@@ -1066,7 +1095,7 @@ func ModalDialog(open *ui.Signal[bool], colors func() Colors, opts DialogOptions
 					if drawer {
 						attrs = append(attrs, s.Padding(12, 20, drawerBottomPadding(currentSafeArea()), 20))
 					} else {
-						attrs = append(attrs, s.Padding(12, 24, 22, 24))
+						attrs = append(attrs, dialogInsets(colors, 12, 24, 22))
 					}
 					if vw > 0 && vw < 520 {
 						attrs = append(attrs, s.Wrap(true))
@@ -1117,6 +1146,7 @@ type ConfirmDialogOptions struct {
 	Busy            func() bool
 	OnCancel        func()
 	OnConfirm       func()
+	BindActions     func(cancel, confirm ui.Element)
 }
 
 // ConfirmDialog renders a standardized confirmation dialog backed by ModalDialog (ui.DialogBase)
@@ -1145,6 +1175,14 @@ func ConfirmDialog(open *ui.Signal[bool], colors func() Colors, opts ConfirmDial
 	}
 	variant := ButtonPrimary
 	if opts.Danger {
+		// A plugin must not be able to visually disguise destructive actions.
+		original := ensureStudioColors(colors)
+		colors = func() Colors {
+			if original().Dark {
+				return DarkColors
+			}
+			return LightColors
+		}
 		variant = ButtonDangerSolid
 	}
 	width := opts.Width
@@ -1246,6 +1284,9 @@ func ConfirmDialog(open *ui.Signal[bool], colors func() Colors, opts ConfirmDial
 			}
 			if opts.ConfirmLabel != "" {
 				confirmBtn.Label(opts.ConfirmLabel)
+			}
+			if opts.BindActions != nil {
+				opts.BindActions(cancelBtn, confirmBtn)
 			}
 		},
 	})

@@ -27,6 +27,293 @@ func openInstalledPluginDetails(t *testing.T, tt *ui.Tester, name string) {
 	tt.Advance(200 * time.Millisecond)
 }
 
+func TestPluginBrowserTabs(t *testing.T) {
+	chooseFilter := func(t *testing.T, tt *ui.Tester, name string) {
+		t.Helper()
+		clickSelectOption(t, tt, "Filter Plugins", name)
+		tt.Advance(200 * time.Millisecond)
+	}
+	checkToolbar := func(t *testing.T, tt *ui.Tester) {
+		t.Helper()
+		search, haveSearch := tt.Find("Search Plugin Store")
+		filter, haveFilter := tt.Find("Filter Plugins")
+		tabs, haveTabs := tt.Find("Plugin category")
+		if !haveSearch || !haveFilter || !haveTabs || search.X+search.W > filter.X || search.Y+search.H > tabs.Y {
+			t.Fatalf("expected search and filter above categories, got search=%v filter=%v tabs=%v", search, filter, tabs)
+		}
+		assertDIPNear(t, "filter beside search", search.Y, filter.Y, 1)
+	}
+	clickTab := func(t *testing.T, tt *ui.Tester, name string) {
+		t.Helper()
+		tab, ok := tt.AccessByRole(ui.RoleTab, name)
+		if !ok || tab.Offscreen {
+			t.Fatalf("missing visible tab %q", name)
+		}
+		tt.ClickAt(tab.Bounds.Center())
+		tt.Frame()
+	}
+
+	t.Run("user sees only populated tabs after installing the first local package", func(t *testing.T) {
+		// Given an empty plugin directory and no store listings.
+		w, _, tt, pack, open, click := pluginCompatibilityFixture(t)
+		if _, ok := tt.AccessByRole(ui.RoleTabList, "Plugin category"); ok {
+			t.Error("empty plugin page shows a category bar")
+		}
+		click("Install…")
+		for _, action := range []string{"Install package…", "Load dev folder…"} {
+			if button, ok := tt.AccessByRole(ui.RoleButton, action); !ok || button.Disabled {
+				t.Fatalf("empty page does not offer %q", action)
+			}
+		}
+		click("Install…")
+
+		// When the user installs a package and opens Local.
+		open(pack("1.0.0", "api.example.com"))
+		click("Install Cinema")
+		waitForPluginText(t, tt, "Uninstall")
+		w.ClosePluginDialog()
+		tt.Advance(250 * time.Millisecond)
+		checkToolbar(t, tt)
+
+		// Then only populated functional categories are tabs. Status and origin live in the menu.
+		for _, name := range []string{"All", "Playback"} {
+			if _, ok := tt.AccessByRole(ui.RoleTab, name); !ok {
+				t.Errorf("missing tab %q", name)
+			}
+		}
+		for _, name := range []string{"Installed", "Enabled", "Disabled", "Development", "Local", "Other Sources", "Scrapers"} {
+			if _, ok := tt.AccessByRole(ui.RoleTab, name); ok {
+				t.Errorf("unexpected tab %q", name)
+			}
+		}
+		click("Filter Plugins")
+		for _, name := range []string{"Installed", "Local"} {
+			if _, ok := tt.AccessByRole(ui.RoleListItem, name); !ok {
+				t.Errorf("missing filter %q", name)
+			}
+		}
+		for _, name := range []string{"All", "Official", "Enabled", "Disabled", "Development"} {
+			if _, ok := tt.AccessByRole(ui.RoleListItem, name); ok {
+				t.Errorf("unexpected filter %q", name)
+			}
+		}
+		click("Local")
+		tt.Advance(200 * time.Millisecond)
+		if _, ok := tt.Find("Installed Card " + dialogPluginID); !ok {
+			t.Fatal("missing local package")
+		}
+
+		// A search miss keeps the user in Local so clearing the query restores the package.
+		click("Search Plugin Store")
+		tt.Type("absent")
+		tt.Frame()
+		if !tt.HasText("Local") || !tt.HasText("No matching plugins found") {
+			t.Fatal("search should show an empty result inside Local")
+		}
+		click("Clear Store Search")
+		if _, ok := tt.Find("Installed Card " + dialogPluginID); !ok {
+			t.Fatal("clearing the search did not restore the local package")
+		}
+
+		// On a narrow screen, a swipe goes directly to the next populated category.
+		tt.Resize(360, 800)
+		tt.Advance(250 * time.Millisecond)
+		checkToolbar(t, tt)
+		content, ok := tt.Find("Plugins Browser Content")
+		if !ok {
+			t.Fatal("missing compact plugin list")
+		}
+		from := content.Center()
+		to := ui.Point{X: from.X - content.W/3, Y: from.Y}
+		tt.FingerDown(from)
+		tt.FingerMove(ui.Point{X: (from.X + to.X) / 2, Y: from.Y})
+		tt.FingerMove(to)
+		tt.FingerUp(to)
+		tt.Advance(250 * time.Millisecond)
+		if tab, ok := tt.AccessByRole(ui.RoleTab, "Playback"); !ok || !tab.Selected || tab.Offscreen {
+			t.Fatal("swipe did not skip empty categories or reveal the selected tab")
+		}
+		chooseFilter(t, tt, "Clear Filters")
+		clickSelectOption(t, tt, "Sort Plugins", "Most Downloads")
+		tt.Advance(200 * time.Millisecond)
+		checkToolbar(t, tt)
+		sort, ok := tt.Find("Sort Plugins")
+		search, _ := tt.Find("Search Plugin Store")
+		if !ok || sort.X+sort.W > 360 {
+			t.Fatalf("compact toolbar does not fit on one line: search=%v sort=%v", search, sort)
+		}
+		assertDIPNear(t, "compact sort beside search", search.Y, sort.Y, 1)
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("user can uninstall the last installed plugin from the Installed filter", func(t *testing.T) {
+		w, mgr, tt, _, _, _ := pluginCompatibilityFixture(t)
+		if err := w.Plugins().InstallLocal(presentationPackage(t)); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		chooseFilter(t, tt, "Installed")
+		if err := w.Plugins().Uninstall(mgr.Plugin("org.example.gallery")); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if _, ok := tt.AccessByRole(ui.RoleTabList, "Plugin category"); ok {
+			t.Fatal("removing the last package should hide the entire tab bar")
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("user can switch between local and development plugins as folders are linked and removed", func(t *testing.T) {
+		// Given a local install also listed in the store and a store-only source.
+		dir, checkout := t.TempDir(), t.TempDir()
+		const localID, devID = "org.example.cinema", "org.example.scraper.demo"
+		writeTestPluginBundle(t, dir, localID+".beeplugin", map[string]any{
+			"identifier": localID, "name": "Cinema", "version": "1.0.0", "entry": "index.js", "author": map[string]string{"name": "Example"},
+		}, nil)
+		writeTestPluginBundle(t, checkout, ".", map[string]any{
+			"identifier": devID, "name": "Test Scraper", "version": "1.0.0", "entry": "index.js", "author": map[string]string{"name": "Example"},
+		}, nil)
+		mgr, err := plugin.NewManager(dir, plugin.InstanceOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = mgr.Close() })
+		if err := mgr.SetInstallOrigin(localID, plugin.OriginLocal); err != nil {
+			t.Fatal(err)
+		}
+		store := &plugin.StoreClient{BundledEntries: []plugin.StoreEntry{
+			{ID: localID, Name: "Cinema"}, {ID: "org.example.source.demo", Name: "Video Source"},
+		}}
+		w := New(SettingsDeps{Plugins: mgr, PluginsDir: dir, PluginStore: store})
+		t.Cleanup(w.Close)
+		w.SelectPage(PagePlugin)
+		tt := ui.NewTester(w.View(), 1200, 800)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+
+		// When the user links a development folder while viewing Local.
+		chooseFilter(t, tt, "Local")
+		if _, err := mgr.LoadDevelopment(checkout); err != nil {
+			t.Fatal(err)
+		}
+		w.Plugins().RefreshInstalled()
+		tt.Frame()
+
+		// Then Local stays selected and each status and origin shows just its own cards.
+		checkFiltered := func(name, want, other string) {
+			t.Helper()
+			if _, ok := tt.Find("Installed Card " + want); !ok {
+				t.Fatalf("%s missing %s", name, want)
+			}
+			for _, label := range []string{"Installed Card " + other, "Plugin Store Grid", "Sort Plugins"} {
+				if _, ok := tt.Find(label); ok {
+					t.Errorf("%s unexpectedly shows %s", name, label)
+				}
+			}
+		}
+		checkFiltered("Local", localID, devID)
+		// All origins share one grid and participate in the same sort.
+		chooseFilter(t, tt, "Clear Filters")
+		clickSelectOption(t, tt, "Sort Plugins", "Name (A–Z)")
+		tt.Advance(200 * time.Millisecond)
+		grid, haveGrid := tt.Find("Plugin Store Grid")
+		local, haveLocal := tt.Find("Store Card " + localID)
+		dev, haveDev := tt.Find("Installed Card " + devID)
+		source, haveSource := tt.Find("Store Card org.example.source.demo")
+		if !haveGrid || !haveLocal || !haveDev || !haveSource || !grid.Contains(local.Center()) || !grid.Contains(dev.Center()) || !grid.Contains(source.Center()) {
+			t.Fatalf("expected installed and store plugins in one grid, grid=%v local=%v dev=%v source=%v", grid, local, dev, source)
+		}
+		if _, duplicate := tt.Find("Installed Card " + localID); duplicate || slices.Contains(tt.Texts(), "Installed Plugins") || slices.Contains(tt.Texts(), "Plugin Store") {
+			t.Fatal("the mixed grid repeated an installed plugin or its section heading")
+		}
+		if dev.Y > source.Y || (dev.Y == source.Y && dev.X >= source.X) {
+			t.Fatal("name sort should put Test Scraper ahead of Video Source")
+		}
+		chooseFilter(t, tt, "Installed")
+		if _, ok := tt.AccessByRole(ui.RoleTab, "Other Sources"); ok {
+			t.Fatal("uninstalled source created an empty category under Installed")
+		}
+		clickTab(t, tt, "Scrapers")
+		checkFiltered("Installed scrapers", devID, localID)
+		chooseFilter(t, tt, "Clear Filters")
+		if tab, ok := tt.AccessByRole(ui.RoleTab, "Scrapers"); !ok || !tab.Selected {
+			t.Fatal("clearing the filter also cleared the category")
+		}
+		chooseFilter(t, tt, "Development")
+		checkFiltered("Development", devID, localID)
+
+		// When the last development folder is removed, its tabs vanish and All is usable.
+		openInstalledPluginDetails(t, tt, "Installed Card "+devID)
+		if err := tt.Click("Unload folder Test Scraper"); err != nil {
+			t.Fatal(err)
+		}
+		waitForPluginText(t, tt, "Store Card org.example.source.demo")
+		if tab, ok := tt.AccessByRole(ui.RoleTab, "All"); !ok || !tab.Selected {
+			t.Fatal("removing the selected origin did not return to All")
+		}
+		if _, ok := tt.AccessByRole(ui.RoleTab, "Scrapers"); ok {
+			t.Fatal("empty category remained after unloading the folder")
+		}
+		clickTab(t, tt, "Other Sources")
+		if _, ok := tt.Find("Store Card org.example.source.demo"); !ok {
+			t.Fatal("missing source from the catalog")
+		}
+		if _, ok := tt.Find("Store Card " + localID); ok {
+			t.Fatal("Sources also shows a playback plugin")
+		}
+		assertReactiveClean(t, tt)
+	})
+
+	t.Run("user can remove a broken package without an Installed filter", func(t *testing.T) {
+		// Given the only package on disk has no manifest.
+		dir := t.TempDir()
+		const name = "broken.beeplugin"
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mgr, err := plugin.NewManager(dir, plugin.InstanceOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = mgr.Close() })
+		store := &plugin.StoreClient{}
+		w := New(SettingsDeps{Plugins: mgr, PluginsDir: dir, PluginStore: store})
+		t.Cleanup(w.Close)
+		w.SelectPage(PagePlugin)
+		tt := ui.NewTester(w.View(), 960, 800)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+		if !tt.HasText(name) || tt.HasText("No matching plugins found") {
+			t.Fatal("empty page should show recovery for the broken package")
+		}
+
+		// When the store adds its first listing.
+		store.BundledEntries = []plugin.StoreEntry{{ID: "org.example.source.demo", Name: "Sample Source"}}
+		if _, err := w.Plugins().FetchStore(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+
+		// Then only catalog tabs appear and the recovery action remains available.
+		if _, ok := tt.Find("Filter Plugins"); ok {
+			t.Fatal("broken package produced an empty filter menu")
+		}
+		if _, ok := tt.AccessByRole(ui.RoleTab, "Other Sources"); !ok {
+			t.Fatal("store refresh did not reveal Other Sources")
+		}
+		for range 2 { // Request removal, then confirm.
+			if err := tt.Click("Remove " + name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tt.Frame()
+		if tt.HasText(name) || !tt.HasText("Sample Source") {
+			t.Fatal("removing the broken package should leave the store listing")
+		}
+		assertReactiveClean(t, tt)
+	})
+}
+
 func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	if unsup := githubMarkSVG.Unsupported(); len(unsup) != 0 {
 		t.Fatalf("githubMarkSVG has unsupported SVG features: %v", unsup)
@@ -249,7 +536,7 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	}
 	filterRect, ok := tt.Find("Filter Plugins")
 	if !ok {
-		t.Fatal("missing Filter Plugins segmented control")
+		t.Fatal("missing plugin filter menu")
 	}
 	sortRect, ok := tt.Find("Sort Plugins")
 	if !ok {
@@ -311,10 +598,16 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		t.Error("store card footer should not clutter UI with raw reverse-DNS bundle ID")
 	}
 
-	// Verify installed store cards display the prominent top-right installed badge.
-	if badge, ok := tt.Find("Plugin Installed Badge example.plugin.ytdl"); !ok || !card0.Contains(badge.Center()) {
-		t.Fatalf("expected Plugin Installed Badge inside installed store card0: found=%v badge=%+v card0=%+v", ok, badge, card0)
+	// Verify installed and uninstalled store cards place unified-height status/action buttons in the bottom-right.
+	badge0, ok := tt.Find("Plugin Installed Badge example.plugin.ytdl")
+	if !ok || !card0.Contains(badge0.Center()) || badge0.Center().Y <= card0.Center().Y || badge0.Center().X <= card0.Center().X {
+		t.Fatalf("expected Plugin Installed Badge in bottom-right of installed store card0: found=%v badge=%+v card0=%+v", ok, badge0, card0)
 	}
+	installBtn1, ok := tt.Find("Store Install test.media.jellyfin")
+	if !ok || !card1.Contains(installBtn1.Center()) || installBtn1.Center().Y <= card1.Center().Y || installBtn1.Center().X <= card1.Center().X {
+		t.Fatalf("expected Install button in bottom-right of uninstalled store card1: found=%v btn=%+v card1=%+v", ok, installBtn1, card1)
+	}
+	assertDIPNear(t, "card0.installedBadge.Height == card1.installBtn.Height", badge0.H, installBtn1.H, 0.5)
 
 	// Non-GitHub repo must not display a bogus star pill, but catalog downloads pill is shown.
 	if _, ok := tt.Find("Stars test-owner/listenbrainz"); ok {
@@ -324,36 +617,36 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		t.Error("expected catalog-provided Downloads pill for non-GitHub ListenBrainz plugin")
 	}
 
-	// Switch to Installed tab and verify installed card grid, actions, and local origin badge.
+	// Use the Installed filter and verify installed card grid, actions, and local origin badge.
 	if err := mgr.SetInstallOrigin("example.plugin.ytdl", plugin.OriginLocal); err != nil {
 		t.Fatal(err)
 	}
 	w.Plugins().RefreshInstalled()
-	w.Plugins().storeCategory.Set(storeTabInstalled)
+	w.Plugins().storeFilter.Set(pluginFilterInstalled)
 	tt.Frame()
 
 	installedCardBox, ok := tt.Find("Installed Plugins Grid")
 	if !ok {
-		t.Fatalf("missing Installed Plugins Grid on Installed tab, texts=%v", tt.Texts())
+		t.Fatalf("missing Installed Plugins Grid on Installed filter, texts=%v", tt.Texts())
 	}
 	assertDIPNear(t, "installedCardBox.Left", installedCardBox.X, wantLeft, 1.0)
 	assertDIPNear(t, "installedCardBox.Right", installedCardBox.X+installedCardBox.W, wantRight, 1.0)
 
 	installedCard, ok := tt.Find("Installed Card example.plugin.ytdl")
 	if !ok {
-		t.Fatal("missing Installed Card example.plugin.ytdl on Installed tab")
+		t.Fatal("missing Installed Card example.plugin.ytdl on Installed filter")
 	}
 	assertDIPNear(t, "installedCard.Left", installedCard.X, wantLeft, 1.0)
 	assertDIPNear(t, "installedCard.Width", installedCard.W, (wantRight-wantLeft-pluginGridGap)/2, 1.0)
 	if _, ok := tt.Find("Plugin Origin Local example.plugin.ytdl"); !ok {
 		t.Fatalf("expected Local install origin badge on installed card, texts=%v", tt.Texts())
 	}
-	if badge, ok := tt.Find("Plugin Installed Badge example.plugin.ytdl"); !ok || !installedCard.Contains(badge.Center()) {
-		t.Fatalf("expected Plugin Installed Badge inside installed card: found=%v badge=%+v card=%+v", ok, badge, installedCard)
+	if badge, ok := tt.Find("Plugin Installed Badge example.plugin.ytdl"); !ok || !installedCard.Contains(badge.Center()) || badge.Center().Y <= installedCard.Center().Y || badge.Center().X <= installedCard.Center().X {
+		t.Fatalf("expected Plugin Installed Badge in bottom-right of installed card: found=%v badge=%+v card=%+v", ok, badge, installedCard)
 	}
 
-	if control, ok := tt.Find("Enable Online Media"); !ok || control.X < installedCard.X || control.X+control.W > installedCard.X+installedCard.W || control.Y+control.H > installedCard.Y+installedCard.H {
-		t.Fatalf("expected Enable Online Media inside installed card: found=%v control=%+v card=%+v", ok, control, installedCard)
+	if _, ok := tt.Find("Enable Online Media"); ok {
+		t.Fatal("the installed card still offers an enable switch")
 	}
 	// Clicking the installed card directly opens the plugin details dialog without a separate Details button.
 	if err := tt.Click("Installed Card example.plugin.ytdl"); err != nil {
@@ -365,7 +658,7 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		t.Fatal("missing plugin dialog")
 	}
 	for _, label := range []string{
-		"Stars test-catalog/plugin-online-media", "Downloads test-catalog/plugin-online-media", "Permission network-request L4",
+		"Stars test-catalog/plugin-online-media", "Downloads test-catalog/plugin-online-media", "Advanced information",
 		"Reload Online Media", "DevTool Online Media", "Uninstall Online Media",
 	} {
 		control, ok := tt.Find(label)
@@ -376,8 +669,8 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(200 * time.Millisecond)
 
-	// Return to All tab for store browsing assertions.
-	w.Plugins().storeCategory.Set(storeAll)
+	// Clear the Installed filter to browse the store.
+	w.Plugins().storeFilter.Set(pluginFilterNone)
 	tt.Frame()
 
 	// Clicking a GitHub repository chip opens the canonical HTTPS GitHub URL without opening the details dialog.
@@ -450,38 +743,27 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 		t.Fatalf("expected Jellyfin (6h ago) before Online Media (2d ago): jelly=%+v onlineMedia=%+v", jellyUpd, onlineMediaUpd)
 	}
 
-	// Filtering by functional category tabs (Sources vs Playback & Tools).
-	w.Plugins().storeCategory.Set(storeCategorySource)
+	// Filtering by functional category tabs (Media Servers vs Playback).
+	w.Plugins().storeCategory.Set(storeCategoryMediaServer)
 	tt.Frame()
 	if _, ok := tt.Find("Store Card test.media.jellyfin"); !ok {
-		t.Fatal("expected Jellyfin under Sources category")
+		t.Fatal("expected Jellyfin under Media Servers category")
 	}
 	if _, ok := tt.Find("Store Card test.media.airplay"); ok {
-		t.Fatal("AirPlay should not appear under Sources category")
+		t.Fatal("AirPlay should not appear under Media Servers category")
 	}
 	w.Plugins().storeCategory.Set(storeCategoryPlayback)
 	tt.Frame()
 	if _, ok := tt.Find("Store Card test.media.airplay"); !ok {
-		t.Fatal("expected AirPlay under Playback & Tools category")
+		t.Fatal("expected AirPlay under Playback category")
 	}
 	if _, ok := tt.Find("Store Card test.media.jellyfin"); ok {
-		t.Fatal("Jellyfin should not appear under Playback & Tools category")
+		t.Fatal("Jellyfin should not appear under Playback category")
 	}
 	w.Plugins().storeCategory.Set(storeAll)
 	tt.Frame()
 
-	// Filtering to Official keeps only official catalog entries.
-	w.Plugins().storeFilter.Set(1)
-	tt.Frame()
-	if _, ok := tt.Find("Store Card test.media.jellyfin"); ok {
-		t.Fatal("community plugin should be hidden when Official filter is active")
-	}
-	if _, ok := tt.Find("Store Card example.plugin.ytdl"); !ok {
-		t.Fatal("official plugin Online Media should remain visible under Official filter")
-	}
-
-	// Search filters by repo slug as well as name/description.
-	w.Plugins().storeFilter.Set(0)
+	// Search covers both community and official listings, including repository slugs.
 	w.Plugins().storeQuery.Set("test-airplay")
 	tt.Frame()
 	if _, ok := tt.Find("Store Card test.media.airplay"); !ok {
@@ -557,14 +839,14 @@ func TestPluginStoreGridCardsAndGitHubStars(t *testing.T) {
 	if n1.Y <= n0.Y+n0.H {
 		t.Fatalf("expected 1-column stack at 720px width: n0=%+v n1=%+v", n0, n1)
 	}
-	w.Plugins().storeCategory.Set(storeTabInstalled)
+	w.Plugins().storeFilter.Set(pluginFilterInstalled)
 	narrow.Frame()
 	narrowInstalled, ok := narrow.Find("Installed Card example.plugin.ytdl")
 	if !ok {
 		t.Fatal("missing narrow installed card")
 	}
 	assertDIPNear(t, "narrow.installedCard.Width", narrowInstalled.W, n0.W, 1.0)
-	w.Plugins().storeCategory.Set(storeAll)
+	w.Plugins().storeFilter.Set(pluginFilterNone)
 	narrow.Frame()
 	assertReactiveClean(t, narrow)
 }
@@ -590,7 +872,7 @@ func TestFormatStarCount(t *testing.T) {
 	}
 }
 
-func TestPluginStoreConcurrentInstalls(t *testing.T) {
+func TestPluginStoreCanceledChecks(t *testing.T) {
 	// Build two valid .beeplugin archives on disk.
 	makeArchive := func(id, name string) []byte {
 		src := t.TempDir()
@@ -675,8 +957,8 @@ func TestPluginStoreConcurrentInstalls(t *testing.T) {
 		t.Fatal("Store Card Alpha not found")
 	}
 	openInstalledPluginDetails(t, tt, "Alpha")
-	if err := tt.Click("Install Alpha"); err != nil {
-		t.Fatalf("click Install Alpha: %v", err)
+	if err := tt.Click("Check compatibility"); err != nil {
+		t.Fatalf("click Check compatibility: %v", err)
 	}
 	select {
 	case <-startedA:
@@ -685,15 +967,16 @@ func TestPluginStoreConcurrentInstalls(t *testing.T) {
 	}
 	tt.Frame()
 
-	// Closing the dialog lets the user start another install while Alpha downloads.
+	// Closing a preview cancels the pending check. The next plugin should
+	// be reviewable even before the previous server responds.
 	w.ClosePluginDialog()
 	tt.Frame()
 	if _, ok := scrollUntilVisible(tt, "Store Card org.test.beta", 6); !ok {
 		t.Fatal("Store Card Beta not found")
 	}
 	openInstalledPluginDetails(t, tt, "Beta")
-	if err := tt.Click("Install Beta"); err != nil {
-		t.Fatalf("click Install Beta while Alpha is installing: %v", err)
+	if err := tt.Click("Check compatibility"); err != nil {
+		t.Fatalf("click Check compatibility while Alpha is installing: %v", err)
 	}
 	select {
 	case <-startedB:
@@ -702,32 +985,29 @@ func TestPluginStoreConcurrentInstalls(t *testing.T) {
 	}
 	tt.Frame()
 
-	if !w.Plugins().installingIDs.Peek()["org.test.alpha"] || !w.Plugins().installingIDs.Peek()["org.test.beta"] {
-		t.Fatalf("expected both Alpha and Beta to be installing concurrently, got %v", w.Plugins().installingIDs.Peek())
-	}
-
-	// Release both downloads and verify both complete and clear installing state.
 	releaseDownloads()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	foundInstall := false
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
 		tt.Frame()
-		if len(w.Plugins().installingIDs.Peek()) == 0 && len(mgr.Plugins()) == 2 {
+		if _, ok := tt.AccessByRole(ui.RoleButton, "Install"); ok {
+			foundInstall = true
+			tt.Advance(200 * time.Millisecond)
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
-	tt.Frame()
-	installed := w.Plugins().installed.Peek()
-	if len(installed) != 2 {
-		t.Fatalf("expected 2 plugins in the settings list after installation, got %d", len(installed))
+	if !foundInstall {
+		t.Fatalf("missing Install button in plugin dialog: %v", tt.Texts())
 	}
-	for _, p := range installed {
-		if !p.Enabled {
-			t.Errorf("plugin %s is disabled after installation", p.Manifest.Identifier)
-		}
+	if len(mgr.Plugins()) != 0 {
+		t.Fatal("a compatibility check installed a package without consent")
 	}
-	if got := len(w.Plugins().installingIDs.Peek()); got != 0 {
-		t.Fatalf("expected installingIDs to be empty after completion, got %v", w.Plugins().installingIDs.Peek())
+	if err := tt.Click("Install"); err != nil {
+		t.Fatal(err)
+	}
+	waitForPluginText(t, tt, "Uninstall")
+	if mgr.Plugin("org.test.alpha") != nil || mgr.Plugin("org.test.beta") == nil {
+		t.Fatal("a cancelled check should not commit when another package is approved")
 	}
 	assertReactiveClean(t, tt)
 }
@@ -763,8 +1043,8 @@ func TestInstallFromURLReportsActivationFailure(t *testing.T) {
 	if got := ps.statusMsg.Peek(); got != "" {
 		t.Fatalf("activation failure reported as success: %q", got)
 	}
-	if list := ps.installed.Peek(); len(list) != 1 || list[0].Manifest.Identifier != id || list[0].Enabled {
-		t.Fatalf("expected failed plugin to appear as disabled, got %+v", list)
+	if list := ps.installed.Peek(); len(list) != 0 || mgr.Plugin(id) != nil {
+		t.Fatalf("failed first install left a registration behind: %+v", list)
 	}
 }
 

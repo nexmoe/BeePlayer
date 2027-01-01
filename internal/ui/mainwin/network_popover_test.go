@@ -26,7 +26,7 @@ func TestNetworkControl(t *testing.T) {
 		tt.Frame()
 		status, ok := tt.Find("Stream status")
 		net, netOK := tt.Find(i18n.T("osc.network.label"))
-		if !ok || !netOK || status.X+status.W > net.X || !tt.HasText("1920 × 1080") || !tt.HasText(i18n.T("welcome.card.live")) {
+		if !ok || !netOK || status.Y+status.H > net.Y || !tt.HasText("1920 × 1080") || !tt.HasText(i18n.T("welcome.card.live")) {
 			t.Fatalf("status %v network %v text %v", status, net, tt.Texts())
 		}
 		core.Info.Update(func(s *player.Snapshot) { s.State = model.StatePaused })
@@ -92,7 +92,7 @@ func TestNetworkControl(t *testing.T) {
 			}
 		}
 	})
-	t.Run("user sees throughput next to the seek bar and only a safe host in network details", func(t *testing.T) {
+	t.Run("user sees throughput in the bottom-right controls and only a safe host in network details", func(t *testing.T) {
 		// Given a signed stream, actual playback controls and live transfer statistics.
 		mw, core, _, _ := newTestMainWindow(t)
 		core.Info.Update(func(s *player.Snapshot) {
@@ -110,8 +110,11 @@ func TestNetworkControl(t *testing.T) {
 			tt.Frame()
 			btn, ok := tt.Find(i18n.T("osc.network.label"))
 			seek, exists := tt.Find(i18n.T("osc.playbackPosition"))
-			if !ok || !exists || btn.X < seek.X+seek.W || btn.X+btn.W > width || !tt.HasText("1.50 MiB/s") || tt.HasText("↓ 1.50 MiB/s") {
-				t.Fatalf("at width %g: seek=%+v btn=%+v text=%q", width, seek, btn, tt.Texts())
+			play, playOK := tt.Find(i18n.T("osc.playOrPause"))
+			settings, settingsOK := tt.Find(i18n.T("osc.quickSettings"))
+			if !ok || !exists || !playOK || !settingsOK || seek.Y+seek.H > btn.Y || seek.X+seek.W < btn.X+btn.W ||
+				btn.X < play.X+play.W || btn.X+btn.W > settings.X || btn.Y+btn.H/2 != settings.Y+settings.H/2 || !tt.HasText("1.50 MiB/s") {
+				t.Fatalf("at width %g: seek=%+v play=%+v rate=%+v settings=%+v text=%q", width, seek, play, btn, settings, tt.Texts())
 			}
 		}
 		if err := tt.Click(i18n.T("osc.network.label")); err != nil {

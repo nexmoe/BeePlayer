@@ -5,7 +5,6 @@ import (
 	"container/list"
 	"context"
 	"image"
-	"image/draw"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -19,10 +18,13 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
+	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	_ "golang.org/x/image/bmp"
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
 
@@ -36,6 +38,7 @@ const (
 
 type playlistPosterEntry struct {
 	bmp    *ui.Bitmap
+	bytes  int
 	failed bool
 	lruEl  *list.Element
 }
@@ -88,15 +91,16 @@ func decodeCoverBitmap(raw []byte) *ui.Bitmap {
 }
 
 type playlistPosterLoader struct {
-	mu       sync.Mutex
-	ff       *ffmpeg.Controller
-	cache    *ffmpeg.ThumbnailCache
-	artwork  PlaylistArtworkLoaderFunc
-	custom   PlaylistPosterLoaderFunc
-	posters  map[string]playlistPosterEntry
-	lru      *list.List
-	inFlight map[string][]playlistPosterWaiter
-	sem      chan struct{}
+	mu          sync.Mutex
+	ff          *ffmpeg.Controller
+	cache       *ffmpeg.ThumbnailCache
+	artwork     PlaylistArtworkLoaderFunc
+	custom      PlaylistPosterLoaderFunc
+	posters     map[string]playlistPosterEntry
+	lru         *list.List
+	inFlight    map[string][]playlistPosterWaiter
+	sem         chan struct{}
+	posterBytes int
 }
 
 func newPlaylistPosterLoader(ff *ffmpeg.Controller, cache *ffmpeg.ThumbnailCache) *playlistPosterLoader {
@@ -137,27 +141,32 @@ func (l *playlistPosterLoader) putLocked(key string, bmp *ui.Bitmap) {
 	if l.lru == nil {
 		l.lru = list.New()
 	}
+	budget := 32 << 20
+	if platform.IsMobile() {
+		budget = 12 << 20
+	}
+	size := 0
+	if bmp != nil {
+		w, h := bmp.Size()
+		size = w * h * 4
+	}
 	if existing, ok := l.posters[key]; ok {
-		existing.bmp = bmp
-		existing.failed = bmp == nil
+		l.posterBytes -= existing.bytes
 		if existing.lruEl != nil {
-			l.lru.MoveToFront(existing.lruEl)
-		} else {
-			existing.lruEl = l.lru.PushFront(key)
+			l.lru.Remove(existing.lruEl)
 		}
-		l.posters[key] = existing
+		delete(l.posters, key)
+	}
+	if size > budget {
 		return
 	}
-	for len(l.posters) >= playlistPosterMaxMemory && l.lru.Len() > 0 {
-		back := l.lru.Back()
-		if back == nil {
-			break
-		}
-		evict := l.lru.Remove(back).(string)
+	for len(l.posters) >= playlistPosterMaxMemory || l.posterBytes+size > budget {
+		evict := l.lru.Remove(l.lru.Back()).(string)
+		l.posterBytes -= l.posters[evict].bytes
 		delete(l.posters, evict)
 	}
-	el := l.lru.PushFront(key)
-	l.posters[key] = playlistPosterEntry{bmp: bmp, failed: bmp == nil, lruEl: el}
+	l.posters[key] = playlistPosterEntry{bmp: bmp, bytes: size, failed: bmp == nil, lruEl: l.lru.PushFront(key)}
+	l.posterBytes += size
 }
 
 func (l *playlistPosterLoader) setProvider(ff *ffmpeg.Controller, cache *ffmpeg.ThumbnailCache) {
@@ -179,6 +188,7 @@ func (l *playlistPosterLoader) setCustom(fn PlaylistPosterLoaderFunc) {
 	l.mu.Lock()
 	l.custom = fn
 	clear(l.posters)
+	l.posterBytes = 0
 	if l.lru != nil {
 		l.lru.Init()
 	}
@@ -218,6 +228,16 @@ func (l *playlistPosterLoader) peekItem(item model.PlaylistItem) (*ui.Bitmap, bo
 		return nil, false
 	}
 	return entry.bmp, true
+}
+
+// PeekItem returns a cached poster bitmap for item if already decoded.
+func (l *playlistPosterLoader) PeekItem(item model.PlaylistItem) (*ui.Bitmap, bool) {
+	return l.peekItem(item)
+}
+
+// RequestItem asynchronously loads the poster bitmap for item if possible.
+func (l *playlistPosterLoader) RequestItem(ctx context.Context, item model.PlaylistItem, currentArtwork []byte, done func(*ui.Bitmap)) {
+	l.request(ctx, item, currentArtwork, done)
 }
 
 func (l *playlistPosterLoader) canLoad(item model.PlaylistItem, currentArtwork []byte) bool {
@@ -280,7 +300,10 @@ func (l *playlistPosterLoader) request(ctx context.Context, item model.PlaylistI
 	l.inFlight[key] = []playlistPosterWaiter{waiter}
 	l.mu.Unlock()
 
-	artCopy := bytes.Clone(currentArtwork)
+	var artCopy []byte
+	if item.IsCurrent {
+		artCopy = bytes.Clone(currentArtwork)
+	}
 	l.runLoad(ctx, key, item, artCopy)
 }
 
@@ -460,7 +483,9 @@ func playlistPosterSeekSeconds(dur float64) float64 {
 }
 
 func decodeCoverImageBytes(raw []byte) (model.Thumbnail, bool) {
-	if len(raw) == 0 {
+	raw = library.DownsampleArtworkJPEG(raw, playlistPosterWidth)
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 32_000_000/cfg.Height {
 		return model.Thumbnail{}, false
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
@@ -472,8 +497,16 @@ func decodeCoverImageBytes(raw []byte) (model.Thumbnail, bool) {
 	if w <= 0 || h <= 0 {
 		return model.Thumbnail{}, false
 	}
+	if max(w, h) > playlistPosterWidth {
+		edge := max(w, h)
+		w, h = max(1, w*playlistPosterWidth/edge), max(1, h*playlistPosterWidth/edge)
+	}
 	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
+	if w == b.Dx() && h == b.Dy() {
+		draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
+	} else {
+		draw.ApproxBiLinear.Scale(rgba, rgba.Bounds(), img, b, draw.Src, nil)
+	}
 	return model.Thumbnail{Width: w, Height: h, RGBA: rgba.Pix}, true
 }
 

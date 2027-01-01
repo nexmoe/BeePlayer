@@ -63,7 +63,7 @@ func newTestPluginManagerWithDemo(t *testing.T) (*plugin.Manager, string, string
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	if err := mgr.Enable(id); err != nil {
+	if err := mgr.PrepareInstalled(id); err != nil {
 		t.Fatalf("Enable(%s): %v", id, err)
 	}
 	return mgr, pluginsDir, id
@@ -703,16 +703,26 @@ func TestPluginDevToolNetworkPermissionsAndPerformanceTabs(t *testing.T) {
 		t.Fatalf("expected Manifest entry in reload history: %v", tt.Texts())
 	}
 
-	// Verify zh locale rendering uses devtoolText cleanly with zero untracked reads.
-	tt.SetLocale("zh-Hans")
-	tt.Frame()
-	if !tt.HasText("性能与生命周期") || !tt.HasText("运行时资源预算") {
-		t.Fatalf("expected zh-Hans devtoolText strings: %v", tt.Texts())
-	}
-	tt.SetLocale("")
+	t.Run("user switches languages while viewing plugin performance", func(t *testing.T) {
+		// Given the open performance tab with a loaded plugin.
+		defer tt.SetLocale("")
+		for _, tc := range []struct{ locale, tab, section string }{
+			{"zh-Hans", "性能与生命周期", "运行时资源预算"},
+			{"ja", "パフォーマンスとライフサイクル", "ランタイムのリソース制限"},
+			{"ko", "성능 및 수명 주기", "런타임 리소스 제한"},
+			{"en", "Performance & Lifecycle", "RUNTIME BUDGETS"},
+		} {
+			// When the user changes the application language.
+			tt.SetLocale(tc.locale)
+			tt.Frame()
+			// Then both the tab and section heading follow the new language.
+			if !tt.HasText(tc.tab) || !tt.HasText(tc.section) {
+				t.Errorf("%s: expected %q and %q in %v", tc.locale, tc.tab, tc.section, tt.Texts())
+			}
+		}
+	})
 	tt.Frame()
 
-	// Verify no new i18n keys broke en.json check by ensuring Window() lifecycle works safely.
 	if win.IsOpen() || win.Window() != nil {
 		t.Fatal("expected IsOpen() == false and Window() == nil in headless tester")
 	}

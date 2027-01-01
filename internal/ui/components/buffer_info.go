@@ -26,6 +26,15 @@ type BufferIndicatorProps struct {
 	Palette        func() theme.Palette
 }
 
+var (
+	// Dark Cinema HUD foreground tokens — invariant across Dark & Light modes
+	// to match ApplyCinemaGlassSurface(CinemaSurfaceHUD).
+	cinemaHUDTextPrimary   = s.RGBA(255, 255, 255, 0.95)
+	cinemaHUDTextSecondary = s.RGBA(255, 255, 255, 0.68)
+	cinemaHUDSpinnerTrack  = s.RGBA(255, 255, 255, 0.22)
+	cinemaHUDDivider       = s.RGBA(255, 255, 255, 0.22)
+)
+
 // FormatByteSize formats bytes into a concise human-readable string (KB/MB/GB).
 func FormatByteSize(bytes float64) string {
 	if bytes <= 0 || math.IsNaN(bytes) {
@@ -105,20 +114,19 @@ func BufferIndicatorView(props BufferIndicatorProps) {
 					spinner = ui.Box().
 						Style(s.Of(s.Width(24), s.Height(24))).
 						Draw(func(p *ui.Painter, r ui.Rect) {
-							pal := ui.Untrack(func() theme.Palette { return resolvePalette(props.Palette) })
 							cx, cy := r.X+r.W/2, r.Y+r.H/2
 							rad := min(r.W, r.H)/2 - 2.5
 							var ring ui.Path
 							ring.Circle(cx, cy, rad)
-							p.StrokePath(&ring, 2.5, pal.SliderTrack)
+							p.StrokePath(&ring, 2.5, cinemaHUDSpinnerTrack)
 							t := spin.Peek()
 							start := t
 							end := t + 0.32
 							if end <= 1 {
-								p.StrokePath(ring.Trim(start, end), 2.5, pal.TextPrimary)
+								p.StrokePath(ring.Trim(start, end), 2.5, cinemaHUDTextPrimary)
 							} else {
-								p.StrokePath(ring.Trim(start, 1), 2.5, pal.TextPrimary)
-								p.StrokePath(ring.Trim(0, end-1), 2.5, pal.TextPrimary)
+								p.StrokePath(ring.Trim(start, 1), 2.5, cinemaHUDTextPrimary)
+								p.StrokePath(ring.Trim(0, end-1), 2.5, cinemaHUDTextPrimary)
 							}
 						})
 					ui.Effect(func() {
@@ -146,16 +154,13 @@ func BufferIndicatorView(props BufferIndicatorProps) {
 							return i18n.T("player.openingStream")
 						}
 						return i18n.T("player.loading")
-					}).Role(ui.RoleStatus).Style(s.Dynamic(func() s.Attr {
-						pal := resolvePalette(props.Palette)
-						return s.Of(
-							s.FontSize(12.5),
-							s.FontWeight(s.Medium),
-							s.FontFeatures("tnum"),
-							s.TextColor(pal.TextPrimary),
-							s.NoWrap(true),
-						)
-					}))
+					}).Role(ui.RoleStatus).Style(s.Of(
+						s.FontSize(12.5),
+						s.FontWeight(s.Medium),
+						s.FontFeatures("tnum"),
+						s.TextColor(cinemaHUDTextPrimary),
+						s.NoWrap(true),
+					))
 
 					ui.Show(func() bool {
 						if props.Preparing != nil && props.Preparing() {
@@ -187,15 +192,12 @@ func BufferIndicatorView(props BufferIndicatorProps) {
 								return FormatByteSize(used)
 							}
 							return i18n.Tf("player.bufferedSeconds", map[string]any{"seconds": fmt.Sprintf("%.1f", dur)})
-						}).Style(s.Dynamic(func() s.Attr {
-							pal := resolvePalette(props.Palette)
-							return s.Of(
-								s.FontSize(11),
-								s.FontFeatures("tnum"),
-								s.TextColor(pal.TextSecondary),
-								s.NoWrap(true),
-							)
-						}))
+						}).Style(s.Of(
+							s.FontSize(11),
+							s.FontFeatures("tnum"),
+							s.TextColor(cinemaHUDTextSecondary),
+							s.NoWrap(true),
+						))
 					})
 				})
 			})
@@ -284,7 +286,6 @@ func AdditionalInfoView(props AdditionalInfoProps) {
 					}
 					return ""
 				}).Style(s.Dynamic(func() s.Attr {
-					pal := resolvePalette(props.Palette)
 					titleMaxW := float32(290)
 					if cw := viewSize.Get().Width; cw > 0 {
 						titleMaxW = min(titleMaxW, max(float32(112), cw-64))
@@ -292,7 +293,7 @@ func AdditionalInfoView(props AdditionalInfoProps) {
 					return s.Of(
 						s.FontSize(13.5),
 						s.FontWeight(s.Medium),
-						s.TextColor(pal.TextPrimary),
+						s.TextColor(cinemaHUDTextPrimary),
 						s.MaxWidth(titleMaxW),
 						s.SingleLine(true),
 						s.Ellipsis("…"),
@@ -306,22 +307,20 @@ func AdditionalInfoView(props AdditionalInfoProps) {
 						return props.ClockText()
 					}
 					return clockSig.Get()
-				}).Style(s.Dynamic(func() s.Attr {
-					pal := resolvePalette(props.Palette)
-					return s.Of(
-						s.FontSize(15),
-						s.FontWeight(s.Bold),
-						s.FontFeatures("tnum"),
-						s.TextColor(pal.TextPrimary),
-						s.NoWrap(true),
-					)
-				}))
+				}).Style(s.Of(
+					s.FontSize(15),
+					s.FontWeight(s.Bold),
+					s.FontFeatures("tnum"),
+					s.TextColor(cinemaHUDTextPrimary),
+					s.NoWrap(true),
+				))
 
-				// Separator dot
-				ui.Box().Style(s.Dynamic(func() s.Attr {
-					pal := resolvePalette(props.Palette)
-					return s.Of(s.Width(1), s.Height(12), s.Background(pal.BorderStrong))
-				}))
+				// Separator bar
+				ui.Box().Style(s.Of(
+					s.Width(1),
+					s.Height(12),
+					s.Background(cinemaHUDDivider),
+				))
 
 				ui.Text(func() string {
 					onBat := batterySig.Get()
@@ -332,15 +331,12 @@ func AdditionalInfoView(props AdditionalInfoProps) {
 						return i18n.T("player.battery")
 					}
 					return i18n.T("player.acPower")
-				}).Style(s.Dynamic(func() s.Attr {
-					pal := resolvePalette(props.Palette)
-					return s.Of(
-						s.FontSize(11.5),
-						s.FontWeight(s.Medium),
-						s.TextColor(pal.TextSecondary),
-						s.NoWrap(true),
-					)
-				}))
+				}).Style(s.Of(
+					s.FontSize(11.5),
+					s.FontWeight(s.Medium),
+					s.TextColor(cinemaHUDTextSecondary),
+					s.NoWrap(true),
+				))
 			})
 		})
 	})

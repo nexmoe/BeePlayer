@@ -10,6 +10,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/internal/sidebartest"
 )
 
 func TestPlaylistFollowsEpisodeWhenReopened(t *testing.T) {
@@ -21,7 +22,7 @@ func TestPlaylistFollowsEpisodeWhenReopened(t *testing.T) {
 	ctrl := New(core, cfg, nil, beeui.AppActions{})
 	t.Cleanup(ctrl.Close)
 	ctrl.Show(beeui.SidebarPlaylist)
-	tt := ui.NewTester(renderSidebarHostView(ctrl), 1050, 620)
+	tt := ui.NewTester(sidebartest.View(ctrl.RenderTrailing), 1050, 620)
 	t.Cleanup(tt.Close)
 	tt.Advance(400 * time.Millisecond)
 

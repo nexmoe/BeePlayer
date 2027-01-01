@@ -210,7 +210,7 @@ func TestPluginV2Hosts(t *testing.T) {
 		if e := a.Plugins.HotReload(id, plugin.ReloadSoft); e == nil || a.Plugins.GlobalInstance(id) != i || len(a.PluginSlots.Snapshot().Mutations) != 0 {
 			t.Fatal("failed reload did not roll back", e)
 		}
-		checkPluginE2E(t, a.Plugins.Disable(id))
+		checkPluginE2E(t, a.Plugins.Uninstall(id))
 		if _, ok := a.VFSRegistry.Get("studio"); ok || len(a.pluginSourceSchemas()) != 0 {
 			t.Fatal("disabled source still available")
 		}
@@ -267,7 +267,7 @@ func TestPluginV2Playback(t *testing.T) {
 		if _, e := os.Stat(file); e != nil {
 			t.Fatal(e)
 		}
-		checkPluginE2E(t, a.Plugins.Disable(id))
+		checkPluginE2E(t, a.Plugins.Uninstall(id))
 		if _, e := os.Stat(file); !os.IsNotExist(e) {
 			t.Fatal("temporary shader left behind", e)
 		}

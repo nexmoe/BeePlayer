@@ -81,8 +81,9 @@ var (
 	_ plugin.StandaloneWindowHost = (*pluginWebHost)(nil)
 )
 
-// Keep inline-script plugin pages on a separate origin from CSP-locked v2 assets.
-const pluginWebScheme = "beeplayer-plugin"
+// Both hosts allocate surface-N origins. MyGo has one handler per scheme,
+// so sharing the v2 scheme would replace its handler and return 404s.
+const pluginWebScheme = "beeplayer-plugin-legacy"
 
 type pluginPageMessage struct {
 	Name string          `json:"name"`
@@ -779,6 +780,12 @@ func (a *Application) sessionByLabel(label string) *PlayerSession {
 type scraperHost struct{ app *Application }
 
 func (h scraperHost) RegisterProvider(p library.ScraperProvider) error {
+	// Built-in scrapers own their provider IDs in saved media records.
+	if builtin := h.app.Plugins.Plugin("io.beeplayer.scraper." + p.ID()); builtin != nil && builtin.Builtin {
+		if owner, ok := p.(interface{ PluginID() string }); !ok || owner.PluginID() != builtin.Manifest.Identifier {
+			return fs.ErrPermission
+		}
+	}
 	return h.app.media.scrapers.RegisterProvider(p)
 }
 

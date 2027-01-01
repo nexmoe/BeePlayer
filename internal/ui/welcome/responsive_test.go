@@ -484,8 +484,6 @@ func TestMobileHomeAndDetailGenerousTopBreathingRoom(t *testing.T) {
 		res               ui.Reserved
 		minHeroTopPad     float32
 		maxHeroTopPad     float32
-		minDetailTopPad   float32
-		maxDetailTopPad   float32
 		minHeaderClearGap float32
 	}{
 		{
@@ -493,33 +491,27 @@ func TestMobileHomeAndDetailGenerousTopBreathingRoom(t *testing.T) {
 			w:                 402,
 			h:                 874,
 			safeTop:           59,
-			minHeroTopPad:     168,
-			maxHeroTopPad:     216,
-			minDetailTopPad:   164,
-			maxDetailTopPad:   208,
-			minHeaderClearGap: 100,
+			minHeroTopPad:     236,
+			maxHeroTopPad:     240,
+			minHeaderClearGap: 124,
 		},
 		{
 			name:              "DuoCover_466x678",
 			w:                 466,
 			h:                 678,
 			safeTop:           52,
-			minHeroTopPad:     124,
-			maxHeroTopPad:     144,
-			minDetailTopPad:   124,
-			maxDetailTopPad:   144,
-			minHeaderClearGap: 64,
+			minHeroTopPad:     156,
+			maxHeroTopPad:     158,
+			minHeaderClearGap: 76,
 		},
 		{
 			name:              "DuoUnfoldedPortrait_669x951",
 			w:                 669,
 			h:                 951,
 			safeTop:           52,
-			minHeroTopPad:     180,
-			maxHeroTopPad:     224,
-			minDetailTopPad:   176,
-			maxDetailTopPad:   216,
-			minHeaderClearGap: 100,
+			minHeroTopPad:     252,
+			maxHeroTopPad:     256,
+			minHeaderClearGap: 124,
 		},
 		{
 			name:              "DuoUnfoldedLandscape_951x669",
@@ -527,10 +519,8 @@ func TestMobileHomeAndDetailGenerousTopBreathingRoom(t *testing.T) {
 			h:                 669,
 			safeTop:           24,
 			res:               ui.Reserved{VerticalBar: ui.SideRight},
-			minHeroTopPad:     128,
-			maxHeroTopPad:     148,
-			minDetailTopPad:   124,
-			maxDetailTopPad:   144,
+			minHeroTopPad:     142,
+			maxHeroTopPad:     144,
 			minHeaderClearGap: 56,
 		},
 	}
@@ -557,6 +547,7 @@ func TestMobileHomeAndDetailGenerousTopBreathingRoom(t *testing.T) {
 			// 1. Home Continue Hero Spotlight: generous top whitespace above hero title and below search header.
 			searchRect := findUnclipped(t, tt, "Search Welcome")
 			editorialBox := findUnclipped(t, tt, "Spotlight Editorial Box")
+			homeTitle := findUnclipped(t, tt, "Spotlight Title")
 			homeTopPad := editorialBox.Y - tc.safeTop
 			if homeTopPad < tc.minHeroTopPad || homeTopPad > tc.maxHeroTopPad {
 				t.Errorf("%s: Continue Hero topPad=%.1f DIP (editorialY=%.1f, safeTop=%.1f), want [%.0f..%.0f]",
@@ -582,11 +573,7 @@ func TestMobileHomeAndDetailGenerousTopBreathingRoom(t *testing.T) {
 			ttSpot.Frame()
 			ttSpot.Frame()
 			spotEditorial := findUnclipped(t, ttSpot, "Spotlight Editorial Box")
-			spotTopPad := spotEditorial.Y - tc.safeTop
-			if spotTopPad < tc.minHeroTopPad || spotTopPad > tc.maxHeroTopPad {
-				t.Errorf("%s: Home Spotlight topPad=%.1f DIP (editorialY=%.1f, safeTop=%.1f), want [%.0f..%.0f]",
-					tc.name, spotTopPad, spotEditorial.Y, tc.safeTop, tc.minHeroTopPad, tc.maxHeroTopPad)
-			}
+			assertDIPNear(t, "Home spotlight and continue top alignment", spotEditorial.Y, editorialBox.Y, .5)
 
 			// 2. Detail Hero Content: generous top breathing room below floating Back button.
 			w.OpenDetail("s-severance")
@@ -596,11 +583,7 @@ func TestMobileHomeAndDetailGenerousTopBreathingRoom(t *testing.T) {
 
 			backBtn := findButtonUnclipped(t, tt, "Back")
 			detailTitle := findUnclipped(t, tt, "Detail Hero Title")
-			detailTopOffset := detailTitle.Y - tc.safeTop
-			if detailTopOffset < tc.minDetailTopPad {
-				t.Errorf("%s: Detail Hero Title offset from safeTop=%.1f DIP (titleY=%.1f, safeTop=%.1f), want >= %.0f DIP",
-					tc.name, detailTopOffset, detailTitle.Y, tc.safeTop, tc.minDetailTopPad)
-			}
+			assertDIPNear(t, "Home and Detail title top alignment", detailTitle.Y, homeTitle.Y, .5)
 			if gap := detailTitle.Y - (backBtn.Y + backBtn.H); gap < tc.minHeaderClearGap {
 				t.Errorf("%s: Detail Hero Title gap below floating Back button = %.1f DIP, want >= %.1f DIP",
 					tc.name, gap, tc.minHeaderClearGap)
@@ -825,17 +808,17 @@ func TestHeroMetadataWrappingAndCJKSynopsisNoHorizontalSlice(t *testing.T) {
 	lib := &stubLibrary{
 		cont: []ContinueItem{
 			{
-				ID:          "c-hp",
-				MediaID:     "s-hp",
-				EpisodeID:   "ep-hp-1",
-				Title:       hpCard.Title,
-				EpisodeCode: "S01E01",
-				SeasonNum:   1,
-				EpisodeNum:  1,
-				URL:         "http://127.0.0.1:9999/hp-s01e01.mkv",
-				Position:    20 * time.Minute,
-				Duration:    100 * time.Minute,
-				Remaining:   80 * time.Minute,
+				ID:           "c-hp",
+				MediaID:      "s-hp",
+				EpisodeID:    "ep-hp-1",
+				Title:        hpCard.Title,
+				EpisodeCode:  "S01E01",
+				SeasonNum:    1,
+				EpisodeNum:   1,
+				URL:          "http://127.0.0.1:9999/hp-s01e01.mkv",
+				Position:     20 * time.Minute,
+				Duration:     100 * time.Minute,
+				Remaining:    80 * time.Minute,
 				LastPlayedAt: now,
 			},
 		},

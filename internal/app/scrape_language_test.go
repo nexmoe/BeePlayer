@@ -67,6 +67,32 @@ func TestCatalogUILanguageProjection(t *testing.T) {
 	}
 }
 
+func TestCatalogEnglishCreditsReplaceCatalogFallback(t *testing.T) {
+	sourceCast := []welcome.CastMember{
+		{Name: "约翰·史密斯", ProfileKey: "catalog/portrait"},
+	}
+	meta := library.MediaMetadata{ScrapeLanguage: "en-US", Seasons: map[int]library.SeasonMetadata{2: {
+		Directors: []string{"Jane Doe"}, Cast: []string{"John Smith"},
+		CastMembers: []library.CastMember{{Name: "John Smith", Character: "Conductor", ProfileURL: "provider/portrait"}},
+	}}}
+	work := library.Work{ID: "work", Item: library.MediaItem{
+		Kind: "series", Title: "Night Train", MetadataJSON: library.EncodeMediaMetadata(meta),
+	}}
+	entry := projectCatalogWork(catalogView{}, work)
+	detail := welcome.MediaDetail{MediaCard: welcome.MediaCard{Kind: welcome.MediaSeries, Title: "Night Train"},
+		Seasons: []welcome.Season{{Number: 2, Directors: []string{"简·多伊"}, Cast: []string{"约翰·史密斯"}, CastMembers: sourceCast}}}
+	entry.apply(&detail)
+	season := detail.Seasons[0]
+	if len(season.CastMembers) != 1 || season.CastMembers[0].Name != "John Smith" || season.CastMembers[0].Character != "Conductor" ||
+		season.CastMembers[0].ProfileKey != "provider/portrait" || len(season.Cast) != 1 || season.Cast[0] != "John Smith" ||
+		len(season.Directors) != 1 || season.Directors[0] != "Jane Doe" {
+		t.Fatalf("detail retained fallback credits: %+v", season)
+	}
+	if sourceCast[0].Name != "约翰·史密斯" {
+		t.Fatal("projection changed the cached catalog credits")
+	}
+}
+
 func TestCatalogUILanguageRequests(t *testing.T) {
 	dir := t.TempDir()
 	const id = "org.example.locale"

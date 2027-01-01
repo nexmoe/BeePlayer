@@ -49,10 +49,12 @@ func initRailIcons() {
 			NavMe:        makeUserRailPair(),
 			NavDownloads: makeKubaiLineRailPair(line.Download()),
 			"search":     makeKubaiLineRailPair(line.Search()),
+			"agent":      makeKubaiLineRailPair(line.Sparkles()),
 			"studio":     makeKubaiLineRailPair(line.Film()),
 			"bigscreen":  makeKubaiLineRailPair(line.Monitor()),
 			"settings":   makeKubaiLineRailPair(line.Settings()),
 			"about":      makeKubaiLineRailPair(line.Info()),
+			"more":       makeKubaiLineRailPair(line.MoreHorizontal()),
 		}
 	})
 }

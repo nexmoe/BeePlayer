@@ -6,6 +6,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/review/compare"
 )
 
@@ -313,9 +314,9 @@ func RenderWipeOverlay(state ui.Reader[HUDState], actions HUDActions) {
 						).Children(func() {
 						ui.Text(func() string {
 							if state.Get().CompareSession.Alignment == compare.AlignTimecode {
-								return "ALIGN: TC"
+								return i18n.T("review.compare.alignTC")
 							}
-							return "ALIGN: F0"
+							return i18n.T("review.compare.alignF0")
 						}).Style(MonoMetricStyle(10, DarkHUD.AccentGreen))
 					})
 

@@ -6,12 +6,31 @@ import (
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
 )
 
+// TVControls binds live elements to the controller with the same actions
+// as a click. Each popup has its own focus scope until it closes.
+type TVControls struct {
+	Register       func(string, ui.Element, func())
+	RegisterSlider func(string, ui.Element, func(int) bool)
+	RegisterInput  func(string, *ui.TextInputElement, *ui.Signal[string], bool)
+	RegisterSearch func(*ui.TextInputElement, *ui.Signal[string])
+	FocusSearchHit func(string)
+	Popup          func(*ui.Signal[bool]) func(string, ui.Element, func())
+}
+
 // MenuBuilder populates a borderless tvOS action menu backed by MyGo's ui.MenuBase.
 // It provides unified 38px tvOS-ergonomic items, checkable items, and hairline separators
 // with full Up/Down/Home/End/Enter/Space/Escape keyboard & remote navigation.
 type MenuBuilder struct {
+	// Panel is the open menu surface. Callers can apply a window-specific material here.
+	Panel  ui.Element
+	tvItem func(string, ui.Element, func())
 	parts  *ui.MenuParts
 	colors func() Colors
+}
+
+// BindTVItems connects the menu rows to the TV focus scope.
+func (m *MenuBuilder) BindTVItems(register func(string, ui.Element, func())) {
+	m.tvItem = register
 }
 
 // Parts returns the underlying ui.MenuParts for advanced submenus or custom groups.
@@ -57,16 +76,24 @@ func (m *MenuBuilder) Item(label string, danger bool, onClick func(), customChil
 			}),
 		)
 
-	if len(customChildren) > 0 && customChildren[0] != nil {
+	if m.tvItem != nil {
+		m.tvItem(label, el, onClick)
+		el.Style(s.Height(56), s.MinHeight(56), s.Dynamic(func() s.Attr { return BigScreenFocusPillAttr(m.colors(), BigScreenLayoutTokens(0)) }))
+	}
+	if m.tvItem == nil && len(customChildren) > 0 && customChildren[0] != nil {
 		el.Children(customChildren[0])
 	} else {
 		el.Children(func() {
+			size := float32(13.5)
+			if m.tvItem != nil {
+				size = BigScreenLayoutTokens(0).Type.Control
+			}
 			ui.Text(label).
 				Role(ui.RoleNone).
 				Style(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.FontSize(13.5),
+					s.FontSize(size),
 					s.FontWeight(s.Medium),
 					s.SingleLine(true),
 					s.Ellipsis("…"),
@@ -122,6 +149,12 @@ func (m *MenuBuilder) CheckItem(label string, checked *ui.Signal[bool], onClick 
 	if onClick != nil {
 		el.OnClick(onClick)
 	}
+	fontSize := float32(13.5)
+	if m.tvItem != nil {
+		m.tvItem(label, el, onClick)
+		fontSize = BigScreenLayoutTokens(0).Type.Control
+		el.Style(s.Height(56), s.MinHeight(56), s.Dynamic(func() s.Attr { return BigScreenFocusPillAttr(m.colors(), BigScreenLayoutTokens(0)) }))
+	}
 	el.Children(func() {
 		ui.Row().Role(ui.RoleNone).Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(10)).Children(func() {
 			if len(leading) > 0 && leading[0] != nil {
@@ -132,7 +165,7 @@ func (m *MenuBuilder) CheckItem(label string, checked *ui.Signal[bool], onClick 
 				Style(
 					s.Grow(1),
 					s.MinWidth(0),
-					s.FontSize(13.5),
+					s.FontSize(fontSize),
 					s.SingleLine(true),
 					s.Ellipsis("…"),
 					s.TextAlign(s.Start),
@@ -145,7 +178,7 @@ func (m *MenuBuilder) CheckItem(label string, checked *ui.Signal[bool], onClick 
 				)
 		})
 		ui.Show(isChecked, func() {
-			LineIconView(line.Check(), 14, 2.2, func(bool) s.Color { return m.colors().Brand })
+			themeLineIcon(m.colors, line.Check(), 14, 2.2, func(bool) s.Color { return m.colors().Brand })
 		})
 	})
 	return el
@@ -182,9 +215,9 @@ func AttachMenu(
 		if menuLabel != "" {
 			panel.Label(menuLabel)
 		}
-		panel.Style(PopoverPanelStyle(colors, width), s.Gap(2), s.Overflow(s.Scroll))
+		StylePopoverPanel(panel, colors, width).Style(s.Gap(2), s.Overflow(s.Scroll))
 		if build != nil {
-			build(&MenuBuilder{parts: parts, colors: colors})
+			build(&MenuBuilder{Panel: panel, parts: parts, colors: colors})
 		}
 	}, place...)
 	return parts

@@ -37,7 +37,7 @@ func (idx *welcomeLibraryIndex) detailWatchProgress(target detailIdentity, match
 			addIndexed(detailEpisodeNumber{}, match.row.ID)
 			continue
 		}
-		for _, ep := range idx.episodes[match.row.ID] {
+		for _, ep := range idx.seriesEpisodes(match.row.ID) {
 			if ep.EpisodeNum > 0 {
 				addIndexed(detailEpisodeNumber{ep.SeasonNum, ep.EpisodeNum}, ep.ID)
 			}
@@ -86,7 +86,7 @@ func (idx *welcomeLibraryIndex) joinedEpisodeProgress(view *catalogView, id, sou
 func (idx *welcomeLibraryIndex) indexedWatchForFile(file library.MediaFile) library.WatchProgress {
 	itemID := file.ItemID
 	number := detailEpisodeNumber{}
-	if ep := idx.episodeByID[file.EpisodeID]; ep != nil {
+	if ep := idx.lookupEpisode(file.EpisodeID); ep != nil {
 		if ep.EpisodeNum <= 0 {
 			return idx.progress[ep.ID]
 		}

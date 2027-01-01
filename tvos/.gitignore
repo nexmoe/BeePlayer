@@ -1,7 +1,0 @@
-.build/
-.swiftpm/
-BeePlayerTV.xcodeproj/
-Info.plist
-TopShelf-Info.plist
-DerivedData/
-*.xcworkspace

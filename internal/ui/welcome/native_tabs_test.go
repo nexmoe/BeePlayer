@@ -397,6 +397,58 @@ func TestNativeIOSTabDuoLandscapeHeaderNoSafeRightDoubleCount(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
+func TestNativeIOSDuoDetailIsFullBleedOnFirstFrame(t *testing.T) {
+	cfg, _, _, _, _ := makeFullFixture(t)
+	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeLight)
+	w, lib, id := makeDetailPerfWindow(t, false, 8, 0, 0)
+	w.deps.Config = cfg
+	lib.cards = lib.cards[:1]
+	lib.details[id].BackdropKey = ""
+	lib.details[id].PosterKey = ""
+	w.goos = "ios"
+	w.SelectNav(NavAllMedia)
+	w.nativeActiveTab.Set(nativeTabLibrary)
+	defer w.Close()
+	for _, size := range []ui.Size{{Width: 466, Height: 678}, {Width: 669, Height: 951}, {Width: 951, Height: 669}} {
+		tt := ui.NewTester(w.viewForNativeTab(nativeTabLibrary, NavAllMedia), size.Width, size.Height)
+		tt.SetInsets(54, 0, 34, 0)
+		if size.Width > size.Height {
+			tt.SetInsets(20, 84, 0, 0)
+			tt.SetReserved(ui.Reserved{VerticalBar: ui.SideRight})
+		}
+		tt.Frame()
+
+		if err := tt.Click(lib.details[id].Title); err != nil {
+			tt.Close()
+			t.Fatalf("Duo at %v: open the library poster: %v", size, err)
+		}
+		if got := w.detailID.Peek(); got != id || w.detailCoverTag.Peek() == "" {
+			t.Errorf("Duo at %v: clicked poster opened %q with cover tag %q", size, got, w.detailCoverTag.Peek())
+		}
+		rect, ok := tt.Find("Welcome Detail Stage")
+		if !ok || rect.X != 0 || rect.Y != 0 || rect.W != size.Width || rect.H != size.Height {
+			t.Errorf("Duo at %v: first detail frame covers %v (found=%v)", size, rect, ok)
+		}
+		if _, ok := tt.Find("Detail Cover Hero Morph"); ok {
+			t.Errorf("Duo at %v: first detail frame still morphs the poster", size)
+		}
+		if _, ok := tt.Find("Welcome Detail Backdrop Surface"); !ok {
+			t.Errorf("Duo at %v: first detail frame is missing the full-screen backdrop", size)
+		}
+		pixel := tt.Image().RGBAAt(int(size.Width)-6, int(size.Height)-6)
+		if pixel.R < 220 || pixel.G < 220 || pixel.B < 220 || pixel.A != 255 {
+			t.Errorf("Duo at %v: first detail frame leaves a dark or transparent edge: %v", size, pixel)
+		}
+		w.PopDetail()
+		tt.Frame()
+		if _, ok := tt.Find("Welcome Browse Stage"); !ok {
+			t.Errorf("Duo at %v: returning did not reveal the browse stage", size)
+		}
+		assertReactiveClean(t, tt)
+		tt.Close()
+	}
+}
+
 func TestNativeIOSTabDuoLandscapeFullBleedShelvesAndDetail(t *testing.T) {
 	const (
 		winW    float32 = 951

@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/gamepad"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -19,17 +20,16 @@ import (
 )
 
 const (
-	tvOverscanMinX       float32 = 48
-	tvOverscanMinY       float32 = 27
-	tvOverscanRatio      float32 = 0.05
-	tvOSCScaleFactor     float32 = 1.4
-	tvProgressIdleH      float32 = 6
-	tvProgressFocusedH   float32 = 11
-	tvBackGuardToastDur          = 1500 * time.Millisecond
-	tvNextEpisodeWindow          = 30.0
-	tvDefaultOLEDDimmer          = 2 * time.Minute
-	tvOLEDOrbitInterval          = 15 * time.Second
-	tvBackGuardToastText         = "Press Back again to exit"
+	tvOverscanMinX      float32 = 48
+	tvOverscanMinY      float32 = 27
+	tvOverscanRatio     float32 = 0.05
+	tvOSCScaleFactor    float32 = 1.4
+	tvProgressIdleH     float32 = 6
+	tvProgressFocusedH  float32 = 11
+	tvBackGuardToastDur         = 1500 * time.Millisecond
+	tvNextEpisodeWindow         = 30.0
+	tvDefaultOLEDDimmer         = 2 * time.Minute
+	tvOLEDOrbitInterval         = 15 * time.Second
 )
 
 // TVAdjustmentKind identifies a continuous playback setting that collapses into
@@ -68,8 +68,15 @@ type minimalAdjustmentState struct {
 }
 
 type bigScreenPlayerState struct {
-	bigScreenSig *ui.Signal[bool]
-	subHdrPeak   *ui.Signal[float64]
+	transport, menu, header tvButtonGroup
+	playlist, retry         tvButtonGroup
+	onlineSubtitles         tvButtonGroup
+	playlistOpener          ui.Element
+	networkSection          *ui.Signal[int]
+	settingsFromRoot        bool
+	controlSize             ui.Reader[ui.Size]
+	bigScreenSig            *ui.Signal[bool]
+	subHdrPeak              *ui.Signal[float64]
 
 	inputDeviceSig *ui.Signal[gamepad.InputDeviceKind]
 
@@ -101,7 +108,7 @@ type bigScreenPlayerState struct {
 func (w *MainWindow) initBigScreenState() {
 	isTV := platform.IsTVOrBigScreen()
 	defaultDev := gamepad.DeviceKeyboard
-	if isTV {
+	if isTV && platform.IsMobile() {
 		defaultDev = gamepad.DeviceRemote
 	}
 	subPeak := float64(203)
@@ -179,7 +186,7 @@ func (w *MainWindow) syncBigScreenState() {
 	if w.bigScreen.backGuard != nil {
 		w.bigScreen.backGuard.SetEnabled(on)
 	}
-	if on && w.bigScreen.inputDeviceSig != nil && w.bigScreen.inputDeviceSig.Peek() == gamepad.DeviceKeyboard {
+	if on && platform.IsMobile() && w.bigScreen.inputDeviceSig != nil && w.bigScreen.inputDeviceSig.Peek() == gamepad.DeviceKeyboard {
 		w.bigScreen.inputDeviceSig.Set(gamepad.DeviceRemote)
 	}
 	if !on {
@@ -227,7 +234,9 @@ func ComputeHDRDimFactor(snap player.Snapshot, bigScreen bool, subHDRPeak float6
 
 func (w *MainWindow) hdrSurfaceDimFactor() float32 {
 	var snap player.Snapshot
-	if w.snapSig != nil {
+	if w.structSnapSig != nil {
+		snap = w.structSnapSig.Get()
+	} else if w.snapSig != nil {
 		snap = w.snapSig.Get()
 	}
 	peak := float64(203)
@@ -241,13 +250,16 @@ func (w *MainWindow) tvFocusRingStyle() s.Attr {
 	if !w.isBigScreen() {
 		return s.Attr{}
 	}
+	return s.Of(tvMenuFocusRingStyle(), s.Focused(s.Y(-1.5), s.Scale(1.05)))
+}
+
+// Keep full-width menu rows within their scroll viewport at both edges.
+func tvMenuFocusRingStyle() s.Attr {
 	return s.Focused(
 		s.Background(s.RGBA(255, 255, 255, 0.24)),
-		s.BorderWidth(1.5),
+		s.BorderWidth(3),
 		s.BorderColor(s.RGBA(255, 255, 255, 0.72)),
 		s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.40)}),
-		s.Y(-1.5),
-		s.Scale(1.0),
 	)
 }
 
@@ -269,23 +281,8 @@ func (w *MainWindow) InputDevice() gamepad.InputDeviceKind {
 	return w.bigScreen.inputDeviceSig.Peek()
 }
 
-func glyphButtonFor(dev gamepad.InputDeviceKind, action gamepad.Action) string {
-	for _, h := range gamepad.GlyphHints(dev) {
-		if h.Action == action {
-			return h.Button
-		}
-	}
-	return ""
-}
-
-func confirmGlyphLabel(dev gamepad.InputDeviceKind) string {
-	if dev == gamepad.DeviceKeyboard {
-		return "OK"
-	}
-	if btn := glyphButtonFor(dev, gamepad.ActionConfirm); btn != "" {
-		return btn
-	}
-	return "OK"
+func (w *MainWindow) confirmGlyphLabel(dev gamepad.InputDeviceKind) string {
+	return gamepad.ButtonLabel(dev, gamepad.ActionConfirm, w.cfg != nil && w.cfg.Bool(config.KeyTVSwapConfirmBack))
 }
 
 // ProgressiveSeekPreview returns the active progressive seeker preview state, if any.
@@ -530,18 +527,30 @@ func (w *MainWindow) IsTempSpeed2xActive() bool {
 	return w.bigScreen.tempSpeed2xActive || (w.bigScreen.tempSpeed2xSig != nil && w.bigScreen.tempSpeed2xSig.Peek())
 }
 
+// Inline actions share Confirm with the transport and must not cover it.
+func (w *MainWindow) tvControlsOwnConfirm() bool {
+	return w.anyOSCPopoverOpen() || w.isAnySidebarOpenTracked() || w.bigScreen.minimalAdjustSig.Get().Kind != TVAdjustNone || (w.controlsVisible.Get() && (w.bigScreen.transport.focused().Valid() || w.bigScreen.header.focused().Valid()))
+}
+
+func (w *MainWindow) tvActionBottom(padding float32) float32 {
+	if w.shouldShowFadeableControls() && w.bigScreen.controlSize != nil {
+		return max(padding, w.bigScreen.controlSize.Get().Height)
+	}
+	return padding
+}
+
 func (w *MainWindow) nextEpisodeCountdownState(snap player.Snapshot, tracked bool) (nextTitle string, remainingSec int, visible bool) {
 	if tracked {
-		if !w.isBigScreen() || w.cropActiveSig.Get() {
+		if !w.isBigScreen() || w.cropActiveSig.Get() || w.tvControlsOwnConfirm() {
 			return "", 0, false
 		}
 		_ = w.bigScreen.nextEpDismissRev.Get()
 	} else {
-		if !w.isBigScreenPeek() || w.cropActiveSig.Peek() {
+		if !w.isBigScreenPeek() || w.cropActiveSig.Peek() || ui.Untrack(w.tvControlsOwnConfirm) {
 			return "", 0, false
 		}
 	}
-	if snap.InMiniPlayer {
+	if snap.InMiniPlayer || snap.ActiveSegment != nil {
 		return "", 0, false
 	}
 	if snap.State != model.StatePlaying && snap.State != model.StatePaused {
@@ -582,8 +591,8 @@ func (w *MainWindow) NextEpisodeCountdownText() string {
 	if !ok {
 		return ""
 	}
-	glyph := confirmGlyphLabel(w.InputDevice())
-	return fmt.Sprintf("Next Episode in %ds · %s to Play Now", rem, glyph)
+	glyph := w.confirmGlyphLabel(w.InputDevice())
+	return i18n.Tf("tv.nextCountdown", map[string]any{"seconds": rem, "button": glyph})
 }
 
 func (w *MainWindow) dismissNextEpisodeCountdown() {
@@ -653,14 +662,28 @@ func (w *MainWindow) isPlaybackActiveForBackGuard() bool {
 }
 
 // handleBigScreenBack executes the TV/Big Screen Back stack:
-// popovers -> minimal adjustment bar -> next episode countdown -> temp 2x / seek -> BackGuard.
+// submenu → popover → adjustment → countdown → speed/seek → sidebar → controls → exit guard.
 func (w *MainWindow) handleBigScreenBack() bool {
+	if w.settingsPopoverOpen.Peek() && w.bigScreen.settingsFromRoot && w.settingsPopoverPage.Peek() != components.QuickSettingsPageRoot {
+		w.settingsPopoverPage.Set(components.QuickSettingsPageRoot)
+		return true
+	}
 	if w.anyOSCPopoverOpenPeek() {
 		w.closeOSCPopovers()
 		return true
 	}
 	if _, active := w.ActiveMinimalAdjustment(); active {
 		w.CloseMinimalAdjustmentBar(true)
+		return true
+	}
+	if host, ok := w.sidebars.(interface{ CloseOnlineSubtitles() bool }); ok && host.CloseOnlineSubtitles() {
+		if !w.onlineSubtitlePageShowing() {
+			w.restoreTVAfterOnlineSubtitles()
+		}
+		return true
+	}
+	if w.tvPlaylistShowing() {
+		w.closeTVPlaylist()
 		return true
 	}
 	if w.IsNextEpisodeCountdownVisible() {
@@ -680,11 +703,19 @@ func (w *MainWindow) handleBigScreenBack() bool {
 		return true
 	}
 
+	if w.isAnySidebarOpenPeek() {
+		w.sidebars.HideAll()
+		return true
+	}
+	if w.controlsVisible.Peek() {
+		w.FadeOutControls()
+		return true
+	}
 	if w.bigScreen.backGuard != nil {
 		w.bigScreen.backGuard.SetEnabled(w.isBigScreenPeek() && w.cfg.Bool(config.KeyTVBackDoublePressExit))
 		decision := w.bigScreen.backGuard.Press(w.isPlaybackActiveForBackGuard())
 		if decision == tvcontrol.BackPromptConfirm {
-			w.showBackGuardToast(tvBackGuardToastText)
+			w.showBackGuardToast(i18n.T("tv.backAgain"))
 			return true
 		}
 	}
@@ -695,6 +726,9 @@ func (w *MainWindow) handleBigScreenBack() bool {
 
 // WakeOLEDDimmer wakes the TV/Big Screen OLED burn-in dimmer and resets its idle timer.
 func (w *MainWindow) WakeOLEDDimmer() {
+	if !w.isBigScreenPeek() && (w.bigScreen.oledDimmerActiveSig == nil || !w.bigScreen.oledDimmerActiveSig.Peek()) {
+		return
+	}
 	w.bigScreen.oledLastActivity = time.Now()
 	if w.bigScreen.oledDimmerActiveSig != nil && w.bigScreen.oledDimmerActiveSig.Peek() {
 		w.dispatch(func() {
@@ -805,17 +839,31 @@ func (w *MainWindow) scheduleOLEDOrbit() {
 	w.mu.Unlock()
 }
 
-// HandleGamepadAction dispatches a semantic gamepad or Android TV remote event directly to MainWindow.
-// Returns true when the event was handled.
-func (w *MainWindow) HandleGamepadAction(ev gamepad.Event) bool {
-	if ev.Action == 0 {
+func (w *MainWindow) dispatchTVAction(ev gamepad.Event) bool {
+	if ev.Action == 0 || ev.Action == gamepad.ActionScroll {
 		return false
 	}
-	if ev.Device != gamepad.DeviceKeyboard || w.InputDevice() == gamepad.DeviceKeyboard {
-		w.SetInputDevice(ev.Device)
-	}
 	if ev.Pressed {
+		w.SetInputDevice(ev.Device)
 		w.WakeOLEDDimmer()
+		if w.isBigScreenPeek() {
+			if ev.Repeat && ev.Action > gamepad.ActionRight {
+				return true
+			}
+			if ev.Action != gamepad.ActionBack {
+				w.bigScreen.backGuard.Reset()
+				w.cancelBackGuardToast()
+			}
+			if w.handleTVNavigation(ev) {
+				return true
+			}
+			switch ev.Action {
+			case gamepad.ActionLeft, gamepad.ActionRight, gamepad.ActionSeekBack, gamepad.ActionSeekForward:
+				if !w.CurrentSnapshot().CanSeek() {
+					return true
+				}
+			}
+		}
 	}
 
 	switch ev.Action {
@@ -963,6 +1011,8 @@ func (w *MainWindow) HandleGamepadAction(ev gamepad.Event) bool {
 		}
 		if w.controlsVisible.Peek() {
 			w.FadeOutControls()
+		} else if w.isBigScreenPeek() {
+			w.focusTVControls()
 		} else {
 			w.FadeInControls()
 		}
@@ -1134,61 +1184,51 @@ func (w *MainWindow) renderBigScreenTimelineSlider(layout ui.Reader[CinemaOSCLay
 	})
 }
 
-// renderBigScreenGlyphLegend renders a subtle row of adaptive input button legends inside the 10-foot OSC.
-func (w *MainWindow) renderBigScreenGlyphLegend() {
+func (w *MainWindow) renderBigScreenGlyphLegend(stageWidth ui.Reader[float32]) {
 	ui.Show(w.isBigScreen, func() {
-		ui.Row().
-			Label("TV Input Glyph Legend").
-			PassThrough(true).
-			Style(s.Of(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Gap(18),
-				s.Padding(4, 0, 0, 0),
-			)).
-			Children(func() {
-				ui.Dynamic(func() {
-					dev := w.bigScreen.inputDeviceSig.Get()
-					dim := w.hdrSurfaceDimFactor()
-					gp := studio.ResolveLayoutTokens(true, 0).GlyphPill
-					items := []struct {
-						btn   string
-						label string
-					}{
-						{confirmGlyphLabel(dev), "Play/Pause"},
-						{glyphButtonFor(dev, gamepad.ActionSeekBack) + "/" + glyphButtonFor(dev, gamepad.ActionSeekForward), "Seek"},
-						{glyphButtonFor(dev, gamepad.ActionSubtitle), "Subtitles"},
-						{glyphButtonFor(dev, gamepad.ActionAudio), "Audio"},
-						{glyphButtonFor(dev, gamepad.ActionBack), "Back"},
+		swap := studio.TVButtonSwap(w.cfg)
+		canSeek := ui.NewMemo(func() bool { return w.snapSig.Get().CanSeek() })
+		inlineAction := ui.NewMemo(func() bool {
+			snap := w.snapSig.Get()
+			_, _, next := w.nextEpisodeCountdownState(snap, true)
+			return snap.ActiveSegment != nil || next
+		})
+		ui.Row().Label("TV Input Glyph Legend").PassThrough(true).Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Gap(studio.TVPromptItemGap), s.Padding(6, 0), s.TextColor(s.Hex("#FFFFFF"))).Children(func() {
+			ui.Dynamic(func() {
+				dev := w.bigScreen.inputDeviceSig.Get()
+				confirm, back := i18n.T("osc.playOrPause"), i18n.T("tv.hideControls")
+				popup := w.anyOSCPopoverOpen()
+				button := w.bigScreen.retry.focused()
+				if !button.Valid() {
+					button = w.bigScreen.transport.focused()
+				}
+				if !button.Valid() {
+					button = w.bigScreen.header.focused()
+				}
+				inRow := button.Valid()
+				if popup {
+					confirm = i18n.T("tv.select")
+				} else if inRow {
+					confirm = button.label
+				} else if inlineAction.Get() {
+					// The active pill already explains what Confirm will do.
+					confirm = ""
+				}
+				if popup {
+					back = i18n.T("common.back")
+				}
+				items := []studio.TVPrompt{{Action: gamepad.ActionConfirm, Label: confirm}, {Action: gamepad.ActionBack, Label: back}}
+				if !popup {
+					if canSeek.Get() && (dev.IsController() || !inRow) {
+						items = append(items, studio.TVPrompt{Action: gamepad.ActionSeekBack, Pair: gamepad.ActionSeekForward, Label: i18n.T("tv.seek")})
 					}
-					for _, it := range items {
-						if it.btn == "" || it.btn == "/" {
-							continue
-						}
-						ui.Row().PassThrough(true).Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Box().PassThrough(true).Style(
-								s.Padding(3, 9),
-								s.Radius(7),
-								s.BorderWidth(1),
-								s.Background(s.RGBA(255, 255, 255, 0.14*dim)),
-								s.BorderColor(s.RGBA(255, 255, 255, 0.28*dim)),
-							).Children(func() {
-								ui.Text(it.btn).PassThrough(true).Style(
-									s.FontSize(gp.KeyFontSize),
-									s.FontWeight(s.Bold),
-									s.TextColor(s.RGBA(255, 255, 255, 0.94*dim)),
-								)
-							})
-							ui.Text(it.label).PassThrough(true).Style(
-								s.FontSize(gp.LabelFontSize),
-								s.FontWeight(s.Medium),
-								s.TextColor(s.RGBA(255, 255, 255, 0.78*dim)),
-							)
-						})
+					if dev != gamepad.DeviceRemote {
+						items = append(items, studio.TVPrompt{Action: gamepad.ActionSubtitle, Label: i18n.T("osc.subtitles")}, studio.TVPrompt{Action: gamepad.ActionAudio, Label: i18n.T("tv.audio")})
 					}
-				})
+				}
+				studio.RenderTVPrompts(dev, swap(), stageWidth.Get()*.89, items...)
 			})
+		})
 	})
 }
 
@@ -1243,21 +1283,21 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 						DimFactor:      w.hdrSurfaceDimFactor,
 					})
 					seekPill.Children(func() {
-							ui.Text(headline).PassThrough(true).Style(
-								s.Font("monospace"),
-								s.FontSize(26),
-								s.FontWeight(s.Bold),
-								s.FontFeatures("tnum"),
-								s.TextColor(s.RGBA(255, 255, 255, 0.96*dim)),
-							)
-							ui.Text(FormatTouchSeekTarget(p.PositionSec)).PassThrough(true).Style(
-								s.Font("monospace"),
-								s.FontSize(18),
-								s.FontWeight(s.Medium),
-								s.FontFeatures("tnum"),
-								s.TextColor(s.RGBA(255, 255, 255, 0.78*dim)),
-							)
-						})
+						ui.Text(headline).PassThrough(true).Style(
+							s.Font("monospace"),
+							s.FontSize(26),
+							s.FontWeight(s.Bold),
+							s.FontFeatures("tnum"),
+							s.TextColor(s.RGBA(255, 255, 255, 0.96*dim)),
+						)
+						ui.Text(FormatTouchSeekTarget(p.PositionSec)).PassThrough(true).Style(
+							s.Font("monospace"),
+							s.FontSize(18),
+							s.FontWeight(s.Medium),
+							s.FontFeatures("tnum"),
+							s.TextColor(s.RGBA(255, 255, 255, 0.78*dim)),
+						)
+					})
 				})
 			})
 	})
@@ -1313,62 +1353,70 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 						DimFactor:      w.hdrSurfaceDimFactor,
 					})
 					adjBar.Children(func() {
-							ui.Text(lbl).Style(
-								s.FontSize(tk.Type.Control),
-								s.FontWeight(s.Semibold),
-								s.TextColor(s.RGBA(255, 255, 255, 0.90*dim)),
-							)
-							ui.Text(val).Style(
-								s.Font("monospace"),
-								s.FontSize(tk.OSC.TimeFontSize),
-								s.FontWeight(s.Bold),
-								s.FontFeatures("tnum"),
-								s.TextColor(s.RGBA(255, 255, 255, 0.98*dim)),
-							)
-							ui.ButtonBase().
-								FocusRing(false).
-								Label("Decrease Adjustment").
-								OnClick(func() { w.StepMinimalAdjustment(-1) }).
-								Style(
-									s.Padding(6, 14),
-									s.Radius(10),
-									s.Cursor(s.CursorPointer),
-									s.Background(s.RGBA(255, 255, 255, 0.10*dim)),
-									w.tvFocusRingStyle(),
-								).
-								Children(func() {
-									ui.Text(hint).PassThrough(true).Style(
-										s.FontSize(tk.Type.Meta),
-										s.FontWeight(s.Medium),
-										s.TextColor(s.RGBA(255, 255, 255, 0.86*dim)),
-									)
-								})
-							ui.ButtonBase().
-								FocusRing(false).
-								Label("Increase Adjustment").
-								OnClick(func() { w.StepMinimalAdjustment(+1) }).
-								Style(
-									s.Padding(6, 14),
-									s.Radius(10),
-									s.Cursor(s.CursorPointer),
-									s.Background(s.RGBA(255, 255, 255, 0.10*dim)),
-									w.tvFocusRingStyle(),
-								).
-								Children(func() {
-									ui.Text("+").PassThrough(true).Style(
-										s.FontSize(tk.Type.Control),
-										s.FontWeight(s.Bold),
-										s.TextColor(s.RGBA(255, 255, 255, 0.92*dim)),
-									)
-								})
-						})
+						ui.Text(lbl).Style(
+							s.FontSize(tk.Type.Control),
+							s.FontWeight(s.Semibold),
+							s.TextColor(s.RGBA(255, 255, 255, 0.90*dim)),
+						)
+						ui.Text(val).Style(
+							s.Font("monospace"),
+							s.FontSize(tk.OSC.TimeFontSize),
+							s.FontWeight(s.Bold),
+							s.FontFeatures("tnum"),
+							s.TextColor(s.RGBA(255, 255, 255, 0.98*dim)),
+						)
+						ui.ButtonBase().
+							FocusRing(false).
+							Label("Decrease Adjustment").
+							OnClick(func() { w.StepMinimalAdjustment(-1) }).
+							Style(
+								s.Padding(6, 14),
+								s.Radius(10),
+								s.Cursor(s.CursorPointer),
+								s.Background(s.RGBA(255, 255, 255, 0.10*dim)),
+								w.tvFocusRingStyle(),
+							).
+							Children(func() {
+								ui.Text(hint).PassThrough(true).Style(
+									s.FontSize(tk.Type.Meta),
+									s.FontWeight(s.Medium),
+									s.TextColor(s.RGBA(255, 255, 255, 0.86*dim)),
+								)
+							})
+						ui.ButtonBase().
+							FocusRing(false).
+							Label("Increase Adjustment").
+							OnClick(func() { w.StepMinimalAdjustment(+1) }).
+							Style(
+								s.Padding(6, 14),
+								s.Radius(10),
+								s.Cursor(s.CursorPointer),
+								s.Background(s.RGBA(255, 255, 255, 0.10*dim)),
+								w.tvFocusRingStyle(),
+							).
+							Children(func() {
+								ui.Text("+").PassThrough(true).Style(
+									s.FontSize(tk.Type.Control),
+									s.FontWeight(s.Bold),
+									s.TextColor(s.RGBA(255, 255, 255, 0.92*dim)),
+								)
+							})
+					})
 				})
 			})
 	})
 
 	// 4. Next Episode Countdown Pill (final 30s when next playlist item exists)
 	ui.Show(func() bool {
-		_, _, ok := w.nextEpisodeCountdownState(w.snapSig.Get(), true)
+		if !w.isBigScreen() {
+			return false
+		}
+		snap := w.structSnapSig.Get()
+		if len(snap.Playlist) <= 1 || snap.Duration <= 0 {
+			return false
+		}
+		snap.Position = w.posSig.Get()
+		_, _, ok := w.nextEpisodeCountdownState(snap, true)
 		return ok
 	}, func() {
 		ui.Box().
@@ -1379,10 +1427,7 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 					sw, sh = sz.Width, sz.Height
 				}
 				padX, padY := ComputeTVOverscanPadding(sw, sh)
-				bottom := padY
-				if w.shouldShowFadeableControls() {
-					bottom = max(padY+124, float32(156))
-				}
+				bottom := w.tvActionBottom(padY)
 				return s.Of(
 					s.Position(s.Absolute),
 					s.Right(padX),
@@ -1417,28 +1462,27 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 					Radius:         999,
 					UseLiquidGlass: w.useVideoGlass,
 					IOS:            w.isIOSPlatform,
-					Interactive:    true,
 					DimFactor:      w.hdrSurfaceDimFactor,
 				})
 				nextEpBtn.Children(func() {
-						ui.Text(func() string {
-							_, rem, ok := w.nextEpisodeCountdownState(w.snapSig.Get(), true)
-							if !ok {
-								return ""
-							}
-							glyph := confirmGlyphLabel(w.bigScreen.inputDeviceSig.Get())
-							return fmt.Sprintf("Next Episode in %ds · %s to Play Now", rem, glyph)
-						}).PassThrough(true).Style(s.Dynamic(func() s.Attr {
-							dim := w.hdrSurfaceDimFactor()
-							tk := studio.ResolveLayoutTokens(true, 0)
-							return s.Of(
-								s.FontSize(tk.Type.Control),
-								s.FontWeight(s.Semibold),
-								s.FontFeatures("tnum"),
-								s.TextColor(s.RGBA(255, 255, 255, 0.96*dim)),
-							)
-						}))
-					})
+					ui.Text(func() string {
+						_, rem, ok := w.nextEpisodeCountdownState(w.snapSig.Get(), true)
+						if !ok {
+							return ""
+						}
+						glyph := w.confirmGlyphLabel(w.bigScreen.inputDeviceSig.Get())
+						return i18n.Tf("tv.nextCountdown", map[string]any{"seconds": rem, "button": glyph})
+					}).PassThrough(true).Style(s.Dynamic(func() s.Attr {
+						dim := w.hdrSurfaceDimFactor()
+						tk := studio.ResolveLayoutTokens(true, 0)
+						return s.Of(
+							s.FontSize(tk.Type.Control),
+							s.FontWeight(s.Semibold),
+							s.FontFeatures("tnum"),
+							s.TextColor(s.RGBA(255, 255, 255, 0.96*dim)),
+						)
+					}))
+				})
 			})
 	})
 
@@ -1480,15 +1524,15 @@ func (w *MainWindow) renderBigScreenOverlays(stageSize ui.Reader[ui.Size]) {
 					DimFactor:      w.hdrSurfaceDimFactor,
 				})
 				toastBox.Children(func() {
-						ui.Text(w.bigScreen.backGuardToastSig).PassThrough(true).Style(s.Dynamic(func() s.Attr {
-							dim := w.hdrSurfaceDimFactor()
-							return s.Of(
-								s.FontSize(18),
-								s.FontWeight(s.Semibold),
-								s.TextColor(s.RGBA(255, 255, 255, 0.95*dim)),
-							)
-						}))
-					})
+					ui.Text(w.bigScreen.backGuardToastSig).PassThrough(true).Style(s.Dynamic(func() s.Attr {
+						dim := w.hdrSurfaceDimFactor()
+						return s.Of(
+							s.FontSize(18),
+							s.FontWeight(s.Semibold),
+							s.TextColor(s.RGBA(255, 255, 255, 0.95*dim)),
+						)
+					}))
+				})
 			})
 	})
 
@@ -1554,6 +1598,3 @@ func (w *MainWindow) effectiveOSDTextSize() float32 {
 	}
 	return sz
 }
-
-// Keep components import used if needed in future or by helpers.
-var _ = components.FormatPlaybackTime

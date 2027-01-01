@@ -114,7 +114,9 @@ func IconButton(opts IconButtonOptions) ui.Element {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Cursor(s.CursorPointer),
-			ui.Animate(iconBtnTransition),
+			s.Dynamic(func() s.Attr {
+				return ui.Animate(resolvePalette(opts.Palette).Appearance.Transition(iconBtnTransition))
+			}),
 		)).
 		Style(s.Dynamic(func() s.Attr {
 			pal := resolvePalette(opts.Palette)
@@ -148,13 +150,16 @@ func IconButton(opts IconButtonOptions) ui.Element {
 			attrs := []s.Attr{
 				s.Width(sz),
 				s.Height(sz),
-				s.Radius(rad),
-				s.TextColor(fg),
+				s.Radius(min(sz/2, pal.Appearance.Radius("button", rad))),
+				s.TextColor(pal.Appearance.Foreground("button", fg)),
 				s.Hover(s.Background(hoverBg)),
 				s.Pressed(s.Background(pressedBg), s.Scale(0.94)),
 			}
-			if !opts.Glass {
-				attrs = append(attrs, s.Background(bg))
+			if !opts.Glass || pal.Appearance.Material == "solid" {
+				if opts.Glass {
+					bg = pal.SurfaceBg
+				}
+				attrs = append(attrs, s.Background(pal.Appearance.Background("button", bg)))
 			}
 			if opts.HitSlop > 0 {
 				attrs = append(attrs, s.HitSlop(opts.HitSlop))
@@ -166,6 +171,9 @@ func IconButton(opts IconButtonOptions) ui.Element {
 		btn.MaterialFunc(func() ui.Material {
 			pal := resolvePalette(opts.Palette)
 			dark := isDarkPalette(pal)
+			if pal.Appearance.Material != "" && pal.Appearance.Material != "auto" {
+				return theme.StyledMaterial(pal.Appearance, nil, pal.GlassTint)
+			}
 			if resolveLiquidGlass(opts.UseLiquidGlass) {
 				tint := s.RGBA(24, 24, 28, 0.42)
 				if !dark {
@@ -179,6 +187,7 @@ func IconButton(opts IconButtonOptions) ui.Element {
 					}
 				}
 				return glass.Glass{
+					Native:      true,
 					Style:       glass.Regular,
 					Tint:        tint,
 					Clarity:     0.15,
@@ -209,7 +218,7 @@ func IconButton(opts IconButtonOptions) ui.Element {
 
 	btn.Children(func() {
 		iconStyle := s.Dynamic(func() s.Attr {
-			isz := iconSizeOf()
+			isz := min(sizeOf(), resolvePalette(opts.Palette).Appearance.IconSize(iconSizeOf()))
 			return s.Of(s.Width(isz), s.Height(isz))
 		})
 		if opts.IconFunc != nil {

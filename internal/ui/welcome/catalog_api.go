@@ -39,6 +39,8 @@ type catalogRecoveryLibrary interface {
 }
 
 type CatalogSource struct {
+	ExternalOnly       bool
+	ExternalName       string
 	ID, Name, Provider string
 	Schema             vfs.PluginLibrarySchema
 	Browse, Search     bool

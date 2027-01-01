@@ -20,11 +20,19 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/chrome"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
+// SetTVPlaylistRow lets the host navigate the existing virtualized queue.
+func (c *Controller) SetTVPlaylistRow(enabled func() bool, bind func(ui.Element, func(), bool)) {
+	c.tvPlaylistEnabled, c.tvPlaylistRow = enabled, bind
+}
+
 type playlistPluginCtx struct {
+	tvRow       func(ui.Element, func(), bool)
 	plugins     *plugin.Manager
 	reg         *pluginui.SlotRegistry
 	regRev      func() uint64
@@ -36,7 +44,12 @@ func (c *Controller) renderPlaylistBody(panelWidth ui.Reader[float32]) {
 	ui.Dynamic(func() {
 		_ = c.pluginUISig.Get()
 		reg, _, onAction := c.pluginUIDeps()
+		var tvRow func(ui.Element, func(), bool)
+		if c.tvPlaylistEnabled != nil && c.tvPlaylistEnabled() && c.IsShowingTracked(beeui.SidebarPlaylist) {
+			tvRow = c.tvPlaylistRow
+		}
 		renderPlaylistPanel(c.core, c.cfg, c.actions, c.snap, false, c.posterLoader, &playlistPluginCtx{
+			tvRow:       tvRow,
 			plugins:     c.plugins,
 			reg:         reg,
 			regRev:      c.pluginRegRev.Get,
@@ -406,7 +419,6 @@ func renderPlaylistPanel(
 	rowInnerPadX := float32(8)
 	toolbarPadY := float32(12)
 	toolbarCtrlH := float32(36)
-	toolbarRadius := float32(18)
 	coverW, coverH := float32(84), float32(48)
 	coverRadius := float32(7)
 	rowRadius := float32(10)
@@ -418,7 +430,6 @@ func renderPlaylistPanel(
 		rowInnerPadX = 6
 		toolbarPadY = 8
 		toolbarCtrlH = 30
-		toolbarRadius = 15
 		coverW, coverH = 56, 32
 		coverRadius = 6
 		rowRadius = 8
@@ -436,15 +447,15 @@ func renderPlaylistPanel(
 	coverSurfaceBg := s.RGBA(255, 255, 255, 0.065)
 	footerDockBg := s.Transparent
 	if !compact {
-		rowActiveBg = cinemaSidebarTokens.accent.Alpha(0.12)
-		rowActiveHoverBg = cinemaSidebarTokens.accent.Alpha(0.17)
+		rowActiveBg = chrome.Cinema.Accent.Alpha(0.12)
+		rowActiveHoverBg = chrome.Cinema.Accent.Alpha(0.17)
 		footerDockBg = s.RGBA(255, 255, 255, 0.025)
 	}
 
 	query := ui.NewSignal("")
 	selectedKey := ui.NewSignal("")
 	selectedKeySel := ui.NewSelector(selectedKey)
-	tk := cinemaSidebarTokens
+	tk := chrome.Cinema
 
 	// Isolate structural playlist changes from 10Hz playback position ticks so
 	// ui.List and inactive rows never re-evaluate or flicker during playback.
@@ -503,6 +514,7 @@ func renderPlaylistPanel(
 		}
 	})
 
+	var rowCovers components.BitmapRefs
 	filtered := ui.NewMemoFunc(func() []PlaylistEntry {
 		items := playlistItemsMemo.Get()
 		if !metadata.Get() {
@@ -572,7 +584,7 @@ func renderPlaylistPanel(
 			return false
 		}
 		w := panelWidth.Get()
-		return w > 0 && w < sidebarCompactBreakpoint
+		return w > 0 && w < chrome.CompactBreakpoint
 	})
 	getPadX := func() float32 {
 		if compact {
@@ -662,29 +674,39 @@ func renderPlaylistPanel(
 								Style(
 									s.Width(toolbarCtrlH),
 									s.Height(toolbarCtrlH),
-									s.Radius(toolbarRadius),
-									s.BorderWidth(0),
 									s.NoShrink(true),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Cursor(s.CursorPointer),
-									ui.Animate(controlPressTransition),
-									s.Pressed(s.Scale(0.94)),
+									ui.Animate(chrome.ControlPress),
+									s.When(compact, s.Radius(15), s.BorderWidth(0), s.Pressed(s.Scale(0.94))),
+									s.When(!compact, s.Radius(sidebarControlRadius), s.BorderWidth(1), s.Pressed(s.Scale(0.96), s.Background(tk.InputPressedBg))),
 									s.Dynamic(func() s.Attr {
-										pillBg := s.RGBA(255, 255, 255, 0.07)
 										if compact {
-											pillBg = s.RGBA(255, 255, 255, 0.065)
+											if activeFolderTarget.Get() == "" {
+												return s.Of(
+													s.Background(s.RGBA(255, 255, 255, 0.04)),
+													s.TextColor(tk.TextMuted),
+												)
+											}
+											return s.Of(
+												s.Background(s.RGBA(255, 255, 255, 0.065)),
+												s.TextColor(tk.TextSecondary),
+												s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12)), s.TextColor(tk.TextPrimary)),
+											)
 										}
 										if activeFolderTarget.Get() == "" {
 											return s.Of(
-												s.Background(s.RGBA(255, 255, 255, 0.04)),
-												s.TextColor(tk.textMuted),
+												s.Background(tk.InputBg),
+												s.BorderColor(tk.Hairline),
+												s.TextColor(tk.TextMuted),
 											)
 										}
 										return s.Of(
-											s.Background(pillBg),
-											s.TextColor(tk.textSecondary),
-											s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12)), s.TextColor(tk.textPrimary)),
+											s.Background(tk.InputBg),
+											s.BorderColor(tk.InputBorder),
+											s.TextColor(tk.TextSecondary),
+											s.Hover(s.Background(tk.InputHoverBg), s.BorderColor(tk.InputHoverBorder), s.TextColor(tk.TextPrimary)),
 										)
 									}),
 								).
@@ -698,7 +720,7 @@ func renderPlaylistPanel(
 									if compact {
 										folderIconSize = 14
 									}
-									ui.Icon(sbIcon("folder")).Style(s.Width(folderIconSize), s.Height(folderIconSize))
+									ui.Icon(chrome.Icon("folder")).Style(s.Width(folderIconSize), s.Height(folderIconSize))
 								})
 						}
 						if core == nil {
@@ -742,7 +764,7 @@ func renderPlaylistPanel(
 							s.FontSize(12),
 							s.FontWeight(s.Medium),
 							s.FontFeatures("tnum"),
-							s.TextColor(tk.textSecondary),
+							s.TextColor(tk.TextSecondary),
 							s.NoWrap(true),
 							s.NoShrink(true),
 						)
@@ -779,7 +801,7 @@ func renderPlaylistPanel(
 									s.MinWidth(0),
 									s.FontSize(11.5),
 									s.SingleLine(true),
-									s.TextColor(tk.textMuted),
+									s.TextColor(tk.TextMuted),
 								)
 							}, func() {
 								ui.Box().Style(s.Grow(1))
@@ -842,26 +864,26 @@ func renderPlaylistPanel(
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Cursor(s.CursorPointer),
-									ui.Animate(controlPressTransition),
+									ui.Animate(chrome.ControlPress),
 									s.Pressed(s.Scale(0.93)),
 									s.Dynamic(func() s.Attr {
 										if active() {
 											return s.Of(
-												s.Background(tk.accent.Alpha(0.16)),
-												s.TextColor(tk.accent),
-												s.Hover(s.Background(tk.accent.Alpha(0.24))),
+												s.Background(tk.Accent.Alpha(0.16)),
+												s.TextColor(tk.Accent),
+												s.Hover(s.Background(tk.Accent.Alpha(0.24))),
 											)
 										}
 										return s.Of(
 											s.Background(s.Transparent),
-											s.TextColor(tk.textMuted),
-											s.Hover(s.Background(surfaceSoftHover), s.TextColor(tk.textPrimary)),
+											s.TextColor(tk.TextMuted),
+											s.Hover(s.Background(surfaceSoftHover), s.TextColor(tk.TextPrimary)),
 										)
 									}),
 								).
 								OnClick(onClick).
 								Children(func() {
-									ui.Icon(sbIcon(iconName)).Style(s.Width(13.5), s.Height(13.5))
+									ui.Icon(chrome.Icon(iconName)).Style(s.Width(13.5), s.Height(13.5))
 								})
 						}
 
@@ -962,7 +984,8 @@ func renderPlaylistPanel(
 								FillHeight: true,
 							})
 						}, func() {
-							list := ui.List(filtered, func(e PlaylistEntry) string {
+							var list *ui.ListElement[PlaylistEntry, string]
+							list = ui.List(filtered, func(e PlaylistEntry) string {
 								return e.RowKey
 							}, func(e PlaylistEntry, row ui.ListRow) {
 								rowKey := e.RowKey
@@ -995,10 +1018,16 @@ func renderPlaylistPanel(
 									return computeItemProgress(it, livePlaybackMetric{})
 								})
 
-								// Synchronous RAM cache hit on mount; async FFmpeg/cache/artwork load otherwise.
-								var initBmp *ui.Bitmap
+								// A metadata update can recreate the row while its new
+								// cover is decoding. Reuse the same row's previous pixels.
+								initBmp := rowCovers.Get(rowKey)
+								requestedKey := ""
 								if posters != nil {
-									initBmp, _ = posters.peekItem(initialEntry.Item)
+									if current, _ := posters.peekItem(initialEntry.Item); current != nil {
+										initBmp = current
+										requestedKey = playlistPosterCacheKey(initialEntry.Item)
+										rowCovers.Remember(rowKey, current)
+									}
 								}
 								coverSig := ui.NewSignal[*ui.Bitmap](initBmp)
 								effectiveCover := ui.NewMemo(func() *ui.Bitmap {
@@ -1010,10 +1039,11 @@ func renderPlaylistPanel(
 									}
 									return nil
 								})
-								reqCtx, cancel := context.WithCancel(context.Background())
-								ui.OnCleanup(cancel)
-								requestedKey := ""
-								requestCover := func(it model.PlaylistItem) {
+								rowCtx, cancelRow := context.WithCancel(context.Background())
+								ui.OnCleanup(cancelRow)
+								var cancelCover context.CancelFunc
+								ui.Effect(func() {
+									it := liveEntry.Get().Item
 									if posters == nil {
 										return
 									}
@@ -1021,40 +1051,29 @@ func renderPlaylistPanel(
 									if key == "" || key == requestedKey {
 										return
 									}
-									if cached, ok := posters.peekItem(it); ok && cached != nil {
-										requestedKey = key
-										viewCtx.Post(func() {
-											if reqCtx.Err() == nil {
-												coverSig.Set(cached)
-											}
-										})
-										return
+									if cancelCover != nil {
+										cancelCover()
+										cancelCover = nil
 									}
+									requestedKey = ""
 									artRaw := currentArtworkMemo.Peek()
 									if !posters.canLoad(it, artRaw) {
 										return
 									}
+									reqCtx, cancel := context.WithCancel(rowCtx)
+									cancelCover = cancel
 									requestedKey = key
 									posters.request(reqCtx, it, artRaw, func(bmp *ui.Bitmap) {
 										if reqCtx.Err() != nil || bmp == nil {
 											return
 										}
 										viewCtx.Post(func() {
-											if reqCtx.Err() == nil {
+											if reqCtx.Err() == nil && playlistPosterCacheKey(liveEntry.Peek().Item) == key {
+												rowCovers.Remember(rowKey, bmp)
 												coverSig.Set(bmp)
 											}
 										})
 									})
-								}
-								if initBmp == nil {
-									requestCover(initialEntry.Item)
-								}
-								// Reactively trigger async poster fetch if an item's ArtworkKey arrives later.
-								ui.Effect(func() {
-									curItem := liveEntry.Get().Item
-									if coverSig.Peek() == nil && curItem.ArtworkKey != "" {
-										requestCover(curItem)
-									}
 								})
 
 								rowPaddingV := float32(8)
@@ -1078,7 +1097,7 @@ func renderPlaylistPanel(
 												s.Radius(rowRadius),
 												s.Align(s.Center),
 												s.Cursor(s.CursorPointer),
-												ui.Animate(rowHoverTransition),
+												ui.Animate(chrome.RowHover),
 												s.Dynamic(func() s.Attr {
 													if isActive.Get() {
 														return s.Of(
@@ -1218,6 +1237,20 @@ func renderPlaylistPanel(
 												}
 											})
 
+										if pctx != nil && pctx.tvRow != nil {
+											itemRow.Focusable().Role(ui.RoleButton).Label(func() string { return display(liveEntry.Get().Item) }).Checked(isActive.Get)
+											// Keep the adjacent virtual rows mounted for controller navigation.
+											itemRow.OnFocus(func(on bool) {
+												if on && list != nil {
+													list.ScrollTo(ui.Untrack(row.Index), s.Center)
+												}
+											})
+											pctx.tvRow(itemRow, func() {
+												if core != nil {
+													_ = core.PlayPlaylistIndex(liveEntry.Peek().Index)
+												}
+											}, initialEntry.Index == max(0, activeIndexMemo.Peek()))
+										}
 										itemRow.Children(func() {
 											// Borderless Cover thumbnail surface: square 1:1 album cover for audio
 											// tracks in compact MiniPlayer mode, 16:9 frame for videos.
@@ -1244,7 +1277,7 @@ func renderPlaylistPanel(
 															if compact {
 																return s.Of(s.Width(cw), s.Height(ch), s.Background(s.RGBA(255, 255, 255, 0.09)))
 															}
-															return s.Of(s.Width(cw), s.Height(ch), s.Background(tk.accent.Alpha(0.14)))
+															return s.Of(s.Width(cw), s.Height(ch), s.Background(tk.Accent.Alpha(0.14)))
 														}
 														return s.Of(s.Width(cw), s.Height(ch), s.Background(coverSurfaceBg))
 													}),
@@ -1264,21 +1297,21 @@ func renderPlaylistPanel(
 																		PassThrough(true).
 																		Style(s.Width(13), s.Height(13)).
 																		Draw(func(p *ui.Painter, r ui.Rect) {
-																			drawEqualizerGlyph(p, r, tk.accent)
+																			drawEqualizerGlyph(p, r, tk.Accent)
 																		})
 																}, func() {
 																	ui.Icon(theme.Icon("play")).Style(
 																		s.Width(13),
 																		s.Height(13),
 																		s.MarginLeft(1),
-																		s.TextColor(tk.accent),
+																		s.TextColor(tk.Accent),
 																	)
 																})
 															}, func() {
-																ui.Icon(sbIcon(playlistPlaceholderIcon(initialEntry.Item))).Style(
+																ui.Icon(chrome.Icon(playlistPlaceholderIcon(initialEntry.Item))).Style(
 																	s.Width(14),
 																	s.Height(14),
-																	s.TextColor(tk.textSecondary.Alpha(0.70)),
+																	s.TextColor(tk.TextSecondary.Alpha(0.70)),
 																)
 															})
 															return
@@ -1290,11 +1323,11 @@ func renderPlaylistPanel(
 															// (constant regardless of Duration arrival -> zero CLS).
 															iconMarginBottom = 6
 														}
-														ui.Icon(sbIcon(playlistPlaceholderIcon(initialEntry.Item))).Style(
+														ui.Icon(chrome.Icon(playlistPlaceholderIcon(initialEntry.Item))).Style(
 															s.Width(iconSize),
 															s.Height(iconSize),
 															s.Margin(0, 0, iconMarginBottom, 0),
-															s.TextColor(tk.textSecondary.Alpha(0.75)),
+															s.TextColor(tk.TextSecondary.Alpha(0.75)),
 														)
 													})
 
@@ -1341,7 +1374,7 @@ func renderPlaylistPanel(
 																s.Justify(s.Center),
 																s.Dynamic(func() s.Attr {
 																	if progressState.Get().isActive {
-																		return s.Background(tk.accent)
+																		return s.Background(tk.Accent)
 																	}
 																	return s.Background(s.RGBA(12, 12, 16, 0.78))
 																}),
@@ -1376,7 +1409,7 @@ func renderPlaylistPanel(
 																	if compact {
 																		checkSize = 8.5
 																	}
-																	ui.Icon(sbIcon("check")).Style(
+																	ui.Icon(chrome.Icon("check")).Style(
 																		s.Width(checkSize),
 																		s.Height(checkSize),
 																		s.TextColor(playlistWatchedGreen),
@@ -1467,9 +1500,9 @@ func renderPlaylistPanel(
 															return s.TextColor(s.RGB(255, 255, 255))
 														}
 														if st.isWatched {
-															return s.TextColor(tk.textPrimary.Alpha(0.56))
+															return s.TextColor(tk.TextPrimary.Alpha(0.56))
 														}
-														return s.TextColor(tk.textPrimary.Alpha(0.90))
+														return s.TextColor(tk.TextPrimary.Alpha(0.90))
 													}),
 												)
 
@@ -1517,9 +1550,9 @@ func renderPlaylistPanel(
 																return s.TextColor(theme.BrandBlueLight.Alpha(0.82))
 															}
 															if liveEntry.Get().Item.Artist != "" {
-																return s.TextColor(tk.textSecondary)
+																return s.TextColor(tk.TextSecondary)
 															}
-															return s.TextColor(tk.textMuted)
+															return s.TextColor(tk.TextMuted)
 														}),
 													)
 												})
@@ -1541,12 +1574,12 @@ func renderPlaylistPanel(
 															ui.Box().Style(
 																s.Padding(1, 5),
 																s.Radius(999),
-																s.Background(tk.accent.Alpha(0.18)),
+																s.Background(tk.Accent.Alpha(0.18)),
 															).Children(func() {
 																ui.Text(b).Style(
 																	s.FontSize(9.5),
 																	s.FontWeight(s.Semibold),
-																	s.TextColor(tk.textPrimary),
+																	s.TextColor(tk.TextPrimary),
 																	s.NoWrap(true),
 																)
 															})
@@ -1599,10 +1632,10 @@ func renderPlaylistPanel(
 																	s.Align(s.Center),
 																	s.Justify(s.Center),
 																	s.Background(s.Transparent),
-																	s.TextColor(tk.textSecondary),
+																	s.TextColor(tk.TextSecondary),
 																	s.Cursor(s.CursorPointer),
-																	ui.Animate(controlPressTransition),
-																	s.Hover(s.Background(surfaceSoftHover), s.TextColor(tk.textPrimary)),
+																	ui.Animate(chrome.ControlPress),
+																	s.Hover(s.Background(surfaceSoftHover), s.TextColor(tk.TextPrimary)),
 																	s.Pressed(s.Scale(0.92)),
 																)
 
@@ -1611,7 +1644,7 @@ func renderPlaylistPanel(
 																	Tooltip(i18n.T("sidebar.playlistPlayItem")).
 																	Style(
 																		pillBtnStyle,
-																		s.Hover(s.Background(tk.accent.Alpha(0.18)), s.TextColor(tk.accent)),
+																		s.Hover(s.Background(tk.Accent.Alpha(0.18)), s.TextColor(tk.Accent)),
 																	).
 																	OnClick(func() {
 																		if core == nil {
@@ -1629,7 +1662,7 @@ func renderPlaylistPanel(
 																		}
 																	}).
 																	Children(func() {
-																		ui.Icon(sbIcon("play")).Style(s.Width(12), s.Height(12), s.MarginLeft(1))
+																		ui.Icon(chrome.Icon("play")).Style(s.Width(12), s.Height(12), s.MarginLeft(1))
 																	})
 
 																if isLocal {
@@ -1641,7 +1674,7 @@ func renderPlaylistPanel(
 																			revealPlaylistPath(actions, liveEntry.Peek().Item.Filename)
 																		}).
 																		Children(func() {
-																			ui.Icon(sbIcon("folder")).Style(s.Width(13), s.Height(13))
+																			ui.Icon(chrome.Icon("folder")).Style(s.Width(13), s.Height(13))
 																		})
 																}
 
@@ -1652,7 +1685,7 @@ func renderPlaylistPanel(
 																	Tooltip(i18n.T("common.remove")).
 																	Style(
 																		pillBtnStyle,
-																		s.Hover(s.Background(tk.danger.Alpha(0.18)), s.TextColor(tk.danger)),
+																		s.Hover(s.Background(tk.Danger.Alpha(0.18)), s.TextColor(tk.Danger)),
 																	).
 																	OnClick(func() {
 																		if core != nil {
@@ -1660,7 +1693,7 @@ func renderPlaylistPanel(
 																		}
 																	}).
 																	Children(func() {
-																		ui.Icon(sbIcon("x")).Style(s.Width(12), s.Height(12))
+																		ui.Icon(chrome.Icon("x")).Style(s.Width(12), s.Height(12))
 																	})
 															})
 													})
@@ -1744,11 +1777,11 @@ func renderPlaylistPanel(
 									s.Radius(footerBtnRadius),
 									s.NoShrink(true),
 									s.Background(btnBg),
-									s.TextColor(tk.textPrimary),
+									s.TextColor(tk.TextPrimary),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Cursor(s.CursorPointer),
-									ui.Animate(controlPressTransition),
+									ui.Animate(chrome.ControlPress),
 									s.Hover(s.Background(btnHover)),
 									s.Pressed(s.Scale(0.97), s.Background(surfaceSoftPress)),
 									s.Dynamic(func() s.Attr {
@@ -1779,9 +1812,9 @@ func renderPlaylistPanel(
 						ui.Box().Style(s.Grow(1))
 
 						ghostTextBtn := func(aria, text string, danger bool, onClick func()) {
-							hoverAttr := s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.textPrimary))
+							hoverAttr := s.Hover(s.Background(s.RGBA(255, 255, 255, 0.08)), s.TextColor(tk.TextPrimary))
 							if danger {
-								hoverAttr = s.Hover(s.Background(tk.danger.Alpha(0.14)), s.TextColor(tk.danger))
+								hoverAttr = s.Hover(s.Background(tk.Danger.Alpha(0.14)), s.TextColor(tk.Danger))
 							}
 							ui.ButtonBase().
 								Label(aria).
@@ -1791,11 +1824,11 @@ func renderPlaylistPanel(
 									s.Radius(footerBtnRadius),
 									s.NoShrink(true),
 									s.Background(s.Transparent),
-									s.TextColor(tk.textSecondary),
+									s.TextColor(tk.TextSecondary),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Cursor(s.CursorPointer),
-									ui.Animate(controlPressTransition),
+									ui.Animate(chrome.ControlPress),
 									hoverAttr,
 									s.Pressed(s.Scale(0.96)),
 								).

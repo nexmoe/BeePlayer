@@ -42,6 +42,106 @@ func TestWelcomePlaybackActions(t *testing.T) {
 	}
 }
 
+func TestHomeSpotlightActionsFollowActiveCard(t *testing.T) {
+	cfg, hist, lib, _, _ := makeFullFixture(t)
+	lib.details["s-severance"].ResumeEpisode = &Episode{
+		ID: "ep-104", SeasonNum: 1, EpisodeNum: 4, Progress: 15 * time.Minute,
+		PlayURL: "http://127.0.0.1:9999/sev-s01e04.mkv",
+	}
+	const episodeResume = "S1 E4 · 15:00"
+	var played []string
+	w := New(WelcomeDeps{
+		Config: cfg, History: hist, Library: lib,
+		Actions: WelcomeActions{PlayURL: func(raw string) { played = append(played, raw) }},
+	})
+	tt := ui.NewTester(w.View(), 1200, 900)
+	t.Cleanup(tt.Close)
+	t.Cleanup(w.Close)
+	tt.SetLocale("en")
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	homeButton := findButtonUnclipped(t, tt, episodeResume)
+	click(episodeResume)
+	if err := tt.Hover("Continue LocalClip.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	if _, ok := tt.Find("Learn More"); ok {
+		t.Fatal("history-only file has a details action")
+	}
+	click("Resume · 12:00")
+	if !slices.Equal(played, []string{"http://127.0.0.1:9999/sev-s01e04.mkv", "/Users/demo/Movies/LocalClip.mp4"}) {
+		t.Fatalf("Home spotlight resumed %v", played)
+	}
+	if err := tt.Hover("Continue Severance"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	click("Learn More")
+	if id := w.detailID.Peek(); id != "s-severance" || len(played) != 2 {
+		t.Fatalf("Learn More opened detail %q after %d playback calls", id, len(played))
+	}
+	tt.Advance(500 * time.Millisecond)
+	detailButton := findButtonUnclipped(t, tt, episodeResume)
+	assertDIPNear(t, "Home and Detail play button width", homeButton.W, detailButton.W, .5)
+	assertDIPNear(t, "Home and Detail play button height", homeButton.H, detailButton.H, .5)
+}
+
+func TestHeroButtonsUseMyGoInteractiveGlass(t *testing.T) {
+	cfg, hist, lib, _, _ := makeFullFixture(t)
+	w := New(WelcomeDeps{Config: cfg, History: hist, Library: lib})
+	mounted := ui.NewSignal(false)
+	tt := ui.NewTester(func() { ui.Show(mounted.Get, w.View()) }, 1200, 900)
+	t.Cleanup(tt.Close)
+	t.Cleanup(w.Close)
+	tt.SetNativeGlass(true)
+	tt.SetLocale("en")
+	mounted.Set(true)
+	tt.Advance(time.Second)
+
+	assertHoverRim := func(label string) {
+		t.Helper()
+		tt.MoveTo(ui.Point{X: 8, Y: 8})
+		tt.Advance(500 * time.Millisecond)
+		bounds := findButtonUnclipped(t, tt, label)
+		idle := tt.Image()
+		if idle.RGBAAt(int(bounds.Center().X), int(bounds.Y+1)).A == 0 {
+			t.Fatalf("%q used the native cutout instead of painting glass", label)
+		}
+		tt.MoveTo(bounds.Center())
+		tt.Advance(200 * time.Millisecond)
+		hovered := tt.Image()
+		tt.MoveTo(ui.Point{X: 8, Y: 8})
+		tt.Advance(500 * time.Millisecond)
+		after := tt.Image()
+		var hoverPixels, afterPixels int
+		for y := int(bounds.Y); y < int(bounds.Y+bounds.H); y++ {
+			for x := int(bounds.X); x < int(bounds.X+bounds.W); x++ {
+				base := idle.RGBAAt(x, y)
+				if hovered.RGBAAt(x, y) != base {
+					hoverPixels++
+				}
+				if after.RGBAAt(x, y) != base {
+					afterPixels++
+				}
+			}
+		}
+		if hoverPixels == 0 || afterPixels != 0 {
+			t.Errorf("%q glass pixels changed from idle: hovered=%d after pointer leave=%d", label, hoverPixels, afterPixels)
+		}
+	}
+	assertHoverRim("S1 E4 · 15:00")
+	assertHoverRim("Learn More")
+	w.OpenDetail("s-severance")
+	tt.Advance(time.Second)
+	assertHoverRim("S1 E2")
+	assertHoverRim("Back")
+}
+
 func swipeContinueCard(tt *ui.Tester, p ui.Point, dx float32) {
 	tt.FingerDown(p)
 	tt.Advance(120 * time.Millisecond) // Start dragging after the button has registered the press.

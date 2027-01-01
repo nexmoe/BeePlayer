@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
 	"github.com/nexmoe/BeePlayer/internal/library"
@@ -23,6 +24,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 	"github.com/nexmoe/BeePlayer/internal/sourceplugin/ytdlp"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -67,22 +69,26 @@ func (a *Application) pluginSummaryRow(pl *plugin.ManagedPlugin, locale string) 
 		}
 	}
 	row := desktopRow{
-		"pluginId":    key,
-		"identifier":  key,
-		"name":        pl.Text(locale, pl.Manifest.Name),
-		"description": pl.Text(locale, pl.Manifest.Description),
-		"version":     pl.Manifest.Version,
-		"apiVersion":  pl.Manifest.BeePlayerAPIVersion,
-		"category":    string(pl.EffectiveCategory()),
-		"state":       pl.State,
-		"enabled":     pl.Enabled,
-		"builtin":     pl.Builtin,
-		"canToggle":   pl.CanToggle(),
-		"isExternal":  pl.IsExternal,
-		"development": pl.Development,
-		"instances":   instances,
-		"permissions": pl.Manifest.Permissions,
-		"hasSettings": pl.Manifest.SettingsSchema != nil || len(pl.Manifest.PreferenceDefaults) > 0 || pl.Manifest.PreferencesPage != "",
+		"pluginId":            key,
+		"identifier":          key,
+		"name":                pl.Text(locale, pl.Manifest.Name),
+		"description":         pl.Text(locale, pl.Manifest.Description),
+		"version":             pl.Manifest.Version,
+		"apiVersion":          pl.Manifest.BeePlayerAPIVersion,
+		"category":            string(pl.EffectiveCategory()),
+		"state":               pl.State,
+		"installed":           true,
+		"canUninstall":        pl.CanUninstall(),
+		"compatibility":       pl.Compatibility,
+		"optionalPermissions": pl.Manifest.OptionalPermissions,
+		"grantedPermissions":  a.Plugins.GrantedPermissions(key),
+		"pendingVersion":      a.Plugins.PendingUpdate(key),
+		"builtin":             pl.Builtin,
+		"isExternal":          pl.IsExternal,
+		"development":         pl.Development,
+		"instances":           instances,
+		"permissions":         pl.Manifest.Permissions,
+		"hasSettings":         pl.Manifest.SettingsSchema != nil || len(pl.Manifest.PreferenceDefaults) > 0 || pl.Manifest.PreferencesPage != "",
 	}
 	if pl.Manifest.Author.Name != "" {
 		row["author"] = pl.Manifest.Author.Name
@@ -106,12 +112,6 @@ func (a *Application) desktopPluginCall(ctx context.Context, req ipc.DevRequest)
 		return res, true, err
 	case "plugin_get":
 		res, err := a.mcpPluginGet(req)
-		return res, true, err
-	case "plugin_enable":
-		res, err := a.mcpPluginEnable(req)
-		return res, true, err
-	case "plugin_disable":
-		res, err := a.mcpPluginDisable(req)
 		return res, true, err
 	case "plugin_activate":
 		res, err := a.mcpPluginActivate(req)
@@ -218,10 +218,7 @@ type storeEntryItem struct {
 
 func (a *Application) loadStoreEntries(ctx context.Context, includeBundledSources bool) ([]storeEntryItem, error) {
 	store := a.pluginStore()
-	entries, err := store.Fetch(ctx)
-	if err != nil && len(entries) == 0 {
-		return nil, err
-	}
+	entries, err := store.FetchFor(ctx, a.Plugins)
 	seen := make(map[string]bool, len(entries)+8)
 	out := make([]storeEntryItem, 0, len(entries)+4)
 	for _, e := range entries {
@@ -250,19 +247,28 @@ func resolveStoreStats(entry plugin.StoreEntry, fetched map[string]plugin.GitHub
 	return st
 }
 
-func formatStoreEntryRow(item storeEntryItem, installed *plugin.ManagedPlugin, st plugin.GitHubRepoStats) desktopRow {
-	e := item.entry
+func (a *Application) formatStoreEntryRow(item storeEntryItem, installed *plugin.ManagedPlugin, st plugin.GitHubRepoStats) desktopRow {
+	e, report := a.pluginStore().Recommend(item.entry, a.Plugins)
 	name := translateStoreText(e.Name)
-	desc := translateStoreText(e.Description)
+	view := e.Presentation(i18n.Locale())
 	row := desktopRow{
-		"pluginId":      e.ID,
-		"name":          name,
-		"description":   desc,
-		"category":      string(e.EffectiveCategory()),
-		"official":      e.IsOfficial(),
-		"bundled":       e.Bundle != "",
-		"bundledSource": item.bundledSource,
-		"installed":     installed != nil,
+		"pluginId":           e.ID,
+		"name":               name,
+		"description":        view.Description,
+		"screenshotCount":    view.ScreenshotCount,
+		"category":           string(e.EffectiveCategory()),
+		"official":           e.IsOfficial(),
+		"bundled":            e.Bundle != "",
+		"bundledSource":      item.bundledSource,
+		"compatibility":      report,
+		"recommendedVersion": e.Version,
+		"installed":          installed != nil,
+	}
+	if view.Changelog != "" {
+		row["changelog"] = view.Changelog
+	}
+	if view.PublishedAt != "" {
+		row["publishedAt"] = view.PublishedAt
 	}
 	if len(e.Capabilities) > 0 {
 		row["capabilities"] = e.Capabilities
@@ -300,9 +306,8 @@ func formatStoreEntryRow(item storeEntryItem, installed *plugin.ManagedPlugin, s
 	}
 	if installed != nil {
 		row["installedVersion"] = installed.Manifest.Version
-		row["enabled"] = installed.Enabled
 		row["state"] = installed.State
-		if latest != "" && plugin.IsNewerVersion(latest, installed.Manifest.Version) {
+		if (report.Status == "compatible" || report.Status == "degraded") && plugin.IsNewerVersion(e.Version, installed.Manifest.Version) {
 			row["updateAvailable"] = true
 		} else {
 			row["updateAvailable"] = false
@@ -359,14 +364,14 @@ func (a *Application) mcpPluginStoreList(ctx context.Context, req ipc.DevRequest
 
 	wantCat := plugin.NormalizeCategory(p.Category)
 	if p.Category != "" && wantCat == "" {
-		return nil, errors.New("ERR_INVALID_REQUEST: category must be source, scraper or playback")
+		return nil, fmt.Errorf("ERR_INVALID_REQUEST: category must be one of %s", strings.Join(plugin.CategoryFilters(), ", "))
 	}
 
 	filtered := make([]storeEntryItem, 0, len(items))
 	for _, it := range items {
 		e := it.entry
 		cat := e.EffectiveCategory()
-		if wantCat != "" && cat != wantCat {
+		if !cat.MatchesFilter(wantCat) {
 			continue
 		}
 		if p.Official != nil && e.IsOfficial() != *p.Official {
@@ -377,8 +382,9 @@ func (a *Application) mcpPluginStoreList(ctx context.Context, req ipc.DevRequest
 			continue
 		}
 		name := translateStoreText(e.Name)
-		desc := translateStoreText(e.Description)
 		if p.Query != "" {
+			selected, _ := a.pluginStore().Recommend(e, a.Plugins)
+			desc := selected.Presentation(i18n.Locale()).Description
 			haystack := strings.Join([]string{
 				name, e.ID, desc, e.URL, e.Author, e.License, string(cat), strings.Join(e.Capabilities, " "),
 			}, " ")
@@ -449,7 +455,7 @@ func (a *Application) mcpPluginStoreList(ctx context.Context, req ipc.DevRequest
 	}
 
 	page := desktopPage(filtered, ipc.DesktopParams{Offset: p.Offset, Limit: p.Limit}, "entries", func(it storeEntryItem) desktopRow {
-		return formatStoreEntryRow(it, installedMap[it.entry.ID], resolveStoreStats(it.entry, fetchedStats))
+		return a.formatStoreEntryRow(it, installedMap[it.entry.ID], resolveStoreStats(it.entry, fetchedStats))
 	})
 	if fetchErr != nil {
 		page["catalogWarning"] = fetchErr.Error()
@@ -498,7 +504,7 @@ func (a *Application) mcpPluginStoreGet(ctx context.Context, req ipc.DevRequest)
 			}
 		}
 	}
-	row := formatStoreEntryRow(*found, a.Plugins.Plugin(id), resolveStoreStats(found.entry, fetchedStats))
+	row := a.formatStoreEntryRow(*found, a.Plugins.Plugin(id), resolveStoreStats(found.entry, fetchedStats))
 	if statsWarning != "" {
 		row["statsWarning"] = statsWarning
 	}
@@ -510,7 +516,8 @@ func (a *Application) mcpPluginInstall(ctx context.Context, req ipc.DevRequest) 
 		PluginID string `json:"pluginId"`
 		URL      string `json:"url"`
 		Path     string `json:"path"`
-		Enable   *bool  `json:"enable"`
+		Preview  bool   `json:"preview"`
+		SHA256   string `json:"sha256"`
 	}
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return nil, errors.New("ERR_INVALID_REQUEST: invalid arguments")
@@ -528,68 +535,60 @@ func (a *Application) mcpPluginInstall(ctx context.Context, req ipc.DevRequest) 
 	if a.Plugins.SafeMode {
 		return nil, errors.New("ERR_PERMISSION_MISSING: cannot install plugins in safe mode")
 	}
-	enable := true
-	if p.Enable != nil {
-		enable = *p.Enable
-	}
 	store := a.pluginStore()
-	var (
-		installed *plugin.ManagedPlugin
-		upgraded  bool
-		err       error
-	)
+	var plan *plugin.InstallPlan
+	var err error
 	switch {
 	case id != "":
-		installed, upgraded, err = store.InstallOrUpgradeBundled(ctx, id, a.Plugins, enable)
-		if errors.Is(err, fs.ErrNotExist) {
-			installed, upgraded, err = sourceplugin.BundledPackages().InstallOrUpgradeBundled(ctx, id, a.Plugins, enable)
+		items, fetchErr := a.loadStoreEntries(ctx, true)
+		for _, item := range items {
+			if item.entry.ID != id {
+				continue
+			}
+			if item.bundledSource {
+				store = sourceplugin.BundledPackages()
+			}
+			plan, err = store.Prepare(ctx, item.entry, a.Plugins)
+			break
 		}
-		if errors.Is(err, fs.ErrNotExist) {
-			entries, fetchErr := store.Fetch(ctx)
-			if fetchErr != nil && len(entries) == 0 {
+		if plan == nil && err == nil {
+			if fetchErr != nil {
 				return nil, fetchErr
 			}
-			var targetURL string
-			for _, e := range entries {
-				if e.ID == id {
-					targetURL = e.URL
-					break
-				}
-			}
-			if targetURL == "" {
-				return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: plugin %q not found in store", id)
-			}
-			installed, upgraded, err = store.InstallOrUpgradeManaged(ctx, targetURL, a.Plugins, enable)
+			return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: plugin %q not found in store", id)
 		}
 	case p.URL != "":
-		installed, upgraded, err = store.InstallOrUpgradeManaged(ctx, p.URL, a.Plugins, enable)
+		plan, err = store.Prepare(ctx, plugin.StoreEntry{URL: p.URL}, a.Plugins)
 	case p.Path != "":
-		if !filepath.IsAbs(p.Path) {
+		if !filepath.IsAbs(p.Path) || !strings.EqualFold(filepath.Ext(p.Path), plugin.PackageExtension) {
 			return nil, errors.New("ERR_INVALID_REQUEST: absolute .beeplugin archive path required")
 		}
-		if !strings.EqualFold(filepath.Ext(p.Path), plugin.PackageExtension) {
-			return nil, fmt.Errorf("ERR_INVALID_REQUEST: package must end in %s", plugin.PackageExtension)
-		}
-		if !enable {
-			// Try fresh install without activation; fall back to upgrade + disable if already present.
-			var freshErr error
-			installed, freshErr = a.Plugins.InstallPackage(p.Path)
-			if freshErr == nil {
-				err = nil
-			} else if strings.Contains(freshErr.Error(), "duplicate plugin identifier") {
-				installed, upgraded, err = a.Plugins.InstallOrUpgradePackage(p.Path)
-				if err == nil && installed != nil && installed.Enabled {
-					err = a.Plugins.Disable(installed.Manifest.Identifier)
-					if err == nil {
-						installed = a.Plugins.Plugin(installed.Manifest.Identifier)
-					}
-				}
-			} else {
-				err = freshErr
-			}
-		} else {
-			installed, upgraded, err = a.Plugins.InstallOrUpgradePackage(p.Path)
-		}
+		plan, err = plugin.PrepareLocal(p.Path, a.Plugins)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer plan.Close()
+	if p.Preview {
+		view := plan.Presentation(i18n.Locale())
+		return desktopRow{"description": view.Description, "changelog": view.Changelog, "screenshotCount": view.ScreenshotCount, "pluginId": plan.Manifest.Identifier, "version": plan.Manifest.Version, "sha256": plan.SHA256,
+			"compatibility": plan.Compatibility, "addedPermissions": plan.AddedPermissions, "addedDomains": plan.AddedDomains,
+			"lostFeatures": plan.LostFeatures, "featuresKnown": plan.FeaturesKnown, "dependencies": plan.Dependencies,
+			"needsApproval": plan.NeedsApproval}, nil
+	}
+	if p.SHA256 != "" && !strings.EqualFold(p.SHA256, plan.SHA256) {
+		return nil, plugin.ErrPackageMismatch
+	}
+	// The MCP client can confirm the exact initial archive. Changes to existing
+	// permissions and multi-package approvals stay in the native review UI.
+	first := a.Plugins.Plugin(plan.Manifest.Identifier) == nil
+	reviewed := first && p.SHA256 != "" && len(plan.Dependencies) == 0
+	installed, upgraded, err := plan.Apply(ctx, reviewed)
+	if errors.Is(err, plugin.ErrUpdateQueued) {
+		return desktopRow{"queued": true, "pluginId": plan.Manifest.Identifier, "version": plan.Manifest.Version}, nil
+	}
+	if errors.Is(err, plugin.ErrApprovalRequired) {
+		return nil, fmt.Errorf("%s: %w (for a fresh install use preview=true and confirm the sha256)", plugin.ERR_PERMISSION_MISSING, err)
 	}
 	if err != nil {
 		return nil, err
@@ -615,6 +614,11 @@ func (a *Application) mcpPluginGet(req ipc.DevRequest) (any, error) {
 	}
 	locale := i18n.Locale()
 	row := a.pluginSummaryRow(pl, locale)
+	view := pl.Presentation(locale)
+	row["screenshotCount"] = view.ScreenshotCount
+	if view.Changelog != "" {
+		row["changelog"] = view.Changelog
+	}
 	perms := make([]desktopRow, 0, len(pl.Manifest.Permissions))
 	for _, name := range pl.Manifest.Permissions {
 		spec, ok := plugin.LookupPermission(name)
@@ -644,6 +648,14 @@ func (a *Application) mcpPluginGet(req ipc.DevRequest) (any, error) {
 
 	// Live runtime capabilities registered by this plugin.
 	caps := desktopRow{}
+	if providerID, requiresKey := pl.ProviderInfo(); providerID != "" {
+		row["requiresKey"] = requiresKey
+		row["providerId"] = providerID
+		row["providerActive"] = a.Plugins.Active(id)
+		if pl.EffectiveCategory() == plugin.CategoryScraper {
+			caps["scraperProviders"] = []string{providerID}
+		}
+	}
 	var sourceIDs []string
 	for _, b := range a.pluginHosts.list(id, "source") {
 		sourceIDs = append(sourceIDs, b.key)
@@ -747,7 +759,7 @@ func (a *Application) mcpPluginGet(req ipc.DevRequest) (any, error) {
 	if a.Subtitles != nil {
 		var subIDs []string
 		for _, sp := range a.Subtitles.Providers() {
-			if strings.HasPrefix(sp.ID(), "plugin:"+id+":") {
+			if a.subtitleOwner(sp.ID()) == id {
 				subIDs = append(subIDs, sp.ID())
 			}
 		}
@@ -757,54 +769,6 @@ func (a *Application) mcpPluginGet(req ipc.DevRequest) (any, error) {
 	}
 	row["capabilities"] = caps
 	return row, nil
-}
-
-func (a *Application) mcpPluginEnable(req ipc.DevRequest) (any, error) {
-	var p struct {
-		PluginID string `json:"pluginId"`
-		Activate bool   `json:"activate"`
-	}
-	if err := json.Unmarshal(req.Params, &p); err != nil {
-		return nil, errors.New("ERR_INVALID_REQUEST: invalid arguments")
-	}
-	id := cmp.Or(p.PluginID, req.PluginID)
-	if id == "" {
-		return nil, errors.New("ERR_INVALID_REQUEST: pluginId is required")
-	}
-	pl := a.Plugins.Plugin(id)
-	if pl == nil {
-		return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: plugin %q not found", id)
-	}
-	if a.Plugins.SafeMode && !pl.Builtin {
-		return nil, errors.New("ERR_PERMISSION_MISSING: cannot enable third-party plugins in safe mode")
-	}
-	if err := a.Plugins.Enable(id); err != nil {
-		return nil, err
-	}
-	if p.Activate && a.Plugins.State(id) == plugin.StateReadyLazy {
-		if err := a.Plugins.ActivateOnDemand(id); err != nil {
-			return nil, err
-		}
-	}
-	a.pluginHosts.onUI(a.pluginsChanged)
-	updated := a.Plugins.Plugin(id)
-	return desktopRow{"pluginId": id, "enabled": updated.Enabled, "state": updated.State}, nil
-}
-
-func (a *Application) mcpPluginDisable(req ipc.DevRequest) (any, error) {
-	id := req.PluginID
-	if id == "" {
-		return nil, errors.New("ERR_INVALID_REQUEST: pluginId is required")
-	}
-	if a.Plugins.Plugin(id) == nil {
-		return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: plugin %q not found", id)
-	}
-	if err := a.Plugins.Disable(id); err != nil {
-		return nil, err
-	}
-	a.pluginHosts.onUI(a.pluginsChanged)
-	updated := a.Plugins.Plugin(id)
-	return desktopRow{"pluginId": id, "enabled": updated.Enabled, "state": updated.State}, nil
 }
 
 func (a *Application) mcpPluginActivate(req ipc.DevRequest) (any, error) {
@@ -826,9 +790,6 @@ func (a *Application) mcpPluginActivate(req ipc.DevRequest) (any, error) {
 		pl := a.Plugins.Plugin(id)
 		if pl == nil {
 			return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: plugin %q not found", id)
-		}
-		if !pl.Enabled {
-			return nil, fmt.Errorf("ERR_INVALID_REQUEST: plugin %q is disabled; call plugin_enable first", id)
 		}
 		if err := a.Plugins.ActivateOnDemand(id); err != nil {
 			return nil, err
@@ -860,10 +821,10 @@ func (a *Application) mcpPluginUninstall(req ipc.DevRequest) (any, error) {
 	if pl == nil {
 		return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: plugin %q not found", id)
 	}
-	if pl.Builtin {
+	if !pl.CanUninstall() {
 		return nil, errors.New("ERR_PERMISSION_MISSING: built-in plugins cannot be uninstalled")
 	}
-	if pl.Development || pl.IsExternal {
+	if pl.Development {
 		return nil, errors.New("ERR_INVALID_REQUEST: linked development plugins must be detached with plugin_unload_dev")
 	}
 	if err := a.Plugins.Uninstall(id); err != nil {
@@ -887,6 +848,7 @@ func localizeSettingsSchema(pl *plugin.ManagedPlugin, schema *plugin.SettingsSch
 			item.Title = pl.Text(locale, item.Title)
 			item.Description = pl.Text(locale, item.Description)
 			item.Placeholder = pl.Text(locale, item.Placeholder)
+			item.LinkLabel = pl.Text(locale, item.LinkLabel)
 			sec.Items[j] = item
 		}
 		out.Sections[i] = sec
@@ -955,6 +917,11 @@ func (a *Application) mcpPluginSettingsSet(req ipc.DevRequest) (any, error) {
 		return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: plugin %q not found", id)
 	}
 	updatedKeys := make([]string, 0, len(p.Values))
+	defer func() {
+		if len(updatedKeys) > 0 {
+			a.syncChanged(syncv2.DomainPluginsReview)
+		}
+	}()
 	for _, key := range slices.Sorted(func(yield func(string) bool) {
 		for k := range p.Values {
 			if !yield(k) {
@@ -1027,10 +994,10 @@ func (a *Application) mcpPluginCommands(req ipc.DevRequest) (any, error) {
 	seen := map[cmdKey]desktopRow{}
 	order := []cmdKey{}
 
-	// 1. Static manifest commands from enabled plugins.
+	// 1. Static manifest commands from available plugins.
 	for _, pl := range a.Plugins.Plugins() {
 		pid := pl.Manifest.Identifier
-		if !pl.Enabled || (filterID != "" && pid != filterID) {
+		if !pl.Available() || (filterID != "" && pid != filterID) {
 			continue
 		}
 		for _, c := range pl.Manifest.Contributes.Commands {
@@ -1099,8 +1066,8 @@ func (a *Application) mcpPluginCommandRun(ctx context.Context, req ipc.DevReques
 		return nil, errors.New("ERR_INVALID_REQUEST: pluginId and commandId are required")
 	}
 	pl := a.Plugins.Plugin(id)
-	if pl == nil || !pl.Enabled {
-		return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: enabled plugin %q not found", id)
+	if pl == nil || !pl.Available() {
+		return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: available plugin %q not found", id)
 	}
 	if a.Plugins.State(id) == plugin.StateReadyLazy {
 		_ = a.Plugins.TriggerActivation("onCommand:" + p.CommandID)
@@ -1148,8 +1115,8 @@ func (a *Application) mcpPluginSurfaceAction(ctx context.Context, req ipc.DevReq
 		return nil, errors.New("ERR_INVALID_REQUEST: pluginId, surfaceId and action are required")
 	}
 	pl := a.Plugins.Plugin(id)
-	if pl == nil || !pl.Enabled {
-		return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: enabled plugin %q not found", id)
+	if pl == nil || !pl.Available() {
+		return nil, fmt.Errorf("ERR_PLUGIN_UNKNOWN: available plugin %q not found", id)
 	}
 	instance := cmp.Or(p.Player, "global")
 	trace := plugin.NewTraceID()
@@ -1317,12 +1284,12 @@ func (a *Application) mcpPluginSearch(ctx context.Context, req ipc.DevRequest) (
 		return nil, errors.New("ERR_INVALID_REQUEST: query is required")
 	}
 	filterID := cmp.Or(p.PluginID, req.PluginID)
-	groups := a.pluginSearchProvidersCtx(ctx, p.Query)
+	groups := a.searchPluginProviders(ctx, p.Query, filterID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out := make([]desktopRow, 0, len(groups))
 	for _, g := range groups {
-		if filterID != "" && g.PluginID != filterID {
-			continue
-		}
 		items := make([]desktopRow, 0, len(g.Items))
 		for _, it := range g.Items {
 			row := desktopRow{
@@ -1353,6 +1320,7 @@ func (a *Application) mcpPluginSearch(ctx context.Context, req ipc.DevRequest) (
 		out = append(out, desktopRow{
 			"pluginId": g.PluginID,
 			"title":    g.Title,
+			"status":   g.status,
 			"items":    items,
 		})
 	}
@@ -1516,6 +1484,12 @@ func catalogCardRow(c welcome.MediaCard) desktopRow {
 		"hasBackdrop": c.BackdropKey != "",
 		"watched":     c.Watched,
 		"favorite":    c.Favorite,
+	}
+	if link := catalogMediaLink(c); link != "" {
+		row["detailUrl"] = link
+	}
+	if len(c.ExternalTargets) > 0 {
+		row["externalOnly"] = true
 	}
 	if c.Subtitle != "" {
 		row["subtitle"] = c.Subtitle
@@ -1767,6 +1741,9 @@ func (a *Application) mcpCatalogPlay(ctx context.Context, req ipc.DevRequest) (a
 	if err != nil {
 		return nil, err
 	}
+	if _, src, ok := a.activeCatalog(sourceID); ok && src.ExternalOnly {
+		return nil, errors.New("ERR_EXTERNAL_ONLY: external_only")
+	}
 	lib := welcomeLibrary{welcomeBridge{app: a}}
 	path := p.Path
 	if path == "" || sourceID == "" {
@@ -1832,7 +1809,7 @@ func (a *Application) mcpPluginThemesList(req ipc.DevRequest) (any, error) {
 			"active":   t.ID == activeID,
 		})
 	}
-	return desktopRow{"activeThemeId": activeID, "themes": rows}, nil
+	return desktopRow{"activeThemeId": activeID, "themes": rows, "overridesEnabled": a.PluginThemes.OverridesEnabled(), "layout": a.PluginThemes.Layout()}, nil
 }
 
 func (a *Application) mcpPluginThemeSelect(req ipc.DevRequest) (any, error) {
@@ -1845,7 +1822,28 @@ func (a *Application) mcpPluginThemeSelect(req ipc.DevRequest) (any, error) {
 	if a.PluginThemes == nil {
 		return nil, errors.New("plugin theme manager unavailable")
 	}
-	if err := a.PluginThemes.SelectTheme(p.ThemeID); err != nil {
+	var selection config.PluginThemeSelection
+	if p.ThemeID != "" {
+		for _, preset := range a.PluginThemes.Presets() {
+			if preset.ID == p.ThemeID && (req.PluginID == "" || preset.PluginID == req.PluginID) {
+				selection = config.PluginThemeSelection{PluginID: preset.PluginID, ThemeID: p.ThemeID}
+				break
+			}
+		}
+		if selection.ThemeID == "" {
+			return nil, fmt.Errorf("theme preset %q not found", p.ThemeID)
+		}
+	}
+	if a.Config != nil {
+		var value any
+		if p.ThemeID != "" {
+			value = selection
+		}
+		if err := a.Config.Set(config.KeyPluginTheme, value); err != nil {
+			return nil, err
+		}
+	}
+	if err := a.PluginThemes.SelectOwnedTheme(selection.PluginID, selection.ThemeID); err != nil {
 		return nil, err
 	}
 	return desktopRow{"ok": true, "activeThemeId": a.PluginThemes.ActiveThemeID()}, nil
@@ -2054,6 +2052,18 @@ func (a *Application) mcpPluginShaderControl(req ipc.DevRequest) (any, error) {
 	return desktopRow{"ok": true, "pluginId": id, "shaderId": p.ShaderID, "action": p.Action, "player": core.Label()}, nil
 }
 
+func (a *Application) subtitleOwner(id string) string {
+	if rest, ok := strings.CutPrefix(id, "plugin:"); ok {
+		owner, _, _ := strings.Cut(rest, ":")
+		return owner
+	}
+	pluginID := "io.beeplayer.subtitle." + strings.TrimPrefix(id, ":")
+	if provider, _ := a.Plugins.Plugin(pluginID).ProviderInfo(); provider == id {
+		return pluginID
+	}
+	return ""
+}
+
 func (a *Application) mcpPluginProvidersList(ctx context.Context, req ipc.DevRequest) (any, error) {
 	var p struct {
 		PluginID string `json:"pluginId"`
@@ -2071,11 +2081,22 @@ func (a *Application) mcpPluginProvidersList(ctx context.Context, req ipc.DevReq
 		scrapers := []desktopRow{}
 		_ = a.ensureMediaPlatform()
 		for _, sp := range a.media.scrapers.List() {
+			pid := "io.beeplayer.scraper." + sp.ID()
+			if owner, ok := sp.(interface{ PluginID() string }); ok {
+				pid = owner.PluginID()
+			} else if providerID, _ := a.Plugins.Plugin(pid).ProviderInfo(); providerID != sp.ID() {
+				pid = ""
+			}
+			if filterID != "" && filterID != pid {
+				continue
+			}
+			managed := a.Plugins.Plugin(pid)
 			scrapers = append(scrapers, desktopRow{
 				"providerId": sp.ID(),
+				"pluginId":   pid,
 				"name":       sp.Name(),
 				"kinds":      sp.Kinds(),
-				"builtin":    sp.ID() == library.TMDBID || sp.ID() == library.OMDbID,
+				"builtin":    managed != nil && managed.Builtin,
 			})
 		}
 		out["scrapers"] = scrapers
@@ -2097,10 +2118,7 @@ func (a *Application) mcpPluginProvidersList(ctx context.Context, req ipc.DevReq
 		subs := []desktopRow{}
 		if a.Subtitles != nil {
 			for _, sp := range a.Subtitles.Providers() {
-				pid := ""
-				if rest, ok := strings.CutPrefix(sp.ID(), "plugin:"); ok {
-					pid, _, _ = strings.Cut(rest, ":")
-				}
+				pid := a.subtitleOwner(sp.ID())
 				if filterID != "" && pid != filterID {
 					continue
 				}

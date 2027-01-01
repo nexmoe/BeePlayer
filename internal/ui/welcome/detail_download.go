@@ -48,6 +48,11 @@ func (w *WelcomeWindow) selectedDownload(d *MediaDetail, ep *Episode, code strin
 		if v.PlayURL == "" {
 			return detailDownload{}, false
 		}
+	} else if len(d.ExternalTargets) > 0 {
+		v = automaticMovieVersion(d)
+		if v.PlayURL == "" || d.platformSource(v.SourceID) {
+			return detailDownload{}, false
+		}
 	}
 	if v.PlayURL != "" {
 		req.raw, req.source, req.name = v.PlayURL, v.SourceID, v.Path

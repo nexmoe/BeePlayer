@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/review/compare"
 )
 
@@ -16,7 +17,7 @@ var ZoomPresets = []float64{0, 1.0, 2.0, 4.0}
 // FormatZoomLabel returns a compact label for a zoom level (0 -> "Fit", 2.0 -> "200%").
 func FormatZoomLabel(zoom float64) string {
 	if zoom <= 0 || math.IsNaN(zoom) || math.IsInf(zoom, 0) {
-		return "Fit"
+		return i18n.T("review.zoom.fitBadge")
 	}
 	return fmt.Sprintf("%.0f%%", math.Round(zoom*100))
 }
@@ -140,7 +141,7 @@ func RenderZoomPanOverlay(state ui.Reader[HUDState], actions HUDActions) {
 						s.Height(22),
 						s.Padding(0, 7),
 					).Children(func() {
-					ui.Text("Reset").Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextSecondary))
+					ui.Text(i18n.T("common.reset")).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(DarkHUD.TextSecondary))
 				})
 			})
 		})
@@ -282,9 +283,9 @@ func RenderLoupeHUD(sample ui.Reader[LoupeSample]) {
 					).Children(func() {
 					ui.Text(func() string {
 						if sample.Get().IsHDR {
-							return "HDR Luma"
+							return i18n.T("review.loupe.hdrLuma")
 						}
-						return "Est. Luma"
+						return i18n.T("review.loupe.estLuma")
 					}).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(DarkHUD.AccentAmber))
 
 					ui.Text(func() string {

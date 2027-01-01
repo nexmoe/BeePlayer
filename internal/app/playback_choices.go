@@ -35,7 +35,7 @@ func (a *Application) bindPlaybackChoices(ctx context.Context, ps *vfs.PluginSou
 		if play.Record.Card.Live {
 			return routes
 		}
-		current = session.withLiveSites(a, play.Episode)
+		current = session.withLiveSites(a, play.Episode, false)
 		versions = []vfs.CatalogEpisode{current}
 		// A movie can have several editions, each with its own set of sites.
 		// Never offer a different episode of a series as a route.

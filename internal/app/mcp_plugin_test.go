@@ -179,7 +179,7 @@ beeplayer.vfs.registerProvider({
       overview: "Detailed catalog synopsis",
     },
     episodes: [
-      { path: "ep/1", name: "Episode 1", season: 1, episode: 1, sources: ["Primary", "Backup"] },
+      { path: req.season === 2 ? "season-2/ep/1" : "ep/1", name: "Episode 1", season: req.season || 1, episode: 1, sources: ["Primary", "Backup"] },
     ],
   }),
 });
@@ -339,8 +339,13 @@ beeplayer.vfs.registerProvider({
 		}
 	}
 
+	status := callMCP(t, "beeplayer_status", args{})
+	profile, ok := status["hostProfile"].(map[string]any)
+	if !ok || profile["version"] == "" || profile["capabilities"] == nil || profile["plugins"] == nil {
+		t.Fatalf("missing device profile %v", status)
+	}
 	// 1. Browse, search, filter, sort Plugin Store (with live GitHub stats & bundled sources).
-	storeAll := callMCP(t, "plugin_store_list", args{"includeStats": true, "includeBundledSources": true, "sort": "stars"})
+	storeAll := callMCP(t, "plugin_store_list", args{"includeStats": true, "includeBundledSources": true, "sort": "stars", "limit": 100})
 	rawStore, _ := json.Marshal(storeAll)
 	for _, want := range []string{storePluginID, "org.example.githubplug", "io.beeplayer.scraper.bilibili-pgc", "org.beeplayer.iptv", `"stars":321`, `"downloads":9001`} {
 		if !strings.Contains(string(rawStore), want) {
@@ -356,13 +361,42 @@ beeplayer.vfs.registerProvider({
 		t.Fatalf("unexpected plugin_store_get: %v", storeEntry)
 	}
 
+	t.Run("user can review the bundled release notes and screenshot count without downloading images over MCP", func(t *testing.T) {
+		// Given the real bundled HDR plugin in an isolated application.
+		// When the user inspects its store listing before installing it.
+		hdr := callMCP(t, "plugin_store_get", args{"pluginId": "beeplayer.ext.hdr-scopes", "includeStats": false})
+		// Then the selected release is described without returning encoded images.
+		if hdr["screenshotCount"] != float64(1) || hdr["changelog"] == nil || hdr["changelog"] == "" || hdr["description"] == "" || hdr["screenshots"] != nil {
+			t.Fatalf("incomplete plugin overview: %v", hdr)
+		}
+	})
+
 	// 2. Install from Store (remote catalog URL -> .beeplugin) AND bundled store package!
-	installed := callMCP(t, "plugin_install", args{"pluginId": storePluginID})
-	if installed["pluginId"] != storePluginID || installed["enabled"] != true || installed["upgraded"] != false {
+	// Preview must never install code, and the permission review is tied to this digest.
+	installReviewed := func(source args) map[string]any {
+		t.Helper()
+		source["preview"] = true
+		report := callMCP(t, "plugin_install", source)
+		if report["sha256"] == nil || a.Plugins.Plugin(report["pluginId"].(string)) != nil {
+			t.Fatalf("invalid installation preview %v", report)
+		}
+		delete(source, "preview")
+		if report["needsApproval"] == true {
+			callMCPExpectErr(t, "plugin_install", source, plugin.ERR_PERMISSION_MISSING)
+		}
+		source["sha256"] = "changed"
+		callMCPExpectErr(t, "plugin_install", source, "does not match")
+		source["sha256"] = report["sha256"]
+		return callMCP(t, "plugin_install", source)
+	}
+	installed := installReviewed(args{"pluginId": storePluginID})
+	if installed["pluginId"] != storePluginID || installed["installed"] != true || installed["upgraded"] != false {
 		t.Fatalf("unexpected plugin_install result: %v", installed)
 	}
-	bundledInstalled := callMCP(t, "plugin_install", args{"pluginId": "io.beeplayer.scraper.bilibili-pgc"})
-	if bundledInstalled["pluginId"] != "io.beeplayer.scraper.bilibili-pgc" || bundledInstalled["enabled"] != true {
+	// Bilibili PGC is now preinstalled. Use the optional HDR package to
+	// continue exercising the full signed-off installation flow.
+	bundledInstalled := installReviewed(args{"pluginId": "beeplayer.ext.hdr-scopes"})
+	if bundledInstalled["pluginId"] != "beeplayer.ext.hdr-scopes" || bundledInstalled["installed"] != true {
 		t.Fatalf("unexpected bundled plugin_install result: %v", bundledInstalled)
 	}
 
@@ -373,7 +407,7 @@ beeplayer.vfs.registerProvider({
 			t.Fatalf("expected active after plugin_activate, got %v", act)
 		}
 	}
-	listed := callMCP(t, "plugin_list", args{"category": "source", "enabled": true, "query": "Super", "includeBuiltin": false})
+	listed := callMCP(t, "plugin_list", args{"category": "source", "query": "Super", "includeBuiltin": false})
 	rawList, _ := json.Marshal(listed)
 	if !strings.Contains(string(rawList), storePluginID) {
 		t.Fatalf("plugin_list missing installed plugin: %s", rawList)
@@ -490,6 +524,15 @@ beeplayer.vfs.registerProvider({
 			t.Fatalf("catalog_detail missing %q: %s", want, rawCatDetail)
 		}
 	}
+	secondSeason := callMCP(t, "catalog_detail", args{"catalogId": catalogID, "season": 2})
+	if raw, _ := json.Marshal(secondSeason); !strings.Contains(string(raw), `"path":"season-2/ep/1"`) {
+		t.Fatalf("catalog_detail did not forward season: %s", raw)
+	}
+	matching := callMCP(t, "media_search", args{"titles": []args{{"title": "Found star", "aliases": []string{"star"}, "kind": "series", "year": 2024}}, "sourceIds": []string{sourceID, "missing"}})
+	if raw, _ := json.Marshal(matching); !strings.Contains(string(raw), `"availability":"catalog"`) ||
+		!strings.Contains(string(raw), `"status":"unavailable"`) || !strings.Contains(string(raw), "beeplayer://detail?") {
+		t.Fatalf("unexpected search source results: %s", raw)
+	}
 	delSrc := callMCP(t, "plugin_source_delete", args{"sourceId": sourceID})
 	if delSrc["deleted"] != true {
 		t.Fatalf("unexpected plugin_source_delete: %v", delSrc)
@@ -546,20 +589,16 @@ beeplayer.vfs.registerProvider({
 		t.Fatalf("unexpected plugin_danmaku_query fetch: %s", raw)
 	}
 
-	// 8. Lifecycle: disable, enable, activate, uninstall (and protect built-ins).
-	disabled := callMCP(t, "plugin_disable", args{"pluginId": storePluginID})
-	if disabled["enabled"] != false {
-		t.Fatalf("expected enabled=false, got %v", disabled)
-	}
-	enabled := callMCP(t, "plugin_enable", args{"pluginId": storePluginID, "activate": true})
-	if enabled["enabled"] != true || enabled["state"] != string(plugin.StateActive) {
-		t.Fatalf("expected active after enable, got %v", enabled)
+	// An installed plugin can be activated and uninstalled. Native sources stay installed.
+	activated := callMCP(t, "plugin_activate", args{"pluginId": storePluginID})
+	if activated["state"] != string(plugin.StateActive) {
+		t.Fatalf("expected active after activation, got %v", activated)
 	}
 	uninstalled := callMCP(t, "plugin_uninstall", args{"pluginId": storePluginID})
 	if uninstalled["uninstalled"] != true {
 		t.Fatalf("unexpected plugin_uninstall: %v", uninstalled)
 	}
-	callMCPExpectErr(t, "plugin_uninstall", args{"pluginId": plugin.StudioID}, plugin.ERR_PERMISSION_MISSING)
+	callMCPExpectErr(t, "plugin_uninstall", args{"pluginId": "io.beeplayer.source.local"}, plugin.ERR_PERMISSION_MISSING)
 
 	// 9. Dev Mode gated scaffold -> check -> test -> pack -> local install!
 	scaffoldDir := filepath.Join(t.TempDir(), "fresh-plugin")
@@ -584,8 +623,44 @@ beeplayer.vfs.registerProvider({
 	if packed["ok"] != true || packed["bytes"].(float64) <= 0 {
 		t.Fatalf("unexpected plugin_pack: %v", packed)
 	}
-	localInst := callMCP(t, "plugin_install", args{"path": packedOut})
-	if localInst["pluginId"] != "dev.beeplayer.fresh-plugin" || localInst["enabled"] != true {
+	localInst := installReviewed(args{"path": packedOut})
+	if localInst["pluginId"] != "dev.beeplayer.fresh-plugin" || localInst["installed"] != true {
 		t.Fatalf("unexpected local plugin_install: %v", localInst)
+	}
+}
+
+func TestPluginStoreCategoryFilters(t *testing.T) {
+	a := newV2App(t, t.TempDir())
+	// Store queries show a single primary category per entry. Existing clients
+	// asking for source should still receive all four kinds of connectors.
+	for cat, want := range map[string]int{"media-server": 4, "nas": 9, "cloud": 8, "online": 5, "scraper": 9, "subtitle": 7, "playback": 6, "source": 26} {
+		params, err := json.Marshal(map[string]string{"category": cat})
+		checkPluginE2E(t, err)
+		got, err := a.mcpPluginStoreList(t.Context(), ipc.DevRequest{Params: params})
+		checkPluginE2E(t, err)
+		rows := got.(desktopRow)["entries"].([]desktopRow)
+		if len(rows) != want {
+			t.Errorf("%s lists %d plugins, want %d", cat, len(rows), want)
+		}
+		for _, row := range rows {
+			if cat != "source" && row["category"] != cat {
+				t.Errorf("%s returned %s", cat, row["category"])
+			}
+		}
+	}
+
+	// An existing installed NAS package is visible in both old and new APIs.
+	const id = "io.beeplayer.source.ugreen"
+	_, err := sourceplugin.Store().InstallBundled(t.Context(), id, a.Plugins)
+	checkPluginE2E(t, err)
+	for cat, want := range map[string]int{"source": 1, "nas": 1, "media-server": 0, "cloud": 0} {
+		params, err := json.Marshal(map[string]string{"category": cat})
+		checkPluginE2E(t, err)
+		got, err := a.devCall(t.Context(), ipc.DevRequest{Method: "ps", PluginID: id, Params: params})
+		checkPluginE2E(t, err)
+		rows := got.([]desktopRow)
+		if len(rows) != want || (want == 1 && rows[0]["category"] != "nas") {
+			t.Errorf("installed %s filter returned %+v", cat, rows)
+		}
 	}
 }

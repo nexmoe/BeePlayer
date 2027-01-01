@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +33,7 @@ type pluginBinding struct {
 type pluginHostsV2 struct {
 	a            *Application
 	mu           sync.RWMutex
+	updates      sync.WaitGroup
 	nativeReady  atomic.Bool
 	dark         atomic.Bool
 	framePending atomic.Bool
@@ -61,11 +61,13 @@ func (a *Application) initPluginUI() {
 	h := &pluginHostsV2{a: a, stages: map[string]*pluginui.StageState{}, native: map[string]*mygo.Window{}, ctx: ctx, cancel: cancel}
 	a.pluginHosts = h
 	a.PluginWindows = pluginui.NewWindowManager(h.createWindow)
+	h.bindPluginAppearance()
 	h.off = append(h.off, a.PluginThemes.Subscribe(h.themeChanged))
 }
 
 func (h *pluginHostsV2) stop() {
 	h.cancel()
+	h.updates.Wait()
 	h.a.PluginSDUI.Flush()
 	for _, off := range h.off {
 		off()
@@ -76,6 +78,9 @@ func (h *pluginHostsV2) stop() {
 }
 
 func (h *pluginHostsV2) wire(o *plugin.InstanceOptions) {
+	o.ExtensionVersions = h.a.extensionInventory()
+	o.RequestCapability = h.requestCapability
+	o.ReviewPermissions = h.reviewPermissions
 	o.Static = h
 	o.UI = h
 	o.Windows = h
@@ -271,23 +276,15 @@ func (h *pluginHostsV2) RegisterStatic(m plugin.Manifest) (release func(), err e
 		}
 	}
 	for _, t := range c.Themes {
-		preset := pluginui.ThemePreset{PluginID: id, ID: cmp.Or(t.ID, t.Name), Label: cmp.Or(t.Label, t.Title, t.Name, t.ID), Base: t.Base}
+		preset := pluginui.ThemePreset{PluginID: id, ID: cmp.Or(t.ID, t.Name), Label: cmp.Or(t.Label, t.Title, t.Name, t.ID), Base: t.Base, Tokens: t.Tokens, Layout: t.Layout}
 		if t.File != "" {
 			file, e := h.asset(id, t.File)
 			if e != nil {
 				return release, e
 			}
-			var doc struct {
-				Tokens map[string]string `json:"tokens"`
-			}
-			if e = json.Unmarshal(file, &doc); e != nil {
+			preset.Tokens, e = pluginui.DecodeThemeTokens(file, t.Tokens)
+			if e != nil {
 				return release, e
-			}
-			preset.Tokens = doc.Tokens
-			if preset.Tokens == nil {
-				if e = json.Unmarshal(file, &preset.Tokens); e != nil {
-					return release, e
-				}
 			}
 		}
 		off, e := h.addTheme(call, preset)
@@ -307,12 +304,7 @@ func (h *pluginHostsV2) asset(id, name string) ([]byte, error) {
 	if p == nil {
 		return nil, fs.ErrNotExist
 	}
-	root, e := os.OpenRoot(p.Root)
-	if e != nil {
-		return nil, e
-	}
-	defer root.Close()
-	return root.ReadFile(strings.TrimPrefix(name, "@plugin/"))
+	return p.ReadAsset(strings.TrimPrefix(name, "@plugin/"))
 }
 
 func (h *pluginHostsV2) cleanup(id string) {
@@ -359,7 +351,28 @@ func (h *pluginHostsV2) UI(ctx context.Context, c plugin.HostCall) (plugin.HostR
 	spec := object(first)
 	id := cmp.Or(str(first), str(spec["id"]), str(spec["surfaceId"]))
 	switch c.Method {
+	case "ui.getLayout":
+		return result(h.a.PluginThemes.Layout(), nil)
+	case "ui.setLayout", "ui.resetLayout":
+		var layout pluginui.Layout
+		if c.Method == "ui.setLayout" {
+			if err := decode(first, &layout); err != nil {
+				return result(nil, err)
+			}
+		}
+		return result(nil, h.a.PluginThemes.SetLayout(h.appearanceKey(c), layout))
 	case "ui.render", "ui.patch":
+		// A sidebar can have one independent instance for each open player.
+		// Other surfaces (e.g. Home) remain shared across all windows.
+		if c.Instance != "" && c.Instance != "global" && id != "" {
+			for _, slot := range h.list(c.PluginID, "slot") {
+				m := slot.data.(pluginui.SlotMutation)
+				if m.SlotID == pluginui.SlotMainSidebarTabs && m.Surface.SurfaceID == id {
+					id = pluginui.PlayerSidebarID(id, c.Instance)
+					break
+				}
+			}
+		}
 		h.layerMu.Lock()
 		defer h.layerMu.Unlock()
 		var err error
@@ -525,7 +538,7 @@ func (a *Application) onPluginAction(ev pluginui.ActionEvent) {
 func (a *Application) pluginActionFor(label string) func(pluginui.ActionEvent) {
 	return func(ev pluginui.ActionEvent) {
 		ev.TraceID = plugin.NewTraceID()
-		go a.pluginHosts.dispatch(a.pluginHosts.ctx, ev, label)
+		go a.pluginHosts.dispatch(plugin.WithUserGesture(a.pluginHosts.ctx), ev, label)
 	}
 }
 
@@ -561,7 +574,7 @@ func (h *pluginHostsV2) dispatch(ctx context.Context, ev pluginui.ActionEvent, l
 	if b == nil {
 		return nil, fmt.Errorf("no handler for %s", ev.Action)
 	}
-	return b.invoke(ctx, map[string]any{"pluginId": id, "action": ev.Action, "surfaceId": ev.SurfaceID, "payload": ev.Payload, "traceId": ev.TraceID})
+	return b.invoke(ctx, map[string]any{"pluginId": id, "action": ev.Action, "surfaceId": ev.SurfaceID, "payload": ev.Payload, "traceId": ev.TraceID, "playerLabel": label})
 }
 
 // MyGo signals belong to the UI thread. Queue work instead of synchronously

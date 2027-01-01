@@ -136,7 +136,7 @@ func (q *workPlaylist) fill(ctx context.Context, a *Application, w *library.Work
 			continue
 		}
 		if row := q.idx.itemByID[id]; row != nil {
-			for _, e := range q.idx.episodes[id] {
+			for _, e := range q.idx.seriesEpisodes(id) {
 				if !missing(detailEpisodeNumber{e.SeasonNum, e.EpisodeNum}) {
 					continue
 				}
@@ -201,7 +201,7 @@ func (q *workPlaylist) build(ctx context.Context, a *Application, season int) ([
 	if !slices.ContainsFunc(q.rows, func(r workQueueRow) bool { return r.current }) {
 		return nil, -1
 	}
-	if w := q.idx.works[q.alias]; w != nil && w.Item.Kind == "series" {
+	if w := q.idx.fullWork(q.alias); w != nil && w.Item.Kind == "series" {
 		q.fill(ctx, a, w, season)
 		language := a.scrapeLanguage()
 		for _, e := range w.Episodes {

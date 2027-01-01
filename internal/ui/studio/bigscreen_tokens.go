@@ -9,17 +9,84 @@ import (
 )
 
 // BigScreenFocusTransition is the shared Apple TV-style spring transition for
-// 10-foot focus lift, ring, and high-contrast pill transitions.
+// 10-foot focus lift, ring, shadow, and high-contrast pill transitions.
 var BigScreenFocusTransition = &ui.Transition{
 	Animation: ui.Animation{
 		Spring: ui.SpringOptions{
-			Duration: 220 * time.Millisecond,
+			Duration: 150 * time.Millisecond,
 			Bounce:   0.08,
 		},
 		Oklab: true,
 	},
 	Colors: true,
+	Shadow: true,
 	Pose:   true,
+}
+
+// BigScreenDrawerTransition drives the TV sidebar drawer surface gliding in
+// and out when entering or leaving the sidebar rail.
+var BigScreenDrawerTransition = &ui.Transition{
+	Animation: ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 220 * time.Millisecond,
+			Bounce:   0,
+		},
+		Oklab: true,
+	},
+	ExitDuration: 150 * time.Millisecond,
+	ExitEase:     ui.CubicBezier(0.32, 0.72, 0, 1),
+	Pose:         true,
+	Colors:       true,
+	Shadow:       true,
+	Opacity:      true,
+}
+
+// BigScreenDrawerLabelTransition fades and slides TV sidebar item labels in and
+// out as the drawer expands or collapses.
+var BigScreenDrawerLabelTransition = &ui.Transition{
+	Animation: ui.Animation{
+		Duration: 180 * time.Millisecond,
+		Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
+	},
+	ExitDuration: 110 * time.Millisecond,
+	ExitEase:     ui.EaseOut,
+	Opacity:      true,
+	Pose:         true,
+}
+
+// BigScreenPageTransition smoothly reveals a destination or tab view in Big Screen mode.
+var BigScreenPageTransition = &ui.Transition{
+	Animation: ui.Animation{
+		Duration: 220 * time.Millisecond,
+		Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
+		Oklab:    true,
+	},
+	Opacity: true,
+	Pose:    true,
+}
+
+// BigScreenOverlayTransition animates full-screen and floating Big Screen overlays
+// such as TV Search and the floating glyph legend bar.
+var BigScreenOverlayTransition = &ui.Transition{
+	Animation: ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 220 * time.Millisecond,
+			Bounce:   0,
+		},
+		Oklab: true,
+	},
+	ExitDuration: 150 * time.Millisecond,
+	ExitEase:     ui.CubicBezier(0.32, 0.72, 0, 1),
+	Opacity:      true,
+	Pose:         true,
+}
+
+var bigScreenFocusRingTransition = &ui.Transition{
+	Animation: ui.Animation{
+		Duration: 130 * time.Millisecond,
+		Ease:     ui.EaseOut,
+	},
+	Opacity: true,
 }
 
 // TypeTokens defines the semantic typography ramp in points (pt).
@@ -88,8 +155,6 @@ type CardTokens struct {
 }
 
 // FocusTokens defines 10-foot focus visuals and elevation.
-// Cards lift vertically (LiftY) without horizontal scaling so card #0 stays
-// laser-flush with PagePadX.
 type FocusTokens struct {
 	RingWidth   float32
 	LiftY       float32
@@ -125,12 +190,20 @@ type SettingsTokens struct {
 
 // GlyphPillTokens defines the floating bottom-right controller/remote glyph legend pill.
 type GlyphPillTokens struct {
+	KeySize       float32
 	Height        float32
 	KeyFontSize   float32
 	LabelFontSize float32
 	PadX          float32
 	Right         float32
 	Bottom        float32
+}
+
+// TVPromptInset leaves room for the floating key hints and a focus ring.
+// Use it inside scrolling content, never to shorten the viewport.
+func TVPromptInset() float32 {
+	gp := BigScreenLayoutTokens(0).GlyphPill
+	return gp.Height + gp.Bottom + 8
 }
 
 // LayoutTokens is the single source of truth for BeePlayer's Desktop and 10-Foot Big Screen
@@ -248,27 +321,18 @@ func DesktopLayoutTokens() LayoutTokens {
 // design token system inspired by Apple tvOS HIG.
 func BigScreenLayoutTokens(viewportW float32) LayoutTokens {
 	const (
-		railW   float32 = 104
+		railW   float32 = 120
 		padX    float32 = 48
 		cardGap float32 = 24
 	)
 
-	posterW := float32(224)
-	if viewportW > 0 {
-		avail := viewportW - railW - 2*padX
-		if avail < 640 {
-			avail = 640
-		}
-		// Target 4–5 bold 2:3 posters per row, scaling smoothly in [212..244] DIP.
-		computed := float32(math.Round(float64((avail - 4*cardGap) / 5.0)))
-		if computed < 212 {
-			posterW = 212
-		} else if computed > 244 {
-			posterW = 244
-		} else {
-			posterW = computed
-		}
+	if viewportW <= 0 {
+		viewportW = tvReferenceWidth
 	}
+	// Fit five columns on a standard TV. Round down so the grid still
+	// fits all five tracks at fractional host scaling factors.
+	avail := viewportW - railW - 2*padX
+	posterW := min(248, max(212, float32(math.Floor(float64((avail-4*cardGap)/5)))))
 
 	spotlightH := posterW * 1.5
 	spotlightActiveW := float32(math.Round(float64(spotlightH) * 16.0 / 9.0))
@@ -276,14 +340,14 @@ func BigScreenLayoutTokens(viewportW float32) LayoutTokens {
 	return LayoutTokens{
 		BigScreen: true,
 		Type: TypeTokens{
-			DisplayHero:  56,
-			PageTitle:    34,
-			SectionTitle: 26,
-			CardTitle:    20,
-			Body:         18,
-			Control:      18,
-			Meta:         16,
-			Badge:        14,
+			DisplayHero:  60,
+			PageTitle:    38,
+			SectionTitle: 30,
+			CardTitle:    23,
+			Body:         21,
+			Control:      21,
+			Meta:         18,
+			Badge:        16,
 		},
 		Space: SpaceTokens{
 			PagePadX:         padX, // 48 — single alignment axis
@@ -296,31 +360,31 @@ func BigScreenLayoutTokens(viewportW float32) LayoutTokens {
 			ShelfBleedBottom: 28,
 		},
 		Rail: RailTokens{
-			Width:           railW, // 104 fixed
-			TileSize:        62,
-			IconSize:        28,
+			Width:           railW,
+			TileSize:        72,
+			IconSize:        36,
 			Radius:          9999,
-			Gap:             12,
+			Gap:             10,
 			FooterPadBottom: 24,
-			TooltipFontSize: 17,
+			TooltipFontSize: 23,
 		},
 		Chrome: ChromeTokens{
-			HeaderHeight:       60,
-			CircleBtnSize:      50,
-			CircleBtnIcon:      22,
-			SearchHeight:       50,
-			SearchWidth:        360,
-			TabPlatterHeight:   54,
-			TabPillHeight:      44,
-			TabPillPadX:        22,
-			UnderlineTabHeight: 52,
-			UnderlineTabGap:    32,
-			CTAHeight:          56,
-			RowMinHeight:       60,
+			HeaderHeight:       68,
+			CircleBtnSize:      58,
+			CircleBtnIcon:      28,
+			SearchHeight:       58,
+			SearchWidth:        314,
+			TabPlatterHeight:   60,
+			TabPillHeight:      50,
+			TabPillPadX:        18,
+			UnderlineTabHeight: 58,
+			UnderlineTabGap:    8,
+			CTAHeight:          64,
+			RowMinHeight:       72,
 		},
 		Card: CardTokens{
 			PosterWidth:        posterW,
-			VideoWidth:         340,
+			VideoWidth:         376,
 			SpotlightActiveW:   spotlightActiveW,
 			SpotlightInactiveW: posterW,
 			SpotlightH:         spotlightH,
@@ -329,40 +393,41 @@ func BigScreenLayoutTokens(viewportW float32) LayoutTokens {
 			Radius:             14,
 		},
 		Focus: FocusTokens{
-			RingWidth:   2.0,
+			RingWidth:   3,
 			LiftY:       -4,
 			ShadowY:     16,
 			ShadowBlur:  38,
 			ShadowAlpha: 0.58,
 		},
 		OSC: OSCTokens{
-			PlayBtnSize:     60,
-			BtnSize:         48,
-			TimeFontSize:    20,
-			ChapterFontSize: 18,
+			PlayBtnSize:     66,
+			BtnSize:         52,
+			TimeFontSize:    21,
+			ChapterFontSize: 19,
 			ScrubberIdleH:   6,
 			ScrubberFocusH:  11,
-			PadX:            48,
+			PadX:            padX,
 			PadBottom:       34,
 		},
 		Settings: SettingsTokens{
-			SidebarWidth:      300,
-			PageTitleFontSize: 34,
-			SectionFontSize:   24,
-			TitleFontSize:     20,
-			DescFontSize:      16,
+			SidebarWidth:      318,
+			PageTitleFontSize: 38,
+			SectionFontSize:   26,
+			TitleFontSize:     22,
+			DescFontSize:      18,
 			RowMinHeight:      64,
 			RowPadV:           16,
 			PadX:              48,
 			PadY:              24,
 		},
 		GlyphPill: GlyphPillTokens{
-			Height:        42,
-			KeyFontSize:   14,
-			LabelFontSize: 15,
+			KeySize:       30,
+			Height:        50,
+			KeyFontSize:   15,
+			LabelFontSize: 16,
 			PadX:          18,
-			Right:         36,
-			Bottom:        22,
+			Right:         40,
+			Bottom:        24,
 		},
 	}
 }
@@ -377,7 +442,8 @@ func ResolveLayoutTokens(bigScreen bool, viewportW float32) LayoutTokens {
 
 // BigScreenFocusRingOverlayWidth is the crisp border thickness drawn by the
 // single PassThrough focus ring overlay on 10-foot media cards.
-const BigScreenFocusRingOverlayWidth float32 = 2.5
+const BigScreenFocusRingOverlayWidth float32 = 3
+const BigScreenFocusScale float32 = 1.04
 
 // SuppressFocusRingTheme returns a shallow copy of base with Focus set to
 // s.Transparent when bigScreen is true, so MyGo's built-in automatic focus ring
@@ -407,6 +473,8 @@ func RenderBigScreenFocusRingOverlay(visible func() bool, radius func() float32,
 				s.Insets(0),
 				s.ZIndex(6),
 				s.BorderWidth(BigScreenFocusRingOverlayWidth),
+				ui.Animate(bigScreenFocusRingTransition),
+				s.Enter(s.Opacity(0)),
 				s.Dynamic(func() s.Attr {
 					r := float32(14)
 					if radius != nil {
@@ -425,17 +493,15 @@ func RenderBigScreenFocusRingOverlay(visible func() bool, radius func() float32,
 	})
 }
 
-// BigScreenFocusCardLiftAttr returns the vertical focus lift (Y = LiftY) for
-// a card button wrapper in Big Screen mode without horizontal scaling so card #0
-// remains laser-flush with PagePadX.
+// BigScreenFocusCardLiftAttr enlarges the artwork within the shelf bleed.
 func BigScreenFocusCardLiftAttr(tk LayoutTokens, focused bool) s.Attr {
 	if !tk.BigScreen {
 		return s.Attr{}
 	}
 	if !focused {
-		return s.Y(0)
+		return s.Of(s.Y(0), s.Scale(1))
 	}
-	return s.Y(tk.Focus.LiftY)
+	return s.Of(s.Y(tk.Focus.LiftY), s.Scale(BigScreenFocusScale))
 }
 
 // BigScreenFocusRingColor returns the crisp luminous focus ring color for 10-foot viewing.
@@ -443,7 +509,7 @@ func BigScreenFocusRingColor(sc Colors) s.Color {
 	if !sc.Dark {
 		return sc.Brand.Alpha(0.88)
 	}
-	return s.RGBA(255, 255, 255, 0.85)
+	return s.RGBA(255, 255, 255, 1)
 }
 
 // BigScreenFocusShadow returns the deep clean ambient cinema elevation shadow
@@ -461,7 +527,6 @@ func BigScreenFocusShadow(sc Colors, tk LayoutTokens) s.Attr {
 
 // BigScreenFocusCardActiveAttrs returns the unwrapped focus ring, vertical lift, and
 // ambient cinema shadow attributes for cards whose focus state is tracked via a signal.
-// Uses vertical LiftY only (no horizontal scaling) so card #0 stays laser-flush with PagePadX.
 func BigScreenFocusCardActiveAttrs(sc Colors, tk LayoutTokens) s.Attr {
 	if !tk.BigScreen {
 		return s.Attr{}
@@ -495,20 +560,20 @@ func BigScreenFocusPillActiveAttrs(sc Colors, tk LayoutTokens) s.Attr {
 		return s.Of(
 			s.Background(sc.Brand.Alpha(0.14)),
 			s.TextColor(sc.TextPrimary),
-			s.BorderWidth(1.5),
+			s.BorderWidth(tk.Focus.RingWidth),
 			s.BorderColor(sc.Brand),
 			s.Y(-1.5),
-			s.Scale(1.0),
+			s.Scale(1.025),
 			s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.14)}),
 		)
 	}
 	return s.Of(
 		s.Background(s.RGBA(255, 255, 255, 0.22)),
 		s.TextColor(s.Hex("#FFFFFF")),
-		s.BorderWidth(1.5),
+		s.BorderWidth(tk.Focus.RingWidth),
 		s.BorderColor(s.RGBA(255, 255, 255, 0.72)),
 		s.Y(-1.5),
-		s.Scale(1.0),
+		s.Scale(1.025),
 		s.Shadow(s.BoxShadow{Y: 8, Blur: 22, Color: s.RGBA(0, 0, 0, 0.42)}),
 	)
 }
@@ -520,6 +585,14 @@ func BigScreenFocusPillAttr(sc Colors, tk LayoutTokens) s.Attr {
 		return s.Attr{}
 	}
 	return s.Focused(BigScreenFocusPillActiveAttrs(sc, tk))
+}
+
+// Header controls scale in place so focus never shifts the row's centerline.
+func BigScreenHeaderFocusAttr(sc Colors, tk LayoutTokens) s.Attr {
+	if !tk.BigScreen {
+		return s.Attr{}
+	}
+	return s.Focused(BigScreenFocusPillActiveAttrs(sc, tk), s.Y(0))
 }
 
 // BigScreenFocusPrimaryCTAAttr returns the focused elevation treatment for already-solid
@@ -536,7 +609,7 @@ func BigScreenFocusPrimaryCTAAttr(sc Colors, tk LayoutTokens) s.Attr {
 	}
 	return s.Focused(
 		s.Y(-2),
-		s.Scale(1.02),
+		s.Scale(BigScreenFocusScale),
 		s.Shadow(
 			s.BoxShadow{Y: 10, Blur: 28, Color: ambient},
 			s.BoxShadow{Y: 0, Blur: 20, Color: sc.Brand.Alpha(0.45)},

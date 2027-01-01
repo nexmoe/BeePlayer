@@ -47,6 +47,9 @@ func (w *SettingsWindow) buildPageGeneral() *Page {
 			},
 		},
 	}
+	if w.deps.PluginThemes != nil {
+		sections[0].Items = append(sections[0].Items, CardBreak(), w.pluginStylesSwitch(), w.pluginThemePicker())
+	}
 	if config.CloudSyncFeatureEnabled {
 		sections = append(sections, w.buildSyncSections()...)
 	}

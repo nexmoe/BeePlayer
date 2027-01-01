@@ -191,15 +191,15 @@ func TestCompatPluginRecovery(t *testing.T) {
 		dir := t.TempDir()
 		const broken = "org.example.throwing"
 		installV2(t, dir, broken, false, map[string]any{}, "throw new Error('fixture fault')")
-		installV2(t, dir, id, false, map[string]any{}, "globalThis.status='ready'")
+		archive := packTestBeePlugin(t, id, "Healthy plugin", "1.0.0", "globalThis.status='ready'")
 		a := v2App(t, dir)
 		// When activation fails, the host marks only that plugin as faulted.
-		if err := a.Plugins.Enable(broken); err == nil || !strings.Contains(err.Error(), "fixture fault") || a.Plugins.State(broken) != plugin.StateFaulted || a.Plugins.GlobalInstance(broken) != nil {
+		if err := a.Plugins.PrepareInstalled(broken); err == nil || !strings.Contains(err.Error(), "fixture fault") || a.Plugins.State(broken) != plugin.StateFaulted || a.Plugins.GlobalInstance(broken) != nil {
 			t.Fatalf("fault isolation: state=%s err=%v", a.Plugins.State(broken), err)
 		}
 		// Then each generation starts cleanly, and every retired runtime refuses work.
 		for i := range 25 {
-			if err := a.Plugins.Enable(id); err != nil {
+			if _, err := a.Plugins.InstallPackage(archive); err != nil {
 				t.Fatal(err)
 			}
 			inst := a.Plugins.GlobalInstance(id)
@@ -217,10 +217,10 @@ func TestCompatPluginRecovery(t *testing.T) {
 					t.Fatalf("runtime did not recover: %v, %v", v, err)
 				}
 			}
-			if err := a.Plugins.Disable(id); err != nil {
+			if err := a.Plugins.Uninstall(id); err != nil {
 				t.Fatal(err)
 			}
-			if a.Plugins.GlobalInstance(id) != nil || a.Plugins.StateHub(id) != nil || a.Plugins.State(id) != plugin.StateDisabled {
+			if a.Plugins.GlobalInstance(id) != nil || a.Plugins.StateHub(id) != nil || a.Plugins.Plugin(id) != nil {
 				t.Fatalf("cycle %d retained an instance", i)
 			}
 			if _, err := inst.Eval("status"); err == nil || !strings.Contains(err.Error(), "closed") {

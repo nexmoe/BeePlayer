@@ -1,8 +1,8 @@
 package components
 
 import (
-	"fmt"
 	"math"
+	"strconv"
 )
 
 func FormatPlaybackTime(sec float64, includeHours, milliseconds bool) string {
@@ -16,14 +16,17 @@ func FormatPlaybackTime(sec float64, includeHours, milliseconds bool) string {
 		total, millis = ticks/1000, ticks%1000
 	}
 	hours, minutes, seconds := total/3600, total%3600/60, total%60
-	var text string
+	var buf [32]byte
+	b := buf[:0]
 	if includeHours || hours > 0 {
-		text = fmt.Sprintf("%d:%02d:%02d", hours, minutes, seconds)
+		b = strconv.AppendInt(b, hours, 10)
+		b = append(b, ':', byte('0'+minutes/10), byte('0'+minutes%10), ':', byte('0'+seconds/10), byte('0'+seconds%10))
 	} else {
-		text = fmt.Sprintf("%d:%02d", minutes, seconds)
+		b = strconv.AppendInt(b, minutes, 10)
+		b = append(b, ':', byte('0'+seconds/10), byte('0'+seconds%10))
 	}
 	if milliseconds {
-		text += fmt.Sprintf(".%03d", millis)
+		b = append(b, '.', byte('0'+millis/100), byte('0'+(millis/10)%10), byte('0'+millis%10))
 	}
-	return text
+	return string(b)
 }

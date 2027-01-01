@@ -64,10 +64,23 @@ func (w *WelcomeWindow) partitionDownloadTasks() (active, completed, failed []Do
 	return active, completed, failed, totalOfflineBytes, firstLocalPath
 }
 
+// A task update must not unmount the menu being operated. Resume the
+// latest progress snapshot as soon as that menu closes.
+func (w *WelcomeWindow) downloadProgress() *ui.Memo[uint64] {
+	last := w.progressRev.Peek()
+	return ui.NewMemo(func() uint64 {
+		if menu := w.tvPopup.Get(); menu == nil || !menu.Get() {
+			last = w.progressRev.Get()
+		}
+		return last
+	})
+}
+
 func (w *WelcomeWindow) renderDownloadsHeaderRight(colors func() studio.Colors) {
+	progress := w.downloadProgress()
 	ui.Dynamic(func() {
 		_ = w.dataRev.Get()
-		_ = w.progressRev.Get()
+		_ = progress.Get()
 		_, completed, failed, totalOfflineBytes, firstLocalPath := w.partitionDownloadTasks()
 		if len(completed) == 0 && len(failed) == 0 {
 			return
@@ -130,11 +143,10 @@ func (w *WelcomeWindow) renderDownloadsHeaderRight(colors func() studio.Colors) 
 				)
 				if firstLocalPath != "" {
 					revealPath := firstLocalPath
-					ui.ButtonBase().
+					w.tvButton("header:downloads-storage", func() { w.triggerReveal(revealPath) }).
 						FocusRing(false).
 						Label("Downloads Storage Summary").
 						Tooltip(i18n.T("welcome.downloads.reveal")).
-						OnClick(func() { w.triggerReveal(revealPath) }).
 						Style(pillStyle, s.Cursor(s.CursorPointer)).
 						Children(func() {
 							ui.Text(storageText).Role(ui.RoleNone).Style(textStyle)
@@ -152,19 +164,15 @@ func (w *WelcomeWindow) renderDownloadsHeaderRight(colors func() studio.Colors) 
 			if len(failed) > 0 {
 				failedTasks := append([]DownloadTaskView(nil), failed...)
 				clearLabel := i18n.T("welcome.downloads.clearFailed")
-				ui.ButtonBase().
-					FocusRing(false).
-					Label(clearLabel).
-					Tooltip(clearLabel).
-					OnClick(func() {
-						if w.deps.Downloads == nil {
-							return
-						}
-						for _, ft := range failedTasks {
-							_ = w.deps.Downloads.Delete(ft.ID)
-						}
-						w.Refresh()
-					}).
+				w.meClearButton("clear-failed", clearLabel, colors, func() {
+					if w.deps.Downloads == nil {
+						return
+					}
+					for _, ft := range failedTasks {
+						_ = w.deps.Downloads.Delete(ft.ID)
+					}
+					w.Refresh()
+				}).FocusRing(false).Tooltip(clearLabel).
 					Style(
 						s.BorderWidth(0),
 						s.Align(s.Center),
@@ -214,11 +222,28 @@ func (w *WelcomeWindow) renderDownloadsHeaderRight(colors func() studio.Colors) 
 }
 
 func (w *WelcomeWindow) renderMeDownloadsContent(viewCtx context.Context, colors func() studio.Colors) {
-	_ = w.dataRev.Get()
-	_ = w.progressRev.Get()
+	progress := w.downloadProgress()
+	ui.Dynamic(func() {
+		_ = w.dataRev.Get()
+		_ = progress.Get()
+		w.renderDownloadTasks(viewCtx, colors)
+	})
+}
+
+func (w *WelcomeWindow) renderDownloadTasks(viewCtx context.Context, colors func() studio.Colors) {
 	active, completed, failed, _, _ := w.partitionDownloadTasks()
+	w.bindAgentPage(NavMe, func(fields map[string]any) {
+		fields["active"], fields["completed"], fields["failed"] = len(active), len(completed), len(failed)
+		var tasks []map[string]any
+		for _, group := range [][]DownloadTaskView{active, completed, failed} {
+			for _, task := range group[:min(len(group), 8-len(tasks))] {
+				tasks = append(tasks, map[string]any{"title": agentText(task.Title), "state": task.State, "percent": int(task.ProgressRatio() * 100)})
+			}
+		}
+		fields["firstTasks"] = tasks
+	})
 	if len(active) == 0 && len(completed) == 0 && len(failed) == 0 {
-		emptystate.Render(emptystate.Config{
+		w.renderEmptyState(emptystate.Config{
 			Label:        "Downloads Empty Card",
 			FillHeight:   true,
 			Illustration: emptystate.DownloadIllustration(),
@@ -373,11 +398,12 @@ func (w *WelcomeWindow) meActiveDownloadCard(viewCtx context.Context, task Downl
 	mediaID := task.MediaID
 	state := task.State
 	w.renderMeMediaCard(meMediaCardConfig{
-		Label:           task.Title,
-		Tooltip:         task.Title,
-		ThumbLabel:      "Download Thumb " + task.Title,
-		TitleLabel:      "Download Title " + task.Title,
-		ShowPlayOverlay: false,
+		FocusID:    "download:" + task.ID,
+		Label:      task.Title,
+		Tooltip:    task.Title,
+		ThumbLabel: "Download Thumb " + task.Title,
+		TitleLabel: "Download Title " + task.Title,
+		DetailID:   mediaID,
 		OnClick: func(ui.Element) {
 			if mediaID != "" {
 				w.OpenDetail(mediaID)
@@ -459,13 +485,19 @@ func (w *WelcomeWindow) meCompletedDownloadCard(viewCtx context.Context, task Do
 
 	playURL := task.PlayURL
 	localPath := task.LocalPath
+	var playLabel string
+	if playURL != "" || localPath != "" {
+		playLabel = i18n.T("welcome.downloads.play")
+	}
 	w.renderMeMediaCard(meMediaCardConfig{
+		FocusID:          "download:" + task.ID,
 		Label:            i18n.T("welcome.downloads.play") + " " + task.Title,
 		Tooltip:          i18n.T("welcome.downloads.play"),
 		ThumbLabel:       "Download Thumb " + task.Title,
 		TitleLabel:       "Download Title " + task.Title,
 		PlayOverlayLabel: "Download Play Overlay " + task.Title,
-		ShowPlayOverlay:  playURL != "" || localPath != "",
+		PlayLabel:        playLabel,
+		DetailID:         task.MediaID,
 		OnClick: func(cardBtn ui.Element) {
 			w.capturePlayerLaunchOrigin(cardBtn, 12)
 			if playURL != "" {
@@ -529,11 +561,12 @@ func (w *WelcomeWindow) meFailedDownloadCard(viewCtx context.Context, task Downl
 
 	mediaID := task.MediaID
 	w.renderMeMediaCard(meMediaCardConfig{
-		Label:           task.Title,
-		Tooltip:         task.Title,
-		ThumbLabel:      "Download Thumb " + task.Title,
-		TitleLabel:      "Download Title " + task.Title,
-		ShowPlayOverlay: false,
+		FocusID:    "download:" + task.ID,
+		Label:      task.Title,
+		Tooltip:    task.Title,
+		ThumbLabel: "Download Thumb " + task.Title,
+		TitleLabel: "Download Title " + task.Title,
+		DetailID:   mediaID,
 		OnClick: func(ui.Element) {
 			if mediaID != "" {
 				w.OpenDetail(mediaID)

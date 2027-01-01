@@ -31,16 +31,17 @@ type catalogPageState struct {
 	facets     vfs.CatalogFacets
 }
 type catalogWall struct {
-	rev          *ui.Signal[uint64]
-	key          string
-	ctx          context.Context
-	cancel       context.CancelFunc
-	pages        []*catalogPageState
-	items        []MediaCard
-	origins      map[string][]MediaCard
-	series       map[string][]catalogSeriesEntry
-	requests     chan struct{}
-	onPageLoaded func([]MediaCard)
+	rev           *ui.Signal[uint64]
+	key           string
+	ctx           context.Context
+	cancel        context.CancelFunc
+	pages         []*catalogPageState
+	items         []MediaCard
+	filterOptions catalogFilterOptions
+	origins       map[string][]MediaCard
+	series        map[string][]catalogSeriesEntry
+	requests      chan struct{}
+	onPageLoaded  func([]MediaCard)
 }
 
 type catalogSelection struct {
@@ -114,8 +115,10 @@ func (w *WelcomeWindow) beginCatalog(targets []catalogTarget) {
 	key := i18n.Locale() + ":" + string(data)
 	if key != wall.key {
 		previous := wall.pages
+		filterOptions := wall.filterOptions
 		wall.reset()
 		wall.key = key
+		wall.filterOptions = filterOptions
 		for _, t := range targets {
 			p := &catalogPageState{target: t, seen: map[string]bool{}, ids: map[string]bool{}}
 			// Keep choices visible while a new selection loads, including empty responses.
@@ -221,7 +224,7 @@ func appendChoices[T comparable](a, b []T) []T {
 
 func (wall *catalogWall) appendPage(p *catalogPageState, page CatalogPage) {
 	if page.NextCursor != "" && (p.cursor == page.NextCursor || p.seen[page.NextCursor]) {
-		p.err = errors.New(welcomeText("Repeated page cursor", "片源重复返回同一页"))
+		p.err = errors.New(i18n.T("welcome.catalog.repeatedPage"))
 		return
 	}
 	p.seen[p.cursor] = true

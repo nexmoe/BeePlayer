@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -43,7 +44,12 @@ func newUtilitiesPageState(w *SettingsWindow) *UtilitiesPageState {
 		statusMsg:         ui.NewSignal(""),
 		statusIsErr:       ui.NewSignal(false),
 	}
-	us.RefreshStats()
+	// Defer filesystem walks across cache directories (artwork, thumbnails,
+	// subtitles, stream segments, PATH) until Storage/Advanced is opened in a
+	// live desktop session.
+	if !mygo.App.IsReady() {
+		us.RefreshStats()
+	}
 	return us
 }
 

@@ -99,7 +99,7 @@ func (w *WelcomeWindow) homeSections() (pluginui.ResolvedSlot, map[string]catalo
 	settings, _ := w.deps.Library.(interface {
 		HomeSectionSettings(provider string) map[string]any
 	})
-	for _, src := range w.catalogSources() {
+	for _, src := range w.allCatalogSources() {
 		if src.Schema.Layout == nil {
 			continue
 		}
@@ -368,7 +368,7 @@ func (w *WelcomeWindow) renderHomeLibraryShelf(viewCtx context.Context, shelf ho
 	renderItems := func(ctx context.Context, cards []MediaCard) {
 		for _, card := range cards {
 			if shelf.videoLayout {
-				w.videoRowItem(ctx, card, colors)
+				w.videoRowItem(ctx, shelf.shelfKey, card, colors)
 			} else {
 				w.posterRowItem(ctx, shelf.shelfKey, card, colors)
 			}
@@ -385,10 +385,10 @@ func (w *WelcomeWindow) renderHomeLibraryShelf(viewCtx context.Context, shelf ho
 				return s.Of(s.Gap(tk.Space.ShelfHeaderGap), s.Padding(0, homePagePadRight(), 0, homePagePadLeft()))
 			}),
 		).Children(func() {
-			w.sectionHeader(shelf.title, len(shelf.localCards), i18n.T("welcome.action.viewAll"), onViewAll, colors)
+			w.homeShelfHeader(shelf.shelfKey, shelf.title, len(shelf.localCards), i18n.T("welcome.action.viewAll"), onViewAll, colors)
 			w.renderHorizontalShelf(horizontalShelfOpts{
 				key: shelf.shelfKey, label: shelf.rowLabel, gap: 16, stepPx: stepPx, arrowTop: arrowTop, bleedUnderRail: true,
-			}, colors, func() {
+			}, w.scrollFor(NavHome), colors, func() {
 				renderItems(viewCtx, shelf.localCards[:min(len(shelf.localCards), limit)])
 			})
 		})
@@ -452,8 +452,8 @@ func (w *WelcomeWindow) renderHomeLibraryShelf(viewCtx context.Context, shelf ho
 			}),
 		).Children(func() {
 			if !hasLocal && data != nil && data.err != nil {
-				w.sectionHeader(shelf.title, 0, welcomeText("Retry", "重试"), func() { load(true) }, colors)
-				ui.Text(welcomeText("Could not load this section", "此栏目加载失败")).Style(
+				w.homeRetryHeader(shelf.shelfKey, shelf.title, func() { load(true) }, colors)
+				ui.Text(i18n.T("welcome.home.sectionError")).Style(
 					s.Dynamic(func() s.Attr {
 						fs := float32(13)
 						if tk := w.layoutTokens(); tk.BigScreen {
@@ -463,10 +463,10 @@ func (w *WelcomeWindow) renderHomeLibraryShelf(viewCtx context.Context, shelf ho
 					}))
 				return
 			}
-			w.sectionHeader(shelf.title, 0, i18n.T("welcome.action.viewAll"), onViewAll, colors)
+			w.homeShelfHeader(shelf.shelfKey, shelf.title, 0, i18n.T("welcome.action.viewAll"), onViewAll, colors)
 			w.renderHorizontalShelf(horizontalShelfOpts{
 				key: shelf.shelfKey, label: shelf.rowLabel, gap: 16, stepPx: stepPx, arrowTop: arrowTop, bleedUnderRail: true,
-			}, colors, func() {
+			}, w.scrollFor(NavHome), colors, func() {
 				if !hasLocal && data == nil {
 					for range limit {
 						ui.Box().Style(s.NoShrink(true), s.Dynamic(func() s.Attr {
@@ -556,8 +556,8 @@ func (w *WelcomeWindow) renderCatalogHomeSection(viewCtx context.Context, key st
 			}),
 		).Children(func() {
 			if data != nil && data.err != nil {
-				w.sectionHeader(row.title, 0, welcomeText("Retry", "重试"), func() { load(true) }, colors)
-				ui.Text(welcomeText("Could not load this section", "此栏目加载失败")).Style(
+				w.homeRetryHeader(key, row.title, func() { load(true) }, colors)
+				ui.Text(i18n.T("welcome.home.sectionError")).Style(
 					s.Dynamic(func() s.Attr {
 						fs := float32(13)
 						if tk := w.layoutTokens(); tk.BigScreen {
@@ -571,8 +571,8 @@ func (w *WelcomeWindow) renderCatalogHomeSection(viewCtx context.Context, key st
 			if onViewAll != nil {
 				actionLabel = i18n.T("welcome.action.viewAll")
 			}
-			w.sectionHeader(row.title, 0, actionLabel, onViewAll, colors)
-			w.renderHorizontalShelf(horizontalShelfOpts{key: key, label: "Home Catalog Row " + key, gap: 16, stepPx: 492, arrowTop: 94, bleedUnderRail: true}, colors, func() {
+			w.homeShelfHeader(key, row.title, 0, actionLabel, onViewAll, colors)
+			w.renderHorizontalShelf(horizontalShelfOpts{key: key, label: "Home Catalog Row " + key, gap: 16, stepPx: 492, arrowTop: 94, bleedUnderRail: true}, w.scrollFor(NavHome), colors, func() {
 				if data == nil {
 					for range limit {
 						ui.Box().Style(s.NoShrink(true), s.Dynamic(func() s.Attr {
@@ -657,7 +657,7 @@ func (w *WelcomeWindow) spotlightCatalogCards() []MediaCard {
 		return nil
 	}
 	_ = w.spotlightCatalogRev.Get()
-	sources := w.catalogSources()
+	sources := w.allCatalogSources()
 	if len(sources) == 0 {
 		w.spotlightCatalogMu.Lock()
 		if len(w.spotlightCatalogMap) > 0 {

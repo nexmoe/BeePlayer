@@ -13,6 +13,19 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
+type catalogFilterContext struct {
+	category             LibraryCategory
+	scope, query, locale string
+	dataRev, pluginRev   uint64
+}
+
+type catalogFilterOptions struct {
+	context    catalogFilterContext
+	choices    map[string][]string
+	years      []int
+	hasRatings bool
+}
+
 func (w *WelcomeWindow) catalogSelection(controls []catalogControl) catalogSelection {
 	sel := catalogSelection{scope: w.catalogScope.Get(), private: map[string]string{}}
 	sel.filter = w.libraryFilter.Get()
@@ -50,6 +63,10 @@ func (w *WelcomeWindow) renderCatalogGrid(ctx context.Context, rev, pRev uint64,
 	sel := w.catalogSelection(controls)
 	wall := &w.catalogWall
 	w.beginCatalog(sel.targets(bindings, q))
+	filterContext := catalogFilterContext{category: cat, scope: scope, query: q, locale: i18n.Locale(), dataRev: rev, pluginRev: pRev}
+	if wall.filterOptions.context != filterContext {
+		wall.filterOptions = catalogFilterOptions{context: filterContext, choices: make(map[string][]string)}
+	}
 
 	var extra SearchResults
 	supplemental := q != "" && cat == CategoryAll && sel.scope == "" && len(sel.private) == 0 && sel.order != SortRecentlyAdded && sel.filter == FilterAll
@@ -96,6 +113,7 @@ func (w *WelcomeWindow) renderCatalogGrid(ctx context.Context, rev, pRev uint64,
 		items = filterFacetsAndSortMedia(items, posterFilters, order)
 	}
 
+	w.bindAgentLibrary(items, sel.libraryMediaFilters, sel.order, sel.private, extra)
 	singleSource := sel.scope
 	if singleSource == "" && len(bindings) == 1 && !layout.local {
 		singleSource = bindings[0].source.ID
@@ -155,7 +173,7 @@ func (w *WelcomeWindow) renderCatalogStatus(sources []CatalogSource, colors func
 		}
 		msg := name + " · " + i18n.T("player.loading")
 		if p.err != nil {
-			msg = name + " · " + welcomeText("Could not load this page", "页面加载失败")
+			msg = name + " · " + i18n.T("welcome.catalog.pageFailed")
 		}
 		if !p.busy && p.err == nil {
 			msg = name
@@ -165,9 +183,9 @@ func (w *WelcomeWindow) renderCatalogStatus(sources []CatalogSource, colors func
 			if p.busy {
 				return
 			}
-			label := welcomeText("Load more", "加载更多")
+			label := i18n.T("welcome.catalog.loadMore")
 			if p.err != nil {
-				label = welcomeText("Retry", "重试")
+				label = i18n.T("common.retry")
 			}
 			ui.ButtonBase().FocusRing(false).Label(label + " " + name).Style(studio.SecondaryBtnStyle(colors)).OnClick(func() {
 				w.loadCatalogPage(p, p.err != nil)
@@ -179,11 +197,12 @@ func (w *WelcomeWindow) renderCatalogStatus(sources []CatalogSource, colors func
 }
 
 func (w *WelcomeWindow) catalogRows(controls []catalogControl, raw []MediaCard, sel catalogSelection, sources []CatalogSource, bindings []catalogBinding, singleSource string, search bool, colors func() studio.Colors) []libraryFacetRowSpec {
+	options := &w.catalogWall.filterOptions
 	var rows []libraryFacetRowSpec
 	var decadeRow, yearRow libraryFacetRowSpec
 	if sel.scope != "" && !slices.ContainsFunc(controls, func(c catalogControl) bool { return c.Field == "source" }) {
 		// The user must always have a way to leave an isolated, empty layout.
-		row := libraryFacetRowSpec{id: "source", label: welcomeText("Source", "来源"), selectedVal: sel.scope, options: w.sourceOptions(sources), onSelect: w.selectCatalogSource}
+		row := libraryFacetRowSpec{id: "source", label: i18n.T("welcome.catalog.source"), selectedVal: sel.scope, options: w.sourceOptions(sources), onSelect: w.selectCatalogSource}
 		rows = append(rows, row)
 	}
 	for _, c := range controls {
@@ -197,7 +216,7 @@ func (w *WelcomeWindow) catalogRows(controls []catalogControl, raw []MediaCard, 
 		case "sort":
 			row.label = firstNonEmptyStr(row.label, i18n.T("welcome.library.sortLabel"))
 			row.options = catalogSortOptions(bindings, singleSource)
-			row.defaultLabel = welcomeText("Default", "默认排序")
+			row.defaultLabel = i18n.T("welcome.catalog.defaultSort")
 			if search {
 				row.defaultLabel = i18n.T("welcome.library.sortRelevance")
 			}
@@ -228,9 +247,10 @@ func (w *WelcomeWindow) catalogRows(controls []catalogControl, raw []MediaCard, 
 				for _, p := range w.catalogWall.pages {
 					years = appendChoices(years, p.facets.Years)
 				}
-				slices.Sort(years)
-				slices.Reverse(years)
-				decadeRow, yearRow = w.libraryReleaseRows(years, sel.libraryMediaFilters)
+				options.years = appendChoices(options.years, years)
+				slices.Sort(options.years)
+				slices.Reverse(options.years)
+				decadeRow, yearRow = w.libraryReleaseRows(options.years, sel.libraryMediaFilters)
 			}
 			row = yearRow
 			if c.Field == "decade" {
@@ -239,7 +259,8 @@ func (w *WelcomeWindow) catalogRows(controls []catalogControl, raw []MediaCard, 
 			row.label = firstNonEmptyStr(c.Label, row.label)
 			row.control = c.Control
 		case "rating":
-			if sel.rating == "" && !hasLibraryRatings(raw) {
+			options.hasRatings = options.hasRatings || hasLibraryRatings(raw)
+			if sel.rating == "" && !options.hasRatings {
 				continue
 			}
 			row = w.libraryRatingRow(sel.rating)
@@ -266,10 +287,13 @@ func (w *WelcomeWindow) catalogRows(controls []catalogControl, raw []MediaCard, 
 			row.selectedVal = sel.private[c.key]
 			row.onSelect = func(v string) { w.selectCatalogField(c, v) }
 		}
-		if len(row.options) == 0 {
+		if c.Field == "genre" || c.Field == "region" || strings.HasPrefix(c.Field, "filter:") {
+			// A filtered page can omit or re-rank known options. Keep their original order.
+			choices = appendChoices(options.choices[c.key], choices)
 			if row.selectedVal != "" {
 				choices = appendChoices(choices, strings.Split(row.selectedVal, "\x00"))
 			}
+			options.choices[c.key] = choices
 			for _, v := range choices {
 				label := v
 				if c.Field == "region" {

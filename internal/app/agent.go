@@ -15,6 +15,8 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/harness"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/logger"
+	"github.com/nexmoe/BeePlayer/internal/plugincmd"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
 )
 
 type agentSecrets struct{ store *config.SecretsStore }
@@ -39,9 +41,9 @@ func cliBinary() string {
 		if path, err := exec.LookPath(filepath.Join(filepath.Dir(exe), "beeplayer-cli")); err == nil {
 			return path
 		}
-	}
-	if path, err := exec.LookPath("beeplayer-cli"); err == nil && filepath.IsAbs(path) {
-		return path
+		// The desktop entry point also handles --mcp-proxy. Prefer this
+		// build over an unrelated CLI on the user's PATH.
+		return exe
 	}
 	return ""
 }
@@ -62,10 +64,24 @@ func (a *Application) EnsureAgent() (*agent.Service, error) {
 		a.syncAgentMCP()
 		return a.agentSvc, nil
 	}
-	svc, err := agent.NewService(agent.Config{DataDir: a.dataDir, Secrets: agentSecrets{a.Secrets}, CLIBinaryPath: cliBinary(), Locale: i18n.Locale})
+	svc, err := agent.NewService(agent.Config{DataDir: a.dataDir, Secrets: agentSecrets{a.Secrets}, CLIBinaryPath: cliBinary(), Locale: i18n.Locale,
+		CallPlaybackMCP: plugincmd.CallScopedPlaybackMCP})
 	if err != nil {
 		return nil, err
 	}
+	svc.Approvals.OnWaiting = a.agentApprovalWaiting
+	svc.Subscribe(func(ev harness.Event) {
+		if ev.Data == "sync" {
+			return
+		}
+		switch ev.Type {
+		case "memories.updated", "skills.updated", "agent.settings.updated", "thread.permission":
+			a.syncChanged(syncv2.DomainSettings)
+		case "providers.updated", "mcp.updated":
+			a.syncChanged(syncv2.DomainSettings)
+			a.syncChanged(syncv2.DomainSecrets)
+		}
+	})
 	a.agentSvc = svc
 	a.syncAgentMCP()
 	return svc, nil

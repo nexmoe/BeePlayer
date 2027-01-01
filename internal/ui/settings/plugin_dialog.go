@@ -26,19 +26,23 @@ type pluginDialogTarget struct {
 	id           string
 	localPackage *plugin.PackagePreview
 	onReady      func()
+	explicit     *plugin.StoreEntry
+	plan         *plugin.InstallPlan
+	cancel       context.CancelFunc
+	retry        bool
+	errorCode    string
+	showDevices  bool
+	devices      []plugin.CompatibilityIssue
 }
 
 func (w *SettingsWindow) OpenPluginDialog(id string) {
 	w.OpenPluginDialogWithCompletion(id, nil)
 }
 
-// OpenPluginDialogWithCompletion calls onReady when this dialog installs or
-// enables the plugin successfully.
+// OpenPluginDialogWithCompletion calls onReady after a successful installation.
 func (w *SettingsWindow) OpenPluginDialogWithCompletion(id string, onReady func()) {
 	ps := w.pluginState
-	ps.detailsError.Set("")
-	ps.detailsTarget.Set(&pluginDialogTarget{id: id, onReady: onReady})
-	ps.detailsOpen.Set(true)
+	ps.openTarget(&pluginDialogTarget{id: id, onReady: onReady})
 }
 
 // OpenLocalPluginPackage validates a local .beeplugin archive and opens the
@@ -47,7 +51,7 @@ func (w *SettingsWindow) OpenLocalPluginPackage(archivePath string) error {
 	preview, err := plugin.InspectPackage(archivePath)
 	if err != nil {
 		if w.pluginState != nil {
-			w.pluginState.ShowError(err.Error())
+			w.pluginState.ShowError(pluginMessage("invalid"))
 		}
 		return err
 	}
@@ -62,12 +66,7 @@ func (w *SettingsWindow) OpenLocalPluginDialog(preview *plugin.PackagePreview) {
 		return
 	}
 	ps := w.pluginState
-	ps.detailsError.Set("")
-	ps.detailsTarget.Set(&pluginDialogTarget{
-		id:           preview.Manifest.Identifier,
-		localPackage: preview,
-	})
-	ps.detailsOpen.Set(true)
+	ps.openTarget(&pluginDialogTarget{id: preview.Manifest.Identifier, localPackage: preview})
 }
 
 // IsPluginDialogOpen reports whether the plugin details dialog is currently open.
@@ -102,6 +101,7 @@ func (w *SettingsWindow) ClosePluginDialog() bool {
 	if !w.pluginState.detailsOpen.Peek() {
 		return false
 	}
+	w.pluginState.discardTarget()
 	w.pluginState.detailsOpen.Set(false)
 	return true
 }
@@ -125,7 +125,7 @@ func pluginDialogPrimaryBtnStyle(colors func() kubaiColors) s.Attr {
 		kubaiPrimaryBtnStyle(colors),
 		s.Height(34),
 		s.MinHeight(34),
-		s.Padding(0, 20),
+		s.Padding(0, 18),
 		s.Radius(9999),
 		s.FontSize(13),
 		s.FontWeight(s.Semibold),
@@ -230,7 +230,7 @@ func trimLeadingDuplicateHeading(md string, titles ...string) string {
 
 func (w *SettingsWindow) renderPluginDialog(colors func() kubaiColors) {
 	ps := w.pluginState
-	rc := &renderCtx{colors: colors}
+	rc := &renderCtx{colors: colors, bigScreen: w.isBigScreen, bigScreenPeek: w.isBigScreenPeek}
 	c := ui.Current()
 	target := func() (*plugin.ManagedPlugin, *plugin.StoreEntry, *plugin.PackagePreview) {
 		sel := ps.detailsTarget.Get()
@@ -246,20 +246,44 @@ func (w *SettingsWindow) renderPluginDialog(colors func() kubaiColors) {
 				installed = list[index]
 			}
 		}
-		entries := ps.storeEntries.Get()
+		if sel != nil && sel.explicit != nil {
+			return installed, sel.explicit, localPkg
+		}
+		entries := ps.storeEntriesGet()
 		if index := slices.IndexFunc(entries, func(e plugin.StoreEntry) bool { return e.ID == id }); index >= 0 {
-			return installed, &entries[index], localPkg
+			if localPkg != nil {
+				return installed, nil, localPkg
+			}
+			chosen, _ := ps.recommend(entries[index])
+			return installed, &chosen, localPkg
 		}
 		return installed, nil, localPkg
 	}
+	reportFor := func(sel *pluginDialogTarget, installed *plugin.ManagedPlugin, entry *plugin.StoreEntry) plugin.CompatibilityReport {
+		switch {
+		case sel.plan != nil:
+			return sel.plan.Compatibility
+		case sel.localPackage != nil && w.deps.Plugins != nil:
+			return w.deps.Plugins.CheckInstallCompatibility(sel.localPackage.Manifest)
+		case entry != nil && (installed == nil || sel.explicit != nil || plugin.IsNewerVersion(entry.Version, installed.Manifest.Version)):
+			_, report := ps.recommend(*entry)
+			return report
+		case installed != nil:
+			return installed.Compatibility
+		}
+		return plugin.CompatibilityReport{}
+	}
 	title := func() string {
+		if sel := ps.detailsTarget.Get(); sel.plan != nil && sel.explicit != nil && sel.explicit.Name == "" {
+			return sel.plan.Manifest.Name
+		}
 		installed, entry, localPkg := target()
 		switch {
 		case localPkg != nil:
 			return localPkg.Text(i18n.Locale(), localPkg.Manifest.Name)
 		case installed != nil:
 			return installed.Text(i18n.Locale(), installed.Manifest.Name)
-		case entry != nil:
+		case entry != nil && entry.Name != "":
 			return storeText(entry.Name)
 		default:
 			return i18n.T("settings.plugin.detailsTitle")
@@ -290,7 +314,7 @@ func (w *SettingsWindow) renderPluginDialog(colors func() kubaiColors) {
 				author = a
 			}
 			pkgVer := formatVersionTag(localPkg.Manifest.Version)
-			if installed != nil && !samePluginVersion(installed.Manifest.Version, localPkg.Manifest.Version) {
+			if installed != nil && plugin.IsNewerVersion(localPkg.Manifest.Version, installed.Manifest.Version) {
 				if curVer := formatVersionTag(installed.Manifest.Version); curVer != "" && pkgVer != "" {
 					version = curVer + " → " + pkgVer
 				} else if pkgVer != "" {
@@ -301,7 +325,22 @@ func (w *SettingsWindow) renderPluginDialog(colors func() kubaiColors) {
 			}
 			cat = localPkg.EffectiveCategory()
 		} else {
+			sel := ps.detailsTarget.Get()
+			var upcoming string
+			switch {
+			case sel.plan != nil:
+				upcoming = sel.plan.Manifest.Version
+			case entry != nil && (installed == nil || sel.explicit != nil || plugin.IsNewerVersion(entry.Version, installed.Manifest.Version)):
+				upcoming = entry.Version
+			}
 			version = formatVersionTag(version)
+			if upcoming != "" {
+				if installed != nil && plugin.IsNewerVersion(upcoming, installed.Manifest.Version) {
+					version = formatVersionTag(installed.Manifest.Version) + " → " + formatVersionTag(upcoming)
+				} else {
+					version = formatVersionTag(upcoming)
+				}
+			}
 		}
 		if version != "" {
 			parts = append(parts, version)
@@ -309,13 +348,13 @@ func (w *SettingsWindow) renderPluginDialog(colors func() kubaiColors) {
 		if author != "" {
 			parts = append(parts, author)
 		}
-		if catLabel := pluginCategoryLabel(cat); catLabel != "" {
+		if catLabel := pluginCategoryLabel(cat); catLabel != "" && c.Size().Get().Width >= 480 {
 			parts = append(parts, catLabel)
 		}
 		return strings.Join(parts, " · ")
 	}
 	studio.ModalDialog(ps.detailsOpen, func() studio.Colors { return toStudioColors(colors()) }, studio.DialogOptions{
-		Label: "Plugin Dialog", TitleFn: title, SubtitleFn: subtitle,
+		Label: "Plugin Dialog", OnClose: func() { w.ClosePluginDialog() }, TitleFn: title, SubtitleFn: subtitle,
 		Width: 560, MaxHeight: 680, ScrollBody: true, BodyGap: 14, ShowClose: true, CloseLabel: i18n.T("common.close"),
 		Leading: func() {
 			ui.Dynamic(func() {
@@ -379,11 +418,10 @@ func (w *SettingsWindow) renderPluginDialog(colors func() kubaiColors) {
 						Style(kubaiCompactBadgeStyle(rc.sc, "warning"), s.NoShrink(true))
 					return
 				}
-				if installed != nil && !installed.Enabled {
-					ui.Badge(i18n.T("settings.plugin.builtinDisabled")).Style(kubaiCompactBadgeStyle(rc.sc, ""), s.NoShrink(true))
-				}
-				if installed != nil && !installed.Builtin {
-					renderPluginOriginBadge(rc, installed, entry != nil)
+				if installed != nil {
+					if !installed.Builtin {
+						renderPluginOriginBadge(rc, installed, entry != nil)
+					}
 				}
 			})
 		},
@@ -401,16 +439,145 @@ func (w *SettingsWindow) renderPluginDialog(colors func() kubaiColors) {
 					)
 					return
 				}
+				sel := ps.detailsTarget.Get()
+				if sel.errorCode != "" {
+					pluginDisclosure(rc, pluginMessage("advanced"), func() { pluginNote(rc, sel.errorCode) })
+				}
+				report := reportFor(sel, installed, entry)
+				switch {
+				case sel.cancel != nil && ps.isInstalling(sel.requestID()):
+					pluginCallout(rc, "brand", "clock", func() {
+						pluginCalloutText(rc, pluginMessage("checking"))
+					})
+					return
+				case sel.showDevices:
+					pluginCallout(rc, "warning", "info", func() {
+						for _, issue := range sel.devices {
+							if issue.Code != "ERR_CAPABILITY_REQUIRED" {
+								continue
+							}
+							if issue.Capability == "utils.exec@1" {
+								pluginCalloutText(rc, pluginMessage("desktop"))
+								continue
+							}
+							if permission := plugin.CapabilityPermissions()[issue.Capability]; permission != "" {
+								pluginCalloutText(rc, pluginValue("needsService", pluginMessage("permission."+permission)))
+							} else {
+								pluginCalloutText(rc, pluginMessage("deviceSupport"))
+							}
+						}
+					})
+					return
+				case sel.plan != nil:
+					ps.renderInstallReview(rc, sel, installed, entry)
+					view := sel.presentation(installed, entry)
+					renderPluginIntro(rc, view)
+					renderPluginMedia(rc, view)
+					return
+				}
+
+				// 1. Noteworthy status or compatibility banners (installation status is shown as a header badge).
+				if installed != nil && localPkg == nil {
+					pendingVer := ""
+					restoredVer := ""
+					if w.deps.Plugins != nil {
+						pendingVer = w.deps.Plugins.PendingUpdate(installed.Manifest.Identifier)
+						restoredVer = w.deps.Plugins.RestoredVersion(installed.Manifest.Identifier)
+					}
+					switch {
+					case pendingVer != "":
+						pluginCallout(rc, "brand", "clock", func() {
+							pluginCalloutText(rc, pluginVersionText("queued", pendingVer))
+						})
+					case restoredVer != "":
+						pluginCallout(rc, "warning", "rotate-ccw", func() {
+							pluginCalloutText(rc, pluginVersionText("restored", restoredVer))
+						})
+					case !installed.Available():
+						pluginCallout(rc, "danger", "info", func() {
+							pluginCalloutText(rc, ps.installedState(installed))
+						})
+					case installed.Compatibility.Status == "degraded":
+						pluginCallout(rc, "warning", "info", func() {
+							pluginCalloutText(rc, pluginMessage("limited"))
+						})
+					}
+					if installed.Compatibility.Status != "" && installed.Compatibility.Status != "compatible" {
+						ps.renderReport(rc, installed.Compatibility, &installed.Manifest)
+					}
+				}
+				if localPkg != nil {
+					ps.renderReport(rc, report, &localPkg.Manifest)
+					if installed != nil && !reportUnavailable(report) {
+						if installed.Manifest.Features == nil || localPkg.Manifest.Features == nil {
+							pluginCallout(rc, "warning", "info", func() {
+								pluginCalloutText(rc, pluginMessage("unknownChanges"))
+							})
+						}
+					}
+				} else if entry != nil {
+					if sel.explicit == nil && !reportUnavailable(report) {
+						if msg := ps.storeSummary(*entry, *entry, report); msg != "" && report.Status != "degraded" {
+							pluginCallout(rc, "brand", "info", func() {
+								pluginCalloutText(rc, msg)
+							})
+						}
+					}
+					if installed == nil || sel.explicit != nil || plugin.IsNewerVersion(entry.Version, installed.Manifest.Version) {
+						ps.renderReport(rc, report, entry.Manifest)
+					}
+					if sel.explicit != nil && sel.explicit.Name == "" {
+						return
+					}
+				}
+
+				// 2. Gather metadata for the App Store metric strip & bottom Information table.
 				locale := i18n.Locale()
-				var repo, description string
+				var repo, author, version, license, identifier, sourceName string
+				var cat plugin.PluginCategory
 				var candidateTitles []string
 				if entry != nil {
-					repo, description = entry.URL, storeText(entry.Description)
+					repo = entry.URL
+					author = strings.TrimSpace(entry.Author)
+					version = formatVersionTag(entry.Version)
+					license = strings.TrimSpace(entry.License)
+					identifier = entry.ID
+					cat = entry.EffectiveCategory()
+					sourceName = pluginSourceName(entry)
+					if len(entry.Releases) > 0 {
+						// Keep archive download links (which may contain tokens) out of the repository chip.
+						repo = ""
+						for _, catalog := range ps.storeEntriesGet() {
+							if catalog.ID == entry.ID {
+								repo = catalog.URL
+								break
+							}
+						}
+					}
 					candidateTitles = append(candidateTitles, storeText(entry.Name), entry.Name)
 				}
 				if installed != nil {
 					repo = installedPluginRepo(installed, repo)
-					description = installed.Text(locale, installed.Manifest.Description)
+					if a := strings.TrimSpace(installed.Manifest.Author.Name); a != "" {
+						author = a
+					}
+					if v := formatVersionTag(installed.Manifest.Version); v != "" {
+						version = v
+					}
+					identifier = installed.Manifest.Identifier
+					cat = installed.EffectiveCategory()
+					switch pluginDisplayOrigin(installed, entry != nil) {
+					case plugin.OriginDev:
+						sourceName = i18n.T("settings.plugin.originDev")
+					case plugin.OriginLocal:
+						sourceName = i18n.T("settings.plugin.originLocal")
+					case plugin.OriginBuiltin:
+						sourceName = i18n.T("settings.plugin.builtinBadge")
+					default:
+						if sourceName == "" {
+							sourceName = pluginMessage("storeHeading")
+						}
+					}
 					candidateTitles = append(candidateTitles, installed.Text(locale, installed.Manifest.Name), installed.Manifest.Name)
 				}
 				if localPkg != nil {
@@ -421,105 +588,90 @@ func (w *SettingsWindow) renderPluginDialog(colors func() kubaiColors) {
 							repo = localPkg.Manifest.Author.URL
 						}
 					}
-					if d := strings.TrimSpace(localPkg.Text(locale, localPkg.Manifest.Description)); d != "" {
-						description = d
+					if a := strings.TrimSpace(localPkg.Manifest.Author.Name); a != "" {
+						author = a
 					}
+					if v := formatVersionTag(localPkg.Manifest.Version); v != "" {
+						version = v
+					}
+					identifier = localPkg.Manifest.Identifier
+					cat = localPkg.EffectiveCategory()
+					sourceName = i18n.T("settings.plugin.originLocal")
 					candidateTitles = append(candidateTitles, localPkg.Text(locale, localPkg.Manifest.Name), localPkg.Manifest.Name)
 				}
-				if description != "" {
-					ui.Text(description).Style(
-						s.Width(s.Fill),
-						s.FontSize(13.5),
-						s.LineHeight(1.55),
-						s.TextAlign(s.Start),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().textPrimary.Alpha(0.84)) }),
-					)
+				if identifier == "" {
+					identifier = sel.id
 				}
-				hasRepoOrStats := repo != "" || (entry != nil && (entry.Downloads != nil || entry.Stars != nil || entry.Forks != nil || entry.License != "" || entry.UpdatedAt != "" || len(entry.Capabilities) > 0))
-				if hasRepoOrStats {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-						if repo != "" {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-								renderRepoLinkChip(rc, c, repo)
-							})
-						}
-						if repo != "" || entry != nil {
-							renderPluginMetricPills(rc, ps, repo, ps.detailsTarget.Get().id, entry)
-						}
-						if entry != nil && len(entry.Capabilities) > 0 {
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5), s.Wrap(true)).Children(func() {
-								for _, capName := range entry.Capabilities {
-									if strings.TrimSpace(capName) == "" {
-										continue
-									}
-									ui.Badge(capName).Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Height(20), s.FontSize(10.5))
-								}
-							})
-						}
-						renderPluginMetaRow(rc, ps, repo, entry, "", "", installed != nil)
-					})
+				catLabel := pluginCategoryLabel(cat)
+
+				// 3. App Store horizontal metric strip (only populated metrics, zero fabricated fields).
+				w.renderPluginMetricStrip(rc, ps, repo, identifier, entry, version, catLabel, author)
+
+				showStorePermissionsCard := localPkg == nil && installed == nil && entry != nil && entry.Manifest != nil && entry.SHA256 != ""
+				showInstalledCard := localPkg == nil && installed != nil && installed.CanUninstall()
+				showInstalledActions := localPkg == nil && installed != nil && (installed.CanUninstall() || hasPluginSettingsPage(installed))
+				hasPermissionsCard := localPkg != nil || showInstalledCard || showStorePermissionsCard
+
+				var extraCaps []string
+				if entry != nil && len(entry.Capabilities) > 0 {
+					extraCaps = entry.Capabilities
 				}
-				if localPkg != nil {
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(12, 14),
-						s.Radius(14),
-						s.BorderWidth(0),
-						s.Gap(10),
-						s.Dynamic(func() s.Attr { return s.Background(pluginDialogSurfaceBg(colors())) }),
-					).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-							ui.Text(i18n.T("settings.plugin.permissions")).Style(
-								s.FontSize(11.5),
-								s.FontWeight(s.Semibold),
-								s.LetterSpacing(0.2),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
-							)
-							if base := filepath.Base(localPkg.ArchivePath); base != "" && base != "." {
-								ui.Text(base).Tooltip(localPkg.ArchivePath).Style(
-									s.MinWidth(0),
-									s.FontSize(11),
-									s.SingleLine(true),
-									s.Ellipsis("…"),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
-								)
-							}
-						})
-						renderPluginPermissionBadges(rc, localPkg.Manifest.Permissions)
-						if localPkg.Manifest.HasPermission(plugin.PermissionNetwork) && len(localPkg.Manifest.AllowedDomains) > 0 {
-							ui.Text(strings.Join(localPkg.Manifest.AllowedDomains, ", ")).Style(
-								s.Width(s.Fill),
-								s.FontSize(11.5),
-								s.LineHeight(1.45),
-								s.Dynamic(func() s.Attr { return s.TextColor(colors().textMuted) }),
-							)
-						}
-					})
-				} else if installed != nil && !installed.Builtin {
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(12, 14),
-						s.Radius(14),
-						s.BorderWidth(0),
-						s.Gap(10),
-						s.Dynamic(func() s.Attr { return s.Background(pluginDialogSurfaceBg(colors())) }),
-					).Children(func() {
-						ui.Text(i18n.T("settings.plugin.permissionsAndActions")).Style(
-							s.FontSize(11.5),
-							s.FontWeight(s.Semibold),
-							s.LetterSpacing(0.2),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
-						)
+
+				// 4. Quick management actions for installed plugins (always reachable without scrolling past README).
+				if showInstalledActions {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 						w.renderInstalledPluginActions(rc, installed, title(), ui.NewSignal(false))
+						if showInstalledCard {
+							ps.renderPluginControls(rc, installed)
+						}
 					})
+				}
+
+				// 5. What's New (changelog) & Screenshots (App Store preview flow).
+				view := sel.presentation(installed, entry)
+				hasChangelog := view.Changelog != ""
+				hasScreenshots := view.ScreenshotCount > 0
+				if hasChangelog {
+					if showInstalledActions {
+						appStoreDivider(rc)
+					}
+					renderPluginChangelog(rc, view)
+				}
+				if hasScreenshots {
+					if hasChangelog || showInstalledActions {
+						appStoreDivider(rc)
+					}
+					renderScreenshotGallery(rc, view)
+				}
+
+				// 6. Description & Guide (editorial content before Permissions & Information).
+				if view.Description != "" {
+					if hasChangelog || hasScreenshots || showInstalledActions {
+						appStoreDivider(rc)
+					}
+					renderPluginIntro(rc, view)
 				}
 				w.renderPluginReadme(rc, localPkg, installed, entry, repo, locale, candidateTitles)
+
+				// 7. Permissions (flat editorial section matching Description & Information).
+				switch {
+				case localPkg != nil:
+					renderPermissionSection(rc, i18n.T("settings.plugin.permissions"), localPkg.Manifest.Permissions, localPkg.Manifest.AllowedDomains, nil)
+				case showInstalledCard:
+					renderPermissionSection(rc, pluginMessage("permissions"), installed.Manifest.Permissions, installed.Manifest.AllowedDomains, extraCaps)
+				case showStorePermissionsCard:
+					renderPermissionSection(rc, pluginMessage("permissions"), entry.Manifest.Permissions, entry.Manifest.AllowedDomains, extraCaps)
+				}
+
+				// 8. Information table (App Store key-value rows at the very bottom).
+				w.renderPluginInfoSection(rc, c, ps, repo, entry, localPkg, author, catLabel, version, sourceName, license, identifier, !hasPermissionsCard, extraCaps)
 			})
 		},
 		FooterLeading: func() {
 			ui.Dynamic(func() {
-				id := ps.detailsTarget.Get().id
-				if id == "" {
+				sel := ps.detailsTarget.Get()
+				id := sel.id
+				if id == "" || sel.localPackage != nil || sel.plan != nil || sel.showDevices {
 					return
 				}
 				ui.Text(id).Style(
@@ -533,90 +685,9 @@ func (w *SettingsWindow) renderPluginDialog(colors func() kubaiColors) {
 		},
 		Footer: func() {
 			ui.Dynamic(func() {
-				installed, entry, localPkg := target()
-				selection, name := ps.detailsTarget.Get(), title()
-				id := selection.id
-				actionText := func(action string) func() string {
-					return func() string {
-						if ps.isInstalling(id) {
-							return i18n.T("common.installing")
-						}
-						if ps.detailsError.Get() != "" {
-							return i18n.T("common.retry")
-						}
-						return i18n.T(action)
-					}
-				}
-				switch {
-				case localPkg != nil:
-					action, label := "common.install", "settings.plugin.installItem"
-					if installed != nil {
-						if plugin.IsNewerVersion(localPkg.Manifest.Version, installed.Manifest.Version) {
-							action, label = "common.update", "settings.plugin.updateItem"
-						} else {
-							action, label = "settings.plugin.reinstall", "settings.plugin.reinstallItem"
-						}
-					}
-					studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, func() studio.Colors { return toStudioColors(colors()) }, func() {
-						w.ClosePluginDialog()
-					}).Disabled(func() bool { return ps.isInstalling(id) })
-					ui.PrimaryButton(actionText(action)).Label(i18n.Tf(label, map[string]any{"name": name})).
-						Disabled(func() bool { return ps.isInstalling(id) }).
-						Style(pluginDialogPrimaryBtnStyle(rc.sc)).
-						OnClick(func() {
-							archivePath := localPkg.ArchivePath
-							w.runPluginDialogAction(selection, func() error { return ps.installLocalArchive(archivePath) })
-						})
-				case entry != nil && (installed == nil || entry.Bundle != "" && plugin.IsNewerVersion(entry.Version, installed.Manifest.Version)):
-					action, label := "common.install", "settings.plugin.installItem"
-					if installed != nil {
-						action, label = "common.update", "settings.plugin.updateItem"
-					}
-					ui.PrimaryButton(actionText(action)).Label(i18n.Tf(label, map[string]any{"name": name})).
-						Disabled(func() bool { return ps.isInstalling(id) }).
-						Style(pluginDialogPrimaryBtnStyle(rc.sc)).
-						OnClick(func() {
-							w.runPluginDialogAction(selection, func() error { return ps.installStoreEntry(context.Background(), *entry) })
-						})
-				case installed != nil && !installed.Enabled && w.deps.Plugins != nil:
-					ui.PrimaryButton(i18n.T("settings.plugin.enable")).
-						Label(i18n.Tf("settings.plugin.enableItem", map[string]any{"name": name})).
-						Disabled(func() bool { return ps.isInstalling(id) }).
-						Style(pluginDialogPrimaryBtnStyle(rc.sc)).
-						OnClick(func() {
-							w.runPluginDialogAction(selection, func() error {
-								if err := w.deps.Plugins.Enable(id); err != nil {
-									return err
-								}
-								ps.postMain(func() {
-									if w.deps.OnPluginsChanged != nil {
-										w.deps.OnPluginsChanged()
-									}
-									ps.RefreshInstalled()
-								})
-								return nil
-							})
-						})
-				case installed != nil:
-					ui.Row().Style(
-						s.Height(32),
-						s.Padding(0, 14),
-						s.Radius(9999),
-						s.Align(s.Center),
-						s.Gap(5),
-						s.Dynamic(func() s.Attr {
-							sc := colors()
-							return s.Of(s.Background(sc.positive.Alpha(0.13)), s.TextColor(sc.positive))
-						}),
-					).Children(func() {
-						kubaiLineIconView("check", 13, 2.1, func(bool) s.Color { return colors().positive })
-						ui.Text(i18n.T("common.installed")).Style(
-							s.FontSize(12.5),
-							s.FontWeight(s.Semibold),
-							s.Dynamic(func() s.Attr { return s.TextColor(colors().positive) }),
-						)
-					})
-				}
+				installed, entry, _ := target()
+				sel := ps.detailsTarget.Get()
+				ps.renderInstallFooter(rc, sel, title(), installed, entry, reportFor(sel, installed, entry))
 			})
 		},
 	})
@@ -633,18 +704,16 @@ func (w *SettingsWindow) runPluginDialogAction(selection *pluginDialogTarget, ac
 		err := action()
 		ps.postMain(func() {
 			ps.endInstall(id)
-			if ps.detailsTarget.Peek() != selection || !ps.detailsOpen.Peek() {
-				if err != nil {
-					ps.notifyError(err.Error())
-				}
+			ps.RefreshInstalled()
+			if w.deps.OnPluginsChanged != nil {
+				w.deps.OnPluginsChanged()
+			}
+			if !ps.activeTarget(selection) {
 				return
 			}
 			if err != nil {
-				ps.detailsError.Set(err.Error())
+				ps.showPlanError(selection, err)
 				return
-			}
-			if selection.localPackage != nil {
-				ps.detailsTarget.Set(&pluginDialogTarget{id: id, onReady: selection.onReady})
 			}
 			if selection.onReady != nil {
 				w.ClosePluginDialog()
@@ -732,23 +801,9 @@ func (w *SettingsWindow) renderPluginReadme(rc *renderCtx, localPkg *plugin.Pack
 		case current.text != "":
 			body := trimLeadingDuplicateHeading(current.text, candidateTitles...)
 			slug, fromGitHub := plugin.GitHubRepoSlug(repo)
-			ui.Column().Style(
-				s.Width(s.Fill),
-				s.Padding(16, 18),
-				s.Radius(14),
-				s.BorderWidth(0),
-				s.Gap(10),
-				s.Dynamic(func() s.Attr { return s.Background(pluginDialogSurfaceBg(rc.sc())) }),
-			).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					kubaiLineIconView("book-open", 13, 1.8, kubaiMutedIconColor)
-					ui.Text(i18n.T("settings.plugin.readmeHeading")).Style(
-						s.FontSize(11.5),
-						s.FontWeight(s.Semibold),
-						s.LetterSpacing(0.2),
-						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-					)
-				})
+			appStoreDivider(rc)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				appStoreSectionHeading(rc, i18n.T("settings.plugin.readmeHeading"), nil)
 				markdown.View(body, &markdown.Options{
 					Theme:      pluginReadmeMarkdownTheme(rc.sc()),
 					Extensions: parser.Default,
@@ -772,5 +827,204 @@ func (w *SettingsWindow) renderPluginReadme(rc *renderCtx, localPkg *plugin.Pack
 				}).Style(s.Width(s.Fill))
 			})
 		}
+	})
+}
+
+func (w *SettingsWindow) renderPluginMetricStrip(rc *renderCtx, ps *PluginPageState, repo, fallbackID string, entry *plugin.StoreEntry, version, category, author string) {
+	ui.Dynamic(func() {
+		stats := ps.repoStats.Get()
+		stars := ps.repoStars.Get()
+		loading := ps.starsLoading.Get()
+		resolved := resolvePluginStats(stats, stars, repo, entry)
+		slug, isGH := plugin.GitHubRepoSlug(repo)
+		accTarget := fallbackID
+		if isGH {
+			accTarget = slug
+		}
+
+		type metricCell struct {
+			caption string
+			value   string
+			accName string
+			tooltip string
+			icon    string
+		}
+		var cells []metricCell
+		if version != "" {
+			cells = append(cells, metricCell{
+				caption: pluginMessage("infoVersion"),
+				value:   version,
+			})
+		}
+		if category != "" {
+			cells = append(cells, metricCell{
+				caption: pluginMessage("infoCategory"),
+				value:   category,
+			})
+		}
+		if resolved.HasStars || (isGH && loading) {
+			val := "…"
+			tip := i18n.T("settings.plugin.loadingStars")
+			if resolved.HasStars {
+				val = formatStarCount(resolved.Stars)
+				tip = i18n.Tf("settings.plugin.starsTooltip", map[string]any{"count": resolved.Stars})
+			}
+			cells = append(cells, metricCell{
+				caption: pluginMessage("infoStars"),
+				value:   val,
+				accName: "Stars " + accTarget,
+				tooltip: tip,
+				icon:    "star",
+			})
+		}
+		if resolved.HasDownloads {
+			cells = append(cells, metricCell{
+				caption: pluginMessage("infoDownloads"),
+				value:   formatStarCount(resolved.Downloads),
+				accName: "Downloads " + accTarget,
+				tooltip: i18n.Tf("settings.plugin.downloadsTooltip", map[string]any{"count": resolved.Downloads}),
+			})
+		}
+		if len(cells) < 3 && author != "" {
+			cells = append(cells, metricCell{
+				caption: pluginMessage("infoDeveloper"),
+				value:   author,
+			})
+		}
+		if len(cells) == 0 {
+			return
+		}
+
+		ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+			appStoreDivider(rc)
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(10, 0),
+				s.Align(s.Center),
+			).Children(func() {
+				for i, cell := range cells {
+					if i > 0 {
+						ui.Box().Role(ui.RoleNone).Style(
+							s.Width(1),
+							s.Height(26),
+							s.NoShrink(true),
+							s.Dynamic(func() s.Attr { return s.Background(pluginHairlineBg(rc)) }),
+						)
+					}
+					c := cell
+					col := ui.Column().Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.Padding(0, 6),
+						s.Align(s.Center),
+						s.Gap(3),
+					)
+					if c.accName != "" {
+						col.Label(c.accName)
+					}
+					if c.tooltip != "" {
+						col.Tooltip(c.tooltip)
+					}
+					col.Children(func() {
+						ui.Text(c.caption).Style(
+							s.FontSize(10.5),
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
+						)
+						ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(3), s.MaxWidth(s.Fill)).Children(func() {
+							if c.icon == "star" {
+								starFilledIconView(11.5, s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().warning) }))
+							}
+							ui.Text(c.value).Style(
+								s.MinWidth(0),
+								s.FontSize(13.5),
+								s.FontWeight(s.Semibold),
+								s.FontFeatures("tnum"),
+								s.SingleLine(true),
+								s.Ellipsis("…"),
+								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
+							)
+						})
+					})
+				}
+			})
+			appStoreDivider(rc)
+		})
+	})
+}
+
+func (w *SettingsWindow) renderPluginInfoSection(rc *renderCtx, c *ui.Context, ps *PluginPageState, repo string, entry *plugin.StoreEntry, localPkg *plugin.PackagePreview, author, category, version, sourceName, license, identifier string, showStandaloneCaps bool, extraCaps []string) {
+	ui.Dynamic(func() {
+		stats := ps.repoStats.Get()
+		stars := ps.repoStars.Get()
+		resolved := resolvePluginStats(stats, stars, repo, entry)
+		lic := strings.TrimSpace(license)
+		if lic == "" {
+			lic = strings.TrimSpace(resolved.License)
+		}
+
+		type infoItem struct {
+			label  string
+			value  string
+			custom func()
+		}
+		var rows []infoItem
+		if author != "" {
+			rows = append(rows, infoItem{label: pluginMessage("infoDeveloper"), value: author})
+		}
+		if category != "" {
+			rows = append(rows, infoItem{label: pluginMessage("infoCategory"), value: category})
+		}
+		if version != "" {
+			rows = append(rows, infoItem{label: pluginMessage("infoVersion"), value: version})
+		}
+		if sourceName != "" {
+			rows = append(rows, infoItem{label: pluginMessage("infoSource"), value: sourceName})
+		}
+		if localPkg != nil {
+			if base := filepath.Base(localPkg.ArchivePath); base != "" && base != "." {
+				rows = append(rows, infoItem{label: pluginMessage("infoPackage"), value: base})
+			}
+		}
+		if lic != "" {
+			rows = append(rows, infoItem{label: pluginMessage("infoLicense"), value: lic})
+		}
+		if repo != "" {
+			repoURL := repo
+			rows = append(rows, infoItem{
+				label: pluginMessage("infoRepository"),
+				custom: func() {
+					renderRepoLinkChip(rc, c, repoURL)
+				},
+			})
+		}
+		if identifier != "" {
+			rows = append(rows, infoItem{label: pluginMessage("infoIdentifier"), value: identifier})
+		}
+
+		if len(rows) == 0 && !(showStandaloneCaps && len(extraCaps) > 0) {
+			return
+		}
+
+		appStoreDivider(rc)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			appStoreSectionHeading(rc, pluginMessage("infoHeading"), nil)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+				for i, row := range rows {
+					if i > 0 {
+						appStoreDivider(rc)
+					}
+					appStoreInfoRow(rc, row.label, row.value, row.custom)
+				}
+			})
+			if showStandaloneCaps && len(extraCaps) > 0 {
+				ui.Box().Style(s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
+					pluginDisclosure(rc, pluginMessage("advanced"), func() {
+						renderCapabilityBadges(rc, extraCaps)
+					})
+				})
+			}
+		})
 	})
 }

@@ -83,7 +83,6 @@ type CinemaOSCLayout struct {
 	TimeFontSize          float32
 	TimePadX              float32
 	SpeedFontSize         float32
-	SpeedPadX             float32
 	ChapterFontSize       float32
 	ProgressIdleHeight    float32
 	ProgressFocusedHeight float32
@@ -91,7 +90,6 @@ type CinemaOSCLayout struct {
 	ShowChapter           bool
 	ShowSpeed             bool
 	ShowPlaylist          bool
-	ShowSubtitles         bool
 	ShowPrev              bool
 	ShowNext              bool
 }
@@ -132,7 +130,6 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 			TimeFontSize:          12.5,
 			TimePadX:              5,
 			SpeedFontSize:         13,
-			SpeedPadX:             6,
 			ChapterFontSize:       12.5,
 			ProgressIdleHeight:    3.5,
 			ProgressFocusedHeight: 5,
@@ -140,7 +137,6 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 			ShowChapter:           true,
 			ShowSpeed:             true,
 			ShowPlaylist:          true,
-			ShowSubtitles:         true,
 			ShowPrev:              true,
 			ShowNext:              true,
 		}
@@ -160,7 +156,6 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 			TimeFontSize:          12,
 			TimePadX:              4,
 			SpeedFontSize:         12,
-			SpeedPadX:             4,
 			ChapterFontSize:       12,
 			ProgressIdleHeight:    3.5,
 			ProgressFocusedHeight: 5,
@@ -168,7 +163,6 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 			ShowChapter:           false,
 			ShowSpeed:             true,
 			ShowPlaylist:          true,
-			ShowSubtitles:         true,
 			ShowPrev:              false,
 			ShowNext:              true,
 		}
@@ -188,7 +182,6 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 			TimeFontSize:          12,
 			TimePadX:              4,
 			SpeedFontSize:         12,
-			SpeedPadX:             4,
 			ChapterFontSize:       12,
 			ProgressIdleHeight:    3.5,
 			ProgressFocusedHeight: 5,
@@ -196,7 +189,6 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 			ShowChapter:           false,
 			ShowSpeed:             false,
 			ShowPlaylist:          true,
-			ShowSubtitles:         true,
 			ShowPrev:              false,
 			ShowNext:              true,
 		}
@@ -216,7 +208,6 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 			TimeFontSize:          11.5,
 			TimePadX:              3,
 			SpeedFontSize:         11.5,
-			SpeedPadX:             3,
 			ChapterFontSize:       11.5,
 			ProgressIdleHeight:    3.5,
 			ProgressFocusedHeight: 5,
@@ -224,7 +215,6 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 			ShowChapter:           false,
 			ShowSpeed:             false,
 			ShowPlaylist:          false,
-			ShowSubtitles:         false,
 			ShowPrev:              false,
 			ShowNext:              true,
 		}
@@ -233,7 +223,6 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 	if mobileTouch && !bigScreen {
 		if stageWidth >= cinemaOSCNarrowBreakpoint {
 			lay.ShowSpeed = true
-			lay.ShowSubtitles = true
 		}
 		switch lay.Mode {
 		case CinemaOSCModeWide:
@@ -301,14 +290,13 @@ func ComputeCinemaOSCLayoutForPlatform(stageWidth float32, bigScreen, mobileTouc
 	lay.RightGap = scale14(lay.RightGap)
 	lay.ClusterGap = scale14(lay.ClusterGap)
 	lay.PlayBtnSize = tk.OSC.PlayBtnSize
-	lay.PlayIconSize = 30
+	lay.PlayIconSize = 36
 	lay.IconBtnSize = tk.OSC.BtnSize
-	lay.IconSize = 24
+	lay.IconSize = 28
 	lay.HitSlop = scale14(lay.HitSlop)
 	lay.TimeFontSize = tk.OSC.TimeFontSize
 	lay.TimePadX = 10
 	lay.SpeedFontSize = tk.OSC.TimeFontSize
-	lay.SpeedPadX = 12
 	lay.ChapterFontSize = tk.OSC.ChapterFontSize
 	lay.ProgressIdleHeight = tk.OSC.ScrubberIdleH
 	lay.ProgressFocusedHeight = tk.OSC.ScrubberFocusH
@@ -373,7 +361,7 @@ func formatCinemaTimeDisplay(pos, dur, speed float64, showRemaining, scaleRemain
 	return components.FormatPlaybackTime(pos, includeHours, milliseconds), total
 }
 
-// FormatCinemaSpeed formats playback speed for the cinema control bar (e.g. "1.0x", "1.25x", "2.0x").
+// FormatCinemaSpeed formats playback speed for display (e.g. "1.0x", "1.25x", "2.0x").
 func FormatCinemaSpeed(speed float64) string {
 	if speed <= 0 || math.IsNaN(speed) || math.IsInf(speed, 0) {
 		speed = 1.0
@@ -485,7 +473,7 @@ func activeTrackSummary(tracks []model.Track, selectedID int, offLabel string) s
 //   - Smooth bottom-to-top dark gradient scrim anchored flush at bottom
 //   - Row 1: Clean edge-to-edge full-width PlaySlider (circular white knob)
 //   - Row 2 Left:  [Prev] -> Play/Pause -> [Next] -> Speaker/Volume -> Playback Time (smart compact format) -> [Optional Current Chapter >]
-//   - Row 2 Right: [1.0x Speed] -> [Playlist] -> [Subtitles (CC)] -> Settings Gear (Quick Popover) -> Fullscreen -> Right Sidebar Toggle
+//   - Row 2 Right: [Network Rate] -> [Source] -> [Agent] -> [Speed] -> [Playlist] -> Settings -> Fullscreen -> Sidebar
 //   - Progressive disclosure & responsive spacing driven by live Video Stage width so controls never collide.
 func (w *MainWindow) renderCinemaBottomOSC(stageSize ui.Reader[ui.Size]) {
 	w.renderOSCBarWithReplace(stageSize, func() {
@@ -500,7 +488,9 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 
 	bar := ui.Column().
 		Label("Bottom Playback Controls").
-		IgnoreInput(func() bool { return !w.shouldShowFadeableControls() }).
+		IgnoreInput(func() bool {
+			return !w.shouldShowFadeableControls() || w.isBigScreen() && w.bigScreen.minimalAdjustSig.Get().Kind != TVAdjustNone
+		}).
 		OnHover(func(in bool) {
 			if w.isTouchGestureEnabled() || w.isMobileChromePeek() {
 				return
@@ -512,7 +502,7 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 				return
 			}
 			if !w.cropActiveSig.Peek() {
-				w.FadeInControls()
+				w.fadeInControlsFromPointerMove()
 			}
 		}).
 		Style(s.Of(
@@ -522,9 +512,10 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 			s.MinHeight(102),
 			s.Justify(s.End),
 			ui.GradientFill(cinemaScrimGradient),
-			ui.Animate(fadeTransition),
+			s.Dynamic(func() s.Attr { return ui.Animate(w.palette().Appearance.Transition(fadeTransition)) }),
 		))
 
+	w.bigScreen.controlSize = bar.Size()
 	stageWidth := ui.NewMemo(func() float32 {
 		if stageSize != nil {
 			if sw := stageSize.Get().Width; sw > 0 {
@@ -544,7 +535,7 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 	layout := ui.NewMemo(func() CinemaOSCLayout {
 		return ComputeCinemaOSCLayoutForPlatform(stageWidth.Get(), w.isBigScreen(), w.isMobileChrome())
 	})
-	timeline := ui.NewMemo(func() bool { return w.snapSig.Get().CanSeek() })
+	timeline := ui.NewMemo(func() bool { return w.structSnapSig.Get().CanSeek() })
 
 	bar.Style(s.Dynamic(func() s.Attr {
 		lay := layout.Get()
@@ -569,7 +560,7 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 		}
 		attrs := []s.Attr{
 			s.Padding(padTop, padRight, padBottom, padLeft),
-			s.Gap(lay.RowGap),
+			s.Gap(w.palette().Appearance.Spacing(lay.RowGap)),
 		}
 		minimalActive := w.bigScreen.minimalAdjustSig != nil && w.bigScreen.minimalAdjustSig.Get().Kind != TVAdjustNone
 		if w.shouldShowFadeableControls() && !minimalActive {
@@ -586,10 +577,10 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 	}
 
 	hasPlaylist := ui.NewMemo(func() bool {
-		return len(w.snapSig.Get().Playlist) > 0
+		return len(w.structSnapSig.Get().Playlist) > 0
 	})
 	hasMultiPlaylist := ui.NewMemo(func() bool {
-		return len(w.snapSig.Get().Playlist) > 1
+		return len(w.structSnapSig.Get().Playlist) > 1
 	})
 
 	renderBuiltinPrev := func() {
@@ -599,17 +590,17 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 			w.cinemaIconButton(cinemaIconButtonOpts{
 				Label: i18n.T("osc.previousItem"),
 				TooltipFunc: func() string {
-					if item, ok := adjacentPlaylistItem(w.snapSig.Get(), -1); ok {
+					if item, ok := adjacentPlaylistItem(w.structSnapSig.Get(), -1); ok {
 						if title := playlistItemDisplayTitle(item); title != "" {
 							return i18n.Tf("osc.previousItemWithTitle", map[string]any{"title": title})
 						}
 					}
 					return i18n.T("osc.previousItem")
 				},
-				IconFunc: func() *ui.SVG { return theme.Icon("prev") },
+				IconFunc: func() *ui.SVG { return theme.StyledIcon("prev", w.palette().Appearance) },
 				SizeFunc: iconMetrics,
 				DisabledFunc: func() bool {
-					_, ok := adjacentPlaylistItem(w.snapSig.Get(), -1)
+					_, ok := adjacentPlaylistItem(w.structSnapSig.Get(), -1)
 					return !ok
 				},
 				Color: s.RGBA(255, 255, 255, 0.94),
@@ -622,9 +613,10 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 		})
 	}
 	renderBuiltinPlay := func() {
-		isPlaying := func() bool { return w.snapSig.Get().State == model.StatePlaying }
+		isPlaying := func() bool { return w.structSnapSig.Get().State == model.StatePlaying }
 		w.cinemaIconButton(cinemaIconButtonOpts{
-			Label: i18n.T("osc.playOrPause"),
+			Label:   i18n.T("osc.playOrPause"),
+			Primary: true,
 			TooltipFunc: func() string {
 				if isPlaying() {
 					return i18n.T("common.pause")
@@ -633,12 +625,18 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 			},
 			IconFunc: func() *ui.SVG {
 				if isPlaying() {
-					return theme.Icon("cinema-pause")
+					return theme.StyledIcon("cinema-pause", w.palette().Appearance)
 				}
-				return theme.Icon("cinema-play")
+				return theme.StyledIcon("cinema-play", w.palette().Appearance)
 			},
-			SizeFunc: iconMetrics,
-			Color:    s.RGBA(255, 255, 255, 0.94),
+			SizeFunc: func() (float32, float32, float32) {
+				l := layout.Get()
+				if l.IsBigScreen {
+					return l.PlayBtnSize, l.PlayIconSize, l.HitSlop
+				}
+				return iconMetrics()
+			},
+			Color: s.RGBA(255, 255, 255, 0.94),
 			OnClick: func() {
 				if w.core != nil {
 					_ = w.core.TogglePause()
@@ -653,17 +651,17 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 			w.cinemaIconButton(cinemaIconButtonOpts{
 				Label: i18n.T("osc.nextItem"),
 				TooltipFunc: func() string {
-					if item, ok := adjacentPlaylistItem(w.snapSig.Get(), +1); ok {
+					if item, ok := adjacentPlaylistItem(w.structSnapSig.Get(), +1); ok {
 						if title := playlistItemDisplayTitle(item); title != "" {
 							return i18n.Tf("osc.nextItemWithTitle", map[string]any{"title": title})
 						}
 					}
 					return i18n.T("osc.nextItem")
 				},
-				IconFunc: func() *ui.SVG { return theme.Icon("next") },
+				IconFunc: func() *ui.SVG { return theme.StyledIcon("next", w.palette().Appearance) },
 				SizeFunc: iconMetrics,
 				DisabledFunc: func() bool {
-					_, ok := adjacentPlaylistItem(w.snapSig.Get(), +1)
+					_, ok := adjacentPlaylistItem(w.structSnapSig.Get(), +1)
 					return !ok
 				},
 				Color: s.RGBA(255, 255, 255, 0.94),
@@ -682,7 +680,7 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 			w.cinemaIconButton(cinemaIconButtonOpts{
 				Label: i18n.T("osc.playlist"),
 				TooltipFunc: func() string {
-					snap := w.snapSig.Get()
+					snap := w.structSnapSig.Get()
 					if total := len(snap.Playlist); total > 1 {
 						if idx := currentPlaylistIndex(snap); idx >= 0 {
 							return fmt.Sprintf("%s (%d/%d)", i18n.T("osc.playlist"), idx+1, total)
@@ -690,7 +688,7 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 					}
 					return i18n.T("osc.playlist")
 				},
-				IconFunc: func() *ui.SVG { return theme.Icon("playlist") },
+				IconFunc: func() *ui.SVG { return theme.StyledIcon("playlist", w.palette().Appearance) },
 				SizeFunc: iconMetrics,
 				ActiveFunc: func() bool {
 					return w.isSidebarShowingTracked(appuib.SidebarPlaylist)
@@ -699,27 +697,6 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 				OnClick: func() {
 					w.toggleSidebarTab(appuib.SidebarPlaylist)
 				},
-			})
-		})
-	}
-	renderBuiltinSubtitles := func() {
-		ui.Show(func() bool {
-			return layout.Get().ShowSubtitles
-		}, func() {
-			w.cinemaIconButton(cinemaIconButtonOpts{
-				Label:    i18n.T("osc.subtitles"),
-				Tooltip:  i18n.T("osc.subtitles"),
-				IconFunc: func() *ui.SVG { return theme.Icon("cinema-subtitles") },
-				SizeFunc: iconMetrics,
-				ActiveFunc: func() bool {
-					if !w.settingsPopoverOpen.Get() {
-						return false
-					}
-					pg := w.settingsPopoverPage.Get()
-					return pg == components.QuickSettingsPagePrimarySub || pg == components.QuickSettingsPageSecondarySub
-				},
-				Color:   s.RGBA(255, 255, 255, 0.94),
-				OnClick: w.togglePrimarySubtitlePopover,
 			})
 		})
 	}
@@ -735,9 +712,9 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 				},
 				IconFunc: func() *ui.SVG {
 					if w.isMobileFullscreenActive() {
-						return theme.Icon("cinema-exit-fs")
+						return theme.StyledIcon("cinema-exit-fs", w.palette().Appearance)
 					}
-					return theme.Icon("cinema-fullscreen")
+					return theme.StyledIcon("cinema-fullscreen", w.palette().Appearance)
 				},
 				SizeFunc:   iconMetrics,
 				ActiveFunc: w.isMobileFullscreenActive,
@@ -756,9 +733,9 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 			},
 			IconFunc: func() *ui.SVG {
 				if w.isFullScreenSig.Get() {
-					return theme.Icon("cinema-exit-fs")
+					return theme.StyledIcon("cinema-exit-fs", w.palette().Appearance)
 				}
-				return theme.Icon("cinema-fullscreen")
+				return theme.StyledIcon("cinema-fullscreen", w.palette().Appearance)
 			},
 			SizeFunc:   iconMetrics,
 			ActiveFunc: w.isFullScreenSig.Get,
@@ -772,10 +749,16 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 			},
 		})
 	}
+	renderSpeed := func() {
+		ui.Show(func() bool {
+			return timeline.Get() && layout.Get().ShowSpeed
+		}, func() {
+			w.renderCinemaSpeedControl(iconMetrics, stageWidth)
+		})
+	}
 
 	bar.Children(func() {
-		// Row 1: Seek bar and network throughput for remote media
-		w.renderCinemaTimelineRow(layout, stageWidth)
+		w.renderCinemaTimelineRow(layout, timeline)
 
 		// Row 2: True single-row flex layout — Left cluster (Flex 1, MinWidth 0, ClipX) | Right cluster (NoShrink)
 		// Supports main.osc.left / main.osc.right mutations + 4-tier responsive overflow collapsing.
@@ -819,6 +802,7 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 					rightBuiltins := []pluginui.BuiltinItem{
 						{ID: "speed", AnchorID: anchorMainOSCSpeed},
 						{ID: "playlist", AnchorID: anchorMainOSCPlaylist},
+						// Preserve the placement anchor for existing plugins.
 						{ID: "subtitles", AnchorID: pluginui.AnchorMainOSCSubtitles},
 						{ID: "settings", AnchorID: pluginui.AnchorMainOSCSettings},
 						{ID: "fullscreen", AnchorID: pluginui.AnchorMainOSCFullscreen},
@@ -847,7 +831,13 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 				ui.Row().
 					Style(s.Dynamic(func() s.Attr {
 						lay := layout.Get()
+						// Leave room for the first button's TV focus scale inside ClipX.
+						var focusInset s.Attr
+						if lay.IsBigScreen {
+							focusInset = s.Padding(0, 0, 0, 4)
+						}
 						return s.Of(
+							focusInset,
 							s.Grow(1),
 							s.Basis(0),
 							s.Shrink(1),
@@ -905,7 +895,7 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 						})
 					})
 
-				// Right Cluster: [1.0x Speed] -> [Playlist] -> [Subtitles (CC)] -> [Plugin Controls / ⋯ Overflow] -> Settings Gear -> Fullscreen -> Right Sidebar Toggle
+				// Right Cluster
 				ui.Row().
 					Style(s.Dynamic(func() s.Attr {
 						lay := layout.Get()
@@ -917,17 +907,18 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 						)
 					})).
 					Children(func() {
+						w.renderCinemaNetworkControl(layout, stageWidth)
+						w.renderCinemaSourceControl(layout, stageWidth)
+						if host := w.floatingAgentHost(); host != nil {
+							ui.Show(func() bool { return !w.isBigScreen() }, func() {
+								w.renderCinemaAgentControl(layout, host)
+							})
+						}
 						ui.Dynamic(func() {
 							p := partition.Get()
 							if !p.hasRegistry {
-								w.renderCinemaSourceControl(layout, stageWidth)
-								ui.Show(func() bool {
-									return timeline.Get() && layout.Get().ShowSpeed
-								}, func() {
-									w.renderCinemaSpeedControl(layout, stageWidth)
-								})
+								renderSpeed()
 								renderBuiltinPlaylist()
-								renderBuiltinSubtitles()
 								w.renderCinemaQuickSettingsControl(layout, stageWidth)
 								renderBuiltinFullscreen()
 								w.renderCinemaSidebarToggleButton(layout)
@@ -942,16 +933,9 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 									}
 									switch it.AnchorID {
 									case anchorMainOSCSpeed:
-										w.renderCinemaSourceControl(layout, stageWidth)
-										ui.Show(func() bool {
-											return timeline.Get() && layout.Get().ShowSpeed
-										}, func() {
-											w.renderCinemaSpeedControl(layout, stageWidth)
-										})
+										renderSpeed()
 									case anchorMainOSCPlaylist:
 										renderBuiltinPlaylist()
-									case pluginui.AnchorMainOSCSubtitles:
-										renderBuiltinSubtitles()
 									case pluginui.AnchorMainOSCSettings:
 										w.renderCinemaQuickSettingsControl(layout, stageWidth)
 									case pluginui.AnchorMainOSCFullscreen:
@@ -976,15 +960,24 @@ func (w *MainWindow) renderBuiltinCinemaBottomOSC(stageSize ui.Reader[ui.Size]) 
 			})
 
 		// Row 3 (10-foot TV / Big Screen only): Adaptive input button glyph legend
-		w.renderBigScreenGlyphLegend()
+		w.renderBigScreenGlyphLegend(stageWidth)
 	})
 }
 
 func (w *MainWindow) renderCinemaTimeDisplay(layout ui.Reader[CinemaOSCLayout]) ui.Element {
-	return ui.ButtonBase().
+	toggle := func() {
+		if w.isMobileChromePeek() {
+			mygo.Haptics.Selection()
+		}
+		w.FadeInControls()
+		next := !w.showRemainingSig.Peek()
+		w.showRemainingSig.Set(next)
+		_ = w.cfg.Set(config.KeyShowRemainingTime, next)
+	}
+	btn := ui.ButtonBase().
 		FocusRing(false).
 		Label(i18n.T("osc.toggleRemainingTime")).
-		Tooltip(i18n.T("osc.toggleRemainingTimeTooltip")).
+		Tooltip(w.desktopControlTooltip(i18n.T("osc.toggleRemainingTimeTooltip"), nil)).
 		Style(s.Of(
 			s.NoShrink(true),
 			s.Cursor(s.CursorPointer),
@@ -993,7 +986,7 @@ func (w *MainWindow) renderCinemaTimeDisplay(layout ui.Reader[CinemaOSCLayout]) 
 			s.Align(s.Center),
 			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
 			s.Pressed(s.Scale(0.96), s.Background(s.RGBA(255, 255, 255, 0.17))),
-			ui.Animate(cinemaBtnTransition),
+			s.Dynamic(func() s.Attr { return ui.Animate(w.palette().Appearance.Transition(cinemaBtnTransition)) }),
 		)).
 		Style(s.Dynamic(func() s.Attr {
 			lay := layout.Get()
@@ -1002,21 +995,34 @@ func (w *MainWindow) renderCinemaTimeDisplay(layout ui.Reader[CinemaOSCLayout]) 
 			}
 			return s.Of(s.Padding(3, lay.TimePadX), w.tvFocusRingStyle())
 		})).
-		OnClick(func() {
-			if w.isMobileChromePeek() {
-				mygo.Haptics.Selection()
-			}
-			w.FadeInControls()
-			next := !w.showRemainingSig.Peek()
-			w.showRemainingSig.Set(next)
-			_ = w.cfg.Set(config.KeyShowRemainingTime, next)
-		}).
+		OnClick(toggle).
 		Children(func() {
 			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(0))).Children(func() {
+				// Quantize displayed position to whole seconds when milliseconds are off
+				// so the timestamp text only re-formats & relayouts at 1Hz instead of 10Hz.
+				displayPos := ui.NewMemo(func() float64 {
+					if !w.shouldShowFadeableControls() {
+						return w.snapSig.Peek().Position
+					}
+					pos := w.posSig.Get()
+					if w.timeMillisecondsSig.Get() {
+						return pos
+					}
+					return math.Floor(pos)
+				})
 				ui.Text(func() string {
-					snap := w.snapSig.Get()
+					pos := displayPos.Get()
+					if !w.shouldShowFadeableControls() {
+						snap := w.snapSig.Peek()
+						primary, _ := formatCinemaTimeDisplay(
+							pos, snap.Duration, snap.Speed,
+							w.showRemainingSig.Peek(), w.scaleRemainingSig.Peek(), w.timeMillisecondsSig.Peek(),
+						)
+						return primary
+					}
+					snap := w.structSnapSig.Get()
 					primary, _ := formatCinemaTimeDisplay(
-						snap.Position, snap.Duration, snap.Speed,
+						pos, snap.Duration, snap.Speed,
 						w.showRemainingSig.Get(), w.scaleRemainingSig.Get(), w.timeMillisecondsSig.Get(),
 					)
 					return primary
@@ -1043,9 +1049,9 @@ func (w *MainWindow) renderCinemaTimeDisplay(layout ui.Reader[CinemaOSCLayout]) 
 					}))
 
 					ui.Text(func() string {
-						snap := w.snapSig.Get()
+						snap := w.structSnapSig.Get()
 						_, total := formatCinemaTimeDisplay(
-							snap.Position, snap.Duration, snap.Speed,
+							0, snap.Duration, snap.Speed,
 							w.showRemainingSig.Get(), w.scaleRemainingSig.Get(), w.timeMillisecondsSig.Get(),
 						)
 						return total
@@ -1061,6 +1067,8 @@ func (w *MainWindow) renderCinemaTimeDisplay(layout ui.Reader[CinemaOSCLayout]) 
 				})
 			})
 		})
+	w.bigScreen.transport.add(tvPlayerButton{Element: btn, action: toggle, label: i18n.T("osc.toggleRemainingTime")})
+	return btn
 }
 
 func (w *MainWindow) toggleChaptersPopover() {
@@ -1069,17 +1077,33 @@ func (w *MainWindow) toggleChaptersPopover() {
 
 func (w *MainWindow) renderCinemaChapterButton(layout ui.Reader[CinemaOSCLayout], stageWidth ui.Reader[float32], fallbackAnchor ui.Element) {
 	hasChapters := ui.NewMemo(func() bool {
-		return len(w.snapSig.Get().Chapters) > 0
+		return len(w.structSnapSig.Get().Chapters) > 0
 	})
 	showChapterPill := ui.NewMemo(func() bool {
 		return layout.Get().ShowChapter && hasChapters.Get()
 	})
 	chapterTitle := ui.NewMemo(func() string {
-		title, _ := currentChapterTitle(w.snapSig.Get())
+		if !showChapterPill.Get() {
+			return ""
+		}
+		if !w.shouldShowFadeableControls() {
+			title, _ := currentChapterTitle(w.snapSig.Peek())
+			return title
+		}
+		snap := w.structSnapSig.Get()
+		snap.Position = w.posSig.Get()
+		title, _ := currentChapterTitle(snap)
 		return title
 	})
 
 	ui.Show(showChapterPill.Get, func() {
+		toggle := func() {
+			if w.isMobileChromePeek() {
+				mygo.Haptics.Selection()
+			}
+			w.FadeInControls()
+			w.toggleChaptersPopover()
+		}
 		chBtn := ui.ButtonBase().
 			FocusRing(false).
 			Label(i18n.T("osc.currentChapter")).
@@ -1097,7 +1121,7 @@ func (w *MainWindow) renderCinemaChapterButton(layout ui.Reader[CinemaOSCLayout]
 				s.Align(s.Center),
 				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
 				s.Pressed(s.Scale(0.97), s.Background(s.RGBA(255, 255, 255, 0.17))),
-				ui.Animate(cinemaBtnTransition),
+				s.Dynamic(func() s.Attr { return ui.Animate(w.palette().Appearance.Transition(cinemaBtnTransition)) }),
 			)).
 			Style(s.Dynamic(func() s.Attr {
 				attrs := []s.Attr{w.tvFocusRingStyle()}
@@ -1109,13 +1133,7 @@ func (w *MainWindow) renderCinemaChapterButton(layout ui.Reader[CinemaOSCLayout]
 				}
 				return s.Of(attrs...)
 			})).
-			OnClick(func() {
-				if w.isMobileChromePeek() {
-					mygo.Haptics.Selection()
-				}
-				w.FadeInControls()
-				w.toggleChaptersPopover()
-			}).
+			OnClick(toggle).
 			Children(func() {
 				ui.Text(chapterTitle.Get).Style(s.Of(
 					s.Shrink(1),
@@ -1142,6 +1160,7 @@ func (w *MainWindow) renderCinemaChapterButton(layout ui.Reader[CinemaOSCLayout]
 					}),
 				))
 			})
+		w.bigScreen.transport.add(tvPlayerButton{Element: chBtn, action: toggle, label: i18n.T("osc.currentChapter")})
 		w.renderCinemaChaptersPopover(chBtn, stageWidth)
 	}, func() {
 		w.renderCinemaChaptersPopover(fallbackAnchor, stageWidth)
@@ -1179,9 +1198,17 @@ func (w *MainWindow) buildChaptersPopoverProps(embedded, touch bool, maxW, maxH 
 func (w *MainWindow) renderCinemaChaptersPopover(anchor ui.Element, stageWidth ui.Reader[float32]) {
 	ui.Show(func() bool { return !w.isMobileChrome() }, func() {
 		ui.PopoverBase(anchor, w.chaptersPopoverOpen, func(panel ui.Element) {
-			components.ChaptersPopoverContent(panel, w.buildChaptersPopoverProps(false, false, func() float32 {
-				return clampCinemaPopoverWidth(cinemaChaptersPopoverDefaultW, stageWidth.Get())
-			}, nil))
+			props := w.buildChaptersPopoverProps(false, false, func() float32 {
+				width := cinemaChaptersPopoverDefaultW
+				if w.isBigScreen() {
+					width = 460
+				}
+				return clampCinemaPopoverWidth(width, stageWidth.Get())
+			}, nil)
+			if w.isBigScreenPeek() {
+				props.TVButton = w.tvMenuButton
+			}
+			components.ChaptersPopoverContent(panel, props)
 		}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
 	})
 }
@@ -1204,7 +1231,7 @@ func (w *MainWindow) renderCinemaSidebarToggleButton(layout ui.Reader[CinemaOSCL
 				w.cinemaIconButton(cinemaIconButtonOpts{
 					Label:    i18n.T("osc.toggleSidebar"),
 					Tooltip:  i18n.T("osc.toggleSidebar"),
-					IconFunc: func() *ui.SVG { return theme.Icon("cinema-sidebar-right") },
+					IconFunc: func() *ui.SVG { return theme.StyledIcon("cinema-sidebar-right", w.palette().Appearance) },
 					SizeFunc: func() (float32, float32, float32) {
 						lay := layout.Get()
 						return lay.IconBtnSize, lay.IconSize, lay.HitSlop
@@ -1243,7 +1270,7 @@ func (w *MainWindow) renderCinemaSidebarToggleButton(layout ui.Reader[CinemaOSCL
 								s.Width(14),
 								s.Height(2.5),
 								s.Radius(1.25),
-								ui.Animate(cinemaBtnTransition),
+								s.Dynamic(func() s.Attr { return ui.Animate(w.palette().Appearance.Transition(cinemaBtnTransition)) }),
 								s.Dynamic(func() s.Attr {
 									if w.isAnySidebarOpenTracked() {
 										return s.Of(s.Background(s.RGBA(255, 255, 255, 0.92)), s.Opacity(1))
@@ -1257,7 +1284,11 @@ func (w *MainWindow) renderCinemaSidebarToggleButton(layout ui.Reader[CinemaOSCL
 }
 
 func (w *MainWindow) closeSettingsPopover() {
-	w.settingsPopoverClosedPage = components.QuickSettingsPageRoot
+	if w.isBigScreenPeek() {
+		// The close watcher resets the submenu after returning focus to its opener.
+		w.settingsPopoverOpen.Set(false)
+		return
+	}
 	w.settingsPopoverPage.Set(components.QuickSettingsPageRoot)
 	w.settingsPopoverOpen.Set(false)
 }
@@ -1267,17 +1298,6 @@ func (w *MainWindow) togglePrimarySubtitlePopover() {
 		w.closeSettingsPopover()
 		return
 	}
-	if !w.settingsPopoverOpen.Peek() && w.settingsPopoverClosedPage == components.QuickSettingsPagePrimarySub {
-		now := time.Now()
-		if c := ui.Current(); c != nil {
-			now = c.Now()
-		}
-		if now.Sub(w.settingsPopoverClosedAt) < 250*time.Millisecond {
-			w.settingsPopoverClosedPage = components.QuickSettingsPageRoot
-			return
-		}
-	}
-	w.settingsPopoverClosedPage = components.QuickSettingsPageRoot
 	w.settingsPopoverPage.Set(components.QuickSettingsPagePrimarySub)
 	w.setExclusivePopover(w.settingsPopoverOpen, true)
 }
@@ -1287,8 +1307,16 @@ func (w *MainWindow) toggleAudioTrackPopover() {
 		w.closeSettingsPopover()
 		return
 	}
-	w.settingsPopoverClosedPage = components.QuickSettingsPageRoot
 	w.settingsPopoverPage.Set(components.QuickSettingsPageAudio)
+	w.setExclusivePopover(w.settingsPopoverOpen, true)
+}
+
+func (w *MainWindow) toggleQuickSettingsPopover() {
+	if w.settingsPopoverOpen.Peek() {
+		w.closeSettingsPopover()
+		return
+	}
+	w.settingsPopoverPage.Set(components.QuickSettingsPageRoot)
 	w.setExclusivePopover(w.settingsPopoverOpen, true)
 }
 
@@ -1296,24 +1324,14 @@ func (w *MainWindow) renderCinemaQuickSettingsControl(layout ui.Reader[CinemaOSC
 	gearBtn := w.cinemaIconButton(cinemaIconButtonOpts{
 		Label:    i18n.T("osc.quickSettings"),
 		Tooltip:  i18n.T("osc.quickSettings"),
-		IconFunc: func() *ui.SVG { return theme.Icon("cinema-settings") },
+		IconFunc: func() *ui.SVG { return theme.StyledIcon("cinema-settings", w.palette().Appearance) },
 		SizeFunc: func() (float32, float32, float32) {
 			lay := layout.Get()
 			return lay.IconBtnSize, lay.IconSize, lay.HitSlop
 		},
-		ActiveFunc: func() bool {
-			return w.settingsPopoverOpen.Get() && w.settingsPopoverPage.Get() == components.QuickSettingsPageRoot
-		},
-		Color: s.RGBA(255, 255, 255, 0.94),
-		OnClick: func() {
-			if w.settingsPopoverOpen.Peek() {
-				w.closeSettingsPopover()
-				return
-			}
-			w.settingsPopoverClosedPage = components.QuickSettingsPageRoot
-			w.settingsPopoverPage.Set(components.QuickSettingsPageRoot)
-			w.setExclusivePopover(w.settingsPopoverOpen, true)
-		},
+		ActiveFunc: w.settingsPopoverOpen.Get,
+		Color:      s.RGBA(255, 255, 255, 0.94),
+		OnClick:    w.toggleQuickSettingsPopover,
 	})
 
 	w.renderCinemaQuickSettingsPopover(gearBtn, stageWidth)
@@ -1356,18 +1374,18 @@ func (w *MainWindow) buildQuickSettingsPopoverProps(embedded, touch bool, maxW, 
 		Embedded:       embedded,
 		Touch:          touch,
 		AudioSummary: func() string {
-			snap := w.snapSig.Get()
+			snap := w.structSnapSig.Get()
 			return activeTrackSummary(snap.AudioTracks, snap.AID, i18n.T("common.off"))
 		},
 		PrimarySubSummary: func() string {
-			snap := w.snapSig.Get()
+			snap := w.structSnapSig.Get()
 			if !snap.SubVisible {
 				return i18n.T("common.off")
 			}
 			return activeTrackSummary(snap.SubTracks, snap.SID, i18n.T("common.off"))
 		},
 		SecondarySubSummary: func() string {
-			snap := w.snapSig.Get()
+			snap := w.structSnapSig.Get()
 			if !snap.SecondSubVisible {
 				return i18n.T("common.off")
 			}
@@ -1377,19 +1395,19 @@ func (w *MainWindow) buildQuickSettingsPopoverProps(embedded, touch bool, maxW, 
 			}
 			return activeTrackSummary(tracks, snap.SecondSID, i18n.T("common.off"))
 		},
-		SubTracks:        func() []model.Track { return w.snapSig.Get().SubTracks },
-		SecondSubTracks:  func() []model.Track { return w.snapSig.Get().SecondSubTracks },
-		SID:              func() int { return w.snapSig.Get().SID },
-		SecondSID:        func() int { return w.snapSig.Get().SecondSID },
-		SubVisible:       func() bool { return w.snapSig.Get().SubVisible },
-		SecondSubVisible: func() bool { return w.snapSig.Get().SecondSubVisible },
-		AudioTracks:      func() []model.Track { return w.snapSig.Get().AudioTracks },
-		ActiveAudioID:    func() int { return w.snapSig.Get().AID },
+		SubTracks:        func() []model.Track { return w.structSnapSig.Get().SubTracks },
+		SecondSubTracks:  func() []model.Track { return w.structSnapSig.Get().SecondSubTracks },
+		SID:              func() int { return w.structSnapSig.Get().SID },
+		SecondSID:        func() int { return w.structSnapSig.Get().SecondSID },
+		SubVisible:       func() bool { return w.structSnapSig.Get().SubVisible },
+		SecondSubVisible: func() bool { return w.structSnapSig.Get().SecondSubVisible },
+		AudioTracks:      func() []model.Track { return w.structSnapSig.Get().AudioTracks },
+		ActiveAudioID:    func() int { return w.structSnapSig.Get().AID },
 		LoopFile: func() bool {
-			return w.snapSig.Get().FileLoop
+			return w.structSnapSig.Get().FileLoop
 		},
 		HWDecEnabled: func() bool {
-			return w.snapSig.Get().HWDec != "no"
+			return w.structSnapSig.Get().HWDec != "no"
 		},
 		VideoFill:         videoFillFn,
 		OnToggleVideoFill: onToggleVideoFill,
@@ -1458,7 +1476,13 @@ func (w *MainWindow) buildQuickSettingsPopoverProps(embedded, touch bool, maxW, 
 			w.closeSettingsPopover()
 			if w.actions.ShowOnlineSubChooser != nil {
 				w.actions.ShowOnlineSubChooser(w.core)
+			} else if host, ok := w.sidebars.(interface{ ShowOnlineSubtitles() }); ok {
+				host.ShowOnlineSubtitles()
 			}
+		},
+		HasOnlineSubResults: func() bool {
+			host, ok := w.sidebars.(interface{ HasOnlineSubtitleResults() bool })
+			return ok && host.HasOnlineSubtitleResults()
 		},
 		PluginRegistry: w.pluginReg,
 		SDUIStore:      w.pluginSDUI,
@@ -1471,13 +1495,22 @@ func (w *MainWindow) buildQuickSettingsPopoverProps(embedded, touch bool, maxW, 
 
 func (w *MainWindow) renderAnchoredQuickSettingsPopover(anchor ui.Element, stageWidth ui.Reader[float32]) {
 	ui.PopoverBase(anchor, w.settingsPopoverOpen, func(panel ui.Element) {
-		components.QuickSettingsPopoverContent(panel, w.buildQuickSettingsPopoverProps(false, false, func() float32 {
-			return clampCinemaPopoverWidth(cinemaQuickSettingsPopoverDefaultW, stageWidth.Get())
-		}, nil))
+		props := w.buildQuickSettingsPopoverProps(false, false, func() float32 {
+			width := cinemaQuickSettingsPopoverDefaultW
+			if w.isBigScreen() {
+				width = 460
+			}
+			return clampCinemaPopoverWidth(width, stageWidth.Get())
+		}, nil)
+		if w.isBigScreenPeek() {
+			props.TVButton = w.tvMenuButton
+		}
+		components.QuickSettingsPopoverContent(panel, props)
 	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
 }
 
 type cinemaIconButtonOpts struct {
+	Primary      bool
 	Label        string
 	Tooltip      string
 	TooltipFunc  func() string
@@ -1491,6 +1524,54 @@ type cinemaIconButtonOpts struct {
 	Color        s.Color
 	NoHoverBg    bool
 	OnClick      func()
+}
+
+func (w *MainWindow) cinemaStreamButtonStyle(layout ui.Reader[CinemaOSCLayout], open func() bool) s.Attr {
+	return s.Of(
+		s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorPointer), s.Padding(0, 3), s.FontWeight(s.Medium),
+		s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
+		s.Pressed(s.Scale(0.95), s.Background(s.RGBA(255, 255, 255, 0.18))),
+		s.Dynamic(func() s.Attr { return ui.Animate(w.palette().Appearance.Transition(cinemaBtnTransition)) }),
+		s.Dynamic(func() s.Attr {
+			lay := layout.Get()
+			width, height, radius := float32(68), float32(24), float32(6)
+			fontSize := lay.SpeedFontSize - 0.5
+			if lay.IsBigScreen {
+				width, height, radius = 108, 44, 22
+			} else {
+				if lay.Mode == CinemaOSCModeNarrow || lay.Mode == CinemaOSCModeUltraNarrow {
+					width, fontSize = 60, 11
+				}
+				if w.isMobileChrome() {
+					height = lay.IconBtnSize
+				}
+			}
+			fg, bg := s.RGBA(255, 255, 255, 0.92), s.Transparent
+			if open() {
+				fg, bg = s.RGB(255, 255, 255), s.RGBA(255, 255, 255, 0.14)
+			}
+			return s.Of(
+				s.Width(width), s.Height(height), s.Radius(radius), s.HitSlop(lay.HitSlop),
+				s.Background(bg), s.TextColor(fg), s.FontSize(fontSize), w.tvFocusRingStyle(),
+				w.palette().Appearance.Control("button", height, 3, radius, fontSize),
+			)
+		}),
+	)
+}
+
+// TV shows the button name in the controller legend. Desktop tooltips
+// would obscure the seek bar whenever the user moves focus along the row.
+func (w *MainWindow) desktopControlTooltip(label string, dynamic func() string) func() string {
+	return func() string {
+		if w.isBigScreen() {
+			return ""
+		}
+		if dynamic != nil {
+			return dynamic()
+		}
+		return label
+	}
 }
 
 func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
@@ -1516,12 +1597,13 @@ func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Background(s.Transparent),
-			ui.Animate(cinemaBtnTransition),
+			s.Dynamic(func() s.Attr { return ui.Animate(w.palette().Appearance.Transition(cinemaBtnTransition)) }),
 		)).
 		Style(s.Dynamic(func() s.Attr {
 			btnSize, _, hitSlop := resolveSizes()
 			disabled := opts.DisabledFunc != nil && opts.DisabledFunc()
-			fg := opts.Color
+			style := w.palette().Appearance
+			fg := style.Foreground("button", opts.Color)
 			if disabled {
 				fg = s.RGBA(255, 255, 255, 0.34)
 			} else if opts.ActiveFunc != nil && opts.ActiveFunc() {
@@ -1530,7 +1612,7 @@ func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
 			attrs := []s.Attr{
 				s.Width(btnSize),
 				s.Height(btnSize),
-				s.Radius(btnSize / 2),
+				s.Radius(min(btnSize/2, style.Radius("button", btnSize/2))), s.Background(style.Background("button", s.Transparent)),
 				s.TextColor(fg),
 			}
 			if disabled {
@@ -1548,12 +1630,11 @@ func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
 			return s.Of(attrs...)
 		}))
 
-	if opts.TooltipFunc != nil {
-		btn.Tooltip(opts.TooltipFunc)
-	} else if opts.Tooltip != "" {
-		btn.Tooltip(opts.Tooltip)
+	if opts.TooltipFunc != nil || opts.Tooltip != "" {
+		btn.Tooltip(w.desktopControlTooltip(opts.Tooltip, opts.TooltipFunc))
 	}
 	if opts.OnClick != nil {
+		w.registerTVControl(btn, opts)
 		onClick := opts.OnClick
 		btn.OnClick(func() {
 			if opts.DisabledFunc != nil && ui.Untrack(opts.DisabledFunc) {
@@ -1569,7 +1650,8 @@ func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
 
 	btn.Children(func() {
 		iconEl := ui.Icon(opts.IconFunc).Style(s.Dynamic(func() s.Attr {
-			_, iconSize, _ := resolveSizes()
+			buttonSize, iconSize, _ := resolveSizes()
+			iconSize = min(buttonSize, w.palette().Appearance.IconSize(iconSize))
 			return s.Of(s.Width(iconSize), s.Height(iconSize), s.NoShrink(true))
 		}))
 		if opts.Label != "" {
@@ -1582,8 +1664,7 @@ func (w *MainWindow) cinemaIconButton(opts cinemaIconButtonOpts) ui.Element {
 	return btn
 }
 
-func (w *MainWindow) renderCinemaTimelineRow(layout ui.Reader[CinemaOSCLayout], stageWidth ui.Reader[float32]) {
-	timeline := ui.NewMemo(func() bool { return w.snapSig.Get().CanSeek() })
+func (w *MainWindow) renderCinemaTimelineRow(layout ui.Reader[CinemaOSCLayout], timeline ui.Reader[bool]) {
 	ui.Watch(timeline.Get, func(enabled, _ bool) {
 		if !enabled {
 			w.clearThumbnailPeek()
@@ -1594,7 +1675,7 @@ func (w *MainWindow) renderCinemaTimelineRow(layout ui.Reader[CinemaOSCLayout], 
 	ui.Row().
 		Style(s.Of(s.Width(s.Fill), s.Align(s.Center))).
 		Children(func() {
-			ui.Show(func() bool { return w.snapSig.Get().Live }, func() {
+			ui.Show(func() bool { return w.structSnapSig.Get().Live }, func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true), s.Padding(3, 8), s.Margin(0, 8, 0, 0),
 					s.Radius(5), s.Background(s.RGBA(204, 32, 47, 0.88))).Children(func() {
 					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 1)))
@@ -1604,7 +1685,7 @@ func (w *MainWindow) renderCinemaTimelineRow(layout ui.Reader[CinemaOSCLayout], 
 			ui.Dynamic(func() {
 				if !timeline.Get() {
 					ui.Text(func() string {
-						snap := w.snapSig.Get()
+						snap := w.structSnapSig.Get()
 						if snap.Buffering || snap.PausedForCache || snap.State == model.StatePaused || snap.State == model.StateLoading {
 							return networkStatusLabel(snap)
 						}
@@ -1624,19 +1705,31 @@ func (w *MainWindow) renderCinemaTimelineRow(layout ui.Reader[CinemaOSCLayout], 
 				var sliderEl ui.Element
 				// Full-width edge-to-edge PlaySlider with circular white knob + Mode C timeline segments/markers.
 				sliderEl = components.PlaySlider(components.PlaySliderProps{
-					Position: func() float64 { return w.snapSig.Get().Position },
-					Duration: func() float64 { return w.snapSig.Get().Duration },
+					Position: func() float64 {
+						if !w.shouldShowFadeableControls() {
+							return w.snapSig.Peek().Position
+						}
+						return w.posSig.Get()
+					},
+					Duration: func() float64 { return w.structSnapSig.Get().Duration },
 					Buffered: func() float64 {
-						snap := w.snapSig.Get()
-						if snap.CacheDuration > 0 {
-							return snap.Position + snap.CacheDuration
+						if !w.shouldShowFadeableControls() {
+							snap := w.snapSig.Peek()
+							if snap.CacheDuration > 0 {
+								return snap.Position + snap.CacheDuration
+							}
+							return 0
+						}
+						tel := w.cacheSig.Get()
+						if tel.CacheDuration > 0 {
+							return w.posSig.Get() + tel.CacheDuration
 						}
 						return 0
 					},
-					Chapters:   func() []model.Chapter { return w.snapSig.Get().Chapters },
-					LoopStatus: func() model.LoopStatus { return w.snapSig.Get().LoopStatus },
-					ABLoopA:    func() float64 { return w.snapSig.Get().ABLoopA },
-					ABLoopB:    func() float64 { return w.snapSig.Get().ABLoopB },
+					Chapters:   func() []model.Chapter { return w.structSnapSig.Get().Chapters },
+					LoopStatus: func() model.LoopStatus { return w.structSnapSig.Get().LoopStatus },
+					ABLoopA:    func() float64 { return w.structSnapSig.Get().ABLoopA },
+					ABLoopB:    func() float64 { return w.structSnapSig.Get().ABLoopB },
 					ExactSeek: func() bool {
 						return w.cfg.Bool(config.KeyFollowGlobalSeekTypeWhenAdjustSlider) && w.exactSeekSig.Get() == config.SeekOptionExact
 					},
@@ -1703,8 +1796,8 @@ func (w *MainWindow) renderCinemaTimelineRow(layout ui.Reader[CinemaOSCLayout], 
 					},
 					OnHoverExit: w.clearThumbnailPeek,
 				})
+				w.renderTimelineAugments()
 			})
-			w.renderCinemaNetworkControl(layout, stageWidth)
 		})
 }
 
@@ -1716,7 +1809,7 @@ func (w *MainWindow) beginTimelineScrub() {
 	if w.core == nil || !w.cfg.Bool(config.KeyPauseWhileSeeking) {
 		return
 	}
-	if snap := w.core.Info.Snapshot(); snap.State == model.StatePlaying {
+	if snap := w.core.PlaybackView(); !snap.ExternalPlayback && snap.State == model.StatePlaying {
 		w.scrubGeneration = snap.PlaybackGeneration
 		w.pausedForScrub = w.core.SetScrubbingPaused(true) == nil
 	}
@@ -1727,7 +1820,7 @@ func (w *MainWindow) endTimelineScrub() {
 	w.scheduleControlsAutoHide()
 	if w.pausedForScrub {
 		w.pausedForScrub = false
-		if snap := w.core.Info.Snapshot(); snap.PlaybackGeneration == w.scrubGeneration &&
+		if snap := w.core.PlaybackView(); !snap.ExternalPlayback && snap.PlaybackGeneration == w.scrubGeneration &&
 			(snap.State == model.StatePlaying || snap.State == model.StatePaused) {
 			_ = w.core.SetScrubbingPaused(false)
 		}
@@ -1751,7 +1844,7 @@ func (w *MainWindow) setExclusivePopover(target *ui.Signal[bool], open bool) {
 }
 
 func (w *MainWindow) styleCinemaPopover(panel ui.Element) {
-	components.StyleCinemaPopoverSurface(panel, components.CinemaPopoverRadius, func() bool { return true })
+	components.StyleCinemaPopoverSurface(panel, components.CinemaPopoverRadius, w.useVideoGlass)
 	panel.OnHover(w.setControlsHovered)
 }
 
@@ -1784,8 +1877,8 @@ func (w *MainWindow) renderDesktopCinemaVolumeControl(layout ui.Reader[CinemaOSC
 	}
 	ui.OnCleanup(cancelClose)
 
-	volMemo := ui.NewMemo(func() float64 { return w.snapSig.Get().Volume })
-	mutedMemo := ui.NewMemo(func() bool { return w.snapSig.Get().Muted })
+	volMemo := ui.NewMemo(func() float64 { return w.structSnapSig.Get().Volume })
+	mutedMemo := ui.NewMemo(func() bool { return w.structSnapSig.Get().Muted })
 	getVol := volMemo.Get
 	getMax := func() float64 { return w.maxVolumeSig.Get() }
 	getMuted := mutedMemo.Get
@@ -1799,7 +1892,7 @@ func (w *MainWindow) renderDesktopCinemaVolumeControl(layout ui.Reader[CinemaOSC
 			return i18n.Tf("osc.muteWithVol", map[string]any{"volume": fmt.Sprintf("%.0f", getVol())})
 		},
 		IconFunc: func() *ui.SVG {
-			return theme.Icon(cinemaVolumeIconName(getVol(), getMuted()))
+			return theme.StyledIcon(cinemaVolumeIconName(getVol(), getMuted()), w.palette().Appearance)
 		},
 		SizeFunc: func() (float32, float32, float32) {
 			lay := layout.Get()
@@ -1980,57 +2073,33 @@ func (w *MainWindow) renderDesktopCinemaVolumeControl(layout ui.Reader[CinemaOSC
 	}, ui.Placement{Side: ui.SideTop, Align: s.Start, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
 }
 
-func (w *MainWindow) renderCinemaSpeedControl(layout ui.Reader[CinemaOSCLayout], stageWidth ui.Reader[float32]) {
+func (w *MainWindow) renderCinemaSpeedControl(iconMetrics func() (float32, float32, float32), stageWidth ui.Reader[float32]) {
 	var speedWheel components.SpeedWheelAccumulator
-	lastSpeed := components.ClampSpeed(ui.Untrack(func() float64 { return w.snapSig.Get().Speed }))
-	ui.Watch(func() float64 { return w.snapSig.Get().Speed }, func(v, _ float64) {
+	lastSpeed := components.ClampSpeed(ui.Untrack(func() float64 { return w.structSnapSig.Get().Speed }))
+	ui.Watch(func() float64 { return w.structSnapSig.Get().Speed }, func(v, _ float64) {
 		lastSpeed = components.ClampSpeed(v)
 	})
 
-	speedBtn := ui.ButtonBase().
-		FocusRing(false).
-		Label(i18n.T("osc.playbackSpeed")).
-		Tooltip(i18n.T("osc.playbackSpeed")).
-		Style(s.Of(
-			s.NoShrink(true),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Cursor(s.CursorPointer),
-			s.Radius(6),
-			s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13))),
-			s.Pressed(s.Scale(0.94), s.Background(s.RGBA(255, 255, 255, 0.20))),
-			ui.Animate(cinemaBtnTransition),
-		)).
-		Style(s.Dynamic(func() s.Attr {
-			lay := layout.Get()
-			bg := s.Transparent
-			if w.speedPopoverOpen.Get() {
-				bg = s.RGBA(255, 255, 255, 0.14)
-			}
-			attrs := []s.Attr{
-				s.Padding(3, lay.SpeedPadX),
-				s.Background(bg),
-				w.tvFocusRingStyle(),
-			}
-			if w.isMobileChrome() {
-				attrs = append(attrs,
-					s.MinWidth(lay.IconBtnSize),
-					s.MinHeight(lay.IconBtnSize),
-					s.Radius(lay.IconBtnSize/2),
-					s.HitSlop(lay.HitSlop),
-				)
-			} else if lay.IsBigScreen {
-				attrs = append(attrs, s.Padding(5, max(lay.SpeedPadX, float32(10))), s.Radius(999))
-			}
-			return s.Of(attrs...)
-		})).
-		OnClick(func() {
-			if w.isMobileChromePeek() {
-				mygo.Haptics.Selection()
-			}
-			w.FadeInControls()
+	label := i18n.T("osc.playbackSpeed")
+	speedBtn := w.cinemaIconButton(cinemaIconButtonOpts{
+		Label: label,
+		TooltipFunc: func() string {
+			return label + " · " + FormatCinemaSpeed(w.structSnapSig.Get().Speed)
+		},
+		IconFunc:   func() *ui.SVG { return theme.StyledIcon("speed", w.palette().Appearance) },
+		SizeFunc:   iconMetrics,
+		ActiveFunc: w.speedPopoverOpen.Get,
+		Color:      s.RGBA(255, 255, 255, 0.94),
+		OnClick: func() {
 			w.setExclusivePopover(w.speedPopoverOpen, !w.speedPopoverOpen.Peek())
-		}).
+		},
+	}).
+		Style(s.Dynamic(func() s.Attr {
+			if w.speedPopoverOpen.Get() {
+				return s.Background(s.RGBA(255, 255, 255, 0.14))
+			}
+			return s.Background(s.Transparent)
+		})).
 		OnScroll(func(ev ui.ScrollEvent) bool {
 			if next, ok := speedWheel.Apply(ev, lastSpeed, time.Now()); ok {
 				if w.core != nil && w.core.SetSpeed(next) == nil {
@@ -2039,24 +2108,6 @@ func (w *MainWindow) renderCinemaSpeedControl(layout ui.Reader[CinemaOSCLayout],
 			}
 			return true
 		})
-
-	speedBtn.Children(func() {
-		ui.Text(func() string {
-			return FormatCinemaSpeed(w.snapSig.Get().Speed)
-		}).Style(s.Dynamic(func() s.Attr {
-			col := s.RGBA(255, 255, 255, 0.94)
-			if w.speedPopoverOpen.Get() {
-				col = s.RGB(255, 255, 255)
-			}
-			return s.Of(
-				s.Font("monospace"),
-				s.FontSize(layout.Get().SpeedFontSize),
-				s.FontFeatures("tnum"),
-				s.TextColor(col),
-				s.NoWrap(true),
-			)
-		}))
-	})
 
 	w.renderCinemaSpeedPopover(speedBtn, stageWidth)
 }
@@ -2073,7 +2124,7 @@ func (w *MainWindow) buildSpeedPopoverProps(embedded, touch bool, maxW func() fl
 		onHover = w.setControlsHovered
 	}
 	return components.SpeedPopoverProps{
-		Speed:          func() float64 { return w.snapSig.Get().Speed },
+		Speed:          func() float64 { return w.structSnapSig.Get().Speed },
 		Step:           func() float64 { return config.SpeedStep(w.cfg) },
 		MaxWidth:       maxW,
 		UseLiquidGlass: w.useVideoGlass,

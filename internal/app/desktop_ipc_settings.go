@@ -20,6 +20,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	"github.com/nexmoe/BeePlayer/internal/syncv2"
 )
 
@@ -1093,6 +1094,9 @@ func (a *Application) mcpSettingsSecretSet(req ipc.DevRequest) (any, error) {
 		} else {
 			err = a.Secrets.Set("assrt.token", []byte(p.Secret))
 		}
+		if err == nil {
+			a.resetOnlineSubtitleSources(subtitle.AssrtID)
+		}
 	case "opensubtitles":
 		if p.Secret == "" {
 			if derr := a.Secrets.Delete("opensubtitles.password"); derr != nil && !errors.Is(derr, mygo.ErrSecretNotFound) {
@@ -1100,6 +1104,9 @@ func (a *Application) mcpSettingsSecretSet(req ipc.DevRequest) (any, error) {
 			}
 		} else {
 			err = a.Secrets.Set("opensubtitles.password", []byte(p.Secret))
+		}
+		if err == nil {
+			a.resetOnlineSubtitleSources(subtitle.OpenSubID)
 		}
 	default:
 		return nil, errors.New("ERR_INVALID_REQUEST: service must be tmdb, omdb, assrt or opensubtitles")

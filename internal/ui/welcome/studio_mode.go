@@ -2,6 +2,7 @@ package welcome
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	s "github.com/egoist/mygo/style"
@@ -104,6 +105,18 @@ func (w *WelcomeWindow) refreshCullWorkspace(host uireview.CullHost, loadInitial
 	if err != nil {
 		return
 	}
+	// The host also lists system shortcuts and removable volumes. Only
+	// configured folders and plugin sources have plugin artwork.
+	if w.deps.SourcePluginIcon != nil {
+		sources = slices.Clone(sources)
+		for i, src := range sources {
+			saved, ok := w.findSource(src.ID)
+			if !ok && src.Kind == SourceLocal {
+				continue
+			}
+			sources[i].Icon = w.sourcePluginIcon(src.Kind, saved.Config.PluginID)
+		}
+	}
 	st := w.studio.cullState
 	st.Sources.Set(sources)
 	if len(sources) == 0 {
@@ -143,21 +156,15 @@ func (w *WelcomeWindow) refreshCullWorkspace(host uireview.CullHost, loadInitial
 }
 
 func studioEntryLabel() string {
-	if lbl := i18n.T("review.cull.title"); lbl != "" && lbl != "review.cull.title" {
-		return lbl
-	}
-	return welcomeText("Studio Workbench", "Studio 审片工作台")
+	return i18n.T("review.cull.title")
 }
 
 func studioEntryTooltip() string {
-	return welcomeText(
-		"Open Studio Culling & Review Workbench (ProRes / Log / LUT / NLE Export)",
-		"进入 Studio 审片挑片工作台（ProRes / Log / LUT / NLE 导出）",
-	)
+	return i18n.T("welcome.studio.tooltip")
 }
 
 func backToLibraryLabel() string {
-	return welcomeText("Back", "返回观影库")
+	return i18n.T("common.back")
 }
 
 // renderWorkspaceModeSwitcher is intentionally a no-op so WelcomeWindow's Cinema

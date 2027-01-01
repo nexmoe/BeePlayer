@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nexmoe/BeePlayer/internal/catalog"
+	"github.com/nexmoe/BeePlayer/internal/catalog/streaming"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
@@ -254,6 +255,9 @@ func (e *catalogEnrichment) apply(d *welcome.MediaDetail) {
 		d.Rating, d.Ratings = e.work.Item.Rating, nil
 		d.Overview, d.Tagline = h.Overview, h.Tagline
 		d.PosterKey, d.BackdropKey = h.PosterKey, h.BackdropKey
+		if d.Kind == welcome.MediaMovie {
+			d.Stills = slices.Clone(h.Stills)
+		}
 		d.Runtime = h.Runtime
 		d.Genres, d.Countries, d.Directors, d.Cast, d.CastMembers = nil, nil, nil, nil, nil
 		d.Status = h.Status
@@ -283,7 +287,7 @@ func (e *catalogEnrichment) apply(d *welcome.MediaDetail) {
 				s.Episodes[i].StillKey = originalTMDBArt(s.Episodes[i].StillKey)
 			}
 		}
-		s.CastMembers = mergeDetailCast(s.CastMembers, d.CastMembers)
+		s.CastMembers = mergeDetailCast(e.meta.ScrapeLanguage, s.CastMembers, d.CastMembers)
 		if tmdb {
 			s.CastMembers = slices.Clone(s.CastMembers)
 			for i := range s.CastMembers {
@@ -328,10 +332,15 @@ func detailCastHasPortrait(src []welcome.CastMember) bool {
 	})
 }
 
-func mergeDetailCast(existing, incoming []welcome.CastMember) []welcome.CastMember {
+func mergeDetailCast(language string, existing, incoming []welcome.CastMember) []welcome.CastMember {
 	if len(incoming) == 0 {
 		return existing
 	}
+	name := func(cm welcome.CastMember) string { return cm.Name }
+	if library.PreferLocalizedCredits(language, existing, incoming, name) {
+		existing, incoming = incoming, existing
+	}
+	primaryLocalized := library.PreferLocalizedCredits(language, incoming, existing, name)
 	out := slices.Clone(existing)
 	for i := range out {
 		out[i].Role = normalizeDetailCastRole(out[i].Role)
@@ -340,8 +349,8 @@ func mergeDetailCast(existing, incoming []welcome.CastMember) []welcome.CastMemb
 	for i := range in {
 		in[i].Role = normalizeDetailCastRole(in[i].Role)
 	}
-	if len(out) > 0 && !detailCastHasPortrait(out) && detailCastHasPortrait(in) {
-		return mergeDetailCast(in, out)
+	if len(out) > 0 && !primaryLocalized && !detailCastHasPortrait(out) && detailCastHasPortrait(in) {
+		return mergeDetailCast(language, in, out)
 	}
 	for _, cm := range in {
 		if cm.Name == "" {
@@ -349,10 +358,12 @@ func mergeDetailCast(existing, incoming []welcome.CastMember) []welcome.CastMemb
 		}
 		i := slices.IndexFunc(out, func(p welcome.CastMember) bool { return strings.EqualFold(p.Name, cm.Name) })
 		if i < 0 {
-			out = append(out, cm)
+			if !primaryLocalized {
+				out = append(out, cm)
+			}
 		} else {
 			out[i].ProfileKey = cmp.Or(out[i].ProfileKey, cm.ProfileKey)
-			out[i].Character = cmp.Or(out[i].Character, cm.Character)
+			out[i].Character = library.LocalizedText(language, out[i].Character, cm.Character)
 			out[i].Role = cmp.Or(out[i].Role, cm.Role)
 		}
 	}
@@ -360,7 +371,7 @@ func mergeDetailCast(existing, incoming []welcome.CastMember) []welcome.CastMemb
 }
 
 func catalogPoster(current, incoming string) string {
-	if incoming != "" && (current == "" || catalogThumbnail(current) && !catalogThumbnail(incoming)) {
+	if incoming != "" && (current == "" || streaming.IsPosterURL(current) || catalogThumbnail(current) && !catalogThumbnail(incoming)) {
 		return incoming
 	}
 	return current

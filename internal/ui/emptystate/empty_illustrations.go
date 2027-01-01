@@ -19,21 +19,31 @@ var lightIllustrationReplacer = strings.NewReplacer(
 	// Base bottom 3D extrusion slab
 	`fill="#23252A" fill-opacity="0.72" stroke="#363A42"`,
 	`fill="#DDE3EC" fill-opacity="0.92" stroke="#C7D0DD"`,
+	`fill="#252525" fill-opacity="0.72" stroke="#3A3A3A"`,
+	`fill="#E5E5E5" fill-opacity="0.92" stroke="#D4D4D4"`,
 	// Base top platform slab
 	`fill="#18191D" stroke="#3A3F47"`,
 	`fill="#FFFFFF" stroke="#CDD5E0"`,
-	// Inner recessed cavity well (must precede generic #0A0A0B replacement)
+	`fill="#191919" stroke="#3F3F3F"`,
+	`fill="#FFFFFF" stroke="#D4D4D4"`,
+	// Inner recessed cavity well (must precede generic #0A0A0B / #0A0A0A replacement)
 	`fill="#0A0A0B" stroke="#32363E"`,
 	`fill="#F1F4F9" stroke="#DCE2EC"`,
+	`fill="#0A0A0A" stroke="#363636"`,
+	`fill="#F4F4F4" stroke="#E2E2E2"`,
 	// Lifted hero 3D extrusion in transferBase (Folder / Download)
 	`fill="#234576"`,
 	`fill="#C8DFFD"`,
 	// Lifted hero top face & hollow node fills
 	`fill="#0A0A0B"`,
 	`fill="#FFFFFF"`,
+	`fill="#0A0A0A"`,
+	`fill="#FFFFFF"`,
 	// Muted detail wireframes (rows, waveforms, ticks, slots)
 	`#888E96`,
 	`#64748B`,
+	`#909090`,
+	`#737373`,
 	// Brand blue accent -> richer contrast on light surfaces
 	`#5393FF`,
 	`#3B82F6`,

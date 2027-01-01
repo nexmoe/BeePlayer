@@ -249,17 +249,27 @@ func (b welcomeBridge) db() (*library.DB, context.Context, bool) {
 }
 
 func (a *Application) welcomeSourcePluginIcon() func(welcome.SourceKind, string) image.Image {
-	entries := make(map[string]plugin.StoreEntry)
-	for _, entry := range sourceplugin.Store().StoreCatalog() {
-		entries[entry.ID] = entry
-	}
+	var once sync.Once
+	var entries map[string]plugin.StoreEntry
 	return func(kind welcome.SourceKind, id string) image.Image {
-		if id == "" {
+		// Saved native connections may carry an obsolete plugin ID. Resolve
+		// the same adapter as playback, including uninstalled store entries.
+		if kind != welcome.SourcePlugin {
 			adapter, _ := a.Plugins.NativeSource(kind)
 			id = adapter.Manifest.Identifier
 		}
+		if id == "" {
+			return nil
+		}
+		once.Do(func() {
+			catalog := sourceplugin.Store().StoreCatalog()
+			entries = make(map[string]plugin.StoreEntry, len(catalog))
+			for _, entry := range catalog {
+				entries[entry.ID] = entry
+			}
+		})
 		entry := entries[id]
-		if installed := a.Plugins.Plugin(id); installed != nil {
+		if installed := a.sourcePlugin(id); installed != nil {
 			return entry.InstalledIcon(installed)
 		}
 		return entry.IconImage()
@@ -273,6 +283,7 @@ func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 		settingsHost = a.SettingsWindow
 	}
 	w := welcome.New(welcome.WelcomeDeps{
+		EnsureAgent: a.EnsureAgent, AgentApprovals: &a.agentApprovals,
 		PluginSlots: a.PluginSlots, PluginSDUI: a.PluginSDUI, PluginSurfaces: a.PluginSurfaces, PluginThemes: a.PluginThemes,
 		MountPluginWebView: a.mountPluginWebView, PluginSourceSchemas: a.pluginSourceSchemas, BuiltinSourceKinds: a.Plugins.NativeSourceKinds,
 		StoreSourceKinds: sourceplugin.StoreSourceKinds, SourcePluginIcon: a.welcomeSourcePluginIcon(),
@@ -288,10 +299,11 @@ func (a *Application) newWelcomeWindow(version string) *welcome.WelcomeWindow {
 		PosterLoader: a.loadWelcomeHistoryPoster, DetailSections: a.welcomeDetailSections, AppActions: a.Actions,
 		Actions: welcome.WelcomeActions{
 			OpenFileDialog: a.Actions.OpenFileDialog, OpenURLWindow: a.Actions.OpenURLWindow, OpenSettingsWindow: a.Actions.OpenSettingsWindow,
-			OpenExternalURL: a.openExternalURL,
-			PlayFiles:       func(paths []string) { a.openFiles(paths, false) },
-			PlayURL:         a.playWelcomeURL,
-			RevealFile:      func(name string) { _ = a.Extras.OpenInFileManager(name) },
+			OpenExternalURL:     a.openExternalURL,
+			OpenCatalogExternal: a.openCatalogExternal,
+			PlayFiles:           func(paths []string) { a.openFiles(paths, false) },
+			PlayURL:             a.playWelcomeURL,
+			RevealFile:          func(name string) { _ = a.Extras.OpenInFileManager(name) },
 			ChooseFolder: func() (string, bool) {
 				items, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Directory: true})
 				if err != nil || len(items) == 0 {
@@ -369,14 +381,11 @@ func decodeWelcomeArtwork(data []byte, level library.ArtworkLevel) (*ui.Bitmap, 
 	if level == library.ArtworkCard {
 		maxSide = 720
 	}
-	if bmp, err := ui.DecodeBitmapScaled(data, maxSide); err == nil && bmp != nil {
-		return bmp, true
+	if runtime.GOOS == "ios" {
+		data = library.DownsampleArtworkJPEG(data, maxSide)
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, false
-	}
-	return ui.NewBitmap(img), true
+	bmp, err := ui.DecodeBitmapScaled(data, maxSide)
+	return bmp, err == nil && bmp != nil
 }
 
 const welcomePosterFrameWidth = 640
@@ -932,9 +941,10 @@ func (b welcomeLibrary) ResolveHistoryMetadata(urls []string) map[string]welcome
 		} else if row := idx.itemByID[remembered.itemID]; row != nil {
 			entry.Item = *row
 			if remembered.number.episode > 0 {
-				for _, ep := range idx.episodes[row.ID] {
+				for _, ep := range idx.seriesEpisodes(row.ID) {
 					if ep.SeasonNum == remembered.number.season && ep.EpisodeNum == remembered.number.episode {
-						entry.Episode = idx.episodeByID[ep.ID]
+						epCopy := ep
+						entry.Episode = &epCopy
 						break
 					}
 				}
@@ -985,6 +995,7 @@ func (b welcomeLibrary) ResolveHistoryMetadata(urls []string) map[string]welcome
 		}
 		if entry.Episode != nil {
 			meta.EpisodeID = entry.Episode.ID
+			meta.EpisodeStillKey = entry.Episode.StillKey
 			meta.Subtitle = entry.Episode.Title
 			meta.SeasonNum = entry.Episode.SeasonNum
 			meta.EpisodeNum = entry.Episode.EpisodeNum
@@ -1008,6 +1019,7 @@ func catalogHistoryMetadata(play library.CatalogPlayback, src library.Source, ra
 	}
 	if c.MediaKind == "series" {
 		meta.EpisodeID = library.MediaFileID(play.Record.SourceID, ep.Path)
+		meta.EpisodeStillKey = ep.ArtworkURL
 		meta.Subtitle, meta.SeasonNum, meta.EpisodeNum = ep.Name, ep.Season, ep.Episode
 		if ep.Season > 0 || ep.Episode > 0 {
 			meta.EpisodeCode = fmt.Sprintf("S%02dE%02d", ep.Season, ep.Episode)
@@ -1026,7 +1038,7 @@ func (idx *welcomeLibraryIndex) playbackEntry(id string) library.PlaybackEntry {
 	entry := library.PlaybackEntry{File: file}
 	itemID := file.ItemID
 	if file.EpisodeID != "" {
-		entry.Episode = idx.episodeByID[file.EpisodeID]
+		entry.Episode = idx.lookupEpisode(file.EpisodeID)
 		if entry.Episode != nil {
 			itemID = entry.Episode.SeriesID
 		}
@@ -1231,7 +1243,10 @@ func (idx *welcomeLibraryIndex) continueItemForActiveSession(s welcome.ActivePla
 				Item: library.MediaItem{ID: id, Title: c.Title, Kind: c.MediaKind, PosterKey: c.ArtworkURL},
 			}
 			if c.MediaKind == "series" {
-				row.Episode = &library.Episode{ID: s.MediaKey, Title: play.Episode.Name, SeasonNum: play.Episode.Season, EpisodeNum: play.Episode.Episode}
+				row.Episode = &library.Episode{
+					ID: s.MediaKey, Title: play.Episode.Name, StillKey: play.Episode.ArtworkURL,
+					SeasonNum: play.Episode.Season, EpisodeNum: play.Episode.Episode,
+				}
 			}
 			row.Progress = idx.progress[s.MediaKey]
 			if row.Progress.PositionSec <= 0 && s.Position > 0 {
@@ -1438,7 +1453,10 @@ func (b welcomeLibrary) ContinueWatching() []welcome.ContinueItem {
 			}
 			row.Item = library.MediaItem{ID: id, Title: c.Title, Kind: c.MediaKind, PosterKey: c.ArtworkURL}
 			if c.MediaKind == "series" {
-				row.Episode = &library.Episode{ID: key, Title: play.Episode.Name, SeasonNum: play.Episode.Season, EpisodeNum: play.Episode.Episode}
+				row.Episode = &library.Episode{
+					ID: key, Title: play.Episode.Name, StillKey: play.Episode.ArtworkURL,
+					SeasonNum: play.Episode.Season, EpisodeNum: play.Episode.Episode,
+				}
 			}
 			row.Progress = idx.progress[key]
 			item := idx.continueItem(row, false)
@@ -1466,7 +1484,7 @@ func (b welcomeLibrary) ContinueWatching() []welcome.ContinueItem {
 		}
 		row.Progress = idx.progress[key]
 		if row.File == nil {
-			if ep := idx.episodeByID[key]; ep != nil {
+			if ep := idx.lookupEpisode(key); ep != nil {
 				row.Episode = ep
 				if item := idx.itemByID[ep.SeriesID]; item != nil {
 					row.Item = *item
@@ -1641,6 +1659,7 @@ func (idx *welcomeLibraryIndex) continueItem(row library.PlaybackEntry, next boo
 	}
 	if row.Episode != nil {
 		out.EpisodeID, out.Subtitle = row.Episode.ID, row.Episode.Title
+		out.EpisodeStillKey = row.Episode.StillKey
 		out.SeasonNum, out.EpisodeNum = row.Episode.SeasonNum, row.Episode.EpisodeNum
 		if row.Episode.SeasonNum > 0 || row.Episode.EpisodeNum > 0 {
 			out.EpisodeCode = fmt.Sprintf("S%02dE%02d", row.Episode.SeasonNum, row.Episode.EpisodeNum)
@@ -1862,11 +1881,31 @@ type welcomeSearchPathCache struct {
 	paths []string
 }
 
+type lazyEpisodeCache struct {
+	mu       sync.RWMutex
+	bySeries map[string][]library.Episode
+	byID     map[string]*library.Episode
+}
+
+type lazyWorkEpisodeCache struct {
+	mu    sync.RWMutex
+	works map[string]*library.Work
+}
+
+// welcomeLazyEpisodeThreshold switches large libraries to aggregate per-series
+// counts + active-series episodes at startup, loading inactive series episodes
+// on demand when opened in Detail or playback.
+const welcomeLazyEpisodeThreshold = 2000
+
+var lazyEpisodeThreshold = welcomeLazyEpisodeThreshold
+
 // Published snapshots are immutable, including the rows referenced by ID.
 type welcomeLibraryIndex struct {
+	db                    *library.DB
 	language              string
 	works                 map[string]*library.Work
 	workIDs               map[string]string
+	workEpCache           *lazyWorkEpisodeCache
 	opened                map[string]library.CatalogRecord
 	personal              library.PersonalCatalog
 	latestCatalog         map[string]string
@@ -1878,12 +1917,14 @@ type welcomeLibraryIndex struct {
 	sourceCounts          map[string]int
 	recent                []string
 	itemByID              map[string]*library.MediaItem
-	itemIndexByID         map[string]int
 	fileByID              map[string]*library.MediaFile
 	fileBySourcePath      map[sourcePathKey]*library.MediaFile
 	episodeByID           map[string]*library.Episode
+	episodesLazy          bool
+	episodeSummary        map[string]library.EpisodeSummary
+	epCache               *lazyEpisodeCache
 	items                 []library.MediaItem
-	itemMeta              []library.MediaMetadata // Decoded once per snapshot, aligned with items.
+	itemMeta              []catalogItemMetadata   // Card fields aligned with items.
 	allFiles              []library.MediaFile     // ReadCatalog order: path, id
 	searchPathCache       *welcomeSearchPathCache // Lowercase paths aligned with allFiles, built lazily on first search.
 	detailMatchCache      *detailMatchCache       // WorkKey lookup tables built lazily on first detail match.
@@ -1907,6 +1948,119 @@ type welcomeLibraryIndex struct {
 	nextUpLoaded          bool
 
 	cardCache *welcomeCardCache
+}
+
+func (idx *welcomeLibraryIndex) seriesEpisodes(seriesID string) []library.Episode {
+	if eps, ok := idx.episodes[seriesID]; ok {
+		return eps
+	}
+	if seriesID == "" || !idx.episodesLazy || idx.db == nil {
+		return nil
+	}
+	if sum, ok := idx.episodeSummary[seriesID]; !ok || sum.Count == 0 {
+		return nil
+	}
+	if c := idx.epCache; c != nil {
+		c.mu.RLock()
+		if eps, ok := c.bySeries[seriesID]; ok {
+			c.mu.RUnlock()
+			return eps
+		}
+		c.mu.RUnlock()
+	}
+	eps, err := idx.db.ListEpisodes(context.Background(), seriesID)
+	if err != nil {
+		return nil
+	}
+	if c := idx.epCache; c != nil {
+		c.mu.Lock()
+		if existing, ok := c.bySeries[seriesID]; ok {
+			c.mu.Unlock()
+			return existing
+		}
+		if c.bySeries == nil {
+			c.bySeries = make(map[string][]library.Episode, 8)
+		}
+		if c.byID == nil {
+			c.byID = make(map[string]*library.Episode, len(eps))
+		}
+		c.bySeries[seriesID] = eps
+		for i := range eps {
+			c.byID[eps[i].ID] = &eps[i]
+		}
+		c.mu.Unlock()
+	}
+	return eps
+}
+
+func (idx *welcomeLibraryIndex) lookupEpisode(epID string) *library.Episode {
+	if epID == "" {
+		return nil
+	}
+	if ep := idx.episodeByID[epID]; ep != nil {
+		return ep
+	}
+	if !idx.episodesLazy || idx.db == nil {
+		return nil
+	}
+	if c := idx.epCache; c != nil {
+		c.mu.RLock()
+		if ep, ok := c.byID[epID]; ok {
+			c.mu.RUnlock()
+			return ep
+		}
+		c.mu.RUnlock()
+	}
+	ep, err := idx.db.GetEpisode(context.Background(), epID)
+	var ptr *library.Episode
+	if err == nil {
+		ptr = &ep
+	}
+	if c := idx.epCache; c != nil {
+		c.mu.Lock()
+		if c.byID == nil {
+			c.byID = make(map[string]*library.Episode, 8)
+		}
+		c.byID[epID] = ptr
+		c.mu.Unlock()
+	}
+	return ptr
+}
+
+func (idx *welcomeLibraryIndex) fullWork(id string) *library.Work {
+	w := idx.works[id]
+	if w == nil || w.Item.Kind != "series" || idx.db == nil || len(w.Episodes) > 0 {
+		return w
+	}
+	if c := idx.workEpCache; c != nil {
+		c.mu.RLock()
+		if cached, ok := c.works[w.ID]; ok {
+			c.mu.RUnlock()
+			return cached
+		}
+		c.mu.RUnlock()
+	}
+	eps, err := idx.db.WorkEpisodes(context.Background(), w.ID)
+	if err != nil {
+		return w
+	}
+	full := *w
+	full.Episodes = eps
+	full = full.ApplyLocalizedEpisodes(idx.language)
+	out := &full
+	if c := idx.workEpCache; c != nil {
+		c.mu.Lock()
+		if existing, ok := c.works[w.ID]; ok {
+			c.mu.Unlock()
+			return existing
+		}
+		if c.works == nil {
+			c.works = make(map[string]*library.Work, 8)
+		}
+		c.works[w.ID] = out
+		c.mu.Unlock()
+	}
+	return out
 }
 
 func (idx *welcomeLibraryIndex) lazySearchPaths() []string {
@@ -2022,12 +2176,12 @@ func lowerASCIIOrFold(s string) string {
 	return s
 }
 
-func decodeAllItemMetadata(items []library.MediaItem) []library.MediaMetadata {
+func decodeAllItemMetadata(items []library.MediaItem) []catalogItemMetadata {
 	n := len(items)
 	if n == 0 {
 		return nil
 	}
-	meta := make([]library.MediaMetadata, n)
+	meta := make([]catalogItemMetadata, n)
 	hasNonEmpty := false
 	for i := range items {
 		if raw := items[i].MetadataJSON; len(raw) > 2 {
@@ -2040,12 +2194,12 @@ func decodeAllItemMetadata(items []library.MediaItem) []library.MediaMetadata {
 	}
 	workers := 1
 	if n >= 256 {
-		workers = min(4, max(1, runtime.NumCPU()))
+		workers = min(8, max(1, runtime.NumCPU()))
 	}
 	if workers == 1 {
 		for i := range items {
 			if raw := items[i].MetadataJSON; len(raw) > 2 {
-				meta[i] = library.DecodeMediaMetadata(raw)
+				meta[i] = decodeCatalogItemMetadata(raw)
 			}
 		}
 		return meta
@@ -2061,7 +2215,7 @@ func decodeAllItemMetadata(items []library.MediaItem) []library.MediaMetadata {
 		wg.Go(func() {
 			for i := start; i < end; i++ {
 				if raw := items[i].MetadataJSON; len(raw) > 2 {
-					meta[i] = library.DecodeMediaMetadata(raw)
+					meta[i] = decodeCatalogItemMetadata(raw)
 				}
 			}
 		})
@@ -2070,7 +2224,7 @@ func decodeAllItemMetadata(items []library.MediaItem) []library.MediaMetadata {
 	return meta
 }
 
-func decodeItemMetadataIncremental(items []library.MediaItem, prev *welcomeLibraryIndex) []library.MediaMetadata {
+func decodeItemMetadataIncremental(items []library.MediaItem, prev *welcomeLibraryIndex) []catalogItemMetadata {
 	if prev == nil || len(prev.items) == 0 || len(prev.itemMeta) != len(prev.items) {
 		return decodeAllItemMetadata(items)
 	}
@@ -2078,7 +2232,7 @@ func decodeItemMetadataIncremental(items []library.MediaItem, prev *welcomeLibra
 	if n == 0 {
 		return nil
 	}
-	meta := make([]library.MediaMetadata, n)
+	meta := make([]catalogItemMetadata, n)
 	var prevIdxByID map[string]int
 	var decodeIndices []int
 	for i := range items {
@@ -2113,7 +2267,7 @@ func decodeItemMetadataIncremental(items []library.MediaItem, prev *welcomeLibra
 	}
 	if len(decodeIndices) < 64 {
 		for _, i := range decodeIndices {
-			meta[i] = library.DecodeMediaMetadata(items[i].MetadataJSON)
+			meta[i] = decodeCatalogItemMetadata(items[i].MetadataJSON)
 		}
 		return meta
 	}
@@ -2128,11 +2282,36 @@ func decodeItemMetadataIncremental(items []library.MediaItem, prev *welcomeLibra
 		end := min(len(decodeIndices), start+chunk)
 		wg.Go(func() {
 			for _, i := range decodeIndices[start:end] {
-				meta[i] = library.DecodeMediaMetadata(items[i].MetadataJSON)
+				meta[i] = decodeCatalogItemMetadata(items[i].MetadataJSON)
 			}
 		})
 	}
 	wg.Wait()
+	return meta
+}
+
+// The catalog retains card fields. Detail-only fields such as cast, stills
+// and season metadata stay in the original JSON until a detail needs them.
+type catalogItemMetadata struct {
+	CatalogID     string                    `json:"catalogId"`
+	PluginTitle   string                    `json:"pluginTitle"`
+	PluginYear    int                       `json:"pluginYear"`
+	PluginLibrary *vfs.PluginClassification `json:"pluginLibrary"`
+	Live          bool                      `json:"live"`
+	Genres        []string                  `json:"genres"`
+	Status        string                    `json:"status"`
+	Countries     []string                  `json:"countries"`
+	RuntimeSec    float64                   `json:"runtimeSec"`
+	Ratings       []library.MediaRating     `json:"ratings"`
+	LogoURL       string                    `json:"logoUrl"`
+	LocalLogoKey  string                    `json:"localLogoKey"`
+}
+
+func decodeCatalogItemMetadata(raw string) catalogItemMetadata {
+	var meta catalogItemMetadata
+	if len(raw) > 2 {
+		_ = json.Unmarshal([]byte(raw), &meta)
+	}
 	return meta
 }
 
@@ -2170,11 +2349,12 @@ func loadLocalizedWelcomeIndex(ctx context.Context, db *library.DB, prev *welcom
 		out.nextUpLoaded = false
 		return out, true
 	}
-	catalog, err := db.ReadCatalogMasked(ctx, dirty)
+	catalog, err := db.ReadCatalogFast(ctx, dirty, lazyEpisodeThreshold)
 	if err != nil {
 		return welcomeLibraryIndex{}, false
 	}
 	out := *prev
+	out.db = db
 	out.cardCache = new(welcomeCardCache)
 	out.detailMatchCache = new(detailMatchCache)
 	out.nextUp = nil
@@ -2185,13 +2365,11 @@ func loadLocalizedWelcomeIndex(ctx context.Context, db *library.DB, prev *welcom
 		out.items = items
 		out.itemMeta = decodeItemMetadataIncremental(items, prev)
 		out.itemByID = make(map[string]*library.MediaItem, len(items))
-		out.itemIndexByID = make(map[string]int, len(items))
 		out.pendingMovieSeries = 0
 		out.hasPluginMovie = false
 		for i := range items {
 			it := &items[i]
 			out.itemByID[it.ID] = it
-			out.itemIndexByID[it.ID] = i
 			if (it.Kind == string(welcome.MediaMovie) || it.Kind == string(welcome.MediaSeries)) &&
 				it.ScrapePending() && !it.ScrapeLocked {
 				out.pendingMovieSeries++
@@ -2253,6 +2431,16 @@ func loadLocalizedWelcomeIndex(ctx context.Context, db *library.DB, prev *welcom
 	}
 	if dirty&library.CatalogEpisodes != 0 {
 		episodes := catalog.Episodes
+		out.episodesLazy = catalog.EpisodesLazy
+		out.epCache = new(lazyEpisodeCache)
+		if catalog.EpisodesLazy {
+			out.episodeSummary = make(map[string]library.EpisodeSummary, len(catalog.EpisodeSummary))
+			for _, sum := range catalog.EpisodeSummary {
+				out.episodeSummary[sum.SeriesID] = sum
+			}
+		} else {
+			out.episodeSummary = nil
+		}
 		out.episodeByID = make(map[string]*library.Episode, len(episodes))
 		out.episodes = make(map[string][]library.Episode, min(len(episodes), len(out.items)))
 		start := 0
@@ -2313,7 +2501,7 @@ func loadWelcomeIndex(ctx context.Context, db *library.DB) (welcomeLibraryIndex,
 }
 
 func loadWelcomeIndexForLanguage(ctx context.Context, db *library.DB, language string) (welcomeLibraryIndex, bool) {
-	catalog, err := db.ReadCatalog(ctx)
+	catalog, err := db.ReadCatalogFast(ctx, library.CatalogAll, lazyEpisodeThreshold)
 	if err != nil {
 		return welcomeLibraryIndex{}, false
 	}
@@ -2322,13 +2510,16 @@ func loadWelcomeIndexForLanguage(ctx context.Context, db *library.DB, language s
 	episodes := catalog.Episodes
 	hasDownloads := len(catalog.Downloads) > 0
 	out := welcomeLibraryIndex{
+		db:               db,
 		items:            items,
 		allFiles:         files,
 		sourceRows:       catalog.Sources,
 		itemByID:         make(map[string]*library.MediaItem, len(items)),
-		itemIndexByID:    make(map[string]int, len(items)),
 		fileByID:         make(map[string]*library.MediaFile, len(files)),
 		episodeByID:      make(map[string]*library.Episode, len(episodes)),
+		episodesLazy:     catalog.EpisodesLazy,
+		epCache:          new(lazyEpisodeCache),
+		workEpCache:      new(lazyWorkEpisodeCache),
 		searchPathCache:  new(welcomeSearchPathCache),
 		detailMatchCache: new(detailMatchCache),
 		files:            make(map[string][]library.MediaFile, len(files)),
@@ -2337,6 +2528,12 @@ func loadWelcomeIndexForLanguage(ctx context.Context, db *library.DB, language s
 		sourceCounts:     make(map[string]int, len(catalog.Sources)),
 		cardCache:        new(welcomeCardCache),
 		removedProgress:  removedProgressSet(catalog.RemovedProgress),
+	}
+	if catalog.EpisodesLazy {
+		out.episodeSummary = make(map[string]library.EpisodeSummary, len(catalog.EpisodeSummary))
+		for _, sum := range catalog.EpisodeSummary {
+			out.episodeSummary[sum.SeriesID] = sum
+		}
 	}
 	if len(catalog.Progress) > 0 {
 		out.progress = make(map[string]library.WatchProgress, len(catalog.Progress))
@@ -2352,7 +2549,6 @@ func loadWelcomeIndexForLanguage(ctx context.Context, db *library.DB, language s
 	for i := range items {
 		it := &items[i]
 		out.itemByID[it.ID] = it
-		out.itemIndexByID[it.ID] = i
 		if (it.Kind == string(welcome.MediaMovie) || it.Kind == string(welcome.MediaSeries)) &&
 			it.ScrapePending() && !it.ScrapeLocked {
 			out.pendingMovieSeries++
@@ -2569,10 +2765,10 @@ func applySeasonMetadataToCard(card *welcome.MediaCard, row library.MediaItem, s
 }
 
 func (idx welcomeLibraryIndex) card(row library.MediaItem, episodeID string) welcome.MediaCard {
-	return idx.cardWithMeta(row, library.DecodeMediaMetadata(row.MetadataJSON), episodeID)
+	return idx.cardWithMeta(row, decodeCatalogItemMetadata(row.MetadataJSON), episodeID)
 }
 
-func (idx welcomeLibraryIndex) cardWithMeta(row library.MediaItem, meta library.MediaMetadata, episodeID string) welcome.MediaCard {
+func (idx welcomeLibraryIndex) cardWithMeta(row library.MediaItem, meta catalogItemMetadata, episodeID string) welcome.MediaCard {
 	hasProgress := len(idx.progress) > 0
 	hasCompleted := len(idx.completedByFile) > 0 || len(idx.completedBySourcePath) > 0
 	hasActive := len(idx.activeByFile) > 0 || len(idx.activeBySourcePath) > 0
@@ -2592,7 +2788,25 @@ func (idx welcomeLibraryIndex) cardWithMeta(row library.MediaItem, meta library.
 		out.Favorite = out.Favorite || slices.ContainsFunc(states, func(w *workProgress) bool { return w.favorite })
 	}
 	if row.Kind == string(welcome.MediaSeries) && episodeID == "" {
-		eps := idx.episodes[row.ID]
+		eps, epsLoaded := idx.episodes[row.ID]
+		if !epsLoaded && idx.episodesLazy {
+			if len(states) == 0 {
+				if sum, ok := idx.episodeSummary[row.ID]; ok && sum.Count > 0 {
+					out.EpisodeCount = sum.Count
+					out.UnwatchedCount = sum.Count
+					out.Unwatched = true
+					out.Watched = false
+					if sum.MinSeason == sum.MaxSeason && sum.MinSeason > 1 {
+						if sm, ok := library.DecodeMediaMetadata(row.MetadataJSON).Seasons[sum.MinSeason]; ok {
+							applySeasonMetadataToCard(&out, row, sm, sum.MinSeason)
+						}
+					}
+					return out
+				}
+			} else {
+				eps = idx.seriesEpisodes(row.ID)
+			}
+		}
 		out.EpisodeCount = len(eps)
 		var (
 			bestInProgressIdx  = -1
@@ -2735,7 +2949,7 @@ func (idx welcomeLibraryIndex) cardWithMeta(row library.MediaItem, meta library.
 				}
 			}
 			if singleSeason {
-				if sm, ok := meta.Seasons[onlySeason]; ok {
+				if sm, ok := library.DecodeMediaMetadata(row.MetadataJSON).Seasons[onlySeason]; ok {
 					applySeasonMetadataToCard(&out, row, sm, onlySeason)
 				}
 			}
@@ -2747,7 +2961,7 @@ func (idx welcomeLibraryIndex) cardWithMeta(row library.MediaItem, meta library.
 		bestProg = idx.progress[row.ID]
 		if row.Kind == "movie" {
 			bestProg = episodeProgress(states, detailEpisodeNumber{}, bestProg)
-		} else if ep := idx.episodeByID[episodeID]; ep != nil && ep.EpisodeNum > 0 {
+		} else if ep := idx.lookupEpisode(episodeID); ep != nil && ep.EpisodeNum > 0 {
 			bestProg = episodeProgress(states, detailEpisodeNumber{ep.SeasonNum, ep.EpisodeNum}, bestProg)
 		}
 		if episodeID != "" {
@@ -2879,7 +3093,7 @@ func (idx *welcomeLibraryIndex) buildCardsForProviders(providers libraryProvider
 	// construction can run in parallel across large plugin libraries.
 	type cardTask struct {
 		row  library.MediaItem
-		meta library.MediaMetadata
+		meta catalogItemMetadata
 		useM bool
 	}
 	retired := idx.retiredCatalogItems(providers)
@@ -3024,7 +3238,7 @@ func (idx *welcomeLibraryIndex) progressAffectedItems(prev *welcomeLibraryIndex)
 					changedYears[work.Year] = true
 				}
 			}
-			if ep := snap.episodeByID[key]; ep != nil {
+			if ep := snap.lookupEpisode(key); ep != nil {
 				affected[ep.SeriesID] = true
 			}
 			if f := snap.fileByID[key]; f != nil {
@@ -3035,7 +3249,7 @@ func (idx *welcomeLibraryIndex) progressAffectedItems(prev *welcomeLibraryIndex)
 					}
 				}
 				if f.EpisodeID != "" {
-					if ep := snap.episodeByID[f.EpisodeID]; ep != nil {
+					if ep := snap.lookupEpisode(f.EpisodeID); ep != nil {
 						affected[ep.SeriesID] = true
 					}
 				}
@@ -3182,7 +3396,9 @@ func (idx *welcomeLibraryIndex) buildCardsIncremental(
 					reusable = false
 				}
 				if reusable && dirty&library.CatalogEpisodes != 0 && row.Kind == string(welcome.MediaSeries) {
-					if !slices.Equal(idx.episodes[row.ID], prev.episodes[row.ID]) {
+					if idx.episodesLazy != prev.episodesLazy ||
+						idx.episodeSummary[row.ID] != prev.episodeSummary[row.ID] ||
+						!slices.Equal(idx.episodes[row.ID], prev.episodes[row.ID]) {
 						reusable = false
 					}
 				}
@@ -3379,22 +3595,24 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 		id = row.ID
 	}
 	card := idx.card(row, "")
-	meta := idx.decodedItemMeta(row)
+	meta := library.DecodeMediaMetadata(row.MetadataJSON)
 	castMembers := welcomeCastMembers(meta.CastMembers)
 	out := &welcome.MediaDetail{
-		MediaCard:     card,
-		Overview:      row.Overview,
-		Tagline:       meta.Tagline,
-		Genres:        meta.Genres,
-		Status:        meta.Status,
-		Countries:     meta.Countries,
-		Directors:     meta.Directors,
-		Cast:          meta.Cast,
-		CastMembers:   castMembers,
-		Runtime:       mediaDuration(meta.RuntimeSec),
-		ScrapeLocked:  row.ScrapeLocked,
-		IsOffline:     card.IsOffline,
-		IsDownloading: card.IsDownloading,
+		MediaCard:       card,
+		Overview:        row.Overview,
+		Tagline:         meta.Tagline,
+		Stills:          slices.Clone(meta.StillURLs),
+		ReviewsDisabled: meta.ScrapeDisabled && (meta.PluginLibrary == nil || !providers[meta.PluginLibrary.Provider].ScrapeOnOpen),
+		Genres:          meta.Genres,
+		Status:          meta.Status,
+		Countries:       meta.Countries,
+		Directors:       meta.Directors,
+		Cast:            meta.Cast,
+		CastMembers:     castMembers,
+		Runtime:         mediaDuration(meta.RuntimeSec),
+		ScrapeLocked:    row.ScrapeLocked,
+		IsOffline:       card.IsOffline,
+		IsDownloading:   card.IsDownloading,
 	}
 	// Preserve series-level base fields on MediaDetail so switching between
 	// seasons always resolves cleanly from the base series + active season.
@@ -3450,7 +3668,7 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 			out.Resolution, out.HDRFormat, out.AudioFormat = codec.Resolution, codec.HDRFormat, codec.AudioCodec
 		}
 	}
-	episodes := idx.episodes[id]
+	episodes := idx.seriesEpisodes(id)
 	epOfflineCount := 0
 	epDownloading := false
 	for _, ep := range episodes {
@@ -3542,7 +3760,7 @@ func (b welcomeLibrary) GetDetail(id string) (*welcome.MediaDetail, bool) {
 		if len(matches) > 0 {
 			idx.libraryDetailMetadata(matches, row.Kind == "series").apply(out, language)
 		}
-		b.addCatalogDetailRoutes(idx, out, identity, catalogView{})
+		b.addCatalogDetailRoutes(idx, out, identity, catalogView{}, false)
 		watchMatches := append(slices.Clone(matches), detailMatch{row: row, meta: meta})
 		idx.applyWorkDetail(out, catalogView{language: language})
 		idx.applyDetailWatch(out, idx.detailWatchProgress(identity, watchMatches), catalogView{})
@@ -3662,9 +3880,19 @@ func mediaTags(file library.MediaFile) []string {
 func mediaDuration(sec float64) time.Duration { return time.Duration(sec * float64(time.Second)) }
 
 func (b welcomeLibrary) ToggleFavorite(id string) (bool, error) {
+	return b.setFavorite(id, nil)
+}
+
+func (b welcomeLibrary) setFavorite(id string, favorite *bool) (bool, error) {
 	db, ctx, ok := b.db()
 	if !ok {
 		return false, fs.ErrClosed
+	}
+	update := func(primary string, keys []string, record *library.CatalogRecord) (bool, error) {
+		if favorite != nil {
+			return db.SetWorkFavorite(ctx, primary, keys, record, *favorite)
+		}
+		return db.ToggleWorkFavorite(ctx, primary, keys, record)
 	}
 	if strings.HasPrefix(id, "catalog:") {
 		view, ok := b.catalogView(id)
@@ -3679,7 +3907,7 @@ func (b welcomeLibrary) ToggleFavorite(id string) (bool, error) {
 			display, _ := b.app.catalogDisplay(idx, view.record, nil)
 			primary, record = id, &display
 		}
-		on, err := db.ToggleWorkFavorite(ctx, primary, keys, record)
+		on, err := update(primary, normalizedPersonalKeys(append(keys, primary)), record)
 		if err == nil {
 			b.app.SyncV2.favoriteChanged(ctx)
 		}
@@ -3697,7 +3925,7 @@ func (b welcomeLibrary) ToggleFavorite(id string) (bool, error) {
 		_, aliases := idx.catalogWorkFavorites(itemDetailIdentity(*item), id)
 		keys = append(keys, aliases...)
 	}
-	on, err := db.ToggleWorkFavorite(ctx, id, normalizedPersonalKeys(keys), nil)
+	on, err := update(id, normalizedPersonalKeys(keys), nil)
 	if err == nil {
 		b.app.SyncV2.favoriteChanged(ctx)
 	}
@@ -3739,7 +3967,7 @@ func (b welcomeLibrary) MarkWatched(id, episode string, watched bool) error {
 	var result error
 	for _, file := range files {
 		if p, ok := b.app.VFSRegistry.Get(file.SourceID); ok {
-			if server, ok := p.(vfs.MediaServerProvider); ok && server.Kind() != vfs.SourceFnOS {
+			if server, ok := p.(vfs.MediaServerProvider); ok && !server.Kind().LocalProgressOnly() {
 				itemID, _, _ := strings.Cut(file.Path, "/")
 				result = errors.Join(result, server.MarkWatched(ctx, itemID, watched))
 			}

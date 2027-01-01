@@ -98,7 +98,7 @@ func (a *Application) pruneMobileCaches() {
 		a.ThumbnailCache.ClearMemoryCache()
 	}
 	if a.WelcomeWindow != nil {
-		a.WelcomeWindow.ClearPosterCache()
+		a.WelcomeWindow.PrunePosterCache()
 	}
 	// The active review directory owns its visible cards. Only drop the
 	// secondary poster cache shared across directory changes.

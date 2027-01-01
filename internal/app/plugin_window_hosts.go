@@ -21,12 +21,13 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	"github.com/nexmoe/BeePlayer/internal/sourceplugin/ytdlp"
+	"github.com/nexmoe/BeePlayer/internal/syncv2"
 	"github.com/nexmoe/BeePlayer/internal/ui/windows"
 )
 
 func (a *Application) attachPlugins(c *player.Core) {
 	for _, p := range a.Plugins.Plugins() {
-		if p.Enabled {
+		if p.Available() {
 			if err := c.AttachPluginHost(p.Manifest.Identifier); err != nil {
 				a.Plugins.Record(plugin.DiagRecord{PluginID: p.Manifest.Identifier, Instance: c.Label(), Level: "error", Source: "lifecycle", Msg: err.Error()})
 			}
@@ -38,6 +39,8 @@ func (a *Application) setPluginSetting(id, key string, value any) error {
 	if err := a.Plugins.SetSetting(id, key, value); err != nil {
 		return err
 	}
+	a.resetSubtitleProviderSettingsForPlugin(id)
+	a.syncChanged(syncv2.DomainPluginsReview)
 	if id == ytdlp.ID {
 		a.refreshResolver()
 	}
@@ -207,30 +210,22 @@ func (h *pluginHostsV2) themeChanged() {
 
 func (h *pluginHostsV2) addTheme(c plugin.HostCall, t pluginui.ThemePreset) (func(), error) {
 	t.PluginID = c.PluginID
-	for _, existing := range h.a.PluginThemes.Presets() {
-		if existing.ID == t.ID && existing.PluginID != c.PluginID {
-			return nil, errors.New("theme id in use")
-		}
+	if t.Layout != (pluginui.Layout{}) && c.Instance != "static" && (c.HasPermission == nil || !c.HasPermission(plugin.PermissionUIModify)) {
+		return nil, fmt.Errorf("%s: theme layout requires ui-modify", plugin.ERR_PERMISSION_MISSING)
 	}
 	if e := h.putTheme(t); e != nil {
 		return nil, e
 	}
-	return h.register(&pluginBinding{kind: "theme", key: t.ID, call: c, data: t}, func() { h.restoreThemes(c.PluginID) }), nil
-}
-
-func (h *pluginHostsV2) restoreThemes(id string) {
-	tm := h.a.PluginThemes
-	active := tm.ActiveThemeID()
-	tm.UnregisterPlugin(id)
-	for _, b := range h.list(id, "theme") {
-		_ = h.putTheme(b.data.(pluginui.ThemePreset))
-	}
-	if active != "" && tm.ActiveThemeID() == "" {
-		_ = tm.SelectTheme(active)
-	}
-	if patches := h.list(id, "tokens"); len(patches) > 0 {
-		_, _ = tm.PatchTokens(id, patches[len(patches)-1].data.(map[string]string))
-	}
+	return h.register(&pluginBinding{kind: "theme", key: t.ID, call: c, data: t}, func() {
+		// Only release this preset. Other presets and live patches are independent.
+		for _, b := range slices.Backward(h.list(c.PluginID, "theme")) {
+			if b.key == t.ID {
+				_ = h.putTheme(b.data.(pluginui.ThemePreset))
+				return
+			}
+		}
+		h.a.PluginThemes.UnregisterTheme(c.PluginID, t.ID)
+	}), nil
 }
 
 func (h *pluginHostsV2) Theme(_ context.Context, c plugin.HostCall) (plugin.HostResult, error) {
@@ -252,10 +247,7 @@ func (h *pluginHostsV2) Theme(_ context.Context, c plugin.HostCall) (plugin.Host
 		off, e := h.addTheme(c, t)
 		return plugin.HostResult{Release: off}, e
 	case "theme.reset":
-		for _, b := range h.list(c.PluginID, "tokens") {
-			h.remove(b)
-		}
-		h.restoreThemes(c.PluginID)
+		h.a.PluginThemes.ClearPatch(h.appearanceKey(c))
 		return result(nil, nil)
 	default:
 		var tokens map[string]string
@@ -266,12 +258,11 @@ func (h *pluginHostsV2) Theme(_ context.Context, c plugin.HostCall) (plugin.Host
 		if e := decode(v, &tokens); e != nil {
 			return result(nil, e)
 		}
-		warnings, e := h.a.PluginThemes.PatchTokens(c.PluginID, tokens)
+		warnings, e := h.a.PluginThemes.PatchTokens(h.appearanceKey(c), tokens)
 		if e != nil {
 			return result(nil, e)
 		}
-		off := h.register(&pluginBinding{kind: "tokens", call: c, data: tokens}, func() { h.restoreThemes(c.PluginID) })
-		return plugin.HostResult{Value: warnings, Release: off}, nil
+		return result(warnings, nil)
 	}
 }
 
@@ -298,7 +289,7 @@ func (h *pluginHostsV2) App(ctx context.Context, c plugin.HostCall) (plugin.Host
 		if w == nil {
 			return result(nil, fs.ErrNotExist)
 		}
-		mygo.App.WhenReady(func() { w.Show(); w.Focus() })
+		mygo.App.WhenReady(func() { focusPluginWindow(w) })
 		return result(nil, nil)
 	case "app.navigate":
 		return h.Route(ctx, c)
@@ -536,7 +527,18 @@ func (q *queuedPluginWindow) post(fn func(*mygo.Window)) {
 	}
 }
 
-func (q *queuedPluginWindow) Focus() { q.post(func(w *mygo.Window) { w.Show(); w.Focus() }) }
+// Recreating a plugin window during a soft reload asks to focus the existing
+// window. An explicit Focus would bypass MyGo's background launch behavior.
+func focusPluginWindow(w *mygo.Window) {
+	if mygo.App.ActivationPolicy() == mygo.ActivationPolicyAccessory {
+		w.ShowInactive()
+		return
+	}
+	w.Show()
+	w.Focus()
+}
+
+func (q *queuedPluginWindow) Focus() { q.post(focusPluginWindow) }
 func (q *queuedPluginWindow) Hide()  { q.post(func(w *mygo.Window) { w.Hide() }) }
 func (q *queuedPluginWindow) Close() {
 	// Detach immediately. A replacement can reuse the ID before MyGo

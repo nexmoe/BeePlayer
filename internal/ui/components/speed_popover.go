@@ -120,13 +120,14 @@ func StyleCinemaPopoverSurface(panel ui.Element, radius float32, useLiquidGlass 
 	shadow := s.BoxShadow{Y: 8, Blur: 26, Color: cinemaPopoverShadowColor}
 	panel.
 		Style(CinemaPopoverAnim).
-		Style(s.Radius(radius))
+		Style(s.Radius(radius), s.BorderWidth(0))
 	ApplyCinemaGlassSurface(panel, CinemaSurfaceOptions{
 		Kind:           CinemaSurfaceSheet,
 		Radius:         radius,
 		UseLiquidGlass: useLiquidGlass,
 		Tint:           cinemaPopoverGlassTint,
 		FallbackBg:     cinemaPopoverSolidFill,
+		SampleWindow:   true,
 		TopSheen:       true,
 		Shadow:         &shadow,
 	})

@@ -174,3 +174,27 @@ beeplayer.vfs.registerProvider({
 		}
 	})
 }
+
+func TestConcurrentCatalogSeasonHydration(t *testing.T) {
+	// Given that a route refresh for season one started before the user had season two.
+	b, row, _ := multiSourceCatalog(t)
+	ctx := t.Context()
+	_, err := b.CatalogPage(ctx, row.ID, vfs.CatalogQueryRequest{}, false)
+	checkPluginE2E(t, err)
+	id := library.CatalogItemID(row.ID, "series")
+	_, err = b.CatalogDetailSeason(ctx, id, 1, "", "", false)
+	checkPluginE2E(t, err)
+	old, _ := b.catalogView(id)
+	_, source, _ := b.app.activeCatalog(row.ID)
+	// When season two finishes first and the stale first-season response arrives last.
+	_, err = b.CatalogDetailSeason(ctx, id, 2, "", "", false)
+	checkPluginE2E(t, err)
+	first := old.seasonDetail(1)
+	page, err := b.applyCatalogDetail(ctx, id, old, source, first, catalogLoad{season: 1, refresh: true, enrich: true, restored: true})
+	checkPluginE2E(t, err)
+	// Then the new view and subsequent cold opens both keep the second season playable.
+	current, _ := b.catalogView(id)
+	if !current.covers(2, "catalog/s2/ep-1") || len(page.Detail.Seasons) != 2 || len(page.Detail.Seasons[1].Episodes) != 1 {
+		t.Fatalf("late route response lost a season, retained %v", current.completeSeasons)
+	}
+}

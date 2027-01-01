@@ -193,6 +193,7 @@ func TestWelcomePluginSearchProviders(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Given a real slot registry with mixed live and static contributions.
 		a := &Application{PluginSlots: pluginui.NewSlotRegistry(), pluginHosts: &pluginHostsV2{ctx: t.Context()}}
+		hits := make(chan string, 12)
 		for _, id := range []string{"slow", "static", "timeout", "fast"} {
 			m := pluginui.SlotMutation{ID: id, PluginID: id, SlotID: pluginui.SlotWelcomeSearchProviders, Kind: pluginui.MutationInsert}
 			if id == "static" {
@@ -201,6 +202,7 @@ func TestWelcomePluginSearchProviders(t *testing.T) {
 				a.pluginHosts.register(&pluginBinding{
 					kind: "search", key: id, call: plugin.HostCall{PluginID: id, Instance: "global"},
 					invoke: func(ctx context.Context, args ...any) (any, error) {
+						hits <- id
 						delay := map[string]time.Duration{"slow": time.Second, "fast": time.Millisecond, "timeout": time.Minute}[id]
 						select {
 						case <-ctx.Done():
@@ -233,6 +235,18 @@ func TestWelcomePluginSearchProviders(t *testing.T) {
 		time.AfterFunc(10*time.Millisecond, cancel)
 		if stale := a.pluginSearchProvidersCtx(ctx, "du"); stale != nil || time.Since(start) != 10*time.Millisecond {
 			t.Fatalf("cancelled search returned %+v after %v", stale, time.Since(start))
+		}
+		synctest.Wait()
+		for len(hits) != 0 {
+			<-hits
+		}
+		filtered := a.searchPluginProviders(t.Context(), "dune", "fast")
+		if len(filtered) != 1 || filtered[0].status != "matched" || len(hits) != 1 || <-hits != "fast" {
+			t.Fatalf("targeted search called other plugins or failed: %+v", filtered)
+		}
+		timedOut := a.searchPluginProviders(t.Context(), "dune", "timeout")
+		if len(timedOut) != 1 || timedOut[0].status != "timeout" {
+			t.Fatalf("MCP search omitted provider timeout: %+v", timedOut)
 		}
 	})
 }

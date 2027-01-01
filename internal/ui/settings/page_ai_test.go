@@ -217,13 +217,18 @@ func TestPageAIBYOKSecretsAndTestProvider(t *testing.T) {
 	var rejectNext bool
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/models" {
+		if r.URL.Path != "/models" && r.URL.Path != "/responses" {
 			http.NotFound(w, r)
 			return
 		}
 		sawAuth = r.Header.Get("Authorization")
 		if rejectNext || sawAuth != "Bearer "+testSecret {
 			http.Error(w, "unauthorized: "+testSecret, http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/responses" && r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-5","output":[{"id":"msg_a","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hi","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
 			return
 		}
 		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-5","display_name":"GPT-5"},{"id":"gpt-4o","display_name":"GPT-4o"}]}`)
@@ -530,7 +535,8 @@ func TestPageAILocalCLIsAndCodexCatalog(t *testing.T) {
 	})
 	as := w.AI()
 
-	found := as.ScanCLIs(context.Background())
+	as.EnsureCLIsSynced()
+	found := as.clis.Peek()
 	var codexCLI acpcli.CLI
 	for _, c := range found {
 		if c.ID == "cli-codex" {
@@ -632,6 +638,33 @@ func TestPageAILightDarkRender(t *testing.T) {
 	}
 }
 
+func TestPageAIMobileUsesProviderSetup(t *testing.T) {
+	t.Cleanup(setMobileSettingsForTest(true))
+	cfg, _ := config.OpenStore("")
+	svc, _, _ := newTestAgentService(t, acpcli.Host{GOOS: "android"})
+	w := New(SettingsDeps{Config: cfg, Agent: svc, Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras()}})
+	t.Cleanup(w.Close)
+	w.SelectPage(PageAI)
+	tt := ui.NewTester(w.View(), 360, 780)
+	t.Cleanup(tt.Close)
+	tt.Advance(time.Second)
+	if w.AI().cliScannedOnce.Peek() || w.AI().cliScanning.Peek() {
+		t.Fatal("mobile AI settings started local CLI detection")
+	}
+	if tt.HasText(i18n.T("settings.ai.sec.localCLIs")) {
+		t.Fatal("local CLI section appears in mobile settings")
+	}
+	add := i18n.T("settings.ai.providers.addBtn")
+	if err := tt.Click(add); err != nil {
+		t.Fatalf("click %q: %v", add, err)
+	}
+	tt.Frame()
+	if field, ok := tt.AccessByRole(ui.RoleTextField, i18n.T("settings.ai.providers.apiKeyLabel")); !ok || field.Bounds.H < 44 {
+		t.Fatalf("expected a touch-sized API key input, got %+v", field.Bounds)
+	}
+	assertReactiveClean(t, tt)
+}
+
 func TestPageAISimplifiedCLIsAutoSyncAndProvidersUpdated(t *testing.T) {
 	home := t.TempDir()
 	binDir := filepath.Join(home, ".local", "bin")
@@ -714,7 +747,7 @@ func TestPageAISimplifiedCLIsAutoSyncAndProvidersUpdated(t *testing.T) {
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
-	// Simplified Section 1 must show quiet auto-discovery description, subtle Refresh button,
+	// Section 1 shows the automatic discovery description,
 	// detected CLIs with model count pill & switch, and quiet muted rows for missing CLIs.
 	for _, want := range []string{
 		i18n.T("settings.ai.cli.autoDesc"),
@@ -728,18 +761,14 @@ func TestPageAISimplifiedCLIsAutoSyncAndProvidersUpdated(t *testing.T) {
 			t.Fatalf("PageAI Local Coding CLIs missing %q, texts=%v", want, tt.Texts())
 		}
 	}
-	if _, ok := tt.Find(i18n.T("settings.ai.cli.refreshBtn")); !ok {
-		t.Fatalf("expected subtle Refresh CLIs icon button, texts=%v", tt.Texts())
-	}
-
-	// Removed clutter MUST NOT appear anywhere on PageAI!
 	for _, forbidden := range []string{
-		i18n.T("settings.ai.cli.scanBtn"),
+		"Scan Local CLIs",
+		"Refresh CLIs",
 		i18n.T("settings.ai.cli.probeModels"),
 		i18n.T("settings.ai.cli.activeModel"),
 	} {
-		if tt.HasText(forbidden) {
-			t.Fatalf("expected simplified PageAI to omit %q, still found in texts=%v", forbidden, tt.Texts())
+		if _, ok := tt.Find(forbidden); ok || tt.HasText(forbidden) {
+			t.Fatalf("expected PageAI to omit %q, texts=%v", forbidden, tt.Texts())
 		}
 	}
 
@@ -767,4 +796,100 @@ func TestPageAISimplifiedCLIsAutoSyncAndProvidersUpdated(t *testing.T) {
 	}
 
 	assertReactiveClean(t, tt)
+}
+
+func TestSkillExtractionControls(t *testing.T) {
+	// Given the settings card backed by an isolated service.
+	svc, _, _ := newTestAgentService(t, acpcli.Host{})
+	cfg, _ := config.OpenStore("")
+	w := New(SettingsDeps{Config: cfg, Agent: svc, Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras()}})
+	as := w.AI()
+	t.Cleanup(as.Close)
+	tt := ui.NewTester(func() { as.renderSkillExtraction(&renderCtx{}) }, 720, 420)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("en")
+	tt.Frame()
+	label := func(key string) string { return "AI · " + i18n.T("settings.ai.skills."+key) }
+	// When the user raises the minimum and chooses automatic saving.
+	if err := tt.Focus(label("minCalls")); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	if err := tt.Click(label("autoSave")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := svc.SkillExtraction(); !got.Enabled || !got.AutoSave || got.MinToolCalls != 6 {
+		t.Fatalf("saved settings %+v", got)
+	}
+	// Then disabling extraction hides both subordinate controls and preserves the preferences.
+	if err := tt.Click(label("extract")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	as.Refresh()
+	if _, ok := tt.Find(label("minCalls")); ok || as.extractSkills.Peek() || as.extractMin.Peek() != 6 || !as.autoSaveSkill.Peek() {
+		t.Fatalf("settings not restored: %v", tt.Texts())
+	}
+}
+
+// Surface: custom BYOK provider form, credential store and HTTP requests.
+func TestPageAIBYOKGatewayOptions(t *testing.T) {
+	// Given a custom endpoint using the Anthropic protocol.
+	const key = "sk-ant-test-value-666"
+	const secret = "private-gateway-header"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/messages" || r.Header.Get("x-api-key") != key || r.Header.Get("x-private") != secret || r.Header.Get("anthropic-beta") != "" {
+			t.Error("incorrect custom Anthropic request")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"a","type":"message","role":"assistant","model":"claude","content":[{"type":"text","text":"Hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer srv.Close()
+	cfg, err := config.OpenStore(filepath.Join(t.TempDir(), "preferences.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, _, _ := newTestAgentService(t, acpcli.Host{})
+	w := New(SettingsDeps{Config: cfg, Agent: svc, Extras: &stubExtras{PlatformExtras: platform.NewPlatformExtras()}})
+	as := w.AI()
+	as.OpenNewProviderForm()
+	as.SelectPreset("custom")
+	as.providerBaseURL.Set(srv.URL)
+	as.providerModelID.Set("claude")
+	as.providerAPIKey.Set(key)
+	// When the user enters invalid settings, then tests and saves a valid configuration.
+	for _, bad := range []string{`{"customHeaders":{"X":"private-gateway-header\nbad"}}`, `{"apiFormat":"invalid"}`, `{"customHeaders":{"Host":"untrusted"}}`, `{"unknown":"private-gateway-header"}`, `{"keyRoutes":[{"apiKey":"private-gateway-header"}]}`} {
+		as.providerOptions.Set(bad)
+		if err := as.TestProviderForm(t.Context()); err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatal("invalid or unredacted input accepted")
+		}
+	}
+	as.providerOptions.Set(`{"apiFormat":"anthropic","customHeaders":{"X-Private":"private-gateway-header"}}`)
+	if err := as.TestProviderForm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.SaveProviderForm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Then blank edits preserve the bundle and a new endpoint cannot reuse it.
+	list, err := svc.ListProviders(t.Context())
+	if err != nil || len(list) != 1 {
+		t.Fatal("missing provider")
+	}
+	as.OpenEditProviderForm(list[0])
+	if as.providerOptions.Peek() != "" || as.providerAPIKey.Peek() != "" {
+		t.Fatal("form echoed credentials")
+	}
+	if err := as.TestProviderForm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	as.providerBaseURL.Set(srv.URL + "/other")
+	if err := as.TestProviderForm(t.Context()); err == nil {
+		t.Fatal("reused credentials for a different endpoint")
+	}
+	if err := as.SaveProviderForm(t.Context()); err == nil {
+		t.Fatal("saved credentials for a different endpoint")
+	}
 }

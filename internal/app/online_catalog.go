@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nexmoe/BeePlayer/internal/catalog"
+	"github.com/nexmoe/BeePlayer/internal/catalog/streaming"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
@@ -25,21 +26,22 @@ var _ welcome.CatalogLibrary = welcomeLibrary{}
 // A bounded set of headers and expanded details for visible cards. The Go
 // source, callbacks, configuration and resolved streams never enter the cache.
 type catalogView struct {
-	source          catalog.Source
-	record          library.CatalogRecord
-	seasons         []vfs.CatalogSeason
-	defaultSeason   int
-	loadedSeasons   map[int]bool
-	completeSeasons map[int]bool
-	staleSeasons    map[int]bool
-	seasonCursors   map[int]string
-	seasonReasons   map[int]string
-	episodes        []vfs.CatalogEpisode
-	nextCursor      string
-	anchored        bool
-	opened          bool
-	language        string
-	enriched        *catalogEnrichment // Read-only snapshot, never part of the playback record.
+	externalUnavailable bool
+	source              catalog.Source
+	record              library.CatalogRecord
+	seasons             []vfs.CatalogSeason
+	defaultSeason       int
+	loadedSeasons       map[int]bool
+	completeSeasons     map[int]bool
+	staleSeasons        map[int]bool
+	seasonCursors       map[int]string
+	seasonReasons       map[int]string
+	episodes            []vfs.CatalogEpisode
+	nextCursor          string
+	anchored            bool
+	opened              bool
+	language            string
+	enriched            *catalogEnrichment // Read-only snapshot, never part of the playback record.
 }
 type catalogViewEntry struct {
 	id      string
@@ -194,7 +196,21 @@ func (a *Application) activeCatalog(sourceID string) (vfs.CatalogProvider, welco
 		cp, capable := p.(vfs.CatalogProvider)
 		if ok && capable {
 			if c, on := cp.CatalogCapabilities(); on {
-				return cp, welcome.CatalogSource{ID: sourceID, Name: providerName(p), Provider: c.Provider, Schema: c.Schema, Browse: c.Browse, Search: c.Search, Revision: c.Revision}, true
+				src := welcome.CatalogSource{ID: sourceID, Name: providerName(p), Provider: c.Provider, Schema: c.Schema, Browse: c.Browse, Search: c.Search, Revision: c.Revision}
+				if p.Kind().IsStreaming() {
+					// Disabling a plugin takes effect before its provider is removed asynchronously.
+					if _, enabled := a.Plugins.NativeSource(p.Kind()); !enabled {
+						return nil, welcome.CatalogSource{}, false
+					}
+					src.ExternalOnly, src.ExternalName = true, p.Kind().StreamingName()
+					if _, market, ok := strings.Cut(c.Provider, "/"); ok && len(market) == 2 {
+						src.ExternalName += " · " + strings.ToUpper(market)
+						if src.Name == p.Kind().StreamingName() {
+							src.Name = src.ExternalName
+						}
+					}
+				}
+				return cp, src, true
 			}
 		}
 	}
@@ -293,7 +309,28 @@ func (idx *welcomeLibraryIndex) onlineCard(src welcome.CatalogSource, r library.
 		PosterKey: c.ArtworkURL, BackdropKey: c.BackdropURL,
 		Favorite: idx.workFavorite(catalogDetailIdentity(catalogView{record: r}), key), Unwatched: true,
 	}
+	if src.ExternalOnly {
+		out.ExternalTargets = []welcome.ExternalCatalogRef{externalRef(src, c.ID)}
+	}
 	idx.projectWorkCard(&out, language)
+	if src.ExternalOnly && out.PosterKey == "" && idx.works[key] == nil {
+		// Reuse a local scrape only on a confirmed work ID. Never transfer
+		// the matching file, playback route or source binding to the index.
+		identity := cardDetailIdentity(out)
+		for _, match := range idx.matchingDetailItems(identity, key, src.ID) {
+			if match.row.PosterKey == "" {
+				continue
+			}
+			if ok, strong := identity.match(idx.workIdentity(match.row.ID, itemDetailIdentity(match.row))); ok && strong {
+				out.PosterKey = match.row.PosterKey
+				out.BackdropKey = cmp.Or(out.BackdropKey, match.row.BackdropKey)
+				break
+			}
+		}
+	}
+	if src.ExternalOnly && out.PosterKey == "" {
+		out.PosterKey = streaming.PosterURL(out.ExternalIDs["imdb"])
+	}
 	idx.applyCatalogCardProgress(&out)
 	idx.catalogOfflineCard(&out)
 	return out
@@ -482,6 +519,7 @@ func (b welcomeLibrary) applyCatalogDetail(ctx context.Context, id string, view 
 		d.Episodes = catalogPageEpisodes(d, season)
 	}
 	view.record.Card = d.Card
+	view.externalUnavailable = src.ExternalOnly && d.UnavailableReason != ""
 	view.language = language
 	// A direct request for the last page or an anchor is not a complete list.
 	if cursor == "" {
@@ -647,6 +685,15 @@ func (b welcomeLibrary) applyCatalogDetail(ctx context.Context, id string, view 
 		cache.mu.Unlock()
 		return out, context.Canceled
 	}
+	// Route hydration and season prefetch can start from the same snapshot.
+	// Commit a single-season response without losing complete sibling seasons
+	// published during the request. A full refresh still replaces the series.
+	if entry := cache.views[id]; entry != nil && season > 0 && view.opened {
+		current := entry.Value.(*catalogViewEntry)
+		if current.expires.After(time.Now()) && current.view.source == view.source && current.view.language == view.language {
+			view.retainSiblingSeasons(current.view, season)
+		}
+	}
 	cache.saveLocked(id, view)
 	if !enrich {
 		cache.mu.Unlock()
@@ -715,6 +762,9 @@ func catalogPlayURL(id, source, path, route string) string {
 func (b welcomeLibrary) CatalogDetailWithProgress(detail *welcome.MediaDetail) *welcome.MediaDetail {
 	idx := b.indexPtr()
 	refreshed := *detail
+	// Rebuild action references from current bindings, including after a market
+	// change or removal. Never retain an old target just because a page is cached.
+	refreshed.ExternalTargets = nil
 	refreshed.ResumeEpisode = nil
 	idx.applyCatalogCardProgress(&refreshed.MediaCard)
 	refreshed.Position = refreshed.MediaCard.Position
@@ -735,9 +785,12 @@ func (b welcomeLibrary) CatalogDetailWithProgress(detail *welcome.MediaDetail) *
 			view.enriched = b.app.media.catalog.enrichment(view.source, detail.ID, b.app.scrapeLanguage())
 		}
 		view.language = b.app.scrapeLanguage()
-		if !detail.Live && detail.PlayURL != "" {
+		if src.ExternalOnly && !view.externalUnavailable && detail.CatalogItemID != "" {
+			refreshed.ExternalTargets = []welcome.ExternalCatalogRef{externalRef(src, detail.CatalogItemID)}
+		}
+		if !detail.Live {
 			refreshed.Versions = slices.Clone(detail.Versions)
-			b.addCatalogDetailRoutes(idx, &refreshed, target, view)
+			b.addCatalogDetailRoutes(idx, &refreshed, target, view, src.ExternalOnly)
 		}
 	}
 	// Resolve resume pointers only after the union has finished growing and sorting.
@@ -769,7 +822,11 @@ func (b welcomeLibrary) CatalogDetailWithProgress(detail *welcome.MediaDetail) *
 		refreshed.RemotePath = last.Path
 		refreshed.PlayURL = catalogPlayURL(detail.ID, detail.SourceID, last.Path, "")
 	}
-	matches := idx.matchingDetailItems(target, detail.ID, "")
+	var excludeSource string
+	if src.ExternalOnly {
+		excludeSource = detail.SourceID
+	}
+	matches := idx.matchingDetailItems(target, detail.ID, excludeSource)
 	if !detail.Live && len(matches) > 0 {
 		refreshed.Versions = slices.Clone(refreshed.Versions)
 		for i := range refreshed.Seasons {
@@ -840,6 +897,9 @@ func (idx *welcomeLibraryIndex) onlineDetail(src welcome.CatalogSource, v catalo
 	c := v.record.Card
 	card := idx.onlineCard(src, v.record, v.language)
 	d := catalogDetailHeader(card, c)
+	if v.externalUnavailable {
+		d.ExternalTargets = nil
+	}
 	if last := idx.latestCatalog[card.ID]; last != "" {
 		d.RemotePath = idx.personal.Plays[last].Episode.Path
 	}
@@ -945,6 +1005,9 @@ func (a *Application) catalogPlaybackContext(ctx context.Context, u *url.URL) (c
 	}
 	if id == "" {
 		return ctx, nil
+	}
+	if _, src, active := a.activeCatalog(source); active && src.ExternalOnly {
+		return ctx, fs.ErrPermission
 	}
 	if offline, ok := a.offlineCatalogContext(ctx, id, source, path, route); ok {
 		return offline, nil

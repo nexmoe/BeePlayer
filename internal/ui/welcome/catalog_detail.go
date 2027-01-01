@@ -44,6 +44,7 @@ type catalogDetailSession struct {
 	busySeason                  int
 	recovering                  bool
 	revalidating                bool
+	externalOnly                bool
 	skipDiscovery               bool
 	refreshGeneration           uint64
 	seasonErr                   map[int]error
@@ -53,11 +54,8 @@ type catalogDetailSession struct {
 	prefetchCtx                 context.Context
 	prefetchCancel              context.CancelFunc
 	sourcesLoadedSeason         map[int]bool
-	sourcePopupOpen             bool
-	pendingRevSync              bool
 	rev                         *ui.Signal[uint64]
 	sourcesLoading              *ui.Signal[bool]
-	sourcesRev                  *ui.Signal[uint64]
 	detail                      *MediaDetail
 }
 
@@ -73,7 +71,6 @@ func (w *WelcomeWindow) catalogDetailSession(id string) *catalogDetailSession {
 		routeID:             id,
 		rev:                 ui.NewSignal(uint64(0)),
 		sourcesLoading:      ui.NewSignal(false),
-		sourcesRev:          ui.NewSignal(uint64(0)),
 		sourcesLoadedSeason: map[int]bool{},
 	}
 	ui.OnCleanup(func() {
@@ -96,7 +93,6 @@ func (d *catalogDetailSession) cancelLoad() {
 }
 
 func (d *catalogDetailSession) update(w *WelcomeWindow, base *MediaDetail) *MediaDetail {
-	d.rev.Get()
 	if d.source == "" {
 		if base == nil {
 			for i := range w.catalogWall.items {
@@ -121,17 +117,17 @@ func (d *catalogDetailSession) update(w *WelcomeWindow, base *MediaDetail) *Medi
 		// A recovered detail can be favorited or rematched independently.
 		base, _ = w.cachedDetail(w.dataRev.Peek(), d.routeID)
 	}
-	for _, src := range w.catalogSources() {
+	for _, src := range w.allCatalogSources() {
 		if src.ID != d.source {
 			continue
 		}
+		d.externalOnly = src.ExternalOnly
 		if d.seasonErr == nil || src.Revision != d.revision {
 			d.cancelLoad()
 			d.cancelPrefetch()
 			d.revision = src.Revision
 			d.seasonErr = map[int]error{}
 			d.sourcesLoadedSeason = map[int]bool{}
-			d.pendingRevSync = false
 			d.reason, d.err, d.loaded, d.missingAnchor = "", nil, false, false
 			d.skipDiscovery = false
 			if d.canRestore(base, w.detailSeason.Peek()) {
@@ -167,8 +163,14 @@ func (d *catalogDetailSession) update(w *WelcomeWindow, base *MediaDetail) *Medi
 	d.cancelLoad()
 	d.cancelPrefetch()
 	d.loaded, d.seasonErr, d.err = false, nil, nil
-	d.reason = welcomeText("Enable this source to play", "请启用此片源后播放")
-	return d.visibleDetail()
+	d.reason = i18n.T("welcome.catalog.enableToPlay")
+	preview := d.visibleDetail()
+	if preview != nil && len(preview.ExternalTargets) > 0 {
+		preview.ExternalTargets = slices.DeleteFunc(slices.Clone(preview.ExternalTargets), func(ref ExternalCatalogRef) bool {
+			return ref.SourceID == d.source
+		})
+	}
+	return preview
 }
 
 // Only the currently selected season has to be complete. Other seasons can
@@ -412,7 +414,7 @@ func catalogDetailNeedsSourceLoad(det *MediaDetail, season *Season) bool {
 	return true
 }
 
-func (d *catalogDetailSession) hydrateSources(w *WelcomeWindow, seasonNum int, onLoaded func(*MediaDetail)) {
+func (d *catalogDetailSession) hydrateSources(w *WelcomeWindow, seasonNum int) {
 	if d == nil || d.busy || d.sourcesCancel != nil || !d.loaded || d.detail == nil || d.detail.Live {
 		return
 	}
@@ -453,36 +455,10 @@ func (d *catalogDetailSession) hydrateSources(w *WelcomeWindow, seasonNum int, o
 					detailCopy.RemotePath = d.anchor
 				}
 				d.detail = &detailCopy
-				d.sourcesRev.Set(d.sourcesRev.Peek() + 1)
-				if d.sourcePopupOpen {
-					d.pendingRevSync = true
-				} else {
-					d.pendingRevSync = false
-					d.rev.Set(d.rev.Peek() + 1)
-				}
-				if onLoaded != nil {
-					onLoaded(d.detail)
-				}
+				d.rev.Set(d.rev.Peek() + 1)
 			}
 		})
 	}()
-}
-
-func (d *catalogDetailSession) flushPendingSourceSync(w *WelcomeWindow) {
-	if d == nil {
-		return
-	}
-	d.sourcePopupOpen = false
-	if !d.pendingRevSync {
-		return
-	}
-	d.pendingRevSync = false
-	id := d.id
-	w.poster.postIfBound(func() {
-		if w.detailID.Peek() == id {
-			d.rev.Set(d.rev.Peek() + 1)
-		}
-	})
 }
 
 func (d *catalogDetailSession) load(w *WelcomeWindow, seasonNum int, mode catalogLoadMode) {
@@ -511,7 +487,8 @@ func (d *catalogDetailSession) load(w *WelcomeWindow, seasonNum int, mode catalo
 	source, revision := d.source, d.revision
 	pinned := w.detailVersion.Peek() != "" || w.episodeRoute.Peek() != ""
 	hasContent := d.hasContent(seasonNum)
-	allowRecovery := !pinned && !hasContent && !d.revalidating
+	externalOnly := d.externalOnly
+	allowRecovery := !externalOnly && !pinned && !hasContent && !d.revalidating
 	if seasonNum > 0 || refresh && hasContent {
 		anchor = ""
 	}
@@ -570,7 +547,7 @@ func (d *catalogDetailSession) load(w *WelcomeWindow, seasonNum int, mode catalo
 		recovered := false
 		if recovery, ok := lib.(interface {
 			CachedCatalogRecovery(context.Context, string, int, string) (CatalogDetailPage, string)
-		}); ok && !refresh && !pinned && seasonNum == 0 && routeID == id {
+		}); ok && !externalOnly && !refresh && !pinned && seasonNum == 0 && routeID == id {
 			if cached, path := recovery.CachedCatalogRecovery(ctx, id, seasonNum, anchor); cached.Detail.ID != "" {
 				page, anchor, recovered = cached, path, true
 			}
@@ -792,6 +769,15 @@ func (d *catalogDetailSession) playableForSeason(activeSeason *Season) bool {
 }
 
 func (d *catalogDetailSession) playableForDetail(det *MediaDetail, activeSeason *Season) bool {
+	if det != nil && (len(det.ExternalTargets) > 0 || d != nil && d.externalOnly) {
+		// A platform detail can gain real episodes from another source.
+		// Consider the projected detail, never a platform ref or empty season.
+		if det.Kind == MediaSeries {
+			ep, ok := detailSmartTargetEpisodeForSeason(det, activeSeason)
+			return ok && (ep.PlayURL != "" || slices.ContainsFunc(ep.Versions, playableVersion))
+		}
+		return det.PlayURL != "" || slices.ContainsFunc(det.Versions, playableVersion)
+	}
 	if d == nil {
 		return activeSeason == nil || len(activeSeason.Episodes) > 0
 	}
@@ -896,7 +882,7 @@ func (d *catalogDetailSession) statusForSeason(active *Season) (status catalogDe
 			status.action = i18n.T("common.refresh")
 		}
 	case d.missingAnchor:
-		status.label = welcomeText("Previous episode unavailable. Choose an episode.", "上次观看的分集已不可用，请重新选集")
+		status.label = i18n.T("welcome.catalog.chooseEpisode")
 	case d.routeID != d.id && d.detail != nil && d.detail.SourceName != "":
 		status.label = i18n.Tf("welcome.detail.usingBackup", map[string]any{"source": d.detail.SourceName})
 	}
@@ -907,11 +893,13 @@ func (d *catalogDetailSession) renderStatusActions(w *WelcomeWindow, status cata
 	if status.action == "" {
 		return
 	}
-	ui.ButtonBase().Label(status.action).Style(studio.SecondaryBtnStyle(colors), s.MinHeight(44), s.Radius(999)).
+	btn := ui.ButtonBase().Label(status.action).
+		Style(studio.SecondaryBtnStyle(colors), s.MinHeight(44), s.Radius(999)).
 		OnClick(func() {
 			d.load(w, status.season, catalogRefresh)
 			d.rev.Set(d.rev.Peek() + 1)
 		}).Children(func() { ui.Text(status.action) })
+	w.applyHeroActionGlass(btn, colors, heroActionSecondary)
 }
 
 func (d *catalogDetailSession) canRefresh(active *Season, status catalogDetailStatus) bool {
@@ -930,13 +918,36 @@ func (d *catalogDetailSession) triggerRefresh(w *WelcomeWindow, status catalogDe
 	d.rev.Set(d.rev.Peek() + 1)
 }
 
+// On a platform detail, the movie's automatic route belongs to another
+// provider. Its unpinned URL can differ from every named site in Versions.
+func automaticMovieVersion(det *MediaDetail) MediaVersion {
+	auto := MediaVersion{SourceID: det.SourceID, SourceName: det.SourceName, SourceKind: det.SourceKind,
+		Path: det.RemotePath, PlayURL: det.PlayURL, Resolution: det.Resolution, Size: det.FileSize}
+	for _, v := range det.Versions {
+		if v.PlayURL != "" && (auto.PlayURL == "" || auto.PlayURL == v.PlayURL) {
+			return v
+		}
+	}
+	if len(det.ExternalTargets) > 0 {
+		if u, err := url.Parse(auto.PlayURL); err == nil && u.Scheme == "beeplayer-vfs" {
+			source := u.Query().Get("source")
+			for _, v := range det.Versions {
+				if source != "" && v.SourceID == source && v.Path == auto.Path && v.PlayURL != "" {
+					auto.SourceID, auto.SourceName, auto.SourceKind = v.SourceID, v.SourceName, v.SourceKind
+					break
+				}
+			}
+		}
+	}
+	return auto
+}
+
 // Probe the episode that the play button would start and key the results by
 // the actual file or online route ID.
 func catalogVersionChoices(det *MediaDetail, season *Season) ([]MediaVersion, bool) {
 	autoPrefix := "auto:" + strconv.FormatUint(det.CatalogRevision, 10) + ":"
 	id := det.ID
-	auto := MediaVersion{SourceID: det.SourceID, SourceName: det.SourceName, SourceKind: det.SourceKind,
-		Path: det.RemotePath, PlayURL: det.PlayURL, Resolution: det.Resolution, Size: det.FileSize}
+	var auto MediaVersion
 	versions := det.Versions
 	ep, series := detailSmartTargetEpisodeForSeason(det, season)
 	if series {
@@ -944,12 +955,14 @@ func catalogVersionChoices(det *MediaDetail, season *Season) ([]MediaVersion, bo
 		auto = MediaVersion{SourceID: ep.SourceID, SourceName: ep.SourceName, SourceKind: ep.SourceKind,
 			Path: ep.RemotePath, PlayURL: ep.PlayURL, Size: ep.FileSize}
 		versions = ep.Versions
-	}
-	for _, v := range versions {
-		if (auto.PlayURL == "" || auto.PlayURL == v.PlayURL) && v.PlayURL != "" {
-			auto = v
-			break
+		for _, v := range versions {
+			if (auto.PlayURL == "" || auto.PlayURL == v.PlayURL) && v.PlayURL != "" {
+				auto = v
+				break
+			}
 		}
+	} else {
+		auto = automaticMovieVersion(det)
 	}
 	auto.ID, auto.Label, auto.Automatic = autoPrefix+id, streaminfo.Smart(), true
 	return append([]MediaVersion{auto}, versions...), series
@@ -1039,12 +1052,18 @@ func (w *WelcomeWindow) renderCatalogVersions(catalog *catalogDetailSession, det
 			})
 		}
 	}
-	needsHydration := catalog != nil && catalogDetailNeedsSourceLoad(det, season)
+	needsHydration := catalog != nil && !catalog.externalOnly && catalogDetailNeedsSourceLoad(det, season)
 	if !needsHydration && (len(initial.vals) < 2 || !catalogMediaID(det.ID) && len(initial.vals) < 3) {
 		return
 	}
 	resolveCurrent := func() (*MediaDetail, *Season) {
-		if catalog == nil || catalog.detail == nil {
+		if catalog == nil {
+			if latest, ok := w.cachedDetail(w.dataRev.Peek(), det.ID); ok && latest != nil {
+				return effectiveDetailForSeason(latest, w.detailSeason.Peek())
+			}
+			return det, season
+		}
+		if catalog.detail == nil {
 			return det, season
 		}
 		curDet := catalog.visibleDetail()
@@ -1064,29 +1083,17 @@ func (w *WelcomeWindow) renderCatalogVersions(catalog *catalogDetailSession, det
 		}
 		return curDet, curSeason
 	}
-	cachedRev := uint64(0)
-	if catalog != nil {
-		cachedRev = catalog.sourcesRev.Peek()
-	}
-	cachedState := initial
-	getState := func(track bool) catalogVersionMenuState {
-		if catalog == nil {
-			return initial
+	// The detail holds its presentation while a menu is open. Discoveries
+	// still update the keyed list in the mounted popup, without replacing it.
+	state := ui.NewMemo(func() *catalogVersionMenuState {
+		if !menuOpen.Get() {
+			return &initial
 		}
-		var rev uint64
-		if track {
-			rev = catalog.sourcesRev.Get()
-		} else {
-			rev = catalog.sourcesRev.Peek()
-		}
-		if rev == cachedRev {
-			return cachedState
-		}
+		_ = w.detailRevision(catalog)
 		curDet, curSeason := resolveCurrent()
-		cachedState = buildCatalogVersionMenuState(curDet, curSeason)
-		cachedRev = rev
-		return cachedState
-	}
+		next := buildCatalogVersionMenuState(curDet, curSeason)
+		return &next
+	})
 	smartProvider, _ := w.deps.Library.(smartSourceProvider)
 	metadata := func(v MediaVersion) string {
 		if v.ID == "" || det.Live {
@@ -1117,15 +1124,20 @@ func (w *WelcomeWindow) renderCatalogVersions(catalog *catalogDetailSession, det
 			if curDet.Kind == MediaSeries && curSeason != nil {
 				targetSeason = curSeason.Number
 			}
-			catalog.hydrateSources(w, targetSeason, func(_ *MediaDetail) {
-				probeState(getState(false))
-			})
+			catalog.hydrateSources(w, targetSeason)
 			if catalog.sourcesCancel != nil {
 				return
 			}
 		}
-		probeState(getState(false))
+		probeState(*state.Peek())
 	}
+	// Opening runs loadSources. While open only newly discovered choices
+	// need to join the existing comparison, never a change to a row's speed.
+	ui.Watch(state.Get, func(next, prev *catalogVersionMenuState) {
+		if prev != nil && prev != &initial && next != &initial && !slices.Equal(next.choices, prev.choices) {
+			probeState(*next)
+		}
+	})
 	// Start with the play button's target, even if the menu stays closed.
 	// A cached catalog first needs its transient list of sites restored.
 	if _, ok := w.deps.Library.(versionDetailProvider); ok && !det.Live && (needsHydration || slices.ContainsFunc(initial.choices[1:], MediaVersion.CanProbeStream)) {
@@ -1140,17 +1152,8 @@ func (w *WelcomeWindow) renderCatalogVersions(catalog *catalogDetailSession, det
 	opts := []studio.SelectOpt{
 		studio.WithSelectMenuMinWidth(340),
 		studio.WithSelectOpen(menuOpen),
-		studio.WithSelectMenuDetail(func() {
-			if catalog != nil {
-				catalog.sourcePopupOpen = true
-			}
-			loadSources()
-		}, func(key string) string { return metadata(getState(false).byKey[key]) }),
-	}
-	if catalog != nil {
-		opts = append(opts, studio.WithSelectMenuClose(func() {
-			catalog.flushPendingSourceSync(w)
-		}))
+		studio.WithSelectTV(studio.TVControls{Popup: w.bindTVMenu}),
+		studio.WithSelectMenuDetail(loadSources, func(key string) string { return metadata(state.Get().byKey[key]) }),
 	}
 	var valsFn func() []string
 	if _, supported := w.deps.Library.(versionDetailProvider); supported && !det.Live {
@@ -1182,15 +1185,21 @@ func (w *WelcomeWindow) renderCatalogVersions(catalog *catalogDetailSession, det
 				return in
 			})
 		}
-		valsFn = func() []string { return rankedKeys(getState(true), false) }
+		order := ui.NewMemoFunc(func() []string { return rankedKeys(*state.Get(), false) }, slices.Equal[[]string])
+		valsFn = order.Get
 		// Identify the exact menu row, including the edition. Labels can repeat.
-		recommendedSource := func(st catalogVersionMenuState) (string, string, bool) {
+		type recommendation struct {
+			key, label string
+			pending    bool
+		}
+		recommended := ui.NewMemo(func() recommendation {
 			if catalog != nil && catalog.sourcesLoading.Get() {
-				return "", "", true
+				return recommendation{pending: true}
 			}
+			st := state.Get()
 			online := false
 			best := ""
-			for _, key := range rankedKeys(st, true) {
+			for _, key := range rankedKeys(*st, true) {
 				v := st.byKey[key]
 				if key == "" || v.ID == "" || !v.CanProbeStream() {
 					continue
@@ -1198,7 +1207,7 @@ func (w *WelcomeWindow) renderCatalogVersions(catalog *catalogDetailSession, det
 				online = true
 				info := sizes.networkInfo(v.ID).Get()
 				if info == nil || info.pending {
-					return "", "", true
+					return recommendation{pending: true}
 				}
 				if best == "" && info.sample.BytesPerSecond > 0 && !info.sample.ManualOnly {
 					best = key
@@ -1206,78 +1215,73 @@ func (w *WelcomeWindow) renderCatalogVersions(catalog *catalogDetailSession, det
 			}
 			if online {
 				if best == "" {
-					return "", "", false
+					return recommendation{}
 				}
-				return best, st.lbls[best], false
+				return recommendation{key: best, label: st.lbls[best]}
 			}
 			smart := st.choices[0]
 			if smartProvider != nil && smart.CanProbeStream() {
 				info := sizes.smartInfo(smart.ID).Get()
 				if info == nil || info.pending {
-					return "", "", true
+					return recommendation{pending: true}
 				}
-				return "", info.label, false
+				return recommendation{label: info.label}
 			}
-			return "", "", false
-		}
+			return recommendation{}
+		})
 		opts = append(opts, studio.WithSelectMenuRow(func(key, label string) {
-			st := getState(false)
-			smart := st.choices[0]
-			v := st.byKey[key]
 			if key == "" {
 				streaminfo.SmartRow(label, func() string {
 					// Measured peers supply the same recommendation as their
 					// badge. Preview support is only needed without peers.
-					current := getState(true)
+					current := state.Get()
+					smart := current.choices[0]
 					if !smart.CanProbeStream() || (smartProvider == nil && !slices.ContainsFunc(current.choices[1:], MediaVersion.CanProbeStream)) {
 						return metadata(smart)
 					}
-					_, rec, pending := recommendedSource(current)
-					if pending {
+					rec := recommended.Get()
+					if rec.pending {
 						return streaminfo.Testing()
 					}
-					if rec == "" {
+					if rec.label == "" {
 						return i18n.T("playbackSource.noRecommendation")
 					}
-					return i18n.Tf("playbackSource.recommendation", map[string]any{"source": rec})
+					return i18n.Tf("playbackSource.recommendation", map[string]any{"source": rec.label})
 				}, colors)
 				return
 			}
-			streaminfo.SourceRow(label, func() string { return metadata(v) }, func() bool {
-				rec, _, pending := recommendedSource(getState(true))
-				return !pending && rec == key
+			streaminfo.SourceRow(label, func() string { return metadata(state.Get().byKey[key]) }, func() bool {
+				return recommended.Get().key == key
 			}, colors)
-			if v.ID != "" && v.CanProbeStream() {
-				network := sizes.networkInfo(v.ID)
+			ui.Show(func() bool {
+				v := state.Get().byKey[key]
+				return v.ID != "" && v.CanProbeStream()
+			}, func() {
 				streaminfo.SourceNetwork(func() (model.StreamNetworkSample, bool) {
-					if info := network.Get(); info != nil {
+					if info := sizes.networkInfo(state.Get().byKey[key].ID).Get(); info != nil {
 						return info.sample, info.pending && info.sample.BytesPerSecond == 0
 					}
 					return model.StreamNetworkSample{}, true
 				}, colors)
-			}
+			})
 		}))
-	} else if catalog != nil {
+	} else {
 		valsFn = func() []string {
-			return getState(true).vals
+			return state.Get().vals
 		}
 	}
 	labelOf := func(v string) string {
-		if l, ok := getState(false).lbls[v]; ok {
+		if l, ok := state.Peek().lbls[v]; ok {
 			return l
 		}
 		if series {
-			return welcomeText("Source unavailable", "片源不可用")
+			return i18n.T("welcome.catalog.sourceUnavailable")
 		}
-		return getState(false).lbls[""]
+		return state.Peek().lbls[""]
 	}
-	var sel *studio.SelectElement
-	if valsFn != nil {
-		sel = studio.SelectNamed(selected, valsFn, labelOf, colors, detailActionSelectOpts(heroMode, opts...)...)
-	} else {
-		sel = studio.SelectNamed(selected, initial.vals, labelOf, colors, detailActionSelectOpts(heroMode, opts...)...)
-	}
-	styleDetailActionSelect(
+	sel := studio.SelectNamed(selected, valsFn, labelOf, colors, detailActionSelectOpts(heroMode, opts...)...)
+	w.registerFocusElement("detail:"+det.ID, "version", sel.Element(), false, func() { menuOpen.Set(true) })
+	w.styleDetailActionSelect(
 		sel.Label(i18n.T("welcome.detail.version")),
 		colors,
 	)

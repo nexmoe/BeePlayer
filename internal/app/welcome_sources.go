@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nexmoe/BeePlayer/internal/i18n"
-	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"io/fs"
 	"path"
 	"reflect"
@@ -16,7 +14,9 @@ import (
 
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/download"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
@@ -115,7 +115,13 @@ func (b welcomeSources) ListSources() []welcome.SourceItem {
 	}
 	if b.app.VFSRegistry != nil {
 		for _, p := range b.app.VFSRegistry.List() {
-			if p.Kind() == vfs.SourcePlugin && !seen[p.ID()] {
+			if (p.Kind() == vfs.SourcePlugin || b.app.Plugins.InstallableSource(p.Kind())) && !seen[p.ID()] {
+				// Home-only providers contribute rows, never media connections.
+				if cp, ok := p.(vfs.CatalogProvider); ok {
+					if caps, on := cp.CatalogCapabilities(); on && caps.Schema.Catalog != nil && caps.Schema.Catalog.HomeOnly {
+						continue
+					}
+				}
 				// A live subscription can precede the asynchronous SQLite
 				// snapshot. Preserve its provider key and editable settings.
 				m := &b.app.media
@@ -166,7 +172,7 @@ func (b welcomeSources) sourceItem(row library.Source) welcome.SourceItem {
 		switch {
 		case p == nil && !bundledSourcePlugin(out.Config.PluginID):
 			out.Status, out.ScanDisabled, out.LastError = welcome.SourceMissingPlugin, true, ""
-		case p == nil || !p.Enabled || p.State == plugin.StateReadyLazy || out.Status == welcome.SourceOffline:
+		case p == nil || !p.Available() || p.State == plugin.StateReadyLazy || out.Status == welcome.SourceOffline:
 			out.Status, out.ScanDisabled, out.LastError = welcome.SourceNeedsPlugin, true, ""
 		}
 		if meta, err := b.app.sourceBinding(out.Config); err == nil {
@@ -383,7 +389,7 @@ func (b welcomeSources) searchPluginFiles(ctx context.Context, query string, loc
 		if !ok {
 			continue
 		}
-		if caps, on := ps.CatalogCapabilities(); libraryGrid && on && caps.Search {
+		if caps, on := ps.CatalogCapabilities(); on && (libraryGrid && caps.Search || caps.Schema.Catalog != nil && caps.Schema.Catalog.HomeOnly) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -498,12 +504,12 @@ func (b welcomeDownloads) ListTasks() []welcome.DownloadTaskView {
 		if file != nil {
 			itemID := file.ItemID
 			if file.EpisodeID != "" {
-				if ep := idx.episodeByID[file.EpisodeID]; ep != nil {
+				if ep := idx.lookupEpisode(file.EpisodeID); ep != nil {
 					itemID = firstNonempty(itemID, ep.SeriesID)
 				}
 			}
 			if original := idx.itemByID[itemID]; original != nil {
-				display := idx.displayPlayback(library.PlaybackEntry{Item: *original, Episode: idx.episodeByID[file.EpisodeID]})
+				display := idx.displayPlayback(library.PlaybackEntry{Item: *original, Episode: idx.lookupEpisode(file.EpisodeID)})
 				mediaItem := display.Item
 				item.MediaID = mediaItem.ID
 				item.PosterKey = mediaItem.PosterKey

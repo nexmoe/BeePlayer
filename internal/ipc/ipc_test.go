@@ -128,13 +128,15 @@ func TestDefaultEndpointsAllowReleaseAndDev(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", root)
 	t.Setenv("LOCALAPPDATA", root)
 	profiles := []struct {
-		env, id, unixDir, windowsDir string
+		env, id, unixDir, windowsDir, testMode string
 	}{
-		{"", "release", "beeplayer", "BeePlayer"},
-		{"development", "dev", "beeplayer-dev", "BeePlayer Dev"},
+		{"", "release", "beeplayer", "BeePlayer", ""},
+		{"development", "dev", "beeplayer-dev", "BeePlayer Dev", ""},
+		{"development", "test", "beeplayer-test", "BeePlayer Test", "1"},
 	}
 	for _, profile := range profiles {
 		t.Setenv("MYGO_ENV", profile.env)
+		t.Setenv("BEEPLAYER_DESKTOP_TEST", profile.testMode)
 		want := filepath.Join(root, profile.unixDir, "beeplayer.sock")
 		if runtime.GOOS == "windows" {
 			want = filepath.Join(root, profile.windowsDir, "ipc.json")
@@ -152,6 +154,7 @@ func TestDefaultEndpointsAllowReleaseAndDev(t *testing.T) {
 	}
 	for _, profile := range profiles {
 		t.Setenv("MYGO_ENV", profile.env)
+		t.Setenv("BEEPLAYER_DESKTOP_TEST", profile.testMode)
 		response, err := (Client{}).Open(t.Context(), OpenRequest{Files: []string{"https://example.com/video.mp4"}}, nil)
 		if err != nil || !response.OK || response.SessionID != profile.id {
 			t.Fatalf("%s client got %+v, %v", profile.id, response, err)

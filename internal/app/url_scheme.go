@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
 
@@ -16,6 +17,7 @@ type DeepLinkRequest struct {
 	URL                                 string
 	NewWindow, Enqueue, FullScreen, PIP bool
 	MPVOptions                          map[string]string
+	MediaLink                           model.MediaLink
 }
 
 // ParseDeepLink parses an application URL or an ordinary media URL.
@@ -36,6 +38,13 @@ func ParseDeepLink(rawURL string) (DeepLinkRequest, error) {
 		}
 		return DeepLinkRequest{URL: rawURL}, nil
 	case "beeplayer":
+		if u.Host == "search" || u.Host == "detail" {
+			link, ok := model.ParseMediaLink(u)
+			if !ok {
+				return DeepLinkRequest{}, fmt.Errorf("invalid media navigation link")
+			}
+			return DeepLinkRequest{MediaLink: link}, nil
+		}
 		if u.Host == "plugin" && u.User == nil {
 			id, sub, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
 			if !ok || id == "" || id == "." || id == ".." || sub == "." || !fs.ValidPath(sub) || strings.ContainsAny(u.Path, "\\\x00") || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {

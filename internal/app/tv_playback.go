@@ -66,8 +66,11 @@ func (p *tvPlayback) setMode(mode displayMode) bool {
 	if p.mode == mode {
 		return false
 	}
+	rateChanged := p.mode.fps != mode.fps
 	p.mode = mode
-	p.enqueue(func(ctx context.Context) error { return mobilebridge.SetFrameRate(ctx, mode.fps) })
+	if rateChanged {
+		p.enqueue(func(ctx context.Context) error { return mobilebridge.SetFrameRate(ctx, mode.fps) })
+	}
 	return true
 }
 

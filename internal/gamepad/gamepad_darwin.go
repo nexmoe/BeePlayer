@@ -21,7 +21,7 @@ type gcAPI struct {
 	controller, pool                                objc.ID
 	newPool, drain, controllers, count, objectAt    objc.SEL
 	vendor, category, utf8, responds                objc.SEL
-	extended, micro, dpad, thumbstick, xAxis, yAxis objc.SEL
+	extended, micro, dpad, thumbstick, rightThumbstick, xAxis, yAxis objc.SEL
 	value, pressed, up, down, left, right           objc.SEL
 	floatValue                                      func(objc.ID, objc.SEL) float32
 	boolValue                                       func(objc.ID, objc.SEL) bool
@@ -55,7 +55,7 @@ var loadGameController = sync.OnceValue(func() (api *gcAPI) {
 		vendor: sel("vendorName"), category: sel("productCategory"), utf8: sel("UTF8String"),
 		responds: sel("respondsToSelector:"),
 		extended: sel("extendedGamepad"), micro: sel("microGamepad"),
-		dpad: sel("dpad"), thumbstick: sel("leftThumbstick"), xAxis: sel("xAxis"), yAxis: sel("yAxis"),
+		dpad: sel("dpad"), thumbstick: sel("leftThumbstick"), rightThumbstick: sel("rightThumbstick"), xAxis: sel("xAxis"), yAxis: sel("yAxis"),
 		value: sel("value"), pressed: sel("isPressed"),
 		up: sel("up"), down: sel("down"), left: sel("left"), right: sel("right"),
 		buttons: []gcButton{
@@ -107,6 +107,11 @@ func (a *gcAPI) poll() []controllerSample {
 			stick := profile.Send(a.thumbstick)
 			state.x = float64(a.floatValue(stick.Send(a.xAxis), a.value))
 			state.y = -float64(a.floatValue(stick.Send(a.yAxis), a.value))
+			if objc.Send[bool](profile, a.responds, a.rightThumbstick) {
+				rstick := profile.Send(a.rightThumbstick)
+				state.rx = float64(a.floatValue(rstick.Send(a.xAxis), a.value))
+				state.ry = -float64(a.floatValue(rstick.Send(a.yAxis), a.value))
+			}
 		} else if objc.Send[bool](controller, a.responds, a.micro) {
 			profile = controller.Send(a.micro)
 			buttons = a.microButtons
@@ -121,7 +126,7 @@ func (a *gcAPI) poll() []controllerSample {
 			if a.boolValue(profile.Send(button.selector), a.pressed) {
 				action := button.action
 				if switchLayout {
-					action = switchFaceAction(action)
+					action = swapFace(action)
 				}
 				state.buttons |= actionBit(action)
 			}
@@ -152,23 +157,6 @@ func (a *gcAPI) poll() []controllerSample {
 		})
 	}
 	return samples
-}
-
-func switchFaceAction(action Action) Action {
-	// GameController's extended profile names the four face buttons by
-	// position. Nintendo labels A/B and X/Y in the opposite positions.
-	switch action {
-	case ActionConfirm:
-		return ActionBack
-	case ActionBack:
-		return ActionConfirm
-	case ActionSubtitle:
-		return ActionAudio
-	case ActionAudio:
-		return ActionSubtitle
-	default:
-		return action
-	}
 }
 
 func (a *gcAPI) stringProperty(object objc.ID, property objc.SEL) string {

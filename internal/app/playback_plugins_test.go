@@ -46,19 +46,20 @@ func TestPlaybackStorePlugins(t *testing.T) {
 			// When installing and reloading each plugin using the ordinary package lifecycle.
 			p, err := store.InstallBundled(t.Context(), id, a.Plugins)
 			checkPluginE2E(t, err)
-			if p.Builtin || !p.Enabled || p.State != plugin.StateActive || p.Manifest.Identifier != id || p.Text("en", p.Manifest.Name) == p.Text("zh-Hans", p.Manifest.Name) {
+			if p.Builtin || !p.Available() || p.State != plugin.StateActive || p.Manifest.Identifier != id || p.Text("en", p.Manifest.Name) == p.Text("zh-Hans", p.Manifest.Name) {
 				t.Fatalf("expected an active, localized package for %s, got %+v", id, p)
 			}
 			checkPluginE2E(t, a.Plugins.Reload(id))
 		}
-		checkPluginE2E(t, a.Plugins.Disable(extman.YTDLP))
+		checkPluginE2E(t, a.Plugins.Uninstall(extman.YTDLP))
 		checkPluginE2E(t, a.Shutdown())
-		// Then the disabled resolver and active scopes survive a restart and can be removed independently.
+		// Then the removed resolver and installed scopes survive a restart and can be removed independently.
 		b := newV2App(t, profile)
-		if p := b.Plugins.Plugin(extman.YTDLP); p == nil || p.Enabled || b.Plugins.State(extman.HDRScopes) != plugin.StateActive {
+		if p := b.Plugins.Plugin(extman.YTDLP); p != nil || b.Plugins.State(extman.HDRScopes) != plugin.StateActive {
 			t.Fatal("playback plugin preferences did not survive restart")
 		}
-		checkPluginE2E(t, b.Plugins.Enable(extman.YTDLP))
+		_, err = store.InstallBundled(t.Context(), extman.YTDLP, b.Plugins)
+		checkPluginE2E(t, err)
 		checkPluginE2E(t, b.Plugins.Uninstall(extman.HDRScopes))
 		if b.Plugins.Plugin(extman.HDRScopes) != nil || b.Plugins.State(extman.YTDLP) != plugin.StateActive {
 			t.Fatal("removing scopes affected the resolver")
@@ -104,20 +105,18 @@ func TestLegacyPlaybackPlugins(t *testing.T) {
 			[]byte(`{"beeplayer.ext.hdr-scopes":{"installed":true,"enabled":false}}`), 0600))
 		// When opening BeePlayer after upgrading, the old tools use the store lifecycle.
 		a := newV2App(t, profile)
-		if scopes := a.Plugins.Plugin(extman.HDRScopes); scopes == nil || scopes.Enabled || scopes.Builtin {
-			t.Fatalf("disabled scopes were not preserved: %+v", scopes)
+		if scopes := a.Plugins.Plugin(extman.HDRScopes); scopes == nil || !scopes.Available() || scopes.Builtin {
+			t.Fatalf("installed scopes were not restored: %+v", scopes)
 		}
 		if a.Plugins.State(extman.YTDLP) != plugin.StateActive || a.resolver.Status(t.Context(), false).Path != executable {
 			t.Fatalf("the installed resolver was lost: %q", a.resolver.Status(t.Context(), false).Path)
 		}
-		// Then disabling drops the managed binary immediately, and removal persists after restart.
-		checkPluginE2E(t, a.Plugins.Disable(extman.YTDLP))
+		// Then uninstalling drops the managed binary immediately, and removal persists after restart.
+		checkPluginE2E(t, a.Plugins.Uninstall(extman.YTDLP))
 		a.pluginsChanged()
 		if a.resolver.Status(t.Context(), false).Path != "" {
-			t.Fatal("disabled resolver is still in use")
+			t.Fatal("uninstalled resolver is still in use")
 		}
-		checkPluginE2E(t, a.Plugins.Uninstall(extman.YTDLP))
-		checkPluginE2E(t, a.Plugins.Enable(extman.HDRScopes))
 		checkPluginE2E(t, a.Shutdown())
 		b := newV2App(t, profile)
 		if b.Plugins.Plugin(extman.YTDLP) != nil || b.Plugins.State(extman.HDRScopes) != plugin.StateActive {
@@ -189,7 +188,7 @@ func TestLivePlaybackStorePlugins(t *testing.T) {
 		checkPluginE2E(t, a.setPluginSetting(extman.YTDLP, "enabled", true))
 		expectTools("yes", 1)
 		// Then disabling the resolver and removing scopes affect only the selected tool.
-		checkPluginE2E(t, a.Plugins.Disable(extman.YTDLP))
+		checkPluginE2E(t, a.Plugins.Uninstall(extman.YTDLP))
 		a.pluginsChanged()
 		expectTools("no", 1)
 		checkPluginE2E(t, a.Plugins.Uninstall(extman.HDRScopes))

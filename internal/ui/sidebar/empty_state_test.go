@@ -16,6 +16,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/review/store"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	uireview "github.com/nexmoe/BeePlayer/internal/ui/review"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/internal/sidebartest"
 )
 
 func TestSidebarEmptyStatesBehaviorAndHygiene(t *testing.T) {
@@ -101,7 +102,7 @@ func TestSidebarEmptyStatesBehaviorAndHygiene(t *testing.T) {
 		t.Cleanup(tt.Close)
 		tt.Frame()
 
-		if !tt.HasText("No plugin sidebar tabs active") {
+		if !tt.HasText(i18n.T("sidebar.noPluginTabs")) {
 			t.Fatalf("expected plugins empty title, texts=%v", tt.Texts())
 		}
 		if err := tt.Click("Manage Plugins…"); err != nil {
@@ -131,14 +132,14 @@ func TestSidebarEmptyStatesBehaviorAndHygiene(t *testing.T) {
 			OpenSettingsWindow: func(pageID string) { openedPage = pageID },
 		})
 		t.Cleanup(ctrl.Close)
-		ctrl.SetAgentService(newTestAgentService(t, false))
+		ctrl.SetAgentService(sidebartest.NewService(t, false))
 		ctrl.OpenAgentOverview()
 
 		tt := ui.NewTester(ctrl.RenderTrailing, 420, 680)
 		t.Cleanup(tt.Close)
 		tt.Frame()
 
-		if !tt.HasText("Configure AI Provider or Local CLI") {
+		if !tt.HasText("Set up an AI model") {
 			t.Fatalf("expected zero-config title, texts=%v", tt.Texts())
 		}
 		if err := tt.Click("Manage AI Settings…"); err != nil {
@@ -148,14 +149,16 @@ func TestSidebarEmptyStatesBehaviorAndHygiene(t *testing.T) {
 			t.Fatalf("expected OpenSettingsWindow(\"ai\"), got %q", openedPage)
 		}
 
-		// Configured service: Overview, Skill, New Chat, and History empty states.
+		// Configured service: Overview, Skill, and New Chat empty states.
 		ctrl2 := New(core, cfg, nil, beeui.AppActions{})
 		t.Cleanup(ctrl2.Close)
-		ctrl2.SetAgentService(newTestAgentService(t, true))
-		ctrl2.OpenAgentOverview()
+		ctrl2.SetAgentService(sidebartest.NewService(t, true))
+		ctrl2.Show(beeui.SidebarPlaylist)
 
 		tt2 := ui.NewTester(ctrl2.RenderTrailing, 420, 680)
 		t.Cleanup(tt2.Close)
+		tt2.Frame()
+		ctrl2.OpenAgentOverview()
 		tt2.Frame()
 		if !tt2.HasText("Video Overview") {
 			t.Fatalf("expected overview empty state, texts=%v", tt2.Texts())
@@ -167,22 +170,10 @@ func TestSidebarEmptyStatesBehaviorAndHygiene(t *testing.T) {
 			t.Fatalf("expected skill empty CTA, texts=%v", tt2.Texts())
 		}
 
-		if err := tt2.Click("New chat"); err != nil {
-			t.Fatalf("click New chat: %v", err)
-		}
+		ctrl2.NewAgentFreeChat()
 		tt2.Frame()
 		if !tt2.HasText("Ask anything about this video") {
 			t.Fatalf("expected chat empty state, texts=%v", tt2.Texts())
-		}
-
-		ctrl2.agentShell.mu.Lock()
-		ctrl2.agentShell.allThreads = nil
-		ctrl2.agentShell.mu.Unlock()
-		ctrl2.agentShell.historyRev.Update(func(v uint64) uint64 { return v + 1 })
-		ctrl2.agentShell.historyOpen.Set(true)
-		tt2.Frame()
-		if !tt2.HasText("No conversations yet") {
-			t.Fatalf("expected history empty state, texts=%v", tt2.Texts())
 		}
 
 		if u := tt2.Untracked(); len(u) > 0 {
@@ -299,7 +290,7 @@ func TestSidebarEmptyStatesVisualGallery(t *testing.T) {
 		t.Cleanup(ctrl.Close)
 		ctrl.SetBelowWindowHeader(true)
 		ctrl.SetTrailingWidth(420)
-		ctrl.SetAgentService(newTestAgentService(t, withProvider))
+		ctrl.SetAgentService(sidebartest.NewService(t, withProvider))
 		return ctrl, core
 	}
 
@@ -402,24 +393,10 @@ func TestSidebarEmptyStatesVisualGallery(t *testing.T) {
 	// 10. Agent — Chat Empty
 	{
 		ctrl, _ := makeCtrl(true)
-		ctrl.OpenAgentOverview()
+		ctrl.NewAgentFreeChat()
 		tt := ui.NewTesterWith(ctrl.RenderTrailing, 420, 680, ui.TesterOptions{Dark: true})
 		t.Cleanup(tt.Close)
-		tt.Frame()
-		if err := tt.Click(i18n.T("sidebar.agent.newChat")); err != nil {
-			t.Fatalf("click new chat: %v", err)
-		}
 		save("10_agent_chat_empty.png", tt)
-	}
-
-	// 11. Agent — History Empty
-	{
-		ctrl, _ := makeCtrl(true)
-		ctrl.OpenAgentOverview()
-		ctrl.agentShell.historyOpen.Set(true)
-		tt := ui.NewTesterWith(ctrl.RenderTrailing, 420, 680, ui.TesterOptions{Dark: true})
-		t.Cleanup(tt.Close)
-		save("11_agent_history_empty.png", tt)
 	}
 
 	// 12. Plugins — Empty

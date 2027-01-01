@@ -8,6 +8,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/chrome"
 )
 
 func (c *Controller) sidebarPluginsSorted() []*plugin.ManagedPlugin {
@@ -28,7 +29,7 @@ func (c *Controller) renderPluginsPane(panelWidth ui.Reader[float32]) {
 			ui.Dynamic(func() {
 				_ = c.webViewRev.Get()
 				list := c.sidebarPluginsSorted()
-				tk := c.tokensTracked()
+				tk := chrome.Cinema
 				if len(list) == 0 {
 					var actions []emptystate.Action
 					if c.actions.OpenSettingsWindow != nil {
@@ -70,10 +71,10 @@ func (c *Controller) renderPluginsPane(panelWidth ui.Reader[float32]) {
 						s.Align(s.Center),
 						s.NoShrink(true),
 						s.BorderWidth(0, 0, 1, 0),
-						s.BorderColor(tk.hairline),
+						s.BorderColor(tk.Hairline),
 						s.Dynamic(func() s.Attr {
 							if panelWidth != nil {
-								if pw := panelWidth.Get(); pw > 0 && pw < sidebarCompactBreakpoint {
+								if pw := panelWidth.Get(); pw > 0 && pw < chrome.CompactBreakpoint {
 									return s.Padding(10, 12)
 								}
 							}
@@ -99,10 +100,10 @@ func (c *Controller) renderPluginsPane(panelWidth ui.Reader[float32]) {
 										s.Align(s.Center),
 										s.Justify(s.Center),
 										s.Cursor(s.CursorPointer),
-										ui.Animate(controlPressTransition),
+										ui.Animate(chrome.ControlPress),
 										s.Pressed(s.Scale(0.96)),
-										s.When(active, s.Background(tk.accent.Alpha(0.12)), s.BorderColor(tk.accent.Alpha(0.45)), s.TextColor(tk.textPrimary)),
-										s.When(!active, s.Background(s.Transparent), s.BorderColor(s.Transparent), s.TextColor(tk.textSecondary), s.Hover(s.Background(tk.hoverBg), s.TextColor(tk.textPrimary))),
+										s.When(active, s.Background(tk.Accent.Alpha(0.12)), s.BorderColor(tk.Accent.Alpha(0.45)), s.TextColor(tk.TextPrimary)),
+										s.When(!active, s.Background(s.Transparent), s.BorderColor(s.Transparent), s.TextColor(tk.TextSecondary), s.Hover(s.Background(tk.HoverBg), s.TextColor(tk.TextPrimary))),
 									)).
 									OnClick(func() { c.activePlugin.Set(id) }).
 									Children(func() {
@@ -128,7 +129,7 @@ func (c *Controller) renderPluginsPane(panelWidth ui.Reader[float32]) {
 						Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).
 						Children(func() {
 							ui.Text(i18n.Tf("sidebar.loadingPluginView", map[string]any{"id": currentID})).
-								Style(s.FontSize(12.5), s.TextColor(tk.textSecondary))
+								Style(s.FontSize(12.5), s.TextColor(tk.TextSecondary))
 						})
 				}
 			})

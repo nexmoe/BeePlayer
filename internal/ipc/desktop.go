@@ -15,13 +15,21 @@ func IsDesktopMethod(method string) bool {
 }
 
 func desktopMethodAccess(method string) desktopAccess {
+	if IsPlaybackWindowTool(method) {
+		return mcpDesktopMethod
+	}
 	switch method {
 	case "player_list", "player_open", "player_control", "player_network",
+		"player_tracks", "player_playlist", "player_playlist_edit", "player_chapters", "player_transcripts", "player_transcript", "player_capture", "player_clip",
+		"player_subtitle_search", "player_subtitle_apply",
+		"cast_devices", "cast_status", "cast_control",
 		"source_list", "source_browse", "source_search", "source_resolve", "source_scan", "source_play",
-		"library_search", "library_get", "library_play", "library_match_candidates", "library_rematch",
-		"downloads_list", "download_control",
+		"source_scan_start", "source_scan_status", "source_scan_cancel",
+		"media_links", "media_search", "library_search", "library_get", "library_play", "library_match_candidates", "library_rematch",
+		"library_list", "library_continue", "library_history", "library_resume", "library_set_state",
+		"downloads_list", "download_control", "download_start", "download_get",
 		"plugin_store_list", "plugin_store_get", "plugin_install",
-		"plugin_get", "plugin_enable", "plugin_disable", "plugin_activate", "plugin_uninstall",
+		"plugin_get", "plugin_activate", "plugin_uninstall",
 		"plugin_settings_get", "plugin_settings_set",
 		"plugin_commands", "plugin_command_run", "plugin_surface_action",
 		"plugin_tools_list", "plugin_tool_call", "plugin_skills_list", "plugin_skill_read", "plugin_search",
@@ -50,11 +58,14 @@ func desktopMethodAccess(method string) desktopAccess {
 	}
 }
 
+const MaxMediaLinkQueries = 20
+
 type DesktopParams struct {
 	Dir        string            `json:"dir,omitempty"`
 	Config     map[string]string `json:"config,omitempty"`
 	Path       string            `json:"path,omitempty"`
 	Query      string            `json:"query,omitempty"`
+	Queries    []string          `json:"queries,omitempty"`
 	SourceID   string            `json:"sourceId,omitempty"`
 	ItemID     string            `json:"itemId,omitempty"`
 	VersionID  string            `json:"versionId,omitempty"`
@@ -68,4 +79,5 @@ type DesktopParams struct {
 	Value      *float64          `json:"value,omitempty"`
 	Offset     int               `json:"offset,omitempty"`
 	Limit      int               `json:"limit,omitempty"`
+	Season     *int              `json:"season,omitempty"`
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nexmoe/BeePlayer/internal/compat"
+	"github.com/nexmoe/BeePlayer/internal/model"
 )
 
 func TestDeepLinkRequests(t *testing.T) {
@@ -33,6 +34,32 @@ func TestDeepLinkRequests(t *testing.T) {
 				t.Fatalf("unexpected request: %+v", got)
 			}
 		})
+	}
+}
+
+func TestMediaNavigationLinks(t *testing.T) {
+	for _, link := range []model.MediaLink{
+		{Query: "人生切割术 & Severance"}, {ItemID: "series:example"}, {ItemID: "series:example", EpisodeID: "episode:s2e3"},
+		{ItemID: "catalog:1", SourceID: "source:2", Query: "人生切割术"},
+	} {
+		if got, err := ParseDeepLink(link.URL()); err != nil || got.MediaLink != link || got.URL != "" {
+			t.Errorf("ParseDeepLink(%q) = %+v, %v", link.URL(), got, err)
+		}
+	}
+	for _, raw := range []string{
+		"beeplayer://search?q=+",
+		"beeplayer://search?q=x&q=y",
+		"beeplayer://search?q=x&url=https://example.org",
+		"beeplayer://search?q=%00",
+		"beeplayer://search?q=%FF",
+		"beeplayer://search?q=x#fragment",
+		"beeplayer://user@search?q=x",
+		"beeplayer://detail/series?itemId=x",
+		"beeplayer://detail?itemId=",
+	} {
+		if _, err := ParseDeepLink(raw); err == nil {
+			t.Errorf("accepted invalid navigation link %q", raw)
+		}
 	}
 }
 

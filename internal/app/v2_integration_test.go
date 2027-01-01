@@ -49,6 +49,9 @@ func newV2App(t *testing.T, dir string) *Application {
 
 func disableV2BuiltinMetadata(t *testing.T, a *Application) {
 	t.Helper()
+	if a.Plugins.Plugin("io.beeplayer.scraper.bilibili-pgc") != nil {
+		checkPluginE2E(t, a.Plugins.Uninstall("io.beeplayer.scraper.bilibili-pgc"))
+	}
 	for _, key := range []config.Key{
 		config.KeyScraperDoubanEnabled,
 		config.KeyScraperBangumiEnabled,
@@ -94,9 +97,10 @@ func TestV2LocalOpenKeepsMediaPlatformLazy(t *testing.T) {
 	checkPluginE2E(t, a.History.Add(model.HistoryEntry{URL: filename, Progress: time.Second, Duration: 2 * time.Second}))
 	before, err := os.ReadFile(history)
 	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, "en"))
 	checkPluginE2E(t, a.Secrets.Set(config.TMDBAPIKeySecret, []byte("fixture-api-key")))
 	checkPluginE2E(t, a.ensureMediaPlatform())
-	if !a.HasTMDB() || !slices.Equal(a.ActiveScraperNames(), []string{"TMDB", "Douban", "Bangumi", "TVmaze", "Apple TV"}) {
+	if !a.HasTMDB() || !slices.Equal(a.ActiveScraperNames(), []string{"TMDB", "TVmaze", "Apple TV", "Douban", "Bangumi", "Bilibili Anime & TV Scraper"}) {
 		t.Fatalf("unexpected provider status with a keychain credential: %v", a.ActiveScraperNames())
 	}
 	if a.Library.Scanner == nil || a.Library.Scrapers == nil || a.Downloads == nil || a.SyncV2 == nil || a.VFSGateway != nil {
@@ -521,11 +525,12 @@ func TestV2ApplicationRestoresPluginHostsBeforePlatform(t *testing.T) {
 	if a.LibraryDB != nil {
 		t.Fatal("restoring registered plug-ins opened SQLite")
 	}
+	checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, "zh-Hans"))
 	checkPluginE2E(t, a.ensureMediaPlatform())
 	if _, ok := a.Library.Scrapers.Get("fixture.scraper"); !ok {
 		t.Fatal("JS scraper missing from the application registry")
 	}
-	if got := a.ActiveScraperNames(); !slices.Equal(got, []string{"Douban", "Bangumi", "TVmaze", "Apple TV", "Fixture"}) {
+	if got := a.ActiveScraperNames(); !slices.Equal(got, []string{"Douban", "Bangumi", "TVmaze", "Apple TV", "哔哩哔哩番剧刮削器", "Fixture"}) {
 		t.Fatalf("active scraper names: %v", got)
 	}
 	disableV2BuiltinMetadata(t, a)
@@ -562,7 +567,7 @@ func TestV2ApplicationRestoresPluginHostsBeforePlatform(t *testing.T) {
 	if string(data) != "<h1>Plugin detail</h1>" {
 		t.Fatalf("plugin detail returned %q", data)
 	}
-	checkPluginE2E(t, a.Plugins.Disable("io.test.platform"))
+	checkPluginE2E(t, a.Plugins.Uninstall("io.test.platform"))
 	_, scraperRegistered := a.Library.Scrapers.Get("fixture.scraper")
 	if _, ok := a.VFSRegistry.Get(source.ID()); ok || scraperRegistered || a.HasScrapers() ||
 		len(a.welcomeDetailSections(&welcome.MediaDetail{})) != 0 || len(a.DanmakuProviders()) != 0 {
@@ -1033,7 +1038,7 @@ func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
 	ctx := t.Context()
 	checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, "zh-CN"))
 	checkPluginE2E(t, a.ensureMediaPlatform())
-	wantNames := []string{"Douban", "Bangumi", "TVmaze", "Apple TV"}
+	wantNames := []string{"Douban", "Bangumi", "TVmaze", "Apple TV", "哔哩哔哩番剧刮削器"}
 	if a.HasTMDB() || !a.HasScrapers() || !slices.Equal(a.ActiveScraperNames(), wantNames) ||
 		!(welcomeLibrary{welcomeBridge{app: a}}).ScraperStatus().HasMovieSeriesScraper {
 		t.Fatalf("default zero-key scraper status: %v", a.ActiveScraperNames())
@@ -1049,6 +1054,8 @@ func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
 			t.Fatalf("active providers after enabling %s: %v", key, got)
 		}
 	}
+	// Keep the fixture scan offline once the default lineup has been checked.
+	checkPluginE2E(t, a.Plugins.Uninstall("io.beeplayer.scraper.bilibili-pgc"))
 	tvmaze, err := library.NewTVmaze(library.TVmazeOptions{BaseURL: server.URL + "/tvmaze"})
 	checkPluginE2E(t, err)
 	checkPluginE2E(t, a.Config.Set(config.KeyScraperDoubanEnabled, false))
@@ -1096,8 +1103,11 @@ func TestV2BuiltinScrapersEnrichLibraryWithoutCredentials(t *testing.T) {
 	}
 	series := itemFor(firstEpisode)
 	if series.Kind != "series" || series.Overview != "TVmaze overview." ||
-		series.PosterKey != "https://images.example/tvmaze.jpg" || series.BackdropKey != "https://images.example/tvmaze-bg.jpg" || series.Rating != 8.5 {
+		series.PosterKey != "https://images.example/tvmaze.jpg" || series.BackdropKey != "https://images.example/tvmaze-bg.jpg" {
 		t.Fatalf("TVmaze did not enrich the series: %+v", series)
+	}
+	if series.Rating != 0 || len(library.DecodeMediaMetadata(series.MetadataJSON).Ratings) != 0 {
+		t.Fatalf("series retained a TVmaze rating: %+v", series)
 	}
 	episodes, err := a.LibraryDB.ListEpisodes(ctx, series.ID)
 	checkPluginE2E(t, err)

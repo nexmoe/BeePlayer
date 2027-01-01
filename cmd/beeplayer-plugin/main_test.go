@@ -54,9 +54,6 @@ func TestPluginWorkflow(t *testing.T) {
 		if len(found) != 1 || found[0].Manifest.Name != name || !found[0].IsExternal {
 			t.Fatalf("unexpected discovery: %+v", found)
 		}
-		if err := manager.Enable(found[0].Manifest.Identifier); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := manager.GlobalInstance(found[0].Manifest.Identifier).Eval("typeof beeplayer.console.log"); err != nil {
 			t.Fatal(err)
 		}

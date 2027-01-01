@@ -68,7 +68,12 @@ func (p *xinputPoller) poll() []controllerSample {
 		if result != 0 {
 			continue
 		}
-		state := controls{x: normalizeAxis(raw.leftX), y: -normalizeAxis(raw.leftY)}
+		state := controls{
+			x:  normalizeAxis(raw.leftX),
+			y:  -normalizeAxis(raw.leftY),
+			rx: normalizeAxis(raw.rightX),
+			ry: -normalizeAxis(raw.rightY),
+		}
 		for _, mapping := range xinputButtons {
 			if raw.buttons&mapping.mask != 0 {
 				state.buttons |= actionBit(mapping.action)

@@ -177,93 +177,108 @@ func renderDetailOverviewSkeleton(heroMode bool, colors func() studio.Colors) {
 }
 
 func renderDetailActionLoadingSkeleton(det *MediaDetail, heroMode bool, colors func() studio.Colors, label string) {
-	// Match the exact capsule dimensions of the Play CTA so the Favorite button
-	// and Hero height stay locked in place while episodes/routes load.
+	// Match the exact capsule dimensions and paired spacing of the Play CTA +
+	// route selector so the Favorite button and Hero height stay locked in place.
 	sc := studio.DarkColors
 	ui.Row().
 		Role(ui.RoleNone).
-		Label("Detail Play Loading Capsule").
 		Style(
-			s.Radius(999),
+			s.Wrap(true),
 			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Gap(10),
-			s.NoShrink(true),
-			s.BorderWidth(1),
+			s.Justify(s.Start),
+			s.MaxWidth(s.Fill),
 			s.Dynamic(func() s.Attr {
-				if colors != nil {
-					sc = colors()
-				} else {
-					sc = studio.DarkColors
-				}
-				height := detailActionHeight()
-				sizeAttr := s.Of(s.MinWidth(176), s.Padding(0, 28))
 				if isCompactLayout() {
-					sizeAttr = s.Of(s.MinWidth(140), s.Padding(0, 20))
-				} else if isBigScreenActive() {
-					sizeAttr = s.Of(s.MinWidth(240), s.Padding(0, 36))
+					return s.Gap(6)
 				}
-				sizeAttr = s.Of(sizeAttr, s.Height(height), s.MinHeight(height))
-				if heroMode && sc.Dark {
-					return s.Of(sizeAttr, s.BorderColor(s.RGBA(255, 255, 255, 0.20)))
-				}
-				return s.Of(sizeAttr, s.BorderColor(sc.Hairline))
+				return s.Gap(8)
 			}),
-		).
-		Draw(func(pt *ui.Painter, r ui.Rect) {
-			paintDetailShimmerRect(pt, r, 999, sc, heroMode, false)
-		}).
-		Children(func() {
-			ui.Spinner().PassThrough(true).Style(s.Width(15), s.Height(15))
-			ui.Text(label).
-				Label("Catalog Detail Status").
-				Style(
-					s.FontWeight(s.Medium),
-					s.SingleLine(true),
-					s.Dynamic(func() s.Attr {
-						cur := studio.DarkColors
-						if colors != nil {
-							cur = colors()
-						}
-						fs := float32(14)
-						if tk := currentLayoutTokens(); tk.BigScreen {
-							fs = tk.Type.Control
-						}
-						if heroMode && cur.Dark {
-							return s.Of(s.FontSize(fs), s.TextColor(s.RGBA(255, 255, 255, 0.84)))
-						}
-						return s.Of(s.FontSize(fs), s.TextColor(cur.TextSecondary))
-					}),
-				)
-		})
-	if det != nil && (det.Kind == MediaSeries || det.Kind == MediaMovie) && !det.Live {
-		// Reserve the route/version selector pill slot alongside the Play CTA.
-		detailShimmerBox("Detail Route Loading Pill", 999, heroMode, false, colors,
-			s.NoShrink(true),
-			s.BorderWidth(1),
-			s.Dynamic(func() s.Attr {
-				cur := studio.DarkColors
-				if colors != nil {
-					cur = colors()
-				}
-				height := detailActionHeight()
-				wPill := float32(136)
-				if isBigScreenActive() {
-					wPill = 168
-				}
-				border := cur.Hairline
-				if heroMode && cur.Dark {
-					border = s.RGBA(255, 255, 255, 0.14)
-				}
-				return s.Of(
-					s.Width(wPill),
-					s.Height(height),
-					s.MinHeight(height),
-					s.BorderColor(border),
-				)
-			}),
-		)
-	}
+		).Children(func() {
+		ui.Row().
+			Role(ui.RoleNone).
+			Label("Detail Play Loading Capsule").
+			Style(
+				s.Radius(999),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Gap(10),
+				s.NoShrink(true),
+				s.BorderWidth(1),
+				s.Dynamic(func() s.Attr {
+					if colors != nil {
+						sc = colors()
+					} else {
+						sc = studio.DarkColors
+					}
+					height := detailActionHeight()
+					sizeAttr := s.Of(s.MinWidth(176), s.Padding(0, 28))
+					if isCompactLayout() {
+						sizeAttr = s.Of(s.MinWidth(140), s.Padding(0, 20))
+					} else if isBigScreenActive() {
+						sizeAttr = s.Of(s.MinWidth(240), s.Padding(0, 36))
+					}
+					sizeAttr = s.Of(sizeAttr, s.Height(height), s.MinHeight(height))
+					if heroMode && sc.Dark {
+						return s.Of(sizeAttr, s.BorderColor(s.RGBA(255, 255, 255, 0.20)))
+					}
+					return s.Of(sizeAttr, s.BorderColor(sc.Hairline))
+				}),
+			).
+			Draw(func(pt *ui.Painter, r ui.Rect) {
+				paintDetailShimmerRect(pt, r, 999, sc, heroMode, false)
+			}).
+			Children(func() {
+				ui.Spinner().PassThrough(true).Style(s.Width(15), s.Height(15))
+				ui.Text(label).
+					Label("Catalog Detail Status").
+					Style(
+						s.FontWeight(s.Medium),
+						s.SingleLine(true),
+						s.Dynamic(func() s.Attr {
+							cur := studio.DarkColors
+							if colors != nil {
+								cur = colors()
+							}
+							fs := float32(14)
+							if tk := currentLayoutTokens(); tk.BigScreen {
+								fs = tk.Type.Control
+							}
+							if heroMode && cur.Dark {
+								return s.Of(s.FontSize(fs), s.TextColor(s.RGBA(255, 255, 255, 0.84)))
+							}
+							return s.Of(s.FontSize(fs), s.TextColor(cur.TextSecondary))
+						}),
+					)
+			})
+		if det != nil && (det.Kind == MediaSeries || det.Kind == MediaMovie) && !det.Live {
+			// Reserve the route/version selector pill slot alongside the Play CTA.
+			detailShimmerBox("Detail Route Loading Pill", 999, heroMode, false, colors,
+				s.NoShrink(true),
+				s.BorderWidth(1),
+				s.Dynamic(func() s.Attr {
+					cur := studio.DarkColors
+					if colors != nil {
+						cur = colors()
+					}
+					height := detailActionHeight()
+					wPill := float32(136)
+					if isBigScreenActive() {
+						wPill = 168
+					}
+					border := cur.Hairline
+					if heroMode && cur.Dark {
+						border = s.RGBA(255, 255, 255, 0.14)
+					}
+					return s.Of(
+						s.Width(wPill),
+						s.Height(height),
+						s.MinHeight(height),
+						s.BorderColor(border),
+					)
+				}),
+			)
+		}
+	})
 }
 
 func renderDetailEpisodeCardSkeleton(fillWidth bool, colors func() studio.Colors) {
@@ -569,7 +584,7 @@ func renderDetailFooterSkeleton(colors func() studio.Colors) {
 			s.Align(s.Start),
 			s.Gap(16),
 			s.Dynamic(func() s.Attr {
-				return s.Padding(12, homePagePadRight(), 0, homePagePadLeft())
+				return s.Padding(4, homePagePadRight(), 0, homePagePadLeft())
 			}),
 		).Children(func() {
 		ui.Box().
@@ -581,10 +596,31 @@ func renderDetailFooterSkeleton(colors func() studio.Colors) {
 			)
 		ui.Column().
 			Role(ui.RoleNone).
-			Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).
+			Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(12)).
 			Children(func() {
-				detailShimmerBox("", 4, false, false, colors, s.Width(220), s.Height(13))
-				detailShimmerBox("", 4, false, false, colors, s.Width(160), s.Height(13))
+				detailShimmerBox("", 5, false, false, colors, s.Width(72), s.Height(14))
+				ui.Box().
+					Role(ui.RoleNone).
+					Style(
+						s.Width(s.Fill),
+						s.Dynamic(func() s.Attr {
+							if isBigScreenActive() {
+								return s.Of(s.GapX(28), s.GapY(14), s.Columns(s.RepeatAutoFill(s.Fr(1).Min(220))))
+							}
+							if isCompactLayout() {
+								return s.Of(s.GapX(16), s.GapY(10), s.Columns(s.RepeatAutoFill(s.Fr(1).Min(128))))
+							}
+							return s.Of(s.GapX(24), s.GapY(12), s.Columns(s.RepeatAutoFill(s.Fr(1).Min(180))))
+						}),
+					).Children(func() {
+					for _, valW := range []float32{112, 88, 124, 96} {
+						w := valW
+						ui.Column().Role(ui.RoleNone).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(5)).Children(func() {
+							detailShimmerBox("", 4, false, false, colors, s.Width(44), s.Height(10))
+							detailShimmerBox("", 4, false, false, colors, s.Width(w), s.Height(13))
+						})
+					}
+				})
 			})
 	})
 }

@@ -65,7 +65,7 @@ func (w *MainWindow) isPreparingPlayback() bool {
 
 func (w *MainWindow) renderPlaybackFailure(stageSize ui.Reader[ui.Size]) {
 	failure := ui.NewMemo(func() *player.PlaybackFailure {
-		snap := w.snapSig.Get()
+		snap := w.structSnapSig.Get()
 		if snap.State == model.StateIdle {
 			return snap.PlaybackFailure
 		}
@@ -224,18 +224,26 @@ func (w *MainWindow) renderPlaybackFailureCard(stageSize ui.Reader[ui.Size], vie
 			// Frosted translucent cinema pill retry action.
 			if canRetry && onRetry != nil {
 				retryLabel := i18n.T("player.failure.retry")
-				ui.ButtonBase().
-					FocusRing(false).
-					Label(retryLabel).
-					Disabled(retrying.Get).
-					OnClick(func() {
-						retrying.Set(true)
-						retryFailed.Set(false)
-						if err := onRetry(); err != nil {
-							retrying.Set(false)
-							retryFailed.Set(true)
-						}
-					}).
+				retry := func() {
+					if retrying.Peek() {
+						return
+					}
+					retrying.Set(true)
+					retryFailed.Set(false)
+					if err := onRetry(); err != nil {
+						retrying.Set(false)
+						retryFailed.Set(true)
+					} else if w.isBigScreenPeek() && w.controlsVisible.Peek() {
+						// Move off the disappearing Retry action before its focus is lost.
+						w.focusTVControls()
+					}
+				}
+				btn := ui.ButtonBase().FocusRing(false).Label(retryLabel).Disabled(retrying.Get).OnClick(retry)
+				w.bigScreen.retry.add(tvPlayerButton{Element: btn, action: retry, disabled: retrying.Get, label: retryLabel})
+				if w.isBigScreenPeek() && !w.anyOSCPopoverOpenPeek() && !w.isAnySidebarOpenPeek() {
+					btn.AutoFocus(ui.FocusOptions{FocusVisible: true})
+				}
+				btn.
 					Style(
 						s.Radius(999),
 						s.Align(s.Center),

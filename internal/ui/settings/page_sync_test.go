@@ -570,7 +570,6 @@ func TestSyncV2FourLocaleRendering(t *testing.T) {
 		tt.SetLocale(loc)
 		tt.Frame()
 		for _, key := range []string{
-			"settings.library.title",
 			"settings.sync.title",
 			"settings.sync.icloudEnable",
 			"settings.sync.e2eeAlwaysOnBadge",

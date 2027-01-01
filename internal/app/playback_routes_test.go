@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -15,8 +16,109 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
+
+func TestCatalogPlaybackRetryRefreshesRoutes(t *testing.T) {
+	useBundledLibMPV(t)
+	encoder, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip(err)
+	}
+	clip := filepath.Join(t.TempDir(), "episode.mp4")
+	data, err := exec.CommandContext(t.Context(), encoder, "-v", "error", "-f", "lavfi", "-i",
+		"testsrc2=size=320x180:rate=24:duration=5", "-c:v", "libx264", clip).CombinedOutput()
+	if err != nil {
+		t.Fatalf("encode fixture: %v: %s", err, data)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/Working.mp4" {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFile(w, r, clip)
+	}))
+	t.Cleanup(server.Close)
+
+	const pluginID = "org.example.retry-routes"
+	dir := t.TempDir()
+	installV2(t, dir, pluginID, true, map[string]any{
+		"permissions": []string{"beeplayer-source", "network-request"}, "allowedDomains": []string{"127.0.0.1"},
+	}, fmt.Sprintf(`
+	const card = {id:"show", title:"Show", mediaKind:"series"};
+	globalThis.workingSite = false;
+	beeplayer.vfs.registerProvider({
+		id:"shows", name:"Shows", scan:false, scrape:false,
+		library:{catalog:{version:1,categories:["series"]},playbackSourceFilter:"site",filters:[{id:"site",label:"Site"}]},
+		queryCatalog:()=>({items:[card]}),
+		getCatalogDetail:()=>({card, episodes:[
+			{path:"show/1", name:"Start", season:1, episode:1},
+			{path:"show/2", name:"Next", season:1, episode:2, sources:workingSite?["Primary","Backup","Working"]:["Primary","Backup"]}
+		]}),
+		list:()=>[], stat:path=>({path}),
+		resolveStream:(path,c)=>{
+			const site=c.playbackSource||"Primary";
+			return {direct:true,sourceLabel:site,sourceGroup:path,url:%q+"/"+site+".mp4"};
+		}
+	});`, server.URL))
+	a := v2App(t, dir, pluginID)
+	configureV2Player(t, a)
+	disableV2BuiltinMetadata(t, a)
+	checkPluginE2E(t, a.Config.Set(config.KeyPauseWhenOpen, true))
+	ctx := t.Context()
+	b := welcomeLibrary{welcomeBridge{app: a}}
+	src, err := a.AddVFSSource(ctx, welcome.SourceConfig{Kind: welcome.SourcePlugin, PluginID: pluginID, ProviderKey: "shows"})
+	checkPluginE2E(t, err)
+	page, err := b.CatalogPage(ctx, src.ID, vfs.CatalogQueryRequest{}, false)
+	checkPluginE2E(t, err)
+	card := page.Items[0]
+	detail, err := b.CatalogDetail(ctx, card.ID, "", "", false)
+	checkPluginE2E(t, err)
+	openEpisode := func(page welcome.CatalogDetailPage) (context.Context, library.MediaFile) {
+		t.Helper()
+		u, err := url.Parse(page.Detail.Seasons[0].Episodes[1].PlayURL)
+		checkPluginE2E(t, err)
+		play, err := a.catalogPlaybackContext(ctx, u)
+		checkPluginE2E(t, err)
+		return play, library.MediaFile{SourceID: src.ID, Path: u.Query().Get("path")}
+	}
+	play, file := openEpisode(detail)
+	session := play.Value(catalogSessionKey{}).(*catalogPlaybackSession)
+	queue, index := a.catalogPlaylist(play, session, file)
+	initial, err := a.buildTrackedMedia(play, file)
+	checkPluginE2E(t, err)
+	c := a.Players.NewPlayerCoreWithOptions(map[string]string{"vo": "null", "ao": "null", "force-window": "no"})
+	defer c.Shutdown()
+	checkPluginE2E(t, c.OpenTrackedPlaylist(queue, index, initial))
+	waitForPlugin(t, "initial playback failure", func() bool {
+		return c.Info.Snapshot().PlaybackFailure != nil
+	})
+
+	// The provider now offers another site. Retry must discover it before
+	// anyone opens the detail or populates its background probe cache.
+	_, err = a.Plugins.GlobalInstance(pluginID).Eval("workingSite = true")
+	checkPluginE2E(t, err)
+	failure := c.Info.Snapshot().PlaybackFailure
+	checkPluginE2E(t, c.RetryPlaybackFailure(failure))
+	waitForPlugin(t, "retry selects the newly listed site", func() bool {
+		s := c.Info.Snapshot()
+		return s.State == model.StatePaused && s.CurrentURL == server.URL+"/Working.mp4"
+	})
+	if s := c.Info.Snapshot(); s.CurrentPlaylistIndex != 1 || len(s.Playlist) != 2 || s.PlaybackFailure != nil {
+		t.Fatalf("retry changed the playback queue: index=%d entries=%d failure=%v", s.CurrentPlaylistIndex, len(s.Playlist), s.PlaybackFailure)
+	}
+
+	detail, err = b.CatalogDetail(ctx, card.ID, "", "", true)
+	checkPluginE2E(t, err)
+	play, file = openEpisode(detail)
+	reopened, err := a.buildTrackedMedia(play, file)
+	checkPluginE2E(t, err)
+	defer reopened.Close()
+	if reopened.URL != c.Info.Snapshot().CurrentURL {
+		t.Fatal("retry and the detail page chose different sites")
+	}
+}
 
 // Surface: a real VOD in libmpv, plugin resolver, local HTTP CDNs and library.
 func TestPlaybackRouteRecovery(t *testing.T) {

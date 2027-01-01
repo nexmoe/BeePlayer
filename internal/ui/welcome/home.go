@@ -138,18 +138,27 @@ func parseContinueEpisodeFromText(raw string) (season, episode int, ok bool) {
 	return 0, 0, false
 }
 
+func continueDetailEpisode(item ContinueItem, det *MediaDetail) *Episode {
+	if det == nil || item.EpisodeID == "" {
+		return nil
+	}
+	if ep := det.ResumeEpisode; ep != nil && ep.ID == item.EpisodeID {
+		return ep
+	}
+	for _, season := range det.Seasons {
+		if i := slices.IndexFunc(season.Episodes, func(ep Episode) bool { return ep.ID == item.EpisodeID }); i >= 0 {
+			return &season.Episodes[i]
+		}
+	}
+	return nil
+}
+
 func resolveContinueSeasonEpisode(item ContinueItem, det *MediaDetail) (season, episode int, ok bool) {
 	if item.EpisodeNum > 0 {
 		return item.SeasonNum, item.EpisodeNum, true
 	}
-	if det != nil && item.EpisodeID != "" {
-		for _, ssn := range det.Seasons {
-			for _, ep := range ssn.Episodes {
-				if ep.ID == item.EpisodeID && ep.EpisodeNum > 0 {
-					return ep.SeasonNum, ep.EpisodeNum, true
-				}
-			}
-		}
+	if ep := continueDetailEpisode(item, det); ep != nil && ep.EpisodeNum > 0 {
+		return ep.SeasonNum, ep.EpisodeNum, true
 	}
 	if sNum, eNum, parsed := parseContinueEpisodeCode(item.EpisodeCode); parsed {
 		return sNum, eNum, true
@@ -165,6 +174,18 @@ func resolveContinueSeasonEpisode(item ContinueItem, det *MediaDetail) (season, 
 	return 0, 0, false
 }
 
+func continueSpotlightPlayLabel(item ContinueItem, det *MediaDetail) string {
+	if ep := continueDetailEpisode(item, det); ep != nil {
+		resume := *ep
+		resume.Progress = item.Position
+		return heroPlayLabel(item.Position, &resume)
+	}
+	if season, episode, ok := resolveContinueSeasonEpisode(item, nil); ok {
+		return heroPlayLabel(item.Position, &Episode{SeasonNum: season, EpisodeNum: episode, Progress: item.Position})
+	}
+	return heroPlayLabel(item.Position, nil)
+}
+
 func formatContinueEpisodeLabel(season, episode int) string {
 	if episode <= 0 {
 		return ""
@@ -175,7 +196,7 @@ func formatContinueEpisodeLabel(season, episode int) string {
 			"episode": episode,
 		})
 	}
-	return welcomeText(fmt.Sprintf("Special E%d", episode), fmt.Sprintf("特别篇 第%d集", episode))
+	return i18n.Tf("player.specialEpisode", map[string]any{"episode": episode})
 }
 
 func continueEpisodeLabel(item ContinueItem, det *MediaDetail) string {
@@ -574,6 +595,7 @@ func (w *WelcomeWindow) mergedContinueItems() []ContinueItem {
 			ci.EpisodeCode = meta.EpisodeCode
 			ci.PosterKey = meta.PosterKey
 			ci.BackdropKey = meta.BackdropKey
+			ci.EpisodeStillKey = meta.EpisodeStillKey
 			ci.SourceID = meta.SourceID
 			ci.SourceName = meta.SourceName
 			ci.SourceBadge = ""
@@ -766,6 +788,8 @@ func buildSpotlightItems(recentlyAdded, favorites, movies, series, all, videos, 
 	return pool
 }
 
+const tvHomeTopGap float32 = 24
+
 func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() studio.Colors) {
 	scroll := w.scrollFor(NavHome)
 	ui.ScrollView().
@@ -776,19 +800,23 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 			s.MinHeight(0),
 			s.Width(s.Fill),
 			s.Dynamic(func() s.Attr {
-				bottom := PagePadBottom + nativeDockScrollBottomInset()
+				bottom := w.pageBottomPadding()
 				if w.hasHomeSpotlight() {
 					return s.Padding(0, 0, bottom, 0)
+				}
+				if w.isBigScreen() {
+					return s.Padding(tvHomeTopGap, 0, bottom, 0)
 				}
 				return s.Padding(PagePadTop, 0, bottom, 0)
 			}),
 		).Children(emptystate.Viewport(s.Dynamic(func() s.Attr {
-		return s.Gap(w.layoutTokens().Space.SectionGap)
+		return s.Gap(w.mediaSectionGap())
 	}), func() {
 		ui.Dynamic(func() {
 			rev := w.dataRev.Get()
 			_ = w.pluginRev.Get()
-			hasSources := w.hasConfiguredSources() || len(w.catalogSources()) > 0
+			chartReturn := w.tvChartReturn
+			w.tvChartReturn = nil
 			continueItems := w.cachedContinueItems(rev)
 
 			var all, recentlyAdded, movies, series, videos, favorites []MediaCard
@@ -800,7 +828,8 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				videos = w.cachedCategoryMedia(rev, CategoryVideos)
 				favorites = w.cachedCategoryMedia(rev, CategoryFavorites)
 			}
-			srcs := w.sources()
+			// External indexes already have their own catalog shelves.
+			srcs := slices.DeleteFunc(slices.Clone(w.sources()), func(src SourceItem) bool { return src.Kind.IsStreaming() })
 			localSpotlightItems := w.cachedSpotlightItems(rev)
 			useContinueHero := len(continueItems) > 0
 			hasDynamicSpotlight := func() bool {
@@ -810,6 +839,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 				return useContinueHero || hasDynamicSpotlight()
 			}
 			resolved, catalogRows := w.homeSections()
+			hasSources := w.hasConfiguredSources() || len(w.catalogSources()) > 0
 			builtinLibraryShelves, extraLibraryShelves := w.homeLibraryShelves(resolved, catalogRows, all, movies, series, videos)
 			hasExtraOrCatalogShelf := len(extraLibraryShelves) > 0
 			hasHomeCatalog := len(catalogRows) > 0 || len(extraLibraryShelves) > 0
@@ -866,7 +896,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 					return
 				}
 				wrapPadded(func() {
-					w.sectionHeader(
+					w.homeShelfHeader("home:continue",
 						i18n.T("welcome.home.continueWatching"),
 						len(continueItems),
 						i18n.T("welcome.action.viewAll"),
@@ -880,7 +910,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						stepPx:         520,
 						arrowTop:       52,
 						bleedUnderRail: true,
-					}, colors, func() {
+					}, scroll, colors, func() {
 						for _, ci := range continueItems {
 							w.continueWideCard(viewCtx, ci, colors)
 						}
@@ -924,7 +954,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 					return
 				}
 				wrapPadded(func() {
-					w.sectionHeader(
+					w.homeShelfHeader("home:favorites",
 						i18n.T("welcome.nav.favorites"),
 						len(shownFav),
 						i18n.T("welcome.action.viewAll"),
@@ -944,10 +974,10 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						stepPx:         stepPx,
 						arrowTop:       arrowTop,
 						bleedUnderRail: true,
-					}, colors, func() {
+					}, scroll, colors, func() {
 						for _, card := range shownFav[:min(len(shownFav), 16)] {
 							if videoOnlyFav {
-								w.videoRowItem(viewCtx, card, colors)
+								w.videoRowItem(viewCtx, "home:favorites", card, colors)
 							} else {
 								w.posterRowItem(viewCtx, "home:favorites", card, colors)
 							}
@@ -979,7 +1009,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 					return
 				}
 				wrapPadded(func() {
-					w.sectionHeader(
+					w.homeShelfHeader("home:recent",
 						i18n.T("welcome.home.recentlyAdded"),
 						len(shownRecent),
 						i18n.T("welcome.action.viewAll"),
@@ -1006,10 +1036,10 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						stepPx:         stepPx,
 						arrowTop:       arrowTop,
 						bleedUnderRail: true,
-					}, colors, func() {
+					}, scroll, colors, func() {
 						for _, card := range shownRecent {
 							if videoOnlyRecent {
-								w.videoRowItem(viewCtx, card, colors)
+								w.videoRowItem(viewCtx, "home:recent", card, colors)
 							} else {
 								w.posterRowItem(viewCtx, "home:recent", card, colors)
 							}
@@ -1070,11 +1100,10 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						).Children(func() {
 						for _, src := range srcs {
 							item := src
-							ui.ButtonBase().
+							w.tvButton("source:"+item.ID, func() { w.OpenSource(item.ID) }).
 								FocusRing(false).
 								Label("Source Overview "+item.Name).
 								Tooltip(sourceRowTooltip(item)).
-								OnClick(func() { w.OpenSource(item.ID) }).
 								Style(
 									s.Position(s.Relative),
 									s.Overflow(s.Clip),
@@ -1108,7 +1137,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 										)
 									}),
 								).Children(func() {
-								sourceLayeredIcon(item.Kind, 24, nil)
+								renderSourceTile(w.sourcePluginIcon(item.Kind, item.Config.PluginID), "Overview "+item.ID, 24, nil, colors)
 								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
 									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Start), s.Gap(6)).Children(func() {
 										ui.Text(item.Name).
@@ -1240,14 +1269,8 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 
 			renderBanners := func() {
 				hasTMDBHint := func() bool {
-					if w.deps.Library == nil || w.tmdbHintDismissed.Get() {
-						return false
-					}
-					st := w.deps.Library.ScraperStatus()
-					if st.HasMovieSeriesScraper {
-						return false
-					}
-					return len(movies) > 0 || len(series) > 0
+					_, show := w.shouldShowTMDBSetupHint()
+					return show && (len(movies) > 0 || len(series) > 0)
 				}
 				hasDefaultBanner := func() bool {
 					return !isEmptyHome() && w.shouldShowDefaultPlayerBanner()
@@ -1388,7 +1411,7 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 						for i < len(resolved.Items) && catalogRows[resolved.Items[i].AnchorID].ranking {
 							i++
 						}
-						w.renderHomeRankings(viewCtx, resolved.Items[start:i], catalogRows, homeRequests, colors)
+						w.renderHomeRankings(viewCtx, resolved.Items[start:i], catalogRows, homeRequests, chartReturn, colors)
 						continue
 					}
 					w.renderCatalogHomeSection(viewCtx, it.AnchorID, row, homeRequests, nil, colors)
@@ -1408,10 +1431,11 @@ func (w *WelcomeWindow) renderHomeView(viewCtx context.Context, colors func() st
 	}))
 }
 
-func (w *WelcomeWindow) spotlightContentSpacing(hasLibraryMedia bool) s.Attr {
+func (w *WelcomeWindow) spotlightContentSpacing() s.Attr {
+	topPad := heroTopPad(viewportTitleBar())
+	sectionGap := w.mediaSectionGap()
 	if isCompactLayout() {
-		topPad := compactHeroTopPad(viewportTitleBar())
-		gap := float32(24)
+		gap := sectionGap
 		if isFoldableCoverPosture() {
 			gap = 12
 		} else if platform.IsShortViewport(viewportSize().Height) {
@@ -1420,18 +1444,69 @@ func (w *WelcomeWindow) spotlightContentSpacing(hasLibraryMedia bool) s.Attr {
 		return s.Of(s.Padding(topPad, 0, 8, 0), s.Gap(gap))
 	}
 	if isMobileShortLandscape() {
-		return s.Of(s.Padding(mobileLandscapeHeroTopPad(), 0, 6, 0), s.Gap(16))
+		return s.Of(s.Padding(topPad, 0, 6, 0), s.Gap(16))
 	}
 	if w.isBigScreen() {
-		return s.Of(s.Padding(180, 0, 8, 0), s.Gap(32))
+		spacing := s.Of(s.Padding(topPad, 0, 8, 0), s.Gap(16))
+		// Avoid a half-visible next shelf heading just above the footer on
+		// short displays (including 16:10 handhelds).
+		if h := viewportHeight(); h < tvCompactHeroHeight {
+			tk := w.layoutTokens()
+			return s.Of(spacing, s.MinHeight(h-tk.Chrome.HeaderHeight-sectionGap))
+		}
+		return spacing
 	}
-	// Reserve the same space for text and artwork so changing the active
-	// card never moves the row. A tall logo extends 48 DIP above its slot.
-	top := float32(184)
-	if hasLibraryMedia {
-		top = min(232, max(top, float32(math.Round(float64(viewportHeight())*0.30))))
-	}
-	return s.Of(s.Padding(top, 0, 8, 0), s.Gap(34))
+	return s.Of(s.Padding(topPad, 0, 8, 0), s.Gap(sectionGap))
+}
+
+const spotlightActionMargin = 12
+
+func (w *WelcomeWindow) renderSpotlightActions(playLabel, playURL string, openDetail func(), colors func() studio.Colors) {
+	ui.Row().
+		Role(ui.RoleNone).
+		Label("Spotlight Actions").
+		Style(
+			s.Width(s.Fill),
+			s.NoShrink(true),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Dynamic(func() s.Attr {
+				margin := float32(spotlightActionMargin)
+				if isCompactLayout() || isMobileShortLandscape() || w.isBigScreen() && viewportHeight() < tvCompactHeroHeight {
+					margin = 10
+				}
+				return s.Of(s.MinHeight(detailActionHeight()), s.Margin(margin, 0, 0, 0))
+			}),
+		).Children(func() {
+		if playURL != "" {
+			var btn ui.Element
+			play := func() {
+				w.rememberFocus(homeTVScope, "hero:play")
+				w.capturePlayerLaunchOrigin(btn, detailActionHeight()/2)
+				w.playURL(playURL)
+			}
+			btn = w.heroPlayButton(func() string { return playLabel }, colors).Style(s.NoShrink(false)).OnClick(play)
+			w.registerFocusElement(homeTVScope, "hero:play", btn, false, play)
+		}
+		if openDetail != nil {
+			label := i18n.T("welcome.spotlight.learnMore")
+			open := func() {
+				w.rememberFocus(homeTVScope, "hero:details")
+				openDetail()
+			}
+			btn := ui.ButtonBase().FocusRing(false).Label(label).Tooltip(label).OnClick(open).
+				Style(detailHeroCircleBtnStyle(false, colors)).Children(func() {
+				welcomeLineIcon("chevron-right", 19, 1.9, func(dark bool) s.Color {
+					if dark {
+						return s.Hex("#FFFFFF")
+					}
+					return s.Hex("#111827")
+				})
+			})
+			w.applyHeroActionGlass(btn, colors, heroActionSecondary)
+			w.registerFocusElement(homeTVScope, "hero:details", btn, false, open)
+		}
+	})
 }
 
 // renderContinueHeroSpotlight places the user's Continue Watching feed directly at
@@ -1445,8 +1520,6 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 	if len(shown) > 16 {
 		shown = shown[:16]
 	}
-	hasLibraryMedia := slices.ContainsFunc(shown, func(item ContinueItem) bool { return item.MediaID != "" })
-
 	ui.Box().
 		Role(ui.RoleNone).
 		Label("Home Hero Spotlight").
@@ -1466,7 +1539,7 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 				s.ZIndex(3),
 				s.Width(s.Fill),
 				s.Align(s.Stretch),
-				s.Dynamic(func() s.Attr { return w.spotlightContentSpacing(hasLibraryMedia) }),
+				s.Dynamic(w.spotlightContentSpacing),
 			).Children(func() {
 			// A. Left-Aligned Editorial Lockup (MinHeight preserves calm visual stability without clipping wrapped metadata or CJK text)
 			ui.Box().
@@ -1494,13 +1567,25 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 							return s.Of(s.MinHeight(128), s.Padding(0, padR, 0, padL))
 						}
 						tk := w.layoutTokens()
+						if tk.BigScreen && viewportHeight() < tvCompactHeroHeight {
+							return s.Padding(0, padR, 0, padL)
+						}
 						return s.Of(s.MinHeight(tk.Card.HeroEditorialMinH), s.Padding(0, padR, 0, padL))
 					}),
 				).Children(func() {
+				lastContinueKey := ""
 				ui.Dynamic(func() {
 					rawIdx := w.spotlightIdx.Get()
 					idx := ((rawIdx % len(shown)) + len(shown)) % len(shown)
 					ci := shown[idx]
+					curKey := ci.ID + "|" + ci.MediaID + "|" + ci.URL
+					animateEditorial := w.isBigScreenPeek() && lastContinueKey != "" && lastContinueKey != curKey
+					lastContinueKey = curKey
+					w.bindAgentPage(NavHome, func(fields map[string]any) {
+						fields["continueWatching"] = agentText(ci.Title)
+						fields["subtitle"] = agentText(ci.Subtitle)
+						fields["positionSec"], fields["durationSec"] = ci.Position.Seconds(), ci.Duration.Seconds()
+					})
 
 					var det *MediaDetail
 					if ci.MediaID != "" && w.deps.Library != nil {
@@ -1555,19 +1640,26 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 						kindText = continueSourceBadge(ci)
 					}
 
+					editorialAttrs := []s.Attr{
+						s.Width(s.Fill),
+						s.Align(s.Start),
+						s.Gap(0),
+						s.Dynamic(func() s.Attr {
+							if w.isBigScreen() {
+								return s.MaxWidth(840)
+							}
+							return s.MaxWidth(560)
+						}),
+					}
+					if animateEditorial {
+						editorialAttrs = append(editorialAttrs,
+							ui.Animate(studio.BigScreenPageTransition),
+							s.Enter(s.Opacity(0), s.Y(6)),
+						)
+					}
 					ui.Column().
 						Role(ui.RoleNone).
-						Style(
-							s.Width(s.Fill),
-							s.Align(s.Start),
-							s.Gap(0),
-							s.Dynamic(func() s.Attr {
-								if w.isBigScreen() {
-									return s.MaxWidth(840)
-								}
-								return s.MaxWidth(560)
-							}),
-						).Children(func() {
+						Style(editorialAttrs...).Children(func() {
 						w.renderSpotlightTitle(viewCtx, ci.MediaID, title, heroLogoKey(title, "", det), colors)
 
 						// 2. Responsive Metadata Row: wraps cleanly at atomic token boundaries on narrow viewports (zero horizontal clipping)
@@ -1726,6 +1818,9 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 								s.Justify(s.Start),
 								s.Dynamic(func() s.Attr {
 									if w.isBigScreen() {
+										if viewportHeight() < tvCompactHeroHeight {
+											return s.Of(s.Height(0), s.Overflow(s.Clip))
+										}
 										return s.Of(s.Margin(14, 0, 0, 0), s.MinHeight(68))
 									}
 									if isCompactLayout() {
@@ -1750,11 +1845,17 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 										if colors().Dark {
 											return s.Of(s.FontSize(fs), s.TextColor(s.RGBA(255, 255, 255, 0.84)))
 										}
-										return s.Of(s.FontSize(fs), s.TextColor(s.Hex("#4B5563")))
+										return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
 									}),
 								)
 							}
 						})
+
+						var openDetail func()
+						if ci.MediaID != "" && w.deps.Library != nil {
+							openDetail = func() { w.OpenDetail(ci.MediaID) }
+						}
+						w.renderSpotlightActions(continueSpotlightPlayLabel(ci, det), ci.URL, openDetail, colors)
 					})
 				})
 			})
@@ -1801,10 +1902,9 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 							)
 						})
 
-						ui.ButtonBase().
+						w.homeShelfButton("home:continue", func() { w.SelectNav(NavRecents) }).
 							FocusRing(false).
 							Label(i18n.T("welcome.action.viewAll")).
-							OnClick(func() { w.SelectNav(NavRecents) }).
 							Style(
 								s.Gap(4),
 								s.Align(s.Center),
@@ -1872,7 +1972,7 @@ func (w *WelcomeWindow) renderContinueHeroSpotlight(viewCtx context.Context, ite
 							arrowTop:       94,
 							usePagePadX:    true,
 							bleedUnderRail: true,
-						}, colors, func() {
+						}, w.scrollFor(NavHome), colors, func() {
 							for i, item := range shown {
 								w.renderContinueHeroCard(viewCtx, i, len(shown), item, colors)
 							}
@@ -1908,35 +2008,22 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 		return cur == idx
 	}
 
-	backdropKey := item.BackdropKey
-	posterKey := item.PosterKey
-	var det *MediaDetail
-	hasDetail := false
-	if item.MediaID != "" && w.deps.Library != nil {
-		if d, ok := w.cachedDetail(w.dataRev.Peek(), item.MediaID); ok && d != nil {
-			det = d
-			hasDetail = true
-			if backdropKey == "" {
-				backdropKey = d.BackdropKey
-			}
-			if posterKey == "" {
-				posterKey = d.PosterKey
-			}
-		}
-	}
+	det, ok := w.cachedDetail(w.dataRev.Peek(), item.MediaID)
+	hasDetail := ok && det != nil
+	art := continueHeroArtwork(item, det)
 	epLabel := continueEpisodeLabel(item, det)
 	epSub := continueEpisodeSubtitle(item, det, epLabel)
 
 	posterSourceURL := continuePosterSourceURL(item)
-	posterSig := w.loadCardArtwork(viewCtx, posterKey)
+	posterSig := w.loadCardArtwork(viewCtx, art.poster)
 	var backdropSig *ui.Signal[artworkSlot]
-	if backdropKey == "" && posterKey == "" {
+	if art.key() == "" {
 		backdropSig = w.loadHistoryArtwork(viewCtx, model.HistoryEntry{
 			URL: posterSourceURL, Name: item.Title, Progress: item.Position, Duration: item.Duration,
 			IsNetwork: item.IsNetwork && strings.TrimSpace(item.LocalPath) == "",
 		})
 	} else {
-		backdropSig = w.loadHeroArtwork(viewCtx, backdropKey, true)
+		backdropSig = w.loadHeroArtwork(viewCtx, art.backdrop, true)
 	}
 
 	progressPct := item.ProgressRatio() * 100
@@ -1970,7 +2057,7 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 		focusKey = fmt.Sprintf("continue:%d", idx)
 	}
 
-	canHover := func() bool { return !platform.IsMobile() && ui.Current().Preferences().Hover() }
+	canHover := func() bool { return !w.isBigScreenPeek() && !platform.IsMobile() && ui.Current().Preferences().Hover() }
 	var hoverActivated, expandOnly bool
 
 	btn = ui.ButtonBase().
@@ -1992,12 +2079,15 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 		OnFocus(func(in bool) {
 			focused.Set(in)
 			if in {
+				// Native focus may briefly land on a card as the player is unmounted.
+				if w.restoringSpotlightAction() {
+					return
+				}
 				// A finger can still start scrolling after focus moves. Wait for a tap.
 				if !isActivePeek() && (canHover() || btn.FocusVisible() || w.isBigScreenPeek()) {
 					w.spotlightIdx.Set(idx)
 				}
-				w.setFocusedCard(w.continueContextTarget(item, scope, focusKey))
-				w.scrollFocusedIntoView(btn)
+				w.focusCard(btn, w.continueContextTarget(item, scope, focusKey))
 			} else {
 				w.clearFocusedCard(focusKey)
 			}
@@ -2036,7 +2126,7 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 				return s.Of(dim, studio.BigScreenFocusCardLiftAttr(tk, focused.Get()))
 			}),
 		)
-	w.registerFocusElement(scope, focusKey, btn, idx == 0, openCard)
+	w.registerTVTarget(gamepadTarget{Element: btn, scope: scope, key: focusKey, shelf: "home:continue", primary: idx == 0, activate: openCard, spotlightActive: isActivePeek})
 	w.attachContinueCardContextMenu(btn, item, hasDetail, scope, focusKey)
 
 	btn.Children(func() {
@@ -2549,6 +2639,27 @@ func (w *WelcomeWindow) renderContinueHeroCard(viewCtx context.Context, idx, tot
 	})
 }
 
+func spotlightPlayback(card MediaCard, det *MediaDetail) (playURL, label string) {
+	if det == nil {
+		position := card.Position
+		if card.Watched {
+			position = 0
+		}
+		return card.PlayURL, heroPlayLabel(position, nil)
+	}
+	playURL, versions := det.PlayURL, det.Versions
+	ep, ok := detailSmartTargetEpisodeForSeason(det, nil)
+	if ok {
+		playURL, versions = ep.PlayURL, ep.Versions
+	}
+	if playURL == "" {
+		if i := slices.IndexFunc(versions, playableVersion); i >= 0 {
+			playURL = versions[i].PlayURL
+		}
+	}
+	return firstNonEmptyStr(playURL, card.PlayURL), heroPlayLabel(det.Position, ep)
+}
+
 // renderHomeSpotlight renders an editorial zero-CLS Hero Stage over the full-window
 // ambient cover backdrop paired with an interactive spring-animated Expanding Poster
 // Showcase Strip: hovering any vertical 2:3 poster smoothly expands it into a wide
@@ -2558,10 +2669,6 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 	if len(items) == 0 {
 		return
 	}
-	hasLibraryMedia := slices.ContainsFunc(items, func(card MediaCard) bool {
-		return card.Kind == MediaMovie || card.Kind == MediaSeries
-	})
-
 	ui.Box().
 		Role(ui.RoleNone).
 		Label("Home Hero Spotlight").
@@ -2582,7 +2689,7 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 				s.ZIndex(3),
 				s.Width(s.Fill),
 				s.Align(s.Stretch),
-				s.Dynamic(func() s.Attr { return w.spotlightContentSpacing(hasLibraryMedia) }),
+				s.Dynamic(w.spotlightContentSpacing),
 			).Children(func() {
 			// A. Left-Aligned Editorial Lockup (MinHeight preserves calm visual stability without clipping wrapped metadata or CJK text)
 			ui.Box().
@@ -2610,13 +2717,24 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 							return s.Of(s.MinHeight(128), s.Padding(0, padR, 0, padL))
 						}
 						tk := w.layoutTokens()
+						if tk.BigScreen && viewportHeight() < tvCompactHeroHeight {
+							return s.Padding(0, padR, 0, padL)
+						}
 						return s.Of(s.MinHeight(tk.Card.HeroEditorialMinH), s.Padding(0, padR, 0, padL))
 					}),
 				).Children(func() {
+				lastSpotlightKey := ""
 				ui.Dynamic(func() {
 					rawIdx := w.spotlightIdx.Get()
 					idx := ((rawIdx % len(items)) + len(items)) % len(items)
 					card := items[idx]
+					curKey := card.ID + "|" + card.Title
+					animateEditorial := w.isBigScreenPeek() && lastSpotlightKey != "" && lastSpotlightKey != curKey
+					lastSpotlightKey = curKey
+					w.bindAgentPage(NavHome, func(fields map[string]any) {
+						fields["featuredTitle"], fields["featuredYear"] = agentText(card.Title), card.Year
+						fields["featuredTitles"] = agentTitles(items)
+					})
 
 					var det *MediaDetail
 					if w.deps.Library != nil {
@@ -2655,19 +2773,26 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 						externalIDs = det.ExternalIDs
 					}
 
+					editorialAttrs := []s.Attr{
+						s.Width(s.Fill),
+						s.Align(s.Start),
+						s.Gap(0),
+						s.Dynamic(func() s.Attr {
+							if w.isBigScreen() {
+								return s.MaxWidth(840)
+							}
+							return s.MaxWidth(540)
+						}),
+					}
+					if animateEditorial {
+						editorialAttrs = append(editorialAttrs,
+							ui.Animate(studio.BigScreenPageTransition),
+							s.Enter(s.Opacity(0), s.Y(6)),
+						)
+					}
 					ui.Column().
 						Role(ui.RoleNone).
-						Style(
-							s.Width(s.Fill),
-							s.Align(s.Start),
-							s.Gap(0),
-							s.Dynamic(func() s.Attr {
-								if w.isBigScreen() {
-									return s.MaxWidth(840)
-								}
-								return s.MaxWidth(540)
-							}),
-						).Children(func() {
+						Style(editorialAttrs...).Children(func() {
 						w.renderSpotlightTitle(viewCtx, card.ID, title, heroLogoKey(title, card.LogoKey, det), colors)
 
 						// 2. Responsive Metadata Row: wraps cleanly at atomic token boundaries on narrow viewports (zero horizontal clipping)
@@ -2763,6 +2888,9 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 								s.Justify(s.Start),
 								s.Dynamic(func() s.Attr {
 									if w.isBigScreen() {
+										if viewportHeight() < tvCompactHeroHeight {
+											return s.Of(s.Height(0), s.Overflow(s.Clip))
+										}
 										return s.Of(s.Margin(14, 0, 0, 0), s.MinHeight(68))
 									}
 									if isCompactLayout() {
@@ -2787,11 +2915,18 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 										if colors().Dark {
 											return s.Of(s.FontSize(fs), s.TextColor(s.RGBA(255, 255, 255, 0.84)))
 										}
-										return s.Of(s.FontSize(fs), s.TextColor(s.Hex("#4B5563")))
+										return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
 									}),
 								)
 							}
 						})
+
+						var openDetail func()
+						if card.ID != "" {
+							openDetail = func() { w.openHomeCard(card, "") }
+						}
+						playURL, playLabel := spotlightPlayback(card, det)
+						w.renderSpotlightActions(playLabel, playURL, openDetail, colors)
 					})
 				})
 			})
@@ -2843,7 +2978,7 @@ func (w *WelcomeWindow) renderHomeSpotlight(viewCtx context.Context, items []Med
 							arrowTop:       94,
 							usePagePadX:    true,
 							bleedUnderRail: true,
-						}, colors, func() {
+						}, w.scrollFor(NavHome), colors, func() {
 							for i, item := range items {
 								w.renderSpotlightExpandCard(viewCtx, i, len(items), item, colors)
 							}
@@ -2867,24 +3002,12 @@ func (w *WelcomeWindow) renderSpotlightExpandCard(viewCtx context.Context, idx, 
 		return cur == idx
 	}
 
-	posterKey := card.PosterKey
-	backdropKey := card.BackdropKey
-	if (posterKey == "" || backdropKey == "") && w.deps.Library != nil {
-		if d, ok := w.cachedDetail(w.dataRev.Peek(), card.ID); ok && d != nil {
-			if posterKey == "" {
-				posterKey = d.PosterKey
-			}
-			if backdropKey == "" {
-				backdropKey = d.BackdropKey
-			}
-		}
-	}
-
-	posterSig := w.loadCardArtwork(viewCtx, posterKey)
+	art := w.spotlightHeroArtwork(w.dataRev.Peek(), card)
+	posterSig := w.loadCardArtwork(viewCtx, art.poster)
 	backdropSig := posterSig
-	if backdropKey != "" && backdropKey != posterKey {
-		backdropSig = w.loadHeroArtwork(viewCtx, backdropKey, true)
-	} else if posterKey == "" {
+	if art.backdrop != "" && art.backdrop != art.poster {
+		backdropSig = w.loadHeroArtwork(viewCtx, art.backdrop, true)
+	} else if art.poster == "" {
 		if he, ok := w.fallbackPosterHistoryEntry(w.dataRev.Peek(), card); ok {
 			backdropSig = w.loadHistoryArtwork(viewCtx, he)
 		}
@@ -2914,9 +3037,11 @@ func (w *WelcomeWindow) renderSpotlightExpandCard(viewCtx context.Context, idx, 
 		OnFocus(func(in bool) {
 			focused.Set(in)
 			if in {
+				if w.restoringSpotlightAction() {
+					return
+				}
 				w.spotlightIdx.Set(idx)
-				w.setFocusedCard(w.mediaCardContextTarget(card, scope, focusKey))
-				w.scrollFocusedIntoView(btn)
+				w.focusCard(btn, w.mediaCardContextTarget(card, scope, focusKey))
 			} else {
 				w.clearFocusedCard(focusKey)
 			}
@@ -3020,7 +3145,10 @@ func (w *WelcomeWindow) renderSpotlightExpandCard(viewCtx context.Context, idx, 
 				)
 			}),
 		)
-	w.registerFocusElement(scope, focusKey, btn, idx == 0, func() { w.openHomeCard(card, "") })
+	w.registerTVTarget(gamepadTarget{
+		Element: btn, scope: scope, key: focusKey, primary: idx == 0,
+		activate: func() { w.openHomeCard(card, "") }, spotlightActive: isActive,
+	})
 	w.attachMediaCardContextMenu(btn, card, scope, focusKey)
 
 	btn.Children(func() {
@@ -3290,8 +3418,7 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 			OnFocus(func(in bool) {
 				focused.Set(in)
 				if in {
-					w.setFocusedCard(w.continueContextTarget(item, scope, focusKey))
-					w.scrollFocusedIntoView(btn)
+					w.focusCard(btn, w.continueContextTarget(item, scope, focusKey))
 				} else {
 					w.clearFocusedCard(focusKey)
 				}
@@ -3309,7 +3436,8 @@ func (w *WelcomeWindow) continueWideCard(viewCtx context.Context, item ContinueI
 					return studio.BigScreenFocusCardLiftAttr(w.layoutTokens(), focused.Get())
 				}),
 			)
-		w.registerFocusElement(scope, focusKey, btn, false, openCard)
+		w.registerTVTarget(gamepadTarget{Element: btn, scope: scope, key: focusKey, shelf: "home:continue", activate: openCard})
+		w.bindAgentCard(btn, item.Title)
 		w.attachContinueCardContextMenu(btn, item, item.MediaID != "" && w.deps.Library != nil, scope, focusKey)
 		btn.Children(func() {
 			// 16:9 Wide Thumbnail Surface
@@ -3756,13 +3884,17 @@ func (w *WelcomeWindow) renderPluginHomeSection(m pluginui.SlotMutation, colors 
 }
 
 func (w *WelcomeWindow) posterRowItem(viewCtx context.Context, scope string, card MediaCard, colors func() studio.Colors) {
+	w.posterRowItemWithAction(viewCtx, scope, card, colors, nil)
+}
+
+func (w *WelcomeWindow) posterRowItemWithAction(viewCtx context.Context, scope string, card MediaCard, colors func() studio.Colors, activate func()) {
 	ui.Box().Style(
 		s.NoShrink(true),
 		s.Dynamic(func() s.Attr {
 			return s.Width(posterRowCardWidthFor(w.layoutTokens()))
 		}),
 	).Children(func() {
-		w.posterCard(viewCtx, scope, card, colors)
+		w.posterCardWithAction(viewCtx, scope, card, colors, activate)
 	})
 }
 
@@ -3997,9 +4129,11 @@ func (w *WelcomeWindow) renderCardPlayOverlay(label string, hovered func() bool,
 					if w.isReducedGlass() {
 						return nil
 					}
+					// The shader samples the cover already painted in this window.
 					return glass.Glass{
-						Style: glass.Clear,
-						Tint:  s.RGBA(14, 16, 22, 0.34),
+						Interactive: true,
+						Style:       glass.Clear,
+						Tint:        s.RGBA(14, 16, 22, 0.34),
 					}
 				}).
 				Style(
@@ -4041,7 +4175,7 @@ func cardMetadataParts(card MediaCard, parts []string) []string {
 	if subtitle := strings.TrimSpace(card.Subtitle); subtitle != "" {
 		parts = []string{subtitle}
 	}
-	source := firstNonEmptyStr(card.SourceName, welcomeText("Online", "在线"))
+	source := firstNonEmptyStr(card.SourceName, i18n.T("welcome.sources.statusOnline"))
 	if card.MultipleSources {
 		source = i18n.T("welcome.card.multipleSources")
 	}
@@ -4102,7 +4236,7 @@ func isSourceOrNetworkURL(raw string) bool {
 }
 
 func (w *WelcomeWindow) fallbackPosterHistoryEntry(rev uint64, card MediaCard) (model.HistoryEntry, bool) {
-	if card.PosterKey != "" || card.BackdropKey != "" || card.Live || card.ID == "" || w.deps.Library == nil {
+	if card.PosterKey != "" || card.BackdropKey != "" || card.Live || card.ID == "" || card.platformSource(card.SourceID) || w.deps.Library == nil {
 		return model.HistoryEntry{}, false
 	}
 	det, ok := w.cachedDetail(rev, card.ID)
@@ -4143,6 +4277,10 @@ func (w *WelcomeWindow) openHomeCard(card MediaCard, matchTag string) {
 }
 
 func (w *WelcomeWindow) openHomeCardFromElement(el ui.Element, card MediaCard, matchTag string, thumbAspect float32) {
+	if strings.HasPrefix(matchTag, "poster:detail:") || strings.HasPrefix(matchTag, "video:detail:") {
+		w.openRecommendation(card)
+		return
+	}
 	var thumbH float32
 	if el.Valid() {
 		if r := el.Bounds(); r.W > 4 && thumbAspect > 0 {
@@ -4161,6 +4299,10 @@ func (w *WelcomeWindow) openHomeCardFromElement(el ui.Element, card MediaCard, m
 }
 
 func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card MediaCard, colors func() studio.Colors) {
+	w.posterCardWithAction(viewCtx, scope, card, colors, nil)
+}
+
+func (w *WelcomeWindow) posterCardWithAction(viewCtx context.Context, scope string, card MediaCard, colors func() studio.Colors, activate func()) {
 	hovered := ui.NewSignal(false)
 	focused := ui.NewSignal(false)
 	highlighted := func() bool { return hovered.Get() || focused.Get() }
@@ -4175,8 +4317,13 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 	focusScope := "nav:" + w.CurrentNav()
 	if strings.HasPrefix(scope, "home:") {
 		focusScope = "nav:" + NavHome
+	} else if strings.HasPrefix(scope, "detail:") {
+		focusScope = scope
 	}
 	var btn ui.Element
+	if activate == nil {
+		activate = func() { w.openHomeCardFromElement(btn, card, matchTag, 2.0/3.0) }
+	}
 	btn = ui.ButtonBase().
 		FocusRing(false).
 		Label(card.Title).
@@ -4184,13 +4331,12 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 		OnFocus(func(in bool) {
 			focused.Set(in)
 			if in {
-				w.setFocusedCard(w.mediaCardContextTarget(card, focusScope, matchTag))
-				w.scrollFocusedIntoView(btn)
+				w.focusCard(btn, w.mediaCardContextTarget(card, focusScope, matchTag))
 			} else {
 				w.clearFocusedCard(matchTag)
 			}
 		}).
-		OnClick(func() { w.openHomeCardFromElement(btn, card, matchTag, 2.0/3.0) }).
+		OnClick(activate).
 		Style(
 			s.Direction(s.Vertical),
 			s.Align(s.Stretch),
@@ -4201,14 +4347,28 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 			s.Radius(14),
 			s.Cursor(s.CursorPointer),
 			ui.Animate(cardZoomSourceTransition(matchTag, w.detailMatchSeq)),
-			s.Dynamic(func() s.Attr {
+			ui.LiveOpacity(func() float32 {
 				if w.isCoverMorphHidden(matchTag) {
-					return s.Opacity(0)
+					return 0
 				}
-				return studio.BigScreenFocusCardLiftAttr(w.layoutTokens(), focused.Get())
+				return 1
+			}),
+			s.Dynamic(func() s.Attr {
+				a := colors().Appearance
+				if w.isBigScreen() {
+					a = a.ForTV()
+				}
+				return s.Of(
+					a.Frame("poster", 14),
+					studio.BigScreenFocusCardLiftAttr(w.layoutTokens(), focused.Get()),
+				)
 			}),
 		)
-	w.registerFocusElement(focusScope, matchTag, btn, false, func() { w.openHomeCardFromElement(btn, card, matchTag, 2.0/3.0) })
+	w.registerTVTarget(gamepadTarget{
+		Element: btn, scope: focusScope, key: matchTag, shelf: scope,
+		activate: activate,
+	})
+	w.bindAgentCard(btn, card.Title)
 	w.attachMediaCardContextMenu(btn, card, focusScope, matchTag)
 
 	btn.Children(func() {
@@ -4225,13 +4385,14 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 				s.Overflow(s.Clip),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				ui.Animate(detailCardTransition),
+				s.Dynamic(func() s.Attr { return ui.Animate(colors().Appearance.Transition(detailCardTransition)) }),
 				s.Dynamic(func() s.Attr {
 					sc := colors()
 					tk := w.layoutTokens()
+					radius := sc.Appearance.Radius("poster", tk.Card.Radius)
 					if tk.BigScreen && focused.Get() {
 						return s.Of(
-							s.Radius(tk.Card.Radius),
+							s.Radius(radius),
 							s.BorderWidth(0),
 							s.Background(sc.TileSurface),
 							studio.BigScreenFocusShadow(sc, tk),
@@ -4245,7 +4406,7 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 							shadowColor = s.RGBA(15, 23, 42, 0.22)
 						}
 						return s.Of(
-							s.Radius(tk.Card.Radius),
+							s.Radius(radius),
 							s.Background(sc.TileSurface),
 							s.BorderColor(border),
 							s.Y(-3),
@@ -4253,7 +4414,7 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 						)
 					}
 					return s.Of(
-						s.Radius(tk.Card.Radius),
+						s.Radius(radius),
 						s.Background(sc.TileSurface),
 						s.BorderColor(sc.CardBorder),
 					)
@@ -4288,6 +4449,11 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 						loading: func() bool { return bmpSig.Get().Loading() },
 						compact: func() bool { return true },
 					}, colors)
+					if card.platformSource(card.SourceID) {
+						ui.Show(func() bool { return !bmpSig.Get().Loading() }, func() {
+							w.renderIndexCoverTitle(card, colors)
+						})
+					}
 				})
 
 				// Smooth 3-stop Oklab bottom cinema scrim (only when poster art is loaded so placeholders stay crisp)
@@ -4600,18 +4766,22 @@ func (w *WelcomeWindow) posterCard(viewCtx context.Context, scope string, card M
 	})
 }
 
-func (w *WelcomeWindow) videoRowItem(viewCtx context.Context, card MediaCard, colors func() studio.Colors) {
+func (w *WelcomeWindow) videoRowItem(viewCtx context.Context, shelf string, card MediaCard, colors func() studio.Colors) {
 	ui.Box().Style(
 		s.NoShrink(true),
 		s.Dynamic(func() s.Attr {
 			return s.Width(shelfCardWidth(246, 208, 28))
 		}),
 	).Children(func() {
-		w.videoWideCard(viewCtx, card, colors)
+		w.videoWideCardInScope(viewCtx, card, shelf, colors)
 	})
 }
 
 func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, colors func() studio.Colors) {
+	w.videoWideCardInScope(viewCtx, card, "", colors)
+}
+
+func (w *WelcomeWindow) videoWideCardInScope(viewCtx context.Context, card MediaCard, scope string, colors func() studio.Colors) {
 	hovered := ui.NewSignal(false)
 	focused := ui.NewSignal(false)
 	highlighted := func() bool { return hovered.Get() || focused.Get() }
@@ -4628,6 +4798,14 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 
 	focusScope := "nav:" + w.CurrentNav()
 	matchTag := "video:" + w.CurrentNav() + ":" + card.ID
+	if scope != "" {
+		matchTag = "video:" + scope + ":" + card.ID
+		if strings.HasPrefix(scope, "detail:") {
+			focusScope = scope
+		} else {
+			focusScope = homeTVScope
+		}
+	}
 	var btn ui.Element
 	btn = ui.ButtonBase().
 		FocusRing(false).
@@ -4636,8 +4814,7 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 		OnFocus(func(in bool) {
 			focused.Set(in)
 			if in {
-				w.setFocusedCard(w.mediaCardContextTarget(card, focusScope, matchTag))
-				w.scrollFocusedIntoView(btn)
+				w.focusCard(btn, w.mediaCardContextTarget(card, focusScope, matchTag))
 			} else {
 				w.clearFocusedCard(matchTag)
 			}
@@ -4653,14 +4830,28 @@ func (w *WelcomeWindow) videoWideCard(viewCtx context.Context, card MediaCard, c
 			s.Radius(14),
 			s.Cursor(s.CursorPointer),
 			ui.Animate(cardZoomSourceTransition(matchTag, w.detailMatchSeq)),
-			s.Dynamic(func() s.Attr {
+			ui.LiveOpacity(func() float32 {
 				if w.isCoverMorphHidden(matchTag) {
-					return s.Opacity(0)
+					return 0
 				}
-				return studio.BigScreenFocusCardLiftAttr(w.layoutTokens(), focused.Get())
+				return 1
+			}),
+			s.Dynamic(func() s.Attr {
+				a := colors().Appearance
+				if w.isBigScreen() {
+					a = a.ForTV()
+				}
+				return s.Of(
+					a.Frame("poster", 14),
+					studio.BigScreenFocusCardLiftAttr(w.layoutTokens(), focused.Get()),
+				)
 			}),
 		)
-	w.registerFocusElement(focusScope, matchTag, btn, false, func() { w.openHomeCardFromElement(btn, card, matchTag, 16.0/9.0) })
+	w.registerTVTarget(gamepadTarget{
+		Element: btn, scope: focusScope, key: matchTag, shelf: scope,
+		activate: func() { w.openHomeCardFromElement(btn, card, matchTag, 16.0/9.0) },
+	})
+	w.bindAgentCard(btn, card.Title)
 	w.attachMediaCardContextMenu(btn, card, focusScope, matchTag)
 	btn.Children(func() {
 		// 16:9 Widescreen Video Thumbnail Surface
@@ -5007,7 +5198,10 @@ func (w *WelcomeWindow) attachMediaCardContextMenu(btn ui.Element, card MediaCar
 			w.OpenCardContextMenu(w.mediaCardContextTarget(card, scope, focusKey))
 		})
 	}
+	btn.ContextMenu(w.mediaCardMenu(btn, card))
+}
 
+func (w *WelcomeWindow) mediaCardMenu(btn ui.Element, card MediaCard) func(*ui.Menu) {
 	var menuMuts []pluginui.SlotMutation
 	if slots := w.welcomeCardSlots(); slots.contextMenu {
 		menuRes := slots.registry.ResolveSlot(pluginui.SlotWelcomeCardContextMenu, nil, w.cardEvalCtx(card))
@@ -5020,7 +5214,7 @@ func (w *WelcomeWindow) attachMediaCardContextMenu(btn ui.Element, card MediaCar
 	}
 
 	c := card
-	btn.ContextMenu(func(m *ui.Menu) {
+	return func(m *ui.Menu) {
 		for _, mut := range menuMuts {
 			mt := mut
 			label := firstNonEmptyStr(mt.Surface.Title, mt.ID)
@@ -5048,25 +5242,19 @@ func (w *WelcomeWindow) attachMediaCardContextMenu(btn ui.Element, card MediaCar
 			m.Separator()
 		}
 
-		var playURL string
+		actions := posterActions{targets: c.ExternalTargets}
 		if c.ID != "" && w.deps.Library != nil {
 			if det, ok := w.deps.Library.GetDetail(c.ID); ok && det != nil {
-				playURL = strings.TrimSpace(det.PlayURL)
-				if playURL == "" {
-					for _, v := range det.Versions {
-						if u := strings.TrimSpace(v.PlayURL); u != "" {
-							playURL = u
-							break
-						}
-					}
-				}
+				actions.includeDetail(det)
 			}
 		}
-		if playURL != "" {
-			u := playURL
+		for _, target := range actions.targets {
+			m.Item(externalLabel(target)).OnClick(func() { w.openExternalCatalog(target) })
+		}
+		if actions.internal != "" {
 			m.Item(i18n.T("welcome.spotlight.playNow")).OnClick(func() {
 				w.capturePlayerLaunchOrigin(btn, 12)
-				w.playURL(u)
+				w.playURL(actions.internal)
 			})
 		}
 		if c.ID != "" {
@@ -5075,20 +5263,20 @@ func (w *WelcomeWindow) attachMediaCardContextMenu(btn ui.Element, card MediaCar
 			})
 		}
 		if c.ID != "" && w.deps.Library != nil {
-			watchLabel := welcomeText("Mark Watched", "标记为已看")
+			watchLabel := i18n.T("welcome.detail.markWatched")
 			if c.Watched {
-				watchLabel = welcomeText("Mark Unwatched", "标记为未看")
+				watchLabel = i18n.T("welcome.detail.markUnwatched")
 			}
 			m.Item(watchLabel).OnClick(func() {
 				_ = w.deps.Library.MarkWatched(c.ID, "", !c.Watched)
 				w.Refresh()
 			})
-			m.Item(welcomeText("Fix Match", "修正刮削匹配")).OnClick(func() {
+			m.Item(i18n.T("welcome.detail.fixMatch")).OnClick(func() {
 				w.OpenDetail(c.ID)
 				w.openRematchDialog(w.viewCtxOrBackground(), c.ID, c.Title)
 			})
 		}
-	})
+	}
 }
 
 // attachContinueCardContextMenu binds native right-click / mobile touch long-press
@@ -5114,7 +5302,7 @@ func (w *WelcomeWindow) attachContinueCardContextMenu(btn ui.Element, item Conti
 			})
 		}
 		if it.MediaID != "" && w.deps.Library != nil {
-			m.Item(welcomeText("Mark Watched", "标记为已看")).OnClick(func() {
+			m.Item(i18n.T("welcome.detail.markWatched")).OnClick(func() {
 				_ = w.deps.Library.MarkWatched(it.MediaID, it.EpisodeID, true)
 				w.Refresh()
 			})

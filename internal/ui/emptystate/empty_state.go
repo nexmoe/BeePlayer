@@ -39,6 +39,10 @@ type Config struct {
 	Colors       func() Colors
 	Style        s.Attr
 	Children     func()
+	// Scale adjusts artwork, type and action sizes. Zero preserves the default layout.
+	Scale float32
+	// BindAction lets the host attach its own focus treatment and input bindings.
+	BindAction func(btn ui.Element, label string, activate func())
 }
 
 var emptyStatePress = &ui.Transition{
@@ -107,6 +111,14 @@ func Render(cfg Config) {
 			descMaxW = 320
 			actionsMT = 16
 		}
+	}
+
+	if k := cfg.Scale; k > 0 {
+		illusW, illusH = illusW*k, illusH*k
+		titleSize, descSize, descMaxW = titleSize*k, descSize*k, descMaxW*k
+		btnH, btnRadius, btnPadH, btnFontSize = btnH*k, btnRadius*k, btnPadH*k, btnFontSize*k
+		primaryMinW, secondaryMinW = primaryMinW*k, secondaryMinW*k
+		actionsMT, actionsGap = actionsMT*k, actionsGap*k
 	}
 
 	attrs := []s.Attr{
@@ -262,6 +274,13 @@ func Render(cfg Config) {
 						}
 						if a.OnClick != nil {
 							btn.OnClick(a.OnClick)
+							if cfg.BindAction != nil {
+								cfg.BindAction(btn, aria, func() {
+									if a.Disabled == nil || !ui.Untrack(a.Disabled) {
+										a.OnClick()
+									}
+								})
+							}
 						}
 						btn.Children(func() {
 							if a.TextFn != nil {

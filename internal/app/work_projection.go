@@ -12,10 +12,12 @@ import (
 // Rebuild only when the library changes. Playback ticks reuse the immutable
 // projection. A single-source indexed item already has its metadata in items.
 func (idx *welcomeLibraryIndex) loadWorks(ctx context.Context, db *library.DB) error {
-	works, err := db.WorkProjections(ctx)
+	works, err := db.WorkProjectionHeaders(ctx)
 	if err != nil {
 		return err
 	}
+	idx.db = db
+	idx.workEpCache = new(lazyWorkEpisodeCache)
 	idx.workIDs, err = db.WorkAliases(ctx)
 	if err != nil {
 		return err
@@ -103,7 +105,7 @@ func (idx *welcomeLibraryIndex) projectWorkCard(c *welcome.MediaCard, language s
 // Use the same projection on indexed details, cold catalog cards and player
 // history. A just-finished foreground scrape can be newer than this snapshot.
 func (idx *welcomeLibraryIndex) applyWorkDetail(d *welcome.MediaDetail, view catalogView) {
-	w := idx.works[d.ID]
+	w := idx.fullWork(d.ID)
 	e := view.enriched
 	if w != nil && (e == nil || w.UpdatedAt.After(e.work.UpdatedAt)) {
 		e = projectCatalogWork(view, *w)
@@ -147,6 +149,9 @@ func (idx *welcomeLibraryIndex) displayPlayback(row library.PlaybackEntry) libra
 	row.Item.BackdropKey = cmp.Or(row.Item.BackdropKey, w.Item.BackdropKey)
 	if row.Episode == nil || lang != m.ScrapeLanguage && !w.Item.ScrapeLocked {
 		return row
+	}
+	if full := idx.fullWork(row.Item.ID); full != nil {
+		w = full
 	}
 	ep := *row.Episode
 	n := library.CatalogWorkSeason(row.Item.Title, ep.SeasonNum)

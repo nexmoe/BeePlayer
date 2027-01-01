@@ -436,3 +436,76 @@ func TestDownloadFormatSuffixSidecarNaming(t *testing.T) {
 		t.Fatalf("offline subtitle name = %q, want %q", got, wantSub)
 	}
 }
+
+func TestDownloadManagerLazyOpensRoot(t *testing.T) {
+	t.Run("does not touch download directory until a transfer runs", func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		rootDir := filepath.Join(dir, "lazy-offline")
+		p := &downloadFixture{files: map[string]downloadObject{"clip.mkv": {[]byte("hello offline"), `"clip"`}}}
+		db, registry := downloadDB(t, filepath.Join(dir, "db"), p)
+
+		m, err := NewManager(ctx, db, registry, Options{Root: rootDir, PlaybackActive: true})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		defer m.Close()
+
+		if _, err := os.Stat(rootDir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("NewManager touched download dir early: %v", err)
+		}
+
+		// Cancelling and deleting a queued task before any disk write should not create the directory.
+		tasks, err := m.Enqueue(ctx, p.ID(), "clip.mkv", EnqueueOptions{})
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("enqueue: %+v %v", tasks, err)
+		}
+		if err := m.Cancel(ctx, tasks[0].ID); err != nil {
+			t.Fatalf("cancel: %v", err)
+		}
+		if err := m.Delete(ctx, tasks[0].ID); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		if _, err := os.Stat(rootDir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("cancel/delete created download dir: %v", err)
+		}
+
+		// Running an actual download lazily creates and opens the root directory.
+		tasks, err = m.Enqueue(ctx, p.ID(), "clip.mkv", EnqueueOptions{})
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("enqueue second: %+v %v", tasks, err)
+		}
+		m.SetPlaybackActive(false)
+		saved := waitTask(t, db, tasks[0].ID, StateCompleted)
+		got, err := os.ReadFile(saved.LocalPath)
+		if err != nil || string(got) != "hello offline" {
+			t.Fatalf("downloaded file = %q, err = %v", got, err)
+		}
+	})
+
+	t.Run("unusable root fails transfer instead of failing manager startup", func(t *testing.T) {
+		ctx := t.Context()
+		dir := t.TempDir()
+		blocker := filepath.Join(dir, "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("file"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := &downloadFixture{files: map[string]downloadObject{"clip.mkv": {[]byte("hello"), `"clip"`}}}
+		db, registry := downloadDB(t, filepath.Join(dir, "db"), p)
+
+		m, err := NewManager(ctx, db, registry, Options{Root: blocker})
+		if err != nil {
+			t.Fatalf("NewManager should succeed lazily even if root is unusable: %v", err)
+		}
+		defer m.Close()
+
+		tasks, err := m.Enqueue(ctx, p.ID(), "clip.mkv", EnqueueOptions{})
+		if err != nil || len(tasks) != 1 {
+			t.Fatalf("enqueue: %+v %v", tasks, err)
+		}
+		failed := waitTask(t, db, tasks[0].ID, StateFailed)
+		if failed.Error == "" {
+			t.Fatalf("expected failure reason, got %+v", failed)
+		}
+	})
+}

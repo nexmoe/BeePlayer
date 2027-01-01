@@ -5,12 +5,12 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
-// meMediaCardAction describes one compact circular action button rendered in the
-// top-right corner of a Recents-standard 16:9 media card.
+// meMediaCardAction is shared by the corner buttons, context menu and TV menu.
 type meMediaCardAction struct {
 	Label   string
 	Tooltip string
@@ -30,12 +30,15 @@ type meMediaCardBadge struct {
 // meMediaCardConfig configures a single card rendered by renderMeMediaCard,
 // standardized on BeePlayer's Recents 16:9 grid card layout and motion language.
 type meMediaCardConfig struct {
+	FocusID          string
 	Label            string
 	Tooltip          string
 	ThumbLabel       string
 	TitleLabel       string
 	PlayOverlayLabel string
-	ShowPlayOverlay  bool
+	PlayLabel        string // Set when clicking the card starts playback.
+	DetailID         string // Linked library item for history and downloads.
+	Favorite         *MediaCard
 	OnClick          func(btn ui.Element)
 
 	Thumb        *ui.Signal[artworkSlot]
@@ -52,6 +55,84 @@ type meMediaCardConfig struct {
 
 	Actions        []meMediaCardAction
 	AlwaysShowActs bool
+}
+
+func (w *WelcomeWindow) attachMeCardMenu(card, btn ui.Element, cfg meMediaCardConfig, activate func()) {
+	var mediaMenu func(*ui.Menu)
+	if cfg.Favorite != nil && cfg.Favorite.ID != "" {
+		mediaMenu = w.mediaCardMenu(btn, *cfg.Favorite)
+	}
+	card.ContextMenu(func(m *ui.Menu) {
+		hasItems := false
+		if mediaMenu != nil {
+			mediaMenu(m)
+			hasItems = true
+		}
+		if cfg.PlayLabel != "" {
+			m.Item(cfg.PlayLabel).OnClick(activate)
+			hasItems = true
+		}
+		if cfg.DetailID != "" && w.deps.Library != nil {
+			m.Item(i18n.T("welcome.spotlight.details")).OnClick(func() { w.OpenDetail(cfg.DetailID) })
+			hasItems = true
+		}
+		for _, act := range cfg.Actions {
+			if act.Danger && hasItems {
+				m.Separator()
+			}
+			item := m.Item(firstNonEmptyStr(act.Tooltip, act.Label)).OnClick(act.OnClick)
+			if act.Danger {
+				item.Danger()
+			}
+			hasItems = true
+		}
+	})
+}
+
+// Clearing a collection needs a deliberate second choice. After the trigger
+// disappears, return to the current tab, even if the list is now empty.
+func (w *WelcomeWindow) meClearButton(key, label string, colors func() studio.Colors, clear func()) ui.Element {
+	if !w.isBigScreen() {
+		return ui.ButtonBase().Label(label).OnClick(clear)
+	}
+	open := ui.NewSignal(false)
+	btn := w.tvButton("header:"+key, func() { open.Set(true) }).Label(label)
+	studio.AttachMenu(btn, open, label+" Menu", 340, colors, func(m *studio.MenuBuilder) {
+		m.BindTVItems(w.bindTVMenu(open))
+		m.Item(i18n.T("common.cancel"), false, func() {})
+		m.Item(label, true, func() {
+			scope := w.currentFocusScope()
+			w.rememberFocus(scope, "tab:Me Section Tabs:"+string(w.meTab.Peek()))
+			w.tvPending = scope
+			clear()
+		})
+	})
+	return btn.Role(ui.RoleButton).OnKey(w.tvKey)
+}
+
+func (w *WelcomeWindow) meTVActions(key, title string, actions []meMediaCardAction, colors func() studio.Colors) {
+	open := ui.NewSignal(false)
+	label := i18n.T("welcome.detail.moreActions") + " " + title
+	btn := w.tvButton("more:"+key, func() { open.Set(true) }).Label(label).
+		Style(tvTactileIconBtnStyle(colors), s.Width(46), s.Height(46), s.MinHeight(46), s.Radius(23))
+	btn.Children(func() { welcomeMoreDotsIcon(21, studio.PrimaryIconColor) })
+	studio.AttachMenu(btn, open, label+" Menu", 340, colors, func(m *studio.MenuBuilder) {
+		m.BindTVItems(w.bindTVMenu(open))
+		if actions[0].Danger {
+			m.Item(i18n.T("common.cancel"), false, func() {})
+		}
+		for _, act := range actions {
+			m.Item(firstNonEmptyStr(act.Tooltip, act.Label), act.Danger, func() {
+				if act.Danger {
+					scope := w.currentFocusScope()
+					w.rememberFocus(scope, key)
+					w.tvPending = scope
+				}
+				act.OnClick()
+			})
+		}
+	})
+	btn.Role(ui.RoleButton).OnKey(w.tvKey)
 }
 
 // resolveMeCardArtwork resolves a 16:9 card thumbnail using WelcomeWindow's
@@ -198,32 +279,51 @@ func (w *WelcomeWindow) renderMeMediaCard(cfg meMediaCardConfig, colors func() s
 		fallbackIcon = "video"
 	}
 
+	key := "media:" + cfg.FocusID
+	tvActions := w.isBigScreen() && len(cfg.Actions) > 0
+	wrapperStyle, buttonStyle := s.Attr{}, s.Width(s.Fill)
+	if tvActions {
+		wrapperStyle = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10))
+		buttonStyle = s.Of(s.Grow(1), s.Basis(0))
+	}
 	cardHovered := ui.NewSignal(false)
 	cardFocused := ui.NewSignal(false)
 
-	ui.Box().
+	card := ui.Box().
 		OnHover(cardHovered.Set).
-		Style(
+		Style(wrapperStyle,
 			s.Position(s.Relative),
 			s.Width(s.Fill),
 			s.MinWidth(0),
-		).Children(func() {
+		)
+	card.Children(func() {
 		var cardBtn ui.Element
-		cardBtn = ui.ButtonBase().
-			FocusRing(false).
-			Label(label).
-			Tooltip(tooltip).
-			OnFocus(cardFocused.Set).
-			OnClick(func() {
-				if cfg.OnClick != nil {
-					cfg.OnClick(cardBtn)
-				}
-			}).
+		activate := func() {
+			if cfg.OnClick != nil {
+				cfg.OnClick(cardBtn)
+			}
+		}
+		cardBtn = ui.ButtonBase().FocusRing(false).Label(label).OnClick(activate)
+		// Include the corner buttons, which are siblings of the main button.
+		w.bindAgentCard(cardBtn, cfg.Title)
+		w.attachMeCardMenu(card, cardBtn, cfg, activate)
+		w.registerFocusElement(w.currentFocusScope(), key, cardBtn, false, activate)
+		if !w.isBigScreenPeek() {
+			cardBtn.Tooltip(tooltip)
+		}
+		cardBtn.OnFocus(func(in bool) {
+			cardFocused.Set(in)
+			if in && w.isBigScreenPeek() {
+				w.rememberFocus(w.currentFocusScope(), key)
+				// Cancelling or retrying moves the same task into a different section.
+				w.scrollFocusedIntoView(cardBtn)
+			}
+		}).
 			Style(
 				s.Direction(s.Vertical),
 				s.Align(s.Stretch),
 				s.Justify(s.Start),
-				s.Width(s.Fill),
+				buttonStyle,
 				s.MinWidth(0),
 				s.Gap(6),
 				s.Cursor(s.CursorPointer),
@@ -311,7 +411,7 @@ func (w *WelcomeWindow) renderMeMediaCard(cfg meMediaCardConfig, colors func() s
 				})
 
 				// Center Liquid Glass play indicator for direct-playback cards
-				if cfg.ShowPlayOverlay && cfg.PlayOverlayLabel != "" {
+				if cfg.PlayLabel != "" && cfg.PlayOverlayLabel != "" {
 					w.renderCardPlayOverlay(cfg.PlayOverlayLabel, cardHovered.Get, 38)
 				}
 
@@ -410,6 +510,11 @@ func (w *WelcomeWindow) renderMeMediaCard(cfg meMediaCardConfig, colors func() s
 				}
 			})
 		})
+
+		if tvActions {
+			w.meTVActions(key, cfg.Title, cfg.Actions, colors)
+			return
+		}
 
 		// Top-right circular micro-actions (Recents standard)
 		if len(cfg.Actions) > 0 {

@@ -2,7 +2,6 @@ package studio
 
 import (
 	"runtime"
-	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -73,6 +72,19 @@ func EmbeddedRailHeaderMetrics(tb ui.TitleBar, customControls bool) (topPad, row
 		return max(float32(36), tb.Bottom+4), 48
 	}
 	return ContentPadX, 48
+}
+
+// BigScreenHeaderCenterY aligns the header controls and the taller first rail
+// tile. Keep both clear of TV overscan and native title-bar buttons.
+func (tk LayoutTokens) BigScreenHeaderCenterY(tb ui.TitleBar, customControls bool) float32 {
+	top, _ := HeaderChromeInsets(tb, customControls, ContentPadX, 0)
+	clearance := tk.Space.OverscanPadY
+	if !customControls && (tb.Left > 0 || tb.Right > 0 && tb.Bottom > 0) {
+		nativeTop, _ := EmbeddedRailHeaderMetrics(tb, false)
+		clearance = max(clearance, nativeTop)
+	}
+	rowH := max(tk.Chrome.HeaderHeight, tk.Chrome.CircleBtnSize)
+	return max(top+rowH/2, clearance+max(rowH, tk.Rail.TileSize)/2)
 }
 
 // WindowControlsVariant selects the visual treatment for custom window controls.
@@ -180,14 +192,6 @@ type WindowControlsOptions struct {
 	HideMaximize bool
 	// ForceShow overrides UseCustomWindowControls() (primarily for headless tests).
 	ForceShow bool
-}
-
-func windowControlTooltip(en, zh string) string {
-	loc := strings.ToLower(i18n.Locale())
-	if strings.HasPrefix(loc, "zh") {
-		return zh
-	}
-	return en
 }
 
 // WindowControls renders BeePlayer's custom minimize / maximize-restore / close buttons.
@@ -432,7 +436,7 @@ func WindowControls(opts WindowControlsOptions) {
 					if !opts.HideMinimize {
 						ui.ButtonBase().
 							Label("Minimize Window").
-							Tooltip(windowControlTooltip("Minimize", "最小化")).
+							Tooltip(i18n.T("window.minimize")).
 							OnClick(func() {
 								if actions.Minimize != nil {
 									actions.Minimize()
@@ -456,9 +460,9 @@ func WindowControls(opts WindowControlsOptions) {
 							}).
 							Tooltip(func() string {
 								if maximized.Get() {
-									return windowControlTooltip("Restore", "向下还原")
+									return i18n.T("window.restore")
 								}
-								return windowControlTooltip("Maximize", "最大化")
+								return i18n.T("window.maximize")
 							}).
 							OnClick(func() {
 								currentlyMax := maximized.Peek()
@@ -495,7 +499,7 @@ func WindowControls(opts WindowControlsOptions) {
 
 					ui.ButtonBase().
 						Label("Close Window").
-						Tooltip(windowControlTooltip("Close", "关闭")).
+						Tooltip(i18n.T("common.close")).
 						OnClick(func() {
 							if actions.Close != nil {
 								actions.Close()

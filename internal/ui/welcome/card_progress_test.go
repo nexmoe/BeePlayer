@@ -285,9 +285,13 @@ func TestCoverPlayIndicatorRulesAndLiquidGlass(t *testing.T) {
 		Downloads: dls,
 		Version:   "test",
 	})
-	tt := ui.NewTester(w.View(), 1200, 900)
+	mounted := ui.NewSignal(false)
+	view := w.View()
+	tt := ui.NewTester(func() { ui.Show(mounted.Get, view) }, 1200, 900)
 	t.Cleanup(tt.Close)
+	tt.SetNativeGlass(true)
 	tt.SetLocale("en")
+	mounted.Set(true)
 	tt.Frame()
 
 	assertNoPlayOverlay := func(ctx string) {
@@ -309,6 +313,9 @@ func TestCoverPlayIndicatorRulesAndLiquidGlass(t *testing.T) {
 		t.Fatalf("expected 42x42 Continue Hero Play Overlay Severance, got (%+v, %v)", r, ok)
 	}
 	glassImg := tt.Image()
+	if sample := glassImg.RGBAAt(int(r.Center().X), int(r.Y+7)); sample.A != 255 {
+		t.Fatalf("play indicator punched through the cover instead of drawing glass over it: %v", sample)
+	}
 	centerPx := glassImg.RGBAAt(int(r.X+r.W/2), int(r.Y+r.H/2))
 	if centerPx.R < 200 || centerPx.G < 200 || centerPx.B < 200 {
 		t.Fatalf("expected crisp white play glyph at center of Liquid Glass overlay, got %+v", centerPx)

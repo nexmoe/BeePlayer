@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -122,17 +121,18 @@ func nativeTabNavForIndex(idx int) string {
 }
 
 type nativeTabsState struct {
-	mu           sync.Mutex
-	tabs         *mygo.Tabs
-	tabWins      []*mygo.Window
-	activeIdx    int
-	offSelect    func()
-	tabBarHidden bool
-	setTabBarFn  func(hidden bool) // optional test hook; nil calls mobilebridge.SetTabBarHidden
-	selectTabFn  func(idx int)     // optional test hook; called when syncing native tab selection
-	auxSheet     *mygo.Sheet
-	auxSheetWin  *mygo.Window
-	override     int // 0 = auto, 1 = force enabled, 2 = force disabled (tests)
+	mu             sync.Mutex
+	tabs           *mygo.Tabs
+	tabWins        []*mygo.Window
+	activeIdx      int
+	offSelect      func()
+	tabBarHidden   bool
+	setTabBarFn    func(hidden bool) // optional test hook; nil calls mobilebridge.SetTabBarHidden
+	selectTabFn    func(idx int)     // optional test hook; called when syncing native tab selection
+	tabBarGeometry ui.Signal[mobilebridge.TabBarGeometry]
+	auxSheet       *mygo.Sheet
+	auxSheetWin    *mygo.Window
+	override       int // 0 = auto, 1 = force enabled, 2 = force disabled (tests)
 }
 
 var nativeTabCtxRegistry sync.Map // map[*ui.Context]bool
@@ -246,12 +246,6 @@ func (w *WelcomeWindow) showNativeIOSTabs() *mygo.Window {
 			BackgroundColor: bgHex,
 			Hidden:          true,
 			Content:         ui.View(w.viewForNativeTab(idx, tabNav)),
-		})
-		win.OnFileDrop(func(e *mygo.FileDropEvent) {
-			if e == nil || len(e.Paths) == 0 || w.IsPlayerFullScreen() {
-				return
-			}
-			w.handleDroppedPaths(e.Paths)
 		})
 		tabWins[idx] = win
 		tabItems[idx] = buildNativeIOSTabItem(spec, win)
@@ -482,6 +476,7 @@ func (w *WelcomeWindow) presentNativeAuxSheet(title string, view func()) bool {
 		BackgroundColor: bgHex,
 		Content: ui.View(func() {
 			w.poster.bind()
+			w.bindExternalOpen()
 			c := ui.Current()
 			var sysDark ui.Reader[bool]
 			if c != nil {
@@ -593,6 +588,42 @@ func (w *WelcomeWindow) dismissNativeAuxSheet() bool {
 	return true
 }
 
+func (w *WelcomeWindow) watchNativeTabBarGeometry(ctx context.Context, c *ui.Context, active func() bool) {
+	if w.deps.EnsureAgent == nil || !mobilebridge.Available() {
+		return
+	}
+	type tabLayout struct {
+		size ui.Size
+		safe ui.Insets
+		edge ui.Side
+	}
+	cancel := func() {}
+	ui.OnCleanup(func() { cancel() })
+	ui.Watch(func() tabLayout {
+		if !active() {
+			return tabLayout{}
+		}
+		return tabLayout{viewportSize(), viewportSafeArea(), verticalBarEdge()}
+	}, func(layout, _ tabLayout) {
+		cancel()
+		if layout.size.Width <= 0 {
+			return
+		}
+		request, stop := context.WithCancel(ctx)
+		cancel = stop
+		go func() {
+			geometry, err := mobilebridge.ReadTabBarGeometry(request)
+			if err == nil && request.Err() == nil {
+				c.Post(func() {
+					if request.Err() == nil {
+						w.nativeTabs.tabBarGeometry.Set(geometry)
+					}
+				})
+			}
+		}()
+	})
+}
+
 // viewForNativeTab builds the root MyGo view for one native iOS tab window
 // hosted inside UITabBarController. Both renderWelcomeSidebarRail and
 // renderWelcomeBottomNavBar are omitted because iOS's native UITabBarController
@@ -600,6 +631,8 @@ func (w *WelcomeWindow) dismissNativeAuxSheet() bool {
 func (w *WelcomeWindow) viewForNativeTab(tabIdx int, tabNav string) func() {
 	return func() {
 		w.poster.bind()
+		w.mountHomeAgent()
+		w.bindExternalOpen()
 		c := ui.Current()
 		unregNative := registerNativeTabContext(c)
 		viewCtx, viewCancel := context.WithCancel(context.Background())
@@ -734,11 +767,12 @@ func (w *WelcomeWindow) viewForNativeTab(tabIdx int, tabNav string) func() {
 			}
 			return nativeTabIndexForNav(w.effectiveBrowseNav()) == tabIdx
 		}
+		w.watchNativeTabBarGeometry(viewCtx, c, isActiveTab)
 		isImmersiveDetail := func() bool {
 			return isActiveTab() && w.detailID.Get() != ""
 		}
-		isImmersiveHome := func() bool {
-			if tabNav != NavHome || isImmersiveDetail() {
+		hasHomeBackdrop := func() bool {
+			if tabNav != NavHome {
 				return false
 			}
 			curNav := w.effectiveBrowseNav()
@@ -750,6 +784,7 @@ func (w *WelcomeWindow) viewForNativeTab(tabIdx int, tabNav string) func() {
 			}
 			return w.hasHomeSpotlight()
 		}
+		isImmersiveHome := func() bool { return !isImmersiveDetail() && hasHomeBackdrop() }
 		isImmersiveAny := func() bool {
 			return isImmersiveDetail() || isImmersiveHome()
 		}
@@ -806,9 +841,9 @@ func (w *WelcomeWindow) viewForNativeTab(tabIdx int, tabNav string) func() {
 					}),
 				)
 
-			// Full-Window Cinema Cover Backdrop for Home Spotlight & Detail Hero.
-			ui.Show(isImmersiveAny, func() {
-				w.renderFullWindowBackdrop(viewCtx, isImmersiveHome, isImmersiveDetail, colors)
+			// Keep Home's artwork beneath the Detail page for swipe-back.
+			ui.Show(hasHomeBackdrop, func() {
+				w.renderFullWindowBackdrop(viewCtx, hasHomeBackdrop, nil, colors)
 			})
 
 			// Primary Browse Stage for this native tab (NO Go sidebar rail, NO Go bottom nav bar).
@@ -837,137 +872,89 @@ func (w *WelcomeWindow) viewForNativeTab(tabIdx int, tabNav string) func() {
 						)
 					}),
 				).Children(func() {
-				ui.Show(func() bool { return !isImmersiveDetail() }, func() {
-					browseEnter := s.Enter(s.Opacity(0), s.Y(-10))
-					if w.detailCoverTag.Peek() != "" {
-						browseEnter = s.Enter(s.Opacity(0.75), s.Scale(0.975))
-					}
-					ui.Column().
-						Role(ui.RoleNone).
-						Label("Welcome Browse Stage").
-						Style(
-							s.Position(s.Absolute),
-							s.Insets(0),
-							s.ZIndex(1),
-							ui.Animate(browseStageTransition),
-							browseEnter,
-							s.Exit(s.Opacity(0.75), s.Scale(0.975)),
-						).Children(func() {
-						if tabNav != NavSettings {
-							tabHeaderNav := func() string {
-								curNav := w.effectiveBrowseNav()
-								switch tabNav {
-								case NavHome:
-									if _, ok := ParsePluginNavID(curNav); ok {
-										return curNav
-									}
-									if curNav == NavAbout {
-										return NavAbout
-									}
-									return NavHome
-								case NavAllMedia:
-									return NavAllMedia
-								case NavSources:
-									if _, ok := ParseSourceNavID(curNav); ok {
-										return curNav
-									}
-									return NavSources
-								case NavMe:
-									return NavMe
-								default:
-									return tabNav
-								}
-							}
-							w.renderHeaderBarForNav(titleBar, colors, isImmersiveHome, tabHeaderNav)
-						}
-						ui.Dynamic(func() {
+				ui.Column().Role(ui.RoleNone).Label("Welcome Browse Stage").
+					Hidden(func() bool { return isImmersiveDetail() && w.detailSwipeDragX.Get() <= 0 }).
+					PassThrough(isImmersiveDetail).IgnoreInput(isImmersiveDetail).AccessHidden(isImmersiveDetail).
+					Style(s.Position(s.Absolute), s.Insets(0)).Children(func() {
+					if tabNav != NavSettings {
+						tabHeaderNav := func() string {
 							curNav := w.effectiveBrowseNav()
 							switch tabNav {
 							case NavHome:
-								if route, ok := ParsePluginNavID(curNav); ok {
-									w.renderPluginPageView(viewCtx, route, colors)
-									return
+								if _, ok := ParsePluginNavID(curNav); ok {
+									return curNav
 								}
 								if curNav == NavAbout {
-									w.renderAboutView(viewCtx, colors)
-									return
+									return NavAbout
 								}
-								w.renderHomeView(viewCtx, colors)
+								return NavHome
 							case NavAllMedia:
-								w.renderLibraryGridView(viewCtx, colors)
+								return NavAllMedia
 							case NavSources:
-								if srcID, ok := ParseSourceNavID(curNav); ok {
-									w.renderSourceBrowserView(viewCtx, srcID, colors)
-									return
+								if _, ok := ParseSourceNavID(curNav); ok {
+									return curNav
 								}
-								w.renderSourcesView(viewCtx, colors)
+								return NavSources
 							case NavMe:
-								w.renderMeView(viewCtx, colors)
-							case NavSettings:
-								w.renderSettingsView(colors)
+								return NavMe
 							default:
-								w.renderHomeView(viewCtx, colors)
+								return tabNav
 							}
-						})
+						}
+						isBrowseHomeSpotlight := func() bool {
+							nav := tabHeaderNav()
+							if nav != "" && nav != NavHome {
+								return false
+							}
+							return w.hasHomeSpotlight()
+						}
+						w.renderHeaderBarForNav(titleBar, colors, isBrowseHomeSpotlight, tabHeaderNav)
+					}
+					ui.Dynamic(func() {
+						curNav := w.effectiveBrowseNav()
+						switch tabNav {
+						case NavHome:
+							if route, ok := ParsePluginNavID(curNav); ok {
+								w.renderPluginPageView(viewCtx, route, colors)
+								return
+							}
+							if curNav == NavAbout {
+								w.renderAboutView(viewCtx, colors)
+								return
+							}
+							w.renderHomeView(viewCtx, colors)
+						case NavAllMedia:
+							w.renderLibraryGridView(viewCtx, colors)
+						case NavSources:
+							if srcID, ok := ParseSourceNavID(curNav); ok {
+								w.renderSourceBrowserView(viewCtx, srcID, colors)
+								return
+							}
+							w.renderSourcesView(viewCtx, colors)
+						case NavMe:
+							w.renderMeView(viewCtx, colors)
+						case NavSettings:
+							w.renderSettingsView(colors)
+						default:
+							w.renderHomeView(viewCtx, colors)
+						}
 					})
 				})
 			})
 
-			// Subtle spatial depth dimming scrim + 100% opaque expanding whole-card surface
-			// + symmetric return-to-card flight layer on the active native tab.
-			w.renderDetailDimScrim(isImmersiveDetail, colors)
-			w.renderDetailCardBackdropLayer(viewCtx, isImmersiveDetail, colors)
-			ui.Show(isActiveTab, func() {
-				w.renderDetailReturnCardLayer(colors)
-			})
-
-			// Detail Stage on the active native tab (bleeds behind UIKit's floating Liquid Glass dock).
+			// Present the detail directly on an opaque surface. A browse snapshot
+			// plus a second full-screen Detail layer costs two extra Retina buffers.
+			w.renderDetailCardBackdropLayer(viewCtx, isImmersiveDetail, colors, false)
 			ui.Show(isImmersiveDetail, func() {
-				mobileSlide := w.isMobileDetailPresentationPeek()
-				fromCard := w.detailCoverTag.Peek() != ""
-				stageTr, enterAttr, exitAttr := w.detailStageMotion(mobileSlide)
-				var contentOpacity *ui.Animated
-				if fromCard {
-					contentOpacity = ui.NewAnimated(float32(0.01), ui.Animation{
-						Duration: 220 * time.Millisecond,
-						Delay:    85 * time.Millisecond,
-						Ease:     ui.CubicBezier(0.22, 1, 0.36, 1),
-					})
-					contentOpacity.Set(1)
-				}
-				ui.Column().
-					Role(ui.RoleNone).
-					Label("Welcome Detail Stage").
-					Style(
-						s.Position(s.Absolute),
-						s.ZIndex(4),
-						s.Overflow(s.Clip),
-						ui.Animate(stageTr),
-						enterAttr,
-						exitAttr,
-						s.Dynamic(func() s.Attr {
-							safe := viewportSafeArea()
-							dragX := w.detailSwipeDragX.Get()
-							attrs := []s.Attr{
-								s.Top(-safe.Top),
-								s.Left(-safe.Left),
-								s.Right(-safe.Right),
-								s.Bottom(-safe.Bottom),
-								s.Padding(safe.Top, 0, 0, 0),
-								s.X(dragX),
-							}
-							if contentOpacity != nil {
-								attrs = append(attrs, s.Opacity(contentOpacity.Get()))
-							}
-							if mobileSlide && dragX > 0 {
-								attrs = append(attrs, s.Shadow(s.BoxShadow{X: -8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.28)}))
-							}
-							if w.detailSwipeDragging.Get() {
-								attrs = append(attrs, ui.Animate(nil))
-							}
-							return s.Of(attrs...)
-						}),
-					).Children(func() {
+				ui.Column().Role(ui.RoleNone).Label("Welcome Detail Stage").Style(
+					s.Position(s.Absolute),
+					s.ZIndex(4),
+					s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr {
+						safe := viewportSafeArea()
+						return s.Of(fullBleedSafeAreaAttr(safe), s.Padding(safe.Top, 0, 0, 0), s.X(w.detailSwipeDragX.Get()))
+					}),
+				).Children(func() {
 					ui.Dynamic(func() {
 						if did := w.detailID.Get(); did != "" {
 							w.renderDetailView(viewCtx, did, colors)
@@ -995,7 +982,7 @@ func (w *WelcomeWindow) viewForNativeTab(tabIdx int, tabNav string) func() {
 						nil,
 						w.detailSwipeDragX,
 						w.detailSwipeDragging,
-						func() { w.PopDetail() },
+						w.backFromDetail,
 					)
 				})
 			})
@@ -1007,6 +994,7 @@ func (w *WelcomeWindow) viewForNativeTab(tabIdx int, tabNav string) func() {
 
 			// Active-tab overlays, in-tab fullscreen Player Route, and inline modals.
 			ui.Show(isActiveTab, func() {
+				w.renderHomeAgent(colors)
 				w.renderSourceModal(colors)
 				ui.Dynamic(func() {
 					_ = w.settingsRev.Get()
@@ -1019,6 +1007,8 @@ func (w *WelcomeWindow) viewForNativeTab(tabIdx int, tabNav string) func() {
 				w.renderDeleteSourceDialog(colors)
 				w.renderSourceSetup(colors)
 				w.renderRematchDialog(viewCtx, colors)
+				w.renderDetailGallery(viewCtx)
+				w.renderReviewReader(colors)
 				if !platform.IsMobile() {
 					w.renderMiniPlayerBar(colors)
 				}

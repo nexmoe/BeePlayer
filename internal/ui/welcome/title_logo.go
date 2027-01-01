@@ -27,7 +27,7 @@ func heroLogoKey(title, key string, det *MediaDetail) string {
 	return det.LogoKey
 }
 
-func (w *WelcomeWindow) renderHeroTitle(ctx context.Context, title, logoKey, matchID string, detail bool, textAttrs ...s.Attr) {
+func (w *WelcomeWindow) renderHeroTitle(ctx context.Context, title, logoKey, matchID string, detail, framedPoster bool, textAttrs ...s.Attr) {
 	label := "Spotlight Title"
 	if detail {
 		label = "Detail Hero Title"
@@ -56,7 +56,7 @@ func (w *WelcomeWindow) renderHeroTitle(ctx context.Context, title, logoKey, mat
 				// Compact details can have a poster immediately above them.
 				if isCompactLayout() || isMobileShortLandscape() {
 					top := float32(-24)
-					if detail {
+					if framedPoster && isCompactLayout() && !isFoldableUnfoldedPortrait() {
 						top = 0
 					}
 					return s.Of(s.MaxWidth(252), s.Height(60), s.Margin(top, 0, 0, 0))
@@ -84,7 +84,7 @@ func (w *WelcomeWindow) renderSpotlightTitle(ctx context.Context, id, title, log
 			s.Width(s.Fill),
 			s.NoShrink(true),
 			s.Align(s.Start),
-			s.Justify(s.Center),
+			s.Justify(s.Start),
 			s.Dynamic(func() s.Attr {
 				if isCompactLayout() {
 					return s.MinHeight(36)
@@ -126,6 +126,6 @@ func (w *WelcomeWindow) renderSpotlightTitle(ctx context.Context, id, title, log
 				return s.Of(s.FontSize(fs), s.LineHeight(lh), linesAttr, s.TextColor(s.Hex("#111827")))
 			}),
 		}
-		w.renderHeroTitle(ctx, title, logoKey, id, false, titleAttrs...)
+		w.renderHeroTitle(ctx, title, logoKey, id, false, false, titleAttrs...)
 	})
 }

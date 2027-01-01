@@ -139,7 +139,7 @@ func shouldShowNetworkControl(snap player.Snapshot, _ bool) bool {
 
 func (w *MainWindow) renderCinemaNetworkControl(layout ui.Reader[CinemaOSCLayout], stageWidth ui.Reader[float32]) {
 	visible := func() bool {
-		return shouldShowNetworkControl(w.snapSig.Get(), w.isMobileChrome())
+		return shouldShowNetworkControl(w.structSnapSig.Get(), w.isMobileChrome())
 	}
 	ui.Watch(visible, func(on, _ bool) {
 		if !on {
@@ -147,75 +147,34 @@ func (w *MainWindow) renderCinemaNetworkControl(layout ui.Reader[CinemaOSCLayout
 		}
 	})
 	ui.Show(visible, func() {
+		toggle := func() {
+			if w.isMobileChromePeek() {
+				mygo.Haptics.Selection()
+			}
+			w.FadeInControls()
+			w.setExclusivePopover(w.networkPopoverOpen, !w.networkPopoverOpen.Peek())
+		}
+		label := i18n.T("osc.network.label")
 		netBtn := ui.ButtonBase().
-			Label(i18n.T("osc.network.label")).
-			Tooltip(i18n.T("osc.network.tooltip")).
-			Style(s.Of(
-				s.NoShrink(true),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Cursor(s.CursorPointer),
-				s.Radius(6),
-				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.13))),
-				s.Pressed(s.Scale(0.95), s.Background(s.RGBA(255, 255, 255, 0.20))),
-				ui.Animate(cinemaBtnTransition),
-			)).
-			Style(s.Dynamic(func() s.Attr {
-				lay := layout.Get()
-				bg := s.Transparent
-				if w.networkPopoverOpen.Get() {
-					bg = s.RGBA(255, 255, 255, 0.14)
-				}
-				btnW := float32(88)
-				marginL := float32(6)
-				switch lay.Mode {
-				case CinemaOSCModeNarrow:
-					btnW = 74
-					marginL = 4
-				case CinemaOSCModeUltraNarrow:
-					btnW = 70
-					marginL = 4
-				}
-				return s.Of(
-					s.Width(btnW),
-					s.Margin(0, 0, 0, marginL),
-					s.Padding(3, min(lay.SpeedPadX, float32(3))),
-					s.Background(bg),
-				)
-			})).
-			OnClick(func() {
-				if w.isMobileChromePeek() {
-					mygo.Haptics.Selection()
-				}
-				w.FadeInControls()
-				w.setExclusivePopover(w.networkPopoverOpen, !w.networkPopoverOpen.Peek())
-			})
+			FocusRing(false).
+			Label(label).
+			Tooltip(w.desktopControlTooltip(i18n.T("osc.network.tooltip"), nil)).
+			Style(w.cinemaStreamButtonStyle(layout, w.networkPopoverOpen.Get)).
+			OnClick(toggle)
+		w.bigScreen.transport.add(tvPlayerButton{Element: netBtn, action: toggle, label: label})
 
 		netBtn.Children(func() {
 			// Live tabular download speed
 			ui.Text(func() string {
-				return FormatNetworkSpeed(w.snapSig.Get().CacheSpeed)
+				if !w.shouldShowFadeableControls() {
+					return FormatNetworkSpeed(w.snapSig.Peek().CacheSpeed)
+				}
+				return FormatNetworkSpeed(w.cacheSig.Get().CacheSpeed)
 			}).
+				PassThrough(true).
 				Role(ui.RoleNone).
 				Label("OSC Network Speed").
-				Style(s.Dynamic(func() s.Attr {
-					col := s.RGBA(255, 255, 255, 0.88)
-					if w.networkPopoverOpen.Get() {
-						col = s.RGB(255, 255, 255)
-					}
-					lay := layout.Get()
-					fs := max(11.5, lay.SpeedFontSize-0.5)
-					if lay.Mode == CinemaOSCModeNarrow || lay.Mode == CinemaOSCModeUltraNarrow {
-						fs = 10.5
-					}
-					return s.Of(
-						s.Font("monospace"),
-						s.FontSize(fs),
-						s.FontFeatures("tnum"),
-						s.TextColor(col),
-						s.NoWrap(true),
-					)
-				}))
+				Style(s.FontFeatures("tnum"), s.SingleLine(true), s.Ellipsis("…"))
 		})
 
 		w.renderCinemaNetworkPopover(netBtn, stageWidth)
@@ -226,7 +185,11 @@ func (w *MainWindow) renderCinemaNetworkPopover(anchor ui.Element, stageWidth ui
 	ui.Show(func() bool { return !w.isMobileChrome() }, func() {
 		ui.PopoverBase(anchor, w.networkPopoverOpen, func(panel ui.Element) {
 			w.renderNetworkDiagnosticsContent(panel, false, false, func() float32 {
-				return clampCinemaPopoverWidth(cinemaNetworkPopoverDefaultW, stageWidth.Get())
+				width := cinemaNetworkPopoverDefaultW
+				if w.isBigScreen() {
+					width = 540
+				}
+				return clampCinemaPopoverWidth(width, stageWidth.Get())
 			})
 		}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
 	})
@@ -244,7 +207,10 @@ func (w *MainWindow) renderNetworkDiagnosticsContent(panel ui.Element, embedded,
 	tabH := float32(23)
 	tabFS := float32(11)
 	rowGap := float32(5)
-	if touch {
+	tv := w.isBigScreenPeek()
+	if tv {
+		titleFS, statusFS, labelFS, tabH, tabFS, rowGap = 21, 16, 16, 46, 17, 6
+	} else if touch {
 		titleFS = 14.5
 		statusFS = 12
 		labelFS = 13
@@ -380,22 +346,32 @@ func (w *MainWindow) renderNetworkDiagnosticsContent(panel ui.Element, embedded,
 			}
 
 			section := ui.NewSignal(0)
+			if tv {
+				w.bigScreen.networkSection = section
+				ui.OnCleanup(func() { w.bigScreen.networkSection = nil })
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Gap(3), s.Padding(3), s.Radius(9), s.Background(s.RGBA(255, 255, 255, .07))).Children(func() {
 				for i, key := range []string{"overview", "quality", "cache"} {
 					idx := i
 					label := i18n.T("osc.network." + key)
-					ui.ButtonBase().Label(label).Style(s.Dynamic(func() s.Attr {
+					choose := func() {
+						if touch {
+							mygo.Haptics.Selection()
+						}
+						section.Set(idx)
+					}
+					tab := ui.ButtonBase().Label(label).OnClick(choose)
+					if tv {
+						tab.FocusRing(false).Checked(func() bool { return section.Get() == idx }).Style(tvMenuFocusRingStyle())
+						w.tvMenuButton(tab, choose, idx == 0)
+					}
+					tab.Style(s.Dynamic(func() s.Attr {
 						bg := s.Transparent
 						if section.Get() == idx {
 							bg = s.RGBA(255, 255, 255, .15)
 						}
 						return s.Of(s.Width(0), s.Grow(1), s.Height(tabH), s.MinWidth(0), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Background(bg), s.Hover(s.Background(s.RGBA(255, 255, 255, .2))))
-					})).OnClick(func() {
-						if touch {
-							mygo.Haptics.Selection()
-						}
-						section.Set(idx)
-					}).Children(func() {
+					})).Children(func() {
 						ui.Text(label).Style(s.FontSize(tabFS), s.FontWeight(s.Medium), s.TextColor(s.RGBA(255, 255, 255, .95)), s.SingleLine(true), s.Ellipsis("…"))
 					})
 				}

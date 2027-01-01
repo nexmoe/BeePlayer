@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -303,6 +304,8 @@ func TestLargeEpisodeNavigatorDesktopAndCompactUI(t *testing.T) {
 	if _, ok := tt.Find("Detail Episode Search Empty"); !ok {
 		t.Fatal("expected empty search state for 9999")
 	}
+	w.scrollFor("detail").ScrollTo(0, 120)
+	tt.Frame()
 	if err := tt.Click("Clear Episode Search Empty"); err != nil {
 		t.Fatalf("click clear search: %v", err)
 	}
@@ -375,6 +378,70 @@ func TestLargeEpisodeNavigatorDesktopAndCompactUI(t *testing.T) {
 		assertWithinViewportX(t, lbl, box, 375)
 	}
 	assertReactiveClean(t, ttPhone)
+}
+
+func TestEpisodeActionsAreInContextMenu(t *testing.T) {
+	for _, layout := range []string{"thumbnail card", "compact row"} {
+		t.Run(layout, func(t *testing.T) {
+			lib, downloads := &stubLibrary{}, &stubDownloads{}
+			w := New(WelcomeDeps{Library: lib, Downloads: downloads})
+			detail := &MediaDetail{ID: "series", Kind: MediaSeries, Title: "Test Series"}
+			ep := Episode{
+				ID: "pilot", SeasonNum: 1, EpisodeNum: 1, Title: "Pilot",
+				PlayURL: "https://example.test/pilot.mkv", SourceID: "nas", RemotePath: "/pilot.mkv",
+				Watched: layout == "compact row",
+			}
+			colors := func() studio.Colors { return studio.DarkColors }
+			still := ui.NewSignal(artworkSlot{})
+			tt := ui.NewTester(func() {
+				w.poster.bind()
+				if layout == "compact row" {
+					w.renderEpisodeCompactRow(detail, ep, false, colors)
+				} else {
+					w.renderEpisodeCard(detail, ep, still, colors)
+				}
+			}, 640, 400)
+			t.Cleanup(tt.Close)
+
+			label := "S01E01 Pilot"
+			watchLabel := i18n.T("welcome.detail.markWatched")
+			if ep.Watched {
+				watchLabel = i18n.T("welcome.detail.markUnwatched")
+			}
+			downloadLabel := i18n.T("welcome.detail.download")
+			if err := tt.Hover(label); err != nil {
+				t.Fatal(err)
+			}
+			for _, action := range []string{watchLabel, downloadLabel} {
+				if _, ok := tt.Find(action + " S01E01"); ok {
+					t.Fatalf("hover exposes a separate %q button", action)
+				}
+			}
+			if err := tt.RightClick(label); err != nil {
+				t.Fatal(err)
+			}
+			wantMenu := []string{i18n.T("welcome.spotlight.playNow"), watchLabel, downloadLabel}
+			if got := tt.Menu(); !slices.Equal(got, wantMenu) {
+				t.Fatalf("episode menu = %v, want %v", got, wantMenu)
+			}
+			if err := tt.ChooseMenuItem(watchLabel); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(lib.watched, []string{"series:pilot"}) {
+				t.Fatalf("watch action targeted %v", lib.watched)
+			}
+			if err := tt.RightClick(label); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.ChooseMenuItem(downloadLabel); err != nil {
+				t.Fatal(err)
+			}
+			waitForCondition(t, tt, "episode download", func() bool {
+				tasks := downloads.ListTasks()
+				return len(tasks) == 1 && tasks[0].SourceID == ep.SourceID && tasks[0].RemotePath == ep.RemotePath
+			})
+		})
+	}
 }
 
 func TestRenderLargeEpisodeVisualSnapshots(t *testing.T) {

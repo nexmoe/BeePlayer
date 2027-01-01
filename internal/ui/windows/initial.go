@@ -52,6 +52,7 @@ type InitialWindow struct {
 	ff         *ffmpeg.Controller
 	thumbCache *ffmpeg.ThumbnailCache
 	posters    map[string]posterCacheEntry
+	posterRefs components.BitmapRefs
 	inFlight   map[string][]func(*ui.Bitmap)
 	posterSem  chan struct{}
 
@@ -202,9 +203,11 @@ func (w *InitialWindow) openEntry(u string) {
 func (w *InitialWindow) peekPoster(rawURL string) (*ui.Bitmap, bool) {
 	w.thumbMu.Lock()
 	defer w.thumbMu.Unlock()
-	entry, ok := w.posters[rawURL]
-	if !ok {
-		return nil, false
+	entry := w.posters[rawURL]
+	if entry.bmp == nil {
+		if visible := w.posterRefs.Get(rawURL); visible != nil {
+			return visible, true
+		}
 	}
 	return entry.bmp, entry.bmp != nil || entry.failed
 }
@@ -212,12 +215,14 @@ func (w *InitialWindow) peekPoster(rawURL string) (*ui.Bitmap, bool) {
 func (w *InitialWindow) dropPoster(rawURL string) {
 	w.thumbMu.Lock()
 	delete(w.posters, rawURL)
+	delete(w.posterRefs, rawURL)
 	w.thumbMu.Unlock()
 }
 
 func (w *InitialWindow) clearPosters() {
 	w.thumbMu.Lock()
 	clear(w.posters)
+	clear(w.posterRefs)
 	w.thumbMu.Unlock()
 }
 
@@ -280,6 +285,7 @@ func (w *InitialWindow) requestPoster(ctx context.Context, entry model.HistoryEn
 				w.prunePostersLocked()
 			}
 			w.posters[key] = posterCacheEntry{bmp: bmp, failed: bmp == nil}
+			w.posterRefs.Remember(key, bmp)
 		}
 		w.thumbMu.Unlock()
 

@@ -59,7 +59,7 @@ func (a *Application) mountPluginWebView(id, surface, entry string) *pluginui.We
 	}
 	h := a.pluginHosts
 	p := h.managed(id)
-	if p == nil || !p.Enabled {
+	if p == nil || !p.Available() {
 		return nil
 	}
 	entry = strings.TrimPrefix(entry, "@plugin/")
@@ -79,7 +79,8 @@ func (a *Application) mountPluginWebView(id, surface, entry string) *pluginui.We
 		InitialTheme: h.themeSnapshot(pluginui.SurfaceStyleStudio),
 		OnWebViewLog: a.webLogger(id, surface),
 		OnMessage: func(name string, data any) {
-			a.onPluginAction(pluginui.ActionEvent{PluginID: id, SurfaceID: surface, Action: name, Payload: map[string]any{"data": data}})
+			// Web content can post messages without a user gesture.
+			go h.dispatch(h.ctx, pluginui.ActionEvent{PluginID: id, SurfaceID: surface, Action: name, Payload: map[string]any{"data": data}, TraceID: plugin.NewTraceID()}, "global")
 		},
 		OnInvoke: func(r pluginui.WebViewRPCRequest) (any, error) {
 			if r.Method == "i18n.t" {
@@ -130,6 +131,21 @@ func (a *Application) pluginSearchProviders(query string) []welcome.PluginSearch
 }
 
 func (a *Application) pluginSearchProvidersCtx(ctx context.Context, query string) []welcome.PluginSearchGroup {
+	var groups []welcome.PluginSearchGroup
+	for _, result := range a.searchPluginProviders(ctx, query, "") {
+		if result.status == "matched" || result.status == "no_match" {
+			groups = append(groups, result.PluginSearchGroup)
+		}
+	}
+	return groups
+}
+
+type pluginSearchResult struct {
+	welcome.PluginSearchGroup
+	status string
+}
+
+func (a *Application) searchPluginProviders(ctx context.Context, query, pluginID string) []pluginSearchResult {
 	if ctx.Err() != nil || a.PluginSlots == nil {
 		return nil
 	}
@@ -139,22 +155,22 @@ func (a *Application) pluginSearchProvidersCtx(ctx context.Context, query string
 	}
 	type result struct {
 		index int
-		group welcome.PluginSearchGroup
+		group pluginSearchResult
 	}
 	// One buffered reply per provider lets the caller return on cancellation
 	// even if a provider is still unwinding. Only the collector writes ordered.
 	replies := make(chan result, len(slots))
-	ordered := make([]welcome.PluginSearchGroup, len(slots))
+	ordered := make([]pluginSearchResult, len(slots))
 	pending := 0
 	for i, item := range slots {
 		if ctx.Err() != nil {
 			return nil
 		}
 		m := item.Mutation
-		if m == nil {
+		if m == nil || pluginID != "" && m.PluginID != pluginID {
 			continue
 		}
-		group := welcome.PluginSearchGroup{PluginID: m.PluginID, Title: m.Surface.Title}
+		group := pluginSearchResult{PluginSearchGroup: welcome.PluginSearchGroup{PluginID: m.PluginID, Title: m.Surface.Title}, status: "no_match"}
 		var b *pluginBinding
 		if a.pluginHosts != nil {
 			b = a.pluginHosts.find(m.PluginID, "search", cmp.Or(m.Surface.SurfaceID, m.ID), "global")
@@ -162,6 +178,9 @@ func (a *Application) pluginSearchProvidersCtx(ctx context.Context, query string
 		if b == nil {
 			if m.Surface.Meta != nil {
 				_ = decode(m.Surface.Meta["items"], &group.Items)
+			}
+			if len(group.Items) > 0 {
+				group.status = "matched"
 			}
 			ordered[i] = group
 			continue
@@ -172,18 +191,23 @@ func (a *Application) pluginSearchProvidersCtx(ctx context.Context, query string
 			defer cancel()
 			// A provider may return late even after its deadline. Either the
 			// deadline or the normal return publishes exactly one reply.
-			stopTimeout := context.AfterFunc(child, func() { replies <- result{index: i} })
+			stopTimeout := context.AfterFunc(child, func() {
+				replies <- result{index: i, group: pluginSearchResult{
+					PluginSearchGroup: welcome.PluginSearchGroup{PluginID: m.PluginID, Title: m.Surface.Title},
+					status:            "timeout",
+				}}
+			})
 			if child.Err() != nil {
 				return
 			}
 			v, err := b.invoke(child, map[string]any{"query": query})
-			r := result{index: i}
-			if err == nil && child.Err() == nil {
-				_ = decode(v, &group.Items)
-				r.group = group
-			}
-			if stopTimeout() {
-				replies <- r
+			if child.Err() == nil && stopTimeout() {
+				if err != nil || decode(v, &group.Items) != nil {
+					group.status = "failed"
+				} else if len(group.Items) > 0 {
+					group.status = "matched"
+				}
+				replies <- result{index: i, group: group}
 			}
 		}()
 	}
@@ -198,7 +222,7 @@ func (a *Application) pluginSearchProvidersCtx(ctx context.Context, query string
 	if ctx.Err() != nil {
 		return nil
 	}
-	var groups []welcome.PluginSearchGroup
+	var groups []pluginSearchResult
 	for _, group := range ordered {
 		if group.PluginID != "" {
 			groups = append(groups, group)
@@ -227,6 +251,9 @@ func (a *Application) pluginSourceSchemas() []welcome.PluginSourceSchema {
 	}
 	for _, binding := range a.pluginHosts.list("", "source") {
 		meta := binding.data.(pluginSourceMeta)
+		if c := meta.library.Catalog; c != nil && c.HomeOnly {
+			continue
+		}
 		if !slices.ContainsFunc(out, func(schema welcome.PluginSourceSchema) bool {
 			return schema.PluginID == meta.pluginID && schema.ProviderKey == meta.key
 		}) {

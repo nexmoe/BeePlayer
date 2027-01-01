@@ -12,6 +12,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
+	"github.com/nexmoe/BeePlayer/internal/tvsound"
 )
 
 // Window and input routing belong to the UI thread. Cancel queued input as
@@ -24,6 +25,7 @@ type bigScreenState struct {
 	stopMobile    func()
 	stopGlass     func()
 	playback      tvPlayback
+	parked        map[*mygo.Window]*PlayerSession
 }
 
 func (a *Application) ToggleBigScreenMode() {
@@ -44,6 +46,13 @@ func (a *Application) SetBigScreenMode(on bool) {
 		// Mark the player embedded before focusing Welcome. A desktop blur
 		// should not trigger "pause when inactive" during the handoff.
 		s := a.activeSession()
+		if !platform.IsMobile() {
+			for _, desktop := range a.Sessions {
+				if desktop.Main != nil && !desktop.Main.IsEmbedded() {
+					desktop.Main.ExitPIP()
+				}
+			}
+		}
 		presented := false
 		if w != nil && s != nil && !s.Main.IsEmbedded() && !platform.IsMobile() {
 			switch s.Core.Info.State() {
@@ -55,11 +64,15 @@ func (a *Application) SetBigScreenMode(on bool) {
 		if !presented {
 			a.showWelcome()
 		}
+		if w != nil && !platform.IsMobile() {
+			a.parkDesktopPlayers()
+		}
 		a.enableTVControls()
 	} else if !platform.IsTVOrBigScreen() {
 		a.disableTVControls()
 	}
-	if w != nil && w.IsOpen() && !platform.IsMobile() && !platform.BigScreenInPlace {
+	// A --tv development preview must stay at the display edge until dragged in.
+	if w != nil && w.IsOpen() && !platform.IsMobile() && !w.IsBackgroundPreview() && !platform.BigScreenInPlace {
 		full := on || a.bigScreen.wasFullscreen
 		if win := w.Window(); win.IsFullScreen() != full {
 			win.SetFullScreen(full)
@@ -67,21 +80,46 @@ func (a *Application) SetBigScreenMode(on bool) {
 	}
 	if !on && !platform.IsSingleWindow() && w != nil {
 		w.CloseAuxSheet()
+		// Closing a player clears the route immediately, but its core can
+		// outlive the animation. Only the mounted player moves to desktop.
+		s := a.embeddedSession()
 		w.DetachPlayer(nil)
-		for _, s := range a.Sessions {
-			if s.Main == nil || !s.Main.IsEmbedded() {
-				continue
+		for win, other := range a.bigScreen.parked {
+			if !win.IsDestroyed() && !other.Main.IsEmbedded() && other.Core.Info.State() < model.StateStopping {
+				win.Show()
 			}
-			s.Main.DetachEmbeddedHost()
-			if s.Core.Info.State() >= model.StateStopping {
-				continue
-			}
-			if s.Core.Info.Snapshot().InMiniPlayer {
-				s.Core.Info.Update(func(p *player.Snapshot) { p.InMiniPlayer = false })
-			}
-			if a.uiReady && mygo.App.IsReady() {
-				a.showDesktopPlayer(s)
-			}
+		}
+		a.bigScreen.parked = nil
+		if s == nil || s.Core.Info.State() >= model.StateStopping {
+			return
+		}
+		s.Main.DetachEmbeddedHost()
+		if s.Core.Info.Snapshot().InMiniPlayer {
+			s.Core.Info.Update(func(p *player.Snapshot) { p.InMiniPlayer = false })
+		}
+		a.Players.SetActive(s.Core)
+		if a.uiReady && mygo.App.IsReady() {
+			a.showDesktopPlayer(s)
+		}
+	}
+}
+
+// Preserve only windows the user could see before entering Big Screen.
+func (a *Application) parkDesktopPlayers() {
+	a.bigScreen.parked = make(map[*mygo.Window]*PlayerSession)
+	park := func(s *PlayerSession, win *mygo.Window) {
+		if win != nil && !win.IsDestroyed() && win.IsVisible() {
+			a.bigScreen.parked[win] = s
+			win.Hide()
+		}
+	}
+	for _, s := range a.Sessions {
+		if s.Main == nil || s.Main.IsEmbedded() {
+			continue
+		}
+		park(s, s.Main.Window())
+		if s.Mini != nil {
+			park(s, s.Mini.Window())
 		}
 	}
 }
@@ -98,6 +136,7 @@ func (a *Application) activeSession() *PlayerSession {
 }
 
 func (a *Application) enableTVControls() {
+	tvsound.SetConfig(a.Config)
 	if w := a.WelcomeWindow; w != nil && a.Config != nil && a.bigScreen.stopGlass == nil {
 		w.SetReducedGlass(a.Config.Bool(config.KeyTVLowEndNoGlass))
 		a.bigScreen.stopGlass = a.Config.Subscribe(config.KeyTVLowEndNoGlass, func(_ config.Key, value any) {
@@ -111,6 +150,7 @@ func (a *Application) enableTVControls() {
 }
 
 func (a *Application) disableTVControls() {
+	tvsound.SetConfig(nil)
 	if stop := a.bigScreen.stopGlass; stop != nil {
 		stop()
 		a.bigScreen.stopGlass = nil
@@ -159,6 +199,11 @@ func (a *Application) startGamepad() {
 		a.gamepadManager = gamepad.NewManager()
 	}
 	m := a.gamepadManager
+	var stopMapping func()
+	if a.Config != nil {
+		stopMapping = a.Config.Subscribe(config.KeyTVSwapConfirmBack, func(_ config.Key, value any) { m.SetSwapConfirmBack(value.(bool)) })
+		m.SetSwapConfirmBack(a.Config.Bool(config.KeyTVSwapConfirmBack))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	off := m.Subscribe(func(ev gamepad.Event) {
 		postToUI(func() {
@@ -169,33 +214,40 @@ func (a *Application) startGamepad() {
 	})
 	a.bigScreen.stopInput = func() {
 		cancel()
+		if stopMapping != nil {
+			stopMapping()
+		}
 		off()
 		m.Stop()
 	}
 	m.Start(ctx)
 }
 
+func (a *Application) inputSession() *PlayerSession {
+	// The manager's last focused desktop player can still be playing
+	// behind Welcome, even after the visible player was dismissed.
+	if platform.IsTVOrBigScreen() {
+		return a.embeddedSession()
+	}
+	return a.activeSession()
+}
+
 func (a *Application) dispatchGamepad(ev gamepad.Event) {
-	w, s := a.WelcomeWindow, a.activeSession()
-	if w != nil {
+	w, s := a.WelcomeWindow, a.inputSession()
+	if w != nil && ev.Pressed {
 		w.SetInputDevice(ev.Device)
 	}
-	if s != nil {
+	if s != nil && ev.Pressed {
 		s.Main.SetInputDevice(ev.Device)
 	}
 	// A sheet above the player owns Back, even while playback continues.
 	overlay := w != nil && w.HasModalOverlay()
-	if s != nil && !overlay && (w != nil && w.IsPlayerFullScreen() || s.Core.Info.State() == model.StatePlaying) {
-		if s.Main.HandleGamepadAction(ev) {
-			return
-		}
-	} else if w != nil && w.HandleGamepadAction(ev) {
+	if s != nil && !overlay && (w != nil && w.IsPlayerFullScreen() || !s.Main.IsEmbedded() && s.Core.Info.State() == model.StatePlaying) {
+		s.Main.HandleGamepadAction(ev)
 		return
 	}
-	// Android forwards the original D-pad to MyGo's spatial focus engine.
-	// Desktop controller events have no corresponding native keystroke.
-	if w != nil && ev.Pressed && !platform.IsMobile() {
-		w.NavigateGamepadFocus(ev.Action)
+	if w != nil {
+		w.HandleGamepadAction(ev)
 	}
 }
 
@@ -210,13 +262,23 @@ func androidGamepadEvent(key mobilebridge.KeyEvent) (gamepad.Event, bool) {
 	if !ok || key.Repeat > 0 && key.Down && action > gamepad.ActionRight {
 		return gamepad.Event{}, false
 	}
-	device := gamepad.DeviceRemote
-	if strings.HasPrefix(name, "BUTTON_") {
-		device = gamepad.DeviceGeneric
+	device := gamepad.ControllerKind(key.VendorID, key.DeviceName)
+	// Android reports named buttons, unlike the physical face positions of
+	// the desktop drivers. Nintendo's secondary button is Y, not X.
+	if device == gamepad.DeviceSwitch {
+		switch name {
+		case "BUTTON_Y":
+			action = gamepad.ActionSubtitle
+		case "BUTTON_X":
+			action = gamepad.ActionAudio
+		}
+	}
+	if device == gamepad.DeviceGeneric && !strings.HasPrefix(name, "BUTTON_") {
+		device = gamepad.DeviceRemote
 	}
 	return gamepad.Event{
 		Action: action, Device: device, Pressed: key.Down, Repeat: key.Down && key.Repeat > 0,
-		ControllerName: "android:" + strconv.Itoa(key.DeviceID),
+		LongPress: key.LongPress, ControllerName: "android:" + strconv.Itoa(key.DeviceID),
 	}, true
 }
 
@@ -240,6 +302,24 @@ var androidActions = map[string]gamepad.Action{
 
 func (a *Application) handleMobileKey(key mobilebridge.KeyEvent) {
 	if ev, ok := androidGamepadEvent(key); ok && a.gamepadManager != nil && !a.closing.Load() {
+		// A native D-pad key already drives MyGo, including its text fields.
+		// Only update the device hints here, never dispatch the action twice.
+		if key.Native {
+			if ev.Pressed && !ev.Repeat {
+				postToUI(func() {
+					if a.closing.Load() {
+						return
+					}
+					if w := a.WelcomeWindow; w != nil {
+						w.SetInputDevice(ev.Device)
+					}
+					if s := a.inputSession(); s != nil {
+						s.Main.SetInputDevice(ev.Device)
+					}
+				})
+			}
+			return
+		}
 		a.gamepadManager.InjectEvent(ev)
 	}
 }

@@ -214,6 +214,8 @@ func TestDetailWholeCardZoomTransition(t *testing.T) {
 
 	// 1. Poster card: expanding surface launches from the ENTIRE card rect (including title footer),
 	// not just the shorter inner poster image, and expands to full window (1200x900).
+	w.scrollFor(NavHome).ScrollTo(0, 150)
+	tt.Frame()
 	cardRect := findButtonUnclipped(t, tt, "Dune: Part Two")
 	thumbRect := findUnclipped(t, tt, "Poster Thumb Dune: Part Two")
 	if cardRect.H <= thumbRect.H+10 {
@@ -384,4 +386,83 @@ func BenchmarkDetailPosterAmbientRaster(b *testing.B) {
 		tt.Frame()
 		_ = tt.Image()
 	}
+}
+
+func TestDetailTransitionKeptAliveBrowseAndReturnPerf(t *testing.T) {
+	resetBigScreenPlatform(t)
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	posterBmp := makeHighContrastStripesBitmap(240, 360, 12, color.RGBA{234, 88, 12, 255}, color.RGBA{24, 24, 27, 255})
+	backdropBmp := makeHighContrastStripesBitmap(640, 360, 18, color.RGBA{56, 189, 248, 255}, color.RGBA{15, 23, 42, 255})
+	w := New(WelcomeDeps{
+		Config:    cfg,
+		History:   hist,
+		Library:   lib,
+		Sources:   srcs,
+		Downloads: dls,
+		ArtworkLoader: func(_ context.Context, _ string) (*ui.Bitmap, bool) {
+			return posterBmp, true
+		},
+		HeroArtworkLoader: func(_ context.Context, _ string) (*ui.Bitmap, bool) {
+			return backdropBmp, true
+		},
+	})
+	defer w.Close()
+
+	tt := ui.NewTester(w.View(), 1280, 900)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Advance(time.Second)
+
+	w.scrollFor(NavHome).ScrollTo(0, 150)
+	tt.Frame()
+	if err := tt.Click("Dune: Part Two"); err != nil {
+		t.Fatalf("click Dune: Part Two: %v", err)
+	}
+	tt.Frame()
+
+	// Welcome Browse Stage must be hidden from Find/focus immediately after Frame 0's snapshot.
+	if _, ok := tt.Find("Search Welcome"); ok {
+		t.Fatal("expected browse header search control hidden immediately after entering Detail")
+	}
+
+	// Mid-flight open frames (after mount settle) must not create elements or re-shape text.
+	tt.Advance(96 * time.Millisecond)
+	midStart := tt.Stats()
+	for range 12 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	midEnd := tt.Stats()
+	if made := midEnd.Made - midStart.Made; made > 20 {
+		t.Errorf("unexpected mid-flight element creation during Detail entry: made=%d", made)
+	}
+	if shaped := midEnd.Shaped - midStart.Shaped; shaped > 4 {
+		t.Errorf("unexpected mid-flight text shaping during Detail entry: shaped=%d", shaped)
+	}
+
+	tt.Advance(500 * time.Millisecond)
+	if freeze := detailBrowseFreezeCount.Load(); freeze != 0 {
+		t.Errorf("detailBrowseFreezeCount = %d after Detail settled, want 0", freeze)
+	}
+
+	// PopDetail on desktop must unhide the kept-alive Welcome Browse Stage instead of
+	// rebuilding hundreds of browse elements and shaping dozens of text labels.
+	popStart := tt.Stats()
+	w.PopDetail()
+	tt.Frame()
+	popEnd := tt.Stats()
+	if made := popEnd.Made - popStart.Made; made > 40 {
+		t.Errorf("PopDetail rebuilt too many elements (browse stage not kept alive?): made=%d", made)
+	}
+	if shaped := popEnd.Shaped - popStart.Shaped; shaped > 8 {
+		t.Errorf("PopDetail shaped too many text nodes: shaped=%d", shaped)
+	}
+
+	tt.Advance(600 * time.Millisecond)
+	if freeze := detailBrowseFreezeCount.Load(); freeze != 0 {
+		t.Errorf("detailBrowseFreezeCount = %d after PopDetail settled, want 0", freeze)
+	}
+	if _, ok := tt.Find("Search Welcome"); !ok {
+		t.Fatal("expected browse header search control restored after PopDetail")
+	}
+	assertReactiveClean(t, tt)
 }

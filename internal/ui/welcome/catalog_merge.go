@@ -159,7 +159,8 @@ func mergeCatalogCards(cards []MediaCard) ([]MediaCard, map[string][]MediaCard) 
 					if (work.Kind != "" || other.Kind != "") && !work.Compatible(other.WorkIdentity) {
 						return false
 					}
-				} else if match, _ := work.Match(other.WorkIdentity); !match {
+				} else if match, strong := work.Match(other.WorkIdentity); !match ||
+					(!strong && (len(c.ExternalTargets) > 0 || len(out[j].ExternalTargets) > 0)) {
 					return false
 				}
 			}
@@ -194,6 +195,15 @@ func mergeCatalogCards(cards []MediaCard) ([]MediaCard, map[string][]MediaCard) 
 			if !slices.ContainsFunc(origins[chosen.ID], func(o MediaCard) bool { return o.ID == c.ID }) {
 				origins[chosen.ID] = append(origins[chosen.ID], c)
 				chosen.MultipleSources = true
+				if len(c.ExternalTargets) > 0 {
+					merged := slices.Clone(chosen.ExternalTargets)
+					for _, ref := range c.ExternalTargets {
+						if !slices.ContainsFunc(merged, func(existing ExternalCatalogRef) bool { return existing.SourceID == ref.SourceID }) {
+							merged = append(merged, ref)
+						}
+					}
+					chosen.ExternalTargets = merged
+				}
 			}
 		}
 		exact[ref] = idx

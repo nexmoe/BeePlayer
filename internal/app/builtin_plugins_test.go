@@ -45,7 +45,7 @@ func TestBuiltinSourceIgnoresOldUninstalledState(t *testing.T) {
 		ConfigJSON: `{"pluginId":"obsolete.source.local"}`}
 	checkPluginE2E(t, os.WriteFile(filepath.Join(row.Endpoint, "example.mkv"), []byte("fixture"), 0600))
 	checkPluginE2E(t, a.LibraryDB.PutSource(t.Context(), row))
-	if err := a.Plugins.Disable(id); err == nil {
+	if err := a.Plugins.Uninstall(id); err == nil {
 		t.Fatal("built-in source plugin accepted disable")
 	}
 	p, err := a.sourceProvider(t.Context(), row.ID)
@@ -68,9 +68,15 @@ func TestMediaServerSourcesAreInstalledFromStore(t *testing.T) {
 	entries, err := settings.Plugins().FetchStore(t.Context())
 	checkPluginE2E(t, err)
 
-	kinds := []vfs.SourceKind{vfs.SourceEmby, vfs.SourceJellyfin, vfs.SourcePlex, vfs.SourceFnOS}
-	if len(entries) != len(kinds)+3 {
-		t.Fatalf("unexpected store entries: %+v", entries)
+	kinds := append([]vfs.SourceKind{vfs.SourceEmby, vfs.SourceJellyfin, vfs.SourcePlex, vfs.SourceFnOS}, testBrandSources...)
+	bundled := sourceplugin.Store().BundledEntries
+	if len(entries) != len(bundled) {
+		t.Fatalf("settings listed %d store entries, want %d", len(entries), len(bundled))
+	}
+	for _, want := range bundled {
+		if !slices.ContainsFunc(entries, func(e plugin.StoreEntry) bool { return e.ID == want.ID }) {
+			t.Fatalf("settings omitted store plugin %s", want.ID)
+		}
 	}
 	for _, kind := range kinds {
 		t.Run(string(kind), func(t *testing.T) {
@@ -78,27 +84,44 @@ func TestMediaServerSourcesAreInstalledFromStore(t *testing.T) {
 			if !slices.ContainsFunc(entries, func(e plugin.StoreEntry) bool { return e.ID == id }) ||
 				slices.ContainsFunc(a.Plugins.BuiltinPlugins(), func(p *plugin.ManagedPlugin) bool { return p.Manifest.Identifier == id }) ||
 				a.Plugins.Plugin(id) != nil || slices.Contains(a.Plugins.NativeSourceKinds(), kind) {
-				t.Fatal("media server must be listed in the store and absent from built-in sources")
+				t.Fatal("connector must be listed in the store and absent from built-in sources")
 			}
 
 			// Model a connection saved by an older version with its original ID and credential reference.
-			cfg := welcome.SourceConfig{Kind: kind, PluginID: id, URL: "http://127.0.0.1:8096", UserID: "legacy-user"}
+			cfg := welcome.SourceConfig{Kind: kind, PluginID: id}
+			credential := `{"username":"saved-user","password":"saved-password"}`
+			switch {
+			case kind.IsMediaServer():
+				cfg.URL, cfg.UserID = "http://127.0.0.1:8096", "legacy-user"
+				credential = `{"token":"saved-token"}`
+			case kind.IsNASShare():
+				cfg.Host, cfg.Port, cfg.Share = "nas.local", "445", "Movies"
+			case kind == vfs.SourceNextcloud:
+				cfg.URL = "https://cloud.example.org/dav/"
+			case kind == vfs.SourceInfiniCloud:
+				cfg.URL = "https://home.teracloud.jp/dav/"
+			case kind.IsStreaming():
+				credential = ""
+			}
 			raw, err := json.Marshal(cfg)
 			checkPluginE2E(t, err)
-			row := library.Source{ID: "legacy-" + string(kind), Kind: string(kind), Name: string(kind), Endpoint: cfg.URL,
-				ConfigJSON: string(raw), SecretRef: "saved-credential-" + string(kind)}
-			checkPluginE2E(t, a.Secrets.Set(row.SecretRef, []byte(`{"token":"saved-token"}`)))
+			row := library.Source{ID: "legacy-" + string(kind), Kind: string(kind), Name: string(kind), Endpoint: firstNonempty(cfg.URL, cfg.Host),
+				ConfigJSON: string(raw)}
+			if credential != "" {
+				row.SecretRef = "saved-credential-" + string(kind)
+				checkPluginE2E(t, a.Secrets.Set(row.SecretRef, []byte(credential)))
+			}
 			checkPluginE2E(t, a.LibraryDB.PutSource(t.Context(), row))
 			if view := (welcomeSources{welcomeBridge{app: a}}).sourceItem(row); view.Status != welcome.SourceMissingPlugin {
 				t.Fatalf("saved source did not ask for its plugin: %v", view.Status)
 			}
 			if _, err := a.sourceProviderForUse(t.Context(), row.ID); err == nil {
-				t.Fatal("used a media server without installing its plugin")
+				t.Fatal("used a source without installing its plugin")
 			}
 
 			installed, err := sourceplugin.Store().InstallBundled(t.Context(), id, a.Plugins)
 			checkPluginE2E(t, err)
-			if installed.Builtin || !installed.Enabled || !slices.Contains(a.Plugins.NativeSourceKinds(), kind) {
+			if installed.Builtin || !installed.Available() || !slices.Contains(a.Plugins.NativeSourceKinds(), kind) {
 				t.Fatal("store install did not activate the connector")
 			}
 			provider, err := a.sourceProviderForUse(t.Context(), row.ID)
@@ -107,18 +130,22 @@ func TestMediaServerSourcesAreInstalledFromStore(t *testing.T) {
 				t.Fatal("store install did not reconnect the saved source")
 			}
 
-			checkPluginE2E(t, a.Plugins.Disable(id))
+			checkPluginE2E(t, a.Plugins.Uninstall(id))
+			if _, _, active := a.activeCatalog(row.ID); kind.IsStreaming() && active {
+				t.Fatal("disabled index still offered an external playback action")
+			}
 			a.pluginsChanged()
-			waitForPlugin(t, "disabled connector removed its provider", func() bool {
+			waitForPlugin(t, "uninstalled connector removed its provider", func() bool {
 				_, live := a.VFSRegistry.Get(row.ID)
 				return !live
 			})
 			if _, err := a.sourceProviderForUse(t.Context(), row.ID); err == nil {
-				t.Fatal("disabled media server was still usable")
+				t.Fatal("uninstalled connector was still usable")
 			}
-			checkPluginE2E(t, a.Plugins.Enable(id))
+			_, err = sourceplugin.Store().InstallBundled(t.Context(), id, a.Plugins)
+			checkPluginE2E(t, err)
 			a.pluginsChanged()
-			waitForPlugin(t, "enabled connector restored its provider", func() bool {
+			waitForPlugin(t, "reinstalled connector restored its provider", func() bool {
 				_, live := a.VFSRegistry.Get(row.ID)
 				return live
 			})
@@ -133,8 +160,13 @@ func TestMediaServerSourcesAreInstalledFromStore(t *testing.T) {
 			if !sameSourceSettings(saved, row) {
 				t.Fatal("uninstall changed the saved connection")
 			}
-			_, err = a.Secrets.Get(row.SecretRef)
-			checkPluginE2E(t, err)
+			if credential != "" {
+				got, err := a.Secrets.Get(row.SecretRef)
+				checkPluginE2E(t, err)
+				if string(got) != credential {
+					t.Fatal("uninstall changed the saved credential")
+				}
+			}
 		})
 	}
 
@@ -147,21 +179,38 @@ func TestMediaServerSourcesAreInstalledFromStore(t *testing.T) {
 	}
 }
 
-func TestBilibiliPGCScraperFromStore(t *testing.T) {
+func TestBuiltinBilibiliPGCScraper(t *testing.T) {
 	const id = "io.beeplayer.scraper.bilibili-pgc"
-	a := newV2App(t, t.TempDir())
-	checkPluginE2E(t, a.ensureMediaPlatform())
-	if slices.Contains(a.ActiveScraperNames(), "哔哩哔哩番剧") {
-		t.Fatal("uninstalled scraper appeared in the registry")
-	}
-	_, err := sourceplugin.Store().InstallBundled(t.Context(), id, a.Plugins)
-	checkPluginE2E(t, err)
-	if !slices.Contains(a.ActiveScraperNames(), "哔哩哔哩番剧") {
-		t.Fatal("installing the bundle did not register the scraper")
-	}
-	checkPluginE2E(t, a.Plugins.Disable(id))
-	if slices.Contains(a.ActiveScraperNames(), "哔哩哔哩番剧") {
-		t.Fatal("disabling the plugin did not unregister the scraper")
+	for _, tc := range []struct{ locale, name string }{
+		{"en", "Bilibili Anime & TV Scraper"},
+		{"zh-Hans", "哔哩哔哩番剧刮削器"},
+		{"ja", "bilibili アニメ・ドラマ スクレーパー"},
+		{"ko", "빌리빌리 애니메이션·TV 스크래퍼"},
+	} {
+		t.Run("user gets the Bilibili scraper by default in "+tc.locale, func(t *testing.T) {
+			// Given a fresh profile with an explicit display language.
+			a := newV2App(t, t.TempDir())
+			checkPluginE2E(t, a.Config.Set(config.KeyAppLanguage, tc.locale))
+			checkPluginE2E(t, a.ensureMediaPlatform())
+			// When the user opens the scraper list before installing anything.
+			if p := a.Plugins.Plugin(id); p == nil || p.Builtin || !p.CanUninstall() || !slices.Contains(a.ActiveScraperNames(), tc.name) {
+				t.Fatal("missing localized default store scraper")
+			}
+			checkPluginE2E(t, a.Plugins.Uninstall(id))
+			if slices.Contains(a.ActiveScraperNames(), tc.name) {
+				t.Fatal("removed plugin still provides results")
+			}
+			_, err := sourceplugin.Store().InstallBundled(t.Context(), id, a.Plugins)
+			checkPluginE2E(t, err)
+			// Then the reinstalled scraper retains its localized identity.
+			if got := a.ActiveScraperNames(); !slices.Contains(got, tc.name) {
+				t.Fatalf("want %q in %v", tc.name, got)
+			}
+			checkPluginE2E(t, a.Plugins.Uninstall(id))
+			if slices.Contains(a.ActiveScraperNames(), tc.name) {
+				t.Fatal("disabling the plugin did not unregister the scraper")
+			}
+		})
 	}
 }
 
@@ -182,7 +231,7 @@ func TestBundledSourcePackagesStayOutOfStore(t *testing.T) {
 		t.Run(entry.Name, func(t *testing.T) {
 			installed, err := packages.InstallBundled(t.Context(), entry.ID, a.Plugins)
 			checkPluginE2E(t, err)
-			if !installed.Enabled || installed.Manifest.Identifier != entry.ID || installed.Manifest.Version != entry.Version {
+			if !installed.Available() || installed.Manifest.Identifier != entry.ID || installed.Manifest.Version != entry.Version {
 				t.Fatal(installed)
 			}
 			if installed.Text("en", installed.Manifest.Description) == installed.Text("zh-Hans", installed.Manifest.Description) {
@@ -218,24 +267,24 @@ func TestSavedSourceReconnectsOnFirstUse(t *testing.T) {
 	}
 	row, err := a.AddVFSSource(t.Context(), welcome.SourceConfig{Kind: welcome.SourcePlugin, PluginID: id, ProviderKey: schemas[0].ProviderKey})
 	checkPluginE2E(t, err)
-	checkPluginE2E(t, a.Plugins.Disable(id))
+	checkPluginE2E(t, a.Plugins.Uninstall(id))
 	if schemas := a.pluginSourceSchemas(); len(schemas) != 0 {
 		t.Fatalf("a disabled plugin still advertised a source: %+v", schemas)
 	}
-	if _, err := a.AddVFSSource(t.Context(), cfg); err == nil || a.sourcePlugin(id).Enabled {
+	if _, err := a.AddVFSSource(t.Context(), cfg); err == nil || a.sourcePlugin(id) != nil {
 		t.Fatal("creating a new source enabled a disabled plugin")
 	}
 	view := (welcomeSources{welcomeBridge{app: a}}).sourceItem(row)
 	if view.Status != welcome.SourceNeedsPlugin || view.LastError != "" {
-		t.Fatalf("disabled source should be ready to reconnect, got %+v", view)
+		t.Fatalf("uninstalled bundled source should be ready to reconnect, got %+v", view)
 	}
 	a.restoreSources(t.Context(), false)
-	if a.sourcePlugin(id).Enabled {
+	if a.sourcePlugin(id) != nil {
 		t.Fatal("background restore enabled a disabled plugin")
 	}
 	p, err := a.sourceProviderForUse(t.Context(), row.ID)
 	checkPluginE2E(t, err)
-	if !a.sourcePlugin(id).Enabled || p.ID() != row.ID {
+	if !a.sourcePlugin(id).Available() || p.ID() != row.ID {
 		t.Fatal("first use did not recover the saved source")
 	}
 	checkPluginE2E(t, a.Plugins.Uninstall(id))
@@ -277,7 +326,7 @@ func TestExternalPluginUpgradesFromSeparatePackage(t *testing.T) {
 
 			a := newV2App(t, profile)
 			p := a.Plugins.Plugin(id)
-			if p == nil || p.Manifest.Version != "2.0.0" || p.Enabled != enabled || p.Root != root {
+			if p == nil || p.Manifest.Version != "2.0.0" || !p.Available() || p.Root != root {
 				t.Fatalf("startup changed the installed plugin: %+v", p)
 			}
 			p = installCatalogTestPackage(t, a)
@@ -344,7 +393,7 @@ func TestPluginCollectionListAppliesLive(t *testing.T) {
 	waitForPlugin(t, "renamed home list", func() bool { rows := sections(); return len(rows) == 5 && rows[0].Label == "At the movies" })
 	click("Remove Trending Now")
 	waitForPlugin(t, "removed home list", func() bool { return len(sections()) == 4 })
-	click("Style shelf At the movies")
+	click("Show At the movies as Poster")
 	waitForPlugin(t, "switched home list to shelf", func() bool {
 		rows := sections()
 		return len(rows) == 4 && rows[0].ID == "nowplaying" && rows[0].Presentation == "shelf" && rows[0].Settings == nil

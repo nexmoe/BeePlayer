@@ -16,7 +16,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/ai"
-	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
@@ -615,6 +614,10 @@ func (h *pluginHostsV2) VFS(ctx context.Context, c plugin.HostCall) (plugin.Host
 			return result(nil, err)
 		}
 	}
+	if c := meta.library.Catalog; c != nil && c.HomeOnly && (multiInstance || schema != nil) {
+		release()
+		return result(nil, errors.New("home-only catalogs register once without subscription settings"))
+	}
 	if err := meta.library.ValidateCatalogBinding(scanEnabled, c.Callbacks["0.listForScan"] != nil, c.Callbacks["0.queryCatalog"] != nil, c.Callbacks["0.searchCatalog"] != nil, c.Callbacks["0.getCatalogDetail"] != nil, c.HasPermission); err != nil {
 		release()
 		return result(nil, err)
@@ -700,7 +703,7 @@ func (a *Application) pluginSecretFieldKeys(pluginID, key string) map[string]boo
 func (a *Application) configurePluginSource(ctx context.Context, id string, cfg welcome.SourceConfig) (library.Source, error) {
 	if _, err := a.sourceBinding(cfg); errors.Is(err, fs.ErrNotExist) {
 		if id == "" {
-			if p := a.sourcePlugin(cfg.PluginID); p == nil || !p.Enabled {
+			if p := a.sourcePlugin(cfg.PluginID); p == nil || !p.Available() {
 				return library.Source{}, errors.New(i18n.T("welcome.sources.pluginUnavailable"))
 			}
 		}
@@ -711,6 +714,9 @@ func (a *Application) configurePluginSource(ctx context.Context, id string, cfg 
 	meta, err := a.sourceBinding(cfg)
 	if err != nil {
 		return library.Source{}, err
+	}
+	if c := meta.library.Catalog; c != nil && c.HomeOnly {
+		return library.Source{}, fs.ErrInvalid
 	}
 	isNew := id == ""
 	var old library.Source
@@ -894,7 +900,7 @@ func (a *Application) configurePluginSource(ctx context.Context, id string, cfg 
 	m.catalog.invalidate(instanceID)
 	m.changes.notify()
 
-	if scanOnSave || row.ScanEnabled && (isNew || a.Config.Bool(config.KeyLibraryAutoScan)) {
+	if scanOnSave || row.ScanEnabled {
 		if scanCtx, done, serr := a.startMediaWork(); serr == nil {
 			m.sourceMu.Lock()
 			scan := m.beginSourceScan(instanceID)

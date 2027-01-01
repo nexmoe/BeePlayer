@@ -108,13 +108,6 @@ func itemDetailIdentity(row library.MediaItem) detailIdentity {
 	return detailIdentity(model.NewWorkIdentity(row.Kind, row.Title, row.OriginalTitle, row.Year, ids))
 }
 
-func (idx *welcomeLibraryIndex) decodedItemMeta(row library.MediaItem) library.MediaMetadata {
-	if i, ok := idx.itemIndexByID[row.ID]; ok && i < len(idx.itemMeta) && idx.items[i].MetadataJSON == row.MetadataJSON {
-		return idx.itemMeta[i]
-	}
-	return library.DecodeMediaMetadata(row.MetadataJSON)
-}
-
 type detailMatchItemEntry struct {
 	itemIdx  int
 	identity detailIdentity
@@ -234,7 +227,7 @@ func (idx *welcomeLibraryIndex) itemHasOtherSource(row library.MediaItem, exclud
 	if slices.ContainsFunc(idx.files[row.ID], other) || slices.ContainsFunc(idx.offlineFiles[row.ID], other) {
 		return true
 	}
-	for _, ep := range idx.episodes[row.ID] {
+	for _, ep := range idx.seriesEpisodes(row.ID) {
 		if slices.ContainsFunc(idx.files[ep.ID], other) || slices.ContainsFunc(idx.offlineFiles[ep.ID], other) {
 			return true
 		}
@@ -286,12 +279,7 @@ func (idx *welcomeLibraryIndex) matchingDetailItems(target detailIdentity, curre
 			if !ok || excludeSource != "" && !idx.itemHasOtherSource(row, excludeSource) {
 				continue
 			}
-			var meta library.MediaMetadata
-			if cand.itemIdx < len(idx.itemMeta) {
-				meta = idx.itemMeta[cand.itemIdx]
-			} else {
-				meta = library.DecodeMediaMetadata(row.MetadataJSON)
-			}
+			meta := library.DecodeMediaMetadata(row.MetadataJSON)
 			match := detailMatch{row, meta, cand.identity.ExternalIDs}
 			if shared {
 				direct = append(direct, match)
@@ -300,7 +288,7 @@ func (idx *welcomeLibraryIndex) matchingDetailItems(target detailIdentity, curre
 			}
 		}
 	} else {
-		for i, row := range idx.items {
+		for _, row := range idx.items {
 			if row.ID == currentID || row.Kind != target.Kind {
 				continue
 			}
@@ -312,12 +300,7 @@ func (idx *welcomeLibraryIndex) matchingDetailItems(target detailIdentity, curre
 			if !ok || excludeSource != "" && !idx.itemHasOtherSource(row, excludeSource) {
 				continue
 			}
-			meta := library.MediaMetadata{}
-			if i < len(idx.itemMeta) {
-				meta = idx.itemMeta[i]
-			} else {
-				meta = library.DecodeMediaMetadata(row.MetadataJSON)
-			}
+			meta := library.DecodeMediaMetadata(row.MetadataJSON)
 			if meta.Live {
 				continue
 			}
@@ -328,6 +311,11 @@ func (idx *welcomeLibraryIndex) matchingDetailItems(target detailIdentity, curre
 				title = append(title, match)
 			}
 		}
+	}
+	// An external platform opens a different application. A shared title
+	// and year alone must never attach another work's local files to it.
+	if welcome.SourceKind(idx.sources[excludeSource].Kind).IsStreaming() {
+		title = nil
 	}
 	if len(direct) == 0 && len(title) == 0 {
 		return nil
@@ -506,7 +494,7 @@ func (idx *welcomeLibraryIndex) addIndexedDetailVersions(d *welcome.MediaDetail,
 	}
 	var positions detailEpisodeIndex
 	for _, match := range items {
-		for _, row := range idx.episodes[match.row.ID] {
+		for _, row := range idx.seriesEpisodes(match.row.ID) {
 			if row.EpisodeNum <= 0 {
 				continue
 			}

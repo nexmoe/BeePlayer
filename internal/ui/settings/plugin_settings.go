@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"maps"
 	"math"
 	"net/url"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -23,17 +26,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
-
-func settingsText(en, zhHans string) string {
-	return settingsTextFor(i18n.Locale(), en, zhHans)
-}
-
-func settingsTextFor(loc, en, zhHans string) string {
-	if strings.HasPrefix(loc, "zh") {
-		return zhHans
-	}
-	return en
-}
 
 func toThemePalette(sc studio.Colors) theme.Palette {
 	base := theme.Light
@@ -67,14 +59,6 @@ func permissionTone(level plugin.PermissionLevel) string {
 	default:
 		return ""
 	}
-}
-
-func storeCompatibilityBadge(entry plugin.StoreEntry) (string, string) {
-	compat := strings.ToLower(strings.TrimSpace(entry.Compatibility))
-	if compat == "beeplayer" {
-		return "BeePlayer", "positive"
-	}
-	return "", ""
 }
 
 // ---------------------------------------------------------------------------
@@ -212,6 +196,13 @@ func (ps *pluginPrefStore) SetMemory(plug *plugin.ManagedPlugin, key string, val
 	}
 }
 
+// RefreshPluginPreferences publishes values already committed by the host.
+func (w *SettingsWindow) RefreshPluginPreferences(plug *plugin.ManagedPlugin, values map[string]any) {
+	for key, value := range values {
+		w.pluginPrefs.SetMemory(plug, key, value)
+	}
+}
+
 func (ps *pluginPrefStore) Sync(plug *plugin.ManagedPlugin) error {
 	return ps.syncWith(plug, "", nil)
 }
@@ -318,7 +309,7 @@ func bindPluginPref[T comparable](w *SettingsWindow, rc *renderCtx, plug *plugin
 			w.showToast(studio.ToastOptions{
 				ID:    toastID,
 				Tone:  studio.ToastError,
-				Title: settingsText("Could not save plugin settings. ", "无法保存插件设置。") + err.Error(),
+				Title: i18n.Tf("settings.plugin.saveFailed", map[string]any{"error": err.Error()}),
 			})
 			sig.Set(previous)
 			return
@@ -354,7 +345,7 @@ func (ps *PluginPageState) openPluginHelpPage(c *ui.Context, plug *plugin.Manage
 	}
 	if u, err := url.Parse(raw); err == nil && u.Scheme != "" {
 		if (u.Scheme != "http" && u.Scheme != "https") || !ui.SafeToOpen(raw) {
-			ps.notifyError(settingsText("Blocked unsafe plugin help URL.", "已拦截不安全的插件帮助链接。"))
+			ps.notifyError(i18n.T("settings.plugin.blockedHelp"))
 			return
 		}
 		if c != nil {
@@ -382,10 +373,47 @@ func (ps *PluginPageState) openPluginPageSheet(plug *plugin.ManagedPlugin, relPa
 	}
 	snap := ps.w.effectiveThemeSnapshot(sysDark, i18n.Locale())
 	surfaceID := "settings.help"
-	title := plug.Text(i18n.Locale(), plug.Manifest.Name) + " — " + settingsText("Help", "帮助")
+	title := plug.Text(i18n.Locale(), plug.Manifest.Name) + " — " + i18n.T("menu.help")
 	if isPreferences {
 		surfaceID = "settings.preferences"
-		title = plug.Text(i18n.Locale(), plug.Manifest.Name) + " — " + settingsText("Preferences", "偏好设置")
+		title = plug.Text(i18n.Locale(), plug.Manifest.Name) + " — " + i18n.T("settings.plugin.preferencesTitle")
+	}
+
+	var pendingMu sync.Mutex
+	pending := map[string]any{}
+	setPreference := func(key string, value any) {
+		if key != "" {
+			pendingMu.Lock()
+			pending[key] = value
+			pendingMu.Unlock()
+		}
+	}
+	preferences := func() map[string]any {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		values := ps.w.pluginPrefs.Snapshot(plug)
+		maps.Copy(values, pending)
+		return values
+	}
+	savePreferences := func() error {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		if len(pending) == 0 {
+			return nil
+		}
+		if save := ps.w.deps.SavePluginPreferences; save != nil {
+			if err := save(plug.Manifest.Identifier, pending); err != nil {
+				return err
+			}
+			ps.w.RefreshPluginPreferences(plug, pending)
+		} else {
+			ps.w.RefreshPluginPreferences(plug, pending)
+			if err := ps.w.pluginPrefs.Sync(plug); err != nil {
+				return err
+			}
+		}
+		clear(pending)
+		return nil
 	}
 
 	var host *pluginui.WebViewSurfaceHost
@@ -406,13 +434,11 @@ func (ps *PluginPageState) openPluginPageSheet(plug *plugin.ManagedPlugin, relPa
 			case "__bp_pref_set":
 				if m, ok := data.(map[string]any); ok {
 					key, _ := m["key"].(string)
-					if key != "" {
-						ps.w.pluginPrefs.SetMemory(plug, key, m["value"])
-						host.SetState("preferences", ps.w.pluginPrefs.Snapshot(plug))
-					}
+					setPreference(key, m["value"])
+					host.SetState("preferences", preferences())
 				}
 			case "__bp_pref_sync":
-				if err := ps.w.pluginPrefs.Sync(plug); err != nil {
+				if err := savePreferences(); err != nil {
 					ps.postMain(func() { ps.pageSheetErr.Set(err.Error()) })
 				}
 			}
@@ -430,15 +456,13 @@ func (ps *PluginPageState) openPluginPageSheet(plug *plugin.ManagedPlugin, relPa
 			switch req.Method {
 			case "preferences.get":
 				key, _ := params["key"].(string)
-				return ps.w.pluginPrefs.Get(plug, key, nil), nil
+				return preferences()[key], nil
 			case "preferences.set":
 				key, _ := params["key"].(string)
-				if key != "" {
-					ps.w.pluginPrefs.SetMemory(plug, key, params["value"])
-				}
+				setPreference(key, params["value"])
 				return true, nil
 			case "preferences.sync":
-				return true, ps.w.pluginPrefs.Sync(plug)
+				return true, savePreferences()
 			default:
 				return nil, fmt.Errorf("unsupported RPC method %q", req.Method)
 			}
@@ -450,7 +474,7 @@ func (ps *PluginPageState) openPluginPageSheet(plug *plugin.ManagedPlugin, relPa
 
 	loadErr := host.LoadFile(relPath)
 	if isPreferences {
-		prefsSnap := ps.w.pluginPrefs.Snapshot(plug)
+		prefsSnap := preferences()
 		host.SetState("preferences", prefsSnap)
 		_ = host.PostMessage("__bp_prefs_hydrate", prefsSnap)
 	}
@@ -465,7 +489,7 @@ func (ps *PluginPageState) openPluginPageSheet(plug *plugin.ManagedPlugin, relPa
 			if st := host.State(); st.Mounted {
 				// Re-hydrate preferences after native page bind.
 				if isPreferences {
-					_ = host.PostMessage("__bp_prefs_hydrate", ps.w.pluginPrefs.Snapshot(plug))
+					_ = host.PostMessage("__bp_prefs_hydrate", preferences())
 				}
 			}
 		} else {
@@ -511,9 +535,10 @@ func (ps *PluginPageState) closePluginPageSheet() {
 }
 
 func (w *SettingsWindow) renderPluginModals(colors func() kubaiColors) {
-	w.renderPluginDialog(colors)
+	protected := builtinSettingsColors(colors)
+	w.renderPluginDialog(protected)
 	w.renderPluginPageSheetDialog(colors)
-	w.renderPermissionDiffDialog(colors)
+	w.renderPermissionDiffDialog(protected)
 }
 
 func (w *SettingsWindow) renderPluginPageSheetDialog(colors func() kubaiColors) {
@@ -528,7 +553,7 @@ func (w *SettingsWindow) renderPluginPageSheetDialog(colors func() kubaiColors) 
 			return fmt.Sprintf("%s · %s", ps.pageSheetPlugin.Get(), ps.pageSheetPath.Get())
 		},
 		ShowClose:  true,
-		CloseLabel: settingsText("Close Plugin Page", "关闭插件页面"),
+		CloseLabel: i18n.T("settings.plugin.closePage"),
 		OnClose:    func() { ps.closePluginPageSheet() },
 		Width:      660,
 		Body: func() {
@@ -554,10 +579,7 @@ func (w *SettingsWindow) renderPluginPageSheetDialog(colors func() kubaiColors) 
 							ui.Badge("window.beeplayer.preferences").Style(kubaiCompactBadgeStyle(colors, "positive"))
 						}
 					})
-					ui.Text(settingsText(
-						"Sandboxed plugin WebView surface ready with live Kubai CSS design tokens.",
-						"沙盒插件 WebView 页面已就绪，并已注入实时 Kubai CSS 设计令牌。",
-					)).Style(
+					ui.Text(i18n.T("settings.plugin.webReady")).Style(
 						s.FontSize(12.5),
 						s.LineHeight(1.48),
 						s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
@@ -569,26 +591,82 @@ func (w *SettingsWindow) renderPluginPageSheetDialog(colors func() kubaiColors) 
 }
 
 // ---------------------------------------------------------------------------
-// Tiered Permission Upgrade Diff Modal (L2/L4 approval)
+// Interactive permission review for development reloads. Package changes
+// use the same scope renderer in the digest-bound installation preview.
 // ---------------------------------------------------------------------------
 
-// ReviewUpgradePermissions checks whether upgrading from oldPerms to newPerms adds
-// elevated L2 or L4 permissions. When added L2/L4 permissions exist, it opens the
-// approval modal and defers onApprove until the user approves; otherwise it invokes
-// onApprove immediately and returns false.
-func (ps *PluginPageState) ReviewUpgradePermissions(pluginID string, oldPerms, newPerms []string, onApprove func()) bool {
+func (ps *PluginPageState) ReviewUpgradePermissions(id string, oldPerms, newPerms []string, onApprove func()) bool {
 	diff := plugin.DiffPermissions(oldPerms, newPerms)
-	if len(diff.AddedL2) == 0 && len(diff.AddedL4) == 0 {
+	if len(diff.Added) == 0 {
 		if onApprove != nil {
 			onApprove()
 		}
 		return false
 	}
-	ps.permDiffPluginID.Set(pluginID)
-	ps.permDiffResult.Set(diff)
-	ps.permDiffOnApprove = onApprove
-	ps.permDiffOpen.Set(true)
+	ps.beginPermissionReview(id, diff, nil, onApprove, nil)
 	return true
+}
+
+// ConfirmPermissionChange must run off the UI thread, with no manager lock held.
+// A closed window, parallel prompt or timeout never grants access.
+func (ps *PluginPageState) ConfirmPermissionChange(id string, diff plugin.PermissionDiff, domains ...string) bool {
+	if len(domains) == 0 {
+		domains = diff.AddedDomains
+	}
+	if len(diff.Added)+len(domains) == 0 {
+		return true
+	}
+	result := make(chan bool, 1)
+	deadline := time.Now().Add(2 * time.Minute)
+	if !ps.w.postMainAsync(func() {
+		if time.Now().After(deadline) || ps.permDiffOpen.Peek() {
+			result <- false
+			return
+		}
+		ps.beginPermissionReview(id, diff, domains, func() { result <- true }, func() { result <- false })
+		ps.permDiffRequest = result
+	}) {
+		return false
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case granted := <-result:
+		return granted
+	case <-timer.C:
+		ps.w.postMainAsync(func() {
+			if ps.permDiffRequest == result {
+				ps.finishPermissionReview(false)
+			}
+		})
+		return false
+	}
+}
+
+func (ps *PluginPageState) beginPermissionReview(id string, diff plugin.PermissionDiff, domains []string, onApprove, onCancel func()) {
+	if ps.permDiffOpen.Peek() {
+		ps.finishPermissionReview(false)
+	}
+	ps.permDiffPluginID.Set(id)
+	ps.permDiffResult.Set(diff)
+	ps.permDiffDomains.Set(slices.Clone(domains))
+	ps.permDiffOnApprove = onApprove
+	ps.permDiffOnCancel = onCancel
+	ps.permDiffOpen.Set(true)
+}
+
+func (ps *PluginPageState) finishPermissionReview(approved bool) {
+	callback := ps.permDiffOnCancel
+	if approved {
+		callback = ps.permDiffOnApprove
+	}
+	ps.permDiffOnApprove = nil
+	ps.permDiffOnCancel = nil
+	ps.permDiffRequest = nil
+	ps.permDiffOpen.Set(false)
+	if callback != nil {
+		callback()
+	}
 }
 
 func (w *SettingsWindow) renderPermissionDiffDialog(colors func() kubaiColors) {
@@ -596,57 +674,17 @@ func (w *SettingsWindow) renderPermissionDiffDialog(colors func() kubaiColors) {
 	studioColors := func() studio.Colors { return toStudioColors(colors()) }
 	studio.ModalDialog(ps.permDiffOpen, studioColors, studio.DialogOptions{
 		Label: "Permission Upgrade Approval",
-		Title: settingsText("Permission Changes Require Approval", "升级权限变更确认"),
-		SubtitleFn: func() string {
-			return fmt.Sprintf("%s (%s)",
-				settingsText("This update requests new elevated permissions:", "此更新请求新增以下高风险权限："),
-				ps.permDiffPluginID.Get(),
-			)
-		},
-		ShowClose: true,
-		Width:     480,
-		OnClose: func() {
-			ps.permDiffOnApprove = nil
-			ps.permDiffOpen.Set(false)
-		},
+		Title: pluginMessage("newAccess"), SubtitleFn: func() string { return ps.dependencyName(ps.permDiffPluginID.Get()) },
+		ShowClose: true, ScrollBody: true, Width: 480,
+		OnClose: func() { ps.finishPermissionReview(false) },
 		Body: func() {
 			ui.Dynamic(func() {
-				diff := ps.permDiffResult.Get()
-				studio.SoftCard("", studioColors, s.Of(s.Padding(14, 16), s.Gap(10)), func() {
-					renderPermList := func(perms []string, level plugin.PermissionLevel) {
-						for _, p := range perms {
-							spec, _ := plugin.LookupPermission(p)
-							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-								ui.Badge(fmt.Sprintf("%s · L%d", p, level)).
-									Style(kubaiCompactBadgeStyle(colors, permissionTone(level)), s.NoShrink(true))
-								ui.Text(spec.Description).Style(
-									s.Grow(1),
-									s.MinWidth(0),
-									s.FontSize(12),
-									s.LineHeight(1.4),
-									s.Dynamic(func() s.Attr { return s.TextColor(colors().textSecondary) }),
-								)
-							})
-						}
-					}
-					renderPermList(diff.AddedL4, plugin.L4)
-					renderPermList(diff.AddedL2, plugin.L2)
-				})
+				renderPermissionScope(&renderCtx{colors: colors}, ps.permDiffResult.Get().Added, ps.permDiffDomains.Get())
 			})
 		},
 		Footer: func() {
-			studio.Button(settingsText("Cancel", "取消"), studio.ButtonSecondary, studioColors, func() {
-				ps.permDiffOnApprove = nil
-				ps.permDiffOpen.Set(false)
-			}).Label(settingsText("Cancel Permission Upgrade", "取消权限升级"))
-			studio.Button(settingsText("Approve & Continue", "授权并继续"), studio.ButtonPrimary, studioColors, func() {
-				cb := ps.permDiffOnApprove
-				ps.permDiffOnApprove = nil
-				ps.permDiffOpen.Set(false)
-				if cb != nil {
-					cb()
-				}
-			}).Label(settingsText("Approve Permission Upgrade", "授权并继续升级"))
+			studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, studioColors, func() { ps.finishPermissionReview(false) })
+			studio.Button(pluginMessage("allowUpdate"), studio.ButtonPrimary, studioColors, func() { ps.finishPermissionReview(true) })
 		},
 	})
 }
@@ -662,7 +700,7 @@ func (w *SettingsWindow) renderPluginDeveloperAndSlotsSection(rc *renderCtx) {
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(settingsSectionTitleGap)).Children(func() {
 		ui.Box().Style(s.Width(s.Fill), pluginSectionHeaderPad(rc)).Children(func() {
-			renderPluginSectionHeading(rc, settingsText("Developer & System", "开发者与系统"))
+			renderPluginSectionHeading(rc, i18n.T("settings.plugin.developerSystem"))
 		})
 
 		renderPluginCardContainer(rc, "Developer & System Card", func() {
@@ -674,15 +712,16 @@ func (w *SettingsWindow) renderPluginDeveloperAndSlotsSection(rc *renderCtx) {
 					devItem.Render(&cardRC)
 				})
 
-				ui.Box().Style(s.Width(s.Fill), s.Padding(0, 16)).Children(func() {
+				cardPadX := rc.cardPadX()
+				ui.Box().Style(s.Width(s.Fill), s.Padding(0, cardPadX)).Children(func() {
 					ui.Divider().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
 						return s.Background(pluginHairlineBg(rc))
 					}))
 				})
 
 				// Row 2: Modified & Conflicting UI Slots
-				ui.Column().Role(ui.RoleNone).Label("UI Slots Overrides Card").Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(10)).Children(func() {
-					ui.Text(settingsText("Modified & Conflicting UI Slots", "已修改与冲突的 UI 槽位")).Style(
+				ui.Column().Role(ui.RoleNone).Label("UI Slots Overrides Card").Style(s.Width(s.Fill), s.Padding(14, cardPadX), s.Gap(10)).Children(func() {
+					ui.Text(i18n.T("settings.plugin.modifiedSlots")).Style(
 						s.FontSize(13),
 						s.FontWeight(s.Semibold),
 						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
@@ -690,23 +729,20 @@ func (w *SettingsWindow) renderPluginDeveloperAndSlotsSection(rc *renderCtx) {
 					w.renderUISlotsOverridesBody(rc)
 				})
 
-				ui.Box().Style(s.Width(s.Fill), s.Padding(0, 16)).Children(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Padding(0, cardPadX)).Children(func() {
 					ui.Divider().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
 						return s.Background(pluginHairlineBg(rc))
 					}))
 				})
 
 				// Row 3: Protected Chrome summary
-				ui.Column().Role(ui.RoleNone).Label("Protected Chrome Card").Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(8)).Children(func() {
-					ui.Text(settingsText("Protected Chrome", "受保护界面区域")).Style(
+				ui.Column().Role(ui.RoleNone).Label("Protected Chrome Card").Style(s.Width(s.Fill), s.Padding(14, cardPadX), s.Gap(8)).Children(func() {
+					ui.Text(i18n.T("settings.plugin.protectedChrome")).Style(
 						s.FontSize(13),
 						s.FontWeight(s.Semibold),
 						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
 					)
-					ui.Text(settingsText(
-						"These system UI anchors and pages are permanently protected and cannot be hidden, reordered, or replaced by any plugin.",
-						"以下系统核心界面受永久保护，任何插件均无法隐藏、重排或替换。",
-					)).Style(
+					ui.Text(i18n.T("settings.plugin.protectedDesc")).Style(
 						s.FontSize(12),
 						s.LineHeight(1.45),
 						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
@@ -718,7 +754,7 @@ func (w *SettingsWindow) renderPluginDeveloperAndSlotsSection(rc *renderCtx) {
 							pluginui.SlotProtectedPermissionDialog,
 							pluginui.SlotProtectedPluginDevTool,
 						} {
-							ui.Badge(slotID+" · "+settingsText("Protected", "受保护")).
+							ui.Badge(slotID+" · "+i18n.T("settings.plugin.protected")).
 								Label("Protected Chrome "+slotID).
 								Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Height(20), s.FontSize(10.5))
 						}
@@ -735,7 +771,7 @@ func (w *SettingsWindow) renderUISlotsOverridesBody(rc *renderCtx) {
 			_ = w.slotsRev.Get()
 		}
 		if w.deps.PluginSlots == nil {
-			ui.Text(settingsText("UI slot registry is unavailable.", "UI 槽位注册表不可用。")).Style(
+			ui.Text(i18n.T("settings.plugin.noRegistry")).Style(
 				s.FontSize(12),
 				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
 			)
@@ -762,10 +798,7 @@ func (w *SettingsWindow) renderUISlotsOverridesBody(rc *renderCtx) {
 		slices.Sort(slotIDs)
 
 		if len(slotIDs) == 0 {
-			ui.Text(settingsText(
-				"No UI slots have been modified or overridden by plugins yet.",
-				"当前尚无插件修改或覆盖任何 UI 槽位。",
-			)).Style(
+			ui.Text(i18n.T("settings.plugin.noOverrides")).Style(
 				s.FontSize(12),
 				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
 			)
@@ -819,16 +852,16 @@ func (w *SettingsWindow) renderUISlotsOverridesBody(rc *renderCtx) {
 								ui.Badge(spec.Window).Style(kubaiCompactBadgeStyle(rc.sc, ""))
 							}
 							if hasConflict && len(conflict.Contenders) > 1 {
-								ui.Badge(settingsText("Conflict", "冲突")).Style(kubaiCompactBadgeStyle(rc.sc, "warning"))
+								ui.Badge(i18n.T("settings.plugin.conflict")).Style(kubaiCompactBadgeStyle(rc.sc, "warning"))
 							}
 							if hasOverride {
-								ui.Badge(settingsText("Overridden", "已手动指定")).Style(kubaiCompactBadgeStyle(rc.sc, "brand"))
+								ui.Badge(i18n.T("settings.plugin.overridden")).Style(kubaiCompactBadgeStyle(rc.sc, "brand"))
 							}
 						})
 
 						if isExclusive {
-							ui.Button(settingsText("Restore Default", "恢复默认")).
-								Label(settingsText("Restore Default "+slotID, "恢复默认 "+slotID)).
+							ui.Button(i18n.T("settings.plugin.restoreDefault")).
+								Label(i18n.Tf("settings.plugin.restoreNamed", map[string]any{"name": slotID})).
 								Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
 								Disabled(func() bool { return !hasOverride }).
 								OnClick(func() {
@@ -848,7 +881,7 @@ func (w *SettingsWindow) renderUISlotsOverridesBody(rc *renderCtx) {
 					// Exclusive replace winner switcher
 					if isExclusive {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-							ui.Text(settingsText("Active Winner:", "当前生效:")).Style(
+							ui.Text(i18n.T("settings.plugin.winner")).Style(
 								s.FontSize(12),
 								s.FontWeight(s.Medium),
 								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
@@ -862,7 +895,7 @@ func (w *SettingsWindow) renderUISlotsOverridesBody(rc *renderCtx) {
 								candidate := ch
 								btnText := candidate
 								if candidate == "builtin" {
-									btnText = settingsText("BeePlayer Built-in", "BeePlayer 原生")
+									btnText = i18n.T("settings.plugin.builtInUI")
 								}
 								isSelected := activeWinner == candidate
 								btn := ui.Button(btnText).
@@ -925,8 +958,47 @@ func (w *SettingsWindow) schemaPageID(pluginID string) string {
 	return ""
 }
 
+func stripItemIcons(items []*Item) {
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		it.Icon = ""
+		stripItemIcons(it.Children)
+	}
+}
+
+func stripPageItemIcons(p *Page) *Page {
+	if p == nil {
+		return nil
+	}
+	for _, sec := range p.Sections {
+		if sec != nil {
+			stripItemIcons(sec.Items)
+		}
+	}
+	return p
+}
+
+func (w *SettingsWindow) pluginPageIconImage(p *plugin.ManagedPlugin) image.Image {
+	if p == nil {
+		return nil
+	}
+	if img := p.IconImage(); img != nil {
+		return img
+	}
+	if w.pluginState != nil {
+		for _, entry := range w.pluginState.storeEntries.Peek() {
+			if entry.ID == p.Manifest.Identifier {
+				return installedPluginIcon(p, &entry)
+			}
+		}
+	}
+	return nil
+}
+
 func pluginSettingsGroup(loc string) string {
-	return settingsTextFor(loc, "Plugin Settings", "插件设置")
+	return i18n.In(loc, "settings.plugin.settingsGroup")
 }
 
 func (w *SettingsWindow) buildPluginSchemaPages(loc string, used map[string]*Page) []*Page {
@@ -940,7 +1012,13 @@ func (w *SettingsWindow) buildPluginSchemaPages(loc string, used map[string]*Pag
 
 	var out []*Page
 	for _, p := range plugins {
-		if p == nil || !p.Enabled || p.Manifest.SettingsSchema == nil {
+		if !hasPluginSettingsPage(p) {
+			continue
+		}
+		if providerID, keyed := p.ProviderInfo(); keyed {
+			page := w.providerSettingsPage(p, providerID, loc, used)
+			used[page.ID] = page
+			out = append(out, page)
 			continue
 		}
 		plug := p
@@ -972,6 +1050,7 @@ func (w *SettingsWindow) buildPluginSchemaPages(loc string, used map[string]*Pag
 				schemaItem.Title = text(schemaItem.Title)
 				schemaItem.Description = text(schemaItem.Description)
 				schemaItem.Placeholder = text(schemaItem.Placeholder)
+				schemaItem.LinkLabel = text(schemaItem.LinkLabel)
 				if compiled := w.compileSchemaItem(plug, pageID, schemaItem, loc); compiled != nil {
 					items = append(items, compiled)
 				}
@@ -988,6 +1067,7 @@ func (w *SettingsWindow) buildPluginSchemaPages(loc string, used map[string]*Pag
 			ID:             pageID,
 			Title:          title,
 			Icon:           icon,
+			IconImage:      w.pluginPageIconImage(plug),
 			Group:          group,
 			Sections:       sections,
 		}
@@ -1015,6 +1095,24 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 	}
 
 	switch item.Type {
+	case "note":
+		it.PrefKey = ""
+		var link func(*renderCtx)
+		target := strings.TrimSpace(item.LinkURL)
+		if u, err := url.Parse(target); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil && ui.SafeToOpen(target) {
+			label := item.LinkLabel
+			if label == "" {
+				label = target
+			}
+			link = func(rc *renderCtx) {
+				c := ui.Current()
+				ui.Button(label).Role(ui.RoleLink).Tooltip(target).
+					Style(kubaiCompactSecondaryBtnStyle(rc.sc), s.AlignSelf(s.Start)).
+					OnClick(func() { c.OpenURL(target) })
+			}
+		}
+		it.Render = func(rc *renderCtx) { renderSettingsBlock(rc, it, link) }
+
 	case "toggle":
 		defVal, _ := item.Default.(bool)
 		it.Render = func(rc *renderCtx) {
@@ -1028,7 +1126,7 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				},
 				nil,
 			)
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				settingsSwitch(rc, sig, "").Label(title)
 			})
 		}
@@ -1046,7 +1144,7 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				func() float64 { return toFloatOr(w.pluginPrefs.Get(plug, item.Key, defNum), defNum) },
 				nil,
 			)
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				ui.Badge(func() string {
 					v := sig.Get()
 					if useInt {
@@ -1054,7 +1152,7 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 					}
 					return fmt.Sprintf("%.1f", v)
 				}).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(34))
-				sl := settingsSlider(rc, sig, minVal, maxVal, step)
+				sl := settingsSlider(rc, prefKey, sig, minVal, maxVal, step)
 				if rc.isCompact() {
 					sl.Label(title).Style(s.Grow(1), s.MinWidth(0))
 				} else {
@@ -1079,7 +1177,7 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				func() float64 { return toFloatOr(w.pluginPrefs.Get(plug, item.Key, defNum), defNum) },
 				nil,
 			)
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				ui.NumberInput(sig, minVal, maxVal, step, ui.NumberInputOptions{KeepPrecision: keepPrec}).
 					Label(title).
 					Style(s.Height(30), s.FontFeatures("tnum"))
@@ -1141,7 +1239,7 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 					return rawVal
 				},
 			)
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				sel := settingsSelectNamed(rc, sig, values, func(v string) string {
 					if l, ok := labels[v]; ok {
 						return l
@@ -1166,7 +1264,7 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				},
 				nil,
 			)
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				inp := ui.TextInput(sig).
 					Placeholder(item.Placeholder).
 					Label(title)
@@ -1190,7 +1288,7 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 			}, nil)
 			draft := ui.NewSignal(saved.Peek())
 			ui.Watch(saved.Get, func(value, _ string) { draft.Set(value) })
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				ui.Column().Style(s.MinWidth(0), s.Gap(8), s.Dynamic(func() s.Attr {
 					if rc.isCompact() {
 						return s.Width(s.Fill)
@@ -1198,8 +1296,8 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 					return s.Width(340)
 				})).Children(func() {
 					ui.TextArea(draft).Label(title).Style(kubaiInputStyle(rc.sc), s.Width(s.Fill), s.Height(180))
-					ui.Button(settingsTextFor(loc, "Save", "保存")).
-						Label(settingsTextFor(loc, "Save "+title, "保存 "+title)).
+					ui.Button(i18n.In(loc, "common.save")).
+						Label(i18n.In(loc, "settings.plugin.saveNamed", map[string]any{"name": title})).
 						Style(kubaiCompactPrimaryBtnStyle(rc.sc)).
 						Disabled(func() bool { return draft.Get() == saved.Get() }).
 						OnClick(func() { saved.Set(draft.Peek()) })
@@ -1210,14 +1308,30 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 	case "secret":
 		secretKey := "plugin:" + plug.Manifest.Identifier + ":" + item.Key
 		it.Render = func(rc *renderCtx) {
+			var disposed atomic.Bool
+			ui.OnCleanup(func() { disposed.Store(true) })
 			initVal := ""
-			if w.deps.Secrets != nil {
+			asyncSecrets := w.shouldLoadSecretsAsync()
+			if w.deps.Secrets != nil && !asyncSecrets {
 				if b, err := w.deps.Secrets.Get(secretKey); err == nil {
 					initVal = string(b)
 				}
 			}
 			sig := ui.NewSignal(initVal)
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			if w.deps.Secrets != nil && asyncSecrets {
+				secrets := w.deps.Secrets
+				go func() {
+					if b, err := secrets.Get(secretKey); err == nil {
+						val := string(b)
+						w.postMainAsync(func() {
+							if !disposed.Load() && sig.Peek() == "" {
+								sig.Set(val)
+							}
+						})
+					}
+				}()
+			}
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				inp := ui.TextInput(sig).
 					Password(true).
 					Placeholder(item.Placeholder).
@@ -1227,28 +1341,42 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				} else {
 					inp.Style(s.Width(176), kubaiInputStyle(rc.sc))
 				}
-				ui.Button(settingsTextFor(loc, "Save", "保存")).
-					Label(settingsTextFor(loc, "Save "+title, "保存 "+title)).
+				ui.Button(i18n.In(loc, "common.save")).
+					Label(i18n.In(loc, "settings.plugin.saveNamed", map[string]any{"name": title})).
 					Style(kubaiCompactPrimaryBtnStyle(rc.sc)).
 					OnClick(func() {
 						if w.deps.Secrets == nil {
 							return
 						}
 						val := strings.TrimSpace(sig.Peek())
-						if val == "" {
-							_ = w.deps.Secrets.Delete(secretKey)
-						} else {
-							_ = w.deps.Secrets.Set(secretKey, []byte(val))
+						secrets := w.deps.Secrets
+						run := func() {
+							if val == "" {
+								_ = secrets.Delete(secretKey)
+							} else {
+								_ = secrets.Set(secretKey, []byte(val))
+							}
 						}
+						if w.shouldLoadSecretsAsync() {
+							go run()
+							return
+						}
+						run()
 					})
-				ui.Button(settingsTextFor(loc, "Clear", "清除")).
-					Label(settingsTextFor(loc, "Clear "+title, "清除 "+title)).
+				ui.Button(i18n.In(loc, "common.clear")).
+					Label(i18n.In(loc, "settings.plugin.clearNamed", map[string]any{"name": title})).
 					Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
 					OnClick(func() {
 						sig.Set("")
-						if w.deps.Secrets != nil {
-							_ = w.deps.Secrets.Delete(secretKey)
+						if w.deps.Secrets == nil {
+							return
 						}
+						secrets := w.deps.Secrets
+						if w.shouldLoadSecretsAsync() {
+							go func() { _ = secrets.Delete(secretKey) }()
+							return
+						}
+						_ = secrets.Delete(secretKey)
 					})
 			})
 		}
@@ -1263,7 +1391,7 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				},
 				nil,
 			)
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				inp := ui.TextInput(sig).
 					Placeholder(item.Placeholder).
 					Label(title)
@@ -1302,10 +1430,10 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 			btnLabel = title
 		}
 		if btnLabel == "" {
-			btnLabel = settingsTextFor(loc, "Run", "执行")
+			btnLabel = i18n.In(loc, "keybind.cmd.run")
 		}
 		it.Render = func(rc *renderCtx) {
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				ui.Button(btnLabel).
 					Label(btnLabel).
 					Style(kubaiSecondaryBtnStyle(rc.sc)).
@@ -1340,7 +1468,7 @@ func (w *SettingsWindow) compileSchemaItem(plug *plugin.ManagedPlugin, pageID st
 				},
 				nil,
 			)
-			renderRowShell(rc, it.Icon, title, item.Description, prefKey, func() {
+			renderRowShell(rc, "", title, item.Description, prefKey, func() {
 				ui.Box().
 					Label("Color Swatch "+title).
 					Style(
@@ -1409,11 +1537,16 @@ func (w *SettingsWindow) buildSlotSettingsPages(loc string, used map[string]*Pag
 			surfID = mut.ID
 		}
 
+		var iconImg image.Image
+		if w.deps.Plugins != nil {
+			iconImg = w.pluginPageIconImage(w.deps.Plugins.Plugin(mut.PluginID))
+		}
 		page := &Page{
-			ID:    pageID,
-			Title: title,
-			Icon:  icon,
-			Group: group,
+			ID:        pageID,
+			Title:     title,
+			Icon:      icon,
+			IconImage: iconImg,
+			Group:     group,
 			Sections: []*Section{
 				{
 					ID:        sectionID(pageID, mut.ID),
@@ -1531,7 +1664,7 @@ func (w *SettingsWindow) renderPluginSlotSurface(rc *renderCtx, pluginID, surfac
 				studioCardLightShadowAttr(rc.sc),
 				func() {
 					ui.Box().Style(s.Width(s.Fill), s.Padding(14, 16)).Children(func() {
-						ui.Text(settingsText("Waiting for plugin surface…", "正在等待插件界面渲染…")).Style(
+						ui.Text(i18n.T("settings.plugin.waiting")).Style(
 							s.FontSize(12),
 							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
 						)

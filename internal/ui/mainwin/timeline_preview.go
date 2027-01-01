@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/nexmoe/BeePlayer/internal/model"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 )
@@ -12,6 +13,7 @@ import (
 type timelinePreviewRequest struct {
 	generation uint64
 	bucket     float64
+	index      int
 	cancel     context.CancelFunc
 	thumbnail  *model.Thumbnail
 	status     components.ThumbnailPreviewStatus
@@ -57,12 +59,13 @@ func (w *MainWindow) timelineThumbnail(snap player.Snapshot, sec float64) (*mode
 		w.cancelTimelinePreview()
 		return nil, components.ThumbnailPreviewHidden
 	}
-	if thumb := w.core.Info.ThumbnailAt(sec); thumb != nil {
+	thumb, index := w.core.Info.CachedThumbnailAt(sec)
+	if thumb != nil {
 		w.cancelTimelinePreview()
 		return thumb, components.ThumbnailPreviewReady
 	}
-	if snap.IsNetworkResource {
-		if pending := w.requestTimelinePreview(snap, sec); pending != nil {
+	if index >= 0 || snap.IsNetworkResource || platform.IsMobile() {
+		if pending := w.requestTimelinePreview(snap, sec, index); pending != nil {
 			return pending.thumbnail, pending.status
 		}
 	}
@@ -75,16 +78,16 @@ func (w *MainWindow) timelineThumbnail(snap player.Snapshot, sec float64) (*mode
 	return nil, components.ThumbnailPreviewUnavailable
 }
 
-func (w *MainWindow) requestTimelinePreview(snap player.Snapshot, sec float64) *timelinePreviewRequest {
+func (w *MainWindow) requestTimelinePreview(snap player.Snapshot, sec float64, index int) *timelinePreviewRequest {
 	// Pointer movement inside one time range shares the same preview request.
 	bucket := math.Floor(sec / 2)
-	if pending := w.timelinePreview; pending != nil && pending.generation == snap.PlaybackGeneration && pending.bucket == bucket {
+	if pending := w.timelinePreview; pending != nil && pending.generation == snap.PlaybackGeneration && pending.index == index && (index >= 0 || pending.bucket == bucket) {
 		return pending
 	}
 	w.cancelTimelinePreview()
 	ctx, cancel := context.WithCancel(context.Background())
 	pending := &timelinePreviewRequest{
-		generation: snap.PlaybackGeneration, bucket: bucket, cancel: cancel,
+		generation: snap.PlaybackGeneration, bucket: bucket, index: index, cancel: cancel,
 		status: components.ThumbnailPreviewLoading,
 	}
 	w.timelinePreview = pending

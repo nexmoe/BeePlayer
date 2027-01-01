@@ -33,11 +33,11 @@ type CinemaSurfaceOptions struct {
 	Radii          [4]float32     // optional per-corner radii; overrides Radius when any corner > 0
 	UseLiquidGlass func() bool
 	IOS            func() bool // optional platform check; defaults to runtime.GOOS == "ios"
-	Interactive    bool
 	Active         func() bool
 	Accent         func() s.Color
 	Tint           s.Color // optional explicit tint override
 	FallbackBg     s.Color // optional explicit fallback fill when Liquid Glass is unavailable
+	SampleWindow   bool    // sample the MyGo scene behind an in-window popover
 	DimFactor      func() float32
 	TopSheen       bool // subtle inner top sheen for larger popovers/cards
 	Shadow         *s.BoxShadow
@@ -230,11 +230,15 @@ func ResolveCinemaGlassMaterial(opts CinemaSurfaceOptions) ui.Material {
 
 	tint = scaleColorAlpha(tint, dim)
 
+	if opts.SampleWindow {
+		return theme.PopupGlassMaterial(tint)
+	}
 	return glass.Glass{
+		Native:      true,
 		Style:       style,
 		Tint:        tint,
 		Clarity:     clarity,
-		Interactive: opts.Interactive,
+		Interactive: true,
 	}
 }
 
@@ -392,7 +396,6 @@ func CinemaGlassButton(opts CinemaGlassButtonOptions) ui.Element {
 		Radius:         opts.Radius,
 		UseLiquidGlass: opts.UseLiquidGlass,
 		IOS:            opts.IOS,
-		Interactive:    true,
 		Active:         opts.Active,
 		Accent:         opts.Accent,
 		Tint:           opts.Tint,

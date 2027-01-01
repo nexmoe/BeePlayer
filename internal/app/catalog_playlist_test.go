@@ -71,7 +71,7 @@ func TestCatalogPlaylistFromHistory(t *testing.T) {
 	if !strings.Contains(first.URL, "/South.mp4") || first.EpisodeID != key || first.Title != items[0].Title || first.Resume != 18 {
 		t.Fatalf("wrong episode, position or route: %s / %.2f", first.Title, first.Resume)
 	}
-	checkPluginE2E(t, a.Plugins.Disable(catalogTestID))
+	checkPluginE2E(t, a.Plugins.Uninstall(catalogTestID))
 	if stale, err := items[1].Resolve(ctx); err == nil {
 		stale.Close()
 		t.Fatal("inactive provider resolved another episode")

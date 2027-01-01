@@ -18,11 +18,29 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/harness"
 	"github.com/nexmoe/BeePlayer/internal/ipc"
+	"github.com/nexmoe/BeePlayer/internal/library"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
+	"github.com/nexmoe/BeePlayer/internal/subtitle"
 	"github.com/nexmoe/BeePlayer/internal/ui/welcome"
 )
+
+func startDesktopMCP(t *testing.T, a *Application) ipc.Client {
+	t.Helper()
+	sock, err := os.MkdirTemp("", "bpm-")
+	checkPluginE2E(t, err)
+	t.Cleanup(func() { a.Shutdown(); os.RemoveAll(sock) })
+	endpoint := filepath.Join(sock, "a.sock")
+	a.IPC, err = ipc.Listen(endpoint, func(_ context.Context, req ipc.OpenRequest, _ io.Reader) (ipc.Session, error) {
+		return a.openRequest(req)
+	})
+	checkPluginE2E(t, err)
+	checkPluginE2E(t, a.registerDevIPC())
+	client := ipc.Client{Endpoint: endpoint}
+	a.registerMCPHTTP(client)
+	return client
+}
 
 // Surface: Streamable HTTP, authenticated desktop IPC, SQLite and JS.
 func TestDesktopMCP(t *testing.T) {
@@ -42,18 +60,9 @@ func TestDesktopMCP(t *testing.T) {
  list:(path,ctx)=>ctx.preview && ctx.config?.onlyPreview==="yes"?[{name:"First",path:"first",isDir:true},{name:"Next",path:"second",isDir:true}]:[{name:"Station",path:"station",categories:["live"],filters:{group:["News"]},mediaKind:"video",artworkUrl:"https://example.org/logo.png?secret=abc",live:true}],
  stat:path=>({path}),resolveStream:()=>({direct:true,url:"https://example.org/private/stream?secret=abc",headers:{"Authorization":"sensitive"}})});`)
 		a := v2App(t, dir, id)
-		sock, err := os.MkdirTemp("", "bpm-")
-		checkPluginE2E(t, err)
-		defer func() { a.Shutdown(); os.RemoveAll(sock) }()
-		endpoint := filepath.Join(sock, "a.sock")
-		a.IPC, err = ipc.Listen(endpoint, func(_ context.Context, req ipc.OpenRequest, _ io.Reader) (ipc.Session, error) {
-			return a.openRequest(req)
-		})
-		checkPluginE2E(t, err)
-		checkPluginE2E(t, a.registerDevIPC())
 		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 		defer cancel()
-		a.registerMCPHTTP(ipc.Client{Endpoint: endpoint})
+		client := startDesktopMCP(t, a)
 		url, authorization := a.mcpHTTPConnection()
 		if url == "" || authorization == "" {
 			t.Fatal("MCP should listen by default")
@@ -172,11 +181,78 @@ func TestDesktopMCP(t *testing.T) {
 		call(t, "source_scan", args{"sourceId": src.ID, "path": "movies"}, `"visited":1`)
 		call(t, "library_search", args{"query": "Feature"}, `"kind":"movie"`)
 		call(t, "library_search", args{"query": "Station"}, `"hasArtwork":true`)
+		if result := rpc(t, "tools/list", nil); !strings.Contains(result, `"name":"media_links"`) {
+			t.Fatal("media_links is missing from the MCP catalog")
+		}
 		file, err := a.LibraryDB.FindMediaFile(ctx, src.ID, "station")
 		checkPluginE2E(t, err)
+		item, err := a.LibraryDB.GetMediaItem(ctx, file.ItemID)
+		checkPluginE2E(t, err)
+		item.OriginalTitle = "City & News"
+		checkPluginE2E(t, a.LibraryDB.PutMediaItem(ctx, item))
+		response := rpc(t, "tools/call", args{"name": "media_links", "arguments": args{"queries": []string{"Station", "人生切割术", "Sta", "City & News"}}})
+		var links struct {
+			Result struct {
+				IsError           bool
+				StructuredContent struct {
+					Results []struct {
+						Query, SearchURL string
+						Matches          []struct{ DetailURL string }
+					}
+				}
+			}
+		}
+		checkPluginE2E(t, json.Unmarshal([]byte(response), &links))
+		results := links.Result.StructuredContent.Results
+		wantDetail := (model.MediaLink{ItemID: file.ItemID}).URL()
+		if links.Result.IsError || len(results) != 4 ||
+			results[0].SearchURL != "beeplayer://search?q=Station" || len(results[0].Matches) != 1 || results[0].Matches[0].DetailURL != wantDetail ||
+			results[1].Query != "人生切割术" || results[1].SearchURL != "beeplayer://search?q=%E4%BA%BA%E7%94%9F%E5%88%87%E5%89%B2%E6%9C%AF" || len(results[1].Matches) != 0 ||
+			results[2].Query != "Sta" || len(results[2].Matches) != 0 ||
+			results[3].SearchURL != "beeplayer://search?q=City+%26+News" || len(results[3].Matches) != 1 || results[3].Matches[0].DetailURL != wantDetail {
+			t.Fatalf("unexpected batch of media links: %s", response)
+		}
 		call(t, "library_get", args{"itemId": file.ItemID}, `"live":true`)
 		call(t, "library_get", args{"itemId": file.ItemID}, `"runtimeSec":123`)
 		call(t, "library_get", args{"itemId": file.ItemID}, `"values":["News"]`)
+		call(t, "media_search", args{"titles": []args{{"title": "城市新闻", "aliases": []string{"City & News"}}}, "sourceIds": []string{src.ID}}, `"match":"exact"`)
+		for range 2 {
+			call(t, "library_set_state", args{"itemId": file.ItemID, "favorite": true}, `"favorite":true`)
+		}
+		call(t, "library_list", args{"favorite": true, "kind": "video", "genre": "daily", "maxRuntimeMin": 5}, `"title":"Station"`)
+
+		checkPluginE2E(t, a.LibraryDB.PutMediaItem(ctx, library.MediaItem{ID: "series", Kind: "series", Title: "Alpha Series"}))
+		for _, episode := range []library.Episode{
+			{ID: "pilot", SeriesID: "series", SeasonNum: 1, EpisodeNum: 1, Title: "Pilot"},
+			{ID: "finale", SeriesID: "series", SeasonNum: 2, EpisodeNum: 3, Title: "Finale"},
+		} {
+			checkPluginE2E(t, a.LibraryDB.PutEpisode(ctx, episode))
+			checkPluginE2E(t, a.LibraryDB.PutMediaFile(ctx, library.MediaFile{
+				ID: "file-" + episode.ID, ItemID: "series", EpisodeID: episode.ID,
+				SourceID: src.ID, Path: episode.ID, DurationSec: 120,
+			}))
+		}
+		call(t, "library_get", args{"itemId": "series", "season": 2, "limit": 1}, `"title":"Finale"`)
+		call(t, "library_set_state", args{"itemId": "series", "season": 2, "watched": true}, `"episodeIds":["finale"]`)
+		call(t, "library_get", args{"itemId": "series", "season": 2}, `"watched":true`)
+		if response := rpc(t, "tools/call", args{"name": "library_play", "arguments": args{"itemId": file.ItemID, "episodeId": "finale"}}); !strings.Contains(response, "episode does not belong") || !strings.Contains(response, `"isError":true`) {
+			t.Fatalf("accepted an episode from another series: %s", response)
+		}
+		call(t, "cast_status", nil, `"state":"stopped"`)
+		started := rpc(t, "tools/call", args{"name": "source_scan_start", "arguments": args{"sourceId": src.ID, "path": "movies"}})
+		var scan struct {
+			Result struct {
+				StructuredContent struct{ ScanID string }
+			}
+		}
+		checkPluginE2E(t, json.Unmarshal([]byte(started), &scan))
+		if scan.Result.StructuredContent.ScanID == "" {
+			t.Fatalf("scan did not return an ID: %s", started)
+		}
+		waitForPlugin(t, "background source scan", func() bool {
+			response := rpc(t, "tools/call", args{"name": "source_scan_status", "arguments": args{"scanId": scan.Result.StructuredContent.ScanID}})
+			return strings.Contains(response, `"state":"completed"`)
+		})
 		call(t, "player_list", nil, `"players":[]`)
 		call(t, "downloads_list", nil, `"downloads":[]`)
 		t.Run("user opens a local WAV and the agent controls the active player", func(t *testing.T) {
@@ -191,12 +267,84 @@ func TestDesktopMCP(t *testing.T) {
 			waitForPlayback(t, c, func(s player.Snapshot) bool { return s.State == model.StatePlaying })
 			call(t, "player_control", args{"action": "pause", "player": c.Label()}, `"ok":true`)
 			waitForPlayback(t, c, func(s player.Snapshot) bool { return s.State == model.StatePaused })
+			call(t, "get_player_state", args{"player": c.Label()}, `"subtitleDelaySec":`)
+			call(t, "control_player_tracks", args{"player": c.Label(), "action": "delay", "kind": "subtitle", "value": -0.25}, `"ok":true`)
+			waitForPlayback(t, c, func(s player.Snapshot) bool { return s.SubDelay == -0.25 })
 			// Then state and speed are readable from the running player.
 			call(t, "player_control", args{"action": "speed", "value": 1.5}, `"ok":true`)
 			waitForPlayback(t, c, func(s player.Snapshot) bool { return s.Speed == 1.5 })
+			call(t, "player_control", args{"action": "volume", "value": 35}, `"ok":true`)
+			call(t, "player_tracks", nil, `"audio":[{`)
+			call(t, "player_playlist_edit", args{"action": "append", "itemIds": []string{file.ItemID}}, `"added":1`)
+			waitForPlayback(t, c, func(s player.Snapshot) bool { return len(s.Playlist) == 2 })
+			call(t, "player_playlist", nil, `"title":"Station"`)
+			call(t, "player_playlist_edit", args{"action": "remove", "index": 1}, `"ok":true`)
 			call(t, "player_list", nil, `"speed":1.5`)
 			call(t, "player_network", args{"player": c.Label()}, `"network":false`)
 			call(t, "player_network", nil, `"stalls":0`)
+			call(t, "player_control", args{"action": "stop"}, `"ok":true`)
+		})
+		t.Run("user searches and loads a subtitle, reads dialogue and exports a clip over MCP", func(t *testing.T) {
+			ffmpeg, err := exec.LookPath("ffmpeg")
+			if err != nil {
+				t.Skip("FFmpeg unavailable")
+			}
+			folder := t.TempDir()
+			useBundledLibMPV(t)
+			configureV2Player(t, a)
+			clip := filepath.Join(folder, "Source.2024.mp4")
+			cmd := exec.CommandContext(ctx, ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=24:duration=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", clip)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatal(err, string(out))
+			}
+			checkPluginE2E(t, a.Config.Set(config.KeyRecordVideoFolder, folder))
+			fixture := subtitle.PluginProvider{PluginID: "test", ProviderID: "captions", DisplayName: "Fixture captions",
+				OnSearch: func(_ context.Context, req subtitle.SearchRequest) ([]subtitle.Candidate, error) {
+					if req.Title != "Source" || req.Year != 2024 {
+						return nil, errors.New("expected inferred title and year")
+					}
+					return []subtitle.Candidate{{ID: "provider-secret-id", Name: "Source.2024.en.srt", Title: "Source", Year: 2024, Language: "en"}}, nil
+				},
+				OnDownload: func(_ context.Context, candidate subtitle.Candidate) ([]subtitle.DownloadedFile, error) {
+					if candidate.ID != "provider-secret-id" {
+						return nil, errors.New("unknown fixture candidate")
+					}
+					return []subtitle.DownloadedFile{{Name: candidate.Name, Data: []byte("1\n00:00:00,000 --> 00:00:03,000\nThe blue key.\n")}}, nil
+				},
+			}
+			checkPluginE2E(t, a.Subtitles.RegisterPluginProvider(fixture))
+			t.Cleanup(func() { a.Subtitles.UnregisterPluginProvider(fixture.ID()) })
+			checkPluginE2E(t, a.Config.Set(config.KeyOnlineSubProviders, []string{fixture.ID()}))
+			checkPluginE2E(t, a.Config.Set(config.KeyAutoSearchOnlineSub, false))
+			call(t, "player_open", args{"path": clip}, `"ok":true`)
+			core := a.Players.Active()
+			waitForPlayback(t, core, func(s player.Snapshot) bool { return s.State == model.StatePlaying && s.Duration > 5 })
+			response := rpc(t, "tools/call", args{"name": "player_subtitle_search", "arguments": args{"languages": []string{"en"}}})
+			var search struct {
+				Result struct {
+					StructuredContent struct {
+						Player     string
+						Candidates []struct{ ID string }
+					}
+				}
+			}
+			checkPluginE2E(t, json.Unmarshal([]byte(response), &search))
+			found := search.Result.StructuredContent
+			if found.Player != core.Label() || len(found.Candidates) != 1 || found.Candidates[0].ID == "" ||
+				strings.Contains(response, "provider-secret-id") || strings.Contains(response, folder) || len(core.Info.Snapshot().SubTracks) != 0 {
+				t.Fatalf("unexpected subtitle search output or playback change: %s", response)
+			}
+			call(t, "player_subtitle_apply", args{"player": found.Player, "candidateId": found.Candidates[0].ID}, `"slot":"primary"`)
+			waitForPlayback(t, core, func(s player.Snapshot) bool { return s.SID > 0 })
+			call(t, "player_transcripts", nil, `"key":"sub:`)
+			call(t, "player_transcript", args{"query": "blue key"}, "The blue key.")
+			call(t, "player_capture", args{"seconds": 1, "width": 160}, `"mimeType":"image/png"`)
+			call(t, "player_clip", args{"startSec": 1, "endSec": 3}, `"path":`)
+			matches, err := filepath.Glob(filepath.Join(folder, "BeePlayer-Clip-*", "clip.mp4"))
+			checkPluginE2E(t, err)
+			if len(matches) != 1 {
+				t.Fatalf("expected one exported clip, got %v", matches)
+			}
 			call(t, "player_control", args{"action": "stop"}, `"ok":true`)
 		})
 		t.Run("user limits one active HLS stream through MCP without exposing the signed URL", func(t *testing.T) {
@@ -231,21 +379,18 @@ func TestDesktopMCP(t *testing.T) {
 		call(t, "plugin_unload_dev", args{"pluginId": id}, plugin.ERR_PERMISSION_MISSING)
 		checkPluginE2E(t, a.Config.Set(pluginDeveloperMode, true))
 		checkPluginE2E(t, a.Config.Set(config.KeyMCPServerEnabled, false))
-		if agentHasMCPTool() {
-			t.Fatal("agent retained tools from the disabled MCP server")
-		}
+		// A background settings commit may already be draining notifications.
+		waitForPlugin(t, "agent to disconnect from disabled MCP", func() bool { return !agentHasMCPTool() })
 		if current, _ := a.mcpHTTPConnection(); current != "" {
 			t.Fatal("MCP connection is still available after disabling")
 		}
 		if _, _, err := send(t, http.MethodGet, nil, headers); err == nil {
 			t.Fatal("MCP listener still accepts connections after disabling")
 		}
-		_, err = (ipc.Client{Endpoint: endpoint}).DevCall(ctx, ipc.DevRequest{Method: "ps"})
+		_, err = client.DevCall(ctx, ipc.DevRequest{Method: "ps"})
 		checkPluginE2E(t, err)
 		checkPluginE2E(t, a.Config.Set(config.KeyMCPServerEnabled, true))
-		if !agentHasMCPTool() {
-			t.Fatal("agent did not reconnect to the enabled MCP server")
-		}
+		waitForPlugin(t, "agent to reconnect to enabled MCP", agentHasMCPTool)
 		if current, auth := a.mcpHTTPConnection(); current != url || auth != authorization {
 			t.Fatal("re-enabling should preserve the MCP URL and credentials")
 		}

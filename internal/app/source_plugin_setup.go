@@ -22,6 +22,38 @@ func (a *Application) sourcePlugin(id string) *plugin.ManagedPlugin {
 	return a.Plugins.Plugin(id)
 }
 
+// offerInstalledSource runs on the UI thread after a foreground installation.
+// Only registered providers can create a connection. A category or permission
+// alone can also describe tools and home-page integrations.
+func (a *Application) offerInstalledSource(id string) bool {
+	w := a.WelcomeWindow
+	if w == nil || a.SafeMode || !a.Plugins.Active(id) {
+		return false
+	}
+	for _, kind := range sourceplugin.StoreSourceKinds() {
+		if adapter, active := a.Plugins.NativeSource(kind); active && adapter.Manifest.Identifier == id {
+			return w.OpenInstalledSource(kind, nil)
+		}
+	}
+	var providers []welcome.PluginSourceSchema
+	seen := make(map[string]bool)
+	for _, schema := range a.pluginSourceSchemas() {
+		if schema.PluginID != id {
+			continue
+		}
+		meta, err := a.sourceBinding(welcome.SourceConfig{PluginID: id, ProviderKey: schema.ProviderKey})
+		if err != nil || seen[meta.key] {
+			continue
+		}
+		if catalog := meta.library.Catalog; catalog != nil && catalog.HomeOnly {
+			continue
+		}
+		seen[meta.key] = true
+		providers = append(providers, schema)
+	}
+	return w.OpenInstalledSource(welcome.SourcePlugin, providers)
+}
+
 func bundledSourcePlugin(id string) bool {
 	return slices.ContainsFunc(sourceplugin.BundledPackages().BundledEntries, func(entry plugin.StoreEntry) bool { return entry.ID == id })
 }
@@ -60,16 +92,10 @@ func (a *Application) prepareSourcePlugin(ctx context.Context, id string) ([]wel
 		}
 		p = installed
 	}
-	if !p.Enabled {
-		if err := a.Plugins.Enable(id); err != nil {
-			return nil, err
-		}
-		changed = true
-	}
 	if err := a.Plugins.ActivateOnDemand(id); err != nil {
 		return nil, err
 	}
-	changed = changed || p.State == plugin.StateReadyLazy
+	changed = changed || p.State != plugin.StateActive
 
 	var schemas []welcome.PluginSourceSchema
 	for _, schema := range a.pluginSourceSchemas() {

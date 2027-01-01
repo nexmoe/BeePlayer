@@ -18,6 +18,7 @@ func (w *MainWindow) renderStageUnderlay(c *ui.Context, stageSize ui.Reader[ui.S
 	if w.core == nil || !mygo.App.IsReady() {
 		return
 	}
+	ui.OnCleanup(platform.SetPlaybackWindow(w.Window()))
 	mode := ui.NewSignal(readEnum(w.cfg, config.KeyRenderMode, config.RenderModeAuto))
 	hdrEnabled := ui.NewSignal(w.cfg.Bool(config.KeyEnableHdrSupport))
 	ui.OnCleanup(w.cfg.Subscribe(config.KeyRenderMode, func(config.Key, any) {
@@ -27,28 +28,35 @@ func (w *MainWindow) renderStageUnderlay(c *ui.Context, stageSize ui.Reader[ui.S
 		c.Post(func() { hdrEnabled.Set(w.cfg.Bool(config.KeyEnableHdrSupport)) })
 	}))
 	ui.Show(func() bool {
-		snap := w.snapSig.Get()
+		snap := w.structSnapSig.Get()
 		if len(snap.VideoTracks) == 0 || (snap.State != model.StatePlaying && snap.State != model.StatePaused) ||
 			w.pipStatusSig.Get() != platform.PIPNotInPIP || snap.InMiniPlayer {
 			return false
 		}
-		return wantsVideoUnderlay(mode.Get(), hdrEnabled.Get() && snap.VideoHDR)
+		// P5 still needs the GPU reshaping path when HDR output is off.
+		return wantsVideoUnderlay(mode.Get(), snap.DoviProfile == 5 || hdrEnabled.Get() && snap.WantsHDR())
 	}, func() {
 		engine := w.core.Engine
 		var host render.UnderlayHost
 		alive, usingFallback := true, false
 		visible := ui.NewSignal(false)
+		allowed := ui.NewSignal(true)
 		fill := s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 		hole := ui.Box().PassThrough(true).Style(fill)
 		hole.Draw(func(p *ui.Painter, rect ui.Rect) {
-			if visible.Peek() && (!embed || usingFallback) {
+			if allowed.Peek() && visible.Peek() && (!embed || usingFallback) {
 				p.Hole(rect, [4]float32{})
 			}
 		})
-		ui.Show(func() bool { return embed && visible.Get() && !usingFallback }, func() {
+		ui.Show(func() bool { return embed && allowed.Get() && visible.Get() && !usingFallback }, func() {
 			if view, ok := host.(render.EmbeddedUnderlay); ok {
 				ui.NativeView(view.PlatformView()).PassThrough(true).Style(fill)
 			}
+		})
+		ui.Effect(func() {
+			snap := w.structSnapSig.Get()
+			allowed.Set(snap.DoviProfile != 5 || snap.VideoOutput.Range != "" && snap.VideoOutput.Range != "blocked")
+			hole.Repaint()
 		})
 		setVisible := func(shown bool) {
 			visible.Set(shown)
@@ -65,13 +73,13 @@ func (w *MainWindow) renderStageUnderlay(c *ui.Context, stageSize ui.Reader[ui.S
 		}
 		ui.Effect(layout)
 		ui.Effect(func() {
-			hdr := hdrEnabled.Get() && w.snapSig.Get().VideoHDR
+			hdr := hdrEnabled.Get() && w.structSnapSig.Get().WantsHDR()
 			if host != nil {
 				host.SetHDR(hdr)
 			}
 		})
 		startFallback := func(window uintptr) {
-			if usingFallback || fallback == nil || !hdrEnabled.Peek() || !w.snapSig.Peek().VideoHDR {
+			if usingFallback || fallback == nil || !hdrEnabled.Peek() || !w.snapSig.Peek().WantsHDR() {
 				return
 			}
 			usingFallback = true
@@ -125,7 +133,7 @@ func (w *MainWindow) renderStageUnderlay(c *ui.Context, stageSize ui.Reader[ui.S
 						return
 					}
 					host = h
-					host.SetHDR(hdrEnabled.Peek() && w.snapSig.Peek().VideoHDR)
+					host.SetHDR(hdrEnabled.Peek() && w.snapSig.Peek().WantsHDR())
 					if err := host.Attach(window); err != nil {
 						host.Close()
 						host = nil

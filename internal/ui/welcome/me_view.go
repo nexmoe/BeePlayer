@@ -47,7 +47,7 @@ func (w *WelcomeWindow) meTabHasHeaderActions() bool {
 
 func (w *WelcomeWindow) renderMeHeaderLeft(colors func() studio.Colors) {
 	options := w.meTabs()
-	renderUnderlineSlidingTabBar(
+	w.renderUnderlineSlidingTabBar(
 		"Me Section Tabs",
 		options,
 		func() string { return string(w.meTab.Get()) },
@@ -84,7 +84,7 @@ func (w *WelcomeWindow) renderMeFavoritesHeaderRight(colors func() studio.Colors
 			{id: string(SortRating), label: i18n.T("welcome.library.sortRating")},
 			{id: string(SortTitle), label: i18n.T("welcome.library.sortTitle")},
 		}
-		renderTVSelectPopover(
+		w.renderTVSelectPopover(
 			i18n.T("welcome.library.sortLabel"),
 			"list",
 			sortOptions,
@@ -112,7 +112,7 @@ func (w *WelcomeWindow) renderMeView(viewCtx context.Context, colors func() stud
 			s.MinHeight(0),
 			s.Align(s.Stretch),
 			s.Dynamic(func() s.Attr {
-				return s.Padding(PagePadTop, effectivePagePadRight(), PagePadBottom+nativeDockScrollBottomInset(), effectivePagePadLeft())
+				return s.Padding(PagePadTop, effectivePagePadRight(), w.pageBottomPadding(), effectivePagePadLeft())
 			}),
 		).Children(emptystate.Viewport(s.Dynamic(func() s.Attr {
 		if tk := w.layoutTokens(); tk.BigScreen {
@@ -120,16 +120,32 @@ func (w *WelcomeWindow) renderMeView(viewCtx context.Context, colors func() stud
 		}
 		return s.Gap(24)
 	}), func() {
+		lastTab := MeTab("")
 		ui.Dynamic(func() {
-			switch w.meTab.Get() {
-			case MeTabFavorites:
-				w.renderMeFavoritesContent(viewCtx, colors)
-			case MeTabDownloads:
-				w.renderMeDownloadsContent(viewCtx, colors)
-			default:
-				_ = w.dataRev.Get()
-				w.renderRecentsContent(viewCtx, "", colors)
+			tab := w.meTab.Get()
+			animateTab := w.isBigScreenPeek() && lastTab != "" && lastTab != tab
+			lastTab = tab
+			renderTab := func() {
+				switch tab {
+				case MeTabFavorites:
+					w.renderMeFavoritesContent(viewCtx, colors)
+				case MeTabDownloads:
+					w.renderMeDownloadsContent(viewCtx, colors)
+				default:
+					_ = w.dataRev.Get()
+					w.renderRecentsContent(viewCtx, "", colors)
+				}
 			}
+			if !animateTab {
+				renderTab()
+				return
+			}
+			ui.Column().Role(ui.RoleNone).Style(
+				s.Width(s.Fill),
+				s.Grow(1),
+				ui.Animate(studio.BigScreenPageTransition),
+				s.Enter(s.Opacity(0), s.Y(8)),
+			).Children(renderTab)
 		})
 	}))
 }
@@ -138,8 +154,11 @@ func (w *WelcomeWindow) renderMeFavoritesContent(viewCtx context.Context, colors
 	rev := w.dataRev.Get()
 	sortBy := w.meFavoritesSort.Get()
 	_, items := w.cachedLibraryGridMedia(rev, CategoryFavorites, "", FilterAll, sortBy)
+	w.bindAgentPage(NavMe, func(fields map[string]any) {
+		fields["count"], fields["firstTitles"] = len(items), agentTitles(items)
+	})
 	if len(items) == 0 {
-		emptystate.Render(emptystate.Config{
+		w.renderEmptyState(emptystate.Config{
 			Label:        "Me Favorites Empty Card",
 			FillHeight:   true,
 			Illustration: emptystate.MediaIllustration(),
@@ -238,12 +257,18 @@ func (w *WelcomeWindow) meFavoriteCard(viewCtx context.Context, card MediaCard, 
 
 	mediaID := card.ID
 	playURL := card.PlayURL
+	var playLabel string
+	if mediaID == "" && playURL != "" {
+		playLabel = i18n.T("welcome.spotlight.playNow")
+	}
 	w.renderMeMediaCard(meMediaCardConfig{
-		Label:           card.Title,
-		Tooltip:         card.Title,
-		ThumbLabel:      "Favorite Thumb " + card.Title,
-		TitleLabel:      "Favorite Title " + card.Title,
-		ShowPlayOverlay: false,
+		FocusID:    "favorite:" + firstNonEmptyStr(card.ID, card.PlayURL, card.Title),
+		Label:      card.Title,
+		Tooltip:    card.Title,
+		ThumbLabel: "Favorite Thumb " + card.Title,
+		TitleLabel: "Favorite Title " + card.Title,
+		Favorite:   &card,
+		PlayLabel:  playLabel,
 		OnClick: func(cardBtn ui.Element) {
 			if mediaID != "" {
 				w.OpenDetail(mediaID)

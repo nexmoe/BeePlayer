@@ -2,7 +2,6 @@ package settings
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -12,6 +11,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 )
 
@@ -34,6 +34,9 @@ type pluginCollectionItem struct {
 
 type collectionListSpec struct {
 	presets         []pluginCollectionItem
+	defaultKey      string
+	defaultText     string
+	localizedLabels map[string]string
 	presentations   []string
 	maxItems        int
 	idPattern       *regexp.Regexp
@@ -47,7 +50,9 @@ type collectionListSpec struct {
 }
 
 func resolveCollectionListSpec(plug *plugin.ManagedPlugin, item plugin.SettingsItem, loc string) collectionListSpec {
-	tr := func(en, zh string) string { return settingsTextFor(loc, en, zh) }
+	tr := func(key string, args ...map[string]any) string {
+		return i18n.In(loc, "settings.collection."+key, args...)
+	}
 	text := func(raw, fallback string) string {
 		if plug != nil && strings.TrimSpace(raw) != "" {
 			if out := strings.TrimSpace(plug.Text(loc, raw)); out != "" {
@@ -61,16 +66,19 @@ func resolveCollectionListSpec(plug *plugin.ManagedPlugin, item plugin.SettingsI
 		presentations:   []string{collectionPresentationRanking, collectionPresentationShelf},
 		maxItems:        defaultMaxCollectionItems,
 		idPattern:       defaultCollectionIDPattern,
-		addLabel:        tr("Add item", "添加项目"),
-		customLabel:     tr("Add custom", "自定义添加"),
-		linkPlaceholder: tr("Link or ID", "链接或编号"),
-		namePlaceholder: tr("Display name", "显示名称"),
-		linkError:       tr("Enter a valid link or ID.", "请输入有效的链接或编号。"),
+		addLabel:        tr("add"),
+		customLabel:     tr("custom"),
+		linkPlaceholder: tr("link"),
+		namePlaceholder: tr("name"),
+		linkError:       tr("linkError"),
 	}
 
 	cfg := item.CollectionList
 	if cfg == nil {
 		return spec
+	}
+	if key, ok := item.Default.(string); ok && strings.HasPrefix(key, "$t:") && plug != nil {
+		spec.defaultKey, spec.defaultText = key, plug.Text(loc, key)
 	}
 	if cfg.MaxItems > 0 {
 		spec.maxItems = cfg.MaxItems
@@ -110,7 +118,7 @@ func resolveCollectionListSpec(plug *plugin.ManagedPlugin, item plugin.SettingsI
 		for _, p := range cfg.Presets {
 			presets = append(presets, pluginCollectionItem{
 				Collection:   p.Collection,
-				Label:        text(p.Label, p.Collection),
+				Label:        p.Label,
 				ID:           p.ID,
 				Presentation: p.Presentation,
 				Default:      p.Default,
@@ -121,12 +129,16 @@ func resolveCollectionListSpec(plug *plugin.ManagedPlugin, item plugin.SettingsI
 			if raw, err := json.Marshal(rawVal); err == nil {
 				var loaded []pluginCollectionItem
 				if json.Unmarshal(raw, &loaded) == nil {
-					for i := range loaded {
-						loaded[i].Label = text(loaded[i].Label, loaded[i].Collection)
-					}
 					presets = loaded
 				}
 			}
+		}
+	}
+	spec.localizedLabels = make(map[string]string)
+	for i, p := range presets {
+		presets[i].Label = text(p.Label, p.Collection)
+		if strings.HasPrefix(p.Label, "$t:") {
+			spec.localizedLabels[p.Collection] = presets[i].Label
 		}
 	}
 	spec.presets = presets
@@ -239,7 +251,13 @@ func parseCollectionList(text string, spec collectionListSpec) []pluginCollectio
 func serializeCollectionList(rows []pluginCollectionItem, spec collectionListSpec) string {
 	lines := make([]string, 0, len(rows))
 	for _, row := range rows {
-		lines = append(lines, row.Collection+" | "+row.Label+" | "+spec.effectivePresentation(row))
+		// An empty name inherits the preset in the current locale. Do not
+		// freeze translated labels just because the user changed the order.
+		label := row.Label
+		if spec.localizedLabels[row.Collection] == label {
+			label = ""
+		}
+		lines = append(lines, row.Collection+" | "+label+" | "+spec.effectivePresentation(row))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -254,7 +272,13 @@ func normalizeCollectionRow(row pluginCollectionItem, spec collectionListSpec) p
 
 func initialCollectionList(prefs map[string]any, key string, spec collectionListSpec) []pluginCollectionItem {
 	if text, ok := prefs[key].(string); ok {
+		if spec.defaultKey != "" && text == spec.defaultKey {
+			text = spec.defaultText
+		}
 		return parseCollectionList(text, spec)
+	}
+	if spec.defaultKey != "" {
+		return parseCollectionList(spec.defaultText, spec)
 	}
 	rows := make([]pluginCollectionItem, 0, len(spec.presets))
 	for _, row := range spec.presets {
@@ -275,9 +299,9 @@ func initialCollectionList(prefs map[string]any, key string, spec collectionList
 func collectionPresentationLabel(pres, loc string) string {
 	switch pres {
 	case collectionPresentationRanking:
-		return settingsTextFor(loc, "Ranking", "榜单")
+		return i18n.In(loc, "settings.collection.ranking")
 	case collectionPresentationShelf:
-		return settingsTextFor(loc, "Poster", "海报")
+		return i18n.In(loc, "settings.collection.shelf")
 	default:
 		return pres
 	}
@@ -333,7 +357,9 @@ func collectionStyleSegmentStyle(colors func() kubaiColors, active bool) s.Attr 
 }
 
 func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.ManagedPlugin, item plugin.SettingsItem, loc string) {
-	tr := func(en, zh string) string { return settingsTextFor(loc, en, zh) }
+	tr := func(key string, args ...map[string]any) string {
+		return i18n.In(loc, "settings.collection."+key, args...)
+	}
 	spec := resolveCollectionListSpec(plug, item, loc)
 
 	// The plugin may initialize preferences after the settings cache has loaded.
@@ -343,25 +369,35 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 	}
 	initial := initialCollectionList(prefs, item.Key, spec)
 	rows := ui.NewSignal(&initial)
+	dispatch := uiDispatcher()
+	ui.OnCleanup(w.pluginPrefs.Subscribe(plug.Manifest.Identifier, item.Key, func() {
+		dispatch(func() {
+			updated := initialCollectionList(w.pluginPrefs.Snapshot(plug), item.Key, spec)
+			rows.Set(&updated)
+		})
+	}))
 	addOpen := ui.NewSignal(false)
 	renaming := ui.NewSignal("")
-	save := func(next []pluginCollectionItem) bool {
-		if err := w.savePluginSetting(plug, item.Key, serializeCollectionList(next, spec)); err != nil {
-			w.toastError(tr("Could not save list. ", "无法保存列表。") + err.Error())
+	commit := func(value string, next []pluginCollectionItem) bool {
+		if err := w.savePluginSetting(plug, item.Key, value); err != nil {
+			w.toastError(tr("saveError") + " " + err.Error())
 			return false
 		}
 		rows.Set(&next)
 		return true
 	}
+	save := func(next []pluginCollectionItem) bool {
+		return commit(serializeCollectionList(next, spec), next)
+	}
 	add := func(entry pluginCollectionItem) bool {
 		entry = normalizeCollectionRow(entry, spec)
 		current := *rows.Peek()
 		if len(current) >= spec.maxItems {
-			w.toastError(fmt.Sprintf(tr("You can add up to %d items.", "最多可添加 %d 个项目。"), spec.maxItems))
+			w.toastError(tr("limit", map[string]any{"count": spec.maxItems}))
 			return false
 		}
 		if slices.ContainsFunc(current, func(row pluginCollectionItem) bool { return row.Collection == entry.Collection }) {
-			w.toastError(tr("This item is already in the list.", "该项目已在列表中。"))
+			w.toastError(tr("duplicate"))
 			return false
 		}
 		return save(append(slices.Clone(current), entry))
@@ -372,14 +408,11 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 
 	heading := strings.TrimSpace(item.Title)
 	if heading == "" {
-		heading = tr("Shown on Home", "首页显示")
+		heading = tr("title")
 	}
 	description := strings.TrimSpace(item.Description)
 	if description == "" {
-		description = tr(
-			"Items appear in this order. Changes save automatically.",
-			"项目按此顺序显示，修改后自动保存。",
-		)
+		description = tr("help")
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.MaxWidth(900), s.Padding(14, rc.cardPadX()), s.Gap(10)).Children(func() {
@@ -387,8 +420,19 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 			ui.Text(heading).Style(s.FontSize(14), s.FontWeight(s.Semibold),
 				s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }))
 			if len(spec.presets) > 0 || spec.allowCustom {
-				ui.Button(spec.addLabel).Style(kubaiCompactPrimaryBtnStyle(rc.sc)).
-					OnClick(func() { addOpen.Set(!addOpen.Peek()) })
+				ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+					if spec.defaultKey != "" {
+						reset := i18n.In(loc, "common.reset")
+						smallButton(reset, reset+" "+heading, func() {
+							if commit(spec.defaultKey, initialCollectionList(nil, item.Key, spec)) {
+								addOpen.Set(false)
+								renaming.Set("")
+							}
+						})
+					}
+					ui.Button(spec.addLabel).Style(kubaiCompactPrimaryBtnStyle(rc.sc)).
+						OnClick(func() { addOpen.Set(!addOpen.Peek()) })
+				})
 			}
 		})
 		ui.Text(description).Style(s.FontSize(12), s.LineHeight(1.45), s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }))
@@ -417,7 +461,7 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 							}
 						}
 						if len(available) == 0 {
-							ui.Text(tr("All suggested items have already been added.", "推荐项目均已添加。")).Style(
+							ui.Text(tr("allAdded")).Style(
 								s.FontSize(12),
 								s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
 							)
@@ -426,7 +470,7 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 						ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6), s.Wrap(true)).Children(func() {
 							for _, preset := range available {
 								p := preset
-								smallButton("+ "+p.Label, tr("Add ", "添加 ")+p.Label, func() { add(p) })
+								smallButton("+ "+p.Label, tr("addItem", map[string]any{"name": p.Label}), func() { add(p) })
 							}
 						})
 					})
@@ -447,8 +491,8 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 						ui.TextInput(link).Label(spec.linkPlaceholder).Placeholder(spec.linkPlaceholder).Style(kubaiInputStyle(rc.sc), s.Width(s.Fill))
 						ui.TextInput(name).Label(spec.namePlaceholder).Placeholder(spec.namePlaceholder).Style(kubaiInputStyle(rc.sc), s.Width(s.Fill))
 						ui.Row().Style(s.Gap(6)).Children(func() {
-							ui.Button(tr("Add to list", "添加到列表")).
-								Label(tr("Add to list", "添加到列表")).
+							ui.Button(tr("addToList")).
+								Label(tr("addToList")).
 								Style(kubaiCompactPrimaryBtnStyle(rc.sc)).
 								OnClick(func() {
 									id, title := spec.parseSource(link.Peek()), strings.TrimSpace(name.Peek())
@@ -456,7 +500,7 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 									case id == "":
 										w.toastError(spec.linkError)
 									case !validCollectionLabel(title):
-										w.toastError(tr("Enter a name of up to 64 characters.", "请输入 64 字以内的名称。"))
+										w.toastError(tr("nameError"))
 									case add(pluginCollectionItem{
 										Collection:   id,
 										Label:        title,
@@ -478,7 +522,7 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 		ui.Dynamic(func() {
 			current := *rows.Get()
 			if len(current) == 0 {
-				ui.Text(tr("Add an item to display it.", "添加项目后会按顺序展示。")).
+				ui.Text(tr("empty")).
 					Style(s.FontSize(12.5), s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }))
 				return
 			}
@@ -518,18 +562,19 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 								ui.Row().Style(collectionStylePlatterStyle(rc.sc)).Children(func() {
 									for _, opt := range spec.presentations {
 										styleOpt := opt
-										ui.Button(collectionPresentationLabel(styleOpt, loc)).
-											Label(tr("Style "+styleOpt+" ", "设为"+collectionPresentationLabel(styleOpt, loc)+" ") + row.Label).
+										styleLabel := collectionPresentationLabel(styleOpt, loc)
+										ui.Button(styleLabel).
+											Label(tr("styleItem", map[string]any{"name": row.Label, "style": styleLabel})).
 											Style(collectionStyleSegmentStyle(rc.sc, pres == styleOpt)).
 											OnClick(func() { setPresentation(styleOpt) })
 									}
 								})
 							}
 							ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
-								smallButton(tr("Up", "上移"), tr("Move up ", "上移 ")+row.Label, func() { move(i - 1) }).Disabled(i == 0)
-								smallButton(tr("Down", "下移"), tr("Move down ", "下移 ")+row.Label, func() { move(i + 1) }).Disabled(i == len(current)-1)
-								smallButton(tr("Rename", "改名"), tr("Rename ", "改名 ")+row.Label, func() { renaming.Set(row.Collection) })
-								smallButton(tr("Remove", "移除"), tr("Remove ", "移除 ")+row.Label, func() {
+								smallButton(tr("up"), tr("upItem", map[string]any{"name": row.Label}), func() { move(i - 1) }).Disabled(i == 0)
+								smallButton(tr("down"), tr("downItem", map[string]any{"name": row.Label}), func() { move(i + 1) }).Disabled(i == len(current)-1)
+								smallButton(tr("rename"), tr("renameItem", map[string]any{"name": row.Label}), func() { renaming.Set(row.Collection) })
+								smallButton(i18n.In(loc, "common.remove"), tr("removeItem", map[string]any{"name": row.Label}), func() {
 									save(slices.Delete(slices.Clone(current), i, i+1))
 								})
 							})
@@ -540,7 +585,7 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 						apply := func() {
 							label := strings.TrimSpace(name.Peek())
 							if !validCollectionLabel(label) {
-								w.toastError(tr("Enter a name of up to 64 characters.", "请输入 64 字以内的名称。"))
+								w.toastError(tr("nameError"))
 								return
 							}
 							next := slices.Clone(current)
@@ -549,14 +594,14 @@ func (w *SettingsWindow) renderPluginCollectionList(rc *renderCtx, plug *plugin.
 								renaming.Set("")
 							}
 						}
-						ui.TextInput(name).OnSubmit(apply).Label(tr("New name", "新名称")).
+						ui.TextInput(name).OnSubmit(apply).Label(tr("newName")).
 							Style(kubaiInputStyle(rc.sc), s.Width(s.Fill))
 						ui.Row().Style(s.Gap(6)).Children(func() {
-							ui.Button(tr("Save name", "保存名称")).
-								Label(tr("Save name", "保存名称")).
+							ui.Button(tr("saveName")).
+								Label(tr("saveName")).
 								Style(kubaiCompactPrimaryBtnStyle(rc.sc)).
 								OnClick(apply)
-							smallButton(tr("Cancel", "取消"), tr("Cancel", "取消"), func() { renaming.Set("") })
+							smallButton(i18n.In(loc, "common.cancel"), i18n.In(loc, "common.cancel"), func() { renaming.Set("") })
 						})
 					})
 				})

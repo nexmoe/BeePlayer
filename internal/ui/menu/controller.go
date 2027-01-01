@@ -2,12 +2,13 @@ package menu
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/egoist/mygo"
 	"github.com/nexmoe/BeePlayer/internal/config"
@@ -29,18 +30,19 @@ var (
 
 // MenuDeps supplies the services and UI callbacks wired into MenuController.
 type MenuDeps struct {
-	Manager        *player.Manager
-	Config         *config.Store
-	History        *config.HistoryStore
-	Filters        *config.FilterStore
-	Subtitles      *subtitle.Registry
-	Plugins        *plugin.Manager
-	PluginMenus    *PluginMenuRegistry
-	PluginUI       *pluginui.SlotRegistry
-	OnPluginAction func(pluginui.ActionEvent)
-	Extras         platform.PlatformExtras
-	Actions        bui.AppActions
-	OpenRecent     func(string)
+	Manager         *player.Manager
+	Config          *config.Store
+	History         *config.HistoryStore
+	Filters         *config.FilterStore
+	Subtitles       *subtitle.Registry
+	Plugins         *plugin.Manager
+	PluginMenus     *PluginMenuRegistry
+	PluginUI        *pluginui.SlotRegistry
+	OnPluginAction  func(pluginui.ActionEvent)
+	OnOpenPluginTab func(*player.Core, string)
+	Extras          platform.PlatformExtras
+	Actions         bui.AppActions
+	OpenRecent      func(string)
 
 	OnCheckForUpdates      func()
 	OnOpenScreenshotFolder func()
@@ -130,10 +132,11 @@ func (mc *MenuController) scheduleRefresh() {
 // preferences so menus stay synchronized automatically. Call the returned function to unsubscribe.
 func (mc *MenuController) BindLifecycle() func() {
 	var cleanups []func()
-	cleanups = append(cleanups, platform.WatchBigScreen(mc.Refresh))
+	cleanups = append(cleanups, platform.WatchTVOrBigScreen(mc.Refresh))
 	var activeUnsub func()
 	var activeMu sync.Mutex
 	var lastMenuState player.Snapshot
+	var lastMenuRev uint64
 	var haveMenuState bool
 	var watchedCore *player.Core
 
@@ -157,20 +160,26 @@ func (mc *MenuController) BindLifecycle() func() {
 		activeMu.Lock()
 		watchedCore = core
 		haveMenuState = false
+		lastMenuRev = 0
 		if activeUnsub != nil {
 			activeUnsub()
 			activeUnsub = nil
 		}
 		if core != nil {
 			activeUnsub = core.Info.OnChange(func() {
-				state := menuState(core.Info.Snapshot())
+				rev := core.Info.MenuRevision()
 				activeMu.Lock()
 				if watchedCore != core {
 					activeMu.Unlock()
 					return
 				}
-				changed := !haveMenuState || !reflect.DeepEqual(lastMenuState, state)
-				lastMenuState, haveMenuState = state, true
+				if haveMenuState && rev == lastMenuRev {
+					activeMu.Unlock()
+					return
+				}
+				state := menuState(*core.Info.Published())
+				changed := !haveMenuState || !menuStateEqual(&lastMenuState, &state)
+				lastMenuState, lastMenuRev, haveMenuState = state, rev, true
 				activeMu.Unlock()
 				if changed {
 					mc.Refresh()
@@ -242,6 +251,74 @@ func menuState(s player.Snapshot) player.Snapshot {
 	}
 }
 
+func sliceSameOrEqual[S ~[]E, E comparable](a, b S) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 || unsafe.SliceData(a) == unsafe.SliceData(b) {
+		return true
+	}
+	return slices.Equal(a, b)
+}
+
+func filtersEqual(a, b []model.Filter) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 || unsafe.SliceData(a) == unsafe.SliceData(b) {
+		return true
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].Label != b[i].Label || a[i].Enabled != b[i].Enabled || !maps.Equal(a[i].Params, b[i].Params) {
+			return false
+		}
+	}
+	return true
+}
+
+func menuStateEqual(a, b *player.Snapshot) bool {
+	return a.State == b.State &&
+		a.CurrentURL == b.CurrentURL &&
+		a.IsNetworkResource == b.IsNetworkResource &&
+		a.RecordingKind == b.RecordingKind &&
+		a.Shuffle == b.Shuffle &&
+		a.Speed == b.Speed &&
+		a.Volume == b.Volume &&
+		a.Muted == b.Muted &&
+		a.AudioDelay == b.AudioDelay &&
+		a.SubDelay == b.SubDelay &&
+		a.SubVisible == b.SubVisible &&
+		a.SecondSubVisible == b.SecondSubVisible &&
+		a.Aspect == b.Aspect &&
+		a.Crop == b.Crop &&
+		a.Rotation == b.Rotation &&
+		a.Deinterlace == b.Deinterlace &&
+		a.HWDec == b.HWDec &&
+		a.LoopStatus == b.LoopStatus &&
+		a.FileLoop == b.FileLoop &&
+		a.PlaylistLoop == b.PlaylistLoop &&
+		a.VID == b.VID &&
+		a.AID == b.AID &&
+		a.SID == b.SID &&
+		a.SecondSID == b.SecondSID &&
+		a.CurrentPlaylistIndex == b.CurrentPlaylistIndex &&
+		a.CurrentChapterIndex == b.CurrentChapterIndex &&
+		a.CurrentAudioDevice == b.CurrentAudioDevice &&
+		a.InMiniPlayer == b.InMiniPlayer &&
+		a.IsFullScreen == b.IsFullScreen &&
+		a.IsOnTop == b.IsOnTop &&
+		a.PIPStatus == b.PIPStatus &&
+		sliceSameOrEqual(a.VideoTracks, b.VideoTracks) &&
+		sliceSameOrEqual(a.AudioTracks, b.AudioTracks) &&
+		sliceSameOrEqual(a.SubTracks, b.SubTracks) &&
+		sliceSameOrEqual(a.SecondSubTracks, b.SecondSubTracks) &&
+		sliceSameOrEqual(a.Playlist, b.Playlist) &&
+		sliceSameOrEqual(a.Chapters, b.Chapters) &&
+		sliceSameOrEqual(a.AudioDevices, b.AudioDevices) &&
+		filtersEqual(a.VideoFilters, b.VideoFilters) &&
+		filtersEqual(a.AudioFilters, b.AudioFilters)
+}
+
 func (mc *MenuController) activeCore() *player.Core {
 	if mc.deps.Manager == nil {
 		return nil
@@ -256,7 +333,7 @@ func (mc *MenuController) snapshotFor(core *player.Core) (player.Snapshot, bool)
 	if core == nil {
 		return player.Snapshot{Speed: 1, Volume: 100, SubScale: 1, SubVisible: true, SecondSubVisible: true}, false
 	}
-	return core.Info.Snapshot(), true
+	return *core.Info.Published(), true
 }
 
 // BuildAppMenu builds the application menu hierarchy (App, File, Playback, Video,
@@ -306,7 +383,23 @@ func (mc *MenuController) BuildAppMenu() *mygo.Menu {
 	}
 	top = append(top, mc.customAppMenuGroups(evalCtx)...)
 	top = append(top, windowMenu, helpMenu)
+	if platform.IsTVOrBigScreen() {
+		clearBareMenuShortcuts(top)
+	}
 	return mygo.NewMenu(top)
+}
+
+// Native menus handle shortcuts before the focused view. On TV the player
+// and browser share a window, so leave bare keys to the current view even
+// when the menu still points at the last player. Include filters and plugins.
+func clearBareMenuShortcuts(items []*mygo.MenuItem) {
+	for _, item := range items {
+		// A modified MyGo shortcut has a modifier before the first "+".
+		if item.Accelerator != "" && strings.IndexByte(item.Accelerator, '+') <= 0 {
+			item.Accelerator = ""
+		}
+		clearBareMenuShortcuts(item.Submenu)
+	}
 }
 
 // BuildContextMenu builds the right-click context menu for the given player core.
@@ -324,6 +417,15 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 	if snap.IsFullScreen {
 		fsLabel = i18n.T("menu.video.exitFullScreen")
 	}
+
+	primarySubs := mc.buildTrackSubmenu(core, model.TrackSub, snap.SubTracks, visibleTrackID(snap.SID, snap.SubVisible), hasCore)
+	primarySubs[0].Label = i18n.T("common.off")
+	primarySubs = append(primarySubs, mygo.Separator(),
+		mc.buildLoadExternalSubtitleItem("ctx.loadExternalSub", core, hasCore),
+		mc.buildSearchOnlineSubtitleItem("ctx.searchOnlineSub", core, hasCore),
+	)
+	secondarySubs := mc.buildSecondarySubtitleTracks(core, snap, hasCore)
+	secondarySubs[0].Label = i18n.T("common.off")
 
 	items := []*mygo.MenuItem{
 		{
@@ -360,8 +462,13 @@ func (mc *MenuController) BuildContextMenu(core *player.Core) *mygo.Menu {
 		},
 		{
 			ID:      "ctx.subTrack",
-			Label:   i18n.T("menu.subtitles.track"),
-			Submenu: mc.buildTrackSubmenu(core, model.TrackSub, snap.SubTracks, visibleTrackID(snap.SID, snap.SubVisible), hasCore),
+			Label:   i18n.T("osc.quick.primarySub"),
+			Submenu: primarySubs,
+		},
+		{
+			ID:      "ctx.secondSubTrack",
+			Label:   i18n.T("osc.quick.secondarySub"),
+			Submenu: secondarySubs,
 		},
 		{
 			ID:      "ctx.chapters",
@@ -1680,16 +1787,6 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 	if !snap.SubVisible {
 		hideLabel = i18n.T("menu.subtitles.show")
 	}
-	secondTracks := snap.SecondSubTracks
-	if len(secondTracks) == 0 {
-		secondTracks = snap.SubTracks
-	}
-	providerID := mc.deps.Config.String(config.KeyOnlineSubProvider)
-	if providerID == "" {
-		providerID = subtitle.OpenSubID
-	}
-	providerName := mc.onlineProviderName(providerID)
-
 	return &mygo.MenuItem{
 		ID:    "menu.subtitles",
 		Label: i18n.T("menu.subtitles"),
@@ -1713,7 +1810,7 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 			{
 				ID:      "sub.secondTrack",
 				Label:   i18n.T("menu.subtitles.secondTrack"),
-				Submenu: mc.buildTrackSubmenu(core, model.TrackSecondSub, secondTracks, visibleTrackID(snap.SecondSID, snap.SecondSubVisible), hasCore),
+				Submenu: mc.buildSecondarySubtitleTracks(core, snap, hasCore),
 			},
 			{
 				ID:       "sub.toggleVisible",
@@ -1727,31 +1824,13 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 					}
 				},
 			},
-			{
-				ID:       "sub.loadExternal",
-				Label:    i18n.T("menu.subtitles.loadExternal"),
-				Disabled: !hasCore,
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					if mc.deps.Actions.LoadExternalSubDialog != nil && core != nil {
-						mc.deps.Actions.LoadExternalSubDialog(core)
-					}
-				},
-			},
+			mc.buildLoadExternalSubtitleItem("sub.loadExternal", core, hasCore),
 			mygo.Separator(),
-			{
-				ID:       "sub.findOnline",
-				Label:    i18n.Tf("menu.subtitles.findOnline", map[string]any{"provider": providerName}),
-				Disabled: !hasCore,
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					if mc.deps.Actions.ShowOnlineSubChooser != nil && core != nil {
-						mc.deps.Actions.ShowOnlineSubChooser(core)
-					}
-				},
-			},
+			mc.buildSearchOnlineSubtitleItem("sub.findOnline", core, hasCore),
 			{
 				ID:      "sub.onlineSource",
 				Label:   i18n.T("menu.subtitles.onlineSource"),
-				Submenu: mc.buildOnlineSubSourceSubmenu(providerID),
+				Submenu: mc.buildOnlineSubSourceSubmenu(core),
 			},
 			{
 				ID:      "sub.encoding",
@@ -1841,25 +1920,33 @@ func (mc *MenuController) buildSubtitlesMenu(core *player.Core, snap player.Snap
 	}
 }
 
-func (mc *MenuController) onlineProviderName(id string) string {
-	if mc.deps.Subtitles != nil {
-		if p, ok := mc.deps.Subtitles.Get(id); ok {
-			return p.Name()
-		}
-	}
-	switch id {
-	case subtitle.OpenSubID:
-		return "OpenSubtitles"
-	case subtitle.ShooterID:
-		return "Shooter"
-	case subtitle.AssrtID:
-		return "Assrt"
-	default:
-		return id
+func (mc *MenuController) buildLoadExternalSubtitleItem(id string, core *player.Core, hasCore bool) *mygo.MenuItem {
+	return &mygo.MenuItem{
+		ID:       id,
+		Label:    i18n.T("menu.subtitles.loadExternal"),
+		Disabled: !hasCore,
+		Click: func(*mygo.MenuItem, *mygo.Window) {
+			if load := mc.deps.Actions.LoadExternalSubDialog; load != nil && core != nil {
+				load(core)
+			}
+		},
 	}
 }
 
-func (mc *MenuController) buildOnlineSubSourceSubmenu(activeID string) []*mygo.MenuItem {
+func (mc *MenuController) buildSearchOnlineSubtitleItem(id string, core *player.Core, hasCore bool) *mygo.MenuItem {
+	return &mygo.MenuItem{
+		ID:       id,
+		Label:    i18n.T("osc.quick.searchOnlineSub"),
+		Disabled: !hasCore,
+		Click: func(*mygo.MenuItem, *mygo.Window) {
+			if search := mc.deps.Actions.ShowOnlineSubChooser; search != nil && core != nil {
+				search(core)
+			}
+		},
+	}
+}
+
+func (mc *MenuController) buildOnlineSubSourceSubmenu(core *player.Core) []*mygo.MenuItem {
 	type entry struct{ id, name string }
 	list := []entry{
 		{subtitle.OpenSubID, "OpenSubtitles"},
@@ -1888,12 +1975,14 @@ func (mc *MenuController) buildOnlineSubSourceSubmenu(activeID string) []*mygo.M
 	for _, e := range list {
 		provID := e.id
 		items = append(items, &mygo.MenuItem{
-			ID:      "sub.onlineSource." + provID,
-			Label:   e.name,
-			Type:    mygo.MenuItemRadio,
-			Checked: provID == activeID,
+			ID:    "sub.onlineSource." + provID,
+			Label: e.name,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				_ = mc.deps.Config.Set(config.KeyOnlineSubProvider, provID)
+				if open := mc.deps.Actions.ConfigureSubtitleSource; open != nil {
+					open(core, provID, nil)
+				} else if open := mc.deps.Actions.OpenSettingsWindow; open != nil {
+					open("subtitles")
+				}
 			},
 		})
 	}
@@ -1933,6 +2022,14 @@ func visibleTrackID(id int, visible bool) int {
 		return 0
 	}
 	return id
+}
+
+func (mc *MenuController) buildSecondarySubtitleTracks(core *player.Core, snap player.Snapshot, hasCore bool) []*mygo.MenuItem {
+	tracks := snap.SecondSubTracks
+	if len(tracks) == 0 {
+		tracks = snap.SubTracks
+	}
+	return mc.buildTrackSubmenu(core, model.TrackSecondSub, tracks, visibleTrackID(snap.SecondSID, snap.SecondSubVisible), hasCore)
 }
 
 func (mc *MenuController) buildTrackSubmenu(core *player.Core, kind model.TrackType, tracks []model.Track, selectedID int, hasCore bool) []*mygo.MenuItem {
@@ -2063,27 +2160,29 @@ func (mc *MenuController) buildPluginMenu(core *player.Core) *mygo.MenuItem {
 	byID := make(map[string]*plugEntry)
 	if mc.deps.Plugins != nil {
 		for _, p := range mc.deps.Plugins.Plugins() {
-			if !p.Enabled {
+			if !p.Available() {
 				continue
 			}
-			pe := &plugEntry{id: p.Manifest.Identifier, name: p.Manifest.Name}
-			if mc.deps.PluginMenus != nil {
-				pe.items = mc.deps.PluginMenus.ItemsFor(p.Manifest.Identifier)
-			}
-			byID[pe.id] = pe
+			id := p.Manifest.Identifier
+			byID[id] = &plugEntry{id: id, name: p.Text(i18n.Locale(), p.Manifest.Name)}
 		}
 	}
-	if mc.deps.PluginMenus != nil {
-		for _, id := range mc.deps.PluginMenus.PluginIDs() {
-			if existing, ok := byID[id]; ok {
-				if len(existing.items) == 0 {
-					existing.items = mc.deps.PluginMenus.ItemsFor(id)
-				}
+	if reg := mc.deps.PluginMenus; reg != nil {
+		// A plugin can register both global and per-player commands. Never
+		// expose actions belonging to a different window in the active menu.
+		for _, key := range reg.PluginIDs() {
+			id, label, scoped := strings.Cut(key, ":")
+			if scoped && (core == nil || label != core.Label()) {
 				continue
 			}
-			if regItems := mc.deps.PluginMenus.ItemsFor(id); len(regItems) > 0 {
-				byID[id] = &plugEntry{id: id, name: id, items: regItems}
+			commands := reg.ItemsFor(key)
+			if len(commands) == 0 {
+				continue
 			}
+			if byID[id] == nil {
+				byID[id] = &plugEntry{id: id, name: id}
+			}
+			byID[id].items = append(byID[id].items, commands...)
 		}
 	}
 
@@ -2096,6 +2195,25 @@ func (mc *MenuController) buildPluginMenu(core *player.Core) *mygo.MenuItem {
 	})
 
 	addedPluginSubmenu := false
+	// Sidebar tabs can be offscreen on a narrow player. Keep a direct
+	// shortcut in the same menu as the plugin's other commands.
+	if slots, open := mc.deps.PluginUI, mc.deps.OnOpenPluginTab; slots != nil && open != nil && core != nil {
+		for _, item := range slots.ResolveSlot(pluginui.SlotMainSidebarTabs, nil, nil).Items {
+			tab := item.Mutation
+			if tab == nil || tab.Surface.Title == "" || !tab.Surface.TopLevel {
+				continue
+			}
+			if !addedPluginSubmenu {
+				items = append(items, mygo.Separator())
+				addedPluginSubmenu = true
+			}
+			key := tab.PluginID + ":" + tab.ID
+			items = append(items, &mygo.MenuItem{
+				ID: "plugin.tab." + key, Label: tab.Surface.Title,
+				Click: func(*mygo.MenuItem, *mygo.Window) { open(core, key) },
+			})
+		}
+	}
 	for _, pe := range entries {
 		if len(pe.items) == 0 {
 			continue
@@ -2145,7 +2263,7 @@ func (mc *MenuController) buildPluginMenu(core *player.Core) *mygo.MenuItem {
 					return
 				}
 				for _, p := range mc.deps.Plugins.Plugins() {
-					if p.Enabled {
+					if p.Available() {
 						_ = mc.deps.Plugins.Reload(p.Manifest.Identifier)
 					}
 				}

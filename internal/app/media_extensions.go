@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/nexmoe/BeePlayer/internal/extman"
+	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 )
 
@@ -71,6 +72,20 @@ func (a *Application) migratePlaybackPlugins() {
 	}
 	mediaWarning("migrate resolver", a.resolver.Migrate(a.Config, resolverDir))
 	a.resolver.Refresh()
+}
+
+// migrateDefaultStorePlugins pre-installs default official store plugins once
+// on a fresh profile and migrates any legacy optional Studio installation.
+func (a *Application) migrateDefaultStorePlugins() {
+	if a.SafeMode || a.Plugins == nil {
+		return
+	}
+	store := sourceplugin.Store()
+	ctx := context.Background()
+	for _, id := range []string{"org.beeplayer.charts", "io.beeplayer.scraper.bilibili-pgc"} {
+		mediaWarning("install default plugin "+id, store.MigrateBuiltin(ctx, id, a.Plugins))
+	}
+	mediaWarning("migrate "+plugin.StudioID, store.MigrateOptionalBuiltin(ctx, plugin.StudioID, a.Plugins))
 }
 
 func (a *Application) refreshResolver() {

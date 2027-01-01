@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/mobilebridge"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
@@ -1179,10 +1180,10 @@ func (w *MainWindow) renderMobileSideLockControl(stageSize ui.Reader[ui.Size], f
 			})).
 			Children(func() {
 				ui.DynamicOn(w.touchLockedSig.Get, func(locked bool) {
-					label := "Lock Screen"
+					label := i18n.T("player.lockScreen")
 					iconFn := mobileLockIcon
 					if locked {
-						label = "Unlock Screen"
+						label = i18n.T("player.unlockScreen")
 						iconFn = mobileUnlockIcon
 					}
 					btn := components.CinemaGlassButton(components.CinemaGlassButtonOptions{

@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"time"
+	"unsafe"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -384,6 +385,27 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 	segSwitch := ui.NewAnimated(1, ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut})
 	activeSegIdx := -1
 	prevSegIdx := -1
+	var (
+		cachedSegs     []ChapterSegment
+		cachedChapPtr  *model.Chapter
+		cachedChapLen  int
+		cachedSegDur   float64
+		cachedSegWidth float32
+		hasCachedSegs  bool
+	)
+	getChapterSegments := func(chapters []model.Chapter, dur float64, trackW float32) []ChapterSegment {
+		ptr := unsafe.SliceData(chapters)
+		if hasCachedSegs && cachedChapPtr == ptr && cachedChapLen == len(chapters) && cachedSegDur == dur && cachedSegWidth == trackW {
+			return cachedSegs
+		}
+		cachedSegs = ChapterSegments(chapters, dur, trackW, playSliderChapterGap)
+		cachedChapPtr = ptr
+		cachedChapLen = len(chapters)
+		cachedSegDur = dur
+		cachedSegWidth = trackW
+		hasCachedSegs = true
+		return cachedSegs
+	}
 
 	getPos := func() float64 {
 		if props.Position != nil {
@@ -449,7 +471,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			return
 		}
 		chapters := ui.Untrack(getChapters)
-		segs := ChapterSegments(chapters, dur, bounds.W, playSliderChapterGap)
+		segs := getChapterSegments(chapters, dur, bounds.W)
 		nextIdx := HoveredChapterSegmentIndex(segs, localX)
 		if nextIdx != activeSegIdx {
 			if activeSegIdx >= 0 && nextIdx >= 0 {
@@ -682,7 +704,7 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 			return
 		}
 
-		segs := ChapterSegments(chapters, dur, r.W, playSliderChapterGap)
+		segs := getChapterSegments(chapters, dur, r.W)
 		hx := hoverX.Peek()
 		curActive := activeSegIdx
 		curPrev := prevSegIdx
@@ -788,8 +810,22 @@ func PlaySlider(props PlaySliderProps) ui.Element {
 	})
 
 	// Subscribe reactively to all tracked values so the custom painter repaints on changes.
+	// Quantize playhead position to 0.5 DIP so long videos do not repaint 10x/sec
+	// while the progress bar moves by less than half a pixel.
+	quantizedPos := ui.NewMemo(func() int64 {
+		pos := getPos()
+		dur := getDur()
+		if dur <= 0 {
+			return 0
+		}
+		w := float64(el.Bounds().W)
+		if w <= 0 {
+			return int64(math.Round(pos * 10))
+		}
+		return int64(math.Round((pos / dur) * w * 2))
+	})
 	ui.Effect(func() {
-		_ = getPos()
+		_ = quantizedPos.Get()
 		_ = getDur()
 		_ = getBuf()
 		_ = getLoopStatus()

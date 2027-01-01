@@ -46,7 +46,7 @@ func (w *WelcomeWindow) loadCardArtwork(ctx context.Context, key string) *ui.Sig
 	if key == "" {
 		return ui.NewSignal(artworkSlot{})
 	}
-	bmp, resolved := w.peekPoster("art:" + key)
+	bmp, resolved := w.peekArtworkForView("art:" + key)
 	return w.loadBitmapSlot(ctx, bmp, !resolved && w.deps.ArtworkLoader != nil, func(waiter inFlightBitmapWaiter) {
 		w.requestArtwork(waiter.ctx, key, waiter.done)
 	})
@@ -61,7 +61,7 @@ func (w *WelcomeWindow) loadHeroArtwork(ctx context.Context, key string, allowPr
 	if allowPreview || w.deps.HeroArtworkLoader == nil {
 		bmp, resolved = w.peekHeroPoster(key)
 	} else {
-		bmp, resolved = w.peekPoster("hero:" + key) // Card previews can lose transparency.
+		bmp, resolved = w.peekArtworkForView("hero:" + key) // Card previews can lose transparency.
 	}
 	pending := !resolved && (w.deps.HeroArtworkLoader != nil || w.deps.ArtworkLoader != nil)
 	return w.loadBitmapSlot(ctx, bmp, pending, func(waiter inFlightBitmapWaiter) {
@@ -76,7 +76,7 @@ func (w *WelcomeWindow) loadHistoryArtwork(ctx context.Context, entry model.Hist
 	if entry.URL == "" {
 		return ui.NewSignal(artworkSlot{})
 	}
-	bmp, resolved := w.peekPoster("hist:" + entry.URL)
+	bmp, resolved := w.peekArtworkForView("hist:" + entry.URL)
 	return w.loadBitmapSlot(ctx, bmp, !resolved && w.canLoadHistoryPoster(entry), func(waiter inFlightBitmapWaiter) {
 		w.requestHistoryPoster(waiter.ctx, entry, waiter.done)
 	})
@@ -87,8 +87,8 @@ func artworkSpinner(size float32) {
 		Style(s.NoShrink(true), s.Width(size), s.Height(size))
 }
 
-func renderBackdropLoading(slot *ui.Signal[artworkSlot], colors func() studio.Colors) {
-	ui.Show(func() bool { return slot.Get().Loading() && !slot.Get().Ready() }, func() {
+func renderBackdropLoading(slot func() artworkSlot, colors func() studio.Colors) {
+	ui.Show(func() bool { art := slot(); return art.Loading() && !art.Ready() }, func() {
 		detailShimmerBox(i18n.T("player.loading"), 0, true, false, colors,
 			s.Position(s.Absolute), s.Insets(0), s.ZIndex(1), s.Opacity(0.55),
 		).Role(ui.RoleProgress).PassThrough(true)

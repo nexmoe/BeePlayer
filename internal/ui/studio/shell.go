@@ -66,14 +66,16 @@ func SidebarContainer(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opt
 				}
 				return s.Of(
 					s.Width(w),
-					s.Background(sc.Canvas),
+					s.Background(sc.Appearance.Background("sidebar", sc.Canvas)),
+					s.Radius(sc.Appearance.Radius("sidebar", 0)),
 					s.BorderWidth(0, 1, 0, 0),
 					s.BorderColor(divider),
 				)
 			}
 			return s.Of(
 				s.Width(w),
-				s.Background(sc.SidebarBg),
+				s.Background(sc.Appearance.Background("sidebar", sc.SidebarBg)),
+				s.Radius(sc.Appearance.Radius("sidebar", 0)),
 				s.BorderWidth(0, 1, 0, 0),
 				s.BorderColor(sc.SidebarBorder),
 			)
@@ -229,7 +231,6 @@ func PillSearchField(query *ui.Signal[string], colors func() Colors, opts PillSe
 		s.Radius(18),
 		s.BorderWidth(0),
 		s.FontSize(12.5),
-		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			bg, hover, active := PillSurfaceColors(sc)
@@ -238,6 +239,7 @@ func PillSearchField(query *ui.Signal[string], colors func() Colors, opts PillSe
 				s.TextColor(sc.TextPrimary),
 				s.Hover(s.Background(hover)),
 				s.Focused(s.Background(active)),
+				searchAppearance(sc, 36, 12.5, 34),
 			)
 		}),
 		opts.ExtraStyle,
@@ -266,7 +268,7 @@ func PillSearchField(query *ui.Signal[string], colors func() Colors, opts PillSe
 			iconBox.Label(opts.IconLabel)
 		}
 		iconBox.Children(func() {
-			renderIcon := func() { LineIconView(line.Search(), 13.5, 1.8, SubtleIconColor) }
+			renderIcon := func() { themeLineIcon(colors, line.Search(), 13.5, 1.8, SubtleIconColor) }
 			if showSubmit {
 				ui.ButtonBase().Label(opts.SubmitLabel).Tooltip(opts.SubmitLabel).OnClick(opts.OnSubmit).
 					Style(s.Width(24), s.Height(28), s.NoShrink(true), s.Radius(12),
@@ -306,7 +308,7 @@ func PillSearchField(query *ui.Signal[string], colors func() Colors, opts PillSe
 							return s.Hover(s.Background(colors().HoverBg))
 						}),
 					).Children(func() {
-					LineIconView(line.X(), 12, 1.85, SubtleIconColor)
+					themeLineIcon(colors, line.X(), 12, 1.85, SubtleIconColor)
 				})
 			})
 		})
@@ -358,7 +360,6 @@ func SidebarSearchField(query *ui.Signal[string], colors func() Colors, opts Sea
 		s.Radius(18),
 		s.BorderWidth(0),
 		s.FontSize(12.5),
-		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			bg, hover, active := PillSurfaceColors(sc)
@@ -367,6 +368,7 @@ func SidebarSearchField(query *ui.Signal[string], colors func() Colors, opts Sea
 				s.TextColor(sc.TextPrimary),
 				s.Hover(s.Background(hover)),
 				s.Focused(s.Background(active)),
+				searchAppearance(sc, 36, 12.5, searchTextPadLeft),
 			)
 		}),
 	)
@@ -394,7 +396,7 @@ func SidebarSearchField(query *ui.Signal[string], colors func() Colors, opts Sea
 				s.Align(s.Center),
 				s.Justify(s.Center),
 			).Children(func() {
-			LineIconView(line.Search(), 13.5, 1.8, SubtleIconColor)
+			themeLineIcon(colors, line.Search(), 13.5, 1.8, SubtleIconColor)
 		})
 
 		ui.Show(func() bool { return query.Get() != "" }, func() {
@@ -425,7 +427,7 @@ func SidebarSearchField(query *ui.Signal[string], colors func() Colors, opts Sea
 							return s.Hover(s.Background(colors().HoverBg))
 						}),
 					).Children(func() {
-					LineIconView(line.X(), 12, 1.85, SubtleIconColor)
+					themeLineIcon(colors, line.X(), 12, 1.85, SubtleIconColor)
 				})
 			})
 		})
@@ -544,11 +546,26 @@ func sidebarNavRow(opts NavRowOptions, colors func() Colors, highlighted func() 
 			s.Justify(s.Start),
 			s.Gap(SidebarIconGap),
 			s.Cursor(s.CursorPointer),
-			ui.Animate(NavTransition),
+			s.Dynamic(func() s.Attr {
+				if isBig() {
+					return ui.Animate(NavTransition)
+				}
+				a := colors().Appearance
+				return s.Of(
+					s.Radius(a.Radius("sidebar", rowR)),
+					s.PaddingX(a.Padding("sidebar", SidebarInnerPadX)),
+					s.Gap(a.Spacing(SidebarIconGap)),
+					ui.Animate(a.Transition(NavTransition)),
+				)
+			}),
 			s.Dynamic(func() s.Attr {
 				sc := colors()
 				big := isBig()
-				h := rowH
+				h := sc.Appearance.Height(rowH)
+				if !big {
+					sc.TextPrimary = sc.Appearance.Foreground("sidebar", sc.TextPrimary)
+					sc.TextSecondary = sc.Appearance.Foreground("sidebar", sc.TextSecondary)
+				}
 				var focusAttr s.Attr
 				if big {
 					tk := BigScreenLayoutTokens(0)
@@ -615,9 +632,9 @@ func sidebarNavRow(opts NavRowOptions, colors func() Colors, highlighted func() 
 						fs = BigScreenLayoutTokens(0).Type.Control
 					}
 					if opts.Selected != nil && opts.Selected() {
-						return s.Of(s.FontSize(fs), s.FontWeight(s.Semibold))
+						return s.Of(s.FontSize(fs), s.FontWeight(s.Semibold), colors().Appearance.Typography(fs))
 					}
-					return s.Of(s.FontSize(fs), s.FontWeight(s.Medium))
+					return s.Of(s.FontSize(fs), s.FontWeight(s.Medium), colors().Appearance.Typography(fs))
 				}),
 			)
 		if opts.ID != "" {
@@ -693,7 +710,8 @@ func HeaderBar(titleBar ui.Reader[ui.TitleBar], colors func() Colors, opts Heade
 					tk := BigScreenLayoutTokens(0)
 					return s.Of(s.FontSize(tk.Settings.PageTitleFontSize), s.FontWeight(s.Bold), s.TextColor(colors().TextPrimary))
 				}
-				return s.Of(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(colors().TextPrimary))
+				sc := colors()
+				return s.Of(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(sc.TextPrimary), sc.Appearance.Typography(16))
 			}),
 		)
 		if opts.TitleLabel != "" {
@@ -839,6 +857,7 @@ func StudioCard(label string, colors func() Colors, extra s.Attr, body func()) u
 				)
 			}),
 			extra,
+			s.Dynamic(func() s.Attr { return colors().Appearance.Frame("card", 12) }),
 		)
 	if label != "" {
 		col.Label(label)
@@ -874,6 +893,7 @@ func SoftCard(label string, colors func() Colors, extra s.Attr, body func()) ui.
 				return s.Background(SoftCardBg(colors()))
 			}),
 			extra,
+			s.Dynamic(func() s.Attr { return colors().Appearance.Frame("card", 14) }),
 		)
 	if label != "" {
 		col.Label(label)

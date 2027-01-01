@@ -3,14 +3,21 @@ package welcome
 import (
 	"errors"
 	"image"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/gamepad"
+	"github.com/nexmoe/BeePlayer/internal/harness"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/sourceplugin"
 	"github.com/nexmoe/BeePlayer/internal/ui/settings"
@@ -241,6 +248,94 @@ func TestSourcesViewEmptyGuideAndPluginCard(t *testing.T) {
 	}
 }
 
+func TestSourcesPluginGuideOpensAgent(t *testing.T) {
+	prevLocale := i18n.Locale()
+	i18n.ApplyLocale(i18n.LangEnglish)
+	t.Cleanup(func() { i18n.ApplyLocale(prevLocale) })
+
+	t.Run("desktop sends the guide prompt in a new conversation", func(t *testing.T) {
+		resetBigScreenPlatform(t)
+		request := make(chan string, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), welcomeSourcePluginDocsURL) {
+				select {
+				case request <- string(body):
+				default:
+				}
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Which source would you like to connect?\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		}))
+		t.Cleanup(server.Close)
+		w, _, svc := newAgentSetupBrowser(t, "darwin")
+		if err := svc.SaveProvider(t.Context(), harness.ProviderConfig{
+			ID: "test", Name: "Test", Kind: harness.ProviderBYOK, PresetID: "openai-chat", ModelID: "test-model", BaseURL: server.URL, Enabled: true,
+		}, "test-key"); err != nil {
+			t.Fatal(err)
+		}
+		previous, err := svc.CreateThread(t.Context(), "beeplayer:home", "Existing conversation")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Store.SaveDraft(t.Context(), previous.ID, "Unfinished question"); err != nil {
+			t.Fatal(err)
+		}
+		w.SelectNav(NavSources)
+		tt := ui.NewTester(w.View(), 1160, 900)
+		t.Cleanup(tt.Close)
+		tt.Advance(time.Second)
+		if err := tt.Click(i18n.T("welcome.sources.pluginBannerAskAgentBtn")); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		if !w.homeAgentOpen() || w.CurrentNav() != NavSources {
+			t.Fatal("expected the Agent to open over Sources")
+		}
+		select {
+		case body := <-request:
+			if !strings.Contains(body, "BeePlayer source plugin") {
+				t.Fatal("model request did not include the plugin development question")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("model did not receive the plugin development question")
+		}
+		threads, err := svc.ListThreads(t.Context(), "beeplayer:home")
+		if err != nil || len(threads) != 2 || svc.Store.LoadDraft(t.Context(), previous.ID) != "Unfinished question" {
+			t.Fatalf("expected a new conversation and the original draft, threads=%v, err=%v", threads, err)
+		}
+	})
+
+	t.Run("TV opens setup and keeps the prompt as a draft", func(t *testing.T) {
+		resetBigScreenPlatform(t)
+		platform.SetBigScreenMode(true)
+		w, _, svc := newAgentSetupBrowser(t, "linux")
+		w.SelectNav(NavSources)
+		tt := ui.NewTester(w.View(), 1280, 720)
+		t.Cleanup(tt.Close)
+		tt.Advance(time.Second)
+		if !w.focusTVControl("plugins:ask-agent") {
+			t.Fatal("could not focus the plugin guide action")
+		}
+		if !w.HandleGamepadAction(gamepad.Event{Action: gamepad.ActionConfirm, Pressed: true, Device: gamepad.DeviceRemote}) {
+			t.Fatal("plugin guide action did not handle remote confirmation")
+		}
+		tt.Advance(time.Second)
+		if !w.homeAgentOpen() || !tt.HasText(i18n.T("sidebar.agent.chatSetupDesc")) {
+			t.Fatal("expected Agent setup without a provider")
+		}
+		threads, err := svc.ListThreads(t.Context(), "beeplayer:home")
+		if err != nil || len(threads) != 1 {
+			t.Fatalf("expected one new conversation, threads=%v, err=%v", threads, err)
+		}
+		want := i18n.Tf("welcome.sources.pluginDevPrompt", map[string]any{"guide": welcomeSourcePluginDocsURL})
+		waitForCondition(t, tt, "saved plugin development draft", func() bool {
+			return svc.Store.LoadDraft(t.Context(), threads[0].ID) == want
+		})
+		assertReactiveClean(t, tt)
+	})
+}
+
 func TestSourcesViewConnectedGrid(t *testing.T) {
 	// user manages connected sources without refresh buttons.
 	// Given both idle and scanning sources.
@@ -413,11 +508,12 @@ func TestSourcesViewCRUDAndSearchFilter(t *testing.T) {
 	tt.SetTitleBar(ui.TitleBar{Height: 52, Left: 78, Bottom: 30, ControlsLeft: 20})
 	tt.Frame()
 
-	// 1. Header Left has brand lettering aligned to content rail followed by category tabs; Header Right has Search Sources
+	// 1. Header Left has brand lettering aligned to content rail with no category tabs; Header Right has Search Sources
 	letterRect := findUnclipped(t, tt, "BeePlayer Brand Lettering")
 	assertDIPNear(t, "sources.headerLettering.X", letterRect.X, SidebarRailWidth+studio.ContentPadX, 1.0)
-	tabsRect := findUnclipped(t, tt, "Sources Category Tabs")
-	assertDIPNear(t, "sources.headerTabs.X", tabsRect.X, letterRect.X+letterRect.W+28, 1.0)
+	if _, exists := tt.Find("Sources Category Tabs"); exists {
+		t.Fatal("did not expect deprecated Sources Category Tabs in Sources Header")
+	}
 	if _, ok := tt.Find("Search Sources"); !ok {
 		t.Fatal("expected Search Sources input in Sources Header")
 	}
@@ -449,22 +545,12 @@ func TestSourcesViewCRUDAndSearchFilter(t *testing.T) {
 	if got := w.sourcesSearchQuery.Peek(); got != "" {
 		t.Fatalf("sourcesSearchQuery after clear = %q, want empty", got)
 	}
-
-	// Category / Attention filter tabs in Header Left
-	if err := tt.Click(sourceFilterOptionLabel(SourcesFilterIssue)); err != nil {
-		t.Fatalf("click Attention tab: %v", err)
-	}
-	tt.Frame()
 	if _, ok := tt.Find("Source Row src-err"); !ok {
-		t.Fatal("expected Broken WebDAV in Attention filter")
+		t.Fatal("expected Broken WebDAV in unfiltered sources list")
 	}
-	if _, ok := tt.Find("Source Row src-r2"); ok {
-		t.Fatal("did not expect online Cloudflare R2 in Attention filter")
+	if _, ok := tt.Find("Source Row src-r2"); !ok {
+		t.Fatal("expected online Cloudflare R2 in unfiltered sources list")
 	}
-	if err := tt.Click(sourceFilterOptionLabel(SourcesFilterAll)); err != nil {
-		t.Fatalf("click All tab: %v", err)
-	}
-	tt.Frame()
 
 	// 2. Update: click Edit on a source card, verify source settings, save in place on NavSources
 	if err := tt.Click(i18n.T("welcome.sources.editBtn") + " Cloudflare R2"); err != nil {
@@ -572,6 +658,9 @@ func TestSourcesViewCRUDAndSearchFilter(t *testing.T) {
 	}
 	if len(srcs.added) != 1 || srcs.added[0].Name != "Office WebDAV" || srcs.added[0].Kind != SourceWebDAV {
 		t.Fatalf("unexpected added sources: %+v", srcs.added)
+	}
+	if got := w.CurrentNav(); got != NavAllMedia {
+		t.Fatalf("navigation after creating a source = %q, want %q", got, NavAllMedia)
 	}
 	assertReactiveClean(t, tt)
 }
@@ -905,7 +994,11 @@ func testBuiltinSourceKinds() []SourceKind {
 func TestSourcesViewShowsStoreMediaServerCards(t *testing.T) {
 	var plexEnabled atomic.Bool
 	var settingsPage string
-	manager, err := plugin.NewManager(t.TempDir(), plugin.InstanceOptions{})
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := plugin.DiscoverManager(t.TempDir(), plugin.InstanceOptions{}, sourceplugin.NativeSources(cfg, t.TempDir())...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,7 +1018,7 @@ func TestSourcesViewShowsStoreMediaServerCards(t *testing.T) {
 		Plugins: manager, PluginStore: sourceplugin.Store(),
 		OnPluginsChanged: func() {
 			installed := manager.Plugin("io.beeplayer.source.plex")
-			plexEnabled.Store(installed != nil && installed.Enabled)
+			plexEnabled.Store(installed != nil && installed.Available())
 			w.RefreshPluginLayout()
 		},
 	})
@@ -989,7 +1082,7 @@ func TestSourcesViewShowsStoreMediaServerCards(t *testing.T) {
 	}
 
 	w.closeSourceModal()
-	if err := manager.Disable("io.beeplayer.source.plex"); err != nil {
+	if err := manager.Uninstall("io.beeplayer.source.plex"); err != nil {
 		t.Fatal(err)
 	}
 	plexEnabled.Store(false)
@@ -999,12 +1092,12 @@ func TestSourcesViewShowsStoreMediaServerCards(t *testing.T) {
 	if err := view.Click("Store Source plex"); err != nil {
 		t.Fatal(err)
 	}
-	if err := view.Click("Enable Plex"); err != nil {
+	if err := view.Click("Install Plex"); err != nil {
 		t.Fatal(err)
 	}
 	wait(func() bool { return plexEnabled.Load() && w.sourceModalOpen.Peek() })
 	if w.sourceForm.kind.Peek() != string(SourcePlex) {
-		t.Fatal("expected enabling to open the Plex connection form")
+		t.Fatal("expected reinstalling to open the Plex connection form")
 	}
 }
 

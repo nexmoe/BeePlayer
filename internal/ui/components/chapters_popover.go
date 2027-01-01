@@ -56,6 +56,7 @@ type ChaptersPopoverProps struct {
 	Embedded            bool // hosted inside an existing mobile right-side glass drawer (skip outer surface)
 	Touch               bool // use touch-friendly chapter row heights
 	OnSelectChapter     func(index int)
+	TVButton            func(ui.Element, func(), bool)
 }
 
 func formatChapterTitle(ch model.Chapter) string {
@@ -158,7 +159,9 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 	rowMinH := float32(36)
 	rowFontSize := float32(12.5)
 	tsFontSize := float32(11.5)
-	if props.Touch {
+	if props.TVButton != nil {
+		rowMinH, rowFontSize, tsFontSize = 52, 20, 17
+	} else if props.Touch {
 		rowMinH = 46
 		rowFontSize = 14
 		tsFontSize = 12.5
@@ -175,6 +178,9 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 				)
 			}
 			w := chaptersPopoverWidth
+			if props.TVButton != nil {
+				w = 460
+			}
 			if props.MaxWidth != nil {
 				if mw := props.MaxWidth(); mw > 0 && mw < w {
 					w = mw
@@ -290,7 +296,17 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 													return activeIndex.Get() == chapter.Index
 												}
 
-												ui.ButtonBase().
+												selectChapter := func() {
+													if props.OnSelectChapter != nil {
+														props.OnSelectChapter(chapter.Index)
+													}
+												}
+												btn := ui.ButtonBase().OnClick(selectChapter)
+												if props.TVButton != nil {
+													props.TVButton(btn, selectChapter, ui.Untrack(isActive))
+													btn.FocusRing(false).Style(s.Focused(s.Background(s.RGBA(255, 255, 255, .22)), s.BorderWidth(3), s.BorderColor(s.Hex("#FFFFFF"))))
+												}
+												btn.
 													Label(title).
 													Style(s.Of(
 														s.Width(s.Fill),
@@ -315,11 +331,6 @@ func ChaptersPopoverContent(panel ui.Element, props ChaptersPopoverProps) {
 															return s.Attr{}
 														}),
 													)).
-													OnClick(func() {
-														if props.OnSelectChapter != nil {
-															props.OnSelectChapter(chapter.Index)
-														}
-													}).
 													Children(func() {
 														// Fixed 16x16 leading slot centering the 3px×14px Brand Blue (#5393FF) active pill
 														// on the exact same vertical centerline as the header icon.

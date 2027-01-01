@@ -452,6 +452,41 @@ func assertReactiveClean(t *testing.T, tt *ui.Tester) {
 	}
 }
 
+func TestOpenMediaLink(t *testing.T) {
+	cfg, hist, lib, srcs, dls := makeFullFixture(t)
+	w := New(WelcomeDeps{Config: cfg, History: hist, Library: lib, Sources: srcs, Downloads: dls})
+	tt := ui.NewTester(w.View(), 1080, 960)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("en")
+	t.Cleanup(func() { tt.SetLocale("") })
+	w.SelectNav(NavSeries)
+	w.selectCatalogSource(indexScope)
+	w.OpenDetail("s-severance")
+	tt.Frame()
+
+	w.OpenMediaLink(model.MediaLink{Query: "Dune"})
+	tt.Advance(time.Second)
+	if w.CurrentNav() != NavAllMedia || w.detailID.Peek() != "" || w.libraryCategory.Peek() != CategoryAll {
+		t.Fatal("search link did not open the unfiltered library")
+	}
+	findButtonUnclipped(t, tt, "Dune: Part Two")
+	if input, ok := tt.AccessNamed("Search Welcome"); !ok || input.Value != "Dune" {
+		t.Fatalf("search link did not fill the search field: %+v", input)
+	}
+
+	w.OpenMediaLink(model.MediaLink{ItemID: "m-dune"})
+	tt.Advance(time.Second)
+	if w.detailID.Peek() != "m-dune" {
+		t.Fatal("detail link did not open the selected work")
+	}
+	findUnclipped(t, tt, "Detail Hero Title")
+	w.OpenMediaLink(model.MediaLink{ItemID: "s-severance", EpisodeID: "ep-201"})
+	tt.Advance(time.Second)
+	if w.detailSeason.Peek() != 2 || w.detailEpisodeQuery.Peek() != "S02E01" {
+		t.Fatal("episode link did not select the linked season and episode")
+	}
+}
+
 func makeFullFixture(t *testing.T) (*config.Store, *config.HistoryStore, *stubLibrary, *stubSources, *stubDownloads) {
 	t.Helper()
 	cfg, err := config.OpenStore("")
@@ -798,6 +833,8 @@ func TestWelcomeAdaptiveHomePureLocalVsFullLibrary(t *testing.T) {
 		}
 
 		// Dismissing Quick Open Card hides it cleanly.
+		w.scrollFor(NavHome).ScrollTo(0, 180)
+		tt.Frame()
 		if err := tt.Click("Dismiss"); err != nil {
 			t.Fatalf("click Dismiss: %v", err)
 		}

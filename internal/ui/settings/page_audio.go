@@ -215,7 +215,7 @@ func audioDelayRow(cfg *config.Store) *Item {
 				if rc.isCompact() {
 					sliderMinW = 100
 				}
-				sl := settingsSlider(rc, delaySig, -12.0, 12.0, 0.05).
+				sl := settingsSlider(rc, it.PrefKey, delaySig, -12.0, 12.0, 0.05).
 					Label(title).
 					Style(s.Grow(1), s.MinWidth(sliderMinW))
 				incBtn := ui.Button("+0.05s").

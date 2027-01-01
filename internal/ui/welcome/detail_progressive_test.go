@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,35 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
+
+func TestDetailIgnoresUnchangedLibraryRefresh(t *testing.T) {
+	w, lib, id := makeDetailPerfWindow(t, false, 8, 0, 0)
+	tt := ui.NewTester(w.View(), 1200, 900)
+	t.Cleanup(tt.Close)
+	t.Cleanup(w.Close)
+	tt.Frame()
+	w.OpenDetail(id)
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	before := len(tt.Remakes())
+	w.Refresh()
+	tt.Frame()
+	for _, remake := range tt.Remakes()[before:] {
+		if remake.Remade() && (strings.Contains(remake.At, "/welcome/detail.go:") || strings.Contains(remake.At, "/welcome/detail_similar.go:")) {
+			t.Errorf("unchanged detail rebuilt %d nodes at %s", remake.Made, remake.At)
+		}
+	}
+
+	lib.mu.Lock()
+	lib.details[id].Overview = "Updated synopsis for the current series."
+	lib.mu.Unlock()
+	w.Refresh()
+	waitUntilWelcome(t, tt, func() bool {
+		return tt.HasText("Updated synopsis for the current series.")
+	}, "updated synopsis")
+	assertReactiveClean(t, tt)
+}
 
 func TestCatalogDetailProgressiveBatchLoading(t *testing.T) {
 	src := catalogFixtureSource("os", "shows")
@@ -76,7 +106,7 @@ func TestCatalogDetailProgressiveBatchLoading(t *testing.T) {
 			MediaCard: MediaCard{
 				ID: card.ID, CatalogID: card.ID, CatalogItemID: card.CatalogItemID, CatalogRevision: 1,
 				SourceID: src.ID, SourceName: src.Name, Kind: MediaSeries, Title: "Progressive Saga",
-				Year: 2026, Rating: 8.9, Genres: []string{"Sci-Fi", "Drama"}, Countries: []string{"US"},
+				Year: 2026, Rating: 8.9, Genres: []string{"Sci-Fi", "Drama"}, Countries: []string{"US"}, BackdropKey: "series-backdrop",
 			},
 			Overview:  "A richly plotted sci-fi epic loaded progressively across multiple batches.",
 			Status:    "Returning Series",
@@ -103,6 +133,11 @@ func TestCatalogDetailProgressiveBatchLoading(t *testing.T) {
 	waitUntilWelcome(t, tt, func() bool {
 		return tt.HasText("1. Chapter 1") && tt.HasText("A richly plotted sci-fi epic")
 	}, "batch 1 rendered before batch 2 replies")
+	w.Refresh()
+	tt.Frame()
+	if got := w.detailBackdrop.Peek().artKey; got != "series-backdrop" {
+		t.Fatalf("backdrop during pagination = %q, want the displayed page's backdrop", got)
+	}
 
 	for _, gone := range []string{"Detail Overview Skeleton", "Detail Play Loading Capsule", "Detail Season Section Skeleton", "Detail Cast Skeleton", "Detail Footer Skeleton"} {
 		if _, ok := tt.Find(gone); ok {
@@ -123,10 +158,12 @@ func TestCatalogDetailProgressiveBatchLoading(t *testing.T) {
 	}
 
 	// Wave 2: Batch 2 arrives (24 episodes, NextCursor: "p3") -> still paginating.
+	batch2 := makeDetail(makeEps(24))
+	batch2.Seasons[0].Episodes[0].StillKey = "episode-one-still"
 	second.reply <- CatalogDetailPage{
 		DefaultSeason: 1,
 		NextCursor:    "p3",
-		Detail:        makeDetail(makeEps(24)),
+		Detail:        batch2,
 	}
 	third := nextCatalogCall(t, f.detailsRequested)
 	if third.cursor != "p3" {
@@ -135,6 +172,9 @@ func TestCatalogDetailProgressiveBatchLoading(t *testing.T) {
 	waitUntilWelcome(t, tt, func() bool {
 		return tt.HasText(i18n.Tf("welcome.detail.loadingMoreEpisodesCount", map[string]any{"count": 24}))
 	}, "batch 2 progress indicator updated to 24 episodes")
+	if got := w.detailBackdrop.Peek().artKey; got != "episode-one-still" {
+		t.Fatalf("backdrop after episode artwork arrives = %q, want episode-one-still", got)
+	}
 
 	// Wave 3: Final Batch arrives (36 episodes, NextCursor: "") -> Large Episode Navigator settles, loading indicator clears.
 	third.reply <- CatalogDetailPage{

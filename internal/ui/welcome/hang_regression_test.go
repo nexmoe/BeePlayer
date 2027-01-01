@@ -20,6 +20,44 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
+func TestPosterFailureSurvivesBitmapEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := New(WelcomeDeps{})
+		defer w.Close()
+		w.posterCap = 1
+		w.putPosterLocked("hero:offline", nil)
+		w.putPosterLocked("art:another", ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 8, 8))))
+		w.PrunePosterCache()
+		if bmp, settled := w.peekPoster("hero:offline"); bmp != nil || !settled {
+			t.Fatal("evicting decoded artwork made a failed request eligible immediately")
+		}
+		time.Sleep(31 * time.Second)
+		if _, settled := w.peekPoster("hero:offline"); settled {
+			t.Fatal("the failed request remained blocked after its retry interval")
+		}
+	})
+}
+
+func TestMobileDecodedPosterCacheUsesPixelBudget(t *testing.T) {
+	w := New(WelcomeDeps{})
+	defer w.Close()
+	w.goos = "ios"
+	large := ui.NewCanvas(3072, 3072).Bitmap()
+	w.putPosterLocked("hero:first", large)
+	w.putPosterLocked("hero:second", ui.NewCanvas(3072, 3072).Bitmap())
+	if _, ok := w.peekPoster("hero:first"); ok {
+		t.Fatal("two 36 MiB images exceeded the mobile cache budget")
+	}
+	if _, ok := w.peekPoster("hero:second"); !ok {
+		t.Fatal("the most recent image should fit by itself")
+	}
+	w.putPosterLocked("hero:second", ui.NewCanvas(2048, 2048).Bitmap())
+	w.putPosterLocked("hero:third", large)
+	if _, ok := w.peekPoster("hero:second"); !ok {
+		t.Fatal("replacing a large bitmap with a smaller one did not reclaim its byte budget")
+	}
+}
+
 // Count the provider boundary because every call used to decode the entire
 // media_files table on the UI thread, even with an empty plugin registry.
 type hangSources struct {

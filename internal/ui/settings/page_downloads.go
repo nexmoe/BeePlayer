@@ -173,7 +173,7 @@ func (w *SettingsWindow) buildDownloadsSections() []*Section {
 
 	return []*Section{
 		{
-			ID:    sectionID(PageLibrary, "Offline Downloads"),
+			ID:    sectionID(PageAdvanced, "Offline Downloads"),
 			Title: i18n.T("settings.storage.sec.offlineDownloads"),
 			Items: []*Item{
 				w.downloadFolderRow(),

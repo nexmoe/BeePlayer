@@ -251,14 +251,14 @@ func TestPluginDialogLocalPackageInstallAndUpgrade(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
-		if p := mgr.Plugin("org.beeplayer.test.localdialog"); p != nil && p.Enabled && w.PendingLocalPluginArchive() == "" {
+		if p := mgr.Plugin("org.beeplayer.test.localdialog"); p != nil && p.Available() && w.PendingLocalPluginArchive() == "" {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	tt.Frame()
 	p := mgr.Plugin("org.beeplayer.test.localdialog")
-	if p == nil || !p.Enabled || p.Manifest.Version != "1.0.0" || p.EffectiveOrigin() != plugin.OriginLocal {
+	if p == nil || !p.Available() || p.Manifest.Version != "1.0.0" || p.EffectiveOrigin() != plugin.OriginLocal {
 		t.Fatalf("expected local v1.0.0 enabled, got %+v", p)
 	}
 	if !tt.HasText("Installed") {
@@ -271,11 +271,14 @@ func TestPluginDialogLocalPackageInstallAndUpgrade(t *testing.T) {
 	}
 	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
-	if !tt.HasText("v1.0.0 → v1.2.0 · Local Author · Playback & Tools") {
+	if !tt.HasText("v1.0.0 → v1.2.0 · Local Author · Playback") {
 		t.Fatalf("expected version transition subtitle, texts=%v", tt.Texts())
 	}
 	if !tt.HasText("Local package guide v2.") {
 		t.Fatalf("expected v2 README in dialog, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Feature changes could not be verified.") {
+		t.Fatal("missing warning for legacy manifest")
 	}
 	if cur := mgr.Plugin("org.beeplayer.test.localdialog"); cur.Manifest.Version != "1.0.0" {
 		t.Fatalf("expected v1.0.0 still installed before clicking Update, got %s", cur.Manifest.Version)
@@ -292,7 +295,7 @@ func TestPluginDialogLocalPackageInstallAndUpgrade(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	tt.Frame()
-	if cur := mgr.Plugin("org.beeplayer.test.localdialog"); cur == nil || !cur.Enabled || cur.Manifest.Version != "1.2.0" {
+	if cur := mgr.Plugin("org.beeplayer.test.localdialog"); cur == nil || !cur.Available() || cur.Manifest.Version != "1.2.0" {
 		t.Fatalf("expected v1.2.0 enabled after Update, got %+v", cur)
 	}
 
@@ -307,4 +310,95 @@ func TestPluginDialogLocalPackageInstallAndUpgrade(t *testing.T) {
 	}
 	w.ClosePluginDialog()
 	tt.Advance(200 * time.Millisecond)
+}
+
+func TestPluginDialogLayoutHierarchyAndCompactControls(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &plugin.StoreClient{
+		BundledEntries: []plugin.StoreEntry{
+			{
+				ID:          "org.beeplayer.test.charts",
+				Name:        "Home Charts",
+				Author:      "BeePlayer Community",
+				Version:     "1.0.0",
+				Category:    "source",
+				URL:         "https://example.org/charts.beeplugin",
+				Description: "Browse movie, TV and anime charts on Home.",
+				SHA256:      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				Manifest: &plugin.Manifest{
+					BeePlayerAPIVersion: 2,
+					Identifier:          "org.beeplayer.test.charts",
+					Name:                "Home Charts",
+					Description:         "Browse movie, TV and anime charts on Home.",
+					Version:             "1.0.0",
+					Permissions:         []string{"beeplayer-source", "network-request", "ui-slots"},
+					AllowedDomains:      []string{"m.douban.com", "*.doubanio.com", "itunes.apple.com", "api.bgm.tv"},
+				},
+			},
+		},
+	}
+
+	w := New(SettingsDeps{
+		Config:      cfg,
+		PluginStore: store,
+	})
+	t.Cleanup(w.Close)
+	w.SelectPage(PagePlugin)
+
+	tt := ui.NewTester(w.View(), 900, 760)
+	t.Cleanup(func() {
+		tt.SetLocale("")
+		tt.Close()
+	})
+	tt.SetLocale(i18n.LangEnglish)
+	tt.Frame()
+
+	w.OpenPluginDialog("org.beeplayer.test.charts")
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+
+	panel, ok := tt.Find("Plugin Dialog")
+	if !ok {
+		t.Fatal("Plugin Dialog not found")
+	}
+	descRect, ok := tt.Find("Browse movie, TV and anime charts on Home.")
+	if !ok {
+		t.Fatalf("missing description text, texts=%v", tt.Texts())
+	}
+	permRect, ok := tt.Find("Permissions")
+	if !ok {
+		t.Fatalf("missing Permissions heading, texts=%v", tt.Texts())
+	}
+	if descRect.Y >= permRect.Y {
+		t.Fatalf("expected description above Permissions section: desc=%+v perm=%+v", descRect, permRect)
+	}
+	infoRect, ok := tt.Find("Information")
+	if !ok {
+		t.Fatalf("missing Information heading at bottom, texts=%v", tt.Texts())
+	}
+	if permRect.Y >= infoRect.Y {
+		t.Fatalf("expected Permissions above Information section: perm=%+v info=%+v", permRect, infoRect)
+	}
+
+	// Domain tags should wrap horizontally on shared rows instead of stacking one per line.
+	d1, ok1 := tt.Find("m.douban.com")
+	d2, ok2 := tt.Find("*.doubanio.com")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing domain chips: ok1=%v ok2=%v texts=%v", ok1, ok2, tt.Texts())
+	}
+	if d2.X <= d1.X || d2.Y != d1.Y {
+		t.Fatalf("expected domain chips to sit side-by-side on the same row: d1=%+v d2=%+v", d1, d2)
+	}
+
+	// Advanced information disclosure trigger should be compact (not stretched across the full dialog width).
+	advRect, ok := tt.Find("Advanced information")
+	if !ok {
+		t.Fatalf("missing Advanced information disclosure, texts=%v", tt.Texts())
+	}
+	if advRect.W > panel.W*0.55 {
+		t.Fatalf("expected compact disclosure button, got width %.1f inside panel width %.1f", advRect.W, panel.W)
+	}
 }

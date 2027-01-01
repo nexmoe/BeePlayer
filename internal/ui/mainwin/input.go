@@ -13,7 +13,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/keybind"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
-	"github.com/nexmoe/BeePlayer/internal/tvcontrol"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
 )
 
@@ -35,20 +34,10 @@ func IsSubtitleFile(path string) bool {
 	return subtitleExtensions[ext]
 }
 
-// SplitDroppedPaths separates dropped paths into subtitle files and media files/URLs.
+// SplitDroppedPaths returns subtitles and media, excluding LUTs and plugin packages.
 func SplitDroppedPaths(paths []string) (subtitles []string, media []string) {
-	for _, p := range paths {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		if IsSubtitleFile(p) {
-			subtitles = append(subtitles, p)
-		} else {
-			media = append(media, p)
-		}
-	}
-	return subtitles, media
+	_, subtitles, media = SplitDroppedPathsWithLUTs(paths)
+	return
 }
 
 // ScrollSensitivityMultiplier maps the four scroll sensitivity settings (1..4) to a multiplier.
@@ -266,7 +255,11 @@ func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 		w.fileDragOverSig.Set(over)
 	})
 	root.OnFileDragMove(func(at ui.Point) {
-		if IsInRightEdgeDropZone(at.X, c.Size().Peek().Width) {
+		width := c.Size().Peek().Width
+		if w.leftPlayerSidebar() {
+			at.X = width - at.X
+		}
+		if IsInRightEdgeDropZone(at.X, width) {
 			w.openRightPlaylistForDrag(nil)
 		}
 	})
@@ -277,27 +270,15 @@ func (w *MainWindow) attachRootInputHandlers(root ui.Element, c *ui.Context) {
 
 	// URL / transfer data drag-and-drop via MyGo transfer.Data
 	urlOpts := transfer.DropOptions{Formats: []transfer.Format{transfer.URIList, transfer.FileList}}
-	root.OnDataDragOver(func(offer transfer.Offer, in bool) {
+	root.OnDataDragOver(func(_ transfer.Offer, in bool) {
 		w.rootDataDragOver = in
 		w.fileDragOverSig.Set(w.rootDataDragOver || w.edgeDataDragOver)
-		if !in {
-			return
-		}
-		if len(offer.Files) > 0 && !HasMediaPath(offer.Files) {
-			return
-		}
 	})
 	root.OnDataDrop(urlOpts, func(drop transfer.Drop) {
 		w.rootDataDragOver = false
 		w.edgeDataDragOver = false
 		w.fileDragOverSig.Set(false)
-		if files, err := drop.Data.Files(); err == nil && len(files) > 0 {
-			w.HandleDroppedPaths(files)
-			return
-		}
-		if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
-			w.HandleDroppedPaths(urls)
-		}
+		w.HandleDroppedPaths(appuib.DroppedPaths(drop.Data))
 	})
 }
 
@@ -335,33 +316,42 @@ type collapsedEdgeHoverHost interface {
 }
 
 func (w *MainWindow) updateCollapsedSidebarEdgeHover(x, y float32, inStage bool) {
+	if w.sidebars == nil {
+		return
+	}
 	host, ok := w.sidebars.(collapsedEdgeHoverHost)
 	if !ok {
 		return
 	}
-	if !inStage {
-		host.SetCollapsedEdgeHover(false, false)
-		return
-	}
-	if w.cropActiveSig.Peek() || w.anyOSCPopoverOpenPeek() || w.sidebars.IsAnyShowing() {
-		host.SetCollapsedEdgeHover(false, true)
-		return
-	}
-	b := w.videoStage.Bounds()
-	stageW, stageH := b.W, b.H
-	if stageW <= 0 || stageH <= 0 {
-		w.mu.Lock()
-		ctx := w.viewCtx
-		w.mu.Unlock()
-		if ctx != nil {
-			sz := ctx.Size().Peek()
-			stageW, stageH = sz.Width, sz.Height
+	near := false
+	if inStage && !w.cropActiveSig.Peek() && !w.anyOSCPopoverOpenPeek() && !w.sidebars.IsAnyShowing() {
+		b := w.videoStage.Bounds()
+		stageW, stageH := b.W, b.H
+		if stageW <= 0 || stageH <= 0 {
+			w.mu.Lock()
+			ctx := w.viewCtx
+			w.mu.Unlock()
+			if ctx != nil {
+				sz := ctx.Size().Peek()
+				stageW, stageH = sz.Width, sz.Height
+			}
 		}
+		if w.leftPlayerSidebar() {
+			x = stageW - x
+		}
+		near = IsInCollapsedSidebarRevealZone(x, y, stageW, stageH)
 	}
-	host.SetCollapsedEdgeHover(IsInCollapsedSidebarRevealZone(x, y, stageW, stageH), true)
+	if w.hasEdgeHover && w.lastEdgeHoverNear == near && w.lastEdgeHoverInStage == inStage {
+		return
+	}
+	w.hasEdgeHover = true
+	w.lastEdgeHoverNear = near
+	w.lastEdgeHoverInStage = inStage
+	host.SetCollapsedEdgeHover(near, inStage)
 }
 
 func (w *MainWindow) resetCollapsedSidebarEdgeHover() {
+	w.hasEdgeHover = false
 	if host, ok := w.sidebars.(collapsedEdgeHoverHost); ok {
 		host.ResetCollapsedEdgeHover()
 	}
@@ -420,7 +410,7 @@ func (w *MainWindow) attachStagePointerHandlers(stage ui.Element, c *ui.Context)
 		}
 		if !w.cropActiveSig.Peek() && !w.IsTouchLocked() {
 			w.cursorMovedOnStage = true
-			w.FadeInControls()
+			w.fadeInControlsFromPointerMove()
 		}
 		w.updateCollapsedSidebarEdgeHover(x, y, true)
 	})
@@ -889,15 +879,8 @@ func (w *MainWindow) dispatchStageMouse(event string, ev ui.PointerEvent) bool {
 }
 
 func (w *MainWindow) handleKeyUp(ev ui.KeyEvent) bool {
-	if w.isBigScreenPeek() && (ev.Key == ui.KeyLeft || ev.Key == ui.KeyRight) && w.bigScreen.progressiveSeeker != nil {
-		if _, active := w.ProgressiveSeekPreview(); active || (!w.controlsVisible.Peek() && !w.anyOSCPopoverOpenPeek()) {
-			dir := tvcontrol.SeekRight
-			if ev.Key == ui.KeyLeft {
-				dir = tvcontrol.SeekLeft
-			}
-			w.bigScreen.progressiveSeeker.Release(dir)
-			return true
-		}
+	if w.tvKeyUp(ev) {
+		return true
 	}
 	if w.handleArrowHoldKeyUp(ev, !w.cropActiveSig.Peek()) {
 		return true
@@ -1219,46 +1202,6 @@ func (w *MainWindow) handleKeyEvent(ev ui.KeyEvent) bool {
 	if w.cropActiveSig.Peek() {
 		return false
 	}
-	if w.isBigScreenPeek() && ev.Mods == 0 {
-		if _, active := w.ActiveMinimalAdjustment(); active {
-			switch ev.Key {
-			case ui.KeyLeft:
-				return w.StepMinimalAdjustment(-1)
-			case ui.KeyRight:
-				return w.StepMinimalAdjustment(+1)
-			}
-		}
-		if !w.controlsVisible.Peek() && !w.anyOSCPopoverOpenPeek() {
-			switch ev.Key {
-			case ui.KeyLeft, ui.KeyRight:
-				if w.bigScreen.progressiveSeeker != nil && w.CurrentSnapshot().CanSeek() {
-					if !ev.Repeat {
-						dir := tvcontrol.SeekRight
-						if ev.Key == ui.KeyLeft {
-							dir = tvcontrol.SeekLeft
-						}
-						w.bigScreen.progressiveSeeker.Press(dir, w.CurrentSnapshot().Position)
-					}
-					return true
-				}
-			case ui.KeyEnter:
-				snap := w.CurrentSnapshot()
-				if snap.ActiveSegment != nil && !snap.InMiniPlayer {
-					if w.core != nil {
-						w.core.SkipActiveSegment()
-					}
-					return true
-				}
-				if w.IsNextEpisodeCountdownVisible() {
-					if w.core != nil {
-						_ = w.core.PlaylistNext()
-					}
-					w.dismissNextEpisodeCountdown()
-					return true
-				}
-			}
-		}
-	}
 	if w.handleReviewKeyEvent(ev) {
 		return true
 	}
@@ -1301,7 +1244,7 @@ func IsInRightEdgeDropZone(x, winW float32) bool {
 	return x >= winW-RightEdgeDropZoneWidth(winW)
 }
 
-// HasMediaPath reports whether paths contains at least one non-subtitle, non-LUT media file or URL.
+// HasMediaPath reports whether any dropped item belongs in the playlist.
 func HasMediaPath(paths []string) bool {
 	_, _, media := SplitDroppedPathsWithLUTs(paths)
 	return len(media) > 0

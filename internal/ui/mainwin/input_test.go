@@ -56,7 +56,7 @@ func TestUserPluginStageInput(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = plugins.Close() })
-		if err := plugins.Enable(id); err != nil {
+		if err := plugins.PrepareInstalled(id); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := config.OpenStore("")

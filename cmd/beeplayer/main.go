@@ -16,6 +16,13 @@ var Commit = "unknown"
 var BuildDate = "unknown"
 
 func main() {
+	// Development bundles may only contain this executable. Run the ACP
+	// stdio bridge before initializing MyGo or forwarding to another window.
+	if len(os.Args) > 1 && os.Args[1] == "--mcp-proxy" {
+		clicmd.Version = Version
+		clicmd.Main(os.Args[1:])
+		return
+	}
 	// Use the invoked name even when both commands resolve to this executable.
 	switch strings.TrimSuffix(strings.ToLower(filepath.Base(os.Args[0])), ".exe") {
 	case "beeplayer-cli":

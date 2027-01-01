@@ -138,13 +138,14 @@ func (a *Application) recoverHistoryPlayback(ctx context.Context, u *url.URL, or
 	for _, itemID := range itemIDs {
 		key := itemID
 		if m.work.Kind == "series" {
-			at := slices.IndexFunc(idx.episodes[itemID], func(ep library.Episode) bool {
+			eps := idx.seriesEpisodes(itemID)
+			at := slices.IndexFunc(eps, func(ep library.Episode) bool {
 				return ep.SeasonNum == m.number.season && ep.EpisodeNum == m.number.episode
 			})
 			if at < 0 {
 				continue
 			}
-			key = idx.episodes[itemID][at].ID
+			key = eps[at].ID
 		}
 		for _, files := range [][]library.MediaFile{idx.offlineFiles[key], idx.files[key]} {
 			for _, file := range files {

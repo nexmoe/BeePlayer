@@ -44,25 +44,41 @@ func (a *Application) PlayMediaItem(ctx context.Context, itemID, episodeID strin
 	if err != nil {
 		return err
 	}
+	file, err := a.libraryPlaybackFile(ctx, files, itemID, episodeID)
+	if err != nil {
+		return err
+	}
+	return a.playMediaFile(ctx, file)
+}
+
+func (a *Application) libraryPlaybackFile(ctx context.Context, files []library.MediaFile, itemID, episodeID string) (library.MediaFile, error) {
 	if episodeID == "" {
 		episodes, err := a.LibraryDB.ListEpisodes(ctx, itemID)
 		if err != nil {
-			return err
+			return library.MediaFile{}, err
 		}
 		for _, episode := range episodes {
 			for _, file := range files {
 				if file.EpisodeID == episode.ID && !file.IsLocalCopy {
-					return a.playMediaFile(ctx, file)
+					return file, nil
 				}
 			}
+		}
+	} else {
+		episode, err := a.LibraryDB.GetEpisode(ctx, episodeID)
+		if err != nil {
+			return library.MediaFile{}, err
+		}
+		if episode.SeriesID != itemID {
+			return library.MediaFile{}, errors.New("ERR_INVALID_REQUEST: episode does not belong to the requested series")
 		}
 	}
 	for _, file := range files {
 		if !file.IsLocalCopy && (episodeID != "" && file.EpisodeID == episodeID || episodeID == "" && file.ItemID == itemID) {
-			return a.playMediaFile(ctx, file)
+			return file, nil
 		}
 	}
-	return fs.ErrNotExist
+	return library.MediaFile{}, fs.ErrNotExist
 }
 
 func (a *Application) PlayVFS(ctx context.Context, sourceID, name string) error {
@@ -145,7 +161,7 @@ func (a *Application) playMediaFile(ctx context.Context, file library.MediaFile)
 	err = a.commitPlayback(ctx, func() error {
 		core := preparedCore
 		if core == nil {
-			core = a.Players.ActiveOrNewForMenuAction(a.Config.Bool(config.KeyAlwaysOpenInNewWindow) && !platform.IsSingleWindow())
+			core = a.coreForOpen(a.Config.Bool(config.KeyAlwaysOpenInNewWindow) && !platform.IsSingleWindow())
 			if a.uiReady {
 				if session := a.Sessions[core.ID]; session != nil {
 					session.Main.CancelPlaybackPreparation()
@@ -248,8 +264,10 @@ func (a *Application) buildTrackedMedia(ctx context.Context, file library.MediaF
 	var previousHistoryURL string
 	if play, ok := ctx.Value(catalogPlaybackKey{}).(*library.CatalogPlayback); ok && play.Record.SourceID == origin.source && play.Episode.Path == origin.name {
 		display := *play
+		media.SubtitleTitleAlias = play.Record.Card.OriginalTitle
 		if !play.Record.Card.Live {
 			idx := (welcomeLibrary{welcomeBridge{app: a}}).catalogDetailIndex(ctx)
+			media.SubtitleTitleAlias = subtitleWorkAlias(idx, library.CatalogItemID(play.Record.SourceID, play.Record.Card.ID), media.SubtitleTitleAlias)
 			var view catalogView
 			if session, ok := ctx.Value(catalogSessionKey{}).(*catalogPlaybackSession); ok {
 				view = session.view
@@ -263,6 +281,8 @@ func (a *Application) buildTrackedMedia(ctx context.Context, file library.MediaF
 		item := catalogPlaylistItem(display.Record, display.Episode)
 		media.HistoryURL = item.PlaylistKey
 		media.Title, media.Subtitle, media.ArtworkKey = item.Title, item.Subtitle, item.ArtworkKey
+		media.SubtitleTitleAlias = firstNonempty(media.SubtitleTitleAlias, display.Record.Card.OriginalTitle)
+		media.ReleaseYear = display.Record.Card.Year
 		media.SeriesID, media.EpisodeID, media.ScopeKey = item.SeriesID, item.EpisodeID, item.ScopeKey
 		media.Live = play.Record.Card.Live
 	} else if file.ItemID != "" || file.EpisodeID != "" {
@@ -272,7 +292,7 @@ func (a *Application) buildTrackedMedia(ctx context.Context, file library.MediaF
 		origin.languageKeys = idx.languagePreferenceKeys(personal, origin.key)
 		previousHistoryURL = media.HistoryURL
 		media.HistoryURL = historyURLWithWork(previousHistoryURL, personal)
-		if ep := idx.episodeByID[file.EpisodeID]; ep != nil {
+		if ep := idx.lookupEpisode(file.EpisodeID); ep != nil {
 			origin.workKey = ep.ID
 		} else if item := idx.itemByID[file.ItemID]; item != nil && item.Kind == "movie" {
 			origin.workKey = item.ID
@@ -332,11 +352,14 @@ func (a *Application) attachLibraryMetadata(ctx context.Context, file library.Me
 			media.Title = formatEpisodePlaylistTitle(ep, file)
 			if ep.SeriesID != "" {
 				if series, err := a.LibraryDB.GetMediaItem(ctx, ep.SeriesID); err == nil {
-					row := (welcomeLibrary{welcomeBridge{app: a}}).indexPtr().displayPlayback(library.PlaybackEntry{Item: series, Episode: &ep})
+					idx := (welcomeLibrary{welcomeBridge{app: a}}).indexPtr()
+					row := idx.displayPlayback(library.PlaybackEntry{Item: series, Episode: &ep})
 					ep = *row.Episode
 					series = row.Item
 					media.Title = formatEpisodePlaylistTitle(ep, file)
 					media.Subtitle = series.Title
+					media.SubtitleTitleAlias = subtitleWorkAlias(idx, series.ID, series.OriginalTitle)
+					media.ReleaseYear = series.Year
 					media.ArtworkKey = firstNonempty(ep.StillKey, series.BackdropKey, series.PosterKey)
 				}
 			}
@@ -348,8 +371,11 @@ func (a *Application) attachLibraryMetadata(ctx context.Context, file library.Me
 	}
 	if file.ItemID != "" {
 		if item, err := a.LibraryDB.GetMediaItem(ctx, file.ItemID); err == nil {
-			item = (welcomeLibrary{welcomeBridge{app: a}}).indexPtr().displayPlayback(library.PlaybackEntry{Item: item}).Item
+			idx := (welcomeLibrary{welcomeBridge{app: a}}).indexPtr()
+			item = idx.displayPlayback(library.PlaybackEntry{Item: item}).Item
 			media.Title = firstNonempty(item.Title, file.DisplayName)
+			media.SubtitleTitleAlias = subtitleWorkAlias(idx, item.ID, item.OriginalTitle)
+			media.ReleaseYear = item.Year
 			media.ArtworkKey = firstNonempty(item.BackdropKey, item.PosterKey)
 			media.Live = !media.OfflineCopy && library.DecodeMediaMetadata(item.MetadataJSON).Live
 		}
@@ -409,7 +435,7 @@ func (a *Application) buildSeriesPlaylist(ctx context.Context, file library.Medi
 		return nil, -1
 	}
 	idx := (welcomeLibrary{welcomeBridge{app: a}}).catalogDetailIndex(ctx)
-	ep := idx.episodeByID[file.EpisodeID]
+	ep := idx.lookupEpisode(file.EpisodeID)
 	if ep == nil || idx.itemByID[ep.SeriesID] == nil {
 		return nil, -1
 	}
@@ -423,7 +449,7 @@ func (a *Application) buildSeriesPlaylist(ctx context.Context, file library.Medi
 	}
 
 	queue := newWorkPlaylist(idx, series.ID, selection, idx.detailWatchProgress(target, matches))
-	for _, e := range idx.episodes[series.ID] {
+	for _, e := range idx.seriesEpisodes(series.ID) {
 		if e.ID == file.EpisodeID {
 			queue.addIndexed(ctx, a, e, file, series, true)
 			continue
@@ -550,9 +576,10 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 		if ps, ok := p.(*vfs.PluginSource); ok {
 			play, _ := ctx.Value(catalogPlaybackKey{}).(*library.CatalogPlayback)
 			session, _ := ctx.Value(catalogSessionKey{}).(*catalogPlaybackSession)
+			retrying := player.IsPlaybackRetry(ctx)
 			if session != nil && play != nil && play.Record.SourceID == file.SourceID && play.Episode.Path == name &&
-				len(play.Episode.Sources) == 0 && !sourceChoiceFromContext(ctx).pinned && ctx.Value(playbackRetryKey{}) == nil {
-				ep, err := session.playbackEpisode(ctx, a, play.Episode)
+				(retrying || len(play.Episode.Sources) == 0) && !sourceChoiceFromContext(ctx).pinned && ctx.Value(playbackRetryKey{}) == nil {
+				ep, err := session.playbackEpisode(ctx, a, play.Episode, retrying)
 				if err != nil {
 					return media, origin, err
 				}
@@ -612,7 +639,7 @@ func (a *Application) resolveVFSPlayback(ctx context.Context, file library.Media
 			return media, origin, err
 		}
 		streams = append(streams, stream)
-		media.URL, media.Loopback = stream.URL, true
+		media.URL, media.FileVersion, media.Loopback = stream.URL, stream.FileVersion, true
 		if filename, err := url.PathUnescape(path.Base(stream.URL)); err == nil && file.DisplayName == "" {
 			media.HistoryName = filename
 		}
@@ -679,11 +706,7 @@ func (a *Application) isMediaServer(ctx context.Context, id string) bool {
 	if err != nil {
 		return false
 	}
-	switch vfs.SourceKind(row.Kind) {
-	case vfs.SourceJellyfin, vfs.SourceEmby, vfs.SourcePlex, vfs.SourceFnOS:
-		return true
-	}
-	return false
+	return vfs.SourceKind(row.Kind).IsMediaServer()
 }
 
 func (a *Application) isLocalSource(ctx context.Context, id string) bool {
@@ -888,7 +911,7 @@ func (a *Application) writeMediaProgress(ctx context.Context, origin mediaOrigin
 	} else {
 		err = nil
 	}
-	if origin.server != nil && origin.server.Kind() != vfs.SourceFnOS {
+	if origin.server != nil && !origin.server.Kind().LocalProgressOnly() {
 		err = errors.Join(err, origin.server.ReportProgress(ctx, origin.serverItem, p.Position, p.Duration, p.Paused))
 		if p.Watched && !previous.Watched {
 			err = errors.Join(err, origin.server.MarkWatched(ctx, origin.serverItem, true))

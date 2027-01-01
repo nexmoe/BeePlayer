@@ -16,15 +16,13 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/chrome"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/internal/sidebartest"
 )
 
 func openTestConfig(t *testing.T) *config.Store {
 	t.Helper()
-	store, err := config.OpenStore("")
-	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
-	}
-	return store
+	return sidebartest.OpenConfig(t)
 }
 
 func newTestCore() *player.Core {
@@ -573,7 +571,7 @@ func TestSidebarRenderAllPanesAndInteractions(t *testing.T) {
 			t.Fatalf("plugin.NewManager: %v", err)
 		}
 		t.Cleanup(func() { _ = pm.Close() })
-		if err := pm.Enable("com.bee.demo"); err != nil {
+		if err := pm.PrepareInstalled("com.bee.demo"); err != nil {
 			t.Fatalf("plugin.Enable: %v", err)
 		}
 
@@ -675,11 +673,11 @@ func TestSidebarMouseWheelScrollAndTranslucentControls(t *testing.T) {
 	t.Cleanup(ctrl.Close)
 
 	// Verify translucent sidebar control tokens are never solid black.
-	if cinemaSidebarTokens.inputBg.A == 0 || cinemaSidebarTokens.inputBg.A >= 80 {
-		t.Fatalf("expected translucent sidebar inputBg, got %+v", cinemaSidebarTokens.inputBg)
+	if chrome.Cinema.InputBg.A == 0 || chrome.Cinema.InputBg.A >= 80 {
+		t.Fatalf("expected translucent sidebar inputBg, got %+v", chrome.Cinema.InputBg)
 	}
-	if cinemaSidebarTokens.inputHoverBg.A <= cinemaSidebarTokens.inputBg.A {
-		t.Fatalf("expected inputHoverBg more visible than inputBg: %+v vs %+v", cinemaSidebarTokens.inputHoverBg, cinemaSidebarTokens.inputBg)
+	if chrome.Cinema.InputHoverBg.A <= chrome.Cinema.InputBg.A {
+		t.Fatalf("expected inputHoverBg more visible than inputBg: %+v vs %+v", chrome.Cinema.InputHoverBg, chrome.Cinema.InputBg)
 	}
 
 	ctrl.Show(beeui.SidebarPlaylist)
@@ -907,9 +905,11 @@ func TestSidebarTabUnderlineGlidesAndBodyCrossfadesLikeVidBee(t *testing.T) {
 	if tt.Animating() {
 		t.Fatal("expected zero idle animation ticks after initial sidebar settle")
 	}
+	txLabelLeft := txRect.X + sidebarTabItemPadX
+	txLabelRight := txRect.X + txRect.W - sidebarTabItemPadX
 	txMin, txMax, txCnt := underlineBounds()
-	if txCnt == 0 || math.Abs(float64(txMin)-float64(txRect.X)) > 2 || math.Abs(float64(txMax)-float64(txRect.X+txRect.W)) > 2 {
-		t.Fatalf("initial underline span [%d,%d] (cnt=%d) did not align with Transcript tab %+v", txMin, txMax, txCnt, txRect)
+	if txCnt == 0 || math.Abs(float64(txMin)-float64(txLabelLeft)) > 2 || math.Abs(float64(txMax)-float64(txLabelRight)) > 2 {
+		t.Fatalf("initial underline span [%d,%d] (cnt=%d) did not align with Transcript text [%.1f,%.1f]", txMin, txMax, txCnt, txLabelLeft, txLabelRight)
 	}
 
 	// 2. Click Playlist tab -> continuous 200ms glide animation starts.
@@ -936,9 +936,11 @@ func TestSidebarTabUnderlineGlidesAndBodyCrossfadesLikeVidBee(t *testing.T) {
 	if tt.Animating() {
 		t.Fatal("expected zero idle animation ticks after tab switch settled")
 	}
+	plLabelLeft := plRect.X + sidebarTabItemPadX
+	plLabelRight := plRect.X + plRect.W - sidebarTabItemPadX
 	plMin, plMax, plCnt := underlineBounds()
-	if plCnt == 0 || math.Abs(float64(plMin)-float64(plRect.X)) > 2 || math.Abs(float64(plMax)-float64(plRect.X+plRect.W)) > 2 {
-		t.Fatalf("settled underline span [%d,%d] (cnt=%d) did not align with Playlist tab %+v", plMin, plMax, plCnt, plRect)
+	if plCnt == 0 || math.Abs(float64(plMin)-float64(plLabelLeft)) > 2 || math.Abs(float64(plMax)-float64(plLabelRight)) > 2 {
+		t.Fatalf("settled underline span [%d,%d] (cnt=%d) did not align with Playlist text [%.1f,%.1f]", plMin, plMax, plCnt, plLabelLeft, plLabelRight)
 	}
 
 	if u := tt.Untracked(); len(u) > 0 {
@@ -959,8 +961,8 @@ func TestCollapsedSidebarExpandHandleHoverAndClick(t *testing.T) {
 	t.Cleanup(ctrl.Close)
 
 	// Verify both paired Kubai Line chevron icons exist and differ cleanly.
-	rightIcon := sbIcon("chevron-right")
-	leftIcon := sbIcon("chevron-left")
+	rightIcon := chrome.Icon("chevron-right")
+	leftIcon := chrome.Icon("chevron-left")
 	if rightIcon == nil || leftIcon == nil || rightIcon == leftIcon {
 		t.Fatalf("expected distinct Kubai chevron-right and chevron-left icons, got right=%v left=%v", rightIcon, leftIcon)
 	}

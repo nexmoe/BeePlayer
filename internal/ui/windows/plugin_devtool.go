@@ -30,13 +30,6 @@ import (
 
 const devtoolTabCount = 5
 
-func devtoolText(en, zhHans string) string {
-	if strings.HasPrefix(i18n.Locale(), "zh") {
-		return zhHans
-	}
-	return en
-}
-
 var devtoolCanonicalSources = []string{
 	"js.console",
 	"js.exception",
@@ -329,7 +322,7 @@ func (w *PluginDevToolWindow) Show() *mygo.Window {
 	w.mu.Unlock()
 
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:             devtoolText("Plugin DevTools", "插件开发者工具"),
+		Title:             i18n.T("plugin.devtool.title"),
 		Width:             860,
 		Height:            620,
 		MinWidth:          680,
@@ -403,21 +396,21 @@ func (w *PluginDevToolWindow) currentPluginSnapshotPeek() *plugin.ManagedPlugin 
 func (w *PluginDevToolWindow) currentStateColor(st plugin.PluginState) (string, s.Color, s.Color) {
 	switch st {
 	case plugin.StateActive:
-		return "Active", inspectorOKBg, inspectorOKText
+		return i18n.T("plugin.devtool.active"), inspectorOKBg, inspectorOKText
 	case plugin.StateReadyLazy:
-		return "ReadyLazy", inspectorAccentBg, inspectorAccentText
+		return i18n.T("plugin.devtool.ready"), inspectorAccentBg, inspectorAccentText
 	case plugin.StateFaulted:
-		return "Faulted", inspectorDangerBg, inspectorDangerText
-	case plugin.StateDisabled:
-		return "Disabled", inspectorControlBg, inspectorTextKey
+		return i18n.T("plugin.devtool.faulted"), inspectorDangerBg, inspectorDangerText
+	case plugin.StateSuspended:
+		return i18n.T("plugin.devtool.suspended"), inspectorControlBg, inspectorTextKey
 	case plugin.StateReloading:
-		return "Reloading", inspectorWarnBg, inspectorWarnText
+		return i18n.T("plugin.devtool.reloading"), inspectorWarnBg, inspectorWarnText
 	case plugin.StateActivating:
-		return "Activating", inspectorWarnBg, inspectorWarnText
+		return i18n.T("plugin.devtool.activating"), inspectorWarnBg, inspectorWarnText
 	case plugin.StateDiscovered:
-		return "Discovered", inspectorControlBg, inspectorTextSubtle
+		return i18n.T("plugin.devtool.discovered"), inspectorControlBg, inspectorTextSubtle
 	default:
-		return "Unknown", inspectorControlBg, inspectorTextKey
+		return i18n.T("common.unknown"), inspectorControlBg, inspectorTextKey
 	}
 }
 
@@ -451,14 +444,14 @@ func (w *PluginDevToolWindow) clearLogs() {
 	}
 	w.minSeq.Set(maxSeq)
 	w.expandedLogs.Set(map[uint64]bool{})
-	w.statusMsg.Set(devtoolText("Logs cleared", "日志已清除"))
+	w.statusMsg.Set(i18n.T("plugin.devtool.cleared"))
 }
 
 func (w *PluginDevToolWindow) performReload(mode plugin.ReloadMode) {
 	id := w.pluginID.Peek()
-	modeLabel := "Soft"
+	modeLabel := i18n.T("plugin.devtool.soft")
 	if mode == plugin.ReloadManifest {
-		modeLabel = "Manifest"
+		modeLabel = i18n.T("plugin.devtool.manifest")
 	}
 	if w.deps.Plugins == nil || id == "" {
 		entry := devtoolReloadEntry{
@@ -481,9 +474,9 @@ func (w *PluginDevToolWindow) performReload(mode plugin.ReloadMode) {
 	}
 	if err != nil {
 		entry.Err = err.Error()
-		w.statusMsg.Set(fmt.Sprintf("%s reload failed: %v", modeLabel, err))
+		w.statusMsg.Set(i18n.Tf("plugin.devtool.reloadFailed", map[string]any{"mode": modeLabel, "error": err.Error()}))
 	} else {
-		w.statusMsg.Set(fmt.Sprintf("%s reload succeeded", modeLabel))
+		w.statusMsg.Set(i18n.Tf("plugin.devtool.reloadOK", map[string]any{"mode": modeLabel}))
 	}
 	w.appendReloadHistory(entry)
 	w.refreshPlugins()
@@ -808,20 +801,20 @@ func (w *PluginDevToolWindow) applyStateSet() {
 	path := strings.TrimSpace(w.stateKeyPath.Peek())
 	rawVal := strings.TrimSpace(w.stateValueInput.Peek())
 	if ns == "" {
-		w.stateFeedback.Set(devtoolText("Select or enter a namespace first.", "请先选择或输入命名空间。"))
+		w.stateFeedback.Set(i18n.T("plugin.devtool.selectNamespace"))
 		return
 	}
 	if path == "" {
-		w.stateFeedback.Set(devtoolText("Enter a key path (e.g. count or user.name).", "请输入键路径（例如 count 或 user.name）。"))
+		w.stateFeedback.Set(i18n.T("plugin.devtool.enterKey"))
 		return
 	}
 	if w.deps.Plugins == nil {
-		w.stateFeedback.Set(devtoolText("Plugin manager unavailable.", "插件管理器不可用。"))
+		w.stateFeedback.Set(i18n.T("plugin.devtool.noManager"))
 		return
 	}
 	hub := w.deps.Plugins.StateHub(id)
 	if hub == nil {
-		w.stateFeedback.Set(devtoolText("StateHub unavailable for this plugin (plugin may be disabled).", "当前插件的 StateHub 不可用（插件可能未启用）。"))
+		w.stateFeedback.Set(i18n.T("plugin.devtool.noHub"))
 		return
 	}
 	var parsed any
@@ -1102,7 +1095,7 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 				})).
 				Children(func() {
 					ui.Text(func() string {
-						return devtoolText("Plugin DevTools", "插件开发者工具")
+						return i18n.T("plugin.devtool.title")
 					}).Style(
 						s.FontSize(12),
 						s.FontWeight(s.Semibold),
@@ -1143,7 +1136,7 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 								if id := w.pluginID.Get(); id != "" {
 									return id
 								}
-								return devtoolText("No Plugin Selected", "未选择插件")
+								return i18n.T("plugin.devtool.noSelection")
 							}).Style(
 								s.FontSize(13),
 								s.FontWeight(s.Semibold),
@@ -1211,17 +1204,17 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 					})
 
 					devtoolActionButton(
-						func() string { return devtoolText("↻ Soft Reload", "↻ 软重载") },
+						func() string { return i18n.T("plugin.devtool.softReload") },
 						"Soft Reload",
 						func() { w.performReload(plugin.ReloadSoft) },
 					)
 					devtoolActionButton(
-						func() string { return devtoolText("↻ Manifest Reload", "↻ 清单重载") },
+						func() string { return i18n.T("plugin.devtool.manifestReload") },
 						"Manifest Reload",
 						func() { w.performReload(plugin.ReloadManifest) },
 					)
 					devtoolActionButton(
-						func() string { return devtoolText("Clear Logs", "清除日志") },
+						func() string { return i18n.T("plugin.devtool.clear") },
 						"Clear Logs",
 						w.clearLogs,
 					)
@@ -1231,11 +1224,11 @@ func (w *PluginDevToolWindow) renderHeaderBar(titleBar ui.Reader[ui.TitleBar]) {
 
 func (w *PluginDevToolWindow) renderSegmentedTabs() {
 	tabs := []func() string{
-		func() string { return devtoolText("Console & Logs", "控制台与日志") },
-		func() string { return devtoolText("UI & Slots", "界面与插槽") },
-		func() string { return devtoolText("State & Storage", "状态与存储") },
-		func() string { return devtoolText("Network & Permissions", "网络与权限") },
-		func() string { return devtoolText("Performance & Lifecycle", "性能与生命周期") },
+		func() string { return i18n.T("plugin.devtool.console") },
+		func() string { return i18n.T("plugin.devtool.slots") },
+		func() string { return i18n.T("plugin.devtool.state") },
+		func() string { return i18n.T("plugin.devtool.network") },
+		func() string { return i18n.T("plugin.devtool.performance") },
 	}
 	ui.Box().
 		Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 14, 8, 14)).
@@ -1244,9 +1237,11 @@ func (w *PluginDevToolWindow) renderSegmentedTabs() {
 				Role(ui.RoleTabList).
 				Label("DevTool Tabs").
 				Material(glass.Glass{
-					Style:   glass.Regular,
-					Tint:    inspectorSegTrackTint,
-					Clarity: 0.30,
+					Interactive: true,
+					Native:      true,
+					Style:       glass.Regular,
+					Tint:        inspectorSegTrackTint,
+					Clarity:     0.30,
 				}).
 				Style(
 					s.Width(s.Fill),
@@ -1467,7 +1462,7 @@ func (w *PluginDevToolWindow) renderConsoleTab() {
 
 					windowSearchInput(w.deps.Config, w.logSearch).
 						Placeholder(func() string {
-							return devtoolText("Search msg, code, traceId…", "搜索消息、错误码、traceId…")
+							return i18n.T("plugin.devtool.search")
 						}).
 						Label("Log Search").
 						Style(s.Grow(1), s.MinWidth(140), s.Height(32), s.MinHeight(32), s.Radius(16))
@@ -1489,7 +1484,7 @@ func (w *PluginDevToolWindow) renderConsoleTab() {
 					ui.Show(func() bool { return len(filteredLogs.Get()) == 0 }, func() {
 						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).Children(func() {
 							ui.Text(func() string {
-								return devtoolText("No matching diagnostic records.", "暂无匹配的诊断日志。")
+								return i18n.T("plugin.devtool.noLogs")
 							}).Style(s.FontSize(11.5), s.TextColor(inspectorTextMuted))
 						})
 					})
@@ -1556,19 +1551,19 @@ func (w *PluginDevToolWindow) renderConsoleTab() {
 
 						ui.TextInput(w.replExpr).
 							Placeholder(func() string {
-								return devtoolText("Evaluate JS in instance (e.g. 1 + 2)…", "在实例中执行 JS（例如 1 + 2）…")
+								return i18n.T("plugin.devtool.evaluate")
 							}).
 							OnSubmit(w.evalREPL).
 							Label("REPL Input").
 							Style(inspectorTextInputStyle())
 
 						devtoolActionButton(
-							func() string { return devtoolText("Run", "运行") },
+							func() string { return i18n.T("plugin.devtool.run") },
 							"Run REPL",
 							w.evalREPL,
 						)
 						devtoolActionButton(
-							func() string { return devtoolText("Clear REPL", "清空 REPL") },
+							func() string { return i18n.T("plugin.devtool.clearREPL") },
 							"Clear REPL",
 							func() { w.replHistory.Set(nil) },
 						)
@@ -1702,7 +1697,7 @@ func (w *PluginDevToolWindow) renderDiagRecordDetails(r plugin.DiagRecord) {
 			}
 			if r.Hint != "" {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
-					ui.Text("hint").Style(s.Width(76), s.NoShrink(true), s.Font("monospace"), s.FontSize(10.5), s.TextColor(inspectorWarnText))
+					ui.Text(i18n.T("plugin.devtool.hint")).Style(s.Width(76), s.NoShrink(true), s.Font("monospace"), s.FontSize(10.5), s.TextColor(inspectorWarnText))
 					ui.Text(r.Hint).Selectable().Style(s.Grow(1), s.FontSize(11), s.TextColor(inspectorWarnText))
 				})
 			}
@@ -1826,15 +1821,15 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 				Children(func() {
 					ui.Text(func() string {
 						if w.highlightSlots.Get() {
-							return devtoolText("Highlight Slots: ON", "高亮插槽：开")
+							return i18n.T("plugin.devtool.highlightOn")
 						}
-						return devtoolText("Highlight Slots", "高亮插槽")
+						return i18n.T("plugin.devtool.highlight")
 					}).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true))
 				})
 
 			ui.Box().Style(s.Grow(1))
 			devtoolActionButton(
-				func() string { return devtoolText("Refresh UI", "刷新界面") },
+				func() string { return i18n.T("plugin.devtool.refreshUI") },
 				"Refresh UI",
 				func() {
 					if w.deps.Slots != nil {
@@ -1848,7 +1843,7 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 
 		// Slot Mutations Section
 		devtoolSection(
-			func() string { return devtoolText("SLOT MUTATIONS", "插槽变更") },
+			func() string { return i18n.T("plugin.devtool.mutations") },
 			func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("%d", len(slotRows.Get()))
@@ -1857,7 +1852,7 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 			func() {
 				ui.Show(func() bool { return len(slotRows.Get()) == 0 }, func() {
 					devtoolEmptyHint(func() string {
-						return devtoolText("No slot mutations registered.", "暂无已注册的插槽变更。")
+						return i18n.T("plugin.devtool.noMutations")
 					})
 				})
 				ui.Show(func() bool { return len(slotRows.Get()) > 0 }, func() {
@@ -1876,7 +1871,7 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 
 		// SDUI Surfaces Section
 		devtoolSection(
-			func() string { return devtoolText("SDUI SURFACES", "SDUI 界面") },
+			func() string { return i18n.T("plugin.devtool.sdui") },
 			func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("%d", len(sduiSurfaces.Get()))
@@ -1884,7 +1879,7 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 			},
 			func() {
 				ui.Show(func() bool { return len(sduiSurfaces.Get()) == 0 }, func() {
-					devtoolEmptyHint(func() string { return devtoolText("No SDUI surfaces active.", "暂无活跃的 SDUI 界面。") })
+					devtoolEmptyHint(func() string { return i18n.T("plugin.devtool.noSDUI") })
 				})
 				ui.Show(func() bool { return len(sduiSurfaces.Get()) > 0 }, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Stretch)).Children(func() {
@@ -1902,7 +1897,7 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 
 		// WebView Surfaces Section
 		devtoolSection(
-			func() string { return devtoolText("WEBVIEW SURFACES", "WebView 界面") },
+			func() string { return i18n.T("plugin.devtool.webview") },
 			func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("%d", len(webviewSurfaces.Get()))
@@ -1911,7 +1906,7 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 			func() {
 				ui.Show(func() bool { return len(webviewSurfaces.Get()) == 0 }, func() {
 					devtoolEmptyHint(func() string {
-						return devtoolText("No WebView surfaces registered.", "暂无已注册的 WebView 界面。")
+						return i18n.T("plugin.devtool.noWebview")
 					})
 				})
 				ui.Show(func() bool { return len(webviewSurfaces.Get()) > 0 }, func() {
@@ -1931,29 +1926,29 @@ func (w *PluginDevToolWindow) renderUIAndSlotsTab() {
 func classifySlotMutationStatus(m pluginui.SlotMutation, snap pluginui.RegistrySnapshot) (string, string) {
 	spec, ok := pluginui.LookupSlotSpec(m.SlotID)
 	if !ok {
-		return "Error", "Unknown slot ID"
+		return "Error", i18n.T("plugin.devtool.unknownSlot")
 	}
 	if spec.Protected {
-		return "Error", "Protected Chrome slot"
+		return "Error", i18n.T("plugin.devtool.protectedSlot")
 	}
 	if !spec.AllowsKind(m.Kind) {
-		return "Error", fmt.Sprintf("Kind %q not allowed", m.Kind)
+		return "Error", i18n.Tf("plugin.devtool.badKind", map[string]any{"kind": fmt.Sprintf("%q", m.Kind)})
 	}
 	if m.Kind == pluginui.MutationReplace {
 		if c, hasConflict := snap.Conflicts[m.SlotID]; hasConflict {
 			if c.WinnerPluginID == m.PluginID && (c.WinnerMutID == "" || c.WinnerMutID == m.ID) {
-				return "Active", fmt.Sprintf("Conflict winner (%d contenders)", len(c.Contenders))
+				return "Active", i18n.Tf("plugin.devtool.conflictWinner", map[string]any{"count": len(c.Contenders)})
 			}
 			if c.UserSelected {
-				return "Overridden", fmt.Sprintf("Overridden by %s", c.WinnerPluginID)
+				return "Overridden", i18n.Tf("plugin.devtool.overriddenBy", map[string]any{"name": c.WinnerPluginID})
 			}
-			return "Conflict", fmt.Sprintf("Lost to %s", c.WinnerPluginID)
+			return "Conflict", i18n.Tf("plugin.devtool.lostTo", map[string]any{"name": c.WinnerPluginID})
 		}
 		if override, hasOverride := snap.Overrides[m.SlotID]; hasOverride && override != m.PluginID {
 			if override == "" || override == "builtin" {
-				return "Overridden", "Overridden by builtin"
+				return "Overridden", i18n.T("plugin.devtool.overriddenBuiltin")
 			}
-			return "Overridden", fmt.Sprintf("Overridden by %s", override)
+			return "Overridden", i18n.Tf("plugin.devtool.overriddenBy", map[string]any{"name": override})
 		}
 	}
 	return "Active", ""
@@ -1962,12 +1957,16 @@ func classifySlotMutationStatus(m pluginui.SlotMutation, snap pluginui.RegistryS
 func (w *PluginDevToolWindow) renderSlotMutationCard(row devtoolSlotRow) {
 	m := row.Mutation
 	bg, fg := inspectorOKBg, inspectorOKText
+	label := i18n.T("plugin.devtool.active")
 	switch row.Status {
 	case "Overridden":
+		label = i18n.T("settings.plugin.overridden")
 		bg, fg = inspectorControlBg, inspectorTextKey
 	case "Conflict":
+		label = i18n.T("settings.plugin.conflict")
 		bg, fg = inspectorWarnBg, inspectorWarnText
 	case "Error":
+		label = i18n.T("plugin.devtool.error")
 		bg, fg = inspectorDangerBg, inspectorDangerText
 	}
 
@@ -1984,7 +1983,7 @@ func (w *PluginDevToolWindow) renderSlotMutationCard(row devtoolSlotRow) {
 		).
 		Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-				inspectorSoftPill(row.Status, bg, fg)
+				inspectorSoftPill(label, bg, fg)
 				inspectorSoftPill(string(m.Kind), inspectorAccentBg, inspectorAccentText)
 				ui.Text(m.SlotID).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(inspectorTextStrong))
 				ui.Box().Style(s.Grow(1))
@@ -2025,7 +2024,7 @@ func (w *PluginDevToolWindow) renderSDUISurfaceCard(sf pluginui.SDUISurfaceSnaps
 		Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(sf.SurfaceID).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(inspectorTextStrong))
-				inspectorSoftPill(fmt.Sprintf("%d nodes", sf.NodeCount), inspectorAccentBg, inspectorAccentText)
+				inspectorSoftPill(i18n.Tf("plugin.devtool.nodes", map[string]any{"count": sf.NodeCount}), inspectorAccentBg, inspectorAccentText)
 				inspectorSoftPill(fmt.Sprintf("rev %d", sf.Revision), inspectorControlBg, inspectorTextSubtle)
 				ui.Text(latencyText).Style(s.Font("monospace"), s.FontSize(10.5), s.FontFeatures("tnum"), s.TextColor(inspectorOKText))
 			})
@@ -2161,13 +2160,13 @@ func summarizeSDUIProps(props map[string]any) string {
 }
 
 func (w *PluginDevToolWindow) renderWebViewSurfaceCard(sf pluginui.WebViewSurfaceState) {
-	stateLabel := "Idle"
+	stateLabel := i18n.T("plugin.devtool.idle")
 	bg, fg := inspectorControlBg, inspectorTextKey
 	if sf.Mounted {
-		stateLabel = "Mounted"
+		stateLabel = i18n.T("plugin.devtool.mounted")
 		bg, fg = inspectorOKBg, inspectorOKText
 	} else if sf.Suspended {
-		stateLabel = "Suspended"
+		stateLabel = i18n.T("plugin.devtool.suspended")
 		bg, fg = inspectorWarnBg, inspectorWarnText
 	}
 
@@ -2189,7 +2188,7 @@ func (w *PluginDevToolWindow) renderWebViewSurfaceCard(sf pluginui.WebViewSurfac
 					ui.Text(sf.SurfaceID).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(inspectorTextStrong))
 					inspectorSoftPill(stateLabel, bg, fg)
 					if sf.Visible {
-						inspectorSoftPill("Visible", inspectorAccentBg, inspectorAccentText)
+						inspectorSoftPill(i18n.T("plugin.devtool.visible"), inspectorAccentBg, inspectorAccentText)
 					}
 				})
 				meta := fmt.Sprintf("origin=%s  suspend=%d  restore=%d", sf.Origin, sf.SuspendCount, sf.RestoreCount)
@@ -2203,7 +2202,7 @@ func (w *PluginDevToolWindow) renderWebViewSurfaceCard(sf pluginui.WebViewSurfac
 			})
 
 			devtoolActionButton(
-				func() string { return devtoolText("Open WebView Inspector", "打开 WebView 检查器") },
+				func() string { return i18n.T("plugin.devtool.inspectWebview") },
 				"Open WebView Inspector",
 				func() {
 					if w.deps.OnOpenWebViewInspector != nil {
@@ -2226,7 +2225,7 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 			ui.Box().Style(s.Grow(1))
 			devtoolActionButton(
-				func() string { return devtoolText("Refresh Storage", "刷新存储") },
+				func() string { return i18n.T("plugin.devtool.refreshStorage") },
 				"Refresh Storage",
 				w.refreshStorage,
 			)
@@ -2234,7 +2233,7 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 
 		// beeplayer.state inspector
 		devtoolSection(
-			func() string { return devtoolText("BEEPLAYER.STATE", "BEEPLAYER.STATE 状态存储") },
+			func() string { return i18n.T("plugin.devtool.stateStorage") },
 			nil,
 			func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Stretch)).Children(func() {
@@ -2247,12 +2246,12 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 								Style(s.Width(164), s.Height(32), s.MinHeight(32), s.Radius(16))
 						})
 						ui.TextInput(w.stateCustomNS).
-							Placeholder(func() string { return devtoolText("Namespace (e.g. feed)…", "命名空间（如 feed）…") }).
+							Placeholder(func() string { return i18n.T("plugin.devtool.namespace") }).
 							OnSubmit(func() { w.selectStateNamespace(w.stateCustomNS.Peek()) }).
 							Label("State Namespace").
 							Style(inspectorTextInputStyle())
 						devtoolActionButton(
-							func() string { return devtoolText("Load", "加载") },
+							func() string { return i18n.T("plugin.devtool.load") },
 							"Load Namespace",
 							func() { w.selectStateNamespace(w.stateCustomNS.Peek()) },
 						)
@@ -2264,16 +2263,16 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 					// Set key-value editor
 					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 						ui.TextInput(w.stateKeyPath).
-							Placeholder(func() string { return devtoolText("Key path (e.g. count)…", "键路径（如 count）…") }).
+							Placeholder(func() string { return i18n.T("plugin.devtool.keyPath") }).
 							Label("State Key Path").
 							Style(inspectorTextInputStyle())
 						ui.TextInput(w.stateValueInput).
-							Placeholder(func() string { return devtoolText("JSON or string value…", "JSON 或字符串值…") }).
+							Placeholder(func() string { return i18n.T("plugin.devtool.value") }).
 							OnSubmit(w.applyStateSet).
 							Label("State Value").
 							Style(inspectorTextInputStyle())
 						devtoolActionButton(
-							func() string { return devtoolText("Set Value", "设置值") },
+							func() string { return i18n.T("plugin.devtool.set") },
 							"Set Value",
 							w.applyStateSet,
 						)
@@ -2290,7 +2289,7 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 
 		// Preferences JSON
 		devtoolSection(
-			func() string { return devtoolText("PREFERENCES", "插件偏好设置") },
+			func() string { return i18n.T("plugin.devtool.preferences") },
 			func() {
 				ui.Text(func() string {
 					if p := w.prefsPathText.Get(); p != "" {
@@ -2308,7 +2307,7 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 
 		// @data & @tmp sandbox files
 		devtoolSection(
-			func() string { return devtoolText("SANDBOX FILES (@data / @tmp)", "沙盒文件 (@data / @tmp)") },
+			func() string { return i18n.T("plugin.devtool.sandbox") },
 			nil,
 			func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Start), s.Wrap(true)).Children(func() {
@@ -2322,14 +2321,14 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 
 		// SQLite DB summary
 		devtoolSection(
-			func() string { return devtoolText("SQLITE STORE", "SQLITE 数据库") },
+			func() string { return i18n.T("plugin.devtool.sqlite") },
 			nil,
 			func() {
 				ui.Dynamic(func() {
 					info := w.sqliteSummary.Get()
 					if !info.Exists {
 						devtoolEmptyHint(func() string {
-							return devtoolText("No store.sqlite database created.", "尚未创建 store.sqlite 数据库。")
+							return i18n.T("plugin.devtool.noSQLite")
 						})
 						return
 					}
@@ -2337,7 +2336,7 @@ func (w *PluginDevToolWindow) renderStateStorageTab() {
 						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 							ui.Text("store.sqlite").Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(inspectorTextStrong))
 							inspectorSoftPill(devtoolFormatFileSize(info.Size), inspectorAccentBg, inspectorAccentText)
-							inspectorSoftPill(fmt.Sprintf("%d tables", len(info.Tables)), inspectorControlBg, inspectorTextSubtle)
+							inspectorSoftPill(i18n.Tf("plugin.devtool.tables", map[string]any{"count": len(info.Tables)}), inspectorControlBg, inspectorTextSubtle)
 						})
 						if info.Err != "" {
 							ui.Text(info.Err).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(inspectorDangerText))
@@ -2402,9 +2401,12 @@ func (w *PluginDevToolWindow) renderNetworkPermissionsTab() {
 		out := make([]devtoolPermItem, 0, len(p.Manifest.Permissions))
 		for _, name := range p.Manifest.Permissions {
 			spec, ok := plugin.LookupPermission(name)
-			desc := spec.Description
+			desc := i18n.T("settings.plugin.permission." + name)
+			if desc == "settings.plugin.permission."+name {
+				desc = spec.Description
+			}
 			if !ok {
-				desc = "Unknown permission"
+				desc = i18n.T("plugin.devtool.unknownPermission")
 			}
 			out = append(out, devtoolPermItem{
 				Name:        name,
@@ -2442,7 +2444,7 @@ func (w *PluginDevToolWindow) renderNetworkPermissionsTab() {
 	devtoolScrollBody(func() {
 		// Declared Permissions with L0-L4 badges
 		devtoolSection(
-			func() string { return devtoolText("DECLARED PERMISSIONS", "声明的权限") },
+			func() string { return i18n.T("plugin.devtool.permissions") },
 			func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("%d", len(perms.Get()))
@@ -2451,7 +2453,7 @@ func (w *PluginDevToolWindow) renderNetworkPermissionsTab() {
 			func() {
 				ui.Show(func() bool { return len(perms.Get()) == 0 }, func() {
 					devtoolEmptyHint(func() string {
-						return devtoolText("No elevated permissions declared (L0 only).", "未声明高风险权限（仅 L0）。")
+						return i18n.T("plugin.devtool.noPermissions")
 					})
 				})
 				ui.Show(func() bool { return len(perms.Get()) > 0 }, func() {
@@ -2484,11 +2486,11 @@ func (w *PluginDevToolWindow) renderNetworkPermissionsTab() {
 
 		// Allowed Domains
 		devtoolSection(
-			func() string { return devtoolText("ALLOWED DOMAINS", "允许的域名白名单") },
+			func() string { return i18n.T("plugin.devtool.domains") },
 			nil,
 			func() {
 				ui.Show(func() bool { return len(domains.Get()) == 0 }, func() {
-					devtoolEmptyHint(func() string { return devtoolText("No allowedDomains declared.", "未声明 allowedDomains。") })
+					devtoolEmptyHint(func() string { return i18n.T("plugin.devtool.noDomains") })
 				})
 				ui.Show(func() bool { return len(domains.Get()) > 0 }, func() {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true)).Children(func() {
@@ -2504,7 +2506,7 @@ func (w *PluginDevToolWindow) renderNetworkPermissionsTab() {
 
 		// Network Log
 		devtoolSection(
-			func() string { return devtoolText("NETWORK LOG", "网络请求日志") },
+			func() string { return i18n.T("plugin.devtool.networkLog") },
 			func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("%d", len(netLogs.Get()))
@@ -2512,7 +2514,7 @@ func (w *PluginDevToolWindow) renderNetworkPermissionsTab() {
 			},
 			func() {
 				ui.Show(func() bool { return len(netLogs.Get()) == 0 }, func() {
-					devtoolEmptyHint(func() string { return devtoolText("No network logs recorded.", "暂无网络请求日志。") })
+					devtoolEmptyHint(func() string { return i18n.T("plugin.devtool.noNetworkLog") })
 				})
 				ui.Show(func() bool { return len(netLogs.Get()) > 0 }, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Stretch)).Children(func() {
@@ -2588,12 +2590,12 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 	devtoolScrollBody(func() {
 		// Lifecycle State & Activation Events
 		devtoolSection(
-			func() string { return devtoolText("LIFECYCLE & ACTIVATION", "生命周期与激活事件") },
+			func() string { return i18n.T("plugin.devtool.lifecycle") },
 			nil,
 			func() {
 				inspectorKVGroup(func() {
 					ui.Row().Style(s.Width(s.Fill), s.MinHeight(20), s.Gap(10), s.Align(s.Center)).Children(func() {
-						inspectorRowLabel("State")
+						inspectorRowLabel(i18n.T("plugin.devtool.stateLabel"))
 						ui.Dynamic(func() {
 							var st plugin.PluginState
 							if p := w.currentPluginSnapshot(); p != nil {
@@ -2603,7 +2605,7 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 							inspectorSoftPill(label, bg, fg)
 						})
 					})
-					inspectorKVRow("API Version", true, func() string {
+					inspectorKVRow(i18n.T("plugin.devtool.api"), true, func() string {
 						p := w.currentPluginSnapshot()
 						if p == nil {
 							return "—"
@@ -2616,7 +2618,7 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 						}
 						return "Plugin API v1"
 					})
-					inspectorKVRow("Activation Events", false, func() string {
+					inspectorKVRow(i18n.T("plugin.devtool.activation"), false, func() string {
 						ev := activationEvents.Get()
 						if len(ev) == 0 {
 							return "onStartup (eager)"
@@ -2631,15 +2633,15 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 
 		// Runtime Budgets
 		devtoolSection(
-			func() string { return devtoolText("RUNTIME BUDGETS", "运行时资源预算") },
+			func() string { return i18n.T("plugin.devtool.budgets") },
 			nil,
 			func() {
 				inspectorKVGroup(func() {
-					inspectorKVRow("Heap Limit", true, func() string { return "64 MiB" })
-					inspectorKVRow("Task Timeout", true, func() string { return "10s" })
-					inspectorKVRow("Input Budget", true, func() string { return "50 ms" })
-					inspectorKVRow("SDUI Limit", true, func() string { return "2,000 nodes · 16 ms batch" })
-					inspectorKVRow("WebView Pool", true, func() string { return "6 active · 180s idle TTL" })
+					inspectorKVRow(i18n.T("plugin.devtool.heap"), true, func() string { return "64 MiB" })
+					inspectorKVRow(i18n.T("plugin.devtool.timeout"), true, func() string { return "10s" })
+					inspectorKVRow(i18n.T("plugin.devtool.input"), true, func() string { return "50 ms" })
+					inspectorKVRow(i18n.T("plugin.devtool.sduiLimit"), true, func() string { return i18n.T("plugin.devtool.sduiBudget") })
+					inspectorKVRow(i18n.T("plugin.devtool.webPool"), true, func() string { return i18n.T("plugin.devtool.webBudget") })
 				})
 			},
 		)
@@ -2648,7 +2650,7 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 
 		// Slow-Callback Warnings
 		devtoolSection(
-			func() string { return devtoolText("SLOW-CALLBACK WARNINGS", "慢回调警告") },
+			func() string { return i18n.T("plugin.devtool.slow") },
 			func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("%d", len(slowWarnings.Get()))
@@ -2657,7 +2659,7 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 			func() {
 				ui.Show(func() bool { return len(slowWarnings.Get()) == 0 }, func() {
 					devtoolEmptyHint(func() string {
-						return devtoolText("No slow-callback warnings (all within 50 ms budget).", "暂无慢回调警告（均在 50 ms 预算内）。")
+						return i18n.T("plugin.devtool.noSlow")
 					})
 				})
 				ui.Show(func() bool { return len(slowWarnings.Get()) > 0 }, func() {
@@ -2674,7 +2676,7 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 
 		// Reload History
 		devtoolSection(
-			func() string { return devtoolText("RELOAD HISTORY", "重载历史") },
+			func() string { return i18n.T("plugin.devtool.reloads") },
 			func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("%d", len(w.reloadHistory.Get()))
@@ -2683,16 +2685,16 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 			func() {
 				ui.Show(func() bool { return len(w.reloadHistory.Get()) == 0 }, func() {
 					devtoolEmptyHint(func() string {
-						return devtoolText("No reloads triggered in this session.", "当前会话尚未触发重载。")
+						return i18n.T("plugin.devtool.noReloads")
 					})
 				})
 				ui.Show(func() bool { return len(w.reloadHistory.Get()) > 0 }, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Stretch)).Children(func() {
 						ui.For(w.reloadHistory, func(e devtoolReloadEntry) uint64 { return e.ID }, func(e devtoolReloadEntry) {
-							statusText := "Success"
+							statusText := i18n.T("plugin.devtool.success")
 							bg, fg := inspectorOKBg, inspectorOKText
 							if !e.Success {
-								statusText = "Error"
+								statusText = i18n.T("plugin.devtool.error")
 								bg, fg = inspectorDangerBg, inspectorDangerText
 							}
 							ui.Row().
@@ -2724,12 +2726,12 @@ func (w *PluginDevToolWindow) renderPerformanceLifecycleTab() {
 
 		// Lifecycle Diagnostic Trace
 		devtoolSection(
-			func() string { return devtoolText("LIFECYCLE TRACE", "生命周期诊断记录") },
+			func() string { return i18n.T("plugin.devtool.trace") },
 			nil,
 			func() {
 				ui.Show(func() bool { return len(lifecycleTrace.Get()) == 0 }, func() {
 					devtoolEmptyHint(func() string {
-						return devtoolText("No lifecycle diagnostic events.", "暂无生命周期诊断事件。")
+						return i18n.T("plugin.devtool.noTrace")
 					})
 				})
 				ui.Show(func() bool { return len(lifecycleTrace.Get()) > 0 }, func() {
@@ -2780,6 +2782,7 @@ func devtoolActionButton(text func() string, ariaLabel string, onClick func()) {
 		Label(ariaLabel).
 		OnClick(onClick).
 		Material(glass.Glass{
+			Native:      true,
 			Style:       glass.Regular,
 			Tint:        inspectorGlassBtnTint,
 			Interactive: true,

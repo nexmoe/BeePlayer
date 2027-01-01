@@ -549,9 +549,17 @@ func TestGlobalSubtitlesSettingsInteractivePersistence(t *testing.T) {
 		t.Fatalf("KeySubDelay after Reset = %v, want 0", got)
 	}
 
-	// 4. Online subtitle provider remains intact.
-	if _, ok := scrollUntilVisible(tt, "Online subtitle provider", 8); !ok {
-		t.Fatalf("expected existing Online subtitle provider row on Subtitles page")
+	// 4. The user can turn on automatic loading from the online subtitle settings.
+	const autoLoad = "Automatically use high-confidence subtitles"
+	if _, ok := scrollUntilVisible(tt, autoLoad, 8); !ok {
+		t.Fatalf("expected %q on the Subtitles page", autoLoad)
+	}
+	if err := tt.Click(autoLoad); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !cfg.Bool(config.KeyAutoLoadOnlineSub) {
+		t.Fatal("enabling automatic subtitle loading did not save the preference")
 	}
 
 	// 5. Quick subtitle text color swatches update KeySubTextColorString two-way.

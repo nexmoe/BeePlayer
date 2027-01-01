@@ -102,7 +102,7 @@ func TestCatalogSnapshotAcrossRestart(t *testing.T) {
 		if !hit {
 			t.Fatal("incomplete refresh erased last good snapshot")
 		}
-		checkPluginE2E(t, a.Plugins.Disable(catalogTestID))
+		checkPluginE2E(t, a.Plugins.Uninstall(catalogTestID))
 		if _, hit := b.CachedCatalogDetail(ctx, id, 0, anchor); hit {
 			t.Fatal("disabled provider still restored")
 		}

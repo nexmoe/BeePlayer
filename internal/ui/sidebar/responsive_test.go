@@ -159,6 +159,28 @@ func TestSidebarResponsiveOverlayWidthClampingAndTabs(t *testing.T) {
 			if searchRect.W < 80 {
 				t.Fatalf("%s: transcript search input crushed to %.1fpx", tc.name, searchRect.W)
 			}
+			transcriptTab, ok := tt.Find("Transcript")
+			if !ok || math.Abs(float64(transcriptTab.X+sidebarTabItemPadX-searchRect.X)) > 0.5 {
+				t.Fatalf("%s: Transcript tab label and search field have different left edges: tab=%+v search=%+v", tc.name, transcriptTab, searchRect)
+			}
+			assertTimestampAlignment := func() {
+				t.Helper()
+				stamp, ok := tt.Find(subtitle.FormatTranscriptClock(5000))
+				if !ok || math.Abs(float64(stamp.X-searchRect.X)) > 0.5 {
+					t.Fatalf("%s: transcript timestamp and search field have different left edges: stamp=%+v search=%+v", tc.name, stamp, searchRect)
+				}
+			}
+			assertTimestampAlignment()
+			core.Info.Update(func(sn *player.Snapshot) { sn.Position = 6 })
+			tt.Advance(250 * time.Millisecond)
+			assertTimestampAlignment()
+			for _, label := range []string{"Bilingual Subtitles", "Secondary Subtitle", "Translate"} {
+				control, ok := tt.Find(label)
+				if !ok || math.Abs(float64(control.Y-searchRect.Y)) > 0.5 || math.Abs(float64(control.H-searchRect.H)) > 0.5 {
+					t.Fatalf("%s: %q does not align with the search field: control=%+v search=%+v", tc.name, label, control, searchRect)
+				}
+				assertSidebarRectInBounds(t, tc.name, label, control, tc.w, tc.h)
+			}
 
 			// Open secondary subtitle popover and confirm it stays within viewport bounds.
 			if err := tt.Click("Secondary Subtitle"); err != nil {

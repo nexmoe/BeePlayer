@@ -9,8 +9,8 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/gamepad"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
-	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
@@ -21,53 +21,8 @@ const (
 	sourcesSectionGap float32 = 32
 )
 
-func sourcesT(key, fallbackEN, fallbackZH string) string {
-	v := i18n.T(key)
-	if v == "" || v == key {
-		return welcomeText(fallbackEN, fallbackZH)
-	}
-	return v
-}
-
 func (w *WelcomeWindow) openPluginsSettings() {
 	w.OpenSettings("plugin")
-}
-
-func sourcesIconWellBg(sc studio.Colors) s.Color {
-	if sc.Dark {
-		return s.RGBA(255, 255, 255, 0.06)
-	}
-	return s.RGBA(0, 0, 0, 0.05)
-}
-
-func sourceKindWellBg(kind SourceKind, sc studio.Colors) s.Color {
-	spec, ok := sourceIconSpecs[kind]
-	if !ok {
-		return sourcesIconWellBg(sc)
-	}
-	if sc.Dark {
-		return spec.color.Alpha(0.14)
-	}
-	return spec.color.Alpha(0.11)
-}
-
-func sourceMatchesFilter(item SourceItem, filter SourcesFilter) bool {
-	switch filter {
-	case SourcesFilterLocal:
-		return item.Kind == SourceLocal
-	case SourcesFilterCloud:
-		return item.Kind == SourceS3 || item.Kind == SourceWebDAV
-	case SourcesFilterNAS:
-		return item.Kind == SourceSMB || item.Kind == SourceNFS || item.Kind == SourceSFTP || item.Kind == SourceFTP
-	case SourcesFilterMedia:
-		return item.Kind == SourceJellyfin || item.Kind == SourceEmby || item.Kind == SourcePlex || item.Kind == SourceFnOS
-	case SourcesFilterPlugin:
-		return item.Kind == SourcePlugin
-	case SourcesFilterIssue:
-		return item.Status == SourceError || item.Status == SourceOffline
-	default:
-		return true
-	}
 }
 
 func sourceMatchesQuery(item SourceItem, query string) bool {
@@ -98,53 +53,18 @@ func sourceMatchesQuery(item SourceItem, query string) bool {
 	return false
 }
 
-func filterSourcesList(srcs []SourceItem, query string, filter SourcesFilter) []SourceItem {
-	if strings.TrimSpace(query) == "" && (filter == "" || filter == SourcesFilterAll) {
+func filterSourcesList(srcs []SourceItem, query string) []SourceItem {
+	if strings.TrimSpace(query) == "" {
 		return srcs
 	}
 	out := make([]SourceItem, 0, len(srcs))
 	for _, src := range srcs {
-		if !sourceMatchesFilter(src, filter) {
-			continue
-		}
 		if !sourceMatchesQuery(src, query) {
 			continue
 		}
 		out = append(out, src)
 	}
 	return out
-}
-
-func countSourcesForFilter(srcs []SourceItem, filter SourcesFilter) int {
-	if filter == "" || filter == SourcesFilterAll {
-		return len(srcs)
-	}
-	n := 0
-	for _, src := range srcs {
-		if sourceMatchesFilter(src, filter) {
-			n++
-		}
-	}
-	return n
-}
-
-func sourceFilterOptionLabel(filter SourcesFilter) string {
-	switch filter {
-	case SourcesFilterLocal:
-		return sourcesT("welcome.sources.filterLocal", "Local", "本地")
-	case SourcesFilterCloud:
-		return sourcesT("welcome.sources.filterCloud", "Cloud", "云存储")
-	case SourcesFilterNAS:
-		return sourcesT("welcome.sources.filterNAS", "Network", "网络共享")
-	case SourcesFilterMedia:
-		return sourcesT("welcome.sources.filterMedia", "Media Servers", "媒体服务器")
-	case SourcesFilterPlugin:
-		return sourcesT("welcome.sources.filterPlugin", "Plugins", "插件")
-	case SourcesFilterIssue:
-		return sourcesT("welcome.sources.filterIssue", "Attention", "异常")
-	default:
-		return sourcesT("welcome.sources.filterAll", "All", "全部")
-	}
 }
 
 func (w *WelcomeWindow) openDeleteSourceDialog(src SourceItem) {
@@ -205,84 +125,10 @@ func (w *WelcomeWindow) finishDeleteSource(targetID string) {
 	if w.selectedNav.Peek() == SourceNavID(targetID) {
 		w.SelectNav(NavSources)
 	}
-	remaining := w.sources()
-	if len(remaining) == 0 {
+	if len(w.sources()) == 0 {
 		w.sourcesSearchQuery.Set("")
-		w.sourcesFilter.Set(SourcesFilterAll)
-	} else if curFilter := w.sourcesFilter.Peek(); curFilter != SourcesFilterAll && countSourcesForFilter(remaining, curFilter) == 0 {
-		w.sourcesFilter.Set(SourcesFilterAll)
 	}
 	w.Refresh()
-}
-
-func (w *WelcomeWindow) availableSourcesFilters(srcs []SourceItem) []SourcesFilter {
-	candidates := []SourcesFilter{
-		SourcesFilterLocal,
-		SourcesFilterCloud,
-		SourcesFilterNAS,
-		SourcesFilterMedia,
-		SourcesFilterPlugin,
-		SourcesFilterIssue,
-	}
-	out := make([]SourcesFilter, 0, len(candidates)+1)
-	out = append(out, SourcesFilterAll)
-	for _, cat := range candidates {
-		if countSourcesForFilter(srcs, cat) > 0 {
-			out = append(out, cat)
-		}
-	}
-	return out
-}
-
-func (w *WelcomeWindow) sourcesHeaderFilterKey(srcs []SourceItem) string {
-	if len(srcs) == 0 {
-		return ""
-	}
-	filters := w.availableSourcesFilters(srcs)
-	var b strings.Builder
-	for i, f := range filters {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(string(f))
-	}
-	return b.String()
-}
-
-func (w *WelcomeWindow) renderSourcesHeaderLeft(colors func() studio.Colors) {
-	ui.DynamicOn(func() string {
-		_ = w.progressRev.Get()
-		return w.sourcesHeaderFilterKey(w.sources())
-	}, func(key string) {
-		if key == "" {
-			return
-		}
-
-		filters := w.availableSourcesFilters(w.sources())
-		options := make([]tvTabOption, 0, len(filters))
-		hasActive := false
-		cur := w.sourcesFilter.Peek()
-		for _, f := range filters {
-			if f == cur {
-				hasActive = true
-			}
-			options = append(options, tvTabOption{
-				id:    string(f),
-				label: sourceFilterOptionLabel(f),
-			})
-		}
-		if !hasActive && cur != SourcesFilterAll {
-			w.sourcesFilter.Set(SourcesFilterAll)
-		}
-
-		renderUnderlineSlidingTabBar(
-			"Sources Category Tabs",
-			options,
-			func() string { return string(w.sourcesFilter.Get()) },
-			func(id string) { w.sourcesFilter.Set(SourcesFilter(id)) },
-			colors,
-		)
-	})
 }
 
 func (w *WelcomeWindow) renderSourcesHeaderRight(colors func() studio.Colors) {
@@ -297,7 +143,7 @@ func (w *WelcomeWindow) renderSourcesHeaderRight(colors func() studio.Colors) {
 			s.Justify(s.Start),
 			s.Dynamic(func() s.Attr {
 				if isCompactLayout() {
-					return s.Of(s.Width(s.Fill), s.MinWidth(0), s.Gap(8))
+					return s.Of(s.Grow(1), s.MinWidth(0), s.Gap(8))
 				}
 				if vw := viewportWidth(); vw > 0 && vw < 1200 {
 					return s.Of(s.NoShrink(true), s.Gap(6))
@@ -318,10 +164,15 @@ func (w *WelcomeWindow) renderSourcesHeaderRight(colors func() studio.Colors) {
 }
 
 func (w *WelcomeWindow) renderSourcesSearchField(colors func() studio.Colors) {
-	studio.PillSearchField(w.sourcesSearchQuery, colors, studio.PillSearchFieldOptions{
+	inp := studio.PillSearchField(w.sourcesSearchQuery, colors, studio.PillSearchFieldOptions{
 		Label:       "Search Sources",
-		Placeholder: sourcesT("welcome.sources.searchPlaceholder", "Search sources by name, address, or protocol…", "搜索片源名称、地址或协议…"),
+		Placeholder: i18n.T("welcome.sources.searchPlaceholder"),
 		ClearLabel:  "Clear Source Search",
+		OnSubmit: func() {
+			if w.isBigScreenPeek() && strings.TrimSpace(w.sourcesSearchQuery.Peek()) != "" {
+				w.dispatchTVInput(gamepad.Event{Action: gamepad.ActionConfirm, Device: w.InputDevice(), Pressed: true}, true)
+			}
+		},
 		ExtraStyle: s.Dynamic(func() s.Attr {
 			vw := viewportWidth()
 			tk := w.layoutTokens()
@@ -352,6 +203,61 @@ func (w *WelcomeWindow) renderSourcesSearchField(colors func() studio.Colors) {
 			}
 		}),
 	})
+	w.registerTVInput(sourcesTVScope, "header:search", inp, w.sourcesSearchQuery, false, nil)
+	w.bindTVSearchKeys(inp)
+}
+
+// MyGo intercepts arrows on text fields and sliders before OnKey. Suspend
+// spatial navigation only while the control handles its own TV arrows.
+func (w *WelcomeWindow) bindTVControlArrows(el ui.Element) {
+	focused := ui.NewSignal(false)
+	el.OnFocus(focused.Set)
+	ui.Effect(func() {
+		if !focused.Get() || !w.isBigScreen() {
+			return
+		}
+		w.scrollFocusedIntoView(el)
+		w.tvArrowControl.Set(el)
+		ui.OnCleanup(func() {
+			if w.tvArrowControl.Peek() == el {
+				w.tvArrowControl.Set(ui.Element{})
+			}
+		})
+	})
+}
+
+func (w *WelcomeWindow) bindTVSearchKeys(inp *ui.TextInputElement) {
+	w.bindTVControlArrows(inp.Element)
+	inp.OnTextKey(func(k ui.TextKey) bool {
+		if k.Mods != 0 {
+			return false
+		}
+		// Preserve PillSearchField's Escape behavior on every platform.
+		if k.Key == ui.KeyEscape && k.Text() != "" {
+			k.SetText("")
+			return true
+		}
+		if !w.isBigScreenPeek() {
+			return false
+		}
+		if (k.Key == ui.KeyLeft || k.Key == ui.KeyRight) && k.Text() != "" {
+			return false
+		}
+		var a gamepad.Action
+		switch k.Key {
+		case ui.KeyLeft:
+			a = gamepad.ActionLeft
+		case ui.KeyRight:
+			a = gamepad.ActionRight
+		case ui.KeyDown:
+			a = gamepad.ActionDown
+		case ui.KeyUp:
+			a = gamepad.ActionUp
+		default:
+			return false
+		}
+		return w.dispatchTVInput(gamepad.Event{Action: a, Device: w.InputDevice(), Pressed: true}, true)
+	})
 }
 
 func (w *WelcomeWindow) renderSourcesView(_ context.Context, colors func() studio.Colors) {
@@ -379,40 +285,9 @@ func (w *WelcomeWindow) renderSourcesView(_ context.Context, colors func() studi
 			s.Width(s.Fill),
 			s.Gap(sourcesSectionGap),
 			s.Dynamic(func() s.Attr {
-				return s.Padding(PagePadTop, 0, PagePadBottom+nativeDockScrollBottomInset(), 0)
+				return s.Padding(PagePadTop, 0, w.pageBottomPadding(), 0)
 			}),
 		)
-	studio.AttachTabSwipe(hub, studio.TabSwipeOptions{
-		Enabled: func() bool { return platform.IsMobile() || isCompactLayoutPeek() },
-		CanStep: func(delta int) bool {
-			filters := w.availableSourcesFilters(w.sources())
-			if len(filters) <= 1 {
-				return false
-			}
-			cur := w.sourcesFilter.Peek()
-			idx := slices.Index(filters, cur)
-			if idx < 0 {
-				idx = 0
-			}
-			next := idx + delta
-			return next >= 0 && next < len(filters)
-		},
-		OnStep: func(delta int) {
-			filters := w.availableSourcesFilters(w.sources())
-			if len(filters) <= 1 {
-				return
-			}
-			cur := w.sourcesFilter.Peek()
-			idx := slices.Index(filters, cur)
-			if idx < 0 {
-				idx = 0
-			}
-			next := max(0, min(len(filters)-1, idx+delta))
-			if next != idx {
-				w.sourcesFilter.Set(filters[next])
-			}
-		},
-	})
 	hub.Children(func() {
 		wrapPadded("Sources Connected Section", func() {
 			w.renderSourcesConnectedGrid(colors)
@@ -434,7 +309,7 @@ func (w *WelcomeWindow) renderSourcesView(_ context.Context, colors func() studi
 					})
 				}
 				wrapPadded("Sources Plugin Guide Section", func() {
-					w.renderSourcesPluginEcosystemCard(colors)
+					ui.Show(w.isBigScreen, func() { w.renderTVSourcePluginLinks(colors) }, func() { w.renderSourcesPluginEcosystemCard(colors) })
 				})
 			})
 		})
@@ -442,20 +317,16 @@ func (w *WelcomeWindow) renderSourcesView(_ context.Context, colors func() studi
 }
 
 func (w *WelcomeWindow) renderNoEnabledSources(colors func() studio.Colors) {
-	emptystate.Render(emptystate.Config{
+	w.renderEmptyState(emptystate.Config{
 		Label:        "Sources Page Intro",
 		Illustration: emptystate.FolderIllustration(),
-		Title:        sourcesT("welcome.sources.noEnabledTitle", "No enabled sources yet", "暂无已启用的片源"),
+		Title:        i18n.T("welcome.sources.noEnabledTitle"),
 		Compact:      true,
-		Description: sourcesT(
-			"welcome.sources.heroDesc",
-			"Connect local folders, cloud storage, NAS shares, media servers, or source plugins to build your poster wall.",
-			"连接本地文件夹、云存储、NAS、媒体服务器或片源插件，自动构建统一海报墙。",
-		),
-		Colors: studio.EmptyStatePalette(colors),
+		Description:  i18n.T("welcome.sources.heroDesc"),
+		Colors:       studio.EmptyStatePalette(colors),
 		Actions: []emptystate.Action{
 			{
-				Label:   sourcesT("welcome.sources.addBtn", "Add Source", "添加片源"),
+				Label:   i18n.T("welcome.sources.addBtn"),
 				Primary: true,
 				OnClick: w.showSourceChoices,
 			},
@@ -463,11 +334,9 @@ func (w *WelcomeWindow) renderNoEnabledSources(colors func() studio.Colors) {
 	})
 }
 
-func sourcesConnectedStructKey(query string, filter SourcesFilter, total int, filtered []SourceItem) string {
+func sourcesConnectedStructKey(query string, total int, filtered []SourceItem) string {
 	var b strings.Builder
 	b.WriteString(query)
-	b.WriteByte('\x1f')
-	b.WriteString(string(filter))
 	b.WriteByte('\x1f')
 	b.WriteString(strconv.Itoa(total))
 	for _, src := range filtered {
@@ -479,6 +348,10 @@ func sourcesConnectedStructKey(query string, filter SourcesFilter, total int, fi
 		b.WriteString(string(src.Kind))
 		b.WriteByte('\x1f')
 		b.WriteString(src.Endpoint)
+		b.WriteByte('\x1f')
+		b.WriteString(src.Config.Market)
+		b.WriteByte('\x1f')
+		b.WriteString(src.Config.ExportPath)
 		b.WriteByte('\x1f')
 		b.WriteString(firstNonEmptyStr(src.Config.LocalPath, src.Config.URL, src.Config.Endpoint, src.Config.Host, src.Config.PluginID))
 		b.WriteByte('\x1f')
@@ -504,6 +377,9 @@ func sourcesConnectedStructKey(query string, filter SourcesFilter, total int, fi
 }
 
 func formatSourceItemCountText(src SourceItem) string {
+	if src.Kind.IsStreaming() {
+		return ""
+	}
 	if src.ItemCount > 0 {
 		return i18n.Tf("welcome.sources.itemCount", map[string]any{"count": src.ItemCount})
 	}
@@ -513,65 +389,95 @@ func formatSourceItemCountText(src SourceItem) string {
 	return ""
 }
 
-// renderSourcesConnectedGrid renders configured sources as rows inside one
-// unified soft tonal card, filtered by the header category tabs and search input.
+// Keep playable sources and platform indexes in separate, independently counted groups.
 // Keyed on structural source fields so periodic scan progress ticks update only
 // leaf progress/count bindings instead of tearing down cards and animations.
 func (w *WelcomeWindow) renderSourcesConnectedGrid(colors func() studio.Colors) {
 	ui.DynamicOn(func() string {
 		_ = w.progressRev.Get()
 		query := strings.TrimSpace(w.sourcesSearchQuery.Get())
-		filter := w.sourcesFilter.Get()
 		sources := w.sources()
-		return sourcesConnectedStructKey(query, filter, len(sources), filterSourcesList(sources, query, filter))
+		matches := filterSourcesList(sources, query)
+		key := sourcesConnectedStructKey(query, len(sources), matches)
+		if len(matches) == 0 && w.isBigScreen() {
+			return "tv-empty:" + key
+		}
+		return key
 	}, func(_ string) {
 		query := strings.TrimSpace(w.sourcesSearchQuery.Peek())
-		filter := w.sourcesFilter.Peek()
 		sources := w.sources()
-		filtered := filterSourcesList(sources, query, filter)
-		isFiltered := len(sources) > 0 && (query != "" || (filter != "" && filter != SourcesFilterAll))
+		filtered := filterSourcesList(sources, query)
+		isFiltered := len(sources) > 0 && query != ""
 
-		title := sourcesT("welcome.sources.enabledTitle", "Enabled Sources", "已启用片源")
+		title := i18n.T("welcome.sources.enabledTitle")
 		var clearAction string
 		var onClear func()
 		if isFiltered {
-			clearAction = sourcesT("welcome.sources.clearFilterBtn", "Clear Filters", "清除筛选")
+			clearAction = i18n.T("welcome.sources.clearFilterBtn")
 			onClear = func() {
 				w.sourcesSearchQuery.Set("")
-				w.sourcesFilter.Set(SourcesFilterAll)
+				if w.isBigScreenPeek() {
+					w.scrollFor(NavSources).ScrollTo(0, 0)
+					w.rememberFocus(sourcesTVScope, "source:"+sources[0].ID)
+					w.tvPending = sourcesTVScope
+				}
 			}
 		}
-		w.renderSectionHeader(title, len(filtered), true, clearAction, onClear, colors)
-
-		aboutSoftCard("Sources Connected Grid", colors, s.Attr{}, func() {
-			if len(sources) == 0 {
-				w.renderNoEnabledSources(colors)
-				return
+		var regular, indexes []SourceItem
+		for _, src := range filtered {
+			if src.Kind.IsStreaming() {
+				indexes = append(indexes, src)
+			} else {
+				regular = append(regular, src)
 			}
-			if len(filtered) == 0 {
-				emptystate.Render(emptystate.Config{
-					Label:        "Sources Filtered Empty",
-					Illustration: emptystate.SearchIllustration(),
-					Title:        sourcesT("welcome.sources.emptyFilterTitle", "No matching sources", "没有找到匹配的片源"),
-					Description:  sourcesT("welcome.sources.emptyFilterDesc", "Try a different keyword or switch back to all source categories.", "尝试更换关键词，或切换回全部片源分类。"),
-					Colors:       studio.EmptyStatePalette(colors),
-					Compact:      true,
-					Actions: []emptystate.Action{{
-						Label:     clearAction,
-						AriaLabel: "Clear Source Filters",
-						OnClick:   onClear,
-					}},
-				})
-				return
+		}
+		renderGroup := func(title, label string, items []SourceItem) {
+			// An empty result already offers a large Clear button.
+			action, clear := clearAction, onClear
+			if w.isBigScreenPeek() && len(filtered) == 0 {
+				action, clear = "", nil
 			}
-
-			for i, src := range filtered {
-				if i > 0 {
-					w.cardDivider(colors)
+			btn := w.renderSectionHeader(title, len(items), true, action, clear, colors)
+			if clear != nil && btn.Valid() {
+				w.registerFocusElement(sourcesTVScope, "sources-clear", btn, false, clear)
+			}
+			aboutSoftCard(label, colors, s.Attr{}, func() {
+				if len(sources) == 0 {
+					w.renderNoEnabledSources(colors)
+					return
 				}
-				w.renderSourcesHubCard(src, colors)
-			}
-		})
+				if len(filtered) == 0 {
+					w.renderEmptyState(emptystate.Config{
+						Label:        "Sources Filtered Empty",
+						Illustration: emptystate.SearchIllustration(),
+						Title:        i18n.T("welcome.sources.emptyFilterTitle"),
+						Description:  i18n.T("welcome.sources.emptyFilterDesc"),
+						Colors:       studio.EmptyStatePalette(colors),
+						Compact:      true,
+						Actions: []emptystate.Action{{
+							Label:     clearAction,
+							AriaLabel: "Clear Source Filters",
+							OnClick:   onClear,
+						}},
+					})
+					return
+				}
+
+				for i, src := range items {
+					if i > 0 {
+						w.cardDivider(colors)
+					}
+					w.renderSourcesHubCard(src, colors)
+				}
+			})
+		}
+		if len(regular) > 0 || len(filtered) == 0 {
+			renderGroup(title, "Sources Connected Grid", regular)
+			clearAction, onClear = "", nil
+		}
+		if len(indexes) > 0 {
+			renderGroup(i18n.T("welcome.streaming.enabled"), "Streaming Indexes Grid", indexes)
+		}
 	})
 }
 
@@ -591,8 +497,12 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 		return peekSource()
 	}
 
-	hasItemCount := src.ItemCount > 0 || src.Status != SourceScanning
+	hasItemCount := !src.Kind.IsStreaming() && (src.ItemCount > 0 || src.Status != SourceScanning)
 
+	badge := sourceKindBadgeLabel(src.Kind)
+	if src.Kind.IsStreaming() {
+		badge = i18n.T("welcome.streaming.external")
+	}
 	statusMetaText := ""
 	statusMetaIsDanger := false
 	switch src.Status {
@@ -608,9 +518,9 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 			statusMetaText = i18n.T("welcome.sources.statusError")
 			statusMetaIsDanger = true
 		} else if src.Status == SourceOffline {
-			statusMetaText = sourcesT("welcome.sources.statusOffline", "Offline", "离线")
-		} else {
-			statusMetaText = sourcesT("welcome.sources.statusOnline", "Online", "在线")
+			statusMetaText = i18n.T("welcome.sources.statusOffline")
+		} else if !src.Kind.IsStreaming() {
+			statusMetaText = i18n.T("welcome.sources.statusOnline")
 		}
 	}
 
@@ -632,7 +542,7 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 				if isCompactLayout() {
 					layoutAttr = s.Of(s.Padding(12, 14), s.Gap(10), s.Wrap(true))
 				} else if tk.BigScreen {
-					layoutAttr = s.Of(s.Padding(18, 22), s.Gap(18), s.MinHeight(tk.Chrome.RowMinHeight))
+					layoutAttr = s.Of(s.Padding(8, 16), s.Gap(16), s.MinHeight(tk.Chrome.RowMinHeight))
 				}
 				baseBg := s.Transparent
 				hoverBg := sc.HoverBg
@@ -648,16 +558,15 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 			}),
 		).Children(func() {
 		// Main clickable area -> opens source directory browser
-		ui.ButtonBase().
+		w.tvButton("source:"+src.ID, func() { w.OpenSource(src.ID) }).
 			FocusRing(false).
 			Label(src.Name).
 			Tooltip(sourceRowTooltip(src)).
-			OnClick(func() { w.OpenSource(src.ID) }).
 			ContextMenu(func(m *ui.Menu) {
-				m.Item(welcomeText("Open", "打开")).OnClick(func() {
+				m.Item(i18n.T("common.open")).OnClick(func() {
 					w.OpenSource(src.ID)
 				})
-				if !src.ScanDisabled && src.Status != SourceScanning {
+				if !src.Kind.IsStreaming() && !src.ScanDisabled && src.Status != SourceScanning {
 					rescanLabel := i18n.T("welcome.action.rescan")
 					if src.Status == SourceError {
 						rescanLabel = i18n.T("welcome.action.retryScan")
@@ -666,11 +575,11 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 						w.triggerRescanSource(src.ID)
 					})
 				}
-				m.Item(sourcesT("welcome.sources.editBtn", "Edit", "编辑")).OnClick(func() {
+				m.Item(i18n.T("welcome.sources.editBtn")).OnClick(func() {
 					w.openEditSourceModal(peekSource())
 				})
 				m.Separator()
-				m.Item(sourcesT("welcome.sources.removeBtn", "Remove", "移除")).OnClick(func() {
+				m.Item(i18n.T("welcome.sources.removeBtn")).OnClick(func() {
 					w.openDeleteSourceDialog(peekSource())
 				})
 			}).
@@ -681,22 +590,16 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 				s.Justify(s.Start),
 				s.Gap(14),
 				s.Cursor(s.CursorPointer),
+				s.Dynamic(func() s.Attr {
+					if !w.isBigScreen() {
+						return s.Attr{}
+					}
+					// A full-width row needs a stationary outline: scaling its
+					// edges would overlap the separate actions button.
+					return s.Of(s.MinHeight(80), s.Padding(10, 16), s.Radius(16), s.BorderWidth(3), s.BorderColor(s.Transparent), s.Focused(s.Scale(1), s.Y(0)))
+				}),
 			).Children(func() {
-			ui.Box().
-				Role(ui.RoleNone).
-				Style(
-					s.Width(40),
-					s.Height(40),
-					s.Radius(10),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-					s.Dynamic(func() s.Attr { return s.Background(sourceKindWellBg(src.Kind, colors())) }),
-				).Children(func() {
-				if !studio.RenderPluginIcon(w.sourcePluginIcon(src.Kind, src.Config.PluginID), src.ID, 40, 10) {
-					sourceLayeredIcon(src.Kind, 22, hovered.Get)
-				}
-			})
+			renderSourceTile(w.sourcePluginIcon(src.Kind, src.Config.PluginID), src.ID, 40, hovered.Get, colors)
 
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(3)).Children(func() {
 				// Row 1: Name + Protocol micro-tag (+ compact status indicator)
@@ -733,7 +636,7 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 								return s.Of(dim, s.Background(aboutSoftPillBg(colors())))
 							}),
 						).Children(func() {
-						ui.Text(sourceKindBadgeLabel(src.Kind)).Role(ui.RoleNone).Style(
+						ui.Text(badge).Role(ui.RoleNone).Style(
 							s.FontWeight(s.Medium),
 							s.SingleLine(true),
 							s.Dynamic(func() s.Attr {
@@ -795,6 +698,16 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 					endpoint := strings.TrimSpace(src.Endpoint)
 					if endpoint == "" {
 						endpoint = firstNonEmptyStr(src.Config.LocalPath, src.Config.URL, src.Config.Endpoint, src.Config.Host)
+					}
+					if src.Kind.IsStreaming() {
+						endpoint = i18n.Tf("welcome.streaming.title", map[string]any{"platform": src.Kind.StreamingName()})
+						if src.Config.Market != "" {
+							endpoint += " · " + strings.ToUpper(src.Config.Market)
+						}
+					} else if src.Kind.IsNASShare() && src.Config.Share != "" {
+						endpoint += "/" + nasFolderPath(src.Config)
+					} else if src.Kind.IsWebDAVDrive() && src.Config.ExportPath != "" {
+						endpoint = src.Config.ExportPath
 					}
 					if endpoint != "" {
 						ui.Text(endpoint).Style(
@@ -907,67 +820,59 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 			})
 		})
 
-		// Inline actions: Edit + Remove
-		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-			editLabel := sourcesT("welcome.sources.editBtn", "Edit", "编辑")
-			ui.ButtonBase().
-				FocusRing(false).
-				Label(editLabel+" "+src.Name).
-				Tooltip(editLabel).
-				OnClick(func() { w.openEditSourceModal(peekSource()) }).
-				Style(
-					aboutQuietPillStyle(colors, 30),
-					s.Dynamic(func() s.Attr {
-						if tk := w.layoutTokens(); tk.BigScreen {
-							return s.Of(s.Height(42), s.MinHeight(42), s.Padding(0, 16), s.Radius(12), bigScreenFocusPillAttr(colors(), tk))
-						}
-						return s.Padding(0, 11)
-					}),
-				).
-				Children(func() {
-					ui.Text(editLabel).Role(ui.RoleNone).Style(
-						s.FontWeight(s.Medium),
-						s.SingleLine(true),
-						s.Dynamic(func() s.Attr {
-							fs := float32(12)
-							if tk := w.layoutTokens(); tk.BigScreen {
-								fs = tk.Type.Control
-							}
-							return s.Of(s.FontSize(fs), s.TextColor(colors().TextPrimary))
-						}),
-					)
-				})
-
-			removeLabel := sourcesT("welcome.sources.removeBtn", "Remove", "移除")
-			ui.ButtonBase().
-				FocusRing(false).
-				Label(removeLabel+" "+src.Name).
-				Tooltip(removeLabel).
-				OnClick(func() { w.openDeleteSourceDialog(peekSource()) }).
-				Style(
-					s.Height(30),
-					s.MinHeight(30),
-					s.Width(30),
-					s.Padding(0),
-					s.Radius(15),
-					s.BorderWidth(0),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-					s.Cursor(s.CursorPointer),
-					ui.Animate(studio.RowTransition),
-					s.Dynamic(func() s.Attr {
-						sc := colors()
-						return s.Of(
-							s.Background(aboutSoftPillBg(sc)),
-							s.Hover(s.Background(sc.Danger.Alpha(0.14))),
+		ui.Show(w.isBigScreen, func() {
+			w.renderSourceTVActions(src, peekSource, colors)
+		}, func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				editLabel := i18n.T("welcome.sources.editBtn")
+				ui.ButtonBase().
+					FocusRing(false).
+					Label(editLabel+" "+src.Name).
+					Tooltip(editLabel).
+					OnClick(func() { w.openEditSourceModal(peekSource()) }).
+					Style(aboutQuietPillStyle(colors, 30), s.Padding(0, 11)).
+					Children(func() {
+						ui.Text(editLabel).Role(ui.RoleNone).Style(
+							s.FontWeight(s.Medium),
+							s.SingleLine(true),
+							s.Dynamic(func() s.Attr {
+								return s.Of(s.FontSize(12), s.TextColor(colors().TextPrimary))
+							}),
 						)
-					}),
-				).Children(func() {
-				welcomeLineIcon("trash", 13.5, 1.8, func(dark bool) s.Color {
-					return colors().Danger.Alpha(0.85)
+					})
+
+				removeLabel := i18n.T("welcome.sources.removeBtn")
+				ui.ButtonBase().
+					FocusRing(false).
+					Label(removeLabel+" "+src.Name).
+					Tooltip(removeLabel).
+					OnClick(func() { w.openDeleteSourceDialog(peekSource()) }).
+					Style(
+						s.Height(30),
+						s.MinHeight(30),
+						s.Width(30),
+						s.Padding(0),
+						s.Radius(15),
+						s.BorderWidth(0),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.NoShrink(true),
+						s.Cursor(s.CursorPointer),
+						ui.Animate(studio.RowTransition),
+						s.Dynamic(func() s.Attr {
+							sc := colors()
+							return s.Of(
+								s.Background(aboutSoftPillBg(sc)),
+								s.Hover(s.Background(sc.Danger.Alpha(0.14))),
+							)
+						}),
+					).Children(func() {
+					welcomeLineIcon("trash", 13.5, 1.8, func(dark bool) s.Color {
+						return colors().Danger.Alpha(0.85)
+					})
 				})
 			})
+
 		})
 
 		// Subtle bottom-edge progress bar while scanning
@@ -1010,6 +915,9 @@ func (w *WelcomeWindow) renderSourcesHubCard(item SourceItem, colors func() stud
 }
 
 func (w *WelcomeWindow) renderSourceStatusBadge(item SourceItem, latestSource func() SourceItem, colors func() studio.Colors) {
+	if item.Kind.IsStreaming() && item.Status == SourceOnline {
+		return
+	}
 	if item.Status == SourceScanning {
 		ui.Row().
 			Role(ui.RoleNone).
@@ -1091,14 +999,26 @@ type sourceChoiceGroup struct {
 }
 
 func buildSourceChoiceGroups(kinds, storeKinds []SourceKind, plugins []PluginSourceSchema) []sourceChoiceGroup {
-	groups := []sourceChoiceGroup{{id: "protocol"}, {id: "media-server"}, {id: "cloud"}, {id: "plugin"}}
+	const (
+		protocol = iota
+		media
+		nasShare
+		cloudStorage
+		streaming
+		pluginGroup
+	)
+	groups := []sourceChoiceGroup{{id: "protocol"}, {id: "media-server"}, {id: "nas"}, {id: "cloud"}, {id: "streaming"}, {id: "plugin"}}
 	appendNative := func(choice nativeSourceChoice) {
-		group := 0
-		switch choice.kind {
-		case SourceJellyfin, SourceEmby, SourcePlex, SourceFnOS:
-			group = 1
-		case SourceS3:
-			group = 2
+		group := protocol
+		switch k := choice.kind; {
+		case k.IsMediaServer():
+			group = media
+		case k.IsNASShare():
+			group = nasShare
+		case k == SourceS3 || k.IsWebDAVDrive():
+			group = cloudStorage
+		case k.IsStreaming():
+			group = streaming
 		}
 		groups[group].native = append(groups[group].native, choice)
 	}
@@ -1111,14 +1031,14 @@ func buildSourceChoiceGroups(kinds, storeKinds []SourceKind, plugins []PluginSou
 		appendNative(nativeSourceChoice{kind: kind, store: true, enabled: slices.Contains(kinds, kind)})
 	}
 	for _, schema := range plugins {
-		group := 3
+		group := pluginGroup
 		switch schema.Category {
 		case "protocol":
-			group = 0
+			group = protocol
 		case "media-server":
-			group = 1
+			group = media
 		case "cloud":
-			group = 2
+			group = cloudStorage
 		}
 		groups[group].plugins = append(groups[group].plugins, schema)
 	}
@@ -1128,10 +1048,20 @@ func buildSourceChoiceGroups(kinds, storeKinds []SourceKind, plugins []PluginSou
 }
 
 func (w *WelcomeWindow) renderSourceChoiceGroup(group sourceChoiceGroup, colors func() studio.Colors) {
-	w.sectionHeader(i18n.T("welcome.sources.choice."+group.id), 0, "", nil, colors)
+	if group.id == "streaming" {
+		ui.Column().Role(ui.RoleNone).Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(4)).Children(func() {
+			w.sectionHeader(i18n.T("welcome.sources.choice."+group.id), 0, "", nil, colors)
+			w.streamingIndexHint(colors)
+		})
+	} else {
+		w.sectionHeader(i18n.T("welcome.sources.choice."+group.id), 0, "", nil, colors)
+	}
 	ui.Box().Role(ui.RoleNone).Label("Source Choices Grid "+group.id).Style(
 		s.Width(s.Fill), s.Align(s.Stretch),
 		s.Dynamic(func() s.Attr {
+			if tk := w.layoutTokens(); tk.BigScreen {
+				return s.Of(s.Columns(s.RepeatAutoFill(s.Fr(1).Min(278))), s.Gap(tk.Space.GridGap))
+			}
 			if isCompactLayout() {
 				// Keep >= 166 DIP per chip so CJK protocol names like "本地文件夹"
 				// fit completely without truncating in 3-column rows on ~600-679 DIP screens.
@@ -1146,9 +1076,11 @@ func (w *WelcomeWindow) renderSourceChoiceGroup(group sourceChoiceGroup, colors 
 			if kind == SourceLocal {
 				name = i18n.T("welcome.sources.preset.localTitle")
 			}
-			badge := ""
-			if choice.store {
-				badge = i18n.T("welcome.sources.storeBadge")
+			var badge sourceChoiceBadge
+			if choice.store && !choice.enabled {
+				badge = sourceChoiceBadge{label: "Store Badge ", text: i18n.T("welcome.sources.storeBadge")}
+			} else if kind.IsNASShare() {
+				badge = sourceChoiceBadge{label: "NAS Badge ", text: "SMB"}
 			}
 			open := func() {
 				if host, ok := w.settingsHost().(sourcePluginDialogHost); ok {
@@ -1163,12 +1095,27 @@ func (w *WelcomeWindow) renderSourceChoiceGroup(group sourceChoiceGroup, colors 
 			if choice.enabled {
 				label, icon = "Quick Connect "+string(kind), "plus"
 				open = func() { w.openAddSourceModalForKind(kind) }
+				if kind.IsStreaming() {
+					ui.DynamicOn(func() bool {
+						_ = w.progressRev.Get()
+						return slices.ContainsFunc(w.sources(), func(src SourceItem) bool { return src.Kind == kind })
+					}, func(enabled bool) {
+						action := "plus"
+						itemBadge := sourceChoiceBadge{label: "Platform Badge ", text: i18n.T("welcome.streaming.external")}
+						if enabled {
+							action = "chevron-right"
+							itemBadge = sourceChoiceBadge{label: "Platform Badge ", text: i18n.T("common.enabled"), positive: true}
+						}
+						w.renderSourceChoiceCard("choice:"+string(kind), kind, label, name, itemBadge, action, w.sourcePluginIcon(kind, ""), open, colors)
+					})
+					continue
+				}
 			}
-			renderSourceChoiceCard(kind, label, name, badge, icon, w.sourcePluginIcon(kind, ""), open, colors)
+			w.renderSourceChoiceCard("choice:"+string(kind), kind, label, name, badge, icon, w.sourcePluginIcon(kind, ""), open, colors)
 		}
 		for _, schema := range group.plugins {
 			name := firstNonEmptyStr(schema.Label, schema.PluginID, sourceKindBadgeLabel(SourcePlugin))
-			renderSourceChoiceCard(SourcePlugin, "Plugin Source Provider "+schema.PluginID, name, "", "plus", w.sourcePluginIcon(SourcePlugin, schema.PluginID), func() {
+			w.renderSourceChoiceCard("choice:plugin:"+schema.PluginID+":"+schema.ProviderKey, SourcePlugin, "Plugin Source Provider "+schema.PluginID, name, sourceChoiceBadge{}, "plus", w.sourcePluginIcon(SourcePlugin, schema.PluginID), func() {
 				w.openAddPluginSourceModal(schema)
 			}, colors)
 		}
@@ -1182,38 +1129,107 @@ func (w *WelcomeWindow) sourcePluginIcon(kind SourceKind, pluginID string) image
 	return w.deps.SourcePluginIcon(kind, pluginID)
 }
 
-func renderSourceChoiceCard(kind SourceKind, label, name, badge, actionIcon string, art image.Image, open func(), colors func() studio.Colors) {
+// The plugin supplies the artwork, including any tint. Every source uses
+// the same well and corner mask, with a single placeholder for missing art.
+func renderSourceTile(art image.Image, label string, size float32, hovered func() bool, colors func() studio.Colors) {
+	radius, glyph := size/4, size
+	switch size {
+	case 32:
+		radius, glyph = 9, 18
+	case 40:
+		glyph = 22
+	case 44:
+		radius, glyph = 12, 26
+	}
+	ui.Box().Role(ui.RoleNone).Style(
+		s.Position(s.Relative), s.Width(size), s.Height(size), s.Radius(radius), s.Overflow(s.Clip),
+		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+		s.Dynamic(func() s.Attr {
+			sc := colors()
+			if art != nil {
+				return s.Background(studio.PluginIconWellBg(sc.Dark))
+			}
+			if sc.Dark {
+				return s.Background(studio.AccentPink.Alpha(0.14))
+			}
+			return s.Background(studio.AccentPink.Alpha(0.11))
+		}),
+	).Children(func() {
+		if studio.RenderPluginIcon(art, label, size, radius) {
+			// Crisp inset 1px hairline ring keeps dark-ground icons (e.g. Netflix)
+			// distinct on dark cards without shrinking the artwork itself.
+			ui.Box().Role(ui.RoleNone).PassThrough(true).Style(
+				s.Position(s.Absolute), s.Insets(0), s.Radius(radius), s.BorderWidth(1),
+				s.Dynamic(func() s.Attr {
+					if colors().Dark {
+						return s.BorderColor(s.RGBA(255, 255, 255, 0.12))
+					}
+					return s.BorderColor(s.RGBA(0, 0, 0, 0.08))
+				}),
+			)
+			return
+		}
+		pluginPlaceholderIcon(glyph, hovered)
+	})
+}
+
+type sourceChoiceBadge struct {
+	label, text string
+	positive    bool
+}
+
+func (w *WelcomeWindow) renderSourceChoiceCard(key string, kind SourceKind, label, name string, badge sourceChoiceBadge, actionIcon string, art image.Image, open func(), colors func() studio.Colors) {
 	hovered := ui.NewSignal(false)
-	ui.ButtonBase().FocusRing(false).Label(label).Tooltip(name).OnHover(hovered.Set).OnClick(open).Style(
+	btn := ui.ButtonBase().FocusRing(false).Label(label).OnHover(hovered.Set).OnClick(open)
+	if !w.isBigScreenPeek() {
+		btn.Tooltip(name)
+	}
+	w.registerFocusElement(sourcesTVScope, key, btn, false, open)
+	btn.Style(
 		s.Width(s.Fill), s.Padding(11, 13), s.Radius(12), s.BorderWidth(0), s.Align(s.Center),
 		s.Justify(s.Start), s.Gap(10), s.Cursor(s.CursorPointer), ui.Animate(studio.RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
+			if tk := w.layoutTokens(); tk.BigScreen {
+				return s.Of(s.MinHeight(tk.Chrome.RowMinHeight), s.Background(aboutSoftCardBg(sc)), studio.BigScreenFocusPillAttr(sc, tk))
+			}
 			return s.Of(s.Background(aboutSoftCardBg(sc)), s.Hover(s.Background(sc.HoverBg)))
 		}),
 	).Children(func() {
-		ui.Box().Role(ui.RoleNone).Style(
-			s.Width(32), s.Height(32), s.Radius(9), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-			s.Dynamic(func() s.Attr { return s.Background(sourceKindWellBg(kind, colors())) }),
-		).Children(func() {
-			if !studio.RenderPluginIcon(art, label, 32, 9) {
-				sourceLayeredIcon(kind, 18, hovered.Get)
-			}
-		})
+		renderSourceTile(art, label, 32, hovered.Get, colors)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
 			ui.Text(name).Role(ui.RoleNone).Style(
-				s.Width(s.Fill), s.FontSize(13), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"),
+				s.Width(s.Fill), w.sourceTextSize(13, false), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"),
 				s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 			)
-			if badge != "" {
-				ui.Text(badge).Label("Store Badge "+string(kind)).Style(
-					s.FontSize(10.5), s.SingleLine(true),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-				)
+			if badge.text != "" {
+				if badge.positive {
+					ui.Row().Role(ui.RoleNone).Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+						ui.Box().Role(ui.RoleNone).Style(
+							s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+							s.Dynamic(func() s.Attr { return s.Background(colors().Positive) }),
+						)
+						ui.Text(badge.text).Label(badge.label+string(kind)).Style(
+							w.sourceTextSize(10.5, true), s.SingleLine(true),
+							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+						)
+					})
+				} else {
+					ui.Text(badge.text).Label(badge.label+string(kind)).Style(
+						w.sourceTextSize(10.5, true), s.SingleLine(true),
+						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+					)
+				}
 			}
 		})
 		welcomeLineIcon(actionIcon, 13, 1.8, studio.SubtleIconColor)
 	})
+}
+
+func (w *WelcomeWindow) askAgentToDevelopSourcePlugin() {
+	if workspace := w.homeAgent.workspace; workspace != nil {
+		workspace.NewChatWithPrompt(i18n.Tf("welcome.sources.pluginDevPrompt", map[string]any{"guide": welcomeSourcePluginDocsURL}))
+	}
 }
 
 // renderSourcesPluginEcosystemCard renders the standalone developer guide card welcoming community source plugins.
@@ -1232,19 +1248,7 @@ func (w *WelcomeWindow) renderSourcesPluginEcosystemCard(colors func() studio.Co
 				return s.Padding(20, 22, 18, 22)
 			}),
 		).Children(func() {
-			ui.Box().
-				Role(ui.RoleNone).
-				Style(
-					s.Width(44),
-					s.Height(44),
-					s.Radius(12),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.NoShrink(true),
-					s.Dynamic(func() s.Attr { return s.Background(sourceKindWellBg(SourcePlugin, colors())) }),
-				).Children(func() {
-				sourceLayeredIcon(SourcePlugin, 26, nil)
-			})
+			renderSourceTile(nil, "Plugin Ecosystem", 44, nil, colors)
 
 			ui.Column().Style(
 				s.Grow(1),
@@ -1257,22 +1261,14 @@ func (w *WelcomeWindow) renderSourcesPluginEcosystemCard(colors func() studio.Co
 					return s.MinWidth(240)
 				}),
 			).Children(func() {
-				ui.Text(sourcesT(
-					"welcome.sources.pluginBannerTitle",
-					"Build Custom Source Plugins for BeePlayer",
-					"欢迎开发片源插件，连接更多媒体世界",
-				)).Style(
+				ui.Text(i18n.T("welcome.sources.pluginBannerTitle")).Style(
 					s.FontSize(15),
 					s.FontWeight(s.Semibold),
 					s.LetterSpacing(-0.15),
 					s.TextAlign(s.Start),
 					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 				)
-				ui.Text(sourcesT(
-					"welcome.sources.pluginBannerDesc",
-					"Connect cloud drives, private sites, podcasts, or custom protocols with lightweight JavaScript plugins — integrated with BeePlayer's poster wall and playback.",
-					"无论是网盘、私有站点、播客还是自定义协议，都可以通过轻量 JavaScript 插件快速接入，开箱即用统一海报墙、刮削与原生播放。",
-				)).Style(
+				ui.Text(i18n.T("welcome.sources.pluginBannerDesc")).Style(
 					s.FontSize(12.5),
 					s.LineHeight(1.48),
 					s.TextAlign(s.Start),
@@ -1281,7 +1277,7 @@ func (w *WelcomeWindow) renderSourcesPluginEcosystemCard(colors func() studio.Co
 			})
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-				manageLabel := sourcesT("welcome.sources.managePluginsBtn", "Manage Plugins", "管理插件")
+				manageLabel := i18n.T("welcome.sources.managePluginsBtn")
 				ui.ButtonBase().
 					FocusRing(false).
 					Label(manageLabel).
@@ -1296,7 +1292,7 @@ func (w *WelcomeWindow) renderSourcesPluginEcosystemCard(colors func() studio.Co
 						)
 					})
 
-				docsLabel := sourcesT("welcome.sources.pluginBannerDocsBtn", "Dev Guide", "开发文档")
+				docsLabel := i18n.T("welcome.sources.pluginBannerDocsBtn")
 				ui.ButtonBase().
 					FocusRing(false).
 					Label(docsLabel).
@@ -1311,6 +1307,23 @@ func (w *WelcomeWindow) renderSourcesPluginEcosystemCard(colors func() studio.Co
 							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 						)
 					})
+
+				if w.deps.EnsureAgent != nil {
+					askLabel := i18n.T("welcome.sources.pluginBannerAskAgentBtn")
+					ui.ButtonBase().
+						Label(askLabel).
+						OnClick(w.askAgentToDevelopSourcePlugin).
+						Style(aboutQuietPillStyle(colors, 32), s.Padding(0, 12), s.Gap(5)).
+						Children(func() {
+							welcomeLineIcon("sparkles", 12, 1.8, studio.MutedIconColor)
+							ui.Text(askLabel).Role(ui.RoleNone).Style(
+								s.FontSize(12),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+								s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+							)
+						})
+				}
 			})
 		})
 
@@ -1325,16 +1338,16 @@ func (w *WelcomeWindow) renderSourcesPluginEcosystemCard(colors func() studio.Co
 			desc  string
 		}{
 			{
-				title: sourcesT("welcome.sources.pluginCap1Title", "beeplayer.source API", "beeplayer.source 接口"),
-				desc:  sourcesT("welcome.sources.pluginCap1Desc", "Pure JS runtime, zero native build required.", "纯 JavaScript 编写，无需编译原生代码"),
+				title: i18n.T("welcome.sources.pluginCap1Title"),
+				desc:  i18n.T("welcome.sources.pluginCap1Desc"),
 			},
 			{
-				title: sourcesT("welcome.sources.pluginCap2Title", "Native Config Forms", "自动配置表单"),
-				desc:  sourcesT("welcome.sources.pluginCap2Desc", "Declare schema fields to render native UI.", "声明字段即可自动生成原生设置界面"),
+				title: i18n.T("welcome.sources.pluginCap2Title"),
+				desc:  i18n.T("welcome.sources.pluginCap2Desc"),
 			},
 			{
-				title: sourcesT("welcome.sources.pluginCap3Title", "AI Agent Friendly", "AI Agent 友好"),
-				desc:  sourcesT("welcome.sources.pluginCap3Desc", "Full TypeScript SDK and local hot-reload.", "提供完整 TypeScript SDK 与本地热重载"),
+				title: i18n.T("welcome.sources.pluginCap3Title"),
+				desc:  i18n.T("welcome.sources.pluginCap3Desc"),
 			},
 		}
 		ui.Box().
@@ -1379,11 +1392,16 @@ func (w *WelcomeWindow) renderSourcesPluginEcosystemCard(colors func() studio.Co
 }
 
 func (w *WelcomeWindow) renderDeleteSourceDialog(colors func() studio.Colors) {
-	confirmLabel := sourcesT("welcome.sources.deleteConfirmBtn", "Remove Source", "确认移除")
-	deletingLabel := sourcesT("welcome.sources.deletingBtn", "Removing…", "移除中…")
+	confirmLabel := i18n.T("welcome.sources.deleteConfirmBtn")
+	deletingLabel := i18n.T("welcome.sources.deletingBtn")
 	studio.ConfirmDialog(w.deleteSourceOpen, colors, studio.ConfirmDialogOptions{
-		Label:           "Delete Source Dialog",
-		Title:           sourcesT("welcome.sources.deleteTitle", "Remove Media Source", "移除片源"),
+		Label: "Delete Source Dialog",
+		TitleFn: func() string {
+			if w.deleteSourceTarget.Get().Kind.IsStreaming() {
+				return i18n.T("welcome.streaming.remove")
+			}
+			return i18n.T("welcome.sources.deleteTitle")
+		},
 		ShowClose:       true,
 		CloseLabel:      i18n.T("welcome.sourceForm.close"),
 		Width:           440,
@@ -1395,6 +1413,10 @@ func (w *WelcomeWindow) renderDeleteSourceDialog(colors func() studio.Colors) {
 		Busy:            w.deleteSourceBusy.Get,
 		OnCancel:        func() { w.closeDeleteSourceDialog() },
 		OnConfirm:       func() { w.confirmDeleteSource() },
+		BindActions: func(cancel, confirm ui.Element) {
+			w.bindSourceAction("delete:cancel", cancel, w.closeDeleteSourceDialog, true, colors)
+			w.bindSourceAction("delete:confirm", confirm, w.confirmDeleteSource, false, colors)
+		},
 		Body: func() {
 			ui.Dynamic(func() {
 				target := w.deleteSourceTarget.Get()
@@ -1410,19 +1432,7 @@ func (w *WelcomeWindow) renderDeleteSourceDialog(colors func() studio.Colors) {
 						s.Justify(s.Start),
 						s.Gap(12),
 					).Children(func() {
-						ui.Box().
-							Role(ui.RoleNone).
-							Style(
-								s.Width(40),
-								s.Height(40),
-								s.Radius(11),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.NoShrink(true),
-								s.Dynamic(func() s.Attr { return s.Background(sourceKindWellBg(target.Kind, colors())) }),
-							).Children(func() {
-							sourceLayeredIcon(target.Kind, 20, nil)
-						})
+						renderSourceTile(w.sourcePluginIcon(target.Kind, target.Config.PluginID), "Remove "+target.ID, 40, nil, colors)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Start), s.Gap(2)).Children(func() {
 							ui.Text(target.Name).Style(
 								s.Width(s.Fill),
@@ -1452,11 +1462,11 @@ func (w *WelcomeWindow) renderDeleteSourceDialog(colors func() studio.Colors) {
 					})
 				})
 
-				ui.Text(sourcesT(
-					"welcome.sources.deleteDesc",
-					"This disconnects the source and clears its indexed items and offline cache from BeePlayer. Original files on your disk or server will not be deleted.",
-					"移除后将断开连接并清理该片源在媒体库中的索引与离线缓存，不会删除本地磁盘或远端服务器上的原始文件。",
-				)).Style(
+				desc := i18n.T("welcome.sources.deleteDesc")
+				if target.Kind.IsStreaming() {
+					desc = i18n.T("welcome.streaming.removeHint")
+				}
+				ui.Text(desc).Style(
 					s.Width(s.Fill),
 					s.FontSize(13),
 					s.LineHeight(1.5),
@@ -1465,11 +1475,7 @@ func (w *WelcomeWindow) renderDeleteSourceDialog(colors func() studio.Colors) {
 				)
 
 				if target.Status == SourceScanning {
-					ui.Text(sourcesT(
-						"welcome.sources.deleteScanningWarn",
-						"This source is currently scanning. Wait for the scan to finish before removing it.",
-						"该片源正在扫描中，请等待扫描完成后再移除。",
-					)).Style(
+					ui.Text(i18n.T("welcome.sources.deleteScanningWarn")).Style(
 						s.Width(s.Fill),
 						s.FontSize(12.5),
 						s.LineHeight(1.45),

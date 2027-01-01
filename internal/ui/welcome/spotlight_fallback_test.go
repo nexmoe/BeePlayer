@@ -223,7 +223,7 @@ func TestHomeSpotlightIncludesCustomCategoryFavoritesAndFinishedHistory(t *testi
 			// Only CategoryAll / CategoryFavorites has animeCard (RecentlyAdded and native Movies/Series are empty).
 			cards: []MediaCard{animeCard},
 			details: map[string]*MediaDetail{
-				animeCard.ID: {MediaCard: animeCard},
+				animeCard.ID:  {MediaCard: animeCard},
 				historyDet.ID: historyDet,
 				hiddenDet.ID:  hiddenDet,
 			},
@@ -413,6 +413,201 @@ func TestHomeSpotlightAndBackdropGrabFrameViaPosterLoader(t *testing.T) {
 
 	if requested[0].URL != "beeplayer-file:les-mis-file" || !requested[0].IsNetwork {
 		t.Fatalf("unexpected PosterLoader request: %+v", requested[0])
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestHomeSpotlightUsesCurrentEpisodeArtwork(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		continueItem *ContinueItem
+		wantKey      string
+	}{
+		{name: "featured follows playback target", wantKey: "resume-still"},
+		{
+			name: "continue follows history episode",
+			continueItem: &ContinueItem{
+				ID: "continue", MediaID: "show", Title: "Test Show", SeasonNum: 1, EpisodeNum: 2,
+				BackdropKey: "series-backdrop",
+			},
+			wantKey: "history-still",
+		},
+		{
+			name: "continue still works before detail loads",
+			continueItem: &ContinueItem{
+				ID: "continue", MediaID: "unloaded", Title: "Test Show", EpisodeStillKey: "history-still",
+				BackdropKey: "series-backdrop",
+			},
+			wantKey: "history-still",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.OpenStore("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			card := MediaCard{ID: "show", Kind: MediaSeries, Title: "Test Show", BackdropKey: "series-backdrop"}
+			lib := &stubLibrary{
+				cards: []MediaCard{card},
+				details: map[string]*MediaDetail{card.ID: {
+					MediaCard:     card,
+					ResumeEpisode: &Episode{ID: "resume", SeasonNum: 1, EpisodeNum: 1},
+					Seasons: []Season{{
+						Number: 1, PosterKey: "season-poster", BackdropKey: "season-backdrop",
+						Episodes: []Episode{
+							{ID: "resume", SeasonNum: 1, EpisodeNum: 1, StillKey: "resume-still"},
+							{ID: "history", SeasonNum: 1, EpisodeNum: 2, StillKey: "history-still"},
+						},
+					}},
+				}},
+			}
+			if tc.continueItem != nil {
+				lib.cont = []ContinueItem{*tc.continueItem}
+			}
+			image := makeHighContrastStripesBitmap(640, 360, 18, color.RGBA{240, 184, 92, 255}, color.RGBA{24, 32, 48, 255})
+			w := New(WelcomeDeps{
+				Config: cfg, Library: lib,
+				HeroArtworkLoader: func(_ context.Context, key string) (*ui.Bitmap, bool) {
+					if key == tc.wantKey {
+						return image, true
+					}
+					return nil, false
+				},
+			})
+			tt := ui.NewTester(w.View(), 1200, 900)
+			t.Cleanup(tt.Close)
+			t.Cleanup(w.Close)
+			waitUntilWelcome(t, tt, func() bool {
+				_, displayed := tt.Find("Welcome Crisp Backdrop")
+				return displayed
+			}, "current episode Hero backdrop "+tc.wantKey)
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+func TestHomeSpotlightLightBackdropPreservesArtworkContrast(t *testing.T) {
+	cfg, err := config.OpenStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cfg.Set(config.KeyThemeMaterial, config.ThemeLight)
+	art := makeHighContrastStripesBitmap(960, 540, 16, color.RGBA{24, 32, 48, 255}, color.RGBA{240, 184, 92, 255})
+	lib := &stubLibrary{
+		cards: []MediaCard{{ID: "film", Kind: MediaMovie, Title: "Film", BackdropKey: "film-art"}},
+	}
+	w := New(WelcomeDeps{
+		Config: cfg, Library: lib,
+		HeroArtworkLoader: func(_ context.Context, key string) (*ui.Bitmap, bool) {
+			return art, key == "film-art"
+		},
+	})
+	tt := ui.NewTester(w.View(), 1200, 900)
+	t.Cleanup(tt.Close)
+	t.Cleanup(w.Close)
+	tt.SetDark(false)
+	waitUntilWelcome(t, tt, func() bool {
+		_, ok := tt.Find("Welcome Crisp Backdrop")
+		return ok
+	}, "light Home spotlight artwork")
+	tt.Advance(time.Second)
+
+	img := tt.Image()
+	if contrast := regionHorizontalEdgeEnergy(img, 575, 125, 745, 165); contrast < 6 {
+		t.Errorf("center artwork lost contrast in light mode: edge energy %.2f, want at least 6", contrast)
+	}
+	if underTitle := img.RGBAAt(260, 145); min(underTitle.R, underTitle.G, underTitle.B) < 215 {
+		t.Errorf("light backdrop is too dark in the title column: %v", underTitle)
+	}
+	if bottom := img.RGBAAt(900, 679); min(bottom.R, bottom.G, bottom.B) < 250 {
+		t.Errorf("light backdrop did not blend into the page canvas: %v", bottom)
+	}
+}
+
+func TestHomeBackdropStaysMountedWhileNewArtworkLoads(t *testing.T) {
+	w, lib, id := makeDetailPerfWindow(t, false, 0, 0, 0)
+	lib.cards = lib.cards[:1]
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	load := w.deps.HeroArtworkLoader
+	next := makeHighContrastStripesBitmap(640, 360, 18, color.RGBA{240, 90, 60, 255}, color.RGBA{185, 55, 30, 255})
+	w.deps.HeroArtworkLoader = func(ctx context.Context, key string) (*ui.Bitmap, bool) {
+		if key != "updated-backdrop" {
+			return load(ctx, key)
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return next, true
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+	tt := ui.NewTester(w.View(), 1200, 900)
+	t.Cleanup(tt.Close)
+	t.Cleanup(w.Close)
+	tt.Frame()
+	tt.Advance(time.Second)
+	before := tt.Image().RGBAAt(1000, 170)
+	if _, ok := tt.Find("Welcome Crisp Backdrop"); !ok {
+		t.Fatal("initial homepage backdrop is missing")
+	}
+
+	lib.mu.Lock()
+	lib.cards[0].BackdropKey = "updated-backdrop"
+	lib.details[id].BackdropKey = "updated-backdrop"
+	lib.mu.Unlock()
+	w.Refresh()
+	waitUntilWelcome(t, tt, func() bool {
+		select {
+		case <-started:
+			return true
+		default:
+			return false
+		}
+	}, "updated homepage backdrop request")
+
+	if got := tt.Image().RGBAAt(1000, 170); got != before {
+		t.Errorf("homepage backdrop changed before replacement decoded: %v, want %v", got, before)
+	}
+	close(release)
+	waitUntilWelcome(t, tt, func() bool {
+		p := tt.Image().RGBAAt(1000, 170)
+		return p.R > p.B
+	}, "updated homepage backdrop painting")
+	assertReactiveClean(t, tt)
+}
+
+func TestCardArtworkSurvivesRemountAfterMemoryPrune(t *testing.T) {
+	w := New(WelcomeDeps{ArtworkLoader: func(ctx context.Context, _ string) (*ui.Bitmap, bool) {
+		<-ctx.Done()
+		return nil, false
+	}})
+	original := makeHighContrastStripesBitmap(240, 360, 12, color.RGBA{15, 235, 55, 255}, color.RGBA{15, 210, 55, 255})
+	w.putPosterLocked("art:poster", original)
+	rev := ui.NewSignal(0)
+	tt := ui.NewTester(func() {
+		w.poster.bind()
+		ui.DynamicOn(rev.Get, func(int) {
+			slot := w.loadCardArtwork(t.Context(), "poster")
+			ui.Show(func() bool { return slot.Get().Ready() }, func() {
+				ui.Image(func() ui.ImageSource { return slot.Get().bmp }).Label("Media poster")
+			})
+		})
+	}, 420, 500)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if _, ok := tt.Find("Media poster"); !ok {
+		t.Fatal("initial card poster is missing")
+	}
+
+	w.PrunePosterCache()
+	rev.Set(1)
+	tt.Frame()
+	if _, ok := tt.Find("Media poster"); !ok {
+		t.Fatal("card remount showed a placeholder for an already decoded poster")
 	}
 	assertReactiveClean(t, tt)
 }

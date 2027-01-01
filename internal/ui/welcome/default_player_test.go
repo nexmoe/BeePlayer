@@ -153,7 +153,9 @@ func TestHomeDefaultPlayerBannerLifecycle(t *testing.T) {
 			_, ok := tt.Find("Home Default Player Banner")
 			return ok
 		})
-		// When the user wants to configure other formats.
+		// When the user scrolls past the Hero to configure other formats.
+		tt.Scroll(ui.Point{X: 590, Y: 680}, 0, 160)
+		tt.Frame()
 		if err := tt.Click("More formats…"); err != nil {
 			t.Fatal(err)
 		}

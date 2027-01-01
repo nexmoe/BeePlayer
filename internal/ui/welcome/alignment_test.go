@@ -669,8 +669,8 @@ func TestWelcomeHeaderBrandLetteringAllPagesAndVerticalCentering(t *testing.T) {
 	assertDIPNear(t, "emptySources.lettering.X", emptyLetter.X, wantContentX, tol)
 	assertDIPNear(t, "emptySources.lettering.CenterY", emptyLetter.Y+emptyLetter.H/2, wantRowCenterY, tol)
 
-	// 2. Compact phone (402x874): stacked tab pages (Library/Sources/Me) place BrandLettering in the top row,
-	//    and non-stacked pages (Home/About/Browser) place BrandLettering vertically centered in the header row.
+	// 2. Compact phone (402x874): stacked tab pages (Library/Me) place BrandLettering in the top row,
+	//    and non-stacked pages (Home/Sources/About/Browser) place BrandLettering vertically centered in the header row.
 	tt.Resize(402, 874)
 	for _, tc := range desktopPages {
 		tc.goFn()

@@ -21,17 +21,29 @@ const (
 	rankingItemHeight      = 62
 	rankingItemBigHeight   = 84
 	rankingListRowGap      = 2
+	rankingNearEnd         = 4
 	rankingDialogMaxHeight = 710
 )
 
 type homeRanking struct {
-	row     catalogHomeSection
-	key     string
-	wall    catalogWall
-	page    *catalogPageState
-	open    *ui.Signal[bool]
-	visible ui.Reader[bool]
-	accent  s.Color
+	row         catalogHomeSection
+	key         string
+	wall        catalogWall
+	page        *catalogPageState
+	open        *ui.Signal[bool]
+	visible     ui.Reader[bool]
+	accent      s.Color
+	panel       ui.Element
+	restoreRank int
+}
+
+// Detail unmounts Home. Keep only the data needed to return to the
+// selected entry, without holding the old dialog or its canceled requests.
+type rankingReturn struct {
+	key   string
+	rank  int
+	page  catalogPageState
+	items []MediaCard
 }
 
 // Fit as many full charts as possible. When there are more, leave a glimpse of
@@ -69,7 +81,7 @@ func (r *homeRanking) ink(c studio.Colors) s.Color {
 	return r.accent.Mix(s.Hex("#000000"), 0.26)
 }
 
-func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []pluginui.ResolvedItem, rows map[string]catalogHomeSection, requests chan struct{}, colors func() studio.Colors) {
+func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []pluginui.ResolvedItem, rows map[string]catalogHomeSection, requests chan struct{}, saved *rankingReturn, colors func() studio.Colors) {
 	ctx, cancel := context.WithCancel(viewCtx)
 	ui.OnCleanup(cancel)
 	charts := make([]*homeRanking, 0, len(items))
@@ -94,7 +106,14 @@ func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []plug
 				},
 			},
 		}
-		r.wall.loadPage(w, p, false)
+		if saved != nil && w.isBigScreenPeek() && saved.key == r.key && saved.page.target.Revision == row.revision && saved.page.target.Request.Category == row.category {
+			*p = saved.page
+			p.busy = false
+			r.wall.items = saved.items
+			r.restoreRank = saved.rank
+		} else {
+			r.wall.loadPage(w, p, false)
+		}
 		r.visible = ui.NewMemo(func() bool {
 			r.wall.rev.Get()
 			return p.busy || p.err != nil || len(r.wall.items) != 0
@@ -116,7 +135,7 @@ func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []plug
 		w.renderHorizontalShelf(horizontalShelfOpts{
 			key: key, label: "Home Rankings " + charts[0].key, usePagePadX: true, bleedUnderRail: true,
 			gap: rankingGap, stepPx: 340, arrowTop: 164,
-		}, colors, func() {
+		}, w.scrollFor(NavHome), colors, func() {
 			for _, r := range visible {
 				w.rankingCard(r, len(visible), colors)
 			}
@@ -124,8 +143,59 @@ func (w *WelcomeWindow) renderHomeRankings(viewCtx context.Context, items []plug
 	})
 }
 
+// Each open chart owns its virtual row bindings. The preview remains
+// mounted underneath it, including when a desktop dialog is open.
+type rankingDialogFocus struct {
+	bind    func(string, ui.Element, func())
+	lastRow ui.Element
+}
+
+func (r *homeRanking) focusKey(rank int) string {
+	return "ranking:" + r.key + ":" + strconv.Itoa(rank)
+}
+
+// Rank zero opens the chart. Its preview and dialog can be mounted at the
+// same time, so only preview rows belong to the Home focus scope.
+func (w *WelcomeWindow) rankingButton(r *homeRanking, rank int, label string, activate func(), dialog *rankingDialogFocus) ui.Element {
+	key := r.focusKey(rank)
+	btn := ui.ButtonBase().FocusRing(false).Label(label).OnClick(activate)
+	if dialog == nil {
+		if rank > 0 {
+			w.bindAgentCard(btn, label)
+		}
+		w.registerTVTarget(gamepadTarget{Element: btn, scope: homeTVScope, key: key, chart: r.panel, activate: activate})
+		if rank == 0 && r.restoreRank > 0 {
+			// Mount the chart after its trigger, so dismissing it restores the trigger.
+			w.poster.post(func() {
+				if btn.Valid() && w.tvScope() == homeTVScope && w.isBigScreenPeek() {
+					btn.Focus(ui.FocusOptions{FocusVisible: true})
+					r.open.Set(true)
+				}
+			})
+		}
+	} else if dialog.bind != nil {
+		dialog.bind(key, btn, activate)
+	}
+	btn.OnFocus(func(in bool) {
+		if in && w.isBigScreenPeek() {
+			if dialog != nil {
+				dialog.lastRow = btn
+				if rank+rankingNearEnd >= len(r.wall.items) {
+					// Revealing focused virtual rows can bypass the wheel's EndReached event.
+					r.loadMore(w)
+				}
+			} else if rank > 0 {
+				w.rememberFocus(homeTVScope, key)
+			}
+			w.scrollFocusedIntoView(btn)
+		}
+	})
+	return btn
+}
+
 func (w *WelcomeWindow) rankingCard(r *homeRanking, count int, colors func() studio.Colors) {
-	ui.Column().Label("Home Ranking "+r.key).Style(
+	r.panel = ui.Column().Label("Home Ranking " + r.key)
+	r.panel.Style(
 		s.NoShrink(true), s.Radius(18), s.Padding(8),
 		s.Dynamic(func() s.Attr {
 			c := colors()
@@ -141,10 +211,9 @@ func (w *WelcomeWindow) rankingCard(r *homeRanking, count int, colors func() stu
 			}}))
 		}),
 	).Children(func() {
-		ui.ButtonBase().FocusRing(false).Label(i18n.T("welcome.action.viewAll")+" "+r.row.title).
-			OnClick(func() {
-				r.open.Set(true)
-			}).Style(s.Width(s.Fill), s.Padding(0, 14), s.Radius(12), s.Align(s.Center), s.Gap(12),
+		w.rankingButton(r, 0, i18n.T("welcome.action.viewAll")+" "+r.row.title, func() {
+			r.open.Set(true)
+		}, nil).Style(s.Width(s.Fill), s.Padding(0, 14), s.Radius(12), s.Align(s.Center), s.Gap(12),
 			s.Cursor(s.CursorPointer), ui.Animate(studio.RowTransition),
 			s.Dynamic(func() s.Attr {
 				sc := colors()
@@ -186,14 +255,14 @@ func (w *WelcomeWindow) rankingCard(r *homeRanking, count int, colors func() stu
 			n := ready.Get()
 			if n < 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Gap(14), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-					ui.Text(welcomeText("Could not load this chart", "榜单加载失败")).Style(s.Dynamic(func() s.Attr {
+					ui.Text(i18n.T("welcome.home.chartError")).Style(s.Dynamic(func() s.Attr {
 						fs := float32(13)
 						if tk := w.layoutTokens(); tk.BigScreen {
 							fs = tk.Type.Body
 						}
 						return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
 					}))
-					w.rankingRetry(r, colors)
+					w.rankingRetry(r, colors, nil)
 				})
 				return
 			}
@@ -204,7 +273,7 @@ func (w *WelcomeWindow) rankingCard(r *homeRanking, count int, colors func() stu
 				return
 			}
 			for i, card := range r.wall.items[:n] {
-				w.rankingItem(r, card, i+1, colors)
+				w.rankingItem(r, card, i+1, colors, nil)
 			}
 		})
 	})
@@ -229,12 +298,16 @@ func rankingSubtitle(card MediaCard) string {
 	return strings.Join(parts, " · ")
 }
 
-func (w *WelcomeWindow) rankingItem(r *homeRanking, card MediaCard, rank int, colors func() studio.Colors) {
+func (w *WelcomeWindow) rankingItem(r *homeRanking, card MediaCard, rank int, colors func() studio.Colors, dialog *rankingDialogFocus) {
 	bmp := w.loadCardArtwork(r.wall.ctx, card.PosterKey)
-	ui.ButtonBase().FocusRing(false).Label(card.Title).Tooltip(card.Title).OnClick(func() {
+	w.rankingButton(r, rank, card.Title, func() {
+		if dialog != nil && w.isBigScreenPeek() {
+			w.tvChartReturn = &rankingReturn{key: r.key, rank: rank, page: *r.page, items: r.wall.items}
+			w.rememberFocus(homeTVScope, r.focusKey(0))
+		}
 		r.open.Set(false)
 		w.openHomeCard(card, "")
-	}).Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Radius(12), s.Padding(0, 14, 0, 8), s.Gap(12),
+	}, dialog).Tooltip(card.Title).Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Radius(12), s.Padding(0, 14, 0, 8), s.Gap(12),
 		s.Cursor(s.CursorPointer), ui.Animate(studio.RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
@@ -243,7 +316,14 @@ func (w *WelcomeWindow) rankingItem(r *homeRanking, card MediaCard, rank int, co
 			if tk.BigScreen {
 				h = rankingItemBigHeight
 			}
-			return s.Of(s.Height(h), s.Hover(s.Background(sc.HoverBg)), studio.BigScreenFocusCardAttr(sc, tk))
+			// A virtual row sits against the viewport edge. A lift would clip
+			// its top on the first row, so draw the focus outline in place.
+			focus := studio.BigScreenFocusCardAttr(sc, tk)
+			if tk.BigScreen && dialog != nil {
+				focus = s.Of(s.BorderWidth(2), s.BorderColor(s.Transparent),
+					s.Focused(s.Background(sc.Brand.Alpha(.22)), s.BorderColor(sc.TextPrimary)))
+			}
+			return s.Of(s.Height(h), s.Hover(s.Background(sc.HoverBg)), focus)
 		}),
 	).Children(func() {
 		ui.Text(strconv.Itoa(rank)).Style(s.NoShrink(true), s.TextAlign(s.Center), s.FontWeight(s.Bold), s.FontFeatures("tnum"), s.SingleLine(true),
@@ -345,12 +425,42 @@ func (w *WelcomeWindow) rankingMinFillCount() int {
 	return int(maxBodyH/rowH) + 2
 }
 
-func (w *WelcomeWindow) rankingRetry(r *homeRanking, colors func() studio.Colors) {
-	text := welcomeText("Retry", "重试")
-	ui.ButtonBase().FocusRing(false).Label(text + " " + r.row.title).OnClick(func() {
+func (w *WelcomeWindow) rankingRetry(r *homeRanking, colors func() studio.Colors, dialog *rankingDialogFocus) {
+	text := i18n.T("common.retry")
+	scope := homeTVScope
+	if dialog != nil {
+		scope = popupScope
+	}
+	retry := func() {
+		// A retry replaces the footer with a spinner. Keep the chart open
+		// and move focus off the disappearing button before starting it.
+		if w.isBigScreenPeek() {
+			if dialog != nil && dialog.lastRow.Valid() {
+				dialog.lastRow.Focus(ui.FocusOptions{FocusVisible: true})
+			} else if dialog == nil {
+				w.rememberFocus(homeTVScope, r.focusKey(1))
+			}
+		}
 		r.wall.loadPage(w, r.page, true)
 		r.wall.rev.Set(r.wall.rev.Peek() + 1)
-	}).Style(studio.SecondaryBtnStyle(colors)).Children(func() { ui.Text(text) })
+	}
+	btn := ui.ButtonBase().FocusRing(false).Label(text + " " + r.row.title).OnClick(retry)
+	w.registerTVTarget(gamepadTarget{Element: btn, scope: scope, key: r.focusKey(-1), chart: r.panel, activate: retry})
+	if dialog != nil && w.isBigScreenPeek() {
+		btn.OnKey(w.tvKey)
+		if len(r.wall.items) == 0 {
+			btn.AutoFocus(ui.FocusOptions{FocusVisible: true})
+		} else if dialog.lastRow.Valid() && dialog.lastRow.Focused() {
+			// The error footer is taller than the loading indicator.
+			row := dialog.lastRow
+			w.poster.post(func() {
+				if row.Valid() && row.Focused() {
+					w.scrollFocusedIntoView(row)
+				}
+			})
+		}
+	}
+	btn.Style(studio.SecondaryBtnStyle(colors), s.Dynamic(func() s.Attr { return studio.BigScreenFocusPillAttr(colors(), w.layoutTokens()) })).Children(func() { ui.Text(text) })
 }
 
 type rankingListEntry struct {
@@ -360,9 +470,14 @@ type rankingListEntry struct {
 
 func (w *WelcomeWindow) rankingDialog(r *homeRanking, colors func() studio.Colors) {
 	studio.ModalDialog(r.open, colors, studio.DialogOptions{
-		Label: "Home Chart " + r.key, Title: r.row.title, ShowClose: true, CloseLabel: welcomeText("Close", "关闭"),
+		Label: "Home Chart " + r.key, Title: r.row.title, ShowClose: true, CloseLabel: i18n.T("common.close"),
 		Width: 480, MaxHeight: rankingDialogMaxHeight, FlexBody: true, BodyGap: 6, BodyLabel: "Chart Entries " + r.key,
 		Body: func() {
+			initial := ""
+			if r.restoreRank > 0 {
+				initial = r.focusKey(r.restoreRank)
+			}
+			dialog := &rankingDialogFocus{bind: w.bindTVMenuAt(r.open, initial)}
 			// Automatically fill the initial viewport so virtual scrolling can always
 			// scroll and trigger EndReached on subsequent pages.
 			ui.Watch(func() uint64 {
@@ -395,18 +510,22 @@ func (w *WelcomeWindow) rankingDialog(r *homeRanking, colors func() studio.Color
 				}, func(e rankingListEntry) string {
 					return e.card.ID
 				}, func(e rankingListEntry, _ ui.ListRow) {
-					w.rankingItem(r, e.card, e.rank, colors)
+					w.rankingItem(r, e.card, e.rank, colors, dialog)
 				}).
 					RowHeight(w.rankingRowHeightPeek()).
 					RowStyle(s.Padding(0, 0, rankingListRowGap, 0)).
 					Overscan(4).
-					NearEnd(4).
+					NearEnd(rankingNearEnd).
 					EndReached(func(int) {
 						r.loadMore(w)
 					}).
 					RowLabel(func(e rankingListEntry) string { return e.card.Title }).
 					Label("Chart Virtual List " + r.key)
 				list.Style(s.Width(s.Fill), s.Grow(1), s.Shrink(1), s.MinHeight(0))
+				if r.restoreRank > 0 {
+					list.ScrollTo(r.restoreRank-1, s.Center)
+					r.restoreRank = 0
+				}
 				ui.Watch(w.rankingRowHeight, func(h, _ float32) {
 					list.RowHeight(h)
 				})
@@ -416,7 +535,7 @@ func (w *WelcomeWindow) rankingDialog(r *homeRanking, colors func() studio.Color
 				r.wall.rev.Get()
 				if r.page.done && len(r.wall.items) == 0 {
 					ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Justify(s.Center), s.Padding(16)).Children(func() {
-						ui.Text(welcomeText("No entries yet", "暂无上榜作品")).Style(
+						ui.Text(i18n.T("welcome.home.chartEmpty")).Style(
 							s.FontSize(13),
 							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 						)
@@ -429,11 +548,11 @@ func (w *WelcomeWindow) rankingDialog(r *homeRanking, colors func() studio.Color
 							ui.Spinner().Label(i18n.T("player.loading")).Style(s.Width(20), s.Height(20))
 							return
 						}
-						ui.Text(welcomeText("Could not load more", "加载失败")).Style(
+						ui.Text(i18n.T("welcome.home.moreError")).Style(
 							s.FontSize(13),
 							s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
 						)
-						w.rankingRetry(r, colors)
+						w.rankingRetry(r, colors, dialog)
 					})
 				}
 			})

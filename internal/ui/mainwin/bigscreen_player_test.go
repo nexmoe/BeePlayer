@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/gamepad"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/player"
@@ -29,12 +30,12 @@ func TestBigScreenOSCMetricsAndReactiveWatch(t *testing.T) {
 	if !tv.IsBigScreen {
 		t.Fatal("expected tv.IsBigScreen = true")
 	}
-	if tv.TimeFontSize != 20 || tv.SpeedFontSize != 20 || tv.ChapterFontSize != 18 {
-		t.Fatalf("expected 10-foot OSC typography (time=20 speed=20 chapter=18), got time=%.1f speed=%.1f chapter=%.1f",
+	if tv.TimeFontSize != 21 || tv.SpeedFontSize != 21 || tv.ChapterFontSize != 19 {
+		t.Fatalf("expected 10-foot OSC typography (time=21 speed=21 chapter=19), got time=%.1f speed=%.1f chapter=%.1f",
 			tv.TimeFontSize, tv.SpeedFontSize, tv.ChapterFontSize)
 	}
-	if tv.PlayBtnSize != 60 || tv.IconBtnSize != 48 || tv.PlayBtnSize < desktop.PlayBtnSize*1.35 || tv.IconBtnSize < desktop.IconBtnSize*1.35 {
-		t.Fatalf("expected 10-foot OSC buttons (play=60 icon=48), desktop=%v/%v tv=%v/%v", desktop.PlayBtnSize, desktop.IconBtnSize, tv.PlayBtnSize, tv.IconBtnSize)
+	if tv.PlayBtnSize != 66 || tv.IconBtnSize != 52 || tv.PlayBtnSize < desktop.PlayBtnSize*1.35 || tv.IconBtnSize < desktop.IconBtnSize*1.35 {
+		t.Fatalf("expected 10-foot OSC buttons (play=66 icon=52), desktop=%v/%v tv=%v/%v", desktop.PlayBtnSize, desktop.IconBtnSize, tv.PlayBtnSize, tv.IconBtnSize)
 	}
 	if tv.ProgressIdleHeight != 6 || tv.ProgressFocusedHeight != 11 {
 		t.Fatalf("expected progress bar 6px idle -> 11px focused, got idle=%.1f focused=%.1f",
@@ -295,16 +296,22 @@ func TestBigScreenBackGuardDoublePressExits(t *testing.T) {
 	tt := ui.NewTester(mw.View, 1280, 720)
 	defer tt.Close()
 
-	// First Back during active playback shows toast and does NOT exit.
+	// Back first hides the controls, without arming the exit guard.
+	mw.HandleGamepadAction(gamepad.Event{Action: gamepad.ActionBack, Pressed: true, Device: gamepad.DeviceRemote})
+	tt.Frame()
+	if closedCount != 0 || mw.BackGuardToast() != "" || !tt.Focused("BeePlayer Main Window") {
+		t.Fatal("hiding playback controls triggered exit")
+	}
+	// First Back during unobstructed playback shows the exit prompt.
 	mw.HandleGamepadAction(gamepad.Event{Action: gamepad.ActionBack, Pressed: true, Device: gamepad.DeviceRemote})
 	tt.Frame()
 	if closedCount != 0 {
 		t.Fatalf("expected first Back not to exit playback, closedCount=%d", closedCount)
 	}
-	if mw.BackGuardToast() != tvBackGuardToastText {
-		t.Fatalf("expected BackGuard toast %q, got %q", tvBackGuardToastText, mw.BackGuardToast())
+	if mw.BackGuardToast() != i18n.T("tv.backAgain") {
+		t.Fatalf("expected BackGuard toast %q, got %q", i18n.T("tv.backAgain"), mw.BackGuardToast())
 	}
-	if !tt.HasText(tvBackGuardToastText) {
+	if !tt.HasText(i18n.T("tv.backAgain")) {
 		t.Fatalf("expected BackGuard toast visible in UI, texts=%v", tt.Texts())
 	}
 
@@ -361,8 +368,10 @@ func TestBigScreenHDRDimmingOLEDDimmerAndFullGamepadDispatch(t *testing.T) {
 	if mw.InputDevice() != gamepad.DevicePlayStation {
 		t.Fatalf("expected DevicePlayStation, got %v", mw.InputDevice())
 	}
-	if !tt.HasText("×") || !tt.HasText("□") || !tt.HasText("△") {
-		t.Fatalf("expected PlayStation glyph hints in legend, texts=%v", tt.Texts())
+	for _, symbol := range []string{"×", "○", "□", "△"} {
+		if _, ok := tt.Find("Glyph Button " + symbol); !ok {
+			t.Fatalf("missing PlayStation glyph %s in legend, texts=%v", symbol, tt.Texts())
+		}
 	}
 
 	// ActionPrevTab / ActionNextTab -> playlist prev/next.
@@ -395,4 +404,37 @@ func TestBigScreenHDRDimmingOLEDDimmerAndFullGamepadDispatch(t *testing.T) {
 	if !mw.controlsVisible.Peek() {
 		t.Fatal("expected ActionMenu to reveal OSC when hidden")
 	}
+}
+
+func TestTVPlaybackLayers(t *testing.T) {
+	t.Run("user returns from subtitles through the controls to clean playback", func(t *testing.T) {
+		// Given a playing video with the subtitle picker open.
+		enableBigScreenForTest(t)
+		mw, _, _, _ := newRealSidebarTestMainWindow(t)
+		tt := ui.NewTester(mw.View, 1280, 720)
+		defer tt.Close()
+		press := func(action gamepad.Action) {
+			mw.HandleGamepadAction(gamepad.Event{Action: action, Device: gamepad.DeviceXbox, Pressed: true})
+			tt.Frame()
+		}
+		press(gamepad.ActionDown)
+		press(gamepad.ActionSubtitle)
+		if !tt.Focused(i18n.T("common.off")) {
+			t.Fatal("subtitle shortcut did not open the picker")
+		}
+		// When returning first from the picker and then from the controls.
+		press(gamepad.ActionBack)
+		if _, ok := tt.Find("Quick Settings Popover"); ok || !tt.Focused(i18n.T("osc.playOrPause")) || tt.Focused("BeePlayer Main Window") {
+			t.Fatal("first Back should leave controls open")
+		}
+		press(gamepad.ActionBack)
+		// Then playback has no overlay, and Down can bring controls back.
+		if !tt.Focused("BeePlayer Main Window") || mw.BackGuardToast() != "" {
+			t.Fatal("second Back should hide controls before the exit guard")
+		}
+		press(gamepad.ActionDown)
+		if !tt.Focused(i18n.T("osc.playOrPause")) || tt.Focused("BeePlayer Main Window") {
+			t.Fatal("Down did not bring back the controls")
+		}
+	})
 }

@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/gamepad"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
@@ -200,7 +201,9 @@ func playerRouteMotionWithOrigin(mobile bool, origin playerLaunchOrigin, curSize
 	return tr, enterAttr, exitAttr, false
 }
 
-func (w *WelcomeWindow) playerRouteHost() PlayerRouteHost {
+// ActivePlayerRoute returns the current route owner, including while minimized.
+// Closing releases ownership immediately, before the view finishes animating.
+func (w *WelcomeWindow) ActivePlayerRoute() PlayerRouteHost {
 	w.playerMu.RLock()
 	defer w.playerMu.RUnlock()
 	return w.playerHost
@@ -233,7 +236,7 @@ func (w *WelcomeWindow) OpenPlayer(host PlayerRouteHost) {
 // MinimizePlayer collapses the full-screen embedded Player Route into the
 // persistent Cupertino MiniPlayer bar while keeping playback active.
 func (w *WelcomeWindow) MinimizePlayer() {
-	if w.playerRouteHost() == nil {
+	if w.ActivePlayerRoute() == nil {
 		return
 	}
 	w.popNativePlayerWindow(true)
@@ -246,7 +249,7 @@ func (w *WelcomeWindow) MinimizePlayer() {
 
 // RestorePlayer expands a minimized embedded player back to full-screen route.
 func (w *WelcomeWindow) RestorePlayer() {
-	host := w.playerRouteHost()
+	host := w.ActivePlayerRoute()
 	if host == nil {
 		return
 	}
@@ -295,7 +298,7 @@ func (w *WelcomeWindow) DetachPlayer(host PlayerRouteHost) {
 
 // HasActivePlayer reports whether an embedded player session is open (full-screen or minimized).
 func (w *WelcomeWindow) HasActivePlayer() bool {
-	return w.playerOpen != nil && w.playerOpen.Peek() && w.playerRouteHost() != nil
+	return w.playerOpen != nil && w.playerOpen.Peek() && w.ActivePlayerRoute() != nil
 }
 
 // IsPlayerFullScreen reports whether the embedded Player Route currently covers the window.
@@ -307,6 +310,8 @@ func (w *WelcomeWindow) IsPlayerFullScreen() bool {
 func (w *WelcomeWindow) IsPlayerMinimized() bool {
 	return w.HasActivePlayer() && w.playerMinimized != nil && w.playerMinimized.Peek()
 }
+
+const urlDialogScope = "tv-url-dialog"
 
 // OpenInlineURLDialog opens an in-window URL playback sheet for single-window platforms.
 func (w *WelcomeWindow) OpenInlineURLDialog(onOpen func(rawURL string, enqueue bool)) {
@@ -328,7 +333,7 @@ func (w *WelcomeWindow) submitInlineURL(enqueue bool) {
 	if raw == "" {
 		return
 	}
-	w.openURLModalOpen.Set(false)
+	w.closeInlineURLDialog()
 	w.playerMu.RLock()
 	cb := w.openURLCallback
 	w.playerMu.RUnlock()
@@ -362,7 +367,7 @@ func (w *WelcomeWindow) renderPlayerRouteOverlay() {
 		mobile := platform.IsMobile() || isCompactLayoutPeek()
 		origin := w.activePlayerOriginSnapshot()
 		tr, enterAttr, exitAttr, usedOrigin := playerRouteMotionWithOrigin(mobile, origin, viewportSizePeek())
-		mountedHost := w.playerRouteHost()
+		mountedHost := w.ActivePlayerRoute()
 		boxStyle := []s.Attr{
 			s.Position(s.Absolute),
 			s.ZIndex(20),
@@ -384,7 +389,7 @@ func (w *WelcomeWindow) renderPlayerRouteOverlay() {
 			Style(boxStyle...).Children(func() {
 			ui.Dynamic(func() {
 				_ = w.playerRev.Get()
-				host := w.playerRouteHost()
+				host := w.ActivePlayerRoute()
 				if host != nil {
 					mountedHost = host
 				} else {
@@ -408,7 +413,7 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 	}, func() {
 		ui.Dynamic(func() {
 			_ = w.playerRev.Get()
-			host := w.playerRouteHost()
+			host := w.ActivePlayerRoute()
 			if host == nil {
 				return
 			}
@@ -466,7 +471,7 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 							rightOff := currentRailRightOffset() + 20
 							attrs = append(attrs,
 								s.Right(rightOff),
-								s.Bottom(20),
+								s.Bottom(bottomNavTotalHeight()+20),
 								s.Width(352),
 								s.Height(62),
 								s.Background(bg),
@@ -555,9 +560,9 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 										return st.Subtitle
 									}
 									if st.Playing {
-										return welcomeText("Playing", "正在播放")
+										return i18n.T("welcome.badge.playing")
 									}
-									return welcomeText("Paused", "已暂停")
+									return i18n.T("win.inspector.state.paused")
 								}).Style(
 									s.FontSize(11.5),
 									s.FontFeatures("tnum"),
@@ -654,12 +659,39 @@ func (w *WelcomeWindow) renderMiniPlayerBar(colors func() studio.Colors) {
 	})
 }
 
+func (w *WelcomeWindow) bindTVURLInput(inp *ui.TextInputElement, colors func() studio.Colors) {
+	if !w.isBigScreenPeek() {
+		return
+	}
+	w.registerTVInput(urlDialogScope, "url", inp, w.openURLInput, false, nil)
+	inp.Element.AutoFocus(ui.FocusOptions{FocusVisible: true})
+	inp.Style(s.Dynamic(func() s.Attr {
+		tk := w.layoutTokens()
+		return s.Of(s.Height(tk.Chrome.SearchHeight), s.FontSize(tk.Type.Body),
+			s.Focused(s.BorderWidth(tk.Focus.RingWidth), s.BorderColor(bigScreenFocusRingColor(colors()))))
+	}))
+	w.bindTVControlArrows(inp.Element)
+	inp.OnTextKey(func(k ui.TextKey) bool {
+		if k.Mods != 0 || !w.isBigScreenPeek() {
+			return false
+		}
+		switch k.Key {
+		case ui.KeyEscape:
+			w.keyboardBack()
+			return true
+		case ui.KeyDown:
+			return w.dispatchTVInput(gamepad.Event{Action: gamepad.ActionDown, Device: w.InputDevice(), Pressed: true}, true)
+		}
+		return false
+	})
+}
+
 func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
-	ui.Show(w.openURLModalOpen.Get, func() {
+	sheet := func() {
 		dragY := ui.NewSignal(float32(0))
 		draggingY := ui.NewSignal(false)
 
-		ui.Box().
+		backdrop := ui.Box().
 			Label("Inline Open URL Backdrop").
 			OnClick(w.closeInlineURLDialog).
 			Style(
@@ -695,7 +727,11 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 						s.Padding(padTop, padRight, padBottom, padLeft),
 					)
 				}),
-			).Children(func() {
+			)
+		if w.isBigScreenPeek() {
+			backdrop.Modal()
+		}
+		backdrop.Children(func() {
 			dialog := ui.Column().
 				Label("Inline Open URL Dialog").
 				OnClick(func() {}).
@@ -714,6 +750,11 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 								s.Padding(4, 20, max(float32(20), safe.Bottom+16), 20),
 								s.Background(sc.CardBg),
 								s.BorderColor(sc.CardBorder),
+							)
+						} else if w.isBigScreen() {
+							attrs = append(attrs,
+								s.Width(clampedModalWidth(680)), s.Radius(24), s.Padding(32), s.Gap(24),
+								s.Background(sc.CardBg), s.BorderColor(sc.CardBorder),
 							)
 						} else {
 							attrs = append(attrs,
@@ -740,18 +781,25 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 					ui.Text(i18n.T("welcome.action.openURL")).Style(
 						s.FontSize(17),
 						s.FontWeight(s.Semibold),
-						s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
+						s.Dynamic(func() s.Attr {
+							if tk := w.layoutTokens(); tk.BigScreen {
+								return s.Of(s.FontSize(tk.Type.SectionTitle), s.TextColor(colors().TextPrimary))
+							}
+							return s.TextColor(colors().TextPrimary)
+						}),
 					)
 				})
 				attachSheetSwipeDown(titleRow, dragY, draggingY, w.closeInlineURLDialog)
 
-				ui.Text(welcomeText(
-					"Enter a video or audio stream URL (HTTP, HLS .m3u8, RTSP, WebDAV, SMB).",
-					"输入视频或音频链接（支持 HTTP、HLS .m3u8、RTSP、WebDAV、SMB）。",
-				)).Style(
+				ui.Text(i18n.T("welcome.openURL.hint")).Style(
 					s.FontSize(13),
 					s.LineHeight(1.45),
-					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+					s.Dynamic(func() s.Attr {
+						if tk := w.layoutTokens(); tk.BigScreen {
+							return s.Of(s.FontSize(tk.Type.Body), s.TextColor(colors().TextSecondary))
+						}
+						return s.TextColor(colors().TextSecondary)
+					}),
 				)
 
 				inp := ui.TextInput(w.openURLInput)
@@ -769,6 +817,7 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 						s.Height(44),
 						studio.InputStyle(colors),
 					)
+				w.bindTVURLInput(inp, colors)
 
 				ui.Row().
 					Style(
@@ -777,7 +826,13 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 						s.Align(s.Center),
 						s.Gap(10),
 					).Children(func() {
-					ui.ButtonBase().
+					labelSize := s.Dynamic(func() s.Attr {
+						if tk := w.layoutTokens(); tk.BigScreen {
+							return s.FontSize(tk.Type.Control)
+						}
+						return s.FontSize(13.5)
+					})
+					cancel := ui.ButtonBase().
 						Label("Cancel Open URL").
 						OnClick(w.closeInlineURLDialog).
 						Style(
@@ -800,10 +855,10 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 								)
 							}),
 						).Children(func() {
-						ui.Text(welcomeText("Cancel", "取消")).Style(s.FontSize(13.5), s.FontWeight(s.Medium))
+						ui.Text(i18n.T("common.cancel")).Style(labelSize, s.FontWeight(s.Medium))
 					})
 
-					ui.ButtonBase().
+					play := ui.ButtonBase().
 						Label("Play URL").
 						OnClick(func() { w.submitInlineURL(false) }).
 						Style(
@@ -825,10 +880,32 @@ func (w *WelcomeWindow) renderInlineOpenURLModal(colors func() studio.Colors) {
 								)
 							}),
 						).Children(func() {
-						ui.Text(welcomeText("Play", "播放")).Style(s.FontSize(13.5), s.FontWeight(s.Semibold))
+						ui.Text(i18n.T("common.play")).Style(labelSize, s.FontWeight(s.Semibold))
 					})
+					if w.isBigScreenPeek() {
+						w.registerFocusElement(urlDialogScope, "cancel", cancel, false, w.closeInlineURLDialog)
+						w.registerFocusElement(urlDialogScope, "play", play, false, func() { w.submitInlineURL(false) })
+						for _, button := range []ui.Element{cancel, play} {
+							button.OnKey(w.tvKey).Style(s.Dynamic(func() s.Attr {
+								tk := w.layoutTokens()
+								return s.Of(s.Height(tk.Chrome.SearchHeight), s.MinWidth(160),
+									studio.BigScreenFocusPillAttr(colors(), tk))
+							}))
+						}
+						// Keep Play below the center of the input for a single Down press.
+						play.Style(s.Grow(1))
+					}
 				})
 			})
 		})
+	}
+	ui.Show(w.openURLModalOpen.Get, func() {
+		// A modal layer traps keyboard focus and returns it to the exact
+		// opener, including a sidebar button or an active player control.
+		if w.isBigScreenPeek() {
+			ui.Overlay(sheet)
+		} else {
+			sheet()
+		}
 	})
 }

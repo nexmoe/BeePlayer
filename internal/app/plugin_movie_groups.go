@@ -52,7 +52,7 @@ func (p libraryProviders) groupedMovies() map[string]bool {
 type movieGroup struct {
 	provider string
 	item     library.MediaItem
-	meta     library.MediaMetadata
+	meta     catalogItemMetadata
 	hasMeta  bool
 	files    []library.MediaFile
 	members  []string
@@ -70,7 +70,7 @@ func (idx welcomeLibraryIndex) buildMovieGroups() map[string]*movieGroup {
 	}
 	type candidate struct {
 		item     library.MediaItem
-		meta     library.MediaMetadata
+		meta     catalogItemMetadata
 		file     library.MediaFile
 		score    int
 		enriched bool
@@ -83,11 +83,11 @@ func (idx welcomeLibraryIndex) buildMovieGroups() map[string]*movieGroup {
 		if item.Kind != "movie" || item.Year <= 0 || item.Title == "" {
 			continue
 		}
-		var meta library.MediaMetadata
+		var meta catalogItemMetadata
 		if hasPredecoded {
 			meta = idx.itemMeta[i]
 		} else {
-			meta = library.DecodeMediaMetadata(item.MetadataJSON)
+			meta = decodeCatalogItemMetadata(item.MetadataJSON)
 		}
 		if meta.PluginLibrary == nil {
 			continue
@@ -189,9 +189,9 @@ func (idx welcomeLibraryIndex) buildMovieGroups() map[string]*movieGroup {
 				g.item.BackdropKey = firstNonempty(g.item.BackdropKey, r.item.BackdropKey)
 			}
 		}
-		g.meta = meta
 		g.hasMeta = true
 		g.item.MetadataJSON = library.EncodeMediaMetadata(meta)
+		g.meta = decodeCatalogItemMetadata(g.item.MetadataJSON)
 		g.members = append(g.members, stale...)
 		for _, id := range g.members {
 			g.favorite = g.favorite || idx.favorites[id]

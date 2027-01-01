@@ -54,7 +54,7 @@ func renderPlaylistSourceSlot(core playlistSourcePlayer, snap *ui.Signal[player.
 		studio.SelectNamed(selected, sortedOptions, name, colors, selectOpts...).
 			Label(title).
 			Tooltip(title+" · "+labels[pinned]).
-			Style(s.Height(height), s.MinHeight(height), s.Radius(height/2), s.Padding(0, 11), s.MaxWidth(s.Percent(50)), s.MinWidth(0), s.NoShrink(true)).
+			Style(s.Height(height), s.MinHeight(height), s.Radius(sidebarControlRadius), s.Padding(0, 11), s.MaxWidth(s.Percent(50)), s.MinWidth(0), s.NoShrink(true)).
 			Disabled(busy).
 			OnChange(func() {
 				id := selected.Peek()

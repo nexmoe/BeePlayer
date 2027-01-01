@@ -62,15 +62,14 @@ func formatOSCSourceTooltipStatus(choices []player.SourceChoice, pinned, active 
 	return streaminfo.Smart()
 }
 
-// renderCinemaSourceControl renders the playback source / route selector directly
-// to the left of the playback speed control in the bottom OSC whenever the active
-// media exposes 2 or more selectable sources. On desktop it opens a floating Liquid
-// Glass popover; on mobile it opens the unified right-side floating glass drawer.
+// renderCinemaSourceControl places the source selector next to the network rate
+// when the active media exposes multiple sources. It opens a desktop popover or
+// the shared mobile drawer.
 func (w *MainWindow) renderCinemaSourceControl(layout ui.Reader[CinemaOSCLayout], stageWidth ui.Reader[float32]) {
 	if w.activeSourceProvider() == nil || w.sourcePopoverOpen == nil {
 		return
 	}
-	revision := ui.NewMemo(func() uint64 { return w.snapSig.Get().SourceRevision })
+	revision := ui.NewMemo(func() uint64 { return w.structSnapSig.Get().SourceRevision })
 	hasMultiple := ui.NewMemo(func() bool {
 		_ = revision.Get()
 		choices, _, _, _ := w.playbackSourceState()
@@ -84,69 +83,37 @@ func (w *MainWindow) renderCinemaSourceControl(layout ui.Reader[CinemaOSCLayout]
 
 	ui.Show(hasMultiple.Get, func() {
 		title := i18n.T("sidebar.switchSource")
+		toggle := func() {
+			if w.isMobileChromePeek() {
+				mygo.Haptics.Selection()
+			}
+			w.FadeInControls()
+			w.setExclusivePopover(w.sourcePopoverOpen, !w.sourcePopoverOpen.Peek())
+		}
+		disabled := func() bool {
+			_ = revision.Get()
+			_, _, _, switching := w.playbackSourceState()
+			return switching
+		}
 		btn := ui.ButtonBase().
 			FocusRing(false).
 			Label(title).
-			Tooltip(func() string {
+			Tooltip(w.desktopControlTooltip(title, func() string {
 				_ = revision.Get()
 				choices, pinned, active, switching := w.playbackSourceState()
 				return title + " · " + formatOSCSourceTooltipStatus(choices, pinned, active, switching)
-			}).
-			Disabled(func() bool {
-				_ = revision.Get()
-				_, _, _, switching := w.playbackSourceState()
-				return switching
-			}).
-			Style(s.Of(
-				s.NoShrink(true),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Cursor(s.CursorPointer),
-				s.Background(s.Transparent),
-				s.Radius(6),
-				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
-				s.Pressed(s.Scale(0.95), s.Background(s.RGBA(255, 255, 255, 0.18))),
-				ui.Animate(cinemaBtnTransition),
-			)).
-			Style(s.Dynamic(func() s.Attr {
-				lay := layout.Get()
-				attrs := []s.Attr{
-					s.Padding(4, lay.SpeedPadX),
-					w.tvFocusRingStyle(),
-				}
-				if lay.HitSlop > 0 {
-					attrs = append(attrs, s.HitSlop(lay.HitSlop))
-				}
-				if w.sourcePopoverOpen.Get() {
-					attrs = append(attrs, s.Background(s.RGBA(255, 255, 255, 0.14)))
-				}
-				return s.Of(attrs...)
 			})).
-			OnClick(func() {
-				if w.isMobileChromePeek() {
-					mygo.Haptics.Selection()
-				}
-				w.FadeInControls()
-				w.setExclusivePopover(w.sourcePopoverOpen, !w.sourcePopoverOpen.Peek())
-			})
+			Disabled(disabled).
+			Style(w.cinemaStreamButtonStyle(layout, w.sourcePopoverOpen.Get)).
+			OnClick(toggle)
+		w.registerTVControl(btn, cinemaIconButtonOpts{Label: title, OnClick: toggle, DisabledFunc: disabled})
 
 		btn.Children(func() {
 			ui.Text(func() string { return i18n.T("playbackSource.label") }).
 				PassThrough(true).
 				Role(ui.RoleNone).
 				Label("OSC Playback Source Label").
-				Style(s.Dynamic(func() s.Attr {
-					col := s.RGBA(255, 255, 255, 0.92)
-					if w.sourcePopoverOpen.Get() {
-						col = s.RGB(255, 255, 255)
-					}
-					return s.Of(
-						s.FontSize(max(11.5, layout.Get().SpeedFontSize-0.5)),
-						s.FontWeight(s.Medium),
-						s.TextColor(col),
-						s.SingleLine(true),
-					)
-				}))
+				Style(s.SingleLine(true))
 		})
 
 		w.renderCinemaSourcePopover(btn, stageWidth)
@@ -157,7 +124,11 @@ func (w *MainWindow) renderCinemaSourcePopover(anchor ui.Element, stageWidth ui.
 	ui.Show(func() bool { return !w.isMobileChrome() }, func() {
 		ui.PopoverBase(anchor, w.sourcePopoverOpen, func(panel ui.Element) {
 			w.renderPlaybackSourceContent(panel, false, false, func() float32 {
-				return clampCinemaPopoverWidth(cinemaSourcePopoverDefaultW, stageWidth.Get())
+				width := cinemaSourcePopoverDefaultW
+				if w.isBigScreen() {
+					width = 530
+				}
+				return clampCinemaPopoverWidth(width, stageWidth.Get())
 			}, nil)
 		}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
 	})
@@ -176,14 +147,17 @@ func (w *MainWindow) renderPlaybackSourceContent(panel ui.Element, embedded, tou
 	rowMinH := float32(44)
 	rowPadV := float32(8)
 	rowPadH := float32(10)
-	if touch {
+	tv := w.isBigScreenPeek()
+	if tv {
+		titleFS, rowMinH, rowPadV, rowPadH = 21, 64, 10, 14
+	} else if touch {
 		titleFS = 14.5
 		rowMinH = 52
 		rowPadV = 10
 		rowPadH = 12
 	}
 
-	revision := ui.NewMemo(func() uint64 { return w.snapSig.Get().SourceRevision })
+	revision := ui.NewMemo(func() uint64 { return w.structSnapSig.Get().SourceRevision })
 	colors := func() studio.Colors { return studio.DarkColors }
 
 	panel.
@@ -310,8 +284,9 @@ func (w *MainWindow) renderPlaybackSourceContent(panel ui.Element, embedded, tou
 						w.sourcePopoverOpen.Set(false)
 						return
 					}
-					busy.Set(true)
+					// Close while the focused option still exists so the popover restores its anchor.
 					w.sourcePopoverOpen.Set(false)
+					busy.Set(true)
 					if p := w.activeSourceProvider(); p != nil {
 						var err error
 						if apply != nil {
@@ -327,8 +302,13 @@ func (w *MainWindow) renderPlaybackSourceContent(panel ui.Element, embedded, tou
 				}
 
 				renderOptionRow := func(id, label string, isSelected bool, body func()) {
-					ui.ButtonBase().
-						FocusRing(false).
+					choose := func() { selectSource(id, nil) }
+					btn := ui.ButtonBase().OnClick(choose)
+					if tv {
+						btn.Checked(isSelected).Style(tvMenuFocusRingStyle())
+						w.tvMenuButton(btn, choose, isSelected)
+					}
+					btn.FocusRing(false).
 						Label(label).
 						Disabled(busy.Get).
 						Style(s.Of(
@@ -349,7 +329,6 @@ func (w *MainWindow) renderPlaybackSourceContent(panel ui.Element, embedded, tou
 							}
 							return s.Background(s.Transparent)
 						})).
-						OnClick(func() { selectSource(id, nil) }).
 						Children(func() {
 							ui.Box().
 								PassThrough(true).
@@ -392,6 +371,9 @@ func (w *MainWindow) renderPlaybackSourceContent(panel ui.Element, embedded, tou
 					Label("Playback Sources List").
 					Style(s.Dynamic(func() s.Attr {
 						mh := float32(300)
+						if tv {
+							mh = 390
+						}
 						if maxH != nil {
 							if v := maxH(); v > 120 {
 								mh = max(float32(120), v-64)
@@ -401,6 +383,31 @@ func (w *MainWindow) renderPlaybackSourceContent(panel ui.Element, embedded, tou
 					})).
 					Children(func() {
 						ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(3), s.Align(s.Stretch))).Children(func() {
+							switchNow := func() {
+								ui.Show(func() bool {
+									pick := recommended.Get()
+									return pinned == "" && active != "" && pick != nil && pick.ID != "" && pick.Label != active && !busy.Get()
+								}, func() {
+									text := i18n.T("playbackSource.switchNow")
+									choose := func() { selectSource("", recommended.Peek()) }
+									btn := ui.ButtonBase().Label(text).OnClick(choose)
+									tabHeight, buttonFont := float32(30), float32(12)
+									if tv {
+										tabHeight, buttonFont = 48, 18
+										btn.FocusRing(false).Style(tvMenuFocusRingStyle())
+										w.tvMenuButton(btn, choose, false)
+									}
+									btn.Style(
+										s.NoShrink(true), s.MinHeight(tabHeight), s.Padding(5, 11), s.Radius(15),
+										s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+										s.Background(colors().Brand.Alpha(0.18)),
+										s.Hover(s.Background(colors().Brand.Alpha(0.28))),
+										s.Pressed(s.Background(colors().Brand.Alpha(0.38))),
+									).Children(func() {
+										ui.Text(text).Style(s.FontSize(buttonFont), s.FontWeight(s.Semibold), s.TextColor(colors().Brand), s.SingleLine(true))
+									})
+								})
+							}
 							renderOptionRow("", smartLabel, pinned == "", func() {
 								streaminfo.SmartRow(smartLabel, func() string {
 									choice := recommended.Get()
@@ -412,23 +419,15 @@ func (w *MainWindow) renderPlaybackSourceContent(panel ui.Element, embedded, tou
 									}
 									return i18n.Tf("playbackSource.recommendation", map[string]any{"source": choice.Label})
 								}, colors)
-								ui.Show(func() bool {
-									pick := recommended.Get()
-									return pinned == "" && active != "" && pick != nil && pick.ID != "" && pick.Label != active && !busy.Get()
-								}, func() {
-									text := i18n.T("playbackSource.switchNow")
-									ui.ButtonBase().Label(text).Style(
-										s.NoShrink(true), s.MinHeight(30), s.Padding(5, 11), s.Radius(15),
-										s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-										s.Background(colors().Brand.Alpha(0.18)),
-										s.Hover(s.Background(colors().Brand.Alpha(0.28))),
-										s.Pressed(s.Background(colors().Brand.Alpha(0.38))),
-									).OnClick(func() { selectSource("", recommended.Peek()) }).Children(func() {
-										ui.Text(text).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(colors().Brand), s.SingleLine(true))
-									})
-								})
+								if !tv {
+									switchNow()
+								}
 							})
 
+							// A separate focus row keeps the recommendation reachable with Up/Down.
+							if tv {
+								switchNow()
+							}
 							ui.For(sortedChoices.Get, func(ch player.SourceChoice) string { return ch.ID }, func(ch player.SourceChoice) {
 								rowSig := rows[ch.ID]
 								renderOptionRow(ch.ID, ch.Label, pinned == ch.ID, func() {

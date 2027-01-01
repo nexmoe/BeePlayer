@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/extman"
+	"github.com/nexmoe/BeePlayer/internal/mpv"
 	corereview "github.com/nexmoe/BeePlayer/internal/review"
 	"github.com/nexmoe/BeePlayer/internal/review/color"
 	"github.com/nexmoe/BeePlayer/internal/review/compare"
@@ -14,8 +17,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/review/lut"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
 	"github.com/nexmoe/BeePlayer/internal/review/timecode"
-	"github.com/nexmoe/BeePlayer/internal/extman"
-	"github.com/nexmoe/BeePlayer/internal/mpv"
 	"github.com/nexmoe/BeePlayer/internal/vfs"
 )
 
@@ -121,15 +122,15 @@ func DefaultGuideConfig() GuideConfig {
 
 // LoupeSample holds the live pixel color sample under the cursor for the Pixel Loupe HUD.
 type LoupeSample struct {
-	Visible     bool
-	NormX       float64
-	NormY       float64
-	R8, G8, B8  uint8
+	Visible       bool
+	NormX         float64
+	NormY         float64
+	R8, G8, B8    uint8
 	R10, G10, B10 uint16
-	RF, GF, BF  float32
-	Nits        float64
-	IsHDR       bool
-	ChannelMode compare.Channel
+	RF, GF, BF    float32
+	Nits          float64
+	IsHDR         bool
+	ChannelMode   compare.Channel
 }
 
 // DrawTool identifies the active vector annotation tool on the video canvas.
@@ -285,21 +286,22 @@ const (
 
 // ExportFormatMeta describes a display entry in NLE Export menus.
 type ExportFormatMeta struct {
-	Format   ExportFormat
-	Label    string
-	Subtitle string
-	Ext      string
+	Format      ExportFormat
+	Label       string
+	SubtitleKey string
+	TitleKey    string
+	Ext         string
 }
 
 // AllExportFormats lists all supported NLE interchange and offline report formats.
 var AllExportFormats = []ExportFormatMeta{
-	{Format: ExportFCPXML, Label: "FCPXML 1.10", Subtitle: "Final Cut Pro / DaVinci Resolve", Ext: ".fcpxml"},
-	{Format: ExportPremiereXML, Label: "Premiere XMEML", Subtitle: "Adobe Premiere Pro v5", Ext: ".xml"},
-	{Format: ExportEDL, Label: "CMX 3600 EDL", Subtitle: "Universal NLE Edit Decision List", Ext: ".edl"},
-	{Format: ExportResolveCSV, Label: "DaVinci Markers CSV", Subtitle: "Resolve Timeline/Clip Markers", Ext: ".csv"},
-	{Format: ExportOTIO, Label: "OpenTimelineIO", Subtitle: "Open JSON Pipeline (.otio)", Ext: ".otio"},
-	{Format: ExportHTMLReport, Label: "Offline HTML Report", Subtitle: "Frames + Drawings Review Sheet", Ext: ".html"},
-	{Format: ExportMarkdownReport, Label: "Markdown Report", Subtitle: "Plain-text Review Notes", Ext: ".md"},
+	{Format: ExportFCPXML, Label: "FCPXML 1.10", TitleKey: "review.export.fcpxml", SubtitleKey: "review.export.fcpxmlHint", Ext: ".fcpxml"},
+	{Format: ExportPremiereXML, Label: "Premiere XMEML", TitleKey: "review.export.premiereXML", SubtitleKey: "review.export.premiereHint", Ext: ".xml"},
+	{Format: ExportEDL, Label: "CMX 3600 EDL", TitleKey: "review.export.edl", SubtitleKey: "review.export.edlHint", Ext: ".edl"},
+	{Format: ExportResolveCSV, Label: "DaVinci Markers CSV", TitleKey: "review.export.resolveCSV", SubtitleKey: "review.export.resolveHint", Ext: ".csv"},
+	{Format: ExportOTIO, Label: "OpenTimelineIO", TitleKey: "review.export.otio", SubtitleKey: "review.export.otioHint", Ext: ".otio"},
+	{Format: ExportHTMLReport, Label: "Offline HTML Report", TitleKey: "review.export.htmlReport", SubtitleKey: "review.export.htmlHint", Ext: ".html"},
+	{Format: ExportMarkdownReport, Label: "Markdown Report", TitleKey: "review.export.markdownReport", SubtitleKey: "review.export.markdownHint", Ext: ".md"},
 }
 
 // TimelineMarkerTick is a media-relative marker pin without its drawing payload.
@@ -318,24 +320,24 @@ type HUDState struct {
 	WorkspaceMode corereview.WorkspaceMode
 
 	// Playback & Timecode
-	ClipName       string
-	ClipTitle      string
-	ClipCodec      string
-	ClipWidth      int
-	ClipHeight     int
-	Timecode       string              // Formatted SMPTE TC e.g. "01:14:25:12"
-	ElapsedSec     float64             // Media-relative playback position in seconds
-	DurationSec    float64             // Total media duration in seconds
-	FrameNum       int64               // 0-based media frame number
-	Rate           timecode.Rate       // Media frame rate (Num/Den/DropFrame)
-	SourceTC       timecode.Source     // Extracted source start TC & reel
-	DisplayMode    TimecodeDisplayMode // Source TC / Elapsed / Frames
-	ShuttleSpeed   float64             // Negative for reverse (-4x..-1x), 0 paused, positive (+1x..+8x)
-	Playing        bool
-	VideoWidth     int
-	VideoHeight    int
-	CodecLabel     string // e.g. "ProRes 422 HQ"
-	FPSLabel       string // e.g. "23.976"
+	ClipName     string
+	ClipTitle    string
+	ClipCodec    string
+	ClipWidth    int
+	ClipHeight   int
+	Timecode     string              // Formatted SMPTE TC e.g. "01:14:25:12"
+	ElapsedSec   float64             // Media-relative playback position in seconds
+	DurationSec  float64             // Total media duration in seconds
+	FrameNum     int64               // 0-based media frame number
+	Rate         timecode.Rate       // Media frame rate (Num/Den/DropFrame)
+	SourceTC     timecode.Source     // Extracted source start TC & reel
+	DisplayMode  TimecodeDisplayMode // Source TC / Elapsed / Frames
+	ShuttleSpeed float64             // Negative for reverse (-4x..-1x), 0 paused, positive (+1x..+8x)
+	Playing      bool
+	VideoWidth   int
+	VideoHeight  int
+	CodecLabel   string // e.g. "ProRes 422 HQ"
+	FPSLabel     string // e.g. "23.976"
 
 	// In/Out Marks
 	HasIn    bool
@@ -346,20 +348,20 @@ type HUDState struct {
 	OutSec   float64 // Exclusive frame boundary, like OutFrame.
 
 	// Color & LUT Pipeline
-	ColorPreset      color.Preset
-	RangeOverride    color.RangeOverride
-	SourceColor      color.ColorInfo
-	TechLUTPath      string
-	TechLUTName      string
-	CreativeLUTPath  string
-	CreativeLUTName  string
-	LUTBypass        bool
-	ExposureEV       float64 // [-4.0 .. +4.0]
-	Temperature      float64 // [-1.0 .. +1.0]
-	Tint             float64 // [-1.0 .. +1.0]
-	LUTStrength      float64 // [0.0 .. 1.0]
-	ChannelSolo      compare.Channel
-	LUTLibrary       []lut.Entry
+	ColorPreset     color.Preset
+	RangeOverride   color.RangeOverride
+	SourceColor     color.ColorInfo
+	TechLUTPath     string
+	TechLUTName     string
+	CreativeLUTPath string
+	CreativeLUTName string
+	LUTBypass       bool
+	ExposureEV      float64 // [-4.0 .. +4.0]
+	Temperature     float64 // [-1.0 .. +1.0]
+	Tint            float64 // [-1.0 .. +1.0]
+	LUTStrength     float64 // [0.0 .. 1.0]
+	ChannelSolo     compare.Channel
+	LUTLibrary      []lut.Entry
 
 	// Viewport Zoom & Pan
 	ZoomLevel float64 // 0 = Fit, 1.0 = 100%, 2.0 = 200%, 4.0 = 400%
@@ -520,12 +522,12 @@ type HUDActions struct {
 
 // MarkersPaneActions defines callbacks for the right sidebar「批注与标记」pane.
 type MarkersPaneActions struct {
-	OnSeekToFrame     func(frame int64, timeSec float64)
-	OnCreateMarker    func(m store.Marker)
-	OnToggleResolved  func(markerID string, resolved bool)
-	OnDeleteMarker    func(markerID string)
-	OnDeleteSubclip   func(subclipID string)
-	OnExport          func(format ExportFormat)
+	OnSeekToFrame    func(frame int64, timeSec float64)
+	OnCreateMarker   func(m store.Marker)
+	OnToggleResolved func(markerID string, resolved bool)
+	OnDeleteMarker   func(markerID string)
+	OnDeleteSubclip  func(subclipID string)
+	OnExport         func(format ExportFormat)
 }
 
 // CullSourceItem describes a local volume, SD card, or VFS remote source shown in
@@ -533,6 +535,7 @@ type MarkersPaneActions struct {
 type CullSourceItem struct {
 	ID       string
 	Name     string
+	Icon     image.Image
 	Kind     vfs.SourceKind
 	RootPath string
 	Badge    string // e.g. "SD", "LOCAL", "SMB", "R2", "S3", "WebDAV"

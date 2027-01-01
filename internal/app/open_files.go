@@ -2,10 +2,8 @@ package app
 
 import (
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -17,29 +15,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/ui/mainwin"
 )
-
-func normalizeLocalFilePath(raw string) string {
-	p := strings.TrimSpace(raw)
-	if p == "" {
-		return ""
-	}
-	if u, err := url.Parse(p); err == nil && strings.EqualFold(u.Scheme, "file") {
-		if u.Host == "" || strings.EqualFold(u.Host, "localhost") {
-			decoded := u.Path
-			if unescaped, err := url.PathUnescape(decoded); err == nil && unescaped != "" {
-				decoded = unescaped
-			}
-			if decoded != "" {
-				local := filepath.FromSlash(decoded)
-				if runtime.GOOS == "windows" && len(local) > 2 && local[0] == '\\' && local[2] == ':' {
-					local = local[1:]
-				}
-				return local
-			}
-		}
-	}
-	return p
-}
 
 func isPlayableLocalMediaFile(path string) bool {
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
@@ -170,11 +145,11 @@ func prepareOpenedPaths(paths []string) (media []string, subtitles []string, exp
 	}
 
 	for _, raw := range paths {
-		p := normalizeLocalFilePath(raw)
+		p, _ := model.NormalizeFilePath(raw)
 		if p == "" {
 			continue
 		}
-		if _, ok := pluginPackagePath(p); ok {
+		if _, ok := model.PluginPackagePath(p); ok {
 			addMedia(p)
 			continue
 		}
@@ -241,6 +216,20 @@ func attachSubtitlesOnLoad(core *player.Core, subtitles []string) {
 	off = core.Info.OnChange(tryLoad)
 	mu.Unlock()
 	tryLoad()
+}
+
+func (a *Application) handleWindowFileDrop(event *mygo.FileDropEvent) {
+	if event != nil && len(event.Paths) > 0 {
+		a.openDroppedFiles(event.Paths)
+	}
+}
+
+func (a *Application) openDroppedFiles(paths []string) {
+	if w := a.WelcomeWindow; w != nil {
+		w.OpenDroppedFiles(paths)
+		return
+	}
+	a.openFiles(paths, false)
 }
 
 func (a *Application) presentOpenSession(core *player.Core) {

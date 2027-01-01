@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/logger"
 	"github.com/nexmoe/BeePlayer/internal/netutil"
 	"github.com/nexmoe/BeePlayer/internal/platform"
@@ -43,6 +44,21 @@ type UpdateController struct {
 	client        atomic.Pointer[http.Client]
 	checking      atomic.Bool
 	rolledBack    string
+
+	// Main thread only. Keep the untranslated result across locale changes.
+	status         updateStatus
+	onStatusChange func()
+}
+
+type updateStatus struct {
+	key, value string
+}
+
+func (s updateStatus) label() string {
+	if s.key == "" {
+		return i18n.T("menu.app.notChecked")
+	}
+	return i18n.Tf(s.key, map[string]any{"value": s.value})
 }
 
 func (a *Application) configureUpdater(version string) *UpdateController {
@@ -54,7 +70,7 @@ func (a *Application) configureUpdaterForPlatform(version string, mobile bool) *
 	if mobile {
 		return controller
 	}
-	mygo.Use(updater.New(updaterOptions(a.Config)))
+	mygo.Use(updater.New(controller.updaterOptions()))
 	a.updatePrefOff = controller.bindPreferences()
 	mygo.App.WhenReady(func() {
 		if v := mygo.Updater.RolledBack(); v != "" {
@@ -74,7 +90,8 @@ func (u *UpdateController) RolledBackVersion() string {
 	return u.rolledBack
 }
 
-func updaterOptions(cfg *config.Store) updater.Options {
+func (u *UpdateController) updaterOptions() updater.Options {
+	cfg := u.config
 	hours := 24
 	if err := cfg.JSON(config.KeyAutoUpdateIntervalHours, &hours); err != nil {
 		hours = 24
@@ -86,8 +103,57 @@ func updaterOptions(cfg *config.Store) updater.Options {
 		Icon:                   updateIcon,
 		ErrorDetail: func(err error) string {
 			logger.Default().Logf(logger.General, logger.LevelWarning, "software update: %v", err)
-			return "Please try again later. If the problem persists, download BeePlayer from GitHub."
+			if updater.AvailableVersion() == "" {
+				u.setStatus(updateStatus{key: "menu.app.updateFailed"})
+			}
+			return i18n.T("win.about.updateRetry")
 		},
+	}
+}
+
+func (u *UpdateController) setStatus(status updateStatus) {
+	mygo.RunOnMain(func() {
+		u.status = status
+		if u.onStatusChange != nil {
+			u.onStatusChange()
+		}
+	})
+}
+
+// watchStatus connects both manual release lookups and MyGo's background
+// checks to the desktop menus. MyGo persists the timestamp, not the result.
+func (u *UpdateController) watchStatus(refresh func()) func() {
+	u.onStatusChange = refresh
+	if !mygo.Updater.Enabled() {
+		return func() { u.onStatusChange = nil }
+	}
+	last, available := updater.LastCheck(), updater.AvailableVersion()
+	showResult := func(checked time.Time, version string) {
+		switch {
+		case version != "":
+			u.setStatus(updateStatus{"menu.app.updateAvailable", version})
+		case !checked.Equal(last):
+			u.setStatus(updateStatus{key: "settings.about.upToDate"})
+		case !checked.IsZero() && u.status.key != "menu.app.updateFailed":
+			// At startup or after skipping a release, only the time is known.
+			u.setStatus(updateStatus{"menu.app.lastChecked", checked.Local().Format("2006-01-02 15:04")})
+		}
+		last, available = checked, version
+	}
+	showResult(last, available)
+	offChange := updater.OnChange(func() {
+		checked, version := updater.LastCheck(), updater.AvailableVersion()
+		if !checked.Equal(last) || version != available {
+			showResult(checked, version)
+		}
+	})
+	offInstalled := updater.OnInstalled(func() {
+		u.setStatus(updateStatus{key: "menu.app.updateReady"})
+	})
+	return func() {
+		offChange()
+		offInstalled()
+		u.onStatusChange = nil
 	}
 }
 
@@ -112,29 +178,33 @@ func (u *UpdateController) CheckForUpdates() {
 	if !mygo.App.IsReady() || !u.checking.CompareAndSwap(false, true) {
 		return
 	}
+	u.setStatus(updateStatus{key: "win.about.checkingUpdates"})
 	go func() {
 		defer u.checking.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		release, err := u.CheckLatestGitHubRelease(ctx)
-		opts := mygo.MessageOptions{Title: "Check for Updates", Type: mygo.MessageInfo}
+		opts := mygo.MessageOptions{Title: i18n.T("win.about.checkUpdates"), Type: mygo.MessageInfo}
+		var result updateStatus
 		switch {
 		case err != nil:
+			result.key = "menu.app.updateFailed"
 			logger.Default().Logf(logger.General, logger.LevelWarning, "check GitHub releases: %v", err)
 			opts.Type = mygo.MessageError
-			opts.Message = "Could not check for updates."
-			opts.Detail = "Please try again later or check your network settings."
+			opts.Detail = i18n.T("win.about.updateRetry")
 		case release == nil:
-			opts.Message = "No BeePlayer release is available."
+			result.key = "menu.app.noRelease"
 		case !release.Newer:
-			opts.Message = "BeePlayer is up to date."
+			result.key = "settings.about.upToDate"
 		default:
-			opts.Message = "BeePlayer " + release.Version + " is available."
-			opts.Detail = "Open GitHub to see the release notes and installers."
-			opts.Buttons = []string{"View Release", "Close"}
+			result = updateStatus{"menu.app.updateAvailable", release.Version}
+			opts.Detail = i18n.T("win.about.releaseDetails")
+			opts.Buttons = []string{i18n.T("win.about.viewRelease"), i18n.T("common.close")}
 			opts.DefaultButton, opts.CancelButton = 1, 1
 		}
-		if result, err := mygo.Dialog.Message(opts); err == nil && len(opts.Buttons) > 0 && result.Button == 0 {
+		u.setStatus(result)
+		opts.Message = result.label()
+		if answer, err := mygo.Dialog.Message(opts); err == nil && len(opts.Buttons) > 0 && answer.Button == 0 {
 			address := "https://github.com/" + updateRepository + "/releases/tag/" + url.PathEscape(release.TagName)
 			if err := mygo.Shell.OpenExternal(address); err != nil {
 				logger.Default().Logf(logger.General, logger.LevelWarning, "open release page: %v", err)

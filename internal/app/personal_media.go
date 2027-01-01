@@ -54,12 +54,12 @@ func personalCatalogMedia(play library.CatalogPlayback) personalMedia {
 
 func (idx *welcomeLibraryIndex) indexedMediaLocation(id, key string) personalMedia {
 	out := personalMedia{itemID: firstNonempty(id, key), file: idx.fileByID[key]}
-	ep := idx.episodeByID[key]
+	ep := idx.lookupEpisode(key)
 	if out.file != nil {
 		if out.file.ItemID != "" {
 			out.itemID = out.file.ItemID
 		}
-		if linked := idx.episodeByID[out.file.EpisodeID]; linked != nil {
+		if linked := idx.lookupEpisode(out.file.EpisodeID); linked != nil {
 			ep = linked
 		}
 	}
@@ -92,13 +92,14 @@ func (idx *welcomeLibraryIndex) personalProgressKeys(m personalMedia, initial st
 	}
 	addIndexed := func(id string) {
 		if m.work.Kind == "series" {
-			i := slices.IndexFunc(idx.episodes[id], func(ep library.Episode) bool {
+			eps := idx.seriesEpisodes(id)
+			i := slices.IndexFunc(eps, func(ep library.Episode) bool {
 				return ep.SeasonNum == m.number.season && ep.EpisodeNum == m.number.episode
 			})
 			if i < 0 {
 				return
 			}
-			id = idx.episodes[id][i].ID
+			id = eps[i].ID
 		}
 		keys = append(keys, id)
 		for _, file := range idx.files[id] {

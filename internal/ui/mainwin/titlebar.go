@@ -305,6 +305,14 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 		// full-bleed PlayerRoute), so apply SafeArea directly once without doubling.
 		safe := safeArea.Get()
 		lay := ComputeTitlebarLayoutWithSafeArea(titleBar.Get(), safe, w.isFullScreenSig.Get(), w.goos)
+		if w.isBigScreen() {
+			sz := winSize.Get()
+			x, y := ComputeTVOverscanPadding(sz.Width, sz.Height)
+			lay.Height = studio.BigScreenLayoutTokens(0).OSC.BtnSize
+			lay.TopOffset = max(lay.TopOffset, y)
+			lay.PadLeft = max(lay.PadLeft, x)
+			lay.PadRight = max(lay.PadRight, x)
+		}
 		if w.isMobileChrome() {
 			sz := winSize.Get()
 			top, right, _, left := ComputeMobilePlayerOuterInsets(sz.Width, sz.Height, safe)
@@ -406,7 +414,20 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 
 	wrapper.Children(func() {
 		ui.Show(func() bool { return !w.isFullScreenSig.Get() }, func() {
-			ui.DynamicOn(w.isMobileChrome, func(mobile bool) {
+			type chromeMode struct{ mobile, tv bool }
+			ui.DynamicOn(func() chromeMode { return chromeMode{w.isMobileChrome(), w.isBigScreen()} }, func(mode chromeMode) {
+				mobile := mode.mobile
+				actionButton := cinemaTitlebarButton
+				if mode.tv {
+					actionButton = func(icon, label, _ string, active func() bool, click func()) ui.Element {
+						tk := studio.BigScreenLayoutTokens(0)
+						size := tk.OSC.BtnSize
+						btn := cinemaTitlebarButtonSized(theme.Icon(icon), label, "", size, tk.Chrome.CircleBtnIcon, 0, size/2, active, click)
+						btn.Style(s.Dynamic(w.tvFocusRingStyle))
+						w.bigScreen.header.add(tvPlayerButton{Element: btn, action: click, label: label})
+						return btn
+					}
+				}
 				row := ui.Row().
 					Label("Window Titlebar")
 				if !mobile {
@@ -446,10 +467,10 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 								w.requestEmbeddedClose()
 							})
 						} else if w.IsEmbedded() {
-							cinemaTitlebarButton("chevron-left", i18n.T("common.back"), i18n.T("common.back"), nil, w.requestEmbeddedClose)
-							cinemaTitlebarButton("chevron-down", "Minimize Player", "Minimize Player", nil, w.requestEmbeddedMinimize)
+							actionButton("chevron-left", i18n.T("common.back"), i18n.T("common.back"), nil, w.requestEmbeddedClose)
+							actionButton("chevron-down", "Minimize Player", "Minimize Player", nil, w.requestEmbeddedMinimize)
 						} else if w.goos != "darwin" && w.goos != "ios" && w.goos != "android" {
-							cinemaTitlebarButton("menu", i18n.T("osc.titlebar.appMenu"), i18n.T("osc.titlebar.menu"), nil, func() {
+							actionButton("menu", i18n.T("osc.titlebar.appMenu"), i18n.T("osc.titlebar.menu"), nil, func() {
 								if w.actions.ShowAppContextMenu != nil {
 									w.actions.ShowAppContextMenu(w.Window())
 								}
@@ -495,12 +516,15 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 							Children(func() {
 								titleFontSize := float32(13)
 								titleFontWeight := s.Medium
-								if mobile {
+								if mode.tv {
+									titleFontSize = studio.BigScreenLayoutTokens(0).Type.CardTitle
+									titleFontWeight = s.Semibold
+								} else if mobile {
 									titleFontSize = 15
 									titleFontWeight = s.Semibold
 								}
 								ui.Text(func() string {
-									raw := titleFromSnapshot(w.snapSig.Get(), w.useMediaTitleSig.Get())
+									raw := titleFromSnapshot(w.structSnapSig.Get(), w.useMediaTitleSig.Get())
 									avail := computeTitleAvailableWidth(titleLayout.Get(), winSize.Get().Width)
 									if mobile {
 										// Mobile top-right keeps only optional Android PiP; fullscreen & lock
@@ -558,7 +582,10 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 						// builtin:main.titlebar.pin, builtin:main.titlebar.screenshot, builtin:main.titlebar.pip.
 						trailingH := titlebarButtonSize
 						trailingGap := titlebarActionGap
-						if mobile {
+						if mode.tv {
+							trailingH = studio.BigScreenLayoutTokens(0).OSC.BtnSize
+							trailingGap = 10
+						} else if mobile {
 							trailingH = titlebarMobileButtonSize
 							trailingGap = 6
 						}
@@ -595,8 +622,8 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 											PassThrough(true).
 											Style(s.Of(
 												s.NoShrink(true),
-												s.Width(titlebarButtonSize),
-												s.Height(titlebarButtonSize),
+												s.Width(trailingH),
+												s.Height(trailingH),
 												s.Align(s.Center),
 												s.Justify(s.Center),
 											)).
@@ -604,12 +631,12 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 												ui.Show(func() bool {
 													return w.isOnTopSig.Get() || w.alwaysShowPinSig.Get() || titlebarHovered.Get()
 												}, func() {
-													cinemaTitlebarButton("pin", i18n.T("osc.titlebar.floatOnTop"), i18n.T("osc.titlebar.floatOnTop"), w.isOnTopSig.Get, w.ToggleOnTop)
+													actionButton("pin", i18n.T("osc.titlebar.floatOnTop"), i18n.T("osc.titlebar.floatOnTop"), w.isOnTopSig.Get, w.ToggleOnTop)
 												})
 											})
 									}
 									renderBuiltinScreenshot := func() {
-										cinemaTitlebarButton(
+										actionButton(
 											"screenshot",
 											i18n.T("enum.toolBarButton.screenshot"),
 											i18n.T("enum.toolBarButton.screenshot"),
@@ -618,7 +645,7 @@ func (w *MainWindow) renderTitlebar(titleBar ui.Reader[ui.TitleBar], winSize ui.
 										)
 									}
 									renderBuiltinPIP := func() {
-										cinemaTitlebarButton(
+										actionButton(
 											"cinema-pip",
 											i18n.T("osc.pip"),
 											i18n.T("osc.pip"),

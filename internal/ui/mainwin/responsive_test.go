@@ -110,19 +110,20 @@ func TestMainWindowResponsiveNarrowAndDesktopOSCAndPopovers(t *testing.T) {
 				t.Fatalf("%s: title overlaps pin button: title=%+v pin=%+v", tc.name, titleRect, pinRect)
 			}
 
-			// 2. Timeline slider + network speed indicator fit cleanly inside viewport.
+			// 2. The timeline spans the controls, with network speed in the row below.
 			sliderRect, okSlider := tt.Find("Playback Position")
 			netRect, okNet := tt.Find("Network Info")
-			if !okSlider || !okNet {
-				t.Fatalf("%s: missing timeline controls: slider=%v net=%v", tc.name, okSlider, okNet)
+			rowRect, okRow := tt.Find("Bottom Controls Row")
+			if !okSlider || !okNet || !okRow {
+				t.Fatalf("%s: missing player controls: slider=%v net=%v row=%v", tc.name, okSlider, okNet, okRow)
 			}
 			assertRectWithinViewport(t, tc.name, "Playback Position", sliderRect, tc.w, tc.h)
 			assertRectWithinViewport(t, tc.name, "Network Info", netRect, tc.w, tc.h)
-			if sliderRect.W < 60 {
-				t.Fatalf("%s: PlaySlider crushed too narrow: %.1fpx", tc.name, sliderRect.W)
+			if sliderRect.X != rowRect.X || sliderRect.W != rowRect.W {
+				t.Fatalf("%s: PlaySlider should span the controls: slider=%+v row=%+v", tc.name, sliderRect, rowRect)
 			}
-			if sliderRect.X+sliderRect.W > netRect.X+0.5 {
-				t.Fatalf("%s: PlaySlider overlaps Network Info: slider=%+v net=%+v", tc.name, sliderRect, netRect)
+			if netRect.Y < rowRect.Y || netRect.Y+netRect.H > rowRect.Y+rowRect.H {
+				t.Fatalf("%s: Network Info should be in the controls row: net=%+v row=%+v", tc.name, netRect, rowRect)
 			}
 
 			// 3. All popovers clamp cleanly inside viewportWidth - 16 and [0, w].

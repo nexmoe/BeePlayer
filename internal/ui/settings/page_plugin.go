@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,7 +21,6 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/platform"
 	"github.com/nexmoe/BeePlayer/internal/plugin"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
-	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
 
@@ -39,26 +37,25 @@ const (
 // PluginPageState manages installed plugins, the built-in Plugin Store catalog,
 // and GitHub repository statistics (stars, downloads, versions, forks, updates).
 type PluginPageState struct {
-	w                  *SettingsWindow
-	installed          *ui.Signal[[]*plugin.ManagedPlugin]
-	storeEntries       *ui.Signal[[]plugin.StoreEntry]
-	repoStars          *ui.Signal[map[string]int]
-	repoStats          *ui.Signal[map[string]plugin.GitHubRepoStats]
-	storeLoading       *ui.Signal[bool]
-	starsLoading       *ui.Signal[bool]
-	storeQuery         *ui.Signal[string]
-	storeCategory      *ui.Signal[int]
-	storeFilter        *ui.Signal[int]             // 0 = All, 1 = Official
-	storeSort          *ui.Signal[string]          // default, downloads, stars, updated, name
-	installingIDs      *ui.Signal[map[string]bool] // active concurrent installs by plugin ID
-	builtinSourcesOpen *ui.Signal[bool]
-	detailsOpen        *ui.Signal[bool]
-	detailsTarget      *ui.Signal[*pluginDialogTarget]
-	detailsError       *ui.Signal[string]
-	githubOpen         *ui.Signal[bool]
-	githubURL          *ui.Signal[string]
-	statusMsg          *ui.Signal[string]
-	errorMsg           *ui.Signal[string]
+	w             *SettingsWindow
+	installed     *ui.Signal[[]*plugin.ManagedPlugin]
+	storeEntries  *ui.Signal[[]plugin.StoreEntry]
+	repoStars     *ui.Signal[map[string]int]
+	repoStats     *ui.Signal[map[string]plugin.GitHubRepoStats]
+	storeLoading  *ui.Signal[bool]
+	starsLoading  *ui.Signal[bool]
+	storeQuery    *ui.Signal[string]
+	storeCategory *ui.Signal[int]
+	storeFilter   *ui.Signal[string]
+	storeSort     *ui.Signal[string]          // default, downloads, stars, updated, name
+	installingIDs *ui.Signal[map[string]bool] // active concurrent installs by plugin ID
+	detailsOpen   *ui.Signal[bool]
+	detailsTarget *ui.Signal[*pluginDialogTarget]
+	detailsError  *ui.Signal[string]
+	githubOpen    *ui.Signal[bool]
+	githubURL     *ui.Signal[string]
+	statusMsg     *ui.Signal[string]
+	errorMsg      *ui.Signal[string]
 
 	pageSheetOpen    *ui.Signal[bool]
 	pageSheetTitle   *ui.Signal[string]
@@ -73,6 +70,9 @@ type PluginPageState struct {
 	permDiffPluginID  *ui.Signal[string]
 	permDiffResult    *ui.Signal[plugin.PermissionDiff]
 	permDiffOnApprove func()
+	permDiffOnCancel  func()
+	permDiffRequest   chan bool
+	permDiffDomains   *ui.Signal[[]string]
 
 	fetchMu       sync.Mutex
 	storeLoaded   bool
@@ -83,43 +83,56 @@ type PluginPageState struct {
 
 func newPluginPageState(w *SettingsWindow) *PluginPageState {
 	ps := &PluginPageState{
-		w:                  w,
-		installed:          ui.NewSignalFunc([]*plugin.ManagedPlugin{}, nil),
-		storeEntries:       ui.NewSignalFunc([]plugin.StoreEntry{}, nil),
-		repoStars:          ui.NewSignalFunc(map[string]int{}, nil),
-		repoStats:          ui.NewSignalFunc(map[string]plugin.GitHubRepoStats{}, nil),
-		storeLoading:       ui.NewSignal(false),
-		starsLoading:       ui.NewSignal(false),
-		storeQuery:         ui.NewSignal(""),
-		storeFilter:        ui.NewSignal(0),
-		storeCategory:      ui.NewSignal(0),
-		storeSort:          ui.NewSignal(pluginSortDefault),
-		installingIDs:      ui.NewSignalFunc(map[string]bool{}, nil),
-		builtinSourcesOpen: ui.NewSignal(false),
-		detailsOpen:        ui.NewSignal(false),
-		detailsTarget:      ui.NewSignal(&pluginDialogTarget{}),
-		detailsError:       ui.NewSignal(""),
-		githubOpen:         ui.NewSignal(false),
-		githubURL:          ui.NewSignal(""),
-		statusMsg:          ui.NewSignal(""),
-		errorMsg:           ui.NewSignal(""),
-		pageSheetOpen:      ui.NewSignal(false),
-		pageSheetTitle:     ui.NewSignal(""),
-		pageSheetPlugin:    ui.NewSignal(""),
-		pageSheetPath:      ui.NewSignal(""),
-		pageSheetIsPrefs:   ui.NewSignal(false),
-		pageSheetHost:      ui.NewSignal[*pluginui.WebViewSurfaceHost](nil),
-		pageSheetWebView:   ui.NewSignal[*mygo.WebView](nil),
-		pageSheetErr:       ui.NewSignal(""),
-		permDiffOpen:       ui.NewSignal(false),
-		permDiffPluginID:   ui.NewSignal(""),
-		permDiffResult:     ui.NewSignalFunc(plugin.PermissionDiff{}, nil),
-	}
-	if w.deps.PluginStore != nil {
-		ps.storeEntries.Set(w.deps.PluginStore.StoreCatalog())
+		w:                w,
+		installed:        ui.NewSignalFunc([]*plugin.ManagedPlugin{}, nil),
+		storeEntries:     ui.NewSignalFunc([]plugin.StoreEntry{}, nil),
+		repoStars:        ui.NewSignalFunc(map[string]int{}, nil),
+		repoStats:        ui.NewSignalFunc(map[string]plugin.GitHubRepoStats{}, nil),
+		storeLoading:     ui.NewSignal(false),
+		starsLoading:     ui.NewSignal(false),
+		storeQuery:       ui.NewSignal(""),
+		storeFilter:      ui.NewSignal(pluginFilterNone),
+		storeCategory:    ui.NewSignal(storeAll),
+		storeSort:        ui.NewSignal(pluginSortDefault),
+		installingIDs:    ui.NewSignalFunc(map[string]bool{}, nil),
+		detailsOpen:      ui.NewSignal(false),
+		detailsTarget:    ui.NewSignal(&pluginDialogTarget{}),
+		detailsError:     ui.NewSignal(""),
+		githubOpen:       ui.NewSignal(false),
+		githubURL:        ui.NewSignal(""),
+		statusMsg:        ui.NewSignal(""),
+		errorMsg:         ui.NewSignal(""),
+		pageSheetOpen:    ui.NewSignal(false),
+		pageSheetTitle:   ui.NewSignal(""),
+		pageSheetPlugin:  ui.NewSignal(""),
+		pageSheetPath:    ui.NewSignal(""),
+		pageSheetIsPrefs: ui.NewSignal(false),
+		pageSheetHost:    ui.NewSignal[*pluginui.WebViewSurfaceHost](nil),
+		pageSheetWebView: ui.NewSignal[*mygo.WebView](nil),
+		pageSheetErr:     ui.NewSignal(""),
+		permDiffOpen:     ui.NewSignal(false),
+		permDiffDomains:  ui.NewSignalFunc([]string{}, nil),
+		permDiffPluginID: ui.NewSignal(""),
+		permDiffResult:   ui.NewSignalFunc(plugin.PermissionDiff{}, nil),
 	}
 	ps.RefreshInstalled()
 	return ps
+}
+
+func (ps *PluginPageState) storeEntriesGet() []plugin.StoreEntry {
+	entries := ps.storeEntries.Get()
+	if len(entries) == 0 && ps.w.deps.PluginStore != nil {
+		return ps.w.deps.PluginStore.StoreCatalog()
+	}
+	return entries
+}
+
+func (ps *PluginPageState) storeEntriesPeek() []plugin.StoreEntry {
+	entries := ps.storeEntries.Peek()
+	if len(entries) == 0 && ps.w.deps.PluginStore != nil {
+		return ps.w.deps.PluginStore.StoreCatalog()
+	}
+	return entries
 }
 
 func (ps *PluginPageState) postMain(fn func()) {
@@ -178,12 +191,15 @@ func (ps *PluginPageState) FetchStore(ctx context.Context) ([]plugin.StoreEntry,
 	if ps.w.deps.PluginStore == nil {
 		return nil, errors.New("plugin store client unavailable")
 	}
-	entries, err := ps.w.deps.PluginStore.Fetch(ctx)
+	entries, err := ps.w.deps.PluginStore.FetchFor(ctx, ps.w.deps.Plugins)
 	if entries != nil {
 		ps.storeEntries.Set(entries)
 		ps.fetchMu.Lock()
 		ps.storeLoaded = true
 		ps.fetchMu.Unlock()
+		if ps.w != nil {
+			ps.w.invalidatePages()
+		}
 	}
 	return entries, err
 }
@@ -260,11 +276,11 @@ func (ps *PluginPageState) mergeRepoStats(fetched map[string]plugin.GitHubRepoSt
 }
 
 func (ps *PluginPageState) collectGitHubRepos() []string {
-	return collectGitHubReposFrom(ps.installed.Peek(), ps.storeEntries.Peek())
+	return collectGitHubReposFrom(ps.installed.Peek(), ps.storeEntriesPeek())
 }
 
 func (ps *PluginPageState) collectGitHubReposForReleases() []string {
-	return collectGitHubReposForReleasesFrom(ps.installed.Peek(), ps.storeEntries.Peek())
+	return collectGitHubReposForReleasesFrom(ps.installed.Peek(), ps.storeEntriesPeek())
 }
 
 func collectGitHubReposFrom(installed []*plugin.ManagedPlugin, entries []plugin.StoreEntry) []string {
@@ -339,14 +355,14 @@ func (ps *PluginPageState) refreshStoreAsync(forceStats bool) {
 	// Snapshot UI signals on the caller (UI) thread so the background goroutine
 	// never races with postMain or reads stale empty storeEntries before postMain executes.
 	installedSnap := slices.Clone(ps.installed.Peek())
-	existingEntriesSnap := slices.Clone(ps.storeEntries.Peek())
+	existingEntriesSnap := slices.Clone(ps.storeEntriesPeek())
 
 	go func() {
 		ps.postMain(func() {
 			ps.storeLoading.Set(true)
 			ps.errorMsg.Set("")
 		})
-		entries, err := store.Fetch(context.Background())
+		entries, err := store.FetchFor(context.Background(), ps.w.deps.Plugins)
 		ps.postMain(func() {
 			ps.storeLoading.Set(false)
 			if entries != nil {
@@ -408,24 +424,14 @@ func (ps *PluginPageState) refreshStoreAsync(forceStats bool) {
 	}()
 }
 
-// InstallLocal installs or upgrades a local .beeplugin archive
-// into PluginsDir, registers it in the running plugin.Manager, and enables it.
+// InstallLocal is a non-interactive integration path. Callers that need
+// consent must use OpenLocalPluginPackage instead of granting it here.
 func (ps *PluginPageState) InstallLocal(archivePath string) error {
-	err := ps.installLocalArchive(archivePath)
+	plan, err := plugin.PrepareLocal(archivePath, ps.w.deps.Plugins)
 	if err != nil {
-		ps.ShowError(err.Error())
 		return err
 	}
-	return nil
-}
-
-func (ps *PluginPageState) installLocalArchive(archivePath string) error {
-	manager := ps.w.deps.Plugins
-	if manager == nil {
-		return errors.New("plugin manager unavailable")
-	}
-	installed, _, err := manager.InstallOrUpgradePackage(archivePath)
-	return ps.finishPluginInstall(installed, plugin.OriginLocal, err)
+	return ps.installWithoutPrompt(context.Background(), plan)
 }
 
 // ShowError displays an error toast on the Plugins settings page.
@@ -435,22 +441,17 @@ func (ps *PluginPageState) ShowError(msg string) {
 	})
 }
 
-func (ps *PluginPageState) installStoreEntry(ctx context.Context, entry plugin.StoreEntry) error {
-	if entry.Bundle == "" {
-		return ps.InstallFromURL(ctx, entry.URL)
-	}
-	installed, err := ps.w.deps.PluginStore.InstallBundled(ctx, entry.ID, ps.w.deps.Plugins)
-	return ps.finishPluginInstall(installed, plugin.OriginStore, err)
-}
-
 // InstallFromURL installs a package from a GitHub repository or archive URL.
 func (ps *PluginPageState) InstallFromURL(ctx context.Context, rawURL string) error {
 	store := ps.w.deps.PluginStore
 	if store == nil {
 		store = &plugin.StoreClient{}
 	}
-	installed, err := store.InstallManaged(ctx, rawURL, ps.w.deps.Plugins)
-	return ps.finishPluginInstall(installed, plugin.OriginStore, err)
+	plan, err := store.Prepare(ctx, plugin.StoreEntry{URL: rawURL}, ps.w.deps.Plugins)
+	if err != nil {
+		return err
+	}
+	return ps.installWithoutPrompt(ctx, plan)
 }
 
 func (ps *PluginPageState) isInstalling(id string) bool {
@@ -492,18 +493,16 @@ func (ps *PluginPageState) endInstall(id string) {
 	ps.installingIDs.Set(next)
 }
 
-func (ps *PluginPageState) finishPluginInstall(installed *plugin.ManagedPlugin, origin plugin.InstallOrigin, err error) error {
+func (ps *PluginPageState) installWithoutPrompt(ctx context.Context, plan *plugin.InstallPlan) error {
+	defer plan.Close()
+	installed, _, err := plan.Apply(ctx, false)
 	if installed == nil {
 		return err
-	}
-	_ = ps.w.deps.Plugins.SetInstallOrigin(installed.Manifest.Identifier, origin)
-	if err == nil && !installed.Enabled {
-		err = fmt.Errorf("could not enable plugin %s", installed.Manifest.Identifier)
 	}
 	ps.postMain(func() {
 		if err == nil {
 			ps.errorMsg.Set("")
-			ps.notifyStatus(i18n.Tf("settings.plugin.statusInstalled", map[string]any{"dest": installed.Root}))
+			ps.notifyStatus(i18n.Tf("settings.plugin.installedName", map[string]any{"name": installed.Manifest.Name}))
 		}
 		if ps.w.deps.OnPluginsChanged != nil {
 			ps.w.deps.OnPluginsChanged()
@@ -513,7 +512,7 @@ func (ps *PluginPageState) finishPluginInstall(installed *plugin.ManagedPlugin, 
 	return err
 }
 
-// Uninstall disables a plugin and removes its installed bundle directory.
+// Uninstall removes a plugin installation or detaches a development folder.
 func (ps *PluginPageState) Uninstall(p *plugin.ManagedPlugin) error {
 	if err := ps.uninstall(p); err != nil {
 		return err
@@ -530,26 +529,14 @@ func (ps *PluginPageState) uninstall(p *plugin.ManagedPlugin) error {
 	if p == nil {
 		return errors.New("plugin is nil")
 	}
-	if p.Builtin {
-		if p.Manifest.Identifier == plugin.StudioID {
-			return errors.New(i18n.T("settings.plugin.builtinBadge"))
-		}
-		return errors.New(i18n.T("settings.plugin.builtinSourceReady"))
+	if ps.w.deps.Plugins == nil {
+		return errors.New("plugin manager unavailable")
 	}
 	if p.Development {
 		_, err := ps.w.deps.Plugins.UnloadDevelopment(p.Manifest.Identifier)
 		return err
 	}
-	if ps.w.deps.Plugins != nil && !p.IsExternal {
-		return ps.w.deps.Plugins.Uninstall(p.Manifest.Identifier)
-	}
-	if ps.w.deps.Plugins != nil && p.Enabled {
-		return ps.w.deps.Plugins.Disable(p.Manifest.Identifier)
-	}
-	if !p.IsExternal && p.Root != "" {
-		return os.RemoveAll(p.Root)
-	}
-	return nil
+	return ps.w.deps.Plugins.Uninstall(p.Manifest.Identifier)
 }
 
 func (w *SettingsWindow) buildPagePlugin() *Page {
@@ -564,14 +551,18 @@ func (w *SettingsWindow) buildPagePlugin() *Page {
 				Frameless: true,
 				Items: []*Item{
 					{
-						Title:       i18n.T("settings.plugin.installedHeading"),
+						Title:       i18n.T("settings.plugin.title"),
 						Description: i18n.T("settings.plugin.manageDesc"),
 						Keywords: []string{
 							"plugin store", "beeplugin", "github", "stars", "repository",
 							"permissions", "devtool", "reload", "uninstall", "manage plugins",
 							"extensions", "yt-dlp", "HDR Scopes", "built-in",
 							i18n.T("settings.plugin.storeHeading"),
+							i18n.T("settings.plugin.installedHeading"),
 							i18n.T("settings.plugin.store.ytdlp.name"),
+							i18n.T("settings.plugin.store.cast.name"),
+							i18n.T("settings.plugin.store.danmaku.name"),
+							i18n.T("settings.plugin.store.skip-intro.name"),
 							i18n.T("settings.plugin.store.hdrScopes.name"),
 						},
 						Render: func(rc *renderCtx) { w.renderPluginsBrowserSection(rc) },
@@ -589,7 +580,7 @@ func (w *SettingsWindow) buildPagePlugin() *Page {
 						Keywords:    []string{"MCP", "Agent", "IPC", "dev"},
 					},
 					{
-						Title:    settingsText("UI Slots & Overrides", "UI 槽位与覆盖"),
+						Title:    i18n.T("settings.plugin.slots"),
 						Keywords: []string{"protected chrome", "conflict"},
 						Render:   w.renderPluginDeveloperAndSlotsSection,
 					},
@@ -627,10 +618,7 @@ func renderPluginSectionHeading(rc *renderCtx, title string) {
 }
 
 func pluginSectionHeaderPad(rc *renderCtx) s.Attr {
-	if rc != nil && rc.embedded {
-		return s.Padding(0)
-	}
-	return s.Padding(0, 0, 0, settingsCardInnerRailX)
+	return s.Padding(0, 0, 0, settingsCardInnerRail(rc != nil && rc.embedded))
 }
 
 func pluginHairlineBg(rc *renderCtx) s.Color {
@@ -654,41 +642,8 @@ func studioCardLightShadowAttr(colors func() kubaiColors) s.Attr {
 	})
 }
 
-func partitionInstalledPlugins(list []*plugin.ManagedPlugin, locale string) (manageable, builtinSources []*plugin.ManagedPlugin) {
-	for _, p := range list {
-		if p == nil {
-			continue
-		}
-		if p.Builtin && !p.CanToggle() {
-			builtinSources = append(builtinSources, p)
-		} else {
-			manageable = append(manageable, p)
-		}
-	}
-	nameCmp := func(a, b *plugin.ManagedPlugin) int {
-		return strings.Compare(
-			strings.ToLower(a.Text(locale, a.Manifest.Name)),
-			strings.ToLower(b.Text(locale, b.Manifest.Name)),
-		)
-	}
-	slices.SortFunc(manageable, func(a, b *plugin.ManagedPlugin) int {
-		if a.Builtin != b.Builtin {
-			if !a.Builtin {
-				return -1
-			}
-			return 1
-		}
-		return nameCmp(a, b)
-	})
-	slices.SortFunc(builtinSources, nameCmp)
-	return manageable, builtinSources
-}
-
 func pluginIconWellBg(sc kubaiColors) s.Color {
-	if sc.dark {
-		return s.RGBA(255, 255, 255, 0.075)
-	}
-	return s.RGBA(15, 23, 42, 0.055)
+	return studio.PluginIconWellBg(sc.dark)
 }
 
 func installedPluginIcon(plug *plugin.ManagedPlugin, entry *plugin.StoreEntry) image.Image {
@@ -705,21 +660,11 @@ func storeEntryIconName(entry plugin.StoreEntry) string {
 		return "download"
 	case id == extman.HDRScopes:
 		return "gauge"
-	case strings.HasPrefix(id, "io.beeplayer.source."):
-		kind := strings.TrimPrefix(id, "io.beeplayer.source.")
-		switch kind {
-		case "local":
-			return "folder"
-		case "s3":
-			return "hard-drive"
-		case "jellyfin", "emby", "plex", "fnos":
-			return "play"
-		default:
-			return "server"
-		}
+	case entry.EffectiveCategory() == plugin.CategorySubtitle:
+		return "subtitles"
 	case entry.EffectiveCategory() == plugin.CategoryScraper:
 		return "sparkles"
-	case entry.EffectiveCategory() == plugin.CategorySource:
+	case entry.EffectiveCategory().IsSource():
 		return "globe"
 	case strings.EqualFold(strings.TrimSpace(entry.Compatibility), "beeplayer"):
 		return "sparkles"
@@ -797,93 +742,80 @@ func renderPluginQuietActionBtn(rc *renderCtx, icon, text, label, tooltip string
 	return btn
 }
 
-func renderPluginOriginBadge(rc *renderCtx, plug *plugin.ManagedPlugin, inStore bool) {
-	if plug == nil {
-		return
-	}
+func pluginDisplayOrigin(plug *plugin.ManagedPlugin, inStore bool) plugin.InstallOrigin {
 	origin := plug.EffectiveOrigin()
-	if origin == plugin.OriginStore && !plug.Builtin && !plug.Development && !plug.IsExternal && !inStore {
-		origin = plugin.OriginLocal
+	if origin == plugin.OriginStore && !inStore {
+		return plugin.OriginLocal
 	}
-	switch origin {
+	return origin
+}
+
+func renderPluginOriginBadge(rc *renderCtx, plug *plugin.ManagedPlugin, inStore bool) {
+	switch pluginDisplayOrigin(plug, inStore) {
 	case plugin.OriginDev:
 		ui.Badge(i18n.T("settings.plugin.originDev")).
 			Label("Plugin Origin Dev "+plug.Manifest.Identifier).
-			Style(kubaiCompactBadgeStyle(rc.sc, "brand"), s.NoShrink(true))
+			Style(kubaiCompactBadgeStyle(rc.sc, "brand"), s.Height(20), s.NoShrink(true))
 	case plugin.OriginLocal:
 		ui.Badge(i18n.T("settings.plugin.originLocal")).
 			Label("Plugin Origin Local "+plug.Manifest.Identifier).
-			Style(kubaiCompactBadgeStyle(rc.sc, "warning"), s.NoShrink(true))
+			Style(kubaiCompactBadgeStyle(rc.sc, "warning"), s.Height(20), s.NoShrink(true))
 	case plugin.OriginBuiltin:
 		ui.Badge(i18n.T("settings.plugin.builtinBadge")).
-			Style(kubaiCompactBadgeStyle(rc.sc, ""), s.NoShrink(true))
+			Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Height(20), s.NoShrink(true))
 	}
 }
 
-func renderPluginInstalledStatusBadge(rc *renderCtx, id string, enabled bool) {
+func pluginCardStatusBtnStyle(rc *renderCtx) s.Attr {
+	return s.Of(
+		s.Height(24),
+		s.MinHeight(24),
+		s.Padding(0, 10),
+		s.Radius(9999),
+		s.BorderWidth(0),
+		s.FontSize(11.5),
+		s.FontWeight(s.Medium),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.NoShrink(true),
+	)
+}
+
+func renderPluginCardInstallButton(rc *renderCtx, label string, disabled *ui.Signal[bool], onClick func()) {
+	btn := ui.Button(i18n.T("common.install")).
+		Label(label).
+		Style(
+			kubaiCompactPrimaryBtnStyle(rc.sc),
+			pluginCardStatusBtnStyle(rc),
+		).
+		OnClick(onClick)
+	if disabled != nil {
+		btn.Disabled(disabled)
+	}
+}
+
+func renderPluginInstalledStatusBadge(rc *renderCtx, id string) {
 	ui.Row().
 		Role(ui.RoleNone).
 		Label("Plugin Installed Badge "+id).
 		Style(
-			s.Height(20),
-			s.Padding(0, 7.5),
-			s.Radius(9999),
-			s.Align(s.Center),
+			pluginCardStatusBtnStyle(rc),
 			s.Gap(3.5),
-			s.NoShrink(true),
 			s.Dynamic(func() s.Attr {
 				sc := rc.sc()
-				if enabled {
-					return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
-				}
-				return s.Of(s.Background(sc.positive.Alpha(0.09)), s.TextColor(sc.positive.Alpha(0.82)))
+				return s.Of(s.Background(sc.positive.Alpha(0.14)), s.TextColor(sc.positive))
 			}),
 		).Children(func() {
-		kubaiLineIconView("check", 10.5, 2.2, func(bool) s.Color {
-			if enabled {
-				return rc.sc().positive
-			}
-			return rc.sc().positive.Alpha(0.82)
+		kubaiLineIconView("check", 11, 2.0, func(bool) s.Color {
+			return rc.sc().positive
 		})
 		ui.Text(i18n.T("common.installed")).Style(
-			s.FontSize(10.5),
-			s.FontWeight(s.Semibold),
+			s.FontSize(11.5),
+			s.FontWeight(s.Medium),
 			s.SingleLine(true),
-			s.Dynamic(func() s.Attr {
-				if enabled {
-					return s.TextColor(rc.sc().positive)
-				}
-				return s.TextColor(rc.sc().positive.Alpha(0.82))
-			}),
+			s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().positive) }),
 		)
 	})
-}
-
-func pluginInstalledCardHighlight(rc *renderCtx, installed, enabled bool) s.Attr {
-	if !installed {
-		return s.Attr{}
-	}
-	return s.Of(
-		s.BorderWidth(1),
-		s.Dynamic(func() s.Attr {
-			sc := rc.sc()
-			var border, hover s.Color
-			switch {
-			case enabled && sc.dark:
-				border, hover = sc.positive.Alpha(0.32), sc.positive.Alpha(0.48)
-			case enabled:
-				border, hover = sc.positive.Alpha(0.36), sc.positive.Alpha(0.52)
-			case sc.dark:
-				border, hover = sc.positive.Alpha(0.18), sc.positive.Alpha(0.30)
-			default:
-				border, hover = sc.positive.Alpha(0.22), sc.positive.Alpha(0.34)
-			}
-			return s.Of(
-				s.BorderColor(border),
-				s.Hover(s.BorderColor(hover)),
-			)
-		}),
-	)
 }
 
 func (w *SettingsWindow) renderInstallActionsMenu(rc *renderCtx) {
@@ -961,35 +893,13 @@ func (w *SettingsWindow) renderInstallActionsMenu(rc *renderCtx) {
 	}
 
 	ui.PopoverBase(btn, open, func(panel ui.Element) {
-		panel.Label("Install Plugin Menu").Style(
-			studio.PopoverPanelStyle(func() studio.Colors { return toStudioColors(rc.sc()) }, 232),
-			s.Padding(6),
-			s.Gap(2),
-		).Children(func() {
+		studio.StylePopoverPanel(panel, func() studio.Colors { return toStudioColors(rc.sc()) }, 232).
+			Label("Install Plugin Menu").Style(s.Gap(2)).Children(func() {
 			menuItem("github", i18n.T("settings.plugin.installGitHub"), "", nil, func() {
 				ps.githubURL.Set("")
 				ps.githubOpen.Set(true)
 			})
-			menuItem("download", i18n.T("settings.plugin.installLocal"), "", nil, func() {
-				go func() {
-					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-						Parent:  w.Window(),
-						Title:   i18n.T("settings.plugin.installLocalTitle"),
-						Filters: []mygo.FileFilter{{Name: i18n.T("settings.plugin.installLocalTitle"), Extensions: []string{"beeplugin"}}},
-					})
-					if err != nil || len(paths) == 0 {
-						return
-					}
-					preview, err := plugin.InspectPackage(paths[0])
-					ps.postMain(func() {
-						if err != nil {
-							ps.notifyError(err.Error())
-							return
-						}
-						w.OpenLocalPluginDialog(preview)
-					})
-				}()
-			})
+			menuItem("download", i18n.T("settings.plugin.installLocal"), "", nil, w.chooseLocalPlugin)
 			menuItem("folder-open", i18n.T("settings.plugin.loadDev"), i18n.T("settings.plugin.loadDevHint"),
 				func() bool { return w.deps.Plugins == nil || w.deps.Plugins.SafeMode },
 				func() {
@@ -1021,9 +931,75 @@ func (w *SettingsWindow) renderInstallActionsMenu(rc *renderCtx) {
 	})
 }
 
+func (w *SettingsWindow) chooseLocalPlugin() {
+	ps := w.pluginState
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:  w.Window(),
+			Title:   i18n.T("settings.plugin.installLocalTitle"),
+			Filters: []mygo.FileFilter{{Name: i18n.T("settings.plugin.installLocalTitle"), Extensions: []string{"beeplugin"}}},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		preview, err := plugin.InspectPackage(paths[0])
+		ps.postMain(func() {
+			if err != nil {
+				ps.notifyError(pluginMessage("invalid"))
+				return
+			}
+			w.OpenLocalPluginDialog(preview)
+		})
+	}()
+}
+
 func (w *SettingsWindow) renderPluginsBrowserSection(rc *renderCtx) {
 	ps := w.pluginState
 	c := ui.Current()
+
+	catalog := ui.NewMemoFunc(func() map[string]plugin.StoreEntry {
+		entries := ps.storeEntriesGet()
+		byID := make(map[string]plugin.StoreEntry, len(entries))
+		for _, e := range entries {
+			byID[e.ID] = e
+		}
+		return byID
+	}, nil)
+	groups := ui.NewMemoFunc(func() map[string][]*plugin.ManagedPlugin {
+		return installedPluginGroups(ps.installed.Get(), catalog.Get())
+	}, nil)
+	ui.Watch(func() bool {
+		filter := ps.storeFilter.Get()
+		return filter != pluginFilterNone && len(groups.Get()[filter]) == 0
+	}, func(empty, _ bool) {
+		if empty {
+			ps.storeFilter.Set(pluginFilterNone)
+		}
+	})
+	tabs := ui.NewMemoFunc(func() []int {
+		filter := ps.storeFilter.Get()
+		if filter != pluginFilterNone {
+			return visibleStoreTabs(groups.Get()[filter], nil)
+		}
+		return visibleStoreTabs(ps.installed.Get(), catalog.Get())
+	}, slices.Equal)
+
+	// Tabs and swipes use positions. Preserve the category as other tabs
+	// come and go, and return to All when the selected tab disappears.
+	tabIndex := ui.NewSignal(0)
+	ui.Watch(func() int {
+		return slices.Index(tabs.Get(), ps.storeCategory.Get())
+	}, func(index, _ int) {
+		if index < 0 {
+			ps.storeCategory.Set(storeAll)
+		}
+		tabIndex.Set(max(0, index))
+	})
+	ui.Watch(tabIndex.Get, func(index, _ int) {
+		if ids := tabs.Peek(); index >= 0 && index < len(ids) {
+			ps.storeCategory.Set(ids[index])
+		}
+	})
 
 	sortValues := []string{pluginSortDefault, pluginSortDownloads, pluginSortStars, pluginSortUpdated, pluginSortName}
 	sortLabels := map[string]string{
@@ -1034,8 +1010,51 @@ func (w *SettingsWindow) renderPluginsBrowserSection(rc *renderCtx) {
 		pluginSortName:      i18n.T("settings.plugin.sortName"),
 	}
 
+	filterLabels := map[string]string{
+		pluginFilterNone:      i18n.T("settings.plugin.filterShort"),
+		pluginFilterInstalled: i18n.T("settings.plugin.tabInstalled"),
+		pluginFilterDev:       i18n.T("settings.plugin.tabDev"),
+		pluginFilterLocal:     i18n.T("settings.plugin.tabLocal"),
+	}
+	filterValues := func() []string {
+		available := groups.Get()
+		var options []string
+		for _, key := range []string{pluginFilterInstalled, pluginFilterDev, pluginFilterLocal} {
+			if len(available[key]) > 0 {
+				options = append(options, key)
+			}
+		}
+		if ps.storeFilter.Get() != pluginFilterNone {
+			options = append(options, pluginFilterNone)
+		}
+		return options
+	}
+
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
-		// Single unified top bar: flat underline tabs on left, minimal refresh + install menu on right
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+			w.renderStoreSearchField(rc)
+			pill := s.Of(s.Height(36), s.MinHeight(36), s.Radius(18), s.NoShrink(true))
+			filterWidth, sortWidth := s.MinWidth(96), s.MinWidth(116)
+			if rc.isCompact() {
+				pill = s.Of(pill, s.Padding(0, 9), s.Gap(4))
+				filterWidth = s.MinWidth(72)
+				sortWidth = s.Of(s.MinWidth(96), s.MaxWidth(s.Percent(32)))
+			}
+			ui.Show(func() bool { return len(groups.Get()[pluginFilterInstalled]) > 0 }, func() {
+				settingsSelectNamed(rc, ps.storeFilter, filterValues, func(v string) string {
+					if v == pluginFilterNone && ps.storeFilter.Peek() != pluginFilterNone {
+						return i18n.T("settings.plugin.clearFilters")
+					}
+					return filterLabels[v]
+				}).Label(i18n.T("settings.plugin.filterLabel")).Style(pill, filterWidth)
+			})
+			ui.Show(func() bool { return ps.storeFilter.Get() == pluginFilterNone }, func() {
+				settingsSelectNamed(rc, ps.storeSort, sortValues, func(v string) string { return sortLabels[v] }).
+					Label(i18n.T("settings.plugin.sortLabel")).Style(pill, sortWidth)
+			})
+		})
+
+		// Functional categories share the second row with refresh and install.
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
@@ -1045,18 +1064,18 @@ func (w *SettingsWindow) renderPluginsBrowserSection(rc *renderCtx) {
 			s.Dynamic(func() s.Attr { return s.BorderColor(pluginHairlineBg(rc)) }),
 		).Children(func() {
 			ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.ScrollX)).Children(func() {
-				studio.Tabs(
-					ps.storeCategory,
-					[]string{
-						i18n.T("common.all"),
-						i18n.T("settings.plugin.tabInstalled"),
-						i18n.T("settings.plugin.catSource"),
-						i18n.T("settings.plugin.catScraper"),
-						i18n.T("settings.plugin.catPlayback"),
-					},
-					studio.TabUnderline,
-					func() studio.Colors { return toStudioColors(rc.sc()) },
-				).Label(i18n.T("settings.plugin.storeCategory")).Style(s.Height(38), s.Gap(20))
+				ui.Dynamic(func() {
+					ids := tabs.Get()
+					if len(ids) == 0 {
+						return
+					}
+					labels := make([]string, len(ids))
+					for i, id := range ids {
+						labels[i] = i18n.T(storeTabs[id].label)
+					}
+					studio.Tabs(tabIndex, labels, studio.TabUnderline, func() studio.Colors { return toStudioColors(rc.sc()) }).
+						Label(i18n.T("settings.plugin.storeCategory")).Style(s.Height(38), s.Gap(20))
+				})
 			})
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
@@ -1067,135 +1086,38 @@ func (w *SettingsWindow) renderPluginsBrowserSection(rc *renderCtx) {
 			})
 		})
 
-		// Single unified Search + Filter toolbar
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-			w.renderStoreSearchField(rc)
-			ui.Show(func() bool { return ps.storeCategory.Get() != storeTabInstalled }, func() {
-				seg := settingsSegmented(rc, ps.storeFilter, i18n.T("common.all"), i18n.T("settings.plugin.filterOfficial"))
-				seg.Label(i18n.T("settings.plugin.filterLabel")).Style(s.Height(36), s.MinHeight(36), s.Radius(18), s.NoShrink(true))
-				item := s.Of(s.Height(30), s.MinHeight(30), s.Padding(0, 12), s.Radius(15))
-				seg.Choice(0).Style(item)
-				seg.Choice(1).Style(item)
-				settingsSelectNamed(rc, ps.storeSort, sortValues, func(v string) string { return sortLabels[v] }).
-					Label(i18n.T("settings.plugin.sortLabel")).Style(s.MinWidth(116), s.Height(36), s.MinHeight(36), s.Radius(18), s.NoShrink(true))
-			})
-		})
-
 		// Single unified content surface (swipe left/right on mobile to switch category tabs)
 		contentCol := ui.Column().Role(ui.RoleNone).Label("Plugins Browser Content").Style(s.Width(s.Fill), s.Gap(settingsSectionCardGap))
 		studio.AttachTabIndexSwipe(
 			contentCol,
-			ps.storeCategory,
-			func() int { return 5 },
+			tabIndex,
+			func() int { return len(tabs.Peek()) },
 			func() bool { return platform.IsMobile() || rc.isCompact() },
 			nil,
 		)
 		contentCol.Children(func() {
 			ui.Dynamic(func() {
 				tab := ps.storeCategory.Get()
+				filter := ps.storeFilter.Get()
 				query := strings.TrimSpace(ps.storeQuery.Get())
-				locale := i18n.Locale()
-
-				installedList := ps.installed.Get()
-				installedByID := make(map[string]*plugin.ManagedPlugin, len(installedList))
-				for _, p := range installedList {
-					if p != nil {
-						installedByID[p.Manifest.Identifier] = p
-					}
-				}
-				storeEntries := ps.storeEntries.Get()
-				storeByID := make(map[string]plugin.StoreEntry, len(storeEntries))
-				for _, e := range storeEntries {
-					storeByID[e.ID] = e
+				installed := ps.installed.Get()
+				gridLabel := "Plugin Store Grid"
+				if filter != pluginFilterNone {
+					installed = groups.Get()[filter]
+					gridLabel = "Installed Plugins Grid"
 				}
 
-				matchesInstalled := func(p *plugin.ManagedPlugin) bool {
-					if p == nil {
-						return false
-					}
-					if query == "" {
-						return true
-					}
-					cat := p.EffectiveCategory()
-					hay := p.Text(locale, p.Manifest.Name) + " " + p.Manifest.Identifier + " " + p.Text(locale, p.Manifest.Description) + " " + p.Manifest.Author.Name + " " + string(cat) + " " + pluginCategoryLabel(cat) + " " + string(p.EffectiveOrigin())
-					return storeMatches(query, hay)
+				// Keep recovery available if no installed plugins could be loaded.
+				hasIssues := false
+				if tab == storeAll && (filter == pluginFilterInstalled || len(installed) == 0) {
+					hasIssues = ps.renderDiscoveryIssues(rc, query)
 				}
-
-				if tab == storeTabInstalled {
-					manageable, builtinSources := partitionInstalledPlugins(installedList, locale)
-					var ordered []*plugin.ManagedPlugin
-					for _, p := range manageable {
-						if matchesInstalled(p) {
-							ordered = append(ordered, p)
-						}
-					}
-					for _, p := range builtinSources {
-						if matchesInstalled(p) {
-							ordered = append(ordered, p)
-						}
-					}
-
-					if len(ordered) == 0 {
-						renderPluginCardContainer(rc, "", func() {
-							if query != "" {
-								w.renderNoMatchingPluginsCard(rc, query, tab)
-								return
-							}
-							emptystate.Render(emptystate.Config{
-								Illustration: emptystate.PluginsIllustration(),
-								Title:        i18n.T("settings.plugin.noInstalled"),
-								Colors:       settingsEmptyStatePalette(rc.sc),
-								Compact:      true,
-							})
-						})
+				items := ps.browserItems(tab, query, installed, catalog.Get(), filter == pluginFilterNone)
+				if len(items) == 0 {
+					if hasIssues {
 						return
 					}
-
-					ui.Box().Role(ui.RoleNone).Label("Installed Plugins Grid").Style(pluginGridStyle()).Children(func() {
-						for _, plug := range ordered {
-							var storeEntry *plugin.StoreEntry
-							if entry, ok := storeByID[plug.Manifest.Identifier]; ok {
-								storeEntry = &entry
-							}
-							w.renderInstalledPluginCard(rc, plug, installedPluginRepo(plug, storeByID[plug.Manifest.Identifier].URL), storeEntry)
-						}
-					})
-					return
-				}
-
-				entries := ps.filteredStoreEntriesForCategory(tab, true)
-				entryIDs := make(map[string]bool, len(entries))
-				for _, e := range entries {
-					entryIDs[e.ID] = true
-				}
-
-				// Include built-in plugins (Studio & built-in sources) and any local/dev-only
-				// installed plugins matching the active category & Official filter.
-				onlyOfficial := ps.storeFilter.Get() == 1
-				manageable, builtinSources := partitionInstalledPlugins(installedList, locale)
-				var extraInstalled []*plugin.ManagedPlugin
-				appendExtra := func(list []*plugin.ManagedPlugin) {
-					for _, p := range list {
-						if p == nil || entryIDs[p.Manifest.Identifier] {
-							continue
-						}
-						if !storeCategoryMatches(tab, p.EffectiveCategory()) {
-							continue
-						}
-						if onlyOfficial && !p.Builtin {
-							continue
-						}
-						if !matchesInstalled(p) {
-							continue
-						}
-						extraInstalled = append(extraInstalled, p)
-					}
-				}
-				appendExtra(manageable)
-				appendExtra(builtinSources)
-
-				if len(entries) == 0 && len(extraInstalled) == 0 {
-					if ps.storeLoading.Get() {
+					if filter == pluginFilterNone && ps.storeLoading.Get() {
 						renderStoreLoadingGrid(rc)
 						return
 					}
@@ -1205,19 +1127,23 @@ func (w *SettingsWindow) renderPluginsBrowserSection(rc *renderCtx) {
 					return
 				}
 
-				ui.Box().Role(ui.RoleNone).Label("Plugin Store Grid").Style(pluginGridStyle()).Children(func() {
-					for _, entry := range entries {
-						installedPlug := installedByID[entry.ID]
-						present := installedPlug != nil
-						update := present && entry.Bundle != "" && plugin.IsNewerVersion(entry.Version, installedPlug.Manifest.Version)
-						w.renderStorePluginCard(rc, c, entry, installedPlug, update)
+				// Place fixed built-in sources after removable plugins inside the same unified grid.
+				var main, builtins []pluginBrowserItem
+				for _, item := range items {
+					if item.installed != nil && !item.installed.CanUninstall() {
+						builtins = append(builtins, item)
+					} else {
+						main = append(main, item)
 					}
-					for _, plug := range extraInstalled {
-						var storeEntry *plugin.StoreEntry
-						if entry, ok := storeByID[plug.Manifest.Identifier]; ok {
-							storeEntry = &entry
+				}
+				cards := append(main, builtins...)
+				ui.Box().Role(ui.RoleNone).Label(gridLabel).Style(pluginGridStyle()).Children(func() {
+					for _, item := range cards {
+						if item.storeCard {
+							w.renderStorePluginCard(rc, c, *item.entry, item.installed)
+						} else {
+							w.renderInstalledPluginCard(rc, item.installed, item.repo, item.entry)
 						}
-						w.renderInstalledPluginCard(rc, plug, installedPluginRepo(plug, storeByID[plug.Manifest.Identifier].URL), storeEntry)
 					}
 				})
 			})
@@ -1261,15 +1187,16 @@ func (w *SettingsWindow) renderPluginsBrowserSection(rc *renderCtx) {
 			studio.Button(i18n.T("common.cancel"), studio.ButtonSecondary, studioColors, func() {
 				ps.githubOpen.Set(false)
 			})
-			studio.Button(i18n.T("common.install"), studio.ButtonPrimary, studioColors, func() {
-				raw := ps.githubURL.Peek()
+			studio.Button(pluginMessage("check"), studio.ButtonPrimary, studioColors, func() {
+				raw := strings.TrimSpace(ps.githubURL.Peek())
+				if raw == "" {
+					return
+				}
 				ps.githubOpen.Set(false)
-				go func() {
-					err := ps.InstallFromURL(context.Background(), raw)
-					if err != nil {
-						ps.postMain(func() { ps.notifyError(err.Error()) })
-					}
-				}()
+				ps.githubURL.Set("")
+				sel := &pluginDialogTarget{explicit: &plugin.StoreEntry{URL: raw}}
+				ps.openTarget(sel)
+				ps.prepareTarget(sel, sel.explicit)
 			})
 		},
 	})
@@ -1287,12 +1214,12 @@ func (w *SettingsWindow) renderNoMatchingPluginsCard(rc *renderCtx, query string
 			s.FontSize(12),
 			s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
 		)
-		if strings.TrimSpace(query) != "" || ps.storeFilter.Get() != 0 || tab != storeAll {
+		if strings.TrimSpace(query) != "" || ps.storeFilter.Get() != pluginFilterNone || tab != storeAll {
 			ui.Button(i18n.T("settings.plugin.clearFilters")).
 				Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
 				OnClick(func() {
 					ps.storeQuery.Set("")
-					ps.storeFilter.Set(0)
+					ps.storeFilter.Set(pluginFilterNone)
 					ps.storeCategory.Set(storeAll)
 				})
 		}
@@ -1315,181 +1242,6 @@ func installedPluginRepo(plug *plugin.ManagedPlugin, storeURL string) string {
 	return ""
 }
 
-func (w *SettingsWindow) renderBuiltinSourcesDisclosure(rc *renderCtx, sources []*plugin.ManagedPlugin, locale string, defaultExpanded bool) {
-	ps := w.pluginState
-	names := make([]string, 0, len(sources))
-	for _, p := range sources {
-		names = append(names, p.Text(locale, p.Manifest.Name))
-	}
-	preview := strings.Join(names, " · ")
-	title := settingsText("Built-in Sources", "内置媒体源")
-
-	renderPluginCardContainer(rc, "Built-in Sources Card", func() {
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			ui.ButtonBase().
-				Label(title).
-				OnClick(func() { ps.builtinSourcesOpen.Set(!ps.builtinSourcesOpen.Peek()) }).
-				Style(
-					s.Width(s.Fill),
-					s.MinHeight(46),
-					s.Padding(10, 16),
-					s.Align(s.Center),
-					s.Justify(s.SpaceBetween),
-					s.Gap(12),
-					s.Cursor(s.CursorPointer),
-					ui.Animate(settingsRowTransition),
-					s.Dynamic(func() s.Attr {
-						return s.Hover(s.Background(rc.sc().hoverBg))
-					}),
-				).Children(func() {
-				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(10)).Children(func() {
-					ui.Box().Role(ui.RoleNone).Style(
-						s.Width(28),
-						s.Height(28),
-						s.Radius(8),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.NoShrink(true),
-						s.Dynamic(func() s.Attr {
-							return s.Background(pluginIconWellBg(rc.sc()))
-						}),
-					).Children(func() {
-						kubaiLineIconView("layers", 14, 1.75, func(bool) s.Color { return rc.sc().textSecondary })
-					})
-					ui.Text(title).Role(ui.RoleNone).Style(
-						s.FontSize(13),
-						s.FontWeight(s.Semibold),
-						s.SingleLine(true),
-						s.NoShrink(true),
-						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
-					)
-					ui.Badge(strconv.Itoa(len(sources))).Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Height(19), s.NoShrink(true))
-					ui.Show(func() bool { return !(defaultExpanded || ps.builtinSourcesOpen.Get()) }, func() {
-						ui.Text(preview).Role(ui.RoleNone).Style(
-							s.Grow(1),
-							s.MinWidth(0),
-							s.FontSize(12),
-							s.SingleLine(true),
-							s.Ellipsis("…"),
-							s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
-						)
-					})
-				})
-
-				ui.Box().Role(ui.RoleNone).Style(s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Dynamic(func() {
-						icon := "chevron-right"
-						if defaultExpanded || ps.builtinSourcesOpen.Get() {
-							icon = "chevron-down"
-						}
-						kubaiLineIconView(icon, 14, 1.85, func(bool) s.Color { return rc.sc().textMuted })
-					})
-				})
-			})
-
-			ui.Show(func() bool { return defaultExpanded || ps.builtinSourcesOpen.Get() }, func() {
-				ui.Column().Style(s.Width(s.Fill)).Children(func() {
-					ui.Box().Style(s.Width(s.Fill), s.Padding(0, 16)).Children(func() {
-						ui.Divider().Role(ui.RoleNone).Style(s.Dynamic(func() s.Attr {
-							return s.Background(pluginHairlineBg(rc))
-						}))
-					})
-					gridLabel := "Built-in Sources Grid"
-					if defaultExpanded {
-						gridLabel = "Installed Plugins Grid"
-					}
-					ui.Box().
-						Role(ui.RoleNone).
-						Label(gridLabel).
-						Style(
-							s.Width(s.Fill),
-							s.Padding(12, 16, 14, 16),
-							s.Columns(s.RepeatAutoFill(s.Fr(1).Min(208))),
-							s.Gap(8),
-							s.Align(s.Stretch),
-							s.JustifyItems(s.Stretch),
-						).Children(func() {
-						for _, plug := range sources {
-							w.renderBuiltinSourceTile(rc, plug, locale)
-						}
-					})
-				})
-			})
-		})
-	})
-}
-
-func (w *SettingsWindow) renderBuiltinSourceTile(rc *renderCtx, plug *plugin.ManagedPlugin, locale string) {
-	name := plug.Text(locale, plug.Manifest.Name)
-	desc := strings.TrimSpace(plug.Text(locale, plug.Manifest.Description))
-	version := formatVersionTag(plug.Manifest.Version)
-
-	ui.Row().
-		Role(ui.RoleNone).
-		Label("Installed Card "+plug.Manifest.Identifier).
-		Style(
-			s.Width(s.Fill),
-			s.Height(s.Fill),
-			s.Padding(9, 11),
-			s.Radius(10),
-			s.Align(s.Center),
-			s.Gap(10),
-			s.Dynamic(func() s.Attr {
-				sc := rc.sc()
-				bg, _, _ := studio.PillSurfaceColors(toStudioColors(sc))
-				return s.Background(bg)
-			}),
-		).Children(func() {
-		ui.Box().Role(ui.RoleNone).Style(
-			s.Width(28),
-			s.Height(28),
-			s.Radius(8),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.NoShrink(true),
-			s.Dynamic(func() s.Attr {
-				sc := rc.sc()
-				if sc.dark {
-					return s.Background(s.RGBA(255, 255, 255, 0.06))
-				}
-				return s.Background(s.RGBA(15, 23, 42, 0.045))
-			}),
-		).Children(func() {
-			kubaiLineIconView(pluginIconName(plug), 13.5, 1.75, func(bool) s.Color { return rc.sc().textSecondary })
-		})
-
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text(name).Tooltip(name).Style(
-					s.MinWidth(0),
-					s.FontSize(12.5),
-					s.FontWeight(s.Semibold),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
-				)
-				if version != "" {
-					ui.Text(version).Style(
-						s.FontSize(10.5),
-						s.FontFeatures("tnum"),
-						s.SingleLine(true),
-						s.NoShrink(true),
-						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textMuted) }),
-					)
-				}
-			})
-			if desc != "" {
-				ui.Text(desc).Tooltip(desc).Style(
-					s.FontSize(11.5),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textSecondary) }),
-				)
-			}
-		})
-	})
-}
-
 func (w *SettingsWindow) renderInstalledPluginCard(rc *renderCtx, plug *plugin.ManagedPlugin, rawRepo string, storeEntry *plugin.StoreEntry) {
 	ps := w.pluginState
 	locale := i18n.Locale()
@@ -1503,59 +1255,24 @@ func (w *SettingsWindow) renderInstalledPluginCard(rc *renderCtx, plug *plugin.M
 	if plug.Builtin && author == "BeePlayer" {
 		author = ""
 	}
-	hasSettings := plug.Enabled && plug.Manifest.SettingsSchema != nil
-	enSig := ui.NewSignal(plug.Enabled)
-	busy := ui.NewSignal(false)
-	initialized := false
-	ui.Watch(enSig.Get, func(on, prev bool) {
-		if !initialized {
-			initialized = true
-			return
-		}
-		if on == prev || w.deps.Plugins == nil || busy.Peek() {
-			return
-		}
-		busy.Set(true)
-		go func() {
-			var err error
-			if on {
-				err = w.deps.Plugins.Enable(plug.Manifest.Identifier)
-			} else {
-				err = w.deps.Plugins.Disable(plug.Manifest.Identifier)
-			}
-			ps.postMain(func() {
-				if err != nil {
-					ps.notifyError(err.Error())
-				} else if w.deps.OnPluginsChanged != nil {
-					w.deps.OnPluginsChanged()
-				}
-				ps.RefreshInstalled()
-				busy.Set(false)
-			})
-		}()
-	})
-
 	version := formatVersionTag(plug.Manifest.Version)
 	var metaParts []string
-	if version != "" {
-		metaParts = append(metaParts, version)
-	}
 	if rawRepo == "" && author != "" {
 		metaParts = append(metaParts, author)
 	}
+	if version != "" {
+		metaParts = append(metaParts, version)
+	}
 	metaLine := strings.Join(metaParts, " · ")
 
-	ui.Column().
-		Role(ui.RoleNone).
-		Label("Installed Card "+plug.Manifest.Identifier).
-		OnClick(func() { w.OpenPluginDialog(plug.Manifest.Identifier) }).
-		Style(
-			pluginGridCardStyle(rc),
-			pluginInstalledCardHighlight(rc, !plug.Builtin, plug.Enabled),
-			s.Cursor(s.CursorPointer),
-		).Children(func() {
-		// Zone 1 — Unified Header: 30×30 icon well + Title + concise subtitle + top-right actions/switch
+	card := ui.Column()
+	style := s.Of(pluginGridCardStyle(rc), s.Cursor(s.CursorPointer))
+	card.Role(ui.RoleButton).Focusable().FocusRing(true).
+		Label("Installed Card " + plug.Manifest.Identifier).Description(name + " · " + ps.installedState(plug) + " · " + pluginDetailsLabel(name)).
+		OnClick(func() { w.OpenPluginDialog(plug.Manifest.Identifier) })
+	card.Style(style).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			art := installedPluginIcon(plug, storeEntry)
 			ui.Box().Role(ui.RoleNone).Style(
 				s.Width(30),
 				s.Height(30),
@@ -1565,21 +1282,17 @@ func (w *SettingsWindow) renderInstalledPluginCard(rc *renderCtx, plug *plugin.M
 				s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
 					sc := rc.sc()
-					if enSig.Get() {
+					if art == nil {
 						return s.Background(sc.brand.Alpha(0.13))
 					}
 					return s.Background(pluginIconWellBg(sc))
 				}),
 			).Children(func() {
-				if studio.RenderPluginIcon(installedPluginIcon(plug, storeEntry), plug.Manifest.Identifier, 30, 8) {
+				if studio.RenderPluginIcon(art, plug.Manifest.Identifier, 30, 8) {
 					return
 				}
 				kubaiLineIconView(pluginIconName(plug), 14, 1.8, func(bool) s.Color {
-					sc := rc.sc()
-					if enSig.Get() {
-						return sc.brand
-					}
-					return sc.textMuted
+					return rc.sc().brand
 				})
 			})
 
@@ -1597,19 +1310,23 @@ func (w *SettingsWindow) renderInstalledPluginCard(rc *renderCtx, plug *plugin.M
 				}
 			})
 
-			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-				if !plug.Builtin {
-					renderPluginInstalledStatusBadge(rc, plug.Manifest.Identifier, plug.Enabled)
-				}
-				if hasSettings {
-					pluginCardIconButton(rc, settingsText("Plugin Settings ", "插件设置 ")+name, "settings", func() {
-						if id := w.schemaPageID(plug.Manifest.Identifier); id != "" {
-							w.searchQuery.Set("")
-							w.SelectPage(id)
-						}
-					}).Disabled(busy)
-				}
-			})
+			if plug.Builtin || hasPluginSettingsPage(plug) {
+				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+					if plug.Builtin {
+						ui.Badge(i18n.T("settings.plugin.builtinBadge")).
+							Tooltip(i18n.T("settings.plugin.builtinSourceReady")).
+							Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Height(20), s.NoShrink(true))
+					}
+					if hasPluginSettingsPage(plug) {
+						pluginCardIconButton(rc, i18n.Tf("settings.plugin.settingsItem", map[string]any{"name": name}), "settings", func() {
+							if id := w.schemaPageID(plug.Manifest.Identifier); id != "" {
+								w.searchQuery.Set("")
+								w.SelectPage(id)
+							}
+						})
+					}
+				})
+			}
 		})
 
 		// Zone 2 — Body: Description (grows cleanly to align card footers across grid row)
@@ -1628,53 +1345,53 @@ func (w *SettingsWindow) renderInstalledPluginCard(rc *renderCtx, plug *plugin.M
 			)
 		})
 
-		// Zone 3 — Unified Footer: Category + Install Origin tags left, Switch or Built-in Ready right
+		if plug.CanUninstall() {
+			var notice string
+			m := w.deps.Plugins
+			hasPending := m != nil && m.PendingUpdate(plug.Manifest.Identifier) != ""
+			hasRestored := m != nil && m.RestoredVersion(plug.Manifest.Identifier) != ""
+			abnormal := hasPending || hasRestored || !plug.Available() || plug.Compatibility.Status == "degraded"
+			if abnormal {
+				notice = ps.installedState(plug)
+			}
+			if storeEntry != nil {
+				chosen, report := ps.recommend(*storeEntry)
+				if plugin.IsNewerVersion(chosen.Version, plug.Manifest.Version) && !reportUnavailable(report) {
+					if notice != "" {
+						notice += " · " + pluginMessage("reviewUpdate")
+					} else {
+						notice = pluginMessage("reviewUpdate")
+					}
+				}
+			}
+			if notice != "" {
+				pluginNote(rc, notice)
+			}
+		}
+
+		// Category and available actions.
 		ui.Divider().Role(ui.RoleNone).Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
 			return s.Background(pluginHairlineBg(rc))
 		}))
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.MinHeight(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-				ui.Badge(pluginCategoryLabel(plug.EffectiveCategory())).Style(kubaiCompactBadgeStyle(rc.sc, ""), s.NoShrink(true))
-				if plug.CanToggle() {
+				ui.Badge(pluginCategoryLabel(plug.EffectiveCategory())).Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Height(20), s.NoShrink(true))
+				if !plug.Builtin {
 					renderPluginOriginBadge(rc, plug, storeEntry != nil)
 				}
 			})
-			if plug.CanToggle() {
-				settingsSwitch(rc, enSig, "").Label(i18n.Tf("settings.plugin.enableItem", map[string]any{"name": name})).Disabled(busy)
-			} else {
-				ui.Row().Tooltip(i18n.T("settings.plugin.builtinSourceReady")).Style(
-					s.Height(26),
-					s.Padding(0, 10),
-					s.Radius(9999),
-					s.Align(s.Center),
-					s.Gap(4.5),
-					s.NoShrink(true),
-					s.Dynamic(func() s.Attr {
-						sc := rc.sc()
-						return s.Of(s.Background(sc.positive.Alpha(0.13)), s.TextColor(sc.positive))
-					}),
-				).Children(func() {
-					kubaiLineIconView("check", 11.5, 2.1, func(bool) s.Color { return rc.sc().positive })
-					ui.Text(i18n.T("settings.plugin.builtinBadge")).Style(
-						s.FontSize(11.5),
-						s.FontWeight(s.Semibold),
-						s.SingleLine(true),
-						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().positive) }),
-					)
-				})
-			}
+			renderPluginInstalledStatusBadge(rc, plug.Manifest.Identifier)
 		})
 	})
 }
 
 func renderPluginPermissionBadges(rc *renderCtx, perms []string) {
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4), s.Wrap(true)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 		if len(perms) == 0 {
-			ui.Badge(i18n.T("settings.plugin.sandboxed")).Style(kubaiCompactBadgeStyle(rc.sc, ""))
+			ui.Badge(i18n.T("settings.plugin.sandboxed")).Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Radius(6))
 		}
 		for _, perm := range perms {
 			spec, known := plugin.LookupPermission(perm)
-			tone := permissionTone(spec.Level)
 			tip := fmt.Sprintf("L%d", spec.Level)
 			if known && spec.Description != "" {
 				tip = fmt.Sprintf("L%d — %s", spec.Level, spec.Description)
@@ -1682,7 +1399,7 @@ func renderPluginPermissionBadges(rc *renderCtx, perms []string) {
 			ui.Badge(fmt.Sprintf("%s · L%d", perm, spec.Level)).
 				Label(fmt.Sprintf("Permission %s L%d", perm, spec.Level)).
 				Tooltip(tip).
-				Style(kubaiCompactBadgeStyle(rc.sc, tone))
+				Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Radius(6))
 		}
 	})
 }
@@ -1690,15 +1407,17 @@ func renderPluginPermissionBadges(rc *renderCtx, perms []string) {
 func (w *SettingsWindow) renderInstalledPluginActions(rc *renderCtx, plug *plugin.ManagedPlugin, name string, busy *ui.Signal[bool]) {
 	ps := w.pluginState
 	c := ui.Current()
-	renderPluginPermissionBadges(rc, plug.Manifest.Permissions)
 
-	ui.Divider().Role(ui.RoleNone).Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
-		return s.Background(pluginHairlineBg(rc))
-	}))
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+		if hasPluginSettingsPage(plug) {
+			ui.Button(i18n.T("settings.plugin.preferencesTitle")).
+				Label(i18n.Tf("settings.plugin.preferencesNamed", map[string]any{"name": name})).
+				Style(kubaiCompactPrimaryBtnStyle(rc.sc)).
+				OnClick(func() { w.openPluginSettings(plug.Manifest.Identifier) })
+		}
 		if strings.TrimSpace(plug.Manifest.PreferencesPage) != "" {
-			ui.Button(settingsText("Preferences", "偏好设置")).
-				Label(settingsText("Preferences ", "偏好设置 ") + name).
+			ui.Button(i18n.T("settings.plugin.preferencesTitle")).
+				Label(i18n.Tf("settings.plugin.preferencesNamed", map[string]any{"name": name})).
 				Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
 				OnClick(func() {
 					w.ClosePluginDialog()
@@ -1706,81 +1425,90 @@ func (w *SettingsWindow) renderInstalledPluginActions(rc *renderCtx, plug *plugi
 				})
 		}
 		if strings.TrimSpace(plug.Manifest.HelpPage) != "" {
-			ui.Button(settingsText("Help", "帮助")).
-				Label(settingsText("Help ", "帮助 ") + name).
+			ui.Button(i18n.T("menu.help")).
+				Label(i18n.Tf("settings.plugin.helpNamed", map[string]any{"name": name})).
 				Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
 				OnClick(func() {
 					w.ClosePluginDialog()
 					ps.openPluginHelpPage(c, plug)
 				})
 		}
-		ui.Button(i18n.T("common.reload")).
-			Label(i18n.Tf("settings.plugin.reloadItem", map[string]any{"name": name})).
-			Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
-			Disabled(func() bool { return !plug.Enabled || busy.Get() }).
-			OnClick(func() {
-				if w.deps.Plugins != nil {
+		if !plug.Builtin {
+			ui.Button(i18n.T("common.reload")).
+				Label(i18n.Tf("settings.plugin.reloadItem", map[string]any{"name": name})).
+				Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
+				Disabled(func() bool { return busy.Get() }).
+				OnClick(func() {
+					if w.deps.Plugins != nil {
+						w.ClosePluginDialog()
+						busy.Set(true)
+						go func() {
+							var err error
+							if plug.EffectiveOrigin() == plugin.OriginDev && plug.Manifest.BeePlayerAPIVersion == plugin.BeePlayerAPIVersionV2 {
+								err = w.deps.Plugins.HotReload(plug.Manifest.Identifier, plugin.ReloadManifest)
+							} else {
+								err = w.deps.Plugins.Reload(plug.Manifest.Identifier)
+							}
+							ps.postMain(func() {
+								busy.Set(false)
+								if err != nil {
+									ps.notifyError(err.Error())
+								} else {
+									ps.notifyStatus(i18n.Tf("settings.plugin.statusReloaded", map[string]any{"name": name}))
+									if w.deps.OnPluginsChanged != nil {
+										w.deps.OnPluginsChanged()
+									}
+								}
+								ps.RefreshInstalled()
+							})
+						}()
+					}
+				})
+			ui.Button(i18n.T("settings.plugin.devTool")).
+				Label(i18n.Tf("settings.plugin.devToolItem", map[string]any{"name": name})).
+				Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
+				OnClick(func() {
+					if w.deps.Actions.OpenPluginDevTool != nil {
+						w.ClosePluginDialog()
+						w.deps.Actions.OpenPluginDevTool(plug.Manifest.Identifier)
+					}
+				})
+		}
+		if plug.CanUninstall() {
+			label := i18n.T("common.uninstall")
+			accessible := i18n.Tf("settings.plugin.uninstallItem", map[string]any{"name": name})
+			if plug.Development {
+				label = i18n.T("settings.plugin.unloadDev")
+				accessible = label + " " + name
+			}
+			ui.Button(label).
+				Label(accessible).
+				Disabled(busy).
+				Style(kubaiCompactDangerBtnStyle(rc.sc)).
+				OnClick(func() {
 					w.ClosePluginDialog()
 					busy.Set(true)
 					go func() {
-						err := w.deps.Plugins.Reload(plug.Manifest.Identifier)
+						err := ps.uninstall(plug)
 						ps.postMain(func() {
 							busy.Set(false)
 							if err != nil {
 								ps.notifyError(err.Error())
-							} else {
-								ps.notifyStatus(i18n.Tf("settings.plugin.statusReloaded", map[string]any{"name": name}))
-								if w.deps.OnPluginsChanged != nil {
-									w.deps.OnPluginsChanged()
-								}
+								return
+							}
+							if w.deps.OnPluginsChanged != nil {
+								w.deps.OnPluginsChanged()
 							}
 							ps.RefreshInstalled()
+							if plug.Development {
+								ps.notifyStatus(i18n.T("settings.plugin.unloadedDev"))
+							} else {
+								ps.notifyStatus(i18n.Tf("settings.plugin.statusUninstalled", map[string]any{"name": name}))
+							}
 						})
 					}()
-				}
-			})
-		ui.Button(i18n.T("settings.plugin.devTool")).
-			Label(i18n.Tf("settings.plugin.devToolItem", map[string]any{"name": name})).
-			Style(kubaiCompactSecondaryBtnStyle(rc.sc)).
-			OnClick(func() {
-				if w.deps.Actions.OpenPluginDevTool != nil {
-					w.ClosePluginDialog()
-					w.deps.Actions.OpenPluginDevTool(plug.Manifest.Identifier)
-				}
-			})
-		label := i18n.T("common.uninstall")
-		accessible := i18n.Tf("settings.plugin.uninstallItem", map[string]any{"name": name})
-		if plug.Development {
-			label = i18n.T("settings.plugin.unloadDev")
-			accessible = label + " " + name
+				})
 		}
-		ui.Button(label).
-			Label(accessible).
-			Disabled(busy).
-			Style(kubaiCompactDangerBtnStyle(rc.sc)).
-			OnClick(func() {
-				w.ClosePluginDialog()
-				busy.Set(true)
-				go func() {
-					err := ps.uninstall(plug)
-					ps.postMain(func() {
-						busy.Set(false)
-						if err != nil {
-							ps.notifyError(err.Error())
-							return
-						}
-						if w.deps.OnPluginsChanged != nil {
-							w.deps.OnPluginsChanged()
-						}
-						ps.RefreshInstalled()
-						if plug.Development {
-							ps.notifyStatus(i18n.T("settings.plugin.unloadedDev"))
-						} else {
-							ps.notifyStatus(i18n.Tf("settings.plugin.statusUninstalled", map[string]any{"name": name}))
-						}
-					})
-				}()
-			})
 	})
 }
 
@@ -1804,35 +1532,111 @@ func pluginCardIconButton(rc *renderCtx, label, icon string, action func()) ui.E
 }
 
 const (
-	storeAll = iota
-	storeTabInstalled
-	storeCategorySource
-	storeCategoryScraper
-	storeCategoryPlayback
+	pluginFilterNone      = "none"
+	pluginFilterInstalled = "installed"
+	pluginFilterDev       = "dev"
+	pluginFilterLocal     = "local"
 )
 
-func pluginCategoryLabel(cat plugin.PluginCategory) string {
-	switch cat {
-	case plugin.CategorySource:
-		return i18n.T("settings.plugin.catSource")
-	case plugin.CategoryScraper:
-		return i18n.T("settings.plugin.catScraper")
-	default:
-		return i18n.T("settings.plugin.catPlayback")
+// The menu and grid share the same installed plugin groups.
+func installedPluginGroups(installed []*plugin.ManagedPlugin, catalog map[string]plugin.StoreEntry) map[string][]*plugin.ManagedPlugin {
+	groups := make(map[string][]*plugin.ManagedPlugin)
+	for _, p := range installed {
+		if p == nil {
+			continue
+		}
+		groups[pluginFilterInstalled] = append(groups[pluginFilterInstalled], p)
+		_, inStore := catalog[p.Manifest.Identifier]
+		switch pluginDisplayOrigin(p, inStore) {
+		case plugin.OriginDev:
+			groups[pluginFilterDev] = append(groups[pluginFilterDev], p)
+		case plugin.OriginLocal:
+			groups[pluginFilterLocal] = append(groups[pluginFilterLocal], p)
+		}
 	}
+	return groups
+}
+
+const (
+	storeAll = iota
+	storeCategoryMediaServer
+	storeCategoryNAS
+	storeCategoryCloud
+	storeCategoryOnline
+	storeCategoryScraper
+	storeCategorySubtitle
+	storeCategoryPlayback
+	storeCategorySource
+)
+
+var storeTabs = [...]struct {
+	label    string
+	category plugin.PluginCategory
+}{
+	storeAll:                 {label: "common.all"},
+	storeCategoryMediaServer: {label: "settings.plugin.catMediaServer", category: plugin.CategoryMediaServer},
+	storeCategoryNAS:         {label: "settings.plugin.catNAS", category: plugin.CategoryNAS},
+	storeCategoryCloud:       {label: "settings.plugin.catCloud", category: plugin.CategoryCloud},
+	storeCategoryOnline:      {label: "settings.plugin.catOnline", category: plugin.CategoryOnline},
+	storeCategoryScraper:     {label: "settings.plugin.catScraper", category: plugin.CategoryScraper},
+	storeCategorySubtitle:    {label: "settings.plugin.catSubtitle", category: plugin.CategorySubtitle},
+	storeCategoryPlayback:    {label: "settings.plugin.catPlayback", category: plugin.CategoryPlayback},
+	storeCategorySource:      {label: "settings.plugin.catOtherSource", category: plugin.CategorySource},
+}
+
+// The selected filter determines the categories. Typing a search does not move them.
+func visibleStoreTabs(installed []*plugin.ManagedPlugin, catalog map[string]plugin.StoreEntry) []int {
+	categories := make(map[plugin.PluginCategory]bool)
+	for _, entry := range catalog {
+		categories[entry.EffectiveCategory()] = true
+	}
+	for _, p := range installed {
+		if p == nil {
+			continue
+		}
+		if _, listed := catalog[p.Manifest.Identifier]; listed {
+			continue // The unified grid uses the store card's category.
+		}
+		cat := p.EffectiveCategory()
+		// Built-in file and network protocols are available in All and
+		// Installed without adding a seventh tab to the official catalog.
+		if len(catalog) > 0 && p.Builtin && cat == plugin.CategorySource {
+			continue
+		}
+		categories[cat] = true
+	}
+	if len(categories) == 0 {
+		return nil
+	}
+	var ids []int
+	for id, tab := range storeTabs {
+		if id == storeAll || categories[tab.category] {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func pluginCategoryLabel(cat plugin.PluginCategory) string {
+	for _, tab := range storeTabs[1:] {
+		if tab.category == cat {
+			return i18n.T(tab.label)
+		}
+	}
+	return i18n.T("settings.plugin.catPlayback")
+}
+
+// Keep the original Sources query useful across the four new tabs.
+func pluginCategorySearch(cat plugin.PluginCategory) string {
+	text := string(cat) + " " + pluginCategoryLabel(cat)
+	if cat.IsSource() {
+		text += " source " + i18n.T("settings.plugin.catSource")
+	}
+	return text
 }
 
 func storeCategoryMatches(tab int, cat plugin.PluginCategory) bool {
-	switch tab {
-	case storeCategorySource:
-		return cat == plugin.CategorySource
-	case storeCategoryScraper:
-		return cat == plugin.CategoryScraper
-	case storeCategoryPlayback:
-		return cat == plugin.CategoryPlayback
-	default:
-		return true
-	}
+	return tab == storeAll || storeTabs[tab].category == cat
 }
 
 func storeMatches(query, values string) bool {
@@ -1845,45 +1649,84 @@ func storeMatches(query, values string) bool {
 	return true
 }
 
-func (ps *PluginPageState) filteredStoreEntriesForCategory(category int, useStats bool) []plugin.StoreEntry {
-	all := ps.storeEntries.Get()
-	query := ps.storeQuery.Get()
-	onlyOfficial := ps.storeFilter.Get() == 1
-	sortMode := ps.storeSort.Get()
+type pluginBrowserItem struct {
+	entry     *plugin.StoreEntry
+	installed *plugin.ManagedPlugin
+	storeCard bool
+	name      string
+	repo      string
+}
 
-	var (
-		stars map[string]int
-		stats map[string]plugin.GitHubRepoStats
-	)
-	if useStats || sortMode == pluginSortStars || sortMode == pluginSortDownloads || sortMode == pluginSortUpdated {
-		stars = ps.repoStars.Get()
-		stats = ps.repoStats.Get()
-	}
-
-	out := make([]plugin.StoreEntry, 0, len(all))
-	for _, e := range all {
-		cat := e.EffectiveCategory()
-		if !storeCategoryMatches(category, cat) {
-			continue
-		}
-		if onlyOfficial && !e.IsOfficial() {
-			continue
-		}
-		if e.Bundle != "" {
+// A catalog listing and its installed copy share a card. Installed-only
+// matches join the same list before sorting, including local and dev plugins.
+func (ps *PluginPageState) browserItems(tab int, query string, installed []*plugin.ManagedPlugin, catalog map[string]plugin.StoreEntry, browseStore bool) []pluginBrowserItem {
+	locale := i18n.Locale()
+	var out []pluginBrowserItem
+	listed := make(map[string]int)
+	if browseStore {
+		for _, e := range ps.storeEntriesGet() {
+			cat := e.EffectiveCategory()
+			if !storeCategoryMatches(tab, cat) {
+				continue
+			}
+			if _, ok := listed[e.ID]; ok {
+				continue
+			}
 			e.Name = storeText(e.Name)
-			e.Description = storeText(e.Description)
+			if query != "" {
+				chosen, _ := ps.recommend(e)
+				desc := chosen.Presentation(locale).Description
+				if !storeMatches(query, e.Name+" "+e.ID+" "+desc+" "+e.URL+" "+e.Author+" "+e.License+" "+pluginCategorySearch(cat)) {
+					continue
+				}
+			}
+			listed[e.ID] = len(out)
+			out = append(out, pluginBrowserItem{entry: &e, storeCard: true, name: e.Name, repo: e.URL})
 		}
-		if query != "" && !storeMatches(query, e.Name+" "+e.ID+" "+e.Description+" "+e.URL+" "+e.Author+" "+e.License+" "+string(cat)+" "+pluginCategoryLabel(cat)) {
+	}
+	for _, p := range installed {
+		if p == nil {
 			continue
 		}
-		out = append(out, e)
+		id := p.Manifest.Identifier
+		if i, ok := listed[id]; ok {
+			out[i].installed = p
+			continue
+		}
+		e, inStore := catalog[id]
+		inStore = inStore && !p.Builtin
+		cat := p.EffectiveCategory()
+		if browseStore && inStore {
+			cat = e.EffectiveCategory()
+		}
+		if !storeCategoryMatches(tab, cat) {
+			continue
+		}
+		name := p.Text(locale, p.Manifest.Name)
+		if query != "" {
+			origin := pluginDisplayOrigin(p, inStore)
+			hay := name + " " + id + " " + p.Text(locale, p.Manifest.Description) + " " + p.Manifest.Author.Name + " " + pluginCategorySearch(cat) + " " + string(origin)
+			if !storeMatches(query, hay) {
+				continue
+			}
+		}
+		item := pluginBrowserItem{installed: p, name: name, repo: installedPluginRepo(p, e.URL)}
+		if inStore {
+			item.entry = &e
+		}
+		out = append(out, item)
+	}
+	if !browseStore {
+		return out // RefreshInstalled already orders installed plugins by display name.
 	}
 
+	sortMode := ps.storeSort.Get()
+	stats, stars := ps.repoStats.Get(), ps.repoStars.Get()
 	switch sortMode {
 	case pluginSortDownloads:
-		slices.SortStableFunc(out, func(a, b plugin.StoreEntry) int {
-			sa := resolvePluginStats(stats, stars, a.URL, &a)
-			sb := resolvePluginStats(stats, stars, b.URL, &b)
+		slices.SortStableFunc(out, func(a, b pluginBrowserItem) int {
+			sa := resolvePluginStats(stats, stars, a.repo, a.entry)
+			sb := resolvePluginStats(stats, stars, b.repo, b.entry)
 			if sa.HasDownloads != sb.HasDownloads {
 				if sa.HasDownloads {
 					return -1
@@ -1902,12 +1745,12 @@ func (ps *PluginPageState) filteredStoreEntriesForCategory(category int, useStat
 			if sa.Stars != sb.Stars {
 				return sb.Stars - sa.Stars
 			}
-			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 		})
 	case pluginSortStars:
-		slices.SortStableFunc(out, func(a, b plugin.StoreEntry) int {
-			sa := resolvePluginStats(stats, stars, a.URL, &a)
-			sb := resolvePluginStats(stats, stars, b.URL, &b)
+		slices.SortStableFunc(out, func(a, b pluginBrowserItem) int {
+			sa := resolvePluginStats(stats, stars, a.repo, a.entry)
+			sb := resolvePluginStats(stats, stars, b.repo, b.entry)
 			if sa.HasStars != sb.HasStars {
 				if sa.HasStars {
 					return -1
@@ -1917,12 +1760,12 @@ func (ps *PluginPageState) filteredStoreEntriesForCategory(category int, useStat
 			if sa.Stars != sb.Stars {
 				return sb.Stars - sa.Stars
 			}
-			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 		})
 	case pluginSortUpdated:
-		slices.SortStableFunc(out, func(a, b plugin.StoreEntry) int {
-			sa := resolvePluginStats(stats, stars, a.URL, &a)
-			sb := resolvePluginStats(stats, stars, b.URL, &b)
+		slices.SortStableFunc(out, func(a, b pluginBrowserItem) int {
+			sa := resolvePluginStats(stats, stars, a.repo, a.entry)
+			sb := resolvePluginStats(stats, stars, b.repo, b.entry)
 			ha := !sa.UpdatedAt.IsZero()
 			hb := !sb.UpdatedAt.IsZero()
 			if ha != hb {
@@ -1937,11 +1780,11 @@ func (ps *PluginPageState) filteredStoreEntriesForCategory(category int, useStat
 				}
 				return 1
 			}
-			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 		})
 	case pluginSortName:
-		slices.SortStableFunc(out, func(a, b plugin.StoreEntry) int {
-			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		slices.SortStableFunc(out, func(a, b pluginBrowserItem) int {
+			return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 		})
 	}
 	return out
@@ -1951,7 +1794,7 @@ func (w *SettingsWindow) renderStoreSearchField(rc *renderCtx) {
 	ps := w.pluginState
 	searchMinW := float32(150)
 	if rc.isCompact() {
-		searchMinW = 136
+		searchMinW = 116
 	}
 	studio.PillSearchField(ps.storeQuery, func() studio.Colors { return toStudioColors(rc.sc()) }, studio.PillSearchFieldOptions{
 		Label:       i18n.T("settings.plugin.searchStore"),
@@ -1968,22 +1811,27 @@ func storeText(text string) string {
 	return text
 }
 
-func (w *SettingsWindow) renderStorePluginCard(rc *renderCtx, c *ui.Context, entry plugin.StoreEntry, installedPlug *plugin.ManagedPlugin, update bool) {
+func (w *SettingsWindow) renderStorePluginCard(rc *renderCtx, c *ui.Context, entry plugin.StoreEntry, installedPlug *plugin.ManagedPlugin) {
 	ps := w.pluginState
+	chosen, report := ps.recommend(entry)
+	update := installedPlug != nil && !reportUnavailable(report) && plugin.IsNewerVersion(chosen.Version, installedPlug.Manifest.Version)
+	summary := ps.storeSummary(entry, chosen, report)
+	entry.Version = chosen.Version
+	entry.Description = chosen.Presentation(i18n.Locale()).Description
 	entryCopy := entry
 	already := installedPlug != nil
 
 	ui.Column().
-		Role(ui.RoleNone).
-		Label("Store Card "+entry.ID).
+		Role(ui.RoleButton).Focusable().FocusRing(true).
+		Label("Store Card "+entry.ID).Description(strings.TrimSpace(storeText(entry.Name)+" "+summary+" "+pluginDetailsLabel(storeText(entry.Name)))).
 		OnClick(func() { w.OpenPluginDialog(entry.ID) }).
 		Style(
 			pluginGridCardStyle(rc),
-			pluginInstalledCardHighlight(rc, already, already && installedPlug.Enabled),
 			s.Cursor(s.CursorPointer),
 		).Children(func() {
 		// Zone 1 — Unified Header Block: Matching 30×30 icon well + Title + Repo/Source subtitle
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+			art := entry.IconImage()
 			ui.Box().Role(ui.RoleNone).Style(
 				s.Width(30),
 				s.Height(30),
@@ -1993,6 +1841,9 @@ func (w *SettingsWindow) renderStorePluginCard(rc *renderCtx, c *ui.Context, ent
 				s.NoShrink(true),
 				s.Dynamic(func() s.Attr {
 					sc := rc.sc()
+					if art != nil {
+						return s.Background(pluginIconWellBg(sc))
+					}
 					if already {
 						return s.Background(sc.positive.Alpha(0.13))
 					}
@@ -2002,7 +1853,7 @@ func (w *SettingsWindow) renderStorePluginCard(rc *renderCtx, c *ui.Context, ent
 					return s.Background(pluginIconWellBg(sc))
 				}),
 			).Children(func() {
-				if studio.RenderPluginIcon(entry.IconImage(), entry.ID, 30, 8) {
+				if studio.RenderPluginIcon(art, entry.ID, 30, 8) {
 					return
 				}
 				kubaiLineIconView(storeEntryIconName(entry), 14, 1.8, func(bool) s.Color {
@@ -2028,10 +1879,16 @@ func (w *SettingsWindow) renderStorePluginCard(rc *renderCtx, c *ui.Context, ent
 						s.Ellipsis("…"),
 						s.Dynamic(func() s.Attr { return s.TextColor(rc.sc().textPrimary) }),
 					)
-					if already {
-						renderPluginInstalledStatusBadge(rc, entry.ID, installedPlug.Enabled)
-					} else if entry.IsOfficial() {
+					if entry.IsOfficial() {
 						ui.Badge(i18n.T("settings.plugin.filterOfficial")).Style(kubaiCompactBadgeStyle(rc.sc, "brand"), s.Height(20), s.NoShrink(true))
+					}
+					if installedPlug != nil && hasPluginSettingsPage(installedPlug) {
+						pluginCardIconButton(rc, i18n.Tf("settings.plugin.settingsItem", map[string]any{"name": entry.Name}), "settings", func() {
+							if id := w.schemaPageID(installedPlug.Manifest.Identifier); id != "" {
+								w.searchQuery.Set("")
+								w.SelectPage(id)
+							}
+						})
 					}
 				})
 
@@ -2048,7 +1905,7 @@ func (w *SettingsWindow) renderStorePluginCard(rc *renderCtx, c *ui.Context, ent
 			})
 		})
 
-		// Zone 2 — Body: Description + optional capability tags + quiet borderless telemetry
+		// Description and repository metadata.
 		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Gap(8)).Children(func() {
 			ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(38)).Children(func() {
 				desc := strings.TrimSpace(entry.Description)
@@ -2069,17 +1926,6 @@ func (w *SettingsWindow) renderStorePluginCard(rc *renderCtx, c *ui.Context, ent
 				)
 			})
 
-			if len(entry.Capabilities) > 0 {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4), s.Wrap(true)).Children(func() {
-					for _, capName := range entry.Capabilities {
-						if strings.TrimSpace(capName) == "" {
-							continue
-						}
-						ui.Badge(capName).Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Height(19), s.FontSize(10.5))
-					}
-				})
-			}
-
 			// Compact borderless popularity & repository info strip
 			if entry.URL != "" || entry.Downloads != nil || entry.Stars != nil || entry.License != "" || entry.UpdatedAt != "" {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
@@ -2089,31 +1935,30 @@ func (w *SettingsWindow) renderStorePluginCard(rc *renderCtx, c *ui.Context, ent
 			}
 		})
 
-		// Zone 3 — Calm Footer: Subtle hairline + Compatibility tag left, Install/Installed right
+		pluginNote(rc, summary)
+		// Keep the footer quiet on compatible devices.
 		ui.Divider().Role(ui.RoleNone).Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
 			return s.Background(pluginHairlineBg(rc))
 		}))
 
 		ui.Row().Style(s.Width(s.Fill), s.MinHeight(24), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-				ui.Badge(pluginCategoryLabel(entry.EffectiveCategory())).Style(kubaiCompactBadgeStyle(rc.sc, ""), s.NoShrink(true))
-				if already && entry.IsOfficial() {
-					ui.Badge(i18n.T("settings.plugin.filterOfficial")).Style(kubaiCompactBadgeStyle(rc.sc, "brand"), s.NoShrink(true))
-				}
+				ui.Badge(pluginCategoryLabel(entry.EffectiveCategory())).Style(kubaiCompactBadgeStyle(rc.sc, ""), s.Height(20), s.NoShrink(true))
 				if installedPlug != nil && (installedPlug.EffectiveOrigin() == plugin.OriginLocal || installedPlug.EffectiveOrigin() == plugin.OriginDev) {
 					renderPluginOriginBadge(rc, installedPlug, true)
 				}
 				if already && update {
-					ui.Badge(i18n.T("common.update")).Style(kubaiCompactBadgeStyle(rc.sc, "brand"), s.NoShrink(true))
-				}
-				if label, tone := storeCompatibilityBadge(entry); label != "" {
-					ui.Badge(label).Style(kubaiCompactBadgeStyle(rc.sc, tone), s.NoShrink(true))
+					ui.Badge(i18n.T("common.update")).Style(kubaiCompactBadgeStyle(rc.sc, "brand"), s.Height(20), s.NoShrink(true))
 				}
 			})
 
-			ui.Box().Role(ui.RoleNone).Style(s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				kubaiLineIconView("chevron-right", 13.5, 1.85, func(bool) s.Color { return rc.sc().textMuted })
-			})
+			if already {
+				renderPluginInstalledStatusBadge(rc, entry.ID)
+			} else {
+				renderPluginCardInstallButton(rc, "Store Install "+entry.ID, nil, func() {
+					w.OpenPluginDialog(entry.ID)
+				})
+			}
 		})
 	})
 }
@@ -2535,24 +2380,15 @@ func pluginGridCardStyle(rc *renderCtx) s.Attr {
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Padding(14, 16, 12, 16),
-		s.Radius(12),
-		s.BorderWidth(1),
+		s.Radius(14),
+		s.BorderWidth(0),
 		s.Gap(9),
 		ui.Animate(settingsRowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := rc.sc()
-			if sc.dark {
-				return s.Of(
-					s.Background(sc.cardBg),
-					s.BorderColor(sc.cardBorder),
-					s.Hover(s.BorderColor(sc.wellHoverBorder)),
-				)
-			}
 			return s.Of(
 				s.Background(sc.cardBg),
-				s.BorderColor(sc.cardBorder),
-				s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: sc.shadow}),
-				s.Hover(s.BorderColor(sc.wellHoverBorder)),
+				s.Hover(s.Background(sc.tileSurface)),
 			)
 		}),
 	)

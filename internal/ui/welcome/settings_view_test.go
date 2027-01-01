@@ -128,7 +128,12 @@ func TestWelcomeInlineSettingsTwoLayerSidebarDesktop(t *testing.T) {
 			assertDIPNear(t, "settingsTitle.CenterY == home.CenterY", settingsPageTitle.Y+settingsPageTitle.H/2, homeTile.Y+homeTile.H/2, tol)
 			assertDIPNear(t, "settingsHeader.X", settingsHeader.X, SidebarRailWidth+studio.SidebarWidth, tol)
 			assertDIPNear(t, "settingsHeader.W", settingsHeader.W, 1080-SidebarRailWidth-studio.SidebarWidth, tol)
-			assertDIPNear(t, "settingsPageTitle.X", settingsPageTitle.X, SidebarRailWidth+studio.SidebarWidth+studio.ContentPadX, tol)
+			wantInnerRailX := SidebarRailWidth + studio.SidebarWidth + studio.ContentPadX + 18
+			assertDIPNear(t, "settingsPageTitle.X", settingsPageTitle.X, wantInnerRailX, tol)
+			sectionHeader := findUnclipped(t, tt, "Appearance & Language")
+			langIcon := findUnclipped(t, tt, "Row Icon Language")
+			assertDIPNear(t, "settingsSecHeader.X", sectionHeader.X, wantInnerRailX, tol)
+			assertDIPNear(t, "settingsLangIcon.X", langIcon.X, wantInnerRailX, tol)
 
 			// Layer 2 inner rail alignment: search icon and category icons align vertically.
 			searchIcon := findUnclipped(t, tt, "Settings Search Icon")
@@ -364,13 +369,16 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mgr, err := plugin.DiscoverManager(pluginsDir, plugin.InstanceOptions{IncludeStudio: true}, sourceplugin.NativeSources(cfg, t.TempDir())...)
+	mgr, err := plugin.DiscoverManager(pluginsDir, plugin.InstanceOptions{}, sourceplugin.NativeSources(cfg, t.TempDir())...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
 	const embyID = "io.beeplayer.source.emby"
 	store := sourceplugin.Store()
+	if _, err := store.InstallBundled(t.Context(), plugin.StudioID, mgr); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.InstallBundled(t.Context(), embyID, mgr); err != nil {
 		t.Fatal(err)
 	}
@@ -507,6 +515,20 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 			tt.Advance(250 * time.Millisecond)
 			tt.Frame()
 
+			checkBuiltins := func(mainLabel, studioLabel string) {
+				t.Helper()
+				main, hasMain := tt.Find(mainLabel)
+				_, hasBuiltins := tt.Find("Built-in Plugins Grid")
+				studio, hasStudio := tt.Find(studioLabel)
+				ftp, hasFTP := tt.Find("Installed Card io.beeplayer.source.ftp")
+				if !hasMain || hasBuiltins || !hasStudio || !hasFTP || !main.Contains(studio.Center()) || !main.Contains(ftp.Center()) {
+					t.Fatalf("expected built-in sources inside %s without a separate section, main=%v hasBuiltins=%v studio=%v ftp=%v", mainLabel, main, hasBuiltins, studio, ftp)
+				}
+				if tt.HasExactText("Installed Plugins") {
+					t.Fatal("unified plugin grid should not render a separate Installed Plugins section")
+				}
+			}
+			checkBuiltins("Plugin Store Grid", "Store Card "+plugin.StudioID)
 			if _, ok := tt.Find("Plugin Page Tabs"); ok {
 				t.Fatal("expected unified plugin category tabs without separate Plugin Page Tabs")
 			}
@@ -518,7 +540,7 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 				"Store Card " + embyID,
 				"Store Card io.beeplayer.source.jellyfin",
 				"Store Card io.beeplayer.source.plex",
-				"Installed Card " + plugin.StudioID,
+				"Store Card " + plugin.StudioID,
 				"Installed Card io.beeplayer.source.local",
 				"Protected Chrome Card",
 				"UI Slots Overrides Card",
@@ -545,16 +567,24 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 				}
 			}
 
-			// Switch to Installed tab: verifies Installed Plugins Grid, built-in plugins, and Local origin badge.
+			// Open the installed filter after refreshing the local package.
 			if err := mgr.SetInstallOrigin("example.plugin.ytdl", plugin.OriginLocal); err != nil {
 				t.Fatal(err)
 			}
 			sw.Plugins().RefreshInstalled()
+			tt.Frame()
+			if err := tt.Click("Filter Plugins"); err != nil {
+				t.Fatal(err)
+			}
+			if option, ok := tt.AccessByRole(ui.RoleListItem, "Local"); !ok || option.Offscreen {
+				t.Fatal("missing Local filter after refreshing the installed plugins")
+			}
 			if err := tt.Click("Installed"); err != nil {
-				t.Fatalf("click Installed tab: %v", err)
+				t.Fatalf("choose Installed filter: %v", err)
 			}
 			tt.Advance(250 * time.Millisecond)
 			tt.Frame()
+			checkBuiltins("Installed Plugins Grid", "Installed Card "+plugin.StudioID)
 
 			for _, label := range []string{
 				"Installed Plugins Grid",
@@ -563,9 +593,25 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 				"Installed Card io.beeplayer.source.local",
 			} {
 				if _, ok := tt.Find(label); !ok {
-					t.Fatalf("installed tab missing %q", label)
+					t.Fatalf("installed filter missing %q", label)
 				}
 			}
+			t.Run("user recognizes built-in sources by their own icons in Installed", func(t *testing.T) {
+				// Given a profile with built-in sources alongside downloaded plugins.
+				// When the user views the installed plugins in this theme.
+				// Then every built-in source card contains its plugin artwork.
+				for _, plug := range mgr.BuiltinPlugins() {
+					if !plug.EffectiveCategory().IsSource() {
+						continue
+					}
+					id := plug.Manifest.Identifier
+					card, _ := tt.Find("Installed Card " + id)
+					icon, ok := tt.Find("Plugin Icon " + id)
+					if !ok || !card.Contains(icon.Center()) || icon.W != 30 || icon.H != 30 {
+						t.Errorf("missing plugin artwork on %s: card=%v icon=%v", id, card, icon)
+					}
+				}
+			})
 			embyCard, hasEmby := tt.Find("Installed Card " + embyID)
 			onlineCard, hasOnline := tt.Find("Installed Card example.plugin.ytdl")
 			studioCard, hasStudio := tt.Find("Installed Card " + plugin.StudioID)
@@ -593,6 +639,16 @@ func TestWelcomeInlineSettingsUnifiedPluginsPage(t *testing.T) {
 				t.Fatalf("expected the first two installed cards to stack: emby=%+v online=%+v", embyCard, onlineCard)
 			}
 			assertDIPNear(t, "compact installed grid alignment", embyCard.X, onlineCard.X, 1)
+			if err := tt.Click("Search Plugin Store"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("io.beeplayer.source.ftp")
+			tt.Frame()
+			grid, haveGrid := tt.Find("Installed Plugins Grid")
+			ftp, haveFTP := tt.Find("Installed Card io.beeplayer.source.ftp")
+			if !haveGrid || !haveFTP || !grid.Contains(ftp.Center()) || tt.HasExactText("Built-in Plugins Grid") || tt.HasText("No matching plugins found") {
+				t.Fatal("a search matching only FTP should show it in the unified grid without a separate built-in section")
+			}
 			assertReactiveClean(t, tt)
 		})
 	}

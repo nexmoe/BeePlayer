@@ -11,6 +11,7 @@ import (
 	"github.com/kubai087/kubai-icons/packages/mygo/kubai"
 	"github.com/kubai087/kubai-icons/packages/mygo/line"
 	"github.com/nexmoe/BeePlayer/internal/config"
+	"github.com/nexmoe/BeePlayer/internal/ui/appearance"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -165,7 +166,8 @@ var (
 
 // Colors captures the Kubai Studio light and dark semantic color palette.
 type Colors struct {
-	Dark bool
+	Dark       bool
+	Appearance appearance.Style
 
 	Canvas        s.Color // --background
 	SidebarBg     s.Color // --sidebar
@@ -470,6 +472,19 @@ func LineFilledIconView(ic *line.Icon, size float32, strokeWidth float64, colorF
 	return LineIconVariantView(ic, line.Fill, size, strokeWidth, colorFn)
 }
 
+// themeLineIcon changes only the glyph, leaving a focused input or button
+// mounted while the skin changes.
+func themeLineIcon(colors func() Colors, ic *line.Icon, size float32, stroke float64, color func(bool) s.Color) {
+	ui.Dynamic(func() {
+		a := colors().Appearance
+		variant := line.Outline
+		if a.IconStyle == "filled" {
+			variant = line.Fill
+		}
+		LineIconVariantView(ic, variant, a.IconSize(size), stroke, color)
+	})
+}
+
 // LineIconVariantView renders a crisp Kubai line icon in the requested variant.
 func LineIconVariantView(ic *line.Icon, variant line.Variant, size float32, strokeWidth float64, colorFn func(dark bool) s.Color) ui.Element {
 	if ic == nil {
@@ -497,7 +512,6 @@ func InputStyle(colors func() Colors) s.Attr {
 		s.Radius(10),
 		s.BorderWidth(0),
 		s.FontSize(13),
-		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			bg, hover, active := PillSurfaceColors(sc)
@@ -508,6 +522,8 @@ func InputStyle(colors func() Colors) s.Attr {
 				s.CaretColor(sc.TextPrimary),
 				s.Hover(s.Background(hover)),
 				s.Focused(s.Background(active)),
+				sc.Appearance.Control("input", 36, 12, 10, 13),
+				ui.Animate(sc.Appearance.Transition(RowTransition)),
 			)
 		}),
 	)
@@ -535,7 +551,6 @@ func SelectStyle(colors func() Colors) s.Attr {
 		s.FontSize(13),
 		s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer),
-		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			bg, hover, active := PillSurfaceColors(sc)
@@ -544,6 +559,8 @@ func SelectStyle(colors func() Colors) s.Attr {
 				s.TextColor(sc.TextPrimary),
 				s.Hover(s.Background(hover)),
 				s.Focused(s.Background(active), s.Scale(1.03)),
+				sc.Appearance.Control("input", 36, 14, 18, 13),
+				ui.Animate(sc.Appearance.Transition(RowTransition)),
 			)
 		}),
 	)
@@ -562,7 +579,6 @@ func SecondaryBtnStyle(colors func() Colors) s.Attr {
 		s.FontWeight(s.Medium),
 		s.NoShrink(true),
 		s.Cursor(s.CursorPointer),
-		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			bg, hover, active := PillSurfaceColors(sc)
@@ -573,6 +589,8 @@ func SecondaryBtnStyle(colors func() Colors) s.Attr {
 				s.Pressed(s.Background(active)),
 				s.Focused(s.Background(active), s.Scale(1.03)),
 				s.Disabled(s.Opacity(0.42)),
+				sc.Appearance.Control("button", 34, 16, 17, 13),
+				ui.Animate(sc.Appearance.Transition(RowTransition)),
 			)
 		}),
 	)
@@ -591,7 +609,6 @@ func PrimaryBtnStyle(colors func() Colors) s.Attr {
 		s.FontWeight(s.Semibold),
 		s.NoShrink(true),
 		s.Cursor(s.CursorPointer),
-		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			return s.Of(
@@ -601,6 +618,8 @@ func PrimaryBtnStyle(colors func() Colors) s.Attr {
 				s.Pressed(s.Background(sc.PrimaryPressed)),
 				s.Focused(s.Background(sc.PrimaryHover), s.Scale(1.03)),
 				s.Disabled(s.Opacity(0.42)),
+				sc.Appearance.Control("button", 34, 18, 17, 13),
+				ui.Animate(sc.Appearance.Transition(RowTransition)),
 			)
 		}),
 	)
@@ -675,7 +694,6 @@ func GhostBtnStyle(colors func() Colors) s.Attr {
 		s.FontWeight(s.Medium),
 		s.NoShrink(true),
 		s.Cursor(s.CursorPointer),
-		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			_, hover, active := PillSurfaceColors(sc)
@@ -686,6 +704,8 @@ func GhostBtnStyle(colors func() Colors) s.Attr {
 				s.Pressed(s.Background(active), s.TextColor(sc.TextPrimary)),
 				s.Focused(s.Background(hover), s.TextColor(sc.TextPrimary), s.Scale(1.03)),
 				s.Disabled(s.Opacity(0.42)),
+				sc.Appearance.Control("button", 34, 14, 17, 13),
+				ui.Animate(sc.Appearance.Transition(RowTransition)),
 			)
 		}),
 	)
@@ -733,13 +753,13 @@ func PillBtnStyle(colors func() Colors, active func() bool) s.Attr {
 		s.FontSize(12.5),
 		s.FontWeight(s.Medium),
 		s.Cursor(s.CursorPointer),
-		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			if active != nil && active() {
 				return s.Of(
 					s.Background(sc.PrimaryBg),
 					s.TextColor(sc.PrimaryText),
+					ui.Animate(sc.Appearance.Transition(RowTransition)),
 				)
 			}
 			bg, hover, _ := PillSurfaceColors(sc)
@@ -748,6 +768,8 @@ func PillBtnStyle(colors func() Colors, active func() bool) s.Attr {
 				s.TextColor(sc.TextSecondary),
 				s.Hover(s.Background(hover), s.TextColor(sc.TextPrimary)),
 				s.Focused(s.Background(hover), s.TextColor(sc.TextPrimary), s.Scale(1.03)),
+				sc.Appearance.Control("button", 30, 12, 15, 12.5),
+				ui.Animate(sc.Appearance.Transition(RowTransition)),
 			)
 		}),
 	)

@@ -12,7 +12,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	beeui "github.com/nexmoe/BeePlayer/internal/ui"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
-	"github.com/nexmoe/BeePlayer/internal/ui/theme"
+	"github.com/nexmoe/BeePlayer/internal/ui/sidebar/chrome"
 )
 
 const playlistPluginMenuTimeout = 150 * time.Millisecond
@@ -73,8 +73,9 @@ func (c *Controller) cleanupPluginUI() {
 func (c *Controller) pluginRenderContext() pluginui.RenderContext {
 	_, _, onAction := c.pluginUIDeps()
 	return pluginui.RenderContext{
-		VisualStyle: pluginui.SurfaceStyleCinema,
-		OnAction:    onAction,
+		VisualStyle:   pluginui.SurfaceStyleCinema,
+		CinemaPalette: c.playerPalette,
+		OnAction:      onAction,
 	}
 }
 
@@ -183,20 +184,6 @@ func (c *Controller) resolveTopLevelPluginTabsTracked() []pluginui.SlotMutation 
 	return out
 }
 
-func resolveSidebarPluginIcon(name string) *ui.SVG {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return sbIcon("plugins")
-	}
-	if _, ok := sbIconCtors[name]; ok {
-		return sbIcon(name)
-	}
-	if theme.HasIcon(name) {
-		return theme.Icon(name)
-	}
-	return sbIcon("plugins")
-}
-
 // renderCustomPluginTabPane renders the body for a top-level main.sidebar.tabs plugin tab
 // using Mode A SDUI or an attached Mode B WebView.
 func (c *Controller) renderCustomPluginTabPane() {
@@ -208,7 +195,7 @@ func (c *Controller) renderCustomPluginTabPane() {
 				_ = c.webViewRev.Get()
 				tabs := c.resolveTopLevelPluginTabsTracked()
 				activeKey := c.activeCustomTab.Get()
-				tk := c.tokensTracked()
+				tk := chrome.Cinema
 
 				var activeMut *pluginui.SlotMutation
 				for i := range tabs {
@@ -265,14 +252,32 @@ func (c *Controller) renderCustomPluginTabPane() {
 					if surfID == "" {
 						surfID = activeMut.ID
 					}
-					surf := sduiStore.GetOrCreate(activeMut.PluginID, surfID)
+					// A player entry may mount after the tab is first selected.
+					// Fall back to a global contribution until a local tree arrives.
+					var surf *pluginui.SDUISurface
+					ctx := c.pluginRenderContext()
+					if c.core != nil {
+						local := sduiStore.GetOrCreate(activeMut.PluginID, pluginui.PlayerSidebarID(surfID, c.core.Label()))
+						if local.VersionSignal().Get() > 0 {
+							surf = local
+							if dispatch := ctx.OnAction; dispatch != nil {
+								ctx.OnAction = func(ev pluginui.ActionEvent) {
+									ev.SurfaceID = surfID
+									dispatch(ev)
+								}
+							}
+						}
+					}
+					if surf == nil {
+						surf = sduiStore.GetOrCreate(activeMut.PluginID, surfID)
+					}
 					ui.ScrollView().
 						Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).
 						Children(func() {
 							ui.Column().
 								Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(10), s.Align(s.Stretch)).
 								Children(func() {
-									pluginui.RenderSDUI(surf, c.pluginRenderContext())
+									pluginui.RenderSDUI(surf, ctx)
 								})
 						})
 					return
@@ -281,7 +286,7 @@ func (c *Controller) renderCustomPluginTabPane() {
 				ui.Column().
 					Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(24), s.Gap(8)).
 					Children(func() {
-						ui.Text(activeMut.Surface.Title).Style(s.FontSize(13), s.TextColor(tk.textSecondary))
+						ui.Text(activeMut.Surface.Title).Style(s.FontSize(13), s.TextColor(tk.TextSecondary))
 					})
 			})
 		})

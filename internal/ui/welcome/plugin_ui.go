@@ -219,7 +219,7 @@ func (w *WelcomeWindow) NavigatePluginRoute(route string) {
 	if clean == "" {
 		return
 	}
-	w.detailID.Set("")
+	w.clearDetail()
 	w.closeRematchDialog()
 	w.searchQuery.Set("")
 	w.pluginRouteStack.Set([]string{clean})
@@ -240,7 +240,7 @@ func (w *WelcomeWindow) PushPluginRoute(route string) {
 		}
 	}
 	if len(cur) > 0 && cur[len(cur)-1] == clean {
-		w.detailID.Set("")
+		w.clearDetail()
 		w.closeRematchDialog()
 		w.searchQuery.Set("")
 		w.selectedNav.Set(PluginNavID(clean))
@@ -248,7 +248,7 @@ func (w *WelcomeWindow) PushPluginRoute(route string) {
 		return
 	}
 	cur = append(cur, clean)
-	w.detailID.Set("")
+	w.clearDetail()
 	w.closeRematchDialog()
 	w.searchQuery.Set("")
 	w.pluginRouteStack.Set(cur)
@@ -303,6 +303,37 @@ func (w *WelcomeWindow) emitPluginAction(pluginID, surfaceID, action string, pay
 	})
 }
 
+// Use the same toolbar menu and focus binding as Edit/Remove on every screen.
+// Only expose opaque source IDs. Paths, endpoints and credentials stay with the host.
+func (w *WelcomeWindow) appendPluginBrowserActions(menu *studio.MenuBuilder, sourceID string) {
+	slots := w.pluginSlots()
+	if slots == nil {
+		return
+	}
+	var payload map[string]any
+	if sourceID != "" && len(sourceID) <= 128 && strings.Trim(sourceID, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == "" {
+		payload = map[string]any{"sourceId": sourceID}
+	}
+	first := true
+	for _, item := range slots.ResolveSlot(pluginui.SlotWelcomeBrowserActions, nil, w.slotEvalCtx()).Items {
+		if item.Mutation == nil {
+			continue
+		}
+		m := *item.Mutation
+		if first {
+			menu.Separator()
+			first = false
+		}
+		menu.Item(firstNonEmptyStr(m.Surface.Title, m.ID), false, func() {
+			if m.Surface.Action == "" && m.Surface.Route != "" {
+				w.NavigatePluginRoute(m.Surface.Route)
+				return
+			}
+			w.emitPluginAction(m.PluginID, firstNonEmptyStr(m.Surface.SurfaceID, pluginui.SlotWelcomeBrowserActions), firstNonEmptyStr(m.Surface.Action, m.ID), payload)
+		})
+	}
+}
+
 func (w *WelcomeWindow) slotEvalCtx() map[string]any {
 	return map[string]any{
 		"window":     "welcome",
@@ -348,7 +379,7 @@ func studioColorsToUITheme(sc studio.Colors) *ui.Theme {
 	cp.Focus = sc.Ring.Alpha(0.65)
 	cp.Inverse = sc.PrimaryBg
 	cp.InverseText = sc.PrimaryText
-	return &cp
+	return sc.Appearance.Theme(&cp)
 }
 
 func (w *WelcomeWindow) effectiveThemeSnapshot(pref config.Theme, osDark bool, style pluginui.SurfaceVisualStyle) pluginui.ThemeSnapshot {
@@ -635,7 +666,7 @@ func (w *WelcomeWindow) renderPluginPageView(_ context.Context, activeRoute stri
 			s.Width(s.Fill),
 			s.Gap(16),
 			s.Dynamic(func() s.Attr {
-				return s.Padding(PagePadTop, effectivePagePadRight(), PagePadBottom+nativeDockScrollBottomInset(), effectivePagePadLeft())
+				return s.Padding(PagePadTop, effectivePagePadRight(), w.pageBottomPadding(), effectivePagePadLeft())
 			}),
 		).Children(func() {
 		ui.Dynamic(func() {
@@ -705,7 +736,7 @@ func (w *WelcomeWindow) renderPluginPageView(_ context.Context, activeRoute stri
 				Label:        "Plugin Page Empty Card",
 				Style:        s.MinHeight(s.Percent(100)),
 				Illustration: emptystate.PluginsIllustration(),
-				Title:        welcomeText("Plugin Page", "插件页面"),
+				Title:        i18n.T("welcome.plugin.page"),
 				Description:  activeRoute,
 				Colors:       studio.EmptyStatePalette(colors),
 			})

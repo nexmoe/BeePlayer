@@ -2,6 +2,7 @@ package settings
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"slices"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/config"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
+	"github.com/nexmoe/BeePlayer/internal/library"
+	"github.com/nexmoe/BeePlayer/internal/ui/appearance"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 )
@@ -49,7 +52,8 @@ const (
 
 // kubaiColors captures the exact icons.kubai.design light and dark studio palette.
 type kubaiColors struct {
-	dark bool
+	dark       bool
+	appearance appearance.Style
 
 	canvas        s.Color // --background
 	sidebarBg     s.Color // --sidebar
@@ -99,6 +103,7 @@ type kubaiColors struct {
 func fromStudioColors(c studio.Colors) kubaiColors {
 	return kubaiColors{
 		dark:            c.Dark,
+		appearance:      c.Appearance,
 		canvas:          c.Canvas,
 		sidebarBg:       c.SidebarBg,
 		sidebarBorder:   c.SidebarBorder,
@@ -143,6 +148,7 @@ func settingsEmptyStatePalette(colors func() kubaiColors) func() emptystate.Colo
 func toStudioColors(c kubaiColors) studio.Colors {
 	return studio.Colors{
 		Dark:            c.dark,
+		Appearance:      c.appearance,
 		Canvas:          c.canvas,
 		SidebarBg:       c.sidebarBg,
 		SidebarBorder:   c.sidebarBorder,
@@ -199,6 +205,13 @@ func resolveKubaiTheme(pref config.Theme, systemDark bool) *ui.Theme {
 	return studio.ResolveTheme(pref, systemDark)
 }
 
+func settingsControlStyle(colors func() kubaiColors, component string, height, paddingX, radius, fontSize float32) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		style := colors().appearance
+		return s.Of(style.Control(component, height, paddingX, radius, fontSize), ui.Animate(style.Transition(settingsRowTransition)))
+	})
+}
+
 // kubaiInputStyle styles native ui.TextInput with Welcome's borderless frosted input well.
 func kubaiInputStyle(colors func() kubaiColors) s.Attr {
 	return s.Of(
@@ -226,6 +239,7 @@ func kubaiInputStyle(colors func() kubaiColors) s.Attr {
 				s.Focused(s.Background(s.RGBA(15, 23, 42, 0.11))),
 			)
 		}),
+		settingsControlStyle(colors, "input", 34, 12, 10, 13),
 	)
 }
 
@@ -261,12 +275,7 @@ func kubaiSearchStyle(colors func() kubaiColors) s.Attr {
 
 // kubaiSelectStyle styles a Select control with the unified borderless tvOS frosted pill look.
 func kubaiSelectStyle(colors func() kubaiColors) s.Attr {
-	return studio.SelectStyle(func() studio.Colors {
-		if colors().dark {
-			return studio.DarkColors
-		}
-		return studio.LightColors
-	})
+	return studio.SelectStyle(func() studio.Colors { return toStudioColors(colors()) })
 }
 
 // kubaiSecondaryBtnStyle styles native ui.Button with Welcome's borderless quiet frosted pill.
@@ -298,6 +307,7 @@ func kubaiSecondaryBtnStyle(colors func() kubaiColors) s.Attr {
 				s.Pressed(s.Background(s.RGBA(0, 0, 0, 0.15))),
 			)
 		}),
+		settingsControlStyle(colors, "button", 32, 14, 16, 12.5),
 	)
 }
 
@@ -322,6 +332,7 @@ func kubaiPrimaryBtnStyle(colors func() kubaiColors) s.Attr {
 				s.Pressed(s.Background(sc.primaryPressed)),
 			)
 		}),
+		settingsControlStyle(colors, "button", 32, 15, 16, 12.5),
 	)
 }
 
@@ -424,15 +435,16 @@ func kubaiSegmentItemStyle(colors func() kubaiColors) s.Attr {
 
 // SearchEntry carries full-text search metadata for a settings item across all pages.
 type SearchEntry struct {
-	PageID      string
-	PageTitle   string
-	PageIcon    string
-	SectionID   string
-	Section     string
-	Title       string
-	Description string
-	Keywords    []string
-	PrefKey     config.Key
+	PageID        string
+	PageTitle     string
+	PageIcon      string
+	PageIconImage image.Image
+	SectionID     string
+	Section       string
+	Title         string
+	Description   string
+	Keywords      []string
+	PrefKey       config.Key
 }
 
 // SearchIndex indexes all SearchEntry records across every settings page.
@@ -466,15 +478,16 @@ func (idx *SearchIndex) collectItem(p *Page, sec *Section, item *Item) {
 	}
 	if item.Title != "" || item.Description != "" || len(item.Keywords) > 0 || item.PrefKey != "" {
 		idx.entries = append(idx.entries, SearchEntry{
-			PageID:      p.ID,
-			PageTitle:   p.Title,
-			PageIcon:    p.Icon,
-			SectionID:   sec.ID,
-			Section:     sec.Title,
-			Title:       item.Title,
-			Description: item.Description,
-			Keywords:    slices.Clone(item.Keywords),
-			PrefKey:     item.PrefKey,
+			PageID:        p.ID,
+			PageTitle:     p.Title,
+			PageIcon:      p.Icon,
+			PageIconImage: p.IconImage,
+			SectionID:     sec.ID,
+			Section:       sec.Title,
+			Title:         item.Title,
+			Description:   item.Description,
+			Keywords:      slices.Clone(item.Keywords),
+			PrefKey:       item.PrefKey,
 		})
 	}
 	for _, child := range item.Children {
@@ -490,6 +503,10 @@ func (idx *SearchIndex) Entries() []SearchEntry {
 // Search matches all whitespace-separated query tokens case-insensitively against
 // title, description, section, page title, keywords, and preference key.
 func (idx *SearchIndex) Search(query string) []SearchEntry {
+	return idx.search(query, "")
+}
+
+func (idx *SearchIndex) search(query, pinyin string) []SearchEntry {
 	tokens := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
 	if len(tokens) == 0 {
 		return nil
@@ -529,6 +546,15 @@ func (idx *SearchIndex) Search(query string) []SearchEntry {
 				score += 15
 			default:
 				score += 10
+			}
+		}
+		if pinyin != "" {
+			full, initials := library.PinyinKeys(e.Title)
+			switch {
+			case full == pinyin || initials == pinyin:
+				ok, score = true, max(score, 100)
+			case strings.HasPrefix(full, pinyin) || strings.HasPrefix(initials, pinyin):
+				ok, score = true, max(score, 60)
 			}
 		}
 		if ok {
@@ -580,6 +606,7 @@ type Page struct {
 	ID              string
 	Title           string
 	Icon            string
+	IconImage       image.Image
 	Group           string
 	ShowSubSections bool
 	Sections        []*Section
@@ -616,6 +643,7 @@ type Item struct {
 	IsCardBreak bool
 	DesktopOnly bool
 	fullWidth   bool
+	inlineTV    bool
 	Render      func(rc *renderCtx)
 }
 
@@ -638,6 +666,12 @@ func (it *Item) WithIcon(icon string) *Item {
 // instead of indenting to align with the row's text rail.
 func (it *Item) WithFullWidth() *Item {
 	it.fullWidth = true
+	return it
+}
+
+// inlineOnTV exposes this group's fields in the page's focus order.
+func (it *Item) inlineOnTV() *Item {
+	it.inlineTV = true
 	return it
 }
 
@@ -702,6 +736,7 @@ func CardBreak() *Item {
 }
 
 type renderCtx struct {
+	tvControl     studio.TVControls
 	colors        func() kubaiColors
 	highlightKey  *ui.Signal[string]
 	disabled      func() bool
@@ -712,6 +747,24 @@ type renderCtx struct {
 	embedded      bool
 	indent        bool
 	iconColumn    bool
+}
+
+func (rc *renderCtx) registerTV(key string, el ui.Element, activate func()) {
+	if rc == nil || !rc.embedded || rc.tvControl.Register == nil || activate == nil {
+		return
+	}
+	rc.focusSearchHit(key, el)
+	rc.tvControl.Register("setting:"+key, el, func() {
+		if rc.disabled == nil || !rc.disabled() {
+			activate()
+		}
+	})
+}
+
+func (rc *renderCtx) focusSearchHit(key string, el ui.Element) {
+	if rc.highlightKey != nil && key != "" && rc.highlightKey.Peek() == key {
+		el.AutoFocus(ui.FocusOptions{FocusVisible: true})
+	}
 }
 
 func (rc *renderCtx) isCompact() bool {
@@ -754,10 +807,7 @@ func (rc *renderCtx) sc() kubaiColors {
 }
 
 func (rc *renderCtx) studioColors() studio.Colors {
-	if rc.sc().dark {
-		return studio.DarkColors
-	}
-	return studio.LightColors
+	return toStudioColors(rc.sc())
 }
 
 func (rc *renderCtx) bigScreenPillFocusAttr() s.Attr {
@@ -785,6 +835,7 @@ func settingsSelectBgAttr(rc *renderCtx) s.Attr {
 			s.Hover(s.Background(hover)),
 			s.Pressed(s.Background(active)),
 			s.Focused(s.Background(active)),
+			sc.appearance.Control("input", 38, 14, 19, 13.5),
 			rc.bigScreenPillFocusAttr(),
 		)
 	})
@@ -836,7 +887,7 @@ func settingsSegmented(rc *renderCtx, selected *ui.Signal[int], labels ...string
 	return studio.Segmented(selected, labels, rc.studioColors)
 }
 
-func settingsSlider(rc *renderCtx, value *ui.Signal[float64], minVal, maxVal, step float64) ui.Element {
+func settingsSlider(rc *renderCtx, key config.Key, value *ui.Signal[float64], minVal, maxVal, step float64) ui.Element {
 	var sl ui.Element
 	if step > 0 {
 		sl = studio.Slider(value, minVal, maxVal, rc.studioColors, ui.SliderOptions{Step: step})
@@ -861,22 +912,36 @@ func settingsSlider(rc *renderCtx, value *ui.Signal[float64], minVal, maxVal, st
 			effStep = 1
 		}
 	}
-	sl.OnKey(func(ev ui.KeyEvent) bool {
-		if rc != nil && rc.disabled != nil && rc.disabled() {
+	stepBy := func(delta int) bool {
+		before := value.Peek()
+		next := min(maxVal, max(minVal, before+float64(delta)*effStep))
+		if next == before {
 			return false
 		}
-		switch ev.Key {
-		case ui.KeyLeft:
-			next := max(minVal, value.Peek()-effStep)
-			value.Set(next)
+		value.Set(next)
+		return true
+	}
+	if rc != nil && rc.embedded && rc.tvControl.RegisterSlider != nil {
+		rc.tvControl.RegisterSlider("setting:"+string(key), sl, func(delta int) bool {
+			return (rc.disabled == nil || !ui.Untrack(rc.disabled)) && stepBy(delta)
+		})
+		rc.focusSearchHit(string(key), sl)
+	} else {
+		sl.OnKey(func(ev ui.KeyEvent) bool {
+			if rc != nil && rc.disabled != nil && rc.disabled() {
+				return false
+			}
+			switch ev.Key {
+			case ui.KeyLeft:
+				stepBy(-1)
+			case ui.KeyRight:
+				stepBy(1)
+			default:
+				return false
+			}
 			return true
-		case ui.KeyRight:
-			next := min(maxVal, value.Peek()+effStep)
-			value.Set(next)
-			return true
-		}
-		return false
-	})
+		})
+	}
 	return sl
 }
 
@@ -1146,6 +1211,7 @@ func SwitchRow(cfg *config.Store, key config.Key, title, desc string, keywords .
 		)
 		renderCompactInlineRowShell(rc, it.Icon, title, desc, key, func() {
 			sw := settingsSwitch(rc, sig, "").Label(title)
+			rc.registerTV(string(key), sw, func() { sig.Set(!sig.Peek()) })
 			if rc.disabled != nil {
 				sw.Disabled(rc.disabled)
 			}
@@ -1254,7 +1320,15 @@ func renderSelectOrDrawerRow(
 	}
 	if !rc.isCompact() {
 		renderRowShell(rc, icon, title, desc, key, func() {
-			sel := settingsSelectNamed(rc, sig, values, labelFor).Label(title)
+			var sel *studio.SelectElement
+			if rc.tvControl.Register != nil {
+				open := ui.NewSignal(false)
+				sel = studio.SelectNamed(sig, values, labelFor, rc.studioColors, studio.WithSelectOpen(open), studio.WithSelectTV(rc.tvControl)).Label(title)
+				sel.Style(settingsSelectBgAttr(rc))
+				rc.registerTV(string(key), sel.Element(), func() { open.Set(true) })
+			} else {
+				sel = settingsSelectNamed(rc, sig, values, labelFor).Label(title)
+			}
 			sel.Style(s.MinWidth(desktopMinW), s.MaxWidth(desktopMaxW))
 			if rc.disabled != nil {
 				sel.Disabled(rc.disabled)
@@ -1532,7 +1606,7 @@ func scaledIntRow(cfg *config.Store, key config.Key, title, desc string, minVal,
 			RenderBody: func(rc *renderCtx, _ func()) {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 					num := ui.NumberInput(draft, float64(minVal), float64(maxVal), float64(step)).
-						Label(title + " Input").
+						Label(title+" Input").
 						Style(s.Grow(1), s.Height(38), s.MinHeight(38), s.FontFeatures("tnum"))
 					if rc.disabled != nil {
 						num.Disabled(rc.disabled)
@@ -1594,7 +1668,7 @@ func FloatRow(cfg *config.Store, key config.Key, title, desc string, minVal, max
 			RenderBody: func(rc *renderCtx, _ func()) {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 					num := ui.NumberInput(draft, minVal, maxVal, step, ui.NumberInputOptions{KeepPrecision: true}).
-						Label(title + " Input").
+						Label(title+" Input").
 						Style(s.Grow(1), s.Height(38), s.MinHeight(38), s.FontFeatures("tnum"))
 					if rc.disabled != nil {
 						num.Disabled(rc.disabled)
@@ -1634,9 +1708,8 @@ func StringRow(cfg *config.Store, key config.Key, title, desc, placeholder strin
 			func(v string) { _ = cfg.Set(key, v) },
 		)
 		renderRowShell(rc, it.Icon, title, desc, key, func() {
-			inp := ui.TextInput(sig).
-				Placeholder(placeholder).
-				Label(title)
+			inp := ui.TextInput(sig).Placeholder(placeholder)
+			inp.Label(title)
 			if rc.isCompact() {
 				inp.Style(s.Width(s.Fill), s.MinWidth(0), kubaiInputStyle(rc.sc), s.Height(38), s.MinHeight(38))
 			} else {
@@ -1644,6 +1717,13 @@ func StringRow(cfg *config.Store, key config.Key, title, desc, placeholder strin
 			}
 			if rc.disabled != nil {
 				inp.Disabled(rc.disabled)
+			}
+			if rc.embedded && rc.tvControl.RegisterInput != nil {
+				rc.focusSearchHit(string(key), inp.Element)
+				rc.tvControl.RegisterInput("setting:"+string(key), inp, sig, false)
+				tk := studio.BigScreenLayoutTokens(0)
+				inp.Style(s.Height(tk.Chrome.TabPillHeight), s.MinHeight(tk.Chrome.TabPillHeight),
+					s.FontSize(tk.Type.Body), s.Dynamic(rc.bigScreenPillFocusAttr))
 			}
 		})
 	}
@@ -1683,7 +1763,7 @@ func SliderRow(cfg *config.Store, key config.Key, title, desc string, minVal, ma
 				}
 				return fmt.Sprintf("%.1f", v)
 			}).Style(kubaiBadgeStyle(rc.sc, ""), s.MinWidth(34), s.NoShrink(true))
-			sl := settingsSlider(rc, sig, minVal, maxVal, step)
+			sl := settingsSlider(rc, key, sig, minVal, maxVal, step)
 			if rc.isCompact() {
 				sl.Label(title).Style(s.Grow(1), s.MinWidth(0))
 			} else {
@@ -1797,6 +1877,7 @@ func ActionRow(title, desc, buttonLabel string, danger bool, onClick func(), key
 					onClick()
 				}
 			})
+			rc.registerTV("action:"+title, btn, onClick)
 			compactBtnAttr := s.Attr{}
 			if rc.isCompact() {
 				compactBtnAttr = s.Of(s.Height(32), s.MinHeight(32), s.Padding(0, 12))
@@ -1937,16 +2018,16 @@ type ModalEditRowOptions struct {
 	Icon                string
 	PrefKey             config.Key
 	Keywords            []string
-	ButtonLabel         string                        // Defaults to localized "Edit"
-	ButtonAriaLabel     string                        // Optional accessible label for the trigger button
-	Summary             func() string                 // Optional inline summary text shown before the edit button
-	Badge               func() (text, tone string)    // Optional inline status badge shown before the edit button
-	DialogLabel         string                        // Accessible label for the dialog/drawer panel
-	DialogTitle         string                        // Defaults to Title
-	DialogSubtitle      string                        // Defaults to Description
-	DialogWidth         float32                       // Defaults to 440
-	OnOpen              func()                        // Called immediately before opening the dialog/drawer
-	OnClose             func()                        // Optional custom close hook (dialog still closes)
+	ButtonLabel         string                     // Defaults to localized "Edit"
+	ButtonAriaLabel     string                     // Optional accessible label for the trigger button
+	Summary             func() string              // Optional inline summary text shown before the edit button
+	Badge               func() (text, tone string) // Optional inline status badge shown before the edit button
+	DialogLabel         string                     // Accessible label for the dialog/drawer panel
+	DialogTitle         string                     // Defaults to Title
+	DialogSubtitle      string                     // Defaults to Description
+	DialogWidth         float32                    // Defaults to 440
+	OnOpen              func()                     // Called immediately before opening the dialog/drawer
+	OnClose             func()                     // Optional custom close hook (dialog still closes)
 	RenderBody          func(rc *renderCtx, close func())
 	RenderFooterLeading func(rc *renderCtx, close func())
 	RenderFooter        func(rc *renderCtx, close func())
@@ -2212,6 +2293,8 @@ func (rc *renderCtx) rowMinHeight() float32 {
 	}
 	if rc.isBigScreen() {
 		minH = max(minH, SettingsTVMetrics(true, 0, 0).RowMinHeight)
+	} else {
+		minH = max(44, rc.sc().appearance.Height(minH))
 	}
 	return minH
 }
@@ -2229,6 +2312,9 @@ func (rc *renderCtx) rowPadY() float32 {
 	}
 	if rc.isBigScreen() {
 		pad = max(pad, SettingsTVMetrics(true, 0, 0).RowPadV)
+	} else {
+		style := rc.sc().appearance
+		pad = style.Spacing(style.Height(pad))
 	}
 	return pad
 }
@@ -2266,7 +2352,9 @@ func renderSettingsRowLabel(rc *renderCtx, icon, title string, desc func() strin
 			} else if rc.indent {
 				titleSize = 12.5
 			}
-			return s.Of(s.FontSize(titleSize), s.FontWeight(weight), s.TextColor(rc.sc().textPrimary))
+			sc := rc.sc()
+			return s.Of(s.FontSize(titleSize), s.FontWeight(weight), sc.appearance.Typography(titleSize),
+				s.TextColor(sc.appearance.Foreground("card", sc.textPrimary)))
 		}))
 		if desc != nil {
 			ui.Show(func() bool { return desc() != "" }, func() {
@@ -2278,7 +2366,9 @@ func renderSettingsRowLabel(rc *renderCtx, icon, title string, desc func() strin
 					if rc.isBigScreen() {
 						descSize = SettingsTVMetrics(true, 0, 0).DescFontSize
 					}
-					return s.Of(s.FontSize(descSize), s.TextColor(rc.sc().textSecondary))
+					sc := rc.sc()
+					return s.Of(s.FontSize(descSize), sc.appearance.Typography(descSize),
+						s.TextColor(sc.appearance.Foreground("card", sc.textSecondary)))
 				}))
 			})
 		}

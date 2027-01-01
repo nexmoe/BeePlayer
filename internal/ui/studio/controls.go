@@ -140,7 +140,7 @@ func Checkbox(checked *ui.Signal[bool], label string, colors func() Colors) ui.E
 				}),
 			).Children(func() {
 			ui.Show(checked.Get, func() {
-				LineIconView(line.Check(), 13, 2.4, func(bool) s.Color { return s.Hex("#FFFFFF") })
+				themeLineIcon(colors, line.Check(), 13, 2.4, func(bool) s.Color { return s.Hex("#FFFFFF") })
 			})
 		})
 
@@ -777,6 +777,18 @@ func Slider[L, H ui.FloatValue](
 	return sl
 }
 
+// Reserve room for the leading search and trailing clear icons even when a
+// plugin removes all input padding.
+func searchAppearance(sc Colors, height, fontSize, left float32) s.Attr {
+	a := sc.Appearance
+	return s.Of(
+		a.Control("input", height, 12, height/2, fontSize),
+		s.PaddingLeft(max(left, a.Padding("input", 12))),
+		s.PaddingRight(max(30, a.Padding("input", 12))),
+		ui.Animate(a.Transition(RowTransition)),
+	)
+}
+
 // SearchInput renders BeePlayer's unified borderless frosted pill search field
 // backed by MyGo's ui.TextInputBase, with leading search icon and auto clear button.
 func SearchInput(value *ui.Signal[string], colors func() Colors) *ui.TextInputElement {
@@ -802,7 +814,6 @@ func SearchInput(value *ui.Signal[string], colors func() Colors) *ui.TextInputEl
 		s.Radius(19),
 		s.BorderWidth(0),
 		s.FontSize(13.5),
-		ui.Animate(RowTransition),
 		s.Dynamic(func() s.Attr {
 			sc := colors()
 			bg := s.RGBA(15, 23, 42, 0.055)
@@ -825,6 +836,7 @@ func SearchInput(value *ui.Signal[string], colors func() Colors) *ui.TextInputEl
 				s.TextColor(sc.TextPrimary),
 				s.Hover(s.Background(hoverBg)),
 				s.Focused(s.Background(focusBg)),
+				searchAppearance(sc, 38, 13.5, 36),
 			)
 		}),
 	)
@@ -842,7 +854,7 @@ func SearchInput(value *ui.Signal[string], colors func() Colors) *ui.TextInputEl
 				s.Align(s.Center),
 				s.Justify(s.Center),
 			).Children(func() {
-			LineIconView(line.Search(), 14, 1.85, func(dark bool) s.Color {
+			themeLineIcon(colors, line.Search(), 14, 1.85, func(dark bool) s.Color {
 				if strings.TrimSpace(value.Get()) != "" {
 					return colors().Brand
 				}
@@ -873,7 +885,7 @@ func SearchInput(value *ui.Signal[string], colors func() Colors) *ui.TextInputEl
 						s.Cursor(s.CursorPointer),
 						s.Dynamic(func() s.Attr { return s.Hover(s.Background(colors().HoverBg)) }),
 					).Children(func() {
-					LineIconView(line.X(), 12, 1.85, SubtleIconColor)
+					themeLineIcon(colors, line.X(), 12, 1.85, SubtleIconColor)
 				})
 			})
 		})
@@ -932,6 +944,7 @@ func Button(label string, variant ButtonVariant, colors func() Colors, onClick f
 			Style(
 				s.FontSize(13),
 				s.FontWeight(fontWeight),
+				s.Dynamic(func() s.Attr { return colors().Appearance.Typography(13) }),
 				s.SingleLine(true),
 			)
 	})

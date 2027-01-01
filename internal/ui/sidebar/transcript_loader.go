@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/nexmoe/BeePlayer/internal/ffmpeg"
 	"github.com/nexmoe/BeePlayer/internal/model"
@@ -19,8 +20,9 @@ import (
 )
 
 const (
-	maxTranscriptFileBytes = 16 << 20
-	maxTranscriptCacheSize = 32
+	maxTranscriptFileBytes  = 16 << 20
+	maxTranscriptCacheSize  = 32
+	maxTranscriptCacheBytes = 8 << 20
 )
 
 var transcriptHTTPClient = &http.Client{
@@ -39,17 +41,19 @@ type transcriptCacheKey struct {
 }
 
 type transcriptCacheEntry struct {
-	cues []subtitle.Cue
-	err  error
+	cues  []subtitle.Cue
+	err   error
+	bytes int
 }
 
 type transcriptLoader struct {
-	mu      sync.Mutex
-	ff      *ffmpeg.Controller
-	cache   map[transcriptCacheKey]transcriptCacheEntry
-	order   []transcriptCacheKey
-	client  *http.Client
-	customF func(ctx context.Context, mediaURL string, track model.Track, subTracks []model.Track, codepage string, preferredLangs []string) ([]subtitle.Cue, error)
+	mu         sync.Mutex
+	ff         *ffmpeg.Controller
+	cache      map[transcriptCacheKey]transcriptCacheEntry
+	order      []transcriptCacheKey
+	cacheBytes int
+	client     *http.Client
+	customF    func(ctx context.Context, mediaURL string, track model.Track, subTracks []model.Track, codepage string, preferredLangs []string) ([]subtitle.Cue, error)
 }
 
 func newTranscriptLoader(ff *ffmpeg.Controller) *transcriptLoader {
@@ -122,16 +126,35 @@ func (l *transcriptLoader) load(
 	}
 
 	if ctx.Err() == nil && (err == nil || err == subtitle.ErrBitmapSubtitle) {
+		size := cap(cues)*int(unsafe.Sizeof(subtitle.Cue{})) + len(key.mediaURL) + len(key.externalFilename)
+		for _, cue := range cues {
+			size += len(cue.ID) + len(cue.Speaker) + len(cue.Text)
+		}
 		l.mu.Lock()
-		if _, exists := l.cache[key]; !exists {
-			if len(l.order) >= maxTranscriptCacheSize {
+		if previous, exists := l.cache[key]; exists {
+			l.cacheBytes -= previous.bytes
+			for i, cached := range l.order {
+				if cached == key {
+					copy(l.order[i:], l.order[i+1:])
+					l.order[len(l.order)-1] = transcriptCacheKey{}
+					l.order = l.order[:len(l.order)-1]
+					break
+				}
+			}
+			delete(l.cache, key)
+		}
+		if size <= maxTranscriptCacheBytes {
+			for len(l.order) >= maxTranscriptCacheSize || l.cacheBytes+size > maxTranscriptCacheBytes {
 				evict := l.order[0]
+				l.order[0] = transcriptCacheKey{}
 				l.order = l.order[1:]
+				l.cacheBytes -= l.cache[evict].bytes
 				delete(l.cache, evict)
 			}
 			l.order = append(l.order, key)
+			l.cache[key] = transcriptCacheEntry{cues: cues, err: err, bytes: size}
+			l.cacheBytes += size
 		}
-		l.cache[key] = transcriptCacheEntry{cues: cues, err: err}
 		l.mu.Unlock()
 	}
 	return cues, err
@@ -146,12 +169,16 @@ func (l *transcriptLoader) loadUncached(
 	codepage string,
 	preferredLangs []string,
 ) ([]subtitle.Cue, error) {
+	return loadTranscriptTrack(ctx, l.client, ff, mediaURL, track, embeddedSubtitleSelector(track, subTracks), codepage, preferredLangs)
+}
+
+func loadTranscriptTrack(ctx context.Context, client *http.Client, ff *ffmpeg.Controller, mediaURL string, track model.Track, selector, codepage string, preferredLangs []string) ([]subtitle.Cue, error) {
 	if !subtitle.IsTextSubtitleCodec(track.Codec) {
 		return nil, subtitle.ErrBitmapSubtitle
 	}
 
 	if track.External && strings.TrimSpace(track.ExternalFilename) != "" {
-		return l.loadExternalFile(ctx, track.ExternalFilename, codepage, preferredLangs)
+		return loadExternalTranscript(ctx, client, track.ExternalFilename, codepage, preferredLangs)
 	}
 
 	if strings.TrimSpace(mediaURL) == "" {
@@ -160,7 +187,6 @@ func (l *transcriptLoader) loadUncached(
 	if ff == nil {
 		ff = ffmpeg.NewController()
 	}
-	selector := embeddedSubtitleSelector(track, subTracks)
 	data, err := ff.ExtractSubtitleWebVTT(ctx, mediaURL, selector)
 	if err != nil {
 		return nil, err
@@ -168,8 +194,9 @@ func (l *transcriptLoader) loadUncached(
 	return subtitle.ParseTranscript(data, ".vtt", "utf-8", preferredLangs...)
 }
 
-func (l *transcriptLoader) loadExternalFile(ctx context.Context, rawPath, codepage string, preferredLangs []string) ([]subtitle.Cue, error) {
-	return loadExternalTranscript(ctx, l.client, rawPath, codepage, preferredLangs)
+// LoadTrackTranscript reads a text track through the same path as the Transcript sidebar.
+func LoadTrackTranscript(ctx context.Context, mediaURL string, track model.Track, embeddedOrdinal int, codepage string, languages ...string) ([]subtitle.Cue, error) {
+	return loadTranscriptTrack(ctx, transcriptHTTPClient, nil, mediaURL, track, subtitleStreamSelector(track, embeddedOrdinal), codepage, languages)
 }
 
 // LoadExternalTranscript parses a local text subtitle or a VFS loopback
@@ -253,9 +280,16 @@ func embeddedSubtitleSelector(track model.Track, subTracks []model.Track) string
 			continue
 		}
 		if tr.ID == track.ID {
-			return fmt.Sprintf("0:s:%d", embeddedIdx)
+			return subtitleStreamSelector(track, embeddedIdx)
 		}
 		embeddedIdx++
 	}
 	return "0:s:0"
+}
+
+func subtitleStreamSelector(track model.Track, embeddedOrdinal int) string {
+	if track.HasFFIndex && track.FFIndex >= 0 {
+		return fmt.Sprintf("0:%d", track.FFIndex)
+	}
+	return fmt.Sprintf("0:s:%d", embeddedOrdinal)
 }

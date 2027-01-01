@@ -1,6 +1,7 @@
 package components
 
 import (
+	"image/color"
 	"math"
 	"testing"
 	"time"
@@ -927,6 +928,111 @@ func TestBufferIndicatorAndAdditionalInfo(t *testing.T) {
 	tt.Advance(200 * time.Millisecond)
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
+	}
+}
+
+func TestBufferIndicatorAndAdditionalInfoLightModeContrast(t *testing.T) {
+	maxLumaInRect := func(img interface{ RGBAAt(x, y int) color.RGBA }, r ui.Rect) float64 {
+		var best float64
+		for y := int(r.Y); y < int(r.Y+r.H); y++ {
+			for x := int(r.X); x < int(r.X+r.W); x++ {
+				if l := pixelLuma(img.RGBAAt(x, y)); l > best {
+					best = l
+				}
+			}
+		}
+		return best
+	}
+
+	for _, tc := range []struct {
+		name     string
+		useGlass bool
+	}{
+		{name: "fallback", useGlass: false},
+		{name: "liquid_glass", useGlass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTesterWith(func() {
+				// Video backdrop behind the dark cinema HUD cards.
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(28, 72, 138))).Children(func() {
+					BufferIndicatorView(BufferIndicatorProps{
+						Visible:        func() bool { return true },
+						PausedForCache: func() bool { return true },
+						IsNetwork:      func() bool { return true },
+						CacheUsed:      func() float64 { return 987 * 1024 },
+						CacheDuration:  func() float64 { return 3.0 },
+						BufferPercent:  func() int { return 37 },
+						UseLiquidGlass: func() bool { return tc.useGlass },
+						Palette:        func() theme.Palette { return theme.Light },
+					})
+					AdditionalInfoView(AdditionalInfoProps{
+						Visible:        func() bool { return true },
+						Title:          func() string { return "Interstellar.mkv" },
+						OnBattery:      func() bool { return true },
+						UseLiquidGlass: func() bool { return tc.useGlass },
+						Palette:        func() theme.Palette { return theme.Light },
+					})
+				})
+			}, 640, 360, ui.TesterOptions{
+				Dark: false,
+				Now:  time.Date(2026, 6, 15, 21, 45, 0, 0, time.UTC),
+			})
+			t.Cleanup(tt.Close)
+			tt.Advance(100 * time.Millisecond)
+
+			img := tt.Image()
+			if img == nil {
+				t.Fatal("expected rendered image")
+			}
+
+			primaryRect, ok := tt.Find("Buffering… 37%")
+			if !ok {
+				t.Fatalf("buffer primary label not found: %v", tt.Texts())
+			}
+			if got := maxLumaInRect(img, primaryRect); got < 180 {
+				t.Errorf("buffer primary label must stay crisp white in Light mode: max luma %.1f < 180 (rect %+v)", got, primaryRect)
+			}
+
+			detailRect, ok := tt.Find("987 KB (3.0s)")
+			if !ok {
+				t.Fatalf("buffer detail label not found: %v", tt.Texts())
+			}
+			if got := maxLumaInRect(img, detailRect); got < 120 {
+				t.Errorf("buffer detail label must stay legible light gray in Light mode: max luma %.1f < 120 (rect %+v)", got, detailRect)
+			}
+
+			// Spinner is centered directly above the primary label (24x24 with 6px gap).
+			spinnerRect := ui.Rect{
+				X: primaryRect.X + primaryRect.W/2 - 14,
+				Y: primaryRect.Y - 34,
+				W: 28,
+				H: 28,
+			}
+			if got := maxLumaInRect(img, spinnerRect); got < 180 {
+				t.Errorf("buffer spinner must stay crisp white in Light mode: max luma %.1f < 180 (rect %+v)", got, spinnerRect)
+			}
+
+			for _, check := range []struct {
+				text    string
+				minLuma float64
+			}{
+				{text: "Interstellar.mkv", minLuma: 180},
+				{text: "21:45", minLuma: 180},
+				{text: "Battery", minLuma: 120},
+			} {
+				r, ok := tt.Find(check.text)
+				if !ok {
+					t.Fatalf("additional info label %q not found: %v", check.text, tt.Texts())
+				}
+				if got := maxLumaInRect(img, r); got < check.minLuma {
+					t.Errorf("additional info %q must stay light on dark HUD in Light mode: max luma %.1f < %.1f (rect %+v)", check.text, got, check.minLuma, r)
+				}
+			}
+
+			if u := tt.Untracked(); len(u) > 0 {
+				t.Errorf("untracked reads: %v", u)
+			}
+		})
 	}
 }
 

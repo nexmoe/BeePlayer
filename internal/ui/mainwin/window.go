@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -22,6 +23,7 @@ import (
 	"github.com/nexmoe/BeePlayer/internal/player"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
 	appuib "github.com/nexmoe/BeePlayer/internal/ui"
+	"github.com/nexmoe/BeePlayer/internal/ui/appearance"
 	"github.com/nexmoe/BeePlayer/internal/ui/components"
 	"github.com/nexmoe/BeePlayer/internal/ui/sidebar"
 	"github.com/nexmoe/BeePlayer/internal/ui/studio"
@@ -133,6 +135,10 @@ type MainWindow struct {
 	viewCtx                 *ui.Context
 	closed                  atomic.Bool
 	fadeCancel              func()
+	lastFadeReset           time.Time
+	lastEdgeHoverNear       bool
+	lastEdgeHoverInStage    bool
+	hasEdgeHover            bool
 	osdCancel               func()
 	hdrBadgeCancel          func()
 	hdrBadgeLastKey         string
@@ -147,6 +153,7 @@ type MainWindow struct {
 	pinch                 stagePinch
 	videoStage            ui.Element
 	oscIconEls            map[string]ui.Element
+	castPickerAnchor      ui.Rect
 	forcePress            *ui.PointerEvent
 	forceFired            bool
 	stagePressConsumed    bool
@@ -160,6 +167,10 @@ type MainWindow struct {
 
 	// Reactive playback state
 	snapSig             *ui.Signal[player.Snapshot]
+	structSnapSig       *ui.Signal[player.Snapshot]
+	posSig              *ui.Signal[float64]
+	cacheSig            *ui.Signal[playbackTelemetry]
+	snapPostQueued      atomic.Bool
 	playbackPreparation *ui.Signal[*playbackPreparation]
 	underlayActive      *ui.Signal[bool]
 
@@ -190,36 +201,35 @@ type MainWindow struct {
 	hdrBadgeTextSig     *ui.Signal[string]
 
 	// Reactive UI interaction state
-	systemDarkSig             *ui.Signal[bool]
-	isFullScreenSig           *ui.Signal[bool]
-	isOnTopSig                *ui.Signal[bool]
-	controlsVisible           *ui.Signal[bool]
-	controlsHovered           *ui.Signal[bool]
-	volumePopoverOpen         *ui.Signal[bool]
-	sourcePopoverOpen         *ui.Signal[bool]
-	sourceProvider            playbackSourceProvider
-	speedPopoverOpen          *ui.Signal[bool]
-	networkPopoverOpen        *ui.Signal[bool]
-	settingsPopoverOpen       *ui.Signal[bool]
-	chaptersPopoverOpen       *ui.Signal[bool]
-	settingsPopoverPage       *ui.Signal[components.QuickSettingsPage]
-	settingsPopoverClosedAt   time.Time
-	settingsPopoverClosedPage components.QuickSettingsPage
-	osdVisibleSig             *ui.Signal[bool]
-	osdMsgSig                 *ui.Signal[model.OSDMessage]
-	osdPosSig                 *ui.Signal[components.OSDPosition]
-	peekStateSig              *ui.Signal[components.ThumbnailPeekState]
-	timelinePreview           *timelinePreviewRequest
-	fileDragOverSig           *ui.Signal[bool]
-	rootDataDragOver          bool
-	edgeDataDragOver          bool
-	cropActiveSig             *ui.Signal[bool]
-	cropStateSig              *ui.Signal[CropState]
-	wasPausedBeforeOp         bool
-	pausedForScrub            bool
-	scrubbingTimeline         bool
-	scrubGeneration           uint64
-	pipStatusSig              *ui.Signal[platform.PIPStatus]
+	systemDarkSig       *ui.Signal[bool]
+	isFullScreenSig     *ui.Signal[bool]
+	isOnTopSig          *ui.Signal[bool]
+	controlsVisible     *ui.Signal[bool]
+	controlsHovered     *ui.Signal[bool]
+	volumePopoverOpen   *ui.Signal[bool]
+	sourcePopoverOpen   *ui.Signal[bool]
+	sourceProvider      playbackSourceProvider
+	agentLauncher       ui.Element
+	speedPopoverOpen    *ui.Signal[bool]
+	networkPopoverOpen  *ui.Signal[bool]
+	settingsPopoverOpen *ui.Signal[bool]
+	chaptersPopoverOpen *ui.Signal[bool]
+	settingsPopoverPage *ui.Signal[components.QuickSettingsPage]
+	osdVisibleSig       *ui.Signal[bool]
+	osdMsgSig           *ui.Signal[model.OSDMessage]
+	osdPosSig           *ui.Signal[components.OSDPosition]
+	peekStateSig        *ui.Signal[components.ThumbnailPeekState]
+	timelinePreview     *timelinePreviewRequest
+	fileDragOverSig     *ui.Signal[bool]
+	rootDataDragOver    bool
+	edgeDataDragOver    bool
+	cropActiveSig       *ui.Signal[bool]
+	cropStateSig        *ui.Signal[CropState]
+	wasPausedBeforeOp   bool
+	pausedForScrub      bool
+	scrubbingTimeline   bool
+	scrubGeneration     uint64
+	pipStatusSig        *ui.Signal[platform.PIPStatus]
 
 	// Optional PluginUI subsystems (safe when nil).
 	pluginReg              *pluginui.SlotRegistry
@@ -268,7 +278,7 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 
 	initialSnap := player.Snapshot{Speed: 1, Volume: 100}
 	if core != nil && core.Info != nil {
-		initialSnap = core.Info.Snapshot()
+		initialSnap = core.PlaybackView()
 	}
 
 	w := &MainWindow{
@@ -282,6 +292,9 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 
 		desktopMounted:      ui.NewSignal(true),
 		snapSig:             ui.NewSignalFunc(initialSnap, nil),
+		structSnapSig:       ui.NewSignalFunc(initialSnap, nil),
+		posSig:              ui.NewSignal(initialSnap.Position),
+		cacheSig:            ui.NewSignal(telemetryFromSnapshot(initialSnap)),
 		playbackPreparation: ui.NewSignal((*playbackPreparation)(nil)),
 		underlayActive:      ui.NewSignal(false),
 
@@ -354,6 +367,17 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 	w.bindSubscriptions()
 	w.wireCoreHandlers()
 	w.bindSidebarCoordinator()
+	w.bindAgentWindowControl()
+	if host, ok := w.sidebars.(interface {
+		SetTVPlaylistRow(func() bool, func(ui.Element, func(), bool))
+	}); ok {
+		host.SetTVPlaylistRow(w.isBigScreen, w.bindTVPlaylistRow)
+	}
+	if host, ok := w.sidebars.(interface {
+		SetTVOnlineSubtitleControl(func(ui.Element, func(), bool))
+	}); ok {
+		host.SetTVOnlineSubtitleControl(w.bindTVOnlineSubtitleControl)
+	}
 	if subHost, ok := w.sidebars.(interface{ SetOnSubtitlesRequested(func()) }); ok {
 		subHost.SetOnSubtitlesRequested(w.togglePrimarySubtitlePopover)
 	}
@@ -368,6 +392,9 @@ func New(core *player.Core, cfg *config.Store, sidebars appuib.SidebarHost, acti
 	}
 	if belowHost, ok := w.sidebars.(interface{ SetBelowWindowHeader(bool) }); ok {
 		belowHost.SetBelowWindowHeader(true)
+	}
+	if ctrl, ok := w.sidebars.(*sidebar.Controller); ok {
+		ctrl.BindPlayerAppearance(w.leftPlayerSidebar, w.palette)
 	}
 	if mobileHost, ok := w.sidebars.(interface{ SetMobileOverlayFunc(func() bool) }); ok {
 		mobileHost.SetMobileOverlayFunc(w.isMobileChrome)
@@ -487,13 +514,10 @@ func (w *MainWindow) Close() {
 		return
 	}
 	w.closeBlackoutWindows()
+	w.ExitPIP()
 	w.mu.Lock()
-	pip := w.pip
 	win := w.win
 	w.mu.Unlock()
-	if pip != nil && pip.Status() != platform.PIPNotInPIP {
-		pip.Exit()
-	}
 	if win != nil && !win.IsDestroyed() {
 		win.Close()
 	} else {
@@ -532,10 +556,29 @@ func (w *MainWindow) ToggleOnTop() {
 	w.SetOnTop(!w.isOnTopSig.Peek())
 }
 
+// ExitPIP closes a desktop picture-in-picture window before handing playback
+// to the single-window TV route.
+func (w *MainWindow) ExitPIP() {
+	w.mu.Lock()
+	pip := w.pip
+	w.mu.Unlock()
+	if pip != nil && pip.Status() != platform.PIPNotInPIP {
+		pip.Exit()
+	}
+}
+
 // TogglePIP toggles Picture-in-Picture mode via actions or built-in platform.PIPController.
 func (w *MainWindow) TogglePIP() { w.togglePIP(false) }
 
 func (w *MainWindow) togglePIP(fromMinimize bool) {
+	if platform.IsTVOrBigScreen() && !platform.IsMobile() {
+		// Keep explicit PiP requests inside Welcome. A parked desktop
+		// window's minimize event must never minimize the current route.
+		if !fromMinimize && w.IsEmbedded() && !w.closed.Load() && w.actions.ToggleMusicMode != nil {
+			w.actions.ToggleMusicMode(w.core)
+		}
+		return
+	}
 	if w.actions.TogglePIP != nil {
 		w.actions.TogglePIP(w.core)
 		return
@@ -555,6 +598,9 @@ func (w *MainWindow) togglePIP(fromMinimize bool) {
 		return
 	}
 	w.dispatch(func() {
+		if platform.IsTVOrBigScreen() && !platform.IsMobile() {
+			return
+		}
 		w.mu.Lock()
 		active := w.pip
 		w.mu.Unlock()
@@ -635,7 +681,7 @@ func (w *MainWindow) renderVideoPicture() {
 	// Creating the video surface can initialize mpv. Mount it when playback
 	// starts so an empty player can show while its media is being prepared.
 	ui.Show(func() bool {
-		snap := w.snapSig.Get()
+		snap := w.structSnapSig.Get()
 		return snap.PlaybackGeneration != 0 || (snap.State >= model.StateLoading && snap.State <= model.StatePaused)
 	}, func() {
 		ui.Video(w.core.VideoPlayer()).
@@ -778,6 +824,28 @@ func (w *MainWindow) FadeInControls() {
 	})
 }
 
+// fadeInControlsFromPointerMove runs inline on the UI thread and throttles
+// auto-hide timer resets to 250ms while controls are already visible so 120Hz
+// mouse movement over the video stage does not churn timers on every pixel.
+func (w *MainWindow) fadeInControlsFromPointerMove() {
+	if w.cropActiveSig.Peek() || w.IsTouchLocked() {
+		return
+	}
+	w.mu.Lock()
+	ctx := w.viewCtx
+	hasTimer := w.fadeCancel != nil
+	lastReset := w.lastFadeReset
+	w.mu.Unlock()
+	if w.controlsVisible.Peek() && !w.cursorIdleSig.Peek() && hasTimer && ctx != nil {
+		now := ctx.Now()
+		if !lastReset.IsZero() && now.Sub(lastReset) < 250*time.Millisecond {
+			return
+		}
+	}
+	w.controlsVisible.Set(true)
+	w.scheduleControlsAutoHide()
+}
+
 // FadeOutControls hides the titlebar & OSC unless an OSC popover is open or
 // the user is actively scrubbing the timeline.
 func (w *MainWindow) FadeOutControls() {
@@ -862,7 +930,7 @@ func (w *MainWindow) openBlackoutWindows() {
 	created := make([]*mygo.Window, 0, len(targets))
 	for _, d := range targets {
 		bw := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "BeePlayer Blackout",
+			Title:           i18n.T("window.blackout"),
 			Frameless:       true,
 			BackgroundColor: "#000000",
 			AlwaysOnTop:     true,
@@ -997,11 +1065,16 @@ func (w *MainWindow) bindSubscriptions() {
 
 	if w.core != nil && w.core.Info != nil {
 		add(w.core.Info.OnChange(func() {
-			snap := w.core.Info.Snapshot()
+			if !w.snapPostQueued.CompareAndSwap(false, true) {
+				return
+			}
 			w.postPlayerUpdate(func() {
+				w.snapPostQueued.Store(false)
+				snap := w.core.PlaybackView()
 				previous := w.snapSig.Peek()
 				w.refreshTimelinePreview(previous, snap)
 				w.snapSig.Set(snap)
+				w.syncSplitSnapshot(snap)
 				w.updateHDRBadgeForSnapshot(previous, snap)
 				if snap.CurrentURL != previous.CurrentURL && w.bigScreen.backGuard != nil {
 					w.bigScreen.backGuard.Reset()
@@ -1191,6 +1264,19 @@ func (w *MainWindow) takeScreenshot() {
 	}
 	includeSub := w.cfg != nil && w.cfg.Bool(config.KeyScreenshotIncludeSubtitle)
 	_ = w.core.Screenshot(includeSub)
+}
+
+// Keep the native narrow overlay and remote-control focus order. Reverse only
+// the docked row so the video surface survives a live layout change.
+func (w *MainWindow) leftPlayerSidebar() bool {
+	_ = w.pluginThemeRev.Get()
+	w.mu.Lock()
+	tm, ctx := w.pluginThemes, w.viewCtx
+	w.mu.Unlock()
+	if tm == nil || tm.Layout().PlayerSidebar != "left" || w.isMobileChrome() || w.isBigScreen() {
+		return false
+	}
+	return ctx != nil && ctx.Size().Get().Width >= sidebar.SidebarOverlayBreakpoint
 }
 
 func (w *MainWindow) palette() theme.Palette {
@@ -1392,6 +1478,7 @@ func (w *MainWindow) scheduleControlsAutoHide() {
 		})
 		w.mu.Lock()
 		w.fadeCancel = cancel
+		w.lastFadeReset = ctx.Now()
 		w.mu.Unlock()
 		return
 	}
@@ -1423,6 +1510,7 @@ func (w *MainWindow) scheduleControlsAutoHide() {
 	})
 	w.mu.Lock()
 	w.fadeCancel = cancel
+	w.lastFadeReset = ctx.Now()
 	w.mu.Unlock()
 }
 
@@ -1644,6 +1732,12 @@ func (w *MainWindow) view() {
 	w.viewCtx = c
 	w.mu.Unlock()
 
+	// Propagate direct snapSig.Set writes (e.g. tests) into the split reactive signals
+	// so structural UI subscribers stay insulated from 10Hz Position/telemetry updates.
+	ui.Effect(func() {
+		w.syncSplitSnapshot(w.snapSig.Get())
+	})
+
 	ui.OnCleanup(func() {
 		w.clearThumbnailPeek()
 		w.cancelControlsAutoHide()
@@ -1704,12 +1798,7 @@ func (w *MainWindow) view() {
 	// Reset cascading Quick Settings submenu back to Root whenever it closes (Esc, backdrop tap, etc.).
 	ui.Watch(w.settingsPopoverOpen.Get, func(open, prev bool) {
 		if !open && prev {
-			w.settingsPopoverClosedPage = w.settingsPopoverPage.Peek()
-			if c != nil {
-				w.settingsPopoverClosedAt = c.Now()
-			} else {
-				w.settingsPopoverClosedAt = time.Now()
-			}
+			w.bigScreen.settingsFromRoot = false
 			if w.settingsPopoverPage.Peek() != components.QuickSettingsPageRoot {
 				w.settingsPopoverPage.Set(components.QuickSettingsPageRoot)
 			}
@@ -1733,6 +1822,9 @@ func (w *MainWindow) view() {
 		}
 	})
 
+	if !w.IsEmbedded() {
+		studio.BindTVZoom(w.isBigScreen)
+	}
 	// Enable spatial D-pad / gamepad focus navigation whenever TV or Big Screen mode is active.
 	ui.Effect(func() {
 		c.SetSpatialFocus(w.isBigScreen())
@@ -1744,17 +1836,26 @@ func (w *MainWindow) view() {
 	// square focus ring on top of custom 10-foot focus visuals.
 	ui.Effect(func() {
 		bigScreen := w.isBigScreen()
-		switch w.themePrefSig.Get() {
+		pref := w.themePrefSig.Get()
+		_ = w.pluginThemeRev.Get()
+		w.mu.Lock()
+		tm := w.pluginThemes
+		w.mu.Unlock()
+		var style appearance.Style
+		if tm != nil {
+			pref = tm.EffectiveBase(pref)
+			style = tm.ResolveCinemaPalette(pref, w.systemDarkSig.Get()).Appearance
+		}
+		light := func() *ui.Theme { return style.Theme(studio.SuppressFocusRingTheme(ui.LightTheme(), bigScreen)) }
+		dark := func() *ui.Theme { return style.Theme(studio.SuppressFocusRingTheme(ui.DarkTheme(), bigScreen)) }
+		switch pref {
 		case config.ThemeDark:
-			c.SetTheme(studio.SuppressFocusRingTheme(ui.DarkTheme(), bigScreen))
+			c.SetTheme(dark())
 		case config.ThemeLight:
-			c.SetTheme(studio.SuppressFocusRingTheme(ui.LightTheme(), bigScreen))
+			c.SetTheme(light())
 		default:
-			if bigScreen {
-				c.SetThemes(
-					studio.SuppressFocusRingTheme(ui.LightTheme(), true),
-					studio.SuppressFocusRingTheme(ui.DarkTheme(), true),
-				)
+			if bigScreen || style != (appearance.Style{}) {
+				c.SetThemes(light(), dark())
 			} else {
 				c.SetThemes(nil, nil)
 			}
@@ -1827,8 +1928,19 @@ func (w *MainWindow) view() {
 	})
 
 	w.attachRootInputHandlers(root, c)
+	ui.Watch(w.controlsVisible.Get, func(on, _ bool) {
+		if !on && w.isBigScreenPeek() && root.FocusWithin() && !w.tvPlaylistShowing() {
+			root.Focus(ui.FocusOptions{PreventScroll: true, NoRing: true})
+		}
+	})
 	root.OnKey(func(ev ui.KeyEvent) bool {
+		if w.isBigScreenPeek() && !c.FocusTakesText() && !w.cropActiveSig.Peek() && w.tvKey(ev) {
+			return true
+		}
 		if ev.Key == ui.KeyEscape {
+			if w.backFloatingAgent() {
+				return true
+			}
 			if w.isBigScreenPeek() {
 				return w.handleBigScreenBack()
 			}
@@ -1845,6 +1957,7 @@ func (w *MainWindow) view() {
 	})
 
 	root.Children(func() {
+		w.renderFloatingAgent()
 		// Workspace Column reserves the full-width top header band above BOTH Video Stage
 		// and Right Sidebar whenever the sidebar is open (windowed), while collapsing to 0
 		// for edge-to-edge cinema playback when the sidebar is closed or in fullscreen.
@@ -1869,6 +1982,7 @@ func (w *MainWindow) view() {
 				ui.Row().
 					Style(s.Of(
 						s.Position(s.Relative),
+						s.Dynamic(func() s.Attr { return s.Reverse(w.leftPlayerSidebar()) }),
 						s.Width(s.Fill),
 						s.Grow(1),
 						s.Basis(0),
@@ -1882,7 +1996,7 @@ func (w *MainWindow) view() {
 							Label("Video Stage").
 							Style(s.Dynamic(func() s.Attr {
 								cursor := s.CursorDefault
-								if w.hideCursorSig.Get() && w.snapSig.Get().State == model.StatePlaying &&
+								if w.hideCursorSig.Get() && w.structSnapSig.Get().State == model.StatePlaying &&
 									w.cursorIdleSig.Get() && !w.cropActiveSig.Get() {
 									cursor = s.CursorNone
 								}
@@ -2108,23 +2222,23 @@ func (w *MainWindow) view() {
 											if preparation := w.playbackPreparation.Get(); preparation != nil {
 												return preparation.cancel != nil
 											}
-											return showTransferIndicator(w.snapSig.Get(), showBuffering.Get(), showSeeking.Get())
+											return showTransferIndicator(w.structSnapSig.Get(), showBuffering.Get(), showSeeking.Get())
 										},
 										Preparing:      w.isPreparingPlayback,
-										PausedForCache: func() bool { return showBuffering.Get() && w.snapSig.Get().PausedForCache },
-										Seeking:        func() bool { return showSeeking.Get() && w.snapSig.Get().Seeking },
-										IsNetwork:      func() bool { return w.snapSig.Get().IsNetworkResource },
-										CacheUsed:      func() float64 { return float64(w.snapSig.Get().CacheForwardBytes) },
-										CacheDuration:  func() float64 { return w.snapSig.Get().CacheDuration },
+										PausedForCache: func() bool { return showBuffering.Get() && w.structSnapSig.Get().PausedForCache },
+										Seeking:        func() bool { return showSeeking.Get() && w.structSnapSig.Get().Seeking },
+										IsNetwork:      func() bool { return w.structSnapSig.Get().IsNetworkResource },
+										CacheUsed:      func() float64 { return float64(w.cacheSig.Get().CacheForwardBytes) },
+										CacheDuration:  func() float64 { return w.cacheSig.Get().CacheDuration },
 										BufferPercent: func() int {
-											snap := w.snapSig.Get()
-											if !snap.PausedForCache {
+											tel := w.cacheSig.Get()
+											if !tel.PausedForCache {
 												return -1
 											}
-											if snap.CacheBufferingState <= 0 {
+											if tel.CacheBufferingState <= 0 {
 												return -1
 											}
-											return min(100, snap.CacheBufferingState)
+											return min(100, tel.CacheBufferingState)
 										},
 										UseLiquidGlass: w.useVideoGlass,
 										Palette:        w.palette,
@@ -2137,7 +2251,7 @@ func (w *MainWindow) view() {
 										Visible: func() bool {
 											return w.isFullScreenSig.Get() && w.showFSInfoSig.Get() && !w.cropActiveSig.Get()
 										},
-										Title:          func() string { return titleFromSnapshot(w.snapSig.Get(), w.useMediaTitleSig.Get()) },
+										Title:          func() string { return titleFromSnapshot(w.structSnapSig.Get(), w.useMediaTitleSig.Get()) },
 										UseLiquidGlass: w.useVideoGlass,
 										Palette:        w.palette,
 										TopInset:       func() float32 { return 18 },
@@ -2173,15 +2287,19 @@ func (w *MainWindow) view() {
 									Style(s.Dynamic(func() s.Attr {
 										pal := w.palette()
 										zoneW := RightEdgeDropZoneWidth(stageSize.Get().Width)
+										edge, border := s.Right(0), s.BorderWidth(0, 0, 0, 2)
+										if w.leftPlayerSidebar() {
+											edge, border = s.Left(0), s.BorderWidth(0, 2, 0, 0)
+										}
 										attrs := []s.Attr{
 											s.Position(s.Absolute),
-											s.Top(0), s.Right(0), s.Bottom(0),
+											s.Top(0), edge, s.Bottom(0),
 											s.Width(zoneW),
 										}
 										if edgeHovered.Get() && !w.isSidebarShowing(appuib.SidebarPlaylist) {
 											attrs = append(attrs,
 												s.Background(pal.Accent.Alpha(0.10)),
-												s.BorderWidth(0, 0, 0, 2),
+												border,
 												s.BorderColor(pal.Accent.Alpha(0.55)),
 											)
 										}
@@ -2200,14 +2318,9 @@ func (w *MainWindow) view() {
 										w.rootDataDragOver = false
 										w.edgeDataDragOver = false
 										w.fileDragOverSig.Set(false)
-										if files, err := drop.Data.Files(); err == nil && len(files) > 0 {
-											w.openRightPlaylistForDrag(files)
-											w.HandleDroppedPaths(files)
-											return
-										}
-										if urls, err := drop.Data.URLs(); err == nil && len(urls) > 0 {
-											w.openRightPlaylistForDrag(urls)
-											w.HandleDroppedPaths(urls)
+										if paths := appuib.DroppedPaths(drop.Data); len(paths) > 0 {
+											w.openRightPlaylistForDrag(paths)
+											w.HandleDroppedPaths(paths)
 										}
 									})
 							}
@@ -2360,4 +2473,146 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
+}
+
+type playbackTelemetry struct {
+	CacheUsed           float64
+	CacheDuration       float64
+	DemuxCacheDuration  float64
+	CacheForwardBytes   int64
+	CacheSpeed          int64
+	CacheBufferingState int
+	PausedForCache      bool
+	Buffering           bool
+	Quality             player.StreamQuality
+}
+
+func telemetryFromSnapshot(s player.Snapshot) playbackTelemetry {
+	return playbackTelemetry{
+		CacheUsed:           s.CacheUsed,
+		CacheDuration:       s.CacheDuration,
+		DemuxCacheDuration:  s.DemuxCacheDuration,
+		CacheForwardBytes:   s.CacheForwardBytes,
+		CacheSpeed:          s.CacheSpeed,
+		CacheBufferingState: s.CacheBufferingState,
+		PausedForCache:      s.PausedForCache,
+		Buffering:           s.Buffering,
+		Quality:             s.Quality,
+	}
+}
+
+func (w *MainWindow) syncSplitSnapshot(snap player.Snapshot) {
+	if w.structSnapSig != nil && structuralSnapshotChanged(w.structSnapSig.Peek(), snap) {
+		w.structSnapSig.Set(snap)
+	}
+	if w.posSig != nil && w.posSig.Peek() != snap.Position {
+		w.posSig.Set(snap.Position)
+	}
+	if w.cacheSig != nil {
+		tel := telemetryFromSnapshot(snap)
+		if w.cacheSig.Peek() != tel {
+			w.cacheSig.Set(tel)
+		}
+	}
+}
+
+func sliceHeaderChanged[S ~[]E, E any](a, b S) bool {
+	return len(a) != len(b) || (len(a) > 0 && unsafe.SliceData(a) != unsafe.SliceData(b))
+}
+
+func structuralSnapshotChanged(a, b player.Snapshot) bool {
+	if a.RecordingKind != b.RecordingKind ||
+		a.PlaybackGeneration != b.PlaybackGeneration ||
+		a.SourceRevision != b.SourceRevision ||
+		a.State != b.State ||
+		a.PlaybackFailure != b.PlaybackFailure ||
+		a.CurrentURL != b.CurrentURL ||
+		a.MediaKey != b.MediaKey ||
+		a.Title != b.Title ||
+		a.MediaTitle != b.MediaTitle ||
+		a.Artist != b.Artist ||
+		a.Album != b.Album ||
+		a.EmbeddedLyrics != b.EmbeddedLyrics ||
+		a.SeriesID != b.SeriesID ||
+		a.EpisodeID != b.EpisodeID ||
+		a.Duration != b.Duration ||
+		a.Buffering != b.Buffering ||
+		a.PausedForCache != b.PausedForCache ||
+		a.Seeking != b.Seeking ||
+		a.ExternalPlayback != b.ExternalPlayback ||
+		a.Volume != b.Volume ||
+		a.Muted != b.Muted ||
+		a.Speed != b.Speed ||
+		a.VideoWidth != b.VideoWidth ||
+		a.VideoHeight != b.VideoHeight ||
+		a.DisplayWidth != b.DisplayWidth ||
+		a.DisplayHeight != b.DisplayHeight ||
+		a.VideoHDR != b.VideoHDR ||
+		a.VideoOutput != b.VideoOutput ||
+		a.DoviProfile != b.DoviProfile ||
+		a.DoviEL != b.DoviEL ||
+		a.HDRFormat != b.HDRFormat ||
+		a.VideoAspect != b.VideoAspect ||
+		a.VideoRotation != b.VideoRotation ||
+		a.DisplayRotation != b.DisplayRotation ||
+		a.FPS != b.FPS ||
+		a.Rotation != b.Rotation ||
+		a.Aspect != b.Aspect ||
+		a.Crop != b.Crop ||
+		a.Deinterlace != b.Deinterlace ||
+		a.HWDec != b.HWDec ||
+		a.VideoEQ != b.VideoEQ ||
+		a.AudioEQ != b.AudioEQ ||
+		a.LoopStatus != b.LoopStatus ||
+		a.ABLoopA != b.ABLoopA ||
+		a.ABLoopB != b.ABLoopB ||
+		a.FileLoop != b.FileLoop ||
+		a.PlaylistLoop != b.PlaylistLoop ||
+		a.Shuffle != b.Shuffle ||
+		a.AudioDelay != b.AudioDelay ||
+		a.SubDelay != b.SubDelay ||
+		a.SubScale != b.SubScale ||
+		a.SubPos != b.SubPos ||
+		a.SubVisible != b.SubVisible ||
+		a.SecondSubDelay != b.SecondSubDelay ||
+		a.SecondSubPos != b.SecondSubPos ||
+		a.SecondSubScale != b.SecondSubScale ||
+		a.SecondSubVisible != b.SecondSubVisible ||
+		a.VID != b.VID ||
+		a.AID != b.AID ||
+		a.SID != b.SID ||
+		a.SecondSID != b.SecondSID ||
+		a.CurrentPlaylistIndex != b.CurrentPlaylistIndex ||
+		a.CurrentChapterIndex != b.CurrentChapterIndex ||
+		a.ActiveSegment != b.ActiveSegment ||
+		a.CurrentAudioDevice != b.CurrentAudioDevice ||
+		a.IsNetworkResource != b.IsNetworkResource ||
+		a.Live != b.Live ||
+		a.SeekDisabled != b.SeekDisabled ||
+		a.IsAudioOnly != b.IsAudioOnly ||
+		a.InMiniPlayer != b.InMiniPlayer ||
+		a.IsFullScreen != b.IsFullScreen ||
+		a.IsOnTop != b.IsOnTop ||
+		a.PIPStatus != b.PIPStatus ||
+		a.VideoCodec != b.VideoCodec ||
+		a.AudioCodec != b.AudioCodec ||
+		a.HWDecCurrent != b.HWDecCurrent ||
+		a.FileFormat != b.FileFormat ||
+		a.FileSize != b.FileSize ||
+		a.SampleRate != b.SampleRate ||
+		a.Channels != b.Channels ||
+		a.WatchLaterHash != b.WatchLaterHash {
+		return true
+	}
+	return sliceHeaderChanged(a.Artwork, b.Artwork) ||
+		sliceHeaderChanged(a.VideoTracks, b.VideoTracks) ||
+		sliceHeaderChanged(a.AudioTracks, b.AudioTracks) ||
+		sliceHeaderChanged(a.SubTracks, b.SubTracks) ||
+		sliceHeaderChanged(a.SecondSubTracks, b.SecondSubTracks) ||
+		sliceHeaderChanged(a.Playlist, b.Playlist) ||
+		sliceHeaderChanged(a.Chapters, b.Chapters) ||
+		sliceHeaderChanged(a.Segments, b.Segments) ||
+		sliceHeaderChanged(a.AudioDevices, b.AudioDevices) ||
+		sliceHeaderChanged(a.VideoFilters, b.VideoFilters) ||
+		sliceHeaderChanged(a.AudioFilters, b.AudioFilters)
 }

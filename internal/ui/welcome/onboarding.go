@@ -33,7 +33,7 @@ func (w *WelcomeWindow) renderEmptyHomeOnboarding(colors func() studio.Colors, f
 		column.Style(s.Grow(1))
 	}
 	column.Children(func() {
-		emptystate.Render(emptystate.Config{
+		w.renderEmptyState(emptystate.Config{
 			Illustration: emptystate.MediaIllustration(),
 			Title:        i18n.T("welcome.onboarding.title"),
 			Description:  i18n.T("welcome.onboarding.subtitle"),

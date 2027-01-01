@@ -575,22 +575,20 @@ func TestOSDViewTopCenterAndCinemaGlassSurface(t *testing.T) {
 		Kind:           CinemaSurfaceControl,
 		UseLiquidGlass: func() bool { return true },
 		IOS:            func() bool { return true },
-		Interactive:    true,
 	})
 	gIOS, ok := iosCtrl.(glass.Glass)
-	if !ok || gIOS.Style != glass.Clear || !gIOS.Interactive {
-		t.Fatalf("expected iOS control material to be Clear Interactive glass.Glass, got %#v", iosCtrl)
+	if !ok || gIOS.Style != glass.Clear || !gIOS.Interactive || !gIOS.Native {
+		t.Fatalf("expected iOS control material to be Clear Interactive Native glass.Glass, got %#v", iosCtrl)
 	}
 
 	deskCtrl := ResolveCinemaGlassMaterial(CinemaSurfaceOptions{
 		Kind:           CinemaSurfaceControl,
 		UseLiquidGlass: func() bool { return true },
 		IOS:            func() bool { return false },
-		Interactive:    true,
 	})
 	gDesk, ok := deskCtrl.(glass.Glass)
-	if !ok || gDesk.Style != glass.Regular || !gDesk.Interactive {
-		t.Fatalf("expected desktop control material to be Regular Interactive glass.Glass, got %#v", deskCtrl)
+	if !ok || gDesk.Style != glass.Regular || !gDesk.Interactive || !gDesk.Native {
+		t.Fatalf("expected desktop control material to be Regular Interactive Native glass.Glass, got %#v", deskCtrl)
 	}
 
 	fallback := ResolveCinemaGlassMaterial(CinemaSurfaceOptions{

@@ -50,34 +50,29 @@ func reviewApp(t *testing.T) *Application {
 	a, err := NewApplication(t.TempDir())
 	reviewOK(t, err)
 	t.Cleanup(func() { reviewOK(t, a.Shutdown()) })
-	reviewOK(t, a.Plugins.Enable(plugin.StudioID))
+	_, err = sourceplugin.Store().InstallBundled(t.Context(), plugin.StudioID, a.Plugins)
+	reviewOK(t, err)
 	return a
 }
 
 func TestBuiltinStudioLifecycle(t *testing.T) {
 	profile := t.TempDir()
 	a := v2App(t, profile)
-	plugins := a.Plugins.Plugins()
-	if !slices.ContainsFunc(plugins, func(p *plugin.ManagedPlugin) bool {
-		return p.Manifest.Identifier == plugin.StudioID && p.Builtin &&
-			p.CanToggle() && !p.Enabled && p.State == plugin.StateDisabled
-	}) {
-		t.Fatal("Studio should be installed and disabled by default")
+	if a.Plugins.Plugin(plugin.StudioID) != nil || !slices.ContainsFunc(sourceplugin.Store().StoreCatalog(), func(e plugin.StoreEntry) bool { return e.ID == plugin.StudioID }) {
+		t.Fatal("Studio should be available to install from Store on a fresh profile")
 	}
 	reviewOK(t, a.Config.Set(config.KeyReviewMode, string(review.ModeStudio)))
 	a.WelcomeWindow = a.newWelcomeWindow("test")
 	a.SettingsWindow = a.newSettingsWindow("test", "", &UpdateController{config: a.Config})
 	a.SettingsWindow.SelectPage(settings.PagePlugin)
 	settingsView := ui.NewTester(a.SettingsWindow.View(), 1180, 760)
-	settingsView.Frame()
-	reviewOK(t, settingsView.Click(i18n.T("settings.plugin.tabInstalled")))
-	settingsView.Frame()
-	switchLabel := i18n.Tf("settings.plugin.enableItem", map[string]any{"name": i18n.T("review.mode.studio")})
-	_, hasToggle := settingsView.Find(switchLabel)
+	installLabel := "Store Install " + plugin.StudioID
+	waitForPlugin(t, "Studio store card ready", func() bool {
+		settingsView.Frame()
+		_, found := settingsView.Find(installLabel)
+		return found
+	})
 	settingsView.Close()
-	if !hasToggle {
-		t.Fatal("installed Studio plugin has no enable switch")
-	}
 	deps := a.withReviewMenu(menu.MenuDeps{Manager: a.Players, Config: a.Config})
 	a.Menu = menu.New(deps)
 	core := a.Players.NewPlayerCore()
@@ -91,49 +86,66 @@ func TestBuiltinStudioLifecycle(t *testing.T) {
 		deps.OnToggleStudioMode(core)
 		welcomeView.Frame()
 		if _, found := welcomeView.Find("Switch to Studio Mode"); found {
-			t.Fatal("disabled Studio still has a workspace entry")
+			t.Fatal("uninstalled Studio still has a workspace entry")
 		}
 		if session.Review != nil || a.reviewHost != nil || a.WelcomeWindow.WorkspaceMode() != review.ModeCinema ||
 			a.Menu.BuildContextMenu(core).ItemByID("ctx.review") != nil ||
 			len(a.SettingsWindow.Search("reviewSidecarAutoSave")) != 0 {
-			t.Fatal("disabled Studio exposed its player, workbench, menu or settings")
+			t.Fatal("uninstalled Studio exposed its player, workbench, menu or settings")
 		}
 	}
 	checkDisabled()
 	if a.Review != nil {
-		t.Fatal("disabled Studio allocated its service")
+		t.Fatal("uninstalled Studio allocated its service")
 	}
 
-	reviewOK(t, a.Plugins.Enable(plugin.StudioID))
+	_, err := sourceplugin.Store().InstallBundled(t.Context(), plugin.StudioID, a.Plugins)
+
+	reviewOK(t, err)
 	a.pluginsChanged()
 	welcomeView.Frame()
 	if _, found := welcomeView.Find("Switch to Studio Mode"); !found {
-		t.Fatal("enabled Studio has no workspace entry")
+		t.Fatal("installed Studio has no workspace entry")
 	}
 	if session.Review == nil || session.Review.HUD.Peek().WorkspaceMode != review.ModeStudio ||
 		a.Menu.BuildContextMenu(core).ItemByID("ctx.review") == nil ||
 		len(a.SettingsWindow.Search("reviewSidecarAutoSave")) != 1 {
-		t.Fatal("enabled Studio did not attach to the current player, menu or settings")
+		t.Fatal("installed Studio did not attach to the current player, menu or settings")
 	}
 	a.WelcomeWindow.SetWorkspaceMode(review.ModeStudio)
 	if a.WelcomeWindow.WorkspaceMode() != review.ModeStudio {
-		t.Fatal("enabled Studio did not enter the workbench")
+		t.Fatal("installed Studio did not enter the workbench")
 	}
 	reopened := v2App(t, profile)
-	if !reopened.Plugins.BuiltinEnabled(plugin.StudioID) {
-		t.Fatal("Studio enable preference did not persist")
+	if !reopened.Plugins.Active(plugin.StudioID) {
+		t.Fatal("Studio installation did not persist")
 	}
 	reviewOK(t, reopened.Shutdown())
 
-	reviewOK(t, a.Plugins.Disable(plugin.StudioID))
+	reviewOK(t, a.Plugins.Uninstall(plugin.StudioID))
 	a.pluginsChanged()
 	checkDisabled()
 	if a.Config.ReviewMode() != review.ModeStudio {
-		t.Fatal("disabling the plugin overwrote the saved workspace preference")
+		t.Fatal("uninstalling the plugin overwrote the saved workspace preference")
 	}
 	reviewOK(t, a.Shutdown())
-	if v2App(t, profile).Plugins.BuiltinEnabled(plugin.StudioID) {
-		t.Fatal("Studio disable preference did not persist")
+	if v2App(t, profile).Plugins.Active(plugin.StudioID) {
+		t.Fatal("Studio removal did not persist")
+	}
+
+	// Legacy profiles with Studio enabled in .builtins.json migrate to the Store package once.
+	legacyProfile := t.TempDir()
+	reviewOK(t, os.MkdirAll(filepath.Join(legacyProfile, "plugins"), 0700))
+	reviewOK(t, os.WriteFile(filepath.Join(legacyProfile, "plugins", ".builtins.json"),
+		[]byte(`{"io.beeplayer.studio":{"installed":true}}`), 0600))
+	migrated := v2App(t, legacyProfile)
+	if p := migrated.Plugins.Plugin(plugin.StudioID); p == nil || p.Builtin || !migrated.Plugins.Active(plugin.StudioID) {
+		t.Fatalf("legacy Studio installation did not migrate to Store plugin: %+v", p)
+	}
+	reviewOK(t, migrated.Plugins.Uninstall(plugin.StudioID))
+	reviewOK(t, migrated.Shutdown())
+	if v2App(t, legacyProfile).Plugins.Plugin(plugin.StudioID) != nil {
+		t.Fatal("uninstalled migrated Studio was reinstalled on restart")
 	}
 }
 

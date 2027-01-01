@@ -32,8 +32,9 @@ const (
 	libraryGridAutoloadThreshold float32 = 700
 )
 
-type libraryScrollPos struct {
-	y, maxY float32
+type libraryAutoloadEdge struct {
+	near bool
+	maxY float32
 }
 
 type libraryGridKey struct {
@@ -405,14 +406,7 @@ func (w *WelcomeWindow) searchLocal(rev uint64, query string, includeFiles bool)
 	}
 	w.libCache.mu.Unlock()
 
-	computed := w.searchMediaAndRecents(q)
-	if includeFiles && w.deps.Sources != nil {
-		if source, ok := w.deps.Sources.(splitFileSearcher); ok {
-			computed.Files = source.SearchLocalFiles(q)
-		} else {
-			computed.Files = w.deps.Sources.SearchFiles(q)
-		}
-	}
+	computed := w.collectLocalSearch(q, includeFiles, "")
 
 	w.libCache.mu.Lock()
 	w.libCache.ensureRevLocked(rev, w.deps.Library)
@@ -420,6 +414,18 @@ func (w *WelcomeWindow) searchLocal(rev uint64, query string, includeFiles bool)
 	w.libCache.searchFiles = includeFiles
 	w.libCache.searchResult = computed
 	w.libCache.mu.Unlock()
+	return computed
+}
+
+func (w *WelcomeWindow) collectLocalSearch(q string, includeFiles bool, pinyin string) SearchResults {
+	computed := w.searchMediaAndRecents(q, pinyin)
+	if includeFiles && w.deps.Sources != nil {
+		if source, ok := w.deps.Sources.(splitFileSearcher); ok {
+			computed.Files = source.SearchLocalFiles(q)
+		} else {
+			computed.Files = w.deps.Sources.SearchFiles(q)
+		}
+	}
 	return computed
 }
 
@@ -1187,7 +1193,7 @@ func (w *WelcomeWindow) renderLibraryHeaderLeft(colors func() studio.Colors) {
 				w.selectLibraryTab(options[0].id)
 			}
 		})
-		renderUnderlineSlidingTabBar("Library Category Tabs", options,
+		w.renderUnderlineSlidingTabBar("Library Category Tabs", options,
 			func() string { return string(w.libraryCategory.Get()) }, w.selectLibraryTab, colors, w.catalogTabSurface(layout))
 	})
 }
@@ -1257,48 +1263,43 @@ func (w *WelcomeWindow) renderLibraryHeaderRight(colors func() studio.Colors) {
 			})
 
 			ui.Dynamic(func() {
-				if len(w.catalogSources()) != 0 || w.catalogScope.Get() != "" {
-					return
+				if !w.isBigScreen() && len(w.catalogSources()) == 0 && w.catalogScope.Get() == "" {
+					w.renderLibrarySort(colors)
 				}
-				searching := strings.TrimSpace(w.searchQuery.Get()) != ""
-				targetSort := w.librarySort
-				var sortOptions []tvTabOption
-				if searching {
-					targetSort = w.searchSort
-					sortOptions = []tvTabOption{
-						{id: string(SortRelevance), label: i18n.T("welcome.library.sortRelevance")},
-						{id: string(SortRecentlyAdded), label: i18n.T("welcome.library.sortAdded")},
-						{id: string(SortYear), label: i18n.T("welcome.library.sortYear")},
-						{id: string(SortRating), label: i18n.T("welcome.library.sortRating")},
-						{id: string(SortTitle), label: i18n.T("welcome.library.sortTitle")},
-					}
-				} else {
-					sortOptions = []tvTabOption{
-						{id: string(SortRecentlyAdded), label: i18n.T("welcome.library.sortAdded")},
-						{id: string(SortYear), label: i18n.T("welcome.library.sortYear")},
-						{id: string(SortRating), label: i18n.T("welcome.library.sortRating")},
-						{id: string(SortTitle), label: i18n.T("welcome.library.sortTitle")},
-					}
-				}
-				renderTVSelectPopover(
-					i18n.T("welcome.library.sortLabel"),
-					"list",
-					sortOptions,
-					func() string { return string(targetSort.Get()) },
-					func(id string) {
-						if id != "" && LibrarySort(id) != targetSort.Peek() {
-							targetSort.Set(LibrarySort(id))
-						}
-					},
-					nil,
-					134,
-					colors,
-				)
 			})
 
 			w.renderMinimalAddSourceIconBtn(colors)
 		})
 	})
+}
+
+func (w *WelcomeWindow) renderLibrarySort(colors func() studio.Colors) {
+	targetSort := w.librarySort
+	var sortOptions []tvTabOption
+	if strings.TrimSpace(w.searchQuery.Get()) != "" {
+		targetSort = w.searchSort
+		sortOptions = append(sortOptions, tvTabOption{id: string(SortRelevance), label: i18n.T("welcome.library.sortRelevance")})
+	}
+	sortOptions = append(sortOptions,
+		tvTabOption{id: string(SortRecentlyAdded), label: i18n.T("welcome.library.sortAdded")},
+		tvTabOption{id: string(SortYear), label: i18n.T("welcome.library.sortYear")},
+		tvTabOption{id: string(SortRating), label: i18n.T("welcome.library.sortRating")},
+		tvTabOption{id: string(SortTitle), label: i18n.T("welcome.library.sortTitle")},
+	)
+	w.renderTVSelectPopover(
+		i18n.T("welcome.library.sortLabel"),
+		"list",
+		sortOptions,
+		func() string { return string(targetSort.Get()) },
+		func(id string) {
+			if id != "" && LibrarySort(id) != targetSort.Peek() {
+				targetSort.Set(LibrarySort(id))
+			}
+		},
+		nil,
+		134,
+		colors,
+	)
 }
 
 type libraryFacetOption struct {
@@ -1690,7 +1691,193 @@ func (w *WelcomeWindow) renderLibraryFilterPanel(
 	w.renderFacetRows(nativeRows, pluginRows, activeCount, matchedCount, rawCount, colors)
 }
 
+// The empty result button disappears as soon as the list is repopulated.
+// Restore the toolbar before the grid remounts, keeping the current search.
+func (w *WelcomeWindow) resetEmptyLibraryFilters() {
+	if w.isBigScreenPeek() {
+		w.rememberFocus(w.currentFocusScope(), "filter:toggle")
+		w.tvFiltersOpen.Set(false)
+	}
+	w.resetLibraryFilters()
+}
+
+func (w *WelcomeWindow) closeTVFilters() bool {
+	if !w.isBigScreenPeek() || w.CurrentNav() != NavAllMedia || !w.tvFiltersOpen.Peek() {
+		return false
+	}
+	w.rememberFocus(w.currentFocusScope(), "filter:toggle")
+	w.tvFiltersOpen.Set(false)
+	return true
+}
+
+// Keep the row's layout and focus keys stable as the results are filtered.
+func tvFilterKey(row libraryFacetRowSpec, value string) string {
+	if value == "" {
+		return "filter:" + row.id + ":all"
+	}
+	return "filter:" + row.id + ":value:" + value
+}
+
+func (w *WelcomeWindow) renderTVLibraryFilters(rows []libraryFacetRowSpec, activeCount, matchedCount, rawCount int, colors func() studio.Colors) {
+	var sortRow libraryFacetRowSpec
+	if idx := slices.IndexFunc(rows, func(row libraryFacetRowSpec) bool { return row.id == "sort" }); idx >= 0 {
+		sortRow = rows[idx]
+		rows = slices.Delete(rows, idx, idx+1)
+	}
+	local := len(w.catalogSources()) == 0 && w.catalogScope.Get() == ""
+	if len(rows) == 0 && sortRow.id == "" && !local && activeCount == 0 {
+		return
+	}
+
+	tk := w.layoutTokens()
+	open := w.tvFiltersOpen.Get()
+	h := headerControlHeight(tk)
+	pill := s.Of(s.Height(h), s.Radius(h/2), s.Padding(0, 18), s.Gap(10), s.NoShrink(true), s.Align(s.Center),
+		s.Cursor(s.CursorPointer), s.Dynamic(func() s.Attr {
+			sc := colors()
+			bg, hover, _ := studio.PillSurfaceColors(sc)
+			return s.Of(s.Background(bg), s.TextColor(sc.TextPrimary), s.Hover(s.Background(hover)))
+		}))
+	textStyle := s.Of(s.FontSize(tk.Type.Control), s.FontWeight(s.Medium), s.SingleLine(true))
+	ui.Row().Label("Library Filter Toolbar").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(14), s.Padding(6, 0)).Children(func() {
+		if len(rows) > 0 {
+			w.tvButton("filter:toggle", func() {
+				if w.closeTVFilters() {
+					return
+				}
+				value, _, _ := strings.Cut(rows[0].selectedVal, "\x00")
+				w.rememberFocus(w.currentFocusScope(), tvFilterKey(rows[0], value))
+				w.tvFiltersOpen.Set(true)
+			}).Label(i18n.T("welcome.library.filterLabel")).Expanded(open).Style(pill).Children(func() {
+				welcomeLineIcon("sliders", 20, 1.8, studio.PrimaryIconColor)
+				label := i18n.T("welcome.library.filterShort")
+				if activeCount > 0 {
+					label += " (" + strconv.Itoa(activeCount) + ")"
+				}
+				ui.Text(label).Role(ui.RoleNone).Style(textStyle)
+				arrow := "chevron-down"
+				if open {
+					arrow = "chevron-up"
+				}
+				welcomeLineIcon(arrow, 18, 1.9, studio.MutedIconColor)
+			})
+		}
+		if activeCount > 0 {
+			label := i18n.T("welcome.library.resetFilter")
+			w.tvButton("filter:reset", func() {
+				w.rememberFocus(w.currentFocusScope(), "filter:toggle")
+				w.resetLibraryFilters()
+			}).Label(label).Style(pill).Children(func() {
+				welcomeLineIcon("x", 18, 2, studio.MutedIconColor)
+				ui.Text(label).Role(ui.RoleNone).Style(textStyle)
+			})
+		}
+		if sortRow.id != "" {
+			fallback := func() {
+				opts := []tvTabOption{{id: "", label: sortRow.defaultLabel}}
+				for _, opt := range sortRow.options {
+					opts = append(opts, tvTabOption{id: opt.value, label: opt.label})
+				}
+				w.renderTVSelectPopover(sortRow.label, "list", opts, ui.NewSignal(sortRow.selectedVal).Get, sortRow.onSelect, nil, 134, colors)
+			}
+			if len(sortRow.options) == 0 && sortRow.surface != nil {
+				sortRow.surface(fallback)
+			} else {
+				fallback()
+			}
+		} else if local {
+			w.renderLibrarySort(colors)
+		}
+		if activeCount > 0 {
+			ui.Text(i18n.Tf("welcome.library.filteredCount", map[string]any{"count": matchedCount, "total": rawCount})).
+				Style(s.Grow(1), s.TextAlign(s.End), s.FontSize(tk.Type.Meta), s.FontFeatures("tnum"),
+					s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }))
+		}
+	})
+	if !open || len(rows) == 0 {
+		return
+	}
+
+	labelWidth := float32(92)
+	counts := make(map[string]int)
+	for _, row := range rows {
+		labelWidth = max(labelWidth, min(180, measureFacetTextWidth(row.label, tk.Type.Meta, s.Medium, false)+4))
+		for _, opt := range row.options {
+			counts[opt.label]++
+		}
+	}
+	ui.Column().Label("Library Filter Panel").Style(
+		s.Width(s.Fill), s.Gap(4), s.ZIndex(1),
+		ui.Animate(studio.DisclosureRevealTransition),
+		s.Enter(s.Opacity(0), s.Y(-8)),
+		s.Dynamic(func() s.Attr { return s.Background(colors().Canvas) }),
+	).Children(func() {
+		for _, row := range rows {
+			ui.Row().Label("Library Filter Row "+row.id).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Text(row.label).Style(s.Width(labelWidth), s.NoShrink(true), s.SingleLine(true), s.Ellipsis("…"),
+					s.FontSize(tk.Type.Meta), s.FontWeight(s.Medium), s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }))
+				// Plugin surfaces may only support pointer input. Use the same bound
+				// values and callbacks with TV controls wherever choices are available.
+				fallback := func() { w.renderTVFilterChoices(row, counts, colors) }
+				if len(row.options) == 0 && row.surface != nil {
+					row.surface(fallback)
+				} else {
+					fallback()
+				}
+			})
+		}
+	})
+}
+
+func (w *WelcomeWindow) renderTVFilterChoices(row libraryFacetRowSpec, counts map[string]int, colors func() studio.Colors) {
+	selected := strings.Split(row.selectedVal, "\x00")
+	font := w.layoutTokens().Type.Control
+	chip := func(value, label string) {
+		key := tvFilterKey(row, value)
+		checked := slices.Contains(selected, value)
+		name := label
+		if value == "" || counts[label] > 1 {
+			name = row.label + " " + label
+		}
+		// Reserve the checkmark width on both sides so unselected text stays
+		// centered and toggling a filter doesn't move the following choices.
+		padding := float32(28)
+		if checked {
+			padding = 16
+		}
+		w.tvButton(key, func() {
+			w.rememberFocus(w.currentFocusScope(), key)
+			if checked && row.control != "multi-select" {
+				row.onSelect("")
+			} else {
+				row.onSelect(value)
+			}
+		}).Label(name).Checked(checked).Style(libraryFacetChipStyle(colors, padding, 360, value == "", checked), s.Gap(6)).
+			Children(func() {
+				if checked {
+					welcomeLineIcon("check", 18, 2.3, studio.PrimaryIconColor)
+				}
+				ui.Text(label).Role(ui.RoleNone).Style(s.FontSize(font), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"), s.FontFeatures("tnum"))
+			})
+	}
+	ui.Box().Scrollbars(false).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Overflow(s.ScrollX)).Children(func() {
+		ui.Row().Style(s.Gap(12), s.Padding(7, 8), s.Align(s.Center)).Children(func() {
+			chip("", firstNonEmptyStr(row.defaultLabel, i18n.T("welcome.library.filterAll")))
+			for _, opt := range row.options {
+				chip(opt.value, opt.label)
+			}
+		})
+	})
+}
+
 func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRowSpec, activeCount, matchedCount, rawCount int, colors func() studio.Colors) {
+	if w.isBigScreen() {
+		// Expanding the chooser must leave the result grid and its scroll position intact.
+		ui.Dynamic(func() {
+			w.renderTVLibraryFilters(slices.Concat(nativeRows, pluginRows), activeCount, matchedCount, rawCount, colors)
+		})
+		return
+	}
 	if len(nativeRows) == 0 && len(pluginRows) == 0 {
 		return
 	}
@@ -1718,7 +1905,6 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 	}
 
 	compact := isCompactLayout()
-	tk := w.layoutTokens()
 	panelW := libraryFilterPanelWidth()
 	allLabel := i18n.T("welcome.library.filterAll")
 	expandText := i18n.T("welcome.library.expandRow")
@@ -1734,18 +1920,7 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 	toggleIconSize := float32(13.5)
 	chipRowH := float32(36)
 	labelFontSize := float32(14)
-	if tk.BigScreen {
-		chipFontSize = tk.Type.Control
-		chipPadX = 20
-		chipGap = 12
-		labelGap = 18
-		toggleFontSize = tk.Type.Control
-		togglePadX = 16
-		toggleGap = 6
-		toggleIconSize = 18
-		chipRowH = 44
-		labelFontSize = tk.Type.Meta
-	} else if compact {
+	if compact {
 		chipFontSize = 13.5
 		chipPadX = 12
 		chipGap = 6
@@ -1754,9 +1929,7 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 	}
 
 	rowLabelW := labelColW
-	if tk.BigScreen && rowLabelW < 92 {
-		rowLabelW = 92
-	} else if compact && rowLabelW > 68 {
+	if compact && rowLabelW > 68 {
 		rowLabelW = 68
 	}
 	chipsAvailW := max(float32(120), panelW-rowLabelW-labelGap)
@@ -1792,11 +1965,10 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 			if allSelected {
 				allWeight = s.Semibold
 			}
-			ui.ButtonBase().
+			w.tvButton("filter:"+row.id+":all", func() { row.onSelect("") }).
 				FocusRing(false).
-				Label(row.label + " " + allLabel).
-				OnClick(func() { row.onSelect("") }).
-				Style(libraryFacetChipStyle(colors, chipPadX, chipsAvailW, true, allSelected)).
+				Label(row.label+" "+allLabel).
+				Style(libraryFacetChipStyle(colors, chipPadX, chipsAvailW, true, allSelected), s.Width(allChipW)).
 				Children(func() {
 					ui.Text(allLabel).
 						Role(ui.RoleNone).
@@ -1819,17 +1991,17 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 				if optLabelCounts[o.label] > 1 {
 					btnLabel = row.label + " " + o.label
 				}
-				ui.ButtonBase().
+				w.tvButton("filter:"+row.id+":"+o.value, func() {
+					if sel && row.control != "multi-select" {
+						row.onSelect("")
+					} else {
+						row.onSelect(o.value)
+					}
+				}).
 					FocusRing(false).
 					Label(btnLabel).
-					OnClick(func() {
-						if sel && row.control != "multi-select" {
-							row.onSelect("")
-						} else {
-							row.onSelect(o.value)
-						}
-					}).
-					Style(libraryFacetChipStyle(colors, chipPadX, optMaxW, false, sel)).
+					Style(libraryFacetChipStyle(colors, chipPadX, optMaxW, false, sel),
+						s.Width(measureFacetChipWidth(o.label, chipFontSize, chipPadX, optMaxW, true))).
 					Children(func() {
 						ui.Text(o.label).
 							Role(ui.RoleNone).
@@ -1850,21 +2022,20 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 					btnText = collapseText
 					iconName = "chevron-up"
 				}
-				ui.ButtonBase().
+				w.tvButton("filter:"+row.id+":expand", func() {
+					next := maps.Clone(w.libraryFacetExpanded.Peek())
+					if next == nil {
+						next = map[string]bool{}
+					}
+					if next[row.id] {
+						delete(next, row.id)
+					} else {
+						next[row.id] = true
+					}
+					w.libraryFacetExpanded.Set(next)
+				}).
 					FocusRing(false).
 					Label(row.label+" "+btnText).
-					OnClick(func() {
-						next := maps.Clone(w.libraryFacetExpanded.Peek())
-						if next == nil {
-							next = map[string]bool{}
-						}
-						if next[row.id] {
-							delete(next, row.id)
-						} else {
-							next[row.id] = true
-						}
-						w.libraryFacetExpanded.Set(next)
-					}).
 					Style(
 						s.Height(chipRowH),
 						s.MinHeight(chipRowH),
@@ -1945,7 +2116,7 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 						for _, o := range row.options {
 							opts = append(opts, tvTabOption{id: o.value, label: o.label})
 						}
-						renderTVSelectPopover(row.label, "", opts, ui.NewSignal(row.selectedVal).Get, row.onSelect, nil, 134, colors)
+						w.renderTVSelectPopover(row.label, "", opts, ui.NewSignal(row.selectedVal).Get, row.onSelect, nil, 134, colors)
 						return
 					}
 					renderChips(visible, canCollapse, isExpanded)
@@ -2012,14 +2183,9 @@ func (w *WelcomeWindow) renderFacetRows(nativeRows, pluginRows []libraryFacetRow
 				resetLabel := i18n.T("welcome.library.resetFilter")
 				resetH := float32(32)
 				resetFS := float32(13)
-				if tk.BigScreen {
-					resetH = 42
-					resetFS = tk.Type.Control
-				}
-				ui.ButtonBase().
+				w.tvButton("filter:reset", w.resetLibraryFilters).
 					FocusRing(false).
 					Label(resetLabel).
-					OnClick(w.resetLibraryFilters).
 					Style(
 						s.Height(resetH),
 						s.MinHeight(resetH),
@@ -2093,14 +2259,22 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 	scroll := w.scrollFor(NavAllMedia)
 	var maxSectionCards int
 	var lastExpandedMaxY float32
-	ui.Watch(func() libraryScrollPos {
-		return libraryScrollPos{y: scroll.Y(), maxY: scroll.MaxY()}
-	}, func(pos, _ libraryScrollPos) {
-		if pos.maxY <= 0 || pos.y <= 0 || pos.y < pos.maxY-libraryGridAutoloadThreshold {
+	ui.Watch(func() libraryAutoloadEdge {
+		maxY := scroll.MaxY()
+		if maxY <= 0 {
+			return libraryAutoloadEdge{}
+		}
+		y := scroll.Y()
+		if y <= 0 || y < maxY-libraryGridAutoloadThreshold {
+			return libraryAutoloadEdge{}
+		}
+		return libraryAutoloadEdge{near: true, maxY: maxY}
+	}, func(edge, _ libraryAutoloadEdge) {
+		if !edge.near {
 			lastExpandedMaxY = 0
 			return
 		}
-		if pos.maxY == lastExpandedMaxY {
+		if edge.maxY == lastExpandedMaxY {
 			return
 		}
 		cur := w.libraryGridLimit.Peek()
@@ -2108,7 +2282,7 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 			w.loadMoreCatalog()
 			return
 		}
-		lastExpandedMaxY = pos.maxY
+		lastExpandedMaxY = edge.maxY
 		w.libraryGridLimit.Set(cur + libraryGridPageSize)
 	})
 	ui.Watch(w.libraryCategory.Get, func(next, prev LibraryCategory) {
@@ -2145,7 +2319,7 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 				s.Dynamic(func() s.Attr {
 					padL := effectivePagePadLeft()
 					padR := effectivePagePadRight()
-					bottom := PagePadBottom + nativeDockScrollBottomInset()
+					bottom := w.pageBottomPadding()
 					if isCompactLayout() {
 						return s.Padding(2, padR, bottom, padL)
 					}
@@ -2194,63 +2368,82 @@ func (w *WelcomeWindow) renderLibraryGridView(viewCtx context.Context, colors fu
 				return cat == CategoryAll || cat == CategoryMovies || cat == CategorySeries
 			}, colors)
 
+			lastLibCat := LibraryCategory("")
 			ui.Dynamic(func() {
 				maxSectionCards = 0
 				rev := w.dataRev.Get()
 				pRev := w.pluginRev.Get()
 				cat := w.libraryCategory.Get()
+				animateCat := w.isBigScreenPeek() && lastLibCat != "" && lastLibCat != cat
+				lastLibCat = cat
 				q := strings.TrimSpace(w.searchQuery.Get())
-				if src := w.catalogSources(); len(src) != 0 || w.catalogScope.Get() != "" {
-					maxSectionCards = w.renderCatalogGrid(viewCtx, rev, pRev, src, cat, q, colors)
-					return
-				}
-				w.catalogWall.reset()
-
-				if q != "" {
-					maxSectionCards = w.renderLibrarySearchResults(viewCtx, rev, pRev, cat, q, colors)
-					return
-				}
-
-				w.libCache.mu.Lock()
-				entry := w.cachedCategoryEntryLocked(rev, cat)
-				fields := entry.facets
-				genres := entry.genres
-				regions := entry.regions
-				years := entry.years
-				hasRatings := entry.hasRatings
-				w.libCache.mu.Unlock()
-
-				selected := w.validLibraryFacets(fields)
-				filters := w.libraryMediaFilters()
-				rawCount, items := w.cachedLibraryGridMediaFacets(rev, cat, filters, w.librarySort.Get())
-				items = filterPluginCards(items, selected)
-
-				w.renderLibraryFilterPanel(filters, genres, regions, years, hasRatings, fields, selected, len(items), rawCount, colors)
-
-				if len(items) == 0 {
-					filteredEmpty := rawCount > 0 && (filters.activeCount() > 0 || len(selected) != 0)
-					cfg := emptystate.Config{
-						Label:        "Library Empty Card",
-						FillHeight:   true,
-						Illustration: emptystate.MediaIllustration(),
-						Colors:       studio.EmptyStatePalette(colors),
+				renderBody := func() {
+					if src := w.catalogSources(); len(src) != 0 || w.catalogScope.Get() != "" {
+						maxSectionCards = w.renderCatalogGrid(viewCtx, rev, pRev, src, cat, q, colors)
+						return
 					}
-					if filteredEmpty {
-						cfg.Illustration = emptystate.SearchIllustration()
-						cfg.Title = i18n.T("welcome.library.filteredEmptyTitle")
-						cfg.Description = i18n.T("welcome.library.filteredEmptyHint")
-					} else {
-						cfg.Title = i18n.T("welcome.library.emptyTitle")
-						cfg.Description = i18n.T("welcome.library.emptyHint")
-						cfg.Actions = []emptystate.Action{
-							{Label: i18n.T("welcome.action.addSource"), Primary: true, OnClick: w.showSourceChoices},
+					w.catalogWall.reset()
+
+					if q != "" {
+						maxSectionCards = w.renderLibrarySearchResults(viewCtx, rev, pRev, cat, q, colors)
+						return
+					}
+
+					w.libCache.mu.Lock()
+					entry := w.cachedCategoryEntryLocked(rev, cat)
+					fields := entry.facets
+					genres := entry.genres
+					regions := entry.regions
+					years := entry.years
+					hasRatings := entry.hasRatings
+					w.libCache.mu.Unlock()
+
+					selected := w.validLibraryFacets(fields)
+					filters := w.libraryMediaFilters()
+					rawCount, items := w.cachedLibraryGridMediaFacets(rev, cat, filters, w.librarySort.Get())
+					items = filterPluginCards(items, selected)
+					w.bindAgentLibrary(items, filters, w.librarySort.Peek(), selected, SearchResults{})
+
+					w.renderLibraryFilterPanel(filters, genres, regions, years, hasRatings, fields, selected, len(items), rawCount, colors)
+
+					if len(items) == 0 {
+						filteredEmpty := rawCount > 0 && (filters.activeCount() > 0 || len(selected) != 0)
+						cfg := emptystate.Config{
+							Label:        "Library Empty Card",
+							FillHeight:   true,
+							Illustration: emptystate.MediaIllustration(),
+							Colors:       studio.EmptyStatePalette(colors),
 						}
+						if filteredEmpty {
+							cfg.Illustration = emptystate.SearchIllustration()
+							cfg.Title = i18n.T("welcome.library.filteredEmptyTitle")
+							cfg.Description = i18n.T("welcome.library.filteredEmptyHint")
+							if w.isBigScreen() {
+								cfg.Actions = []emptystate.Action{{Label: i18n.T("welcome.library.resetFilter"), Primary: true, OnClick: w.resetEmptyLibraryFilters}}
+							}
+						} else {
+							cfg.Title = i18n.T("welcome.library.emptyTitle")
+							cfg.Description = i18n.T("welcome.library.emptyHint")
+							cfg.Actions = []emptystate.Action{
+								{Label: i18n.T("welcome.action.addSource"), Primary: true, OnClick: w.showSourceChoices},
+							}
+						}
+						w.renderEmptyState(cfg)
+						return
 					}
-					emptystate.Render(cfg)
+
+					maxSectionCards = w.renderLibraryMediaSections(viewCtx, rev, cat, items, "library", "Poster Wall Grid", "Video Wall Grid", false, colors)
+				}
+				if !animateCat {
+					renderBody()
 					return
 				}
-
-				maxSectionCards = w.renderLibraryMediaSections(viewCtx, rev, cat, items, "library", "Poster Wall Grid", "Video Wall Grid", false, colors)
+				ui.Column().Role(ui.RoleNone).Style(
+					s.Width(s.Fill),
+					contentGap,
+					ui.Animate(studio.BigScreenPageTransition),
+					s.Enter(s.Opacity(0), s.Y(8)),
+				).Children(renderBody)
 			})
 		}))
 	})
@@ -2301,6 +2494,7 @@ func (w *WelcomeWindow) renderLibrarySearchResults(
 		matchedPlugins = res.PluginGroups
 	}
 
+	w.bindAgentLibrary(items, filters, w.searchSort.Peek(), selected, SearchResults{Recents: matchedRecents, Files: matchedFiles, PluginGroups: matchedPlugins})
 	total := len(items) + len(matchedRecents) + len(matchedFiles) + pluginSearchItemCount(matchedPlugins)
 	if total == 0 {
 		if loading {
@@ -2323,7 +2517,7 @@ func (w *WelcomeWindow) renderLibrarySearchResults(
 		if filteredEmpty {
 			cfg.Title = i18n.T("welcome.library.filteredEmptyTitle")
 			cfg.Description = i18n.T("welcome.library.filteredEmptyHint")
-			cfg.Actions = append(cfg.Actions, emptystate.Action{Label: i18n.T("welcome.library.resetFilter"), OnClick: w.resetLibraryFilters})
+			cfg.Actions = append(cfg.Actions, emptystate.Action{Label: i18n.T("welcome.library.resetFilter"), OnClick: w.resetEmptyLibraryFilters})
 		}
 		if hasOtherResults {
 			cfg.Actions = append(cfg.Actions, emptystate.Action{Label: i18n.T("welcome.search.searchAllMedia"), Primary: true, OnClick: func() {
@@ -2335,7 +2529,7 @@ func (w *WelcomeWindow) renderLibrarySearchResults(
 			w.searchQuery.Set("")
 			w.requestLibrarySearchFocus()
 		}})
-		emptystate.Render(cfg)
+		w.renderEmptyState(cfg)
 		return 0
 	}
 

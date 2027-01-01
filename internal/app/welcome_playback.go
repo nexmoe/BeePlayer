@@ -32,14 +32,14 @@ func (a *Application) playWelcomeURL(raw string) {
 		if a.closing.Load() {
 			return
 		}
-		location := normalizeLocalFilePath(raw)
+		location, _ := model.NormalizeFilePath(raw)
 		if !tracked {
-			if _, install := pluginPackagePath(location); install || isDroppedSubtitleFile(location) || strings.HasPrefix(location, "beeplayer://") || location == "" {
+			if _, install := model.PluginPackagePath(location); install || isDroppedSubtitleFile(location) || strings.HasPrefix(location, "beeplayer://") || location == "" {
 				a.performCommand("open welcome playback", a.openFilesWithResult([]string{raw}, false))
 				return
 			}
 		}
-		newWindow := a.Config.Bool(config.KeyAlwaysOpenInNewWindow) && (!tracked || !platform.IsSingleWindow())
+		newWindow := !platform.IsTVOrBigScreen() && a.Config.Bool(config.KeyAlwaysOpenInNewWindow) && (!tracked || !platform.IsSingleWindow())
 		if !tracked && newWindow && !a.Config.Bool(config.KeyGroupSimultaneousOpensInPlaylist) && !a.Config.Bool(config.KeyAllowDuplicatePlayers) {
 			if existing := a.Players.PlayingURL(location); existing != nil {
 				a.Players.SetActive(existing)
@@ -47,7 +47,7 @@ func (a *Application) playWelcomeURL(raw string) {
 				return
 			}
 		}
-		core := a.Players.Active()
+		core := a.selectPlaybackCore()
 		if newWindow || core == nil || core.Info.State() >= model.StateShuttingDown {
 			// The core-created handler presents new sessions.
 			core = a.Players.NewPlayerCore()

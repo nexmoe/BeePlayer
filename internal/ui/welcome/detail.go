@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"html"
 	"maps"
-	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nexmoe/BeePlayer/internal/i18n"
@@ -134,12 +135,209 @@ func detailActionSelectStyle(colors func() studio.Colors) s.Attr {
 	)
 }
 
-func styleDetailActionSelect(el *studio.SelectElement, colors func() studio.Colors) *studio.SelectElement {
+func (w *WelcomeWindow) styleDetailActionSelect(el *studio.SelectElement, colors func() studio.Colors) *studio.SelectElement {
 	if el == nil {
 		return nil
 	}
-	el.Element().FocusRing(false)
-	return el.Style(detailActionSelectStyle(colors))
+	el.Style(detailActionSelectStyle(colors))
+	w.applyHeroActionGlass(el.Element().FocusRing(false), colors, heroActionSecondary)
+	return el
+}
+
+type heroActionTone uint8
+
+const (
+	heroActionSecondary heroActionTone = iota
+	heroActionPrimary
+	heroActionFavorite
+)
+
+func (w *WelcomeWindow) applyHeroActionGlass(el ui.Element, colors func() studio.Colors, tone heroActionTone) {
+	el.MaterialFunc(func() ui.Material {
+		if w.isReducedGlass() {
+			return nil
+		}
+		dark := colors().Dark
+		tint := s.Transparent
+		switch tone {
+		case heroActionPrimary:
+			tint = s.Hex("#000000")
+			if dark {
+				tint = s.Hex("#FFFFFF")
+			}
+		case heroActionFavorite:
+			tint = s.Hex("#F59E0B").Alpha(0.18)
+		case heroActionSecondary:
+			if !dark {
+				tint = s.Hex("#FFFFFF").Alpha(0.70)
+			}
+		}
+		// On this MyGo version the native cutout clears the interactive rim.
+		return glass.Glass{Style: glass.Clear, Tint: tint, Interactive: true}
+	}).Style(s.Dynamic(func() s.Attr {
+		if w.isReducedGlass() {
+			return s.Attr{}
+		}
+		shadow := s.RGBA(15, 23, 42, 0.13)
+		if colors().Dark {
+			shadow = s.RGBA(0, 0, 0, 0.24)
+		}
+		// Keep the fallback border's layout width while glass paints its own rim.
+		return s.Of(
+			s.BorderColor(s.Transparent),
+			s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: shadow}),
+			s.Hover(s.BorderColor(s.Transparent), s.Scale(1)),
+			s.Pressed(s.Scale(1)),
+		)
+	}))
+}
+
+func detailHeroPrimaryBtnStyle(colors func() studio.Colors, minW, compactMinW, bigMinW float32, pad, compactPad, bigPad s.Attr) s.Attr {
+	return s.Of(
+		s.Radius(999),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.MaxWidth(s.Fill),
+		s.NoShrink(true),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(detailCardTransition),
+		s.Dynamic(func() s.Attr {
+			sc := studio.DarkColors
+			if colors != nil {
+				sc = colors()
+			}
+			tk := currentLayoutTokens()
+			height := detailActionHeight()
+			sizeAttr := s.Of(s.MinWidth(minW), pad)
+			if isCompactLayout() {
+				sizeAttr = s.Of(s.MinWidth(compactMinW), compactPad)
+			} else if tk.BigScreen {
+				sizeAttr = s.Of(s.MinWidth(bigMinW), bigPad)
+			}
+			sizeAttr = s.Of(sizeAttr, s.Height(height), s.MinHeight(height))
+			focusAttr := studio.BigScreenFocusPrimaryCTAAttr(sc, tk)
+			if sc.Dark {
+				return s.Of(
+					sizeAttr,
+					s.Background(s.Hex("#FFFFFF")),
+					s.TextColor(s.Hex("#0B0D12")),
+					s.Shadow(s.BoxShadow{Y: 6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.36)}),
+					s.Hover(s.Background(s.Hex("#EEF1F5")), s.Shadow(s.BoxShadow{Y: 8, Blur: 28, Color: s.RGBA(0, 0, 0, 0.44)})),
+					s.Pressed(s.Background(s.Hex("#E2E5EA")), s.Scale(0.98)),
+					s.Disabled(s.Opacity(0.42)),
+					focusAttr,
+				)
+			}
+			return s.Of(
+				sizeAttr,
+				s.Background(s.Hex("#000000")),
+				s.TextColor(s.Hex("#FFFFFF")),
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.16)}),
+				s.Hover(s.Background(s.Hex("#1F2937"))),
+				s.Pressed(s.Background(s.Hex("#030712")), s.Scale(0.98)),
+				s.Disabled(s.Opacity(0.42)),
+				focusAttr,
+			)
+		}),
+	)
+}
+
+func (w *WelcomeWindow) heroPlayButton(label func() string, colors func() studio.Colors) ui.Element {
+	btn := ui.ButtonBase().FocusRing(false).Label(label).
+		Style(s.Gap(10), detailHeroPrimaryBtnStyle(colors, 176, 140, 240,
+			s.Padding(0, 28), s.Padding(0, 20), s.Padding(0, 36))).Children(func() {
+		welcomeFilledPlayIcon(16, func(dark bool) s.Color {
+			if dark {
+				return s.Hex("#0B0D12")
+			}
+			return s.Hex("#FFFFFF")
+		})
+		ui.Text(label).Style(
+			s.MinWidth(0),
+			s.Ellipsis("…"),
+			s.FontWeight(s.Semibold),
+			s.FontFeatures("tnum"),
+			s.SingleLine(true),
+			s.Dynamic(func() s.Attr {
+				if tk := currentLayoutTokens(); tk.BigScreen {
+					return s.FontSize(tk.Type.Control)
+				}
+				return s.FontSize(15)
+			}),
+		)
+	})
+	w.applyHeroActionGlass(btn, colors, heroActionPrimary)
+	return btn
+}
+
+func detailHeroSecondaryPillStyle(heroMode bool, colors func() studio.Colors, heightFn func() float32, pad, compactPad, bigPad s.Attr) s.Attr {
+	return s.Of(
+		s.Radius(999),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.MaxWidth(s.Fill),
+		s.NoShrink(true),
+		s.Cursor(s.CursorPointer),
+		ui.Animate(detailCardTransition),
+		s.Dynamic(func() s.Attr {
+			sc := studio.DarkColors
+			if colors != nil {
+				sc = colors()
+			}
+			tk := currentLayoutTokens()
+			height := detailActionHeight()
+			if heightFn != nil {
+				height = heightFn()
+			}
+			padAttr := pad
+			if isCompactLayout() {
+				padAttr = compactPad
+			} else if tk.BigScreen {
+				padAttr = bigPad
+			}
+			sizeAttr := s.Of(s.Height(height), s.MinHeight(height), padAttr)
+			focusAttr := bigScreenFocusPillAttr(sc, tk)
+			if heroMode {
+				if sc.Dark {
+					return s.Of(
+						sizeAttr,
+						s.BorderWidth(1),
+						s.Background(s.RGBA(255, 255, 255, 0.14)),
+						s.BorderColor(s.RGBA(255, 255, 255, 0.22)),
+						s.TextColor(s.Hex("#FFFFFF")),
+						s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.28)}),
+						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.24)), s.BorderColor(s.RGBA(255, 255, 255, 0.36))),
+						s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.28)), s.Scale(0.98)),
+						s.Disabled(s.Opacity(0.42)),
+						focusAttr,
+					)
+				}
+				return s.Of(
+					sizeAttr,
+					s.BorderWidth(1),
+					s.Background(s.RGBA(255, 255, 255, 0.84)),
+					s.BorderColor(s.RGBA(15, 23, 42, 0.14)),
+					s.TextColor(s.Hex("#111827")),
+					s.Shadow(s.BoxShadow{Y: 3, Blur: 10, Color: s.RGBA(15, 23, 42, 0.08)}),
+					s.Hover(s.Background(s.Hex("#FFFFFF")), s.BorderColor(s.RGBA(15, 23, 42, 0.26))),
+					s.Pressed(s.Scale(0.98)),
+					s.Disabled(s.Opacity(0.42)),
+					focusAttr,
+				)
+			}
+			bg, hover, active := studio.PillSurfaceColors(sc)
+			return s.Of(
+				sizeAttr,
+				s.BorderWidth(0),
+				s.Background(bg),
+				s.TextColor(sc.TextPrimary),
+				s.Hover(s.Background(hover)),
+				s.Pressed(s.Background(active), s.Scale(0.98)),
+				s.Disabled(s.Opacity(0.42)),
+				focusAttr,
+			)
+		}),
+	)
 }
 
 func detailHeroCircleBtnStyle(activeGold bool, colors func() studio.Colors) s.Attr {
@@ -334,7 +532,7 @@ func effectiveDetailForSeason(det *MediaDetail, seasonNum int) (*MediaDetail, *S
 		return det, nil
 	}
 	view := *det
-	view.Title = ResolveSeasonTitle(det.Title, activeSeason.DisplayTitle, activeSeason.Number)
+	view.Title = detailSeasonHeading(det.Title, activeSeason)
 	if orig := strings.TrimSpace(activeSeason.OriginalTitle); orig != "" && !isGenericSeasonDisplayLabel(orig, activeSeason.Number) {
 		view.OriginalTitle = orig
 	}
@@ -399,8 +597,8 @@ func effectiveDetailForSeason(det *MediaDetail, seasonNum int) (*MediaDetail, *S
 	} else if activeSeason.Number > 1 || catalogMediaID(det.ID) {
 		if activeSeason.PosterKey != "" && activeSeason.PosterKey != det.PosterKey {
 			view.BackdropKey = ""
-		} else if still := firstSeasonStill(activeSeason.Episodes); still != "" {
-			view.BackdropKey = still
+		} else if view.BackdropKey == "" && view.PosterKey == "" {
+			view.BackdropKey = firstSeasonStill(activeSeason.Episodes)
 		}
 	}
 	var seasonStills []string
@@ -411,6 +609,20 @@ func effectiveDetailForSeason(det *MediaDetail, seasonNum int) (*MediaDetail, *S
 	}
 	if len(seasonStills) > 0 {
 		view.Stills = seasonStills
+	} else if len(det.Stills) > 0 && len(det.Seasons) > 1 {
+		// Keep standalone series stills, but exclude episode images the
+		// library aggregated from other seasons.
+		episodeKeys := make(map[string]bool)
+		for _, season := range det.Seasons {
+			for _, ep := range season.Episodes {
+				if ep.StillKey != "" {
+					episodeKeys[ep.StillKey] = true
+				}
+			}
+		}
+		if len(episodeKeys) > 0 {
+			view.Stills = slices.DeleteFunc(slices.Clone(det.Stills), func(key string) bool { return episodeKeys[key] })
+		}
 	}
 	baseIDs := effectiveExternalIDs(det)
 	view.ExternalIDs = baseIDs
@@ -545,10 +757,14 @@ func detailPlayCTALabelForEpisode(det *MediaDetail, ep *Episode) string {
 	if det == nil {
 		return i18n.T("welcome.detail.play")
 	}
+	return heroPlayLabel(det.Position, ep)
+}
+
+func heroPlayLabel(position time.Duration, ep *Episode) string {
 	if ep != nil {
 		if ep.SeasonNum <= 0 {
 			if ep.EpisodeNum > 0 {
-				label := welcomeText(fmt.Sprintf("Special E%d", ep.EpisodeNum), fmt.Sprintf("特别篇 第%d集", ep.EpisodeNum))
+				label := i18n.Tf("player.specialEpisode", map[string]any{"episode": ep.EpisodeNum})
 				if ep.Progress > 0 {
 					return label + " " + model.FormatVideoTime(ep.Progress.Seconds(), false)
 				}
@@ -582,9 +798,9 @@ func detailPlayCTALabelForEpisode(det *MediaDetail, ep *Episode) string {
 			"episode": ep.EpisodeNum,
 		})
 	}
-	if det.Position > 0 {
+	if position > 0 {
 		return i18n.Tf("welcome.detail.resumeAt", map[string]any{
-			"time": model.FormatVideoTime(det.Position.Seconds(), false),
+			"time": model.FormatVideoTime(position.Seconds(), false),
 		})
 	}
 	return i18n.T("welcome.detail.play")
@@ -669,7 +885,7 @@ func detailStatusLabel(det *MediaDetail) string {
 		return ""
 	}
 	if det.Status != "" {
-		return strings.TrimSpace(det.Status)
+		return localizeCatalogEpisodeStatus(strings.TrimSpace(det.Status))
 	}
 	if det.Kind == MediaSeries {
 		return i18n.T("welcome.nav.series")
@@ -698,25 +914,14 @@ func detailFormatRuntime(d time.Duration) string {
 	if mins <= 0 {
 		return ""
 	}
-	isZH := strings.HasPrefix(strings.ToLower(i18n.Locale()), "zh")
 	if mins < 60 {
-		if isZH {
-			return fmt.Sprintf("%d分钟", mins)
-		}
-		return fmt.Sprintf("%dm", mins)
+		return i18n.Tf("welcome.detail.runtimeMinutes", map[string]any{"minutes": mins})
 	}
-	h := mins / 60
-	m := mins % 60
-	if isZH {
-		if m == 0 {
-			return fmt.Sprintf("%d小时", h)
-		}
-		return fmt.Sprintf("%d小时%d分钟", h, m)
-	}
+	h, m := mins/60, mins%60
 	if m == 0 {
-		return fmt.Sprintf("%dh", h)
+		return i18n.Tf("welcome.detail.runtimeHours", map[string]any{"hours": h})
 	}
-	return fmt.Sprintf("%dh %dm", h, m)
+	return i18n.Tf("welcome.detail.runtimeFull", map[string]any{"hours": h, "minutes": m})
 }
 
 func ratingSourcePriority(source string) int {
@@ -733,8 +938,6 @@ func ratingSourcePriority(source string) int {
 		return 4
 	case "tmdb":
 		return 5
-	case "tvmaze":
-		return 6
 	default:
 		return 10
 	}
@@ -746,7 +949,7 @@ func ratingBadgeVisual(r MediaRating) (tag string, scoreText string, bg, fg s.Co
 	fg = s.Hex("#0A0A0A")
 	switch src {
 	case "douban":
-		tag = welcomeText("Douban", "豆瓣")
+		tag = i18n.T("welcome.detail.douban")
 		bg = s.Hex("#00B51D")
 		fg = s.Hex("#FFFFFF")
 	case "imdb":
@@ -778,10 +981,6 @@ func ratingBadgeVisual(r MediaRating) (tag string, scoreText string, bg, fg s.Co
 		tag = "TMDB"
 		bg = s.Hex("#01B4E4")
 		fg = s.Hex("#0A0A0A")
-	case "tvmaze":
-		tag = "TVmaze"
-		bg = s.Hex("#3C948B")
-		fg = s.Hex("#FFFFFF")
 	default:
 		tag = strings.ToUpper(src)
 		if tag == "" {
@@ -816,8 +1015,6 @@ func ratingSourceFromExternalIDs(externalIDs map[string]string) string {
 		return "bangumi"
 	case strings.TrimSpace(externalIDs["imdb"]) != "":
 		return "imdb"
-	case strings.TrimSpace(externalIDs["tvmaze"]) != "":
-		return "tvmaze"
 	default:
 		return ""
 	}
@@ -868,7 +1065,7 @@ func resolveDisplayRatings(rating float64, ratings []MediaRating, externalIDs ma
 		seen := make(map[string]bool, len(ratings))
 		for _, r := range ratings {
 			src := strings.ToLower(strings.TrimSpace(r.Source))
-			if src == "" || r.Value <= 0 || seen[src] {
+			if src == "" || src == "tvmaze" || r.Value <= 0 || seen[src] {
 				continue
 			}
 			seen[src] = true
@@ -891,6 +1088,9 @@ func resolveDisplayRatings(rating float64, ratings []MediaRating, externalIDs ma
 	}
 	src := ratingSourceFromExternalIDs(externalIDs)
 	if src == "" {
+		if strings.TrimSpace(externalIDs["tvmaze"]) != "" {
+			return nil
+		}
 		src = "tmdb"
 	}
 	return []MediaRating{{Source: src, Value: rating, Scale: 10}}
@@ -935,15 +1135,13 @@ func imdbExternalID(raw string) string {
 func ratingPlatformName(source string) string {
 	switch strings.ToLower(strings.TrimSpace(source)) {
 	case "douban":
-		return welcomeText("Douban", "豆瓣")
+		return i18n.T("welcome.detail.douban")
 	case "imdb":
 		return "IMDb"
 	case "tmdb":
 		return "TMDB"
 	case "bangumi":
 		return "Bangumi"
-	case "tvmaze":
-		return "TVmaze"
 	default:
 		return ""
 	}
@@ -980,10 +1178,6 @@ func ratingPlatformURL(source string, kind MediaKind, externalIDs map[string]str
 	case "bangumi":
 		if id := numericExternalID(externalIDs["bangumi"]); id != "" {
 			return "https://bgm.tv/subject/" + id
-		}
-	case "tvmaze":
-		if id := numericExternalID(externalIDs["tvmaze"]); id != "" {
-			return "https://www.tvmaze.com/shows/" + id
 		}
 	}
 	return ""
@@ -1275,12 +1469,181 @@ func (w *WelcomeWindow) detailScrapeStateForSeason(det *MediaDetail, active *Sea
 	return det.ScrapeState
 }
 
+type detailRevision struct{ data, plugins, catalog uint64 }
+
+type detailPresentation struct {
+	detail                *MediaDetail
+	plugins, catalog      uint64
+	locale                string
+	hasSources, needsTMDB bool
+}
+
+// The playback controls and episode navigator use the same routes and
+// episode progress. Editorial enrichment can arrive independently.
+func sameDetailPlayback(a, b detailPresentation) bool {
+	x, y := a.detail, b.detail
+	if a.catalog != b.catalog || a.plugins != b.plugins || a.locale != b.locale || a.hasSources != b.hasSources || len(x.Seasons) != len(y.Seasons) {
+		return false
+	}
+	withoutEditorial := func(det *MediaDetail) MediaDetail {
+		out := *det
+		out.Overview, out.MediaCard.Overview, out.Tagline = "", "", ""
+		out.Genres, out.Countries, out.Directors, out.Cast, out.Stills = nil, nil, nil, nil, nil
+		out.CastMembers, out.Seasons = nil, nil
+		return out
+	}
+	if !reflect.DeepEqual(withoutEditorial(x), withoutEditorial(y)) {
+		return false
+	}
+	for i := range x.Seasons {
+		left, right := x.Seasons[i], y.Seasons[i]
+		left.Overview, right.Overview = "", ""
+		left.Cast, right.Cast, left.Directors, right.Directors = nil, nil, nil, nil
+		left.CastMembers, right.CastMembers = nil, nil
+		if !reflect.DeepEqual(left, right) {
+			return false
+		}
+	}
+	return true
+}
+
+type detailHeading struct {
+	id, title, logo, locale string
+	ambient                 bool
+}
+
+type detailEditorial struct {
+	detail                            *MediaDetail
+	catalogStatus                     catalogDetailStatus
+	scraping, loading, initialLoading bool
+	hasSources                        bool
+	plugins                           uint64
+	locale                            string
+}
+
+func sameDetailEditorial(a, b detailEditorial) bool {
+	x, y := a.detail, b.detail
+	a.detail, b.detail = nil, nil
+	return a == b &&
+		x.ID == y.ID && x.Kind == y.Kind && x.Title == y.Title && x.Year == y.Year &&
+		x.Creator == y.Creator && x.Platform == y.Platform && x.SourceID == y.SourceID &&
+		x.Rating == y.Rating && slices.Equal(x.Ratings, y.Ratings) && maps.Equal(effectiveExternalIDs(x), effectiveExternalIDs(y)) &&
+		slices.Equal(x.Genres, y.Genres) && slices.Equal(x.Countries, y.Countries) &&
+		x.Status == y.Status && x.Overview == y.Overview && x.Runtime == y.Runtime && x.Duration == y.Duration &&
+		detailEffectiveRuntime(x) == detailEffectiveRuntime(y) &&
+		x.Favorite == y.Favorite && x.IsOffline == y.IsOffline && x.IsDownloading == y.IsDownloading &&
+		x.ScrapeLocked == y.ScrapeLocked && x.OfflineCount == y.OfflineCount && x.EpisodeCount == y.EpisodeCount
+}
+
+type detailCredits struct {
+	key, locale     string
+	members         []CastMember
+	directors, cast []string
+	loading         bool
+}
+
+type detailStills struct {
+	key, locale string
+	keys        []string
+}
+
+func detailShelfKey(section, id string, season *Season) string {
+	if season == nil {
+		return "detail:" + section + ":" + id
+	}
+	return fmt.Sprintf("detail:%s:%s:s%d", section, id, season.Number)
+}
+
+func (w *WelcomeWindow) detailRevision(catalog *catalogDetailSession) detailRevision {
+	rev := detailRevision{data: w.dataRev.Get(), plugins: w.pluginRev.Get()}
+	if catalog != nil {
+		rev.catalog = catalog.rev.Get()
+	}
+	return rev
+}
+
 func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string, colors func() studio.Colors) {
 	catalog := w.catalogDetailSession(mediaID)
 	locale := i18n.Locale()
 	sizes := newVersionSizes(viewCtx)
+	similarTitles := make(recommendationTitles)
+	var reviews detailReviews
+	ui.OnCleanup(reviews.stop)
 	versionMenuOpen := ui.NewSignal(false)
 	moreOpen := ui.NewSignal(false)
+	// Recreating the hero also recreates its select, even if the new
+	// trigger inherits an open signal. Keep the mounted controls until
+	// dismissal, then render once with the latest background revisions.
+	var shown detailRevision
+	renderRevision := ui.NewMemo(func() detailRevision {
+		if !versionMenuOpen.Get() && !moreOpen.Get() {
+			shown = w.detailRevision(catalog)
+		}
+		return shown
+	})
+	// A global refresh can come from playback, artwork or a different item.
+	// Keep the mounted detail when its presentation is equal to the last one.
+	presentation := ui.NewMemoFunc(func() detailPresentation {
+		rev := renderRevision.Get()
+		return ui.Untrack(func() detailPresentation {
+			next := detailPresentation{plugins: rev.plugins, catalog: rev.catalog, locale: i18n.Locale()}
+			if w.deps.Library == nil {
+				return next
+			}
+			base, ok := w.cachedDetail(rev.data, mediaID)
+			if next.locale != locale {
+				locale = next.locale
+				if catalog != nil && catalog.source != "" {
+					catalog.cancelLoad()
+					season := 0
+					if catalog.detail != nil && len(catalog.detail.Seasons) > 1 {
+						season = w.detailSeason.Peek()
+					}
+					catalog.load(w, season, catalogOpen)
+				} else if catalog == nil && ok {
+					w.enrichDetailSeason(base, w.detailSeason.Peek(), true)
+				}
+			}
+			if catalog != nil {
+				base = catalog.update(w, base)
+				ok = base != nil
+			}
+			if ok && base != nil {
+				next.detail = base
+				next.hasSources = w.hasConfiguredSources()
+				next.needsTMDB = (base.Kind == MediaMovie || base.Kind == MediaSeries) && len(base.ExternalIDs) == 0 &&
+					!w.deps.Library.ScraperStatus().HasMovieSeriesScraper
+			}
+			return next
+		})
+	}, func(a, b detailPresentation) bool { return reflect.DeepEqual(a, b) })
+	scrapeState := ui.NewMemo(func() DetailScrapeState {
+		_ = renderRevision.Get()
+		base := presentation.Get().detail
+		return w.detailScrapeStateForSeason(base, detailSeasonByNumber(base, w.detailSeason.Get()))
+	})
+	heroBackdrop := ui.NewMemo(func() detailBackdropPresentation {
+		base := presentation.Get().detail
+		det, season := effectiveDetailForSeason(base, w.detailSeason.Get())
+		art := detailBackdropPresentation{mediaID: mediaID}
+		if det != nil {
+			cover := detailHeroArtwork(det, season, w.episodeRoute.Get())
+			art.title = det.Title
+			art.artKey = cover.key()
+			art.ambientFallback = cover.usesPosterBackdrop(det.Kind)
+		}
+		return art
+	})
+	ui.Watch(heroBackdrop.Get, func(art, _ detailBackdropPresentation) {
+		if w.detailID.Peek() == mediaID {
+			w.detailBackdrop.Set(art)
+		}
+	})
+	ui.OnCleanup(func() {
+		if w.detailBackdrop.Peek().mediaID == mediaID {
+			w.detailBackdrop.Set(detailBackdropPresentation{})
+		}
+	})
 	var discover func(context.Context, string, int)
 	if catalog != nil {
 		if lib, ok := w.deps.Library.(interface {
@@ -1299,10 +1662,11 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 	if discover != nil {
 		var cancel context.CancelFunc
 		type detailRouteQuery struct {
-			id       string
-			season   int
-			revision uint64
-			refresh  uint64
+			id        string
+			season    int
+			revision  uint64
+			refresh   uint64
+			platforms string
 		}
 		var last detailRouteQuery
 		ui.OnCleanup(func() {
@@ -1317,7 +1681,15 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				catalog.rev.Get()
 				season := detailSeasonByNumber(catalog.detail, next.season)
 				primarySeason := season != nil && season.Number == next.season
-				if catalog.skipDiscovery {
+				// A pinned internal route or a restored episode list doesn't
+				// answer whether this work is available on another platform.
+				for _, src := range w.catalogSources() {
+					if src.ExternalOnly {
+						next.platforms += src.ID + ":" + strconv.FormatUint(src.Revision, 10) + "\x00"
+					}
+				}
+				platforms := next.platforms != ""
+				if catalog.skipDiscovery && !platforms {
 					loadRoutes = nil
 					if lib, ok := w.deps.Library.(interface {
 						RestoreCatalogDetailRoutes(context.Context, string, int)
@@ -1325,9 +1697,9 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						loadRoutes = lib.RestoreCatalogDetailRoutes
 					}
 				}
-				if !catalog.loaded || catalog.detail == nil || catalog.detail.Live || loadRoutes == nil || catalog.busy ||
-					catalog.err != nil || catalog.seasonErr[next.season] != nil || primarySeason && season.CatalogUnloaded ||
-					w.detailVersion.Get() != "" || primarySeason && w.episodeRoute.Get() != "" {
+				if catalog.detail == nil || catalog.detail.Live || loadRoutes == nil || !platforms &&
+					(!catalog.loaded || catalog.busy || catalog.err != nil || catalog.seasonErr[next.season] != nil ||
+						primarySeason && season.CatalogUnloaded || w.detailVersion.Get() != "" || primarySeason && w.episodeRoute.Get() != "") {
 					if cancel != nil {
 						cancel()
 						cancel = nil
@@ -1362,6 +1734,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 			}()
 		})
 	}
+	var episodeStills episodeStillHistory
 	scroll := w.scrollFor("detail")
 	seasonScroll := ui.NewScrollState()
 	seasonOffset := ui.NewSignal(float32(0))
@@ -1370,53 +1743,71 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 	)
 	viewport := view.Size()
 	content := func() {
-		ui.Dynamic(func() {
-			rev := w.dataRev.Get()
-			_ = w.pluginRev.Get()
-			if w.deps.Library == nil {
-				return
-			}
-			baseDet, ok := w.cachedDetail(rev, mediaID)
-			if next := i18n.Locale(); next != locale {
-				locale = next
-				if catalog != nil && catalog.source != "" {
-					catalog.cancelLoad()
-					season := 0
-					if catalog.detail != nil && len(catalog.detail.Seasons) > 1 {
-						season = w.detailSeason.Peek()
-					}
-					catalog.load(w, season, catalogOpen)
-				} else if catalog == nil && ok {
-					w.enrichDetailSeason(baseDet, w.detailSeason.Peek(), true)
+		if w.deps.Library == nil {
+			return
+		}
+		ui.Show(func() bool { return presentation.Get().detail != nil }, func() {
+			// Keep the last usable snapshot until the visible branch is
+			// removed, even if the provider temporarily has no record.
+			visible := presentation.Peek()
+			visiblePresentation := func() detailPresentation {
+				if next := presentation.Get(); next.detail != nil {
+					visible = next
 				}
+				return visible
 			}
-			if catalog != nil {
-				baseDet = catalog.update(w, baseDet)
-				ok = baseDet != nil
+			type selectedDetail struct {
+				detail *MediaDetail
+				season *Season
 			}
-			if !ok || baseDet == nil {
-				emptystate.Render(emptystate.Config{
-					Label:        "Detail Missing Card",
-					FillHeight:   true,
-					Style:        s.MinHeight(s.Percent(100)),
-					Illustration: emptystate.MediaIllustration(),
-					Title:        i18n.T("welcome.detail.notFound"),
-					Colors:       studio.EmptyStatePalette(colors),
-				})
-				return
+			active := ui.NewMemoFunc(func() selectedDetail {
+				det, season := effectiveDetailForSeason(visiblePresentation().detail, w.detailSeason.Get())
+				return selectedDetail{det, season}
+			}, func(a, b selectedDetail) bool { return reflect.DeepEqual(a, b) })
+			activeDetail := func() (*MediaDetail, *Season) {
+				current := active.Get()
+				return current.detail, current.season
 			}
+			playback := ui.NewMemoFunc(visiblePresentation, sameDetailPlayback)
 
-			slots := w.pluginSlots()
-			tabs := w.detailSeasonTabs(baseDet)
+			tabsFor := func(det *MediaDetail) ([]detailSeasonTab, bool) {
+				platformOnly := (len(det.ExternalTargets) > 0 || catalog != nil && catalog.externalOnly) &&
+					len(det.Seasons) == 0 && det.PlayURL == "" && !slices.ContainsFunc(det.Versions, playableVersion)
+				if platformOnly {
+					return nil, true
+				}
+				return w.detailSeasonTabs(det), false
+			}
+			w.bindAgentDetail(mediaID, func() *MediaDetail { return presentation.Peek().detail })
+			reserveSeasonSpace := ui.NewMemo(func() bool {
+				det := visiblePresentation().detail
+				tabs, platformOnly := tabsFor(det)
+				return len(tabs) > 1 || det.Kind == MediaSeries && catalog != nil && !platformOnly
+			})
+			heading := ui.NewMemo(func() detailHeading {
+				base := visiblePresentation().detail
+				det, _ := activeDetail()
+				title := detailHeading{title: det.Title, id: det.ID, ambient: heroBackdrop.Get().ambientFallback, locale: visiblePresentation().locale}
+				title.logo = heroLogoKey(det.Title, "", base)
+				return title
+			})
 
-			// 1. Season-reactive Editorial Hero Stage + Metadata + Overview + Actions
-			ui.Dynamic(func() {
-				det, activeSeason := effectiveDetailForSeason(baseDet, w.detailSeason.Get())
-				evalCtx := w.detailEvalCtx(det)
-				isScraping := w.detailScrapeStateForSeason(baseDet, activeSeason) == DetailScraping
+			// Keep the artwork, headings and shelves mounted as the data for
+			// each part of the detail page arrives.
+			metadata := ui.NewMemoFunc(func() detailEditorial {
+				det, season := activeDetail()
+				rev := visiblePresentation()
+				return detailEditorial{
+					detail: det, catalogStatus: catalog.statusForSeason(season),
+					scraping: scrapeState.Get() == DetailScraping, loading: catalog.isLoading(season),
+					initialLoading: catalog.isInitialLoading(), plugins: rev.plugins, locale: rev.locale, hasSources: rev.hasSources,
+				}
+			}, sameDetailEditorial)
 
-				status := catalog.statusForSeason(activeSeason)
-				renderHeroText := func(heroMode bool) {
+			renderHeroText := func(heroMode bool) {
+				ui.Dynamic(func() {
+					title := heading.Get()
+
 					// 1. Clean Commanding Display Title (flush-left on 108 DIP rail; Magic Move glides seamlessly from Home Hero)
 					titleAttrs := []s.Attr{
 						s.Width(s.Fill),
@@ -1451,19 +1842,26 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 					}
 					var matchID, logoKey string
 					if heroMode {
-						logoKey = heroLogoKey(det.Title, "", baseDet)
+						logoKey = title.logo
 						if w.detailCoverTag.Peek() == "" && !w.isMobileDetailPresentation() {
-							matchID = det.ID
+							matchID = title.id
 						}
 					}
-					w.renderHeroTitle(viewCtx, det.Title, logoKey, matchID, true, titleAttrs...)
+					w.renderHeroTitle(viewCtx, title.title, logoKey, matchID, true, title.ambient, titleAttrs...)
+				})
+				ui.Dynamic(func() {
+					state := metadata.Get()
+					det, status := state.detail, state.catalogStatus
+					isScraping := state.scraping
+					slots := w.pluginSlots()
+					evalCtx := w.detailEvalCtx(det)
 
 					// 2. Primary Metadata Row: Genres • Year • [IMDb/BGM/TMDB] Rating
 					countryLbl := detailLocalizeCountries(det.Countries)
 					var displayGenres []string
 					for _, g := range det.Genres {
-						g = strings.TrimSpace(g)
-						if g == "" || (countryLbl != "" && strings.EqualFold(g, countryLbl)) {
+						g = detailGenreLabel(g)
+						if g == "" || strings.EqualFold(g, countryLbl) || slices.Contains(displayGenres, g) {
 							continue
 						}
 						displayGenres = append(displayGenres, g)
@@ -1548,7 +1946,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									renderHeroDotSeparator(colors)
 								}
 								renderCinemaRatingBadgeItemsWithAction(det.Rating, det.Ratings, effectiveExternalIDs(det), det.Kind, false, colors, w.deps.Actions.OpenExternalURL)
-							} else if platformDisplayName(det.Platform) == "" && len(meta) == 0 && (catalog.isInitialLoading() || isScraping) {
+							} else if platformDisplayName(det.Platform) == "" && len(meta) == 0 && (state.initialLoading || isScraping) {
 								renderDetailPrimaryMetaSkeleton(heroMode, colors)
 							}
 						} else {
@@ -1579,7 +1977,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									renderHeroDotSeparator(colors)
 								}
 								renderCinemaRatingBadgeItemsWithAction(det.Rating, det.Ratings, effectiveExternalIDs(det), det.Kind, false, colors, w.deps.Actions.OpenExternalURL)
-							} else if !hasPrev && (catalog.isInitialLoading() || isScraping) {
+							} else if !hasPrev && (state.initialLoading || isScraping) {
 								renderDetailPrimaryMetaSkeleton(heroMode, colors)
 							}
 						}
@@ -1607,7 +2005,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						det.IsOffline || det.IsDownloading || det.ScrapeLocked || len(pluginMetaMuts) > 0
 					hasSecondary := (det.Kind != MediaVideo && (statusLbl != "" || runtimeLbl != "" || countryLbl != "")) ||
 						det.IsOffline || det.IsDownloading || det.ScrapeLocked || len(pluginMetaMuts) > 0
-					if !hasExplicitSecondary && (catalog.isInitialLoading() || isScraping) && det.Kind != MediaVideo {
+					if !hasExplicitSecondary && (state.initialLoading || isScraping) && det.Kind != MediaVideo {
 						hasSecondary = false
 					}
 
@@ -1774,7 +2172,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								}
 							}
 						})
-					} else if (catalog.isInitialLoading() || isScraping) && det.Kind != MediaVideo {
+					} else if (state.initialLoading || isScraping) && det.Kind != MediaVideo {
 						renderDetailSecondaryMetaSkeleton(heroMode, colors)
 					}
 
@@ -1847,11 +2245,11 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								}
 							})
 						})
-					} else if catalog.isLoading(activeSeason) || isScraping {
+					} else if state.loading || isScraping {
 						renderDetailOverviewSkeleton(heroMode, colors)
 					}
 
-					if status.label != "" && !catalog.isLoading(activeSeason) {
+					if status.label != "" && !state.loading {
 						ui.Text(status.label).Label("Catalog Detail Status").Style(
 							s.Width(s.Fill), s.Margin(16, 0, 0, 0), s.FontSize(14), s.LineHeight(1.4),
 							s.Dynamic(func() s.Attr {
@@ -1862,30 +2260,48 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							}),
 						)
 					}
+				})
+			}
+			renderHeroContent := func(heroMode bool) {
+				// Keep the synopsis at reading width. Give the controls room
+				// for the season's scrape status before they wrap.
+				if heroMode {
+					ui.Column().
+						Role(ui.RoleNone).
+						Style(
+							s.Width(s.Fill),
+							s.Align(s.Start),
+							s.Gap(0),
+							s.Dynamic(func() s.Attr {
+								if w.isBigScreen() {
+									return s.MaxWidth(840)
+								}
+								return s.MaxWidth(600)
+							}),
+						).Children(func() {
+						renderHeroText(true)
+					})
+					// Keep actions steady as catalog metadata and synopses arrive.
+					ui.Show(func() bool { return catalog != nil || reserveSeasonSpace.Get() }, func() {
+						ui.Box().Role(ui.RoleNone).Style(s.Grow(1))
+					})
+				} else {
+					renderHeroText(false)
 				}
-				renderHeroContent := func(heroMode bool) {
-					// Keep the synopsis at reading width. Give the controls room
-					// for the season's scrape status before they wrap.
-					if heroMode {
-						ui.Column().
-							Role(ui.RoleNone).
-							Style(
-								s.Width(s.Fill),
-								s.Align(s.Start),
-								s.Gap(0),
-								s.Dynamic(func() s.Attr {
-									if w.isBigScreen() {
-										return s.MaxWidth(840)
-									}
-									return s.MaxWidth(600)
-								}),
-							).Children(func() {
-							renderHeroText(true)
-						})
-					} else {
-						renderHeroText(false)
-					}
+				ui.Dynamic(func() {
+					baseDet := playback.Get().detail
+					det, activeSeason := effectiveDetailForSeason(baseDet, w.detailSeason.Get())
+					status := catalog.statusForSeason(activeSeason)
+					slots := w.pluginSlots()
+					evalCtx := w.detailEvalCtx(det)
+
 					// 4. Primary action row.
+					// Internal playback (Play + route selector) always leads on the left as the single primary CTA
+					// when playable inside BeePlayer; external streaming platforms stay cleanly grouped below.
+					internal := catalog.playableForDetail(det, activeSeason)
+					externalTargets := orderedExternalTargets(det.ExternalTargets, det.SourceID)
+					hasPrimaryExternal := !internal && len(externalTargets) > 0
+					separateExternalRow := internal && len(externalTargets) > 0
 					ui.Row().
 						Role(ui.RoleNone).
 						Label("Detail Hero Actions").
@@ -1898,106 +2314,61 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							s.Gap(12),
 							s.Dynamic(func() s.Attr { return s.MinHeight(detailActionHeight()) }),
 						).Children(func() {
-						// Iconic Capsule Play CTA Button (White on Dark, Crisp Ink on Light)
-						if catalog.playableForDetail(det, activeSeason) {
+						if internal {
 							playLabel := func() string {
 								ep, _ := detailSelectedEpisode(det, activeSeason, w.episodeRoute.Get())
-								return detailPlayCTALabelForEpisode(det, ep)
+								return w.internalPlayLabel(det, ep)
 							}
-							var playBtn ui.Element
-							playBtn = ui.ButtonBase().
-								FocusRing(false).
-								Label(playLabel).
-								OnClick(func() {
-									w.capturePlayerLaunchOrigin(playBtn, 22)
-									w.playDetailMediaForSeason(det, activeSeason)
-								}).
-								OnFocus(func(in bool) {
-									if in {
-										w.rememberFocus("detail:"+mediaID, "play-cta")
-									}
-								}).
+							// Keep the internal Play button and its route selector tightly paired on the left
+							// so the route pill visually belongs to internal playback and never orphans on wrap.
+							ui.Row().
+								Role(ui.RoleNone).
+								Label("Detail Internal Playback Group").
 								Style(
-									s.Radius(999),
+									s.Wrap(true),
 									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Gap(10),
-									s.NoShrink(true),
-									s.Cursor(s.CursorPointer),
-									ui.Animate(detailCardTransition),
+									s.Justify(s.Start),
+									s.MaxWidth(s.Fill),
 									s.Dynamic(func() s.Attr {
-										height := detailActionHeight()
-										sizeAttr := s.Of(s.MinWidth(176), s.Padding(0, 28))
 										if isCompactLayout() {
-											sizeAttr = s.Of(s.MinWidth(140), s.Padding(0, 20))
-										} else if w.isBigScreen() {
-											sizeAttr = s.Of(s.MinWidth(240), s.Padding(0, 36))
+											return s.Gap(6)
 										}
-										sizeAttr = s.Of(sizeAttr, s.Height(height), s.MinHeight(height))
-										focusAttr := studio.BigScreenFocusPrimaryCTAAttr(colors(), w.layoutTokens())
-										if colors().Dark {
-											return s.Of(
-												sizeAttr,
-												s.Background(s.Hex("#FFFFFF")),
-												s.TextColor(s.Hex("#0B0D12")),
-												s.Shadow(s.BoxShadow{Y: 6, Blur: 24, Color: s.RGBA(0, 0, 0, 0.36)}),
-												s.Hover(s.Background(s.Hex("#EEF1F5")), s.Shadow(s.BoxShadow{Y: 8, Blur: 28, Color: s.RGBA(0, 0, 0, 0.44)})),
-												s.Pressed(s.Background(s.Hex("#E2E5EA")), s.Scale(0.98)),
-												focusAttr,
-											)
-										}
-										return s.Of(
-											sizeAttr,
-											s.Background(s.Hex("#111827")),
-											s.TextColor(s.Hex("#FFFFFF")),
-											s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.16)}),
-											s.Hover(s.Background(s.Hex("#1F2937"))),
-											s.Pressed(s.Background(s.Hex("#030712")), s.Scale(0.98)),
-											focusAttr,
-										)
+										return s.Gap(8)
 									}),
 								).Children(func() {
-								welcomeFilledPlayIcon(16, func(dark bool) s.Color {
-									if dark {
-										return s.Hex("#0B0D12")
-									}
-									return s.Hex("#FFFFFF")
-								})
-								ui.Text(playLabel).Style(
-									s.FontWeight(s.Semibold),
-									s.FontFeatures("tnum"),
-									s.SingleLine(true),
-									s.Dynamic(func() s.Attr {
-										fs := float32(15)
-										if tk := w.layoutTokens(); tk.BigScreen {
-											fs = tk.Type.Control
+								var playBtn ui.Element
+								playBtn = w.heroPlayButton(playLabel, colors).
+									OnClick(func() {
+										w.capturePlayerLaunchOrigin(playBtn, 22)
+										w.playDetailMediaForSeason(det, activeSeason)
+									}).
+									OnFocus(func(in bool) {
+										if in {
+											w.rememberFocus("detail:"+mediaID, "play-cta")
 										}
-										return s.FontSize(fs)
-									}),
-								)
+									})
+								w.registerFocusElement("detail:"+mediaID, "play-cta", playBtn, true, func() { w.playDetailMediaForSeason(det, activeSeason) })
+								w.renderCatalogVersions(catalog, det, activeSeason, sizes, versionMenuOpen, heroMode, colors)
 							})
-							w.registerFocusElement("detail:"+mediaID, "play-cta", playBtn, true, func() { w.playDetailMediaForSeason(det, activeSeason) })
-
+						} else if hasPrimaryExternal {
+							w.renderExternalPlayButton(mediaID, externalTargets[0], true, heroMode, false, colors)
+							for _, ref := range externalTargets[1:] {
+								w.renderExternalPlayButton(mediaID, ref, false, heroMode, false, colors)
+							}
 						} else if catalog.isLoading(activeSeason) {
 							renderDetailActionLoadingSkeleton(det, heroMode, colors, status.label)
 						}
 						catalog.renderStatusActions(w, status, colors)
-						if catalog.playableForDetail(det, activeSeason) {
-							w.renderCatalogVersions(catalog, det, activeSeason, sizes, versionMenuOpen, heroMode, colors)
-						}
-						// Circular Frosted Favorite Button (Kubai star outline -> golden filled star)
 						favLabel := i18n.T("welcome.detail.favorite")
+						favTone := heroActionSecondary
 						if det.Favorite {
 							favLabel = i18n.T("welcome.detail.favorited")
+							favTone = heroActionFavorite
 						}
-						favBtn := ui.ButtonBase().
-							FocusRing(false).
-							Label(favLabel).
-							Tooltip(favLabel).
-							OnClick(func() {
-								_, _ = w.deps.Library.ToggleFavorite(det.ID)
-								w.Refresh()
-							})
+						favBtn := w.tvButton("favorite", func() {
+							_, _ = w.deps.Library.ToggleFavorite(det.ID)
+							w.Refresh()
+						}).FocusRing(false).Label(favLabel).Tooltip(favLabel)
 						if heroMode {
 							favBtn.Style(detailHeroCircleBtnStyle(det.Favorite, colors))
 						} else {
@@ -2011,6 +2382,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								s.Justify(s.Center),
 							)
 						}
+						w.applyHeroActionGlass(favBtn, colors, favTone)
 						favBtn.Children(func() {
 							if det.Favorite {
 								welcomeFilledStarIcon(19, detailFavoriteStarColor)
@@ -2045,9 +2417,10 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						// Circular Frosted More Actions (⋯) Button + unified tvOS MenuBase menu
 						// (shows a circular spinner while a user-initiated catalog refresh is in flight).
 						if isRefreshing && !catalog.revalidating {
-							ui.Box().Style(detailCircleBtnStyle()).Children(func() {
+							spinner := ui.Box().Style(detailCircleBtnStyle()).Children(func() {
 								ui.Spinner().Label(i18n.T("common.refreshing")).Style(s.Width(16), s.Height(16))
 							})
+							w.applyHeroActionGlass(spinner, colors, heroActionSecondary)
 						} else if catalog == nil || (canRefresh && (!catalog.busy || catalog.revalidating)) || (catalog != nil && catalog.partial) {
 							moreLabel := i18n.T("welcome.detail.moreActions")
 							moreBtn := ui.ButtonBase().
@@ -2055,6 +2428,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								Label(moreLabel).
 								Tooltip(moreLabel).
 								Style(detailCircleBtnStyle())
+							w.applyHeroActionGlass(moreBtn, colors, heroActionSecondary)
 							moreBtn.Children(func() {
 								welcomeMoreDotsIcon(19, func(dark bool) s.Color {
 									if dark {
@@ -2064,7 +2438,14 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								})
 							})
 
-							studio.AttachMenu(moreBtn, moreOpen, "Detail More Actions Menu", 232, colors, func(m *studio.MenuBuilder) {
+							w.registerFocusElement("detail:"+mediaID, "more", moreBtn, false, func() { moreOpen.Set(true) })
+							width := float32(232)
+							if w.isBigScreen() {
+								width = 340
+								moreBtn.Style(s.Dynamic(func() s.Attr { return bigScreenFocusPillAttr(colors(), w.layoutTokens()) }))
+							}
+							studio.AttachMenu(moreBtn, moreOpen, "Detail More Actions Menu", width, colors, func(m *studio.MenuBuilder) {
+								m.BindTVItems(w.bindTVMenu(moreOpen))
 								req, showDownload := w.selectedDownload(det, nil, "")
 								offline, downloading, taskID := det.IsOffline, det.IsDownloading, det.OfflineTaskID
 								if id := w.detailVersion.Peek(); id != "" && det.Kind != MediaSeries {
@@ -2076,7 +2457,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 										}
 									}
 								}
-								showOfflineSection := showMoreMatchActions && (offline || downloading || showDownload)
+								showOfflineSection := internal && showMoreMatchActions && (offline || downloading || showDownload)
 								showSourceURL := showMoreMatchActions && catalog == nil && det.SourceURL != "" && w.deps.Actions.OpenExternalURL != nil
 
 								if canRefresh {
@@ -2197,7 +2578,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 
 						}
 						if catalog == nil || catalog.loaded && !det.Live && (det.Kind == MediaMovie || det.Kind == MediaSeries) {
-							w.renderDetailScrapeStatus(baseDet, activeSeason, colors)
+							w.renderDetailScrapeStatus(baseDet, activeSeason, scrapeState.Get(), colors)
 						}
 
 						// Plugin-contributed action buttons (welcome.detail.actions)
@@ -2260,11 +2641,11 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 										s.Cursor(s.CursorPointer),
 										s.Background(s.RGBA(255, 255, 255, 0.14)),
 										s.BorderColor(s.RGBA(255, 255, 255, 0.22)),
-										s.TextColor(s.Hex("#FFFFFF")),
+										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextPrimary) }),
 										ui.Animate(studio.RowTransition),
 										s.Hover(s.Background(s.RGBA(255, 255, 255, 0.24)), s.BorderColor(s.RGBA(255, 255, 255, 0.34))),
 									).Children(func() {
-										welcomeLineIcon(icon, 14, 1.8, whiteIconColor)
+										welcomeLineIcon(icon, 14, 1.8, func(bool) s.Color { return colors().TextPrimary })
 										ui.Text(lbl).Style(s.FontSize(13.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"))
 									})
 								} else {
@@ -2281,19 +2662,71 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 										ui.Text(lbl).Style(s.FontSize(12.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Ellipsis("…"))
 									})
 								}
+								w.applyHeroActionGlass(pBtn, colors, heroActionSecondary)
 							}
 						}
 					})
-				}
+					if separateExternalRow {
+						ui.Row().
+							Role(ui.RoleNone).
+							Label("Detail External Platforms").
+							Style(
+								s.Width(s.Fill),
+								s.Margin(12, 0, 0, 0),
+								s.Wrap(true),
+								s.Align(s.Center),
+								s.Justify(s.Start),
+								s.Dynamic(func() s.Attr {
+									if w.isBigScreen() {
+										return s.Gap(12)
+									}
+									return s.Gap(8)
+								}),
+							).Children(func() {
+							for _, ref := range externalTargets {
+								w.renderExternalPlayButton(mediaID, ref, false, heroMode, true, colors)
+							}
+						})
+					}
+				})
+			}
 
+			framedPoster := ui.NewMemo(func() string {
+				art := heroBackdrop.Get()
+				if art.ambientFallback {
+					return art.artKey
+				}
+				return ""
+			})
+			heroSlot := ui.NewMemoFunc(func() pluginui.ResolvedSlot {
+				_ = visiblePresentation().plugins
+				if slots := w.pluginSlots(); slots != nil {
+					det, _ := activeDetail()
+					return slots.ResolveSlot(pluginui.SlotWelcomeDetailHero, []pluginui.BuiltinItem{
+						{ID: "hero", AnchorID: "builtin:welcome.detail.hero"},
+					}, w.detailEvalCtx(det))
+				}
+				return pluginui.ResolvedSlot{}
+			}, func(a, b pluginui.ResolvedSlot) bool { return reflect.DeepEqual(a, b) })
+			ui.Dynamic(func() {
 				// 1. Transparent Editorial Hero Stage floating seamlessly over the unified full-window cover backdrop
 				// (all media kinds — Movie, Series, and MediaVideo — share renderFullWindowBackdrop / renderDetailCoverMorphLayer + renderBackdropScrims).
 				renderBuiltinHero := func(extraOverlays []pluginui.SlotMutation) {
-					showFramedPoster := detailUsesPosterBackdropFallback(det)
-					var heroSig *ui.Signal[artworkSlot]
-					if showFramedPoster {
-						heroSig = w.loadHeroArtwork(viewCtx, det.PosterKey, true)
-					}
+					showFramedPoster := ui.NewMemo(func() bool { return framedPoster.Get() != "" })
+					heroSig := ui.NewSignal(artworkSlot{}).OwnedWrite()
+					ui.DynamicOn(framedPoster.Get, func(key string) {
+						if key == "" {
+							heroSig.Set(artworkSlot{})
+							return
+						}
+						poster := w.loadHeroArtwork(viewCtx, key, heroSig.Peek().bmp == nil)
+						ui.Watch(poster.Get, func(next, _ artworkSlot) {
+							if next.bmp == nil {
+								next.bmp = heroSig.Peek().bmp
+							}
+							heroSig.Set(next)
+						})
+					})
 					renderPoster := func() {
 						ui.Show(func() bool { return heroSig.Get().Ready() }, func() {
 							ui.Image(func() ui.ImageSource { return heroSig.Get().bmp }).
@@ -2315,12 +2748,18 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							s.NoShrink(true),
 							s.Direction(s.Vertical),
 							s.Align(s.Stretch),
-							s.Justify(s.End),
+							s.Justify(s.Start),
 							s.Background(s.Transparent),
 							s.Dynamic(func() s.Attr {
-								if len(tabs) > 1 && isCompactLayout() {
-									// Budget for the folded synopsis and controls across seasons.
-									return s.MinHeight(compactDetailHeroTopPad(viewportTitleBar()) + 312)
+								if reserveSeasonSpace.Get() && !w.isBigScreen() {
+									// Reserve space for a longer collapsed synopsis across seasons.
+									bodyHeight := float32(308)
+									if isCompactLayout() {
+										bodyHeight = 344
+									} else if catalog != nil {
+										bodyHeight = 392
+									}
+									return s.MinHeight(heroTopPad(viewportTitleBar()) + bodyHeight)
 								}
 								if isFoldableUnfoldedPortrait() {
 									return s.MinHeight(460)
@@ -2344,41 +2783,39 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						// framed 2:3 poster subtly on the right stage on desktop & iPhone Duo unfolded portrait
 						// (stacked inline above title on narrow phones).
 						showRightStagePoster := func() bool {
-							return (!isCompactLayout() || isFoldableUnfoldedPortrait()) && (heroSig.Get().Ready() || heroSig.Get().Loading())
+							return showFramedPoster.Get() && (!isCompactLayout() || isFoldableUnfoldedPortrait()) && (heroSig.Get().Ready() || heroSig.Get().Loading())
 						}
-						if showFramedPoster {
-							ui.Show(showRightStagePoster, func() {
-								ui.Box().
-									Role(ui.RoleNone).
-									Label("Detail Hero Poster").
-									PassThrough(true).
-									Style(
-										s.Position(s.Absolute),
-										s.Bottom(24),
-										s.ZIndex(2),
-										s.AspectRatio(2.0/3.0),
-										s.Radius(12),
-										s.BorderWidth(1),
-										s.Overflow(s.Clip),
-										s.Shadow(s.BoxShadow{Y: 16, Blur: 36, Color: s.RGBA(0, 0, 0, 0.55)}),
-										s.Dynamic(func() s.Attr {
-											posterW := float32(180)
-											if w.isBigScreen() {
-												posterW = 216
-											} else if isFoldableUnfoldedPortrait() {
-												posterW = 144
-											}
-											rightAttr := s.Of(s.Right(homePagePadRight()+16), s.Width(posterW))
-											if colors().Dark {
-												return s.Of(rightAttr, s.BorderColor(s.RGBA(255, 255, 255, 0.22)))
-											}
-											return s.Of(rightAttr, s.BorderColor(s.RGBA(15, 23, 42, 0.12)))
-										}),
-									).Children(renderPoster)
-							})
-						}
+						ui.Show(showRightStagePoster, func() {
+							ui.Box().
+								Role(ui.RoleNone).
+								Label("Detail Hero Poster").
+								PassThrough(true).
+								Style(
+									s.Position(s.Absolute),
+									s.Bottom(24),
+									s.ZIndex(2),
+									s.AspectRatio(2.0/3.0),
+									s.Radius(12),
+									s.BorderWidth(1),
+									s.Overflow(s.Clip),
+									s.Shadow(s.BoxShadow{Y: 16, Blur: 36, Color: s.RGBA(0, 0, 0, 0.55)}),
+									s.Dynamic(func() s.Attr {
+										posterW := float32(180)
+										if w.isBigScreen() {
+											posterW = 216
+										} else if isFoldableUnfoldedPortrait() {
+											posterW = 144
+										}
+										rightAttr := s.Of(s.Right(homePagePadRight()+16), s.Width(posterW))
+										if colors().Dark {
+											return s.Of(rightAttr, s.BorderColor(s.RGBA(255, 255, 255, 0.22)))
+										}
+										return s.Of(rightAttr, s.BorderColor(s.RGBA(15, 23, 42, 0.12)))
+									}),
+								).Children(renderPoster)
+						})
 
-						// Strictly Left-Aligned Editorial Hero Content Column with generous top whitespace (196 DIP desktop, compact tuned per posture)
+						// Align the Detail editorial block with the Home Hero.
 						ui.Column().
 							Role(ui.RoleNone).
 							Label("Detail Hero Content").
@@ -2386,66 +2823,57 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								s.Position(s.Relative),
 								s.ZIndex(3),
 								s.Width(s.Fill),
+								s.Grow(1),
 								s.Align(s.Start),
 								s.Dynamic(func() s.Attr {
 									padL := homePagePadLeft()
-									padR := homePagePadRight()
+									rightPad := homePagePadRight()
+									tb := viewportTitleBar()
+									topPad := heroTopPad(tb)
+									tk := w.layoutTokens()
+									if tk.BigScreen {
+										_, headerHeight := tvBrowseHeaderMetrics(tk, tb, w.useCustomWindowControls())
+										topPad += headerHeight
+									}
 									if isCompactLayout() {
-										topPad := compactDetailHeroTopPad(viewportTitleBar())
-										if len(tabs) > 1 {
-											topPad = compactHeaderTopPad(viewportTitleBar()) + 44 + 32 // Back button and clearance.
-										}
-										rightPad := padR
-										if showFramedPoster && isFoldableUnfoldedPortrait() {
-											rightPad = padR + 176
+										if showFramedPoster.Get() && isFoldableUnfoldedPortrait() {
+											rightPad += 176
 										}
 										return s.Padding(topPad, rightPad, 16, padL)
 									}
-									rightPad := padR
-									if showFramedPoster {
+									if showFramedPoster.Get() {
 										posterGap := float32(220)
-										if w.isBigScreen() {
+										if tk.BigScreen {
 											posterGap = 256
 										}
-										rightPad = padR + posterGap
+										rightPad += posterGap
 									}
-									if isMobileShortLandscape() {
-										return s.Padding(mobileLandscapeDetailHeroTopPad(), rightPad, 16, padL)
-									}
-									if w.isBigScreen() {
-										return s.Padding(204, rightPad, 16, padL)
-									}
-									// The stage is bottom-aligned. Let a longer season title or
-									// synopsis use the whitespace above it before moving the tabs.
-									if len(tabs) > 1 {
-										return s.Padding(104, rightPad, 16, padL)
-									}
-									return s.Padding(196, rightPad, 16, padL)
+									return s.Padding(topPad, rightPad, 20, padL)
 								}),
 							).Children(func() {
-							if showFramedPoster {
-								ui.Show(func() bool { return isCompactLayout() && !isFoldableUnfoldedPortrait() }, func() {
-									ui.Box().
-										Role(ui.RoleNone).
-										Style(
-											s.Width(104),
-											s.AspectRatio(2.0/3.0),
-											s.Margin(0, 0, 14, 0),
-											s.Radius(10),
-											s.BorderWidth(1),
-											s.Overflow(s.Clip),
-											s.Shadow(s.BoxShadow{Y: 10, Blur: 24, Color: s.RGBA(0, 0, 0, 0.45)}),
-											s.Dynamic(func() s.Attr {
-												sc := colors()
-												border := s.RGBA(15, 23, 42, 0.12)
-												if sc.Dark {
-													border = s.RGBA(255, 255, 255, 0.22)
-												}
-												return s.Of(s.Background(sc.TileSurface), s.BorderColor(border))
-											}),
-										).Children(renderPoster)
-								})
-							}
+							ui.Show(func() bool {
+								return showFramedPoster.Get() && isCompactLayout() && !isFoldableUnfoldedPortrait()
+							}, func() {
+								ui.Box().
+									Role(ui.RoleNone).
+									Style(
+										s.Width(104),
+										s.AspectRatio(2.0/3.0),
+										s.Margin(0, 0, 14, 0),
+										s.Radius(10),
+										s.BorderWidth(1),
+										s.Overflow(s.Clip),
+										s.Shadow(s.BoxShadow{Y: 10, Blur: 24, Color: s.RGBA(0, 0, 0, 0.45)}),
+										s.Dynamic(func() s.Attr {
+											sc := colors()
+											border := s.RGBA(15, 23, 42, 0.12)
+											if sc.Dark {
+												border = s.RGBA(255, 255, 255, 0.22)
+											}
+											return s.Of(s.Background(sc.TileSurface), s.BorderColor(border))
+										}),
+									).Children(renderPoster)
+							})
 							renderHeroContent(true)
 						})
 
@@ -2463,7 +2891,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									mt := mut
 									if mt.Surface.Mode == pluginui.SurfaceModeSDUI {
 										if surf, ok := w.resolveSDUISurface(mt.PluginID, firstNonEmptyStr(mt.Surface.SurfaceID, mt.ID)); ok {
-											pluginui.RenderSDUI(surf, w.sduiRenderContext(colors, mt.PluginID, surf.SurfaceID, map[string]any{"mediaId": det.ID}))
+											pluginui.RenderSDUI(surf, w.sduiRenderContext(colors, mt.PluginID, surf.SurfaceID, map[string]any{"mediaId": mediaID}))
 											continue
 										}
 									}
@@ -2477,54 +2905,48 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				}
 
 				heroReplaced := false
-				if slots != nil {
-					heroRes := slots.ResolveSlot(pluginui.SlotWelcomeDetailHero, []pluginui.BuiltinItem{
-						{ID: "hero", AnchorID: "builtin:welcome.detail.hero"},
-					}, evalCtx)
-					if heroRes.ReplacedBy != nil {
-						rep := *heroRes.ReplacedBy
-						if rep.Surface.Mode == pluginui.SurfaceModeWebView {
-							surfID := firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID, "welcome.detail.hero")
-							if host := w.resolveWebViewHost(rep.PluginID, surfID, rep.Surface.Entry); host != nil {
-								heroReplaced = true
-								ui.Box().Label("Plugin Detail Hero").Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
-									return s.Padding(60, homePagePadRight(), 0, homePagePadLeft())
-								})).Children(func() {
-									studio.StudioCard("Plugin Detail Hero Card", colors, s.Of(s.Padding(12), s.Align(s.Stretch)), func() {
-										w.renderWelcomeWebView(host, "Plugin Detail Hero WebView", 280, colors)
-									})
-								})
-							} else {
-								renderBuiltinHero(nil)
-							}
-						} else if surf, ok := w.resolveSDUISurface(rep.PluginID, firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID)); ok {
+				heroRes := heroSlot.Get()
+				if heroRes.ReplacedBy != nil {
+					rep := *heroRes.ReplacedBy
+					if rep.Surface.Mode == pluginui.SurfaceModeWebView {
+						surfID := firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID, "welcome.detail.hero")
+						if host := w.resolveWebViewHost(rep.PluginID, surfID, rep.Surface.Entry); host != nil {
 							heroReplaced = true
-							ui.Box().Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
+							ui.Box().Label("Plugin Detail Hero").Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
 								return s.Padding(60, homePagePadRight(), 0, homePagePadLeft())
 							})).Children(func() {
-								w.renderSDUIWithFallback(surf, w.sduiRenderContext(colors, rep.PluginID, surf.SurfaceID, map[string]any{
-									"mediaId": det.ID,
-								}), func() {
-									heroReplaced = false
-									renderBuiltinHero(nil)
+								studio.StudioCard("Plugin Detail Hero Card", colors, s.Of(s.Padding(12), s.Align(s.Stretch)), func() {
+									w.renderWelcomeWebView(host, "Plugin Detail Hero WebView", 280, colors)
 								})
 							})
 						} else {
 							renderBuiltinHero(nil)
 						}
+					} else if surf, ok := w.resolveSDUISurface(rep.PluginID, firstNonEmptyStr(rep.Surface.SurfaceID, rep.ID)); ok {
+						heroReplaced = true
+						ui.Box().Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
+							return s.Padding(60, homePagePadRight(), 0, homePagePadLeft())
+						})).Children(func() {
+							w.renderSDUIWithFallback(surf, w.sduiRenderContext(colors, rep.PluginID, surf.SurfaceID, map[string]any{
+								"mediaId": mediaID,
+							}), func() {
+								heroReplaced = false
+								renderBuiltinHero(nil)
+							})
+						})
 					} else {
-						var overlays []pluginui.SlotMutation
-						for _, it := range heroRes.Items {
-							if it.Mutation != nil {
-								overlays = append(overlays, *it.Mutation)
-							}
-							overlays = append(overlays, it.Augments...)
-						}
-						overlays = append(overlays, heroRes.SlotAugments...)
-						renderBuiltinHero(overlays)
+						renderBuiltinHero(nil)
 					}
 				} else {
-					renderBuiltinHero(nil)
+					var overlays []pluginui.SlotMutation
+					for _, it := range heroRes.Items {
+						if it.Mutation != nil {
+							overlays = append(overlays, *it.Mutation)
+						}
+						overlays = append(overlays, it.Augments...)
+					}
+					overlays = append(overlays, heroRes.SlotAugments...)
+					renderBuiltinHero(overlays)
 				}
 
 				// Fallback left-aligned editorial band only when a plugin replaces the entire built-in hero.
@@ -2543,416 +2965,439 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				}
 			})
 
-			det := baseDet
-			evalCtx := w.detailEvalCtx(det)
-
 			// 2. Compact Inline TMDB Setup Hint (when no movie/TV scraper is configured)
-			if det.Kind == MediaMovie || det.Kind == MediaSeries {
-				st := w.deps.Library.ScraperStatus()
-				if !st.HasMovieSeriesScraper && len(det.ExternalIDs) == 0 {
-					ui.Box().Style(
-						s.Width(s.Fill),
-						s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
-					).Children(func() {
-						w.renderTMDBSetupHint("Detail TMDB Setup Hint", 0, false, colors)
-					})
-				}
-			}
-
-			// 3. Horizontal 16:9 Episode Card Shelf (Seasons & Episodes, flush-left at 28 DIP desktop / 16 DIP compact)
-			if len(tabs) > 0 {
-				ui.Column().Style(
+			ui.Show(func() bool { return visiblePresentation().needsTMDB }, func() {
+				ui.Box().Style(
 					s.Width(s.Fill),
-					s.Gap(18),
 					s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
 				).Children(func() {
-					initSeasonIdx := 0
-					for idx, tab := range tabs {
-						if tab.active(det.ID, w.detailSeason.Peek()) {
-							initSeasonIdx = idx
-							break
+					w.renderTMDBSetupHint("Detail TMDB Setup Hint", 0, false, colors)
+				})
+			})
+
+			// 3. Horizontal 16:9 Episode Card Shelf (Seasons & Episodes, flush-left at 28 DIP desktop / 16 DIP compact)
+			ui.Dynamic(func() {
+				det := playback.Get().detail
+				tabs, platformOnly := tabsFor(det)
+				if len(tabs) > 0 {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Gap(18),
+						s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
+					).Children(func() {
+						initSeasonIdx := 0
+						for idx, tab := range tabs {
+							if tab.active(det.ID, w.detailSeason.Peek()) {
+								initSeasonIdx = idx
+								break
+							}
 						}
-					}
-					seasonIdx := ui.NewSignal(initSeasonIdx)
-					seasonEls := make([]ui.Element, len(tabs))
-					revealSeason := func(idx int) {
-						if idx >= 0 && idx < len(seasonEls) && seasonEls[idx].Valid() {
-							seasonEls[idx].ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+						seasonIdx := ui.NewSignal(initSeasonIdx)
+						seasonEls := make([]ui.Element, len(tabs))
+						revealSeason := func(idx int) {
+							if idx >= 0 && idx < len(seasonEls) && seasonEls[idx].Valid() {
+								seasonEls[idx].ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+							}
 						}
-					}
-					selectSeasonIdx := func(idx int) {
-						if idx >= 0 && idx < len(tabs) {
-							tab := tabs[idx]
-							if tab.local == nil {
-								if !tab.active(det.ID, w.detailSeason.Peek()) {
+						selectSeasonIdx := func(idx int) {
+							if idx >= 0 && idx < len(tabs) {
+								tab := tabs[idx]
+								if tab.local == nil {
+									if !tab.active(det.ID, w.detailSeason.Peek()) {
+										mobileHapticSelection()
+										w.openHomeCard(seriesChoice(tab.entries, ""), w.detailCoverTag.Peek())
+									}
+									return
+								}
+								sn := tab.local.Number
+								if w.detailSeason.Peek() != sn {
 									mobileHapticSelection()
-									w.openHomeCard(seriesChoice(tab.entries, ""), w.detailCoverTag.Peek())
-								}
-								return
-							}
-							sn := tab.local.Number
-							if w.detailSeason.Peek() != sn {
-								mobileHapticSelection()
-								if catalog != nil {
-									if catalog.busy && catalog.busySeason != sn {
-										catalog.cancelLoad()
+									if catalog != nil {
+										if catalog.busy && catalog.busySeason != sn {
+											catalog.cancelLoad()
+										}
+										catalog.skipDiscovery = false
 									}
-									catalog.skipDiscovery = false
+									seasonOffset.Set(scroll.Y())
+									w.detailSeason.Set(sn)
+									w.detailOverviewExpanded.Set(false)
+									w.detailEpisodeQuery.Set("")
+									w.detailEpisodePage.Set(initialEpisodePageForSeason(tab.local, w.detailEpisodeDesc.Peek()))
+									if catalog != nil && (tab.local.CatalogUnloaded || tab.local.NextCursor != "") {
+										catalog.ensureSeason(w, sn)
+									} else {
+										w.enrichDetailSeason(det, sn, false)
+									}
 								}
-								seasonOffset.Set(scroll.Y())
-								w.detailSeason.Set(sn)
-								w.detailOverviewExpanded.Set(false)
-								w.detailEpisodeQuery.Set("")
-								w.detailEpisodePage.Set(initialEpisodePageForSeason(tab.local, w.detailEpisodeDesc.Peek()))
-								if catalog != nil && (tab.local.CatalogUnloaded || tab.local.NextCursor != "") {
-									catalog.ensureSeason(w, sn)
-								} else {
-									w.enrichDetailSeason(det, sn, false)
-								}
+								revealSeason(idx)
 							}
-							revealSeason(idx)
 						}
-					}
-					seasonBarTransition := &ui.Transition{
-						Animation: tvTabPillSpring,
-						Match:     detailSeasonTabIndicatorMatch{mediaID: det.ID},
-					}
-					ui.Row().
-						Role(ui.RoleNone).
-						Style(
-							s.Width(s.Fill),
-							s.MinWidth(0),
-							s.Align(s.Center),
-							s.Justify(s.SpaceBetween),
-							s.Gap(12),
-							s.BorderWidth(0, 0, 1, 0),
-							s.Dynamic(func() s.Attr {
-								return s.BorderColor(colors().Hairline)
-							}),
-						).Children(func() {
-						ui.Box().
+						seasonBarTransition := &ui.Transition{
+							Animation: tvTabPillSpring,
+							Match:     detailSeasonTabIndicatorMatch{mediaID: det.ID},
+						}
+						ui.Row().
 							Role(ui.RoleNone).
-							Label("Detail Season Tabs Strip").
-							Scrollbars(false).
-							TrackScroll(seasonScroll).
 							Style(
-								s.Grow(1),
+								s.Width(s.Fill),
 								s.MinWidth(0),
-								s.Overflow(s.ScrollX),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+								s.Gap(12),
+								s.BorderWidth(0, 0, 1, 0),
+								s.Dynamic(func() s.Attr {
+									return s.BorderColor(colors().Hairline)
+								}),
 							).Children(func() {
-							seasonParts := ui.TabsBase(seasonIdx)
-							seasonList := seasonParts.List.
-								Label("Detail Season Tabs").
-								OnChange(func() {
-									selectSeasonIdx(seasonIdx.Peek())
-								}).
+							ui.Box().
+								Role(ui.RoleNone).
+								Label("Detail Season Tabs Strip").
+								Scrollbars(false).
+								TrackScroll(seasonScroll).
+								OnScroll(w.shelfScrollHandler(seasonScroll, scroll)).
 								Style(
-									s.Position(s.Relative),
-									s.MinHeight(33), // Fits the part picker and its bottom margin.
-									s.Direction(s.Horizontal),
-									s.Dynamic(func() s.Attr {
-										if isCompactLayout() {
-											return s.Gap(14)
+									s.Grow(1),
+									s.MinWidth(0),
+									s.Overflow(s.ScrollX),
+								).Children(func() {
+								seasonParts := ui.TabsBase(seasonIdx)
+								seasonList := seasonParts.List.
+									Label("Detail Season Tabs").
+									OnChange(func() {
+										selectSeasonIdx(seasonIdx.Peek())
+									}).
+									Style(
+										s.Position(s.Relative),
+										s.MinHeight(33), // Fits the part picker and its bottom margin.
+										s.Direction(s.Horizontal),
+										s.Dynamic(func() s.Attr {
+											if isCompactLayout() {
+												return s.Gap(14)
+											}
+											return s.Gap(24)
+										}),
+										s.Align(s.Stretch),
+										s.Justify(s.Start),
+										s.NoShrink(true),
+									)
+								seasonListSize := seasonList.Size()
+								ui.Watch(seasonListSize.Get, func(_, _ ui.Size) {
+									revealSeason(seasonIdx.Peek())
+								})
+								ui.Watch(w.detailSeason.Get, func(cur, prev int) {
+									for idx, tab := range tabs {
+										if tab.active(det.ID, cur) {
+											if seasonIdx.Peek() != idx {
+												seasonIdx.Set(idx)
+											}
+											if cur != prev {
+												revealSeason(idx)
+											}
+											return
 										}
-										return s.Gap(24)
-									}),
-									s.Align(s.Stretch),
-									s.Justify(s.Start),
-									s.NoShrink(true),
-								)
-							seasonListSize := seasonList.Size()
-							ui.Watch(seasonListSize.Get, func(_, _ ui.Size) {
-								revealSeason(seasonIdx.Peek())
-							})
-							ui.Watch(w.detailSeason.Get, func(cur, prev int) {
-								for idx, tab := range tabs {
-									if tab.active(det.ID, cur) {
-										if seasonIdx.Peek() != idx {
+									}
+								})
+								studio.AttachTabBarScrub(
+									seasonList,
+									func() int { return len(tabs) },
+									func(idx int) (ui.Rect, bool) {
+										if idx < 0 || idx >= len(seasonEls) || !seasonEls[idx].Valid() {
+											return ui.Rect{}, false
+										}
+										return seasonEls[idx].Bounds(), true
+									},
+									func() int { return seasonIdx.Peek() },
+									func(idx int) {
+										if idx >= 0 && idx < len(tabs) && seasonIdx.Peek() != idx {
 											seasonIdx.Set(idx)
+											selectSeasonIdx(idx)
 										}
-										if cur != prev {
-											revealSeason(idx)
-										}
-										return
-									}
-								}
-							})
-							studio.AttachTabBarScrub(
-								seasonList,
-								func() int { return len(tabs) },
-								func(idx int) (ui.Rect, bool) {
-									if idx < 0 || idx >= len(seasonEls) || !seasonEls[idx].Valid() {
-										return ui.Rect{}, false
-									}
-									return seasonEls[idx].Bounds(), true
-								},
-								func() int { return seasonIdx.Peek() },
-								func(idx int) {
-									if idx >= 0 && idx < len(tabs) && seasonIdx.Peek() != idx {
-										seasonIdx.Set(idx)
-										selectSeasonIdx(idx)
-									}
-								},
-								func() bool { return seasonScroll.MaxX() <= 1 },
-							)
-							seasonList.Children(func() {
-								countStyle := s.Of(s.SingleLine(true), s.FontSize(11.5), s.FontWeight(s.Medium), s.FontFeatures("tnum"))
-								lastKnownCount := ""
-								for sIdx, tab := range tabs {
-									si := sIdx
-									sn := tab.number
-									title := ""
-									epCount := ""
-									var placeholderWidth float32
-									if season := tab.local; season != nil {
-										if len(tab.entries) == 0 {
-											title = season.Title
-										}
-										epCount = season.tabCount()
-										if epCount != "" {
-											lastKnownCount = epCount
-										} else if season.CatalogUnloaded && si+1 < len(tabs) && lastKnownCount != "" {
-											// Until the count arrives, use the previous count to limit movement
-											// of following tabs. Visible counts always take their natural width.
-											if layout := ui.Current().ShapeText(lastKnownCount, countStyle, 0); layout != nil {
-												placeholderWidth = layout.Width
+									},
+									func() bool { return seasonScroll.MaxX() <= 1 },
+								)
+								seasonList.Children(func() {
+									countStyle := s.Of(s.SingleLine(true), s.FontSize(11.5), s.FontWeight(s.Medium), s.FontFeatures("tnum"))
+									lastKnownCount := ""
+									for sIdx, tab := range tabs {
+										si := sIdx
+										sn := tab.number
+										title := ""
+										epCount := ""
+										var placeholderWidth float32
+										if season := tab.local; season != nil {
+											if len(tab.entries) == 0 {
+												title = season.Title
 											}
-										}
-									}
-									if title == "" {
-										if sn == 0 {
-											title = welcomeText("Specials", "特别篇")
-										} else {
-											title = i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": sn})
-										}
-									}
-									sTab := seasonParts.Tab().
-										FocusRing(false).
-										Label(title).
-										Style(
-											s.Position(s.Relative),
-											s.NoShrink(true),
-											s.ZIndex(1),
-											s.Direction(s.Vertical),
-											s.Align(s.Start),
-											s.Justify(s.Start),
-											s.Padding(4, 0, 9.5, 0),
-											s.Cursor(s.CursorPointer),
-											ui.Animate(studio.NavTransition),
-											s.Dynamic(func() s.Attr {
-												sc := colors()
-												if seasonIdx.Get() == si {
-													return s.TextColor(sc.TextPrimary)
-												}
-												return s.Of(
-													s.TextColor(sc.TextSecondary),
-													s.Hover(s.TextColor(sc.TextPrimary)),
-													s.Focused(s.TextColor(sc.TextPrimary)),
-												)
-											}),
-										)
-									seasonEls[si] = sTab
-									sTab.Children(func() {
-										ui.Row().Role(ui.RoleNone).Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-											ui.Text(title).Role(ui.RoleNone).Style(
-												s.FontSize(14.5),
-												s.SingleLine(true),
-												s.FontWeight(s.Semibold),
-											)
+											epCount = season.tabCount()
 											if epCount != "" {
-												ui.Text(epCount).Role(ui.RoleNone).Style(
-													countStyle,
-													s.Dynamic(func() s.Attr { return s.TextColor(colors().TextMuted) }),
-												)
-											} else if placeholderWidth > 0 {
-												ui.Box().Role(ui.RoleNone).Style(s.Width(placeholderWidth))
+												lastKnownCount = epCount
+											} else if season.CatalogUnloaded && si+1 < len(tabs) && lastKnownCount != "" {
+												// Until the count arrives, use the previous count to limit movement
+												// of following tabs. Visible counts always take their natural width.
+												if layout := ui.Current().ShapeText(lastKnownCount, countStyle, 0); layout != nil {
+													placeholderWidth = layout.Width
+												}
 											}
-										})
-										// Shared-element spring underline: stays flush with the bottom divider
-										// and glides smoothly across tab switches even when async catalog/data
-										// updates rebuild the detail view.
-										ui.Show(func() bool { return seasonIdx.Get() == si }, func() {
-											ui.Box().
-												Role(ui.RoleNone).
-												Label("Detail Season Tabs Active Bar").
-												PassThrough(true).
-												Style(
-													s.Position(s.Absolute),
-													s.Left(0),
-													s.Right(0),
-													s.Bottom(0),
-													s.Height(2.5),
-													s.Radius(1.5),
-													s.ZIndex(2),
-													ui.Animate(seasonBarTransition),
-													s.Dynamic(func() s.Attr { return s.Background(colors().TextPrimary) }),
+										}
+										if title == "" {
+											if sn == 0 {
+												title = i18n.T("welcome.detail.specials")
+											} else {
+												title = i18n.Tf("welcome.detail.seasonNum", map[string]any{"num": sn})
+											}
+										}
+										sTab := seasonParts.Tab().
+											FocusRing(false).
+											Label(title).
+											Style(
+												s.Position(s.Relative),
+												s.NoShrink(true),
+												s.ZIndex(1),
+												s.Direction(s.Vertical),
+												s.Align(s.Start),
+												s.Justify(s.Start),
+												s.Padding(4, 0, 9.5, 0),
+												s.Cursor(s.CursorPointer),
+												ui.Animate(studio.NavTransition),
+												s.Dynamic(func() s.Attr {
+													sc := colors()
+													if seasonIdx.Get() == si {
+														return s.TextColor(sc.TextPrimary)
+													}
+													return s.Of(
+														s.TextColor(sc.TextSecondary),
+														s.Hover(s.TextColor(sc.TextPrimary)),
+														s.Focused(s.TextColor(sc.TextPrimary)),
+													)
+												}),
+											)
+										seasonEls[si] = sTab
+										w.bindTVTab(sTab, "season:"+strconv.Itoa(sn), func() bool { return seasonIdx.Get() == si }, func() { selectSeasonIdx(si) }, colors)
+										sTab.Style(s.Dynamic(func() s.Attr {
+											if tk := w.layoutTokens(); tk.BigScreen {
+												return s.Of(s.MinHeight(tk.Chrome.UnderlineTabHeight), s.Padding(0, 14), s.Justify(s.Center))
+											}
+											return s.Attr{}
+										}))
+										sTab.Children(func() {
+											ui.Row().Role(ui.RoleNone).Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+												ui.Text(title).Role(ui.RoleNone).Style(
+													s.Dynamic(func() s.Attr {
+														if tk := w.layoutTokens(); tk.BigScreen {
+															return s.FontSize(tk.Type.Control)
+														}
+														return s.FontSize(14.5)
+													}),
+													s.SingleLine(true),
+													s.FontWeight(s.Semibold),
 												)
+												if epCount != "" {
+													ui.Text(epCount).Role(ui.RoleNone).Style(
+														countStyle,
+														s.Dynamic(func() s.Attr {
+															if tk := w.layoutTokens(); tk.BigScreen {
+																return s.Of(s.FontSize(tk.Type.Meta), s.TextColor(colors().TextSecondary))
+															}
+															return s.TextColor(colors().TextMuted)
+														}),
+													)
+												} else if placeholderWidth > 0 {
+													ui.Box().Role(ui.RoleNone).Style(s.Width(placeholderWidth))
+												}
+											})
+											// Shared-element spring underline: stays flush with the bottom divider
+											// and glides smoothly across tab switches even when async catalog/data
+											// updates rebuild the detail view.
+											ui.Show(func() bool { return seasonIdx.Get() == si }, func() {
+												ui.Box().
+													Role(ui.RoleNone).
+													Label("Detail Season Tabs Active Bar").
+													PassThrough(true).
+													Style(
+														s.Position(s.Absolute),
+														s.Left(0),
+														s.Right(0),
+														s.Bottom(0),
+														s.Height(2.5),
+														s.Radius(1.5),
+														s.ZIndex(2),
+														ui.Animate(seasonBarTransition),
+														s.Dynamic(func() s.Attr { return s.Background(colors().TextPrimary) }),
+													)
+											})
 										})
+									}
+								})
+							})
+							ui.Dynamic(func() {
+								w.renderSeasonParts(tabs[seasonIdx.Get()], det.ID, colors)
+							})
+							ui.Dynamic(func() {
+								curSeason := detailSeasonByNumber(det, w.detailSeason.Get())
+								if catalog.isPaginatingSeason(curSeason) && curSeason != nil && len(curSeason.Episodes) > 0 {
+									ui.Box().Role(ui.RoleNone).Style(s.Padding(0, 0, 5, 0), s.NoShrink(true)).Children(func() {
+										renderDetailPaginationBanner(len(curSeason.Episodes), colors)
 									})
 								}
 							})
 						})
-						ui.Dynamic(func() {
-							w.renderSeasonParts(tabs[seasonIdx.Get()], det.ID, colors)
-						})
-						ui.Dynamic(func() {
-							curSeason := detailSeasonByNumber(det, w.detailSeason.Get())
-							if catalog.isPaginatingSeason(curSeason) && curSeason != nil && len(curSeason.Episodes) > 0 {
-								ui.Box().Role(ui.RoleNone).Style(s.Padding(0, 0, 5, 0), s.NoShrink(true)).Children(func() {
-									renderDetailPaginationBanner(len(curSeason.Episodes), colors)
-								})
-							}
-						})
-					})
 
-					// Selected season episodes: horizontal 16:9 shelf for short seasons (<= 24 eps),
-					// high-density paged Episode Navigator for large seasons (> 24 eps).
-					ui.Dynamic(func() {
-						curNum := w.detailSeason.Get()
-						_ = w.episodeRoute.Get() // The download action follows the pinned version.
-						var activeSeason *Season
-						for i := range det.Seasons {
-							if det.Seasons[i].Number == curNum {
-								activeSeason = &det.Seasons[i]
-								break
-							}
-						}
-						if activeSeason == nil && len(det.Seasons) > 0 {
-							activeSeason = &det.Seasons[0]
-						}
-						if activeSeason == nil {
-							if catalog.isInitialLoading() {
-								renderDetailSeasonEpisodesSkeleton(nil, colors)
-							}
-							return
-						}
-						if len(activeSeason.Episodes) == 0 {
-							if catalog.isSeasonLoading(activeSeason) || discoveringSeason.Get() == activeSeason.Number {
-								renderDetailSeasonEpisodesSkeleton(activeSeason, colors)
-							} else {
-								ui.Box().
-									Role(ui.RoleNone).
-									Label("Detail Season Empty Placeholder").
-									Style(
-										s.Width(s.Fill),
-										s.MinHeight(140),
-										s.Radius(12),
-										s.BorderWidth(1),
-										s.Align(s.Center),
-										s.Justify(s.Center),
-										s.Dynamic(func() s.Attr {
-											sc := colors()
-											return s.Of(
-												s.Background(sc.TileSurface),
-												s.BorderColor(sc.CardBorder),
-											)
-										}),
-									).Children(func() {
-									msg := activeSeason.UnavailableReason
-									if catalog != nil && catalog.seasonErr[activeSeason.Number] != nil {
-										msg = catalogDetailFailure(catalog.seasonErr[activeSeason.Number])
-									}
-									if msg == "" {
-										msg = welcomeText("No episodes available for this season", "本季暂无可用分集")
-									}
-									ui.Text(msg).Style(
-										s.FontSize(13.5),
-										s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
-									)
-								})
-							}
-							return
-						}
-						isScraping := w.detailScrapeStateForSeason(baseDet, activeSeason) == DetailScraping
-						paginating := catalog.isPaginatingSeason(activeSeason)
-						regular, _ := activeSeason.episodeCounts()
-						activeSeason = activeSeason.timeline()
-						if regular > largeEpisodeThreshold || regular == 0 && len(activeSeason.Episodes) > largeEpisodeThreshold {
-							w.renderLargeSeasonEpisodes(viewCtx, det, activeSeason, paginating, isScraping, colors)
-							return
-						}
-						const detailEpisodesShelfPageSize = 10
-						eps := activeSeason.Episodes
-						initLimit := min(len(eps), detailEpisodesShelfPageSize)
-						if targetEp, ok := detailSmartTargetEpisodeInSeasons([]Season{*activeSeason}); ok && targetEp != nil {
-							for i := range eps {
-								if sameEpisode(&eps[i], targetEp) {
-									if i+3 > initLimit {
-										initLimit = min(len(eps), i+3)
-									}
+						// Selected season episodes: horizontal 16:9 shelf for short seasons (<= 24 eps),
+						// high-density paged Episode Navigator for large seasons (> 24 eps).
+						ui.Dynamic(func() {
+							curNum := w.detailSeason.Get()
+							_ = w.episodeRoute.Get() // The download action follows the pinned version.
+							var activeSeason *Season
+							for i := range det.Seasons {
+								if det.Seasons[i].Number == curNum {
+									activeSeason = &det.Seasons[i]
 									break
 								}
 							}
-						}
-						shelfKey := fmt.Sprintf("detail:episodes:%s:s%d", det.ID, activeSeason.Number)
-						epLimit := ui.NewSignal(initLimit)
-						epScroll := w.scrollFor("shelf:" + shelfKey)
-						if len(eps) > initLimit {
-							ui.Watch(func() bool {
-								if epLimit.Get() >= len(eps) {
-									return false
+							if activeSeason == nil && len(det.Seasons) > 0 {
+								activeSeason = &det.Seasons[0]
+							}
+							if activeSeason == nil {
+								if catalog.isInitialLoading() {
+									renderDetailSeasonEpisodesSkeleton(nil, colors)
 								}
-								maxX := epScroll.MaxX()
-								return maxX > 0 && epScroll.X() >= maxX-360
-							}, func(nearEnd, _ bool) {
-								if nearEnd {
-									if cur := epLimit.Peek(); cur < len(eps) {
-										epLimit.Set(min(cur+detailEpisodesShelfPageSize, len(eps)))
+								return
+							}
+							if len(activeSeason.Episodes) == 0 {
+								if catalog.isSeasonLoading(activeSeason) || discoveringSeason.Get() == activeSeason.Number {
+									renderDetailSeasonEpisodesSkeleton(activeSeason, colors)
+								} else {
+									ui.Box().
+										Role(ui.RoleNone).
+										Label("Detail Season Empty Placeholder").
+										Style(
+											s.Width(s.Fill),
+											s.MinHeight(140),
+											s.Radius(12),
+											s.BorderWidth(1),
+											s.Align(s.Center),
+											s.Justify(s.Center),
+											s.Dynamic(func() s.Attr {
+												sc := colors()
+												return s.Of(
+													s.Background(sc.TileSurface),
+													s.BorderColor(sc.CardBorder),
+												)
+											}),
+										).Children(func() {
+										msg := activeSeason.UnavailableReason
+										if catalog != nil && catalog.seasonErr[activeSeason.Number] != nil {
+											msg = catalogDetailFailure(catalog.seasonErr[activeSeason.Number])
+										}
+										if msg == "" {
+											msg = i18n.T("welcome.detail.noEpisodes")
+										}
+										ui.Text(msg).Style(
+											s.FontSize(13.5),
+											s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+										)
+									})
+								}
+								return
+							}
+							isScraping := scrapeState.Get() == DetailScraping
+							paginating := catalog.isPaginatingSeason(activeSeason)
+							regular, _ := activeSeason.episodeCounts()
+							activeSeason = activeSeason.timeline()
+							if regular > largeEpisodeThreshold || regular == 0 && len(activeSeason.Episodes) > largeEpisodeThreshold {
+								w.renderLargeSeasonEpisodes(viewCtx, &episodeStills, det, activeSeason, paginating, isScraping, colors)
+								return
+							}
+							const detailEpisodesShelfPageSize = 10
+							eps := activeSeason.Episodes
+							initLimit := min(len(eps), detailEpisodesShelfPageSize)
+							if targetEp, ok := detailSmartTargetEpisodeInSeasons([]Season{*activeSeason}); ok && targetEp != nil {
+								for i := range eps {
+									if sameEpisode(&eps[i], targetEp) {
+										if i+3 > initLimit {
+											initLimit = min(len(eps), i+3)
+										}
+										break
 									}
 								}
-							})
-						}
-						type indexedEpisode struct {
-							idx int
-							ep  Episode
-						}
-						visibleEpisodes := func() []indexedEpisode {
-							n := min(epLimit.Get(), len(eps))
-							out := make([]indexedEpisode, n)
-							for i := range n {
-								out[i] = indexedEpisode{idx: i, ep: eps[i]}
 							}
-							return out
-						}
-						w.renderHorizontalShelf(horizontalShelfOpts{
-							key:            shelfKey,
-							label:          "Detail Episodes Row",
-							gap:            16,
-							stepPx:         480,
-							arrowTop:       48,
-							bleedUnderRail: true,
-						}, colors, func() {
-							ui.For(visibleEpisodes, func(ie indexedEpisode) int { return ie.idx }, func(ie indexedEpisode) {
-								art := w.shelfArtwork(viewCtx, shelfKey, ie.idx, func() float32 { return shelfCardWidth(252, 208, 28) + 16 },
-									ie.ep.StillKey, activeSeason.BackdropKey, det.BackdropKey, activeSeason.PosterKey, det.PosterKey)
-								w.renderEpisodeCardSized(det, ie.ep, art, false, isScraping, colors)
-							})
-							if paginating {
-								renderDetailEpisodesTrailingSkeleton(2, false, colors)
+							shelfKey := fmt.Sprintf("detail:episodes:%s:s%d", det.ID, activeSeason.Number)
+							epLimit := ui.NewSignal(initLimit)
+							epScroll := w.scrollFor("shelf:" + shelfKey)
+							if len(eps) > initLimit {
+								ui.Watch(func() bool {
+									if epLimit.Get() >= len(eps) {
+										return false
+									}
+									maxX := epScroll.MaxX()
+									return maxX > 0 && epScroll.X() >= maxX-360
+								}, func(nearEnd, _ bool) {
+									if nearEnd {
+										if cur := epLimit.Peek(); cur < len(eps) {
+											epLimit.Set(min(cur+detailEpisodesShelfPageSize, len(eps)))
+										}
+									}
+								})
 							}
+							type indexedEpisode struct {
+								idx int
+								ep  Episode
+							}
+							visibleEpisodes := func() []indexedEpisode {
+								n := min(epLimit.Get(), len(eps))
+								out := make([]indexedEpisode, n)
+								for i := range n {
+									out[i] = indexedEpisode{idx: i, ep: eps[i]}
+								}
+								return out
+							}
+							w.renderHorizontalShelf(horizontalShelfOpts{
+								key:            shelfKey,
+								label:          "Detail Episodes Row",
+								gap:            16,
+								stepPx:         480,
+								arrowTop:       48,
+								bleedUnderRail: true,
+							}, scroll, colors, func() {
+								ui.For(visibleEpisodes, func(ie indexedEpisode) int { return ie.idx }, func(ie indexedEpisode) {
+									visible := w.shelfArtworkVisible(shelfKey, ie.idx, func() float32 { return shelfCardWidth(252, 208, 28) + 16 })
+									art := w.episodeArtwork(viewCtx, &episodeStills, ie.ep, visible,
+										activeSeason.BackdropKey, det.BackdropKey, activeSeason.PosterKey, det.PosterKey)
+									w.renderEpisodeCardSized(det, ie.ep, art, false, isScraping, colors)
+								})
+								if paginating {
+									renderDetailEpisodesTrailingSkeleton(2, false, colors)
+								}
+							})
 						})
 					})
-				})
-			} else if catalog.isInitialLoading() && det.Kind == MediaSeries {
-				renderDetailEpisodesSectionSkeleton(colors)
-			}
+				} else if !platformOnly && catalog.isInitialLoading() && det.Kind == MediaSeries {
+					renderDetailEpisodesSectionSkeleton(colors)
+				}
+			})
 
 			// 4. Cast & Crew Horizontal Portrait Strip ("相关演员", circular 88×88 headshots + "饰 Character")
-			ui.Dynamic(func() {
-				det, activeSeason := effectiveDetailForSeason(baseDet, w.detailSeason.Get())
-				castKey := "detail:cast:" + det.ID
-				if activeSeason != nil {
-					castKey = fmt.Sprintf("detail:cast:%s:s%d", det.ID, activeSeason.Number)
+			creditsView := ui.NewMemoFunc(func() detailCredits {
+				det, season := activeDetail()
+				view := detailCredits{key: detailShelfKey("cast", det.ID, season), locale: visiblePresentation().locale,
+					members: det.CastMembers, directors: det.Directors, cast: det.Cast}
+				if len(view.members)+len(view.directors)+len(view.cast) == 0 && (det.Kind == MediaSeries || det.Kind == MediaMovie) {
+					view.loading = catalog.isInitialLoading() || scrapeState.Get() == DetailScraping
 				}
-				if len(det.CastMembers) > 0 || len(det.Directors) > 0 || len(det.Cast) > 0 {
+				return view
+			}, func(a, b detailCredits) bool { return reflect.DeepEqual(a, b) })
+			ui.Dynamic(func() {
+				view := creditsView.Get()
+				castKey := view.key
+				if len(view.members)+len(view.directors)+len(view.cast) > 0 {
 					type creditItem struct {
 						name       string
 						subtitle   string
 						profileKey string
 					}
 					seenCredit := make(map[string]bool)
-					credits := make([]creditItem, 0, len(det.CastMembers)+len(det.Directors)+len(det.Cast))
-					for _, cm := range det.CastMembers {
+					credits := make([]creditItem, 0, len(view.members)+len(view.directors)+len(view.cast))
+					for _, cm := range view.members {
 						name := strings.TrimSpace(cm.Name)
 						if name == "" || seenCredit[name] {
 							continue
@@ -2970,13 +3415,13 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						}
 						credits = append(credits, creditItem{name: name, subtitle: sub, profileKey: cm.ProfileKey})
 					}
-					for _, d := range det.Directors {
+					for _, d := range view.directors {
 						if name := strings.TrimSpace(d); name != "" && !seenCredit[name] {
 							seenCredit[name] = true
 							credits = append(credits, creditItem{name: name, subtitle: i18n.T("welcome.detail.roleDirector")})
 						}
 					}
-					for _, actor := range det.Cast {
+					for _, actor := range view.cast {
 						if name := strings.TrimSpace(actor); name != "" && !seenCredit[name] {
 							seenCredit[name] = true
 							credits = append(credits, creditItem{name: name, subtitle: i18n.T("welcome.detail.roleCast")})
@@ -3026,10 +3471,9 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 								stepPx:         480,
 								arrowTop:       28,
 								bleedUnderRail: true,
-							}, colors, func() {
+							}, scroll, colors, func() {
 								ui.For(visibleCredits, func(ic indexedCredit) int { return ic.idx }, func(ic indexedCredit) {
 									item := ic.item
-									tint := detailCastTint(item.name)
 									monogram := detailMonogram(item.name)
 
 									var profileSig *ui.Signal[artworkSlot]
@@ -3046,7 +3490,14 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 											s.Align(s.Center),
 											s.Gap(10),
 										).Children(func() {
-										// 88×88 Circular Actor Portrait (real TMDB headshot or soft tinted monogram fallback)
+										// 88×88 Circular Actor Portrait (real TMDB headshot or neutral borderless monogram fallback)
+										renderMonogram := func() {
+											ui.Text(monogram).Style(
+												s.FontSize(26),
+												s.FontWeight(s.Medium),
+												s.Dynamic(func() s.Attr { return s.TextColor(colors().TextSecondary) }),
+											)
+										}
 										ui.Box().
 											Role(ui.RoleNone).
 											Style(
@@ -3054,40 +3505,15 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 												s.Width(88),
 												s.Height(88),
 												s.Radius(44),
-												s.BorderWidth(1),
 												s.Overflow(s.Clip),
 												s.Align(s.Center),
 												s.Justify(s.Center),
 												s.Dynamic(func() s.Attr {
 													sc := colors()
-													if profileSig != nil && (profileSig.Get().Ready() || profileSig.Get().Loading()) {
-														return s.Of(
-															s.Background(sc.TileSurface),
-															s.BorderColor(sc.CardBorder),
-														)
-													}
 													if sc.Dark {
-														return s.Of(
-															ui.GradientFill(ui.LinearGradient{
-																Angle: 145,
-																Stops: []ui.GradientStop{
-																	{Color: tint.Alpha(0.28), At: 0.0},
-																	{Color: tint.Alpha(0.10), At: 1.0},
-																},
-															}),
-															s.BorderColor(tint.Alpha(0.36)),
-														)
+														return s.Background(sc.TileSurface)
 													}
-													return s.Of(
-														ui.GradientFill(ui.LinearGradient{
-															Angle: 145,
-															Stops: []ui.GradientStop{
-																{Color: tint.Alpha(0.16), At: 0.0},
-																{Color: tint.Alpha(0.06), At: 1.0},
-															},
-														}),
-														s.BorderColor(tint.Alpha(0.24)),
-													)
+													return s.Background(sc.MutedBg)
 												}),
 											).Children(func() {
 											if profileSig != nil {
@@ -3098,20 +3524,10 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 												}, func() {
 													ui.Show(func() bool { return profileSig.Get().Loading() }, func() {
 														renderDetailArtworkShimmerOverlay(44, colors)
-													}, func() {
-														ui.Text(monogram).Style(
-															s.FontSize(26),
-															s.FontWeight(s.Semibold),
-															s.Dynamic(func() s.Attr { return s.TextColor(tint) }),
-														)
-													})
+													}, renderMonogram)
 												})
 											} else {
-												ui.Text(monogram).Style(
-													s.FontSize(26),
-													s.FontWeight(s.Semibold),
-													s.Dynamic(func() s.Attr { return s.TextColor(tint) }),
-												)
+												renderMonogram()
 											}
 										})
 
@@ -3153,70 +3569,85 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							})
 						})
 					}
-				} else if (catalog.isInitialLoading() || w.detailScrapeStateForSeason(baseDet, activeSeason) == DetailScraping) && (det.Kind == MediaSeries || det.Kind == MediaMovie) {
+				} else if view.loading {
 					renderDetailCastSkeleton(colors)
 				}
 			})
 
 			// 5. Plugin Detail Sections & Stills Gallery (flush-left at 28 DIP)
-			var sections []DetailSection
-			if w.deps.DetailSections != nil {
-				sections = append(sections, w.deps.DetailSections(det)...)
-			}
-			if slots != nil {
-				secRes := slots.ResolveSlot(pluginui.SlotWelcomeDetailSections, nil, evalCtx)
-				for _, it := range secRes.Items {
-					if it.Mutation == nil {
-						continue
+			ui.Dynamic(func() {
+				state := visiblePresentation()
+				det := state.detail
+				slots := w.pluginSlots()
+				evalCtx := w.detailEvalCtx(det)
+				var sections []DetailSection
+				if w.deps.DetailSections != nil {
+					sections = append(sections, w.deps.DetailSections(det)...)
+				}
+				if slots != nil {
+					secRes := slots.ResolveSlot(pluginui.SlotWelcomeDetailSections, nil, evalCtx)
+					for _, it := range secRes.Items {
+						if it.Mutation == nil {
+							continue
+						}
+						m := *it.Mutation
+						mode := string(m.Surface.Mode)
+						if mode == "" {
+							mode = string(pluginui.SurfaceModeSDUI)
+						}
+						sections = append(sections, DetailSection{
+							ID:        m.ID,
+							Title:     firstNonEmptyStr(m.Surface.Title, m.ID),
+							PluginID:  m.PluginID,
+							SurfaceID: firstNonEmptyStr(m.Surface.SurfaceID, m.ID),
+							Mode:      mode,
+							Entry:     m.Surface.Entry,
+						})
 					}
-					m := *it.Mutation
-					mode := string(m.Surface.Mode)
-					if mode == "" {
-						mode = string(pluginui.SurfaceModeSDUI)
-					}
-					sections = append(sections, DetailSection{
-						ID:        m.ID,
-						Title:     firstNonEmptyStr(m.Surface.Title, m.ID),
-						PluginID:  m.PluginID,
-						SurfaceID: firstNonEmptyStr(m.Surface.SurfaceID, m.ID),
-						Mode:      mode,
-						Entry:     m.Surface.Entry,
+				}
+				if len(sections) > 0 {
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Dynamic(func() s.Attr {
+							return s.Of(s.Gap(w.mediaSectionGap()), s.Padding(0, homePagePadRight(), 0, homePagePadLeft()))
+						}),
+					).Children(func() {
+						for _, section := range sections {
+							w.renderPluginDetail(viewCtx, section, colors)
+						}
 					})
 				}
-			}
-			if len(sections) > 0 {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Gap(12),
-					s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
-				).Children(func() {
-					for _, section := range sections {
-						w.renderPluginDetail(viewCtx, section, colors)
-					}
-				})
-			}
+			})
 
-			ui.Dynamic(func() {
-				det, activeSeason := effectiveDetailForSeason(baseDet, w.detailSeason.Get())
-				stillsKey := "detail:stills:" + det.ID
-				if activeSeason != nil {
-					stillsKey = fmt.Sprintf("detail:stills:%s:s%d", det.ID, activeSeason.Number)
+			stillsView := ui.NewMemoFunc(func() detailStills {
+				det, season := activeDetail()
+				stills := det.Stills
+				if len(stills) == 0 && det.Kind == MediaMovie && !det.Live && det.BackdropKey != "" && det.BackdropKey != det.PosterKey {
+					// Older library entries only kept the primary landscape image.
+					stills = []string{det.BackdropKey}
 				}
-				if len(det.Stills) > 0 {
+				return detailStills{detailShelfKey("stills", det.ID, season), visiblePresentation().locale, stills}
+			}, func(a, b detailStills) bool {
+				return a.key == b.key && a.locale == b.locale && slices.Equal(a.keys, b.keys)
+			})
+			ui.Dynamic(func() {
+				view := stillsView.Get()
+				stillsKey, stills := view.key, view.keys
+				if len(stills) > 0 {
 					const detailStillsShelfPageSize = 12
-					stillsLimit := ui.NewSignal(min(len(det.Stills), detailStillsShelfPageSize))
+					stillsLimit := ui.NewSignal(min(len(stills), detailStillsShelfPageSize))
 					stillsScroll := w.scrollFor("shelf:" + stillsKey)
-					if len(det.Stills) > detailStillsShelfPageSize {
+					if len(stills) > detailStillsShelfPageSize {
 						ui.Watch(func() bool {
-							if stillsLimit.Get() >= len(det.Stills) {
+							if stillsLimit.Get() >= len(stills) {
 								return false
 							}
 							maxX := stillsScroll.MaxX()
 							return maxX > 0 && stillsScroll.X() >= maxX-360
 						}, func(nearEnd, _ bool) {
 							if nearEnd {
-								if cur := stillsLimit.Peek(); cur < len(det.Stills) {
-									stillsLimit.Set(min(cur+detailStillsShelfPageSize, len(det.Stills)))
+								if cur := stillsLimit.Peek(); cur < len(stills) {
+									stillsLimit.Set(min(cur+detailStillsShelfPageSize, len(stills)))
 								}
 							}
 						})
@@ -3226,10 +3657,10 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						key string
 					}
 					visibleStills := func() []indexedStill {
-						n := min(stillsLimit.Get(), len(det.Stills))
+						n := min(stillsLimit.Get(), len(stills))
 						out := make([]indexedStill, n)
 						for i := range n {
-							out[i] = indexedStill{idx: i, key: det.Stills[i]}
+							out[i] = indexedStill{idx: i, key: stills[i]}
 						}
 						return out
 					}
@@ -3238,7 +3669,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 						s.Gap(12),
 						s.Dynamic(func() s.Attr { return s.Padding(0, homePagePadRight(), 0, homePagePadLeft()) }),
 					).Children(func() {
-						w.sectionHeader(i18n.T("welcome.detail.stills"), len(det.Stills), "", nil, colors)
+						w.sectionHeader(i18n.T("welcome.detail.stills"), len(stills), "", nil, colors)
 						w.renderHorizontalShelf(horizontalShelfOpts{
 							key:            stillsKey,
 							label:          "Detail Stills Row",
@@ -3246,7 +3677,7 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 							stepPx:         480,
 							arrowTop:       48,
 							bleedUnderRail: true,
-						}, colors, func() {
+						}, scroll, colors, func() {
 							ui.For(visibleStills, func(st indexedStill) int { return st.idx }, func(st indexedStill) {
 								idx, key := st.idx, st.key
 								stSig := w.shelfArtwork(viewCtx, stillsKey, idx, func() float32 {
@@ -3255,9 +3686,11 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 									}
 									return 228 + 14
 								}, key)
-								ui.Box().
+								w.tvButton(fmt.Sprintf("still:%d", idx), func() { w.gallery.show(stills, idx) }).
 									Label(fmt.Sprintf("Still %d", idx+1)).
+									Tooltip(i18n.T("welcome.detail.previewStill")).
 									Style(
+										s.Cursor(s.CursorPointer), s.Padding(0),
 										s.Position(s.Relative),
 										s.AspectRatio(16.0/9.0),
 										s.Radius(10),
@@ -3299,14 +3732,34 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				}
 			})
 
-			// 6. Subtle File Path / Technical Info Footer (flush-left at 28 DIP)
-			w.renderDetailFileFooter(baseDet, sizes, catalog.isInitialLoading(), colors)
+			ui.Dynamic(func() {
+				det, _ := activeDetail()
+				reviews.render(w, viewCtx, det, colors)
+			})
+			w.renderSimilarTitles(sizes.ctx, activeDetail, func() uint64 { return renderRevision.Get().data }, similarTitles, colors)
+
+			ui.Dynamic(func() {
+				det, season := activeDetail()
+				_, platformOnly := tabsFor(visiblePresentation().detail)
+				w.renderDetailFooter(det, season, sizes, platformOnly, catalog.isInitialLoading(), colors)
+			})
+		}, func() {
+			emptystate.Render(emptystate.Config{
+				Label:        "Detail Missing Card",
+				FillHeight:   true,
+				Style:        s.MinHeight(s.Percent(100)),
+				Illustration: emptystate.MediaIllustration(),
+				Title:        i18n.T("welcome.detail.notFound"),
+				Colors:       studio.EmptyStatePalette(colors),
+			})
 		})
 	}
 	view.Children(func() {
 		ui.Column().Style(
-			s.Width(s.Fill), s.NoShrink(true), s.Gap(32),
-			s.Dynamic(func() s.Attr { return s.Padding(0, 0, PagePadBottom+nativeDockScrollBottomInset(), 0) }),
+			s.Width(s.Fill), s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				return s.Of(s.Gap(w.mediaSectionGap()), s.Padding(0, 0, w.pageBottomPadding(), 0))
+			}),
 			s.Dynamic(func() s.Attr {
 				// Keep the current offset reachable when the next season has
 				// fewer sections. Release the extra space as the user scrolls up.
@@ -3316,275 +3769,6 @@ func (w *WelcomeWindow) renderDetailView(viewCtx context.Context, mediaID string
 				return s.Attr{}
 			}),
 		).Children(content)
-	})
-}
-
-func (w *WelcomeWindow) renderDetailFileFooter(baseDet *MediaDetail, sizes *versionSizes, initialLoading bool, colors func() studio.Colors) {
-	ui.Dynamic(func() {
-		det, activeSeason := effectiveDetailForSeason(baseDet, w.detailSeason.Get())
-		selVerID := w.detailVersion.Get()
-		online := catalogMediaID(det.ID)
-		choices, series := catalogVersionChoices(det, activeSeason)
-		if series {
-			selVerID = w.episodeRoute.Get()
-		}
-		selVer := &choices[0]
-		for i := 1; i < len(choices); i++ {
-			if catalogChoiceKey(choices[i], series) == selVerID {
-				selVer = &choices[i]
-				break
-			}
-		}
-		if series && selVer == &choices[0] && selVerID != "" {
-			if ep, ok := detailSelectedEpisode(det, activeSeason, selVerID); ok {
-				if v, available := episodeRouteVersion(ep, selVerID); available {
-					selVer = &v
-				}
-			}
-		}
-
-		// Resolve primary video file details (Version -> Active Season Target Episode -> MediaDetail fallback)
-		var (
-			fullPath   string
-			fileName   string
-			srcKind    SourceKind
-			srcName    string
-			srcID      string
-			fileSize   int64
-			runtime    time.Duration
-			specTokens []string
-		)
-		if selVer != nil {
-			fullPath = strings.TrimSpace(selVer.Path)
-			if fullPath != "" {
-				fileName = path.Base(strings.ReplaceAll(fullPath, "\\", "/"))
-			} else {
-				fileName = strings.TrimSpace(selVer.Label)
-			}
-			srcID = selVer.SourceID
-			srcKind = selVer.SourceKind
-			srcName = selVer.SourceName
-			fileSize = selVer.Size
-			runtime = selVer.Duration
-			for _, tok := range []string{selVer.Resolution, selVer.VideoCodec, selVer.HDRFormat, selVer.AudioCodec} {
-				if t := strings.TrimSpace(tok); t != "" {
-					specTokens = append(specTokens, t)
-				}
-			}
-		}
-		if fullPath == "" {
-			if ep, ok := detailSmartTargetEpisodeForSeason(det, activeSeason); ok && strings.TrimSpace(ep.RemotePath) != "" {
-				fullPath = strings.TrimSpace(ep.RemotePath)
-				fileName = path.Base(strings.ReplaceAll(fullPath, "\\", "/"))
-				srcID = ep.SourceID
-				srcKind = ep.SourceKind
-				srcName = ep.SourceName
-				fileSize = ep.FileSize
-				if runtime <= 0 {
-					runtime = ep.Runtime
-				}
-				if len(specTokens) == 0 && strings.TrimSpace(ep.CodecSummary) != "" {
-					specTokens = append(specTokens, strings.TrimSpace(ep.CodecSummary))
-				}
-			}
-		}
-		if fullPath == "" && strings.TrimSpace(det.RemotePath) != "" {
-			fullPath = strings.TrimSpace(det.RemotePath)
-			fileName = path.Base(strings.ReplaceAll(fullPath, "\\", "/"))
-		}
-		if srcID == "" {
-			srcID = det.SourceID
-		}
-		if srcKind == "" {
-			srcKind = det.SourceKind
-		}
-		if srcName == "" {
-			srcName = det.SourceName
-		}
-		if (srcKind == "" || srcName == "") && srcID != "" {
-			if src, ok := w.findSource(srcID); ok {
-				if srcKind == "" {
-					srcKind = src.Kind
-				}
-				if srcName == "" {
-					srcName = src.Name
-				}
-			}
-		}
-		if fileSize <= 0 && len(det.Versions) < 2 {
-			fileSize = det.FileSize
-		}
-		if runtime <= 0 {
-			runtime = detailEffectiveRuntime(det)
-		}
-		if len(specTokens) == 0 {
-			if det.Resolution != "" {
-				specTokens = append(specTokens, det.Resolution)
-			}
-			if det.CodecSummary != "" {
-				specTokens = append(specTokens, det.CodecSummary)
-			} else {
-				for _, tok := range []string{det.HDRFormat, det.AudioFormat} {
-					if t := strings.TrimSpace(tok); t != "" {
-						specTokens = append(specTokens, t)
-					}
-				}
-			}
-		}
-
-		if online && !isIndexedVersion(*selVer) {
-			// Opaque catalog paths are not user-facing filenames.
-			if selVer.PlayURL == "" {
-				if initialLoading {
-					renderDetailFooterSkeleton(colors)
-				}
-				return
-			}
-			fullPath, fileName = "", selVer.Label
-		}
-
-		// Line 2: Source location ("SMB: 我的 SMB - /Torrent/真实的人类.../")
-		locationLine := ""
-		if fullPath != "" || srcName != "" {
-			cleanFull := strings.ReplaceAll(fullPath, "\\", "/")
-			dirPart := ""
-			if cleanFull != "" {
-				d := path.Dir(cleanFull)
-				if d != "" && d != "." && d != "/" {
-					if !strings.HasPrefix(d, "/") {
-						d = "/" + d
-					}
-					if !strings.HasSuffix(d, "/") {
-						d += "/"
-					}
-					dirPart = d
-				}
-			}
-			var srcPrefix string
-			if srcKind != "" {
-				badge := sourceKindBadgeLabel(srcKind)
-				if srcName != "" {
-					srcPrefix = badge + ": " + srcName
-				} else {
-					srcPrefix = badge
-				}
-			} else if srcName != "" {
-				srcPrefix = srcName
-			}
-			switch {
-			case srcPrefix != "" && dirPart != "":
-				locationLine = srcPrefix + " - " + dirPart
-			case srcPrefix != "":
-				locationLine = srcPrefix
-			case dirPart != "":
-				locationLine = dirPart
-			}
-		}
-
-		// Line 3: Duration + Codec/Specs + File Size ("47分钟  2160p HEVC  1.41 GB")
-		var line3Parts []string
-		if rt := detailFormatRuntime(runtime); rt != "" {
-			line3Parts = append(line3Parts, rt)
-		}
-		if len(specTokens) > 0 {
-			line3Parts = append(line3Parts, strings.Join(specTokens, " · "))
-		}
-		if fileSize > 0 {
-			line3Parts = append(line3Parts, formatBytes(fileSize))
-		} else if selVer != nil && (online || len(det.Versions) > 1) {
-			if text := sizes.label(selVer.ID).Get(); text != "" && text != "…" && text != "—" {
-				line3Parts = append(line3Parts, text)
-			}
-		}
-		specLine := strings.Join(line3Parts, "  ·  ")
-
-		if fileName == "" && locationLine == "" && specLine == "" {
-			if initialLoading {
-				renderDetailFooterSkeleton(colors)
-			}
-			return
-		}
-
-		ui.Column().
-			Role(ui.RoleNone).
-			Style(
-				s.Width(s.Fill),
-				s.Align(s.Start),
-				s.Gap(16),
-				s.Dynamic(func() s.Attr {
-					return s.Padding(12, homePagePadRight(), 0, homePagePadLeft())
-				}),
-			).Children(func() {
-			ui.Box().
-				Role(ui.RoleNone).
-				Style(
-					s.Width(s.Fill),
-					s.Height(1),
-					s.Dynamic(func() s.Attr { return s.Background(colors().Hairline) }),
-				)
-			ui.Column().
-				Role(ui.RoleNone).
-				Label("Detail File Footer").
-				Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).
-				Children(func() {
-					if fileName != "" {
-						ui.Text(fileName).
-							Role(ui.RoleNone).
-							Label("Detail File Name").
-							Style(
-								s.Width(s.Fill),
-								s.FontWeight(s.Regular),
-								s.FontFeatures("tnum"),
-								s.LineHeight(1.42),
-								s.TextAlign(s.Start),
-								s.Dynamic(func() s.Attr {
-									fs := float32(13)
-									if tk := w.layoutTokens(); tk.BigScreen {
-										fs = tk.Type.Meta
-									}
-									return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
-								}),
-							)
-					}
-					if locationLine != "" {
-						ui.Text(locationLine).
-							Role(ui.RoleNone).
-							Label("Detail File Location").
-							Style(
-								s.Width(s.Fill),
-								s.FontWeight(s.Regular),
-								s.LineHeight(1.42),
-								s.TextAlign(s.Start),
-								s.Dynamic(func() s.Attr {
-									fs := float32(13)
-									if tk := w.layoutTokens(); tk.BigScreen {
-										fs = tk.Type.Meta
-									}
-									return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
-								}),
-							)
-					}
-					if specLine != "" {
-						ui.Text(specLine).
-							Role(ui.RoleNone).
-							Label("Detail File Specs").
-							Style(
-								s.Width(s.Fill),
-								s.FontWeight(s.Regular),
-								s.FontFeatures("tnum"),
-								s.LineHeight(1.42),
-								s.TextAlign(s.Start),
-								s.Dynamic(func() s.Attr {
-									fs := float32(13)
-									if tk := w.layoutTokens(); tk.BigScreen {
-										fs = tk.Type.Meta
-									}
-									return s.Of(s.FontSize(fs), s.TextColor(colors().TextSecondary))
-								}),
-							)
-					}
-				})
-		})
 	})
 }
 
@@ -3621,32 +3805,18 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 			cardWidthAttr,
 		).Children(func() {
 		var epBtn ui.Element
+		play := func() {
+			w.capturePlayerLaunchOrigin(epBtn, 12)
+			w.playEpisode(&ep)
+		}
 		epBtn = ui.ButtonBase().
 			FocusRing(false).
-			Label(epCode+" "+epTitle).
+			Label(epCode + " " + epTitle).
 			Busy(func() bool { return stillSig.Get().Loading() }).
 			OnFocus(focused.Set).
-			OnClick(func() {
-				w.capturePlayerLaunchOrigin(epBtn, 12)
-				w.playEpisode(&ep)
-			}).
-			ContextMenu(func(m *ui.Menu) {
-				epCopy := ep
-				m.Item(i18n.T("welcome.spotlight.playNow")).OnClick(func() {
-					w.capturePlayerLaunchOrigin(epBtn, 12)
-					w.playEpisode(&epCopy)
-				})
-				if det != nil && det.ID != "" && epCopy.ID != "" && w.deps.Library != nil {
-					watchLabel := i18n.T("welcome.detail.markWatched")
-					if epCopy.Watched {
-						watchLabel = i18n.T("welcome.detail.markUnwatched")
-					}
-					m.Item(watchLabel).OnClick(func() {
-						_ = w.deps.Library.MarkWatched(det.ID, epCopy.ID, !epCopy.Watched)
-						w.Refresh()
-					})
-				}
-			}).
+			OnClick(play)
+		w.registerFocusElement(w.currentFocusScope(), "episode:"+epCode, epBtn, false, play)
+		epBtn.ContextMenu(w.episodeContextMenu(det, ep, epCode, play)).
 			Style(
 				s.Direction(s.Vertical),
 				s.Align(s.Stretch),
@@ -3773,11 +3943,8 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 					)
 				}
 
-				// Top-right watched check badge (hidden while hover actions are visible)
 				if ep.Watched {
-					renderCardWatchedBadgeAnimated("Episode Watched Badge "+epCode, 7, 7, func() bool {
-						return !hovered.Get()
-					})
+					renderCardWatchedBadge("Episode Watched Badge "+epCode, 7, 7)
 				}
 
 				// Bottom-right runtime pill
@@ -3896,77 +4063,6 @@ func (w *WelcomeWindow) renderEpisodeCardSized(det *MediaDetail, ep Episode, sti
 							})
 						}
 					})
-			})
-		})
-
-		// Hover action buttons neatly tucked at top-right of thumbnail
-		ui.Show(func() bool { return hovered.Get() }, func() {
-			ui.Row().
-				Style(
-					s.Position(s.Absolute),
-					s.Top(7),
-					s.Right(7),
-					s.ZIndex(3),
-					s.Gap(4),
-					s.Align(s.Center),
-				).Children(func() {
-				watchLabel := i18n.T("welcome.detail.markWatched")
-				if ep.Watched {
-					watchLabel = i18n.T("welcome.detail.markUnwatched")
-				}
-				ui.ButtonBase().
-					FocusRing(false).
-					Label(watchLabel+" "+epCode).
-					Tooltip(watchLabel).
-					OnClick(func() {
-						if w.deps.Library != nil {
-							_ = w.deps.Library.MarkWatched(det.ID, ep.ID, !ep.Watched)
-							w.Refresh()
-						}
-					}).
-					Style(
-						s.Width(24),
-						s.Height(24),
-						s.Radius(6),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Background(s.RGBA(0, 0, 0, 0.72)),
-						s.BorderWidth(1),
-						s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(s.RGBA(0, 0, 0, 0.88))),
-					).Children(func() {
-					welcomeLineIcon("check", 12, 2.0, func(bool) s.Color {
-						if ep.Watched {
-							return studio.LightColors.Positive
-						}
-						return s.Hex("#FFFFFF")
-					})
-				})
-
-				if req, available := w.selectedDownload(det, &ep, epCode); available {
-					ui.ButtonBase().
-						FocusRing(false).
-						Label(i18n.T("welcome.detail.download")+" "+epCode).
-						Tooltip(i18n.T("welcome.detail.download")).
-						OnClick(func() {
-							w.enqueueDetailDownload(req)
-						}).
-						Style(
-							s.Width(24),
-							s.Height(24),
-							s.Radius(6),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(s.RGBA(0, 0, 0, 0.72)),
-							s.BorderWidth(1),
-							s.BorderColor(s.RGBA(255, 255, 255, 0.16)),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(s.RGBA(0, 0, 0, 0.88))),
-						).Children(func() {
-						welcomeLineIcon("download", 12, 1.9, whiteIconColor)
-					})
-				}
 			})
 		})
 	})

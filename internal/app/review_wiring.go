@@ -23,7 +23,7 @@ import (
 )
 
 func (a *Application) studioEnabled() bool {
-	return !a.closing.Load() && a.Plugins.BuiltinEnabled(plugin.StudioID)
+	return !a.closing.Load() && a.Plugins.Active(plugin.StudioID)
 }
 
 // EnsureReviewService only allocates the adapter. The registry lives inside
@@ -297,7 +297,7 @@ func (s *PlayerSession) holdReviewStream(url string, release func()) {
 	}
 	release = sync.OnceFunc(release)
 	off := s.Core.Info.OnChange(func() {
-		p := s.Core.Info.Snapshot()
+		p := s.Core.Info.Published()
 		if p.State >= model.StateShuttingDown || p.State != model.StateLoading && p.CurrentURL != url {
 			release()
 		}
@@ -339,7 +339,7 @@ func (a *Application) openInStudio(sourceID, name string) {
 				a.performCommand("open review clip", err)
 				return
 			}
-			core := a.Players.ActiveOrNewForMenuAction(a.Config.Bool(config.KeyAlwaysOpenInNewWindow))
+			core := a.coreForOpen(a.Config.Bool(config.KeyAlwaysOpenInNewWindow))
 			session := a.session(core)
 			if session.Review == nil {
 				release()

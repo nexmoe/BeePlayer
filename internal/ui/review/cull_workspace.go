@@ -10,6 +10,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/review/export"
 	"github.com/nexmoe/BeePlayer/internal/review/store"
 	"github.com/nexmoe/BeePlayer/internal/ui/emptystate"
@@ -572,7 +573,7 @@ func RenderCullWorkspaceWithChrome(st *CullWorkspaceState, host CullHost, chrome
 		visible := FilterCullEntries(st.Entries.Peek(), st.filterParamsPeek())
 		sel := st.SelectedClipIDs.Peek()
 		bundle := export.ExportBundle{
-			Title:  "Studio Selects",
+			Title:  i18n.T("review.cull.selects"),
 			FPSNum: 24,
 			FPSDen: 1,
 		}
@@ -789,7 +790,7 @@ func renderCullCommandBar(
 								return s.Of(HUDNeutralPillStyle(st.MinRating.Get() == rating), s.Height(20), s.Padding(0, 5), s.Radius(4), s.Gap(2))
 							})).Children(func() {
 							if rating == 0 {
-								ui.Text("All").Style(MonoMetricStyle(10, DarkHUD.TextSecondary))
+								ui.Text(i18n.T("common.all")).Style(MonoMetricStyle(10, DarkHUD.TextSecondary))
 							} else {
 								revIcon("star-filled", 9.5, DarkHUD.AccentAmber)
 								ui.Text(fmt.Sprintf("%d+", rating)).Style(MonoMetricStyle(10, DarkHUD.TextPrimary))
@@ -840,18 +841,19 @@ func renderCullCommandBar(
 					).Children(func() {
 					rejModes := []struct {
 						mode    CullRejectedMode
+						tip     string
 						ariaLbl string
 						short   string
 					}{
-						{CullHideRejected, "Hide Rej", "Hide"},
-						{CullShowAll, "Show All", "All"},
-						{CullOnlyRejected, "Only Rej", "Rej"},
+						{CullHideRejected, i18n.T("review.cull.hideRejected"), "Hide Rej", i18n.T("review.cull.hide")},
+						{CullShowAll, i18n.T("common.all"), "Show All", i18n.T("common.all")},
+						{CullOnlyRejected, i18n.T("review.cull.onlyRejected"), "Only Rej", i18n.T("review.cull.rejectShort")},
 					}
 					for _, rm := range rejModes {
 						m := rm
 						ui.ButtonBase().
 							Label("Cull Rejected " + m.ariaLbl).
-							Tooltip(m.ariaLbl).
+							Tooltip(m.tip).
 							OnClick(func() { st.RejectedMode.Set(m.mode) }).
 							Style(s.Dynamic(func() s.Attr {
 								active := st.RejectedMode.Get() == m.mode
@@ -909,9 +911,9 @@ func renderCullCommandBar(
 				})
 
 			ui.PopoverBase(lutBtn, st.BatchLUTOpen, func(panel ui.Element) {
-				panel.Label("Batch Assign LUT Popover").Style(HUDPopoverPanelStyle(254))
+				styleHUDPopoverPanel(panel.Label("Batch Assign LUT Popover"), 254)
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text("ASSIGN LUT TO SELECTED").Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted))
+					ui.Text(i18n.T("review.cull.assign")).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted))
 					if host != nil {
 						for _, entry := range host.ListLUTs() {
 							e := entry
@@ -952,7 +954,7 @@ func renderCullCommandBar(
 					ui.Animate(ControlTransition),
 				).Children(func() {
 				revIcon("export", 13, s.Hex("#FFFFFF"))
-				ui.Text("Export").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
+				ui.Text(i18n.T("review.cull.export")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#FFFFFF")))
 			})
 
 			renderExportMenuPopover(exportBtn, st.BatchExportOpen, func(format ExportFormat) {
@@ -1021,8 +1023,7 @@ func renderCullSourcesSidebar(st *CullWorkspaceState, loadDir func(sourceID, dir
 						cullSidebarSection(strings.ToUpper(revT("review.cull.local", "Local & Volumes")), func() {
 							for _, src := range localSrcs {
 								sr := src
-								iconName := cullSourceIconName(sr)
-								cullSourceRow(sr, iconName, activeID == sr.ID, func() {
+								cullSourceRow(sr, activeID == sr.ID, func() {
 									rootPath := sr.RootPath
 									if rootPath == "" {
 										rootPath = "/"
@@ -1037,8 +1038,7 @@ func renderCullSourcesSidebar(st *CullWorkspaceState, loadDir func(sourceID, dir
 						cullSidebarSection("NETWORK / VFS", func() {
 							for _, src := range remoteSrcs {
 								sr := src
-								iconName := cullSourceIconName(sr)
-								cullSourceRow(sr, iconName, activeID == sr.ID, func() {
+								cullSourceRow(sr, activeID == sr.ID, func() {
 									rootPath := sr.RootPath
 									if rootPath == "" {
 										rootPath = "/"
@@ -1131,15 +1131,10 @@ func cullSourceIconName(sr CullSourceItem) string {
 		}
 		return "drive"
 	}
-	switch sr.Kind {
-	case vfs.SourceS3, vfs.SourceWebDAV:
-		return "cloud"
-	default:
-		return "server"
-	}
+	return "server"
 }
 
-func cullSourceRow(sr CullSourceItem, iconName string, active bool, onClick func()) {
+func cullSourceRow(sr CullSourceItem, active bool, onClick func()) {
 	ui.ButtonBase().
 		Label("Cull Source "+sr.Name).
 		OnClick(onClick).
@@ -1170,7 +1165,9 @@ func cullSourceRow(sr CullSourceItem, iconName string, active bool, onClick func
 				)
 			}),
 		).Children(func() {
-		revIconInherit(iconName, 14)
+		if !studio.RenderPluginIcon(sr.Icon, "Cull "+sr.ID, 16, 4) {
+			revIconInherit(cullSourceIconName(sr), 14)
+		}
 		ui.Text(sr.Name).Style(
 			s.Grow(1), s.MinWidth(0),
 			s.FontSize(12), s.FontWeight(s.Medium),
@@ -1256,7 +1253,7 @@ func renderCullMediaPool(
 					Style:        s.MinHeight(s.Percent(100)),
 					Illustration: emptystate.MediaIllustration(),
 					Title:        revT("review.cull.noResults", "No camera clips match your filter"),
-					Description:  "Select a local volume, SD card, SMB NAS, or R2/S3 source on the left — or use keys 0–5 / X to cull.",
+					Description:  i18n.T("review.cull.hint"),
 
 					FillHeight: true,
 				})
@@ -1276,7 +1273,7 @@ func renderCullMediaPool(
 				// Folders Strip cleanly separated above clips
 				if len(folders) > 0 {
 					ui.Column().Label("Cull Folders Strip").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-						ui.Text("FOLDERS").Style(
+						ui.Text(i18n.T("review.cull.folders")).Style(
 							s.FontSize(9.5), s.FontWeight(s.Bold), s.LetterSpacing(0.8), s.TextColor(DarkHUD.TextMuted),
 						)
 						ui.Box().
@@ -1518,7 +1515,7 @@ func renderCullClipCard(
 						s.BorderWidth(1), s.BorderColor(DarkHUD.AccentRed),
 						s.Background(DarkHUD.AccentRed.Alpha(0.20)),
 					).Children(func() {
-						ui.Text("REJECTED").Style(MonoMetricStyle(9.5, DarkHUD.AccentRed), s.FontWeight(s.Bold), s.LetterSpacing(0.8))
+						ui.Text(i18n.T("review.cull.rejected")).Style(MonoMetricStyle(9.5, DarkHUD.AccentRed), s.FontWeight(s.Bold), s.LetterSpacing(0.8))
 					})
 				})
 			}
@@ -1843,7 +1840,7 @@ func renderCullInspectorDrawer(
 								})
 
 							ui.PopoverBase(inspLutBtn, st.InspectorLUTPop, func(panel ui.Element) {
-								panel.Label("Inspector LUT Popover").Style(HUDPopoverPanelStyle(220))
+								styleHUDPopoverPanel(panel.Label("Inspector LUT Popover"), 220)
 								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
 									ui.ButtonBase().
 										Label("Inspector LUT Clear").
@@ -1941,14 +1938,14 @@ func renderCullInspectorDrawer(
 						}
 
 						rows := []struct{ k, v string }{
-							{"Codec", codecVal},
-							{"Format", resVal},
-							{"Depth", depthVal},
-							{"Color", colorVal},
-							{"TC / Reel", tcReel},
+							{i18n.T("review.cull.codec"), codecVal},
+							{i18n.T("review.cull.format"), resVal},
+							{i18n.T("review.cull.depth"), depthVal},
+							{i18n.T("review.cull.color"), colorVal},
+							{i18n.T("review.cull.reel"), tcReel},
 							{revT("review.cull.camera", "Camera"), camVal},
-							{"Audio", audioVal},
-							{"Size", sizeVal},
+							{i18n.T("common.audio"), audioVal},
+							{i18n.T("review.cull.size"), sizeVal},
 						}
 						for i, row := range rows {
 							val := strings.TrimSpace(row.v)
@@ -1989,10 +1986,10 @@ func renderCullInspectorDrawer(
 								Label("Inspector Save Notes").
 								OnClick(saveNotes).
 								Style(HUDNeutralPillStyle(false), s.Height(20), s.Padding(0, 6)).
-								Children(func() { ui.Text("Save").Style(s.FontSize(10), s.FontWeight(s.Medium)) })
+								Children(func() { ui.Text(i18n.T("common.save")).Style(s.FontSize(10), s.FontWeight(s.Medium)) })
 						})
 						ui.TextInput(st.InspectorNotes).
-							Placeholder("Add clip notes…").
+							Placeholder(i18n.T("review.cull.notes")).
 							OnSubmit(saveNotes).
 							Label("Inspector Notes Input").
 							Style(

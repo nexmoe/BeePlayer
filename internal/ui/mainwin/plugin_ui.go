@@ -6,8 +6,11 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/nexmoe/BeePlayer/internal/i18n"
 	"github.com/nexmoe/BeePlayer/internal/model"
 	"github.com/nexmoe/BeePlayer/internal/pluginui"
+	"github.com/nexmoe/BeePlayer/internal/sourceplugin/cast"
+	"github.com/nexmoe/BeePlayer/internal/ui/studio"
 	"github.com/nexmoe/BeePlayer/internal/ui/theme"
 )
 
@@ -309,7 +312,7 @@ func (w *MainWindow) renderPluginStageLayer(stageSize ui.Reader[ui.Size]) {
 						hitRegions := mutationHitRegions(mut.Surface.Meta)
 						passThrough := !clickable && len(hitRegions) == 0
 						box := ui.Box().
-							Label("Plugin Stage Overlay: "+mut.ID).
+							Label("Plugin Stage Overlay: " + mut.ID).
 							PassThrough(passThrough || len(hitRegions) > 0).
 							IgnoreInput(passThrough).
 							Style(s.Of(
@@ -367,9 +370,9 @@ func (w *MainWindow) renderPluginStageLayer(stageSize ui.Reader[ui.Size]) {
 
 		// Sync danmaku playback rate & pause state reactively with player.Core snapshot.
 		ui.Effect(func() {
-			snap := w.snapSig.Get()
+			snap := w.structSnapSig.Get()
 			if dm := stage.Danmaku(); dm != nil {
-				dm.SetPaused(snap.State != model.StatePlaying, snap.Position)
+				dm.SetPaused(snap.State != model.StatePlaying, w.snapSig.Peek().Position)
 				dm.SetPlaybackRate(snap.Speed)
 			}
 		})
@@ -409,7 +412,7 @@ func (w *MainWindow) renderPluginStageLayer(stageSize ui.Reader[ui.Size]) {
 				s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
 			)).
 			Children(func() {
-				pluginui.RenderStageHUD(stage, w.pluginRenderContext())
+				w.renderPluginHUD(stage)
 			})
 
 		// Active Skip Segment: Auto-Skip watcher + Floating Dark-Cinema Skip Capsule.
@@ -494,7 +497,7 @@ func (w *MainWindow) renderWebViewOverlayHost(host *pluginui.WebViewSurfaceHost,
 		opacity = 1
 	}
 	box := ui.Box().
-		Label("Plugin WebView Overlay: "+st.SurfaceID).
+		Label("Plugin WebView Overlay: " + st.SurfaceID).
 		PassThrough(passThrough || len(st.HitRegions) > 0).
 		IgnoreInput(passThrough).
 		Style(s.Of(
@@ -635,7 +638,7 @@ func (w *MainWindow) renderOSCPluginButton(
 				IconFunc: func() *ui.SVG { return resolvePluginIcon(mut.Surface.Icon) },
 				SizeFunc: iconMetrics,
 				ActiveFunc: func() bool {
-					return hasPopover && popOpen.Get()
+					return hasPopover && popOpen.Get() || mut.PluginID == cast.ID && w.structSnapSig.Get().ExternalPlayback
 				},
 				Color: s.RGBA(255, 255, 255, 0.94),
 				OnClick: func() {
@@ -681,20 +684,32 @@ func (w *MainWindow) renderOSCPluginButton(
 				ui.PopoverBase(btn, popOpen, func(panel ui.Element) {
 					w.styleCinemaPopover(panel)
 					panel.
-						Label("Plugin OSC Popover: "+label).
+						Label("Plugin OSC Popover: " + label).
 						Style(s.Dynamic(func() s.Attr {
 							maxW := clampCinemaPopoverWidth(300, stageWidth.Get())
 							return s.Of(s.Width(maxW), s.MaxWidth(maxW), s.Padding(10))
 						})).
 						Children(func() {
-							w.renderOSCPluginPopoverBody(mut)
+							w.renderOSCPluginPopoverBody(mut, panel)
 						})
 				}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
 			}
 		})
 }
 
-func (w *MainWindow) renderOSCPluginPopoverBody(mut pluginui.SlotMutation) {
+// AirPlayAnchor returns a point in window coordinates on the UI thread.
+func (w *MainWindow) AirPlayAnchor() (uintptr, float64, float64) {
+	win := w.Window()
+	if win == nil || win.IsDestroyed() || !win.IsVisible() {
+		return 0, 0, 0
+	}
+	anchor := w.castPickerAnchor
+	w.castPickerAnchor = ui.Rect{}
+	w.closeOSCPopovers()
+	return win.NativeHandle(), float64(anchor.X + anchor.W/2), float64(anchor.Y + anchor.H - 18)
+}
+
+func (w *MainWindow) renderOSCPluginPopoverBody(mut pluginui.SlotMutation, panel ui.Element) {
 	_, sduiStore, _, _ := w.pluginDeps()
 	if mut.Surface.Mode == pluginui.SurfaceModeWebView {
 		if wv := w.getPluginPopoverWebView(mut.PluginID, mut.ID); wv != nil {
@@ -710,7 +725,22 @@ func (w *MainWindow) renderOSCPluginPopoverBody(mut pluginui.SlotMutation) {
 			sid = mut.ID
 		}
 		if surf, ok := sduiStore.Get(mut.PluginID, sid); ok {
-			pluginui.RenderSDUI(surf, w.pluginRenderContext())
+			ctx := w.pluginRenderContext()
+			// OSC popovers are always dark, even when the rest of the app is light.
+			ctx.CinemaPalette = func() theme.Palette {
+				dark := theme.Dark
+				dark.Accent = w.palette().Accent
+				return dark
+			}
+			if onAction := ctx.OnAction; mut.PluginID == cast.ID && onAction != nil {
+				ctx.OnAction = func(ev pluginui.ActionEvent) {
+					if ev.Action == "airplay" || ev.Action == "selectDevice" && ev.Payload["value"] == "airplay" {
+						w.castPickerAnchor = panel.Bounds()
+					}
+					onAction(ev)
+				}
+			}
+			pluginui.RenderSDUI(surf, ctx)
 			return
 		}
 	}
@@ -736,9 +766,19 @@ func (w *MainWindow) renderOSCOverflowButton(
 		return
 	}
 	itemsCopy := append([]pluginui.ResolvedItem(nil), overflowItems...)
+	selected := ui.NewSignal[*pluginui.SlotMutation](nil)
+	ui.Watch(w.pluginOverflowOpen.Get, func(open, _ bool) {
+		if !open {
+			selected.Set(nil)
+		}
+	})
+	toggle := func() {
+		w.FadeInControls()
+		w.setExclusivePopover(w.pluginOverflowOpen, !w.pluginOverflowOpen.Peek())
+	}
 	moreBtn := ui.ButtonBase().
 		Label("More Plugin Controls").
-		Tooltip("More Controls").
+		Tooltip(w.desktopControlTooltip("More Controls", nil)).
 		Style(s.Of(
 			s.NoShrink(true),
 			s.Align(s.Center),
@@ -760,81 +800,125 @@ func (w *MainWindow) renderOSCOverflowButton(
 				s.Height(btnSize),
 				s.Radius(btnSize / 2),
 				s.TextColor(fg),
+				w.tvFocusRingStyle(),
 			}
 			if hitSlop > 0 {
 				attrs = append(attrs, s.HitSlop(hitSlop))
 			}
 			return s.Of(attrs...)
 		})).
-		OnClick(func() {
-			w.FadeInControls()
-			w.setExclusivePopover(w.pluginOverflowOpen, !w.pluginOverflowOpen.Peek())
-		}).
+		OnClick(toggle).
 		Children(func() {
 			ui.Text("⋯").Style(s.Of(
-				s.FontSize(16),
+				s.Dynamic(func() s.Attr {
+					if w.isBigScreen() {
+						_, size, _ := iconMetrics()
+						return s.FontSize(size)
+					}
+					return s.FontSize(16)
+				}),
 				s.FontWeight(s.Bold),
 				s.NoWrap(true),
 			))
 		})
 
+	w.registerTVControl(moreBtn, cinemaIconButtonOpts{Label: i18n.T("tv.more"), OnClick: toggle})
 	ui.PopoverBase(moreBtn, w.pluginOverflowOpen, func(panel ui.Element) {
 		w.styleCinemaPopover(panel)
+		tv := w.isBigScreenPeek()
+		panelW, rowH, iconSize, fontSize := float32(240), float32(32), float32(14), float32(12.5)
+		if tv {
+			tk := studio.ResolveLayoutTokens(true, ui.Untrack(stageWidth.Get))
+			panelW, rowH, iconSize, fontSize = 390, tk.OSC.BtnSize+8, tk.Type.Body, tk.Type.Body
+		}
 		panel.
 			Label("Plugin OSC Overflow Popover").
 			Style(s.Dynamic(func() s.Attr {
-				maxW := clampCinemaPopoverWidth(240, stageWidth.Get())
+				maxW := clampCinemaPopoverWidth(panelW, stageWidth.Get())
 				return s.Of(s.Width(maxW), s.MaxWidth(maxW), s.Padding(6))
 			})).
 			Children(func() {
-				ui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(2), s.Align(s.Stretch))).Children(func() {
-					for _, it := range itemsCopy {
-						if it.Mutation == nil {
-							continue
-						}
-						mut := *it.Mutation
-						label := strings.TrimSpace(mut.Surface.Title)
-						if label == "" {
-							label = mut.ID
-						}
-						ui.ButtonBase().
-							Label(label).
-							Style(s.Of(
-								s.Width(s.Fill),
-								s.Height(32),
-								s.Padding(0, 10),
-								s.Radius(7),
-								s.Gap(8),
-								s.Align(s.Center),
-								s.Background(s.Transparent),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
-								s.Pressed(s.Scale(0.98), s.Background(s.RGBA(255, 255, 255, 0.16))),
-							)).
-							OnClick(func() {
-								w.pluginOverflowOpen.Set(false)
-								w.dispatchPluginAction(mut, mut.SlotID)
-							}).
-							Children(func() {
-								ui.Icon(resolvePluginIcon(mut.Surface.Icon)).Style(s.Of(
-									s.Width(14),
-									s.Height(14),
-									s.NoShrink(true),
-									s.TextColor(s.RGBA(255, 255, 255, 0.84)),
-								))
-								ui.Text(label).Style(s.Of(
-									s.Grow(1),
-									s.MinWidth(0),
-									s.FontSize(12.5),
-									s.FontWeight(s.Medium),
-									s.TextColor(s.RGBA(255, 255, 255, 0.94)),
-									s.SingleLine(true),
-								))
-								if badge := strings.TrimSpace(mut.Surface.Badge); badge != "" {
-									renderPluginBadgePill(badge, w.palette().Accent)
-								}
-							})
+				ui.Dynamic(func() {
+					if mut := selected.Get(); mut != nil {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(4)).Children(func() {
+							back := func() { selected.Set(nil) }
+							label := i18n.T("common.back")
+							btn := ui.ButtonBase().Label(label).OnClick(back).Style(s.Height(rowH), s.Padding(0, 8), s.Align(s.Center), s.Radius(7), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))))
+							if tv {
+								btn.FocusRing(false).Style(tvMenuFocusRingStyle())
+								w.tvMenuButton(btn, back, false)
+							}
+							btn.Children(func() { ui.Text(label).Style(s.FontSize(fontSize), s.TextColor(s.RGBA(255, 255, 255, 0.94))) })
+							w.renderOSCPluginPopoverBody(*mut, panel)
+						})
+						return
 					}
+					list := ui.Column
+					if tv {
+						list = ui.ScrollView
+					}
+					rows := list().Style(s.Width(s.Fill), s.Gap(2), s.Align(s.Stretch))
+					if tv {
+						rows.Style(s.MaxHeight(6 * (rowH + 2)))
+					}
+					rows.Children(func() {
+						for _, it := range itemsCopy {
+							if it.Mutation == nil {
+								continue
+							}
+							mut := *it.Mutation
+							label := strings.TrimSpace(mut.Surface.Title)
+							if label == "" {
+								label = mut.ID
+							}
+							choose := func() {
+								if mut.Surface.Mode == pluginui.SurfaceModeSDUI || mut.Surface.Mode == pluginui.SurfaceModeWebView {
+									selected.Set(&mut)
+								} else {
+									w.pluginOverflowOpen.Set(false)
+								}
+								w.dispatchPluginAction(mut, mut.SlotID)
+							}
+							btn := ui.ButtonBase().OnClick(choose)
+							if tv {
+								btn.FocusRing(false).Style(tvMenuFocusRingStyle())
+								w.tvMenuButton(btn, choose, false)
+							}
+							btn.Label(label).
+								Style(s.Of(
+									s.Width(s.Fill),
+									s.Height(rowH),
+									s.NoShrink(tv),
+									s.Padding(0, 10),
+									s.Radius(7),
+									s.Gap(8),
+									s.Align(s.Center),
+									s.Background(s.Transparent),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(s.RGBA(255, 255, 255, 0.11))),
+									s.Pressed(s.Scale(0.98), s.Background(s.RGBA(255, 255, 255, 0.16))),
+								)).
+								Children(func() {
+									ui.Icon(resolvePluginIcon(mut.Surface.Icon)).Style(s.Of(
+										s.Width(iconSize),
+										s.Height(iconSize),
+										s.NoShrink(true),
+										s.TextColor(s.RGBA(255, 255, 255, 0.84)),
+									))
+									ui.Text(label).Style(s.Of(
+										s.Grow(1),
+										s.MinWidth(0),
+										s.FontSize(fontSize),
+										s.FontWeight(s.Medium),
+										s.TextColor(s.RGBA(255, 255, 255, 0.94)),
+										s.SingleLine(true),
+									))
+									if badge := strings.TrimSpace(mut.Surface.Badge); badge != "" {
+										renderPluginBadgePill(badge, w.palette().Accent)
+									}
+								})
+						}
+					})
 				})
 			})
 	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 12, EdgeMargin: cinemaPopoverEdgeMargin})
@@ -887,17 +971,13 @@ func (w *MainWindow) renderOSCBarResolved(stageSize ui.Reader[ui.Size], renderBu
 		if surfID == "" {
 			surfID = rep.ID
 		}
-		surf, ok := sduiStore.Get(rep.PluginID, surfID)
-		if !ok {
-			renderBuiltin()
-			return
-		}
+		surf := sduiStore.GetOrCreate(rep.PluginID, surfID)
 		_ = surf.VersionSignal().Get()
-		tree := surf.Tree()
-		if tree == nil || surf.Snapshot().LastError != "" {
+		if !surf.Renderable() {
 			renderBuiltin()
 			return
 		}
+		tree := surf.Tree()
 
 		failed := false
 		rctx := w.pluginRenderContext()
@@ -958,5 +1038,77 @@ func (w *MainWindow) renderOSCBarResolved(stageSize ui.Reader[ui.Size], renderBu
 		if failed {
 			renderBuiltin()
 		}
+	})
+}
+
+// A late or invalid replacement must not remove a working native HUD. The
+// version subscription also wakes an already visible slot on its first render.
+func (w *MainWindow) activePluginSurface(store *pluginui.SDUISurfaceStore, m *pluginui.SlotMutation) *pluginui.SDUISurface {
+	if store == nil || m == nil || m.Surface.Mode == pluginui.SurfaceModeWebView {
+		return nil
+	}
+	id := m.Surface.SurfaceID
+	if id == "" {
+		id = m.ID
+	}
+	surf := store.GetOrCreate(m.PluginID, id)
+	_ = surf.VersionSignal().Get()
+	if !surf.Renderable() {
+		return nil
+	}
+	return surf
+}
+
+func (w *MainWindow) renderPluginHUD(stage *pluginui.StageState) {
+	ui.Dynamic(func() {
+		_ = w.pluginUISig.Get()
+		_ = w.pluginRegRev.Get()
+		reg, store, _, _ := w.pluginDeps()
+		ctx := w.pluginRenderContext()
+		if reg == nil {
+			pluginui.RenderStageHUD(stage, ctx)
+			return
+		}
+		resolved := reg.ResolveSlot(pluginui.SlotMainStageHUD, nil, w.pluginEvalContext())
+		if surf := w.activePluginSurface(store, resolved.ReplacedBy); surf != nil {
+			ui.Column().Label("Plugin HUD").Style(s.Position(s.Absolute), s.Top(52), s.Left(16), s.Right(16), s.Overflow(s.Clip)).Children(func() { pluginui.RenderSDUI(surf, ctx) })
+			return
+		}
+		pluginui.RenderStageHUD(stage, ctx)
+		if len(resolved.Items) > 0 {
+			ui.Column().Label("Plugin HUD Additions").Style(s.Position(s.Absolute), s.Top(52), s.Left(16), s.Right(16), s.Align(s.Center), s.Gap(6), s.Overflow(s.Clip)).Children(func() {
+				for _, it := range resolved.Items {
+					if surf := w.activePluginSurface(store, it.Mutation); surf != nil {
+						pluginui.RenderSDUI(surf, ctx)
+					}
+				}
+			})
+		}
+	})
+}
+
+// Timeline additions are contained beside the slider. Preserve room to scrub
+// even for a very wide custom caption or multiple simultaneous plugins.
+func (w *MainWindow) renderTimelineAugments() {
+	ui.Dynamic(func() {
+		_ = w.pluginUISig.Get()
+		_ = w.pluginRegRev.Get()
+		reg, store, _, _ := w.pluginDeps()
+		if reg == nil {
+			return
+		}
+		resolved := reg.ResolveSlot(pluginui.SlotMainOSCTimeline, nil, w.pluginEvalContext())
+		if len(resolved.SlotAugments) == 0 {
+			return
+		}
+		ui.Row().Label("Timeline additions").Style(s.MaxWidth(s.Percent(30)), s.MaxHeight(32), s.Gap(4), s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
+			for _, m := range resolved.SlotAugments {
+				if surf := w.activePluginSurface(store, &m); surf != nil {
+					pluginui.RenderSDUI(surf, w.pluginRenderContext())
+				} else if m.Surface.Badge != "" {
+					renderPluginBadgePill(m.Surface.Badge, w.palette().Accent)
+				}
+			}
+		})
 	})
 }

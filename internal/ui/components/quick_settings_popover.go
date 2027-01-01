@@ -89,6 +89,7 @@ func quickSettingsNavDirection(from, to QuickSettingsPage) float32 {
 // anchored above the bottom control bar's Settings gear button, including cascading
 // Primary and Secondary Subtitle submenus.
 type QuickSettingsPopoverProps struct {
+	TVButton       func(btn ui.Element, action func(), selected bool)
 	Page           *ui.Signal[QuickSettingsPage]
 	UseLiquidGlass func() bool
 	Palette        func() theme.Palette
@@ -131,6 +132,7 @@ type QuickSettingsPopoverProps struct {
 	OnSelectSecondarySub func(trackID int) // 0 disables secondary subtitle
 	OnLoadExternalSub    func()
 	OnSearchOnlineSub    func()
+	HasOnlineSubResults  func() bool
 
 	// Optional PluginUI slot integration for main.osc.quickSettings rows & drill-down subpages.
 	PluginRegistry *pluginui.SlotRegistry
@@ -148,9 +150,10 @@ type quickTrackItem struct {
 }
 
 type quickMenuAction struct {
-	icon    string
-	title   string
-	onClick func()
+	icon         string
+	title        string
+	dynamicTitle func() string
+	onClick      func()
 }
 
 func buildQuickTrackItems(tracks []model.Track) []quickTrackItem {
@@ -373,6 +376,19 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 		rowPadX = 12
 	}
 
+	if props.TVButton != nil {
+		rowH, subRowH = 52, 52
+		rowFontSize, headerFontSize, detailFontSize = 20, 21, 17
+		rowPadX = 16
+	}
+	rowButton := func(action func(), selected bool) ui.Element {
+		btn := ui.ButtonBase().OnClick(action)
+		if props.TVButton != nil {
+			props.TVButton(btn, action, selected)
+			btn.FocusRing(false).Style(s.Focused(s.Background(s.RGBA(255, 255, 255, .22)), s.BorderWidth(3), s.BorderColor(s.Hex("#FFFFFF"))))
+		}
+		return btn
+	}
 	resolvedListMaxH := func(fallback float32) float32 {
 		if props.MaxHeight != nil {
 			if mh := props.MaxHeight(); mh > 120 {
@@ -394,6 +410,9 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 
 	resolvedPanelW := func() float32 {
 		w := quickSettingsPopoverWidth
+		if props.TVButton != nil {
+			w = 460
+		}
 		if props.MaxWidth != nil {
 			if mw := props.MaxWidth(); mw > 0 && mw < w {
 				w = mw
@@ -402,8 +421,9 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 		return w
 	}
 
-	navRow := func(iconName, title string, detailFn func() string, onClick func()) {
-		ui.ButtonBase().
+	var returningFrom QuickSettingsPage
+	navRow := func(target QuickSettingsPage, iconName, title string, detailFn func() string, onClick func()) {
+		rowButton(onClick, target != QuickSettingsPageRoot && returningFrom == target).
 			Label(title).
 			Style(s.Of(
 				s.Width(s.Fill),
@@ -418,7 +438,6 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				s.Pressed(s.Scale(0.985), s.Background(s.RGBA(255, 255, 255, 0.16))),
 				ui.Animate(quickSettingsRowTransition),
 			)).
-			OnClick(onClick).
 			Children(func() {
 				iconSlot(func() {
 					ui.Icon(theme.Icon(iconName)).Style(s.Of(
@@ -462,8 +481,8 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 			})
 	}
 
-	actionRow := func(iconName, title string, onClick func()) {
-		ui.ButtonBase().
+	actionRowText := func(iconName string, title func() string, onClick func()) {
+		rowButton(onClick, false).
 			Label(title).
 			Style(s.Of(
 				s.Width(s.Fill),
@@ -478,7 +497,6 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				s.Pressed(s.Scale(0.985), s.Background(s.RGBA(255, 255, 255, 0.16))),
 				ui.Animate(quickSettingsRowTransition),
 			)).
-			OnClick(onClick).
 			Children(func() {
 				iconSlot(func() {
 					ui.Icon(theme.Icon(iconName)).Style(s.Of(
@@ -498,9 +516,12 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				))
 			})
 	}
+	actionRow := func(iconName, title string, onClick func()) {
+		actionRowText(iconName, func() string { return title }, onClick)
+	}
 
 	toggleRow := func(iconName, title string, activeFn func() bool, onToggle func()) {
-		ui.ButtonBase().
+		rowButton(onToggle, false).
 			Label(title).
 			Role(ui.RoleSwitch).
 			Style(s.Of(
@@ -516,7 +537,6 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				s.Pressed(s.Scale(0.985), s.Background(s.RGBA(255, 255, 255, 0.16))),
 				ui.Animate(quickSettingsRowTransition),
 			)).
-			OnClick(onToggle).
 			Children(func() {
 				iconSlot(func() {
 					ui.Icon(theme.Icon(iconName)).Style(s.Of(
@@ -586,7 +606,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 	}
 
 	submenuHeader := func(title string) {
-		ui.ButtonBase().
+		rowButton(func() { pageSig.Set(QuickSettingsPageRoot) }, false).
 			Label(i18n.T("common.back")).
 			Tooltip(i18n.T("osc.quick.backTooltip")).
 			Style(s.Of(
@@ -602,7 +622,6 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				s.Pressed(s.Scale(0.985), s.Background(s.RGBA(255, 255, 255, 0.16))),
 				ui.Animate(quickSettingsRowTransition),
 			)).
-			OnClick(func() { pageSig.Set(QuickSettingsPageRoot) }).
 			Children(func() {
 				iconSlot(func() {
 					ui.Icon(theme.Icon("chevron-left")).Style(s.Of(
@@ -624,7 +643,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 	}
 
 	renderSubtitleTrackRow := func(label, badge string, isActive func() bool, onClick func()) {
-		ui.ButtonBase().
+		rowButton(onClick, props.TVButton != nil && ui.Untrack(isActive)).
 			Label(label).
 			Style(s.Of(
 				s.Width(s.Fill),
@@ -639,7 +658,6 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				s.Pressed(s.Scale(0.985), s.Background(s.RGBA(255, 255, 255, 0.16))),
 				ui.Animate(quickSettingsRowTransition),
 			)).
-			OnClick(onClick).
 			Children(func() {
 				iconSlot(func() {
 					ui.Icon(theme.Icon("check")).Style(
@@ -767,7 +785,11 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 				if len(actions) > 0 {
 					divider()
 					for _, act := range actions {
-						actionRow(act.icon, act.title, act.onClick)
+						if act.dynamicTitle != nil {
+							actionRowText(act.icon, act.dynamicTitle, act.onClick)
+						} else {
+							actionRow(act.icon, act.title, act.onClick)
+						}
 					}
 				}
 			})
@@ -844,7 +866,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 							mounted = true
 							exitDir = 0
 						}
-						prevPage = page
+						returningFrom, prevPage = prevPage, page
 
 						switch page {
 						case QuickSettingsPagePrimarySub:
@@ -853,7 +875,12 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 								actions = append(actions, quickMenuAction{icon: "folder", title: i18n.T("osc.quick.loadExternalSub"), onClick: props.OnLoadExternalSub})
 							}
 							if props.OnSearchOnlineSub != nil {
-								actions = append(actions, quickMenuAction{icon: "search", title: i18n.T("osc.quick.searchOnlineSub"), onClick: props.OnSearchOnlineSub})
+								actions = append(actions, quickMenuAction{icon: "search", dynamicTitle: func() string {
+									if props.HasOnlineSubResults != nil && props.HasOnlineSubResults() {
+										return i18n.T("sidebar.onlineSubtitles.found")
+									}
+									return i18n.T("osc.quick.searchOnlineSub")
+								}, onClick: props.OnSearchOnlineSub})
 							}
 							renderTrackSubmenu(
 								"osc.quick.primarySub",
@@ -936,7 +963,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 														surf := props.SDUIStore.GetOrCreate(selected.PluginID, surfID)
 														pluginui.RenderSDUI(surf, pluginRenderCtx())
 													} else {
-														ui.Text("No plugin content available").Style(
+														ui.Text(i18n.T("osc.quick.emptyPlugin")).Style(
 															s.FontSize(12),
 															s.TextColor(s.RGBA(255, 255, 255, 0.56)),
 														)
@@ -950,14 +977,14 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 								Style(pageStyle(enterDir)).
 								Children(func() {
 									// Cascading Subtitle & Audio Track Navigation
-									navRow("cinema-subtitles", i18n.T("osc.quick.primarySub"), primarySummary.Get, func() {
+									navRow(QuickSettingsPagePrimarySub, "cinema-subtitles", i18n.T("osc.quick.primarySub"), primarySummary.Get, func() {
 										pageSig.Set(QuickSettingsPagePrimarySub)
 									})
-									navRow("cinema-subtitles", i18n.T("osc.quick.secondarySub"), secondarySummary.Get, func() {
+									navRow(QuickSettingsPageSecondarySub, "cinema-subtitles", i18n.T("osc.quick.secondarySub"), secondarySummary.Get, func() {
 										pageSig.Set(QuickSettingsPageSecondarySub)
 									})
-									navRow("video", i18n.T("osc.quick.videoSettings"), nil, props.OnOpenVideo)
-									navRow("cinema-audio", i18n.T("osc.quick.audioTrack"), audioSummary.Get, func() {
+									navRow(QuickSettingsPageRoot, "video", i18n.T("osc.quick.videoSettings"), nil, props.OnOpenVideo)
+									navRow(QuickSettingsPageAudio, "cinema-audio", i18n.T("osc.quick.audioTrack"), audioSummary.Get, func() {
 										if props.OnSelectAudio != nil || props.AudioTracks != nil {
 											pageSig.Set(QuickSettingsPageAudio)
 											return
@@ -971,11 +998,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 
 									// Compact inline toggle switches
 									if props.OnToggleVideoFill != nil {
-										videoFillTitle := "Video Fill"
-										if strings.HasPrefix(strings.ToLower(i18n.Locale()), "zh") {
-											videoFillTitle = "画面填充"
-										}
-										toggleRow("maximize", videoFillTitle, videoFillEnabled.Get, props.OnToggleVideoFill)
+										toggleRow("maximize", i18n.T("osc.quick.videoFill"), videoFillEnabled.Get, props.OnToggleVideoFill)
 									}
 									toggleRow("loop", i18n.T("osc.quick.loopFile"), loopFile.Get, props.OnToggleLoop)
 									toggleRow("cpu", i18n.T("osc.quick.hwdec"), hwdecEnabled.Get, props.OnToggleHWDec)
@@ -1024,7 +1047,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 											isSubpage := mut.Surface.Mode == pluginui.SurfaceModeSDUI || mut.Surface.SurfaceID != ""
 											if isSubpage {
 												subKey := mut.PluginID + ":" + mut.ID
-												navRow(iconName, title, detailFn, func() {
+												navRow(QuickSettingsPageRoot, iconName, title, detailFn, func() {
 													pluginSubpageSig.Set(subKey)
 													pageSig.Set(QuickSettingsPagePlugin)
 												})
@@ -1050,7 +1073,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 									divider()
 
 									// Full Preferences window action
-									ui.ButtonBase().
+									rowButton(props.OnOpenPreference, false).
 										Label(i18n.T("osc.quick.preferences")).
 										Style(s.Of(
 											s.Width(s.Fill),
@@ -1065,7 +1088,6 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 											s.Pressed(s.Scale(0.985), s.Background(s.RGBA(255, 255, 255, 0.16))),
 											ui.Animate(quickSettingsRowTransition),
 										)).
-										OnClick(props.OnOpenPreference).
 										Children(func() {
 											iconSlot(func() {
 												ui.Icon(theme.Icon("cinema-settings")).Style(s.Of(
@@ -1083,7 +1105,7 @@ func QuickSettingsPopoverContent(panel ui.Element, props QuickSettingsPopoverPro
 												s.TextColor(s.RGBA(255, 255, 255, 0.94)),
 												s.SingleLine(true),
 											))
-											if !props.Touch {
+											if !props.Touch && props.TVButton == nil {
 												ui.Text(shortcut).Style(s.Of(
 													s.FontSize(detailFontSize),
 													s.TextColor(s.RGBA(255, 255, 255, 0.46)),

@@ -64,7 +64,7 @@ func TestSidebarTopLevelPluginTabsAndLegacyCoexistence(t *testing.T) {
 	if _, err := pm.InstallPackage(legacyPkg); err != nil {
 		t.Fatalf("InstallPackage: %v", err)
 	}
-	if err := pm.Enable("example.plugin.legacy-tab"); err != nil {
+	if err := pm.PrepareInstalled("example.plugin.legacy-tab"); err != nil {
 		t.Fatalf("Enable legacy plugin: %v", err)
 	}
 
@@ -218,7 +218,7 @@ func TestPlaylistContextMenuPluginBuildPlaylistMenuAndTimeoutGuard(t *testing.T)
 	if _, err := pm.InstallPackage(pkg); err != nil {
 		t.Fatalf("InstallPackage: %v", err)
 	}
-	if err := pm.Enable("example.plugin.plmenu"); err != nil {
+	if err := pm.PrepareInstalled("example.plugin.plmenu"); err != nil {
 		t.Fatalf("Enable: %v", err)
 	}
 	if err := pm.AddPlayer("example.plugin.plmenu", core); err != nil {
